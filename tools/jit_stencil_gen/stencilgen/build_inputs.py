@@ -172,12 +172,19 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         context_rel,
         context_current_block_index,
         trace_block_index,
+        exit_next_block,
+        exit_body_end_ip,
+        trace_exit_kind,
+        block_jit_ref,
+        context_call_frame_base,
+        frame_operand_stack_base,
     ) = abi
     config = runpy.run_path(str(config_path))
     api_table_pointer_offset = (
         config["JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET"]
         + config["JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES"]
     )
+    trace_offsets_pointer_offset = api_table_pointer_offset + 8
     if role == "operations":
         return {
             "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,
@@ -197,17 +204,27 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_COMMON_RELATIVE_OFFSET": common_relative,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CONTEXT_SP_OFFSET": context_sp,
+            "FB_TRACE_BOUNDARY_METADATA_BYTES": boundary_metadata_bytes,
+            "FB_CONTEXT_CALL_FRAME_BASE_OFFSET": context_call_frame_base,
+            "FB_FRAME_OPERAND_STACK_BASE_OFFSET": frame_operand_stack_base,
         }
     if role == "common":
         return {
             "FB_TRACE_CONST_REL_OFFSET": const_rel,
             "FB_TRACE_HEADER_BYTES": header,
             "FB_TRACE_CHAIN_TARGET_OFFSET": chain_target,
+            "FB_TRACE_COMMON_RELATIVE_OFFSET": common_relative,
             "FB_TRACE_BOUNDARY_METADATA_BYTES": boundary_metadata_bytes,
             "FB_CONTEXT_IP_OFFSET": context_ip,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET": context_current_block_index,
             "FB_TRACE_BLOCK_INDEX_OFFSET": trace_block_index,
+            "FB_TRACE_EXIT_NEXT_BLOCK_OFFSET": exit_next_block,
+            "FB_TRACE_EXIT_BODY_END_IP_OFFSET": exit_body_end_ip,
+            "FB_TRACE_EXIT_KIND_OFFSET": trace_exit_kind,
+            "FB_BLOCK_JIT_REF_OFFSET": block_jit_ref,
+            "FB_TRACE_OFFSETS_PTR_OFFSET": trace_offsets_pointer_offset,
+            "FB_TRACE_CACHE_CAPACITY": config["JIT_CACHE_TOTAL_ENTRY_CAPACITY"],
             "FB_CONTEXT_TRAP_CODE_OFFSET": trap_code,
             "FB_CONTEXT_RUNTIME_FLAGS_OFFSET": context_flags,
             "FB_CPS_EXIT_MASK": 0xF00,
@@ -217,7 +234,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
 
 
 ABI_SECTION = ".fb_abi"
-ABI_FIELD_COUNT = 13
+ABI_FIELD_COUNT = 19
 
 
 def compile_abi_probe(clang: str, target: str | None, directory: Path) -> tuple[int, ...]:

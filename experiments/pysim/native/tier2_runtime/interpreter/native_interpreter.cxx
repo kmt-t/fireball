@@ -99,7 +99,6 @@ inline FIREBALL_CPS_CALL void h_unreachable(execution_context *context,
   return;
 }
 
-
 template <typename Debugger>
 inline FIREBALL_CPS_CALL void
 h_unsupported_opcode(execution_context *context, const std::uint8_t *instruction_ip,
@@ -1116,8 +1115,9 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   [[maybe_unused]] const auto &source_block = module->blocks[block_index];
   // The trace is compiled for this block, so its frame depth equals the block's frame depth.
   assert(header->frame_depth == source_block.frame_depth);
-  assert(source_block.next_pc == trace_exit->next_pc);
-  assert(source_block.next_block_index == trace_exit->block_index);
+  assert(exit_kind == FB_NATIVE_JIT_TRACE_BRANCH || source_block.next_pc == trace_exit->next_pc);
+  assert(exit_kind == FB_NATIVE_JIT_TRACE_BRANCH ||
+         source_block.next_block_index == trace_exit->block_index);
   assert(trace_exit->block_index == kNoBlockIndex || trace_exit->block_index < module->block_count);
   // The function entry reserved its loader-proven peak, including this trace.
   assert(header->chain_words <=
@@ -1174,8 +1174,8 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   assert(completed_block_index < module->block_count);
   [[maybe_unused]] const auto &completed_block = module->blocks[completed_block_index];
   assert(completed_block.function_index == frame.function_view->function_index);
-  assert(completed_trace_exit->next_pc == completed_block.next_pc);
-  assert(completed_trace_exit->block_index == completed_block.next_block_index);
+  assert(completed_trace_exit->block_index == kNoBlockIndex ||
+         completed_trace_exit->block_index < module->block_count);
   frame.boundary_next_pc = completed_trace_exit->next_pc;
   frame.boundary_loops_to = completed_trace_exit->loops_to;
   // The Interpreter CPS handler still needs the source block for an unexecuted
@@ -1183,8 +1183,7 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   if (completed_trace_exit->interpreter_terminator_pending == 0) {
     context.current_block_index = completed_trace_exit->block_index;
   }
-  dispatch_rel = interpreter_rel_after_jit_trace(frame, completed_block_index,
-                                                 completed_trace_exit->interpreter_rel_bytes);
+  dispatch_rel = completed_trace_exit->interpreter_rel;
   context.rel = dispatch_rel;
   return body_count;
 }
@@ -1318,7 +1317,8 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
           // block is never profiled, so its record never holds a reference (see
           // observed_interpreter_body).
           const auto pc = frame.function_view->code_pc_offset + ip;
-          block_reference = frame.function_view->module_view->blocks[block_index].jit_cache_reference;
+          block_reference =
+              frame.function_view->module_view->blocks[block_index].jit_cache_reference;
           if (block_reference != FB_NATIVE_JIT_NO_TRACE_OBSERVED &&
               block_reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED) {
             assert(fireball::opcode_is_block_body(context.code[ip]));

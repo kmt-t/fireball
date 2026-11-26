@@ -60,7 +60,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **x64 参照コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭 256B に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。
 - **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。idle hook および満杯時にキューが空になるまで処理し、後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
 - **被チェイン逆引きテーブル**: 後続 PC のハッシュ（`FB_CONF_JIT_INBOUND_BUCKET_COUNT` バケット）から連結元を辿り、退役時にリンクを局所解除する。
-- **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続と前方/後方 `br` の `chain_next_pc`・`chain_target_addr` を管理する（`if`/`br_if` は対象外）。
+- **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
 - **実行履歴バッファ（`{RuntimeHotspotProfiler}`, `{HistoryBuffer}`）**: <!-- definition: {RuntimeHotspotProfiler} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。Interpreter 実行境界で分析し、JIT trace/chain 実行中は記録しない。
 
 ### 3.2 内部ブロック図
@@ -193,7 +193,7 @@ stateDiagram-v2
 ### 4.3 トレース実行時の境界整合と復帰
 <!-- traceability: {JIT_RuntimeAPI} {DirectBytecodeExecution} {GOTCHA-JITR-02} -->
 
-- **分岐と後方辺の扱い（`{GOTCHA-JITR-06}`）**: <!-- definition: {GOTCHA-JITR-06} --> `if` と `br_if` は trace に含めず、未実行の終端 opcode として Interpreter CPS ハンドラへ渡す。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に CPS exit する。復帰後に実行済み命令を再実行しない。
+- **分岐と後方辺の扱い（`{GOTCHA-JITR-06}`）**: <!-- definition: {GOTCHA-JITR-06} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に CPS exit する。復帰後に実行済み命令を再実行しない。
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
 - **関数復帰（`{GOTCHA-JITR-08}`）**: <!-- definition: {GOTCHA-JITR-08} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
 - **エイジング分離（`{GOTCHA-JITR-09}`）**: <!-- definition: {GOTCHA-JITR-09} --> エイジングは `EXECUTED` カードのみを対象とし、`HOT` と `COMPILED` は変更しない。

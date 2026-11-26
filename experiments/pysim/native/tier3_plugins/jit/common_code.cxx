@@ -28,6 +28,7 @@ static_assert(sizeof(jit_trace_header) == header_bytes);
 static_assert(offsetof(jit_trace_header, const_rel_offset) == 28);
 constexpr std::uint32_t chain_size = fireball::pysim::jit::generated::common_chain_dispatcher_size;
 constexpr std::uint32_t api_table_pointer_offset = chain_offset + chain_bytes;
+constexpr std::uint32_t trace_offsets_pointer_offset = api_table_pointer_offset + sizeof(void *);
 
 static_assert(fireball::pysim::jit::generated::common_chain_dispatcher_offset == chain_offset);
 static_assert(fireball::pysim::jit::generated::common_code_bytes <= common_bytes);
@@ -51,7 +52,8 @@ extern "C" void fb_jit_common_layout(fireball::jit_common_layout *output) {
   *output = {region_bytes, common_bytes, chain_offset, chain_size, header_bytes};
 }
 int fireball::initialize_common_code(fireball::executable_memory *memory,
-                                     const void *function_table) {
+                                     const void *function_table,
+                                     const std::uint16_t *trace_offsets) {
   using namespace fireball;
   assert(fb_jit_memory_valid_protection(memory) && memory->patching &&
          memory->bytes == region_bytes);
@@ -61,8 +63,10 @@ int fireball::initialize_common_code(fireball::executable_memory *memory,
   // The catalog remains in read-only storage for the plugin's lifetime.
   // Only its borrowed address belongs to this runtime's writable code area.
   assert(function_table != nullptr);
-  static_assert(sizeof(function_table) <= common_bytes - api_table_pointer_offset);
+  static_assert(sizeof(function_table) + sizeof(trace_offsets) <=
+                common_bytes - api_table_pointer_offset);
   std::memcpy(output + api_table_pointer_offset, &function_table, sizeof(function_table));
+  std::memcpy(output + trace_offsets_pointer_offset, &trace_offsets, sizeof(trace_offsets));
   return 1;
 }
 extern "C" int fb_jit_common_install(fireball::executable_memory *memory, code_offset_t offset,
@@ -139,7 +143,9 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
   const auto unaligned_metadata_offset = static_cast<std::uint64_t>(header_bytes) + bytes;
   const auto metadata_offset = static_cast<std::uint32_t>(
       (unaligned_metadata_offset + relocation_alignment - 1) & ~(relocation_alignment - 1));
-  const auto pool_offset = metadata_offset + kTraceBoundaryMetadataBytes;
+  const std::uint32_t metadata_bytes =
+      (r->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH ? 2u : 1u) * kTraceBoundaryMetadataBytes;
+  const auto pool_offset = metadata_offset + metadata_bytes;
   if (metadata_offset > capacity || pool_offset > capacity ||
       r->relocation_bytes > capacity - pool_offset ||
       pool_offset + r->relocation_bytes > std::numeric_limits<std::uint16_t>::max()) {
@@ -161,15 +167,14 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
              r->exit_kind,
              block_index,
              pool_offset};
-  std::memmove(output + header_bytes, body, bytes);
-  // The caller may compile directly into the destination trace buffer. In
-  // that case the source relocation pool starts where boundary metadata will
-  // live, so move it before writing the metadata or clearing alignment bytes.
-  if (r->relocation_bytes != 0) {
-    std::memmove(output + pool_offset, body + bytes, r->relocation_bytes);
-  }
-  if (metadata_offset > header_bytes + bytes) {
-    std::memset(output + header_bytes + bytes, 0, metadata_offset - header_bytes - bytes);
+  if (body != output + header_bytes) {
+    std::memmove(output + header_bytes, body, bytes);
+    if (r->relocation_bytes != 0) {
+      std::memmove(output + pool_offset, body + bytes + metadata_bytes, r->relocation_bytes);
+    }
+    if (metadata_offset > header_bytes + bytes) {
+      std::memset(output + header_bytes + bytes, 0, metadata_offset - header_bytes - bytes);
+    }
   }
   const auto trace_body_end_ip = trace_body_end(*r, body_end_ip);
   // A consumed forward br exits at its resume pc, which fb_jit_compile_block checks.
@@ -177,15 +182,39 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
       r->exit_kind != FB_NATIVE_JIT_TRACE_CALL_CPS) {
     return 0;
   }
-  const jit_trace_boundary_metadata boundary_metadata{
-      trace_body_end_ip,
-      next_pc,
-      loops_to,
-      r->interpreter_rel_bytes,
-      next_block_index,
-      frame_depth,
-      static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING)};
-  std::memcpy(output + metadata_offset, &boundary_metadata, sizeof(boundary_metadata));
+  if (r->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
+    *reinterpret_cast<jit_trace_boundary_metadata *>(output +
+                                                     metadata_offset) = {nullptr,
+                                                                         nullptr,
+                                                                         trace_body_end_ip,
+                                                                         next_pc,
+                                                                         loops_to,
+                                                                         r->interpreter_rel_bytes,
+                                                                         r->taken_block_index,
+                                                                         frame_depth,
+                                                                         0};
+    *reinterpret_cast<jit_trace_boundary_metadata *>(
+        output + metadata_offset + kTraceBoundaryMetadataBytes) = {nullptr,
+                                                                   nullptr,
+                                                                   trace_body_end_ip,
+                                                                   next_pc,
+                                                                   loops_to,
+                                                                   r->interpreter_rel_bytes,
+                                                                   r->fallthrough_block_index,
+                                                                   frame_depth,
+                                                                   0};
+  } else {
+    *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
+        nullptr,
+        nullptr,
+        trace_body_end_ip,
+        next_pc,
+        loops_to,
+        r->interpreter_rel_bytes,
+        next_block_index,
+        frame_depth,
+        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING)};
+  }
   return 1;
 }
 
@@ -196,14 +225,8 @@ extern "C" int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::
          body_scratch != nullptr &&
          capacity <= header_bytes + kMaxBodyBytes + trace_blob_overhead_bytes);
   fireball::jit_compile_result result{};
-  const auto has_next_pc = block->next_pc != std::numeric_limits<wasm_pc_t>::max();
-  const auto status = compile_wasm_trace(
-      block->code.data, block->code.bytes, block->offset, block->byte_span, has_next_pc,
-      block->next_pc, 0, 0, block->head_pc, block->next_interpreter_annotation_byte_offset,
-      block->interpreter_annotations.data, block->interpreter_annotations.bytes,
-      block->interpreter_annotation_byte_offset, block->global_widths, block->entry_stack_words,
-      reinterpret_cast<const std::uint16_t *>(block->locals.offsets.data), block->locals.types.data,
-      block->locals.count, block->locals.total_words, body_scratch, kMaxBodyBytes, &result);
+  const auto body_capacity = std::min<std::uint32_t>(kMaxBodyBytes, capacity - header_bytes);
+  const auto status = compile_wasm_trace(*block, body_scratch, body_capacity, &result);
   if (status != 1) {
     return status;
   }
@@ -212,11 +235,10 @@ extern "C" int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::
     // A consumed br exits at the loader's resume pc, the head of the successor block.
     assert(trace_body_end(result, block_end) == block->offset + (block->next_pc - block->head_pc));
     // A forward successor lies after this block's annotations; a backward one lies before them.
-    assert(block->next_pc <= block->head_pc
-               ? block->next_interpreter_annotation_byte_offset <=
-                     block->interpreter_annotation_byte_offset
-               : block->next_interpreter_annotation_byte_offset >
-                     block->interpreter_annotation_byte_offset);
+    assert(block->next_pc <= block->head_pc ? block->next_interpreter_annotation_byte_offset <=
+                                                  block->interpreter_annotation_byte_offset
+                                            : block->next_interpreter_annotation_byte_offset >
+                                                  block->interpreter_annotation_byte_offset);
   }
   return build_trace(body_scratch, result.body_bytes, &result, block->head_pc, block->frame_depth,
                      block->block_index, block_end, block->next_pc, block->loops_to,

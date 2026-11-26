@@ -36,6 +36,12 @@
   .long 0
 .endm
 
+.macro FB_PATCH_SLOT_4 name
+  .globl fb_jit_patch_slot_4__\name
+fb_jit_patch_slot_4__\name:
+  .long 0
+.endm
+
 .macro FB_PATCH_SLOT_8 name
   .globl fb_jit_patch_slot_8__\name
 fb_jit_patch_slot_8__\name:
@@ -233,8 +239,42 @@ FB_TRACE_END fb_stencil_i32_rem_u
    writes it back to execution_context. The wrapper decides success from execution_context. */
 FB_TRACE_BEGIN fb_trace_return_success
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
+  xor eax, eax
   ret
 FB_TRACE_END fb_trace_return_success
+
+FB_TRACE_BEGIN fb_trace_return_if
+  mov eax, dword ptr [FB_SP_REG - 4]
+  lea FB_SP_REG, [FB_SP_REG - 4]
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
+  test eax, eax
+  mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
+  mov r10d, 0
+  cmove eax, r10d
+  ret
+FB_TRACE_END fb_trace_return_if
+
+FB_TRACE_BEGIN fb_trace_return_br_if
+  mov r10d, dword ptr [FB_SP_REG - 4]
+  lea FB_SP_REG, [FB_SP_REG - 4]
+  test r10d, r10d
+  jz .Lbr_if_not_taken
+  mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CALL_FRAME_BASE_OFFSET]
+  mov FB_SP_REG, qword ptr [r10 + FB_FRAME_OPERAND_STACK_BASE_OFFSET]
+#if defined(_WIN32)
+  .byte 0x4d, 0x8d, 0x80
+#else
+  .byte 0x48, 0x8d, 0x92
+#endif
+  FB_PATCH_SLOT_4 fb_trace_return_br_if
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
+  mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
+  ret
+.Lbr_if_not_taken:
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
+  xor eax, eax
+  ret
+FB_TRACE_END fb_trace_return_br_if
 
 /* Abort of a body: the trap or CPS reason is already in execution_context. */
 FB_TRACE_BEGIN fb_trace_return_abort

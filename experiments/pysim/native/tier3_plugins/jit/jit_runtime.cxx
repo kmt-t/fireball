@@ -3,8 +3,8 @@
  * @details 検索とprovider callbackを同じ翻訳単位に置き、直接呼び出しの最適化を保つ。
  */
 #include "jit_runtime.hxx"
-#include "jit_runtime_apis.hxx"
 #include "../../../tier2_runtime/abi/opcode_attributes.hxx"
+#include "jit_runtime_apis.hxx"
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -178,18 +178,43 @@ jit_runtime<Measurement>::patch_transaction::~patch_transaction() {
 }
 
 template <jit_measurement_policy Measurement>
-int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index, [[maybe_unused]] wasm_pc_t pc) {
-  jit_wasm_block input_storage{};
+int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
+                                                    [[maybe_unused]] wasm_pc_t pc) {
   assert(block_index < module_view->block_count);
   assert(module_view->blocks[block_index].head_pc == pc);
-  const jit_wasm_block *input = make_compiler_block_view(block_index, input_storage);
+  const jit_wasm_block *input = make_compiler_block_view(block_index, compile_block_storage);
   assert(input != nullptr);
 
-  alignas(16) std::array<std::uint8_t, jit_compile_scratch_bytes> scratch{};
-  auto *scratch_output = scratch.data();
-  auto status = fb_jit_compile_block(input, scratch_output,
-                                     static_cast<std::uint32_t>(jit_compile_scratch_bytes),
+  patch_transaction transaction(this);
+  auto *current = &cache.banks[cache.active_bank_id];
+  auto remaining = current->capacity_bytes - current->write_offset_bytes;
+  if (current->entry_count == current->entry_capacity || remaining < jit_trace_header_bytes + 64) {
+    if constexpr (!std::is_void_v<Measurement>) {
+      invalidate_block_cache_references();
+      rebuild_cache_indices();
+    }
+    rotate_cache_banks();
+    current = &cache.banks[cache.active_bank_id];
+    remaining = current->capacity_bytes - current->write_offset_bytes;
+  }
+
+  auto *output_base = reinterpret_cast<std::uint8_t *>(cache.code_memory.base);
+  auto *scratch_output = output_base + current->region_offset_bytes + current->write_offset_bytes;
+  const auto max_cap = static_cast<std::uint32_t>(jit_compile_scratch_bytes);
+  auto status = fb_jit_compile_block(input, scratch_output, std::min(remaining, max_cap),
                                      scratch_output + jit_trace_header_bytes);
+  if (status != 1 && remaining < max_cap) {
+    if constexpr (!std::is_void_v<Measurement>) {
+      invalidate_block_cache_references();
+      rebuild_cache_indices();
+    }
+    rotate_cache_banks();
+    current = &cache.banks[cache.active_bank_id];
+    remaining = current->capacity_bytes - current->write_offset_bytes;
+    scratch_output = output_base + current->region_offset_bytes + current->write_offset_bytes;
+    status = fb_jit_compile_block(input, scratch_output, std::min(remaining, max_cap),
+                                  scratch_output + jit_trace_header_bytes);
+  }
   if (status != 1) {
     assert(status == 0);
     return 0;
@@ -198,6 +223,47 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index, [
   auto *scratch_header = reinterpret_cast<jit_trace_header *>(scratch_output);
   const auto blob_bytes = scratch_header->blob_bytes;
   assert(blob_bytes >= jit_trace_header_bytes && blob_bytes <= jit_compile_scratch_bytes);
+  auto *trace_exit = reinterpret_cast<jit_trace_boundary_metadata *>(
+      scratch_output + scratch_header->const_rel_offset - sizeof(jit_trace_boundary_metadata));
+  const auto &source_block = module_view->blocks[block_index];
+  const auto &source_fn = module_view->functions[source_block.function_index];
+  if (scratch_header->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
+    auto *exits = reinterpret_cast<jit_trace_boundary_metadata *>(
+        scratch_output + scratch_header->const_rel_offset -
+        2 * sizeof(jit_trace_boundary_metadata));
+    for (int b = 0; b < 2; ++b) {
+      const auto target_idx = exits[b].block_index;
+      assert(target_idx < module_view->block_count);
+      const auto &target_block = module_view->blocks[target_idx];
+      exits[b].next_block =
+          target_block.frame_depth <= scratch_header->frame_depth ? &target_block : nullptr;
+      exits[b].interpreter_rel = source_fn.interpreter_annotation_pool == nullptr
+                                     ? nullptr
+                                     : source_fn.interpreter_annotation_pool +
+                                           target_block.interpreter_annotation_byte_offset;
+      exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
+      exits[b].next_pc = target_block.next_pc;
+      exits[b].loops_to = target_block.loops_to;
+      exits[b].frame_depth = target_block.frame_depth;
+      exits[b].interpreter_terminator_pending = 0;
+    }
+  } else {
+    trace_exit->interpreter_rel =
+        source_fn.interpreter_annotation_pool == nullptr
+            ? nullptr
+            : source_fn.interpreter_annotation_pool +
+                  static_cast<std::ptrdiff_t>(source_block.interpreter_annotation_byte_offset) +
+                  static_cast<std::int32_t>(trace_exit->interpreter_rel_bytes);
+    if (scratch_header->exit_kind == FB_NATIVE_JIT_TRACE_NORMAL &&
+        trace_exit->interpreter_terminator_pending == 0 &&
+        trace_exit->block_index != jit_invalid_block_index &&
+        trace_exit->block_index < module_view->block_count &&
+        module_view->blocks[trace_exit->block_index].frame_depth <= scratch_header->frame_depth) {
+      trace_exit->next_block = &module_view->blocks[trace_exit->block_index];
+    } else {
+      trace_exit->next_block = nullptr;
+    }
+  }
 
   install_trace(scratch_output, blob_bytes);
   return 1;
@@ -223,13 +289,12 @@ int jit_runtime<Measurement>::compile_queued_candidates() {
       mark_trace_card_compiled(pc);
       continue;
     }
-    jit_wasm_block admission_storage{};
-    const auto *admission_view = make_compiler_block_view(block_index, admission_storage);
     if constexpr (!std::is_void_v<Measurement>) {
+      const auto *admission_view = make_compiler_block_view(block_index, compile_block_storage);
       measurements.admission_sample(block_index, fireball::score_block(*admission_view));
+      assert(fireball::score_block(*admission_view) >=
+             static_cast<std::int64_t>(hotspots.configuration.candidate_threshold));
     }
-    assert(fireball::score_block(*admission_view) >=
-           static_cast<std::int64_t>(hotspots.configuration.candidate_threshold));
     int status = 0;
     if constexpr (std::is_void_v<Measurement>) {
       status = compile_one_candidate(block_index, pc);
@@ -325,6 +390,19 @@ void jit_runtime<Measurement>::analyze_observation_history(bool yielded) {
 
 template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::invalidate_block_cache_references() {
+  if constexpr (std::is_void_v<Measurement>) {
+    for (std::uint32_t bank_id = 0; bank_id < jit_cache_bank_count; ++bank_id) {
+      const auto &b = cache.banks[bank_id];
+      for (std::uint32_t i = 0; i < b.entry_count; ++i) {
+        const auto value = b.entries[i];
+        if (!value.resident()) {
+          continue;
+        }
+        set_unreferenced_marker(trace_header(value)->block_index);
+      }
+    }
+    return;
+  }
   for (std::uint32_t i = 0; i < cache.pc_index_count; ++i) {
     const auto reference = cache.pc_index[i];
     const auto value = cache_entry_at_reference(reference);
@@ -658,7 +736,8 @@ void jit_runtime<Measurement>::record_runtime_transition(block_index_t target_bl
   assert(source_terminator < source->code.bytes);
   const auto source_opcode = source->code.data[source_terminator];
   measurements.record_chain_runtime(reason, source_opcode);
-  // Where the lookup lands relative to the trace end: its next block, its loop head, or another block.
+  // Where the lookup lands relative to the trace end: its next block, its loop head, or another
+  // block.
   const auto kind = target_pc == source->next_pc ? measurements.root_entry_trace_end_next
                     : (source->loops_to != jit_invalid_pc && target_pc == source->loops_to)
                         ? measurements.root_entry_trace_end_loop
@@ -830,13 +909,17 @@ template <jit_measurement_policy Measurement> int jit_runtime<Measurement>::deca
 template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::retire_cache_bank(std::uint32_t id) {
   assert(id < jit_cache_bank_count);
-  invalidate_block_cache_references();
+  if constexpr (!std::is_void_v<Measurement>) {
+    invalidate_block_cache_references();
+  }
   auto &b = cache.banks[id];
   for (std::uint32_t i = 0; i < b.entry_count; ++i) {
     const auto value = b.entries[i];
     if (value.resident()) {
       if constexpr (!std::is_void_v<Measurement>) {
         measurements.trace_evicted(trace_header(value)->block_index);
+      } else {
+        set_unreferenced_marker(trace_header(value)->block_index);
       }
       if constexpr (!std::is_void_v<Measurement>) {
         if (hotspots.card_states == nullptr) {
@@ -851,7 +934,9 @@ void jit_runtime<Measurement>::retire_cache_bank(std::uint32_t id) {
     b.entries[i] = jit_cache_entry{};
   }
   b.entry_count = b.resident_bytes = b.write_offset_bytes = 0;
-  rebuild_cache_indices();
+  if constexpr (!std::is_void_v<Measurement>) {
+    rebuild_cache_indices();
+  }
 }
 
 template <jit_measurement_policy Measurement>
@@ -878,22 +963,27 @@ void jit_runtime<Measurement>::unlink_retiring_bank(std::uint32_t id) {
 }
 
 template <jit_measurement_policy Measurement> void jit_runtime<Measurement>::rotate_cache_banks() {
-  patch_transaction rotate_patch(this);
-  unlink_retiring_bank(cache.oldest_bank_id);
-  retire_cache_bank(cache.oldest_bank_id);
-  const auto new_active = cache.oldest_bank_id;
-  cache.oldest_bank_id = cache.warm_bank_id;
-  cache.warm_bank_id = cache.active_bank_id;
-  cache.active_bank_id = new_active;
-  age_hotspot_cards();
   if constexpr (!std::is_void_v<Measurement>) {
+    patch_transaction rotate_patch(this);
+    unlink_retiring_bank(cache.oldest_bank_id);
+    retire_cache_bank(cache.oldest_bank_id);
+    const auto new_active = cache.oldest_bank_id;
+    cache.oldest_bank_id = cache.warm_bank_id;
+    cache.warm_bank_id = cache.active_bank_id;
+    cache.active_bank_id = new_active;
+    age_hotspot_cards();
     measurements.cache_rotated();
-  }
-  if constexpr (!std::is_void_v<Measurement>) {
     measurements.cache_changed();
+    refresh_chain_requirements();
+    rotate_patch.close();
+  } else {
+    retire_cache_bank(cache.oldest_bank_id);
+    const auto new_active = cache.oldest_bank_id;
+    cache.oldest_bank_id = cache.warm_bank_id;
+    cache.warm_bank_id = cache.active_bank_id;
+    cache.active_bank_id = new_active;
+    age_hotspot_cards();
   }
-  refresh_chain_requirements();
-  rotate_patch.close();
 }
 
 template <jit_measurement_policy Measurement>
@@ -910,40 +1000,58 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
   patch_transaction transaction(this);
   auto &current = cache.banks[cache.active_bank_id];
   code_offset_t offset = jit_invalid_code_offset;
-  invalidate_block_cache_references();
+  if constexpr (!std::is_void_v<Measurement>) {
+    invalidate_block_cache_references();
+  }
   if (!current.allocate(reinterpret_cast<std::uint8_t *>(cache.code_memory.base), pc, bytes,
                         offset)) {
-    rebuild_cache_indices();
+    if constexpr (!std::is_void_v<Measurement>) {
+      rebuild_cache_indices();
+    }
     rotate_cache_banks();
-    invalidate_block_cache_references();
+    if constexpr (!std::is_void_v<Measurement>) {
+      invalidate_block_cache_references();
+    }
     [[maybe_unused]] const auto allocated = cache.banks[cache.active_bank_id].allocate(
         reinterpret_cast<std::uint8_t *>(cache.code_memory.base), pc, bytes, offset);
     assert(allocated);
   }
   auto *output = reinterpret_cast<std::uint8_t *>(cache.code_memory.base) + offset;
-  std::memcpy(output, blob, bytes);
+  if (output != blob) {
+    std::memcpy(output, blob, bytes);
+  }
   auto *header = reinterpret_cast<jit_trace_header *>(output);
   header->common_code_relative =
       static_cast<std::int32_t>(FB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET) -
       static_cast<std::int32_t>(offset);
-  rebuild_cache_indices();
+  if constexpr (!std::is_void_v<Measurement>) {
+    rebuild_cache_indices();
 
-  jit_cache_entry installed{pc, offset};
-  link_resident_successor(installed);
-  for (auto reference = cache.inbound_chain_heads[chain_bucket_for_pc(installed.head_pc)];
-       reference != jit_cache_state::no_reference;
-       reference = cache.inbound_chain_next[reference]) {
-    const auto source = cache_entry_at_reference(reference);
-    if (trace_successor_pc(source) == installed.head_pc) {
-      if constexpr (!std::is_void_v<Measurement>) {
+    jit_cache_entry installed{pc, offset};
+    link_resident_successor(installed);
+    for (auto reference = cache.inbound_chain_heads[chain_bucket_for_pc(installed.head_pc)];
+         reference != jit_cache_state::no_reference;
+         reference = cache.inbound_chain_next[reference]) {
+      const auto source = cache_entry_at_reference(reference);
+      if (trace_successor_pc(source) == installed.head_pc) {
         record_chain_construction(source);
+        if (bank_of_reference(reference) != cache.oldest_bank_id &&
+            (trace_successor_block_index(source) == jit_invalid_block_index ||
+             trace_successor_block_index(source) == block_index) &&
+            can_chain_to(source, installed)) {
+          set_chain_target(source, &installed);
+        }
       }
-      if (bank_of_reference(reference) != cache.oldest_bank_id &&
-          (trace_successor_block_index(source) == jit_invalid_block_index ||
-           trace_successor_block_index(source) == block_index) &&
-          can_chain_to(source, installed)) {
-        set_chain_target(source, &installed);
-      }
+    }
+  } else {
+    const auto &active = cache.banks[cache.active_bank_id];
+    const auto bank_base = cache.active_bank_id * jit_cache_bank_entry_capacity;
+    for (std::uint32_t i = 0; i < active.entry_count; ++i) {
+      const auto &entry = active.entries[i];
+      const auto reference = static_cast<std::uint8_t>(bank_base + i);
+      cache.trace_offsets[reference] = static_cast<std::uint16_t>(entry.code_offset);
+      const auto entry_block_index = trace_header(entry)->block_index;
+      module_view->blocks[entry_block_index].jit_cache_reference = reference;
     }
   }
   mark_trace_card_compiled(pc);
@@ -1376,7 +1484,8 @@ jit_provider_adapter<Measurement>::fb_jit_plugin_init(
                                      FB_CONF_JIT_CACHE_REGION_BYTES);
   auto *workspace = region + sizeof(runtime_type);
   const auto *function_table = jit_api::initialize_runtime_function_table(workspace, call_handlers);
-  fireball::initialize_common_code(&runtime->cache.code_memory, function_table);
+  fireball::initialize_common_code(&runtime->cache.code_memory, function_table,
+                                   runtime->cache.trace_offsets.data());
   runtime->provider.trace_entry_address = runtime->common_trace_entry_address();
   runtime->provider.code_base = runtime->cache.code_memory.base;
   runtime->provider.trace_offsets = runtime->cache.trace_offsets.data();

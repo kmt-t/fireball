@@ -47,11 +47,13 @@ static_assert(offsetof(jit_wasm_block, entry_stack_words) == 112);
 static_assert(offsetof(jit_wasm_block, global_widths) == 120);
 static_assert(sizeof(jit_wasm_block) == 136);
 using jit_trace_boundary_metadata = fb_native_jit_trace_exit;
-static_assert(offsetof(jit_trace_boundary_metadata, body_end_ip) == 0);
-static_assert(offsetof(jit_trace_boundary_metadata, block_index) == 16);
-static_assert(offsetof(jit_trace_boundary_metadata, frame_depth) == 18);
-static_assert(offsetof(jit_trace_boundary_metadata, interpreter_terminator_pending) == 19);
-static_assert(sizeof(jit_trace_boundary_metadata) == 20);
+static_assert(offsetof(jit_trace_boundary_metadata, next_block) == 0);
+static_assert(offsetof(jit_trace_boundary_metadata, interpreter_rel) == 8);
+static_assert(offsetof(jit_trace_boundary_metadata, body_end_ip) == 16);
+static_assert(offsetof(jit_trace_boundary_metadata, block_index) == 32);
+static_assert(offsetof(jit_trace_boundary_metadata, frame_depth) == 34);
+static_assert(offsetof(jit_trace_boundary_metadata, interpreter_terminator_pending) == 35);
+static_assert(sizeof(jit_trace_boundary_metadata) == 40);
 struct jit_common_layout {
   code_offset_t region_bytes, common_code_bytes;
   code_offset_t chain_dispatcher_offset, chain_dispatcher_size;

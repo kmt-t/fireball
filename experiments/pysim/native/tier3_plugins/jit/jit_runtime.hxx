@@ -122,6 +122,7 @@ template <jit_measurement_policy Measurement> struct jit_runtime final {
   jit_hotspot_state<profile_type> hotspots{};
   fb_native_jit_provider provider{};
   const fireball_wasm_module_execution_view_native *module_view = nullptr;
+  jit_wasm_block compile_block_storage{};
   /** @brief 保存領域内に固定状態を初期化する。 */
   jit_runtime() = default;
   /** @brief コード領域と自己参照を持つ実行状態の複製を禁止する。 */

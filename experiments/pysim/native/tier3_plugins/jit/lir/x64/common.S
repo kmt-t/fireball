@@ -55,33 +55,36 @@
 #endif
 .Lchain_dispatcher:
 fb_common_chain_dispatcher:
-  mov rax, qword ptr [FB_REL_REG + FB_TRACE_CHAIN_TARGET_OFFSET]
-  test rax, rax
-  jz .Lchain_return
+  mov eax, dword ptr [FB_REL_REG + FB_TRACE_CONST_REL_OFFSET]
+  lea rax, [FB_REL_REG + rax - FB_TRACE_BOUNDARY_METADATA_BYTES]
+  sub rax, r11
+  mov r10, qword ptr [rax + FB_TRACE_EXIT_NEXT_BLOCK_OFFSET]
+  test r10, r10
+  jz .Lchain_return_exit
+  movzx r10d, byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET]
+  cmp r10d, FB_TRACE_CACHE_CAPACITY
+  jae .Lchain_return_exit
 
-  /* A direct edge enters a different loader block without an Interpreter
-   * boundary, so publish its static block index before the tail jump. */
+  movsxd r11, dword ptr [FB_REL_REG + FB_TRACE_COMMON_RELATIVE_OFFSET]
+  add r11, FB_REL_REG
+  mov r8, qword ptr [r11 + FB_TRACE_OFFSETS_PTR_OFFSET]
+  movzx r10d, word ptr [r8 + r10 * 2]
+  lea r11, [r11 + r10 + FB_TRACE_HEADER_BYTES]
+  cmp byte ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_EXIT_KIND_OFFSET)], 1
+  je .Lchain_return_exit
+
+  mov rax, r11
   movzx r10d, word ptr [rax - (FB_TRACE_HEADER_BYTES - FB_TRACE_BLOCK_INDEX_OFFSET)]
-  cmp r10w, -1
-  je .Lchain_keep_block_index
   mov word ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET], r10w
-.Lchain_keep_block_index:
-
-  /* chain_target_address is the target body address. Recover its header,
-   * resolve the header-relative constant-pool offset, then enter the body. */
   mov r10d, dword ptr [rax - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
   lea FB_REL_REG, [rax + r10 - FB_TRACE_HEADER_BYTES]
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
   add FB_REL_REG, 4
   jmp fb_common_trace_call
 
-.Lchain_return:
-  /* Only the unlinked terminal path publishes its footer and terminal opcode
-   * PC. The bool return marks normal completion; lookup never walks the chain. */
-  mov eax, dword ptr [FB_REL_REG + FB_TRACE_CONST_REL_OFFSET]
-  lea rax, [FB_REL_REG + rax - FB_TRACE_BOUNDARY_METADATA_BYTES]
+.Lchain_return_exit:
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], rax
-  mov edx, dword ptr [rax]
+  mov edx, dword ptr [rax + FB_TRACE_EXIT_BODY_END_IP_OFFSET]
   mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], edx
   add rsp, 8
   pop r12
@@ -116,6 +119,7 @@ fb_common_trace_call:
   jne .Ltrace_abort
   test dword ptr [FB_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], FB_CPS_EXIT_MASK
   jne .Ltrace_abort
+  mov r11d, eax
   mov FB_REL_REG, qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET]
   movsxd r10, dword ptr [FB_REL_REG]
   add FB_REL_REG, r10

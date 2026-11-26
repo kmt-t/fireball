@@ -50,7 +50,7 @@ Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索�
 
 ### コンテキストと PIC 契約
 
-- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と `br_if` は Interpreter CPS ハンドラが処理し、`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に CPS exit する）。
+- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と関数内 `br_if`（`result_words == 0`）は trace 内で分岐判定して 2 出口チェインへ接続でき、関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラが処理する。`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に CPS exit する）。
 - **リニアメモリビュー**: 借用ホスト基点とサイズは `execution_context` の `+0x60` と `+0x68` に配置する。
 - **位置独立コード（`{PositionIndependentCode}`）**: <!-- definition: {PositionIndependentCode} --> 共通 chain dispatcher は `lir/x64/common.S` から生成し、trace ヘッダの `common_code_relative` で相対参照する。共通コード領域には Runtime API 関数ポインタ表への 8 バイト借用ポインタだけを置き、trace にはテーブル添字のみを埋め込む（GOT/PLT や絶対アドレスを埋め込まない）。
 
@@ -77,14 +77,14 @@ x64 の常駐トレースヘッダ（32 バイト）のオフセット定義を�
 | `+0x15` | `chain_words` | 1 バイト | chain 全体が必要とする最大スタックワード数 |
 | `+0x16` | `chain_body_count` | 1 バイト | root から終端までに含む trace body 数 |
 | `+0x17` | `frame_depth` | 1 バイト | ブロック開始位置の制御フレーム深さ |
-| `+0x18` | `exit_kind` | 1 バイト | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending） |
+| `+0x18` | `exit_kind` | 1 バイト | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
 | `+0x19` | 予約 | 1 バイト | 2 バイト境界パディング |
 | `+0x1A` | `block_index` | 2 バイト | Loader の `block_index_t`（`0xFFFF` は無効） |
 | `+0x1C` | `const_rel_offset` | 4 バイト | ヘッダ先頭から trace 定数領域先頭までの符号なし相対オフセット |
 
 #### 境界メタデータと Runtime API 記録
 
-- **境界メタデータ（20 バイト）**: trace 末尾と定数プールの間に配置する。詳細は [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) を正本とする。
+- **境界メタデータ（40 バイト、branch 時は 2 出口計 80 バイト）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) を正本とする。
 - **Runtime API 記録形式**: `u8 slot`, `u8 即値個数`, `u8 即値幅和`, `u32 code_ip_t`, `即値列`, `u32 再開位置`（注釈プールオフセット）の順に並ぶ。終端 API 記録では先頭即値に命令の注釈開始位置、末尾に実行後の再開位置を置く。
 - **チェイン時の制御受け渡し**: 共通 chain dispatcher は連結先の `const_rel_offset` から `rel` を初期化して tail-jump する。未接続時は境界メタデータポインタを `execution_context.rel` に、再開 IP を `execution_context.ip` に設定して `true` で戻る。
 

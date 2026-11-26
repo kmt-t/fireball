@@ -29,6 +29,8 @@ struct fb_native_execution_extension {
 // Metadata published through execution_context.rel after a JIT trace reaches
 // an unlinked chain end. The Interpreter consumes it after a true return.
 struct fb_native_jit_trace_exit {
+  const void *next_block;
+  const std::uint8_t *interpreter_rel;
   code_ip_t body_end_ip;
   wasm_pc_t next_pc;
   wasm_pc_t loops_to;
@@ -51,12 +53,16 @@ enum fb_native_jit_trace_exit_kind : std::uint8_t {
   // The trace returns, and the Interpreter executes the unexecuted opcode at body_end_ip
   // (if, br, br_if, or a backward br) through its CPS handler.
   FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING = 2,
+  // The trace executed if or br_if and has two exit records: [1] taken/then at -80, [0]
+  // fallthrough/else at -40.
+  FB_NATIVE_JIT_TRACE_BRANCH = 3,
 };
 
-static_assert(sizeof(fb_native_jit_trace_exit) == 20);
+static_assert(sizeof(fb_native_jit_trace_exit) == 40);
 
-// Header at the start of every resident trace blob, read by the Interpreter when a block record names its slot.
-// Its layout is fixed by the JIT compiler (jit_trace_header is an alias of this struct).
+// Header at the start of every resident trace blob, read by the Interpreter when a block record
+// names its slot. Its layout is fixed by the JIT compiler (jit_trace_header is an alias of this
+// struct).
 struct fb_native_jit_trace_header {
   std::uint64_t chain_target_address;
   std::int32_t common_code_relative;

@@ -74,7 +74,7 @@ flowchart TD
 | 命令分類 | lower 方針 | 継続・終了動作 |
 | :--- | :--- | :--- |
 | **構文デリミタ**（`block`, `loop`, `else`, `end`） | 機械語を生成しない（0 バイト）。 | Loader の静的メタデータで解決する。 |
-| **条件分岐**（`if`, `br_if`） | trace に含めず直前で終了する。 | `exit_kind` と `interpreter_terminator_pending = 1` を設定し、Interpreter CPS ハンドラへ委譲する（直接 chain しない）。 |
+| **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として `common.S` で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `br` 位置で CPS exit する。 |
 | **関数呼出し**（`call`, `call_indirect`） | 最後の operation として出力し、直後を終端位置に記録する。 | 共通コード領域の借用テーブル経由で Tier 2 CPS ハンドラへ tail-call する（絶対アドレスを埋め込まない、chain しない）。 |
 | **直接ステンシル対象命令** | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
@@ -246,7 +246,7 @@ sequenceDiagram
 
 ### 7.4 既知の制限・未検証範囲
 
-- 直線後続と前方/後方 `br` のみをネイティブ chain 対象とし、`if`/`br_if` は Interpreter CPS へ戻すため連結の列は循環しない。
+- 直線後続、前方/後方 `br`、および関数内 `if`/`br_if`（`result_words == 0`）をネイティブ chain 対象とし、対象外の分岐は Interpreter CPS へ戻す。
 - chain 更新時の body 数・スタック要件は根から終端まで辿って求め、`FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 以下であることを `assert` する。
 - 関連検証: 直線 chain・計測（`TEST-JITR-35`, `TEST-JITR-76`, `TEST-JITR-77`）、制御境界・後方辺 yield（`TEST-JITR-63`, `TEST-JITR-67`, `TEST-JITR-69`, `TEST-JITR-73`）。
 

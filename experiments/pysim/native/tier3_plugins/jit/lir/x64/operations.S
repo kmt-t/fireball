@@ -276,71 +276,14 @@ FB_LOCAL_GET_WIDE f64, _d32, FB_INSTRUCTION_SLOT_D32
 FB_LOCAL_SET_WIDE f64, _d32, FB_INSTRUCTION_SLOT_D32
 FB_LOCAL_TEE_WIDE f64, _d32, FB_INSTRUCTION_SLOT_D32
 
-/* Call one opcode API through the common-area table; false exits the trace. */
+/* Call one opcode API through the common-area trampoline; false exits the trace. */
 .macro FB_RUNTIME_API_STENCIL name, rel_advance
 FB_STENCIL_BEGIN \name
-  movzx eax, byte ptr [FB_REL_REG]
-  mov r11, qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET]
-  movsxd r10, dword ptr [r11]
-  lea r11, [r11 + r10]
-  mov r10d, dword ptr [FB_REL_REG + 3]
-  mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], r10d
-  movsxd r10, dword ptr [r11 + FB_TRACE_COMMON_RELATIVE_OFFSET]
-  mov r11, qword ptr [r11 + r10 + FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET]
-  mov rax, qword ptr [r11 + rax * 8]
-  push FB_CTX_REG
-  push FB_IP_REG
-  push FB_SP_REG
-  push FB_REL_REG
-  sub rsp, 64
-  mov qword ptr [rsp + 32], FB_SP_REG
-  mov r11, qword ptr [FB_CTX_REG + FB_CONTEXT_LOCAL_BASE_OFFSET]
-  mov qword ptr [rsp + 40], r11
-  mov r11, qword ptr [rsp + 88]
-  mov r10, qword ptr [r11 + FB_CONTEXT_SP_OFFSET]
-  mov qword ptr [rsp + 56], r10
-  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], FB_SP_REG
-#if defined(_WIN32)
-  mov rcx, qword ptr [rsp + 88]
-  lea rdx, [rsp + 32]
-  lea r8, [rsp + 40]
-  lea r9, [FB_REL_REG + 7]
-#else
-  mov rdi, qword ptr [rsp + 88]
-  lea rsi, [rsp + 32]
-  lea rdx, [rsp + 40]
-  lea rcx, [FB_REL_REG + 7]
-#endif
-  call rax
-  mov r11, qword ptr [rsp + 88]
-  mov r10, qword ptr [rsp + 40]
-  mov qword ptr [r11 + FB_CONTEXT_LOCAL_BASE_OFFSET], r10
-  test al, al
-  FB_LOCAL_BRANCH_REL8 0x74, .Lruntime_api_abort_sync\@
-  mov r10, qword ptr [rsp + 56]
-  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], r10
-  xor r8d, r8d
-  FB_LOCAL_BRANCH_REL8 0xeb, .Lruntime_api_exit\@
-.Lruntime_api_abort_sync\@:
-  mov r10, qword ptr [rsp + 32]
-  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], r10
-  mov r8d, 1
-.Lruntime_api_exit\@:
-  mov r10, qword ptr [rsp + 32]
-  mov r11, qword ptr [rsp + 64]
-  movzx eax, byte ptr [r11 + 2]
-  lea r11, [r11 + rax + 7]
-  add rsp, 64
-  pop FB_REL_REG
-  pop FB_SP_REG
-  pop FB_IP_REG
-  pop FB_CTX_REG
-  mov FB_SP_REG, r10
-  mov FB_REL_REG, r11
-  test r8d, r8d
-  FB_LOCAL_BRANCH_REL8 0x75, .Lruntime_api_abort\@
-  FB_LOCAL_BRANCH_REL8 0xeb, .Lruntime_api_continue\@
-.Lruntime_api_abort\@:
+  mov r11, r13
+  lea r10, [r13 + FB_TRACE_RUNTIME_API_HELPER_OFFSET]
+  call r10
+  test eax, eax
+  FB_LOCAL_BRANCH_REL8 0x74, .Lruntime_api_continue\@
   FB_SLOT_MARK fb_jit_abort_slot__\name, 0xe9
 .Lruntime_api_continue\@:
   FB_STENCIL_END \name
@@ -348,25 +291,117 @@ FB_STENCIL_BEGIN \name
 
 FB_RUNTIME_API_STENCIL fb_stencil_runtime_api, 12
 
-/* Tail-call one Interpreter CPS call handler through the borrowed function table. */
+/* Tail-call one Interpreter CPS call handler through the common-area trampoline. */
 FB_STENCIL_BEGIN fb_stencil_cps_call
-  movzx eax, byte ptr [FB_REL_REG]
-  mov r11, qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET]
-  movsxd r10, dword ptr [r11]
-  lea r11, [r11 + r10]
-  movsxd r10, dword ptr [r11 + FB_TRACE_COMMON_RELATIVE_OFFSET]
-  lea r11, [r11 + r10 + FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET]
-  mov r11, qword ptr [r11]
-  mov rax, qword ptr [r11 + rax * 8]
-  mov r10d, dword ptr [FB_REL_REG + 3]
-  lea FB_IP_REG, [FB_IP_REG + r10]
-  lea FB_REL_REG, [FB_REL_REG + 7]
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
-  /* Discard the call-to-body return slot and the wrapper's alignment slot. */
-  add rsp, 16
-  pop r12
-  jmp rax
+  mov r11, r13
+  lea r10, [r13 + FB_TRACE_CPS_CALL_HELPER_OFFSET]
+  jmp r10
 FB_STENCIL_END fb_stencil_cps_call
+
+/* Shared linear memory load/store stencils calling common-area helpers. */
+.macro FB_MEMORY_HELPER_STENCIL name, helper_offset
+FB_STENCIL_BEGIN \name
+  .byte 0xb8
+  FB_PATCH_SLOT_4 \name
+  lea r11, [r13 + \helper_offset]
+  call r11
+  test eax, eax
+  FB_LOCAL_BRANCH_REL8 0x74, .Lmem_continue\@
+  FB_SLOT_MARK fb_jit_abort_slot__\name, 0xe9
+.Lmem_continue\@:
+FB_STENCIL_END \name
+.endm
+
+FB_MEMORY_HELPER_STENCIL fb_stencil_i32_load, FB_TRACE_I32_LOAD_HELPER_OFFSET
+FB_MEMORY_HELPER_STENCIL fb_stencil_f64_load, FB_TRACE_F64_LOAD_HELPER_OFFSET
+FB_MEMORY_HELPER_STENCIL fb_stencil_i32_store, FB_TRACE_I32_STORE_HELPER_OFFSET
+FB_MEMORY_HELPER_STENCIL fb_stencil_f64_store, FB_TRACE_F64_STORE_HELPER_OFFSET
+
+/* Direct f64 math, conversion, and IEEE 754 comparison stencils. */
+FB_STENCIL_BEGIN fb_stencil_f64_neg
+  xor byte ptr [FB_SP_REG - 1], 0x80
+FB_STENCIL_END fb_stencil_f64_neg
+
+FB_STENCIL_BEGIN fb_stencil_f64_abs
+  and byte ptr [FB_SP_REG - 1], 0x7f
+FB_STENCIL_END fb_stencil_f64_abs
+
+FB_STENCIL_BEGIN fb_stencil_f64_sqrt
+  sqrtsd xmm0, qword ptr [FB_SP_REG - 8]
+  movsd qword ptr [FB_SP_REG - 8], xmm0
+FB_STENCIL_END fb_stencil_f64_sqrt
+
+FB_STENCIL_BEGIN fb_stencil_f64_convert_i32_s
+  movsxd rax, dword ptr [FB_SP_REG - 4]
+  cvtsi2sd xmm0, rax
+  movsd qword ptr [FB_SP_REG - 4], xmm0
+  add FB_SP_REG, 4
+FB_STENCIL_END fb_stencil_f64_convert_i32_s
+
+FB_STENCIL_BEGIN fb_stencil_f64_convert_i32_u
+  mov eax, dword ptr [FB_SP_REG - 4]
+  cvtsi2sd xmm0, rax
+  movsd qword ptr [FB_SP_REG - 4], xmm0
+  add FB_SP_REG, 4
+FB_STENCIL_END fb_stencil_f64_convert_i32_u
+
+FB_STENCIL_BEGIN fb_stencil_f64_eq
+  movsd xmm0, qword ptr [FB_SP_REG - 16]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 8]
+  sete al
+  setnp r10b
+  and al, r10b
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_eq
+
+FB_STENCIL_BEGIN fb_stencil_f64_ne
+  movsd xmm0, qword ptr [FB_SP_REG - 16]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 8]
+  setne al
+  setp r10b
+  or al, r10b
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_ne
+
+FB_STENCIL_BEGIN fb_stencil_f64_lt
+  movsd xmm0, qword ptr [FB_SP_REG - 8]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 16]
+  seta al
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_lt
+
+FB_STENCIL_BEGIN fb_stencil_f64_gt
+  movsd xmm0, qword ptr [FB_SP_REG - 16]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 8]
+  seta al
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_gt
+
+FB_STENCIL_BEGIN fb_stencil_f64_le
+  movsd xmm0, qword ptr [FB_SP_REG - 8]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 16]
+  setae al
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_le
+
+FB_STENCIL_BEGIN fb_stencil_f64_ge
+  movsd xmm0, qword ptr [FB_SP_REG - 16]
+  ucomisd xmm0, qword ptr [FB_SP_REG - 8]
+  setae al
+  movzx eax, al
+  mov dword ptr [FB_SP_REG - 16], eax
+  sub FB_SP_REG, 12
+FB_STENCIL_END fb_stencil_f64_ge
 
 
 /* Forward br, stack move. A stack word is one 32-bit slot. The top result words move to the target

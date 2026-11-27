@@ -117,40 +117,9 @@ FB_TRACE_END fb_trace_return_abort"""
 
 
 def optimized_assembly_source(role: str, source: Path, directory: Path) -> Path:
-    """Apply stencil-layout optimizations without editing the hand-authored LIR."""
-    if role not in ("operations", "trace"):
-        return source
-    if role == "trace":
-        # The trace return stubs are hand-written as plain `ret`: the wrapper decides the
-        # outcome from execution_context, so the abort stub needs no link slot.
-        return source
-
-    text = source.read_text(encoding="utf-8")
-    if role == "operations":
-        pattern = re.compile(
-            r"/\* Call one opcode API through the common-area table; false exits the trace\. \*/\n"
-            r".*?(?=\n\n/\* Tail-call one Interpreter CPS call handler)",
-            re.DOTALL,
-        )
-        text, replacements = pattern.subn(
-            lambda _match: RUNTIME_API_STENCIL_OPTIMIZATION, text, count=1
-        )
-    else:
-        pattern = re.compile(
-            r"FB_TRACE_BEGIN fb_trace_return_abort\n.*?FB_TRACE_END fb_trace_return_abort",
-            re.DOTALL,
-        )
-        text, replacements = pattern.subn(
-            lambda _match: TRACE_ABORT_STENCIL_OPTIMIZATION, text, count=1
-        )
-    if replacements != 1:
-        raise GenerationError(
-            f"{role} stencil source did not contain its expected optimization anchor"
-        )
-
-    optimized_source = directory / f"{source.stem}.optimized.S"
-    optimized_source.write_text(text, encoding="utf-8")
-    return optimized_source
+    """Return the assembly source path directly without rewriting LIR stencils."""
+    del role, directory
+    return source
 
 
 def repo_root() -> Path:
@@ -178,6 +147,8 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         context_call_frame_base,
         frame_operand_stack_base,
         context_current_block,
+        linear_memory_host_base,
+        linear_memory_size,
     ) = abi
     config = runpy.run_path(str(config_path))
     api_table_pointer_offset = (
@@ -185,6 +156,12 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         + config["JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES"]
     )
     trace_offsets_pointer_offset = api_table_pointer_offset + 8
+    runtime_api_helper_offset = 384
+    cps_call_helper_offset = 576
+    i32_load_helper_offset = 640
+    f64_load_helper_offset = 704
+    i32_store_helper_offset = 768
+    f64_store_helper_offset = 832
     if role == "operations":
         return {
             "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,
@@ -193,6 +170,12 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_CONTEXT_RUNTIME_FLAGS_OFFSET": context_flags,
             "FB_TRACE_COMMON_RELATIVE_OFFSET": common_relative,
             "FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET": api_table_pointer_offset,
+            "FB_TRACE_RUNTIME_API_HELPER_OFFSET": runtime_api_helper_offset,
+            "FB_TRACE_CPS_CALL_HELPER_OFFSET": cps_call_helper_offset,
+            "FB_TRACE_I32_LOAD_HELPER_OFFSET": i32_load_helper_offset,
+            "FB_TRACE_F64_LOAD_HELPER_OFFSET": f64_load_helper_offset,
+            "FB_TRACE_I32_STORE_HELPER_OFFSET": i32_store_helper_offset,
+            "FB_TRACE_F64_STORE_HELPER_OFFSET": f64_store_helper_offset,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CPS_EXIT_MASK": 0xF00,
         }
@@ -224,6 +207,17 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_EXIT_KIND_OFFSET": trace_exit_kind,
             "FB_BLOCK_JIT_REF_OFFSET": block_jit_ref,
             "FB_TRACE_OFFSETS_PTR_OFFSET": trace_offsets_pointer_offset,
+            "FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET": api_table_pointer_offset,
+            "FB_TRACE_RUNTIME_API_HELPER_OFFSET": runtime_api_helper_offset,
+            "FB_TRACE_CPS_CALL_HELPER_OFFSET": cps_call_helper_offset,
+            "FB_TRACE_I32_LOAD_HELPER_OFFSET": i32_load_helper_offset,
+            "FB_TRACE_F64_LOAD_HELPER_OFFSET": f64_load_helper_offset,
+            "FB_TRACE_I32_STORE_HELPER_OFFSET": i32_store_helper_offset,
+            "FB_TRACE_F64_STORE_HELPER_OFFSET": f64_store_helper_offset,
+            "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,
+            "FB_CONTEXT_SP_OFFSET": context_sp,
+            "FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET": linear_memory_host_base,
+            "FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET": linear_memory_size,
             "FB_TRACE_CACHE_CAPACITY": config["JIT_CACHE_TOTAL_ENTRY_CAPACITY"],
             "FB_CONTEXT_TRAP_CODE_OFFSET": trap_code,
             "FB_CONTEXT_RUNTIME_FLAGS_OFFSET": context_flags,
@@ -234,7 +228,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
 
 
 ABI_SECTION = ".fb_abi"
-ABI_FIELD_COUNT = 19
+ABI_FIELD_COUNT = 21
 
 
 def compile_abi_probe(clang: str, target: str | None, directory: Path) -> tuple[int, ...]:

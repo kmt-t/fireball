@@ -113,9 +113,8 @@ extern "C" int fb_jit_common_install(fireball::executable_memory *memory, code_o
 int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                           const fireball::jit_compile_result *r, wasm_pc_t head_pc,
                           frame_depth_t frame_depth, block_index_t block_index,
-                          code_ip_t body_end_ip, wasm_pc_t next_pc, wasm_pc_t loops_to,
-                          block_index_t next_block_index, std::uint8_t *output,
-                          code_offset_t capacity) {
+                          code_ip_t body_end_ip, block_index_t next_block_index,
+                          std::uint8_t *output, code_offset_t capacity) {
   using namespace fireball;
   if (body == nullptr || r == nullptr || output == nullptr ||
       capacity < header_bytes + kTraceBoundaryMetadataBytes || bytes > capacity - header_bytes) {
@@ -160,36 +159,30 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                                                      metadata_offset) = {nullptr,
                                                                          nullptr,
                                                                          trace_body_end_ip,
-                                                                         next_pc,
-                                                                         loops_to,
                                                                          r->interpreter_rel_bytes,
                                                                          r->taken_block_index,
+                                                                         block_index,
                                                                          frame_depth,
-                                                                         0,
                                                                          0};
     *reinterpret_cast<jit_trace_boundary_metadata *>(
         output + metadata_offset + kTraceBoundaryMetadataBytes) = {nullptr,
                                                                    nullptr,
                                                                    trace_body_end_ip,
-                                                                   next_pc,
-                                                                   loops_to,
                                                                    r->interpreter_rel_bytes,
                                                                    r->fallthrough_block_index,
+                                                                   block_index,
                                                                    frame_depth,
-                                                                   0,
                                                                    0};
   } else {
     *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
         nullptr,
         nullptr,
         trace_body_end_ip,
-        next_pc,
-        loops_to,
         r->interpreter_rel_bytes,
         next_block_index,
+        block_index,
         frame_depth,
-        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING),
-        0};
+        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING)};
   }
   return 1;
 }
@@ -217,8 +210,7 @@ extern "C" int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::
                                                   block->interpreter_annotation_byte_offset);
   }
   return build_trace(body, result.body_bytes, &result, block->head_pc, block->frame_depth,
-                     block->block_index, block_end, block->next_pc, block->loops_to,
-                     block->next_block_index, output, capacity)
+                     block->block_index, block_end, block->next_block_index, output, capacity)
              ? 1
              : -1;
 }

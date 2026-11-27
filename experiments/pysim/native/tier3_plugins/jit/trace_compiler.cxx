@@ -687,17 +687,22 @@ enum class direct_stencil_kind : std::uint8_t { none, asm_stencil, trace_stencil
 struct direct_binary_entry {
   direct_stencil_kind kind = direct_stencil_kind::none;
   std::uint8_t width = 0;
+  std::uint8_t out_width = 0;
   const asm_generated::stencil_range *asm_range = nullptr;
   const generated::stencil_range *gen_range = nullptr;
 };
 
 constexpr std::array<direct_binary_entry, 256> make_direct_binary_table() {
   std::array<direct_binary_entry, 256> t{};
-  auto set_asm = [&](int op, std::uint8_t width, const asm_generated::stencil_range &r) {
-    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::asm_stencil, width, &r, nullptr};
+  auto set_asm = [&](int op, std::uint8_t width, const asm_generated::stencil_range &r,
+                     std::uint8_t out_width = 0) {
+    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::asm_stencil, width,
+                                       out_width == 0 ? width : out_width, &r, nullptr};
   };
-  auto set_gen = [&](int op, std::uint8_t width, const generated::stencil_range &r) {
-    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::trace_stencil, width, nullptr, &r};
+  auto set_gen = [&](int op, std::uint8_t width, const generated::stencil_range &r,
+                     std::uint8_t out_width = 0) {
+    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::trace_stencil, width,
+                                       out_width == 0 ? width : out_width, nullptr, &r};
   };
   set_asm(kI32Add, 1, asm_generated::i32_add);
   set_asm(kI32Sub, 1, asm_generated::i32_sub);
@@ -733,6 +738,12 @@ constexpr std::array<direct_binary_entry, 256> make_direct_binary_table() {
   set_gen(kF64Sub, 2, generated::f64_sub);
   set_gen(kF64Mul, 2, generated::f64_mul);
   set_gen(kF64Div, 2, generated::f64_div);
+  set_asm(kF64Eq, 2, asm_generated::f64_eq, 1);
+  set_asm(kF64Ne, 2, asm_generated::f64_ne, 1);
+  set_asm(kF64Lt, 2, asm_generated::f64_lt, 1);
+  set_asm(kF64Gt, 2, asm_generated::f64_gt, 1);
+  set_asm(kF64Le, 2, asm_generated::f64_le, 1);
+  set_asm(kF64Ge, 2, asm_generated::f64_ge, 1);
   return t;
 }
 
@@ -1684,9 +1695,24 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       builder.append_linked(get_stencil(asm_generated::i32_eqz));
       continue;
     }
+    if (opcode == kF64Abs || opcode == kF64Neg || opcode == kF64Sqrt) {
+      stack.unary(2, 2);
+      const auto &r = opcode == kF64Abs   ? asm_generated::f64_abs
+                      : opcode == kF64Neg ? asm_generated::f64_neg
+                                          : asm_generated::f64_sqrt;
+      builder.append_linked(get_stencil(r));
+      continue;
+    }
+    if (opcode == kF64ConvertI32S || opcode == kF64ConvertI32U) {
+      stack.unary(1, 2);
+      builder.append_linked(get_stencil(opcode == kF64ConvertI32S
+                                            ? asm_generated::f64_convert_i32_s
+                                            : asm_generated::f64_convert_i32_u));
+      continue;
+    }
     const auto binary = kDirectBinaryTable[opcode];
     if (binary.kind != direct_stencil_kind::none) {
-      stack.binary(binary.width);
+      stack.binary_to(binary.width, binary.out_width);
       const auto stencil = binary.kind == direct_stencil_kind::asm_stencil
                                ? get_stencil(*binary.asm_range)
                                : generated_stencil(*binary.gen_range);
@@ -1725,6 +1751,22 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       }
       sync_annotation_rel();
       operand = offset;
+      if (opcode == kI32Load || opcode == kF64Load) {
+        const operand_words_t result_words = opcode == kF64Load ? 2u : 1u;
+        stack.unary(1u, result_words);
+        builder.append_patched(
+            get_stencil(opcode == kF64Load ? asm_generated::f64_load : asm_generated::i32_load),
+            static_cast<std::uint32_t>(operand), 4);
+        continue;
+      }
+      if (opcode == kI32Store || opcode == kF64Store) {
+        const operand_words_t pop_words = opcode == kF64Store ? 3u : 2u;
+        stack.pop(pop_words);
+        builder.append_patched(
+            get_stencil(opcode == kF64Store ? asm_generated::f64_store : asm_generated::i32_store),
+            static_cast<std::uint32_t>(operand), 4);
+        continue;
+      }
     }
 
     const auto annotation_offset_64 =

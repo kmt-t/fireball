@@ -32,18 +32,16 @@ struct fb_native_jit_trace_exit {
   const void *next_block;
   const std::uint8_t *interpreter_rel;
   code_ip_t body_end_ip;
-  wasm_pc_t next_pc;
-  wasm_pc_t loops_to;
   annotation_offset_t interpreter_rel_bytes;
   // Loader-resolved block index for next_pc; invalid when no successor exists.
   block_index_t block_index;
+  // Source block index of the trace that owns this exit (for TERMINATOR_PENDING after chaining).
+  block_index_t source_block_index;
   frame_depth_t frame_depth;
   // 1 when the Interpreter executes the opcode at body_end_ip after this trace. Written only by
   // build_trace from exit_kind. A chained trace reaches the Interpreter through this record of
   // the last trace, and its header is not reachable from the Interpreter, so the flag is kept here.
   std::uint8_t interpreter_terminator_pending;
-  // Source block index of the trace that owns this exit (for TERMINATOR_PENDING after chaining).
-  block_index_t source_block_index;
 };
 
 // How a trace ends. The compiler decides it, and the Interpreter reads it from the header.
@@ -60,7 +58,7 @@ enum fb_native_jit_trace_exit_kind : std::uint8_t {
   FB_NATIVE_JIT_TRACE_BRANCH = 3,
 };
 
-static_assert(sizeof(fb_native_jit_trace_exit) == 40);
+static_assert(sizeof(fb_native_jit_trace_exit) == 32);
 
 // Header at the start of every resident trace blob, read by the Interpreter when a block record
 // names its slot. Its layout is fixed by the JIT compiler (jit_trace_header is an alias of this

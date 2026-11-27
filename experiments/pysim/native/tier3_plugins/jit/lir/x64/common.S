@@ -3,9 +3,17 @@
 #if defined(_WIN32)
 #define FB_REL_REG r9
 #define FB_ENTRY_CTX_REG rcx
+#define FB_BODY_CTX_REG rcx
+#define FB_BODY_IP_REG rdx
+#define FB_BODY_SP_REG r8
+#define FB_BODY_REL_REG r9
 #else
 #define FB_REL_REG rcx
 #define FB_ENTRY_CTX_REG rdi
+#define FB_BODY_CTX_REG rdi
+#define FB_BODY_IP_REG rsi
+#define FB_BODY_SP_REG rdx
+#define FB_BODY_REL_REG rcx
 #endif
 #define FB_CTX_REG r12
 
@@ -96,7 +104,8 @@ fb_common_chain_dispatcher:
 #endif
 fb_common_trace_entry:
   push r12
-  sub rsp, 8
+  push r13
+  lea r13, [rip + .Lchain_dispatcher]
   mov r12, FB_ENTRY_CTX_REG
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
   movsxd rax, dword ptr [FB_REL_REG]
@@ -118,7 +127,7 @@ fb_common_trace_call:
   jmp .Lchain_dispatcher
 .Ltrace_abort:
   xor eax, eax
-  add rsp, 8
+  pop r13
   pop r12
   ret
 .org FB_TRACE_OFFSETS_PTR_OFFSET + 8
@@ -144,8 +153,137 @@ fb_common_trace_call:
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], rax
   mov edx, dword ptr [rax + FB_TRACE_EXIT_BODY_END_IP_OFFSET]
   mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], edx
-  add rsp, 8
+  pop r13
   pop r12
+  mov eax, 1
+  ret
+/* Shared Runtime API trampoline called from trace bodies with r11 = common_base. */
+.org FB_TRACE_RUNTIME_API_HELPER_OFFSET
+.Lruntime_api_helper:
+  movzx eax, byte ptr [FB_BODY_REL_REG]
+  mov r10d, dword ptr [FB_BODY_REL_REG + 3]
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_IP_OFFSET], r10d
+  mov r11, qword ptr [r11 + FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET]
+  mov rax, qword ptr [r11 + rax * 8]
+  push FB_BODY_CTX_REG
+  push FB_BODY_IP_REG
+  push FB_BODY_SP_REG
+  push FB_BODY_REL_REG
+  sub rsp, 72
+  mov qword ptr [rsp + 32], FB_BODY_SP_REG
+  mov r11, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_BASE_OFFSET]
+  mov qword ptr [rsp + 40], r11
+  mov r11, qword ptr [rsp + 96]
+  mov r10, qword ptr [r11 + FB_CONTEXT_SP_OFFSET]
+  mov qword ptr [rsp + 56], r10
+  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
+#if defined(_WIN32)
+  mov rcx, qword ptr [rsp + 96]
+  lea rdx, [rsp + 32]
+  lea r8, [rsp + 40]
+  lea r9, [FB_BODY_REL_REG + 7]
+#else
+  mov rdi, qword ptr [rsp + 96]
+  lea rsi, [rsp + 32]
+  lea rdx, [rsp + 40]
+  lea rcx, [FB_BODY_REL_REG + 7]
+#endif
+  call rax
+  mov r11, qword ptr [rsp + 96]
+  mov r10, qword ptr [rsp + 40]
+  mov qword ptr [r11 + FB_CONTEXT_LOCAL_BASE_OFFSET], r10
+  test al, al
+  jz .Lruntime_api_helper_abort_sync
+  mov r10, qword ptr [rsp + 56]
+  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], r10
+  xor r8d, r8d
+  jmp .Lruntime_api_helper_exit
+.Lruntime_api_helper_abort_sync:
+  mov r10, qword ptr [rsp + 32]
+  mov qword ptr [r11 + FB_CONTEXT_SP_OFFSET], r10
+  mov r8d, 1
+.Lruntime_api_helper_exit:
+  mov r10, qword ptr [rsp + 32]
+  mov r11, qword ptr [rsp + 72]
+  movzx eax, byte ptr [r11 + 2]
+  lea r11, [r11 + rax + 7]
+  mov eax, r8d
+  add rsp, 72
+  pop FB_BODY_REL_REG
+  pop FB_BODY_SP_REG
+  pop FB_BODY_IP_REG
+  pop FB_BODY_CTX_REG
+  mov FB_BODY_SP_REG, r10
+  mov FB_BODY_REL_REG, r11
+  ret
+/* Shared CPS call trampoline called from trace bodies with r11 = common_base. */
+.org FB_TRACE_CPS_CALL_HELPER_OFFSET
+.L_cps_call_helper:
+  movzx eax, byte ptr [FB_BODY_REL_REG]
+  mov r11, qword ptr [r11 + FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET]
+  mov rax, qword ptr [r11 + rax * 8]
+  mov r10d, dword ptr [FB_BODY_REL_REG + 3]
+  lea FB_BODY_IP_REG, [FB_BODY_IP_REG + r10]
+  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + 7]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
+  add rsp, 8
+  pop r13
+  pop r12
+  jmp rax
+/* Shared linear memory load/store helpers with rax = offset (uint32 zero-extended). */
+.org FB_TRACE_I32_LOAD_HELPER_OFFSET
+.L_i32_load_helper:
+  mov r10d, dword ptr [FB_BODY_SP_REG - 4]
+  add rax, r10
+  lea r10, [rax + 4]
+  cmp r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET]
+  ja .L_mem_trap
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET]
+  mov r10d, dword ptr [r10 + rax]
+  mov dword ptr [FB_BODY_SP_REG - 4], r10d
+  xor eax, eax
+  ret
+.org FB_TRACE_F64_LOAD_HELPER_OFFSET
+.L_f64_load_helper:
+  mov r10d, dword ptr [FB_BODY_SP_REG - 4]
+  add rax, r10
+  lea r10, [rax + 8]
+  cmp r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET]
+  ja .L_mem_trap
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET]
+  mov r10, qword ptr [r10 + rax]
+  mov qword ptr [FB_BODY_SP_REG - 4], r10
+  add FB_BODY_SP_REG, 4
+  xor eax, eax
+  ret
+.org FB_TRACE_I32_STORE_HELPER_OFFSET
+.L_i32_store_helper:
+  mov r10d, dword ptr [FB_BODY_SP_REG - 8]
+  add rax, r10
+  lea r10, [rax + 4]
+  cmp r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET]
+  ja .L_mem_trap
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET]
+  mov r11d, dword ptr [FB_BODY_SP_REG - 4]
+  mov dword ptr [r10 + rax], r11d
+  sub FB_BODY_SP_REG, 8
+  xor eax, eax
+  ret
+.org FB_TRACE_F64_STORE_HELPER_OFFSET
+.L_f64_store_helper:
+  mov r10d, dword ptr [FB_BODY_SP_REG - 12]
+  add rax, r10
+  lea r10, [rax + 8]
+  cmp r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET]
+  ja .L_mem_trap
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET]
+  mov r11, qword ptr [FB_BODY_SP_REG - 8]
+  mov qword ptr [r10 + rax], r11
+  sub FB_BODY_SP_REG, 12
+  xor eax, eax
+  ret
+.L_mem_trap:
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_TRAP_CODE_OFFSET], 13
   mov eax, 1
   ret
 #if !defined(_WIN32)

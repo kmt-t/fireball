@@ -244,8 +244,6 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
                                      : source_fn.interpreter_annotation_pool +
                                            target_block.interpreter_annotation_byte_offset;
       exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
-      exits[b].next_pc = target_block.next_pc;
-      exits[b].loops_to = target_block.loops_to;
       exits[b].frame_depth = target_block.frame_depth;
       exits[b].interpreter_terminator_pending = 0;
       exits[b].source_block_index = block_index;
@@ -888,7 +886,7 @@ int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtim
 namespace {
 constexpr float kOfflineLoopScale = 8.0f;
 constexpr float kOfflineMaxFreq = 1.0e12f;
-constexpr std::uint32_t kOfflineCacheBudgetBytes = 5200u;
+constexpr std::uint32_t kOfflineCacheBudgetBytes = 5600u;
 
 inline float pow_loop_scale(std::uint8_t depth) {
   float f = 1.0f;
@@ -1073,8 +1071,7 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         }
       }
     }
-    est_bytes[i] = static_cast<std::uint16_t>(24u + op_count * 26u + (has_cond ? 88u : 48u) +
-                                              (has_call ? 32u : 0u));
+    est_bytes[i] = static_cast<std::uint16_t>(24u + op_count * 15u + (has_cond ? 64u : 32u));
     block_flags[i] = static_cast<std::uint8_t>(has_call ? 1u : 0u);
   }
 
@@ -1173,11 +1170,16 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
     priority[i] = 0.0f;
     const auto &b = module_view->blocks[i];
     const auto &fn = module_view->functions[b.function_index];
-    if (b.byte_span < 2 || fn.code == nullptr) {
+    if (b.byte_span == 0 || fn.code == nullptr) {
       continue;
     }
     const auto start = b.head_pc - fn.code_pc_offset;
-    if (!fireball::opcode_is_block_body(fn.code[start])) {
+    const auto start_op = fn.code[start];
+    const bool is_structural_or_control =
+        start_op == kBlock || start_op == kLoop || start_op == kElse || start_op == kEnd ||
+        start_op == kCall || start_op == kBr || start_op == kBrIf || start_op == kIf ||
+        start_op == kReturn;
+    if (!fireball::opcode_is_block_body(start_op) && !is_structural_or_control) {
       continue;
     }
     fireball::jit_wasm_block storage{};
@@ -1189,10 +1191,10 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
     }
     const bool has_call = (block_flags[i] & 1u) != 0;
     if (b.byte_span >= 4 && sc > 0) {
-      const float call_factor = has_call ? 0.6f : 1.0f;
+      const float call_factor = has_call ? 0.8f : 1.0f;
       priority[i] = (gf * static_cast<float>(sc) * call_factor) / static_cast<float>(est_bytes[i]);
       sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
-    } else if (!has_call && (loop_depth[i] >= 1 || func_freq[b.function_index] >= kOfflineLoopScale)) {
+    } else if (loop_depth[i] >= 1 || func_freq[b.function_index] >= kOfflineLoopScale) {
       priority[i] = (gf * 2.0f) / static_cast<float>(est_bytes[i]);
       sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
     }

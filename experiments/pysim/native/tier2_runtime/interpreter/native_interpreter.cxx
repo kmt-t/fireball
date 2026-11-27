@@ -1122,7 +1122,6 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   [[maybe_unused]] const auto &source_block = module->blocks[block_index];
   // The trace is compiled for this block, so its frame depth equals the block's frame depth.
   assert(header->frame_depth == source_block.frame_depth);
-  assert(exit_kind == FB_NATIVE_JIT_TRACE_BRANCH || source_block.next_pc == trace_exit->next_pc);
   assert(exit_kind == FB_NATIVE_JIT_TRACE_BRANCH ||
          source_block.next_block_index == trace_exit->block_index);
   assert(trace_exit->block_index == kNoBlockIndex || trace_exit->block_index < module->block_count);
@@ -1136,8 +1135,8 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   assert(context.code_size == frame.function_view->code_size);
   context.runtime_flags &= ~fb_native_cps_exit_mask;
   // Control Runtime APIs consume the loader's static edge for this block.
-  frame.boundary_next_pc = trace_exit->next_pc;
-  frame.boundary_loops_to = trace_exit->loops_to;
+  frame.boundary_next_pc = source_block.next_pc;
+  frame.boundary_loops_to = source_block.loops_to;
   // complete() clears kRelCursorReadyFlag, so the rel after a function completion is not reused.
   context.rel = rel;
   if (exit_kind == FB_NATIVE_JIT_TRACE_CALL_CPS) {
@@ -1191,22 +1190,26 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   assert(completed_block.function_index == current_frame.function_view->function_index);
   assert(completed_trace_exit->block_index == kNoBlockIndex ||
          completed_trace_exit->block_index < module->block_count);
-  current_frame.boundary_next_pc = completed_trace_exit->next_pc;
-  current_frame.boundary_loops_to = completed_trace_exit->loops_to;
   // The Interpreter CPS handler still needs the source block for an unexecuted
   // control or call terminator after the trace has returned. The compiler decided this.
   if (completed_trace_exit->interpreter_terminator_pending == 0) {
     context.current_block_index = completed_trace_exit->block_index;
-    context.current_block = completed_trace_exit->next_block != nullptr
-                                ? static_cast<const fireball_wasm_block_execution_view_native *>(
-                                      completed_trace_exit->next_block)
-                                : (completed_trace_exit->block_index < module->block_count
-                                       ? &module->blocks[completed_trace_exit->block_index]
-                                       : nullptr);
+    const auto *next_block =
+        completed_trace_exit->next_block != nullptr
+            ? static_cast<const fireball_wasm_block_execution_view_native *>(
+                  completed_trace_exit->next_block)
+            : (completed_trace_exit->block_index < module->block_count
+                   ? &module->blocks[completed_trace_exit->block_index]
+                   : nullptr);
+    context.current_block = next_block;
+    current_frame.boundary_next_pc = next_block != nullptr ? next_block->next_pc : kSentinel;
+    current_frame.boundary_loops_to = next_block != nullptr ? next_block->loops_to : kSentinel;
   } else {
     assert(completed_trace_exit->source_block_index < module->block_count);
     context.current_block_index = completed_trace_exit->source_block_index;
     context.current_block = &module->blocks[completed_trace_exit->source_block_index];
+    current_frame.boundary_next_pc = completed_block.next_pc;
+    current_frame.boundary_loops_to = completed_block.loops_to;
   }
   dispatch_rel = completed_trace_exit->interpreter_rel;
   context.rel = dispatch_rel;
@@ -1346,7 +1349,6 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
           block_reference = context.current_block->jit_cache_reference;
           if (block_reference != FB_NATIVE_JIT_NO_TRACE_OBSERVED &&
               block_reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED) {
-            assert(fireball::opcode_is_block_body(context.code[ip]));
             executed_bodies = execute_jit_trace<CollectStats, WithExtension, ResultType>(
                 state, frame, block_index, pc, block_reference, dispatch_rel);
           }
@@ -1368,9 +1370,13 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
              (frame.function_view->module_view != nullptr &&
               block_index < frame.function_view->module_view->block_count));
       [[maybe_unused]] bool observed_interpreter_body = false;
-      if constexpr (WithExtension || WithJit) {
+      [[maybe_unused]] bool observed_jit_head = false;
+      if constexpr (WithExtension) {
         observed_interpreter_body = block_head && executed_bodies == 0 &&
                                     fireball::opcode_is_block_body(context.code[interpreter_ip]);
+      }
+      if constexpr (WithJit) {
+        observed_jit_head = block_head && executed_bodies == 0;
       }
       const std::uint8_t *rel = dispatch_rel;
       if (executed_bodies == 0) {
@@ -1383,7 +1389,7 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
       if constexpr (WithJit) {
         // Only an OBSERVED record (a trackable head without a trace) is observed; UNOBSERVED
         // heads are not trackable, so their observation would record nothing.
-        if (observed_interpreter_body && block_reference == FB_NATIVE_JIT_NO_TRACE_OBSERVED) {
+        if (observed_jit_head && block_reference == FB_NATIVE_JIT_NO_TRACE_OBSERVED) {
           [[maybe_unused]] const auto observed =
               state.jit_provider->observe_block(state.jit_provider->owner, block_index, pc);
           assert(observed == 0 || observed == 1);

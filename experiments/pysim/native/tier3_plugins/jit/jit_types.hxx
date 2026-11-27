@@ -50,10 +50,11 @@ using jit_trace_boundary_metadata = fb_native_jit_trace_exit;
 static_assert(offsetof(jit_trace_boundary_metadata, next_block) == 0);
 static_assert(offsetof(jit_trace_boundary_metadata, interpreter_rel) == 8);
 static_assert(offsetof(jit_trace_boundary_metadata, body_end_ip) == 16);
-static_assert(offsetof(jit_trace_boundary_metadata, block_index) == 32);
-static_assert(offsetof(jit_trace_boundary_metadata, frame_depth) == 34);
-static_assert(offsetof(jit_trace_boundary_metadata, interpreter_terminator_pending) == 35);
-static_assert(sizeof(jit_trace_boundary_metadata) == 40);
+static_assert(offsetof(jit_trace_boundary_metadata, block_index) == 24);
+static_assert(offsetof(jit_trace_boundary_metadata, source_block_index) == 26);
+static_assert(offsetof(jit_trace_boundary_metadata, frame_depth) == 28);
+static_assert(offsetof(jit_trace_boundary_metadata, interpreter_terminator_pending) == 29);
+static_assert(sizeof(jit_trace_boundary_metadata) == 32);
 struct jit_common_layout {
   code_offset_t region_bytes, common_code_bytes;
   code_offset_t chain_dispatcher_offset, chain_dispatcher_size;

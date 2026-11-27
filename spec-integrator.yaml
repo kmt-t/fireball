@@ -228,7 +228,7 @@ llm_judge:
 
     - id: "redundancy_and_duplication"
       name: "Redundancy & Duplication Audit (Permit Multi-perspective Descriptions)"
-      mode: ["link_pair"]
+      mode: ["single", "link_pair"]
       enabled: true
       severity: "WARNING"
       prompt_file: "tools/spec-integrator/prompts/checks/redundancy_and_duplication.prompt"

@@ -1063,6 +1063,7 @@ class _RpnScan:
         """Scan one covered instruction. False stops the expression before this instruction."""
         opcode = instruction.opcode
         if opcode == LOCAL_GET:
+            assert instruction.operand is not None
             if self.local_layout.size_words(instruction.operand) != 1:
                 return False
             appended = self.model.push_back(
@@ -1137,6 +1138,7 @@ class _RpnScan:
             len(self.model) == 1
             and self.model[0][0] == _KIND_TEMP
             and self.covered >= 1
+            and instruction.operand is not None
             and self.local_layout.size_words(instruction.operand) == 1
         )
 
@@ -1235,6 +1237,7 @@ def _rpn_set_expression(
     code_length = instruction.end_offset - head.offset
     if code_length > 0xFF or scan.covered + 1 < _RPN_MIN_INSTRUCTIONS:
         return None
+    assert instruction.operand is not None
     target = local_layout.offset(instruction.operand)
     tail = scan.rewrite_last_op_to_local(target)
     terminal = RPN_TERMINAL_TAIL if tail else RPN_TERMINAL_END

@@ -3019,24 +3019,6 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       }
       sync_annotation_rel();
       operand = offset;
-      if (opcode == kI32Load || opcode == kF64Load) {
-        rpn.flush();
-        const operand_words_t result_words = opcode == kF64Load ? 2u : 1u;
-        stack.unary(1u, result_words);
-        builder.append_patched(
-            get_stencil(opcode == kF64Load ? asm_generated::f64_load : asm_generated::i32_load),
-            static_cast<std::uint32_t>(operand), 4);
-        continue;
-      }
-      if (opcode == kI32Store || opcode == kF64Store) {
-        rpn.flush();
-        stack.pop(opcode == kF64Store ? 2u : 1u);
-        stack.pop(1u);
-        builder.append_patched(
-            get_stencil(opcode == kF64Store ? asm_generated::f64_store : asm_generated::i32_store),
-            static_cast<std::uint32_t>(operand), 4);
-        continue;
-      }
     }
 
     const auto annotation_offset_64 =

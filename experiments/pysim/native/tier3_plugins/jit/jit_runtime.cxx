@@ -601,17 +601,14 @@ jit_runtime<Measurement>::chain_target_header(const jit_trace_header &source) co
 template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::retire_cache_bank(std::uint32_t id) {
   assert(id < jit_cache_bank_count);
-  if constexpr (!std::is_void_v<Measurement>) {
-    invalidate_block_cache_references();
-  }
   auto &b = cache.banks[id];
   for (std::uint32_t i = 0; i < b.entry_count; ++i) {
     const auto value = b.entries[i];
     if (value.resident()) {
+      const auto evicted_block = trace_header(value)->block_index;
+      set_unreferenced_marker(evicted_block);
       if constexpr (!std::is_void_v<Measurement>) {
-        measurements.trace_evicted(trace_header(value)->block_index);
-      } else {
-        set_unreferenced_marker(trace_header(value)->block_index);
+        measurements.trace_evicted(evicted_block);
       }
     }
     b.entries[i] = jit_cache_entry{};

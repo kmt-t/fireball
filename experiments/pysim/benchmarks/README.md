@@ -6,11 +6,7 @@
 
 ## 共通環境とベンチマーク入口
 
-`experiments/pysim/benchmarks/` 配下には、リニアメモリアクセス、vMMIO アドレス変換、assembly stencil trace JITコンパイラ、JIT キャッシュ代謝（3面ローテーション）、JIT カードエイジング（キャッシュ圧迫下のコールド関数混入）、および 3D レイトレーシング Ambient Occlusion (AO-Bench) の全 6 系統のベンチマークスイートが用意されています。
-
-最新の実測値と測定条件は次のレポートに記載する。出力一致の検査と資源計測も同じレポートを参照する。
-
-👉 **[PySIM 統合ベンチマーク詳細レポート (`BENCHMARK_REPORT.md`)](BENCHMARK_REPORT.md)**
+`experiments/pysim/benchmarks/` 配下には、リニアメモリアクセス、vMMIO アドレス変換、assembly stencil trace JITコンパイラ、および 3D レイトレーシング Ambient Occlusion (AO-Bench) の全 4 系統のベンチマークスイートが用意されている。
 
 ```bash
 # uvキャッシュを一時領域へ置き、プロジェクトの .python-version / .venv を使う

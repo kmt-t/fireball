@@ -123,7 +123,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 ## 4. 動的モデル
 
 ### 4.1 アルゴリズム
-<!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} {JIT_LazyChaining} -->
+<!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
 1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した WASM コードとメタデータを復号し、操作ステンシル（または Runtime API ステンシル）を固定出力バッファへ連結する。
 2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。x64 参照構成では領域初期化時に RWX を設定し、パッチごとに権限を切り替えない。

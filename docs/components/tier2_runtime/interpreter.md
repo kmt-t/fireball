@@ -9,7 +9,6 @@
      concept: concepts/indirect_call_concept.py
      concept: concepts/bulk_memory_concept.py
      benchmark: ../../../experiments/pysim/benchmarks/interpreter/bench_fc.py
-     benchmark_record: ../../../experiments/pysim/benchmarks/BENCHMARK_REPORT.md
      test: docs/qa/tier2_runtime/interpreter_test_spec.md
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
 -->

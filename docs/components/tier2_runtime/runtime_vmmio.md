@@ -141,7 +141,7 @@ Static Devices (Stage 2) 向け。PTE には Device Type やパーミッショ�
 
 #### Stage 3 ページテーブルエントリ
 <!-- traceability: {META_Static_Resolution} {OwnershipTransfer} -->
-SHM (FC=14)、DYNAMIC (FC=13) および Passthrough (FC=15) 向け。PTEにはページ保護フラグと所有タスクIDを保持し、SHMでは別メタデータとして物理バック基点と実サイズも保持する。マップ済みページの所有者とスケジューラの現在タスクIDが異なる場合は`OWNER_MISMATCH`で遮断する（`{OwnerMismatchTrap}`）。 <!-- definition: {OwnerMismatchTrap} --> 未登録・Revoke済みページは`UNREGISTERED_PAGE`とする（`{UnregisteredPageTrap}`）。 <!-- definition: {UnregisteredPageTrap} --> Revokeまたは所有権変更時はPTEをアンマップしてTLBをフラッシュする。
+SHM (FC=14)、DYNAMIC (FC=13) および Passthrough (FC=15) 向け。PTEにはページ保護フラグと所有タスクIDを保持する（SHMの独立メタデータは `{VmmioShmDelegation}`）。マップ済みページの所有者とスケジューラの現在タスクIDが異なる場合は`OWNER_MISMATCH`で遮断する（`{OwnerMismatchTrap}`）。 <!-- definition: {OwnerMismatchTrap} --> 未登録・Revoke済みページは`UNREGISTERED_PAGE`とする（`{UnregisteredPageTrap}`）。 <!-- definition: {UnregisteredPageTrap} --> Revokeまたは所有権変更時はPTEをアンマップしてTLBをフラッシュする。
 
 FC=13のHALドライバーはゲストとして`vmmio.access`を実行しない。HALバッファプールが現在のI/Oに対応するVPN、物理ページ、ゲスト所有者をPTEメタデータで照合した後、固定スロットの境界付きviewを渡す。ゲストからのFC=13アクセスには引き続きスケジューラの現在タスクIDを照合する。
 

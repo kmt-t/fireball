@@ -157,7 +157,7 @@ Float32経路とQ8.8固定小数点経路を同じ入力で実行する。WASI `
 
 ## 4. パフォーマンスとベンチマーク
 
-参照実装のベンチマーク実行手順と計測コマンドは [`benchmarks/README.md`](benchmarks/README.md) に集約する。最新の測定結果は [`benchmarks/BENCHMARK_REPORT.md`](benchmarks/BENCHMARK_REPORT.md) を参照する。
+参照実装のベンチマーク実行手順と計測コマンドは [`benchmarks/README.md`](benchmarks/README.md) に集約する。
 
 ## 5. 実行方法
 

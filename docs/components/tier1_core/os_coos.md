@@ -159,7 +159,7 @@ flowchart TD
     RetISR -.-> YieldPoint
 ```
 
-#### CSP送受信とスケジューラ復帰の参考実装
+#### CSP送受信とスケジューラ復帰の参照実装
 <!-- traceability: {CSPCommunication} {CSP_Handoff} {GOTCHA-SCHED-01} {MainLoopReturnGuarantee} -->
 CSP送受信のコンセプトコードは [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。連続ハンドオフ上限とスケジューラへの復帰手順は [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) を正本とする。
 

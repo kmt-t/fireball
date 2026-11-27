@@ -6,12 +6,11 @@
      formal: formal/jit_hotspot_model.py
      benchmark_spec: benchmarks/jit_runtime_bench_spec.md
      benchmark: ../../../experiments/pysim/benchmarks/jit/bench_jit.py
-     benchmark_record: ../../../experiments/pysim/benchmarks/BENCHMARK_REPORT.md
      test: docs/qa/tier3_plugins/jit_runtime_test_spec.md
 -->
 
 ## 1. コンセプト
-<!-- traceability: {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} {META_AccessDictionary} {META_BinarySearch} {LowOverhead} {HistoryBuffer} {RuntimeHotspotProfiler} {GLOBAL_PeriodicTask} {Runtime_BumpAllocator} -->
+<!-- traceability: {JIT_MultiBuffer_Cache} {META_AccessDictionary} {META_BinarySearch} {LowOverhead} {RuntimeHotspotProfiler} {GLOBAL_PeriodicTask} {Runtime_BumpAllocator} -->
 
 JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 プラグインの実行拡張である。
 

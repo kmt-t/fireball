@@ -230,13 +230,35 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
       trace_output + header->const_rel_offset - sizeof(jit_trace_boundary_metadata));
   const auto &source_block = module_view->blocks[block_index];
   const auto &source_fn = module_view->functions[source_block.function_index];
+  const auto resolve_structural_successor = [&](block_index_t idx) -> block_index_t {
+    for (int hops = 0; hops < 8 && idx < module_view->block_count; ++hops) {
+      const auto &b = module_view->blocks[idx];
+      if (b.frame_depth > header->frame_depth || b.next_block_index >= module_view->block_count) {
+        break;
+      }
+      const auto &fn = module_view->functions[b.function_index];
+      if (fn.code == nullptr || b.byte_span == 0 || b.byte_span > 2) {
+        break;
+      }
+      const auto op = fn.code[b.head_pc - fn.code_pc_offset];
+      const bool is_noop_structural =
+          (op == kBlock || op == kLoop ||
+           (op == kEnd && b.byte_span == 1 && b.next_pc == b.head_pc + 1u));
+      if (!is_noop_structural) {
+        break;
+      }
+      idx = b.next_block_index;
+    }
+    return idx;
+  };
   if (header->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
     auto *exits = reinterpret_cast<jit_trace_boundary_metadata *>(
         trace_output + header->const_rel_offset - 2 * sizeof(jit_trace_boundary_metadata));
     for (int b = 0; b < 2; ++b) {
-      const auto target_idx = exits[b].block_index;
-      assert(target_idx < module_view->block_count);
+      assert(exits[b].block_index < module_view->block_count);
+      const auto target_idx = resolve_structural_successor(exits[b].block_index);
       const auto &target_block = module_view->blocks[target_idx];
+      exits[b].block_index = target_idx;
       exits[b].next_block =
           target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
       exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
@@ -249,9 +271,14 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
     if (header->exit_kind == FB_NATIVE_JIT_TRACE_NORMAL &&
         trace_exit->interpreter_terminator_pending == 0 &&
         trace_exit->block_index != jit_invalid_block_index &&
-        trace_exit->block_index < module_view->block_count &&
-        module_view->blocks[trace_exit->block_index].frame_depth <= header->frame_depth) {
-      trace_exit->next_block = &module_view->blocks[trace_exit->block_index];
+        trace_exit->block_index < module_view->block_count) {
+      const auto target_idx = resolve_structural_successor(trace_exit->block_index);
+      const auto &target_block = module_view->blocks[target_idx];
+      trace_exit->block_index = target_idx;
+      trace_exit->body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
+      trace_exit->frame_depth = target_block.frame_depth;
+      trace_exit->next_block =
+          target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
     } else {
       trace_exit->next_block = nullptr;
     }

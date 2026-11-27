@@ -1122,8 +1122,6 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   [[maybe_unused]] const auto &source_block = module->blocks[block_index];
   // The trace is compiled for this block, so its frame depth equals the block's frame depth.
   assert(header->frame_depth == source_block.frame_depth);
-  assert(exit_kind == FB_NATIVE_JIT_TRACE_BRANCH ||
-         source_block.next_block_index == trace_exit->block_index);
   assert(trace_exit->block_index == kNoBlockIndex || trace_exit->block_index < module->block_count);
   // The function entry reserved its loader-proven peak, including this trace.
   assert(header->chain_words <=

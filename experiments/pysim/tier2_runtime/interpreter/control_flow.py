@@ -871,12 +871,10 @@ def _fixed_operand_annotation_bytes(opcode: int) -> int | None:
         return 4  # signed value
     if opcode == I64_CONST:
         return 8  # signed value
-    if opcode == BR or opcode == BR_IF or opcode == IF:
-        return 4  # target block, stack base, and result width (or IF block/else)
-    if opcode == LOOP or opcode == ELSE or opcode == END:
-        return 2
+    if opcode == BR or opcode == BR_IF:
+        return 4  # target block, stack base, and result width
     if opcode == CALL or opcode == CALL_INDIRECT:
-        return 4  # function/type index and continuation block index
+        return 2  # function/type index
     if opcode == DROP or opcode == SELECT:
         return 1  # operand width, derived by stack type analysis
     return None
@@ -1510,24 +1508,6 @@ def build_interpreter_annotation_pool(
         )
         return block_index_t(block_index)
 
-    def continuation_block_index_for_offset(offset: int) -> block_index_t:
-        if offset >= len(code):
-            return block_index_t(0xFFFF)
-        from bisect import bisect_left
-
-        position = bisect_left(block_heads, offset)
-        if position < len(block_heads) and block_heads[position] == offset:
-            block_number = position
-        else:
-            assert position > 0
-            block_number = position - 1
-        block_index = block_index_base + block_number
-        require_wasm(
-            block_index < 0xFFFF,
-            "ERR_WASM_UNSUPPORTED_FEATURE: block index exceeds u16",
-        )
-        return block_index_t(block_index)
-
     def append_branch_target(function_offset: int, target_number: int) -> None:
         if control_map is None:
             target_block_index = 0xFFFF
@@ -1623,7 +1603,6 @@ def build_interpreter_annotation_pool(
             "ERR_WASM_UNSUPPORTED_FEATURE: function index exceeds u16",
         )
         append_u16(function_index)
-        append_u16(block_index_for_offset(start + instruction.end_offset))
 
     def emit_call_indirect(instruction: Instr, block_code: memoryview, start: int) -> None:
         raw_type_index, next_cursor = decode_unsigned_full(block_code, instruction.offset + 1)
@@ -1634,7 +1613,6 @@ def build_interpreter_annotation_pool(
         )
         append_u16(type_index)
         _table_index, _ = decode_unsigned_full(block_code, next_cursor)
-        append_u16(block_index_for_offset(start + instruction.end_offset))
 
     def emit_fc_prefix(instruction: Instr, block_code: memoryview, start: int) -> None:
         subopcode, cursor = decode_unsigned_full(block_code, instruction.offset + 1)
@@ -1645,32 +1623,6 @@ def build_interpreter_annotation_pool(
             _source_memory, _ = decode_unsigned_full(block_code, cursor)
         elif subopcode == FC_MEMORY_FILL:
             _memory_index, _ = decode_unsigned_full(block_code, cursor)
-
-    def emit_loop(instruction: Instr, block_code: memoryview, start: int) -> None:
-        append_u16(block_index_for_offset(start + instruction.end_offset))
-
-    def emit_if(instruction: Instr, block_code: memoryview, start: int) -> None:
-        function_offset = start + instruction.offset
-        then_target = start + instruction.end_offset
-        match = None if control_map is None else control_map.block(function_offset)
-        if match is None:
-            else_target = len(code)
-        else:
-            match_end, else_offset, _result_arity = match
-            else_target = else_offset + 1 if else_offset is not None else match_end + 1
-        append_u16(block_index_for_offset(then_target))
-        append_u16(block_index_for_offset(else_target))
-
-    def emit_else(instruction: Instr, block_code: memoryview, start: int) -> None:
-        function_offset = start + instruction.offset
-        if control_map is None:
-            target = len(code)
-        else:
-            target = control_map.else_target(function_offset)
-        append_u16(block_index_for_offset(target))
-
-    def emit_end(instruction: Instr, block_code: memoryview, start: int) -> None:
-        append_u16(continuation_block_index_for_offset(start + instruction.end_offset))
 
     def dispatch_value_annotation(
         opcode: int, instruction: Instr, block_code: memoryview, start: int
@@ -1710,14 +1662,6 @@ def build_interpreter_annotation_pool(
             emit_call_indirect(instruction, block_code, start)
         elif opcode == FC_PREFIX:
             emit_fc_prefix(instruction, block_code, start)
-        elif opcode == LOOP:
-            emit_loop(instruction, block_code, start)
-        elif opcode == IF:
-            emit_if(instruction, block_code, start)
-        elif opcode == ELSE:
-            emit_else(instruction, block_code, start)
-        elif opcode == END:
-            emit_end(instruction, block_code, start)
         elif _MEMARG_OPCODES.at(opcode):
             emit_memarg(instruction, block_code, start)
 

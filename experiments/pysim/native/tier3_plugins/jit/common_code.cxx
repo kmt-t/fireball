@@ -165,6 +165,7 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                                                                          r->interpreter_rel_bytes,
                                                                          r->taken_block_index,
                                                                          frame_depth,
+                                                                         0,
                                                                          0};
     *reinterpret_cast<jit_trace_boundary_metadata *>(
         output + metadata_offset + kTraceBoundaryMetadataBytes) = {nullptr,
@@ -175,6 +176,7 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                                                                    r->interpreter_rel_bytes,
                                                                    r->fallthrough_block_index,
                                                                    frame_depth,
+                                                                   0,
                                                                    0};
   } else {
     *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
@@ -186,7 +188,8 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
         r->interpreter_rel_bytes,
         next_block_index,
         frame_depth,
-        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING)};
+        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING),
+        0};
   }
   return 1;
 }

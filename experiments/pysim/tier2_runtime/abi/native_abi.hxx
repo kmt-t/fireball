@@ -42,6 +42,8 @@ struct fb_native_jit_trace_exit {
   // build_trace from exit_kind. A chained trace reaches the Interpreter through this record of
   // the last trace, and its header is not reachable from the Interpreter, so the flag is kept here.
   std::uint8_t interpreter_terminator_pending;
+  // Source block index of the trace that owns this exit (for TERMINATOR_PENDING after chaining).
+  block_index_t source_block_index;
 };
 
 // How a trace ends. The compiler decides it, and the Interpreter reads it from the header.

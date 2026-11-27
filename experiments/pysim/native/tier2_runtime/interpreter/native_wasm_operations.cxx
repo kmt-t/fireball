@@ -898,7 +898,8 @@ bool runtime_else(execution_context *context, const std::uint8_t *&instruction_i
                   [[maybe_unused]] std::uint32_t *&sp, [[maybe_unused]] std::uint32_t *&local_base,
                   [[maybe_unused]] const std::uint8_t *&rel) {
   auto &current = *context;
-  const auto target_block_index = static_cast<block_index_t>(read_u16(rel));
+  assert(current.current_block != nullptr);
+  const auto target_block_index = current.current_block->next_block_index;
   const auto next_ip = code_ip_for_block_index(current, target_block_index);
   instruction_ip = current.code + next_ip;
   return continue_to_block(current, next_ip, target_block_index, rel);
@@ -912,7 +913,8 @@ bool runtime_block(execution_context *context, const std::uint8_t *&instruction_
     return continue_within_block(*context, instruction_offset(*context, instruction_ip), rel);
   }
   auto &current = *context;
-  const auto target_block_index = static_cast<block_index_t>(read_u16(rel));
+  assert(current.current_block != nullptr);
+  const auto target_block_index = current.current_block->next_block_index;
   const auto next_ip = code_ip_for_block_index(current, target_block_index);
   instruction_ip = current.code + next_ip;
   return continue_to_block(current, next_ip, target_block_index, rel);
@@ -1115,12 +1117,24 @@ bool runtime_end(execution_context *context, const std::uint8_t *&instruction_ip
   auto &current = *context;
   // END has no instruction-stream immediate, so its encoded width is one byte.
   ++instruction_ip;
-  const auto next_block_index = static_cast<block_index_t>(read_u16(rel));
+  assert(current.current_block != nullptr);
+  const auto &frame = active_frame(current);
+  const auto &function = *frame.function_view;
+  const auto &module = *function.module_view;
+  const auto offset = instruction_offset(current, instruction_ip);
+  const auto next_sequential_index = current.current_block_index + 1u;
+  const auto boundary_ip =
+      (next_sequential_index < module.block_count &&
+       module.blocks[next_sequential_index].function_index == function.function_index)
+          ? static_cast<code_ip_t>(module.blocks[next_sequential_index].head_pc -
+                                   function.code_pc_offset)
+          : function.code_size;
+  if (offset < boundary_ip) {
+    return continue_within_block(current, offset, rel);
+  }
+  const auto next_block_index = current.current_block->next_block_index;
   if (next_block_index == kInvalidBlockIndex) {
     return finish_function_boundary<Direct>(current, local_base, instruction_ip, rel);
-  }
-  if (next_block_index == current.current_block_index) {
-    return continue_within_block(current, instruction_offset(current, instruction_ip), rel);
   }
   const auto next_ip = code_ip_for_block_index(current, next_block_index);
   instruction_ip = current.code + next_ip;
@@ -1400,7 +1414,25 @@ bool runtime_call(execution_context *context, const std::uint8_t *&instruction_i
 
   const auto &target = module.functions[function_index];
   const auto return_ip = source_ip + encoded_width;
-  const auto return_block_index = static_cast<block_index_t>(read_u16(rel));
+  block_index_t return_block_index = kInvalidBlockIndex;
+  if constexpr (JitEntry) {
+    if (return_ip < caller.function_view->code_size) {
+      const auto return_pc = caller.function_view->code_pc_offset + return_ip;
+      const auto *begin = module.blocks;
+      const auto *end = begin + module.block_count;
+      const auto *it = std::lower_bound(
+          begin, end, return_pc,
+          [](const fireball_wasm_block_execution_view_native &b, wasm_pc_t pc) {
+            return b.head_pc < pc;
+          });
+      if (it != end && it->head_pc == return_pc) {
+        return_block_index = static_cast<block_index_t>(it - begin);
+      }
+    }
+  } else {
+    assert(current.current_block != nullptr);
+    return_block_index = current.current_block->next_block_index;
+  }
   // Imports cross the host-call boundary; defined guest functions stay in this
   // native dispatcher and never return to Python opcode handling.
   if (target.is_import != 0) {
@@ -1663,8 +1695,9 @@ bool runtime_if(execution_context *context, const std::uint8_t *&instruction_ip,
   auto &current = *context;
   std::uint32_t condition = 0;
   pop(current, sp, condition);
-  const auto then_block_index = static_cast<block_index_t>(read_u16(rel));
-  const auto else_block_index = static_cast<block_index_t>(read_u16(rel));
+  assert(current.current_block != nullptr);
+  const auto then_block_index = current.current_block->loops_to_block_index;
+  const auto else_block_index = current.current_block->next_block_index;
   const auto target_block_index = condition == 0 ? else_block_index : then_block_index;
   if (target_block_index == kInvalidBlockIndex) {
     return finish_function_boundary<Direct>(current, local_base, instruction_ip, rel);

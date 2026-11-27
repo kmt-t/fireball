@@ -37,7 +37,7 @@ inline constexpr std::array<std::uint8_t, 256> make_opcode_attributes() {
        {kUnreachable, kIf, kBr, kBrIf, kBrTable, kReturn, kCall, kCallIndirect}) {
     attributes[opcode] |= kOpcodeTraceTerminator;
   }
-  for (const auto opcode : {kIf, kBr, kBrIf, kCall, kCallIndirect}) {
+  for (const auto opcode : {kLoop, kIf, kElse, kEnd, kBr, kBrIf, kCall, kCallIndirect}) {
     attributes[opcode] |= kOpcodeInterpreterAfterTrace;
   }
   for (const auto opcode : {kBrTable, kReturn}) {

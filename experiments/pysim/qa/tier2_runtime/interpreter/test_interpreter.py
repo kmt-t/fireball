@@ -265,11 +265,11 @@ def test_interpreter_annotation_pool_stores_derived_operands_compactly():
         memoryview(code), (0, 3, 6, 10, 13, 18, 27), local_layout=LocalLayout(())
     )
 
-    assert list(block_offsets) == [0, 5, 10, 20, 29, 29, 29]
+    assert list(block_offsets) == [0, 5, 8, 18, 27, 27, 27]
     assert list(annotations) == list(
         bytes.fromhex(
-            "03 04 00 00 00 03 01 00 ff ff 01 00 ff ff 00 00 ff ff 00 00 "
-            "03 80 00 00 00 00 00 00 00 ff ff"
+            "03 04 00 00 00 03 01 00 01 00 ff ff 00 00 ff ff 00 00 "
+            "03 80 00 00 00 00 00 00 00"
         )
     )
 

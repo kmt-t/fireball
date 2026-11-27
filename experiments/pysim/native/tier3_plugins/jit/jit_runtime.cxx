@@ -248,8 +248,10 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
       exits[b].loops_to = target_block.loops_to;
       exits[b].frame_depth = target_block.frame_depth;
       exits[b].interpreter_terminator_pending = 0;
+      exits[b].source_block_index = block_index;
     }
   } else {
+    trace_exit->source_block_index = block_index;
     trace_exit->interpreter_rel =
         source_fn.interpreter_annotation_pool == nullptr
             ? nullptr

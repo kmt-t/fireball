@@ -1079,7 +1079,11 @@ inline void prepare_native_dispatch(
     assert(context.current_block_index < function.module_view->block_count);
     context.current_block = &function.module_view->blocks[context.current_block_index];
   } else {
-    context.current_block = nullptr;
+    context.current_block =
+        (function.module_view != nullptr && function.module_view->blocks != nullptr &&
+         context.current_block_index < function.module_view->block_count)
+            ? &function.module_view->blocks[context.current_block_index]
+            : nullptr;
   }
   context.code = function.code;
   context.code_size = function.code_size;
@@ -1162,7 +1166,12 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
             interpreter_rel_after_jit_trace(frame, block_index, trace_exit->interpreter_rel_bytes);
         context.current_block_index = trace_exit->block_index;
         context.current_block =
-            static_cast<const fireball_wasm_block_execution_view_native *>(trace_exit->next_block);
+            trace_exit->next_block != nullptr
+                ? static_cast<const fireball_wasm_block_execution_view_native *>(
+                      trace_exit->next_block)
+                : (trace_exit->block_index < module->block_count
+                       ? &module->blocks[trace_exit->block_index]
+                       : nullptr);
       }
     } else if (exit_kind == kBlockBoundary) {
       assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
@@ -1193,6 +1202,10 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
                                 : (completed_trace_exit->block_index < module->block_count
                                        ? &module->blocks[completed_trace_exit->block_index]
                                        : nullptr);
+  } else {
+    assert(completed_trace_exit->source_block_index < module->block_count);
+    context.current_block_index = completed_trace_exit->source_block_index;
+    context.current_block = &module->blocks[completed_trace_exit->source_block_index];
   }
   dispatch_rel = completed_trace_exit->interpreter_rel;
   context.rel = dispatch_rel;

@@ -1200,8 +1200,9 @@ int append_trace_terminator_runtime_api(
     annotation_offset_t interpreter_annotation_byte_offset,
     annotation_offset_t &interpreter_rel_bytes, stack_model &stack, wasm_pc_t head_pc,
     bool has_next_pc, wasm_pc_t next_pc, annotation_offset_t next_annotation_offset,
-    block_index_t next_block_index, block_index_t &taken_block_index,
-    block_index_t &fallthrough_block_index, bool &consumed, code_ip_t &terminal_end_ip) {
+    block_index_t next_block_index, block_index_t loops_to_block_index,
+    block_index_t &taken_block_index, block_index_t &fallthrough_block_index, bool &consumed,
+    code_ip_t &terminal_end_ip) {
   terminal_end_ip = source_ip;
   if (source_ip >= code_bytes) {
     return 1;
@@ -1224,24 +1225,12 @@ int append_trace_terminator_runtime_api(
                              static_cast<code_ip_t>(resume), consumed, terminal_end_ip);
   }
   if (opcode == kIf) {
-    const auto annotation_offset_64 =
-        static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-    if (interpreter_annotations != nullptr &&
-        annotation_offset_64 + 4 <= interpreter_annotation_byte_count) {
-      const auto *if_cursor =
-          interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-      const auto *if_limit = interpreter_annotations + interpreter_annotation_byte_count;
-      std::uint16_t then_block = FIREBALL_INVALID_BLOCK_INDEX;
-      std::uint16_t else_block = FIREBALL_INVALID_BLOCK_INDEX;
-      if (take_annotation_field(if_cursor, if_limit, then_block) &&
-          take_annotation_field(if_cursor, if_limit, else_block) &&
-          then_block != FIREBALL_INVALID_BLOCK_INDEX &&
-          else_block != FIREBALL_INVALID_BLOCK_INDEX) {
-        stack.pop(1);
-        builder.branch_exit = trace_builder::branch_exit_kind::if_branch;
-        taken_block_index = then_block;
-        fallthrough_block_index = else_block;
-      }
+    if (loops_to_block_index != FIREBALL_INVALID_BLOCK_INDEX &&
+        next_block_index != FIREBALL_INVALID_BLOCK_INDEX) {
+      stack.pop(1);
+      builder.branch_exit = trace_builder::branch_exit_kind::if_branch;
+      taken_block_index = loops_to_block_index;
+      fallthrough_block_index = next_block_index;
     }
     return 1;
   }
@@ -1295,16 +1284,14 @@ int append_trace_terminator_runtime_api(
         annotation_offset_64 > interpreter_annotation_byte_count || source_ip < trace_start_ip) {
       return -1;
     }
-    // The call annotation: width record, function index, and continuation block index.
+    // The call annotation: width record and function/type index.
     const std::uint8_t *call_cursor =
         interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
     const std::uint8_t *call_limit = interpreter_annotations + interpreter_annotation_byte_count;
     std::uint8_t call_width_record = 0;
     std::uint16_t call_function_field = 0;
-    std::uint16_t call_continuation_field = 0;
     if (!take_annotation_field(call_cursor, call_limit, call_width_record) ||
-        !take_annotation_field(call_cursor, call_limit, call_function_field) ||
-        !take_annotation_field(call_cursor, call_limit, call_continuation_field)) {
+        !take_annotation_field(call_cursor, call_limit, call_function_field)) {
       return -1;
     }
     const auto annotation_after_64 =
@@ -1480,21 +1467,9 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       if (!read_signed_leb(code, cursor, end, block_type, 33u)) {
         return -1;
       }
-      if (opcode == kLoop) {
-        std::uint16_t loop_block_field = 0;
-        if (!take_annotation_field(annotation_cursor, annotation_limit, loop_block_field)) {
-          return -1;
-        }
-        sync_annotation_rel();
-      }
       continue;
     }
     if (opcode == kElse || opcode == kEnd) {
-      std::uint16_t structural_field = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, structural_field)) {
-        return -1;
-      }
-      sync_annotation_rel();
       continue;
     }
     if (instruction_count == kMaxTraceInstructions) {
@@ -1756,8 +1731,8 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       builder, code, code_bytes, trace_end, code_offset, interpreter_annotations,
       interpreter_annotation_byte_count, interpreter_annotation_byte_offset, interpreter_rel_bytes,
       stack, head_pc, has_next_pc != 0, next_pc, next_annotation_byte_offset,
-      block.next_block_index, taken_block_index, fallthrough_block_index, consumed,
-      terminal_end_ip);
+      block.next_block_index, block.loops_to_block_index, taken_block_index,
+      fallthrough_block_index, consumed, terminal_end_ip);
   if (terminator_status != 1) {
     return terminator_status;
   }

@@ -35,8 +35,6 @@ from qa.shared.helpers import (
 )
 from qa.shared.helpers import make_interpreter as Interpreter
 from qa.shared.ipc import lookup_channel_as
-from qa.shared.jit_cache import CardState
-from qa.shared.jit_manager import JITRuntimeManager
 from qa.shared.memory import snapshot_ipc_storage
 from scheduler import ChannelAction, Scheduler, Task, WaitDir
 from system import System, WasiErrno
@@ -65,11 +63,9 @@ def _make_memory_manager() -> tuple[MemoryManager, Scheduler]:
 
 
 from qa.shared.runtime_support import (
-    compile_module_block,
     instruction_blocks,
     make_runtime_engine,
 )
-from qa.shared.x64_jit import TraceCompiler
 from tier2_runtime.vmmio.controller import TrapCode, VMMIOController, VmmioStatus
 
 # ==============================================================================

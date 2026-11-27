@@ -480,19 +480,19 @@ source_verification:
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/control_flow.py
         function: build_control_map
-        line: 608
+        line: 598
         ccn: 42
         plan_req: REQ-042
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/control_flow.py
         function: iter_scan_instrs
-        line: 774
+        line: 761
         ccn: 17
         plan_req: REQ-042
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/control_flow.py
         function: extract_basic_blocks
-        line: 1883
+        line: 1813
         ccn: 37
         plan_req: REQ-042
       - group: python_pysim
@@ -504,25 +504,25 @@ source_verification:
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/interpreter.py
         function: step_native_boundary
-        line: 1254
+        line: 1250
         ccn: 16
         plan_req: REQ-042
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/interpreter.py
         function: _try_native_step_to_boundary
-        line: 1526
+        line: 1528
         ccn: 19
         plan_req: REQ-042
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/interpreter.py
         function: _step
-        line: 1605
+        line: 1617
         ccn: 21
         plan_req: REQ-042
       - group: python_pysim
         file: experiments/pysim/tier2_runtime/interpreter/interpreter.py
         function: _enter_or_resolve_call
-        line: 1702
+        line: 1714
         ccn: 22
         plan_req: REQ-042
       - group: python_pysim
@@ -552,7 +552,7 @@ source_verification:
       - group: python_pysim
         file: experiments/pysim/tier3_platform/drivers/wasi/context.py
         function: fd_write
-        line: 404
+        line: 392
         ccn: 16
         plan_req: REQ-037
       - group: python_pysim

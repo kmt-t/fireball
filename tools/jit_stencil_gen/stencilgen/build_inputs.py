@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import runpy
 import struct
 import sys
@@ -187,7 +186,6 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_F64_STORE_HELPER_OFFSET": f64_store_helper_offset,
             "FB_TRACE_BACKEDGE_HELPER_OFFSET": backedge_helper_offset,
             "FB_TRACE_RETURN_HELPER_OFFSET": return_helper_offset,
-            "FB_TRACE_CALL_HELPER_OFFSET": call_helper_offset,
             "FB_TRACE_CALL_HELPER_OFFSET": call_helper_offset,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CPS_EXIT_MASK": 0xF00,

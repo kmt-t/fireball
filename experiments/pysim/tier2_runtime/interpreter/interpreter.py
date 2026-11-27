@@ -1257,14 +1257,10 @@ class _NativeInterpreterBase:
         if call_state._ip == RETURN_SENTINEL_IP:
             return NativeInterpreterBoundary(self._finish_native_frame(call_state))
         if self._try_native_step_to_boundary(call_state):
-            if (
-                not call_state.finished
-                and call_state._ip != RETURN_SENTINEL_IP
-                and call_state.context.loop_jump_count >= call_state.context.loop_jump_threshold
-            ):
-                call_state.context.loop_jump_count = 0
-                return NativeInterpreterBoundary(call_state, yield_requested=True)
-            return NativeInterpreterBoundary(call_state)
+            return NativeInterpreterBoundary(
+                call_state,
+                yield_requested=self._consume_step_to_boundary_yield(call_state),
+            )
         if call_state.finished:
             return NativeInterpreterBoundary(call_state)
         if call_state._ip == RETURN_SENTINEL_IP:
@@ -1607,6 +1603,16 @@ class _NativeInterpreterBase:
             self.resolve_native_api_boundary(call_state)
             return True
         assert False, f"unexpected native interpreter status: {native_status}"
+
+    def _consume_step_to_boundary_yield(self, call_state: InterpreterCall) -> bool:
+        """Reset loop_jump_count and request a yield when step-to-boundary hits threshold."""
+        if call_state.finished or call_state._ip == RETURN_SENTINEL_IP:
+            return False
+        context = call_state.context
+        if context.loop_jump_count < context.loop_jump_threshold:
+            return False
+        context.loop_jump_count = 0
+        return True
 
     def _step(self, call_state: InterpreterCall, stop_at_boundary: bool) -> InterpreterCall:
         """Run until a boundary or completion, depending on the driving caller."""

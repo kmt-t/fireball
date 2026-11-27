@@ -192,6 +192,12 @@ inline bool jit_runtime_backedge(execution_context *context, [[maybe_unused]] st
                                  [[maybe_unused]] std::uint32_t *&local_base,
                                  const std::uint8_t *rel) {
   assert(rel != nullptr);
+  const auto next_count = static_cast<std::uint64_t>(context->loop_jump_count) + 1u;
+  if (next_count < context->loop_jump_threshold) {
+    assert(context->loop_jump_count < UINT32_MAX);
+    context->loop_jump_count = static_cast<std::uint32_t>(next_count);
+    return true;
+  }
   const auto &function = *active_frame(*context).function_view;
   const auto annotation_offset = load_jit_value<annotation_offset_t>(rel);
   assert(annotation_offset < function.interpreter_annotation_byte_count);
@@ -214,14 +220,14 @@ inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std:
     return complete(current);
   }
   const auto next_ip = instruction_offset(current, instruction_ip);
-  const auto &caller = active_frame(current);
-  const auto *caller_rel = interpreter_rel_for_block_index(caller, current.current_block_index);
   if (current.current_block != nullptr &&
       current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
     current.ip = next_ip;
     current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
     return true;
   }
+  const auto &caller = active_frame(current);
+  const auto *caller_rel = interpreter_rel_for_block_index(caller, current.current_block_index);
   return block_boundary(current, next_ip, current.current_block_index, caller_rel);
 }
 
@@ -266,12 +272,13 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
 
   auto *callee_local_base = current.local_stack_pointer;
   const auto local_end = callee_local_base + target.local_slot_count;
-  for (frame_word_offset_t index = target.param_packed_slot_count;
-       callee_local_base + index < local_end; ++index) {
+  for (operand_words_t index = 0; index < argument_words; ++index) {
+    callee_local_base[index] = argument_base[index];
+  }
+  for (frame_word_offset_t index = argument_words; callee_local_base + index < local_end;
+       ++index) {
     callee_local_base[index] = 0;
   }
-  std::memcpy(callee_local_base, argument_base,
-              target.param_packed_slot_count * sizeof(*callee_local_base));
 
   auto &callee = current.call_stack->frames[current.call_stack->size];
   callee.function_view = &target;

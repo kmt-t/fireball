@@ -546,29 +546,29 @@ struct trace_builder {
     if (overflowed) {
       return false;
     }
-    const auto success_stencil = generated_stencil(
-        branch_exit == branch_exit_kind::if_branch
-            ? generated::trace_return_if
-            : (branch_exit == branch_exit_kind::br_if_branch
-                   ? generated::trace_return_br_if
-                   : (branch_exit == branch_exit_kind::context_chain
-                          ? generated::trace_return_context_chain
-                          : generated::trace_return_success)));
-    if (success_stencil.size == 0 || success_stencil.size > body_capacity - body_size) {
-      return false;
-    }
-    auto *ret_dest = body + body_size;
-    std::copy_n(generated::fb_jit_stencils_start.data() + success_stencil.code_offset,
-                success_stencil.size, ret_dest);
-    if (branch_exit == branch_exit_kind::br_if_branch) {
-      assert(success_stencil.patch_slot_width == 4 &&
-             success_stencil.patch_slot_offset + 4 <= success_stencil.size);
-      for (std::uint8_t byte = 0; byte < 4; ++byte) {
-        ret_dest[success_stencil.patch_slot_offset + byte] =
-            static_cast<std::uint8_t>(branch_target_stack_bytes >> (byte * 8));
+    if (branch_exit != branch_exit_kind::context_chain) {
+      const auto success_stencil = generated_stencil(
+          branch_exit == branch_exit_kind::if_branch
+              ? generated::trace_return_if
+              : (branch_exit == branch_exit_kind::br_if_branch
+                     ? generated::trace_return_br_if
+                     : generated::trace_return_success));
+      if (success_stencil.size == 0 || success_stencil.size > body_capacity - body_size) {
+        return false;
       }
+      auto *ret_dest = body + body_size;
+      std::copy_n(generated::fb_jit_stencils_start.data() + success_stencil.code_offset,
+                  success_stencil.size, ret_dest);
+      if (branch_exit == branch_exit_kind::br_if_branch) {
+        assert(success_stencil.patch_slot_width == 4 &&
+               success_stencil.patch_slot_offset + 4 <= success_stencil.size);
+        for (std::uint8_t byte = 0; byte < 4; ++byte) {
+          ret_dest[success_stencil.patch_slot_offset + byte] =
+              static_cast<std::uint8_t>(branch_target_stack_bytes >> (byte * 8));
+        }
+      }
+      body_size += success_stencil.size;
     }
-    body_size += success_stencil.size;
 
     constexpr auto pool_alignment = alignof(std::uintptr_t);
     const std::size_t metadata_bytes =

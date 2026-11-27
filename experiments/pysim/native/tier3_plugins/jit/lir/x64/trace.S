@@ -238,13 +238,11 @@ FB_TRACE_END fb_stencil_i32_rem_u
 /* Normal completion of a body: the operand stack pointer is the single owner of sp, so the body
    writes it back to execution_context. The wrapper decides success from execution_context. */
 FB_TRACE_BEGIN fb_trace_return_success
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
   xor eax, eax
   ret
 FB_TRACE_END fb_trace_return_success
 
 FB_TRACE_BEGIN fb_trace_return_context_chain
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
   mov eax, -1
   ret
 FB_TRACE_END fb_trace_return_context_chain
@@ -252,7 +250,6 @@ FB_TRACE_END fb_trace_return_context_chain
 FB_TRACE_BEGIN fb_trace_return_if
   mov eax, dword ptr [FB_SP_REG - 4]
   lea FB_SP_REG, [FB_SP_REG - 4]
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
   test eax, eax
   mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
   mov r10d, 0
@@ -273,11 +270,9 @@ FB_TRACE_BEGIN fb_trace_return_br_if
   .byte 0x48, 0x8d, 0x92
 #endif
   FB_PATCH_SLOT_4 fb_trace_return_br_if
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
   mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
   ret
 .Lbr_if_not_taken:
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
   xor eax, eax
   ret
 FB_TRACE_END fb_trace_return_br_if

@@ -62,30 +62,25 @@
 fb_common_chain_dispatcher:
   cmp r11d, -1
   je .Lchain_context_block
-  mov eax, dword ptr [FB_REL_REG + FB_TRACE_CONST_REL_OFFSET]
-  lea rax, [FB_REL_REG + rax - FB_TRACE_BOUNDARY_METADATA_BYTES]
+  lea rax, [r14 - FB_TRACE_BOUNDARY_METADATA_BYTES]
   sub rax, r11
-  mov r10, qword ptr [rax + FB_TRACE_EXIT_NEXT_BLOCK_OFFSET]
-  test r10, r10
+  mov r8, qword ptr [rax + FB_TRACE_EXIT_NEXT_BLOCK_OFFSET]
+  test r8, r8
   jz .Lchain_return_exit
-  movzx r10d, byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET]
+  movzx r10d, byte ptr [r8 + FB_BLOCK_JIT_REF_OFFSET]
   cmp r10d, FB_TRACE_CACHE_CAPACITY
   jae .Lchain_return_exit
 
-  movsxd r11, dword ptr [FB_REL_REG + FB_TRACE_COMMON_RELATIVE_OFFSET]
-  add r11, FB_REL_REG
-  mov r8, qword ptr [r11 + FB_TRACE_OFFSETS_PTR_OFFSET]
-  movzx r10d, word ptr [r8 + r10 * 2]
-  lea r11, [r11 + r10 + FB_TRACE_HEADER_BYTES]
+  mov r11, qword ptr [r13 + FB_TRACE_OFFSETS_PTR_OFFSET]
+  movzx r10d, word ptr [r11 + r10 * 2]
+  lea r11, [r13 + r10 + FB_TRACE_HEADER_BYTES]
   cmp byte ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_EXIT_KIND_OFFSET)], 1
   je .Lchain_return_exit
 
-  mov r10, qword ptr [rax + FB_TRACE_EXIT_NEXT_BLOCK_OFFSET]
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET], r10
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET], r8
   mov r10d, dword ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
-  lea FB_REL_REG, [r11 + r10 - FB_TRACE_HEADER_BYTES]
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
-  add FB_REL_REG, 4
+  lea r14, [r11 + r10 - FB_TRACE_HEADER_BYTES]
+  lea FB_REL_REG, [r14 + 4]
   mov rax, r11
   jmp fb_common_trace_call
 
@@ -103,14 +98,15 @@ fb_common_chain_dispatcher:
 .type fb_common_trace_entry,@function
 #endif
 fb_common_trace_entry:
+  push rbx
   push r12
   push r13
+  push r14
   lea r13, [rip + .Lchain_dispatcher]
   mov r12, FB_ENTRY_CTX_REG
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
+  mov r14, FB_REL_REG
   movsxd rax, dword ptr [FB_REL_REG]
-  lea rax, [FB_REL_REG + rax]
-  lea rax, [rax + FB_TRACE_HEADER_BYTES]
+  lea rax, [FB_REL_REG + rax + FB_TRACE_HEADER_BYTES]
   add FB_REL_REG, 4
 fb_common_trace_call:
   call rax
@@ -120,46 +116,49 @@ fb_common_trace_call:
   test dword ptr [FB_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], FB_CPS_EXIT_MASK
   jne .Ltrace_abort
   mov r11d, eax
-  mov FB_REL_REG, qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET]
-  movsxd r10, dword ptr [FB_REL_REG]
-  add FB_REL_REG, r10
   /* Local alias: a global jump would leave a PLT relocation in the PIC stencil object. */
   jmp .Lchain_dispatcher
 .Ltrace_abort:
   xor eax, eax
+  pop r14
   pop r13
   pop r12
+  pop rbx
   ret
 .org FB_TRACE_OFFSETS_PTR_OFFSET + 8
 .Lchain_context_block:
   mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET]
   test r10, r10
-  jz .Ltrace_abort
+  jz .Lchain_context_abort
   movzx r10d, byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET]
   cmp r10d, FB_TRACE_CACHE_CAPACITY
-  jae .Ltrace_abort
-  movsxd r11, dword ptr [FB_REL_REG + FB_TRACE_COMMON_RELATIVE_OFFSET]
-  add r11, FB_REL_REG
-  mov r8, qword ptr [r11 + FB_TRACE_OFFSETS_PTR_OFFSET]
-  movzx r10d, word ptr [r8 + r10 * 2]
-  lea r11, [r11 + r10 + FB_TRACE_HEADER_BYTES]
+  jae .Lchain_context_abort
+  mov r11, qword ptr [r13 + FB_TRACE_OFFSETS_PTR_OFFSET]
+  movzx r10d, word ptr [r11 + r10 * 2]
+  lea r11, [r13 + r10 + FB_TRACE_HEADER_BYTES]
   mov r10d, dword ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
-  lea FB_REL_REG, [r11 + r10 - FB_TRACE_HEADER_BYTES]
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
-  add FB_REL_REG, 4
+  lea r14, [r11 + r10 - FB_TRACE_HEADER_BYTES]
+  lea FB_REL_REG, [r14 + 4]
   mov rax, r11
   jmp fb_common_trace_call
+.Lchain_context_abort:
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
+  jmp .Ltrace_abort
 .Lchain_return_exit:
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], rax
   mov edx, dword ptr [rax + FB_TRACE_EXIT_BODY_END_IP_OFFSET]
   mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], edx
+  pop r14
   pop r13
   pop r12
+  pop rbx
   mov eax, 1
   ret
-/* Shared Runtime API trampoline called from trace bodies with r11 = common_base. */
+/* Shared Runtime API trampoline called from trace bodies; r13 = common_base. */
 .org FB_TRACE_RUNTIME_API_HELPER_OFFSET
 .Lruntime_api_helper:
+  mov r11, r13
   movzx eax, byte ptr [FB_BODY_REL_REG]
   mov r10d, dword ptr [FB_BODY_REL_REG + 3]
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_IP_OFFSET], r10d
@@ -216,9 +215,10 @@ fb_common_trace_call:
   mov FB_BODY_SP_REG, r10
   mov FB_BODY_REL_REG, r11
   ret
-/* Shared CPS call trampoline called from trace bodies with r11 = common_base. */
+/* Shared CPS call trampoline called from trace bodies. */
 .org FB_TRACE_CPS_CALL_HELPER_OFFSET
 .L_cps_call_helper:
+  mov r11, r13
   movzx eax, byte ptr [FB_BODY_REL_REG]
   mov r11, qword ptr [r11 + FB_TRACE_RUNTIME_API_TABLE_POINTER_OFFSET]
   mov rax, qword ptr [r11 + rax * 8]
@@ -227,8 +227,10 @@ fb_common_trace_call:
   lea FB_BODY_REL_REG, [FB_BODY_REL_REG + 7]
   mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
   add rsp, 8
+  pop r14
   pop r13
   pop r12
+  pop rbx
   jmp rax
 /* Shared linear memory load/store helpers with rax = offset (uint32 zero-extended). */
 .org FB_TRACE_I32_LOAD_HELPER_OFFSET
@@ -336,9 +338,7 @@ fb_common_trace_call:
   cmp byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET], FB_TRACE_CACHE_CAPACITY
   jae .L_return_boundary
   or dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], 0x30
-  movzx eax, byte ptr [FB_BODY_REL_REG + 2]
-  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + rax + 7]
-  xor eax, eax
+  mov eax, -1
   ret
 .L_return_boundary:
   mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
@@ -357,12 +357,12 @@ fb_common_trace_call:
   mov eax, 1
   ret
 .L_return_slow:
-  mov r11, r13
-  jmp .Lruntime_api_helper
-/* Fast-path function call for both JIT-resident and non-JIT callees. */
+  call .Lruntime_api_helper
+  mov eax, -1
+  ret
+/* Fast-path function call for both JIT-resident and non-JIT callees (tail-called). */
 .org FB_TRACE_CALL_HELPER_OFFSET
 .L_jit_call_helper:
-  push rbx
   mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_STACK_OFFSET]
   movzx eax, byte ptr [r10 + 1280]
   cmp eax, 32
@@ -382,7 +382,8 @@ fb_common_trace_call:
   lea r11, [r10 + rax * 4]
   cmp r11, qword ptr [FB_BODY_CTX_REG + 48]
   ja .L_call_slow
-  movzx eax, byte ptr [rbx + 63]
+  movzx r8d, byte ptr [rbx + 63]
+  mov eax, r8d
   shl eax, 2
   mov r10, FB_BODY_SP_REG
   sub r10, rax
@@ -391,14 +392,14 @@ fb_common_trace_call:
   add rax, r10
   cmp rax, qword ptr [FB_BODY_CTX_REG + 24]
   ja .L_call_slow
-  /* Commit call! rbx=&target, r10=argument_base, r11=local_end */
+  /* Commit call! rbx=&target, r10=argument_base, r11=local_end, r8d=param_packed_slot_count */
   mov FB_BODY_SP_REG, r10
   mov rax, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET]
   mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET], r11
   mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_BASE_OFFSET], rax
   mov r11, rax
   /* Copy param words [0..param_packed_slot_count) */
-  movzx eax, byte ptr [rbx + 63]
+  mov eax, r8d
   test eax, eax
   jz .L_call_zero_locals
 .L_call_copy_loop:
@@ -407,7 +408,7 @@ fb_common_trace_call:
   mov dword ptr [r11 + rax * 4], r10d
   jnz .L_call_copy_loop
 .L_call_zero_locals:
-  movzx eax, byte ptr [rbx + 63]
+  mov eax, r8d
   movzx r10d, word ptr [rbx + 54]
   cmp eax, r10d
   jae .L_call_push_frame
@@ -446,10 +447,7 @@ fb_common_trace_call:
   cmp byte ptr [rax + FB_BLOCK_JIT_REF_OFFSET], FB_TRACE_CACHE_CAPACITY
   jae .L_call_boundary
   or dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], 0x30
-  movzx eax, byte ptr [FB_BODY_REL_REG + 2]
-  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + rax + 7]
-  pop rbx
-  xor eax, eax
+  mov eax, -1
   ret
 .L_call_boundary:
   mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_BODY_SP_REG
@@ -465,13 +463,12 @@ fb_common_trace_call:
   and eax, ~FB_CPS_EXIT_MASK
   or eax, 0x430
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], eax
-  pop rbx
   mov eax, 1
   ret
 .L_call_slow:
-  pop rbx
-  mov r11, r13
-  jmp .Lruntime_api_helper
+  call .Lruntime_api_helper
+  mov eax, -1
+  ret
 #if !defined(_WIN32)
 .size fb_common_trace_entry,.-fb_common_trace_entry
 #endif

@@ -279,7 +279,6 @@ FB_LOCAL_TEE_WIDE f64, _d32, FB_INSTRUCTION_SLOT_D32
 /* Call one opcode API through a common-area trampoline; false exits the trace. */
 .macro FB_RUNTIME_API_STENCIL name, helper_offset
 FB_STENCIL_BEGIN \name
-  mov r11, r13
   lea r10, [r13 + \helper_offset]
   call r10
   test eax, eax
@@ -289,14 +288,21 @@ FB_STENCIL_BEGIN \name
   FB_STENCIL_END \name
 .endm
 
+/* Tail-call terminal call/return helper directly back into common dispatcher. */
+.macro FB_RUNTIME_TAIL_STENCIL name, helper_offset
+FB_STENCIL_BEGIN \name
+  lea r10, [r13 + \helper_offset]
+  jmp r10
+FB_STENCIL_END \name
+.endm
+
 FB_RUNTIME_API_STENCIL fb_stencil_runtime_api, FB_TRACE_RUNTIME_API_HELPER_OFFSET
 FB_RUNTIME_API_STENCIL fb_stencil_runtime_backedge, FB_TRACE_BACKEDGE_HELPER_OFFSET
-FB_RUNTIME_API_STENCIL fb_stencil_runtime_return, FB_TRACE_RETURN_HELPER_OFFSET
-FB_RUNTIME_API_STENCIL fb_stencil_runtime_call, FB_TRACE_CALL_HELPER_OFFSET
+FB_RUNTIME_TAIL_STENCIL fb_stencil_runtime_return, FB_TRACE_RETURN_HELPER_OFFSET
+FB_RUNTIME_TAIL_STENCIL fb_stencil_runtime_call, FB_TRACE_CALL_HELPER_OFFSET
 
 /* Tail-call one Interpreter CPS call handler through the common-area trampoline. */
 FB_STENCIL_BEGIN fb_stencil_cps_call
-  mov r11, r13
   lea r10, [r13 + FB_TRACE_CPS_CALL_HELPER_OFFSET]
   jmp r10
 FB_STENCIL_END fb_stencil_cps_call

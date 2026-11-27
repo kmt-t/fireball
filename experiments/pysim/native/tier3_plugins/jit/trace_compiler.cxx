@@ -1202,17 +1202,6 @@ struct rpn_codegen {
   }
 
   void emit_f64_binop(std::uint8_t sse_op) {
-    if (top >= 2 && stack[top - 1].loc == rpn_loc::f64_imm &&
-        stack[top - 2].loc == rpn_loc::f64_imm) {
-      const double b = std::bit_cast<double>(stack[--top].imm);
-      const double a = std::bit_cast<double>(stack[--top].imm);
-      const double r = sse_op == 0x58   ? a + b
-                       : sse_op == 0x5C ? a - b
-                       : sse_op == 0x59 ? a * b
-                                        : a / b;
-      push_f64_const(std::bit_cast<std::uint64_t>(r));
-      return;
-    }
     if (xmm_used_mask == ((1u << kXmmCount) - 1u) &&
         (top < 2 || stack[top - 2].loc != rpn_loc::xmm)) {
       flush();
@@ -1263,13 +1252,6 @@ struct rpn_codegen {
   }
 
   void emit_f64_sqrt() {
-    if (top > 0 && stack[top - 1].loc == rpn_loc::f64_imm) {
-      const double a = std::bit_cast<double>(stack[top - 1].imm);
-      if (a >= 0.0) {
-        stack[top - 1].imm = std::bit_cast<std::uint64_t>(std::sqrt(a));
-        return;
-      }
-    }
     if (top == 0) {
       const auto dst = alloc_xmm();
       emit_movsd_sp(dst, -8, false);
@@ -1324,12 +1306,27 @@ struct rpn_codegen {
     return true;
   }
 
+  static std::uint64_t i32_to_f64_bits(std::uint32_t imm, bool is_signed) {
+    std::uint64_t sign = 0;
+    std::uint32_t mag = imm;
+    if (is_signed && (imm & 0x8000'0000u) != 0) {
+      sign = 0x8000'0000'0000'0000ull;
+      mag = 0u - imm;
+    }
+    if (mag == 0) {
+      return 0;
+    }
+    const unsigned msb = 31u - static_cast<unsigned>(std::countl_zero(mag));
+    const std::uint64_t exp = static_cast<std::uint64_t>(1023u + msb) << 52;
+    const std::uint64_t frac =
+        (static_cast<std::uint64_t>(mag) << (52u - msb)) & 0x000F'FFFF'FFFF'FFFFull;
+    return sign | exp | frac;
+  }
+
   void emit_f64_convert_i32(bool is_signed) {
     if (top > 0 && stack[top - 1].loc == rpn_loc::i32_imm) {
       const auto imm = static_cast<std::uint32_t>(stack[--top].imm);
-      const double v = is_signed ? static_cast<double>(static_cast<std::int32_t>(imm))
-                                 : static_cast<double>(imm);
-      push_f64_const(std::bit_cast<std::uint64_t>(v));
+      push_f64_const(i32_to_f64_bits(imm, is_signed));
       return;
     }
     if (xmm_used_mask == ((1u << kXmmCount) - 1u)) {

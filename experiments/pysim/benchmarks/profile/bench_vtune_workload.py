@@ -296,7 +296,12 @@ def phase_os_mix(scale: float, kernels: list[str] | None, oracle: bool) -> Phase
             runs.append(KernelRun(name, units, 0.0, result))
             checksum = zlib.crc32(result.to_bytes(4, "little"), checksum) & MASK32
     sink.close()
-    assert sorted(log_path.read_text(encoding="utf-8").splitlines()) == sorted(
+    kernel_lines = [
+        line
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("[WARN] COOS: long task slice ")
+    ]
+    assert sorted(kernel_lines) == sorted(
         f"[INFO] KERNEL_DONE: idx={index} result={run.result}" for index, run in enumerate(runs)
     ), "structured log entries lost or corrupted"
     work = f"{len(picked)} guests, waves of {OS_MIX_WAVE}, {sink.bytes_written} log bytes"

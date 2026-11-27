@@ -91,28 +91,19 @@ struct jit_cache_state {
   executable_memory code_memory{};
 };
 
-/** @brief 借用カード領域と、所有する履歴・候補キューを保持する。 */
-template <class Profile> struct jit_hotspot_state {
-  std::uint8_t *card_states = nullptr;
-  std::uint8_t *dirty_cards = nullptr;
-  card_index_t card_count = 0;
-  std::uint32_t dirty_mask_bytes = 0;
-  std::uint32_t *aging_cursor = nullptr;
-  std::uint32_t aging_cursor_storage = 0;
-  std::array<jit_history_record, FB_CONF_JIT_HISTORY_CAPACITY> history_records{};
-  std::array<wasm_pc_t, FB_CONF_JIT_COMPILE_QUEUE_CAPACITY> compile_queue_items{};
-  jit_history observation_history{};
-  jit_compile_queue compile_queue{};
-  Profile configuration{};
+/** @brief オフライン選択で確定したビルド対象ブロックのビット集合を保持する。 */
+struct jit_selection_state {
+  std::uint8_t *selected_blocks = nullptr;
+  block_index_t block_count = 0;
 };
 
-/** @brief モジュール、キャッシュ、候補処理を結び付けるJIT実行状態。 */
+/** @brief モジュール、キャッシュ、選択状態を結び付けるJIT実行状態。 */
 template <jit_measurement_policy Measurement> struct jit_runtime final {
   using profile_type = typename jit_runtime_traits<Measurement>::profile_type;
   using measurement_type = typename jit_runtime_traits<Measurement>::measurement_type;
   [[no_unique_address]] measurement_type measurements{};
   jit_cache_state cache{};
-  jit_hotspot_state<profile_type> hotspots{};
+  jit_selection_state selection{};
   fb_native_jit_provider provider{};
   const fireball_wasm_module_execution_view_native *module_view = nullptr;
   jit_wasm_block compile_block_storage{};
@@ -130,10 +121,12 @@ template <jit_measurement_policy Measurement> struct jit_runtime final {
     requires(!std::is_void_v<Measurement>);
   const jit_wasm_block *block_metadata_for_trace(const jit_trace_header &trace,
                                                  jit_wasm_block &output) const;
-  /** @brief 候補マスクで指定PCが履歴記録対象かを調べる。 */
-  bool is_profiled_pc(wasm_pc_t pc);
-  /** @brief コンパイル対象外のPCを候補マスクから外す。 */
-  void exclude_compile_candidate(wasm_pc_t pc);
+  /** @brief オフライン選択でビルド対象にマークされたブロックかを返す。 */
+  bool is_selected_block(block_index_t block_index) const;
+  /** @brief コンパイル不能なブロックを選択対象から外す。 */
+  void exclude_selected_block(block_index_t block_index);
+  /** @brief ロード時にコールグラフ・ループ深さ・キャッシュ予算からビルド対象を選択・マークする。 */
+  void select_offline_blocks(std::uint8_t *scratch, std::size_t scratch_bytes);
 
 private:
   // Groups code-cache writes into one patch transaction. On x64, permission is
@@ -151,26 +144,13 @@ private:
     patch_transaction(const patch_transaction &) = delete;
     patch_transaction &operator=(const patch_transaction &) = delete;
   };
+public:
   /** @brief 一候補を一度だけコンパイルし、実サイズに従ってActiveへ配置する。 */
   int compile_one_candidate(block_index_t block_index, wasm_pc_t pc);
-
-public:
-  /** @brief 待ち列の全候補を処理し、コンパイル成功件数を返す。 */
-  int compile_queued_candidates();
-  /** @brief 検証済みのブロック識別子とPCを固定履歴リングへ記録する。 */
-  void record_block_visit(block_index_t block_index, wasm_pc_t pc);
-  /** @brief 検証済みのブロック識別子とPCを固定履歴リングへ記録する。 */
-  void record_block_visit(wasm_pc_t pc)
-    requires(!std::is_void_v<Measurement>);
-  /** @brief 履歴を一度ずつ消費し、カード状態とコンパイルキューを更新する。 */
-  void analyze_observation_history(bool yielded);
   /** @brief 索引変更前にBasicBlockのキャッシュ参照を無効化する。 */
   void invalidate_block_cache_references();
-  /** @brief trace のないBasicBlockの印を、先頭PCのカードの trackable から決め直す。 */
+  /** @brief trace のないBasicBlockの印を、オフライン選択結果から決め直す。 */
   void set_unreferenced_marker(block_index_t block_index);
-  /** @brief カードの trackable が変わったとき、そのカードの trace のない BasicBlock
-   * の印を決め直す。 */
-  void refresh_card_markers(std::uint32_t card);
   /** @brief JITを閉じるとき、全BasicBlockの記録をLoaderの既定値（観測なし）へ戻す。 */
   void release_block_markers();
   jit_cache_entry &cache_entry_at_reference(std::uint8_t reference);
@@ -205,17 +185,7 @@ public:
     requires(!std::is_void_v<Measurement>);
   /** @brief 既存の連結先を参照する。未連結ならnullptrを返す。 */
   const jit_trace_header *chain_target_header(const jit_trace_header &source) const;
-  /** @brief カードの2ビット状態を読み出す。 */
-  std::uint32_t card_state(std::uint32_t card) const;
-  /** @brief カードの2ビット状態を更新する。 */
-  void set_card_state(std::uint32_t card, std::uint32_t state);
-  /** @brief 常駐トレースのカードをコンパイル済みにする。 */
-  void mark_trace_card_compiled(wasm_pc_t pc);
-  /** @brief 計測ポリシーに従ってカード減衰を進める。 */
-  int age_hotspot_cards();
-  /** @brief dirty領域を一段走査し、履歴候補だけを減衰する。 */
-  int decay_dirty_cards();
-  /** @brief 一バンクを破棄し、カードと参照索引を更新する。 */
+  /** @brief 一バンクを破棄し、参照索引を更新する。 */
   void retire_cache_bank(std::uint32_t id);
   /** @brief Oldestを破棄し、3世代の役割を一段進める。 */
   void rotate_cache_banks();
@@ -239,15 +209,7 @@ template <jit_measurement_policy Measurement> struct jit_provider_adapter {
   using runtime_type = jit_runtime<Measurement>;
   /** @brief すべての常駐コードと連結を破棄する。 */
   static int fb_jit_runtime_flush(runtime_type *runtime);
-  /** @brief カード領域のサイズと減衰設定を入口で検証して結び付ける。 */
-  static int fb_jit_runtime_bind_cards(runtime_type *runtime, std::uint8_t *states,
-                                       [[maybe_unused]] std::uint32_t state_bytes,
-                                       std::uint8_t *dirty, std::uint32_t dirty_bytes,
-                                       std::uint32_t cards, std::uint32_t *cursor);
-  /** @brief 候補設定を検証し、ブロック単位で候補マスクを構築する。 */
-  static int fb_jit_runtime_bind_profile(runtime_type *runtime,
-                                         typename runtime_type::profile_type p);
-  /** @brief コンパイルキューの全候補を処理する。 */
+  /** @brief 互換入口（オフライン選択＋即コンパイル方式では処理不要）。 */
   static int fb_jit_runtime_compile(runtime_type *runtime);
   /** @brief 実行境界の履歴を処理し、必要なら候補をコンパイルする。 */
   static int finish_boundary(runtime_type *runtime, int yielded);

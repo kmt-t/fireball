@@ -150,20 +150,20 @@ jit_runtime<Measurement>::block_metadata_for_trace(const jit_trace_header &trace
 }
 
 template <jit_measurement_policy Measurement>
-bool jit_runtime<Measurement>::is_profiled_pc(wasm_pc_t pc) {
-  assert(FB_CONF_JIT_CARD_SHIFT < 32 && pc < hotspots.configuration.code_bytes);
-  const auto card = pc >> FB_CONF_JIT_CARD_SHIFT;
-  assert(card < hotspots.card_count && hotspots.configuration.trackable != nullptr);
-  return (hotspots.configuration.trackable[card / 8] & (1u << (card % 8))) != 0;
+bool jit_runtime<Measurement>::is_selected_block(block_index_t block_index) const {
+  assert(block_index < selection.block_count && selection.selected_blocks != nullptr);
+  return (selection.selected_blocks[block_index / 8] & (1u << (block_index % 8))) != 0;
 }
 
 template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::exclude_compile_candidate(wasm_pc_t pc) {
-  assert(FB_CONF_JIT_CARD_SHIFT < 32 && pc < hotspots.configuration.code_bytes);
-  const auto card = pc >> FB_CONF_JIT_CARD_SHIFT;
-  assert(card < hotspots.card_count && hotspots.configuration.trackable != nullptr);
-  hotspots.configuration.trackable[card / 8] &= static_cast<std::uint8_t>(~(1u << (card % 8)));
-  refresh_card_markers(card);
+void jit_runtime<Measurement>::exclude_selected_block(block_index_t block_index) {
+  assert(block_index < selection.block_count && selection.selected_blocks != nullptr);
+  selection.selected_blocks[block_index / 8] &=
+      static_cast<std::uint8_t>(~(1u << (block_index % 8)));
+  auto &block = module_view->blocks[block_index];
+  if (block.jit_cache_reference >= jit_cache_total_entry_capacity) {
+    block.jit_cache_reference = FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
+  }
   if constexpr (!std::is_void_v<Measurement>) {
     measurements.mask_changed();
   }
@@ -274,125 +274,6 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
 }
 
 template <jit_measurement_policy Measurement>
-int jit_runtime<Measurement>::compile_queued_candidates() {
-  assert(hotspots.compile_queue.capacity != 0);
-  std::uint32_t compiled = 0;
-  while (hotspots.compile_queue.count != 0) {
-    const auto item = queue_operation(&hotspots.compile_queue, 1, 0);
-    assert(item >= 0);
-    block_index_t block_index = jit_invalid_block_index;
-    wasm_pc_t pc = static_cast<wasm_pc_t>(item);
-    assert(item >= 0 && item < module_view->block_count);
-    block_index = static_cast<block_index_t>(item);
-    pc = module_view->blocks[block_index].head_pc;
-    assert(pc < hotspots.configuration.code_bytes);
-    if (card_state(static_cast<std::uint32_t>(pc) >> FB_CONF_JIT_CARD_SHIFT) == 3) {
-      continue;
-    }
-    if (lookup_cached_trace(block_index, pc).trace_entry != nullptr) {
-      mark_trace_card_compiled(pc);
-      continue;
-    }
-    if constexpr (!std::is_void_v<Measurement>) {
-      const auto *admission_view = make_compiler_block_view(block_index, compile_block_storage);
-      measurements.admission_sample(block_index, fireball::score_block(*admission_view));
-      assert(fireball::score_block(*admission_view) >=
-             static_cast<std::int64_t>(hotspots.configuration.candidate_threshold));
-    }
-    int status = 0;
-    if constexpr (std::is_void_v<Measurement>) {
-      status = compile_one_candidate(block_index, pc);
-    } else {
-      typename Measurement::compile_scope timing(measurements);
-      status = compile_one_candidate(block_index, pc);
-    }
-    if (status == 1) {
-      ++compiled;
-      continue;
-    }
-    exclude_compile_candidate(pc);
-  }
-  return static_cast<int>(compiled);
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::record_block_visit(block_index_t block_index, wasm_pc_t pc) {
-  assert(hotspots.observation_history.capacity != 0 &&
-         hotspots.observation_history.count <= hotspots.observation_history.capacity);
-  assert(pc < hotspots.configuration.code_bytes);
-  if constexpr (std::is_void_v<Measurement>) {
-    assert(block_index < module_view->block_count &&
-           module_view->blocks[block_index].head_pc == pc);
-  } else {
-    assert(block_index < module_view->block_count &&
-           module_view->blocks[block_index].head_pc == pc);
-  }
-  // Configuration owns the ring invariants; the callback receives an observed
-  // PC. Select the overwritten slot before advancing the head, without
-  // division.
-  auto &h = hotspots.observation_history;
-  std::uint32_t index;
-  if (h.count == h.capacity) {
-    if constexpr (!std::is_void_v<Measurement>) {
-      measurements.history_record_overwritten();
-    }
-    index = h.head;
-    h.head = h.head + 1 == h.capacity ? 0 : h.head + 1;
-  } else {
-    index = h.head + h.count;
-    if (index >= h.capacity) {
-      index -= h.capacity;
-    }
-    ++h.count;
-  }
-  h.records[index] = {block_index, pc};
-  if constexpr (!std::is_void_v<Measurement>) {
-    measurements.visits_recorded(1);
-  }
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::record_block_visit(wasm_pc_t pc)
-  requires(!std::is_void_v<Measurement>)
-{
-  record_block_visit(block_index_for_pc(pc), pc);
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::analyze_observation_history(bool yielded) {
-  assert(hotspots.observation_history.capacity != 0 && hotspots.compile_queue.capacity != 0);
-  auto &h = hotspots.observation_history;
-  if constexpr (!std::is_void_v<Measurement>) {
-    measurements.history_analyzed();
-  }
-  while (h.count != 0) {
-    const auto value = h.records[h.head];
-    h.head = h.head + 1 == h.capacity ? 0 : h.head + 1;
-    --h.count;
-    const auto card = value.head_pc >> FB_CONF_JIT_CARD_SHIFT;
-    auto state = card_state(card);
-    if (state < 2) {
-      ++state;
-      set_card_state(card, state);
-      if (state == 1) {
-        hotspots.dirty_cards[card / 8] |= static_cast<std::uint8_t>(1u << (card % 8));
-      }
-    }
-    const auto item = value.block_index;
-    if (state == 2 && queue_operation(&hotspots.compile_queue, 2, item) == 0) {
-      [[maybe_unused]] const auto queued = queue_operation(&hotspots.compile_queue, 0, item);
-      assert(queued == 1);
-      if (hotspots.compile_queue.count == hotspots.compile_queue.capacity) {
-        compile_queued_candidates();
-      }
-    }
-  }
-  if constexpr (!std::is_void_v<Measurement>) {
-    measurements.boundary_analyzed(yielded);
-  }
-}
-
-template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::invalidate_block_cache_references() {
   for (std::uint32_t bank_id = 0; bank_id < jit_cache_bank_count; ++bank_id) {
     const auto &b = cache.banks[bank_id];
@@ -410,8 +291,8 @@ template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::set_unreferenced_marker(block_index_t block_index) {
   assert(block_index < module_view->block_count);
   auto &block = module_view->blocks[block_index];
-  block.jit_cache_reference = is_profiled_pc(block.head_pc) ? FB_NATIVE_JIT_NO_TRACE_OBSERVED
-                                                            : FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
+  block.jit_cache_reference = is_selected_block(block_index) ? FB_NATIVE_JIT_NO_TRACE_OBSERVED
+                                                             : FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
 }
 
 template <jit_measurement_policy Measurement>
@@ -420,26 +301,6 @@ void jit_runtime<Measurement>::release_block_markers() {
   // Closing the JIT returns every record to the Loader default, so the module runs without it.
   for (block_index_t index = 0; index < module_view->block_count; ++index) {
     module_view->blocks[index].jit_cache_reference = FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
-  }
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::refresh_card_markers(std::uint32_t card) {
-  // The block records are sorted by head PC (bind asserts it), so one card is a contiguous range.
-  const auto *begin = module_view->blocks;
-  const auto *end = begin + module_view->block_count;
-  const auto first_pc = static_cast<std::uint64_t>(card) << FB_CONF_JIT_CARD_SHIFT;
-  const auto last_pc = (static_cast<std::uint64_t>(card) + 1) << FB_CONF_JIT_CARD_SHIFT;
-  const auto *block =
-      std::lower_bound(begin, end, first_pc, [](const auto &record, std::uint64_t value) {
-        return record.head_pc < value;
-      });
-  for (; block != end && block->head_pc < last_pc; ++block) {
-    // A resident trace keeps its reference; only trace-free blocks of this card change.
-    if (block->jit_cache_reference < jit_cache_total_entry_capacity) {
-      continue;
-    }
-    set_unreferenced_marker(static_cast<block_index_t>(block - begin));
   }
 }
 
@@ -723,78 +584,6 @@ jit_runtime<Measurement>::chain_target_header(const jit_trace_header &source) co
 }
 
 template <jit_measurement_policy Measurement>
-std::uint32_t jit_runtime<Measurement>::card_state(std::uint32_t card) const {
-  return (hotspots.card_states[card / 4] >> ((card % 4) * 2)) & 3;
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::set_card_state(std::uint32_t card, std::uint32_t state) {
-  const auto shift = (card % 4) * 2;
-  hotspots.card_states[card / 4] = static_cast<std::uint8_t>(
-      (hotspots.card_states[card / 4] & ~(3u << shift)) | (state << shift));
-}
-
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::mark_trace_card_compiled(wasm_pc_t pc) {
-  if constexpr (!std::is_void_v<Measurement>) {
-    if (hotspots.card_states == nullptr) {
-      return;
-    }
-  }
-  assert(hotspots.card_states != nullptr && (pc >> FB_CONF_JIT_CARD_SHIFT) < hotspots.card_count);
-  set_card_state(pc >> FB_CONF_JIT_CARD_SHIFT, 3);
-}
-
-template <jit_measurement_policy Measurement> int jit_runtime<Measurement>::age_hotspot_cards() {
-  if constexpr (std::is_void_v<Measurement>) {
-    return decay_dirty_cards();
-  } else {
-    typename Measurement::aging_scope timing(measurements);
-    return decay_dirty_cards();
-  }
-}
-
-template <jit_measurement_policy Measurement> int jit_runtime<Measurement>::decay_dirty_cards() {
-  if constexpr (!std::is_void_v<Measurement>) {
-    measurements.aging_started();
-  }
-  if (hotspots.dirty_mask_bytes == 0) {
-    return 0;
-  }
-  assert(hotspots.aging_cursor != nullptr && *hotspots.aging_cursor < hotspots.dirty_mask_bytes);
-  std::uint32_t units = 0, scanned = 0;
-  int decayed = 0;
-  const auto limit = FB_CONF_JIT_AGING_STEP_SCAN_BYTES < hotspots.dirty_mask_bytes
-                         ? FB_CONF_JIT_AGING_STEP_SCAN_BYTES
-                         : hotspots.dirty_mask_bytes;
-  while (units < FB_CONF_JIT_AGING_STEP_UNITS && scanned < limit) {
-    const auto bits = hotspots.dirty_cards[*hotspots.aging_cursor];
-    if (bits != 0) {
-      for (std::uint32_t bit = 0; bit < 8; ++bit) {
-        const auto card = static_cast<std::uint64_t>(*hotspots.aging_cursor) * 8 + bit;
-        if ((bits & (1u << bit)) != 0 && card < hotspots.card_count) {
-          const auto index = static_cast<std::uint32_t>(card);
-          // GOTCHA-JITR-09: hotspots.compile_queue and residency state must survive aging.
-          if (card_state(index) == 1) {
-            set_card_state(index, 0);
-            ++decayed;
-          }
-          hotspots.dirty_cards[*hotspots.aging_cursor] &= static_cast<std::uint8_t>(~(1u << bit));
-        }
-      }
-      ++units;
-    }
-    *hotspots.aging_cursor =
-        *hotspots.aging_cursor + 1 == hotspots.dirty_mask_bytes ? 0 : *hotspots.aging_cursor + 1;
-    ++scanned;
-  }
-  if constexpr (!std::is_void_v<Measurement>) {
-    measurements.aging_processed(units, scanned);
-  }
-  return decayed;
-}
-
-template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::retire_cache_bank(std::uint32_t id) {
   assert(id < jit_cache_bank_count);
   if constexpr (!std::is_void_v<Measurement>) {
@@ -809,15 +598,6 @@ void jit_runtime<Measurement>::retire_cache_bank(std::uint32_t id) {
       } else {
         set_unreferenced_marker(trace_header(value)->block_index);
       }
-      if constexpr (!std::is_void_v<Measurement>) {
-        if (hotspots.card_states == nullptr) {
-          b.entries[i] = jit_cache_entry{};
-          continue;
-        }
-      }
-      assert(hotspots.card_states != nullptr &&
-             (value.head_pc >> FB_CONF_JIT_CARD_SHIFT) < hotspots.card_count);
-      set_card_state(value.head_pc >> FB_CONF_JIT_CARD_SHIFT, 0);
     }
     b.entries[i] = jit_cache_entry{};
   }
@@ -830,7 +610,6 @@ template <jit_measurement_policy Measurement> void jit_runtime<Measurement>::rot
   cache.oldest_bank_id = cache.warm_bank_id;
   cache.warm_bank_id = cache.active_bank_id;
   cache.active_bank_id = new_active;
-  age_hotspot_cards();
   if constexpr (!std::is_void_v<Measurement>) {
     measurements.cache_rotated();
     measurements.cache_changed();
@@ -894,7 +673,6 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
     }
 #endif
   }
-  mark_trace_card_compiled(pc);
   if constexpr (!std::is_void_v<Measurement>) {
     measurements.trace_inserted(pc);
     measurements.trace_installed(block_index, bytes);
@@ -1107,85 +885,355 @@ int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtim
   return 1;
 }
 
-template <jit_measurement_policy Measurement>
-int jit_provider_adapter<Measurement>::fb_jit_runtime_bind_cards(
-    runtime_type *runtime, std::uint8_t *states, [[maybe_unused]] std::uint32_t state_bytes,
-    std::uint8_t *dirty, std::uint32_t dirty_bytes, std::uint32_t cards, std::uint32_t *cursor) {
-  // Zero units is a valid configuration: the sweep scans nothing and only the cursor is kept.
-  static_assert(FB_CONF_JIT_CARD_SHIFT < 32 && FB_CONF_JIT_AGING_STEP_SCAN_BYTES > 0);
-  assert(cursor != nullptr && state_bytes == (static_cast<std::uint64_t>(cards) + 3) / 4 &&
-         dirty_bytes == (static_cast<std::uint64_t>(cards) + 7) / 8 &&
-         (cards == 0 || (states != nullptr && dirty != nullptr)) &&
-         (dirty_bytes == 0 ? *cursor == 0 : *cursor < dirty_bytes));
-  runtime->hotspots.card_states = states;
-  runtime->hotspots.dirty_cards = dirty;
-  runtime->hotspots.card_count = cards;
-  runtime->hotspots.dirty_mask_bytes = dirty_bytes;
-  runtime->hotspots.aging_cursor = cursor;
-  return 1;
+namespace {
+constexpr float kOfflineLoopScale = 8.0f;
+constexpr float kOfflineMaxFreq = 1.0e12f;
+constexpr std::uint32_t kOfflineCacheBudgetBytes = 5200u;
+
+inline float pow_loop_scale(std::uint8_t depth) {
+  float f = 1.0f;
+  const auto clamped = depth > 12 ? static_cast<std::uint8_t>(12) : depth;
+  for (std::uint8_t i = 0; i < clamped; ++i) {
+    f *= kOfflineLoopScale;
+  }
+  return f;
 }
 
+inline std::uint8_t popcount_u64(std::uint64_t x) {
+  return static_cast<std::uint8_t>(__builtin_popcountll(x));
+}
+
+inline std::uintptr_t align_up_ptr(std::uintptr_t addr, std::size_t align) {
+  return (addr + align - 1u) & ~(align - 1u);
+}
+
+inline std::size_t offline_scratch_bytes(const fireball_wasm_module_execution_view_native *view) {
+  const auto fn_count = static_cast<std::size_t>(view->function_count);
+  const auto blk_count = static_cast<std::size_t>(view->block_count);
+  return fn_count * (sizeof(float) * 2u + sizeof(std::uint8_t)) +
+         blk_count * (sizeof(float) + sizeof(std::uint16_t) * 2u + sizeof(std::uint8_t) * 2u) +
+         64u;
+}
+} // namespace
+
 template <jit_measurement_policy Measurement>
-int jit_provider_adapter<Measurement>::fb_jit_runtime_bind_profile(
-    runtime_type *runtime, typename runtime_type::profile_type p) {
-  assert(p.history_capacity > 0 && p.history_capacity <= runtime->hotspots.history_records.size() &&
-         p.queue_capacity > 0 && p.queue_capacity <= runtime->hotspots.compile_queue_items.size() &&
-         p.mask_bytes == runtime->hotspots.dirty_mask_bytes &&
-         (runtime->hotspots.card_count == 0 || p.trackable != nullptr) &&
-         jit_card_count(p.code_bytes, FB_CONF_JIT_CARD_SHIFT) == runtime->hotspots.card_count);
-  // A candidate spans at least one card, which keeps a block with bytes out of a candidate card.
-  assert(p.min_trace_bytes == (1u << FB_CONF_JIT_CARD_SHIFT));
-  // Block records are sorted by head PC, so block_index_for_pc and the card ranges use lower_bound.
+void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
+                                                     [[maybe_unused]] std::size_t scratch_bytes) {
+  const auto block_count = module_view->block_count;
+  const auto fn_count = module_view->function_count;
+  if (block_count == 0) {
+    return;
+  }
   assert(std::is_sorted(
-      runtime->module_view->blocks,
-      runtime->module_view->blocks + runtime->module_view->block_count,
+      module_view->blocks, module_view->blocks + block_count,
       [](const auto &left, const auto &right) { return left.head_pc < right.head_pc; }));
-  if constexpr (!std::is_void_v<Measurement>) {
+
+  std::uintptr_t cursor = reinterpret_cast<std::uintptr_t>(scratch);
+  cursor = align_up_ptr(cursor, alignof(float));
+  auto *func_freq = reinterpret_cast<float *>(cursor);
+  cursor += fn_count * sizeof(float);
+  auto *next_freq = reinterpret_cast<float *>(cursor);
+  cursor += fn_count * sizeof(float);
+  auto *priority = reinterpret_cast<float *>(cursor);
+  cursor += block_count * sizeof(float);
+  cursor = align_up_ptr(cursor, alignof(std::uint16_t));
+  auto *est_bytes = reinterpret_cast<std::uint16_t *>(cursor);
+  cursor += block_count * sizeof(std::uint16_t);
+  auto *sorted_idx = reinterpret_cast<std::uint16_t *>(cursor);
+  cursor += block_count * sizeof(std::uint16_t);
+  auto *func_has_caller = reinterpret_cast<std::uint8_t *>(cursor);
+  cursor += fn_count * sizeof(std::uint8_t);
+  auto *loop_depth = reinterpret_cast<std::uint8_t *>(cursor);
+  cursor += block_count * sizeof(std::uint8_t);
+  auto *block_flags = reinterpret_cast<std::uint8_t *>(cursor);
+  cursor += block_count * sizeof(std::uint8_t);
+  assert(cursor <= reinterpret_cast<std::uintptr_t>(scratch) + scratch_bytes);
+
+  std::memset(func_has_caller, 0, fn_count * sizeof(std::uint8_t));
+  std::memset(loop_depth, 0, block_count * sizeof(std::uint8_t));
+  std::memset(block_flags, 0, block_count * sizeof(std::uint8_t));
+
+  // Pass 1: compute pure loop nesting depth per block and scan block characteristics.
+  std::uint32_t scan_blk = 0;
+  for (std::uint32_t f_idx = 0; f_idx < fn_count; ++f_idx) {
+    const auto &fn = module_view->functions[f_idx];
+    if (fn.is_import != 0 || fn.code == nullptr || fn.code_size == 0) {
+      continue;
+    }
+    std::uint64_t loop_mask = 0;
+    std::uint32_t ctrl_depth = 0;
+    std::uint32_t overflow_loops = 0;
+    std::uint32_t off = 0;
+    while (off < fn.code_size) {
+      const wasm_pc_t pc = fn.code_pc_offset + off;
+      while (scan_blk < block_count && module_view->blocks[scan_blk].function_index == f_idx &&
+             module_view->blocks[scan_blk].head_pc < pc) {
+        ++scan_blk;
+      }
+      if (scan_blk < block_count && module_view->blocks[scan_blk].function_index == f_idx &&
+          module_view->blocks[scan_blk].head_pc == pc) {
+        const auto depth = static_cast<std::uint32_t>(popcount_u64(loop_mask)) + overflow_loops;
+        loop_depth[scan_blk] = static_cast<std::uint8_t>(depth > 15u ? 15u : depth);
+      }
+      const auto op = fn.code[off++];
+      if (op == kBlock || op == kLoop || op == kIf) {
+        fireball::read_score_operand(fn.code, fn.code_size, off);
+        if (ctrl_depth < 64u) {
+          if (op == kLoop) {
+            loop_mask |= (1ull << ctrl_depth);
+          } else {
+            loop_mask &= ~(1ull << ctrl_depth);
+          }
+          ++ctrl_depth;
+        } else if (op == kLoop) {
+          ++overflow_loops;
+        }
+      } else if (op == kEnd) {
+        if (overflow_loops > 0) {
+          --overflow_loops;
+        } else if (ctrl_depth > 0) {
+          --ctrl_depth;
+          loop_mask &= ~(1ull << ctrl_depth);
+        }
+      } else if (op == kBrTable) {
+        const auto cnt = fireball::read_score_operand(fn.code, fn.code_size, off);
+        for (std::uint32_t k = 0; k <= cnt; ++k) {
+          fireball::read_score_operand(fn.code, fn.code_size, off);
+        }
+      } else if (op == kCallIndirect) {
+        fireball::read_score_operand(fn.code, fn.code_size, off);
+        fireball::read_score_operand(fn.code, fn.code_size, off);
+      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
+        const auto imm = fireball::read_score_operand(fn.code, fn.code_size, off);
+        if (op == kCall && imm < fn_count) {
+          func_has_caller[imm] = 1;
+        }
+      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
+        fireball::read_score_operand(fn.code, fn.code_size, off);
+        fireball::read_score_operand(fn.code, fn.code_size, off);
+      } else if (op == kF32Const) {
+        off += 4;
+      } else if (op == kF64Const) {
+        off += 8;
+      } else if (op == kFcPrefix) {
+        const auto sub = fireball::read_score_operand(fn.code, fn.code_size, off);
+        if (sub == 10) {
+          fireball::read_score_operand(fn.code, fn.code_size, off);
+          fireball::read_score_operand(fn.code, fn.code_size, off);
+        } else if (sub == 11) {
+          fireball::read_score_operand(fn.code, fn.code_size, off);
+        }
+      }
+    }
   }
-  runtime->hotspots.observation_history = {runtime->hotspots.history_records.data(),
-                                           p.history_capacity, 0, 0};
-  runtime->hotspots.compile_queue = {runtime->hotspots.compile_queue_items.data(), p.queue_capacity,
-                                     0};
-  runtime->hotspots.configuration = p;
-  if (p.mask_bytes != 0) {
-    std::memset(p.trackable, 0, p.mask_bytes);
-  }
-  const auto block_count = runtime->module_view->block_count;
+
   for (std::uint32_t i = 0; i < block_count; ++i) {
+    const auto &b = module_view->blocks[i];
+    const auto &fn = module_view->functions[b.function_index];
+    std::uint32_t op_count = 0;
+    bool has_call = false;
+    bool has_cond = false;
+    const auto start = b.head_pc - fn.code_pc_offset;
+    const auto end = start + b.byte_span;
+    std::uint32_t off = start;
+    while (off < end) {
+      const auto op = fn.code[off++];
+      ++op_count;
+      if (op == kCall || op == kCallIndirect) {
+        has_call = true;
+      } else if (op == kIf || op == kBrIf) {
+        has_cond = true;
+      }
+      if (op == kBrTable) {
+        const auto cnt = fireball::read_score_operand(fn.code, end, off);
+        for (std::uint32_t k = 0; k <= cnt; ++k) {
+          fireball::read_score_operand(fn.code, end, off);
+        }
+      } else if (op == kCallIndirect || op == kIf) {
+        fireball::read_score_operand(fn.code, end, off);
+        if (op == kCallIndirect) {
+          fireball::read_score_operand(fn.code, end, off);
+        }
+      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
+        fireball::read_score_operand(fn.code, end, off);
+      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
+        fireball::read_score_operand(fn.code, end, off);
+        fireball::read_score_operand(fn.code, end, off);
+      } else if (op == kF32Const) {
+        off += 4;
+      } else if (op == kF64Const) {
+        off += 8;
+      } else if (op == kFcPrefix) {
+        const auto sub = fireball::read_score_operand(fn.code, end, off);
+        if (sub == 10) {
+          fireball::read_score_operand(fn.code, end, off);
+          fireball::read_score_operand(fn.code, end, off);
+        } else if (sub == 11) {
+          fireball::read_score_operand(fn.code, end, off);
+        }
+      }
+    }
+    est_bytes[i] =
+        static_cast<std::uint16_t>(24u + op_count * 26u + (has_cond ? 88u : 48u));
+    block_flags[i] = static_cast<std::uint8_t>(has_call ? 1u : 0u);
+  }
+
+  // Pass 2: call-graph frequency propagation.
+  bool any_root = false;
+  for (std::uint32_t f = 0; f < fn_count; ++f) {
+    if (module_view->functions[f].is_import == 0 && func_has_caller[f] == 0) {
+      func_freq[f] = 1.0f;
+      any_root = true;
+    } else {
+      func_freq[f] = 0.0f;
+    }
+  }
+  if (!any_root) {
+    for (std::uint32_t f = 0; f < fn_count; ++f) {
+      if (module_view->functions[f].is_import == 0) {
+        func_freq[f] = 1.0f;
+        break;
+      }
+    }
+  }
+
+  const std::uint32_t passes = fn_count < 8u ? fn_count + 1u : 8u;
+  for (std::uint32_t pass = 0; pass < passes; ++pass) {
+    for (std::uint32_t f = 0; f < fn_count; ++f) {
+      next_freq[f] =
+          (module_view->functions[f].is_import == 0 && func_has_caller[f] == 0) ? 1.0f : 0.0f;
+    }
+    if (!any_root) {
+      for (std::uint32_t f = 0; f < fn_count; ++f) {
+        if (module_view->functions[f].is_import == 0) {
+          next_freq[f] = 1.0f;
+          break;
+        }
+      }
+    }
+    for (std::uint32_t i = 0; i < block_count; ++i) {
+      if ((block_flags[i] & 1u) == 0) {
+        continue;
+      }
+      const auto &b = module_view->blocks[i];
+      const auto &fn = module_view->functions[b.function_index];
+      const float caller_w = func_freq[b.function_index] * pow_loop_scale(loop_depth[i]);
+      if (caller_w <= 0.0f) {
+        continue;
+      }
+      const auto start = b.head_pc - fn.code_pc_offset;
+      const auto end = start + b.byte_span;
+      std::uint32_t off = start;
+      while (off < end) {
+        const auto op = fn.code[off++];
+        if (op == kCall) {
+          const auto callee = fireball::read_score_operand(fn.code, end, off);
+          if (callee < fn_count && callee != b.function_index) {
+            const float added = next_freq[callee] + caller_w;
+            next_freq[callee] = added > kOfflineMaxFreq ? kOfflineMaxFreq : added;
+          }
+        } else if (op == kBrTable) {
+          const auto cnt = fireball::read_score_operand(fn.code, end, off);
+          for (std::uint32_t k = 0; k <= cnt; ++k) {
+            fireball::read_score_operand(fn.code, end, off);
+          }
+        } else if (op == kCallIndirect || op == kIf) {
+          fireball::read_score_operand(fn.code, end, off);
+          if (op == kCallIndirect) {
+            fireball::read_score_operand(fn.code, end, off);
+          }
+        } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
+          fireball::read_score_operand(fn.code, end, off);
+        } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
+          fireball::read_score_operand(fn.code, end, off);
+          fireball::read_score_operand(fn.code, end, off);
+        } else if (op == kF32Const) {
+          off += 4;
+        } else if (op == kF64Const) {
+          off += 8;
+        } else if (op == kFcPrefix) {
+          const auto sub = fireball::read_score_operand(fn.code, end, off);
+          if (sub == 10) {
+            fireball::read_score_operand(fn.code, end, off);
+            fireball::read_score_operand(fn.code, end, off);
+          } else if (sub == 11) {
+            fireball::read_score_operand(fn.code, end, off);
+          }
+        }
+      }
+    }
+    for (std::uint32_t f = 0; f < fn_count; ++f) {
+      func_freq[f] = next_freq[f];
+    }
+  }
+
+  // Pass 3: score candidate blocks and include high-frequency loop connectors.
+  std::uint32_t cand_count = 0;
+  for (std::uint32_t i = 0; i < block_count; ++i) {
+    priority[i] = 0.0f;
+    const auto &b = module_view->blocks[i];
+    const auto &fn = module_view->functions[b.function_index];
+    if (b.byte_span < 2 || fn.code == nullptr) {
+      continue;
+    }
+    const auto start = b.head_pc - fn.code_pc_offset;
+    if (!fireball::opcode_is_block_body(fn.code[start])) {
+      continue;
+    }
     fireball::jit_wasm_block storage{};
-    const auto *input = runtime->make_compiler_block_view(i, storage);
-    assert(input != nullptr);
-    const auto &block = *input;
-    const auto card = jit_card_index(p.code_bytes, FB_CONF_JIT_CARD_SHIFT, block.head_pc);
-    assert(card >= 0 && static_cast<std::uint64_t>(card) < runtime->hotspots.card_count);
-    const auto score = fireball::score_block(block);
-    if (block.byte_span != 0 && block.byte_span >= p.min_trace_bytes &&
-        score >= p.candidate_threshold) {
-      p.trackable[card / 8] |= static_cast<std::uint8_t>(1u << (card % 8));
+    const auto *view_blk = make_compiler_block_view(i, storage);
+    const auto sc = fireball::score_block(*view_blk);
+    const float gf = func_freq[b.function_index] * pow_loop_scale(loop_depth[i]);
+    if (gf <= 0.0f) {
+      continue;
+    }
+    const bool has_call = (block_flags[i] & 1u) != 0;
+    if (b.byte_span >= 4 && sc > 0) {
+      const float call_factor = has_call ? 0.6f : 1.0f;
+      priority[i] = (gf * static_cast<float>(sc) * call_factor) / static_cast<float>(est_bytes[i]);
+      sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
+    } else if (!has_call && (loop_depth[i] >= 1 || func_freq[b.function_index] >= kOfflineLoopScale)) {
+      priority[i] = (gf * 2.0f) / static_cast<float>(est_bytes[i]);
+      sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
     }
   }
+
+  // Pass 4: pack into 6 KB cache budget (<= 72 slots) and mark basic blocks.
+  std::sort(sorted_idx, sorted_idx + cand_count, [priority](std::uint16_t a, std::uint16_t b) {
+    return priority[a] > priority[b];
+  });
+  const std::size_t mask_bytes = (block_count + 7u) / 8u;
+  std::memset(selection.selected_blocks, 0, mask_bytes);
+  std::uint32_t used_bytes = 0;
+  std::uint32_t selected_count = 0;
+  for (std::uint32_t k = 0; k < cand_count; ++k) {
+    if (selected_count >= jit_cache_total_entry_capacity) {
+      break;
+    }
+    const auto idx = sorted_idx[k];
+    if (used_bytes + est_bytes[idx] <= kOfflineCacheBudgetBytes) {
+      selection.selected_blocks[idx / 8] |= static_cast<std::uint8_t>(1u << (idx % 8));
+      used_bytes += est_bytes[idx];
+      ++selected_count;
+    }
+  }
+
   for (std::uint32_t i = 0; i < block_count; ++i) {
-    if (runtime->module_view->blocks[i].jit_cache_reference >= jit_cache_total_entry_capacity) {
-      runtime->set_unreferenced_marker(i);
+    if (module_view->blocks[i].jit_cache_reference >= jit_cache_total_entry_capacity) {
+      set_unreferenced_marker(i);
     }
   }
-  if constexpr (!std::is_void_v<Measurement>) {
-    runtime->measurements.profile_bound();
-  }
-  if constexpr (!std::is_void_v<Measurement>) {
-    runtime->measurements.mask_changed();
-  }
-  return 1;
 }
 
 template <jit_measurement_policy Measurement>
-int jit_provider_adapter<Measurement>::fb_jit_runtime_compile(runtime_type *runtime) {
-  return runtime->compile_queued_candidates();
+int jit_provider_adapter<Measurement>::fb_jit_runtime_compile(
+    [[maybe_unused]] runtime_type *runtime) {
+  return 0;
 }
 
 template <jit_measurement_policy Measurement>
-int jit_provider_adapter<Measurement>::finish_boundary(runtime_type *runtime, int yielded) {
-  runtime->analyze_observation_history(yielded != 0);
+int jit_provider_adapter<Measurement>::finish_boundary([[maybe_unused]] runtime_type *runtime,
+                                                       [[maybe_unused]] int yielded) {
   return 1;
 }
 
@@ -1211,14 +1259,21 @@ int jit_provider_adapter<Measurement>::observe_runtime_block(std::uintptr_t owne
                                                              wasm_pc_t pc) {
   assert(owner != 0);
   auto &runtime = *reinterpret_cast<runtime_type *>(owner);
-  // The Interpreter observes only OBSERVED heads, which are trackable (the marker is set for
-  // profiled heads only, and refresh_card_markers keeps it so).
-  assert(runtime.is_profiled_pc(pc));
+  assert(runtime.is_selected_block(block_index));
   if constexpr (!std::is_void_v<Measurement>) {
     runtime.record_runtime_transition(block_index, pc);
     runtime.measurements.interpreter_block_entered();
   }
-  runtime.record_block_visit(block_index, pc);
+  int status = 0;
+  if constexpr (std::is_void_v<Measurement>) {
+    status = runtime.compile_one_candidate(block_index, pc);
+  } else {
+    typename Measurement::compile_scope timing(runtime.measurements);
+    status = runtime.compile_one_candidate(block_index, pc);
+  }
+  if (status != 1) {
+    runtime.exclude_selected_block(block_index);
+  }
   return 1;
 }
 
@@ -1233,9 +1288,8 @@ int jit_provider_adapter<Measurement>::finish_runtime_boundary(std::uintptr_t ow
 template <jit_measurement_policy Measurement>
 std::size_t jit_provider_adapter<Measurement>::workspace_size(
     const fireball_wasm_module_execution_view_native *view) {
-  const auto cards = jit_card_count(fireball::module_code_bytes(view), FB_CONF_JIT_CARD_SHIFT);
-  assert(cards >= 0);
-  return jit_api::runtime_function_table_bytes() + (cards + 3) / 4 + 2 * ((cards + 7) / 8);
+  const std::size_t mask_bytes = (static_cast<std::size_t>(view->block_count) + 7u) / 8u;
+  return jit_api::runtime_function_table_bytes() + mask_bytes + fireball::offline_scratch_bytes(view);
 }
 
 template <jit_measurement_policy Measurement>
@@ -1263,7 +1317,8 @@ template <jit_measurement_policy Measurement>
 typename jit_provider_adapter<Measurement>::runtime_type *
 jit_provider_adapter<Measurement>::fb_jit_plugin_init(
     std::uint8_t *region, [[maybe_unused]] std::size_t bytes,
-    const fireball_wasm_module_execution_view_native *view, std::uint32_t module_id,
+    const fireball_wasm_module_execution_view_native *view,
+    [[maybe_unused]] std::uint32_t module_id,
     const fireball_native_cps_handler *call_handlers) {
   assert(view != nullptr && region != nullptr && bytes == fb_jit_plugin_required_bytes(view) &&
          reinterpret_cast<std::uintptr_t>(region) % fb_jit_plugin_alignment() == 0);
@@ -1297,27 +1352,15 @@ jit_provider_adapter<Measurement>::fb_jit_plugin_init(
     runtime->cache.banks[i].region_offset_bytes = offsets[i];
   }
   runtime->module_view = view;
-  const auto code_bytes = fireball::module_code_bytes(view);
-  const auto cards = static_cast<std::uint32_t>(jit_card_count(code_bytes, FB_CONF_JIT_CARD_SHIFT));
-  const auto state_bytes = (cards + 3) / 4;
-  const auto mask_bytes = (cards + 7) / 8;
-  auto *card_workspace = workspace + jit_api::runtime_function_table_bytes();
-  const auto card_workspace_size = (state_bytes + 2 * mask_bytes);
-  std::memset(card_workspace, 0, card_workspace_size);
-  auto *dirty = card_workspace + state_bytes;
-  auto *mask = dirty + mask_bytes;
-  typename runtime_type::profile_type profile{};
-  static_cast<jit_profile &>(profile) = {mask,
-                                         mask_bytes,
-                                         module_id,
-                                         FB_CONF_JIT_CANDIDATE_THRESHOLD,
-                                         1u << FB_CONF_JIT_CARD_SHIFT,
-                                         code_bytes,
-                                         FB_CONF_JIT_HISTORY_CAPACITY,
-                                         FB_CONF_JIT_COMPILE_QUEUE_CAPACITY};
-  fb_jit_runtime_bind_cards(runtime, card_workspace, state_bytes, dirty, mask_bytes, cards,
-                            &runtime->hotspots.aging_cursor_storage);
-  fb_jit_runtime_bind_profile(runtime, profile);
+  const std::size_t mask_bytes = (static_cast<std::size_t>(view->block_count) + 7u) / 8u;
+  auto *selected_mask = workspace + jit_api::runtime_function_table_bytes();
+  runtime->selection = {selected_mask, view->block_count};
+  auto *scratch = selected_mask + mask_bytes;
+  runtime->select_offline_blocks(scratch, fireball::offline_scratch_bytes(view));
+  if constexpr (!std::is_void_v<Measurement>) {
+    runtime->measurements.profile_bound();
+    runtime->measurements.mask_changed();
+  }
   return runtime;
 }
 

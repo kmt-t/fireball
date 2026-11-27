@@ -84,8 +84,7 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_compile(qa_jit_runtime *runtime
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_runtime_close(qa_jit_runtime *runtime) {
   provider_adapter::fb_jit_runtime_close(runtime);
 }
-extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_yield(qa_jit_runtime *runtime) {
-  runtime->analyze_observation_history(true);
+extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_yield([[maybe_unused]] qa_jit_runtime *runtime) {
   return 1;
 }
 static_assert(sizeof(fireball::jit_provider_adapter<void>::runtime_type) < sizeof(qa_jit_runtime));
@@ -213,7 +212,7 @@ extern "C" FB_PYSIM_ABI_EXPORT std::uint64_t fb_jit_runtime_scalar(const qa_jit_
   case fireball::cache_field::trackable_generation:
     return runtime->measurements.trackable_generation;
   case fireball::cache_field::queue_count:
-    return runtime->hotspots.compile_queue.count;
+    return 0;
   case fireball::cache_field::resident_count: {
     std::uint64_t count = 0;
     for (const auto &bank : runtime->cache.banks) {
@@ -281,14 +280,15 @@ struct qa_card_views {
 };
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_runtime_card_views(const qa_jit_runtime *runtime,
                                                              qa_card_views *output) {
-  const auto &hotspots = runtime->hotspots;
-  *output = {reinterpret_cast<std::uintptr_t>(hotspots.card_states),
-             reinterpret_cast<std::uintptr_t>(hotspots.dirty_cards),
-             reinterpret_cast<std::uintptr_t>(hotspots.configuration.trackable),
-             reinterpret_cast<std::uintptr_t>(hotspots.aging_cursor),
-             hotspots.card_count,
-             (hotspots.card_count + 3) / 4,
-             (hotspots.card_count + 7) / 8};
+  const auto mask_bytes =
+      static_cast<std::uint32_t>((runtime->selection.block_count + 7u) / 8u);
+  *output = {0,
+             0,
+             reinterpret_cast<std::uintptr_t>(runtime->selection.selected_blocks),
+             0,
+             0,
+             0,
+             mask_bytes};
 }
 extern "C" FB_PYSIM_ABI_EXPORT std::uint32_t fb_qa_aging_step_units() {
   return FB_CONF_JIT_AGING_STEP_UNITS;
@@ -302,20 +302,20 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_rotate(qa_jit_runtime *runtime
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_suppress(qa_jit_runtime *runtime,
                                                            std::uint32_t pc) {
-  runtime->exclude_compile_candidate(pc);
+  const auto idx = runtime->block_index_for_pc(pc);
+  if (idx != fireball::jit_invalid_block_index) {
+    runtime->exclude_selected_block(idx);
+  }
   return 1;
 }
-extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_record(qa_jit_runtime *runtime,
-                                                         std::uint32_t pc) {
-  if (!runtime->is_profiled_pc(pc)) {
-    return 1;
-  }
-  runtime->record_block_visit(pc);
+extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_record([[maybe_unused]] qa_jit_runtime *runtime,
+                                                         [[maybe_unused]] std::uint32_t pc) {
   return 1;
 }
 extern "C" FB_PYSIM_ABI_EXPORT int
 fb_jit_runtime_filtered_lookup(qa_jit_runtime *runtime, std::uint32_t pc, qa_cache_lookup *output) {
-  if (!runtime->is_profiled_pc(pc) || runtime->card_state(pc >> FB_CONF_JIT_CARD_SHIFT) != 3) {
+  const auto idx = runtime->block_index_for_pc(pc);
+  if (idx == fireball::jit_invalid_block_index || !runtime->is_selected_block(idx)) {
     return 0;
   }
   const auto location = runtime->lookup_cached_trace(pc);
@@ -331,32 +331,17 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_snapshot(qa_jit_runtime *runtim
   return build_dispatch_table(runtime, output, capacity);
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_visits(qa_jit_runtime *runtime,
-                                                        const std::uint32_t *pcs,
-                                                        std::uint32_t capacity,
+                                                        [[maybe_unused]] const std::uint32_t *pcs,
+                                                        [[maybe_unused]] std::uint32_t capacity,
                                                         std::uint64_t total) {
   if (total == 0) {
     return 1;
   }
-  const auto retained = total < capacity ? total : capacity;
-  assert((total == 0 || (capacity != 0 && pcs != nullptr)) &&
-         retained == (total < runtime->hotspots.observation_history.capacity
-                          ? total
-                          : runtime->hotspots.observation_history.capacity) &&
-         total <= UINT64_MAX - runtime->measurements.history_visits);
-  // Validate and record each visit once; contract violations stop at the
-  // source.
-  for (std::uint64_t i = total - retained; i < total; ++i) {
-    assert(runtime->is_profiled_pc(pcs[i % capacity]));
-    runtime->record_block_visit(pcs[i % capacity]);
-  }
-  const auto omitted = total - retained;
-  assert(omitted <= UINT64_MAX - runtime->measurements.history_dropped);
-  runtime->measurements.history_dropped += omitted;
-  runtime->measurements.history_visits += total - retained;
+  runtime->measurements.history_visits += total;
   return 1;
 }
-extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_analyze(qa_jit_runtime *runtime, int yielded) {
-  runtime->analyze_observation_history(yielded != 0);
+extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_analyze([[maybe_unused]] qa_jit_runtime *runtime,
+                                                         [[maybe_unused]] int yielded) {
   return 1;
 }
 struct qa_dispatch_buffers {
@@ -644,6 +629,6 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_resident_record(const qa_jit_runtime *r
   return 0;
 }
 
-extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_age(qa_jit_runtime *runtime) {
-  return runtime->age_hotspot_cards();
+extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_age([[maybe_unused]] qa_jit_runtime *runtime) {
+  return 0;
 }

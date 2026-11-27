@@ -177,6 +177,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         block_jit_ref,
         context_call_frame_base,
         frame_operand_stack_base,
+        context_current_block,
     ) = abi
     config = runpy.run_path(str(config_path))
     api_table_pointer_offset = (
@@ -216,6 +217,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_CONTEXT_IP_OFFSET": context_ip,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET": context_current_block_index,
+            "FB_CONTEXT_CURRENT_BLOCK_OFFSET": context_current_block,
             "FB_TRACE_BLOCK_INDEX_OFFSET": trace_block_index,
             "FB_TRACE_EXIT_NEXT_BLOCK_OFFSET": exit_next_block,
             "FB_TRACE_EXIT_BODY_END_IP_OFFSET": exit_body_end_ip,
@@ -232,7 +234,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
 
 
 ABI_SECTION = ".fb_abi"
-ABI_FIELD_COUNT = 18
+ABI_FIELD_COUNT = 19
 
 
 def compile_abi_probe(clang: str, target: str | None, directory: Path) -> tuple[int, ...]:

@@ -41,4 +41,5 @@ extern "C" __attribute__((used, section(".fb_abi"))) const std::uint32_t fb_jit_
         offsetof(fireball_wasm_block_execution_view_native, jit_cache_reference)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, call_frame_base)),
     static_cast<std::uint32_t>(offsetof(fireball_call_frame_native, operand_stack_base)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, current_block)),
 };

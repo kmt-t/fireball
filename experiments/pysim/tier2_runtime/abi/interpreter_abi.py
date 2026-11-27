@@ -28,7 +28,7 @@ else:
 
 FunctionTypeExecutionViewNative = FuncTypeRecord
 
-EXECUTION_CONTEXT_SIZE_BYTES = 144
+EXECUTION_CONTEXT_SIZE_BYTES = 152
 EXECUTION_CONTEXT_LOOP_JUMP_COUNT_OFFSET_BYTES = 0x58
 EXECUTION_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET_BYTES = 0x5C
 NATIVE_VALUE_STACK_CAPACITY = 128
@@ -66,6 +66,7 @@ class ExecutionContextABI(ctypes.Structure):
         ("rel", ctypes.c_void_p),
         ("current_block_index", ctypes.c_uint16),
         ("reserved0", ctypes.c_uint16),
+        ("current_block", ctypes.c_void_p),
     )
 
 
@@ -591,6 +592,7 @@ assert ExecutionContextABI.trap_code.offset == 0x70
 assert ExecutionContextABI.local_base.offset == 0x78
 assert ExecutionContextABI.rel.offset == 0x80
 assert ExecutionContextABI.current_block_index.offset == 0x88
+assert ExecutionContextABI.current_block.offset == 0x90
 assert ctypes.sizeof(ValueStackNative) == 520
 assert ValueStackNative.size.offset == 512
 assert CallFrameNative.function_view.offset == 0

@@ -1,4 +1,4 @@
-# Builds the required native C++ x64 JIT compiler and invocation bridge
+﻿# Builds the required native C++ x64 JIT compiler and invocation bridge
 # (Windows / clang-cl with Clang's assembler).
 # Requires clang-cl and clang++ on PATH and a Visual Studio Build Tools +
 # Windows SDK install (for the MSVC headers/import libs clang-cl targets).
@@ -25,13 +25,12 @@ $env:PYTHONPATH = Join-Path $projectRoot "experiments\pysim\tier1_core"
 $cacheRuntimeConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_CACHE_BANK_ENTRY_CAPACITY; print(JIT_CACHE_BANK_ENTRY_CAPACITY)"
 $cacheRuntimeValues = (($cacheRuntimeConfig -join " ").Trim() -split "\s+")
 $bankEntries = $cacheRuntimeValues[0]
-$nativeJitConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_CHAIN_TARGET_OFFSET, JIT_X64_COMMON_CODE_RELATIVE_OFFSET; print(JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_CHAIN_TARGET_OFFSET, JIT_X64_COMMON_CODE_RELATIVE_OFFSET)"
+$nativeJitConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET; print(JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET)"
 $nativeJitValues = (($nativeJitConfig -join " ").Trim() -split "\s+")
 $chainDispatchOffset = $nativeJitValues[0]
 $chainDispatchBytes = $nativeJitValues[1]
 $traceHeaderBytes = $nativeJitValues[2]
-$chainTargetOffset = $nativeJitValues[3]
-$commonRelativeOffset = $nativeJitValues[4]
+$commonRelativeOffset = $nativeJitValues[3]
 $nativeBuildDir = Join-Path $env:TEMP "fireball-pysim-native"
 New-Item -ItemType Directory -Force -Path $nativeBuildDir | Out-Null
 $stencilOutputDir = Join-Path $nativeBuildDir "jit-stencils"
@@ -105,7 +104,6 @@ if ($QA) {
     "/DFB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET=$chainDispatchOffset" `
     "/DFB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES=$chainDispatchBytes" `
     "/DFB_CONF_JIT_X64_TRACE_HEADER_BYTES=$traceHeaderBytes" `
-    "/DFB_CONF_JIT_X64_CHAIN_TARGET_OFFSET=$chainTargetOffset" `
     "/DFB_CONF_JIT_X64_COMMON_CODE_RELATIVE_OFFSET=$commonRelativeOffset" `
     "/DFB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY=$bankEntries" `
     -fno-exceptions -fno-rtti `

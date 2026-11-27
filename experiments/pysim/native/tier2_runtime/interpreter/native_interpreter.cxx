@@ -1077,6 +1077,9 @@ inline void prepare_native_dispatch(
     assert(context.ip < context.code_size);
     assert(function.module_view != nullptr && function.module_view->blocks != nullptr);
     assert(context.current_block_index < function.module_view->block_count);
+    context.current_block = &function.module_view->blocks[context.current_block_index];
+  } else {
+    context.current_block = nullptr;
   }
   context.code = function.code;
   context.code_size = function.code_size;
@@ -1158,6 +1161,8 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
         context.rel =
             interpreter_rel_after_jit_trace(frame, block_index, trace_exit->interpreter_rel_bytes);
         context.current_block_index = trace_exit->block_index;
+        context.current_block =
+            static_cast<const fireball_wasm_block_execution_view_native *>(trace_exit->next_block);
       }
     } else if (exit_kind == kBlockBoundary) {
       assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
@@ -1182,6 +1187,12 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   // control or call terminator after the trace has returned. The compiler decided this.
   if (completed_trace_exit->interpreter_terminator_pending == 0) {
     context.current_block_index = completed_trace_exit->block_index;
+    context.current_block = completed_trace_exit->next_block != nullptr
+                                ? static_cast<const fireball_wasm_block_execution_view_native *>(
+                                      completed_trace_exit->next_block)
+                                : (completed_trace_exit->block_index < module->block_count
+                                       ? &module->blocks[completed_trace_exit->block_index]
+                                       : nullptr);
   }
   dispatch_rel = completed_trace_exit->interpreter_rel;
   context.rel = dispatch_rel;
@@ -1317,8 +1328,8 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
           // block is never profiled, so its record never holds a reference (see
           // observed_interpreter_body).
           const auto pc = frame.function_view->code_pc_offset + ip;
-          block_reference =
-              frame.function_view->module_view->blocks[block_index].jit_cache_reference;
+          assert(context.current_block == &frame.function_view->module_view->blocks[block_index]);
+          block_reference = context.current_block->jit_cache_reference;
           if (block_reference != FB_NATIVE_JIT_NO_TRACE_OBSERVED &&
               block_reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED) {
             assert(fireball::opcode_is_block_body(context.code[ip]));

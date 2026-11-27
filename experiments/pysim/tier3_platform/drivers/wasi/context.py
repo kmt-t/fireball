@@ -251,13 +251,6 @@ class Wasi03pEngine:
         assert responses, "HAL IPC sender must receive exactly one response"
         return responses[0]
 
-    # Resource methods: Tier 2 only builds and sends HAL commands.
-    def _send_simple(self, uri: str, cmd_id: WasiIpcCmd) -> int:
-        result = self.send_ipc_command(uri, cmd_id, ReadOnlyFlatMapView(()))
-        return int(
-            result.value if result.response_code == WasiErrno.SUCCESS else result.response_code
-        )
-
     def _write_buffer(self, uri: str, handle: HalBufferHandle, offset: int, length: int) -> int:
         map_status = self.sysv.pool.map_for_io(handle.buffer_id)
         if map_status == HalBufferMapStatus.BUSY:
@@ -283,11 +276,6 @@ class Wasi03pEngine:
         if self.sysv.pool.map_for_io(slot_index) == HalBufferMapStatus.BUSY:
             return None
         return handle
-
-    def unmap_buffer(self, handle: HalBufferHandle) -> int:
-        """End the guest operation that owns one mapped slot."""
-        self.sysv.pool.unmap_after_io(handle.buffer_id)
-        return int(WasiErrno.SUCCESS)
 
 
 # ==============================================================================

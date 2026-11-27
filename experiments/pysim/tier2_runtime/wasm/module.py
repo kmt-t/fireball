@@ -1080,7 +1080,6 @@ class Module:
             expressions = fit_rpn_expressions(
                 code,
                 block_heads,
-                function.local_layout_cache,
                 find_rpn_expressions(
                     code,
                     block_heads,

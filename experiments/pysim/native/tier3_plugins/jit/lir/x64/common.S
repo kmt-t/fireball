@@ -70,13 +70,13 @@ fb_common_chain_dispatcher:
   cmp byte ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_EXIT_KIND_OFFSET)], 1
   je .Lchain_return_exit
 
-  mov rax, r11
-  movzx r10d, word ptr [rax - (FB_TRACE_HEADER_BYTES - FB_TRACE_BLOCK_INDEX_OFFSET)]
-  mov word ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET], r10w
-  mov r10d, dword ptr [rax - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
-  lea FB_REL_REG, [rax + r10 - FB_TRACE_HEADER_BYTES]
+  mov r10, qword ptr [rax + FB_TRACE_EXIT_NEXT_BLOCK_OFFSET]
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET], r10
+  mov r10d, dword ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
+  lea FB_REL_REG, [r11 + r10 - FB_TRACE_HEADER_BYTES]
   mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
   add FB_REL_REG, 4
+  mov rax, r11
   jmp fb_common_trace_call
 
 .Lchain_return_exit:

@@ -110,17 +110,6 @@ class HalBufferMapStatus(IntEnum):
 
 
 # ---------------------------------------------------------------------------
-# Host-side stream endpoint
-# ---------------------------------------------------------------------------
-
-
-class StreamSink(Protocol):
-    """Tier 2が要求するストリーム出力の最小契約。実体はTier 3が提供する。"""
-
-    def write(self, data: memoryview) -> int: ...
-
-
-# ---------------------------------------------------------------------------
 # HAL buffer pool (static buffers MMIO'd into the vMMIO DYNAMIC region)
 # ---------------------------------------------------------------------------
 

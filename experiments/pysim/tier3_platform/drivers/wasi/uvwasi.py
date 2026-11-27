@@ -148,13 +148,6 @@ class UvwasiBackend:
         self._memory_array: ctypes.Array[ctypes.c_ubyte] | None = None
         self._closed = False
 
-    @classmethod
-    def from_environment(cls) -> "UvwasiBackend":
-        """Load the native library named by ``FIREBALL_UVWASI_LIBRARY``."""
-        library_path = os.environ.get("FIREBALL_UVWASI_LIBRARY")
-        assert library_path is not None, "FIREBALL_UVWASI_LIBRARY is not configured"
-        return cls(library_path)
-
     def _configure_signatures(self) -> None:
         library = self._library
         library.uvwasi_init.argtypes = (

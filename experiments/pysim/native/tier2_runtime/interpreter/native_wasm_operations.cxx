@@ -313,6 +313,7 @@ const fireball_wasm_block_execution_view_native &set_block_cursor(execution_cont
   const auto &block = module.blocks[block_index];
   assert(block.head_pc == frame.function_view->code_pc_offset + ip);
   current.current_block_index = block_index;
+  current.current_block = &block;
   rel = interpreter_rel_for_block_index(frame, block_index);
   current.ip = ip;
   current.rel = rel;
@@ -343,7 +344,8 @@ bool transfer_to_block(execution_context &current, code_ip_t ip, block_index_t b
     return block_boundary(current, ip, block_index, rel);
   } else {
     set_block_cursor(current, ip, block_index, rel);
-    if (backedge && backedge_reaches_threshold(current.loop_jump_count, current.loop_jump_threshold)) {
+    if (backedge &&
+        backedge_reaches_threshold(current.loop_jump_count, current.loop_jump_threshold)) {
       exit_block_boundary(current);
       return false;
     }
@@ -382,6 +384,7 @@ bool continue_within_block(execution_context &current, code_ip_t ip, const std::
 bool complete(execution_context &current) {
   current.ip = kSentinel;
   current.current_block_index = kInvalidBlockIndex;
+  current.current_block = nullptr;
   current.runtime_flags &= ~(kPendingBlockHeadFlag | kRelCursorReadyFlag);
   current.trap_code = 0;
   record_cps_exit(current, kComplete);
@@ -493,6 +496,11 @@ bool finish_current_function(execution_context &current, std::uint32_t *&local_b
   current.code = caller.function_view->code;
   current.code_size = caller.function_view->code_size;
   current.current_block_index = finished.return_block_index;
+  const auto *caller_module = caller.function_view->module_view;
+  current.current_block =
+      (caller_module != nullptr && finished.return_block_index < caller_module->block_count)
+          ? &caller_module->blocks[finished.return_block_index]
+          : nullptr;
   instruction_ip = current.code + finished.return_ip;
   return false;
 }
@@ -924,12 +932,10 @@ bool runtime_br_if(execution_context *context, const std::uint8_t *&instruction_
   pop(current, sp, condition);
   if (condition == 0) {
     const auto next_ip = source_ip + width;
-    const auto &frame = active_frame(current);
-    const auto *module = frame.function_view->module_view;
-    assert(module != nullptr && current.current_block_index < module->block_count);
-    const auto &source_block = module->blocks[current.current_block_index];
+    assert(current.current_block != nullptr);
+    const auto &source_block = *current.current_block;
     assert(source_block.next_block_index != kInvalidBlockIndex);
-    assert(source_block.next_pc == frame.function_view->code_pc_offset + next_ip);
+    assert(source_block.next_pc == active_frame(current).function_view->code_pc_offset + next_ip);
     instruction_ip = current.code + next_ip;
     return transfer_to_block<Direct>(current, next_ip, source_block.next_block_index, rel, false);
   }
@@ -1354,6 +1360,7 @@ bool push_call_frame(execution_context &current, const std::uint8_t *&instructio
   current.code_size = target.code_size;
   assert(target.entry_block_index != kInvalidBlockIndex);
   current.current_block_index = target.entry_block_index;
+  current.current_block = &target.module_view->blocks[target.entry_block_index];
   instruction_ip = current.code;
   local_stack = callee_local_base;
   current.local_base = local_stack;
@@ -1398,6 +1405,8 @@ bool runtime_call(execution_context *context, const std::uint8_t *&instruction_i
   // native dispatcher and never return to Python opcode handling.
   if (target.is_import != 0) {
     current.current_block_index = return_block_index;
+    current.current_block =
+        return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
     return runtime_api_boundary(current, source_ip, rel);
   }
   // Imported calls are checked once by the host-call boundary. Defined
@@ -1425,7 +1434,7 @@ bool runtime_call(execution_context *context, const std::uint8_t *&instruction_i
   }
 
   return push_call_frame<DirectCps, JitEntry>(current, instruction_ip, sp, local_stack, rel, target,
-                                    argument_base, return_ip, return_block_index);
+                                              argument_base, return_ip, return_block_index);
 }
 template <auto Operation>
 bool runtime_i32_binary(execution_context *context, const std::uint8_t *&instruction_ip,

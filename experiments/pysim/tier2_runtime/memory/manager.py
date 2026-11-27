@@ -106,9 +106,6 @@ class PartitionView:
     size: int
     data: bytearray
 
-    def is_valid_for(self, task_id: int) -> bool:
-        return self.owner == task_id
-
 
 @dataclass(slots=True)
 class ShmPageInfo:

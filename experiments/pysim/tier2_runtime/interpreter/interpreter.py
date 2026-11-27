@@ -417,10 +417,6 @@ class ExecutionContext(ExecutionContextABI):
     def sp_ptr(self) -> ctypes.c_void_p:
         return self.stack.value_ptr(len(self.stack))
 
-    @property
-    def locals_ptr(self) -> ctypes.c_void_p:
-        return self.local_stack.value_ptr()
-
     def attach_module_execution(self, execution: NativeModuleExecution) -> None:
         assert self.module_execution is None
         self.module_execution = execution

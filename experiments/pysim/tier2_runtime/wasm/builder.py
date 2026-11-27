@@ -187,9 +187,6 @@ class WasmModuleBuilder:
             assert function.control_map is None
             function.control_map = build_control_map(
                 self._module.code_for(function_index),
-                function.drop_widths,
-                function.select_widths,
-                self._allocator,
                 function.branch_layouts,
             )
         self._module.build_basic_block_index(self._allocator)

@@ -320,16 +320,6 @@ def _decode_fc_instruction(code: memoryview, offset: int) -> tuple[int, int]:
     reject_wasm(f"ERR_WASM_UNSUPPORTED_FEATURE: 0xFC subopcode {subopcode} is not supported")
 
 
-def is_control_terminator(opcode: int) -> bool:
-    """Return whether an opcode is a static control-boundary candidate."""
-
-    assert 0 <= opcode < 256
-    attributes = OPCODE_ATTRIBUTES.at(opcode)
-    return (attributes & int(OpcodeAttribute.BASIC_BLOCK_BOUNDARY)) != 0 and (
-        attributes & int(OpcodeAttribute.CALL)
-    ) == 0
-
-
 _MEMARG_OPCODES = _opcode_table(
     I32_LOAD,
     I32_LOAD8_S,
@@ -607,9 +597,6 @@ class _OpenBlock:
 
 def build_control_map(
     code: memoryview,
-    drop_widths: ReadOnlyFlatMapStorage[int, int] | None = None,
-    select_widths: ReadOnlyFlatMapStorage[int, int] | None = None,
-    allocator: BumpAllocator | None = None,
     branch_layouts: ReadOnlyFlatMapStorage[int, tuple[tuple[int, int], ...]] | None = None,
 ) -> ControlMap:
     """Build sparse control metadata directly from a loader-owned ROM view."""
@@ -1366,7 +1353,6 @@ def find_rpn_expressions(
 def fit_rpn_expressions(
     code: memoryview,
     block_heads: SequenceView[int],
-    local_layout: LocalLayout,
     expressions: tuple[RpnExpression, ...],
 ) -> tuple[RpnExpression, ...]:
     """Keep the leading expressions whose program region stays addressable by a u16 position."""

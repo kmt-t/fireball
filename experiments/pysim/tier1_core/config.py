@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 JIT_CARD_SHIFT: int = 2
-JIT_CARD_BYTES: int = 1 << JIT_CARD_SHIFT
 # Initial estimate for a roughly 300 us interpreter quantum on a 100 MHz STM32 Cortex-M33:
 # 30,000 cycles / 64 backedges = about 469 cycles per backedge.
 # Calibrate this backedge count on the actual target and workload.
@@ -65,7 +64,6 @@ JIT_CACHE_REGION_PAGE_COUNT: int = JIT_CACHE_REGION_BYTES // JIT_CACHE_PAGE_BYTE
 # The x64 simulator has its own compact header layout, separate from ARM.
 JIT_X64_TRACE_HEADER_BYTES: int = 24
 JIT_X64_COMMON_CODE_RELATIVE_OFFSET: int = 0x00
-JIT_X64_CONST_REL_OFFSET_OFFSET: int = 0x14
 # Compatibility name for existing simulator-wide capacity calculations.
 JIT_TRACE_HEADER_BYTES: int = JIT_X64_TRACE_HEADER_BYTES
 # Trace-header offsets describe the x64 code-cache ABI.

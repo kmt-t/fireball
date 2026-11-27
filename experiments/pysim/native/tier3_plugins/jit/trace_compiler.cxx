@@ -1792,78 +1792,30 @@ struct rpn_codegen {
     gp_rax_live = true;
     stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
   }
-};
 
-stencil_view get_stencil(generated::stencil_range range) { return generated_stencil(range); }
+  void emit_f64_sign_op(bool is_neg) {
+    if (top > 0 && stack[top - 1].loc == rpn_loc::f64_imm) {
+      if (is_neg) {
+        stack[top - 1].imm ^= (1ULL << 63);
+      } else {
+        stack[top - 1].imm &= ~(1ULL << 63);
+      }
+      return;
+    }
+    flush();
+#if defined(_WIN32)
+    const std::uint8_t code[5] = {0x41, 0x80, static_cast<std::uint8_t>(is_neg ? 0x70 : 0x60),
+                                  0xFF, static_cast<std::uint8_t>(is_neg ? 0x80 : 0x7F)};
+    builder.emit_bytes(code, 5);
+#else
+    const std::uint8_t code[4] = {0x80, static_cast<std::uint8_t>(is_neg ? 0x72 : 0x62), 0xFF,
+                                  static_cast<std::uint8_t>(is_neg ? 0x80 : 0x7F)};
+    builder.emit_bytes(code, 4);
+#endif
+  }
+};
 
 stencil_view get_stencil(asm_generated::stencil_range range) { return generated_stencil(range); }
-
-enum class direct_stencil_kind : std::uint8_t { none, asm_stencil, trace_stencil };
-
-struct direct_binary_entry {
-  direct_stencil_kind kind = direct_stencil_kind::none;
-  std::uint8_t width = 0;
-  std::uint8_t out_width = 0;
-  const asm_generated::stencil_range *asm_range = nullptr;
-  const generated::stencil_range *gen_range = nullptr;
-};
-
-constexpr std::array<direct_binary_entry, 256> make_direct_binary_table() {
-  std::array<direct_binary_entry, 256> t{};
-  auto set_asm = [&](int op, std::uint8_t width, const asm_generated::stencil_range &r,
-                     std::uint8_t out_width = 0) {
-    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::asm_stencil, width,
-                                       out_width == 0 ? width : out_width, &r, nullptr};
-  };
-  auto set_gen = [&](int op, std::uint8_t width, const generated::stencil_range &r,
-                     std::uint8_t out_width = 0) {
-    t[static_cast<std::size_t>(op)] = {direct_stencil_kind::trace_stencil, width,
-                                       out_width == 0 ? width : out_width, nullptr, &r};
-  };
-  set_asm(kI32Add, 1, asm_generated::i32_add);
-  set_asm(kI32Sub, 1, asm_generated::i32_sub);
-  set_asm(kI32Mul, 1, asm_generated::i32_mul);
-  set_gen(kI32DivS, 1, generated::i32_div_s);
-  set_gen(kI32DivU, 1, generated::i32_div_u);
-  set_gen(kI32RemS, 1, generated::i32_rem_s);
-  set_gen(kI32RemU, 1, generated::i32_rem_u);
-  set_asm(kI32And, 1, asm_generated::i32_and);
-  set_asm(kI32Or, 1, asm_generated::i32_or);
-  set_asm(kI32Xor, 1, asm_generated::i32_xor);
-  set_asm(kI32Shl, 1, asm_generated::i32_shl);
-  set_asm(kI32ShrS, 1, asm_generated::i32_shr_s);
-  set_asm(kI32ShrU, 1, asm_generated::i32_shr_u);
-  set_asm(kI32Eq, 1, asm_generated::i32_eq);
-  set_asm(kI32Ne, 1, asm_generated::i32_ne);
-  set_asm(kI32LtS, 1, asm_generated::i32_lt_s);
-  set_asm(kI32LtU, 1, asm_generated::i32_lt_u);
-  set_asm(kI32GtS, 1, asm_generated::i32_gt_s);
-  set_asm(kI32GtU, 1, asm_generated::i32_gt_u);
-  set_asm(kI32LeS, 1, asm_generated::i32_le_s);
-  set_asm(kI32LeU, 1, asm_generated::i32_le_u);
-  set_asm(kI32GeS, 1, asm_generated::i32_ge_s);
-  set_asm(kI32GeU, 1, asm_generated::i32_ge_u);
-  set_gen(kI64Add, 2, generated::i64_add);
-  set_gen(kI64Sub, 2, generated::i64_sub);
-  set_gen(kI64Mul, 2, generated::i64_mul);
-  set_gen(kF32Add, 1, generated::f32_add);
-  set_gen(kF32Sub, 1, generated::f32_sub);
-  set_gen(kF32Mul, 1, generated::f32_mul);
-  set_gen(kF32Div, 1, generated::f32_div);
-  set_asm(kF64Add, 2, asm_generated::f64_add);
-  set_asm(kF64Sub, 2, asm_generated::f64_sub);
-  set_asm(kF64Mul, 2, asm_generated::f64_mul);
-  set_asm(kF64Div, 2, asm_generated::f64_div);
-  set_asm(kF64Eq, 2, asm_generated::f64_eq, 1);
-  set_asm(kF64Ne, 2, asm_generated::f64_ne, 1);
-  set_asm(kF64Lt, 2, asm_generated::f64_lt, 1);
-  set_asm(kF64Gt, 2, asm_generated::f64_gt, 1);
-  set_asm(kF64Le, 2, asm_generated::f64_le, 1);
-  set_asm(kF64Ge, 2, asm_generated::f64_ge, 1);
-  return t;
-}
-
-constexpr auto kDirectBinaryTable = make_direct_binary_table();
 
 void local_layout_entry(const frame_word_offset_t *offsets, const std::uint8_t *types,
                         [[maybe_unused]] local_count_t count,
@@ -2055,6 +2007,10 @@ void apply_runtime_api_stack_effect(int op, std::uint8_t global_width, stack_mod
     stack.pop(1);
     return;
   }
+  if (op == kSelect) {
+    stack.select(global_width);
+    return;
+  }
   if (op == kMemorySize) {
     stack.push(1);
     return;
@@ -2067,8 +2023,7 @@ void apply_runtime_api_stack_effect(int op, std::uint8_t global_width, stack_mod
     stack.unary(1, 1);
     return;
   }
-  if (op == kI32Rotl || op == kI32Rotr) {
-    // i32.rotl and i32.rotr have no direct stencil; they pop two i32 and push one.
+  if ((op >= kI32DivS && op <= kI32ShrU) || op == kI32Rotl || op == kI32Rotr) {
     stack.binary(1);
     return;
   }
@@ -2642,18 +2597,23 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
         stack.pop(operand_width_field);
         if (!rpn.try_drop(operand_width_field)) {
           rpn.flush();
-          rpn.invalidate_local_base();
-          const auto stencil = operand_width_field == 1 ? get_stencil(asm_generated::drop)
-                                                        : get_stencil(asm_generated::drop_wide);
-          builder.append_linked(stencil);
+          rpn.emit_add_sp(operand_width_field == 1 ? -4 : -8);
         }
-      } else {
-        rpn.flush();
-        rpn.invalidate_local_base();
-        const auto stencil = operand_width_field == 1 ? get_stencil(asm_generated::select_i32)
-                                                      : get_stencil(asm_generated::select_i64);
-        stack.select(operand_width_field);
-        builder.append_linked(stencil);
+        continue;
+      }
+      rpn.flush();
+      rpn.invalidate_local_base();
+      const auto annotation_offset_64 =
+          static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
+      if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max()) {
+        return -1;
+      }
+      const std::uint64_t select_width = operand_width_field;
+      const std::uint8_t select_imm_width = 1;
+      if (!emit_runtime_api(builder, stack, op, instruction_ip, &select_width, &select_imm_width,
+                            1, static_cast<annotation_offset_t>(annotation_offset_64),
+                            operand_width_field)) {
+        return 0;
       }
       continue;
     }
@@ -2867,37 +2827,14 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       continue;
     }
 
+    if (opcode == kF64Abs || opcode == kF64Neg) {
+      stack.unary(2, 2);
+      rpn.emit_f64_sign_op(opcode == kF64Neg);
+      continue;
+    }
+
     rpn.flush();
     rpn.invalidate_local_base();
-    if (opcode == kI32Eqz) {
-      stack.top_is(1);
-      builder.append_linked(get_stencil(asm_generated::i32_eqz));
-      continue;
-    }
-    if (opcode == kF64Abs || opcode == kF64Neg || opcode == kF64Sqrt) {
-      stack.unary(2, 2);
-      const auto &r = opcode == kF64Abs   ? asm_generated::f64_abs
-                      : opcode == kF64Neg ? asm_generated::f64_neg
-                                          : asm_generated::f64_sqrt;
-      builder.append_linked(get_stencil(r));
-      continue;
-    }
-    if (opcode == kF64ConvertI32S || opcode == kF64ConvertI32U) {
-      stack.unary(1, 2);
-      builder.append_linked(get_stencil(opcode == kF64ConvertI32S
-                                            ? asm_generated::f64_convert_i32_s
-                                            : asm_generated::f64_convert_i32_u));
-      continue;
-    }
-    const auto binary = kDirectBinaryTable[opcode];
-    if (binary.kind != direct_stencil_kind::none) {
-      stack.binary_to(binary.width, binary.out_width);
-      const auto stencil = binary.kind == direct_stencil_kind::asm_stencil
-                               ? get_stencil(*binary.asm_range)
-                               : generated_stencil(*binary.gen_range);
-      builder.append_linked(stencil);
-      continue;
-    }
 
     if (opcode == kGlobalGet || opcode == kGlobalSet || opcode == kTableGet ||
         opcode == kTableSet || opcode == kMemorySize || opcode == kMemoryGrow) {

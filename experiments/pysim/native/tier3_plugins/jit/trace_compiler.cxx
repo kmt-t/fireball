@@ -2376,6 +2376,17 @@ int append_trace_terminator_runtime_api(
     terminal_end_ip = cursor;
     return 1;
   }
+  if (opcode == kElse && has_next_pc && next_block_index != FIREBALL_INVALID_BLOCK_INDEX &&
+      next_pc > head_pc && next_annotation_offset > interpreter_annotation_byte_offset) {
+    const auto resume = static_cast<std::int64_t>(trace_start_ip) +
+                        static_cast<std::int64_t>(next_pc) - static_cast<std::int64_t>(head_pc);
+    assert(resume >= 0 && resume <= static_cast<std::int64_t>(code_bytes));
+    interpreter_rel_bytes = static_cast<annotation_offset_t>(next_annotation_offset -
+                                                             interpreter_annotation_byte_offset);
+    consumed = true;
+    terminal_end_ip = static_cast<code_ip_t>(resume);
+    return 1;
+  }
   if (opcode == kEnd && next_block_index == FIREBALL_INVALID_BLOCK_INDEX && cursor == code_bytes) {
     std::uint8_t return_slot = 0;
     if (!runtime_api_slot(kReturn, return_slot)) {

@@ -1179,19 +1179,20 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
     return body_count;
   }
   assert(context.trap_code == 0 && !cps_exit_pending(context));
+  auto &current_frame = active_frame(context);
   const auto *completed_trace_exit =
       reinterpret_cast<const fb_native_jit_trace_exit *>(context.rel);
   assert(completed_trace_exit != nullptr);
-  assert(completed_trace_exit->body_end_ip <= frame.function_view->code_size);
+  assert(completed_trace_exit->body_end_ip <= current_frame.function_view->code_size);
   assert(context.ip == completed_trace_exit->body_end_ip);
-  const auto completed_block_index = context.current_block_index;
+  const auto completed_block_index = completed_trace_exit->source_block_index;
   assert(completed_block_index < module->block_count);
   [[maybe_unused]] const auto &completed_block = module->blocks[completed_block_index];
-  assert(completed_block.function_index == frame.function_view->function_index);
+  assert(completed_block.function_index == current_frame.function_view->function_index);
   assert(completed_trace_exit->block_index == kNoBlockIndex ||
          completed_trace_exit->block_index < module->block_count);
-  frame.boundary_next_pc = completed_trace_exit->next_pc;
-  frame.boundary_loops_to = completed_trace_exit->loops_to;
+  current_frame.boundary_next_pc = completed_trace_exit->next_pc;
+  current_frame.boundary_loops_to = completed_trace_exit->loops_to;
   // The Interpreter CPS handler still needs the source block for an unexecuted
   // control or call terminator after the trace has returned. The compiler decided this.
   if (completed_trace_exit->interpreter_terminator_pending == 0) {

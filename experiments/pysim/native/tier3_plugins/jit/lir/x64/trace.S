@@ -243,6 +243,12 @@ FB_TRACE_BEGIN fb_trace_return_success
   ret
 FB_TRACE_END fb_trace_return_success
 
+FB_TRACE_BEGIN fb_trace_return_context_chain
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_SP_OFFSET], FB_SP_REG
+  mov eax, -1
+  ret
+FB_TRACE_END fb_trace_return_context_chain
+
 FB_TRACE_BEGIN fb_trace_return_if
   mov eax, dword ptr [FB_SP_REG - 4]
   lea FB_SP_REG, [FB_SP_REG - 4]

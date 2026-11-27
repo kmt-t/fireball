@@ -205,13 +205,112 @@ inline bool jit_runtime_backedge(execution_context *context, [[maybe_unused]] st
   return cps_exit_at(*context, source_ip, annotation, kBlockBoundary);
 }
 
+inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std::uint32_t *&sp,
+                               std::uint32_t *&local_base,
+                               [[maybe_unused]] const std::uint8_t *rel) {
+  auto &current = *context;
+  const std::uint8_t *instruction_ip = current.code + current.ip;
+  if (finish_current_function(current, local_base, instruction_ip)) {
+    return complete(current);
+  }
+  const auto next_ip = instruction_offset(current, instruction_ip);
+  const auto &caller = active_frame(current);
+  const auto *caller_rel = interpreter_rel_for_block_index(caller, current.current_block_index);
+  if (current.current_block != nullptr &&
+      current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
+    current.ip = next_ip;
+    current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
+    return true;
+  }
+  return block_boundary(current, next_ip, current.current_block_index, caller_rel);
+}
+
+inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
+                             std::uint32_t *&local_base, const std::uint8_t *rel) {
+  auto &current = *context;
+  const auto source_ip = current.ip;
+  const auto &caller = active_frame(current);
+  assert(caller.function_view != nullptr && caller.function_view->module_view != nullptr);
+  const auto &module = *caller.function_view->module_view;
+
+  const auto function_index = load_jit_value<function_index_t>(rel);
+  const auto return_ip = load_jit_value<code_ip_t>(rel + sizeof(function_index_t));
+  const auto return_block_index =
+      load_jit_value<block_index_t>(rel + sizeof(function_index_t) + sizeof(code_ip_t));
+  const auto annotation_after = load_jit_value<annotation_offset_t>(
+      rel + sizeof(function_index_t) + sizeof(code_ip_t) + sizeof(block_index_t));
+
+  assert(function_index < module.function_count);
+  const auto &target = module.functions[function_index];
+  if (target.is_import != 0) {
+    current.current_block_index = return_block_index;
+    current.current_block =
+        return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
+    const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
+    const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
+    return runtime_api_boundary(current, source_ip, caller_rel);
+  }
+  if (current.call_stack->size >= FIREBALL_NATIVE_CALL_STACK_CAPACITY) {
+    return trap(current, kTrapCallStackCapacity, source_ip);
+  }
+  if (current.local_stack_pointer + target.local_slot_count > current.local_stack_limit) {
+    return trap(current, kTrapLocalStackCapacity, source_ip);
+  }
+  const auto argument_words = static_cast<operand_words_t>(target.param_packed_slot_count);
+  assert(sp >= current.stack_base + argument_words);
+  auto *argument_base = sp - static_cast<std::ptrdiff_t>(argument_words);
+  if (target.max_operand_stack_words >
+      static_cast<std::uint32_t>(current.stack_limit - argument_base)) {
+    return trap(current, kTrapOperandStackCapacity, source_ip);
+  }
+
+  auto *callee_local_base = current.local_stack_pointer;
+  const auto local_end = callee_local_base + target.local_slot_count;
+  for (frame_word_offset_t index = target.param_packed_slot_count;
+       callee_local_base + index < local_end; ++index) {
+    callee_local_base[index] = 0;
+  }
+  std::memcpy(callee_local_base, argument_base,
+              target.param_packed_slot_count * sizeof(*callee_local_base));
+
+  auto &callee = current.call_stack->frames[current.call_stack->size];
+  callee.function_view = &target;
+  callee.local_base = callee_local_base;
+  callee.operand_stack_base = argument_base;
+  callee.return_ip = return_ip;
+  callee.boundary_next_pc = kSentinel;
+  callee.boundary_loops_to = kSentinel;
+  callee.return_block_index = return_block_index;
+
+  sp = argument_base;
+  current.local_stack_pointer = local_end;
+  ++current.call_stack->size;
+  current.code = target.code;
+  current.code_size = target.code_size;
+  assert(target.entry_block_index != kInvalidBlockIndex &&
+         target.entry_block_index < module.block_count);
+  current.current_block_index = target.entry_block_index;
+  current.current_block = &module.blocks[target.entry_block_index];
+  local_base = callee_local_base;
+  current.local_base = local_base;
+
+  if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
+    current.ip = 0;
+    current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
+    return true;
+  }
+  const auto *target_rel = interpreter_rel_for_block_index(callee, target.entry_block_index);
+  return block_boundary(current, 0, target.entry_block_index, target_rel);
+}
+
 constexpr auto make_opcode_jit_runtime_api_table() {
   std::array<jit_runtime_api_pointer, 256> apis{};
   apis[kUnreachable] = &jit_runtime_unreachable;
   apis[kNop] = &jit_runtime_api_passthrough<&runtime_nop>;
   apis[kBr] = &jit_runtime_backedge;
   apis[kBrTable] = &jit_runtime_api_annotated<&runtime_br_table<false>>;
-  apis[kReturn] = &jit_runtime_api_passthrough<&runtime_return<false>>;
+  apis[kCall] = &jit_runtime_call;
+  apis[kReturn] = &jit_runtime_return;
   apis[kDrop] = &jit_runtime_api_passthrough<&runtime_drop>;
   apis[kSelect] = &jit_runtime_api_passthrough<&runtime_select>;
   apis[kGlobalGet] = &jit_runtime_api_passthrough<&runtime_global_get>;

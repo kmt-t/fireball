@@ -278,7 +278,7 @@ enum class local_memory_operation : std::uint8_t {
 
 /** @brief 1命令ずつ出力先へ直接コピー＆パッチするストリーミング・ビルダー（作業領域 <= 1KB）。 */
 struct trace_builder {
-  enum class branch_exit_kind : std::uint8_t { none, if_branch, br_if_branch };
+  enum class branch_exit_kind : std::uint8_t { none, if_branch, br_if_branch, context_chain };
 
   std::uint8_t *body;
   std::size_t body_capacity;
@@ -526,8 +526,11 @@ struct trace_builder {
     const auto success_stencil = generated_stencil(
         branch_exit == branch_exit_kind::if_branch
             ? generated::trace_return_if
-            : (branch_exit == branch_exit_kind::br_if_branch ? generated::trace_return_br_if
-                                                             : generated::trace_return_success));
+            : (branch_exit == branch_exit_kind::br_if_branch
+                   ? generated::trace_return_br_if
+                   : (branch_exit == branch_exit_kind::context_chain
+                          ? generated::trace_return_context_chain
+                          : generated::trace_return_success)));
     if (success_stencil.size == 0 || success_stencil.size > body_capacity - body_size) {
       return false;
     }
@@ -546,7 +549,11 @@ struct trace_builder {
 
     constexpr auto pool_alignment = alignof(std::uintptr_t);
     const std::size_t metadata_bytes =
-        (branch_exit == branch_exit_kind::none ? 1u : 2u) * fireball::kTraceBoundaryMetadataBytes;
+        ((branch_exit == branch_exit_kind::if_branch ||
+          branch_exit == branch_exit_kind::br_if_branch)
+             ? 2u
+             : 1u) *
+        fireball::kTraceBoundaryMetadataBytes;
     const auto metadata_and_pool_overhead = metadata_bytes + pool_alignment - 1;
     if (body_capacity < pool_bytes + metadata_and_pool_overhead ||
         body_size > body_capacity - pool_bytes - metadata_and_pool_overhead) {
@@ -1210,6 +1217,33 @@ int append_trace_terminator_runtime_api(
 
   auto cursor = source_ip;
   const auto opcode = code[cursor++];
+  if (opcode == kEnd && has_next_pc && next_block_index != FIREBALL_INVALID_BLOCK_INDEX &&
+      next_pc == (head_pc - trace_start_ip) + cursor) {
+    consumed = true;
+    terminal_end_ip = cursor;
+    return 1;
+  }
+  if (opcode == kEnd && next_block_index == FIREBALL_INVALID_BLOCK_INDEX && cursor == code_bytes) {
+    std::uint8_t return_slot = 0;
+    if (!runtime_api_slot(kReturn, return_slot)) {
+      return 0;
+    }
+    const auto annotation_offset_64 =
+        static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
+    if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max()) {
+      return -1;
+    }
+    builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
+    terminal_end_ip = cursor;
+    if (opcode == kReturn) {
+    builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
+  }
+  return builder.append_terminal_runtime_api(
+               return_slot, source_ip, static_cast<annotation_offset_t>(annotation_offset_64),
+               false, static_cast<annotation_offset_t>(annotation_offset_64))
+               ? 1
+               : 0;
+  }
   if (!fireball::opcode_has_attribute(opcode, fireball::kOpcodeTraceTerminator)) {
     return 1;
   }
@@ -1296,13 +1330,27 @@ int append_trace_terminator_runtime_api(
     }
     const auto annotation_after_64 =
         static_cast<std::uint64_t>(call_cursor - interpreter_annotations);
+    terminal_end_ip = cursor;
+    interpreter_rel_bytes =
+        static_cast<annotation_offset_t>(annotation_after_64 - interpreter_annotation_byte_offset);
+    if (opcode == kCall) {
+      std::uint8_t call_slot = 0;
+      if (!runtime_api_slot(kCall, call_slot)) {
+        return 0;
+      }
+      const std::uint64_t immediates[3] = {call_function_field, cursor, next_block_index};
+      const std::uint8_t widths[3] = {sizeof(std::uint16_t), sizeof(code_ip_t),
+                                      sizeof(block_index_t)};
+      builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
+      return builder.append_runtime_api(call_slot, source_ip, immediates, widths, 3,
+                                        static_cast<annotation_offset_t>(annotation_after_64))
+                 ? 1
+                 : 0;
+    }
     std::uint8_t handler_slot = 0;
     if (!fb_jit_cps_call_handler_slot(opcode, &handler_slot)) {
       return 0;
     }
-    terminal_end_ip = cursor;
-    interpreter_rel_bytes =
-        static_cast<annotation_offset_t>(annotation_after_64 - interpreter_annotation_byte_offset);
     return builder.append_cps_call(handler_slot, source_ip - trace_start_ip,
                                    static_cast<annotation_offset_t>(annotation_offset_64))
                ? 1
@@ -1380,6 +1428,9 @@ int append_trace_terminator_runtime_api(
     return -1;
   }
 
+  if (opcode == kReturn) {
+    builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
+  }
   return builder.append_terminal_runtime_api(
              slot, source_ip, annotation_offset, annotation_bytes != 0,
              static_cast<annotation_offset_t>(interpreter_rel_after_64))
@@ -1743,12 +1794,14 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
     if (call_exit || terminal_end_ip != trace_end) {
       result->body_end_ip = terminal_end_ip;
     }
-    if (builder.branch_exit != trace_builder::branch_exit_kind::none) {
+    if (builder.branch_exit == trace_builder::branch_exit_kind::if_branch ||
+        builder.branch_exit == trace_builder::branch_exit_kind::br_if_branch) {
       result->exit_kind = FB_NATIVE_JIT_TRACE_BRANCH;
       result->taken_block_index = taken_block_index;
       result->fallthrough_block_index = fallthrough_block_index;
-    } else if (consumed) {
-      // The consumed br returns normally to its successor.
+    } else if (consumed ||
+               builder.branch_exit == trace_builder::branch_exit_kind::context_chain) {
+      // Consumed branches and call/return context chains return via fb_common_trace_entry.
       result->exit_kind = FB_NATIVE_JIT_TRACE_NORMAL;
     } else if (call_exit || terminal_end_ip != trace_end) {
       result->exit_kind = FB_NATIVE_JIT_TRACE_CALL_CPS;

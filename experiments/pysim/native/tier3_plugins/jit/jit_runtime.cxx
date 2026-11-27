@@ -1073,8 +1073,8 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         }
       }
     }
-    est_bytes[i] =
-        static_cast<std::uint16_t>(24u + op_count * 26u + (has_cond ? 88u : 48u));
+    est_bytes[i] = static_cast<std::uint16_t>(24u + op_count * 26u + (has_cond ? 88u : 48u) +
+                                              (has_call ? 32u : 0u));
     block_flags[i] = static_cast<std::uint8_t>(has_call ? 1u : 0u);
   }
 

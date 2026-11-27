@@ -52,6 +52,8 @@
 #endif
 .Lchain_dispatcher:
 fb_common_chain_dispatcher:
+  cmp r11d, -1
+  je .Lchain_context_block
   mov eax, dword ptr [FB_REL_REG + FB_TRACE_CONST_REL_OFFSET]
   lea rax, [FB_REL_REG + rax - FB_TRACE_BOUNDARY_METADATA_BYTES]
   sub rax, r11
@@ -79,14 +81,6 @@ fb_common_chain_dispatcher:
   mov rax, r11
   jmp fb_common_trace_call
 
-.Lchain_return_exit:
-  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], rax
-  mov edx, dword ptr [rax + FB_TRACE_EXIT_BODY_END_IP_OFFSET]
-  mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], edx
-  add rsp, 8
-  pop r12
-  mov eax, 1
-  ret
 #if !defined(_WIN32)
 .size fb_common_chain_dispatcher,.-fb_common_chain_dispatcher
 #endif
@@ -126,6 +120,33 @@ fb_common_trace_call:
   xor eax, eax
   add rsp, 8
   pop r12
+  ret
+.org FB_TRACE_OFFSETS_PTR_OFFSET + 8
+.Lchain_context_block:
+  mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET]
+  test r10, r10
+  jz .Ltrace_abort
+  movzx r10d, byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET]
+  cmp r10d, FB_TRACE_CACHE_CAPACITY
+  jae .Ltrace_abort
+  movsxd r11, dword ptr [FB_REL_REG + FB_TRACE_COMMON_RELATIVE_OFFSET]
+  add r11, FB_REL_REG
+  mov r8, qword ptr [r11 + FB_TRACE_OFFSETS_PTR_OFFSET]
+  movzx r10d, word ptr [r8 + r10 * 2]
+  lea r11, [r11 + r10 + FB_TRACE_HEADER_BYTES]
+  mov r10d, dword ptr [r11 - (FB_TRACE_HEADER_BYTES - FB_TRACE_CONST_REL_OFFSET)]
+  lea FB_REL_REG, [r11 + r10 - FB_TRACE_HEADER_BYTES]
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], FB_REL_REG
+  add FB_REL_REG, 4
+  mov rax, r11
+  jmp fb_common_trace_call
+.Lchain_return_exit:
+  mov qword ptr [FB_CTX_REG + FB_CONTEXT_REL_OFFSET], rax
+  mov edx, dword ptr [rax + FB_TRACE_EXIT_BODY_END_IP_OFFSET]
+  mov dword ptr [FB_CTX_REG + FB_CONTEXT_IP_OFFSET], edx
+  add rsp, 8
+  pop r12
+  mov eax, 1
   ret
 #if !defined(_WIN32)
 .size fb_common_trace_entry,.-fb_common_trace_entry

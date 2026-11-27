@@ -903,7 +903,7 @@ int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtim
 namespace {
 constexpr std::uint64_t kFixedUnit = 256ull;
 constexpr std::uint64_t kOfflineMaxFreq = 1'000'000'000'000ull;
-constexpr std::uint32_t kOfflineCacheBudgetBytes = 6250u;
+constexpr std::uint32_t kOfflineCacheBudgetBytes = 6850u;
 
 inline std::uint8_t popcount_u64(std::uint64_t x) {
   return static_cast<std::uint8_t>(__builtin_popcountll(x));

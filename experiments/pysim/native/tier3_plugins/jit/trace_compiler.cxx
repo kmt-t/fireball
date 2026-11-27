@@ -288,6 +288,7 @@ struct trace_builder {
   std::size_t pool_bytes = 0;
   std::uint32_t branch_target_stack_bytes = 0;
   branch_exit_kind branch_exit = branch_exit_kind::none;
+  bool branch_cond_in_eax = false;
   bool overflowed = false;
 
   trace_builder(std::uint8_t *out_body, std::size_t out_capacity)
@@ -549,9 +550,10 @@ struct trace_builder {
     if (branch_exit != branch_exit_kind::context_chain) {
       const auto success_stencil = generated_stencil(
           branch_exit == branch_exit_kind::if_branch
-              ? generated::trace_return_if
+              ? (branch_cond_in_eax ? generated::trace_return_if_rax : generated::trace_return_if)
               : (branch_exit == branch_exit_kind::br_if_branch
-                     ? generated::trace_return_br_if
+                     ? (branch_cond_in_eax ? generated::trace_return_br_if_rax
+                                           : generated::trace_return_br_if)
                      : generated::trace_return_success));
       if (success_stencil.size == 0 || success_stencil.size > body_capacity - body_size) {
         return false;
@@ -909,6 +911,18 @@ struct rpn_codegen {
     }
   }
 
+  void emit_mov_eax_local(std::uint32_t local_off) {
+    ensure_local_base();
+    if (local_off <= 127) {
+      const std::uint8_t code[4] = {0x41, 0x8B, 0x43, static_cast<std::uint8_t>(local_off)};
+      builder.emit_bytes(code, 4);
+    } else {
+      const std::uint8_t hdr[3] = {0x41, 0x8B, 0x83};
+      builder.emit_bytes(hdr, 3);
+      emit_u32(local_off);
+    }
+  }
+
   void emit_mov_r10d_local(std::uint32_t local_off) {
     ensure_local_base();
     if (local_off <= 127) {
@@ -1104,6 +1118,31 @@ struct rpn_codegen {
     top = 0;
     xmm_used_mask = 0;
     gp_rax_live = false;
+  }
+
+  bool flush_for_branch() {
+    if (top == 0) {
+      return false;
+    }
+    const auto cond = stack[top - 1];
+    if (cond.loc != rpn_loc::gp_rax && cond.loc != rpn_loc::i32_imm &&
+        cond.loc != rpn_loc::i32_local) {
+      flush();
+      return false;
+    }
+    --top;
+    if (cond.loc == rpn_loc::gp_rax) {
+      gp_rax_live = false;
+    }
+    flush();
+    if (cond.loc == rpn_loc::i32_imm) {
+      const std::uint8_t b = 0xB8;
+      builder.emit_bytes(&b, 1);
+      emit_u32(static_cast<std::uint32_t>(cond.imm));
+    } else if (cond.loc == rpn_loc::i32_local) {
+      emit_mov_eax_local(cond.offset);
+    }
+    return true;
   }
 
   void push_f64_local(std::uint32_t offset) {
@@ -3044,7 +3083,12 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
     }
   }
   // The scanner consumes the whole block, or the block ends in a call exit.
-  rpn.flush();
+  const bool defer_branch_flush =
+      !call_exit && trace_end < code_bytes &&
+      (code[trace_end] == kIf || code[trace_end] == kBrIf);
+  if (!defer_branch_flush) {
+    rpn.flush();
+  }
   assert(cursor == end || call_exit || builder.body_size != 0);
   assert(instruction_count != 0 || call_exit);
   code_ip_t terminal_end_ip = trace_end;
@@ -3059,6 +3103,14 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       fallthrough_block_index, consumed, terminal_end_ip);
   if (terminator_status != 1) {
     return terminator_status;
+  }
+  if (defer_branch_flush) {
+    if (builder.branch_exit == trace_builder::branch_exit_kind::if_branch ||
+        builder.branch_exit == trace_builder::branch_exit_kind::br_if_branch) {
+      builder.branch_cond_in_eax = rpn.flush_for_branch();
+    } else {
+      rpn.flush();
+    }
   }
   const auto status = finish_trace(builder, stack, result);
   if (status == 1) {

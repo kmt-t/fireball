@@ -257,6 +257,14 @@ FB_TRACE_BEGIN fb_trace_return_if
   ret
 FB_TRACE_END fb_trace_return_if
 
+FB_TRACE_BEGIN fb_trace_return_if_rax
+  test eax, eax
+  mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
+  mov r10d, 0
+  cmove eax, r10d
+  ret
+FB_TRACE_END fb_trace_return_if_rax
+
 FB_TRACE_BEGIN fb_trace_return_br_if
   mov r10d, dword ptr [FB_SP_REG - 4]
   lea FB_SP_REG, [FB_SP_REG - 4]
@@ -276,6 +284,24 @@ FB_TRACE_BEGIN fb_trace_return_br_if
   xor eax, eax
   ret
 FB_TRACE_END fb_trace_return_br_if
+
+FB_TRACE_BEGIN fb_trace_return_br_if_rax
+  test eax, eax
+  jz .Lbr_if_rax_not_taken
+  mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CALL_FRAME_BASE_OFFSET]
+  mov FB_SP_REG, qword ptr [r10 + FB_FRAME_OPERAND_STACK_BASE_OFFSET]
+#if defined(_WIN32)
+  .byte 0x4d, 0x8d, 0x80
+#else
+  .byte 0x48, 0x8d, 0x92
+#endif
+  FB_PATCH_SLOT_4 fb_trace_return_br_if_rax
+  mov eax, FB_TRACE_BOUNDARY_METADATA_BYTES
+  ret
+.Lbr_if_rax_not_taken:
+  xor eax, eax
+  ret
+FB_TRACE_END fb_trace_return_br_if_rax
 
 /* Abort of a body: the trap or CPS reason is already in execution_context. */
 FB_TRACE_BEGIN fb_trace_return_abort

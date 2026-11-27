@@ -1258,8 +1258,13 @@ handle_runtime_exit(native_dispatch_state<CollectStats, WithJit, WithExtension, 
       state.metrics.stats.control_handler_pending_trace = true;
     }
     if (backedge_reaches_threshold(context.loop_jump_count, context.loop_jump_threshold)) {
+#if defined(FB_BENCH_WASI_STUB)
+      context.loop_jump_count = 0;
+      return true;
+#else
       state.status = kDispatchYield;
       return false;
+#endif
     }
     return true;
   case kComplete:

@@ -249,6 +249,21 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
   assert(function_index < module.function_count);
   const auto &target = module.functions[function_index];
   if (target.is_import != 0) {
+#if defined(FB_BENCH_WASI_STUB)
+    if (target.param_packed_slot_count == 4 && return_block_index < module.block_count &&
+        bench_wasi_fd_write_stub(current, sp)) {
+      current.current_block_index = return_block_index;
+      current.current_block = &module.blocks[return_block_index];
+      current.ip = return_ip;
+      if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
+        current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
+        return true;
+      }
+      const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
+      const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
+      return block_boundary(current, return_ip, return_block_index, caller_rel);
+    }
+#endif
     current.current_block_index = return_block_index;
     current.current_block =
         return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;

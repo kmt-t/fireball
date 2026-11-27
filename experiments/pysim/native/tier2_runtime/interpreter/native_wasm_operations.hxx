@@ -633,4 +633,41 @@ inline bool block_record_needs_judgment(std::uint8_t reference) {
   return reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
 }
 
+#if defined(FB_BENCH_WASI_STUB)
+/** @brief Benchmark-only C++ stub for WASI fd_write(fd, iovs, iovs_len, nwritten) -> errno. */
+inline bool bench_wasi_fd_write_stub(execution_context &current, std::uint32_t *&sp) {
+  auto *mem = current.linear_memory_host_base;
+  const auto mem_size = current.linear_memory_size;
+  if (mem == nullptr) {
+    return false;
+  }
+  const auto iovs_ptr = sp[-3];
+  const auto iovs_len = sp[-2];
+  const auto nwritten_ptr = sp[-1];
+  if (static_cast<std::uint64_t>(iovs_ptr) + static_cast<std::uint64_t>(iovs_len) * 8u >
+          mem_size ||
+      static_cast<std::uint64_t>(nwritten_ptr) + 4u > mem_size) {
+    return false;
+  }
+  std::uint32_t total = 0;
+  for (std::uint32_t i = 0; i < iovs_len; ++i) {
+    const std::uint64_t len_off =
+        static_cast<std::uint64_t>(iovs_ptr) + static_cast<std::uint64_t>(i) * 8u + 4u;
+    const auto len =
+        static_cast<std::uint32_t>(mem[len_off]) |
+        (static_cast<std::uint32_t>(mem[len_off + 1u]) << 8) |
+        (static_cast<std::uint32_t>(mem[len_off + 2u]) << 16) |
+        (static_cast<std::uint32_t>(mem[len_off + 3u]) << 24);
+    total += len;
+  }
+  mem[nwritten_ptr] = static_cast<std::uint8_t>(total);
+  mem[nwritten_ptr + 1u] = static_cast<std::uint8_t>(total >> 8);
+  mem[nwritten_ptr + 2u] = static_cast<std::uint8_t>(total >> 16);
+  mem[nwritten_ptr + 3u] = static_cast<std::uint8_t>(total >> 24);
+  sp -= 3;
+  sp[-1] = 0;
+  return true;
+}
+#endif
+
 } // namespace fireball::wasm_runtime

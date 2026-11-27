@@ -16,6 +16,7 @@ for option in "$@"; do
     case "${option}" in
         --qa) qa_build=1 ;;
         --release) release_define+=("-DNDEBUG") ;;
+        --bench-wasi-stub) release_define+=("-DFB_BENCH_WASI_STUB=1") ;;
         --aging-units=*) aging_units_override="${option#*=}" ;;
         --aging-scan-bytes=*) aging_scan_override="${option#*=}" ;;
         --output=*)

@@ -1436,6 +1436,17 @@ bool runtime_call(execution_context *context, const std::uint8_t *&instruction_i
   // Imports cross the host-call boundary; defined guest functions stay in this
   // native dispatcher and never return to Python opcode handling.
   if (target.is_import != 0) {
+#if defined(FB_BENCH_WASI_STUB)
+    if (target.param_packed_slot_count == 4 && return_block_index < module.block_count &&
+        bench_wasi_fd_write_stub(current, sp)) {
+      instruction_ip = current.code + return_ip;
+      if constexpr (DirectCps) {
+        set_block_cursor(current, return_ip, return_block_index, rel);
+        return true;
+      }
+      return block_boundary(current, return_ip, return_block_index, rel);
+    }
+#endif
     current.current_block_index = return_block_index;
     current.current_block =
         return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;

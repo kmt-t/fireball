@@ -18,6 +18,7 @@ for option in "$@"; do
   case "${option}" in
     --qa) qa_build=1 ;;
     --release) release_define+=("-DNDEBUG") ;;
+    --bench-wasi-stub) release_define+=("-DFB_BENCH_WASI_STUB=1") ;;
     *) echo "Unknown option: ${option}" >&2; exit 2 ;;
   esac
 done

@@ -1793,6 +1793,97 @@ struct rpn_codegen {
     stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
   }
 
+  void emit_i32_shift(std::uint8_t opcode) {
+    if (top >= 2 && stack[top - 1].loc == rpn_loc::i32_imm &&
+        stack[top - 2].loc == rpn_loc::i32_imm) {
+      const auto b = static_cast<std::uint32_t>(stack[--top].imm) & 31u;
+      const auto a = static_cast<std::uint32_t>(stack[--top].imm);
+      const std::uint32_t r = opcode == kI32Shl    ? (a << b)
+                              : opcode == kI32ShrS ? static_cast<std::uint32_t>(
+                                                         static_cast<std::int32_t>(a) >> b)
+                                                   : (a >> b);
+      push_i32_const(r);
+      return;
+    }
+    if (gp_rax_live &&
+        !((top >= 1 && stack[top - 1].loc == rpn_loc::gp_rax) ||
+          (top >= 2 && stack[top - 2].loc == rpn_loc::gp_rax))) {
+      flush();
+    }
+    bool rhs_in_mem = false;
+    rpn_slot rhs{};
+    if (top > 0) {
+      rhs = stack[--top];
+    } else {
+      rhs_in_mem = true;
+    }
+    if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
+      const std::uint8_t save[3] = {0x41, 0x89, 0xC2}; // mov r10d, eax
+      builder.emit_bytes(save, 3);
+      gp_rax_live = false;
+    }
+    if (top > 0) {
+      const auto lhs = stack[--top];
+      if (lhs.loc == rpn_loc::gp_rax) {
+        gp_rax_live = false;
+      } else if (lhs.loc == rpn_loc::i32_imm) {
+        emit_mov_eax_imm32(static_cast<std::uint32_t>(lhs.imm));
+      } else {
+        emit_mov_eax_local(lhs.offset, false);
+      }
+    } else if (!rhs_in_mem) {
+      emit_mov_eax_sp(-4);
+      emit_add_sp(-4);
+    } else {
+      emit_mov_eax_sp(-8);
+      emit_add_sp(-8);
+    }
+    const std::uint8_t ext = opcode == kI32Shl ? 4 : opcode == kI32ShrU ? 5 : 7;
+    if (!rhs_in_mem && rhs.loc == rpn_loc::i32_imm) {
+      const auto amt = static_cast<std::uint8_t>(rhs.imm & 31u);
+      if (amt != 0) {
+        const std::uint8_t code[3] = {0xC1, static_cast<std::uint8_t>(0xC0 | (ext << 3)), amt};
+        builder.emit_bytes(code, 3);
+      }
+    } else if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
+      const std::uint8_t code[8] = {
+          0x49, 0x87, 0xCA,                                       // xchg rcx, r10
+          0xD3, static_cast<std::uint8_t>(0xC0 | (ext << 3)),     // shl/shr/sar eax, cl
+          0x4C, 0x89, 0xD1,                                       // mov rcx, r10
+      };
+      builder.emit_bytes(code, 8);
+    } else {
+      const std::uint8_t save_rcx[3] = {0x49, 0x89, 0xCA}; // mov r10, rcx
+      builder.emit_bytes(save_rcx, 3);
+      if (rhs_in_mem) {
+#if defined(_WIN32)
+        const std::uint8_t ld[4] = {0x41, 0x8B, 0x48, 0x04};
+        builder.emit_bytes(ld, 4);
+#else
+        const std::uint8_t ld[3] = {0x8B, 0x4A, 0x04};
+        builder.emit_bytes(ld, 3);
+#endif
+      } else {
+        ensure_local_base();
+        if (rhs.offset <= 127) {
+          const std::uint8_t ld[4] = {0x41, 0x8B, 0x4B, static_cast<std::uint8_t>(rhs.offset)};
+          builder.emit_bytes(ld, 4);
+        } else {
+          const std::uint8_t hdr[3] = {0x41, 0x8B, 0x8B};
+          builder.emit_bytes(hdr, 3);
+          emit_u32(rhs.offset);
+        }
+      }
+      const std::uint8_t tail[5] = {
+          0xD3, static_cast<std::uint8_t>(0xC0 | (ext << 3)), // shl/shr/sar eax, cl
+          0x4C, 0x89, 0xD1,                                   // mov rcx, r10
+      };
+      builder.emit_bytes(tail, 5);
+    }
+    gp_rax_live = true;
+    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+  }
+
   void emit_f64_sign_op(bool is_neg) {
     if (top > 0 && stack[top - 1].loc == rpn_loc::f64_imm) {
       if (is_neg) {
@@ -2794,6 +2885,11 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
         opcode == kI32Or || opcode == kI32Xor) {
       stack.binary_to(1, 1);
       rpn.emit_i32_binop(opcode);
+      continue;
+    }
+    if (opcode == kI32Shl || opcode == kI32ShrS || opcode == kI32ShrU) {
+      stack.binary_to(1, 1);
+      rpn.emit_i32_shift(opcode);
       continue;
     }
     if (opcode >= kI32Eq && opcode <= kI32GeU) {

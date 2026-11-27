@@ -24,7 +24,7 @@ struct jit_instruction {
 extern "C" {
 // Return only the cache-ready code blob; trace state is kept in its header.
 int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::uint8_t *output,
-                         std::uint32_t capacity, std::uint8_t *body_scratch);
+                         std::uint32_t capacity);
 }
 
 #endif

@@ -65,22 +65,21 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 
 ### x64 トレースヘッダと境界レイアウト
 
-x64 の常駐トレースヘッダ（32 バイト）のオフセット定義を以下に示す。trace 本体は `+0x20` から開始する。
+x64 の常駐トレースヘッダ（24 バイト）のオフセット定義を以下に示す。trace 本体は `+0x18` から開始する。
 
 | オフセット | フィールド | サイズ | 用途 |
 | :--- | :--- | ---: | :--- |
-| `+0x00` | `chain_target_addr` | 8 バイト | chain dispatcher が読み取る次 trace body の機械語アドレス（未接続時は `0`） |
-| `+0x08` | `common_code_relative` | 4 バイト | ヘッダ位置から PIC 共通コード基点への符号付き相対オフセット |
-| `+0x0C` | `head_pc` | 4 バイト | キャッシュ常駐 entry の WASM 開始 PC |
-| `+0x10` | `blob_bytes` | 4 バイト | ヘッダから定数領域末尾までの配置サイズ |
-| `+0x14` | `stack_words` | 1 バイト | 当該トレースが書き込む最大スタックワード数 |
-| `+0x15` | `chain_words` | 1 バイト | chain 全体が必要とする最大スタックワード数 |
-| `+0x16` | `chain_body_count` | 1 バイト | root から終端までに含む trace body 数 |
-| `+0x17` | `frame_depth` | 1 バイト | ブロック開始位置の制御フレーム深さ |
-| `+0x18` | `exit_kind` | 1 バイト | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
-| `+0x19` | 予約 | 1 バイト | 2 バイト境界パディング |
-| `+0x1A` | `block_index` | 2 バイト | Loader の `block_index_t`（`0xFFFF` は無効） |
-| `+0x1C` | `const_rel_offset` | 4 バイト | ヘッダ先頭から trace 定数領域先頭までの符号なし相対オフセット |
+| `+0x00` | `common_code_relative` | 4 バイト | ヘッダ位置から PIC 共通コード基点への符号付き相対オフセット |
+| `+0x04` | `head_pc` | 4 バイト | キャッシュ常駐 entry の WASM 開始 PC |
+| `+0x08` | `blob_bytes` | 4 バイト | ヘッダから定数領域末尾までの配置サイズ |
+| `+0x0C` | `stack_words` | 1 バイト | 当該トレースが書き込む最大スタックワード数 |
+| `+0x0D` | `chain_words` | 1 バイト | chain 全体が必要とする最大スタックワード数 |
+| `+0x0E` | `chain_body_count` | 1 バイト | root から終端までに含む trace body 数 |
+| `+0x0F` | `frame_depth` | 1 バイト | ブロック開始位置の制御フレーム深さ |
+| `+0x10` | `exit_kind` | 1 バイト | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
+| `+0x11` | `reserved` | 1 バイト | 2 バイト境界パディング |
+| `+0x12` | `block_index` | 2 バイト | Loader の `block_index_t`（`0xFFFF` は無効） |
+| `+0x14` | `const_rel_offset` | 4 バイト | ヘッダ先頭から trace 定数領域先頭までの符号なし相対オフセット |
 
 #### 境界メタデータと Runtime API 記録
 

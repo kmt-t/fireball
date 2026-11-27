@@ -64,7 +64,6 @@ static_assert(sizeof(fb_native_jit_trace_exit) == 40);
 // names its slot. Its layout is fixed by the JIT compiler (jit_trace_header is an alias of this
 // struct).
 struct fb_native_jit_trace_header {
-  std::uint64_t chain_target_address;
   std::int32_t common_code_relative;
   wasm_pc_t head_pc;
   code_offset_t blob_bytes;
@@ -76,17 +75,17 @@ struct fb_native_jit_trace_header {
   block_index_t block_index;
   code_offset_t const_rel_offset;
 };
-static_assert(offsetof(fb_native_jit_trace_header, common_code_relative) == 8);
-static_assert(offsetof(fb_native_jit_trace_header, head_pc) == 12);
-static_assert(offsetof(fb_native_jit_trace_header, blob_bytes) == 16);
-static_assert(offsetof(fb_native_jit_trace_header, stack_words) == 20);
-static_assert(offsetof(fb_native_jit_trace_header, chain_words) == 21);
-static_assert(offsetof(fb_native_jit_trace_header, chain_body_count) == 22);
-static_assert(offsetof(fb_native_jit_trace_header, frame_depth) == 23);
-static_assert(offsetof(fb_native_jit_trace_header, exit_kind) == 24);
-static_assert(offsetof(fb_native_jit_trace_header, block_index) == 26);
-static_assert(offsetof(fb_native_jit_trace_header, const_rel_offset) == 28);
-static_assert(sizeof(fb_native_jit_trace_header) == 32);
+static_assert(offsetof(fb_native_jit_trace_header, common_code_relative) == 0);
+static_assert(offsetof(fb_native_jit_trace_header, head_pc) == 4);
+static_assert(offsetof(fb_native_jit_trace_header, blob_bytes) == 8);
+static_assert(offsetof(fb_native_jit_trace_header, stack_words) == 12);
+static_assert(offsetof(fb_native_jit_trace_header, chain_words) == 13);
+static_assert(offsetof(fb_native_jit_trace_header, chain_body_count) == 14);
+static_assert(offsetof(fb_native_jit_trace_header, frame_depth) == 15);
+static_assert(offsetof(fb_native_jit_trace_header, exit_kind) == 16);
+static_assert(offsetof(fb_native_jit_trace_header, block_index) == 18);
+static_assert(offsetof(fb_native_jit_trace_header, const_rel_offset) == 20);
+static_assert(sizeof(fb_native_jit_trace_header) == 24);
 
 /** @brief Interpreterが借用するJIT接続。callbackの契約違反は呼出し直後でassertする。 */
 struct fb_native_jit_provider {

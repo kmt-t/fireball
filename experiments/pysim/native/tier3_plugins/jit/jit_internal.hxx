@@ -43,7 +43,6 @@ int compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *output,
                        code_offset_t output_capacity, fireball::jit_compile_result *result);
 int initialize_common_code(executable_memory *memory, const void *function_table,
                            const std::uint16_t *trace_offsets = nullptr);
-int patch_trace_chain(executable_memory *memory, code_offset_t offset, std::uint64_t target);
 int build_trace(const std::uint8_t *body, code_offset_t body_bytes,
                 const fireball::jit_compile_result *result, wasm_pc_t head_pc,
                 frame_depth_t frame_depth, block_index_t block_index, code_ip_t body_end_ip,

@@ -65,7 +65,8 @@ struct jit_cache_bank {
   /** @brief 完全一致する常駐要素を返し、不在ならnullptrを返す。 */
   jit_cache_entry *find_entry_by_pc(wasm_pc_t pc);
   /** @brief 固定容量内にトレースを割り当てる。容量不足はfalseを返す。 */
-  bool allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size, code_offset_t &code_offset);
+  bool allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size, code_offset_t &code_offset,
+                bool sorted = true);
 };
 
 /** @brief 計測を持たない製品構成の空の方策。 */
@@ -82,18 +83,10 @@ template <class Measurement>
 concept jit_measurement_policy =
     std::is_void_v<Measurement> || requires { typename Measurement::profile_type; };
 
-/** @brief 可変の常駐コード、PC索引、chain逆引きと3世代の役割を所有する。 */
+/** @brief 可変の常駐コードと3世代の役割を所有する。 */
 struct jit_cache_state {
-  static constexpr std::uint32_t inbound_bucket_count = 64;
-  static constexpr std::uint8_t no_reference = 0xFFu;
   std::array<jit_cache_bank, jit_cache_bank_count> banks{};
-  std::array<std::uint8_t, jit_cache_total_entry_capacity> pc_index{};
-  std::array<std::uint8_t, inbound_bucket_count> inbound_chain_heads{};
-  // Header offset from code_memory.base of each cache slot. Written only by rebuild_cache_indices;
-  // the Interpreter reads it through the provider.
   std::array<std::uint16_t, jit_cache_total_entry_capacity> trace_offsets{};
-  std::array<std::uint8_t, jit_cache_total_entry_capacity> inbound_chain_next{};
-  std::uint32_t pc_index_count = 0;
   std::uint32_t active_bank_id = 0, warm_bank_id = 1, oldest_bank_id = 2;
   executable_memory code_memory{};
 };
@@ -183,12 +176,6 @@ public:
   jit_cache_entry &cache_entry_at_reference(std::uint8_t reference);
   /** @brief 固定参照から物理バンク番号を求める。 */
   std::uint32_t bank_of_reference(std::uint8_t reference) const;
-  /** @brief 常駐要素からPC索引、逆引き連結表、BasicBlock参照を再構成する。 */
-  void rebuild_cache_indices();
-  /** @brief 後続PCの逆引きバケットを求める。 */
-  static std::uint32_t chain_bucket_for_pc(wasm_pc_t pc);
-  /** @brief 一意なPC索引を検索する。cache missは空の参照を返す。 */
-  jit_trace_location find_cached_trace_by_pc(wasm_pc_t pc);
   /** @brief 常駐位置を72要素の固定参照へ変換する。 */
   std::uint8_t cache_reference(jit_trace_location location) const;
   /** @brief 有効なBasicBlock参照を常駐位置に変換する。 */
@@ -218,10 +205,6 @@ public:
     requires(!std::is_void_v<Measurement>);
   /** @brief 既存の連結先を参照する。未連結ならnullptrを返す。 */
   const jit_trace_header *chain_target_header(const jit_trace_header &source) const;
-  /** @brief 連結先が変わる場合だけコードヘッダを書き換える。 */
-  void set_chain_target(jit_cache_entry source, const jit_cache_entry *target);
-  /** @brief Active/Warmの後続へ連結する。Oldestへは既存の連結だけを維持する。 */
-  void link_resident_successor(jit_cache_entry source);
   /** @brief カードの2ビット状態を読み出す。 */
   std::uint32_t card_state(std::uint32_t card) const;
   /** @brief カードの2ビット状態を更新する。 */
@@ -234,8 +217,6 @@ public:
   int decay_dirty_cards();
   /** @brief 一バンクを破棄し、カードと参照索引を更新する。 */
   void retire_cache_bank(std::uint32_t id);
-  /** @brief 破棄対象への生存バンクからの連結を逆引き表で解除する。 */
-  void unlink_retiring_bank(std::uint32_t id);
   /** @brief Oldestを破棄し、3世代の役割を一段進める。 */
   void rotate_cache_banks();
   /** @brief コンパイル済みトレースをActiveへ設置し、連結と索引を更新する。
@@ -246,8 +227,6 @@ public:
   /** @brief 全世代の常駐トレースを移動せずに検索する。 */
   jit_trace_location lookup_cached_trace(wasm_pc_t pc)
     requires(!std::is_void_v<Measurement>);
-  /** @brief 後続から順に連結全体のスタック上限と実行数を更新する。 */
-  void refresh_chain_requirements();
 };
 } // namespace fireball
 

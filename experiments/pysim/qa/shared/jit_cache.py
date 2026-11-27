@@ -210,15 +210,6 @@ class JITTraceHeader:
     def __init__(self):
         self._native = native_abi.NativeTraceHeader()
 
-    @property
-    def chain_target_addr(self) -> int:
-        return self._native.chain_target_address
-
-    @chain_target_addr.setter
-    def chain_target_addr(self, value: int) -> None:
-        assert 0 <= value <= 0xFFFF_FFFF_FFFF_FFFF
-        self._native.chain_target_address = value
-
     def pack(self) -> bytes:
         return ctypes.string_at(ctypes.addressof(self._native), ctypes.sizeof(self._native))
 
@@ -317,7 +308,6 @@ class JITTrace:
             code_offset=(-trace._header._native.common_code_relative) & 0xFFFF_FFFF,
             chain_next_pc=entry.chain_next_pc,
             entry_address=entry.entry_address or 0,
-            chain_target_address=trace._header._native.chain_target_address,
             code_blob=ctypes.cast(header_address, ctypes.POINTER(ctypes.c_uint8)),
             blob_bytes=trace._header._native.blob_bytes,
             chain_words=entry.chain_stack_words,
@@ -346,7 +336,6 @@ class JITTrace:
                         ctypes.addressof(self._header._native), JIT_X64_TRACE_HEADER_BYTES
                     )
                 )
-                copied.chain_target_address = 0
                 self._header._native = copied
             self._native.entry_address = 0
             self._native.code_offset = 0xFFFF_FFFF
@@ -359,7 +348,6 @@ class JITTrace:
         self._native.stack_words = header.stack_words
         self._native.frame_depth = header.frame_depth
         self._native.code_offset = (-header.common_code_relative) & 0xFFFF_FFFF
-        self._native.chain_target_address = header.chain_target_address
 
     @property
     def header(self) -> JITTraceHeader:

@@ -161,7 +161,6 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
     (
         local_base,
         trap_code,
-        chain_target,
         common_relative,
         const_rel,
         header,
@@ -212,7 +211,6 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         return {
             "FB_TRACE_CONST_REL_OFFSET": const_rel,
             "FB_TRACE_HEADER_BYTES": header,
-            "FB_TRACE_CHAIN_TARGET_OFFSET": chain_target,
             "FB_TRACE_COMMON_RELATIVE_OFFSET": common_relative,
             "FB_TRACE_BOUNDARY_METADATA_BYTES": boundary_metadata_bytes,
             "FB_CONTEXT_IP_OFFSET": context_ip,
@@ -234,7 +232,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
 
 
 ABI_SECTION = ".fb_abi"
-ABI_FIELD_COUNT = 19
+ABI_FIELD_COUNT = 18
 
 
 def compile_abi_probe(clang: str, target: str | None, directory: Path) -> tuple[int, ...]:

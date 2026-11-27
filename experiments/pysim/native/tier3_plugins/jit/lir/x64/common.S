@@ -15,9 +15,6 @@
 #ifndef FB_TRACE_HEADER_BYTES
 #error "FB_TRACE_HEADER_BYTES must come from the production C++ ABI probe"
 #endif
-#ifndef FB_TRACE_CHAIN_TARGET_OFFSET
-#error "FB_TRACE_CHAIN_TARGET_OFFSET must come from the production C++ ABI probe"
-#endif
 #ifndef FB_TRACE_COMMON_ENTRY_OFFSET
 #error "FB_TRACE_COMMON_ENTRY_OFFSET must come from tier1_core/config.py"
 #endif

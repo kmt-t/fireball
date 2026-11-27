@@ -89,7 +89,6 @@ class NativeTraceHeader(ctypes.Structure):
     """Physical code-adjacent PIC header written by the C++ compiler."""
 
     _fields_ = (
-        ("chain_target_address", ctypes.c_uint64),
         ("common_code_relative", ctypes.c_int32),
         ("head_pc", ctypes.c_uint32),
         ("blob_bytes", ctypes.c_uint32),
@@ -107,6 +106,8 @@ class NativeTraceExit(ctypes.Structure):
     """Code-adjacent metadata consumed by the native interpreter on trace exit."""
 
     _fields_ = (
+        ("next_block", ctypes.c_void_p),
+        ("interpreter_rel", ctypes.c_void_p),
         ("body_end_ip", ctypes.c_uint32),
         ("next_pc", ctypes.c_uint32),
         ("loops_to", ctypes.c_uint32),
@@ -123,22 +124,22 @@ class CacheLookup(ctypes.Structure):
     _fields_ = (("bank_id", ctypes.c_uint8),)
 
 
-assert NativeTraceHeader.common_code_relative.offset == 8
-assert NativeTraceHeader.head_pc.offset == 12
-assert NativeTraceHeader.blob_bytes.offset == 16
-assert NativeTraceHeader.stack_words.offset == 20
-assert NativeTraceHeader.chain_words.offset == 21
-assert NativeTraceHeader.chain_body_count.offset == 22
-assert NativeTraceHeader.frame_depth.offset == 23
-assert NativeTraceHeader.exit_kind.offset == 24
+assert NativeTraceHeader.common_code_relative.offset == 0
+assert NativeTraceHeader.head_pc.offset == 4
+assert NativeTraceHeader.blob_bytes.offset == 8
+assert NativeTraceHeader.stack_words.offset == 12
+assert NativeTraceHeader.chain_words.offset == 13
+assert NativeTraceHeader.chain_body_count.offset == 14
+assert NativeTraceHeader.frame_depth.offset == 15
+assert NativeTraceHeader.exit_kind.offset == 16
 assert NativeTraceHeader.frame_depth.size == 1
-assert NativeTraceHeader.block_index.offset == 26
-assert NativeTraceHeader.const_rel_offset.offset == 28
-assert ctypes.sizeof(NativeTraceHeader) == 32
-assert NativeTraceExit.block_index.offset == 16
-assert NativeTraceExit.frame_depth.offset == 18
-assert NativeTraceExit.interpreter_terminator_pending.offset == 19
-assert ctypes.sizeof(NativeTraceExit) == 20
+assert NativeTraceHeader.block_index.offset == 18
+assert NativeTraceHeader.const_rel_offset.offset == 20
+assert ctypes.sizeof(NativeTraceHeader) == 24
+assert NativeTraceExit.block_index.offset == 32
+assert NativeTraceExit.frame_depth.offset == 34
+assert NativeTraceExit.interpreter_terminator_pending.offset == 35
+assert ctypes.sizeof(NativeTraceExit) == 40
 
 
 @dataclass(slots=True)
@@ -157,7 +158,6 @@ class TraceQaState:
     code_offset: int = 0xFFFF_FFFF
     chain_next_pc: int = 0xFFFF_FFFF
     entry_address: int = 0
-    chain_target_address: int = 0
     code_blob: ctypes.POINTER(ctypes.c_uint8) = field(
         default_factory=lambda: ctypes.POINTER(ctypes.c_uint8)()
     )
@@ -628,7 +628,6 @@ _COMPILE_BLOCK.argtypes = (
     ctypes.POINTER(_NativeWasmBlock),
     ctypes.POINTER(ctypes.c_uint8),
     ctypes.c_uint32,
-    ctypes.POINTER(ctypes.c_uint8),
 )
 
 
@@ -658,13 +657,11 @@ def compile_wasm(block: WasmBlock, trace: TraceQaState) -> bytes | None:
             - 1
         )
     )()
-    body_scratch = (ctypes.c_uint8 * _COMPILE_MAX_BODY_BYTES)()
     status = int(
         _COMPILE_BLOCK(
             ctypes.byref(request),
             output,
             len(output),
-            body_scratch,
         )
     )
     if status == 0:
@@ -688,7 +685,6 @@ def compile_wasm(block: WasmBlock, trace: TraceQaState) -> bytes | None:
     trace.frame_depth = header.frame_depth
     trace.dispatch_next_pc = 0xFFFF_FFFF if block.next_pc is None else block.next_pc
     trace.dispatch_loops_to = 0xFFFF_FFFF
-    trace.chain_target_address = header.chain_target_address
     trace.chain_next_pc = 0xFFFF_FFFF
     trace.blob_bytes = header.blob_bytes
     trace.code_blob = ctypes.cast(output, ctypes.POINTER(ctypes.c_uint8))

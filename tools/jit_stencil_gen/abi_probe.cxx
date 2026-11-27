@@ -24,7 +24,6 @@ extern "C" __attribute__((used, section(".fb_abi"))) const std::uint32_t fb_jit_
 #endif
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, local_base)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, trap_code)),
-    static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, chain_target_address)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, common_code_relative)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, const_rel_offset)),
     static_cast<std::uint32_t>(sizeof(fireball::jit_trace_header)),

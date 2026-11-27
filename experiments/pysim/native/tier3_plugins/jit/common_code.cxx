@@ -25,7 +25,7 @@ constexpr std::uint32_t body_offset = header_bytes;
 [[maybe_unused]] constexpr std::uint32_t trace_blob_overhead_bytes =
     kTraceBoundaryMetadataBytes + alignof(std::uintptr_t) - 1;
 static_assert(sizeof(jit_trace_header) == header_bytes);
-static_assert(offsetof(jit_trace_header, const_rel_offset) == 28);
+static_assert(offsetof(jit_trace_header, const_rel_offset) == 20);
 constexpr std::uint32_t chain_size = fireball::pysim::jit::generated::common_chain_dispatcher_size;
 constexpr std::uint32_t api_table_pointer_offset = chain_offset + chain_bytes;
 constexpr std::uint32_t trace_offsets_pointer_offset = api_table_pointer_offset + sizeof(void *);
@@ -109,24 +109,6 @@ extern "C" int fb_jit_common_install(fireball::executable_memory *memory, code_o
   *entry = reinterpret_cast<std::uintptr_t>(region + offset + header_bytes);
   return 1;
 }
-int fireball::patch_trace_chain(fireball::executable_memory *memory, code_offset_t offset,
-                                std::uint64_t target) {
-  using namespace fireball;
-  constexpr auto field = FB_CONF_JIT_X64_CHAIN_TARGET_OFFSET;
-  assert(fb_jit_memory_valid_protection(memory) && memory->bytes == region_bytes);
-  auto *region = reinterpret_cast<std::uint8_t *>(memory->base);
-  [[maybe_unused]] const auto bytes = memory->bytes;
-  assert(offset >= common_bytes && offset < bytes && field + sizeof(target) <= bytes - offset);
-  const auto began = !memory->patching;
-  if (began) {
-    fb_jit_memory_begin(memory);
-  }
-  little_endian(region + offset + field, target);
-  if (began) {
-    fb_jit_memory_commit(memory);
-  }
-  return 1;
-}
 
 int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                           const fireball::jit_compile_result *r, wasm_pc_t head_pc,
@@ -157,7 +139,6 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
   }
   auto *header = reinterpret_cast<jit_trace_header *>(output);
   *header = {0,
-             0,
              head_pc,
              static_cast<std::uint32_t>(pool_offset + r->relocation_bytes),
              static_cast<std::uint8_t>(words),
@@ -167,15 +148,7 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
              r->exit_kind,
              block_index,
              pool_offset};
-  if (body != output + header_bytes) {
-    std::memmove(output + header_bytes, body, bytes);
-    if (r->relocation_bytes != 0) {
-      std::memmove(output + pool_offset, body + bytes + metadata_bytes, r->relocation_bytes);
-    }
-    if (metadata_offset > header_bytes + bytes) {
-      std::memset(output + header_bytes + bytes, 0, metadata_offset - header_bytes - bytes);
-    }
-  }
+  assert(body == output + header_bytes);
   const auto trace_body_end_ip = trace_body_end(*r, body_end_ip);
   // A consumed forward br exits at its resume pc, which fb_jit_compile_block checks.
   if (!r->consumed_terminator && trace_body_end_ip > body_end_ip &&
@@ -219,14 +192,14 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
 }
 
 extern "C" int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::uint8_t *output,
-                                    std::uint32_t capacity, std::uint8_t *body_scratch) {
+                                    std::uint32_t capacity) {
   using namespace fireball;
   assert(block != nullptr && output != nullptr && capacity > header_bytes &&
-         body_scratch != nullptr &&
          capacity <= header_bytes + kMaxBodyBytes + trace_blob_overhead_bytes);
+  auto *body = output + header_bytes;
   fireball::jit_compile_result result{};
   const auto body_capacity = std::min<std::uint32_t>(kMaxBodyBytes, capacity - header_bytes);
-  const auto status = compile_wasm_trace(*block, body_scratch, body_capacity, &result);
+  const auto status = compile_wasm_trace(*block, body, body_capacity, &result);
   if (status != 1) {
     return status;
   }
@@ -240,7 +213,7 @@ extern "C" int fb_jit_compile_block(const fireball::jit_wasm_block *block, std::
                                             : block->next_interpreter_annotation_byte_offset >
                                                   block->interpreter_annotation_byte_offset);
   }
-  return build_trace(body_scratch, result.body_bytes, &result, block->head_pc, block->frame_depth,
+  return build_trace(body, result.body_bytes, &result, block->head_pc, block->frame_depth,
                      block->block_index, block_end, block->next_pc, block->loops_to,
                      block->next_block_index, output, capacity)
              ? 1

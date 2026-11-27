@@ -242,7 +242,7 @@ struct qa_cache_lookup {
 };
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_find(qa_jit_runtime *runtime, std::uint32_t pc,
                                                        qa_cache_lookup *output) {
-  const auto location = runtime->find_cached_trace_by_pc(pc);
+  const auto location = runtime->lookup_cached_trace(pc);
   if (location.trace_entry == nullptr) {
     return 0;
   }
@@ -251,7 +251,7 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_find(qa_jit_runtime *runtime, 
 }
 extern "C" FB_PYSIM_ABI_EXPORT const fireball::jit_trace_header *
 fb_qa_runtime_header(qa_jit_runtime *runtime, std::uint32_t pc) {
-  const auto location = runtime->find_cached_trace_by_pc(pc);
+  const auto location = runtime->lookup_cached_trace(pc);
   return location.trace_entry == nullptr ? nullptr : runtime->trace_header(*location.trace_entry);
 }
 extern "C" FB_PYSIM_ABI_EXPORT int

@@ -63,10 +63,9 @@ JIT_CACHE_REGION_BYTES: int = (
 FB_CONF_JIT_CACHE_SIZE: int = JIT_CACHE_REGION_BYTES
 JIT_CACHE_REGION_PAGE_COUNT: int = JIT_CACHE_REGION_BYTES // JIT_CACHE_PAGE_BYTES
 # The x64 simulator has its own compact header layout, separate from ARM.
-JIT_X64_TRACE_HEADER_BYTES: int = 32
-JIT_X64_CHAIN_TARGET_OFFSET: int = 0x00
-JIT_X64_COMMON_CODE_RELATIVE_OFFSET: int = 0x08
-JIT_X64_CONST_REL_OFFSET_OFFSET: int = 0x1C
+JIT_X64_TRACE_HEADER_BYTES: int = 24
+JIT_X64_COMMON_CODE_RELATIVE_OFFSET: int = 0x00
+JIT_X64_CONST_REL_OFFSET_OFFSET: int = 0x14
 # Compatibility name for existing simulator-wide capacity calculations.
 JIT_TRACE_HEADER_BYTES: int = JIT_X64_TRACE_HEADER_BYTES
 # Trace-header offsets describe the x64 code-cache ABI.

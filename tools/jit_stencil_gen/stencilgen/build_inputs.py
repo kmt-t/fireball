@@ -170,7 +170,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
     f64_store_helper_offset = 832
     backedge_helper_offset = 896
     return_helper_offset = 944
-    call_helper_offset = 1120
+    call_helper_offset = 1200
     if role == "operations":
         return {
             "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,

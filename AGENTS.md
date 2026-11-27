@@ -66,3 +66,4 @@
 - コンポーネントレビュースキル（仕様の必要性と既存機構への適合、仕様→形式検証→コンセプトコード→テストの4層チェーン）は `.agents/skills/component-review/` を参照。
 - pysim ソースコードレビュースキル（組み込み C++ 移植性・型・メモリ・計算量・Tier境界の9評価軸）は `.agents/skills/pysim-review/` を参照。
 - pysim 計測・最適化スキル（Intel VTune / AMD uProf・ターゲット資源予算）は `.agents/skills/pysim-optimization/` を参照。
+- 実験剪定スキル（要求を保全したまま、不要になった実装の都合・旧記録・後方互換・廃止仕様の削除）は `.agents/skills/experiment-pruning/` を参照。

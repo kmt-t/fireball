@@ -352,7 +352,7 @@ fb_common_trace_call:
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_TRAP_CODE_OFFSET], 0
   mov eax, dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET]
   and eax, ~FB_CPS_EXIT_MASK
-  or eax, 0x330
+  or eax, 0x430
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], eax
   mov eax, 1
   ret
@@ -371,7 +371,7 @@ fb_common_trace_call:
   lea rax, [rax + rax * 4]
   mov rbx, qword ptr [r10 + rax * 8]
   mov r11, qword ptr [rbx + 32]
-  mov eax, dword ptr [FB_BODY_REL_REG + 7]
+  movzx eax, word ptr [FB_BODY_REL_REG + 7]
   mov rbx, qword ptr [r11]
   lea rax, [rax + rax * 8]
   lea rbx, [rbx + rax * 8]
@@ -425,11 +425,11 @@ fb_common_trace_call:
   mov qword ptr [r10], rbx
   mov qword ptr [r10 + 8], r11
   mov qword ptr [r10 + 16], FB_BODY_SP_REG
-  mov eax, dword ptr [FB_BODY_REL_REG + 11]
+  mov eax, dword ptr [FB_BODY_REL_REG + 9]
   mov dword ptr [r10 + 24], eax
   mov dword ptr [r10 + 28], -1
   mov dword ptr [r10 + 32], -1
-  movzx eax, word ptr [FB_BODY_REL_REG + 15]
+  movzx eax, word ptr [FB_BODY_REL_REG + 13]
   mov word ptr [r10 + 36], ax
   /* Update context for callee */
   mov rax, qword ptr [rbx]
@@ -463,7 +463,7 @@ fb_common_trace_call:
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_TRAP_CODE_OFFSET], 0
   mov eax, dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET]
   and eax, ~FB_CPS_EXIT_MASK
-  or eax, 0x330
+  or eax, 0x430
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], eax
   pop rbx
   mov eax, 1

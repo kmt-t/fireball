@@ -156,7 +156,8 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
   const auto trace_body_end_ip = trace_body_end(*r, body_end_ip);
   // A consumed forward br exits at its resume pc, which fb_jit_compile_block checks.
   if (!r->consumed_terminator && trace_body_end_ip > body_end_ip &&
-      r->exit_kind != FB_NATIVE_JIT_TRACE_CALL_CPS) {
+      r->exit_kind != FB_NATIVE_JIT_TRACE_CALL_CPS &&
+      r->exit_kind != FB_NATIVE_JIT_TRACE_NORMAL) {
     return 0;
   }
   if (r->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {

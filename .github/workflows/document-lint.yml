@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       run_llm_audit:
-        description: 'Run the paid Jev audit and refresh document evidence'
+        description: 'Run the cloud LLM audit and refresh document evidence'
         required: false
         type: boolean
         default: false
@@ -103,17 +103,17 @@ jobs:
         with:
           path: .spec-integrator/doc_cache.db
           key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.py', 'tools/spec-integrator/prompts/**', 'tools/spec-integrator/pyproject.toml', 'tools/spec-integrator/uv.lock', 'pyproject.toml', 'uv.lock', 'tools/*.sh', 'tools/*.ps1', 'tools/*.py') }}
-      - name: Run explicitly requested Jev audit
+      - name: Run explicitly requested cloud LLM audit
         if: github.event_name == 'workflow_dispatch' && inputs.run_llm_audit
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           if [ -z "$OPENROUTER_API_KEY" ]; then
-            echo 'OPENROUTER_API_KEY is required for the explicitly requested Jev audit.' >&2
+            echo 'OPENROUTER_API_KEY is required for the explicitly requested cloud LLM audit.' >&2
             exit 1
           fi
-          ./tools/risk.sh --exhaustive --backend jev
-          ./tools/llm-judge.sh --exhaustive --backend jev
+          ./tools/risk.sh --exhaustive --backend cloud
+          ./tools/llm-judge.sh --exhaustive --backend cloud
       - name: Warn when current audit evidence is unavailable
         if: steps.audit-cache.outputs.cache-hit != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.run_llm_audit)
         run: |

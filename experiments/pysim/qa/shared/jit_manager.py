@@ -170,16 +170,19 @@ class JITRuntimeManager(NativeJITRuntimeManager):
         """Expose the card arrays that the native runtime owns as QA views, without copies."""
         assert self.module is not None and self._native is not None
         views = self._native.card_views()
-        self._cards = (
-            _NativeBitStorage(views.states, views.state_bytes, views.cards, 2),
-            _NativeBitStorage(views.dirty, views.dirty_bytes, views.cards, 1),
-            _NativeBitStorage(views.trackable, views.dirty_bytes, views.cards, 1),
-        )
         lengths = _module_code_lengths(self.module)
         bases = _module_function_pc_bases(self.module)
         self.bitmap = HotspotBitmap(self.card_shift, lengths, bases)
         self.trackable = BlockCardMask(self.card_shift, lengths, bases)
         self.update_bitmap = CardUpdateBitmap(self.bitmap.card_count)
+        if views.cards == 0:
+            self._cards = None
+            return
+        self._cards = (
+            _NativeBitStorage(views.states, views.state_bytes, views.cards, 2),
+            _NativeBitStorage(views.dirty, views.dirty_bytes, views.cards, 1),
+            _NativeBitStorage(views.trackable, views.dirty_bytes, views.cards, 1),
+        )
         assert self.bitmap.card_count == views.cards
         self.bitmap.storage = self._cards[0]
         self.update_bitmap.storage = self._cards[1]

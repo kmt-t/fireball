@@ -146,7 +146,7 @@ def test_optimized_qa_setup_preserves_real_fixture_state(optimization: int) -> N
     # The first loader block falls through to the second, which has no successor in the cache.
     head_pcs = jit_cache["head_pcs"]
     assert jit_cache["chain_targets"] == [head_pcs[1], None]
-    assert jit_cache["chain_body_counts"] == [2, 1]
+    assert jit_cache["chain_body_counts"] == [1, 1]
 
 
 @pytest.mark.parametrize("optimization", (0, 1, 2))

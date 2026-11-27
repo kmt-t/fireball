@@ -558,7 +558,6 @@ def test_jitr_69_forward_br_chains_preserving_static_nesting_metadata():
     assert target_trace.header._native.frame_depth == branch_target.frame_depth
     # The forward br is executed in the trace and links to the resident successor trace.
     assert source_trace.chain_next is not None
-    assert source_trace.header.chain_target_addr != 0
 
 
 # ---------------------------------------------------------------------------

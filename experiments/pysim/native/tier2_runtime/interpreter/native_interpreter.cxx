@@ -1220,6 +1220,10 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
                  : pool + completed_block.interpreter_annotation_byte_offset +
                        static_cast<std::int32_t>(completed_trace_exit->interpreter_rel_bytes));
   context.rel = dispatch_rel;
+  if (backedge_reaches_threshold(context.loop_jump_count, context.loop_jump_threshold)) {
+    context.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
+    record_cps_exit(context, kBlockBoundary);
+  }
   return body_count;
 }
 
@@ -1496,6 +1500,12 @@ int run_native_step_abi(const fb_native_step_call *call, fb_native_result *outpu
   const auto &active =
       execution_context->call_stack->frames[execution_context->call_stack->size - 1];
   assert(active.function_view != nullptr);
+  const auto *module_view = active.function_view->module_view;
+  execution_context->current_block =
+      (module_view != nullptr && module_view->blocks != nullptr &&
+       execution_context->current_block_index < module_view->block_count)
+          ? &module_view->blocks[execution_context->current_block_index]
+          : nullptr;
   auto *local_base = active.local_base;
   auto *local_stack_pointer = active.local_base + active.function_view->local_slot_count;
   assert(local_stack_pointer <= execution_context->local_stack_limit);

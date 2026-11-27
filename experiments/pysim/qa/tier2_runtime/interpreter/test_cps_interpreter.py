@@ -19,13 +19,14 @@ from tier2_runtime.abi.interpreter_abi import (
     CallFrameNative,
     ExecutionContextABI,
     FunctionExecutionViewNative,
+    ModuleExecutionViewNative,
     NativeValueStack,
 )
 from tier2_runtime.abi.native_stack_abi import NativeCallFrameStack
 from tier2_runtime.interpreter.control_flow import build_interpreter_annotation_pool
 from tier2_runtime.interpreter.errors import RETURN_SENTINEL_PC
 from tier2_runtime.interpreter.interpreter import TrapCode
-from tier2_runtime.wasm.module import LocalLayout
+from tier2_runtime.wasm.module import BasicBlock, LocalLayout
 
 
 def _run_step(
@@ -40,9 +41,15 @@ def _run_step(
     lease = native_abi.BufferLease(code)
     annotations, _ = build_interpreter_annotation_pool(code, (0,), local_layout=LocalLayout(()))
     try:
+        block = BasicBlock(head_pc=0, func_index=0, byte_span=len(code))
+        module_view = ModuleExecutionViewNative()
+        module_view.blocks = ctypes.addressof(block)
+        module_view.block_count = 1
         function_view = FunctionExecutionViewNative()
+        function_view.code = lease.address
         function_view.code_size = len(code)
         function_view.function_index = 0
+        function_view.module_view = ctypes.addressof(module_view)
         call_stack = NativeCallFrameStack(capacity=1)
         frame = CallFrameNative(
             function_view=ctypes.addressof(function_view),
@@ -56,6 +63,8 @@ def _run_step(
         assert assert_result_1
         context.call_stack = call_stack.address
         context.call_frame_base = call_stack.frame_address(0)
+        context.current_block_index = 0
+        context.current_block = ctypes.addressof(block)
         return native_abi.run_step(
             native_abi.RUN_STEP,
             lease.address,

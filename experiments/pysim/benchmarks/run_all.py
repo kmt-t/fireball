@@ -20,8 +20,6 @@ configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
 from bench_aobench import run_aobench
 from bench_jit import JITCompilerBenchmark
-from bench_jit_aging import JITAgingBenchmark
-from bench_jit_cache_metabolism import JITCacheMetabolismBenchmark
 from bench_linear_memory import LinearMemoryBenchmark
 from bench_vmmio import VMMIOBenchmark
 
@@ -33,31 +31,22 @@ def main():
     t_start = time.perf_counter()
 
     # 1. Linear Memory
-    print("\n>>> [1/6] Running Linear Memory Benchmark...")
+    print("\n>>> [1/4] Running Linear Memory Benchmark...")
     lin_bench = LinearMemoryBenchmark(ram_size=65536)
     lin_res = lin_bench.run_all(iterations=250_000)
 
     # 2. vMMIO
-    print("\n>>> [2/6] Running vMMIO & Address Translation Benchmark...")
+    print("\n>>> [2/4] Running vMMIO & Address Translation Benchmark...")
     vmmio_bench = VMMIOBenchmark()
     vmmio_res = vmmio_bench.run_all(iterations=150_000)
 
     # 3. JIT Compiler
-    print("\n>>> [3/6] Running JIT Compiler & Runtime Benchmark...")
+    print("\n>>> [3/4] Running JIT Compiler & Runtime Benchmark...")
     jit_bench = JITCompilerBenchmark()
     jit_res = jit_bench.run_all(iterations=100_000)
 
-    # 4. JIT Cache Metabolism & Corner Cases
-    print("\n>>> [4/6] Running JIT Cache Metabolism & Corner Cases Benchmark...")
-    metab_bench = JITCacheMetabolismBenchmark()
-    metab_res = metab_bench.run_all()
-
-    # 5. JIT Card Aging under cache pressure
-    print("\n>>> [5/6] Running JIT Card Aging Benchmark (Cold-Function Pollution)...")
-    aging_res = JITAgingBenchmark().run_all()
-
-    # 6. AO-Bench
-    print("\n>>> [6/6] Running 3D Ambient Occlusion Raytracing (AO-Bench)...")
+    # 4. AO-Bench
+    print("\n>>> [4/4] Running 3D Ambient Occlusion Raytracing (AO-Bench)...")
     ao_res = run_aobench()
 
     t_total = time.perf_counter() - t_start
@@ -154,40 +143,7 @@ def main():
         )
     else:
         print("  * JIT Execution Coverage:             runtime stats not collected")
-    print("\n[Section 4: JIT Cache Metabolism & Corner Cases]")
-    print("-" * 80)
-    print(
-        f"  * In-place Generation Hit Invariant:  [PASS] ({metab_res['generation_hits_keep_code']})"
-    )
-    print(
-        f"  * Small Working Set (N=8 <= Active):  Hit Rate = {metab_res['small_ws_8_hit_rate_pct']:.2f}%  ({metab_res['small_ws_8_lookup_mops']:.2f} M lookups/s)"
-    )
-    print(
-        f"  * Medium Working Set (N=24 <= 3Bank): Hit Rate = {metab_res['medium_ws_24_hit_rate_pct']:.2f}%  ({metab_res['medium_ws_24_lookup_mops']:.2f} M lookups/s)"
-    )
-    print(
-        f"  * Large Working Set (N=100 Thrash):   Hit Rate = {metab_res['large_ws_100_hit_rate_pct']:.2f}%  ({metab_res['large_ws_100_lookup_mops']:.2f} M lookups/s)"
-    )
-    print(
-        f"  * Cache Metabolism & Churn Rate:      {metab_res['churn_eviction_rate_per_sec']:,.0f} Evictions / Sec ({metab_res['churn_rotations']} generations)"
-    )
-    print("  * Dangling Chain Unlinking Safety:    [PASS] (All evicted traces unlinked cleanly)")
-    print("  * Module-scoped Code-section PC:      [PASS] (each module owns its PC lookup)")
-
-    print("\n[Section 5: JIT Card Aging under Cache Pressure]")
-    print("-" * 80)
-    if aging_res is None:
-        print("  * [SKIP] wasmtime (WAT compiler) is not installed.")
-    else:
-        for r in aging_res:
-            jit_share = f"{r.jit_share_pct:5.1f}%" if r.jit_share_pct is not None else "N/A"
-            print(
-                f"  * {r.label:<30} compiles={r.compiles:5d}  purged={r.purged:5d}  "
-                f"rotations={r.rotations:4d}  JIT share={jit_share}  "
-                f"time={r.time_ms:6.0f} ms  compile={r.compile_ms:6.1f} ms  aging={r.aging_ms:5.2f} ms"
-            )
-
-    print("\n[Section 6: 3D Raytracing Ambient Occlusion (AO-Bench)]")
+    print("\n[Section 4: 3D Raytracing Ambient Occlusion (AO-Bench)]")
     print("-" * 80)
     print(
         f"  * Resolution & Sampling:              {ao_res['width']} x {ao_res['height']} ({ao_res['total_rays']:,} rays / frame)"

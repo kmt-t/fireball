@@ -359,8 +359,7 @@ def test_native_execution_plugin_can_be_replaced_without_jit_knowledge(collect_s
         def bind_execution(self, execution):
             assert execution.module is self.module
             # The block records select what the Interpreter calls: an OBSERVED marker reaches
-            # observe, and UNOBSERVED reaches neither. A resident trace reference reads the offset
-            # table; that path is tested by test_jit_runtime (TEST-JITR-130).
+            # observe, and UNOBSERVED reaches neither.
             marker = {"unobserved": NO_TRACE_UNOBSERVED, "observed": NO_TRACE_OBSERVED}[record]
             for block in execution.module.blocks:
                 block.jit_cache_reference = marker

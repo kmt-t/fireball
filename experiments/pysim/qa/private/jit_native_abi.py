@@ -107,12 +107,10 @@ class NativeTraceExit(ctypes.Structure):
 
     _fields_ = (
         ("next_block", ctypes.c_void_p),
-        ("interpreter_rel", ctypes.c_void_p),
         ("body_end_ip", ctypes.c_uint32),
-        ("next_pc", ctypes.c_uint32),
-        ("loops_to", ctypes.c_uint32),
         ("interpreter_rel_bytes", ctypes.c_uint32),
         ("block_index", ctypes.c_uint16),
+        ("source_block_index", ctypes.c_uint16),
         ("frame_depth", ctypes.c_uint8),
         ("interpreter_terminator_pending", ctypes.c_uint8),
     )
@@ -136,10 +134,11 @@ assert NativeTraceHeader.frame_depth.size == 1
 assert NativeTraceHeader.block_index.offset == 18
 assert NativeTraceHeader.const_rel_offset.offset == 20
 assert ctypes.sizeof(NativeTraceHeader) == 24
-assert NativeTraceExit.block_index.offset == 32
-assert NativeTraceExit.frame_depth.offset == 34
-assert NativeTraceExit.interpreter_terminator_pending.offset == 35
-assert ctypes.sizeof(NativeTraceExit) == 40
+assert NativeTraceExit.block_index.offset == 16
+assert NativeTraceExit.source_block_index.offset == 18
+assert NativeTraceExit.frame_depth.offset == 20
+assert NativeTraceExit.interpreter_terminator_pending.offset == 21
+assert ctypes.sizeof(NativeTraceExit) == 24
 
 
 @dataclass(slots=True)

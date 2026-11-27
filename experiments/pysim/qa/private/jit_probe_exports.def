@@ -4,7 +4,6 @@ EXPORTS
     fb_jit_region_init
     fb_jit_common_layout
     fb_jit_common_install
-    fb_jit_compile_instructions
     fb_jit_compile_block
     fb_jit_memory_init
     fb_jit_memory_begin

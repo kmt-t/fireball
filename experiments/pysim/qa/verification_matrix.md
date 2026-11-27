@@ -21,7 +21,7 @@
 | システムシナリオ | [`run_all.py`](experiments/pysim/qa/scenarios/run_all.py) |
 | WASMワークロード | [`run_all.py`](experiments/pysim/qa/workloads/run_all.py) |
 
-### 2.2 コンポーネント単体スイート（32件）
+### 2.2 コンポーネント単体スイート（31件）
 
 | 実行ファイル |
 | :--- |
@@ -52,7 +52,6 @@
 | [`test_gdb_remote.py`](experiments/pysim/qa/tier3_plugins/debugger/test_gdb_remote.py) |
 | [`test_exec_memory.py`](experiments/pysim/qa/tier3_plugins/jit/test_exec_memory.py) |
 | [`test_jit_differential.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_differential.py) |
-| [`test_jit_runtime.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_runtime.py) |
 | [`test_jit_scoring.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_scoring.py) |
 | [`test_x64_jit.py`](experiments/pysim/qa/tier3_plugins/jit/test_x64_jit.py) |
 | [`test_runtime_event_logger.py`](experiments/pysim/qa/tier3_plugins/logger/test_runtime_event_logger.py) |
@@ -191,7 +190,7 @@
 | 因子 | 直接確認する不変条件 | 主テスト | 失敗時の扱い |
 | :--- | :--- | :--- | :--- |
 | `engine` | Interpreter と JIT が同じ Native スタック状態を観測する | [`test_interpreter.py`](experiments/pysim/qa/tier2_runtime/interpreter/test_interpreter.py), [`test_x64_jit.py`](experiments/pysim/qa/tier3_plugins/jit/test_x64_jit.py), [`test_wasm_differential.py`](experiments/pysim/qa/tier2_runtime/test_wasm_differential.py) | `assert` で停止 |
-| `cache` | hit、eviction、flush 後の実行経路が一意になる | [`test_jit_runtime.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_runtime.py), [`test_x64_jit.py`](experiments/pysim/qa/tier3_plugins/jit/test_x64_jit.py), [`test_jit_differential.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_differential.py) | `assert` で停止 |
+| `cache` | hit、eviction、flush 後の実行経路が一意になる | [`test_x64_jit.py`](experiments/pysim/qa/tier3_plugins/jit/test_x64_jit.py), [`test_jit_differential.py`](experiments/pysim/qa/tier3_plugins/jit/test_jit_differential.py) | `assert` で停止 |
 | `mem_width` | WASM の幅、符号拡張、境界、grow 後の位置が一致する | [`test_interpreter.py`](experiments/pysim/qa/tier2_runtime/interpreter/test_interpreter.py), [`test_wasm_reader.py`](experiments/pysim/qa/tier2_runtime/test_wasm_reader.py), [`test_syscall.py`](experiments/pysim/qa/tier2_runtime/test_syscall.py) | `assert` で停止 |
 | `storage` | storage が所有し、view は非所有である。所有権を共有しない | [`test_containers.py`](experiments/pysim/qa/tier1_core/test_containers.py), [`test_memory.py`](experiments/pysim/qa/tier3_platform/test_memory.py), [`test_ipc_router.py`](experiments/pysim/qa/tier1_interface/test_ipc_router.py) | `assert` で停止 |
 | `host_call` | WASI、IPC、HAL の責務境界とバッファ権限が混ざらない | [`test_syscall.py`](experiments/pysim/qa/tier2_runtime/test_syscall.py), [`test_ipc_router.py`](experiments/pysim/qa/tier1_interface/test_ipc_router.py), [`test_hal.py`](experiments/pysim/qa/tier3_platform/test_hal.py) | `assert` で停止 |

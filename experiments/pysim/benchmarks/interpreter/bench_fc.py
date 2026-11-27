@@ -408,12 +408,7 @@ def _bindings(memory: bytearray, vdma_transfer: VdmaTransfer | None = None) -> I
 def _call_python(
     interpreter: Interpreter, function_index: int, arguments: Sequence[WasmNumber]
 ) -> StaticVector[WasmNumber]:
-    call_state = interpreter.start(function_index, arguments)
-    while not call_state.finished:
-        call_state = interpreter._step(call_state, stop_at_boundary=False)
-    assert call_state.trap is None, call_state.trap
-    assert call_state.results is not None
-    return call_state.results
+    return interpreter.call(function_index, arguments).unwrap()
 
 
 def _invoke(

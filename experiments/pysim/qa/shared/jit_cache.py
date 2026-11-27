@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, ClassVar
 from config import (
     JIT_CACHE_BANK_COUNT,
     JIT_CACHE_BANK_ENTRY_CAPACITY,
+    JIT_CACHE_TOTAL_ENTRY_CAPACITY,
     JIT_CARD_SHIFT,
     JIT_TRACE_DEFAULT_BYTES,
     JIT_X64_TRACE_HEADER_BYTES,
@@ -22,7 +23,7 @@ from qa.private.jit_native_abi import CacheField
 from system_containers import (
     MutableBitStorage,
 )
-from tier2_runtime.wasm.module import IntegerSequence
+from tier2_runtime.wasm.module import BasicBlock, IntegerSequence
 
 from .exec_memory import ExecutableBuffer
 from .jit_abi import NativeTraceDispatchEntry
@@ -423,14 +424,26 @@ class JITTrace:
 
     @property
     def chain_next(self) -> int | None:
-        target = self.header.chain_target_addr
-        if target == 0:
+        entry_address = self.raw_addr
+        if not entry_address:
+            return None
+        header_address = entry_address - JIT_X64_TRACE_HEADER_BYTES
+        exit_meta = native_abi.NativeTraceExit.from_address(
+            header_address
+            + self.header._native.const_rel_offset
+            - ctypes.sizeof(native_abi.NativeTraceExit)
+        )
+        next_block_addr = int(exit_meta.next_block or 0)
+        if next_block_addr == 0:
             self._native.chain_next_pc = 0xFFFF_FFFF
             return None
-        address = target - JIT_X64_TRACE_HEADER_BYTES
-        value = int(native_abi.NativeTraceHeader.from_address(address).head_pc)
+        next_block = BasicBlock.from_address(next_block_addr)
+        if next_block.jit_cache_reference >= JIT_CACHE_TOTAL_ENTRY_CAPACITY:
+            self._native.chain_next_pc = 0xFFFF_FFFF
+            return None
+        value = int(next_block.head_pc)
         self._native.chain_next_pc = value
-        return None if value == 0xFFFF_FFFF else value
+        return value
 
     @chain_next.setter
     def chain_next(self, value: int | None) -> None:
@@ -535,15 +548,46 @@ class JITTrace:
         ctx.local_stack_base = ctx.local_stack.address
         ctx.local_stack_pointer = ctx.local_stack.value_ptr(len(ctx.local_stack)).value
         ctx.local_stack_limit = ctx.local_stack.address + ctx.local_stack.capacity * 4
+        pushed_sentinel = False
         if ctx.native_call_frames:
             native_frame = ctx.native_call_frames[-1]
             ctx.local_base = int(native_frame.local_base or 0)
         else:
+            from tier2_runtime.abi.interpreter_abi import (
+                CallFrameNative,
+                FunctionExecutionViewNative,
+                ModuleExecutionViewNative,
+            )
+
             ctx.local_base = ctx.local_stack_base
+            sentinel_block = BasicBlock(head_pc=int(ctx.ip), func_index=0, byte_span=int(ctx.code_size or 0))
+            sentinel_module = ModuleExecutionViewNative()
+            sentinel_module.blocks = ctypes.addressof(sentinel_block)
+            sentinel_module.block_count = 1
+            sentinel_fn = FunctionExecutionViewNative()
+            sentinel_fn.code = ctx.code
+            sentinel_fn.code_size = int(ctx.code_size or 0)
+            sentinel_fn.module_view = ctypes.addressof(sentinel_module)
+            pushed_sentinel = ctx.native_call_frames.push_back(
+                CallFrameNative(
+                    function_view=ctypes.addressof(sentinel_fn),
+                    local_base=ctx.local_stack_base,
+                    operand_stack_base=ctx.stack_base,
+                    return_ip=0xFFFF_FFFF,
+                    boundary_next_pc=0xFFFF_FFFF,
+                    boundary_loops_to=0xFFFF_FFFF,
+                    return_block_index=0xFFFF,
+                )
+            )
+            assert pushed_sentinel
         code_address = int(ctx.code or 0)
         instruction_ip = ctypes.c_void_p(code_address + int(ctx.ip))
         start = ctx.stack_pointer
-        self.execute(ctx.context_ptr, instruction_ip, ctx.sp_ptr)
+        try:
+            self.execute(ctx.context_ptr, instruction_ip, ctx.sp_ptr)
+        finally:
+            if pushed_sentinel:
+                ctx.native_call_frames.pop_back()
         # The trace writes its final stack pointer back; its net change is the words it left.
         words = (ctx.stack_pointer - start) // 4
         assert words >= 0, "a QA trace invocation must not consume the shared stack"

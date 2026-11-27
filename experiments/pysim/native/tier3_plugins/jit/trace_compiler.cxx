@@ -3020,6 +3020,7 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       sync_annotation_rel();
       operand = offset;
       if (opcode == kI32Load || opcode == kF64Load) {
+        rpn.flush();
         const operand_words_t result_words = opcode == kF64Load ? 2u : 1u;
         stack.unary(1u, result_words);
         builder.append_patched(
@@ -3028,8 +3029,9 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
         continue;
       }
       if (opcode == kI32Store || opcode == kF64Store) {
-        const operand_words_t pop_words = opcode == kF64Store ? 3u : 2u;
-        stack.pop(pop_words);
+        rpn.flush();
+        stack.pop(opcode == kF64Store ? 2u : 1u);
+        stack.pop(1u);
         builder.append_patched(
             get_stencil(opcode == kF64Store ? asm_generated::f64_store : asm_generated::i32_store),
             static_cast<std::uint32_t>(operand), 4);
@@ -3089,7 +3091,9 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
     rpn.flush();
   }
   assert(cursor == end || call_exit || builder.body_size != 0);
-  assert(instruction_count != 0 || call_exit);
+  if (instruction_count == 0 && !call_exit) {
+    return 0;
+  }
   code_ip_t terminal_end_ip = trace_end;
   block_index_t taken_block_index = FIREBALL_INVALID_BLOCK_INDEX;
   block_index_t fallthrough_block_index = FIREBALL_INVALID_BLOCK_INDEX;

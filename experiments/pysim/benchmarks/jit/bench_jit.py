@@ -24,31 +24,68 @@ configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
 import tier2_runtime.wasm.opcodes as op
 from config import FB_CONF_INTERPRETER_YIELD_THRESHOLD
+from qa.private import jit_native_abi as native_abi
+from qa.shared.helpers import wat_to_wasm
 from qa.shared.jit_cache import HotspotBitmap
 from qa.shared.reference_interpreter import ReferenceInterpreter as Interpreter
 from qa.shared.runtime_stats import RuntimeStatsEngine
 from qa.shared.x64_jit import TraceCompiler
 from runtime_driver import run_runtime_call
-from system_containers import ReadOnlyFlatMapView, StaticVector
-from tier2_runtime.interpreter.control_flow import (
-    build_control_map,
-    extract_basic_blocks,
-    iter_block_ops,
-)
+from system_containers import ReadOnlyFlatMapView, StaticVector, fold_mix32
+from tier2_runtime.abi.native_abi import BufferLease
 from tier2_runtime.interpreter.interpreter import (
     InterpreterBindings,
     NativeInterpreter,
     WasmNumber,
 )
 from tier2_runtime.runtime.engine import RuntimeEngine
-from tier2_runtime.wasm.module import I32, LocalLayout
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
 
 
-def _extract_benchmark_blocks(code: bytes):
-    code_view = memoryview(code)
-    return extract_basic_blocks(code_view, build_control_map(code_view))
+def _make_compile_wasm_block():
+    module = parse_standalone(
+        memoryview(wat_to_wasm("(module (func (param i32) local.get 0 i32.const 1 i32.add local.set 0))"))
+    )
+    block = next(b for b in module.blocks if b.byte_span > 0)
+    func = module.functions[block.func_index - len(module.imports)]
+    assert func.local_layout_cache is not None and module.block_storage is not None
+    block_index = module.block_storage.view().find(fold_mix32(block.head_pc))
+    assert block_index is not None
+    code = module.code_for(block.func_index)
+    code_lease = BufferLease(memoryview(code))
+    module.build_native_global_widths()
+    layout = func.local_layout_cache
+    annotations = func.interpreter_annotation_pool
+    wasm_block = native_abi.WasmBlock(
+        head_pc=block.head_pc,
+        code=native_abi.NativeByteView(code_lease.address, len(code)),
+        offset=block.head_pc - module.function_pc_offset(block.func_index),
+        byte_length=block.byte_span,
+        next_pc=block.next_pc,
+        loops_to=block.loops_to,
+        frame_depth=block.frame_depth,
+        locals=native_abi.NativeLocalLayout(
+            offsets=native_abi.NativeByteView(layout.offsets_address, layout.count * 2),
+            types=native_abi.NativeByteView(layout.types_address, layout.count),
+            local_count=layout.count,
+            total_words=layout.total_words,
+        ),
+        block_index=block_index,
+        next_block_index=block.next_block_index,
+        loops_to_block_index=block.loops_to_block_index,
+        interpreter_annotations=native_abi.NativeByteView(
+            0 if annotations is None else annotations.native_address,
+            0 if annotations is None else len(annotations),
+        ),
+        interpreter_annotation_byte_offset=block.interpreter_annotation_byte_offset,
+        next_interpreter_annotation_byte_offset=(
+            0 if block.next_block_index is None else module.blocks[block.next_block_index].interpreter_annotation_byte_offset
+        ),
+        entry_stack_words=block.entry_stack_words,
+        global_widths=native_abi.NativeByteView(module.global_widths_address, len(module.globals)),
+    )
+    return module, code_lease, wasm_block
 
 
 class JITCompilerBenchmark:
@@ -63,19 +100,11 @@ class JITCompilerBenchmark:
         # 3.1 Assembly Stencil Trace Compilation Throughput (Arithmetic Basic Block) --
         # Real WASM bytecode. The loader-owned BasicBlock is the shared
         # instruction source for both interpreter and JIT paths.
-        code = bytes([op.LOCAL_GET, 0, op.I32_CONST, 1, op.I32_ADD, op.LOCAL_SET, 0])
-        head_pc, next_pc, loops_to, frame_depth, byte_span = _extract_benchmark_blocks(code)[0]
+        _compile_module, _compile_code_lease, wasm_block = _make_compile_wasm_block()
         t0 = time.perf_counter()
         compile_count = 10_000
         for _ in range(compile_count):
-            _trace = self.compiler.compile_instructions(
-                head_pc=head_pc,
-                instructions=iter_block_ops(code, head_pc, byte_span),
-                next_pc=next_pc,
-                loops_to=loops_to,
-                byte_length=byte_span,
-                local_layout=LocalLayout((I32,)),
-            )
+            _trace = self.compiler.compile_wasm(wasm_block)
         t1 = time.perf_counter()
         results["jit_compile_traces_per_sec"] = compile_count / (t1 - t0)
         results["jit_compile_latency_us"] = (t1 - t0) / compile_count * 1e6
@@ -222,12 +251,7 @@ class JITCompilerBenchmark:
         interpreter: Interpreter, func_index: int, iteration_count: int
     ) -> StaticVector[WasmNumber]:
         """Run Python opcode handlers directly, bypassing the native step extension."""
-        call_state = interpreter.start(func_index, [iteration_count])
-        while not call_state.finished:
-            call_state = interpreter._step(call_state, stop_at_boundary=False)
-        assert call_state.trap is None, call_state.trap
-        assert call_state.results is not None
-        return call_state.results
+        return interpreter.call(func_index, [iteration_count]).unwrap()
 
     @staticmethod
     def _create_heavy_loop_binary() -> bytes:

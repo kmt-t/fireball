@@ -668,6 +668,18 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
   header->common_code_relative =
       static_cast<std::int32_t>(FB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET) -
       static_cast<std::int32_t>(offset);
+  if (header->exit_kind != FB_NATIVE_JIT_TRACE_BRANCH &&
+      header->const_rel_offset >= jit_trace_header_bytes + sizeof(jit_trace_boundary_metadata)) {
+    auto *trace_exit = reinterpret_cast<jit_trace_boundary_metadata *>(
+        output + header->const_rel_offset - sizeof(jit_trace_boundary_metadata));
+    if (trace_exit->next_block == nullptr && module_view != nullptr &&
+        trace_exit->block_index < module_view->block_count) {
+      const auto &target_block = module_view->blocks[trace_exit->block_index];
+      if (target_block.frame_depth <= header->frame_depth) {
+        trace_exit->next_block = &target_block;
+      }
+    }
+  }
   {
 #ifdef NDEBUG
     const auto &active = cache.banks[cache.active_bank_id];
@@ -677,14 +689,16 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
     cache.trace_offsets[reference] = static_cast<std::uint16_t>(offset);
     module_view->blocks[block_index].jit_cache_reference = reference;
 #else
-    const auto &active = cache.banks[cache.active_bank_id];
-    const auto bank_base = cache.active_bank_id * jit_cache_bank_entry_capacity;
-    for (std::uint32_t i = 0; i < active.entry_count; ++i) {
-      const auto &entry = active.entries[i];
-      const auto reference = static_cast<std::uint8_t>(bank_base + i);
-      cache.trace_offsets[reference] = static_cast<std::uint16_t>(entry.code_offset);
-      const auto entry_block_index = trace_header(entry)->block_index;
-      module_view->blocks[entry_block_index].jit_cache_reference = reference;
+    for (std::uint32_t bank_id = 0; bank_id < jit_cache_bank_count; ++bank_id) {
+      const auto &bank = cache.banks[bank_id];
+      const auto bank_base = bank_id * jit_cache_bank_entry_capacity;
+      for (std::uint32_t i = 0; i < bank.entry_count; ++i) {
+        const auto &entry = bank.entries[i];
+        const auto reference = static_cast<std::uint8_t>(bank_base + i);
+        cache.trace_offsets[reference] = static_cast<std::uint16_t>(entry.code_offset);
+        const auto entry_block_index = trace_header(entry)->block_index;
+        module_view->blocks[entry_block_index].jit_cache_reference = reference;
+      }
     }
 #endif
   }
@@ -1111,10 +1125,11 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
     std::uint8_t flags = has_call ? 1u : 0u;
     const auto term_off = b.head_pc - fn.code_pc_offset + b.byte_span;
     const auto after_op = term_off < fn.code_size ? fn.code[term_off] : static_cast<std::uint8_t>(0);
-    if (last_op == kUnreachable) {
+    if (op_count > 0 && last_op == kUnreachable) {
       flags |= 16u;
-    } else if (last_op == kReturn ||
-               (b.next_block_index >= block_count && (last_op == kEnd || after_op == kEnd))) {
+    } else if ((op_count > 0 && last_op == kReturn) ||
+               (b.next_block_index >= block_count &&
+                ((op_count > 0 && last_op == kEnd) || after_op == kEnd))) {
       flags |= 2u;
     }
     if (b.loops_to_block_index >= block_count && b.next_block_index < block_count &&

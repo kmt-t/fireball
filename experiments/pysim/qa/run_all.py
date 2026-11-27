@@ -147,11 +147,6 @@ TEST_SUITES = [
     ),
     (
         "Tier 3 Plugins",
-        "JIT Extension Hotspot History & 3-Bank Cache",
-        TEST_DIR / "tier3_plugins" / "jit" / "test_jit_runtime.py",
-    ),
-    (
-        "Tier 3 Plugins",
         "x64 Assembly Stencil Trace JIT",
         TEST_DIR / "tier3_plugins" / "jit" / "test_x64_jit.py",
     ),

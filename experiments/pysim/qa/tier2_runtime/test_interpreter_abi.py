@@ -28,7 +28,7 @@ def _resolve_two_result_block(start: int) -> tuple[bool, int, int, int]:
 
 
 def test_native_layout_matches_x64_jit_context():
-    assert ctypes.sizeof(ExecutionContextABI) == 144
+    assert ctypes.sizeof(ExecutionContextABI) == 152
     assert ExecutionContextABI.ip.offset == 0x00
     assert ExecutionContextABI.stack_base.offset == 0x08
     assert ExecutionContextABI.stack_pointer.offset == 0x10

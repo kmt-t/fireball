@@ -1257,6 +1257,13 @@ class _NativeInterpreterBase:
         if call_state._ip == RETURN_SENTINEL_IP:
             return NativeInterpreterBoundary(self._finish_native_frame(call_state))
         if self._try_native_step_to_boundary(call_state):
+            if (
+                not call_state.finished
+                and call_state._ip != RETURN_SENTINEL_IP
+                and call_state.context.loop_jump_count >= call_state.context.loop_jump_threshold
+            ):
+                call_state.context.loop_jump_count = 0
+                return NativeInterpreterBoundary(call_state, yield_requested=True)
             return NativeInterpreterBoundary(call_state)
         if call_state.finished:
             return NativeInterpreterBoundary(call_state)
@@ -1455,17 +1462,20 @@ class _NativeInterpreterBase:
         block = self.module.blocks[block_index]
         assert block.func_index == frame.func_index and block.head_pc == pc
         annotations = frame._native_interpreter_annotations
-        assert annotations is not None and annotations.native_address != 0
-        context.rel = annotations.native_address + block.interpreter_annotation_byte_offset
+        assert annotations is not None
+        assert len(annotations) == 0 or annotations.native_address != 0
+        context.rel = (
+            0
+            if annotations.native_address == 0
+            else annotations.native_address + block.interpreter_annotation_byte_offset
+        )
         context.runtime_flags |= EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
 
     def _native_rel_cursor(self, call_state: InterpreterCall) -> int:
         """Return the annotation cursor prepared at the current execution boundary."""
         context = call_state.context
         assert context.runtime_flags & EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
-        rel = int(context.rel or 0)
-        assert rel != 0
-        return rel
+        return int(context.rel or 0)
 
     def run_native_dispatch(
         self,

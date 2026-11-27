@@ -161,13 +161,13 @@ def test_loader_builds_control_map_before_interpreter_creation():
     assert function.interpreter_annotation_pool is not None
     loaded_annotation_pool = function.interpreter_annotation_pool
     assert module.blocks
-    assert tuple(loaded_annotation_pool) == (2, 1, 0, 0, 0, 1, 2, 0, 0, 0, 2, 0, 255, 255)
+    assert tuple(loaded_annotation_pool) == (2, 1, 0, 0, 0, 1, 2, 0, 0, 0)
     assert function.entry_block_index == 0
     assert tuple(block.next_block_index for block in module.blocks) == (2, 2, None)
     assert tuple(block.interpreter_annotation_byte_offset for block in module.blocks) == (
         0,
         10,
-        12,
+        10,
     )
     Interpreter(module)
     assert function.control_map is loaded_control_map
@@ -175,7 +175,7 @@ def test_loader_builds_control_map_before_interpreter_creation():
     assert tuple(block.interpreter_annotation_byte_offset for block in module.blocks) == (
         0,
         10,
-        12,
+        10,
     )
 
     from qa.shared.helpers import make_native_interpreter

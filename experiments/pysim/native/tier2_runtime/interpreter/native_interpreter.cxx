@@ -1211,7 +1211,16 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
     current_frame.boundary_next_pc = completed_block.next_pc;
     current_frame.boundary_loops_to = completed_block.loops_to;
   }
-  dispatch_rel = completed_trace_exit->interpreter_rel;
+  const auto *pool = current_frame.function_view->interpreter_annotation_pool;
+  dispatch_rel =
+      pool == nullptr
+          ? nullptr
+          : (completed_trace_exit->interpreter_terminator_pending == 0 &&
+                     completed_trace_exit->block_index < module->block_count
+                 ? pool + module->blocks[completed_trace_exit->block_index]
+                              .interpreter_annotation_byte_offset
+                 : pool + completed_block.interpreter_annotation_byte_offset +
+                       static_cast<std::int32_t>(completed_trace_exit->interpreter_rel_bytes));
   context.rel = dispatch_rel;
   return body_count;
 }

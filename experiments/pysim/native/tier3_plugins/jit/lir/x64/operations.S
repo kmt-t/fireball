@@ -403,6 +403,21 @@ FB_STENCIL_BEGIN fb_stencil_f64_ge
   sub FB_SP_REG, 12
 FB_STENCIL_END fb_stencil_f64_ge
 
+/* Compact 1-register f64 arithmetic stencils (24 B vs 28 B). */
+.macro FB_F64_ARITH_STENCIL name, insn
+FB_STENCIL_BEGIN \name
+  movsd xmm0, qword ptr [FB_SP_REG - 16]
+  \insn xmm0, qword ptr [FB_SP_REG - 8]
+  movsd qword ptr [FB_SP_REG - 16], xmm0
+  sub FB_SP_REG, 8
+FB_STENCIL_END \name
+.endm
+
+FB_F64_ARITH_STENCIL fb_stencil_f64_add, addsd
+FB_F64_ARITH_STENCIL fb_stencil_f64_sub, subsd
+FB_F64_ARITH_STENCIL fb_stencil_f64_mul, mulsd
+FB_F64_ARITH_STENCIL fb_stencil_f64_div, divsd
+
 
 /* Forward br, stack move. A stack word is one 32-bit slot. The top result words move to the target
    stack base, and sp drops by the patched byte count d - b - r words. Each stencil has one patch

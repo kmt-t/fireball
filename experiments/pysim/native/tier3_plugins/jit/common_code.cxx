@@ -155,34 +155,23 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
     return 0;
   }
   if (r->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
-    *reinterpret_cast<jit_trace_boundary_metadata *>(output +
-                                                     metadata_offset) = {nullptr,
-                                                                         nullptr,
-                                                                         trace_body_end_ip,
-                                                                         r->interpreter_rel_bytes,
-                                                                         r->taken_block_index,
-                                                                         block_index,
-                                                                         frame_depth,
-                                                                         0};
+    *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
+        nullptr, trace_body_end_ip, r->interpreter_rel_bytes, r->taken_block_index,
+        block_index, frame_depth, 0, {}};
     *reinterpret_cast<jit_trace_boundary_metadata *>(
-        output + metadata_offset + kTraceBoundaryMetadataBytes) = {nullptr,
-                                                                   nullptr,
-                                                                   trace_body_end_ip,
-                                                                   r->interpreter_rel_bytes,
-                                                                   r->fallthrough_block_index,
-                                                                   block_index,
-                                                                   frame_depth,
-                                                                   0};
+        output + metadata_offset + kTraceBoundaryMetadataBytes) = {
+        nullptr, trace_body_end_ip, r->interpreter_rel_bytes, r->fallthrough_block_index,
+        block_index, frame_depth, 0, {}};
   } else {
     *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
-        nullptr,
         nullptr,
         trace_body_end_ip,
         r->interpreter_rel_bytes,
         next_block_index,
         block_index,
         frame_depth,
-        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING)};
+        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING),
+        {}};
   }
   return 1;
 }

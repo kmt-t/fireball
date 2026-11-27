@@ -239,10 +239,6 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
       const auto &target_block = module_view->blocks[target_idx];
       exits[b].next_block =
           target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
-      exits[b].interpreter_rel = source_fn.interpreter_annotation_pool == nullptr
-                                     ? nullptr
-                                     : source_fn.interpreter_annotation_pool +
-                                           target_block.interpreter_annotation_byte_offset;
       exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
       exits[b].frame_depth = target_block.frame_depth;
       exits[b].interpreter_terminator_pending = 0;
@@ -250,12 +246,6 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
     }
   } else {
     trace_exit->source_block_index = block_index;
-    trace_exit->interpreter_rel =
-        source_fn.interpreter_annotation_pool == nullptr
-            ? nullptr
-            : source_fn.interpreter_annotation_pool +
-                  static_cast<std::ptrdiff_t>(source_block.interpreter_annotation_byte_offset) +
-                  static_cast<std::int32_t>(trace_exit->interpreter_rel_bytes);
     if (header->exit_kind == FB_NATIVE_JIT_TRACE_NORMAL &&
         trace_exit->interpreter_terminator_pending == 0 &&
         trace_exit->block_index != jit_invalid_block_index &&
@@ -886,7 +876,7 @@ int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtim
 namespace {
 constexpr float kOfflineLoopScale = 8.0f;
 constexpr float kOfflineMaxFreq = 1.0e12f;
-constexpr std::uint32_t kOfflineCacheBudgetBytes = 5600u;
+constexpr std::uint32_t kOfflineCacheBudgetBytes = 5500u;
 
 inline float pow_loop_scale(std::uint8_t depth) {
   float f = 1.0f;
@@ -1029,6 +1019,7 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
     const auto &b = module_view->blocks[i];
     const auto &fn = module_view->functions[b.function_index];
     std::uint32_t op_count = 0;
+    std::uint32_t est_body = 0;
     bool has_call = false;
     bool has_cond = false;
     const auto start = b.head_pc - fn.code_pc_offset;
@@ -1039,8 +1030,23 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
       ++op_count;
       if (op == kCall || op == kCallIndirect) {
         has_call = true;
+        est_body += 36u;
       } else if (op == kIf || op == kBrIf) {
         has_cond = true;
+        est_body += 40u;
+      } else if (op == kF64Add || op == kF64Sub || op == kF64Mul || op == kF64Div ||
+                 op == kF64Sqrt) {
+        est_body += 6u;
+      } else if (op == kF64Const) {
+        est_body += 15u;
+      } else if (op == kLocalGet || op == kLocalSet || op == kLocalTee) {
+        est_body += 12u;
+      } else if (op == kI32Load || op == kF64Load || op == kI32Store || op == kF64Store) {
+        est_body += 29u;
+      } else if (op == kBlock || op == kLoop || op == kElse || op == kEnd || op == kNop) {
+        est_body += 0u;
+      } else {
+        est_body += 20u;
       }
       if (op == kBrTable) {
         const auto cnt = fireball::read_score_operand(fn.code, end, off);
@@ -1071,7 +1077,8 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         }
       }
     }
-    est_bytes[i] = static_cast<std::uint16_t>(24u + op_count * 15u + (has_cond ? 64u : 32u));
+    (void)op_count;
+    est_bytes[i] = static_cast<std::uint16_t>(24u + est_body + (has_cond ? 48u : 24u) + 16u);
     block_flags[i] = static_cast<std::uint8_t>(has_call ? 1u : 0u);
   }
 

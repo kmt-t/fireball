@@ -1,0 +1,303 @@
+{
+  "sourceOfTruth": "docs/architecture/architecture_overview.md",
+  "globalRequiredDocuments": [
+    "docs/requires/requirement_list.md",
+    "docs/architecture/resource_budget_estimation.md"
+  ],
+  "components": {
+    "debugger": {
+      "tier": "tier3_plugins",
+      "path": "docs/components/tier3_plugins/debugger.md",
+      "dependsOn": [
+        "runtime_plugin_architecture",
+        "runtime_observability",
+        "runtime_vsoc",
+        "jit_abi"
+      ]
+    },
+    "guest_profiler": {
+      "tier": "tier3_plugins",
+      "path": "docs/components/tier3_plugins/guest_profiler.md",
+      "dependsOn": [
+        "runtime_observability"
+      ]
+    },
+    "hal_dispatch": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/hal_dispatch.md",
+      "dependsOn": [
+        "ipc_router"
+      ]
+    },
+    "interface_wit": {
+      "tier": "tier3_platform",
+      "path": "docs/components/tier3_platform/interface_wit.md",
+      "dependsOn": []
+    },
+    "interpreter": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/interpreter.md",
+      "dependsOn": [
+        "runtime_plugin_architecture",
+        "runtime_observability",
+        "runtime_vsoc",
+        "runtime_loader",
+        "runtime_vmmio"
+      ]
+    },
+    "ipc_router": {
+      "tier": "tier1_interface",
+      "path": "docs/components/tier1_interface/ipc_router.md",
+      "dependsOn": [
+        "printk",
+        "os_coos",
+        "system_memory"
+      ]
+    },
+    "jit_abi": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/jit_abi.md",
+      "dependsOn": []
+    },
+    "jit_compiler": {
+      "tier": "tier3_plugins",
+      "path": "docs/components/tier3_plugins/jit_compiler.md",
+      "dependsOn": [
+        "interpreter",
+        "jit_abi",
+        "runtime_memory"
+      ]
+    },
+    "jit_runtime": {
+      "tier": "tier3_plugins",
+      "path": "docs/components/tier3_plugins/jit_runtime.md",
+      "dependsOn": [
+        "interpreter",
+        "jit_compiler",
+        "jit_abi",
+        "runtime_memory"
+      ]
+    },
+    "libfireball": {
+      "tier": "tier3_platform",
+      "path": "docs/components/tier3_platform/libfireball.md",
+      "dependsOn": [
+        "runtime_syscall",
+        "hal_dispatch",
+        "interface_wit"
+      ]
+    },
+    "os_coos": {
+      "tier": "tier1_core",
+      "path": "docs/components/tier1_core/os_coos.md",
+      "dependsOn": [
+        "printk"
+      ]
+    },
+    "os_scheduler": {
+      "tier": "tier1_core",
+      "path": "docs/components/tier1_core/os_scheduler.md",
+      "dependsOn": [
+        "os_coos",
+        "printk"
+      ]
+    },
+    "platform_driver": {
+      "tier": "tier3_platform",
+      "path": "docs/components/tier3_platform/platform_driver.md",
+      "dependsOn": [
+        "printk",
+        "hal_dispatch"
+      ]
+    },
+    "printk": {
+      "tier": "tier1_core",
+      "path": "docs/components/tier1_core/printk.md",
+      "dependsOn": []
+    },
+    "runtime_loader": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_loader.md",
+      "dependsOn": [
+        "system_containers",
+        "runtime_memory"
+      ]
+    },
+    "runtime_logging": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_logging.md",
+      "dependsOn": [
+        "os_coos",
+        "system_containers",
+        "printk"
+      ]
+    },
+    "runtime_memory": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_memory.md",
+      "dependsOn": [
+        "system_memory",
+        "system_config"
+      ]
+    },
+    "runtime_observability": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_observability.md",
+      "dependsOn": []
+    },
+    "runtime_plugin_architecture": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_plugin_architecture.md",
+      "dependsOn": []
+    },
+    "runtime_syscall": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_syscall.md",
+      "dependsOn": [
+        "hal_dispatch",
+        "runtime_vmmio"
+      ]
+    },
+    "runtime_vmmio": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_vmmio.md",
+      "dependsOn": [
+        "runtime_memory",
+        "system_config"
+      ]
+    },
+    "runtime_vsoc": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/runtime_vsoc.md",
+      "dependsOn": [
+        "os_coos",
+        "system_config",
+        "runtime_loader",
+        "runtime_vmmio",
+        "runtime_memory",
+        "runtime_syscall",
+        "hal_dispatch",
+        "runtime_plugin_architecture",
+        "runtime_observability"
+      ]
+    },
+    "system_config": {
+      "tier": "tier1_core",
+      "path": "docs/components/tier1_core/system_config.md",
+      "dependsOn": []
+    },
+    "system_containers": {
+      "tier": "tier1_core",
+      "path": "docs/components/tier1_core/system_containers.md",
+      "dependsOn": []
+    },
+    "system_memory": {
+      "tier": "tier1_interface",
+      "path": "docs/components/tier1_interface/system_memory.md",
+      "dependsOn": []
+    },
+    "system_service": {
+      "tier": "tier1_interface",
+      "path": "docs/components/tier1_interface/system_service.md",
+      "dependsOn": [
+        "ipc_router"
+      ]
+    }
+  },
+  "documentDependencies": {
+    "docs/components/tier3_plugins/debugger.md": [
+      "docs/components/tier2_runtime/runtime_plugin_architecture.md",
+      "docs/components/tier2_runtime/runtime_observability.md",
+      "docs/components/tier2_runtime/runtime_vsoc.md",
+      "docs/components/tier2_runtime/jit_abi.md"
+    ],
+    "docs/components/tier3_plugins/guest_profiler.md": [
+      "docs/components/tier2_runtime/runtime_observability.md"
+    ],
+    "docs/components/tier2_runtime/hal_dispatch.md": [
+      "docs/components/tier1_interface/ipc_router.md"
+    ],
+    "docs/components/tier3_platform/interface_wit.md": [],
+    "docs/components/tier2_runtime/interpreter.md": [
+      "docs/components/tier2_runtime/runtime_plugin_architecture.md",
+      "docs/components/tier2_runtime/runtime_observability.md",
+      "docs/components/tier2_runtime/runtime_vsoc.md",
+      "docs/components/tier2_runtime/runtime_loader.md",
+      "docs/components/tier2_runtime/runtime_vmmio.md"
+    ],
+    "docs/components/tier1_interface/ipc_router.md": [
+      "docs/components/tier1_core/printk.md",
+      "docs/components/tier1_core/os_coos.md",
+      "docs/components/tier1_interface/system_memory.md"
+    ],
+    "docs/components/tier2_runtime/jit_abi.md": [],
+    "docs/components/tier3_plugins/jit_compiler.md": [
+      "docs/components/tier2_runtime/interpreter.md",
+      "docs/components/tier2_runtime/jit_abi.md",
+      "docs/components/tier2_runtime/runtime_memory.md"
+    ],
+    "docs/components/tier3_plugins/jit_runtime.md": [
+      "docs/components/tier2_runtime/interpreter.md",
+      "docs/components/tier3_plugins/jit_compiler.md",
+      "docs/components/tier2_runtime/jit_abi.md",
+      "docs/components/tier2_runtime/runtime_memory.md"
+    ],
+    "docs/components/tier3_platform/libfireball.md": [
+      "docs/components/tier2_runtime/runtime_syscall.md",
+      "docs/components/tier2_runtime/hal_dispatch.md",
+      "docs/components/tier3_platform/interface_wit.md"
+    ],
+    "docs/components/tier1_core/os_coos.md": [
+      "docs/components/tier1_core/printk.md"
+    ],
+    "docs/components/tier1_core/os_scheduler.md": [
+      "docs/components/tier1_core/os_coos.md",
+      "docs/components/tier1_core/printk.md"
+    ],
+    "docs/components/tier3_platform/platform_driver.md": [
+      "docs/components/tier1_core/printk.md",
+      "docs/components/tier2_runtime/hal_dispatch.md"
+    ],
+    "docs/components/tier1_core/printk.md": [],
+    "docs/components/tier2_runtime/runtime_loader.md": [
+      "docs/components/tier1_core/system_containers.md",
+      "docs/components/tier2_runtime/runtime_memory.md"
+    ],
+    "docs/components/tier2_runtime/runtime_logging.md": [
+      "docs/components/tier1_core/os_coos.md",
+      "docs/components/tier1_core/system_containers.md",
+      "docs/components/tier1_core/printk.md"
+    ],
+    "docs/components/tier2_runtime/runtime_memory.md": [
+      "docs/components/tier1_interface/system_memory.md",
+      "docs/components/tier1_core/system_config.md"
+    ],
+    "docs/components/tier2_runtime/runtime_observability.md": [],
+    "docs/components/tier2_runtime/runtime_plugin_architecture.md": [],
+    "docs/components/tier2_runtime/runtime_syscall.md": [
+      "docs/components/tier2_runtime/hal_dispatch.md",
+      "docs/components/tier2_runtime/runtime_vmmio.md"
+    ],
+    "docs/components/tier2_runtime/runtime_vmmio.md": [
+      "docs/components/tier2_runtime/runtime_memory.md",
+      "docs/components/tier1_core/system_config.md"
+    ],
+    "docs/components/tier2_runtime/runtime_vsoc.md": [
+      "docs/components/tier1_core/os_coos.md",
+      "docs/components/tier1_core/system_config.md",
+      "docs/components/tier2_runtime/runtime_loader.md",
+      "docs/components/tier2_runtime/runtime_vmmio.md",
+      "docs/components/tier2_runtime/runtime_memory.md",
+      "docs/components/tier2_runtime/runtime_syscall.md",
+      "docs/components/tier2_runtime/hal_dispatch.md",
+      "docs/components/tier2_runtime/runtime_plugin_architecture.md",
+      "docs/components/tier2_runtime/runtime_observability.md"
+    ],
+    "docs/components/tier1_core/system_config.md": [],
+    "docs/components/tier1_core/system_containers.md": [],
+    "docs/components/tier1_interface/system_memory.md": [],
+    "docs/components/tier1_interface/system_service.md": [
+      "docs/components/tier1_interface/ipc_router.md"
+    ]
+  }
+}

@@ -465,7 +465,11 @@ struct trace_builder {
     // Every caller passes a constant immediate count of at most two, with constant widths.
     assert(immediate_count <= kMaxRuntimeApiImmediates &&
            (immediate_count == 0 || (immediates != nullptr && immediate_widths != nullptr)));
-    const auto stencil = generated_stencil(asm_generated::runtime_api);
+    const auto &range = slot == kBr       ? asm_generated::runtime_backedge
+                        : slot == kReturn ? asm_generated::runtime_return
+                        : slot == kCall   ? asm_generated::runtime_call
+                                          : asm_generated::runtime_api;
+    const auto stencil = generated_stencil(range);
     std::uint8_t immediate_bytes = 0;
     for (std::uint8_t index = 0; index < immediate_count; ++index) {
       const auto width = immediate_widths[index];

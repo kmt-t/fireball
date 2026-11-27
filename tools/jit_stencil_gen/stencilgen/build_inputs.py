@@ -149,6 +149,12 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         context_current_block,
         linear_memory_host_base,
         linear_memory_size,
+        loop_jump_count,
+        loop_jump_threshold,
+        context_call_stack,
+        local_stack_pointer,
+        context_code_size,
+        context_code,
     ) = abi
     config = runpy.run_path(str(config_path))
     api_table_pointer_offset = (
@@ -162,6 +168,9 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
     f64_load_helper_offset = 704
     i32_store_helper_offset = 768
     f64_store_helper_offset = 832
+    backedge_helper_offset = 896
+    return_helper_offset = 944
+    call_helper_offset = 1120
     if role == "operations":
         return {
             "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,
@@ -176,6 +185,10 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_F64_LOAD_HELPER_OFFSET": f64_load_helper_offset,
             "FB_TRACE_I32_STORE_HELPER_OFFSET": i32_store_helper_offset,
             "FB_TRACE_F64_STORE_HELPER_OFFSET": f64_store_helper_offset,
+            "FB_TRACE_BACKEDGE_HELPER_OFFSET": backedge_helper_offset,
+            "FB_TRACE_RETURN_HELPER_OFFSET": return_helper_offset,
+            "FB_TRACE_CALL_HELPER_OFFSET": call_helper_offset,
+            "FB_TRACE_CALL_HELPER_OFFSET": call_helper_offset,
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CPS_EXIT_MASK": 0xF00,
         }
@@ -214,10 +227,20 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_F64_LOAD_HELPER_OFFSET": f64_load_helper_offset,
             "FB_TRACE_I32_STORE_HELPER_OFFSET": i32_store_helper_offset,
             "FB_TRACE_F64_STORE_HELPER_OFFSET": f64_store_helper_offset,
+            "FB_TRACE_BACKEDGE_HELPER_OFFSET": backedge_helper_offset,
+            "FB_TRACE_RETURN_HELPER_OFFSET": return_helper_offset,
+            "FB_TRACE_CALL_HELPER_OFFSET": call_helper_offset,
             "FB_CONTEXT_LOCAL_BASE_OFFSET": local_base,
             "FB_CONTEXT_SP_OFFSET": context_sp,
             "FB_CONTEXT_LINEAR_MEMORY_BASE_OFFSET": linear_memory_host_base,
             "FB_CONTEXT_LINEAR_MEMORY_SIZE_OFFSET": linear_memory_size,
+            "FB_CONTEXT_LOOP_JUMP_COUNT_OFFSET": loop_jump_count,
+            "FB_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET": loop_jump_threshold,
+            "FB_CONTEXT_CALL_STACK_OFFSET": context_call_stack,
+            "FB_CONTEXT_CALL_FRAME_BASE_OFFSET": context_call_frame_base,
+            "FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET": local_stack_pointer,
+            "FB_CONTEXT_CODE_SIZE_OFFSET": context_code_size,
+            "FB_CONTEXT_CODE_OFFSET": context_code,
             "FB_TRACE_CACHE_CAPACITY": config["JIT_CACHE_TOTAL_ENTRY_CAPACITY"],
             "FB_CONTEXT_TRAP_CODE_OFFSET": trap_code,
             "FB_CONTEXT_RUNTIME_FLAGS_OFFSET": context_flags,
@@ -228,7 +251,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
 
 
 ABI_SECTION = ".fb_abi"
-ABI_FIELD_COUNT = 21
+ABI_FIELD_COUNT = 27
 
 
 def compile_abi_probe(clang: str, target: str | None, directory: Path) -> tuple[int, ...]:

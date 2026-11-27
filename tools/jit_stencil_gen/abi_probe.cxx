@@ -45,4 +45,10 @@ extern "C" __attribute__((used, section(".fb_abi"))) const std::uint32_t fb_jit_
     static_cast<std::uint32_t>(
         offsetof(fireball_execution_context_native, linear_memory_host_base)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, linear_memory_size)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, loop_jump_count)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, loop_jump_threshold)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, call_stack)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, local_stack_pointer)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, code_size)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, code)),
 };

@@ -286,6 +286,161 @@ fb_common_trace_call:
   mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_TRAP_CODE_OFFSET], 13
   mov eax, 1
   ret
+/* Fast-path backedge counter; falls back to .Lruntime_api_helper at threshold. */
+.org FB_TRACE_BACKEDGE_HELPER_OFFSET
+.L_backedge_helper:
+  mov eax, dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOOP_JUMP_COUNT_OFFSET]
+  add eax, 1
+  cmp eax, dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET]
+  jae .Lruntime_api_helper
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOOP_JUMP_COUNT_OFFSET], eax
+  movzx eax, byte ptr [FB_BODY_REL_REG + 2]
+  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + rax + 7]
+  xor eax, eax
+  ret
+/* Fast-path function return when caller return block is resident in JIT cache. */
+.org FB_TRACE_RETURN_HELPER_OFFSET
+.L_jit_return_helper:
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_STACK_OFFSET]
+  movzx eax, byte ptr [r10 + 1280]
+  cmp eax, 1
+  jbe .L_return_slow
+  sub eax, 1
+  lea rax, [rax + rax * 4]
+  lea r11, [r10 + rax * 8]
+  cmp r11, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_FRAME_BASE_OFFSET]
+  jbe .L_return_slow
+  mov rax, qword ptr [r11 - 40]
+  mov rax, qword ptr [rax + 32]
+  mov r10, qword ptr [rax + 80]
+  movzx eax, word ptr [r11 + 36]
+  shl eax, 5
+  add r10, rax
+  cmp byte ptr [r10 + FB_BLOCK_JIT_REF_OFFSET], FB_TRACE_CACHE_CAPACITY
+  jae .L_return_slow
+  mov rax, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_STACK_OFFSET]
+  dec byte ptr [rax + 1280]
+  mov rax, qword ptr [r11 + 8]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET], rax
+  mov rax, qword ptr [r11 - 32]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_BASE_OFFSET], rax
+  movzx eax, word ptr [r11 + 36]
+  mov word ptr [FB_BODY_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET], ax
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET], r10
+  mov eax, dword ptr [r11 + 24]
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_IP_OFFSET], eax
+  mov r10, qword ptr [r11 - 40]
+  mov rax, qword ptr [r10]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CODE_OFFSET], rax
+  mov eax, dword ptr [r10 + 8]
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CODE_SIZE_OFFSET], eax
+  or dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], 0x30
+  movzx eax, byte ptr [FB_BODY_REL_REG + 2]
+  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + rax + 7]
+  xor eax, eax
+  ret
+.L_return_slow:
+  mov r11, r13
+  jmp .Lruntime_api_helper
+/* Fast-path function call when target is non-import, within stack limits, and resident in JIT. */
+.org FB_TRACE_CALL_HELPER_OFFSET
+.L_jit_call_helper:
+  push rbx
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_STACK_OFFSET]
+  movzx eax, byte ptr [r10 + 1280]
+  cmp eax, 32
+  jae .L_call_slow
+  sub eax, 1
+  lea rax, [rax + rax * 4]
+  mov rbx, qword ptr [r10 + rax * 8]
+  mov r11, qword ptr [rbx + 32]
+  mov eax, dword ptr [FB_BODY_REL_REG + 7]
+  mov rbx, qword ptr [r11]
+  lea rax, [rax + rax * 8]
+  lea rbx, [rbx + rax * 8]
+  cmp byte ptr [rbx + 66], 0
+  jne .L_call_slow
+  movzx eax, word ptr [rbx + 60]
+  shl eax, 5
+  add rax, qword ptr [r11 + 80]
+  cmp byte ptr [rax + FB_BLOCK_JIT_REF_OFFSET], FB_TRACE_CACHE_CAPACITY
+  jae .L_call_slow
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET]
+  movzx eax, word ptr [rbx + 54]
+  lea r11, [r10 + rax * 4]
+  cmp r11, qword ptr [FB_BODY_CTX_REG + 48]
+  ja .L_call_slow
+  movzx eax, byte ptr [rbx + 63]
+  shl eax, 2
+  mov r10, FB_BODY_SP_REG
+  sub r10, rax
+  movzx eax, byte ptr [rbx + 65]
+  shl eax, 2
+  add rax, r10
+  cmp rax, qword ptr [FB_BODY_CTX_REG + 24]
+  ja .L_call_slow
+  /* Commit call! rbx=&target, r10=argument_base, r11=local_end */
+  mov FB_BODY_SP_REG, r10
+  mov rax, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET], r11
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_LOCAL_BASE_OFFSET], rax
+  mov r11, rax
+  /* Copy param words [0..param_packed_slot_count) */
+  movzx eax, byte ptr [rbx + 63]
+  test eax, eax
+  jz .L_call_zero_locals
+.L_call_copy_loop:
+  sub eax, 1
+  mov r10d, dword ptr [FB_BODY_SP_REG + rax * 4]
+  mov dword ptr [r11 + rax * 4], r10d
+  jnz .L_call_copy_loop
+.L_call_zero_locals:
+  movzx eax, byte ptr [rbx + 63]
+  movzx r10d, word ptr [rbx + 54]
+  cmp eax, r10d
+  jae .L_call_push_frame
+.L_call_zero_loop:
+  mov dword ptr [r11 + rax * 4], 0
+  add eax, 1
+  cmp eax, r10d
+  jb .L_call_zero_loop
+.L_call_push_frame:
+  mov r10, qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CALL_STACK_OFFSET]
+  movzx eax, byte ptr [r10 + 1280]
+  inc byte ptr [r10 + 1280]
+  lea rax, [rax + rax * 4]
+  lea r10, [r10 + rax * 8]
+  mov qword ptr [r10], rbx
+  mov qword ptr [r10 + 8], r11
+  mov qword ptr [r10 + 16], FB_BODY_SP_REG
+  mov eax, dword ptr [FB_BODY_REL_REG + 11]
+  mov dword ptr [r10 + 24], eax
+  mov dword ptr [r10 + 28], -1
+  mov dword ptr [r10 + 32], -1
+  movzx eax, word ptr [FB_BODY_REL_REG + 15]
+  mov word ptr [r10 + 36], ax
+  /* Update context for callee */
+  mov rax, qword ptr [rbx]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CODE_OFFSET], rax
+  mov eax, dword ptr [rbx + 8]
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CODE_SIZE_OFFSET], eax
+  movzx eax, word ptr [rbx + 60]
+  mov word ptr [FB_BODY_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET], ax
+  shl eax, 5
+  mov r10, qword ptr [rbx + 32]
+  add rax, qword ptr [r10 + 80]
+  mov qword ptr [FB_BODY_CTX_REG + FB_CONTEXT_CURRENT_BLOCK_OFFSET], rax
+  mov dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_IP_OFFSET], 0
+  or dword ptr [FB_BODY_CTX_REG + FB_CONTEXT_RUNTIME_FLAGS_OFFSET], 0x30
+  movzx eax, byte ptr [FB_BODY_REL_REG + 2]
+  lea FB_BODY_REL_REG, [FB_BODY_REL_REG + rax + 7]
+  pop rbx
+  xor eax, eax
+  ret
+.L_call_slow:
+  pop rbx
+  mov r11, r13
+  jmp .Lruntime_api_helper
 #if !defined(_WIN32)
 .size fb_common_trace_entry,.-fb_common_trace_entry
 #endif

@@ -101,9 +101,11 @@ def main() -> None:
     parser.add_argument(
         "--workload", choices=("baseline", "direct", "indirect", "all"), default="all"
     )
+    parser.add_argument("--yield-threshold", type=int, default=0xFFFF_FFFF)
     args = parser.parse_args()
     assert 0 < args.iterations <= 65_535
     assert args.repeats > 0
+    assert 1 <= args.yield_threshold <= 0xFFFF_FFFF
 
     wasm = bytes(wasmtime.wat2wasm(WAT))
     module = parse_standalone(wasm)
@@ -132,7 +134,9 @@ def main() -> None:
             interpreter = Interpreter.with_module_allocator(module, InterpreterBindings.empty())
         else:
             interpreter = NativeInterpreter.with_module_allocator(
-                module, InterpreterBindings.empty()
+                module,
+                InterpreterBindings.empty(),
+                yield_threshold=args.yield_threshold,
             )
         for workload in workloads:
             function_index = funcs[workload]

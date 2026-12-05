@@ -265,20 +265,31 @@ SPECIALISED_CASES = (
 
 def _element_codes(elements: bytes) -> list[int]:
     """The element codes of one program, walked with each element's own length."""
-    from tier2_runtime.wasm.opcodes import RPN_ELEM_SPEC_BASE, RPN_SPECIALISED_FORMS
+    from tier2_runtime.wasm.opcodes import (
+        RPN_ELEM_BINOP_BASE,
+        RPN_ELEM_PUSH_IMM,
+        RPN_ELEM_PUSH_IMM_S8,
+        RPN_ELEM_PUSH_LOCAL,
+        RPN_ELEM_PUSH_LOCAL_U8,
+        RPN_ELEM_SPEC_BASE,
+        RPN_ELEM_UNARY_BASE,
+        RPN_SPECIALISED_FORMS,
+    )
 
     codes: list[int] = []
     cursor = 0
     while cursor < len(elements):
         code = elements[cursor]
         codes.append(code)
-        if code == 0x00:
+        if code == RPN_ELEM_PUSH_LOCAL:
             cursor += 3
-        elif code == 0x01:
+        elif code == RPN_ELEM_PUSH_IMM:
             cursor += 5
-        elif 0x10 <= code < 0x10 + 25:
-            cursor += 2 if code - 0x10 in (3, 4, 5, 6) else 1
-        elif 0x40 <= code < 0x44:
+        elif code == RPN_ELEM_PUSH_LOCAL_U8 or code == RPN_ELEM_PUSH_IMM_S8:
+            cursor += 2
+        elif RPN_ELEM_BINOP_BASE <= code < RPN_ELEM_UNARY_BASE:
+            cursor += 2 if code - RPN_ELEM_BINOP_BASE in (3, 4, 5, 6) else 1
+        elif RPN_ELEM_UNARY_BASE <= code < RPN_ELEM_SPEC_BASE:
             cursor += 1
         elif RPN_ELEM_SPEC_BASE <= code < RPN_ELEM_SPEC_BASE + len(RPN_SPECIALISED_FORMS):
             _kind, left, right, dest = RPN_SPECIALISED_FORMS[code - RPN_ELEM_SPEC_BASE]

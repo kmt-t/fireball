@@ -28,9 +28,9 @@ else:
 
 FunctionTypeExecutionViewNative = FuncTypeRecord
 
-EXECUTION_CONTEXT_SIZE_BYTES = 152
-EXECUTION_CONTEXT_LOOP_JUMP_COUNT_OFFSET_BYTES = 0x58
-EXECUTION_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET_BYTES = 0x5C
+EXECUTION_CONTEXT_SIZE_BYTES = 160
+EXECUTION_CONTEXT_LOOP_JUMP_COUNT_OFFSET_BYTES = 0x2C
+EXECUTION_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET_BYTES = 0x30
 NATIVE_VALUE_STACK_CAPACITY = 128
 NATIVE_CALL_STACK_CAPACITY = 32
 NATIVE_STACK_ALIGNMENT_BYTES = WASM_VALUE_SLOT_BYTES
@@ -45,28 +45,29 @@ class ExecutionContextABI(ctypes.Structure):
     __slots__ = ()
 
     _fields_ = (
-        ("ip", ctypes.c_uint32),
-        ("stack_base", ctypes.c_void_p),
-        ("stack_pointer", ctypes.c_void_p),
-        ("stack_limit", ctypes.c_void_p),
-        ("local_stack_base", ctypes.c_void_p),
-        ("local_stack_pointer", ctypes.c_void_p),
-        ("local_stack_limit", ctypes.c_void_p),
+        ("current_local_base", ctypes.c_void_p),
+        ("current_block", ctypes.c_void_p),
+        ("current_operand_stack_base", ctypes.c_void_p),
+        ("current_module_functions", ctypes.c_void_p),
+        ("linear_memory_host_base", ctypes.c_void_p),
         ("runtime_flags", ctypes.c_uint32),
-        ("code_size", ctypes.c_uint32),
-        ("code", ctypes.c_void_p),
-        ("call_stack", ctypes.c_void_p),
-        ("call_frame_base", ctypes.c_void_p),
         ("loop_jump_count", ctypes.c_uint32),
         ("loop_jump_threshold", ctypes.c_uint32),
-        ("linear_memory_host_base", ctypes.c_void_p),
-        ("linear_memory_size", ctypes.c_uint64),
-        ("trap_code", ctypes.c_uint32),
-        ("local_base", ctypes.c_void_p),
+        ("current_code_size", ctypes.c_uint32),
+        ("current_module_blocks", ctypes.c_void_p),
+        ("call_stack", ctypes.c_void_p),
+        ("current_code", ctypes.c_void_p),
+        ("operand_stack_limit", ctypes.c_void_p),
+        ("local_stack_pointer", ctypes.c_void_p),
+        ("local_stack_limit", ctypes.c_void_p),
+        ("call_frame_base", ctypes.c_void_p),
+        ("operand_stack_base", ctypes.c_void_p),
+        ("operand_stack_pointer", ctypes.c_void_p),
+        ("local_stack_base", ctypes.c_void_p),
         ("rel", ctypes.c_void_p),
-        ("current_block_index", ctypes.c_uint16),
-        ("reserved0", ctypes.c_uint16),
-        ("current_block", ctypes.c_void_p),
+        ("ip", ctypes.c_uint32),
+        ("trap_code", ctypes.c_uint32),
+        ("linear_memory_size", ctypes.c_uint64),
     )
 
 
@@ -102,6 +103,7 @@ class FunctionExecutionViewNative(ctypes.Structure):
         ("max_operand_stack_words", ctypes.c_uint8),
         ("is_import", ctypes.c_uint8),
         ("reserved0", ctypes.c_uint8 * 5),
+        ("entry_block", ctypes.c_void_p),
     )
 
 
@@ -230,8 +232,8 @@ class CallFrameNative(ctypes.Structure):
         ("return_ip", ctypes.c_uint32),
         ("boundary_next_pc", ctypes.c_uint32),
         ("boundary_loops_to", ctypes.c_uint32),
-        ("return_block_index", ctypes.c_uint16),
-        ("reserved0", ctypes.c_uint16),
+        ("reserved0", ctypes.c_uint32),
+        ("return_block", ctypes.c_void_p),
     )
 
     @property
@@ -563,43 +565,41 @@ class NativeValueStack:
         assert 0 <= start <= self._capacity
         return ctypes.c_void_p(self._values_address + start * 4)
 
-    @property
-    def raw_view(self) -> memoryview:
-        """Return the cached zero-copy byte view used by native execution."""
-
-        return self._values_view
-
 
 assert ctypes.sizeof(ctypes.c_void_p) == 8
 assert ctypes.sizeof(ExecutionContextABI) == EXECUTION_CONTEXT_SIZE_BYTES
-assert ExecutionContextABI.ip.offset == 0x00
-assert ExecutionContextABI.stack_base.offset == 0x08
-assert ExecutionContextABI.stack_pointer.offset == 0x10
-assert ExecutionContextABI.stack_limit.offset == 0x18
-assert ExecutionContextABI.local_stack_base.offset == 0x20
-assert ExecutionContextABI.local_stack_pointer.offset == 0x28
-assert ExecutionContextABI.local_stack_limit.offset == 0x30
-assert ExecutionContextABI.runtime_flags.offset == 0x38
-assert ExecutionContextABI.code_size.offset == 0x3C
-assert ExecutionContextABI.code.offset == 0x40
-assert ExecutionContextABI.call_stack.offset == 0x48
-assert ExecutionContextABI.call_frame_base.offset == 0x50
-assert ExecutionContextABI.loop_jump_count.offset == 0x58
-assert ExecutionContextABI.loop_jump_threshold.offset == 0x5C
-assert ExecutionContextABI.linear_memory_host_base.offset == 0x60
-assert ExecutionContextABI.linear_memory_size.offset == 0x68
-assert ExecutionContextABI.trap_code.offset == 0x70
-assert ExecutionContextABI.local_base.offset == 0x78
-assert ExecutionContextABI.rel.offset == 0x80
-assert ExecutionContextABI.current_block_index.offset == 0x88
-assert ExecutionContextABI.current_block.offset == 0x90
+assert ExecutionContextABI.current_local_base.offset == 0x00
+assert ExecutionContextABI.current_block.offset == 0x08
+assert ExecutionContextABI.current_operand_stack_base.offset == 0x10
+assert ExecutionContextABI.current_module_functions.offset == 0x18
+assert ExecutionContextABI.linear_memory_host_base.offset == 0x20
+assert ExecutionContextABI.runtime_flags.offset == 0x28
+assert ExecutionContextABI.loop_jump_count.offset == 0x2C
+assert ExecutionContextABI.loop_jump_threshold.offset == 0x30
+assert ExecutionContextABI.current_code_size.offset == 0x34
+assert ExecutionContextABI.current_module_blocks.offset == 0x38
+assert ExecutionContextABI.call_stack.offset == 0x40
+assert ExecutionContextABI.current_code.offset == 0x48
+assert ExecutionContextABI.operand_stack_limit.offset == 0x50
+assert ExecutionContextABI.local_stack_pointer.offset == 0x58
+assert ExecutionContextABI.local_stack_limit.offset == 0x60
+assert ExecutionContextABI.call_frame_base.offset == 0x68
+assert ExecutionContextABI.operand_stack_base.offset == 0x70
+assert ExecutionContextABI.operand_stack_pointer.offset == 0x78
+assert ExecutionContextABI.local_stack_base.offset == 0x80
+assert ExecutionContextABI.rel.offset == 0x88
+assert ExecutionContextABI.ip.offset == 0x90
+assert ExecutionContextABI.trap_code.offset == 0x94
+assert ExecutionContextABI.linear_memory_size.offset == 0x98
+assert ctypes.sizeof(ExecutionContextABI) == 0xA0
 assert ctypes.sizeof(ValueStackNative) == 520
 assert ValueStackNative.size.offset == 512
 assert CallFrameNative.function_view.offset == 0
 assert CallFrameNative.local_base.offset == 8
 assert CallFrameNative.operand_stack_base.offset == 16
 assert CallFrameNative.return_ip.offset == 24
-assert ctypes.sizeof(FunctionExecutionViewNative) == 72
+assert ctypes.sizeof(FunctionExecutionViewNative) == 80
+assert FunctionExecutionViewNative.entry_block.offset == 72
 assert FunctionExecutionViewNative.code_pc_offset.offset == 12
 assert FunctionExecutionViewNative.local_offsets.offset == 16
 assert FunctionExecutionViewNative.local_types.offset == 24
@@ -613,22 +613,25 @@ assert ctypes.sizeof(FunctionTypeExecutionViewNative) == 16
 assert ctypes.sizeof(TableExecutionViewNative) == 16
 assert ctypes.sizeof(ModuleExecutionViewNative) == 96
 assert ctypes.sizeof(BasicBlock) == 32
-assert BasicBlock.frame_depth.offset == 16
-assert BasicBlock.jit_cache_reference.offset == 17
-assert BasicBlock.entry_stack_words.offset == 18
-assert BasicBlock.byte_span.offset == 20
-assert BasicBlock.interpreter_annotation_byte_offset.offset == 24
-assert BasicBlock._next_block_index.offset == 28
-assert BasicBlock._loops_to_block_index.offset == 30
+assert BasicBlock.head_code.offset == 0
+assert BasicBlock.interpreter_rel.offset == 8
+assert BasicBlock.head_pc.offset == 16
+assert BasicBlock.function_index.offset == 20
+assert BasicBlock.byte_span.offset == 22
+assert BasicBlock._next_block_index.offset == 24
+assert BasicBlock._loops_to_block_index.offset == 26
+assert BasicBlock.entry_stack_words.offset == 28
+assert BasicBlock.frame_depth.offset == 30
+assert BasicBlock.jit_cache_reference.offset == 31
 assert ModuleExecutionViewNative.globals.offset == 56
 assert ModuleExecutionViewNative.global_widths.offset == 64
 assert ModuleExecutionViewNative.global_count.offset == 72
 assert CallFrameNative.boundary_next_pc.offset == 28
 assert CallFrameNative.boundary_loops_to.offset == 32
-assert CallFrameNative.return_block_index.offset == 36
-assert ctypes.sizeof(CallFrameNative) == 40
-assert ctypes.sizeof(CallStackNative) == 1288
-assert CallStackNative.size.offset == 1280
+assert CallFrameNative.return_block.offset == 40
+assert ctypes.sizeof(CallFrameNative) == 48
+assert ctypes.sizeof(CallStackNative) == 1544
+assert CallStackNative.size.offset == 1536
 
 
 __all__ = (

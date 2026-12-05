@@ -259,12 +259,6 @@ QA計測型は各トレースに32ビット符号なしの実行回数を保持�
 
 C++の計測実装はTier 1の`printk`へ64ビット数値を整形して同期出力する。Pythonの物理出力アダプタはバイト列だけを受け取る。Tier 2と製品Pythonは計測フィールドやJITの内部状態を参照しない。出力時間は実行時間の計時区間から除外する。
 
-記録入口は[`record_trace_execution.py`](experiments/pysim/benchmarks/jit/record_trace_execution.py)である。反復するhot関数と2回だけ呼ぶcold関数を混在させ、実行中にevictされたtraceと終了時にresidentなtraceを分けてJSONへ出力する。終了時のflushで未使用evictionを作らない。各関数の戻り値を期待値と照合する。
-
-```bash
-uv run python experiments/pysim/benchmarks/jit/record_trace_execution.py --output /tmp/trace_execution.json
-```
-
 計測契約の抽象モデルは[`jit_trace_execution_model.py`](docs/components/tier3_plugins/formal/jit_trace_execution_model.py)を参照する。実行対象外操作、chainの計数漏れ、飽和、および退役時記録を検査する。`guards=False`で各違反を反証する。カウンタの寿命、32ビットの飽和境界、実際のC++ chain実行は[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md)のTEST-JITR-76..TEST-JITR-79で検査する。モデルと試験はQA計測構成の正しさを対象とし、製品の計数機構を要求しない。
 
 `test_jitr_measurements_are_formatted_in_cpp_through_shared_printk`はC++側の整形と同期出力を検査する。

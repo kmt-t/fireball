@@ -23,7 +23,6 @@ from _bootstrap import configure_import_paths, reserve_native_region
 configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
 import tier2_runtime.wasm.opcodes as op
-from config import FB_CONF_INTERPRETER_YIELD_THRESHOLD
 from qa.private import jit_native_abi as native_abi
 from qa.shared.helpers import wat_to_wasm
 from qa.shared.jit_cache import HotspotBitmap
@@ -45,7 +44,9 @@ from tier3_plugins.jit.jit_manager import JITRuntimeManager
 
 def _make_compile_wasm_block():
     module = parse_standalone(
-        memoryview(wat_to_wasm("(module (func (param i32) local.get 0 i32.const 1 i32.add local.set 0))"))
+        memoryview(
+            wat_to_wasm("(module (func (param i32) local.get 0 i32.const 1 i32.add local.set 0))")
+        )
     )
     block = next(b for b in module.blocks if b.byte_span > 0)
     func = module.functions[block.func_index - len(module.imports)]
@@ -62,8 +63,8 @@ def _make_compile_wasm_block():
         code=native_abi.NativeByteView(code_lease.address, len(code)),
         offset=block.head_pc - module.function_pc_offset(block.func_index),
         byte_length=block.byte_span,
-        next_pc=block.next_pc,
-        loops_to=block.loops_to,
+        next_pc=module.block_next_pc(block),
+        loops_to=module.block_loops_to(block),
         frame_depth=block.frame_depth,
         locals=native_abi.NativeLocalLayout(
             offsets=native_abi.NativeByteView(layout.offsets_address, layout.count * 2),
@@ -78,9 +79,11 @@ def _make_compile_wasm_block():
             0 if annotations is None else annotations.native_address,
             0 if annotations is None else len(annotations),
         ),
-        interpreter_annotation_byte_offset=block.interpreter_annotation_byte_offset,
+        interpreter_annotation_byte_offset=module.block_annotation_byte_offset(block),
         next_interpreter_annotation_byte_offset=(
-            0 if block.next_block_index is None else module.blocks[block.next_block_index].interpreter_annotation_byte_offset
+            0
+            if block.next_block_index is None
+            else module.block_annotation_byte_offset(module.blocks[block.next_block_index])
         ),
         entry_stack_words=block.entry_stack_words,
         global_widths=native_abi.NativeByteView(module.global_widths_address, len(module.globals)),
@@ -159,8 +162,9 @@ class JITCompilerBenchmark:
 
             # Measure the Clang-built C++ threaded interpreter extension as a
             # separate baseline from the Python handlers above.
+            native_yield_threshold = 0xFFFF_FFFF
             interp_native = NativeInterpreter.with_module_allocator(
-                module, InterpreterBindings.empty()
+                module, InterpreterBindings.empty(), yield_threshold=native_yield_threshold
             )
             t0 = time.perf_counter()
             res_native = interp_native.call(fn_idx, [LOOP_COUNT]).unwrap()
@@ -176,7 +180,7 @@ class JITCompilerBenchmark:
                 InterpreterBindings.empty(),
                 bump_allocator=runtime_engine.bump_allocator,
                 execution_plugin=plugin,
-                yield_threshold=FB_CONF_INTERPRETER_YIELD_THRESHOLD,
+                yield_threshold=native_yield_threshold,
             )
 
             # Warm up and compile the hot traces before measuring native execution.
@@ -242,7 +246,7 @@ class JITCompilerBenchmark:
         results["jit_loop_native_dispatch_trace_transitions"] = (
             diagnostic_engine.stat_native_dispatch_trace_transitions
         )
-        results["interpreter_yield_threshold"] = FB_CONF_INTERPRETER_YIELD_THRESHOLD
+        results["interpreter_yield_threshold"] = 0xFFFF_FFFF
 
         return results
 

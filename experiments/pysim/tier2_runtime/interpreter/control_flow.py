@@ -204,8 +204,11 @@ from tier2_runtime.wasm.opcodes import (
     RPN_ELEM_BINOP_BASE,
     RPN_ELEM_END,
     RPN_ELEM_END_STACK,
+    RPN_ELEM_END_U8,
     RPN_ELEM_PUSH_IMM,
+    RPN_ELEM_PUSH_IMM_S8,
     RPN_ELEM_PUSH_LOCAL,
+    RPN_ELEM_PUSH_LOCAL_U8,
     RPN_ELEM_SPEC_BASE,
     RPN_ELEM_UNARY_BASE,
     RPN_MAX_DEPTH,
@@ -857,18 +860,14 @@ def _instruction_width_record_size(instruction_width: int) -> int:
 
 
 def _local_annotation_bytes(opcode: int) -> int | None:
-    if opcode == LOCAL_GET or opcode == LOCAL_SET:
-        return 3 + 2  # frame word offset, local width, and the RPN ext (head or terminal)
-    if opcode == LOCAL_TEE:
-        return 3  # frame word offset and local width
+    if opcode == LOCAL_GET or opcode == LOCAL_SET or opcode == LOCAL_TEE:
+        return 2  # packed local slot (frame offset, width_is_2, has_rpn_ext)
     return None
 
 
 def _fixed_operand_annotation_bytes(opcode: int) -> int | None:
     if opcode == GLOBAL_GET or opcode == GLOBAL_SET:
         return 2  # global index
-    if opcode == I32_CONST:
-        return 4  # signed value
     if opcode == I64_CONST:
         return 8  # signed value
     if opcode == BR or opcode == BR_IF:
@@ -889,8 +888,21 @@ def _operand_annotation_bytes(code: memoryview, instruction: Instr) -> int:
     fixed_bytes = _fixed_operand_annotation_bytes(opcode)
     if fixed_bytes is not None:
         return fixed_bytes
+    if opcode == I32_CONST:
+        value, _ = decode_signed_full(code, instruction.offset + 1, bits=32)
+        if -0x80 <= value <= 0x7F:
+            return 1
+        if -0x8000 <= value <= 0x7FFF:
+            return 2
+        return 4
     if _MEMARG_OPCODES.at(opcode):
-        return 4  # effective offset
+        _alignment, next_cursor = decode_unsigned_full(code, instruction.offset + 1)
+        offset, _ = decode_unsigned_full(code, next_cursor)
+        if offset == 0:
+            return 0
+        if offset <= 0xFFFF:
+            return 2
+        return 4
     if opcode == BR_TABLE:
         label_count, _ = decode_unsigned_full(code, instruction.offset + 1)
         require_wasm(
@@ -910,10 +922,20 @@ def _operand_annotation_bytes(code: memoryview, instruction: Instr) -> int:
     return 0
 
 
-def _count_interpreter_annotation_pool_bytes(code: memoryview) -> int:
+def _count_interpreter_annotation_pool_bytes(
+    code: memoryview,
+    rpn_head_offsets: ReadOnlyFlatSetView[int] | None = None,
+    block_start: int = 0,
+) -> int:
     annotation_bytes = 0
     for instruction in iter_scan_instrs(code):
         annotation_bytes += _operand_annotation_bytes(code, instruction)
+        if (
+            rpn_head_offsets is not None
+            and instruction.opcode == LOCAL_GET
+            and rpn_head_offsets.contains(block_start + instruction.offset)
+        ):
+            annotation_bytes += 2
         if _has_instruction_width_record(instruction.opcode):
             annotation_bytes += _instruction_width_record_size(
                 instruction.end_offset - instruction.offset
@@ -949,9 +971,9 @@ def _rpn_unary_kind(opcode: int) -> int | None:
 
 
 _RPN_MIN_INSTRUCTIONS = 2
-_RPN_END_LOCAL_BYTES = 8  # [END][target u16][continuation i32][code_length u8]
-_RPN_END_STACK_BYTES = 6  # [END_STACK][continuation i32][code_length u8]
-_RPN_TAIL_BYTES = 5  # [continuation i32][code_length u8], after a specialised local write
+_RPN_END_LOCAL_BYTES = 6  # [END][target u16][continuation i16][code_length u8]
+_RPN_END_STACK_BYTES = 4  # [END_STACK][continuation i16][code_length u8]
+_RPN_TAIL_BYTES = 3  # [continuation i16][code_length u8], after a specialised local write
 
 
 RPN_TERMINAL_END = 0  # END element: writes the local (target u16), then the program tail
@@ -993,7 +1015,9 @@ class RpnExpression:
     def end_bytes(self) -> int:
         if self.terminal == RPN_TERMINAL_TAIL or self.terminal == RPN_TERMINAL_STACK_TAIL:
             return _RPN_TAIL_BYTES
-        return _RPN_END_LOCAL_BYTES if self.terminal == RPN_TERMINAL_END else _RPN_END_STACK_BYTES
+        if self.terminal == RPN_TERMINAL_END:
+            return _RPN_END_LOCAL_BYTES - 1 if 0 <= self.target <= 0xFF else _RPN_END_LOCAL_BYTES
+        return _RPN_END_STACK_BYTES
 
 
 def _find_rpn_spec_code(kind: int, left: str, right: str, dest: str) -> int | None:
@@ -1055,8 +1079,19 @@ class _RpnScan:
         kind, value = self.model[index]
         if kind == _KIND_TEMP:
             return
-        self.elements.append(RPN_ELEM_PUSH_LOCAL if kind == _KIND_LOCAL else RPN_ELEM_PUSH_IMM)
-        self.elements.extend(_rpn_operand_bytes((kind, value)))
+        if kind == _KIND_LOCAL:
+            if 0 <= value <= 0xFF:
+                self.elements.append(RPN_ELEM_PUSH_LOCAL_U8)
+                self.elements.append(value)
+            else:
+                self.elements.append(RPN_ELEM_PUSH_LOCAL)
+                self.elements.extend(value.to_bytes(2, "little"))
+        elif -0x80 <= value <= 0x7F:
+            self.elements.append(RPN_ELEM_PUSH_IMM_S8)
+            self.elements.append(value & 0xFF)
+        else:
+            self.elements.append(RPN_ELEM_PUSH_IMM)
+            self.elements.extend((value & 0xFFFF_FFFF).to_bytes(4, "little"))
         self.model[index] = (_KIND_TEMP, 0)
 
     def step(self, instruction: Instr) -> bool:
@@ -1198,6 +1233,8 @@ def _rpn_record_count(elements: bytes) -> int:
             position += 1 + _rpn_operand_payload_bytes("L")
         elif code == RPN_ELEM_PUSH_IMM:
             position += 1 + _rpn_operand_payload_bytes("I")
+        elif code == RPN_ELEM_PUSH_LOCAL_U8 or code == RPN_ELEM_PUSH_IMM_S8:
+            position += 2
         elif code < RPN_ELEM_UNARY_BASE:
             # A checked binary operator carries one byte of offset after its code.
             checked = _is_rpn_checked_binop(code - RPN_ELEM_BINOP_BASE)
@@ -1406,15 +1443,21 @@ def _append_rpn_program(
         annotations.append_byte(element_byte)
     end_position = len(annotations)
     if expression.terminal == RPN_TERMINAL_END:
-        annotations.append_byte(RPN_ELEM_END)
-        _append_little_endian(annotations, expression.target, 2)
+        if 0 <= expression.target <= 0xFF:
+            annotations.append_byte(RPN_ELEM_END_U8)
+            annotations.append_byte(expression.target)
+        else:
+            annotations.append_byte(RPN_ELEM_END)
+            _append_little_endian(annotations, expression.target, 2)
     elif expression.terminal == RPN_TERMINAL_STACK:
         annotations.append_byte(RPN_ELEM_END_STACK)
     if expression.writes_local:
         resume_position = set_ends[expression.set_offset]
     else:
         resume_position = instruction_starts[expression.resume_offset]
-    _append_little_endian(annotations, (resume_position - end_position) & 0xFFFF_FFFF, 4)
+    diff = resume_position - end_position
+    assert -0x8000 <= diff <= 0x7FFF
+    _append_little_endian(annotations, diff & 0xFFFF, 2)
     annotations.append_byte(expression.code_length)
 
 
@@ -1439,11 +1482,18 @@ def build_interpreter_annotation_pool(
     """
 
     assert len(block_heads) > 0
+    rpn_head_entries: StaticVector[int] = StaticVector(capacity=len(rpn_expressions))
+    for expression in rpn_expressions:
+        appended = rpn_head_entries.push_back(expression.head_offset)
+        assert appended
+    rpn_head_offsets = ReadOnlyFlatSetStorage.create(rpn_head_entries).view()
     total_bytes = 0
     for block_index, start in enumerate(block_heads):
         end = block_heads[block_index + 1] if block_index + 1 < len(block_heads) else len(code)
         assert 0 <= start <= end <= len(code)
-        total_bytes += _count_interpreter_annotation_pool_bytes(code[start:end])
+        total_bytes += _count_interpreter_annotation_pool_bytes(
+            code[start:end], rpn_head_offsets=rpn_head_offsets, block_start=start
+        )
 
     program_position_entries: StaticVector[tuple[int, int]] = StaticVector(
         capacity=len(rpn_expressions)
@@ -1469,11 +1519,11 @@ def build_interpreter_annotation_pool(
 
     def rpn_ext_for(function_offset: int) -> int:
         # The expression head stores the distance from its own annotation start to the program, so the
-        # native head needs no pool base. Other local.get store 0.
+        # native head needs no pool base. Other local.get store no ext.
         target_position = program_positions.find(function_offset)
         if target_position is None:
             return 0
-        annotation_start = len(annotations) - 4  # width, offset (u16), slot width precede the ext
+        annotation_start = len(annotations) - 1  # width precedes the packed slot
         return target_position - annotation_start
 
     def append_u32(value: int) -> None:
@@ -1525,23 +1575,26 @@ def build_interpreter_annotation_pool(
         annotations.append_byte(stack_base_words)
         annotations.append_byte(result_words)
 
-    def write_local_slot(instruction: Instr, block_code: memoryview) -> None:
+    def write_local_slot(
+        instruction: Instr, block_code: memoryview, *, has_rpn: bool = False
+    ) -> None:
         local_index, _ = decode_unsigned_full(block_code, instruction.offset + 1)
         assert local_index < len(local_layout)
         frame_offset: frame_word_offset_t = local_layout.offset(local_index)
         local_width = local_layout.size_words(local_index)
-        assert frame_offset <= 0xFFFF and local_width <= 0xFF
-        append_u16(frame_offset)
-        annotations.append_byte(local_width)
+        assert frame_offset <= 0x3FFF and local_width in (1, 2)
+        packed = frame_offset | ((local_width - 1) << 15) | ((1 if has_rpn else 0) << 14)
+        append_u16(packed)
 
     def emit_local_get(instruction: Instr, block_code: memoryview, start: int) -> None:
-        write_local_slot(instruction, block_code)
-        append_u16(rpn_ext_for(start + instruction.offset))
+        ext = rpn_ext_for(start + instruction.offset)
+        write_local_slot(instruction, block_code, has_rpn=(ext != 0))
+        if ext != 0:
+            append_u16(ext)
 
     def emit_local_set(instruction: Instr, block_code: memoryview, start: int) -> None:
         write_local_slot(instruction, block_code)
         function_offset = start + instruction.offset
-        append_u16(0xFFFF)
         if set_offsets.contains(function_offset):
             appended = set_end_entries.push_back((function_offset, len(annotations)))
             assert appended
@@ -1571,17 +1624,42 @@ def build_interpreter_annotation_pool(
         append_u16(global_index)
 
     def emit_i32_const(instruction: Instr, block_code: memoryview, start: int) -> None:
+        width = instruction.end_offset - instruction.offset
+        require_wasm(
+            0 < width <= 0x3F,
+            "ERR_WASM_UNSUPPORTED_FEATURE: i32.const instruction width exceeds 6 bits",
+        )
         value, _ = decode_signed_full(block_code, instruction.offset + 1, bits=32)
-        append_u32(value & 0xFFFF_FFFF)
+        if -0x80 <= value <= 0x7F:
+            annotations.append_byte(width)
+            annotations.append_byte(value & 0xFF)
+        elif -0x8000 <= value <= 0x7FFF:
+            annotations.append_byte(width | 0x40)
+            append_u16(value & 0xFFFF)
+        else:
+            annotations.append_byte(width | 0x80)
+            append_u32(value & 0xFFFF_FFFF)
 
     def emit_i64_const(instruction: Instr, block_code: memoryview, start: int) -> None:
         value, _ = decode_signed_full(block_code, instruction.offset + 1, bits=64)
         append_wide(value)
 
     def emit_memarg(instruction: Instr, block_code: memoryview, start: int) -> None:
+        width = instruction.end_offset - instruction.offset
+        require_wasm(
+            0 < width <= 0x3F,
+            "ERR_WASM_UNSUPPORTED_FEATURE: memarg instruction width exceeds 6 bits",
+        )
         _alignment, next_cursor = decode_unsigned_full(block_code, instruction.offset + 1)
         offset, _ = decode_unsigned_full(block_code, next_cursor)
-        append_u32(offset)
+        if offset == 0:
+            annotations.append_byte(width)
+        elif offset <= 0xFFFF:
+            annotations.append_byte(width | 0x40)
+            append_u16(offset)
+        else:
+            annotations.append_byte(width | 0x80)
+            append_u32(offset)
 
     def emit_branch(instruction: Instr, block_code: memoryview, start: int) -> None:
         append_branch_target(start + instruction.offset, 0)
@@ -1680,7 +1758,9 @@ def build_interpreter_annotation_pool(
                 (start + instruction.offset, len(annotations))
             )
             assert appended_start
-            if _has_instruction_width_record(instruction.opcode):
+            if _has_instruction_width_record(instruction.opcode) and (
+                instruction.opcode != I32_CONST and not _MEMARG_OPCODES.at(instruction.opcode)
+            ):
                 append_instruction_width(
                     instruction_width_t(instruction.end_offset - instruction.offset)
                 )

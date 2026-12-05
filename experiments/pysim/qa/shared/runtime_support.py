@@ -69,8 +69,8 @@ def compile_module_block(
             code=native_abi.NativeByteView(code_lease.address, len(code)),
             offset=block.head_pc - module.function_pc_offset(function_index),
             byte_length=block.byte_span,
-            next_pc=block.next_pc,
-            loops_to=block.loops_to,
+            next_pc=module.block_next_pc(block),
+            loops_to=module.block_loops_to(block),
             frame_depth=block.frame_depth,
             locals=native_abi.NativeLocalLayout(
                 offsets=native_abi.NativeByteView(layout.offsets_address, layout.count * 2),
@@ -85,11 +85,11 @@ def compile_module_block(
                 0 if annotations is None else annotations.native_address,
                 0 if annotations is None else len(annotations),
             ),
-            interpreter_annotation_byte_offset=block.interpreter_annotation_byte_offset,
+            interpreter_annotation_byte_offset=module.block_annotation_byte_offset(block),
             next_interpreter_annotation_byte_offset=(
                 0
                 if block.next_block_index is None
-                else module.blocks[block.next_block_index].interpreter_annotation_byte_offset
+                else module.block_annotation_byte_offset(module.blocks[block.next_block_index])
             ),
             entry_stack_words=block.entry_stack_words,
             global_widths=native_abi.NativeByteView(

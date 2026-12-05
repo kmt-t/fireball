@@ -283,15 +283,12 @@ struct trace_builder {
   std::uint8_t *body;
   std::size_t body_capacity;
   std::size_t body_size = 0;
-  std::array<std::uint8_t, kMaxCompilePoolBytes> pool_buf;
+  std::array<std::uint8_t, kMaxCompilePoolBytes> pool_buf{};
   std::size_t pool_bytes = 0;
   std::uint32_t branch_target_stack_bytes = 0;
   branch_exit_kind branch_exit = branch_exit_kind::none;
   bool branch_cond_in_eax = false;
   bool overflowed = false;
-
-  trace_builder(std::uint8_t *out_body, std::size_t out_capacity)
-      : body(out_body), body_capacity(out_capacity) {}
 
   void emit_stencil(stencil_view stencil, std::uint64_t patch_value,
                     const std::uint8_t *local_bytes) {
@@ -433,7 +430,8 @@ struct trace_builder {
       }
     }
     if (stencil.abort_slot_offset != kNoLinkSlot) {
-      assert(stencil.abort_slot_offset < prefix_size && dest[stencil.abort_slot_offset] == kX86JmpNear);
+      assert(stencil.abort_slot_offset < prefix_size &&
+             dest[stencil.abort_slot_offset] == kX86JmpNear);
       dest[stencil.abort_slot_offset] = kX86Ret;
     }
     body_size += prefix_size;
@@ -572,12 +570,11 @@ struct trace_builder {
     }
 
     constexpr auto pool_alignment = alignof(std::uintptr_t);
-    const std::size_t metadata_bytes =
-        ((branch_exit == branch_exit_kind::if_branch ||
-          branch_exit == branch_exit_kind::br_if_branch)
-             ? 2u
-             : 1u) *
-        fireball::kTraceBoundaryMetadataBytes;
+    const std::size_t metadata_bytes = ((branch_exit == branch_exit_kind::if_branch ||
+                                         branch_exit == branch_exit_kind::br_if_branch)
+                                            ? 2u
+                                            : 1u) *
+                                       fireball::kTraceBoundaryMetadataBytes;
     const auto metadata_and_pool_overhead = metadata_bytes + pool_alignment - 1;
     if (body_capacity < pool_bytes + metadata_and_pool_overhead ||
         body_size > body_capacity - pool_bytes - metadata_and_pool_overhead) {
@@ -710,7 +707,7 @@ enum class rpn_loc : std::uint8_t {
   f32_imm,
   i32_imm,
   i32_local,
-  gp_rax,
+  gp,
 };
 
 struct rpn_slot {
@@ -724,13 +721,21 @@ struct rpn_slot {
 struct rpn_codegen {
   static constexpr std::uint8_t kXmmCount = 5;   // xmm0..xmm4 live; xmm5 scratch
   static constexpr std::uint8_t kScratchXmm = 5; // never allocated
+#if defined(_WIN32)
+  static constexpr std::uint8_t kGpCount = 1; // rax
+  static constexpr std::uint8_t kGpHwReg[kGpCount] = {0};
+#else
+  static constexpr std::uint8_t kGpCount = 3; // rax, r8, r9
+  static constexpr std::uint8_t kGpHwReg[kGpCount] = {0, 8, 9};
+#endif
+  static constexpr std::uint8_t kAllGpMask = static_cast<std::uint8_t>((1u << kGpCount) - 1u);
   static constexpr std::uint8_t kStackCap = 24;
 
   trace_builder &builder;
   std::array<rpn_slot, kStackCap> stack{};
   std::uint8_t top = 0;
   std::uint8_t xmm_used_mask = 0;
-  bool gp_rax_live = false;
+  std::uint8_t gp_used_mask = 0;
   bool r11_has_local_base = false;
 
   void invalidate_local_base() { r11_has_local_base = false; }
@@ -755,8 +760,8 @@ struct rpn_codegen {
       return;
     }
     constexpr auto off =
-        static_cast<std::uint8_t>(offsetof(fireball_execution_context_native, local_base));
-    static_assert(offsetof(fireball_execution_context_native, local_base) <= 127);
+        static_cast<std::uint8_t>(offsetof(fireball_execution_context_native, current_local_base));
+    static_assert(offsetof(fireball_execution_context_native, current_local_base) <= 127);
 #if defined(_WIN32)
     const std::uint8_t code[4] = {0x4C, 0x8B, 0x59, off};
 #else
@@ -794,7 +799,10 @@ struct rpn_codegen {
     ensure_local_base();
     const std::uint8_t op = store ? 0x11 : 0x10;
     if (local_off <= 127) {
-      const std::uint8_t code[6] = {0xF2, 0x41, 0x0F, op,
+      const std::uint8_t code[6] = {0xF2,
+                                    0x41,
+                                    0x0F,
+                                    op,
                                     static_cast<std::uint8_t>(0x43 | (xmm << 3)),
                                     static_cast<std::uint8_t>(local_off)};
       builder.emit_bytes(code, 6);
@@ -814,7 +822,10 @@ struct rpn_codegen {
                                     static_cast<std::uint8_t>(0x00 | (xmm << 3))};
       builder.emit_bytes(code, 5);
     } else if (disp >= -128 && disp <= 127) {
-      const std::uint8_t code[6] = {0xF2, 0x41, 0x0F, op,
+      const std::uint8_t code[6] = {0xF2,
+                                    0x41,
+                                    0x0F,
+                                    op,
                                     static_cast<std::uint8_t>(0x40 | (xmm << 3)),
                                     static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
       builder.emit_bytes(code, 6);
@@ -849,7 +860,10 @@ struct rpn_codegen {
   void emit_sse2_sd_local(std::uint8_t sse_op, std::uint8_t dst, std::uint32_t local_off) {
     ensure_local_base();
     if (local_off <= 127) {
-      const std::uint8_t code[6] = {0xF2, 0x41, 0x0F, sse_op,
+      const std::uint8_t code[6] = {0xF2,
+                                    0x41,
+                                    0x0F,
+                                    sse_op,
                                     static_cast<std::uint8_t>(0x43 | (dst << 3)),
                                     static_cast<std::uint8_t>(local_off)};
       builder.emit_bytes(code, 6);
@@ -863,13 +877,15 @@ struct rpn_codegen {
 
   void emit_sse2_sd_sp(std::uint8_t sse_op, std::uint8_t dst, std::int32_t disp) {
 #if defined(_WIN32)
-    const std::uint8_t code[6] = {0xF2, 0x41, 0x0F, sse_op,
+    const std::uint8_t code[6] = {0xF2,
+                                  0x41,
+                                  0x0F,
+                                  sse_op,
                                   static_cast<std::uint8_t>(0x40 | (dst << 3)),
                                   static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
     builder.emit_bytes(code, 6);
 #else
-    const std::uint8_t code[5] = {0xF2, 0x0F, sse_op,
-                                  static_cast<std::uint8_t>(0x42 | (dst << 3)),
+    const std::uint8_t code[5] = {0xF2, 0x0F, sse_op, static_cast<std::uint8_t>(0x42 | (dst << 3)),
                                   static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
     builder.emit_bytes(code, 5);
 #endif
@@ -889,10 +905,23 @@ struct rpn_codegen {
 
   void free_xmm(std::uint8_t r) { xmm_used_mask &= static_cast<std::uint8_t>(~(1u << r)); }
 
+  std::uint8_t alloc_gp() {
+    for (std::uint8_t r = 0; r < kGpCount; ++r) {
+      if ((gp_used_mask & (1u << r)) == 0) {
+        gp_used_mask |= static_cast<std::uint8_t>(1u << r);
+        return r;
+      }
+    }
+    flush();
+    gp_used_mask = 1u;
+    return 0;
+  }
+
+  void free_gp(std::uint8_t r) { gp_used_mask &= static_cast<std::uint8_t>(~(1u << r)); }
+
   void spill_local_reads(std::uint32_t local_off, std::uint32_t write_bytes) {
     for (std::uint8_t i = 0; i < top; ++i) {
-      if (stack[i].loc == rpn_loc::f64_local &&
-          stack[i].offset < local_off + write_bytes &&
+      if (stack[i].loc == rpn_loc::f64_local && stack[i].offset < local_off + write_bytes &&
           local_off < stack[i].offset + 8) {
         if (xmm_used_mask == ((1u << kXmmCount) - 1u)) {
           flush();
@@ -900,12 +929,16 @@ struct rpn_codegen {
         }
         const auto reg = alloc_xmm();
         emit_movsd_local(reg, stack[i].offset, false);
-        stack[i] = {rpn_loc::xmm, reg, 0};
-      } else if (stack[i].loc == rpn_loc::i32_local &&
-                 stack[i].offset < local_off + write_bytes &&
+        stack[i] = {rpn_loc::xmm, reg, 0, 0};
+      } else if (stack[i].loc == rpn_loc::i32_local && stack[i].offset < local_off + write_bytes &&
                  local_off < stack[i].offset + 4) {
-        flush();
-        return;
+        if (gp_used_mask == kAllGpMask) {
+          flush();
+          return;
+        }
+        const auto reg = alloc_gp();
+        emit_mov_gp_local(reg, stack[i].offset, false);
+        stack[i] = {rpn_loc::gp, reg, 0, 0};
       }
     }
   }
@@ -956,26 +989,63 @@ struct rpn_codegen {
 #endif
   }
 
-  void emit_mov_sp_eax(std::int32_t disp) {
+  void emit_mov_sp_gp(std::int32_t disp, std::uint8_t gp_idx) {
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const bool ext = hw >= 8;
 #if defined(_WIN32)
+    const std::uint8_t rex = ext ? 0x45 : 0x41;
     if (disp == 0) {
-      const std::uint8_t code[3] = {0x41, 0x89, 0x00};
+      const std::uint8_t code[3] = {rex, 0x89, static_cast<std::uint8_t>(hw_low << 3)};
       builder.emit_bytes(code, 3);
     } else {
-      const std::uint8_t code[4] = {0x41, 0x89, 0x40,
+      const std::uint8_t code[4] = {rex, 0x89, static_cast<std::uint8_t>(0x40 | (hw_low << 3)),
                                     static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
       builder.emit_bytes(code, 4);
     }
 #else
-    if (disp == 0) {
-      const std::uint8_t code[2] = {0x89, 0x02};
-      builder.emit_bytes(code, 2);
+    if (ext) {
+      const std::uint8_t modrm =
+          static_cast<std::uint8_t>((disp == 0 ? 0x02 : 0x42) | (hw_low << 3));
+      if (disp == 0) {
+        const std::uint8_t code[3] = {0x44, 0x89, modrm};
+        builder.emit_bytes(code, 3);
+      } else {
+        const std::uint8_t code[4] = {0x44, 0x89, modrm,
+                                      static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+        builder.emit_bytes(code, 4);
+      }
     } else {
-      const std::uint8_t code[3] = {0x89, 0x42,
-                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
-      builder.emit_bytes(code, 3);
+      const std::uint8_t modrm =
+          static_cast<std::uint8_t>((disp == 0 ? 0x02 : 0x42) | (hw_low << 3));
+      if (disp == 0) {
+        const std::uint8_t code[2] = {0x89, modrm};
+        builder.emit_bytes(code, 2);
+      } else {
+        const std::uint8_t code[3] = {0x89, modrm,
+                                      static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+        builder.emit_bytes(code, 3);
+      }
     }
 #endif
+  }
+
+  void emit_mov_r10d_gp(std::uint8_t gp_idx) {
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const std::uint8_t rex = (hw >= 8) ? 0x45 : 0x41;
+    const std::uint8_t code[3] = {rex, 0x89, static_cast<std::uint8_t>(0xC2 | (hw_low << 3))};
+    builder.emit_bytes(code, 3);
+  }
+
+  void emit_mov_eax_gp(std::uint8_t gp_idx) {
+    const auto hw = kGpHwReg[gp_idx];
+    if (hw == 0) {
+      return;
+    }
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const std::uint8_t code[3] = {0x44, 0x89, static_cast<std::uint8_t>(0xC0 | (hw_low << 3))};
+    builder.emit_bytes(code, 3);
   }
 
   void emit_mov_sp_imm32(std::int32_t disp, std::uint32_t imm) {
@@ -985,7 +1055,7 @@ struct rpn_codegen {
       builder.emit_bytes(hdr, 3);
     } else {
       const std::uint8_t hdr[4] = {0x41, 0xC7, 0x40,
-                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+                                   static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
       builder.emit_bytes(hdr, 4);
     }
 #else
@@ -994,7 +1064,7 @@ struct rpn_codegen {
       builder.emit_bytes(hdr, 2);
     } else {
       const std::uint8_t hdr[3] = {0xC7, 0x42,
-                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+                                   static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
       builder.emit_bytes(hdr, 3);
     }
 #endif
@@ -1047,39 +1117,67 @@ struct rpn_codegen {
     }
   }
 
-  void emit_mov_eax_imm32(std::uint32_t imm) {
+  void emit_mov_gp_imm32(std::uint8_t gp_idx, std::uint32_t imm) {
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const bool ext = hw >= 8;
     if (imm == 0) {
-      const std::uint8_t code[2] = {0x31, 0xC0};
-      builder.emit_bytes(code, 2);
+      const auto modrm = static_cast<std::uint8_t>(0xC0 | (hw_low << 3) | hw_low);
+      if (ext) {
+        const std::uint8_t code[3] = {0x45, 0x31, modrm};
+        builder.emit_bytes(code, 3);
+      } else {
+        const std::uint8_t code[2] = {0x31, modrm};
+        builder.emit_bytes(code, 2);
+      }
     } else {
-      const std::uint8_t hdr[1] = {0xB8};
-      builder.emit_bytes(hdr, 1);
+      if (ext) {
+        const std::uint8_t hdr[2] = {0x41, static_cast<std::uint8_t>(0xB8 | hw_low)};
+        builder.emit_bytes(hdr, 2);
+      } else {
+        const std::uint8_t hdr[1] = {static_cast<std::uint8_t>(0xB8 | hw_low)};
+        builder.emit_bytes(hdr, 1);
+      }
       emit_u32(imm);
     }
   }
 
-  void emit_mov_eax_local(std::uint32_t local_off, bool store) {
+  void emit_mov_gp_local(std::uint8_t gp_idx, std::uint32_t local_off, bool store) {
     ensure_local_base();
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const std::uint8_t rex = (hw >= 8) ? 0x45 : 0x41;
     const std::uint8_t op = store ? 0x89 : 0x8B;
     if (local_off <= 127) {
-      const std::uint8_t code[4] = {0x41, op, 0x43, static_cast<std::uint8_t>(local_off)};
+      const std::uint8_t code[4] = {rex, op, static_cast<std::uint8_t>(0x43 | (hw_low << 3)),
+                                    static_cast<std::uint8_t>(local_off)};
       builder.emit_bytes(code, 4);
     } else {
-      const std::uint8_t hdr[3] = {0x41, op, 0x83};
+      const std::uint8_t hdr[3] = {rex, op, static_cast<std::uint8_t>(0x83 | (hw_low << 3))};
       builder.emit_bytes(hdr, 3);
       emit_u32(local_off);
     }
   }
 
-  void emit_mov_eax_sp(std::int32_t disp) {
+  void emit_mov_gp_sp(std::uint8_t gp_idx, std::int32_t disp) {
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const bool ext = hw >= 8;
 #if defined(_WIN32)
-    const std::uint8_t code[4] = {0x41, 0x8B, 0x40,
+    const std::uint8_t rex = ext ? 0x45 : 0x41;
+    const std::uint8_t code[4] = {rex, 0x8B, static_cast<std::uint8_t>(0x40 | (hw_low << 3)),
                                   static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
     builder.emit_bytes(code, 4);
 #else
-    const std::uint8_t code[3] = {0x8B, 0x42,
-                                  static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
-    builder.emit_bytes(code, 3);
+    if (ext) {
+      const std::uint8_t code[4] = {0x44, 0x8B, static_cast<std::uint8_t>(0x42 | (hw_low << 3)),
+                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+      builder.emit_bytes(code, 4);
+    } else {
+      const std::uint8_t code[3] = {0x8B, static_cast<std::uint8_t>(0x42 | (hw_low << 3)),
+                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+      builder.emit_bytes(code, 3);
+    }
 #endif
   }
 
@@ -1105,8 +1203,8 @@ struct rpn_codegen {
         emit_mov_r10d_local(s.offset);
         emit_mov_sp_r10d(disp);
         disp += 4;
-      } else if (s.loc == rpn_loc::gp_rax) {
-        emit_mov_sp_eax(disp);
+      } else if (s.loc == rpn_loc::gp) {
+        emit_mov_sp_gp(disp, s.reg);
         disp += 4;
       } else {
         emit_mov_sp_imm32(disp, static_cast<std::uint32_t>(s.imm));
@@ -1116,7 +1214,7 @@ struct rpn_codegen {
     emit_add_sp(disp);
     top = 0;
     xmm_used_mask = 0;
-    gp_rax_live = false;
+    gp_used_mask = 0;
   }
 
   bool flush_for_branch() {
@@ -1124,22 +1222,21 @@ struct rpn_codegen {
       return false;
     }
     const auto cond = stack[top - 1];
-    if (cond.loc != rpn_loc::gp_rax && cond.loc != rpn_loc::i32_imm &&
-        cond.loc != rpn_loc::i32_local) {
+    if (cond.loc != rpn_loc::gp && cond.loc != rpn_loc::i32_imm && cond.loc != rpn_loc::i32_local) {
       flush();
       return false;
     }
     --top;
-    if (cond.loc == rpn_loc::gp_rax) {
-      gp_rax_live = false;
+    if (cond.loc == rpn_loc::gp) {
+      free_gp(cond.reg);
     }
     flush();
-    if (cond.loc == rpn_loc::i32_imm) {
-      const std::uint8_t b = 0xB8;
-      builder.emit_bytes(&b, 1);
-      emit_u32(static_cast<std::uint32_t>(cond.imm));
+    if (cond.loc == rpn_loc::gp) {
+      emit_mov_eax_gp(cond.reg);
+    } else if (cond.loc == rpn_loc::i32_imm) {
+      emit_mov_gp_imm32(0, static_cast<std::uint32_t>(cond.imm));
     } else if (cond.loc == rpn_loc::i32_local) {
-      emit_mov_eax_local(cond.offset);
+      emit_mov_gp_local(0, cond.offset, false);
     }
     return true;
   }
@@ -1327,18 +1424,17 @@ struct rpn_codegen {
       return false;
     }
     const auto &slot = stack[top - 1];
-    const std::uint8_t slot_width =
-        (slot.loc == rpn_loc::xmm || slot.loc == rpn_loc::f64_local ||
-         slot.loc == rpn_loc::f64_imm || slot.loc == rpn_loc::i64_imm)
-            ? 2
-            : 1;
+    const std::uint8_t slot_width = (slot.loc == rpn_loc::xmm || slot.loc == rpn_loc::f64_local ||
+                                     slot.loc == rpn_loc::f64_imm || slot.loc == rpn_loc::i64_imm)
+                                        ? 2
+                                        : 1;
     if (slot_width != width) {
       return false;
     }
     if (slot.loc == rpn_loc::xmm) {
       free_xmm(slot.reg);
-    } else if (slot.loc == rpn_loc::gp_rax) {
-      gp_rax_live = false;
+    } else if (slot.loc == rpn_loc::gp) {
+      free_gp(slot.reg);
     }
     --top;
     return true;
@@ -1372,58 +1468,50 @@ struct rpn_codegen {
     }
     if (top > 0) {
       const auto src = stack[--top];
-      if (src.loc == rpn_loc::gp_rax) {
-        gp_rax_live = false;
+      if (src.loc == rpn_loc::gp) {
+        const auto hw = kGpHwReg[src.reg];
+        const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+        const std::uint8_t rex = (hw >= 8) ? 0x4D : 0x4C;
         if (is_signed) {
-          const std::uint8_t cdqe[2] = {0x48, 0x98};
-          builder.emit_bytes(cdqe, 2);
+          // movsxd r10, src32
+          const std::uint8_t movsxd[3] = {rex, 0x63, static_cast<std::uint8_t>(0xD0 | hw_low)};
+          builder.emit_bytes(movsxd, 3);
         } else {
-          const std::uint8_t zext[2] = {0x89, 0xC0}; // mov eax, eax
-          builder.emit_bytes(zext, 2);
+          // mov r10d, src32 (zero-extends to r10)
+          const std::uint8_t zext[3] = {static_cast<std::uint8_t>((hw >= 8) ? 0x45 : 0x41), 0x89,
+                                        static_cast<std::uint8_t>(0xC2 | (hw_low << 3))};
+          builder.emit_bytes(zext, 3);
         }
+        free_gp(src.reg);
       } else {
-        if (gp_rax_live) {
-          stack[top++] = src;
-          flush();
-          return emit_f64_convert_i32(is_signed);
-        }
         ensure_local_base();
         if (src.offset <= 127) {
-          const std::uint8_t code[4] = {
-              static_cast<std::uint8_t>(is_signed ? 0x49 : 0x41),
-              static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x43,
-              static_cast<std::uint8_t>(src.offset)};
+          const std::uint8_t code[4] = {static_cast<std::uint8_t>(is_signed ? 0x4D : 0x45),
+                                        static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x53,
+                                        static_cast<std::uint8_t>(src.offset)};
           builder.emit_bytes(code, 4);
         } else {
-          const std::uint8_t hdr[3] = {
-              static_cast<std::uint8_t>(is_signed ? 0x49 : 0x41),
-              static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x83};
+          const std::uint8_t hdr[3] = {static_cast<std::uint8_t>(is_signed ? 0x4D : 0x45),
+                                       static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x93};
           builder.emit_bytes(hdr, 3);
           emit_u32(src.offset);
         }
       }
     } else {
-      if (gp_rax_live) {
-        flush();
-      }
 #if defined(_WIN32)
-      const std::uint8_t code[4] = {static_cast<std::uint8_t>(is_signed ? 0x49 : 0x41),
-                                    static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x40, 0xFC};
+      const std::uint8_t code[4] = {static_cast<std::uint8_t>(is_signed ? 0x4D : 0x45),
+                                    static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x50, 0xFC};
       builder.emit_bytes(code, 4);
 #else
-      if (is_signed) {
-        const std::uint8_t code[4] = {0x48, 0x63, 0x42, 0xFC};
-        builder.emit_bytes(code, 4);
-      } else {
-        const std::uint8_t code[3] = {0x8B, 0x42, 0xFC};
-        builder.emit_bytes(code, 3);
-      }
+      const std::uint8_t code[4] = {static_cast<std::uint8_t>(is_signed ? 0x4C : 0x44),
+                                    static_cast<std::uint8_t>(is_signed ? 0x63 : 0x8B), 0x52, 0xFC};
+      builder.emit_bytes(code, 4);
 #endif
       emit_add_sp(-4);
     }
     const auto dst = alloc_xmm();
-    const std::uint8_t cvt[5] = {0xF2, 0x48, 0x0F, 0x2A,
-                                 static_cast<std::uint8_t>(0xC0 | (dst << 3))};
+    const std::uint8_t cvt[5] = {0xF2, 0x49, 0x0F, 0x2A,
+                                 static_cast<std::uint8_t>(0xC2 | (dst << 3))};
     builder.emit_bytes(cvt, 5);
     stack[top++] = {rpn_loc::xmm, dst, 0, 0};
   }
@@ -1436,7 +1524,10 @@ struct rpn_codegen {
   void emit_ucomisd_local(std::uint8_t a, std::uint32_t off) {
     ensure_local_base();
     if (off <= 127) {
-      const std::uint8_t code[6] = {0x66, 0x41, 0x0F, 0x2E,
+      const std::uint8_t code[6] = {0x66,
+                                    0x41,
+                                    0x0F,
+                                    0x2E,
                                     static_cast<std::uint8_t>(0x43 | (a << 3)),
                                     static_cast<std::uint8_t>(off)};
       builder.emit_bytes(code, 6);
@@ -1448,8 +1539,26 @@ struct rpn_codegen {
     }
   }
 
+  void emit_setcc_movzx_gp(std::uint8_t cc, std::uint8_t gp_idx) {
+    const auto hw = kGpHwReg[gp_idx];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const bool ext = hw >= 8;
+    if (ext) {
+      const std::uint8_t s[4] = {0x41, 0x0F, cc, static_cast<std::uint8_t>(0xC0 | hw_low)};
+      builder.emit_bytes(s, 4);
+      const std::uint8_t m[4] = {0x45, 0x0F, 0xB6,
+                                 static_cast<std::uint8_t>(0xC0 | (hw_low << 3) | hw_low)};
+      builder.emit_bytes(m, 4);
+    } else {
+      const std::uint8_t c[6] = {
+          0x0F, cc,   static_cast<std::uint8_t>(0xC0 | hw_low),
+          0x0F, 0xB6, static_cast<std::uint8_t>(0xC0 | (hw_low << 3) | hw_low)};
+      builder.emit_bytes(c, 6);
+    }
+  }
+
   void emit_f64_cmp(std::uint8_t opcode) {
-    if (gp_rax_live || top < 2) {
+    if (gp_used_mask == kAllGpMask || top < 2) {
       flush();
     }
     const bool swapped = (opcode == kF64Lt || opcode == kF64Le);
@@ -1492,41 +1601,66 @@ struct rpn_codegen {
       emit_movsd_sp(kScratchXmm, swapped ? -8 : -16, false);
       const std::int32_t other_disp = swapped ? -16 : -8;
 #if defined(_WIN32)
-      const std::uint8_t ucom[6] = {0x66, 0x41, 0x0F, 0x2E, 0x40 | (kScratchXmm << 3),
-                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(other_disp))};
+      const std::uint8_t ucom[6] = {
+          0x66,
+          0x41,
+          0x0F,
+          0x2E,
+          0x40 | (kScratchXmm << 3),
+          static_cast<std::uint8_t>(static_cast<std::int8_t>(other_disp))};
       builder.emit_bytes(ucom, 6);
 #else
-      const std::uint8_t ucom[5] = {0x66, 0x0F, 0x2E, 0x42 | (kScratchXmm << 3),
-                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(other_disp))};
+      const std::uint8_t ucom[5] = {
+          0x66, 0x0F, 0x2E, 0x42 | (kScratchXmm << 3),
+          static_cast<std::uint8_t>(static_cast<std::int8_t>(other_disp))};
       builder.emit_bytes(ucom, 5);
 #endif
       emit_add_sp(-16);
     }
-    if (opcode == kF64Eq) {
-      const std::uint8_t c[13] = {0x0F, 0x94, 0xC0, 0x41, 0x0F, 0x9B, 0xC2,
-                                  0x44, 0x20, 0xD0, 0x0F, 0xB6, 0xC0};
-      builder.emit_bytes(c, 13);
-    } else if (opcode == kF64Ne) {
-      const std::uint8_t c[13] = {0x0F, 0x95, 0xC0, 0x41, 0x0F, 0x9A, 0xC2,
-                                  0x44, 0x08, 0xD0, 0x0F, 0xB6, 0xC0};
-      builder.emit_bytes(c, 13);
+    const auto dst = alloc_gp();
+    const auto hw = kGpHwReg[dst];
+    const auto hw_low = static_cast<std::uint8_t>(hw & 7u);
+    const bool ext = hw >= 8;
+    if (opcode == kF64Eq || opcode == kF64Ne) {
+      const std::uint8_t cc_main = (opcode == kF64Eq) ? 0x94 : 0x95;
+      const std::uint8_t cc_par = (opcode == kF64Eq) ? 0x9B : 0x9A;
+      const std::uint8_t op_comb = (opcode == kF64Eq) ? 0x20 : 0x08;
+      if (ext) {
+        const std::uint8_t s1[4] = {0x41, 0x0F, cc_main, static_cast<std::uint8_t>(0xC0 | hw_low)};
+        builder.emit_bytes(s1, 4);
+      } else {
+        const std::uint8_t s1[3] = {0x0F, cc_main, static_cast<std::uint8_t>(0xC0 | hw_low)};
+        builder.emit_bytes(s1, 3);
+      }
+      const std::uint8_t s2[4] = {0x41, 0x0F, cc_par, 0xC2};
+      builder.emit_bytes(s2, 4);
+      const std::uint8_t comb[3] = {static_cast<std::uint8_t>(ext ? 0x45 : 0x44), op_comb,
+                                    static_cast<std::uint8_t>(0xD0 | hw_low)};
+      builder.emit_bytes(comb, 3);
+      if (ext) {
+        const std::uint8_t m[4] = {0x45, 0x0F, 0xB6,
+                                   static_cast<std::uint8_t>(0xC0 | (hw_low << 3) | hw_low)};
+        builder.emit_bytes(m, 4);
+      } else {
+        const std::uint8_t m[3] = {0x0F, 0xB6,
+                                   static_cast<std::uint8_t>(0xC0 | (hw_low << 3) | hw_low)};
+        builder.emit_bytes(m, 3);
+      }
     } else {
       const std::uint8_t cc = (opcode == kF64Lt || opcode == kF64Gt) ? 0x97 : 0x93;
-      const std::uint8_t c[6] = {0x0F, cc, 0xC0, 0x0F, 0xB6, 0xC0};
-      builder.emit_bytes(c, 6);
+      emit_setcc_movzx_gp(cc, dst);
     }
-    gp_rax_live = true;
-    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+    stack[top++] = {rpn_loc::gp, dst, 0, 0};
   }
 
   void emit_i32_local_store(std::uint32_t offset, bool is_tee) {
     spill_local_reads(offset, 4);
     if (top > 0) {
       const auto &src = stack[top - 1];
-      if (src.loc == rpn_loc::gp_rax) {
-        emit_mov_eax_local(offset, true);
+      if (src.loc == rpn_loc::gp) {
+        emit_mov_gp_local(src.reg, offset, true);
         if (!is_tee) {
-          gp_rax_live = false;
+          free_gp(src.reg);
           --top;
         }
         return;
@@ -1563,14 +1697,141 @@ struct rpn_codegen {
       }
       return;
     }
-    if (gp_rax_live) {
-      flush();
-    }
-    emit_mov_eax_sp(-4);
-    emit_mov_eax_local(offset, true);
+    emit_mov_gp_sp(0, -4);
+    emit_mov_gp_local(0, offset, true);
     if (!is_tee) {
       emit_add_sp(-4);
     }
+  }
+
+  void emit_alu32_rr(std::uint8_t alu_op, std::uint8_t dst_idx, std::uint8_t src_idx) {
+    const auto d_hw = kGpHwReg[dst_idx];
+    const auto s_hw = kGpHwReg[src_idx];
+    const std::uint8_t rex =
+        static_cast<std::uint8_t>(0x40 | (s_hw >= 8 ? 0x04 : 0) | (d_hw >= 8 ? 0x01 : 0));
+    const std::uint8_t modrm = static_cast<std::uint8_t>(0xC0 | ((s_hw & 7u) << 3) | (d_hw & 7u));
+    if (rex != 0x40) {
+      const std::uint8_t code[3] = {rex, alu_op, modrm};
+      builder.emit_bytes(code, 3);
+    } else {
+      const std::uint8_t code[2] = {alu_op, modrm};
+      builder.emit_bytes(code, 2);
+    }
+  }
+
+  void emit_alu32_r10d(std::uint8_t alu_op, std::uint8_t dst_idx) {
+    const auto d_hw = kGpHwReg[dst_idx];
+    const std::uint8_t rex = (d_hw >= 8) ? 0x45 : 0x44;
+    const std::uint8_t code[3] = {rex, alu_op, static_cast<std::uint8_t>(0xD0 | (d_hw & 7u))};
+    builder.emit_bytes(code, 3);
+  }
+
+  void emit_alu32_sp(std::uint8_t alu_load_op, std::uint8_t dst_idx, std::int32_t disp) {
+    const auto d_hw = kGpHwReg[dst_idx];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    const bool ext = d_hw >= 8;
+#if defined(_WIN32)
+    const std::uint8_t code[4] = {static_cast<std::uint8_t>(ext ? 0x45 : 0x41), alu_load_op,
+                                  static_cast<std::uint8_t>(0x40 | (d_low << 3)),
+                                  static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+    builder.emit_bytes(code, 4);
+#else
+    if (ext) {
+      const std::uint8_t code[4] = {0x44, alu_load_op,
+                                    static_cast<std::uint8_t>(0x42 | (d_low << 3)),
+                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+      builder.emit_bytes(code, 4);
+    } else {
+      const std::uint8_t code[3] = {alu_load_op, static_cast<std::uint8_t>(0x42 | (d_low << 3)),
+                                    static_cast<std::uint8_t>(static_cast<std::int8_t>(disp))};
+      builder.emit_bytes(code, 3);
+    }
+#endif
+  }
+
+  void emit_alu32_local(std::uint8_t alu_load_op, std::uint8_t dst_idx, std::uint32_t offset) {
+    ensure_local_base();
+    const auto d_hw = kGpHwReg[dst_idx];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    const std::uint8_t rex = (d_hw >= 8) ? 0x45 : 0x41;
+    if (offset <= 127) {
+      const std::uint8_t code[4] = {rex, alu_load_op,
+                                    static_cast<std::uint8_t>(0x43 | (d_low << 3)),
+                                    static_cast<std::uint8_t>(offset)};
+      builder.emit_bytes(code, 4);
+    } else {
+      const std::uint8_t hdr[3] = {rex, alu_load_op,
+                                   static_cast<std::uint8_t>(0x83 | (d_low << 3))};
+      builder.emit_bytes(hdr, 3);
+      emit_u32(offset);
+    }
+  }
+
+  void emit_alu32_imm(std::uint8_t ext, std::uint8_t dst_idx, std::uint32_t imm) {
+    const auto d_hw = kGpHwReg[dst_idx];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    const bool r_ext = d_hw >= 8;
+    const auto simm = static_cast<std::int32_t>(imm);
+    if (simm >= -128 && simm <= 127) {
+      const std::uint8_t modrm = static_cast<std::uint8_t>(0xC0 | (ext << 3) | d_low);
+      if (r_ext) {
+        const std::uint8_t code[4] = {0x41, 0x83, modrm,
+                                      static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
+        builder.emit_bytes(code, 4);
+      } else {
+        const std::uint8_t code[3] = {0x83, modrm,
+                                      static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
+        builder.emit_bytes(code, 3);
+      }
+    } else {
+      const std::uint8_t modrm = static_cast<std::uint8_t>(0xC0 | (ext << 3) | d_low);
+      if (r_ext) {
+        const std::uint8_t hdr[3] = {0x41, 0x81, modrm};
+        builder.emit_bytes(hdr, 3);
+      } else {
+        const std::uint8_t hdr[2] = {0x81, modrm};
+        builder.emit_bytes(hdr, 2);
+      }
+      emit_u32(imm);
+    }
+  }
+
+  void flush_if_no_gp_operand() {
+    const bool has_gp_operand = (top >= 1 && stack[top - 1].loc == rpn_loc::gp) ||
+                                (top >= 2 && stack[top - 2].loc == rpn_loc::gp);
+    if (gp_used_mask == kAllGpMask && !has_gp_operand) {
+      flush();
+    }
+  }
+
+  std::uint8_t prepare_i32_lhs_dst(bool rhs_in_mem, const rpn_slot &rhs, bool &rhs_saved_r10) {
+    if (top > 0) {
+      const auto lhs = stack[--top];
+      if (lhs.loc == rpn_loc::gp) {
+        return lhs.reg;
+      }
+      if (!rhs_in_mem && rhs.loc == rpn_loc::gp && gp_used_mask == kAllGpMask) {
+        emit_mov_r10d_gp(rhs.reg);
+        free_gp(rhs.reg);
+        rhs_saved_r10 = true;
+      }
+      const auto dst = alloc_gp();
+      if (lhs.loc == rpn_loc::i32_imm) {
+        emit_mov_gp_imm32(dst, static_cast<std::uint32_t>(lhs.imm));
+      } else {
+        emit_mov_gp_local(dst, lhs.offset, false);
+      }
+      return dst;
+    }
+    if (!rhs_in_mem && rhs.loc == rpn_loc::gp && gp_used_mask == kAllGpMask) {
+      emit_mov_r10d_gp(rhs.reg);
+      free_gp(rhs.reg);
+      rhs_saved_r10 = true;
+    }
+    const auto dst = alloc_gp();
+    emit_mov_gp_sp(dst, rhs_in_mem ? -8 : -4);
+    emit_add_sp(rhs_in_mem ? -8 : -4);
+    return dst;
   }
 
   void emit_i32_binop(std::uint8_t opcode) {
@@ -1587,11 +1848,7 @@ struct rpn_codegen {
       push_i32_const(r);
       return;
     }
-    if (gp_rax_live &&
-        !((top >= 1 && stack[top - 1].loc == rpn_loc::gp_rax) ||
-          (top >= 2 && stack[top - 2].loc == rpn_loc::gp_rax))) {
-      flush();
-    }
+    flush_if_no_gp_operand();
     bool rhs_in_mem = false;
     rpn_slot rhs{};
     if (top > 0) {
@@ -1599,50 +1856,11 @@ struct rpn_codegen {
     } else {
       rhs_in_mem = true;
     }
-    if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
-      const std::uint8_t save[3] = {0x41, 0x89, 0xC2}; // mov r10d, eax
-      builder.emit_bytes(save, 3);
-      gp_rax_live = false;
-    }
-    if (top > 0) {
-      const auto lhs = stack[--top];
-      if (lhs.loc == rpn_loc::gp_rax) {
-        gp_rax_live = false;
-      } else if (lhs.loc == rpn_loc::i32_imm) {
-        emit_mov_eax_imm32(static_cast<std::uint32_t>(lhs.imm));
-      } else {
-        emit_mov_eax_local(lhs.offset, false);
-      }
-    } else if (!rhs_in_mem) {
-      emit_mov_eax_sp(-4);
-      emit_add_sp(-4);
-    } else {
-      emit_mov_eax_sp(-8);
-      emit_add_sp(-8);
-    }
-    auto emit_alu_imm = [&](std::uint8_t ext, std::uint8_t alu_op, std::uint32_t imm) {
-      const auto simm = static_cast<std::int32_t>(imm);
-      if (opcode == kI32Mul) {
-        if (simm >= -128 && simm <= 127) {
-          const std::uint8_t code[3] = {0x6B, 0xC0, static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
-          builder.emit_bytes(code, 3);
-        } else {
-          const std::uint8_t hdr[2] = {0x69, 0xC0};
-          builder.emit_bytes(hdr, 2);
-          emit_u32(imm);
-        }
-        return;
-      }
-      if (simm >= -128 && simm <= 127) {
-        const std::uint8_t code[3] = {0x83, static_cast<std::uint8_t>(0xC0 | (ext << 3)),
-                                      static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
-        builder.emit_bytes(code, 3);
-      } else {
-        const std::uint8_t hdr[1] = {static_cast<std::uint8_t>(alu_op + 4)}; // op eax, imm32
-        builder.emit_bytes(hdr, 1);
-        emit_u32(imm);
-      }
-    };
+    bool rhs_saved_r10 = false;
+    const auto dst = prepare_i32_lhs_dst(rhs_in_mem, rhs, rhs_saved_r10);
+    const auto d_hw = kGpHwReg[dst];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    const bool d_ext = d_hw >= 8;
     const std::uint8_t ext = opcode == kI32Add   ? 0
                              : opcode == kI32Or  ? 1
                              : opcode == kI32And ? 4
@@ -1654,59 +1872,99 @@ struct rpn_codegen {
                                 : opcode == kI32Sub ? 0x29
                                                     : 0x31;
     if (rhs_in_mem) {
-      // rhs was at [sp + 4] before emit_add_sp(-8), so it is now at [sp + 4]
       if (opcode == kI32Mul) {
 #if defined(_WIN32)
-        const std::uint8_t code[5] = {0x41, 0x0F, 0xAF, 0x40, 0x04};
+        const std::uint8_t code[5] = {static_cast<std::uint8_t>(d_ext ? 0x45 : 0x41), 0x0F, 0xAF,
+                                      static_cast<std::uint8_t>(0x40 | (d_low << 3)), 0x04};
         builder.emit_bytes(code, 5);
 #else
-        const std::uint8_t code[4] = {0x0F, 0xAF, 0x42, 0x04};
-        builder.emit_bytes(code, 4);
-#endif
-      } else {
-#if defined(_WIN32)
-        const std::uint8_t code[4] = {0x41, static_cast<std::uint8_t>(alu_op + 2), 0x40, 0x04};
-        builder.emit_bytes(code, 4);
-#else
-        const std::uint8_t code[3] = {static_cast<std::uint8_t>(alu_op + 2), 0x42, 0x04};
-        builder.emit_bytes(code, 3);
-#endif
-      }
-    } else if (rhs.loc == rpn_loc::gp_rax) {
-      if (opcode == kI32Mul) {
-        const std::uint8_t code[4] = {0x41, 0x0F, 0xAF, 0xC2};
-        builder.emit_bytes(code, 4);
-      } else {
-        const std::uint8_t code[3] = {0x44, alu_op, 0xD0}; // op eax, r10d
-        builder.emit_bytes(code, 3);
-      }
-    } else if (rhs.loc == rpn_loc::i32_imm) {
-      emit_alu_imm(ext, alu_op, static_cast<std::uint32_t>(rhs.imm));
-    } else {
-      ensure_local_base();
-      if (opcode == kI32Mul) {
-        if (rhs.offset <= 127) {
-          const std::uint8_t code[5] = {0x41, 0x0F, 0xAF, 0x43, static_cast<std::uint8_t>(rhs.offset)};
+        if (d_ext) {
+          const std::uint8_t code[5] = {0x44, 0x0F, 0xAF,
+                                        static_cast<std::uint8_t>(0x42 | (d_low << 3)), 0x04};
           builder.emit_bytes(code, 5);
         } else {
-          const std::uint8_t hdr[4] = {0x41, 0x0F, 0xAF, 0x83};
+          const std::uint8_t code[4] = {0x0F, 0xAF, static_cast<std::uint8_t>(0x42 | (d_low << 3)),
+                                        0x04};
+          builder.emit_bytes(code, 4);
+        }
+#endif
+      } else {
+        emit_alu32_sp(static_cast<std::uint8_t>(alu_op + 2), dst, 4);
+      }
+    } else if (rhs_saved_r10) {
+      if (opcode == kI32Mul) {
+        const std::uint8_t rex = d_ext ? 0x45 : 0x41;
+        const std::uint8_t code[4] = {rex, 0x0F, 0xAF,
+                                      static_cast<std::uint8_t>(0xC2 | (d_low << 3))};
+        builder.emit_bytes(code, 4);
+      } else {
+        emit_alu32_r10d(alu_op, dst);
+      }
+    } else if (rhs.loc == rpn_loc::gp) {
+      if (opcode == kI32Mul) {
+        const auto s_hw = kGpHwReg[rhs.reg];
+        const std::uint8_t rex =
+            static_cast<std::uint8_t>(0x40 | (d_ext ? 0x04 : 0) | (s_hw >= 8 ? 0x01 : 0));
+        const std::uint8_t modrm = static_cast<std::uint8_t>(0xC0 | (d_low << 3) | (s_hw & 7u));
+        if (rex != 0x40) {
+          const std::uint8_t code[4] = {rex, 0x0F, 0xAF, modrm};
+          builder.emit_bytes(code, 4);
+        } else {
+          const std::uint8_t code[3] = {0x0F, 0xAF, modrm};
+          builder.emit_bytes(code, 3);
+        }
+      } else {
+        emit_alu32_rr(alu_op, dst, rhs.reg);
+      }
+      free_gp(rhs.reg);
+    } else if (rhs.loc == rpn_loc::i32_imm) {
+      const auto imm = static_cast<std::uint32_t>(rhs.imm);
+      if (opcode == kI32Mul) {
+        const auto simm = static_cast<std::int32_t>(imm);
+        const std::uint8_t modrm = static_cast<std::uint8_t>(0xC0 | (d_low << 3) | d_low);
+        if (simm >= -128 && simm <= 127) {
+          if (d_ext) {
+            const std::uint8_t code[4] = {
+                0x45, 0x6B, modrm, static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
+            builder.emit_bytes(code, 4);
+          } else {
+            const std::uint8_t code[3] = {
+                0x6B, modrm, static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
+            builder.emit_bytes(code, 3);
+          }
+        } else {
+          if (d_ext) {
+            const std::uint8_t hdr[3] = {0x45, 0x69, modrm};
+            builder.emit_bytes(hdr, 3);
+          } else {
+            const std::uint8_t hdr[2] = {0x69, modrm};
+            builder.emit_bytes(hdr, 2);
+          }
+          emit_u32(imm);
+        }
+      } else {
+        emit_alu32_imm(ext, dst, imm);
+      }
+    } else {
+      if (opcode == kI32Mul) {
+        ensure_local_base();
+        const std::uint8_t rex = d_ext ? 0x45 : 0x41;
+        if (rhs.offset <= 127) {
+          const std::uint8_t code[5] = {rex, 0x0F, 0xAF,
+                                        static_cast<std::uint8_t>(0x43 | (d_low << 3)),
+                                        static_cast<std::uint8_t>(rhs.offset)};
+          builder.emit_bytes(code, 5);
+        } else {
+          const std::uint8_t hdr[4] = {rex, 0x0F, 0xAF,
+                                       static_cast<std::uint8_t>(0x83 | (d_low << 3))};
           builder.emit_bytes(hdr, 4);
           emit_u32(rhs.offset);
         }
       } else {
-        if (rhs.offset <= 127) {
-          const std::uint8_t code[4] = {0x41, static_cast<std::uint8_t>(alu_op + 2), 0x43,
-                                        static_cast<std::uint8_t>(rhs.offset)};
-          builder.emit_bytes(code, 4);
-        } else {
-          const std::uint8_t hdr[3] = {0x41, static_cast<std::uint8_t>(alu_op + 2), 0x83};
-          builder.emit_bytes(hdr, 3);
-          emit_u32(rhs.offset);
-        }
+        emit_alu32_local(static_cast<std::uint8_t>(alu_op + 2), dst, rhs.offset);
       }
     }
-    gp_rax_live = true;
-    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+    stack[top++] = {rpn_loc::gp, dst, 0, 0};
   }
 
   void emit_i32_eqz() {
@@ -1714,24 +1972,35 @@ struct rpn_codegen {
       stack[top - 1].imm = (static_cast<std::uint32_t>(stack[top - 1].imm) == 0) ? 1u : 0u;
       return;
     }
-    if (gp_rax_live && (top == 0 || stack[top - 1].loc != rpn_loc::gp_rax)) {
+    if (gp_used_mask == kAllGpMask && (top == 0 || stack[top - 1].loc != rpn_loc::gp)) {
       flush();
     }
+    std::uint8_t dst = 0;
     if (top > 0) {
       const auto src = stack[--top];
-      if (src.loc == rpn_loc::gp_rax) {
-        gp_rax_live = false;
+      if (src.loc == rpn_loc::gp) {
+        dst = src.reg;
       } else {
-        emit_mov_eax_local(src.offset, false);
+        dst = alloc_gp();
+        emit_mov_gp_local(dst, src.offset, false);
       }
     } else {
-      emit_mov_eax_sp(-4);
+      dst = alloc_gp();
+      emit_mov_gp_sp(dst, -4);
       emit_add_sp(-4);
     }
-    const std::uint8_t code[8] = {0x85, 0xC0, 0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0};
-    builder.emit_bytes(code, 8);
-    gp_rax_live = true;
-    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+    const auto d_hw = kGpHwReg[dst];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    if (d_hw >= 8) {
+      const std::uint8_t tst[3] = {0x45, 0x85,
+                                   static_cast<std::uint8_t>(0xC0 | (d_low << 3) | d_low)};
+      builder.emit_bytes(tst, 3);
+    } else {
+      const std::uint8_t tst[2] = {0x85, static_cast<std::uint8_t>(0xC0 | (d_low << 3) | d_low)};
+      builder.emit_bytes(tst, 2);
+    }
+    emit_setcc_movzx_gp(0x94, dst);
+    stack[top++] = {rpn_loc::gp, dst, 0, 0};
   }
 
   void emit_i32_cmp(std::uint8_t opcode) {
@@ -1743,25 +2012,41 @@ struct rpn_codegen {
       const auto sb = static_cast<std::int32_t>(b);
       bool r = false;
       switch (opcode) {
-      case kI32Eq: r = (a == b); break;
-      case kI32Ne: r = (a != b); break;
-      case kI32LtS: r = (sa < sb); break;
-      case kI32LtU: r = (a < b); break;
-      case kI32GtS: r = (sa > sb); break;
-      case kI32GtU: r = (a > b); break;
-      case kI32LeS: r = (sa <= sb); break;
-      case kI32LeU: r = (a <= b); break;
-      case kI32GeS: r = (sa >= sb); break;
-      case kI32GeU: r = (a >= b); break;
+      case kI32Eq:
+        r = (a == b);
+        break;
+      case kI32Ne:
+        r = (a != b);
+        break;
+      case kI32LtS:
+        r = (sa < sb);
+        break;
+      case kI32LtU:
+        r = (a < b);
+        break;
+      case kI32GtS:
+        r = (sa > sb);
+        break;
+      case kI32GtU:
+        r = (a > b);
+        break;
+      case kI32LeS:
+        r = (sa <= sb);
+        break;
+      case kI32LeU:
+        r = (a <= b);
+        break;
+      case kI32GeS:
+        r = (sa >= sb);
+        break;
+      case kI32GeU:
+        r = (a >= b);
+        break;
       }
       push_i32_const(r ? 1u : 0u);
       return;
     }
-    if (gp_rax_live &&
-        !((top >= 1 && stack[top - 1].loc == rpn_loc::gp_rax) ||
-          (top >= 2 && stack[top - 2].loc == rpn_loc::gp_rax))) {
-      flush();
-    }
+    flush_if_no_gp_operand();
     bool rhs_in_mem = false;
     rpn_slot rhs{};
     if (top > 0) {
@@ -1769,58 +2054,19 @@ struct rpn_codegen {
     } else {
       rhs_in_mem = true;
     }
-    if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
-      const std::uint8_t save[3] = {0x41, 0x89, 0xC2}; // mov r10d, eax
-      builder.emit_bytes(save, 3);
-      gp_rax_live = false;
-    }
-    if (top > 0) {
-      const auto lhs = stack[--top];
-      if (lhs.loc == rpn_loc::gp_rax) {
-        gp_rax_live = false;
-      } else if (lhs.loc == rpn_loc::i32_imm) {
-        emit_mov_eax_imm32(static_cast<std::uint32_t>(lhs.imm));
-      } else {
-        emit_mov_eax_local(lhs.offset, false);
-      }
-    } else if (!rhs_in_mem) {
-      emit_mov_eax_sp(-4);
-      emit_add_sp(-4);
-    } else {
-      emit_mov_eax_sp(-8);
-      emit_add_sp(-8);
-    }
+    bool rhs_saved_r10 = false;
+    const auto dst = prepare_i32_lhs_dst(rhs_in_mem, rhs, rhs_saved_r10);
     if (rhs_in_mem) {
-#if defined(_WIN32)
-      const std::uint8_t code[4] = {0x41, 0x3B, 0x40, 0x04};
-      builder.emit_bytes(code, 4);
-#else
-      const std::uint8_t code[3] = {0x3B, 0x42, 0x04};
-      builder.emit_bytes(code, 3);
-#endif
-    } else if (rhs.loc == rpn_loc::gp_rax) {
-      const std::uint8_t code[3] = {0x44, 0x39, 0xD0}; // cmp eax, r10d
-      builder.emit_bytes(code, 3);
+      emit_alu32_sp(0x3B, dst, 4);
+    } else if (rhs_saved_r10) {
+      emit_alu32_r10d(0x39, dst);
+    } else if (rhs.loc == rpn_loc::gp) {
+      emit_alu32_rr(0x39, dst, rhs.reg);
+      free_gp(rhs.reg);
     } else if (rhs.loc == rpn_loc::i32_imm) {
-      const auto simm = static_cast<std::int32_t>(static_cast<std::uint32_t>(rhs.imm));
-      if (simm >= -128 && simm <= 127) {
-        const std::uint8_t code[3] = {0x83, 0xF8, static_cast<std::uint8_t>(static_cast<std::int8_t>(simm))};
-        builder.emit_bytes(code, 3);
-      } else {
-        const std::uint8_t hdr[1] = {0x3D};
-        builder.emit_bytes(hdr, 1);
-        emit_u32(static_cast<std::uint32_t>(rhs.imm));
-      }
+      emit_alu32_imm(7, dst, static_cast<std::uint32_t>(rhs.imm));
     } else {
-      ensure_local_base();
-      if (rhs.offset <= 127) {
-        const std::uint8_t code[4] = {0x41, 0x3B, 0x43, static_cast<std::uint8_t>(rhs.offset)};
-        builder.emit_bytes(code, 4);
-      } else {
-        const std::uint8_t hdr[3] = {0x41, 0x3B, 0x83};
-        builder.emit_bytes(hdr, 3);
-        emit_u32(rhs.offset);
-      }
+      emit_alu32_local(0x3B, dst, rhs.offset);
     }
     const std::uint8_t cc = opcode == kI32Eq    ? 0x94
                             : opcode == kI32Ne  ? 0x95
@@ -1832,10 +2078,8 @@ struct rpn_codegen {
                             : opcode == kI32LeU ? 0x96
                             : opcode == kI32GeS ? 0x9D
                                                 : 0x93;
-    const std::uint8_t setcc[6] = {0x0F, cc, 0xC0, 0x0F, 0xB6, 0xC0};
-    builder.emit_bytes(setcc, 6);
-    gp_rax_live = true;
-    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+    emit_setcc_movzx_gp(cc, dst);
+    stack[top++] = {rpn_loc::gp, dst, 0, 0};
   }
 
   void emit_i32_shift(std::uint8_t opcode) {
@@ -1843,18 +2087,14 @@ struct rpn_codegen {
         stack[top - 2].loc == rpn_loc::i32_imm) {
       const auto b = static_cast<std::uint32_t>(stack[--top].imm) & 31u;
       const auto a = static_cast<std::uint32_t>(stack[--top].imm);
-      const std::uint32_t r = opcode == kI32Shl    ? (a << b)
-                              : opcode == kI32ShrS ? static_cast<std::uint32_t>(
-                                                         static_cast<std::int32_t>(a) >> b)
-                                                   : (a >> b);
+      const std::uint32_t r = opcode == kI32Shl ? (a << b)
+                              : opcode == kI32ShrS
+                                  ? static_cast<std::uint32_t>(static_cast<std::int32_t>(a) >> b)
+                                  : (a >> b);
       push_i32_const(r);
       return;
     }
-    if (gp_rax_live &&
-        !((top >= 1 && stack[top - 1].loc == rpn_loc::gp_rax) ||
-          (top >= 2 && stack[top - 2].loc == rpn_loc::gp_rax))) {
-      flush();
-    }
+    flush_if_no_gp_operand();
     bool rhs_in_mem = false;
     rpn_slot rhs{};
     if (top > 0) {
@@ -1862,41 +2102,40 @@ struct rpn_codegen {
     } else {
       rhs_in_mem = true;
     }
-    if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
-      const std::uint8_t save[3] = {0x41, 0x89, 0xC2}; // mov r10d, eax
-      builder.emit_bytes(save, 3);
-      gp_rax_live = false;
-    }
-    if (top > 0) {
-      const auto lhs = stack[--top];
-      if (lhs.loc == rpn_loc::gp_rax) {
-        gp_rax_live = false;
-      } else if (lhs.loc == rpn_loc::i32_imm) {
-        emit_mov_eax_imm32(static_cast<std::uint32_t>(lhs.imm));
-      } else {
-        emit_mov_eax_local(lhs.offset, false);
-      }
-    } else if (!rhs_in_mem) {
-      emit_mov_eax_sp(-4);
-      emit_add_sp(-4);
-    } else {
-      emit_mov_eax_sp(-8);
-      emit_add_sp(-8);
-    }
+    bool rhs_saved_r10 = false;
+    const auto dst = prepare_i32_lhs_dst(rhs_in_mem, rhs, rhs_saved_r10);
+    const auto d_hw = kGpHwReg[dst];
+    const auto d_low = static_cast<std::uint8_t>(d_hw & 7u);
+    const bool d_ext = d_hw >= 8;
     const std::uint8_t ext = opcode == kI32Shl ? 4 : opcode == kI32ShrU ? 5 : 7;
+    const auto modrm = static_cast<std::uint8_t>(0xC0 | (ext << 3) | d_low);
     if (!rhs_in_mem && rhs.loc == rpn_loc::i32_imm) {
       const auto amt = static_cast<std::uint8_t>(rhs.imm & 31u);
       if (amt != 0) {
-        const std::uint8_t code[3] = {0xC1, static_cast<std::uint8_t>(0xC0 | (ext << 3)), amt};
-        builder.emit_bytes(code, 3);
+        if (d_ext) {
+          const std::uint8_t code[4] = {0x41, 0xC1, modrm, amt};
+          builder.emit_bytes(code, 4);
+        } else {
+          const std::uint8_t code[3] = {0xC1, modrm, amt};
+          builder.emit_bytes(code, 3);
+        }
       }
-    } else if (!rhs_in_mem && rhs.loc == rpn_loc::gp_rax) {
-      const std::uint8_t code[8] = {
-          0x49, 0x87, 0xCA,                                       // xchg rcx, r10
-          0xD3, static_cast<std::uint8_t>(0xC0 | (ext << 3)),     // shl/shr/sar eax, cl
-          0x4C, 0x89, 0xD1,                                       // mov rcx, r10
-      };
-      builder.emit_bytes(code, 8);
+    } else if (!rhs_in_mem && (rhs_saved_r10 || rhs.loc == rpn_loc::gp)) {
+      if (!rhs_saved_r10) {
+        emit_mov_r10d_gp(rhs.reg);
+        free_gp(rhs.reg);
+      }
+      const std::uint8_t x1[3] = {0x49, 0x87, 0xCA}; // xchg rcx, r10
+      builder.emit_bytes(x1, 3);
+      if (d_ext) {
+        const std::uint8_t sh[3] = {0x41, 0xD3, modrm};
+        builder.emit_bytes(sh, 3);
+      } else {
+        const std::uint8_t sh[2] = {0xD3, modrm};
+        builder.emit_bytes(sh, 2);
+      }
+      const std::uint8_t x2[3] = {0x4C, 0x89, 0xD1}; // mov rcx, r10
+      builder.emit_bytes(x2, 3);
     } else {
       const std::uint8_t save_rcx[3] = {0x49, 0x89, 0xCA}; // mov r10, rcx
       builder.emit_bytes(save_rcx, 3);
@@ -1919,14 +2158,17 @@ struct rpn_codegen {
           emit_u32(rhs.offset);
         }
       }
-      const std::uint8_t tail[5] = {
-          0xD3, static_cast<std::uint8_t>(0xC0 | (ext << 3)), // shl/shr/sar eax, cl
-          0x4C, 0x89, 0xD1,                                   // mov rcx, r10
-      };
-      builder.emit_bytes(tail, 5);
+      if (d_ext) {
+        const std::uint8_t sh[3] = {0x41, 0xD3, modrm};
+        builder.emit_bytes(sh, 3);
+      } else {
+        const std::uint8_t sh[2] = {0xD3, modrm};
+        builder.emit_bytes(sh, 2);
+      }
+      const std::uint8_t restore_rcx[3] = {0x4C, 0x89, 0xD1}; // mov rcx, r10
+      builder.emit_bytes(restore_rcx, 3);
     }
-    gp_rax_live = true;
-    stack[top++] = {rpn_loc::gp_rax, 0, 0, 0};
+    stack[top++] = {rpn_loc::gp, dst, 0, 0};
   }
 
   void emit_f64_sign_op(bool is_neg) {
@@ -1940,8 +2182,8 @@ struct rpn_codegen {
     }
     flush();
 #if defined(_WIN32)
-    const std::uint8_t code[5] = {0x41, 0x80, static_cast<std::uint8_t>(is_neg ? 0x70 : 0x60),
-                                  0xFF, static_cast<std::uint8_t>(is_neg ? 0x80 : 0x7F)};
+    const std::uint8_t code[5] = {0x41, 0x80, static_cast<std::uint8_t>(is_neg ? 0x70 : 0x60), 0xFF,
+                                  static_cast<std::uint8_t>(is_neg ? 0x80 : 0x7F)};
     builder.emit_bytes(code, 5);
 #else
     const std::uint8_t code[4] = {0x80, static_cast<std::uint8_t>(is_neg ? 0x72 : 0x62), 0xFF,
@@ -2065,7 +2307,6 @@ stencil_view local_stencil(int operation, std::uint8_t type) {
   }
 }
 
-
 bool emit_runtime_api(trace_builder &builder, stack_model &stack, int op, code_ip_t source_ip,
                       const std::uint64_t *immediates, const std::uint8_t *immediate_widths,
                       std::uint8_t immediate_count, annotation_offset_t interpreter_rel_after,
@@ -2117,157 +2358,57 @@ void apply_runtime_api_stack_effect(int op, std::uint8_t global_width, stack_mod
   if ((op & 0xFF00) == 0xFC00) {
     const auto subopcode = op & 0xFF;
     if (subopcode <= 7) {
-      const auto input_width =
-          subopcode == 0 || subopcode == 1 || subopcode == 4 || subopcode == 5 ? 1u : 2u;
-      const auto output_width = subopcode < 4 ? 1u : 2u;
-      stack.unary(static_cast<std::uint8_t>(input_width), static_cast<std::uint8_t>(output_width));
+      const auto in_w = static_cast<std::uint8_t>((subopcode & 2) == 0 ? 1u : 2u);
+      const auto out_w = static_cast<std::uint8_t>(subopcode < 4 ? 1u : 2u);
+      stack.unary(in_w, out_w);
       return;
     }
     assert(subopcode == kFcMemoryCopy || subopcode == kFcMemoryFill);
     pop_values(stack, 3, 1);
     return;
   }
-
   if (op >= kI32Load && op <= kI64Load32U) {
-    // i64.load, f64.load and the i64 narrow loads push two words.
-    const auto result_width =
-        (op == kI64Load || op == kF64Load || (op >= kI64Load8S && op <= kI64Load32U)) ? 2u : 1u;
-    stack.unary(1, static_cast<std::uint8_t>(result_width));
+    const auto w = (op == kI64Load || op == kF64Load || op >= kI64Load8S) ? 2u : 1u;
+    stack.unary(1, static_cast<std::uint8_t>(w));
     return;
   }
   if (op >= kI32Store && op <= kI64Store32) {
-    // i64.store, f64.store and the i64 narrow stores pop two words.
-    const auto value_width =
-        (op == kI64Store || op == kF64Store || (op >= kI64Store8 && op <= kI64Store32)) ? 2u : 1u;
-    stack.pop(static_cast<std::uint8_t>(value_width));
+    const auto w = (op == kI64Store || op == kF64Store || op >= kI64Store8) ? 2u : 1u;
+    stack.pop(static_cast<std::uint8_t>(w));
     stack.pop(1);
     return;
   }
   if (op == kSelect) {
     stack.select(global_width);
-    return;
-  }
-  if (op == kMemorySize) {
+  } else if (op == kMemorySize) {
     stack.push(1);
-    return;
-  }
-  if (op == kMemoryGrow) {
+  } else if (op == kMemoryGrow || (op >= kI32Clz && op <= kI32Popcnt) ||
+             (op >= kF32Abs && op <= kF32Sqrt)) {
     stack.unary(1, 1);
-    return;
-  }
-  if (op >= kI32Clz && op <= kI32Popcnt) {
-    stack.unary(1, 1);
-    return;
-  }
-  if ((op >= kI32DivS && op <= kI32ShrU) || op == kI32Rotl || op == kI32Rotr) {
-    stack.binary(1);
-    return;
-  }
-  if (op == kI64Eqz) {
-    stack.unary(2, 1);
-    return;
-  }
-  if (op >= kI64Eq && op <= kI64GeU) {
-    stack.binary_to(2, 1);
-    return;
-  }
-  if (op >= kF32Eq && op <= kF32Ge) {
+  } else if ((op >= kI32DivS && op <= kI32ShrU) || op == kI32Rotl || op == kI32Rotr ||
+             (op >= kF32Eq && op <= kF32Ge) || (op >= kF32Add && op <= kF32Copysign)) {
     stack.binary_to(1, 1);
-    return;
-  }
-  if (op >= kF64Eq && op <= kF64Ge) {
+  } else if (op == kI64Eqz) {
+    stack.unary(2, 1);
+  } else if ((op >= kI64Eq && op <= kI64GeU) || (op >= kF64Eq && op <= kF64Ge)) {
     stack.binary_to(2, 1);
-    return;
-  }
-  if (op >= kI64Clz && op <= kI64Popcnt) {
+  } else if ((op >= kI64Clz && op <= kI64Popcnt) || (op >= kF64Abs && op <= kF64Sqrt)) {
     stack.unary(2, 2);
-    return;
-  }
-  if (op >= kI64Add && op <= kI64Rotr) {
+  } else if ((op >= kI64Add && op <= kI64Rotr) || (op >= kF64Add && op <= kF64Copysign)) {
     stack.binary_to(2, 2);
-    return;
-  }
-  if (op >= kF32Abs && op <= kF32Sqrt) {
-    stack.unary(1, 1);
-    return;
-  }
-  if (op >= kF32Add && op <= kF32Copysign) {
-    stack.binary_to(1, 1);
-    return;
-  }
-  if (op >= kF64Abs && op <= kF64Sqrt) {
-    stack.unary(2, 2);
-    return;
-  }
-  if (op >= kF64Add && op <= kF64Copysign) {
-    stack.binary_to(2, 2);
-    return;
-  }
-  switch (op) {
-  case kI32WrapI64:
-    stack.unary(2, 1);
-    return;
-  case kI32TruncF32S:
-  case kI32TruncF32U:
-    stack.unary(1, 1);
-    return;
-  case kI32TruncF64S:
-  case kI32TruncF64U:
-    stack.unary(2, 1);
-    return;
-  case kI64ExtendI32S:
-  case kI64ExtendI32U:
-    stack.unary(1, 2);
-    return;
-  case kI64TruncF32S:
-  case kI64TruncF32U:
-    stack.unary(1, 2);
-    return;
-  case kI64TruncF64S:
-  case kI64TruncF64U:
-    stack.unary(2, 2);
-    return;
-  case kF32ConvertI32S:
-  case kF32ConvertI32U:
-    stack.unary(1, 1);
-    return;
-  case kF32ConvertI64S:
-  case kF32ConvertI64U:
-  case kF32DemoteF64:
-    stack.unary(2, 1);
-    return;
-  case kF64ConvertI32S:
-  case kF64ConvertI32U:
-    stack.unary(1, 2);
-    return;
-  case kF64ConvertI64S:
-  case kF64ConvertI64U:
-    stack.unary(2, 2);
-    return;
-  case kF64PromoteF32:
-    stack.unary(1, 2);
-    return;
-  case kI32ReinterpretF32:
-  case kF32ReinterpretI32:
-    stack.unary(1, 1);
-    return;
-  case kI64ReinterpretF64:
-  case kF64ReinterpretI64:
-    stack.unary(2, 2);
-    return;
-  case kI32Extend8S:
-  case kI32Extend16S:
-    stack.unary(1, 1);
-    return;
-  case kI64Extend8S:
-  case kI64Extend16S:
-  case kI64Extend32S:
-    stack.unary(2, 2);
-    return;
-  default:
-    // The loader accepts only opcodes that this table covers (TEST-JITR-107).
-    assert(false);
-    return;
+  } else {
+    assert(op >= kI32WrapI64 && op <= kI64Extend32S);
+    struct io_width {
+      std::uint8_t in;
+      std::uint8_t out;
+    };
+    static constexpr io_width kConvWidths[] = {
+        {2, 1}, {1, 1}, {1, 1}, {2, 1}, {2, 1}, {1, 2}, {1, 2}, {1, 2}, {1, 2}, {2, 2},
+        {2, 2}, {1, 1}, {1, 1}, {2, 1}, {2, 1}, {2, 1}, {1, 2}, {1, 2}, {2, 2}, {2, 2},
+        {1, 2}, {1, 1}, {2, 2}, {1, 1}, {2, 2}, {1, 1}, {1, 1}, {2, 2}, {2, 2}, {2, 2},
+    };
+    const auto w = kConvWidths[op - kI32WrapI64];
+    stack.unary(w.in, w.out);
   }
 }
 
@@ -2388,6 +2529,147 @@ int consume_branch_br(trace_builder &builder, stack_model &stack, bool backward,
   return 1;
 }
 
+void consume_terminator_br_if(trace_builder &builder, stack_model &stack,
+                              const std::uint8_t *interpreter_annotations,
+                              annotation_offset_t interpreter_annotation_byte_count,
+                              annotation_offset_t interpreter_annotation_byte_offset,
+                              annotation_offset_t interpreter_rel_bytes,
+                              block_index_t next_block_index, block_index_t &taken_block_index,
+                              block_index_t &fallthrough_block_index) {
+  const auto annotation_offset_64 =
+      static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
+  if (interpreter_annotations == nullptr ||
+      annotation_offset_64 + 5 > interpreter_annotation_byte_count ||
+      next_block_index == FIREBALL_INVALID_BLOCK_INDEX) {
+    return;
+  }
+  const auto *br_cursor = interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
+  const auto *br_limit = interpreter_annotations + interpreter_annotation_byte_count;
+  std::uint8_t width = 0;
+  std::uint16_t target_block = FIREBALL_INVALID_BLOCK_INDEX;
+  std::uint8_t target_stack_base_words = 0;
+  std::uint8_t result_words = 0;
+  if (take_annotation_field(br_cursor, br_limit, width) &&
+      take_annotation_field(br_cursor, br_limit, target_block) &&
+      take_annotation_field(br_cursor, br_limit, target_stack_base_words) &&
+      take_annotation_field(br_cursor, br_limit, result_words) &&
+      target_block != FIREBALL_INVALID_BLOCK_INDEX && result_words == 0) {
+    stack.pop(1);
+    builder.branch_exit = trace_builder::branch_exit_kind::br_if_branch;
+    builder.branch_target_stack_bytes = static_cast<std::uint32_t>(target_stack_base_words) * 4u;
+    taken_block_index = target_block;
+    fallthrough_block_index = next_block_index;
+  }
+}
+
+int consume_terminator_call(trace_builder &builder, std::uint8_t opcode, const std::uint8_t *code,
+                            code_offset_t code_bytes, code_ip_t source_ip, code_ip_t trace_start_ip,
+                            code_ip_t cursor, const std::uint8_t *interpreter_annotations,
+                            annotation_offset_t interpreter_annotation_byte_count,
+                            annotation_offset_t interpreter_annotation_byte_offset,
+                            annotation_offset_t &interpreter_rel_bytes,
+                            block_index_t next_block_index, code_ip_t &terminal_end_ip) {
+  std::uint32_t operand = 0;
+  if (!read_unsigned_leb(code, cursor, code_bytes, operand)) {
+    return -1;
+  }
+  if (opcode == kCallIndirect) {
+    std::uint32_t table_index = 0;
+    if (!read_unsigned_leb(code, cursor, code_bytes, table_index)) {
+      return -1;
+    }
+  }
+  const auto annotation_offset_64 =
+      static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
+  if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max() ||
+      interpreter_annotations == nullptr ||
+      annotation_offset_64 > interpreter_annotation_byte_count || source_ip < trace_start_ip) {
+    return -1;
+  }
+  const std::uint8_t *call_cursor =
+      interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
+  const std::uint8_t *call_limit = interpreter_annotations + interpreter_annotation_byte_count;
+  std::uint8_t call_width_record = 0;
+  std::uint16_t call_function_field = 0;
+  if (!take_annotation_field(call_cursor, call_limit, call_width_record) ||
+      !take_annotation_field(call_cursor, call_limit, call_function_field)) {
+    return -1;
+  }
+  const auto annotation_after_64 =
+      static_cast<std::uint64_t>(call_cursor - interpreter_annotations);
+  terminal_end_ip = cursor;
+  interpreter_rel_bytes =
+      static_cast<annotation_offset_t>(annotation_after_64 - interpreter_annotation_byte_offset);
+  if (opcode == kCall) {
+    std::uint8_t call_slot = 0;
+    if (!runtime_api_slot(kCall, call_slot)) {
+      return 0;
+    }
+    const std::uint64_t immediates[3] = {call_function_field, cursor, next_block_index};
+    const std::uint8_t widths[3] = {sizeof(std::uint16_t), sizeof(code_ip_t),
+                                    sizeof(block_index_t)};
+    builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
+    return builder.append_runtime_api(call_slot, source_ip, immediates, widths, 3,
+                                      static_cast<annotation_offset_t>(annotation_after_64))
+               ? 1
+               : 0;
+  }
+  std::uint8_t handler_slot = 0;
+  if (!fb_jit_cps_call_handler_slot(opcode, &handler_slot)) {
+    return 0;
+  }
+  return builder.append_cps_call(handler_slot, source_ip - trace_start_ip,
+                                 static_cast<annotation_offset_t>(annotation_offset_64))
+             ? 1
+             : 0;
+}
+
+int measure_br_table_annotation(const std::uint8_t *code, code_offset_t code_bytes,
+                                code_ip_t &cursor, const std::uint8_t *interpreter_annotations,
+                                annotation_offset_t interpreter_annotation_byte_count,
+                                annotation_offset_t interpreter_annotation_byte_offset,
+                                annotation_offset_t interpreter_rel_bytes,
+                                std::uint32_t &annotation_bytes) {
+  std::uint32_t case_count = 0;
+  if (!read_unsigned_leb(code, cursor, code_bytes, case_count)) {
+    return -1;
+  }
+  if (case_count > UINT16_MAX || case_count > (kMaxBodyBytes - sizeof(std::uint16_t)) / 4u - 1u) {
+    return 0;
+  }
+  for (std::uint32_t index = 0; index <= case_count; ++index) {
+    std::uint32_t depth = 0;
+    if (!read_unsigned_leb(code, cursor, code_bytes, depth)) {
+      return -1;
+    }
+  }
+  if (interpreter_annotations == nullptr) {
+    return -1;
+  }
+  const std::uint8_t *target_start = interpreter_annotations +
+                                     static_cast<std::size_t>(interpreter_annotation_byte_offset) +
+                                     interpreter_rel_bytes;
+  const std::uint8_t *target_cursor = target_start;
+  const std::uint8_t *target_limit = interpreter_annotations + interpreter_annotation_byte_count;
+  std::uint16_t annotated_count = 0;
+  if (!take_annotation_field(target_cursor, target_limit, annotated_count) ||
+      annotated_count != case_count) {
+    return -1;
+  }
+  for (std::uint32_t index = 0; index <= case_count; ++index) {
+    std::uint16_t target_index = 0;
+    std::uint8_t target_stack_base = 0;
+    std::uint8_t target_result_words = 0;
+    if (!take_annotation_field(target_cursor, target_limit, target_index) ||
+        !take_annotation_field(target_cursor, target_limit, target_stack_base) ||
+        !take_annotation_field(target_cursor, target_limit, target_result_words)) {
+      return -1;
+    }
+  }
+  annotation_bytes = static_cast<std::uint32_t>(target_cursor - target_start);
+  return 1;
+}
+
 int append_trace_terminator_runtime_api(
     trace_builder &builder, const std::uint8_t *code, code_offset_t code_bytes, code_ip_t source_ip,
     code_ip_t trace_start_ip, const std::uint8_t *interpreter_annotations,
@@ -2434,10 +2716,7 @@ int append_trace_terminator_runtime_api(
     }
     builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
     terminal_end_ip = cursor;
-    if (opcode == kReturn) {
-    builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
-  }
-  return builder.append_terminal_runtime_api(
+    return builder.append_terminal_runtime_api(
                return_slot, source_ip, static_cast<annotation_offset_t>(annotation_offset_64),
                false, static_cast<annotation_offset_t>(annotation_offset_64))
                ? 1
@@ -2447,8 +2726,6 @@ int append_trace_terminator_runtime_api(
     return 1;
   }
   if (opcode == kBr && has_next_pc) {
-    // A br runs inside the trace. Its successor is the loader's resume pc: the block head offset
-    // plus the pc distance, which is negative for a backward br.
     const auto resume = static_cast<std::int64_t>(trace_start_ip) +
                         static_cast<std::int64_t>(next_pc) - static_cast<std::int64_t>(head_pc);
     assert(resume >= 0 && resume < static_cast<std::int64_t>(code_bytes));
@@ -2468,92 +2745,21 @@ int append_trace_terminator_runtime_api(
     return 1;
   }
   if (opcode == kBrIf) {
-    const auto annotation_offset_64 =
-        static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-    if (interpreter_annotations != nullptr &&
-        annotation_offset_64 + 5 <= interpreter_annotation_byte_count &&
-        next_block_index != FIREBALL_INVALID_BLOCK_INDEX) {
-      const auto *br_cursor =
-          interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-      const auto *br_limit = interpreter_annotations + interpreter_annotation_byte_count;
-      std::uint8_t width = 0;
-      std::uint16_t target_block = FIREBALL_INVALID_BLOCK_INDEX;
-      std::uint8_t target_stack_base_words = 0;
-      std::uint8_t result_words = 0;
-      if (take_annotation_field(br_cursor, br_limit, width) &&
-          take_annotation_field(br_cursor, br_limit, target_block) &&
-          take_annotation_field(br_cursor, br_limit, target_stack_base_words) &&
-          take_annotation_field(br_cursor, br_limit, result_words) &&
-          target_block != FIREBALL_INVALID_BLOCK_INDEX && result_words == 0) {
-        stack.pop(1);
-        builder.branch_exit = trace_builder::branch_exit_kind::br_if_branch;
-        builder.branch_target_stack_bytes =
-            static_cast<std::uint32_t>(target_stack_base_words) * 4u;
-        taken_block_index = target_block;
-        fallthrough_block_index = next_block_index;
-      }
-    }
+    consume_terminator_br_if(builder, stack, interpreter_annotations,
+                             interpreter_annotation_byte_count, interpreter_annotation_byte_offset,
+                             interpreter_rel_bytes, next_block_index, taken_block_index,
+                             fallthrough_block_index);
     return 1;
   }
   if (opcode == kBr) {
-    // Unconsumed br remains an unexecuted trace exit handled by Interpreter CPS.
     return 1;
   }
   if (opcode == kCall || opcode == kCallIndirect) {
-    std::uint32_t operand = 0;
-    if (!read_unsigned_leb(code, cursor, code_bytes, operand)) {
-      return -1;
-    }
-    if (opcode == kCallIndirect) {
-      std::uint32_t table_index = 0;
-      if (!read_unsigned_leb(code, cursor, code_bytes, table_index)) {
-        return -1;
-      }
-    }
-    const auto annotation_offset_64 =
-        static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-    if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max() ||
-        interpreter_annotations == nullptr ||
-        annotation_offset_64 > interpreter_annotation_byte_count || source_ip < trace_start_ip) {
-      return -1;
-    }
-    // The call annotation: width record and function/type index.
-    const std::uint8_t *call_cursor =
-        interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-    const std::uint8_t *call_limit = interpreter_annotations + interpreter_annotation_byte_count;
-    std::uint8_t call_width_record = 0;
-    std::uint16_t call_function_field = 0;
-    if (!take_annotation_field(call_cursor, call_limit, call_width_record) ||
-        !take_annotation_field(call_cursor, call_limit, call_function_field)) {
-      return -1;
-    }
-    const auto annotation_after_64 =
-        static_cast<std::uint64_t>(call_cursor - interpreter_annotations);
-    terminal_end_ip = cursor;
-    interpreter_rel_bytes =
-        static_cast<annotation_offset_t>(annotation_after_64 - interpreter_annotation_byte_offset);
-    if (opcode == kCall) {
-      std::uint8_t call_slot = 0;
-      if (!runtime_api_slot(kCall, call_slot)) {
-        return 0;
-      }
-      const std::uint64_t immediates[3] = {call_function_field, cursor, next_block_index};
-      const std::uint8_t widths[3] = {sizeof(std::uint16_t), sizeof(code_ip_t),
-                                      sizeof(block_index_t)};
-      builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
-      return builder.append_runtime_api(call_slot, source_ip, immediates, widths, 3,
-                                        static_cast<annotation_offset_t>(annotation_after_64))
-                 ? 1
-                 : 0;
-    }
-    std::uint8_t handler_slot = 0;
-    if (!fb_jit_cps_call_handler_slot(opcode, &handler_slot)) {
-      return 0;
-    }
-    return builder.append_cps_call(handler_slot, source_ip - trace_start_ip,
-                                   static_cast<annotation_offset_t>(annotation_offset_64))
-               ? 1
-               : 0;
+    return consume_terminator_call(builder, opcode, code, code_bytes, source_ip, trace_start_ip,
+                                   cursor, interpreter_annotations,
+                                   interpreter_annotation_byte_count,
+                                   interpreter_annotation_byte_offset, interpreter_rel_bytes,
+                                   next_block_index, terminal_end_ip);
   }
 
   std::uint8_t slot = 0;
@@ -2562,51 +2768,13 @@ int append_trace_terminator_runtime_api(
   }
 
   std::uint32_t annotation_bytes = 0;
-  switch (opcode) {
-  case kBrTable: {
-    std::uint32_t case_count = 0;
-    if (!read_unsigned_leb(code, cursor, code_bytes, case_count)) {
-      return -1;
+  if (opcode == kBrTable) {
+    const int br_table_status = measure_br_table_annotation(
+        code, code_bytes, cursor, interpreter_annotations, interpreter_annotation_byte_count,
+        interpreter_annotation_byte_offset, interpreter_rel_bytes, annotation_bytes);
+    if (br_table_status <= 0) {
+      return br_table_status;
     }
-    if (case_count > UINT16_MAX || case_count > (kMaxBodyBytes - sizeof(std::uint16_t)) / 4u - 1u) {
-      return 0;
-    }
-    for (std::uint32_t index = 0; index <= case_count; ++index) {
-      std::uint32_t depth = 0;
-      if (!read_unsigned_leb(code, cursor, code_bytes, depth)) {
-        return -1;
-      }
-    }
-    // One target is index u16, stack base u8, and result words u8: four bytes (control_flow.py).
-    // The annotation is u16 label count, then (count + 1) target records of u16, u8, and u8.
-    if (interpreter_annotations == nullptr) {
-      return -1;
-    }
-    const std::uint8_t *target_start =
-        interpreter_annotations + static_cast<std::size_t>(interpreter_annotation_byte_offset) +
-        interpreter_rel_bytes;
-    const std::uint8_t *target_cursor = target_start;
-    const std::uint8_t *target_limit = interpreter_annotations + interpreter_annotation_byte_count;
-    std::uint16_t annotated_count = 0;
-    if (!take_annotation_field(target_cursor, target_limit, annotated_count) ||
-        annotated_count != case_count) {
-      return -1;
-    }
-    for (std::uint32_t index = 0; index <= case_count; ++index) {
-      std::uint16_t target_index = 0;
-      std::uint8_t target_stack_base = 0;
-      std::uint8_t target_result_words = 0;
-      if (!take_annotation_field(target_cursor, target_limit, target_index) ||
-          !take_annotation_field(target_cursor, target_limit, target_stack_base) ||
-          !take_annotation_field(target_cursor, target_limit, target_result_words)) {
-        return -1;
-      }
-    }
-    annotation_bytes = static_cast<std::uint32_t>(target_cursor - target_start);
-    break;
-  }
-  default:
-    break;
   }
 
   const auto annotation_offset_64 =
@@ -2639,6 +2807,346 @@ int append_trace_terminator_runtime_api(
 
 } // namespace
 
+struct trace_compile_state {
+  const jit_wasm_block &block;
+  trace_builder &builder;
+  rpn_codegen &rpn;
+  stack_model &stack;
+  const std::uint8_t *code;
+  code_ip_t end;
+  code_ip_t cursor;
+  const std::uint8_t *annotation_block_start = nullptr;
+  const std::uint8_t *annotation_cursor = nullptr;
+  const std::uint8_t *annotation_limit = nullptr;
+  annotation_offset_t interpreter_rel_bytes = 0;
+
+  void sync_rel() {
+    interpreter_rel_bytes =
+        static_cast<annotation_offset_t>(annotation_cursor - annotation_block_start);
+  }
+
+  bool compute_rel_after(annotation_offset_t &out) const {
+    const auto sum = static_cast<std::uint64_t>(block.interpreter_annotation_byte_offset) +
+                     interpreter_rel_bytes;
+    if (sum > std::numeric_limits<annotation_offset_t>::max()) {
+      return false;
+    }
+    out = static_cast<annotation_offset_t>(sum);
+    return true;
+  }
+
+  int emit_drop_or_select(std::uint8_t opcode, code_ip_t instruction_ip) {
+    std::uint8_t width_field = 0;
+    if (!take_annotation_field(annotation_cursor, annotation_limit, width_field)) {
+      return -1;
+    }
+    sync_rel();
+    if (opcode == kDrop) {
+      stack.pop(width_field);
+      if (!rpn.try_drop(width_field)) {
+        rpn.flush();
+        rpn.emit_add_sp(width_field == 1 ? -4 : -8);
+      }
+      return 1;
+    }
+    rpn.flush();
+    rpn.invalidate_local_base();
+    annotation_offset_t rel_after = 0;
+    if (!compute_rel_after(rel_after)) {
+      return -1;
+    }
+    const std::uint64_t select_width = width_field;
+    const std::uint8_t select_imm_width = 1;
+    return emit_runtime_api(builder, stack, opcode, instruction_ip, &select_width,
+                            &select_imm_width, 1, rel_after, width_field)
+               ? 1
+               : 0;
+  }
+
+  int emit_fc_op(code_ip_t instruction_ip) {
+    std::uint32_t subopcode = 0;
+    if (!read_unsigned_leb(code, cursor, end, subopcode)) {
+      return -1;
+    }
+    assert(subopcode <= 7 || subopcode == kFcMemoryCopy || subopcode == kFcMemoryFill);
+    const int op = 0xFC00 | static_cast<int>(subopcode);
+    std::uint8_t fc_width_field = 0;
+    std::uint8_t fc_subopcode_field = 0;
+    if (!take_annotation_field(annotation_cursor, annotation_limit, fc_width_field) ||
+        !take_annotation_field(annotation_cursor, annotation_limit, fc_subopcode_field)) {
+      return -1;
+    }
+    sync_rel();
+    if (subopcode == kFcMemoryCopy) {
+      std::uint32_t dst = 0;
+      std::uint32_t src = 0;
+      if (!read_unsigned_leb(code, cursor, end, dst) ||
+          !read_unsigned_leb(code, cursor, end, src)) {
+        return -1;
+      }
+      assert(dst == 0 && src == 0);
+    } else if (subopcode == kFcMemoryFill) {
+      std::uint32_t mem = 0;
+      if (!read_unsigned_leb(code, cursor, end, mem)) {
+        return -1;
+      }
+      assert(mem == 0);
+    }
+    annotation_offset_t rel_after = 0;
+    if (!compute_rel_after(rel_after)) {
+      return -1;
+    }
+    const std::uint64_t immediates[2] = {static_cast<std::uint8_t>(cursor - instruction_ip), 0u};
+    const std::uint8_t immediate_widths[2] = {1, 4};
+    const auto immediate_count = subopcode >= kFcMemoryCopy ? 1u : 0u;
+    rpn.flush();
+    rpn.invalidate_local_base();
+    return emit_runtime_api(builder, stack, op, instruction_ip,
+                            immediate_count == 0 ? nullptr : immediates,
+                            immediate_count == 0 ? nullptr : immediate_widths,
+                            static_cast<std::uint8_t>(immediate_count), rel_after, 0)
+               ? 1
+               : 0;
+  }
+
+  int emit_local_op(std::uint8_t opcode, const frame_word_offset_t *local_offsets,
+                    const std::uint8_t *local_types) {
+    std::uint32_t local_idx = 0;
+    if (!read_unsigned_leb(code, cursor, end, local_idx)) {
+      return -1;
+    }
+    std::uint8_t local_width_record = 0;
+    std::uint16_t packed_local_slot = 0;
+    std::uint16_t local_ext = 0;
+    if (!take_annotation_field(annotation_cursor, annotation_limit, local_width_record) ||
+        !take_annotation_field(annotation_cursor, annotation_limit, packed_local_slot) ||
+        (opcode == kLocalGet && (packed_local_slot & 0x4000u) != 0 &&
+         !take_annotation_field(annotation_cursor, annotation_limit, local_ext))) {
+      return -1;
+    }
+    sync_rel();
+    code_offset_t offset = 0;
+    operand_words_t width = 0;
+    std::uint8_t type = 0;
+    local_layout_entry(local_offsets, local_types, block.locals.count, block.locals.total_words,
+                       static_cast<int>(local_idx), offset, width, type);
+    const auto op = static_cast<int>(opcode);
+    if (type == kWasmF64 || type == kWasmI32) {
+      const bool is_f64 = type == kWasmF64;
+      if (op == kLocalGet) {
+        is_f64 ? rpn.push_f64_local(offset) : rpn.push_i32_local(offset);
+        stack.push(width);
+      } else {
+        op == kLocalSet ? stack.pop(width) : stack.top_is(width);
+        is_f64 ? rpn.emit_f64_local_store(offset, op == kLocalTee)
+               : rpn.emit_i32_local_store(offset, op == kLocalTee);
+      }
+      return 1;
+    }
+    const auto local_op =
+        offset > kMaxDisp8LocalBytes ? local_stencil_disp32(op, type) : local_stencil(op, type);
+    const auto encoding =
+        width == 1 ? local_memory_operation::load_narrow : local_memory_operation::load_wide;
+    const auto store_encoding =
+        width == 1 ? local_memory_operation::store_narrow : local_memory_operation::store_wide;
+    rpn.flush();
+    rpn.invalidate_local_base();
+    if (op == kLocalGet) {
+      builder.append_local(local_op, offset, encoding);
+      stack.push(width);
+    } else {
+      op == kLocalSet ? stack.pop(width) : stack.top_is(width);
+      builder.append_local(local_op, offset, store_encoding);
+    }
+    return 1;
+  }
+
+  int emit_const_op(std::uint8_t opcode) {
+    std::uint64_t operand = 0;
+    if (opcode == kI32Const || opcode == kI64Const) {
+      if (!read_signed_leb(code, cursor, end, operand, opcode == kI32Const ? 32u : 64u)) {
+        return -1;
+      }
+      std::uint8_t const_width_field = 0;
+      if (!take_annotation_field(annotation_cursor, annotation_limit, const_width_field)) {
+        return -1;
+      }
+      if (opcode == kI32Const) {
+        const auto flag = const_width_field & 0xC0u;
+        bool ok = false;
+        if (flag == 0x00u) {
+          std::int8_t v = 0;
+          ok = take_annotation_field(annotation_cursor, annotation_limit, v);
+        } else if (flag == 0x40u) {
+          std::int16_t v = 0;
+          ok = take_annotation_field(annotation_cursor, annotation_limit, v);
+        } else {
+          std::int32_t v = 0;
+          ok = take_annotation_field(annotation_cursor, annotation_limit, v);
+        }
+        if (!ok) {
+          return -1;
+        }
+        sync_rel();
+        rpn.push_i32_const(static_cast<std::uint32_t>(operand));
+        stack.push(1);
+      } else {
+        std::int64_t v = 0;
+        if (!take_annotation_field(annotation_cursor, annotation_limit, v)) {
+          return -1;
+        }
+        sync_rel();
+        rpn.push_i64_const(operand);
+        stack.push(2);
+      }
+      return 1;
+    }
+    const auto width = opcode == kF32Const ? 4u : 8u;
+    if (end - cursor < width) {
+      return -1;
+    }
+    for (std::uint32_t byte = 0; byte < width; ++byte) {
+      operand |= static_cast<std::uint64_t>(code[cursor + byte]) << (byte * 8u);
+    }
+    cursor += width;
+    if (opcode == kF64Const) {
+      rpn.push_f64_const(operand);
+      stack.push(2);
+    } else {
+      rpn.push_f32_const(static_cast<std::uint32_t>(operand));
+      stack.push(1);
+    }
+    return 1;
+  }
+
+  bool try_emit_rpn_arithmetic(std::uint8_t opcode) {
+    if (opcode == kI32Eqz) {
+      stack.top_is(1);
+      rpn.emit_i32_eqz();
+    } else if (opcode == kI32Add || opcode == kI32Sub || opcode == kI32Mul || opcode == kI32And ||
+               opcode == kI32Or || opcode == kI32Xor) {
+      stack.binary_to(1, 1);
+      rpn.emit_i32_binop(opcode);
+    } else if (opcode == kI32Shl || opcode == kI32ShrS || opcode == kI32ShrU) {
+      stack.binary_to(1, 1);
+      rpn.emit_i32_shift(opcode);
+    } else if (opcode >= kI32Eq && opcode <= kI32GeU) {
+      stack.binary_to(1, 1);
+      rpn.emit_i32_cmp(opcode);
+    } else if (opcode == kF64Add || opcode == kF64Sub || opcode == kF64Mul || opcode == kF64Div) {
+      const std::uint8_t sse_op = opcode == kF64Add   ? 0x58
+                                  : opcode == kF64Sub ? 0x5C
+                                  : opcode == kF64Mul ? 0x59
+                                                      : 0x5E;
+      stack.binary_to(2, 2);
+      rpn.emit_f64_binop(sse_op);
+    } else if (opcode == kF64Sqrt) {
+      stack.unary(2, 2);
+      rpn.emit_f64_sqrt();
+    } else if (opcode == kF64ConvertI32S || opcode == kF64ConvertI32U) {
+      stack.unary(1, 2);
+      rpn.emit_f64_convert_i32(opcode == kF64ConvertI32S);
+    } else if (opcode >= kF64Eq && opcode <= kF64Ge) {
+      stack.binary_to(2, 1);
+      rpn.emit_f64_cmp(opcode);
+    } else if (opcode == kF64Abs || opcode == kF64Neg) {
+      stack.unary(2, 2);
+      rpn.emit_f64_sign_op(opcode == kF64Neg);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  int emit_fallback_runtime_api(std::uint8_t opcode, code_ip_t instruction_ip, bool &should_break) {
+    const int op = static_cast<int>(opcode);
+    std::uint64_t operand = 0;
+    rpn.flush();
+    rpn.invalidate_local_base();
+    if (opcode == kGlobalGet || opcode == kGlobalSet || opcode == kTableGet ||
+        opcode == kTableSet || opcode == kMemorySize || opcode == kMemoryGrow) {
+      std::uint32_t imm = 0;
+      if (!read_unsigned_leb(code, cursor, end, imm)) {
+        return -1;
+      }
+      if (opcode == kGlobalGet || opcode == kGlobalSet) {
+        std::uint8_t global_width_field = 0;
+        std::uint16_t global_index_field = 0;
+        if (!take_annotation_field(annotation_cursor, annotation_limit, global_width_field) ||
+            !take_annotation_field(annotation_cursor, annotation_limit, global_index_field)) {
+          return -1;
+        }
+        sync_rel();
+      }
+      operand = imm;
+    } else if (opcode >= kI32Load && opcode <= kI64Store32) {
+      std::uint32_t alignment = 0;
+      std::uint32_t offset = 0;
+      if (!read_unsigned_leb(code, cursor, end, alignment) ||
+          !read_unsigned_leb(code, cursor, end, offset)) {
+        return -1;
+      }
+      std::uint8_t memory_width_field = 0;
+      if (!take_annotation_field(annotation_cursor, annotation_limit, memory_width_field)) {
+        return -1;
+      }
+      const auto mem_flag = memory_width_field & 0xC0u;
+      bool mem_ok = true;
+      if (mem_flag == 0x40u) {
+        std::uint16_t off16 = 0;
+        mem_ok = take_annotation_field(annotation_cursor, annotation_limit, off16);
+      } else if (mem_flag != 0x00u) {
+        std::uint32_t off32 = 0;
+        mem_ok = take_annotation_field(annotation_cursor, annotation_limit, off32);
+      }
+      if (!mem_ok) {
+        return -1;
+      }
+      sync_rel();
+      operand = offset;
+    }
+    annotation_offset_t rel_after = 0;
+    if (!compute_rel_after(rel_after)) {
+      return -1;
+    }
+    if (opcode == kUnreachable) {
+      should_break = true;
+      return emit_runtime_api(builder, stack, op, instruction_ip, nullptr, nullptr, 0, rel_after, 0)
+                 ? 1
+                 : 0;
+    }
+    if (opcode_has_attribute(opcode, kOpcodeMemoryAccess)) {
+      const std::uint64_t immediates[2] = {static_cast<std::uint8_t>(cursor - instruction_ip),
+                                           static_cast<std::uint32_t>(operand)};
+      const std::uint8_t immediate_widths[2] = {1, 4};
+      return emit_runtime_api(builder, stack, op, instruction_ip, immediates, immediate_widths, 2,
+                              rel_after, 0)
+                 ? 1
+                 : 0;
+    }
+    std::array<std::uint64_t, 2> runtime_rel{};
+    std::array<std::uint8_t, 2> runtime_rel_widths{};
+    std::uint32_t runtime_rel_count = 0;
+    const auto instruction_width = cursor - instruction_ip;
+    if (op == kGlobalGet || op == kGlobalSet) {
+      runtime_rel[runtime_rel_count] = instruction_width;
+      runtime_rel_widths[runtime_rel_count++] = 1;
+      runtime_rel[runtime_rel_count] = static_cast<std::uint32_t>(operand);
+      runtime_rel_widths[runtime_rel_count++] = 2;
+    } else if (op != kMemorySize && op != kMemoryGrow) {
+      runtime_rel[runtime_rel_count] = instruction_width;
+      runtime_rel_widths[runtime_rel_count++] = 1;
+    }
+    return emit_runtime_api(builder, stack, op, instruction_ip,
+                            runtime_rel_count == 0 ? nullptr : runtime_rel.data(),
+                            runtime_rel_count == 0 ? nullptr : runtime_rel_widths.data(),
+                            static_cast<std::uint8_t>(runtime_rel_count), rel_after,
+                            global_value_width(op, operand, block.global_widths))
+               ? 1
+               : 0;
+  }
+};
+
 int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *output,
                                  code_offset_t output_capacity,
                                  fireball::jit_compile_result *result) {
@@ -2646,76 +3154,52 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
   [[maybe_unused]] const auto code_bytes = block.code.bytes;
   const auto code_offset = block.offset;
   const auto byte_span = block.byte_span;
-  [[maybe_unused]] const auto has_next_pc = block.next_pc != std::numeric_limits<wasm_pc_t>::max();
-  [[maybe_unused]] const auto next_pc = block.next_pc;
-  [[maybe_unused]] const auto head_pc = block.head_pc;
-  [[maybe_unused]] const auto next_annotation_byte_offset =
-      block.next_interpreter_annotation_byte_offset;
-  const auto *interpreter_annotations = block.interpreter_annotations.data;
-  const auto interpreter_annotation_byte_count = block.interpreter_annotations.bytes;
-  const auto interpreter_annotation_byte_offset = block.interpreter_annotation_byte_offset;
-  [[maybe_unused]] const auto &global_widths = block.global_widths;
-  const auto entry_stack_words = block.entry_stack_words;
   const auto *local_offsets =
       reinterpret_cast<const frame_word_offset_t *>(block.locals.offsets.data);
   const auto *local_types = block.locals.types.data;
-  const auto local_count = block.locals.count;
-  const auto local_slot_count = block.locals.total_words;
   assert(code != nullptr && byte_span != 0 && code_offset <= code_bytes &&
          byte_span <= code_bytes - code_offset && output != nullptr && result != nullptr);
   *result = {};
   result->body_end_ip = kNoTraceExitIp;
-  // The caller passes the body scratch of kMaxBodyBytes.
   assert(output_capacity <= kMaxBodyBytes);
 
-  if (local_slot_count > 2 * local_count ||
-      (local_count != 0 && (local_offsets == nullptr || local_types == nullptr))) {
+  if (block.locals.total_words > 2 * block.locals.count ||
+      (block.locals.count != 0 && (local_offsets == nullptr || local_types == nullptr))) {
     return 0;
   }
 
   trace_builder builder{output, output_capacity};
   rpn_codegen rpn{builder};
   stack_model stack{};
-  stack.seed_entry(entry_stack_words);
+  stack.seed_entry(block.entry_stack_words);
   if (!builder.begin_trace()) {
     return 0;
   }
 
-  jit_body_count_t instruction_count = 0;
-  annotation_offset_t interpreter_rel_bytes = 0;
-  // The annotation cursor walks the Interpreter pool from the block start, reading each field the
-  // Interpreter handler reads. interpreter_rel_bytes is the cursor's offset from the block start.
-  const std::uint8_t *annotation_block_start = nullptr;
-  const std::uint8_t *annotation_cursor = nullptr;
-  const std::uint8_t *annotation_limit = nullptr;
-  if (interpreter_annotations != nullptr) {
-    // The loader places the block's annotation start inside its pool.
-    assert(interpreter_annotation_byte_offset <= interpreter_annotation_byte_count);
-    annotation_block_start = interpreter_annotations + interpreter_annotation_byte_offset;
-    annotation_cursor = annotation_block_start;
-    annotation_limit = interpreter_annotations + interpreter_annotation_byte_count;
-  }
-  const auto sync_annotation_rel = [&]() {
-    interpreter_rel_bytes =
-        static_cast<annotation_offset_t>(annotation_cursor - annotation_block_start);
-  };
-  code_ip_t cursor = code_offset;
   const code_ip_t end = code_offset + byte_span;
+  trace_compile_state st{block, builder, rpn, stack, code, end, code_offset};
+  if (block.interpreter_annotations.data != nullptr) {
+    assert(block.interpreter_annotation_byte_offset <= block.interpreter_annotations.bytes);
+    st.annotation_block_start =
+        block.interpreter_annotations.data + block.interpreter_annotation_byte_offset;
+    st.annotation_cursor = st.annotation_block_start;
+    st.annotation_limit = block.interpreter_annotations.data + block.interpreter_annotations.bytes;
+  }
+
+  jit_body_count_t instruction_count = 0;
   auto trace_end = end;
   auto call_exit = false;
-
-  while (cursor < end) {
-    const auto instruction_ip = cursor;
-    const auto opcode = code[cursor++];
+  while (st.cursor < end) {
+    const auto instruction_ip = st.cursor;
+    const auto opcode = code[st.cursor++];
     if (opcode == kCall || opcode == kCallIndirect) {
-      // Keep the call itself and the remainder of this block for Interpreter CPS.
       trace_end = instruction_ip;
       call_exit = true;
       break;
     }
     if (opcode == kBlock || opcode == kLoop) {
       [[maybe_unused]] std::uint64_t block_type = 0;
-      if (!read_signed_leb(code, cursor, end, block_type, 33u)) {
+      if (!read_signed_leb(code, st.cursor, end, block_type, 33u)) {
         return -1;
       }
       continue;
@@ -2731,348 +3215,34 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       continue;
     }
 
-    int op = static_cast<int>(opcode);
-    std::uint64_t operand = 0;
-
+    int step = 1;
+    bool should_break = false;
     if (opcode == kDrop || opcode == kSelect) {
-      std::uint8_t operand_width_field = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, operand_width_field)) {
-        return -1;
-      }
-      sync_annotation_rel();
-      if (opcode == kDrop) {
-        stack.pop(operand_width_field);
-        if (!rpn.try_drop(operand_width_field)) {
-          rpn.flush();
-          rpn.emit_add_sp(operand_width_field == 1 ? -4 : -8);
-        }
-        continue;
-      }
-      rpn.flush();
-      rpn.invalidate_local_base();
-      const auto annotation_offset_64 =
-          static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-      if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max()) {
-        return -1;
-      }
-      const std::uint64_t select_width = operand_width_field;
-      const std::uint8_t select_imm_width = 1;
-      if (!emit_runtime_api(builder, stack, op, instruction_ip, &select_width, &select_imm_width,
-                            1, static_cast<annotation_offset_t>(annotation_offset_64),
-                            operand_width_field)) {
-        return 0;
-      }
-      continue;
+      step = st.emit_drop_or_select(opcode, instruction_ip);
+    } else if (opcode == kFcPrefix) {
+      step = st.emit_fc_op(instruction_ip);
+    } else if (opcode == kLocalGet || opcode == kLocalSet || opcode == kLocalTee) {
+      step = st.emit_local_op(opcode, local_offsets, local_types);
+    } else if (opcode == kI32Const || opcode == kI64Const || opcode == kF32Const ||
+               opcode == kF64Const) {
+      step = st.emit_const_op(opcode);
+    } else if (!st.try_emit_rpn_arithmetic(opcode)) {
+      step = st.emit_fallback_runtime_api(opcode, instruction_ip, should_break);
     }
-
-    if (opcode == kFcPrefix) {
-      std::uint32_t subopcode = 0;
-      if (!read_unsigned_leb(code, cursor, end, subopcode)) {
-        return -1;
-      }
-      assert(subopcode <= 7 || subopcode == kFcMemoryCopy || subopcode == kFcMemoryFill);
-      op = 0xFC00 | static_cast<int>(subopcode);
-      std::uint8_t fc_width_field = 0;
-      std::uint8_t fc_subopcode_field = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, fc_width_field) ||
-          !take_annotation_field(annotation_cursor, annotation_limit, fc_subopcode_field)) {
-        return -1;
-      }
-      sync_annotation_rel();
-      if (subopcode == kFcMemoryCopy) {
-        std::uint32_t destination_memory = 0;
-        std::uint32_t source_memory = 0;
-        if (!read_unsigned_leb(code, cursor, end, destination_memory) ||
-            !read_unsigned_leb(code, cursor, end, source_memory)) {
-          return -1;
-        }
-        assert(destination_memory == 0 && source_memory == 0);
-      } else if (subopcode == kFcMemoryFill) {
-        std::uint32_t memory_index = 0;
-        if (!read_unsigned_leb(code, cursor, end, memory_index)) {
-          return -1;
-        }
-        assert(memory_index == 0);
-      }
-      const auto annotation_offset_64 =
-          static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-      if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max()) {
-        return -1;
-      }
-      const std::uint64_t immediates[2] = {static_cast<std::uint8_t>(cursor - instruction_ip), 0u};
-      const std::uint8_t immediate_widths[2] = {1, 4};
-      const auto immediate_count = subopcode >= kFcMemoryCopy ? 1u : 0u;
-      rpn.flush();
-      rpn.invalidate_local_base();
-      if (!emit_runtime_api(builder, stack, op, instruction_ip,
-                            immediate_count == 0 ? nullptr : immediates,
-                            immediate_count == 0 ? nullptr : immediate_widths,
-                            static_cast<std::uint8_t>(immediate_count),
-                            static_cast<annotation_offset_t>(annotation_offset_64), 0)) {
-        return 0;
-      }
-      continue;
+    if (step != 1) {
+      return step;
     }
-
-    if (opcode == kLocalGet || opcode == kLocalSet || opcode == kLocalTee) {
-      std::uint32_t local_idx = 0;
-      if (!read_unsigned_leb(code, cursor, end, local_idx)) {
-        return -1;
-      }
-      std::uint8_t local_width_record = 0;
-      std::uint16_t local_frame_offset = 0;
-      std::uint8_t local_width = 0;
-      std::uint16_t local_ext = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, local_width_record) ||
-          !take_annotation_field(annotation_cursor, annotation_limit, local_frame_offset) ||
-          !take_annotation_field(annotation_cursor, annotation_limit, local_width) ||
-          (opcode != kLocalTee &&
-           !take_annotation_field(annotation_cursor, annotation_limit, local_ext))) {
-        return -1;
-      }
-      sync_annotation_rel();
-      code_offset_t offset = 0;
-      operand_words_t width = 0;
-      std::uint8_t type = 0;
-      local_layout_entry(local_offsets, local_types, local_count, local_slot_count,
-                         static_cast<int>(local_idx), offset, width, type);
-      const auto local_op =
-          offset > kMaxDisp8LocalBytes ? local_stencil_disp32(op, type) : local_stencil(op, type);
-      const auto encoding =
-          width == 1 ? local_memory_operation::load_narrow : local_memory_operation::load_wide;
-      const auto store_encoding =
-          width == 1 ? local_memory_operation::store_narrow : local_memory_operation::store_wide;
-      if (type == kWasmF64) {
-        if (op == kLocalGet) {
-          rpn.push_f64_local(offset);
-          stack.push(width);
-        } else if (op == kLocalSet) {
-          stack.pop(width);
-          rpn.emit_f64_local_store(offset, false);
-        } else {
-          stack.top_is(width);
-          rpn.emit_f64_local_store(offset, true);
-        }
-        continue;
-      }
-      if (type == kWasmI32) {
-        if (op == kLocalGet) {
-          rpn.push_i32_local(offset);
-          stack.push(width);
-        } else if (op == kLocalSet) {
-          stack.pop(width);
-          rpn.emit_i32_local_store(offset, false);
-        } else {
-          stack.top_is(width);
-          rpn.emit_i32_local_store(offset, true);
-        }
-        continue;
-      }
-      rpn.flush();
-      rpn.invalidate_local_base();
-      if (op == kLocalGet) {
-        builder.append_local(local_op, offset, encoding);
-        stack.push(width);
-      } else if (op == kLocalSet) {
-        stack.pop(width);
-        builder.append_local(local_op, offset, store_encoding);
-      } else {
-        stack.top_is(width);
-        builder.append_local(local_op, offset, store_encoding);
-      }
-      continue;
-    }
-
-    if (opcode == kI32Const || opcode == kI64Const) {
-      if (!read_signed_leb(code, cursor, end, operand, opcode == kI32Const ? 32u : 64u)) {
-        return -1;
-      }
-      std::uint8_t const_width_field = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, const_width_field)) {
-        return -1;
-      }
-      if (opcode == kI32Const) {
-        std::int32_t const_value_field = 0;
-        if (!take_annotation_field(annotation_cursor, annotation_limit, const_value_field)) {
-          return -1;
-        }
-      } else {
-        std::int64_t const_value_field = 0;
-        if (!take_annotation_field(annotation_cursor, annotation_limit, const_value_field)) {
-          return -1;
-        }
-      }
-      sync_annotation_rel();
-      if (opcode == kI32Const) {
-        rpn.push_i32_const(static_cast<std::uint32_t>(operand));
-        stack.push(1);
-      } else {
-        rpn.push_i64_const(operand);
-        stack.push(2);
-      }
-      continue;
-    }
-
-    if (opcode == kF32Const || opcode == kF64Const) {
-      const auto width = opcode == kF32Const ? 4u : 8u;
-      if (end - cursor < width) {
-        return -1;
-      }
-      for (std::uint32_t byte = 0; byte < width; ++byte) {
-        operand |= static_cast<std::uint64_t>(code[cursor + byte]) << (byte * 8u);
-      }
-      cursor += width;
-      if (opcode == kF64Const) {
-        rpn.push_f64_const(operand);
-        stack.push(2);
-      } else {
-        rpn.push_f32_const(static_cast<std::uint32_t>(operand));
-        stack.push(1);
-      }
-      continue;
-    }
-
-    if (opcode == kI32Eqz) {
-      stack.top_is(1);
-      rpn.emit_i32_eqz();
-      continue;
-    }
-    if (opcode == kI32Add || opcode == kI32Sub || opcode == kI32Mul || opcode == kI32And ||
-        opcode == kI32Or || opcode == kI32Xor) {
-      stack.binary_to(1, 1);
-      rpn.emit_i32_binop(opcode);
-      continue;
-    }
-    if (opcode == kI32Shl || opcode == kI32ShrS || opcode == kI32ShrU) {
-      stack.binary_to(1, 1);
-      rpn.emit_i32_shift(opcode);
-      continue;
-    }
-    if (opcode >= kI32Eq && opcode <= kI32GeU) {
-      stack.binary_to(1, 1);
-      rpn.emit_i32_cmp(opcode);
-      continue;
-    }
-
-    if (opcode == kF64Add || opcode == kF64Sub || opcode == kF64Mul || opcode == kF64Div) {
-      const std::uint8_t sse_op = opcode == kF64Add   ? 0x58
-                                  : opcode == kF64Sub ? 0x5C
-                                  : opcode == kF64Mul ? 0x59
-                                                      : 0x5E;
-      stack.binary_to(2, 2);
-      rpn.emit_f64_binop(sse_op);
-      continue;
-    }
-    if (opcode == kF64Sqrt) {
-      stack.unary(2, 2);
-      rpn.emit_f64_sqrt();
-      continue;
-    }
-    if (opcode == kF64ConvertI32S || opcode == kF64ConvertI32U) {
-      stack.unary(1, 2);
-      rpn.emit_f64_convert_i32(opcode == kF64ConvertI32S);
-      continue;
-    }
-    if (opcode >= kF64Eq && opcode <= kF64Ge) {
-      stack.binary_to(2, 1);
-      rpn.emit_f64_cmp(opcode);
-      continue;
-    }
-
-    if (opcode == kF64Abs || opcode == kF64Neg) {
-      stack.unary(2, 2);
-      rpn.emit_f64_sign_op(opcode == kF64Neg);
-      continue;
-    }
-
-    rpn.flush();
-    rpn.invalidate_local_base();
-
-    if (opcode == kGlobalGet || opcode == kGlobalSet || opcode == kTableGet ||
-        opcode == kTableSet || opcode == kMemorySize || opcode == kMemoryGrow) {
-      std::uint32_t imm = 0;
-      if (!read_unsigned_leb(code, cursor, end, imm)) {
-        return -1;
-      }
-      if (opcode == kGlobalGet || opcode == kGlobalSet) {
-        std::uint8_t global_width_field = 0;
-        std::uint16_t global_index_field = 0;
-        if (!take_annotation_field(annotation_cursor, annotation_limit, global_width_field) ||
-            !take_annotation_field(annotation_cursor, annotation_limit, global_index_field)) {
-          return -1;
-        }
-        sync_annotation_rel();
-      }
-      operand = imm;
-    } else if (opcode >= kI32Load && opcode <= kI64Store32) {
-      std::uint32_t alignment = 0;
-      std::uint32_t offset = 0;
-      if (!read_unsigned_leb(code, cursor, end, alignment) ||
-          !read_unsigned_leb(code, cursor, end, offset)) {
-        return -1;
-      }
-      std::uint8_t memory_width_field = 0;
-      std::uint32_t memory_offset_field = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, memory_width_field) ||
-          !take_annotation_field(annotation_cursor, annotation_limit, memory_offset_field)) {
-        return -1;
-      }
-      sync_annotation_rel();
-      operand = offset;
-    }
-
-    const auto annotation_offset_64 =
-        static_cast<std::uint64_t>(interpreter_annotation_byte_offset) + interpreter_rel_bytes;
-    if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max()) {
-      return -1;
-    }
-    const auto interpreter_rel_after = static_cast<annotation_offset_t>(annotation_offset_64);
-    if (opcode == kUnreachable) {
-      if (!emit_runtime_api(builder, stack, op, instruction_ip, nullptr, nullptr, 0,
-                            interpreter_rel_after, 0)) {
-        return 0;
-      }
+    if (should_break) {
       break;
     }
-    if (opcode_has_attribute(opcode, kOpcodeMemoryAccess)) {
-      const auto instruction_width = static_cast<std::uint8_t>(cursor - instruction_ip);
-      const std::uint64_t immediates[2] = {instruction_width, static_cast<std::uint32_t>(operand)};
-      const std::uint8_t immediate_widths[2] = {1, 4};
-      if (!emit_runtime_api(builder, stack, op, instruction_ip, immediates, immediate_widths, 2,
-                            interpreter_rel_after, 0)) {
-        return 0;
-      }
-      continue;
-    }
-    std::array<std::uint64_t, 2> runtime_rel{};
-    std::array<std::uint8_t, 2> runtime_rel_widths{};
-    std::uint32_t runtime_rel_count = 0;
-    const auto instruction_width = cursor - instruction_ip;
-    if (op == kGlobalGet || op == kGlobalSet) {
-      runtime_rel[runtime_rel_count] = instruction_width;
-      runtime_rel_widths[runtime_rel_count++] = 1;
-      runtime_rel[runtime_rel_count] = static_cast<std::uint32_t>(operand);
-      runtime_rel_widths[runtime_rel_count++] = 2;
-    } else if (op != kMemorySize && op != kMemoryGrow) {
-      runtime_rel[runtime_rel_count] = instruction_width;
-      runtime_rel_widths[runtime_rel_count++] = 1;
-    }
-    if (!emit_runtime_api(builder, stack, op, instruction_ip,
-                          runtime_rel_count == 0 ? nullptr : runtime_rel.data(),
-                          runtime_rel_count == 0 ? nullptr : runtime_rel_widths.data(),
-                          static_cast<std::uint8_t>(runtime_rel_count), interpreter_rel_after,
-                          global_value_width(op, operand, global_widths))) {
-      return 0;
-    }
   }
-  // The scanner consumes the whole block, or the block ends in a call exit.
+
   const bool defer_branch_flush =
-      !call_exit && trace_end < code_bytes &&
-      (code[trace_end] == kIf || code[trace_end] == kBrIf);
+      !call_exit && trace_end < code_bytes && (code[trace_end] == kIf || code[trace_end] == kBrIf);
   if (!defer_branch_flush) {
     rpn.flush();
   }
-  assert(cursor == end || call_exit || builder.body_size != 0);
+  assert(st.cursor == end || call_exit || builder.body_size != 0);
   if (instruction_count == 0 && !call_exit) {
     return 0;
   }
@@ -3081,11 +3251,13 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
   block_index_t fallthrough_block_index = FIREBALL_INVALID_BLOCK_INDEX;
   bool consumed = false;
   const auto terminator_status = append_trace_terminator_runtime_api(
-      builder, code, code_bytes, trace_end, code_offset, interpreter_annotations,
-      interpreter_annotation_byte_count, interpreter_annotation_byte_offset, interpreter_rel_bytes,
-      stack, head_pc, has_next_pc != 0, next_pc, next_annotation_byte_offset,
-      block.next_block_index, block.loops_to_block_index, taken_block_index,
-      fallthrough_block_index, consumed, terminal_end_ip);
+      builder, code, code_bytes, trace_end, code_offset, block.interpreter_annotations.data,
+      block.interpreter_annotations.bytes, block.interpreter_annotation_byte_offset,
+      st.interpreter_rel_bytes, stack, block.head_pc,
+      block.next_pc != std::numeric_limits<wasm_pc_t>::max(), block.next_pc,
+      block.next_interpreter_annotation_byte_offset, block.next_block_index,
+      block.loops_to_block_index, taken_block_index, fallthrough_block_index, consumed,
+      terminal_end_ip);
   if (terminator_status != 1) {
     return terminator_status;
   }
@@ -3099,7 +3271,7 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
   }
   const auto status = finish_trace(builder, stack, result);
   if (status == 1) {
-    result->interpreter_rel_bytes = interpreter_rel_bytes;
+    result->interpreter_rel_bytes = st.interpreter_rel_bytes;
     result->consumed_terminator = consumed;
     if (call_exit || terminal_end_ip != trace_end) {
       result->body_end_ip = terminal_end_ip;
@@ -3109,8 +3281,7 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
       result->exit_kind = FB_NATIVE_JIT_TRACE_BRANCH;
       result->taken_block_index = taken_block_index;
       result->fallthrough_block_index = fallthrough_block_index;
-    } else if (consumed ||
-               builder.branch_exit == trace_builder::branch_exit_kind::context_chain) {
+    } else if (consumed || builder.branch_exit == trace_builder::branch_exit_kind::context_chain) {
       // Consumed branches and call/return context chains return via fb_common_trace_entry.
       result->exit_kind = FB_NATIVE_JIT_TRACE_NORMAL;
     } else if (call_exit || terminal_end_ip != trace_end) {

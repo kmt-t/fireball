@@ -6,6 +6,7 @@ Conforms to docs/components/tier3_plugins/benchmarks/aobench_spec.md (BENCHMARK-
 
 from __future__ import annotations
 
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -36,10 +37,18 @@ from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
 
 
-def run_aobench(debug: bool = False) -> dict[str, int | float]:
+def run_aobench(
+    debug: bool = False,
+    *,
+    warmup: int = 1,
+    repeats: int = 5,
+    yield_threshold: int = 0xFFFF_FFFF,
+) -> dict[str, int | float]:
     WIDTH = 32
     HEIGHT = 16
     AO_SAMPLES = 4
+    assert warmup >= 0 and repeats > 0
+    assert 1 <= yield_threshold <= 0xFFFF_FFFF
 
     wasm_path = Path(__file__).resolve().parent / "aobench.wasm"
     with open(wasm_path, "rb") as f:
@@ -77,12 +86,22 @@ def run_aobench(debug: bool = False) -> dict[str, int | float]:
     interp_native = NativeInterpreter.with_module_allocator(
         module,
         InterpreterBindings.with_memory_and_functions(wasi_native.guest_memory, funcs_native),
+        yield_threshold=yield_threshold,
     )
-    t0_native = time.perf_counter()
-    interp_native.call(main_fn, [WIDTH, HEIGHT]).unwrap()
-    t1_native = time.perf_counter()
-    native_output = sysv_native.transport.drain_output().decode("utf-8", errors="replace")
-    native_time_ms = (t1_native - t0_native) * 1000
+    native_samples_ms: list[float] = []
+    native_output = ""
+    for iteration in range(warmup + repeats):
+        t0_native = time.perf_counter()
+        interp_native.call(main_fn, [WIDTH, HEIGHT]).unwrap()
+        t1_native = time.perf_counter()
+        frame = sysv_native.transport.drain_output().decode("utf-8", errors="replace")
+        if iteration == 0:
+            native_output = frame
+        else:
+            assert frame == native_output
+        if iteration >= warmup:
+            native_samples_ms.append((t1_native - t0_native) * 1000)
+    native_time_ms = statistics.median(native_samples_ms)
 
     hit_pixels = sum(1 for ch in native_output if ch in (".", ":", "+", "#", "@"))
     total_rays = (WIDTH * HEIGHT) + (hit_pixels * AO_SAMPLES)
@@ -103,13 +122,25 @@ def run_aobench(debug: bool = False) -> dict[str, int | float]:
         InterpreterBindings.with_memory_and_functions(wasi_ctx_t3.guest_memory, funcs_t3),
         bump_allocator=runtime_engine.bump_allocator,
         execution_plugin=jit_runtime,
+        yield_threshold=yield_threshold,
     )
 
-    t0_t3 = time.perf_counter()
-    interp_t3.call(main_fn, [WIDTH, HEIGHT]).unwrap()
-    t1_t3 = time.perf_counter()
-    render_output_t3 = sysv_t3.transport.drain_output().decode("utf-8", errors="replace")
-    t3_time_ms = (t1_t3 - t0_t3) * 1000
+    t3_samples_ms: list[float] = []
+    render_output_t3 = ""
+    for iteration in range(warmup + repeats):
+        if iteration == warmup:
+            runtime_engine.idle_hook()
+        t0_t3 = time.perf_counter()
+        interp_t3.call(main_fn, [WIDTH, HEIGHT]).unwrap()
+        t1_t3 = time.perf_counter()
+        frame = sysv_t3.transport.drain_output().decode("utf-8", errors="replace")
+        if iteration == 0:
+            render_output_t3 = frame
+        else:
+            assert frame == render_output_t3
+        if iteration >= warmup:
+            t3_samples_ms.append((t1_t3 - t0_t3) * 1000)
+    t3_time_ms = statistics.median(t3_samples_ms)
     t3_rays_per_sec = total_rays / (t3_time_ms / 1000.0) if t3_time_ms > 0 else 0
     speedup_ratio = native_time_ms / t3_time_ms if t3_time_ms > 0 else 1.0
 

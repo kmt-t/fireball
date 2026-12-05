@@ -15,7 +15,13 @@ $sdkVer = Get-ChildItem "$sdkRoot\Include" | Select-Object -Last 1 -ExpandProper
 $nativeBuildDir = Join-Path $env:TEMP "fireball-pysim-native"
 New-Item -ItemType Directory -Force -Path $nativeBuildDir | Out-Null
 $sourceCxx = Join-Path $scriptDir "native_interpreter.cxx"
-$nativeSources = @($sourceCxx, (Join-Path $scriptDir "native_wasm_operations.cxx"))
+$nativeSources = @(
+    $sourceCxx,
+    (Join-Path $scriptDir "native_cps_handlers.cxx"),
+    (Join-Path $scriptDir "native_rpn_interpreter.cxx"),
+    (Join-Path $scriptDir "native_runtime_helpers.cxx"),
+    (Join-Path $scriptDir "native_runtime_apis.cxx")
+)
 $measurementFlags = @()
 $pythonPackageDir = Join-Path $projectRoot "experiments\pysim\tier2_runtime\interpreter"
 $outputDll = Join-Path $nativeBuildDir "native_interpreter.dll"

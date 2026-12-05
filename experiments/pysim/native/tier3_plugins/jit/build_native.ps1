@@ -44,7 +44,8 @@ $runtimeSources = @($runtimeSourceCpp)
 $measurementFlags = @()
 $profilingSourceCpp = Join-Path $nativeSourceDir "profiling.cxx"
 $runtimeApisSourceCpp = Join-Path $nativeSourceDir "jit_runtime_apis.cxx"
-$operationsSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_wasm_operations.cxx"
+$runtimeHelpersSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_helpers.cxx"
+$operationsSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_apis.cxx"
 $generatedDll = Join-Path $nativeBuildDir "trace_compiler.dll"
 
 $commonConfig = & uv run --offline --no-sync --python $uvPython python -c 'import config; names=(''JIT_CACHE_REGION_BYTES'', ''JIT_CACHE_COMMON_CODE_BYTES'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES'', ''JIT_HISTORY_CAPACITY'', ''JIT_COMPILE_QUEUE_CAPACITY'', ''JIT_CARD_SHIFT'', ''JIT_CACHE_BANK_CAPACITY_BYTES'', ''JIT_CACHE_ACTIVE_OFFSET_BYTES'', ''JIT_CACHE_WARM_OFFSET_BYTES'', ''JIT_CACHE_OLDEST_OFFSET_BYTES'', ''FB_CONF_JIT_AGING_STEP_UNITS'', ''FB_CONF_JIT_AGING_STEP_SCAN_BYTES''); print(" ".join("/D"+(name if name.startswith("FB_CONF_") else "FB_CONF_"+name)+"="+str(getattr(config,name)) for name in names))'
@@ -113,7 +114,7 @@ if ($QA) {
     "-I$sdkRoot\Include\$sdkVer\ucrt" `
     "-I$sdkRoot\Include\$sdkVer\shared" `
     "-I$sdkRoot\Include\$sdkVer\um" `
-    @commonDefines @measurementFlags $sourceCpp $commonSourceCpp $memorySourceCpp @runtimeSources $profilingSourceCpp $runtimeApisSourceCpp $operationsSourceCpp `
+    @commonDefines @measurementFlags $sourceCpp $commonSourceCpp $memorySourceCpp @runtimeSources $profilingSourceCpp $runtimeApisSourceCpp $runtimeHelpersSourceCpp $operationsSourceCpp `
     /Fe:$generatedDll `
     /link @linkerArgs
 if ($LASTEXITCODE -ne 0) { throw "clang-cl compile failed" }

@@ -94,10 +94,10 @@ def _loader_block(wat_body: str, result: str = "", params: str = "", locals_decl
 
 
 def _invoke_loader_block(module, block, trace, ctx) -> int:
-    """Run a loader trace on the shared context; ctx.code is the module code and ctx.ip the head."""
+    """Run a loader trace on the shared context; ctx.current_code is the module code and ctx.ip the head."""
     code = (ctypes.c_uint8 * len(module.source)).from_buffer_copy(module.source)
-    ctx.code = ctypes.addressof(code)
-    ctx.code_size = len(module.source)
+    ctx.current_code = ctypes.addressof(code)
+    ctx.current_code_size = len(module.source)
     ctx.ip = block.head_pc
     return trace.invoke(ctx)
 
@@ -112,20 +112,20 @@ def _call_trace(trace: JITTrace, context, local_words, stack_words, sp_index: in
     from tier2_runtime.abi.native_stack_abi import NativeCallFrameStack
     from tier2_runtime.wasm.module import BasicBlock
 
-    context.local_base = ctypes.addressof(local_words)
+    context.current_local_base = ctypes.addressof(local_words)
     keepalive = []
     if not context.call_stack:
         dummy_code = (ctypes.c_uint8 * 1)(0x0B)
-        if not context.code:
-            context.code = ctypes.addressof(dummy_code)
-            context.code_size = 1
+        if not context.current_code:
+            context.current_code = ctypes.addressof(dummy_code)
+            context.current_code_size = 1
         sentinel_block = BasicBlock(head_pc=0, func_index=0, byte_span=1)
         sentinel_module = ModuleExecutionViewNative()
         sentinel_module.blocks = ctypes.addressof(sentinel_block)
         sentinel_module.block_count = 1
         sentinel_fn = FunctionExecutionViewNative()
-        sentinel_fn.code = context.code
-        sentinel_fn.code_size = context.code_size
+        sentinel_fn.code = context.current_code
+        sentinel_fn.code_size = context.current_code_size
         sentinel_fn.module_view = ctypes.addressof(sentinel_module)
         call_frames = NativeCallFrameStack(1)
         call_frames.push_back(
@@ -136,13 +136,13 @@ def _call_trace(trace: JITTrace, context, local_words, stack_words, sp_index: in
                 return_ip=0xFFFF_FFFF,
                 boundary_next_pc=0xFFFF_FFFF,
                 boundary_loops_to=0xFFFF_FFFF,
-                return_block_index=0xFFFF,
+                return_block=0,
             )
         )
         context.call_stack = call_frames.address
         context.call_frame_base = call_frames.frame_address(0)
         keepalive.extend((dummy_code, sentinel_block, sentinel_module, sentinel_fn, call_frames))
-    code_address = int(context.code or 0)
+    code_address = int(context.current_code or 0)
     ip = ctypes.c_void_p(code_address + int(context.ip))
     stack_address = ctypes.addressof(stack_words) + sp_index * ctypes.sizeof(ctypes.c_uint32)
     body_address = trace.raw_addr
@@ -328,7 +328,9 @@ def test_hybrid_interpreter_to_jit_trace_elevation():
     wasm_bytes = wat_to_wasm(wat)
     engine = make_runtime_engine()
     mod = engine.load_wasm(wasm_bytes)
-    loop_pc = next(block.head_pc for block in instruction_blocks(mod) if block.loops_to is not None)
+    loop_pc = next(
+        block.head_pc for block in instruction_blocks(mod) if block.loops_to_block_index is not None
+    )
     results = engine.call(Interpreter(mod, yield_threshold=3), 0, [5]).unwrap()
     assert results[0] == 15
     # Each iteration enters the trace; Interpreter CPS counts the backedges
@@ -774,3 +776,52 @@ def test_trace_generated_size_is_variable_and_uses_compact_header():
         assert bytes(source_header) == trace.header.pack()
         sizes.append(trace.size_bytes)
     assert sizes[0] != 64 and sizes[1] != 64 and sizes[0] != sizes[1]
+
+
+def test_trace_compiler_nested_i32_multi_gp_rpn():
+    """Nested i32 expressions keep multiple live GP results without flushing mid-expression."""
+    # Deeply nested i32 expression requiring >3 live GP values simultaneously:
+    # ((a + 1) * (b + 2)) + (((c + 3) - (d + 4)) ^ ((e & 7) | (f << 1)))
+    body = (
+        "(local.get 0) (i32.const 1) (i32.add) "
+        "(local.get 1) (i32.const 2) (i32.add) (i32.mul) "
+        "(local.get 2) (i32.const 3) (i32.add) "
+        "(local.get 3) (i32.const 4) (i32.add) (i32.sub) "
+        "(local.get 4) (i32.const 7) (i32.and) "
+        "(local.get 5) (i32.const 1) (i32.shl) (i32.or) "
+        "(i32.xor) (i32.add) "
+        "(i32.const 0) (i32.gt_s) (i32.eqz) (local.set 6)"
+    )
+    module, block, trace = _loader_block(
+        body,
+        params="(param i32 i32 i32 i32 i32 i32)",
+        locals_decl="(local i32)",
+    )
+    ctx = ExecutionContext()
+    a, b, c, d, e, f = 10, 20, 30, 5, 13, 6
+    extended = ctx.local_stack.extend((a, b, c, d, e, f, 0))
+    assert extended
+    _invoke_loader_block(module, block, trace, ctx)
+    expr = ((a + 1) * (b + 2)) + (((c + 3) - (d + 4)) ^ ((e & 7) | (f << 1)))
+    assert ctx.local_stack[6] == (1 if expr <= 0 else 0)
+
+    # Also verify non-rax GP register survives f64.convert_i32_s and local.set.
+    body_f64 = (
+        "(local.get 0) (i32.const 1) (i32.add) "
+        "(local.get 1) (i32.const 2) (i32.add) "
+        "(f64.convert_i32_s) (local.set 2) (local.set 3)"
+    )
+    module2, block2, trace2 = _loader_block(
+        body_f64,
+        params="(param i32 i32)",
+        locals_decl="(local f64 i32)",
+    )
+    import struct
+
+    ctx2 = ExecutionContext()
+    extended2 = ctx2.local_stack.extend((7, (-9) & 0xFFFF_FFFF, 0, 0, 0))
+    assert extended2
+    _invoke_loader_block(module2, block2, trace2, ctx2)
+    f64_val = struct.unpack("<d", struct.pack("<II", ctx2.local_stack[2], ctx2.local_stack[3]))[0]
+    assert f64_val == -7.0
+    assert ctx2.local_stack[4] == 8

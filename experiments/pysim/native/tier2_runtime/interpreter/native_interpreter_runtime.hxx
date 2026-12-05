@@ -16,7 +16,8 @@ using dispatch_input_t =
  * @return ABI呼び出しの成功を示す1。WASMの終了状態はresultへ格納する。
  * @details 計測を含む具体的な組合せは実装モジュールで明示的に生成する。
  */
-template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger = void, typename ResultType = fb_native_result>
+template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger = void,
+          typename ResultType = fb_native_result>
 int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, ResultType *result);
 
 /**

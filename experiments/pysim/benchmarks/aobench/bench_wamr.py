@@ -8,9 +8,15 @@ import hashlib
 import json
 import os
 import statistics
+import sys
 import time
 from pathlib import Path
 from typing import TypedDict
+
+_BENCH_DIR = Path(__file__).resolve().parents[1]
+if str(_BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(_BENCH_DIR))
+from _bootstrap import PerfStatControl
 
 
 class WamrMeasurement(TypedDict):
@@ -95,9 +101,12 @@ def measure(
     warmup: int,
     repeats: int,
     height_override: int | None = None,
+    perf_control_fifo: str | None = None,
+    perf_ack_fifo: str | None = None,
 ) -> WamrMeasurement:
     """Exclude init/load/instantiate and output verification from guest call timing."""
     assert width > 0 and warmup > 0 and repeats > 0
+    perf_stat = PerfStatControl(perf_control_fifo, perf_ack_fifo)
     height = width * 9 // 16 if height_override is None else height_override
     assert height > 0
     wasm_path = Path(__file__).with_name("aobench.wasm")
@@ -127,9 +136,13 @@ def measure(
             os.ftruncate(output_fd, 0)
             os.lseek(output_fd, 0, os.SEEK_SET)
             arguments = (ctypes.c_uint32 * 2)(width, height)
+            if frame_index >= warmup:
+                perf_stat.set_enabled(True)
             started = time.perf_counter_ns()
             succeeded = library.wasm_runtime_call_wasm(exec_env, function, 2, arguments)
             elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+            if frame_index >= warmup:
+                perf_stat.set_enabled(False)
             assert succeeded, library.wasm_runtime_get_exception(instance)
             frame_bytes = (width + 1) * height
             assert arguments[0] == frame_bytes
@@ -170,5 +183,19 @@ if __name__ == "__main__":
     parser.add_argument("--height", type=int)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=7)
+    parser.add_argument("--perf-control-fifo")
+    parser.add_argument("--perf-ack-fifo")
     args = parser.parse_args()
-    print(json.dumps(measure(args.library, args.width, args.warmup, args.repeats, args.height)))
+    print(
+        json.dumps(
+            measure(
+                args.library,
+                args.width,
+                args.warmup,
+                args.repeats,
+                args.height,
+                args.perf_control_fifo,
+                args.perf_ack_fifo,
+            )
+        )
+    )

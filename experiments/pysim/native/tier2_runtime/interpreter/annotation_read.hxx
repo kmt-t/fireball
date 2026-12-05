@@ -1,5 +1,5 @@
-// Field readers of the Interpreter annotation pool. Handlers and the JIT trace compiler read the same
-// annotation fields through these primitives, so a field's size is fixed by its reader.
+// Field readers of the Interpreter annotation pool. Handlers and the JIT trace compiler read the
+// same annotation fields through these primitives, so a field's size is fixed by its reader.
 #pragma once
 
 #include <cstdint>
@@ -23,6 +23,11 @@ inline std::uint16_t read_u16(const std::uint8_t *&rel) { return read_fixed<std:
 
 /** @brief Reads one little-endian u32 annotation field and advances the cursor past it. */
 inline std::uint32_t read_u32(const std::uint8_t *&rel) { return read_fixed<std::uint32_t>(rel); }
+
+/** @brief Reads one little-endian i16 annotation field and advances the cursor past it. */
+inline std::int16_t read_s16(const std::uint8_t *&rel) {
+  return static_cast<std::int16_t>(read_u16(rel));
+}
 
 /** @brief Reads one little-endian i32 annotation field and advances the cursor past it. */
 inline std::int32_t read_s32(const std::uint8_t *&rel) {

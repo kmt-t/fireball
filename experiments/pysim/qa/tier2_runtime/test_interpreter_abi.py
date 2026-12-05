@@ -28,31 +28,34 @@ def _resolve_two_result_block(start: int) -> tuple[bool, int, int, int]:
 
 
 def test_native_layout_matches_x64_jit_context():
-    assert ctypes.sizeof(ExecutionContextABI) == 152
-    assert ExecutionContextABI.ip.offset == 0x00
-    assert ExecutionContextABI.stack_base.offset == 0x08
-    assert ExecutionContextABI.stack_pointer.offset == 0x10
-    assert ExecutionContextABI.stack_limit.offset == 0x18
-    assert ExecutionContextABI.local_stack_base.offset == 0x20
-    assert ExecutionContextABI.local_stack_pointer.offset == 0x28
-    assert ExecutionContextABI.local_stack_limit.offset == 0x30
-    assert ExecutionContextABI.runtime_flags.offset == 0x38
-    assert ExecutionContextABI.code_size.offset == 0x3C
-    assert ExecutionContextABI.code.offset == 0x40
-    assert ExecutionContextABI.call_stack.offset == 0x48
-    assert ExecutionContextABI.call_frame_base.offset == 0x50
-    assert ExecutionContextABI.loop_jump_count.offset == 0x58
-    assert ExecutionContextABI.loop_jump_threshold.offset == 0x5C
-    assert ExecutionContextABI.linear_memory_host_base.offset == 0x60
-    assert ExecutionContextABI.linear_memory_size.offset == 0x68
-    assert ExecutionContextABI.trap_code.offset == 0x70
-    assert ExecutionContextABI.local_base.offset == 0x78
-    assert ExecutionContextABI.rel.offset == 0x80
-    assert ExecutionContextABI.current_block_index.offset == 0x88
-    assert ctypes.sizeof(CallFrameNative) == 40
-    assert CallFrameNative.return_block_index.offset == 36
-    assert ctypes.sizeof(CallStackNative) == 1288
-    assert CallStackNative.size.offset == 1280
+    assert ctypes.sizeof(ExecutionContextABI) == 160
+    assert ExecutionContextABI.current_local_base.offset == 0x00
+    assert ExecutionContextABI.current_block.offset == 0x08
+    assert ExecutionContextABI.current_operand_stack_base.offset == 0x10
+    assert ExecutionContextABI.current_module_functions.offset == 0x18
+    assert ExecutionContextABI.linear_memory_host_base.offset == 0x20
+    assert ExecutionContextABI.runtime_flags.offset == 0x28
+    assert ExecutionContextABI.loop_jump_count.offset == 0x2C
+    assert ExecutionContextABI.loop_jump_threshold.offset == 0x30
+    assert ExecutionContextABI.current_code_size.offset == 0x34
+    assert ExecutionContextABI.current_module_blocks.offset == 0x38
+    assert ExecutionContextABI.call_stack.offset == 0x40
+    assert ExecutionContextABI.current_code.offset == 0x48
+    assert ExecutionContextABI.operand_stack_limit.offset == 0x50
+    assert ExecutionContextABI.local_stack_pointer.offset == 0x58
+    assert ExecutionContextABI.local_stack_limit.offset == 0x60
+    assert ExecutionContextABI.call_frame_base.offset == 0x68
+    assert ExecutionContextABI.operand_stack_base.offset == 0x70
+    assert ExecutionContextABI.operand_stack_pointer.offset == 0x78
+    assert ExecutionContextABI.local_stack_base.offset == 0x80
+    assert ExecutionContextABI.rel.offset == 0x88
+    assert ExecutionContextABI.ip.offset == 0x90
+    assert ExecutionContextABI.trap_code.offset == 0x94
+    assert ExecutionContextABI.linear_memory_size.offset == 0x98
+    assert ctypes.sizeof(CallFrameNative) == 48
+    assert CallFrameNative.return_block.offset == 40
+    assert ctypes.sizeof(CallStackNative) == 1544
+    assert CallStackNative.size.offset == 1536
 
     ctx = ExecutionContextABI()
     ctx.ip = 0x1234

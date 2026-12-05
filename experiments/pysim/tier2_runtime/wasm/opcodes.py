@@ -214,15 +214,18 @@ BLOCKTYPE_EMPTY = 0x40
 # they are not WASM opcodes.
 RPN_ELEM_PUSH_LOCAL = 0x00
 RPN_ELEM_PUSH_IMM = 0x01
-RPN_ELEM_END = 0x06  # terminal: the value is written to a local (WASM local.set)
-RPN_ELEM_END_STACK = 0x07  # terminal: the temporaries become the VM operand stack top
-RPN_ELEM_BINOP_BASE = 0x10  # + i32 binary operator index (0..24, see control_flow)
-RPN_ELEM_UNARY_BASE = 0x40  # + i32 unary operator index (0..3)
+RPN_ELEM_END = 0x02  # terminal: the value is written to a local (WASM local.set)
+RPN_ELEM_END_STACK = 0x03  # terminal: the temporaries become the VM operand stack top
+RPN_ELEM_BINOP_BASE = 0x04  # + i32 binary operator index (0..24, see control_flow)
+RPN_ELEM_UNARY_BASE = 0x1D  # + i32 unary operator index (0..3)
 # Specialised operator elements: the operands and the destination are read from the element bytes
 # (local, immediate, or temporary) instead of separate push elements. Entry i of
 # RPN_SPECIALISED_FORMS has element code RPN_ELEM_SPEC_BASE + i. The native table in
-# native_interpreter.cxx lists the same forms in the same order.
-RPN_ELEM_SPEC_BASE = 0x80
+# native_rpn_interpreter.cxx lists the same forms in the same order.
+RPN_ELEM_SPEC_BASE = 0x21
+RPN_ELEM_PUSH_LOCAL_U8 = 0x33
+RPN_ELEM_PUSH_IMM_S8 = 0x34
+RPN_ELEM_END_U8 = 0x35
 # (binary operator index, left operand, right operand, destination); operand: T temporary, L local,
 # I immediate; destination: T temporary (the element continues), L local or V VM operand stack (the
 # element ends the expression and resumes the VM, with a program tail after its operands).

@@ -1,8 +1,5 @@
 #include "profiling.hxx"
 
-#include <algorithm>
-#include <limits>
-
 std::int64_t fireball::jit_card_count(std::uint64_t bytes, std::uint32_t shift) {
   if (shift >= 32 || bytes > (std::uint64_t{1} << 32)) {
     return -1;

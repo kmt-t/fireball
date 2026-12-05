@@ -31,28 +31,32 @@ struct fireball_call_frame_native;
 struct fb_native_jit_trace_exit;
 
 typedef struct fireball_execution_context_native {
-  code_ip_t ip;
-  uint32_t *stack_base;
-  uint32_t *stack_pointer;
-  uint32_t *stack_limit;
-  uint32_t *local_stack_base;
-  uint32_t *local_stack_pointer;
-  uint32_t *local_stack_limit;
+  /* CL 0 (0x00..0x3F on 64-bit): hottest interpreter dispatch and memory fields. */
+  uint32_t *current_local_base;
+  const struct fireball_wasm_block_execution_view_native *current_block;
+  uint32_t *current_operand_stack_base;
+  const struct fireball_wasm_function_execution_view_native *current_module_functions;
+  uint8_t *linear_memory_host_base;
   uint32_t runtime_flags;
-  code_offset_t code_size;
-  const uint8_t *code;
-  struct fireball_call_stack_native *call_stack;
-  struct fireball_call_frame_native *call_frame_base;
   uint32_t loop_jump_count;
   uint32_t loop_jump_threshold;
-  uint8_t *linear_memory_host_base;
-  uint64_t linear_memory_size;
-  uint32_t trap_code;
-  uint32_t *local_base;
+  code_offset_t current_code_size;
+  const struct fireball_wasm_block_execution_view_native *current_module_blocks;
+  /* CL 1 (0x40..0x7F on 64-bit): warm call/stack bounds fields. */
+  struct fireball_call_stack_native *call_stack;
+  const uint8_t *current_code;
+  uint32_t *operand_stack_limit;
+  uint32_t *local_stack_pointer;
+  uint32_t *local_stack_limit;
+  struct fireball_call_frame_native *call_frame_base;
+  uint32_t *operand_stack_base;
+  uint32_t *operand_stack_pointer;
+  /* CL 2 (0x80..0x9F on 64-bit): cold boundary/trap fields. */
+  uint32_t *local_stack_base;
   const uint8_t *rel;
-  block_index_t current_block_index;
-  uint16_t reserved0;
-  const struct fireball_wasm_block_execution_view_native *current_block;
+  code_ip_t ip;
+  uint32_t trap_code;
+  uint64_t linear_memory_size;
 } fireball_execution_context_native;
 
 struct fireball_wasm_module_execution_view_native;
@@ -77,6 +81,7 @@ typedef struct fireball_wasm_function_execution_view_native {
   operand_words_t max_operand_stack_words;
   uint8_t is_import;
   uint8_t reserved0[5];
+  const struct fireball_wasm_block_execution_view_native *entry_block;
 } fireball_wasm_function_execution_view_native;
 
 typedef struct fireball_wasm_function_type_execution_view_native {
@@ -96,16 +101,16 @@ typedef struct fireball_wasm_table_execution_view_native {
 } fireball_wasm_table_execution_view_native;
 
 typedef struct fireball_wasm_block_execution_view_native {
+  const uint8_t *head_code;
+  const uint8_t *interpreter_rel;
   wasm_pc_t head_pc;
   function_index_t function_index;
-  wasm_pc_t next_pc, loops_to;
-  frame_depth_t frame_depth;
-  uint8_t jit_cache_reference;
-  uint16_t entry_stack_words;
-  code_offset_t byte_span;
-  annotation_offset_t interpreter_annotation_byte_offset;
+  uint16_t byte_span;
   block_index_t next_block_index;
   block_index_t loops_to_block_index;
+  uint16_t entry_stack_words;
+  frame_depth_t frame_depth;
+  uint8_t jit_cache_reference;
 } fireball_wasm_block_execution_view_native;
 
 // jit_cache_reference of a block without a resident trace. Every other value is a trace reference.
@@ -147,8 +152,8 @@ typedef struct fireball_call_frame_native {
   code_ip_t return_ip;
   wasm_pc_t boundary_next_pc;
   wasm_pc_t boundary_loops_to;
-  block_index_t return_block_index;
-  uint16_t reserved0;
+  uint32_t reserved0;
+  const struct fireball_wasm_block_execution_view_native *return_block;
 } fireball_call_frame_native;
 
 enum {
@@ -253,57 +258,61 @@ static_assert(sizeof(jit_body_count_t) == 1);
 static_assert(sizeof(card_index_t) == 4);
 
 #if FB_NATIVE_POINTER_BYTES == 8
-static_assert(sizeof(execution_context_native) == 152);
-static_assert(offsetof(execution_context_native, ip) == 0x00);
-static_assert(offsetof(execution_context_native, stack_base) == 0x08);
-static_assert(offsetof(execution_context_native, stack_pointer) == 0x10);
-static_assert(offsetof(execution_context_native, stack_limit) == 0x18);
-static_assert(offsetof(execution_context_native, local_stack_base) == 0x20);
-static_assert(offsetof(execution_context_native, local_stack_pointer) == 0x28);
-static_assert(offsetof(execution_context_native, local_stack_limit) == 0x30);
-static_assert(offsetof(execution_context_native, runtime_flags) == 0x38);
-static_assert(offsetof(execution_context_native, code_size) == 0x3c);
-static_assert(offsetof(execution_context_native, code) == 0x40);
-static_assert(offsetof(execution_context_native, call_stack) == 0x48);
-static_assert(offsetof(execution_context_native, call_frame_base) == 0x50);
-static_assert(offsetof(execution_context_native, loop_jump_count) == 0x58);
-static_assert(offsetof(execution_context_native, loop_jump_threshold) == 0x5C);
-static_assert(offsetof(execution_context_native, linear_memory_host_base) == 0x60);
-static_assert(offsetof(execution_context_native, linear_memory_size) == 0x68);
-static_assert(offsetof(execution_context_native, trap_code) == 0x70);
-static_assert(offsetof(execution_context_native, local_base) == 0x78);
-static_assert(offsetof(execution_context_native, rel) == 0x80);
-static_assert(offsetof(execution_context_native, current_block_index) == 0x88);
-static_assert(offsetof(execution_context_native, current_block) == 0x90);
-static_assert(sizeof(execution_context_native) == 0x98);
+static_assert(sizeof(execution_context_native) == 160);
+static_assert(offsetof(execution_context_native, current_local_base) == 0x00);
+static_assert(offsetof(execution_context_native, current_block) == 0x08);
+static_assert(offsetof(execution_context_native, current_operand_stack_base) == 0x10);
+static_assert(offsetof(execution_context_native, current_module_functions) == 0x18);
+static_assert(offsetof(execution_context_native, linear_memory_host_base) == 0x20);
+static_assert(offsetof(execution_context_native, runtime_flags) == 0x28);
+static_assert(offsetof(execution_context_native, loop_jump_count) == 0x2C);
+static_assert(offsetof(execution_context_native, loop_jump_threshold) == 0x30);
+static_assert(offsetof(execution_context_native, current_code_size) == 0x34);
+static_assert(offsetof(execution_context_native, current_module_blocks) == 0x38);
+static_assert(offsetof(execution_context_native, call_stack) == 0x40);
+static_assert(offsetof(execution_context_native, current_code) == 0x48);
+static_assert(offsetof(execution_context_native, operand_stack_limit) == 0x50);
+static_assert(offsetof(execution_context_native, local_stack_pointer) == 0x58);
+static_assert(offsetof(execution_context_native, local_stack_limit) == 0x60);
+static_assert(offsetof(execution_context_native, call_frame_base) == 0x68);
+static_assert(offsetof(execution_context_native, operand_stack_base) == 0x70);
+static_assert(offsetof(execution_context_native, operand_stack_pointer) == 0x78);
+static_assert(offsetof(execution_context_native, local_stack_base) == 0x80);
+static_assert(offsetof(execution_context_native, rel) == 0x88);
+static_assert(offsetof(execution_context_native, ip) == 0x90);
+static_assert(offsetof(execution_context_native, trap_code) == 0x94);
+static_assert(offsetof(execution_context_native, linear_memory_size) == 0x98);
+static_assert(sizeof(execution_context_native) == 0xA0);
 #else
-static_assert(sizeof(execution_context_native) == 88);
-static_assert(offsetof(execution_context_native, ip) == 0x00);
-static_assert(offsetof(execution_context_native, stack_base) == 0x04);
-static_assert(offsetof(execution_context_native, stack_pointer) == 0x08);
-static_assert(offsetof(execution_context_native, stack_limit) == 0x0C);
-static_assert(offsetof(execution_context_native, local_stack_base) == 0x10);
-static_assert(offsetof(execution_context_native, local_stack_pointer) == 0x14);
-static_assert(offsetof(execution_context_native, local_stack_limit) == 0x18);
-static_assert(offsetof(execution_context_native, runtime_flags) == 0x1C);
-static_assert(offsetof(execution_context_native, code_size) == 0x20);
-static_assert(offsetof(execution_context_native, code) == 0x24);
+static_assert(sizeof(execution_context_native) == 96);
+static_assert(offsetof(execution_context_native, current_local_base) == 0x00);
+static_assert(offsetof(execution_context_native, current_block) == 0x04);
+static_assert(offsetof(execution_context_native, current_operand_stack_base) == 0x08);
+static_assert(offsetof(execution_context_native, current_module_functions) == 0x0C);
+static_assert(offsetof(execution_context_native, linear_memory_host_base) == 0x10);
+static_assert(offsetof(execution_context_native, runtime_flags) == 0x14);
+static_assert(offsetof(execution_context_native, loop_jump_count) == 0x18);
+static_assert(offsetof(execution_context_native, loop_jump_threshold) == 0x1C);
+static_assert(offsetof(execution_context_native, current_code_size) == 0x20);
+static_assert(offsetof(execution_context_native, current_module_blocks) == 0x24);
 static_assert(offsetof(execution_context_native, call_stack) == 0x28);
-static_assert(offsetof(execution_context_native, call_frame_base) == 0x2C);
-static_assert(offsetof(execution_context_native, loop_jump_count) == 0x30);
-static_assert(offsetof(execution_context_native, loop_jump_threshold) == 0x34);
-static_assert(offsetof(execution_context_native, linear_memory_host_base) == 0x38);
-static_assert(offsetof(execution_context_native, linear_memory_size) == 0x40);
-static_assert(offsetof(execution_context_native, trap_code) == 0x48);
-static_assert(offsetof(execution_context_native, local_base) == 0x4C);
-static_assert(offsetof(execution_context_native, rel) == 0x50);
-static_assert(offsetof(execution_context_native, current_block_index) == 0x54);
-static_assert(offsetof(execution_context_native, current_block) == 0x58);
-static_assert(sizeof(execution_context_native) == 0x5C);
+static_assert(offsetof(execution_context_native, current_code) == 0x2C);
+static_assert(offsetof(execution_context_native, operand_stack_limit) == 0x30);
+static_assert(offsetof(execution_context_native, local_stack_pointer) == 0x34);
+static_assert(offsetof(execution_context_native, local_stack_limit) == 0x38);
+static_assert(offsetof(execution_context_native, call_frame_base) == 0x3C);
+static_assert(offsetof(execution_context_native, operand_stack_base) == 0x40);
+static_assert(offsetof(execution_context_native, operand_stack_pointer) == 0x44);
+static_assert(offsetof(execution_context_native, local_stack_base) == 0x48);
+static_assert(offsetof(execution_context_native, rel) == 0x4C);
+static_assert(offsetof(execution_context_native, ip) == 0x50);
+static_assert(offsetof(execution_context_native, trap_code) == 0x54);
+static_assert(offsetof(execution_context_native, linear_memory_size) == 0x58);
+static_assert(sizeof(execution_context_native) == 0x60);
 #endif
 static_assert(sizeof(wasm_function_type_execution_view_native) == 16);
 #if FB_NATIVE_POINTER_BYTES == 8
-static_assert(sizeof(wasm_function_execution_view_native) == 72);
+static_assert(sizeof(wasm_function_execution_view_native) == 80);
 static_assert(offsetof(wasm_function_execution_view_native, local_offsets) == 16);
 static_assert(offsetof(wasm_function_execution_view_native, local_types) == 24);
 static_assert(offsetof(wasm_function_execution_view_native, module_view) == 32);
@@ -313,8 +322,9 @@ static_assert(offsetof(wasm_function_execution_view_native, interpreter_annotati
 static_assert(offsetof(wasm_function_execution_view_native, function_index) == 56);
 static_assert(offsetof(wasm_function_execution_view_native, entry_block_index) == 60);
 static_assert(offsetof(wasm_function_execution_view_native, max_operand_stack_words) == 65);
+static_assert(offsetof(wasm_function_execution_view_native, entry_block) == 72);
 #else
-static_assert(sizeof(wasm_function_execution_view_native) == 52);
+static_assert(sizeof(wasm_function_execution_view_native) == 56);
 static_assert(offsetof(wasm_function_execution_view_native, local_offsets) == 12);
 static_assert(offsetof(wasm_function_execution_view_native, local_types) == 16);
 static_assert(offsetof(wasm_function_execution_view_native, module_view) == 20);
@@ -330,14 +340,31 @@ static_assert(sizeof(wasm_table_execution_view_native) == 16);
 #else
 static_assert(sizeof(wasm_table_execution_view_native) == 8);
 #endif
+#if FB_NATIVE_POINTER_BYTES == 8
 static_assert(sizeof(wasm_block_execution_view_native) == 32);
-static_assert(offsetof(wasm_block_execution_view_native, frame_depth) == 16);
-static_assert(offsetof(wasm_block_execution_view_native, jit_cache_reference) == 17);
-static_assert(offsetof(wasm_block_execution_view_native, entry_stack_words) == 18);
-static_assert(offsetof(wasm_block_execution_view_native, byte_span) == 20);
-static_assert(offsetof(wasm_block_execution_view_native, interpreter_annotation_byte_offset) == 24);
-static_assert(offsetof(wasm_block_execution_view_native, next_block_index) == 28);
-static_assert(offsetof(wasm_block_execution_view_native, loops_to_block_index) == 30);
+static_assert(offsetof(wasm_block_execution_view_native, head_code) == 0);
+static_assert(offsetof(wasm_block_execution_view_native, interpreter_rel) == 8);
+static_assert(offsetof(wasm_block_execution_view_native, head_pc) == 16);
+static_assert(offsetof(wasm_block_execution_view_native, function_index) == 20);
+static_assert(offsetof(wasm_block_execution_view_native, byte_span) == 22);
+static_assert(offsetof(wasm_block_execution_view_native, next_block_index) == 24);
+static_assert(offsetof(wasm_block_execution_view_native, loops_to_block_index) == 26);
+static_assert(offsetof(wasm_block_execution_view_native, entry_stack_words) == 28);
+static_assert(offsetof(wasm_block_execution_view_native, frame_depth) == 30);
+static_assert(offsetof(wasm_block_execution_view_native, jit_cache_reference) == 31);
+#else
+static_assert(sizeof(wasm_block_execution_view_native) == 24);
+static_assert(offsetof(wasm_block_execution_view_native, head_code) == 0);
+static_assert(offsetof(wasm_block_execution_view_native, interpreter_rel) == 4);
+static_assert(offsetof(wasm_block_execution_view_native, head_pc) == 8);
+static_assert(offsetof(wasm_block_execution_view_native, function_index) == 12);
+static_assert(offsetof(wasm_block_execution_view_native, byte_span) == 14);
+static_assert(offsetof(wasm_block_execution_view_native, next_block_index) == 16);
+static_assert(offsetof(wasm_block_execution_view_native, loops_to_block_index) == 18);
+static_assert(offsetof(wasm_block_execution_view_native, entry_stack_words) == 20);
+static_assert(offsetof(wasm_block_execution_view_native, frame_depth) == 22);
+static_assert(offsetof(wasm_block_execution_view_native, jit_cache_reference) == 23);
+#endif
 #if FB_NATIVE_POINTER_BYTES == 8
 static_assert(sizeof(wasm_module_execution_view_native) == 96);
 static_assert(offsetof(wasm_module_execution_view_native, globals) == 56);
@@ -353,32 +380,32 @@ static_assert(sizeof(value_stack_native) == 520);
 static_assert(offsetof(value_stack_native, values) == 0);
 static_assert(offsetof(value_stack_native, size) == 512);
 #if FB_NATIVE_POINTER_BYTES == 8
-static_assert(sizeof(call_frame_native) == 40);
+static_assert(sizeof(call_frame_native) == 48);
 static_assert(offsetof(call_frame_native, function_view) == 0);
 static_assert(offsetof(call_frame_native, local_base) == 8);
 static_assert(offsetof(call_frame_native, operand_stack_base) == 16);
 static_assert(offsetof(call_frame_native, return_ip) == 24);
 static_assert(offsetof(call_frame_native, boundary_next_pc) == 28);
 static_assert(offsetof(call_frame_native, boundary_loops_to) == 32);
-static_assert(offsetof(call_frame_native, return_block_index) == 36);
+static_assert(offsetof(call_frame_native, return_block) == 40);
 #else
-static_assert(sizeof(call_frame_native) == 28);
+static_assert(sizeof(call_frame_native) == 32);
 static_assert(offsetof(call_frame_native, function_view) == 0);
 static_assert(offsetof(call_frame_native, local_base) == 4);
 static_assert(offsetof(call_frame_native, operand_stack_base) == 8);
 static_assert(offsetof(call_frame_native, return_ip) == 12);
 static_assert(offsetof(call_frame_native, boundary_next_pc) == 16);
 static_assert(offsetof(call_frame_native, boundary_loops_to) == 20);
-static_assert(offsetof(call_frame_native, return_block_index) == 24);
+static_assert(offsetof(call_frame_native, return_block) == 28);
 #endif
 #if FB_NATIVE_POINTER_BYTES == 8
-static_assert(sizeof(call_stack_native) == 1288);
+static_assert(sizeof(call_stack_native) == 1544);
 static_assert(offsetof(call_stack_native, frames) == 0);
-static_assert(offsetof(call_stack_native, size) == 1280);
+static_assert(offsetof(call_stack_native, size) == 1536);
 #else
-static_assert(sizeof(call_stack_native) == 904);
+static_assert(sizeof(call_stack_native) == 1032);
 static_assert(offsetof(call_stack_native, frames) == 0);
-static_assert(offsetof(call_stack_native, size) == 896);
+static_assert(offsetof(call_stack_native, size) == 1024);
 #endif
 
 } // namespace fireball::runtime

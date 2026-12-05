@@ -75,11 +75,12 @@ def test_loader_annotation_pool_resolves_branch_target_block_index() -> None:
     )
     annotations = function.interpreter_annotation_pool
     assert annotations is not None
-    edge_offset = branch.interpreter_annotation_byte_offset
+    edge_offset = module.block_annotation_byte_offset(branch)
     target_index = int.from_bytes(bytes(annotations)[edge_offset : edge_offset + 2], "little")
     assert target_index == branch.next_block_index
-    assert branch.next_pc is not None
-    assert module.blocks[target_index].head_pc == branch.next_pc
+    next_pc = module.block_next_pc(branch)
+    assert next_pc is not None
+    assert module.blocks[target_index].head_pc == next_pc
 
 
 def test_loader_accepts_br_table_with_u16_label_count() -> None:
@@ -587,7 +588,7 @@ def test_load_57_includes_runtime_api_operations_in_trace_span() -> None:
     code = module.code_for(0)
     assert code[-1] == 0x0B  # END is loader metadata, outside the executable body span.
     assert entry.byte_span == len(code) - 1
-    assert entry.interpreter_annotation_byte_offset == 0
+    assert module.block_annotation_byte_offset(entry) == 0
 
 
 def test_load_63_splits_at_control_transfers_and_branch_destinations() -> None:

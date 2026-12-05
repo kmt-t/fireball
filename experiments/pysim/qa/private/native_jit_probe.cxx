@@ -49,7 +49,15 @@ static void qa_runtime_trace_executed(const fb_native_dispatch_call *input,
     header = runtime.chain_target_header(*header);
   }
   // Not a CPS exit of the chain: the trace completed. The terminal body is the current block.
-  runtime.record_runtime_trace_exit(context->current_block_index);
+  const auto *module =
+      context->call_stack != nullptr && context->call_stack->size != 0
+          ? context->call_stack->frames[context->call_stack->size - 1].function_view->module_view
+          : nullptr;
+  const auto block_index =
+      (context->current_block != nullptr && module != nullptr && module->blocks != nullptr)
+          ? static_cast<std::uint16_t>(context->current_block - module->blocks)
+          : static_cast<std::uint16_t>(0xFFFF);
+  runtime.record_runtime_trace_exit(block_index);
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_dispatch(
@@ -280,14 +288,9 @@ struct qa_card_views {
 };
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_runtime_card_views(const qa_jit_runtime *runtime,
                                                              qa_card_views *output) {
-  const auto mask_bytes =
-      static_cast<std::uint32_t>((runtime->selection.block_count + 7u) / 8u);
-  *output = {0,
-             0,
-             reinterpret_cast<std::uintptr_t>(runtime->selection.selected_blocks),
-             0,
-             0,
-             0,
+  const auto mask_bytes = static_cast<std::uint32_t>((runtime->selection.block_count + 7u) / 8u);
+  *output = {0,         0, reinterpret_cast<std::uintptr_t>(runtime->selection.selected_blocks),
+             0,         0, 0,
              mask_bytes};
 }
 extern "C" FB_PYSIM_ABI_EXPORT std::uint32_t fb_qa_aging_step_units() {
@@ -433,7 +436,8 @@ fb_qa_dispatch(int (*dispatch)(const fb_native_dispatch_extension_call *, fb_nat
                const qa_dispatch_buffers *buffers, const fb_native_dispatch_call *input,
                fb_native_result *result) {
   if (dispatch == nullptr || buffers == nullptr || input == nullptr || result == nullptr ||
-      buffers->runtime_provider == nullptr || buffers->shift >= 32 || buffers->mask_bytes < (buffers->cards + 7u) / 8u ||
+      buffers->runtime_provider == nullptr || buffers->shift >= 32 ||
+      buffers->mask_bytes < (buffers->cards + 7u) / 8u ||
       buffers->history_bytes < sizeof(std::uint32_t) || buffers->history == nullptr ||
       buffers->history_bytes % sizeof(std::uint32_t) != 0 ||
       (buffers->cards != 0 && buffers->mask == nullptr) ||
@@ -482,13 +486,13 @@ fb_qa_runtime_provider(qa_jit_runtime *runtime) {
   return &runtime->provider;
 }
 
-extern "C" FB_PYSIM_ABI_EXPORT std::uintptr_t fb_qa_body_counter_address(qa_jit_runtime *runtime,
-                                                                     std::uint32_t block_index) {
+extern "C" FB_PYSIM_ABI_EXPORT std::uintptr_t
+fb_qa_body_counter_address(qa_jit_runtime *runtime, std::uint32_t block_index) {
   return reinterpret_cast<std::uintptr_t>(runtime->measurements.body_counter(block_index));
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_enable_body_counters(qa_jit_runtime *runtime,
-                                                                  std::uint32_t enabled) {
+                                                               std::uint32_t enabled) {
   runtime->measurements.body_counters_enabled = enabled != 0;
 }
 
@@ -620,7 +624,8 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_resident_record(const qa_jit_runtime *r
       }
       if (index-- == 0) {
         const auto *trace = runtime->trace_header(resident_entry);
-        *output = {bank_id, 0, resident_entry.head_pc, runtime->measurements.body_count(trace->block_index)};
+        *output = {bank_id, 0, resident_entry.head_pc,
+                   runtime->measurements.body_count(trace->block_index)};
         return 1;
       }
     }

@@ -287,8 +287,8 @@ class JITRuntimeManager(NativeJITRuntimeManager):
             ),
             offset=block_offset,
             byte_length=block.byte_span,
-            next_pc=block.next_pc,
-            loops_to=block.loops_to,
+            next_pc=self.module.block_next_pc(block),
+            loops_to=self.module.block_loops_to(block),
             frame_depth=block.frame_depth,
             locals=native_abi.NativeLocalLayout(
                 offsets=native_abi.NativeByteView(layout.offsets_address, layout.count * 2),
@@ -303,11 +303,13 @@ class JITRuntimeManager(NativeJITRuntimeManager):
                 0 if annotations is None else annotations.native_address,
                 0 if annotations is None else len(annotations),
             ),
-            interpreter_annotation_byte_offset=block.interpreter_annotation_byte_offset,
+            interpreter_annotation_byte_offset=self.module.block_annotation_byte_offset(block),
             next_interpreter_annotation_byte_offset=(
                 0
                 if block.next_block_index is None
-                else self.module.blocks[block.next_block_index].interpreter_annotation_byte_offset
+                else self.module.block_annotation_byte_offset(
+                    self.module.blocks[block.next_block_index]
+                )
             ),
             entry_stack_words=block.entry_stack_words,
             global_widths=native_abi.NativeByteView(
@@ -431,8 +433,10 @@ class JITRuntimeManager(NativeJITRuntimeManager):
             return
         trace._native.byte_span = block.byte_span
         trace._native.frame_depth = block.frame_depth
-        trace._native.dispatch_next_pc = 0xFFFF_FFFF if block.next_pc is None else block.next_pc
-        trace._native.dispatch_loops_to = 0xFFFF_FFFF if block.loops_to is None else block.loops_to
+        next_pc = self.module.block_next_pc(block)
+        loops_to = self.module.block_loops_to(block)
+        trace._native.dispatch_next_pc = 0xFFFF_FFFF if next_pc is None else next_pc
+        trace._native.dispatch_loops_to = 0xFFFF_FFFF if loops_to is None else loops_to
 
     @property
     def card_shift(self) -> int:

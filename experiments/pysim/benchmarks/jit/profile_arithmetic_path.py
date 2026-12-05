@@ -20,7 +20,6 @@ from _bootstrap import configure_import_paths, reserve_native_region
 configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
 from bench_jit import JITCompilerBenchmark
-from config import FB_CONF_INTERPRETER_YIELD_THRESHOLD
 from qa.private.interpreter_native_abi import NATIVE_RUNTIME_PROFILE_STATS_AVAILABLE
 from qa.shared.reference_interpreter import ReferenceInterpreter as Interpreter
 from qa.shared.runtime_stats import RuntimeStatsEngine
@@ -95,7 +94,9 @@ def main() -> None:
     )
     parser.add_argument("--perf-control-fifo")
     parser.add_argument("--perf-ack-fifo")
+    parser.add_argument("--yield-threshold", type=int, default=0xFFFF_FFFF)
     args = parser.parse_args()
+    assert 1 <= args.yield_threshold <= 0xFFFF_FFFF
     assert not args.collect_runtime_stats or NATIVE_RUNTIME_PROFILE_STATS_AVAILABLE, (
         "runtime profile stats are unavailable in the native dispatcher"
     )
@@ -134,7 +135,9 @@ def main() -> None:
             perf_stat.set_enabled(False)
         observed_result = int(result[0])
     elif args.path == "native-interpreter":
-        interpreter = NativeInterpreter.with_module_allocator(module, InterpreterBindings.empty())
+        interpreter = NativeInterpreter.with_module_allocator(
+            module, InterpreterBindings.empty(), yield_threshold=args.yield_threshold
+        )
         warmup_result = interpreter.call(function_index, [1_000]).unwrap()
         assert int(warmup_result[0]) == 499_500
         arguments = [LOOP_COUNT]
@@ -165,7 +168,7 @@ def main() -> None:
             InterpreterBindings.empty(),
             bump_allocator=runtime_engine.bump_allocator,
             execution_plugin=None if measured_stats is not None else plugin,
-            yield_threshold=FB_CONF_INTERPRETER_YIELD_THRESHOLD,
+            yield_threshold=args.yield_threshold,
         )
         warmup_result = run_runtime_call(
             runtime_engine, interpreter, function_index, [100]
@@ -239,7 +242,7 @@ def main() -> None:
     print(f"profile_path={args.path}")
     print(f"iterations_per_call={LOOP_COUNT}")
     print(f"repetitions={repetitions}")
-    print(f"interpreter_yield_threshold={FB_CONF_INTERPRETER_YIELD_THRESHOLD}")
+    print(f"interpreter_yield_threshold={args.yield_threshold}")
     print(f"wasm_dynamic_instructions_per_call={_dynamic_wasm_instruction_count(LOOP_COUNT)}")
     print(f"wasm_dynamic_instructions={_dynamic_wasm_instruction_count(LOOP_COUNT) * repetitions}")
     print(f"execution_batch_ms={elapsed_ms:.3f}")

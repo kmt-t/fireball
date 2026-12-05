@@ -22,17 +22,18 @@ extern "C" __declspec(allocate(".fb_abi")) const std::uint32_t fb_jit_abi_values
 #else
 extern "C" __attribute__((used, section(".fb_abi"))) const std::uint32_t fb_jit_abi_values[] = {
 #endif
-    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, local_base)),
+    static_cast<std::uint32_t>(
+        offsetof(fireball_execution_context_native, current_local_base)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, trap_code)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, common_code_relative)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, const_rel_offset)),
     static_cast<std::uint32_t>(sizeof(fireball::jit_trace_header)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, ip)),
-    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, stack_pointer)),
+    static_cast<std::uint32_t>(
+        offsetof(fireball_execution_context_native, operand_stack_pointer)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, runtime_flags)),
     static_cast<std::uint32_t>(sizeof(fireball::jit_trace_boundary_metadata)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, rel)),
-    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, current_block_index)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_header, block_index)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_boundary_metadata, next_block)),
     static_cast<std::uint32_t>(offsetof(fireball::jit_trace_boundary_metadata, body_end_ip)),
@@ -49,6 +50,8 @@ extern "C" __attribute__((used, section(".fb_abi"))) const std::uint32_t fb_jit_
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, loop_jump_threshold)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, call_stack)),
     static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, local_stack_pointer)),
-    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, code_size)),
-    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, code)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, current_code_size)),
+    static_cast<std::uint32_t>(offsetof(fireball_execution_context_native, current_code)),
+    static_cast<std::uint32_t>(
+        offsetof(fireball_execution_context_native, current_operand_stack_base)),
 };

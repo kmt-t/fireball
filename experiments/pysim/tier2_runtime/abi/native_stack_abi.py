@@ -57,12 +57,6 @@ class NativeCallFrameStack:
         assert index <= self._capacity
         return index
 
-    @property
-    def raw_view(self) -> memoryview:
-        """Return the zero-copy native call-stack record view."""
-
-        return self._native_view
-
     def __len__(self) -> int:
         return int(self._native.size)
 

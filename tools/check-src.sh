@@ -49,7 +49,7 @@ else
     COLLECTED=()
     GRP=$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')
     if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
-        for d in inc src; do
+        for d in inc src experiments/pysim/native experiments/pysim/tier2_runtime/abi; do
             if [[ -d "$d" ]]; then
                 while IFS= read -r f; do
                     COLLECTED+=("$f")

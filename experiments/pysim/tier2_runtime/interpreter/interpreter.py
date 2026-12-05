@@ -334,7 +334,7 @@ class ExecutionContext(ExecutionContextABI):
         self.stack: NativeValueStack = NativeValueStack(capacity=FB_CONF_INTERP_OPSTACK_SIZE // 4)
         self.local_stack: NativeValueStack = NativeValueStack(capacity=FB_CONF_MAX_LOCAL_STACK)
         self.debug_control = debug_control
-        self.current_block_index = 0xFFFF
+        self.current_block = 0
         self._context_ptr = ctypes.cast(ctypes.pointer(self), ctypes.c_void_p)
         self._context_view = memoryview(self)
         self._ip_pointer = ctypes.cast(
@@ -359,13 +359,13 @@ class ExecutionContext(ExecutionContextABI):
         )
         self.call_stack = self.native_call_frames.address
         self.call_frame_base = self.native_call_frames.frame_address(0)
-        self.stack_base = self.stack.address
-        self.stack_pointer = self.stack.value_ptr(len(self.stack)).value
-        self.stack_limit = self.stack.address + self.stack.capacity * 4
+        self.operand_stack_base = self.stack.address
+        self.operand_stack_pointer = self.stack.value_ptr(len(self.stack)).value
+        self.operand_stack_limit = self.stack.address + self.stack.capacity * 4
         self.local_stack_base = self.local_stack.address
         self.local_stack_pointer = self.local_stack.value_ptr(0).value
         self.local_stack_limit = self.local_stack.address + self.local_stack.capacity * 4
-        self.local_base = self.local_stack_base
+        self.current_local_base = self.local_stack_base
         self._allocator = allocator
         self._arena_offset: int | None = None
         self._arena_size = (
@@ -467,7 +467,14 @@ class ExecutionContext(ExecutionContextABI):
             return Result.err(Trap(TrapCode.LOCAL_STACK_CAPACITY))
         assert self.module is not None
         function = self.module.functions[func_index - len(self.module.imports)]
-        self.current_block_index = function.entry_block_index
+        blocks_base = self.module.blocks.native_address
+        self.current_block = (
+            0
+            if function.entry_block_index == 0xFFFF
+            or len(self.module.blocks) == 0
+            or blocks_base == 0
+            else blocks_base + function.entry_block_index * ctypes.sizeof(self.module.blocks[0])
+        )
         raw_offset = 0
         for index in range(frame.param_count):
             width = frame.local_layout.size_words(index)
@@ -477,7 +484,7 @@ class ExecutionContext(ExecutionContextABI):
                 raw_offset += 1
         assert raw_offset == len(raw_args)
         self.local_stack_pointer = self.local_stack.value_ptr(len(self.local_stack)).value
-        self.local_base = self.local_stack.value_ptr(frame_offset).value
+        self.current_local_base = self.local_stack.value_ptr(frame_offset).value
         return Result.ok(frame)
 
     def end_call_frame(self, frame: CallFrame) -> None:
@@ -487,7 +494,7 @@ class ExecutionContext(ExecutionContextABI):
         self.local_stack.truncate(frame.frame_offset)
         self.call_frame_stack.pop_back()
         self.local_stack_pointer = self.local_stack.value_ptr(len(self.local_stack)).value
-        self.local_base = (
+        self.current_local_base = (
             self.local_stack.value_ptr(self.call_frame_stack[-1].frame_offset).value
             if self.call_frame_stack
             else self.local_stack_base
@@ -635,7 +642,7 @@ class CallFrame:
                 return_ip=0xFFFF_FFFF,
                 boundary_next_pc=0xFFFF_FFFF,
                 boundary_loops_to=0xFFFF_FFFF,
-                return_block_index=0xFFFF,
+                return_block=0,
             )
             assert native_slot == -1
         else:
@@ -806,8 +813,22 @@ class NativeModuleExecution:
             block_count=len(module.blocks),
         )
         module_view_address = ctypes.addressof(self._module_view)
+        blocks_base = module.blocks.native_address
+        block_stride = 0 if len(module.blocks) == 0 else ctypes.sizeof(module.blocks[0])
         for function_index in range(function_count):
-            self._function_views[function_index].module_view = module_view_address
+            view = self._function_views[function_index]
+            view.module_view = module_view_address
+            view.entry_block = (
+                0
+                if view.is_import != 0 or view.entry_block_index == 0xFFFF or blocks_base == 0
+                else blocks_base + view.entry_block_index * block_stride
+            )
+        for block in module.blocks:
+            fn_view = self._function_views[block.function_index]
+            code_addr = fn_view.code or 0
+            block.head_code = (
+                0 if code_addr == 0 else code_addr + (block.head_pc - fn_view.code_pc_offset)
+            )
         arena_layout = (
             (
                 ctypes.sizeof(self._function_views),
@@ -1355,14 +1376,14 @@ class _NativeInterpreterBase:
         assert handler is not None
         context = call_state.context
         assert context.call_frame_stack and context.call_frame_stack[-1] is frame
-        self._set_current_block_index_at_ip(context, frame, ip)
+        self._set_current_block_at_ip(context, frame, ip)
         context.ip = ip
         trap = handler(context, context.ip_ptr, frame.values)
         if trap is not None:
             self._abort_call(call_state, trap, ip)
             return call_state
         next_ip = int(context.ip)
-        block_changed = self._set_current_block_index_at_ip(context, frame, next_ip)
+        block_changed = self._set_current_block_at_ip(context, frame, next_ip)
         call_state._ip = RETURN_SENTINEL_IP if next_ip >= len(frame.code) else next_ip
         if call_state._ip == RETURN_SENTINEL_IP:
             context.runtime_flags &= ~(
@@ -1375,34 +1396,44 @@ class _NativeInterpreterBase:
             context.runtime_flags |= EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
         return call_state
 
-    def _set_current_block_index_at_ip(
+    def _set_current_block_at_ip(
         self, context: ExecutionContext, frame: CallFrame, instruction_ip: int
     ) -> bool:
         """Advance through the active block's precomputed edge metadata."""
         if instruction_ip >= len(frame.code):
-            context.current_block_index = 0xFFFF
+            context.current_block = 0
             return True
         target_pc = frame.code_pc_offset + instruction_ip
-        current_index = int(context.current_block_index)
-        assert current_index < len(self.module.blocks)
+        blocks_base = self.module.blocks.native_address
+        block_stride = ctypes.sizeof(self.module.blocks[0])
+        current_addr = int(context.current_block or 0)
+        assert blocks_base != 0 and current_addr >= blocks_base
+        current_index, rem = divmod(current_addr - blocks_base, block_stride)
+        assert rem == 0 and current_index < len(self.module.blocks)
         source = self.module.blocks[current_index]
         if source.head_pc == target_pc:
             return True
-        if source.next_pc == target_pc:
-            target_index = source.next_block_index
-        elif source.loops_to == target_pc:
-            target_index = source.loops_to_block_index
+        next_index = source.next_block_index
+        loops_index = source.loops_to_block_index
+        next_block = None if next_index is None else self.module.blocks[next_index]
+        loops_block = None if loops_index is None else self.module.blocks[loops_index]
+        if next_block is not None and next_block.head_pc == target_pc:
+            target_index = next_index
+        elif loops_block is not None and loops_block.head_pc == target_pc:
+            target_index = loops_index
         elif source.head_pc < target_pc <= source.head_pc + source.byte_span:
             return False
         else:
+            next_pc = None if next_block is None else next_block.head_pc
+            loops_pc = None if loops_block is None else loops_block.head_pc
             assert False, (
                 "native Runtime API continuation is outside its loader-known block: "
                 f"index={current_index} head={source.head_pc} span={source.byte_span} "
-                f"next={source.next_pc} loops={source.loops_to} target={target_pc}"
+                f"next={next_pc} loops={loops_pc} target={target_pc}"
             )
         assert target_index is not None
         assert self.module.blocks[target_index].head_pc == target_pc
-        context.current_block_index = target_index
+        context.current_block = blocks_base + target_index * block_stride
         return True
 
     def _finish_native_frame(self, call_state: InterpreterCall) -> InterpreterCall:
@@ -1453,18 +1484,18 @@ class _NativeInterpreterBase:
         context = call_state.context
         assert context.runtime_flags & EXECUTION_CONTEXT_FLAG_PENDING_BLOCK_HEAD
         pc = frame.code_pc_offset + call_state._ip
-        block_index = int(context.current_block_index)
-        assert block_index < len(self.module.blocks)
+        blocks_base = self.module.blocks.native_address
+        block_stride = ctypes.sizeof(self.module.blocks[0])
+        block_addr = int(context.current_block or 0)
+        assert blocks_base != 0 and block_addr >= blocks_base
+        block_index, rem = divmod(block_addr - blocks_base, block_stride)
+        assert rem == 0 and block_index < len(self.module.blocks)
         block = self.module.blocks[block_index]
         assert block.func_index == frame.func_index and block.head_pc == pc
         annotations = frame._native_interpreter_annotations
         assert annotations is not None
         assert len(annotations) == 0 or annotations.native_address != 0
-        context.rel = (
-            0
-            if annotations.native_address == 0
-            else annotations.native_address + block.interpreter_annotation_byte_offset
-        )
+        context.rel = int(block.interpreter_rel or 0)
         context.runtime_flags |= EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
 
     def _native_rel_cursor(self, call_state: InterpreterCall) -> int:
@@ -1485,16 +1516,16 @@ class _NativeInterpreterBase:
         context = call_state.context
         execution = context.module_execution
         assert execution is not None
-        context.code = int(frame._native_function_view.code or 0)
-        context.code_size = len(frame.code)
+        context.current_code = int(frame._native_function_view.code or 0)
+        context.current_code_size = len(frame.code)
         context.ip = call_state._ip
-        context.stack_base = frame.values.address
-        context.stack_pointer = frame.values.value_ptr(len(frame.values)).value
-        context.stack_limit = frame.values.address + frame.values.capacity * 4
+        context.operand_stack_base = frame.values.address
+        context.operand_stack_pointer = frame.values.value_ptr(len(frame.values)).value
+        context.operand_stack_limit = frame.values.address + frame.values.capacity * 4
         context.local_stack_base = context.local_stack.address
         context.local_stack_pointer = context.local_stack.value_ptr(len(context.local_stack)).value
         context.local_stack_limit = context.local_stack.address + context.local_stack.capacity * 4
-        context.local_base = context.local_stack.value_ptr(frame.frame_offset).value
+        context.current_local_base = context.local_stack.value_ptr(frame.frame_offset).value
         context.loop_jump_threshold = self.yield_threshold
         assert context.runtime_flags & EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
         with _native_linear_memory_scope(context, frame.env.memory):

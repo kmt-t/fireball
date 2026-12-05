@@ -112,7 +112,7 @@ def run_step(
     from tier2_runtime.abi.interpreter_abi import ExecutionContextABI
 
     context = ctypes.cast(context_address, ctypes.POINTER(ExecutionContextABI)).contents
-    stack_size = (int(context.stack_pointer or 0) - stack_address) // 4
+    stack_size = (int(context.operand_stack_pointer or 0) - stack_address) // 4
     return result.status, context.ip, stack_size, context.trap_code
 
 
@@ -143,5 +143,5 @@ def run_native_dispatch(
     from tier2_runtime.abi.interpreter_abi import ExecutionContextABI
 
     context = ctypes.cast(context_address, ctypes.POINTER(ExecutionContextABI)).contents
-    stack_size = (int(context.stack_pointer or 0) - stack_address) // 4
+    stack_size = (int(context.operand_stack_pointer or 0) - stack_address) // 4
     return result.status, context.ip, stack_size, context.trap_code

@@ -161,21 +161,21 @@ def test_loader_builds_control_map_before_interpreter_creation():
     assert function.interpreter_annotation_pool is not None
     loaded_annotation_pool = function.interpreter_annotation_pool
     assert module.blocks
-    assert tuple(loaded_annotation_pool) == (2, 1, 0, 0, 0, 1, 2, 0, 0, 0)
+    assert tuple(loaded_annotation_pool) == (2, 1, 1, 2, 0, 0, 0)
     assert function.entry_block_index == 0
     assert tuple(block.next_block_index for block in module.blocks) == (2, 2, None)
-    assert tuple(block.interpreter_annotation_byte_offset for block in module.blocks) == (
+    assert tuple(module.block_annotation_byte_offset(block) for block in module.blocks) == (
         0,
-        10,
-        10,
+        7,
+        7,
     )
     Interpreter(module)
     assert function.control_map is loaded_control_map
     assert function.interpreter_annotation_pool is loaded_annotation_pool
-    assert tuple(block.interpreter_annotation_byte_offset for block in module.blocks) == (
+    assert tuple(module.block_annotation_byte_offset(block) for block in module.blocks) == (
         0,
-        10,
-        10,
+        7,
+        7,
     )
 
     from qa.shared.helpers import make_native_interpreter
@@ -265,12 +265,9 @@ def test_interpreter_annotation_pool_stores_derived_operands_compactly():
         memoryview(code), (0, 3, 6, 10, 13, 18, 27), local_layout=LocalLayout(())
     )
 
-    assert list(block_offsets) == [0, 5, 8, 18, 27, 27, 27]
+    assert list(block_offsets) == [0, 3, 6, 16, 25, 25, 25]
     assert list(annotations) == list(
-        bytes.fromhex(
-            "03 04 00 00 00 03 01 00 01 00 ff ff 00 00 ff ff 00 00 "
-            "03 80 00 00 00 00 00 00 00"
-        )
+        bytes.fromhex("43 04 00 03 01 00 01 00 ff ff 00 00 ff ff 00 00 03 80 00 00 00 00 00 00 00")
     )
 
 

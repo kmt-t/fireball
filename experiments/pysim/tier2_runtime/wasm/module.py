@@ -96,74 +96,48 @@ class BasicBlock(ctypes.Structure):
 
     __slots__ = ()
     _fields_ = (
+        ("head_code", ctypes.c_void_p),
+        ("interpreter_rel", ctypes.c_void_p),
         ("head_pc", ctypes.c_uint32),
         ("function_index", ctypes.c_uint16),
-        ("_next_pc", ctypes.c_uint32),
-        ("_loops_to", ctypes.c_uint32),
-        ("frame_depth", ctypes.c_uint8),
-        ("jit_cache_reference", ctypes.c_uint8),
-        ("entry_stack_words", ctypes.c_uint16),
-        ("byte_span", ctypes.c_uint32),
-        ("interpreter_annotation_byte_offset", ctypes.c_uint32),
+        ("byte_span", ctypes.c_uint16),
         ("_next_block_index", ctypes.c_uint16),
         ("_loops_to_block_index", ctypes.c_uint16),
+        ("entry_stack_words", ctypes.c_uint16),
+        ("frame_depth", ctypes.c_uint8),
+        ("jit_cache_reference", ctypes.c_uint8),
     )
 
     def __init__(
         self,
         head_pc: wasm_pc_t,
         func_index: function_index_t = function_index_t(0),
-        next_pc: wasm_pc_t | None = None,
-        loops_to: wasm_pc_t | None = None,
         frame_depth: frame_depth_t = frame_depth_t(0),
         byte_span: code_offset_t = code_offset_t(0),
-        interpreter_annotation_byte_offset: annotation_offset_t = annotation_offset_t(0),
         next_block_index: block_index_t = block_index_t(0xFFFF),
         loops_to_block_index: block_index_t = block_index_t(0xFFFF),
         entry_stack_words: int = 0,
+        interpreter_rel: int = 0,
     ) -> None:
+        self.head_code = 0
+        self.interpreter_rel = interpreter_rel
         self.head_pc = head_pc
+        assert 0 <= func_index <= 0xFFFF
         self.function_index = func_index
-        self.next_pc = next_pc
-        self.loops_to = loops_to
-        assert 0 <= frame_depth <= 0xFF
-        self.frame_depth = frame_depth
-        self.jit_cache_reference = NO_TRACE_UNOBSERVED
+        assert 0 <= byte_span <= 0xFFFF
+        self.byte_span = byte_span
+        self.next_block_index = next_block_index
+        self.loops_to_block_index = loops_to_block_index
         # Operand stack height in words when control reaches this block (WASM validation fixes it).
         assert 0 <= entry_stack_words <= 0xFF
         self.entry_stack_words = entry_stack_words
-        self.byte_span = byte_span
-        self.interpreter_annotation_byte_offset = interpreter_annotation_byte_offset
-        self.next_block_index = next_block_index
-        self.loops_to_block_index = loops_to_block_index
+        assert 0 <= frame_depth <= 0xFF
+        self.frame_depth = frame_depth
+        self.jit_cache_reference = NO_TRACE_UNOBSERVED
 
     @property
     def func_index(self) -> function_index_t:
         return function_index_t(self.function_index)
-
-    @property
-    def next_pc(self) -> wasm_pc_t | None:
-        value = int(self._next_pc)
-        return None if value == 0xFFFF_FFFF else wasm_pc_t(value)
-
-    @next_pc.setter
-    def next_pc(self, value: wasm_pc_t | None) -> None:
-        if value is None:
-            self._next_pc = 0xFFFF_FFFF
-            return
-        self._next_pc = value
-
-    @property
-    def loops_to(self) -> wasm_pc_t | None:
-        value = int(self._loops_to)
-        return None if value == 0xFFFF_FFFF else wasm_pc_t(value)
-
-    @loops_to.setter
-    def loops_to(self, value: wasm_pc_t | None) -> None:
-        if value is None:
-            self._loops_to = 0xFFFF_FFFF
-            return
-        self._loops_to = value
 
     @property
     def next_block_index(self) -> block_index_t | None:
@@ -1103,6 +1077,7 @@ class Module:
             function.branch_layouts = None
             function.interpreter_annotation_pool = annotations
             assert len(block_annotation_offsets) == len(extracted)
+            pool_base = annotations.native_address
             for block_index, (head_pc, next_pc, loops_to, frame_depth, byte_span) in enumerate(
                 extracted
             ):
@@ -1112,18 +1087,17 @@ class Module:
                 loops_to_block_index = _function_block_index_for_pc(
                     block_heads, function_block_base, loops_to, function_pc_offset
                 )
+                ann_offset = block_annotation_offsets[block_index]
                 all_blocks.append(
                     BasicBlock(
                         head_pc=wasm_pc_t(head_pc),
                         func_index=function_index_t(func_idx),
-                        next_pc=None if next_pc is None else wasm_pc_t(next_pc),
-                        loops_to=None if loops_to is None else wasm_pc_t(loops_to),
                         frame_depth=frame_depth_t(frame_depth),
                         byte_span=code_offset_t(byte_span),
-                        interpreter_annotation_byte_offset=block_annotation_offsets[block_index],
                         next_block_index=next_block_index,
                         loops_to_block_index=loops_to_block_index,
                         entry_stack_words=entry_words[head_pc - function_pc_offset],
+                        interpreter_rel=0 if pool_base == 0 else pool_base + ann_offset,
                     )
                 )
 
@@ -1158,6 +1132,24 @@ class Module:
         if self.block_storage is None:
             return None
         return self.block_storage.view().find(fold_mix32(pc))
+
+    def block_next_pc(self, block: BasicBlock) -> wasm_pc_t | None:
+        return (
+            None if block.next_block_index is None else self.blocks[block.next_block_index].head_pc
+        )
+
+    def block_loops_to(self, block: BasicBlock) -> wasm_pc_t | None:
+        return (
+            None
+            if block.loops_to_block_index is None
+            else self.blocks[block.loops_to_block_index].head_pc
+        )
+
+    def block_annotation_byte_offset(self, block: BasicBlock) -> annotation_offset_t:
+        pool = self.functions[block.func_index - len(self.imports)].interpreter_annotation_pool
+        if pool is None or pool.native_address == 0 or not block.interpreter_rel:
+            return annotation_offset_t(0)
+        return annotation_offset_t(int(block.interpreter_rel) - pool.native_address)
 
     @property
     def total_basic_blocks(self) -> int:

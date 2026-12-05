@@ -15,7 +15,7 @@ from typing import TypedDict
 _BENCH_DIR = Path(__file__).resolve().parents[1]
 _PYSIM_DIR = _BENCH_DIR.parent
 sys.path.insert(0, str(_BENCH_DIR))
-from _bootstrap import configure_import_paths, reserve_native_region
+from _bootstrap import PerfStatControl, configure_import_paths, reserve_native_region
 
 configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
@@ -59,13 +59,16 @@ def measure(
     width: int,
     warmup: int,
     repeats: int,
-    yield_threshold: int = 4096,
+    yield_threshold: int = 0xFFFF_FFFF,
     height_override: int | None = None,
+    perf_control_fifo: str | None = None,
+    perf_ack_fifo: str | None = None,
 ) -> NativeBuildMeasurement:
     """Time guest execution after loading and warming the selected native path."""
     assert engine == "interpreter" or engine == "jit"
     assert width > 0 and warmup > 0 and repeats > 0
     assert 1 <= yield_threshold <= 0xFFFF_FFFF
+    perf_stat = PerfStatControl(perf_control_fifo, perf_ack_fifo)
     height = width * 9 // 16 if height_override is None else height_override
     assert height > 0
     wasm_path = Path(__file__).with_name("aobench.wasm")
@@ -95,9 +98,14 @@ def measure(
         for frame_index in range(warmup + repeats):
             if frame_index == warmup and plugin is not None:
                 runtime.idle_hook()
+            if frame_index >= warmup:
+                perf_stat.set_enabled(True)
             started = time.perf_counter_ns()
-            run_runtime_call(runtime, interpreter, function_index, [width, height]).unwrap()
+            result = run_runtime_call(runtime, interpreter, function_index, [width, height])
             elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+            if frame_index >= warmup:
+                perf_stat.set_enabled(False)
+            result.unwrap()
             frame = system.transport.drain_output()
             assert len(frame) == (width + 1) * height
             frame_hash = hashlib.sha256(frame).hexdigest()
@@ -137,8 +145,10 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=7)
-    parser.add_argument("--yield-threshold", type=int, default=4096)
+    parser.add_argument("--yield-threshold", type=int, default=0xFFFF_FFFF)
     parser.add_argument("--height", type=int)
+    parser.add_argument("--perf-control-fifo")
+    parser.add_argument("--perf-ack-fifo")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -149,6 +159,8 @@ if __name__ == "__main__":
                 args.repeats,
                 args.yield_threshold,
                 args.height,
+                args.perf_control_fifo,
+                args.perf_ack_fifo,
             )
         )
     )

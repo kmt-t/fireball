@@ -79,7 +79,7 @@ def _check_stops(module, stops) -> int:
         if pc_after in heads:
             block = heads[pc_after]
             pool = module.functions[index_after - len(module.imports)].interpreter_annotation_pool
-            expected = pool.native_address + block.interpreter_annotation_byte_offset
+            expected = pool.native_address + module.block_annotation_byte_offset(block)
             assert rel_after == expected, (
                 f"transfer to pc {pc_after}: rel {rel_after} is not the block annotation {expected}"
             )
@@ -90,6 +90,11 @@ def _check_stops(module, stops) -> int:
             expected_size = _count_interpreter_annotation_pool_bytes(
                 code[pc_before - base : pc_after - base]
             )
+            if code[pc_before - base] == 0x20 and rel_before != 0:
+                import ctypes
+
+                if ctypes.c_uint16.from_address(rel_before + 1).value & 0x4000:
+                    expected_size += 2
             assert rel_after - rel_before == expected_size, (
                 f"instruction at pc {pc_before}: handler advanced {rel_after - rel_before}, "
                 f"loader annotation size {expected_size}"

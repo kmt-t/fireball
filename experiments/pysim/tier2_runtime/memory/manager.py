@@ -781,18 +781,6 @@ class MemoryManager:
             self._set_shared_owner(slot.page_idx, original_sender_id)
             self._notify_shared_page_mapped(slot.page_idx)
 
-    def deallocate(self, addr: int) -> None:
-        """Deallocate local static partition or slot. Owner enforced."""
-        caller_task_id = self._scheduler.current_task_id
-        owners_view = self.partition_owners.view()
-        for i in range(len(owners_view.keys)):
-            owner = owners_view.keys[i]
-            pv = owners_view.values[i]
-            if pv.base_address == addr:
-                if owner == caller_task_id:
-                    self.release_task_heap()
-                return
-
     def _deallocate_shared_slot(self, page_idx: int, slot_idx: int, owner: int) -> None:
         shm_id = (page_idx << 8) | slot_idx
         slot = self.shm_slots.view().find(shm_id)

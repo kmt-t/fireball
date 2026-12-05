@@ -8,7 +8,13 @@ uv_python="${project_root}/.venv/bin/python"
 native_build_dir="${project_root}/experiments/pysim/build/native"
 mkdir -p "${native_build_dir}"
 source_cpp="${script_dir}/native_interpreter.cxx"
-native_sources=("${source_cpp}" "${script_dir}/native_wasm_operations.cxx")
+native_sources=(
+  "${source_cpp}"
+  "${script_dir}/native_cps_handlers.cxx"
+  "${script_dir}/native_rpn_interpreter.cxx"
+  "${script_dir}/native_runtime_helpers.cxx"
+  "${script_dir}/native_runtime_apis.cxx"
+)
 measurement_flags=()
 python_package_dir="${project_root}/experiments/pysim/tier2_runtime/interpreter"
 library_name="libnative_interpreter.so"

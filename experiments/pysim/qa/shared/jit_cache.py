@@ -542,16 +542,16 @@ class JITTrace:
         # The interpreter owns the shared stack before entry.  A trace that
         # needs an input operand is rejected during compilation; therefore no
         # entry value is popped or copied into a JIT-owned stack.
-        ctx.stack_base = ctx.stack.address
-        ctx.stack_pointer = ctx.stack.value_ptr(result_slot).value
-        ctx.stack_limit = ctx.stack.address + ctx.stack.capacity * 4
+        ctx.operand_stack_base = ctx.stack.address
+        ctx.operand_stack_pointer = ctx.stack.value_ptr(result_slot).value
+        ctx.operand_stack_limit = ctx.stack.address + ctx.stack.capacity * 4
         ctx.local_stack_base = ctx.local_stack.address
         ctx.local_stack_pointer = ctx.local_stack.value_ptr(len(ctx.local_stack)).value
         ctx.local_stack_limit = ctx.local_stack.address + ctx.local_stack.capacity * 4
         pushed_sentinel = False
         if ctx.native_call_frames:
             native_frame = ctx.native_call_frames[-1]
-            ctx.local_base = int(native_frame.local_base or 0)
+            ctx.current_local_base = int(native_frame.local_base or 0)
         else:
             from tier2_runtime.abi.interpreter_abi import (
                 CallFrameNative,
@@ -559,37 +559,39 @@ class JITTrace:
                 ModuleExecutionViewNative,
             )
 
-            ctx.local_base = ctx.local_stack_base
-            sentinel_block = BasicBlock(head_pc=int(ctx.ip), func_index=0, byte_span=int(ctx.code_size or 0))
+            ctx.current_local_base = ctx.local_stack_base
+            sentinel_block = BasicBlock(
+                head_pc=int(ctx.ip), func_index=0, byte_span=int(ctx.current_code_size or 0)
+            )
             sentinel_module = ModuleExecutionViewNative()
             sentinel_module.blocks = ctypes.addressof(sentinel_block)
             sentinel_module.block_count = 1
             sentinel_fn = FunctionExecutionViewNative()
-            sentinel_fn.code = ctx.code
-            sentinel_fn.code_size = int(ctx.code_size or 0)
+            sentinel_fn.code = ctx.current_code
+            sentinel_fn.code_size = int(ctx.current_code_size or 0)
             sentinel_fn.module_view = ctypes.addressof(sentinel_module)
             pushed_sentinel = ctx.native_call_frames.push_back(
                 CallFrameNative(
                     function_view=ctypes.addressof(sentinel_fn),
                     local_base=ctx.local_stack_base,
-                    operand_stack_base=ctx.stack_base,
+                    operand_stack_base=ctx.operand_stack_base,
                     return_ip=0xFFFF_FFFF,
                     boundary_next_pc=0xFFFF_FFFF,
                     boundary_loops_to=0xFFFF_FFFF,
-                    return_block_index=0xFFFF,
+                    return_block=0,
                 )
             )
             assert pushed_sentinel
-        code_address = int(ctx.code or 0)
+        code_address = int(ctx.current_code or 0)
         instruction_ip = ctypes.c_void_p(code_address + int(ctx.ip))
-        start = ctx.stack_pointer
+        start = ctx.operand_stack_pointer
         try:
             self.execute(ctx.context_ptr, instruction_ip, ctx.sp_ptr)
         finally:
             if pushed_sentinel:
                 ctx.native_call_frames.pop_back()
         # The trace writes its final stack pointer back; its net change is the words it left.
-        words = (ctx.stack_pointer - start) // 4
+        words = (ctx.operand_stack_pointer - start) // 4
         assert words >= 0, "a QA trace invocation must not consume the shared stack"
         if words == 0:
             return 0

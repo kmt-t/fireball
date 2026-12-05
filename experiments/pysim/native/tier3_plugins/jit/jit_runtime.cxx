@@ -107,11 +107,35 @@ jit_runtime<Measurement>::make_compiler_block_view(block_index_t index,
   const auto &b = module_view->blocks[index];
   assert(b.function_index < module_view->function_count);
   const auto &f = module_view->functions[b.function_index];
+  const wasm_pc_t next_pc =
+      b.next_block_index == jit_invalid_block_index
+          ? jit_invalid_pc
+          : module_view->blocks[b.next_block_index].head_pc;
+  const wasm_pc_t loops_to =
+      b.loops_to_block_index == jit_invalid_block_index
+          ? jit_invalid_pc
+          : module_view->blocks[b.loops_to_block_index].head_pc;
+  const annotation_offset_t ann_offset =
+      b.interpreter_rel == nullptr || f.interpreter_annotation_pool == nullptr
+          ? annotation_offset_t{0}
+          : static_cast<annotation_offset_t>(b.interpreter_rel - f.interpreter_annotation_pool);
+  const annotation_offset_t next_ann_offset =
+      b.next_block_index == jit_invalid_block_index
+          ? annotation_offset_t{0}
+          : [&]() -> annotation_offset_t {
+            const auto &nb = module_view->blocks[b.next_block_index];
+            const auto &nf = module_view->functions[nb.function_index];
+            if (nb.interpreter_rel == nullptr || nf.interpreter_annotation_pool == nullptr) {
+              return 0;
+            }
+            return static_cast<annotation_offset_t>(nb.interpreter_rel -
+                                                    nf.interpreter_annotation_pool);
+          }();
   output = {b.head_pc,
             b.head_pc - f.code_pc_offset,
             b.byte_span,
-            b.next_pc,
-            b.loops_to,
+            next_pc,
+            loops_to,
             b.frame_depth,
             {f.code, f.code_size},
             {{reinterpret_cast<const std::uint8_t *>(f.local_offsets),
@@ -123,10 +147,8 @@ jit_runtime<Measurement>::make_compiler_block_view(block_index_t index,
             b.next_block_index,
             b.loops_to_block_index,
             {f.interpreter_annotation_pool, f.interpreter_annotation_byte_count},
-            b.interpreter_annotation_byte_offset,
-            b.next_block_index == jit_invalid_block_index
-                ? annotation_offset_t{0}
-                : module_view->blocks[b.next_block_index].interpreter_annotation_byte_offset,
+            ann_offset,
+            next_ann_offset,
             b.entry_stack_words,
             {module_view->global_widths, module_view->global_count}};
   return &output;
@@ -241,9 +263,13 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
         break;
       }
       const auto op = fn.code[b.head_pc - fn.code_pc_offset];
+      const wasm_pc_t b_next_pc =
+          b.next_block_index == jit_invalid_block_index
+              ? jit_invalid_pc
+              : module_view->blocks[b.next_block_index].head_pc;
       const bool is_noop_structural =
           (op == kBlock || op == kLoop ||
-           (op == kEnd && b.byte_span == 1 && b.next_pc == b.head_pc + 1u));
+           (op == kEnd && b.byte_span == 1 && b_next_pc == b.head_pc + 1u));
       if (!is_noop_structural) {
         break;
       }
@@ -737,103 +763,50 @@ jit_trace_location jit_runtime<Measurement>::lookup_cached_trace(wasm_pc_t pc)
 } // namespace fireball
 
 namespace fireball {
-constexpr std::int8_t opcode_benefit_value(std::uint8_t op) {
-  switch (op) {
-  case kI32Add:
-  case kI32Sub:
-  case kI32And:
-  case kI32Or:
-  case kI32Xor:
-  case kI32Shl:
-  case kI32ShrS:
-  case kI32ShrU:
-    return 7;
-  case kI32Mul:
-  case kI32Eqz:
-  case kI32Eq:
-  case kI32Ne:
-  case kI32LtS:
-  case kI32LtU:
-  case kI32GtS:
-  case kI32GtU:
-  case kI32LeS:
-  case kI32LeU:
-  case kI32GeS:
-  case kI32GeU:
-  case kI32Clz:
-  case kI32Ctz:
-  case kI32Const:
-  case kI64Const:
-  case kF32Const:
-  case kF64Const:
-  case kLocalGet:
-  case kLocalSet:
-  case kLocalTee:
-    return 6;
-  case kI32DivS:
-  case kI32DivU:
-  case kDrop:
-  case kSelect:
-  case kNop:
-    return 4;
-  case kGlobalGet:
-  case kGlobalSet:
-  case kMemorySize:
-    return 4;
-  case kI32RemS: // i32.rem_s
-  case kI32RemU: // i32.rem_u
-  case kI32Rotl: // i32.rotl, Runtime API path
-  case kI32Rotr: // i32.rotr, Runtime API path
-    return 5;
-  case kI32Load:
-  case kI32Load8S:
-  case kI32Load8U:
-  case kI32Load16S:
-  case kI32Load16U:
-  case kI32Store:
-  case kI32Store8:
-  case kI32Store16:
-    return 5;
-  case kI64Add:
-  case kI64Sub:
-  case kI64Mul:
-  case kF32Add:
-  case kF32Sub:
-  case kF32Mul:
-  case kF32Div:
-  case kF64Add:
-  case kF64Sub:
-  case kF64Mul:
-  case kF64Div:
-    return 3;
-  case kBlock:
-  case kLoop:
-  case kElse:
-  case kEnd:
-    return 0;
-  case kCall:
-    return -1;
-  case kMemoryGrow:
-    return -2;
-  case kUnreachable:
-    return -8;
-  case kFcPrefix:
-    return -2;
-  default:
-    break;
+constexpr void set_benefit_range(std::array<std::int8_t, 256> &vals, std::uint8_t first,
+                                 std::uint8_t last, std::int8_t score) {
+  for (std::uint32_t op = first; op <= last; ++op) {
+    vals[op] = score;
   }
-  if ((op >= kI32Load && op <= kI64Store32) || (op >= kI64Eqz && op <= kF64Ge) ||
-      op == kI32Popcnt || (op >= kI64Clz && op <= kI64Popcnt) ||
-      (op >= kI64DivS && op <= kF32Sqrt) || (op >= kF32Min && op <= kF64Sqrt) ||
-      (op >= kF64Min && op <= kI64Extend32S)) {
-    return 3;
-  }
-  return -8;
 }
+
 constexpr auto opcode_benefit_table = [] {
+  std::array<std::int8_t, 256> vals{};
+  vals.fill(-8);
+  set_benefit_range(vals, kI32Load, kI64Store32, 3);
+  set_benefit_range(vals, kI64Eqz, kF64Ge, 3);
+  set_benefit_range(vals, kI64Clz, kI64Popcnt, 3);
+  set_benefit_range(vals, kI64DivS, kF32Sqrt, 3);
+  set_benefit_range(vals, kF32Min, kF64Sqrt, 3);
+  set_benefit_range(vals, kF64Min, kI64Extend32S, 3);
+  vals[kI32Popcnt] = 3;
+  for (std::uint8_t op :
+       {kI32Add, kI32Sub, kI32And, kI32Or, kI32Xor, kI32Shl, kI32ShrS, kI32ShrU}) {
+    vals[op] = 7;
+  }
+  for (std::uint8_t op :
+       {kI32Mul,   kI32Eqz,   kI32Eq,    kI32Ne,    kI32LtS,   kI32LtU,   kI32GtS,
+        kI32GtU,   kI32LeS,   kI32LeU,   kI32GeS,   kI32GeU,   kI32Clz,   kI32Ctz,
+        kI32Const, kI64Const, kF32Const, kF64Const, kLocalGet, kLocalSet, kLocalTee}) {
+    vals[op] = 6;
+  }
+  for (std::uint8_t op : {kI32RemS, kI32RemU, kI32Rotl, kI32Rotr, kI32Load, kI32Load8S, kI32Load8U,
+                          kI32Load16S, kI32Load16U, kI32Store, kI32Store8, kI32Store16}) {
+    vals[op] = 5;
+  }
+  for (std::uint8_t op :
+       {kI32DivS, kI32DivU, kDrop, kSelect, kNop, kGlobalGet, kGlobalSet, kMemorySize}) {
+    vals[op] = 4;
+  }
+  for (std::uint8_t op : {kBlock, kLoop, kElse, kEnd}) {
+    vals[op] = 0;
+  }
+  vals[kCall] = -1;
+  vals[kMemoryGrow] = -2;
+  vals[kFcPrefix] = -2;
   std::array<std::uint8_t, 128> table{};
   for (std::uint32_t op = 0; op < 256; ++op) {
-    table[op / 2] |= (opcode_benefit_value(op) & 15) << (4 * (op % 2));
+    table[op / 2] |= (vals[op] & 15) << (4 * (op % 2));
   }
   return table;
 }();
@@ -920,66 +893,101 @@ inline std::uint8_t popcount_u64(std::uint64_t x) {
   return static_cast<std::uint8_t>(__builtin_popcountll(x));
 }
 
-inline std::uintptr_t align_up_ptr(std::uintptr_t addr, std::size_t align) {
-  return (addr + align - 1u) & ~(align - 1u);
-}
-
 inline std::size_t offline_scratch_bytes(const fireball_wasm_module_execution_view_native *view) {
   const auto fn_count = static_cast<std::size_t>(view->function_count);
   const auto blk_count = static_cast<std::size_t>(view->block_count);
   return fn_count * (sizeof(std::uint64_t) * 2u + sizeof(std::uint8_t)) +
-         blk_count * (sizeof(std::uint64_t) * 5u + sizeof(std::uint16_t) * 2u +
-                      sizeof(std::uint8_t) * 2u) +
+         blk_count *
+             (sizeof(std::uint64_t) * 5u + sizeof(std::uint16_t) * 2u + sizeof(std::uint8_t) * 2u) +
          64u;
 }
 } // namespace
 
-template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
-                                                     [[maybe_unused]] std::size_t scratch_bytes) {
+namespace {
+
+inline void skip_wasm_operands(const std::uint8_t *code, std::uint32_t limit, std::uint32_t &off,
+                               std::uint8_t op) {
+  if (op == kBrTable) {
+    const auto cnt = fireball::read_score_operand(code, limit, off);
+    for (std::uint32_t k = 0; k <= cnt; ++k) {
+      fireball::read_score_operand(code, limit, off);
+    }
+  } else if (op == kCallIndirect || op == kIf) {
+    fireball::read_score_operand(code, limit, off);
+    if (op == kCallIndirect) {
+      fireball::read_score_operand(code, limit, off);
+    }
+  } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
+    fireball::read_score_operand(code, limit, off);
+  } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
+    fireball::read_score_operand(code, limit, off);
+    fireball::read_score_operand(code, limit, off);
+  } else if (op == kF32Const) {
+    off += 4;
+  } else if (op == kF64Const) {
+    off += 8;
+  } else if (op == kFcPrefix) {
+    const auto sub = fireball::read_score_operand(code, limit, off);
+    if (sub == 10) {
+      fireball::read_score_operand(code, limit, off);
+      fireball::read_score_operand(code, limit, off);
+    } else if (sub == 11) {
+      fireball::read_score_operand(code, limit, off);
+    }
+  }
+}
+
+struct offline_scratch_buffers {
+  std::uint64_t *func_freq;
+  std::uint64_t *next_freq;
+  std::uint64_t *priority;
+  std::uint64_t *block_weight;
+  std::uint64_t *next_weight;
+  std::uint64_t *raw_score;
+  std::uint64_t *linked_score;
+  std::uint16_t *est_bytes;
+  std::uint16_t *sorted_idx;
+  std::uint8_t *func_has_caller;
+  std::uint8_t *loop_depth;
+  std::uint8_t *block_flags;
+};
+
+offline_scratch_buffers carve_offline_scratch(std::uint8_t *scratch, std::size_t scratch_bytes,
+                                              std::uint32_t fn_count, std::uint32_t block_count) {
+  std::uintptr_t cursor = reinterpret_cast<std::uintptr_t>(scratch);
+  const auto take = [&]<typename T>(std::size_t count) -> T * {
+    const auto mask = alignof(T) - 1u;
+    cursor = (cursor + mask) & ~mask;
+    auto *ptr = reinterpret_cast<T *>(cursor);
+    cursor += count * sizeof(T);
+    return ptr;
+  };
+  offline_scratch_buffers b{
+      take.template operator()<std::uint64_t>(fn_count),
+      take.template operator()<std::uint64_t>(fn_count),
+      take.template operator()<std::uint64_t>(block_count),
+      take.template operator()<std::uint64_t>(block_count),
+      take.template operator()<std::uint64_t>(block_count),
+      take.template operator()<std::uint64_t>(block_count),
+      take.template operator()<std::uint64_t>(block_count),
+      take.template operator()<std::uint16_t>(block_count),
+      take.template operator()<std::uint16_t>(block_count),
+      take.template operator()<std::uint8_t>(fn_count),
+      take.template operator()<std::uint8_t>(block_count),
+      take.template operator()<std::uint8_t>(block_count),
+  };
+  assert(cursor <= reinterpret_cast<std::uintptr_t>(scratch) + scratch_bytes);
+  (void)scratch_bytes;
+  std::memset(b.func_has_caller, 0, fn_count * sizeof(std::uint8_t));
+  std::memset(b.loop_depth, 0, block_count * sizeof(std::uint8_t));
+  std::memset(b.block_flags, 0, block_count * sizeof(std::uint8_t));
+  return b;
+}
+
+void scan_loop_depths_and_callers(const fireball_wasm_module_execution_view_native *module_view,
+                                  const offline_scratch_buffers &buf) {
   const auto block_count = module_view->block_count;
   const auto fn_count = module_view->function_count;
-  if (block_count == 0) {
-    return;
-  }
-  assert(std::is_sorted(
-      module_view->blocks, module_view->blocks + block_count,
-      [](const auto &left, const auto &right) { return left.head_pc < right.head_pc; }));
-
-  std::uintptr_t cursor = reinterpret_cast<std::uintptr_t>(scratch);
-  cursor = align_up_ptr(cursor, alignof(std::uint64_t));
-  auto *func_freq = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += fn_count * sizeof(std::uint64_t);
-  auto *next_freq = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += fn_count * sizeof(std::uint64_t);
-  auto *priority = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += block_count * sizeof(std::uint64_t);
-  auto *block_weight = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += block_count * sizeof(std::uint64_t);
-  auto *next_weight = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += block_count * sizeof(std::uint64_t);
-  auto *raw_score = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += block_count * sizeof(std::uint64_t);
-  auto *linked_score = reinterpret_cast<std::uint64_t *>(cursor);
-  cursor += block_count * sizeof(std::uint64_t);
-  cursor = align_up_ptr(cursor, alignof(std::uint16_t));
-  auto *est_bytes = reinterpret_cast<std::uint16_t *>(cursor);
-  cursor += block_count * sizeof(std::uint16_t);
-  auto *sorted_idx = reinterpret_cast<std::uint16_t *>(cursor);
-  cursor += block_count * sizeof(std::uint16_t);
-  auto *func_has_caller = reinterpret_cast<std::uint8_t *>(cursor);
-  cursor += fn_count * sizeof(std::uint8_t);
-  auto *loop_depth = reinterpret_cast<std::uint8_t *>(cursor);
-  cursor += block_count * sizeof(std::uint8_t);
-  auto *block_flags = reinterpret_cast<std::uint8_t *>(cursor);
-  cursor += block_count * sizeof(std::uint8_t);
-  assert(cursor <= reinterpret_cast<std::uintptr_t>(scratch) + scratch_bytes);
-
-  std::memset(func_has_caller, 0, fn_count * sizeof(std::uint8_t));
-  std::memset(loop_depth, 0, block_count * sizeof(std::uint8_t));
-  std::memset(block_flags, 0, block_count * sizeof(std::uint8_t));
-
-  // Pass 1: compute pure loop nesting depth per block and scan block characteristics.
   std::uint32_t scan_blk = 0;
   for (std::uint32_t f_idx = 0; f_idx < fn_count; ++f_idx) {
     const auto &fn = module_view->functions[f_idx];
@@ -999,17 +1007,14 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
       if (scan_blk < block_count && module_view->blocks[scan_blk].function_index == f_idx &&
           module_view->blocks[scan_blk].head_pc == pc) {
         const auto depth = static_cast<std::uint32_t>(popcount_u64(loop_mask)) + overflow_loops;
-        loop_depth[scan_blk] = static_cast<std::uint8_t>(depth > 15u ? 15u : depth);
+        buf.loop_depth[scan_blk] = static_cast<std::uint8_t>(depth > 15u ? 15u : depth);
       }
       const auto op = fn.code[off++];
       if (op == kBlock || op == kLoop || op == kIf) {
         fireball::read_score_operand(fn.code, fn.code_size, off);
         if (ctrl_depth < 64u) {
-          if (op == kLoop) {
-            loop_mask |= (1ull << ctrl_depth);
-          } else {
-            loop_mask &= ~(1ull << ctrl_depth);
-          }
+          loop_mask = (op == kLoop) ? (loop_mask | (1ull << ctrl_depth))
+                                    : (loop_mask & ~(1ull << ctrl_depth));
           ++ctrl_depth;
         } else if (op == kLoop) {
           ++overflow_loops;
@@ -1018,41 +1023,23 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         if (overflow_loops > 0) {
           --overflow_loops;
         } else if (ctrl_depth > 0) {
-          --ctrl_depth;
-          loop_mask &= ~(1ull << ctrl_depth);
+          loop_mask &= ~(1ull << --ctrl_depth);
         }
-      } else if (op == kBrTable) {
-        const auto cnt = fireball::read_score_operand(fn.code, fn.code_size, off);
-        for (std::uint32_t k = 0; k <= cnt; ++k) {
-          fireball::read_score_operand(fn.code, fn.code_size, off);
-        }
-      } else if (op == kCallIndirect) {
-        fireball::read_score_operand(fn.code, fn.code_size, off);
-        fireball::read_score_operand(fn.code, fn.code_size, off);
-      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
+      } else if (op == kCall) {
         const auto imm = fireball::read_score_operand(fn.code, fn.code_size, off);
-        if (op == kCall && imm < fn_count) {
-          func_has_caller[imm] = 1;
+        if (imm < fn_count) {
+          buf.func_has_caller[imm] = 1;
         }
-      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
-        fireball::read_score_operand(fn.code, fn.code_size, off);
-        fireball::read_score_operand(fn.code, fn.code_size, off);
-      } else if (op == kF32Const) {
-        off += 4;
-      } else if (op == kF64Const) {
-        off += 8;
-      } else if (op == kFcPrefix) {
-        const auto sub = fireball::read_score_operand(fn.code, fn.code_size, off);
-        if (sub == 10) {
-          fireball::read_score_operand(fn.code, fn.code_size, off);
-          fireball::read_score_operand(fn.code, fn.code_size, off);
-        } else if (sub == 11) {
-          fireball::read_score_operand(fn.code, fn.code_size, off);
-        }
+      } else {
+        skip_wasm_operands(fn.code, fn.code_size, off, op);
       }
     }
   }
+}
 
+void scan_block_characteristics(const fireball_wasm_module_execution_view_native *module_view,
+                                const offline_scratch_buffers &buf) {
+  const auto block_count = module_view->block_count;
   for (std::uint32_t i = 0; i < block_count; ++i) {
     const auto &b = module_view->blocks[i];
     const auto &fn = module_view->functions[b.function_index];
@@ -1083,45 +1070,16 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         est_body += 6u;
       } else if (op == kI32Load || op == kF64Load || op == kI32Store || op == kF64Store) {
         est_body += 22u;
-      } else if (op == kBlock || op == kLoop || op == kElse || op == kEnd || op == kNop) {
-        est_body += 0u;
-      } else {
+      } else if (op != kBlock && op != kLoop && op != kElse && op != kEnd && op != kNop) {
         est_body += 14u;
       }
-      if (op == kBrTable) {
-        const auto cnt = fireball::read_score_operand(fn.code, end, off);
-        for (std::uint32_t k = 0; k <= cnt; ++k) {
-          fireball::read_score_operand(fn.code, end, off);
-        }
-      } else if (op == kCallIndirect || op == kIf) {
-        fireball::read_score_operand(fn.code, end, off);
-        if (op == kCallIndirect) {
-          fireball::read_score_operand(fn.code, end, off);
-        }
-      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
-        fireball::read_score_operand(fn.code, end, off);
-      } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
-        fireball::read_score_operand(fn.code, end, off);
-        fireball::read_score_operand(fn.code, end, off);
-      } else if (op == kF32Const) {
-        off += 4;
-      } else if (op == kF64Const) {
-        off += 8;
-      } else if (op == kFcPrefix) {
-        const auto sub = fireball::read_score_operand(fn.code, end, off);
-        if (sub == 10) {
-          fireball::read_score_operand(fn.code, end, off);
-          fireball::read_score_operand(fn.code, end, off);
-        } else if (sub == 11) {
-          fireball::read_score_operand(fn.code, end, off);
-        }
-      }
+      skip_wasm_operands(fn.code, end, off, op);
     }
-    (void)op_count;
-    est_bytes[i] = static_cast<std::uint16_t>(24u + est_body + (has_cond ? 48u : 24u) + 16u);
+    buf.est_bytes[i] = static_cast<std::uint16_t>(24u + est_body + (has_cond ? 48u : 24u) + 16u);
     std::uint8_t flags = has_call ? 1u : 0u;
     const auto term_off = b.head_pc - fn.code_pc_offset + b.byte_span;
-    const auto after_op = term_off < fn.code_size ? fn.code[term_off] : static_cast<std::uint8_t>(0);
+    const auto after_op =
+        term_off < fn.code_size ? fn.code[term_off] : static_cast<std::uint8_t>(0);
     if (op_count > 0 && last_op == kUnreachable) {
       flags |= 16u;
     } else if ((op_count > 0 && last_op == kReturn) ||
@@ -1130,41 +1088,41 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
       flags |= 2u;
     }
     if (b.loops_to_block_index >= block_count && b.next_block_index < block_count &&
-        b.next_pc <= b.head_pc) {
+        module_view->blocks[b.next_block_index].head_pc <= b.head_pc) {
       flags |= 8u;
     }
-    block_flags[i] = flags;
+    buf.block_flags[i] = flags;
   }
+}
 
-  // Pass 1.5: Intra-function CFG abstract interpretation for block execution weights (Q8 fixed).
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    next_weight[i] = 0u;
-  }
+void propagate_block_weights(const fireball_wasm_module_execution_view_native *module_view,
+                             const offline_scratch_buffers &buf, std::uint64_t fixed_unit) {
+  const auto block_count = module_view->block_count;
+  const auto fn_count = module_view->function_count;
+  std::memset(buf.next_weight, 0, block_count * sizeof(std::uint64_t));
   constexpr std::uint32_t kCfgPasses = 8u;
-  constexpr std::uint64_t kMaxBlockWeight = 1024ull * kFixedUnit;
-  for (std::uint32_t pass = 0; pass < kCfgPasses; ++pass) {
-    for (std::uint32_t i = 0; i < block_count; ++i) {
-      block_weight[i] = next_weight[i];
-      next_weight[i] = 0u;
+  const std::uint64_t max_weight = 1024ull * fixed_unit;
+  const auto add_edge = [&](std::uint32_t from_idx, std::uint32_t to_idx, std::uint64_t weight) {
+    if (to_idx > from_idx) {
+      const std::uint64_t sum = buf.block_weight[to_idx] + weight;
+      buf.block_weight[to_idx] = sum > max_weight ? max_weight : sum;
+    } else {
+      const std::uint64_t sum = buf.next_weight[to_idx] + (weight * 4ull) / 5ull;
+      buf.next_weight[to_idx] = sum > max_weight ? max_weight : sum;
     }
+  };
+  for (std::uint32_t pass = 0; pass < kCfgPasses; ++pass) {
+    std::memcpy(buf.block_weight, buf.next_weight, block_count * sizeof(std::uint64_t));
+    std::memset(buf.next_weight, 0, block_count * sizeof(std::uint64_t));
     for (std::uint32_t f = 0; f < fn_count; ++f) {
       const auto &fn = module_view->functions[f];
       if (fn.is_import == 0 && fn.entry_block_index < block_count) {
-        block_weight[fn.entry_block_index] = kFixedUnit;
+        buf.block_weight[fn.entry_block_index] = fixed_unit;
       }
     }
-    auto propagate_edge = [&](std::uint32_t from_idx, std::uint32_t to_idx, std::uint64_t weight) {
-      if (to_idx > from_idx) {
-        const std::uint64_t sum = block_weight[to_idx] + weight;
-        block_weight[to_idx] = sum > kMaxBlockWeight ? kMaxBlockWeight : sum;
-      } else {
-        const std::uint64_t sum = next_weight[to_idx] + (weight * 4ull) / 5ull;
-        next_weight[to_idx] = sum > kMaxBlockWeight ? kMaxBlockWeight : sum;
-      }
-    };
     for (std::uint32_t i = 0; i < block_count; ++i) {
-      const std::uint64_t w = block_weight[i];
-      if (w == 0u || (block_flags[i] & 18u) != 0u) {
+      const std::uint64_t w = buf.block_weight[i];
+      if (w == 0u || (buf.block_flags[i] & 18u) != 0u) {
         continue;
       }
       const auto &b = module_view->blocks[i];
@@ -1173,70 +1131,67 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
       const bool has_next = next_idx < block_count;
       const bool has_loop = loop_idx < block_count;
       if (has_next && has_loop) {
-        const bool next_early_exit = (block_flags[next_idx] & 18u) != 0u;
-        const bool loop_early_exit = (block_flags[loop_idx] & 18u) != 0u;
+        const bool next_early = (buf.block_flags[next_idx] & 18u) != 0u;
+        const bool loop_early = (buf.block_flags[loop_idx] & 18u) != 0u;
         std::uint64_t w_next = w / 2ull;
         std::uint64_t w_loop = w / 2ull;
-        if (next_early_exit && !loop_early_exit) {
+        if (next_early && !loop_early) {
           w_next = w / 10ull;
           w_loop = (w * 9ull) / 10ull;
-        } else if (loop_early_exit && !next_early_exit) {
+        } else if (loop_early && !next_early) {
           w_next = (w * 9ull) / 10ull;
           w_loop = w / 10ull;
-        } else if (loop_depth[loop_idx] > loop_depth[next_idx] ||
-                   module_view->blocks[next_idx].next_pc <= module_view->blocks[next_idx].head_pc) {
-          w_loop = (w * 4ull) / 5ull;
-          w_next = w / 5ull;
+        } else {
+          const auto &nb = module_view->blocks[next_idx];
+          const bool next_loops_back =
+              nb.next_block_index < block_count &&
+              module_view->blocks[nb.next_block_index].head_pc <= nb.head_pc;
+          if (buf.loop_depth[loop_idx] > buf.loop_depth[next_idx] || next_loops_back) {
+            w_loop = (w * 4ull) / 5ull;
+            w_next = w / 5ull;
+          }
         }
-        propagate_edge(i, next_idx, w_next);
-        propagate_edge(i, loop_idx, w_loop);
+        add_edge(i, next_idx, w_next);
+        add_edge(i, loop_idx, w_loop);
       } else if (has_next) {
-        propagate_edge(i, next_idx, w);
+        add_edge(i, next_idx, w);
       }
     }
   }
+}
 
-  // Pass 2: call-graph frequency propagation.
+void propagate_call_frequencies(const fireball_wasm_module_execution_view_native *module_view,
+                                const offline_scratch_buffers &buf, std::uint64_t fixed_unit,
+                                std::uint64_t max_freq) {
+  const auto block_count = module_view->block_count;
+  const auto fn_count = module_view->function_count;
   bool any_root = false;
-  for (std::uint32_t f = 0; f < fn_count; ++f) {
-    if (module_view->functions[f].is_import == 0 && func_has_caller[f] == 0) {
-      func_freq[f] = kFixedUnit;
-      any_root = true;
-    } else {
-      func_freq[f] = 0u;
-    }
-  }
-  if (!any_root) {
+  const auto init_roots = [&](std::uint64_t *dst) {
     for (std::uint32_t f = 0; f < fn_count; ++f) {
-      if (module_view->functions[f].is_import == 0) {
-        func_freq[f] = kFixedUnit;
-        break;
-      }
-    }
-  }
-
-  const std::uint32_t passes = fn_count < 8u ? fn_count + 1u : 8u;
-  for (std::uint32_t pass = 0; pass < passes; ++pass) {
-    for (std::uint32_t f = 0; f < fn_count; ++f) {
-      next_freq[f] = (module_view->functions[f].is_import == 0 && func_has_caller[f] == 0)
-                         ? kFixedUnit
-                         : 0u;
+      const bool root = module_view->functions[f].is_import == 0 && buf.func_has_caller[f] == 0;
+      dst[f] = root ? fixed_unit : 0u;
+      any_root = any_root || root;
     }
     if (!any_root) {
       for (std::uint32_t f = 0; f < fn_count; ++f) {
         if (module_view->functions[f].is_import == 0) {
-          next_freq[f] = kFixedUnit;
+          dst[f] = fixed_unit;
           break;
         }
       }
     }
+  };
+  init_roots(buf.func_freq);
+  const std::uint32_t passes = fn_count < 8u ? fn_count + 1u : 8u;
+  for (std::uint32_t pass = 0; pass < passes; ++pass) {
+    init_roots(buf.next_freq);
     for (std::uint32_t i = 0; i < block_count; ++i) {
-      if ((block_flags[i] & 1u) == 0) {
+      if ((buf.block_flags[i] & 1u) == 0) {
         continue;
       }
       const auto &b = module_view->blocks[i];
       const auto &fn = module_view->functions[b.function_index];
-      const std::uint64_t caller_w = (func_freq[b.function_index] * block_weight[i]) >> 8;
+      const std::uint64_t caller_w = (buf.func_freq[b.function_index] * buf.block_weight[i]) >> 8;
       if (caller_w == 0u) {
         continue;
       }
@@ -1248,50 +1203,41 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
         if (op == kCall) {
           const auto callee = fireball::read_score_operand(fn.code, end, off);
           if (callee < fn_count && callee != b.function_index) {
-            const std::uint64_t added = next_freq[callee] + caller_w;
-            next_freq[callee] = added > kOfflineMaxFreq ? kOfflineMaxFreq : added;
+            const std::uint64_t added = buf.next_freq[callee] + caller_w;
+            buf.next_freq[callee] = added > max_freq ? max_freq : added;
           }
-        } else if (op == kBrTable) {
-          const auto cnt = fireball::read_score_operand(fn.code, end, off);
-          for (std::uint32_t k = 0; k <= cnt; ++k) {
-            fireball::read_score_operand(fn.code, end, off);
-          }
-        } else if (op == kCallIndirect || op == kIf) {
-          fireball::read_score_operand(fn.code, end, off);
-          if (op == kCallIndirect) {
-            fireball::read_score_operand(fn.code, end, off);
-          }
-        } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
-          fireball::read_score_operand(fn.code, end, off);
-        } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
-          fireball::read_score_operand(fn.code, end, off);
-          fireball::read_score_operand(fn.code, end, off);
-        } else if (op == kF32Const) {
-          off += 4;
-        } else if (op == kF64Const) {
-          off += 8;
-        } else if (op == kFcPrefix) {
-          const auto sub = fireball::read_score_operand(fn.code, end, off);
-          if (sub == 10) {
-            fireball::read_score_operand(fn.code, end, off);
-            fireball::read_score_operand(fn.code, end, off);
-          } else if (sub == 11) {
-            fireball::read_score_operand(fn.code, end, off);
-          }
+        } else {
+          skip_wasm_operands(fn.code, end, off, op);
         }
       }
     }
-    for (std::uint32_t f = 0; f < fn_count; ++f) {
-      func_freq[f] = next_freq[f];
-    }
+    std::memcpy(buf.func_freq, buf.next_freq, fn_count * sizeof(std::uint64_t));
   }
+}
 
-  // Pass 3: compute base scores from CFG abstract weights and propagate predecessor bonuses.
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    raw_score[i] = 0u;
-    linked_score[i] = 0u;
-    priority[i] = 0u;
+} // namespace
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
+                                                     std::size_t scratch_bytes) {
+  const auto block_count = module_view->block_count;
+  const auto fn_count = module_view->function_count;
+  if (block_count == 0) {
+    return;
   }
+  assert(std::is_sorted(
+      module_view->blocks, module_view->blocks + block_count,
+      [](const auto &left, const auto &right) { return left.head_pc < right.head_pc; }));
+
+  const auto buf = carve_offline_scratch(scratch, scratch_bytes, fn_count, block_count);
+  scan_loop_depths_and_callers(module_view, buf);
+  scan_block_characteristics(module_view, buf);
+  propagate_block_weights(module_view, buf, kFixedUnit);
+  propagate_call_frequencies(module_view, buf, kFixedUnit, kOfflineMaxFreq);
+
+  std::memset(buf.raw_score, 0, block_count * sizeof(std::uint64_t));
+  std::memset(buf.linked_score, 0, block_count * sizeof(std::uint64_t));
+  std::memset(buf.priority, 0, block_count * sizeof(std::uint64_t));
   std::uint32_t cand_count = 0;
   for (std::uint32_t i = 0; i < block_count; ++i) {
     const auto &b = module_view->blocks[i];
@@ -1299,65 +1245,57 @@ void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
     if (b.byte_span == 0 || fn.code == nullptr) {
       continue;
     }
-    const auto start = b.head_pc - fn.code_pc_offset;
-    const auto start_op = fn.code[start];
-    const bool is_structural_or_control =
-        start_op == kBlock || start_op == kLoop || start_op == kElse || start_op == kEnd ||
-        start_op == kCall || start_op == kBr || start_op == kBrIf || start_op == kIf ||
-        start_op == kReturn;
-    if (!fireball::opcode_is_block_body(start_op) && !is_structural_or_control) {
+    const auto start_op = fn.code[b.head_pc - fn.code_pc_offset];
+    const bool is_ctrl = start_op == kBlock || start_op == kLoop || start_op == kElse ||
+                         start_op == kEnd || start_op == kCall || start_op == kBr ||
+                         start_op == kBrIf || start_op == kIf || start_op == kReturn;
+    if (!fireball::opcode_is_block_body(start_op) && !is_ctrl) {
       continue;
     }
     fireball::jit_wasm_block storage{};
-    const auto *view_blk = make_compiler_block_view(i, storage);
-    const auto sc = fireball::score_block(*view_blk);
-    const std::uint64_t gf = (func_freq[b.function_index] * block_weight[i]) >> 8;
+    const auto sc = fireball::score_block(*make_compiler_block_view(i, storage));
+    const std::uint64_t gf = (buf.func_freq[b.function_index] * buf.block_weight[i]) >> 8;
     if (gf == 0u) {
       continue;
     }
-    const std::uint64_t effective_sc = (b.byte_span >= 4 && sc > 0) ? static_cast<std::uint64_t>(sc) : 6ull;
-    raw_score[i] = gf * effective_sc;
-    sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
+    const std::uint64_t eff_sc =
+        (b.byte_span >= 4 && sc > 0) ? static_cast<std::uint64_t>(sc) : 6ull;
+    buf.raw_score[i] = gf * eff_sc;
+    buf.sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
   }
   for (std::uint32_t i = 0; i < block_count; ++i) {
-    const std::uint64_t s = raw_score[i];
-    if (s == 0u || (block_flags[i] & 18u) != 0u) {
+    const std::uint64_t s = buf.raw_score[i];
+    if (s == 0u || (buf.block_flags[i] & 18u) != 0u) {
       continue;
     }
     const auto &b = module_view->blocks[i];
     const std::uint64_t bonus = (s * 7ull) / 20ull;
     if (b.next_block_index < block_count) {
-      linked_score[b.next_block_index] += bonus;
+      buf.linked_score[b.next_block_index] += bonus;
     }
     if (b.loops_to_block_index < block_count) {
-      linked_score[b.loops_to_block_index] += bonus;
+      buf.linked_score[b.loops_to_block_index] += bonus;
     }
   }
   for (std::uint32_t k = 0; k < cand_count; ++k) {
-    const auto idx = sorted_idx[k];
-    priority[idx] = (raw_score[idx] + linked_score[idx]) / static_cast<std::uint64_t>(est_bytes[idx]);
+    const auto idx = buf.sorted_idx[k];
+    buf.priority[idx] = (buf.raw_score[idx] + buf.linked_score[idx]) /
+                        static_cast<std::uint64_t>(buf.est_bytes[idx]);
   }
-
-  // Pass 4: pack into 6 KB cache budget (<= 72 slots) and mark basic blocks.
-  std::sort(sorted_idx, sorted_idx + cand_count, [priority](std::uint16_t a, std::uint16_t b) {
-    return priority[a] > priority[b];
-  });
-  const std::size_t mask_bytes = (block_count + 7u) / 8u;
-  std::memset(selection.selected_blocks, 0, mask_bytes);
+  std::sort(buf.sorted_idx, buf.sorted_idx + cand_count,
+            [p = buf.priority](std::uint16_t a, std::uint16_t b) { return p[a] > p[b]; });
+  std::memset(selection.selected_blocks, 0, (block_count + 7u) / 8u);
   std::uint32_t used_bytes = 0;
   std::uint32_t selected_count = 0;
-  for (std::uint32_t k = 0; k < cand_count; ++k) {
-    if (selected_count >= jit_cache_total_entry_capacity) {
-      break;
-    }
-    const auto idx = sorted_idx[k];
-    if (used_bytes + est_bytes[idx] <= kOfflineCacheBudgetBytes) {
+  for (std::uint32_t k = 0; k < cand_count && selected_count < jit_cache_total_entry_capacity;
+       ++k) {
+    const auto idx = buf.sorted_idx[k];
+    if (used_bytes + buf.est_bytes[idx] <= kOfflineCacheBudgetBytes) {
       selection.selected_blocks[idx / 8] |= static_cast<std::uint8_t>(1u << (idx % 8));
-      used_bytes += est_bytes[idx];
+      used_bytes += buf.est_bytes[idx];
       ++selected_count;
     }
   }
-
   for (std::uint32_t i = 0; i < block_count; ++i) {
     if (module_view->blocks[i].jit_cache_reference >= jit_cache_total_entry_capacity) {
       set_unreferenced_marker(i);
@@ -1429,7 +1367,8 @@ template <jit_measurement_policy Measurement>
 std::size_t jit_provider_adapter<Measurement>::workspace_size(
     const fireball_wasm_module_execution_view_native *view) {
   const std::size_t mask_bytes = (static_cast<std::size_t>(view->block_count) + 7u) / 8u;
-  return jit_api::runtime_function_table_bytes() + mask_bytes + fireball::offline_scratch_bytes(view);
+  return jit_api::runtime_function_table_bytes() + mask_bytes +
+         fireball::offline_scratch_bytes(view);
 }
 
 template <jit_measurement_policy Measurement>
@@ -1458,8 +1397,7 @@ typename jit_provider_adapter<Measurement>::runtime_type *
 jit_provider_adapter<Measurement>::fb_jit_plugin_init(
     std::uint8_t *region, [[maybe_unused]] std::size_t bytes,
     const fireball_wasm_module_execution_view_native *view,
-    [[maybe_unused]] std::uint32_t module_id,
-    const fireball_native_cps_handler *call_handlers) {
+    [[maybe_unused]] std::uint32_t module_id, const fireball_native_cps_handler *call_handlers) {
   assert(view != nullptr && region != nullptr && bytes == fb_jit_plugin_required_bytes(view) &&
          reinterpret_cast<std::uintptr_t>(region) % fb_jit_plugin_alignment() == 0);
   assert(call_handlers != nullptr && call_handlers[0] != nullptr && call_handlers[1] != nullptr);

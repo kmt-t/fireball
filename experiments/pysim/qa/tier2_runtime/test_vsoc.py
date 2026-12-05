@@ -683,7 +683,9 @@ def test_tier_01_interpreter_to_jit_cooperative_flow():
         manager = system.runtime_engine.jit_runtime
         assert manager is not None
         loop_pc = next(
-            block.head_pc for block in instruction_blocks(module) if block.loops_to is not None
+            block.head_pc
+            for block in instruction_blocks(module)
+            if block.loops_to_block_index is not None
         )
         assert (manager.cache.find_trace(loop_pc) is not None) or (
             manager.cache.find_trace(loop_pc) is not None

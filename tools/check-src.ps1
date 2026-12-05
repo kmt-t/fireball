@@ -42,7 +42,7 @@ if ($files.Count -gt 0) {
     $collected = @()
     $grp = $group.ToLowerInvariant()
     if ($grp -eq "all" -or $grp -eq "cpp") {
-        foreach ($d in @("inc", "src")) {
+        foreach ($d in @("inc", "src", "experiments/pysim/native", "experiments/pysim/tier2_runtime/abi")) {
             if (Test-Path $d) {
                 Get-ChildItem -Path $d -Include "*.hxx","*.cxx","*.c","*.h","*.cpp" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
             }

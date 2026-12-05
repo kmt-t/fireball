@@ -122,6 +122,8 @@ def native_jit_definitions() -> dict[str, int]:
         definitions[f"FB_CONF_{name}"] = getattr(config, name)
     definitions["FB_CONF_JIT_AGING_STEP_UNITS"] = config.FB_CONF_JIT_AGING_STEP_UNITS
     definitions["FB_CONF_JIT_AGING_STEP_SCAN_BYTES"] = config.FB_CONF_JIT_AGING_STEP_SCAN_BYTES
+    definitions["FB_CONF_JIT_CANDIDATE_THRESHOLD"] = config.FB_CONF_JIT_CANDIDATE_THRESHOLD
+    definitions["FB_CONF_MAX_VALUE_STACK"] = config.FB_CONF_MAX_VALUE_STACK
     return definitions
 
 
@@ -229,8 +231,6 @@ def compiler_stack_frames() -> dict[str, int]:
             name in frames
             for name in (
                 "compile_wasm_trace",
-                "compile_instruction_body",
-                "compile_queued_candidates",
                 "compile_one_candidate",
                 "fb_jit_compile_block",
             )

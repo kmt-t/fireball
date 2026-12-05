@@ -1,13 +1,9 @@
 /** @file @brief JIT専用Runtime APIへのABI変換とopcode対応表を実装する。 */
 #include "jit_runtime_apis.hxx"
 #include "../../../tier2_runtime/abi/wasm_opcodes.hxx"
-#include "../../tier2_runtime/interpreter/native_wasm_operations.hxx"
-#include "jit_types.hxx"
-#include <algorithm>
+#include "../../tier2_runtime/interpreter/native_runtime_apis.hxx"
 #include <array>
-#include <bit>
 #include <cassert>
-#include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -24,20 +20,6 @@ inline bool jit_runtime_unreachable(execution_context *context, [[maybe_unused]]
                                     [[maybe_unused]] std::uint32_t *&local_base,
                                     [[maybe_unused]] const std::uint8_t *rel) {
   return trap(*context, kTrapUnreachable, context->ip);
-}
-
-/**
- * @brief コンパイラが配置した固定幅即値を、整列に依存せず読み出す。
- * @tparam Value 即値レコードに格納された値の型。
- * @tparam Index Value単位の固定位置。
- * @pre immediate_recordは対象値を含む有効な定数領域である。
- */
-template <class Value, std::size_t Index>
-  requires(std::is_trivially_copyable_v<Value>)
-inline Value load_jit_immediate(const std::uint8_t *immediate_record) {
-  Value value;
-  std::memcpy(&value, immediate_record + Index * sizeof(Value), sizeof(Value));
-  return value;
 }
 
 template <class Value>
@@ -77,7 +59,7 @@ template <auto RuntimeApi>
 inline bool jit_runtime_api_passthrough(execution_context *context, std::uint32_t *&sp,
                                         std::uint32_t *&local_base, const std::uint8_t *rel) {
   assert(rel != nullptr);
-  const std::uint8_t *instruction_ip = context->code + context->ip;
+  const std::uint8_t *instruction_ip = context->current_code + context->ip;
   auto *cursor = rel;
   const auto completed = RuntimeApi(context, instruction_ip, sp, local_base, cursor);
   if (!cps_exit_pending(*context)) {
@@ -102,7 +84,7 @@ inline bool jit_runtime_api_annotated(execution_context *context, std::uint32_t 
   const auto *annotation = function.interpreter_annotation_pool == nullptr
                                ? nullptr
                                : function.interpreter_annotation_pool + annotation_offset;
-  const std::uint8_t *instruction_ip = context->code + context->ip;
+  const std::uint8_t *instruction_ip = context->current_code + context->ip;
   auto *cursor = annotation;
   const auto completed = RuntimeApi(context, instruction_ip, sp, local_base, cursor);
   if (!cps_exit_pending(*context)) {
@@ -117,7 +99,7 @@ inline bool jit_runtime_memory_load(execution_context *context, std::uint32_t *&
                                     std::uint32_t *&local_base, const std::uint8_t *rel) {
   assert(rel != nullptr);
   const auto source_ip = context->ip;
-  const auto *instruction_ip = context->code + source_ip;
+  const auto *instruction_ip = context->current_code + source_ip;
   const auto instruction_width = load_jit_value<std::uint8_t>(rel);
   const auto offset = load_jit_value<std::uint32_t>(rel + sizeof(instruction_width));
   const auto completed = runtime_memory_load_decoded<Width, ResultWords, Signed>(
@@ -135,7 +117,7 @@ inline bool jit_runtime_memory_store(execution_context *context, std::uint32_t *
                                      std::uint32_t *&local_base, const std::uint8_t *rel) {
   assert(rel != nullptr);
   const auto source_ip = context->ip;
-  const auto *instruction_ip = context->code + source_ip;
+  const auto *instruction_ip = context->current_code + source_ip;
   const auto instruction_width = load_jit_value<std::uint8_t>(rel);
   const auto offset = load_jit_value<std::uint32_t>(rel + sizeof(instruction_width));
   const auto completed = runtime_memory_store_decoded<Width, ValueWords>(
@@ -160,7 +142,7 @@ inline bool jit_runtime_fc_memory_copy(execution_context *context, std::uint32_t
                                        const std::uint8_t *rel) {
   assert(rel != nullptr);
   const auto source_ip = context->ip;
-  const auto *instruction_ip = context->code + source_ip;
+  const auto *instruction_ip = context->current_code + source_ip;
   const auto instruction_width = load_jit_value<std::uint8_t>(rel);
   const auto completed = runtime_fc_memory_copy_decoded(context, sp, instruction_ip, source_ip,
                                                         source_ip + instruction_width, nullptr);
@@ -173,7 +155,7 @@ inline bool jit_runtime_fc_memory_fill(execution_context *context, std::uint32_t
                                        const std::uint8_t *rel) {
   assert(rel != nullptr);
   const auto source_ip = context->ip;
-  const auto *instruction_ip = context->code + source_ip;
+  const auto *instruction_ip = context->current_code + source_ip;
   const auto instruction_width = load_jit_value<std::uint8_t>(rel);
   const auto completed = runtime_fc_memory_fill_decoded(context, sp, instruction_ip, source_ip,
                                                         source_ip + instruction_width, nullptr);
@@ -215,7 +197,7 @@ inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std:
                                std::uint32_t *&local_base,
                                [[maybe_unused]] const std::uint8_t *rel) {
   auto &current = *context;
-  const std::uint8_t *instruction_ip = current.code + current.ip;
+  const std::uint8_t *instruction_ip = current.current_code + current.ip;
   if (finish_current_function(current, local_base, instruction_ip)) {
     return complete(current);
   }
@@ -226,9 +208,9 @@ inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std:
     current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
     return true;
   }
-  const auto &caller = active_frame(current);
-  const auto *caller_rel = interpreter_rel_for_block_index(caller, current.current_block_index);
-  return block_boundary(current, next_ip, current.current_block_index, caller_rel);
+  const auto *caller_rel =
+      current.current_block != nullptr ? current.current_block->interpreter_rel : nullptr;
+  return block_boundary(current, next_ip, current.current_block, caller_rel);
 }
 
 inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
@@ -252,7 +234,6 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
 #if defined(FB_BENCH_WASI_STUB)
     if (target.param_packed_slot_count == 4 && return_block_index < module.block_count &&
         bench_wasi_fd_write_stub(current, sp)) {
-      current.current_block_index = return_block_index;
       current.current_block = &module.blocks[return_block_index];
       current.ip = return_ip;
       if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
@@ -261,10 +242,9 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
       }
       const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
       const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
-      return block_boundary(current, return_ip, return_block_index, caller_rel);
+      return block_boundary(current, return_ip, current.current_block, caller_rel);
     }
 #endif
-    current.current_block_index = return_block_index;
     current.current_block =
         return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
     const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
@@ -278,10 +258,10 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
     return trap(current, kTrapLocalStackCapacity, source_ip);
   }
   const auto argument_words = static_cast<operand_words_t>(target.param_packed_slot_count);
-  assert(sp >= current.stack_base + argument_words);
+  assert(sp >= current.operand_stack_base + argument_words);
   auto *argument_base = sp - static_cast<std::ptrdiff_t>(argument_words);
   if (target.max_operand_stack_words >
-      static_cast<std::uint32_t>(current.stack_limit - argument_base)) {
+      static_cast<std::uint32_t>(current.operand_stack_limit - argument_base)) {
     return trap(current, kTrapOperandStackCapacity, source_ip);
   }
 
@@ -290,8 +270,7 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
   for (operand_words_t index = 0; index < argument_words; ++index) {
     callee_local_base[index] = argument_base[index];
   }
-  for (frame_word_offset_t index = argument_words; callee_local_base + index < local_end;
-       ++index) {
+  for (frame_word_offset_t index = argument_words; callee_local_base + index < local_end; ++index) {
     callee_local_base[index] = 0;
   }
 
@@ -302,41 +281,32 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
   callee.return_ip = return_ip;
   callee.boundary_next_pc = kSentinel;
   callee.boundary_loops_to = kSentinel;
-  callee.return_block_index = return_block_index;
+  callee.return_block =
+      return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
 
   sp = argument_base;
   current.local_stack_pointer = local_end;
   ++current.call_stack->size;
-  current.code = target.code;
-  current.code_size = target.code_size;
-  assert(target.entry_block_index != kInvalidBlockIndex &&
-         target.entry_block_index < module.block_count);
-  current.current_block_index = target.entry_block_index;
-  current.current_block = &module.blocks[target.entry_block_index];
+  current.current_code = target.code;
+  current.current_code_size = target.code_size;
+  assert(target.entry_block != nullptr);
+  current.current_block = target.entry_block;
   local_base = callee_local_base;
-  current.local_base = local_base;
+  current.current_local_base = local_base;
+  current.current_operand_stack_base = argument_base;
+  current.current_module_functions = target.module_view != nullptr ? target.module_view->functions : nullptr;
+  current.current_module_blocks = target.module_view != nullptr ? target.module_view->blocks : nullptr;
 
   if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
     current.ip = 0;
     current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
     return true;
   }
-  const auto *target_rel = interpreter_rel_for_block_index(callee, target.entry_block_index);
-  return block_boundary(current, 0, target.entry_block_index, target_rel);
+  const auto *target_rel = target.entry_block->interpreter_rel;
+  return block_boundary(current, 0, target.entry_block, target_rel);
 }
 
-constexpr auto make_opcode_jit_runtime_api_table() {
-  std::array<jit_runtime_api_pointer, 256> apis{};
-  apis[kUnreachable] = &jit_runtime_unreachable;
-  apis[kNop] = &jit_runtime_api_passthrough<&runtime_nop>;
-  apis[kBr] = &jit_runtime_backedge;
-  apis[kBrTable] = &jit_runtime_api_annotated<&runtime_br_table<false>>;
-  apis[kCall] = &jit_runtime_call;
-  apis[kReturn] = &jit_runtime_return;
-  apis[kDrop] = &jit_runtime_api_passthrough<&runtime_drop>;
-  apis[kSelect] = &jit_runtime_api_passthrough<&runtime_select>;
-  apis[kGlobalGet] = &jit_runtime_api_passthrough<&runtime_global_get>;
-  apis[kGlobalSet] = &jit_runtime_api_passthrough<&runtime_global_set>;
+constexpr void fill_jit_memory_apis(std::array<jit_runtime_api_pointer, 256> &apis) {
   apis[kI32Load] = &jit_runtime_memory_load<4, 1, false>;
   apis[kI64Load] = &jit_runtime_memory_load<8, 2, false>;
   apis[kF32Load] = &jit_runtime_memory_load<4, 1, false>;
@@ -362,10 +332,9 @@ constexpr auto make_opcode_jit_runtime_api_table() {
   apis[kI64Store32] = &jit_runtime_memory_store<4, 2>;
   apis[kMemorySize] = &jit_runtime_api_passthrough<&runtime_memory_manager_api_boundary>;
   apis[kMemoryGrow] = &jit_runtime_api_passthrough<&runtime_memory_manager_api_boundary>;
-  apis[kI32Const] = &jit_runtime_api_passthrough<&runtime_i32_const>;
-  apis[kI64Const] = &jit_runtime_api_passthrough<&runtime_i64_const>;
-  apis[kF32Const] = &jit_runtime_api_passthrough<&runtime_f32_const>;
-  apis[kF64Const] = &jit_runtime_api_passthrough<&runtime_f64_const>;
+}
+
+constexpr void fill_jit_i32_apis(std::array<jit_runtime_api_pointer, 256> &apis) {
   apis[kI32Eqz] = &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_eqz<std::uint32_t>>>;
   apis[kI32Eq] = &jit_runtime_api_passthrough<&runtime_i32_binary<std::equal_to<>{}>>;
   apis[kI32Ne] = &jit_runtime_api_passthrough<&runtime_i32_binary<std::not_equal_to<>{}>>;
@@ -381,34 +350,6 @@ constexpr auto make_opcode_jit_runtime_api_table() {
   apis[kI32GeS] =
       &jit_runtime_api_passthrough<&runtime_i32_binary<&opcode_signed_ge<std::uint32_t>>>;
   apis[kI32GeU] = &jit_runtime_api_passthrough<&runtime_i32_binary<std::greater_equal<>{}>>;
-  apis[kI64Eqz] =
-      &jit_runtime_api_passthrough<&runtime_i64_unary<&opcode_eqz<std::uint64_t>, true>>;
-  apis[kI64Eq] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::equal_to<>{}, true>>;
-  apis[kI64Ne] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::not_equal_to<>{}, true>>;
-  apis[kI64LtS] =
-      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_lt<std::uint64_t>, true>>;
-  apis[kI64LtU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::less<>{}, true>>;
-  apis[kI64GtS] =
-      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_gt<std::uint64_t>, true>>;
-  apis[kI64GtU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::greater<>{}, true>>;
-  apis[kI64LeS] =
-      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_le<std::uint64_t>, true>>;
-  apis[kI64LeU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::less_equal<>{}, true>>;
-  apis[kI64GeS] =
-      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_ge<std::uint64_t>, true>>;
-  apis[kI64GeU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::greater_equal<>{}, true>>;
-  apis[kF32Eq] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::equal_to<>{}, true>>;
-  apis[kF32Ne] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::not_equal_to<>{}, true>>;
-  apis[kF32Lt] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::less<>{}, true>>;
-  apis[kF32Gt] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::greater<>{}, true>>;
-  apis[kF32Le] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::less_equal<>{}, true>>;
-  apis[kF32Ge] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::greater_equal<>{}, true>>;
-  apis[kF64Eq] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::equal_to<>{}, true>>;
-  apis[kF64Ne] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::not_equal_to<>{}, true>>;
-  apis[kF64Lt] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::less<>{}, true>>;
-  apis[kF64Gt] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::greater<>{}, true>>;
-  apis[kF64Le] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::less_equal<>{}, true>>;
-  apis[kF64Ge] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::greater_equal<>{}, true>>;
   apis[kI32Clz] = &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_clz<std::uint32_t>>>;
   apis[kI32Ctz] = &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_ctz<std::uint32_t>>>;
   apis[kI32Popcnt] =
@@ -437,6 +378,29 @@ constexpr auto make_opcode_jit_runtime_api_table() {
       &jit_runtime_api_passthrough<&runtime_i32_binary<&opcode_rotate_left<std::uint32_t>>>;
   apis[kI32Rotr] =
       &jit_runtime_api_passthrough<&runtime_i32_binary<&opcode_rotate_right<std::uint32_t>>>;
+  apis[kI32Extend8S] =
+      &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_extend8_signed<std::uint32_t>>>;
+  apis[kI32Extend16S] =
+      &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_extend16_signed<std::uint32_t>>>;
+}
+
+constexpr void fill_jit_i64_apis(std::array<jit_runtime_api_pointer, 256> &apis) {
+  apis[kI64Eqz] =
+      &jit_runtime_api_passthrough<&runtime_i64_unary<&opcode_eqz<std::uint64_t>, true>>;
+  apis[kI64Eq] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::equal_to<>{}, true>>;
+  apis[kI64Ne] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::not_equal_to<>{}, true>>;
+  apis[kI64LtS] =
+      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_lt<std::uint64_t>, true>>;
+  apis[kI64LtU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::less<>{}, true>>;
+  apis[kI64GtS] =
+      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_gt<std::uint64_t>, true>>;
+  apis[kI64GtU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::greater<>{}, true>>;
+  apis[kI64LeS] =
+      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_le<std::uint64_t>, true>>;
+  apis[kI64LeU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::less_equal<>{}, true>>;
+  apis[kI64GeS] =
+      &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_signed_ge<std::uint64_t>, true>>;
+  apis[kI64GeU] = &jit_runtime_api_passthrough<&runtime_i64_binary<std::greater_equal<>{}, true>>;
   apis[kI64Clz] =
       &jit_runtime_api_passthrough<&runtime_i64_unary<&opcode_clz<std::uint64_t>, false>>;
   apis[kI64Ctz] =
@@ -467,6 +431,27 @@ constexpr auto make_opcode_jit_runtime_api_table() {
       &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_rotate_left<std::uint64_t>, false>>;
   apis[kI64Rotr] =
       &jit_runtime_api_passthrough<&runtime_i64_binary<&opcode_rotate_right<std::uint64_t>, false>>;
+  apis[kI64Extend8S] = &jit_runtime_api_passthrough<
+      &runtime_i64_unary<&opcode_extend8_signed<std::uint64_t>, false>>;
+  apis[kI64Extend16S] = &jit_runtime_api_passthrough<
+      &runtime_i64_unary<&opcode_extend16_signed<std::uint64_t>, false>>;
+  apis[kI64Extend32S] =
+      &jit_runtime_api_passthrough<&runtime_i64_unary<&opcode_extend32_signed, false>>;
+}
+
+constexpr void fill_jit_float_apis(std::array<jit_runtime_api_pointer, 256> &apis) {
+  apis[kF32Eq] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::equal_to<>{}, true>>;
+  apis[kF32Ne] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::not_equal_to<>{}, true>>;
+  apis[kF32Lt] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::less<>{}, true>>;
+  apis[kF32Gt] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::greater<>{}, true>>;
+  apis[kF32Le] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::less_equal<>{}, true>>;
+  apis[kF32Ge] = &jit_runtime_api_passthrough<&runtime_f32_binary<std::greater_equal<>{}, true>>;
+  apis[kF64Eq] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::equal_to<>{}, true>>;
+  apis[kF64Ne] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::not_equal_to<>{}, true>>;
+  apis[kF64Lt] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::less<>{}, true>>;
+  apis[kF64Gt] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::greater<>{}, true>>;
+  apis[kF64Le] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::less_equal<>{}, true>>;
+  apis[kF64Ge] = &jit_runtime_api_passthrough<&runtime_f64_binary<std::greater_equal<>{}, true>>;
   apis[kF32Abs] = &jit_runtime_api_passthrough<&runtime_f32_unary<&opcode_float_abs<float>>>;
   apis[kF32Neg] = &jit_runtime_api_passthrough<&runtime_f32_unary<&opcode_float_neg<float>>>;
   apis[kF32Ceil] = &jit_runtime_api_passthrough<&runtime_f32_unary<&opcode_float_ceil<float>>>;
@@ -505,6 +490,9 @@ constexpr auto make_opcode_jit_runtime_api_table() {
       &jit_runtime_api_passthrough<&runtime_f64_binary<&opcode_float_max<double>, false>>;
   apis[kF64Copysign] =
       &jit_runtime_api_passthrough<&runtime_f64_binary<&opcode_float_copysign<double>, false>>;
+}
+
+constexpr void fill_jit_conv_apis(std::array<jit_runtime_api_pointer, 256> &apis) {
   apis[kI32WrapI64] = &jit_runtime_api_passthrough<&runtime_conversion<conversion_i32_wrap_i64>>;
   apis[kI32TruncF32S] =
       &jit_runtime_api_passthrough<&runtime_conversion<conversion_i32_trunc_f32_s>>;
@@ -550,16 +538,29 @@ constexpr auto make_opcode_jit_runtime_api_table() {
   apis[kI64ReinterpretF64] = &jit_runtime_api_passthrough<&runtime_conversion<conversion_identity>>;
   apis[kF32ReinterpretI32] = &jit_runtime_api_passthrough<&runtime_conversion<conversion_identity>>;
   apis[kF64ReinterpretI64] = &jit_runtime_api_passthrough<&runtime_conversion<conversion_identity>>;
-  apis[kI32Extend8S] =
-      &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_extend8_signed<std::uint32_t>>>;
-  apis[kI32Extend16S] =
-      &jit_runtime_api_passthrough<&runtime_i32_unary<&opcode_extend16_signed<std::uint32_t>>>;
-  apis[kI64Extend8S] = &jit_runtime_api_passthrough<
-      &runtime_i64_unary<&opcode_extend8_signed<std::uint64_t>, false>>;
-  apis[kI64Extend16S] = &jit_runtime_api_passthrough<
-      &runtime_i64_unary<&opcode_extend16_signed<std::uint64_t>, false>>;
-  apis[kI64Extend32S] =
-      &jit_runtime_api_passthrough<&runtime_i64_unary<&opcode_extend32_signed, false>>;
+}
+
+constexpr auto make_opcode_jit_runtime_api_table() {
+  std::array<jit_runtime_api_pointer, 256> apis{};
+  apis[kUnreachable] = &jit_runtime_unreachable;
+  apis[kNop] = &jit_runtime_api_passthrough<&exec_nop>;
+  apis[kBr] = &jit_runtime_backedge;
+  apis[kBrTable] = &jit_runtime_api_annotated<&runtime_br_table<false>>;
+  apis[kCall] = &jit_runtime_call;
+  apis[kReturn] = &jit_runtime_return;
+  apis[kDrop] = &jit_runtime_api_passthrough<&runtime_drop>;
+  apis[kSelect] = &jit_runtime_api_passthrough<&runtime_select>;
+  apis[kGlobalGet] = &jit_runtime_api_passthrough<&runtime_global_get>;
+  apis[kGlobalSet] = &jit_runtime_api_passthrough<&runtime_global_set>;
+  apis[kI32Const] = &jit_runtime_api_passthrough<&runtime_i32_const>;
+  apis[kI64Const] = &jit_runtime_api_passthrough<&runtime_i64_const>;
+  apis[kF32Const] = &jit_runtime_api_passthrough<&runtime_f32_const>;
+  apis[kF64Const] = &jit_runtime_api_passthrough<&runtime_f64_const>;
+  fill_jit_memory_apis(apis);
+  fill_jit_i32_apis(apis);
+  fill_jit_i64_apis(apis);
+  fill_jit_float_apis(apis);
+  fill_jit_conv_apis(apis);
   return apis;
 }
 

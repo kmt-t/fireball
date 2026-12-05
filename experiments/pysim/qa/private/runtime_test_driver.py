@@ -140,10 +140,13 @@ class RuntimeEngineDebugDriver(RuntimeStatsEngine):
         self.debugger = None
 
     def _next_pc(self, block: BasicBlock, ctx: DebugTestView) -> int | None:
-        if block.loops_to is not None:
+        assert self.module is not None
+        next_pc = self.module.block_next_pc(block)
+        loops_to = self.module.block_loops_to(block)
+        if loops_to is not None:
             condition = ctx.stack.pop_back()
-            return block.loops_to if condition != 0 else block.next_pc
-        return block.next_pc
+            return loops_to if condition != 0 else next_pc
+        return next_pc
 
     def run_block_interpret(self, block: BasicBlock, ctx: DebugTestView) -> int | None:
         assert self.module is not None

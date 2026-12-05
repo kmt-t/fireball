@@ -137,7 +137,6 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         context_flags,
         boundary_metadata_bytes,
         context_rel,
-        context_current_block_index,
         trace_block_index,
         exit_next_block,
         exit_body_end_ip,
@@ -154,6 +153,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
         local_stack_pointer,
         context_code_size,
         context_code,
+        context_current_operand_stack_base,
     ) = abi
     config = runpy.run_path(str(config_path))
     api_table_pointer_offset = (
@@ -199,8 +199,10 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_CONTEXT_REL_OFFSET": context_rel,
             "FB_CONTEXT_SP_OFFSET": context_sp,
             "FB_TRACE_BOUNDARY_METADATA_BYTES": boundary_metadata_bytes,
+            "FB_CONTEXT_CALL_STACK_OFFSET": context_call_stack,
             "FB_CONTEXT_CALL_FRAME_BASE_OFFSET": context_call_frame_base,
             "FB_FRAME_OPERAND_STACK_BASE_OFFSET": frame_operand_stack_base,
+            "FB_CONTEXT_CURRENT_OPERAND_STACK_BASE_OFFSET": context_current_operand_stack_base,
         }
     if role == "common":
         return {
@@ -210,7 +212,6 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_TRACE_BOUNDARY_METADATA_BYTES": boundary_metadata_bytes,
             "FB_CONTEXT_IP_OFFSET": context_ip,
             "FB_CONTEXT_REL_OFFSET": context_rel,
-            "FB_CONTEXT_CURRENT_BLOCK_INDEX_OFFSET": context_current_block_index,
             "FB_CONTEXT_CURRENT_BLOCK_OFFSET": context_current_block,
             "FB_TRACE_BLOCK_INDEX_OFFSET": trace_block_index,
             "FB_TRACE_EXIT_NEXT_BLOCK_OFFSET": exit_next_block,
@@ -235,6 +236,7 @@ def role_definitions(role: str, abi: tuple[int, ...], config_path: Path) -> dict
             "FB_CONTEXT_LOOP_JUMP_COUNT_OFFSET": loop_jump_count,
             "FB_CONTEXT_LOOP_JUMP_THRESHOLD_OFFSET": loop_jump_threshold,
             "FB_CONTEXT_CALL_STACK_OFFSET": context_call_stack,
+            "FB_CONTEXT_CURRENT_OPERAND_STACK_BASE_OFFSET": context_current_operand_stack_base,
             "FB_CONTEXT_CALL_FRAME_BASE_OFFSET": context_call_frame_base,
             "FB_CONTEXT_LOCAL_STACK_POINTER_OFFSET": local_stack_pointer,
             "FB_CONTEXT_CODE_SIZE_OFFSET": context_code_size,

@@ -542,14 +542,12 @@ def test_jitr_69_forward_br_chains_preserving_static_nesting_metadata():
         block
         for block in module.blocks
         if block.func_index == function_index
-        and block.next_pc is not None
+        and block.next_block_index is not None
         and code[block.head_pc - function_pc + block.byte_span] == BR
     )
-    branch_target = next(
-        block
-        for block in module.blocks
-        if block.func_index == function_index and block.head_pc == branch_source.next_pc
-    )
+    assert branch_source.next_block_index is not None
+    branch_target = module.blocks[branch_source.next_block_index]
+    assert branch_target.func_index == function_index
     assert branch_source.frame_depth == branch_target.frame_depth
     source_trace = engine.jit_runtime.cache.find_trace(branch_source.head_pc)
     target_trace = engine.jit_runtime.cache.find_trace(branch_target.head_pc)

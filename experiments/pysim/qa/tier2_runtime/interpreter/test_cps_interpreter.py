@@ -63,7 +63,6 @@ def _run_step(
         assert assert_result_1
         context.call_stack = call_stack.address
         context.call_frame_base = call_stack.frame_address(0)
-        context.current_block_index = 0
         context.current_block = ctypes.addressof(block)
         return native_abi.run_step(
             native_abi.RUN_STEP,
@@ -103,9 +102,9 @@ def test_native_cps_entry_uses_shared_operand_stack() -> None:
     )
     assert (status, next_ip, stack_size, trap_code) == (1, RETURN_SENTINEL_PC, 1, 0)
     assert stack.raw_at(0) == 7
-    assert context.code_size == len(code)
+    assert context.current_code_size == len(code)
     assert context.ip == RETURN_SENTINEL_PC
-    assert context.stack_pointer == stack.value_ptr(1).value
+    assert context.operand_stack_pointer == stack.value_ptr(1).value
 
 
 def test_native_shared_stack_keeps_values_across_handler_dispatch() -> None:
@@ -168,7 +167,10 @@ def test_native_const_capacity_traps_without_partial_push(
         code = b"\x01\x01" + constant + b"\x0b"
         outcome, context, before, after = _run_guarded_const(code, stack_capacity, initial_size)
         assert outcome == (1, RETURN_SENTINEL_PC, initial_size + len(raw_words), 0)
-        assert context.stack_pointer == context.stack_base + (initial_size + len(raw_words)) * 4
+        assert (
+            context.operand_stack_pointer
+            == context.operand_stack_base + (initial_size + len(raw_words)) * 4
+        )
         expected = list(before)
         expected[initial_size : initial_size + len(raw_words)] = raw_words
         assert after == tuple(expected)
@@ -232,7 +234,10 @@ def release_dispatcher(
             "-fno-exceptions",
             "-fno-rtti",
             str(source_dir / "native_interpreter.cxx"),
-            str(source_dir / "native_wasm_operations.cxx"),
+            str(source_dir / "native_cps_handlers.cxx"),
+            str(source_dir / "native_rpn_interpreter.cxx"),
+            str(source_dir / "native_runtime_helpers.cxx"),
+            str(source_dir / "native_runtime_apis.cxx"),
             "-o",
             str(library),
         ],
@@ -336,7 +341,11 @@ def test_intp_87_single_step_at_call_stops_at_callee_head() -> None:
 
     assert not call.finished
     assert call.current_pc() == callee_base
-    assert call.context.current_block_index == module.get_block_index(callee_base)
+    callee_block_index = module.get_block_index(callee_base)
+    assert (
+        call.context.current_block
+        == module.blocks.native_address + callee_block_index * ctypes.sizeof(module.blocks[0])
+    )
     assert call.context.runtime_flags & interpreter_module.EXECUTION_CONTEXT_FLAG_PENDING_BLOCK_HEAD
     assert tuple(call.context.stack) == stack_before
     assert interpreter._complete_call(call).unwrap() == [12]

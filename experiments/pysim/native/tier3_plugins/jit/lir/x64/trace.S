@@ -265,12 +265,7 @@ FB_TRACE_BEGIN fb_trace_return_br_if
   lea FB_SP_REG, [FB_SP_REG - 4]
   test r10d, r10d
   jz .Lbr_if_not_taken
-  mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CALL_FRAME_BASE_OFFSET - 8]
-  movzx r11d, byte ptr [r10 + 1280]
-  sub r11d, 1
-  lea r11, [r11 + r11 * 4]
-  lea r10, [r10 + r11 * 8]
-  mov FB_SP_REG, qword ptr [r10 + FB_FRAME_OPERAND_STACK_BASE_OFFSET]
+  mov FB_SP_REG, qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_OPERAND_STACK_BASE_OFFSET]
 #if defined(_WIN32)
   .byte 0x4d, 0x8d, 0x80
 #else
@@ -287,12 +282,7 @@ FB_TRACE_END fb_trace_return_br_if
 FB_TRACE_BEGIN fb_trace_return_br_if_rax
   test eax, eax
   jz .Lbr_if_rax_not_taken
-  mov r10, qword ptr [FB_CTX_REG + FB_CONTEXT_CALL_FRAME_BASE_OFFSET - 8]
-  movzx r11d, byte ptr [r10 + 1280]
-  sub r11d, 1
-  lea r11, [r11 + r11 * 4]
-  lea r10, [r10 + r11 * 8]
-  mov FB_SP_REG, qword ptr [r10 + FB_FRAME_OPERAND_STACK_BASE_OFFSET]
+  mov FB_SP_REG, qword ptr [FB_CTX_REG + FB_CONTEXT_CURRENT_OPERAND_STACK_BASE_OFFSET]
 #if defined(_WIN32)
   .byte 0x4d, 0x8d, 0x80
 #else

@@ -52,7 +52,6 @@ $measurementFlags = @()
 $profilingSourceCpp = Join-Path $nativeSourceDir "profiling.cxx"
 $profilerSourceCpp = Join-Path $nativeSourceDir "jit_profiler.cxx"
 $runtimeApisSourceCpp = Join-Path $nativeSourceDir "jit_runtime_apis.cxx"
-$runtimeHelpersSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_helpers.cxx"
 $operationsSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_apis.cxx"
 $generatedDll = Join-Path $nativeBuildDir "trace_compiler.dll"
 
@@ -123,7 +122,7 @@ if ($QA) {
     "-I$sdkRoot\Include\$sdkVer\ucrt" `
     "-I$sdkRoot\Include\$sdkVer\shared" `
     "-I$sdkRoot\Include\$sdkVer\um" `
-    @commonDefines @measurementFlags $sourceCpp @compilerSources $commonSourceCpp $memorySourceCpp @runtimeSources $profilerSourceCpp $profilingSourceCpp $runtimeApisSourceCpp $runtimeHelpersSourceCpp $operationsSourceCpp `
+    @commonDefines @measurementFlags $sourceCpp @compilerSources $commonSourceCpp $memorySourceCpp @runtimeSources $profilerSourceCpp $profilingSourceCpp $runtimeApisSourceCpp $operationsSourceCpp `
     /Fe:$generatedDll `
     /link @linkerArgs
 if ($LASTEXITCODE -ne 0) { throw "clang-cl compile failed" }

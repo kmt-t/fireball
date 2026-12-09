@@ -19,7 +19,6 @@ $nativeSources = @(
     $sourceCxx,
     (Join-Path $scriptDir "native_cps_handlers.cxx"),
     (Join-Path $scriptDir "native_rpn_interpreter.cxx"),
-    (Join-Path $scriptDir "native_runtime_helpers.cxx"),
     (Join-Path $scriptDir "native_runtime_apis.cxx")
 )
 $measurementFlags = @()

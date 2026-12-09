@@ -125,7 +125,6 @@ clang++ -std=c++23 -O3 -flto=thin -fuse-ld=lld -fomit-frame-pointer -g -Wall -We
     "${native_source_dir}/trace_terminator.cxx" \
     "${COMMON_SOURCE_CPP}" "${MEMORY_SOURCE_CPP}" \
     "${native_source_dir}/jit_runtime_apis.cxx" \
-    "${native_source_dir}/../../tier2_runtime/interpreter/native_runtime_helpers.cxx" \
     "${native_source_dir}/../../tier2_runtime/interpreter/native_runtime_apis.cxx" \
     "${runtime_sources[@]}" "${native_source_dir}/jit_profiler.cxx" "${native_source_dir}/profiling.cxx" \
     "${linker_flags[@]}" -o "${GENERATED_SO}"

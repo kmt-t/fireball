@@ -12,7 +12,6 @@ native_sources=(
   "${source_cpp}"
   "${script_dir}/native_cps_handlers.cxx"
   "${script_dir}/native_rpn_interpreter.cxx"
-  "${script_dir}/native_runtime_helpers.cxx"
   "${script_dir}/native_runtime_apis.cxx"
 )
 measurement_flags=()

@@ -236,7 +236,6 @@ def release_dispatcher(
             str(source_dir / "native_interpreter.cxx"),
             str(source_dir / "native_cps_handlers.cxx"),
             str(source_dir / "native_rpn_interpreter.cxx"),
-            str(source_dir / "native_runtime_helpers.cxx"),
             str(source_dir / "native_runtime_apis.cxx"),
             "-o",
             str(library),

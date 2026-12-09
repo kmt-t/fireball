@@ -1,4 +1,4 @@
-﻿# Builds the required native C++ x64 JIT compiler and invocation bridge
+# Builds the required native C++ x64 JIT compiler and invocation bridge
 # (Windows / clang-cl with Clang's assembler).
 # Requires clang-cl and clang++ on PATH and a Visual Studio Build Tools +
 # Windows SDK install (for the MSVC headers/import libs clang-cl targets).
@@ -25,30 +25,38 @@ $env:PYTHONPATH = Join-Path $projectRoot "experiments\pysim\tier1_core"
 $cacheRuntimeConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_CACHE_BANK_ENTRY_CAPACITY; print(JIT_CACHE_BANK_ENTRY_CAPACITY)"
 $cacheRuntimeValues = (($cacheRuntimeConfig -join " ").Trim() -split "\s+")
 $bankEntries = $cacheRuntimeValues[0]
-$nativeJitConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET; print(JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET)"
+$nativeJitConfig = & uv run --offline --no-sync --python $uvPython python -c "from config import JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET, JIT_TRACE_COMMON_TRACE_ENTRY_OFFSET; print(JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET, JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES, JIT_X64_TRACE_HEADER_BYTES, JIT_X64_COMMON_CODE_RELATIVE_OFFSET, JIT_TRACE_COMMON_TRACE_ENTRY_OFFSET)"
 $nativeJitValues = (($nativeJitConfig -join " ").Trim() -split "\s+")
 $chainDispatchOffset = $nativeJitValues[0]
 $chainDispatchBytes = $nativeJitValues[1]
 $traceHeaderBytes = $nativeJitValues[2]
 $commonRelativeOffset = $nativeJitValues[3]
+$commonTraceEntryOffset = $nativeJitValues[4]
 $nativeBuildDir = Join-Path $env:TEMP "fireball-pysim-native"
 New-Item -ItemType Directory -Force -Path $nativeBuildDir | Out-Null
 $stencilOutputDir = Join-Path $nativeBuildDir "jit-stencils"
 $nativeSourceDir = $scriptDir
 $pythonPackageDir = Join-Path $projectRoot "experiments\pysim\tier3_plugins\jit"
 $sourceCpp = Join-Path $nativeSourceDir "trace_compiler.cxx"
+$compilerSources = @(
+    (Join-Path $nativeSourceDir "wasm_leb_decoder.cxx"),
+    (Join-Path $nativeSourceDir "stencil_patcher.cxx"),
+    (Join-Path $nativeSourceDir "x64_rpn_emitter.cxx"),
+    (Join-Path $nativeSourceDir "trace_terminator.cxx")
+)
 $commonSourceCpp = Join-Path $nativeSourceDir "common_code.cxx"
 $memorySourceCpp = Join-Path $nativeSourceDir "executable_memory.cxx"
 $runtimeSourceCpp = Join-Path $nativeSourceDir "jit_runtime.cxx"
 $runtimeSources = @($runtimeSourceCpp)
 $measurementFlags = @()
 $profilingSourceCpp = Join-Path $nativeSourceDir "profiling.cxx"
+$profilerSourceCpp = Join-Path $nativeSourceDir "jit_profiler.cxx"
 $runtimeApisSourceCpp = Join-Path $nativeSourceDir "jit_runtime_apis.cxx"
 $runtimeHelpersSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_helpers.cxx"
 $operationsSourceCpp = Join-Path $nativeSourceDir "..\..\tier2_runtime\interpreter\native_runtime_apis.cxx"
 $generatedDll = Join-Path $nativeBuildDir "trace_compiler.dll"
 
-$commonConfig = & uv run --offline --no-sync --python $uvPython python -c 'import config; names=(''JIT_CACHE_REGION_BYTES'', ''JIT_CACHE_COMMON_CODE_BYTES'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES'', ''JIT_HISTORY_CAPACITY'', ''JIT_COMPILE_QUEUE_CAPACITY'', ''JIT_CARD_SHIFT'', ''JIT_CACHE_BANK_CAPACITY_BYTES'', ''JIT_CACHE_ACTIVE_OFFSET_BYTES'', ''JIT_CACHE_WARM_OFFSET_BYTES'', ''JIT_CACHE_OLDEST_OFFSET_BYTES'', ''FB_CONF_JIT_AGING_STEP_UNITS'', ''FB_CONF_JIT_AGING_STEP_SCAN_BYTES''); print(" ".join("/D"+(name if name.startswith("FB_CONF_") else "FB_CONF_"+name)+"="+str(getattr(config,name)) for name in names))'
+$commonConfig = & uv run --offline --no-sync --python $uvPython python -c 'import config; names=(''JIT_CACHE_REGION_BYTES'', ''JIT_CACHE_COMMON_CODE_BYTES'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET'', ''JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES'', ''JIT_HISTORY_CAPACITY'', ''JIT_COMPILE_QUEUE_CAPACITY'', ''JIT_CARD_SHIFT'', ''JIT_CACHE_BANK_CAPACITY_BYTES'', ''JIT_CACHE_ACTIVE_OFFSET_BYTES'', ''JIT_CACHE_WARM_OFFSET_BYTES'', ''JIT_CACHE_OLDEST_OFFSET_BYTES'', ''FB_CONF_JIT_AGING_STEP_UNITS'', ''FB_CONF_JIT_AGING_STEP_SCAN_BYTES'', ''FB_CONF_JIT_CANDIDATE_THRESHOLD'', ''FB_CONF_MAX_VALUE_STACK''); print(" ".join("/D"+(name if name.startswith("FB_CONF_") else "FB_CONF_"+name)+"="+str(getattr(config,name)) for name in names))'
 $commonDefines = (($commonConfig -join " ").Trim() -split "\s+")
 
 if ($QA) {
@@ -105,6 +113,7 @@ if ($QA) {
     "/DFB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET=$chainDispatchOffset" `
     "/DFB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_BYTES=$chainDispatchBytes" `
     "/DFB_CONF_JIT_X64_TRACE_HEADER_BYTES=$traceHeaderBytes" `
+    "/DFB_CONF_JIT_TRACE_COMMON_TRACE_ENTRY_OFFSET=$commonTraceEntryOffset" `
     "/DFB_CONF_JIT_X64_COMMON_CODE_RELATIVE_OFFSET=$commonRelativeOffset" `
     "/DFB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY=$bankEntries" `
     -fno-exceptions -fno-rtti `
@@ -114,7 +123,7 @@ if ($QA) {
     "-I$sdkRoot\Include\$sdkVer\ucrt" `
     "-I$sdkRoot\Include\$sdkVer\shared" `
     "-I$sdkRoot\Include\$sdkVer\um" `
-    @commonDefines @measurementFlags $sourceCpp $commonSourceCpp $memorySourceCpp @runtimeSources $profilingSourceCpp $runtimeApisSourceCpp $runtimeHelpersSourceCpp $operationsSourceCpp `
+    @commonDefines @measurementFlags $sourceCpp @compilerSources $commonSourceCpp $memorySourceCpp @runtimeSources $profilerSourceCpp $profilingSourceCpp $runtimeApisSourceCpp $runtimeHelpersSourceCpp $operationsSourceCpp `
     /Fe:$generatedDll `
     /link @linkerArgs
 if ($LASTEXITCODE -ne 0) { throw "clang-cl compile failed" }

@@ -119,11 +119,15 @@ clang++ -std=c++23 -O3 -flto=thin -fuse-ld=lld -fomit-frame-pointer -g -Wall -We
     -DFB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY="${bank_entries}" \
     "${common_definitions[@]}" -fno-exceptions -fno-rtti \
     "${SOURCE_CPP}" \
+    "${native_source_dir}/wasm_leb_decoder.cxx" \
+    "${native_source_dir}/stencil_patcher.cxx" \
+    "${native_source_dir}/x64_rpn_emitter.cxx" \
+    "${native_source_dir}/trace_terminator.cxx" \
     "${COMMON_SOURCE_CPP}" "${MEMORY_SOURCE_CPP}" \
     "${native_source_dir}/jit_runtime_apis.cxx" \
     "${native_source_dir}/../../tier2_runtime/interpreter/native_runtime_helpers.cxx" \
     "${native_source_dir}/../../tier2_runtime/interpreter/native_runtime_apis.cxx" \
-    "${runtime_sources[@]}" "${native_source_dir}/profiling.cxx" \
+    "${runtime_sources[@]}" "${native_source_dir}/jit_profiler.cxx" "${native_source_dir}/profiling.cxx" \
     "${linker_flags[@]}" -o "${GENERATED_SO}"
 if [[ -z "${output_override}" ]]; then
     cp "${GENERATED_SO}" "${python_package_dir}/$(basename "${GENERATED_SO}")"

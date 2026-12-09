@@ -270,27 +270,6 @@ bool block_boundary(execution_context &current, code_ip_t ip,
   return false;
 }
 
-template <bool Direct>
-bool transfer_to_block(execution_context &current, code_ip_t ip,
-                       const fireball_wasm_block_execution_view_native *block,
-                       const std::uint8_t *&rel, bool backedge) {
-  if constexpr (!Direct) {
-    return block_boundary(current, ip, block, rel);
-  } else {
-    set_block_cursor_direct(current, ip, block, rel);
-    if (backedge && backedge_reaches_threshold(current.loop_jump_count,
-                                               current.loop_jump_threshold)) [[unlikely]] {
-      current.ip = ip;
-      current.rel = rel;
-      current.runtime_flags |= kRelCursorReadyFlag;
-      current.trap_code = 0;
-      exit_block_boundary(current);
-      return false;
-    }
-    return true;
-  }
-}
-
 bool continue_to_block(execution_context &current, code_ip_t ip,
                        const fireball_wasm_block_execution_view_native *block,
                        const std::uint8_t *&rel) {
@@ -438,16 +417,6 @@ bool finish_current_function(execution_context &current, std::uint32_t *&local_b
   current.current_block = finished.return_block;
   instruction_ip = current.current_code + finished.return_ip;
   return false;
-}
-
-template <bool Direct>
-bool finish_function_boundary(execution_context &current, std::uint32_t *&local_base,
-                              const std::uint8_t *&instruction_ip, const std::uint8_t *&rel) {
-  if (finish_current_function(current, local_base, instruction_ip)) {
-    return complete(current);
-  }
-  const auto next_ip = instruction_offset(current, instruction_ip);
-  return transfer_to_block<Direct>(current, next_ip, current.current_block, rel, true);
 }
 
 bool is_requested_block_boundary(const execution_context &current, code_ip_t ip) {
@@ -652,16 +621,5 @@ bool conversion_identity(execution_context &, std::uint32_t *&, std::uint32_t &t
   trap_code = 0;
   return true;
 }
-
-template bool transfer_to_block<true>(execution_context &, code_ip_t,
-                                      const fireball_wasm_block_execution_view_native *,
-                                      const std::uint8_t *&, bool);
-template bool transfer_to_block<false>(execution_context &, code_ip_t,
-                                       const fireball_wasm_block_execution_view_native *,
-                                       const std::uint8_t *&, bool);
-template bool finish_function_boundary<true>(execution_context &, std::uint32_t *&,
-                                             const std::uint8_t *&, const std::uint8_t *&);
-template bool finish_function_boundary<false>(execution_context &, std::uint32_t *&,
-                                              const std::uint8_t *&, const std::uint8_t *&);
 
 } // namespace fireball::wasm_runtime

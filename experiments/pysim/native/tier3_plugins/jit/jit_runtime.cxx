@@ -4,6 +4,8 @@
  */
 #include "jit_runtime.hxx"
 #include "../../../tier2_runtime/abi/opcode_attributes.hxx"
+#include "../../../tier2_runtime/abi/wasm_opcodes.hxx"
+#include "../../tier2_runtime/interpreter/native_runtime_helpers.hxx"
 #include "jit_runtime_apis.hxx"
 #include <algorithm>
 #include <bit>
@@ -16,6 +18,12 @@
 #endif
 
 namespace fireball {
+namespace {
+constexpr std::uint32_t kMinActiveTailBytes = jit_trace_header_bytes + 64u;
+constexpr int kMaxStructuralHops = 8;
+constexpr std::uint32_t kMaxNoopStructuralSpan = 2u;
+} // namespace
+
 std::uint32_t jit_cache_bank::lower_bound(wasm_pc_t pc) const {
   const auto end = entries.begin() + entry_count;
   const auto found = std::lower_bound(
@@ -31,24 +39,23 @@ jit_cache_entry *jit_cache_bank::find_entry_by_pc(wasm_pc_t pc) {
              : nullptr;
 }
 
-bool jit_cache_bank::allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size,
-                              code_offset_t &code_offset, bool sorted) {
-  constexpr auto allocation_alignment = alignof(std::uintptr_t);
-  const auto allocation_size =
-      static_cast<std::uint32_t>((size + allocation_alignment - 1) & ~(allocation_alignment - 1));
-  if (!sorted) {
-    if (size > capacity_bytes || allocation_size > capacity_bytes - write_offset_bytes ||
-        entry_count == entry_capacity) {
-      return false;
-    }
-    const auto destination = region_offset_bytes + write_offset_bytes;
-    assert(destination <= std::numeric_limits<std::uint16_t>::max());
-    code_offset = destination;
-    write_offset_bytes += allocation_size;
-    entries[entry_count++] = {pc, code_offset};
-    resident_bytes += size;
-    return true;
+bool jit_cache_bank::allocate_unsorted(wasm_pc_t pc, code_offset_t size,
+                                       std::uint32_t allocation_size, code_offset_t &code_offset) {
+  if (size > capacity_bytes || allocation_size > capacity_bytes - write_offset_bytes ||
+      entry_count == entry_capacity) {
+    return false;
   }
+  const auto destination = region_offset_bytes + write_offset_bytes;
+  assert(destination <= std::numeric_limits<std::uint16_t>::max());
+  code_offset = destination;
+  write_offset_bytes += allocation_size;
+  entries[entry_count++] = {pc, code_offset};
+  resident_bytes += size;
+  return true;
+}
+
+bool jit_cache_bank::allocate_sorted(std::uint8_t *region, wasm_pc_t pc, code_offset_t size,
+                                     std::uint32_t allocation_size, code_offset_t &code_offset) {
   const auto index = lower_bound(pc);
   const auto existing = index < entry_count && entries[index].head_pc == pc;
   const auto previous = existing && entries[index].resident() ? &entries[index] : nullptr;
@@ -79,6 +86,17 @@ bool jit_cache_bank::allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t 
   return true;
 }
 
+bool jit_cache_bank::allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size,
+                              code_offset_t &code_offset, bool sorted) {
+  constexpr auto allocation_alignment = alignof(std::uintptr_t);
+  const auto allocation_size =
+      static_cast<std::uint32_t>((size + allocation_alignment - 1) & ~(allocation_alignment - 1));
+  if (!sorted) {
+    return allocate_unsorted(pc, size, allocation_size, code_offset);
+  }
+  return allocate_sorted(region, pc, size, allocation_size, code_offset);
+}
+
 template <jit_measurement_policy Measurement> jit_runtime<Measurement>::~jit_runtime() {
   if constexpr (!std::is_void_v<Measurement>) {
     if (measurements.owns_memory) {
@@ -103,63 +121,18 @@ template <jit_measurement_policy Measurement>
 const jit_wasm_block *
 jit_runtime<Measurement>::make_compiler_block_view(block_index_t index,
                                                    jit_wasm_block &output) const {
-  assert(index < module_view->block_count);
-  const auto &b = module_view->blocks[index];
-  assert(b.function_index < module_view->function_count);
-  const auto &f = module_view->functions[b.function_index];
-  const wasm_pc_t next_pc =
-      b.next_block_index == jit_invalid_block_index
-          ? jit_invalid_pc
-          : module_view->blocks[b.next_block_index].head_pc;
-  const wasm_pc_t loops_to =
-      b.loops_to_block_index == jit_invalid_block_index
-          ? jit_invalid_pc
-          : module_view->blocks[b.loops_to_block_index].head_pc;
-  const annotation_offset_t ann_offset =
-      b.interpreter_rel == nullptr || f.interpreter_annotation_pool == nullptr
-          ? annotation_offset_t{0}
-          : static_cast<annotation_offset_t>(b.interpreter_rel - f.interpreter_annotation_pool);
-  const annotation_offset_t next_ann_offset =
-      b.next_block_index == jit_invalid_block_index
-          ? annotation_offset_t{0}
-          : [&]() -> annotation_offset_t {
-            const auto &nb = module_view->blocks[b.next_block_index];
-            const auto &nf = module_view->functions[nb.function_index];
-            if (nb.interpreter_rel == nullptr || nf.interpreter_annotation_pool == nullptr) {
-              return 0;
-            }
-            return static_cast<annotation_offset_t>(nb.interpreter_rel -
-                                                    nf.interpreter_annotation_pool);
-          }();
-  output = {b.head_pc,
-            b.head_pc - f.code_pc_offset,
-            b.byte_span,
-            next_pc,
-            loops_to,
-            b.frame_depth,
-            {f.code, f.code_size},
-            {{reinterpret_cast<const std::uint8_t *>(f.local_offsets),
-              static_cast<std::uint32_t>(f.local_count * sizeof(std::uint16_t))},
-             {f.local_types, f.local_count},
-             f.local_count,
-             f.local_slot_count},
-            index,
-            b.next_block_index,
-            b.loops_to_block_index,
-            {f.interpreter_annotation_pool, f.interpreter_annotation_byte_count},
-            ann_offset,
-            next_ann_offset,
-            b.entry_stack_words,
-            {module_view->global_widths, module_view->global_count}};
-  return &output;
+  return build_compiler_block_view(module_view, index, output);
 }
 
 template <jit_measurement_policy Measurement>
-const jit_wasm_block *jit_runtime<Measurement>::diagnostic_block_view(block_index_t index,
-                                                                      jit_wasm_block &output) const
-  requires(!std::is_void_v<Measurement>)
-{
-  return make_compiler_block_view(index, output);
+const jit_wasm_block *
+jit_runtime<Measurement>::diagnostic_block_view(block_index_t index, jit_wasm_block &output) const {
+  if constexpr (!std::is_void_v<Measurement>) {
+    return make_compiler_block_view(index, output);
+  }
+  (void)index;
+  (void)output;
+  return nullptr;
 }
 
 template <jit_measurement_policy Measurement>
@@ -213,24 +186,17 @@ jit_runtime<Measurement>::patch_transaction::~patch_transaction() {
 }
 
 template <jit_measurement_policy Measurement>
-int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
-                                                    [[maybe_unused]] wasm_pc_t pc) {
-  assert(block_index < module_view->block_count);
-  assert(module_view->blocks[block_index].head_pc == pc);
-  const jit_wasm_block *input = make_compiler_block_view(block_index, compile_block_storage);
-  assert(input != nullptr);
-
-  patch_transaction transaction(this);
+bool jit_runtime<Measurement>::acquire_active_compile_buffer(const jit_wasm_block *input,
+                                                             std::uint8_t *&trace_output) {
   auto *current = &cache.banks[cache.active_bank_id];
   auto remaining = current->capacity_bytes - current->write_offset_bytes;
-  if (current->entry_count == current->entry_capacity || remaining < jit_trace_header_bytes + 64) {
+  if (current->entry_count == current->entry_capacity || remaining < kMinActiveTailBytes) {
     rotate_cache_banks();
     current = &cache.banks[cache.active_bank_id];
     remaining = current->capacity_bytes - current->write_offset_bytes;
   }
-
   auto *output_base = reinterpret_cast<std::uint8_t *>(cache.code_memory.base);
-  auto *trace_output = output_base + current->region_offset_bytes + current->write_offset_bytes;
+  trace_output = output_base + current->region_offset_bytes + current->write_offset_bytes;
   const auto max_cap = static_cast<std::uint32_t>(jit_compile_scratch_bytes);
   auto status = fb_jit_compile_block(input, trace_output, std::min(remaining, max_cap));
   if (status != 1 && remaining < max_cap) {
@@ -242,72 +208,109 @@ int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
   }
   if (status != 1) {
     assert(status == 0);
+    return false;
+  }
+  return true;
+}
+
+template <jit_measurement_policy Measurement>
+block_index_t
+jit_runtime<Measurement>::resolve_structural_successor(block_index_t idx,
+                                                       std::uint8_t max_frame_depth) const {
+  for (int hops = 0; hops < kMaxStructuralHops && idx < module_view->block_count; ++hops) {
+    const auto &b = module_view->blocks[idx];
+    if (b.frame_depth > max_frame_depth || b.next_block_index >= module_view->block_count) {
+      break;
+    }
+    const auto &fn = module_view->functions[b.function_index];
+    if (fn.code == nullptr || b.byte_span == 0 || b.byte_span > kMaxNoopStructuralSpan) {
+      break;
+    }
+    const auto op = fn.code[b.head_pc - fn.code_pc_offset];
+    const wasm_pc_t b_next_pc =
+        b.next_block_index == jit_invalid_block_index
+            ? jit_invalid_pc
+            : module_view->blocks[b.next_block_index].head_pc;
+    const bool is_noop_structural =
+        (op == kBlock || op == kLoop ||
+         (op == kEnd && b.byte_span == 1 && b_next_pc == b.head_pc + 1u));
+    if (!is_noop_structural) {
+      break;
+    }
+    idx = b.next_block_index;
+  }
+  return idx;
+}
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::patch_branch_exits(
+    jit_trace_header *header, std::uint8_t *trace_output,
+    const fireball_wasm_function_execution_view_native &source_fn,
+    block_index_t block_index) const {
+  auto *exits = reinterpret_cast<jit_trace_boundary_metadata *>(
+      trace_output + header->const_rel_offset - 2 * sizeof(jit_trace_boundary_metadata));
+  for (int b = 0; b < 2; ++b) {
+    assert(exits[b].block_index < module_view->block_count);
+    const auto target_idx = resolve_structural_successor(exits[b].block_index, header->frame_depth);
+    const auto &target_block = module_view->blocks[target_idx];
+    exits[b].block_index = target_idx;
+    exits[b].next_block =
+        target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
+    exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
+    exits[b].frame_depth = target_block.frame_depth;
+    exits[b].interpreter_terminator_pending = 0;
+    exits[b].source_block_index = block_index;
+  }
+}
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::patch_normal_exit(
+    jit_trace_header *header, std::uint8_t *trace_output,
+    const fireball_wasm_function_execution_view_native &source_fn,
+    block_index_t block_index) const {
+  auto *trace_exit = reinterpret_cast<jit_trace_boundary_metadata *>(
+      trace_output + header->const_rel_offset - sizeof(jit_trace_boundary_metadata));
+  trace_exit->source_block_index = block_index;
+  if (header->exit_kind == FB_NATIVE_JIT_TRACE_NORMAL &&
+      trace_exit->interpreter_terminator_pending == 0 &&
+      trace_exit->block_index != jit_invalid_block_index &&
+      trace_exit->block_index < module_view->block_count) {
+    const auto target_idx =
+        resolve_structural_successor(trace_exit->block_index, header->frame_depth);
+    const auto &target_block = module_view->blocks[target_idx];
+    trace_exit->block_index = target_idx;
+    trace_exit->body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
+    trace_exit->frame_depth = target_block.frame_depth;
+    trace_exit->next_block =
+        target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
+  } else {
+    trace_exit->next_block = nullptr;
+  }
+}
+
+template <jit_measurement_policy Measurement>
+int jit_runtime<Measurement>::compile_one_candidate(block_index_t block_index,
+                                                    [[maybe_unused]] wasm_pc_t pc) {
+  assert(block_index < module_view->block_count);
+  assert(module_view->blocks[block_index].head_pc == pc);
+  const jit_wasm_block *input = make_compiler_block_view(block_index, compile_block_storage);
+  assert(input != nullptr);
+
+  patch_transaction transaction(this);
+  std::uint8_t *trace_output = nullptr;
+  if (!acquire_active_compile_buffer(input, trace_output)) {
     return 0;
   }
 
   auto *header = reinterpret_cast<jit_trace_header *>(trace_output);
   const auto blob_bytes = header->blob_bytes;
   assert(blob_bytes >= jit_trace_header_bytes && blob_bytes <= jit_compile_scratch_bytes);
-  auto *trace_exit = reinterpret_cast<jit_trace_boundary_metadata *>(
-      trace_output + header->const_rel_offset - sizeof(jit_trace_boundary_metadata));
   const auto &source_block = module_view->blocks[block_index];
   const auto &source_fn = module_view->functions[source_block.function_index];
-  const auto resolve_structural_successor = [&](block_index_t idx) -> block_index_t {
-    for (int hops = 0; hops < 8 && idx < module_view->block_count; ++hops) {
-      const auto &b = module_view->blocks[idx];
-      if (b.frame_depth > header->frame_depth || b.next_block_index >= module_view->block_count) {
-        break;
-      }
-      const auto &fn = module_view->functions[b.function_index];
-      if (fn.code == nullptr || b.byte_span == 0 || b.byte_span > 2) {
-        break;
-      }
-      const auto op = fn.code[b.head_pc - fn.code_pc_offset];
-      const wasm_pc_t b_next_pc =
-          b.next_block_index == jit_invalid_block_index
-              ? jit_invalid_pc
-              : module_view->blocks[b.next_block_index].head_pc;
-      const bool is_noop_structural =
-          (op == kBlock || op == kLoop ||
-           (op == kEnd && b.byte_span == 1 && b_next_pc == b.head_pc + 1u));
-      if (!is_noop_structural) {
-        break;
-      }
-      idx = b.next_block_index;
-    }
-    return idx;
-  };
   if (header->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
-    auto *exits = reinterpret_cast<jit_trace_boundary_metadata *>(
-        trace_output + header->const_rel_offset - 2 * sizeof(jit_trace_boundary_metadata));
-    for (int b = 0; b < 2; ++b) {
-      assert(exits[b].block_index < module_view->block_count);
-      const auto target_idx = resolve_structural_successor(exits[b].block_index);
-      const auto &target_block = module_view->blocks[target_idx];
-      exits[b].block_index = target_idx;
-      exits[b].next_block =
-          target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
-      exits[b].body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
-      exits[b].frame_depth = target_block.frame_depth;
-      exits[b].interpreter_terminator_pending = 0;
-      exits[b].source_block_index = block_index;
-    }
+    patch_branch_exits(header, trace_output, source_fn, block_index);
   } else {
-    trace_exit->source_block_index = block_index;
-    if (header->exit_kind == FB_NATIVE_JIT_TRACE_NORMAL &&
-        trace_exit->interpreter_terminator_pending == 0 &&
-        trace_exit->block_index != jit_invalid_block_index &&
-        trace_exit->block_index < module_view->block_count) {
-      const auto target_idx = resolve_structural_successor(trace_exit->block_index);
-      const auto &target_block = module_view->blocks[target_idx];
-      trace_exit->block_index = target_idx;
-      trace_exit->body_end_ip = target_block.head_pc - source_fn.code_pc_offset;
-      trace_exit->frame_depth = target_block.frame_depth;
-      trace_exit->next_block =
-          target_block.frame_depth <= header->frame_depth ? &target_block : nullptr;
-    } else {
-      trace_exit->next_block = nullptr;
-    }
+    patch_normal_exit(header, trace_output, source_fn, block_index);
   }
 
   install_trace(trace_output, blob_bytes);
@@ -489,123 +492,152 @@ bool jit_runtime<Measurement>::can_chain_to(jit_cache_entry value, jit_cache_ent
 }
 
 template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::record_runtime_trace_exit(block_index_t source_block_index)
-  requires(!std::is_void_v<Measurement>)
-{
-  // The source is the block whose body ended the completed trace, chained bodies included. A
-  // trace end that was not followed by a transition is counted as unobserved.
-  assert(source_block_index < module_view->block_count);
-  auto &measurements = this->measurements;
-  if (measurements.pending_runtime_source_block != jit_invalid_block_index) {
-    ++measurements.chain_runtime_unobserved_trace_exits;
+void jit_runtime<Measurement>::record_runtime_trace_exit(block_index_t source_block_index) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    // The source is the block whose body ended the completed trace, chained bodies included. A
+    // trace end that was not followed by a transition is counted as unobserved.
+    assert(source_block_index < module_view->block_count);
+    auto &m = this->measurements;
+    if (m.pending_runtime_source_block != jit_invalid_block_index) {
+      ++m.chain_runtime_unobserved_trace_exits;
+    }
+    m.pending_runtime_source_block = source_block_index;
+  } else {
+    (void)source_block_index;
   }
-  measurements.pending_runtime_source_block = source_block_index;
+}
+
+template <jit_measurement_policy Measurement>
+jit_chain_reason jit_runtime<Measurement>::classify_runtime_transition_reason(
+    const jit_wasm_block &source, const jit_trace_header *source_header,
+    block_index_t target_block_index, wasm_pc_t target_pc) {
+  if (target_pc == source.head_pc) {
+    return jit_chain_reason::self_loop;
+  }
+  if (target_pc < source.head_pc) {
+    return jit_chain_reason::backedge;
+  }
+  if (source.loops_to != jit_invalid_pc && target_pc == source.loops_to) {
+    return jit_chain_reason::loop_target;
+  }
+  if (chain_terminator_is_unsupported(source_header, source) ||
+      (target_pc != source.next_pc && target_pc != source.loops_to)) {
+    return jit_chain_reason::unsupported_control_flow;
+  }
+  const auto expected_index =
+      target_pc == source.loops_to ? source.loops_to_block_index : source.next_block_index;
+  const auto target = lookup_cached_trace(target_pc);
+  if (expected_index != target_block_index ||
+      (target.trace_entry != nullptr &&
+       trace_header(*target.trace_entry)->block_index != target_block_index)) {
+    return jit_chain_reason::successor_block_index_mismatch;
+  }
+  if (target.trace_entry == nullptr) {
+    return jit_chain_reason::successor_not_resident;
+  }
+  if (target.bank_id == cache.oldest_bank_id) {
+    return jit_chain_reason::oldest_bank;
+  }
+  return jit_chain_reason::linked;
+}
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::record_runtime_transition_metrics(const jit_wasm_block &source,
+                                                                 jit_chain_reason reason,
+                                                                 wasm_pc_t target_pc) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    auto &m = this->measurements;
+    if (reason == jit_chain_reason::count) {
+      ++m.chain_runtime_unclassified;
+      return;
+    }
+    const auto source_terminator = static_cast<std::uint64_t>(source.offset) + source.byte_span;
+    assert(source.code.data != nullptr);
+    assert(source_terminator < source.code.bytes);
+    const auto source_opcode = source.code.data[source_terminator];
+    m.record_chain_runtime(reason, source_opcode);
+    // Where the lookup lands relative to the trace end: its next block, its loop head, or another
+    // block.
+    const auto kind = target_pc == source.next_pc ? m.root_entry_trace_end_next
+                      : (source.loops_to != jit_invalid_pc && target_pc == source.loops_to)
+                          ? m.root_entry_trace_end_loop
+                          : m.root_entry_trace_end_other;
+    m.classify_entry(kind, m.control_index(source_opcode));
+  } else {
+    (void)source;
+    (void)reason;
+    (void)target_pc;
+  }
 }
 
 template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::record_runtime_transition(block_index_t target_block_index,
-                                                         wasm_pc_t target_pc)
-  requires(!std::is_void_v<Measurement>)
-{
-  auto &measurements = this->measurements;
-  const auto first_event = measurements.dispatch_first_event;
-  measurements.dispatch_first_event = false;
-  const auto source_block_index = measurements.pending_runtime_source_block;
-  if (source_block_index == jit_invalid_block_index) {
-    measurements.classify_entry(first_event ? measurements.root_entry_dispatch_start
-                                            : measurements.root_entry_interpreter,
-                                measurements.root_entry_opcode_other);
-    return;
-  }
-  measurements.pending_runtime_source_block = jit_invalid_block_index;
-  ++measurements.chain_runtime_transitions;
-  jit_wasm_block source_storage{};
-  jit_wasm_block target_storage{};
-  const auto *source = diagnostic_block_view(source_block_index, source_storage);
-  const auto *target_block = diagnostic_block_view(target_block_index, target_storage);
-  if (source == nullptr || target_block == nullptr || target_pc == jit_invalid_pc ||
-      target_block->head_pc != target_pc) {
-    ++measurements.chain_runtime_unclassified;
-    measurements.classify_entry(measurements.root_entry_unclassified,
-                                measurements.root_entry_opcode_other);
-    return;
-  }
-  const auto source_trace = lookup_cached_trace(source_block_index, source->head_pc);
-  const auto *source_header =
-      source_trace.trace_entry == nullptr ? nullptr : trace_header(*source_trace.trace_entry);
-  jit_chain_reason reason = jit_chain_reason::count;
-  if (target_pc == source->head_pc) {
-    reason = jit_chain_reason::self_loop;
-  } else if (target_pc < source->head_pc) {
-    reason = jit_chain_reason::backedge;
-  } else if (source->loops_to != jit_invalid_pc && target_pc == source->loops_to) {
-    reason = jit_chain_reason::loop_target;
-  } else if (chain_terminator_is_unsupported(source_header, *source) ||
-             (target_pc != source->next_pc && target_pc != source->loops_to)) {
-    reason = jit_chain_reason::unsupported_control_flow;
-  } else {
-    const auto expected_index =
-        target_pc == source->loops_to ? source->loops_to_block_index : source->next_block_index;
-    const auto target = lookup_cached_trace(target_pc);
-    if (expected_index != target_block_index ||
-        (target.trace_entry != nullptr &&
-         trace_header(*target.trace_entry)->block_index != target_block_index)) {
-      reason = jit_chain_reason::successor_block_index_mismatch;
-    } else if (target.trace_entry == nullptr) {
-      reason = jit_chain_reason::successor_not_resident;
-    } else if (target.bank_id == cache.oldest_bank_id) {
-      reason = jit_chain_reason::oldest_bank;
-    } else {
-      reason = jit_chain_reason::linked;
+                                                         wasm_pc_t target_pc) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    auto &m = this->measurements;
+    const auto first_event = m.dispatch_first_event;
+    m.dispatch_first_event = false;
+    const auto source_block_index = m.pending_runtime_source_block;
+    if (source_block_index == jit_invalid_block_index) {
+      m.classify_entry(first_event ? m.root_entry_dispatch_start : m.root_entry_interpreter,
+                       m.root_entry_opcode_other);
+      return;
     }
+    m.pending_runtime_source_block = jit_invalid_block_index;
+    ++m.chain_runtime_transitions;
+    jit_wasm_block source_storage{};
+    jit_wasm_block target_storage{};
+    const auto *source = diagnostic_block_view(source_block_index, source_storage);
+    const auto *target_block = diagnostic_block_view(target_block_index, target_storage);
+    if (source == nullptr || target_block == nullptr || target_pc == jit_invalid_pc ||
+        target_block->head_pc != target_pc) {
+      ++m.chain_runtime_unclassified;
+      m.classify_entry(m.root_entry_unclassified, m.root_entry_opcode_other);
+      return;
+    }
+    const auto source_trace = lookup_cached_trace(source_block_index, source->head_pc);
+    const auto *source_header =
+        source_trace.trace_entry == nullptr ? nullptr : trace_header(*source_trace.trace_entry);
+    const auto reason =
+        classify_runtime_transition_reason(*source, source_header, target_block_index, target_pc);
+    record_runtime_transition_metrics(*source, reason, target_pc);
+  } else {
+    (void)target_block_index;
+    (void)target_pc;
   }
-
-  if (reason == jit_chain_reason::count) {
-    ++measurements.chain_runtime_unclassified;
-    return;
-  }
-  const auto source_terminator = static_cast<std::uint64_t>(source->offset) + source->byte_span;
-  assert(source->code.data != nullptr);
-  assert(source_terminator < source->code.bytes);
-  const auto source_opcode = source->code.data[source_terminator];
-  measurements.record_chain_runtime(reason, source_opcode);
-  // Where the lookup lands relative to the trace end: its next block, its loop head, or another
-  // block.
-  const auto kind = target_pc == source->next_pc ? measurements.root_entry_trace_end_next
-                    : (source->loops_to != jit_invalid_pc && target_pc == source->loops_to)
-                        ? measurements.root_entry_trace_end_loop
-                        : measurements.root_entry_trace_end_other;
-  measurements.classify_entry(kind, measurements.control_index(source_opcode));
 }
 
 template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::record_chain_construction(jit_cache_entry source)
-  requires(!std::is_void_v<Measurement>)
-{
-  const auto successor_pc = trace_successor_pc(source);
-  const auto successor_index = trace_successor_block_index(source);
-  if (successor_pc == jit_invalid_pc || successor_index == jit_invalid_block_index) {
-    return;
-  }
-
-  const auto *header = trace_header(source);
-  jit_wasm_block source_storage{};
-  const auto *source_block = block_metadata_for_trace(*header, source_storage);
-  assert(source_block != nullptr);
-  auto reason = chain_source_rejection_reason(*header, *source_block);
-  if (reason == jit_chain_reason::linked) {
-    const auto target = lookup_cached_trace(successor_pc);
-    if (target.trace_entry == nullptr) {
-      reason = jit_chain_reason::successor_not_resident;
-    } else if (trace_header(*target.trace_entry)->block_index != successor_index) {
-      reason = jit_chain_reason::successor_block_index_mismatch;
-    } else if (!can_chain_to(source, *target.trace_entry)) {
-      reason = jit_chain_reason::unsupported_control_flow;
-    } else if (target.bank_id == cache.oldest_bank_id && chain_target_header(*header) == nullptr) {
-      reason = jit_chain_reason::oldest_bank;
+void jit_runtime<Measurement>::record_chain_construction(jit_cache_entry source) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    const auto successor_pc = trace_successor_pc(source);
+    const auto successor_index = trace_successor_block_index(source);
+    if (successor_pc == jit_invalid_pc || successor_index == jit_invalid_block_index) {
+      return;
     }
+
+    const auto *header = trace_header(source);
+    jit_wasm_block source_storage{};
+    const auto *source_block = block_metadata_for_trace(*header, source_storage);
+    assert(source_block != nullptr);
+    auto reason = chain_source_rejection_reason(*header, *source_block);
+    if (reason == jit_chain_reason::linked) {
+      const auto target = lookup_cached_trace(successor_pc);
+      if (target.trace_entry == nullptr) {
+        reason = jit_chain_reason::successor_not_resident;
+      } else if (trace_header(*target.trace_entry)->block_index != successor_index) {
+        reason = jit_chain_reason::successor_block_index_mismatch;
+      } else if (!can_chain_to(source, *target.trace_entry)) {
+        reason = jit_chain_reason::unsupported_control_flow;
+      } else if (target.bank_id == cache.oldest_bank_id &&
+                 chain_target_header(*header) == nullptr) {
+        reason = jit_chain_reason::oldest_bank;
+      }
+    }
+    measurements.record_chain_construction(reason);
+  } else {
+    (void)source;
   }
-  measurements.record_chain_construction(reason);
 }
 
 template <jit_measurement_policy Measurement>
@@ -655,19 +687,9 @@ template <jit_measurement_policy Measurement> void jit_runtime<Measurement>::rot
 }
 
 template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint32_t bytes) {
-  assert(blob != nullptr && bytes >= jit_trace_header_bytes &&
-         bytes <= FB_CONF_JIT_CACHE_BANK_CAPACITY_BYTES);
-  const auto *input_header = reinterpret_cast<const jit_trace_header *>(blob);
-  const auto pc = input_header->head_pc;
-  assert(input_header->blob_bytes == bytes && pc != jit_invalid_pc &&
-         cache.banks[cache.warm_bank_id].find_entry_by_pc(pc) == nullptr &&
-         cache.banks[cache.oldest_bank_id].find_entry_by_pc(pc) == nullptr);
-  const auto block_index = input_header->block_index;
-
-  patch_transaction transaction(this);
+void jit_runtime<Measurement>::allocate_in_active_or_rotate(wasm_pc_t pc, std::uint32_t bytes,
+                                                            code_offset_t &offset) {
   auto &current = cache.banks[cache.active_bank_id];
-  code_offset_t offset = jit_invalid_code_offset;
   if constexpr (!std::is_void_v<Measurement>) {
     invalidate_block_cache_references();
   }
@@ -676,21 +698,18 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
 #else
   constexpr bool sorted_alloc = true;
 #endif
-  if (!current.allocate(reinterpret_cast<std::uint8_t *>(cache.code_memory.base), pc, bytes, offset,
-                        sorted_alloc)) {
+  auto *code_base = reinterpret_cast<std::uint8_t *>(cache.code_memory.base);
+  if (!current.allocate(code_base, pc, bytes, offset, sorted_alloc)) {
     rotate_cache_banks();
     [[maybe_unused]] const auto allocated = cache.banks[cache.active_bank_id].allocate(
-        reinterpret_cast<std::uint8_t *>(cache.code_memory.base), pc, bytes, offset, sorted_alloc);
+        code_base, pc, bytes, offset, sorted_alloc);
     assert(allocated);
   }
-  auto *output = reinterpret_cast<std::uint8_t *>(cache.code_memory.base) + offset;
-  if (output != blob) {
-    std::memcpy(output, blob, bytes);
-  }
-  auto *header = reinterpret_cast<jit_trace_header *>(output);
-  header->common_code_relative =
-      static_cast<std::int32_t>(FB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET) -
-      static_cast<std::int32_t>(offset);
+}
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::link_exit_target_block(std::uint8_t *output,
+                                                      jit_trace_header *header) const {
   if (header->exit_kind != FB_NATIVE_JIT_TRACE_BRANCH &&
       header->const_rel_offset >= jit_trace_header_bytes + sizeof(jit_trace_boundary_metadata)) {
     auto *trace_exit = reinterpret_cast<jit_trace_boundary_metadata *>(
@@ -703,28 +722,62 @@ void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint
       }
     }
   }
-  {
+}
+
 #ifdef NDEBUG
-    const auto &active = cache.banks[cache.active_bank_id];
-    const auto bank_base = cache.active_bank_id * jit_cache_bank_entry_capacity;
-    assert(active.entry_count != 0);
-    const auto reference = static_cast<std::uint8_t>(bank_base + active.entry_count - 1);
-    cache.trace_offsets[reference] = static_cast<std::uint16_t>(offset);
-    module_view->blocks[block_index].jit_cache_reference = reference;
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::sync_trace_cache_references(block_index_t block_index,
+                                                           code_offset_t offset) {
+  const auto &active = cache.banks[cache.active_bank_id];
+  const auto bank_base = cache.active_bank_id * jit_cache_bank_entry_capacity;
+  assert(active.entry_count != 0);
+  const auto reference = static_cast<std::uint8_t>(bank_base + active.entry_count - 1);
+  cache.trace_offsets[reference] = static_cast<std::uint16_t>(offset);
+  module_view->blocks[block_index].jit_cache_reference = reference;
+}
 #else
-    for (std::uint32_t bank_id = 0; bank_id < jit_cache_bank_count; ++bank_id) {
-      const auto &bank = cache.banks[bank_id];
-      const auto bank_base = bank_id * jit_cache_bank_entry_capacity;
-      for (std::uint32_t i = 0; i < bank.entry_count; ++i) {
-        const auto &entry = bank.entries[i];
-        const auto reference = static_cast<std::uint8_t>(bank_base + i);
-        cache.trace_offsets[reference] = static_cast<std::uint16_t>(entry.code_offset);
-        const auto entry_block_index = trace_header(entry)->block_index;
-        module_view->blocks[entry_block_index].jit_cache_reference = reference;
-      }
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::sync_trace_cache_references(block_index_t, code_offset_t) {
+  for (std::uint32_t bank_id = 0; bank_id < jit_cache_bank_count; ++bank_id) {
+    const auto &bank = cache.banks[bank_id];
+    const auto bank_base = bank_id * jit_cache_bank_entry_capacity;
+    for (std::uint32_t i = 0; i < bank.entry_count; ++i) {
+      const auto &entry = bank.entries[i];
+      const auto reference = static_cast<std::uint8_t>(bank_base + i);
+      cache.trace_offsets[reference] = static_cast<std::uint16_t>(entry.code_offset);
+      const auto entry_block_index = trace_header(entry)->block_index;
+      module_view->blocks[entry_block_index].jit_cache_reference = reference;
     }
-#endif
   }
+}
+#endif
+
+template <jit_measurement_policy Measurement>
+void jit_runtime<Measurement>::install_trace(const std::uint8_t *blob, std::uint32_t bytes) {
+  assert(blob != nullptr && bytes >= jit_trace_header_bytes &&
+         bytes <= FB_CONF_JIT_CACHE_BANK_CAPACITY_BYTES);
+  const auto *input_header = reinterpret_cast<const jit_trace_header *>(blob);
+  const auto pc = input_header->head_pc;
+  assert(input_header->blob_bytes == bytes && pc != jit_invalid_pc &&
+         cache.banks[cache.warm_bank_id].find_entry_by_pc(pc) == nullptr &&
+         cache.banks[cache.oldest_bank_id].find_entry_by_pc(pc) == nullptr);
+  const auto block_index = input_header->block_index;
+
+  patch_transaction transaction(this);
+  code_offset_t offset = jit_invalid_code_offset;
+  allocate_in_active_or_rotate(pc, bytes, offset);
+
+  auto *output = reinterpret_cast<std::uint8_t *>(cache.code_memory.base) + offset;
+  if (output != blob) {
+    std::memcpy(output, blob, bytes);
+  }
+  auto *header = reinterpret_cast<jit_trace_header *>(output);
+  header->common_code_relative =
+      static_cast<std::int32_t>(FB_CONF_JIT_TRACE_COMMON_CHAIN_DISPATCH_OFFSET) -
+      static_cast<std::int32_t>(offset);
+  link_exit_target_block(output, header);
+  sync_trace_cache_references(block_index, offset);
+
   if constexpr (!std::is_void_v<Measurement>) {
     measurements.trace_inserted(pc);
     measurements.trace_installed(block_index, bytes);
@@ -750,129 +803,18 @@ jit_trace_location jit_runtime<Measurement>::lookup_cached_trace(block_index_t b
 }
 
 template <jit_measurement_policy Measurement>
-jit_trace_location jit_runtime<Measurement>::lookup_cached_trace(wasm_pc_t pc)
-  requires(!std::is_void_v<Measurement>)
-{
-  const auto block_index = block_index_for_pc(pc);
-  if (block_index == jit_invalid_block_index) {
-    return {};
-  }
-  return lookup_cached_trace(block_index, pc);
-}
-
-} // namespace fireball
-
-namespace fireball {
-constexpr void set_benefit_range(std::array<std::int8_t, 256> &vals, std::uint8_t first,
-                                 std::uint8_t last, std::int8_t score) {
-  for (std::uint32_t op = first; op <= last; ++op) {
-    vals[op] = score;
-  }
-}
-
-constexpr auto opcode_benefit_table = [] {
-  std::array<std::int8_t, 256> vals{};
-  vals.fill(-8);
-  set_benefit_range(vals, kI32Load, kI64Store32, 3);
-  set_benefit_range(vals, kI64Eqz, kF64Ge, 3);
-  set_benefit_range(vals, kI64Clz, kI64Popcnt, 3);
-  set_benefit_range(vals, kI64DivS, kF32Sqrt, 3);
-  set_benefit_range(vals, kF32Min, kF64Sqrt, 3);
-  set_benefit_range(vals, kF64Min, kI64Extend32S, 3);
-  vals[kI32Popcnt] = 3;
-  for (std::uint8_t op :
-       {kI32Add, kI32Sub, kI32And, kI32Or, kI32Xor, kI32Shl, kI32ShrS, kI32ShrU}) {
-    vals[op] = 7;
-  }
-  for (std::uint8_t op :
-       {kI32Mul,   kI32Eqz,   kI32Eq,    kI32Ne,    kI32LtS,   kI32LtU,   kI32GtS,
-        kI32GtU,   kI32LeS,   kI32LeU,   kI32GeS,   kI32GeU,   kI32Clz,   kI32Ctz,
-        kI32Const, kI64Const, kF32Const, kF64Const, kLocalGet, kLocalSet, kLocalTee}) {
-    vals[op] = 6;
-  }
-  for (std::uint8_t op : {kI32RemS, kI32RemU, kI32Rotl, kI32Rotr, kI32Load, kI32Load8S, kI32Load8U,
-                          kI32Load16S, kI32Load16U, kI32Store, kI32Store8, kI32Store16}) {
-    vals[op] = 5;
-  }
-  for (std::uint8_t op :
-       {kI32DivS, kI32DivU, kDrop, kSelect, kNop, kGlobalGet, kGlobalSet, kMemorySize}) {
-    vals[op] = 4;
-  }
-  for (std::uint8_t op : {kBlock, kLoop, kElse, kEnd}) {
-    vals[op] = 0;
-  }
-  vals[kCall] = -1;
-  vals[kMemoryGrow] = -2;
-  vals[kFcPrefix] = -2;
-  std::array<std::uint8_t, 128> table{};
-  for (std::uint32_t op = 0; op < 256; ++op) {
-    table[op / 2] |= (vals[op] & 15) << (4 * (op % 2));
-  }
-  return table;
-}();
-/** @brief 検証済み命令のLEB128を一度読み、下位32bitと次の位置を求める。
- * @pre Loaderが値幅、終端とブロック範囲を検証済みである。
- */
-std::uint32_t read_score_operand(const std::uint8_t *code, [[maybe_unused]] code_offset_t end,
-                                 code_offset_t &offset) {
-  std::uint32_t operand = 0;
-  for (std::uint32_t byte_index = 0;; ++byte_index) {
-    assert(byte_index < 10 && offset < end);
-    const auto byte = code[offset++];
-    if (byte_index < 5) {
-      operand |= static_cast<std::uint32_t>(byte & 0x7f) << (byte_index * 7);
+jit_trace_location jit_runtime<Measurement>::lookup_cached_trace(wasm_pc_t pc) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    const auto block_index = block_index_for_pc(pc);
+    if (block_index == jit_invalid_block_index) {
+      return {};
     }
-    if ((byte & 0x80) == 0) {
-      return operand;
-    }
+    return lookup_cached_trace(block_index, pc);
   }
+  (void)pc;
+  return {};
 }
 
-std::int64_t score_block(const jit_wasm_block &block) {
-  assert(block.offset <= block.code.bytes && block.byte_span <= block.code.bytes - block.offset &&
-         (block.byte_span == 0 || block.code.data != nullptr));
-  std::int64_t score = 0;
-  auto offset = block.offset;
-  const auto end = offset + block.byte_span;
-  while (offset < end) {
-    const auto opcode = block.code.data[offset++];
-    const auto benefit = (opcode_benefit_table[opcode / 2] >> (4 * (opcode % 2))) & 15;
-    score += benefit < 8 ? benefit : benefit - 16;
-    if (opcode_has_attribute(opcode, kOpcodeScoreOperand)) {
-      read_score_operand(block.code.data, end, offset);
-    } else if (opcode_has_attribute(opcode, kOpcodeMemoryAccess)) {
-      read_score_operand(block.code.data, end, offset);
-      read_score_operand(block.code.data, end, offset);
-    } else if (opcode == kF32Const || opcode == kF64Const) {
-      offset += opcode == kF32Const ? 4 : 8;
-    } else if (opcode == kFcPrefix) {
-      const auto subopcode = read_score_operand(block.code.data, end, offset);
-      assert(subopcode <= 7 || subopcode == 10 || subopcode == 11);
-      if (subopcode == 10) {
-        read_score_operand(block.code.data, end, offset);
-        read_score_operand(block.code.data, end, offset);
-      } else if (subopcode == 11) {
-        read_score_operand(block.code.data, end, offset);
-      }
-    }
-  }
-  assert(offset == end);
-  return score;
-}
-std::uint64_t module_code_bytes(const fireball_wasm_module_execution_view_native *view) {
-  std::uint64_t bytes = 0;
-  for (std::uint32_t i = view->imported_function_count; i < view->function_count; ++i) {
-    const auto &f = view->functions[i];
-    const auto end = static_cast<std::uint64_t>(f.code_pc_offset) + f.code_size;
-    if (end > bytes) {
-      bytes = end;
-    }
-  }
-  return bytes;
-}
-} // namespace fireball
-
-namespace fireball {
 template <jit_measurement_policy Measurement>
 int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtime) {
   for (std::uint32_t id = 0; id < fireball::jit_cache_bank_count; ++id) {
@@ -884,418 +826,15 @@ int jit_provider_adapter<Measurement>::fb_jit_runtime_flush(runtime_type *runtim
   return 1;
 }
 
-namespace {
-constexpr std::uint64_t kFixedUnit = 256ull;
-constexpr std::uint64_t kOfflineMaxFreq = 1'000'000'000'000ull;
-constexpr std::uint32_t kOfflineCacheBudgetBytes = 6850u;
-
-inline std::uint8_t popcount_u64(std::uint64_t x) {
-  return static_cast<std::uint8_t>(__builtin_popcountll(x));
-}
-
-inline std::size_t offline_scratch_bytes(const fireball_wasm_module_execution_view_native *view) {
-  const auto fn_count = static_cast<std::size_t>(view->function_count);
-  const auto blk_count = static_cast<std::size_t>(view->block_count);
-  return fn_count * (sizeof(std::uint64_t) * 2u + sizeof(std::uint8_t)) +
-         blk_count *
-             (sizeof(std::uint64_t) * 5u + sizeof(std::uint16_t) * 2u + sizeof(std::uint8_t) * 2u) +
-         64u;
-}
-} // namespace
-
-namespace {
-
-inline void skip_wasm_operands(const std::uint8_t *code, std::uint32_t limit, std::uint32_t &off,
-                               std::uint8_t op) {
-  if (op == kBrTable) {
-    const auto cnt = fireball::read_score_operand(code, limit, off);
-    for (std::uint32_t k = 0; k <= cnt; ++k) {
-      fireball::read_score_operand(code, limit, off);
-    }
-  } else if (op == kCallIndirect || op == kIf) {
-    fireball::read_score_operand(code, limit, off);
-    if (op == kCallIndirect) {
-      fireball::read_score_operand(code, limit, off);
-    }
-  } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeScoreOperand)) {
-    fireball::read_score_operand(code, limit, off);
-  } else if (fireball::opcode_has_attribute(op, fireball::kOpcodeMemoryAccess)) {
-    fireball::read_score_operand(code, limit, off);
-    fireball::read_score_operand(code, limit, off);
-  } else if (op == kF32Const) {
-    off += 4;
-  } else if (op == kF64Const) {
-    off += 8;
-  } else if (op == kFcPrefix) {
-    const auto sub = fireball::read_score_operand(code, limit, off);
-    if (sub == 10) {
-      fireball::read_score_operand(code, limit, off);
-      fireball::read_score_operand(code, limit, off);
-    } else if (sub == 11) {
-      fireball::read_score_operand(code, limit, off);
-    }
-  }
-}
-
-struct offline_scratch_buffers {
-  std::uint64_t *func_freq;
-  std::uint64_t *next_freq;
-  std::uint64_t *priority;
-  std::uint64_t *block_weight;
-  std::uint64_t *next_weight;
-  std::uint64_t *raw_score;
-  std::uint64_t *linked_score;
-  std::uint16_t *est_bytes;
-  std::uint16_t *sorted_idx;
-  std::uint8_t *func_has_caller;
-  std::uint8_t *loop_depth;
-  std::uint8_t *block_flags;
-};
-
-offline_scratch_buffers carve_offline_scratch(std::uint8_t *scratch, std::size_t scratch_bytes,
-                                              std::uint32_t fn_count, std::uint32_t block_count) {
-  std::uintptr_t cursor = reinterpret_cast<std::uintptr_t>(scratch);
-  const auto take = [&]<typename T>(std::size_t count) -> T * {
-    const auto mask = alignof(T) - 1u;
-    cursor = (cursor + mask) & ~mask;
-    auto *ptr = reinterpret_cast<T *>(cursor);
-    cursor += count * sizeof(T);
-    return ptr;
-  };
-  offline_scratch_buffers b{
-      take.template operator()<std::uint64_t>(fn_count),
-      take.template operator()<std::uint64_t>(fn_count),
-      take.template operator()<std::uint64_t>(block_count),
-      take.template operator()<std::uint64_t>(block_count),
-      take.template operator()<std::uint64_t>(block_count),
-      take.template operator()<std::uint64_t>(block_count),
-      take.template operator()<std::uint64_t>(block_count),
-      take.template operator()<std::uint16_t>(block_count),
-      take.template operator()<std::uint16_t>(block_count),
-      take.template operator()<std::uint8_t>(fn_count),
-      take.template operator()<std::uint8_t>(block_count),
-      take.template operator()<std::uint8_t>(block_count),
-  };
-  assert(cursor <= reinterpret_cast<std::uintptr_t>(scratch) + scratch_bytes);
-  (void)scratch_bytes;
-  std::memset(b.func_has_caller, 0, fn_count * sizeof(std::uint8_t));
-  std::memset(b.loop_depth, 0, block_count * sizeof(std::uint8_t));
-  std::memset(b.block_flags, 0, block_count * sizeof(std::uint8_t));
-  return b;
-}
-
-void scan_loop_depths_and_callers(const fireball_wasm_module_execution_view_native *module_view,
-                                  const offline_scratch_buffers &buf) {
-  const auto block_count = module_view->block_count;
-  const auto fn_count = module_view->function_count;
-  std::uint32_t scan_blk = 0;
-  for (std::uint32_t f_idx = 0; f_idx < fn_count; ++f_idx) {
-    const auto &fn = module_view->functions[f_idx];
-    if (fn.is_import != 0 || fn.code == nullptr || fn.code_size == 0) {
-      continue;
-    }
-    std::uint64_t loop_mask = 0;
-    std::uint32_t ctrl_depth = 0;
-    std::uint32_t overflow_loops = 0;
-    std::uint32_t off = 0;
-    while (off < fn.code_size) {
-      const wasm_pc_t pc = fn.code_pc_offset + off;
-      while (scan_blk < block_count && module_view->blocks[scan_blk].function_index == f_idx &&
-             module_view->blocks[scan_blk].head_pc < pc) {
-        ++scan_blk;
-      }
-      if (scan_blk < block_count && module_view->blocks[scan_blk].function_index == f_idx &&
-          module_view->blocks[scan_blk].head_pc == pc) {
-        const auto depth = static_cast<std::uint32_t>(popcount_u64(loop_mask)) + overflow_loops;
-        buf.loop_depth[scan_blk] = static_cast<std::uint8_t>(depth > 15u ? 15u : depth);
-      }
-      const auto op = fn.code[off++];
-      if (op == kBlock || op == kLoop || op == kIf) {
-        fireball::read_score_operand(fn.code, fn.code_size, off);
-        if (ctrl_depth < 64u) {
-          loop_mask = (op == kLoop) ? (loop_mask | (1ull << ctrl_depth))
-                                    : (loop_mask & ~(1ull << ctrl_depth));
-          ++ctrl_depth;
-        } else if (op == kLoop) {
-          ++overflow_loops;
-        }
-      } else if (op == kEnd) {
-        if (overflow_loops > 0) {
-          --overflow_loops;
-        } else if (ctrl_depth > 0) {
-          loop_mask &= ~(1ull << --ctrl_depth);
-        }
-      } else if (op == kCall) {
-        const auto imm = fireball::read_score_operand(fn.code, fn.code_size, off);
-        if (imm < fn_count) {
-          buf.func_has_caller[imm] = 1;
-        }
-      } else {
-        skip_wasm_operands(fn.code, fn.code_size, off, op);
-      }
-    }
-  }
-}
-
-void scan_block_characteristics(const fireball_wasm_module_execution_view_native *module_view,
-                                const offline_scratch_buffers &buf) {
-  const auto block_count = module_view->block_count;
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    const auto &b = module_view->blocks[i];
-    const auto &fn = module_view->functions[b.function_index];
-    std::uint32_t op_count = 0;
-    std::uint32_t est_body = 0;
-    bool has_call = false;
-    bool has_cond = false;
-    std::uint8_t last_op = 0;
-    const auto start = b.head_pc - fn.code_pc_offset;
-    const auto end = start + b.byte_span;
-    std::uint32_t off = start;
-    while (off < end) {
-      const auto op = fn.code[off++];
-      last_op = op;
-      ++op_count;
-      if (op == kCall || op == kCallIndirect) {
-        has_call = true;
-        est_body += 32u;
-      } else if (op == kIf || op == kBrIf) {
-        has_cond = true;
-        est_body += 28u;
-      } else if (op == kF64Add || op == kF64Sub || op == kF64Mul || op == kF64Div ||
-                 op == kF64Sqrt) {
-        est_body += 5u;
-      } else if (op == kF64Const) {
-        est_body += 4u;
-      } else if (op == kLocalGet || op == kLocalSet || op == kLocalTee) {
-        est_body += 6u;
-      } else if (op == kI32Load || op == kF64Load || op == kI32Store || op == kF64Store) {
-        est_body += 22u;
-      } else if (op != kBlock && op != kLoop && op != kElse && op != kEnd && op != kNop) {
-        est_body += 14u;
-      }
-      skip_wasm_operands(fn.code, end, off, op);
-    }
-    buf.est_bytes[i] = static_cast<std::uint16_t>(24u + est_body + (has_cond ? 48u : 24u) + 16u);
-    std::uint8_t flags = has_call ? 1u : 0u;
-    const auto term_off = b.head_pc - fn.code_pc_offset + b.byte_span;
-    const auto after_op =
-        term_off < fn.code_size ? fn.code[term_off] : static_cast<std::uint8_t>(0);
-    if (op_count > 0 && last_op == kUnreachable) {
-      flags |= 16u;
-    } else if ((op_count > 0 && last_op == kReturn) ||
-               (b.next_block_index >= block_count &&
-                ((op_count > 0 && last_op == kEnd) || after_op == kEnd))) {
-      flags |= 2u;
-    }
-    if (b.loops_to_block_index >= block_count && b.next_block_index < block_count &&
-        module_view->blocks[b.next_block_index].head_pc <= b.head_pc) {
-      flags |= 8u;
-    }
-    buf.block_flags[i] = flags;
-  }
-}
-
-void propagate_block_weights(const fireball_wasm_module_execution_view_native *module_view,
-                             const offline_scratch_buffers &buf, std::uint64_t fixed_unit) {
-  const auto block_count = module_view->block_count;
-  const auto fn_count = module_view->function_count;
-  std::memset(buf.next_weight, 0, block_count * sizeof(std::uint64_t));
-  constexpr std::uint32_t kCfgPasses = 8u;
-  const std::uint64_t max_weight = 1024ull * fixed_unit;
-  const auto add_edge = [&](std::uint32_t from_idx, std::uint32_t to_idx, std::uint64_t weight) {
-    if (to_idx > from_idx) {
-      const std::uint64_t sum = buf.block_weight[to_idx] + weight;
-      buf.block_weight[to_idx] = sum > max_weight ? max_weight : sum;
-    } else {
-      const std::uint64_t sum = buf.next_weight[to_idx] + (weight * 4ull) / 5ull;
-      buf.next_weight[to_idx] = sum > max_weight ? max_weight : sum;
-    }
-  };
-  for (std::uint32_t pass = 0; pass < kCfgPasses; ++pass) {
-    std::memcpy(buf.block_weight, buf.next_weight, block_count * sizeof(std::uint64_t));
-    std::memset(buf.next_weight, 0, block_count * sizeof(std::uint64_t));
-    for (std::uint32_t f = 0; f < fn_count; ++f) {
-      const auto &fn = module_view->functions[f];
-      if (fn.is_import == 0 && fn.entry_block_index < block_count) {
-        buf.block_weight[fn.entry_block_index] = fixed_unit;
-      }
-    }
-    for (std::uint32_t i = 0; i < block_count; ++i) {
-      const std::uint64_t w = buf.block_weight[i];
-      if (w == 0u || (buf.block_flags[i] & 18u) != 0u) {
-        continue;
-      }
-      const auto &b = module_view->blocks[i];
-      const auto next_idx = b.next_block_index;
-      const auto loop_idx = b.loops_to_block_index;
-      const bool has_next = next_idx < block_count;
-      const bool has_loop = loop_idx < block_count;
-      if (has_next && has_loop) {
-        const bool next_early = (buf.block_flags[next_idx] & 18u) != 0u;
-        const bool loop_early = (buf.block_flags[loop_idx] & 18u) != 0u;
-        std::uint64_t w_next = w / 2ull;
-        std::uint64_t w_loop = w / 2ull;
-        if (next_early && !loop_early) {
-          w_next = w / 10ull;
-          w_loop = (w * 9ull) / 10ull;
-        } else if (loop_early && !next_early) {
-          w_next = (w * 9ull) / 10ull;
-          w_loop = w / 10ull;
-        } else {
-          const auto &nb = module_view->blocks[next_idx];
-          const bool next_loops_back =
-              nb.next_block_index < block_count &&
-              module_view->blocks[nb.next_block_index].head_pc <= nb.head_pc;
-          if (buf.loop_depth[loop_idx] > buf.loop_depth[next_idx] || next_loops_back) {
-            w_loop = (w * 4ull) / 5ull;
-            w_next = w / 5ull;
-          }
-        }
-        add_edge(i, next_idx, w_next);
-        add_edge(i, loop_idx, w_loop);
-      } else if (has_next) {
-        add_edge(i, next_idx, w);
-      }
-    }
-  }
-}
-
-void propagate_call_frequencies(const fireball_wasm_module_execution_view_native *module_view,
-                                const offline_scratch_buffers &buf, std::uint64_t fixed_unit,
-                                std::uint64_t max_freq) {
-  const auto block_count = module_view->block_count;
-  const auto fn_count = module_view->function_count;
-  bool any_root = false;
-  const auto init_roots = [&](std::uint64_t *dst) {
-    for (std::uint32_t f = 0; f < fn_count; ++f) {
-      const bool root = module_view->functions[f].is_import == 0 && buf.func_has_caller[f] == 0;
-      dst[f] = root ? fixed_unit : 0u;
-      any_root = any_root || root;
-    }
-    if (!any_root) {
-      for (std::uint32_t f = 0; f < fn_count; ++f) {
-        if (module_view->functions[f].is_import == 0) {
-          dst[f] = fixed_unit;
-          break;
-        }
-      }
-    }
-  };
-  init_roots(buf.func_freq);
-  const std::uint32_t passes = fn_count < 8u ? fn_count + 1u : 8u;
-  for (std::uint32_t pass = 0; pass < passes; ++pass) {
-    init_roots(buf.next_freq);
-    for (std::uint32_t i = 0; i < block_count; ++i) {
-      if ((buf.block_flags[i] & 1u) == 0) {
-        continue;
-      }
-      const auto &b = module_view->blocks[i];
-      const auto &fn = module_view->functions[b.function_index];
-      const std::uint64_t caller_w = (buf.func_freq[b.function_index] * buf.block_weight[i]) >> 8;
-      if (caller_w == 0u) {
-        continue;
-      }
-      const auto start = b.head_pc - fn.code_pc_offset;
-      const auto end = start + b.byte_span;
-      std::uint32_t off = start;
-      while (off < end) {
-        const auto op = fn.code[off++];
-        if (op == kCall) {
-          const auto callee = fireball::read_score_operand(fn.code, end, off);
-          if (callee < fn_count && callee != b.function_index) {
-            const std::uint64_t added = buf.next_freq[callee] + caller_w;
-            buf.next_freq[callee] = added > max_freq ? max_freq : added;
-          }
-        } else {
-          skip_wasm_operands(fn.code, end, off, op);
-        }
-      }
-    }
-    std::memcpy(buf.func_freq, buf.next_freq, fn_count * sizeof(std::uint64_t));
-  }
-}
-
-} // namespace
-
 template <jit_measurement_policy Measurement>
 void jit_runtime<Measurement>::select_offline_blocks(std::uint8_t *scratch,
                                                      std::size_t scratch_bytes) {
   const auto block_count = module_view->block_count;
-  const auto fn_count = module_view->function_count;
-  if (block_count == 0) {
+  if (block_count == 0u) {
     return;
   }
-  assert(std::is_sorted(
-      module_view->blocks, module_view->blocks + block_count,
-      [](const auto &left, const auto &right) { return left.head_pc < right.head_pc; }));
-
-  const auto buf = carve_offline_scratch(scratch, scratch_bytes, fn_count, block_count);
-  scan_loop_depths_and_callers(module_view, buf);
-  scan_block_characteristics(module_view, buf);
-  propagate_block_weights(module_view, buf, kFixedUnit);
-  propagate_call_frequencies(module_view, buf, kFixedUnit, kOfflineMaxFreq);
-
-  std::memset(buf.raw_score, 0, block_count * sizeof(std::uint64_t));
-  std::memset(buf.linked_score, 0, block_count * sizeof(std::uint64_t));
-  std::memset(buf.priority, 0, block_count * sizeof(std::uint64_t));
-  std::uint32_t cand_count = 0;
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    const auto &b = module_view->blocks[i];
-    const auto &fn = module_view->functions[b.function_index];
-    if (b.byte_span == 0 || fn.code == nullptr) {
-      continue;
-    }
-    const auto start_op = fn.code[b.head_pc - fn.code_pc_offset];
-    const bool is_ctrl = start_op == kBlock || start_op == kLoop || start_op == kElse ||
-                         start_op == kEnd || start_op == kCall || start_op == kBr ||
-                         start_op == kBrIf || start_op == kIf || start_op == kReturn;
-    if (!fireball::opcode_is_block_body(start_op) && !is_ctrl) {
-      continue;
-    }
-    fireball::jit_wasm_block storage{};
-    const auto sc = fireball::score_block(*make_compiler_block_view(i, storage));
-    const std::uint64_t gf = (buf.func_freq[b.function_index] * buf.block_weight[i]) >> 8;
-    if (gf == 0u) {
-      continue;
-    }
-    const std::uint64_t eff_sc =
-        (b.byte_span >= 4 && sc > 0) ? static_cast<std::uint64_t>(sc) : 6ull;
-    buf.raw_score[i] = gf * eff_sc;
-    buf.sorted_idx[cand_count++] = static_cast<std::uint16_t>(i);
-  }
-  for (std::uint32_t i = 0; i < block_count; ++i) {
-    const std::uint64_t s = buf.raw_score[i];
-    if (s == 0u || (buf.block_flags[i] & 18u) != 0u) {
-      continue;
-    }
-    const auto &b = module_view->blocks[i];
-    const std::uint64_t bonus = (s * 7ull) / 20ull;
-    if (b.next_block_index < block_count) {
-      buf.linked_score[b.next_block_index] += bonus;
-    }
-    if (b.loops_to_block_index < block_count) {
-      buf.linked_score[b.loops_to_block_index] += bonus;
-    }
-  }
-  for (std::uint32_t k = 0; k < cand_count; ++k) {
-    const auto idx = buf.sorted_idx[k];
-    buf.priority[idx] = (buf.raw_score[idx] + buf.linked_score[idx]) /
-                        static_cast<std::uint64_t>(buf.est_bytes[idx]);
-  }
-  std::sort(buf.sorted_idx, buf.sorted_idx + cand_count,
-            [p = buf.priority](std::uint16_t a, std::uint16_t b) { return p[a] > p[b]; });
-  std::memset(selection.selected_blocks, 0, (block_count + 7u) / 8u);
-  std::uint32_t used_bytes = 0;
-  std::uint32_t selected_count = 0;
-  for (std::uint32_t k = 0; k < cand_count && selected_count < jit_cache_total_entry_capacity;
-       ++k) {
-    const auto idx = buf.sorted_idx[k];
-    if (used_bytes + buf.est_bytes[idx] <= kOfflineCacheBudgetBytes) {
-      selection.selected_blocks[idx / 8] |= static_cast<std::uint8_t>(1u << (idx % 8));
-      used_bytes += buf.est_bytes[idx];
-      ++selected_count;
-    }
-  }
+  fireball::select_offline_blocks(module_view, selection.selected_blocks, selection.block_count,
+                                  jit_cache_total_entry_capacity, scratch, scratch_bytes);
   for (std::uint32_t i = 0; i < block_count; ++i) {
     if (module_view->blocks[i].jit_cache_reference >= jit_cache_total_entry_capacity) {
       set_unreferenced_marker(i);
@@ -1323,12 +862,15 @@ void jit_provider_adapter<Measurement>::fb_jit_runtime_close(runtime_type *runti
 }
 
 template <jit_measurement_policy Measurement>
-void jit_runtime<Measurement>::record_judged_trace(block_index_t block_index, wasm_pc_t pc)
-  requires(!std::is_void_v<Measurement>)
-{
-  record_runtime_transition(block_index, pc);
-  measurements.count_root_entry();
-  measurements.trace_entered(block_index);
+void jit_runtime<Measurement>::record_judged_trace(block_index_t block_index, wasm_pc_t pc) {
+  if constexpr (!std::is_void_v<Measurement>) {
+    record_runtime_transition(block_index, pc);
+    measurements.count_root_entry();
+    measurements.trace_entered(block_index);
+  } else {
+    (void)block_index;
+    (void)pc;
+  }
 }
 
 template <jit_measurement_policy Measurement>
@@ -1360,7 +902,7 @@ int jit_provider_adapter<Measurement>::finish_runtime_boundary(std::uintptr_t ow
                                                                std::uint32_t status) {
   assert(owner != 0);
   auto *runtime = reinterpret_cast<runtime_type *>(owner);
-  return finish_boundary(runtime, status == 5);
+  return finish_boundary(runtime, status == fireball::wasm_runtime::kDispatchYield);
 }
 
 template <jit_measurement_policy Measurement>

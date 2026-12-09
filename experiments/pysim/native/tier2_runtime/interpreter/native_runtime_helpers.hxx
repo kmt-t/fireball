@@ -90,10 +90,15 @@ void clear_cps_exit(execution_context &current);
 bool block_boundary(execution_context &current, code_ip_t ip,
                     const fireball_wasm_block_execution_view_native *block,
                     const std::uint8_t *&rel);
+const fireball_wasm_block_execution_view_native &
+set_block_cursor_direct(execution_context &current, code_ip_t ip,
+                        const fireball_wasm_block_execution_view_native *block,
+                        const std::uint8_t *&rel);
+void exit_block_boundary(execution_context &current);
 template <bool Direct>
-bool transfer_to_block(execution_context &current, code_ip_t ip,
-                       const fireball_wasm_block_execution_view_native *block,
-                       const std::uint8_t *&rel, bool backedge);
+inline bool transfer_to_block(execution_context &current, code_ip_t ip,
+                              const fireball_wasm_block_execution_view_native *block,
+                              const std::uint8_t *&rel, bool backedge);
 bool continue_to_block(execution_context &current, code_ip_t ip,
                        const fireball_wasm_block_execution_view_native *block,
                        const std::uint8_t *&rel);
@@ -168,8 +173,15 @@ const std::uint8_t *interpreter_rel_after_jit_trace(const fireball_call_frame_na
 bool finish_current_function(execution_context &current, std::uint32_t *&local_base,
                              const std::uint8_t *&instruction_ip);
 template <bool Direct>
-bool finish_function_boundary(execution_context &current, std::uint32_t *&local_base,
-                              const std::uint8_t *&instruction_ip, const std::uint8_t *&rel);
+inline bool finish_function_boundary(execution_context &current, std::uint32_t *&local_base,
+                                     const std::uint8_t *&instruction_ip,
+                                     const std::uint8_t *&rel) {
+  if (finish_current_function(current, local_base, instruction_ip)) {
+    return complete(current);
+  }
+  const auto next_ip = instruction_offset(current, instruction_ip);
+  return transfer_to_block<Direct>(current, next_ip, current.current_block, rel, true);
+}
 /** @brief `is_requested_block_boundary`に対応する実行状態または値を求める。 */
 bool is_requested_block_boundary(const execution_context &current, code_ip_t ip);
 /** @brief `record_loop_backedge`に対応する実行状態または値を求める。 */
@@ -177,6 +189,27 @@ bool record_loop_backedge(execution_context &current, code_ip_t source_ip, code_
 /** @brief The one loop threshold rule: a counted backedge yields once the count reaches the
  * threshold. */
 bool backedge_reaches_threshold(std::uint64_t count, std::uint32_t threshold);
+
+template <bool Direct>
+inline bool transfer_to_block(execution_context &current, code_ip_t ip,
+                              const fireball_wasm_block_execution_view_native *block,
+                              const std::uint8_t *&rel, bool backedge) {
+  if constexpr (!Direct) {
+    return block_boundary(current, ip, block, rel);
+  } else {
+    set_block_cursor_direct(current, ip, block, rel);
+    if (backedge && backedge_reaches_threshold(current.loop_jump_count,
+                                               current.loop_jump_threshold)) [[unlikely]] {
+      current.ip = ip;
+      current.rel = rel;
+      current.runtime_flags |= kRelCursorReadyFlag;
+      current.trap_code = 0;
+      exit_block_boundary(current);
+      return false;
+    }
+    return true;
+  }
+}
 /** @brief Counts a backward br for a JIT trace (the same record_loop_backedge as the handler), or
  * reports that the next count reaches the threshold; then nothing is counted and the handler counts
  * the br once. Returns true when the br was counted. */

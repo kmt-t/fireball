@@ -193,6 +193,34 @@ inline bool jit_runtime_backedge(execution_context *context, [[maybe_unused]] st
   return cps_exit_at(*context, source_ip, annotation, kBlockBoundary);
 }
 
+template <bool Enabled> struct wasi_stub_policy {
+  static bool try_fd_write(execution_context &, std::uint32_t *&, std::uint16_t) { return false; }
+};
+
+#if defined(FB_BENCH_WASI_STUB)
+template <> struct wasi_stub_policy<true> {
+  static bool try_fd_write(execution_context &current, std::uint32_t *&sp,
+                           std::uint16_t param_packed_slot_count) {
+    return param_packed_slot_count == 4 && bench_wasi_fd_write_stub(current, sp);
+  }
+};
+inline constexpr bool kWasiStubEnabled = true;
+#else
+inline constexpr bool kWasiStubEnabled = false;
+#endif
+
+inline bool continue_or_block_boundary(execution_context &current, code_ip_t next_ip,
+                                       const fireball_wasm_block_execution_view_native *block,
+                                       const std::uint8_t *boundary_rel) {
+  if (block != nullptr &&
+      block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
+    current.ip = next_ip;
+    current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
+    return true;
+  }
+  return block_boundary(current, next_ip, block, boundary_rel);
+}
+
 inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std::uint32_t *&sp,
                                std::uint32_t *&local_base,
                                [[maybe_unused]] const std::uint8_t *rel) {
@@ -202,55 +230,38 @@ inline bool jit_runtime_return(execution_context *context, [[maybe_unused]] std:
     return complete(current);
   }
   const auto next_ip = instruction_offset(current, instruction_ip);
-  if (current.current_block != nullptr &&
-      current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
-    current.ip = next_ip;
-    current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
-    return true;
-  }
   const auto *caller_rel =
       current.current_block != nullptr ? current.current_block->interpreter_rel : nullptr;
-  return block_boundary(current, next_ip, current.current_block, caller_rel);
+  return continue_or_block_boundary(current, next_ip, current.current_block, caller_rel);
 }
 
-inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
-                             std::uint32_t *&local_base, const std::uint8_t *rel) {
-  auto &current = *context;
-  const auto source_ip = current.ip;
-  const auto &caller = active_frame(current);
-  assert(caller.function_view != nullptr && caller.function_view->module_view != nullptr);
-  const auto &module = *caller.function_view->module_view;
-
-  const auto function_index = load_jit_value<function_index_t>(rel);
-  const auto return_ip = load_jit_value<code_ip_t>(rel + sizeof(function_index_t));
-  const auto return_block_index =
-      load_jit_value<block_index_t>(rel + sizeof(function_index_t) + sizeof(code_ip_t));
-  const auto annotation_after = load_jit_value<annotation_offset_t>(
-      rel + sizeof(function_index_t) + sizeof(code_ip_t) + sizeof(block_index_t));
-
-  assert(function_index < module.function_count);
-  const auto &target = module.functions[function_index];
-  if (target.is_import != 0) {
-#if defined(FB_BENCH_WASI_STUB)
-    if (target.param_packed_slot_count == 4 && return_block_index < module.block_count &&
-        bench_wasi_fd_write_stub(current, sp)) {
-      current.current_block = &module.blocks[return_block_index];
-      current.ip = return_ip;
-      if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
-        current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
-        return true;
-      }
-      const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
-      const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
-      return block_boundary(current, return_ip, current.current_block, caller_rel);
+inline bool call_import_function(execution_context &current,
+                                 const fireball_wasm_function_execution_view_native &caller_view,
+                                 const fireball_wasm_module_execution_view_native &module,
+                                 const fireball_wasm_function_execution_view_native &target,
+                                 std::uint32_t *&sp, code_ip_t source_ip, code_ip_t return_ip,
+                                 block_index_t return_block_index,
+                                 annotation_offset_t annotation_after) {
+  const auto *caller_pool = caller_view.interpreter_annotation_pool;
+  const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
+  const auto *ret_block =
+      return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
+  if constexpr (kWasiStubEnabled) {
+    if (ret_block != nullptr &&
+        wasi_stub_policy<kWasiStubEnabled>::try_fd_write(current, sp,
+                                                         target.param_packed_slot_count)) {
+      current.current_block = ret_block;
+      return continue_or_block_boundary(current, return_ip, current.current_block, caller_rel);
     }
-#endif
-    current.current_block =
-        return_block_index < module.block_count ? &module.blocks[return_block_index] : nullptr;
-    const auto *caller_pool = caller.function_view->interpreter_annotation_pool;
-    const auto *caller_rel = caller_pool == nullptr ? nullptr : caller_pool + annotation_after;
-    return runtime_api_boundary(current, source_ip, caller_rel);
   }
+  current.current_block = ret_block;
+  return runtime_api_boundary(current, source_ip, caller_rel);
+}
+
+inline bool validate_call_frame(execution_context &current,
+                                const fireball_wasm_function_execution_view_native &target,
+                                std::uint32_t *sp, code_ip_t source_ip,
+                                std::uint32_t *&argument_base) {
   if (current.call_stack->size >= FIREBALL_NATIVE_CALL_STACK_CAPACITY) {
     return trap(current, kTrapCallStackCapacity, source_ip);
   }
@@ -259,21 +270,27 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
   }
   const auto argument_words = static_cast<operand_words_t>(target.param_packed_slot_count);
   assert(sp >= current.operand_stack_base + argument_words);
-  auto *argument_base = sp - static_cast<std::ptrdiff_t>(argument_words);
+  argument_base = sp - static_cast<std::ptrdiff_t>(argument_words);
   if (target.max_operand_stack_words >
       static_cast<std::uint32_t>(current.operand_stack_limit - argument_base)) {
     return trap(current, kTrapOperandStackCapacity, source_ip);
   }
+  return true;
+}
 
+inline bool push_call_frame(execution_context &current,
+                            const fireball_wasm_module_execution_view_native &module,
+                            const fireball_wasm_function_execution_view_native &target,
+                            std::uint32_t *&sp, std::uint32_t *&local_base,
+                            std::uint32_t *argument_base, code_ip_t return_ip,
+                            block_index_t return_block_index) {
+  const auto argument_words = static_cast<operand_words_t>(target.param_packed_slot_count);
   auto *callee_local_base = current.local_stack_pointer;
   const auto local_end = callee_local_base + target.local_slot_count;
-  for (operand_words_t index = 0; index < argument_words; ++index) {
-    callee_local_base[index] = argument_base[index];
-  }
+  std::memcpy(callee_local_base, argument_base, argument_words * sizeof(*callee_local_base));
   for (frame_word_offset_t index = argument_words; callee_local_base + index < local_end; ++index) {
     callee_local_base[index] = 0;
   }
-
   auto &callee = current.call_stack->frames[current.call_stack->size];
   callee.function_view = &target;
   callee.local_base = callee_local_base;
@@ -294,16 +311,41 @@ inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
   local_base = callee_local_base;
   current.current_local_base = local_base;
   current.current_operand_stack_base = argument_base;
-  current.current_module_functions = target.module_view != nullptr ? target.module_view->functions : nullptr;
-  current.current_module_blocks = target.module_view != nullptr ? target.module_view->blocks : nullptr;
+  current.current_module_functions =
+      target.module_view != nullptr ? target.module_view->functions : nullptr;
+  current.current_module_blocks =
+      target.module_view != nullptr ? target.module_view->blocks : nullptr;
+  return continue_or_block_boundary(current, 0, current.current_block,
+                                    target.entry_block->interpreter_rel);
+}
 
-  if (current.current_block->jit_cache_reference < 3u * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY) {
-    current.ip = 0;
-    current.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
-    return true;
+inline bool jit_runtime_call(execution_context *context, std::uint32_t *&sp,
+                             std::uint32_t *&local_base, const std::uint8_t *rel) {
+  auto &current = *context;
+  const auto source_ip = current.ip;
+  const auto &caller = active_frame(current);
+  assert(caller.function_view != nullptr && caller.function_view->module_view != nullptr);
+  const auto &module = *caller.function_view->module_view;
+
+  const auto function_index = load_jit_value<function_index_t>(rel);
+  const auto return_ip = load_jit_value<code_ip_t>(rel + sizeof(function_index_t));
+  const auto return_block_index =
+      load_jit_value<block_index_t>(rel + sizeof(function_index_t) + sizeof(code_ip_t));
+  const auto annotation_after = load_jit_value<annotation_offset_t>(
+      rel + sizeof(function_index_t) + sizeof(code_ip_t) + sizeof(block_index_t));
+
+  assert(function_index < module.function_count);
+  const auto &target = module.functions[function_index];
+  if (target.is_import != 0) {
+    return call_import_function(current, *caller.function_view, module, target, sp, source_ip,
+                                return_ip, return_block_index, annotation_after);
   }
-  const auto *target_rel = target.entry_block->interpreter_rel;
-  return block_boundary(current, 0, target.entry_block, target_rel);
+  std::uint32_t *argument_base = nullptr;
+  if (!validate_call_frame(current, target, sp, source_ip, argument_base)) {
+    return false;
+  }
+  return push_call_frame(current, module, target, sp, local_base, argument_base, return_ip,
+                         return_block_index);
 }
 
 constexpr void fill_jit_memory_apis(std::array<jit_runtime_api_pointer, 256> &apis) {

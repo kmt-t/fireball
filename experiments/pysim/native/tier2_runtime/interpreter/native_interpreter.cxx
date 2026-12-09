@@ -156,94 +156,70 @@ inline void prepare_native_dispatch(
       function.module_view != nullptr ? function.module_view->blocks : nullptr;
 }
 
-template <bool CollectStats, bool WithExtension, typename ResultType>
-inline std::uint32_t
-execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, ResultType> &state,
-                  fireball_call_frame_native &frame, block_index_t block_index, wasm_pc_t pc,
-                  std::uint8_t reference, const std::uint8_t *&dispatch_rel) {
-  auto &context = state.context;
-  // The block record holds a resident slot (jit_abi.md). The header lies at the slot's offset from
-  // the code region, so the Interpreter reads no cache structure.
-  assert(reference < FB_NATIVE_JIT_NO_TRACE_UNOBSERVED);
-  const auto &provider = *state.jit_provider;
-  assert(provider.code_base != 0 && provider.trace_offsets != nullptr);
-  if constexpr (WithExtension) {
-    state.extension->trace_judged(&state.input, block_index, pc);
+#if defined(FB_BENCH_WASI_STUB)
+inline constexpr bool kBenchWasiStubEnabled = true;
+#else
+inline constexpr bool kBenchWasiStubEnabled = false;
+#endif
+
+inline wasm_pc_t block_pc_or_sentinel(const fireball_wasm_module_execution_view_native *module,
+                                      block_index_t idx) {
+  return idx == kInvalidBlockIndex ? kSentinel : module->blocks[idx].head_pc;
+}
+
+inline const fireball_wasm_block_execution_view_native *
+resolve_trace_next_block(const fireball_wasm_module_execution_view_native *module,
+                         const fb_native_jit_trace_exit &trace_exit) {
+  if (trace_exit.next_block != nullptr) {
+    return static_cast<const fireball_wasm_block_execution_view_native *>(trace_exit.next_block);
   }
-  const auto *header = reinterpret_cast<const fb_native_jit_trace_header *>(
-      provider.code_base + provider.trace_offsets[reference]);
-  assert(header->head_pc == pc && header->block_index == block_index);
-  assert(header->const_rel_offset >= sizeof(fb_native_jit_trace_exit) &&
-         header->const_rel_offset <= header->blob_bytes);
-  assert(header->chain_body_count != 0);
-  const auto entry = state.jit_provider->trace_entry_address;
-  const auto *rel = reinterpret_cast<const std::uint8_t *>(header) + header->const_rel_offset;
-  const auto body_count = header->chain_body_count;
-  const auto exit_kind = header->exit_kind;
-  const auto trace_cookie = reinterpret_cast<std::uintptr_t>(header);
-  const auto *trace_exit =
-      reinterpret_cast<const fb_native_jit_trace_exit *>(rel - sizeof(fb_native_jit_trace_exit));
-  const auto *module = frame.function_view->module_view;
-  assert(module != nullptr && block_index < module->block_count);
-  [[maybe_unused]] const auto &source_block = module->blocks[block_index];
-  // The trace is compiled for this block, so its frame depth equals the block's frame depth.
-  assert(header->frame_depth == source_block.frame_depth);
-  assert(trace_exit->block_index == kNoBlockIndex || trace_exit->block_index < module->block_count);
-  // The function entry reserved its loader-proven peak, including this trace.
-  assert(header->chain_words <=
-         static_cast<std::uint32_t>(context.operand_stack_limit - context.operand_stack_pointer));
-  // Every frame change (entry, call, return) sets these three fields, so they already hold the
-  // current frame's values here (see prepare_native_dispatch and the frame-changing operations).
-  assert(context.current_local_base == frame.local_base);
-  assert(context.current_code == frame.function_view->code);
-  assert(context.current_code_size == frame.function_view->code_size);
-  context.runtime_flags &= ~fb_native_cps_exit_mask;
-  const auto block_pc_or_sentinel = [&](block_index_t idx) -> wasm_pc_t {
-    return idx == kInvalidBlockIndex ? kSentinel : module->blocks[idx].head_pc;
-  };
-  // Control Runtime APIs consume the loader's static edge for this block.
-  frame.boundary_next_pc = block_pc_or_sentinel(source_block.next_block_index);
-  frame.boundary_loops_to = block_pc_or_sentinel(source_block.loops_to_block_index);
-  // complete() clears kRelCursorReadyFlag, so the rel after a function completion is not reused.
-  context.rel = rel;
-  if (exit_kind == FB_NATIVE_JIT_TRACE_CALL_CPS) {
-    reinterpret_cast<fireball_native_cps_handler>(entry)(&context, context.current_code + context.ip,
-                                                         context.operand_stack_pointer, rel);
-    if constexpr (WithExtension) {
-      state.extension->trace_executed(&state.input, trace_cookie);
+  if (trace_exit.block_index < module->block_count) {
+    return &module->blocks[trace_exit.block_index];
+  }
+  return nullptr;
+}
+
+inline void
+assign_block_boundary_targets(fireball_call_frame_native &frame,
+                              const fireball_wasm_module_execution_view_native *module,
+                              const fireball_wasm_block_execution_view_native *block) {
+  if (block != nullptr) {
+    frame.boundary_next_pc = block_pc_or_sentinel(module, block->next_block_index);
+    frame.boundary_loops_to = block_pc_or_sentinel(module, block->loops_to_block_index);
+    return;
+  }
+  frame.boundary_next_pc = kSentinel;
+  frame.boundary_loops_to = kSentinel;
+}
+
+inline void
+handle_incomplete_jit_trace(execution_context &context, fireball_call_frame_native &frame,
+                            const fireball_wasm_module_execution_view_native *module,
+                            block_index_t block_index, const fb_native_jit_trace_exit *trace_exit) {
+  if (context.trap_code != 0) {
+    return;
+  }
+  assert(cps_exit_pending(context));
+  const auto exit_kind = cps_exit_kind(context);
+  if (exit_kind == kRuntimeApiBoundary) {
+    if (context.ip == trace_exit->body_end_ip) {
+      context.rel =
+          interpreter_rel_after_jit_trace(frame, block_index, trace_exit->interpreter_rel_bytes);
+      context.current_block = resolve_trace_next_block(module, *trace_exit);
     }
-    assert(context.trap_code != 0 || cps_exit_pending(context));
-    return body_count;
+    return;
   }
-  const auto completed = reinterpret_cast<fireball_native_jit_trace_entry>(entry)(
-      &context, context.current_code + context.ip, context.operand_stack_pointer, rel);
-  if constexpr (WithExtension) {
-    state.extension->trace_executed(&state.input, trace_cookie);
+  if (exit_kind == kBlockBoundary) {
+    assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
   }
-  if (!completed) {
-    if (context.trap_code != 0) {
-      return body_count;
-    }
-    assert(cps_exit_pending(context));
-    const auto exit_kind = cps_exit_kind(context);
-    if (exit_kind == kRuntimeApiBoundary) {
-      if (context.ip == trace_exit->body_end_ip) {
-        context.rel =
-            interpreter_rel_after_jit_trace(frame, block_index, trace_exit->interpreter_rel_bytes);
-        context.current_block =
-            trace_exit->next_block != nullptr
-                ? static_cast<const fireball_wasm_block_execution_view_native *>(
-                      trace_exit->next_block)
-                : (trace_exit->block_index < module->block_count
-                       ? &module->blocks[trace_exit->block_index]
-                       : nullptr);
-      }
-    } else if (exit_kind == kBlockBoundary) {
-      assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
-    }
-    return body_count;
-  }
-  assert(context.trap_code == 0 && !cps_exit_pending(context));
+}
+
+inline void
+commit_completed_jit_trace(execution_context &context,
+                           const fireball_wasm_module_execution_view_native *module,
+                           const std::uint8_t *&dispatch_rel) {
+  assert(context.trap_code == 0);
+  assert(!cps_exit_pending(context));
   auto &current_frame = active_frame(context);
   const auto *completed_trace_exit =
       reinterpret_cast<const fb_native_jit_trace_exit *>(context.rel);
@@ -252,44 +228,104 @@ execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, Resul
   assert(context.ip == completed_trace_exit->body_end_ip);
   const auto completed_block_index = completed_trace_exit->source_block_index;
   assert(completed_block_index < module->block_count);
-  [[maybe_unused]] const auto &completed_block = module->blocks[completed_block_index];
+  const auto &completed_block = module->blocks[completed_block_index];
   assert(completed_block.function_index == current_frame.function_view->function_index);
   assert(completed_trace_exit->block_index == kNoBlockIndex ||
          completed_trace_exit->block_index < module->block_count);
   // The Interpreter CPS handler still needs the source block for an unexecuted
   // control or call terminator after the trace has returned. The compiler decided this.
-  if (completed_trace_exit->interpreter_terminator_pending == 0) {
-    const auto *next_block = completed_trace_exit->next_block != nullptr
-                                 ? static_cast<const fireball_wasm_block_execution_view_native *>(
-                                       completed_trace_exit->next_block)
-                                 : (completed_trace_exit->block_index < module->block_count
-                                        ? &module->blocks[completed_trace_exit->block_index]
-                                        : nullptr);
-    context.current_block = next_block;
-    current_frame.boundary_next_pc =
-        next_block != nullptr ? block_pc_or_sentinel(next_block->next_block_index) : kSentinel;
-    current_frame.boundary_loops_to =
-        next_block != nullptr ? block_pc_or_sentinel(next_block->loops_to_block_index) : kSentinel;
-  } else {
-    assert(completed_trace_exit->source_block_index < module->block_count);
-    context.current_block = &module->blocks[completed_trace_exit->source_block_index];
-    current_frame.boundary_next_pc = block_pc_or_sentinel(completed_block.next_block_index);
-    current_frame.boundary_loops_to = block_pc_or_sentinel(completed_block.loops_to_block_index);
-  }
+  const bool terminator_pending = completed_trace_exit->interpreter_terminator_pending != 0;
+  const auto *next_block = terminator_pending
+                               ? &module->blocks[completed_block_index]
+                               : resolve_trace_next_block(module, *completed_trace_exit);
+  context.current_block = next_block;
+  assign_block_boundary_targets(current_frame, module, next_block);
   const auto *pool = current_frame.function_view->interpreter_annotation_pool;
-  dispatch_rel =
-      pool == nullptr
-          ? nullptr
-          : (completed_trace_exit->interpreter_terminator_pending == 0 &&
-                     completed_trace_exit->block_index < module->block_count
-                 ? module->blocks[completed_trace_exit->block_index].interpreter_rel
-                 : completed_block.interpreter_rel +
-                       static_cast<std::int32_t>(completed_trace_exit->interpreter_rel_bytes));
+  if (pool == nullptr) {
+    dispatch_rel = nullptr;
+  } else if (!terminator_pending && completed_trace_exit->block_index < module->block_count) {
+    dispatch_rel = module->blocks[completed_trace_exit->block_index].interpreter_rel;
+  } else {
+    dispatch_rel = completed_block.interpreter_rel +
+                   static_cast<std::int32_t>(completed_trace_exit->interpreter_rel_bytes);
+  }
   context.rel = dispatch_rel;
   if (backedge_reaches_threshold(context.loop_jump_count, context.loop_jump_threshold)) {
     context.runtime_flags |= kPendingBlockHeadFlag | kRelCursorReadyFlag;
     record_cps_exit(context, kBlockBoundary);
   }
+}
+
+inline void validate_jit_trace_entry(const execution_context &context,
+                                     const fireball_call_frame_native &frame,
+                                     const fireball_wasm_module_execution_view_native *module,
+                                     block_index_t block_index, wasm_pc_t pc,
+                                     const fb_native_jit_trace_header *header,
+                                     const fb_native_jit_trace_exit *trace_exit) {
+  assert(header->head_pc == pc);
+  assert(header->block_index == block_index);
+  assert(header->const_rel_offset >= sizeof(fb_native_jit_trace_exit));
+  assert(header->const_rel_offset <= header->blob_bytes);
+  assert(header->chain_body_count != 0);
+  assert(module != nullptr);
+  assert(block_index < module->block_count);
+  [[maybe_unused]] const auto &source_block = module->blocks[block_index];
+  assert(header->frame_depth == source_block.frame_depth);
+  assert(trace_exit->block_index == kNoBlockIndex || trace_exit->block_index < module->block_count);
+  assert(header->chain_words <=
+         static_cast<std::uint32_t>(context.operand_stack_limit - context.operand_stack_pointer));
+  assert(context.current_local_base == frame.local_base);
+  assert(context.current_code == frame.function_view->code);
+  assert(context.current_code_size == frame.function_view->code_size);
+}
+
+template <bool CollectStats, bool WithExtension, typename ResultType>
+inline std::uint32_t
+execute_jit_trace(native_dispatch_state<CollectStats, true, WithExtension, ResultType> &state,
+                  fireball_call_frame_native &frame, block_index_t block_index, wasm_pc_t pc,
+                  std::uint8_t reference, const std::uint8_t *&dispatch_rel) {
+  auto &context = state.context;
+  assert(reference < FB_NATIVE_JIT_NO_TRACE_UNOBSERVED);
+  const auto &provider = *state.jit_provider;
+  assert(provider.code_base != 0);
+  assert(provider.trace_offsets != nullptr);
+  if constexpr (WithExtension) {
+    state.extension->trace_judged(&state.input, block_index, pc);
+  }
+  const auto *header = reinterpret_cast<const fb_native_jit_trace_header *>(
+      provider.code_base + provider.trace_offsets[reference]);
+  const auto *rel = reinterpret_cast<const std::uint8_t *>(header) + header->const_rel_offset;
+  const auto *trace_exit =
+      reinterpret_cast<const fb_native_jit_trace_exit *>(rel - sizeof(fb_native_jit_trace_exit));
+  const auto *module = frame.function_view->module_view;
+  validate_jit_trace_entry(context, frame, module, block_index, pc, header, trace_exit);
+
+  context.runtime_flags &= ~fb_native_cps_exit_mask;
+  assign_block_boundary_targets(frame, module, &module->blocks[block_index]);
+  // complete() clears kRelCursorReadyFlag, so the rel after a function completion is not reused.
+  context.rel = rel;
+  const auto body_count = header->chain_body_count;
+  const auto trace_cookie = reinterpret_cast<std::uintptr_t>(header);
+  if (header->exit_kind == FB_NATIVE_JIT_TRACE_CALL_CPS) {
+    reinterpret_cast<fireball_native_cps_handler>(provider.trace_entry_address)(
+        &context, context.current_code + context.ip, context.operand_stack_pointer, rel);
+    if constexpr (WithExtension) {
+      state.extension->trace_executed(&state.input, trace_cookie);
+    }
+    assert(context.trap_code != 0 || cps_exit_pending(context));
+    return body_count;
+  }
+  const auto completed = reinterpret_cast<fireball_native_jit_trace_entry>(
+      provider.trace_entry_address)(&context, context.current_code + context.ip,
+                                    context.operand_stack_pointer, rel);
+  if constexpr (WithExtension) {
+    state.extension->trace_executed(&state.input, trace_cookie);
+  }
+  if (!completed) {
+    handle_incomplete_jit_trace(context, frame, module, block_index, trace_exit);
+    return body_count;
+  }
+  commit_completed_jit_trace(context, module, dispatch_rel);
   return body_count;
 }
 
@@ -328,13 +364,13 @@ handle_runtime_exit(native_dispatch_state<CollectStats, WithJit, WithExtension, 
       state.metrics.stats.control_handler_pending_trace = true;
     }
     if (backedge_reaches_threshold(context.loop_jump_count, context.loop_jump_threshold)) {
-#if defined(FB_BENCH_WASI_STUB)
-      context.loop_jump_count = 0;
-      return true;
-#else
-      state.status = kDispatchYield;
-      return false;
-#endif
+      if constexpr (kBenchWasiStubEnabled) {
+        context.loop_jump_count = 0;
+        return true;
+      } else {
+        state.status = kDispatchYield;
+        return false;
+      }
     }
     return true;
   case kComplete:
@@ -358,15 +394,11 @@ handle_runtime_exit(native_dispatch_state<CollectStats, WithJit, WithExtension, 
   }
 }
 
-template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger,
-          typename ResultType>
-int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, ResultType *result) {
-  assert(result != nullptr && input != nullptr);
-  const auto &call = base_dispatch_input<WithExtension>(*input);
-  const auto *extension = execution_extension<WithExtension>(*input);
+template <bool WithJit, bool WithExtension, typename Debugger>
+inline void validate_dispatch_contract(const fb_native_dispatch_call &call,
+                                       const fb_native_execution_extension *extension,
+                                       const fb_native_jit_provider *jit_provider) {
   assert(call.context != nullptr);
-  *result = {};
-
   if constexpr (WithExtension) {
     assert(extension != nullptr);
     assert(extension->observe != nullptr);
@@ -374,142 +406,136 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
   } else {
     assert(extension == nullptr);
   }
-  const auto *jit_provider = call.jit_provider;
   if constexpr (WithJit) {
-    assert(jit_provider != nullptr && jit_provider->owner != 0);
-    assert(jit_provider->observe_block != nullptr && jit_provider->finish_boundary != nullptr &&
-           jit_provider->trace_entry_address != 0 && jit_provider->code_base != 0 &&
-           jit_provider->trace_offsets != nullptr);
+    assert(jit_provider != nullptr);
+    assert(jit_provider->owner != 0);
+    assert(jit_provider->observe_block != nullptr);
+    assert(jit_provider->finish_boundary != nullptr);
+    assert(jit_provider->trace_entry_address != 0);
+    assert(jit_provider->code_base != 0);
+    assert(jit_provider->trace_offsets != nullptr);
   } else {
     assert(jit_provider == nullptr);
   }
-
   if constexpr (!std::is_void_v<Debugger>) {
     [[maybe_unused]] auto *debug = static_cast<debug_context *>(call.context);
-    assert(debug != nullptr && debug->control != nullptr);
+    assert(debug != nullptr);
+    assert(debug->control != nullptr);
     assert(debug->control->breakpoint_count == 0 || debug->control->breakpoints != nullptr);
   }
-  auto &context = *static_cast<execution_context *>(call.context);
-  native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> state{
-      call, extension, jit_provider, context, kNativeErrorInternal, {}};
-  prepare_native_dispatch(state);
+}
+
+inline void reset_frame_boundaries(execution_context &context) {
   // Boundary overrides are valid only within one Runtime dispatch.
   for (frame_depth_t index = 0; index < context.call_stack->size; ++index) {
     auto &frame = context.call_stack->frames[index];
     frame.boundary_next_pc = kSentinel;
     frame.boundary_loops_to = kSentinel;
   }
+}
 
-  const auto previous_runtime_flags = context.runtime_flags;
-  context.runtime_flags &= ~kJitDispatchFlag;
+inline block_index_t resolve_dispatch_block_index(const fireball_call_frame_native &frame,
+                                                  const execution_context &context,
+                                                  bool block_head) {
+  if (!block_head || context.current_block == nullptr) {
+    return kNoBlockIndex;
+  }
+  const auto *module = frame.function_view->module_view;
+  if (module == nullptr) {
+    return kNoBlockIndex;
+  }
+  return static_cast<block_index_t>(context.current_block - module->blocks);
+}
+
+template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger,
+          typename ResultType>
+[[gnu::always_inline]] inline std::uint32_t try_enter_jit_block(
+    native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> &state,
+    fireball_call_frame_native &frame, bool block_head, block_index_t block_index, wasm_pc_t pc,
+    std::uint8_t &block_reference, const std::uint8_t *&dispatch_rel) {
+  if constexpr (std::is_void_v<Debugger> && WithJit) {
+    if (!block_head) {
+      return 0;
+    }
+    auto &context = state.context;
+    assert(context.current_block == &frame.function_view->module_view->blocks[block_index]);
+    block_reference = context.current_block->jit_cache_reference;
+    if (block_reference != FB_NATIVE_JIT_NO_TRACE_OBSERVED &&
+        block_reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED) {
+      return execute_jit_trace<CollectStats, WithExtension, ResultType>(
+          state, frame, block_index, pc, block_reference, dispatch_rel);
+    }
+  }
+  return 0;
+}
+
+template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger,
+          typename ResultType>
+[[gnu::always_inline]] inline void observe_interpreted_head(
+    native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> &state,
+    const fireball_call_frame_native &frame, bool block_head, block_index_t block_index,
+    std::uint8_t block_reference, code_ip_t interpreter_ip, bool observed_interpreter_body) {
+  const auto pc = frame.function_view->code_pc_offset + interpreter_ip;
   if constexpr (WithJit) {
-    context.runtime_flags |= kJitDispatchFlag;
-  }
-  context.runtime_flags &= ~kStopAtBlockBoundaryFlag;
-  assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
-  while (true) {
-    auto &frame = active_frame(context);
-    std::uint32_t executed_bodies = 0;
-    const std::uint8_t *dispatch_rel = nullptr;
-    const auto ip = context.ip;
-    const auto block_head =
-        (context.runtime_flags & kPendingBlockHeadFlag) != 0 && ip < context.current_code_size;
-    const auto block_index =
-        (block_head && context.current_block != nullptr &&
-         frame.function_view->module_view != nullptr)
-            ? static_cast<block_index_t>(context.current_block -
-                                         frame.function_view->module_view->blocks)
-            : kNoBlockIndex;
-    // The block record of the head is read once; the observation below reuses it.
-    std::uint8_t block_reference = FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
-    if constexpr (std::is_void_v<Debugger>) {
-      if constexpr (WithJit) {
-        if (block_head) {
-          // A trace reference in the block record exists only in a COMPILED card (the JIT writes
-          // it at install), so the record alone decides whether a trace is entered. A control-first
-          // block is never profiled, so its record never holds a reference (see
-          // observed_interpreter_body).
-          const auto pc = frame.function_view->code_pc_offset + ip;
-          assert(context.current_block == &frame.function_view->module_view->blocks[block_index]);
-          block_reference = context.current_block->jit_cache_reference;
-          if (block_reference != FB_NATIVE_JIT_NO_TRACE_OBSERVED &&
-              block_reference != FB_NATIVE_JIT_NO_TRACE_UNOBSERVED) {
-            executed_bodies = execute_jit_trace<CollectStats, WithExtension, ResultType>(
-                state, frame, block_index, pc, block_reference, dispatch_rel);
-          }
-        }
-      }
-    }
-    record_dispatch_segment_stats(state, executed_bodies);
-    if (executed_bodies != 0 && cps_exit_pending(context)) {
-      // A JIT terminal Runtime API already performed the operation and set the
-      // interpreter continuation. Resume at the next dispatch iteration.
-    } else if (executed_bodies != 0 && context.trap_code != 0) {
-      record_cps_exit(context, kTrap);
-    } else {
-      assert(context.ip < context.current_code_size);
-      clear_cps_exit(context);
-      const auto interpreter_ip = context.ip;
-      // No trace ran here, so block_index and ip still hold the values of the block head judgment.
-      assert(executed_bodies != 0 || !block_head ||
-             (frame.function_view->module_view != nullptr &&
-              block_index < frame.function_view->module_view->block_count));
-      [[maybe_unused]] bool observed_interpreter_body = false;
-      [[maybe_unused]] bool observed_jit_head = false;
-      if constexpr (WithExtension) {
-        observed_interpreter_body = block_head && executed_bodies == 0 &&
-                                    fireball::opcode_is_block_body(context.current_code[interpreter_ip]);
-      }
-      if constexpr (WithJit) {
-        observed_jit_head = block_head && executed_bodies == 0;
-      }
-      const std::uint8_t *rel = dispatch_rel;
-      if (executed_bodies == 0) {
-        rel = context.rel;
-      }
-      // Every terminal handler writes a fresh CPS exit kind.
-      dispatch_next<Debugger, WithJit>(&context, context.current_code + context.ip, context.operand_stack_pointer,
-                                       rel);
-      const auto pc = frame.function_view->code_pc_offset + interpreter_ip;
-      if constexpr (WithJit) {
-        // Only an OBSERVED record (a trackable head without a trace) is observed; UNOBSERVED
-        // heads are not trackable, so their observation would record nothing.
-        if (observed_jit_head && block_reference == FB_NATIVE_JIT_NO_TRACE_OBSERVED) {
-          [[maybe_unused]] const auto observed =
-              state.jit_provider->observe_block(state.jit_provider->owner, block_index, pc);
-          assert(observed == 0 || observed == 1);
-        }
-      }
-      if constexpr (WithExtension) {
-        if (observed_interpreter_body && state.extension->observe(&state.input, pc)) {
-          if constexpr (!std::is_same_v<ResultType, fb_native_result>) {
-            ++state.metrics.observations.eligible_block_visits;
-          }
-        }
-      }
-    }
-    const auto exit_kind = cps_exit_kind(context);
-    // Keep JIT targets for the Runtime API operation that resumes this segment.
-    if constexpr (WithJit) {
-      if (executed_bodies != 0 && exit_kind != kRuntimeApiBoundary) {
-        frame.boundary_next_pc = kSentinel;
-        frame.boundary_loops_to = kSentinel;
-      }
-    }
-    // Every stopped iteration has a WASM execution status in the shared state.
-    if (!handle_runtime_exit<CollectStats, WithJit, WithExtension, Debugger, ResultType>(
-            state, exit_kind)) {
-      break;
+    // Only an OBSERVED record (a trackable head without a trace) is observed; UNOBSERVED
+    // heads are not trackable, so their observation would record nothing.
+    if (block_head && block_reference == FB_NATIVE_JIT_NO_TRACE_OBSERVED) {
+      [[maybe_unused]] const auto observed =
+          state.jit_provider->observe_block(state.jit_provider->owner, block_index, pc);
+      assert(observed == 0 || observed == 1);
     }
   }
+  if constexpr (WithExtension) {
+    if (observed_interpreter_body && state.extension->observe(&state.input, pc)) {
+      if constexpr (!std::is_same_v<ResultType, fb_native_result>) {
+        ++state.metrics.observations.eligible_block_visits;
+      }
+    }
+  }
+}
 
+template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger,
+          typename ResultType>
+[[gnu::always_inline]] inline void run_interpreter_segment(
+    native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> &state,
+    const fireball_call_frame_native &frame, bool block_head, block_index_t block_index,
+    std::uint8_t block_reference, std::uint32_t executed_bodies,
+    const std::uint8_t *dispatch_rel) {
+  auto &context = state.context;
+  assert(context.ip < context.current_code_size);
+  clear_cps_exit(context);
+  const auto interpreter_ip = context.ip;
+  assert(executed_bodies != 0 || !block_head ||
+         (frame.function_view->module_view != nullptr &&
+          block_index < frame.function_view->module_view->block_count));
+  [[maybe_unused]] bool observed_interpreter_body = false;
+  if constexpr (WithExtension) {
+    observed_interpreter_body =
+        block_head && executed_bodies == 0 &&
+        fireball::opcode_is_block_body(context.current_code[interpreter_ip]);
+  }
+  const std::uint8_t *rel = executed_bodies == 0 ? context.rel : dispatch_rel;
+  // Every terminal handler writes a fresh CPS exit kind.
+  dispatch_next<Debugger, WithJit>(&context, context.current_code + context.ip,
+                                   context.operand_stack_pointer, rel);
+  if (executed_bodies == 0) {
+    observe_interpreted_head<CollectStats, WithJit, WithExtension, Debugger, ResultType>(
+        state, frame, block_head, block_index, block_reference, interpreter_ip,
+        observed_interpreter_body);
+  }
+}
+
+template <bool CollectStats, bool WithJit, bool WithExtension, typename ResultType>
+inline void publish_dispatch_result(
+    native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> &state,
+    std::uint32_t previous_runtime_flags, const fb_native_jit_provider *jit_provider,
+    ResultType *result) {
+  auto &context = state.context;
   constexpr auto kDispatchStateFlags =
       kPendingBlockHeadFlag | kRelCursorReadyFlag | kJitDispatchFlag;
   context.runtime_flags = (previous_runtime_flags & ~kDispatchStateFlags) |
                           (context.runtime_flags & (kPendingBlockHeadFlag | kRelCursorReadyFlag));
   result->status = state.status;
-  // Internal block boundaries stay in this loop; publish the stack only at the
-  // Runtime handoff.
   if constexpr (CollectStats) {
     result->trace_count = state.metrics.stats.trace_count;
     result->body_count = state.metrics.stats.body_count;
@@ -527,6 +553,67 @@ int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, Result
         jit_provider->finish_boundary(jit_provider->owner, result->status);
     assert(finished == 1);
   }
+}
+
+template <bool CollectStats, bool WithJit, bool WithExtension, typename Debugger,
+          typename ResultType>
+int run_native_dispatch_abi(const dispatch_input_t<WithExtension> *input, ResultType *result) {
+  assert(result != nullptr);
+  assert(input != nullptr);
+  const auto &call = base_dispatch_input<WithExtension>(*input);
+  const auto *extension = execution_extension<WithExtension>(*input);
+  const auto *jit_provider = call.jit_provider;
+  *result = {};
+  validate_dispatch_contract<WithJit, WithExtension, Debugger>(call, extension, jit_provider);
+
+  auto &context = *static_cast<execution_context *>(call.context);
+  native_dispatch_state<CollectStats, WithJit, WithExtension, ResultType> state{
+      call, extension, jit_provider, context, kNativeErrorInternal, {}};
+  prepare_native_dispatch(state);
+  reset_frame_boundaries(context);
+
+  const auto previous_runtime_flags = context.runtime_flags;
+  context.runtime_flags &= ~(kJitDispatchFlag | kStopAtBlockBoundaryFlag);
+  if constexpr (WithJit) {
+    context.runtime_flags |= kJitDispatchFlag;
+  }
+  assert((context.runtime_flags & kRelCursorReadyFlag) != 0);
+
+  while (true) {
+    auto &frame = active_frame(context);
+    const std::uint8_t *dispatch_rel = nullptr;
+    const auto ip = context.ip;
+    const auto block_head =
+        (context.runtime_flags & kPendingBlockHeadFlag) != 0 && ip < context.current_code_size;
+    const auto block_index = resolve_dispatch_block_index(frame, context, block_head);
+    std::uint8_t block_reference = FB_NATIVE_JIT_NO_TRACE_UNOBSERVED;
+    const auto executed_bodies =
+        try_enter_jit_block<CollectStats, WithJit, WithExtension, Debugger, ResultType>(
+            state, frame, block_head, block_index, frame.function_view->code_pc_offset + ip,
+            block_reference, dispatch_rel);
+    record_dispatch_segment_stats(state, executed_bodies);
+    if (executed_bodies != 0 && cps_exit_pending(context)) {
+      // A JIT terminal Runtime API already performed the operation and set the continuation.
+    } else if (executed_bodies != 0 && context.trap_code != 0) {
+      record_cps_exit(context, kTrap);
+    } else {
+      run_interpreter_segment<CollectStats, WithJit, WithExtension, Debugger, ResultType>(
+          state, frame, block_head, block_index, block_reference, executed_bodies, dispatch_rel);
+    }
+    const auto exit_kind = cps_exit_kind(context);
+    if constexpr (WithJit) {
+      if (executed_bodies != 0 && exit_kind != kRuntimeApiBoundary) {
+        frame.boundary_next_pc = kSentinel;
+        frame.boundary_loops_to = kSentinel;
+      }
+    }
+    if (!handle_runtime_exit<CollectStats, WithJit, WithExtension, Debugger, ResultType>(
+            state, exit_kind)) {
+      break;
+    }
+  }
+
+  publish_dispatch_result(state, previous_runtime_flags, jit_provider, result);
   return 1;
 }
 
@@ -601,12 +688,8 @@ namespace fireball::interpreter {
 // QA owns the result type. Only the QA build emits these dispatcher variants.
 template int run_native_dispatch_abi<false, false, false, void, FB_INTERPRETER_MEASURED_RESULT>(
     const fb_native_dispatch_call *, FB_INTERPRETER_MEASURED_RESULT *);
-template int run_native_dispatch_abi<false, false, true, void, FB_INTERPRETER_MEASURED_RESULT>(
-    const fb_native_dispatch_extension_call *, FB_INTERPRETER_MEASURED_RESULT *);
 template int run_native_dispatch_abi<true, false, false, void, FB_INTERPRETER_MEASURED_RESULT>(
     const fb_native_dispatch_call *, FB_INTERPRETER_MEASURED_RESULT *);
-template int run_native_dispatch_abi<true, false, true, void, FB_INTERPRETER_MEASURED_RESULT>(
-    const fb_native_dispatch_extension_call *, FB_INTERPRETER_MEASURED_RESULT *);
 template int run_native_dispatch_abi<true, true, false, void, FB_INTERPRETER_MEASURED_RESULT>(
     const fb_native_dispatch_call *, FB_INTERPRETER_MEASURED_RESULT *);
 template int run_native_dispatch_abi<true, true, true, void, FB_INTERPRETER_MEASURED_RESULT>(

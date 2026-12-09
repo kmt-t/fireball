@@ -115,6 +115,42 @@ extern "C" int fb_jit_common_install(fireball::executable_memory *memory, code_o
   return 1;
 }
 
+namespace {
+
+void write_exit_metadata(std::uint8_t *dest, const fireball::jit_compile_result &r,
+                         code_ip_t trace_body_end_ip, block_index_t block_index,
+                         frame_depth_t frame_depth, block_index_t next_block_index) {
+  if (r.exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
+    *reinterpret_cast<fireball::jit_trace_boundary_metadata *>(dest) = {
+        nullptr, trace_body_end_ip, r.interpreter_rel_bytes, r.taken_block_index,
+        block_index, frame_depth, 0, {}};
+    *reinterpret_cast<fireball::jit_trace_boundary_metadata *>(
+        dest + fireball::kTraceBoundaryMetadataBytes) = {
+        nullptr, trace_body_end_ip, r.interpreter_rel_bytes, r.fallthrough_block_index,
+        block_index, frame_depth, 0, {}};
+    return;
+  }
+  *reinterpret_cast<fireball::jit_trace_boundary_metadata *>(dest) = {
+      nullptr,
+      trace_body_end_ip,
+      r.interpreter_rel_bytes,
+      next_block_index,
+      block_index,
+      frame_depth,
+      static_cast<std::uint8_t>(r.exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING),
+      {}};
+}
+
+bool trace_exit_bounds_valid(const fireball::jit_compile_result &r, code_ip_t body_end_ip) {
+  const auto trace_body_end_ip = trace_body_end(r, body_end_ip);
+  // A consumed forward br exits at its resume pc, which fb_jit_compile_block checks.
+  return r.consumed_terminator || trace_body_end_ip <= body_end_ip ||
+         r.exit_kind == FB_NATIVE_JIT_TRACE_CALL_CPS ||
+         r.exit_kind == FB_NATIVE_JIT_TRACE_NORMAL;
+}
+
+} // namespace
+
 int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
                           const fireball::jit_compile_result *r, wasm_pc_t head_pc,
                           frame_depth_t frame_depth, block_index_t block_index,
@@ -134,51 +170,28 @@ int fireball::build_trace(const std::uint8_t *body, code_offset_t bytes,
   const auto pool_offset = metadata_offset + metadata_bytes;
   if (metadata_offset > capacity || pool_offset > capacity ||
       r->relocation_bytes > capacity - pool_offset ||
-      pool_offset + r->relocation_bytes > std::numeric_limits<std::uint16_t>::max()) {
+      pool_offset + r->relocation_bytes > std::numeric_limits<std::uint16_t>::max() ||
+      r->max_stack_words > 0xFFu) {
     return 0;
   }
-  const auto words = r->max_stack_words;
-  if (words > 0xFFu) {
-    return 0;
-  }
+  const auto words = static_cast<std::uint8_t>(r->max_stack_words);
   auto *header = reinterpret_cast<jit_trace_header *>(output);
   *header = {0,
              head_pc,
              static_cast<std::uint32_t>(pool_offset + r->relocation_bytes),
-             static_cast<std::uint8_t>(words),
-             static_cast<std::uint8_t>(words),
+             words,
+             words,
              1,
              frame_depth,
              r->exit_kind,
              block_index,
              pool_offset};
   assert(body == output + header_bytes);
-  const auto trace_body_end_ip = trace_body_end(*r, body_end_ip);
-  // A consumed forward br exits at its resume pc, which fb_jit_compile_block checks.
-  if (!r->consumed_terminator && trace_body_end_ip > body_end_ip &&
-      r->exit_kind != FB_NATIVE_JIT_TRACE_CALL_CPS &&
-      r->exit_kind != FB_NATIVE_JIT_TRACE_NORMAL) {
+  if (!trace_exit_bounds_valid(*r, body_end_ip)) {
     return 0;
   }
-  if (r->exit_kind == FB_NATIVE_JIT_TRACE_BRANCH) {
-    *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
-        nullptr, trace_body_end_ip, r->interpreter_rel_bytes, r->taken_block_index,
-        block_index, frame_depth, 0, {}};
-    *reinterpret_cast<jit_trace_boundary_metadata *>(
-        output + metadata_offset + kTraceBoundaryMetadataBytes) = {
-        nullptr, trace_body_end_ip, r->interpreter_rel_bytes, r->fallthrough_block_index,
-        block_index, frame_depth, 0, {}};
-  } else {
-    *reinterpret_cast<jit_trace_boundary_metadata *>(output + metadata_offset) = {
-        nullptr,
-        trace_body_end_ip,
-        r->interpreter_rel_bytes,
-        next_block_index,
-        block_index,
-        frame_depth,
-        static_cast<std::uint8_t>(r->exit_kind == FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING),
-        {}};
-  }
+  write_exit_metadata(output + metadata_offset, *r, trace_body_end(*r, body_end_ip), block_index,
+                      frame_depth, next_block_index);
   return 1;
 }
 

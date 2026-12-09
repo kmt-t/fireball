@@ -10,6 +10,7 @@
 #include "common_code_abi.hxx"
 #include "jit_chain_diagnostics.hxx"
 #include "jit_internal.hxx"
+#include "jit_profiler.hxx"
 #include "jit_runtime_abi.hxx"
 #include "profiling.hxx"
 
@@ -67,6 +68,12 @@ struct jit_cache_bank {
   /** @brief 固定容量内にトレースを割り当てる。容量不足はfalseを返す。 */
   bool allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size, code_offset_t &code_offset,
                 bool sorted = true);
+
+private:
+  bool allocate_unsorted(wasm_pc_t pc, code_offset_t size, std::uint32_t allocation_size,
+                         code_offset_t &code_offset);
+  bool allocate_sorted(std::uint8_t *region, wasm_pc_t pc, code_offset_t size,
+                       std::uint32_t allocation_size, code_offset_t &code_offset);
 };
 
 /** @brief 計測を持たない製品構成の空の方策。 */
@@ -117,8 +124,7 @@ template <jit_measurement_policy Measurement> struct jit_runtime final {
   /** @brief 先頭PCに対応するブロック索引を返す。対応するブロックがなければ無効索引を返す。 */
   block_index_t block_index_for_pc(wasm_pc_t pc) const;
   /** @brief QA計測用に製品または参照ランタイムのブロック情報を参照する。 */
-  const jit_wasm_block *diagnostic_block_view(block_index_t index, jit_wasm_block &output) const
-    requires(!std::is_void_v<Measurement>);
+  const jit_wasm_block *diagnostic_block_view(block_index_t index, jit_wasm_block &output) const;
   const jit_wasm_block *block_metadata_for_trace(const jit_trace_header &trace,
                                                  jit_wasm_block &output) const;
   /** @brief オフライン選択でビルド対象にマークされたブロックかを返す。 */
@@ -144,6 +150,25 @@ private:
     patch_transaction(const patch_transaction &) = delete;
     patch_transaction &operator=(const patch_transaction &) = delete;
   };
+
+  bool acquire_active_compile_buffer(const jit_wasm_block *input, std::uint8_t *&trace_output);
+  block_index_t resolve_structural_successor(block_index_t idx, std::uint8_t max_frame_depth) const;
+  void patch_branch_exits(jit_trace_header *header, std::uint8_t *trace_output,
+                          const fireball_wasm_function_execution_view_native &source_fn,
+                          block_index_t block_index) const;
+  void patch_normal_exit(jit_trace_header *header, std::uint8_t *trace_output,
+                         const fireball_wasm_function_execution_view_native &source_fn,
+                         block_index_t block_index) const;
+  jit_chain_reason classify_runtime_transition_reason(const jit_wasm_block &source,
+                                                      const jit_trace_header *source_header,
+                                                      block_index_t target_block_index,
+                                                      wasm_pc_t target_pc);
+  void record_runtime_transition_metrics(const jit_wasm_block &source, jit_chain_reason reason,
+                                         wasm_pc_t target_pc);
+  void allocate_in_active_or_rotate(wasm_pc_t pc, std::uint32_t bytes, code_offset_t &offset);
+  void link_exit_target_block(std::uint8_t *output, jit_trace_header *header) const;
+  void sync_trace_cache_references(block_index_t block_index, code_offset_t offset);
+
 public:
   /** @brief 一候補を一度だけコンパイルし、実サイズに従ってActiveへ配置する。 */
   int compile_one_candidate(block_index_t block_index, wasm_pc_t pc);
@@ -172,17 +197,13 @@ public:
   /** @brief 後続PCとフレーム境界が連結可能かを判定する。 */
   bool can_chain_to(jit_cache_entry value, jit_cache_entry target) const;
   /** @brief QA計測で実行済みトレース終端を保留する。 */
-  void record_runtime_trace_exit(block_index_t source_block_index)
-    requires(!std::is_void_v<Measurement>);
+  void record_runtime_trace_exit(block_index_t source_block_index);
   /** @brief QA計測で実際に解釈器へ戻った後続辺を分類する。 */
-  void record_runtime_transition(block_index_t target_block_index, wasm_pc_t target_pc)
-    requires(!std::is_void_v<Measurement>);
+  void record_runtime_transition(block_index_t target_block_index, wasm_pc_t target_pc);
   /** @brief QA計測で、dispatchが判定した常駐traceの入口を分類し、計数する。 */
-  void record_judged_trace(block_index_t block_index, wasm_pc_t pc)
-    requires(!std::is_void_v<Measurement>);
+  void record_judged_trace(block_index_t block_index, wasm_pc_t pc);
   /** @brief QA計測で常駐先へのチェイン構築判定を記録する。 */
-  void record_chain_construction(jit_cache_entry source)
-    requires(!std::is_void_v<Measurement>);
+  void record_chain_construction(jit_cache_entry source);
   /** @brief 既存の連結先を参照する。未連結ならnullptrを返す。 */
   const jit_trace_header *chain_target_header(const jit_trace_header &source) const;
   /** @brief 一バンクを破棄し、参照索引を更新する。 */
@@ -195,14 +216,11 @@ public:
   /** @brief 全世代の常駐トレースを移動せずに検索する。 */
   jit_trace_location lookup_cached_trace(block_index_t block_index, wasm_pc_t pc);
   /** @brief 全世代の常駐トレースを移動せずに検索する。 */
-  jit_trace_location lookup_cached_trace(wasm_pc_t pc)
-    requires(!std::is_void_v<Measurement>);
+  jit_trace_location lookup_cached_trace(wasm_pc_t pc);
 };
 } // namespace fireball
 
 namespace fireball {
-/** @brief Loaderが確定したブロックのコンパイル候補スコアを求める。 */
-std::int64_t score_block(const jit_wasm_block &block);
 
 /** @brief ホスト契約を確定するJITプラグインのABI手続き。 */
 template <jit_measurement_policy Measurement> struct jit_provider_adapter {

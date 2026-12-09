@@ -21,7 +21,7 @@
 
 ## 3. 静的モデル
 
-実行状態の構造体正本は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の `{ExecutionContext_Layout}`（x64 では 144 バイト）であり、本書ではレイアウトを重複定義しない（`{ContextPointerRegister}`）。 <!-- definition: {ContextPointerRegister} --> インタープリタ単独実行と JIT 遷移で `ctx` の型を変えず、呼び出し側が参照先の寿命を保証する。 `{META_ZeroCostAbstraction}`
+実行状態の構造体正本は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の `{ExecutionContext_Layout}`（x64 では 160 バイト）であり、本書ではレイアウトを重複定義しない（`{ContextPointerRegister}`）。 <!-- definition: {ContextPointerRegister} --> インタープリタ単独実行と JIT 遷移で `ctx` の型を変えず、呼び出し側が参照先の寿命を保証する。 `{META_ZeroCostAbstraction}`
 
 ### 整数型と座標系
 

@@ -53,7 +53,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
   - `1: EXECUTED`（実行済み）
   - `2: HOT`（コンパイル要求中）
   - `3: COMPILED`（コンパイル済み・常駐 trace 対応あり）
-- **コンパイル対象可否マスク（`{TrackableBlockMask}`）**: <!-- definition: {TrackableBlockMask} --> コード領域全体に対するカード単位の 1 bit マスク。通常命令を含み `next_pc` かつ `min_trace_bytes` 以上のブロックを候補とし、コンパイル失敗時は該当カードを解除する。trackable 変化・trace 設置/破棄時は、ブロックの `jit_cache_reference` を [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約値に同期する。
+- **コンパイル対象可否マスク（`{TrackableBlockMask}`）**: <!-- definition: {TrackableBlockMask} --> コード領域全体に対するカード単位の 1 bit マスク。通常命令を含み後続ブロックを持ち `min_trace_bytes` 以上のブロックを候補とし、コンパイル失敗時は該当カードを解除する。trackable 変化・trace 設置/破棄時は、ブロックの `jit_cache_reference` を [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約値に同期する。
 - **カード更新表とエイジングカーソル**: `UNEXECUTED` から `EXECUTED` への遷移時に該当カードの dirty bit を立てる 1 bit 表（`fireball::bit_view<1>`）と、巡回位置を保持するカーソル。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **x64 参照コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭 256B に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。

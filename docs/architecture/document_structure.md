@@ -219,14 +219,15 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 
 | 検証タグ | 検証義務の分類 | 必要なエビデンス宣言 (`<!-- evidence: ... -->`) | 検証を実行・判定する Verifier |
 | :--- | :--- | :--- | :--- |
-| `VERIFY_FORMAL` | 形式検証義務 | `formal: formal/*_model.py`<br>（Kripke 構造・CTL/LTL 性質・`BACKS` 宣言） | **Formal Gate** + **Obligation Gate** |
+| `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `formal/*.lean`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `formal/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする。現行ゲート互換中は `formal/*_model.py` の宣言も併記する | **Formal Gate** + **Obligation Gate** |
 | `VERIFY_WIT` | インターフェース契約義務 | `wit: wit/*.wit`<br>（型安全・物理バイトオフセット・リカバリー戦略） | **WIT Gate** |
 | `VERIFY_BENCHMARK` | 定量性能・予算実測義務 | `benchmark: benchmarks/*_bench.py`<br>（計算量 $O(1)/O(\log N)$、レイテンシ実測） | **Evidence Gate** |
 | `VERIFY_LLM` | 意味的整合性・ADR監査義務 | LLM as a Judge 判定ログ（さくらインターネット / Qwen 3.6） | **Obligation Gate** |
-| *(原則・実装コンポーネント)* | 実行可能参照実装 | `concept: concepts/*_concept.py`。責務上不要な例外と既存参照実装は下記の判定に従う | 対応する実行テスト |
+| *(原則・実装コンポーネント)* | 参照オラクル・実行テスト | `concept: concepts/*_concept.py` または本番テスト。責務上不要な例外と既存参照実装は下記の判定に従う | 対応する実行テスト |
 | *(暗黙・全件)* | テスト仕様（振る舞い網羅） | `docs/qa/tier*/` に所有Tier別で配置するテスト仕様書。WASM命令セットの横断仕様は `docs/qa/specs/` に置く | 各コンポーネント設計書の `<!-- evidence: ... -->` にリポジトリルート相対パスで宣言する。テストケースは設計正本から期待結果を導出する。参照シミュレータの実行QAは専用マトリクスで管理し、その合格を製品適合の証拠として扱わない。実装の現在値から期待結果を逆算しない。 |
 
 製品仕様と設計証拠の対応は、[`product_verification_matrix.md`](docs/qa/product_verification_matrix.md)を正本とする。PySimの実行可能QA資産と結果は、[`verification_matrix.md`](experiments/pysim/qa/verification_matrix.md)で別に管理する。PySimの合格は製品適合を証明しない。
+Markdownのコンポーネント設計書は、目的、境界、ADR、制約根拠、検証すべき主張、および導出に必要な定理を自然言語で記述する。厳密な構文AST、小ステップ操作的意味論、導出公理的契約、詳細遷移系、形式定理文および証明はWITまたは形式仕様（Lean 4・対象領域のモデル検査）へ置き、Markdown側へ重複記載しない。
 evidenceの`implementation`は指定された実装ファイルの実在パスを示す。`benchmark`と`benchmark_record`は測定入口と結果記録を示し、製品APIや対象ハードウェアの資源適合は、それぞれの製品検証で確認する。
 通常の実装コンポーネントは、独立したコンセプトコードと実行テストを結び付ける。
 次の例外は、同マトリクスが責務と代替証拠を明記した対象に限る。
@@ -240,7 +241,7 @@ evidenceの`implementation`は指定された実装ファイルの実在パス�
 マトリクスが未実装・未検証とする性質を、別層の成功から検証済みと推定しない。
 新しい例外には、責務上不要な理由と代替証拠の対応が必要である。
 
-### 5.2 形式検証モデル（`formal/*.py`）の責任分担正本表
+### 5.2 現行 `pyModelChecking` モデル（`formal/*_model.py`）の責任分担正本表
 
 | 形式検証モデルファイル | 検証・証明する対象性質 | `BACKS` 正本ドキュメント一覧 |
 | :--- | :--- | :--- |

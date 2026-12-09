@@ -7,7 +7,7 @@ description: experiments/pysim の実装を仕様・組込み移植性・型・�
 
 ## 目的
 
-experiments/pysim/ の参照シミュレータと製品仕様の整合性、および組込み C++23 への移植可能性を確認する。評価条件と違反の重大度は [pysim review rubric](references/pysim_review_rubric.md)、実装規約は [Python coding standards](../../rules/coding-standards-python.md) を正本とする。
+凍結された差分検証オラクル（参照シミュレータ）である `experiments/pysim/` と製品仕様の整合性、および組込み C++23 への移植可能性を確認する。評価条件と違反の重大度は [pysim review rubric](references/pysim_review_rubric.md)、実装規約は [Python coding standards](../../rules/coding-standards-python.md) を正本とする。本番 `inc/`・`src/` の監査には `cpp-production-review` を用いる。
 
 ## 対象
 
@@ -41,4 +41,4 @@ experiments/pysim/ の参照シミュレータと製品仕様の整合性、お�
 
 ## 結果
 
-[共通レビュー手順](../review-protocol.md) の所見形式と判定を使う。全適用項目に判定を付け、仕様・実装・テストの根拠を追跡できる状態で報告した時点で完了とする。
+各指摘を CRITICAL / MAJOR / MINOR（ルーブリック §1 定義）に分類し、総合判定（PASS / CONDITIONAL / FAIL）、仕様・実装・テストの根拠、未確認範囲を追跡できる状態で報告した時点で完了とする。

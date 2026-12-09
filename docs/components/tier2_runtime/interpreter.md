@@ -40,12 +40,12 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 
 ### 3.1 データ構造
 - **`Interpreter`**: WASM命令の実行、コンテキスト管理、外部環境との連携をカプセル化した主要クラスである。
-- **`execution_context`**: 仮想CPUレジスタ、コードビュー、CallStackビュー、現在のローカルフレーム基点、Interpreter注釈プールカーソル、現在のBasicBlock index、スタックの基点・現在位置・上限、LOOP後方辺のyield状態、リニアメモリビューを保持する構造体である。x86-64 C ABIの実体は144バイトである。
+- **`execution_context`**: 仮想CPUレジスタ、コードビュー、CallStackビュー、現在のローカルフレーム基点、現在のオペランドスタック基点、現在のモジュール関数表・BasicBlock表、Interpreter注釈プールカーソル、現在のBasicBlockポインタ、スタックの基点・現在位置・上限、LOOP後方辺のyield状態、リニアメモリビューを保持する構造体である。x86-64 C ABIの実体は160バイトである。
 - **`オペランドスタック`（オペランドスタック）**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `local_base + local_offsets[local_index]` から得る。
 - **関数実行記述子領域**: 関数ごとの実行メタデータを保持する独立した固定容量領域である。各記述子は`ローカル値領域`内のフレーム開始位置を保持し、`ローカル値領域`にはローカル値だけを置く。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は本書の注釈プールの記述（§1）を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
-- **BasicBlock注釈開始位置**: 各基本ブロックがInterpreter注釈プールのbyte offsetと、通常継続およびLOOP後方辺のBasicBlock indexを保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock indexを持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先のbyte offsetを`rel`へ設定する。命令単位のoffsetは保持しない。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅および RPN 式注釈の詳細は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
+- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlockポインタを持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
 ### 3.2 内部ブロック図
@@ -99,7 +99,7 @@ graph TD
 WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想CPUレジスタ群として設計する（{GOTCHA-INTP-11}）。 <!-- definition: {GOTCHA-INTP-11} -->
 
 **独立した固定構造体としての配置**:
-`execution_context` は、単体の固定サイズ構造体（x86-64 C ABIでは152バイト）である。オペランド領域、ローカル値領域、関数呼出し記述子領域のいずれにもインライン配置されない。ハンドラは`ctx`、命令カーソルポインタ`ip`、オペランドスタック位置ポインタ`sp`、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`を受け取る。`ctx`、`ip`、`sp`は実行状態を表す3論理引数である（{CPS_3Args}）。現在のローカルフレーム基点は`ctx.current_local_base`から取得し、スタック頂点値は共有オペランド領域から読む。物理レジスタと退避規則は対象ABIで定義する。
+`execution_context` は、単体の固定サイズ構造体（x86-64 C ABIでは160バイト）である。オペランド領域、ローカル値領域、関数呼出し記述子領域のいずれにもインライン配置されない。ハンドラは`ctx`、命令カーソルポインタ`ip`、オペランドスタック位置ポインタ`sp`、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`を受け取る。`ctx`、`ip`、`sp`は実行状態を表す3論理引数である（{CPS_3Args}）。現在のローカルフレーム基点は`ctx.current_local_base`から取得し、スタック頂点値は共有オペランド領域から読む。物理レジスタと退避規則は対象ABIで定義する。
 
 ハンドラ連鎖中のスタック頂点は`sp`だけで管理する。`execution_context.operand_stack_pointer`はCPS列がtrap・yield・Runtime境界で終了するときに`sp`を保存するフィールドであり、命令ごとには更新しない。基本ブロック末尾では`ip`と`sp`を実行コンテキストへ保存する（{GOTCHA-INTP-09}）。 <!-- definition: {GOTCHA-INTP-09} -->
 
@@ -112,10 +112,10 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 | オペランド領域の現在位置 (`sp`) | `オペランドスタック` の現在位置を指すポインタ | 論理引数 | 第3引数。物理レジスタは対象ABIで定義する |
 | 相対データカーソル (`rel`) | Interpreter命令の即値・幅またはJIT traceの定数値を指すポインタ | 論理引数 | 第4引数。物理レジスタは対象ABIで定義する |
 
-##### `execution_context` 物理メモリレイアウト（x86-64 C ABIでは152バイト）
+##### `execution_context` 物理メモリレイアウト（x86-64 C ABIでは160バイト）
 <!-- definition: {ExecutionContext_Layout} -->
 
-`execution_context` の固定フィールドを示す。値スタックとローカル値領域は、それぞれ基点・現在位置・上限をポインタで保持する。ハンドラ連鎖中の現在位置は`sp`引数が保持し、`execution_context.operand_stack_pointer`は実行境界へ戻る際の保存値としてだけ使う。現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表は`current_local_base`・`current_operand_stack_base`・`current_module_functions`に保持する。高頻度フィールドを先頭64バイトに集約している。CallStack深さは `call_stack->size` から取得し、コンテキストへ複製しない。
+`execution_context` の固定フィールドを示す。値スタックとローカル値領域は、それぞれ基点・現在位置・上限をポインタで保持する。ハンドラ連鎖中の現在位置は`sp`引数が保持し、`execution_context.operand_stack_pointer`は実行境界へ戻る際の保存値としてだけ使う。現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表は`current_local_base`・`current_operand_stack_base`・`current_module_functions`・`current_module_blocks`に保持する。高頻度フィールドを先頭64バイトに集約している。CallStack深さは `call_stack->size` から取得し、コンテキストへ複製しない。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・オフセット |
 | :--- | :--- | :--- | :--- |
@@ -128,7 +128,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 | LOOP後方分岐回数 (`loop_jump_count`) | 協調yieldまでに取得した後方辺数 | 32bit符号なし | 4バイト（`+0x2C`） |
 | LOOP後方分岐しきい値 (`loop_jump_threshold`) | 協調yieldまでの後方辺数 | 32bit符号なし | 4バイト（`+0x30`） |
 | 現在のコードサイズ (`current_code_size`) | 現在の関数コードの有効バイト数 | 32bit符号なし | 4バイト（`+0x34`） |
-| リニアメモリ有効サイズ (`linear_memory_size`) | 実体メモリに対する境界検査長 | 64bit符号なし | 8バイト（`+0x38`） |
+| 現在のモジュールBasicBlock表 (`current_module_blocks`) | 現在のモジュールのBasicBlock記述子配列の先頭 | 非所有ポインタ | 8バイト（`+0x38`） |
 | CallStack (`call_stack`) | CallFrame配列の非所有アドレス | ポインタ | 8バイト（`+0x40`） |
 | 現在のコード (`current_code`) | 現在の関数コードの非所有基点 | ポインタ | 8バイト（`+0x48`） |
 | オペランドスタック上限 (`operand_stack_limit`) | オペランドスタックの終端 | ポインタ | 8バイト（`+0x50`） |
@@ -141,8 +141,9 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 | Interpreter注釈プール位置 (`rel`) | Runtime API境界からInterpreterを再開するときの注釈カーソル | ポインタ | 8バイト（`+0x88`） |
 | 命令カーソル (`ip`) | アクティブ関数コード内の命令オフセット | 32bit符号なし | 4バイト（`+0x90`） |
 | trap (`trap_code`) | 最後に発生したtrap | 32bit符号なし | 4バイト（`+0x94`） |
+| リニアメモリ有効サイズ (`linear_memory_size`) | 実体メモリに対する境界検査長 | 64bit符号なし | 8バイト（`+0x98`） |
 
-構造体全体は152バイトである。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。Interpreter dispatcherは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
+構造体全体は160バイトである。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。Interpreter dispatcherは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
 
 Python参照実装の疎な`control_map`はロード時に確定したdelimiter、ELSE継続先、分岐先とstack復元値を保持する。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
 
@@ -251,113 +252,9 @@ WASM オプコードごとのスタック遷移およびハンドラ実装マト
 
 x64ではトレースが共有オペランド領域へ状態を書き戻す。ARMv8-Mのレジスタ割当とトレース境界同期はTBDである。
 
-### 3.4 Interpreter注釈プール（`interpreter_annotation_pool`）
+### 3.4 Interpreter注釈プールとRPN式注釈
 
-ネイティブ経路では、Loaderがロード時にWASMコードから実行時導出値を抽出し、関数単位の非アライン・リトルエンディアン8bitバイト列であるInterpreter注釈プールへ格納する。WASMバイトコード自体はFlash/ROM上の元コードをそのまま直接参照し（`{DirectBytecodeExecution}`）、最適化のためにRAM上へバイトコードの書き換えコピーを生成しない。
-
-#### 共通構造とカーソル規約
-- **BasicBlock単位の開始位置**: 各BasicBlockは注釈プール先頭からのbyte offset（`annotation_offset_t`）を保持する。
-- **可変幅命令の先頭幅**: LEB128即値等を含む可変幅命令のみ、注釈レコード先頭に `u8 instruction_width` を格納する（256 byte以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令の幅はopcode固有の定数とし、注釈には持たない。
-- **`f32.const` / `f64.const`**: 固定幅IEEE754ペイロードは注釈プールへ複製せず、元コードから直接読む。
-- **制御遷移と `rel` 確定**: 分岐・呼出し・関数復帰・別ブロックへの `end` は遷移先のBasicBlock metadataから注釈開始位置を確定して `execution_context.rel` へ設定する。命令ごとのPC/注釈offset変換表は持たない。
-
-#### 命令別注釈レコード形式
-
-| 命令 | 先頭幅 (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
-| :--- | :--- | :--- | :--- |
-| `local.get` | `instruction_width` | `u16 frame_word_offset`, `u8 local_width`, `u16 rpn_ext` | `rpn_ext` は RPN 式先頭時の相対距離（非RPN時は `0`） |
-| `local.set` | `instruction_width` | `u16 frame_word_offset`, `u8 local_width`, `u16 reserved` | `reserved` は `0xFFFF` |
-| `local.tee` | `instruction_width` | `u16 frame_word_offset`, `u8 local_width` | — |
-| `drop` / `select` | なし | `u8 operand_width` | 値幅（`1` または `2` ワード） |
-| `global.get` / `global.set` | `instruction_width` | `u16 global_index` | — |
-| `i32.const` | `instruction_width` | `u32 value` | 符号拡張済み 32bit 値 |
-| `i64.const` | `instruction_width` | `u64 value` | 符号拡張済み 64bit 値 |
-| メモリロード/ストア（`memarg`） | `instruction_width` | `u32 effective_offset` | alignment は検証後に破棄し実効 offset のみ格納 |
-| `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 stack_base_words`, `u8 result_words` | 4バイト branch record（関数ラベルは `0xFFFF`） |
-| `br_table` | `instruction_width` | `u16 label_count`, `(label_count + 1) × 4バイト branch record` | default を末尾に含む |
-| `call` | `instruction_width` | `u16 function_index`, `u16 return_block_index` | — |
-| `call_indirect` | `instruction_width` | `u16 type_index`, `u16 return_block_index` | — |
-| `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode` | `memory.copy` / `memory.fill` の予約定数は検証のみ |
-| `loop` | `instruction_width` | `u16 body_block_index` | loop 本体の開始 BasicBlock index |
-| `if` | `instruction_width` | `u16 then_block_index`, `u16 else_block_index` | `else` 無しは `end` 直後のブロック |
-| `else` | なし | `u16 continuation_block_index` | 対応する `end` 直後のブロック |
-| `end` | なし | `u16 continuation_block_index` | 関数末尾は `0xFFFF` |
-
-### 3.5 RPN式注釈（`{RPN_ExpressionEvaluation}`）
-
-ローダは、基本ブロック内の WASM 命令列から式（RPN式）を確定し、注釈プール末尾の式プログラム領域へ符号化する（`{RPN_ExpressionEvaluation}`）。 <!-- definition: {RPN_ExpressionEvaluation} -->
-式は、一語幅の `local.get` で始まる。この起動判定は `local.get` の注釈フィールド `rpn_ext`（非0）で行い、ROM上の元バイトコードは書き換えない。
-
-式は次の命令を覆う。
-
-- 一語幅の `local.get` と `i32.const`。
-- i32 の二項演算子 25 種（`div_s`、`div_u`、`rem_s`、`rem_u` を含む）。
-- i32 の単項演算子 4 種（`i32.eqz`、`i32.clz`、`i32.ctz`、`i32.popcnt`）。
-- 一語幅の `local.set`（式の終端となる場合に限る）。
-
-式の被演算子は、次のいずれかの供給元を持つ。
-
-- 局所（L）: 一語幅の `local.get` が読む局所。
-- 即値（I）: `i32.const` の値。
-- 一時値（T）: 式の中の演算子が残した値。VM 値スタックの頂に置く。
-
-局所と即値は、特化形の要素が注釈から直接読む。一時値は、特化形の要素が VM 値スタックの頂から読む。
-ローダは、局所と即値をまだ読まれていない保留として扱う。保留の被演算子は、演算子より下にある一時値の下に置かない。
-保留の被演算子を読まない演算子（特化形がない組）は、保留を押し込み要素で一時値にしてから、一時値の二項要素で演算する。
-
-式の終端は、次のどちらかである。
-
-- END: 一語幅の `local.set` が式の一時値を 1 つだけ残すとき、その値を局所へ書いて式を終える。直前の演算子が書き先 L の特化形を持つときは、その演算子が局所へ直接書く。
-- END_STACK: 式が覆わない最初の命令の前で式を終える。保留の被演算子は押し込まれ、一時値が VM 値スタックの頂になる。
-- 式の最後の演算子が VM 書き先の特化形を持つときは、END_STACK を置き換える。その特化形が結果を VM 値スタックへ書き、VM を式の後の命令へ継続する（STACK_TAIL）。
-
-式は基本ブロックの先頭を跨がない。式は少なくとも 2 命令を覆う。
-ローダは、式のディスパッチ数が覆う命令数より少ない式だけを作る。
-ディスパッチ数は、頭の 1、要素の件数、および終端の記録の和である。
-終端の記録は END または END_STACK の要素である。終端が TAIL または STACK_TAIL の式は、終端の記録を数えない。
-覆う命令数は、式が覆う WASM 命令の件数である。END の式では、終端の `local.set` を覆う命令に含める。
-ディスパッチ数が覆う命令数以上の式は作らない。その命令は通常の命令として実行する。
-式の一時値は、VM 値スタックのポインタより上に置く。
-
-特化形は、次の 18 形である（演算、左の供給元、右の供給元、書き先）。
-
-| 特化形 | 符号 | 演算 | 左 | 右 | 書き先 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 0 | `0x21` | `i32.mul` | 局所 | 局所 | 一時値 |
-| 1 | `0x22` | `i32.shr_s` | 一時値 | 即値 | 一時値 |
-| 2 | `0x23` | `i32.shr_u` | 局所 | 即値 | 局所 |
-| 3 | `0x24` | `i32.sub` | 局所 | 局所 | 局所 |
-| 4 | `0x25` | `i32.add` | 局所 | 局所 | 一時値 |
-| 5 | `0x26` | `i32.sub` | 一時値 | 局所 | 局所 |
-| 6 | `0x27` | `i32.gt_s` | 局所 | 即値 | 一時値 |
-| 7 | `0x28` | `i32.lt_s` | 局所 | 即値 | 一時値 |
-| 8 | `0x29` | `i32.gt_u` | 局所 | 局所 | 一時値 |
-| 9 | `0x2A` | `i32.shr_s` | 一時値 | 即値 | VM 値スタック |
-| 10 | `0x2B` | `i32.lt_s` | 局所 | 即値 | VM 値スタック |
-| 11 | `0x2C` | `i32.gt_s` | 局所 | 即値 | VM 値スタック |
-| 12 | `0x2D` | `i32.lt_s` | 局所 | 局所 | 一時値 |
-| 13 | `0x2E` | `i32.shr_u` | 局所 | 即値 | 一時値 |
-| 14 | `0x2F` | `i32.shl` | 局所 | 即値 | 一時値 |
-| 15 | `0x30` | `i32.shr_s` | 局所 | 即値 | 一時値 |
-| 16 | `0x31` | `i32.add` | 局所 | 即値 | 局所 |
-| 17 | `0x32` | `i32.add` | 一時値 | 局所 | 局所 |
-
-要素の符号化は次のとおりである（6bit の `0x00..0x3F` に収める）。
-
-| 要素 | 符号 | 内容 |
-| :--- | :--- | :--- |
-| 局所の押し込み | `0x00` | 局所のフレーム語オフセット（u16） |
-| 即値の押し込み | `0x01` | i32 の値（4 バイト） |
-| END | `0x02` | 局所の語オフセット（u16）、継続位置（i32）、コード長（u8） |
-| END_STACK | `0x03` | 継続位置（i32）、コード長（u8） |
-| 二項演算子 k | `0x04 + k`（k は 0 から 24） | 除算と剰余（k は 3 から 6）だけ、式の先頭からの命令距離（u8）を続ける |
-| 単項演算子 k | `0x1D + k`（k は 0 から 3） | なし |
-| 特化形 i | `0x21 + i`（i は 0 から 17） | 左の供給元の値（局所は u16、即値は i32、一時値は続かない）、右も同じ。書き先が局所の形は、続けて局所の語オフセット（u16）を持つ。書き先が局所と VM 値スタックの形は、式の終端で、続けて継続位置（i32）とコード長（u8）を持つ |
-
-二項演算子と単項演算子は、WASM ハンドラと同じ演算定義を使う。
-除算と剰余の trap は、WASM 命令の位置を式の先頭からの距離で報告する。
-END_STACK は、VM の値スタックのポインタを変えない。一時値は、そのまま VM の値スタックの頂になる。
-`i32.const` を式の先頭にする形は未対応である。注釈領域の拡張が、JIT の注釈読取りに及ぶため別途判断する。
+Interpreter注釈プールおよびRPN式注釈（`{RPN_ExpressionEvaluation}`）のレイアウト・符号化規則は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) を正本とする。
 
 ## 4. 動的モデル
 

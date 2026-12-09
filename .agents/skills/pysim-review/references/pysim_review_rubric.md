@@ -8,7 +8,7 @@ pysim は「**通常の `new` / `delete`、`malloc` / `free` / `realloc` / `call
 
 ## 1. 重要度（Severity）の判定基準
 
-重大度の共通定義と総合判定は[共通レビュー手順](../../review-protocol.md)に従う。以下では、pysim 固有の前提と分類例を示す。
+重大度（CRITICAL / MAJOR / MINOR）と総合判定（PASS: 重大指摘なし / CONDITIONAL: MAJOR のみで修正方針明確 / FAIL: CRITICAL ありまたは設計破壊）を明示する。以下では、pysim 固有の前提と分類例を示す。
 
 ### 資源制約の判定前提
 

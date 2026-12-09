@@ -38,7 +38,7 @@ ROM 上の索引構築（ModuleView）も担当する。
 - **`import_storage` / `export_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: シンボル名（インポート名・エクスポート名）のハッシュ値をキーとして各エントリへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
 - **`module.blocks` と `block_storage`（`{Loader_BasicBlockIndex}`, `{GOTCHA-LOAD-04}`）**: <!-- definition: {Loader_BasicBlockIndex} --> <!-- definition: {GOTCHA-LOAD-04} -->
   - **基本ブロック分割規則**: `br`・`br_if`・`br_table`・`return`・`block`/`if` の `end` で分割する。`call`・`call_indirect` は復帰継続位置から次ブロックを始め、`if`・`else` の各本体も命令の次から始める。`loop` の `end`、および `0xFC` プレフィックス命令では分割しない。
-  - **メタデータと可変参照**: 各ブロックは `head_pc`、`next_pc`（Code section payload 相対）、`entry_stack_words`（u16）、注釈プール開始オフセットを不変メタデータとして持つ。`jit_cache_reference`（8bit）のみ可変ヒントとして保持し、Loader は `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED` で初期化する（値定義は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）。
+  - **メタデータと可変参照**: 各ブロックは `head_pc`、`head_code`、`interpreter_rel`、`next_block_index`、`loops_to_block_index`、`entry_stack_words`（u16）を不変メタデータとして持つ（x86-64 で 32 バイト、32bit で 24 バイト）。`jit_cache_reference`（8bit）のみ可変ヒントとして保持し、Loader は `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED` で初期化する（値定義は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）。
   - **Native 遷移と Python 参照**: Native 実行は `current_block_index` と注釈プールの遷移先 index を直接使い、PC→block 検索表や JIT 用 Radix 表を持たない（index 遷移時は PC 一致を検証）。Python 参照実装は `Module.get_block()` で `block_storage` を使う。
 - **`control_map`**: Python 参照経路が使う疎な制御メタデータを保持する。Native 側は同じ遷移情報を [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の注釈プールから読む。
 

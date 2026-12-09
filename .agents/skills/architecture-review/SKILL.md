@@ -29,11 +29,11 @@ python .agents/skills/architecture-review/scripts/collect_arch_context.py --json
 
 ### 2. 責務と経路の必要性
 
-[仕様の必要性と既存機構の確認](../specification-review.md) を適用する。概要書の責務・経路・契約を要求と下位の正本へ対応付ける。未結線の既存機構と、新しい責務が必要な問題を分ける。下位仕様はこの判定に必要な範囲を確認し、個別アルゴリズムやABIの適否は component-review で扱う。
+概要書の責務・経路・契約を `docs/requires/requirement_list.md` と下位の正本へ対応付ける。未結線の既存機構と、新しい責務・経路が必要な問題を分け、既存機構で解決できる不要な責務・経路の追加を指摘する。下位仕様はこの判定に必要な範囲を確認し、個別アルゴリズムやABIの適否は component-review で扱う。
 
-### 3. 構造の照合
+### 3. 構造と正本分担の照合
 
-[architecture review rubric](references/architecture_review_rubric.md) の全評価軸を適用する。
+[architecture review rubric](references/architecture_review_rubric.md) の全評価軸を適用し、自然言語仕様と形式仕様（WIT・Lean 4・4 領域モデル検査）間の正本分担と重複排除を確認する。
 
 ## チェックリスト
 
@@ -43,9 +43,10 @@ python .agents/skills/architecture-review/scripts/collect_arch_context.py --json
 - 責務、依存方向、図の辺を各コンポーネント文書の根拠と照合する。
 - Tier 表、図、一覧、WIT、Markdown リンクが同じ構成を示すか確認する。
 - 下位仕様を概要書に重複させていないか確認する。
+- 自然言語仕様（目的・境界・ADR・主張と必要定理）と形式仕様（WIT・Lean 4・対象領域のモデル検査）の正本分担が保たれているか確認する。
 
 重複を見つけた場合は正本を特定し、重複側に置く参照先を示す。
 
 ## 結果
 
-所見の重大度と報告形式は [共通レビュー手順](../review-protocol.md) に従う。責務と経路の必要性の判定も報告する。修正案には共通の必要性確認を再適用する。全評価軸の判定と根拠、正本との不整合、未確認の範囲と必要な追加調査を報告した時点でレビュー完了とする。
+各指摘を CRITICAL / MAJOR / MINOR（ルーブリック §2 定義）に分類し、根拠ファイル・行・責務と経路の必要性判定・総合判定（PASS / CONDITIONAL / FAIL）・未確認範囲と追加調査事項を報告した時点でレビュー完了とする。修正案には必要性の再確認を適用する。

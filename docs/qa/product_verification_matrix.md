@@ -66,6 +66,7 @@
 | Tier 2 Runtime | [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) |
 | Tier 2 Runtime | [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) |
 | Tier 2 Runtime | [interpreter.md](docs/components/tier2_runtime/interpreter.md) |
+| Tier 2 Runtime | [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
 | Tier 3 Plugins | [guest_profiler.md](docs/components/tier3_plugins/guest_profiler.md) |
 | Tier 2 Runtime | [runtime_plugin_architecture.md](docs/components/tier2_runtime/runtime_plugin_architecture.md) |
 | Tier 2 Runtime | [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) |

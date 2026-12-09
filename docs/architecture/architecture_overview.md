@@ -140,6 +140,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `runtime_vsoc` | ゲスト実行環境のライフサイクルと統合 | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) |
 | `interpreter` | WASM命令を実行するTier 2 Interpreter基盤 | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| `interpreter_annotations` | Loader/Interpreter/JITが共有する注釈プール・RPN式仕様 | [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) |
 | `runtime_loader` | WASMモジュールのロードと静的メタデータ構築 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
 | `runtime_vmmio` | ゲストアドレス空間とvMMIOの変換 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) |
 | `runtime_memory` | Runtime用メモリ領域の実装 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) |

@@ -36,9 +36,10 @@ check-doc と check-src は、製品仕様マトリクスと PySim QA マトリ�
 
 | 対象 | スキル | 主な確認内容 |
 | :--- | :--- | :--- |
-| 最上位アーキテクチャと下位Tier | [architecture-review](../.agents/skills/architecture-review/SKILL.md) | 概要設計、下位仕様、形式モデル、WIT、実装の垂直整合性。 |
-| 個別コンポーネント | [component-review](../.agents/skills/component-review/SKILL.md) | 仕様、形式モデル、コンセプトコード、テスト仕様・実装の証跡連鎖。 |
-| pysim の移植性・規約 | [pysim-review](../.agents/skills/pysim-review/SKILL.md) | C++23 移植性、型・コンテナ・決定性・計算量・RAM/ROM 配置。 |
+| 最上位アーキテクチャと下位Tier | [architecture-review](../.agents/skills/architecture-review/SKILL.md) | 概要設計、下位仕様、自然言語/形式仕様分担、WIT、実装の垂直整合性。 |
+| 個別コンポーネント | [component-review](../.agents/skills/component-review/SKILL.md) | 自然言語仕様（主張・定理）、形式仕様（WIT・Lean 4・4領域モデル検査）、オラクル、テストの証跡連鎖。 |
+| 本番 C23/C++23 実装・テスト | [cpp-production-review](../.agents/skills/cpp-production-review/SKILL.md) | 仕様・形式契約整合、組込み規約、RAM/ROM 予算、CCN/NLOC・allowlist 禁止、Tier 境界。 |
+| pysim の移植性・規約 | [pysim-review](../.agents/skills/pysim-review/SKILL.md) | 凍結参照オラクルの C++23 移植性、型・コンテナ・決定性・計算量・RAM/ROM 配置。 |
 | pysim の性能最適化 | [pysim-optimization](../.agents/skills/pysim-optimization/SKILL.md) | VTune/uProf の実測ボトルネック、RAM/ROM 予算、事前計算と遅延計算の比較。 |
 
 ## 変更範囲から選ぶ

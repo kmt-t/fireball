@@ -411,6 +411,48 @@ class VMMIOController:
         slot.pte = pte
         return pte
 
+    def _access_static_device(
+        self,
+        addr: VmmioAddress,
+        static_pte: StaticDevicePTE,
+        is_write: bool,
+        value: int | None,
+        access_size: int,
+    ) -> tuple[VmmioStatus, int]:
+        if (is_write and not static_pte.write) or (not is_write and not static_pte.read):
+            return (TrapCode.ACCESS_VIOLATION, 0)
+        if access_size > VMMIO_PAGE_SIZE - addr.offset():
+            return (TrapCode.OUT_OF_BOUNDS, 0)
+        if value is not None and static_pte.value_handler is not None:
+            result = static_pte.value_handler(addr.offset(), value & 0xFFFF_FFFF, is_write)
+            if result is None:
+                return (VmmioStatus.OK_STATIC_DEVICE, 0)
+            return (VmmioStatus.OK_STATIC_DEVICE, result)
+        if static_pte.handler is not None:
+            static_pte.handler(addr.device_metadata(), addr.offset(), is_write)
+        return (VmmioStatus.OK_STATIC_DEVICE, 0)
+
+    def _access_physical_mapping(
+        self,
+        addr: VmmioAddress,
+        pte: Tier3PTE,
+        is_write: bool,
+        access_size: int,
+        current_task_id: int,
+    ) -> tuple[VmmioStatus, int]:
+        if not pte.valid or (is_write and not pte.write) or (not is_write and not pte.read):
+            return (TrapCode.ACCESS_VIOLATION, 0)
+        if access_size > VMMIO_PAGE_SIZE - addr.offset():
+            return (TrapCode.OUT_OF_BOUNDS, 0)
+        if addr.fc() == FC_DYNAMIC or addr.fc() == FC_SHM:
+            if pte.owner_id == FB_TASK_ID_FLIGHT or (
+                current_task_id != 0 and pte.owner_id != 0 and pte.owner_id != current_task_id
+            ):
+                return (TrapCode.OWNER_MISMATCH, 0)
+            if addr.offset() >= pte.mapping_size or access_size > pte.mapping_size - addr.offset():
+                return (VmmioStatus.OUT_OF_BOUNDS, 0)
+        return (VmmioStatus.OK_PHYSICAL, pte.physical_base_addr + addr.offset())
+
     def access(
         self,
         raw_addr: int,
@@ -426,77 +468,30 @@ class VMMIOController:
         for a static-device access is dispatched to its registered handler and
         returned in the second field.
         """
-
         assert access_size >= 0
         current_task_id = self.scheduler.current_task_id
         addr = VmmioAddress(raw_addr)
         # 1. Fast RAM bypass (Tier 1) — O(1), never touches the page table.
         if addr.is_linear():
             if addr.raw >= self.guest_ram_size or access_size > self.guest_ram_size - addr.raw:
-                return (
-                    TrapCode.OUT_OF_BOUNDS,
-                    0,
-                )
+                return (TrapCode.OUT_OF_BOUNDS, 0)
             return (VmmioStatus.OK_GUEST_RAM, 0)
         # 2. TLB / FlatMap lookup.
         pte = self._lookup_pte(addr)
         if pte is None:
-            # Check known valid FCs for proper trap classification
-            if not (
-                addr.fc() == FC_STATIC_DEVICE
-                or addr.fc() == FC_DYNAMIC
-                or addr.fc() == FC_SHM
-                or addr.fc() == FC_PASSTHROUGH
+            if (
+                addr.fc() != FC_STATIC_DEVICE
+                and addr.fc() != FC_DYNAMIC
+                and addr.fc() != FC_SHM
+                and addr.fc() != FC_PASSTHROUGH
             ):
-                return (
-                    TrapCode.UNDEFINED_FC,
-                    0,
-                )
+                return (TrapCode.UNDEFINED_FC, 0)
             return (TrapCode.UNREGISTERED_PAGE, 0)
         # 3. Permission check — runs unconditionally, TLB hit or miss.
-        # The FC already at hand (from the address itself, decoded before
-        # any table lookup) determines the PTE's shape -- checked from that,
-        # not via isinstance (no RTTI in the target build).
         if addr.fc() == FC_STATIC_DEVICE:
-            static_pte = cast(StaticDevicePTE, pte)
-            if is_write and not pte.write:
-                return (TrapCode.ACCESS_VIOLATION, 0)
-            if not is_write and not pte.read:
-                return (TrapCode.ACCESS_VIOLATION, 0)
-            if access_size > VMMIO_PAGE_SIZE - addr.offset():
-                return (TrapCode.OUT_OF_BOUNDS, 0)
-            if value is not None and static_pte.value_handler is not None:
-                result = static_pte.value_handler(addr.offset(), value & 0xFFFF_FFFF, is_write)
-                if result is None:
-                    return (VmmioStatus.OK_STATIC_DEVICE, 0)
-                return (VmmioStatus.OK_STATIC_DEVICE, result)
-            if static_pte.handler is not None:
-                static_pte.handler(addr.device_metadata(), addr.offset(), is_write)
-            return (VmmioStatus.OK_STATIC_DEVICE, 0)
-        # FC decoding selects the physical mapping PTE without RTTI.
-        pte = cast(Tier3PTE, pte)
-        if not pte.valid:
-            return (TrapCode.ACCESS_VIOLATION, 0)
-        if is_write and not pte.write:
-            return (TrapCode.ACCESS_VIOLATION, 0)
-        if not is_write and not pte.read:
-            return (TrapCode.ACCESS_VIOLATION, 0)
-        if access_size > VMMIO_PAGE_SIZE - addr.offset():
-            return (TrapCode.OUT_OF_BOUNDS, 0)
-        if addr.fc() == FC_DYNAMIC or addr.fc() == FC_SHM:
-            if pte.owner_id == FB_TASK_ID_FLIGHT:
-                return (
-                    TrapCode.OWNER_MISMATCH,
-                    0,
-                )
-            if current_task_id != 0 and pte.owner_id != 0 and pte.owner_id != current_task_id:
-                return (
-                    TrapCode.OWNER_MISMATCH,
-                    0,
-                )
-        if addr.fc() == FC_SHM or addr.fc() == FC_DYNAMIC:
-            if addr.offset() >= pte.mapping_size or access_size > pte.mapping_size - addr.offset():
-                return (VmmioStatus.OUT_OF_BOUNDS, 0)
-
-        phys_addr = pte.physical_base_addr + addr.offset()
-        return (VmmioStatus.OK_PHYSICAL, phys_addr)
+            return self._access_static_device(
+                addr, cast(StaticDevicePTE, pte), is_write, value, access_size
+            )
+        return self._access_physical_mapping(
+            addr, cast(Tier3PTE, pte), is_write, access_size, current_task_id
+        )

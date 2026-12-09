@@ -94,7 +94,6 @@ from tier2_runtime.wasm.opcodes import (
     F64_TRUNC,
     FC_I32_TRUNC_SAT_F32_S,
     FC_I32_TRUNC_SAT_F64_U,
-    FC_I64_TRUNC_SAT_F32_S,
     FC_I64_TRUNC_SAT_F64_U,
     FC_MEMORY_COPY,
     FC_MEMORY_FILL,
@@ -1665,85 +1664,93 @@ def _vdma_address_is_supported(address: int) -> bool:
     return function_code == FC_DYNAMIC or function_code == FC_SHM or function_code == FC_PASSTHROUGH
 
 
-def _h_fc_prefix(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    subopcode, next_ip = decode_unsigned_full(frame.code, instruction_ip + 1)
-
-    if FC_I32_TRUNC_SAT_F32_S <= subopcode <= FC_I32_TRUNC_SAT_F64_U:
+def _h_fc_trunc_sat(
+    ctx: ExecutionContext, frame: CallFrame, subopcode: int, next_ip: int
+) -> _HandlerResult:
+    is_i32 = subopcode <= FC_I32_TRUNC_SAT_F64_U
+    if is_i32:
         source_is_f32 = subopcode == 0 or subopcode == 1
         value = frame.values.pop_f32() if source_is_f32 else frame.values.pop_f64()
         converted = _truncate_saturating_float(value, 32, subopcode % 2 == 0)
         pushed = frame.values.push_i32(converted)
-        assert pushed
-        ctx.ip = next_ip
-        return None
-
-    if FC_I64_TRUNC_SAT_F32_S <= subopcode <= FC_I64_TRUNC_SAT_F64_U:
+    else:
         source_is_f32 = subopcode == 4 or subopcode == 5
         value = frame.values.pop_f32() if source_is_f32 else frame.values.pop_f64()
         converted = _truncate_saturating_float(value, 64, subopcode % 2 == 0)
         pushed = frame.values.push_i64(converted)
-        assert pushed
-        ctx.ip = next_ip
-        return None
+    assert pushed
+    ctx.ip = next_ip
+    return None
 
+
+def _validate_fc_copy_endpoint(memory_size: int, address: int, length: int) -> Trap | None:
+    if _linear_memory_address(address):
+        if not _memory_range_is_valid(memory_size, address, length):
+            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, address)
+        return None
+    if not _vdma_address_is_supported(address) or not _guest_address_range_is_valid(
+        address, length
+    ):
+        return Trap(TrapCode.VMMIO_ACCESS, address)
+    return None
+
+
+def _copy_linear_memory(env: ExecEnv, destination: int, source: int, length: int) -> None:
+    memory = env.memory
+    assert memory is not None
+    overlaps = (destination <= source and source - destination < length) or (
+        source < destination and destination - source < length
+    )
+    if destination > source and overlaps:
+        index = length
+        while index > 0:
+            index -= 1
+            memory[destination + index] = memory[source + index]
+        return
+    for index in range(length):
+        memory[destination + index] = memory[source + index]
+
+
+def _h_fc_memory_copy(ctx: ExecutionContext, frame: CallFrame, next_ip: int) -> _HandlerResult:
+    env = frame.env
     assert env is not None
     memory = env.memory
     if memory is None:
         return Trap(TrapCode.MEMORY_SECTION_MISSING)
+    destination_memory, next_ip = decode_unsigned_full(frame.code, next_ip)
+    source_memory, next_ip = decode_unsigned_full(frame.code, next_ip)
+    assert destination_memory == 0 and source_memory == 0
+    stack_size = len(frame.values)
+    assert stack_size >= 3, "memory.copy requires three i32 operands"
+    destination = frame.values.raw_at(stack_size - 3)
+    source = frame.values.raw_at(stack_size - 2)
+    length = frame.values.raw_at(stack_size - 1)
+    memory_size = len(memory)
+    trap = _validate_fc_copy_endpoint(memory_size, destination, length)
+    if trap is not None:
+        return trap
+    trap = _validate_fc_copy_endpoint(memory_size, source, length)
+    if trap is not None:
+        return trap
+    if not _linear_memory_address(destination) or not _linear_memory_address(source):
+        if env.vdma_transfer is None:
+            return Trap(TrapCode.VMMIO_NOT_CONFIGURED)
+        transfer_status = env.vdma_transfer(source, destination, length)
+        if transfer_status != 0:
+            return Trap(TrapCode.VMMIO_ACCESS, transfer_status)
+    else:
+        _copy_linear_memory(env, destination, source, length)
+    frame.values.truncate(stack_size - 3)
+    ctx.ip = next_ip
+    return None
 
-    if subopcode == FC_MEMORY_COPY:
-        destination_memory, next_ip = decode_unsigned_full(frame.code, next_ip)
-        source_memory, next_ip = decode_unsigned_full(frame.code, next_ip)
-        assert destination_memory == 0 and source_memory == 0
-        stack_size = len(frame.values)
-        assert stack_size >= 3, "memory.copy requires three i32 operands"
-        destination = frame.values.raw_at(stack_size - 3)
-        source = frame.values.raw_at(stack_size - 2)
-        length = frame.values.raw_at(stack_size - 1)
-        memory_size = len(memory)
-        destination_is_linear = _linear_memory_address(destination)
-        source_is_linear = _linear_memory_address(source)
-        if destination_is_linear and not _memory_range_is_valid(memory_size, destination, length):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, destination)
-        if source_is_linear and not _memory_range_is_valid(memory_size, source, length):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, source)
-        if not destination_is_linear and (
-            not _vdma_address_is_supported(destination)
-            or not _guest_address_range_is_valid(destination, length)
-        ):
-            return Trap(TrapCode.VMMIO_ACCESS, destination)
-        if not source_is_linear and (
-            not _vdma_address_is_supported(source)
-            or not _guest_address_range_is_valid(source, length)
-        ):
-            return Trap(TrapCode.VMMIO_ACCESS, source)
 
-        if not destination_is_linear or not source_is_linear:
-            if env.vdma_transfer is None:
-                return Trap(TrapCode.VMMIO_NOT_CONFIGURED)
-            transfer_status = env.vdma_transfer(source, destination, length)
-            if transfer_status != 0:
-                return Trap(TrapCode.VMMIO_ACCESS, transfer_status)
-        else:
-            overlaps = (destination <= source and source - destination < length) or (
-                source < destination and destination - source < length
-            )
-            if destination > source and overlaps:
-                index = length
-                while index > 0:
-                    index -= 1
-                    memory[destination + index] = memory[source + index]
-            else:
-                for index in range(length):
-                    memory[destination + index] = memory[source + index]
-        frame.values.truncate(stack_size - 3)
-        ctx.ip = next_ip
-        return None
-
-    assert subopcode == FC_MEMORY_FILL
+def _h_fc_memory_fill(ctx: ExecutionContext, frame: CallFrame, next_ip: int) -> _HandlerResult:
+    env = frame.env
+    assert env is not None
+    memory = env.memory
+    if memory is None:
+        return Trap(TrapCode.MEMORY_SECTION_MISSING)
     memory_index, next_ip = decode_unsigned_full(frame.code, next_ip)
     assert memory_index == 0
     stack_size = len(frame.values)
@@ -1751,14 +1758,25 @@ def _h_fc_prefix(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack)
     destination = frame.values.raw_at(stack_size - 3)
     value = frame.values.raw_at(stack_size - 2) & 0xFF
     length = frame.values.raw_at(stack_size - 1)
-    memory_size = len(memory)
-    if not _memory_range_is_valid(memory_size, destination, length):
+    if not _memory_range_is_valid(len(memory), destination, length):
         return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, destination)
     for index in range(length):
         memory[destination + index] = value
     frame.values.truncate(stack_size - 3)
     ctx.ip = next_ip
     return None
+
+
+def _h_fc_prefix(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+    frame = ctx.call_frame_stack[-1]
+    instruction_ip = int(ip[0])
+    subopcode, next_ip = decode_unsigned_full(frame.code, instruction_ip + 1)
+    if FC_I32_TRUNC_SAT_F32_S <= subopcode <= FC_I64_TRUNC_SAT_F64_U:
+        return _h_fc_trunc_sat(ctx, frame, subopcode, next_ip)
+    if subopcode == FC_MEMORY_COPY:
+        return _h_fc_memory_copy(ctx, frame, next_ip)
+    assert subopcode == FC_MEMORY_FILL
+    return _h_fc_memory_fill(ctx, frame, next_ip)
 
 
 def _h_i32_trunc_f32_s(
@@ -2675,11 +2693,7 @@ def _h_f64_reinterpret_i64(
     return None
 
 
-def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
-    """Freeze the dispatch catalog and release its mutable setup storage."""
-    handlers = StaticVector[_HandlerFn | None](capacity=256)
-    for _ in range(256):
-        handlers.append(None)
+def _register_control_and_memory_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[UNREACHABLE] = _h_unreachable
     handlers[NOP] = _h_nop
     handlers[BLOCK] = _h_block
@@ -2696,7 +2710,6 @@ def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
     handlers[LOCAL_GET] = _h_local_get
     handlers[LOCAL_SET] = _h_local_set
     handlers[LOCAL_TEE] = _h_local_tee
-    handlers[I32_CONST] = _h_i32_const
     handlers[GLOBAL_GET] = _h_global_get
     handlers[GLOBAL_SET] = _h_global_set
     handlers[I32_LOAD] = _h_i32_load
@@ -2707,8 +2720,28 @@ def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
     handlers[I32_STORE] = _h_i32_store
     handlers[I32_STORE8] = _h_i32_store8
     handlers[I32_STORE16] = _h_i32_store16
+    handlers[I64_LOAD] = _h_i64_load
+    handlers[I64_LOAD8_S] = _h_i64_load8_s
+    handlers[I64_LOAD8_U] = _h_i64_load8_u
+    handlers[I64_LOAD16_S] = _h_i64_load16_s
+    handlers[I64_LOAD16_U] = _h_i64_load16_u
+    handlers[I64_LOAD32_S] = _h_i64_load32_s
+    handlers[I64_LOAD32_U] = _h_i64_load32_u
+    handlers[I64_STORE] = _h_i64_store
+    handlers[I64_STORE8] = _h_i64_store8
+    handlers[I64_STORE16] = _h_i64_store16
+    handlers[I64_STORE32] = _h_i64_store32
+    handlers[F32_LOAD] = _h_f32_load
+    handlers[F32_STORE] = _h_f32_store
+    handlers[F64_LOAD] = _h_f64_load
+    handlers[F64_STORE] = _h_f64_store
     handlers[MEMORY_SIZE] = _h_memory_size
     handlers[MEMORY_GROW] = _h_memory_grow
+    handlers[FC_PREFIX] = _h_fc_prefix
+
+
+def _register_i32_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
+    handlers[I32_CONST] = _h_i32_const
     handlers[I32_EQZ] = _h_i32_eqz
     handlers[I32_EQ] = _h_i32_eq
     handlers[I32_NE] = _h_i32_ne
@@ -2738,75 +2771,31 @@ def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
     handlers[I32_SHR_U] = _h_i32_shr_u
     handlers[I32_ROTL] = _h_i32_rotl
     handlers[I32_ROTR] = _h_i32_rotr
-    handlers[I64_LOAD] = _h_i64_load
-    handlers[I64_LOAD8_S] = _h_i64_load8_s
-    handlers[I64_LOAD8_U] = _h_i64_load8_u
-    handlers[I64_LOAD16_S] = _h_i64_load16_s
-    handlers[I64_LOAD16_U] = _h_i64_load16_u
-    handlers[I64_LOAD32_S] = _h_i64_load32_s
-    handlers[I64_LOAD32_U] = _h_i64_load32_u
-    handlers[I64_STORE] = _h_i64_store
-    handlers[I64_STORE8] = _h_i64_store8
-    handlers[I64_STORE16] = _h_i64_store16
-    handlers[I64_STORE32] = _h_i64_store32
-    handlers[F32_LOAD] = _h_f32_load
-    handlers[F32_STORE] = _h_f32_store
-    handlers[F64_LOAD] = _h_f64_load
-    handlers[F64_STORE] = _h_f64_store
+    handlers[I32_EXTEND8_S] = _h_i32_extend8_s
+    handlers[I32_EXTEND16_S] = _h_i32_extend16_s
+
+
+def _register_i64_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[I64_CONST] = _h_i64_const
-    handlers[F32_CONST] = _h_f32_const
-    handlers[F64_CONST] = _h_f64_const
     handlers[I64_EQZ] = _h_i64_eqz
     handlers[I64_EQ] = _h_i64_eq
     handlers[I64_NE] = _h_i64_ne
     handlers[I64_LT_S] = _h_i64_lt_s
     handlers[I64_LT_U] = _h_i64_lt_u
+    handlers[I64_GT_S] = _h_i64_gt_s
+    handlers[I64_GT_U] = _h_i64_gt_u
+    handlers[I64_LE_S] = _h_i64_le_s
+    handlers[I64_LE_U] = _h_i64_le_u
+    handlers[I64_GE_S] = _h_i64_ge_s
+    handlers[I64_GE_U] = _h_i64_ge_u
+    handlers[I64_CLZ] = _h_i64_clz
+    handlers[I64_CTZ] = _h_i64_ctz
+    handlers[I64_POPCNT] = _h_i64_popcnt
     handlers[I64_ADD] = _h_i64_add
     handlers[I64_SUB] = _h_i64_sub
     handlers[I64_MUL] = _h_i64_mul
     handlers[I64_DIV_S] = _h_i64_div_s
     handlers[I64_DIV_U] = _h_i64_div_u
-    handlers[F32_ADD] = _h_f32_add
-    handlers[F32_SUB] = _h_f32_sub
-    handlers[F32_MUL] = _h_f32_mul
-    handlers[F32_DIV] = _h_f32_div
-    handlers[F32_SQRT] = _h_f32_sqrt
-    handlers[F32_MIN] = _h_f32_min
-    handlers[F32_MAX] = _h_f32_max
-    handlers[F32_LT] = _h_f32_lt
-    handlers[F32_LE] = _h_f32_le
-    handlers[F32_GT] = _h_f32_gt
-    handlers[F32_GE] = _h_f32_ge
-    handlers[F64_ADD] = _h_f64_add
-    handlers[F64_SUB] = _h_f64_sub
-    handlers[F64_MUL] = _h_f64_mul
-    handlers[F64_DIV] = _h_f64_div
-    handlers[F64_SQRT] = _h_f64_sqrt
-    handlers[FC_PREFIX] = _h_fc_prefix
-    handlers[I32_TRUNC_F32_S] = _h_i32_trunc_f32_s
-    handlers[I32_TRUNC_F64_S] = _h_i32_trunc_f64_s
-    handlers[I64_TRUNC_F32_S] = _h_i64_trunc_f32_s
-    handlers[I64_TRUNC_F32_U] = _h_i64_trunc_f32_u
-    handlers[I64_TRUNC_F64_S] = _h_i64_trunc_f64_s
-    handlers[I64_TRUNC_F64_U] = _h_i64_trunc_f64_u
-    handlers[F32_CONVERT_I32_S] = _h_f32_convert_i32_s
-    handlers[F32_CONVERT_I32_U] = _h_f32_convert_i32_u
-    handlers[F32_CONVERT_I64_S] = _h_f32_convert_i64_s
-    handlers[F32_CONVERT_I64_U] = _h_f32_convert_i64_u
-    handlers[F64_CONVERT_I32_S] = _h_f64_convert_i32_s
-    handlers[F64_CONVERT_I32_U] = _h_f64_convert_i32_u
-    handlers[F64_CONVERT_I64_S] = _h_f64_convert_i64_s
-    handlers[F64_CONVERT_I64_U] = _h_f64_convert_i64_u
-    handlers[F64_PROMOTE_F32] = _h_f64_promote_f32
-    handlers[F32_DEMOTE_F64] = _h_f32_demote_f64
-    handlers[F32_ABS] = _h_f32_abs
-    handlers[F32_NEG] = _h_f32_neg
-    handlers[F64_ABS] = _h_f64_abs
-    handlers[F64_NEG] = _h_f64_neg
-    handlers[F32_EQ] = _h_f32_eq
-    handlers[F32_NE] = _h_f32_ne
-    handlers[F64_EQ] = _h_f64_eq
-    handlers[F64_NE] = _h_f64_ne
     handlers[I64_REM_S] = _h_i64_rem_s
     handlers[I64_REM_U] = _h_i64_rem_u
     handlers[I64_AND] = _h_i64_and
@@ -2817,45 +2806,90 @@ def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
     handlers[I64_SHR_U] = _h_i64_shr_u
     handlers[I64_ROTL] = _h_i64_rotl
     handlers[I64_ROTR] = _h_i64_rotr
-    handlers[I64_CLZ] = _h_i64_clz
-    handlers[I64_CTZ] = _h_i64_ctz
-    handlers[I64_POPCNT] = _h_i64_popcnt
-    handlers[I64_GT_S] = _h_i64_gt_s
-    handlers[I64_GT_U] = _h_i64_gt_u
-    handlers[I64_LE_S] = _h_i64_le_s
-    handlers[I64_LE_U] = _h_i64_le_u
-    handlers[I64_GE_S] = _h_i64_ge_s
-    handlers[I64_GE_U] = _h_i64_ge_u
-    handlers[F32_CEIL] = _h_f32_ceil
-    handlers[F32_FLOOR] = _h_f32_floor
-    handlers[F32_TRUNC] = _h_f32_trunc
-    handlers[F32_NEAREST] = _h_f32_nearest
-    handlers[F32_COPYSIGN] = _h_f32_copysign
-    handlers[F64_CEIL] = _h_f64_ceil
-    handlers[F64_FLOOR] = _h_f64_floor
-    handlers[F64_TRUNC] = _h_f64_trunc
-    handlers[F64_NEAREST] = _h_f64_nearest
-    handlers[F64_COPYSIGN] = _h_f64_copysign
-    handlers[F64_MIN] = _h_f64_min
-    handlers[F64_MAX] = _h_f64_max
+    handlers[I64_EXTEND8_S] = _h_i64_extend8_s
+    handlers[I64_EXTEND16_S] = _h_i64_extend16_s
+    handlers[I64_EXTEND32_S] = _h_i64_extend32_s
+
+
+def _register_float_and_conversion_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
+    handlers[F32_CONST] = _h_f32_const
+    handlers[F64_CONST] = _h_f64_const
+    handlers[F32_EQ] = _h_f32_eq
+    handlers[F32_NE] = _h_f32_ne
+    handlers[F32_LT] = _h_f32_lt
+    handlers[F32_LE] = _h_f32_le
+    handlers[F32_GT] = _h_f32_gt
+    handlers[F32_GE] = _h_f32_ge
+    handlers[F64_EQ] = _h_f64_eq
+    handlers[F64_NE] = _h_f64_ne
     handlers[F64_LT] = _h_f64_lt
     handlers[F64_LE] = _h_f64_le
     handlers[F64_GT] = _h_f64_gt
     handlers[F64_GE] = _h_f64_ge
-    handlers[I32_EXTEND8_S] = _h_i32_extend8_s
-    handlers[I32_EXTEND16_S] = _h_i32_extend16_s
-    handlers[I64_EXTEND8_S] = _h_i64_extend8_s
-    handlers[I64_EXTEND16_S] = _h_i64_extend16_s
-    handlers[I64_EXTEND32_S] = _h_i64_extend32_s
+    handlers[F32_ABS] = _h_f32_abs
+    handlers[F32_NEG] = _h_f32_neg
+    handlers[F32_CEIL] = _h_f32_ceil
+    handlers[F32_FLOOR] = _h_f32_floor
+    handlers[F32_TRUNC] = _h_f32_trunc
+    handlers[F32_NEAREST] = _h_f32_nearest
+    handlers[F32_SQRT] = _h_f32_sqrt
+    handlers[F32_ADD] = _h_f32_add
+    handlers[F32_SUB] = _h_f32_sub
+    handlers[F32_MUL] = _h_f32_mul
+    handlers[F32_DIV] = _h_f32_div
+    handlers[F32_MIN] = _h_f32_min
+    handlers[F32_MAX] = _h_f32_max
+    handlers[F32_COPYSIGN] = _h_f32_copysign
+    handlers[F64_ABS] = _h_f64_abs
+    handlers[F64_NEG] = _h_f64_neg
+    handlers[F64_CEIL] = _h_f64_ceil
+    handlers[F64_FLOOR] = _h_f64_floor
+    handlers[F64_TRUNC] = _h_f64_trunc
+    handlers[F64_NEAREST] = _h_f64_nearest
+    handlers[F64_SQRT] = _h_f64_sqrt
+    handlers[F64_ADD] = _h_f64_add
+    handlers[F64_SUB] = _h_f64_sub
+    handlers[F64_MUL] = _h_f64_mul
+    handlers[F64_DIV] = _h_f64_div
+    handlers[F64_MIN] = _h_f64_min
+    handlers[F64_MAX] = _h_f64_max
+    handlers[F64_COPYSIGN] = _h_f64_copysign
     handlers[I32_WRAP_I64] = _h_i32_wrap_i64
+    handlers[I32_TRUNC_F32_S] = _h_i32_trunc_f32_s
     handlers[I32_TRUNC_F32_U] = _h_i32_trunc_f32_u
+    handlers[I32_TRUNC_F64_S] = _h_i32_trunc_f64_s
     handlers[I32_TRUNC_F64_U] = _h_i32_trunc_f64_u
     handlers[I64_EXTEND_I32_S] = _h_i64_extend_i32_s
     handlers[I64_EXTEND_I32_U] = _h_i64_extend_i32_u
+    handlers[I64_TRUNC_F32_S] = _h_i64_trunc_f32_s
+    handlers[I64_TRUNC_F32_U] = _h_i64_trunc_f32_u
+    handlers[I64_TRUNC_F64_S] = _h_i64_trunc_f64_s
+    handlers[I64_TRUNC_F64_U] = _h_i64_trunc_f64_u
+    handlers[F32_CONVERT_I32_S] = _h_f32_convert_i32_s
+    handlers[F32_CONVERT_I32_U] = _h_f32_convert_i32_u
+    handlers[F32_CONVERT_I64_S] = _h_f32_convert_i64_s
+    handlers[F32_CONVERT_I64_U] = _h_f32_convert_i64_u
+    handlers[F32_DEMOTE_F64] = _h_f32_demote_f64
+    handlers[F64_CONVERT_I32_S] = _h_f64_convert_i32_s
+    handlers[F64_CONVERT_I32_U] = _h_f64_convert_i32_u
+    handlers[F64_CONVERT_I64_S] = _h_f64_convert_i64_s
+    handlers[F64_CONVERT_I64_U] = _h_f64_convert_i64_u
+    handlers[F64_PROMOTE_F32] = _h_f64_promote_f32
     handlers[I32_REINTERPRET_F32] = _h_i32_reinterpret_f32
-    handlers[F32_REINTERPRET_I32] = _h_f32_reinterpret_i32
     handlers[I64_REINTERPRET_F64] = _h_i64_reinterpret_f64
+    handlers[F32_REINTERPRET_I32] = _h_f32_reinterpret_i32
     handlers[F64_REINTERPRET_I64] = _h_f64_reinterpret_i64
+
+
+def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
+    """Freeze the dispatch catalog and release its mutable setup storage."""
+    handlers = StaticVector[_HandlerFn | None](capacity=256)
+    for _ in range(256):
+        handlers.append(None)
+    _register_control_and_memory_handlers(handlers)
+    _register_i32_handlers(handlers)
+    _register_i64_handlers(handlers)
+    _register_float_and_conversion_handlers(handlers)
     return freeze_sequence(handlers)
 
 

@@ -389,6 +389,57 @@ class WasiHostContext:
     # --------------------------------------------------------------------------
     # WASI 0.1p (Preview 1) adapted handlers
     # --------------------------------------------------------------------------
+    def _validate_write_iovecs(
+        self, mem: bytearray, iovs_ptr: int, iovs_len: int, nwritten_ptr: int
+    ) -> bool:
+        mem_len = len(mem)
+        if iovs_len < 0 or nwritten_ptr < 0 or nwritten_ptr > mem_len - 4:
+            return False
+        if iovs_ptr < 0 or iovs_ptr > mem_len or iovs_len > (mem_len - iovs_ptr) // 8:
+            return False
+        for i in range(iovs_len):
+            base, length = struct.unpack_from("<II", mem, iovs_ptr + (i * 8))
+            if base > mem_len or length > mem_len - base:
+                return False
+        return True
+
+    def _write_stdout_iov(
+        self, mem: bytearray, base: int, length: int, nwritten_ptr: int, total_written: int
+    ) -> tuple[int, int]:
+        remaining = length
+        source_offset = base
+        while remaining:
+            chunk_len = min(remaining, FB_CONF_HAL_BUFFER_SIZE)
+            handle = self.sysv.pool.buffer(0)
+            if self.sysv.pool.map_for_io(handle.buffer_id) == HalBufferMapStatus.BUSY:
+                struct.pack_into("<I", mem, nwritten_ptr, total_written)
+                return int(WasiErrno.AGAIN), total_written
+            view = self.sysv.pool.view(handle, 0, chunk_len)
+            view[:] = mem[source_offset : source_offset + chunk_len]
+            result = self.core03p.send_ipc_command(
+                FB_URI_HAL_STDOUT,
+                WasiIpcCmd.STREAM_WRITE_BUFFER,
+                ReadOnlyFlatMapView(
+                    sorted(
+                        (
+                            (ARG_BUFFER_HANDLE, handle.buffer_id),
+                            (ARG_OFFSET, 0),
+                            (ARG_LENGTH, chunk_len),
+                        )
+                    )
+                ),
+            )
+            if result.response_code != WasiErrno.SUCCESS:
+                self.sysv.pool.unmap_after_io(handle.buffer_id)
+                return int(result.response_code), total_written
+            written = result.value
+            self.sysv.pool.unmap_after_io(handle.buffer_id)
+            assert written == chunk_len
+            total_written += written
+            source_offset += chunk_len
+            remaining -= chunk_len
+        return 0, total_written
+
     def fd_write(self, fd: int, iovs_ptr: int, iovs_len: int, nwritten_ptr: int) -> int:
         """
         Routes Fireball stdout/logger writes through the Fireball HAL and
@@ -400,58 +451,19 @@ class WasiHostContext:
         if fd != 1:
             return self.uvwasi.fd_write(fd, self.guest_memory, iovs_ptr, iovs_len, nwritten_ptr)
         mem = self.guest_memory
-        mem_len = len(mem)
-        if iovs_len < 0 or nwritten_ptr < 0 or nwritten_ptr > mem_len - 4:
+        if not self._validate_write_iovecs(mem, iovs_ptr, iovs_len, nwritten_ptr):
             return 21  # EFAULT
-        if iovs_ptr < 0 or iovs_ptr > mem_len or iovs_len > (mem_len - iovs_ptr) // 8:
-            return 21  # EFAULT
-
-        # First pass: validate every iovec and its payload without side effects.
-        for i in range(iovs_len):
-            iov_offset = iovs_ptr + (i * 8)
-            base, length = struct.unpack_from("<II", mem, iov_offset)
-            if base > mem_len or length > mem_len - base:
-                return 21  # EFAULT
 
         total_written = 0
-        # Second pass: copy each guest slice into the HAL-owned buffer and
-        # send it through the dedicated HAL task. The driver receives only a
-        # buffer ID and slice coordinates, never a guest pointer.
+        # Copy each validated guest slice into the HAL-owned buffer and send it
+        # through the dedicated HAL task without exposing guest pointers.
         for i in range(iovs_len):
-            iov_offset = iovs_ptr + (i * 8)
-            base, length = struct.unpack_from("<II", mem, iov_offset)
-            remaining = length
-            source_offset = base
-            while remaining:
-                chunk_len = min(remaining, FB_CONF_HAL_BUFFER_SIZE)
-                handle = self.sysv.pool.buffer(0)
-                if self.sysv.pool.map_for_io(handle.buffer_id) == HalBufferMapStatus.BUSY:
-                    struct.pack_into("<I", mem, nwritten_ptr, total_written)
-                    return int(WasiErrno.AGAIN)
-                view = self.sysv.pool.view(handle, 0, chunk_len)
-                view[:] = mem[source_offset : source_offset + chunk_len]
-                result = self.core03p.send_ipc_command(
-                    FB_URI_HAL_STDOUT,
-                    WasiIpcCmd.STREAM_WRITE_BUFFER,
-                    ReadOnlyFlatMapView(
-                        sorted(
-                            (
-                                (ARG_BUFFER_HANDLE, handle.buffer_id),
-                                (ARG_OFFSET, 0),
-                                (ARG_LENGTH, chunk_len),
-                            )
-                        )
-                    ),
-                )
-                if result.response_code != WasiErrno.SUCCESS:
-                    self.sysv.pool.unmap_after_io(handle.buffer_id)
-                    return int(result.response_code)
-                written = result.value
-                self.sysv.pool.unmap_after_io(handle.buffer_id)
-                assert written == chunk_len
-                total_written += written
-                source_offset += chunk_len
-                remaining -= chunk_len
+            base, length = struct.unpack_from("<II", mem, iovs_ptr + (i * 8))
+            errno, total_written = self._write_stdout_iov(
+                mem, base, length, nwritten_ptr, total_written
+            )
+            if errno != 0:
+                return errno
 
         struct.pack_into("<I", mem, nwritten_ptr, total_written)
         return 0  # SUCCESS
@@ -459,15 +471,8 @@ class WasiHostContext:
     def _fd_write_log(self, iovs_ptr: int, iovs_len: int, nwritten_ptr: int) -> int:
         """Routes stderr bytes to the Fireball logger sink, not to stdout."""
         mem = self.guest_memory
-        mem_len = len(mem)
-        if iovs_len < 0 or nwritten_ptr < 0 or nwritten_ptr > mem_len - 4:
+        if not self._validate_write_iovecs(mem, iovs_ptr, iovs_len, nwritten_ptr):
             return 21
-        if iovs_ptr < 0 or iovs_ptr > mem_len or iovs_len > (mem_len - iovs_ptr) // 8:
-            return 21
-        for i in range(iovs_len):
-            base, length = struct.unpack_from("<II", mem, iovs_ptr + i * 8)
-            if base > mem_len or length > mem_len - base:
-                return 21
         total_written = 0
         for i in range(iovs_len):
             base, length = struct.unpack_from("<II", mem, iovs_ptr + i * 8)

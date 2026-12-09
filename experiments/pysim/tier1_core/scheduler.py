@@ -1177,6 +1177,64 @@ class Scheduler:
         self.current_task = None
         return task
 
+    def _requeue_ready_task(self, task: Task) -> None:
+        task.state = TaskState.READY
+        self._ready.enqueue(task)
+        if task.coro is not None:
+            self._ready_coro_count += 1
+
+    def _await_ready_task(self, idle_hooks_called: bool) -> tuple[bool, bool]:
+        """Advances interrupts, timers, and idle hooks until a ready coro is available or idle."""
+        while True:
+            self.drain_interrupts()
+            self._wake_expired_timed_tasks()
+            if self._ready:
+                return self._ready_coro_count != 0, False
+            if len(self.interrupt_event_queue) != 0:
+                continue
+            if not idle_hooks_called:
+                self._run_idle_hooks()
+                idle_hooks_called = True
+            if self._ready:
+                idle_hooks_called = False
+                continue
+            if not self._wait_for_next_timed_task():
+                return False, idle_hooks_called
+
+    def _step_ready_task(self) -> bool:
+        """Runs one ready task slice; returns False when no runnable coroutine remains."""
+        task = self._ready.dequeue()
+        if task.coro is not None:
+            self._ready_coro_count -= 1
+        self.current_task = task
+        task.state = TaskState.RUNNING
+        if self.observe_reschedule_generation(task) or task.coro is None:
+            self._requeue_ready_task(task)
+            self.current_task = None
+            return True
+        slice_started_at_ns = self._clock_ns()
+        try:
+            wait_on = next(task.coro)
+        except StopIteration as e:
+            task.result = e.value
+            task.state = TaskState.TERMINATED
+            self._remove_round_target(task)
+            self._complete_reschedule_if_ready()
+            self.current_task = None
+            return True
+        self._log_task_slice_duration(task, slice_started_at_ns)
+        if wait_on is None:
+            self._requeue_ready_task(task)
+        elif wait_on[0] == ChannelAction.YIELD:
+            self._requeue_ready_task(task)
+            if self._ready_coro_count == 0:
+                return False
+        # else: a (ChannelAction.BLOCK, None) CSP wait -- channel_send()/channel_recv()
+        # already parked the task (TaskState.SUSPENDED_CSP) and record who
+        # will wake it; there is nothing left for this loop to do.
+        self.current_task = None
+        return True
+
     def run_until_idle(self) -> None:
         """Runs cooperative tasks until no READY task or pending event remains."""
         previous_task = self.current_task
@@ -1184,68 +1242,9 @@ class Scheduler:
         self._begin_reschedule_round()
         idle_hooks_called = False
         while True:
-            self.drain_interrupts()
-            self._wake_expired_timed_tasks()
-            if not self._ready:
-                if len(self.interrupt_event_queue) != 0:
-                    continue
-                if not idle_hooks_called:
-                    self._run_idle_hooks()
-                    idle_hooks_called = True
-                if self._ready:
-                    idle_hooks_called = False
-                    continue
-                if not self._wait_for_next_timed_task():
-                    break
-                continue
-            idle_hooks_called = False
-            if self._ready_coro_count == 0:
+            has_ready_coro, idle_hooks_called = self._await_ready_task(idle_hooks_called)
+            if not has_ready_coro or not self._step_ready_task():
                 break
-            task = self._ready.dequeue()
-            if task.coro is not None:
-                self._ready_coro_count -= 1
-            self.current_task = task
-            task.state = TaskState.RUNNING
-            if self.observe_reschedule_generation(task):
-                task.state = TaskState.READY
-                self._ready.enqueue(task)
-                if task.coro is not None:
-                    self._ready_coro_count += 1
-                self.current_task = None
-                continue
-            if task.coro is None:
-                task.state = TaskState.READY
-                self._ready.enqueue(task)
-                self.current_task = None
-                continue
-            slice_started_at_ns = self._clock_ns()
-            try:
-                wait_on = next(task.coro)
-            except StopIteration as e:
-                task.result = e.value
-                task.state = TaskState.TERMINATED
-                self._remove_round_target(task)
-                self._complete_reschedule_if_ready()
-                self.current_task = None
-                continue
-            self._log_task_slice_duration(task, slice_started_at_ns)
-            if wait_on is None:
-                task.state = TaskState.READY
-                self._ready.enqueue(task)
-                if task.coro is not None:
-                    self._ready_coro_count += 1
-            elif wait_on[0] == ChannelAction.YIELD:
-                task.state = TaskState.READY
-                self._ready.enqueue(task)
-                if task.coro is not None:
-                    self._ready_coro_count += 1
-                if self._ready_coro_count == 0:
-                    break
-            # else: a (ChannelAction.BLOCK, None) CSP wait -- channel_send()/channel_recv()
-            # already parked the task (TaskState.SUSPENDED_CSP) and record who
-            # will wake it; there is nothing left for this loop to do.
-
-            self.current_task = None
 
         if not idle_hooks_called and not self._ready and len(self.interrupt_event_queue) == 0:
             self._run_idle_hooks()

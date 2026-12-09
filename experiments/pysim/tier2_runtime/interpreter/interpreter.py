@@ -69,7 +69,9 @@ from tier2_runtime.wasm.module import (
     F32,
     F64,
     I64,
+    Function,
     FunctionTable,
+    FuncType,
     Memory,
     Module,
     value_slot_width,
@@ -563,7 +565,6 @@ class CallFrame:
         assert not module.is_import(func_index)
         assert native_slot == -1 or 0 <= native_slot < len(context.native_call_frames)
         self._native_slot = -1
-        native_frame = context.native_call_frames[native_slot] if native_slot >= 0 else None
         function = module.functions[func_index - len(module.imports)]
         local_layout = function.local_layout_cache
         assert local_layout is not None
@@ -572,6 +573,17 @@ class CallFrame:
         self.frame_offset = frame_offset
         self.local_count = len(local_layout)
         self.local_layout = local_layout
+        self._init_cached_arity_fields(function)
+        self._locals = _LocalStackWindow(context.local_stack, frame_offset, local_layout)
+        self.code = module.code_for(func_index)
+        self.code_pc_offset = module.function_pc_offset(func_index)
+        assert function.control_map is not None
+        self.control_map = function.control_map
+        self._init_function_view(function, func_index, template, native_function_view)
+        self.env = env
+        self._init_native_descriptor(context, func_index, frame_offset, native_slot)
+
+    def _init_cached_arity_fields(self, function: Function) -> None:
         local_slot_count = function.local_slot_count_cache
         param_count = function.param_count_cache
         param_packed_slot_count = function.param_packed_slot_count_cache
@@ -585,49 +597,54 @@ class CallFrame:
         self.param_packed_slot_count = param_packed_slot_count
         self.result_arity = result_arity
         assert self.result_arity <= 2, "multi-value function results exceed native return width"
-        self._locals = _LocalStackWindow(
-            context.local_stack,
-            frame_offset,
-            local_layout,
-        )
-        self.code = module.code_for(func_index)
-        self.code_pc_offset = module.function_pc_offset(func_index)
-        assert function.control_map is not None
-        self.control_map = function.control_map
-        if template is None:
-            annotations = function.interpreter_annotation_pool
-            assert annotations is not None
-            self._native_interpreter_annotations = annotations
-            function_view = native_function_view
-            if function_view is None:
-                function_view = FunctionExecutionViewNative()
-            function_view.code = _native_buffer_address(self.code)
-            function_view.code_size = len(self.code)
-            function_view.code_pc_offset = self.code_pc_offset
-            function_view.local_offsets = self.local_layout.offsets_address
-            function_view.local_types = self.local_layout.types_address
-            function_view.local_count = self.local_count
-            function_view.local_slot_count = self.local_slot_count
-            function_view.param_count = self.param_count
-            function_view.param_packed_slot_count = self.param_packed_slot_count
-            function_view.result_arity = self.result_arity
-            function_view.function_index = func_index
-            function_view.type_index = function.type_index
-            function_view.is_import = 0
-            function_view.module_view = 0
-            function_view.interpreter_annotation_pool = annotations.native_address
-            function_view.interpreter_annotation_byte_count = len(annotations)
-            function_view.max_operand_stack_words = function.max_operand_stack_words
-            function_view.entry_block_index = function.entry_block_index
-            self._native_function_view = function_view
-        else:
+
+    def _init_function_view(
+        self,
+        function: Function,
+        func_index: int,
+        template: CallFrame | None,
+        native_function_view: FunctionExecutionViewNative | None,
+    ) -> None:
+        if template is not None:
             assert native_function_view is None
             assert template.func_index == func_index
             self._native_interpreter_annotations = template._native_interpreter_annotations
             self._native_function_view = template._native_function_view
-        self.env = env
-        # Boundary PCs are retained for the scheduler contract. Branch edges
-        # and stack restoration are loader-resolved in ControlMap.
+            return
+        annotations = function.interpreter_annotation_pool
+        assert annotations is not None
+        self._native_interpreter_annotations = annotations
+        function_view = native_function_view
+        if function_view is None:
+            function_view = FunctionExecutionViewNative()
+        function_view.code = _native_buffer_address(self.code)
+        function_view.code_size = len(self.code)
+        function_view.code_pc_offset = self.code_pc_offset
+        function_view.local_offsets = self.local_layout.offsets_address
+        function_view.local_types = self.local_layout.types_address
+        function_view.local_count = self.local_count
+        function_view.local_slot_count = self.local_slot_count
+        function_view.param_count = self.param_count
+        function_view.param_packed_slot_count = self.param_packed_slot_count
+        function_view.result_arity = self.result_arity
+        function_view.function_index = func_index
+        function_view.type_index = function.type_index
+        function_view.is_import = 0
+        function_view.module_view = 0
+        function_view.interpreter_annotation_pool = annotations.native_address
+        function_view.interpreter_annotation_byte_count = len(annotations)
+        function_view.max_operand_stack_words = function.max_operand_stack_words
+        function_view.entry_block_index = function.entry_block_index
+        self._native_function_view = function_view
+
+    def _init_native_descriptor(
+        self,
+        context: ExecutionContext,
+        func_index: int,
+        frame_offset: int,
+        native_slot: int,
+    ) -> None:
+        native_frame = context.native_call_frames[native_slot] if native_slot >= 0 else None
         execution = context.module_execution
         function_view_address = (
             execution.function_view_address(func_index)
@@ -645,13 +662,13 @@ class CallFrame:
                 return_block=0,
             )
             assert native_slot == -1
-        else:
-            assert native_slot >= 0
-            assert native_frame.func_index == func_index
-            assert native_frame.function_view == function_view_address
-            assert native_frame.local_base == context.local_stack.value_ptr(frame_offset).value
-            self._native = None
-            self._native_slot = native_slot
+            return
+        assert native_slot >= 0
+        assert native_frame.func_index == func_index
+        assert native_frame.function_view == function_view_address
+        assert native_frame.local_base == context.local_stack.value_ptr(frame_offset).value
+        self._native = None
+        self._native_slot = native_slot
 
     @property
     def context_ptr(self) -> ctypes.c_void_p:
@@ -744,6 +761,13 @@ class NativeModuleExecution:
         self._function_views_address = (
             0 if function_count == 0 else ctypes.addressof(self._function_views)
         )
+        self._init_import_function_views(module)
+        self._init_defined_templates(template_context, module, env)
+        self._init_table_and_module_views(module, tables, allocator, function_count)
+        self._bind_native_block_addresses(module, function_count)
+        self._account_arena_layout(allocator)
+
+    def _init_import_function_views(self, module: Module) -> None:
         for import_index in range(len(module.imports)):
             import_record = module.imports[import_index]
             function_type = module.func_type(import_index)
@@ -771,6 +795,9 @@ class NativeModuleExecution:
             view.max_operand_stack_words = 0
             view.entry_block_index = 0xFFFF
 
+    def _init_defined_templates(
+        self, template_context: ExecutionContext, module: Module, env: ExecEnv
+    ) -> None:
         self._templates: StaticVector[CallFrame] = StaticVector(capacity=len(module.functions))
         for local_index in range(len(module.functions)):
             function_index = len(module.imports) + local_index
@@ -785,13 +812,16 @@ class NativeModuleExecution:
             )
             self._templates.append(template)
 
-        type_count = len(module.types)
+    def _init_table_and_module_views(
+        self,
+        module: Module,
+        tables: Sequence[FunctionTable],
+        allocator: BumpAllocator,
+        function_count: int,
+    ) -> None:
         assert module.source is not None
         self._signature_address = _native_buffer_address(module.source)
-
-        global_count = len(module.globals)
         module.build_native_global_widths(allocator)
-
         self._table_views = (TableExecutionViewNative * len(tables))()
         for table_index, table in enumerate(tables):
             descriptor = self._table_views[table_index]
@@ -802,16 +832,18 @@ class NativeModuleExecution:
             function_count=function_count,
             imported_function_count=len(module.imports),
             types=module.types.native_address,
-            type_count=type_count,
+            type_count=len(module.types),
             signature_bytes=self._signature_address,
             tables=(0 if len(tables) == 0 else ctypes.addressof(self._table_views)),
             table_count=len(tables),
             globals=self.globals.native_address,
             global_widths=module.global_widths_address,
-            global_count=global_count,
+            global_count=len(module.globals),
             blocks=module.blocks.native_address,
             block_count=len(module.blocks),
         )
+
+    def _bind_native_block_addresses(self, module: Module, function_count: int) -> None:
         module_view_address = ctypes.addressof(self._module_view)
         blocks_base = module.blocks.native_address
         block_stride = 0 if len(module.blocks) == 0 else ctypes.sizeof(module.blocks[0])
@@ -829,6 +861,8 @@ class NativeModuleExecution:
             block.head_code = (
                 0 if code_addr == 0 else code_addr + (block.head_pc - fn_view.code_pc_offset)
             )
+
+    def _account_arena_layout(self, allocator: BumpAllocator) -> None:
         arena_layout = (
             (
                 ctypes.sizeof(self._function_views),
@@ -1268,6 +1302,33 @@ class _NativeInterpreterBase:
             return self._finish_native_frame(call_state)
         return call_state
 
+    def _run_native_dispatch_loop(self, call_state: InterpreterCall) -> int | None:
+        while True:
+            native_status = self.run_native_dispatch(call_state)
+            if native_status != NATIVE_DISPATCH_RUNTIME_API_BOUNDARY:
+                return native_status
+            host_call = self.resolve_native_api_boundary(call_state)
+            if host_call or call_state.finished or call_state._ip == RETURN_SENTINEL_IP:
+                return None
+
+    def _finalize_native_boundary(
+        self, call_state: InterpreterCall, native_status: int
+    ) -> NativeInterpreterBoundary:
+        if native_status == 1:
+            call_state._ip = RETURN_SENTINEL_IP
+        elif native_status == 2:
+            assert call_state.finished and call_state.trap is not None
+        elif native_status == NATIVE_DISPATCH_YIELD:
+            call_state.context.loop_jump_count = 0
+        elif native_status == NATIVE_DISPATCH_DEBUG_STOP:
+            return NativeInterpreterBoundary(call_state)
+        else:
+            assert False, f"unexpected C++ interpreter status: {native_status}"
+        return NativeInterpreterBoundary(
+            call_state,
+            yield_requested=native_status == NATIVE_DISPATCH_YIELD,
+        )
+
     def step_native_boundary(
         self,
         call_state: InterpreterCall,
@@ -1286,32 +1347,10 @@ class _NativeInterpreterBase:
             return NativeInterpreterBoundary(call_state)
         if call_state._ip == RETURN_SENTINEL_IP:
             return NativeInterpreterBoundary(self._finish_native_frame(call_state))
-
-        while True:
-            native_status = self.run_native_dispatch(call_state)
-            if native_status == NATIVE_DISPATCH_RUNTIME_API_BOUNDARY:
-                host_call = self.resolve_native_api_boundary(call_state)
-                if host_call or call_state.finished or call_state._ip == RETURN_SENTINEL_IP:
-                    return NativeInterpreterBoundary(call_state)
-                continue
-            break
-
-        if native_status == 1:
-            call_state._ip = RETURN_SENTINEL_IP
-        elif native_status == 2:
-            assert call_state.finished and call_state.trap is not None
-        elif native_status == NATIVE_DISPATCH_YIELD:
-            call_state.context.loop_jump_count = 0
-        elif native_status == NATIVE_DISPATCH_DEBUG_STOP:
-            # A statically composed debugger has stopped native execution.
-            # This is a runtime boundary, not a different instruction driver.
+        native_status = self._run_native_dispatch_loop(call_state)
+        if native_status is None:
             return NativeInterpreterBoundary(call_state)
-        else:
-            assert False, f"unexpected C++ interpreter status: {native_status}"
-        return NativeInterpreterBoundary(
-            call_state,
-            yield_requested=native_status == NATIVE_DISPATCH_YIELD,
-        )
+        return self._finalize_native_boundary(call_state, native_status)
 
     def resolve_native_api_boundary(self, call_state: InterpreterCall) -> bool:
         """Run the Runtime API operation that stopped native dispatch."""
@@ -1556,8 +1595,7 @@ class _NativeInterpreterBase:
             self._abort_call(call_state, Trap(TrapCode(native_trap)), native_ip)
         return native_status
 
-    def _try_native_step_to_boundary(self, call_state: InterpreterCall) -> bool:
-        """Use native handlers up to the current block's next JIT boundary."""
+    def _can_native_step_to_boundary(self, call_state: InterpreterCall) -> bool:
         frame = call_state._frame
         locals_arr = call_state._locals
         if frame is None or locals_arr is None or self.debugger is not None:
@@ -1566,11 +1604,53 @@ class _NativeInterpreterBase:
             return False
         if frame.boundary_next_pc is None and frame.boundary_loops_to is None:
             return False
-
         pc = call_state.current_pc()
-        if pc == frame.boundary_next_pc or pc == frame.boundary_loops_to:
-            return False
+        return pc != frame.boundary_next_pc and pc != frame.boundary_loops_to
 
+    def _sync_after_native_step(
+        self,
+        call_state: InterpreterCall,
+        frame: CallFrame,
+        native_status: int,
+        native_ip: int,
+        native_size: int,
+    ) -> None:
+        context = call_state.context
+        frame.values.set_size(native_size)
+        context.ip = native_ip
+        context.call_frame_stack.sync_from_native(context, self._env)
+        if context.call_frame_stack:
+            active = context.call_frame_stack[-1]
+            call_state.func_index = active.func_index
+            call_state._frame = active
+            call_state._locals = active.locals
+            if native_status == 3 and native_ip >= len(active.code):
+                native_ip = RETURN_SENTINEL_IP
+            call_state._ip = native_ip
+
+    def _handle_native_step_status(
+        self, call_state: InterpreterCall, native_status: int, native_ip: int, native_trap: int
+    ) -> bool:
+        if native_status == 3:
+            return True
+        if native_status == 1:
+            call_state._ip = RETURN_SENTINEL_IP
+            return False
+        if native_status == 2:
+            self._abort_call(call_state, Trap(TrapCode(native_trap)), native_ip)
+            return True
+        if native_status == NATIVE_DISPATCH_RUNTIME_API_BOUNDARY:
+            self.resolve_native_api_boundary(call_state)
+            return True
+        assert False, f"unexpected native interpreter status: {native_status}"
+
+    def _try_native_step_to_boundary(self, call_state: InterpreterCall) -> bool:
+        """Use native handlers up to the current block's next JIT boundary."""
+        if not self._can_native_step_to_boundary(call_state):
+            return False
+        frame = call_state._frame
+        locals_arr = call_state._locals
+        assert frame is not None and locals_arr is not None
         context = call_state.context
         rel = self._native_rel_cursor(call_state)
         previous_flags = int(context.runtime_flags)
@@ -1596,44 +1676,14 @@ class _NativeInterpreterBase:
                     rel=rel,
                 )
         finally:
-            context.runtime_flags = (
-                previous_flags
-                & ~(
-                    EXECUTION_CONTEXT_FLAG_PENDING_BLOCK_HEAD
-                    | EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
-                )
-            ) | (
-                int(context.runtime_flags)
-                & (
-                    EXECUTION_CONTEXT_FLAG_PENDING_BLOCK_HEAD
-                    | EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
-                )
+            boundary_flags = (
+                EXECUTION_CONTEXT_FLAG_PENDING_BLOCK_HEAD | EXECUTION_CONTEXT_FLAG_REL_CURSOR_READY
             )
-
-        frame.values.set_size(native_size)
-        context.ip = native_ip
-        context.call_frame_stack.sync_from_native(context, self._env)
-        if context.call_frame_stack:
-            active = context.call_frame_stack[-1]
-            call_state.func_index = active.func_index
-            call_state._frame = active
-            call_state._locals = active.locals
-            if native_status == 3 and native_ip >= len(active.code):
-                native_ip = RETURN_SENTINEL_IP
-            call_state._ip = native_ip
-
-        if native_status == 3:
-            return True
-        if native_status == 1:
-            call_state._ip = RETURN_SENTINEL_IP
-            return False
-        if native_status == 2:
-            self._abort_call(call_state, Trap(TrapCode(native_trap)), native_ip)
-            return True
-        if native_status == NATIVE_DISPATCH_RUNTIME_API_BOUNDARY:
-            self.resolve_native_api_boundary(call_state)
-            return True
-        assert False, f"unexpected native interpreter status: {native_status}"
+            context.runtime_flags = (previous_flags & ~boundary_flags) | (
+                int(context.runtime_flags) & boundary_flags
+            )
+        self._sync_after_native_step(call_state, frame, native_status, native_ip, native_size)
+        return self._handle_native_step_status(call_state, native_status, native_ip, native_trap)
 
     def _consume_step_to_boundary_yield(self, call_state: InterpreterCall) -> bool:
         """Reset loop_jump_count and request a yield when step-to-boundary hits threshold."""
@@ -1645,6 +1695,91 @@ class _NativeInterpreterBase:
         context.loop_jump_count = 0
         return True
 
+    @staticmethod
+    def _pop_typed_value(values: NativeValueStack, value_type: int) -> WasmNumber:
+        if value_type == I64:
+            value = values.pop_i64()
+        elif value_type == F32:
+            value = values.pop_f32()
+        elif value_type == F64:
+            value = values.pop_f64()
+        else:
+            value = values.pop_i32()
+        assert value is not None
+        return value
+
+    @staticmethod
+    def _push_typed_value(values: NativeValueStack, value_type: int, value: WasmNumber) -> bool:
+        if value_type == I64:
+            return values.push_i64(int(value))
+        if value_type == F32:
+            return values.push_f32(float(value))
+        if value_type == F64:
+            return values.push_f64(float(value))
+        return values.push_i32(int(value))
+
+    def _step_active_instruction(
+        self,
+        call_state: InterpreterCall,
+        ip: int,
+        frame: CallFrame,
+        locals_arr: _LocalStackWindow,
+        stop_at_boundary: bool,
+    ) -> bool:
+        code = frame.code
+        assert 0 <= ip < len(code)
+        op = code[ip]
+        if op == CALL or op == CALL_INDIRECT:
+            trap = self._enter_or_resolve_call(call_state, op, ip, frame, locals_arr)
+            if trap is not None:
+                self._abort_call(call_state, trap, ip)
+                return True
+            return stop_at_boundary
+        is_boundary = _BASIC_BLOCK_BOUNDARY[op] != 0
+        handler = _HANDLERS[op]
+        assert handler is not None, f"interpreter: unhandled opcode 0x{op:02X}"
+        ctx = call_state.context
+        values = frame.values
+        assert ctx.call_frame_stack and ctx.call_frame_stack[-1] is frame
+        ctx.ip = ip
+        trap = handler(ctx, ctx.ip_ptr, values)
+        if trap is not None:
+            self._abort_call(call_state, trap, ip)
+            return True
+        next_ip = int(ctx.ip)
+        result_frame = ctx.call_frame_stack[-1]
+        assert result_frame is frame
+        call_state._ip = RETURN_SENTINEL_IP if next_ip >= len(code) else next_ip
+        call_state._frame = result_frame
+        call_state._locals = locals_arr
+        if call_state._ip != RETURN_SENTINEL_IP:
+            return is_boundary and stop_at_boundary
+        return stop_at_boundary
+
+    def _finish_step_return(
+        self, call_state: InterpreterCall, frame: CallFrame, stop_at_boundary: bool
+    ) -> bool:
+        ft = self.module.func_type(call_state.func_index)
+        call_state.context.end_call_frame(frame)
+        if not call_state.call_stack:
+            results: StaticVector[WasmNumber] = StaticVector(capacity=4)
+            if ft.results:
+                results.append(self._pop_typed_value(frame.values, ft.results[0]))
+            call_state._set_cont(None)
+            call_state.finished = True
+            call_state.results = results
+            call_state.context.release_workspace()
+            return True
+        suspended_caller = call_state.call_stack.pop_back()
+        assert suspended_caller is not None
+        parent_func_index, parent_cont = suspended_caller
+        p_ip, p_frame, p_locals = parent_cont
+        call_state.func_index = parent_func_index
+        call_state._ip = p_ip
+        call_state._frame = p_frame
+        call_state._locals = p_locals
+        return stop_at_boundary
+
     def _step(self, call_state: InterpreterCall, stop_at_boundary: bool) -> InterpreterCall:
         """Run until a boundary or completion, depending on the driving caller."""
         while True:
@@ -1653,163 +1788,73 @@ class _NativeInterpreterBase:
             locals_arr = call_state._locals
             assert frame is not None and locals_arr is not None
             if ip != RETURN_SENTINEL_IP:
-                code = frame.code
-                assert 0 <= ip < len(code)
-                op = code[ip]
-                if op == CALL or op == CALL_INDIRECT:
-                    trap = self._enter_or_resolve_call(call_state, op, ip, frame, locals_arr)
-                    if trap is not None:
-                        self._abort_call(call_state, trap, ip)
-                        return call_state
-                    if stop_at_boundary:
-                        return call_state
-                    continue
-                is_boundary = _BASIC_BLOCK_BOUNDARY[op] != 0
-                handler = _HANDLERS[op]
-                assert handler is not None, f"interpreter: unhandled opcode 0x{op:02X}"
-                # `context` and `values` are fixed for this frame's whole
-                # lifetime (set once in CallFrame/InterpreterCall.__init__,
-                # never reassigned) -- hoisted so this hottest of all loops
-                # pays the attribute-lookup cost once per instruction
-                # instead of four (context) and three (values) times.
-                ctx = call_state.context
-                values = frame.values
-                assert ctx.call_frame_stack and ctx.call_frame_stack[-1] is frame
-                ctx.ip = ip
-                trap = handler(ctx, ctx.ip_ptr, values)
-                if trap is not None:
-                    self._abort_call(call_state, trap, ip)
+                if self._step_active_instruction(
+                    call_state, ip, frame, locals_arr, stop_at_boundary
+                ):
                     return call_state
-                next_ip = int(ctx.ip)
-                result_frame = ctx.call_frame_stack[-1]
-                assert result_frame is frame
-                result_locals = locals_arr
-                if next_ip >= len(code):
-                    next_ip = RETURN_SENTINEL_IP
-                call_state._ip = next_ip
-                call_state._frame = result_frame
-                call_state._locals = result_locals
                 if call_state._ip != RETURN_SENTINEL_IP:
-                    if is_boundary and stop_at_boundary:
-                        return call_state
                     continue
-                # The explicit return sentinel ends this frame; nested calls
-                # consume it here and restore the suspended caller below.  A
-                # boundary-driven caller gets one observable sentinel step so
-                # RuntimeEngine can perform its top-level completion check.
                 if stop_at_boundary:
                     return call_state
-
-            ft = self.module.func_type(call_state.func_index)
-            call_state.context.end_call_frame(frame)
-            if not call_state.call_stack:
-                results: StaticVector[WasmNumber] = StaticVector(capacity=4)
-                # The Native operand stack contains raw slots only. The
-                # caller's function signature selects the typed read here;
-                # no return type is stored in the result buffer.
-                if ft.results:
-                    result_type = ft.results[0]
-                    if result_type == I64:
-                        result_value = frame.values.pop_i64()
-                    elif result_type == F32:
-                        result_value = frame.values.pop_f32()
-                    elif result_type == F64:
-                        result_value = frame.values.pop_f64()
-                    else:
-                        result_value = frame.values.pop_i32()
-                    assert result_value is not None
-                    results.append(result_value)
-                call_state._set_cont(None)
-                call_state.finished = True
-                call_state.results = results
-                call_state.context.release_workspace()
-                return call_state
-            # Return to the suspended caller frame -- always a mandatory
-            # boundary, so the runtime gets the same chance to check its JIT
-            # trace cache here as it does entering any other frame. The
-            # operand stack is shared across this whole call chain (see
-            # the result -- already sitting on the context-owned operand
-            # stack -- needs no copy:
-            # the caller's own next pop/push simply continues from here.
-            suspended_caller = call_state.call_stack.pop_back()
-            assert suspended_caller is not None
-            parent_func_index, parent_cont = suspended_caller
-            p_ip, p_frame, p_locals = parent_cont
-            call_state.func_index = parent_func_index
-            call_state._ip = p_ip
-            call_state._frame = p_frame
-            call_state._locals = p_locals
-            if stop_at_boundary:
+            if self._finish_step_return(call_state, frame, stop_at_boundary):
                 return call_state
 
-    def _enter_or_resolve_call(
-        self,
-        call_state: InterpreterCall,
-        opcode: int,
-        ip: int,
-        frame: CallFrame,
-        locals_arr: _LocalStackWindow,
-    ) -> Trap | None:
-        """
-        Resolves the callee of a `call`/`call_indirect` directly from bytecode and either invokes a
-        host import synchronously (there is nothing to step through) or
-        pushes this frame onto `call_state.call_stack` and hands control to
-        the callee's freshly-built entry frame.
-        """
+    def _resolve_call_target(
+        self, opcode: int, ip: int, frame: CallFrame
+    ) -> tuple[Trap | None, int, FuncType | None, int]:
         if opcode == CALL:
             callee_func_index, next_ip = decode_unsigned_full(frame.code, ip + 1)
-            callee_ft = self.module.func_type(callee_func_index)
-        else:
-            typeidx, off = decode_unsigned_full(frame.code, ip + 1)
-            tableidx, next_ip = decode_unsigned_full(frame.code, off)
-            table = frame.env.tables[tableidx]
-            table_slot = _to_u32(frame.values.pop_back())
-            if table_slot >= len(table):
-                return Trap(TrapCode.TABLE_INDEX_OUT_OF_BOUNDS, table_slot)
-            callee_func_index = table[table_slot]
-            if callee_func_index is None:
-                return Trap(TrapCode.TABLE_SLOT_UNINITIALIZED, table_slot)
-            expected = self.module.type_at(typeidx)
-            callee_ft = self.module.func_type(callee_func_index)
-            if expected.params != callee_ft.params or expected.results != callee_ft.results:
-                return Trap(TrapCode.INDIRECT_CALL_TYPE_MISMATCH)
+            return None, callee_func_index, self.module.func_type(callee_func_index), next_ip
+        typeidx, off = decode_unsigned_full(frame.code, ip + 1)
+        tableidx, next_ip = decode_unsigned_full(frame.code, off)
+        table = frame.env.tables[tableidx]
+        table_slot = _to_u32(frame.values.pop_back())
+        if table_slot >= len(table):
+            return Trap(TrapCode.TABLE_INDEX_OUT_OF_BOUNDS, table_slot), 0, None, 0
+        callee_func_index = table[table_slot]
+        if callee_func_index is None:
+            return Trap(TrapCode.TABLE_SLOT_UNINITIALIZED, table_slot), 0, None, 0
+        expected = self.module.type_at(typeidx)
+        callee_ft = self.module.func_type(callee_func_index)
+        if expected.params != callee_ft.params or expected.results != callee_ft.results:
+            return Trap(TrapCode.INDIRECT_CALL_TYPE_MISMATCH), 0, None, 0
+        return None, callee_func_index, callee_ft, next_ip
 
-        if self.module.is_import(callee_func_index):
-            call_args: StaticVector[WasmNumber] = StaticVector(capacity=FB_CONF_MAX_VALUE_STACK)
-            popped_args: StaticVector[WasmNumber] = StaticVector(capacity=FB_CONF_MAX_VALUE_STACK)
-            for value_type in reversed(callee_ft.params):
-                if value_type == I64:
-                    value = frame.values.pop_i64()
-                elif value_type == F32:
-                    value = frame.values.pop_f32()
-                elif value_type == F64:
-                    value = frame.values.pop_f64()
-                else:
-                    value = frame.values.pop_i32()
-                assert value is not None
-                popped_args.append(value)
-            for index in range(len(popped_args) - 1, -1, -1):
-                call_args.append(popped_args[index])
-            results = self._env.runtime_api.invoke_import(callee_func_index, call_args)
-            if results is None:
-                return Trap(TrapCode.NO_HOST_HANDLER, callee_func_index)
-            for index, result in enumerate(results):
-                result_type = callee_ft.results[index]
-                if result_type == I64:
-                    pushed = frame.values.push_i64(int(result))
-                elif result_type == F32:
-                    pushed = frame.values.push_f32(float(result))
-                elif result_type == F64:
-                    pushed = frame.values.push_f64(float(result))
-                else:
-                    pushed = frame.values.push_i32(int(result))
-                if not pushed:
-                    return Trap(TrapCode.OPERAND_STACK_CAPACITY)
-            call_state._ip = next_ip
-            call_state._frame = frame
-            call_state._locals = locals_arr
-            return None
+    def _invoke_import_call(
+        self,
+        call_state: InterpreterCall,
+        frame: CallFrame,
+        locals_arr: _LocalStackWindow,
+        callee_func_index: int,
+        callee_ft: FuncType,
+        next_ip: int,
+    ) -> Trap | None:
+        call_args: StaticVector[WasmNumber] = StaticVector(capacity=FB_CONF_MAX_VALUE_STACK)
+        popped_args: StaticVector[WasmNumber] = StaticVector(capacity=FB_CONF_MAX_VALUE_STACK)
+        for value_type in reversed(callee_ft.params):
+            popped_args.append(self._pop_typed_value(frame.values, value_type))
+        for index in range(len(popped_args) - 1, -1, -1):
+            call_args.append(popped_args[index])
+        results = self._env.runtime_api.invoke_import(callee_func_index, call_args)
+        if results is None:
+            return Trap(TrapCode.NO_HOST_HANDLER, callee_func_index)
+        for index, result in enumerate(results):
+            if not self._push_typed_value(frame.values, callee_ft.results[index], result):
+                return Trap(TrapCode.OPERAND_STACK_CAPACITY)
+        call_state._ip = next_ip
+        call_state._frame = frame
+        call_state._locals = locals_arr
+        return None
 
+    def _enter_guest_call(
+        self,
+        call_state: InterpreterCall,
+        frame: CallFrame,
+        locals_arr: _LocalStackWindow,
+        callee_func_index: int,
+        callee_ft: FuncType,
+        next_ip: int,
+    ) -> Trap | None:
         popped_raw_args: StaticVector[int] = StaticVector(capacity=FB_CONF_INTERP_OPSTACK_SIZE // 4)
         for value_type in reversed(callee_ft.params):
             for _ in range(value_slot_width(value_type)):
@@ -1831,6 +1876,32 @@ class _NativeInterpreterBase:
         call_state._frame = callee_frame
         call_state._locals = callee_locals
         return None
+
+    def _enter_or_resolve_call(
+        self,
+        call_state: InterpreterCall,
+        opcode: int,
+        ip: int,
+        frame: CallFrame,
+        locals_arr: _LocalStackWindow,
+    ) -> Trap | None:
+        """
+        Resolves the callee of a `call`/`call_indirect` directly from bytecode and either invokes a
+        host import synchronously (there is nothing to step through) or
+        pushes this frame onto `call_state.call_stack` and hands control to
+        the callee's freshly-built entry frame.
+        """
+        trap, callee_func_index, callee_ft, next_ip = self._resolve_call_target(opcode, ip, frame)
+        if trap is not None:
+            return trap
+        assert callee_ft is not None
+        if self.module.is_import(callee_func_index):
+            return self._invoke_import_call(
+                call_state, frame, locals_arr, callee_func_index, callee_ft, next_ip
+            )
+        return self._enter_guest_call(
+            call_state, frame, locals_arr, callee_func_index, callee_ft, next_ip
+        )
 
 
 class NativeInterpreter(_NativeInterpreterBase):

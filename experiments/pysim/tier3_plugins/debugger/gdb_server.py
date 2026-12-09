@@ -8,7 +8,7 @@ ACK/NACK negotiation, and execution dispatch to GDBRspProtocol.
 from __future__ import annotations
 
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 
 from scheduler import ChannelAction
 from tier2_runtime.interpreter.execution_context import DebugExecutionView
@@ -66,6 +66,62 @@ class GDBServer:
         self._thread.start()
         return port
 
+    def _flush_tx_nonblocking(self, tx_buffer: bytearray) -> None:
+        if tx_buffer and self._client_sock:
+            try:
+                sent = self._client_sock.send(memoryview(tx_buffer))
+                del tx_buffer[:sent]
+            except (BlockingIOError, TimeoutError):
+                pass
+
+    def _recv_nonblocking_chunk(self) -> tuple[bool, str]:
+        assert self._client_sock is not None
+        try:
+            data = self._client_sock.recv(4096)
+        except (BlockingIOError, TimeoutError):
+            return False, ""
+        except OSError:
+            return True, ""
+        if not data:
+            return True, ""
+        return False, data.decode("latin1")
+
+    def _recv_blocking_chunk(self) -> tuple[bool, str]:
+        assert self._client_sock is not None
+        try:
+            data = self._client_sock.recv(4096)
+        except TimeoutError:
+            return False, ""
+        except OSError:
+            return True, ""
+        if not data:
+            return True, ""
+        return False, data.decode("latin1")
+
+    def _dispatch_rx_buffer(
+        self,
+        buffer: str,
+        current_pc: int,
+        ctx: DebugExecutionView,
+        blocks: Mapping[int, BasicBlock] | None,
+        send_fn: Callable[[bytes], None],
+    ) -> tuple[str, int]:
+        while buffer.find("$") >= 0 and buffer.find("#") >= 0:
+            dollar_idx = buffer.index("$")
+            hash_idx = buffer.find("#", dollar_idx)
+            if hash_idx == -1 or len(buffer) < hash_idx + 3:
+                break
+            packet_str = buffer[dollar_idx : hash_idx + 3]
+            buffer = buffer[hash_idx + 3 :]
+            if not self.rsp.is_valid_packet(packet_str):
+                send_fn(b"-")
+                continue
+            send_fn(b"+")
+            response, current_pc = self.rsp.handle_packet(packet_str, current_pc, ctx, blocks)
+            if response:
+                send_fn(response.encode("latin1"))
+        return buffer, current_pc
+
     def run_task(
         self, start_pc: int, ctx: DebugExecutionView, blocks: Mapping[int, BasicBlock] | None
     ) -> Generator[tuple[ChannelAction, None], None, None]:
@@ -79,17 +135,7 @@ class GDBServer:
         current_pc = start_pc
         buffer = ""
         tx_buffer = bytearray()
-
-        def _try_flush_tx() -> None:
-            if tx_buffer and self._client_sock:
-                try:
-                    n = self._client_sock.send(memoryview(tx_buffer))
-                    del tx_buffer[:n]
-                except (BlockingIOError, TimeoutError):
-                    pass
-
         try:
-            # 1. Accept client non-blockingly
             while self._running and self._client_sock is None:
                 client = self.transport.accept()
                 if client is not None:
@@ -99,45 +145,16 @@ class GDBServer:
                     break
                 yield (ChannelAction.YIELD, None)
 
-            # 2. Main packet dispatch loop
             while self._running and self._client_sock is not None:
-                # Flush any pending outgoing bytes first
-                _try_flush_tx()
-
-                try:
-                    data = self._client_sock.recv(4096)
-                    if not data:
-                        break
-                    buffer += data.decode("latin1")
-                except (BlockingIOError, TimeoutError):
-                    _try_flush_tx()
-                    yield (ChannelAction.YIELD, None)
-                    continue
-                except OSError:
+                self._flush_tx_nonblocking(tx_buffer)
+                closed, chunk = self._recv_nonblocking_chunk()
+                if closed:
                     break
-
-                # Process all complete packets in buffer
-                while buffer.find("$") >= 0 and buffer.find("#") >= 0:
-                    dollar_idx = buffer.index("$")
-                    hash_idx = buffer.find("#", dollar_idx)
-                    if hash_idx == -1 or len(buffer) < hash_idx + 3:
-                        break
-                    packet_str = buffer[dollar_idx : hash_idx + 3]
-                    buffer = buffer[hash_idx + 3 :]
-                    if not self.rsp.is_valid_packet(packet_str):
-                        tx_buffer.extend(b"-")
-                        continue
-                    # Queue immediate ACK
-                    tx_buffer.extend(b"+")
-                    # Handle packet via GDBRspProtocol
-                    response, current_pc = self.rsp.handle_packet(
-                        packet_str, current_pc, ctx, blocks
+                if chunk:
+                    buffer, current_pc = self._dispatch_rx_buffer(
+                        buffer + chunk, current_pc, ctx, blocks, tx_buffer.extend
                     )
-                    if response:
-                        tx_buffer.extend(response.encode("latin1"))
-
-                # Flush outgoing bytes accumulated from packet processing
-                _try_flush_tx()
+                self._flush_tx_nonblocking(tx_buffer)
                 yield (ChannelAction.YIELD, None)
         finally:
             self.stop()
@@ -152,53 +169,34 @@ class GDBServer:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
 
+    def _accept_blocking(self) -> bool:
+        self.transport.set_nonblocking(False)
+        while self._running:
+            client = self.transport.accept()
+            if client is not None:
+                client.setblocking(True)
+                self._client_sock = client
+                return True
+        return False
+
     def _server_loop(
         self, start_pc: int, ctx: DebugExecutionView, blocks: Mapping[int, BasicBlock] | None
     ) -> None:
         """Accepts a client connection and processes RSP packets until disconnected."""
         try:
-            self.transport.set_nonblocking(False)
-            while self._running:
-                client = self.transport.accept()
-                if client is not None:
-                    client.setblocking(True)
-                    self._client_sock = client
-                    break
-            if not self._running or self._client_sock is None:
+            if not self._accept_blocking():
                 return
             current_pc = start_pc
             self.dbg.attach()
             buffer = ""
             while self._running:
-                try:
-                    data = self._client_sock.recv(4096)
-                    if not data:
-                        break
-                    buffer += data.decode("latin1")
-                except TimeoutError:
-                    continue
-                except OSError:
+                closed, chunk = self._recv_blocking_chunk()
+                if closed:
                     break
-                # Process all complete packets in buffer
-                while buffer.find("$") >= 0 and buffer.find("#") >= 0:
-                    dollar_idx = buffer.index("$")
-                    hash_idx = buffer.find("#", dollar_idx)
-                    if hash_idx == -1 or len(buffer) < hash_idx + 3:
-                        break  # Need more bytes for checksum
-                    packet_str = buffer[dollar_idx : hash_idx + 3]
-                    buffer = buffer[hash_idx + 3 :]
-                    if not self.rsp.is_valid_packet(packet_str):
-                        self._send_all(b"-")
-                        continue
-                    # Send immediate ACK
-                    self._send_all(b"+")
-                    # Handle packet via GDBRspProtocol
-                    response, current_pc = self.rsp.handle_packet(
-                        packet_str, current_pc, ctx, blocks
+                if chunk:
+                    buffer, current_pc = self._dispatch_rx_buffer(
+                        buffer + chunk, current_pc, ctx, blocks, self._send_all
                     )
-                    # Send response packet
-                    if response:
-                        self._send_all(response.encode("latin1"))
         except OSError:
             pass
         finally:

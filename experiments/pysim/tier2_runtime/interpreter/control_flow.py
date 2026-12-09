@@ -598,11 +598,7 @@ class _OpenBlock:
     native_entry: ControlBlockMetadata
 
 
-def build_control_map(
-    code: memoryview,
-    branch_layouts: ReadOnlyFlatMapStorage[int, tuple[tuple[int, int], ...]] | None = None,
-) -> ControlMap:
-    """Build sparse control metadata directly from a loader-owned ROM view."""
+def _count_control_structures(code: memoryview) -> tuple[int, int]:
     block_count = 0
     branch_count = 0
     for instruction in iter_scan_instrs(code):
@@ -614,7 +610,72 @@ def build_control_map(
             or instruction.opcode == BR_TABLE
         ):
             branch_count += 1
+    return block_count, branch_count
 
+
+def _resolve_open_branch_target(
+    open_stack: StaticVector[_OpenBlock | None], depth: int, branch_depth: int
+) -> int:
+    if branch_depth < depth:
+        opener = open_stack[depth - branch_depth - 1]
+        assert opener is not None
+        return opener.start
+    return 0xFFFF_FFFF
+
+
+def _skip_non_control_immediate(code: memoryview, opcode: int, start: int, off: int, n: int) -> int:
+    if opcode == FC_PREFIX:
+        _, off = _decode_fc_instruction(code, off)
+    elif _LEB_UNSIGNED_OPERAND.at(opcode):
+        _, off = decode_unsigned_full(code, off)
+    elif opcode == I32_CONST or opcode == I64_CONST:
+        _, off = decode_signed_full(code, off, bits=64 if opcode == I64_CONST else 32)
+    elif opcode == F32_CONST:
+        require_wasm(off + 4 <= n, "truncated f32.const immediate")
+        off += 4
+    elif opcode == F64_CONST:
+        require_wasm(off + 8 <= n, "truncated f64.const immediate")
+        off += 8
+    elif _MEMARG_OPCODES.at(opcode):
+        _, off = decode_unsigned_full(code, off)
+        _, off = decode_unsigned_full(code, off)
+    elif _MEMORY_INDEX_OPCODES.at(opcode):
+        off += 1  # reserved
+    elif opcode == CALL_INDIRECT:
+        _, off = decode_unsigned_full(code, off)
+        _, off = decode_unsigned_full(code, off)
+    elif not _NO_OPERAND.at(opcode):
+        reject_wasm(
+            f"ERR_WASM_UNSUPPORTED_FEATURE: opcode 0x{opcode:02X} at offset {start} is not supported"
+        )
+    return off
+
+
+def _decode_br_table_openers(
+    code: memoryview, off: int, open_stack: StaticVector[_OpenBlock | None], depth: int
+) -> tuple[int, tuple[int, ...]]:
+    n_labels, off = decode_unsigned_full(code, off)
+    require_wasm(
+        n_labels <= 0xFFFF,
+        "ERR_WASM_UNSUPPORTED_FEATURE: br_table label count exceeds u16",
+    )
+    targets: StaticVector[int] = StaticVector(capacity=n_labels + 1)
+    for _ in range(n_labels + 1):
+        branch_depth, off = decode_unsigned_full(code, off)
+        pushed = targets.push_back(_resolve_open_branch_target(open_stack, depth, branch_depth))
+        assert pushed
+    return off, freeze_sequence(targets)
+
+
+def _scan_control_map_pass(
+    code: memoryview,
+    block_count: int,
+    branch_count: int,
+) -> tuple[
+    StaticVector[tuple[int, ControlBlockMetadata]],
+    StaticVector[tuple[int, tuple[int, ...]]],
+    StaticVector[tuple[int, int]],
+]:
     block_entries: StaticVector[tuple[int, ControlBlockMetadata]] = StaticVector(
         capacity=block_count
     )
@@ -622,10 +683,6 @@ def build_control_map(
         capacity=branch_count
     )
     else_opener_entries: StaticVector[tuple[int, int]] = StaticVector(capacity=block_count)
-    # [opcode, start_offset, else_offset] per still-open BLOCK/LOOP/IF, in a
-    # fixed-size buffer indexed by `depth` (see FB_CONF_MAX_NESTING_DEPTH) --
-    # else_offset is filled in place when this entry's own ELSE is reached,
-    # read back when its own END pops it.
     open_stack: StaticVector[_OpenBlock | None] = StaticVector(capacity=FB_CONF_MAX_NESTING_DEPTH)
     for _ in range(FB_CONF_MAX_NESTING_DEPTH):
         open_stack.append(None)
@@ -637,9 +694,7 @@ def build_control_map(
         start = off
         opcode = code[off]
         off += 1
-        if opcode == FC_PREFIX:
-            _, off = _decode_fc_instruction(code, off)
-        elif _BLOCK_OPENERS.at(opcode):
+        if _BLOCK_OPENERS.at(opcode):
             result_arity, off = _decode_blocktype(code, off)
             assert depth < FB_CONF_MAX_NESTING_DEPTH, (
                 "section-count prevalidation must cap control nesting"
@@ -652,51 +707,13 @@ def build_control_map(
             depth += 1
         elif opcode == BR or opcode == BR_IF:
             branch_depth, off = decode_unsigned_full(code, off)
-            if branch_depth < depth:
-                opener = open_stack[depth - branch_depth - 1]
-                assert opener is not None
-                target_start = opener.start
-            else:
-                target_start = 0xFFFF_FFFF
+            target_start = _resolve_open_branch_target(open_stack, depth, branch_depth)
             if not branch_opener_entries.push_back((start, (target_start,))):
                 assert False, "branch count exceeds code capacity"
-        elif _LEB_UNSIGNED_OPERAND.at(opcode):
-            _, off = decode_unsigned_full(code, off)
-        elif opcode == I32_CONST or opcode == I64_CONST:
-            _, off = decode_signed_full(code, off, bits=64 if opcode == I64_CONST else 32)
-        elif opcode == F32_CONST:
-            require_wasm(off + 4 <= n, "truncated f32.const immediate")
-            off += 4
-        elif opcode == F64_CONST:
-            require_wasm(off + 8 <= n, "truncated f64.const immediate")
-            off += 8
-        elif _MEMARG_OPCODES.at(opcode):
-            _, off = decode_unsigned_full(code, off)
-            _, off = decode_unsigned_full(code, off)
-        elif _MEMORY_INDEX_OPCODES.at(opcode):
-            off += 1  # reserved
         elif opcode == BR_TABLE:
-            n_labels, off = decode_unsigned_full(code, off)
-            require_wasm(
-                n_labels <= 0xFFFF,
-                "ERR_WASM_UNSUPPORTED_FEATURE: br_table label count exceeds u16",
-            )
-            targets: StaticVector[int] = StaticVector(capacity=n_labels + 1)
-            for _ in range(n_labels + 1):
-                branch_depth, off = decode_unsigned_full(code, off)
-                if branch_depth < depth:
-                    opener = open_stack[depth - branch_depth - 1]
-                    assert opener is not None
-                    target_start = opener.start
-                else:
-                    target_start = 0xFFFF_FFFF
-                pushed = targets.push_back(target_start)
-                assert pushed
-            if not branch_opener_entries.push_back((start, freeze_sequence(targets))):
+            off, targets = _decode_br_table_openers(code, off, open_stack, depth)
+            if not branch_opener_entries.push_back((start, targets)):
                 assert False, "branch count exceeds code capacity"
-        elif opcode == CALL_INDIRECT:
-            _, off = decode_unsigned_full(code, off)
-            _, off = decode_unsigned_full(code, off)
         elif opcode == ELSE:
             opener = open_stack[depth - 1]
             assert opener is not None and opener.opcode == IF, "ELSE without matching IF"
@@ -714,15 +731,20 @@ def build_control_map(
                 entry.match_end = start
                 if not block_entries.push_back((opener.start, entry)):
                     assert False, "ERR_WASM_UNSUPPORTED_FEATURE: block count exceeds code capacity"
-        elif _NO_OPERAND.at(opcode):
-            pass
         else:
-            reject_wasm(
-                f"ERR_WASM_UNSUPPORTED_FEATURE: opcode 0x{opcode:02X} at offset {start} is not supported"
-            )
+            off = _skip_non_control_immediate(code, opcode, start, off, n)
 
     assert depth == 0, "unterminated block/loop/if (missing END)"
-    block_storage = ReadOnlyFlatMapStorage.create(block_entries)
+    return block_entries, branch_opener_entries, else_opener_entries
+
+
+def _build_branch_entries(
+    code: memoryview,
+    branch_opener_entries: StaticVector[tuple[int, tuple[int, ...]]],
+    block_storage: ReadOnlyFlatMapStorage[int, ControlBlockMetadata],
+    branch_layouts: ReadOnlyFlatMapStorage[int, tuple[tuple[int, int], ...]] | None,
+    branch_count: int,
+) -> StaticVector[tuple[int, tuple[tuple[int, int, int], ...]]]:
     branch_entries: StaticVector[tuple[int, tuple[tuple[int, int, int], ...]]] = StaticVector(
         capacity=branch_count
     )
@@ -746,12 +768,36 @@ def build_control_map(
             edges.append((target_ip, stack_base, result_words))
         pushed = branch_entries.push_back((source_ip, freeze_sequence(edges)))
         assert pushed
+    return branch_entries
+
+
+def _build_else_targets(
+    else_opener_entries: StaticVector[tuple[int, int]],
+    block_storage: ReadOnlyFlatMapStorage[int, ControlBlockMetadata],
+) -> StaticVector[tuple[int, int]]:
     else_targets: StaticVector[tuple[int, int]] = StaticVector(capacity=len(else_opener_entries))
     for else_ip, opener_start in else_opener_entries:
         opener = block_storage.view().find(opener_start)
         assert opener is not None
         pushed = else_targets.push_back((else_ip, opener.match_end + 1))
         assert pushed
+    return else_targets
+
+
+def build_control_map(
+    code: memoryview,
+    branch_layouts: ReadOnlyFlatMapStorage[int, tuple[tuple[int, int], ...]] | None = None,
+) -> ControlMap:
+    """Build sparse control metadata directly from a loader-owned ROM view."""
+    block_count, branch_count = _count_control_structures(code)
+    block_entries, branch_opener_entries, else_opener_entries = _scan_control_map_pass(
+        code, block_count, branch_count
+    )
+    block_storage = ReadOnlyFlatMapStorage.create(block_entries)
+    branch_entries = _build_branch_entries(
+        code, branch_opener_entries, block_storage, branch_layouts, branch_count
+    )
+    else_targets = _build_else_targets(else_opener_entries, block_storage)
     return ControlMap(
         blocks=block_storage,
         branch_targets=ReadOnlyFlatMapStorage.create(branch_entries),
@@ -759,6 +805,65 @@ def build_control_map(
         block_cache=StaticVector.of((None, None, None, None), capacity=4),
         branch_cache=StaticVector.of((None, None, None, None), capacity=4),
     )
+
+
+def _scan_scalar_or_memory_instr(
+    code: memoryview, opcode: int, start: int, off: int, n: int
+) -> tuple[int, int | None]:
+    if opcode == I32_CONST or opcode == I64_CONST:
+        _, off = decode_signed_full(code, off, bits=64 if opcode == I64_CONST else 32)
+        return off, None
+    if opcode == F32_CONST:
+        return off + 4, None
+    if opcode == F64_CONST:
+        return off + 8, None
+    if _MEMARG_OPCODES.at(opcode):
+        _, off = decode_unsigned_full(code, off)
+        _, off = decode_unsigned_full(code, off)
+        return off, None
+    if _MEMORY_INDEX_OPCODES.at(opcode):
+        require_wasm(off < n, "truncated memory index")
+        reserved = code[off]
+        off += 1
+        require_wasm(reserved == 0, "only memory index 0 is supported")
+        return off, None
+    if not _NO_OPERAND.at(opcode):
+        reject_wasm(
+            f"ERR_WASM_UNSUPPORTED_FEATURE: opcode 0x{opcode:02X} at offset {start} is not supported"
+        )
+    return off, None
+
+
+def _scan_br_table_instr(code: memoryview, off: int) -> tuple[int, int]:
+    n_labels, off = decode_unsigned_full(code, off)
+    require_wasm(
+        n_labels <= 0xFFFF,
+        "ERR_WASM_UNSUPPORTED_FEATURE: br_table label count exceeds u16",
+    )
+    for _ in range(n_labels):
+        _, off = decode_unsigned_full(code, off)
+    operand, off = decode_unsigned_full(code, off)
+    return off, operand
+
+
+def _scan_single_instr(code: memoryview, start: int, n: int) -> Instr:
+    opcode = code[start]
+    off = start + 1
+    operand: int | None = None
+    if opcode == FC_PREFIX:
+        operand, off = _decode_fc_instruction(code, off)
+    elif _BLOCK_OPENERS.at(opcode):
+        _, off = _decode_blocktype(code, off)
+    elif _LEB_UNSIGNED_OPERAND.at(opcode):
+        operand, off = decode_unsigned_full(code, off)
+    elif opcode == BR_TABLE:
+        off, operand = _scan_br_table_instr(code, off)
+    elif opcode == CALL_INDIRECT:
+        operand, off = decode_unsigned_full(code, off)
+        _, off = decode_unsigned_full(code, off)
+    else:
+        off, operand = _scan_scalar_or_memory_instr(code, opcode, start, off, n)
+    return Instr(offset=start, opcode=opcode, end_offset=off, operand=operand)
 
 
 def iter_scan_instrs(code: memoryview, start: int = 0) -> Iterator[Instr]:
@@ -784,56 +889,11 @@ def iter_scan_instrs(code: memoryview, start: int = 0) -> Iterator[Instr]:
     off = start
     n = len(code)
     while off < n:
-        start = off
-        opcode = code[off]
-        off += 1
-        operand = None
-        if opcode == FC_PREFIX:
-            operand, off = _decode_fc_instruction(code, off)
-        elif _BLOCK_OPENERS.at(opcode):
-            _, off = _decode_blocktype(code, off)
-        elif _LEB_UNSIGNED_OPERAND.at(opcode):
-            operand, off = decode_unsigned_full(code, off)
-        elif opcode == I32_CONST or opcode == I64_CONST:
-            _, off = decode_signed_full(
-                code, off, bits=64 if opcode == I64_CONST else 32
-            )  # value unused by block-boundary scanning
-        elif opcode == F32_CONST:
-            off += 4
-        elif opcode == F64_CONST:
-            off += 8
-        elif _MEMARG_OPCODES.at(opcode):
-            _, off = decode_unsigned_full(code, off)  # align, unused
-            _, off = decode_unsigned_full(code, off)  # mem_offset, unused
-        elif _MEMORY_INDEX_OPCODES.at(opcode):
-            require_wasm(off < n, "truncated memory index")
-            reserved = code[off]
-            off += 1
-            require_wasm(reserved == 0, "only memory index 0 is supported")
-        elif opcode == BR_TABLE:
-            n_labels, off = decode_unsigned_full(code, off)
-            require_wasm(
-                n_labels <= 0xFFFF,
-                "ERR_WASM_UNSUPPORTED_FEATURE: br_table label count exceeds u16",
-            )
-            for _ in range(n_labels):
-                _, off = decode_unsigned_full(
-                    code, off
-                )  # label, unused (see wasm_opcodes.BR_TABLE handling)
-            operand, off = decode_unsigned_full(code, off)  # default label
-        elif opcode == CALL_INDIRECT:
-            operand, off = decode_unsigned_full(code, off)  # typeidx
-            _, off = decode_unsigned_full(code, off)  # tableidx (0x00 in the MVP encoding), unused
-        elif _NO_OPERAND.at(opcode):
-            pass
-        else:
-            reject_wasm(
-                f"ERR_WASM_UNSUPPORTED_FEATURE: opcode 0x{opcode:02X} at offset {start} is not supported"
-            )
-
-        if _has_instruction_width_record(opcode):
-            _instruction_width_record_size(off - start)
-        yield Instr(offset=start, opcode=opcode, end_offset=off, operand=operand)
+        instr = _scan_single_instr(code, off, n)
+        if _has_instruction_width_record(instr.opcode):
+            _instruction_width_record_size(instr.end_offset - instr.offset)
+        off = instr.end_offset
+        yield instr
 
 
 def _has_instruction_width_record(opcode: int) -> bool:
@@ -1582,7 +1642,7 @@ def build_interpreter_annotation_pool(
         assert local_index < len(local_layout)
         frame_offset: frame_word_offset_t = local_layout.offset(local_index)
         local_width = local_layout.size_words(local_index)
-        assert frame_offset <= 0x3FFF and local_width in (1, 2)
+        assert frame_offset <= 0x3FFF and (local_width == 1 or local_width == 2)
         packed = frame_offset | ((local_width - 1) << 15) | ((1 if has_rpn else 0) << 14)
         append_u16(packed)
 
@@ -1893,6 +1953,79 @@ def count_basic_blocks(code: memoryview) -> int:
     return count_basic_blocks_and_max_control_depth(code)[0]
 
 
+def _resolve_block_branch_target(
+    ins: Instr,
+    active_openers: StaticVector[Instr | None],
+    active_openers_depth: int,
+    control_map: ControlMap,
+    pc_base: int,
+) -> int | None:
+    if not (
+        opcode_has_attribute(ins.opcode, OpcodeAttribute.BRANCH)
+        and ins.operand is not None
+        and ins.operand < active_openers_depth
+    ):
+        return None
+    target = active_openers[active_openers_depth - 1 - ins.operand]
+    assert target is not None
+    if opcode_has_attribute(target.opcode, OpcodeAttribute.CONTROL_LOOP):
+        return pc_base + target.end_offset
+    match = control_map.block(target.offset)
+    if match is None:
+        return None
+    match_end_ip, _else_offset, _result_arity = match
+    return pc_base + (match_end_ip + 1)
+
+
+def _compute_block_edges(
+    ins: Instr,
+    active_openers: StaticVector[Instr | None],
+    active_openers_depth: int,
+    control_map: ControlMap,
+    pc_base: int,
+    pc: int,
+    branch_target: int | None,
+) -> tuple[int | None, int | None]:
+    if ins.opcode == BR:
+        return branch_target, None
+    if ins.opcode == RETURN:
+        return None, None
+    if ins.opcode == BR_TABLE:
+        return pc, None
+    if ins.opcode == BR_IF:
+        return pc_base + ins.end_offset, branch_target
+    if ins.opcode == IF:
+        then_target = pc_base + ins.end_offset
+        skip_target = then_target
+        match = control_map.block(ins.offset)
+        if match is not None:
+            match_end_ip, else_offset, _result_arity = match
+            skip_target = pc_base + (
+                (else_offset + 1) if else_offset is not None else (match_end_ip + 1)
+            )
+        return skip_target, then_target
+    if ins.opcode == ELSE and active_openers_depth > 0:
+        if_opener = active_openers[active_openers_depth - 1]
+        assert if_opener is not None
+        match = control_map.block(if_opener.offset)
+        next_pc = pc_base + (match[0] + 1) if match is not None else pc_base + ins.end_offset
+        return next_pc, None
+    return pc_base + ins.end_offset, None
+
+
+def _append_or_fill_block(
+    blocks: StaticVector[tuple[int, int | None, int | None, int, int]],
+    pending_call_resume_block: int | None,
+    block: tuple[int, int | None, int | None, int, int],
+) -> int | None:
+    if pending_call_resume_block is not None and blocks[pending_call_resume_block][0] == block[0]:
+        blocks[pending_call_resume_block] = block
+        return None
+    if not blocks.push_back(block):
+        assert False, "basic-block count exceeds its precomputed capacity"
+    return pending_call_resume_block
+
+
 def extract_basic_blocks(
     code: memoryview, control_map: ControlMap, pc_base: int = 0
 ) -> StaticVector[tuple[int, int | None, int | None, int, int]]:
@@ -1915,12 +2048,8 @@ def extract_basic_blocks(
     `wasm_module.BasicBlock` for why this is never precomputed and stored
     here for every block up front.
     """
-    from tier2_runtime.wasm.opcodes import BR, BR_IF, BR_TABLE, ELSE, END, IF, RETURN
-
     code_size = len(code)
-    instr_stream = iter_scan_instrs(code)
-
-    assert 0 <= pc_base <= 0xFFFF_FFFF - len(code)
+    assert 0 <= pc_base <= 0xFFFF_FFFF - code_size
     block_capacity = count_basic_blocks(code)
     blocks: StaticVector[tuple[int, int | None, int | None, int, int]] = StaticVector(
         capacity=block_capacity
@@ -1928,10 +2057,7 @@ def extract_basic_blocks(
     cur_head: int | None = None
     cur_head_offset = 0
     cur_frame_depth = 0
-    cur_span_end = 0  # local offset just past the last body instruction seen
-    # Fixed-size buffer of still-open BLOCK/LOOP/IF instructions, indexed by
-    # active_openers_depth (see FB_CONF_MAX_NESTING_DEPTH) -- never a
-    # dynamically-growing list ({Policy_Memory}).
+    cur_span_end = 0
     active_openers: StaticVector[Instr | None] = StaticVector.of(
         (None,) * FB_CONF_MAX_NESTING_DEPTH,
         capacity=FB_CONF_MAX_NESTING_DEPTH,
@@ -1939,142 +2065,60 @@ def extract_basic_blocks(
     active_openers_depth = 0
     pending_call_resume_block: int | None = None
 
-    for ins in instr_stream:
+    for ins in iter_scan_instrs(code):
         pc = pc_base + ins.offset
         if cur_head is None:
             cur_head = pc
             cur_head_offset = ins.offset
-            # The nesting depth (count of enclosing BLOCK/LOOP/IF frames)
-            # that must be active in the interpreter's frame.frames stack
-            # once execution resumes here -- recorded from this single
-            # linear scan, so it stays correct regardless of whether a
-            # given visit at runtime arrives via interp.step() or a JIT
-            # jump that skipped the frame push/pop entirely.
             cur_frame_depth = active_openers_depth
             cur_span_end = ins.offset
-
         if _BLOCK_OPENERS.at(ins.opcode):
             assert active_openers_depth < FB_CONF_MAX_NESTING_DEPTH, (
                 "section-count prevalidation must cap control nesting"
             )
             active_openers[active_openers_depth] = ins
             active_openers_depth += 1
-
         is_block_boundary = _is_basic_block_boundary(
             ins.opcode, active_openers, active_openers_depth
         )
         if not is_block_boundary or ins.opcode == CALL:
             cur_span_end = ins.end_offset
-
-        # Check if this instruction ends the basic block
         if is_block_boundary:
             if cur_head is not None:
-                branch_target = None
-                if (
-                    opcode_has_attribute(ins.opcode, OpcodeAttribute.BRANCH)
-                    and ins.operand is not None
-                    and ins.operand < active_openers_depth
-                ):
-                    target = active_openers[active_openers_depth - 1 - ins.operand]
-                    assert target is not None
-                    if opcode_has_attribute(target.opcode, OpcodeAttribute.CONTROL_LOOP):
-                        # Backward continuation: br/br_if taken jumps to the
-                        # loop's own start (re-enter the loop body).
-                        branch_target = pc_base + target.end_offset
-                    else:
-                        # Forward exit: br/br_if taken jumps past the block/if's
-                        # matching END (block/if labels resume after, unlike
-                        # loop labels which resume at the top).
-                        match = control_map.block(target.offset)
-                        if match is not None:
-                            match_end_ip, _else_offset, _result_arity = match
-                            branch_target = pc_base + (match_end_ip + 1)
-
-                if ins.opcode == BR:
-                    # Unconditional: the branch target is the block's only
-                    # successor, never a "fallthrough" past this instruction.
-                    next_pc = branch_target
-                    loops_to = None
-                elif ins.opcode == RETURN:
-                    next_pc = None
-                    loops_to = None
-                elif ins.opcode == BR_TABLE:
-                    # BR_TABLE has a runtime-selected target and is not part
-                    # of a JIT basic-block body. A preceding trace must stop
-                    # at this opcode so the interpreter can resolve its table.
-                    next_pc = pc
-                    loops_to = None
-                elif ins.opcode == BR_IF:
-                    # The false edge enters the first structural instruction
-                    # after br_if. Keep its head in the block index so its END
-                    # handlers can pop the active frames before the later
-                    # post-control successor is reached.
-                    next_pc = pc_base + ins.end_offset
-                    loops_to = branch_target
-                elif ins.opcode == IF:
-                    # Conditional entry: the just-computed condition decides
-                    # between the then-body (right after this IF) and the
-                    # else-body / past-END (condition false, then-body
-                    # skipped entirely) -- reuses the same cond!=0 -> loops_to
-                    # / cond==0 -> next_pc contract as BR_IF.
-                    then_target = pc_base + ins.end_offset
-                    skip_target = then_target
-                    match = control_map.block(ins.offset)
-                    if match is not None:
-                        match_end_ip, else_offset, _result_arity = match
-                        skip_target = pc_base + (
-                            (else_offset + 1) if else_offset is not None else (match_end_ip + 1)
-                        )
-                    next_pc = skip_target
-                    loops_to = then_target
-                elif ins.opcode == ELSE and active_openers_depth > 0:
-                    # Finished running the then-body: never fall into the
-                    # else-body behind it -- skip straight past the matching
-                    # END.
-                    if_opener = active_openers[active_openers_depth - 1]
-                    assert if_opener is not None
-                    match = control_map.block(if_opener.offset)
-                    next_pc = (
-                        pc_base + (match[0] + 1) if match is not None else pc_base + ins.end_offset
-                    )
-                    loops_to = None
-                else:
-                    next_pc = pc_base + ins.end_offset
-                    loops_to = branch_target if ins.opcode == BR_IF else None
-
-                byte_span = cur_span_end - cur_head_offset
-                block = (cur_head, next_pc, loops_to, cur_frame_depth, byte_span)
-                if (
-                    pending_call_resume_block is not None
-                    and blocks[pending_call_resume_block][0] == cur_head
-                ):
-                    blocks[pending_call_resume_block] = block
-                    pending_call_resume_block = None
-                elif not blocks.push_back(block):
-                    assert False, "basic-block count exceeds its precomputed capacity"
-
+                branch_target = _resolve_block_branch_target(
+                    ins, active_openers, active_openers_depth, control_map, pc_base
+                )
+                next_pc, loops_to = _compute_block_edges(
+                    ins,
+                    active_openers,
+                    active_openers_depth,
+                    control_map,
+                    pc_base,
+                    pc,
+                    branch_target,
+                )
+                block = (
+                    cur_head,
+                    next_pc,
+                    loops_to,
+                    cur_frame_depth,
+                    cur_span_end - cur_head_offset,
+                )
+                pending_call_resume_block = _append_or_fill_block(
+                    blocks, pending_call_resume_block, block
+                )
             cur_head = None
-
-            if ins.opcode == CALL or ins.opcode == CALL_INDIRECT:
-                if ins.end_offset < code_size:
-                    resume_head = pc_base + ins.end_offset
-                    if not blocks.push_back((resume_head, None, None, active_openers_depth, 0)):
-                        assert False, "basic-block count exceeds its precomputed capacity"
-                    pending_call_resume_block = len(blocks) - 1
-
+            if (ins.opcode == CALL or ins.opcode == CALL_INDIRECT) and ins.end_offset < code_size:
+                resume_head = pc_base + ins.end_offset
+                if not blocks.push_back((resume_head, None, None, active_openers_depth, 0)):
+                    assert False, "basic-block count exceeds its precomputed capacity"
+                pending_call_resume_block = len(blocks) - 1
         if ins.opcode == END and active_openers_depth > 0:
             active_openers_depth -= 1
             active_openers[active_openers_depth] = None
 
     if cur_head is not None:
-        byte_span = cur_span_end - cur_head_offset
-        block = (cur_head, None, None, cur_frame_depth, byte_span)
-        if (
-            pending_call_resume_block is not None
-            and blocks[pending_call_resume_block][0] == cur_head
-        ):
-            blocks[pending_call_resume_block] = block
-        elif not blocks.push_back(block):
-            assert False, "basic-block count exceeds its precomputed capacity"
+        block = (cur_head, None, None, cur_frame_depth, cur_span_end - cur_head_offset)
+        _append_or_fill_block(blocks, pending_call_resume_block, block)
     assert len(blocks) == block_capacity
     return blocks

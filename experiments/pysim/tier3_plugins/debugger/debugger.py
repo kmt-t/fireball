@@ -328,6 +328,144 @@ class GDBRspProtocol:
     def format_packet(cls, payload: str) -> str:
         return f"${payload}#{cls.calculate_checksum(payload)}"
 
+    def _handle_write_all_regs(
+        self, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        if len(args) != 20 * 8:
+            return self.format_packet("E01"), current_pc
+        regs: StaticVector[int] = StaticVector(capacity=20)
+        for i in range(0, len(args), 8):
+            value = _parse_gdb_register(args[i : i + 8])
+            if value is None:
+                return self.format_packet("E01"), current_pc
+            regs.append(value)
+        new_pc = self.dbg.write_virtual_registers(regs, ctx)
+        if new_pc is None:
+            return self.format_packet("E01"), current_pc
+        return self.format_packet("OK"), new_pc
+
+    def _handle_read_reg(
+        self, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        register = _parse_hex(args)
+        if register is None or not 0 <= register < 20:
+            return self.format_packet("E01"), current_pc
+        value = self.dbg.read_virtual_registers(current_pc, ctx)[register]
+        return self.format_packet(_format_gdb_register(value)), current_pc
+
+    def _handle_write_reg(
+        self, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        if args.count("=") != 1:
+            return self.format_packet("E01"), current_pc
+        register_text, _, value_text = args.partition("=")
+        register = _parse_hex(register_text)
+        value = _parse_gdb_register(value_text)
+        if register is None or value is None or not 0 <= register < 20:
+            return self.format_packet("E01"), current_pc
+        regs = self.dbg.read_virtual_registers(current_pc, ctx)
+        regs[register] = value
+        new_pc = self.dbg.write_virtual_registers(regs, ctx)
+        if new_pc is None:
+            return self.format_packet("E01"), current_pc
+        return self.format_packet("OK"), new_pc
+
+    def _handle_read_mem(
+        self, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        parts = args.split(",")
+        if len(parts) != 2:
+            return self.format_packet("E01"), current_pc
+        addr = _parse_hex(parts[0])
+        length = _parse_hex(parts[1])
+        if addr is None or length is None or ctx.memory is None:
+            return self.format_packet("E01"), current_pc
+        if addr + length > len(ctx.memory):
+            return self.format_packet("E01"), current_pc
+        mem_bytes = bytes(ctx.memory[addr : addr + length])
+        return self.format_packet(mem_bytes.hex()), current_pc
+
+    def _handle_write_mem(
+        self, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        if args.count(":") != 1:
+            return self.format_packet("E01"), current_pc
+        header, _, hex_data = args.partition(":")
+        parts = header.split(",")
+        if len(parts) != 2:
+            return self.format_packet("E01"), current_pc
+        addr = _parse_hex(parts[0])
+        length = _parse_hex(parts[1])
+        data = _parse_hex_bytes(hex_data)
+        if addr is None or length is None or data is None or ctx.memory is None:
+            return self.format_packet("E01"), current_pc
+        if addr + len(data) > len(ctx.memory) or len(data) != length:
+            return self.format_packet("E01"), current_pc
+        ctx.memory[addr : addr + length] = data
+        return self.format_packet("OK"), current_pc
+
+    def _handle_breakpoint(self, insert: bool, args: str, current_pc: int) -> tuple[str, int]:
+        parts = args.split(",")
+        if len(parts) != 3 or parts[0] != "0":
+            return self.format_packet("E01"), current_pc
+        addr = _parse_hex(parts[1])
+        kind = _parse_hex(parts[2])
+        if addr is None or addr > 0xFFFF_FFFF or kind is None or kind > 0xFFFF_FFFF:
+            return self.format_packet("E01"), current_pc
+        if insert:
+            if not self.dbg.add_breakpoint(addr):
+                return self.format_packet("E01"), current_pc
+        else:
+            self.dbg.remove_breakpoint(addr)
+        return self.format_packet("OK"), current_pc
+
+    def _handle_resume(
+        self, single_step: bool, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int]:
+        engine = self.dbg.require_execution_engine()
+        self.dbg.halted = False
+        next_pc = engine.resume(current_pc, ctx, single_step=single_step)
+        self.dbg.verify_assertions(ctx.memory)
+        self.dbg.halted = True
+        if next_pc is None:
+            return self.format_packet("W00"), 0
+        self.dbg.stop_signal = 5
+        return self.format_packet("S05"), next_pc
+
+    def _dispatch_state_packet(
+        self, cmd: str, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int] | None:
+        if cmd == "?":
+            return self.format_packet(f"S{self.dbg.stop_signal:02x}"), current_pc
+        if cmd == "g":
+            regs = self.dbg.read_virtual_registers(current_pc, ctx)
+            hex_payload = "".join(_format_gdb_register(value) for value in regs)
+            return self.format_packet(hex_payload), current_pc
+        if cmd == "G":
+            return self._handle_write_all_regs(args, current_pc, ctx)
+        if cmd == "p":
+            return self._handle_read_reg(args, current_pc, ctx)
+        if cmd == "P":
+            return self._handle_write_reg(args, current_pc, ctx)
+        if cmd == "m":
+            return self._handle_read_mem(args, current_pc, ctx)
+        if cmd == "M":
+            return self._handle_write_mem(args, current_pc, ctx)
+        return None
+
+    def _dispatch_control_packet(
+        self, cmd: str, args: str, current_pc: int, ctx: DebugExecutionView
+    ) -> tuple[str, int] | None:
+        if cmd == "Z" and args.startswith("0,"):
+            return self._handle_breakpoint(True, args, current_pc)
+        if cmd == "z" and args.startswith("0,"):
+            return self._handle_breakpoint(False, args, current_pc)
+        if cmd == "q" and args.startswith("Supported"):
+            return self.format_packet(f"PacketSize={FB_CONF_DEBUG_PACKET_SIZE}"), current_pc
+        if cmd == "s" or cmd == "c":
+            return self._handle_resume(cmd == "s", current_pc, ctx)
+        return None
+
     def handle_packet(
         self,
         packet: str,
@@ -336,129 +474,19 @@ class GDBRspProtocol:
         blocks: Mapping[int, BasicBlock] | None,
     ) -> tuple[str, int]:
         """Handles an RSP packet payload and returns (response_packet, new_pc)."""
-        # Strip framing if present
-        raw = packet.strip()
-        raw = raw.removeprefix("$")
-
+        raw = packet.strip().removeprefix("$")
         if raw.find("#") >= 0:
             raw = raw.split("#")[0]
-
         if not raw:
             return self.format_packet(""), current_pc
         cmd = raw[0]
         args = raw[1:]
-        # ? - Query Halt Reason
-        if cmd == "?":
-            return self.format_packet(f"S{self.dbg.stop_signal:02x}"), current_pc
-        # g - Read All Registers
-        elif cmd == "g":
-            regs = self.dbg.read_virtual_registers(current_pc, ctx)
-            hex_payload = "".join(_format_gdb_register(value) for value in regs)
-            return self.format_packet(hex_payload), current_pc
-        # G - Write All Registers
-        elif cmd == "G":
-            if len(args) != 20 * 8:
-                return self.format_packet("E01"), current_pc
-            regs: StaticVector[int] = StaticVector(capacity=20)
-            for i in range(0, len(args), 8):
-                value = _parse_gdb_register(args[i : i + 8])
-                if value is None:
-                    return self.format_packet("E01"), current_pc
-                regs.append(value)
-            new_pc = self.dbg.write_virtual_registers(regs, ctx)
-            if new_pc is None:
-                return self.format_packet("E01"), current_pc
-            return self.format_packet("OK"), new_pc
-        # p - Read one register
-        elif cmd == "p":
-            register = _parse_hex(args)
-            if register is None or not 0 <= register < 20:
-                return self.format_packet("E01"), current_pc
-            value = self.dbg.read_virtual_registers(current_pc, ctx)[register]
-            return self.format_packet(_format_gdb_register(value)), current_pc
-        # P - Write one register
-        elif cmd == "P":
-            if args.count("=") != 1:
-                return self.format_packet("E01"), current_pc
-            register_text, _, value_text = args.partition("=")
-            register = _parse_hex(register_text)
-            value = _parse_gdb_register(value_text)
-            if register is None or value is None or not 0 <= register < 20:
-                return self.format_packet("E01"), current_pc
-            regs = self.dbg.read_virtual_registers(current_pc, ctx)
-            regs[register] = value
-            new_pc = self.dbg.write_virtual_registers(regs, ctx)
-            if new_pc is None:
-                return self.format_packet("E01"), current_pc
-            return self.format_packet("OK"), new_pc
-        # m addr,len - Read Memory
-        elif cmd == "m":
-            parts = args.split(",")
-            if len(parts) != 2:
-                return self.format_packet("E01"), current_pc
-            addr = _parse_hex(parts[0])
-            length = _parse_hex(parts[1])
-            if addr is None or length is None or ctx.memory is None:
-                return self.format_packet("E01"), current_pc
-            if addr + length > len(ctx.memory):
-                return self.format_packet("E01"), current_pc
-            mem_bytes = bytes(ctx.memory[addr : addr + length])
-            return self.format_packet(mem_bytes.hex()), current_pc
-        # M addr,len:XX... - Write Guest Memory
-        elif cmd == "M":
-            if args.count(":") != 1:
-                return self.format_packet("E01"), current_pc
-            header, _, hex_data = args.partition(":")
-            parts = header.split(",")
-            if len(parts) != 2:
-                return self.format_packet("E01"), current_pc
-            addr = _parse_hex(parts[0])
-            length = _parse_hex(parts[1])
-            data = _parse_hex_bytes(hex_data)
-            if addr is None or length is None or data is None or ctx.memory is None:
-                return self.format_packet("E01"), current_pc
-            if addr + len(data) > len(ctx.memory) or len(data) != length:
-                return self.format_packet("E01"), current_pc
-            ctx.memory[addr : addr + length] = data
-            return self.format_packet("OK"), current_pc
-        # Z0,addr,kind - Insert Breakpoint
-        elif cmd == "Z" and args.startswith("0,"):
-            parts = args.split(",")
-            if len(parts) != 3 or parts[0] != "0":
-                return self.format_packet("E01"), current_pc
-            addr = _parse_hex(parts[1])
-            kind = _parse_hex(parts[2])
-            if addr is None or addr > 0xFFFF_FFFF or kind is None or kind > 0xFFFF_FFFF:
-                return self.format_packet("E01"), current_pc
-            if not self.dbg.add_breakpoint(addr):
-                return self.format_packet("E01"), current_pc
-            return self.format_packet("OK"), current_pc
-        # z0,addr,kind - Remove Breakpoint
-        elif cmd == "z" and args.startswith("0,"):
-            parts = args.split(",")
-            if len(parts) != 3 or parts[0] != "0":
-                return self.format_packet("E01"), current_pc
-            addr = _parse_hex(parts[1])
-            kind = _parse_hex(parts[2])
-            if addr is None or addr > 0xFFFF_FFFF or kind is None or kind > 0xFFFF_FFFF:
-                return self.format_packet("E01"), current_pc
-            self.dbg.remove_breakpoint(addr)
-            return self.format_packet("OK"), current_pc
-        # qSupported - advertise only capabilities implemented by this server.
-        elif cmd == "q" and args.startswith("Supported"):
-            return self.format_packet(f"PacketSize={FB_CONF_DEBUG_PACKET_SIZE}"), current_pc
-        # ExecutionControl arms the selected native hooks and resumes the same driver.
-        elif cmd == "s" or cmd == "c":
-            engine = self.dbg.require_execution_engine()
-            self.dbg.halted = False
-            next_pc = engine.resume(current_pc, ctx, single_step=cmd == "s")
-            self.dbg.verify_assertions(ctx.memory)
-            self.dbg.halted = True
-            if next_pc is None:
-                return self.format_packet("W00"), 0
-            self.dbg.stop_signal = 5
-            return self.format_packet("S05"), next_pc
-        # Unknown / Unsupported command
+        result = self._dispatch_state_packet(cmd, args, current_pc, ctx)
+        if result is not None:
+            return result
+        result = self._dispatch_control_packet(cmd, args, current_pc, ctx)
+        if result is not None:
+            return result
         return self.format_packet(""), current_pc
 
 

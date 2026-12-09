@@ -742,6 +742,88 @@ class _StackTypeAnalysisState:
 _StackAnalysisHandler = Callable[[_StackTypeAnalysisState, int, int, int], None]
 
 
+def _analyze_control_opener(state: _StackTypeAnalysisState, opcode: int, offset: int) -> None:
+    assert len(state.controls) - 1 < FB_CONF_MAX_NESTING_DEPTH, (
+        "section-count prevalidation must cap control nesting"
+    )
+    if opcode == op.IF:
+        state.pop(I32)
+    blocktype = state.code[offset + 1]
+    require_wasm(
+        blocktype == 0x40
+        or blocktype == I32
+        or blocktype == I64
+        or (blocktype == F32 or blocktype == F64),
+        "invalid MVP block type",
+    )
+    result_type = None if blocktype == 0x40 else blocktype
+    frame = _AnalysisControlFrame(
+        len(state.values),
+        result_type,
+        None if opcode == op.LOOP else result_type,
+        opcode,
+        False,
+        state.stack_words,
+    )
+    state.controls.append(frame)
+
+
+def _analyze_control_else(state: _StackTypeAnalysisState) -> None:
+    frame = state.controls[-1]
+    require_wasm(frame.opcode == op.IF and not frame.else_seen, "unexpected ELSE")
+    state.finish_arm(frame)
+    frame.else_seen = True
+    frame.unreachable = frame.parent_unreachable
+
+
+def _analyze_control_end(state: _StackTypeAnalysisState) -> None:
+    require_wasm(bool(state.controls), "unexpected END")
+    frame = state.controls[-1]
+    require_wasm(
+        frame.opcode != op.IF or frame.result_type is None or frame.else_seen,
+        "result-producing IF requires ELSE",
+    )
+    state.finish_arm(frame)
+    state.controls.pop_back()
+    if not state.controls:
+        state.ended = True
+    elif frame.result_type is not None:
+        state.push(frame.result_type)
+
+
+def _analyze_control_br(
+    state: _StackTypeAnalysisState, opcode: int, offset: int, operand: int
+) -> None:
+    state.record_branch_layouts(offset, (operand,))
+    if opcode == op.BR_IF:
+        state.pop(I32)
+    label_type = state.pop_label(operand)
+    if label_type is not None:
+        state.pop(label_type)
+        if opcode == op.BR_IF:
+            state.push(label_type)
+    if opcode == op.BR:
+        state.mark_unreachable()
+
+
+def _analyze_control_br_table(state: _StackTypeAnalysisState, offset: int, operand: int) -> None:
+    state.pop(I32)
+    label_count, cursor = decode_unsigned_full(state.code, offset + 1)
+    default_depth = operand
+    depths: StaticVector[int] = StaticVector(capacity=label_count + 1)
+    default_type = state.pop_label(default_depth)
+    for _ in range(label_count):
+        depth, cursor = decode_unsigned_full(state.code, cursor)
+        depths.append(depth)
+        label_type = state.pop_label(depth)
+        require_wasm(label_type == default_type, "br_table label types differ")
+    depths.append(default_depth)
+    state.record_branch_layouts(offset, freeze_sequence(depths))
+    if default_type is not None:
+        state.pop(default_type)
+    state.mark_unreachable()
+
+
 def _analyze_control(
     state: _StackTypeAnalysisState, opcode: int, offset: int, operand: int
 ) -> None:
@@ -749,82 +831,19 @@ def _analyze_control(
         state.mark_unreachable()
         return
     if opcode == op.BLOCK or opcode == op.LOOP or opcode == op.IF:
-        assert len(state.controls) - 1 < FB_CONF_MAX_NESTING_DEPTH, (
-            "section-count prevalidation must cap control nesting"
-        )
-        if opcode == op.IF:
-            state.pop(I32)
-        blocktype = state.code[offset + 1]
-        require_wasm(
-            blocktype == 0x40
-            or blocktype == I32
-            or blocktype == I64
-            or (blocktype == F32 or blocktype == F64),
-            "invalid MVP block type",
-        )
-        result_type = None if blocktype == 0x40 else blocktype
-        frame = _AnalysisControlFrame(
-            len(state.values),
-            result_type,
-            None if opcode == op.LOOP else result_type,
-            opcode,
-            False,
-            state.stack_words,
-        )
-        state.controls.append(frame)
+        _analyze_control_opener(state, opcode, offset)
         return
     if opcode == op.ELSE:
-        frame = state.controls[-1]
-        require_wasm(frame.opcode == op.IF and not frame.else_seen, "unexpected ELSE")
-        state.finish_arm(frame)
-        frame.else_seen = True
-        frame.unreachable = frame.parent_unreachable
+        _analyze_control_else(state)
         return
     if opcode == op.END:
-        require_wasm(bool(state.controls), "unexpected END")
-        frame = state.controls[-1]
-        require_wasm(
-            frame.opcode != op.IF or frame.result_type is None or frame.else_seen,
-            "result-producing IF requires ELSE",
-        )
-        state.finish_arm(frame)
-        state.controls.pop_back()
-        if not state.controls:
-            state.ended = True
-        elif frame.result_type is not None:
-            state.push(frame.result_type)
+        _analyze_control_end(state)
         return
-    if opcode == op.BR_IF:
-        state.record_branch_layouts(offset, (operand,))
-        state.pop(I32)
-        label_type = state.pop_label(operand)
-        if label_type is not None:
-            state.pop(label_type)
-            state.push(label_type)
-        return
-    if opcode == op.BR:
-        state.record_branch_layouts(offset, (operand,))
-        label_type = state.pop_label(operand)
-        if label_type is not None:
-            state.pop(label_type)
-        state.mark_unreachable()
+    if opcode == op.BR_IF or opcode == op.BR:
+        _analyze_control_br(state, opcode, offset, operand)
         return
     if opcode == op.BR_TABLE:
-        state.pop(I32)
-        label_count, cursor = decode_unsigned_full(state.code, offset + 1)
-        default_depth = operand
-        depths: StaticVector[int] = StaticVector(capacity=label_count + 1)
-        default_type = state.pop_label(default_depth)
-        for _ in range(label_count):
-            depth, cursor = decode_unsigned_full(state.code, cursor)
-            depths.append(depth)
-            label_type = state.pop_label(depth)
-            require_wasm(label_type == default_type, "br_table label types differ")
-        depths.append(default_depth)
-        state.record_branch_layouts(offset, freeze_sequence(depths))
-        if default_type is not None:
-            state.pop(default_type)
-        state.mark_unreachable()
+        _analyze_control_br_table(state, offset, operand)
         return
     assert opcode == op.RETURN
     result_type = state.controls[0].label_type
@@ -911,41 +930,51 @@ def _analyze_constants(
     state.push(value_type)
 
 
+def _build_memory_alignment_table() -> SequenceView[int]:
+    """Build immutable natural-alignment lookup table for load/store opcodes."""
+    alignments = StaticVector[int](capacity=256)
+    for _ in range(256):
+        alignments.append(-1)
+    for opcode in (
+        op.I32_LOAD8_S,
+        op.I32_LOAD8_U,
+        op.I64_LOAD8_S,
+        op.I64_LOAD8_U,
+        op.I32_STORE8,
+        op.I64_STORE8,
+    ):
+        alignments[opcode] = 0
+    for opcode in (
+        op.I32_LOAD16_S,
+        op.I32_LOAD16_U,
+        op.I64_LOAD16_S,
+        op.I64_LOAD16_U,
+        op.I32_STORE16,
+        op.I64_STORE16,
+    ):
+        alignments[opcode] = 1
+    for opcode in (
+        op.I32_LOAD,
+        op.F32_LOAD,
+        op.I32_STORE,
+        op.F32_STORE,
+        op.I64_LOAD32_S,
+        op.I64_LOAD32_U,
+        op.I64_STORE32,
+    ):
+        alignments[opcode] = 2
+    for opcode in (op.I64_LOAD, op.F64_LOAD, op.I64_STORE, op.F64_STORE):
+        alignments[opcode] = 3
+    return freeze_sequence(alignments)
+
+
+_MEMORY_ALIGNMENTS = _build_memory_alignment_table()
+
+
 def _memory_alignment_exponent(opcode: int) -> int:
-    if (
-        opcode == op.I32_LOAD
-        or opcode == op.F32_LOAD
-        or opcode == op.I32_STORE
-        or opcode == op.F32_STORE
-    ):
-        return 2
-    if (
-        opcode == op.I64_LOAD
-        or opcode == op.F64_LOAD
-        or opcode == op.I64_STORE
-        or opcode == op.F64_STORE
-    ):
-        return 3
-    if (
-        opcode == op.I32_LOAD8_S
-        or opcode == op.I32_LOAD8_U
-        or opcode == op.I64_LOAD8_S
-        or opcode == op.I64_LOAD8_U
-        or opcode == op.I32_STORE8
-        or opcode == op.I64_STORE8
-    ):
-        return 0
-    if (
-        opcode == op.I32_LOAD16_S
-        or opcode == op.I32_LOAD16_U
-        or opcode == op.I64_LOAD16_S
-        or opcode == op.I64_LOAD16_U
-        or opcode == op.I32_STORE16
-        or opcode == op.I64_STORE16
-    ):
-        return 1
-    assert opcode == op.I64_LOAD32_S or opcode == op.I64_LOAD32_U or opcode == op.I64_STORE32
-    return 2
+    alignment = _MEMORY_ALIGNMENTS[opcode]
+    assert alignment >= 0
+    return alignment
 
 
 def _validate_memory_alignment(state: _StackTypeAnalysisState, opcode: int, offset: int) -> None:
@@ -1139,53 +1168,53 @@ def _analyze_f64_binary(
     state.push(F64)
 
 
+def _build_conversion_types() -> SequenceView[tuple[int, int] | None]:
+    """Build immutable (source_type, result_type) lookup table for conversions."""
+    pairs = StaticVector[tuple[int, int] | None](capacity=256)
+    for _ in range(256):
+        pairs.append(None)
+    entries = (
+        (op.I32_WRAP_I64, I64, I32),
+        (op.I32_TRUNC_F32_S, F32, I32),
+        (op.I32_TRUNC_F32_U, F32, I32),
+        (op.I32_TRUNC_F64_S, F64, I32),
+        (op.I32_TRUNC_F64_U, F64, I32),
+        (op.I64_EXTEND_I32_S, I32, I64),
+        (op.I64_EXTEND_I32_U, I32, I64),
+        (op.I64_TRUNC_F32_S, F32, I64),
+        (op.I64_TRUNC_F32_U, F32, I64),
+        (op.I64_TRUNC_F64_S, F64, I64),
+        (op.I64_TRUNC_F64_U, F64, I64),
+        (op.F32_CONVERT_I32_S, I32, F32),
+        (op.F32_CONVERT_I32_U, I32, F32),
+        (op.F32_CONVERT_I64_S, I64, F32),
+        (op.F32_CONVERT_I64_U, I64, F32),
+        (op.F32_DEMOTE_F64, F64, F32),
+        (op.F64_CONVERT_I32_S, I32, F64),
+        (op.F64_CONVERT_I32_U, I32, F64),
+        (op.F64_CONVERT_I64_S, I64, F64),
+        (op.F64_CONVERT_I64_U, I64, F64),
+        (op.F64_PROMOTE_F32, F32, F64),
+        (op.I32_REINTERPRET_F32, F32, I32),
+        (op.I64_REINTERPRET_F64, F64, I64),
+        (op.F32_REINTERPRET_I32, I32, F32),
+        (op.F64_REINTERPRET_I64, I64, F64),
+    )
+    for opcode, source_type, result_type in entries:
+        pairs[opcode] = (source_type, result_type)
+    return freeze_sequence(pairs)
+
+
+_CONVERSION_TYPES = _build_conversion_types()
+
+
 def _analyze_conversion(
     state: _StackTypeAnalysisState, opcode: int, offset: int, operand: int
 ) -> None:
-    if opcode == op.I32_WRAP_I64:
-        state.pop(I64)
-        state.push(I32)
-    elif opcode <= op.I32_TRUNC_F64_U:
-        state.pop(F32 if opcode == op.I32_TRUNC_F32_S or opcode == op.I32_TRUNC_F32_U else F64)
-        state.push(I32)
-    elif opcode == op.I64_EXTEND_I32_S or opcode == op.I64_EXTEND_I32_U:
-        state.pop(I32)
-        state.push(I64)
-    elif opcode <= op.I64_TRUNC_F64_U:
-        source_type = F32 if opcode == op.I64_TRUNC_F32_S or opcode == op.I64_TRUNC_F32_U else F64
-        state.pop(source_type)
-        state.push(I64)
-    elif opcode == op.F32_CONVERT_I32_S or opcode == op.F32_CONVERT_I32_U:
-        state.pop(I32)
-        state.push(F32)
-    elif opcode == op.F32_CONVERT_I64_S or opcode == op.F32_CONVERT_I64_U:
-        state.pop(I64)
-        state.push(F32)
-    elif opcode == op.F32_DEMOTE_F64:
-        state.pop(F64)
-        state.push(F32)
-    elif opcode == op.F64_CONVERT_I32_S or opcode == op.F64_CONVERT_I32_U:
-        state.pop(I32)
-        state.push(F64)
-    elif opcode == op.F64_CONVERT_I64_S or opcode == op.F64_CONVERT_I64_U:
-        state.pop(I64)
-        state.push(F64)
-    elif opcode == op.F64_PROMOTE_F32:
-        state.pop(F32)
-        state.push(F64)
-    elif opcode == op.I32_REINTERPRET_F32:
-        state.pop(F32)
-        state.push(I32)
-    elif opcode == op.I64_REINTERPRET_F64:
-        state.pop(F64)
-        state.push(I64)
-    elif opcode == op.F32_REINTERPRET_I32:
-        state.pop(I32)
-        state.push(F32)
-    else:
-        assert opcode == op.F64_REINTERPRET_I64
-        state.pop(I64)
-        state.push(F64)
+    pair = _CONVERSION_TYPES[opcode]
+    assert pair is not None
+    state.pop(pair[0])
+    state.push(pair[1])
 
 
 def _build_stack_analysis_dispatch() -> SequenceView[_StackAnalysisHandler | None]:

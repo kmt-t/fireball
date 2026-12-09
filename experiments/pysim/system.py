@@ -224,6 +224,15 @@ class System:
         self.gdb_server: GDBServer | None = None
         self._gdb_task_id: int | None = None
         self.wasi_context: WasiPreview1Host | None = None
+        syscall_handlers = self._build_syscall_handlers()
+        self.host_calls = RuntimeHostCallGateway(
+            self.scheduler,
+            syscall_handlers,
+            self.runtime_engine,
+            self._vdma_start,
+        )
+
+    def _build_syscall_handlers(self) -> ReadOnlyFlatMapStorage[int, SyscallHandler]:
         # Build the small fireball_call dispatch table as read-only storage.
         syscall_entries: tuple[tuple[int, SyscallHandler], ...] = (
             (
@@ -310,15 +319,7 @@ class System:
             ),
         )
         # The fixed syscall table is declared in ascending ID order.
-        syscall_handlers: ReadOnlyFlatMapStorage[int, SyscallHandler] = (
-            ReadOnlyFlatMapStorage.create(syscall_entries)
-        )
-        self.host_calls = RuntimeHostCallGateway(
-            self.scheduler,
-            syscall_handlers,
-            self.runtime_engine,
-            self._vdma_start,
-        )
+        return ReadOnlyFlatMapStorage.create(syscall_entries)
 
     def _on_idle(self) -> None:
         """COOS idle hook: flush logs and let the active Interpreter service its plugin."""
@@ -646,6 +647,51 @@ class System:
         assert written
         return WasiErrno.SUCCESS
 
+    def _step_ipc_coroutine(
+        self,
+        task: Task,
+        gen: Generator[tuple[ChannelAction, None], None, tuple[IPCStatus, IPCMessage | None]],
+    ) -> tuple[IPCStatus, IPCMessage | None]:
+        try:
+            next(gen)
+            # Counterpart is not ready yet: attach and step cooperatively
+            task.result = None
+            task.coro = gen
+            if task.state == TaskState.READY:
+                self.scheduler.attach(task)
+            while task.result is None and task.coro is gen:
+                self.scheduler.step()
+            status, message = task.result if task.result else (IPCStatus.COMPLETED, None)
+            task.result = None
+            task.coro = None
+            task.state = TaskState.READY
+            self.scheduler.current_task = task
+            return status, message
+        except StopIteration as e:
+            # Direct O(1) rendezvous handoff (atomic ownership transfer)
+            try:
+                status, message = e.value
+            except (TypeError, ValueError):
+                status, message = IPCStatus.COMPLETED, None
+            self.scheduler.run_until_idle()
+            return status, message
+
+    def _map_ipc_send_status(
+        self, status: IPCStatus, response: IPCMessage | None, response_code_ptr: int
+    ) -> WasiErrno:
+        if status == IPCStatus.COMPLETED:
+            if response_code_ptr != 0:
+                if response is None or not self._write_guest(
+                    response_code_ptr, response.response_code.to_bytes(4, "little")
+                ):
+                    return WasiErrno.FAULT
+            return WasiErrno.SUCCESS
+        if status == IPCStatus.ERR_PERMISSION_DENIED:
+            return WasiErrno.PERM
+        if status == IPCStatus.ERR_MSG_TOO_LARGE:
+            return WasiErrno.MSGSIZE
+        return WasiErrno.NOENT
+
     def _ipc_send(
         self, handle_id: int, msg_offset: int, msg_len: int, response_code_ptr: int = 0
     ) -> WasiErrno:
@@ -670,42 +716,8 @@ class System:
             memory_manager=self.memory_manager,
             entries=bytes_to_kv_entries(payload),
         )
-
-        gen = self.ipc.send(channel, msg)
-        try:
-            next(gen)
-            # Counterpart is not ready yet: attach and step cooperatively
-            task.result = None
-            task.coro = gen
-            if task.state == TaskState.READY:
-                self.scheduler.attach(task)
-            while task.result is None and task.coro is gen:
-                self.scheduler.step()
-            status, response = task.result if task.result else (IPCStatus.COMPLETED, None)
-            task.result = None
-            task.coro = None
-            task.state = TaskState.READY
-            self.scheduler.current_task = task
-        except StopIteration as e:
-            # Direct O(1) rendezvous handoff (atomic ownership transfer)
-            try:
-                status, response = e.value
-            except (TypeError, ValueError):
-                status, response = IPCStatus.COMPLETED, None
-            self.scheduler.run_until_idle()
-
-        if status == IPCStatus.COMPLETED:
-            if response_code_ptr != 0:
-                if response is None or not self._write_guest(
-                    response_code_ptr, response.response_code.to_bytes(4, "little")
-                ):
-                    return WasiErrno.FAULT
-            return WasiErrno.SUCCESS
-        if status == IPCStatus.ERR_PERMISSION_DENIED:
-            return WasiErrno.PERM
-        if status == IPCStatus.ERR_MSG_TOO_LARGE:
-            return WasiErrno.MSGSIZE
-        return WasiErrno.NOENT
+        status, response = self._step_ipc_coroutine(task, self.ipc.send(channel, msg))
+        return self._map_ipc_send_status(status, response, response_code_ptr)
 
     def _ipc_recv(
         self, handle_id: int, buf_offset: int, buf_len: int, recv_len_out_ptr: int
@@ -724,29 +736,7 @@ class System:
         task = self.scheduler.current_task
         assert task is not None, "IPC receive requires an active scheduler task"
 
-        gen = self.ipc.recv()
-        try:
-            next(gen)
-            # Counterpart is not ready yet: attach and step cooperatively
-            task.result = None
-            task.coro = gen
-            if task.state == TaskState.READY:
-                self.scheduler.attach(task)
-            while task.result is None and task.coro is gen:
-                self.scheduler.step()
-            status, msg = task.result if task.result else (IPCStatus.COMPLETED, None)
-            task.result = None
-            task.coro = None
-            task.state = TaskState.READY
-            self.scheduler.current_task = task
-        except StopIteration as e:
-            # Direct O(1) rendezvous handoff
-            try:
-                status, msg = e.value
-            except (TypeError, ValueError):
-                status, msg = IPCStatus.COMPLETED, None
-            self.scheduler.run_until_idle()
-
+        status, msg = self._step_ipc_coroutine(task, self.ipc.recv())
         if status == IPCStatus.ERR_PERMISSION_DENIED:
             return WasiErrno.PERM
         if status == IPCStatus.ERR_NOT_FOUND or msg is None:

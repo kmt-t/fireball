@@ -32,8 +32,7 @@ public:
     static this_type inst;
     return inst;
   }
-  template <typename T>
-  struct allocator : public std::pmr::polymorphic_allocator<T> {
+  template <typename T> struct allocator : public std::pmr::polymorphic_allocator<T> {
     allocator() : std::pmr::polymorphic_allocator<T>(&this_type::instance()) {
       static_assert(N > 0, "allocator arena must have a nonzero size");
     }
@@ -41,8 +40,7 @@ public:
 
 private:
   bump_allocator()
-      : std::pmr::monotonic_buffer_resource(arena_, N,
-                                            std::pmr::null_memory_resource()) {
+      : std::pmr::monotonic_buffer_resource(arena_, N, std::pmr::null_memory_resource()) {
     // nothing.
   }
   uint8_t arena_[N];

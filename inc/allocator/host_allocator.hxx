@@ -21,7 +21,6 @@ struct host_allocator_tag {};
  * Standard dynamic containers and global new/delete are not enabled by this
  * alias.
  */
-template <std::uint32_t N>
-using host_allocator = specified_allocator<N, host_allocator_tag>;
+template <std::uint32_t N> using host_allocator = specified_allocator<N, host_allocator_tag>;
 
 } // namespace fireball::allocator

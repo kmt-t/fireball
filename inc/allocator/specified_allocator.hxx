@@ -35,8 +35,7 @@ namespace fireball::allocator {
  *   N   - Size of the arena in bytes (compile-time constant)
  *   Tag - Type tag for distinguishing multiple allocator instances
  */
-template <uint32_t N, typename Tag>
-struct specified_allocator : public std::pmr::memory_resource {
+template <uint32_t N, typename Tag> struct specified_allocator : public std::pmr::memory_resource {
 public:
   using this_type = specified_allocator;
   static this_type &instance() {
@@ -44,8 +43,7 @@ public:
     return inst;
   }
   void *do_allocate(std::size_t bytes, std::size_t alignment) override {
-    return mspace_ == nullptr ? nullptr
-                              : mspace_memalign(mspace_, alignment, bytes);
+    return mspace_ == nullptr ? nullptr : mspace_memalign(mspace_, alignment, bytes);
   }
   void do_deallocate(void *p, [[maybe_unused]] std::size_t bytes,
                      [[maybe_unused]] std::size_t alignment) override {
@@ -53,11 +51,8 @@ public:
       mspace_free(mspace_, p);
     }
   }
-  bool do_is_equal(const memory_resource &other) const noexcept override {
-    return this == &other;
-  }
-  template <typename T>
-  struct allocator : public std::pmr::polymorphic_allocator<T> {
+  bool do_is_equal(const memory_resource &other) const noexcept override { return this == &other; }
+  template <typename T> struct allocator : public std::pmr::polymorphic_allocator<T> {
     allocator() : std::pmr::polymorphic_allocator<T>(&this_type::instance()) {
       static_assert(N > 0, "allocator arena must have a nonzero size");
     }

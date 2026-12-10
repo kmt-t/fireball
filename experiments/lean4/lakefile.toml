@@ -1,0 +1,6 @@
+name = "fireball"
+version = "0.1.0"
+defaultTargets = ["Fireball"]
+
+[[lean_lib]]
+name = "Fireball"

@@ -84,3 +84,6 @@ pip-wheel-metadata/
 .mcp.json
 /.aws/
 /.ri
+
+# Lean 4 / Lake build outputs
+.lake/

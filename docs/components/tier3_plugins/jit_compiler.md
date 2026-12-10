@@ -2,6 +2,7 @@
 <!-- evidence:
      implementation: experiments/pysim/native/tier3_plugins/jit/trace_compiler.cxx
      formal: formal/jit_cache_model.py
+     formal: formal/jit_loop_chain_model.py
      benchmark: ../../../experiments/pysim/benchmarks/jit/bench_jit.py
      test: docs/qa/tier3_plugins/jit_compiler_test_spec.md
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
@@ -235,12 +236,18 @@ sequenceDiagram
 独立コンセプト層は検証マトリクスの責務判定に従って対象外とする。生成コードの演算結果と命令列は実行テストで検証し、キャッシュ寿命やチェインの抽象不変条件は形式モデルで検証する。ARMv8-M の実機検証は TBD とする。
 
 ### 7.1 検証対象の不変条件
+<!-- traceability: {JIT_AssemblyStencilCodegen} {PositionIndependentCode} {MemoryBoundaryCheck} -->
 
 - **位置独立性 (PIC)**: x64 コードが任意のキャッシュバンクで再コンパイル不要で動作すること（`TEST-INT-40`, `TEST-JITC-40`）。
 - **トレース境界状態**: 生存する WASM 値が共有オペランドスタックで引き継がれること（`TEST-INT-41`, `TEST-JITC-52`）。
-- **x64 実行可能メモリ**: パッチ区間外の書込み拒否とコード実行が成立すること。
+- **W^X 保護とキャッシュ・チェイン整合性**: パッチ区間外書込みを拒否し、抽象 W^X 不変性、Oldest 非標的チェイン、およびダングリングチェイン不在を保つこと（`w_xor_x_safety_proof`, `new_chains_never_target_oldest`, `no_dangling_chain`, `retired_cycle_target_has_no_resident_inbound_link`）。
+- **後方分岐・循環チェインとキャッシュ一貫性**: 循環ウォーク有限性、後方分岐しきい値での yield 到達、未成立分岐非計数、および SHM 剥奪時の古いトレース無効化を保つこと（`cyclic_chain_walk_is_finite`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `shared_memory_revoke_invalidates_stale_traces`, `resident_trace_duplicate_compile_suppression`）。
+- **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter と JIT（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 
-### 7.2 テスト仕様書との連携
+### 7.2 検証モデルと反証可能性
+形式検証モデルは [jit_cache_model.py](docs/components/tier3_plugins/formal/jit_cache_model.py)、[jit_loop_chain_model.py](docs/components/tier3_plugins/formal/jit_loop_chain_model.py)、および [vsoc_cache_coherency_model.py](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) である。正常系と `guards=False` 変異で、W^X 違反、古いトレース残存、未リンク漏れ、無限チェイン等が反証されることを確認する。
+
+### 7.3 テスト仕様書との連携
 
 単体テスト仕様は [`jit_compiler_test_spec.md`](docs/qa/tier3_plugins/jit_compiler_test_spec.md) を、キャッシュ代謝の直交表は [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) を正本とする。
 

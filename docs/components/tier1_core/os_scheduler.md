@@ -318,10 +318,16 @@ stateDiagram-v2
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {NotRTOS} {GLOBAL_InterruptWakeup} {MainLoopReturnGuarantee} -->
+
+- **ハンドオフ上限でのスケジューラ復帰（`handoff_limit_forces_scheduler_return`）**: 連続直接ハンドオフが上限に達したとき、連鎖を打ち切り必ずメインループへ復帰すること。
+- **カウンタリセットと末尾再配置（`handoff_limit_resets_counter_and_queues_target_at_tail`）**: 上限到達時はハンドオフカウンタを初期化し、対象タスクを READY キュー末尾へ積むこと。
+- **既存 READY タスクの優先実行（`handoff_limit_dispatches_preexisting_ready_peer`）**: 上限到達時に既に READY キューにいたピアが存在すれば、再配置されたタスクより先に実行すること。
+- **再スケジュール世代の観測完了（`interrupt_generation_completes_after_target_observation`）**: 割り込み発生世代の完了は、対象タスクが協調境界でその世代を観測した後に限ること。
+- **タイマ期限起床と READY 先行（`timed_wait_resumes_after_its_deadline`, `ready_peer_runs_while_another_task_waits_for_time`）**: 時刻待機タスクは期限経過後にのみ実行再開し、待機中でも READY タスクを停止させないこと。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは[coos_channel_model.py](docs/components/tier1_core/formal/coos_channel_model.py)である。各モデルの正常系と`guards=False`変異で、保護条件が反証されることを確認する。
+スケジューラと通信の並行・活性領域では、[coos_channel_model.py](docs/components/tier1_core/formal/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで上記 CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床等）で全性質が反証されることを検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

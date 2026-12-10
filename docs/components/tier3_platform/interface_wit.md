@@ -184,7 +184,12 @@ WASI仕様と HAL の乖離および考慮点は以下の通り：
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
+
+- **解放後操作の禁止（`resource_op_never_succeeds_after_drop`）**: 破棄（`drop`）済みリソースハンドルに対する後続操作は決して成功しないこと。
+- **受理済み割り込みの COOS 境界到達後配送（`accepted_interrupt_reaches_virq_after_coos_boundary`）**: 登録・シグネチャ検査を通過し FIFO に受理された割り込みは、COOS 協調境界を経由して必ず vIRQ ディスパッチャへ届くこと。
+- **拒否された割り込みの非配送（`rejected_interrupt_is_not_delivered`）**: 登録不備または不正な割り込みイベントはゲスト関数へ配送されないこと。
+- **WASI ポーリング経路との分離（`virtual_interrupt_does_not_make_wasi_pollable_ready`）**: 仮想割り込みの発生によって WASI の pollable ハンドルが ready 状態へ変化しないこと。
 
 ### 7.2 検証モデルと反証可能性
 形式検証モデルは[wit_resource_lifecycle_model.py](docs/components/tier3_platform/formal/wit_resource_lifecycle_model.py)である。

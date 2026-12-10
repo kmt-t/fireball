@@ -119,10 +119,14 @@ ABI は標準レイアウト、固定サイズ、固定オフセットを維持�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {CPS_3Args} {JIT_RuntimeAPI} -->
+
+- **退役サイクルへの残留リンク禁止（`retired_cycle_target_has_no_resident_inbound_link`）**: ローテーション等で退役するトレースを標的とする常駐チェインリンクを残さないこと。
+- **4 引数と終端戻り値契約**: JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を共有し、通常完了（`true`）時は境界メタデータと `body_end_ip` を、trap または協調譲歩（`false`）時は終了理由を `execution_context` へ設定すること。Runtime API の `false` 復帰時は後続 JIT 命令へ進まず中断スロットへ分岐すること。
+- **ABI レイアウトと事前証明**: 構造体配置、固定サイズ・オフセット契約、および WASM 境界値保存は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連携し、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証モデルと反証可能性
-独立した形式検証モデルは設定しない。x64 ABI の物理サイズ、オフセット、呼び出し結果はテスト仕様と実行テストで検証する。
+形式検証モデルは [jit_loop_chain_model.py](docs/components/tier3_plugins/formal/jit_loop_chain_model.py) である。退役時の未リンク残留を許す `guards=False` 変異により `retired_cycle_target_has_no_resident_inbound_link` が反証されることを確認する。x64 ABI の物理サイズ、オフセット、および呼出し規約は実行テストで検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md) である。テストケース ID と実行可能テストは同仕様を正本とする。

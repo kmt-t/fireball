@@ -397,10 +397,15 @@ sequenceDiagram
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {LightweightVerifier} {Wasm32Only} {WasmFCSubset} {META_BumpAllocator} -->
+
+- **未検証実行の禁止（`execution_requires_verification`）**: ローダ検証を通過していないモジュールはいかなる実行状態へも遷移しないこと。
+- **検証の有限確定性（`verification_always_settles`）**: 検証開始状態から有限ステップで必ず受理（`VERIFIED`）または拒否（`REJECTED`）へ到達すること。
+- **拒否時の完全ロールバック（`rejection_guarantees_memory_rollback`）**: 検証失敗時はバンプアロケータとロード状態を検証開始前の基準位置へ完全に巻き戻し、部分確保を残さないこと。
+- **部分集合復号と 1 パス型健全性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、およびスタック型検証の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは[loader_verification_model.py](docs/components/tier2_runtime/formal/loader_verification_model.py)である。各モデルの正常系と`guards=False`変異で、保護条件が反証されることを確認する。
+状態遷移の形式検証モデルは [loader_verification_model.py](docs/components/tier2_runtime/formal/loader_verification_model.py) である。正常系で上記 3 性質を CTL 検証し、`guards=False` 変異（無検証実行の許可、未終端ループ、失敗時ロールバック省略）で全性質が反証されることを確認する。構文・型規則の厳密証明は本番実装に先立ち Lean 4 で行う。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

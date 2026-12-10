@@ -558,10 +558,16 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {GOTCHA-VMMIO-01} {GOTCHA-VMMIO-03} {OwnershipTransfer} -->
+
+- **RAM・幅境界と権限強制（`ram_boundary_enforcement`, `permission_check_enforcement`, `access_width_mapping_boundary_enforcement`）**: リニア RAM とマッピング幅を含めた範囲外、および読み書き権限違反のアクセスは決して通過せずトラップすること。
+- **権限剥奪時の TLB 即時無効化（`revoke_tlb_invalidation_safety`）**: 所有権変更や権限剥奪後は旧 TLB エントリを介した残存アクセスを許さず、未登録ページトラップで遮断すること。
+- **SHM および DYNAMIC 所有者隔離（`shm_owner_isolation`, `dynamic_guest_owner_isolation`）**: 非所有ゲストからの SHM（FC=14）および動的バッファ（FC=13）への不正アクセスを禁止すること。
+- **決定的な解決完了（`access_definite_resolution`）**: すべてのアクセスが成功または明確なトラップのどちらかへ有限ステップで確定し、曖昧な保留状態を残さないこと。
+- **Lean 4 事前証明対象**: Folding XOR ハッシュ分散、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは[vmmio_mapping_model.py](docs/components/tier2_runtime/formal/vmmio_mapping_model.py)である。各モデルの正常系と`guards=False`変異で、保護条件が反証されることを確認する。
+形式検証モデルは [vmmio_mapping_model.py](docs/components/tier2_runtime/formal/vmmio_mapping_model.py) である。正常系で上記 7 性質を確認し、`guards=False` 変異（TLB 無効化漏れ、権限検査迂回、境界幅無視、所有者混在等）で全性質が反証されることを確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

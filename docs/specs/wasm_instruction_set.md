@@ -13,6 +13,7 @@
 本仕様書は、これらの追加を含む命令意味論とインタープリタ動作を定義する。その他の`0xFC`サブオペコードは非対応とする。ARMv8-M向けJITの物理命令列・レジスタ・ABI・メモリ保護方式はTBDとし、本書で確定しない。
 
 x64で確認したInterpreter/JIT間の3論理引数契約と物理ABIは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。共有オペランドスタックを値の正本とし、TOS値を別途キャッシュしない。ARMv8-Mの論理引数の物理配置、callee-save規則、トレース境界同期はTBDとする。
+構文論・型健全性・小ステップ操作的意味論の等価性から導出される形式主張と Lean 4 の証明義務は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とする。
 
 ---
 
@@ -230,3 +231,25 @@ x64で確認したInterpreter/JIT間の3論理引数契約と物理ABIは [`jit_
 signed変換の結果範囲は`[-2^(N-1), 2^(N-1)-1]`、unsigned変換の結果範囲は`[0, 2^N-1]`である。負の非整数値は0方向へ切り捨ててから範囲に収める（例: `-0.5`からunsignedへの変換結果は`0`）。`+∞`と上限超過値は整数上限、`-∞`と下限超過値は整数下限（unsignedでは`0`）となる。符号付き/符号なしは命令指定に従い、NaNのpayloadや浮動小数点例外状態は結果へ伝播しない。
 
 本節のWASM規則はインタープリタとJITの共通契約である。JITが専用の正確な実装を持たない場合はインタープリタハンドラへ委譲する。
+
+---
+
+## 4. 形式検証・テスト仕様との対応
+
+### 4.1 検証対象の主張と定理
+<!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {VDMA} -->
+
+- **制御フロー境界**: `end` 命令がラベルスタックをアンダーフローさせず、分岐命令が未宣言ラベルを標的にしないこと（`end_never_underflows_label_stack`, `branch_never_targets_undeclared_label`）。
+- **Bulk Memory の非破壊性と vDMA 可視性**: `memory.copy` は範囲外時に部分変更せず、リニアメモリ同士では vDMA を使わないこと（`oob_copy_never_partially_mutates`, `linear_copy_never_uses_dma`）。vDMA 使用時は転送中および CPU 可視化前のゲスト再開を許さないこと（`guest_never_resumes_while_dma_pending`, `guest_never_resumes_before_dma_visible`）。
+- **`0xFC 0..7` 飽和変換の全定義性**: NaN は `0`、正負超過および下限未満は対象範囲の端値へ飽和し、有限値を含め変換自体がトラップしないこと（`nan_saturates_to_zero`, `positive_overflow_saturates_to_maximum`, `signed_underflow_saturates_to_minimum`, `unsigned_underflow_saturates_to_zero`, `finite_saturating_conversion_completes`, `saturating_conversion_never_traps`）。
+- **間接呼出し `call_indirect`**: 選択要素の型適合時のみ本体へ入り、不適合・範囲外・未初期化時は本体を実行せずトラップすること。
+- **Lean 4 による事前証明**: 構文復号、型健全性、小ステップ簡約との等価性、および算術・メモリ契約（Pre / Post 条件）の導出は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
+
+### 4.2 検証モデルと反証可能性
+形式検証モデルは [`wasm_control_flow_model.py`](docs/specs/formal/wasm_control_flow_model.py) および [`wasm_bulk_memory_model.py`](docs/specs/formal/wasm_bulk_memory_model.py) である。間接呼出し状態遷移は [`interpreter_indirect_call_model.py`](docs/components/tier2_runtime/formal/interpreter_indirect_call_model.py) が検証する。通常モデルで CTL 安全性・活性を確認し、`guards=False` 変異（アンダーフロー許容、未宣言分岐、OOB 部分更新、DMA 未完了復帰、飽和トラップ等）で全性質が反証されることを確認する。
+
+### 4.3 テスト仕様書との連携
+対応するテスト仕様は [`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) である。全命令の具体値、`wasmtime` との差分オラクル比較、およびテストケース ID は同仕様を正本とする。
+
+### 4.4 既知の制限・対象外
+非サポート拡張、ARMv8-M 向け JIT lowering・物理レジスタ規約、および実機命令タイミングは本仕様の対象外または TBD とする。形式モデル検査は抽象状態遷移に限定され、個別の IEEE 754 丸めや 32-bit/64-bit 演算精度は Lean 4 定理および実行テストで保証する。

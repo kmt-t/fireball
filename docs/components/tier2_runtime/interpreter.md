@@ -510,8 +510,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 形式検証 (Formal Verification)
-<!-- traceability: {InterpreterContextStackless} {PositionIndependentCode} -->
-本コンポーネントのスタック整合性および実行状態遷移を、Python `pyModelChecking` を用いた形式検証モデルで検証する。モデルは抽象状態の遷移だけを検査し、実装コードやWASM値型の意味論を証明するものではない。検証対象の性質と結果を以下に示す。 `{VERIFY_FORMAL}`
+<!-- traceability: {InterpreterContextStackless} {PositionIndependentCode} {RPN_ExpressionEvaluation} -->
+本コンポーネントのスタック整合性および実行状態遷移は、Python `pyModelChecking` を用いた抽象状態モデルで検証する。WASM 小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。検証対象の性質とモデル対応を以下に示す。 `{VERIFY_FORMAL}`
 
 #### 7.1.1 スタック領域と関数復帰モデル ([`interpreter_stack_model.py`](docs/components/tier2_runtime/formal/interpreter_stack_model.py))
 

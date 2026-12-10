@@ -252,10 +252,15 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。同一辞書を共有する前提で、転送長 `4 + 4n` と次レコード位置の一致を、引数数0〜`FB_CONF_LOG_MAX_ARGUMENTS`で検証する。未知IDと欠損入力は拒否状態へ遷移する。形式モデルは境界を抽象化し、具体的なバイト列と混在レコードの復号はTEST-LOG-15, TEST-LOG-16で検査する。
+<!-- traceability: {BufferedLogging} {InterruptibleFlush} -->
+
+- **短書込みの破棄と欠落計数（`short_writes_discard_and_count_loss`）**: 部分書込みしかできないレコードは物理転送完了扱いとせず破棄し、累積欠落カウンタを増やすこと。
+- **Base64 分割出力整合（`base64_bounded_chunks_without_intermediate_padding`）**: ログレコードの Base64 エンコード時に中間パディングを混入せず有界チャンクで送ること。
+- **辞書復号出力とサイズ一致（`printk_decodes_before_physical_output`, `dictionary_sized_record_boundary`）**: `printk` 経路では物理出力前に辞書から復号し、引数数に応じた転送長 `4 + 4n` と次レコード位置が一致すること。
+- **非ブロッキング記録・有限フラッシュ・割り込み優先（`non_blocking_log_event`, `idle_hook_eventual_flush`, `interrupt_preempts_flush_promptly`）**: `log_event` は待機せず返り、アイドル時に必ずフラッシュが進行し、割り込み保留時は次バッチ前に速やかに譲ること。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは[logging_flush_model.py](docs/components/tier2_runtime/formal/logging_flush_model.py)である。各モデルの正常系と`guards=False`変異で、保護条件が反証されることを確認する。
+形式検証モデルは [logging_flush_model.py](docs/components/tier2_runtime/formal/logging_flush_model.py) である。正常系と `guards=False` 変異（欠落未計上、中間パディング許可、割り込み時のフラッシュ続行等）で全 7 性質の反証可能性を確認する。辞書境界復号と同期境界の構造契約は本番 C23/C++23 コード実装前に Lean 4 でも検証し、具体的なバイト列は TEST-LOG-15, TEST-LOG-16 で検査する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

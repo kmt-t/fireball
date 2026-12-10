@@ -124,3 +124,21 @@
 除算と剰余の trap は、WASM 命令の位置を式の先頭からの距離で報告する。
 END_STACK は、VM の値スタックのポインタを変えない。一時値は、そのまま VM の値スタックの頂になる。
 `i32.const` を式の先頭にする形は未対応である。注釈領域の拡張が、JIT の注釈読取りに及ぶため別途判断する。
+
+## 6. 形式検証・テスト仕様との対応
+
+### 6.1 検証対象の主張と定理
+<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {GOTCHA-INTP-05} -->
+
+- **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
+- **静的制御遷移の整合性**: ローダ解決済み分岐レコードの `target_block_index`、`stack_base_words`、および `result_words` は公式 WASM のラベル巻き戻し結果と一致すること。
+- **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子の遅延評価、18 種の特化形、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の除算・剰余トラップ発生時は式先頭からの命令距離により元の WASM PC を一意に特定でき、後続命令や終端 `local.set` を実行しないこと。
+
+### 6.2 形式仕様と検証モデル
+RPN 変換の双模倣正当性および除算・剰余トラップオフセット一致定理は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) の契約に従い本番 C23/C++23 コードの実装に先立って Lean 4 で証明する。現行の `pyModelChecking` では [`interpreter_stack_model.py`](docs/components/tier2_runtime/formal/interpreter_stack_model.py) の命令幅モデルと [`interpreter_control_flow_model.py`](docs/components/tier2_runtime/formal/interpreter_control_flow_model.py) が境界不変条件を抽象検証する。
+
+### 6.3 テスト仕様書との連携
+対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。
+
+### 6.4 既知の制限・対象外
+`i32.const` 先頭式や JIT 側での RPN 直接展開は本仕様の対象外とする。x64 以外のターゲットにおける注釈参照の命令最適化も未検証として扱う。

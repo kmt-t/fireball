@@ -269,10 +269,15 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-本書で定めた状態、境界、所有権、およびエラー処理を検証対象とする。
+<!-- traceability: {GOTCHA-SYS-02} {GOTCHA-SYS-03} {CooperativeMultitasking} -->
+
+- **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
+- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ホストハンドラが正常完了した後は、必ずゲスト継続実行へ復帰すること。
+- **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
+- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは[syscall_trap_model.py](docs/components/tier2_runtime/formal/syscall_trap_model.py)である。各モデルの正常系と`guards=False`変異で、保護条件が反証されることを確認する。
+状態遷移の形式検証モデルは [syscall_trap_model.py](docs/components/tier2_runtime/formal/syscall_trap_model.py) である。正常系で上記 4 性質の CTL 成立を確認し、`guards=False` 変異（ホスト完了前のゲスト復帰、安全な境界を待たない `SYS_YIELD` ハンドオフ等）で全性質が反証されることを検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

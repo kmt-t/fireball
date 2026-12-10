@@ -101,3 +101,23 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 組込み Hypervisor のリソース制約により、以下のファイルシステム・ソケット関連 WASI API は**静的に除外**され、呼び出し時は即座に `__WASI_ERRNO_NOTSUP` (58) または `__WASI_ERRNO_BADF` を返す：
 - **ファイルシステム操作**: `path_open`, `path_create_directory`, `path_unlink_file`, `path_readlink`, `path_rename`, `path_filestat_get`, `fd_readdir`, `fd_allocate`, `fd_datasync`, `fd_sync`
 - **ソケット操作**: `sock_recv`, `sock_send`, `sock_shutdown`（※ タスク間通信はすべて Fireball IPC Router チャネルを使用する）
+
+---
+
+## 5. 形式検証・テスト仕様との対応
+
+### 5.1 検証対象の主張と定理
+<!-- traceability: {TypeSafeMessaging} {MemoryBoundaryCheck} {CSP_Handoff} -->
+
+- **無効 FD に対する I/O 拒否**: 未登録またはクローズ済みのファイル記述子に対する I/O 要求は成功せず、エラー（`EBADF` 等）を返すこと（`io_never_succeeds_on_invalid_fd`）。
+- **`proc_exit` の非復帰性**: `proc_exit` を呼び出したタスクは `TERMINATED` 状態へ遷移し、決してゲスト命令実行へ復帰しないこと（`proc_exit_never_returns_to_guest`）。
+- **境界検査とエラー変換**: `iovec` と出力ポインタの事前境界検査は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) と連携して担保する。WASI 型表現とエラー符号化の契約は本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
+
+### 5.2 検証モデルと反証可能性
+形式検証モデルは [`wasi_lifecycle_model.py`](docs/specs/formal/wasi_lifecycle_model.py) である。通常モデルで上記 2 性質を CTL 検査し、`guards=False` 変異では無検証 FD での I/O 許可および `proc_exit` 後のゲスト復帰許可を加えて両性質が反証されることを確認する。
+
+### 5.3 テスト仕様書との連携
+対応するテスト仕様は [`libfireball_test_spec.md`](docs/qa/tier3_platform/libfireball_test_spec.md) および [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) である。具体的な `errno` 値、FD ごとの境界条件、および実行可能テストは両仕様を正本とする。
+
+### 5.4 既知の制限・対象外
+本仕様の形式モデルは FD 有効性と `proc_exit` 終了遷移を抽象化する。`iovec` の具体的な物理オフセット検証、実機 HAL デバイス I/O、および非サポートファイルシステム・ソケット API の応答は実行テストで検証する。

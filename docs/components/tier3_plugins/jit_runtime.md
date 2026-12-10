@@ -237,15 +237,18 @@ flowchart TD
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-<!-- traceability: {GOTCHA-JITR-09} -->
+<!-- traceability: {GOTCHA-JITR-09} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
-- **3 面キャッシュ代謝の有界性**: ローテーションによる Oldest 退役・アンリンク・再利用が固定容量内で完結すること。
-- **非候補・制御区間の抑止**: 非対象区間で検索や履歴記録を行わないこと。
-- **カード状態・エイジング安全性**: 遷移規則と `HOT`/`COMPILED` 不変性、dirty ビットの有限減衰を保証すること。
+- **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。記述子スロットを溢れさせず、索引参照時は後続 PC を厳密照合すること（`descriptor_slots_never_overflow`, `indexed_trace_lookup_checks_the_exact_successor_pc`）。
+- **W^X・活性・再試行抑制とエイジング安全**: 抽象 W^X 不変性、空キャッシュ復帰、ダングリングチェイン不在、失敗ブロックの再試行除外、追い出し後の再コンパイル可能性を保つこと（`w_xor_x_safety_proof`, `cache_liveness`, `no_dangling_chain`, `compiled_requires_hot_transit`, `compile_failure_excludes_block_from_retries`, `eviction_always_recompilable`）。エイジングが `HOT`/`COMPILED` を落とさず、`EXECUTED` カードが有限回で老化または昇格すること（`aging_never_drops_compiled`, `aging_never_drops_hot`, `executed_card_eventually_ages_or_promotes`）。
+- **ホットスポット履歴の分離・境界解析・寿命**: 新規先頭判定、メモリ補助継続や制御専用区間・JIT 単独実行での非記録、Event Sink からの履歴独立、境界での未解析履歴処理、上書き近似通知、無効時無割当および破棄時解放を保証すること（`new_block_head_requires_judgment_entry`, `memory_helper_continuation_does_not_lookup_or_record_again`, `control_only_intervals_do_not_lookup_or_record`, `jit_only_execution_does_not_record_or_analyze_hotspots`, `hotspot_history_is_independent_from_runtime_event_sink`, `pending_interpreter_history_is_analyzed_at_boundary`, `overwritten_history_is_reported_as_approximate`, `disabled_jit_extension_has_no_history_storage`, `runtime_destruction_releases_history_storage`）。
+- **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。
 
-### 7.2 テスト仕様書との連携
+### 7.2 検証モデルと反証可能性
+形式検証モデルは [jit_cache_model.py](docs/components/tier3_plugins/formal/jit_cache_model.py)、[jit_hotspot_model.py](docs/components/tier3_plugins/formal/jit_hotspot_model.py)、および [jit_loop_chain_model.py](docs/components/tier3_plugins/formal/jit_loop_chain_model.py) である。各モデルの正常系で上記 CTL 安全性・活性を確認し、`guards=False` 変異で保護条件が反証されることを検証する。データ構造境界とメモリ安全性は本番 C23/C++23 実装に先立ち Lean 4 でも検証する。
 
-テストケースは [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) を正本とし、形式モデルは `formal/jit_cache_model.py`・`formal/jit_hotspot_model.py`、QA 専用計測契約は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を参照する。
+### 7.3 テスト仕様書との連携
+対応するテスト仕様は [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) である。QA 専用計測契約は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を正本とする。
 
 ## 8. 設計判断と参考実装
 

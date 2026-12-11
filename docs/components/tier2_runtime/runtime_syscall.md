@@ -1,6 +1,5 @@
-# システムコール仕様 コンポーネント設計書 {VERIFY_FORMAL}
+# システムコール仕様 コンポーネント設計書
 <!-- evidence:
-     formal: formal/syscall_trap_model.py
      concept: concepts/syscall_concept.py
      test: docs/qa/tier2_runtime/runtime_syscall_test_spec.md
 -->
@@ -277,7 +276,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 - **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
-状態遷移の形式検証モデルは [syscall_trap_model.py](docs/components/tier2_runtime/formal/syscall_trap_model.py) である。正常系で上記 4 性質の CTL 成立を確認し、`guards=False` 変異（ホスト完了前のゲスト復帰、安全な境界を待たない `SYS_YIELD` ハンドオフ等）で全性質が反証されることを検証する。
+上記 4 性質および減算境界・無副作用 `EFAULT` の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

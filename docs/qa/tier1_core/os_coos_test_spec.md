@@ -40,7 +40,7 @@
 | TEST-COOS-08 | 割り込み通知を協調境界で処理して待機タスクを起床する | vSoCランタイムタスクが`vector_id`待ち | 固定5ワードの`interrupt-event`を`notify_interrupt`へ渡し、スケジューラにイベントを処理させる | 通知イベントが協調境界で処理され、5ワードを対応する待機タスクへ引き渡したうえでREADYとなって再開する | 直交表 ケース8, `{GLOBAL_InterruptWakeup}` |
 | TEST-COOS-09 | 割り込みイベントFIFO満杯時のドロップ | 容量`FB_CONF_INTERRUPT_QUEUE_SIZE`のFIFOが満杯 | 原因レコードを追加で`notify_interrupt` | `false`を返し、既存のFIFO順序と再スケジュール世代を変えずにドロップカウンタだけを1増やす | `os_scheduler.md` `notify-interrupt`, `coos_concept.py` `` |
 | TEST-COOS-10 | READYタスクと保留イベントを処理した後のアイドル検出 | READYタスク、または最後のタスクが通知した未処理イベントがある | スケジューラをidleまで実行し、タスク順とイベントFIFOを観測する | READYタスクを先に実行し、保留イベントを処理した後にだけidle hookを呼ぶ | `os_coos.md` §4.1, pysim `` |
-| TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](docs/components/tier1_core/formal/coos_channel_model.py), pysim `` |
+| TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py), pysim `` |
 | TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | selectグループ内の全チャネル登録とIRQ登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | `os_coos.md` §4.3, pysim `` |
 | TEST-COOS-13 | 原因レコードのFIFO順序保持 | 複数の`interrupt-event`を同一FIFOへ投入 | 異なる`cause_code`とpayloadを順に投入してドレイン | 受付順と同じ順序でイベントが観測され、5ワードが欠落・混在しない | `{GLOBAL_InterruptWakeup}` |
 | TEST-COOS-14 | 未登録待機先のイベントドロップ | `vector_id`に対応する待機タスクなし | 原因レコードを投入してドレイン | ゲストや無関係なタスクを起床せず、イベントをドロップして診断カウンタだけを更新する | `{GLOBAL_InterruptWakeup}` |
@@ -49,7 +49,7 @@
 
 ### 2.3 形式検証の確認項目
 
-以下は実行時の単体テストケースではなく、[`coos_channel_model.py`](docs/components/tier1_core/formal/coos_channel_model.py)に対する証明・変異検査の義務である。`TEST-COOS-*` のIDとは分離する。
+以下は実行時の単体テストケースではなく、[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)に対する証明・変異検査の義務である。`TEST-COOS-*` のIDとは分離する。
 
 | 形式検証ID | 検証項目 | 性質 | 期待結果 |
 | :--- | :--- | :--- | :--- |
@@ -59,7 +59,7 @@
 | FORMAL-COOS-04 | ハンドオフ上限時のスケジューラ復帰 | `AG(at_max_limit -> AF(main_loop))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
 | FORMAL-COOS-05 | ハンドオフ上限時のカウンタ初期化と末尾登録 | `AG(at_max_limit -> AF(counter_reset AND target_ready_tail))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
 | FORMAL-COOS-06 | 先行READYタスクへの実行機会 | `AG(at_max_limit -> AF(other_ready_dispatched))` | 既存READYタスクが1つあるモデルで成立し、強制yieldを外す変異モデルで反証される。実時間の応答上限は対象外 |
-| FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `AG(reschedule_pending -> AF(generation_complete))` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](docs/components/tier1_core/formal/coos_channel_model.py) |
+| FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `AG(reschedule_pending -> AF(generation_complete))` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {GOTCHA-COOS-01} {GOTCHA-COOS-02} {GOTCHA-COOS-03} {Orthogonal_Design} {ISR_Safety} -->

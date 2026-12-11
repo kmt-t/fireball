@@ -1,7 +1,5 @@
-# WASM 命令セット物理仕様書 (Supported WASM Instruction Set) {VERIFY_FORMAL}
+# WASM 命令セット物理仕様書 (Supported WASM Instruction Set)
 <!-- evidence:
-     formal: formal/wasm_control_flow_model.py
-     formal: formal/wasm_bulk_memory_model.py
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
 -->
 
@@ -245,11 +243,11 @@ signed変換の結果範囲は`[-2^(N-1), 2^(N-1)-1]`、unsigned変換の結果�
 - **間接呼出し `call_indirect`**: 選択要素の型適合時のみ本体へ入り、不適合・範囲外・未初期化時は本体を実行せずトラップすること。
 - **Lean 4 による事前証明**: 構文復号、型健全性、小ステップ簡約との等価性、および算術・メモリ契約（Pre / Post 条件）の導出は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 
-### 4.2 検証モデルと反証可能性
-形式検証モデルは [`wasm_control_flow_model.py`](docs/specs/formal/wasm_control_flow_model.py) および [`wasm_bulk_memory_model.py`](docs/specs/formal/wasm_bulk_memory_model.py) である。間接呼出し状態遷移は [`interpreter_indirect_call_model.py`](docs/components/tier2_runtime/formal/interpreter_indirect_call_model.py) が検証する。通常モデルで CTL 安全性・活性を確認し、`guards=False` 変異（アンダーフロー許容、未宣言分岐、OOB 部分更新、DMA 未完了復帰、飽和トラップ等）で全性質が反証されることを確認する。
+### 4.2 検証基盤との連携
+制御フロー境界、Bulk Memory の非破壊性・vDMA 可視性、`0xFC` 飽和変換、および `call_indirect` 健全性は `experiments/lean4/` の事前証明および次節のテスト仕様で検証する。
 
 ### 4.3 テスト仕様書との連携
 対応するテスト仕様は [`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) である。全命令の具体値、`wasmtime` との差分オラクル比較、およびテストケース ID は同仕様を正本とする。
 
 ### 4.4 既知の制限・対象外
-非サポート拡張、ARMv8-M 向け JIT lowering・物理レジスタ規約、および実機命令タイミングは本仕様の対象外または TBD とする。形式モデル検査は抽象状態遷移に限定され、個別の IEEE 754 丸めや 32-bit/64-bit 演算精度は Lean 4 定理および実行テストで保証する。
+非サポート拡張、ARMv8-M 向け JIT lowering・物理レジスタ規約、および実機命令タイミングは本仕様の対象外または TBD とする。個別の IEEE 754 丸めや 32-bit/64-bit 演算精度は Lean 4 定理および実行テストで保証する。

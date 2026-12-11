@@ -1,6 +1,5 @@
-# メモリマネージャ 実装（system_allocator / shm_allocator） コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
+# メモリマネージャ 実装（system_allocator / shm_allocator） コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     formal: formal/runtime_memory_model.py
      test: docs/qa/tier2_runtime/runtime_memory_test_spec.md
      concept: concepts/runtime_memory_concept.py
 -->
@@ -133,11 +132,11 @@ W^Xの抽象不変条件は別途定義する。x64参照構成はRWXを初期�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `GOTCHA-MEM-01`）。[`runtime_memory_model.py`](docs/components/tier2_runtime/formal/runtime_memory_model.py) の `page_never_mixes_owners` が反例のないことを検証する。
-- **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `GOTCHA-MEM-02`）。同モデルの `non_owner_access_traps` が不正アクセス状態への到達を禁止する。
-- **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`GOTCHA-MEM-02`）。同モデルの `transferred_owner_cannot_use_stale_handle` が失効ガードを外した経路を反証する。
+- **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `GOTCHA-MEM-01`）。分離所有権不変条件は Lean 4 で証明する。
+- **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `GOTCHA-MEM-02`）。
+- **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`GOTCHA-MEM-02`）。
 - **転送の完了性**: 共有メモリ層は相手タスクの到達を保証しない。`s_in_flight`から無期限に待機する経路が存在するため、転送完了は受信側到達・回復処理を環境条件とする上位契約で検証する。
-- **抽象W^X不変条件**: 書込可能状態と実行可能状態を同時に許可しない別方策の抽象状態遷移を [`jit_cache_model.py`](docs/components/tier3_plugins/formal/jit_cache_model.py) で表す。x64実行可能バッファはRWXを使用し、その実権限はJITテスト仕様で検証する。ARMv8-Mの物理保護方式と実機受け入れ条件はTBDである。形式モデルの3面バンク回転・2ビットホットスポットFSM・遅延チェイニングは [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)/[`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) の対象である。
+- **抽象W^X不変条件**: 書込可能状態と実行可能状態を同時に許可しない抽象状態遷移と3面バンク回転の契約は [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を参照する。x64実行可能バッファはRWXを使用し、その実権限はJITテスト仕様で検証する。ARMv8-Mの物理保護方式と実機受け入れ条件はTBDである。
 
 ### 7.2 テスト仕様書との連携
 本コンポーネントのテストケースIDを示す。

@@ -44,7 +44,7 @@
 
 <!-- traceability: {HistoryBuffer} {RuntimeHotspotProfiler} -->
 
-Interpreter境界で記録する履歴と、Tier 3 JIT拡張による実行区間終了時の一括分析を検証する。形式モデルは[`jit_hotspot_model.py`](docs/components/tier3_plugins/formal/jit_hotspot_model.py)を参照する。
+Interpreter境界で記録する履歴と、Tier 3 JIT拡張による実行区間終了時の一括分析を検証する。契約の正本は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を参照する。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -229,7 +229,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | `` |
 | TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | `` |
 
-形式モデルは[`jit_trace_execution_model.py`](docs/components/tier3_plugins/formal/jit_trace_execution_model.py)を参照する。dispatcher外の低水準直接呼出しは計数対象外である。製品の計測状態の有無をこのモデルから要求しない。
+計測契約の正本は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を参照する。dispatcher外の低水準直接呼出しは計数対象外である。製品の計測状態の有無を計測ハーネスから要求しない。
 
 ### コンパイル候補の待ち列処理
 
@@ -246,10 +246,10 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 
 ## 4. 未検証・スコープ外
 
-`br_table`、structured control、call/returnなどの一般制御経路は各Interpreter復帰契約に従う。後方・自己chainの循環集計、しきい値yieldと退役時unlinkはTEST-JITR-63, TEST-JITR-67および[`jit_loop_chain_model.py`](docs/components/tier3_plugins/formal/jit_loop_chain_model.py)で検証する。TEST-JITR-44, TEST-JITR-73などのInterpreter復帰試験は、未実行命令をhandlerへ渡す経路の証拠に限定する。
+`br_table`、structured control、call/returnなどの一般制御経路は各Interpreter復帰契約に従う。後方・自己chainの循環集計、しきい値yieldと退役時unlinkはTEST-JITR-63, TEST-JITR-67で検証する。TEST-JITR-44, TEST-JITR-73などのInterpreter復帰試験は、未実行命令をhandlerへ渡す経路の証拠に限定する。
 
 - TEST-JITR-44は対象traceの実行と最終結果を確認する。独立した終了blockの試験ではNative trace実行1回とC++ return handler呼出し1回を診断値で確認する。最初のRuntime境界で論理PCの`-1`、Native contextの`0xffffffff`、共有stackの戻り値60、未完了のcall frameを直接観測する。次のRuntime境界でframe除去と関数完了を確認し、traceとhandlerの件数が増えないことを検査する。
 
 - ARMv8-Mでは共有スタックを値の正本とする。ABI引数の物理配置と命令内スクラッチレジスタの割当はTBD。
-- [`jit_cache_model.py`](docs/components/tier3_plugins/formal/jit_cache_model.py)による抽象的なW^X不変条件、3面キャッシュ代謝、2-bit FSMの形式検証そのもの。
+- W^X不変条件、3面キャッシュ代謝、2-bit FSMの形式証明（`experiments/lean4/` 対象範囲）およびハードウェア保護実機確認。
 - ARMv8-Mの物理メモリ保護機構、JIT配置、命令同期、実機レイテンシ（すべてTBD）。

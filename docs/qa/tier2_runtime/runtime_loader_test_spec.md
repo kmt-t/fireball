@@ -117,7 +117,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 ## 4. 未検証・スコープ外
 
 - 物理ROM配置・`std::span<const uint8_t>`のメモリレイアウト詳細。
-- [`loader_verification_model.py`](docs/components/tier2_runtime/formal/loader_verification_model.py)によるV1〜V6の形式検証そのもの。
+- `experiments/lean4/` で扱う構文復号・検証規則の形式証明そのもの。
 
 - TEST-LOAD-43のDataセグメント位置登録・逆引きは、本pysimスイートでは未検証である。関数とグローバルの逆引き成功をDataの証拠にしない。
 - TEST-LOAD-45の多数インポート、TEST-LOAD-46の未登録名が既存名と衝突する条件は、本pysimスイートでは未検証である。

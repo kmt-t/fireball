@@ -1,5 +1,5 @@
 """
-docs/components/tier1_interface/formal/service_fault_isolation_model.py
+experiments/model_checking/models/service_fault_isolation_model.py
 pyModelChecking による Service コンポーネントの
 (1) あるサービスの異常終了が他サービスへ伝播・破壊しないこと（障害隔離）
 (2) 異常終了したサービスはイベント通知契機の自己再起動により必ず復旧すること

@@ -1,6 +1,5 @@
-# システムコンフィグ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
+# システムコンフィグ コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     formal: formal/system_config_model.py
      test: docs/qa/tier1_core/system_config_test_spec.md
 -->
 
@@ -222,10 +221,10 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 ### 7.1 形式検証との対応
 
-[`system_config_model.py`](docs/components/tier1_core/formal/system_config_model.py) は、抽象化した構成状態での実行時変更禁止と`within_budget`分類をCTLで検証する。メモリ容量の数値計算や物理配置を証明するモデルではない。対象構成がTBDの値は未検証であり、数値予算は構成値が確定した後に静的検査で確認する。`guards=False` では実行時上書きおよび抽象的な予算超過の遷移を追加し、両特性が反証されることを確認する。
+実行時変更禁止および定義済みリソース予算への適合性は、静的設定契約として [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) および Lean 4 の固定容量モデルで検証する（対象構成が TBD の数値予算は確定後に静的検査で確認する）。
 
 ## 8. 設計判断と参考実装
 
 <!-- traceability: {META_ConfigurableSystem} {META_Static_Resolution} {GLOBAL_StrictMemoryLimit} -->
 
-特記すべき独立したADRはない。構成値をコンパイル時に固定する方針は本書のコンセプトと静的モデルで定義する。抽象状態の形式モデルは [`system_config_model.py`](docs/components/tier1_core/formal/system_config_model.py)、検証ケースは [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) に示す。
+特記すべき独立したADRはない。構成値をコンパイル時に固定する方針は本書のコンセプトと静的モデルで定義し、検証ケースは [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) に示す。

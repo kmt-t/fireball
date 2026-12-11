@@ -1,9 +1,6 @@
-# vSoC コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
+# vSoC コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      implementation: experiments/pysim/tier2_runtime/runtime/engine.py
-     formal: formal/vsoc_state_model.py
-     formal: formal/vsoc_cache_coherency_model.py
-     formal: ../../specs/formal/wasm_bulk_memory_model.py
      wit: wit/runtime_vsoc_contract.wit
      test: docs/qa/tier2_runtime/runtime_vsoc_test_spec.md
      benchmark: benchmarks/linear_memory_bench_spec.md
@@ -609,52 +606,23 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 
 <!-- traceability: {JIT_BackedgeYield} {GLOBAL_InterruptWakeup} -->
 
-各不変条件は、下表のモデルファイル内の**プロパティ名で特定できる形**で証明されている。すべてのプロパティは `build_model(guards=False)` による変異検査を伴い、「ガードを外すと違反状態が到達可能になる」ことを示すことで、空虚な真（vacuous truth）でないことを保証する。
+以下の不変条件を保持し、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) および `experiments/lean4/` で検証する（並行・活性コアのモデル検査対象は COOS・IPC・割り込み境界・障害隔離の 4 領域に限定する）。
 
-| 不変条件 | 説明 | 検証モデル / プロパティ名 |
+| 不変条件 | 説明 | 検証対象・根拠 |
 | :--- | :--- | :--- |
-| **JIT LOOP境界の活性** | 取得LOOP後方分岐を続けるJITコードは、有限なしきい値回数でC++分岐ハンドラを通ってCOOS協調境界へ戻ること。イベント検出そのものはモデル化しない。| [`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py) `jit_backedge_yields_to_coos` |
-| **IRQ/JIT レース不在** | JITコード実行中に割り込みハンドラを開始せず、COOS境界から割り込み処理へ遷移すること。| [`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py) `irq_jit_race_freedom_proof` |
-| **Debugger構成排他** | デバッガとJITを同時に有効化した構成を生成しないこと。| `RuntimeComposer` の構成時 `assert` |
-| **キャッシュ整合性** | generation cookie が全バンク一括で更新され、バンク間で世代が逆行・不一致にならないこと。| [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `generation_monotonicity_across_banks` |
-| **リソース有界性** | 3面ローテーション時、Purge とエントリ表スロット回収が不可分に行われ、未回収スロットが蓄積しないこと。 | [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `bounded_cache_rotation_memory` |
-| **Revoke後のflush完了性** | 抽象遷移モデルで、共有メモリ権限剥奪により dirty になった状態から flush 完了状態へ到達すること。実時間の期限や有限のtick数は証明しない。| [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `dirty_cache_eventually_flushes` |
-| **重複コンパイル抑止** | 常駐済みトレースに対する二重コンパイルを抑止しキャッシュを浪費しないこと。| [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `resident_trace_duplicate_compile_suppression` |
-| **状態一貫性** | vSoC Engine ライフサイクル（4.2）の各遷移後に状態が整合していること。 | 直交表 / レビュー（形式検証対象外） |
-| **Bulk Memory境界とDMA完了** | 範囲外部分更新、リニアメモリ間コピーのDMA選択、DMA完了・可視化前の再開を禁止する。飽和変換カテゴリの結果も保持する。 | [`wasm_bulk_memory_model.py`](docs/specs/formal/wasm_bulk_memory_model.py): `oob_copy_never_partially_mutates`, `linear_copy_never_uses_dma`, `guest_never_resumes_while_dma_pending`, `guest_never_resumes_before_dma_visible`, `nan_saturates_to_zero`, `positive_overflow_saturates_to_maximum`, `signed_underflow_saturates_to_minimum`, `unsigned_underflow_saturates_to_zero`, `finite_saturating_conversion_completes` |
+| **JIT LOOP境界の活性** | 取得LOOP後方分岐を続けるJITコードは、有限なしきい値回数でC++分岐ハンドラを通ってCOOS協調境界へ戻ること。イベント検出そのものは行わない。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`jit_backedge_yields_to_coos`) |
+| **IRQ/JIT レース不在** | JITコード実行中に割り込みハンドラを開始せず、COOS境界から割り込み処理へ遷移すること。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`irq_jit_race_freedom_proof`) |
+| **Debugger構成排他** | デバッガとJITを同時に有効化した構成を生成しないこと。 | `RuntimeComposer` の構成時 `assert` |
+| **キャッシュ整合性** | generation cookie が全バンク一括で更新され、バンク間で世代が逆行・不一致にならないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) / `experiments/lean4/` (`generation_monotonicity_across_banks`) |
+| **リソース有界性** | 3面ローテーション時、Purge とエントリ表スロット回収が不可分に行われ、未回収スロットが蓄積しないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) / `experiments/lean4/` (`bounded_cache_rotation_memory`) |
+| **Revoke後のflush完了性** | 共有メモリ権限剥奪により dirty になった状態から flush 完了状態へ到達すること。実時間の期限や有限のtick数は要求しない。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`dirty_cache_eventually_flushes`) |
+| **重複コンパイル抑止** | 常駐済みトレースに対する二重コンパイルを抑止しキャッシュを浪費しないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) (`resident_trace_duplicate_compile_suppression`) |
+| **状態一貫性** | vSoC Engine ライフサイクルの各遷移後に状態が整合していること。 | 直交表 / レビュー |
+| **Bulk Memory境界とDMA完了** | 範囲外部分更新、リニアメモリ間コピーのDMA選択、DMA完了・可視化前の再開を禁止し、飽和変換カテゴリの結果を保持すること。 | [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) (`experiments/lean4/`)、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) |
 
-### 7.2 モデル分割の理由
+### 7.2 検証対象の境界分離
 
-実行エンジンの状態機械（`vsoc_state_model.py`）とキャッシュ寿命（`vsoc_cache_coherency_model.py`）は、**別モデルに分割している**。世代スタンプとリソース回収を実行状態機械へ統合すると、状態空間が積になり爆発する。これは `document_structure.md` が定める「検証可能性 (Verification Tractability) の維持」に反する。
-
-実行状態モデルとキャッシュ整合性モデルは、COOSへ制御を返す協調境界を共有する。C++ branch handlerはイベントを直接検出せず、LOOP後方分岐数の記録だけを行う。デバッガはキャッシュ整合性モデルの対象外である。
-
-### 7.3 検証モデル概要（vsoc_cache_coherency_model.py）
-
-このモデルは値を持つ状態変数ではなく、Kripke状態と原子命題で抽象状態を表す。状態名と命題ラベルはモデルファイルの表記を示す。flush完了性はCTLの eventuality であり、実時間の上限や「promptly」のような応答時間保証ではない。
-
-**通常状態:** `s_interp`, `s_exec_fresh`, `s_check_resident`, `s_skip_compile`, `s_rotate`, `s_reclaimed`, `s_shm_revoke`, `s_coos_boundary`, `s_flushing`, `s_flushed`。
-
-**不変条件ラベル:** `gen_consistent` / `gen_regressed`、`all_banks_accounted` / `leaked_bank`、`fresh` / `stale_code`、`dirty` / `flushed`。
-
-**初期状態:** `s_interp`（キャッシュ参照のみ、世代一致、全バンク回収済み）
-
-**遷移:**
-- 通常実行: `s_interp → s_exec_fresh → s_interp`
-- 常駐確認: `s_interp → s_check_resident → s_skip_compile → s_exec_fresh`
-- ローテーション: `s_interp → s_rotate → s_reclaimed → s_interp`（Purge と回収は不可分）
-- 共有メモリ Revoke: `(s_interp | s_exec_fresh) → s_shm_revoke → s_coos_boundary → s_flushing → s_flushed → s_interp`
-
-**証明される不変式:**
-- `AG(¬stale_code)`   — Revoke 後の flush 完了前に旧世代コードを実行する状態は到達不能
-- `AG(¬gen_regressed)` — 世代の逆行・バンク間不一致は到達不能
-- `AG(¬leaked_bank)`  — 未回収スロットの蓄積は到達不能
-- `AG(dirty → AF(flushed))` — dirty になった flush は必ず完了する
-- `AG(¬duplicate_compile)` — 常駐済みトレースを重複コンパイルする状態は到達不能
-
-**変異検査（`guards=False`）で到達可能になる違反:** `s_exec_stale`（協調境界の世代照合を撤去）、`s_gen_regressed`（世代の個別更新化）、`s_leaked_bank`（Purge のみ実行し回収を省略）、`s_flush_stalled`（flush の遅延を許容）、`s_duplicate_compile`（常駐確認を省略）。
-
-### 7.4 既知の制限
+実行状態の制御境界（JIT 実行と COOS 協調復帰・割り込み分離）とキャッシュ世代管理（バンクローテーション・SHM 剥奪後の flush）は独立した契約として扱う。C++ branch handler はイベントを直接検出せず、LOOP 後方分岐数の記録だけを行う。デバッガ構成と JIT 構成の排他は構成時に確定する。
 
 - **時間応答の上限**: LOOP後方分岐の回数しきい値は壁時計時間ではない。実時間の応答上限はCPU速度、分岐間の処理量、COOSの実行状況に依存する。
 - **複数コアでのメモリ可視性**: シングルコア仮定。マルチコアではメモリバリア追加が必要。

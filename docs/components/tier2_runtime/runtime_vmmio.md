@@ -1,6 +1,5 @@
-# vMMIO コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
+# vMMIO コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     formal: formal/vmmio_mapping_model.py
      concept: concepts/vmmio_concept.py
      test: docs/qa/tier2_runtime/runtime_vmmio_test_spec.md
 -->
@@ -567,7 +566,7 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 - **Lean 4 事前証明対象**: Folding XOR ハッシュ分散、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証モデルと反証可能性
-形式検証モデルは [vmmio_mapping_model.py](docs/components/tier2_runtime/formal/vmmio_mapping_model.py) である。正常系で上記 7 性質を確認し、`guards=False` 変異（TLB 無効化漏れ、権限検査迂回、境界幅無視、所有者混在等）で全性質が反証されることを確認する。
+上記 7 性質および Folding XOR ハッシュ分散・PTE 所有者遷移の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

@@ -24,10 +24,10 @@
 | TEST-VSOC-10 | LOOP後方分岐は有限回数で協調境界へ戻る | Interpreterの有限な`FB_CONF_INTERPRETER_YIELD_THRESHOLD` | しきい値前後の分岐回数とyield境界を確認する | 各取得済み後方分岐で実行状態を更新する。しきい値到達までは命令実行を続け、Interpreter dispatcherがyield statusを返す。RuntimeEngineはstatusをSystemへ伝える。Interpreter単独実行とHybrid JITで同じ条件を使う | `{ADR_LoopBackedgeYield}`, `runtime_vsoc.md` |
 | TEST-VSOC-11 | 保留interrupt-eventの構成 | - | 保留イベント構造を確認 | `vector_id`、`source_id`、`cause_code`、`payload0`、`payload1`の固定5ワードで保持される | `{GLOBAL_InterruptWakeup}` |
 | TEST-VSOC-13 | IRQ/JITレース不在 | JIT実行中に割り込みイベントが待機 | 形式検証プロパティを確認 | JITコード実行中は割り込みハンドラを開始せず、COOS協調境界から配送する(`AG(Not(handling_irq & jit_mode))`) | `irq_jit_race_freedom_proof` |
-| TEST-VSOC-14 | 抽象モデル上のflush完了性 | dirty状態になったキャッシュ | 形式検証プロパティを確認 | `AG(dirty -> AF(flushed))`（抽象遷移モデルでdirty状態からflush完了状態へ到達する。実時間の期限は対象外） | [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `dirty_cache_eventually_flushes` |
-| TEST-VSOC-15 | 世代の逆行不在 | 3面ローテーション | 各バンクのgeneration cookieを確認 | 全バンク一括更新され、逆行・不一致が生じない | [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `generation_monotonicity_across_banks` |
-| TEST-VSOC-16 | Purgeと回収の不可分性 | ローテーション時 | Oldestバンクのpurge処理を確認 | Purgeとエントリ表スロット回収が同一トランザクションで行われ、未回収スロットが蓄積しない | [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) `bounded_cache_rotation_memory` |
-| TEST-VSOC-17 | 形式検証の変異反証 | 通常モデルと`guards=False`モデル | `vsoc_state_model.py`を実行 | 通常モデルでは2つの性質が成立し、ガードを無効化した変異モデルでは両方の性質が失敗する | [`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py) |
+| TEST-VSOC-14 | 抽象モデル上のflush完了性 | dirty状態になったキャッシュ | 境界遷移とflush完了契約を確認 | dirty状態からflush完了状態へ到達する（実時間の期限は対象外） | `runtime_vsoc.md` `dirty_cache_eventually_flushes` |
+| TEST-VSOC-15 | 世代の逆行不在 | 3面ローテーション | 各バンクのgeneration cookieを確認 | 全バンク一括更新され、逆行・不一致が生じない | `runtime_vsoc.md` `generation_monotonicity_across_banks` |
+| TEST-VSOC-16 | Purgeと回収の不可分性 | ローテーション時 | Oldestバンクのpurge処理を確認 | Purgeとエントリ表スロット回収が同一トランザクションで行われ、未回収スロットが蓄積しない | `runtime_vsoc.md` `bounded_cache_rotation_memory` |
+| TEST-VSOC-17 | 不変条件違反の反証確認 | JIT/割り込み分離・境界復帰 | 境界検査と異常系テストを確認 | JIT実行中の割り込み不変条件と後方分岐yield境界復帰が成立する | `runtime_vsoc.md` |
 
 ### vDMAとBulk Memoryの転送契約
 <!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
@@ -197,7 +197,7 @@ guest用の結果記録領域とmarkerは転送領域から分離する。
 | Hypothesisのbyte転送 | TEST-VSOC-67、TEST-VSOC-69。RAM型領域の任意byte列、source/destination offset、残容量内の長さを生成する | 独立snapshotから導いた全領域との一致、隣接byte保存、完了直後のguest可視性 |
 | Hypothesisの拒否入力 | TEST-VSOC-64、TEST-VSOC-68。一方を有効に保ち、もう一方の範囲か権限だけを違反させる | 開始前の拒否、全byte・所有者・マッピング保存、拒否後の有効転送成功 |
 | Hypothesisの状態履歴 | TEST-VSOC-72。既存APIの許すmap、転送、unmap、revoke、所有権移譲を生成する | 各操作後の単純な独立モデルと実状態の一致。所有権喪失後に古いviewを使用しない |
-| 形式検証 | [`wasm_bulk_memory_model.py`](docs/specs/formal/wasm_bulk_memory_model.py) の範囲外更新禁止、CPU経路、保留中再開禁止、可視化前再開禁止 | 通常モデルの性質成立と `guards=False` の反証。抽象状態の成立を実driverの証拠へ読み替えない |
+| 形式契約 | `experiments/lean4/` および [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に基づく範囲外更新禁止、CPU経路、保留中再開禁止、可視化前再開禁止 | Lean 4 定理と実行境界テストの照合。抽象性質の成立を実driverの証拠へ読み替えない |
 
 生成する長さとoffsetはfixtureの実容量に制約する。
 専用importの生成長は1以上とし、重複転送の生成は `memory.copy` に限定する。
@@ -295,7 +295,6 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | `` | 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
 | `` | ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、PTEとownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
 | `` | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
-| `wasm_bulk_memory_model.py` | 同期完了、非同期保留の自己ループ、完了、可視化、guest復帰を抽象状態で表す。通常モデルとガード無効化変異を検査する | TEST-VSOC-62などの安全性モデル。実対象の開始・待機・通知・cache処理の結線を証明しない |
 
 ### vDMA転送の検証
 <!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->

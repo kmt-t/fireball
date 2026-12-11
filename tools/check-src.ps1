@@ -54,9 +54,8 @@ if ($files.Count -gt 0) {
         }
     }
     if ($grp -eq "all" -or $grp -eq "python" -or $grp -eq "formal") {
-        if (Test-Path "docs") {
-            Get-ChildItem -Path "docs" -Filter "*_model.py" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
-            Get-ChildItem -Path "docs" -Include "*.py" -Recurse | Where-Object { $_.FullName -like "*formal*" } | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
+        if (Test-Path "experiments/model_checking/models") {
+            Get-ChildItem -Path "experiments/model_checking/models" -Filter "*_model.py" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
         }
     }
     if ($grp -eq "all" -or $grp -eq "python" -or $grp -eq "pysim") {

@@ -1,6 +1,6 @@
 # サービス コンポーネント設計書 {VERIFY_LLM} {VERIFY_FORMAL}
 <!-- evidence:
-     formal: formal/service_fault_isolation_model.py
+     formal: experiments/model_checking/models/service_fault_isolation_model.py
      concept: concepts/service_concept.py
      test: docs/qa/tier1_interface/system_service_test_spec.md
 -->
@@ -193,7 +193,7 @@ enum class service_load_result_t : uint32_t {
 - **障害サービスの有限回復（`crashed_service_always_recovers`）**: クラッシュ状態へ遷移したサービスは、監督者の回復ポリシーに従い必ず回復可能状態へ戻ること。
 
 ### 7.2 検証モデルと反証可能性
-サービス障害隔離は並行・活性検証の恒常的対象領域であり、形式検証モデルは [service_fault_isolation_model.py](docs/components/tier1_interface/formal/service_fault_isolation_model.py) である。正常系で上記 3 性質の CTL 成立を確認し、`guards=False` 変異（再起動時の要求リプレイ、他サービスへの障害波及、復旧欠落）で反証されることを検証する。
+サービス障害隔離は並行・活性検証の恒常的対象領域であり、形式検証モデルは [service_fault_isolation_model.py](experiments/model_checking/models/service_fault_isolation_model.py) である。正常系で上記 3 性質の CTL 成立を確認し、`guards=False` 変異（再起動時の要求リプレイ、他サービスへの障害波及、復旧欠落）で反証されることを検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

@@ -129,7 +129,9 @@ def find_component_files(repo_root: Path, target: str) -> ChainArtifacts:
 
     # 1. evidence ヘッダーからの収集
     for f in evidences.get("formal", []):
-        p = (tier_dir / f).resolve()
+        cand_tier = (tier_dir / f).resolve()
+        cand_repo = (repo_root / f).resolve()
+        p = cand_tier if cand_tier.exists() else cand_repo
         if p.exists():
             formal_files.append(p)
         else:
@@ -159,7 +161,9 @@ def find_component_files(repo_root: Path, target: str) -> ChainArtifacts:
     # 2. ディレクトリ規約に基づく自動補完（ヘッダーに未記載の場合も補足）
     # formal
     if not formal_files:
-        for p in tier_dir.glob(f"formal/*{component_name}*.py"):
+        for p in (repo_root / "experiments" / "model_checking" / "models").glob(
+            f"*{component_name}*.py"
+        ):
             if p.is_file():
                 formal_files.append(p)
     # concepts

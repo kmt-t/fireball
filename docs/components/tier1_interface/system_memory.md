@@ -1,7 +1,6 @@
-# メモリマネージャ 抽象契約 コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
+# メモリマネージャ 抽象契約 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      contract-only: true
-     formal: formal/system_memory_model.py
      test: docs/qa/tier1_interface/system_memory_test_spec.md
      wit: wit/system_memory_contract.wit
 -->
@@ -236,7 +235,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-[`system_memory_model.py`](docs/components/tier1_interface/formal/system_memory_model.py) は、抽象状態上の共有ブロック二重所有禁止と予算分類、および相手が一致した後の所有権移譲またはロールバック完了をCTLで検証する。相手到着前の無期限待機はモデルに含める。数値予算の妥当性はこの状態モデルでは証明せず、対象構成の容量値・割当式と静的検査で確認する。`guards=False` では各モデル不変条件を破る遷移を追加し、性質が反証されることを確認する。
+共有ブロックの二重所有禁止・抽象総予算超過禁止・所有権移譲またはロールバック完了の不変条件は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明し、具体的な境界検査は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
 
 ## 8. 設計判断と参考実装
 

@@ -62,10 +62,10 @@ else
         fi
     fi
     if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
-        if [[ -d "docs" ]]; then
+        if [[ -d "experiments/model_checking/models" ]]; then
             while IFS= read -r f; do
                 COLLECTED+=("$f")
-            done < <(find docs -type f \( -name "*_model.py" -o -path "*/formal/*.py" \) | sort)
+            done < <(find experiments/model_checking/models -type f -name "*_model.py" | sort)
         fi
     fi
     if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "pysim" ]]; then

@@ -135,7 +135,7 @@ END_STACK は、VM の値スタックのポインタを変えない。一時値�
 - **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子の遅延評価、18 種の特化形、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の除算・剰余トラップ発生時は式先頭からの命令距離により元の WASM PC を一意に特定でき、後続命令や終端 `local.set` を実行しないこと。
 
 ### 6.2 形式仕様と検証モデル
-RPN 変換の双模倣正当性および除算・剰余トラップオフセット一致定理は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) の契約に従い本番 C23/C++23 コードの実装に先立って Lean 4 で証明する。現行の `pyModelChecking` では [`interpreter_stack_model.py`](docs/components/tier2_runtime/formal/interpreter_stack_model.py) の命令幅モデルと [`interpreter_control_flow_model.py`](docs/components/tier2_runtime/formal/interpreter_control_flow_model.py) が境界不変条件を抽象検証する。
+RPN 変換の双模倣正当性および除算・剰余トラップオフセット一致定理は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) の契約に従い本番 C23/C++23 コードの実装に先立って Lean 4 で証明する。命令幅・分岐先・スタック復元境界の不変条件も `experiments/lean4/` および実行テストで検証する。
 
 ### 6.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。

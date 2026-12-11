@@ -1,10 +1,5 @@
-# Interpreter 実行系設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
+# Interpreter 実行系設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     formal: formal/vsoc_state_model.py
-     formal: formal/interpreter_stack_model.py
-     formal: formal/interpreter_indirect_call_model.py
-     formal: formal/interpreter_control_flow_model.py
-     formal: ../../specs/formal/wasm_bulk_memory_model.py
      concept: concepts/interpreter_concept.py
      concept: concepts/indirect_call_concept.py
      concept: concepts/bulk_memory_concept.py
@@ -309,7 +304,7 @@ Interpreterは`0xFC`の後続サブオペコードを符号なしLEB128で読み
 `memory.copy`と`memory.fill`は全オペランドを確定した後に端点を検査し、不正ならメモリとオペランドstackを部分更新しない。リニアメモリ端点はサイズ範囲を検査する。`memory.copy`ではBit 31が`1`の端点にFC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を指定でき、vSoCの内部vDMAサービスを使う。転送完了とCPU可視性を確認した後に次命令へ進む。内部の同期・非同期はvSoCの転送対象別契約に従う。リニアメモリ端点同士はCPU memmoveで処理する。vMMIO端点はvMMIO共通のPTE・権限・所有権検査に従う。`memory.fill`はリニアメモリだけを対象とし、値の下位byteをCPUで反復書込みする。概念モデルは [`bulk_memory_concept.py`](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) に分離する。
 
 #### 統合 Tiered ランタイムエンジン・コンセプトコード
-実行経路の統合検証は、本コンポーネントのテスト仕様書と [`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py) を参照する。ARMv8-Mの物理ABIとメモリ保護はTBDである。
+実行経路の統合検証は、本コンポーネントのテスト仕様書と [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) を参照する。ARMv8-Mの物理ABIとメモリ保護はTBDである。
 
 ### 4.2 状態遷移図
 <!-- traceability: {JIT_RuntimeAPI} {ADR_LoopBackedgeYield} -->
@@ -511,44 +506,22 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 ### 7.1 形式検証 (Formal Verification)
 <!-- traceability: {InterpreterContextStackless} {PositionIndependentCode} {RPN_ExpressionEvaluation} -->
-本コンポーネントのスタック整合性および実行状態遷移は、Python `pyModelChecking` を用いた抽象状態モデルで検証する。WASM 小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。検証対象の性質とモデル対応を以下に示す。 `{VERIFY_FORMAL}`
+本コンポーネントの小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。境界値と実行状態遷移の具体値は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および概念モデルで検証する。主な検証対象は次のとおりである。
 
-#### 7.1.1 スタック領域と関数復帰モデル ([`interpreter_stack_model.py`](docs/components/tier2_runtime/formal/interpreter_stack_model.py))
+#### 7.1.1 スタック領域・命令幅・関数復帰の不変条件
 
-同モデルはオペランド値領域とローカル値領域の分離、呼出し記述子の独立性、分岐edgeによるstack復元、関数復帰後の結果保持を検査する。`guards=False`では値領域の別名化、記述子の混在、復帰値の消失、branch復元の省略を許して各性質を反証する。
+オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。分岐 edge による stack 復元および関数復帰時の結果保持を保証し、`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および x64 の `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 
-同モデルの命令幅モデルは、u8幅の上限を超える入力の拒否と、固定幅命令をopcodeから進める契約を抽象化する。通常モデルでは両安全性が成立する。`guards=False`では過大幅の受理とopcodeに合わない前進を許し、両性質を反証する。具体的な255byte幅とlittle-endian導出値、u16 block index・`br_table` label countの境界はLoaderの実行テストで検査する。
-2つの独立値領域（オペランド領域、ローカル値領域）の非別名性、関数呼出し記述子とローカル値の抽象的な分離、Loader注釈によるstack復元、および関数復帰後の結果値保持を抽象状態モデルで検証する。このモデルはアドレス範囲、容量、オフセット計算、実装コードの境界アクセスを検査しない。x86-64のコンテキストサイズとフィールドオフセットは `{ExecutionContext_Layout}` に従う。
-- **検証特性 (CTL/LTL)**:
-  - 相互独立性: オペランド領域とローカル値領域の伸長・収縮が互いの境界やオフセットを侵食しない。
-  - 関数復帰: ローカル値領域を解放しても結果値がオペランド領域に残る。
-- **変異検査 (`guards=False`)**: ガード条件を無効化した統合変異モデルへ、値領域の別名化、記述子とローカル値の混在、復帰値の消失、branch stack復元の省略を表す違反遷移を追加する。Kripke 構造上ですべての特性式が反証されることを確認する。
-
-#### 7.1.2 Loader注釈による分岐モデル ([`interpreter_control_flow_model.py`](docs/components/tier2_runtime/formal/interpreter_control_flow_model.py))
+#### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {GOTCHA-INTP-03} -->
-この抽象状態モデルは、Loaderが確定したblock indexをPCと照合し、branch edgeのstack baseへ復元して結果wordを保持することを検証する。loop分岐はloop body先頭へ移る。`if`の偽辺は静的なelseまたはend後のtargetを使う。実行時制御フレームを生成しない。
-実命令列や値型の意味論は実行可能テストが担う。
-このモデルは状態遷移の制御不変条件に限定する。
-- **変異検査 (`guards=False`)**: 分岐先PCの不一致、stack復元の省略、偽条件のtarget誤りを表す遷移を加える。各性質が反証されることを確認する。
+Loader が確定した block index を PC と照合し、branch edge の stack base へ復元して結果 word を保持する。loop 分岐は loop body 先頭へ移り、`if` 偽辺は静的な else または end 後の target を使う。実行時制御フレームは生成しない。実命令列や値型の意味論は `experiments/lean4/` と実行可能テストで検証する。
 
-#### 7.1.3 状態遷移と実行境界モデル ([`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py))
-このモデルは、JIT実行中の割り込み処理開始禁止と、取得済みLOOP後方分岐からCOOS協調境界への復帰を検証する。
-- **検証特性 (CTL)**:
-  - 安全性: JIT実行状態と割り込み処理状態が同時に成立しない。
-  - 活性: 有限の後方分岐しきい値へ達したJIT実行は、モデル内でCOOS協調境界へ戻る。
+#### 7.1.3 実行境界と割り込み分離
+JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
 
-OSRフォールバック、即時トラップと後続命令の抑止、3論理引数の境界同期は、このモデルの対象外である。
-これらは[`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md)とJITの実行テストで検証する。
-物理レジスタ配置は対象ABIに従い、ARMv8-Mの境界同期と実機検証はTBDである。
+#### 7.1.4 間接呼出し `call_indirect` 健全性
 
-#### 7.1.4 間接呼出しの選択先型モデル ([`interpreter_indirect_call_model.py`](docs/components/tier2_runtime/formal/interpreter_indirect_call_model.py))
-
-未選択の別型要素がある場合も、適合する選択先を呼べることを検証する。
-型不一致、未初期化、範囲外の選択先は、本体を実行せずtrapになることを検証する。
-本体への遷移には、引数・索引の評価完了と選択先の型照合が必要である。
-型構造と索引の具体的な照合は[`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)と実行テストが担う。
-`guards=False`では、別の関数を呼ぶ遷移と拒否すべき本体へ進む遷移を加える。
-三つの性質がすべて反証されることを確認する。
+未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)、`experiments/lean4/`、および実行テストで検証する。
 
 ## 8. 設計判断と参考実装
 

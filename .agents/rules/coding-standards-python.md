@@ -1,13 +1,13 @@
 ---
 name: coding-standards-python
 description: "Python コーディング標準（pysim、コンセプトコード、形式検証、テストコード共通: typing.Any 完全禁止、Gotchas同期、変異検査義務化）"
-globs: ["experiments/**", "docs/**/concepts/**", "docs/**/formal/**", "tools/**", "tests/**/*.py"]
+globs: ["experiments/**", "docs/**/concepts/**", "tools/**", "tests/**/*.py"]
 scope: GLOBAL
 ---
 
 # Fireball Python コーディング標準
 
-本ドキュメントは、Fireball プロジェクトにおける参照シミュレータ（`experiments/pysim`）、コンセプトコード（`docs/**/concepts/`）、形式検証モデル（`docs/**/formal/`）、およびテストコードの Python 実装規約を定義する。
+本ドキュメントは、Fireball プロジェクトにおける参照シミュレータ（`experiments/pysim`）、コンセプトコード（`docs/**/concepts/`）、形式検証モデル（`experiments/model_checking/`）、およびテストコードの Python 実装規約を定義する。
 
 - `experiments/pysim/` は組み込み実装の設計制約を表す参照シミュレータとする。最小構成の容量要件は `docs/requires/requirement_list.md`、物理配置と適合性の評価状況は `docs/architecture/resource_budget_estimation.md` に従う。pysim の設定値やホスト上の計測値を実機の使用量として扱わない。不要なメタデータ複製、二重バッファ、未使用フィールドを避け、容量・所有権・寿命を説明できる構成にする。
 

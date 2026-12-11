@@ -1,9 +1,6 @@
-# JIT ランタイム管理 コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
+# JIT ランタイム管理 コンポーネント設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      implementation: experiments/pysim/native/tier3_plugins/jit/jit_runtime.hxx
-     formal: formal/jit_cache_model.py
-     formal: formal/jit_loop_chain_model.py
-     formal: formal/jit_hotspot_model.py
      benchmark_spec: benchmarks/jit_runtime_bench_spec.md
      benchmark: ../../../experiments/pysim/benchmarks/jit/bench_jit.py
      test: docs/qa/tier3_plugins/jit_runtime_test_spec.md
@@ -196,7 +193,7 @@ stateDiagram-v2
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
 - **関数復帰（`{GOTCHA-JITR-08}`）**: <!-- definition: {GOTCHA-JITR-08} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
 - **エイジング分離（`{GOTCHA-JITR-09}`）**: <!-- definition: {GOTCHA-JITR-09} --> エイジングは `EXECUTED` カードのみを対象とし、`HOT` と `COMPILED` は変更しない。
-- **スタック入口契約**: 関数入口で Loader が記録した最大オペランド高を検査し、関数途中の trace 入口では再検査しない（`interpreter_stack_model.py` で検証）。
+- **スタック入口契約**: 関数入口で Loader が記録した最大オペランド高を検査し、関数途中の trace 入口では再検査しない（`experiments/lean4/` および実行テストで検証）。
 
 ```mermaid
 flowchart TD
@@ -244,8 +241,8 @@ flowchart TD
 - **ホットスポット履歴の分離・境界解析・寿命**: 新規先頭判定、メモリ補助継続や制御専用区間・JIT 単独実行での非記録、Event Sink からの履歴独立、境界での未解析履歴処理、上書き近似通知、無効時無割当および破棄時解放を保証すること（`new_block_head_requires_judgment_entry`, `memory_helper_continuation_does_not_lookup_or_record_again`, `control_only_intervals_do_not_lookup_or_record`, `jit_only_execution_does_not_record_or_analyze_hotspots`, `hotspot_history_is_independent_from_runtime_event_sink`, `pending_interpreter_history_is_analyzed_at_boundary`, `overwritten_history_is_reported_as_approximate`, `disabled_jit_extension_has_no_history_storage`, `runtime_destruction_releases_history_storage`）。
 - **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。
 
-### 7.2 検証モデルと反証可能性
-形式検証モデルは [jit_cache_model.py](docs/components/tier3_plugins/formal/jit_cache_model.py)、[jit_hotspot_model.py](docs/components/tier3_plugins/formal/jit_hotspot_model.py)、および [jit_loop_chain_model.py](docs/components/tier3_plugins/formal/jit_loop_chain_model.py) である。各モデルの正常系で上記 CTL 安全性・活性を確認し、`guards=False` 変異で保護条件が反証されることを検証する。データ構造境界とメモリ安全性は本番 C23/C++23 実装に先立ち Lean 4 でも検証する。
+### 7.2 検証基盤との連携
+キャッシュ代謝・ホットスポット境界・循環チェイン契約は実行テストで検証し、データ構造境界とメモリ安全性は本番 C23/C++23 実装に先立ち `experiments/lean4/` の Lean 4 で検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) である。QA 専用計測契約は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を正本とする。

@@ -1,9 +1,8 @@
-# WIT インターフェース仕様書 (WASI 準拠版) {VERIFY_WIT} {VERIFY_LLM} {VERIFY_FORMAL}
+# WIT インターフェース仕様書 (WASI 準拠版) {VERIFY_WIT} {VERIFY_LLM}
 <!-- evidence:
      contract-only: true
      wit: docs/components/tier3_platform/wit/fireball_hostcall_contract.wit
      wit: docs/components/tier3_platform/wit/fireball_hal_contract.wit
-     formal: formal/wit_resource_lifecycle_model.py
      test: docs/qa/tier3_platform/interface_wit_test_spec.md
 -->
 
@@ -191,12 +190,8 @@ WASI仕様と HAL の乖離および考慮点は以下の通り：
 - **拒否された割り込みの非配送（`rejected_interrupt_is_not_delivered`）**: 登録不備または不正な割り込みイベントはゲスト関数へ配送されないこと。
 - **WASI ポーリング経路との分離（`virtual_interrupt_does_not_make_wasi_pollable_ready`）**: 仮想割り込みの発生によって WASI の pollable ハンドルが ready 状態へ変化しないこと。
 
-### 7.2 検証モデルと反証可能性
-形式検証モデルは[wit_resource_lifecycle_model.py](docs/components/tier3_platform/formal/wit_resource_lifecycle_model.py)である。
-正常系と`guards=False`変異で、リソース解放後の操作拒否とWASIポーリング経路の分離を確認する。
-vIRQの活性は、登録とシグネチャの検査を通り、FIFOが受理した配送適格イベントに限定する。
-無効な配送要求はドロップしてよい。モデルはこの拒否を通知欠落の変異と区別する。
-受理済みイベントの進行はCOOS協調境界への到達を仮定する。非協調タスクの公平性や実時間の配送期限は証明しない。
+### 7.2 検証方針と境界
+リソース解放後の操作拒否、WASI ポーリング経路の分離、および vIRQ 配送境界の整合は、WIT 契約、[`interface_wit_test_spec.md`](docs/qa/tier3_platform/interface_wit_test_spec.md)、および割り込み境界モデル（[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py)）との連携で検証する。無効な配送要求のドロップは正当な拒否として扱い、非協調タスクの公平性や実時間の配送期限は前提にしない。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[interface_wit_test_spec.md](docs/qa/tier3_platform/interface_wit_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

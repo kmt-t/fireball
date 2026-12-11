@@ -86,7 +86,7 @@
 
 2件の文書FAILも、参照切れという判定に対して本文にMarkdownリンクが存在する。
 
-- [`system_config.md`](docs/components/tier1_core/system_config.md) の217行目は `config.py`、`system_config_model.py`、`system_config_test_spec.md` へのMarkdownリンクを持つ。
+- [`system_config.md`](docs/components/tier1_core/system_config.md) の217行目（当時）は `config.py`、旧形式モデル、[`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) へのMarkdownリンクを持つ。
 - [`system_memory.md`](docs/components/tier1_interface/system_memory.md) の93行目は `system_memory_contract.wit`、`system_config.md`、`runtime_memory.md` へのMarkdownリンクを持つ。
 
 上記8件（リンク判定6件、文書判定2件）は本文照合上の誤判定と判断したが、LLMの保存済み判定はPASSへ書き換えていない。その結果、`check-doc.sh` のObligation Gateには10件のエラーが残る。監査履歴を保持したままゲートを緑にする方法は未実施であり、リポジトリ品質ゲート全体はPASSと報告しない。

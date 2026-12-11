@@ -40,7 +40,7 @@ Fireball の開発方針と作業順序を定める。
 - **自然言語設計 (`docs/components/**`)**:
   - 目的、責務境界、Tier 依存、ADR、制約根拠、GOTCHA に加え、**検証すべき「主張（Claim）」と、導出・証明に必要な「定理・不変条件・境界契約」**を自然言語で記述する。
   - 静的設計（主要構造・内部ブロック図）と動的設計（責務相互作用・状態概念）の骨格を定義し、詳細は形式仕様へ委譲して重複肥大を防ぐ。記述規則は `.agents/rules/documentation-standards.md` を遵守する。
-- **形式仕様 (`wit/`, `formal/*.lean`, `formal/*_model.py`)**:
+- **形式仕様 (`wit/`, `experiments/lean4/`, `experiments/model_checking/models/*_model.py`)**:
   - **境界型・ABI 契約**: 公開インターフェースの型とシグネチャは WIT を正本とする。
   - **構造・意味論・算術・メモリ安全性（Lean 4）**: 構文 AST、小ステップ操作的意味論（WASM 命令および RPN 変換の等価性・双模倣の基礎）、導出された公理的契約（`{Pre} op {Post}`）、固定容量・境界・所有権の形式定理を Lean 4 で定義する（Mathlib 非依存・標準公理のみ）。
   - **並行・活性モデル検査（`pyModelChecking`）**: スケジューラ（`coos_channel`）、IPC ハンドオフ（`csp_handoff`）、割り込み境界（`interrupt_boundary`）、サービス障害隔離（`service_fault_isolation`）の 4 領域に限定し、Kripke 構造と CTL/LTL、および**ガード無効化（`guards=False`）変異検査**で記述する。

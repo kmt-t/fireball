@@ -46,6 +46,8 @@ tiers:
 
 formal_verification:
   model_dir_name: "formal"
+  model_dirs:
+    - "experiments/model_checking/models"
   tag: "{VERIFY_FORMAL}"
   timeout_seconds: 30
 
@@ -66,11 +68,12 @@ verification_matrix:
   product:
     document: "docs/qa/product_verification_matrix.md"
     component_root: "docs/components"
+    formal_model_root: "experiments/model_checking/models"
     test_spec_root: "docs/qa"
     expected:
       component_specs: 27
       concept_files: 15
-      formal_models: 23
+      formal_models: 4
       test_specs: 25
   pysim:
     document: "experiments/pysim/qa/verification_matrix.md"
@@ -497,8 +500,8 @@ source_verification:
 
     python_formal:
       description: "pyModelChecking formal models"
-      include_dirs: ["docs"]
-      patterns: ["*_model.py", "formal/*.py"]
+      include_dirs: ["experiments/model_checking/models"]
+      patterns: ["*_model.py"]
       formatters: ["ruff"]
       checks:
         - id: "ruff"

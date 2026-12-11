@@ -1,6 +1,6 @@
 # IPCルータ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     formal: formal/csp_handoff_model.py
+     formal: experiments/model_checking/models/csp_handoff_model.py
      benchmark: benchmarks/low_latency_lookup_bench.py
      concept: concepts/ipc_router_concept.py
      wit: wit/ipc_router_contract.wit
@@ -180,7 +180,7 @@ sequenceDiagram
 <!-- traceability: {IPC_ZeroCopy} {URIAbstraction} {RoleBasedAccessControl} {OwnershipTransfer} -->
 実行可能な参考モデルは [`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py) を参照する。名前解決、Roleとインスタンスの分離、および要求・応答の参考実装は同ファイルに置く。CSPランデブーと所有権移譲は本書の通信契約に従う。
 
-所有権移譲プロトコルの二重所有不在は、`formal/csp_handoff_model.py` により変異検査付き形式モデルとして検証される。相手が到達しない待機は継続できるため、無条件の有限解決性は保証しない。トポロジの非循環チャネル依存規律は設計レビューで確認する。機械的な閉路検査や、非循環だけを根拠とする応答完了の保証は行わない。
+所有権移譲プロトコルの二重所有不在は、[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) により変異検査付き形式モデルとして検証される。相手が到達しない待機は継続できるため、無条件の有限解決性は保証しない。トポロジの非循環チャネル依存規律は設計レビューで確認する。機械的な閉路検査や、非循環だけを根拠とする応答完了の保証は行わない。
 
 ### 4.1.1 名前解決パイプラインとアクセス制御フロー
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} {RoleBasedAccessControl} -->
@@ -567,10 +567,10 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 
 | 不変条件 | 説明 | 検証方法 |
 | :--- | :--- | :--- |
-| **所有権単調性** | 要求は Sender → In-flight → Receiver、応答は Receiver → In-flight → Sender の順に移譲され、二重所有が発生しないこと。`{OwnershipTransfer}` | `formal/csp_handoff_model.py` CTL 安全性検証 (`AG(Not(sender_owns & receiver_owns))` ➔ True) |
+| **所有権単調性** | 要求は Sender → In-flight → Receiver、応答は Receiver → In-flight → Sender の順に移譲され、二重所有が発生しないこと。`{OwnershipTransfer}` | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) CTL 安全性検証 (`AG(Not(sender_owns & receiver_owns))` ➔ True) |
 | **デッドロック不在** | クライアント・サーバ規律（非循環チャネル依存）により、Send/Recv の循環待ちデッドロックが発生しないこと。`RoleBasedAccessControl` | 設計レビュー（自動の機械的閉路検査ツールは無し） |
-| **要求・応答待機の安全性** | 相手が未到達なら送信側は要求In-flightで待機し、受信後は応答コード設定と応答ハンドオフが完了するまで送信側をブロックする。相手タスクの到達・有限時間内の応答はCSP単独では保証しない。 | `formal/csp_handoff_model.py`で要求待機・応答待機の自己ループを含めて検査。無条件の有限応答時間は証明しない |
-| **単一待機者制約** | 1 本の CSP チャネルは同時に高々 1 つの送信待機または受信待機しか保持しない（キューではない）こと。 | `formal/csp_handoff_model.py` 不変式検証（二重待機の禁止） {GOTCHA-IPCR-01} <!-- definition: {GOTCHA-IPCR-01} --> |
+| **要求・応答待機の安全性** | 相手が未到達なら送信側は要求In-flightで待機し、受信後は応答コード設定と応答ハンドオフが完了するまで送信側をブロックする。相手タスクの到達・有限時間内の応答はCSP単独では保証しない。 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) で要求待機・応答待機の自己ループを含めて検査。無条件の有限応答時間は証明しない |
+| **単一待機者制約** | 1 本の CSP チャネルは同時に高々 1 つの送信待機または受信待機しか保持しない（キューではない）こと。 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) 不変式検証（二重待機の禁止） {GOTCHA-IPCR-01} <!-- definition: {GOTCHA-IPCR-01} --> |
 
 ### 7.2 検証対象のプロパティ
 
@@ -597,7 +597,7 @@ waiter_dir: {NONE, SEND, RECV}     # そのチャネルで待機中の方向
 - `sender_ownership != OWNED ∨ receiver_ownership != OWNED` (二重所有不在)
 - `waiter_dir != SEND ∨ waiter_dir != RECV`（同時に両方向の待機者を持たない。値は排他的な列挙のため常に真——ある瞬間のチャネルは NONE/SEND/RECV のいずれか一状態のみ）
 
-CSP所有権移譲プロトコルの二重所有不在は`formal/csp_handoff_model.py`で変異検査する。相手未到達時の待機継続を許容し、無条件の有限解決性は検証対象にしない。
+CSP所有権移譲プロトコルの二重所有不在は [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) で変異検査する。相手未到達時の待機継続を許容し、無条件の有限解決性は検証対象にしない。
 
 ### 7.4 既知の制限
 

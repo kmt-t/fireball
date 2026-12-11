@@ -219,7 +219,7 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 
 | 検証タグ | 検証義務の分類 | 必要なエビデンス宣言 (`<!-- evidence: ... -->`) | 検証を実行・判定する Verifier |
 | :--- | :--- | :--- | :--- |
-| `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `formal/*.lean`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `formal/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする。現行ゲート互換中は `formal/*_model.py` の宣言も併記する | **Formal Gate** + **Obligation Gate** |
+| `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `experiments/lean4/**`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `experiments/model_checking/models/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする | **Formal Gate** + **Obligation Gate** |
 | `VERIFY_WIT` | インターフェース契約義務 | `wit: wit/*.wit`<br>（型安全・物理バイトオフセット・リカバリー戦略） | **WIT Gate** |
 | `VERIFY_BENCHMARK` | 定量性能・予算実測義務 | `benchmark: benchmarks/*_bench.py`<br>（計算量 $O(1)/O(\log N)$、レイテンシ実測） | **Evidence Gate** |
 | `VERIFY_LLM` | 意味的整合性・ADR監査義務 | LLM as a Judge 判定ログ（さくらインターネット / Qwen 3.6） | **Obligation Gate** |
@@ -241,35 +241,13 @@ evidenceの`implementation`は指定された実装ファイルの実在パス�
 マトリクスが未実装・未検証とする性質を、別層の成功から検証済みと推定しない。
 新しい例外には、責務上不要な理由と代替証拠の対応が必要である。
 
-### 5.2 現行 `pyModelChecking` モデル（`formal/*_model.py`）の責任分担正本表
+### 5.2 現行 `pyModelChecking` モデル（`experiments/model_checking/models/*_model.py`）の責任分担正本表
 
-形式検証では、並行性・活性の 4 領域（スケジューラ、IPC、割り込み境界、サービス障害隔離）を `pyModelChecking` の恒常対象とする。構文論・意味論・算術・メモリ安全性（[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を含む）は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。現行の全 26 件のモデル検査ファイルと `BACKS` 正本対応は次のとおりである。
+形式検証では、並行性・活性の 4 領域（スケジューラ、IPC、割り込み境界、サービス障害隔離）を `pyModelChecking` の恒常対象とする。構文論・意味論・算術・メモリ安全性（[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を含む）は、本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` の Lean 4 で証明する。現行のモデル検査ファイル 4 件と `BACKS` 正本対応は次のとおりである。
 
 | 形式検証モデルファイル | 検証・証明する対象性質 | `BACKS` 正本ドキュメント一覧 |
 | :--- | :--- | :--- |
-| [`coos_channel_model.py`](docs/components/tier1_core/formal/coos_channel_model.py) *(並行・活性コア)* | - CSP ランデブー・デッドロック不在・二重所有不在<br>- ハンドオフ上限到達後の初期化・末尾再配置・READY 優先復帰<br>- 割り込み世代観測完了とタイマ期限起床 | - `components/tier1_core/os_coos.md`<br>- `components/tier1_core/os_scheduler.md` |
-| [`system_config_model.py`](docs/components/tier1_core/formal/system_config_model.py) | - 構成値の実行時変更禁止<br>- 定義済みリソース予算内の構成 | - `components/tier1_core/system_config.md` |
-| [`csp_handoff_model.py`](docs/components/tier1_interface/formal/csp_handoff_model.py) *(並行・活性コア)* | - 所有権移譲の二重所有・孤立待機禁止<br>- preflight 拒否時の所有権保全と応答後ブロック解除 | - `components/tier1_interface/ipc_router.md` |
-| [`service_fault_isolation_model.py`](docs/components/tier1_interface/formal/service_fault_isolation_model.py) *(並行・活性コア)* | - 再起動時の失敗要求リプレイ禁止<br>- 障害の非伝播とクラッシュサービスの有限回復 | - `components/tier1_interface/system_service.md` |
-| [`system_memory_model.py`](docs/components/tier1_interface/formal/system_memory_model.py) | - 共有ブロックの二重所有禁止<br>- 抽象総予算超過禁止・移譲またはロールバック完了 | - `components/tier1_interface/system_memory.md` |
-| [`hal_dispatch_contract_model.py`](docs/components/tier2_runtime/formal/hal_dispatch_contract_model.py) | - デバイスアクセスの IPC ルーティング強制<br>- 生ポインタ転送禁止・preflight 拒否保全・操作単位マッピング | - `components/tier2_runtime/hal_dispatch.md` |
-| [`interpreter_control_flow_model.py`](docs/components/tier2_runtime/formal/interpreter_control_flow_model.py) | - 注釈済み分岐先 PC 照合・オペランド高さと結果復元<br>- `if` 偽辺の静的 `else`/`end` 先分岐 | - `components/tier2_runtime/interpreter.md` |
-| [`interpreter_indirect_call_model.py`](docs/components/tier2_runtime/formal/interpreter_indirect_call_model.py) | - 混在テーブルでの適合要素呼出し<br>- 不適合・範囲外・未初期化の本体未実行トラップと署名照合 | - `components/tier2_runtime/interpreter.md`<br>- `specs/wasm_instruction_set.md` |
-| [`interpreter_stack_model.py`](docs/components/tier2_runtime/formal/interpreter_stack_model.py) | - オペランド/ローカル分離・呼出し記述子独立性・結果復帰・分岐復元<br>- 命令幅 `u8` 上界と固定幅命令進行 | - `components/tier2_runtime/interpreter.md`<br>- `components/tier3_plugins/jit_runtime.md` |
-| [`loader_verification_model.py`](docs/components/tier2_runtime/formal/loader_verification_model.py) | - 未検証実行禁止・検証の有限確定<br>- 検証失敗時のメモリ完全ロールバック | - `components/tier2_runtime/runtime_loader.md` |
-| [`logging_flush_model.py`](docs/components/tier2_runtime/formal/logging_flush_model.py) | - 短書込み破棄と欠落計数・Base64 有界分割・`printk` 復号<br>- 辞書レコード長一致・非ブロッキング記録・有限フラッシュ・割り込み優先 | - `components/tier2_runtime/runtime_logging.md` |
-| [`runtime_memory_model.py`](docs/components/tier2_runtime/formal/runtime_memory_model.py) | - 非所有者トラップ・移譲元旧ハンドル拒否<br>- 異種タスクの同一ページ混在禁止 | - `components/tier2_runtime/runtime_memory.md` |
-| [`syscall_trap_model.py`](docs/components/tier2_runtime/formal/syscall_trap_model.py) | - ホスト処理中のゲスト再開禁止とハンドラ完了後復帰<br>- `SYS_YIELD` の安全境界待機と再開 | - `components/tier2_runtime/runtime_syscall.md` |
-| [`vmmio_mapping_model.py`](docs/components/tier2_runtime/formal/vmmio_mapping_model.py) | - RAM/幅境界・権限検査強制・権限剥奪時の TLB 即時無効化<br>- SHM/DYNAMIC 所有者隔離とアクセス解決確定 | - `components/tier2_runtime/runtime_vmmio.md` |
-| [`vsoc_cache_coherency_model.py`](docs/components/tier2_runtime/formal/vsoc_cache_coherency_model.py) | - SHM 剥奪時の古いトレース無効化・世代単調増加<br>- キャッシュローテーション有界性・ダーティ状態有限フラッシュ・重複コンパイル抑止 | - `components/tier2_runtime/runtime_vsoc.md`<br>- `components/tier3_plugins/jit_compiler.md`<br>- `components/tier2_runtime/runtime_memory.md` |
-| [`vsoc_state_model.py`](docs/components/tier2_runtime/formal/vsoc_state_model.py) | - JIT 実行と割り込み処理の競合不在<br>- ループ後方分岐しきい値での COOS 協調境界復帰 | - `components/tier2_runtime/runtime_vsoc.md`<br>- `components/tier2_runtime/interpreter.md` |
-| [`interrupt_boundary_model.py`](docs/components/tier3_platform/formal/interrupt_boundary_model.py) *(並行・活性コア)* | - ISR によるタスク状態直接更新の禁止<br>- 割り込みイベントのスケジューラ境界到達保証 | - `components/tier3_platform/platform_driver.md` |
-| [`wit_resource_lifecycle_model.py`](docs/components/tier3_platform/formal/wit_resource_lifecycle_model.py) | - 破棄済みリソース操作禁止・受理済み割り込みの COOS 境界後 vIRQ 配送<br>- 拒否割り込み非配送・仮想割り込みと WASI pollable の分離 | - `components/tier3_platform/interface_wit.md` |
-| [`guest_profiler_model.py`](docs/components/tier3_plugins/formal/guest_profiler_model.py) | - 関数境界ログの辞書符号化一致<br>- enter/exit 順序の保存 | - `components/tier3_plugins/guest_profiler.md` |
-| [`jit_cache_model.py`](docs/components/tier3_plugins/formal/jit_cache_model.py) | - 3 面キャッシュ・Oldest 非標的・記述子容量と後続 PC 厳密照合<br>- 抽象 W^X・キャッシュ活性・ダングリングチェイン不在・再試行抑止・エイジング安全 | - `components/tier3_plugins/jit_compiler.md`<br>- `components/tier3_plugins/jit_runtime.md`<br>- `components/tier2_runtime/runtime_memory.md` |
-| [`jit_hotspot_model.py`](docs/components/tier3_plugins/formal/jit_hotspot_model.py) | - 先頭判定要求・補助継続と制御区間および JIT 単独実行での非記録<br>- Event Sink 独立・境界履歴解析・近似通知・無効時無割当と破棄解放 | - `components/tier3_plugins/jit_runtime.md` |
-| [`jit_loop_chain_model.py`](docs/components/tier3_plugins/formal/jit_loop_chain_model.py) | - 循環チェインウォーク有限性・distinct body 数有界・ループ yield 到達<br>- 未成立分岐非計数・後方分岐単一計上・退役時残留リンク不在 | - `components/tier3_plugins/jit_runtime.md`<br>- `components/tier3_plugins/jit_compiler.md`<br>- `components/tier2_runtime/jit_abi.md` |
-| [`jit_trace_execution_model.py`](docs/components/tier3_plugins/formal/jit_trace_execution_model.py) | - 直線連結実行計数の漏れ防止・非実行操作の非計数<br>- カウンタ飽和保持と退役時実行記録の保存 | - `components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md` |
-| [`wasi_lifecycle_model.py`](docs/specs/formal/wasi_lifecycle_model.py) | - 無効 FD への I/O 拒否<br>- `proc_exit` 後のゲスト復帰禁止 | - `specs/wasi_preview1_abi.md` |
-| [`wasm_bulk_memory_model.py`](docs/specs/formal/wasm_bulk_memory_model.py) | - OOB `memory.copy` の部分変更禁止・リニア空間での vDMA 不使用・vDMA 可視化前復帰禁止<br>- `0xFC 0..7` 飽和変換の端値規則と無トラップ完了 | - `specs/wasm_instruction_set.md`<br>- `components/tier2_runtime/interpreter.md`<br>- `components/tier2_runtime/runtime_vsoc.md` |
-| [`wasm_control_flow_model.py`](docs/specs/formal/wasm_control_flow_model.py) | - `end` によるラベルスタックアンダーフロー禁止<br>- 未宣言ラベルへの分岐禁止 | - `specs/wasm_instruction_set.md` |
+| [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) *(スケジューラ・並行コア)* | - CSP ランデブー・デッドロック不在・二重所有不在<br>- ハンドオフ上限到達後の初期化・末尾再配置・READY 優先復帰<br>- 割り込み世代観測完了とタイマ期限起床 | - `components/tier1_core/os_coos.md`<br>- `components/tier1_core/os_scheduler.md` |
+| [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) *(IPC・所有権移譲)* | - 所有権移譲の二重所有・孤立待機禁止<br>- preflight 拒否時の所有権保全と応答後ブロック解除 | - `components/tier1_interface/ipc_router.md` |
+| [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) *(サービス障害隔離)* | - 再起動時の失敗要求リプレイ禁止<br>- 障害の非伝播とクラッシュサービスの有限回復 | - `components/tier1_interface/system_service.md` |
+| [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) *(割り込み境界)* | - ISR によるタスク状態直接更新の禁止<br>- 割り込みイベントのスケジューラ境界到達保証 | - `components/tier3_platform/platform_driver.md` |

@@ -59,7 +59,11 @@ def _product_inventory(repo_root: Path, matrix: dict) -> dict[str, list[str]]:
         ),
         "formal_models": sorted(
             _relative(path, repo_root)
-            for path in component_root.glob("tier*/formal/*_model.py")
+            for path in (
+                (repo_root / matrix["formal_model_root"]).glob("*_model.py")
+                if "formal_model_root" in matrix
+                else component_root.glob("tier*/formal/*_model.py")
+            )
         ),
         "test_specs": sorted(
             _relative(path, repo_root)

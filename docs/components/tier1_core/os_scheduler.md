@@ -1,6 +1,6 @@
 # COOS スケジューラ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     formal: formal/coos_channel_model.py
+     formal: experiments/model_checking/models/coos_channel_model.py
      benchmark: benchmarks/direct_context_switch_bench.py
      concept: concepts/scheduler_concept.py
      test: docs/qa/tier1_core/os_scheduler_test_spec.md
@@ -78,7 +78,7 @@ flowchart TD
     - **背景**: 直接ハンドオフを無制限に許可すると、タスク間のピンポン通信がスケジューラへの復帰を遅らせ続ける可能性がある。
     - **動作**: スケジューラは連続直接遷移カウンタ（`consecutive_handoffs`）を保持する。上限（ビルド時定数 `FB_CONF_MAX_CONSECUTIVE_HANDOFFS`）到達後のランデブーでは、直接遷移を行わず相手タスクを READY キュー末尾へ投入する。その後 `YIELD` を返し、スケジューラのメイン巡回ループへ制御を戻す。
     - **保証範囲**: この上限は連続直接ハンドオフ回数と、上限到達後にスケジューラへ制御が戻ることを制限する。協調型スケジューラは実行中タスクを強制プリエンプトしないため、全タスクの公平性や有界な実時間応答は保証しない。
-    - **検証範囲**: 形式検証モデル `formal/coos_channel_model.py` は、モデル内のスケジューラ復帰と他の READY タスクのディスパッチを検証する。 `{GOTCHA-SCHED-01}` <!-- definition: {GOTCHA-SCHED-01} -->
+    - **検証範囲**: 形式検証モデル [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) は、モデル内のスケジューラ復帰と他の READY タスクのディスパッチを検証する。 `{GOTCHA-SCHED-01}` <!-- definition: {GOTCHA-SCHED-01} -->
 - **時刻待機**: `wait_until(deadline_ns)`を呼んだタスクを`BLOCKED_TIMER`へ移す。READYタスクを先に実行し、READYキューが空の場合はアイドルフックを実行してから単調時計の次回期限または外部イベント確認時点まで待つ。待機中も `FB_CONF_TIMER_IDLE_POLL_SLICE_NS` 以下の間隔で割り込みFIFOを確認する。期限到達後は期限待ちタスクをREADYキュー末尾へ戻す。
 - **時刻待ちタスク終了後の期限キャッシュ (`GOTCHA-SCHED-03`)**: `task_killed`は`BLOCKED_TIMER`も終了対象として受け付け、期限登録を解除して生存する時刻待ちタスクから最小期限を再計算する。最早期限の取消し後に古い最小値を残すと、取消し済み期限で不要なアイドル待機サイクルが発生する。終了済みタスクは期限到達で再起床しない。 {GOTCHA-SCHED-03} <!-- definition: {GOTCHA-SCHED-03} -->
 - **タスク実行区間の診断ログ**: タスクが実行権を得てからyield協調境界へ戻るまでを、プラットフォームが提供する単調計数値で計測する。yield時に経過時間を確定し、`FB_CONF_TASK_SLICE_LOG_THRESHOLD_NS` を超えた区間だけを既存の`printk`診断イベント一件として出力する。ログにはタスクIDをタスク名の識別子として含め、経過時間をナノ秒で記録する。計測値は記録後にスケジューラへ保持しない。時計の具体的な実装はプラットフォーム仕様に属する。ログ出力の成否はタスク状態、READY順、実行権移譲を変えない。この記録は診断のみであり、タスクを停止・優先・切替せず、実時間の上限も保証しない。 <!-- traceability: {TaskSliceDurationLog} -->
@@ -327,7 +327,7 @@ stateDiagram-v2
 - **タイマ期限起床と READY 先行（`timed_wait_resumes_after_its_deadline`, `ready_peer_runs_while_another_task_waits_for_time`）**: 時刻待機タスクは期限経過後にのみ実行再開し、待機中でも READY タスクを停止させないこと。
 
 ### 7.2 検証モデルと反証可能性
-スケジューラと通信の並行・活性領域では、[coos_channel_model.py](docs/components/tier1_core/formal/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで上記 CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床等）で全性質が反証されることを検証する。
+スケジューラと通信の並行・活性領域では、[coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで上記 CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床等）で全性質が反証されることを検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

@@ -21,9 +21,9 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | 4.1 |
 | TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | 5.1/5.2 |
 
-## 3. テストコードと形式検証
+## 3. テストコードと検証範囲
 
-形式検証は [`guest_profiler_model.py`](docs/components/tier3_plugins/formal/guest_profiler_model.py) を参照する。辞書ID・引数数・tick符号化と入退出順序をCTLで検査し、`guards=False`で変異を検出する。
+辞書ID・引数数・tick符号化および入退出順序は、`TEST-PROF-01` 〜 `TEST-PROF-08` の実行テストで検証する。
 
 ## 4. 既知の制限・スコープ外
 

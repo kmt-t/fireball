@@ -1,5 +1,5 @@
 """
-docs/components/tier3_platform/formal/interrupt_boundary_model.py
+experiments/model_checking/models/interrupt_boundary_model.py
 pyModelChecking による物理割り込み境界・FIFO 投函・スケジューラ復帰の形式検証
 （証明・変異検査対応）モデル
 """

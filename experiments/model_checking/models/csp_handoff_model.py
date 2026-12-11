@@ -1,5 +1,5 @@
 """
-docs/components/tier1_interface/formal/csp_handoff_model.py
+experiments/model_checking/models/csp_handoff_model.py
 pyModelChecking による IPC CSP チャネル所有権移譲、事前検証（Preflight Check）、
 および二重所有不在の形式検証（証明・変異検査対応）モデル
 """

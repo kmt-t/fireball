@@ -23,7 +23,7 @@
 | TEST-SVC-09 | ロード後の明示起動 | `Loaded`のサービス | `start_guest(uri)` | `Running`へ遷移する | `system_service.md` 状態遷移図, `service_concept.py` |
 | TEST-SVC-10 | サービスメッセージ境界 | - | メッセージを公開境界へ渡す | サービス仕様はHALの内部コマンドIDを定義しない | `IPCRouter` |
 | TEST-SVC-11 | サービス障害の自己再起動 | サービスが異常終了 | 障害イベント通知 | TCBスロットがリセットされ、当該サービスのみ再初期化される（他サービス波及なし） | 「自己再起動」`SelfReboot_via_Event`, `service_concept.py` `` |
-| TEST-SVC-12 | 再起動による失敗要求の自動再実行禁止 | 外部副作用を伴う要求の処理中に障害を確認する | 対象を再初期化し、操作回数と応答を観測する | 初期化成功でも元要求の成功を返さず、元操作の回数を増やさない。他サービスの状態は変わらない | `{SelfReboot_via_Event}`, `.py`（再実行禁止のみ）、`service_fault_isolation_model.py`（抽象モデル） |
+| TEST-SVC-12 | 再起動による失敗要求の自動再実行禁止 | 外部副作用を伴う要求の処理中に障害を確認する | 対象を再初期化し、操作回数と応答を観測する | 初期化成功でも元要求の成功を返さず、元操作の回数を増やさない。他サービスの状態は変わらない | `{SelfReboot_via_Event}`、[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)（抽象モデル） |
 
 ## 3. テスト検証実績と網羅状況
 

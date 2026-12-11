@@ -36,8 +36,8 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-08 | 単一待機者制約（キュー化されないことの確認） | 同一エッジへ1件送信済み（未受信） | 同一エッジへさらに1件`send` | `ERR_QUEUE_FULL`のような差し戻しではなく、`AssertionError`（プログラミングエラー）となる——2件目を保持する「キュー」がそもそも存在しない | 「Revoke」, ipc_router_concept.py `` |
 | TEST-IPCR-09 | Drop Handlerが存在しないことの確認 | 要求または応答の相手タスクが到達しない | （該当する強制回収APIは存在しない） | 送信側は要求受信または応答返却までブロックし続ける。キュー内メッセージの強制回収という概念自体が発生しない | 「キューが存在しないことの帰結」 |
 | TEST-IPCR-10 | 要求・応答の直列性 | 同一チャネル（エッジ）は応答完了まで1トランザクションだけ保持する | 1件目を受信させ、応答前に2件目を送信 | 2件目は同一チャネル上の応答完了前に受理されず、応答後にだけ次の要求が送信できる | 「単一待機者制約」 |
-| TEST-IPCR-11 | 二重所有不在（形式検証と整合） | 任意の移譲シーケンス | 各段階での所有権フィールドを確認 | `sender_ownership != OWNED または receiver_ownership != OWNED` が常に成立 | [`csp_handoff_model.py`](docs/components/tier1_interface/formal/csp_handoff_model.py) |
-| TEST-IPCR-12 | 要求・応答待機 | メッセージがRevokeされIN_FLIGHTになり、相手タスクを到達させない、または受信側が応答しない | `csp_handoff_model.py`とチャネル状態を確認 | 送信側は要求または応答のIN_FLIGHTで待機し続けてもよい。CSP単独の全タスク公平性や有界応答時間を要件にしない | `ipc_router.md`「要求・応答待機の安全性」 |
+| TEST-IPCR-11 | 二重所有不在（形式検証と整合） | 任意の移譲シーケンス | 各段階での所有権フィールドを確認 | `sender_ownership != OWNED または receiver_ownership != OWNED` が常に成立 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) |
+| TEST-IPCR-12 | 要求・応答待機 | メッセージがRevokeされIN_FLIGHTになり、相手タスクを到達させない、または受信側が応答しない | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py)とチャネル状態を確認 | 送信側は要求または応答のIN_FLIGHTで待機し続けてもよい。CSP単独の全タスク公平性や有界応答時間を要件にしない | `ipc_router.md`「要求・応答待機の安全性」 |
 | TEST-IPCR-13 | kv_pair型スコープのビット構成 | メッセージペイロードを構築 | 型スコープ上位3bit（Functional/Dictionary/Resource）と下位5bit（型）を設定 | 正しくエンコード・デコードされる | kv_pair |
 | TEST-IPCR-14 | メッセージの8要素固定長制限 | 送信側が9要素のメッセージを所有する | `send`で拒否を確認し、8要素に修正して同じメッセージを再送する | 9要素では`ERR_MSG_TOO_LARGE`を返す。Revoke、状態変更、rollbackは発生しない。8要素では要求待機へ進む。 | `route_message`、`` |
 | TEST-IPCR-15 | DENYエッジへの送信 | RBACマトリックス上でDENYの`(sender_role, target_role)`エッジ | `lookup(uri)` または非認可チャネルへの `send(channel, msg)` | 対応するCSPチャネルが存在しない（`None`）またはTCBロール不一致のため`ERR_PERMISSION_DENIED`を返す | route_message |

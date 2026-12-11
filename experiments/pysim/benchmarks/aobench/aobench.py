@@ -36,7 +36,6 @@ try:
 except ImportError:
     wasmtime = None
 
-from ipc_router import FB_URI_HAL_STDOUT
 from qa.shared.reference_interpreter import ReferenceInterpreter as Interpreter
 from system import System
 from tier2_runtime.interpreter.interpreter import (
@@ -45,6 +44,7 @@ from tier2_runtime.interpreter.interpreter import (
 )
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.wasi.context import WasiHostContext
 
 # ---------------------------------------------------------------------------

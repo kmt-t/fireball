@@ -356,7 +356,6 @@ def test_set_view_answers_membership_without_any_value_storage() -> None:
     assert window.contains(0x300) is False, "a key outside the window must not be found"
 
 
-
 def test_bits_must_divide_a_byte() -> None:
     """3-bit elements would straddle bytes and force a two-load read, which the
     design deliberately excludes."""

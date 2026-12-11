@@ -147,26 +147,6 @@ class Channel:
         self._in_flight = None
 
 
-# Stage 1: registry (URI -> role), a sorted array searched via flat_map_view --
-# {LowLatencyLookup}/{META_FlatMapIndexed}'s O(log N) claim, backed for real.
-# URI -> Role is many-to-one, not 1:1: "fireball://hal/uart/0" and
-# "fireball://hal/stdout/0" each keep their own dedicated Role/channel
-# so two same-type instances never collide on one channel.
-_REGISTRY_ENTRIES = sorted(
-    [
-        ("fireball://core/coos/0", Role.CORE_SERVICE),
-        ("fireball://dbg/manager/0", Role.DEBUGGER),
-        ("fireball://hal/gpio/0", Role.HAL_GPIO),
-        ("fireball://hal/i2c/0", Role.HAL_I2C),
-        ("fireball://hal/spi/0", Role.HAL_SPI),
-        ("fireball://hal/timer/0", Role.HAL_TIMER),
-        ("fireball://hal/uart/0", Role.HAL_UART),
-        ("fireball://hal/uart/1", Role.HAL_UART),
-        ("fireball://hal/stdout/0", Role.HAL_STDOUT),
-    ]
-)
-_REGISTRY = FlatMapView(_REGISTRY_ENTRIES)
-
 # Stage 2: FB_CONF_ROUTER_ROLE_MATRIX (9x9, rows=sender, cols=target); every
 # DENY cell is listed explicitly, matching the C++ constexpr array exactly.
 # Every HAL_* role is a leaf (all-DENY row) -- endpoint instances never
@@ -201,10 +181,18 @@ _ROLE_MATRIX = (
 class IPCRouter:
     def __init__(
         self,
+        registry_entries: Sequence[tuple[str, Role]],
         current_task_role: Role = Role.RUNTIME,
         current_task_id: int = 1,
         current_service_handle: int | None = None,
     ):
+        entries = tuple(registry_entries)
+        for idx, (uri, _role) in enumerate(entries):
+            assert len(uri) > 0
+            if idx > 0:
+                assert entries[idx - 1][0] < uri, "registry_entries must be strictly sorted by URI"
+        self._registry_entries = entries
+        self.registry = FlatMapView(self._registry_entries)
         self.current_task_role = current_task_role
         self.current_task_id = current_task_id
         self.current_service_handle = current_service_handle
@@ -216,13 +204,13 @@ class IPCRouter:
                 Channel() if _ROLE_MATRIX[sender_role][descriptor] else None
                 for sender_role in range(len(Role))
             )
-            for _uri, descriptor in _REGISTRY_ENTRIES
+            for _uri, descriptor in self._registry_entries
         )
 
     def service_handle(self, uri: str) -> int | None:
         """Resolve a URI to its stable index in the sorted service table."""
-        index = bisect_left(_REGISTRY_ENTRIES, uri, key=lambda entry: entry[0])
-        if index == len(_REGISTRY_ENTRIES) or _REGISTRY_ENTRIES[index][0] != uri:
+        index = bisect_left(self._registry_entries, uri, key=lambda entry: entry[0])
+        if index == len(self._registry_entries) or self._registry_entries[index][0] != uri:
             return None
         return index
 
@@ -235,7 +223,7 @@ class IPCRouter:
         service_handle = self.service_handle(uri)
         if service_handle is None:
             return ("ERR_NOT_FOUND", None)
-        target_role = _REGISTRY_ENTRIES[service_handle][1]
+        target_role = self._registry_entries[service_handle][1]
 
         if not _ROLE_MATRIX[self.current_task_role][target_role]:
             return ("ERR_PERMISSION_DENIED", None)
@@ -277,13 +265,13 @@ class IPCRouter:
         target_role = self.current_task_role
         service_handles: range | tuple[int, ...]
         if self.current_service_handle is not None:
-            assert 0 <= self.current_service_handle < len(_REGISTRY_ENTRIES)
-            assert _REGISTRY_ENTRIES[self.current_service_handle][1] == target_role
+            assert 0 <= self.current_service_handle < len(self._registry_entries)
+            assert self._registry_entries[self.current_service_handle][1] == target_role
             service_handles = (self.current_service_handle,)
         else:
             service_handles = tuple(
                 handle
-                for handle, (_uri, descriptor) in enumerate(_REGISTRY_ENTRIES)
+                for handle, (_uri, descriptor) in enumerate(self._registry_entries)
                 if descriptor == target_role
             )
         for service_handle in service_handles:
@@ -311,6 +299,26 @@ class IPCRouter:
 # Simulation / Verification Tests
 # ==============================================================================
 
+# Stage 1 test registry: a sorted array searched via FlatMapView --
+# {LowLatencyLookup}/{META_FlatMapIndexed}'s O(log N) claim, backed for real.
+# URI -> Role is many-to-one, not 1:1: "fireball://hal/uart/0" and
+# "fireball://hal/uart/1" each keep their own dedicated handle/channel
+# so two same-type instances never collide on one channel.
+_REGISTRY_ENTRIES = sorted(
+    [
+        ("fireball://core/coos/0", Role.CORE_SERVICE),
+        ("fireball://dbg/manager/0", Role.DEBUGGER),
+        ("fireball://hal/gpio/0", Role.HAL_GPIO),
+        ("fireball://hal/i2c/0", Role.HAL_I2C),
+        ("fireball://hal/spi/0", Role.HAL_SPI),
+        ("fireball://hal/timer/0", Role.HAL_TIMER),
+        ("fireball://hal/uart/0", Role.HAL_UART),
+        ("fireball://hal/uart/1", Role.HAL_UART),
+        ("fireball://hal/stdout/0", Role.HAL_STDOUT),
+    ]
+)
+_REGISTRY = FlatMapView(_REGISTRY_ENTRIES)
+
 
 def test_registry_is_a_real_flat_map_view_not_a_dict() -> None:
     """{LowLatencyLookup}/{META_FlatMapIndexed}: Stage 1 URI lookup must actually be the
@@ -325,7 +333,7 @@ def test_registry_is_a_real_flat_map_view_not_a_dict() -> None:
 
 def test_same_role_uri_instances_use_distinct_channels() -> None:
     """URI identity selects the channel; equal roles do not collapse instances."""
-    router = IPCRouter(current_task_role=Role.RUNTIME)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
     uri0 = "fireball://hal/uart/0"
     uri1 = "fireball://hal/uart/1"
     handle0 = router.service_handle(uri0)
@@ -351,7 +359,7 @@ def test_same_role_uri_instances_use_distinct_channels() -> None:
 
 
 def test_unregistered_uri_is_rejected() -> None:
-    router = IPCRouter(current_task_role=Role.RUNTIME)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
     msg = IPCMessage(entries=[(1, 42)])
     status, ch = router.lookup("fireball://nonexistent/service/0")
     assert status == "ERR_NOT_FOUND"
@@ -360,7 +368,7 @@ def test_unregistered_uri_is_rejected() -> None:
 
 
 def test_permission_denied() -> None:
-    router = IPCRouter(current_task_role=Role.RUNTIME)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
     msg = IPCMessage(entries=[(1, 7)])
     # RUNTIME trying to access Debugger directly (Forbidden by RBAC)
     status, ch = router.lookup("fireball://dbg/manager/0")
@@ -379,7 +387,7 @@ def test_permission_denied() -> None:
 
 
 def test_successful_zero_copy_handoff() -> None:
-    router = IPCRouter(current_task_role=Role.RUNTIME)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
     msg = IPCMessage(entries=[(1, 5)])
     # Step 1: RUNTIME resolves destination to Channel and sends.
     status, ch = router.lookup("fireball://hal/gpio/0")
@@ -400,7 +408,7 @@ def test_receive_selects_whichever_allowed_sender_is_ready() -> None:
     """receive() must not commit to one sender_role upfront: CORE_SERVICE is
     reachable from both RUNTIME and DEBUGGER, and a receiver has to pick up
     whichever of them actually sent, in RBAC row order."""
-    router = IPCRouter(current_task_role=Role.DEBUGGER)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.DEBUGGER)
     msg = IPCMessage(entries=[(1, 42)])
     status, ch = router.lookup("fireball://core/coos/0")
     assert status == "COMPLETED" and ch is not None
@@ -420,7 +428,7 @@ def test_no_queue_full_state_exists() -> None:
     """Unlike a bounded mailbox, a CSP channel has no max_queue/ERR_QUEUE_FULL --
     a second send before the first is received is a programming error (one
     waiter per channel), not a recoverable Rollback condition."""
-    router = IPCRouter(current_task_role=Role.RUNTIME)
+    router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
     status, ch = router.lookup("fireball://hal/gpio/0")
     assert status == "COMPLETED" and ch is not None
 

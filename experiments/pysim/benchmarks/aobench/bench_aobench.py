@@ -22,7 +22,6 @@ from _bootstrap import configure_import_paths, reserve_native_region
 
 configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
-from ipc_router import FB_URI_HAL_STDOUT
 from qa.shared.reference_interpreter import ReferenceInterpreter as Interpreter
 from qa.shared.runtime_stats import RuntimeStatsEngine
 from system import System
@@ -33,6 +32,7 @@ from tier2_runtime.interpreter.interpreter import (
 from tier2_runtime.runtime.engine import RuntimeEngine
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
 

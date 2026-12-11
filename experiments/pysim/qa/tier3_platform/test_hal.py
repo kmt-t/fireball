@@ -18,7 +18,6 @@ _PYSIM_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _PYSIM_DIR.parent.parent
 
 
-from ipc_router import FB_URI_HAL_STDOUT
 from qa.shared.fixtures.uvwasi_reference import UvwasiReferenceContext, WasiErrno, WasiWhence
 from qa.shared.helpers import expect_assertion
 from scheduler import ChannelAction, Scheduler
@@ -44,6 +43,7 @@ from tier2_runtime.vmmio.controller import TrapCode, VMMIOController, VmmioStatu
 from tier3_platform.drivers.hal.dummy import DummyDriver, Timer
 from tier3_platform.drivers.hal.stream import StreamTransport
 from tier3_platform.drivers.logging.file_sink import FileLogSink
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 
 
 def test_hal_01_stream_transport_uses_fixed_buffers():

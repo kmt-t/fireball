@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from enum import IntEnum
 from unittest.mock import patch
 
-import ipc_router
 import system as system_module
 from ipc_router import Role, ServiceDescriptor
 from scheduler import Scheduler
@@ -41,9 +40,12 @@ from tier2_runtime.hal.dispatch import (
     HalDriver,
     WasiIpcCmd,
 )
+from tier2_runtime.observability.logger import LogDictionary
 from tier2_runtime.runtime.recovery import Result
 from tier2_runtime.vmmio.controller import VMMIOController
 from tier3_platform.drivers.hal.stream import StreamTransport
+from tier3_platform.drivers.platform_config import create_default_platform_drivers
+from tier3_platform.drivers.printk import PrintkBuffer
 from tier3_platform.drivers.wasi.context import Wasi03pEngine
 
 
@@ -451,15 +453,16 @@ def stub_platform(
             ),
         )
     )
+    dictionary = LogDictionary()
+    drivers_cfg = create_default_platform_drivers(dictionary.decode_record, PrintkBuffer())
     with (
-        patch.object(ipc_router, "_SERVICE_ENTRIES", table),
         patch.object(system_module, "Scheduler", lambda printk: drivers.scheduler),
         patch.object(
             system_module, "VMMIOController", lambda guest_ram_size, scheduler: drivers.vmmio
         ),
         patch.object(system_module, "HalBufferPool", lambda scheduler, vmmio: drivers.pool),
     ):
-        system = System()
+        system = System.configured(drivers_cfg, dictionary, services=table)
         try:
             for uri, _, driver in selected:
                 driver.expected_task_id = system.start_hal_driver(driver, uri).unwrap()

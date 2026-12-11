@@ -19,7 +19,6 @@ from _bootstrap import PerfStatControl, configure_import_paths, reserve_native_r
 
 configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 
-from ipc_router import FB_URI_HAL_STDOUT
 from runtime_driver import run_runtime_call
 from system import System
 from tier2_runtime.interpreter.interpreter import InterpreterBindings, NativeInterpreter
@@ -27,6 +26,7 @@ from tier2_runtime.runtime.engine import RuntimeEngine
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
 from tier3_platform.drivers.hal.stream import StreamTransport
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
 

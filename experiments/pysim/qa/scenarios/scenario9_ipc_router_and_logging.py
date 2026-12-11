@@ -38,6 +38,7 @@ from tier2_runtime.observability.logger import (
     LogResult,
 )
 from tier3_platform.drivers.hal.stream import StreamTransport
+from tier3_platform.drivers.platform_config import DEFAULT_PLATFORM_SERVICES
 from tier3_platform.drivers.printk import PrintkSink
 
 # kv_pair key_ids (ipc_router.md §3.3): Functional scope, UINT32 values.
@@ -62,7 +63,7 @@ def test_scenario_ipc_router_and_logging():
     sched = Scheduler()
     manager = MemoryManager(sched)
     assert manager.init_manager(0x00010000, FB_CONF_MEMORY_POOL_SIZE).is_ok
-    router = IPCRouter(sched, manager)
+    router = IPCRouter(sched, manager, DEFAULT_PLATFORM_SERVICES)
 
     # IPC is inter-*task* communication: both parties below are genuine
     # scheduler tasks, each performing its own sequence of sends/recvs as its

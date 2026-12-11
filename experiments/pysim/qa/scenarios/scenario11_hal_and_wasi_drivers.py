@@ -22,7 +22,6 @@ These are direct Python calls to drivers and a reference backend.  No WASM guest
 guest-side libfireball adapter, GPIO, I2C, or SPI path is executed here.
 """
 
-from ipc_router import FB_URI_HAL_STDOUT
 from qa.shared.fixtures.uvwasi_reference import UvwasiReferenceContext, WasiErrno, WasiWhence
 from system import System
 from system_containers import ReadOnlyFlatMapView
@@ -34,6 +33,7 @@ from tier2_runtime.hal.dispatch import (
     WasiIpcCmd,
 )
 from tier3_platform.drivers.hal.dummy import DummyDriver
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 
 
 def test_scenario_hal_and_wasi_drivers():

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import wasmtime
-from ipc_router import FB_URI_HAL_STDOUT, IPCStatus, Role
+from ipc_router import IPCStatus, Role
 from qa.private.debugger_support import make_debug_execution
 from qa.shared.fixtures.platform_drivers import create_reference_platform_drivers
 from qa.shared.fixtures.uvwasi_reference import UvwasiReferenceContext
@@ -25,6 +25,7 @@ from tier2_runtime.runtime.engine import RuntimeDriveMode
 from tier2_runtime.wasm.module import Module
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.debugger.debugger import DebuggerManager, GDBRspProtocol
 

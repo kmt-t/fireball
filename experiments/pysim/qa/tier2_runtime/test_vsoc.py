@@ -21,7 +21,7 @@ _REPO_ROOT = _PYSIM_DIR.parent.parent
 # Keep the product Tier 3 package ahead of tests/tier3_plugins when importing
 # runtime_engine's qualified Tier 3 modules.
 
-from ipc_router import FB_URI_HAL_STDOUT, Role
+from ipc_router import Role
 from qa.private.debugger_support import DebugTestView, make_debug_execution
 from qa.private.runtime_test_driver import RuntimeEngineDebugDriver
 from qa.shared.fixtures.platform_drivers import create_reference_platform_drivers
@@ -62,6 +62,7 @@ from tier2_runtime.vsoc.virq import (
 )
 from tier2_runtime.wasm.module import Module
 from tier2_runtime.wasm.reader import parse_standalone
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.printk import PrintkBuffer
 from tier3_platform.drivers.wasi.context import WasiHostContext
 

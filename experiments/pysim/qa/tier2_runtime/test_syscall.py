@@ -22,7 +22,6 @@ _REPO_ROOT = _PYSIM_DIR.parent.parent
 
 
 from ipc_router import (
-    FB_URI_HAL_STDOUT,
     IPCMessage,
     IPCStatus,
     OwnershipState,
@@ -43,6 +42,7 @@ from system import (
 )
 from tier2_runtime.vsoc.virq import FB_CONF_VIRQ_MAX_NODES, INVALID_FUNCTION_INDEX, VirqNode
 from tier2_runtime.wasm.module import Module
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 
 
 def test_syscall_01_unknown_id_returns_nosys():

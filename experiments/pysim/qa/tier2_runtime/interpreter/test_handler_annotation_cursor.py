@@ -116,12 +116,12 @@ def _aobench_setup():
     """The benchmark's own host setup (fd_write and friends), so AO imports resolve as in the benchmark."""
     from pathlib import Path
 
-    from ipc_router import FB_URI_HAL_STDOUT
     from system import System
     from tier2_runtime.interpreter.interpreter import InterpreterBindings
     from tier2_runtime.runtime.engine import RuntimeEngine
     from tier3_platform.drivers.hal.dummy import DummyDriver
     from tier3_platform.drivers.hal.stream import StreamTransport
+    from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
     from tier3_platform.drivers.wasi.context import WasiHostContext
 
     wasm = Path(__file__).resolve().parents[3] / "benchmarks" / "aobench" / "aobench.wasm"

@@ -44,12 +44,13 @@ from tier2_runtime.interpreter.interpreter import _HANDLERS
 from tier2_runtime.memory.manager import FB_CONF_MEMORY_POOL_SIZE, MemoryManager
 from tier2_runtime.observability.logger import LogDictionary, Logger, LogLevel, LogResult
 from tier3_platform.drivers.hal.stream import StreamTransport
+from tier3_platform.drivers.platform_config import DEFAULT_PLATFORM_SERVICES
 
 
 def _make_router(sched: Scheduler) -> IPCRouter:
     manager = MemoryManager(sched)
     assert manager.init_manager(0x00010000, FB_CONF_MEMORY_POOL_SIZE).is_ok
-    return IPCRouter(sched, manager)
+    return IPCRouter(sched, manager, DEFAULT_PLATFORM_SERVICES)
 
 
 def _make_memory_manager() -> tuple[MemoryManager, Scheduler]:

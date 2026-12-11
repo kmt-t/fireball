@@ -11,10 +11,10 @@ import ctypes
 import struct
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from config import FB_CONF_MAX_IMPORTS
-from ipc_router import FB_URI_HAL_STDOUT, IPCRouter
+from ipc_router import IPCRouter
 from scheduler import ChannelAction, Scheduler
 from system_containers import (
     ReadOnlyFlatMapStorage,
@@ -53,6 +53,9 @@ from tier2_runtime.syscall.hostcall import (
 from tier2_runtime.wasm.module import Module
 from tier3_platform.drivers.wasi.uvwasi import WasiPreview1Backend
 
+if TYPE_CHECKING:
+    from tier3_platform.drivers.platform_config import PlatformDriverConfiguration
+
 WasiValue = int
 
 
@@ -67,6 +70,7 @@ class WasiRuntimeHost(Protocol):
 
     __slots__ = ()
 
+    drivers: PlatformDriverConfiguration
     host_calls: FireballHostCallPort
     ipc: IPCRouter
     logger: LoggerPort
@@ -126,14 +130,15 @@ class Wasi03pEngine:
         exact case ("the IPC registry") as flat_map_view's string-key use,
         so a sorted array here, not a dict, is the spec-sanctioned shape.
         """
+        stdout_uri = self.sysv.drivers.stdout_uri
         console_iface = WasiInterfaceVTable(
             write_buffer=lambda handle, offset, length: self._write_buffer(
-                FB_URI_HAL_STDOUT, handle, offset, length
+                stdout_uri, handle, offset, length
             ),
         )
         entries: StaticVector[tuple[int, WasiInterfaceVTable]] = StaticVector.of(
             (
-                (fnv1a_32(FB_URI_HAL_STDOUT), console_iface),
+                (fnv1a_32(stdout_uri), console_iface),
                 (fnv1a_32("wasi:io/streams@0.3.0"), console_iface),
                 (fnv1a_32("wasi:io/streams"), console_iface),
                 (fnv1a_32("wasi:cli/stdout@0.3.0"), console_iface),
@@ -417,7 +422,7 @@ class WasiHostContext:
             view = self.sysv.pool.view(handle, 0, chunk_len)
             view[:] = mem[source_offset : source_offset + chunk_len]
             result = self.core03p.send_ipc_command(
-                FB_URI_HAL_STDOUT,
+                self.sysv.drivers.stdout_uri,
                 WasiIpcCmd.STREAM_WRITE_BUFFER,
                 ReadOnlyFlatMapView(
                     sorted(

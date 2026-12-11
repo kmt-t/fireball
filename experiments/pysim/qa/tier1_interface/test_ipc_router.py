@@ -30,6 +30,7 @@ from ipc_router import (
     OwnershipState,
     Role,
     ScopeKind,
+    ServiceDescriptor,
     kv_entries_to_bytes,
     pack_key32,
     unpack_key32,
@@ -41,6 +42,7 @@ from scheduler import ChannelAction, Scheduler, Task, TaskState, WaitDir
 from system import (
     System,
 )
+from tier1_core.config import FB_CONF_IPC_MAX_SERVICES
 from tier2_runtime.memory.manager import (
     FB_CONF_MEMORY_POOL_SIZE,
     FB_CONF_SHM_SIM_BASE,
@@ -64,13 +66,14 @@ _REGISTERED_TARGETS = (
     (Role.HAL_I2C, "fireball://hal/i2c/0"),
     (Role.HAL_SPI, "fireball://hal/spi/0"),
 )
+_TEST_SERVICES = tuple(sorted((uri, ServiceDescriptor(role)) for role, uri in _REGISTERED_TARGETS))
 _ALLOWED_HAL_SENDERS = (Role.RUNTIME, Role.CORE_SERVICE, Role.DEBUGGER)
 
 
 def _make_router(sched: Scheduler) -> IPCRouter:
     manager = MemoryManager(sched)
     assert manager.init_manager(0x00010000, FB_CONF_MEMORY_POOL_SIZE).is_ok
-    return IPCRouter(sched, manager)
+    return IPCRouter(sched, manager, _TEST_SERVICES)
 
 
 def test_ipc_payload_length_and_data_entries_must_be_received() -> None:
@@ -956,6 +959,54 @@ def test_second_send_cannot_overwrite_active_transaction(request_received: bool)
     with _drive_task(sched, second):
         assert next(router.send(channel, second_msg)) == (ChannelAction.BLOCK, None)
     assert channel.waiter_task is second
+
+
+def test_router_validates_injected_service_registry() -> None:
+    """Tier 1 IPCRouter validates caller-injected sorted tables without hardcoding URIs."""
+    sched = Scheduler()
+    manager = MemoryManager(sched)
+    assert manager.init_manager(0x00010000, FB_CONF_MEMORY_POOL_SIZE).is_ok
+
+    subset = (
+        ("fireball://hal/alpha/0", ServiceDescriptor(Role.HAL_UART, 0)),
+        ("fireball://hal/alpha/1", ServiceDescriptor(Role.HAL_UART, 1)),
+    )
+    router = IPCRouter(sched, manager, subset)
+    assert router.find_service("fireball://hal/alpha/0") == ServiceDescriptor(Role.HAL_UART, 0)
+    assert router.find_service("fireball://hal/alpha/1") == ServiceDescriptor(Role.HAL_UART, 1)
+    assert router.find_service("fireball://hal/gpio/0") is None
+    hal_id = sched.spawn("hal", role=Role.HAL_UART).unwrap()
+    hal_task = sched.get_task(hal_id)
+    assert hal_task is not None
+    with _drive_task(sched, hal_task):
+        assert next(router.recv()) == (ChannelAction.BLOCK, None)
+
+    with expect_assertion("strictly sorted"):
+        IPCRouter(
+            sched,
+            manager,
+            (
+                ("fireball://hal/b/0", ServiceDescriptor(Role.HAL_UART)),
+                ("fireball://hal/a/0", ServiceDescriptor(Role.HAL_UART)),
+            ),
+        )
+    with expect_assertion("strictly sorted"):
+        IPCRouter(
+            sched,
+            manager,
+            (
+                ("fireball://hal/a/0", ServiceDescriptor(Role.HAL_UART, 0)),
+                ("fireball://hal/a/0", ServiceDescriptor(Role.HAL_UART, 1)),
+            ),
+        )
+    with expect_assertion("non-empty"):
+        IPCRouter(sched, manager, (("", ServiceDescriptor(Role.HAL_UART)),))
+    oversized = tuple(
+        (f"fireball://hal/s/{i:02d}", ServiceDescriptor(Role.HAL_UART, i))
+        for i in range(FB_CONF_IPC_MAX_SERVICES + 1)
+    )
+    with expect_assertion("FB_CONF_IPC_MAX_SERVICES"):
+        IPCRouter(sched, manager, oversized)
 
 
 if __name__ == "__main__":

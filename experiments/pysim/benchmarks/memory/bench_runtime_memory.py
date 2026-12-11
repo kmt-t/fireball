@@ -30,13 +30,13 @@ from bench_call_dispatch import WAT
 from bench_jit import JITCompilerBenchmark
 from bump_allocator import BumpAllocator
 from config import FB_CONF_RUNTIME_BUMP_ARENA_BYTES, JIT_CACHE_REGION_BYTES
-from ipc_router import FB_URI_HAL_STDOUT
 from qa.shared.runtime_stats import RuntimeStatsEngine
 from system import System
 from system_containers import StaticVector
 from tier2_runtime.interpreter.interpreter import InterpreterBindings, NativeInterpreter
 from tier2_runtime.runtime.engine import RuntimeEngine
 from tier3_platform.drivers.hal.dummy import DummyDriver
+from tier3_platform.drivers.platform_config import FB_URI_HAL_STDOUT
 from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
 

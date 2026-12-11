@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from ipc_router import FB_URI_HAL_STDOUT, Role
+from ipc_router import Role
 from qa.shared.helpers import make_native_interpreter
 from scheduler import TaskState
 from system import System
@@ -27,7 +27,10 @@ from tier2_runtime.syscall.hostcall import WasiErrno
 from tier2_runtime.wasm.reader import parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
 from tier3_platform.drivers.hal.stream import StreamTransport
-from tier3_platform.drivers.platform_config import PlatformDriverConfiguration
+from tier3_platform.drivers.platform_config import (
+    FB_URI_HAL_STDOUT,
+    PlatformDriverConfiguration,
+)
 from tier3_platform.drivers.printk import PrintkBuffer, PrintkSink
 from tier3_platform.drivers.wasi.context import WasiHostContext
 

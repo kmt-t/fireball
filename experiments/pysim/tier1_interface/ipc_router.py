@@ -1,5 +1,5 @@
 """
-experiments/pysim/tier1_core/ipc_router.py
+experiments/pysim/tier1_interface/ipc_router.py
 Fireball IPC Router: URI/RBAC front-end over the CSP rendezvous engine.
 - Stage 1: Static URI Lookup to Service Descriptor via ReadOnlyFlatMapView (binary search)
 - Stage 2: Role-Based Access Control (RBAC)
@@ -27,6 +27,7 @@ from scheduler import (
     WaitDir,
 )
 from system_containers import ReadOnlyFlatMapView, SequenceView, StaticVector
+from tier1_core.config import FB_CONF_IPC_MAX_SERVICES
 from tier1_core.printk import (
     Printk,
     PrintkEvent,
@@ -37,15 +38,6 @@ from tier1_core.printk import (
 # kv_pair entries.
 FB_CONF_ROUTER_MAX_KV_PAIRS = 8
 IPC_RESPONSE_PENDING = 0xFFFF_FFFF
-
-# Canonical HAL endpoint URIs. The registry and upper runtime layers import
-# these constants instead of duplicating endpoint spelling.
-FB_URI_HAL_UART = "fireball://hal/uart/0"
-FB_URI_HAL_STDOUT = "fireball://hal/stdout/0"
-FB_URI_HAL_TIMER = "fireball://hal/timer/0"
-FB_URI_HAL_GPIO = "fireball://hal/gpio/0"
-FB_URI_HAL_I2C = "fireball://hal/i2c/0"
-FB_URI_HAL_SPI = "fireball://hal/spi/0"
 
 
 class ScopeKind(IntEnum):
@@ -448,23 +440,28 @@ def kv_entries_to_bytes(
     return bytes(buf[:total_len])
 
 
-# Static service table: ipc_router.md §3.1 -- a ROM-resident constexpr sorted
-# array backing a flat_map_view<std::string_view, registry_entry>. URIs are
-# used as the flat_map_view key directly (no hashing): std::string_view
+# Static service table contract: ipc_router.md §3.1 -- a ROM-resident
+# constexpr sorted array backing a flat_map_view<std::string_view, registry_entry>.
+# URIs are used as the flat_map_view key directly (no hashing): std::string_view
 # comparison is a bounded, allocation-free lexicographic compare.
 #
-# URI -> Role is many-to-one.  Role identifies only the device kind; the URI
-# identifies the configured endpoint instance.
-_SERVICE_ENTRIES: tuple[tuple[str, "ServiceDescriptor"], ...] = (
-    ("fireball://core/coos/0", ServiceDescriptor(Role.CORE_SERVICE)),
-    ("fireball://dbg/manager/0", ServiceDescriptor(Role.DEBUGGER)),
-    (FB_URI_HAL_GPIO, ServiceDescriptor(Role.HAL_GPIO)),
-    (FB_URI_HAL_I2C, ServiceDescriptor(Role.HAL_I2C)),
-    (FB_URI_HAL_SPI, ServiceDescriptor(Role.HAL_SPI)),
-    (FB_URI_HAL_STDOUT, ServiceDescriptor(Role.HAL_STDOUT)),
-    (FB_URI_HAL_TIMER, ServiceDescriptor(Role.HAL_TIMER)),
-    (FB_URI_HAL_UART, ServiceDescriptor(Role.HAL_UART)),
-)
+# URI -> Role is many-to-one. Role identifies only the device kind; the URI
+# identifies the configured endpoint instance. Concrete service tables are
+# composed by Tier 3 (or test harnesses) and injected at router construction.
+def _validate_service_entries(
+    services: SequenceView[tuple[str, ServiceDescriptor]],
+) -> tuple[tuple[str, ServiceDescriptor], ...]:
+    entries: tuple[tuple[str, ServiceDescriptor], ...] = tuple(services)
+    assert len(entries) <= FB_CONF_IPC_MAX_SERVICES, (
+        "IPC service count exceeds FB_CONF_IPC_MAX_SERVICES"
+    )
+    for idx, (uri, descriptor) in enumerate(entries):
+        assert len(uri) > 0, "IPC service URI must be non-empty"
+        Role(descriptor.role)
+        if idx > 0:
+            assert entries[idx - 1][0] < uri, "IPC service entries must be strictly sorted by URI"
+    return entries
+
 
 # ipc_router.md §4.1.1's FB_CONF_ROUTER_ROLE_MATRIX (9x9 constexpr array,
 # rows = sender, columns = target); every DENY cell is listed explicitly, per
@@ -557,6 +554,7 @@ class IPCRouter:
     __slots__ = (
         "_channel_role_masks",
         "_service_channels",
+        "_service_entries",
         "memory_manager",
         "printk",
         "registry",
@@ -567,24 +565,27 @@ class IPCRouter:
         self,
         scheduler: Scheduler,
         memory_manager: MemoryManager,
+        services: SequenceView[tuple[str, ServiceDescriptor]],
         printk: Printk | None = None,
     ):
         self.scheduler = scheduler
         self.printk = printk
         self.memory_manager = memory_manager
-        # Non-owning view borrowing ROM-resident AoS storage array (_SERVICE_ENTRIES)
-        self.registry = ReadOnlyFlatMapView(_SERVICE_ENTRIES)
+        entries = _validate_service_entries(services)
+        self._service_entries = entries
+        # Non-owning view borrowing caller-provided ROM-resident AoS storage array.
+        self.registry = ReadOnlyFlatMapView(self._service_entries)
 
         # Pre-allocate one dedicated CSP rendezvous channel per allowed
         # (sender role, destination URI) edge. Role is only the device kind;
         # the service handle keeps same-kind instances isolated.
         self._service_channels: StaticVector[StaticVector[Channel | None]] = StaticVector(
-            capacity=len(_SERVICE_ENTRIES)
+            capacity=len(self._service_entries)
         )
         self._channel_role_masks: StaticVector[int] = StaticVector(capacity=FB_CONF_MAX_CHANNELS)
         for _ in range(self.scheduler.channel_count):
             self._channel_role_masks.append(0)
-        for _uri, descriptor in _SERVICE_ENTRIES:
+        for _uri, descriptor in self._service_entries:
             channels: StaticVector[Channel | None] = StaticVector(capacity=len(Role))
             for sender_role in Role:
                 allowed = FB_CONF_ROUTER_ROLE_MATRIX[int(sender_role)][int(descriptor.role)]
@@ -608,8 +609,8 @@ class IPCRouter:
 
     def get_service_descriptor(self, service_handle: int) -> ServiceDescriptor | None:
         """O(1) direct ROM array lookup of service descriptor by handle."""
-        if 0 <= service_handle < len(_SERVICE_ENTRIES):
-            return _SERVICE_ENTRIES[service_handle][1]
+        if 0 <= service_handle < len(self._service_entries):
+            return self._service_entries[service_handle][1]
         return None
 
     def find_service(self, uri: str) -> ServiceDescriptor | None:
@@ -739,16 +740,16 @@ class IPCRouter:
         assert receiver is not None, "IPC receive requires an active scheduler task"
         current_role = Role(receiver.role)
 
-        channels: StaticVector[Channel] = StaticVector(capacity=len(_SERVICE_ENTRIES))
+        channels: StaticVector[Channel] = StaticVector(capacity=FB_CONF_MAX_CHANNELS)
         if receiver.service_handle is not None:
-            assert 0 <= receiver.service_handle < len(_SERVICE_ENTRIES)
+            assert 0 <= receiver.service_handle < len(self._service_entries)
             service_channels = self._service_channels[receiver.service_handle]
             for sender_role in Role:
                 ch = service_channels[int(sender_role)]
                 if ch is not None:
                     channels.append(ch)
         else:
-            for service_handle, (_uri, descriptor) in enumerate(_SERVICE_ENTRIES):
+            for service_handle, (_uri, descriptor) in enumerate(self._service_entries):
                 if descriptor.role != current_role:
                     continue
                 service_channels = self._service_channels[service_handle]

@@ -28,6 +28,7 @@ from ipc_router import (
     IPCRouter,
     IPCStatus,
     Role,
+    ServiceDescriptor,
     bytes_to_kv_entries,
     kv_entries_to_bytes,
 )
@@ -89,6 +90,7 @@ from tier2_runtime.vmmio.controller import (
 from tier2_runtime.vsoc.virq import DispatchResult
 from tier2_runtime.wasm.module import BasicBlock
 from tier3_platform.drivers.platform_config import (
+    DEFAULT_PLATFORM_SERVICES,
     PlatformDriverConfiguration,
     create_default_platform_drivers,
 )
@@ -137,7 +139,7 @@ class System:
         buffer pool, one dictionary logger, and a real vMMIO controller (FlatMap PTEs + TLB, reused from
         vmmio_concept.py) fronted by an IPCR static-device page
         and a PASSTHROUGH-backed physical memory window, and a real IPC router
-        (reused from ipc_router_concept.py) with its fixed 3-service registry.
+        (reused from ipc_router_concept.py) with its platform-injected service registry.
     """
 
     def __init__(self) -> None:
@@ -147,10 +149,15 @@ class System:
         self._initialize(drivers, dictionary)
 
     @classmethod
-    def configured(cls, drivers: PlatformDriverConfiguration, dictionary: LogDictionary) -> System:
+    def configured(
+        cls,
+        drivers: PlatformDriverConfiguration,
+        dictionary: LogDictionary,
+        services: SequenceView[tuple[str, ServiceDescriptor]] = DEFAULT_PLATFORM_SERVICES,
+    ) -> System:
         """Build a system from an explicitly selected driver bundle and log dictionary."""
         instance = cls.__new__(cls)
-        instance._initialize(drivers, dictionary)
+        instance._initialize(drivers, dictionary, services)
         return instance
 
     @classmethod
@@ -169,7 +176,12 @@ class System:
         """Build a system with an explicit sink and a fresh log dictionary."""
         return cls.with_printk_sink(printk_sink, LogDictionary())
 
-    def _initialize(self, drivers: PlatformDriverConfiguration, dictionary: LogDictionary) -> None:
+    def _initialize(
+        self,
+        drivers: PlatformDriverConfiguration,
+        dictionary: LogDictionary,
+        services: SequenceView[tuple[str, ServiceDescriptor]] = DEFAULT_PLATFORM_SERVICES,
+    ) -> None:
         self.dictionary = dictionary
         self.drivers = drivers
         self.wasi_backend = self.drivers.wasi_backend
@@ -205,8 +217,9 @@ class System:
         self.memory_manager.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
         self.ipc = IPCRouter(
             self.scheduler,
+            self.memory_manager,
+            services,
             printk=self.printk,
-            memory_manager=self.memory_manager,
         )
         self._channel_table: StaticVector[Channel] = StaticVector(capacity=FB_CONF_MAX_TASKS)
         # Direct 1-based index mapping over sorted self.ipc.registry.keys array (no dynamic dict)

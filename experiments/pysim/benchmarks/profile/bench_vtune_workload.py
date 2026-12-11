@@ -41,7 +41,6 @@ configure_import_paths(_PYSIM_DIR, _BENCH_DIR)
 import wasmtime
 from bump_allocator import BumpAllocator
 from ipc_router import (
-    FB_URI_HAL_STDOUT,
     DataType,
     IPCMessage,
     IPCRouter,
@@ -70,6 +69,7 @@ from tier2_runtime.wasm.module import Module
 from tier2_runtime.wasm.reader import parse, parse_standalone
 from tier3_platform.drivers.hal.dummy import DummyDriver
 from tier3_platform.drivers.logging.file_sink import FileLogSink
+from tier3_platform.drivers.platform_config import DEFAULT_PLATFORM_SERVICES, FB_URI_HAL_STDOUT
 from tier3_platform.drivers.printk import PrintkSink
 from tier3_platform.drivers.wasi.context import WasiHostContext
 from tier3_plugins.jit.jit_manager import JITRuntimeManager
@@ -397,7 +397,7 @@ def phase_ipc(scale: float, kernels: list[str] | None, oracle: bool) -> PhaseRes
     sched = Scheduler()
     manager = MemoryManager(sched)
     assert manager.init_manager(0x00010000, FB_CONF_MEMORY_POOL_SIZE).is_ok
-    router = IPCRouter(sched, manager)
+    router = IPCRouter(sched, manager, DEFAULT_PLATFORM_SERVICES)
     log_path, sink = _open_log("ipc")
     dictionary = LogDictionary(entries=((_LOG_ID_MSG, "MSG: seq=%d val=%d"),))
     logger = Logger(

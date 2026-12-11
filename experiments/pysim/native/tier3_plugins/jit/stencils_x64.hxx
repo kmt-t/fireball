@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace fireball::pysim::jit {
 
@@ -34,12 +35,19 @@ struct stencil_view {
   std::uint8_t patch_slot_width = 0;
   std::size_t instruction_slot_offset = generated::no_link_slot;
   std::uint8_t instruction_slot_width = 0;
-  const std::uint8_t *image_start = nullptr;
-  stencil_image image = stencil_image::generated;
+  std::span<const std::uint8_t> image{};
+  stencil_image image_kind = stencil_image::generated;
+
+  constexpr std::span<const std::uint8_t> code() const {
+    if (code_offset > image.size() || size > image.size() - code_offset) {
+      return {};
+    }
+    return image.subspan(code_offset, size);
+  }
 
   constexpr std::size_t branch_table_size() const {
-    return image == stencil_image::generated ? generated::stencil_branch_fixups.size()
-                                             : asm_generated::stencil_branch_fixups.size();
+    return image_kind == stencil_image::generated ? generated::stencil_branch_fixups.size()
+                                                  : asm_generated::stencil_branch_fixups.size();
   }
 
   constexpr bool branch_range_valid() const {
@@ -50,7 +58,7 @@ struct stencil_view {
   constexpr stencil_branch_fixup_view branch_fixup(std::size_t index) const {
     assert(index < branch_count && branch_range_valid());
     const auto table_index = branch_offset + index;
-    if (image == stencil_image::generated) {
+    if (image_kind == stencil_image::generated) {
       const auto &branch = generated::stencil_branch_fixups[table_index];
       return {branch.instruction_offset, branch.instruction_size, branch.target_offset};
     }
@@ -74,7 +82,7 @@ constexpr stencil_view generated_stencil(generated::stencil_range range) {
           range.patch_slot_width,
           range.instruction_slot_offset,
           range.instruction_slot_width,
-          generated::fb_jit_stencils_start.data(),
+          generated::fb_jit_stencils_start,
           stencil_image::generated};
 }
 
@@ -93,7 +101,7 @@ constexpr stencil_view generated_stencil(asm_generated::stencil_range range) {
           range.patch_slot_width,
           range.instruction_slot_offset,
           range.instruction_slot_width,
-          asm_generated::fb_jit_stencils_start.data(),
+          asm_generated::fb_jit_stencils_start,
           stencil_image::assembly};
 }
 

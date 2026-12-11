@@ -68,18 +68,18 @@ std::uint64_t i32_to_f64_bits(std::uint32_t imm, bool is_signed) {
 
 template <x64_abi_policy_concept AbiPolicy>
 void x64_rpn_codegen<AbiPolicy>::emit_u8(std::uint8_t byte) {
-  builder.emit_bytes(&byte, 1);
+  builder.emit_bytes(std::span<const std::uint8_t>(&byte, 1));
 }
 
 template <x64_abi_policy_concept AbiPolicy>
 void x64_rpn_codegen<AbiPolicy>::emit_u32(std::uint32_t value) {
-  const std::uint8_t bytes[4] = {
+  const std::array<std::uint8_t, 4> bytes = {
       static_cast<std::uint8_t>(value),
       static_cast<std::uint8_t>(value >> 8),
       static_cast<std::uint8_t>(value >> 16),
       static_cast<std::uint8_t>(value >> 24),
   };
-  builder.emit_bytes(bytes, 4);
+  builder.emit_bytes(bytes);
 }
 
 template <x64_abi_policy_concept AbiPolicy>

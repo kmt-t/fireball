@@ -319,8 +319,7 @@ class shared_block {
 
  private:
   uint32_t shm_id_{0xFFFFFFFF};
-  uint32_t size_{0};
-  uint8_t* ptr_{nullptr};
+  std::span<uint8_t> data_{};
 };
 
 }  // namespace fireball

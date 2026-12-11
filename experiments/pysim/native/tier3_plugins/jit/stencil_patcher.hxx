@@ -4,10 +4,11 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <span>
 
 #include "../../../tier2_runtime/abi/native_abi.hxx"
-#include "../../tier2_runtime/interpreter/annotation_read.hxx"
 #include "jit_internal.hxx"
 #include "stencils_x64.hxx"
 #include "x64_abi_policy.hxx"
@@ -29,8 +30,7 @@ enum class local_memory_operation : std::uint8_t {
 struct trace_builder {
   enum class branch_exit_kind : std::uint8_t { none, if_branch, br_if_branch, context_chain };
 
-  std::uint8_t *body = nullptr;
-  std::size_t body_capacity = 0;
+  std::span<std::uint8_t> body{};
   std::size_t body_size = 0;
   std::array<std::uint8_t, kMaxCompilePoolBytes> pool_buf{};
   std::size_t pool_bytes = 0;
@@ -40,7 +40,7 @@ struct trace_builder {
   bool overflowed = false;
 
   void emit_stencil(stencil_view stencil, std::uint64_t patch_value,
-                    const std::uint8_t *local_bytes);
+                    std::span<const std::uint8_t> local_bytes = {});
   void append_node(stencil_view stencil);
   void append_patched(stencil_view stencil, std::uint64_t value,
                       [[maybe_unused]] std::uint8_t width);
@@ -49,22 +49,22 @@ struct trace_builder {
   bool add_value(std::uint64_t value, std::uint8_t width);
   bool begin_trace();
   bool append_runtime_api(
-      std::uint8_t slot, code_ip_t source_ip, const std::uint64_t *immediates = nullptr,
-      const std::uint8_t *immediate_widths = nullptr, std::uint8_t immediate_count = 0,
+      std::uint8_t slot, code_ip_t source_ip, std::span<const std::uint64_t> immediates = {},
+      std::span<const std::uint8_t> immediate_widths = {},
       annotation_offset_t interpreter_rel_after = std::numeric_limits<annotation_offset_t>::max());
   bool append_terminal_runtime_api(std::uint8_t slot, code_ip_t source_ip,
                                    annotation_offset_t annotation_offset, bool has_annotation,
                                    annotation_offset_t interpreter_rel_after);
   bool append_cps_call(std::uint8_t slot, code_ip_t source_delta,
                        annotation_offset_t annotation_offset);
-  void emit_bytes(const std::uint8_t *data, std::size_t len);
+  void emit_bytes(std::span<const std::uint8_t> data);
   bool finish(fireball::jit_compile_result &result);
 
 private:
   void emit_flat_stencil(const stencil_view &stencil, std::uint64_t patch_value,
-                         const std::uint8_t *local_bytes);
+                         std::span<const std::uint8_t> local_bytes);
   void emit_branched_stencil(const stencil_view &stencil, std::uint64_t patch_value,
-                             const std::uint8_t *local_bytes);
+                             std::span<const std::uint8_t> local_bytes);
   bool emit_finish_epilogue();
 };
 
@@ -89,10 +89,11 @@ struct stack_model {
   void select(std::uint8_t width);
 };
 
-/** @brief ローカル変数のフレームオフセット・語幅・WASM 型を取得する。 */
-void local_layout_entry(const frame_word_offset_t *offsets, const std::uint8_t *types,
-                        local_count_t count, local_count_t total_words, int index,
-                        code_offset_t &offset_bytes, operand_words_t &width, std::uint8_t &type);
+/** @brief ローカル変数のフレームオフセット・語幅・WASM 型を境界検証付きで取得する。 */
+bool local_layout_entry(std::span<const frame_word_offset_t> offsets,
+                        std::span<const std::uint8_t> types, local_count_t total_words,
+                        std::uint32_t index, code_offset_t &offset_bytes, operand_words_t &width,
+                        std::uint8_t &type);
 
 /** @brief local 命令種別と型・disp32 有無から対応する操作ステンシルを返す。 */
 stencil_view local_stencil_for(int operation, std::uint8_t type, bool disp32);
@@ -105,26 +106,25 @@ void apply_runtime_api_stack_effect(int op, std::uint8_t global_width, stack_mod
 
 /** @brief Runtime API 呼出しノードと定数プールエントリを発行する。 */
 bool emit_runtime_api(trace_builder &builder, stack_model &stack, int op, code_ip_t source_ip,
-                      const std::uint64_t *immediates, const std::uint8_t *immediate_widths,
-                      std::uint8_t immediate_count, annotation_offset_t interpreter_rel_after,
-                      std::uint8_t global_width);
+                      std::span<const std::uint64_t> immediates,
+                      std::span<const std::uint8_t> immediate_widths,
+                      annotation_offset_t interpreter_rel_after, std::uint8_t global_width);
 
 /** @brief global.get / global.set 命令の対象幅を返す（非 global 命令は 0）。 */
 std::uint8_t global_value_width(int op, std::uint64_t operand,
-                                const fireball::jit_byte_view &global_widths);
+                                std::span<const std::uint8_t> global_widths);
 
 /** @brief トレースの最大スタック語数を反映してコンパイル結果を確定する。 */
 int finish_trace(trace_builder &builder, stack_model &stack, fireball::jit_compile_result *result);
 
 /** @brief アノテーションプールから固定幅フィールドを境界チェック付きで読み取る。 */
 template <typename T>
-inline bool take_annotation_field(const std::uint8_t *&cursor, const std::uint8_t *limit,
-                                  T &value) {
-  if (cursor == nullptr || limit == nullptr ||
-      static_cast<std::size_t>(limit - cursor) < sizeof(T)) {
+inline bool take_annotation_field(std::span<const std::uint8_t> &annotations, T &value) {
+  if (annotations.size() < sizeof(T)) {
     return false;
   }
-  value = fireball::wasm_runtime::read_fixed<T>(cursor);
+  std::memcpy(&value, annotations.data(), sizeof(T));
+  annotations = annotations.subspan(sizeof(T));
   return true;
 }
 

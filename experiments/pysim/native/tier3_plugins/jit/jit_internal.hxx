@@ -1,5 +1,7 @@
 #ifndef FIREBALL_PYSIM_JIT_INTERNAL_HXX
 #define FIREBALL_PYSIM_JIT_INTERNAL_HXX
+#include <span>
+
 #include "../../../tier2_runtime/abi/interpreter_abi.hxx"
 #include "../../../tier2_runtime/abi/opcode_attributes.hxx"
 #include "executable_memory_abi.hxx"
@@ -39,13 +41,13 @@ inline code_ip_t trace_body_end(const jit_compile_result &result, code_ip_t bloc
   return result.body_end_ip == kNoTraceExitIp ? block_end : result.body_end_ip;
 }
 
-int compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *output,
-                       code_offset_t output_capacity, fireball::jit_compile_result *result);
+int compile_wasm_trace(const jit_wasm_block &block, std::span<std::uint8_t> output,
+                       fireball::jit_compile_result *result);
 int initialize_common_code(executable_memory *memory, const void *function_table,
                            const std::uint16_t *trace_offsets = nullptr);
-int build_trace(const std::uint8_t *body, code_offset_t body_bytes,
-                const fireball::jit_compile_result *result, wasm_pc_t head_pc,
-                frame_depth_t frame_depth, block_index_t block_index, code_ip_t body_end_ip,
-                block_index_t next_block_index, std::uint8_t *output, code_offset_t capacity);
+int build_trace(std::span<const std::uint8_t> body, const fireball::jit_compile_result *result,
+                wasm_pc_t head_pc, frame_depth_t frame_depth, block_index_t block_index,
+                code_ip_t body_end_ip, block_index_t next_block_index,
+                std::span<std::uint8_t> output);
 } // namespace fireball
 #endif

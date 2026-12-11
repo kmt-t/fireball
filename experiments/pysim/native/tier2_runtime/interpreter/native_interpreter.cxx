@@ -256,12 +256,13 @@ commit_completed_jit_trace(execution_context &context,
   }
 }
 
-inline void validate_jit_trace_entry(const execution_context &context,
-                                     const fireball_call_frame_native &frame,
-                                     const fireball_wasm_module_execution_view_native *module,
-                                     block_index_t block_index, wasm_pc_t pc,
-                                     const fb_native_jit_trace_header *header,
-                                     const fb_native_jit_trace_exit *trace_exit) {
+inline void validate_jit_trace_entry([[maybe_unused]] const execution_context &context,
+                                     [[maybe_unused]] const fireball_call_frame_native &frame,
+                                     [[maybe_unused]] const fireball_wasm_module_execution_view_native *module,
+                                     [[maybe_unused]] block_index_t block_index,
+                                     [[maybe_unused]] wasm_pc_t pc,
+                                     [[maybe_unused]] const fb_native_jit_trace_header *header,
+                                     [[maybe_unused]] const fb_native_jit_trace_exit *trace_exit) {
   assert(header->head_pc == pc);
   assert(header->block_index == block_index);
   assert(header->const_rel_offset >= sizeof(fb_native_jit_trace_exit));
@@ -396,8 +397,8 @@ handle_runtime_exit(native_dispatch_state<CollectStats, WithJit, WithExtension, 
 
 template <bool WithJit, bool WithExtension, typename Debugger>
 inline void validate_dispatch_contract(const fb_native_dispatch_call &call,
-                                       const fb_native_execution_extension *extension,
-                                       const fb_native_jit_provider *jit_provider) {
+                                       [[maybe_unused]] const fb_native_execution_extension *extension,
+                                       [[maybe_unused]] const fb_native_jit_provider *jit_provider) {
   assert(call.context != nullptr);
   if constexpr (WithExtension) {
     assert(extension != nullptr);

@@ -2,6 +2,7 @@
 #define FIREBALL_PYSIM_JIT_TYPES_HXX
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "../../../tier2_runtime/abi/native_abi.hxx"
 
@@ -46,6 +47,33 @@ static_assert(offsetof(jit_wasm_block, next_interpreter_annotation_byte_offset) 
 static_assert(offsetof(jit_wasm_block, entry_stack_words) == 112);
 static_assert(offsetof(jit_wasm_block, global_widths) == 120);
 static_assert(sizeof(jit_wasm_block) == 136);
+
+/** @brief C ABI のバイト列ビューを境界検証付きで std::span へ変換する。 */
+inline std::span<const std::uint8_t> as_span(const jit_byte_view &view) {
+  if (view.bytes == 0 || view.data == nullptr) {
+    return {};
+  }
+  return {view.data, view.bytes};
+}
+
+/** @brief ローカルオフセット配列を要素数・バイト幅・アラインメント検証付きで取得する。 */
+inline std::span<const frame_word_offset_t> local_offsets_span(const jit_local_layout &locals) {
+  if (locals.count == 0 || locals.offsets.data == nullptr ||
+      locals.offsets.bytes < static_cast<std::size_t>(locals.count) * sizeof(frame_word_offset_t) ||
+      reinterpret_cast<std::uintptr_t>(locals.offsets.data) % alignof(frame_word_offset_t) != 0) {
+    return {};
+  }
+  return {reinterpret_cast<const frame_word_offset_t *>(locals.offsets.data), locals.count};
+}
+
+/** @brief ローカル型配列を要素数・バイト幅検証付きで取得する。 */
+inline std::span<const std::uint8_t> local_types_span(const jit_local_layout &locals) {
+  if (locals.count == 0 || locals.types.data == nullptr || locals.types.bytes < locals.count) {
+    return {};
+  }
+  return {locals.types.data, locals.count};
+}
+
 using jit_trace_boundary_metadata = fb_native_jit_trace_exit;
 static_assert(offsetof(jit_trace_boundary_metadata, next_block) == 0);
 static_assert(offsetof(jit_trace_boundary_metadata, body_end_ip) == 8);
@@ -65,10 +93,10 @@ struct jit_common_layout {
 using jit_trace_header = fb_native_jit_trace_header;
 
 struct jit_profile {
-  std::uint8_t *trackable;
-  std::uint32_t mask_bytes, module_id, candidate_threshold, min_trace_bytes;
-  std::uint64_t code_bytes;
-  std::uint32_t history_capacity, queue_capacity;
+  std::span<std::uint8_t> trackable{};
+  std::uint32_t module_id = 0, candidate_threshold = 0, min_trace_bytes = 0;
+  std::uint64_t code_bytes = 0;
+  std::uint32_t history_capacity = 0, queue_capacity = 0;
 };
 
 } // namespace fireball

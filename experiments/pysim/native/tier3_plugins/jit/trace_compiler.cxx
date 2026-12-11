@@ -48,17 +48,16 @@ template <typename RpnCodegen> struct trace_compile_state {
   trace_builder &builder;
   RpnCodegen &rpn;
   stack_model &stack;
-  const std::uint8_t *code = nullptr;
+  std::span<const std::uint8_t> code{};
   code_ip_t end = 0;
   code_ip_t cursor = 0;
-  const std::uint8_t *annotation_block_start = nullptr;
-  const std::uint8_t *annotation_cursor = nullptr;
-  const std::uint8_t *annotation_limit = nullptr;
+  std::span<const std::uint8_t> annotation_block{};
+  std::span<const std::uint8_t> annotation_cursor{};
   annotation_offset_t interpreter_rel_bytes = 0;
 
   void sync_rel() {
     interpreter_rel_bytes =
-        static_cast<annotation_offset_t>(annotation_cursor - annotation_block_start);
+        static_cast<annotation_offset_t>(annotation_block.size() - annotation_cursor.size());
   }
 
   bool compute_rel_after(annotation_offset_t &out) const {
@@ -73,7 +72,7 @@ template <typename RpnCodegen> struct trace_compile_state {
 
   int emit_drop_or_select(std::uint8_t opcode, code_ip_t instruction_ip) {
     std::uint8_t width_field = 0;
-    if (!take_annotation_field(annotation_cursor, annotation_limit, width_field)) {
+    if (!take_annotation_field(annotation_cursor, width_field)) {
       return -1;
     }
     sync_rel();
@@ -93,10 +92,10 @@ template <typename RpnCodegen> struct trace_compile_state {
     if (!compute_rel_after(rel_after)) {
       return -1;
     }
-    const std::uint64_t imm_width_val = width_field;
-    const std::uint8_t imm_width_bytes = 1;
-    return emit_runtime_api(builder, stack, opcode, instruction_ip, &imm_width_val,
-                            &imm_width_bytes, 1, rel_after, width_field)
+    const std::array<std::uint64_t, 1> imm_vals = {width_field};
+    const std::array<std::uint8_t, 1> imm_widths = {1};
+    return emit_runtime_api(builder, stack, opcode, instruction_ip, imm_vals, imm_widths, rel_after,
+                            width_field)
                ? 1
                : 0;
   }
@@ -125,11 +124,13 @@ template <typename RpnCodegen> struct trace_compile_state {
     std::uint8_t fc_width_field = 0;
     std::uint8_t fc_subopcode_field = 0;
     if (!read_unsigned_leb(code, cursor, end, subopcode) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, fc_width_field) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, fc_subopcode_field)) {
+        !take_annotation_field(annotation_cursor, fc_width_field) ||
+        !take_annotation_field(annotation_cursor, fc_subopcode_field)) {
       return -1;
     }
-    assert(subopcode <= 7 || subopcode == kFcMemoryCopy || subopcode == kFcMemoryFill);
+    if (!(subopcode <= 7 || subopcode == kFcMemoryCopy || subopcode == kFcMemoryFill)) {
+      return -1;
+    }
     sync_rel();
     if (!consume_fc_memory_immediates(subopcode)) {
       return -1;
@@ -139,15 +140,18 @@ template <typename RpnCodegen> struct trace_compile_state {
       return -1;
     }
     const int op = 0xFC00 | static_cast<int>(subopcode);
-    const std::uint64_t immediates[2] = {static_cast<std::uint8_t>(cursor - instruction_ip), 0u};
-    const std::uint8_t immediate_widths[2] = {1, 4};
-    const auto immediate_count = subopcode >= kFcMemoryCopy ? 1u : 0u;
+    const std::array<std::uint64_t, 1> immediates = {
+        static_cast<std::uint8_t>(cursor - instruction_ip)};
+    const std::array<std::uint8_t, 1> immediate_widths = {1};
+    const bool has_imm = subopcode >= kFcMemoryCopy;
     rpn.flush();
     rpn.invalidate_local_base();
     return emit_runtime_api(builder, stack, op, instruction_ip,
-                            immediate_count == 0 ? nullptr : immediates,
-                            immediate_count == 0 ? nullptr : immediate_widths,
-                            static_cast<std::uint8_t>(immediate_count), rel_after, 0)
+                            has_imm ? std::span<const std::uint64_t>{immediates}
+                                    : std::span<const std::uint64_t>{},
+                            has_imm ? std::span<const std::uint8_t>{immediate_widths}
+                                    : std::span<const std::uint8_t>{},
+                            rel_after, 0)
                ? 1
                : 0;
   }
@@ -177,25 +181,27 @@ template <typename RpnCodegen> struct trace_compile_state {
     }
   }
 
-  int emit_local_op(std::uint8_t opcode, const frame_word_offset_t *local_offsets,
-                    const std::uint8_t *local_types) {
+  int emit_local_op(std::uint8_t opcode, std::span<const frame_word_offset_t> local_offsets,
+                    std::span<const std::uint8_t> local_types) {
     std::uint32_t local_idx = 0;
     std::uint8_t local_width_record = 0;
     std::uint16_t packed_local_slot = 0;
     std::uint16_t local_ext = 0;
     if (!read_unsigned_leb(code, cursor, end, local_idx) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, local_width_record) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, packed_local_slot) ||
+        !take_annotation_field(annotation_cursor, local_width_record) ||
+        !take_annotation_field(annotation_cursor, packed_local_slot) ||
         (opcode == kLocalGet && (packed_local_slot & kLocalExtFlag) != 0 &&
-         !take_annotation_field(annotation_cursor, annotation_limit, local_ext))) {
+         !take_annotation_field(annotation_cursor, local_ext))) {
       return -1;
     }
     sync_rel();
     code_offset_t offset = 0;
     operand_words_t width = 0;
     std::uint8_t type = 0;
-    local_layout_entry(local_offsets, local_types, block.locals.count, block.locals.total_words,
-                       static_cast<int>(local_idx), offset, width, type);
+    if (!local_layout_entry(local_offsets, local_types, block.locals.total_words, local_idx, offset,
+                            width, type)) {
+      return -1;
+    }
     const auto op = static_cast<int>(opcode);
     if (emit_rpn_local_op(op, type, offset, width)) {
       return 1;
@@ -215,27 +221,27 @@ template <typename RpnCodegen> struct trace_compile_state {
                            width == 1 ? local_memory_operation::store_narrow
                                       : local_memory_operation::store_wide);
     }
-    return 1;
+    return builder.overflowed ? 0 : 1;
   }
 
   bool read_i32_const_annotation(std::uint8_t flag) {
     if (flag == kI32ConstFlagI8) {
       std::int8_t v = 0;
-      return take_annotation_field(annotation_cursor, annotation_limit, v);
+      return take_annotation_field(annotation_cursor, v);
     }
     if (flag == kI32ConstFlagI16) {
       std::int16_t v = 0;
-      return take_annotation_field(annotation_cursor, annotation_limit, v);
+      return take_annotation_field(annotation_cursor, v);
     }
     std::int32_t v = 0;
-    return take_annotation_field(annotation_cursor, annotation_limit, v);
+    return take_annotation_field(annotation_cursor, v);
   }
 
   int emit_int_const_op(std::uint8_t opcode, code_ip_t instruction_ip) {
     std::uint64_t operand = 0;
     std::uint8_t const_width_field = 0;
     if (!read_signed_leb(code, cursor, end, operand, opcode == kI32Const ? 32u : 64u) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, const_width_field)) {
+        !take_annotation_field(annotation_cursor, const_width_field)) {
       return -1;
     }
     const auto flag = static_cast<std::uint8_t>(const_width_field & kI32ConstWidthFlagMask);
@@ -245,7 +251,7 @@ template <typename RpnCodegen> struct trace_compile_state {
       }
     } else {
       std::int64_t v = 0;
-      if (!take_annotation_field(annotation_cursor, annotation_limit, v)) {
+      if (!take_annotation_field(annotation_cursor, v)) {
         return -1;
       }
     }
@@ -266,16 +272,16 @@ template <typename RpnCodegen> struct trace_compile_state {
       }
       if (opcode == kI32Const) {
         const std::uint8_t val_w = flag == kI32ConstFlagI8 ? 1u : (flag == kI32ConstFlagI16 ? 2u : 4u);
-        const std::uint64_t imms[2] = {const_width_field, operand};
-        const std::uint8_t widths[2] = {1u, val_w};
-        return emit_runtime_api(builder, stack, opcode, instruction_ip, imms, widths, 2, rel_after,
-                                0)
+        const std::array<std::uint64_t, 2> imms = {const_width_field, operand};
+        const std::array<std::uint8_t, 2> widths = {1u, val_w};
+        return emit_runtime_api(builder, stack, opcode, instruction_ip, imms, widths, rel_after, 0)
                    ? 1
                    : 0;
       }
-      const std::uint64_t imms[2] = {static_cast<std::uint8_t>(cursor - instruction_ip), operand};
-      const std::uint8_t widths[2] = {1u, 8u};
-      return emit_runtime_api(builder, stack, opcode, instruction_ip, imms, widths, 2, rel_after, 0)
+      const std::array<std::uint64_t, 2> imms = {static_cast<std::uint8_t>(cursor - instruction_ip),
+                                                 operand};
+      const std::array<std::uint8_t, 2> widths = {1u, 8u};
+      return emit_runtime_api(builder, stack, opcode, instruction_ip, imms, widths, rel_after, 0)
                  ? 1
                  : 0;
     }
@@ -305,10 +311,8 @@ template <typename RpnCodegen> struct trace_compile_state {
       if (!compute_rel_after(rel_after)) {
         return -1;
       }
-      return emit_runtime_api(builder, stack, opcode, instruction_ip, nullptr, nullptr, 0,
-                              rel_after, 0)
-                 ? 1
-                 : 0;
+      return emit_runtime_api(builder, stack, opcode, instruction_ip, {}, {}, rel_after, 0) ? 1
+                                                                                            : 0;
     }
   }
 
@@ -373,17 +377,17 @@ template <typename RpnCodegen> struct trace_compile_state {
     std::uint8_t memory_width_field = 0;
     if (!read_unsigned_leb(code, cursor, end, alignment) ||
         !read_unsigned_leb(code, cursor, end, offset) ||
-        !take_annotation_field(annotation_cursor, annotation_limit, memory_width_field)) {
+        !take_annotation_field(annotation_cursor, memory_width_field)) {
       return false;
     }
     const auto mem_flag = memory_width_field & kMemOffsetFlagMask;
     bool mem_ok = true;
     if (mem_flag == kMemOffsetFlag16) {
       std::uint16_t off16 = 0;
-      mem_ok = take_annotation_field(annotation_cursor, annotation_limit, off16);
+      mem_ok = take_annotation_field(annotation_cursor, off16);
     } else if (mem_flag != kMemOffsetFlagNone) {
       std::uint32_t off32 = 0;
-      mem_ok = take_annotation_field(annotation_cursor, annotation_limit, off32);
+      mem_ok = take_annotation_field(annotation_cursor, off32);
     }
     if (!mem_ok) {
       return false;
@@ -403,8 +407,8 @@ template <typename RpnCodegen> struct trace_compile_state {
       if (opcode == kGlobalGet || opcode == kGlobalSet) {
         std::uint8_t global_width_field = 0;
         std::uint16_t global_index_field = 0;
-        if (!take_annotation_field(annotation_cursor, annotation_limit, global_width_field) ||
-            !take_annotation_field(annotation_cursor, annotation_limit, global_index_field)) {
+        if (!take_annotation_field(annotation_cursor, global_width_field) ||
+            !take_annotation_field(annotation_cursor, global_index_field)) {
           return false;
         }
         sync_rel();
@@ -433,23 +437,24 @@ template <typename RpnCodegen> struct trace_compile_state {
     }
     if (opcode == kUnreachable) {
       should_break = true;
-      return emit_runtime_api(builder, stack, op, instruction_ip, nullptr, nullptr, 0, rel_after,
-                              0)
-                 ? 1
-                 : 0;
+      return emit_runtime_api(builder, stack, op, instruction_ip, {}, {}, rel_after, 0) ? 1 : 0;
     }
     if (opcode_has_attribute(opcode, kOpcodeMemoryAccess)) {
-      const std::uint64_t immediates[2] = {static_cast<std::uint8_t>(cursor - instruction_ip),
-                                           static_cast<std::uint32_t>(operand)};
-      const std::uint8_t immediate_widths[2] = {1, 4};
-      return emit_runtime_api(builder, stack, op, instruction_ip, immediates, immediate_widths, 2,
+      const std::array<std::uint64_t, 2> immediates = {
+          static_cast<std::uint8_t>(cursor - instruction_ip), static_cast<std::uint32_t>(operand)};
+      const std::array<std::uint8_t, 2> immediate_widths = {1, 4};
+      return emit_runtime_api(builder, stack, op, instruction_ip, immediates, immediate_widths,
                               rel_after, 0)
                  ? 1
                  : 0;
     }
+    const auto global_w = global_value_width(op, operand, as_span(block.global_widths));
+    if ((op == kGlobalGet || op == kGlobalSet) && global_w == 0) {
+      return -1;
+    }
     std::array<std::uint64_t, 2> runtime_rel{};
     std::array<std::uint8_t, 2> runtime_rel_widths{};
-    std::uint32_t runtime_rel_count = 0;
+    std::size_t runtime_rel_count = 0;
     const auto instruction_width = cursor - instruction_ip;
     if (op == kGlobalGet || op == kGlobalSet) {
       runtime_rel[runtime_rel_count] = instruction_width;
@@ -461,17 +466,17 @@ template <typename RpnCodegen> struct trace_compile_state {
       runtime_rel_widths[runtime_rel_count++] = 1;
     }
     return emit_runtime_api(builder, stack, op, instruction_ip,
-                            runtime_rel_count == 0 ? nullptr : runtime_rel.data(),
-                            runtime_rel_count == 0 ? nullptr : runtime_rel_widths.data(),
-                            static_cast<std::uint8_t>(runtime_rel_count), rel_after,
-                            global_value_width(op, operand, block.global_widths))
+                            std::span<const std::uint64_t>{runtime_rel}.first(runtime_rel_count),
+                            std::span<const std::uint8_t>{runtime_rel_widths}.first(
+                                runtime_rel_count),
+                            rel_after, global_w)
                ? 1
                : 0;
   }
 
   int emit_instruction(std::uint8_t opcode, code_ip_t instruction_ip,
-                       const frame_word_offset_t *local_offsets,
-                       const std::uint8_t *local_types, bool &should_break) {
+                       std::span<const frame_word_offset_t> local_offsets,
+                       std::span<const std::uint8_t> local_types, bool &should_break) {
     if (opcode == kDrop || opcode == kSelect) {
       return emit_drop_or_select(opcode, instruction_ip);
     }
@@ -496,7 +501,8 @@ template <typename RpnCodegen> struct trace_compile_state {
 
 template <typename RpnCodegen>
 int compile_trace_body(trace_compile_state<RpnCodegen> &st,
-                       const frame_word_offset_t *local_offsets, const std::uint8_t *local_types,
+                       std::span<const frame_word_offset_t> local_offsets,
+                       std::span<const std::uint8_t> local_types,
                        jit_body_count_t &instruction_count, code_ip_t &trace_end, bool &call_exit) {
   while (st.cursor < st.end) {
     const auto instruction_ip = st.cursor;
@@ -537,8 +543,8 @@ int compile_trace_body(trace_compile_state<RpnCodegen> &st,
 }
 
 void classify_trace_exit(const trace_builder &builder, const trace_terminator_output &term_out,
-                         const std::uint8_t *code, code_offset_t code_bytes, code_ip_t trace_end,
-                         bool call_exit, jit_compile_result *result) {
+                         std::span<const std::uint8_t> code, code_ip_t trace_end, bool call_exit,
+                         jit_compile_result *result) {
   result->consumed_terminator = term_out.consumed;
   if (call_exit || term_out.terminal_end_ip != trace_end) {
     result->body_end_ip = term_out.terminal_end_ip;
@@ -553,7 +559,7 @@ void classify_trace_exit(const trace_builder &builder, const trace_terminator_ou
     result->exit_kind = FB_NATIVE_JIT_TRACE_NORMAL;
   } else if (call_exit || term_out.terminal_end_ip != trace_end) {
     result->exit_kind = FB_NATIVE_JIT_TRACE_CALL_CPS;
-  } else if (trace_end < code_bytes &&
+  } else if (trace_end < code.size() &&
              opcode_has_attribute(code[trace_end], kOpcodeInterpreterAfterTrace)) {
     result->exit_kind = FB_NATIVE_JIT_TRACE_TERMINATOR_PENDING;
   }
@@ -562,20 +568,19 @@ void classify_trace_exit(const trace_builder &builder, const trace_terminator_ou
 template <typename RpnCodegen>
 int finalize_trace_compilation(const jit_wasm_block &block, trace_compile_state<RpnCodegen> &st,
                                code_ip_t trace_end, bool call_exit, jit_compile_result *result) {
-  const auto code_bytes = block.code.bytes;
+  const auto code = as_span(block.code);
+  const auto annotations = as_span(block.interpreter_annotations);
   const bool defer_branch_flush =
-      !call_exit && trace_end < code_bytes &&
+      !call_exit && trace_end < code.size() &&
       (st.code[trace_end] == kIf || st.code[trace_end] == kBrIf);
   if (!defer_branch_flush) {
     st.rpn.flush();
   }
   const trace_terminator_context term_ctx{
       st.code,
-      code_bytes,
       trace_end,
       block.offset,
-      block.interpreter_annotations.data,
-      block.interpreter_annotations.bytes,
+      annotations,
       block.interpreter_annotation_byte_offset,
       block.head_pc,
       block.next_pc != std::numeric_limits<wasm_pc_t>::max(),
@@ -604,42 +609,42 @@ int finalize_trace_compilation(const jit_wasm_block &block, trace_compile_state<
     return status;
   }
   result->interpreter_rel_bytes = st.interpreter_rel_bytes;
-  classify_trace_exit(st.builder, term_out, st.code, code_bytes, trace_end, call_exit, result);
+  classify_trace_exit(st.builder, term_out, st.code, trace_end, call_exit, result);
   return 1;
 }
 
-bool validate_compile_block_inputs(const jit_wasm_block &block, std::uint8_t *output,
-                                 code_offset_t output_capacity, jit_compile_result *result,
-                                 const frame_word_offset_t *&local_offsets,
-                                 const std::uint8_t *&local_types) {
-  [[maybe_unused]] const auto code_bytes = block.code.bytes;
-  local_offsets = reinterpret_cast<const frame_word_offset_t *>(block.locals.offsets.data);
-  local_types = block.locals.types.data;
-  assert(block.code.data != nullptr && block.byte_span != 0 && block.offset <= code_bytes &&
-         block.byte_span <= code_bytes - block.offset && output != nullptr && result != nullptr);
-  assert(output_capacity <= kMaxBodyBytes);
-  (void)output;
-  (void)output_capacity;
+bool validate_compile_block_inputs(const jit_wasm_block &block, std::span<std::uint8_t> output,
+                                 jit_compile_result *result, std::span<const std::uint8_t> &code,
+                                 std::span<const frame_word_offset_t> &local_offsets,
+                                 std::span<const std::uint8_t> &local_types) {
+  code = as_span(block.code);
+  local_offsets = local_offsets_span(block.locals);
+  local_types = local_types_span(block.locals);
+  if (code.empty() || block.byte_span == 0 || block.offset > code.size() ||
+      block.byte_span > code.size() - block.offset || output.empty() ||
+      output.size() > kMaxBodyBytes || result == nullptr) {
+    return false;
+  }
   *result = {};
   result->body_end_ip = kNoTraceExitIp;
   return block.locals.total_words <= 2 * block.locals.count &&
-         (block.locals.count == 0 || (local_offsets != nullptr && local_types != nullptr));
+         (block.locals.count == 0 ||
+          (local_offsets.size() == block.locals.count && local_types.size() == block.locals.count));
 }
 
 } // namespace
 } // namespace fireball
 
-int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *output,
-                                 code_offset_t output_capacity,
+int fireball::compile_wasm_trace(const jit_wasm_block &block, std::span<std::uint8_t> output,
                                  fireball::jit_compile_result *result) {
-  const frame_word_offset_t *local_offsets = nullptr;
-  const std::uint8_t *local_types = nullptr;
-  if (!validate_compile_block_inputs(block, output, output_capacity, result, local_offsets,
-                                     local_types)) {
+  std::span<const std::uint8_t> code{};
+  std::span<const frame_word_offset_t> local_offsets{};
+  std::span<const std::uint8_t> local_types{};
+  if (!validate_compile_block_inputs(block, output, result, code, local_offsets, local_types)) {
     return 0;
   }
 
-  trace_builder builder{output, output_capacity};
+  trace_builder builder{output};
   active_rpn_codegen rpn{builder};
   stack_model stack{};
   stack.seed_entry(block.entry_stack_words);
@@ -648,14 +653,14 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
   }
 
   const code_ip_t end = block.offset + block.byte_span;
-  trace_compile_state<active_rpn_codegen> st{block, builder, rpn, stack, block.code.data, end,
-                                             block.offset};
-  if (block.interpreter_annotations.data != nullptr) {
-    assert(block.interpreter_annotation_byte_offset <= block.interpreter_annotations.bytes);
-    st.annotation_block_start =
-        block.interpreter_annotations.data + block.interpreter_annotation_byte_offset;
-    st.annotation_cursor = st.annotation_block_start;
-    st.annotation_limit = block.interpreter_annotations.data + block.interpreter_annotations.bytes;
+  trace_compile_state<active_rpn_codegen> st{block, builder, rpn, stack, code, end, block.offset};
+  const auto annotations = as_span(block.interpreter_annotations);
+  if (!annotations.empty() || block.interpreter_annotation_byte_offset != 0) {
+    if (block.interpreter_annotation_byte_offset > annotations.size()) {
+      return -1;
+    }
+    st.annotation_block = annotations.subspan(block.interpreter_annotation_byte_offset);
+    st.annotation_cursor = st.annotation_block;
   }
 
   jit_body_count_t instruction_count = 0;
@@ -666,7 +671,9 @@ int fireball::compile_wasm_trace(const jit_wasm_block &block, std::uint8_t *outp
   if (body_status != 1) {
     return body_status;
   }
-  assert(st.cursor == end || call_exit || builder.body_size != 0);
+  if (st.cursor != end && !call_exit && builder.body_size == 0) {
+    return -1;
+  }
   if (instruction_count == 0 && !call_exit) {
     return 0;
   }

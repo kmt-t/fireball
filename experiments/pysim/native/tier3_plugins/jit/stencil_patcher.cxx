@@ -19,21 +19,23 @@ using branch_prefix_table = std::array<std::uint16_t, 8>;
 
 static_assert(kMaxBodyBytes <= std::numeric_limits<std::int32_t>::max() / 2);
 
-std::size_t widened_branch_size(const std::uint8_t *stencil_code,
+std::size_t widened_branch_size(std::span<const std::uint8_t> stencil_code,
                                 const stencil_branch_fixup_view &branch) {
+  if (branch.instruction_offset > stencil_code.size() ||
+      branch.instruction_size > stencil_code.size() - branch.instruction_offset) {
+    return 0;
+  }
+  const auto opcode = stencil_code[branch.instruction_offset];
   if (branch.instruction_size == 2) {
-    const auto opcode = stencil_code[branch.instruction_offset];
     if (opcode >= x64_encoding::kOpJccShortMin && opcode <= x64_encoding::kOpJccShortMax) {
       return 6;
     }
     return opcode == x64_encoding::kOpJmpShort ? 5 : 0;
   }
-  if (branch.instruction_size == 5 &&
-      stencil_code[branch.instruction_offset] == x64_encoding::kOpJmpNear) {
+  if (branch.instruction_size == 5 && opcode == x64_encoding::kOpJmpNear) {
     return 5;
   }
-  if (branch.instruction_size == 6 &&
-      stencil_code[branch.instruction_offset] == x64_encoding::kOpTwoByteEscape &&
+  if (branch.instruction_size == 6 && opcode == x64_encoding::kOpTwoByteEscape &&
       stencil_code[branch.instruction_offset + 1] >= x64_encoding::kOpJccNearMin &&
       stencil_code[branch.instruction_offset + 1] <= x64_encoding::kOpJccNearMax) {
     return 6;
@@ -41,21 +43,29 @@ std::size_t widened_branch_size(const std::uint8_t *stencil_code,
   return 0;
 }
 
-void build_branch_prefix(const stencil_view &stencil, const std::uint8_t *stencil_code,
+bool build_branch_prefix(const stencil_view &stencil, std::span<const std::uint8_t> stencil_code,
                          branch_prefix_table &prefix) {
-  assert(stencil.branch_range_valid() && stencil.branch_count + 1 <= prefix.size());
+  if (!stencil.branch_range_valid() || stencil.branch_count + 1 > prefix.size() ||
+      stencil_code.size() < stencil.size) {
+    return false;
+  }
   prefix[0] = 0;
-  [[maybe_unused]] std::size_t previous_end = 0;
+  std::size_t previous_end = 0;
   for (std::size_t index = 0; index < stencil.branch_count; ++index) {
     const auto branch = stencil.branch_fixup(index);
-    assert(branch.instruction_offset >= previous_end && branch.instruction_offset <= stencil.size &&
-           branch.instruction_size <= stencil.size - branch.instruction_offset);
+    if (branch.instruction_offset < previous_end || branch.instruction_offset > stencil.size ||
+        branch.instruction_size > stencil.size - branch.instruction_offset) {
+      return false;
+    }
     const auto expanded_size = widened_branch_size(stencil_code, branch);
-    assert(expanded_size != 0 && expanded_size >= branch.instruction_size);
+    if (expanded_size == 0 || expanded_size < branch.instruction_size) {
+      return false;
+    }
     previous_end = branch.instruction_offset + branch.instruction_size;
     prefix[index + 1] =
         static_cast<std::uint16_t>(prefix[index] + expanded_size - branch.instruction_size);
   }
+  return true;
 }
 
 std::size_t map_stencil_offset(std::size_t stencil_offset, const stencil_view &stencil,
@@ -77,7 +87,7 @@ std::size_t map_stencil_offset(std::size_t stencil_offset, const stencil_view &s
   return stencil_offset + prefix[first];
 }
 
-[[maybe_unused]] bool rel32_fits(std::size_t displacement_offset, std::size_t next_offset) {
+bool rel32_fits(std::size_t displacement_offset, std::size_t next_offset) {
   constexpr auto max_offset = static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max());
   if (next_offset > max_offset || displacement_offset > max_offset - 4) {
     return false;
@@ -88,89 +98,103 @@ std::size_t map_stencil_offset(std::size_t stencil_offset, const stencil_view &s
          displacement <= std::numeric_limits<std::int32_t>::max();
 }
 
-void write_u32_le(std::uint8_t *dest, std::uint32_t value) {
+void write_u32_le(std::span<std::uint8_t> dest, std::uint32_t value) {
+  assert(dest.size() >= sizeof(value));
   for (std::size_t byte = 0; byte < sizeof(value); ++byte) {
     dest[byte] = static_cast<std::uint8_t>(value >> (byte * 8));
   }
 }
 
-void write_rel32(std::uint8_t *code, [[maybe_unused]] std::size_t code_size,
-                 std::size_t displacement_offset, std::size_t next_offset) {
-  assert(displacement_offset <= code_size &&
-         sizeof(std::int32_t) <= code_size - displacement_offset);
-  assert(rel32_fits(displacement_offset, next_offset));
+bool write_rel32(std::span<std::uint8_t> code, std::size_t displacement_offset,
+                 std::size_t next_offset) {
+  if (displacement_offset > code.size() || sizeof(std::int32_t) > code.size() - displacement_offset ||
+      !rel32_fits(displacement_offset, next_offset)) {
+    return false;
+  }
   const auto displacement =
       static_cast<std::int64_t>(next_offset) - static_cast<std::int64_t>(displacement_offset + 4);
-  write_u32_le(code + displacement_offset,
+  write_u32_le(code.subspan(displacement_offset, sizeof(std::uint32_t)),
                static_cast<std::uint32_t>(static_cast<std::int32_t>(displacement)));
+  return true;
 }
 
-void write_widened_branch_instruction(const std::uint8_t *src, std::size_t instruction_size,
-                                      std::size_t widened_size, std::uint8_t *dst) {
+void write_widened_branch_instruction(std::span<const std::uint8_t> src, std::size_t widened_size,
+                                      std::span<std::uint8_t> dst) {
+  assert(!src.empty() && dst.size() >= widened_size);
   const auto opcode = src[0];
-  if (instruction_size == 2 && opcode >= x64_encoding::kOpJccShortMin &&
+  if (src.size() == 2 && opcode >= x64_encoding::kOpJccShortMin &&
       opcode <= x64_encoding::kOpJccShortMax) {
     dst[0] = x64_encoding::kOpTwoByteEscape;
     dst[1] = static_cast<std::uint8_t>(opcode + x64_encoding::kOpJccShortToNearBias);
-    std::fill(dst + 2, dst + widened_size, 0);
-  } else if (instruction_size == 2 && opcode == x64_encoding::kOpJmpShort) {
+    std::ranges::fill(dst.subspan(2, widened_size - 2), 0);
+  } else if (src.size() == 2 && opcode == x64_encoding::kOpJmpShort) {
     dst[0] = x64_encoding::kOpJmpNear;
-    std::fill(dst + 1, dst + widened_size, 0);
+    std::ranges::fill(dst.subspan(1, widened_size - 1), 0);
   } else {
-    std::copy_n(src, widened_size, dst);
+    std::ranges::copy(src.first(widened_size), dst.begin());
   }
 }
 
-bool expand_stencil_branches(const stencil_view &stencil, const std::uint8_t *stencil_code,
-                             std::uint8_t *expanded_code, std::size_t expanded_capacity,
-                             std::size_t &expanded_size) {
-  assert(stencil.branch_range_valid());
+bool expand_stencil_branches(const stencil_view &stencil,
+                             std::span<const std::uint8_t> stencil_code,
+                             std::span<std::uint8_t> expanded_code, std::size_t &expanded_size) {
+  if (!stencil.branch_range_valid() || stencil_code.size() < stencil.size) {
+    return false;
+  }
   std::size_t source_cursor = 0;
   std::size_t output_cursor = 0;
   for (std::size_t index = 0; index < stencil.branch_count; ++index) {
     const auto branch = stencil.branch_fixup(index);
-    assert(branch.instruction_offset >= source_cursor &&
-           branch.instruction_offset <= stencil.size &&
-           branch.instruction_size <= stencil.size - branch.instruction_offset &&
-           branch.target_offset < stencil.size);
-    const auto gap = branch.instruction_offset - source_cursor;
-    const auto widened_size = widened_branch_size(stencil_code, branch);
-    assert(widened_size != 0);
-    if (gap > expanded_capacity - output_cursor ||
-        widened_size > expanded_capacity - output_cursor - gap) {
+    if (branch.instruction_offset < source_cursor || branch.instruction_offset > stencil.size ||
+        branch.instruction_size > stencil.size - branch.instruction_offset ||
+        branch.target_offset >= stencil.size) {
       return false;
     }
-    std::copy_n(stencil_code + source_cursor, gap, expanded_code + output_cursor);
+    const auto gap = branch.instruction_offset - source_cursor;
+    const auto widened_size = widened_branch_size(stencil_code, branch);
+    if (widened_size == 0 || gap > expanded_code.size() - output_cursor ||
+        widened_size > expanded_code.size() - output_cursor - gap) {
+      return false;
+    }
+    std::ranges::copy(stencil_code.subspan(source_cursor, gap),
+                      expanded_code.subspan(output_cursor, gap).begin());
     output_cursor += gap;
-    write_widened_branch_instruction(stencil_code + branch.instruction_offset,
-                                     branch.instruction_size, widened_size,
-                                     expanded_code + output_cursor);
+    write_widened_branch_instruction(
+        stencil_code.subspan(branch.instruction_offset, branch.instruction_size), widened_size,
+        expanded_code.subspan(output_cursor, widened_size));
     source_cursor = branch.instruction_offset + branch.instruction_size;
     output_cursor += widened_size;
   }
-  assert(source_cursor <= stencil.size);
-  if (stencil.size - source_cursor > expanded_capacity - output_cursor) {
+  const auto tail = stencil.size - source_cursor;
+  if (tail > expanded_code.size() - output_cursor) {
     return false;
   }
-  std::copy_n(stencil_code + source_cursor, stencil.size - source_cursor,
-              expanded_code + output_cursor);
-  expanded_size = output_cursor + stencil.size - source_cursor;
+  std::ranges::copy(stencil_code.subspan(source_cursor, tail),
+                    expanded_code.subspan(output_cursor, tail).begin());
+  expanded_size = output_cursor + tail;
   return true;
 }
 
-void patch_value_bytes(std::uint8_t *dest, std::size_t offset, std::uint8_t width,
+bool patch_value_bytes(std::span<std::uint8_t> dest, std::size_t offset, std::uint8_t width,
                        std::uint64_t value) {
+  if (offset > dest.size() || width > dest.size() - offset) {
+    return false;
+  }
   for (std::uint8_t byte = 0; byte < width; ++byte) {
     dest[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8));
   }
+  return true;
 }
 
-void patch_abort_slot(std::uint8_t *dest, std::size_t abort_slot,
-                      [[maybe_unused]] std::size_t limit) {
-  if (abort_slot != kNoLinkSlot) {
-    assert(abort_slot < limit && dest[abort_slot] == x64_encoding::kOpJmpNear);
-    dest[abort_slot] = x64_encoding::kOpRet;
+bool patch_abort_slot(std::span<std::uint8_t> dest, std::size_t abort_slot) {
+  if (abort_slot == kNoLinkSlot) {
+    return true;
   }
+  if (abort_slot >= dest.size() || dest[abort_slot] != x64_encoding::kOpJmpNear) {
+    return false;
+  }
+  dest[abort_slot] = x64_encoding::kOpRet;
+  return true;
 }
 
 const asm_generated::stencil_range &select_runtime_api_range(std::uint8_t slot) {
@@ -319,90 +343,161 @@ constexpr std::array<std::array<std::array<asm_generated::stencil_range, 4>, 3>,
         }},
     }};
 
-} // namespace
-
-void trace_builder::emit_flat_stencil(const stencil_view &stencil, std::uint64_t patch_value,
-                                      const std::uint8_t *local_bytes) {
-  const auto *stencil_code = stencil.image_start + stencil.code_offset;
-  const auto prefix_size = stencil.next_slot_offset;
-  if (prefix_size > body_capacity - body_size) {
-    overflowed = true;
-    return;
+bool patch_branched_instruction_slot(std::span<std::uint8_t> emitted, const stencil_view &stencil,
+                                   const branch_prefix_table &branch_prefix,
+                                   std::span<const std::uint8_t> local_bytes) {
+  if (stencil.instruction_slot_width == 0) {
+    return true;
   }
-  auto *dest = body + body_size;
-  std::copy_n(stencil_code, prefix_size, dest);
-  if (stencil.patch_slot_width != 0) {
-    assert(stencil.patch_slot_offset + stencil.patch_slot_width <= prefix_size);
-    patch_value_bytes(dest, stencil.patch_slot_offset, stencil.patch_slot_width, patch_value);
+  const auto insn_offset =
+      map_stencil_offset(stencil.instruction_slot_offset, stencil, branch_prefix);
+  if (local_bytes.size() < stencil.instruction_slot_width || insn_offset > emitted.size() ||
+      stencil.instruction_slot_width > emitted.size() - insn_offset) {
+    return false;
   }
-  if (stencil.instruction_slot_width != 0) {
-    assert(local_bytes != nullptr &&
-           stencil.instruction_slot_offset + stencil.instruction_slot_width <= prefix_size);
-    std::copy_n(local_bytes, stencil.instruction_slot_width,
-                dest + stencil.instruction_slot_offset);
-  }
-  patch_abort_slot(dest, stencil.abort_slot_offset, prefix_size);
-  body_size += prefix_size;
+  std::ranges::copy(local_bytes.first(stencil.instruction_slot_width),
+                    emitted.subspan(insn_offset).begin());
+  return true;
 }
 
-void trace_builder::emit_branched_stencil(const stencil_view &stencil, std::uint64_t patch_value,
-                                          const std::uint8_t *local_bytes) {
-  const auto *stencil_code = stencil.image_start + stencil.code_offset;
-  branch_prefix_table branch_prefix;
-  build_branch_prefix(stencil, stencil_code, branch_prefix);
-  auto *dest = body + body_size;
-  std::size_t operation_size = 0;
-  if (!expand_stencil_branches(stencil, stencil_code, dest, body_capacity - body_size,
-                               operation_size)) {
-    overflowed = true;
-    return;
-  }
-  const auto next_slot = map_stencil_offset(stencil.next_slot_offset, stencil, branch_prefix);
-  assert(next_slot + kX64Rel32SlotBytes == operation_size);
-  if (stencil.patch_slot_width != 0) {
-    const auto patch_offset =
-        map_stencil_offset(stencil.patch_slot_offset, stencil, branch_prefix);
-    assert(patch_offset + stencil.patch_slot_width <= next_slot);
-    patch_value_bytes(dest, patch_offset, stencil.patch_slot_width, patch_value);
-  }
-  if (stencil.instruction_slot_width != 0) {
-    const auto insn_offset =
-        map_stencil_offset(stencil.instruction_slot_offset, stencil, branch_prefix);
-    assert(local_bytes != nullptr && insn_offset + stencil.instruction_slot_width <= next_slot);
-    std::copy_n(local_bytes, stencil.instruction_slot_width, dest + insn_offset);
-  }
-  if (stencil.abort_slot_offset != kNoLinkSlot) {
-    patch_abort_slot(dest, map_stencil_offset(stencil.abort_slot_offset, stencil, branch_prefix),
-                     next_slot);
-  }
+bool patch_branched_fixups(std::span<std::uint8_t> emitted, const stencil_view &stencil,
+                           std::span<const std::uint8_t> stencil_code,
+                           const branch_prefix_table &branch_prefix) {
   for (std::size_t branch_index = 0; branch_index < stencil.branch_count; ++branch_index) {
     const auto branch = stencil.branch_fixup(branch_index);
     const auto source = map_stencil_offset(branch.instruction_offset, stencil, branch_prefix);
     const auto target = map_stencil_offset(branch.target_offset, stencil, branch_prefix);
-    [[maybe_unused]] const auto insn_size = widened_branch_size(stencil_code, branch);
     const auto opcode = stencil_code[branch.instruction_offset];
-    const auto disp_offset = (opcode == x64_encoding::kOpJmpShort ||
-                              opcode == x64_encoding::kOpJmpNear)
-                                 ? 1u
-                                 : 2u;
-    assert(source <= next_slot && insn_size <= next_slot - source &&
-           disp_offset + sizeof(std::int32_t) <= insn_size);
-    write_rel32(dest, next_slot, source + disp_offset, target);
+    const auto disp_offset =
+        (opcode == x64_encoding::kOpJmpShort || opcode == x64_encoding::kOpJmpNear) ? 1u : 2u;
+    if (!write_rel32(emitted, source + disp_offset, target)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool valid_local_stencil_prefix(const stencil_view &stencil,
+                                std::span<const std::uint8_t> stencil_code,
+                                std::size_t remaining_body) {
+  const auto prefix_size = stencil.next_slot_offset;
+  return stencil.symbol != nullptr && stencil.size != 0 && prefix_size != kNoLinkSlot &&
+         prefix_size + kX64Rel32SlotBytes == stencil.size && stencil_code.size() == stencil.size &&
+         stencil.branch_count == 0 && stencil.patch_slot_width == 0 &&
+         stencil_code[prefix_size] == x64_encoding::kOpJmpNear && prefix_size <= remaining_body;
+}
+
+bool valid_local_stencil(const stencil_view &stencil, std::span<const std::uint8_t> stencil_code,
+                         std::size_t remaining_body, std::uint32_t byte_offset) {
+  if (!valid_local_stencil_prefix(stencil, stencil_code, remaining_body)) {
+    return false;
+  }
+  const auto prefix_size = stencil.next_slot_offset;
+  return (byte_offset & 3u) == 0 &&
+         (stencil.instruction_slot_width == 4 || stencil.instruction_slot_width == 7) &&
+         (stencil.instruction_slot_width != 4 || byte_offset <= kMaxDisp8LocalBytes) &&
+         stencil.instruction_slot_offset <= prefix_size &&
+         stencil.instruction_slot_width <= prefix_size - stencil.instruction_slot_offset;
+}
+
+bool compute_runtime_api_immediate_bytes(std::span<const std::uint8_t> immediate_widths,
+                                         std::uint8_t &immediate_bytes) {
+  immediate_bytes = sizeof(annotation_offset_t);
+  for (const auto width : immediate_widths) {
+    if (!(width == 1 || width == 2 || width == 4 || width == 8) ||
+        immediate_bytes > UINT8_MAX - width) {
+      return false;
+    }
+    immediate_bytes = static_cast<std::uint8_t>(immediate_bytes + width);
+  }
+  return true;
+}
+
+} // namespace
+
+void trace_builder::emit_flat_stencil(const stencil_view &stencil, std::uint64_t patch_value,
+                                      std::span<const std::uint8_t> local_bytes) {
+  const auto stencil_code = stencil.code();
+  const auto prefix_size = stencil.next_slot_offset;
+  if (stencil_code.size() < prefix_size || prefix_size > body.size() - body_size) {
+    overflowed = true;
+    return;
+  }
+  auto dest = body.subspan(body_size, prefix_size);
+  std::ranges::copy(stencil_code.first(prefix_size), dest.begin());
+  if (stencil.patch_slot_width != 0 &&
+      !patch_value_bytes(dest, stencil.patch_slot_offset, stencil.patch_slot_width, patch_value)) {
+    overflowed = true;
+    return;
+  }
+  if (stencil.instruction_slot_width != 0) {
+    if (local_bytes.size() < stencil.instruction_slot_width ||
+        stencil.instruction_slot_offset > prefix_size ||
+        stencil.instruction_slot_width > prefix_size - stencil.instruction_slot_offset) {
+      overflowed = true;
+      return;
+    }
+    std::ranges::copy(local_bytes.first(stencil.instruction_slot_width),
+                      dest.subspan(stencil.instruction_slot_offset).begin());
+  }
+  if (!patch_abort_slot(dest, stencil.abort_slot_offset)) {
+    overflowed = true;
+    return;
+  }
+  body_size += prefix_size;
+}
+
+void trace_builder::emit_branched_stencil(const stencil_view &stencil, std::uint64_t patch_value,
+                                          std::span<const std::uint8_t> local_bytes) {
+  const auto stencil_code = stencil.code();
+  branch_prefix_table branch_prefix;
+  if (!build_branch_prefix(stencil, stencil_code, branch_prefix)) {
+    overflowed = true;
+    return;
+  }
+  auto dest = body.subspan(body_size);
+  std::size_t operation_size = 0;
+  if (!expand_stencil_branches(stencil, stencil_code, dest, operation_size)) {
+    overflowed = true;
+    return;
+  }
+  const auto next_slot = map_stencil_offset(stencil.next_slot_offset, stencil, branch_prefix);
+  if (next_slot + kX64Rel32SlotBytes != operation_size) {
+    overflowed = true;
+    return;
+  }
+  auto emitted = dest.first(next_slot);
+  if (stencil.patch_slot_width != 0 &&
+      !patch_value_bytes(emitted, map_stencil_offset(stencil.patch_slot_offset, stencil,
+                                                     branch_prefix),
+                         stencil.patch_slot_width, patch_value)) {
+    overflowed = true;
+    return;
+  }
+  if (!patch_branched_instruction_slot(emitted, stencil, branch_prefix, local_bytes) ||
+      (stencil.abort_slot_offset != kNoLinkSlot &&
+       !patch_abort_slot(emitted, map_stencil_offset(stencil.abort_slot_offset, stencil,
+                                                     branch_prefix))) ||
+      !patch_branched_fixups(emitted, stencil, stencil_code, branch_prefix)) {
+    overflowed = true;
+    return;
   }
   body_size += next_slot;
 }
 
 void trace_builder::emit_stencil(stencil_view stencil, std::uint64_t patch_value,
-                                 const std::uint8_t *local_bytes) {
+                                 std::span<const std::uint8_t> local_bytes) {
   if (overflowed) {
     return;
   }
-  assert(stencil.symbol != nullptr && stencil.size != 0 &&
-         stencil.next_slot_offset != kNoLinkSlot &&
-         stencil.next_slot_offset + kX64Rel32SlotBytes == stencil.size &&
-         stencil.image_start != nullptr);
-  assert(stencil.image_start[stencil.code_offset + stencil.next_slot_offset] ==
-         x64_encoding::kOpJmpNear);
+  const auto stencil_code = stencil.code();
+  if (stencil.symbol == nullptr || stencil.size == 0 || stencil.next_slot_offset == kNoLinkSlot ||
+      stencil.next_slot_offset + kX64Rel32SlotBytes != stencil.size ||
+      stencil_code.size() != stencil.size ||
+      stencil_code[stencil.next_slot_offset] != x64_encoding::kOpJmpNear) {
+    overflowed = true;
+    return;
+  }
   if (stencil.branch_count == 0) {
     emit_flat_stencil(stencil, patch_value, local_bytes);
   } else {
@@ -412,17 +507,17 @@ void trace_builder::emit_stencil(stencil_view stencil, std::uint64_t patch_value
 
 void trace_builder::append_node(stencil_view stencil) {
   assert(stencil.patch_slot_width == 0 && stencil.instruction_slot_width == 0);
-  emit_stencil(stencil, 0, nullptr);
+  emit_stencil(stencil, 0, {});
 }
 
 void trace_builder::append_patched(stencil_view stencil, std::uint64_t value,
                                     [[maybe_unused]] std::uint8_t width) {
   assert(stencil.instruction_slot_width == 0 && stencil.patch_slot_width == width);
-  emit_stencil(stencil, value, nullptr);
+  emit_stencil(stencil, value, {});
 }
 
 namespace {
-void encode_local_instruction(std::uint8_t *insn, std::size_t slot_width, std::uint32_t byte_offset,
+void encode_local_instruction(std::span<std::uint8_t> insn, std::uint32_t byte_offset,
                               local_memory_operation operation) {
   const bool wide = operation == local_memory_operation::load_wide ||
                     operation == local_memory_operation::store_wide;
@@ -431,12 +526,12 @@ void encode_local_instruction(std::uint8_t *insn, std::size_t slot_width, std::u
   insn[0] = static_cast<std::uint8_t>(x64_encoding::kRexBase | x64_encoding::kRexB |
                                       (wide ? x64_encoding::kRexW : 0u));
   insn[1] = store ? x64_encoding::kOpMovStore : x64_encoding::kOpMovLoad;
-  if (slot_width == 4) {
+  if (insn.size() == 4) {
     insn[2] = kModRmR11Disp8;
     insn[3] = static_cast<std::uint8_t>(byte_offset);
   } else {
     insn[2] = kModRmR11Disp32;
-    write_u32_le(insn + 3, byte_offset);
+    write_u32_le(insn.subspan(3, sizeof(std::uint32_t)), byte_offset);
   }
 }
 } // namespace
@@ -446,27 +541,21 @@ void trace_builder::append_local(stencil_view stencil, std::uint32_t byte_offset
   if (overflowed) {
     return;
   }
-  assert(stencil.symbol != nullptr && stencil.size != 0 &&
-         stencil.next_slot_offset != kNoLinkSlot &&
-         stencil.next_slot_offset + kX64Rel32SlotBytes == stencil.size &&
-         stencil.image_start != nullptr && stencil.branch_count == 0 &&
-         stencil.patch_slot_width == 0);
+  const auto stencil_code = stencil.code();
   const auto prefix_size = stencil.next_slot_offset;
-  if (prefix_size > body_capacity - body_size) {
+  if (!valid_local_stencil(stencil, stencil_code, body.size() - body_size, byte_offset)) {
     overflowed = true;
     return;
   }
-  const auto *stencil_code = stencil.image_start + stencil.code_offset;
-  assert(stencil_code[prefix_size] == x64_encoding::kOpJmpNear);
-  auto *dest = body + body_size;
-  std::copy_n(stencil_code, prefix_size, dest);
-  assert((byte_offset & 3u) == 0);
-  assert(stencil.instruction_slot_width == 4 || stencil.instruction_slot_width == 7);
-  assert(stencil.instruction_slot_width == 7 || byte_offset <= kMaxDisp8LocalBytes);
-  assert(stencil.instruction_slot_offset + stencil.instruction_slot_width <= prefix_size);
-  encode_local_instruction(dest + stencil.instruction_slot_offset, stencil.instruction_slot_width,
-                           byte_offset, operation);
-  patch_abort_slot(dest, stencil.abort_slot_offset, prefix_size);
+  auto dest = body.subspan(body_size, prefix_size);
+  std::ranges::copy(stencil_code.first(prefix_size), dest.begin());
+  encode_local_instruction(
+      dest.subspan(stencil.instruction_slot_offset, stencil.instruction_slot_width), byte_offset,
+      operation);
+  if (!patch_abort_slot(dest, stencil.abort_slot_offset)) {
+    overflowed = true;
+    return;
+  }
   body_size += prefix_size;
 }
 
@@ -475,7 +564,9 @@ bool trace_builder::add_value(std::uint64_t value, std::uint8_t width) {
   if (width > pool_buf.size() - pool_bytes) {
     return false;
   }
-  patch_value_bytes(pool_buf.data(), pool_bytes, width, value);
+  if (!patch_value_bytes(pool_buf, pool_bytes, width, value)) {
+    return false;
+  }
   pool_bytes += width;
   return true;
 }
@@ -489,26 +580,23 @@ bool trace_builder::begin_trace() {
 }
 
 bool trace_builder::append_runtime_api(std::uint8_t slot, code_ip_t source_ip,
-                                         const std::uint64_t *immediates,
-                                         const std::uint8_t *immediate_widths,
-                                         std::uint8_t immediate_count,
+                                         std::span<const std::uint64_t> immediates,
+                                         std::span<const std::uint8_t> immediate_widths,
                                          annotation_offset_t interpreter_rel_after) {
-  assert(immediate_count <= kMaxRuntimeApiImmediates &&
-         (immediate_count == 0 || (immediates != nullptr && immediate_widths != nullptr)));
-  const auto stencil = generated_stencil(select_runtime_api_range(slot));
-  std::uint8_t immediate_bytes = sizeof(annotation_offset_t);
-  for (std::uint8_t index = 0; index < immediate_count; ++index) {
-    const auto width = immediate_widths[index];
-    assert((width == 1 || width == 2 || width == 4 || width == 8) &&
-           immediate_bytes <= UINT8_MAX - width);
-    immediate_bytes = static_cast<std::uint8_t>(immediate_bytes + width);
-  }
-  append_node(stencil);
-  if (!add_value(slot, 1) || !add_value(immediate_count, 1) || !add_value(immediate_bytes, 1) ||
-      !add_value(source_ip, sizeof(code_ip_t))) {
+  std::uint8_t immediate_bytes = 0;
+  if (immediates.size() != immediate_widths.size() ||
+      immediates.size() > kMaxRuntimeApiImmediates ||
+      !compute_runtime_api_immediate_bytes(immediate_widths, immediate_bytes)) {
     return false;
   }
-  for (std::uint8_t index = 0; index < immediate_count; ++index) {
+  const auto stencil = generated_stencil(select_runtime_api_range(slot));
+  append_node(stencil);
+  if (overflowed || !add_value(slot, 1) ||
+      !add_value(static_cast<std::uint8_t>(immediates.size()), 1) ||
+      !add_value(immediate_bytes, 1) || !add_value(source_ip, sizeof(code_ip_t))) {
+    return false;
+  }
+  for (std::size_t index = 0; index < immediates.size(); ++index) {
     if (!add_value(immediates[index], immediate_widths[index])) {
       return false;
     }
@@ -520,32 +608,36 @@ bool trace_builder::append_terminal_runtime_api(std::uint8_t slot, code_ip_t sou
                                                   annotation_offset_t annotation_offset,
                                                   bool has_annotation,
                                                   annotation_offset_t interpreter_rel_after) {
-  const std::uint8_t count = has_annotation ? 1 : 0;
-  const std::uint8_t payload_bytes = has_annotation ? sizeof(annotation_offset_t) : 0;
-  const std::uint64_t annotation_value = annotation_offset;
-  return append_runtime_api(slot, source_ip, has_annotation ? &annotation_value : nullptr,
-                            has_annotation ? &payload_bytes : nullptr, count,
-                            interpreter_rel_after);
+  const std::array<std::uint8_t, 1> payload_bytes = {
+      static_cast<std::uint8_t>(has_annotation ? sizeof(annotation_offset_t) : 0)};
+  const std::array<std::uint64_t, 1> annotation_value = {annotation_offset};
+  return append_runtime_api(
+      slot, source_ip,
+      has_annotation ? std::span<const std::uint64_t>{annotation_value}
+                     : std::span<const std::uint64_t>{},
+      has_annotation ? std::span<const std::uint8_t>{payload_bytes}
+                     : std::span<const std::uint8_t>{},
+      interpreter_rel_after);
 }
 
 bool trace_builder::append_cps_call(std::uint8_t slot, code_ip_t source_delta,
                                     annotation_offset_t annotation_offset) {
   append_node(generated_stencil(asm_generated::cps_call));
-  return add_value(slot, 1) && add_value(0, 1) && add_value(4, 1) &&
+  return !overflowed && add_value(slot, 1) && add_value(0, 1) && add_value(4, 1) &&
          add_value(source_delta, sizeof(source_delta)) &&
          add_value(annotation_offset, sizeof(annotation_offset));
 }
 
-void trace_builder::emit_bytes(const std::uint8_t *data, std::size_t len) {
+void trace_builder::emit_bytes(std::span<const std::uint8_t> data) {
   if (overflowed) {
     return;
   }
-  if (len > body_capacity - body_size) {
+  if (data.size() > body.size() - body_size) {
     overflowed = true;
     return;
   }
-  std::copy_n(data, len, body + body_size);
-  body_size += static_cast<code_offset_t>(len);
+  std::ranges::copy(data, body.subspan(body_size).begin());
+  body_size += static_cast<code_offset_t>(data.size());
 }
 
 bool trace_builder::emit_finish_epilogue() {
@@ -562,24 +654,26 @@ bool trace_builder::emit_finish_epilogue() {
     return generated::trace_return_success;
   };
   const auto success_stencil = generated_stencil(select_epilogue());
-  if (success_stencil.size == 0 || success_stencil.size > body_capacity - body_size) {
+  const auto epilogue_code = success_stencil.code();
+  if (success_stencil.size == 0 || epilogue_code.size() != success_stencil.size ||
+      success_stencil.size > body.size() - body_size) {
     return false;
   }
-  auto *ret_dest = body + body_size;
-  std::copy_n(generated::fb_jit_stencils_start.data() + success_stencil.code_offset,
-              success_stencil.size, ret_dest);
+  auto ret_dest = body.subspan(body_size, success_stencil.size);
+  std::ranges::copy(epilogue_code, ret_dest.begin());
   if (branch_exit == branch_exit_kind::br_if_branch) {
-    assert(success_stencil.patch_slot_width == 4 &&
-           success_stencil.patch_slot_offset + 4 <= success_stencil.size);
-    write_u32_le(ret_dest + success_stencil.patch_slot_offset, branch_target_stack_bytes);
+    if (success_stencil.patch_slot_width != 4 ||
+        success_stencil.patch_slot_offset + 4 > success_stencil.size) {
+      return false;
+    }
+    write_u32_le(ret_dest.subspan(success_stencil.patch_slot_offset, 4), branch_target_stack_bytes);
   }
   body_size += success_stencil.size;
   return true;
 }
 
 bool trace_builder::finish(fireball::jit_compile_result &result) {
-  assert(body != nullptr);
-  if (overflowed || !emit_finish_epilogue()) {
+  if (body.empty() || overflowed || !emit_finish_epilogue()) {
     return false;
   }
   constexpr auto pool_alignment = alignof(std::uintptr_t);
@@ -589,7 +683,7 @@ bool trace_builder::finish(fireball::jit_compile_result &result) {
            : 1u) *
       fireball::kTraceBoundaryMetadataBytes;
   const auto overhead = metadata_bytes + pool_alignment - 1;
-  if (body_capacity < pool_bytes + overhead || body_size > body_capacity - pool_bytes - overhead) {
+  if (body.size() < pool_bytes + overhead || body_size > body.size() - pool_bytes - overhead) {
     return false;
   }
   const auto metadata_offset =
@@ -597,16 +691,17 @@ bool trace_builder::finish(fireball::jit_compile_result &result) {
   const auto metadata_body_offset = metadata_offset - kTraceHeaderBytes;
   const auto pool_offset = metadata_offset + metadata_bytes;
   const auto pool_body_offset = metadata_body_offset + metadata_bytes;
-  if (metadata_offset < kTraceHeaderBytes || pool_body_offset > body_capacity ||
-      pool_bytes > body_capacity - pool_body_offset ||
+  if (metadata_offset < kTraceHeaderBytes || pool_body_offset > body.size() ||
+      pool_bytes > body.size() - pool_body_offset ||
       pool_offset + pool_bytes > std::numeric_limits<std::uint16_t>::max() ||
       pool_offset > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
     return false;
   }
-  std::fill(body + body_size, body + metadata_body_offset, 0);
+  std::ranges::fill(body.subspan(body_size, metadata_body_offset - body_size), 0);
   const auto back_offset = static_cast<std::uint32_t>(-static_cast<std::int32_t>(pool_offset));
-  write_u32_le(pool_buf.data(), back_offset);
-  std::copy_n(pool_buf.data(), pool_bytes, body + pool_body_offset);
+  write_u32_le(pool_buf, back_offset);
+  std::ranges::copy(std::span<const std::uint8_t>{pool_buf}.first(pool_bytes),
+                    body.subspan(pool_body_offset).begin());
   result.body_bytes = static_cast<std::uint32_t>(metadata_body_offset);
   result.max_stack_words = 0;
   result.relocation_bytes = static_cast<std::uint32_t>(pool_bytes);
@@ -668,23 +763,26 @@ void stack_model::select(std::uint8_t width) {
   push(width);
 }
 
-void local_layout_entry(const frame_word_offset_t *offsets, const std::uint8_t *types,
-                        [[maybe_unused]] local_count_t count,
-                        [[maybe_unused]] local_count_t total_words, int index,
-                        code_offset_t &offset_bytes, operand_words_t &width, std::uint8_t &type) {
-  assert(index >= 0 && static_cast<std::uint32_t>(index) < count);
-  assert(offsets != nullptr && types != nullptr);
+bool local_layout_entry(std::span<const frame_word_offset_t> offsets,
+                        std::span<const std::uint8_t> types, local_count_t total_words,
+                        std::uint32_t index, code_offset_t &offset_bytes, operand_words_t &width,
+                        std::uint8_t &type) {
+  if (index >= offsets.size() || index >= types.size()) {
+    return false;
+  }
   const auto offset = offsets[index];
   const auto local_type = types[index];
   const bool wide = local_type == x64_encoding::kWasmI64 || local_type == x64_encoding::kWasmF64;
-  [[maybe_unused]] const bool narrow =
+  const bool narrow =
       local_type == x64_encoding::kWasmI32 || local_type == x64_encoding::kWasmF32;
   const auto size = wide ? 2u : 1u;
-  assert(narrow || wide);
-  assert(offset + size <= total_words);
+  if ((!narrow && !wide) || offset + size > total_words) {
+    return false;
+  }
   offset_bytes = static_cast<std::uint32_t>(offset) * 4u;
   width = size;
   type = local_type;
+  return true;
 }
 
 stencil_view local_stencil_for(int operation, std::uint8_t type, bool disp32) {
@@ -746,26 +844,30 @@ void apply_runtime_api_stack_effect(int op, std::uint8_t global_width, stack_mod
 }
 
 bool emit_runtime_api(trace_builder &builder, stack_model &stack, int op, code_ip_t source_ip,
-                      const std::uint64_t *immediates, const std::uint8_t *immediate_widths,
-                      std::uint8_t immediate_count, annotation_offset_t interpreter_rel_after,
-                      std::uint8_t global_width) {
+                      std::span<const std::uint64_t> immediates,
+                      std::span<const std::uint8_t> immediate_widths,
+                      annotation_offset_t interpreter_rel_after, std::uint8_t global_width) {
   std::uint8_t slot = 0;
-  [[maybe_unused]] const auto has_slot = runtime_api_slot(op, slot);
-  assert(has_slot);
-  assert(immediate_count == 0 || (immediates != nullptr && immediate_widths != nullptr));
+  if (!runtime_api_slot(op, slot) || immediates.size() != immediate_widths.size()) {
+    return false;
+  }
   apply_runtime_api_stack_effect(op, global_width, stack);
-  return builder.append_runtime_api(slot, source_ip, immediates, immediate_widths, immediate_count,
+  return builder.append_runtime_api(slot, source_ip, immediates, immediate_widths,
                                     interpreter_rel_after);
 }
 
 std::uint8_t global_value_width(int op, std::uint64_t operand,
-                                const fireball::jit_byte_view &global_widths) {
+                                std::span<const std::uint8_t> global_widths) {
   if (op != kGlobalGet && op != kGlobalSet) {
     return 0;
   }
-  assert(operand < global_widths.bytes);
-  const auto width = global_widths.data[operand];
-  assert(width == 1 || width == 2);
+  if (operand >= global_widths.size()) {
+    return 0;
+  }
+  const auto width = global_widths[operand];
+  if (width != 1 && width != 2) {
+    return 0;
+  }
   return width;
 }
 

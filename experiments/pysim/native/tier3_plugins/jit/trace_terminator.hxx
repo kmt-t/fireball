@@ -1,6 +1,7 @@
 #pragma once
 /** @file @brief トレース終端命令（分岐・呼出し・復帰）の解釈と終端コード生成の宣言。 */
 #include <cstdint>
+#include <span>
 
 #include "../../../tier2_runtime/abi/native_abi.hxx"
 #include "stencil_patcher.hxx"
@@ -9,12 +10,10 @@ namespace fireball::pysim::jit {
 
 /** @brief トレース終端処理への読み取り専用コンテキスト。 */
 struct trace_terminator_context {
-  const std::uint8_t *code = nullptr;
-  code_offset_t code_bytes = 0;
+  std::span<const std::uint8_t> code{};
   code_ip_t source_ip = 0;
   code_ip_t trace_start_ip = 0;
-  const std::uint8_t *interpreter_annotations = nullptr;
-  annotation_offset_t interpreter_annotation_byte_count = 0;
+  std::span<const std::uint8_t> interpreter_annotations{};
   annotation_offset_t interpreter_annotation_byte_offset = 0;
   wasm_pc_t head_pc = 0;
   bool has_next_pc = false;

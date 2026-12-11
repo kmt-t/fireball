@@ -37,25 +37,18 @@ int consume_branch_br(trace_builder &builder, stack_model &stack, bool backward,
                       code_ip_t resume_ip, const trace_terminator_context &ctx,
                       trace_terminator_output &out) {
   out.consumed = false;
-  if (ctx.interpreter_annotations == nullptr) {
-    return -1;
-  }
   const auto annotation_offset_64 =
       static_cast<std::uint64_t>(ctx.interpreter_annotation_byte_offset) +
       out.interpreter_rel_bytes;
-  if (annotation_offset_64 > ctx.interpreter_annotation_byte_count) {
+  if (annotation_offset_64 > ctx.interpreter_annotations.size()) {
     return -1;
   }
-  const std::uint8_t *cursor =
-      ctx.interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-  const std::uint8_t *limit =
-      ctx.interpreter_annotations + ctx.interpreter_annotation_byte_count;
+  auto cursor = ctx.interpreter_annotations.subspan(static_cast<std::size_t>(annotation_offset_64));
   std::uint16_t target_block = 0;
   std::uint8_t target_base = 0;
   std::uint8_t result_words = 0;
-  if (!take_annotation_field(cursor, limit, target_block) ||
-      !take_annotation_field(cursor, limit, target_base) ||
-      !take_annotation_field(cursor, limit, result_words)) {
+  if (!take_annotation_field(cursor, target_block) || !take_annotation_field(cursor, target_base) ||
+      !take_annotation_field(cursor, result_words)) {
     return -1;
   }
   if (target_block == FIREBALL_INVALID_BLOCK_INDEX) {
@@ -64,13 +57,14 @@ int consume_branch_br(trace_builder &builder, stack_model &stack, bool backward,
   if (backward) {
     std::uint8_t api_slot = 0;
     if (!runtime_api_slot(kBr, api_slot) ||
-        !builder.append_runtime_api(api_slot, ctx.source_ip, nullptr, nullptr, 0,
+        !builder.append_runtime_api(api_slot, ctx.source_ip, {}, {},
                                     static_cast<annotation_offset_t>(annotation_offset_64))) {
       return -1;
     }
   }
-  assert(result_words <= 2);
-  assert(target_base + result_words <= stack.word_count);
+  if (result_words > 2 || target_base + result_words > stack.word_count) {
+    return -1;
+  }
   const auto drop = static_cast<std::uint32_t>(stack.word_count - target_base - result_words);
   if (drop != 0) {
     builder.append_patched(branch_stack_move_stencil(result_words),
@@ -90,22 +84,21 @@ void consume_terminator_br_if(trace_builder &builder, stack_model &stack,
   const auto annotation_offset_64 =
       static_cast<std::uint64_t>(ctx.interpreter_annotation_byte_offset) +
       out.interpreter_rel_bytes;
-  if (ctx.interpreter_annotations == nullptr ||
-      annotation_offset_64 + kBrIfAnnotationBytes > ctx.interpreter_annotation_byte_count ||
+  if (annotation_offset_64 > ctx.interpreter_annotations.size() ||
+      ctx.interpreter_annotations.size() - static_cast<std::size_t>(annotation_offset_64) <
+          kBrIfAnnotationBytes ||
       ctx.next_block_index == FIREBALL_INVALID_BLOCK_INDEX) {
     return;
   }
-  const auto *br_cursor =
-      ctx.interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-  const auto *br_limit = ctx.interpreter_annotations + ctx.interpreter_annotation_byte_count;
+  auto br_cursor =
+      ctx.interpreter_annotations.subspan(static_cast<std::size_t>(annotation_offset_64));
   std::uint8_t width = 0;
   std::uint16_t target_block = FIREBALL_INVALID_BLOCK_INDEX;
   std::uint8_t target_stack_base_words = 0;
   std::uint8_t result_words = 0;
-  if (take_annotation_field(br_cursor, br_limit, width) &&
-      take_annotation_field(br_cursor, br_limit, target_block) &&
-      take_annotation_field(br_cursor, br_limit, target_stack_base_words) &&
-      take_annotation_field(br_cursor, br_limit, result_words) &&
+  if (take_annotation_field(br_cursor, width) && take_annotation_field(br_cursor, target_block) &&
+      take_annotation_field(br_cursor, target_stack_base_words) &&
+      take_annotation_field(br_cursor, result_words) &&
       target_block != FIREBALL_INVALID_BLOCK_INDEX && result_words == 0) {
     stack.pop(1);
     builder.branch_exit = trace_builder::branch_exit_kind::br_if_branch;
@@ -116,15 +109,16 @@ void consume_terminator_br_if(trace_builder &builder, stack_model &stack,
   }
 }
 
-bool decode_call_operands(std::uint8_t opcode, const std::uint8_t *code, code_offset_t code_bytes,
+bool decode_call_operands(std::uint8_t opcode, std::span<const std::uint8_t> code,
                           code_ip_t &cursor) {
+  const auto code_end = static_cast<code_ip_t>(code.size());
   std::uint32_t operand = 0;
-  if (!read_unsigned_leb(code, cursor, code_bytes, operand)) {
+  if (!read_unsigned_leb(code, cursor, code_end, operand)) {
     return false;
   }
   if (opcode == kCallIndirect) {
     std::uint32_t table_index = 0;
-    if (!read_unsigned_leb(code, cursor, code_bytes, table_index)) {
+    if (!read_unsigned_leb(code, cursor, code_end, table_index)) {
       return false;
     }
   }
@@ -133,30 +127,27 @@ bool decode_call_operands(std::uint8_t opcode, const std::uint8_t *code, code_of
 
 int consume_terminator_call(trace_builder &builder, std::uint8_t opcode, code_ip_t cursor,
                             const trace_terminator_context &ctx, trace_terminator_output &out) {
-  if (!decode_call_operands(opcode, ctx.code, ctx.code_bytes, cursor)) {
+  if (!decode_call_operands(opcode, ctx.code, cursor)) {
     return -1;
   }
   const auto annotation_offset_64 =
       static_cast<std::uint64_t>(ctx.interpreter_annotation_byte_offset) +
       out.interpreter_rel_bytes;
   if (annotation_offset_64 > std::numeric_limits<annotation_offset_t>::max() ||
-      ctx.interpreter_annotations == nullptr ||
-      annotation_offset_64 > ctx.interpreter_annotation_byte_count ||
+      annotation_offset_64 > ctx.interpreter_annotations.size() ||
       ctx.source_ip < ctx.trace_start_ip) {
     return -1;
   }
-  const std::uint8_t *call_cursor =
-      ctx.interpreter_annotations + static_cast<std::size_t>(annotation_offset_64);
-  const std::uint8_t *call_limit =
-      ctx.interpreter_annotations + ctx.interpreter_annotation_byte_count;
+  auto call_cursor =
+      ctx.interpreter_annotations.subspan(static_cast<std::size_t>(annotation_offset_64));
   std::uint8_t call_width_record = 0;
   std::uint16_t call_function_field = 0;
-  if (!take_annotation_field(call_cursor, call_limit, call_width_record) ||
-      !take_annotation_field(call_cursor, call_limit, call_function_field)) {
+  if (!take_annotation_field(call_cursor, call_width_record) ||
+      !take_annotation_field(call_cursor, call_function_field)) {
     return -1;
   }
   const auto annotation_after_64 =
-      static_cast<std::uint64_t>(call_cursor - ctx.interpreter_annotations);
+      static_cast<std::uint64_t>(ctx.interpreter_annotations.size() - call_cursor.size());
   out.terminal_end_ip = cursor;
   out.interpreter_rel_bytes = static_cast<annotation_offset_t>(
       annotation_after_64 - ctx.interpreter_annotation_byte_offset);
@@ -165,11 +156,12 @@ int consume_terminator_call(trace_builder &builder, std::uint8_t opcode, code_ip
     if (!runtime_api_slot(kCall, call_slot)) {
       return 0;
     }
-    const std::uint64_t immediates[3] = {call_function_field, cursor, ctx.next_block_index};
-    const std::uint8_t widths[3] = {sizeof(std::uint16_t), sizeof(code_ip_t),
-                                    sizeof(block_index_t)};
+    const std::array<std::uint64_t, 3> immediates = {call_function_field, cursor,
+                                                     ctx.next_block_index};
+    const std::array<std::uint8_t, 3> widths = {sizeof(std::uint16_t), sizeof(code_ip_t),
+                                                sizeof(block_index_t)};
     builder.branch_exit = trace_builder::branch_exit_kind::context_chain;
-    return builder.append_runtime_api(call_slot, ctx.source_ip, immediates, widths, 3,
+    return builder.append_runtime_api(call_slot, ctx.source_ip, immediates, widths,
                                       static_cast<annotation_offset_t>(annotation_after_64))
                ? 1
                : 0;
@@ -187,8 +179,9 @@ int consume_terminator_call(trace_builder &builder, std::uint8_t opcode, code_ip
 int measure_br_table_annotation(code_ip_t &cursor, const trace_terminator_context &ctx,
                                 const trace_terminator_output &out,
                                 std::uint32_t &annotation_bytes) {
+  const auto code_end = static_cast<code_ip_t>(ctx.code.size());
   std::uint32_t case_count = 0;
-  if (!read_unsigned_leb(ctx.code, cursor, ctx.code_bytes, case_count)) {
+  if (!read_unsigned_leb(ctx.code, cursor, code_end, case_count)) {
     return -1;
   }
   if (case_count > UINT16_MAX ||
@@ -197,47 +190,49 @@ int measure_br_table_annotation(code_ip_t &cursor, const trace_terminator_contex
   }
   for (std::uint32_t index = 0; index <= case_count; ++index) {
     std::uint32_t depth = 0;
-    if (!read_unsigned_leb(ctx.code, cursor, ctx.code_bytes, depth)) {
+    if (!read_unsigned_leb(ctx.code, cursor, code_end, depth)) {
       return -1;
     }
   }
-  if (ctx.interpreter_annotations == nullptr) {
+  const auto annotation_offset_64 =
+      static_cast<std::uint64_t>(ctx.interpreter_annotation_byte_offset) +
+      out.interpreter_rel_bytes;
+  if (annotation_offset_64 > ctx.interpreter_annotations.size()) {
     return -1;
   }
-  const std::uint8_t *target_start =
-      ctx.interpreter_annotations + static_cast<std::size_t>(ctx.interpreter_annotation_byte_offset) +
-      out.interpreter_rel_bytes;
-  const std::uint8_t *target_cursor = target_start;
-  const std::uint8_t *target_limit =
-      ctx.interpreter_annotations + ctx.interpreter_annotation_byte_count;
+  const auto target_start =
+      ctx.interpreter_annotations.subspan(static_cast<std::size_t>(annotation_offset_64));
+  auto target_cursor = target_start;
   std::uint16_t annotated_count = 0;
-  if (!take_annotation_field(target_cursor, target_limit, annotated_count) ||
-      annotated_count != case_count) {
+  if (!take_annotation_field(target_cursor, annotated_count) || annotated_count != case_count) {
     return -1;
   }
   for (std::uint32_t index = 0; index <= case_count; ++index) {
     std::uint16_t target_index = 0;
     std::uint8_t target_stack_base = 0;
     std::uint8_t target_result_words = 0;
-    if (!take_annotation_field(target_cursor, target_limit, target_index) ||
-        !take_annotation_field(target_cursor, target_limit, target_stack_base) ||
-        !take_annotation_field(target_cursor, target_limit, target_result_words)) {
+    if (!take_annotation_field(target_cursor, target_index) ||
+        !take_annotation_field(target_cursor, target_stack_base) ||
+        !take_annotation_field(target_cursor, target_result_words)) {
       return -1;
     }
   }
-  annotation_bytes = static_cast<std::uint32_t>(target_cursor - target_start);
+  annotation_bytes = static_cast<std::uint32_t>(target_start.size() - target_cursor.size());
   return 1;
 }
 
-void emit_else_terminator(const trace_terminator_context &ctx, trace_terminator_output &out) {
+bool emit_else_terminator(const trace_terminator_context &ctx, trace_terminator_output &out) {
   const auto resume = static_cast<std::int64_t>(ctx.trace_start_ip) +
                       static_cast<std::int64_t>(ctx.next_pc) -
                       static_cast<std::int64_t>(ctx.head_pc);
-  assert(resume >= 0 && resume <= static_cast<std::int64_t>(ctx.code_bytes));
+  if (resume < 0 || resume > static_cast<std::int64_t>(ctx.code.size())) {
+    return false;
+  }
   out.interpreter_rel_bytes = static_cast<annotation_offset_t>(
       ctx.next_annotation_offset - ctx.interpreter_annotation_byte_offset);
   out.consumed = true;
   out.terminal_end_ip = static_cast<code_ip_t>(resume);
+  return true;
 }
 
 int emit_function_end_terminator(trace_builder &builder, code_ip_t cursor,
@@ -273,11 +268,10 @@ int emit_end_or_else_terminator(trace_builder &builder, std::uint8_t opcode, cod
   if (opcode == kElse && ctx.has_next_pc && ctx.next_block_index != FIREBALL_INVALID_BLOCK_INDEX &&
       ctx.next_pc > ctx.head_pc &&
       ctx.next_annotation_offset > ctx.interpreter_annotation_byte_offset) {
-    emit_else_terminator(ctx, out);
-    return 1;
+    return emit_else_terminator(ctx, out) ? 1 : -1;
   }
   if (opcode == kEnd && ctx.next_block_index == FIREBALL_INVALID_BLOCK_INDEX &&
-      cursor == ctx.code_bytes) {
+      cursor == ctx.code.size()) {
     return emit_function_end_terminator(builder, cursor, ctx, out);
   }
   handled = false;
@@ -308,10 +302,8 @@ int emit_default_terminal_runtime_api(trace_builder &builder, std::uint8_t opcod
   }
   const auto annotation_offset = static_cast<annotation_offset_t>(annotation_offset_64);
   if (annotation_bytes != 0 &&
-      !(ctx.interpreter_annotations == nullptr && ctx.interpreter_annotation_byte_count == 0) &&
-      (ctx.interpreter_annotations == nullptr ||
-       annotation_offset > ctx.interpreter_annotation_byte_count ||
-       annotation_bytes > ctx.interpreter_annotation_byte_count - annotation_offset)) {
+      (annotation_offset > ctx.interpreter_annotations.size() ||
+       annotation_bytes > ctx.interpreter_annotations.size() - annotation_offset)) {
     return -1;
   }
   if (opcode == kReturn) {
@@ -330,7 +322,7 @@ int append_trace_terminator_runtime_api(trace_builder &builder, stack_model &sta
                                         const trace_terminator_context &ctx,
                                         trace_terminator_output &out) {
   out.terminal_end_ip = ctx.source_ip;
-  if (ctx.source_ip >= ctx.code_bytes) {
+  if (ctx.source_ip >= ctx.code.size()) {
     return 1;
   }
   auto cursor = ctx.source_ip;
@@ -350,7 +342,9 @@ int append_trace_terminator_runtime_api(trace_builder &builder, stack_model &sta
     const auto resume = static_cast<std::int64_t>(ctx.trace_start_ip) +
                         static_cast<std::int64_t>(ctx.next_pc) -
                         static_cast<std::int64_t>(ctx.head_pc);
-    assert(resume >= 0 && resume < static_cast<std::int64_t>(ctx.code_bytes));
+    if (resume < 0 || resume >= static_cast<std::int64_t>(ctx.code.size())) {
+      return -1;
+    }
     return consume_branch_br(builder, stack, ctx.next_pc <= ctx.head_pc,
                              static_cast<code_ip_t>(resume), ctx, out);
   }

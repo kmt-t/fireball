@@ -4,6 +4,7 @@
  */
 #include <array>
 #include <limits>
+#include <span>
 #include <type_traits>
 
 #include "../../../tier2_runtime/abi/interpreter_abi.hxx"
@@ -66,13 +67,13 @@ struct jit_cache_bank {
   /** @brief 完全一致する常駐要素を返し、不在ならnullptrを返す。 */
   jit_cache_entry *find_entry_by_pc(wasm_pc_t pc);
   /** @brief 固定容量内にトレースを割り当てる。容量不足はfalseを返す。 */
-  bool allocate(std::uint8_t *region, wasm_pc_t pc, code_offset_t size, code_offset_t &code_offset,
-                bool sorted = true);
+  bool allocate(std::span<const std::uint8_t> region, wasm_pc_t pc, code_offset_t size,
+                code_offset_t &code_offset, bool sorted = true);
 
 private:
   bool allocate_unsorted(wasm_pc_t pc, code_offset_t size, std::uint32_t allocation_size,
                          code_offset_t &code_offset);
-  bool allocate_sorted(std::uint8_t *region, wasm_pc_t pc, code_offset_t size,
+  bool allocate_sorted(std::span<const std::uint8_t> region, wasm_pc_t pc, code_offset_t size,
                        std::uint32_t allocation_size, code_offset_t &code_offset);
 };
 
@@ -100,7 +101,7 @@ struct jit_cache_state {
 
 /** @brief オフライン選択で確定したビルド対象ブロックのビット集合を保持する。 */
 struct jit_selection_state {
-  std::uint8_t *selected_blocks = nullptr;
+  std::span<std::uint8_t> selected_blocks{};
   block_index_t block_count = 0;
 };
 
@@ -120,6 +121,9 @@ template <jit_measurement_policy Measurement> struct jit_runtime final {
   jit_runtime(const jit_runtime &) = delete;
   jit_runtime &operator=(const jit_runtime &) = delete;
   ~jit_runtime();
+  std::span<std::uint8_t> code_region_span() const;
+  std::span<fireball_wasm_block_execution_view_native> module_blocks_span() const;
+  std::span<const fireball_wasm_function_execution_view_native> module_functions_span() const;
   const jit_wasm_block *make_compiler_block_view(block_index_t index, jit_wasm_block &output) const;
   /** @brief 先頭PCに対応するブロック索引を返す。対応するブロックがなければ無効索引を返す。 */
   block_index_t block_index_for_pc(wasm_pc_t pc) const;
@@ -132,7 +136,7 @@ template <jit_measurement_policy Measurement> struct jit_runtime final {
   /** @brief コンパイル不能なブロックを選択対象から外す。 */
   void exclude_selected_block(block_index_t block_index);
   /** @brief ロード時にコールグラフ・ループ深さ・キャッシュ予算からビルド対象を選択・マークする。 */
-  void select_offline_blocks(std::uint8_t *scratch, std::size_t scratch_bytes);
+  void select_offline_blocks(std::span<std::uint8_t> scratch);
 
 private:
   // Groups code-cache writes into one patch transaction. On x64, permission is
@@ -151,12 +155,13 @@ private:
     patch_transaction &operator=(const patch_transaction &) = delete;
   };
 
-  bool acquire_active_compile_buffer(const jit_wasm_block *input, std::uint8_t *&trace_output);
+  bool acquire_active_compile_buffer(const jit_wasm_block *input,
+                                     std::span<std::uint8_t> &trace_output);
   block_index_t resolve_structural_successor(block_index_t idx, std::uint8_t max_frame_depth) const;
-  void patch_branch_exits(jit_trace_header *header, std::uint8_t *trace_output,
+  void patch_branch_exits(jit_trace_header *header, std::span<std::uint8_t> trace_output,
                           const fireball_wasm_function_execution_view_native &source_fn,
                           block_index_t block_index) const;
-  void patch_normal_exit(jit_trace_header *header, std::uint8_t *trace_output,
+  void patch_normal_exit(jit_trace_header *header, std::span<std::uint8_t> trace_output,
                          const fireball_wasm_function_execution_view_native &source_fn,
                          block_index_t block_index) const;
   jit_chain_reason classify_runtime_transition_reason(const jit_wasm_block &source,
@@ -166,7 +171,7 @@ private:
   void record_runtime_transition_metrics(const jit_wasm_block &source, jit_chain_reason reason,
                                          wasm_pc_t target_pc);
   void allocate_in_active_or_rotate(wasm_pc_t pc, std::uint32_t bytes, code_offset_t &offset);
-  void link_exit_target_block(std::uint8_t *output, jit_trace_header *header) const;
+  void link_exit_target_block(std::span<std::uint8_t> output, jit_trace_header *header) const;
   void sync_trace_cache_references(block_index_t block_index, code_offset_t offset);
 
 public:
@@ -212,7 +217,7 @@ public:
   void rotate_cache_banks();
   /** @brief コンパイル済みトレースをActiveへ設置し、連結と索引を更新する。
    *  Activeに入らないときは一度ローテーションし、それでも入らなければ契約違反として停止する。 */
-  void install_trace(const std::uint8_t *blob, std::uint32_t bytes);
+  void install_trace(std::span<const std::uint8_t> blob);
   /** @brief 全世代の常駐トレースを移動せずに検索する。 */
   jit_trace_location lookup_cached_trace(block_index_t block_index, wasm_pc_t pc);
   /** @brief 全世代の常駐トレースを移動せずに検索する。 */
@@ -247,10 +252,11 @@ template <jit_measurement_policy Measurement> struct jit_provider_adapter {
   static std::size_t
   fb_jit_plugin_required_bytes(const fireball_wasm_module_execution_view_native *view);
   /** @brief 借用領域にランタイムを構築し、コード領域と候補設定を初期化する。 */
-  static runtime_type *fb_jit_plugin_init(std::uint8_t *region, [[maybe_unused]] std::size_t bytes,
-                                          const fireball_wasm_module_execution_view_native *view,
-                                          std::uint32_t module_id,
-                                          const fireball_native_cps_handler *call_handlers);
+  static runtime_type *
+  fb_jit_plugin_init(std::span<std::uint8_t> region,
+                     const fireball_wasm_module_execution_view_native *view,
+                     std::uint32_t module_id,
+                     std::span<const fireball_native_cps_handler, 2> call_handlers);
   static const fb_native_jit_provider *fb_jit_plugin_provider(runtime_type *runtime);
 };
 } // namespace fireball

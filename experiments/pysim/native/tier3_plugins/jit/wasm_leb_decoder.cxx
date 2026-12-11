@@ -2,12 +2,14 @@
 #include "wasm_leb_decoder.hxx"
 
 #include <algorithm>
-#include <cassert>
 
 namespace fireball::pysim::jit {
 
-bool read_unsigned_leb(const std::uint8_t *code, code_ip_t &cursor, code_ip_t end,
+bool read_unsigned_leb(std::span<const std::uint8_t> code, code_ip_t &cursor, code_ip_t end,
                        std::uint32_t &value) {
+  if (end > code.size()) {
+    return false;
+  }
   value = 0;
   std::uint32_t shift = 0;
   while (cursor < end) {
@@ -31,8 +33,11 @@ bool read_unsigned_leb(const std::uint8_t *code, code_ip_t &cursor, code_ip_t en
   return false;
 }
 
-bool read_signed_leb(const std::uint8_t *code, code_ip_t &cursor, code_ip_t end,
+bool read_signed_leb(std::span<const std::uint8_t> code, code_ip_t &cursor, code_ip_t end,
                      std::uint64_t &value, std::uint32_t bits) {
+  if (end > code.size() || bits == 0u || bits > 64u) {
+    return false;
+  }
   std::uint64_t decoded = 0;
   std::uint32_t shift = 0;
   while (cursor < end) {
@@ -58,19 +63,22 @@ bool read_signed_leb(const std::uint8_t *code, code_ip_t &cursor, code_ip_t end,
   return false;
 }
 
-std::uint32_t read_checked_leb32(const std::uint8_t *code, [[maybe_unused]] code_offset_t end,
-                                 code_offset_t &offset) {
-  std::uint32_t operand = 0;
-  for (std::uint32_t byte_index = 0;; ++byte_index) {
-    assert(byte_index < 10 && offset < end);
+bool read_leb128_low32(std::span<const std::uint8_t> code, code_offset_t end, code_offset_t &offset,
+                       std::uint32_t &value) {
+  value = 0;
+  if (end > code.size()) {
+    return false;
+  }
+  for (std::uint32_t byte_index = 0; byte_index < 10u && offset < end; ++byte_index) {
     const auto byte = code[offset++];
-    if (byte_index < 5) {
-      operand |= static_cast<std::uint32_t>(byte & 0x7Fu) << (byte_index * 7);
+    if (byte_index < 5u) {
+      value |= static_cast<std::uint32_t>(byte & 0x7Fu) << (byte_index * 7u);
     }
     if ((byte & 0x80u) == 0) {
-      return operand;
+      return true;
     }
   }
+  return false;
 }
 
 } // namespace fireball::pysim::jit

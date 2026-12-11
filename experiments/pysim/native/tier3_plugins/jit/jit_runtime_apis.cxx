@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <span>
 #include <type_traits>
 
 // Tier 3 JIT runtime-call ABI and opcode-to-JIT-API catalog.
@@ -35,23 +36,35 @@ inline void publish_interpreter_rel_after_runtime_boundary(execution_context *co
   if (!cps_exit_pending(*context) || cps_exit_kind(*context) != kRuntimeApiBoundary) {
     return;
   }
-  assert(rel != nullptr);
+  if (rel == nullptr) {
+    return;
+  }
   const auto immediate_bytes = rel[-5];
   assert(immediate_bytes >= sizeof(annotation_offset_t));
+  if (immediate_bytes < sizeof(annotation_offset_t)) {
+    return;
+  }
   const auto annotation_record = rel + immediate_bytes - sizeof(annotation_offset_t);
   const auto annotation_offset = load_jit_value<annotation_offset_t>(annotation_record);
   if (annotation_offset == std::numeric_limits<annotation_offset_t>::max()) {
     return;
   }
-  const auto &function = *active_frame(*context).function_view;
-  assert(annotation_offset <= function.interpreter_annotation_byte_count);
-  assert(function.interpreter_annotation_pool != nullptr ||
-         function.interpreter_annotation_byte_count == 0);
+  const auto *function_view = active_frame(*context).function_view;
+  if (function_view == nullptr) {
+    return;
+  }
+  const auto &function = *function_view;
+  if (annotation_offset > function.interpreter_annotation_byte_count ||
+      (function.interpreter_annotation_pool == nullptr &&
+       function.interpreter_annotation_byte_count != 0)) {
+    return;
+  }
   if (function.interpreter_annotation_pool == nullptr) {
-    assert(annotation_offset == 0);
     context->rel = nullptr;
   } else {
-    context->rel = function.interpreter_annotation_pool + annotation_offset;
+    const std::span<const std::uint8_t> annotations{function.interpreter_annotation_pool,
+                                                    function.interpreter_annotation_byte_count};
+    context->rel = annotations.subspan(annotation_offset).data();
   }
 }
 
@@ -75,15 +88,23 @@ inline bool jit_runtime_api_annotated(execution_context *context, std::uint32_t 
                                       const std::uint8_t *annotation_offset_record) {
   assert(annotation_offset_record != nullptr);
   auto &frame = active_frame(*context);
-  assert(frame.function_view != nullptr);
+  if (annotation_offset_record == nullptr || frame.function_view == nullptr) {
+    return trap(*context, kTrapUnreachable, context->ip);
+  }
   const auto &function = *frame.function_view;
   const auto annotation_offset = load_jit_value<annotation_offset_t>(annotation_offset_record);
-  assert(annotation_offset <= function.interpreter_annotation_byte_count);
-  assert(function.interpreter_annotation_pool != nullptr ||
-         function.interpreter_annotation_byte_count == 0);
-  const auto *annotation = function.interpreter_annotation_pool == nullptr
-                               ? nullptr
-                               : function.interpreter_annotation_pool + annotation_offset;
+  if (annotation_offset > function.interpreter_annotation_byte_count ||
+      (function.interpreter_annotation_pool == nullptr &&
+       function.interpreter_annotation_byte_count != 0)) {
+    return trap(*context, kTrapUnreachable, context->ip);
+  }
+  const auto *annotation =
+      function.interpreter_annotation_pool == nullptr
+          ? nullptr
+          : std::span<const std::uint8_t>{function.interpreter_annotation_pool,
+                                          function.interpreter_annotation_byte_count}
+                .subspan(annotation_offset)
+                .data();
   const std::uint8_t *instruction_ip = context->current_code + context->ip;
   auto *cursor = annotation;
   const auto completed = RuntimeApi(context, instruction_ip, sp, local_base, cursor);
@@ -173,18 +194,28 @@ inline bool jit_runtime_fc_memory_fill(execution_context *context, std::uint32_t
 inline bool jit_runtime_backedge(execution_context *context, [[maybe_unused]] std::uint32_t *&sp,
                                  [[maybe_unused]] std::uint32_t *&local_base,
                                  const std::uint8_t *rel) {
-  assert(rel != nullptr);
+  if (rel == nullptr) {
+    return trap(*context, kTrapUnreachable, context->ip);
+  }
   const auto next_count = static_cast<std::uint64_t>(context->loop_jump_count) + 1u;
   if (next_count < context->loop_jump_threshold) {
     assert(context->loop_jump_count < UINT32_MAX);
     context->loop_jump_count = static_cast<std::uint32_t>(next_count);
     return true;
   }
-  const auto &function = *active_frame(*context).function_view;
+  const auto *function_view = active_frame(*context).function_view;
+  if (function_view == nullptr || function_view->interpreter_annotation_pool == nullptr) {
+    return trap(*context, kTrapUnreachable, context->ip);
+  }
+  const auto &function = *function_view;
   const auto annotation_offset = load_jit_value<annotation_offset_t>(rel);
-  assert(annotation_offset < function.interpreter_annotation_byte_count);
-  assert(function.interpreter_annotation_pool != nullptr);
-  const std::uint8_t *annotation = function.interpreter_annotation_pool + annotation_offset;
+  if (annotation_offset >= function.interpreter_annotation_byte_count ||
+      function.interpreter_annotation_byte_count - annotation_offset < sizeof(std::uint16_t)) {
+    return trap(*context, kTrapUnreachable, context->ip);
+  }
+  const std::span<const std::uint8_t> annotations{function.interpreter_annotation_pool,
+                                                  function.interpreter_annotation_byte_count};
+  const std::uint8_t *annotation = annotations.subspan(annotation_offset).data();
   const auto target_block = load_jit_value<std::uint16_t>(annotation);
   const auto source_ip = context->ip;
   if (count_jit_backedge(*context, source_ip, target_block)) {
@@ -692,29 +723,33 @@ static_assert(kJitRuntimeApiCount + 2 <= 0x100,
 static_assert(sizeof(jit_runtime_api_pointer) == sizeof(fireball_native_cps_handler));
 static_assert(sizeof(jit_runtime_api_pointer) == sizeof(std::uintptr_t));
 
-/** @brief プラグインの保存領域にある読み取り専用API表の先頭を借用する。 */
-const jit_runtime_api_pointer *runtime_api_table_data() {
-  return kJitRuntimeApiFunctionTable.data();
+/** @brief プラグインの保存領域にある読み取り専用API表を借用する。 */
+std::span<const jit_runtime_api_pointer> runtime_api_table() {
+  return kJitRuntimeApiFunctionTable;
 }
 
 std::size_t runtime_function_table_bytes() {
   return (kJitRuntimeApiCount + 2) * sizeof(std::uintptr_t);
 }
 
-const void *initialize_runtime_function_table(void *storage,
-                                              const fireball_native_cps_handler *handlers) {
-  assert(storage != nullptr && handlers != nullptr);
-  auto *table_bytes = static_cast<std::uint8_t *>(storage);
+const void *
+initialize_runtime_function_table(std::span<std::uint8_t> storage,
+                                  std::span<const fireball_native_cps_handler, 2> handlers) {
+  if (storage.size() < runtime_function_table_bytes() || handlers[0] == nullptr ||
+      handlers[1] == nullptr) {
+    return nullptr;
+  }
   for (std::size_t index = 0; index < kJitRuntimeApiCount; ++index) {
-    std::memcpy(table_bytes + index * sizeof(std::uintptr_t), &kJitRuntimeApiFunctionTable[index],
-                sizeof(jit_runtime_api_pointer));
+    const auto slot_bytes =
+        storage.subspan(index * sizeof(std::uintptr_t), sizeof(jit_runtime_api_pointer));
+    std::memcpy(slot_bytes.data(), &kJitRuntimeApiFunctionTable[index], slot_bytes.size());
   }
   for (std::size_t index = 0; index < 2; ++index) {
-    assert(handlers[index] != nullptr);
-    std::memcpy(table_bytes + (kJitRuntimeApiCount + index) * sizeof(std::uintptr_t),
-                &handlers[index], sizeof(fireball_native_cps_handler));
+    const auto slot_bytes = storage.subspan((kJitRuntimeApiCount + index) * sizeof(std::uintptr_t),
+                                            sizeof(fireball_native_cps_handler));
+    std::memcpy(slot_bytes.data(), &handlers[index], slot_bytes.size());
   }
-  return storage;
+  return storage.data();
 }
 
 std::uint8_t jit_call_handler_slot(bool indirect) {
@@ -725,7 +760,9 @@ std::uint8_t jit_call_handler_slot(bool indirect) {
 extern "C" int fb_jit_runtime_api_slot(std::uint32_t opcode, std::uint32_t fc_prefix,
                                        std::uint8_t *slot) {
   using namespace fireball::jit_api;
-  assert(slot != nullptr);
+  if (slot == nullptr) {
+    return 0;
+  }
   if (fc_prefix != 0) {
     if (opcode >= kJitRuntimeApiSlots.fc_opcode.size()) {
       return 0;
@@ -749,8 +786,9 @@ extern "C" int fb_jit_runtime_api_slot(std::uint32_t opcode, std::uint32_t fc_pr
 }
 
 extern "C" int fb_jit_cps_call_handler_slot(std::uint32_t opcode, std::uint8_t *slot) {
-  assert(slot != nullptr);
-  assert(opcode == fireball::kCall || opcode == fireball::kCallIndirect);
+  if (slot == nullptr || (opcode != fireball::kCall && opcode != fireball::kCallIndirect)) {
+    return 0;
+  }
   *slot = fireball::jit_api::jit_call_handler_slot(opcode == fireball::kCallIndirect);
   return 1;
 }

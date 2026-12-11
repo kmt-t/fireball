@@ -3,6 +3,8 @@
 #include "../../native/tier3_plugins/jit/jit_runtime_apis.hxx"
 #include "jit_measurements.hxx"
 #include "jit_native_probe.hxx"
+#include <algorithm>
+#include <span>
 
 struct fb_native_dispatch_extension_call {
   fb_native_dispatch_call call;
@@ -22,7 +24,9 @@ static bool qa_runtime_observe([[maybe_unused]] const fb_native_dispatch_call *i
 
 static void qa_runtime_judged(const fb_native_dispatch_call *input, block_index_t block_index,
                               wasm_pc_t pc) {
-  assert(input != nullptr && input->jit_provider != nullptr && input->jit_provider->owner != 0);
+  if (input == nullptr || input->jit_provider == nullptr || input->jit_provider->owner == 0) {
+    return;
+  }
   auto &runtime = *reinterpret_cast<qa_jit_runtime *>(input->jit_provider->owner);
   runtime.record_judged_trace(block_index, pc);
 }
@@ -115,10 +119,13 @@ struct fb_native_trace_descriptor {
   std::uint32_t chain_body_count;
   std::uint32_t *exec_count;
 };
-static int build_dispatch_table(qa_jit_runtime *runtime, fb_native_trace_descriptor *output,
-                                std::uint32_t capacity) {
+static int build_dispatch_table(qa_jit_runtime *runtime,
+                                std::span<fb_native_trace_descriptor> output) {
+  if (runtime == nullptr) {
+    return -1;
+  }
   std::array<std::uint32_t, fireball::jit_cache_bank_count> index{};
-  std::uint32_t count = 0;
+  std::size_t count = 0;
   while (true) {
     fireball::jit_cache_entry selected{};
     std::uint32_t selected_bank = fireball::jit_cache_bank_count;
@@ -136,20 +143,21 @@ static int build_dispatch_table(qa_jit_runtime *runtime, fb_native_trace_descrip
     if (!selected.resident()) {
       break;
     }
-    auto *header = runtime->trace_header(selected);
+    const auto *header = runtime->trace_header(selected);
     fireball::jit_wasm_block block_storage{};
-    const auto *block = runtime->block_metadata_for_trace(*header, block_storage);
-    if (count == capacity) {
+    const auto *block =
+        header == nullptr ? nullptr : runtime->block_metadata_for_trace(*header, block_storage);
+    const auto entry_address = runtime->trace_body_address(selected);
+    if (count == output.size() || block == nullptr || entry_address == 0 ||
+        header->blob_bytes == 0) {
       return -1;
     }
-    assert(output != nullptr && block != nullptr && runtime->trace_body_address(selected) != 0 &&
-           header->blob_bytes > 0);
     auto *executions = runtime->measurements.body_counter(header->block_index);
     const auto *next = runtime->chain_target_header(*header);
     const auto next_pc = next == nullptr ? fireball::jit_invalid_pc : next->head_pc;
     const auto words = header->chain_words;
     output[count++] = {selected.head_pc,
-                       runtime->trace_body_address(selected),
+                       entry_address,
                        block->byte_span,
                        header->stack_words,
                        block->frame_depth,
@@ -249,6 +257,9 @@ struct qa_cache_lookup {
 };
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_find(qa_jit_runtime *runtime, std::uint32_t pc,
                                                        qa_cache_lookup *output) {
+  if (runtime == nullptr || output == nullptr) {
+    return 0;
+  }
   const auto location = runtime->lookup_cached_trace(pc);
   if (location.trace_entry == nullptr) {
     return 0;
@@ -258,16 +269,25 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_find(qa_jit_runtime *runtime, 
 }
 extern "C" FB_PYSIM_ABI_EXPORT const fireball::jit_trace_header *
 fb_qa_runtime_header(qa_jit_runtime *runtime, std::uint32_t pc) {
+  if (runtime == nullptr) {
+    return nullptr;
+  }
   const auto location = runtime->lookup_cached_trace(pc);
   return location.trace_entry == nullptr ? nullptr : runtime->trace_header(*location.trace_entry);
 }
 extern "C" FB_PYSIM_ABI_EXPORT int
 fb_jit_runtime_insert(qa_jit_runtime *runtime, const std::uint8_t *blob, std::uint32_t bytes) {
-  runtime->install_trace(blob, bytes);
+  if (runtime == nullptr || blob == nullptr || bytes < fireball::jit_trace_header_bytes) {
+    return 0;
+  }
+  runtime->install_trace({blob, bytes});
   return 1;
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_lookup(qa_jit_runtime *runtime, std::uint32_t pc,
                                                          qa_cache_lookup *output) {
+  if (runtime == nullptr || output == nullptr) {
+    return 0;
+  }
   const auto location = runtime->lookup_cached_trace(pc);
   if (location.trace_entry == nullptr) {
     return 0;
@@ -288,10 +308,16 @@ struct qa_card_views {
 };
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_runtime_card_views(const qa_jit_runtime *runtime,
                                                              qa_card_views *output) {
-  const auto mask_bytes = static_cast<std::uint32_t>((runtime->selection.block_count + 7u) / 8u);
-  *output = {0,         0, reinterpret_cast<std::uintptr_t>(runtime->selection.selected_blocks),
-             0,         0, 0,
-             mask_bytes};
+  if (runtime == nullptr || output == nullptr) {
+    return;
+  }
+  const auto mask_bytes = static_cast<std::uint32_t>(
+      std::min<std::size_t>((static_cast<std::size_t>(runtime->selection.block_count) + 7u) / 8u,
+                            runtime->selection.selected_blocks.size()));
+  *output = {
+      0,         0, reinterpret_cast<std::uintptr_t>(runtime->selection.selected_blocks.data()),
+      0,         0, 0,
+      mask_bytes};
 }
 extern "C" FB_PYSIM_ABI_EXPORT std::uint32_t fb_qa_aging_step_units() {
   return FB_CONF_JIT_AGING_STEP_UNITS;
@@ -300,11 +326,17 @@ extern "C" FB_PYSIM_ABI_EXPORT std::uint32_t fb_qa_aging_step_scan_bytes() {
   return FB_CONF_JIT_AGING_STEP_SCAN_BYTES;
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_rotate(qa_jit_runtime *runtime) {
+  if (runtime == nullptr) {
+    return 0;
+  }
   runtime->rotate_cache_banks();
   return 1;
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_suppress(qa_jit_runtime *runtime,
                                                            std::uint32_t pc) {
+  if (runtime == nullptr) {
+    return 0;
+  }
   const auto idx = runtime->block_index_for_pc(pc);
   if (idx != fireball::jit_invalid_block_index) {
     runtime->exclude_selected_block(idx);
@@ -317,6 +349,9 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_runtime_record([[maybe_unused]] qa_jit
 }
 extern "C" FB_PYSIM_ABI_EXPORT int
 fb_jit_runtime_filtered_lookup(qa_jit_runtime *runtime, std::uint32_t pc, qa_cache_lookup *output) {
+  if (runtime == nullptr || output == nullptr) {
+    return 0;
+  }
   const auto idx = runtime->block_index_for_pc(pc);
   if (idx == fireball::jit_invalid_block_index || !runtime->is_selected_block(idx)) {
     return 0;
@@ -331,12 +366,18 @@ fb_jit_runtime_filtered_lookup(qa_jit_runtime *runtime, std::uint32_t pc, qa_cac
 extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_snapshot(qa_jit_runtime *runtime,
                                                           fb_native_trace_descriptor *output,
                                                           std::uint32_t capacity) {
-  return build_dispatch_table(runtime, output, capacity);
+  if (output == nullptr && capacity != 0) {
+    return -1;
+  }
+  return build_dispatch_table(runtime, {output, capacity});
 }
 extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_runtime_visits(qa_jit_runtime *runtime,
                                                         [[maybe_unused]] const std::uint32_t *pcs,
                                                         [[maybe_unused]] std::uint32_t capacity,
                                                         std::uint64_t total) {
+  if (runtime == nullptr) {
+    return 0;
+  }
   if (total == 0) {
     return 1;
   }
@@ -464,50 +505,71 @@ fb_qa_dispatch(int (*dispatch)(const fb_native_dispatch_extension_call *, fb_nat
 // Offsets of fb_native_jit_provider as the compiler sees them; the QA test checks its ctypes
 // mirror.
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_native_provider_layout(std::uint32_t *output) {
-  assert(output != nullptr);
-  output[0] = static_cast<std::uint32_t>(sizeof(fb_native_jit_provider));
-  output[1] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, owner));
-  output[2] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, observe_block));
-  output[3] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, finish_boundary));
-  output[4] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, trace_entry_address));
-  output[5] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, code_base));
-  output[6] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, trace_offsets));
+  if (output == nullptr) {
+    return;
+  }
+  const std::span<std::uint32_t, 7> out{output, 7};
+  out[0] = static_cast<std::uint32_t>(sizeof(fb_native_jit_provider));
+  out[1] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, owner));
+  out[2] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, observe_block));
+  out[3] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, finish_boundary));
+  out[4] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, trace_entry_address));
+  out[5] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, code_base));
+  out[6] = static_cast<std::uint32_t>(offsetof(fb_native_jit_provider, trace_offsets));
 }
 
 // Block-record marks as the native code defines them; the QA test checks the Python mirror.
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_no_trace_markers(std::uint8_t *output) {
-  assert(output != nullptr);
-  output[0] = static_cast<std::uint8_t>(FB_NATIVE_JIT_NO_TRACE_OBSERVED);
-  output[1] = static_cast<std::uint8_t>(FB_NATIVE_JIT_NO_TRACE_UNOBSERVED);
+  if (output == nullptr) {
+    return;
+  }
+  const std::span<std::uint8_t, 2> out{output, 2};
+  out[0] = static_cast<std::uint8_t>(FB_NATIVE_JIT_NO_TRACE_OBSERVED);
+  out[1] = static_cast<std::uint8_t>(FB_NATIVE_JIT_NO_TRACE_UNOBSERVED);
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT const fb_native_jit_provider *
 fb_qa_runtime_provider(qa_jit_runtime *runtime) {
-  return &runtime->provider;
+  return runtime == nullptr ? nullptr : &runtime->provider;
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT std::uintptr_t
 fb_qa_body_counter_address(qa_jit_runtime *runtime, std::uint32_t block_index) {
+  if (runtime == nullptr) {
+    return 0;
+  }
   return reinterpret_cast<std::uintptr_t>(runtime->measurements.body_counter(block_index));
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT void fb_qa_enable_body_counters(qa_jit_runtime *runtime,
                                                                std::uint32_t enabled) {
+  if (runtime == nullptr) {
+    return;
+  }
   runtime->measurements.body_counters_enabled = enabled != 0;
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT void fb_jit_runtime_reset_counts(qa_jit_runtime *runtime) {
+  if (runtime == nullptr) {
+    return;
+  }
   runtime->measurements.reset_trace_counts();
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT void
 fb_jit_runtime_reset_chain_measurements(qa_jit_runtime *runtime) {
+  if (runtime == nullptr) {
+    return;
+  }
   runtime->measurements.reset_chain_runtime();
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT int
 fb_qa_runtime_print_measurements(const qa_jit_runtime *runtime,
                                  const fireball::printk_writer *writer) {
+  if (runtime == nullptr || writer == nullptr) {
+    return 0;
+  }
   return runtime->measurements.write_measurements(*writer);
 }
 
@@ -523,14 +585,16 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_region_size(const std::uint32_t *lengt
   if (bytes == nullptr || (count != 0 && lengths == nullptr)) {
     return 0;
   }
+  const std::span<const std::uint32_t> length_span{lengths, count};
+  const std::span<const std::uint32_t> base_span{bases, bases == nullptr ? 0u : count};
   std::uint64_t previous = 0, end = 0, cursor = 0;
   for (std::uint32_t i = 0; i < count; ++i) {
-    const auto base = bases == nullptr ? cursor : bases[i];
-    const auto next = base + lengths[i];
+    const auto base = base_span.empty() ? cursor : base_span[i];
+    const auto next = base + length_span[i];
     if (base > UINT32_MAX || next > (std::uint64_t{1} << 32) || previous > base) {
       return 0;
     }
-    if (lengths[i] != 0) {
+    if (length_span[i] != 0) {
       end = next;
     }
     previous = next;
@@ -546,25 +610,24 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_bits(std::uint8_t *data, std::uint32_t
   if ((bits != 1 && bits != 2) || (count != 0 && data == nullptr)) {
     return -1;
   }
-  const auto bytes = (static_cast<std::uint64_t>(count) * bits + 7) / 8;
+  const auto byte_count = (static_cast<std::uint64_t>(count) * bits + 7) / 8;
+  const std::span<std::uint8_t> storage{data, byte_count};
   if (op == 4) {
-    for (std::uint64_t i = 0; i < bytes; ++i) {
-      data[i] = 0;
-    }
+    std::ranges::fill(storage, 0);
     return 0;
   }
   if (op == 5) {
-    return index < bytes ? data[index] : -1;
+    return index < storage.size() ? storage[index] : -1;
   }
   if (op == 6) {
-    return (bytes == 0 ? value == 0 : value < bytes) ? static_cast<int>(value) : -1;
+    return (storage.empty() ? value == 0 : value < storage.size()) ? static_cast<int>(value) : -1;
   }
   if (index >= count) {
     return -1;
   }
   const auto per_byte = 8 / bits, shift = (index % per_byte) * bits;
   const auto mask = (1u << bits) - 1;
-  const auto state = (data[index / per_byte] >> shift) & mask;
+  const auto state = (storage[index / per_byte] >> shift) & mask;
   if (op == 0) {
     return static_cast<int>(state);
   }
@@ -584,19 +647,19 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_jit_bits(std::uint8_t *data, std::uint32_t
   } else {
     return -1;
   }
-  data[index / per_byte] =
-      static_cast<std::uint8_t>((data[index / per_byte] & ~(mask << shift)) | (next << shift));
+  storage[index / per_byte] =
+      static_cast<std::uint8_t>((storage[index / per_byte] & ~(mask << shift)) | (next << shift));
   return result;
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT std::int64_t
 fb_qa_block_score(const fireball::jit_wasm_block *block) {
-  return fireball::score_block(*block);
+  return block == nullptr ? 0 : fireball::score_block(*block);
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT std::uint64_t fb_qa_owned_pc(const qa_jit_runtime *runtime,
                                                             std::uint32_t slot) {
-  if (slot >= runtime->measurements.compilation_count) {
+  if (runtime == nullptr || slot >= runtime->measurements.compilation_count) {
     return UINT64_MAX;
   }
   return runtime->measurements.compilation_order[slot];
@@ -609,12 +672,15 @@ struct qa_resident_record {
 };
 extern "C" FB_PYSIM_ABI_EXPORT std::uintptr_t
 fb_qa_runtime_common_trace_entry(const qa_jit_runtime *runtime) {
-  return runtime->common_trace_entry_address();
+  return runtime == nullptr ? 0 : runtime->common_trace_entry_address();
 }
 
 extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_resident_record(const qa_jit_runtime *runtime,
                                                          std::uint32_t index,
                                                          qa_resident_record *output) {
+  if (runtime == nullptr || output == nullptr) {
+    return 0;
+  }
   std::uint8_t bank_id = 0;
   for (const auto &bank : runtime->cache.banks) {
     for (std::uint32_t i = 0; i < bank.entry_count; ++i) {
@@ -624,6 +690,9 @@ extern "C" FB_PYSIM_ABI_EXPORT int fb_qa_resident_record(const qa_jit_runtime *r
       }
       if (index-- == 0) {
         const auto *trace = runtime->trace_header(resident_entry);
+        if (trace == nullptr) {
+          return 0;
+        }
         *output = {bank_id, 0, resident_entry.head_pc,
                    runtime->measurements.body_count(trace->block_index)};
         return 1;

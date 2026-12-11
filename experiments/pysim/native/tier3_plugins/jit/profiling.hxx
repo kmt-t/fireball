@@ -3,6 +3,7 @@
 /** @file @brief JIT 実行履歴レコードとコード領域カード索引計算の宣言。 */
 
 #include <cstdint>
+#include <span>
 
 #include "jit_types.hxx"
 
@@ -17,8 +18,8 @@ struct jit_history_record {
 };
 
 struct jit_history {
-  jit_history_record *records;
-  std::uint32_t capacity, head, count;
+  std::span<jit_history_record> records{};
+  std::uint32_t head = 0, count = 0;
 };
 
 std::int64_t jit_card_index(std::uint64_t bytes, std::uint32_t shift, wasm_pc_t pc);

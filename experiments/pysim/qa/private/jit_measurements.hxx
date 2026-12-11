@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <string_view>
 
 #include "../../native/tier1_core/printk/printk.hxx"
@@ -81,13 +82,40 @@ struct jit_measurements {
   // present only when the counter region is enabled (QA counting configuration with stats).
   bool body_counters_enabled = false;
   std::array<std::uint32_t, per_block_capacity> block_body_executions{};
+  static bool append_label(std::span<char> buffer, std::size_t &offset, std::string_view text) {
+    if (text.size() > buffer.size() - offset) {
+      return false;
+    }
+    for (const auto character : text) {
+      buffer[offset++] = character;
+    }
+    return true;
+  }
+  static bool append_decimal(std::span<char> buffer, std::size_t &offset, std::size_t number) {
+    std::array<char, 16> digits{};
+    std::size_t digit_count = 0;
+    do {
+      digits[digit_count++] = static_cast<char>('0' + number % 10);
+      number /= 10;
+    } while (number != 0);
+    while (digit_count != 0) {
+      if (!append_label(buffer, offset, std::string_view(&digits[--digit_count], 1))) {
+        return false;
+      }
+    }
+    return true;
+  }
   std::uint32_t *body_counter(block_index_t index) {
-    assert(index < per_block_capacity);
-    return body_counters_enabled ? &block_body_executions[index] : nullptr;
+    if (index >= per_block_capacity || !body_counters_enabled) {
+      return nullptr;
+    }
+    return &block_body_executions[index];
   }
   std::uint32_t body_count(block_index_t index) const {
-    assert(index < per_block_capacity);
-    return body_counters_enabled ? block_body_executions[index] : 0;
+    if (index >= per_block_capacity || !body_counters_enabled) {
+      return 0;
+    }
+    return block_body_executions[index];
   }
 
   bool write_measurements(const printk_writer &writer) const {
@@ -121,21 +149,14 @@ struct jit_measurements {
       return false;
     }
     for (std::size_t i = 0; i < jit_chain_reason_names.size(); ++i) {
-      const auto write_reason = [&writer, &i](const char *prefix, std::uint64_t value) {
+      const auto write_reason = [&writer, &i](std::string_view prefix, std::uint64_t value) {
         std::array<char, 64> label{};
         std::size_t offset = 0;
-        while (prefix[offset] != '\0') {
-          assert(offset + 1 < label.size());
-          label[offset] = prefix[offset];
-          ++offset;
+        if (!append_label(label, offset, prefix) ||
+            !append_label(label, offset, jit_chain_reason_names[i])) {
+          return false;
         }
-        for (const auto character : jit_chain_reason_names[i]) {
-          assert(offset + 1 < label.size());
-          label[offset] = character;
-          ++offset;
-        }
-        label[offset] = '\0';
-        return printk_u64(writer, label.data(), value);
+        return printk_u64(writer, std::string_view(label.data(), offset), value);
       };
       if (!write_reason("jit.chain_construction.", chain_construction_reasons[i]) ||
           !write_reason("jit.chain_runtime.", chain_runtime_reasons[i])) {
@@ -150,20 +171,14 @@ struct jit_measurements {
           continue;
         }
         std::array<char, 80> label{};
-        constexpr std::string_view prefix = "jit.chain_runtime_op.";
         std::size_t offset = 0;
-        const auto append = [&label, &offset](std::string_view text) {
-          for (const auto character : text) {
-            assert(offset + 1 < label.size());
-            label[offset++] = character;
-          }
-        };
-        append(prefix);
-        append(control_opcode_names[opcode_index]);
-        append(".");
-        append(jit_chain_reason_names[reason_index]);
-        label[offset] = '\0';
-        if (!printk_u64(writer, label.data(), count)) {
+        if (!append_label(label, offset, "jit.chain_runtime_op.") ||
+            !append_label(label, offset, control_opcode_names[opcode_index]) ||
+            !append_label(label, offset, ".") ||
+            !append_label(label, offset, jit_chain_reason_names[reason_index])) {
+          return false;
+        }
+        if (!printk_u64(writer, std::string_view(label.data(), offset), count)) {
           return false;
         }
       }
@@ -177,8 +192,8 @@ struct jit_measurements {
   // Interpreter activity without a pending exit.
   static constexpr std::size_t root_entry_kind_count = 6;
   static constexpr std::array<std::string_view, root_entry_kind_count> root_entry_kind_names{
-      "dispatch_start", "trace_end_next", "trace_end_loop", "trace_end_other", "interpreter",
-      "unclassified"};
+      "dispatch_start",  "trace_end_next", "trace_end_loop",
+      "trace_end_other", "interpreter",    "unclassified"};
   static constexpr std::size_t root_entry_dispatch_start = 0;
   static constexpr std::size_t root_entry_trace_end_next = 1;
   static constexpr std::size_t root_entry_trace_end_loop = 2;
@@ -256,7 +271,8 @@ struct jit_measurements {
         const std::string_view name = opcode == root_entry_opcode_other
                                           ? std::string_view("other")
                                           : control_opcode_names[opcode];
-        if (!write_root_label(writer, "jit.root_entry_op.", root_entry_kind_names[kind], name, count)) {
+        if (!write_root_label(writer, "jit.root_entry_op.", root_entry_kind_names[kind], name,
+                              count)) {
           return false;
         }
       }
@@ -268,27 +284,20 @@ struct jit_measurements {
                                std::uint64_t value) {
     std::array<char, 112> label{};
     std::size_t offset = 0;
-    for (const auto text : {prefix, first, std::string_view("."), second}) {
-      for (const auto character : text) {
-        assert(offset + 1 < label.size());
-        label[offset++] = character;
-      }
+    if (!append_label(label, offset, prefix) || !append_label(label, offset, first) ||
+        !append_label(label, offset, ".") || !append_label(label, offset, second)) {
+      return false;
     }
-    label[offset] = '\0';
-    return printk_u64(writer, label.data(), value);
+    return printk_u64(writer, std::string_view(label.data(), offset), value);
   }
   static bool write_root_label(const printk_writer &writer, std::string_view prefix,
                                std::string_view kind, std::uint64_t value) {
     std::array<char, 112> label{};
     std::size_t offset = 0;
-    for (const auto text : {prefix, kind}) {
-      for (const auto character : text) {
-        assert(offset + 1 < label.size());
-        label[offset++] = character;
-      }
+    if (!append_label(label, offset, prefix) || !append_label(label, offset, kind)) {
+      return false;
     }
-    label[offset] = '\0';
-    return printk_u64(writer, label.data(), value);
+    return printk_u64(writer, std::string_view(label.data(), offset), value);
   }
 
   struct compile_scope {
@@ -323,8 +332,10 @@ struct jit_measurements {
   // Every observed interpreter block head. The Interpreter observes only trackable heads.
   void interpreter_block_entered() { ++interpreter_block_entries; }
   void trace_evicted(block_index_t index) {
-    assert(index < per_block_capacity);
     ++evictions;
+    if (index >= per_block_capacity) {
+      return;
+    }
     const auto entries = install_entries[index];
     const auto bucket = entries == 0    ? 0u
                         : entries == 1  ? 1u
@@ -341,7 +352,9 @@ struct jit_measurements {
     install_entries[index] = 0;
   }
   void trace_entered(block_index_t index) {
-    assert(index < per_block_capacity);
+    if (index >= per_block_capacity) {
+      return;
+    }
     ++block_total_entries[index];
     ++install_entries[index];
   }
@@ -351,13 +364,7 @@ struct jit_measurements {
         "jit.evicted.entries_5_9",   "jit.evicted.entries_10_19", "jit.evicted.entries_20_49",
         "jit.evicted.entries_50_99", "jit.evicted.entries_100_up"};
     for (std::size_t bucket = 0; bucket < eviction_bucket_count; ++bucket) {
-      std::array<char, 48> label{};
-      std::size_t offset = 0;
-      for (const auto character : names[bucket]) {
-        label[offset++] = character;
-      }
-      label[offset] = '\0';
-      if (!printk_u64(writer, label.data(), eviction_buckets[bucket])) {
+      if (!printk_u64(writer, names[bucket], eviction_buckets[bucket])) {
         return false;
       }
     }
@@ -368,26 +375,11 @@ struct jit_measurements {
                                              std::uint64_t value) {
       std::array<char, 48> label{};
       std::size_t offset = 0;
-      const auto append = [&label, &offset](std::string_view text) {
-        for (const auto character : text) {
-          assert(offset + 1 < label.size());
-          label[offset++] = character;
-        }
-      };
-      append("jit.block.");
-      std::array<char, 8> digits{};
-      std::size_t digit_count = 0;
-      auto number = index;
-      do {
-        digits[digit_count++] = static_cast<char>('0' + number % 10);
-        number /= 10;
-      } while (number != 0);
-      while (digit_count != 0) {
-        append(std::string_view(&digits[--digit_count], 1));
+      if (!append_label(label, offset, "jit.block.") || !append_decimal(label, offset, index) ||
+          !append_label(label, offset, suffix)) {
+        return false;
       }
-      append(suffix);
-      label[offset] = '\0';
-      return printk_u64(writer, label.data(), value);
+      return printk_u64(writer, std::string_view(label.data(), offset), value);
     };
     for (std::size_t index = 0; index < per_block_capacity; ++index) {
       if (installed_block_count[index] == 0) {
@@ -404,8 +396,10 @@ struct jit_measurements {
     return true;
   }
   void trace_installed(block_index_t index, std::uint32_t blob_bytes) {
-    assert(index != std::numeric_limits<block_index_t>::max());
-    assert(index < per_block_capacity && blob_bytes <= 0xFFFF);
+    if (index == std::numeric_limits<block_index_t>::max() || index >= per_block_capacity ||
+        blob_bytes > 0xFFFF) {
+      return;
+    }
     installed_bytes_total += blob_bytes;
     installed_block_bytes[index] = static_cast<std::uint16_t>(blob_bytes);
     ++installed_block_count[index];
@@ -432,8 +426,7 @@ struct jit_measurements {
 
   // Records one compile decision of a candidate with history: its use count, rank and stage.
   void admission_sample(block_index_t index, std::int64_t score) {
-    assert(index < per_block_capacity && score >= 0);
-    if (block_evictions[index] == 0) {
+    if (index >= per_block_capacity || score < 0 || block_evictions[index] == 0) {
       return;
     }
     const auto uses = static_cast<std::size_t>(last_lifetime[index]);
@@ -451,35 +444,17 @@ struct jit_measurements {
   bool write_admission(const printk_writer &writer) const {
     const auto write_key = [&writer](std::size_t stage, std::string_view kind, std::size_t number,
                                      std::uint64_t value) {
-      std::array<char, 48> label{};
-      std::size_t offset = 0;
-      const auto append = [&label, &offset](std::string_view text) {
-        for (const auto character : text) {
-          assert(offset + 1 < label.size());
-          label[offset++] = character;
-        }
-      };
-      const auto append_number = [&append](std::size_t text_number) {
-        std::array<char, 8> digits{};
-        std::size_t digit_count = 0;
-        do {
-          digits[digit_count++] = static_cast<char>('0' + text_number % 10);
-          text_number /= 10;
-        } while (text_number != 0);
-        while (digit_count != 0) {
-          append(std::string_view(&digits[--digit_count], 1));
-        }
-      };
       // Only occupied buckets are written, so the output stays within the shared print buffer.
       if (value == 0) {
         return true;
       }
-      append("jit.adm.s");
-      append_number(stage);
-      append(kind);
-      append_number(number);
-      label[offset] = '\0';
-      return printk_u64(writer, label.data(), value);
+      std::array<char, 48> label{};
+      std::size_t offset = 0;
+      if (!append_label(label, offset, "jit.adm.s") || !append_decimal(label, offset, stage) ||
+          !append_label(label, offset, kind) || !append_decimal(label, offset, number)) {
+        return false;
+      }
+      return printk_u64(writer, std::string_view(label.data(), offset), value);
     };
     for (std::size_t stage = 0; stage < admission_stage_count; ++stage) {
       for (std::size_t bucket = 0; bucket < admission_rank_buckets; ++bucket) {

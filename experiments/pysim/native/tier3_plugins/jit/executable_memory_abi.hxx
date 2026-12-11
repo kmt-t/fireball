@@ -3,6 +3,7 @@
 #include "jit_types.hxx"
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "trace_compiler_abi.hxx"
 namespace fireball {
@@ -15,7 +16,7 @@ struct executable_memory {
 /** @brief ホストの実行領域に必要なアラインメントを返す。 */
 std::size_t executable_region_alignment();
 /** @brief 呼び出し元が所有する整列済み領域を借用して書き込みを開始する。 */
-int borrow_executable_region(executable_memory *memory, std::uint8_t *region, code_offset_t bytes);
+int borrow_executable_region(executable_memory *memory, std::span<std::uint8_t> region);
 } // namespace fireball
 extern "C" {
 /** @brief ホストから実行領域を確保して書き込みを開始する。 */

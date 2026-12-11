@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 #include "../../../tier2_runtime/abi/interpreter_abi.hxx"
 #include "jit_types.hxx"
@@ -22,8 +23,7 @@ std::size_t offline_scratch_bytes(const fireball_wasm_module_execution_view_nati
 
 /** @brief ロード時にコールグラフ・ループ深さ・キャッシュ予算からビルド対象ブロックを選択する。 */
 void select_offline_blocks(const fireball_wasm_module_execution_view_native *module_view,
-                           std::uint8_t *selected_blocks, block_index_t block_count,
-                           std::uint32_t max_selected, std::uint8_t *scratch,
-                           std::size_t scratch_bytes);
+                           std::span<std::uint8_t> selected_blocks, block_index_t block_count,
+                           std::uint32_t max_selected, std::span<std::uint8_t> scratch);
 
 } // namespace fireball

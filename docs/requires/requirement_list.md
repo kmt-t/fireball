@@ -128,6 +128,9 @@ graph LR
   - 最小構成: Cortex-M33 / RAM 32KB / ROM 96KB
   - 想定構成: Cortex-M33 / RAM 64KB / ROM 128KB
   - ※ 評価は最小構成（32KB / 96KB）をターゲットとする。
+- **対象リファレンス環境**:
+  - MCU / 評価ボード: STM32C562 (`NUCLEO-C562RE`、Arm Cortex-M33 最大 144 MHz、Flash 512 KB、SRAM 128 KB、単精度 FPU `FPv5-SP-D16`、8 KB ICACHE、MPU 最大 8 領域、TrustZone 非搭載)
+  - 検証実行環境: Renode（`nucleo_c562re` 仮想ボード構成）および実機。実機・エミュレータに十分な物理資源がある場合でも、上記の最小構成（32KB / 96KB）評価目標を維持する。
 - **パフォーマンス制約**: AOTを使用しない条件下で、WAMRインタープリタを上回る実行速度。
 - **互換性**: wasm32単一メモリを対象とするWASM Core 1.0 MVPを基礎とし、追加対応は `{WasmFCSubset}` が列挙する `0xFC` の部分集合に限る。Wasm64・マルチスレッド等の非組込み拡張は対象外とする。
 - **開発環境**: clang 17+ (C23, C++23, libstdc++)。

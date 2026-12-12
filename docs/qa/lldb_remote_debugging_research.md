@@ -11,10 +11,10 @@
 
 LLDBのブレークポイントログには `Failed to add breakpoint site at 0xffffffffffffffff` が出ていた。`0xffffffffffffffff` はLLDBの無効アドレスである。接続後に次を実行すると、LLDBは `breakpoint set -n add_one` に対して `$Z0,17,0` を自動送信した。Fireballは `OK` を返し、続行後に `add_one` の該当位置で停止した。
 
-``text
+```text
 (lldb) target modules load --file /path/to/module.wasm code 0x0
 (lldb) breakpoint set -n add_one
-``
+```
 
 `code 0x0` は、WASMのコードセクションをFireballのRSP PC空間の先頭へ対応付ける設定である。LLDBの `target modules load` はモジュールのセクションにターゲット上のロードアドレスを割り当てるコマンドであり、ロードアドレスを指定するとアドレス検索はその空間で行われる。[LLDB「Defining Load Addresses for Sections」](https://lldb.llvm.org/use/symbolication.html#defining-load-addresses-for-sections)
 
@@ -38,10 +38,10 @@ LLDB 21.1.8 は `Z0` の対応状態を初期状態で有効とし、挿入要�
 
 FireballのRSP仕様は `Z0,<addr>,<kind>` をサポート対象とし、アドレスをWASM Code section payload相対オフセットと定義している。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md#3-サポートコマンドマトリクス-gdb-rsp-commands)
 
-pysimのRSP実装は `Z0` の形式とアドレスを検証し、デバッガへブレークポイントを登録した後に `OK` を返す。[debugger.py](experiments/pysim/tier3_plugins/debugger/debugger.py#L414-L425)
+Fireballの最小RSP実装は `Z0` の形式とアドレスを検証し、デバッガへブレークポイントを登録した後に `OK` を返す。
 
 LLDBに仮想レジスタ構成を伝える設定は別途必要である。Fireballは `qRegisterInfo` や `qXfer:features:read:target.xml` を提供しないため、LLDBの `plugin.process.gdb-remote.target-definition-file` でレジスタ定義を渡す方法が使える。これはレジスタの解釈に関する設定であり、今回のロードアドレス不足とは別の条件である。[LLDB「Troubleshooting Registers」](https://lldb.llvm.org/use/troubleshooting.html#why-do-i-see-more-less-or-different-registers-than-i-expected)
 
 ## 確認結果の範囲
 
-この確認はLLDB 21.1.8、Clang生成の小さなDWARF付きWASM、Fireball pysim RSPサーバで行った。FireballがDWARFを読み込んだわけではない。シンボルと行情報はLLDBがローカルのWASMファイルから読み、FireballはRSP経由で受け取ったコード相対PCのブレークポイントを処理した。
+この確認はLLDB 21.1.8、Clang生成の小さなDWARF付きWASM、Fireballの最小RSPサーバで行った。FireballがDWARFを読み込んだわけではない。シンボルと行情報はLLDBがローカルのWASMファイルから読み、FireballはRSP経由で受け取ったコード相対PCのブレークポイントを処理した。

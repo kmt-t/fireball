@@ -19,6 +19,8 @@ interface environment {
 /// vSoC 仮想実行制御インターフェース
 /// ゲスト実行制御・COOS協調境界・原因付き割り込みイベント配送
 interface execution {
+    use fireball:core/types.{interrupt-event};
+
     /// vSoC 実行状態
     enum vsoc-state {
         stopped,
@@ -26,15 +28,6 @@ interface execution {
         paused,
         breakpoint-hit,
         trapped,
-    }
-
-    /// COOSから渡された汎用割り込みイベントをCOOS協調境界で配送する
-    record interrupt-event {
-        vector-id: u32,
-        source-id: u32,
-        cause-code: u32,
-        payload0: u32,
-        payload1: u32,
     }
 
     /// vIRQ階層へ原因イベントを渡す（WASI pollableとは別経路）

@@ -95,7 +95,7 @@ WASIでは割り込みベクタを直接扱わず、汎用ポーリングコマ�
 
 ### 5.1 低レベル・ホストコール・インターフェース
 <!-- traceability: {Syscall_Mapping} -->
-WASI標準には存在しない、Fireball固有の高速 host call である。実体は `../tier2_runtime/runtime_syscall.md` で定義される `fireball::fireball_call` である。WASM import がこの host call を直接ホストディスパッチへ接続し、SYSCTL／VDMAの vMMIO レジスタは経由しない。
+WASI標準には存在しない、Fireball固有の高速 host call である。実体は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) で定義される `fireball::fireball_call` である。WASM import がこの host call を直接ホストディスパッチへ接続し、SYSCTL／VDMAの vMMIO レジスタは経由しない。
 
 #### 5.1.1. `fireball:host/trap` の定義
 <!-- traceability: {Syscall_Mapping} {WIT_Interface_Spec} -->

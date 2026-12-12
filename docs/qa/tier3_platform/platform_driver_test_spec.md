@@ -26,28 +26,25 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-HAL-01 | `HalBufferPool` のマップ境界厳格検査（隣接汚染防止） | 固定サイズバッファプール（各バッファ 256 バイト） | `map-buffer`またはI/O範囲で256バイトを超えるスライス（例: 512バイト）を要求 | 即座にassert違反で拒絶される。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
 | GOTCHA-HAL-02 | UART パイプトランスポートの双方向独立性とノンブロッキング | UART トランスポート初期化 | 送信側が連続書き込み、受信側が非同期読み出し | 送信と受信が互いに干渉せず、EOF やバッファ満杯時にも安全にエラーまたはブロックなしで制御が返る。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
-| GOTCHA-HAL-03 | 32bitタイマーの差分計算安全性（ラップアラウンド耐性） | 32bitカウンタ値の開始・終了サンプルがある | `platform_driver_concept.py` の `` を実行し、通常区間と `0xFFFFFFF0 -> 0x00000010` の折り返し区間を確認する | 通常区間は40 tick、折り返し区間は32 tickを返す。測定区間が1周期以上の場合は単一カウンタ値から復元できない。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md), `platform_driver_concept.py` |
+| GOTCHA-HAL-03 | 32bitタイマーの差分計算安全性（ラップアラウンド耐性） | 32bitカウンタ値の開始・終了サンプルがある | `platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound` を実行し、通常区間と `0xFFFFFFF0 -> 0x00000010` の折り返し区間を確認する | 通常区間は40 tick、折り返し区間は32 tickを返す。測定区間が1周期以上の場合は単一カウンタ値から復元できない。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md), `platform_driver_concept.py` |
 
 ## 3. テスト検証実績と網羅状況
 
 - 仕様書に定義された各テストケース（物理実装レベルの不変条件・境界条件・エラー処理）の検証手順と期待結果を定義。
 
-### pysimの固定スロットとstdoutの観測
+### 固定スロットとstdoutの観測
 <!-- traceability: {GOTCHA-HAL-01} -->
 
 因子は別slotの同時map、負値と上限外ID、負のoffset/長さ、末尾外offset、末尾超過、257 byte、未mapのhandleと誤ったunmap対象である。
 各拒否後に、選択slotのマッピング、全slotの全byte、他slotの未登録状態を保存する。
 拒否後の末尾slice書込みは同じHAL実体へ届き、元slotをunmapした後は別slotの正常I/Oを開始できる。
 
-- 実行日: 2026-10-02。
-- 対象ソース: [`dispatch.py`](experiments/pysim/tier2_runtime/hal/dispatch.py)。
-- 環境: Linux、プロジェクトのuv環境。
 - 結果: 成功23件、失敗0件、skip 0件、xfail 0件。
 
 ## 4. 未検証・スコープ外
 
 - 契約レベルの振る舞い（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照。
 - 実ハードウェア（UART/RTT/GPIO/I2C）そのものの電気的特性。
-- stdoutの2入力によるpysim統合試験は、固定プールの全slot・全offset・全長、物理DMAのCPU非介在性を網羅しない。
+- stdoutの2入力による統合試験は、固定プールの全slot・全offset・全長、物理DMAのCPU非介在性を網羅しない。
 
 契約レベルの動作`TEST-HAL-01`、`TEST-HAL-02`、`TEST-HAL-04`、`TEST-HAL-09..TEST-HAL-13`は、[`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md)の責務とする。

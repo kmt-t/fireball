@@ -1,9 +1,9 @@
 # vSoC コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      implementation: experiments/pysim/tier2_runtime/runtime/engine.py
-     wit: wit/runtime_vsoc_contract.wit
+     wit: docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit
      test: docs/qa/tier2_runtime/runtime_vsoc_test_spec.md
-     benchmark: benchmarks/linear_memory_bench_spec.md
+     benchmark: docs/components/tier2_runtime/benchmarks/linear_memory_bench_spec.md
 -->
 
 ## 1. コンセプト
@@ -537,7 +537,7 @@ sequenceDiagram
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 同一ゲストの`memory.copy`をmemmove意味論で同期完了する。 |
-| シグネチャ | `copy_guest_memory(dst: u32, src: u32, len: u32) -> result<void, wasm-trap | runtime-error>` |
+| シグネチャ | `copy_guest_memory(dst: u32, src: u32, len: u32) -> result<void, wasm-trap \| runtime-error>` |
 | 事前条件 | 単一メモリindex `0`。端点は符号なし32-bitゲストアドレス、`len`はbyte数とする。 |
 | リニアメモリ端点 | Bit 31が`0`の端点をリニアメモリbyte offsetとして扱い、`offset <= mem_size && len <= mem_size - offset`を検査する。 |
 | vMMIO端点 | FC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を受け付ける。PTE、権限、所有権、ページ内範囲は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の共通アクセスゲートで検査する。FC=12および予約FCは拒否する。 |

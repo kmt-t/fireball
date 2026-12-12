@@ -26,6 +26,6 @@ C++構成は具象型で固定し、実行中に有効性を判定しない。
 
 ## 4. 未検証・スコープ外
 
-- C++生成物のコード除去、ROM/RAM、TEST-PLUGIN-04の終了順序、TEST-PLUGIN-06の破棄時隔離は、このpysim試験で判定しない。
+- C++生成物のコード除去、ROM/RAM、TEST-PLUGIN-04の終了順序、TEST-PLUGIN-06の破棄時隔離は、現行の単体構成試験では判定しない。
 - イベントABIは [`runtime_observability_test_spec.md`](docs/qa/tier2_runtime/runtime_observability_test_spec.md) を参照する。
 - JIT履歴、Debuggerプロトコル、Profilerの集計は各コンポーネントのテスト仕様を参照する。

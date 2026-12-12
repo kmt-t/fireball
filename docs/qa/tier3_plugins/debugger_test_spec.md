@@ -20,7 +20,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-02 | 仮想レジスタ全読み出し (`g`) | レジスタ値設定済み | `g` パケット送信 | `0:pc, 1:sp, 2:fp, 3:tos, 4..19:local0..15` の 20 レジスタが 各32-bit値をlittle-endianの4バイト表現（各8文字）にして連結返却する | 「仮想レジスタセット」 `{RSPMinimalSet}` |
 | TEST-DBG-03 | 仮想レジスタ全書き込み (`G`) | 有効な20レジスタ分のhex文字列 | `G <hex>`を送信 | PC、SP、TOS、local0..15が更新され`OK`を返す。スタック容量超過、空スタックの非0 TOS、固定値FPへの非0書込みは`E01`となり状態を変えない | 「仮想レジスタセット」 |
 | TEST-DBG-03b | 個別レジスタと実装能力の応答 | デバッガ停止中 | `p4`、`P4=2a000000`、`qSupported`を送る | little-endianの4バイト値でlocal0を個別読書きでき、`PacketSize=256`だけを広告する | `gdb_rsp_protocol.md` |
-| TEST-DBG-03c | 不正な個別レジスタパケット | 停止中のデバッガ | 不正hex `p` と区切りなし `P` を送る | `E01`を返しPCとレジスタ状態を変更しない | `` |
+| TEST-DBG-03c | 不正な個別レジスタパケット | 停止中のデバッガ | 不正hex `p` と区切りなし `P` を送る | `E01`を返しPCとレジスタ状態を変更しない | `gdb_rsp_protocol.md` |
 | TEST-DBG-04 | ゲストメモリ読み出し (`m`) | リニアメモリ初期化済み | `m <addr>,<len>` 送信 | 指定範囲のバイト列が hex 文字列として返却される | {RSPMinimalSet} |
 | TEST-DBG-05 | ゲストメモリ読み出し境界外エラー | 範囲外 `addr` 指定 | `m <addr>,<len>` 送信 | `E01` エラーパケットが返却される | `{MemoryBoundaryCheck}` |
 | TEST-DBG-06 | ゲストメモリ書き込み (`M`) | デバッグ構成でインタープリタとデバッガが有効 | `M <addr>,<len>:<hex>` 送信 | 境界内のメモリが上書きされ `OK` が返却される。デバッガはJITキャッシュを操作しない | `{MemoryBoundaryCheck}` |
@@ -31,8 +31,8 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-DBG-08 | ソフトウェアブレークポイント追加・削除 (`Z0`/`z0`) | デバッガアタッチ状態 | `Z0,0x100,0` / `z0,0x100,0` 送信 | ブレークポイント集合への追加・削除が行われ `OK` が返却される | 「ブレークポイントリスト」 `{RSPMinimalSet}` |
-| TEST-DBG-08b | ブレークポイント固定容量超過 | ブレークポイント表が満杯 | 追加の`Z0`を送る | `E01`を返し、既存項目を維持して新規項目を追加しない | `` |
-| TEST-DBG-08c | PCの32bit幅の超過 | PC=0、7、0xffffffffを登録済み | `Z0,100000000,0`と`z0,100000000,0`を送る | 両方とも`E01`を返し、PCと既存配列を変更しない | ``、`gdb_rsp_protocol.md` |
+| TEST-DBG-08b | ブレークポイント固定容量超過 | ブレークポイント表が満杯 | 追加の`Z0`を送る | `E01`を返し、既存項目を維持して新規項目を追加しない | `debugger.md` |
+| TEST-DBG-08c | PCの32bit幅の超過 | PC=0、7、0xffffffffを登録済み | `Z0,100000000,0`と`z0,100000000,0`を送る | 両方とも`E01`を返し、PCと既存配列を変更しない | `gdb_rsp_protocol.md` |
 | TEST-DBG-09 | ブレークポイントヒットによる実行停止 | PC=0x100 にブレークポイント設定 | `c`（継続実行）送信 | PC=0x100 到達時に実行が停止し、`S05`（SIGTRAP）が返却される | 状態遷移図 |
 | TEST-DBG-10 | 単一命令ステップ実行 (`s`) | 停止状態 | `s` 送信 | ちょうど 1 命令だけ実行され、PC が進んだ状態で再び `S05` で停止する | `{RSPMinimalSet}` |
 | TEST-DBG-11 | プログラム正常終了 | 終端命令実行 | `c` 送信 | プログラム終了時に `W00`（正常終了）が返却される | 状態遷移図 |
@@ -80,7 +80,7 @@ Tier 3の`InterpreterExecutionControl`は、同じNativeInterpreterの`step`とC
 命令位置の停止判定は構成時に選択されたC++アスペクトが行い、比較するPCはCode section payload相対である。
 デバッガの停止要求はフックの状態であり、通常Interpreterの1命令実行APIや実行時モードへ追加しない。
 通常構成の`void`アスペクトでは`if constexpr`が停止フックを除去する。
-RSPの`c`はPythonへ命令ごとに復帰しない。
+RSPの`c`はホストへ命令ごとに復帰しない。
 仮想レジスタ、operand stack、メモリは停止した実行状態を借用する。
 ブレークポイントの固定長配列はDebuggerが単独所有し、C++フックは同じ配列を借用する。
 QAブロックドライバはローダメタデータ取得と既存のブロック試験だけに使用する。
@@ -93,23 +93,23 @@ QAブロックドライバはローダメタデータ取得と既存のブロッ
 この反例を通常の回帰テストへ変更し、xfail指定を除去した。
 撤回した1命令APIを用いた試行の成功件数は、仕様適合の証拠に採用しない。
 
-| 要求 | 実行関数 | 独立した期待値と観測 |
-| :--- | :--- | :--- |
-| TEST-DBG-08c | `` | 32bit最大PCを含む固定配列を保存し、幅超過を0へ丸めずE01で拒否する |
-| `TEST-DBG-10, TEST-DBG-23` | `` | `PC(41 0a)=5` / `PC(6a)=7`と全stackを照合し、同じ呼出しから結果15へ継続する |
-| TEST-DBG-09, TEST-DBG-10 | `` | ブロック内の停止命令をCode section payload相対PCで指定し、書いたlocal0=7を使用して結果17へ継続する |
-| `TEST-DBG-10` | `` | call/call_indirectでcallee先頭、endでcaller次命令へ止まり、結果12を得る |
-| `TEST-DBG-10` | `` | ifの真偽それぞれの固定PC列と全stackを照合する |
-| `TEST-DBG-10` | `` | 2回のloopのPC・値履歴を照合し、結果0へ継続する。実行時制御フレームは保持しない |
-| `TEST-DBG-10` | `` | 各停止後の全65536byteを照合し、後続storeの先行実行を検出する |
-| `TEST-DBG-10` | `` | 多byte LEB128とi64/f32/f64の固定PC・全生ワードを照合する |
-| `TEST-DBG-10` | `` | host importの引数7を1回だけ記録し、後続命令を先行実行しない |
-| `TEST-DBG-10, TEST-DBG-11` | `` | `PC(unreachable)`でs/cが停止し、global更新とW00を発生させない |
-| `TEST-DBG-12` | `` | 通常native入口は144byteのABI領域を使い、debug hookを有効化せず、構成時weaveを呼ばない |
-| `TEST-DBG-12, TEST-DBG-13` | `` | 2002命令のcが既存native stepの1回で完了する |
-| GOTCHA-DBG-01 | `` | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、JITとDebuggerの同時構成を生成前に拒否する |
-| `TEST-DBG-12, TEST-DBG-13` | `` | 通常構成と2つのデバッグ構成の状態・ブレークポイントを相互に変更しない |
-| TEST-DBG-20..TEST-DBG-24 | `` | 実TCPのsでlocal.getだけを実行し、同じ状態から結果498とW00を得る |
+| 要求 | 独立した期待値と観測 |
+| :--- | :--- |
+| TEST-DBG-08c | 32bit最大PCを含む固定配列を保存し、幅超過を0へ丸めずE01で拒否する |
+| `TEST-DBG-10, TEST-DBG-23` | `PC(41 0a)=5` / `PC(6a)=7`と全stackを照合し、同じ呼出しから結果15へ継続する |
+| TEST-DBG-09, TEST-DBG-10 | ブロック内の停止命令をCode section payload相対PCで指定し、書いたlocal0=7を使用して結果17へ継続する |
+| `TEST-DBG-10` | call/call_indirectでcallee先頭、endでcaller次命令へ止まり、結果12を得る |
+| `TEST-DBG-10` | ifの真偽それぞれの固定PC列と全stackを照合する |
+| `TEST-DBG-10` | 2回のloopのPC・値履歴を照合し、結果0へ継続する。実行時制御フレームは保持しない |
+| `TEST-DBG-10` | 各停止後の全65536byteを照合し、後続storeの先行実行を検出する |
+| `TEST-DBG-10` | 多byte LEB128とi64/f32/f64の固定PC・全生ワードを照合する |
+| `TEST-DBG-10` | host importの引数7を1回だけ記録し、後続命令を先行実行しない |
+| `TEST-DBG-10, TEST-DBG-11` | `PC(unreachable)`でs/cが停止し、global更新とW00を発生させない |
+| `TEST-DBG-12` | 通常native入口は144byteのABI領域を使い、debug hookを有効化せず、構成時weaveを呼ばない |
+| `TEST-DBG-12, TEST-DBG-13` | 2002命令のcが既存native stepの1回で完了する |
+| GOTCHA-DBG-01 | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、JITとDebuggerの同時構成を生成前に拒否する |
+| `TEST-DBG-12, TEST-DBG-13` | 通常構成と2つのデバッグ構成の状態・ブレークポイントを相互に変更しない |
+| TEST-DBG-20..TEST-DBG-24 | 実TCPのsでlocal.getだけを実行し、同じ状態から結果498とW00を得る |
 
 実TCPの同じ結線はScenario 7と8でも検査する。
 

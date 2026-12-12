@@ -1,6 +1,6 @@
 # ロギング コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: concepts/logging_concept.py
+     concept: docs/components/tier2_runtime/concepts/logging_concept.py
      test: docs/qa/tier2_runtime/runtime_logging_test_spec.md
 -->
 

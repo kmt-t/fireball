@@ -27,24 +27,6 @@ interface types {
         payload0: u32,
         payload1: u32,
     }
-
-    /// ログレベル重要度
-    enum log-level {
-        trace,
-        debug,
-        info,
-        warn,
-        error,
-        fatal,
-    }
-
-    /// ログ出力結果
-    enum log-status {
-        /// 正常記録（または満杯時の最古上書き完了）
-        success,
-        /// トランスポートビジー（DMA転送中）
-        transporter-busy,
-    }
 }
 
 /// CSP 通信エンジン (co_csp) インターフェース
@@ -88,23 +70,8 @@ interface scheduler {
     trigger-idle: func();
 }
 
-/// システムロギング (runtime_logging.md、Tier 2) サブシステムインターフェース
-/// 辞書参照（24-bit offset + スカラー引数）によるゼロアロケーション・遅延出力
-interface logging {
-    use types.{log-level, log-status};
-
-    /// 辞書参照ログイベントをリングバッファに記録する
-    /// offset: ROM辞書内の24-bitオフセット
-    /// args: 最大4個のスカラー引数
-    log-event: func(level: log-level, offset: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) -> log-status;
-
-    /// 蓄積されたログブロックを物理トランスポートへ一括排出する（アイドル時フック連携）
-    flush: func() -> log-status;
-}
-
 /// COOS コアワールド
 world coos-kernel {
     export csp;
     export scheduler;
-    export logging;
 }

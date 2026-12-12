@@ -1,6 +1,6 @@
 # WASMローダ コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: concepts/loader_concept.py
+     concept: docs/components/tier2_runtime/concepts/loader_concept.py
      test: docs/qa/tier2_runtime/runtime_loader_test_spec.md
 -->
 
@@ -41,7 +41,7 @@ ROM 上の索引構築（ModuleView）も担当する。
   - **Native 遷移と Python 参照**: Native 実行は `current_block_index` と注釈プールの遷移先 index を直接使い、PC→block 検索表や JIT 用 Radix 表を持たない（index 遷移時は PC 一致を検証）。Python 参照実装は `Module.get_block()` で `block_storage` を使う。
 - **`control_map`**: Python 参照経路が使う疎な制御メタデータを保持する。Native 側は同じ遷移情報を [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の注釈プールから読む。
 
-スタック型検証の opcode 対応表は読み取り専用の固定表とする。WASM 原本コード・型・名前は借用参照とし、ローカル配置と定数はメタデータアリーナへ確保して実行時状態と分離する。 <!-- traceability: {ROMParsing} {META_BumpAllocator} -->
+命令幅・スタック効果復号の opcode 対応表は読み取り専用の固定表とする。WASM 原本コード・型・名前は借用参照とし、ローカル配置と定数はメタデータアリーナへ確保して実行時状態と分離する。 <!-- traceability: {ROMParsing} {META_BumpAllocator} -->
 
 ### 3.2 内部ブロック図
 <!-- traceability: {META_BumpAllocator} {Runtime_BumpAllocator} -->
@@ -129,7 +129,7 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| 検証成功フラグ | すべての形式・意味検証をパスしたか | ブール値 | - |
+| 検証成功フラグ | すべての軽量構造検証・境界検査・注釈構築をパスしたか | ブール値 | - |
 | 異常箇所特定 | 検証失敗時のバイナリ内オフセットと範囲 | データ範囲 | `BinaryStream` |
 
 ## 4. 動的モデル
@@ -156,7 +156,7 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 - **ランタイム所有アリーナへの 2 パス割り当て（`{Runtime_BumpAllocator}`）**: <!-- definition: {Runtime_BumpAllocator} --> 第 1 パスで各セクション件数を数え、第 2 パスで親ランタイムの `bump_allocator` から必要容量の `StaticVector` を確保して登録する。確保失敗時は開始時 watermark までロールバックし、成功したモジュールはランタイム破棄まで保持する。
 - **シンボル検索と衝突排除（`{GOTCHA-LOAD-01}`, `META_BinarySearch`）**: <!-- definition: {GOTCHA-LOAD-01} --> FNV-1a 32-bit ハッシュをキーに `export_storage` の `radix_binary_tree_view` を探索（$O(1) + O(\log n)$）し、ヒット後は ROM 上の元文字列と完全一致照合して衝突誤認を完全に防ぐ（最悪 $O(1) + O(\log n) + O(L)$）。
 - **インポート解決とファイル位置逆引き**: `resolve_imports` は同じハッシュ＋元文字列照合で依存関係を解決し、`lookup_by_file_offset` は `entity_offset_storage` からファイル位置に対応するエンティティを $O(1) + O(\log n)$ で特定する。
-- **メモリセクション検証**: 論理ページ数と `FB_CONF_MAX_WASM_PAGES` を照合する（ARMv8-M の物理配置は TBD）。
+- **メモリセクション検証**: 論理ページ数と `FB_CONF_MAX_WASM_PAGES` を照合する（ターゲット物理配置・RAM 上限は [`system_config.md`](docs/components/tier1_core/system_config.md) の STM32C562 構成で定める）。
 - **ランタイム単位のメモリ寿命（`OneRuntimeOneGuest`）**: モジュール単位のアンロードは提供せず、ランタイム破棄時にアリーナ全体を $O(1)$ で一括解放する。
 JIT の候補選択と命令別利得評価は Tier 3 の [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) が定める。Loader はコードと基本ブロックの範囲・制御対象だけを保持する。
 
@@ -165,7 +165,7 @@ JIT の候補選択と命令別利得評価は Tier 3 の [`jit_runtime.md`](doc
 ローダはロード時に各関数の命令ストリームを検証し、実行用メタデータ（制御対応表、基本ブロック範囲、注釈プール、`drop`/`select` 幅）を確定する。ここで $B$ はローカル宣言の直後から関数末尾の `end` までの命令バイト数である。
 
 - **入力・構文検証**: 命令と即値を復号し、対応する命令形式と最大制御ネスト深さ（`FB_CONF_MAX_NESTING_DEPTH` 以下）を検証する。
-- **オペランドスタック型検証**: 関数型・ローカル型・命令ごとの型整合性、最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、`drop`・`select` の幅、および分岐先のスタック復元情報を確定する。
+- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。
 - **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で65,535件以下の基本ブロック境界を確定する。
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 
@@ -232,7 +232,7 @@ flowchart TD
 
 ### 4.3 軽量検証スコープ
 <!-- traceability: {META_AccessDictionary} {META_ConfigurableSystem} -->
-以下の項目をロード時に検証する。これ以上の検証（型システムの完全検証、命令の妥当性検証等）は TODO(未決): WASM完全検証の要否評価 で検討。
+本ローダは、事前型検証済み（オフラインまたはビルド時ツールで `Module_ok` / `Func_ok` 検証済み）の WASM 入力を前提とする。そのためオンデバイスでの完全な静的型推論は行わず、以下の軽量検証（V1〜V6、部分集合復号 `{Wasm32Only}` / `{WasmFCSubset}`、LEB128・命令幅上界、容量上限チェック、および幅・深さ注釈構築）をロード時に実行する。
 
 | # | 検証項目 | 判定基準 | 失敗時 |
 | :--- | :--- | :--- | :--- |
@@ -241,7 +241,7 @@ flowchart TD
 | V3 | セクション境界 | 各セクションのsizeがバイナリ末尾を超えない | reject |
 | V4 | セクション順 | Customセクション以外はID昇順 | reject |
 | V5 | インポート/エクスポート型整合 | 型インデックスがTypeセクション範囲内 | reject |
-| V6 | 初期リニアメモリページ数 | 初期ページ数が`FB_CONF_MAX_WASM_PAGES`以下であること。ARMv8-Mの物理容量・配置はTBD | reject |
+| V6 | 初期リニアメモリページ数 | 初期ページ数が`FB_CONF_MAX_WASM_PAGES`以下であること（ターゲット物理容量・配置は[`system_config.md`](docs/components/tier1_core/system_config.md)で定める） | reject |
 
 ### 4.4 状態遷移図
 <!-- traceability: {META_AccessDictionary} {META_ConfigurableSystem} -->
@@ -401,10 +401,10 @@ sequenceDiagram
 - **未検証実行の禁止（`execution_requires_verification`）**: ローダ検証を通過していないモジュールはいかなる実行状態へも遷移しないこと。
 - **検証の有限確定性（`verification_always_settles`）**: 検証開始状態から有限ステップで必ず受理（`VERIFIED`）または拒否（`REJECTED`）へ到達すること。
 - **拒否時の完全ロールバック（`rejection_guarantees_memory_rollback`）**: 検証失敗時はバンプアロケータとロード状態を検証開始前の基準位置へ完全に巻き戻し、部分確保を残さないこと。
-- **部分集合復号と 1 パス型健全性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、およびスタック型検証の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
+- **部分集合復号と事前型検証入力に対する幅・深さ整合性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、および事前型検証済み入力に対する幅・深さ抽出の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) §3.2 を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
-未検証実行の禁止・有限確定性・拒否時完全ロールバックおよび構文・型規則の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
+未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

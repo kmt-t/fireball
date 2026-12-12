@@ -1,10 +1,10 @@
 # 協調型OS COOS コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      formal: experiments/model_checking/models/coos_channel_model.py
-     benchmark: benchmarks/direct_context_switch_bench.py
-     concept: concepts/coos_concept.py
-     wit: wit/coos_system_contract.wit
-     test: ../../qa/tier1_core/os_coos_test_spec.md
+     benchmark: docs/components/tier1_core/benchmarks/direct_context_switch_bench.py
+     concept: docs/components/tier1_core/concepts/coos_concept.py
+     wit: docs/components/tier1_core/wit/coos_system_contract.wit
+     test: docs/qa/tier1_core/os_coos_test_spec.md
 -->
 
 ## 1. コンセプト
@@ -174,7 +174,7 @@ COOS の動的スケジューリングおよび同期通信の基本アルゴリ
 | :--- | :--- | :--- | :--- | :--- |
 | **CSP Handoff** | `send`/`recv` 時に相手タスクが待機中 | スケジューラをバイパスして即座に相手タスクへ直接対称遷移 | ディスパッチオーバーヘッドの極小化 | |
 | **直接コンテキストスイッチ (Direct Context Switch)** | コルーチンの対称遷移 | コールスタックを消費せず相手タスクのコルーチンハンドルへ直接ジャンプ | 2KB極小スタックでのスタックオーバーフロー完全防止 | |
-| **割り込みウェイクアップ (Interrupt Wakeup)** | 外部イベント発生 | ISRは固定長ロックフリーFIFOへ汎用`interrupt-event`を投函し、保留中でなければ再スケジュール要求世代を進める。スケジューラが協調境界でドレインして待機タスクをREADY化し、対象タスクが世代を観測するまで要求を保持する | ISRクリティカルセクション極小化・mutex／スピンロック不使用（`GOTCHA-COOS-03`） {GOTCHA-COOS-03} <!-- definition: {GOTCHA-COOS-03} --> |
+| **割り込みウェイクアップ (Interrupt Wakeup)** | 外部イベント発生 | ISRは固定長ロックフリーFIFOへ汎用`interrupt-event`を投函し、保留中でなければ再スケジュール要求世代を進める。スケジューラが協調境界でドレインして待機タスクをREADY化し、対象タスクが世代を観測するまで要求を保持する | ISRクリティカルセクション極小化・mutex／スピンロック不使用（`GOTCHA-COOS-03`） | {GOTCHA-COOS-03} <!-- definition: {GOTCHA-COOS-03} --> |
 | **Idle Detection** | 全タスクがBLOCKEDかつイベントキュー空 | 登録済み `idle_hook` コールバック群を専用Idleタスクとして呼び出す（呼び出し先の内部状態・トリガー条件には関与しない） | CPU省電力化および低優先度保守タスクの安全実行 | |
 | **Memory Management** | タスク生成時 | コンパイル時固定プールから独立したメモリパーティションを切り出して貸与 | タスク間ヒープ干渉の物理排除 | |
 

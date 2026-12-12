@@ -5,7 +5,6 @@
      contract-only: true
      reference: docs/requires/requirement_list.md
      test: docs/qa/tier2_runtime/runtime_observability_test_spec.md
-     benchmark: docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md
 -->
 
 ## 1. コンセプト
@@ -13,31 +12,30 @@
 
 本契約は Runtime の意味上のイベントを C++ で記録し、停止点で Python へ渡す契約を定める。C++ と Python
 で同じイベント型やメモリ配置を共有せず、境界で明示的に変換する。Runtime Event Sink（`{RuntimeEventSink}`）は <!-- definition: {RuntimeEventSink} -->
-Guest Profiler 向けの関数・実行境界イベントだけを記録する。
+関数・ホスト呼出・実行方式などの意味上の境界イベントだけを記録する。
 
-この分割により、Interpreter と JIT のホットパスは C++ 内で完結させる。通常のイベント経路は
+この分割により、Interpreter や拡張実行系のホットパスは C++ 内で完結させる。通常のイベント経路は
 関数・ホスト呼出・実行方式の境界など意味上の境界だけを扱い、WASM 命令ごとのイベントを発行しない。
-JIT拡張のホットスポット履歴とカード状態はRuntime Event Sinkに含めず、Tier 3 JIT拡張の内部状態とする。
+基本ブロックごとのホットスポット履歴やキャッシュ更新状態などの実行拡張固有の状態は、Runtime Event Sink に含めない。
 
 イベント機能は Runtime の型構成で選び、イベント有効・無効の Runtime を同じ実行ファイル内に別々の
 インスタンスとして生成できるようにする。無効構成にはイベントシンク、計数状態、時計読出し、および
 イベント発行経路を持たせない。マクロやプロセス全体のビルド設定で有効・無効を切り替えない。
 
-Profiler は受け取ったデータを読み取るだけであり、実行状態を変更しない。Debugger の停止・再開・ステップ制御は独立した実行制御契約に置く。
+観測データの利用側は受け取ったデータを読み取るだけであり、実行状態を変更しない。停止・再開・ステップ制御は独立した実行制御契約に置く。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} {META_ContractImplSplit} -->
 
 本契約は Tier 2 Runtime が所有する観測契約である。C++ 内のイベント生成境界と Python へ公開する転送
-ABI を定める。集計ポリシーおよび表示は Tier 3 の Profiler が担い、Python 側イベント API は
-ホスト上の計測・診断ツールが利用する。
+ABI を定める。集計ポリシーおよび表示は上位の観測プラグインやホスト上の計測・診断ツールが担い、本契約はイベント記録と転送境界だけを提供する。
 
 | 項目 | 内容 |
 | :--- | :--- |
 | Tier | Tier 2 Runtime |
 | 役割 | C++ Runtime Event Sink と Python への転送 ABI の契約 |
-| 依存先 | Runtime の実行境界、Interpreter、JIT、Profiler |
-| 被依存側 | Guest Profiler、ホスト上の観測・診断ツール |
+| 依存先 | Tier 2 Runtime の実行境界（時計方針は静的構成で注入） |
+| 被依存側 | 観測プラグインおよびホスト上の観測・診断ツール |
 | 正本 | 本書 |
 
 ## 3. 静的モデル
@@ -49,17 +47,16 @@ ABI を定める。集計ポリシーおよび表示は Tier 3 の Profiler が�
 | :--- | :--- | :--- | :--- |
 | C++ Runtime Event Sink | 意味上の実行境界イベントを記録する | 固定幅レコードの固定長リング | C++ 内で記録し、Python を呼ばない |
 | C++/Python 転送 ABI | Runtime イベント履歴を出力する | Versioned little-endian batch | 停止点で呼び出し、バッファを保持しない |
-| Python イベント API | バッチを Profiler 用 Python 値へ変換する | Enum、dataclass、Protocol | C++ レコード配置を直接公開しない |
+| Python イベント API | バッチを消費側向け Python 値へ変換する | Enum、dataclass、Protocol | C++ レコード配置を直接公開しない |
 
 ```mermaid
 graph TD
-    Runtime[Runtime と C++ 実行器] -->|意味上の境界| CppEvents[C++ Runtime Event Sink]
-    CppEvents --> CppState[固定容量イベントリング]
-    CppState -->|safe point で一括出力| Bridge[Versioned Batch ABI]
-    Bridge --> Adapter[Python Adapter]
-    Adapter --> PythonAPI[Python Event API]
-    PythonAPI --> Profiler[Profiler / 診断ツール]
-    JITRuntime[Tier 3 JIT拡張] -->|内部の候補履歴・カード状態| JITCache[JIT cache]
+    Runtime["Runtime と C++ 実行器"] -->|意味上の境界| CppEvents["C++ Runtime Event Sink"]
+    CppEvents --> CppState["固定容量イベントリング"]
+    CppState -->|safe point で一括出力| Bridge["Versioned Batch ABI"]
+    Bridge --> Adapter["Python Adapter"]
+    Adapter --> PythonAPI["Python Event API"]
+    PythonAPI --> Consumer["観測コンシューマ / 診断ツール"]
 ```
 
 ### 3.2 C++ Runtime イベントレコード案
@@ -127,8 +124,8 @@ Runtime インスタンスと同じバイナリへ配置できる。したがっ
 
 ### 3.4 ホットスポット契約との分離
 
-Runtime Event Sink は Guest Profiler が必要とする粗粒度イベントだけを運ぶ。基本ブロックごとのPC履歴、
-ホットスポット分析、JITカード更新はこのリングへ記録しない。これらはTier 3 JIT拡張の内部処理であり、
+Runtime Event Sink は実行境界の粗粒度イベントだけを運ぶ。基本ブロックごとのPC履歴、
+ホットスポット分析、キャッシュカード更新はこのリングへ記録しない。これらは実行系拡張プラグインの内部処理であり、
 本書のイベント契約には含めない。
 
 ### 3.5 C++ と Python の型境界
@@ -278,7 +275,7 @@ Python の sink/consumer はイベントまたは集計レコードを受け取�
 
 - Runtime イベントレコードにはゲストメモリへのポインタを含めない。
 - バッチ ABI は長さ、バージョン、レコードサイズ、レコード数を検証し、範囲外の読取りを行わない。
-- Profiler と Python Adapter は観測データだけを受け取り、Debugger の実行制御契約を保持しない。
+- Profiler や Python Adapter 等の観測コンシューマは観測データだけを受け取り、実行制御契約を保持しない。
 - Runtime イベントリングは実行停止点で出力し、同じ Runtime の実行状態を同時に変更しない。
 
 ## 7. 形式検証・テスト仕様との対応
@@ -290,7 +287,7 @@ Runtimeイベントの意味、リング容量超過、バッチABIの境界検�
 | 不変条件 | 検証方法 | 状態 |
 | :--- | :--- | :--- |
 | 無効構成の除去 | 型構成と生成コードを比較し、無効構成にシンク状態とイベント発行経路がないことを確認する | 対応するC++ビルド検査 |
-| Runtime イベントの意味的一致 | Interpreter/JIT の同一入力で関数境界・終了理由・呼出相関を比較する | Runtimeイベントテスト |
+| Runtime イベントの意味的一致 | 同一入力における各実行器の関数境界・終了理由・呼出相関を比較する | Runtimeイベントテスト |
 | ABI 配置一致 | C++ `sizeof`/`alignof`/`offsetof` 検査と little-endian の固定バイト列照合を行う | ABIテスト |
 | バッチ境界安全性 | 不正version、record size、count、capacity、handleを入力し拒否を確認する | ABIテスト |
 | 欠落の可視性 | イベントリング満杯を注入し、累積欠落数を照合する | Runtimeイベントテスト |
@@ -302,24 +299,24 @@ Runtimeイベントの意味、リング容量超過、バッチABIの境界検�
 
 - C ABI はホスト側 Adapter との境界に限定し、組み込み Runtime は Python やホスト用 ABI に依存しない。
 - 時刻source、周波数、時計IDはRuntime構成で固定し、時刻なし構成は時計状態と読出しを持たない。
-- ホットスポット履歴とカード更新は、Tier 3 JIT拡張の責務であり、本契約の対象外とする。
-- Debugger の停止要求検出機構、ログ形式、通信 transport は本契約の対象外とする。
+- 基本ブロック単位のホットスポット履歴とキャッシュ更新状態は実行拡張プラグイン側の責務であり、本契約の対象外とする。
+- 停止要求検出機構、ログ形式、および物理通信トランスポートは本契約の対象外とする。
 
 ## 8. 設計判断と参考実装
 
-本契約の中心判断は、Guest Profiler が必要とする Runtime の粗粒度イベントだけを C++ の型付き Sink に
-記録し、停止点で一括 ABI 変換することである。ホットスポット履歴とカード更新はイベント Sink に混ぜず、
-Tier 3 JIT拡張が内部状態として所有する。
+本契約の中心判断は、観測プラグインが必要とする Runtime の粗粒度イベントだけを C++ の型付き Sink に
+記録し、停止点で一括 ABI 変換することである。ホットスポット履歴やキャッシュ更新状態はイベント Sink に混ぜず、
+実行拡張プラグイン側が内部状態として所有する。
 
 Runtime Event Sink の比較は「Sink 無効」「Sink 有効」の具象 Runtime を同じ実行ファイルへ生成する。
 同じ WASM 入力と反復数を用い、動的命令あたりの cycles、実行時間、イベント数、リング欠落数を記録する。
-プロファイラ UI や外部サンプリング器の実行時間は速度比較から分離し、ROM/RAM の増分も報告する。
+外部計測器やコンシューマの実行時間は速度比較から分離し、ROM/RAM の増分も報告する。
 
 以下の設計判断を本契約で固定する。
 
 1. Runtime Event Sink は単一 producer の固定長イベントリングを保持する。
 2. Sink 満杯時は最古イベントを上書きし、最新履歴を発行順に保持する。
-3. Runtime イベントは関数、JIT、ホスト呼出、yield、trap、debug の意味上の境界に限定する。
+3. Runtime イベントは関数、実行方式移行、ホスト呼出、yield、trap、debug の意味上の境界に限定する。
 4. C++ レコード 32 バイト、batch header 32 バイト、little-endian export ABI の初版レイアウト。
 5. イベント履歴は成功した export で消費し、容量不足時は状態を変えない。
 6. Event Sink 有効・無効の具象 Runtime を同一プログラムで生成できる。
@@ -330,4 +327,4 @@ Runtime Event Sink の比較は「Sink 無効」「Sink 有効」の具象 Runti
 - **背景**: 固定容量ではすべての履歴を保持できない。停止点に近い動作を調べるため、保持する履歴の範囲を選ぶ必要がある。
 - **選択肢**: 初期の履歴を残して新規イベントを捨てる方式と、最古を上書きして最新履歴を残す方式を比較する。
 - **結論**: 最古イベントを上書きする。欠落を許容し、累積件数を公開する。
-- **理由と影響**: 停止点に近い履歴を保持できる。過去の開始イベントや対応する終了イベントが失われる場合がある。欠落への対応は分析側の責務とし、Guest Profilerの処理は維持する。
+- **理由と影響**: 停止点に近い履歴を保持できる。過去の開始イベントや対応する終了イベントが失われる場合がある。欠落への対応は観測コンシューマ側の責務とし、記録側の処理は維持する。

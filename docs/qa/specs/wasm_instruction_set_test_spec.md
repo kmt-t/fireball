@@ -39,7 +39,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WASM-20 | `drop` | スタックに1値 | 実行 | `[t]->[]` | wasm_instruction_set.md (Parametric) |
 | TEST-WASM-21 | `select` | 条件+2値 | 実行 | `[t,t,i32]->[t]`、条件で選択 | wasm_instruction_set.md (Parametric) |
-| TEST-WASM-22 | 広幅値を含む混在operand stack上の`drop` | 周囲にi32値を残し、f32/i64/f64値を順に積む | 各値を`drop`してからi32演算・returnをInterpreterとJITで実行する | i64/f64はそれぞれ2 raw word分が除去され、下のi32値を壊さない。型混在やBasicBlock入口stackを理由にJIT全体を辞退しない | wasm_instruction_set.md (Parametric), pysim `` |
+| TEST-WASM-22 | 広幅値を含む混在operand stack上の`drop` | 周囲にi32値を残し、f32/i64/f64値を順に積む | 各値を`drop`してからi32演算・returnをInterpreterとJITで実行する | i64/f64はそれぞれ2 raw word分が除去され、下のi32値を壊さない。型混在やBasicBlock入口stackを理由にJIT全体を辞退しない | wasm_instruction_set.md (Parametric) |
 
 ### 変数アクセス
 
@@ -68,11 +68,11 @@
 | TEST-WASM-51 | `i32.eqz`/`eq`/`ne`/`lt_s`/`lt_u`(以降gt/le/ge含む全10種) | 2値または1値 | 実行 | 比較結果(0/1)を返す。符号付き/符号なしを区別する | wasm_instruction_set.md (Integer Arithmetic) |
 | TEST-WASM-52 | `i32.clz`/`ctz`/`popcnt` | 既知のビットパターン | 実行 | 正しいビットカウント | wasm_instruction_set.md (Integer Arithmetic) |
 | TEST-WASM-53 | `i32.add`/`sub`/`mul` | - | 実行 | 32bitラップアラウンド | wasm_instruction_set.md (Integer Arithmetic) |
-| TEST-WASM-54 | 整数除算・剰余のゼロ除算トラップ | i32/i64の`div_s`、`div_u`、`rem_s`、`rem_u`、除数0 | pysimとwasmtimeで同じ命令列を実行する | pysimは`INTEGER_DIVIDE_BY_ZERO`、wasmtimeは`INTEGER_DIVISION_BY_ZERO`を返す。pysimは成功結果を公開しない | |
+| TEST-WASM-54 | 整数除算・剰余のゼロ除算トラップ | i32/i64の`div_s`、`div_u`、`rem_s`、`rem_u`、除数0 | Fireballとwasmtimeで同じ命令列を実行する | Fireballは`INTEGER_DIVIDE_BY_ZERO`、wasmtimeは`INTEGER_DIVISION_BY_ZERO`を返す。Fireballは成功結果を公開しない | wasm_instruction_set.md (Integer Arithmetic) |
 | TEST-WASM-55 | `i32.and`/`or`/`xor`/`shl`/`shr_s`/`shr_u` | - | 実行 | ビット演算・シフトが正しい。i32のシフト量は下位5 bitだけを使う | wasm_instruction_set.md (Integer Arithmetic) |
 | TEST-WASM-56 | `i32.rotl`/`rotr` | - | 実行 | 左右循環シフトのWASM意味論に従う | wasm_instruction_set.md (Integer Arithmetic) |
-| TEST-WASM-57 | 符号付き整数除算のoverflow | i32/i64の最小値を-1で除算する | pysimとwasmtimeで同じ命令列を実行する | 両エンジンが`INTEGER_OVERFLOW`を返す。ゼロ除算と区別し、pysimは成功結果を公開しない | |
-| TEST-WASM-58 | NaNから整数への非飽和変換 | `i32.trunc_f64_s`の入力がNaNである | pysimとwasmtimeで同じ命令列を実行する | pysimは`INVALID_CONVERSION`、wasmtimeは`BAD_CONVERSION_TO_INTEGER`を返す。pysimは成功結果を公開しない | |
+| TEST-WASM-57 | 符号付き整数除算のoverflow | i32/i64の最小値を-1で除算する | Fireballとwasmtimeで同じ命令列を実行する | 両エンジンが`INTEGER_OVERFLOW`を返す。ゼロ除算と区別し、Fireballは成功結果を公開しない | wasm_instruction_set.md (Integer Arithmetic) |
+| TEST-WASM-58 | NaNから整数への非飽和変換 | `i32.trunc_f64_s`の入力がNaNである | Fireballとwasmtimeで同じ命令列を実行する | Fireballは`INVALID_CONVERSION`、wasmtimeは`BAD_CONVERSION_TO_INTEGER`を返す。Fireballは成功結果を公開しない | wasm_instruction_set.md (Integer Arithmetic) |
 
 ### 選択された`0xFC`命令 ({WasmFCSubset})
 <!-- traceability: {WasmFCSubset} -->
@@ -94,21 +94,21 @@
 
 - 仕様書に定義された各テストケース（不変条件・境界条件・エラー処理）の検証手順と期待結果を定義。
 
-### pysim差分試験の契約と観測
+### 差分試験の契約と観測
 
-| 仕様契約 | 実行関数 | 具体的な範囲とオラクル |
-| :--- | :--- | :--- |
-| TEST-WASM-52..TEST-WASM-54, TEST-WASM-56 | `` | 既存11入力を維持する。正常値とゼロ除算の具体理由をwasmtimeと比較する |
-| `TEST-WASM-54` | `` | 2整数幅×4除算・剰余形式の8組を全数実行する |
-| `TEST-WASM-57` | `` | i32/i64の2境界を実行する |
-| TEST-WASM-10, TEST-WASM-58 | `` | unreachableとNaN変換の2原因を区別する |
-| TEST-WASM-40, TEST-WASM-42, TEST-WASM-44 | `` | 1ページmemoryのload/store×4アドレスを全数実行する。65532は最終有効word、65533はword途中の越境、65536は先頭が境界外、0x7FFFFFFFは通常領域の上端である。全メモリbyteをwasmtimeと比較し、不正storeの部分更新を検出する |
-| 浮動小数点意味論 | ``、`` | f32の13入力、f64の8入力を維持する。符号付きゼロはbit pattern、NaNは分類で比較する |
-| TEST-WASM-12, TEST-WASM-13, TEST-WASM-30 | `` | Collatzの入力6、1、27の3例を維持し、最終値をwasmtimeと比較する |
+| 仕様契約 | 具体的な範囲とオラクル |
+| :--- | :--- |
+| TEST-WASM-52..TEST-WASM-54, TEST-WASM-56 | 既存11入力を維持する。正常値とゼロ除算の具体理由をwasmtimeと比較する |
+| `TEST-WASM-54` | 2整数幅×4除算・剰余形式の8組を全数実行する |
+| `TEST-WASM-57` | i32/i64の2境界を実行する |
+| TEST-WASM-10, TEST-WASM-58 | unreachableとNaN変換の2原因を区別する |
+| TEST-WASM-40, TEST-WASM-42, TEST-WASM-44 | 1ページmemoryのload/store×4アドレスを全数実行する。65532は最終有効word、65533はword途中の越境、65536は先頭が境界外、0x7FFFFFFFは通常領域の上端である。全メモリbyteをwasmtimeと比較し、不正storeの部分更新を検出する |
+| 浮動小数点意味論 | f32の13入力、f64の8入力を維持する。符号付きゼロはbit pattern、NaNは分類で比較する |
+| TEST-WASM-12, TEST-WASM-13, TEST-WASM-30 | Collatzの入力6、1、27の3例を維持し、最終値をwasmtimeと比較する |
 
 この差分試験は列挙した契約の部分検証である。表に紐付けたケース全体の網羅を主張しない。行・分岐カバレッジ率は受入れ条件に使わない。
 
-2026-10-01にLinux x64、Python 3.14.6で次のコマンドを実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
+2026-10-01にLinux x64環境で差分試験を実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
 
 試験プロセス内だけでゼロ除算の結果を変更する2変異を実行した。無関係な`AssertionError`への置換は、例外を成功扱いせずFAIL 1件となった。trap理由を`INTEGER_OVERFLOW`へ変更する変異は、期待した`INTEGER_DIVIDE_BY_ZERO`との不一致でFAIL 1件となった。製品ソースは変更していない。
 

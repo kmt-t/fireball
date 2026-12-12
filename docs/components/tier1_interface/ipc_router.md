@@ -232,15 +232,15 @@ flowchart TD
 本表をロール間通信許可の正本とする。全DENYの行・列も省略せず、各ロールの権限を明示する。ビルド時構成 `FB_CONF_ROUTER_ROLE_MATRIX` への反映は [`system_config.md`](docs/components/tier1_core/system_config.md) を参照する。HAL Roleはデバイス種別（`HAL_UART`, `HAL_STDOUT`, `HAL_GPIO`, `HAL_TIMER`, `HAL_I2C`, `HAL_SPI`）だけを表し、同種インスタンスはURIのインスタンスIDとサービスハンドルで区別する。
 
 | 送信元ロール (Sender) \ 送信先ロール (Target) | RUNTIME | CORE_SERVICE | HAL_UART | HAL_STDOUT | HAL_GPIO | HAL_TIMER | HAL_I2C | HAL_SPI | DEBUGGER |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **RUNTIME** | DENY | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | DENY |
 | **CORE_SERVICE** | DENY | DENY | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | DENY |
-| **HAL_UART** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
-| **HAL_STDOUT** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
-| **HAL_GPIO** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
-| **HAL_TIMER** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
-| **HAL_I2C** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
-| **HAL_SPI** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_UART** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_STDOUT** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_GPIO** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_TIMER** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_I2C** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
+| **HAL_SPI** | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY | DENY |
 | **DEBUGGER** | DENY | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | ALLOW | DENY |
 
 **全 DENY 行・列の意味**:

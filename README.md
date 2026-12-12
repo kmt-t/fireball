@@ -18,7 +18,7 @@ The architecture is organized into three tiers:
 
 ## Development Environment and Build
 
-Fireball uses standard CMake and Ninja build systems. C23 and C++23 code (using C++20 coroutine facilities, C++23 concepts, `constexpr`, and `[[clang::musttail]]`) is compiled with **Clang 17+**, with primary targets for Cortex-M33 (ARMv8-M Mainline with TrustZone and MPU), RISC-V/32, and host development environments (x86_64 / Linux).
+Fireball uses standard CMake and Ninja build systems. C23 and C++23 code (using C++20 coroutine facilities, C++23 concepts, `constexpr`, and `[[clang::musttail]]`) is compiled with **Clang 17+**, with primary targets for Cortex-M33 (ARMv8-M Mainline with MPU; TrustZone optional depending on target MCU), RISC-V/32, and host development environments (x86_64 / Linux).
 
 > [!IMPORTANT]
 > **Clang is strictly required**. Fireball's interpreter dispatch and execution engine rely on `[[clang::musttail]]` for zero-stack overhead direct tail calls. GCC and MSVC are not supported.
@@ -33,7 +33,7 @@ You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and ve
   - CMake (3.25+)
   - Ninja
 - **Python Runtime & Package Management**:
-  - Use CPython 3.14.x for the repository `.venv`; [`uv`](https://github.com/astral-sh/uv) manages the environment. PyPy is not configured as a supported runtime.
+  - Use CPython 3.13.x (`>=3.13,<3.14` in [pyproject.toml](pyproject.toml), pinned in [.python-version](.python-version) for benchmark profiler tool compatibility) for the repository `.venv`; [`uv`](https://github.com/astral-sh/uv) manages the environment. PyPy is not configured as a supported runtime.
 - **Python Dependencies**:
   Install the repository development dependency group from [pyproject.toml](pyproject.toml):
   ```bash

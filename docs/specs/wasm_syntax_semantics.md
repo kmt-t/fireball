@@ -48,16 +48,18 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 
 型付け規則と健全性不変条件の正本は、wasm-1.0 の [`6-typing.spectec`](third_party/wasm-spec/specification/wasm-1.0/6-typing.spectec)、[`9-module.spectec`](third_party/wasm-spec/specification/wasm-1.0/9-module.spectec)、[`B-soundness.spectec`](third_party/wasm-spec/specification/wasm-1.0/B-soundness.spectec)、および wasm-2.0 の [`6-typing.spectec`](third_party/wasm-spec/specification/wasm-2.0/6-typing.spectec) である。
 
+ターゲット MCU 上の軽量ローダは事前型検証済み WASM 入力（オフラインまたはホスト側検証済み）を前提とし、オンデバイスでの完全な多相型推論は行わない。一方で、形式意味論としては型健全性述語 `Func_ok` / `Module_ok` の成立を前件に置き、ターゲット実行系の安全性と整合させる。
+
 ### 3.1 検証対象の主張（型付け・健全性）
 
-1. **主張 T1（スタック型検査の決定性と高さ・値幅確定）**: 制御構造と命令列は型規則 `Instr_ok` / `Instrs_ok` に従い決定可能である。到達不能区間を除き、すべての命令境界および分岐先におけるオペランドスタック高さと各値語幅（1 語または 2 語）はロード時に一意に確定する。
+1. **主張 T1（スタック幅・深さ確定と型整合前提）**: 型規則 `Instr_ok` / `Instrs_ok` を満たす入力において、すべての命令境界および分岐先のオペランドスタック高さと各値語幅（1 語または 2 語）は一意に確定する。オンデバイスローダは語幅・深さ追跡により `entry_stack_words`、`stack_base_words`、`result_words`、および容量上限（`FB_CONF_MAX_VALUE_STACK` / `FB_CONF_MAX_NESTING_DEPTH`）を確定・検査する。
 2. **主張 T2（モジュール索引閉包と定数式制約）**: 型索引、関数索引、ローカル・グローバル索引、要素・データ定義の参照先はすべて定義域内にある。グローバルやデータオフセットの初期化式は `Expr_ok_const`（`const` と `global.get` のみ）に従う。
 3. **主張 T3（型健全性: Progress と Preservation）**: 健全性述語 `Config_ok` を満たす実行構成は、最終値列または `TRAP` に到達しているか、必ず次の実行状態へ 1 ステップ簡約できる（Progress）。簡約後の状態も結果型を保ち、ストアは単調拡張関係 `Extend_store` を満たす（Preservation）。
-4. **主張 T4（未検証実行の禁止と拒否時ロールバック）**: ローダ検証を通過していないモジュールはいかなる実行状態にも入らない。検証失敗時は、バンプアロケータとランタイム状態をロード開始前の基準位置へ完全に巻き戻し、部分確保を残さない。
+4. **主張 T4（未検証実行の禁止と拒否時ロールバック）**: ローダ軽量検証（構造・部分集合・容量・注釈構築）を通過していないモジュールはいかなる実行状態にも入らない。検証失敗時は、バンプアロケータとランタイム状態をロード開始前の基準位置へ完全に巻き戻し、部分確保を残さない。
 
 ### 3.2 導出に必要な定理（Lean 4 対象）
 
-- **1 パス・スタック型検証の健全性**: ローダのスタック抽象解釈と多相スタック処理（`unreachable`・`br`・`br_table`・`return` 後）が、SpecTec の `Func_ok` / `Expr_ok` を満たす入力のみを通過させること。さらにブロック境界ごとの `entry_stack_words` を正確に算出すること。
+- **事前型整合入力に対する幅・深さ抽出の健全性**: `Func_ok` / `Expr_ok` を満たす部分集合入力に対し、ローダの軽量 1 パス走査が正確な `entry_stack_words`、`drop`/`select` 幅、分岐復元語数、および注釈レコードを算出すること。
 - **部分集合命令群の Progress および Preservation**: Fireball 対象 AST 上で、型付けられた実行構成が型不一致やスタック欠損による未定義停止を起こさず、値型およびストア整合性を保存すること。
 - **検証失敗時ロールバック完全性**: 任意の失敗点におけるアリーナ巻き戻し後、有効モジュール集合および利用可能メモリ残量がロード直前と完全に一致すること。
 

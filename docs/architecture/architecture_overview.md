@@ -47,6 +47,7 @@ flowchart LR
     logging["runtime_logging"]
     jit_abi["jit_abi"]
     interpreter["interpreter"]
+    annotations["interpreter_annotations"]
   end
   subgraph T3P["Tier 3 Plugins"]
     jit_compiler["jit_compiler"]
@@ -72,6 +73,7 @@ flowchart LR
   memory --> config
   loader --> containers
   loader --> memory
+  loader --> annotations
   vmmio --> memory
   vmmio --> config
   hal --> ipc
@@ -94,9 +96,11 @@ flowchart LR
   interpreter --> vsoc
   interpreter --> loader
   interpreter --> vmmio
+  interpreter --> annotations
   jit_runtime --> interpreter
   jit_runtime --> jit_compiler
   jit_compiler --> interpreter
+  jit_compiler --> annotations
   jit_compiler --> jit_abi
   jit_compiler --> memory
   jit_runtime --> jit_abi

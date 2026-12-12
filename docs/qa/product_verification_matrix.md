@@ -30,6 +30,7 @@
 | Tier 2 Runtime | `hal_dispatch` | N/A（WIT/ディスパッチ契約） | N/A（並行・活性領域外；WIT とテスト仕様で検証） | `hal_dispatch_test_spec.md` | contract_only |
 | Tier 2 Runtime | `jit_abi` | N/A（ABI 契約） | N/A（ABI の実レイアウトテストで検証） | N/A（ABI配置の検査条件は`jit_abi.md`を正本とする） | contract_only |
 | Tier 2 Runtime | `interpreter` | `interpreter_concept.py`, `indirect_call_concept.py`, `bulk_memory_concept.py` | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
+| Tier 2 Runtime | `interpreter_annotations` | N/A（共有注釈レイアウト契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `runtime_loader_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_loader` | `loader_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_logging` | `logging_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_logging_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_memory` | `runtime_memory_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
@@ -56,6 +57,7 @@
 | :--- | :--- |
 | Tier 1 Core | [os_coos.md](docs/components/tier1_core/os_coos.md) |
 | Tier 1 Core | [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) |
+| Tier 1 Core | [printk.md](docs/components/tier1_core/printk.md) |
 | Tier 1 Core | [system_config.md](docs/components/tier1_core/system_config.md) |
 | Tier 1 Core | [system_containers.md](docs/components/tier1_core/system_containers.md) |
 | Tier 3 Platform | [interface_wit.md](docs/components/tier3_platform/interface_wit.md) |

@@ -1,7 +1,7 @@
 # プラットフォーム物理ドライバ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
 <!-- evidence:
      formal: experiments/model_checking/models/interrupt_boundary_model.py
-     concept: concepts/platform_driver_concept.py
+     concept: docs/components/tier3_platform/concepts/platform_driver_concept.py
      test: docs/qa/tier3_platform/platform_driver_test_spec.md
 -->
 
@@ -37,6 +37,10 @@ WASIの結線設定は標準出力とログだけを対象とする。WASI Previ
 タイマーやUARTのURIをWASI結線へ追加してはならない。
 
 Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、`DebuggerSink`契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。
+
+#### 対象ターゲット前提（STM32C562 / NUCLEO-C562RE・Renode）
+
+先行ターゲットは `NUCLEO-C562RE`（STM32C562RE）および Renode（`nucleo_c562re`）である。標準の物理シリアル出力には `USART2`（STLINK-V3EC VCP、`PA2`/`PA3`）を用いる。単調時刻取得は SysTick / 32-bit 汎用タイマー（144 MHz 基準）を用いる。メモリ保護は Arm MPU（最大 8 領域、TrustZone 非依存）を想定する。物理ペリフェラルの実レジスタ結線は STM32C562 / Renode 実装時に確定する。
 
 ## 3. 静的モデル
 

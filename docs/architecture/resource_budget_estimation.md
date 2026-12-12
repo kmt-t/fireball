@@ -6,9 +6,9 @@
 <!-- traceability: {Resource_Estimation_Model} {Size_20KSLOC} {GLOBAL_StrictMemoryLimit} {ConsolidatedHeap} {ROMParsing} {META_ZeroCostAbstraction} -->
 本書は、組み込み実装のROM / RAM予算とソース規模を見積もる方法を定める。容量条件の正本は [`requirement_list.md`](docs/requires/requirement_list.md) とする。
 
-最小構成はCortex-M33 / RAM 32KB / ROM 96KB、想定構成はCortex-M33 / RAM 64KB / ROM 128KBとする。最小構成の静的合計21KBと物理RAM 32KBの適合を確認する。容量計算では21KBを21,504バイト、32KBを32,768バイト、96KBを98,304バイト、128KBを131,072バイトとして扱う。
+最小構成はCortex-M33 / RAM 32KB / ROM 96KB、想定構成はCortex-M33 / RAM 64KB / ROM 128KBとする。最小構成の静的合計21KBと物理RAM 32KBの適合を確認する。容量計算では21KBを21,504バイト、32KBを32,768バイト、96KBを98,304バイト、128KBを131,072バイトとして扱う。リファレンスボードは STM32C562（`NUCLEO-C562RE`、144 MHz、SRAM 128KB / Flash 512KB、TrustZoneなし・MPU 8領域）とする。Renode（`nucleo_c562re`）および実機のリンカマップで上記予算への適合性を評価する。
 
-見積もりは対象ABI、ボード構成、同時実行数、メモリ配置、リンカmapを固定して行う。参照実装やホスト計測の値から、組み込み対象の適合を推定しない。
+見積もりは対象ABI、ボード構成、同時実行数、メモリ配置、リンカmapを固定して行う。参照実装やホスト計測の値から、組み込み対象の適合を推定しない。初期評価は非 JIT コア（COOS・IPC・メモリ・vSoC・軽量ローダ・vMMIO・Interpreter/RPN）の単独構成を優先し、JIT 領域は Tier 3 JIT 拡張有効時の増分評価として分離する。
 
 ## 2. 計測方法と計上範囲
 
@@ -19,10 +19,10 @@
 
 | 領域 | 計上の基準 |
 | :--- | :--- |
-| WASM解析metadata | 入力内の型、関数、import/export、global、table、block等の要素数と対象ABI上のrecordサイズ |
+| WASM解析metadata | 入力内の型、関数、import/export、global、table、block、注釈プール等の要素数と対象ABI上のrecordサイズ |
 | インスタンス状態 | 実体のglobal、table、linear memory、および初期化時に必要な領域 |
 | 実行metadata | module、function、block、index、execution context、call frameの個数と対象ABI上のサイズ |
-| JIT領域 | 管理状態、profile情報、trace cache、共通コード、コンパイル一時領域、実行領域をそれぞれ一度計上 |
+| JIT領域（拡張時のみ） | 管理状態、profile情報、trace cache、共通コード、コンパイル一時領域、実行領域をそれぞれ一度計上 |
 | OS・driver領域 | TCB、IPC、共有heap、driver、logger、debugger、native stack、interrupt stackの構成別容量 |
 
 全体RAMは、同時に生存する各所有領域の合計と共有領域から求める。WASMの論理linear memoryと、その内容を置く物理領域の容量を分ける。ROM上の入力を直接参照する場合は解析metadataだけをRAMに計上し、書込み可能領域や初期化後の実体は設計された配置先へ計上する。
@@ -30,25 +30,25 @@
 ## 3. ランタイムメモリの計上
 
 <!-- traceability: {Resource_Estimation_Model} {Runtime_BumpAllocator} {JIT_MultiBuffer_Cache} {GLOBAL_StrictMemoryLimit} -->
-各入力について、Interpreter単独、JIT有効、最大同時実行数の各構成を個別に評価する。正常系と失敗系の両方で、割当て、rollback、再利用、退役後の解放を確認する。評価結果は入力、対象ABI、構成値、最大使用量、反復条件とともに記録する。
+各入力について、Interpreter単独（非 JIT コア先行構成）、JIT有効（拡張構成）、最大同時実行数の各構成を個別に評価する。正常系と失敗系の両方で、割当て、rollback、再利用、退役後の解放を確認する。評価結果は入力、対象ABI、構成値、最大使用量、反復条件とともに記録する。
 
 アリーナの使用量には、確保したrecordとalignment paddingを含める。解放後に予約量が縮まらない領域は、同じ実行期間で到達する最大offsetを使用量とする。JITが要求する実行領域はアリーナと分け、要求サイズとアラインメントを一度だけ加える。構造体内部の領域を構造体全体に重ねて足さない。
 
 ## 4. 対象実装の配置で確定する領域
 
 <!-- traceability: {Resource_Estimation_Model} {ConsolidatedHeap} {GLOBAL_StrictMemoryLimit} {ROMParsing} -->
-全体RAMは、各ランタイムの予約量、linear memory、JIT領域、OS・driver専有領域、および共有領域の合計とする。対象実装では次の項目を確定する。
+全体RAMは、各ランタイムの予約量、linear memory、JIT拡張領域（有効時のみ）、OS・driver専有領域、および共有領域の合計とする。STM32C562（ARMv8-M / TrustZone なし）および Renode 構成では次の項目を確定する。
 
-- ARMv8-Mの管理構造体、ポインタ幅、アラインメント、静的容量を計上する。
-- JIT実行領域の保護方式とMPU境界による空きを計上する。
-- コンパイル時stackを同時に生存する実行時領域へ加える。
+- Cortex-M33（FPv5-SP-D16）の管理構造体、ポインタ幅、アラインメント、静的容量を計上する。
+- MPU 8 領域の境界アラインメントとパディングによる空きを計上する（JIT 有効時は実行領域の保護境界を追加計上する）。
+- 非 JIT コア構成では JIT コードキャッシュ・コンパイル時スタックを除外し、JIT 拡張構成ではコンパイル時 stack を同時に生存する実行時領域へ加える。
 - TCB、IPC、共有heap、driver、logger、debuggerを構成ごとに計上する。
 - Native機械stack、OS stack、割込みstackの各上限を計上する。
-- WASMバイナリをROMから参照する場合、そのバイト列をROM側へ計上する。
+- WASMバイナリをROM（Flash）から参照する場合、そのバイト列をROM側へ計上する。
 
-最終的な予約容量は、対象入力、同時実行数、設定容量、対象ABIに基づいて決める。最小構成のRAM容量を超える構成を採用しない。対象board、ARMv8-M ABI、JIT命令生成、メモリ保護方式、linker配置が未確定の間は容量適合を確定しない。
+最終的な予約容量は、対象入力、同時実行数、設定容量、対象ABIに基づいて決める。最小構成の評価基準（RAM 32KB / ROM 96KB）を超える非 JIT コア基本構成を採用しない。NUCLEO-C562RE / Renode 向けリンカ配置と実ビルド map の計測が完了するまで、実機適合は未判定とする。
 
-## 5. JITコンパイル時のRAM
+## 5. JITコンパイル時のRAM（拡張構成のみ）
 
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {JIT_AssemblyStencilCodegen} {JIT_RuntimeAPI} -->
 コンパイル時のpeak RAMには、生成code、decode staging、operation view、定数record、stack model、再配置情報、および呼出し階層のstack frameを含める。compile中に同時に生存する領域をcall graphとlifetimeから特定し、別段階の一時領域を同時使用として誤算しない。
@@ -60,7 +60,7 @@
 ## 6. ROM容量とWASM入力
 
 <!-- traceability: {Resource_Estimation_Model} {ROMParsing} {JIT_AssemblyStencilCodegen} -->
-ROM上限は最小構成で98,304バイト、想定構成で131,072バイトとする。ROM使用量にはfirmwareのcode、read-only data、初期値付きdataのload image、常駐WASM入力、その他の固定資産を含める。複数のWASM moduleをROMへ置く場合は、同時に配置する全入力byte lengthを加える。
+評価上のROM上限は最小構成で98,304バイト、想定構成で131,072バイトとする（STM32C562 物理 Flash は 512 KB）。ROM使用量にはfirmwareのcode、read-only data、初期値付きdataのload image、常駐WASM入力、その他の固定資産を含める。複数のWASM moduleをROMへ置く場合は、同時に配置する全入力byte lengthを加える。
 
 RAMの`.bss`、実行時に生成するcode、debug情報、再配置情報などはROM load imageとの重複を避け、対象linker mapの各sectionに従って分類する。対象CPUのlinker mapがないhost用機械語サイズを、組み込みROM容量へ換算しない。
 
@@ -76,7 +76,7 @@ SLOCは空行、コメント、docstringを除いた製品コード行数とす�
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {Size_20KSLOC} {ROMParsing} -->
 最小構成では、要件に定める静的合計21,504バイトとRAM 32,768バイトの関係を確認する。差分は名目上の余裕であり、未計上領域を含む実行時空き容量の確定値ではない。
 
-適合判定には、構成別の静的領域、同時生存するworkspace、linear memory、JIT領域、各種stack、driver、IPC、ROM load imageを重複なく計上する。ROM/RAM両方について、対象ABIと実buildのlinker mapを保存する。すべての要素を含む測定が完了するまで、ARMv8-Mの適合は未判定とする。
+適合判定には、構成別の静的領域、同時生存するworkspace、linear memory、JIT領域（拡張時）、各種stack、driver、IPC、ROM load imageを重複なく計上する。ROM/RAM両方について、STM32C562 / Renode 向け実ビルドのリンカマップを保存する。すべての要素を含む測定が完了するまで、STM32C562 適合は未判定とする。
 
 ## 9. Interpreter BasicBlock index metadata
 

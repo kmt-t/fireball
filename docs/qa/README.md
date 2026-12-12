@@ -8,7 +8,6 @@
 
 | 資料 | 内容 |
 | :--- | :--- |
-| [architecture_review_report.md](docs/qa/architecture_review_report.md) | アーキテクチャと設計資料のレビュー結果 |
 | [integration_test_scenarios.md](docs/qa/integration_test_scenarios.md) | コンポーネント間の結合受入シナリオ |
 | [product_verification_matrix.md](docs/qa/product_verification_matrix.md) | 製品仕様、コンセプト、形式モデル、テスト仕様の対応マトリクス |
 | [wasm_core_mvp_test_results.md](docs/qa/wasm_core_mvp_test_results.md) | 選定したWASM Core Spec試験の結果 |

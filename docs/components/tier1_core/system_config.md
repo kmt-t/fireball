@@ -45,7 +45,7 @@ graph TD
 | `FB_CONF_SUBSYS_HEAP_SIZE` | IPCルータ・HAL・ログバッファ用静的プールサイズ | 対象構成で定義 | |
 | `FB_CONF_INTERP_OPSTACK_SIZE` | オペランドスタックの総容量。最大 `2 × FB_CONF_MAX_VALUE_STACK` wordを確保する | `8 × FB_CONF_MAX_VALUE_STACK` bytes (`512`) | |
 | `FB_CONF_INTERP_LOCALSTACK_SIZE` | ローカル値領域の総容量 | `512` bytes (`128` word × `4` bytes) | |
-| `FB_CONF_RUNTIME_BUMP_ARENA_BYTES` | PySimのRuntime所有バンプアリーナ容量。ターゲットRAM予算には算入しない | `131072` (PySimのみ) | |
+| `FB_CONF_RUNTIME_BUMP_ARENA_BYTES` | 参照検証環境のランタイム所有バンプアリーナ容量。ターゲットRAM予算には算入しない | `131072` (ターゲット対象外) | |
 | `FB_CONF_MAX_GUEST_VMS` | 同時にロード可能なゲストVMの最大数 | `1` | |
 | `FB_CONF_SHM_SIZE` | ゼロコピーIPCで使用する静的共有メモリの総バイト数（カーネル用プールの内数） | 対象構成で定義 | |
 | `FB_CONF_MAX_SHM_PAGES` | FC=14で予約する仮想アドレススロット数。物理SHMバイト予算とは独立 | 対象構成で定義 | |
@@ -53,9 +53,17 @@ graph TD
 
 `FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各要素が表す物理配置と、各プールを要求上限内へ収める具体的な割当式は対象構成で定義する。
 
-##### ARMv8-M 物理構成（TBD）
+##### 対象ターゲット物理構成（STM32C562 / NUCLEO-C562RE・Renode）
 
-ARMv8-Mの対象ボード、SRAM/ROM/周辺アドレス、メモリ保護方式、領域数・属性・配置、JITコードキャッシュの物理配置と実装時の資源使用量はTBDとする。要求のRAM/ROM容量条件は [`requirement_list.md`](docs/requires/requirement_list.md) に従う。
+本項目は [`requirement_list.md`](docs/requires/requirement_list.md) が定める最小構成予算（RAM 32KB / ROM 96KB）の達成を前提としつつ、先行実装・検証ターゲットである **STM32C562 (`NUCLEO-C562RE`)** および **Renode** 仮想ボード向けの物理前提を定める。
+
+| 項目 | 仕様・前提 | 備考 |
+| :--- | :--- | :--- |
+| CPU / 動作周波数 | Arm Cortex-M33（DSP 拡張・単精度 FPU `FPv5-SP-D16`）、最大 144 MHz | SYSCLK 144 MHz 前提、8 KB ICACHE 有効 |
+| 物理メモリ容量 | Flash 512 KB（Dual-Bank ECC）、内蔵 SRAM 128 KB | 最小評価予算（RAM 32KB / ROM 96KB）の枠内で設計する |
+| メモリ保護・隔離 | Arm MPU（最大 8 領域）＋特権/非特権モード分離 | **TrustZone（GTZC）非搭載**のため、MPU 境界で領域隔離を行う |
+| シミュレーション / 診断出力 | Renode（`nucleo_c562re`）および `USART2`（STLINK-V3EC VCP） | 物理リンカ配置とアドレス定数はビルド構成で確定する |
+| 拡張実行（JIT）配置 | 非 JIT コア確立後の拡張対象 | 3 面コードキャッシュや ARMv8-M 向け配置は未確定（JIT 拡張時に確定） |
 
 #### 3.3.2 IPCルータ
 <!-- traceability: {META_ConfigurableSystem} {IPC_ZeroCopy} {RoleBasedAccessControl} {WIT_Common_Types} -->
@@ -77,29 +85,31 @@ ARMv8-Mの対象ボード、SRAM/ROM/周辺アドレス、メモリ保護方式�
 | `FB_CONF_HAL_BUFFER_SIZE` | デバイス通信用バッファの最大サイズ (Bytes) | `256` | |
 | `FB_CONF_HAL_MAX_BUFFERS` | デバイス通信用バッファの最大数 | `4` | |
 
-#### 3.3.4 vSoC / vMMIO
+#### 3.3.4 vSoC / vMMIO（および任意の JIT 拡張定数）
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {vMMIO_Isolation} {META_ConfigurableSystem} {META_RestrictedPhysicalAccess} {META_FlatMapIndexed} {GLOBAL_StaticScalability} -->
+非 JIT コア構成では vSoC / vMMIO および `FB_CONF_INTERPRETER_YIELD_THRESHOLD` のみを使用し、`FB_CONF_JIT_*` は Tier 3 JIT プラグインを結線する拡張構成でのみ参照する。
+
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
 | `FB_CONF_WASM_PAGE_SIZE` | WASM標準論理ページサイズ | `65536` | |
 | `FB_CONF_MAX_WASM_PAGES` | 初期WASMリニアメモリに許可する最大ページ数 | 対象構成で定義 | |
-| `FB_CONF_JIT_CACHE_PAGE_SIZE` | x64参照構成で使用するJITコード領域のページ単位 | `4096` (x64参照構成) | |
-| `FB_CONF_JIT_COMMON_CODE_SIZE` | 相対ジャンプ等の非エビクション共通コード領域 | `2048` | |
-| `FB_CONF_JIT_BANK_SIZE` | 各エビクション対象バンクのサイズ | `2048` | |
-| `FB_CONF_JIT_CACHE_SIZE` | 連続JIT領域 | `8192` | |
-| `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数 | `3` | `jit_runtime.md` |
-| `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数 | `24` (x64参照構成) | |
-| `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数 | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`、x64参照構成) | |
-| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 単一キャッシュバンクの最大被チェインエントリ数 | `32` | `jit_runtime.md` |
-| `FB_CONF_JIT_INBOUND_BUCKET_COUNT` | 常駐traceの後続PCを索引する被チェイン逆引き表のバケット数 | `64` | |
-| `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 traceに含める最大WASM命令数 | `64` (x64参照構成) | |
-| `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数 | `1536` (x64参照構成) | |
-| `FB_CONF_JIT_X64_TRACE_HEADER_BYTES` | x64 trace blobの固定headerサイズ | `32` (x64参照構成) | |
-| `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数 | `3` (x64参照構成) | |
-| `FB_CONF_JIT_CARD_SHIFT` | JITカードテーブルのビットシフト数（関数ごと、4バイト単位 = 2） | `2` | |
-| `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | Interpreterが協調yieldするまでに取得するLOOP後方分岐数。C++ Interpreter単独とHybrid JITに適用する。100 MHz STM32 Cortex-M33で約300 µs（30,000サイクル / 約469サイクル/後方分岐）を狙う初期値であり、実機・実ワークロードで校正する | `64` | |
-| `FB_CONF_JIT_AGING_STEP_UNITS` | 3面キャッシュのローテーション1回ごとに処理する関数更新表の非ゼロバイト数（1バイト = 8関数）。0は aging を行わない構成を表す。 | `2` | |
-| `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` | 3面キャッシュのローテーション1回ごとに走査する関数更新表のバイト数の上限（値が0のバイトも数える） | `8` | |
+| `FB_CONF_JIT_CACHE_PAGE_SIZE` | x64参照構成で使用するJITコード領域のページ単位（JIT拡張時のみ） | `4096` (x64参照構成) | |
+| `FB_CONF_JIT_COMMON_CODE_SIZE` | 相対ジャンプ等の非エビクション共通コード領域（JIT拡張時のみ） | `2048` | |
+| `FB_CONF_JIT_BANK_SIZE` | 各エビクション対象バンクのサイズ（JIT拡張時のみ） | `2048` | |
+| `FB_CONF_JIT_CACHE_SIZE` | 連続JIT領域（JIT拡張時のみ） | `8192` | |
+| `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数（JIT拡張時のみ） | `3` | `jit_runtime.md` |
+| `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数（JIT拡張時のみ） | `24` (x64参照構成) | |
+| `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数（JIT拡張時のみ） | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`、x64参照構成) | |
+| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 単一キャッシュバンクの最大被チェインエントリ数（JIT拡張時のみ） | `32` | `jit_runtime.md` |
+| `FB_CONF_JIT_INBOUND_BUCKET_COUNT` | 常駐traceの後続PCを索引する被チェイン逆引き表のバケット数（JIT拡張時のみ） | `64` | |
+| `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 traceに含める最大WASM命令数（JIT拡張時のみ） | `64` (x64参照構成) | |
+| `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` (x64参照構成) | |
+| `FB_CONF_JIT_X64_TRACE_HEADER_BYTES` | x64 trace blobの固定headerサイズ（JIT拡張時のみ） | `32` (x64参照構成) | |
+| `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` (x64参照構成) | |
+| `FB_CONF_JIT_CARD_SHIFT` | JITカードテーブルのビットシフト数（関数ごと、4バイト単位 = 2、JIT拡張時のみ） | `2` | |
+| `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | Interpreterが協調yieldするまでに取得するLOOP後方分岐数。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
+| `FB_CONF_JIT_AGING_STEP_UNITS` | 3面キャッシュのローテーション1回ごとに処理する関数更新表の非ゼロバイト数（1バイト = 8関数、JIT拡張時のみ）。0は aging を行わない構成を表す。 | `2` | |
+| `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` | 3面キャッシュのローテーション1回ごとに走査する関数更新表のバイト数の上限（値が0のバイトも数える、JIT拡張時のみ） | `8` | |
 
 | `FB_CONF_GUEST_RAM_BASE` | ゲストRAMの開始アドレス（64KB境界配置） | `0x00000000` | |
 | `FB_CONF_GUEST_RAM_SIZE` | vMMIO Stage 1アドレス窓の境界判定サイズ。WASMリニアメモリのページ数とは別の設定である | 対象構成で定義 | |
@@ -165,7 +175,7 @@ assert FB_CONF_MAX_TASKS <= 254, "FB_CONF_MAX_TASKS must be <= 254"
 
 #### 3.3.9 WASMローダー・Interpreter
 <!-- traceability: {META_ConfigurableSystem} {Wasm32Only} -->
-WASMモジュールの件数上限とInterpreterの固定容量上限を定める。表の値はPySimの`config.py`とLoader概念コードの現行値であり、対応する仕様の上限として扱う。`FB_CONF_RUNTIME_BUMP_ARENA_BYTES`はPySim固有の計測用容量であり、ターゲットRAM予算やネイティブ構成値を定めない。
+WASMモジュールの件数上限とInterpreterの固定容量上限を定める。表の値はLoader概念コードの基準値であり、対応する仕様の上限として扱う。`FB_CONF_RUNTIME_BUMP_ARENA_BYTES`は参照検証環境固有の容量であり、ターゲットRAM予算やネイティブ構成値を定めない。
 
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |

@@ -133,10 +133,8 @@ LLM監査はローカルとクラウドのどちらのバックエンドでも�
 <code>{VERIFY_LLM}</code> の義務は <code>llm-judge</code> で記録付きで履行する。詳細なオプションは [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。
 OpenRouter 経由の `cloud` (`perplexity/pplx-decider-v1.3:free`) は `--backend cloud` で選択する。`cloud` を使う場合は `OPENROUTER_API_KEY` を設定する。モデルと埋め込みAPIの設定・利用方法は [spec-integrator の仕様書](spec-integrator/docs/specification.md) と[リファレンス](spec-integrator/README.md)を参照する。
 
-LLM監査はユーザーから明示的な指示がある場合だけ実行する。
-
 ```bash
-# OPENROUTER_API_KEY を設定したシェルで実行する
+# ローカル埋め込み生成モデルを準備する場合
 ollama pull qwen3-embedding
 ```
 
@@ -163,7 +161,7 @@ QA runnerは親の最適化フラグを子へ伝播し、タイムアウトを�
 作業branchの証跡をmainから復元できない場合は、mainでも明示監査が必要となる。
 有料監査の更新は、手動workflowの`run_llm_audit`を明示指定して実行する。
 その実行にはrepository secretの`OPENROUTER_API_KEY`が必要である。
-Jevでriskと記録付きjudgeを全件実行し、文書ゲート合格後に証跡を保存する。
+ジョブでriskと記録付きjudgeを全件実行し、文書ゲート合格後に証跡を保存する。
 
 コミット前は変更ファイルと直接関連する検証を実行する。
 コマンドの終了コードに加え、対象範囲、実行モード、失敗・skip・タイムアウトを確認する。

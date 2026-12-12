@@ -157,8 +157,8 @@ warmではS/Pの対象エントリを保持できるVPNを選び、実際のキ�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VSOC-60 | リニアメモリ間のCPU copy | 両範囲が有効で非重複 | 大小・アラインメントの異なるcopyを実guestで実行する | CPU memmoveで全バイトが一致し、vDMA callbackを呼ばない | `{WasmFCSubset}`, `` |
-| TEST-VSOC-61 | 重複・同一・ゼロ長copy | 有効なリニアメモリ端点 | 両方向の重複、同一範囲、ゼロ長を実行する | 独立した入力snapshotから導いた全メモリと一致し、vDMAを起動しない | `{WasmFCSubset}`, `` |
+| TEST-VSOC-60 | リニアメモリ間のCPU copy | 両範囲が有効で非重複 | 大小・アラインメントの異なるcopyを実guestで実行する | CPU memmoveで全バイトが一致し、vDMA callbackを呼ばない | `{WasmFCSubset}` |
+| TEST-VSOC-61 | 重複・同一・ゼロ長copy | 有効なリニアメモリ端点 | 両方向の重複、同一範囲、ゼロ長を実行する | 独立した入力snapshotから導いた全メモリと一致し、vDMAを起動しない | `{WasmFCSubset}` |
 | TEST-VSOC-62 | DMA完了前のguest再開禁止 | 非同期転送を伴う対象と操作を選び、境界double等で完了を保留できる。別のREADYタスクを用意する | 両入口で転送後にguest進捗markerとloadを置き、保留・完了後のguestとTCBの状態を観測する | pending中は次WASM命令へ進まず、既存COOS待機へ戻る。別READYタスクが実行される。転送完了とCPU可視性の確認後に成功復帰する。pending中の転送先不変や外部応答の無条件な有限完了は要求しない | `{VDMA}`, TEST-SYS-22 |
 | TEST-VSOC-63 | 開始後失敗の成功誤認防止 | 転送対象が開始後失敗とその結果を定義する | 実対象または外部境界doubleから失敗を返し、両入口の結果と成功markerを確認する | 定義された失敗を返し、成功markerを実行しない。専用importはエラー分岐へ進める。部分転送のロールバックやタイムアウトによる停止・再利用を仮定しない | `{VDMA}` |
 | TEST-VSOC-64 | 両端の全範囲検査と拒否時の保存 | sourceかdestinationの一方を範囲外にし、他方を有効にする | 両入口で、末尾一致・1byte越え・実容量越え・ページ越え・u32桁あふれを試す | 有効範囲だけ転送する。不正範囲は開始前に入口別の失敗を返す。全バック領域、所有者、マッピングを保存し、同じ有効領域を再利用できる | `{MemoryBoundaryCheck}`, `runtime_vmmio.md` |
@@ -217,7 +217,7 @@ guest用の結果記録領域とmarkerは転送領域から分離する。
 | 開始受理を成功と扱う、可視性確認を省く、開始後失敗を成功へ変換する | TEST-VSOC-62、TEST-VSOC-63、TEST-VSOC-65。guest進捗または直後loadが契約に違反する |
 | 拒否要求が先行転送を破壊する、ISRでタスクを直接READY化する | 適用対象のTEST-VSOC-66、TEST-VSOC-73。先行状態または協調境界前の状態が変化する |
 
-最初に、現行pysimの同期対象で64、67〜72と生成試験を実装する。
+最初に、同期対象で64、67〜72と生成試験を実装する。
 TEST-VSOC-60、TEST-VSOC-61には、現在の生成範囲外にある実メモリ末尾の固定例を補う。
 32構成の正常転送と両端の拒否を、実guestの両入口から検査する。
 62、63、66、73は、外部転送サービスのモックへ接続して検査する。
@@ -281,20 +281,20 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-IDLE-01 | scheduler idle時のJIT候補一括コンパイル | 3関数を登録し、最初の2つをHOTにしてコンパイル待ちへ積む | yield後にSystem schedulerをidleまで実行する | 待ち列が空になり、先に登録した2 traceがLIFO順でコンパイルされ、両カードが`COMPILED`となりtraceが常駐する | `test_vsoc.py::test_idle_01_jit_batch_compilation_on_idle` |
-| TEST-TIER-02 | Interpreter warm-up後のJIT trace実行 | 反復するfactorial loopを含むWASM関数 | 関数を実行し、結果、Interpreter/JIT実行数、loopカードとtrace常駐を確認する | 結果は120、Interpreter stepは3以上、JIT invocationは2となり、loopカードは`COMPILED`でtraceが常駐する | `test_vsoc.py::test_tier_02_interpreter_to_jit_trace_transition` |
-| TEST-TIER-03 | 前方brの連結と分岐trace間のInterpreter CPS遷移 | 入れ子blockと複数のbranchを持つ関数、事前に常駐させたtrace | Interpreterから関数を実行し、chain有無、結果、JIT invocation、Interpreter stepを確認する | 前方brを持つsource traceは常駐のsuccessorへchainされ、結果は160、JIT invocationは2以上、Interpreter stepは0となる | `test_vsoc.py::test_tier_03_branch_transitions_use_interpreter_cps` |
+| TEST-IDLE-01 | scheduler idle時のJIT候補一括コンパイル | 3関数を登録し、最初の2つをHOTにしてコンパイル待ちへ積む | yield後にSystem schedulerをidleまで実行する | 待ち列が空になり、先に登録した2 traceがLIFO順でコンパイルされ、両カードが`COMPILED`となりtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
+| TEST-TIER-02 | Interpreter warm-up後のJIT trace実行 | 反復するfactorial loopを含むWASM関数 | 関数を実行し、結果、Interpreter/JIT実行数、loopカードとtrace常駐を確認する | 結果は120、Interpreter stepは3以上、JIT invocationは2となり、loopカードは`COMPILED`でtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
+| TEST-TIER-03 | 前方brの連結と分岐trace間のInterpreter CPS遷移 | 入れ子blockと複数のbranchを持つ関数、事前に常駐させたtrace | Interpreterから関数を実行し、chain有無、結果、JIT invocation、Interpreter stepを確認する | 前方brを持つsource traceは常駐のsuccessorへchainされ、結果は160、JIT invocationは2以上、Interpreter stepは0となる | `runtime_vsoc.md`・`jit_runtime.md` |
 
 ## 3. テスト検証実績と網羅状況
 
 ### 同期copy経路の確認範囲
 
-| 実行入口 | 実際に観測する条件 | 設計との対応と限界 |
-| :--- | :--- | :--- |
-| `` | 実NativeInterpreter・既存COOS経路。offset 0〜192、長さ0〜64のHypothesisと重複・同一・非重複・ゼロ長の固定例。全65536byteと独立snapshotを比較し、vDMA呼出し0を確認する | TEST-VSOC-60、TEST-VSOC-61。実メモリ末尾、vMMIO端点、非同期対象を含まない |
-| `` | 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
-| `` | ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、PTEとownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
-| `` | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
+| 実際に観測する条件 | 設計との対応と限界 |
+| :--- | :--- |
+| 実NativeInterpreter・既存COOS経路。offset 0〜192、長さ0〜64のHypothesisと重複・同一・非重複・ゼロ長の固定例。全65536byteと独立snapshotを比較し、vDMA呼出し0を確認する | TEST-VSOC-60、TEST-VSOC-61。実メモリ末尾、vMMIO端点、非同期対象を含まない |
+| 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
+| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、PTEとownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
+| 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
 
 ### vDMA転送の検証
 <!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->
@@ -308,17 +308,17 @@ bulkの拒否は同じRuntimeEngineの既存実行境界で構造化trapを直�
 HALのunmap後も保存を検査する際は、試験の信頼された観測側から固定スロットのbyteをコピーする。
 guestの借用ビューをunmap越しに保持しない。
 
-| 対象契約 | 実行入口と条件 | 直接観測する状態と限界 |
-| :--- | :--- | :--- |
-| TEST-VSOC-60、TEST-VSOC-61 | `` | 既存の生成範囲に、65536byteメモリの最後の1byte、末尾同士のゼロ長、32768byteの重複copyを固定例で加えた。全byteとvDMA呼出し0を検査する |
-| `TEST-VSOC-67、TEST-SYS-20` | ``のN01〜N32 | 両入口とL/D/S/Pの全32構成で、成功結果、直後guest load、marker、全バック領域を照合する。7因子の有効672構成に現れる165水準対を含む。実機cacheの証拠にはしない |
-| TEST-VSOC-67、TEST-VSOC-72 | ``の両入口 | guestの非整列32bit store/load、実SharedBlockのbyte、SHMからguestへのDMAが同じ実体を使うことを照合する |
-| `TEST-VSOC-64` | ``の88条件、両端不正の32構成、``の4条件 | 元と先を別々に検査する。末尾一致と有効隣接PTEから始まる要求は成功する。実容量越え、単一要求のページ越え、u32桁あふれは拒否し、全状態を保存する。拒否後に同じ端点種別を再利用する |
-| `TEST-VSOC-68、TEST-SYS-21` | ``の24条件、``の18条件 | PASSTHROUGHの方向別read/write許可をcold/warmで検査する。実DYNAMICとSHMの非所有者を、元と先、両入口で拒否する。SHMはTLB充填後も検査する。所有者からの再転送は成功する。bulkはゼロ長でも同じゲートを検査する |
-| `TEST-VSOC-69` | `` | 手動SHMマッピングとPASSTHROUGHが同じ物理RAMを指す。仮想順と物理順の逆転、同一範囲、前後重複を、転送前byte列から導く物理配列全体と比較する。専用importの重複保証へ拡大しない |
-| TEST-VSOC-70、TEST-VSOC-71 | ``の20条件、ゼロ長の12条件 | 元と先でFC=12、予約FC、未マップD/S/Pを拒否する。全byteと制御レジスタを保存する。有効L/D/S/Pのゼロ長とリニア末尾は成功し、末尾+1はtrapとなる |
-| `TEST-VSOC-72` | `` | 必須のunmap→拒否→map→転送を含む履歴を生成する。各操作後のbyte、PTE、所有者を独立した状態と比較する。冗長なmap/unmapは発行しない |
-| `TEST-VSOC-72` | ``の両入口 | 実SharedBlockのrelease→grant→claimを使う。TLB充填後の旧マッピングを撤去し、旧所有者を拒否する。データ保存と新所有者からの転送を照合する。所有権を失ったSharedBlockのビューは使わない |
+| 対象契約 | 直接観測する状態と限界 |
+| :--- | :--- |
+| TEST-VSOC-60、TEST-VSOC-61 | 既存の生成範囲に、65536byteメモリの最後の1byte、末尾同士のゼロ長、32768byteの重複copyを固定例で加えた。全byteとvDMA呼出し0を検査する |
+| `TEST-VSOC-67、TEST-SYS-20` | 両入口とL/D/S/Pの全32構成（N01〜N32）で、成功結果、直後guest load、marker、全バック領域を照合する。7因子の有効672構成に現れる165水準対を含む。実機cacheの証拠にはしない |
+| TEST-VSOC-67、TEST-VSOC-72 | guestの非整列32bit store/load、実SharedBlockのbyte、SHMからguestへのDMAが同じ実体を使うことを照合する |
+| `TEST-VSOC-64` | 元と先を別々に検査する（境界・両端不正）。末尾一致と有効隣接PTEから始まる要求は成功する。実容量越え、単一要求のページ越え、u32桁あふれは拒否し、全状態を保存する。拒否後に同じ端点種別を再利用する |
+| `TEST-VSOC-68、TEST-SYS-21` | PASSTHROUGHの方向別read/write許可をcold/warmで検査する。実DYNAMICとSHMの非所有者を、元と先、両入口で拒否する。SHMはTLB充填後も検査する。所有者からの再転送は成功する。bulkはゼロ長でも同じゲートを検査する |
+| `TEST-VSOC-69` | 手動SHMマッピングとPASSTHROUGHが同じ物理RAMを指す。仮想順と物理順の逆転、同一範囲、前後重複を、転送前byte列から導く物理配列全体と比較する。専用importの重複保証へ拡大しない |
+| TEST-VSOC-70、TEST-VSOC-71 | 元と先でFC=12、予約FC、未マップD/S/Pを拒否する。全byteと制御レジスタを保存する。有効L/D/S/Pのゼロ長とリニア末尾は成功し、末尾+1はtrapとなる |
+| `TEST-VSOC-72` | 必須のunmap→拒否→map→転送を含む履歴を生成する。各操作後のbyte、PTE、所有者を独立した状態と比較する。冗長なmap/unmapは発行しない |
+| `TEST-VSOC-72` | 実SharedBlockのrelease→grant→claimを使う。TLB充填後の旧マッピングを撤去し、旧所有者を拒否する。データ保存と新所有者からの転送を照合する。所有権を失ったSharedBlockのビューは使わない |
 
 Hypothesisは任意byte列の転送を64例、物理aliasを48例、境界拒否と再利用を48例、DYNAMIC履歴を32例まで生成する。
 本実行ではそれぞれ64、48、48、32例が成功した。
@@ -328,13 +328,12 @@ aliasには3つの固定例も置く。
 失敗時は縮小入力と再現用blobを表示する。
 有限探索から、全byte列と全履歴の網羅を主張しない。
 
-Linux x86-64・CPython 3.14.6で次を実行した。
-
 結果は240件成功、失敗0件、skip 0件である。
-隔離したPythonプロセスで、転送元と先の取り違え、末尾1byteの転送漏れ、read/write許可ゲートの欠落を個別に注入した。
+隔離環境で、転送元と先の取り違え、末尾1byteの転送漏れ、read/write許可ゲートの欠落を個別に注入した。
 3種類とも対応する状態・拒否assertが失敗した。
 製品ファイルは変異検査で変更していない。
 関連9ファイルの回帰428件も成功した。
+
 ### 外部vDMAサービスのモックによる検証
 <!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
 
@@ -345,12 +344,12 @@ COOSの待機登録、割り込みFIFO、配送、TCB、別READYタスクは実�
 モックが持つ待機アダプタは、既存COOSを使ってデバイス役タスクを進め、同じnative呼出しスタックへ復帰する。
 製品のSystem転送サービス、実ドライバ、cache操作の実装をこのモックで検証したとは扱わない。
 
-| 対象契約 | 実行入口と因子 | 独立した期待値と実観測 |
-| :--- | :--- | :--- |
-| TEST-VSOC-62、TEST-VSOC-65、TEST-VSOC-73、TEST-SYS-22 | ``の36条件 | 両入口、転送先D/S/P、coherent/noncoherentモデル、即時完了または0/7回の保留を使う。保留中のguest全byteとTCBを照合し、デバイス役のREADYタスクが進む。部分転送を許し、成功markerとloadは可視化後だけ実行する |
-| TEST-VSOC-62、TEST-VSOC-65、TEST-VSOC-73 | `` | 長さ4〜32のbyte列、0〜24回の保留、入口、転送先、可視性モデルを生成する。各保留・進捗・通知・可視化時点で、範囲外を含む全byteを比較する。無条件の有限完了は主張しない |
-| `TEST-VSOC-63` | ``の24条件 | 両入口、D/S/P、即時/遅延、開始後0/3byte更新を使う。専用importはモックが定めるIOを返す。bulkはその結果をWASM trapへ変換する。部分byteを保存し、成功markerを実行しない。ロールバックを要求しない |
-| `TEST-VSOC-66` | ``の6条件 | 先行するモック転送の部分byteとengine状態を保存する。占有時のAGAINはこのモック対象だけの契約である。拒否時の全状態を保存し、明示的な停止確認後に同じ端点で有効転送を行う |
+| 対象契約 | 独立した期待値と実観測 |
+| :--- | :--- |
+| TEST-VSOC-62、TEST-VSOC-65、TEST-VSOC-73、TEST-SYS-22 | 両入口、転送先D/S/P、coherent/noncoherentモデル、即時完了または0/7回の保留（36条件）を使う。保留中のguest全byteとTCBを照合し、デバイス役のREADYタスクが進む。部分転送を許し、成功markerとloadは可視化後だけ実行する |
+| TEST-VSOC-62、TEST-VSOC-65、TEST-VSOC-73 | 長さ4〜32のbyte列、0〜24回の保留、入口、転送先、可視性モデルを生成する。各保留・進捗・通知・可視化時点で、範囲外を含む全byteを比較する。無条件の有限完了は主張しない |
+| `TEST-VSOC-63` | 両入口、D/S/P、即時/遅延、開始後0/3byte更新（24条件）を使う。専用importはモックが定めるIOを返す。bulkはその結果をWASM trapへ変換する。部分byteを保存し、成功markerを実行しない。ロールバックを要求しない |
+| `TEST-VSOC-66` | 先行するモック転送の部分byteとengine状態を保存する（6条件）。占有時のAGAINはこのモック対象だけの契約である。拒否時の全状態を保存し、明示的な停止確認後に同じ端点で有効転送を行う |
 
 遅延モデルは異なる待機キーの通知を先に投函する。
 その通知では対象guestを起床しない。
@@ -366,26 +365,24 @@ clean、barrier、invalidateの手順は外部サービスモックの入力条�
 製品側の操作順序も、下位のデバイス・cache境界をモックで置換して検査できる。
 特定CPUのcache命令と物理バスの効果は、別の適合確認とする。
 
-同じLinux x86-64・CPython 3.14.6で、前項と同じスイート実行コマンドを使った。
 固定例66件と生成試験1件を含む。結果は307件成功、失敗0件、skip 0件、所要時間1.72秒である。
 生成試験は32例が成功した。
 内部例数をpytest収集件数へ加算しない。
 関連9ファイルの回帰488件も成功した。
-実Gatewayでの失敗結果の成功化、実SchedulerでのISR即時配送、実guest loadでの誤った読出し値を隔離プロセスで注入した。
+実Gatewayでの失敗結果の成功化、実SchedulerでのISR即時配送、実guest loadでの誤った読出し値を隔離環境で注入した。
 3種類すべてを検出した。
-実行コマンドは前掲のvSoCスイートと同じである。
 
 ### 実行対応
 
-| 要求・契約 | 実行入口 | 直接観測する状態 |
-| :--- | :--- | :--- |
-| `TEST-VSOC-10` | ``、`` | 実NativeInterpreterとSystem.run_guestを使う。しきい値1/3/7の各COOS境界でguestの進捗とREADY状態を照合し、同じ呼出しの結果10を得る |
-| `TEST-VSOC-52` | `` | 実host callによる登録・解除の保留、割り込み待機、scheduler配送、System.dispatch_current_interruptでの反映を照合する |
-| `TEST-VSOC-53` | `` | root/category/deviceの順序に加え、固定5ワードの原因レコードを各段で照合する |
-| `TEST-VSOC-55` | `` | 実HAL TimerのpollableとWASI03p poll、実native dispatcherを使う。poll時の登録表・guestメモリ保存と、vIRQ時のHAL処理件数保存を照合する |
-| JITのidle結線 | `` | Systemのscheduler idleからLIFO compile順、キュー空、カードとcache登録を照合する。コンパイラだけは既知結果を返す境界doubleとする |
-| `TEST-LOG-06` | `` | 実idle hookによる全ログ出力とリング空を照合する |
-| Interpreter/JIT・COOS・Loggingの結合 | `` | 実WASMの全12回の値通知、初期再スケジュールとLOOPしきい値での全handoff、実JIT到達、cache登録、idle後の全6ログを照合する |
+| 要求・契約 | 直接観測する状態 |
+| :--- | :--- |
+| `TEST-VSOC-10` | 実NativeInterpreterとSystem.run_guestを使う。しきい値1/3/7の各COOS境界でguestの進捗とREADY状態を照合し、同じ呼出しの結果10を得る |
+| `TEST-VSOC-52` | 実host callによる登録・解除の保留、割り込み待機、scheduler配送、System.dispatch_current_interruptでの反映を照合する |
+| `TEST-VSOC-53` | root/category/deviceの順序に加え、固定5ワードの原因レコードを各段で照合する |
+| `TEST-VSOC-55` | 実HAL TimerのpollableとWASI03p poll、実native dispatcherを使う。poll時の登録表・guestメモリ保存と、vIRQ時のHAL処理件数保存を照合する |
+| JITのidle結線 | Systemのscheduler idleからLIFO compile順、キュー空、カードとcache登録を照合する。コンパイラだけは既知結果を返す境界doubleとする |
+| `TEST-LOG-06` | 実idle hookによる全ログ出力とリング空を照合する |
+| Interpreter/JIT・COOS・Loggingの結合 | 実WASMの全12回の値通知、初期再スケジュールとLOOPしきい値での全handoff、実JIT到達、cache登録、idle後の全6ログを照合する |
 
 LoaderとDebuggerの補助統合ケースには、実際に観測する操作と限定したケースIDを記載する。
 補助driverでの実行を、通常Interpreterの命令粒度変更や全native ABIの証拠へ読み替えない。

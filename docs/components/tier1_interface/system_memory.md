@@ -235,7 +235,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-共有ブロックの二重所有禁止・抽象総予算超過禁止・所有権移譲またはロールバック完了の不変条件は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明し、具体的な境界検査は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
+共有ブロックの二重所有禁止・抽象総予算超過禁止・所有権移譲またはロールバック完了の不変条件は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。具体的な境界検査は、[`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
 
 ## 8. 設計判断と参考実装
 

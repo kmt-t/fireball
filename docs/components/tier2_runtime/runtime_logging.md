@@ -259,7 +259,7 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 - **非ブロッキング記録・有限フラッシュ・割り込み優先（`non_blocking_log_event`, `idle_hook_eventual_flush`, `interrupt_preempts_flush_promptly`）**: `log_event` は待機せず返り、アイドル時に必ずフラッシュが進行し、割り込み保留時は次バッチ前に速やかに譲ること。
 
 ### 7.2 検証モデルと反証可能性
-上記 7 性質のうち辞書境界復号・レコード長整合・短書込み破棄計数・Base64 分割出力の構造契約は本番 C23/C++23 コード実装前に Lean 4 で検証し、具体的なバイト列は TEST-LOG-15, TEST-LOG-16 で検査する。
+上記 7 性質のうち辞書境界復号・レコード長整合・短書込み破棄計数・Base64 分割出力の構造契約は、本番 C23/C++23 コード実装前に Lean 4 で検証する。具体的なバイト列は TEST-LOG-15, TEST-LOG-16 で検査する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

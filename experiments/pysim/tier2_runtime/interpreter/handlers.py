@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import operator
 import struct
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
@@ -226,6 +227,415 @@ _HandlerFn = Callable[
     ["ExecutionContext", UInt32Pointer, NativeValueStack],
     _HandlerResult,
 ]
+_IntUnaryOp = Callable[[int], int]
+_IntBinaryOp = Callable[[int, int], int]
+_IntBinaryPred = Callable[[int, int], bool]
+_FloatUnaryOp = Callable[[float], float]
+_FloatBinaryOp = Callable[[float, float], float]
+_FloatBinaryPred = Callable[[float, float], bool]
+_StackIntPop = Callable[[NativeValueStack], int]
+_StackFloatPop = Callable[[NativeValueStack], float]
+
+
+def _pop_i32(values: NativeValueStack) -> int:
+    return values.pop_i32()
+
+
+def _pop_u32(values: NativeValueStack) -> int:
+    return _to_u32(values.pop_back())
+
+
+def _pop_i64(values: NativeValueStack) -> int:
+    return values.pop_i64()
+
+
+def _pop_u64(values: NativeValueStack) -> int:
+    return _to_u64(values.pop_i64())
+
+
+def _pop_f32(values: NativeValueStack) -> float:
+    return values.pop_f32()
+
+
+def _pop_f64(values: NativeValueStack) -> float:
+    return values.pop_f64()
+
+
+def _i32_shl(a: int, b: int) -> int:
+    return _to_u32(a) << (_to_u32(b) & 31)
+
+
+def _i32_shr_s(a: int, b: int) -> int:
+    return _to_i32(a) >> (_to_u32(b) & 31)
+
+
+def _i32_shr_u(a: int, b: int) -> int:
+    return _to_u32(a) >> (_to_u32(b) & 31)
+
+
+def _i32_rotl(a: int, b: int) -> int:
+    n = _to_u32(b) & 31
+    v = _to_u32(a)
+    return ((v << n) | (v >> (32 - n))) & I32_MASK if n else v
+
+
+def _i32_rotr(a: int, b: int) -> int:
+    n = _to_u32(b) & 31
+    v = _to_u32(a)
+    return ((v >> n) | (v << (32 - n))) & I32_MASK if n else v
+
+
+def _i64_shl(a: int, b: int) -> int:
+    return (a << (b % 64)) & I64_MASK
+
+
+def _i64_shr_s(a: int, b: int) -> int:
+    return _to_i64(a) >> (b % 64)
+
+
+def _i64_shr_u(a: int, b: int) -> int:
+    return _to_u64(a) >> (b % 64)
+
+
+def _i64_rotl(a: int, b: int) -> int:
+    shift = b % 64
+    v = _to_u64(a)
+    return ((v << shift) | (v >> (64 - shift))) & I64_MASK if shift else v
+
+
+def _i64_rotr(a: int, b: int) -> int:
+    shift = b % 64
+    v = _to_u64(a)
+    return ((v >> shift) | (v << (64 - shift))) & I64_MASK if shift else v
+
+
+def _wasm_ceil(a: float) -> float:
+    return _wasm_integral_round(a, "ceil")
+
+
+def _wasm_floor(a: float) -> float:
+    return _wasm_integral_round(a, "floor")
+
+
+def _wasm_trunc(a: float) -> float:
+    return _wasm_integral_round(a, "trunc")
+
+
+def _wasm_sqrt(a: float) -> float:
+    return math.sqrt(a) if a >= 0 else float("nan")
+
+
+def _f64_min(a: float, b: float) -> float:
+    if math.isnan(a) or math.isnan(b):
+        return float("nan")
+    if a == b == 0.0:
+        return -0.0 if math.copysign(1.0, a) < 0 or math.copysign(1.0, b) < 0 else 0.0
+    return min(a, b)
+
+
+def _f64_max(a: float, b: float) -> float:
+    if math.isnan(a) or math.isnan(b):
+        return float("nan")
+    if a == b == 0.0:
+        return 0.0 if math.copysign(1.0, a) > 0 or math.copysign(1.0, b) > 0 else -0.0
+    return max(a, b)
+
+
+def _make_i32_load_handler(width: int, signed: bool) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        env = frame.env
+        mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
+        addr = _to_u32(frame.values.pop_back()) + mem_offset
+        if addr & 0x8000_0000:
+            value, trap = _vmmio_load(env, addr, width, signed=signed)
+            if trap is not None:
+                return trap
+            pushed = frame.values.push_back(value)
+            assert pushed
+        else:
+            if env.memory is None or addr + width > len(env.memory):
+                return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
+            frame.values.push_back(
+                int.from_bytes(env.memory[addr : addr + width], "little", signed=signed)
+            )
+        ctx.ip = next_ip
+        return None
+
+    return _handler
+
+
+def _make_i32_store_handler(width: int, mask: int) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        env = frame.env
+        mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
+        value = frame.values.pop_back() & mask
+        addr = _to_u32(frame.values.pop_back()) + mem_offset
+        raw_val = value.to_bytes(width, "little")
+        if addr & 0x8000_0000:
+            trap = _vmmio_store(env, addr, raw_val)
+            if trap is not None:
+                return trap
+        else:
+            if env.memory is None or addr + width > len(env.memory):
+                return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
+            env.memory[addr : addr + width] = raw_val
+        ctx.ip = next_ip
+        return None
+
+    return _handler
+
+
+def _make_i64_load_narrow_handler(width: int, signed: bool) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        env = frame.env
+        offset, next_ip = _read_memarg(frame.code, instruction_ip)
+        addr = _to_u32(frame.values.pop_back()) + offset
+        if addr & 0x8000_0000:
+            val, trap = _vmmio_load(env, addr, width, signed=signed)
+            if trap is not None:
+                return trap
+        else:
+            if env.memory is None or addr + width > len(env.memory):
+                return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
+            val = int.from_bytes(env.memory[addr : addr + width], "little", signed=signed)
+        pushed = frame.values.push_i64(_to_i64(val))
+        assert pushed
+        ctx.ip = next_ip
+        return None
+
+    return _handler
+
+
+def _make_i64_store_narrow_handler(width: int) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        env = frame.env
+        offset, next_ip = _read_memarg(frame.code, instruction_ip)
+        val = frame.values.pop_i64()
+        assert val is not None
+        addr = _to_u32(frame.values.pop_back()) + offset
+        raw_val = (int(val) & I64_MASK).to_bytes(8, "little")[:width]
+        if addr & 0x8000_0000:
+            trap = _vmmio_store(env, addr, raw_val)
+            if trap is not None:
+                return trap
+        else:
+            if env.memory is None or addr + width > len(env.memory):
+                return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
+            env.memory[addr : addr + width] = raw_val
+        ctx.ip = next_ip
+        return None
+
+    return _handler
+
+
+def _make_i32_cmp_handler(coerce: _IntUnaryOp, pred: _IntBinaryPred) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b = frame.values.pop_back()
+        a = frame.values.pop_back()
+        frame.values.push_back(1 if pred(coerce(a), coerce(b)) else 0)
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i32_binop_handler(op: _IntBinaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b = frame.values.pop_back()
+        a = frame.values.pop_back()
+        frame.values.push_back(_to_i32(op(a, b)))
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i32_extend_s_handler(mask: int, sign_bit: int, bias: int) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        value = _to_u32(frame.values.pop_back()) & mask
+        pushed = frame.values.push_back(_to_i32(value - bias if value & sign_bit else value))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i64_cmp_handler(coerce: _IntUnaryOp, pred: _IntBinaryPred) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_i64(), frame.values.pop_i64()
+        assert b is not None and a is not None
+        frame.values.push_back(1 if pred(coerce(a), coerce(b)) else 0)
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i64_binop_handler(op: _IntBinaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_i64(), frame.values.pop_i64()
+        assert b is not None and a is not None
+        pushed = frame.values.push_i64(_to_i64(op(a, b)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i64_extend_s_handler(mask: int, sign_bit: int, bias: int) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        raw_value = frame.values.pop_i64()
+        assert raw_value is not None
+        value = _to_u64(raw_value) & mask
+        pushed = frame.values.push_i64(_to_i64(value - bias if value & sign_bit else value))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f32_cmp_handler(pred: _FloatBinaryPred) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_f32(), frame.values.pop_f32()
+        assert b is not None and a is not None
+        frame.values.push_back(1 if pred(a, b) else 0)
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f32_unop_handler(op: _FloatUnaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        a = frame.values.pop_f32()
+        pushed = frame.values.push_f32(_to_f32(op(a)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f32_binop_handler(op: _FloatBinaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_f32(), frame.values.pop_f32()
+        assert b is not None and a is not None
+        pushed = frame.values.push_f32(_to_f32(op(a, b)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f64_cmp_handler(pred: _FloatBinaryPred) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_f64(), frame.values.pop_f64()
+        assert b is not None and a is not None
+        frame.values.push_back(1 if pred(a, b) else 0)
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f64_unop_handler(op: _FloatUnaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        a = frame.values.pop_f64()
+        pushed = frame.values.push_f64(float(op(a)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f64_binop_handler(op: _FloatBinaryOp) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        b, a = frame.values.pop_f64(), frame.values.pop_f64()
+        assert b is not None and a is not None
+        pushed = frame.values.push_f64(float(op(a, b)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_i64_trunc_handler(pop_fn: _StackFloatPop, signed: bool) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        a = pop_fn(frame.values)
+        converted = _truncate_float(a, 64, signed)
+        if converted is None:
+            return Trap(TrapCode.INVALID_CONVERSION)
+        pushed = frame.values.push_i64(converted)
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f32_from_int_handler(pop_fn: _StackIntPop) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        pushed = frame.values.push_f32(_to_f32(float(pop_fn(frame.values))))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
+
+def _make_f64_from_int_handler(pop_fn: _StackIntPop) -> _HandlerFn:
+    def _handler(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
+        frame = ctx.call_frame_stack[-1]
+        instruction_ip = int(ip[0])
+        pushed = frame.values.push_f64(float(pop_fn(frame.values)))
+        assert pushed
+        ctx.ip = instruction_ip + 1
+        return None
+
+    return _handler
+
 
 
 # Per-opcode logical CPS handlers. Each receives ctx, ip*, and sp*, updates
@@ -387,7 +797,7 @@ def _h_global_set(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
     return None
 
 
-# --- Loads (Dedicated per-opcode handlers with Bit 31 RAM Bypass) ---
+# --- vMMIO Helpers ---
 
 
 def _vmmio_load(env: ExecEnv, addr: int, width: int, signed: bool) -> tuple[int, Trap | None]:
@@ -451,179 +861,6 @@ def _vmmio_store(env: ExecEnv, addr: int, val_bytes: bytes) -> Trap | None:
     return None
 
 
-def _h_i32_load(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    if addr & 0x8000_0000:
-        value, trap = _vmmio_load(env, addr, 4, signed=True)
-        if trap is not None:
-            return trap
-        pushed = frame.values.push_back(value)
-        assert pushed
-    else:
-        if env.memory is None or addr + 4 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        frame.values.push_back(int.from_bytes(env.memory[addr : addr + 4], "little", signed=True))
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_load8_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    if addr & 0x8000_0000:
-        value, trap = _vmmio_load(env, addr, 1, signed=True)
-        if trap is not None:
-            return trap
-        pushed = frame.values.push_back(value)
-        assert pushed
-    else:
-        if env.memory is None or addr + 1 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        frame.values.push_back(int.from_bytes(env.memory[addr : addr + 1], "little", signed=True))
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_load8_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    if addr & 0x8000_0000:
-        value, trap = _vmmio_load(env, addr, 1, signed=False)
-        if trap is not None:
-            return trap
-        pushed = frame.values.push_back(value)
-        assert pushed
-    else:
-        if env.memory is None or addr + 1 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        frame.values.push_back(env.memory[addr])
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_load16_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    if addr & 0x8000_0000:
-        value, trap = _vmmio_load(env, addr, 2, signed=True)
-        if trap is not None:
-            return trap
-        pushed = frame.values.push_back(value)
-        assert pushed
-    else:
-        if env.memory is None or addr + 2 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        frame.values.push_back(int.from_bytes(env.memory[addr : addr + 2], "little", signed=True))
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_load16_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    if addr & 0x8000_0000:
-        value, trap = _vmmio_load(env, addr, 2, signed=False)
-        if trap is not None:
-            return trap
-        pushed = frame.values.push_back(value)
-        assert pushed
-    else:
-        if env.memory is None or addr + 2 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        frame.values.push_back(int.from_bytes(env.memory[addr : addr + 2], "little", signed=False))
-    ctx.ip = next_ip
-    return None
-
-
-# --- Stores (Dedicated per-opcode handlers with Bit 31 RAM Bypass) ---
-
-
-def _h_i32_store(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    value = _to_i32(frame.values.pop_back())
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    raw_val = (value & 0xFFFFFFFF).to_bytes(4, "little")
-    if addr & 0x8000_0000:
-        trap = _vmmio_store(env, addr, raw_val)
-        if trap is not None:
-            return trap
-    else:
-        if env.memory is None or addr + 4 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        env.memory[addr : addr + 4] = raw_val
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_store8(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    value = frame.values.pop_back() & 0xFF
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    raw_val = value.to_bytes(1, "little")
-    if addr & 0x8000_0000:
-        trap = _vmmio_store(env, addr, raw_val)
-        if trap is not None:
-            return trap
-    else:
-        if env.memory is None or addr + 1 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        env.memory[addr] = value
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i32_store16(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    mem_offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    value = frame.values.pop_back() & 0xFFFF
-    addr = _to_u32(frame.values.pop_back()) + mem_offset
-    raw_val = value.to_bytes(2, "little")
-    if addr & 0x8000_0000:
-        trap = _vmmio_store(env, addr, raw_val)
-        if trap is not None:
-            return trap
-    else:
-        if env.memory is None or addr + 2 > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        env.memory[addr : addr + 2] = raw_val
-    ctx.ip = next_ip
-    return None
-
-
 # --- Memory Size / Grow ---
 
 
@@ -653,7 +890,7 @@ def _h_memory_grow(
     return None
 
 
-# --- Comparisons (Dedicated per-opcode handlers without if statements) ---
+# --- Comparisons ---
 
 
 def _h_i32_eqz(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
@@ -664,107 +901,7 @@ def _h_i32_eqz(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -
     return None
 
 
-def _h_i32_eq(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) == _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_ne(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) != _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_lt_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) < _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_lt_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_u32(a) < _to_u32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_gt_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) > _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_gt_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_u32(a) > _to_u32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_le_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) <= _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_le_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_u32(a) <= _to_u32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_ge_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_i32(a) >= _to_i32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_ge_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(1 if _to_u32(a) >= _to_u32(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-# --- Unary Ops (Dedicated per-opcode handlers without if statements) ---
+# --- Unary Ops ---
 
 
 def _h_i32_clz(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
@@ -804,37 +941,7 @@ def _h_i32_popcnt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
     return None
 
 
-# --- Binary Arithmetic & Bitwise Ops (Dedicated per-opcode handlers without if statements) ---
-
-
-def _h_i32_add(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(a + b))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_sub(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(a - b))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_mul(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(a * b))
-    ctx.ip = instruction_ip + 1
-    return None
+# --- Binary Arithmetic & Bitwise Ops ---
 
 
 def _h_i32_div_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
@@ -889,93 +996,6 @@ def _h_i32_rem_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack)
     return None
 
 
-def _h_i32_and(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_u32(a) & _to_u32(b)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_or(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_u32(a) | _to_u32(b)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_xor(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_u32(a) ^ _to_u32(b)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_shl(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_u32(a) << (_to_u32(b) & 31)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_shr_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_i32(a) >> (_to_u32(b) & 31)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_shr_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    frame.values.push_back(_to_i32(_to_u32(a) >> (_to_u32(b) & 31)))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_rotl(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    n = _to_u32(b) & 31
-    v = _to_u32(a)
-    frame.values.push_back(_to_i32(((v << n) | (v >> (32 - n))) & I32_MASK if n else v))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_rotr(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b = frame.values.pop_back()
-    a = frame.values.pop_back()
-    n = _to_u32(b) & 31
-    v = _to_u32(a)
-    frame.values.push_back(_to_i32(((v >> n) | (v << (32 - n))) & I32_MASK if n else v))
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-# Helper conversion utilities
-
-
 # --- i64 / f32 / f64 Memory Handlers ---
 
 
@@ -999,68 +1019,6 @@ def _h_i64_load(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) 
     return None
 
 
-def _h_i64_load_narrow(
-    ctx: ExecutionContext,
-    ip: UInt32Pointer,
-    sp: NativeValueStack,
-    width: int,
-    signed: bool,
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    addr = _to_u32(frame.values.pop_back()) + offset
-    if addr & 0x8000_0000:
-        val, trap = _vmmio_load(env, addr, width, signed=signed)
-        if trap is not None:
-            return trap
-    else:
-        if env.memory is None or addr + width > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        val = int.from_bytes(env.memory[addr : addr + width], "little", signed=signed)
-    pushed = frame.values.push_i64(_to_i64(val))
-    assert pushed
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i64_load8_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 1, True)
-
-
-def _h_i64_load8_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 1, False)
-
-
-def _h_i64_load16_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 2, True)
-
-
-def _h_i64_load16_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 2, False)
-
-
-def _h_i64_load32_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 4, True)
-
-
-def _h_i64_load32_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_load_narrow(ctx, ip, sp, 4, False)
-
-
 def _h_i64_store(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
     frame = ctx.call_frame_stack[-1]
     instruction_ip = int(ip[0])
@@ -1080,48 +1038,6 @@ def _h_i64_store(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack)
         env.memory[addr : addr + 8] = raw_val
     ctx.ip = next_ip
     return None
-
-
-def _h_i64_store_narrow(
-    ctx: ExecutionContext,
-    ip: UInt32Pointer,
-    sp: NativeValueStack,
-    width: int,
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    env = frame.env
-    offset, next_ip = _read_memarg(frame.code, instruction_ip)
-    val = frame.values.pop_i64()
-    assert val is not None
-    addr = _to_u32(frame.values.pop_back()) + offset
-    raw_val = (int(val) & I64_MASK).to_bytes(8, "little")[:width]
-    if addr & 0x8000_0000:
-        trap = _vmmio_store(env, addr, raw_val)
-        if trap is not None:
-            return trap
-    else:
-        if env.memory is None or addr + width > len(env.memory):
-            return Trap(TrapCode.MEMORY_OUT_OF_BOUNDS, addr)
-        env.memory[addr : addr + width] = raw_val
-    ctx.ip = next_ip
-    return None
-
-
-def _h_i64_store8(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    return _h_i64_store_narrow(ctx, ip, sp, 1)
-
-
-def _h_i64_store16(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_store_narrow(ctx, ip, sp, 2)
-
-
-def _h_i64_store32(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    return _h_i64_store_narrow(ctx, ip, sp, 4)
 
 
 def _h_f32_load(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
@@ -1229,79 +1145,6 @@ def _h_i64_eqz(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -
     return None
 
 
-def _h_i64_eq(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) == _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_ne(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) != _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_lt_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) < _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_lt_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_u64(a) < _to_u64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_add(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a + b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_sub(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a - b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_mul(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a * b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
 def _h_i64_div_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
     frame = ctx.call_frame_stack[-1]
     instruction_ip = int(ip[0])
@@ -1337,185 +1180,7 @@ def _h_i64_div_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack)
     return None
 
 
-# --- f32 Arithmetic Handlers ---
-
-
-def _h_f32_add(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(a + b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_sub(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(a - b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_mul(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(a * b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_div(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(_wasm_float_div(a, b)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_sqrt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(math.sqrt(a) if a >= 0 else float("nan")))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_min(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(_f32_min(a, b)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_max(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f32(_to_f32(_f32_max(a, b)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_lt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a < b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_le(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a <= b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_gt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a > b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_ge(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a >= b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-# --- f64 Arithmetic Handlers ---
-
-
-def _h_f64_add(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f64(float(a + b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_sub(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f64(float(a - b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_mul(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f64(float(a * b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_div(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_f64(_wasm_float_div(a, b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_sqrt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    pushed = frame.values.push_f64(float(math.sqrt(a) if a >= 0 else float("nan")))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-# --- Conversion Handlers ---
+# --- 0xFC Prefix & Truncation Handlers ---
 
 
 def _linear_memory_address(address: int) -> bool:
@@ -1681,170 +1346,6 @@ def _h_i32_trunc_f64_s(
     return None
 
 
-def _h_i64_trunc_f32_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    converted = _truncate_float(a, 64, True)
-    if converted is None:
-        return Trap(TrapCode.INVALID_CONVERSION)
-    pushed = frame.values.push_i64(converted)
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_trunc_f32_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    converted = _truncate_float(a, 64, False)
-    if converted is None:
-        return Trap(TrapCode.INVALID_CONVERSION)
-    pushed = frame.values.push_i64(converted)
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_trunc_f64_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    converted = _truncate_float(a, 64, True)
-    if converted is None:
-        return Trap(TrapCode.INVALID_CONVERSION)
-    pushed = frame.values.push_i64(converted)
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_trunc_f64_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    converted = _truncate_float(a, 64, False)
-    if converted is None:
-        return Trap(TrapCode.INVALID_CONVERSION)
-    pushed = frame.values.push_i64(converted)
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_convert_i32_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = _to_i32(frame.values.pop_back())
-    pushed = frame.values.push_f32(_to_f32(float(a)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_convert_i32_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = _to_u32(frame.values.pop_back())
-    pushed = frame.values.push_f32(_to_f32(float(a)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_convert_i64_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_i64()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(float(a)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_convert_i64_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_i64()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(float(_to_u64(a))))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_convert_i32_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = _to_i32(frame.values.pop_back())
-    pushed = frame.values.push_f64(float(a))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_convert_i32_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = _to_u32(frame.values.pop_back())
-    pushed = frame.values.push_f64(float(a))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_convert_i64_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_i64()
-    assert a is not None
-    pushed = frame.values.push_f64(float(a))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_convert_i64_u(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_i64()
-    assert a is not None
-    pushed = frame.values.push_f64(float(_to_u64(a)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
 def _h_f64_promote_f32(
     ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
 ) -> _HandlerResult:
@@ -1913,46 +1414,6 @@ def _h_f64_neg(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -
     return None
 
 
-def _h_f32_eq(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a == b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_ne(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f32(), frame.values.pop_f32()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a != b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_eq(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a == b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_ne(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a != b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
 def _h_i64_rem_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
     frame = ctx.call_frame_stack[-1]
     instruction_ip = int(ip[0])
@@ -1981,105 +1442,6 @@ def _h_i64_rem_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack)
     if b == 0:
         return Trap(TrapCode.INTEGER_DIVIDE_BY_ZERO)
     pushed = frame.values.push_i64(_to_i64(a % b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_and(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a & b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_or(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a | b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_xor(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    pushed = frame.values.push_i64(_to_i64(a ^ b))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_shl(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    k = frame.values.pop_i64()
-    v = frame.values.pop_i64()
-    assert k is not None and v is not None
-    pushed = frame.values.push_i64(_to_i64((v << (k % 64)) & I64_MASK))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_shr_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    k = frame.values.pop_i64()
-    v = frame.values.pop_i64()
-    assert k is not None and v is not None
-    pushed = frame.values.push_i64(_to_i64(_to_i64(v) >> (k % 64)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_shr_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    k = frame.values.pop_i64()
-    v = frame.values.pop_i64()
-    assert k is not None and v is not None
-    pushed = frame.values.push_i64(_to_i64(_to_u64(v) >> (k % 64)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_rotl(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    k = frame.values.pop_i64()
-    v = frame.values.pop_i64()
-    assert k is not None and v is not None
-    k %= 64
-    v = _to_u64(v)
-    rotated = ((v << k) | (v >> (64 - k))) & I64_MASK if k else v
-    pushed = frame.values.push_i64(_to_i64(rotated))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_rotr(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    k = frame.values.pop_i64()
-    v = frame.values.pop_i64()
-    assert k is not None and v is not None
-    k %= 64
-    v = _to_u64(v)
-    rotated = ((v >> k) | (v << (64 - k))) & I64_MASK if k else v
-    pushed = frame.values.push_i64(_to_i64(rotated))
     assert pushed
     ctx.ip = instruction_ip + 1
     return None
@@ -2129,113 +1491,7 @@ def _h_i64_popcnt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
     return None
 
 
-def _h_i64_gt_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) > _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_gt_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_u64(a) > _to_u64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_le_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) <= _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_le_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_u64(a) <= _to_u64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_ge_s(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_i64(a) >= _to_i64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_ge_u(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_i64(), frame.values.pop_i64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if _to_u64(a) >= _to_u64(b) else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
 # --- Additional F32 / F64 Math Handlers ---
-
-
-def _h_f32_ceil(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(_wasm_integral_round(a, "ceil")))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_floor(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(_wasm_integral_round(a, "floor")))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_trunc(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(_wasm_integral_round(a, "trunc")))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f32_nearest(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f32()
-    assert a is not None
-    pushed = frame.values.push_f32(_to_f32(_wasm_nearest(a)))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
 
 
 def _h_f32_copysign(
@@ -2245,52 +1501,6 @@ def _h_f32_copysign(
     instruction_ip = int(ip[0])
     b, a = frame.values.pop_back(), frame.values.pop_back()
     pushed = frame.values.push_back((a & 0x7FFF_FFFF) | (b & 0x8000_0000))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_ceil(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    pushed = frame.values.push_f64(_wasm_integral_round(a, "ceil"))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_floor(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    pushed = frame.values.push_f64(_wasm_integral_round(a, "floor"))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_trunc(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    pushed = frame.values.push_f64(_wasm_integral_round(a, "trunc"))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_nearest(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    a = frame.values.pop_f64()
-    assert a is not None
-    pushed = frame.values.push_f64(_wasm_nearest(a))
     assert pushed
     ctx.ip = instruction_ip + 1
     return None
@@ -2312,141 +1522,7 @@ def _h_f64_copysign(
     return None
 
 
-def _h_f64_min(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    if math.isnan(a) or math.isnan(b):
-        res = float("nan")
-    elif a == b == 0.0:
-        res = -0.0 if math.copysign(1.0, a) < 0 or math.copysign(1.0, b) < 0 else 0.0
-    else:
-        res = min(a, b)
-    pushed = frame.values.push_f64(float(res))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_max(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    if math.isnan(a) or math.isnan(b):
-        res = float("nan")
-    elif a == b == 0.0:
-        res = 0.0 if math.copysign(1.0, a) > 0 or math.copysign(1.0, b) > 0 else -0.0
-    else:
-        res = max(a, b)
-    pushed = frame.values.push_f64(float(res))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_lt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a < b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_le(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a <= b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_gt(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a > b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_f64_ge(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    b, a = frame.values.pop_f64(), frame.values.pop_f64()
-    assert b is not None and a is not None
-    frame.values.push_back(1 if a >= b else 0)
-    ctx.ip = instruction_ip + 1
-    return None
-
-
 # --- Conversion & Reinterpret Handlers ---
-
-
-def _h_i32_extend8_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    value = _to_u32(frame.values.pop_back()) & 0xFF
-    pushed = frame.values.push_back(_to_i32(value - 0x100 if value & 0x80 else value))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i32_extend16_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    value = _to_u32(frame.values.pop_back()) & 0xFFFF
-    pushed = frame.values.push_back(_to_i32(value - 0x10000 if value & 0x8000 else value))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_extend8_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    value = _to_u64(frame.values.pop_i64()) & 0xFF
-    pushed = frame.values.push_i64(_to_i64(value - 0x100 if value & 0x80 else value))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_extend16_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    value = _to_u64(frame.values.pop_i64()) & 0xFFFF
-    pushed = frame.values.push_i64(_to_i64(value - 0x10000 if value & 0x8000 else value))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_i64_extend32_s(
-    ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack
-) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    value = _to_u64(frame.values.pop_i64()) & 0xFFFF_FFFF
-    pushed = frame.values.push_i64(_to_i64(value - 0x1_0000_0000 if value & 0x8000_0000 else value))
-    assert pushed
-    ctx.ip = instruction_ip + 1
-    return None
 
 
 def _h_i32_wrap_i64(
@@ -2575,25 +1651,25 @@ def _register_control_and_memory_handlers(handlers: StaticVector[_HandlerFn | No
     handlers[LOCAL_TEE] = _h_local_tee
     handlers[GLOBAL_GET] = _h_global_get
     handlers[GLOBAL_SET] = _h_global_set
-    handlers[I32_LOAD] = _h_i32_load
-    handlers[I32_LOAD8_S] = _h_i32_load8_s
-    handlers[I32_LOAD8_U] = _h_i32_load8_u
-    handlers[I32_LOAD16_S] = _h_i32_load16_s
-    handlers[I32_LOAD16_U] = _h_i32_load16_u
-    handlers[I32_STORE] = _h_i32_store
-    handlers[I32_STORE8] = _h_i32_store8
-    handlers[I32_STORE16] = _h_i32_store16
+    handlers[I32_LOAD] = _make_i32_load_handler(4, True)
+    handlers[I32_LOAD8_S] = _make_i32_load_handler(1, True)
+    handlers[I32_LOAD8_U] = _make_i32_load_handler(1, False)
+    handlers[I32_LOAD16_S] = _make_i32_load_handler(2, True)
+    handlers[I32_LOAD16_U] = _make_i32_load_handler(2, False)
+    handlers[I32_STORE] = _make_i32_store_handler(4, I32_MASK)
+    handlers[I32_STORE8] = _make_i32_store_handler(1, 0xFF)
+    handlers[I32_STORE16] = _make_i32_store_handler(2, 0xFFFF)
     handlers[I64_LOAD] = _h_i64_load
-    handlers[I64_LOAD8_S] = _h_i64_load8_s
-    handlers[I64_LOAD8_U] = _h_i64_load8_u
-    handlers[I64_LOAD16_S] = _h_i64_load16_s
-    handlers[I64_LOAD16_U] = _h_i64_load16_u
-    handlers[I64_LOAD32_S] = _h_i64_load32_s
-    handlers[I64_LOAD32_U] = _h_i64_load32_u
+    handlers[I64_LOAD8_S] = _make_i64_load_narrow_handler(1, True)
+    handlers[I64_LOAD8_U] = _make_i64_load_narrow_handler(1, False)
+    handlers[I64_LOAD16_S] = _make_i64_load_narrow_handler(2, True)
+    handlers[I64_LOAD16_U] = _make_i64_load_narrow_handler(2, False)
+    handlers[I64_LOAD32_S] = _make_i64_load_narrow_handler(4, True)
+    handlers[I64_LOAD32_U] = _make_i64_load_narrow_handler(4, False)
     handlers[I64_STORE] = _h_i64_store
-    handlers[I64_STORE8] = _h_i64_store8
-    handlers[I64_STORE16] = _h_i64_store16
-    handlers[I64_STORE32] = _h_i64_store32
+    handlers[I64_STORE8] = _make_i64_store_narrow_handler(1)
+    handlers[I64_STORE16] = _make_i64_store_narrow_handler(2)
+    handlers[I64_STORE32] = _make_i64_store_narrow_handler(4)
     handlers[F32_LOAD] = _h_f32_load
     handlers[F32_STORE] = _h_f32_store
     handlers[F64_LOAD] = _h_f64_load
@@ -2606,117 +1682,120 @@ def _register_control_and_memory_handlers(handlers: StaticVector[_HandlerFn | No
 def _register_i32_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[I32_CONST] = _h_i32_const
     handlers[I32_EQZ] = _h_i32_eqz
-    handlers[I32_EQ] = _h_i32_eq
-    handlers[I32_NE] = _h_i32_ne
-    handlers[I32_LT_S] = _h_i32_lt_s
-    handlers[I32_LT_U] = _h_i32_lt_u
-    handlers[I32_GT_S] = _h_i32_gt_s
-    handlers[I32_GT_U] = _h_i32_gt_u
-    handlers[I32_LE_S] = _h_i32_le_s
-    handlers[I32_LE_U] = _h_i32_le_u
-    handlers[I32_GE_S] = _h_i32_ge_s
-    handlers[I32_GE_U] = _h_i32_ge_u
+    handlers[I32_EQ] = _make_i32_cmp_handler(_to_i32, operator.eq)
+    handlers[I32_NE] = _make_i32_cmp_handler(_to_i32, operator.ne)
+    handlers[I32_LT_S] = _make_i32_cmp_handler(_to_i32, operator.lt)
+    handlers[I32_LT_U] = _make_i32_cmp_handler(_to_u32, operator.lt)
+    handlers[I32_GT_S] = _make_i32_cmp_handler(_to_i32, operator.gt)
+    handlers[I32_GT_U] = _make_i32_cmp_handler(_to_u32, operator.gt)
+    handlers[I32_LE_S] = _make_i32_cmp_handler(_to_i32, operator.le)
+    handlers[I32_LE_U] = _make_i32_cmp_handler(_to_u32, operator.le)
+    handlers[I32_GE_S] = _make_i32_cmp_handler(_to_i32, operator.ge)
+    handlers[I32_GE_U] = _make_i32_cmp_handler(_to_u32, operator.ge)
     handlers[I32_CLZ] = _h_i32_clz
     handlers[I32_CTZ] = _h_i32_ctz
     handlers[I32_POPCNT] = _h_i32_popcnt
-    handlers[I32_ADD] = _h_i32_add
-    handlers[I32_SUB] = _h_i32_sub
-    handlers[I32_MUL] = _h_i32_mul
+    handlers[I32_ADD] = _make_i32_binop_handler(operator.add)
+    handlers[I32_SUB] = _make_i32_binop_handler(operator.sub)
+    handlers[I32_MUL] = _make_i32_binop_handler(operator.mul)
     handlers[I32_DIV_S] = _h_i32_div_s
     handlers[I32_DIV_U] = _h_i32_div_u
     handlers[I32_REM_S] = _h_i32_rem_s
     handlers[I32_REM_U] = _h_i32_rem_u
-    handlers[I32_AND] = _h_i32_and
-    handlers[I32_OR] = _h_i32_or
-    handlers[I32_XOR] = _h_i32_xor
-    handlers[I32_SHL] = _h_i32_shl
-    handlers[I32_SHR_S] = _h_i32_shr_s
-    handlers[I32_SHR_U] = _h_i32_shr_u
-    handlers[I32_ROTL] = _h_i32_rotl
-    handlers[I32_ROTR] = _h_i32_rotr
-    handlers[I32_EXTEND8_S] = _h_i32_extend8_s
-    handlers[I32_EXTEND16_S] = _h_i32_extend16_s
+    handlers[I32_AND] = _make_i32_binop_handler(operator.and_)
+    handlers[I32_OR] = _make_i32_binop_handler(operator.or_)
+    handlers[I32_XOR] = _make_i32_binop_handler(operator.xor)
+    handlers[I32_SHL] = _make_i32_binop_handler(_i32_shl)
+    handlers[I32_SHR_S] = _make_i32_binop_handler(_i32_shr_s)
+    handlers[I32_SHR_U] = _make_i32_binop_handler(_i32_shr_u)
+    handlers[I32_ROTL] = _make_i32_binop_handler(_i32_rotl)
+    handlers[I32_ROTR] = _make_i32_binop_handler(_i32_rotr)
+    handlers[I32_EXTEND8_S] = _make_i32_extend_s_handler(0xFF, 0x80, 0x100)
+    handlers[I32_EXTEND16_S] = _make_i32_extend_s_handler(0xFFFF, 0x8000, 0x10000)
 
 
 def _register_i64_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[I64_CONST] = _h_i64_const
     handlers[I64_EQZ] = _h_i64_eqz
-    handlers[I64_EQ] = _h_i64_eq
-    handlers[I64_NE] = _h_i64_ne
-    handlers[I64_LT_S] = _h_i64_lt_s
-    handlers[I64_LT_U] = _h_i64_lt_u
-    handlers[I64_GT_S] = _h_i64_gt_s
-    handlers[I64_GT_U] = _h_i64_gt_u
-    handlers[I64_LE_S] = _h_i64_le_s
-    handlers[I64_LE_U] = _h_i64_le_u
-    handlers[I64_GE_S] = _h_i64_ge_s
-    handlers[I64_GE_U] = _h_i64_ge_u
+    handlers[I64_EQ] = _make_i64_cmp_handler(_to_i64, operator.eq)
+    handlers[I64_NE] = _make_i64_cmp_handler(_to_i64, operator.ne)
+    handlers[I64_LT_S] = _make_i64_cmp_handler(_to_i64, operator.lt)
+    handlers[I64_LT_U] = _make_i64_cmp_handler(_to_u64, operator.lt)
+    handlers[I64_GT_S] = _make_i64_cmp_handler(_to_i64, operator.gt)
+    handlers[I64_GT_U] = _make_i64_cmp_handler(_to_u64, operator.gt)
+    handlers[I64_LE_S] = _make_i64_cmp_handler(_to_i64, operator.le)
+    handlers[I64_LE_U] = _make_i64_cmp_handler(_to_u64, operator.le)
+    handlers[I64_GE_S] = _make_i64_cmp_handler(_to_i64, operator.ge)
+    handlers[I64_GE_U] = _make_i64_cmp_handler(_to_u64, operator.ge)
     handlers[I64_CLZ] = _h_i64_clz
     handlers[I64_CTZ] = _h_i64_ctz
     handlers[I64_POPCNT] = _h_i64_popcnt
-    handlers[I64_ADD] = _h_i64_add
-    handlers[I64_SUB] = _h_i64_sub
-    handlers[I64_MUL] = _h_i64_mul
+    handlers[I64_ADD] = _make_i64_binop_handler(operator.add)
+    handlers[I64_SUB] = _make_i64_binop_handler(operator.sub)
+    handlers[I64_MUL] = _make_i64_binop_handler(operator.mul)
     handlers[I64_DIV_S] = _h_i64_div_s
     handlers[I64_DIV_U] = _h_i64_div_u
     handlers[I64_REM_S] = _h_i64_rem_s
     handlers[I64_REM_U] = _h_i64_rem_u
-    handlers[I64_AND] = _h_i64_and
-    handlers[I64_OR] = _h_i64_or
-    handlers[I64_XOR] = _h_i64_xor
-    handlers[I64_SHL] = _h_i64_shl
-    handlers[I64_SHR_S] = _h_i64_shr_s
-    handlers[I64_SHR_U] = _h_i64_shr_u
-    handlers[I64_ROTL] = _h_i64_rotl
-    handlers[I64_ROTR] = _h_i64_rotr
-    handlers[I64_EXTEND8_S] = _h_i64_extend8_s
-    handlers[I64_EXTEND16_S] = _h_i64_extend16_s
-    handlers[I64_EXTEND32_S] = _h_i64_extend32_s
+    handlers[I64_AND] = _make_i64_binop_handler(operator.and_)
+    handlers[I64_OR] = _make_i64_binop_handler(operator.or_)
+    handlers[I64_XOR] = _make_i64_binop_handler(operator.xor)
+    handlers[I64_SHL] = _make_i64_binop_handler(_i64_shl)
+    handlers[I64_SHR_S] = _make_i64_binop_handler(_i64_shr_s)
+    handlers[I64_SHR_U] = _make_i64_binop_handler(_i64_shr_u)
+    handlers[I64_ROTL] = _make_i64_binop_handler(_i64_rotl)
+    handlers[I64_ROTR] = _make_i64_binop_handler(_i64_rotr)
+    handlers[I64_EXTEND8_S] = _make_i64_extend_s_handler(0xFF, 0x80, 0x100)
+    handlers[I64_EXTEND16_S] = _make_i64_extend_s_handler(0xFFFF, 0x8000, 0x10000)
+    handlers[I64_EXTEND32_S] = _make_i64_extend_s_handler(0xFFFF_FFFF, 0x8000_0000, 0x1_0000_0000)
 
 
-def _register_float_and_conversion_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
+def _register_float_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[F32_CONST] = _h_f32_const
     handlers[F64_CONST] = _h_f64_const
-    handlers[F32_EQ] = _h_f32_eq
-    handlers[F32_NE] = _h_f32_ne
-    handlers[F32_LT] = _h_f32_lt
-    handlers[F32_LE] = _h_f32_le
-    handlers[F32_GT] = _h_f32_gt
-    handlers[F32_GE] = _h_f32_ge
-    handlers[F64_EQ] = _h_f64_eq
-    handlers[F64_NE] = _h_f64_ne
-    handlers[F64_LT] = _h_f64_lt
-    handlers[F64_LE] = _h_f64_le
-    handlers[F64_GT] = _h_f64_gt
-    handlers[F64_GE] = _h_f64_ge
+    handlers[F32_EQ] = _make_f32_cmp_handler(operator.eq)
+    handlers[F32_NE] = _make_f32_cmp_handler(operator.ne)
+    handlers[F32_LT] = _make_f32_cmp_handler(operator.lt)
+    handlers[F32_LE] = _make_f32_cmp_handler(operator.le)
+    handlers[F32_GT] = _make_f32_cmp_handler(operator.gt)
+    handlers[F32_GE] = _make_f32_cmp_handler(operator.ge)
+    handlers[F64_EQ] = _make_f64_cmp_handler(operator.eq)
+    handlers[F64_NE] = _make_f64_cmp_handler(operator.ne)
+    handlers[F64_LT] = _make_f64_cmp_handler(operator.lt)
+    handlers[F64_LE] = _make_f64_cmp_handler(operator.le)
+    handlers[F64_GT] = _make_f64_cmp_handler(operator.gt)
+    handlers[F64_GE] = _make_f64_cmp_handler(operator.ge)
     handlers[F32_ABS] = _h_f32_abs
     handlers[F32_NEG] = _h_f32_neg
-    handlers[F32_CEIL] = _h_f32_ceil
-    handlers[F32_FLOOR] = _h_f32_floor
-    handlers[F32_TRUNC] = _h_f32_trunc
-    handlers[F32_NEAREST] = _h_f32_nearest
-    handlers[F32_SQRT] = _h_f32_sqrt
-    handlers[F32_ADD] = _h_f32_add
-    handlers[F32_SUB] = _h_f32_sub
-    handlers[F32_MUL] = _h_f32_mul
-    handlers[F32_DIV] = _h_f32_div
-    handlers[F32_MIN] = _h_f32_min
-    handlers[F32_MAX] = _h_f32_max
+    handlers[F32_CEIL] = _make_f32_unop_handler(_wasm_ceil)
+    handlers[F32_FLOOR] = _make_f32_unop_handler(_wasm_floor)
+    handlers[F32_TRUNC] = _make_f32_unop_handler(_wasm_trunc)
+    handlers[F32_NEAREST] = _make_f32_unop_handler(_wasm_nearest)
+    handlers[F32_SQRT] = _make_f32_unop_handler(_wasm_sqrt)
+    handlers[F32_ADD] = _make_f32_binop_handler(operator.add)
+    handlers[F32_SUB] = _make_f32_binop_handler(operator.sub)
+    handlers[F32_MUL] = _make_f32_binop_handler(operator.mul)
+    handlers[F32_DIV] = _make_f32_binop_handler(_wasm_float_div)
+    handlers[F32_MIN] = _make_f32_binop_handler(_f32_min)
+    handlers[F32_MAX] = _make_f32_binop_handler(_f32_max)
     handlers[F32_COPYSIGN] = _h_f32_copysign
     handlers[F64_ABS] = _h_f64_abs
     handlers[F64_NEG] = _h_f64_neg
-    handlers[F64_CEIL] = _h_f64_ceil
-    handlers[F64_FLOOR] = _h_f64_floor
-    handlers[F64_TRUNC] = _h_f64_trunc
-    handlers[F64_NEAREST] = _h_f64_nearest
-    handlers[F64_SQRT] = _h_f64_sqrt
-    handlers[F64_ADD] = _h_f64_add
-    handlers[F64_SUB] = _h_f64_sub
-    handlers[F64_MUL] = _h_f64_mul
-    handlers[F64_DIV] = _h_f64_div
-    handlers[F64_MIN] = _h_f64_min
-    handlers[F64_MAX] = _h_f64_max
+    handlers[F64_CEIL] = _make_f64_unop_handler(_wasm_ceil)
+    handlers[F64_FLOOR] = _make_f64_unop_handler(_wasm_floor)
+    handlers[F64_TRUNC] = _make_f64_unop_handler(_wasm_trunc)
+    handlers[F64_NEAREST] = _make_f64_unop_handler(_wasm_nearest)
+    handlers[F64_SQRT] = _make_f64_unop_handler(_wasm_sqrt)
+    handlers[F64_ADD] = _make_f64_binop_handler(operator.add)
+    handlers[F64_SUB] = _make_f64_binop_handler(operator.sub)
+    handlers[F64_MUL] = _make_f64_binop_handler(operator.mul)
+    handlers[F64_DIV] = _make_f64_binop_handler(_wasm_float_div)
+    handlers[F64_MIN] = _make_f64_binop_handler(_f64_min)
+    handlers[F64_MAX] = _make_f64_binop_handler(_f64_max)
     handlers[F64_COPYSIGN] = _h_f64_copysign
+
+
+def _register_conversion_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[I32_WRAP_I64] = _h_i32_wrap_i64
     handlers[I32_TRUNC_F32_S] = _h_i32_trunc_f32_s
     handlers[I32_TRUNC_F32_U] = _h_i32_trunc_f32_u
@@ -2724,19 +1803,19 @@ def _register_float_and_conversion_handlers(handlers: StaticVector[_HandlerFn | 
     handlers[I32_TRUNC_F64_U] = _h_i32_trunc_f64_u
     handlers[I64_EXTEND_I32_S] = _h_i64_extend_i32_s
     handlers[I64_EXTEND_I32_U] = _h_i64_extend_i32_u
-    handlers[I64_TRUNC_F32_S] = _h_i64_trunc_f32_s
-    handlers[I64_TRUNC_F32_U] = _h_i64_trunc_f32_u
-    handlers[I64_TRUNC_F64_S] = _h_i64_trunc_f64_s
-    handlers[I64_TRUNC_F64_U] = _h_i64_trunc_f64_u
-    handlers[F32_CONVERT_I32_S] = _h_f32_convert_i32_s
-    handlers[F32_CONVERT_I32_U] = _h_f32_convert_i32_u
-    handlers[F32_CONVERT_I64_S] = _h_f32_convert_i64_s
-    handlers[F32_CONVERT_I64_U] = _h_f32_convert_i64_u
+    handlers[I64_TRUNC_F32_S] = _make_i64_trunc_handler(_pop_f32, True)
+    handlers[I64_TRUNC_F32_U] = _make_i64_trunc_handler(_pop_f32, False)
+    handlers[I64_TRUNC_F64_S] = _make_i64_trunc_handler(_pop_f64, True)
+    handlers[I64_TRUNC_F64_U] = _make_i64_trunc_handler(_pop_f64, False)
+    handlers[F32_CONVERT_I32_S] = _make_f32_from_int_handler(_pop_i32)
+    handlers[F32_CONVERT_I32_U] = _make_f32_from_int_handler(_pop_u32)
+    handlers[F32_CONVERT_I64_S] = _make_f32_from_int_handler(_pop_i64)
+    handlers[F32_CONVERT_I64_U] = _make_f32_from_int_handler(_pop_u64)
     handlers[F32_DEMOTE_F64] = _h_f32_demote_f64
-    handlers[F64_CONVERT_I32_S] = _h_f64_convert_i32_s
-    handlers[F64_CONVERT_I32_U] = _h_f64_convert_i32_u
-    handlers[F64_CONVERT_I64_S] = _h_f64_convert_i64_s
-    handlers[F64_CONVERT_I64_U] = _h_f64_convert_i64_u
+    handlers[F64_CONVERT_I32_S] = _make_f64_from_int_handler(_pop_i32)
+    handlers[F64_CONVERT_I32_U] = _make_f64_from_int_handler(_pop_u32)
+    handlers[F64_CONVERT_I64_S] = _make_f64_from_int_handler(_pop_i64)
+    handlers[F64_CONVERT_I64_U] = _make_f64_from_int_handler(_pop_u64)
     handlers[F64_PROMOTE_F32] = _h_f64_promote_f32
     handlers[I32_REINTERPRET_F32] = _h_i32_reinterpret_f32
     handlers[I64_REINTERPRET_F64] = _h_i64_reinterpret_f64
@@ -2752,7 +1831,8 @@ def _build_opcode_dispatch() -> SequenceView[_HandlerFn | None]:
     _register_control_and_memory_handlers(handlers)
     _register_i32_handlers(handlers)
     _register_i64_handlers(handlers)
-    _register_float_and_conversion_handlers(handlers)
+    _register_float_handlers(handlers)
+    _register_conversion_handlers(handlers)
     return freeze_sequence(handlers)
 
 

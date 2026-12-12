@@ -287,6 +287,7 @@ class HalBufferPool:
 
 HalResult = int
 HalCommandCallback = Callable[[ReadOnlyFlatMapView], Result[HalResult, int]]
+HalPollWakeupCallback = Callable[[int], int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,16 +302,18 @@ class HalDriver:
     """
     Base class for device-owned HAL command configuration.
 
-    A driver registers the command IDs it accepts and the callback invoked on
-    access. The generic HAL task only transports the command and performs the
-    callback lookup; it does not contain device-specific dispatch logic.
+    A driver registers the command IDs it accepts, its command callbacks, and
+    an optional pollable wake callback. The generic HAL task only transports
+    commands and invokes the registered callbacks; it does not contain
+    device-specific dispatch logic.
     """
 
-    __slots__ = ("_buffer_pool", "_command_bindings")
+    __slots__ = ("_buffer_pool", "_command_bindings", "_poll_wakeup_fn")
 
     def __init__(self, pool: HalBufferPool):
         self._buffer_pool = pool
         self._command_bindings: StaticVector[HalCommandBinding] = StaticVector(capacity=16)
+        self._poll_wakeup_fn: HalPollWakeupCallback | None = None
         self.register_command(WasiIpcCmd.QUERY_CAPS, self._query_caps)
 
     def register_command(self, command_id: int, callback: HalCommandCallback) -> None:
@@ -318,6 +321,11 @@ class HalDriver:
         assert self._find_command(command_id) is None, f"duplicate HAL command {command_id:#x}"
         self._command_bindings.append(HalCommandBinding(command_id, callback))
         self._command_bindings.sort(key=lambda binding: binding.command_id)
+
+    def register_poll_wakeup(self, callback: HalPollWakeupCallback) -> None:
+        """Registers the pollable wake-time callback for drivers with pollables."""
+        assert self._poll_wakeup_fn is None, "duplicate HAL poll wakeup callback"
+        self._poll_wakeup_fn = callback
 
     def _find_command(self, command_id: int) -> HalCommandCallback | None:
         index = bisect.bisect_left(
@@ -349,8 +357,10 @@ class HalDriver:
 
     def poll_wakeup_ns(self, handle: int) -> int:
         """Returns when a pending pollable should next be checked by the scheduler."""
-        assert False, f"driver has no pollable wake source for handle {handle}"
-        return 0
+        assert self._poll_wakeup_fn is not None, (
+            f"driver has no pollable wake source for handle {handle}"
+        )
+        return self._poll_wakeup_fn(handle)
 
     def start(
         self, ipc: IPCRouter, scheduler: Scheduler, role: Role, service_handle: int

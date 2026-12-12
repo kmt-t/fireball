@@ -113,6 +113,7 @@ class DummyDriver(HalDriver):
         self.register_command(WasiIpcCmd.POLL_CHECK, self._poll_check)
         self.register_command(WasiIpcCmd.POLL_WAIT, self._poll_wait)
         self.register_command(WasiIpcCmd.POLL_DROP, self._poll_drop)
+        self.register_poll_wakeup(self.timer.wakeup_ns)
 
     def feed_stdin(self, data: bytes) -> int:
         """標準入力ストリームへホスト側からバイト列を供給する。"""
@@ -179,9 +180,6 @@ class DummyDriver(HalDriver):
         handle = params.find(ARG_POLLABLE_HANDLE)
         assert handle is not None
         return Result.ok(1 if self.timer.is_ready(handle) else 0)
-
-    def poll_wakeup_ns(self, handle: int) -> int:
-        return self.timer.wakeup_ns(handle)
 
     def _poll_drop(self, params: ReadOnlyFlatMapView) -> Result[int, int]:
         handle = params.find(ARG_POLLABLE_HANDLE)

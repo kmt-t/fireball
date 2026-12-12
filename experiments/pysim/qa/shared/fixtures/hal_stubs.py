@@ -217,6 +217,7 @@ class PollStubDriver(StubDriver):
         self.register_command(WasiIpcCmd.POLL_CHECK, self._check)
         self.register_command(WasiIpcCmd.POLL_WAIT, self._check)
         self.register_command(WasiIpcCmd.POLL_DROP, self._drop)
+        self.register_poll_wakeup(self._poll_wakeup_ns)
 
     def reserve(self, *, source: int = 0, selector: int = 0, deadline: int = 0) -> int:
         for index, item in enumerate(self.pollables):
@@ -241,7 +242,7 @@ class PollStubDriver(StubDriver):
         self.pollable(required(params, ARG_POLLABLE_HANDLE)).active = False
         return Result.ok(0)
 
-    def poll_wakeup_ns(self, handle: int) -> int:
+    def _poll_wakeup_ns(self, handle: int) -> int:
         self.pollable(handle)
         return time.monotonic_ns() + 1_000_000
 

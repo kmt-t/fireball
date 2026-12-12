@@ -7,7 +7,7 @@ import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol, Self
+from typing import Protocol
 
 from bump_allocator import BumpAllocator
 from config import (
@@ -51,7 +51,7 @@ from tier2_runtime.interpreter.errors import (
     TRAP_LOG_EVENTS as TRAP_LOG_EVENTS,
 )
 from tier2_runtime.interpreter.execution_plugin import NativeExecutionPlugin
-from tier2_runtime.interpreter.handlers import _BASIC_BLOCK_BOUNDARY, _HANDLERS
+from tier2_runtime.interpreter.handlers import _HANDLERS
 from tier2_runtime.interpreter.utilities import I32_MASK, I64_MASK, _to_u32
 from tier2_runtime.observability.logging_interface import LoggerPort, LogLevel
 from tier2_runtime.runtime.python_api import (
@@ -986,9 +986,14 @@ class NativeInterpreterBoundary:
     yield_requested: bool = False
 
 
-class _NativeInterpreterBase:
+class NativeInterpreter:
+    """Strict C++ interpreter; defined guest calls remain in native dispatch."""
+
     __slots__ = (
         "_env",
+        "_execution_plugin",
+        "_module_execution",
+        "_native_dispatch_started",
         "_native_dispatcher",
         "bump_allocator",
         "debugger",
@@ -1014,8 +1019,14 @@ class _NativeInterpreterBase:
         *,
         bump_allocator: BumpAllocator,
         native_dispatcher: NativeDispatchEntryPoint = _native_abi.RUN_DISPATCH,
+        execution_plugin: NativeExecutionPlugin | None = None,
         yield_threshold: int = FB_CONF_INTERPRETER_YIELD_THRESHOLD,
     ):
+        self._execution_plugin = execution_plugin
+        self._module_execution: NativeModuleExecution | None = None
+        self._native_dispatch_started = False
+        if execution_plugin is not None:
+            native_dispatcher = execution_plugin.native_entry
         self._native_dispatcher = native_dispatcher
         assert 1 <= yield_threshold <= 0xFFFF_FFFF
         self.yield_threshold = yield_threshold
@@ -1102,7 +1113,7 @@ class _NativeInterpreterBase:
 
     @classmethod
     def with_module_allocator(
-        cls: type[Self],
+        cls,
         module: Module,
         bindings: InterpreterBindings,
         vmmio: VMMIOController | None = None,
@@ -1110,9 +1121,10 @@ class _NativeInterpreterBase:
         logger: LoggerPort | None = None,
         *,
         native_dispatcher: NativeDispatchEntryPoint = _native_abi.RUN_DISPATCH,
+        execution_plugin: NativeExecutionPlugin | None = None,
         yield_threshold: int = FB_CONF_INTERPRETER_YIELD_THRESHOLD,
-    ) -> Self:
-        """Create an interpreter using the allocator that loaded its module."""
+    ) -> NativeInterpreter:
+        """Create a native interpreter using its module's loader allocator."""
         allocator = module.allocator
         assert allocator is not None, "module has no loader allocator"
         return cls(
@@ -1123,33 +1135,55 @@ class _NativeInterpreterBase:
             logger,
             bump_allocator=allocator,
             native_dispatcher=native_dispatcher,
+            execution_plugin=execution_plugin,
             yield_threshold=yield_threshold,
         )
 
+    def attach_execution_plugin(
+        self,
+        plugin: NativeExecutionPlugin,
+    ) -> None:
+        """Attach one JIT trace provider before the first native dispatch."""
+        assert self.debugger is None, "native execution plugins cannot be combined with debugger"
+        assert self._execution_plugin is None or self._execution_plugin is plugin
+        if self._execution_plugin is plugin:
+            return
+        assert not self._native_dispatch_started
+        if self._module_execution is not None:
+            plugin.register_module(self.module)
+            self._module_execution.jit_provider = plugin.bind_execution(self._module_execution)
+        self._execution_plugin = plugin
+        self._native_dispatcher = plugin.native_entry
+
     def attach_debugger(self, debugger: DebuggerAttachment) -> None:
-        """
-        Records the attached debugger. Unlike the legacy block harness's
-        {DebuggerInterpreterComposition}, the threaded interpreter's `_HANDLERS`
-        dispatch table is a single fixed table with no separate debug/normal
-        variant to switch between -- breakpoint/step behavior for
-        interpreter-only execution is driven by DebuggerManager itself.
-        """
+        """Attach debugger control and use the native interpreter without JIT traces."""
+        if self._execution_plugin is not None:
+            self._native_dispatcher = _native_abi.RUN_DISPATCH
         self.debugger = debugger
 
     def detach_debugger(self) -> None:
+        """Restore the optional JIT dispatcher after debugger control is detached."""
         self.debugger = None
+        if self._execution_plugin is not None:
+            self._native_dispatcher = self._execution_plugin.native_entry
+
+    def idle_hook(self) -> int:
+        """Compile every queued candidate in the attached JIT cache."""
+        if self._execution_plugin is None or self.debugger is not None:
+            return 0
+        return self._execution_plugin.idle_hook()
 
     def call(
-        self, func_index: int, args: Sequence[WasmNumber]
+        self,
+        func_index: int,
+        args: Sequence[WasmNumber],
     ) -> Result[StaticVector[WasmNumber], Trap]:
-        """Runs a function to completion in one call."""
-        call_state = self.start(func_index, args)
-        return self._complete_call(call_state)
+        """Run native dispatch to completion; runtime callers service plugin work."""
+        return self._complete_call(self.start(func_index, args))
 
     def _complete_call(self, call_state: InterpreterCall) -> Result[StaticVector[WasmNumber], Trap]:
-        """Run the Python reference interpreter until the call completes."""
         while not call_state.finished:
-            call_state = self._step(call_state, stop_at_boundary=False)
+            call_state = self.step_native_boundary(call_state).call_state
         if call_state.trap is not None:
             return Result.err(call_state.trap)
         assert call_state.results is not None
@@ -1245,12 +1279,24 @@ class _NativeInterpreterBase:
         return call_state
 
     def _new_context(self) -> ExecutionContext:
-        """Create the one context object used by Python and native execution."""
+        """Create the execution context object used by native execution."""
         return ExecutionContext(self.module, allocator=self.bump_allocator)
 
     def _prepare_native_execution(self, context: ExecutionContext) -> None:
-        """Allow the strict native interpreter to install call descriptors."""
-        return None
+        if self._module_execution is None:
+            self._module_execution = NativeModuleExecution(
+                context,
+                self.module,
+                self._env,
+                self.tables,
+                self.bump_allocator,
+            )
+            if self._execution_plugin is not None:
+                self._execution_plugin.register_module(self.module)
+                self._module_execution.jit_provider = self._execution_plugin.bind_execution(
+                    self._module_execution
+                )
+        context.attach_module_execution(self._module_execution)
 
     def _build_frame(
         self, func_index: int, raw_args: StaticVector[int], context: ExecutionContext
@@ -1287,13 +1333,8 @@ class _NativeInterpreterBase:
         return Result.ok((frame, frame.locals))
 
     def step(self, call_state: InterpreterCall) -> InterpreterCall:
-        """
-        Advances to a resumable execution point and returns the mutated call state.
-
-        The amount of WASM work performed by one step is unspecified; callers
-        must not assume that a step corresponds to one basic block.
-        """
-        return self._step(call_state, stop_at_boundary=True)
+        """Advance native execution to one resumable point and return the mutated call state."""
+        return self.step_native(call_state)
 
     def step_native(self, call_state: InterpreterCall) -> InterpreterCall:
         """Advance native execution to its next resumable boundary."""
@@ -1334,6 +1375,7 @@ class _NativeInterpreterBase:
         call_state: InterpreterCall,
     ) -> NativeInterpreterBoundary:
         """Advance the Interpreter-owned native dispatcher to one scheduler boundary."""
+        self._native_dispatch_started = True
         if call_state.finished:
             return NativeInterpreterBoundary(call_state)
         if call_state._ip == RETURN_SENTINEL_IP:
@@ -1718,87 +1760,6 @@ class _NativeInterpreterBase:
             return values.push_f64(float(value))
         return values.push_i32(int(value))
 
-    def _step_active_instruction(
-        self,
-        call_state: InterpreterCall,
-        ip: int,
-        frame: CallFrame,
-        locals_arr: _LocalStackWindow,
-        stop_at_boundary: bool,
-    ) -> bool:
-        code = frame.code
-        assert 0 <= ip < len(code)
-        op = code[ip]
-        if op == CALL or op == CALL_INDIRECT:
-            trap = self._enter_or_resolve_call(call_state, op, ip, frame, locals_arr)
-            if trap is not None:
-                self._abort_call(call_state, trap, ip)
-                return True
-            return stop_at_boundary
-        is_boundary = _BASIC_BLOCK_BOUNDARY[op] != 0
-        handler = _HANDLERS[op]
-        assert handler is not None, f"interpreter: unhandled opcode 0x{op:02X}"
-        ctx = call_state.context
-        values = frame.values
-        assert ctx.call_frame_stack and ctx.call_frame_stack[-1] is frame
-        ctx.ip = ip
-        trap = handler(ctx, ctx.ip_ptr, values)
-        if trap is not None:
-            self._abort_call(call_state, trap, ip)
-            return True
-        next_ip = int(ctx.ip)
-        result_frame = ctx.call_frame_stack[-1]
-        assert result_frame is frame
-        call_state._ip = RETURN_SENTINEL_IP if next_ip >= len(code) else next_ip
-        call_state._frame = result_frame
-        call_state._locals = locals_arr
-        if call_state._ip != RETURN_SENTINEL_IP:
-            return is_boundary and stop_at_boundary
-        return stop_at_boundary
-
-    def _finish_step_return(
-        self, call_state: InterpreterCall, frame: CallFrame, stop_at_boundary: bool
-    ) -> bool:
-        ft = self.module.func_type(call_state.func_index)
-        call_state.context.end_call_frame(frame)
-        if not call_state.call_stack:
-            results: StaticVector[WasmNumber] = StaticVector(capacity=4)
-            if ft.results:
-                results.append(self._pop_typed_value(frame.values, ft.results[0]))
-            call_state._set_cont(None)
-            call_state.finished = True
-            call_state.results = results
-            call_state.context.release_workspace()
-            return True
-        suspended_caller = call_state.call_stack.pop_back()
-        assert suspended_caller is not None
-        parent_func_index, parent_cont = suspended_caller
-        p_ip, p_frame, p_locals = parent_cont
-        call_state.func_index = parent_func_index
-        call_state._ip = p_ip
-        call_state._frame = p_frame
-        call_state._locals = p_locals
-        return stop_at_boundary
-
-    def _step(self, call_state: InterpreterCall, stop_at_boundary: bool) -> InterpreterCall:
-        """Run until a boundary or completion, depending on the driving caller."""
-        while True:
-            ip = call_state._ip
-            frame = call_state._frame
-            locals_arr = call_state._locals
-            assert frame is not None and locals_arr is not None
-            if ip != RETURN_SENTINEL_IP:
-                if self._step_active_instruction(
-                    call_state, ip, frame, locals_arr, stop_at_boundary
-                ):
-                    return call_state
-                if call_state._ip != RETURN_SENTINEL_IP:
-                    continue
-                if stop_at_boundary:
-                    return call_state
-            if self._finish_step_return(call_state, frame, stop_at_boundary):
-                return call_state
-
     def _resolve_call_target(
         self, opcode: int, ip: int, frame: CallFrame
     ) -> tuple[Trap | None, int, FuncType | None, int]:
@@ -1902,150 +1863,6 @@ class _NativeInterpreterBase:
         return self._enter_guest_call(
             call_state, frame, locals_arr, callee_func_index, callee_ft, next_ip
         )
-
-
-class NativeInterpreter(_NativeInterpreterBase):
-    """Strict C++ interpreter; defined guest calls remain in native dispatch."""
-
-    __slots__ = (
-        "_execution_plugin",
-        "_module_execution",
-        "_native_dispatch_started",
-    )
-
-    def __init__(
-        self,
-        module: Module,
-        bindings: InterpreterBindings,
-        vmmio: VMMIOController | None = None,
-        phys_mem: bytearray | None = None,
-        logger: LoggerPort | None = None,
-        *,
-        bump_allocator: BumpAllocator,
-        native_dispatcher: NativeDispatchEntryPoint = _native_abi.RUN_DISPATCH,
-        execution_plugin: NativeExecutionPlugin | None = None,
-        yield_threshold: int = FB_CONF_INTERPRETER_YIELD_THRESHOLD,
-    ):
-        self._execution_plugin = execution_plugin
-        self._module_execution: NativeModuleExecution | None = None
-        self._native_dispatch_started = False
-        if execution_plugin is not None:
-            native_dispatcher = execution_plugin.native_entry
-        super().__init__(
-            module,
-            bindings,
-            vmmio,
-            phys_mem,
-            logger,
-            bump_allocator=bump_allocator,
-            native_dispatcher=native_dispatcher,
-            yield_threshold=yield_threshold,
-        )
-
-    @classmethod
-    def with_module_allocator(
-        cls,
-        module: Module,
-        bindings: InterpreterBindings,
-        vmmio: VMMIOController | None = None,
-        phys_mem: bytearray | None = None,
-        logger: LoggerPort | None = None,
-        *,
-        native_dispatcher: NativeDispatchEntryPoint = _native_abi.RUN_DISPATCH,
-        execution_plugin: NativeExecutionPlugin | None = None,
-        yield_threshold: int = FB_CONF_INTERPRETER_YIELD_THRESHOLD,
-    ) -> NativeInterpreter:
-        """Create a native interpreter using its module's loader allocator."""
-        allocator = module.allocator
-        assert allocator is not None, "module has no loader allocator"
-        return cls(
-            module,
-            bindings,
-            vmmio,
-            phys_mem,
-            logger,
-            bump_allocator=allocator,
-            native_dispatcher=native_dispatcher,
-            execution_plugin=execution_plugin,
-            yield_threshold=yield_threshold,
-        )
-
-    def attach_execution_plugin(
-        self,
-        plugin: NativeExecutionPlugin,
-    ) -> None:
-        """Attach one JIT trace provider before the first native dispatch."""
-        assert self.debugger is None, "native execution plugins cannot be combined with debugger"
-        assert self._execution_plugin is None or self._execution_plugin is plugin
-        if self._execution_plugin is plugin:
-            return
-        assert not self._native_dispatch_started
-        if self._module_execution is not None:
-            plugin.register_module(self.module)
-            self._module_execution.jit_provider = plugin.bind_execution(self._module_execution)
-        self._execution_plugin = plugin
-        self._native_dispatcher = plugin.native_entry
-
-    def step_native_boundary(
-        self,
-        call_state: InterpreterCall,
-    ) -> NativeInterpreterBoundary:
-        """Record that native dispatch has started before advancing its boundary."""
-        self._native_dispatch_started = True
-        return super().step_native_boundary(call_state)
-
-    def attach_debugger(self, debugger: DebuggerAttachment) -> None:
-        """Attach debugger control and use the native interpreter without JIT traces."""
-        if self._execution_plugin is not None:
-            self._native_dispatcher = _native_abi.RUN_DISPATCH
-        super().attach_debugger(debugger)
-
-    def detach_debugger(self) -> None:
-        """Restore the optional JIT dispatcher after debugger control is detached."""
-        super().detach_debugger()
-        if self._execution_plugin is not None:
-            self._native_dispatcher = self._execution_plugin.native_entry
-
-    def idle_hook(self) -> int:
-        """Compile every queued candidate in the attached JIT cache."""
-        if self._execution_plugin is None or self.debugger is not None:
-            return 0
-        return self._execution_plugin.idle_hook()
-
-    def call(
-        self,
-        func_index: int,
-        args: Sequence[WasmNumber],
-    ) -> Result[StaticVector[WasmNumber], Trap]:
-        """Run native dispatch to completion; runtime callers service plugin work."""
-        return self._complete_call(self.start(func_index, args))
-
-    def _prepare_native_execution(self, context: ExecutionContext) -> None:
-        if self._module_execution is None:
-            self._module_execution = NativeModuleExecution(
-                context,
-                self.module,
-                self._env,
-                self.tables,
-                self.bump_allocator,
-            )
-            if self._execution_plugin is not None:
-                self._execution_plugin.register_module(self.module)
-                self._module_execution.jit_provider = self._execution_plugin.bind_execution(
-                    self._module_execution
-                )
-        context.attach_module_execution(self._module_execution)
-
-    def _complete_call(self, call_state: InterpreterCall) -> Result[StaticVector[WasmNumber], Trap]:
-        while not call_state.finished:
-            call_state = self.step_native_boundary(call_state).call_state
-        if call_state.trap is not None:
-            return Result.err(call_state.trap)
-        assert call_state.results is not None
-        return Result.ok(call_state.results)
-
-    def step(self, call_state: InterpreterCall) -> InterpreterCall:
-        return self.step_native(call_state)
 
 
 __all__ = (

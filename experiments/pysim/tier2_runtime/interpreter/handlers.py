@@ -9,10 +9,6 @@ from typing import TYPE_CHECKING, cast
 
 from system_containers import SequenceView, StaticVector, freeze_sequence
 from tier2_runtime.abi.interpreter_abi import NativeValueStack, UInt32Pointer
-from tier2_runtime.interpreter.control_flow import (
-    OpcodeAttribute,
-    opcode_has_attribute,
-)
 from tier2_runtime.vmmio.controller import (
     FC_DYNAMIC,
     FC_PASSTHROUGH,
@@ -239,9 +235,6 @@ _HandlerFn = Callable[
     ["ExecutionContext", UInt32Pointer, NativeValueStack],
     _HandlerResult,
 ]
-_BASIC_BLOCK_BOUNDARY: bytes = bytes(
-    opcode_has_attribute(opcode, OpcodeAttribute.BASIC_BLOCK_BOUNDARY) for opcode in range(256)
-)
 
 
 def _do_branch(ip: int, edge_index: int, frame: "CallFrame") -> int | None:

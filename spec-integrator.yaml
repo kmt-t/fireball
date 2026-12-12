@@ -158,6 +158,16 @@ llm_judge:
       model: "nimble-v3:9b-q4_K_M"
       requires_api_key: false
       context_window_tokens: 32768
+    strata:
+      protocol: "openai_chat"
+      endpoint: "http://127.0.0.1:8080/v1/chat/completions"
+      model: "Strata/Qwen4-35B-A3B"
+      requires_api_key: false
+      context_window_tokens: 131072
+      timeout_seconds: 180
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
   checks:
     - id: "vertical_consistency"
       name: "Vertical Consistency (Definition vs. Designs)"

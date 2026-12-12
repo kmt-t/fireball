@@ -51,6 +51,12 @@ jobs:
           cmake -S . -B build/ci -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFIREBALL_BUILD_UVWASI=ON
           cmake --build build/ci --target fireball uvwasi
           build/ci/fireball
+      - name: Prepare PySIM subprocess coverage hook
+        run: |
+          .venv/bin/python tools/report_pysim_coverage.py prepare --dir "$RUNNER_TEMP/pysim-coverage"
+          echo "COVERAGE_PROCESS_START=$RUNNER_TEMP/pysim-coverage/coveragerc" >> "$GITHUB_ENV"
+          echo "COVERAGE_CORE=sysmon" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$RUNNER_TEMP/pysim-coverage${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
       - name: Run all source gates, concepts, formal models and component unit tests
         run: ./tools/check-src.sh -g all
       - name: Check all product Python types
@@ -70,7 +76,13 @@ jobs:
         run: |
           .venv/bin/python experiments/pysim/benchmarks/run_all.py
           .venv/bin/python experiments/pysim/benchmarks/profile/bench_vtune_workload.py --scale 0.02 --log-dir reports/ci-profile
+      - name: Summarize PySIM product coverage (warning-only)
+        if: always()
+        run: .venv/bin/python tools/report_pysim_coverage.py report --dir "$RUNNER_TEMP/pysim-coverage"
       - name: Test the verification tooling
+        env:
+          COVERAGE_PROCESS_START: ""
+          PYTHONPATH: ""
         run: |
           uv run --system-certs --project tools/spec-integrator --extra dev --extra prose python -m pytest tools/spec-integrator/tests -q
           .venv/bin/python -m pytest tools/tests -q

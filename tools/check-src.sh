@@ -43,11 +43,12 @@ CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
           "python" "-m" "spec_integrator.cli" "check-src"
           "--config" "$CONFIG" "--group" "$GROUP")
 
+GRP=$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')
+
 if [[ ${#FILES[@]} -gt 0 ]]; then
     CMD_ARGS+=("${FILES[@]}")
 else
     COLLECTED=()
-    GRP=$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')
     if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
         for d in inc src experiments/pysim/native experiments/pysim/tier2_runtime/abi; do
             if [[ -d "$d" ]]; then
@@ -96,15 +97,19 @@ else
 fi
 
 SIZE_EXIT=0
-if [[ "$GROUP" == "all" || "$GROUP" == "cpp" ]]; then
+if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
     .venv/bin/python tools/check_source_size.py || SIZE_EXIT=$?
+fi
+DEAD_PATHS_EXIT=0
+if [[ "$GRP" == "all" || "$GRP" == "pysim" || "$GRP" == "python" ]]; then
+    .venv/bin/python tools/check_dead_paths.py || DEAD_PATHS_EXIT=$?
 fi
 OPTIMIZED_EXIT=0
 if [[ $OPTIMIZED -eq 1 ]]; then
     .venv/bin/python experiments/pysim/qa/run_all.py --optimized || OPTIMIZED_EXIT=$?
 fi
 
-if [[ $SOURCE_EXIT -ne 0 || $MATRIX_EXIT -ne 0 || $SIZE_EXIT -ne 0 || $OPTIMIZED_EXIT -ne 0 ]]; then
+if [[ $SOURCE_EXIT -ne 0 || $MATRIX_EXIT -ne 0 || $SIZE_EXIT -ne 0 || $DEAD_PATHS_EXIT -ne 0 || $OPTIMIZED_EXIT -ne 0 ]]; then
     exit 1
 fi
 exit 0

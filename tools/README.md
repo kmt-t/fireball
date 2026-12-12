@@ -48,6 +48,7 @@ check-doc と check-src は、製品仕様マトリクスと PySim QA マトリ�
 | :--- | :--- |
 | Markdown の仕様・設計・検証資料 | 対象ファイルを指定した check-doc。文章可読性は警告として確認する。 |
 | C++、Python、コンセプト、形式モデル、pysim | 対象の check-src を使う。変更ファイルに合う -group を指定し、直接関係するテストも実行する。 |
+| pysim 製品層の継承変更・重複関数整理 | check-src（all / pysim / python）または [check_dead_paths.py](check_dead_paths.py) で死に経路と同型関数を確認する。 |
 | 検証成果物、因子、水準、シナリオ、登録設定 | check-verification-matrix を使う。check-doc と check-src にも同じ検査が含まれる。 |
 | 設計書と要求キーワードの編集 | check-doc で連動修正漏れを確認する。問題を解消してから build で基準データを更新する。先に build すると編集差分を検査できない。 |
 | LLM 判定義務 {VERIFY_LLM} の履行 | ユーザーの明示指示を受けて llm-judge を実行する。他のレビュー結果では義務を履行できない。 |
@@ -71,6 +72,7 @@ Windows は PowerShell、Linux / WSL は Bash の入口を使う。[files...] �
 | ドキュメント検証 | <code>powershell tools/check-doc.ps1 [files...]</code> | <code>./tools/check-doc.sh [files...]</code> |
 | ソース検証 | <code>powershell tools/check-src.ps1 -group &lt;group&gt; [files...]</code> | <code>./tools/check-src.sh -g &lt;group&gt; [files...]</code> |
 | 検証マトリクスのみ | <code>powershell tools/check-verification-matrix.ps1</code> | <code>./tools/check-verification-matrix.sh</code> |
+| pysim 死に経路・同型関数検査 | <code>uv run --group shared python tools/check_dead_paths.py</code> | <code>.venv/bin/python tools/check_dead_paths.py</code> |
 | ソース整形 | <code>powershell tools/format-src.ps1 -group &lt;group&gt; [files...]</code> | <code>./tools/format-src.sh -g &lt;group&gt; [files...]</code> |
 | DocGraph・索引の更新 | <code>powershell tools/build.ps1</code> | <code>./tools/build.sh</code> |
 | 識別子の次番号確認 | <code>powershell tools/next-id.ps1 &lt;prefix&gt;</code> | <code>./tools/next-id.sh &lt;prefix&gt;</code> |

@@ -75,10 +75,15 @@ if ($group.ToLowerInvariant() -in @("all", "cpp")) {
     & uv run --group shared python tools/check_source_size.py
     $sizeExit = $LASTEXITCODE
 }
+$deadPathsExit = 0
+if ($group.ToLowerInvariant() -in @("all", "pysim", "python")) {
+    & uv run --group shared python tools/check_dead_paths.py
+    $deadPathsExit = $LASTEXITCODE
+}
 $optimizedExit = 0
 if ($optimized) {
     & uv run --group shared --group qa-shared --group qa-private python experiments/pysim/qa/run_all.py --optimized
     $optimizedExit = $LASTEXITCODE
 }
-if ($sourceExit -ne 0 -or $matrixExit -ne 0 -or $sizeExit -ne 0 -or $optimizedExit -ne 0) { exit 1 }
+if ($sourceExit -ne 0 -or $matrixExit -ne 0 -or $sizeExit -ne 0 -or $deadPathsExit -ne 0 -or $optimizedExit -ne 0) { exit 1 }
 exit 0

@@ -1,4 +1,4 @@
-"""Static direct-indexed WASM opcode handlers for the reference interpreter."""
+"""Static direct-indexed non-control WASM opcode handlers."""
 
 from __future__ import annotations
 
@@ -23,13 +23,7 @@ from tier2_runtime.wasm.leb128 import (
 )
 from tier2_runtime.wasm.module import F64, I64
 from tier2_runtime.wasm.opcodes import (
-    BLOCK,
-    BR,
-    BR_IF,
-    BR_TABLE,
     DROP,
-    ELSE,
-    END,
     F32_ABS,
     F32_ADD,
     F32_CEIL,
@@ -193,20 +187,17 @@ from tier2_runtime.wasm.opcodes import (
     I64_TRUNC_F64_S,
     I64_TRUNC_F64_U,
     I64_XOR,
-    IF,
     LOCAL_GET,
     LOCAL_SET,
     LOCAL_TEE,
-    LOOP,
     MEMORY_GROW,
     MEMORY_SIZE,
     NOP,
-    RETURN,
     SELECT,
     UNREACHABLE,
 )
 
-from .errors import RETURN_SENTINEL_IP, Trap, TrapCode
+from .errors import Trap, TrapCode
 from .utilities import (
     I32_MASK,
     I64_MASK,
@@ -237,31 +228,12 @@ _HandlerFn = Callable[
 ]
 
 
-def _do_branch(ip: int, edge_index: int, frame: "CallFrame") -> int | None:
-    """Apply a loader-resolved branch edge and restore its operand height."""
-    target_ip, stack_base, result_words = frame.control_map.branch_edges(ip)[edge_index]
-    values = frame.values
-    assert 0 <= result_words <= 2
-    operand_base_address = int(frame.native.operand_stack_base or 0)
-    assert operand_base_address >= values.address
-    operand_base = (operand_base_address - values.address) // 4
-    stack_base += operand_base
-    assert stack_base + result_words <= len(values)
-    result_start = len(values) - result_words
-    result0 = values.raw_at(result_start) if result_words >= 1 else 0
-    result1 = values.raw_at(result_start + 1) if result_words >= 2 else 0
-    values.truncate(stack_base)
-    if result_words >= 1:
-        pushed = values.push_back(result0)
-        assert pushed
-    if result_words >= 2:
-        pushed = values.push_back(result1)
-        assert pushed
-    return None if target_ip == 0xFFFF_FFFF else target_ip
-
-
 # Per-opcode logical CPS handlers. Each receives ctx, ip*, and sp*, updates
 # the shared state in place, and returns only an optional trap.
+# Control flow (BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN,
+# CALL, CALL_INDIRECT) is not in `_HANDLERS`: `ReferenceInterpreter.step()`
+# handles control flow directly before table lookup, and `NativeInterpreter`
+# uses `_HANDLERS` only for memory-boundary resolution.
 # ---------------------------------------------------------------------------
 
 
@@ -275,99 +247,6 @@ def _h_nop(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _H
     instruction_ip = int(ip[0])
     ctx.ip = instruction_ip + 1
     return None
-
-
-def _h_block(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    instruction_ip = int(ip[0])
-    ctx.ip = instruction_ip + 2
-    return None
-
-
-def _h_loop(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    instruction_ip = int(ip[0])
-    ctx.ip = instruction_ip + 2
-    return None
-
-
-def _h_if(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    match_end, else_off, _ = frame.control_map.block(instruction_ip)
-    cond = frame.values.pop_back()
-    if cond == 0:
-        if else_off is not None:
-            ctx.ip = else_off + 1
-            return None
-        else:
-            ctx.ip = match_end + 1
-            return None
-    ctx.ip = instruction_ip + 2
-    return None
-
-
-def _h_else(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    ctx.ip = frame.control_map.else_target(instruction_ip)
-    return None
-
-
-def _h_end(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    instruction_ip = int(ip[0])
-    ctx.ip = instruction_ip + 1
-    return None
-
-
-def _h_br(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    next_ip = _do_branch(instruction_ip, 0, frame)
-    if (next_ip) is None:
-        ctx.ip = RETURN_SENTINEL_IP
-        return None
-    ctx.ip = next_ip
-    return None
-
-
-def _h_br_if(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    _, next_ip = decode_unsigned_full(frame.code, instruction_ip + 1)
-    cond = frame.values.pop_back()
-    if cond == 0:
-        ctx.ip = next_ip
-        return None
-    target_ip = _do_branch(instruction_ip, 0, frame)
-    if target_ip is None:
-        ctx.ip = RETURN_SENTINEL_IP
-        return None
-    ctx.ip = target_ip
-    return None
-
-
-def _h_br_table(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    frame = ctx.call_frame_stack[-1]
-    instruction_ip = int(ip[0])
-    index = _to_u32(frame.values.pop_back())
-    edges = frame.control_map.branch_edges(instruction_ip)
-    target_index = index if index < len(edges) - 1 else len(edges) - 1
-    next_ip = _do_branch(instruction_ip, target_index, frame)
-    if (next_ip) is None:
-        ctx.ip = RETURN_SENTINEL_IP
-        return None
-    ctx.ip = next_ip
-    return None
-
-
-def _h_return(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
-    ctx.ip = RETURN_SENTINEL_IP
-    return None
-
-
-# CALL and CALL_INDIRECT are not in `_HANDLERS`. Python `Interpreter.step()`
-# handles them before its table lookup. `NativeInterpreter.step_native()` and
-# `RuntimeEngine` resolve the C++ dispatch boundary through the same call
-# resolver; no guest opcode is sent to the Python handler table.
 
 
 def _h_drop(ctx: ExecutionContext, ip: UInt32Pointer, sp: NativeValueStack) -> _HandlerResult:
@@ -2689,15 +2568,6 @@ def _h_f64_reinterpret_i64(
 def _register_control_and_memory_handlers(handlers: StaticVector[_HandlerFn | None]) -> None:
     handlers[UNREACHABLE] = _h_unreachable
     handlers[NOP] = _h_nop
-    handlers[BLOCK] = _h_block
-    handlers[LOOP] = _h_loop
-    handlers[IF] = _h_if
-    handlers[ELSE] = _h_else
-    handlers[END] = _h_end
-    handlers[BR] = _h_br
-    handlers[BR_IF] = _h_br_if
-    handlers[BR_TABLE] = _h_br_table
-    handlers[RETURN] = _h_return
     handlers[DROP] = _h_drop
     handlers[SELECT] = _h_select
     handlers[LOCAL_GET] = _h_local_get

@@ -13,7 +13,7 @@ from qa.shared.helpers import expect_assertion
 
 
 def test_executable_buffer_patch_transaction_lifecycle():
-    """Check logical patch transactions and reject API writes after commit."""
+    """TEST-JITR-41: check logical patch transactions and reject API writes after commit."""
     buf = ExecutableBuffer(64)
     try:
         with expect_assertion("Invalid begin_jit_patch"):
@@ -50,7 +50,7 @@ def _linux_buffer_permissions(buf: ExecutableBuffer) -> str:
     reason="OS mapping oracle covers Linux x64",
 )
 def test_executable_buffer_linux_mapping_keeps_execute_permission():
-    """Check that x64 retains executable permission through each transaction."""
+    """TEST-JITR-42: check that x64 retains executable permission through each transaction."""
     buf = ExecutableBuffer(64)
     try:
         assert _linux_buffer_permissions(buf) == "rwx"

@@ -9,7 +9,7 @@ Every case runs the same WASM on three independent executors and requires identi
 
 The targeted cases each pin one defect found by the large profiling workload
 (docs/qa/bug_table/); the generated and clang-suite cases widen the coverage.
-Traceability: docs/qa/tier3_plugins/jit_runtime_test_spec.md (TEST-JITR-53 .. TEST-JITR-74).
+Traceability: docs/qa/tier3_plugins/jit_runtime_test_spec.md (see individual test docstrings).
 """
 
 from __future__ import annotations
@@ -517,7 +517,7 @@ def test_jitr_61_terminal_call_preserves_stack_overflow_trap_in_cps():
 
 
 def test_jitr_69_forward_br_chains_preserving_static_nesting_metadata():
-    """A forward br runs in the trace and chains to its resident successor, with static nesting."""
+    """TEST-JITR-69: a forward br runs in the trace and chains to its resident successor, with static nesting."""
     wat = """
     (module
       (func (export "main") (result i32) (local $i i32) (local $x i32)

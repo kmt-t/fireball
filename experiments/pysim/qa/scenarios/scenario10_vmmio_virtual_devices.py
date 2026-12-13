@@ -34,6 +34,7 @@ from tier2_runtime.wasm.reader import parse_standalone
 
 
 def test_scenario_vmmio_virtual_devices():
+    """TEST-INT-90, TEST-INT-91, TEST-INT-92, TEST-INT-93, TEST-INT-94: vMMIO address translation, TLB, ownership, and guest I/O."""
     print("[*] Running Scenario 10: Tier 2 Runtime vMMIO Virtual Devices & Page Table...")
     # -------------------------------------------------------------------------
     # Phase 1: VmmioAddress Decoding & RAM Bypass Flag (Bit 31)

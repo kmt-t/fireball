@@ -77,6 +77,7 @@ def _factories(
 
 
 def test_disabled_plugins_are_not_constructed_or_retained() -> None:
+    """TEST-PLUGIN-03, TEST-OBS-07 (Python composition side): disabled plugins and clock are not constructed or invoked."""
     interpreter = _Executor()
     factories, logger, debugger, profiler = _factories(interpreter)
 
@@ -117,6 +118,7 @@ def test_disabled_plugins_are_not_constructed_or_retained() -> None:
 def test_selected_plugins_receive_one_shared_event_stream(
     selection: RuntimePluginSelection,
 ) -> None:
+    """TEST-PLUGIN-01: selected logger/profiler configurations share one stream without cross-contamination."""
     interpreter = _Executor()
     factories, logger, debugger, profiler = _factories(interpreter)
     runtime = RuntimeComposer.compose(
@@ -217,6 +219,7 @@ def test_execution_failure_preserves_result_and_reports_matching_events(
 
 
 def test_debugger_composition_constructs_interpreter_only_runtime() -> None:
+    """TEST-PLUGIN-01: debugger composition keeps logger and profiler disabled and runs interpreter-only."""
     interpreter = _Executor()
     factories, logger, debugger, profiler = _factories(interpreter)
     runtime = RuntimeComposer.compose(

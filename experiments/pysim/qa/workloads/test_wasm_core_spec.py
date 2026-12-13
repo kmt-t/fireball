@@ -357,7 +357,7 @@ def _execute_spec_file(name: str, *, native: bool = False) -> tuple[int, dict[st
 def test_official_core_spec_file_executes_on_fireball(
     name: str, core_spec_summary: list[tuple[str, int, dict[str, int]]]
 ) -> None:
-    """Execute the supported commands from an immutable upstream Core test file."""
+    """Execute the supported commands from an immutable upstream Core test file (includes TEST-INTP-84 on Reference)."""
     passed, skipped = _execute_spec_file(name)
     skipped_count = sum(skipped.values())
     assert passed > 0, f"{name}: no upstream assertions executed; skips={skipped}"
@@ -367,7 +367,7 @@ def test_official_core_spec_file_executes_on_fireball(
 
 
 def test_official_left_to_right_executes_on_native_interpreter():
-    """Run every original side-effect ordering assertion through the C++ dispatcher."""
+    """TEST-INTP-84: run every original side-effect ordering assertion through the C++ dispatcher."""
     passed, skipped = _execute_spec_file("left-to-right", native=True)
     assert passed > 0 and not skipped
     print(f"left-to-right (native): {passed} Core assertions executed, 0 skipped")

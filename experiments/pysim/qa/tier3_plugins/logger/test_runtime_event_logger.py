@@ -21,6 +21,7 @@ class _Sink:
 
 
 def test_runtime_events_are_queued_as_fixed_dictionary_records() -> None:
+    """TEST-LOG-10: runtime event batches enqueue fixed dictionary log records and decode by host dictionary."""
     sink = _Sink()
     logger = Logger(sink, LogDictionary(), min_level=LogLevel.DEBUG, capacity=4)
     plugin = RuntimeEventLogger(logger)

@@ -443,7 +443,7 @@ def test_coos_11_no_double_ownership_sanity():
 
 
 def test_coos_12_task_killed_removes_csp_and_irq_wait_registrations():
-    """An external kill terminates blocked tasks without stale wake-up registrations."""
+    """TEST-COOS-12: an external kill terminates blocked tasks without stale wake-up registrations."""
     sched = Scheduler()
     channel_a = sched.create_channel()
     channel_b = sched.create_channel()

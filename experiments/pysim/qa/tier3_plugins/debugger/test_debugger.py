@@ -117,6 +117,7 @@ def test_dbg_03_write_virtual_registers():
 
 
 def test_dbg_03b_single_register_and_supported_query():
+    """TEST-DBG-03b: individual register p/P read-write and qSupported PacketSize=256 reply."""
     dbg = DebuggerManager()
     rsp = GDBRspProtocol(dbg)
     ctx = DebugTestView()
@@ -134,6 +135,7 @@ def test_dbg_03b_single_register_and_supported_query():
 
 
 def test_dbg_03c_malformed_register_packets_are_rejected():
+    """TEST-DBG-03c: malformed p/P register packets return E01 without modifying registers or PC."""
     dbg = DebuggerManager()
     rsp = GDBRspProtocol(dbg)
     ctx = DebugTestView()
@@ -147,6 +149,7 @@ def test_dbg_03c_malformed_register_packets_are_rejected():
 
 
 def test_dbg_08b_breakpoint_capacity_returns_protocol_error():
+    """TEST-DBG-08b: exceeding breakpoint capacity returns E01 and preserves existing entries."""
     dbg = DebuggerManager()
     rsp = GDBRspProtocol(dbg)
     for pc in range(FB_CONF_DEBUG_MAX_BREAKPOINTS):

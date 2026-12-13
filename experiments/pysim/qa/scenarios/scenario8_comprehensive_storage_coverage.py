@@ -145,6 +145,7 @@ class GDBClientHelper:
 
 
 def test_scenario_comprehensive_storage_and_debugger():
+    """TEST-INT-70, TEST-INT-71, TEST-INT-72, TEST-INT-73: full-width memory, global pipeline, and RSP storage mutation."""
     print("[*] Running Scenario 8: Comprehensive Storage (Globals/Locals/Memory) & GDB Debugger...")
     wasm_bytes = bytes(wasmtime.wat2wasm(SCENARIO8_WAT))
     module = parse_standalone(wasm_bytes)

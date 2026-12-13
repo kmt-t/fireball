@@ -54,6 +54,7 @@ SCENARIO_WAT = """
 
 
 def test_scenario_loader_memory():
+    """TEST-INT-01, TEST-INT-02, TEST-INT-03: loader data segments, memory.grow, and global mutation."""
     print("[*] Running Scenario 1: Loader, Linear Memory, Data Segments & Radix Lookup...")
     wasm_bytes = bytes(wasmtime.wat2wasm(SCENARIO_WAT))
     module = parse_standalone(wasm_bytes)

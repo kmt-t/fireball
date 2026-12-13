@@ -89,6 +89,7 @@ class GDBClientHelper:
 
 
 def test_scenario_gdb_socket_debugger():
+    """TEST-INT-60, TEST-INT-61, TEST-INT-62, TEST-INT-63, TEST-INT-64: GDB RSP socket debug session."""
     print("[*] Running Scenario 7: GDB Remote Debugger Socket Connection...")
     # Load real bytecode. Block metadata locates the breakpoint; execution uses
     # the statically composed native interpreter and its instruction stop hook.

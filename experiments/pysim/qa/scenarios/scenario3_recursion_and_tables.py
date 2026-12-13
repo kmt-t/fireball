@@ -73,6 +73,7 @@ SCENARIO3_WAT = """
 
 
 def test_scenario_recursion_and_tables():
+    """TEST-INT-20, TEST-INT-21, TEST-INT-22: recursive fib, call_indirect dispatch, and br_table."""
     print("[*] Running Scenario 3: Recursion & Indirect Table Dispatch...")
     wasm_bytes = bytes(wasmtime.wat2wasm(SCENARIO3_WAT))
     module = parse_standalone(wasm_bytes)

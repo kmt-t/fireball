@@ -537,7 +537,7 @@ def test_typed_block_results_keep_wide_native_slots():
 
 
 def test_native_interpreter_returns_to_python_at_loop_yield_counts(monkeypatch):
-    """Native Interpreter returns at the configured backedge count, as Hybrid JIT does."""
+    """TEST-INTP-77: Native Interpreter returns at the configured backedge count, as Hybrid JIT does."""
     from config import FB_CONF_INTERPRETER_YIELD_THRESHOLD
     from tier2_runtime.interpreter.interpreter import (
         InterpreterBindings,
@@ -972,11 +972,6 @@ def test_wasm_f32_arithmetic_min_max_and_precision():
     # 4. f32.demote_f64 rounding
     demote_res = interp.call(mod.export_func_index("f32_demote"), [1.0000000000000002]).unwrap()
     assert demote_res[0] == 1.0
-
-
-# ===========================================================================
-# System Containers (TEST-CONT-01 .. TEST-CONT-10)
-# ===========================================================================
 
 
 def test_intp_70_to_72_direct_bytecode_execution():

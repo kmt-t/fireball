@@ -180,7 +180,7 @@ def _run_guest_history(
     "jit_enabled", (False, True), ids=("interpreter", "interpreter-with-jit-plugin")
 )
 def test_real_guest_profile_logs_aggregate_call_counts_and_times(jit_enabled: bool) -> None:
-    """Runtime events pass through the guest logger and host aggregator."""
+    """TEST-PLUGIN-02: runtime events pass through the guest logger and host aggregator across interpreter/JIT and profiler on/off."""
     with ExitStack() as resources:
         observed, report = _run_guest_history(jit_enabled, True, resources)
         unobserved, no_report = _run_guest_history(jit_enabled, False, resources)

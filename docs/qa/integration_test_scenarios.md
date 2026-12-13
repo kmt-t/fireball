@@ -304,7 +304,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-104 | WASI 標準ストリームバッファリング | stdin にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
 | TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_InMemVFS` |
 
-現行スクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100..TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。WASMゲスト、libfireball、ゲストhost call経由の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
+現行スクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。WASMゲスト、libfireball、ゲストhost call経由の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
 
 ---
 

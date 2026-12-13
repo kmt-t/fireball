@@ -76,10 +76,6 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VMMIO-40 | vIRQページと静的原因源表 | `0xC000_3000`の専用ページを有効化 | 原因源表を読み出す | 固定表が`vector_id`、分類、`source_id`、属性を持ち、動的に追加・削除できない | `runtime_vmmio.md` §4.7 |
-| TEST-VMMIO-41 | 原因レコードの固定形式 | 物理イベントを原因源へ変換 | 5ワードのイベントを生成してCOOSへ渡す | `vector_id`、`source_id`、`cause_code`、`payload0`、`payload1`の順序・値が保持され、ポインタや可変長領域を含まない | `runtime_vmmio.md` |
-| TEST-VMMIO-42 | vIRQ登録スロットの範囲検証 | root・4分類・デバイスの静的スロット | 範囲外スロットへ書き込む | vSoCが拒否し、保留表・有効表を変更しない | `runtime_vmmio.md` §4.7 |
-| TEST-VMMIO-43 | 物理デバイスの原因集約 | 1デバイスに複数の`source_id`/`cause_code` | 複数原因を順に発生させる | 1つのデバイスディスパッチャへ集約され、原因値で振り分けられる | `runtime_vmmio.md` §4.7 |
-| TEST-VMMIO-44 | 未登録vIRQノードのドロップ | 原因源は有効だが対象ノード未登録 | イベントをCOOSへ投入してドレイン | ゲスト関数を呼び出さず、診断カウンタだけを更新する | `runtime_vmmio.md` §4.7 |
 
 ### VDMA ({VDMA})
 
@@ -129,5 +125,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 
 - TEST-VMMIO-24のFC=14管理経路限定、TEST-VMMIO-26..TEST-VMMIO-27の連続仮想領域アロケータは未検証であり、参考実装の該当ケースと実装側の管理経路を別途照合する。
 - TEST-VMMIO-31のVDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。
-- TEST-VMMIO-40..TEST-VMMIO-44のvIRQ階層は未検証であり、vSoC側の検査を本書の各原因・登録契約へ対応させる必要がある。
+- TEST-VMMIO-40のvIRQ静的ソース表ページは未検証である。
+- vIRQの原因と階層配送は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)（`TEST-VSOC-50`〜`TEST-VSOC-55`）が担当する。
+- vIRQ host callとFIFO順序は [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)（`TEST-SYS-30`〜`TEST-SYS-32`）および [`os_scheduler_test_spec.md`](docs/qa/tier1_core/os_scheduler_test_spec.md)（`TEST-SCHED-12`）が担当する。
 - TEST-VMMIO-01のTLB/PTE状態不変は観測済みである。状態変更を伴わない隠れたテーブル読み出しの完全非参照、および各検索の計算量は、この機能検査だけでは証明しない。

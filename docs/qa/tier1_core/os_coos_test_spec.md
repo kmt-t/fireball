@@ -42,9 +42,6 @@
 | TEST-COOS-10 | READYタスクと保留イベントを処理した後のアイドル検出 | READYタスク、または最後のタスクが通知した未処理イベントがある | スケジューラをidleまで実行し、タスク順とイベントFIFOを観測する | READYタスクを先に実行し、保留イベントを処理した後にだけidle hookを呼ぶ | `os_coos.md` §4.1 |
 | TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 | TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | selectグループ内の全チャネル登録とIRQ登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | `os_coos.md` §4.3 |
-| TEST-COOS-13 | 原因レコードのFIFO順序保持 | 複数の`interrupt-event`を同一FIFOへ投入 | 異なる`cause_code`とpayloadを順に投入してドレイン | 受付順と同じ順序でイベントが観測され、5ワードが欠落・混在しない | `{GLOBAL_InterruptWakeup}` |
-| TEST-COOS-14 | 未登録待機先のイベントドロップ | `vector_id`に対応する待機タスクなし | 原因レコードを投入してドレイン | ゲストや無関係なタスクを起床せず、イベントをドロップして診断カウンタだけを更新する | `{GLOBAL_InterruptWakeup}` |
-| TEST-COOS-15 | 割り込み再スケジュール世代の一巡 | READYタスクが複数存在し、割り込みイベントを受け付ける | スケジューラを協調境界まで進める | 同一保留バーストのイベントは一世代へ集約され、対象タスクは各一回だけ世代を観測してから通常のREADY巡回へ戻る | `{GLOBAL_InterruptWakeup}`, `os_coos.md` §4.1 |
 | TEST-COOS-16 | 世代保留中のCSP追加ハンドオフ停止 | `reschedule_pending=true`でCSPランデブーが成立する | `channel_send`/`channel_recv`後の所有権、遷移先の世代観測、追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先の世代観測後に追加連鎖が止まり、スケジューラへ制御が戻る | `GOTCHA-SCHED-02` |
 
 ### 2.3 形式検証の確認項目
@@ -72,10 +69,11 @@
 
 ## 3. テスト検証実績と網羅状況
 
-- 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-07` である。
+- 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-07` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 
 - `co_mem`（メモリパーティション貸与）はこの仕様書の対象外（`system_memory.md`/`runtime_memory.md`側）。
+- 割り込みFIFO順序・未登録ドロップ・世代一巡は [`os_scheduler_test_spec.md`](docs/qa/tier1_core/os_scheduler_test_spec.md)（`TEST-SCHED-12`, `TEST-SCHED-14`）の担当である。
 - C++20コルーチンの対称遷移そのもののレイテンシ特性は [`direct_context_switch_bench.py`](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py) が正本。

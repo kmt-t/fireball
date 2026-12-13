@@ -1156,21 +1156,21 @@ class NativeInterpreter:
         self._native_dispatcher = plugin.native_entry
 
     def attach_debugger(self, debugger: DebuggerAttachment) -> None:
-        """Attach debugger control and use the native interpreter without JIT traces."""
-        if self._execution_plugin is not None:
-            self._native_dispatcher = _native_abi.RUN_DISPATCH
+        """Attach debugger control to an interpreter-only composition."""
+        assert self._execution_plugin is None, (
+            "debugger cannot be combined with native execution plugins"
+        )
         self.debugger = debugger
 
     def detach_debugger(self) -> None:
-        """Restore the optional JIT dispatcher after debugger control is detached."""
+        """Detach debugger control from this interpreter-only composition."""
         self.debugger = None
-        if self._execution_plugin is not None:
-            self._native_dispatcher = self._execution_plugin.native_entry
 
     def idle_hook(self) -> int:
         """Compile every queued candidate in the attached JIT cache."""
-        if self._execution_plugin is None or self.debugger is not None:
+        if self._execution_plugin is None:
             return 0
+        assert self.debugger is None
         return self._execution_plugin.idle_hook()
 
     def call(

@@ -569,8 +569,9 @@ def test_sys_gotcha_01_undefined_syscall_returns_enosys():
     assert res == int(WasiErrno.NOSYS), f"Expected NOSYS (52), got {res}"
 
 
-def test_dbg_gotcha_01_debugger_bypasses_native_execution_plugin():
-    """GOTCHA-DBG-01: debugger attachment selects interpreter-only execution."""
+def test_dbg_gotcha_01_debugger_and_jit_plugin_are_mutually_exclusive():
+    """GOTCHA-DBG-01, GOTCHA-DBG-02, TEST-VSOC-23: Debugger and JIT plugins reject simultaneous attachment."""
+    import pytest
     from qa.shared.helpers import make_native_interpreter, wat_to_wasm
     from qa.shared.jit_manager import JITRuntimeManager
     from tier2_runtime.abi import native_abi
@@ -578,19 +579,24 @@ def test_dbg_gotcha_01_debugger_bypasses_native_execution_plugin():
     from tier3_plugins.debugger.debugger import DebuggerManager
 
     module = parse_standalone(wat_to_wasm("(module (func))"))
-    interpreter = make_native_interpreter(module)
     plugin = JITRuntimeManager()
     plugin.register_module(module)
+    debugger = DebuggerManager()
     try:
-        interpreter.attach_execution_plugin(plugin)
-        debugger = DebuggerManager()
-        interpreter.attach_debugger(debugger)
-        assert interpreter.debugger is debugger
-        assert interpreter._native_dispatcher is native_abi.RUN_DISPATCH
-        assert interpreter.idle_hook() == 0
-        assert interpreter.call(0, []).unwrap() == []
-        interpreter.detach_debugger()
-        assert interpreter._native_dispatcher is plugin.native_entry
+        jit_first = make_native_interpreter(module)
+        jit_first.attach_execution_plugin(plugin)
+        with pytest.raises(AssertionError):
+            jit_first.attach_debugger(debugger)
+        assert jit_first.debugger is None
+
+        dbg_first = make_native_interpreter(module)
+        dbg_first.attach_debugger(debugger)
+        with pytest.raises(AssertionError):
+            dbg_first.attach_execution_plugin(plugin)
+        assert dbg_first._native_dispatcher is native_abi.RUN_DISPATCH
+        assert dbg_first.idle_hook() == 0
+        assert dbg_first.call(0, []).unwrap() == []
+        dbg_first.detach_debugger()
     finally:
         plugin.close()
 

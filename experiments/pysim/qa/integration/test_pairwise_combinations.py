@@ -211,10 +211,35 @@ def test_debugger_registers_breakpoint_and_resume(dbg_mode: str) -> None:
     assert not debugger.attached and execution.debugger is None
 
 
+def _is_forbidden_combination(case_tuple: tuple[str, ...]) -> bool:
+    engine_mode, *_rest, dbg_mode = case_tuple
+    return engine_mode != "interp" and dbg_mode != "detached"
+
+
+def _verify_rejected_combination() -> str:
+    from qa.shared.jit_manager import JITRuntimeManager
+
+    module = parse_standalone(bytes(wasmtime.wat2wasm("(module (func))")))
+    plugin = JITRuntimeManager()
+    plugin.register_module(module)
+    debugger = DebuggerManager()
+    try:
+        jit_first = make_native_interpreter(module)
+        jit_first.attach_execution_plugin(plugin)
+        with pytest.raises(AssertionError):
+            jit_first.attach_debugger(debugger)
+        dbg_first = make_native_interpreter(module)
+        dbg_first.attach_debugger(debugger)
+        with pytest.raises(AssertionError):
+            dbg_first.attach_execution_plugin(plugin)
+    finally:
+        plugin.close()
+    return "rejected"
+
+
 def run_single_pairwise_case(case_id: str, case_tuple: tuple[str, ...]) -> str:
-    _engine_mode, _cache_mode, _mem_width, _storage_mode, _host_mode, _sched_mode, _dbg_mode = (
-        case_tuple
-    )
+    if _is_forbidden_combination(case_tuple):
+        return _verify_rejected_combination()
     with ExitStack() as resources:
         return _run_workload(case_id, case_tuple, resources)
 
@@ -417,8 +442,7 @@ def _run_workload(case_id: str, case_tuple: tuple[str, ...], resources: ExitStac
     with sysv.scheduler.task_context(task):
         for index in range(4):
             assert not sysv.pool.can_view(sysv.pool.buffer(index), 0, 1)
-    # GOTCHA-DBG-02: an attached debugger keeps execution interpreter-only.
-    if engine_mode == "interp" or dbg_mode != "detached":
+    if engine_mode == "interp":
         assert engine.stat_jit_invocations == 0
     else:
         assert engine.stat_jit_invocations > 0, f"{case_id}: no generated trace was executed"
@@ -450,10 +474,11 @@ def test_pairwise_plan_covers_all_declared_factor_pairs() -> None:
     ids=tuple(pairwise_case_id(number) for number in range(1, len(PAIRWISE_CASES) + 1)),
 )
 def test_pairwise_case(case_number: int, case_tuple: tuple[str, ...]) -> None:
-    """各構成を独立実行し、debugger付きnative engineのinterpreter動作も検査する。"""
+    """許可12行を実ワークロード実行し、JIT+Debugger禁止14行のassert拒否を検証する。"""
     case_id = pairwise_case_id(case_number)
     outcome = run_single_pairwise_case(case_id, case_tuple)
-    assert outcome == "executed", case_id
+    expected = "rejected" if _is_forbidden_combination(case_tuple) else "executed"
+    assert outcome == expected, case_id
 
 
 @pytest.mark.parametrize("engine_mode", ("jit", "hybrid"))

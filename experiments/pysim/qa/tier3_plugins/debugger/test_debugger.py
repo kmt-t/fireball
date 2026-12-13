@@ -638,29 +638,36 @@ def test_dbg_12_continue_returns_to_python_only_at_actual_stop(
     assert steps == [1], "continue must not return through Python for each instruction"
 
 
-def test_dbg_13_debugger_disables_native_plugin_execution_without_rejecting_attach() -> None:
-    """Attaching a debugger keeps execution available while bypassing JIT traces."""
+def test_dbg_13_debugger_rejects_jit_plugin_and_runs_interpreter_only() -> None:
+    """TEST-DBG-13, TEST-VSOC-23, TEST-PLUGIN-05, GOTCHA-DBG-01: Debugger and JIT plugins reject simultaneous attachment."""
     from qa.shared.helpers import make_native_interpreter
     from qa.shared.jit_manager import JITRuntimeManager
     from tier2_runtime.abi import native_abi
     from tier3_plugins.debugger.debugger import DebuggerManager
 
     module = RuntimeEngineDebugDriver().load_wasm(wat_to_wasm("(module (func))"))
-    interpreter = make_native_interpreter(module)
+    jit_interp = make_native_interpreter(module)
     plugin = JITRuntimeManager()
     plugin.register_module(module)
+    debugger = DebuggerManager()
     try:
-        interpreter.attach_execution_plugin(plugin)
-        debugger = DebuggerManager()
-        interpreter.attach_debugger(debugger)
-        assert interpreter.debugger is debugger
-        assert interpreter._native_dispatcher is native_abi.RUN_DISPATCH
-        assert interpreter.idle_hook() == 0
-        assert interpreter.call(0, []).unwrap() == []
-        interpreter.detach_debugger()
-        assert interpreter._native_dispatcher is plugin.native_entry
+        jit_interp.attach_execution_plugin(plugin)
+        with pytest.raises(AssertionError):
+            jit_interp.attach_debugger(debugger)
+        assert jit_interp.debugger is None
+        assert jit_interp._native_dispatcher is plugin.native_entry
     finally:
         plugin.close()
+
+    debug_interp = make_native_interpreter(module)
+    debug_interp.attach_debugger(debugger)
+    assert debug_interp.debugger is debugger
+    assert debug_interp._native_dispatcher is native_abi.RUN_DISPATCH
+    assert debug_interp.idle_hook() == 0
+    assert debug_interp.call(0, []).unwrap() == []
+    debug_interp.detach_debugger()
+    assert debug_interp.debugger is None
+    assert debug_interp._native_dispatcher is native_abi.RUN_DISPATCH
 
 
 def test_dbg_13_two_compositions_keep_stop_state_and_storage_independent() -> None:

@@ -76,13 +76,11 @@ class RuntimeStatsEngine(RuntimeEngine):
         plugin = self.jit_runtime
         if plugin is None:
             plugin = interp._execution_plugin
-        jit_enabled = plugin is not None and interp.debugger is None
-        if jit_enabled:
-            assert plugin is not None
+        if plugin is not None:
             interp.attach_execution_plugin(plugin)
         interp._native_dispatcher = select_runtime_dispatch_entry(
             self.collect_runtime_stats,
-            jit_enabled,
+            plugin is not None,
         )
         super()._activate_interpreter(interp)
 

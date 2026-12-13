@@ -21,7 +21,7 @@
 | TEST-JITC-64 | Clang-WASM `local.get, local.get, i32.*` の結果 | 空スタックから始まる2つのi32 local readと整数二項演算を含むtrace | 加算・減算・乗算・ビット演算・比較を含むtraceを生成して実行する。index 7より大きいlocal offsetも含める。 | 各演算結果がWASMの32ビット意味と一致し、trace compilerは論理indexではなく型とcompact offsetに基づいて、各命令を1つのステンシルへlowerする（命令列の融合はしない）。比較演算はWASMの符号付き・符号なし規則に一致する | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITC-65 | 127 byte 以下のローカルを命令エンコーダでtrace化 | byte offset 127 以下（`disp8`）の局所を含み、i32/i64/f32/f64ローカルを読み書きするtrace | Loaderが前計算した型とオフセット表を入力し、index 0〜15の生成body、全raw wordの状態、JIT Runtime API tableのopcode slotを確認する | `local.get` / `local.set` / `local.tee` はoperation・WASM型に対応するstencilへlowerし、命令エンコーダがlocal indexをcompact word offsetへ解決してnative instructionへ直接書き込む。offset別stencil variant、実行時`rel`読出し、local Runtime APIを使わない。JIT Runtime API tableのopcode `0x20`〜`0x22`は未登録である。共有スタックとローカル領域のword順序・副作用がInterpreter意味論と一致する | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITC-66 | 局所数 17・32・33・256 のtraceと disp32 の encode | 関数の局所数が17・32・33・256で、byte offset 128 以上の局所を読み書きするtrace | 各局所数で、最後の局所を読み書きするtraceをcompileする。差分試験で、byte offset 128 以上の局所を含むループを wasmtime と比較する | `disp8` を 127 以下の局所に、`disp32` を 128 以上の局所に直接encodeし、全局所操作をtraceへコンパイルする。局所の数の上限は256（`FB_CONF_MAX_LOCALS`）とし、局所のために`rel`を進めず、Runtime APIも呼ばない | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
-| TEST-JITC-68 | trace exitの次BasicBlock index | Loaderが作成した次ブロックmetadataを持つtrace | traceを生成し、20-byte boundary recordの`block_index`と`next_pc`を確認する | `block_index`はLoaderの`next_block_index`と一致し、そのBasicBlockの`head_pc`も`next_pc`と一致する。u16 indexとu8深度・結果数を使い、recordは20バイトとなる | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
+| TEST-JITC-68 | trace exitの次BasicBlock index | Loaderが作成した次ブロックmetadataを持つtrace | traceを生成し、24-byte boundary recordの`block_index`と`next_block`・`body_end_ip`を確認する | `block_index`はLoaderの`next_block_index`と一致し、`body_end_ip`はそのBasicBlockの先頭と一致する。u16の`block_index`/`source_block_index`とu8の`frame_depth`/`interpreter_terminator_pending`を使い、recordは24バイトとなる | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITC-04 | Runtime API操作後もJIT traceを継続 | `i32.clz`など直接演算stencilを持たないopcodeと後続の通常演算 | traceを生成し、JIT実行回数と最終値を確認する | Runtime API tableの対応APIをJIT trace内で呼び出し、正常継続時は後続operationも同じtraceで実行する。API呼出しをInterpreterへのフォールバックとして扱わない | `{JIT_RuntimeAPI}` |
 | TEST-JITC-05 | x64実行可能バッファのRWX初期設定 | Linux x64上で初期化したバッファ | `/proc/self/maps`でOSの実権限を読み、commit、再パッチ、再commit後に再確認する。生成コードをCPUで実行する | 実権限は全状態でRWXとなる。commit後のコードは42を返し、再パッチ後は7を返す。API経由のcommit後書込みは拒否される | `jit_compiler.md` |
 | TEST-JITC-06 | インタープリタ⇔JIT境界での共有スタック状態 | JITトレースから脱出 | 脱出時のスタックとコンテキストを確認 | 命令の後も生存するWASM値は共有オペランド領域に保持し、trace終端の`ip`と`stack_pointer`が実行位置・スタック位置に一致する。 | `{CPS_3Args}`, `TraceBoundaryInvariant` |
@@ -42,9 +42,9 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITC-20 | x64ヘッダサイズと配置 | x64向けに生成したトレース | 物理ヘッダサイズと全フィールドoffsetを確認する。最大許容深度32と、上限を超える制御深度を確認する | ヘッダは32バイト。全フィールドのoffsetと型が一致し、u8 `frame_depth`が最大深度32を保持する。上限超過はLoaderが拒否する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
+| TEST-JITC-20 | x64ヘッダサイズと配置 | x64向けに生成したトレース | 物理ヘッダサイズと全フィールドoffsetを確認する。最大許容深度32と、上限を超える制御深度を確認する | ヘッダは24バイト。全フィールドのoffsetと型が一致し、u8 `frame_depth`が最大深度32を保持する。上限超過はLoaderが拒否する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITC-21 | Oldest実行で物理ヘッダを保持する | 常駐traceがOldestにある | lookup前後の物理ヘッダとコードアドレスを比較する | ヘッダとアドレスは変わらない。昇格状態用のflags欄を持たない | `jit_runtime_test_spec.md` TEST-JITR-23 |
-| TEST-JITC-22 | x64 header直後から始まるtrace entry | x64向けに生成したtrace | ヘッダサイズ、body開始address、C ABI entryを確認して生成コードを実行する | 32バイトheader直後(+0x20)からassembly trace entryと操作stencilが始まり、追加のentry adapterを挟まず4論理引数C ABIで実行できる。結果が一致する。ARMv8-Mの配置はTBD | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
+| TEST-JITC-22 | x64 header直後から始まるtrace entry | x64向けに生成したtrace | ヘッダサイズ、body開始address、C ABI entryを確認して生成コードを実行する | 24バイトheader直後(+0x18)からassembly trace entryと操作stencilが始まり、追加のentry adapterを挟まず4論理引数C ABIで実行できる。結果が一致する。ARMv8-Mの配置はTBD | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITC-23 | 物理ヘッダの実行に必要な情報だけを保持 | x64向けトレースを生成 | ヘッダとcache indexを解析 | 固定headerに実行時target、配置長、スタック要件、関数相対frame depthを持ち、patch位置一覧・再配置位置表・汎用flags・variant欄を別管理で複製しない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `{PositionIndependentCode}` |
 
 ### ADR_ScalableCodeOffset
@@ -98,7 +98,7 @@
 - **TEST-JITC-01..TEST-JITC-09**: assembly stencil composition を対象とする。build-time assembly raw stencil からの trace composition と compact constant pool を検証する。即値と local offset の trace code 埋め込み、および連続 trace blob も検証対象とする。実行時codegenと次opcode fetch、operation dispatchが不在であることも確認する。さらにRuntime API stencilの継続、除算・剰余、共通chain dispatcher、trace上限を検証する。x64の検証対象に限定する。ARMv8-Mの実装と検証はTBDである。
 - **TEST-JITC-05の反証確認**: 実権限をRWまたはRXへ変更した場合は、OS実権限の期待値`rwx`との不一致で失敗することを確認する。
 - **TEST-JITC-10 (entry signatureと定数cursor)**: Interpreterの`(ctx, ip*, sp*)`とJITの`(ctx, ip*, sp*, rel*)`の関数型を照合する。WASM数値即値とlocal offsetはnative codeへ埋め込み、`rel`はRuntime API argument recordを読むときだけ進める。pool先頭のtrace単位4-byte referenceを`ctx.rel` anchorに保持し、chain先ではanchorからrecord cursorを再初期化する。終端recordのannotation offsetで関数のInterpreter注釈を再参照する。
-- **TEST-JITC-20..TEST-JITC-22 (x64 32バイト物理ヘッダ)**: x64の`jit_trace_header`は実行に必要なtrace targetとmetadataを保持する。header直後の`+0x20`からassembly trace entryとoperation stencilを配置し、alignment後の末尾に定数領域を置く。追加のentry adapterは置かない。ARMv8-Mの配置はTBDである。
+- **TEST-JITC-20..TEST-JITC-22 (x64 24バイト物理ヘッダ)**: x64の`jit_trace_header`は実行に必要なtrace targetとmetadataを保持する。header直後の`+0x18`からassembly trace entryとoperation stencilを配置し、alignment後の末尾に定数領域を置く。追加のentry adapterは置かない。ARMv8-Mの配置はTBDである。
 - **TEST-JITC-40 (PIC 位置独立性)**: トレースバイナリを別のメモリ領域・オフセットへコピーして再コンパイルなしで直接実行し、完全同一の演算結果を返すことを実証済み。
 - **TEST-JITC-42 (3面キャッシュ代謝 & 有界アンリンク)**: 3面マルチバッファキャッシュのローテーション、破棄バンク全体の消去、および被チェイン逆引きテーブルに基づく `O(n + k log n)` 処理を実証済み。
 

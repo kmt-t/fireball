@@ -38,8 +38,8 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 | **トレースコンパイラ (`trace_compiler.cxx`)** | 適格な基本ブロックをデコードし、ステンシル本体と定数プールを固定長出力バッファへ合成する。 | 単体入力と状態検査は QA 専用ライブラリで扱う。 |
 | **操作ステンシル (`lir/x64/operations.S`)** | 算術、ローカル操作、Runtime API 呼出しを PIC アセンブリで定義する。 | ビルド時に raw binary と再配置メタデータへ変換する。 |
 | **共通コード領域 (`lir/x64/common.S`)** | 共通 trace 入口と共通 chain dispatcher、および Runtime API 関数テーブルへの借用ポインタを配置する。 | サイズとオフセットは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。 |
-| **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く 32 バイトヘッダ（x64）。body は `+0x20` から開始する。 | 詳細レイアウトは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
-| **境界メタデータ (`jit_trace_boundary_metadata`)** | 未接続 chain 終端から Interpreter へ復帰する際に渡す 20 バイト構造体。 | `body_end_ip`、`next_pc`、`loops_to`、注釈消費量（各 u32）、`block_index`（u16）、`frame_depth`（u8）、`interpreter_terminator_pending`（u8）を保持する。 |
+| **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く 24 バイトヘッダ（x64）。body は `+0x18` から開始する。 | 詳細レイアウトは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
+| **境界メタデータ (`jit_trace_boundary_metadata`)** | 未接続 chain 終端から Interpreter へ復帰する際に渡す 24 バイト構造体。 | `next_block`、終了命令位置、`interpreter_rel_bytes`、`block_index`（u16）、`source_block_index`（u16）、`frame_depth`（u8）、`interpreter_terminator_pending`（u8）を保持する。 |
 
 ### 3.2 内部ブロック図
 ```mermaid

@@ -19,7 +19,7 @@ experiments/pysim/qa/tier3_plugins/jit/test_x64_jit.py
 Spec-compliant tests for the Fireball x64 assembly-stencil JIT compiler.
 Verifies:
 1. Exact JIT 4-argument calling convention: (ctx*, ip*, sp*, rel*)
-2. 40-byte x64 physical JIT trace header immediately before its entry stencil
+2. 24-byte x64 physical JIT trace header immediately before its entry stencil
 3. Shared common-area entry/exit routing
 4. Common-code trace chaining and hybrid tiering transitions
 (docs/components/tier3_plugins/jit_compiler.md and docs/components/tier2_runtime/interpreter.md)

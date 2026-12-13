@@ -105,7 +105,7 @@ QAブロックドライバはローダメタデータ取得と既存のブロッ
 | `TEST-DBG-10` | 多byte LEB128とi64/f32/f64の固定PC・全生ワードを照合する |
 | `TEST-DBG-10` | host importの引数7を1回だけ記録し、後続命令を先行実行しない |
 | `TEST-DBG-10, TEST-DBG-11` | `PC(unreachable)`でs/cが停止し、global更新とW00を発生させない |
-| `TEST-DBG-12` | 通常native入口は144byteのABI領域を使い、debug hookを有効化せず、構成時weaveを呼ばない |
+| `TEST-DBG-12` | 通常native入口は160byteのABI領域を使い、debug hookを有効化せず、構成時weaveを呼ばない |
 | `TEST-DBG-12, TEST-DBG-13` | 2002命令のcが既存native stepの1回で完了する |
 | GOTCHA-DBG-01 | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、JITとDebuggerの同時構成を生成前に拒否する |
 | `TEST-DBG-12, TEST-DBG-13` | 通常構成と2つのデバッグ構成の状態・ブレークポイントを相互に変更しない |

@@ -163,7 +163,7 @@ def _assert_trace_uses_common_chain_dispatcher(trace: JITTrace) -> None:
 
 
 def test_x64_wide_arithmetic_uses_native_stencils():
-    """Wide arithmetic executes through the compiled stencil and Runtime API paths."""
+    """TEST-JITC-45: Wide arithmetic places 1-word f32 and 2-word i64/f64 results via Runtime APIs."""
     ctx = ExecutionContext()
 
     def run_i64(op: str, left: int, right: int, expected: int) -> None:

@@ -1032,7 +1032,7 @@ from hypothesis import strategies as st
 @example(source=65536, destination=65536, count=0)
 @example(source=0, destination=16384, count=32768)
 def test_linear_memory_copy_uses_cpu_memmove(source: int, destination: int, count: int) -> None:
-    """TEST-VSOC-60, TEST-VSOC-61: 大小・重複・同一・ゼロ長のlinear copyでDMAを呼ばない。"""
+    """TEST-VSOC-60, TEST-VSOC-61, TEST-WASM-70, TEST-WASM-71: 大小・重複・同一・ゼロ長のlinear copyでDMAを呼ばない。"""
     from tier2_runtime.interpreter.interpreter import InterpreterBindings, NativeInterpreter
 
     module = parse_standalone(

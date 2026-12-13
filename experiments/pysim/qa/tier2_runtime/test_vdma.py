@@ -564,7 +564,7 @@ def test_transfer_bytes_match_independent_snapshot(
 def test_full_endpoint_bounds_and_reuse(
     entry: Entry, region: Region, invalid_source: bool, boundary: str
 ) -> None:
-    """TEST-VSOC-64: one endpoint fails; full backing and mapping are preserved."""
+    """TEST-VSOC-64, TEST-WASM-72: one endpoint fails; full backing and mapping are preserved."""
 
     def scenario(fixture: VdmaFixture) -> Generator[tuple[ChannelAction, None], None, None]:
         capacity = {
@@ -821,7 +821,7 @@ def test_copy_rejects_unsupported_and_unmapped_endpoints(
 @pytest.mark.parametrize("source_end", (False, True))
 @pytest.mark.parametrize("beyond_end", (False, True))
 def test_zero_length_copy_checks_linear_endpoints(source_end: bool, beyond_end: bool) -> None:
-    """TEST-VSOC-70: memory end is valid for zero bytes; end+1 traps."""
+    """TEST-VSOC-70, TEST-WASM-72: memory end is valid for zero bytes; end+1 traps."""
 
     def scenario(fixture: VdmaFixture) -> Generator[tuple[ChannelAction, None], None, None]:
         offset = len(fixture.memory) + int(beyond_end)

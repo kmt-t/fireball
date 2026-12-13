@@ -446,6 +446,7 @@ def test_load_24_qa_link_harness_enforces_registry_capacity() -> None:
 
 
 def test_load_46_parser_export_lookup_checks_names_when_hashes_collide() -> None:
+    """TEST-LOAD-46: Export lookup compares symbol names when FNV-1a hashes collide."""
     module = parse_standalone(
         memoryview(wat_to_wasm('(module (func (export "ufbwjn")) (func (export "rsksbm")))'))
     )

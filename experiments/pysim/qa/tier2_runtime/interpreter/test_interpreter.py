@@ -273,7 +273,7 @@ def test_interpreter_annotation_pool_stores_derived_operands_compactly():
 
 @pytest.mark.parametrize("label_count", (0, 1, 255, 256))
 def test_br_table_annotation_capacity_matches_depth_and_target_records(label_count: int):
-    """The table stores one u16 count and a four-byte resolved record per label."""
+    """TEST-INTP-83: The table stores one u16 count and a four-byte resolved record per label."""
     from tier2_runtime.interpreter.control_flow import (
         _count_interpreter_annotation_pool_bytes,
         build_interpreter_annotation_pool,
@@ -303,6 +303,7 @@ def test_br_table_annotation_capacity_matches_depth_and_target_records(label_cou
 
 
 def test_native_br_table_with_255_labels_preserves_branch_result():
+    """TEST-INTP-83: Execute native br_table with 255 labels and preserve branch result."""
     labels = " ".join("$target" for _ in range(255))
     wasm_bytes = wat_to_wasm(
         '(module (func (export "dispatch") (param i32) '
@@ -316,6 +317,7 @@ def test_native_br_table_with_255_labels_preserves_branch_result():
 
 
 def test_native_br_table_single_label_preserves_branch_result():
+    """TEST-INTP-83: Execute native br_table with a single label and preserve branch result."""
     module = parse_standalone(
         memoryview(
             wat_to_wasm(
@@ -331,6 +333,7 @@ def test_native_br_table_single_label_preserves_branch_result():
 
 
 def test_native_br_table_default_only_preserves_branch_result():
+    """TEST-INTP-83: Execute native br_table with only default target and preserve branch result."""
     module = parse_standalone(
         memoryview(
             wat_to_wasm(

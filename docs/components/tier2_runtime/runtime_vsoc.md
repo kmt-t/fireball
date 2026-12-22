@@ -1,6 +1,6 @@
 # vSoC コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     implementation: experiments/pysim/tier2_runtime/runtime/engine.py
+     implementation: experiments/tssim/src/tier2_runtime/vsoc.ts
      wit: docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit
      test: docs/qa/tier2_runtime/runtime_vsoc_test_spec.md
      benchmark: docs/components/tier2_runtime/benchmarks/linear_memory_bench_spec.md
@@ -337,7 +337,7 @@ ARMv8-Mのchain構成、命令列、header、枠表の方式、保護方式、�
 
 #### JITキャッシュ管理への委譲
 
-JITキャッシュの状態、検索、バンク回転、昇格、および破棄は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。対象ABIの物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。
+JITキャッシュの状態、検索、バンク回転、昇格、および破棄は `jit_runtime` を正本とする。対象ABIの物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。
 
 Interpreter dispatcherは接続済みネイティブ実行拡張を呼び出す。RuntimeEngineはInterpreterをscheduler境界まで進める。vSoCは境界結果に従ってyieldを行い、キャッシュの内部状態や回転契機を扱わない。ARMv8-Mの物理容量と配置はTBDである。
 
@@ -588,7 +588,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 ### 6.2 メモリ制約と方策
 <!-- traceability: {GLOBAL_IndependentHeap} {WasmPageAlignment} -->
 - **目標**: 構成で定めるメモリ上限内で動作させる。ARMv8-Mの物理容量適合性はTBDとする。
-- **方策**: x64参照構成は構成で定めるJITコード領域を使う。容量とバンク分割は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) に従う。ARMv8-Mの容量と物理配置はTBDとする。
+- **方策**: x64参照構成は構成で定めるJITコード領域を使う。容量とバンク分割は `jit_runtime` に従う。ARMv8-Mの容量と物理配置はTBDとする。
 - **高速アドレス判定**: ゲストRAMを `0x0` から配置し、単一の比較命令でRAMアクセスを判定することで、インタープリタおよびJITのオーバーヘッドを最小化する。
 
 ### 6.3 安全性制約と方策

@@ -24,6 +24,7 @@ export interface CreateSystemOptions {
   readonly mode?: RuntimeMode;
   readonly config?: Partial<SystemConfig>;
   readonly measureInstructions?: boolean;
+  readonly optimizeRpn?: boolean;
 }
 
 export interface SystemHandle {
@@ -59,7 +60,10 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   let dbgStream: InMemoryDebuggerStream | null = null;
 
   if (mode === "jit") {
-    jit = new Wasm32JitPlugin(config, { measureInstructions: options.measureInstructions });
+    jit = new Wasm32JitPlugin(config, {
+      measureInstructions: options.measureInstructions,
+      optimizeRpn: options.optimizeRpn,
+    });
     plugin = jit;
   } else if (mode === "debug") {
     dbgStream = new InMemoryDebuggerStream();

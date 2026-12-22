@@ -121,7 +121,7 @@ test("Scenario: Debugger RSP enforces GOTCHA-DBG-02/03/04 via injected stream si
   stream.clearOutput();
 
   // Breakpoint at entry PC, continue, step, inspect local0 (reg 4 = 41 = 0x29)
-  const entryPc = sys.vsoc.currentExecContext!.pc;
+  const entryPc = sys.vsoc.currentExecContext!.ip;
   stream.pushInput(formatRspPacket(`Z0,${entryPc.toString(16)},1`));
   assert.equal(dbg.poll(), true);
   assert.equal(stream.getOutput(), `+${formatRspPacket("OK")}`);

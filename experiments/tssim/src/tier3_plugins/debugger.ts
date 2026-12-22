@@ -1,9 +1,6 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
-import type {
-  ExecutionPlugin,
-  ExecutionPluginState,
-  PluginAction,
-} from "../tier2_runtime/plugin.ts";
+import type { ExecutionContext } from "../tier2_runtime/execution_context.ts";
+import type { ExecutionPlugin, PluginAction } from "../tier2_runtime/plugin.ts";
 import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 
 /**
@@ -106,12 +103,12 @@ export class Debugger implements ExecutionPlugin {
     return this.breakpoints.delete(pc >>> 0);
   }
 
-  beforeInstruction(state: ExecutionPluginState): PluginAction {
+  beforeInstruction(ctx: ExecutionContext): PluginAction {
     if (this.skipBreakpointOnce) {
       this.skipBreakpointOnce = false;
       return { kind: "continue" };
     }
-    if (this.breakpoints.has(state.pc)) {
+    if (this.breakpoints.has(ctx.ip)) {
       this.lastStopSignal = 5;
       return { kind: "pause", reason: "breakpoint" };
     }
@@ -149,43 +146,43 @@ export class Debugger implements ExecutionPlugin {
   private readReg(regIdx: number): number | null {
     const ctx = this.runtime?.currentExecContext;
     if (!ctx || regIdx < 0 || regIdx >= 20) return null;
-    if (regIdx === 0) return ctx.pc >>> 0;
-    if (regIdx === 1) return ctx.stack.length >>> 0;
+    if (regIdx === 0) return ctx.ip >>> 0;
+    if (regIdx === 1) return (ctx.operand_stack_pointer - ctx.current_operand_stack_base) >>> 0;
     if (regIdx === 2) return 0; // fp is fixed to 0
     if (regIdx === 3) {
-      if (ctx.stack.length === 0) return 0;
-      const top = ctx.stack[ctx.stack.length - 1]!;
-      return typeof top === "bigint" ? Number(BigInt.asUintN(32, top)) : top >>> 0;
+      if (ctx.operand_stack_pointer <= ctx.current_operand_stack_base) return 0;
+      return (ctx.operandStackWords[ctx.operand_stack_pointer - 1] ?? 0) >>> 0;
     }
-    const localIdx = regIdx - 4;
-    const v = ctx.locals[localIdx] ?? 0;
-    return typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : v >>> 0;
+    return ctx.readLocalWord(regIdx - 4) >>> 0;
   }
 
   private writeReg(regIdx: number, val: number): boolean {
     const ctx = this.runtime?.currentExecContext;
     if (!ctx || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
-      ctx.pc = val >>> 0;
+      ctx.syncRelFromIp(val >>> 0);
       return true;
     }
     if (regIdx === 1) {
-      if (val > this.config.maxCallDepth * 16) return false;
-      while (ctx.stack.length < val) ctx.stack.push(0);
-      ctx.stack.length = val;
+      const nextSp = ctx.current_operand_stack_base + (val >>> 0);
+      if (nextSp > ctx.operand_stack_limit) return false;
+      if (nextSp > ctx.operand_stack_pointer) {
+        ctx.operandStackWords.fill(0, ctx.operand_stack_pointer, nextSp);
+      }
+      ctx.operand_stack_pointer = nextSp;
       return true;
     }
     if (regIdx === 2) {
       return val === 0; // fp write only allows 0
     }
     if (regIdx === 3) {
-      if (ctx.stack.length === 0) return val === 0;
-      ctx.stack[ctx.stack.length - 1] = val | 0;
+      if (ctx.operand_stack_pointer <= ctx.current_operand_stack_base) return val === 0;
+      ctx.operandStackWords[ctx.operand_stack_pointer - 1] = val >>> 0;
       return true;
     }
     const localIdx = regIdx - 4;
-    if (localIdx >= ctx.locals.length) return false;
-    ctx.locals[localIdx] = val | 0;
+    if (localIdx >= ctx.currentFuncBody.localTypes.length) return false;
+    ctx.writeLocalValue(localIdx, val | 0);
     return true;
   }
 

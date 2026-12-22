@@ -1,0 +1,281 @@
+import type { SystemConfig } from "../tier1_core/config.ts";
+import type { TaskId } from "../tier1_core/types.ts";
+import type { VmmioSpace } from "./vmmio.ts";
+import type { BasicBlock, FunctionBody, WasmModuleView } from "./wasm/module.ts";
+
+/**
+ * Shared execution_context aligned with docs/components/tier2_runtime/interpreter.md
+ * ({ExecutionContext_Layout}, {CallFrame_Layout}) and docs/components/tier2_runtime/jit_abi.md.
+ *
+ * - Contiguous untagged 32-bit word operand stack (i32/f32 = 1 word, i64/f64 = 2 words).
+ * - Contiguous untagged 32-bit word local stack indexed by `body.localOffsets[i]`.
+ * - Fixed-capacity CallFrame array holding only per-call dynamic offsets and return links.
+ * - Shared between Tier 2 Interpreter, Tier 3 JIT plugin, and Tier 3 Debugger.
+ */
+export const FLAG_YIELD = 1 << 0;
+export const FLAG_PAUSE = 1 << 1;
+export const FLAG_TRAP = 1 << 2;
+export const FLAG_EXIT = 1 << 3;
+export const FLAG_RETURNED = 1 << 4;
+
+export const TRAP_NONE = 0;
+export const TRAP_UNREACHABLE = 1;
+export const TRAP_OOB_ACCESS = 2;
+export const TRAP_OWNER_MISMATCH = 3;
+export const TRAP_DIV_ZERO = 4;
+export const TRAP_INT_OVERFLOW = 5;
+export const TRAP_CALL_STACK = 6;
+export const TRAP_OPERAND_STACK_CAPACITY = 7;
+export const TRAP_LOCAL_STACK_CAPACITY = 8;
+export const TRAP_INDIRECT_ELEMENT = 9;
+export const TRAP_INDIRECT_TYPE = 10;
+export const TRAP_UNSUPPORTED = 11;
+export const TRAP_HOST = 12;
+
+export type TrapCode = number;
+export type WasmValue = number | bigint;
+
+export interface CallFrame {
+  readonly function_view: FunctionBody;
+  readonly local_base: number;
+  readonly operand_stack_base: number;
+  readonly return_ip: number;
+  readonly return_rel: number;
+  readonly return_block: BasicBlock | null;
+}
+
+export type ExecOutcome =
+  | { readonly kind: "returned"; readonly values: readonly WasmValue[] }
+  | { readonly kind: "yield"; readonly pc: number }
+  | { readonly kind: "pause"; readonly pc: number; readonly reason: string }
+  | { readonly kind: "exit"; readonly code: number }
+  | { readonly kind: "trap"; readonly pc: number; readonly trapCode: TrapCode; readonly reason: string };
+
+const SCRATCH_BUF = new ArrayBuffer(8);
+const SCRATCH_DV = new DataView(SCRATCH_BUF);
+
+export class ExecutionContext {
+  // High-frequency logical fields matching {ExecutionContext_Layout}
+  current_local_base = 0;
+  current_block: BasicBlock | null = null;
+  current_operand_stack_base = 0;
+  readonly current_module_functions: readonly FunctionBody[];
+  readonly current_module_blocks: readonly BasicBlock[];
+  linear_memory_host_base = 0;
+  linear_memory_size: number;
+  runtime_flags = 0;
+  loop_jump_count = 0;
+  loop_jump_threshold: number;
+  current_code_size = 0;
+  ip = 0; // Code section payload-relative PC ({WasmCodeSectionPC})
+  rel = 0; // Cursor into active function's pre-decoded `ops` annotation pool
+  trap_code: TrapCode = TRAP_NONE;
+  trap_reason = "";
+  exit_code = 0;
+  func_index = 0;
+  caller_task_id: TaskId | undefined;
+
+  // Contiguous untagged 32-bit word buffers (no per-call JS arrays!)
+  readonly operand_stack_base = 0;
+  operand_stack_pointer = 0;
+  readonly operand_stack_limit: number;
+  readonly operandStackWords: Uint32Array;
+
+  readonly local_stack_base = 0;
+  local_stack_pointer = 0;
+  readonly local_stack_limit: number;
+  readonly localStackWords: Uint32Array;
+
+  // Fixed-capacity call descriptor stack ({CallFrame_Layout})
+  readonly call_stack: CallFrame[] = [];
+  readonly call_stack_limit: number;
+
+  // Borrowed runtime resources
+  readonly mod: WasmModuleView;
+  readonly memory: VmmioSpace;
+  readonly globals: WasmValue[];
+  readonly table: (number | null)[];
+
+  constructor(mod: WasmModuleView, memory: VmmioSpace, config: SystemConfig, callerTaskId?: TaskId) {
+    this.mod = mod;
+    this.memory = memory;
+    this.current_module_functions = mod.functions;
+    this.current_module_blocks = mod.blocks;
+    this.linear_memory_size = memory.byteLength;
+    this.loop_jump_threshold = config.loopBackedgeYieldThreshold;
+    this.operand_stack_limit = config.operandStackWords;
+    this.operandStackWords = new Uint32Array(config.operandStackWords);
+    this.local_stack_limit = config.localStackWords;
+    this.localStackWords = new Uint32Array(config.localStackWords);
+    this.call_stack_limit = config.maxCallDepth;
+    this.caller_task_id = callerTaskId;
+    this.globals = mod.globals.map((g) => g.initValue);
+    this.table = new Array<number | null>(mod.tableSize).fill(null);
+    for (const elem of mod.elements) {
+      for (let i = 0; i < elem.funcIndices.length; i += 1) {
+        if (elem.offset + i < this.table.length) {
+          this.table[elem.offset + i] = elem.funcIndices[i]!;
+        }
+      }
+    }
+  }
+
+  get currentFuncBody(): FunctionBody {
+    const idx = this.func_index - this.mod.importedFuncCount;
+    const body = this.current_module_functions[idx];
+    if (!body) throw new Error(`Invalid active function index: ${this.func_index}`);
+    return body;
+  }
+
+  get isHalted(): boolean {
+    return (this.runtime_flags & (FLAG_TRAP | FLAG_EXIT | FLAG_RETURNED)) !== 0;
+  }
+
+  // Raw untagged 32-bit word operand stack operations
+  pushWord(word: number): void {
+    this.operandStackWords[this.operand_stack_pointer] = word >>> 0;
+    this.operand_stack_pointer += 1;
+  }
+  popWord(): number {
+    this.operand_stack_pointer -= 1;
+    return this.operandStackWords[this.operand_stack_pointer] ?? 0;
+  }
+  pushI32(v: number): void {
+    this.pushWord(v >>> 0);
+  }
+  popI32(): number {
+    return this.popWord() | 0;
+  }
+  pushU32(v: number): void {
+    this.pushWord(v >>> 0);
+  }
+  popU32(): number {
+    return this.popWord() >>> 0;
+  }
+  pushI64(v: bigint): void {
+    const u = BigInt.asUintN(64, v);
+    this.pushWord(Number(u & 0xffff_ffffn));
+    this.pushWord(Number(u >> 32n));
+  }
+  popI64(): bigint {
+    const hi = BigInt(this.popWord() >>> 0);
+    const lo = BigInt(this.popWord() >>> 0);
+    return BigInt.asIntN(64, (hi << 32n) | lo);
+  }
+  pushF32(v: number): void {
+    SCRATCH_DV.setFloat32(0, v, true);
+    this.pushWord(SCRATCH_DV.getUint32(0, true));
+  }
+  popF32(): number {
+    SCRATCH_DV.setUint32(0, this.popWord(), true);
+    return SCRATCH_DV.getFloat32(0, true);
+  }
+  pushF64(v: number): void {
+    SCRATCH_DV.setFloat64(0, v, true);
+    this.pushWord(SCRATCH_DV.getUint32(0, true));
+    this.pushWord(SCRATCH_DV.getUint32(4, true));
+  }
+  popF64(): number {
+    const hi = this.popWord();
+    const lo = this.popWord();
+    SCRATCH_DV.setUint32(0, lo, true);
+    SCRATCH_DV.setUint32(4, hi, true);
+    return SCRATCH_DV.getFloat64(0, true);
+  }
+
+  // Raw untagged local word accessors (shared by Interpreter, JIT, and Debugger)
+  readLocalWord(localIndex: number): number {
+    const body = this.currentFuncBody;
+    const off = body.localOffsets[localIndex];
+    if (off === undefined) return 0;
+    return this.localStackWords[this.current_local_base + off] ?? 0;
+  }
+
+  readLocalValue(localIndex: number): WasmValue {
+    const body = this.currentFuncBody;
+    const off = body.localOffsets[localIndex];
+    const vt = body.localTypes[localIndex];
+    if (off === undefined || vt === undefined) return 0;
+    const base = this.current_local_base + off;
+    if (vt === 0x7e) {
+      const lo = BigInt(this.localStackWords[base] ?? 0);
+      const hi = BigInt(this.localStackWords[base + 1] ?? 0);
+      return BigInt.asIntN(64, (hi << 32n) | lo);
+    }
+    if (vt === 0x7c) {
+      SCRATCH_DV.setUint32(0, this.localStackWords[base] ?? 0, true);
+      SCRATCH_DV.setUint32(4, this.localStackWords[base + 1] ?? 0, true);
+      return SCRATCH_DV.getFloat64(0, true);
+    }
+    if (vt === 0x7d) {
+      SCRATCH_DV.setUint32(0, this.localStackWords[base] ?? 0, true);
+      return SCRATCH_DV.getFloat32(0, true);
+    }
+    return (this.localStackWords[base] ?? 0) | 0;
+  }
+
+  writeLocalValue(localIndex: number, value: WasmValue): void {
+    const body = this.currentFuncBody;
+    const off = body.localOffsets[localIndex];
+    const vt = body.localTypes[localIndex];
+    if (off === undefined || vt === undefined) return;
+    const base = this.current_local_base + off;
+    if (vt === 0x7e) {
+      const u = BigInt.asUintN(64, typeof value === "bigint" ? value : BigInt(value | 0));
+      this.localStackWords[base] = Number(u & 0xffff_ffffn);
+      this.localStackWords[base + 1] = Number(u >> 32n);
+    } else if (vt === 0x7c) {
+      SCRATCH_DV.setFloat64(0, typeof value === "bigint" ? Number(value) : value, true);
+      this.localStackWords[base] = SCRATCH_DV.getUint32(0, true);
+      this.localStackWords[base + 1] = SCRATCH_DV.getUint32(4, true);
+    } else if (vt === 0x7d) {
+      SCRATCH_DV.setFloat32(0, typeof value === "bigint" ? Number(value) : value, true);
+      this.localStackWords[base] = SCRATCH_DV.getUint32(0, true);
+    } else {
+      this.localStackWords[base] = (typeof value === "bigint" ? Number(value) : value) >>> 0;
+    }
+  }
+
+  syncIpFromRel(): void {
+    const body = this.currentFuncBody;
+    const op = body.ops[this.rel];
+    this.ip = op ? op.pc : body.endPc;
+    const blockIdx = this.mod.pcToBlock.get(this.ip);
+    if (blockIdx !== undefined) {
+      this.current_block = this.current_module_blocks[blockIdx] ?? null;
+    }
+  }
+
+  syncRelFromIp(pc: number): void {
+    const body = this.currentFuncBody;
+    const targetRel = body.pcToRel.get(pc);
+    this.ip = pc;
+    if (targetRel !== undefined) {
+      this.rel = targetRel;
+    } else if (pc >= body.endPc) {
+      this.rel = body.ops.length;
+    }
+    const blockIdx = this.mod.pcToBlock.get(pc);
+    if (blockIdx !== undefined) {
+      this.current_block = this.current_module_blocks[blockIdx] ?? null;
+    }
+  }
+
+  syncMemorySize(): void {
+    this.linear_memory_size = this.memory.byteLength;
+  }
+
+  readTypedResult(valType: number): WasmValue {
+    if (valType === 0x7e) return this.popI64();
+    if (valType === 0x7c) return this.popF64();
+    if (valType === 0x7d) return this.popF32();
+    return this.popI32();
+  }
+
+  pushTypedValue(valType: number, value: WasmValue): void {
+    if (valType === 0x7e) this.pushI64(typeof value === "bigint" ? value : BigInt(value | 0));
+    else if (valType === 0x7c) this.pushF64(typeof value === "bigint" ? Number(value) : value);
+    else if (valType === 0x7d) this.pushF32(typeof value === "bigint" ? Number(value) : value);
+    else this.pushI32(typeof value === "bigint" ? Number(value) | 0 : value | 0);
+  }
+}

@@ -1,15 +1,15 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
-import { ExecutionState, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
+import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
+import { TRAP_UNSUPPORTED, type WasmValue } from "./execution_context.ts";
 import type { RuntimeEventSink } from "./observability.ts";
-import type { WasmValue } from "./plugin.ts";
 import { VmmioSpace } from "./vmmio.ts";
 import { loadWasmModule, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
 
 /**
  * Tier 2 VsocRuntime ({OneRuntimeOneGuest}): owns one guest instance's lifecycle,
- * linear memory/vMMIO view, active ExecutionState, and vIRQ event queue.
+ * linear memory/vMMIO view, active ExecutionContext, and vIRQ event queue.
  * Wiring is performed strictly outside in composition/create_system.ts.
  */
 export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "trapped";
@@ -22,7 +22,7 @@ export class VsocRuntime {
   private state: VsocState = "stopped";
   private moduleView: WasmModuleView | null = null;
   private memory: VmmioSpace | null = null;
-  private execState: ExecutionState | null = null;
+  private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
 
   constructor(config: SystemConfig, interpreter: WasmInterpreter, events: RuntimeEventSink) {
@@ -36,8 +36,8 @@ export class VsocRuntime {
     return this.state;
   }
 
-  get currentExecContext(): ExecutionState | null {
-    return this.execState;
+  get currentExecContext(): ExecutionContext | null {
+    return this.execContext;
   }
 
   get currentMemory(): VmmioSpace | null {
@@ -70,18 +70,18 @@ export class VsocRuntime {
     }
     this.moduleView = mod;
     this.memory = vmmio;
-    this.execState = new ExecutionState(mod, vmmio, this.config, callerTaskId);
+    this.execContext = new ExecutionContext(mod, vmmio, this.config, callerTaskId);
     this.state = "stopped";
     this.events.emit({ kind: "module_loaded", funcCount: mod.functions.length });
     return ok(mod);
   }
 
   prepareExport(exportName: string, args: readonly WasmValue[] = []): ExecOutcome | null {
-    if (!this.execState) {
+    if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, reason: "No module loaded" };
+      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
-    const res = this.interpreter.prepareExportCall(this.execState, exportName, args);
+    const res = this.interpreter.prepareExportCall(this.execContext, exportName, args);
     if (res) {
       this.state = "trapped";
       return res;
@@ -91,23 +91,23 @@ export class VsocRuntime {
   }
 
   resume(maxSteps = 1_000_000): ExecOutcome {
-    if (!this.execState) {
+    if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, reason: "No module loaded" };
+      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
-    const outcome = this.interpreter.run(this.execState, maxSteps);
+    const outcome = this.interpreter.run(this.execContext, maxSteps);
     this.lastExecOutcome = outcome;
     this.updateStateFromOutcome(outcome);
     return outcome;
   }
 
   stepInstruction(): ExecOutcome | null {
-    if (!this.execState) {
+    if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, reason: "No module loaded" };
+      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
-    const res = this.interpreter.stepOne(this.execState);
+    const res = this.interpreter.stepOne(this.execContext);
     if (res) {
       this.updateStateFromOutcome(res);
     } else {

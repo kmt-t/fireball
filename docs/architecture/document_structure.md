@@ -226,7 +226,7 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 | *(原則・実装コンポーネント)* | 参照オラクル・実行テスト | `concept: concepts/*_concept.py` または本番テスト。責務上不要な例外と既存参照実装は下記の判定に従う | 対応する実行テスト |
 | *(暗黙・全件)* | テスト仕様（振る舞い網羅） | `docs/qa/tier*/` に所有Tier別で配置するテスト仕様書。WASM命令セットの横断仕様は `docs/qa/specs/` に置く | 各コンポーネント設計書の `<!-- evidence: ... -->` にリポジトリルート相対パスで宣言する。テストケースは設計正本から期待結果を導出する。参照シミュレータの実行QAは専用マトリクスで管理し、その合格を製品適合の証拠として扱わない。実装の現在値から期待結果を逆算しない。 |
 
-製品仕様と設計証拠の対応は、[`product_verification_matrix.md`](docs/qa/product_verification_matrix.md)を正本とする。PySimの実行可能QA資産と結果は、[`verification_matrix.md`](experiments/pysim/qa/verification_matrix.md)で別に管理する。PySimの合格は製品適合を証明しない。
+製品仕様と設計証拠の対応は、[`product_verification_matrix.md`](docs/qa/product_verification_matrix.md)を正本とする。旧 PySim 参照実装と実行 QA マトリクスは廃止済みであり、現在の TypeScript 参照実装は `experiments/tssim/` に置く。参照実装の合格は製品適合を証明しない。
 Markdownのコンポーネント設計書は、目的、境界、ADR、制約根拠、検証すべき主張、および導出に必要な定理を自然言語で記述する。厳密な構文AST、小ステップ操作的意味論、導出公理的契約、詳細遷移系、形式定理文および証明はWITまたは形式仕様（Lean 4・対象領域のモデル検査）へ置き、Markdown側へ重複記載しない。
 evidenceの`implementation`は指定された実装ファイルの実在パスを示す。`benchmark`と`benchmark_record`は測定入口と結果記録を示し、製品APIや対象ハードウェアの資源適合は、それぞれの製品検証で確認する。
 通常の実装コンポーネントは、独立したコンセプトコードと実行テストを結び付ける。

@@ -81,7 +81,7 @@ TEST-HAL-01のstream-writeルーティングとTEST-HAL-02のハンドル指定�
 
 2026-10-02にLinux x86_64環境で実行した。
 SDKゲストはWASI-SDK 27.0のClang 20.1.8でC23ソースから生成した。
-ビルド入口は[`build_wasi_guest.py`](tools/guest_bindings/build_wasi_guest.py)の`--driver-stub`である。
+旧 WASI ゲストビルドスクリプト（廃止済み）の`--driver-stub`で構築していた。再実装時はTS/CMakeツール側へ配置する。
 テスト実行時にコンパイルし、最終importとコンパイラ情報を確認する。
 
 110件成功、失敗0件、skip 0件だった。

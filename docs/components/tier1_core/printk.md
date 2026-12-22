@@ -2,8 +2,7 @@
 
 <!-- evidence:
      contract-only: true
-     implementation: experiments/pysim/tier1_core/printk.py
-     implementation: experiments/pysim/native/tier1_core/printk/printk.hxx
+     implementation: experiments/tssim/src/tier1_core/printk.ts
      test: docs/qa/tier2_runtime/runtime_logging_test_spec.md
 -->
 

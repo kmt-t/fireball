@@ -158,7 +158,7 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 - **インポート解決とファイル位置逆引き**: `resolve_imports` は同じハッシュ＋元文字列照合で依存関係を解決し、`lookup_by_file_offset` は `entity_offset_storage` からファイル位置に対応するエンティティを $O(1) + O(\log n)$ で特定する。
 - **メモリセクション検証**: 論理ページ数と `FB_CONF_MAX_WASM_PAGES` を照合する（ターゲット物理配置・RAM 上限は [`system_config.md`](docs/components/tier1_core/system_config.md) の STM32C562 構成で定める）。
 - **ランタイム単位のメモリ寿命（`OneRuntimeOneGuest`）**: モジュール単位のアンロードは提供せず、ランタイム破棄時にアリーナ全体を $O(1)$ で一括解放する。
-JIT の候補選択と命令別利得評価は Tier 3 の [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) が定める。Loader はコードと基本ブロックの範囲・制御対象だけを保持する。
+JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定める。Loader はコードと基本ブロックの範囲・制御対象だけを保持する。
 
 #### 関数本体の検証と実行索引の構築
 <!-- traceability: {Loader_BasicBlockIndex} -->
@@ -413,7 +413,7 @@ sequenceDiagram
 <!-- traceability: {JIT_RuntimeAPI} -->
 ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
 
-JIT候補スコアとopcode loweringは [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) と [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) が定める。候補スコアはcompile優先度の便益評価である。Loaderが受理したopcodeは直接stencilまたはJIT Runtime API経路で処理する。スコア値は対象CPUの実測で校正する。
+JIT候補スコアとopcode loweringは `jit_runtime` と `jit_compiler` が定める。候補スコアはcompile優先度の便益評価である。Loaderが受理したopcodeは直接stencilまたはJIT Runtime API経路で処理する。スコア値は対象CPUの実測で校正する。
 
 ## 8. 設計判断と参考実装
 

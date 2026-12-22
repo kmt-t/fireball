@@ -4,7 +4,7 @@
 <!-- traceability: {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {META_FlatMapIndexed} {META_RestrictedPhysicalAccess} -->
 
 正本: [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)
-参考実装: [`bench_vmmio.py`](experiments/pysim/benchmarks/vmmio/bench_vmmio.py)
+参考実装: 旧 PySim ベンチマークは廃止済み（`experiments/tssim/` 向け再実装待ち）
 
 本ベンチマークは、vMMIO仮想アドレス空間（Bit 31 == 1、Stage 2 / 3）を対象とする。ソフトウェアTLBのヒット遅延、TLBミス時のPTE探索、およびFunction Codeごとのディスパッチ遅延を測定する。
 

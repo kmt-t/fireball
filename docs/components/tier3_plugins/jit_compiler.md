@@ -1,7 +1,7 @@
 # JIT コンパイラ コンポーネント設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     implementation: experiments/pysim/native/tier3_plugins/jit/trace_compiler.cxx
-     benchmark: ../../../experiments/pysim/benchmarks/jit/bench_jit.py
+     implementation: experiments/tssim/src/tier3_plugins/jit/jit_compiler.ts
+     benchmark: ../../../experiments/tssim/benchmarks/wasm_insn_bench.ts
      test: docs/qa/tier3_plugins/jit_compiler_test_spec.md
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
 -->

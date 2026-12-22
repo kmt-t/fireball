@@ -1,30 +1,21 @@
-import type { WasmModuleView } from "./wasm/module.ts";
-import type { VmmioSpace } from "./vmmio.ts";
+import type { ExecutionContext, TrapCode } from "./execution_context.ts";
 
 /**
- * ExecutionPlugin port (Clean Architecture boundary between Tier 2 Interpreter
- * and Tier 3 Plugins: JIT, Debugger).
+ * Tier 2 -> Tier 3 ExecutionPlugin boundary using ExecutionContext directly
+ * (jit_abi.md: Interpreter and JIT share the exact same `ctx` type).
  */
-export type WasmValue = number | bigint;
+export const JIT_REF_UNOBSERVED = 0xfe;
+export const JIT_REF_OBSERVED = 0xff;
 
 export type PluginAction =
   | { readonly kind: "continue" }
   | { readonly kind: "pause"; readonly reason: string }
   | { readonly kind: "handled"; readonly nextPc: number };
 
-export interface ExecutionPluginState {
-  pc: number;
-  funcIndex: number;
-  locals: WasmValue[];
-  stack: WasmValue[];
-  readonly memory: VmmioSpace;
-  readonly mod: WasmModuleView;
-}
-
 export interface ExecutionPlugin {
-  beforeInstruction(state: ExecutionPluginState): PluginAction;
-  onLoopBackedge(state: ExecutionPluginState, loopPc: number): PluginAction;
-  onTrap(state: ExecutionPluginState, reason: string): void;
+  beforeInstruction(ctx: ExecutionContext): PluginAction;
+  onLoopBackedge(ctx: ExecutionContext, loopPc: number): PluginAction;
+  onTrap(ctx: ExecutionContext, trapCode: TrapCode, reason: string): void;
 }
 
 export const NOOP_EXECUTION_PLUGIN: ExecutionPlugin = {

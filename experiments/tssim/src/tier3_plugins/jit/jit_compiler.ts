@@ -2,12 +2,15 @@ import { err, ok, type Result } from "../../tier1_core/types.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
 import { getFuncType, type WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I64, skipImmediate, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
+import { emitRpnTrace, type RpnStats } from "./rpn_wasm32_emitter.ts";
 import { CodeBuilder, emitWasmModule, type ModuleGlobal, type ModuleImport } from "./wasm32_emitter.ts";
 
 /**
  * Compiles a hot pure WASM loop trace [loopPc..endPc] into a valid native wasm32 module.
- * Supports both normal emission and dynamic wasm32 instruction-count instrumentation
- * (separate binary so normal execution has zero measurement overhead).
+ * - optimizeRpn = true (default): 1-pass RPN lazy evaluation, constant folding, identity
+ *   simplification, dead drop/copy elimination, and targeted local-read spilling.
+ * - optimizeRpn = false: raw passthrough baseline for A/B wasm32 instruction comparison.
+ * Instrumentation emits a separate binary so plain execution carries zero overhead.
  */
 export interface CompiledTrace {
   readonly loopPc: number;
@@ -18,6 +21,7 @@ export interface CompiledTrace {
   readonly staticInstructions: number;
   readonly codeBytes: number;
   readonly instrumentedBytes: number | null;
+  readonly rpnStats: RpnStats;
   readonly module: WebAssembly.Module;
   readonly instrumentedModule: WebAssembly.Module | null;
 }
@@ -53,20 +57,20 @@ function isTraceSafeOpcode(opcode: number): boolean {
   return opcode >= OP.I32_LOAD && opcode <= OP.F64_PROMOTE_F32;
 }
 
-interface TraceScanResult {
-  readonly staticInstructions: number;
+interface RawScanResult {
+  readonly body: number[];
   readonly usesMemory: boolean;
-  readonly instrumentedBody: number[];
+  readonly staticInstructions: number;
 }
 
-function scanAndInstrumentTrace(
+function scanRawTrace(
   codeBytes: Uint8Array,
   loopPc: number,
   endPc: number,
   maxInstructions: number,
   counterGlobalIndex: number,
   instrument: boolean,
-): Result<TraceScanResult, CompileError> {
+): Result<RawScanResult, CompileError> {
   const readU32At = (pos: number): { value: number; next: number } => {
     const c = new ByteCursor(codeBytes, pos, endPc + 1);
     return { value: c.readU32(), next: c.offset };
@@ -83,99 +87,59 @@ function scanAndInstrumentTrace(
   let staticCount = 0;
   let usesMemory = false;
   let depth = 0;
-  let pendingBlockCount = 0;
+  let pending = 0;
   const builder = new CodeBuilder();
-
   const flushCounter = (): void => {
-    if (instrument && pendingBlockCount > 0) {
-      builder
-        .globalGet(counterGlobalIndex)
-        .i64Const(BigInt(pendingBlockCount))
-        .op(OP.I64_ADD)
-        .globalSet(counterGlobalIndex);
-      pendingBlockCount = 0;
+    if (instrument && pending > 0) {
+      builder.globalGet(counterGlobalIndex).i64Const(BigInt(pending)).op(OP.I64_ADD).globalSet(counterGlobalIndex);
+      pending = 0;
     }
   };
 
   let pc = loopPc;
   while (pc <= endPc) {
     const opcode = codeBytes[pc]!;
-    if (!isTraceSafeOpcode(opcode)) {
-      return err("unsupported_opcode");
-    }
+    if (!isTraceSafeOpcode(opcode)) return err("unsupported_opcode");
     const immStart = pc + 1;
     const nextPc = skipImmediate(codeBytes, immStart, opcode, readU32At, readI32At, readI64At);
     staticCount += 1;
-    if (staticCount > maxInstructions) {
-      return err("trace_too_large");
-    }
-    if (
-      (opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) ||
-      opcode === OP.PREFIX_FC
-    ) {
+    if (staticCount > maxInstructions) return err("trace_too_large");
+    if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) {
       usesMemory = true;
     }
-
     if (opcode === OP.BLOCK || opcode === OP.LOOP || opcode === OP.IF) {
-      if (opcode === OP.IF) {
-        pendingBlockCount += 1;
-        flushCounter();
-      } else {
-        flushCounter();
-      }
-      builder.raw(codeBytes.subarray(pc, nextPc));
-      depth += 1;
-      if (opcode !== OP.IF) {
-        pendingBlockCount += 1;
-      }
-      pc = nextPc;
-      continue;
-    }
-
-    if (opcode === OP.ELSE) {
+      if (opcode === OP.IF) pending += 1;
       flushCounter();
       builder.raw(codeBytes.subarray(pc, nextPc));
-      pendingBlockCount += 1;
-      pc = nextPc;
-      continue;
-    }
-
-    if (opcode === OP.END) {
-      pendingBlockCount += 1;
+      depth += 1;
+      if (opcode !== OP.IF) pending += 1;
+    } else if (opcode === OP.ELSE) {
+      flushCounter();
+      builder.raw(codeBytes.subarray(pc, nextPc));
+      pending += 1;
+    } else if (opcode === OP.END) {
+      pending += 1;
       flushCounter();
       builder.raw(codeBytes.subarray(pc, nextPc));
       depth -= 1;
-      pc = nextPc;
-      continue;
-    }
-
-    if (opcode === OP.BR || opcode === OP.BR_IF) {
-      const targetDepth = readU32At(immStart).value;
-      if (targetDepth >= depth) {
-        return err("escaping_branch");
-      }
-      pendingBlockCount += 1;
+    } else if (opcode === OP.BR || opcode === OP.BR_IF) {
+      if (readU32At(immStart).value >= depth) return err("escaping_branch");
+      pending += 1;
       flushCounter();
       builder.raw(codeBytes.subarray(pc, nextPc));
-      pc = nextPc;
-      continue;
+    } else {
+      pending += 1;
+      builder.raw(codeBytes.subarray(pc, nextPc));
     }
-
-    pendingBlockCount += 1;
-    builder.raw(codeBytes.subarray(pc, nextPc));
     pc = nextPc;
   }
-
   flushCounter();
-  return ok({
-    staticInstructions: staticCount,
-    usesMemory,
-    instrumentedBody: builder.bytes,
-  });
+  return ok({ body: builder.bytes, usesMemory, staticInstructions: staticCount });
 }
 
 function buildTraceBinary(
   localTypes: readonly ValType[],
+  extraLocalTypes: readonly ValType[],
   traceBody: readonly number[],
   usesMemory: boolean,
   maxMemoryPages: number,
@@ -184,7 +148,6 @@ function buildTraceBinary(
   const imports: ModuleImport[] = usesMemory
     ? [{ module: "env", name: "mem", kind: "memory", initialPages: 1, maxPages: maxMemoryPages }]
     : [];
-
   const globals: ModuleGlobal[] = localTypes.map((vt, idx) => ({
     valType: vt,
     mutable: true,
@@ -192,33 +155,34 @@ function buildTraceBinary(
     exportName: `l${idx}`,
   }));
   if (includeCounterGlobal) {
-    globals.push({
-      valType: VALTYPE_I64,
-      mutable: true,
-      initValue: 0n,
-      exportName: "insn_count",
-    });
+    globals.push({ valType: VALTYPE_I64, mutable: true, initValue: 0n, exportName: "insn_count" });
   }
-
   const epilogue = new CodeBuilder();
   epilogue.raw(traceBody);
   for (let i = 0; i < localTypes.length; i += 1) {
     epilogue.localGet(i).globalSet(i);
   }
-
   return emitWasmModule({
     types: [{ params: localTypes, results: [] }],
     imports,
     globals,
-    functions: [
-      {
-        typeIndex: 0,
-        locals: [],
-        body: epilogue.bytes,
-        exportName: "run",
-      },
-    ],
+    functions: [{ typeIndex: 0, locals: extraLocalTypes, body: epilogue.bytes, exportName: "run" }],
   });
+}
+
+function compileModule(bytes: Uint8Array): WebAssembly.Module | null {
+  try {
+    const owned = new Uint8Array(bytes.byteLength);
+    owned.set(bytes);
+    return new WebAssembly.Module(owned);
+  } catch {
+    return null;
+  }
+}
+
+export interface CompileTraceOptions {
+  readonly withInstrumentation?: boolean;
+  readonly optimizeRpn?: boolean;
 }
 
 export function compileLoopTrace(
@@ -227,72 +191,70 @@ export function compileLoopTrace(
   loopPc: number,
   maxTraceInstructions: number,
   maxMemoryPages: number,
-  withInstrumentation: boolean,
+  options: CompileTraceOptions = {},
 ): Result<CompiledTrace, CompileError> {
-  const bodyIdx = funcIndex - mod.importedFuncCount;
-  const body = mod.functions[bodyIdx];
+  const withInstrumentation = options.withInstrumentation ?? false;
+  const optimizeRpn = options.optimizeRpn ?? true;
+
+  const body = mod.functions[funcIndex - mod.importedFuncCount];
   const fnType = getFuncType(mod, funcIndex);
   if (!body || !fnType) return err("missing_loop_target");
   const target = body.blockMap.get(loopPc);
   if (!target || target.kind !== "loop") return err("missing_loop_target");
 
-  const localTypes: ValType[] = [...fnType.params, ...body.locals];
+  const localTypes: ValType[] = [...body.localTypes];
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
 
-  const plainScan = scanAndInstrumentTrace(
-    codeBytes,
-    loopPc,
-    target.endPc,
-    maxTraceInstructions,
-    localTypes.length,
-    false,
-  );
-  if (!plainScan.ok) return plainScan;
+  const emptyStats: RpnStats = {
+    foldedConstants: 0,
+    simplifiedIdentities: 0,
+    eliminatedDrops: 0,
+    eliminatedCopies: 0,
+    spilledLocals: 0,
+    emittedStaticInsns: 0,
+  };
 
-  const plainBytes = buildTraceBinary(
-    localTypes,
-    plainScan.value.instrumentedBody,
-    plainScan.value.usesMemory,
-    maxMemoryPages,
-    false,
-  );
+  let plainBytes: Uint8Array;
+  let usesMemory: boolean;
+  let staticInstructions: number;
+  let rpnStats: RpnStats = emptyStats;
 
-  let module: WebAssembly.Module;
-  try {
-    const owned = new Uint8Array(plainBytes.byteLength);
-    owned.set(plainBytes);
-    module = new WebAssembly.Module(owned);
-  } catch {
-    return err("wasm_compile_failed");
+  if (optimizeRpn) {
+    const emitted = emitRpnTrace(codeBytes, loopPc, target.endPc, localTypes, maxTraceInstructions, localTypes.length, false);
+    if (!emitted) return err("unsupported_opcode");
+    plainBytes = buildTraceBinary(localTypes, emitted.extraLocalTypes, emitted.body, emitted.usesMemory, maxMemoryPages, false);
+    usesMemory = emitted.usesMemory;
+    staticInstructions = emitted.stats.emittedStaticInsns;
+    rpnStats = emitted.stats;
+  } else {
+    const raw = scanRawTrace(codeBytes, loopPc, target.endPc, maxTraceInstructions, localTypes.length, false);
+    if (!raw.ok) return raw;
+    plainBytes = buildTraceBinary(localTypes, [], raw.value.body, raw.value.usesMemory, maxMemoryPages, false);
+    usesMemory = raw.value.usesMemory;
+    staticInstructions = raw.value.staticInstructions;
   }
+
+  const module = compileModule(plainBytes);
+  if (!module) return err("wasm_compile_failed");
 
   let instrumentedModule: WebAssembly.Module | null = null;
   let instrumentedBytes: number | null = null;
   if (withInstrumentation) {
-    const instScan = scanAndInstrumentTrace(
-      codeBytes,
-      loopPc,
-      target.endPc,
-      maxTraceInstructions,
-      localTypes.length,
-      true,
-    );
-    if (instScan.ok) {
-      const instBin = buildTraceBinary(
-        localTypes,
-        instScan.value.instrumentedBody,
-        instScan.value.usesMemory,
-        maxMemoryPages,
-        true,
-      );
-      try {
-        const ownedInst = new Uint8Array(instBin.byteLength);
-        ownedInst.set(instBin);
-        instrumentedModule = new WebAssembly.Module(ownedInst);
-        instrumentedBytes = instBin.byteLength;
-      } catch {
-        instrumentedModule = null;
+    let instBin: Uint8Array | null = null;
+    if (optimizeRpn) {
+      const inst = emitRpnTrace(codeBytes, loopPc, target.endPc, localTypes, maxTraceInstructions, localTypes.length, true);
+      if (inst) {
+        instBin = buildTraceBinary(localTypes, inst.extraLocalTypes, inst.body, inst.usesMemory, maxMemoryPages, true);
       }
+    } else {
+      const rawInst = scanRawTrace(codeBytes, loopPc, target.endPc, maxTraceInstructions, localTypes.length, true);
+      if (rawInst.ok) {
+        instBin = buildTraceBinary(localTypes, [], rawInst.value.body, rawInst.value.usesMemory, maxMemoryPages, true);
+      }
+    }
+    if (instBin) {
+      instrumentedModule = compileModule(instBin);
+      if (instrumentedModule) instrumentedBytes = instBin.byteLength;
     }
   }
 
@@ -301,12 +263,12 @@ export function compileLoopTrace(
     endPc: target.endPc,
     funcIndex,
     localTypes,
-    usesMemory: plainScan.value.usesMemory,
-    staticInstructions: plainScan.value.staticInstructions,
+    usesMemory,
+    staticInstructions,
     codeBytes: plainBytes.byteLength,
     instrumentedBytes,
+    rpnStats,
     module,
     instrumentedModule,
   });
 }
-　

@@ -16,6 +16,8 @@ export interface SystemConfig {
   readonly hostHeapBytes: number;
   readonly jitCacheBytes: number;
   readonly maxLinearMemoryPages: number;
+  readonly operandStackWords: number;
+  readonly localStackWords: number;
   readonly loopBackedgeYieldThreshold: number;
   readonly maxNestingDepth: number;
   readonly maxCallDepth: number;
@@ -40,6 +42,8 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   hostHeapBytes: 64 * 1024,
   jitCacheBytes: 64 * 1024,
   maxLinearMemoryPages: 16,
+  operandStackWords: 1024,
+  localStackWords: 1024,
   loopBackedgeYieldThreshold: 1024,
   maxNestingDepth: 64,
   maxCallDepth: 64,

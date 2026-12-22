@@ -3,7 +3,7 @@
      concept: concepts/interpreter_concept.py
      concept: concepts/indirect_call_concept.py
      concept: concepts/bulk_memory_concept.py
-     benchmark: ../../../experiments/pysim/benchmarks/interpreter/bench_fc.py
+     benchmark: ../../../experiments/tssim/benchmarks/wasm_insn_bench.ts
      test: docs/qa/tier2_runtime/interpreter_test_spec.md
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
 -->
@@ -277,7 +277,7 @@ Interpreter注釈プールおよびRPN式注釈（`{RPN_ExpressionEvaluation}`�
   - C++インタープリタ＋JIT経路は、拡張を接続した `NativeInterpreter.call()` から同じC++ dispatcherを実行する。
   - RuntimeEngineはSystemから要求されたscheduler境界までInterpreterを進める。C++ Interpreter dispatcherは、常駐traceの参照を持つBasicBlockについて、接続時に渡された表からそのtraceのヘッダを得る（正本は[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）。Interpreter dispatcherがentryを呼び出し、trace bodyを実行する。InterpreterはJITキャッシュ状態や操作APIを所有しない。
 - **関数復帰の番兵**:
-  - JITの `return` の扱いは[`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)の関数終了の文を正本とする。
+  - JITの `return` の扱いは`jit_runtime`の関数終了の文を正本とする。
   - JITは専用RETURN sentinelを生成しない。
   - インタープリタの return ハンドラが呼ぶRuntime APIが callee の `関数呼出し記述子` をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。

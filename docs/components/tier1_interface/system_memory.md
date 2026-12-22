@@ -17,18 +17,18 @@
 4. **ランタイム用バンプアロケータ**（`runtime-bump-allocator`）: ランタイム単位（`OneRuntimeOneGuest`）に専有される、モジュールロード用の一括確保・一括解放アリーナ。
 5. **JITキャッシュアロケータ**（`jit-cache-allocator`）: JIT コード生成専用に予約された固定長リージョンの貸与。
 
-本コンポーネントは「何を提供するか（契約）」のみを定義する。5プールそれぞれの具体的なアロケータ実装（`system_allocator`、`shm_allocator`、`bump_allocator` 等）は、Tier 2 の [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) を正本とする（`{META_ContractImplSplit}`「契約/実装分割パターン」）。**本契約は上位仮想化層（vMMIO 等）の内部シンボル・アドレス体系・PTE/TLB 機構を一切参照しない**——それらは Tier 2 の物理実装が専有する関心事であり、本コンポーネントは 5 プールの貸与・返却・所有権移譲という抽象操作のみを規定する。
+本コンポーネントは「何を提供するか（契約）」のみを定義する。5プールそれぞれの具体的なアロケータ実装（`system_allocator`、`shm_allocator`、`bump_allocator` 等）は、Tier 2 の `runtime_memory` を正本とする（`{META_ContractImplSplit}`「契約/実装分割パターン」）。**本契約は上位仮想化層（vMMIO 等）の内部シンボル・アドレス体系・PTE/TLB 機構を一切参照しない**——それらは Tier 2 の物理実装が専有する関心事であり、本コンポーネントは 5 プールの貸与・返却・所有権移譲という抽象操作のみを規定する。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
 本コンポーネントは **Tier 1 Interface (独立インターフェース契約: Independent Interface Contract)** に属する。
 システム全体の5プール貸与ポリシーおよび独立ヒープ不変条件を定義する抽象契約を担当する。
-実装（`system_allocator`/`shm_allocator`/`bump_allocator`等）は Tier 2 の [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) が担う。
+実装（`system_allocator`/`shm_allocator`/`bump_allocator`等）は Tier 2 の `runtime_memory` が担う。
 
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-- **`MemoryManager`**: 5プールそれぞれの管理ロジックの契約をカプセル化する抽象インターフェース。具体的なアロケータ実装は [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) を参照。
+- **`MemoryManager`**: 5プールそれぞれの管理ロジックの契約をカプセル化する抽象インターフェース。具体的なアロケータ実装は `runtime_memory` を参照。
 - **`partition-slice`**: タスクヒープ貸与単位の境界と使用状況の可視化（非所有ビュー）。
 - **`runtime-arena`**: ランタイム用バンプアロケータの貸与単位（1ランタイムにつき1アリーナ）。
 - **`jit-cache-region`**: JITキャッシュアロケータの貸与単位（固定長、単一リージョン）。
@@ -62,7 +62,7 @@
 | 5 | 使用 | `shared-block` の読み書き | - | 読書き可能 |
 | 6 | 自動解放 | `shared-block` の RAII drop | - | **解放** |
 
-物理層での各フェーズの具体的な執行内容は [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) の共有メモリライフサイクルと権限遷移プロトコル（物理実装）節を正本とする。
+物理層での各フェーズの具体的な執行内容は `runtime_memory` の共有メモリライフサイクルと権限遷移プロトコル（物理実装）節を正本とする。
 
 - **非所有タスク操作の完全遮断 (`GOTCHA-MEM-02`)**: 共有メモリブロックの操作時、ブロックの所有タスク ID を厳格に照合し、非所有タスクからの操作は拒否される。具体的な検出・遮断機構は Tier 2 の実装詳細（`runtime_memory.md`）を正本とし、本契約はそれを規定しない。
 - **障害時回復**: 所有権移譲が完了しない場合、`rollback_transfer(handle)` を現在実行中の送信タスクから呼び出して元の所有者へ戻し、リソースのダングリングを防止する。
@@ -88,7 +88,7 @@ Tier 1 は、共有メモリ予約の外部マッピング管理者がライフ�
 
 WIT インターフェース名は kebab-case で定義する。C++ の公開 API バインディングは、`fireball` 名前空間の下で `snake_case` として実装・公開する（例: `fireball::co_mem::host_alloc`）。
 
-各シグネチャは [`system_memory_contract.wit`](docs/components/tier1_interface/wit/system_memory_contract.wit) の `interface memory` を正本として引用する。プールの基点アドレスとサイズの静的構成は、[`system_config.md`](docs/components/tier1_core/system_config.md) が定める `FB_CONF_*` 定数群を正本とする。具体的な割当て方式は Tier 2 実装の [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) 等を参照する。本契約は実行時初期化 API を持たない。製品ソースコード規模を抑える方針に基づき、起動時の静的構成だけで要件を満たすためである。
+各シグネチャは [`system_memory_contract.wit`](docs/components/tier1_interface/wit/system_memory_contract.wit) の `interface memory` を正本として引用する。プールの基点アドレスとサイズの静的構成は、[`system_config.md`](docs/components/tier1_core/system_config.md) が定める `FB_CONF_*` 定数群を正本とする。具体的な割当て方式は Tier 2 実装の `runtime_memory` 等を参照する。本契約は実行時初期化 API を持たない。製品ソースコード規模を抑える方針に基づき、起動時の静的構成だけで要件を満たすためである。
 
 #### 5.1.1 ホスト用ヒープ（`host-heap`）
 <!-- traceability: {GLOBAL_Policy_Memory} -->
@@ -218,7 +218,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 ### 6.1 性能制約と不変条件
 - **目標**: 決定論的 $O(1)$ または有界 $O(\log n)$ のメモリ割り当て・解放。
 - **方策**: 契約では、5プールそれぞれの貸与単位だけを規定する。単位は動的ブロック、固定長パーティションまたは型付きスロット、可変長共有ブロック、バンプアリーナ、固定長 JIT リージョンである。
-  計算量保証を実現する具体的な方式（dlmalloc アリーナ、バンプアロケータ等）は、[`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) を正本とする。型付きスロットは「タスクヒープ」プール内の貸与単位の一種である。これは型安全な C++ 専用ラッパーであり、独立した6番目のプールではない。
+  計算量保証を実現する具体的な方式（dlmalloc アリーナ、バンプアロケータ等）は、`runtime_memory` を正本とする。型付きスロットは「タスクヒープ」プール内の貸与単位の一種である。これは型安全な C++ 専用ラッパーであり、独立した6番目のプールではない。
 
 ### 6.2 メモリ制約と方策
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} -->

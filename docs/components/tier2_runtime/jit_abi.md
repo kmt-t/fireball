@@ -83,7 +83,7 @@ x64 の常駐トレースヘッダ（24 バイト）のオフセット定義を�
 
 #### 境界メタデータと Runtime API 記録
 
-- **境界メタデータ（24 バイト、branch 時は 2 出口計 48 バイト）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) を正本とする。
+- **境界メタデータ（24 バイト、branch 時は 2 出口計 48 バイト）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は `jit_compiler` を正本とする。
 - **Runtime API 記録形式**: `u8 slot`, `u8 即値個数`, `u8 即値幅和`, `u32 code_ip_t`, `即値列`, `u32 再開位置`（注釈プールオフセット）の順に並ぶ。終端 API 記録では先頭即値に命令の注釈開始位置、末尾に実行後の再開位置を置く。
 - **チェイン時の制御受け渡し**: 共通 chain dispatcher は連結先の `const_rel_offset` から `rel` を初期化して tail-jump する。未接続時は境界メタデータポインタを `execution_context.rel` に、再開 IP を `execution_context.ip` に設定して `true` で戻る。
 

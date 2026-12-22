@@ -24,7 +24,7 @@ DYNAMIC 領域は、各 I/O 操作の実行期間だけ対象スロットをマ�
 <!-- traceability: {META_3TierSeparation} {IPCRouter} {URIAbstraction} {META_StaticDI} -->
 本コンポーネントは **Tier 2 (分解されたサブコンポーネント: Decomposed Subcomponent)** に属する。
 HAL の URI Resolver・コマンドプロトコル・ゼロコピー転送インターフェースという抽象化層を担当する。
-物理ドライバ実装（UART/SEGGER RTT 物理層、RSPパケット処理）は Tier 3 の [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) が担う。
+物理ドライバ実装（UART/SEGGER RTT 物理層、RSPパケット処理）は Tier 3 の `platform_driver` が担う。
 
 ## 3. 静的モデル
 
@@ -63,7 +63,7 @@ COOS 上で実行される協調タスク。上位層からの直接関数呼び
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
 | タスクコルーチン | COOS スケジューラ上で、IPC 受信を待機・処理する実行体 | コルーチン | 構成に応じて1または複数ドライバを担当可能 |
-| 所有ドライバ | このタスクが管理する物理ドライバインスタンス（Tier 3 の [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) を正本とする） | ドライバインスタンス | 構成により1:1または集約配置を選択 |
+| 所有ドライバ | このタスクが管理する物理ドライバインスタンス（Tier 3 の `platform_driver` を正本とする） | ドライバインスタンス | 構成により1:1または集約配置を選択 |
 | セキュリティロール | IPC ルータで検証されるデバイス種別の権限ロール | ロール | `Role.HAL_*`（インスタンスIDはURIで識別。例: `Role.HAL_UART`, `Role.HAL_GPIO`） |
 
 #### HAL構成（hal_config、契約レベル定数）
@@ -82,7 +82,7 @@ HAL全体の制限値を定義する。物理値は Tier 3 で確定される。
 <!-- traceability: {TaskPollInterruptEvent} {GLOBAL_InterruptWakeup} -->
 デバイスインスタンスへの振り分けは、本コンポーネントの内部ディスパッチではなく IPC ルータの Stage 1（URI 解決）で完結する契約とする。`resolver.get-interface(uri)` はURIからデバイス種別Roleとインスタンスを解決し、対応する`hal_task`へランデブーする。`hal_task` が担うのは、受信した `read`/`write`/`control` コマンドを自身が専有する単一の物理ドライバへそのまま委譲する契約のみである。物理ドライバへの委譲実装は Tier 3 を正本とする。
 
-割り込み通知の責務分担（ISR → 固定5ワードイベント生成 → COOSの固定長ロックフリーFIFO → COOS協調境界でのvSoC配送）の抽象契約は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。WASIの`poll-check`/`poll-wait`は操作完了待機の別経路であり、vIRQの原因イベントを表さない。物理割り込みハンドラの実装は Tier 3 [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) を参照。
+割り込み通知の責務分担（ISR → 固定5ワードイベント生成 → COOSの固定長ロックフリーFIFO → COOS協調境界でのvSoC配送）の抽象契約は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。WASIの`poll-check`/`poll-wait`は操作完了待機の別経路であり、vIRQの原因イベントを表さない。物理割り込みハンドラの実装は Tier 3 `platform_driver` を参照。
 
 `poll-wait`がnot-readyを検出した場合、HALタスクは次回確認時刻をCOOSへ登録して自タスクだけを`BLOCKED_TIMER`へ移す。READYタスクは期限を待たずに実行する。READYキューが空の場合だけCOOSが最も近い期限までアイドル待機する。期限到達後にpollableを再確認し、readyになったときだけ応答する。
 
@@ -141,7 +141,7 @@ HAL が管轄するすべてのハードウェアドライバおよびコンソ�
 <!-- traceability: {WASI_Implementation} {URIAbstraction} {TypeSafeMessaging} {META_ZeroCostAbstraction} -->
 
 #### HAL の公開契約
-Fireball の HAL は、WASI 0.3p と親和性のある汎用インターフェースとして URI 解決、固定バッファスロット参照、ストリーム、クロック、ポーリングを提供する。ゲスト側の`resolver` WIT型と関数はTier 3 Platformの[`interface_wit.md`](docs/components/tier3_platform/interface_wit.md)に従い、本書はホストHAL内のURI解決とIPC動作を定める。
+Fireball の HAL は、WASI 0.3p と親和性のある汎用インターフェースとして URI 解決、固定バッファスロット参照、ストリーム、クロック、ポーリングを提供する。ゲスト側の`resolver` WIT型と関数はTier 3 Platformの`interface_wit`に従い、本書はホストHAL内のURI解決とIPC動作を定める。
 
 #### ゲスト側アダプタ
 既存の WASI Preview1 バイナリとの互換性を提供する `fd_write` 等の変換は、Tier 3 のゲストアダプタが担当する。`hal_dispatch` は Preview1 ABI、ゲスト iovec の走査、errno 変換の順序を定義せず、変換後の HAL 操作だけを処理する。
@@ -164,7 +164,7 @@ Fireball の HAL は、WASI 0.3p と親和性のある汎用インターフェ�
 - **IPCルーティングと事前検査**: デバイスアクセスはIPCルータを迂回せず、バッファ転送は生ポインタを使わず、事前検査で拒否された要求は所有権を先取りして剥奪しない。これらの境界契約は、`TEST-HAL-*` および IPC の形式契約で検証する。
 
 ### 7.2 テスト仕様書との連携
-本コンポーネントの契約テストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-15）は、[`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を正本として定義する。物理ドライバ実装のテストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08）は [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を参照する。実装上の注意点の定義は [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md)、対応する検証は同テスト仕様書を参照する。
+本コンポーネントの契約テストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-15）は、[`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を正本として定義する。物理ドライバ実装のテストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08）は [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を参照する。実装上の注意点の定義は `platform_driver`、対応する検証は同テスト仕様書を参照する。
 
 ## 8. 設計判断と参考実装
 

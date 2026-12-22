@@ -1,6 +1,6 @@
 # ゲストプロファイラプラグイン設計書
 <!-- evidence:
-     implementation: experiments/pysim/tier3_plugins/profiler/guest_profiler.py
+     implementation: experiments/tssim/src/tier3_plugins/profiler.ts
      test: docs/qa/tier3_plugins/guest_profiler_test_spec.md
 -->
 

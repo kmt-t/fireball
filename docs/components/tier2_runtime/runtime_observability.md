@@ -1,7 +1,7 @@
 # Runtime 観測イベント・ABI契約 コンポーネント設計書
 <!-- evidence:
-     implementation: experiments/pysim/tier2_runtime/observability/events.py
-     implementation: experiments/pysim/tier2_runtime/runtime/composer.py
+     implementation: experiments/tssim/src/tier2_runtime/observability.ts
+     implementation: experiments/tssim/src/composition/create_system.ts
      contract-only: true
      reference: docs/requires/requirement_list.md
      test: docs/qa/tier2_runtime/runtime_observability_test_spec.md

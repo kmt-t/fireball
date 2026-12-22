@@ -1,8 +1,8 @@
 # JIT ランタイム管理 コンポーネント設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     implementation: experiments/pysim/native/tier3_plugins/jit/jit_runtime.hxx
+     implementation: experiments/tssim/src/tier3_plugins/jit/jit_plugin.ts
      benchmark_spec: benchmarks/jit_runtime_bench_spec.md
-     benchmark: ../../../experiments/pysim/benchmarks/jit/bench_jit.py
+     benchmark: ../../../experiments/tssim/benchmarks/wasm_insn_bench.ts
      test: docs/qa/tier3_plugins/jit_runtime_test_spec.md
 -->
 

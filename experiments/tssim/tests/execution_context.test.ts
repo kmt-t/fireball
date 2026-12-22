@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSystem } from "../src/composition/create_system.ts";
+import {
+  TRAP_LOCAL_STACK_CAPACITY,
+  TRAP_OPERAND_STACK_CAPACITY,
+} from "../src/tier2_runtime/execution_context.ts";
+import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
+import { OP, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserves wide stack values", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  const mod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_F64], results: [VALTYPE_I64] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "mixed",
+        body: new CodeBuilder()
+          // Push an i64 (2 words) below an if/else/end block to confirm width preservation
+          .localGet(1)
+          .localGet(0)
+          .if_(VALTYPE_I64)
+          .i64Const(100n)
+          .else_()
+          .i64Const(200n)
+          .end()
+          .op(OP.I64_ADD)
+          // Exercise 2-word select and 2-word drop
+          .localGet(1)
+          .localGet(0)
+          .op(OP.SELECT)
+          .i64Const(0x1122334455667788n)
+          .op(OP.DROP)
+          .localGet(2)
+          .op(OP.DROP)
+          .i32Const(7)
+          .localSet(3)
+          .localGet(3)
+          .op(OP.I64_EXTEND_I32_U)
+          .op(OP.I64_ADD)
+          .bytes,
+      },
+    ],
+  });
+
+  const loaded = sys.vsoc.load(mod);
+  assert.ok(loaded.ok);
+  const fn = loaded.value.functions[0]!;
+  // {GOTCHA-INTP-22}: i32=1w, i64=2w, f64=2w, i32=1w -> offsets [0, 1, 3, 5], total 6 words
+  assert.deepEqual([...fn.localOffsets], [0, 1, 3, 5]);
+  assert.equal(fn.localSlotCount, 6);
+
+  const big = 0x0102_0304_0506_0708n;
+  const rTrue = sys.vsoc.callExport("mixed", [1, big, 3.25]);
+  assert.deepEqual(rTrue, { kind: "returned", values: [big + 100n + 7n] });
+  const rFalse = sys.vsoc.callExport("mixed", [0, big, 3.25]);
+  assert.deepEqual(rFalse, { kind: "returned", values: [big + 7n] });
+});
+
+test("ExecutionContext shares contiguous Uint32Array stacks across nested calls with no CallFrame locals array", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  const mod = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32, VALTYPE_I64], results: [VALTYPE_I64] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "outer",
+        body: new CodeBuilder()
+          .localGet(0)
+          .i32Const(10)
+          .op(OP.I32_ADD)
+          .localSet(1)
+          .localGet(1)
+          .i64Const(0x1_0000_0000n)
+          .call(1)
+          .op(OP.I32_WRAP_I64)
+          .localGet(1)
+          .op(OP.I32_ADD)
+          .bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [VALTYPE_I64],
+        body: new CodeBuilder()
+          .localGet(0)
+          .op(OP.I64_EXTEND_I32_U)
+          .localGet(1)
+          .op(OP.I64_ADD)
+          .localSet(2)
+          .localGet(2)
+          .bytes,
+      },
+    ],
+  });
+
+  assert.ok(sys.vsoc.load(mod).ok);
+  assert.equal(sys.vsoc.prepareExport("outer", [5]), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  assert.ok(ctx.operandStackWords instanceof Uint32Array);
+  assert.ok(ctx.localStackWords instanceof Uint32Array);
+
+  // Step until inside callee (func 1)
+  for (let i = 0; i < 16 && ctx.call_stack.length === 0; i += 1) {
+    assert.equal(sys.vsoc.stepInstruction(), null);
+  }
+  assert.equal(ctx.call_stack.length, 1);
+  const frame = ctx.call_stack[0]!;
+  assert.equal("locals" in frame, false);
+  assert.equal(frame.local_base, 0);
+  assert.equal(ctx.current_local_base, 2); // outer had 2 i32 locals
+  assert.equal(ctx.local_stack_pointer, 7); // outer(2) + callee(i32 + i64 + i64 = 5)
+
+  assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
+});
+
+test("Single function-entry capacity checks trap before side effects", () => {
+  const opMod = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "deep_op",
+        body: new CodeBuilder()
+          // Side effect BEFORE the deep expression must NOT execute when entry check fails
+          .i32Const(0)
+          .i32Const(0xdeadbeef | 0)
+          .i32Store(0)
+          .i32Const(1)
+          .i32Const(2)
+          .i32Const(3)
+          .i32Const(4)
+          .op(OP.I32_ADD)
+          .op(OP.I32_ADD)
+          .op(OP.I32_ADD)
+          .bytes,
+      },
+    ],
+  });
+
+  const opSys = createSystem({ mode: "interpreter", config: { operandStackWords: 3 } });
+  assert.ok(opSys.vsoc.load(opMod).ok);
+  const opTrap = opSys.vsoc.callExport("deep_op");
+  assert.equal(opTrap.kind, "trap");
+  if (opTrap.kind === "trap") {
+    assert.equal(opTrap.trapCode, TRAP_OPERAND_STACK_CAPACITY);
+    assert.equal(opTrap.reason, "OPERAND_STACK_CAPACITY");
+  }
+  assert.deepEqual(opSys.vsoc.currentMemory!.loadU32(0), { ok: true, value: 0 });
+
+  const localMod = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32, VALTYPE_I64, VALTYPE_F64], // 5 words total
+        exportName: "big_locals",
+        body: new CodeBuilder().i32Const(0).i32Const(42).i32Store(0).i32Const(1).bytes,
+      },
+    ],
+  });
+  const locSys = createSystem({ mode: "interpreter", config: { localStackWords: 4 } });
+  assert.ok(locSys.vsoc.load(localMod).ok);
+  const locTrap = locSys.vsoc.callExport("big_locals");
+  assert.equal(locTrap.kind, "trap");
+  if (locTrap.kind === "trap") {
+    assert.equal(locTrap.trapCode, TRAP_LOCAL_STACK_CAPACITY);
+    assert.equal(locTrap.reason, "LOCAL_STACK_CAPACITY");
+  }
+  assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0), { ok: true, value: 0 });
+});
+
+test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff -> slot -> 0xff on eviction", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "sum",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+
+  const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  const loaded = sys.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  const entryBlock = loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!;
+  assert.equal(entryBlock.jitCacheReference, JIT_REF_UNOBSERVED);
+
+  // First call with 2 iterations promotes 0xfe -> 0xff (iter 1) then compiles to slot < 0xfe (iter 2)
+  assert.deepEqual(sys.vsoc.callExport("sum", [3]), { kind: "returned", values: [6] });
+  assert.ok(entryBlock.jitCacheReference < JIT_REF_UNOBSERVED);
+
+  // Rotating 3 times evicts the bank holding our trace; next lookup downgrades slot -> 0xff (OBSERVED)
+  const cache = sys.jit!.codeCache!;
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  assert.equal(sys.vsoc.prepareExport("sum", [2]), null);
+  assert.equal(sys.vsoc.stepInstruction(), null); // beforeInstruction sees evicted slot -> downgrades to 0xff
+  assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
+});

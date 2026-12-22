@@ -165,10 +165,10 @@ WIT識別子は WASI 標準および `wasm-tools` の制約により `kebab-case
 
 ### raw Core Wasmアダプタの生成と実行
 <!-- traceability: {WIT_Interface_Spec} -->
-[`generate_hostcall_bindings.py`](tools/guest_bindings/generate_hostcall_bindings.py) は本ホストコールWITの関数名、u32型、引数順序およびworldのimport集合から、明示的なraw 4 import写像を生成する。
+旧 `guest_bindings` の Python 生成スクリプト（廃止済み）は、本ホストコールWITの関数名、u32型、引数順序およびworldのimport集合から、明示的なraw 4 import写像を生成する構成だった。
 未対応型、余剰宣言および欠落したimportは生成失敗とする。
 本生成器はComponent ModelのCanonical ABI生成器ではない。
-[`build_guest.py`](tools/guest_bindings/build_guest.py) は生成bindingを静的archiveへ格納し、そのarchiveをguest objectへリンクする。
+旧ゲストビルドスクリプト（廃止済み）は生成bindingを静的archiveへ格納し、そのarchiveをguest objectへリンクする構成だった。
 Core Wasmのi32ビットパターンはホストresolverのraw入口でWITのu32へ変換する。
 
 ## 6. 制約達成の方策

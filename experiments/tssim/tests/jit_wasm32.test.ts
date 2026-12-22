@@ -520,7 +520,7 @@ test("Stencil TraceBuilder enforces body limit and routes i32.popcnt through com
   assert.ok(common.codeBytes <= 2048);
 });
 
-test("JIT fails closed on mid-trace call and non-i32 global with zero state corruption", () => {
+test("JIT fails closed on mid-trace call and compiles i64 global via typed Runtime API", () => {
   const callWasm = emitWasmModule({
     types: [
       { params: [VALTYPE_I32], results: [VALTYPE_I32] },
@@ -695,6 +695,113 @@ test("JIT fails closed on local_pool_exhausted and body_too_large, and rotates 3
   cache.insert(48, null, 60); // forces rotation + eviction
   assert.ok(cache.stats.rotations >= 2);
   assert.equal(cache.hasDanglingChain(), false);
+});
+
+test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
+  // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)
+  const ifElseWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "branch_fn",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(5).op(OP.I32_GT_S)
+          .if_()
+          .localGet(0).i32Const(100).op(OP.I32_ADD).localSet(1)
+          .else_()
+          .localGet(0).i32Const(20).op(OP.I32_ADD).localSet(1)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const interp = createSystem({ mode: "interpreter" });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
+  assert.ok(interp.vsoc.load(ifElseWasm).ok);
+  assert.ok(jit.vsoc.load(ifElseWasm).ok);
+  for (const x of [1, 10, 2, 12, 3, 20, 4, 30]) {
+    assert.deepEqual(jit.vsoc.callExport("branch_fn", [x]), interp.vsoc.callExport("branch_fn", [x]));
+  }
+  const cache = jit.jit!.codeCache!;
+  const common = jit.jit!.commonCode!;
+  let hasTwoExitLink = false;
+  cache.forEachResident((e) => {
+    if (e.chainTargetSlot !== null && e.altChainTargetSlot !== null) {
+      hasTwoExitLink = true;
+      assert.notEqual(common.getChainTarget(e.slotId), EXIT_SLOT);
+      assert.notEqual(common.getAltChainTarget(e.slotId), EXIT_SLOT);
+    }
+  });
+  assert.equal(hasTwoExitLink, true);
+  assert.ok(jit.jit!.stats.chainHits >= 1);
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  assert.equal(cache.hasDanglingChain(), false);
+
+  // 2-exit br_if (result_words == 0) + straight-line block fallthrough
+  const brIfWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "br_if_fn",
+        body: new CodeBuilder()
+          .block()
+          .localGet(0).i32Const(1).op(OP.I32_AND).brIf(0)
+          .localGet(0).i32Const(10).op(OP.I32_MUL).localSet(1)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const bInterp = createSystem({ mode: "interpreter" });
+  const bJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
+  assert.ok(bInterp.vsoc.load(brIfWasm).ok);
+  assert.ok(bJit.vsoc.load(brIfWasm).ok);
+  for (const x of [2, 3, 4, 5, 6, 7]) {
+    assert.deepEqual(bJit.vsoc.callExport("br_if_fn", [x]), bInterp.vsoc.callExport("br_if_fn", [x]));
+  }
+  assert.ok(bJit.jit!.stats.compilations >= 1);
+
+  // Terminal 0-stack void call handoff (exitKind = 2)
+  const termCallWasm = emitWasmModule({
+    types: [
+      { params: [], results: [] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        body: new CodeBuilder().globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0).bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [VALTYPE_I32],
+        exportName: "term_call",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(7).op(OP.I32_ADD).localSet(1)
+          .call(0)
+          .localGet(1).globalGet(0).op(OP.I32_ADD)
+          .bytes,
+      },
+    ],
+  });
+  const tInterp = createSystem({ mode: "interpreter" });
+  const tJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
+  assert.ok(tInterp.vsoc.load(termCallWasm).ok);
+  assert.ok(tJit.vsoc.load(termCallWasm).ok);
+  for (const x of [1, 2, 3, 4, 5]) {
+    assert.deepEqual(tJit.vsoc.callExport("term_call", [x]), tInterp.vsoc.callExport("term_call", [x]));
+  }
+  assert.ok(tJit.jit!.stats.compilations >= 1);
 });
 
 test("RPN JIT folds identical-local algebraic ops and separates bodyBytes from module bytes", () => {

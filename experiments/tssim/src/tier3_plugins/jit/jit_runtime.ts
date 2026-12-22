@@ -36,8 +36,10 @@ import {
   type CachedTraceEntry,
 } from "./jit_cache.ts";
 import {
+  compileBasicBlockTrace,
   compileLoopTrace,
   instantiateCommonBoundTrace,
+  planBasicBlockTrace,
   type CompiledTrace,
 } from "./jit_compiler.ts";
 
@@ -409,12 +411,14 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onEvict: (victim) => this.handleEvict(mod, victim),
         onLink: (src, dst) => this.common?.setChainTarget(src, dst),
         onUnlink: (src) => this.common?.setChainTarget(src, EXIT_SLOT),
+        onAltLink: (src, dst) => this.common?.setAltChainTarget(src, dst),
+        onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
       this.config.jitInboundBuckets,
       MAX_RESIDENT_SLOTS,
     );
     for (const block of mod.blocks) {
-      if (block.loopEndPc === 0) continue;
+      if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block) === null) continue;
       const card = block.headPc >>> JIT_CARD_SHIFT;
       if (card < candidateBitmap.size && candidateBitmap.get(card)) {
         block.jitCacheReference = JIT_REF_OBSERVED;
@@ -427,24 +431,34 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
 
   private tryLinkTraceNeighbors(mod: WasmModuleView, trace: CompiledTrace, entry: CachedTraceEntry): void {
     const cache = this.cache!;
-    if (trace.exitBlockIndex !== BLOCK_INDEX_NONE) {
+    // Primary (fallthrough / loop-exit) outbound link
+    if (trace.exitKind !== 2 && trace.exitBlockIndex !== BLOCK_INDEX_NONE) {
       const nextBlock = mod.blocks[trace.exitBlockIndex];
       if (nextBlock && nextBlock.funcIndex === trace.funcIndex && nextBlock.jitCacheReference < JIT_REF_UNOBSERVED) {
         const nextSlot = nextBlock.jitCacheReference;
         const nextTrace = this.slotTraces[nextSlot];
-        if (nextTrace && nextTrace.loopPc === trace.endPc + 1) cache.linkChain(entry.slotId, nextSlot);
+        if (nextTrace && nextTrace.loopPc === trace.exitPc) cache.linkChain(entry.slotId, nextSlot);
       }
     }
+    // Alt (taken branch) outbound link for 2-exit traces (exitKind = 3)
+    if (trace.exitKind === 3 && trace.takenBlockIndex !== BLOCK_INDEX_NONE) {
+      const takenBlock = mod.blocks[trace.takenBlockIndex];
+      if (takenBlock && takenBlock.funcIndex === trace.funcIndex && takenBlock.jitCacheReference < JIT_REF_UNOBSERVED) {
+        const takenSlot = takenBlock.jitCacheReference;
+        const takenTrace = this.slotTraces[takenSlot];
+        if (takenTrace && takenTrace.loopPc === trace.takenPc) cache.linkAltChain(entry.slotId, takenSlot);
+      }
+    }
+    // Inbound links from already-resident traces
     cache.forEachResident((candidate) => {
       if (candidate.slotId === entry.slotId) return;
       const prevTrace = this.slotTraces[candidate.slotId];
-      if (
-        prevTrace &&
-        prevTrace.funcIndex === trace.funcIndex &&
-        prevTrace.exitBlockIndex === trace.blockIndex &&
-        prevTrace.endPc + 1 === trace.loopPc
-      ) {
+      if (!prevTrace || prevTrace.funcIndex !== trace.funcIndex || prevTrace.exitKind === 2) return;
+      if (prevTrace.exitBlockIndex === trace.blockIndex && prevTrace.exitPc === trace.loopPc) {
         cache.linkChain(candidate.slotId, entry.slotId);
+      }
+      if (prevTrace.exitKind === 3 && prevTrace.takenBlockIndex === trace.blockIndex && prevTrace.takenPc === trace.loopPc) {
+        cache.linkAltChain(candidate.slotId, entry.slotId);
       }
     });
   }
@@ -490,23 +504,19 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const targetBlockIdx = cache.popCompileRequest();
       if (targetBlockIdx === undefined) break;
       const block = mod.blocks[targetBlockIdx];
-      if (!block || block.loopEndPc === 0 || this.failedMask.get(targetBlockIdx)) continue;
+      if (!block || this.failedMask.get(targetBlockIdx)) continue;
       if (block.jitCacheReference < JIT_REF_UNOBSERVED) continue;
 
       const slotId = cache.peekNextSlot();
-      const compiled = compileLoopTrace(
-        mod,
-        block,
-        slotId,
-        this.config.maxTraceInstructions,
-        this.config.maxLinearMemoryPages,
-        common,
-        {
-          withInstrumentation: this.measureInstructions,
-          optimizeRpn: this.optimizeRpn,
-          maxBodyBytes: this.config.jitMaxBodyBytes,
-        },
-      );
+      const opts = {
+        withInstrumentation: this.measureInstructions,
+        optimizeRpn: this.optimizeRpn,
+        maxBodyBytes: this.config.jitMaxBodyBytes,
+      };
+      const compiled =
+        block.loopEndPc > 0
+          ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
+          : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
       if (!compiled.ok) {
         this.failedMask.set(targetBlockIdx, true);
         block.jitCacheReference = JIT_REF_UNOBSERVED;
@@ -557,9 +567,25 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         nextBlockIndex: abort.nextBlockIndex,
       };
     }
+    if (lastTrace.exitKind === 2) {
+      return {
+        kind: "handled",
+        nextPc: lastTrace.pendingPc,
+        nextRel: lastTrace.pendingRel,
+        nextBlockIndex: lastTrace.pendingBlockIndex,
+      };
+    }
+    if (lastTrace.exitKind === 3 && this.common?.lastBranchTaken) {
+      return {
+        kind: "handled",
+        nextPc: lastTrace.takenPc,
+        nextRel: lastTrace.takenRel,
+        nextBlockIndex: lastTrace.takenBlockIndex,
+      };
+    }
     return {
       kind: "handled",
-      nextPc: lastTrace.endPc + 1,
+      nextPc: lastTrace.exitPc,
       nextRel: lastTrace.exitRel,
       nextBlockIndex: lastTrace.exitBlockIndex,
     };

@@ -64,6 +64,7 @@ export interface CachedTraceEntry {
   readonly bankIndex: number;
   readonly codeBytes: number;
   chainTargetSlot: number | null;
+  altChainTargetSlot: number | null;
 }
 
 interface CacheBank {
@@ -85,6 +86,8 @@ export interface CacheHooks {
   readonly onEvict?: (victim: CachedTraceEntry) => void;
   readonly onLink?: (srcSlot: number, targetSlot: number) => void;
   readonly onUnlink?: (srcSlot: number, targetSlot: number) => void;
+  readonly onAltLink?: (srcSlot: number, targetSlot: number) => void;
+  readonly onAltUnlink?: (srcSlot: number, targetSlot: number) => void;
 }
 
 function poolCapForType(vt: ValType): number {
@@ -159,6 +162,7 @@ export class CommonCodeRegion {
   readonly traceTable: WebAssembly.Table;
   readonly runtimeApiTable: WebAssembly.Table;
   readonly lastSlotGlobal: WebAssembly.Global;
+  readonly lastBranchGlobal: WebAssembly.Global;
   readonly apiArg0I32: WebAssembly.Global;
   readonly apiArg1I32: WebAssembly.Global;
   readonly apiResI32: WebAssembly.Global;
@@ -171,6 +175,7 @@ export class CommonCodeRegion {
   readonly dynCounterGlobal: WebAssembly.Global;
   readonly chainHopsGlobal: WebAssembly.Global;
   private readonly chainTargetGlobals: WebAssembly.Global[];
+  private readonly altChainTargetGlobals: WebAssembly.Global[];
   private readonly entryFn: (slot: number) => void;
   private readonly i32Globals: WebAssembly.Global[];
   private readonly i64Globals: WebAssembly.Global[];
@@ -189,6 +194,7 @@ export class CommonCodeRegion {
     this.traceTable = new WebAssembly.Table({ element: "anyfunc", initial: TRACE_TABLE_SIZE, maximum: TRACE_TABLE_SIZE });
     this.runtimeApiTable = new WebAssembly.Table({ element: "anyfunc", initial: RUNTIME_API_SLOTS, maximum: RUNTIME_API_SLOTS });
     this.lastSlotGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+    this.lastBranchGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiArg0I32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiArg1I32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiResI32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
@@ -201,6 +207,7 @@ export class CommonCodeRegion {
     this.dynCounterGlobal = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.chainHopsGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.chainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
+    this.altChainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
     this.i32Globals = Array.from({ length: POOL_I32_CAP }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
     this.i64Globals = Array.from({ length: POOL_I64_CAP }, () => new WebAssembly.Global({ value: "i64", mutable: true }, 0n));
     this.f32Globals = Array.from({ length: POOL_F32_CAP }, () => new WebAssembly.Global({ value: "f32", mutable: true }, 0));
@@ -264,14 +271,20 @@ export class CommonCodeRegion {
     return this.chainTargetGlobals[slotId]!;
   }
 
+  getAltChainTargetGlobal(slotId: number): WebAssembly.Global {
+    return this.altChainTargetGlobals[slotId]!;
+  }
+
   registerSlot(slotId: number, fn: Function): void {
     this.traceTable.set(slotId, fn);
     this.chainTargetGlobals[slotId]!.value = EXIT_SLOT;
+    this.altChainTargetGlobals[slotId]!.value = EXIT_SLOT;
   }
 
   clearSlot(slotId: number): void {
     this.traceTable.set(slotId, null);
     this.chainTargetGlobals[slotId]!.value = EXIT_SLOT;
+    this.altChainTargetGlobals[slotId]!.value = EXIT_SLOT;
   }
 
   setChainTarget(srcSlot: number, targetSlot: number): void {
@@ -282,11 +295,24 @@ export class CommonCodeRegion {
     return Number(this.chainTargetGlobals[srcSlot]!.value);
   }
 
+  setAltChainTarget(srcSlot: number, targetSlot: number): void {
+    this.altChainTargetGlobals[srcSlot]!.value = targetSlot;
+  }
+
+  getAltChainTarget(srcSlot: number): number {
+    return Number(this.altChainTargetGlobals[srcSlot]!.value);
+  }
+
   get lastExitSlot(): number {
     return Number(this.lastSlotGlobal.value);
   }
 
+  get lastBranchTaken(): boolean {
+    return Number(this.lastBranchGlobal.value) !== 0;
+  }
+
   enterTrace(startSlot: number): number {
+    this.lastBranchGlobal.value = 0;
     this.entryFn(startSlot);
     return Number(this.lastSlotGlobal.value);
   }
@@ -300,6 +326,9 @@ export class ThreeBankCodeCache {
   private readonly inboundBuckets: Int8Array;
   private readonly inboundTargetOf = new Int8Array(MAX_RESIDENT_SLOTS);
   private readonly inboundNext = new Int8Array(MAX_RESIDENT_SLOTS);
+  private readonly altInboundBuckets: Int8Array;
+  private readonly altInboundTargetOf = new Int8Array(MAX_RESIDENT_SLOTS);
+  private readonly altInboundNext = new Int8Array(MAX_RESIDENT_SLOTS);
   private readonly compileQueue: Uint16Array;
   private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
@@ -326,6 +355,9 @@ export class ThreeBankCodeCache {
     this.inboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
     this.inboundTargetOf.fill(-1);
     this.inboundNext.fill(-1);
+    this.altInboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
+    this.altInboundTargetOf.fill(-1);
+    this.altInboundNext.fill(-1);
     this.compileQueue = new Uint16Array(compileQueueCapacity);
     const cardCount = Math.max(1, Math.ceil(Math.max(1, codeByteLength) / (1 << JIT_CARD_SHIFT)));
     this.cards = new Uint8Array(cardCount);
@@ -393,21 +425,27 @@ export class ThreeBankCodeCache {
     this.residentCountValue -= 1;
   }
 
-  private removeInboundNode(srcSlot: number, targetSlot: number): void {
+  private removeInboundNodeFrom(
+    buckets: Int8Array,
+    targetOf: Int8Array,
+    nextArr: Int8Array,
+    srcSlot: number,
+    targetSlot: number,
+  ): void {
     const b = this.bucketFor(targetSlot);
     let prev = -1;
-    let cur = this.inboundBuckets[b]!;
+    let cur = buckets[b]!;
     while (cur !== -1) {
       if (cur === srcSlot) {
-        const next = this.inboundNext[cur]!;
-        if (prev === -1) this.inboundBuckets[b] = next;
-        else this.inboundNext[prev] = next;
-        this.inboundNext[cur] = -1;
-        this.inboundTargetOf[cur] = -1;
+        const next = nextArr[cur]!;
+        if (prev === -1) buckets[b] = next;
+        else nextArr[prev] = next;
+        nextArr[cur] = -1;
+        targetOf[cur] = -1;
         return;
       }
       prev = cur;
-      cur = this.inboundNext[cur]!;
+      cur = nextArr[cur]!;
     }
   }
 
@@ -475,7 +513,7 @@ export class ThreeBankCodeCache {
     const targetBank = this.bankWithRole("active");
     const bankIndex = this.banks.indexOf(targetBank);
     const slotId = this.allocateSlot();
-    const entry: CachedTraceEntry = { slotId, headPc, successorPc, bankIndex, codeBytes, chainTargetSlot: null };
+    const entry: CachedTraceEntry = { slotId, headPc, successorPc, bankIndex, codeBytes, chainTargetSlot: null, altChainTargetSlot: null };
     let insertPos = targetBank.entries.length;
     while (insertPos > 0 && targetBank.entries[insertPos - 1]!.headPc > headPc) insertPos -= 1;
     targetBank.entries.splice(insertPos, 0, entry);
@@ -498,7 +536,7 @@ export class ThreeBankCodeCache {
     if (src.chainTargetSlot === targetSlot) return true;
     if (src.chainTargetSlot !== null) {
       const oldTarget = src.chainTargetSlot;
-      this.removeInboundNode(srcSlot, oldTarget);
+      this.removeInboundNodeFrom(this.inboundBuckets, this.inboundTargetOf, this.inboundNext, srcSlot, oldTarget);
       this.hooks.onUnlink?.(srcSlot, oldTarget);
     }
     src.chainTargetSlot = targetSlot;
@@ -507,6 +545,29 @@ export class ThreeBankCodeCache {
     this.inboundNext[srcSlot] = this.inboundBuckets[b]!;
     this.inboundBuckets[b] = srcSlot;
     this.hooks.onLink?.(srcSlot, targetSlot);
+    return true;
+  }
+
+  linkAltChain(srcSlot: number, targetSlot: number): boolean {
+    const src = this.getEntryBySlot(srcSlot);
+    const dst = this.getEntryBySlot(targetSlot);
+    if (!src || !dst) return false;
+    if (this.banks[dst.bankIndex]?.role === "oldest") {
+      this.stats.rejectedOldestChains += 1;
+      return false;
+    }
+    if (src.altChainTargetSlot === targetSlot) return true;
+    if (src.altChainTargetSlot !== null) {
+      const oldTarget = src.altChainTargetSlot;
+      this.removeInboundNodeFrom(this.altInboundBuckets, this.altInboundTargetOf, this.altInboundNext, srcSlot, oldTarget);
+      this.hooks.onAltUnlink?.(srcSlot, oldTarget);
+    }
+    src.altChainTargetSlot = targetSlot;
+    const b = this.bucketFor(targetSlot);
+    this.altInboundTargetOf[srcSlot] = targetSlot;
+    this.altInboundNext[srcSlot] = this.altInboundBuckets[b]!;
+    this.altInboundBuckets[b] = srcSlot;
+    this.hooks.onAltLink?.(srcSlot, targetSlot);
     return true;
   }
 
@@ -537,9 +598,36 @@ export class ThreeBankCodeCache {
       }
       if (victim.chainTargetSlot !== null) {
         const outTarget = victim.chainTargetSlot;
-        this.removeInboundNode(victim.slotId, outTarget);
+        this.removeInboundNodeFrom(this.inboundBuckets, this.inboundTargetOf, this.inboundNext, victim.slotId, outTarget);
         victim.chainTargetSlot = null;
         this.hooks.onUnlink?.(victim.slotId, outTarget);
+      }
+      // Unlink alt (taken-branch) inbound links targeting victim
+      let aprev = -1;
+      let acur = this.altInboundBuckets[b]!;
+      while (acur !== -1) {
+        const anext = this.altInboundNext[acur]!;
+        if (this.altInboundTargetOf[acur] === victim.slotId) {
+          if (aprev === -1) this.altInboundBuckets[b] = anext;
+          else this.altInboundNext[aprev] = anext;
+          this.altInboundNext[acur] = -1;
+          this.altInboundTargetOf[acur] = -1;
+          const src = this.entriesBySlot[acur];
+          if (src && src.altChainTargetSlot === victim.slotId) {
+            src.altChainTargetSlot = null;
+            this.stats.unlinkedChains += 1;
+            this.hooks.onAltUnlink?.(acur, victim.slotId);
+          }
+        } else {
+          aprev = acur;
+        }
+        acur = anext;
+      }
+      if (victim.altChainTargetSlot !== null) {
+        const outAlt = victim.altChainTargetSlot;
+        this.removeInboundNodeFrom(this.altInboundBuckets, this.altInboundTargetOf, this.altInboundNext, victim.slotId, outAlt);
+        victim.altChainTargetSlot = null;
+        this.hooks.onAltUnlink?.(victim.slotId, outAlt);
       }
       this.removeSortedAll(victim.slotId);
       this.entriesBySlot[victim.slotId] = undefined;
@@ -581,7 +669,9 @@ export class ThreeBankCodeCache {
   hasDanglingChain(): boolean {
     for (let i = 0; i < this.residentCountValue; i += 1) {
       const entry = this.entriesBySlot[this.allSortedSlots[i]!];
-      if (entry && entry.chainTargetSlot !== null && !this.getEntryBySlot(entry.chainTargetSlot)) return true;
+      if (!entry) continue;
+      if (entry.chainTargetSlot !== null && !this.getEntryBySlot(entry.chainTargetSlot)) return true;
+      if (entry.altChainTargetSlot !== null && !this.getEntryBySlot(entry.altChainTargetSlot)) return true;
     }
     return false;
   }

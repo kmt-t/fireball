@@ -28,6 +28,7 @@ import { execFcTruncSat, execNumericOpcode } from "./numeric_ops.ts";
 import type { RuntimeEventSink } from "./observability.ts";
 import {
   BLOCK_INDEX_NONE,
+  JIT_REF_OBSERVED,
   JIT_REF_UNOBSERVED,
   NOOP_EXECUTION_PLUGIN,
   type ExecutionPlugin,
@@ -40,6 +41,7 @@ import {
   getFuncType,
   valTypeWords,
   type AnnotatedOp,
+  type BasicBlock,
   type BranchEdge,
   type FuncType,
 } from "./wasm/module.ts";
@@ -166,12 +168,16 @@ HANDLER_TABLE[OP.LOOP] = (interp, ctx, op) => {
   interp.events.emit({ kind: "block_enter", pc: op.pc, funcIndex: ctx.func_index });
   return advance(ctx);
 };
-HANDLER_TABLE[OP.IF] = (_interp, ctx, op) => {
+HANDLER_TABLE[OP.IF] = (interp, ctx, op) => {
   if (popI32Checked(ctx) !== 0) {
     ctx.rel += 1;
     ctx.syncIpFromRel();
     if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
-      ctx.current_block = ctx.current_module_blocks[op.targetBlockIndex] ?? ctx.current_block;
+      const nextBlock = ctx.current_module_blocks[op.targetBlockIndex];
+      if (nextBlock) {
+        ctx.current_block = nextBlock;
+        return interp.dispatchBlockRef(ctx, nextBlock);
+      }
     }
     return null;
   }
@@ -179,24 +185,40 @@ HANDLER_TABLE[OP.IF] = (_interp, ctx, op) => {
   ctx.rel = edge.targetRel;
   ctx.ip = edge.targetPc;
   if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
+    const nextBlock = ctx.current_module_blocks[edge.targetBlockIndex];
+    if (nextBlock) {
+      ctx.current_block = nextBlock;
+      return interp.dispatchBlockRef(ctx, nextBlock);
+    }
   }
   return null;
 };
-HANDLER_TABLE[OP.ELSE] = (_interp, ctx, op) => {
+HANDLER_TABLE[OP.ELSE] = (interp, ctx, op) => {
   const edge = op.elseEdge!;
   ctx.rel = edge.targetRel;
   ctx.ip = edge.targetPc;
   if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
+    const nextBlock = ctx.current_module_blocks[edge.targetBlockIndex];
+    if (nextBlock) {
+      ctx.current_block = nextBlock;
+      return interp.dispatchBlockRef(ctx, nextBlock);
+    }
   }
   return null;
 };
-HANDLER_TABLE[OP.END] = (interp, ctx) => {
+HANDLER_TABLE[OP.END] = (interp, ctx, op) => {
   if (ctx.rel >= ctx.currentFuncBody.ops.length - 1) {
     return interp.leaveFunction(ctx);
   }
-  return advance(ctx);
+  advance(ctx);
+  if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    const nextBlock = ctx.current_module_blocks[op.targetBlockIndex];
+    if (nextBlock) {
+      ctx.current_block = nextBlock;
+      return interp.dispatchBlockRef(ctx, nextBlock);
+    }
+  }
+  return null;
 };
 HANDLER_TABLE[OP.BR] = (interp, ctx, op) => interp.applyBranch(ctx, op.branchEdge!, op.pc);
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx, op) =>
@@ -547,7 +569,24 @@ export class WasmInterpreter {
       ctx.ip = act.pc;
       return this.trap(ctx, act.trapCode, act.reason);
     }
+    const prevBlock = ctx.current_block;
     this.applyHandled(ctx, act);
+    // When a trace exits into a DIFFERENT BasicBlock that is still uncompiled (0xFF),
+    // observe it so cold-successor blocks (e.g. then/else arms of a 2-exit trace) promote and link.
+    // Never re-enter when staying in the same block (exitKind = 2 pending terminator).
+    if (
+      act.nextBlockIndex !== undefined &&
+      act.nextBlockIndex !== BLOCK_INDEX_NONE &&
+      (!prevBlock || act.nextBlockIndex !== prevBlock.blockIndex)
+    ) {
+      const nextBlock = ctx.current_module_blocks[act.nextBlockIndex];
+      if (nextBlock && nextBlock.jitCacheReference === JIT_REF_OBSERVED && this.plugin.onObserveBlock) {
+        const obs = this.plugin.onObserveBlock(ctx, nextBlock);
+        if (obs.kind !== "continue") {
+          return this.applyPluginBoundary(ctx, obs);
+        }
+      }
+    }
     return null;
   }
 
@@ -560,6 +599,18 @@ export class WasmInterpreter {
     } else {
       ctx.syncRelFromIp(act.nextPc);
     }
+  }
+
+  dispatchBlockRef(ctx: ExecutionContext, block: BasicBlock): ExecOutcome | null {
+    const ref = block.jitCacheReference;
+    if (ref === JIT_REF_UNOBSERVED) return null;
+    const act =
+      ref < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace
+        ? this.plugin.onEnterTrace(ctx, ref)
+        : this.plugin.onObserveBlock
+          ? this.plugin.onObserveBlock(ctx, block)
+          : null;
+    return act && act.kind !== "continue" ? this.applyPluginBoundary(ctx, act) : null;
   }
 
   applyBranch(ctx: ExecutionContext, edge: BranchEdge, sourcePc: number): ExecOutcome | null {
@@ -617,7 +668,11 @@ export class WasmInterpreter {
     ctx.rel = edge.targetRel;
     ctx.ip = edge.targetPc;
     if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
-      ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
+      const nextBlock = ctx.current_module_blocks[edge.targetBlockIndex];
+      if (nextBlock) {
+        ctx.current_block = nextBlock;
+        return this.dispatchBlockRef(ctx, nextBlock);
+      }
     }
     return null;
   }
@@ -726,11 +781,8 @@ export class WasmInterpreter {
     ctx.current_block = entryBlock;
     this.events.emit({ kind: "func_call", funcIndex });
     // Direct block-entry JIT check (jit_abi.md §4): 1-byte ref, no per-instruction hook!
-    if (entryBlock && entryBlock.jitCacheReference < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace) {
-      const act = this.plugin.onEnterTrace(ctx, entryBlock.jitCacheReference);
-      if (act.kind !== "continue") {
-        return this.applyPluginBoundary(ctx, act);
-      }
+    if (entryBlock) {
+      return this.dispatchBlockRef(ctx, entryBlock);
     }
     return null;
   }

@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import { ByteCursor, encodeI32Leb128, encodeI64Leb128, encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
-import { getFuncType, type BasicBlock, type WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
+import { getFuncType, valTypeWords, type BasicBlock, type WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, skipImmediate, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
@@ -299,12 +299,23 @@ export class TraceBuilder {
   }
 }
 
+export type TraceExitKind = 0 | 2 | 3; // 0: normal, 2: terminator_pending, 3: 2-exit branch
+
 export interface CompiledTrace {
+  readonly kind: "loop" | "block";
+  readonly exitKind: TraceExitKind;
   readonly blockIndex: number;
-  readonly loopPc: number;
+  readonly loopPc: number; // entry headPc (for loops and basic blocks)
   readonly endPc: number;
+  readonly exitPc: number;
   readonly exitRel: number;
   readonly exitBlockIndex: number;
+  readonly takenPc: number;
+  readonly takenRel: number;
+  readonly takenBlockIndex: number;
+  readonly pendingPc: number;
+  readonly pendingRel: number;
+  readonly pendingBlockIndex: number;
   readonly funcIndex: number;
   readonly localTypes: readonly ValType[];
   readonly mappedLocals: readonly MappedLocalGlobal[];
@@ -973,6 +984,7 @@ function emitTraceBinary(
   usesWideGlobals: boolean,
   maxMemoryPages: number,
   includeInstrumentation: boolean,
+  twoExits = false,
 ): Uint8Array {
   const typeSec = usesRuntimeApi
     ? encodeSection(1, [2, 0x60, 0, 0, 0x60, 1, VALTYPE_I32, 1, VALTYPE_I32])
@@ -1016,6 +1028,13 @@ function emitTraceBinary(
     importEntries.push([...encodeString("env"), ...encodeString("api_arg0_f64"), 0x03, VALTYPE_F64, 0x01]);
     importEntries.push([...encodeString("env"), ...encodeString("api_res_f64"), 0x03, VALTYPE_F64, 0x01]);
   }
+  const lastBranchGlobalIdx =
+    mappedLocals.length + 2 + (includeInstrumentation ? 2 : 0) + (usesRuntimeApi ? 3 : 0) + (usesWideGlobals ? 6 : 0);
+  const takenSlotGlobalIdx = lastBranchGlobalIdx + 1;
+  if (twoExits) {
+    importEntries.push([...encodeString("env"), ...encodeString("last_branch"), 0x03, VALTYPE_I32, 0x01]);
+    importEntries.push([...encodeString("env"), ...encodeString("taken_slot"), 0x03, VALTYPE_I32, 0x01]);
+  }
 
   const importSec = encodeSection(2, [...encodeU32Leb128(importEntries.length), ...importEntries.flat()]);
   const funcSec = encodeSection(3, [1, 0]);
@@ -1027,6 +1046,14 @@ function emitTraceBinary(
   for (let i = 0; i < mappedLocals.length; i += 1) code.localGet(i).globalSet(i);
   if (includeInstrumentation) {
     code.globalGet(layout.hopsIdx).i32Const(1).op(OP.I32_ADD).globalSet(layout.hopsIdx);
+  }
+  if (twoExits) {
+    code.if_();
+    code.i32Const(1).globalSet(lastBranchGlobalIdx);
+    code.i32Const(layout.slotId).globalSet(layout.lastSlotIdx);
+    code.globalGet(takenSlotGlobalIdx).op(0x13).raw([0x00, 0x00]);
+    code.end();
+    code.i32Const(0).globalSet(lastBranchGlobalIdx);
   }
   code.i32Const(layout.slotId).globalSet(layout.lastSlotIdx);
   code.globalGet(layout.nextSlotIdx);
@@ -1126,11 +1153,354 @@ export function compileLoopTrace(
   }
 
   return ok({
+    kind: "loop",
+    exitKind: 0,
     blockIndex: block.blockIndex,
     loopPc: block.headPc,
     endPc: block.loopEndPc,
+    exitPc: block.loopEndPc + 1,
     exitRel: block.loopExitRel,
     exitBlockIndex: block.loopExitBlockIndex,
+    takenPc: 0,
+    takenRel: 0,
+    takenBlockIndex: 0xffff,
+    pendingPc: 0,
+    pendingRel: 0,
+    pendingBlockIndex: 0xffff,
+    funcIndex: block.funcIndex,
+    localTypes,
+    mappedLocals,
+    apiRecords: plainRes.value.apiRecords,
+    usesMemory: plainRes.value.usesMemory,
+    usesRuntimeApi: plainRes.value.usesRuntimeApi,
+    usesWideGlobals: plainRes.value.usesWideGlobals,
+    staticInstructions: plainRes.value.stats.emittedStaticInsns,
+    bodyBytes: plainRes.value.body.byteLength,
+    codeBytes: plainBytes.byteLength,
+    instrumentedBytes,
+    rpnStats: plainRes.value.stats,
+    module,
+    instrumentedModule,
+  });
+}
+
+function opStackDeltaWords(
+  opcode: number,
+  imm0: number,
+  localTypes: readonly ValType[],
+  globalTypes: readonly ValType[],
+): { readonly pop: number; readonly push: number } | null {
+  switch (opcode) {
+    case OP.NOP: return { pop: 0, push: 0 };
+    case OP.I32_CONST:
+    case OP.F32_CONST:
+    case OP.MEMORY_SIZE: return { pop: 0, push: 1 };
+    case OP.I64_CONST:
+    case OP.F64_CONST: return { pop: 0, push: 2 };
+    case OP.LOCAL_GET: return localTypes[imm0] !== undefined ? { pop: 0, push: valTypeWords(localTypes[imm0]!) } : null;
+    case OP.LOCAL_SET: return localTypes[imm0] !== undefined ? { pop: valTypeWords(localTypes[imm0]!), push: 0 } : null;
+    case OP.LOCAL_TEE: return localTypes[imm0] !== undefined ? { pop: valTypeWords(localTypes[imm0]!), push: valTypeWords(localTypes[imm0]!) } : null;
+    case OP.GLOBAL_GET: return globalTypes[imm0] !== undefined ? { pop: 0, push: valTypeWords(globalTypes[imm0]!) } : null;
+    case OP.GLOBAL_SET: return globalTypes[imm0] !== undefined ? { pop: valTypeWords(globalTypes[imm0]!), push: 0 } : null;
+    case OP.MEMORY_GROW: return { pop: 1, push: 1 };
+    case OP.DROP: return { pop: imm0, push: 0 };
+    case OP.SELECT: return { pop: imm0 * 2 + 1, push: imm0 };
+    case OP.PREFIX_FC:
+      if (imm0 === 10 || imm0 === 11) return { pop: 3, push: 0 }; // memory.copy / memory.fill
+      if (imm0 >= 0 && imm0 <= 3) return { pop: imm0 === 2 || imm0 === 3 ? 2 : 1, push: 1 };
+      if (imm0 >= 4 && imm0 <= 7) return { pop: imm0 === 6 || imm0 === 7 ? 2 : 1, push: 2 };
+      return null;
+    default:
+      if (opcode >= OP.I32_LOAD && opcode <= OP.I32_LOAD16_U) return { pop: 1, push: 1 };
+      if (opcode === OP.I64_LOAD || opcode === OP.F64_LOAD || opcode === OP.I64_LOAD32_S || opcode === OP.I64_LOAD32_U) return { pop: 1, push: 2 };
+      if (opcode === OP.F32_LOAD) return { pop: 1, push: 1 };
+      if (opcode >= OP.I64_LOAD8_S && opcode <= OP.I64_LOAD16_U) return { pop: 1, push: 2 };
+      if (opcode === OP.I32_STORE || opcode === OP.F32_STORE || opcode === OP.I32_STORE8 || opcode === OP.I32_STORE16) return { pop: 2, push: 0 };
+      if (opcode === OP.I64_STORE || opcode === OP.F64_STORE || opcode === OP.I64_STORE8 || opcode === OP.I64_STORE16 || opcode === OP.I64_STORE32) return { pop: 3, push: 0 };
+      if (opcode === OP.I32_EQZ) return { pop: 1, push: 1 };
+      if (opcode >= OP.I32_EQ && opcode <= OP.I32_GE_U) return { pop: 2, push: 1 };
+      if (opcode === OP.I64_EQZ) return { pop: 2, push: 1 };
+      if (opcode >= OP.I64_EQ && opcode <= OP.I64_GE_U) return { pop: 4, push: 1 };
+      if (opcode >= OP.F32_EQ && opcode <= OP.F32_GE) return { pop: 2, push: 1 };
+      if (opcode >= OP.F64_EQ && opcode <= OP.F64_GE) return { pop: 4, push: 1 };
+      if (opcode === OP.I32_CLZ || opcode === OP.I32_CTZ || opcode === OP.I32_POPCNT) return { pop: 1, push: 1 };
+      if (opcode >= OP.I32_ADD && opcode <= OP.I32_ROTR) return { pop: 2, push: 1 };
+      if (opcode >= OP.I64_ADD && opcode <= OP.I64_SHR_U) return { pop: opcode >= OP.I64_SHL ? 3 : 4, push: 2 };
+      if (opcode >= OP.F32_ADD && opcode <= OP.F32_DIV) return { pop: 2, push: 1 };
+      if (opcode >= OP.F64_ADD && opcode <= OP.F64_DIV) return { pop: 4, push: 2 };
+      if (opcode === OP.I32_WRAP_I64 || opcode === OP.F32_DEMOTE_F64) return { pop: 2, push: 1 };
+      if (opcode === OP.I64_EXTEND_I32_S || opcode === OP.I64_EXTEND_I32_U || opcode === OP.F64_PROMOTE_F32) return { pop: 1, push: 2 };
+      if (opcode === OP.F32_CONVERT_I32_S || opcode === OP.F32_CONVERT_I32_U) return { pop: 1, push: 1 };
+      if (opcode === OP.F64_CONVERT_I32_S || opcode === OP.F64_CONVERT_I32_U) return { pop: 1, push: 2 };
+      return null;
+  }
+}
+
+export interface BasicBlockPlan {
+  readonly exitKind: TraceExitKind;
+  readonly bodyStartPc: number;
+  readonly bodyEndPc: number;
+  readonly exitPc: number;
+  readonly exitRel: number;
+  readonly exitBlockIndex: number;
+  readonly takenPc: number;
+  readonly takenRel: number;
+  readonly takenBlockIndex: number;
+  readonly pendingPc: number;
+  readonly pendingRel: number;
+  readonly pendingBlockIndex: number;
+}
+
+/**
+ * Analyze whether a non-loop BasicBlock is a self-contained straight-line block
+ * eligible for JIT compilation (`exitKind = 0` normal, `2` terminal 0-stack handoff,
+ * `3` 2-exit `if`/`br_if` with `result_words == 0`).
+ */
+export function planBasicBlockTrace(mod: WasmModuleView, block: BasicBlock): BasicBlockPlan | null {
+  if (block.loopEndPc !== 0 || block.entryStackWords !== 0 || block.endPc <= block.headPc) return null;
+  const body = mod.functions[block.funcIndex - mod.importedFuncCount];
+  if (!body) return null;
+  const globalTypes = mod.globals.map((g) => g.valType);
+  let stackWords = 0;
+  let rel = block.entryRel;
+  let emittedCount = 0;
+  let bodyStartPc = block.headPc;
+  let bodyEndPc = block.headPc;
+
+  while (rel < body.ops.length) {
+    const op = body.ops[rel]!;
+    if (op.pc >= block.endPc) break;
+    const opEnd = op.pc + op.width;
+
+    // Leading BLOCK is a 0-byte syntax delimiter (jit_compiler.md §3.3).
+    if (emittedCount === 0 && op.opcode === OP.BLOCK) {
+      bodyStartPc = opEnd;
+      bodyEndPc = opEnd;
+      rel += 1;
+      continue;
+    }
+
+    // 2-exit branch terminators (jit_compiler.md §3.3: result_words == 0)
+    if (op.opcode === OP.IF && op.branchEdge && stackWords === 1 && emittedCount > 0) {
+      const thenBlock = mod.blocks[op.targetBlockIndex];
+      const falseBlock = mod.blocks[op.branchEdge.targetBlockIndex];
+      if (!thenBlock || !falseBlock) return null;
+      return {
+        exitKind: 3,
+        bodyStartPc,
+        bodyEndPc,
+        exitPc: op.branchEdge.targetPc,
+        exitRel: op.branchEdge.targetRel,
+        exitBlockIndex: op.branchEdge.targetBlockIndex,
+        takenPc: thenBlock.headPc,
+        takenRel: thenBlock.entryRel,
+        takenBlockIndex: op.targetBlockIndex,
+        pendingPc: 0,
+        pendingRel: 0,
+        pendingBlockIndex: 0xffff,
+      };
+    }
+    if (
+      op.opcode === OP.BR_IF &&
+      op.branchEdge &&
+      !op.branchEdge.isLoop &&
+      !op.branchEdge.isFuncReturn &&
+      op.branchEdge.resultWords === 0 &&
+      op.branchEdge.stackBaseWords === 0 &&
+      stackWords === 1 &&
+      emittedCount > 0
+    ) {
+      const fallBlock = mod.blocks[block.nextBlockIndex];
+      const takenBlock = mod.blocks[op.branchEdge.targetBlockIndex];
+      if (!fallBlock || !takenBlock) return null;
+      return {
+        exitKind: 3,
+        bodyStartPc,
+        bodyEndPc,
+        exitPc: fallBlock.headPc,
+        exitRel: fallBlock.entryRel,
+        exitBlockIndex: block.nextBlockIndex,
+        takenPc: op.branchEdge.targetPc,
+        takenRel: op.branchEdge.targetRel,
+        takenBlockIndex: op.branchEdge.targetBlockIndex,
+        pendingPc: 0,
+        pendingRel: 0,
+        pendingBlockIndex: 0xffff,
+      };
+    }
+    // Terminal 0-stack-word CPS handoff (`call`/`call_indirect`/`return`)
+    if ((op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT || op.opcode === OP.RETURN) && stackWords === 0 && emittedCount > 0) {
+      return {
+        exitKind: 2,
+        bodyStartPc,
+        bodyEndPc,
+        exitPc: op.pc,
+        exitRel: rel,
+        exitBlockIndex: block.blockIndex,
+        takenPc: 0,
+        takenRel: 0,
+        takenBlockIndex: 0xffff,
+        pendingPc: op.pc,
+        pendingRel: rel,
+        pendingBlockIndex: block.blockIndex,
+      };
+    }
+    // Closing ELSE (end of then-arm) jumps via static elseEdge with balanced 0 stack words
+    if (op.opcode === OP.ELSE && op.elseEdge && stackWords === 0 && emittedCount > 0 && op.elseEdge.targetBlockIndex !== 0xffff) {
+      const nextBlock = mod.blocks[op.elseEdge.targetBlockIndex];
+      if (!nextBlock) return null;
+      return {
+        exitKind: 0,
+        bodyStartPc,
+        bodyEndPc,
+        exitPc: op.elseEdge.targetPc,
+        exitRel: op.elseEdge.targetRel,
+        exitBlockIndex: op.elseEdge.targetBlockIndex,
+        takenPc: 0,
+        takenRel: 0,
+        takenBlockIndex: 0xffff,
+        pendingPc: 0,
+        pendingRel: 0,
+        pendingBlockIndex: 0xffff,
+      };
+    }
+    // Closing non-loop END with balanced 0 stack words
+    if (op.opcode === OP.END && stackWords === 0 && emittedCount > 0 && op.targetBlockIndex !== 0xffff) {
+      const nextBlock = mod.blocks[op.targetBlockIndex];
+      if (!nextBlock) return null;
+      return {
+        exitKind: 0,
+        bodyStartPc,
+        bodyEndPc,
+        exitPc: nextBlock.headPc,
+        exitRel: nextBlock.entryRel,
+        exitBlockIndex: op.targetBlockIndex,
+        takenPc: 0,
+        takenRel: 0,
+        takenBlockIndex: 0xffff,
+        pendingPc: 0,
+        pendingRel: 0,
+        pendingBlockIndex: 0xffff,
+      };
+    }
+    // Reject structured delimiters or control ops inside straight-line body
+    if (!isDirectOrApiOpcode(op.opcode) || op.opcode === OP.BLOCK || op.opcode === OP.LOOP || op.opcode === OP.IF || op.opcode === OP.ELSE || op.opcode === OP.END || op.opcode === OP.BR || op.opcode === OP.BR_IF) {
+      return null;
+    }
+    const delta = opStackDeltaWords(op.opcode, op.imm0, body.localTypes, globalTypes);
+    if (!delta || stackWords < delta.pop) return null;
+    stackWords = stackWords - delta.pop + delta.push;
+    emittedCount += 1;
+    bodyEndPc = opEnd - 1;
+    rel += 1;
+  }
+
+  if (emittedCount > 0 && stackWords === 0 && block.nextBlockIndex !== 0xffff) {
+    const nextBlock = mod.blocks[block.nextBlockIndex];
+    if (!nextBlock) return null;
+    return {
+      exitKind: 0,
+      bodyStartPc,
+      bodyEndPc,
+      exitPc: nextBlock.headPc,
+      exitRel: nextBlock.entryRel,
+      exitBlockIndex: block.nextBlockIndex,
+      takenPc: 0,
+      takenRel: 0,
+      takenBlockIndex: 0xffff,
+      pendingPc: 0,
+      pendingRel: 0,
+      pendingBlockIndex: 0xffff,
+    };
+  }
+  return null;
+}
+
+export function compileBasicBlockTrace(
+  mod: WasmModuleView,
+  block: BasicBlock,
+  slotId: number,
+  maxTraceInstructions: number,
+  maxMemoryPages: number,
+  commonCode: CommonCodeRegion,
+  options: CompileTraceOptions = {},
+): Result<CompiledTrace, CompileError> {
+  const withInstrumentation = options.withInstrumentation ?? false;
+  const optimizeRpn = options.optimizeRpn ?? true;
+  const maxBodyBytes = options.maxBodyBytes ?? 1536;
+  const plan = planBasicBlockTrace(mod, block);
+  if (!plan) return err("unsupported_opcode");
+  const body = mod.functions[block.funcIndex - mod.importedFuncCount];
+  if (!body) return err("missing_loop_target");
+
+  const localTypes: ValType[] = [...body.localTypes];
+  const globalTypes: ValType[] = mod.globals.map((g) => g.valType);
+  const mappedLocals = commonCode.mapLocals(localTypes);
+  if (!mappedLocals) return err("local_pool_exhausted");
+  const plainLayout = makeGlobalLayout(slotId, localTypes.length, false);
+  const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
+  const twoExits = plan.exitKind === 3;
+
+  const plainRes = optimizeRpn
+    ? emitRpnTrace(codeBytes, plan.bodyStartPc, plan.bodyEndPc, localTypes, globalTypes, maxTraceInstructions, maxBodyBytes, plainLayout, false)
+    : scanRawTrace(codeBytes, plan.bodyStartPc, plan.bodyEndPc, globalTypes, maxTraceInstructions, maxBodyBytes, plainLayout, false);
+  if (!plainRes.ok) return plainRes;
+
+  const plainBytes = emitTraceBinary(
+    plainLayout,
+    mappedLocals,
+    plainRes.value.extraLocalTypes,
+    plainRes.value.body,
+    plainRes.value.usesMemory,
+    plainRes.value.usesRuntimeApi,
+    plainRes.value.usesWideGlobals,
+    maxMemoryPages,
+    false,
+    twoExits,
+  );
+  const module = compileModule(plainBytes);
+  if (!module) return err("wasm_compile_failed");
+
+  let instrumentedModule: WebAssembly.Module | null = null;
+  let instrumentedBytes: number | null = null;
+  if (withInstrumentation) {
+    const instLayout = makeGlobalLayout(slotId, localTypes.length, true);
+    const instRes = optimizeRpn
+      ? emitRpnTrace(codeBytes, plan.bodyStartPc, plan.bodyEndPc, localTypes, globalTypes, maxTraceInstructions, maxBodyBytes, instLayout, true)
+      : scanRawTrace(codeBytes, plan.bodyStartPc, plan.bodyEndPc, globalTypes, maxTraceInstructions, maxBodyBytes, instLayout, true);
+    if (instRes.ok) {
+      const instBin = emitTraceBinary(
+        instLayout,
+        mappedLocals,
+        instRes.value.extraLocalTypes,
+        instRes.value.body,
+        instRes.value.usesMemory,
+        instRes.value.usesRuntimeApi,
+        instRes.value.usesWideGlobals,
+        maxMemoryPages,
+        true,
+        twoExits,
+      );
+      instrumentedModule = compileModule(instBin);
+      if (instrumentedModule) instrumentedBytes = instBin.byteLength;
+    }
+  }
+
+  return ok({
+    kind: "block",
+    exitKind: plan.exitKind,
+    blockIndex: block.blockIndex,
+    loopPc: block.headPc,
+    endPc: plan.bodyEndPc,
+    exitPc: plan.exitPc,
+    exitRel: plan.exitRel,
+    exitBlockIndex: plan.exitBlockIndex,
+    takenPc: plan.takenPc,
+    takenRel: plan.takenRel,
+    takenBlockIndex: plan.takenBlockIndex,
+    pendingPc: plan.pendingPc,
+    pendingRel: plan.pendingRel,
+    pendingBlockIndex: plan.pendingBlockIndex,
     funcIndex: block.funcIndex,
     localTypes,
     mappedLocals,
@@ -1180,6 +1550,10 @@ export function instantiateCommonBoundTrace(
   if (useInstrumented && trace.instrumentedModule !== null) {
     envImports.g_dyn_insn = commonCode.dynCounterGlobal;
     envImports.g_chain_hops = commonCode.chainHopsGlobal;
+  }
+  if (trace.exitKind === 3) {
+    envImports.last_branch = commonCode.lastBranchGlobal;
+    envImports.taken_slot = commonCode.getAltChainTargetGlobal(slotId);
   }
   const instance = new WebAssembly.Instance(mod, { env: envImports });
   const runFn = instance.exports.run;

@@ -30,7 +30,7 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 - **製品適合の証明**: 本参照実装のテスト合格は、本番 C23/C++23 コードや実機適合の証明ではない（[document_structure.md](../../docs/architecture/document_structure.md)）。
 - **実機 MCU の物理値**: Arm Cortex-M33（STM32C562）のサイクル数・Flash/SRAM 実使用量・レジスタ割当・MPU/W^X 保護・I-Cache 同期は対象外（TBD）。
 - **wasm32 モジュール外皮のコスト**: ベンチマークの `mod_b` や JS 往復トランポリンは Node.js wasm32 MVP 制約（単一メモリ・`Table.set` 制約）由来のハーネス都合であり、移植可能なトレース本体指標 `body_b` と区別して読む。
-- **現時点の未実装範囲**: 非ループ基本ブロックの JIT 化、2 出口 `if`/`br_if` ネイティブチェイン、トレース末尾の `call`/`call_indirect`/`return` CPS ハンドオフ、Core Spec `.wast` 全件ランナー（該当命令は Interpreter へ fail-closed）。
+- **現時点の未実装範囲**: Core Spec `.wast` 外部ファイルパーサ（主要命令の差分適合は `tests/core_spec_diff.test.ts` で Node.js `WebAssembly.Instance` と 3 実行系比較済み）。非ループ基本ブロック（`entryStackWords === 0`）・2 出口 `if`/`br_if` ネイティブチェイン・0 スタック終端 `call`/`call_indirect`/`return` ハンドオフは実装済み（引数付き終端 `call` スピルや `entryStackWords > 0` ブロックは Interpreter へ fail-closed）。
 
 ## 実行コマンド
 

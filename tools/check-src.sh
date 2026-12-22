@@ -54,6 +54,42 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
         echo "[ERROR] Python environment for model_checking not found." >&2
         FAILED=1
     fi
+    if [[ -d "experiments/lean4" ]]; then
+        echo "=== Lean 4 formal proofs (lake build + no sorry/admit/axiom) ==="
+        if node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const files = ["experiments/lean4/Fireball.lean"];
+for (const entry of fs.readdirSync("experiments/lean4/Fireball")) {
+  if (entry.endsWith(".lean")) files.push(path.join("experiments/lean4/Fireball", entry));
+}
+let bad = false;
+for (const f of files) {
+  const stripped = fs.readFileSync(f, "utf8").replace(/\/-[\s\S]*?-\//g, "").replace(/--[^\n]*/g, "");
+  if (/\b(?:sorry|admit|axiom)\b/.test(stripped)) {
+    console.error(`[ERROR] Forbidden keyword in ${f}`);
+    bad = true;
+  }
+}
+process.exit(bad ? 1 : 0);
+'; then
+            :
+        else
+            FAILED=1
+        fi
+        LAKE_BIN=""
+        if command -v lake >/dev/null 2>&1; then
+            LAKE_BIN="$(command -v lake)"
+        elif [[ -x "$HOME/.elan/bin/lake" ]]; then
+            LAKE_BIN="$HOME/.elan/bin/lake"
+        fi
+        if [[ -n "$LAKE_BIN" ]]; then
+            (cd experiments/lean4 && "$LAKE_BIN" build) || FAILED=1
+        else
+            echo "[ERROR] lake not found (install elan for Lean 4 verification)." >&2
+            FAILED=1
+        fi
+    fi
 fi
 
 exit "$FAILED"

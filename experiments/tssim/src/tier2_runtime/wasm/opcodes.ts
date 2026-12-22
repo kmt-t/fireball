@@ -111,6 +111,9 @@ export const OP = {
   I32_SHR_U: 0x76,
   I32_ROTL: 0x77,
   I32_ROTR: 0x78,
+  I64_CLZ: 0x79,
+  I64_CTZ: 0x7a,
+  I64_POPCNT: 0x7b,
   I64_ADD: 0x7c,
   I64_SUB: 0x7d,
   I64_MUL: 0x7e,
@@ -124,14 +127,36 @@ export const OP = {
   I64_SHL: 0x86,
   I64_SHR_S: 0x87,
   I64_SHR_U: 0x88,
+  I64_ROTL: 0x89,
+  I64_ROTR: 0x8a,
+  F32_ABS: 0x8b,
+  F32_NEG: 0x8c,
+  F32_CEIL: 0x8d,
+  F32_FLOOR: 0x8e,
+  F32_TRUNC: 0x8f,
+  F32_NEAREST: 0x90,
+  F32_SQRT: 0x91,
   F32_ADD: 0x92,
   F32_SUB: 0x93,
   F32_MUL: 0x94,
   F32_DIV: 0x95,
+  F32_MIN: 0x96,
+  F32_MAX: 0x97,
+  F32_COPYSIGN: 0x98,
+  F64_ABS: 0x99,
+  F64_NEG: 0x9a,
+  F64_CEIL: 0x9b,
+  F64_FLOOR: 0x9c,
+  F64_TRUNC: 0x9d,
+  F64_NEAREST: 0x9e,
+  F64_SQRT: 0x9f,
   F64_ADD: 0xa0,
   F64_SUB: 0xa1,
   F64_MUL: 0xa2,
   F64_DIV: 0xa3,
+  F64_MIN: 0xa4,
+  F64_MAX: 0xa5,
+  F64_COPYSIGN: 0xa6,
   I32_WRAP_I64: 0xa7,
   I32_TRUNC_F32_S: 0xa8,
   I32_TRUNC_F32_U: 0xa9,
@@ -139,12 +164,29 @@ export const OP = {
   I32_TRUNC_F64_U: 0xab,
   I64_EXTEND_I32_S: 0xac,
   I64_EXTEND_I32_U: 0xad,
+  I64_TRUNC_F32_S: 0xae,
+  I64_TRUNC_F32_U: 0xaf,
+  I64_TRUNC_F64_S: 0xb0,
+  I64_TRUNC_F64_U: 0xb1,
   F32_CONVERT_I32_S: 0xb2,
   F32_CONVERT_I32_U: 0xb3,
+  F32_CONVERT_I64_S: 0xb4,
+  F32_CONVERT_I64_U: 0xb5,
+  F32_DEMOTE_F64: 0xb6,
   F64_CONVERT_I32_S: 0xb7,
   F64_CONVERT_I32_U: 0xb8,
-  F32_DEMOTE_F64: 0xb6,
+  F64_CONVERT_I64_S: 0xb9,
+  F64_CONVERT_I64_U: 0xba,
   F64_PROMOTE_F32: 0xbb,
+  I32_REINTERPRET_F32: 0xbc,
+  I64_REINTERPRET_F64: 0xbd,
+  F32_REINTERPRET_I32: 0xbe,
+  F64_REINTERPRET_I64: 0xbf,
+  I32_EXTEND8_S: 0xc0,
+  I32_EXTEND16_S: 0xc1,
+  I64_EXTEND8_S: 0xc2,
+  I64_EXTEND16_S: 0xc3,
+  I64_EXTEND32_S: 0xc4,
   PREFIX_FC: 0xfc,
 } as const;
 
@@ -164,6 +206,52 @@ export const FC_SUBOP = {
 export function isValType(byte: number): byte is ValType {
   return byte === VALTYPE_I32 || byte === VALTYPE_I64 || byte === VALTYPE_F32 || byte === VALTYPE_F64;
 }
+
+/**
+ * Packed static word-delta table for numeric/conversion/sign-ext opcodes (0x45..0xC4).
+ * Encodes (popWords, pushWords) as ((pop << 4) | push). 0xFF marks an unused slot.
+ * Data-driven lookup replaces giant switch/if chains and guarantees zero drift.
+ */
+export const NUMERIC_STACK_EFFECT: Uint8Array = (() => {
+  const t = new Uint8Array(256).fill(0xff);
+  const set = (from: number, to: number, pop: number, push: number): void => {
+    const v = ((pop & 0xf) << 4) | (push & 0xf);
+    for (let op = from; op <= to; op += 1) t[op] = v;
+  };
+  set(OP.I32_EQZ, OP.I32_EQZ, 1, 1);
+  set(OP.I32_EQ, OP.I32_GE_U, 2, 1);
+  set(OP.I64_EQZ, OP.I64_EQZ, 2, 1);
+  set(OP.I64_EQ, OP.I64_GE_U, 4, 1);
+  set(OP.F32_EQ, OP.F32_GE, 2, 1);
+  set(OP.F64_EQ, OP.F64_GE, 4, 1);
+  set(OP.I32_CLZ, OP.I32_POPCNT, 1, 1);
+  set(OP.I32_ADD, OP.I32_ROTR, 2, 1);
+  set(OP.I64_CLZ, OP.I64_POPCNT, 2, 2);
+  set(OP.I64_ADD, OP.I64_ROTR, 4, 2);
+  set(OP.F32_ABS, OP.F32_SQRT, 1, 1);
+  set(OP.F32_ADD, OP.F32_COPYSIGN, 2, 1);
+  set(OP.F64_ABS, OP.F64_SQRT, 2, 2);
+  set(OP.F64_ADD, OP.F64_COPYSIGN, 4, 2);
+  set(OP.I32_WRAP_I64, OP.I32_WRAP_I64, 2, 1);
+  set(OP.I32_TRUNC_F32_S, OP.I32_TRUNC_F32_U, 1, 1);
+  set(OP.I32_TRUNC_F64_S, OP.I32_TRUNC_F64_U, 2, 1);
+  set(OP.I64_EXTEND_I32_S, OP.I64_EXTEND_I32_U, 1, 2);
+  set(OP.I64_TRUNC_F32_S, OP.I64_TRUNC_F32_U, 1, 2);
+  set(OP.I64_TRUNC_F64_S, OP.I64_TRUNC_F64_U, 2, 2);
+  set(OP.F32_CONVERT_I32_S, OP.F32_CONVERT_I32_U, 1, 1);
+  set(OP.F32_CONVERT_I64_S, OP.F32_CONVERT_I64_U, 2, 1);
+  set(OP.F32_DEMOTE_F64, OP.F32_DEMOTE_F64, 2, 1);
+  set(OP.F64_CONVERT_I32_S, OP.F64_CONVERT_I32_U, 1, 2);
+  set(OP.F64_CONVERT_I64_S, OP.F64_CONVERT_I64_U, 2, 2);
+  set(OP.F64_PROMOTE_F32, OP.F64_PROMOTE_F32, 1, 2);
+  set(OP.I32_REINTERPRET_F32, OP.I32_REINTERPRET_F32, 1, 1);
+  set(OP.I64_REINTERPRET_F64, OP.I64_REINTERPRET_F64, 2, 2);
+  set(OP.F32_REINTERPRET_I32, OP.F32_REINTERPRET_I32, 1, 1);
+  set(OP.F64_REINTERPRET_I64, OP.F64_REINTERPRET_I64, 2, 2);
+  set(OP.I32_EXTEND8_S, OP.I32_EXTEND16_S, 1, 1);
+  set(OP.I64_EXTEND8_S, OP.I64_EXTEND32_S, 2, 2);
+  return t;
+})();
 
 /**
  * Skip the immediate operands of a single opcode starting right after the opcode byte.

@@ -1,7 +1,7 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
 import type { TaskId } from "../tier1_core/types.ts";
 import type { VmmioSpace } from "./vmmio.ts";
-import type { BasicBlock, FunctionBody, WasmModuleView } from "./wasm/module.ts";
+import { forEachElement, type BasicBlock, type FunctionBody, type WasmModuleView } from "./wasm/module.ts";
 
 /**
  * Shared execution_context aligned with docs/components/tier2_runtime/interpreter.md
@@ -78,6 +78,7 @@ export class ExecutionContext {
   // Contiguous untagged 32-bit word buffers (no per-call JS arrays!)
   readonly operand_stack_base = 0;
   operand_stack_pointer = 0;
+  lastRootResultBase = 0;
   readonly operand_stack_limit: number;
   readonly operandStackWords: Uint32Array;
 
@@ -111,13 +112,11 @@ export class ExecutionContext {
     this.caller_task_id = callerTaskId;
     this.globals = mod.globals.map((g) => g.initValue);
     this.table = new Array<number | null>(mod.tableSize).fill(null);
-    for (const elem of mod.elements) {
-      for (let i = 0; i < elem.funcIndices.length; i += 1) {
-        if (elem.offset + i < this.table.length) {
-          this.table[elem.offset + i] = elem.funcIndices[i]!;
-        }
+    forEachElement(mod, (tableIdx, funcIdx) => {
+      if (tableIdx >= 0 && tableIdx < this.table.length) {
+        this.table[tableIdx] = funcIdx;
       }
-    }
+    });
   }
 
   get currentFuncBody(): FunctionBody {
@@ -212,6 +211,21 @@ export class ExecutionContext {
       return SCRATCH_DV.getFloat32(0, true);
     }
     return (this.localStackWords[base] ?? 0) | 0;
+  }
+
+  writeLocalBits(localIndex: number, raw: WasmValue): void {
+    const body = this.currentFuncBody;
+    const off = body.localOffsets[localIndex];
+    const vt = body.localTypes[localIndex];
+    if (off === undefined || vt === undefined) return;
+    const base = this.current_local_base + off;
+    if (vt === 0x7e || vt === 0x7c) {
+      const u = BigInt.asUintN(64, typeof raw === "bigint" ? raw : BigInt(raw));
+      this.localStackWords[base] = Number(u & 0xffff_ffffn);
+      this.localStackWords[base + 1] = Number(u >> 32n);
+    } else {
+      this.localStackWords[base] = (typeof raw === "bigint" ? Number(raw) : raw) >>> 0;
+    }
   }
 
   writeLocalValue(localIndex: number, value: WasmValue): void {

@@ -1,3 +1,4 @@
+import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, ok, type RecoveryStrategy, type Result } from "../tier1_core/types.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 
@@ -19,16 +20,18 @@ export class StdioHalResolver implements HalResolver {
   private readonly freeBuffers: number[] = [];
   private readonly pollables: (bigint | undefined)[];
   private readonly freePollables: number[] = [];
-  private readonly interfaces: (HalInterfaceEntry | undefined)[];
+  private readonly interfaces: MutableFlatMapStorage<HalInterfaceEntry[]>;
+  private readonly maxInterfaces: number;
   private interfaceCount = 0;
 
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
     this.bufferSize = bufferSize;
+    this.maxInterfaces = maxInterfaces;
     this.buffers = new Array<Uint8Array | undefined>(maxBuffers).fill(undefined);
     for (let i = maxBuffers - 1; i >= 0; i -= 1) this.freeBuffers.push(i);
     this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
     for (let i = maxPollables - 1; i >= 0; i -= 1) this.freePollables.push(i);
-    this.interfaces = new Array<HalInterfaceEntry | undefined>(maxInterfaces).fill(undefined);
+    this.interfaces = new MutableFlatMapStorage<HalInterfaceEntry[]>(maxInterfaces);
     this.registerInterface("hal://stdio/stdout", 1);
     this.registerInterface("hal://stdio/stdin", 2);
     this.registerInterface("hal://clock/monotonic", 3);
@@ -51,22 +54,32 @@ export class StdioHalResolver implements HalResolver {
   }
 
   registerInterface(uri: string, handle: number): void {
-    for (let i = 0; i < this.interfaceCount; i += 1) {
-      if (this.interfaces[i]?.uri === uri) {
-        this.interfaces[i] = { uri, handle };
-        return;
+    const key = fnv1a32(uri);
+    const bucket = this.interfaces.find(key);
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        if (bucket[i]!.uri === uri) {
+          bucket[i] = { uri, handle };
+          return;
+        }
       }
+      if (this.interfaceCount >= this.maxInterfaces) throw new Error("StdioHalResolver interface capacity exceeded");
+      bucket.push({ uri, handle });
+      this.interfaceCount += 1;
+      return;
     }
-    if (this.interfaceCount >= this.interfaces.length) {
+    if (this.interfaceCount >= this.maxInterfaces || !this.interfaces.insert(key, [{ uri, handle }])) {
       throw new Error("StdioHalResolver interface capacity exceeded");
     }
-    this.interfaces[this.interfaceCount] = { uri, handle };
     this.interfaceCount += 1;
   }
 
   getInterface(uri: string): Result<number, RecoveryStrategy> {
-    for (let i = 0; i < this.interfaceCount; i += 1) {
-      if (this.interfaces[i]?.uri === uri) return ok(this.interfaces[i]!.handle);
+    const bucket = this.interfaces.find(fnv1a32(uri));
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        if (bucket[i]!.uri === uri) return ok(bucket[i]!.handle);
+      }
     }
     return err("ignore");
   }

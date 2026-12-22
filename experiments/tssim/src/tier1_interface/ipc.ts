@@ -1,4 +1,5 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
+import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import {
   err,
@@ -67,7 +68,7 @@ export class IpcRouter {
   private readonly taskPort: CurrentTaskPort;
   private readonly memory: MemoryContract;
   private readonly rbac: RbacPolicy;
-  private readonly routes: (ServiceRoute | undefined)[];
+  private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
   private routeCount = 0;
   private readonly channelRoles: (SecurityRole | undefined)[];
 
@@ -81,31 +82,45 @@ export class IpcRouter {
     this.taskPort = taskPort;
     this.memory = memory;
     this.rbac = rbac;
-    this.routes = new Array<ServiceRoute | undefined>(config.maxRouterServices).fill(undefined);
+    this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
     this.channelRoles = new Array<SecurityRole | undefined>(config.maxChannels).fill(undefined);
   }
 
-  private findRouteIndex(uri: string): number {
-    for (let i = 0; i < this.routeCount; i += 1) {
-      if (this.routes[i]?.uri === uri) return i;
+  private findRoute(uri: string): ServiceRoute | undefined {
+    const bucket = this.routeIndex.find(fnv1a32(uri));
+    if (!bucket) return undefined;
+    for (let i = 0; i < bucket.length; i += 1) {
+      if (bucket[i]!.uri === uri) return bucket[i];
     }
-    return -1;
+    return undefined;
   }
 
   registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
     if (channel < 0 || channel >= this.config.maxChannels) {
       return "err_not_found";
     }
-    const existingIdx = this.findRouteIndex(uri);
-    if (existingIdx !== -1) {
-      this.routes[existingIdx] = { uri, serviceRole, channel };
+    const key = fnv1a32(uri);
+    const bucket = this.routeIndex.find(key);
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        if (bucket[i]!.uri === uri) {
+          bucket[i] = { uri, serviceRole, channel };
+          this.channelRoles[channel] = serviceRole;
+          return "success";
+        }
+      }
+      if (this.routeCount >= this.config.maxRouterServices) return "err_message_too_large";
+      bucket.push({ uri, serviceRole, channel });
+      this.routeCount += 1;
       this.channelRoles[channel] = serviceRole;
       return "success";
     }
     if (this.routeCount >= this.config.maxRouterServices) {
       return "err_message_too_large";
     }
-    this.routes[this.routeCount] = { uri, serviceRole, channel };
+    if (!this.routeIndex.insert(key, [{ uri, serviceRole, channel }])) {
+      return "err_message_too_large";
+    }
     this.routeCount += 1;
     this.channelRoles[channel] = serviceRole;
     return "success";
@@ -116,8 +131,7 @@ export class IpcRouter {
     if (!caller) {
       return err("err_permission_denied");
     }
-    const idx = this.findRouteIndex(uri);
-    const route = idx !== -1 ? this.routes[idx] : undefined;
+    const route = this.findRoute(uri);
     if (!route) {
       return err("err_not_found");
     }

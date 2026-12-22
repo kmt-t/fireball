@@ -257,7 +257,7 @@ struct mutable_flat_map_storage {
 <!-- traceability: {META_BinarySearch} {LowLatencyLookup} {GLOBAL_StrictMemoryLimit} {META_ZeroCostAbstraction} -->
 - **疎なキーの検索**: `FlatMapView` と `FlatSetView` は、現在のビューに含まれる昇順のキーを二分探索する。現在のビューの要素数を $n$ とすると、検索の計算量は $O(\log n)$ である。全件ビューでは $n=N$ となる。
 - **キー範囲による絞り込み**: `narrow(lo, hi)` は現在のビュー内で境界を二分探索し、該当する非所有サブビューを返す（`{FlatViewNarrowing}`）。 <!-- definition: {FlatViewNarrowing} --> 返されたビューに対する検索は、そのサブビューの要素数を $n$ として $O(\log n)$ である。再度の絞り込みは現在のビュー内で行い、除外済みの要素を復元しない。
-- **Radix検索**: `RadixBinaryTreeView` は Radix Table からキーに対応する区間を $O(1)$ で求め、その区間の要素だけを二分探索する。区間の要素数を $n$ とすると検索は $O(\log n)$ であり、$n$ は全体件数 $N$ 以下である。
+- **Radix検索**: `RadixBinaryTreeView` は Radix Table からキーに対応する区間を $O(1)$ で求め、その区間の要素だけを二分探索する。区間の要素数を $n$ とすると検索は $O(\log n)$ であり、$n$ は全体件数 $N$ 以下である。ハッシュ衝突候補の照合用に同キー全件を返す `find_all`（または述語付き走査）と、ROM ファイル位置等の半開区間 `[start, end)` を逆引きする `find_interval` を備える（参照: [`loader_concept.py`](docs/components/tier2_runtime/concepts/loader_concept.py)）。
 - **ビット詰めアクセス**: 論理添字 $i$ に対する物理位置は `bit = origin + i * Bits` として求まり、`byte = bit >> 3`、`shift = bit & 7` となる（`{PackedBitView}`）。 <!-- definition: {PackedBitView} --> `Bits` が 8 の約数であるため 1 要素がバイトを跨ぐことはなく、単一バイトのロードとシフト・マスクで読み出しが完結する。
 - **AoS 標準ソートと二分探索 (Standard Sort & Binary Search)**: 自前のソート関数（連動ヒープソート等）を再実装せず、C++ 標準の `std::sort` と射影付き `std::lower_bound` を利用する。`std::sort` は C++20 の `constexpr` に対応する。
 

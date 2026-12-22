@@ -1,5 +1,5 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { BumpArena } from "../tier1_core/containers.ts";
+import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
 import type {
   JitCacheRegionHandle,
@@ -43,6 +43,8 @@ export class RuntimeMemory implements MemoryContract {
   private readonly shmSlots: (ShmSlot | undefined)[];
   private readonly freeShmSlots: number[] = [];
   private readonly hostAllocs: (HostAllocSlot | undefined)[];
+  private readonly freeHostSlots: number[] = [];
+  private readonly hostAllocIndex: MutableFlatMapStorage<number>;
   private nextTaskHeapBase = 0x1000_0000;
   private jitRegionIssued = false;
 
@@ -60,31 +62,32 @@ export class RuntimeMemory implements MemoryContract {
       this.freeShmSlots.push(i);
     }
     this.hostAllocs = new Array<HostAllocSlot | undefined>(config.maxHostAllocs).fill(undefined);
+    for (let i = config.maxHostAllocs - 1; i >= 0; i -= 1) {
+      this.freeHostSlots.push(i);
+    }
+    this.hostAllocIndex = new MutableFlatMapStorage<number>(config.maxHostAllocs);
   }
 
   hostAlloc(sizeBytes: number): Result<number, MemoryError> {
-    let freeIdx = -1;
-    for (let i = 0; i < this.hostAllocs.length; i += 1) {
-      if (this.hostAllocs[i] === undefined) {
-        freeIdx = i;
-        break;
-      }
-    }
-    if (freeIdx === -1) return err("out_of_memory");
+    const freeIdx = this.freeHostSlots.pop();
+    if (freeIdx === undefined) return err("out_of_memory");
     const addr = this.hostPool.alloc(sizeBytes, 8);
-    if (addr === null) return err("out_of_memory");
+    if (addr === null) {
+      this.freeHostSlots.push(freeIdx);
+      return err("out_of_memory");
+    }
     this.hostAllocs[freeIdx] = { addr, sizeBytes };
+    this.hostAllocIndex.insert(addr, freeIdx);
     return ok(addr);
   }
 
   hostFree(addr: number): Result<void, MemoryError> {
-    for (let i = 0; i < this.hostAllocs.length; i += 1) {
-      if (this.hostAllocs[i]?.addr === addr) {
-        this.hostAllocs[i] = undefined;
-        return ok(undefined);
-      }
-    }
-    return err("invalid_owner");
+    const idx = this.hostAllocIndex.find(addr);
+    if (idx === undefined) return err("invalid_owner");
+    this.hostAllocIndex.remove(addr);
+    this.hostAllocs[idx] = undefined;
+    this.freeHostSlots.push(idx);
+    return ok(undefined);
   }
 
   acquireTaskHeap(ownerTask: TaskId): Result<PartitionSlice, MemoryError> {

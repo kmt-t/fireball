@@ -103,13 +103,16 @@ export class CoosKernel implements CurrentTaskPort {
       if (this.tasks[explicitId] !== undefined) {
         return err("duplicate_task");
       }
-      const idx = this.freeIds.indexOf(explicitId);
-      if (idx !== -1) {
-        this.freeIds.splice(idx, 1);
-      }
       id = explicitId;
     } else {
-      const next = this.freeIds.pop();
+      let next: number | undefined;
+      while (this.freeIds.length > 0) {
+        const candidate = this.freeIds.pop()!;
+        if (this.tasks[candidate] === undefined) {
+          next = candidate;
+          break;
+        }
+      }
       if (next === undefined) {
         return err("task_capacity_exceeded");
       }

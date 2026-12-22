@@ -35,8 +35,9 @@ import {
   type PluginAction,
 } from "./plugin.ts";
 import type { HostCallBridge } from "./syscall.ts";
-import type { MemoryTrap } from "./vmmio.ts";
+import type { MemoryTrap, VdmaHandler } from "./vmmio.ts";
 import {
+  decodeRomName,
   findExportedFunc,
   getFuncType,
   valTypeWords,
@@ -140,22 +141,47 @@ const pushF64Val = (ctx: ExecutionContext, v: WasmValue): void => {
 
 const HANDLER_TABLE: OpcodeHandler[] = new Array<OpcodeHandler>(256).fill(handleUnsupported);
 
-// Register typed numeric handlers directly in the 256-slot table (respecting 1w vs 2w operands)
+// Register typed numeric handlers directly in the 256-slot table (respecting 1w vs 2w operands).
+// Float handlers operate on raw IEEE-754 bit patterns to preserve NaN payloads & signed zeros.
 for (let op = OP.I32_EQZ; op <= OP.I32_GE_U; op += 1) bindNumeric(op, popI32Checked, pushI32Val);
 for (let op = OP.I32_CLZ; op <= OP.I32_ROTR; op += 1) bindNumeric(op, popI32Checked, pushI32Val);
 for (let op = OP.I64_EQZ; op <= OP.I64_GE_U; op += 1) bindNumeric(op, popI64Checked, pushI32Val);
-for (let op = OP.I64_ADD; op <= OP.I64_SHR_U; op += 1) bindNumeric(op, popI64Checked, pushI64Val);
-for (let op = OP.F32_ADD; op <= OP.F32_DIV; op += 1) bindNumeric(op, popF32Checked, pushF32Val);
-for (let op = OP.F64_ADD; op <= OP.F64_DIV; op += 1) bindNumeric(op, popF64Checked, pushF64Val);
+for (let op = OP.F32_EQ; op <= OP.F32_GE; op += 1) bindNumeric(op, popI32Checked, pushI32Val);
+for (let op = OP.F64_EQ; op <= OP.F64_GE; op += 1) bindNumeric(op, popI64Checked, pushI32Val);
+for (let op = OP.I64_CLZ; op <= OP.I64_ROTR; op += 1) bindNumeric(op, popI64Checked, pushI64Val);
+for (let op = OP.F32_ABS; op <= OP.F32_COPYSIGN; op += 1) bindNumeric(op, popI32Checked, pushI32Val);
+for (let op = OP.F64_ABS; op <= OP.F64_COPYSIGN; op += 1) bindNumeric(op, popI64Checked, pushI64Val);
 bindNumeric(OP.I32_WRAP_I64, popI64Checked, pushI32Val);
+bindNumeric(OP.I32_TRUNC_F32_S, popI32Checked, pushI32Val);
+bindNumeric(OP.I32_TRUNC_F32_U, popI32Checked, pushI32Val);
+bindNumeric(OP.I32_TRUNC_F64_S, popI64Checked, pushI32Val);
+bindNumeric(OP.I32_TRUNC_F64_U, popI64Checked, pushI32Val);
 bindNumeric(OP.I64_EXTEND_I32_S, popI32Checked, pushI64Val);
 bindNumeric(OP.I64_EXTEND_I32_U, popI32Checked, pushI64Val);
-bindNumeric(OP.F32_CONVERT_I32_S, popI32Checked, pushF32Val);
-bindNumeric(OP.F32_CONVERT_I32_U, popI32Checked, pushF32Val);
-bindNumeric(OP.F64_CONVERT_I32_S, popI32Checked, pushF64Val);
-bindNumeric(OP.F64_CONVERT_I32_U, popI32Checked, pushF64Val);
-bindNumeric(OP.F32_DEMOTE_F64, popF64Checked, pushF32Val);
-bindNumeric(OP.F64_PROMOTE_F32, popF32Checked, pushF64Val);
+bindNumeric(OP.I64_TRUNC_F32_S, popI32Checked, pushI64Val);
+bindNumeric(OP.I64_TRUNC_F32_U, popI32Checked, pushI64Val);
+bindNumeric(OP.I64_TRUNC_F64_S, popI64Checked, pushI64Val);
+bindNumeric(OP.I64_TRUNC_F64_U, popI64Checked, pushI64Val);
+bindNumeric(OP.F32_CONVERT_I32_S, popI32Checked, pushI32Val);
+bindNumeric(OP.F32_CONVERT_I32_U, popI32Checked, pushI32Val);
+bindNumeric(OP.F32_CONVERT_I64_S, popI64Checked, pushI32Val);
+bindNumeric(OP.F32_CONVERT_I64_U, popI64Checked, pushI32Val);
+bindNumeric(OP.F32_DEMOTE_F64, popI64Checked, pushI32Val);
+bindNumeric(OP.F64_CONVERT_I32_S, popI32Checked, pushI64Val);
+bindNumeric(OP.F64_CONVERT_I32_U, popI32Checked, pushI64Val);
+bindNumeric(OP.F64_CONVERT_I64_S, popI64Checked, pushI64Val);
+bindNumeric(OP.F64_CONVERT_I64_U, popI64Checked, pushI64Val);
+bindNumeric(OP.F64_PROMOTE_F32, popI32Checked, pushI64Val);
+bindNumeric(OP.I32_EXTEND8_S, popI32Checked, pushI32Val);
+bindNumeric(OP.I32_EXTEND16_S, popI32Checked, pushI32Val);
+bindNumeric(OP.I64_EXTEND8_S, popI64Checked, pushI64Val);
+bindNumeric(OP.I64_EXTEND16_S, popI64Checked, pushI64Val);
+bindNumeric(OP.I64_EXTEND32_S, popI64Checked, pushI64Val);
+// Reinterpret ops are zero-cost no-ops on the untagged raw 32-bit word stack.
+HANDLER_TABLE[OP.I32_REINTERPRET_F32] = (_interp, ctx) => advance(ctx);
+HANDLER_TABLE[OP.I64_REINTERPRET_F64] = (_interp, ctx) => advance(ctx);
+HANDLER_TABLE[OP.F32_REINTERPRET_I32] = (_interp, ctx) => advance(ctx);
+HANDLER_TABLE[OP.F64_REINTERPRET_I64] = (_interp, ctx) => advance(ctx);
 
 // Control flow (zero controlStack!)
 HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHABLE, "unreachable");
@@ -353,17 +379,15 @@ HANDLER_TABLE[OP.MEMORY_GROW] = (_interp, ctx) => {
 };
 HANDLER_TABLE[OP.I32_CONST] = (_interp, ctx, op) => { ctx.pushI32(op.imm0); return advance(ctx); };
 HANDLER_TABLE[OP.I64_CONST] = (_interp, ctx, op) => { ctx.pushI64(op.immBig); return advance(ctx); };
-HANDLER_TABLE[OP.F32_CONST] = (_interp, ctx, op) => { ctx.pushF32(op.imm0); return advance(ctx); };
-HANDLER_TABLE[OP.F64_CONST] = (_interp, ctx, op) => { ctx.pushF64(op.imm0); return advance(ctx); };
+HANDLER_TABLE[OP.F32_CONST] = (_interp, ctx, op) => { ctx.pushWord(op.imm0); return advance(ctx); };
+HANDLER_TABLE[OP.F64_CONST] = (_interp, ctx, op) => { ctx.pushI64(op.immBig); return advance(ctx); };
 
-// Memory loads & stores (direct table entries)
+// Memory loads & stores (direct table entries; float ops use raw bits to preserve NaN payloads)
 const bindLoad = (
   opcode: number,
   fn: (ctx: ExecutionContext, addr: number) =>
     | ReturnType<ExecutionContext["memory"]["loadU32"]>
-    | ReturnType<ExecutionContext["memory"]["loadU64"]>
-    | ReturnType<ExecutionContext["memory"]["loadF32"]>
-    | ReturnType<ExecutionContext["memory"]["loadF64"]>,
+    | ReturnType<ExecutionContext["memory"]["loadU64"]>,
   pushFn: (ctx: ExecutionContext, v: number | bigint) => void,
 ): void => {
   HANDLER_TABLE[opcode] = (interp, ctx, op) => {
@@ -376,12 +400,16 @@ const bindLoad = (
 };
 bindLoad(OP.I32_LOAD, (c, a) => c.memory.loadU32(a, c.caller_task_id), (c, v) => c.pushI32(Number(v) | 0));
 bindLoad(OP.I64_LOAD, (c, a) => c.memory.loadU64(a), (c, v) => c.pushI64(BigInt.asIntN(64, BigInt(v))));
-bindLoad(OP.F32_LOAD, (c, a) => c.memory.loadF32(a), (c, v) => c.pushF32(Number(v)));
-bindLoad(OP.F64_LOAD, (c, a) => c.memory.loadF64(a), (c, v) => c.pushF64(Number(v)));
+bindLoad(OP.F32_LOAD, (c, a) => c.memory.loadU32(a, c.caller_task_id), (c, v) => c.pushWord(Number(v)));
+bindLoad(OP.F64_LOAD, (c, a) => c.memory.loadU64(a), (c, v) => c.pushI64(BigInt.asIntN(64, BigInt(v))));
 bindLoad(OP.I32_LOAD8_S, (c, a) => c.memory.loadU8(a), (c, v) => c.pushI32((Number(v) << 24) >> 24));
 bindLoad(OP.I32_LOAD8_U, (c, a) => c.memory.loadU8(a), (c, v) => c.pushI32(Number(v)));
 bindLoad(OP.I32_LOAD16_S, (c, a) => c.memory.loadU16(a), (c, v) => c.pushI32((Number(v) << 16) >> 16));
 bindLoad(OP.I32_LOAD16_U, (c, a) => c.memory.loadU16(a), (c, v) => c.pushI32(Number(v)));
+bindLoad(OP.I64_LOAD8_S, (c, a) => c.memory.loadU8(a), (c, v) => c.pushI64(BigInt((Number(v) << 24) >> 24)));
+bindLoad(OP.I64_LOAD8_U, (c, a) => c.memory.loadU8(a), (c, v) => c.pushI64(BigInt(Number(v))));
+bindLoad(OP.I64_LOAD16_S, (c, a) => c.memory.loadU16(a), (c, v) => c.pushI64(BigInt((Number(v) << 16) >> 16)));
+bindLoad(OP.I64_LOAD16_U, (c, a) => c.memory.loadU16(a), (c, v) => c.pushI64(BigInt(Number(v))));
 bindLoad(OP.I64_LOAD32_U, (c, a) => c.memory.loadU32(a, c.caller_task_id), (c, v) => c.pushI64(BigInt(Number(v) >>> 0)));
 bindLoad(OP.I64_LOAD32_S, (c, a) => c.memory.loadU32(a, c.caller_task_id), (c, v) => c.pushI64(BigInt(Number(v) | 0)));
 
@@ -400,8 +428,8 @@ const bindStore = (
 };
 bindStore(OP.I32_STORE, popI32Checked, (c, a, v) => c.memory.storeU32(a, Number(v) >>> 0, c.caller_task_id));
 bindStore(OP.I64_STORE, popI64Checked, (c, a, v) => c.memory.storeU64(a, BigInt.asUintN(64, BigInt(v))));
-bindStore(OP.F32_STORE, popF32Checked, (c, a, v) => c.memory.storeF32(a, Number(v)));
-bindStore(OP.F64_STORE, popF64Checked, (c, a, v) => c.memory.storeF64(a, Number(v)));
+bindStore(OP.F32_STORE, popI32Checked, (c, a, v) => c.memory.storeU32(a, Number(v) >>> 0, c.caller_task_id));
+bindStore(OP.F64_STORE, popI64Checked, (c, a, v) => c.memory.storeU64(a, BigInt.asUintN(64, BigInt(v))));
 bindStore(OP.I32_STORE8, popI32Checked, (c, a, v) => c.memory.storeU8(a, Number(v) | 0));
 bindStore(OP.I64_STORE8, popI64Checked, (c, a, v) => c.memory.storeU8(a, Number(BigInt.asUintN(8, BigInt(v)))));
 bindStore(OP.I32_STORE16, popI32Checked, (c, a, v) => c.memory.storeU16(a, Number(v) | 0));
@@ -424,20 +452,20 @@ const bindFcTrunc = (
     return advance(ctx);
   };
 };
-bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F32_S, popF32Checked, pushI32Val);
-bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F32_U, popF32Checked, pushI32Val);
-bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F64_S, popF64Checked, pushI32Val);
-bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F64_U, popF64Checked, pushI32Val);
-bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F32_S, popF32Checked, pushI64Val);
-bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F32_U, popF32Checked, pushI64Val);
-bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F64_S, popF64Checked, pushI64Val);
-bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F64_U, popF64Checked, pushI64Val);
+bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F32_S, popI32Checked, pushI32Val);
+bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F32_U, popI32Checked, pushI32Val);
+bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F64_S, popI64Checked, pushI32Val);
+bindFcTrunc(FC_SUBOP.I32_TRUNC_SAT_F64_U, popI64Checked, pushI32Val);
+bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F32_S, popI32Checked, pushI64Val);
+bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F32_U, popI32Checked, pushI64Val);
+bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F64_S, popI64Checked, pushI64Val);
+bindFcTrunc(FC_SUBOP.I64_TRUNC_SAT_F64_U, popI64Checked, pushI64Val);
 
 FC_HANDLER_TABLE[FC_SUBOP.MEMORY_COPY] = (interp, ctx) => {
   const len = popI32Checked(ctx) >>> 0;
   const src = popI32Checked(ctx) >>> 0;
   const dst = popI32Checked(ctx) >>> 0;
-  const r = ctx.memory.copyWithinRam(dst, src, len);
+  const r = ctx.memory.copyMemory(dst, src, len, interp.vdmaHandler ?? undefined, ctx.caller_task_id);
   return r.ok ? advance(ctx) : interp.trap(ctx, mapMemoryTrap(r.error), r.error);
 };
 FC_HANDLER_TABLE[FC_SUBOP.MEMORY_FILL] = (interp, ctx) => {
@@ -457,6 +485,7 @@ export class WasmInterpreter {
   readonly hostCalls: HostCallBridge;
   readonly events: RuntimeEventSink;
   readonly plugin: ExecutionPlugin;
+  vdmaHandler: VdmaHandler | null = null;
   private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
 
   constructor(
@@ -497,6 +526,12 @@ export class WasmInterpreter {
     ctx.loop_jump_count = 0;
     ctx.loop_jump_threshold = this.config.loopBackedgeYieldThreshold;
     ctx.syncMemorySize();
+    if (funcIndex < ctx.mod.importedFuncCount) {
+      for (let i = 0; i < type.params.length; i += 1) {
+        ctx.pushTypedValue(type.params[i]!, args[i]!);
+      }
+      return this.invokeFunction(ctx, funcIndex) ?? { kind: "returned", values: [] };
+    }
     return this.enterFunction(ctx, funcIndex, args, true);
   }
 
@@ -618,11 +653,14 @@ export class WasmInterpreter {
     if (ctx.operand_stack_pointer - rw < ctx.current_operand_stack_base) {
       return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow at branch pc ${sourcePc}`);
     }
-    const r0 = rw >= 1 ? (ctx.operandStackWords[ctx.operand_stack_pointer - rw] ?? 0) : 0;
-    const r1 = rw >= 2 ? (ctx.operandStackWords[ctx.operand_stack_pointer - 1] ?? 0) : 0;
-    ctx.operand_stack_pointer = ctx.current_operand_stack_base + edge.stackBaseWords;
-    if (rw >= 1) ctx.pushWord(r0);
-    if (rw >= 2) ctx.pushWord(r1);
+    const targetSp = ctx.current_operand_stack_base + edge.stackBaseWords;
+    if (rw > 0) {
+      const srcStart = ctx.operand_stack_pointer - rw;
+      if (targetSp !== srcStart) {
+        ctx.operandStackWords.copyWithin(targetSp, srcStart, ctx.operand_stack_pointer);
+      }
+    }
+    ctx.operand_stack_pointer = targetSp + rw;
 
     if (edge.isLoop) {
       ctx.rel = edge.targetRel;
@@ -688,28 +726,27 @@ export class WasmInterpreter {
         ensureOperandWords(ctx, valTypeWords(vt), ctx.ip);
         args[i] = ctx.readTypedResult(vt);
       }
-      let seen = 0;
-      for (const imp of ctx.mod.imports) {
-        if (imp.kind !== "func") continue;
-        if (seen === funcIndex) {
-          const res = this.hostCalls.invoke(imp.module, imp.name, args, ctx.memory);
-          if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error);
-          if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
-          if (res.value.kind === "exit") {
-            ctx.runtime_flags |= FLAG_EXIT;
-            ctx.exit_code = res.value.code;
-            this.events.emit({ kind: "exit", code: res.value.code });
-            return { kind: "exit", code: res.value.code };
-          }
-          if (type.results.length > 0) {
-            const rt = type.results[0]!;
-            ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value | 0);
-          }
-          return null;
-        }
-        seen += 1;
+      const imp = ctx.mod.funcImports[funcIndex];
+      if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
+      const res = this.hostCalls.invoke(
+        decodeRomName(ctx.mod, imp.moduleOffset, imp.moduleLength),
+        decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
+        args,
+        ctx.memory,
+      );
+      if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error);
+      if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
+      if (res.value.kind === "exit") {
+        ctx.runtime_flags |= FLAG_EXIT;
+        ctx.exit_code = res.value.code;
+        this.events.emit({ kind: "exit", code: res.value.code });
+        return { kind: "exit", code: res.value.code };
       }
-      return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
+      if (type.results.length > 0) {
+        const rt = type.results[0]!;
+        ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value | 0);
+      }
+      return null;
     }
     return this.enterFunction(ctx, funcIndex, null, false);
   }
@@ -793,6 +830,7 @@ export class WasmInterpreter {
     const resultWords = results.reduce((acc, vt) => acc + valTypeWords(vt), 0);
 
     if (ctx.call_stack.length === 0) {
+      ctx.lastRootResultBase = ctx.operand_stack_pointer - resultWords;
       const values: WasmValue[] = new Array<WasmValue>(results.length);
       for (let i = results.length - 1; i >= 0; i -= 1) {
         values[i] = ctx.readTypedResult(results[i]!);
@@ -803,15 +841,16 @@ export class WasmInterpreter {
       return { kind: "returned", values };
     }
 
-    const r0 = resultWords >= 1 ? (ctx.operandStackWords[ctx.operand_stack_pointer - resultWords] ?? 0) : 0;
-    const r1 = resultWords >= 2 ? (ctx.operandStackWords[ctx.operand_stack_pointer - 1] ?? 0) : 0;
+    const srcStart = ctx.operand_stack_pointer - resultWords;
     const caller = ctx.call_stack.pop()!;
     ctx.local_stack_pointer = ctx.current_local_base;
     ctx.current_local_base = caller.local_base;
-    ctx.operand_stack_pointer = ctx.current_operand_stack_base;
+    const dstStart = ctx.current_operand_stack_base;
     ctx.current_operand_stack_base = caller.operand_stack_base;
-    if (resultWords >= 1) ctx.pushWord(r0);
-    if (resultWords >= 2) ctx.pushWord(r1);
+    if (resultWords > 0 && dstStart !== srcStart) {
+      ctx.operandStackWords.copyWithin(dstStart, srcStart, srcStart + resultWords);
+    }
+    ctx.operand_stack_pointer = dstStart + resultWords;
     ctx.func_index = caller.function_view.funcIndex;
     ctx.current_code_size = caller.function_view.endPc - caller.function_view.startPc;
     ctx.ip = caller.return_ip;

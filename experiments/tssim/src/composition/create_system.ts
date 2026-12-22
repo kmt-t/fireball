@@ -1,8 +1,13 @@
-import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "../tier1_core/config.ts";
+import { loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
+import {
+  NOOP_EVENT_SINK,
+  RuntimeEventRing,
+  type RuntimeEventSink,
+} from "../tier2_runtime/observability.ts";
 import { NOOP_EXECUTION_PLUGIN, type ExecutionPlugin } from "../tier2_runtime/plugin.ts";
 import { HostCallBridge } from "../tier2_runtime/syscall.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
@@ -12,17 +17,21 @@ import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
 import { registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
 import { Debugger } from "../tier3_plugins/debugger.ts";
 import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_runtime.ts";
-import { GuestProfiler } from "../tier3_plugins/profiler.ts";
+import { GuestProfiler, type LoggerPort } from "../tier3_plugins/profiler.ts";
 
 /**
  * Composition Root — the ONLY module allowed to import concrete classes across all Tiers.
- * Enforces {DebuggerInterpreterComposition}: "debug" mode statically excludes JIT.
+ * Loads external JSON configuration ({META_ConfigurableSystem}), validates feature exclusivity
+ * ({DebuggerInterpreterComposition}: debug mode statically excludes JIT), and omits disabled
+ * plugin/event slots (runtime_plugin_architecture.md §3.3).
  */
 export type RuntimeMode = "interpreter" | "jit" | "debug";
 
 export interface CreateSystemOptions {
   readonly mode?: RuntimeMode;
+  readonly configPath?: string;
   readonly config?: Partial<SystemConfig>;
+  readonly logger?: LoggerPort;
   readonly measureInstructions?: boolean;
   readonly optimizeRpn?: boolean;
 }
@@ -35,7 +44,8 @@ export interface SystemHandle {
   readonly ipc: IpcRouter;
   readonly hal: StdioHalResolver;
   readonly hostCalls: HostCallBridge;
-  readonly profiler: GuestProfiler;
+  readonly eventRing: RuntimeEventRing | null;
+  readonly profiler: GuestProfiler | null;
   readonly vsoc: VsocRuntime;
   readonly jit: Wasm32JitPlugin | null;
   readonly debugger: Debugger | null;
@@ -43,8 +53,22 @@ export interface SystemHandle {
 }
 
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
-  const mode = options.mode ?? "interpreter";
-  const config: SystemConfig = { ...DEFAULT_SYSTEM_CONFIG, ...options.config };
+  const baseConfig = loadSystemConfig(options.configPath);
+  const modeOverride = options.mode;
+  const mergedFeatures =
+    modeOverride === undefined
+      ? baseConfig.features
+      : {
+          ...baseConfig.features,
+          enableJit: modeOverride === "jit",
+          enableDebugger: modeOverride === "debug",
+        };
+  const config: SystemConfig = validateSystemConfig({
+    ...baseConfig,
+    ...options.config,
+    features: options.config?.features ?? mergedFeatures,
+  });
+
   const printk = new BufferedPrintkSink();
   const coos = new CoosKernel(config, printk);
   const memory = new RuntimeMemory(config);
@@ -58,26 +82,34 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const hostCalls = new HostCallBridge(config.maxHostCalls);
   registerWasiPreview1(hostCalls, hal);
 
-  const profiler = new GuestProfiler(config.maxProfilerEntries);
+  const eventRing = config.features.enableObservability
+    ? new RuntimeEventRing(config.observabilityRingCapacity)
+    : null;
+  const eventSink: RuntimeEventSink = eventRing ?? NOOP_EVENT_SINK;
+  const profiler =
+    config.features.enableProfiler && options.logger
+      ? new GuestProfiler(options.logger)
+      : null;
+
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;
   let dbg: Debugger | null = null;
   let dbgStream: InMemoryDebuggerStream | null = null;
 
-  if (mode === "jit") {
+  if (config.features.enableJit) {
     jit = new Wasm32JitPlugin(config, {
       measureInstructions: options.measureInstructions,
       optimizeRpn: options.optimizeRpn,
     });
     plugin = jit;
-  } else if (mode === "debug") {
+  } else if (config.features.enableDebugger) {
     dbgStream = new InMemoryDebuggerStream();
     dbg = new Debugger(config, dbgStream);
     plugin = dbg;
   }
 
-  const interpreter = new WasmInterpreter(config, hostCalls, profiler, plugin);
-  const vsoc = new VsocRuntime(config, interpreter, profiler);
+  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin);
+  const vsoc = new VsocRuntime(config, interpreter, eventSink);
   if (dbg) {
     dbg.attachRuntime(vsoc);
   }
@@ -90,6 +122,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     ipc,
     hal,
     hostCalls,
+    eventRing,
     profiler,
     vsoc,
     jit,

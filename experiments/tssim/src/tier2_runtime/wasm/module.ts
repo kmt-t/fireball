@@ -1,3 +1,8 @@
+import {
+  BumpArena,
+  fnv1a32Bytes,
+  ReadOnlyRadixBinaryTreeView,
+} from "../../tier1_core/containers.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { ByteCursor, WasmDecodeError } from "./leb128.ts";
@@ -5,7 +10,9 @@ import {
   BLOCKTYPE_EMPTY,
   FC_SUBOP,
   isValType,
+  NUMERIC_STACK_EFFECT,
   OP,
+  VALTYPE_F32,
   VALTYPE_F64,
   VALTYPE_I64,
   type ValType,
@@ -24,9 +31,15 @@ export interface FuncType {
   readonly results: readonly ValType[];
 }
 
+/**
+ * Zero-copy ROM-resident import/export descriptors (runtime_loader.md §3.3).
+ * Names stay in `mod.bytes` as (offset, length) spans without RAM string copies.
+ */
 export interface ImportEntry {
-  readonly module: string;
-  readonly name: string;
+  readonly moduleOffset: number;
+  readonly moduleLength: number;
+  readonly nameOffset: number;
+  readonly nameLength: number;
   readonly kind: "func" | "table" | "memory" | "global";
   readonly typeIndex?: number;
 }
@@ -38,19 +51,17 @@ export interface GlobalDef {
 }
 
 export interface ExportEntry {
-  readonly name: string;
+  readonly nameOffset: number;
+  readonly nameLength: number;
   readonly kind: "func" | "table" | "memory" | "global";
   readonly index: number;
 }
 
-export interface DataSegment {
-  readonly offset: number;
-  readonly bytes: Uint8Array;
-}
-
-export interface ElementSegment {
-  readonly offset: number;
-  readonly funcIndices: readonly number[];
+export interface DecodedEntity {
+  readonly kind: "SECTION" | "FUNCTION" | "GLOBAL" | "DATA";
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly index: number;
 }
 
 export interface BranchEdge {
@@ -116,6 +127,7 @@ export interface WasmModuleView {
   readonly codeSectionSize: number;
   readonly types: readonly FuncType[];
   readonly imports: readonly ImportEntry[];
+  readonly funcImports: readonly ImportEntry[];
   readonly importedFuncCount: number;
   readonly funcTypeIndices: readonly number[];
   readonly functions: readonly FunctionBody[];
@@ -124,8 +136,13 @@ export interface WasmModuleView {
   readonly memoryLimits: MemoryLimits | null;
   readonly globals: readonly GlobalDef[];
   readonly exports: readonly ExportEntry[];
-  readonly elements: readonly ElementSegment[];
-  readonly dataSegments: readonly DataSegment[];
+  readonly exportIndex: ReadOnlyRadixBinaryTreeView<ExportEntry>;
+  readonly importIndex: ReadOnlyRadixBinaryTreeView<ImportEntry>;
+  readonly entityOffsetIndex: ReadOnlyRadixBinaryTreeView<DecodedEntity>;
+  readonly elementSectionOffset: number;
+  readonly elementSectionSize: number;
+  readonly dataSectionOffset: number;
+  readonly dataSectionSize: number;
   readonly startFuncIndex: number | null;
 }
 
@@ -144,7 +161,7 @@ function readValType(cursor: ByteCursor): ValType {
   return b;
 }
 
-function readConstExpr(cursor: ByteCursor): number | bigint {
+function readConstExpr(cursor: ByteCursor, globals: readonly GlobalDef[]): number | bigint {
   const op = cursor.readU8();
   let val: number | bigint;
   switch (op) {
@@ -152,11 +169,39 @@ function readConstExpr(cursor: ByteCursor): number | bigint {
     case OP.I64_CONST: val = cursor.readI64(); break;
     case OP.F32_CONST: val = cursor.readF32(); break;
     case OP.F64_CONST: val = cursor.readF64(); break;
+    case OP.GLOBAL_GET: {
+      const idx = cursor.readU32();
+      const g = globals[idx];
+      if (!g || g.mutable) throw new WasmDecodeError(`Invalid const expr global.get ${idx}`);
+      val = g.initValue;
+      break;
+    }
     default: throw new WasmDecodeError(`Unsupported const expr opcode: 0x${op.toString(16)}`);
   }
   const end = cursor.readU8();
   if (end !== OP.END) throw new WasmDecodeError(`Expected END (0x0b) in const expr, got 0x${end.toString(16)}`);
   return val;
+}
+
+function readBlockType(
+  cursor: ByteCursor,
+  types: readonly FuncType[],
+): { imm: number; paramWords: number; resultWords: number; paramWordWidths: number[]; resultWordWidths: number[] } {
+  const s = cursor.readS33();
+  if (s === -64) return { imm: BLOCKTYPE_EMPTY, paramWords: 0, resultWords: 0, paramWordWidths: [], resultWordWidths: [] };
+  if (s < 0) {
+    const bt = s + 128;
+    if (!isValType(bt)) throw new WasmDecodeError(`Invalid block type: ${s}`);
+    const w = valTypeWords(bt);
+    return { imm: bt, paramWords: 0, resultWords: w, paramWordWidths: [], resultWordWidths: [w] };
+  }
+  const ft = types[s];
+  if (!ft) throw new WasmDecodeError(`Unknown block type index: ${s}`);
+  const paramWordWidths = ft.params.map((vt) => valTypeWords(vt));
+  const resultWordWidths = ft.results.map((vt) => valTypeWords(vt));
+  const paramWords = paramWordWidths.reduce((acc, w) => acc + w, 0);
+  const resultWords = resultWordWidths.reduce((acc, w) => acc + w, 0);
+  return { imm: s, paramWords, resultWords, paramWordWidths, resultWordWidths };
 }
 
 function readLimits(cursor: ByteCursor): MemoryLimits {
@@ -171,7 +216,10 @@ interface BuildFrame {
   readonly pc: number;
   readonly bodyRel: number;
   readonly loopBlockIndex: number;
+  readonly paramWords: number;
   readonly resultWords: number;
+  readonly paramWordWidths: readonly number[];
+  readonly resultWordWidths: readonly number[];
   readonly entryWords: number;
   readonly entryWordWidths: readonly number[];
   readonly pendingExits: BranchEdge[];
@@ -187,7 +235,7 @@ function makeBranchEdge(target: BuildFrame): BranchEdge {
     targetPc: isLoop ? target.pc + 2 : -1,
     targetBlockIndex: isLoop ? target.loopBlockIndex : BLOCK_INDEX_NONE,
     stackBaseWords: target.entryWords,
-    resultWords: isLoop ? 0 : target.resultWords,
+    resultWords: isLoop ? target.paramWords : target.resultWords,
     isLoop,
     isFuncReturn: target.kind === "func",
   };
@@ -236,7 +284,10 @@ function analyzeFunctionBody(
       pc: startPc,
       bodyRel: 0,
       loopBlockIndex: BLOCK_INDEX_NONE,
+      paramWords: 0,
       resultWords,
+      paramWordWidths: [],
+      resultWordWidths: [],
       entryWords: 0,
       entryWordWidths: [],
       pendingExits: [],
@@ -329,33 +380,41 @@ function analyzeFunctionBody(
       case OP.BLOCK:
       case OP.LOOP:
       case OP.IF: {
-        const bt = cursor.readU8();
-        imm0 = bt;
-        const bw = bt === BLOCKTYPE_EMPTY ? 0 : valTypeWords(bt);
+        const bt = readBlockType(cursor, types);
+        imm0 = bt.imm;
+        const bw = bt.resultWords;
+        if (opcode === OP.IF) popW(1);
+        const entryWords = stackWords - bt.paramWords;
+        const entryWordWidths = wordWidths.slice(0, Math.max(0, wordWidths.length - bt.paramWordWidths.length));
         if (opcode === OP.IF) {
-          popW(1);
           const falseEdge: BranchEdge = {
             targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
-            stackBaseWords: stackWords, resultWords: 0, isLoop: false, isFuncReturn: false,
+            stackBaseWords: entryWords, resultWords: bt.paramWords, isLoop: false, isFuncReturn: false,
           };
           branchEdge = falseEdge;
           frames.push({
-            kind: "if", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE, resultWords: bw,
-            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            kind: "if", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE,
+            paramWords: bt.paramWords, resultWords: bw,
+            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
+            entryWords, entryWordWidths, pendingExits: [],
             elsePc: null, ifFalseEdge: falseEdge, elseSkipEdge: null,
           });
         } else if (opcode === OP.LOOP) {
           activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
           targetBlockIndex = activeBlock.blockIndex;
           frames.push({
-            kind: "loop", pc, bodyRel: rel + 1, loopBlockIndex: activeBlock.blockIndex, resultWords: bw,
-            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            kind: "loop", pc, bodyRel: rel + 1, loopBlockIndex: activeBlock.blockIndex,
+            paramWords: bt.paramWords, resultWords: bw,
+            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
+            entryWords, entryWordWidths, pendingExits: [],
             elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
           });
         } else {
           frames.push({
-            kind: "block", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE, resultWords: bw,
-            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            kind: "block", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE,
+            paramWords: bt.paramWords, resultWords: bw,
+            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
+            entryWords, entryWordWidths, pendingExits: [],
             elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
           });
         }
@@ -371,14 +430,14 @@ function analyzeFunctionBody(
         }
         const skipEdge: BranchEdge = {
           targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
-          stackBaseWords: top.entryWords, resultWords: 0, isLoop: false, isFuncReturn: false,
+          stackBaseWords: top.entryWords, resultWords: top.resultWords, isLoop: false, isFuncReturn: false,
         };
         top.elseSkipEdge = skipEdge;
         elseEdge = skipEdge;
         closedElseFrame = top;
-        stackWords = top.entryWords;
+        stackWords = top.entryWords + top.paramWords;
         wordWidths.length = 0;
-        wordWidths.push(...top.entryWordWidths);
+        wordWidths.push(...top.entryWordWidths, ...top.paramWordWidths);
         break;
       }
       case OP.END: {
@@ -407,8 +466,7 @@ function analyzeFunctionBody(
         if (top.kind !== "func") {
           stackWords = top.entryWords + top.resultWords;
           wordWidths.length = 0;
-          wordWidths.push(...top.entryWordWidths);
-          if (top.resultWords > 0) wordWidths.push(top.resultWords);
+          wordWidths.push(...top.entryWordWidths, ...top.resultWordWidths);
         }
         break;
       }
@@ -489,11 +547,11 @@ function analyzeFunctionBody(
         pushW(2);
         break;
       case OP.F32_CONST:
-        imm0 = cursor.readF32();
+        imm0 = cursor.readF32Bits();
         pushW(1);
         break;
       case OP.F64_CONST:
-        imm0 = cursor.readF64();
+        immBig = cursor.readF64Bits();
         pushW(2);
         break;
       case OP.DROP:
@@ -531,30 +589,24 @@ function analyzeFunctionBody(
             popW(); popW(1);
           } else {
             popW(1);
-            pushW(opcode === OP.I64_LOAD || opcode === OP.F64_LOAD || opcode === OP.I64_LOAD32_S || opcode === OP.I64_LOAD32_U ? 2 : 1);
+            const isWideLoad =
+              opcode === OP.I64_LOAD ||
+              opcode === OP.F64_LOAD ||
+              (opcode >= OP.I64_LOAD8_S && opcode <= OP.I64_LOAD32_U);
+            pushW(isWideLoad ? 2 : 1);
           }
-        } else if (opcode >= OP.I32_EQZ && opcode <= OP.I32_GE_U) {
-          if (opcode !== OP.I32_EQZ) popW(1);
-          popW(1); pushW(1);
-        } else if (opcode >= OP.I64_EQZ && opcode <= OP.F64_GE) {
-          if (opcode !== OP.I64_EQZ) popW();
-          popW(); pushW(1);
-        } else if (opcode >= OP.I32_ADD && opcode <= OP.I32_ROTR) {
-          popW(1); popW(1); pushW(1);
-        } else if (opcode >= OP.I64_ADD && opcode <= OP.I64_SHR_U) {
-          popW(); popW(); pushW(2);
-        } else if (opcode >= OP.F32_ADD && opcode <= OP.F32_DIV) {
-          popW(1); popW(1); pushW(1);
-        } else if (opcode >= OP.F64_ADD && opcode <= OP.F64_DIV) {
-          popW(2); popW(2); pushW(2);
-        } else if (opcode === OP.I32_WRAP_I64 || opcode === OP.F32_DEMOTE_F64) {
-          popW(2); pushW(1);
-        } else if (opcode === OP.I64_EXTEND_I32_S || opcode === OP.I64_EXTEND_I32_U || opcode === OP.F64_PROMOTE_F32) {
-          popW(1); pushW(2);
-        } else if (opcode === OP.F32_CONVERT_I32_S || opcode === OP.F32_CONVERT_I32_U) {
-          popW(1); pushW(1);
-        } else if (opcode === OP.F64_CONVERT_I32_S || opcode === OP.F64_CONVERT_I32_U) {
-          popW(1); pushW(2);
+        } else {
+          const eff = NUMERIC_STACK_EFFECT[opcode]!;
+          if (eff !== 0xff) {
+            let popWords = eff >>> 4;
+            while (popWords > 0) {
+              popWords -= popW(1);
+            }
+            const pushWords = eff & 0xf;
+            if (pushWords > 0) pushW(pushWords);
+          } else if (opcode !== OP.UNREACHABLE && opcode !== OP.NOP && opcode !== OP.RETURN) {
+            throw new WasmDecodeError(`Illegal opcode: 0x${opcode.toString(16)}`);
+          }
         }
         break;
       }
@@ -620,7 +672,59 @@ function analyzeFunctionBody(
   return { ops, maxOperandWords: maxWords, entryBlockIndex: entryBlock.blockIndex };
 }
 
-export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLoadError> {
+function readRomNameSpan(cursor: ByteCursor): { offset: number; length: number } {
+  const len = cursor.readU32();
+  const start = cursor.offset;
+  const raw = cursor.readBytes(len);
+  UTF8_VALIDATOR.decode(raw);
+  return { offset: start, length: len };
+}
+
+function romSpanEqualsBytes(bytes: Uint8Array, offset: number, length: number, target: Uint8Array): boolean {
+  if (length !== target.byteLength) return false;
+  for (let i = 0; i < length; i += 1) {
+    if (bytes[offset + i] !== target[i]) return false;
+  }
+  return true;
+}
+
+function hashImportPairBytes(bytes: Uint8Array, mOff: number, mLen: number, fOff: number, fLen: number): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < mLen; i += 1) {
+    h ^= bytes[mOff + i]!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h ^= 0x3a;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  h ^= 0x3a;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  for (let i = 0; i < fLen; i += 1) {
+    h ^= bytes[fOff + i]!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export interface LoaderLimits {
+  readonly maxFunctions?: number;
+  readonly maxTypes?: number;
+  readonly maxImports?: number;
+  readonly maxGlobals?: number;
+  readonly maxLocals?: number;
+  readonly maxFunctionArguments?: number;
+  readonly maxNestingDepth?: number;
+  readonly maxLinearMemoryPages?: number;
+}
+
+const UTF8_VALIDATOR = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const UTF8_ENCODER = new TextEncoder();
+
+export function loadWasmModule(
+  bytes: Uint8Array,
+  arena?: BumpArena,
+  limits?: LoaderLimits,
+): Result<WasmModuleView, WasmLoadError> {
+  const watermark = arena ? arena.save() : 0;
   try {
     if (bytes.byteLength < 8) throw new WasmDecodeError("WASM binary shorter than 8-byte header");
     if (
@@ -628,6 +732,9 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
       bytes[4] !== 0x01 || bytes[5] !== 0x00 || bytes[6] !== 0x00 || bytes[7] !== 0x00
     ) {
       throw new WasmDecodeError("Invalid WASM magic or version");
+    }
+    if (arena && arena.alloc(64, 8) === null) {
+      throw new WasmDecodeError("Runtime metadata arena exhausted");
     }
 
     const types: FuncType[] = [];
@@ -637,26 +744,47 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
     const blocks: BasicBlock[] = [];
     const globals: GlobalDef[] = [];
     const exports: ExportEntry[] = [];
-    const elements: ElementSegment[] = [];
-    const dataSegments: DataSegment[] = [];
+    const entities: DecodedEntity[] = [];
     let tableSize = 0;
     let memoryLimits: MemoryLimits | null = null;
     let startFuncIndex: number | null = null;
     let codeSectionOffset = 0;
     let codeSectionSize = 0;
+    let elementSectionOffset = 0;
+    let elementSectionSize = 0;
+    let dataSectionOffset = 0;
+    let dataSectionSize = 0;
+    let dataSegmentCount = 0;
     let importedFuncCount = 0;
 
     const root = new ByteCursor(bytes, 8, bytes.byteLength);
+    let lastSectionOrder = 0;
+    let dataCount: number | null = null;
     while (root.remaining > 0) {
+      const secHeaderStart = root.offset;
       const sectionId = root.readU8();
+      if (sectionId > 12) {
+        throw new WasmDecodeError(`Malformed section id: ${sectionId}`);
+      }
+      if (sectionId !== 0) {
+        // DataCount (12) sits between Element (9) and Code (10) in WebAssembly binary order.
+        const order = sectionId === 12 ? 9.5 : sectionId;
+        if (order <= lastSectionOrder) {
+          throw new WasmDecodeError(`Section ${sectionId} out of order or duplicated`);
+        }
+        lastSectionOrder = order;
+      }
       const sectionLen = root.readU32();
       const sectionStart = root.offset;
       const sectionEnd = sectionStart + sectionLen;
       if (sectionEnd > bytes.byteLength) throw new WasmDecodeError(`Section ${sectionId} overflows binary`);
+      entities.push({ kind: "SECTION", startOffset: secHeaderStart, endOffset: sectionEnd, index: sectionId });
       const sec = new ByteCursor(bytes, sectionStart, sectionEnd);
 
       switch (sectionId) {
-        case 0: break;
+        case 0:
+          sec.readName();
+          break;
         case 1: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
@@ -674,23 +802,48 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
         case 2: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            const moduleName = sec.readName();
-            const fieldName = sec.readName();
+            const modSpan = readRomNameSpan(sec);
+            const fldSpan = readRomNameSpan(sec);
             const kind = sec.readU8();
             if (kind === 0) {
-              imports.push({ module: moduleName, name: fieldName, kind: "func", typeIndex: sec.readU32() });
+              imports.push({
+                moduleOffset: modSpan.offset,
+                moduleLength: modSpan.length,
+                nameOffset: fldSpan.offset,
+                nameLength: fldSpan.length,
+                kind: "func",
+                typeIndex: sec.readU32(),
+              });
               importedFuncCount += 1;
             } else if (kind === 1) {
               sec.readU8();
               tableSize = readLimits(sec).initialPages;
-              imports.push({ module: moduleName, name: fieldName, kind: "table" });
+              imports.push({
+                moduleOffset: modSpan.offset,
+                moduleLength: modSpan.length,
+                nameOffset: fldSpan.offset,
+                nameLength: fldSpan.length,
+                kind: "table",
+              });
             } else if (kind === 2) {
               memoryLimits = readLimits(sec);
-              imports.push({ module: moduleName, name: fieldName, kind: "memory" });
+              imports.push({
+                moduleOffset: modSpan.offset,
+                moduleLength: modSpan.length,
+                nameOffset: fldSpan.offset,
+                nameLength: fldSpan.length,
+                kind: "memory",
+              });
             } else if (kind === 3) {
               readValType(sec);
               sec.readU8();
-              imports.push({ module: moduleName, name: fieldName, kind: "global" });
+              imports.push({
+                moduleOffset: modSpan.offset,
+                moduleLength: modSpan.length,
+                nameOffset: fldSpan.offset,
+                nameLength: fldSpan.length,
+                kind: "global",
+              });
             } else {
               throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
             }
@@ -720,18 +873,19 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
         case 6: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            globals.push({ valType: readValType(sec), mutable: sec.readU8() === 1, initValue: readConstExpr(sec) });
+            globals.push({ valType: readValType(sec), mutable: sec.readU8() === 1, initValue: readConstExpr(sec, globals) });
           }
           break;
         }
         case 7: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            const name = sec.readName();
+            const nameSpan = readRomNameSpan(sec);
             const kb = sec.readU8();
             const index = sec.readU32();
             exports.push({
-              name,
+              nameOffset: nameSpan.offset,
+              nameLength: nameSpan.length,
               kind: kb === 0 ? "func" : kb === 1 ? "table" : kb === 2 ? "memory" : "global",
               index,
             });
@@ -742,17 +896,22 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
           startFuncIndex = sec.readU32();
           break;
         case 9: {
+          // 2-pass streaming validation only (runtime_loader.md §4.1): do NOT materialize element arrays.
+          elementSectionOffset = sectionStart;
+          elementSectionSize = sectionLen;
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            sec.readU32();
-            const offset = Number(readConstExpr(sec));
+            const flags = sec.readU32();
+            if (flags !== 0) throw new WasmDecodeError(`Unsupported element segment mode: ${flags}`);
+            readConstExpr(sec, globals);
             const n = sec.readU32();
-            const funcIndices: number[] = [];
-            for (let j = 0; j < n; j += 1) funcIndices.push(sec.readU32());
-            elements.push({ offset, funcIndices });
+            for (let j = 0; j < n; j += 1) sec.readU32();
           }
           break;
         }
+        case 12:
+          dataCount = sec.readU32();
+          break;
         case 10: {
           codeSectionOffset = sectionStart;
           codeSectionSize = sectionLen;
@@ -763,8 +922,15 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
           }
           for (let i = 0; i < count; i += 1) {
             const bodyLen = sec.readU32();
-            const bodyEndAbs = sec.offset + bodyLen;
+            const bodyStartAbs = sec.offset;
+            const bodyEndAbs = bodyStartAbs + bodyLen;
             if (bodyEndAbs > sectionEnd) throw new WasmDecodeError(`Function body ${i} overflows code section`);
+            entities.push({
+              kind: "FUNCTION",
+              startOffset: bodyStartAbs,
+              endOffset: bodyEndAbs,
+              index: importedFuncCount + i,
+            });
             const declCount = sec.readU32();
             const declaredLocals: ValType[] = [];
             for (let d = 0; d < declCount; d += 1) {
@@ -817,27 +983,97 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
           break;
         }
         case 11: {
+          // 2-pass streaming validation only (runtime_loader.md §4.1): do NOT materialize data segment arrays.
+          dataSectionOffset = sectionStart;
+          dataSectionSize = sectionLen;
           const count = sec.readU32();
+          dataSegmentCount = count;
+          if (dataCount !== null && dataCount !== count) {
+            throw new WasmDecodeError(`Data count mismatch: header=${dataCount} actual=${count}`);
+          }
           for (let i = 0; i < count; i += 1) {
+            const segStart = sec.offset;
             if (sec.readU32() !== 0) throw new WasmDecodeError("Unsupported data segment mode");
-            const offset = Number(readConstExpr(sec));
+            readConstExpr(sec, globals);
             const dataLen = sec.readU32();
-            dataSegments.push({ offset, bytes: sec.readBytes(dataLen) });
+            sec.readBytes(dataLen);
+            entities.push({ kind: "DATA", startOffset: segStart, endOffset: sec.offset, index: i });
           }
           break;
         }
         default:
-          break;
+          throw new WasmDecodeError(`Unsupported section id: ${sectionId}`);
+      }
+      if (sectionId !== 0 && sec.remaining !== 0) {
+        throw new WasmDecodeError(`Section ${sectionId} has ${sec.remaining} trailing byte(s)`);
       }
       root.offset = sectionEnd;
     }
 
+    if (funcTypeIndices.length !== functions.length) {
+      throw new WasmDecodeError(`Code count ${functions.length} != function count ${funcTypeIndices.length}`);
+    }
+    if (limits?.maxTypes !== undefined && types.length > limits.maxTypes) {
+      throw new WasmDecodeError(`Type count ${types.length} exceeds FB_CONF_MAX_TYPES (${limits.maxTypes})`);
+    }
+    if (limits?.maxImports !== undefined && imports.length > limits.maxImports) {
+      throw new WasmDecodeError(`Import count ${imports.length} exceeds FB_CONF_MAX_IMPORTS (${limits.maxImports})`);
+    }
+    if (limits?.maxGlobals !== undefined && globals.length > limits.maxGlobals) {
+      throw new WasmDecodeError(`Global count ${globals.length} exceeds FB_CONF_MAX_GLOBALS (${limits.maxGlobals})`);
+    }
+    if (limits?.maxFunctions !== undefined && importedFuncCount + functions.length > limits.maxFunctions) {
+      throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${limits.maxFunctions})`);
+    }
+    if (
+      limits?.maxLinearMemoryPages !== undefined &&
+      memoryLimits !== null &&
+      memoryLimits.initialPages > limits.maxLinearMemoryPages
+    ) {
+      throw new WasmDecodeError(
+        `Memory initial pages ${memoryLimits.initialPages} exceeds maxLinearMemoryPages (${limits.maxLinearMemoryPages})`,
+      );
+    }
+    if (dataCount !== null && dataSegmentCount !== dataCount) {
+      throw new WasmDecodeError(`Data count mismatch: header=${dataCount} actual=${dataSegmentCount}`);
+    }
+    if (startFuncIndex !== null) {
+      const totalFuncs = importedFuncCount + functions.length;
+      if (startFuncIndex >= totalFuncs) {
+        throw new WasmDecodeError(`Start function index out of bounds: ${startFuncIndex}`);
+      }
+      const stIdx = startFuncIndex < importedFuncCount
+        ? imports.filter((im) => im.kind === "func")[startFuncIndex]?.typeIndex
+        : funcTypeIndices[startFuncIndex - importedFuncCount];
+      const stType = stIdx !== undefined ? types[stIdx] : undefined;
+      if (!stType || stType.params.length !== 0 || stType.results.length !== 0) {
+        throw new WasmDecodeError(`Start function ${startFuncIndex} must have signature [] -> []`);
+      }
+    }
+
+    const funcImports = imports.filter((im) => im.kind === "func");
+    const exportIndex = new ReadOnlyRadixBinaryTreeView<ExportEntry>(
+      exports.map((e) => ({ key: fnv1a32Bytes(bytes, e.nameOffset, e.nameOffset + e.nameLength), value: e })),
+      28,
+    );
+    const importIndex = new ReadOnlyRadixBinaryTreeView<ImportEntry>(
+      imports.map((im) => ({
+        key: hashImportPairBytes(bytes, im.moduleOffset, im.moduleLength, im.nameOffset, im.nameLength),
+        value: im,
+      })),
+      28,
+    );
+    const entityOffsetIndex = new ReadOnlyRadixBinaryTreeView<DecodedEntity>(
+      entities.map((ent) => ({ key: ent.startOffset, value: ent })),
+      4,
+    );
     return ok({
       bytes,
       codeSectionOffset,
       codeSectionSize,
       types,
       imports,
+      funcImports,
       importedFuncCount,
       funcTypeIndices,
       functions,
@@ -846,31 +1082,111 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
       memoryLimits,
       globals,
       exports,
-      elements,
-      dataSegments,
+      exportIndex,
+      importIndex,
+      entityOffsetIndex,
+      elementSectionOffset,
+      elementSectionSize,
+      dataSectionOffset,
+      dataSectionSize,
       startFuncIndex,
     });
   } catch (e) {
+    if (arena) arena.restore(watermark);
     return err({ code: "invalid_wasm_binary", message: e instanceof Error ? e.message : String(e) });
   }
 }
 
+export function decodeRomName(mod: WasmModuleView, offset: number, length: number): string {
+  return UTF8_VALIDATOR.decode(mod.bytes.subarray(offset, offset + length));
+}
+
 export function findExportedFunc(mod: WasmModuleView, name: string): number | null {
-  const exp = mod.exports.find((e) => e.kind === "func" && e.name === name);
+  const target = UTF8_ENCODER.encode(name);
+  const key = fnv1a32Bytes(target);
+  const exp = mod.exportIndex.findMatching(
+    key,
+    (e) => e.kind === "func" && romSpanEqualsBytes(mod.bytes, e.nameOffset, e.nameLength, target),
+  );
   return exp ? exp.index : null;
+}
+
+export function findImport(mod: WasmModuleView, moduleName: string, fieldName: string): ImportEntry | null {
+  const modBytes = UTF8_ENCODER.encode(moduleName);
+  const fldBytes = UTF8_ENCODER.encode(fieldName);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < modBytes.byteLength; i += 1) {
+    h ^= modBytes[i]!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h ^= 0x3a;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  h ^= 0x3a;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  for (let i = 0; i < fldBytes.byteLength; i += 1) {
+    h ^= fldBytes[i]!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const found = mod.importIndex.findMatching(
+    h >>> 0,
+    (im) =>
+      romSpanEqualsBytes(mod.bytes, im.moduleOffset, im.moduleLength, modBytes) &&
+      romSpanEqualsBytes(mod.bytes, im.nameOffset, im.nameLength, fldBytes),
+  );
+  return found ?? null;
+}
+
+export function lookupByFileOffset(mod: WasmModuleView, fileOffset: number): DecodedEntity | null {
+  return mod.entityOffsetIndex.findInterval(
+    fileOffset,
+    (e) => e.startOffset,
+    (e) => e.endOffset,
+  ) ?? null;
+}
+
+/**
+ * Pass 2 streaming application of Element section directly from ROM (runtime_loader.md §4.1).
+ */
+export function forEachElement(
+  mod: WasmModuleView,
+  onEntry: (tableOffset: number, funcIndex: number) => void,
+): void {
+  if (mod.elementSectionSize === 0) return;
+  const sec = new ByteCursor(mod.bytes, mod.elementSectionOffset, mod.elementSectionOffset + mod.elementSectionSize);
+  const count = sec.readU32();
+  for (let i = 0; i < count; i += 1) {
+    sec.readU32(); // mode 0 validated in pass 1
+    const offset = Number(readConstExpr(sec, mod.globals));
+    const n = sec.readU32();
+    for (let j = 0; j < n; j += 1) {
+      onEntry(offset + j, sec.readU32());
+    }
+  }
+}
+
+/**
+ * Pass 2 streaming application of Data section directly from ROM (runtime_loader.md §4.1).
+ */
+export function forEachDataSegment(
+  mod: WasmModuleView,
+  onSegment: (memOffset: number, data: Uint8Array) => boolean,
+): boolean {
+  if (mod.dataSectionSize === 0) return true;
+  const sec = new ByteCursor(mod.bytes, mod.dataSectionOffset, mod.dataSectionOffset + mod.dataSectionSize);
+  const count = sec.readU32();
+  for (let i = 0; i < count; i += 1) {
+    sec.readU32(); // mode 0 validated in pass 1
+    const offset = Number(readConstExpr(sec, mod.globals));
+    const dataLen = sec.readU32();
+    if (!onSegment(offset, sec.readBytes(dataLen))) return false;
+  }
+  return true;
 }
 
 export function getFuncType(mod: WasmModuleView, funcIndex: number): FuncType | null {
   if (funcIndex < mod.importedFuncCount) {
-    let seen = 0;
-    for (const imp of mod.imports) {
-      if (imp.kind !== "func") continue;
-      if (seen === funcIndex) {
-        return imp.typeIndex !== undefined ? (mod.types[imp.typeIndex] ?? null) : null;
-      }
-      seen += 1;
-    }
-    return null;
+    const imp = mod.funcImports[funcIndex];
+    return imp?.typeIndex !== undefined ? (mod.types[imp.typeIndex] ?? null) : null;
   }
   const typeIdx = mod.funcTypeIndices[funcIndex - mod.importedFuncCount];
   return typeIdx !== undefined ? (mod.types[typeIdx] ?? null) : null;

@@ -82,24 +82,24 @@ test("VmmioSpace enforces guest RAM bounds, MMIO trap-and-emulate, and SHM owner
   const oob = sys.vsoc.callExport("ld", [65536]);
   assert.equal(oob.kind, "trap");
 
-  // Authorized MMIO region works
+  // Authorized Stage 2 static device region (FC=12, 0xC000_0000) works
   let mmioReg = 0;
-  mem.registerMmio(0x4000_0000, 0x100, {
+  mem.registerMmio(0xc000_0000, 0x100, {
     readU32: () => ({ ok: true, value: mmioReg }),
     writeU32: (_off, v) => {
       mmioReg = v;
       return { ok: true, value: undefined };
     },
   });
-  assert.equal(sys.vsoc.callExport("st", [0x4000_0004, 0x1234]).kind, "returned");
-  assert.deepEqual(sys.vsoc.callExport("ld", [0x4000_0004]), { kind: "returned", values: [0x1234] });
+  assert.equal(sys.vsoc.callExport("st", [0xc000_0004, 0x1234]).kind, "returned");
+  assert.deepEqual(sys.vsoc.callExport("ld", [0xc000_0004]), { kind: "returned", values: [0x1234] });
 
-  // Dynamic mmap ownership mismatch traps
+  // Dynamic mmap ownership mismatch traps on Stage 3 SHM (FC=14, 0xE000_0000)
   const shm = sys.memory.allocateShared(taskB.value, 16);
   assert.ok(shm.ok);
   const raw = sys.memory.getSharedBytes(shm.value.handle)!;
-  mem.mapShared(0x5000_0000, shm.value.handle, raw, (h) => sys.memory.readSharedOwner(h));
-  const denied = sys.vsoc.callExport("ld", [0x5000_0000]);
+  mem.mapShared(0xe000_0000, shm.value.handle, raw, (h) => sys.memory.readSharedOwner(h));
+  const denied = sys.vsoc.callExport("ld", [0xe000_0000]);
   assert.deepEqual(denied.kind === "trap" ? denied.reason : "", "owner_mismatch");
 });
 

@@ -1,8 +1,10 @@
+import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { Result } from "../tier1_core/types.ts";
 import type { VmmioSpace } from "./vmmio.ts";
 
 /**
- * Tier 2 guest->host syscall boundary (runtime_syscall) using a fixed-capacity table (zero Map/Set).
+ * Tier 2 guest->host syscall boundary (runtime_syscall) using a sorted FlatMap
+ * keyed by FNV-1a 32-bit hash with collision verification (O(log N), zero Map/Set).
  */
 export type HostCallResult =
   | { readonly kind: "ok"; readonly value: number }
@@ -21,25 +23,34 @@ interface HostCallEntry {
 }
 
 export class HostCallBridge {
-  private readonly entries: (HostCallEntry | undefined)[];
+  private readonly index: MutableFlatMapStorage<HostCallEntry[]>;
+  private readonly maxHandlers: number;
   private count = 0;
 
   constructor(maxHandlers = 64) {
-    this.entries = new Array<HostCallEntry | undefined>(maxHandlers).fill(undefined);
+    this.maxHandlers = maxHandlers;
+    this.index = new MutableFlatMapStorage<HostCallEntry[]>(maxHandlers);
   }
 
   register(moduleName: string, fieldName: string, handler: HostCallHandler): void {
-    for (let i = 0; i < this.count; i += 1) {
-      const e = this.entries[i];
-      if (e && e.moduleName === moduleName && e.fieldName === fieldName) {
-        this.entries[i] = { moduleName, fieldName, handler };
-        return;
+    const key = fnv1a32(`${moduleName}\0${fieldName}`);
+    const bucket = this.index.find(key);
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        const e = bucket[i]!;
+        if (e.moduleName === moduleName && e.fieldName === fieldName) {
+          bucket[i] = { moduleName, fieldName, handler };
+          return;
+        }
       }
+      if (this.count >= this.maxHandlers) throw new Error("HostCallBridge capacity exceeded");
+      bucket.push({ moduleName, fieldName, handler });
+      this.count += 1;
+      return;
     }
-    if (this.count >= this.entries.length) {
+    if (this.count >= this.maxHandlers || !this.index.insert(key, [{ moduleName, fieldName, handler }])) {
       throw new Error("HostCallBridge capacity exceeded");
     }
-    this.entries[this.count] = { moduleName, fieldName, handler };
     this.count += 1;
   }
 
@@ -49,10 +60,13 @@ export class HostCallBridge {
     args: readonly (number | bigint)[],
     memory: VmmioSpace,
   ): Result<HostCallResult, string> {
-    for (let i = 0; i < this.count; i += 1) {
-      const e = this.entries[i];
-      if (e && e.moduleName === moduleName && e.fieldName === fieldName) {
-        return { ok: true, value: e.handler(args, memory) };
+    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i += 1) {
+        const e = bucket[i]!;
+        if (e.moduleName === moduleName && e.fieldName === fieldName) {
+          return { ok: true, value: e.handler(args, memory) };
+        }
       }
     }
     return { ok: false, error: `Unresolved import: ${moduleName}.${fieldName}` };

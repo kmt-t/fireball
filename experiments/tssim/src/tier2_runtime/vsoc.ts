@@ -1,11 +1,12 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { RingBuffer } from "../tier1_core/containers.ts";
+import { BumpArena, RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
 import { TRAP_UNSUPPORTED, type WasmValue } from "./execution_context.ts";
 import type { RuntimeEventSink } from "./observability.ts";
-import { VmmioSpace } from "./vmmio.ts";
-import { loadWasmModule, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
+import { VirqController } from "./virq.ts";
+import { VmmioSpace, type VdmaHandler } from "./vmmio.ts";
+import { forEachDataSegment, loadWasmModule, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
 
 /**
  * Tier 2 VsocRuntime ({OneRuntimeOneGuest}): owns one guest instance's lifecycle,
@@ -19,6 +20,8 @@ export class VsocRuntime {
   private readonly interpreter: WasmInterpreter;
   private readonly events: RuntimeEventSink;
   private readonly virqQueue: RingBuffer<InterruptEvent>;
+  readonly virq: VirqController;
+  private readonly metadataArena: BumpArena;
   private state: VsocState = "stopped";
   private moduleView: WasmModuleView | null = null;
   private memory: VmmioSpace | null = null;
@@ -30,6 +33,12 @@ export class VsocRuntime {
     this.interpreter = interpreter;
     this.events = events;
     this.virqQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
+    this.virq = new VirqController(1 + 4 + config.maxHalInterfaces);
+    this.metadataArena = new BumpArena(config.runtimeArenaBytes);
+  }
+
+  setVdmaHandler(handler: VdmaHandler | null): void {
+    this.interpreter.vdmaHandler = handler;
   }
 
   get executionState(): VsocState {
@@ -49,7 +58,17 @@ export class VsocRuntime {
   }
 
   load(bytes: Uint8Array, callerTaskId?: TaskId): Result<WasmModuleView, WasmLoadError> {
-    const loaded = loadWasmModule(bytes);
+    this.metadataArena.reset();
+    const loaded = loadWasmModule(bytes, this.metadataArena, {
+      maxFunctions: this.config.maxFunctions,
+      maxTypes: this.config.maxTypes,
+      maxImports: this.config.maxImports,
+      maxGlobals: this.config.maxGlobals,
+      maxLocals: this.config.maxLocals,
+      maxFunctionArguments: this.config.maxFunctionArguments,
+      maxNestingDepth: this.config.maxNestingDepth,
+      maxLinearMemoryPages: this.config.maxLinearMemoryPages,
+    });
     if (!loaded.ok) {
       this.state = "trapped";
       return loaded;
@@ -60,13 +79,26 @@ export class VsocRuntime {
       mod.memoryLimits?.maxPages ?? this.config.maxLinearMemoryPages,
       this.config.maxLinearMemoryPages,
     );
-    const vmmio = new VmmioSpace(initPages, Math.max(initPages, maxPages));
-    for (const seg of mod.dataSegments) {
-      const wrote = vmmio.writeSlice(seg.offset, seg.bytes);
+    const vmmio = new VmmioSpace(
+      initPages,
+      Math.max(initPages, maxPages),
+      this.config.vmmioMaxPtes,
+      this.config.vmmioTlbEntries,
+      this.config.maxShmBlocks,
+      this.config.maxShmPages,
+    );
+    let segError: number | null = null;
+    const copied = forEachDataSegment(mod, (offset, data) => {
+      const wrote = vmmio.writeSlice(offset, data);
       if (!wrote.ok) {
-        this.state = "trapped";
-        return err({ code: "invalid_wasm_binary", message: `Data segment OOB at ${seg.offset}` });
+        segError = offset;
+        return false;
       }
+      return true;
+    });
+    if (!copied) {
+      this.state = "trapped";
+      return err({ code: "invalid_wasm_binary", message: `Data segment OOB at ${segError}` });
     }
     this.moduleView = mod;
     this.memory = vmmio;
@@ -74,6 +106,29 @@ export class VsocRuntime {
     this.interpreter.onModuleLoaded(this.execContext);
     this.state = "stopped";
     this.events.emit({ kind: "module_loaded", funcCount: mod.functions.length });
+    if (mod.startFuncIndex !== null) {
+      const prepErr = this.interpreter.prepareCall(this.execContext, mod.startFuncIndex, []);
+      if (prepErr) {
+        if (prepErr.kind === "returned") {
+          this.lastExecOutcome = prepErr;
+          this.state = "stopped";
+          return ok(mod);
+        }
+        this.state = "trapped";
+        this.lastExecOutcome = prepErr;
+        return err({ code: "invalid_wasm_binary", message: prepErr.kind === "trap" ? prepErr.reason : "start failed" });
+      }
+      const outcome = this.interpreter.run(this.execContext, 1_000_000);
+      this.lastExecOutcome = outcome;
+      if (outcome.kind !== "returned") {
+        this.updateStateFromOutcome(outcome);
+        return err({
+          code: "invalid_wasm_binary",
+          message: outcome.kind === "trap" ? `start trap: ${outcome.reason}` : `start halted: ${outcome.kind}`,
+        });
+      }
+      this.state = "stopped";
+    }
     return ok(mod);
   }
 

@@ -400,12 +400,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
     });
-    const bankBytes = Math.max(
-      256,
-      Math.floor((this.config.jitCacheBytes - this.config.jitCommonCodeBytes) / this.config.jitNumBuffers),
-    );
     this.cache = new ThreeBankCodeCache(
-      bankBytes,
+      this.config.jitBankSize,
       mod.codeSectionSize,
       {
         onEvict: (victim) => this.handleEvict(mod, victim),
@@ -416,6 +412,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       },
       this.config.jitInboundBuckets,
       MAX_RESIDENT_SLOTS,
+      this.config.jitAgingStepUnits,
+      this.config.jitAgingStepScanBytes,
     );
     for (const block of mod.blocks) {
       if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block) === null) continue;

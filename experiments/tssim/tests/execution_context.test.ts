@@ -146,7 +146,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
     ],
   });
 
-  const opSys = createSystem({ mode: "interpreter", config: { operandStackWords: 3 } });
+  const opSys = createSystem({ mode: "interpreter", config: { operandStackWords: 3, maxValueStack: 1 } });
   assert.ok(opSys.vsoc.load(opMod).ok);
   const opTrap = opSys.vsoc.callExport("deep_op");
   assert.equal(opTrap.kind, "trap");

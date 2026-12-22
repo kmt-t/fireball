@@ -1,30 +1,132 @@
+import assert from "node:assert/strict";
+import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
 
 /**
- * Tier 2 vMMIO & guest linear memory translation ({MemoryBoundaryCheck}, {vMMIO_TrapAndEmulate},
- * {vMMIO_Isolation}, {DynamicMmap}).
+ * Tier 2 vMMIO & guest linear memory translation aligned with runtime_vmmio.md & vmmio_concept.py:
+ * - Stage 1 (Bit 31 == 0): O(1) comparison-based FastAddressCheck bypass (never touches TLB/FlatMap).
+ * - Stage 2/3 (Bit 31 == 1, FC=12/13/14/15): 2-stage folding XOR direct-mapped TLB
+ *   (`t = v ^ (v >>> 10); (t ^ (t >>> 5)) & mask`, O(1)) backed by a sorted fixed-capacity
+ *   PTE FlatMap (`FB_CONF_VMMIO_MAX_PTES = 64`, O(log N)).
+ * - Bit-parallel consecutive bitmap allocator for FC=14 SHM virtual pages (O(1) shift-AND + ctz).
+ * - Unconditional PTE permission + mappingSize + owner checks on both TLB hit and miss.
  */
 export const WASM_PAGE_SIZE = 65536;
+export const VMMIO_PAGE_SHIFT = 12;
+export const VMMIO_PAGE_SIZE = 1 << VMMIO_PAGE_SHIFT; // FB_PAGE_SIZE = 4096
 
-export type MemoryTrap = "oob_access" | "unmapped_mmio" | "owner_mismatch";
+export const FC_STATIC_DEVICE = 0xc;
+export const FC_DYNAMIC = 0xd;
+export const FC_SHM = 0xe;
+export const FC_PASSTHROUGH = 0xf;
+
+export const PTE_EXEC = 1 << 0;
+export const PTE_WRITE = 1 << 1;
+export const PTE_READ = 1 << 2;
+export const PTE_VALID = 1 << 3;
+
+export type MemoryTrap =
+  | "oob_access"
+  | "undefined_fc"
+  | "unregistered_page"
+  | "access_violation"
+  | "owner_mismatch";
 
 export interface MmioDeviceHandler {
   readU32(offset: number): Result<number, MemoryTrap>;
   writeU32(offset: number, value: number): Result<void, MemoryTrap>;
 }
 
-interface MmioRegion {
-  readonly base: number;
-  readonly size: number;
-  readonly handler: MmioDeviceHandler;
+export interface PtePermissions {
+  readonly read?: boolean;
+  readonly write?: boolean;
+  readonly exec?: boolean;
 }
 
-interface MappedSlice {
-  readonly guestBase: number;
-  readonly size: number;
-  readonly shmHandle: number;
-  readonly bytes: Uint8Array;
-  readonly readOwner: (handle: number) => TaskId | null;
+type PteEntry =
+  | {
+      readonly kind: "mmio";
+      readonly vpn: number;
+      readonly base: number;
+      readonly size: number;
+      readonly perms: number;
+      readonly handler: MmioDeviceHandler;
+    }
+  | {
+      readonly kind: "shm";
+      readonly vpn: number;
+      readonly guestBase: number;
+      readonly size: number;
+      readonly perms: number;
+      readonly shmHandle: number;
+      readonly view: DataView;
+      readonly readOwner: (handle: number) => TaskId | null;
+    };
+
+/**
+ * Bit-Parallel Consecutive Bitmap Allocator for FC=14 SHM virtual pages (vmmio_concept.py).
+ */
+export class ShmVirtualAddressAllocator {
+  static readonly BASE_ADDR = 0xe000_0000;
+  readonly numVpages: number;
+  private freeBitmap: number;
+
+  constructor(numVpages = 32) {
+    assert.ok(numVpages >= 1 && numVpages <= 32, "numVpages must be 1..32");
+    this.numVpages = numVpages;
+    this.freeBitmap = numVpages === 32 ? 0xffff_ffff : ((1 << numVpages) - 1) >>> 0;
+  }
+
+  allocConsecutive(k: number): number | null {
+    if (k <= 0 || k > this.numVpages) return null;
+    let candidates = this.freeBitmap >>> 0;
+    for (let shift = 1; shift < k; shift += 1) {
+      candidates = (candidates & (this.freeBitmap >>> shift)) >>> 0;
+      if (candidates === 0) return null;
+    }
+    const lowest = (candidates & -candidates) >>> 0;
+    const vpageStart = 31 - Math.clz32(lowest);
+    const mask = (k === 32 ? 0xffff_ffff : ((1 << k) - 1) << vpageStart) >>> 0;
+    this.freeBitmap = (this.freeBitmap & ~mask) >>> 0;
+    return vpageStart;
+  }
+
+  freeConsecutive(vpageStart: number, k: number): void {
+    assert.ok(vpageStart >= 0 && k > 0 && vpageStart + k <= this.numVpages, "Invalid vpage range");
+    const mask = (k === 32 ? 0xffff_ffff : ((1 << k) - 1) << vpageStart) >>> 0;
+    assert.ok((this.freeBitmap & mask) === 0, "Double free detected in vpage allocator");
+    this.freeBitmap = (this.freeBitmap | mask) >>> 0;
+  }
+
+  static vpageToAddr(vpageIdx: number): number {
+    return (ShmVirtualAddressAllocator.BASE_ADDR | (vpageIdx << VMMIO_PAGE_SHIFT)) >>> 0;
+  }
+
+  static vpageToVpn(vpageIdx: number): number {
+    return ShmVirtualAddressAllocator.vpageToAddr(vpageIdx) >>> VMMIO_PAGE_SHIFT;
+  }
+}
+
+export function foldXorTlbIndex(vpn: number, mask: number): number {
+  const u = vpn >>> 0;
+  const temp = (u ^ (u >>> 10)) >>> 0;
+  return (temp ^ (temp >>> 5)) & mask;
+}
+
+function packPerms(p?: PtePermissions): number {
+  let bits = PTE_VALID;
+  if (p?.read !== false) bits |= PTE_READ;
+  if (p?.write !== false) bits |= PTE_WRITE;
+  if (p?.exec === true) bits |= PTE_EXEC;
+  return bits;
+}
+
+function isKnownFc(fc: number): boolean {
+  return fc === FC_STATIC_DEVICE || fc === FC_DYNAMIC || fc === FC_SHM || fc === FC_PASSTHROUGH;
+}
+
+export interface VdmaHandler {
+  transfer(dst: number, src: number, byteCount: number): Result<void, MemoryTrap>;
 }
 
 export class VmmioSpace {
@@ -32,15 +134,54 @@ export class VmmioSpace {
   private view: DataView;
   private bytes: Uint8Array;
   private readonly maxPages: number;
-  private readonly mmioRegions: MmioRegion[] = [];
-  private readonly dynamicMaps: MappedSlice[] = [];
+  private readonly ptes: MutableFlatMapStorage<PteEntry>;
+  private readonly tlbVpns: Int32Array;
+  private readonly tlbEntries: (PteEntry | undefined)[];
+  private readonly tlbMask: number;
+  private readonly shmVpns: (number[] | undefined)[];
+  readonly shmAllocator: ShmVirtualAddressAllocator;
+  tlbHits = 0;
+  tlbMisses = 0;
 
-  constructor(initialPages: number, maxPages: number) {
+  constructor(
+    initialPages: number,
+    maxPages: number,
+    maxPtes = 64,
+    tlbSize = 32,
+    maxShmHandles = 16,
+    maxShmPages = 32,
+  ) {
+    assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
     this.maxPages = maxPages;
     const clampedInit = Math.max(0, Math.min(initialPages, maxPages));
     this.memory = new WebAssembly.Memory({ initial: clampedInit, maximum: maxPages });
     this.bytes = new Uint8Array(this.memory.buffer);
     this.view = new DataView(this.memory.buffer);
+    this.ptes = new MutableFlatMapStorage<PteEntry>(maxPtes);
+    this.tlbVpns = new Int32Array(tlbSize).fill(-1);
+    this.tlbEntries = new Array<PteEntry | undefined>(tlbSize).fill(undefined);
+    this.tlbMask = tlbSize - 1;
+    this.shmVpns = new Array<number[] | undefined>(maxShmHandles + 1).fill(undefined);
+    this.shmAllocator = new ShmVirtualAddressAllocator(maxShmPages);
+  }
+
+  allocAndMapShm(
+    numPages: number,
+    shmHandle: number,
+    bytes: Uint8Array,
+    readOwner: (handle: number) => TaskId | null,
+    perms?: PtePermissions,
+  ): number | null {
+    const start = this.shmAllocator.allocConsecutive(numPages);
+    if (start === null) return null;
+    const base = ShmVirtualAddressAllocator.vpageToAddr(start);
+    this.mapShared(base, shmHandle, bytes, readOwner, perms);
+    return base;
+  }
+
+  unmapAndFreeShm(vpageStart: number, numPages: number, shmHandle: number): void {
+    this.unmapShared(shmHandle);
+    this.shmAllocator.freeConsecutive(vpageStart, numPages);
   }
 
   get wasmMemory(): WebAssembly.Memory {
@@ -74,8 +215,41 @@ export class VmmioSpace {
     return prev;
   }
 
-  registerMmio(base: number, size: number, handler: MmioDeviceHandler): void {
-    this.mmioRegions.push({ base: base >>> 0, size: size >>> 0, handler });
+  private invalidateVpn(vpn: number): void {
+    const idx = foldXorTlbIndex(vpn, this.tlbMask);
+    if (this.tlbVpns[idx] === (vpn | 0)) {
+      this.tlbVpns[idx] = -1;
+      this.tlbEntries[idx] = undefined;
+    }
+  }
+
+  private lookupPte(vpn: number): PteEntry | undefined {
+    const idx = foldXorTlbIndex(vpn, this.tlbMask);
+    if (this.tlbVpns[idx] === (vpn | 0)) {
+      this.tlbHits += 1;
+      return this.tlbEntries[idx];
+    }
+    this.tlbMisses += 1;
+    const entry = this.ptes.find(vpn >>> 0);
+    if (entry !== undefined) {
+      this.tlbVpns[idx] = vpn | 0;
+      this.tlbEntries[idx] = entry;
+    }
+    return entry;
+  }
+
+  registerMmio(base: number, size: number, handler: MmioDeviceHandler, perms?: PtePermissions): void {
+    const ubase = base >>> 0;
+    const usize = size >>> 0;
+    if (usize === 0) return;
+    const packed = packPerms(perms);
+    const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
+    const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
+    for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
+      const entry: PteEntry = { kind: "mmio", vpn, base: ubase, size: usize, perms: packed, handler };
+      assert.ok(this.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
+      this.invalidateVpn(vpn);
+    }
   }
 
   mapShared(
@@ -83,19 +257,36 @@ export class VmmioSpace {
     shmHandle: number,
     bytes: Uint8Array,
     readOwner: (handle: number) => TaskId | null,
+    perms?: PtePermissions,
   ): void {
-    this.dynamicMaps.push({
-      guestBase: guestBase >>> 0,
-      size: bytes.byteLength,
-      shmHandle,
-      bytes,
-      readOwner,
-    });
+    const ubase = guestBase >>> 0;
+    const usize = bytes.byteLength;
+    if (usize === 0) return;
+    const packed = packPerms(perms);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
+    const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
+    const mapped: number[] = [];
+    for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
+      const entry: PteEntry = {
+        kind: "shm", vpn, guestBase: ubase, size: usize, perms: packed, shmHandle, view, readOwner,
+      };
+      assert.ok(this.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
+      this.invalidateVpn(vpn);
+      mapped.push(vpn);
+    }
+    this.shmVpns[shmHandle] = mapped;
   }
 
   unmapShared(shmHandle: number): void {
-    const idx = this.dynamicMaps.findIndex((m) => m.shmHandle === shmHandle);
-    if (idx !== -1) this.dynamicMaps.splice(idx, 1);
+    const mapped = this.shmVpns[shmHandle];
+    if (!mapped) return;
+    for (let i = 0; i < mapped.length; i += 1) {
+      const vpn = mapped[i]!;
+      this.ptes.remove(vpn);
+      this.invalidateVpn(vpn);
+    }
+    this.shmVpns[shmHandle] = undefined;
   }
 
   private checkRamRange(addr: number, length: number): Result<number, MemoryTrap> {
@@ -107,124 +298,196 @@ export class VmmioSpace {
     return ok(uaddr);
   }
 
-  private findMmio(addr: number, size: number): { region: MmioRegion; offset: number } | null {
+  private resolveCheckedVmmio(
+    addr: number,
+    width: number,
+    isWrite: boolean,
+    callerTaskId?: TaskId,
+  ): Result<PteEntry, MemoryTrap> {
     const uaddr = addr >>> 0;
-    for (const r of this.mmioRegions) {
-      if (uaddr >= r.base && uaddr + size <= r.base + r.size) {
-        return { region: r, offset: uaddr - r.base };
-      }
+    const fc = uaddr >>> 28;
+    if (!isKnownFc(fc)) return err("undefined_fc");
+    const vpn = uaddr >>> VMMIO_PAGE_SHIFT;
+    const endVpn = (uaddr + width - 1) >>> VMMIO_PAGE_SHIFT;
+    if (vpn !== endVpn) return err("oob_access");
+    const pte = this.lookupPte(vpn);
+    if (!pte) return err("unregistered_page");
+    // Unconditional permission check (runs on BOTH TLB hit and TLB miss).
+    if ((pte.perms & PTE_VALID) === 0) return err("access_violation");
+    if (isWrite && (pte.perms & PTE_WRITE) === 0) return err("access_violation");
+    if (!isWrite && (pte.perms & PTE_READ) === 0) return err("access_violation");
+    if (pte.kind === "mmio") {
+      if (uaddr < pte.base || uaddr + width > pte.base + pte.size) return err("oob_access");
+      return ok(pte);
     }
-    return null;
+    if (uaddr < pte.guestBase || uaddr + width > pte.guestBase + pte.size) return err("oob_access");
+    if (callerTaskId !== undefined && pte.readOwner(pte.shmHandle) !== callerTaskId) {
+      return err("owner_mismatch");
+    }
+    return ok(pte);
   }
 
-  private findMappedSlice(addr: number, size: number): { slice: MappedSlice; offset: number } | null {
+  loadU8(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
     const uaddr = addr >>> 0;
-    for (const slice of this.dynamicMaps) {
-      if (uaddr >= slice.guestBase && uaddr + size <= slice.guestBase + slice.size) {
-        return { slice, offset: uaddr - slice.guestBase };
-      }
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 1);
+      return r.ok ? ok(this.bytes[r.value]!) : r;
     }
-    return null;
+    const res = this.resolveCheckedVmmio(uaddr, 1, false, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    return ok(res.value.view.getUint8(uaddr - res.value.guestBase));
   }
 
-  loadU8(addr: number): Result<number, MemoryTrap> {
-    const r = this.checkRamRange(addr, 1);
-    if (!r.ok) return r;
-    return ok(this.bytes[r.value]!);
-  }
-
-  storeU8(addr: number, val: number): Result<void, MemoryTrap> {
-    const r = this.checkRamRange(addr, 1);
-    if (!r.ok) return r;
-    this.bytes[r.value] = val & 0xff;
+  storeU8(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 1);
+      if (!r.ok) return r;
+      this.bytes[r.value] = val & 0xff;
+      return ok(undefined);
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 1, true, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    res.value.view.setUint8(uaddr - res.value.guestBase, val & 0xff);
     return ok(undefined);
   }
 
-  loadU16(addr: number): Result<number, MemoryTrap> {
-    const r = this.checkRamRange(addr, 2);
-    if (!r.ok) return r;
-    return ok(this.view.getUint16(r.value, true));
+  loadU16(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 2);
+      return r.ok ? ok(this.view.getUint16(r.value, true)) : r;
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 2, false, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    return ok(res.value.view.getUint16(uaddr - res.value.guestBase, true));
   }
 
-  storeU16(addr: number, val: number): Result<void, MemoryTrap> {
-    const r = this.checkRamRange(addr, 2);
-    if (!r.ok) return r;
-    this.view.setUint16(r.value, val & 0xffff, true);
+  storeU16(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 2);
+      if (!r.ok) return r;
+      this.view.setUint16(r.value, val & 0xffff, true);
+      return ok(undefined);
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 2, true, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    res.value.view.setUint16(uaddr - res.value.guestBase, val & 0xffff, true);
     return ok(undefined);
   }
 
   loadU32(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
-    if (addr >= 0 && addr < this.bytes.byteLength && addr + 4 <= this.bytes.byteLength) {
-      return ok(this.view.getUint32(addr, true));
+    // Stage 1: Bit 31 == 0 fast RAM bypass (never touches TLB/FlatMap).
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.bytes.byteLength) return err("oob_access");
+      return ok(this.view.getUint32(uaddr, true));
     }
-    const mmio = this.findMmio(addr, 4);
-    if (mmio) return mmio.region.handler.readU32(mmio.offset);
-    const shm = this.findMappedSlice(addr, 4);
-    if (shm) {
-      if (callerTaskId !== undefined && shm.slice.readOwner(shm.slice.shmHandle) !== callerTaskId) {
-        return err("owner_mismatch");
-      }
-      const v = new DataView(shm.slice.bytes.buffer, shm.slice.bytes.byteOffset, shm.slice.bytes.byteLength);
-      return ok(v.getUint32(shm.offset, true));
-    }
-    return err("oob_access");
+    const resolved = this.resolveCheckedVmmio(uaddr, 4, false, callerTaskId);
+    if (!resolved.ok) return resolved;
+    const pte = resolved.value;
+    if (pte.kind === "mmio") return pte.handler.readU32(uaddr - pte.base);
+    return ok(pte.view.getUint32(uaddr - pte.guestBase, true));
   }
 
   storeU32(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
-    if (addr >= 0 && addr < this.bytes.byteLength && addr + 4 <= this.bytes.byteLength) {
-      this.view.setUint32(addr, val >>> 0, true);
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.bytes.byteLength) return err("oob_access");
+      this.view.setUint32(uaddr, val >>> 0, true);
       return ok(undefined);
     }
-    const mmio = this.findMmio(addr, 4);
-    if (mmio) return mmio.region.handler.writeU32(mmio.offset, val >>> 0);
-    const shm = this.findMappedSlice(addr, 4);
-    if (shm) {
-      if (callerTaskId !== undefined && shm.slice.readOwner(shm.slice.shmHandle) !== callerTaskId) {
-        return err("owner_mismatch");
-      }
-      const v = new DataView(shm.slice.bytes.buffer, shm.slice.bytes.byteOffset, shm.slice.bytes.byteLength);
-      v.setUint32(shm.offset, val >>> 0, true);
-      return ok(undefined);
-    }
-    return err("oob_access");
-  }
-
-  loadU64(addr: number): Result<bigint, MemoryTrap> {
-    const r = this.checkRamRange(addr, 8);
-    if (!r.ok) return r;
-    return ok(this.view.getBigUint64(r.value, true));
-  }
-
-  storeU64(addr: number, val: bigint): Result<void, MemoryTrap> {
-    const r = this.checkRamRange(addr, 8);
-    if (!r.ok) return r;
-    this.view.setBigUint64(r.value, BigInt.asUintN(64, val), true);
+    const resolved = this.resolveCheckedVmmio(uaddr, 4, true, callerTaskId);
+    if (!resolved.ok) return resolved;
+    const pte = resolved.value;
+    if (pte.kind === "mmio") return pte.handler.writeU32(uaddr - pte.base, val >>> 0);
+    pte.view.setUint32(uaddr - pte.guestBase, val >>> 0, true);
     return ok(undefined);
   }
 
-  loadF32(addr: number): Result<number, MemoryTrap> {
-    const r = this.checkRamRange(addr, 4);
-    if (!r.ok) return r;
-    return ok(this.view.getFloat32(r.value, true));
+  loadU64(addr: number, callerTaskId?: TaskId): Result<bigint, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 8);
+      return r.ok ? ok(this.view.getBigUint64(r.value, true)) : r;
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 8, false, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    return ok(res.value.view.getBigUint64(uaddr - res.value.guestBase, true));
   }
 
-  storeF32(addr: number, val: number): Result<void, MemoryTrap> {
-    const r = this.checkRamRange(addr, 4);
-    if (!r.ok) return r;
-    this.view.setFloat32(r.value, val, true);
+  storeU64(addr: number, val: bigint, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 8);
+      if (!r.ok) return r;
+      this.view.setBigUint64(r.value, BigInt.asUintN(64, val), true);
+      return ok(undefined);
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 8, true, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    res.value.view.setBigUint64(uaddr - res.value.guestBase, BigInt.asUintN(64, val), true);
     return ok(undefined);
   }
 
-  loadF64(addr: number): Result<number, MemoryTrap> {
-    const r = this.checkRamRange(addr, 8);
-    if (!r.ok) return r;
-    return ok(this.view.getFloat64(r.value, true));
+  loadF32(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 4);
+      return r.ok ? ok(this.view.getFloat32(r.value, true)) : r;
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 4, false, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    return ok(res.value.view.getFloat32(uaddr - res.value.guestBase, true));
   }
 
-  storeF64(addr: number, val: number): Result<void, MemoryTrap> {
-    const r = this.checkRamRange(addr, 8);
-    if (!r.ok) return r;
-    this.view.setFloat64(r.value, val, true);
+  storeF32(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 4);
+      if (!r.ok) return r;
+      this.view.setFloat32(r.value, val, true);
+      return ok(undefined);
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 4, true, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    res.value.view.setFloat32(uaddr - res.value.guestBase, val, true);
+    return ok(undefined);
+  }
+
+  loadF64(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 8);
+      return r.ok ? ok(this.view.getFloat64(r.value, true)) : r;
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 8, false, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    return ok(res.value.view.getFloat64(uaddr - res.value.guestBase, true));
+  }
+
+  storeF64(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+    const uaddr = addr >>> 0;
+    if ((uaddr & 0x8000_0000) === 0) {
+      const r = this.checkRamRange(addr, 8);
+      if (!r.ok) return r;
+      this.view.setFloat64(r.value, val, true);
+      return ok(undefined);
+    }
+    const res = this.resolveCheckedVmmio(uaddr, 8, true, callerTaskId);
+    if (!res.ok) return res;
+    if (res.value.kind !== "shm") return err("access_violation");
+    res.value.view.setFloat64(uaddr - res.value.guestBase, val, true);
     return ok(undefined);
   }
 
@@ -248,6 +511,42 @@ export class VmmioSpace {
     if (!s.ok) return s;
     this.bytes.copyWithin(d.value, s.value, s.value + len);
     return ok(undefined);
+  }
+
+  /**
+   * Unified linear-memory / vDMA copy service (runtime_vsoc.md §4.1):
+   * - Both endpoints in Stage 1 RAM: CPU memmove (`copyWithinRam`).
+   * - Either endpoint in Stage 2/3 vMMIO (Bit 31 == 1): permission-checked synchronous vDMA handoff.
+   */
+  copyMemory(
+    dst: number,
+    src: number,
+    len: number,
+    vdma?: VdmaHandler,
+    callerTaskId?: TaskId,
+  ): Result<void, MemoryTrap> {
+    const dstMmio = ((dst >>> 0) & 0x8000_0000) !== 0;
+    const srcMmio = ((src >>> 0) & 0x8000_0000) !== 0;
+    if (!dstMmio && !srcMmio) {
+      return this.copyWithinRam(dst, src, len);
+    }
+    if (len === 0) return ok(undefined);
+    if (dstMmio) {
+      const checkD = this.resolveCheckedVmmio(dst, len, true, callerTaskId);
+      if (!checkD.ok) return checkD;
+    } else {
+      const checkD = this.checkRamRange(dst, len);
+      if (!checkD.ok) return checkD;
+    }
+    if (srcMmio) {
+      const checkS = this.resolveCheckedVmmio(src, len, false, callerTaskId);
+      if (!checkS.ok) return checkS;
+    } else {
+      const checkS = this.checkRamRange(src, len);
+      if (!checkS.ok) return checkS;
+    }
+    if (!vdma) return err("access_violation");
+    return vdma.transfer(dst >>> 0, src >>> 0, len);
   }
 
   fillRam(dst: number, val: number, len: number): Result<void, MemoryTrap> {

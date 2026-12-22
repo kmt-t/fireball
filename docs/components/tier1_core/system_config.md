@@ -48,7 +48,7 @@ graph TD
 | `FB_CONF_RUNTIME_BUMP_ARENA_BYTES` | 参照検証環境のランタイム所有バンプアリーナ容量。ターゲットRAM予算には算入しない | `131072` (ターゲット対象外) | |
 | `FB_CONF_MAX_GUEST_VMS` | 同時にロード可能なゲストVMの最大数 | `1` | |
 | `FB_CONF_SHM_SIZE` | ゼロコピーIPCで使用する静的共有メモリの総バイト数（カーネル用プールの内数） | 対象構成で定義 | |
-| `FB_CONF_MAX_SHM_PAGES` | FC=14で予約する仮想アドレススロット数。物理SHMバイト予算とは独立 | 対象構成で定義 | |
+| `FB_CONF_MAX_SHM_PAGES` | FC=14で予約する仮想アドレススロット数。物理SHMバイト予算とは独立 | `32`（`vmmio_concept.py` 基準値） | |
 | `FB_CONF_MEMORY_POOL_SIZE` | 管理対象の静的メモリプール総量 | 要求と対象構成で定義 | |
 
 `FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各要素が表す物理配置と、各プールを要求上限内へ収める具体的な割当式は対象構成で定義する。

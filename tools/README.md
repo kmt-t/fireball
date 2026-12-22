@@ -36,6 +36,7 @@ check-doc と check-src はそれぞれドキュメント検証とソース検�
 | :--- | :--- | :--- |
 | 最上位アーキテクチャと下位Tier | [architecture-review](../.agents/skills/architecture-review/SKILL.md) | 概要設計、下位仕様、自然言語/形式仕様分担、WIT、実装の垂直整合性。 |
 | 個別コンポーネント | [component-review](../.agents/skills/component-review/SKILL.md) | 自然言語仕様（主張・定理）、形式仕様（WIT・Lean 4・4領域モデル検査）、オラクル、テストの証跡連鎖。 |
+| TypeScript 参照実装・検証 CLI | [ts-review](../.agents/skills/ts-review/SKILL.md) | 仕様整合、Node 24+ / strict 型安全、`tssim` の `Map`/`Set` 禁止・メモリ予算・ホットパス無分岐・計測分離、複雑度（`lizard`）。 |
 | 本番 C23/C++23 実装・テスト | [cpp-production-review](../.agents/skills/cpp-production-review/SKILL.md) | 仕様・形式契約整合、組込み規約、RAM/ROM 予算、CCN/NLOC・allowlist 禁止、Tier 境界。 |
 
 ## 変更範囲から選ぶ

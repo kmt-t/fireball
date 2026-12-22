@@ -1,4 +1,4 @@
-import { BitSet } from "../../tier1_core/containers.ts";
+import { BitSet, BitView } from "../../tier1_core/containers.ts";
 import { encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
@@ -332,9 +332,15 @@ export class ThreeBankCodeCache {
   private readonly compileQueue: Uint16Array;
   private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
-  private readonly cards: Uint8Array;
+  private readonly cards: BitView; // 2-bit packed card marking table (4 cards / byte, system_containers.md)
+  private readonly cardCount: number;
   private readonly dirtyBitmap: BitSet;
   private readonly hooks: CacheHooks;
+  private activeBankIdx = 0;
+  private warmBankIdx = 1;
+  private oldestBankIdx = 2;
+  private readonly agingStepUnits: number;
+  private readonly agingStepScanBytes: number;
   private agingCursor = 0;
   private nextFreshSlot = 0;
   readonly stats: CacheStats = { rotations: 0, evictions: 0, unlinkedChains: 0, agingDecays: 0, rejectedOldestChains: 0 };
@@ -345,7 +351,11 @@ export class ThreeBankCodeCache {
     hooks: CacheHooks = {},
     inboundBucketCount = 64,
     compileQueueCapacity = MAX_RESIDENT_SLOTS,
+    agingStepUnits = 2,
+    agingStepScanBytes = 8,
   ) {
+    this.agingStepUnits = agingStepUnits;
+    this.agingStepScanBytes = agingStepScanBytes;
     this.banks = [
       { role: "active", usedBytes: 0, capacityBytes: bankCapacityBytes, entries: [] },
       { role: "warm", usedBytes: 0, capacityBytes: bankCapacityBytes, entries: [] },
@@ -359,9 +369,9 @@ export class ThreeBankCodeCache {
     this.altInboundTargetOf.fill(-1);
     this.altInboundNext.fill(-1);
     this.compileQueue = new Uint16Array(compileQueueCapacity);
-    const cardCount = Math.max(1, Math.ceil(Math.max(1, codeByteLength) / (1 << JIT_CARD_SHIFT)));
-    this.cards = new Uint8Array(cardCount);
-    this.dirtyBitmap = new BitSet(cardCount);
+    this.cardCount = Math.max(1, Math.ceil(Math.max(1, codeByteLength) / (1 << JIT_CARD_SHIFT)));
+    this.cards = new BitView(new Uint8Array(Math.ceil(this.cardCount / 4)), 2, 0, this.cardCount);
+    this.dirtyBitmap = new BitSet(this.cardCount);
     this.hooks = hooks;
   }
 
@@ -395,34 +405,45 @@ export class ThreeBankCodeCache {
     return reclaimed;
   }
 
-  private bankWithRole(role: BankRole): CacheBank {
-    const found = this.banks.find((b) => b.role === role);
-    if (!found) throw new Error(`Missing bank with role ${role}`);
-    return found;
+  private lowerBoundAll(headPc: number): number {
+    let lo = 0;
+    let hi = this.residentCountValue;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.entriesBySlot[this.allSortedSlots[mid]!]!.headPc < headPc) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private lowerBoundBank(entries: readonly CachedTraceEntry[], headPc: number): number {
+    let lo = 0;
+    let hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (entries[mid]!.headPc < headPc) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
   private insertSortedAll(slotId: number, headPc: number): void {
-    let pos = this.residentCountValue;
-    while (pos > 0) {
-      const prevSlot = this.allSortedSlots[pos - 1]!;
-      if (this.entriesBySlot[prevSlot]!.headPc <= headPc) break;
-      this.allSortedSlots[pos] = prevSlot;
-      pos -= 1;
-    }
+    const pos = this.lowerBoundAll(headPc);
+    this.allSortedSlots.copyWithin(pos + 1, pos, this.residentCountValue);
     this.allSortedSlots[pos] = slotId;
     this.residentCountValue += 1;
   }
 
-  private removeSortedAll(slotId: number): void {
-    let idx = -1;
-    for (let i = 0; i < this.residentCountValue; i += 1) {
-      if (this.allSortedSlots[i] === slotId) { idx = i; break; }
+  private removeSortedAll(slotId: number, headPc: number): void {
+    let idx = this.lowerBoundAll(headPc);
+    while (idx < this.residentCountValue && this.entriesBySlot[this.allSortedSlots[idx]!]!.headPc === headPc) {
+      if (this.allSortedSlots[idx] === slotId) {
+        this.allSortedSlots.copyWithin(idx, idx + 1, this.residentCountValue);
+        this.residentCountValue -= 1;
+        return;
+      }
+      idx += 1;
     }
-    if (idx === -1) return;
-    for (let i = idx; i < this.residentCountValue - 1; i += 1) {
-      this.allSortedSlots[i] = this.allSortedSlots[i + 1]!;
-    }
-    this.residentCountValue -= 1;
   }
 
   private removeInboundNodeFrom(
@@ -450,25 +471,26 @@ export class ThreeBankCodeCache {
   }
 
   getCardState(pc: number): CardState {
-    return (this.cards[pc >>> JIT_CARD_SHIFT] ?? 0) as CardState;
+    const card = pc >>> JIT_CARD_SHIFT;
+    return (card < this.cardCount ? this.cards.at(card) : 0) as CardState;
   }
 
   markExecuted(pc: number): void {
     const card = pc >>> JIT_CARD_SHIFT;
-    if (card >= this.cards.length) return;
-    if (this.cards[card] === CARD_UNEXECUTED) {
-      this.cards[card] = CARD_EXECUTED;
+    if (card >= this.cardCount) return;
+    if (this.cards.at(card) === CARD_UNEXECUTED) {
+      this.cards.put(card, CARD_EXECUTED);
       this.dirtyBitmap.set(card, true);
     }
   }
 
   enqueueHot(pc: number, payload: number = pc): boolean {
     const card = pc >>> JIT_CARD_SHIFT;
-    if (card >= this.cards.length) return false;
-    const state = this.cards[card]!;
+    if (card >= this.cardCount) return false;
+    const state = this.cards.at(card);
     if (state === CARD_COMPILED || state === CARD_HOT) return false;
     if (this.compileQueueLen >= this.compileQueue.length) return false;
-    this.cards[card] = CARD_HOT;
+    this.cards.put(card, CARD_HOT);
     this.compileQueue[this.compileQueueLen] = payload >>> 0;
     this.compileQueueLen += 1;
     return true;
@@ -506,22 +528,21 @@ export class ThreeBankCodeCache {
   }
 
   insert(headPc: number, successorPc: number | null, codeBytes: number): CachedTraceEntry {
-    const active = this.bankWithRole("active");
+    const active = this.banks[this.activeBankIdx]!;
     if ((active.usedBytes + codeBytes > active.capacityBytes && active.entries.length > 0) || this.residentCountValue >= MAX_RESIDENT_SLOTS) {
       this.rotateAndEvictOldest();
     }
-    const targetBank = this.bankWithRole("active");
-    const bankIndex = this.banks.indexOf(targetBank);
+    const bankIndex = this.activeBankIdx;
+    const targetBank = this.banks[bankIndex]!;
     const slotId = this.allocateSlot();
     const entry: CachedTraceEntry = { slotId, headPc, successorPc, bankIndex, codeBytes, chainTargetSlot: null, altChainTargetSlot: null };
-    let insertPos = targetBank.entries.length;
-    while (insertPos > 0 && targetBank.entries[insertPos - 1]!.headPc > headPc) insertPos -= 1;
+    const insertPos = this.lowerBoundBank(targetBank.entries, headPc);
     targetBank.entries.splice(insertPos, 0, entry);
     targetBank.usedBytes += codeBytes;
     this.entriesBySlot[slotId] = entry;
     this.insertSortedAll(slotId, headPc);
     const card = headPc >>> JIT_CARD_SHIFT;
-    if (card < this.cards.length) this.cards[card] = CARD_COMPILED;
+    if (card < this.cardCount) this.cards.put(card, CARD_COMPILED);
     return entry;
   }
 
@@ -572,7 +593,7 @@ export class ThreeBankCodeCache {
   }
 
   rotateAndEvictOldest(): CachedTraceEntry[] {
-    const oldest = this.bankWithRole("oldest");
+    const oldest = this.banks[this.oldestBankIdx]!;
     const evicted: CachedTraceEntry[] = [];
     for (const victim of oldest.entries) {
       const b = this.bucketFor(victim.slotId);
@@ -629,41 +650,44 @@ export class ThreeBankCodeCache {
         victim.altChainTargetSlot = null;
         this.hooks.onAltUnlink?.(victim.slotId, outAlt);
       }
-      this.removeSortedAll(victim.slotId);
+      this.removeSortedAll(victim.slotId, victim.headPc);
       this.entriesBySlot[victim.slotId] = undefined;
       this.freeSlots.push(victim.slotId);
       const card = victim.headPc >>> JIT_CARD_SHIFT;
-      if (card < this.cards.length && this.cards[card] === CARD_COMPILED) this.cards[card] = CARD_UNEXECUTED;
+      if (card < this.cardCount && this.cards.at(card) === CARD_COMPILED) this.cards.put(card, CARD_UNEXECUTED);
       this.stats.evictions += 1;
       evicted.push(victim);
       this.hooks.onEvict?.(victim);
     }
     oldest.entries.length = 0;
     oldest.usedBytes = 0;
-    for (const bank of this.banks) {
-      if (bank.role === "active") bank.role = "warm";
-      else if (bank.role === "warm") bank.role = "oldest";
-      else bank.role = "active";
-    }
+    const prevOldest = this.oldestBankIdx;
+    this.oldestBankIdx = this.warmBankIdx;
+    this.warmBankIdx = this.activeBankIdx;
+    this.activeBankIdx = prevOldest;
+    this.banks[this.activeBankIdx]!.role = "active";
+    this.banks[this.warmBankIdx]!.role = "warm";
+    this.banks[this.oldestBankIdx]!.role = "oldest";
     this.stats.rotations += 1;
     this.agingSweepStep();
     return evicted;
   }
 
-  agingSweepStep(maxUnits = 16): void {
+  // system_config.md: FB_CONF_JIT_AGING_STEP_UNITS, FB_CONF_JIT_AGING_STEP_SCAN_BYTES
+  agingSweepStep(maxUnits = this.agingStepUnits, maxScanBytes = this.agingStepScanBytes): void {
     let units = 0;
-    const total = this.cards.length;
-    for (let scanned = 0; scanned < total && units < maxUnits; scanned += 1) {
-      const card = (this.agingCursor + scanned) % total;
+    const maxCards = Math.min(this.cardCount, maxScanBytes * 8);
+    for (let scanned = 0; scanned < maxCards && units < maxUnits; scanned += 1) {
+      const card = (this.agingCursor + scanned) % this.cardCount;
       if (!this.dirtyBitmap.get(card)) continue;
       this.dirtyBitmap.set(card, false);
-      if (this.cards[card] === CARD_EXECUTED) {
-        this.cards[card] = CARD_UNEXECUTED;
+      if (this.cards.at(card) === CARD_EXECUTED) {
+        this.cards.put(card, CARD_UNEXECUTED);
         this.stats.agingDecays += 1;
       }
       units += 1;
     }
-    this.agingCursor = (this.agingCursor + maxUnits) % total;
+    this.agingCursor = (this.agingCursor + maxCards) % this.cardCount;
   }
 
   hasDanglingChain(): boolean {

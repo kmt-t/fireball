@@ -63,9 +63,14 @@ export class ByteCursor {
   readI32(): number {
     let result = 0;
     let shift = 0;
-    let byte = 0;
     for (let i = 0; i < 5; i += 1) {
-      byte = this.readU8();
+      const byte = this.readU8();
+      if (i === 4) {
+        const signExt = byte & 0x78;
+        if ((byte & 0x80) !== 0 || (signExt !== 0 && signExt !== 0x78)) {
+          throw new WasmDecodeError("i32 LEB128 overflow");
+        }
+      }
       result |= (byte & 0x7f) << shift;
       shift += 7;
       if ((byte & 0x80) === 0) {
@@ -78,12 +83,43 @@ export class ByteCursor {
     throw new WasmDecodeError("i32 LEB128 too long");
   }
 
+  readS33(): number {
+    let result = 0;
+    let shift = 0;
+    for (let i = 0; i < 5; i += 1) {
+      const byte = this.readU8();
+      if (i === 4) {
+        const signExt = byte & 0x70;
+        if ((byte & 0x80) !== 0 || (signExt !== 0 && signExt !== 0x70)) {
+          throw new WasmDecodeError("s33 LEB128 overflow");
+        }
+      }
+      result |= (byte & 0x7f) * (2 ** shift);
+      shift += 7;
+      if ((byte & 0x80) === 0) {
+        if (shift < 33 && (byte & 0x40) !== 0) {
+          return result - (2 ** shift);
+        }
+        if (i === 4 && (byte & 0x08) !== 0) {
+          return result - (2 ** 35);
+        }
+        return result;
+      }
+    }
+    throw new WasmDecodeError("s33 LEB128 too long");
+  }
+
   readI64(): bigint {
     let result = 0n;
     let shift = 0n;
-    let byte = 0;
     for (let i = 0; i < 10; i += 1) {
-      byte = this.readU8();
+      const byte = this.readU8();
+      if (i === 9) {
+        const signExt = byte & 0x7f;
+        if ((byte & 0x80) !== 0 || (signExt !== 0 && signExt !== 0x7f)) {
+          throw new WasmDecodeError("i64 LEB128 overflow");
+        }
+      }
       result |= BigInt(byte & 0x7f) << shift;
       shift += 7n;
       if ((byte & 0x80) === 0) {
@@ -105,6 +141,15 @@ export class ByteCursor {
     return val;
   }
 
+  readF32Bits(): number {
+    if (this.offset + 4 > this.end) {
+      throw new WasmDecodeError("Unexpected EOF reading f32");
+    }
+    const val = this.view.getUint32(this.offset, true);
+    this.offset += 4;
+    return val;
+  }
+
   readF64(): number {
     if (this.offset + 8 > this.end) {
       throw new WasmDecodeError("Unexpected EOF reading f64");
@@ -114,12 +159,23 @@ export class ByteCursor {
     return val;
   }
 
+  readF64Bits(): bigint {
+    if (this.offset + 8 > this.end) {
+      throw new WasmDecodeError("Unexpected EOF reading f64");
+    }
+    const val = this.view.getBigUint64(this.offset, true);
+    this.offset += 8;
+    return val;
+  }
+
   readName(): string {
     const len = this.readU32();
     const raw = this.readBytes(len);
-    return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    return UTF8_DECODER.decode(raw);
   }
 }
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function encodeU32Leb128(value: number): number[] {
   let v = value >>> 0;

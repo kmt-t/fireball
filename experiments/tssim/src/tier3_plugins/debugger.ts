@@ -1,4 +1,5 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
+import { MutableFlatSetStorage } from "../tier1_core/containers.ts";
 import type { ExecutionContext } from "../tier2_runtime/execution_context.ts";
 import type { ExecutionPlugin, PluginAction } from "../tier2_runtime/plugin.ts";
 import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
@@ -48,9 +49,18 @@ function leHexToU32(hex: string): number | null {
 
 export class RspFrameAssembler {
   private buffer = "";
+  private readonly maxBytes: number;
+
+  constructor(maxBytes = 256) {
+    this.maxBytes = maxBytes;
+  }
 
   feed(chunk: string): { readonly kind: "valid"; readonly payload: string } | { readonly kind: "bad_checksum" } | null {
     this.buffer += chunk;
+    if (this.buffer.length > this.maxBytes * 2) {
+      this.buffer = "";
+      return null;
+    }
     const start = this.buffer.indexOf("$");
     if (start === -1) {
       this.buffer = "";
@@ -76,9 +86,8 @@ export class RspFrameAssembler {
 export class Debugger implements ExecutionPlugin {
   private readonly config: SystemConfig;
   private readonly sink: DebuggerSink;
-  private readonly assembler = new RspFrameAssembler();
-  private readonly breakpoints: Uint32Array;
-  private breakpointCount = 0;
+  private readonly assembler: RspFrameAssembler;
+  private readonly breakpoints: MutableFlatSetStorage;
   private runtime: VsocRuntime | null = null;
   private skipBreakpointOnce = false;
   lastStopSignal = 5; // SIGTRAP
@@ -86,15 +95,8 @@ export class Debugger implements ExecutionPlugin {
   constructor(config: SystemConfig, sink: DebuggerSink) {
     this.config = config;
     this.sink = sink;
-    this.breakpoints = new Uint32Array(config.maxBreakpoints);
-  }
-
-  private findBreakpoint(pc: number): number {
-    const u = pc >>> 0;
-    for (let i = 0; i < this.breakpointCount; i += 1) {
-      if (this.breakpoints[i] === u) return i;
-    }
-    return -1;
+    this.assembler = new RspFrameAssembler(config.debugPacketSize);
+    this.breakpoints = new MutableFlatSetStorage(config.maxBreakpoints);
   }
 
   attachRuntime(runtime: VsocRuntime): void {
@@ -102,21 +104,11 @@ export class Debugger implements ExecutionPlugin {
   }
 
   addBreakpoint(pc: number): boolean {
-    if (this.findBreakpoint(pc) !== -1) return true;
-    if (this.breakpointCount >= this.breakpoints.length) {
-      return false;
-    }
-    this.breakpoints[this.breakpointCount] = pc >>> 0;
-    this.breakpointCount += 1;
-    return true;
+    return this.breakpoints.insert(pc >>> 0);
   }
 
   removeBreakpoint(pc: number): boolean {
-    const idx = this.findBreakpoint(pc);
-    if (idx === -1) return false;
-    this.breakpointCount -= 1;
-    this.breakpoints[idx] = this.breakpoints[this.breakpointCount]!;
-    return true;
+    return this.breakpoints.remove(pc >>> 0);
   }
 
   beforeInstruction(ctx: ExecutionContext): PluginAction {
@@ -124,7 +116,7 @@ export class Debugger implements ExecutionPlugin {
       this.skipBreakpointOnce = false;
       return { kind: "continue" };
     }
-    if (this.findBreakpoint(ctx.ip) !== -1) {
+    if (this.breakpoints.contains(ctx.ip)) {
       this.lastStopSignal = 5;
       return { kind: "pause", reason: "breakpoint" };
     }

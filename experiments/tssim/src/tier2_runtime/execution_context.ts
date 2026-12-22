@@ -240,24 +240,63 @@ export class ExecutionContext {
     const body = this.currentFuncBody;
     const op = body.ops[this.rel];
     this.ip = op ? op.pc : body.endPc;
-    const blockIdx = this.mod.pcToBlock.get(this.ip);
-    if (blockIdx !== undefined) {
-      this.current_block = this.current_module_blocks[blockIdx] ?? null;
+  }
+
+  /**
+   * O(1) transition using Loader-resolved BasicBlock index and precomputed rel cursor
+   * (no PC->block or PC->rel maps per jit_abi.md §3 and interpreter_annotations.md §3.1).
+   */
+  syncToBlock(blockIndex: number, pc: number, rel?: number): void {
+    if (blockIndex >= 0 && blockIndex < this.current_module_blocks.length) {
+      const block = this.current_module_blocks[blockIndex];
+      if (block) {
+        this.current_block = block;
+        this.ip = pc;
+        this.rel = rel ?? block.entryRel;
+        return;
+      }
+    }
+    this.ip = pc;
+    if (rel !== undefined) {
+      this.rel = rel;
     }
   }
 
+  /**
+   * Debug-only fallback for arbitrary PC writes (GDB RSP `P0=<pc>`).
+   * Scans the active function's sorted ops/blocks with zero runtime Map indices.
+   */
   syncRelFromIp(pc: number): void {
     const body = this.currentFuncBody;
-    const targetRel = body.pcToRel.get(pc);
     this.ip = pc;
-    if (targetRel !== undefined) {
-      this.rel = targetRel;
-    } else if (pc >= body.endPc) {
-      this.rel = body.ops.length;
+    const ops = body.ops;
+    let lo = 0;
+    let hi = ops.length - 1;
+    let foundRel = ops.length;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const op = ops[mid]!;
+      if (op.pc === pc) {
+        foundRel = mid;
+        break;
+      }
+      if (op.pc < pc) lo = mid + 1;
+      else hi = mid - 1;
     }
-    const blockIdx = this.mod.pcToBlock.get(pc);
-    if (blockIdx !== undefined) {
-      this.current_block = this.current_module_blocks[blockIdx] ?? null;
+    this.rel = foundRel;
+
+    const blocks = this.current_module_blocks;
+    lo = 0;
+    hi = blocks.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const blk = blocks[mid]!;
+      if (pc < blk.headPc) hi = mid - 1;
+      else if (pc >= blk.endPc) lo = mid + 1;
+      else {
+        this.current_block = blk;
+        break;
+      }
     }
   }
 

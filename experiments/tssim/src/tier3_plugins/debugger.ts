@@ -77,7 +77,8 @@ export class Debugger implements ExecutionPlugin {
   private readonly config: SystemConfig;
   private readonly sink: DebuggerSink;
   private readonly assembler = new RspFrameAssembler();
-  private readonly breakpoints = new Set<number>();
+  private readonly breakpoints: Uint32Array;
+  private breakpointCount = 0;
   private runtime: VsocRuntime | null = null;
   private skipBreakpointOnce = false;
   lastStopSignal = 5; // SIGTRAP
@@ -85,6 +86,15 @@ export class Debugger implements ExecutionPlugin {
   constructor(config: SystemConfig, sink: DebuggerSink) {
     this.config = config;
     this.sink = sink;
+    this.breakpoints = new Uint32Array(config.maxBreakpoints);
+  }
+
+  private findBreakpoint(pc: number): number {
+    const u = pc >>> 0;
+    for (let i = 0; i < this.breakpointCount; i += 1) {
+      if (this.breakpoints[i] === u) return i;
+    }
+    return -1;
   }
 
   attachRuntime(runtime: VsocRuntime): void {
@@ -92,15 +102,21 @@ export class Debugger implements ExecutionPlugin {
   }
 
   addBreakpoint(pc: number): boolean {
-    if (!this.breakpoints.has(pc) && this.breakpoints.size >= this.config.maxBreakpoints) {
+    if (this.findBreakpoint(pc) !== -1) return true;
+    if (this.breakpointCount >= this.breakpoints.length) {
       return false;
     }
-    this.breakpoints.add(pc >>> 0);
+    this.breakpoints[this.breakpointCount] = pc >>> 0;
+    this.breakpointCount += 1;
     return true;
   }
 
   removeBreakpoint(pc: number): boolean {
-    return this.breakpoints.delete(pc >>> 0);
+    const idx = this.findBreakpoint(pc);
+    if (idx === -1) return false;
+    this.breakpointCount -= 1;
+    this.breakpoints[idx] = this.breakpoints[this.breakpointCount]!;
+    return true;
   }
 
   beforeInstruction(ctx: ExecutionContext): PluginAction {
@@ -108,7 +124,7 @@ export class Debugger implements ExecutionPlugin {
       this.skipBreakpointOnce = false;
       return { kind: "continue" };
     }
-    if (this.breakpoints.has(ctx.ip)) {
+    if (this.findBreakpoint(ctx.ip) !== -1) {
       this.lastStopSignal = 5;
       return { kind: "pause", reason: "breakpoint" };
     }

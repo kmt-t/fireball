@@ -179,7 +179,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
   assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0), { ok: true, value: 0 });
 });
 
-test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff -> slot -> 0xff on eviction", () => {
+test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff (attach) -> slot -> 0xff on eviction", () => {
   const wasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     functions: [
@@ -199,22 +199,30 @@ test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff -> slot -> 0xff on e
     ],
   });
 
+  // Without JIT plugin, Loader leaves jitCacheReference as 0xfe (UNOBSERVED)
+  const interpSys = createSystem({ mode: "interpreter" });
+  const interpLoaded = interpSys.vsoc.load(wasm);
+  assert.ok(interpLoaded.ok);
+  assert.equal(
+    interpLoaded.value.blocks[interpLoaded.value.functions[0]!.entryBlockIndex]!.jitCacheReference,
+    JIT_REF_UNOBSERVED,
+  );
+
+  // With JIT plugin attached, attachModule syncs candidate loop blocks to 0xff (OBSERVED)
   const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
   const entryBlock = loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!;
-  assert.equal(entryBlock.jitCacheReference, JIT_REF_UNOBSERVED);
+  assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
 
-  // First call with 2 iterations promotes 0xfe -> 0xff (iter 1) then compiles to slot < 0xfe (iter 2)
+  // First call compiles to resident slot < 0xfe
   assert.deepEqual(sys.vsoc.callExport("sum", [3]), { kind: "returned", values: [6] });
   assert.ok(entryBlock.jitCacheReference < JIT_REF_UNOBSERVED);
 
-  // Rotating 3 times evicts the bank holding our trace; next lookup downgrades slot -> 0xff (OBSERVED)
+  // Rotating 3 times evicts the bank holding our trace and immediately resets to 0xff (OBSERVED)
   const cache = sys.jit!.codeCache!;
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
-  assert.equal(sys.vsoc.prepareExport("sum", [2]), null);
-  assert.equal(sys.vsoc.stepInstruction(), null); // beforeInstruction sees evicted slot -> downgrades to 0xff
   assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
 });

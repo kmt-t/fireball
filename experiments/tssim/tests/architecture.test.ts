@@ -77,3 +77,58 @@ test("Strict TS hygiene: zero 'any' annotations in tssim src/", () => {
   }
   assert.deepEqual(hits, []);
 });
+
+test("Fixed-capacity discipline: zero Map/Set in tssim src/", () => {
+  const files = walkTs(SRC_ROOT);
+  const hits: string[] = [];
+  const forbidden = /\bnew\s+(?:Map|Set)\b|\b(?:Readonly)?(?:Map|Set)</;
+  for (const file of files) {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (line.trim().startsWith("//") || line.trim().startsWith("*")) return;
+      if (forbidden.test(line)) {
+        hits.push(`${path.relative(SRC_ROOT, file)}:${idx + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(hits, [], `Dynamic Map/Set forbidden per fixed-capacity specs:\n${hits.join("\n")}`);
+});
+
+test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static / 32KB RAM limits", async () => {
+  const { DEFAULT_SYSTEM_CONFIG: cfg } = await import("../src/tier1_core/config.ts");
+  assert.equal(cfg.operandStackWords * 4, 512); // FB_CONF_INTERP_OPSTACK_SIZE
+  assert.equal(cfg.localStackWords * 4, 512); // FB_CONF_INTERP_LOCALSTACK_SIZE
+  assert.equal(cfg.maxCallDepth, 32); // FB_CONF_MAX_NESTING_DEPTH
+  assert.equal(cfg.loopBackedgeYieldThreshold, 64); // FB_CONF_INTERPRETER_YIELD_THRESHOLD
+  assert.equal(cfg.maxHalBuffers * cfg.halBufferSize, 1024); // 4 * 256
+  assert.equal(cfg.maxBreakpoints, 8); // FB_CONF_DEBUG_MAX_BREAKPOINTS
+  assert.equal(cfg.jitCacheBytes, 8192); // FB_CONF_JIT_CACHE_SIZE
+  assert.equal(cfg.jitCommonCodeBytes, 2048); // FB_CONF_JIT_COMMON_CODE_SIZE
+  assert.equal(cfg.jitNumBuffers * cfg.jitBankEntryCapacity, 72); // FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY
+
+  const nonJitStaticBytes =
+    cfg.operandStackWords * 4 +
+    cfg.localStackWords * 4 +
+    160 + // execution_context (x64 upper bound)
+    cfg.maxCallDepth * 48 + 8 + // call_stack
+    cfg.maxHalBuffers * cfg.halBufferSize +
+    cfg.hostHeapBytes +
+    cfg.maxTaskHeaps * cfg.taskHeapBytes +
+    cfg.maxRuntimeArenas * cfg.runtimeArenaBytes +
+    cfg.shmPoolBytes +
+    cfg.interruptQueueCapacity * 20 +
+    cfg.maxTasks * 32 +
+    cfg.maxRouterServices * 16 +
+    cfg.maxChannels * 16 +
+    512 + // FB_CONF_LOG_BUFFER_SIZE
+    cfg.debugPacketSize +
+    cfg.maxBreakpoints * 4;
+  assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
+
+  const jitExtBytes =
+    cfg.jitCacheBytes +
+    cfg.jitInboundBuckets +
+    cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 3 +
+    cfg.jitHistoryCapacity * 8;
+  assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
+});

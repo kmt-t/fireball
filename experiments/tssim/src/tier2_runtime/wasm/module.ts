@@ -1,4 +1,5 @@
 import { err, ok, type Result } from "../../tier1_core/types.ts";
+import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { ByteCursor, WasmDecodeError } from "./leb128.ts";
 import {
   BLOCKTYPE_EMPTY,
@@ -15,11 +16,9 @@ import {
  * - Computes word-based `localOffsets` (`{GOTCHA-INTP-22}`: i32/f32=1w, i64/f64=2w).
  * - Computes `maxOperandWords` per function for single entry-point capacity checking (interpreter.md §2).
  * - Pre-decodes every instruction into `ops` (`rel` annotation pool) with zero hot-path LEB128 decoding.
- * - Precomputes static `BranchEdge` records in **32-bit word units** (zero runtime `controlStack`).
- * - Builds module-wide `BasicBlock[]` carrying mutable `jitCacheReference` (initialized to `0xfe`).
+ * - Precomputes static `BranchEdge` records in **32-bit word units** with direct `targetBlockIndex`.
+ * - Zero `Map`/`Set` indices (jit_abi.md §3, interpreter_annotations.md §3.1, runtime_loader.md §3.1).
  */
-export const MODULE_JIT_REF_UNOBSERVED = 0xfe;
-
 export interface FuncType {
   readonly params: readonly ValType[];
   readonly results: readonly ValType[];
@@ -54,16 +53,10 @@ export interface ElementSegment {
   readonly funcIndices: readonly number[];
 }
 
-export interface BlockTarget {
-  readonly kind: "block" | "loop" | "if";
-  readonly resultWords: number;
-  readonly elsePc: number | null;
-  readonly endPc: number;
-}
-
 export interface BranchEdge {
   targetRel: number;
   targetPc: number;
+  targetBlockIndex: number; // BLOCK_INDEX_NONE if unchanged / func return
   readonly stackBaseWords: number;
   readonly resultWords: number;
   readonly isLoop: boolean;
@@ -74,10 +67,15 @@ export interface BasicBlock {
   readonly blockIndex: number;
   readonly funcIndex: number;
   readonly headPc: number;
-  readonly endPc: number;
+  endPc: number; // exclusive
   readonly entryRel: number;
   readonly entryStackWords: number;
-  jitCacheReference: number; // u8: 0xfe unobserved, 0xff observed, 0..253 resident slot
+  nextBlockIndex: number; // BLOCK_INDEX_NONE if none
+  loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
+  loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
+  loopExitRel: number; // annotation cursor right after loop END
+  loopExitBlockIndex: number; // block opening right after loop END (if any)
+  jitCacheReference: number; // u8: 0xfe unobserved, 0xff observed, 0..0xfd resident slot
 }
 
 export interface AnnotatedOp {
@@ -87,6 +85,7 @@ export interface AnnotatedOp {
   readonly imm0: number; // for drop/select: operand width in words (1 or 2)
   readonly imm1: number;
   readonly immBig: bigint;
+  targetBlockIndex: number; // loop block for LOOP, then block for IF, return block for CALL/CALL_INDIRECT
   readonly branchEdge: BranchEdge | null;
   readonly elseEdge: BranchEdge | null;
   readonly tableEdges: readonly BranchEdge[] | null;
@@ -103,9 +102,7 @@ export interface FunctionBody {
   readonly entryBlockIndex: number;
   readonly startPc: number;
   readonly endPc: number;
-  readonly blockMap: ReadonlyMap<number, BlockTarget>;
   readonly ops: readonly AnnotatedOp[];
-  readonly pcToRel: ReadonlyMap<number, number>;
 }
 
 export interface MemoryLimits {
@@ -123,7 +120,6 @@ export interface WasmModuleView {
   readonly funcTypeIndices: readonly number[];
   readonly functions: readonly FunctionBody[];
   readonly blocks: readonly BasicBlock[];
-  readonly pcToBlock: ReadonlyMap<number, number>;
   readonly tableSize: number;
   readonly memoryLimits: MemoryLimits | null;
   readonly globals: readonly GlobalDef[];
@@ -174,6 +170,7 @@ interface BuildFrame {
   readonly kind: "func" | "block" | "loop" | "if";
   readonly pc: number;
   readonly bodyRel: number;
+  readonly loopBlockIndex: number;
   readonly resultWords: number;
   readonly entryWords: number;
   readonly entryWordWidths: readonly number[];
@@ -184,15 +181,17 @@ interface BuildFrame {
 }
 
 function makeBranchEdge(target: BuildFrame): BranchEdge {
+  const isLoop = target.kind === "loop";
   const edge: BranchEdge = {
-    targetRel: target.kind === "loop" ? target.bodyRel : -1,
-    targetPc: target.kind === "loop" ? target.pc + 2 : -1,
+    targetRel: isLoop ? target.bodyRel : -1,
+    targetPc: isLoop ? target.pc + 2 : -1,
+    targetBlockIndex: isLoop ? target.loopBlockIndex : BLOCK_INDEX_NONE,
     stackBaseWords: target.entryWords,
-    resultWords: target.kind === "loop" ? 0 : target.resultWords,
-    isLoop: target.kind === "loop",
+    resultWords: isLoop ? 0 : target.resultWords,
+    isLoop,
     isFuncReturn: target.kind === "func",
   };
-  if (target.kind !== "loop") {
+  if (!isLoop) {
     target.pendingExits.push(edge);
   }
   return edge;
@@ -211,11 +210,8 @@ function analyzeFunctionBody(
   localTypes: readonly ValType[],
   resultWords: number,
   moduleBlocks: BasicBlock[],
-  pcToBlock: Map<number, number>,
 ): {
-  readonly blockMap: ReadonlyMap<number, BlockTarget>;
   readonly ops: readonly AnnotatedOp[];
-  readonly pcToRel: ReadonlyMap<number, number>;
   readonly maxOperandWords: number;
   readonly entryBlockIndex: number;
 } {
@@ -233,14 +229,13 @@ function analyzeFunctionBody(
     return ti !== undefined ? types[ti] : undefined;
   };
 
-  const blockMap = new Map<number, BlockTarget>();
   const ops: AnnotatedOp[] = [];
-  const pcToRel = new Map<number, number>();
   const frames: BuildFrame[] = [
     {
       kind: "func",
       pc: startPc,
       bodyRel: 0,
+      loopBlockIndex: BLOCK_INDEX_NONE,
       resultWords,
       entryWords: 0,
       entryWordWidths: [],
@@ -250,7 +245,6 @@ function analyzeFunctionBody(
       elseSkipEdge: null,
     },
   ];
-  // Track operand word widths abstractly so drop/select/maxOperandWords are exact.
   const wordWidths: number[] = [];
   let stackWords = 0;
   let maxWords = 0;
@@ -265,28 +259,49 @@ function analyzeFunctionBody(
     return w;
   };
 
-  const entryBlockIndex = moduleBlocks.length;
-  let openBlockStartPc = startPc;
-  let openBlockRel = 0;
-  let openBlockStackWords = 0;
-  const closeAndOpenBlock = (boundaryPc: number, nextRel: number, startNew: boolean): void => {
-    if (boundaryPc > openBlockStartPc) {
-      const idx = moduleBlocks.length;
-      moduleBlocks.push({
-        blockIndex: idx,
-        funcIndex,
-        headPc: openBlockStartPc,
-        endPc: boundaryPc,
-        entryRel: openBlockRel,
-        entryStackWords: openBlockStackWords,
-        jitCacheReference: MODULE_JIT_REF_UNOBSERVED,
-      });
-      pcToBlock.set(openBlockStartPc, idx);
+  const openBlock = (headPc: number, entryRel: number, entryStackWords: number): BasicBlock => {
+    const idx = moduleBlocks.length;
+    if (idx >= BLOCK_INDEX_NONE) {
+      throw new WasmDecodeError("Module exceeded 65,534 BasicBlocks");
     }
-    if (startNew) {
-      openBlockStartPc = boundaryPc;
-      openBlockRel = nextRel;
-      openBlockStackWords = stackWords;
+    const blk: BasicBlock = {
+      blockIndex: idx,
+      funcIndex,
+      headPc,
+      endPc: headPc,
+      entryRel,
+      entryStackWords,
+      nextBlockIndex: BLOCK_INDEX_NONE,
+      loopsToBlockIndex: BLOCK_INDEX_NONE,
+      loopEndPc: 0,
+      loopExitRel: 0,
+      loopExitBlockIndex: BLOCK_INDEX_NONE,
+      jitCacheReference: JIT_REF_UNOBSERVED,
+    };
+    moduleBlocks.push(blk);
+    return blk;
+  };
+
+  const pendingLoopExits: number[] = [];
+  const entryBlock = openBlock(startPc, 0, 0);
+  let activeBlock = entryBlock;
+
+  const closeAndOpenBlock = (boundaryPc: number, nextRel: number, startNew: boolean, linkNext: boolean): void => {
+    if (boundaryPc > activeBlock.headPc) {
+      activeBlock.endPc = boundaryPc;
+      if (startNew) {
+        const prev = activeBlock;
+        activeBlock = openBlock(boundaryPc, nextRel, stackWords);
+        if (linkNext) prev.nextBlockIndex = activeBlock.blockIndex;
+        for (let i = pendingLoopExits.length - 1; i >= 0; i -= 1) {
+          const loopIdx = pendingLoopExits[i]!;
+          const loopBlk = moduleBlocks[loopIdx]!;
+          if (loopBlk.loopEndPc + 1 === boundaryPc) {
+            loopBlk.loopExitBlockIndex = activeBlock.blockIndex;
+            pendingLoopExits.splice(i, 1);
+          }
+        }
+      }
     }
   };
 
@@ -294,17 +309,20 @@ function analyzeFunctionBody(
   while (cursor.offset < endPc) {
     const pc = cursor.offset;
     const rel = ops.length;
-    pcToRel.set(pc, rel);
     const opcode = cursor.readU8();
     let imm0 = 0;
     let imm1 = 0;
     let immBig = 0n;
+    let targetBlockIndex = BLOCK_INDEX_NONE;
     let branchEdge: BranchEdge | null = null;
     let elseEdge: BranchEdge | null = null;
     let tableEdges: BranchEdge[] | null = null;
+    let closedIfFrame: BuildFrame | null = null;
+    let closedNonLoopBlock = false;
+    let closedElseFrame: BuildFrame | null = null;
 
-    if (opcode === OP.LOOP && pc > openBlockStartPc) {
-      closeAndOpenBlock(pc, rel, true);
+    if (opcode === OP.LOOP && pc > activeBlock.headPc) {
+      closeAndOpenBlock(pc, rel, true, true);
     }
 
     switch (opcode) {
@@ -317,18 +335,28 @@ function analyzeFunctionBody(
         if (opcode === OP.IF) {
           popW(1);
           const falseEdge: BranchEdge = {
-            targetRel: -1, targetPc: -1, stackBaseWords: stackWords,
-            resultWords: 0, isLoop: false, isFuncReturn: false,
+            targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
+            stackBaseWords: stackWords, resultWords: 0, isLoop: false, isFuncReturn: false,
           };
           branchEdge = falseEdge;
           frames.push({
-            kind: "if", pc, bodyRel: rel + 1, resultWords: bw, entryWords: stackWords,
-            entryWordWidths: [...wordWidths], pendingExits: [], elsePc: null, ifFalseEdge: falseEdge, elseSkipEdge: null,
+            kind: "if", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE, resultWords: bw,
+            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            elsePc: null, ifFalseEdge: falseEdge, elseSkipEdge: null,
+          });
+        } else if (opcode === OP.LOOP) {
+          activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
+          targetBlockIndex = activeBlock.blockIndex;
+          frames.push({
+            kind: "loop", pc, bodyRel: rel + 1, loopBlockIndex: activeBlock.blockIndex, resultWords: bw,
+            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
           });
         } else {
           frames.push({
-            kind: opcode === OP.BLOCK ? "block" : "loop", pc, bodyRel: rel + 1, resultWords: bw,
-            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [], elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
+            kind: "block", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE, resultWords: bw,
+            entryWords: stackWords, entryWordWidths: [...wordWidths], pendingExits: [],
+            elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
           });
         }
         break;
@@ -342,11 +370,12 @@ function analyzeFunctionBody(
           top.ifFalseEdge.targetPc = cursor.offset;
         }
         const skipEdge: BranchEdge = {
-          targetRel: -1, targetPc: -1, stackBaseWords: top.entryWords,
-          resultWords: 0, isLoop: false, isFuncReturn: false,
+          targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
+          stackBaseWords: top.entryWords, resultWords: 0, isLoop: false, isFuncReturn: false,
         };
         top.elseSkipEdge = skipEdge;
         elseEdge = skipEdge;
+        closedElseFrame = top;
         stackWords = top.entryWords;
         wordWidths.length = 0;
         wordWidths.push(...top.entryWordWidths);
@@ -358,7 +387,12 @@ function analyzeFunctionBody(
         const afterRel = rel + 1;
         const afterPc = cursor.offset;
         for (const e of top.pendingExits) { e.targetRel = afterRel; e.targetPc = afterPc; }
-        if (top.kind !== "func") {
+        if (top.kind === "loop") {
+          const loopBlk = moduleBlocks[top.loopBlockIndex]!;
+          loopBlk.loopEndPc = pc;
+          loopBlk.loopExitRel = afterRel;
+          pendingLoopExits.push(top.loopBlockIndex);
+        } else if (top.kind !== "func") {
           if (top.ifFalseEdge && top.ifFalseEdge.targetRel === -1) {
             top.ifFalseEdge.targetRel = afterRel;
             top.ifFalseEdge.targetPc = afterPc;
@@ -367,9 +401,10 @@ function analyzeFunctionBody(
             top.elseSkipEdge.targetRel = afterRel;
             top.elseSkipEdge.targetPc = afterPc;
           }
-          blockMap.set(top.pc, {
-            kind: top.kind, resultWords: top.resultWords, elsePc: top.elsePc, endPc: pc,
-          });
+          closedIfFrame = top;
+          closedNonLoopBlock = true;
+        }
+        if (top.kind !== "func") {
           stackWords = top.entryWords + top.resultWords;
           wordWidths.length = 0;
           wordWidths.push(...top.entryWordWidths);
@@ -465,7 +500,7 @@ function analyzeFunctionBody(
         imm0 = popW(1);
         break;
       case OP.SELECT: {
-        popW(1); // cond
+        popW(1);
         const w = popW(1);
         popW(w);
         pushW(w);
@@ -525,15 +560,64 @@ function analyzeFunctionBody(
       }
     }
 
-    ops.push({ pc, opcode, width: cursor.offset - pc, imm0, imm1, immBig, branchEdge, elseEdge, tableEdges });
-    if (opcode === OP.BR || opcode === OP.BR_IF || opcode === OP.BR_TABLE || opcode === OP.RETURN || opcode === OP.IF || opcode === OP.ELSE || opcode === OP.CALL || opcode === OP.CALL_INDIRECT) {
-      closeAndOpenBlock(cursor.offset, ops.length, cursor.offset < endPc);
+    const opRecord: AnnotatedOp = {
+      pc,
+      opcode,
+      width: cursor.offset - pc,
+      imm0,
+      imm1,
+      immBig,
+      targetBlockIndex,
+      branchEdge,
+      elseEdge,
+      tableEdges,
+    };
+    ops.push(opRecord);
+
+    const splitsHere =
+      opcode === OP.BR ||
+      opcode === OP.BR_IF ||
+      opcode === OP.BR_TABLE ||
+      opcode === OP.RETURN ||
+      opcode === OP.UNREACHABLE ||
+      opcode === OP.IF ||
+      opcode === OP.ELSE ||
+      opcode === OP.CALL ||
+      opcode === OP.CALL_INDIRECT ||
+      closedNonLoopBlock;
+
+    if (splitsHere) {
+      const linkNext =
+        opcode === OP.BR_IF ||
+        opcode === OP.IF ||
+        opcode === OP.CALL ||
+        opcode === OP.CALL_INDIRECT ||
+        closedNonLoopBlock;
+      closeAndOpenBlock(cursor.offset, ops.length, cursor.offset < endPc, linkNext);
+      const nextBlockIdx = cursor.offset < endPc ? activeBlock.blockIndex : BLOCK_INDEX_NONE;
+      if (opcode === OP.IF || opcode === OP.CALL || opcode === OP.CALL_INDIRECT) {
+        opRecord.targetBlockIndex = nextBlockIdx;
+      }
+      if (closedElseFrame && closedElseFrame.ifFalseEdge) {
+        closedElseFrame.ifFalseEdge.targetBlockIndex = nextBlockIdx;
+      }
+      if (closedIfFrame) {
+        for (const e of closedIfFrame.pendingExits) e.targetBlockIndex = nextBlockIdx;
+        if (closedIfFrame.ifFalseEdge && closedIfFrame.ifFalseEdge.targetBlockIndex === BLOCK_INDEX_NONE) {
+          closedIfFrame.ifFalseEdge.targetBlockIndex = nextBlockIdx;
+        }
+        if (closedIfFrame.elseSkipEdge) {
+          closedIfFrame.elseSkipEdge.targetBlockIndex = nextBlockIdx;
+        }
+      }
     }
   }
 
-  closeAndOpenBlock(endPc, ops.length, false);
+  if (endPc > activeBlock.headPc) {
+    activeBlock.endPc = endPc;
+  }
   if (frames.length !== 0) throw new WasmDecodeError("Unclosed block/loop/if in function body");
-  return { blockMap, ops, pcToRel, maxOperandWords: maxWords, entryBlockIndex };
+  return { ops, maxOperandWords: maxWords, entryBlockIndex: entryBlock.blockIndex };
 }
 
 export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLoadError> {
@@ -551,7 +635,6 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
     const funcTypeIndices: number[] = [];
     const functions: FunctionBody[] = [];
     const blocks: BasicBlock[] = [];
-    const pcToBlock = new Map<number, number>();
     const globals: GlobalDef[] = [];
     const exports: ExportEntry[] = [];
     const elements: ElementSegment[] = [];
@@ -715,7 +798,6 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
               localTypes,
               resultWords,
               blocks,
-              pcToBlock,
             );
             functions.push({
               funcIndex: importedFuncCount + i,
@@ -728,9 +810,7 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
               entryBlockIndex: analyzed.entryBlockIndex,
               startPc,
               endPc,
-              blockMap: analyzed.blockMap,
               ops: analyzed.ops,
-              pcToRel: analyzed.pcToRel,
             });
             sec.offset = bodyEndAbs;
           }
@@ -762,7 +842,6 @@ export function loadWasmModule(bytes: Uint8Array): Result<WasmModuleView, WasmLo
       funcTypeIndices,
       functions,
       blocks,
-      pcToBlock,
       tableSize,
       memoryLimits,
       globals,

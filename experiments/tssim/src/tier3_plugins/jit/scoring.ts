@@ -1,17 +1,15 @@
 import { BitSet } from "../../tier1_core/containers.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
+import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../../tier2_runtime/plugin.ts";
 import type { FunctionBody, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
 import { OP, skipImmediate } from "../../tier2_runtime/wasm/opcodes.ts";
 
 /**
  * Static benefit scoring table (opcode_benefit_table / int4_t: -8..+7)
- * and BasicBlock candidate bitmap (aligned with jit_runtime.md {JIT_StaticBenefitScoring}).
+ * and module-wide BasicBlock candidate bitmap (aligned with jit_runtime.md {JIT_StaticBenefitScoring}).
  */
 export const JIT_SCORE_THRESHOLD = 9;
-export const JIT_CARD_SHIFT = 4; // 16-byte cards
-
-export const JIT_REF_NONE = 0xff;
-export const JIT_REF_EXCLUDED = 0xfe;
+export const JIT_CARD_SHIFT = 2; // FB_CONF_JIT_CARD_SHIFT = 2 (4-byte cards)
 
 export interface JitBasicBlock {
   readonly blockIndex: number;
@@ -27,7 +25,7 @@ export interface JitBasicBlock {
 export interface ScoredFunctionBlocks {
   readonly blocks: readonly JitBasicBlock[];
   readonly candidateBitmap: BitSet;
-  readonly cacheRefs: Uint8Array; // u8 jit_cache_reference per block
+  readonly cacheRefs: Uint8Array;
 }
 
 export function opcodeBenefitScore(opcode: number): number {
@@ -102,10 +100,6 @@ function isTerminator(opcode: number): boolean {
   );
 }
 
-/**
- * Partition a function body into basic blocks, compute static benefit score per block,
- * and initialize candidate bitmap + O(1) u8 jit_cache_reference slots.
- */
 export function buildScoredBlocks(mod: WasmModuleView, body: FunctionBody): ScoredFunctionBlocks {
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
   const readU32At = (pos: number): { value: number; next: number } => {
@@ -170,11 +164,30 @@ export function buildScoredBlocks(mod: WasmModuleView, body: FunctionBody): Scor
     const card = blk.headPc >>> JIT_CARD_SHIFT;
     if (blk.score >= JIT_SCORE_THRESHOLD && blk.byteSpan >= 2 && card < cardCount) {
       candidateBitmap.set(card, true);
-      cacheRefs[blk.blockIndex] = JIT_REF_NONE;
+      cacheRefs[blk.blockIndex] = JIT_REF_OBSERVED;
     } else {
-      cacheRefs[blk.blockIndex] = JIT_REF_EXCLUDED;
+      cacheRefs[blk.blockIndex] = JIT_REF_UNOBSERVED;
     }
   }
 
   return { blocks, candidateBitmap, cacheRefs };
+}
+
+/**
+ * Build a single module-wide 1-bit candidate bitmap indexed by `pc >>> JIT_CARD_SHIFT`
+ * (zero Map/Set per jit_runtime.md {JIT_CandidateBitmap}).
+ */
+export function buildModuleCandidateBitmap(mod: WasmModuleView): BitSet {
+  const cardCount = Math.max(1, Math.ceil(Math.max(1, mod.codeSectionSize) / (1 << JIT_CARD_SHIFT)));
+  const bitmap = new BitSet(cardCount);
+  for (const fn of mod.functions) {
+    const scored = buildScoredBlocks(mod, fn);
+    for (const blk of scored.blocks) {
+      const card = blk.headPc >>> JIT_CARD_SHIFT;
+      if (blk.score >= JIT_SCORE_THRESHOLD && blk.byteSpan >= 2 && card < cardCount) {
+        bitmap.set(card, true);
+      }
+    }
+  }
+  return bitmap;
 }

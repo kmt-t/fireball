@@ -67,9 +67,7 @@ identifiers:
   range_notation: ".."
   scan_globs:
     - "docs/**/*.md"
-    - "experiments/pysim/**/*.py"
-    - "experiments/pysim/**/*.cxx"
-    - "experiments/pysim/**/*.c"
+    - "experiments/tssim/**/*.ts"
     - "inc/**/*.hxx"
     - "inc/**/*.c"
     - "src/**/*.cxx"

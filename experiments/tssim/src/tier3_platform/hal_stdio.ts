@@ -1,22 +1,38 @@
 import { err, ok, type RecoveryStrategy, type Result } from "../tier1_core/types.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 
+interface HalInterfaceEntry {
+  readonly uri: string;
+  readonly handle: number;
+}
+
 /**
- * Tier 3 Platform in-memory/stdio HalResolver implementing fireball_hal_contract.wit.
+ * Tier 3 Platform in-memory/stdio HalResolver implementing fireball_hal_contract.wit
+ * with fixed-capacity slot tables (zero Map/Set).
  */
 export class StdioHalResolver implements HalResolver {
   private readonly stdoutChunks: Uint8Array[] = [];
   private stdinBuffer: Uint8Array = new Uint8Array(0);
   private stdinOffset = 0;
-  private readonly buffers = new Map<number, Uint8Array>();
-  private readonly pollables = new Map<number, bigint>();
-  private nextBufferHandle = 1;
-  private nextPollHandle = 1;
-  private readonly interfaces = new Map<string, number>([
-    ["hal://stdio/stdout", 1],
-    ["hal://stdio/stdin", 2],
-    ["hal://clock/monotonic", 3],
-  ]);
+  private readonly buffers: (Uint8Array | undefined)[];
+  private readonly bufferSize: number;
+  private readonly freeBuffers: number[] = [];
+  private readonly pollables: (bigint | undefined)[];
+  private readonly freePollables: number[] = [];
+  private readonly interfaces: (HalInterfaceEntry | undefined)[];
+  private interfaceCount = 0;
+
+  constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
+    this.bufferSize = bufferSize;
+    this.buffers = new Array<Uint8Array | undefined>(maxBuffers).fill(undefined);
+    for (let i = maxBuffers - 1; i >= 0; i -= 1) this.freeBuffers.push(i);
+    this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
+    for (let i = maxPollables - 1; i >= 0; i -= 1) this.freePollables.push(i);
+    this.interfaces = new Array<HalInterfaceEntry | undefined>(maxInterfaces).fill(undefined);
+    this.registerInterface("hal://stdio/stdout", 1);
+    this.registerInterface("hal://stdio/stdin", 2);
+    this.registerInterface("hal://clock/monotonic", 3);
+  }
 
   setStdin(data: Uint8Array): void {
     this.stdinBuffer = data;
@@ -35,25 +51,43 @@ export class StdioHalResolver implements HalResolver {
   }
 
   registerInterface(uri: string, handle: number): void {
-    this.interfaces.set(uri, handle);
+    for (let i = 0; i < this.interfaceCount; i += 1) {
+      if (this.interfaces[i]?.uri === uri) {
+        this.interfaces[i] = { uri, handle };
+        return;
+      }
+    }
+    if (this.interfaceCount >= this.interfaces.length) {
+      throw new Error("StdioHalResolver interface capacity exceeded");
+    }
+    this.interfaces[this.interfaceCount] = { uri, handle };
+    this.interfaceCount += 1;
   }
 
   getInterface(uri: string): Result<number, RecoveryStrategy> {
-    const h = this.interfaces.get(uri);
-    return h === undefined ? err("ignore") : ok(h);
+    for (let i = 0; i < this.interfaceCount; i += 1) {
+      if (this.interfaces[i]?.uri === uri) return ok(this.interfaces[i]!.handle);
+    }
+    return err("ignore");
   }
 
   mapBuffer(slotIndex: number): Result<HalBufferSlice, RecoveryStrategy> {
     if (slotIndex > 15) return err("ignore");
-    const handle = this.nextBufferHandle;
-    this.nextBufferHandle += 1;
-    const len = 1024;
-    this.buffers.set(handle, new Uint8Array(len));
-    return ok({ handle, offset: slotIndex * len, len });
+    const slot = this.freeBuffers.pop();
+    if (slot === undefined) return err("ignore");
+    const len = this.bufferSize;
+    this.buffers[slot] = new Uint8Array(len);
+    return ok({ handle: slot + 1, offset: slotIndex * len, len });
   }
 
   unmapBuffer(handle: number): Result<void, RecoveryStrategy> {
-    return this.buffers.delete(handle) ? ok(undefined) : err("ignore");
+    const idx = handle - 1;
+    if (idx < 0 || idx >= this.buffers.length || this.buffers[idx] === undefined) {
+      return err("ignore");
+    }
+    this.buffers[idx] = undefined;
+    this.freeBuffers.push(idx);
+    return ok(undefined);
   }
 
   streamRead(handle: number, _buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
@@ -90,14 +124,15 @@ export class StdioHalResolver implements HalResolver {
   }
 
   clockSubscribe(nanos: bigint): Result<number, RecoveryStrategy> {
-    const handle = this.nextPollHandle;
-    this.nextPollHandle += 1;
-    this.pollables.set(handle, process.hrtime.bigint() + nanos);
-    return ok(handle);
+    const slot = this.freePollables.pop();
+    if (slot === undefined) return err("ignore");
+    this.pollables[slot] = process.hrtime.bigint() + nanos;
+    return ok(slot + 1);
   }
 
   pollCheck(handle: number): Result<boolean, RecoveryStrategy> {
-    const deadline = this.pollables.get(handle);
+    const idx = handle - 1;
+    const deadline = idx >= 0 && idx < this.pollables.length ? this.pollables[idx] : undefined;
     if (deadline === undefined) return err("ignore");
     return ok(process.hrtime.bigint() >= deadline);
   }
@@ -107,6 +142,12 @@ export class StdioHalResolver implements HalResolver {
   }
 
   pollDrop(handle: number): Result<void, RecoveryStrategy> {
-    return this.pollables.delete(handle) ? ok(undefined) : err("ignore");
+    const idx = handle - 1;
+    if (idx < 0 || idx >= this.pollables.length || this.pollables[idx] === undefined) {
+      return err("ignore");
+    }
+    this.pollables[idx] = undefined;
+    this.freePollables.push(idx);
+    return ok(undefined);
   }
 }

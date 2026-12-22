@@ -71,6 +71,7 @@ export class VsocRuntime {
     this.moduleView = mod;
     this.memory = vmmio;
     this.execContext = new ExecutionContext(mod, vmmio, this.config, callerTaskId);
+    this.interpreter.onModuleLoaded(this.execContext);
     this.state = "stopped";
     this.events.emit({ kind: "module_loaded", funcCount: mod.functions.length });
     return ok(mod);

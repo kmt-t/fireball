@@ -1,27 +1,40 @@
 import type { ExecutionContext, TrapCode } from "./execution_context.ts";
+import type { BasicBlock, WasmModuleView } from "./wasm/module.ts";
 
 /**
- * Tier 2 -> Tier 3 ExecutionPlugin boundary using ExecutionContext directly
- * (jit_abi.md: Interpreter and JIT share the exact same `ctx` type).
+ * Tier 2 -> Tier 3 ExecutionPlugin boundary aligned with jit_abi.md §4 and interpreter.md §5.1:
+ * - Loader initializes BasicBlock.jitCacheReference to 0xFE (UNOBSERVED).
+ * - `attachModule` runs ONCE at load time (never in hot dispatch).
+ * - At block transitions, Interpreter reads the 1-byte `jitCacheReference` directly:
+ *     0xFE (UNOBSERVED): do NOT call plugin at all.
+ *     0xFF (OBSERVED):   call `onObserveBlock`.
+ *     0..0xFD (slot):    call `onEnterTrace(ctx, slot)` directly.
+ * - `beforeInstruction` is optional and installed ONLY in debug composition.
  */
 export const JIT_REF_UNOBSERVED = 0xfe;
 export const JIT_REF_OBSERVED = 0xff;
+export const BLOCK_INDEX_NONE = 0xffff;
 
 export type PluginAction =
   | { readonly kind: "continue" }
   | { readonly kind: "pause"; readonly reason: string }
-  | { readonly kind: "handled"; readonly nextPc: number };
+  | {
+      readonly kind: "handled";
+      readonly nextPc: number;
+      readonly nextRel?: number;
+      readonly nextBlockIndex?: number;
+    };
 
 export interface ExecutionPlugin {
-  beforeInstruction(ctx: ExecutionContext): PluginAction;
-  onLoopBackedge(ctx: ExecutionContext, loopPc: number): PluginAction;
+  attachModule?(mod: WasmModuleView, memory: WebAssembly.Memory): void;
+  beforeInstruction?(ctx: ExecutionContext): PluginAction;
+  onEnterTrace?(ctx: ExecutionContext, slot: number): PluginAction;
+  onObserveBlock?(ctx: ExecutionContext, block: BasicBlock): PluginAction;
+  onLoopBackedge(ctx: ExecutionContext, loopBlockIndex: number, loopPc: number): PluginAction;
   onTrap(ctx: ExecutionContext, trapCode: TrapCode, reason: string): void;
 }
 
 export const NOOP_EXECUTION_PLUGIN: ExecutionPlugin = {
-  beforeInstruction(): PluginAction {
-    return { kind: "continue" };
-  },
   onLoopBackedge(): PluginAction {
     return { kind: "continue" };
   },

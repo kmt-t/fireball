@@ -1,25 +1,65 @@
 import type { RuntimeEvent, RuntimeEventSink } from "../tier2_runtime/observability.ts";
 
 /**
- * Tier 3 Guest Profiler implementing RuntimeEventSink.
+ * Fixed-capacity key->count table using typed arrays (zero Map/Set).
+ */
+export class FixedCounterTable {
+  private readonly keys: Int32Array;
+  private readonly counts: Uint32Array;
+  private len = 0;
+
+  constructor(capacity: number) {
+    this.keys = new Int32Array(capacity).fill(-1);
+    this.counts = new Uint32Array(capacity);
+  }
+
+  increment(key: number): void {
+    for (let i = 0; i < this.len; i += 1) {
+      if (this.keys[i] === key) {
+        this.counts[i] = (this.counts[i]! + 1) >>> 0;
+        return;
+      }
+    }
+    if (this.len >= this.keys.length) return;
+    this.keys[this.len] = key | 0;
+    this.counts[this.len] = 1;
+    this.len += 1;
+  }
+
+  get(key: number): number {
+    for (let i = 0; i < this.len; i += 1) {
+      if (this.keys[i] === key) return this.counts[i] ?? 0;
+    }
+    return 0;
+  }
+}
+
+/**
+ * Tier 3 Guest Profiler implementing RuntimeEventSink with fixed-capacity typed tables.
  */
 export class GuestProfiler implements RuntimeEventSink {
-  readonly funcCounts = new Map<number, number>();
-  readonly blockCounts = new Map<number, number>();
-  readonly loopBackedges = new Map<number, number>();
+  readonly funcCounts: FixedCounterTable;
+  readonly blockCounts: FixedCounterTable;
+  readonly loopBackedges: FixedCounterTable;
   yieldCount = 0;
   trapCount = 0;
+
+  constructor(maxEntries = 256) {
+    this.funcCounts = new FixedCounterTable(maxEntries);
+    this.blockCounts = new FixedCounterTable(maxEntries);
+    this.loopBackedges = new FixedCounterTable(maxEntries);
+  }
 
   emit(event: RuntimeEvent): void {
     switch (event.kind) {
       case "func_call":
-        this.funcCounts.set(event.funcIndex, (this.funcCounts.get(event.funcIndex) ?? 0) + 1);
+        this.funcCounts.increment(event.funcIndex);
         break;
       case "block_enter":
-        this.blockCounts.set(event.pc, (this.blockCounts.get(event.pc) ?? 0) + 1);
+        this.blockCounts.increment(event.pc);
         break;
       case "loop_backedge":
-        this.loopBackedges.set(event.pc, (this.loopBackedges.get(event.pc) ?? 0) + 1);
+        this.loopBackedges.increment(event.pc);
         break;
       case "yield":
         this.yieldCount += 1;

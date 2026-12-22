@@ -2,7 +2,7 @@
 // (avoids pulling unrelated browser DOM globals via lib: ["DOM"]).
 declare namespace WebAssembly {
   type ExportValue = Function | Global | Memory | Table;
-  type Imports = Record<string, Record<string, Memory | Global | Function | number | bigint>>;
+  type Imports = Record<string, Record<string, Memory | Global | Function | Table | number | bigint>>;
 
   class Memory {
     constructor(descriptor: { initial: number; maximum?: number });
@@ -15,7 +15,12 @@ declare namespace WebAssembly {
     value: number | bigint;
   }
 
-  class Table {}
+  class Table {
+    constructor(descriptor: { element: "anyfunc" | "funcref"; initial: number; maximum?: number });
+    readonly length: number;
+    get(index: number): Function | null;
+    set(index: number, value: Function | null): void;
+  }
 
   class Module {
     constructor(bytes: BufferSource);

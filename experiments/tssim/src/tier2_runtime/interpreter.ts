@@ -26,7 +26,13 @@ import {
 } from "./execution_context.ts";
 import { execFcTruncSat, execNumericOpcode } from "./numeric_ops.ts";
 import type { RuntimeEventSink } from "./observability.ts";
-import { NOOP_EXECUTION_PLUGIN, type ExecutionPlugin } from "./plugin.ts";
+import {
+  BLOCK_INDEX_NONE,
+  JIT_REF_UNOBSERVED,
+  NOOP_EXECUTION_PLUGIN,
+  type ExecutionPlugin,
+  type PluginAction,
+} from "./plugin.ts";
 import type { HostCallBridge } from "./syscall.ts";
 import type { MemoryTrap } from "./vmmio.ts";
 import {
@@ -154,28 +160,36 @@ HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHAB
 HANDLER_TABLE[OP.NOP] = (_interp, ctx) => advance(ctx);
 HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => advance(ctx);
 HANDLER_TABLE[OP.LOOP] = (interp, ctx, op) => {
-  const blockIdx = ctx.mod.pcToBlock.get(op.pc);
-  if (blockIdx !== undefined) {
-    ctx.current_block = ctx.current_module_blocks[blockIdx] ?? ctx.current_block;
+  if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[op.targetBlockIndex] ?? ctx.current_block;
   }
   interp.events.emit({ kind: "block_enter", pc: op.pc, funcIndex: ctx.func_index });
   return advance(ctx);
 };
 HANDLER_TABLE[OP.IF] = (_interp, ctx, op) => {
-  if (popI32Checked(ctx) !== 0) return advance(ctx);
+  if (popI32Checked(ctx) !== 0) {
+    ctx.rel += 1;
+    ctx.syncIpFromRel();
+    if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
+      ctx.current_block = ctx.current_module_blocks[op.targetBlockIndex] ?? ctx.current_block;
+    }
+    return null;
+  }
   const edge = op.branchEdge!;
   ctx.rel = edge.targetRel;
   ctx.ip = edge.targetPc;
-  const blockIdx = ctx.mod.pcToBlock.get(edge.targetPc);
-  if (blockIdx !== undefined) ctx.current_block = ctx.current_module_blocks[blockIdx] ?? ctx.current_block;
+  if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
+  }
   return null;
 };
 HANDLER_TABLE[OP.ELSE] = (_interp, ctx, op) => {
   const edge = op.elseEdge!;
   ctx.rel = edge.targetRel;
   ctx.ip = edge.targetPc;
-  const blockIdx = ctx.mod.pcToBlock.get(edge.targetPc);
-  if (blockIdx !== undefined) ctx.current_block = ctx.current_module_blocks[blockIdx] ?? ctx.current_block;
+  if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
+  }
   return null;
 };
 HANDLER_TABLE[OP.END] = (interp, ctx) => {
@@ -197,11 +211,17 @@ HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx, op) => {
   ctx.rel += 1;
   ctx.syncIpFromRel();
+  if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[op.targetBlockIndex] ?? ctx.current_block;
+  }
   return interp.invokeFunction(ctx, op.imm0);
 };
 HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx, op) => {
   ctx.rel += 1;
   ctx.syncIpFromRel();
+  if (op.targetBlockIndex !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[op.targetBlockIndex] ?? ctx.current_block;
+  }
   const elemIdx = popI32Checked(ctx) >>> 0;
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element");
   const calleeIdx = ctx.table[elemIdx];
@@ -415,6 +435,7 @@ export class WasmInterpreter {
   readonly hostCalls: HostCallBridge;
   readonly events: RuntimeEventSink;
   readonly plugin: ExecutionPlugin;
+  private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
 
   constructor(
     config: SystemConfig,
@@ -426,6 +447,14 @@ export class WasmInterpreter {
     this.hostCalls = hostCalls;
     this.events = events;
     this.plugin = plugin;
+    // Bind step mode ONCE at construction (no per-instruction plugin/debug branch in fast path).
+    this.runOneStep = plugin.beforeInstruction
+      ? (ctx) => this.stepDebug(ctx, plugin.beforeInstruction!.bind(plugin))
+      : (ctx) => this.stepFast(ctx);
+  }
+
+  onModuleLoaded(ctx: ExecutionContext): void {
+    this.plugin.attachModule?.(ctx.mod, ctx.memory.wasmMemory);
   }
 
   prepareCall(ctx: ExecutionContext, funcIndex: number, args: readonly WasmValue[]): ExecOutcome | null {
@@ -469,17 +498,23 @@ export class WasmInterpreter {
 
   stepOne(ctx: ExecutionContext): ExecOutcome | null {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
+    return this.runOneStep(ctx);
+  }
 
-    const pluginAction = this.plugin.beforeInstruction(ctx);
+  private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => PluginAction): ExecOutcome | null {
+    const pluginAction = beforeFn(ctx);
     if (pluginAction.kind === "pause") {
       ctx.runtime_flags |= FLAG_PAUSE;
       return { kind: "pause", pc: ctx.ip, reason: pluginAction.reason };
     }
     if (pluginAction.kind === "handled") {
-      ctx.syncRelFromIp(pluginAction.nextPc);
+      this.applyHandled(ctx, pluginAction);
       return null;
     }
+    return this.stepFast(ctx);
+  }
 
+  private stepFast(ctx: ExecutionContext): ExecOutcome | null {
     const op = ctx.currentFuncBody.ops[ctx.rel];
     if (!op) return this.trap(ctx, TRAP_UNREACHABLE, `Instruction fetch OOB at pc ${ctx.ip}`);
     ctx.ip = op.pc;
@@ -488,6 +523,17 @@ export class WasmInterpreter {
       return HANDLER_TABLE[op.opcode]!(this, ctx, op);
     } catch (e) {
       return this.trap(ctx, TRAP_HOST, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  private applyHandled(ctx: ExecutionContext, act: Extract<PluginAction, { readonly kind: "handled" }>): void {
+    if (act.nextBlockIndex !== undefined && act.nextBlockIndex !== BLOCK_INDEX_NONE) {
+      ctx.syncToBlock(act.nextBlockIndex, act.nextPc, act.nextRel);
+    } else if (act.nextRel !== undefined) {
+      ctx.ip = act.nextPc;
+      ctx.rel = act.nextRel;
+    } else {
+      ctx.syncRelFromIp(act.nextPc);
     }
   }
 
@@ -506,19 +552,33 @@ export class WasmInterpreter {
       ctx.rel = edge.targetRel;
       ctx.ip = edge.targetPc;
       const loopPc = edge.targetPc - 2; // LOOP opcode head
-      const blockIdx = ctx.mod.pcToBlock.get(loopPc);
-      if (blockIdx !== undefined) {
-        ctx.current_block = ctx.current_module_blocks[blockIdx] ?? ctx.current_block;
-      }
-      this.events.emit({ kind: "loop_backedge", pc: loopPc });
-      const act = this.plugin.onLoopBackedge(ctx, loopPc);
-      if (act.kind === "pause") {
-        ctx.runtime_flags |= FLAG_PAUSE;
-        return { kind: "pause", pc: ctx.ip, reason: act.reason };
-      }
-      if (act.kind === "handled") {
-        ctx.syncRelFromIp(act.nextPc);
-        return null;
+      const loopBlockIndex = edge.targetBlockIndex;
+      const loopBlock =
+        loopBlockIndex !== BLOCK_INDEX_NONE ? ctx.current_module_blocks[loopBlockIndex] : undefined;
+      if (loopBlock) {
+        ctx.current_block = loopBlock;
+        this.events.emit({ kind: "loop_backedge", pc: loopPc });
+        // jit_abi.md §4: read 1-byte jit_cache_reference at block transition ONLY.
+        // 0xFE (UNOBSERVED) skips JIT completely; 0xFF observes; 0..0xFD enters trace directly.
+        const ref = loopBlock.jitCacheReference;
+        if (ref !== JIT_REF_UNOBSERVED) {
+          const act =
+            ref < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace
+              ? this.plugin.onEnterTrace(ctx, ref)
+              : this.plugin.onObserveBlock
+                ? this.plugin.onObserveBlock(ctx, loopBlock)
+                : this.plugin.onLoopBackedge(ctx, loopBlockIndex, loopPc);
+          if (act.kind === "pause") {
+            ctx.runtime_flags |= FLAG_PAUSE;
+            return { kind: "pause", pc: ctx.ip, reason: act.reason };
+          }
+          if (act.kind === "handled") {
+            this.applyHandled(ctx, act);
+            return null;
+          }
+        }
+      } else {
+        this.events.emit({ kind: "loop_backedge", pc: loopPc });
       }
       // {ADR_LoopBackedgeYield}: cooperate with COOS at bounded backedge intervals.
       ctx.loop_jump_count += 1;
@@ -536,9 +596,8 @@ export class WasmInterpreter {
     }
     ctx.rel = edge.targetRel;
     ctx.ip = edge.targetPc;
-    const blockIdx = ctx.mod.pcToBlock.get(edge.targetPc);
-    if (blockIdx !== undefined) {
-      ctx.current_block = ctx.current_module_blocks[blockIdx] ?? ctx.current_block;
+    if (edge.targetBlockIndex !== BLOCK_INDEX_NONE) {
+      ctx.current_block = ctx.current_module_blocks[edge.targetBlockIndex] ?? ctx.current_block;
     }
     return null;
   }
@@ -643,8 +702,16 @@ export class WasmInterpreter {
     ctx.current_code_size = body.endPc - body.startPc;
     ctx.rel = 0;
     ctx.ip = body.ops[0]?.pc ?? body.endPc;
-    ctx.current_block = ctx.current_module_blocks[body.entryBlockIndex] ?? null;
+    const entryBlock = ctx.current_module_blocks[body.entryBlockIndex] ?? null;
+    ctx.current_block = entryBlock;
     this.events.emit({ kind: "func_call", funcIndex });
+    // Direct block-entry JIT check (jit_abi.md §4): 1-byte ref, no per-instruction hook!
+    if (entryBlock && entryBlock.jitCacheReference < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace) {
+      const act = this.plugin.onEnterTrace(ctx, entryBlock.jitCacheReference);
+      if (act.kind === "handled") {
+        this.applyHandled(ctx, act);
+      }
+    }
     return null;
   }
 

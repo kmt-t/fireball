@@ -61,7 +61,8 @@ interface ChannelSlot {
 export class CoosKernel implements CurrentTaskPort {
   private readonly config: SystemConfig;
   private readonly printk: PrintkSink;
-  private readonly tasks = new Map<TaskId, Tcb>();
+  private readonly tasks: (Tcb | undefined)[];
+  private taskCount = 0;
   private readonly freeIds: number[];
   private readonly readyQueue: RingBuffer<TaskId>;
   private readonly channels: ChannelSlot[];
@@ -75,6 +76,7 @@ export class CoosKernel implements CurrentTaskPort {
     this.printk = printk;
     this.readyQueue = new RingBuffer<TaskId>(config.maxTasks);
     this.interruptQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
+    this.tasks = new Array<Tcb | undefined>(config.maxTasks + 1).fill(undefined);
     this.freeIds = [];
     for (let id = config.maxTasks; id >= 1; id -= 1) {
       this.freeIds.push(id);
@@ -92,13 +94,13 @@ export class CoosKernel implements CurrentTaskPort {
     stepFn: () => TaskStepOutcome,
     explicitId?: TaskId,
   ): Result<TaskId, SchedulerError> {
-    if (this.tasks.size >= this.config.maxTasks) {
+    if (this.taskCount >= this.config.maxTasks) {
       return err("task_capacity_exceeded");
     }
     let id: TaskId;
     if (explicitId !== undefined) {
       assert.ok(explicitId >= 1 && explicitId <= this.config.maxTasks, `Invalid task id: ${explicitId}`);
-      if (this.tasks.has(explicitId)) {
+      if (this.tasks[explicitId] !== undefined) {
         return err("duplicate_task");
       }
       const idx = this.freeIds.indexOf(explicitId);
@@ -113,7 +115,7 @@ export class CoosKernel implements CurrentTaskPort {
       }
       id = next;
     }
-    this.tasks.set(id, {
+    this.tasks[id] = {
       id,
       name,
       role,
@@ -122,14 +124,15 @@ export class CoosKernel implements CurrentTaskPort {
       waitingChannel: null,
       mailbox: undefined,
       hasMailbox: false,
-    });
+    };
+    this.taskCount += 1;
     const pushed = this.readyQueue.push(id);
     assert.ok(pushed, "READY queue overflowed despite maxTasks guard");
     return ok(id);
   }
 
   terminateTask(id: TaskId): Result<void, SchedulerError> {
-    const tcb = this.tasks.get(id);
+    const tcb = this.tasks[id];
     if (!tcb) {
       return err("task_not_found");
     }
@@ -145,7 +148,8 @@ export class CoosKernel implements CurrentTaskPort {
     tcb.state = "terminated";
     tcb.mailbox = undefined;
     tcb.hasMailbox = false;
-    this.tasks.delete(id);
+    this.tasks[id] = undefined;
+    this.taskCount -= 1;
     this.freeIds.push(id);
     if (this.currentTaskId === id) {
       this.currentTaskId = null;
@@ -154,14 +158,14 @@ export class CoosKernel implements CurrentTaskPort {
   }
 
   getTaskState(id: TaskId): TaskState | null {
-    return this.tasks.get(id)?.state ?? null;
+    return this.tasks[id]?.state ?? null;
   }
 
   getCurrentTask(): CurrentTaskInfo | null {
     if (this.currentTaskId === null) {
       return null;
     }
-    const tcb = this.tasks.get(this.currentTaskId);
+    const tcb = this.tasks[this.currentTaskId];
     return tcb ? { id: tcb.id, role: tcb.role } : null;
   }
 
@@ -169,7 +173,7 @@ export class CoosKernel implements CurrentTaskPort {
    * Execute a single task context synchronously (used by host-driven tests and bootstrap).
    */
   runAsTask<T>(id: TaskId, fn: () => T): T {
-    const tcb = this.tasks.get(id);
+    const tcb = this.tasks[id];
     assert.ok(tcb !== undefined, `Task not found: ${id}`);
     const prev = this.currentTaskId;
     const prevState = tcb.state;
@@ -179,7 +183,7 @@ export class CoosKernel implements CurrentTaskPort {
       return fn();
     } finally {
       this.currentTaskId = prev;
-      if (this.tasks.has(id) && tcb.state === "running") {
+      if (this.tasks[id] !== undefined && tcb.state === "running") {
         tcb.state = prevState === "terminated" ? "terminated" : "ready";
       }
     }
@@ -194,13 +198,13 @@ export class CoosKernel implements CurrentTaskPort {
   cspSend<T>(channel: ChannelId, payload: T): ChannelAction {
     const senderId = this.currentTaskId;
     assert.ok(senderId !== null, "cspSend requires an active task");
-    const sender = this.tasks.get(senderId);
+    const sender = this.tasks[senderId];
     assert.ok(sender !== undefined, "Active sender missing from task table");
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
 
     if (slot.direction === "recv" && slot.waiter !== null) {
-      const receiver = this.tasks.get(slot.waiter);
+      const receiver = this.tasks[slot.waiter];
       assert.ok(receiver !== undefined, "Waiting receiver missing");
       slot.waiter = null;
       slot.direction = "none";
@@ -233,7 +237,7 @@ export class CoosKernel implements CurrentTaskPort {
   cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined } {
     const recvId = this.currentTaskId;
     assert.ok(recvId !== null, "cspRecv requires an active task");
-    const receiver = this.tasks.get(recvId);
+    const receiver = this.tasks[recvId];
     assert.ok(receiver !== undefined, "Active receiver missing from task table");
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
@@ -246,7 +250,7 @@ export class CoosKernel implements CurrentTaskPort {
     }
 
     if (slot.direction === "send" && slot.waiter !== null) {
-      const sender = this.tasks.get(slot.waiter);
+      const sender = this.tasks[slot.waiter];
       assert.ok(sender !== undefined, "Waiting sender missing");
       const delivered = slot.payload as T;
       slot.waiter = null;
@@ -318,7 +322,7 @@ export class CoosKernel implements CurrentTaskPort {
     while (!this.readyQueue.isEmpty) {
       const id = this.readyQueue.pop();
       if (id === undefined) break;
-      const tcb = this.tasks.get(id);
+      const tcb = this.tasks[id];
       if (!tcb || tcb.state !== "ready") {
         continue;
       }
@@ -330,7 +334,7 @@ export class CoosKernel implements CurrentTaskPort {
       } finally {
         this.currentTaskId = null;
       }
-      if (!this.tasks.has(id)) {
+      if (this.tasks[id] === undefined) {
         return true;
       }
       if (outcome === "done") {

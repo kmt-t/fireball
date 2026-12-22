@@ -49,11 +49,16 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const coos = new CoosKernel(config, printk);
   const memory = new RuntimeMemory(config);
   const ipc = new IpcRouter(config, coos, memory);
-  const hal = new StdioHalResolver();
-  const hostCalls = new HostCallBridge();
+  const hal = new StdioHalResolver(
+    config.maxHalBuffers,
+    config.halBufferSize,
+    config.maxHalPollables,
+    config.maxHalInterfaces,
+  );
+  const hostCalls = new HostCallBridge(config.maxHostCalls);
   registerWasiPreview1(hostCalls, hal);
 
-  const profiler = new GuestProfiler();
+  const profiler = new GuestProfiler(config.maxProfilerEntries);
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;
   let dbg: Debugger | null = null;

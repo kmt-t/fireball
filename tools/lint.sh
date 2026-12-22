@@ -17,7 +17,7 @@ Usage:
   ./tools/lint.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Target group: cpp, python, concepts, formal, pysim, ts, sh, all (default: all).
+  -g, --group <name> Target group: cpp, python, concepts, formal, ts, sh, all (default: all).
   -h, --help         Show this help message.
 EOF
     exit 0
@@ -88,11 +88,15 @@ if [[ "$GRP" == "all" || "$GRP" == "ts" ]]; then
         if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "=== TypeScript (tools/spec-integrator) ==="
             npm --prefix tools/spec-integrator run typecheck || FAILED=1
+            if [[ -f "experiments/tssim/package.json" ]]; then
+                echo "=== TypeScript (experiments/tssim) ==="
+                npm --prefix experiments/tssim run typecheck || FAILED=1
+            fi
         fi
         TS_SKILL_TARGETS=()
         if [[ ${#FILES[@]} -gt 0 ]]; then
             for f in "${FILES[@]}"; do
-                [[ "$f" == *.ts && "$f" != tools/spec-integrator/* && -f "$f" ]] && TS_SKILL_TARGETS+=("$f")
+                [[ "$f" == *.ts && "$f" != tools/spec-integrator/* && "$f" != experiments/tssim/* && -f "$f" ]] && TS_SKILL_TARGETS+=("$f")
             done
         else
             while IFS= read -r f; do TS_SKILL_TARGETS+=("$f"); done < <(find .agents/skills -type f -name "*.ts" 2>/dev/null | sort)
@@ -123,7 +127,7 @@ if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
             esac
         done
     else
-        for d in inc src experiments/pysim/native experiments/pysim/tier2_runtime/abi; do
+        for d in inc src; do
             [[ -d "$d" ]] && LIZARD_TARGETS+=("$d")
         done
     fi
@@ -134,7 +138,7 @@ if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
 fi
 
 # 4. Python lint (ruff)
-if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" == "formal" || "$GRP" == "pysim" ]]; then
+if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" == "formal" ]]; then
     RUFF_TARGETS=()
     if [[ ${#FILES[@]} -gt 0 ]]; then
         for f in "${FILES[@]}"; do
@@ -146,9 +150,6 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" ==
         fi
         if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
             while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/model_checking/models -type f -name "*_model.py" 2>/dev/null | sort)
-        fi
-        if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "pysim" ]]; then
-            while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/pysim -type f -name "*.py" 2>/dev/null | sort)
         fi
     fi
     if [[ ${#RUFF_TARGETS[@]} -gt 0 ]]; then

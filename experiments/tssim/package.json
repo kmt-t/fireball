@@ -1,0 +1,14 @@
+{
+  "name": "fireball-tssim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Clean-architecture TypeScript Fireball Hypervisor simulator with native wasm32 JIT evaluation",
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "typecheck": "../../tools/spec-integrator/node_modules/.bin/tsc -p tsconfig.json --typeRoots ../../tools/spec-integrator/node_modules/@types"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

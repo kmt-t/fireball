@@ -41,14 +41,13 @@ You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and ve
   ```bash
   uv sync
   ```
-  The Python root project has no runtime dependencies. `uv sync` selects the aggregate `dev` group, which includes shared tooling, shared QA framework dependencies, QA-only test oracles, and benchmark-only tools. `qa-shared` contains pytest, pytest-cov, and Hypothesis; `qa-private` contains the Wasmtime oracle. These groups are absent from the Python project's runtime dependency metadata. `experiments/pysim/qa/shared/` holds test support shared across suites, while `experiments/pysim/qa/private/` holds QA-only adapters and suite-specific doubles. WASI-SDK and WABT are external workload tools prepared separately.
-  To install the verification and test environment without benchmark tools, use `uv sync --no-default-groups --group shared --group qa-shared --group qa-private`.
+  The Python root project has no runtime dependencies. `uv sync` selects the development tooling (`pymodelchecking`, `ruff`, `lizard`, etc.) defined in [pyproject.toml](pyproject.toml).
 
   Key modules include:
   - **Document Verification Engine (`tools/spec-integrator`)**: TypeScript CLI on Node.js (`marked`, `mermaid`, `jsdom`, `yaml`, built-in `node:sqlite` and `fetch`).
+  - **TypeScript Reference Simulator (`experiments/tssim`)**: Clean-architecture Node.js/TS simulator with zero runtime dependencies and native `wasm32` JIT execution.
   - **Formal Model Checking**: `pyModelChecking` (run via `experiments/model_checking/runner.py` from `tools/check-src.sh`).
-  - **QA-only WASM oracle (`qa-private`)**: `wasmtime` is used for differential tests; the product runtime does not depend on it.
-  - **Testing, Formatting, Complexity & Static Typing**: `pytest`, `pytest-cov`, `ruff`, `lizard`, and `pyright`. Pyright is the static type checker used by CI for the pilot set of product-tier modules; it is separate from the Python runtime.
+  - **Testing, Formatting & Complexity**: `ruff` and `lizard`.
 
 ### 2. Verification & Quality Gates
 Fireball enforces an automated verification pipeline via `tools/check-doc.sh` (`spec-integrator`, 8 document gates including Mermaid syntax) and `tools/check-src.sh` (verification matrix, formal models, `lizard`, `ruff`, source size, dead paths) (see `tools/README.md`):
@@ -85,13 +84,11 @@ cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-clang.cmake -DTARGET_CPU=cortex-
 ninja
 ```
 
-### 3. Python Reference Simulator (`experiments/pysim/`)
+### 3. TypeScript Reference Simulator (`experiments/tssim/`)
 ```bash
-# Run all 12 end-to-end integration scenarios
-uv run --offline --no-sync python experiments/pysim/qa/scenarios/run_all.py
-
-# Run 3D AO-Bench (Ambient Occlusion) benchmark
-uv run --offline --no-sync python experiments/pysim/benchmarks/aobench/aobench.py
+# Typecheck and run all unit, architecture, wasm32 JIT, and scenario tests
+npm --prefix experiments/tssim run typecheck
+npm --prefix experiments/tssim test
 ```
 
 ## Documentation and Development Process

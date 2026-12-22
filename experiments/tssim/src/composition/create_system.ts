@@ -1,0 +1,90 @@
+import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from "../tier1_core/config.ts";
+import { CoosKernel } from "../tier1_core/coos.ts";
+import { IpcRouter } from "../tier1_interface/ipc.ts";
+import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
+import { RuntimeMemory } from "../tier2_runtime/memory.ts";
+import { NOOP_EXECUTION_PLUGIN, type ExecutionPlugin } from "../tier2_runtime/plugin.ts";
+import { HostCallBridge } from "../tier2_runtime/syscall.ts";
+import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
+import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
+import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
+import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
+import { registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
+import { Debugger } from "../tier3_plugins/debugger.ts";
+import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_plugin.ts";
+import { GuestProfiler } from "../tier3_plugins/profiler.ts";
+
+/**
+ * Composition Root — the ONLY module allowed to import concrete classes across all Tiers.
+ * Enforces {DebuggerInterpreterComposition}: "debug" mode statically excludes JIT.
+ */
+export type RuntimeMode = "interpreter" | "jit" | "debug";
+
+export interface CreateSystemOptions {
+  readonly mode?: RuntimeMode;
+  readonly config?: Partial<SystemConfig>;
+  readonly measureInstructions?: boolean;
+}
+
+export interface SystemHandle {
+  readonly config: SystemConfig;
+  readonly printk: BufferedPrintkSink;
+  readonly coos: CoosKernel;
+  readonly memory: RuntimeMemory;
+  readonly ipc: IpcRouter;
+  readonly hal: StdioHalResolver;
+  readonly hostCalls: HostCallBridge;
+  readonly profiler: GuestProfiler;
+  readonly vsoc: VsocRuntime;
+  readonly jit: Wasm32JitPlugin | null;
+  readonly debugger: Debugger | null;
+  readonly debuggerStream: InMemoryDebuggerStream | null;
+}
+
+export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
+  const mode = options.mode ?? "interpreter";
+  const config: SystemConfig = { ...DEFAULT_SYSTEM_CONFIG, ...options.config };
+  const printk = new BufferedPrintkSink();
+  const coos = new CoosKernel(config, printk);
+  const memory = new RuntimeMemory(config);
+  const ipc = new IpcRouter(config, coos, memory);
+  const hal = new StdioHalResolver();
+  const hostCalls = new HostCallBridge();
+  registerWasiPreview1(hostCalls, hal);
+
+  const profiler = new GuestProfiler();
+  let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
+  let jit: Wasm32JitPlugin | null = null;
+  let dbg: Debugger | null = null;
+  let dbgStream: InMemoryDebuggerStream | null = null;
+
+  if (mode === "jit") {
+    jit = new Wasm32JitPlugin(config, { measureInstructions: options.measureInstructions });
+    plugin = jit;
+  } else if (mode === "debug") {
+    dbgStream = new InMemoryDebuggerStream();
+    dbg = new Debugger(config, dbgStream);
+    plugin = dbg;
+  }
+
+  const interpreter = new WasmInterpreter(config, hostCalls, profiler, plugin);
+  const vsoc = new VsocRuntime(config, interpreter, profiler);
+  if (dbg) {
+    dbg.attachRuntime(vsoc);
+  }
+
+  return {
+    config,
+    printk,
+    coos,
+    memory,
+    ipc,
+    hal,
+    hostCalls,
+    profiler,
+    vsoc,
+    jit,
+    debugger: dbg,
+    debuggerStream: dbgStream,
+  };
+}

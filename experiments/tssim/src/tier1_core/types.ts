@@ -1,0 +1,66 @@
+/**
+ * Tier 1 Core shared primitives aligned with docs/components/tier1_core/wit/coos_system_contract.wit
+ * and docs/components/tier3_platform/wit/fireball_hal_contract.wit.
+ */
+
+export type TaskId = number;
+export type ChannelId = number;
+export type RuntimeId = number;
+
+export type Result<T, E> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: E };
+
+export function ok<T>(value: T): Result<T, never> {
+  return { ok: true, value };
+}
+
+export function err<E>(error: E): Result<never, E> {
+  return { ok: false, error };
+}
+
+export type RecoveryStrategy = "ignore" | "retry" | "restart" | "panic";
+
+export type SchedulerError =
+  | "task_capacity_exceeded"
+  | "duplicate_task"
+  | "task_not_found";
+
+export type WaitDirection = "none" | "send" | "recv";
+
+export type ChannelAction = "block" | "direct_switch" | "yield_to_scheduler";
+
+export interface InterruptEvent {
+  readonly vectorId: number;
+  readonly sourceId: number;
+  readonly causeCode: number;
+  readonly payload0: number;
+  readonly payload1: number;
+}
+
+export type SecurityRole =
+  | "runtime"
+  | "core_service"
+  | "hal_uart"
+  | "hal_stdout"
+  | "hal_gpio"
+  | "hal_timer"
+  | "hal_i2c"
+  | "hal_spi"
+  | "debugger";
+
+export type TaskState = "ready" | "running" | "blocked_send" | "blocked_recv" | "terminated";
+
+export interface CurrentTaskInfo {
+  readonly id: TaskId;
+  readonly role: SecurityRole;
+}
+
+export function fnv1a32(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}

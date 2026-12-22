@@ -8,7 +8,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 GROUP="all"
-OPTIMIZED=0
 FILES=()
 
 usage() {
@@ -19,9 +18,8 @@ Usage:
   ./tools/check-src.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Source group to verify: cpp, python, concepts, formal, pysim, ts, sh, all (default: all).
+  -g, --group <name> Source group to verify: cpp, python, concepts, formal, ts, sh, all (default: all).
   -c, --config <path> Ignored legacy option kept for compatibility.
-  --optimized         Compare valid PySIM/QA behavior under Python 0, -O, and -OO.
   -h, --help          Show this help message.
 EOF
     exit 0
@@ -31,7 +29,6 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -g|--group)  GROUP="$2"; shift 2 ;;
         -c|--config) shift 2 ;;
-        --optimized) OPTIMIZED=1; shift ;;
         -h|--help)   usage ;;
         *) FILES+=("$1"); shift ;;
     esac
@@ -57,11 +54,6 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
         echo "[ERROR] Python environment for model_checking not found." >&2
         FAILED=1
     fi
-fi
-
-if [[ $OPTIMIZED -eq 1 ]]; then
-    echo "=== PySIM optimized comparison ==="
-    .venv/bin/python experiments/pysim/qa/run_all.py --optimized || FAILED=1
 fi
 
 exit "$FAILED"

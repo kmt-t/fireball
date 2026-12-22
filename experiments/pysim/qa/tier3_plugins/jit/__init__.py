@@ -1,1 +1,0 @@
-"""JIT component tests."""

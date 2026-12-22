@@ -13,10 +13,10 @@ on:
         default: false
 
 jobs:
-  pysim:
-    name: Source, Build, Tests & Benchmarks (Linux)
+  verify:
+    name: Source, Build, Formal & TS Simulator (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,42 +40,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang llvm lld cmake ninja-build
           chmod +x tools/*.sh
-      - name: Install the Core suite's pinned WABT
+      - name: Build CMake executable
         run: |
-          curl --fail --location --retry 3 https://github.com/WebAssembly/wabt/releases/download/1.0.36/wabt-1.0.36-ubuntu-20.04.tar.gz -o "$RUNNER_TEMP/wabt.tar.gz"
-          echo '4aa0929db06c2376cc76f6d9e920dbde2ea6f1fd55bbaed6cd65167e9e39ecd3  '"$RUNNER_TEMP/wabt.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/wabt.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/wabt-1.0.36/bin" >> "$GITHUB_PATH"
-          test "$("$RUNNER_TEMP/wabt-1.0.36/bin/wast2json" --version)" = '1.0.36'
-      - name: Build native extensions and CMake executable
-        run: |
-          bash experiments/pysim/native/tier1_core/printk/build_native.sh
-          bash experiments/pysim/native/tier2_runtime/interpreter/build_native.sh
-          bash experiments/pysim/native/tier3_plugins/jit/build_native.sh
-          bash experiments/pysim/native/tier2_runtime/interpreter/build_native.sh --qa
-          bash experiments/pysim/native/tier3_plugins/jit/build_native.sh --qa
           cmake -S . -B build/ci -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFIREBALL_BUILD_UVWASI=ON
           cmake --build build/ci --target fireball uvwasi
           build/ci/fireball
-      - name: Run all source gates, concepts, formal models and component unit tests
+      - name: Run lint, complexity, and formal model checks
         run: ./tools/check-src.sh -g all
-      - name: Check all product Python types
-        run: .venv/bin/pyright --project pyrightconfig.json
-      - name: Run full integrations and scenarios
-        run: .venv/bin/python experiments/pysim/qa/integration/run_all.py
-      - name: Compare valid behavior in normal and optimized child processes
-        run: .venv/bin/python experiments/pysim/qa/run_all.py --optimized
-      - name: Run benchmark correctness and reporting
-        run: |
-          .venv/bin/python experiments/pysim/benchmarks/run_all.py
-          .venv/bin/python experiments/pysim/benchmarks/profile/bench_vtune_workload.py --scale 0.02 --log-dir reports/ci-profile
-      - name: Test the verification tooling
-        env:
-          COVERAGE_PROCESS_START: ""
-          PYTHONPATH: ""
-        run: |
-          npm --prefix tools/spec-integrator run typecheck
-          npm --prefix tools/spec-integrator test
+      - name: Run TypeScript simulator tests
+        run: npm --prefix experiments/tssim test
+      - name: Test spec-integrator CLI
+        run: npm --prefix tools/spec-integrator test
 
   lint:
     name: Document Gates & Audit Evidence
@@ -87,13 +62,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          python-version: '3.13'
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -101,7 +69,6 @@ jobs:
           cache-dependency-path: tools/spec-integrator/package-lock.json
       - name: Install document verification dependencies
         run: |
-          uv sync --locked
           npm ci --prefix tools/spec-integrator
           chmod +x tools/*.sh
       - name: Restore evidence for exactly this document and verifier state
@@ -109,7 +76,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .spec-integrator/doc_cache.db
-          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.ts', 'tools/spec-integrator/package.json', 'tools/spec-integrator/package-lock.json', 'tools/spec-integrator/prompts/**', 'pyproject.toml', 'uv.lock', 'tools/*.sh') }}
+          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.ts', 'tools/spec-integrator/package.json', 'tools/spec-integrator/package-lock.json', 'tools/spec-integrator/prompts/**', 'tools/*.sh') }}
       - name: Run explicitly requested cloud LLM audit
         if: github.event_name == 'workflow_dispatch' && inputs.run_llm_audit
         env:

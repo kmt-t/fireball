@@ -1,0 +1,284 @@
+import type { SystemConfig } from "../tier1_core/config.ts";
+import type {
+  ExecutionPlugin,
+  ExecutionPluginState,
+  PluginAction,
+} from "../tier2_runtime/plugin.ts";
+import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
+
+/**
+ * Tier 3 Debugger plugin implementing docs/specs/gdb_rsp_protocol.md
+ * and docs/components/tier3_plugins/debugger.md:
+ * - GOTCHA-DBG-02: Interpreter-only composition (no JIT cache ownership).
+ * - GOTCHA-DBG-03: Strict 2-hex modulo-256 checksum check before ACK/dispatch.
+ * - GOTCHA-DBG-04: Fragmented frame assembly across multiple recv calls.
+ * - 20 virtual 32-bit LE registers (0: pc, 1: sp, 2: fp=0, 3: tos, 4..19: local0..15).
+ */
+export interface DebuggerSink {
+  readChunk(): string | null;
+  write(data: string): void;
+}
+
+export function computeRspChecksum(payload: string): string {
+  let sum = 0;
+  for (let i = 0; i < payload.length; i += 1) {
+    sum = (sum + payload.charCodeAt(i)) & 0xff;
+  }
+  return sum.toString(16).padStart(2, "0");
+}
+
+export function formatRspPacket(payload: string): string {
+  return `$${payload}#${computeRspChecksum(payload)}`;
+}
+
+function u32ToLeHex(val: number): string {
+  const u = val >>> 0;
+  const b0 = (u & 0xff).toString(16).padStart(2, "0");
+  const b1 = ((u >>> 8) & 0xff).toString(16).padStart(2, "0");
+  const b2 = ((u >>> 16) & 0xff).toString(16).padStart(2, "0");
+  const b3 = ((u >>> 24) & 0xff).toString(16).padStart(2, "0");
+  return b0 + b1 + b2 + b3;
+}
+
+function leHexToU32(hex: string): number | null {
+  if (!/^[0-9a-fA-F]{8}$/.test(hex)) return null;
+  const b0 = Number.parseInt(hex.slice(0, 2), 16);
+  const b1 = Number.parseInt(hex.slice(2, 4), 16);
+  const b2 = Number.parseInt(hex.slice(4, 6), 16);
+  const b3 = Number.parseInt(hex.slice(6, 8), 16);
+  return ((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0);
+}
+
+export class RspFrameAssembler {
+  private buffer = "";
+
+  feed(chunk: string): { readonly kind: "valid"; readonly payload: string } | { readonly kind: "bad_checksum" } | null {
+    this.buffer += chunk;
+    const start = this.buffer.indexOf("$");
+    if (start === -1) {
+      this.buffer = "";
+      return null;
+    }
+    if (start > 0) {
+      this.buffer = this.buffer.slice(start);
+    }
+    const hash = this.buffer.indexOf("#", 1);
+    if (hash === -1 || this.buffer.length < hash + 3) {
+      return null;
+    }
+    const payload = this.buffer.slice(1, hash);
+    const recvSum = this.buffer.slice(hash + 1, hash + 3).toLowerCase();
+    this.buffer = this.buffer.slice(hash + 3);
+    if (!/^[0-9a-f]{2}$/.test(recvSum) || recvSum !== computeRspChecksum(payload)) {
+      return { kind: "bad_checksum" };
+    }
+    return { kind: "valid", payload };
+  }
+}
+
+export class Debugger implements ExecutionPlugin {
+  private readonly config: SystemConfig;
+  private readonly sink: DebuggerSink;
+  private readonly assembler = new RspFrameAssembler();
+  private readonly breakpoints = new Set<number>();
+  private runtime: VsocRuntime | null = null;
+  private skipBreakpointOnce = false;
+  lastStopSignal = 5; // SIGTRAP
+
+  constructor(config: SystemConfig, sink: DebuggerSink) {
+    this.config = config;
+    this.sink = sink;
+  }
+
+  attachRuntime(runtime: VsocRuntime): void {
+    this.runtime = runtime;
+  }
+
+  addBreakpoint(pc: number): boolean {
+    if (!this.breakpoints.has(pc) && this.breakpoints.size >= this.config.maxBreakpoints) {
+      return false;
+    }
+    this.breakpoints.add(pc >>> 0);
+    return true;
+  }
+
+  removeBreakpoint(pc: number): boolean {
+    return this.breakpoints.delete(pc >>> 0);
+  }
+
+  beforeInstruction(state: ExecutionPluginState): PluginAction {
+    if (this.skipBreakpointOnce) {
+      this.skipBreakpointOnce = false;
+      return { kind: "continue" };
+    }
+    if (this.breakpoints.has(state.pc)) {
+      this.lastStopSignal = 5;
+      return { kind: "pause", reason: "breakpoint" };
+    }
+    return { kind: "continue" };
+  }
+
+  onLoopBackedge(): PluginAction {
+    return { kind: "continue" };
+  }
+
+  onTrap(): void {
+    this.lastStopSignal = 5;
+  }
+
+  /**
+   * Poll the injected DebuggerSink and process at most one framed RSP packet.
+   */
+  poll(): boolean {
+    const chunk = this.sink.readChunk();
+    if (chunk === null) return false;
+    const frame = this.assembler.feed(chunk);
+    if (frame === null) return false;
+    if (frame.kind === "bad_checksum") {
+      this.sink.write("-");
+      return true;
+    }
+    this.sink.write("+");
+    const response = this.dispatch(frame.payload);
+    if (response !== null) {
+      this.sink.write(formatRspPacket(response));
+    }
+    return true;
+  }
+
+  private readReg(regIdx: number): number | null {
+    const ctx = this.runtime?.currentExecContext;
+    if (!ctx || regIdx < 0 || regIdx >= 20) return null;
+    if (regIdx === 0) return ctx.pc >>> 0;
+    if (regIdx === 1) return ctx.stack.length >>> 0;
+    if (regIdx === 2) return 0; // fp is fixed to 0
+    if (regIdx === 3) {
+      if (ctx.stack.length === 0) return 0;
+      const top = ctx.stack[ctx.stack.length - 1]!;
+      return typeof top === "bigint" ? Number(BigInt.asUintN(32, top)) : top >>> 0;
+    }
+    const localIdx = regIdx - 4;
+    const v = ctx.locals[localIdx] ?? 0;
+    return typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : v >>> 0;
+  }
+
+  private writeReg(regIdx: number, val: number): boolean {
+    const ctx = this.runtime?.currentExecContext;
+    if (!ctx || regIdx < 0 || regIdx >= 20) return false;
+    if (regIdx === 0) {
+      ctx.pc = val >>> 0;
+      return true;
+    }
+    if (regIdx === 1) {
+      if (val > this.config.maxCallDepth * 16) return false;
+      while (ctx.stack.length < val) ctx.stack.push(0);
+      ctx.stack.length = val;
+      return true;
+    }
+    if (regIdx === 2) {
+      return val === 0; // fp write only allows 0
+    }
+    if (regIdx === 3) {
+      if (ctx.stack.length === 0) return val === 0;
+      ctx.stack[ctx.stack.length - 1] = val | 0;
+      return true;
+    }
+    const localIdx = regIdx - 4;
+    if (localIdx >= ctx.locals.length) return false;
+    ctx.locals[localIdx] = val | 0;
+    return true;
+  }
+
+  private dispatch(payload: string): string {
+    if (payload === "?") {
+      return `T${this.lastStopSignal.toString(16).padStart(2, "0")}thread:01;`;
+    }
+    if (payload.startsWith("qSupported")) {
+      return `PacketSize=${this.config.debugPacketSize}`;
+    }
+    if (payload === "g") {
+      let hex = "";
+      for (let i = 0; i < 20; i += 1) {
+        hex += u32ToLeHex(this.readReg(i) ?? 0);
+      }
+      return hex;
+    }
+    if (payload.startsWith("G")) {
+      const data = payload.slice(1);
+      if (data.length !== 20 * 8) return "E01";
+      for (let i = 0; i < 20; i += 1) {
+        const val = leHexToU32(data.slice(i * 8, i * 8 + 8));
+        if (val === null || !this.writeReg(i, val)) return "E01";
+      }
+      return "OK";
+    }
+    if (payload.startsWith("p")) {
+      const regIdx = Number.parseInt(payload.slice(1), 16);
+      const val = this.readReg(regIdx);
+      return val === null ? "E01" : u32ToLeHex(val);
+    }
+    if (payload.startsWith("P")) {
+      const eq = payload.indexOf("=");
+      if (eq === -1) return "E01";
+      const regIdx = Number.parseInt(payload.slice(1, eq), 16);
+      const val = leHexToU32(payload.slice(eq + 1));
+      if (val === null || !this.writeReg(regIdx, val)) return "E01";
+      return "OK";
+    }
+    if (payload.startsWith("m")) {
+      const mem = this.runtime?.currentMemory;
+      const parts = payload.slice(1).split(",");
+      if (!mem || parts.length !== 2) return "E01";
+      const addr = Number.parseInt(parts[0]!, 16);
+      const len = Number.parseInt(parts[1]!, 16);
+      const slice = mem.readSlice(addr, len);
+      if (!slice.ok) return "E01";
+      return [...slice.value].map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+    if (payload.startsWith("M")) {
+      const mem = this.runtime?.currentMemory;
+      const colon = payload.indexOf(":");
+      if (!mem || colon === -1) return "E01";
+      const parts = payload.slice(1, colon).split(",");
+      if (parts.length !== 2) return "E01";
+      const addr = Number.parseInt(parts[0]!, 16);
+      const len = Number.parseInt(parts[1]!, 16);
+      const hex = payload.slice(colon + 1);
+      if (hex.length !== len * 2 || !/^[0-9a-fA-F]*$/.test(hex)) return "E01";
+      const out = new Uint8Array(len);
+      for (let i = 0; i < len; i += 1) {
+        out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+      }
+      const wrote = mem.writeSlice(addr, out);
+      return wrote.ok ? "OK" : "E01";
+    }
+    if (payload.startsWith("Z0,")) {
+      const parts = payload.slice(3).split(",");
+      const addr = Number.parseInt(parts[0] ?? "", 16);
+      if (Number.isNaN(addr)) return "E01";
+      return this.addBreakpoint(addr) ? "OK" : "E01";
+    }
+    if (payload.startsWith("z0,")) {
+      const parts = payload.slice(3).split(",");
+      const addr = Number.parseInt(parts[0] ?? "", 16);
+      if (Number.isNaN(addr)) return "E01";
+      this.removeBreakpoint(addr);
+      return "OK";
+    }
+    if (payload === "s") {
+      if (!this.runtime) return "E01";
+      this.skipBreakpointOnce = true;
+      this.runtime.stepInstruction();
+      this.lastStopSignal = 5;
+      return "T05thread:01;";
+    }
+    if (payload === "c") {
+      if (!this.runtime) return "E01";
+      this.skipBreakpointOnce = true;
+      this.runtime.resume();
+      this.lastStopSignal = 5;
+      return "T05thread:01;";
+    }
+    return "";
+  }
+}

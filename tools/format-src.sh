@@ -69,13 +69,6 @@ else
             done < <(find experiments/model_checking/models -type f -name "*_model.py" | sort)
         fi
     fi
-    if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "pysim" ]]; then
-        if [[ -d "experiments/pysim" ]]; then
-            while IFS= read -r f; do
-                PY_FILES+=("$f")
-            done < <(find experiments/pysim -type f -name "*.py" | sort)
-        fi
-    fi
 fi
 
 if [[ ${#PY_FILES[@]} -gt 0 ]]; then

@@ -109,7 +109,7 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   const nonJitStaticBytes =
     cfg.operandStackWords * 4 +
     cfg.localStackWords * 4 +
-    160 + // execution_context (x64 upper bound)
+    160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
     cfg.maxCallDepth * 48 + 8 + // call_stack
     cfg.maxHalBuffers * cfg.halBufferSize +
     cfg.hostHeapBytes +

@@ -11,7 +11,7 @@ import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
 import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
 import { registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
 import { Debugger } from "../tier3_plugins/debugger.ts";
-import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_plugin.ts";
+import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_runtime.ts";
 import { GuestProfiler } from "../tier3_plugins/profiler.ts";
 
 /**

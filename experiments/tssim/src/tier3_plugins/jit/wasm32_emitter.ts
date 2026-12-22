@@ -5,16 +5,16 @@ import { FC_SUBOP, OP, type ValType } from "../../tier2_runtime/wasm/opcodes.ts"
  * Compact WebAssembly 1.0 (+0xFC subset) binary emitter used by both the
  * wasm32 JIT compiler and deterministic unit/scenario tests.
  */
-function encodeString(s: string): number[] {
+export function encodeString(s: string): number[] {
   const utf8 = new TextEncoder().encode(s);
   return [...encodeU32Leb128(utf8.length), ...utf8];
 }
 
-function encodeSection(id: number, payload: number[]): number[] {
+export function encodeSection(id: number, payload: number[]): number[] {
   return [id, ...encodeU32Leb128(payload.length), ...payload];
 }
 
-function encodeVec(items: number[][]): number[] {
+export function encodeVec(items: number[][]): number[] {
   const out = encodeU32Leb128(items.length);
   for (const item of items) out.push(...item);
   return out;

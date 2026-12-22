@@ -11,11 +11,11 @@
 
 JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列をネイティブ機械語へ変換する Tier 3 コンポーネントである。
 
-- **ビルド時ステンシル生成（`{JIT_AssemblyStencilCodegen}`）**: <!-- definition: {JIT_AssemblyStencilCodegen} --> x64 の操作・共通 trace 入口・共通 chain dispatcher を PIC アセンブリで定義し、ビルド時に `.text` の機械語バイト列と symbol・分岐メタデータを C++ 配列へ抽出する。
-- **実行時トレース合成**: C++ コンパイラが WASM 命令をデコードして操作ステンシルを選び、成功接続スロットを後続ステンシル本体で置き換えて、命令間の分岐やエピローグがない flat な trace body へ連結する。
+- **ビルド時ステンシル生成（`{JIT_AssemblyStencilCodegen}`）**: <!-- definition: {JIT_AssemblyStencilCodegen} --> ターゲット命令セットの操作・共通 trace 入口・共通 chain dispatcher を PIC アセンブリで定義し、ビルド時に機械語バイト列と symbol・分岐メタデータを配列へ抽出する。
+- **実行時トレース合成**: コンパイラが WASM 命令をデコードして操作ステンシルを選び、成功接続スロットを後続ステンシル本体で置き換えて、命令間の分岐やエピローグがない flat な trace body へ連結する。
 - **即値・ローカル・定数プール**: 数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
 - **Tier 2 境界の維持**: WASM 値は共有オペランドスタックに保持し、直接ステンシルを持たない有効 opcode は Runtime API ステンシルへ lower する。不正命令は Loader が拒否し、Tier 2 に JIT 専用 API を追加しない。
-- **対象アーキテクチャ**: 現行実装は x64（SysV AMD64 / Windows x64）を対象とし、ARMv8-M の実装と資源予算は TBD とする。
+- **対象アーキテクチャ**: 本書はターゲット非依存の論理契約を定める。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理命令列・ABI・保護方式・資源予算はすべて TBD とする。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
@@ -36,10 +36,10 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 | 構成要素 | 役割と配置 | 正本・補足 |
 | :--- | :--- | :--- |
 | **トレースコンパイラ (`trace_compiler.cxx`)** | 適格な基本ブロックをデコードし、ステンシル本体と定数プールを固定長出力バッファへ合成する。 | 単体入力と状態検査は QA 専用ライブラリで扱う。 |
-| **操作ステンシル (`lir/x64/operations.S`)** | 算術、ローカル操作、Runtime API 呼出しを PIC アセンブリで定義する。 | ビルド時に raw binary と再配置メタデータへ変換する。 |
-| **共通コード領域 (`lir/x64/common.S`)** | 共通 trace 入口と共通 chain dispatcher、および Runtime API 関数テーブルへの借用ポインタを配置する。 | サイズとオフセットは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。 |
-| **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く 24 バイトヘッダ（x64）。body は `+0x18` から開始する。 | 詳細レイアウトは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
-| **境界メタデータ (`jit_trace_boundary_metadata`)** | 未接続 chain 終端から Interpreter へ復帰する際に渡す 24 バイト構造体。 | `next_block`、終了命令位置、`interpreter_rel_bytes`、`block_index`（u16）、`source_block_index`（u16）、`frame_depth`（u8）、`interpreter_terminator_pending`（u8）を保持する。 |
+| **操作ステンシル** | 算術、ローカル操作、Runtime API 呼出しをターゲット別 PIC アセンブリで定義する。 | ビルド時に raw binary と再配置メタデータへ変換する（ARMv8-M 物理定義は TBD）。 |
+| **共通コード領域** | 共通 trace 入口と共通 chain dispatcher、および Runtime API 関数テーブルへの借用ポインタを配置する。 | サイズとオフセットは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。 |
+| **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く固定長ヘッダ。物理サイズと body 開始位置は対象構成で確定する（TBD）。 | 論理フィールドは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
+| **境界メタデータ (`jit_trace_boundary_metadata`)** | 未接続 chain 終端から Interpreter へ復帰する際に渡す構造体。物理サイズは TBD。 | `next_block`、終了命令位置、`interpreter_rel_bytes`、`block_index`（u16）、`source_block_index`（u16）、`frame_depth`（u8）、`interpreter_terminator_pending`（u8）を保持する。 |
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -47,7 +47,7 @@ flowchart TD
     subgraph JIT_Compiler_Core
         Pipeline[jit_pipeline]
         Engine[Native Stencil Linker]
-        NativeCompiler[C++ x64 Trace Compiler]
+        NativeCompiler[Trace Compiler]
     end
 
     subgraph Runtime_Interface
@@ -73,11 +73,11 @@ flowchart TD
 | 命令分類 | lower 方針 | 継続・終了動作 |
 | :--- | :--- | :--- |
 | **構文デリミタ**（`block`, `loop`, `else`, `end`） | 機械語を生成しない（0 バイト）。 | Loader の静的メタデータで解決する。 |
-| **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として `common.S` で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
+| **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `br` 位置で CPS exit する。 |
 | **関数呼出し**（`call`, `call_indirect`） | 最後の operation として出力し、直後を終端位置に記録する。 | 共通コード領域の借用テーブル経由で Tier 2 CPS ハンドラへ tail-call する（絶対アドレスを埋め込まない、chain しない）。 |
 | **直接ステンシル対象命令** | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
-| **ローカル操作**（`local.get/set/tee`） | Loader 確定のワードオフセットを命令へ直接書き込む。 | バイトオフセット `127` 以下は `disp8`（4B）、`128` 以上は `disp32`（7B）のステンシルを使う（`i64`/`f64` は 2 ワード）。 |
+| **ローカル操作**（`local.get/set/tee`） | Loader 確定のワードオフセットを命令へ直接書き込む。 | offset 別 variant や Runtime API を設けず、対象命令エンコーダがコンパクトな即値オフセットで埋め込む（`i64`/`f64` は 2 ワード、物理エンコード幅は ARMv8-M で TBD）。 |
 | **`nop`** | 何も出力しない。 | スタック・ローカル・命令数を増やさず次命令へ進む。 |
 | **その他の有効 opcode** | `runtime_api` ステンシルと定数プールレコードへ lower する。 | 通常継続なら次のステンシルへ進み、trap または境界 exit なら共通 abort 出口へ分岐する。 |
 
@@ -87,7 +87,7 @@ flowchart TD
 <!-- traceability: {JIT_LazyChaining} {JIT_RegisterMapping} {ContextPointerRegister} {EnvironmentPointer} {PositionIndependentCode} -->
 
 - **共有スタック同期**: すべての WASM 値は共有オペランドスタックへ命令ごとに確定し、別の値キャッシュを持たない（`{ExecutionContext_Layout}`）。
-- **呼出し境界（`{GOTCHA-JITC-01}`）**: <!-- definition: {GOTCHA-JITC-01} --> Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 引数を使う。x64 アセンブリは SysV AMD64 / Windows x64 の引数レジスタに従い、ABI probe が型と構造体オフセットを照合する。
+- **呼出し境界（`{GOTCHA-JITC-01}`）**: <!-- definition: {GOTCHA-JITC-01} --> Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を使う。ターゲットアセンブリは対象 ABI の引数レジスタ規約に従い、ABI probe が型と構造体オフセットを照合する（ARMv8-M 物理規約は TBD）。
 - **Runtime API テーブル**: opcode から Runtime API ラッパーへの対応表と関数ポインタ表は Tier 3 JIT が所有し、trace にはテーブル添字のみを埋め込む。共通コード領域にはテーブルへの借用ポインタだけを置き、Tier 2 ハンドラ表を複製しない。
 - **スロット置換と局所分岐再配置（`{GOTCHA-JITC-05}`）**: <!-- definition: {GOTCHA-JITC-05} --> trace builder は各操作の成功 link slot を後続本体で置き換え、abort slot のみを trace 共通 abort 出口へ接続する。操作内の局所分岐は `.fb_branch_records` に基づき合成後の位置へ再配置し、各ステンシルは操作単位の `ret` やエピローグを持たない。
 
@@ -125,17 +125,17 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 <!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
 1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した WASM コードとメタデータを復号し、操作ステンシル（または Runtime API ステンシル）を固定出力バッファへ連結する。
-2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。x64 参照構成では領域初期化時に RWX を設定し、パッチごとに権限を切り替えない。
+2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
 3. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
 
 キャッシュ検索・ホットスポット検出・3面ローテーションの詳細は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。
 
 ```mermaid
 flowchart TD
-    Start(["HOT trace request"]) --> Scan["C++ x64 compiler scans WASM trace"]
+    Start(["HOT trace request"]) --> Scan["Trace compiler scans WASM trace"]
     Scan --> Supported{"Within instruction & byte limits?"}
     Supported -- "No" --> Fallback["Exclude candidate and release trackable bit"]
-    Supported -- "Yes" --> Emit["Emit x64 header, body, and constant pool"]
+    Supported -- "Yes" --> Emit["Emit trace header, body, and constant pool"]
     Emit --> Register["Runtime registers body and resolves chain targets"]
     Register --> Protect["Commit code to executable buffer"]
     Protect --> Ready(["Trace ready for C++ dispatcher"])
@@ -146,7 +146,7 @@ flowchart TD
 ```mermaid
 stateDiagram-v2
     state "Block record check and resident slot read" as Lookup
-    state "x64 trace body" as Trace
+    state "Native trace body" as Trace
     state "C++ Interpreter handler" as Handler
     state "Common-code chain dispatcher" as Chain
     state "Runtime boundary" as Boundary
@@ -170,7 +170,7 @@ sequenceDiagram
     autonumber
     participant R as RuntimeEngine
     participant I as Interpreter C++ dispatcher
-    participant T as x64 trace body
+    participant T as Native trace body
     participant D as Common-code chain dispatcher
     participant H as C++ Interpreter handler
     participant O as COOS
@@ -227,7 +227,7 @@ sequenceDiagram
 - **位置独立コード (PIC)**: プロセス絶対アドレスを命令列へ埋め込まず、任意のキャッシュバンクで再配置不要とする。
 - **キャッシュ容量検査**: 生成時にキャッシュ溢れを検査し、溢れた場合は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) のローテーションで領域を回収する。
 - **メモリ境界検査 (`{GOTCHA-JITC-04}`)**: <!-- definition: {GOTCHA-JITC-04} --> ゲストメモリアクセス命令は load/store 前にアクセス幅を含めて境界を検査し、範囲外は WASM trap へ変換する。アドレスのラップアラウンド継続は禁止し、拒否時はメモリと演算対象を変更しない。
-- **x64 コード領域保護**: 領域確保時に RWX を設定し、パッチ区間外の書込みを API 契約で拒否する。ARMv8-M の保護機構（W^X 等）は TBD とする。
+- **コード領域保護**: パッチ区間外の書込みを API 契約で拒否する。対象ターゲット（ARMv8-M）の物理保護機構（MPU / W^X 等）は TBD とする。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -236,7 +236,7 @@ sequenceDiagram
 ### 7.1 検証対象の不変条件
 <!-- traceability: {JIT_AssemblyStencilCodegen} {PositionIndependentCode} {MemoryBoundaryCheck} -->
 
-- **位置独立性 (PIC)**: x64 コードが任意のキャッシュバンクで再コンパイル不要で動作すること（`TEST-INT-40`, `TEST-JITC-40`）。
+- **位置独立性 (PIC)**: 生成コードが任意のキャッシュバンクで再コンパイル不要で動作すること（`TEST-INT-40`, `TEST-JITC-40`）。
 - **トレース境界状態**: 生存する WASM 値が共有オペランドスタックで引き継がれること（`TEST-INT-41`, `TEST-JITC-52`）。
 - **W^X 保護とキャッシュ・チェイン整合性**: パッチ区間外書込みを拒否し、抽象 W^X 不変性、Oldest 非標的チェイン、およびダングリングチェイン不在を保つこと（`w_xor_x_safety_proof`, `new_chains_never_target_oldest`, `no_dangling_chain`, `retired_cycle_target_has_no_resident_inbound_link`）。
 - **後方分岐・循環チェインとキャッシュ一貫性**: 循環ウォーク有限性、後方分岐しきい値での yield 到達、未成立分岐非計数、および SHM 剥奪時の古いトレース無効化を保つこと（`cyclic_chain_walk_is_finite`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `shared_memory_revoke_invalidates_stale_traces`, `resident_trace_duplicate_compile_suppression`）。

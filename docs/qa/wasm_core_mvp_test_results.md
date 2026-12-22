@@ -13,7 +13,7 @@
 内部の関数索引・所有権の契約はassertで確定し、テーブルはリンク後不変とする。
 
 固定Core Spec revisionとWABT版は下記の実行記録と同じである。
-ホストはLinux x86-64、CPython 3.13.15、Clang 21.1.8である。
+ホストは旧ホスト実行環境、CPython 3.13.15、Clang 21.1.8である。
 C++はO3・ThinLTO、assert有効の通常ビルドで検証した。
 
 | 対象 | 実測結果 |

@@ -234,7 +234,7 @@ evidenceの`implementation`は指定された実装ファイルの実在パス�
 
 - 契約だけの文書は、evidenceに`contract-only: true`を宣言する。製品契約のテスト仕様と、参照シミュレータの実行QAを別の証拠として扱う。
 - `system_config`は静的設定の正本であり、実行時アルゴリズムを持たない。設定の直接検査と抽象構成モデルを用いる。
-- `runtime_vsoc`、`jit_compiler`、`jit_runtime`は、現行x64実装を直接実行するテストと形式モデルを用いる。独立コンセプト層を`N/A`とする理由を各仕様に記述する。
+- `runtime_vsoc`、`jit_compiler`、`jit_runtime`は、参照実装の直接テストと形式モデルを用いる。独立コンセプト層を`N/A`とする理由を各仕様に記述する。
 - `runtime_observability`、`guest_profiler`、`libfireball`は、evidenceに指定した参照実装の検証範囲を限定する。参照実装の試験結果は、製品実装との一致や製品適合を主張しない。
 
 実装ファイルが存在するだけでは、コンセプト層の欠落を免除しない。

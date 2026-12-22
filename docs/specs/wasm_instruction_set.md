@@ -10,7 +10,7 @@
 `0xFC`のうち、飽和型浮動小数点→整数変換8命令と`memory.copy`/`memory.fill`だけを追加する。
 本仕様書は、これらの追加を含む命令意味論とインタープリタ動作を定義する。その他の`0xFC`サブオペコードは非対応とする。ARMv8-M向けJITの物理命令列・レジスタ・ABI・メモリ保護方式はTBDとし、本書で確定しない。
 
-x64で確認したInterpreter/JIT間の3論理引数契約と物理ABIは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。共有オペランドスタックを値の正本とし、TOS値を別途キャッシュしない。ARMv8-Mの論理引数の物理配置、callee-save規則、トレース境界同期はTBDとする。
+Interpreter/JIT間の3論理引数契約とABIの正本は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。共有オペランドスタックを値の正本とし、TOS値を別途キャッシュしない。ARMv8-Mの論理引数の物理配置、callee-save規則、トレース境界同期はTBDとする。
 構文論・型健全性・小ステップ操作的意味論の等価性から導出される形式主張と Lean 4 の証明義務は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とする。
 
 ---

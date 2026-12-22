@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import {
+  TRAP_DIV_ZERO,
+  TRAP_UNREACHABLE,
+} from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
-import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
   CARD_EXECUTED,
   CARD_HOT,
   CARD_UNEXECUTED,
+  CommonCodeRegion,
+  EXIT_SLOT,
   MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
-} from "../src/tier3_plugins/jit/code_cache.ts";
-import { CommonCodeRegion, EXIT_SLOT } from "../src/tier3_plugins/jit/common_code.ts";
-import { compileLoopTrace, instantiateCommonBoundTrace } from "../src/tier3_plugins/jit/jit_compiler.ts";
+} from "../src/tier3_plugins/jit/jit_cache.ts";
+import { compileLoopTrace, instantiateCommonBoundTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function buildSumLoopWasm(): Uint8Array {
@@ -102,7 +107,11 @@ test("wasm32 JIT matches Interpreter on scalar loop and reports static/dynamic i
   while (expected.kind === "yield") {
     expected = interp.vsoc.resume();
   }
-  const actual = jit.vsoc.callExport("sum", [100]);
+  let actual = jit.vsoc.callExport("sum", [100]);
+  assert.equal(actual.kind, "yield"); // {JIT_BackedgeYield} yields inside JIT loop at threshold 64!
+  while (actual.kind === "yield") {
+    actual = jit.vsoc.resume();
+  }
   assert.deepEqual(expected, { kind: "returned", values: [5050] });
   assert.deepEqual(actual, expected);
 
@@ -267,8 +276,15 @@ test("raw and rpn count delimiters identically so scalar loops match exactly", (
   assert.ok(raw.vsoc.load(wasm).ok);
   assert.ok(rpn.vsoc.load(wasm).ok);
 
-  assert.deepEqual(raw.vsoc.callExport("sum", [100]), { kind: "returned", values: [5050] });
-  assert.deepEqual(rpn.vsoc.callExport("sum", [100]), { kind: "returned", values: [5050] });
+  let rawRes = raw.vsoc.callExport("sum", [100]);
+  assert.equal(rawRes.kind, "yield");
+  while (rawRes.kind === "yield") rawRes = raw.vsoc.resume();
+  let rpnRes = rpn.vsoc.callExport("sum", [100]);
+  assert.equal(rpnRes.kind, "yield");
+  while (rpnRes.kind === "yield") rpnRes = rpn.vsoc.resume();
+
+  assert.deepEqual(rawRes, { kind: "returned", values: [5050] });
+  assert.deepEqual(rpnRes, { kind: "returned", values: [5050] });
   assert.equal(raw.jit!.stats.staticInstructionsTotal, rpn.jit!.stats.staticInstructionsTotal);
   assert.equal(raw.jit!.stats.dynamicInstructionsTotal, rpn.jit!.stats.dynamicInstructionsTotal);
 });
@@ -333,8 +349,9 @@ test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly 
   assert.deepEqual(jit.vsoc.callExport("two_loops", [4, 3]), { kind: "returned", values: [40] });
 });
 
-test("Wasm32JitPlugin permanently excludes compile failures and recycles slots within 0..0xfd", () => {
-  const wasm = emitWasmModule({
+test("Wasm32JitPlugin lowers global.get via Runtime API and excludes escaping-branch compile failures", () => {
+  // global.get now compiles cleanly via RUNTIME_API_STENCIL (no unsupported_opcode drop!)
+  const globalWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 7 }],
     functions: [
@@ -355,12 +372,41 @@ test("Wasm32JitPlugin permanently excludes compile failures and recycles slots w
   });
 
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
-  const loaded = jit.vsoc.load(wasm);
+  const loaded = jit.vsoc.load(globalWasm);
   assert.ok(loaded.ok);
-  const block = loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!;
   assert.deepEqual(jit.vsoc.callExport("with_global", [10]), { kind: "returned", values: [70] });
-  assert.equal(jit.jit!.stats.compileFailures, 1);
-  assert.equal(block.jitCacheReference, JIT_REF_UNOBSERVED);
+  assert.equal(jit.jit!.stats.compilations, 1);
+  assert.ok(jit.jit!.stats.apiCalls >= 1);
+
+  // Escaping branch fails compilation once and permanently resets block to 0xfe (UNOBSERVED)
+  const escapingWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "esc",
+        body: new CodeBuilder()
+          .block()
+          .loop()
+          .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .op(OP.I32_EQZ).brIf(1) // escapes enclosing loop into outer block
+          .br(0)
+          .end()
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const escJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  const escLoaded = escJit.vsoc.load(escapingWasm);
+  assert.ok(escLoaded.ok);
+  const loopBlock = escLoaded.value.blocks.find((b) => b.loopEndPc > 0)!;
+  assert.deepEqual(escJit.vsoc.callExport("esc", [5]), { kind: "returned", values: [15] });
+  assert.equal(escJit.jit!.stats.compileFailures, 1);
+  assert.equal(loopBlock.jitCacheReference, JIT_REF_UNOBSERVED);
 
   // Bounded descriptor slot reuse (descriptor_slots_never_overflow)
   const cache = new ThreeBankCodeCache(160, 4096);
@@ -369,4 +415,207 @@ test("Wasm32JitPlugin permanently excludes compile failures and recycles slots w
     assert.ok(entry.slotId >= 0 && entry.slotId < MAX_RESIDENT_SLOTS);
   }
   assert.equal(cache.hasDanglingChain(), false);
+});
+
+test("Runtime API abort contract traps div-by-zero and unreachable with exact trap code", () => {
+  const divWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "div_loop",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(2).i32Const(100).localGet(1).op(OP.I32_DIV_S).op(OP.I32_ADD).localSet(2)
+          .localGet(1).i32Const(1).op(OP.I32_SUB).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(2)
+          .bytes,
+      },
+    ],
+  });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(jit.vsoc.load(divWasm).ok);
+  const trapRes = jit.vsoc.callExport("div_loop", [5, 2]); // iter 3 divides by 0 inside compiled JIT trace!
+  assert.equal(trapRes.kind, "trap");
+  if (trapRes.kind === "trap") assert.equal(trapRes.trapCode, TRAP_DIV_ZERO);
+
+  const unreachWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "unreach_loop",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(0).i32Const(1).op(OP.I32_EQ)
+          .if_()
+          .op(OP.UNREACHABLE)
+          .end()
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .bytes,
+      },
+    ],
+  });
+  const uJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(uJit.vsoc.load(unreachWasm).ok);
+  const uTrap = uJit.vsoc.callExport("unreach_loop", [4]);
+  assert.equal(uTrap.kind, "trap");
+  if (uTrap.kind === "trap") assert.equal(uTrap.trapCode, TRAP_UNREACHABLE);
+});
+
+test("Stencil TraceBuilder enforces body limit and routes i32.popcnt through common runtimeApiTable", () => {
+  // TraceBuilder rejects output exceeding fixed FB_CONF_JIT_MAX_BODY_BYTES budget
+  const tiny = new TraceBuilder(2);
+  assert.equal(tiny.emitStencil(WASM32_STENCILS[OP.I32_ADD]!), true);
+  assert.equal(tiny.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, 1), false);
+  assert.equal(tiny.overflowed, true);
+
+  // i32.popcnt compiles via RUNTIME_API_STENCIL (env.api[0]), matching Interpreter
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "pop_loop",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).localGet(0).op(OP.I32_POPCNT).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const interp = createSystem({ mode: "interpreter" });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(interp.vsoc.load(wasm).ok);
+  const loaded = jit.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  const expected = interp.vsoc.callExport("pop_loop", [15]);
+  const actual = jit.vsoc.callExport("pop_loop", [15]);
+  assert.deepEqual(actual, expected);
+  assert.equal(jit.jit!.stats.compilations, 1);
+
+  const common = jit.jit!.commonCode!;
+  const compiled = compileLoopTrace(
+    loaded.value,
+    loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!,
+    0,
+    64,
+    1,
+    common,
+  );
+  assert.ok(compiled.ok);
+  assert.equal(compiled.value.usesRuntimeApi, true);
+  assert.ok(common.codeBytes <= 2048);
+});
+
+test("JIT fails closed on mid-trace call and non-i32 global with zero state corruption", () => {
+  const callWasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().localGet(0).i32Const(2).op(OP.I32_MUL).bytes },
+      {
+        typeIndex: 1,
+        locals: [VALTYPE_I32],
+        exportName: "loop_call",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).localGet(0).call(0).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const interp = createSystem({ mode: "interpreter" });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(interp.vsoc.load(callWasm).ok);
+  assert.ok(jit.vsoc.load(callWasm).ok);
+  assert.deepEqual(jit.vsoc.callExport("loop_call", [5]), interp.vsoc.callExport("loop_call", [5]));
+  assert.deepEqual(jit.vsoc.callExport("loop_call", [5]), { kind: "returned", values: [30] });
+  assert.equal(jit.jit!.stats.compileFailures, 1);
+
+  const i64GlobalWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+    globals: [{ valType: VALTYPE_I64, mutable: true, initValue: 10n }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I64],
+        exportName: "loop_g64",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).globalGet(0).op(OP.I64_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const gInterp = createSystem({ mode: "interpreter" });
+  const gJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(gInterp.vsoc.load(i64GlobalWasm).ok);
+  assert.ok(gJit.vsoc.load(i64GlobalWasm).ok);
+  assert.deepEqual(gJit.vsoc.callExport("loop_g64", [5]), gInterp.vsoc.callExport("loop_g64", [5]));
+  assert.deepEqual(gJit.vsoc.callExport("loop_g64", [5]), { kind: "returned", values: [50n] });
+  assert.equal(gJit.jit!.stats.compileFailures, 1);
+});
+
+test("RPN JIT folds identical-local algebraic ops and separates bodyBytes from module bytes", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "same_local",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(0).localGet(0).op(OP.I32_SUB)
+          .localGet(0).localGet(0).op(OP.I32_XOR)
+          .op(OP.I32_ADD)
+          .localGet(0).localGet(0).op(OP.I32_AND)
+          .localGet(0).localGet(0).op(OP.I32_OR)
+          .op(OP.I32_ADD)
+          .op(OP.I32_ADD)
+          .localGet(1).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const interp = createSystem({ mode: "interpreter" });
+  const raw = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: false });
+  const rpn = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: true });
+  assert.ok(interp.vsoc.load(wasm).ok);
+  assert.ok(raw.vsoc.load(wasm).ok);
+  assert.ok(rpn.vsoc.load(wasm).ok);
+
+  assert.deepEqual(rpn.vsoc.callExport("same_local", [10]), { kind: "returned", values: [110] });
+  assert.deepEqual(raw.vsoc.callExport("same_local", [10]), { kind: "returned", values: [110] });
+  assert.deepEqual(interp.vsoc.callExport("same_local", [10]), { kind: "returned", values: [110] });
+  assert.ok(rpn.jit!.stats.staticInstructionsTotal < raw.jit!.stats.staticInstructionsTotal);
+  assert.ok(rpn.jit!.stats.bodyBytesTotal < raw.jit!.stats.bodyBytesTotal);
+  assert.ok(rpn.jit!.stats.bodyBytesTotal < rpn.jit!.stats.codeBytesTotal);
 });

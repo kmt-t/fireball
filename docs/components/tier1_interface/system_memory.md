@@ -209,7 +209,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 | シグネチャ | `acquire-jit-cache() -> result<jit-cache-region, memory-error>`<br>(C++マッピング: `fireball::co_mem::acquire_jit_cache`) |
 | 戻り値 | 成功時は `jit-cache-region`（固定長 `FB_CONF_JIT_CACHE_SIZE`、物理ページ数 `FB_CONF_JIT_CACHE_SIZE / FB_CONF_JIT_CACHE_PAGE_SIZE` の実行可能メモリ領域ハンドル） |
 | 事前条件 | システム起動時に1度のみ呼び出される（動的な複数リージョン確保は想定しない） |
-| 補足 | x64参照構成の初期RWX設定は `jit_runtime.md` を正本とする。ARMv8-Mの保護属性と切替方式は Tier 2 の実装詳細（`runtime_memory.md`）で決定する。 |
+| 補足 | 実行可能領域の保護属性と切替方式は `jit_runtime.md` を正本とし、ARMv8-M の物理実装は Tier 2（`runtime_memory.md`）で決定する（TBD）。 |
 
 ## 6. 制約達成の方策
 

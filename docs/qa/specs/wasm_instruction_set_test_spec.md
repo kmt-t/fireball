@@ -6,7 +6,7 @@
 関連: [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（インタープリタ側実装）, [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)（JIT側実装）
 参考実装: [`interpreter_concept.py`](docs/components/tier2_runtime/concepts/interpreter_concept.py), [`bulk_memory_concept.py`](docs/components/tier2_runtime/concepts/bulk_memory_concept.py)
 
-インタープリタ・JIT双方が対応すべきWASM Core 1.0 MVPと、`{WasmFCSubset}`が列挙する`0xFC`部分集合の意味論を命令カテゴリごとに検証する。本書は個々のオプコードのスタック遷移・トラップ条件を横断的に一覧化する（実行エンジンごとの内部実装詳細は`interpreter_test_spec.md`/`jit_compiler_test_spec.md`を参照）。x64で確認した実装を対象とし、ARMv8-Mの物理命令列と実機受入れはTBDである。
+インタープリタ・JIT双方が対応すべきWASM Core 1.0 MVPと、`{WasmFCSubset}`が列挙する`0xFC`部分集合の意味論を命令カテゴリごとに検証する。本書は個々のオプコードのスタック遷移・トラップ条件を横断的に一覧化する（実行エンジンごとの内部実装詳細は`interpreter_test_spec.md`/`jit_compiler_test_spec.md`を参照）。ARMv8-Mの物理命令列と実機受入れはTBDである。
 
 ## 2. テストケース一覧
 
@@ -108,13 +108,13 @@
 
 この差分試験は列挙した契約の部分検証である。表に紐付けたケース全体の網羅を主張しない。行・分岐カバレッジ率は受入れ条件に使わない。
 
-2026-10-01にLinux x64環境で差分試験を実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
+2026-10-01に旧ホスト実行環境で差分試験を実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
 
 試験プロセス内だけでゼロ除算の結果を変更する2変異を実行した。無関係な`AssertionError`への置換は、例外を成功扱いせずFAIL 1件となった。trap理由を`INTEGER_OVERFLOW`へ変更する変異は、期待した`INTEGER_DIVIDE_BY_ZERO`との不一致でFAIL 1件となった。製品ソースは変更していない。
 
 ## 4. 未検証・スコープ外
 
-- ARMv8-M向け物理命令列、ABI、メモリ保護、実機の受け入れ条件はTBDである。x64で確認した意味論・実装結果から推定しない。
+- ARMv8-M向け物理命令列、ABI、メモリ保護、実機の受け入れ条件はTBDである。ホスト上の意味論・実装結果から推定しない。
 - f32/f64の全演算子の個別テスト網羅は本書では定義しない。WASM意味論の詳細は [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) を参照する。
 - この差分試験は全WASM opcode、全値、全制御履歴、JIT生成コードを網羅しない。
 - `0x80000000`以上のFireball固有VMMIO領域はwasmtimeと意味論が異なるため、この差分試験の対象外である。

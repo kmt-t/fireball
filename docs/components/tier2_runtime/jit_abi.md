@@ -13,7 +13,7 @@
 
 - **4引数ディスパッチ契約**: Interpreter ハンドラおよび JIT trace entry は、実行状態を表す 3 論理引数（`ctx`, `ip`, `sp`: `{CPS_3Args}`）に、定数・注釈領域ポインタ `rel` を加えた 4 引数を共有する。 <!-- definition: {CPS_3Args} -->
 - **構造体レイアウトの正本**: `execution_context` と CallStack の配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とし、本書は呼び出し規約・トレースヘッダ・Runtime API 記録・拡張接続契約を定義する。
-- **対象アーキテクチャ**: 現行 ABI は x64 を対象とし、ARMv8-M の物理配置・ポインタ幅・ABI は TBD とする。
+- **対象アーキテクチャ**: 本書はターゲット非依存の論理 ABI 契約を定義する。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理配置・ポインタ幅・レジスタ割当・保護方式はすべて TBD とする。
 
 ## 2. アーキテクチャ分類
 
@@ -21,7 +21,7 @@
 
 ## 3. 静的モデル
 
-実行状態の構造体正本は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の `{ExecutionContext_Layout}`（x64 では 160 バイト）であり、本書ではレイアウトを重複定義しない（`{ContextPointerRegister}`）。 <!-- definition: {ContextPointerRegister} --> インタープリタ単独実行と JIT 遷移で `ctx` の型を変えず、呼び出し側が参照先の寿命を保証する。 `{META_ZeroCostAbstraction}`
+実行状態の構造体正本は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の `{ExecutionContext_Layout}`（物理サイズ・オフセットは対象構成で確定、ARMv8-M は TBD）であり、本書ではレイアウトを重複定義しない（`{ContextPointerRegister}`）。 <!-- definition: {ContextPointerRegister} --> インタープリタ単独実行と JIT 遷移で `ctx` の型を変えず、呼び出し側が参照先の寿命を保証する。 `{META_ZeroCostAbstraction}`
 
 ### 整数型と座標系
 
@@ -51,39 +51,37 @@ Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索�
 ### コンテキストと PIC 契約
 
 - **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と関数内 `br_if`（`result_words == 0`）は trace 内で分岐判定して 2 出口チェインへ接続でき、関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラが処理する。`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に CPS exit する）。
-- **リニアメモリビュー**: 借用ホスト基点とサイズは `execution_context` の `+0x20` と `+0x98` に配置する。
-- **位置独立コード（`{PositionIndependentCode}`）**: <!-- definition: {PositionIndependentCode} --> 共通 chain dispatcher は `lir/x64/common.S` から生成し、trace ヘッダの `common_code_relative` で相対参照する。共通コード領域には Runtime API 関数ポインタ表への 8 バイト借用ポインタだけを置き、trace にはテーブル添字のみを埋め込む（GOT/PLT や絶対アドレスを埋め込まない）。
+- **リニアメモリビュー**: 借用ホスト基点と有効サイズは `execution_context` に配置する（物理オフセットは対象 ABI で確定、ARMv8-M は TBD）。
+- **位置独立コード（`{PositionIndependentCode}`）**: <!-- definition: {PositionIndependentCode} --> 共通 chain dispatcher はターゲット別アセンブリから生成し、trace ヘッダの `common_code_relative` で相対参照する。共通コード領域には Runtime API 関数ポインタ表への借用ポインタだけを置き、trace にはテーブル添字のみを埋め込む（GOT/PLT や絶対アドレスを埋め込まない）。
 
-### x64 継続引数と assembly ABI
+### 継続引数と assembly ABI
 <!-- traceability: {CPS_3Args} -->
 
-Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 引数を受け取る（`{JIT_RegisterMapping}`）。 <!-- definition: {JIT_RegisterMapping} -->
+Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を受け取る（`{JIT_RegisterMapping}`）。 <!-- definition: {JIT_RegisterMapping} -->
 
-- **SysV AMD64**: `rdi`, `rsi`, `rdx`, `rcx`
-- **Windows x64**: `rcx`, `rdx`, `r8`, `r9`
+- **物理レジスタ割当**: 対象 ABI（ARMv8-M 等）で確定する（TBD）。
 - **WASM 仮想レジスタ**: 導入しない。ABI probe が本番 C++ 型と構造体オフセットを照合する。
 
-### x64 トレースヘッダと境界レイアウト
+### トレースヘッダと境界レイアウト
 
-x64 の常駐トレースヘッダ（24 バイト）のオフセット定義を以下に示す。trace 本体は `+0x18` から開始する。
+常駐トレースヘッダの論理フィールドを以下に示す。物理サイズ・各フィールドのバイトオフセット・trace 本体の開始位置は対象構成（ARMv8-M）で確定する（TBD）。
 
-| オフセット | フィールド | サイズ | 用途 |
-| :--- | :--- | ---: | :--- |
-| `+0x00` | `common_code_relative` | 4 バイト | ヘッダ位置から PIC 共通コード基点への符号付き相対オフセット |
-| `+0x04` | `head_pc` | 4 バイト | キャッシュ常駐 entry の WASM 開始 PC |
-| `+0x08` | `blob_bytes` | 4 バイト | ヘッダから定数領域末尾までの配置サイズ |
-| `+0x0C` | `stack_words` | 1 バイト | 当該トレースが書き込む最大スタックワード数 |
-| `+0x0D` | `chain_words` | 1 バイト | chain 全体が必要とする最大スタックワード数 |
-| `+0x0E` | `chain_body_count` | 1 バイト | root から終端までに含む trace body 数 |
-| `+0x0F` | `frame_depth` | 1 バイト | ブロック開始位置の制御フレーム深さ |
-| `+0x10` | `exit_kind` | 1 バイト | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
-| `+0x11` | `reserved` | 1 バイト | 2 バイト境界パディング |
-| `+0x12` | `block_index` | 2 バイト | Loader の `block_index_t`（`0xFFFF` は無効） |
-| `+0x14` | `const_rel_offset` | 4 バイト | ヘッダ先頭から trace 定数領域先頭までの符号なし相対オフセット |
+| フィールド | 論理型 | 用途 |
+| :--- | :--- | :--- |
+| `common_code_relative` | 符号付き相対オフセット | ヘッダ位置から PIC 共通コード基点への相対オフセット |
+| `head_pc` | `uint32_t` | キャッシュ常駐 entry の WASM 開始 PC |
+| `blob_bytes` | `uint32_t` | ヘッダから定数領域末尾までの配置サイズ |
+| `stack_words` | `uint8_t` | 当該トレースが書き込む最大スタックワード数 |
+| `chain_words` | `uint8_t` | chain 全体が必要とする最大スタックワード数 |
+| `chain_body_count` | `uint8_t` | root から終端までに含む trace body 数 |
+| `frame_depth` | `uint8_t` | ブロック開始位置の制御フレーム深さ |
+| `exit_kind` | `uint8_t` | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
+| `block_index` | `block_index_t` | Loader の `block_index_t`（`0xFFFF` は無効） |
+| `const_rel_offset` | 符号なし相対オフセット | ヘッダ先頭から trace 定数領域先頭までの相対オフセット |
 
 #### 境界メタデータと Runtime API 記録
 
-- **境界メタデータ（24 バイト、branch 時は 2 出口計 48 バイト）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は `jit_compiler` を正本とする。
+- **境界メタデータ（物理サイズは TBD、branch 時は 2 出口分）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は `jit_compiler` を正本とする。
 - **Runtime API 記録形式**: `u8 slot`, `u8 即値個数`, `u8 即値幅和`, `u32 code_ip_t`, `即値列`, `u32 再開位置`（注釈プールオフセット）の順に並ぶ。終端 API 記録では先頭即値に命令の注釈開始位置、末尾に実行後の再開位置を置く。
 - **チェイン時の制御受け渡し**: 共通 chain dispatcher は連結先の `const_rel_offset` から `rel` を初期化して tail-jump する。未接続時は境界メタデータポインタを `execution_context.rel` に、再開 IP を `execution_context.ip` に設定して `true` で戻る。
 
@@ -114,7 +112,7 @@ Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロ�
 
 ## 6. 制約達成の方策
 
-ABI は標準レイアウト、固定サイズ、固定オフセットを維持する。x64 以外のポインタ幅とレイアウトは未確定であり、確定前に他アーキテクチャとの互換性を主張しない。
+ABI は標準レイアウト、固定サイズ、固定オフセットを維持する。対象アーキテクチャ（ARMv8-M 等）のポインタ幅と物理レイアウトは未確定であり、確定前に互換性を主張しない。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -126,7 +124,7 @@ ABI は標準レイアウト、固定サイズ、固定オフセットを維持�
 - **ABI レイアウトと事前証明**: 構造体配置、固定サイズ・オフセット契約、および WASM 境界値保存は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連携し、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証と反証可能性
-構造体サイズ・オフセット・4 引数および退役チェイン契約は `experiments/lean4/` の事前証明および実行テストで検証する。x64 ABI の物理サイズ、オフセット、および呼出し規約はテスト仕様に従って確認する。
+構造体サイズ・オフセット・4 引数および退役チェイン契約は `experiments/lean4/` の事前証明および実行テストで検証する。対象 ABI の物理サイズ、オフセット、および呼出し規約はテスト仕様に従って確認する（ARMv8-M は TBD）。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md) である。テストケース ID と実行可能テストは同仕様を正本とする。

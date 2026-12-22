@@ -13,7 +13,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VSOC-01 | vSoCはTier3実装の内部ヘッダに依存しない | - | 依存関係と`vsoc_harness`のメンバ型を確認 | 具象依存型はハーネスのメンバ型としてコンパイル時に固定する。依存注入に仮想呼出しや実行時型探索を使わない。C ABIコールバック境界は対応するABI契約に従う | `{META_StaticDI}` |
-| TEST-VSOC-02 | Interpreter/JIT entry signature | インタープリタ実行/JIT実行の双方 | 実行入口と関数ポインタ型を確認する | Interpreter handlerとJIT trace entryはいずれも4引数`(ctx, ip*, sp*, rel*)`を使い、先頭3引数が実行状態を表す。`rel`は定数領域ポインタであり、各trace入口でそのtraceの定数領域先頭を指す。ローカル基点はctx内、値は共有スタックにある。x64物理配置はABI定義に従い、ARMv8-MはTBD | 「実行エンジン委譲」 |
+| TEST-VSOC-02 | Interpreter/JIT entry signature | インタープリタ実行/JIT実行の双方 | 実行入口と関数ポインタ型を確認する | Interpreter handlerとJIT trace entryはいずれも4引数`(ctx, ip*, sp*, rel*)`を使い、先頭3引数が実行状態を表す。`rel`は定数領域ポインタであり、各trace入口でそのtraceの定数領域先頭を指す。ローカル基点はctx内、値は共有スタックにある。物理配置は対象ABI定義で確定し、ARMv8-MはTBD | 「実行エンジン委譲」 |
 | TEST-VSOC-03 | `register-hook`はvMMIOへの薄い転送 | - | `register-hook`を呼ぶ | `harness.vmmio`経由で`runtime_vmmio.md`の同名APIへそのまま転送され、事前/事後条件はvmmio層が正本 | register-hook |
 
 ### LOOP後方分岐yieldとJITキャッシュ協調
@@ -275,7 +275,7 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-VSOC-01 | 命令handler後のディスパッチ | handlerが分岐後のPCを確定した状態 | ディスパッチの制御遷移を確認する | ディスパッチャは同じ実行区間内で次PCのtraceまたはhandlerを実行し、命令ごとにはRuntimeEngineへ戻らない | `{JIT_BackedgeYield}`, [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) |
 | GOTCHA-VSOC-02 | Interpreter設定によるLOOP後方分岐yield条件 | Interpreter単独またはHybrid JIT経路 | 分岐回数と実行状態を確認する | 実行contextのLOOP後方分岐数がInterpreter設定のしきい値に達した時だけInterpreterがyield statusをRuntimeEngineへ返す。両経路はInterpreter設定の同じ条件で復帰する | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)、`{ADR_LoopBackedgeYield}` |
-| GOTCHA-VSOC-03 | `execution_context` レイアウトと委譲シグネチャ | WASMスタック初期化 | コンテキストoffsetと関数ポインタ型を確認する | 確認済みx86-64 C ABIでは`execution_context`は160バイトであり、リニアメモリのホスト基点は`+0x20`、64bit有効サイズは`+0x98`、ローカル基点は`+0x80`、Interpreter注釈プール位置（`rel`）は`+0x88`に置く。値スタックとローカル値領域の基点・現在位置・上限はポインタで保持する。Interpreter handlerと`exec_trace`は4引数`(ctx, ip*, sp*, rel*)`で呼び出し、TOS値を重複して渡さない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`{ExecutionContext_Layout}`, `{EnvironmentPointer}`, `{VsocRuntime_Layout}` |
+| GOTCHA-VSOC-03 | `execution_context` レイアウトと委譲シグネチャ | WASMスタック初期化 | コンテキスト構成と関数ポインタ型を確認する | `execution_context`はリニアメモリのホスト基点、64bit有効サイズ、ローカル基点、Interpreter注釈プール位置（`rel`）を保持し、値スタックとローカル値領域の基点・現在位置・上限はポインタで保持する（物理サイズ・オフセットはARMv8-MでTBD）。Interpreter handlerと`exec_trace`は4引数`(ctx, ip*, sp*, rel*)`で呼び出し、TOS値を重複して渡さない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`{ExecutionContext_Layout}`, `{EnvironmentPointer}`, `{VsocRuntime_Layout}` |
 
 ### idle hookとJIT統合動作
 

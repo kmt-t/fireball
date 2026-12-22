@@ -45,7 +45,7 @@
 | TEST-MEM-29 | `release-runtime-arena`後は`bump-alloc`が拒否される | アリーナ返却済み | 返却済みアリーナへ`bump-alloc` | `memory-error`（`invalid-owner`）を返す | `{Runtime_BumpAllocator}` |
 | TEST-MEM-30 | `acquire-jit-cache`は起動時1回のみ許可される | - | 2回目の`acquire-jit-cache` | 2回目は拒否される（単一リージョン保証、`{GLOBAL_StrictMemoryLimit}`） | `{JIT_MultiBuffer_Cache}`, `{GLOBAL_StrictMemoryLimit}` |
 | TEST-MEM-31 | WIT handleとC++ RAII所有権の境界 | WIT `shm-handle`をC++バインディングへ渡す | handle recordを複製しつつ所有権操作を実行 | recordの複製は所有権を複製しない。C++ `shared_block`はmove-onlyで、release成功後のsource wrapperは無効、claim成功時だけ受信側wrapperが所有者となる | [`system_memory.md`](docs/components/tier1_interface/system_memory.md) §5.1.3 |
-| TEST-MEM-32 | x64参照JIT領域の連続性と固定区画 | `acquire-jit-cache`成功 | 参照領域の容量と区画境界を検査 | x64参照構成は8,192バイトを共通コード2KB + Active/Warm/Oldest各2KBに分ける。共通領域をバンク管理へ渡さない。この容量・ページ単位をARMv8-Mの物理要件とはしない | `system_config.md`, `runtime_memory.md` |
+| TEST-MEM-32 | 参照JIT領域の連続性と固定区画 | `acquire-jit-cache`成功 | 参照領域の容量と区画境界を検査 | 論理参照構成は8,192バイトを共通コード2KB + Active/Warm/Oldest各2KBに分ける。共通領域をバンク管理へ渡さない。この容量・ページ単位をARMv8-Mの物理要件とはしない | `system_config.md`, `runtime_memory.md` |
 
 ### 固定パーティションの返却後再利用
 

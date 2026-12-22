@@ -1,10 +1,13 @@
 /**
- * Deterministic wasm32 JIT A/B benchmark: compares raw passthrough vs 1-pass RPN
- * optimized JIT traces on static/dynamic wasm32 instruction counts and code bytes
- * (NOT host machine instructions or MCU Flash/RAM).
+ * Deterministic wasm32 JIT quality benchmark (runs with real default
+ * FB_CONF_INTERPRETER_YIELD_THRESHOLD = 64 via cooperative yield/resume).
+ *
+ * Separates portable JIT trace-body metrics (`*_static`, `*_dynamic`, `*_body_b`,
+ * `api_ops`, `api_calls`) from wasm32 module wrapper bytes (`*_mod_b`).
  */
 import assert from "node:assert/strict";
 import { createSystem } from "../src/composition/create_system.ts";
+import type { ExecOutcome } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -12,14 +15,20 @@ interface BenchCase {
   readonly name: string;
   readonly wasm: Uint8Array;
   readonly fn: string;
-  readonly arg: number;
+  readonly args: readonly number[];
+}
+
+function runToCompletion(sys: ReturnType<typeof createSystem>, fn: string, args: readonly number[]): ExecOutcome {
+  let out = sys.vsoc.callExport(fn, [...args]);
+  while (out.kind === "yield") out = sys.vsoc.resume();
+  return out;
 }
 
 const cases: BenchCase[] = [
   {
     name: "scalar_sum_1000",
     fn: "sum",
-    arg: 1000,
+    args: [1000],
     wasm: emitWasmModule({
       types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
       functions: [
@@ -42,7 +51,7 @@ const cases: BenchCase[] = [
   {
     name: "mem_fill_sum_256",
     fn: "fill_sum",
-    arg: 256,
+    args: [256],
     wasm: emitWasmModule({
       types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
       memory: { initialPages: 1, maxPages: 2 },
@@ -72,17 +81,16 @@ const cases: BenchCase[] = [
   {
     name: "rpn_fold_drop_1000",
     fn: "fold_loop",
-    arg: 1000,
+    args: [1000],
     wasm: emitWasmModule({
       types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
       functions: [
         {
           typeIndex: 0,
-          locals: [VALTYPE_I32], // 1 = acc
+          locals: [VALTYPE_I32],
           exportName: "fold_loop",
           body: new CodeBuilder()
             .loop()
-            // dead const+drop, self-copy, constant fold (2+3)*1+0, identity (+0, *1)
             .i32Const(99).op(OP.DROP)
             .localGet(1).localSet(1)
             .localGet(1)
@@ -98,27 +106,137 @@ const cases: BenchCase[] = [
       ],
     }),
   },
+  {
+    name: "rpn_same_local_1000",
+    fn: "same_local",
+    args: [1000],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "same_local",
+          body: new CodeBuilder()
+            .loop()
+            // x - x = 0, x ^ x = 0, x & x = x, x | x = x
+            .localGet(0).localGet(0).op(OP.I32_SUB)
+            .localGet(0).localGet(0).op(OP.I32_XOR)
+            .op(OP.I32_ADD)
+            .localGet(0).localGet(0).op(OP.I32_AND)
+            .localGet(0).localGet(0).op(OP.I32_OR)
+            .op(OP.I32_ADD)
+            .op(OP.I32_ADD)
+            .localGet(1).op(OP.I32_ADD).localSet(1)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(1)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "bit_mix_api_500",
+    fn: "bit_mix",
+    args: [500],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "bit_mix",
+          body: new CodeBuilder()
+            .loop()
+            .localGet(1)
+            .localGet(0).op(OP.I32_POPCNT)
+            .localGet(0).i32Const(3).i32Const(4).op(OP.I32_ADD).op(OP.I32_REM_U)
+            .op(OP.I32_ADD).op(OP.I32_ADD)
+            .localSet(1)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(1)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "global_acc_500",
+    fn: "global_acc",
+    args: [500],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 7 }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "global_acc",
+          body: new CodeBuilder()
+            .loop()
+            .localGet(1).globalGet(0).op(OP.I32_ADD).localSet(1)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(1)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "two_loops_chain_200",
+    fn: "two_loops",
+    args: [200, 100],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "two_loops",
+          body: new CodeBuilder()
+            .loop()
+            .localGet(2).localGet(0).op(OP.I32_ADD).localSet(2)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .loop()
+            .localGet(2).i32Const(10).op(OP.I32_ADD).localSet(2)
+            .localGet(1).i32Const(1).op(OP.I32_SUB).localTee(1)
+            .brIf(0)
+            .end()
+            .localGet(2)
+            .bytes,
+        },
+      ],
+    }),
+  },
 ];
 
-console.log("| case | result | raw_static | rpn_static | raw_dynamic | rpn_dynamic | raw_bytes | rpn_bytes | folded | id | drop | copy |");
-console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+console.log("| case | result | raw_static | rpn_static | raw_dynamic | rpn_dynamic | raw_body_b | rpn_body_b | raw_mod_b | rpn_mod_b | api_ops | api_calls | folded | id | drop | copy |");
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 for (const c of cases) {
-  const interp = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 100_000 } });
-  const raw = createSystem({ mode: "jit", config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 100_000 }, measureInstructions: true, optimizeRpn: false });
-  const rpn = createSystem({ mode: "jit", config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 100_000 }, measureInstructions: true, optimizeRpn: true });
+  const interp = createSystem({ mode: "interpreter" });
+  const raw = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: false });
+  const rpn = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: true });
 
   assert.ok(interp.vsoc.load(c.wasm).ok);
   assert.ok(raw.vsoc.load(c.wasm).ok);
   assert.ok(rpn.vsoc.load(c.wasm).ok);
 
-  const expected = interp.vsoc.callExport(c.fn, [c.arg]);
-  assert.deepEqual(raw.vsoc.callExport(c.fn, [c.arg]), expected);
-  assert.deepEqual(rpn.vsoc.callExport(c.fn, [c.arg]), expected);
+  const expected = runToCompletion(interp, c.fn, c.args);
+  assert.deepEqual(runToCompletion(raw, c.fn, c.args), expected);
+  assert.deepEqual(runToCompletion(rpn, c.fn, c.args), expected);
 
   const val = expected.kind === "returned" ? String(expected.values[0]) : expected.kind;
   const a = raw.jit!.stats;
   const b = rpn.jit!.stats;
   console.log(
-    `| ${c.name} | ${val} | ${a.staticInstructionsTotal} | ${b.staticInstructionsTotal} | ${a.dynamicInstructionsTotal} | ${b.dynamicInstructionsTotal} | ${a.codeBytesTotal} | ${b.codeBytesTotal} | ${b.foldedConstants} | ${b.simplifiedIdentities} | ${b.eliminatedDrops} | ${b.eliminatedCopies} |`,
+    `| ${c.name} | ${val} | ${a.staticInstructionsTotal} | ${b.staticInstructionsTotal} | ${a.dynamicInstructionsTotal} | ${b.dynamicInstructionsTotal} | ${a.bodyBytesTotal} | ${b.bodyBytesTotal} | ${a.codeBytesTotal} | ${b.codeBytesTotal} | ${b.staticApiOpsTotal} | ${b.apiCalls} | ${b.foldedConstants} | ${b.simplifiedIdentities} | ${b.eliminatedDrops} | ${b.eliminatedCopies} |`,
   );
 }

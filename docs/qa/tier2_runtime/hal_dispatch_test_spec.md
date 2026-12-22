@@ -72,14 +72,14 @@ ClangゲストはQA専用の`fireball-qa.command`と`fireball-qa.stream`をimpor
 
 TEST-HAL-01のstream-writeルーティングとTEST-HAL-02のハンドル指定を部分確認する。全デバイス・全操作での迂回禁止や権限照合を、この2例の成功だけから推定しない。
 
-2026-10-01にLinux x64環境でstream-write統合試験を実行し、13件PASS、FAIL 0件、SKIP 0件を確認した。この件数は対象統合試験の実行結果であり、本書の全契約の完了件数ではない。
+2026-10-01に旧ホスト実行環境でstream-write統合試験を実行し、13件PASS、FAIL 0件、SKIP 0件を確認した。この件数は対象統合試験の実行結果であり、本書の全契約の完了件数ではない。
 
 試験プロセス内だけでstdoutの全byteを反転し、成功statusと返却byte数を維持する変異を実行した。2入力とも実stdoutとの不一致でFAILとなった。製品ソースは変更していない。
 
 ### スタブドライバの局所検証
 <!-- traceability: {HAL_Interface} {IPCRouter} {IPC_ZeroCopy} {TypeSafeMessaging} -->
 
-2026-10-02にLinux x86_64環境で実行した。
+2026-10-02に旧ホスト実行環境で実行した。
 SDKゲストはWASI-SDK 27.0のClang 20.1.8でC23ソースから生成した。
 旧 WASI ゲストビルドスクリプト（廃止済み）の`--driver-stub`で構築していた。再実装時はTS/CMakeツール側へ配置する。
 テスト実行時にコンパイルし、最終importとコンパイラ情報を確認する。

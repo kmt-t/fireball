@@ -93,19 +93,19 @@ graph TD
 | :--- | :--- | :--- | :--- |
 | `FB_CONF_WASM_PAGE_SIZE` | WASM標準論理ページサイズ | `65536` | |
 | `FB_CONF_MAX_WASM_PAGES` | 初期WASMリニアメモリに許可する最大ページ数 | 対象構成で定義 | |
-| `FB_CONF_JIT_CACHE_PAGE_SIZE` | x64参照構成で使用するJITコード領域のページ単位（JIT拡張時のみ） | `4096` (x64参照構成) | |
+| `FB_CONF_JIT_CACHE_PAGE_SIZE` | JITコード領域のページ単位（JIT拡張時のみ。物理ページ境界は対象構成で確定） | `4096` | |
 | `FB_CONF_JIT_COMMON_CODE_SIZE` | 相対ジャンプ等の非エビクション共通コード領域（JIT拡張時のみ） | `2048` | |
 | `FB_CONF_JIT_BANK_SIZE` | 各エビクション対象バンクのサイズ（JIT拡張時のみ） | `2048` | |
 | `FB_CONF_JIT_CACHE_SIZE` | 連続JIT領域（JIT拡張時のみ） | `8192` | |
 | `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数（JIT拡張時のみ） | `3` | `jit_runtime.md` |
-| `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数（JIT拡張時のみ） | `24` (x64参照構成) | |
-| `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数（JIT拡張時のみ） | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`、x64参照構成) | |
+| `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数（JIT拡張時のみ） | `24` | |
+| `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数（JIT拡張時のみ） | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`) | |
 | `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 単一キャッシュバンクの最大被チェインエントリ数（JIT拡張時のみ） | `32` | `jit_runtime.md` |
 | `FB_CONF_JIT_INBOUND_BUCKET_COUNT` | 常駐traceの後続PCを索引する被チェイン逆引き表のバケット数（JIT拡張時のみ） | `64` | |
-| `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 traceに含める最大WASM命令数（JIT拡張時のみ） | `64` (x64参照構成) | |
-| `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` (x64参照構成) | |
-| `FB_CONF_JIT_X64_TRACE_HEADER_BYTES` | x64 trace blobの固定headerサイズ（JIT拡張時のみ） | `32` (x64参照構成) | |
-| `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` (x64参照構成) | |
+| `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 traceに含める最大WASM命令数（JIT拡張時のみ） | `64` | |
+| `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` | |
+| `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |
+| `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` | |
 | `FB_CONF_JIT_CARD_SHIFT` | JITカードテーブルのビットシフト数（関数ごと、4バイト単位 = 2、JIT拡張時のみ） | `2` | |
 | `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | Interpreterが協調yieldするまでに取得するLOOP後方分岐数。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
 | `FB_CONF_JIT_AGING_STEP_UNITS` | 3面キャッシュのローテーション1回ごとに処理する関数更新表の非ゼロバイト数（1バイト = 8関数、JIT拡張時のみ）。0は aging を行わない構成を表す。 | `2` | |

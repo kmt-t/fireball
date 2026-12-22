@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-01 | ハンドラの統一プロトタイプと実行境界の終了判定 | 実装コードを確認 | 各opcodeハンドラ、CPS関数型、共有コンテキストを確認 | すべてのhandlerが`ctx`, `ip*`, `sp*`, `rel*`の同一4引数・`void`関数型を持つ。`ctx`, `ip`, `sp`が3つの実行状態引数であり、`rel`はInterpreterでは注釈プール、JIT traceではtrace定数プールのカーソルである。Runtime APIは命令の状態更新を行って`bool`を返す。`true`の場合にCPS handlerが次handlerへ末尾呼び出しし、`false`の場合は継続しない。終端理由は`ctx.runtime_flags`へ記録し、実行境界は同フィールドを読む | wasm_instruction_set.md, interpreter.md |
 | TEST-INTP-02 | 継続渡しの命令ディスパッチ | - | opcodeハンドラ表と命令ハンドラへの継続を確認 | 各ハンドラ末尾で次opcodeに対応する関数ポインタを固定長表から選び、同じ4引数で末尾呼び出しする。命令ごとに中央のopcode分岐へ戻らない | 同上 |
-| TEST-INTP-03 | Interpreter handlerとJIT traceの関数型 | JITトレース生成 | handlerとtrace entryの型・引数、および境界の状態参照を比較 | Interpreter handlerは`ctx, ip*, sp*, rel*`の順で4引数と`void`戻り値を使う。JIT trace entryは同じ4引数で`bool`を返す。`true`なら未接続chain targetに到達した終端dispatcherがmetadata pointerを一時的に`execution_context.rel`へ渡し、`body_end_ip`を`execution_context.ip`へ設定している。Interpreter dispatcherはmetadataからstackとInterpreter `rel`を更新する。`false`ならmetadataを読まずtrap、またはCPS終端（JIT trace入口を含む）を処理する。x64の物理ABIは対象ABI定義に従い、ARMv8-Mの物理配置はTBD | `{ContextPointerRegister}` `{CPS_3Args}` `{PositionIndependentCode}` |
+| TEST-INTP-03 | Interpreter handlerとJIT traceの関数型 | JITトレース生成 | handlerとtrace entryの型・引数、および境界の状態参照を比較 | Interpreter handlerは`ctx, ip*, sp*, rel*`の順で4引数と`void`戻り値を使う。JIT trace entryは同じ4引数で`bool`を返す。`true`なら未接続chain targetに到達した終端dispatcherがmetadata pointerを一時的に`execution_context.rel`へ渡し、`body_end_ip`を`execution_context.ip`へ設定している。Interpreter dispatcherはmetadataからstackとInterpreter `rel`を更新する。`false`ならmetadataを読まずtrap、またはCPS終端（JIT trace入口を含む）を処理する。物理ABI配置は対象ABI定義で確定し、ARMv8-MはTBD | `{ContextPointerRegister}` `{CPS_3Args}` `{PositionIndependentCode}` |
 | TEST-INTP-04 | JIT trace exit後のInterpreter dispatcher継続 | JIT拡張付きInterpreterで、traceの後に未コンパイルBasicBlockと常駐traceを続ける | trace実行後、未コンパイルブロックのhandler処理と後続traceの実行を確認する | trace exit後はInterpreter dispatcherへ戻る。dispatcherが未コンパイルブロックのhandlerを実行し、後続BasicBlockでも同じdispatch内でtrace lookupと実行を続ける | `{JIT_LazyChaining}` `{JIT_RuntimeAPI}` |
 | TEST-INTP-05 | Runtime APIとCPSハンドラの責務分離 | 主opcodeと`0xFC`副opcodeの実装がある | 各C++ハンドラと対応するRuntime APIを確認し、通常継続・trap・Runtime API境界を実行する | 命令意味論と状態更新はRuntime APIにある。通常時は更新済み4引数で次handlerへ継続する。trapはその場でCPS列を中断し、Runtime API所有の処理は明示的なRuntime API境界でRuntimeへ渡す。汎用fallback経路は持たない | `{ThreadedInterpreter}`, `interpreter.md`「継続渡しハンドラの実行境界」 |
 
@@ -39,7 +39,7 @@
 | TEST-INTP-14 | オペランド領域とローカル値領域の容量独立性 | オペランド領域の残容量が1、ローカル値領域に空きがある | 既存のオペランド値を保持したまま引数付き関数を呼び出す | ローカル値領域へ引数を積め、関数結果と呼び出し元オペランド領域の値が正しく保持される | `interpreter_concept.py` `test_independent_operand_and_local_stacks`、`experiments/lean4/` |
 | TEST-INTP-15 | 3本の値領域・関数呼出し記述子分離・関数復帰結果の検証 | 独立スタック構成 | 実行境界でスタック分離と関数復帰後の値保持を検査する | 値領域独立性、関数呼出し記述子とローカル値の分離、関数結果保持が成立する | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-19 | 分岐時制御frame復元の検証 | `block`/`loop`/`if`を含むWASM関数 | 静的分岐と`if`偽辺の遷移を実行し制御状態を照合する | loop対象frameの維持、block対象frameの除去、オペランド高さ・分岐結果の保持、elseなし偽`if`のframe不在が成立する | `interpreter.md`、`experiments/lean4/` |
-| TEST-INTP-16 | ネストしたcalleeの戻り値と関数呼出し記述子の復帰 | callerがcalleeを呼び、calleeがi32/i64/f32/f64を返す | calleeの`return`処理を実行 | 戻り値は共有オペランド領域へ残り、calleeの関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費してcallerへ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない。x64の物理ABIは定義済み、ARMv8-MはTBD | `interpreter.md` 関数復帰の番兵 |
+| TEST-INTP-16 | ネストしたcalleeの戻り値と関数呼出し記述子の復帰 | callerがcalleeを呼び、calleeがi32/i64/f32/f64を返す | calleeの`return`処理を実行 | 戻り値は共有オペランド領域へ残り、calleeの関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費してcallerへ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntimeEngineを実行 | sentinelはInterpreterのreturn handlerだけが生成し、RuntimeEngineが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | callerが引数付きcalleeを呼び出す | call helperでcalleeの実行区画を開始し、calleeから復帰する | 記述子は独立した領域に置かれ、`local_base`はローカル値領域内のフレーム先頭を指す。ローカル値領域にはローカル値だけが入り、復帰時に記述子を取り除いて`local_stack_pointer`を保存位置へ戻す | `interpreter.md` 関数呼び出し境界、`interpreter_concept.py` |
 | TEST-INTP-82 | 静的分岐edgeによるstack復元 | 入れ子の`block`/`loop`と条件分岐を含むWASM | 複数の`end`を越える静的後続PCへ分岐する | Loaderが記録したtarget block index、stack base、結果word数から分岐先とstackを直接復元し、実行時制御フレームを使わない | `interpreter.md` 分岐処理 |
@@ -54,7 +54,7 @@
 | TEST-INTP-91 | 関数末尾の `end` は関数復帰で CPS を終了する | JITを使わない構成。遷移先が 0xFFFF（関数末尾）の `end` を持つ関数 | 呼出し元から関数を呼ぶ | `end` は関数復帰として CPS を終了し、呼出し元へ戻る。戻り値は仕様どおり | `interpreter.md`「1節」、`kInvalidBlockIndex` の規約 |
 | TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | `interpreter.md`「3.3節」 |
 | TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、callerの生存値、callee引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化とcallee引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
-| TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | x64 Interpreter ABIと16bit BasicBlock indexを持つロード済みmodule | ABI構造体のサイズ・offsetを検査し、参照実装の`Module.get_block()`とネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。block lookupと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
+| TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、参照実装の`Module.get_block()`とネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。block lookupと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
 ### ラベルアリティ・スタックプルーニング (`prune_stack`)
 
@@ -187,7 +187,7 @@
 
 Native低位ABI入口も即値を実行時にデコードしない。即値を使う試験はLoaderと同じ形式の32bit値プールを明示的に渡す。切れた即値を含む不正WASMはロード時に拒否し、実行時のフォールバックデコーダでは扱わない。
 
-Linux x64（Clang 21.1.8）での初期検証では、容量不足の12組がFAIL、正常・負例など19件がPASSとなった。4 constハンドラのpush失敗を具体容量trapへ分離して再検証した結果、31件PASS、FAIL 0件、SKIP 0件を確認した。
+旧ホスト実行環境（Clang 21.1.8）での初期検証では、容量不足の12組がFAIL、正常・負例など19件がPASSとなった。4 constハンドラのpush失敗を具体容量trapへ分離して再検証した結果、31件PASS、FAIL 0件、SKIP 0件を確認した。
 
 同じ20容量境界と10負例をstandalone C ABIのハーネスから実行し、AddressSanitizerとUndefinedBehaviorSanitizerの検出なしを確認した。LeakSanitizerは実行環境のprocess検査制約により動作しないため、この確認では無効にした。
 

@@ -6,7 +6,7 @@
 
 関連正本: [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)（`{JIT_LazyChaining}`、`{JIT_AssemblyStencilCodegen}` は `jit_runtime` と共同責務）
 
-本仕様は、実行コンテキストのBasicBlock indexとPC照合、BasicBlock記録の印によるJIT検索抑止、BasicBlock内JIT参照を検証する。さらにホットスポット昇格と3面コードキャッシュも対象とする。chain dispatcherと実行可能メモリの初期権限も検証する。製品RuntimeはLoaderのBasicBlock参照を使う。`FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY`件以下のソート済みPC索引は、キャッシュ更新とchain metadataの更新に用いる。x64参照構成を対象とし、ARMv8-Mの物理配置、ABI、保護方式は別途定義する。
+本仕様は、実行コンテキストのBasicBlock indexとPC照合、BasicBlock記録の印によるJIT検索抑止、BasicBlock内JIT参照を検証する。さらにホットスポット昇格と3面コードキャッシュも対象とする。chain dispatcherと実行可能メモリのパッチ区間契約も検証する。製品RuntimeはLoaderのBasicBlock参照を使う。`FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY`件以下のソート済みPC索引は、キャッシュ更新とchain metadataの更新に用いる。ARMv8-Mの物理配置、ABI、保護方式は別途定義する（TBD）。
 
 ## 2. テストケース一覧
 
@@ -105,8 +105,8 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITR-30 | 新規traceの未接続chain target | 新規x64 trace | headerとtrace末尾を確認する | `chain_target_addr == 0`。trace末尾は共通コード領域のchain dispatcherへ進み、targetなしなら終端dispatcherだけが`body_end_ip`を`context.ip`に設定して`true`で呼出し元へ戻る | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) `{JIT_LazyChaining}` |
-| TEST-JITR-31 | 常駐後続traceへの共通dispatcher chainと通常dispatch復帰 | 互換な直線後続traceがActiveまたはWarmに常駐し、chain終端traceに制御命令が続く。各traceは定数領域値を参照する | source traceを実行し、JIT entry callback、trace body、bool結果、終端metadata handoff、C++ dispatcherの次処理を観測する | source traceは共通コード領域のchain dispatcherからtarget entry prologue後のcall slotへtail-jumpする。chain先で`r12`とstack frameを積み重ねない。targetの`rel`はtarget定数領域先頭から始まる。終端traceにchain targetがない場合に限り、終端dispatcherはmetadata pointerを`execution_context.rel`へ一時保存し、`body_end_ip`を`execution_context.ip`へ設定して`true`を返す。`false`ではC++ dispatcherがtrap/CPS exitを処理する。`true`ではC++ dispatcherがmetadataからstack・Interpreter `rel`を更新し、終端control opcodeを処理する。次BasicBlock indexはboundary metadataから取得し、PCとの一致を検証する。JIT lookupはchain終端を走査せず、終端descriptorを組み立てない。 | `{JIT_LazyChaining}`, [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
+| TEST-JITR-30 | 新規traceの未接続chain target | 新規trace | headerとtrace末尾を確認する | `chain_target_addr == 0`。trace末尾は共通コード領域のchain dispatcherへ進み、targetなしなら終端dispatcherだけが`body_end_ip`を`context.ip`に設定して`true`で呼出し元へ戻る | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) `{JIT_LazyChaining}` |
+| TEST-JITR-31 | 常駐後続traceへの共通dispatcher chainと通常dispatch復帰 | 互換な直線後続traceがActiveまたはWarmに常駐し、chain終端traceに制御命令が続く。各traceは定数領域値を参照する | source traceを実行し、JIT entry callback、trace body、bool結果、終端metadata handoff、C++ dispatcherの次処理を観測する | source traceは共通コード領域のchain dispatcherからtarget entry prologue後のcall slotへtail-jumpする。chain先でフレームやcallee-saveレジスタを積み重ねない。targetの`rel`はtarget定数領域先頭から始まる。終端traceにchain targetがない場合に限り、終端dispatcherはmetadata pointerを`execution_context.rel`へ一時保存し、`body_end_ip`を`execution_context.ip`へ設定して`true`を返す。`false`ではC++ dispatcherがtrap/CPS exitを処理する。`true`ではC++ dispatcherがmetadataからstack・Interpreter `rel`を更新し、終端control opcodeを処理する。次BasicBlock indexはboundary metadataから取得し、PCとの一致を検証する。JIT lookupはchain終端を走査せず、終端descriptorを組み立てない。 | `{JIT_LazyChaining}`, [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITR-38 | リロケーション定数の逐次消費 | 直線traceに複数のリロケーション値を含む | traceを実行し、定数領域と`rel`の開始・終了位置を確認する | 各生成箇所は命令列へ個別アドレスやslot offsetをパッチせず、`rel`がtrace内の出現順に定数を読み進める。終端時のカーソルは消費件数分だけ進み、trace入口ごとに先頭へ戻る | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITR-32 | Oldest traceをchain targetにしない | 直線後続traceがOldestにのみ存在 | source traceを登録・実行する | chain targetは0のままで、共通chain dispatcherから呼出し元へ戻る。Oldestは次回rotateで破棄される可能性がある | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
 | TEST-JITR-33 | 制御命令の状態整合と二重実行防止 | `br`、`br_if`、`br_table`または構造命令を持つブロック | 対応するJIT経路とInterpreter単独実行の条件値、stack、frame、PCを比較する | 条件値と制御状態が一致する。JITで処理済みの制御命令をhandlerで再実行しない。未実行命令をInterpreterへ渡した場合はhandlerが一度だけ処理する | `{JIT_RuntimeAPI}`, `GOTCHA-INTP-06` |
@@ -117,14 +117,9 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 
 現行handler経路に対するTEST-JITR-33のIFと内側loopの回帰試験は、対象の制御終端直前のtraceだけを配置する。TEST-JITR-44の終了block回帰試験も同じ構成を使う。対象PCのコンパイル成功、単独常駐、Native実行件数と意味結果を確認する。他のtraceが実行されたことだけで対象の到達を代用しない。hotnessからの自動生成は別の試験で扱う。
 
-### x64実行可能バッファの初期権限とパッチ区間 (ARMv8-M: TBD)
+### 実行可能領域のメモリ保護（ARMv8-M: TBD）
 
-| テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITR-40 | パッチ中だけ実行可能バッファへ書き込める | x64 `ExecutableBuffer` が初期化済み | `begin_jit_patch()`前後で`write()`する | パッチ開始前の書込みはassertで拒否され、開始後は境界内の書込みが成功する | `jit_runtime.md`「7.1 検証対象の不変条件」 |
-| TEST-JITR-41 | 実行可能状態へ戻した後は書込みを拒否する | x64 `ExecutableBuffer` にコードを書込み済み | `commit_jit_patch()`後に`write()`する | 書込みはassertで拒否され、バッファは実行可能状態になる | 同上 |
-| TEST-JITR-42 | x64の実行可能バッファ初期権限 | `begin_jit_patch()`→書込み→`commit_jit_patch()` | OS が公開する実権限と生成コードの実行結果を確認する | 実権限は初期化からRWXであり、再パッチと再確定でも変わらない。生成コードは指定した値を返す。ARMv8-Mの命令や保護機構はこの期待値に含めない | `jit_runtime.md`「1. コンセプト」 |
-| TEST-JITR-43 | x64のパッチ区間とOS権限の分離 | x64 `ExecutableBuffer` が初期化済み | OSの実権限とパッチ区間外の書込みAPIを確認する | OS実権限はRWXであり、パッチ区間外のAPI書込みは拒否される | `jit_runtime.md`「7.1 検証対象の不変条件」 |
+旧ホスト固有の `ExecutableBuffer` パッチAPI試験は廃止済み。ARMv8-M の MPU/W^X 保護およびパッチ区間境界の実機検証は、対象物理仕様の確定後に定義する。
 
 ### 関数戻り値とInterpreter境界
 <!-- traceability: {TraceBoundaryInvariant} {GOTCHA-INTP-06} {GOTCHA-JITR-02} -->
@@ -132,7 +127,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-JITR-44 | JIT終了ブロックからInterpreter return処理へ委譲 | JITトレースが`return`を含む関数 | トレース後のInterpreter PCと共有スタックを確認する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す（GOTCHA-JITR-08 を正本とする） | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、TEST-INTP-16, TEST-INTP-17 |
-| TEST-JITR-45 | terminal call traceからTier 2 CPS handlerへの接続 | callerが定義済みcalleeを反復して呼び、callerのcall traceをJIT常駐させる | QAの`RuntimeStatsEngine.call()`でJIT拡張を接続した`NativeInterpreter`を実行し、Interpreter単独結果、stack、frame、`ip`、driver復帰数を比較する | call operationはtraceの最後に置く。x64 stencilは共通コード領域の借用function pointer tableのhandler slotからTier 2 CPS handlerへtail-callする。traceに関数の絶対アドレスを埋め込まない。呼出し意味論は[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)を正本とする | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| TEST-JITR-45 | terminal call traceからTier 2 CPS handlerへの接続 | callerが定義済みcalleeを反復して呼び、callerのcall traceをJIT常駐させる | QAの`RuntimeStatsEngine.call()`でJIT拡張を接続した`NativeInterpreter`を実行し、Interpreter単独結果、stack、frame、`ip`、driver復帰数を比較する | call operationはtraceの最後に置く。stencilは共通コード領域の借用function pointer tableのhandler slotからTier 2 CPS handlerへtail-callする。traceに関数の絶対アドレスを埋め込まない。呼出し意味論は[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)を正本とする | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITR-46 | JIT有効時のWASMスカラー結果型維持 | i32/i64/f32/f64のトップレベル関数 | QAの`RuntimeStatsEngine.call()`でJIT拡張を接続した`NativeInterpreter`を各関数に対して反復実行する | JITコンパイル可能な結果はJIT経由、未対応型はInterpreterへ委譲し、全結果の値を保持する。f32/f64を整数へ変換しない | `interpreter.md` 関数復帰 |
 | TEST-JITR-47 | terminal direct callからCPS handlerへの直接tail-call | ゲスト関数がWASM importを呼び、戻り値をmemoryと後続命令で使う | caller traceとsuccessor traceを常駐させ、Interpreter単独とJIT有効の結果、memory、stack、復帰`ip`、trace exit数を比較する | call opcodeはtraceの最後のoperationである。共通コード領域のborrowed table pointerとslotを介してTier 2 CPS handlerへtail-callする。traceに関数の絶対アドレスを埋め込まない。最終状態はInterpreter単独実行と一致する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITR-48 | Runtime APIのbool結果によるtrap中断と正常継続 | `i32.div_s`を含む基本ブロックと、`i32.clz`を含む基本ブロックがある | `JITRuntimeManager`を接続した`NativeInterpreter`で各基本ブロックをコンパイルして実行する | 除算Runtime APIはtrap条件を`execution_context.trap_code`へ記録して`false`を返す。stencilはabort slotへ分岐し、後続storeを実行しない。trace entryは`execution_context.trap_code`の非0を読んで`false`を返す（戻り値の内部表現は使わない）。正常な`i32.clz` APIは`true`を返し、trace後続のJIT命令へ継続する | `jit_abi.md`、`interpreter.md` 命令実行中のTrap |

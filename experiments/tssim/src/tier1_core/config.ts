@@ -30,6 +30,7 @@ export interface SystemConfig {
   readonly jitBankEntryCapacity: number;
   readonly jitInboundBuckets: number;
   readonly jitHistoryCapacity: number;
+  readonly jitMaxBodyBytes: number;
   readonly maxLinearMemoryPages: number;
   readonly operandStackWords: number;
   readonly localStackWords: number;
@@ -69,6 +70,7 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   jitBankEntryCapacity: 24, // FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (total 72)
   jitInboundBuckets: 64, // FB_CONF_JIT_INBOUND_BUCKET_COUNT
   jitHistoryCapacity: 64,
+  jitMaxBodyBytes: 1536, // FB_CONF_JIT_MAX_BODY_BYTES
   maxLinearMemoryPages: 1, // 1 WASM page (64 KiB spec minimum; separate from 21KB core static budget)
   operandStackWords: 128, // FB_CONF_INTERP_OPSTACK_SIZE = 512 bytes (128 * 4)
   localStackWords: 128, // FB_CONF_INTERP_LOCALSTACK_SIZE = 512 bytes (128 * 4)

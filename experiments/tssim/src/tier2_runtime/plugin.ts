@@ -19,6 +19,18 @@ export type PluginAction =
   | { readonly kind: "continue" }
   | { readonly kind: "pause"; readonly reason: string }
   | {
+      readonly kind: "yield";
+      readonly nextPc: number;
+      readonly nextRel?: number;
+      readonly nextBlockIndex?: number;
+    }
+  | {
+      readonly kind: "trap";
+      readonly trapCode: TrapCode;
+      readonly reason: string;
+      readonly pc: number;
+    }
+  | {
       readonly kind: "handled";
       readonly nextPc: number;
       readonly nextRel?: number;

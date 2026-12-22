@@ -526,6 +526,31 @@ export class WasmInterpreter {
     }
   }
 
+  private applyPluginBoundary(ctx: ExecutionContext, act: PluginAction): ExecOutcome | null {
+    if (act.kind === "continue") return null;
+    if (act.kind === "pause") {
+      ctx.runtime_flags |= FLAG_PAUSE;
+      return { kind: "pause", pc: ctx.ip, reason: act.reason };
+    }
+    if (act.kind === "yield") {
+      this.applyHandled(ctx, {
+        kind: "handled",
+        nextPc: act.nextPc,
+        nextRel: act.nextRel,
+        nextBlockIndex: act.nextBlockIndex,
+      });
+      ctx.runtime_flags |= FLAG_YIELD;
+      this.events.emit({ kind: "yield", pc: ctx.ip });
+      return { kind: "yield", pc: ctx.ip };
+    }
+    if (act.kind === "trap") {
+      ctx.ip = act.pc;
+      return this.trap(ctx, act.trapCode, act.reason);
+    }
+    this.applyHandled(ctx, act);
+    return null;
+  }
+
   private applyHandled(ctx: ExecutionContext, act: Extract<PluginAction, { readonly kind: "handled" }>): void {
     if (act.nextBlockIndex !== undefined && act.nextBlockIndex !== BLOCK_INDEX_NONE) {
       ctx.syncToBlock(act.nextBlockIndex, act.nextPc, act.nextRel);
@@ -568,13 +593,8 @@ export class WasmInterpreter {
               : this.plugin.onObserveBlock
                 ? this.plugin.onObserveBlock(ctx, loopBlock)
                 : this.plugin.onLoopBackedge(ctx, loopBlockIndex, loopPc);
-          if (act.kind === "pause") {
-            ctx.runtime_flags |= FLAG_PAUSE;
-            return { kind: "pause", pc: ctx.ip, reason: act.reason };
-          }
-          if (act.kind === "handled") {
-            this.applyHandled(ctx, act);
-            return null;
+          if (act.kind !== "continue") {
+            return this.applyPluginBoundary(ctx, act);
           }
         }
       } else {
@@ -708,8 +728,8 @@ export class WasmInterpreter {
     // Direct block-entry JIT check (jit_abi.md §4): 1-byte ref, no per-instruction hook!
     if (entryBlock && entryBlock.jitCacheReference < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace) {
       const act = this.plugin.onEnterTrace(ctx, entryBlock.jitCacheReference);
-      if (act.kind === "handled") {
-        this.applyHandled(ctx, act);
+      if (act.kind !== "continue") {
+        return this.applyPluginBoundary(ctx, act);
       }
     }
     return null;

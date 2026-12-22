@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fireball Specification Database Builder (Bash)
-# Builds database and extracts TF-IDF candidate keywords/terms.
+# Builds document database and DocGraph index.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

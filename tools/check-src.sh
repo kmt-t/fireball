@@ -96,6 +96,33 @@ else
     MATRIX_EXIT=$?
 fi
 
+FORMAL_EXIT=0
+if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
+    .venv/bin/python experiments/model_checking/runner.py || FORMAL_EXIT=$?
+fi
+
+COMPLEXITY_EXIT=0
+if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
+    .venv/bin/lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" inc src experiments/pysim/native experiments/pysim/tier2_runtime/abi || COMPLEXITY_EXIT=$?
+fi
+
+RUFF_EXIT=0
+if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" == "formal" || "$GRP" == "pysim" ]]; then
+    RUFF_TARGETS=()
+    if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" ]]; then
+        while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find docs -type f -name "*_concept.py" 2>/dev/null | sort)
+    fi
+    if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
+        while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/model_checking/models -type f -name "*_model.py" 2>/dev/null | sort)
+    fi
+    if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "pysim" ]]; then
+        while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/pysim -type f -name "*.py" 2>/dev/null | sort)
+    fi
+    if [[ ${#RUFF_TARGETS[@]} -gt 0 ]]; then
+        .venv/bin/ruff check "${RUFF_TARGETS[@]}" || RUFF_EXIT=$?
+    fi
+fi
+
 SIZE_EXIT=0
 if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
     .venv/bin/python tools/check_source_size.py || SIZE_EXIT=$?
@@ -109,7 +136,7 @@ if [[ $OPTIMIZED -eq 1 ]]; then
     .venv/bin/python experiments/pysim/qa/run_all.py --optimized || OPTIMIZED_EXIT=$?
 fi
 
-if [[ $SOURCE_EXIT -ne 0 || $MATRIX_EXIT -ne 0 || $SIZE_EXIT -ne 0 || $DEAD_PATHS_EXIT -ne 0 || $OPTIMIZED_EXIT -ne 0 ]]; then
+if [[ $SOURCE_EXIT -ne 0 || $MATRIX_EXIT -ne 0 || $FORMAL_EXIT -ne 0 || $COMPLEXITY_EXIT -ne 0 || $RUFF_EXIT -ne 0 || $SIZE_EXIT -ne 0 || $DEAD_PATHS_EXIT -ne 0 || $OPTIMIZED_EXIT -ne 0 ]]; then
     exit 1
 fi
 exit 0

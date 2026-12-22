@@ -70,6 +70,34 @@ if ($files.Count -gt 0) {
 $sourceExit = $LASTEXITCODE
 & (Join-Path $scriptDir "check-verification-matrix.ps1") -config $config
 $matrixExit = $LASTEXITCODE
+$formalExit = 0
+if ($group.ToLowerInvariant() -in @("all", "python", "formal")) {
+    & uv run --group shared python experiments/model_checking/runner.py
+    $formalExit = $LASTEXITCODE
+}
+$complexityExit = 0
+if ($group.ToLowerInvariant() -in @("all", "cpp")) {
+    & uv run --group shared lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" inc src experiments/pysim/native experiments/pysim/tier2_runtime/abi
+    $complexityExit = $LASTEXITCODE
+}
+$ruffExit = 0
+$grpLower = $group.ToLowerInvariant()
+if ($grpLower -in @("all", "python", "concepts", "formal", "pysim")) {
+    $ruffTargets = @()
+    if ($grpLower -in @("all", "python", "concepts") -and (Test-Path "docs")) {
+        $ruffTargets += (Get-ChildItem -Path "docs" -Filter "*_concept.py" -Recurse | ForEach-Object { Resolve-Path -Relative $_.FullName })
+    }
+    if ($grpLower -in @("all", "python", "formal") -and (Test-Path "experiments/model_checking/models")) {
+        $ruffTargets += (Get-ChildItem -Path "experiments/model_checking/models" -Filter "*_model.py" -Recurse | ForEach-Object { Resolve-Path -Relative $_.FullName })
+    }
+    if ($grpLower -in @("all", "python", "pysim") -and (Test-Path "experiments/pysim")) {
+        $ruffTargets += (Get-ChildItem -Path "experiments/pysim" -Filter "*.py" -Recurse | ForEach-Object { Resolve-Path -Relative $_.FullName })
+    }
+    if ($ruffTargets.Count -gt 0) {
+        & uv run --group shared ruff check @($ruffTargets | Select-Object -Unique)
+        $ruffExit = $LASTEXITCODE
+    }
+}
 $sizeExit = 0
 if ($group.ToLowerInvariant() -in @("all", "cpp")) {
     & uv run --group shared python tools/check_source_size.py
@@ -85,5 +113,5 @@ if ($optimized) {
     & uv run --group shared --group qa-shared --group qa-private python experiments/pysim/qa/run_all.py --optimized
     $optimizedExit = $LASTEXITCODE
 }
-if ($sourceExit -ne 0 -or $matrixExit -ne 0 -or $sizeExit -ne 0 -or $deadPathsExit -ne 0 -or $optimizedExit -ne 0) { exit 1 }
+if ($sourceExit -ne 0 -or $matrixExit -ne 0 -or $formalExit -ne 0 -or $complexityExit -ne 0 -or $ruffExit -ne 0 -or $sizeExit -ne 0 -or $deadPathsExit -ne 0 -or $optimizedExit -ne 0) { exit 1 }
 exit 0

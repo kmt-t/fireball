@@ -84,7 +84,7 @@ jobs:
           COVERAGE_PROCESS_START: ""
           PYTHONPATH: ""
         run: |
-          uv run --system-certs --project tools/spec-integrator --extra dev --extra prose python -m pytest tools/spec-integrator/tests -q
+          uv run --system-certs --project tools/spec-integrator --extra dev python -m pytest tools/spec-integrator/tests -q
           .venv/bin/python -m pytest tools/tests -q
 
   lint:
@@ -107,7 +107,7 @@ jobs:
       - name: Install document verification dependencies
         run: |
           uv sync --locked
-          uv sync --project tools/spec-integrator --extra dev --extra prose --locked
+          uv sync --project tools/spec-integrator --extra dev --locked
           chmod +x tools/*.sh
       - name: Restore evidence for exactly this document and verifier state
         id: audit-cache

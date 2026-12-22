@@ -19,7 +19,6 @@ Usage:
 
 Options:
   -group <group> Source group to format: cpp, python, concepts, formal, pysim, all (default: all).
-  -config <path> Path to configuration file (default: spec-integrator.yaml).
   -h, -help      Show this help message.
 "@
     exit 0
@@ -30,39 +29,49 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent $scriptDir
 Set-Location $repoRoot
 
-$cmdArgs = @("run", "--system-certs", "--project", "tools/spec-integrator",
-             "python", "-m", "spec_integrator.cli", "format-src",
-             "--config", $config, "--group", $group)
+$pyFiles = @()
+$cppFiles = @()
 
 if ($files.Count -gt 0) {
-    $cmdArgs += $files
+    foreach ($f in $files) {
+        $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+        if ($ext -eq ".py") { $pyFiles += $f }
+        elseif ($ext -in @(".hxx", ".cxx", ".c", ".h", ".cpp")) { $cppFiles += $f }
+    }
 } else {
-    $collected = @()
     $grp = $group.ToLowerInvariant()
     if ($grp -eq "all" -or $grp -eq "cpp") {
         foreach ($d in @("inc", "src")) {
             if (Test-Path $d) {
-                Get-ChildItem -Path $d -Include "*.hxx","*.cxx","*.c","*.h","*.cpp" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
+                Get-ChildItem -Path $d -Include "*.hxx","*.cxx","*.c","*.h","*.cpp" -Recurse | ForEach-Object { $cppFiles += (Resolve-Path -Relative $_.FullName) }
             }
         }
     }
     if ($grp -eq "all" -or $grp -eq "python" -or $grp -eq "concepts") {
         if (Test-Path "docs") {
-            Get-ChildItem -Path "docs" -Filter "*_concept.py" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
+            Get-ChildItem -Path "docs" -Filter "*_concept.py" -Recurse | ForEach-Object { $pyFiles += (Resolve-Path -Relative $_.FullName) }
         }
     }
     if ($grp -eq "all" -or $grp -eq "python" -or $grp -eq "formal") {
         if (Test-Path "experiments/model_checking/models") {
-            Get-ChildItem -Path "experiments/model_checking/models" -Filter "*_model.py" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
+            Get-ChildItem -Path "experiments/model_checking/models" -Filter "*_model.py" -Recurse | ForEach-Object { $pyFiles += (Resolve-Path -Relative $_.FullName) }
         }
     }
     if ($grp -eq "all" -or $grp -eq "python" -or $grp -eq "pysim") {
         if (Test-Path "experiments/pysim") {
-            Get-ChildItem -Path "experiments/pysim" -Filter "*.py" -Recurse | ForEach-Object { $collected += (Resolve-Path -Relative $_.FullName) }
+            Get-ChildItem -Path "experiments/pysim" -Filter "*.py" -Recurse | ForEach-Object { $pyFiles += (Resolve-Path -Relative $_.FullName) }
         }
     }
-    $cmdArgs += ($collected | Select-Object -Unique)
 }
 
-& uv @cmdArgs
+$pyFiles = @($pyFiles | Select-Object -Unique)
+$cppFiles = @($cppFiles | Select-Object -Unique)
+
+if ($pyFiles.Count -gt 0) {
+    & uv run --group shared ruff check --fix @pyFiles
+    & uv run --group shared ruff format @pyFiles
+}
+if ($cppFiles.Count -gt 0 -and (Get-Command clang-format -ErrorAction SilentlyContinue)) {
+    & clang-format -i @cppFiles
+}
 exit $LASTEXITCODE

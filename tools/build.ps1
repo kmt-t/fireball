@@ -1,5 +1,5 @@
 # Fireball Specification Database Builder (PowerShell)
-# Builds database and extracts TF-IDF candidate keywords/terms.
+# Builds document database and DocGraph index.
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, ValueFromRemainingArguments)]

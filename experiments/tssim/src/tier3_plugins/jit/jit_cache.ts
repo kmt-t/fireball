@@ -162,6 +162,12 @@ export class CommonCodeRegion {
   readonly apiArg0I32: WebAssembly.Global;
   readonly apiArg1I32: WebAssembly.Global;
   readonly apiResI32: WebAssembly.Global;
+  readonly apiArg0I64: WebAssembly.Global;
+  readonly apiResI64: WebAssembly.Global;
+  readonly apiArg0F32: WebAssembly.Global;
+  readonly apiResF32: WebAssembly.Global;
+  readonly apiArg0F64: WebAssembly.Global;
+  readonly apiResF64: WebAssembly.Global;
   readonly dynCounterGlobal: WebAssembly.Global;
   readonly chainHopsGlobal: WebAssembly.Global;
   private readonly chainTargetGlobals: WebAssembly.Global[];
@@ -186,6 +192,12 @@ export class CommonCodeRegion {
     this.apiArg0I32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiArg1I32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiResI32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+    this.apiArg0I64 = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
+    this.apiResI64 = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
+    this.apiArg0F32 = new WebAssembly.Global({ value: "f32", mutable: true }, 0);
+    this.apiResF32 = new WebAssembly.Global({ value: "f32", mutable: true }, 0);
+    this.apiArg0F64 = new WebAssembly.Global({ value: "f64", mutable: true }, 0);
+    this.apiResF64 = new WebAssembly.Global({ value: "f64", mutable: true }, 0);
     this.dynCounterGlobal = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.chainHopsGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.chainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));

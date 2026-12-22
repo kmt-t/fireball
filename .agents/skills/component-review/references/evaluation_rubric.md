@@ -92,7 +92,7 @@
   - 抽象仕様で宣言された定数（`FB_CONF_*`）やインターフェースと一致しているか。
 - **コンセプトコード固有のコンテナ規約**
   - Python 標準の `dict` / `set` / `list` は使用してよく、それ自体を違反として判定しない。
-  - `experiments/pysim/` の動的コンテナ禁止規約および `scan_pysim_anti_patterns.py` は、この層には適用しない。
+  - `experiments/tssim/` の固定容量・`Map`/`Set` 禁止規約は、この層には適用しない。
   - ただし、コンテナの内容、状態遷移、容量、API、および仕様書との意味的整合性はレビュー対象とする。
 - **型安全性の死守 (Antipattern I: Any-Escaping 完全禁止)**
   - `typing.Any` が 0 件であるか。

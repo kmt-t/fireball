@@ -46,7 +46,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
 - テストが境界・状態遷移・GOTCHA を実際の状態や副作用で検証する。
 - evidence、`BACKS`、WIT、テスト仕様、親FORMAT、層間参照が結線している。
 - 契約のみのコンポーネントでは `contract-only: true` を確認し、実装層は実装側コンポーネントで監査する。形式仕様・テスト・WIT の証拠は引き続き確認する。
-- `docs/**/concepts/` では標準 `dict` / `set` / `list` を許容する。pysim 専用のコンテナ禁止規約やスキャナを適用しない。
+- `docs/**/concepts/` では標準 `dict` / `set` / `list` を許容する。`experiments/tssim/` 専用の固定容量・`Map`/`Set` 禁止規約をコンセプト層へ適用しない。
 
 ## 結果
 

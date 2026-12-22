@@ -23,7 +23,7 @@ Fireball の開発方針と作業順序を定める。
 - **コード設計の原則**: 確定情報の再判定、分岐結果の読み直し、状態の重複を避ける。詳細は [コード設計の原則](code-design-principles.md) を正本とする。
 - **Single-Pass Hot Path**: 同じ実行単位の検索、状態更新、走査を重複させない。ホットパスの分岐とコードキャッシュ書換えは実測で必要性を確認し、不要な処理経路を削除する。
 - **Strict Memory Policy**: `malloc` / `free` / `realloc` / `calloc` および通常の `new` / `delete` を禁止する。placement/in-place `new` と、プロジェクトで提供する独自ヒープ API・独自コンテナは許可する。標準の動的 STL コンテナは、システム提供アロケータを使用していても禁止する。
-- **Code Size & Complexity Constraint (20 KSLOC 制約・関数小規模性)**: 対象はターゲットへ組み込む `inc/` と `src/` の製品コードとする。`inc/`・`src/` の全関数は `tools/check-src.sh` の `lizard` 複雑度上限（CCN <= 15、NLOC <= 100）を満たし、本番コードへの複雑度 allowlist 追加は原則禁止とする。`experiments/pysim/` は凍結された差分検証オラクル（参照実装）として扱い、除外条件・計数方式・最終適合判定は `docs/architecture/resource_budget_estimation.md` を正本とする。
+- **Code Size & Complexity Constraint (20 KSLOC 制約・関数小規模性)**: 対象はターゲットへ組み込む `inc/` と `src/` の製品コードとする。`inc/`・`src/` の全関数は `tools/check-src.sh` の `lizard` 複雑度上限（CCN <= 15、NLOC <= 100）を満たし、本番コードへの複雑度 allowlist 追加は原則禁止とする。`experiments/tssim/` は製品コード規模の算入対象外とし、除外条件・計数方式・最終適合判定は `docs/architecture/resource_budget_estimation.md` を正本とする。
 - **単一の正本（Single Source of Truth）**: 同じ事実を複数の場所に書かない。
   - 事実ごとに正本を一つ決め、他の場所はその正本へのリンクだけを書く。
   - 厳密な型・ビット配置・遷移系・操作的意味論は形式仕様（WIT・Lean 4・対象領域のモデル検査）を正本とし、Markdown 側へ手順表やコード片を重複させない。
@@ -52,7 +52,7 @@ Fireball の開発方針と作業順序を定める。
 - **テスト仕様 (`docs/qa/tier*/*_test_spec.md`) と参照オラクル**:
   - テスト仕様書で正常系・異常系・境界値・直交表・GOTCHA の検証条件を定義する。
   - 検証ツール・スクリプト・今後の実験コードは TypeScript を標準とし、規約は `.agents/rules/coding-standards-ts.md` を遵守する。
-  - 既存のコンセプトコード（`concepts/*_concept.py`）および形式検証モデル（`experiments/model_checking/`）などの Python コードは `.agents/rules/coding-standards-python.md` を遵守する。凍結済み `experiments/pysim/` は、仕様や計算結果を照合する差分検証オラクルとして活用する。
+  - 既存のコンセプトコード（`concepts/*_concept.py`）および形式検証モデル（`experiments/model_checking/`）などの Python コードは `.agents/rules/coding-standards-python.md` を遵守する。`experiments/tssim/` はアルゴリズム検証・wasm32 命令数評価に用いる（製品適合の証明には使わない）。
 
 ### Step 2: Gotchas Feedback (勘所の抽出とテスト還元)
 - 形式証明・参照オラクル・プロトタイプ実行から得られた「上位要求や境界契約を守るために不可欠な不変条件・コーナーケース」のみを Gotchas として抽出し、自然言語仕様の定理・テスト仕様・テストコードへ還元する。

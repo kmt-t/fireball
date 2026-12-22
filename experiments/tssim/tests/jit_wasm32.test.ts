@@ -6,7 +6,7 @@ import {
   TRAP_UNREACHABLE,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
-import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
   CARD_EXECUTED,
@@ -553,7 +553,7 @@ test("JIT fails closed on mid-trace call and non-i32 global with zero state corr
 
   const i64GlobalWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
-    globals: [{ valType: VALTYPE_I64, mutable: true, initValue: 10n }],
+    globals: [{ valType: VALTYPE_I64, mutable: true, initValue: 0x1_0000_0005n }],
     functions: [
       {
         typeIndex: 0,
@@ -562,6 +562,7 @@ test("JIT fails closed on mid-trace call and non-i32 global with zero state corr
         body: new CodeBuilder()
           .loop()
           .localGet(1).globalGet(0).op(OP.I64_ADD).localSet(1)
+          .globalGet(0).i64Const(1n).op(OP.I64_ADD).globalSet(0)
           .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
           .brIf(0)
           .end()
@@ -575,8 +576,125 @@ test("JIT fails closed on mid-trace call and non-i32 global with zero state corr
   assert.ok(gInterp.vsoc.load(i64GlobalWasm).ok);
   assert.ok(gJit.vsoc.load(i64GlobalWasm).ok);
   assert.deepEqual(gJit.vsoc.callExport("loop_g64", [5]), gInterp.vsoc.callExport("loop_g64", [5]));
-  assert.deepEqual(gJit.vsoc.callExport("loop_g64", [5]), { kind: "returned", values: [50n] });
-  assert.equal(gJit.jit!.stats.compileFailures, 1);
+  // Second call runs compiled trace preserving full 64-bit value (no truncation!)
+  assert.deepEqual(gJit.vsoc.callExport("loop_g64", [5]), gInterp.vsoc.callExport("loop_g64", [5]));
+  assert.equal(gJit.jit!.stats.compilations, 1);
+  assert.equal(gJit.jit!.stats.compileFailures, 0);
+  assert.ok(gJit.jit!.stats.apiCalls >= 1);
+});
+
+test("Runtime API handles f32/f64 globals, div_u/rem_s/rem_u, memory.grow, and 0xFC inside JIT loops", () => {
+  const floatGlobalWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_F64] }],
+    globals: [
+      { valType: VALTYPE_F32, mutable: true, initValue: 1.5 },
+      { valType: VALTYPE_F64, mutable: true, initValue: 2.25 },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_F64],
+        exportName: "loop_f",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).globalGet(0).op(OP.F64_PROMOTE_F32).globalGet(1).op(OP.F64_ADD).op(OP.F64_ADD).localSet(1)
+          .globalGet(0).f32Const(0.5).op(OP.F32_ADD).globalSet(0)
+          .globalGet(1).f64Const(0.25).op(OP.F64_ADD).globalSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const fInterp = createSystem({ mode: "interpreter" });
+  const fJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(fInterp.vsoc.load(floatGlobalWasm).ok);
+  assert.ok(fJit.vsoc.load(floatGlobalWasm).ok);
+  assert.deepEqual(fJit.vsoc.callExport("loop_f", [4]), fInterp.vsoc.callExport("loop_f", [4]));
+  assert.deepEqual(fJit.vsoc.callExport("loop_f", [4]), fInterp.vsoc.callExport("loop_f", [4]));
+  assert.equal(fJit.jit!.stats.compilations, 1);
+
+  const arithApiWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1, maxPages: 4 },
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "arith_grow",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1)
+          .localGet(0).i32Const(3).op(OP.I32_DIV_U)
+          .localGet(0).i32Const(5).op(OP.I32_REM_U)
+          .localGet(0).i32Const(-3).op(OP.I32_REM_S)
+          .op(OP.I32_ADD).op(OP.I32_ADD).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_EQ)
+          .if_()
+          .i32Const(1).op(OP.MEMORY_GROW).raw([0x00]).op(OP.DROP)
+          .end()
+          .i32Const(0).i32Const(0x2a).i32Const(4).memoryFill()
+          .i32Const(16).i32Const(0).i32Const(4).memoryCopy()
+          .localGet(1).i32Const(16).i32Load(0).f32Const(3.75).truncSatF32S().op(OP.I32_ADD).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const aInterp = createSystem({ mode: "interpreter" });
+  const aJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(aInterp.vsoc.load(arithApiWasm).ok);
+  assert.ok(aJit.vsoc.load(arithApiWasm).ok);
+  assert.deepEqual(aJit.vsoc.callExport("arith_grow", [6]), aInterp.vsoc.callExport("arith_grow", [6]));
+  assert.equal(aJit.vsoc.currentMemory!.pageCount, aInterp.vsoc.currentMemory!.pageCount);
+  assert.equal(aJit.jit!.stats.compilations, 1);
+  assert.ok(aJit.jit!.stats.apiCalls >= 4);
+});
+
+test("JIT fails closed on local_pool_exhausted and body_too_large, and rotates 3-bank cache on overflow", () => {
+  // 9 i32 locals exceed POOL_I32_CAP (8) -> clean fallback to Interpreter
+  const manyLocalsWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
+        exportName: "many",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const mJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(mJit.vsoc.load(manyLocalsWasm).ok);
+  assert.deepEqual(mJit.vsoc.callExport("many", [5]), { kind: "returned", values: [15] });
+  assert.equal(mJit.jit!.stats.compileFailures, 1);
+
+  // Tiny jitMaxBodyBytes -> clean fallback to Interpreter
+  const smallBodyJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2, jitMaxBodyBytes: 8 } });
+  assert.ok(smallBodyJit.vsoc.load(buildSumLoopWasm()).ok);
+  assert.deepEqual(smallBodyJit.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+  assert.equal(smallBodyJit.jit!.stats.compileFailures, 1);
+
+  // Automatic rotation when active bank byte capacity fills up
+  const cache = new ThreeBankCodeCache(100, 512);
+  cache.insert(0, null, 60);
+  cache.insert(16, null, 60); // overflows active bank (120 > 100) -> rotates
+  cache.insert(32, null, 60);
+  cache.insert(48, null, 60); // forces rotation + eviction
+  assert.ok(cache.stats.rotations >= 2);
+  assert.equal(cache.hasDanglingChain(), false);
 });
 
 test("RPN JIT folds identical-local algebraic ops and separates bodyBytes from module bytes", () => {

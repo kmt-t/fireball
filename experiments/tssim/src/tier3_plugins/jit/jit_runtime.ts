@@ -16,7 +16,7 @@ import {
 } from "../../tier2_runtime/plugin.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
 import type { BasicBlock, FunctionBody, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
-import { OP, skipImmediate } from "../../tier2_runtime/wasm/opcodes.ts";
+import { OP, skipImmediate, VALTYPE_F32, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
   API_SLOT_DIV_S,
@@ -46,7 +46,7 @@ import {
  * - Static benefit scoring + module-wide candidate bitmap (`{JIT_StaticBenefitScoring}`).
  * - `attachModule` initializes CommonCodeRegion and wires the single shared Runtime API
  *   dispatcher returning `1` (continue) or `0` (abort straight to `EXIT_SLOT`).
- * - Handles `TRAP_UNREACHABLE`, `TRAP_DIV_ZERO`, `TRAP_INT_OVERFLOW`, i32 `global.get/set`,
+ * - Handles `TRAP_UNREACHABLE`, `TRAP_DIV_ZERO`, `TRAP_INT_OVERFLOW`, `global.get/set` (i32/i64/f32/f64),
  *   `i32.popcnt`, `memory.grow`, and `{JIT_BackedgeYield}` (no fake call/return abort stubs).
  * - ZERO Map/Set, ZERO `if (measureInstructions)` on hot execution.
  */
@@ -277,15 +277,30 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: "unreachable", pc: rec.sourceIp };
         return 0;
       case API_SLOT_GLOBAL_GET: {
-        const val = ctx.globals[rec.imm] ?? 0;
-        common.apiResI32.value = typeof val === "bigint" ? Number(val) | 0 : val | 0;
+        const def = ctx.mod.globals[rec.imm];
+        const val = ctx.globals[rec.imm];
+        if (!def || val === undefined) {
+          this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: `global.get OOB: ${rec.imm}`, pc: rec.sourceIp };
+          return 0;
+        }
+        if (def.valType === VALTYPE_I64) common.apiResI64.value = typeof val === "bigint" ? val : BigInt(val | 0);
+        else if (def.valType === VALTYPE_F32) common.apiResF32.value = Number(val);
+        else if (def.valType === VALTYPE_F64) common.apiResF64.value = Number(val);
+        else common.apiResI32.value = typeof val === "bigint" ? Number(val) | 0 : val | 0;
         return 1;
       }
-      case API_SLOT_GLOBAL_SET:
-        if (rec.imm < ctx.globals.length) {
-          ctx.globals[rec.imm] = Number(common.apiArg0I32.value) | 0;
+      case API_SLOT_GLOBAL_SET: {
+        const def = ctx.mod.globals[rec.imm];
+        if (!def || rec.imm >= ctx.globals.length) {
+          this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: `global.set OOB: ${rec.imm}`, pc: rec.sourceIp };
+          return 0;
         }
+        if (def.valType === VALTYPE_I64) ctx.globals[rec.imm] = BigInt.asIntN(64, BigInt(common.apiArg0I64.value));
+        else if (def.valType === VALTYPE_F32) ctx.globals[rec.imm] = Number(common.apiArg0F32.value);
+        else if (def.valType === VALTYPE_F64) ctx.globals[rec.imm] = Number(common.apiArg0F64.value);
+        else ctx.globals[rec.imm] = Number(common.apiArg0I32.value) | 0;
         return 1;
+      }
       case API_SLOT_DIV_S: {
         const a = Number(common.apiArg0I32.value) | 0;
         const b = Number(common.apiArg1I32.value) | 0;

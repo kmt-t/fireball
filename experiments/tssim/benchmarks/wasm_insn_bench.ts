@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { ExecOutcome } from "../src/tier2_runtime/execution_context.ts";
-import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 interface BenchCase {
@@ -211,6 +211,61 @@ const cases: BenchCase[] = [
             .brIf(0)
             .end()
             .localGet(2)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "i64_f32_mix_256",
+    fn: "mix_types",
+    args: [256],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+      globals: [
+        { valType: VALTYPE_I64, mutable: true, initValue: 0x100000003n },
+        { valType: VALTYPE_F32, mutable: true, initValue: 1.5 },
+      ],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I64],
+          exportName: "mix_types",
+          body: new CodeBuilder()
+            .loop()
+            .localGet(1).globalGet(0).op(OP.I64_ADD)
+            .localGet(0).op(OP.F32_CONVERT_I32_S).globalGet(1).op(OP.F32_ADD).truncSatF32S().op(OP.I64_EXTEND_I32_S)
+            .op(OP.I64_ADD).localSet(1)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(1)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "bulk_memory_fc_16",
+    fn: "bulk_fc",
+    args: [16],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      memory: { initialPages: 1, maxPages: 2 },
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "bulk_fc",
+          body: new CodeBuilder()
+            .loop()
+            .i32Const(0).localGet(0).i32Const(64).memoryFill()
+            .i32Const(128).i32Const(0).i32Const(64).memoryCopy()
+            .localGet(1).i32Const(128).i32Load(0).op(OP.I32_ADD).localSet(1)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(1)
             .bytes,
         },
       ],

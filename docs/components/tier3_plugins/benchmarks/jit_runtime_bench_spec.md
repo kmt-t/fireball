@@ -4,7 +4,7 @@
 <!-- traceability: {JIT_AssemblyStencilCodegen} {META_AccessDictionary} {META_BinarySearch} {ThreadedInterpreter} -->
 
 正本: [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md), [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)
-参考実装: [`wasm_insn_bench.ts`](experiments/tssim/benchmarks/wasm_insn_bench.ts)（静的・動的 wasm32 命令数と生成バイト数を計測。旧 PySim ベンチマークは廃止済み）
+参考実装: [`wasm_insn_bench.ts`](experiments/tssim/benchmarks/wasm_insn_bench.ts)（決定論的な静的・動的 wasm32 命令数と `body_b` / `mod_b`・`api_ops` / `api_calls` を計測。下表の `ns`・`cycles` 計測は Cortex-M33 本番実装後に実施する）
 
 trace構成と実行性能、ホットスポット状態判定、BasicBlock参照、Runtime API呼出し、およびInterpreterとJITの結果一致を測定する。
 

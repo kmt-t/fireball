@@ -1,7 +1,7 @@
 ---
 name: coding-standards-cpp
 description: 極小組み込み環境向け C23/C++23 コーディング標準（Clang 17+ 必須、[[clang::musttail]]、メモリ確保 API/例外/RTTI/STL ポリシー、独自ユーティリティ）
-globs: ["src/**", "inc/**", "tests/**/*.cxx", "tests/**/*.hxx", "experiments/pysim/native/**/*.hxx", "experiments/pysim/native/**/*.cxx", "experiments/pysim/tier2_runtime/abi/**/*.hxx"]
+globs: ["src/**", "inc/**", "tests/**/*.cxx", "tests/**/*.hxx"]
 scope: GLOBAL
 ---
 
@@ -21,7 +21,7 @@ scope: GLOBAL
 ## 2. 組み込みメモリ・安全制約 (Embedded & Safety Constraints)
 
 - **内部契約と処理経路**: [コード設計の原則](code-design-principles.md) 2.1 と、[Interpreter の設計書](../../docs/components/tier2_runtime/interpreter.md) の GOTCHA-INTP-10 と GOTCHA-INTP-17 を適用する。WIT・Lean 4・モデル検査および自然言語仕様で確定した境界契約を入口で `assert` し、下流の重複したエラー分岐を削る。アサーションを無効化しても必要な状態更新が実行される構造とする。
-- **関数小規模性と複雑度制限**: 本番コード（`inc/`, `src/`）および `experiments/pysim/native/`・`tier2_runtime/abi/` の全関数は `spec-integrator.yaml` の上限（CCN <= 15、NLOC <= 100）を満たし、複雑度 allowlist 追加は原則禁止とする。監査基準は [cpp-production-review](../skills/cpp-production-review/SKILL.md) を参照する。
+- **関数小規模性と複雑度制限**: 本番コード（`inc/`, `src/`）の全関数は `spec-integrator.yaml` の上限（CCN <= 15、NLOC <= 100）を満たし、複雑度 allowlist 追加は原則禁止とする。監査基準は [cpp-production-review](../skills/cpp-production-review/SKILL.md) を参照する。
 
 - **メモリ確保 API とコンテナの制約**:
   - ヒープ確保関数（`malloc`, `free`, `realloc`, `calloc`）および通常の演算子（`new`, `new[]`, `delete`, `delete[]`）の使用を禁止する。

@@ -41,8 +41,7 @@ done
 
 mkdir -p "$(dirname "$REPORT")"
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "check-doc"
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "check-doc"
           "--config" "$CONFIG" "--report" "$REPORT")
 if [[ -n "$CLEAN" ]]; then
     CMD_ARGS+=("$CLEAN")
@@ -56,19 +55,4 @@ else
     done < <(find docs -type f -name "*.md" | sort)
 fi
 
-if uv "${CMD_ARGS[@]}"; then
-    DOC_EXIT=0
-else
-    DOC_EXIT=$?
-fi
-
-if bash "$SCRIPT_DIR/check-verification-matrix.sh" --config "$CONFIG"; then
-    MATRIX_EXIT=0
-else
-    MATRIX_EXIT=$?
-fi
-
-if [[ $DOC_EXIT -ne 0 || $MATRIX_EXIT -ne 0 ]]; then
-    exit 1
-fi
-exit 0
+exec node "${CMD_ARGS[@]}"

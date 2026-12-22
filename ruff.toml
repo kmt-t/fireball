@@ -31,7 +31,6 @@ ignore = [
 "**/tests/*" = ["F841", "B011"]
 "**/scenarios/*" = ["F841"]
 "**/concepts/*" = ["F841"]
-"tools/spec-integrator/tests/*" = ["F841", "B011"]
 
 [format]
 quote-style = "double"

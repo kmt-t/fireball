@@ -32,6 +32,8 @@ You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and ve
   - Clang (17+ mandatory: `clang` / `clang++`)
   - CMake (3.25+)
   - Ninja
+- **Node.js `>=24`** (for `tools/spec-integrator` TypeScript CLI; verified on `v26.15.1`):
+  Install dependencies with `npm ci --prefix tools/spec-integrator`.
 - **Python Runtime & Package Management**:
   - Use CPython 3.13.x (`>=3.13,<3.14` in [pyproject.toml](pyproject.toml), pinned in [.python-version](.python-version) for benchmark profiler tool compatibility) for the repository `.venv`; [`uv`](https://github.com/astral-sh/uv) manages the environment. PyPy is not configured as a supported runtime.
 - **Python Dependencies**:
@@ -43,27 +45,26 @@ You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and ve
   To install the verification and test environment without benchmark tools, use `uv sync --no-default-groups --group shared --group qa-shared --group qa-private`.
 
   Key modules include:
-  - **Verification Engine (`spec-integrator`)**: `pyModelChecking` (CTL/LTL formal verification), `mistune` (Markdown AST parser), `pyyaml`, `requests`, `urllib3`, `mermaidx`.
+  - **Document Verification Engine (`tools/spec-integrator`)**: TypeScript CLI on Node.js (`marked`, `mermaid`, `jsdom`, `yaml`, built-in `node:sqlite` and `fetch`).
+  - **Formal Model Checking**: `pyModelChecking` (run via `experiments/model_checking/runner.py` from `tools/check-src.sh`).
   - **QA-only WASM oracle (`qa-private`)**: `wasmtime` is used for differential tests; the product runtime does not depend on it.
-  - **Testing, Formatting & Static Typing**: `pytest`, `pytest-cov`, `ruff`, and `pyright`. Pyright is the static type checker used by CI for the pilot set of product-tier modules; it is separate from the Python runtime.
+  - **Testing, Formatting, Complexity & Static Typing**: `pytest`, `pytest-cov`, `ruff`, `lizard`, and `pyright`. Pyright is the static type checker used by CI for the pilot set of product-tier modules; it is separate from the Python runtime.
 
 ### 2. Verification & Quality Gates
-Fireball enforces an automated verification pipeline (`spec-integrator`) ensuring static formatting, keyword traceability, tier hierarchy encapsulation, pyModelChecking formal verification, WIT interface types, evidence backing, verification obligations, and consistency baselines (see `tools/README.md`):
+Fireball enforces an automated verification pipeline via `tools/check-doc.sh` (`spec-integrator`, 8 document gates including Mermaid syntax) and `tools/check-src.sh` (verification matrix, formal models, `lizard`, `ruff`, source size, dead paths) (see `tools/README.md`):
 
-```powershell
+```bash
 # Document Quality Gates (8 Gates, Cost: 0)
-powershell -ExecutionPolicy Bypass -File tools/check-doc.ps1   # Windows
-./tools/check-doc.sh                                           # Linux / macOS / WSL
+./tools/check-doc.sh
 
-# Source Code Quality & Anti-Sabotage Check (Cost: 0)
-powershell -ExecutionPolicy Bypass -File tools/check-src.ps1 -group all   # Windows
-./tools/check-src.sh -g all                                               # Linux / macOS / WSL
+# Source Code Quality & Verification Check (Cost: 0)
+./tools/check-src.sh -g all
 ```
 
 For Cloud LLM Semantic Audit (milestone / release gate — explicit user instruction only):
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/risk.ps1               # risk assessment
-powershell -ExecutionPolicy Bypass -File tools/llm-keyword-review.ps1 # high-risk keyword link-pair audit
+```bash
+./tools/risk.sh               # risk assessment
+./tools/llm-keyword-review.sh # high-risk keyword link-pair audit
 ```
 
 ## How to Build

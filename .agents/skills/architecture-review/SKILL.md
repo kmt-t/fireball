@@ -21,8 +21,8 @@ description: architecture_overview.md の Tier 分類、責務境界、依存方
 
 `document_structure.md` で Tier と契約配置の規則を確認し、以下の収集結果を実ファイルと突合する。
 
-```powershell
-python .agents/skills/architecture-review/scripts/collect_arch_context.py --json
+```bash
+node .agents/skills/architecture-review/scripts/collect_arch_context.ts --json
 ```
 
 収集結果には Tier 別一覧、図のノード、概要書のリンク、解決できないリンクが含まれる。

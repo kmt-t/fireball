@@ -23,7 +23,7 @@ description: 本番の inc/・src/・tests/ に実装した C23/C++23 コード�
    ```bash
    ./tools/check-src.sh -g cpp
    ```
-   - `spec-integrator.yaml` の `complexity.allowlist` に本番コード（`inc/`・`src/`）の除外エントリが追加されていないか確認する。
+   - `tools/check-src.sh` の `lizard` 複雑度設定（`-C 15 -L 100`）に本番コード（`inc/`・`src/`）の除外エントリが追加されていないか確認する。
 3. **契約と処理経路の単純化を監査する**:
    - [コード設計の原則](../../rules/code-design-principles.md) §2.1 に従い、境界入口の `assert` で事前条件・不変条件を確定し、下流の再判定分岐・防衛的フォールバック・不要な状態複製を削れているか追う。
    - 通常の失敗（外部入力拒否、資源不足、仕様上の I/O 失敗）は `std::expected` 等の明示的戻り値で返し、内部契約違反（`assert`）を戻り値やフォールバックへ変換していないか確認する。

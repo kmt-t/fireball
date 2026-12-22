@@ -46,12 +46,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "risk"
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "risk"
           "--config" "$CONFIG" "--max-keywords" "$MAX_KEYWORDS"
           "--min-references" "$MIN_REFERENCES")
 if [[ -n "$EXHAUSTIVE" ]]; then CMD_ARGS+=("$EXHAUSTIVE"); fi
 if [[ -n "$BACKEND" ]]; then CMD_ARGS+=("--backend" "$BACKEND"); fi
 if [[ -n "$MODEL" ]]; then CMD_ARGS+=("--model" "$MODEL"); fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

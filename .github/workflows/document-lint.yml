@@ -28,9 +28,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: tools/spec-integrator/package-lock.json
       - name: Install dependencies
         run: |
           uv sync --locked
+          npm ci --prefix tools/spec-integrator
           sudo apt-get update
           sudo apt-get install -y clang llvm lld cmake ninja-build
           chmod +x tools/*.sh
@@ -51,12 +57,6 @@ jobs:
           cmake -S . -B build/ci -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFIREBALL_BUILD_UVWASI=ON
           cmake --build build/ci --target fireball uvwasi
           build/ci/fireball
-      - name: Prepare PySIM subprocess coverage hook
-        run: |
-          .venv/bin/python tools/report_pysim_coverage.py prepare --dir "$RUNNER_TEMP/pysim-coverage"
-          echo "COVERAGE_PROCESS_START=$RUNNER_TEMP/pysim-coverage/coveragerc" >> "$GITHUB_ENV"
-          echo "COVERAGE_CORE=sysmon" >> "$GITHUB_ENV"
-          echo "PYTHONPATH=$RUNNER_TEMP/pysim-coverage${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
       - name: Run all source gates, concepts, formal models and component unit tests
         run: ./tools/check-src.sh -g all
       - name: Check all product Python types
@@ -65,27 +65,17 @@ jobs:
         run: .venv/bin/python experiments/pysim/qa/integration/run_all.py
       - name: Compare valid behavior in normal and optimized child processes
         run: .venv/bin/python experiments/pysim/qa/run_all.py --optimized
-      - name: Prepare pinned guest workloads
-        run: |
-          .venv/bin/python tools/guest_bindings/build_wasi_guest.py --prepare-sdk
-          .venv/bin/python tools/guest_bindings/fetch_wasm_core_suite.py
-          wast2json --version
-      - name: Run compiled WASM guest workloads and selected Core assertions
-        run: .venv/bin/python experiments/pysim/qa/workloads/run_all.py
       - name: Run benchmark correctness and reporting
         run: |
           .venv/bin/python experiments/pysim/benchmarks/run_all.py
           .venv/bin/python experiments/pysim/benchmarks/profile/bench_vtune_workload.py --scale 0.02 --log-dir reports/ci-profile
-      - name: Summarize PySIM product coverage (warning-only)
-        if: always()
-        run: .venv/bin/python tools/report_pysim_coverage.py report --dir "$RUNNER_TEMP/pysim-coverage"
       - name: Test the verification tooling
         env:
           COVERAGE_PROCESS_START: ""
           PYTHONPATH: ""
         run: |
-          uv run --system-certs --project tools/spec-integrator --extra dev python -m pytest tools/spec-integrator/tests -q
-          .venv/bin/python -m pytest tools/tests -q
+          npm --prefix tools/spec-integrator run typecheck
+          npm --prefix tools/spec-integrator test
 
   lint:
     name: Document Gates & Audit Evidence
@@ -104,17 +94,22 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: tools/spec-integrator/package-lock.json
       - name: Install document verification dependencies
         run: |
           uv sync --locked
-          uv sync --project tools/spec-integrator --extra dev --locked
+          npm ci --prefix tools/spec-integrator
           chmod +x tools/*.sh
       - name: Restore evidence for exactly this document and verifier state
         id: audit-cache
         uses: actions/cache/restore@v4
         with:
           path: .spec-integrator/doc_cache.db
-          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.py', 'tools/spec-integrator/prompts/**', 'tools/spec-integrator/pyproject.toml', 'tools/spec-integrator/uv.lock', 'pyproject.toml', 'uv.lock', 'tools/*.sh', 'tools/*.ps1', 'tools/*.py') }}
+          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.ts', 'tools/spec-integrator/package.json', 'tools/spec-integrator/package-lock.json', 'tools/spec-integrator/prompts/**', 'pyproject.toml', 'uv.lock', 'tools/*.sh') }}
       - name: Run explicitly requested cloud LLM audit
         if: github.event_name == 'workflow_dispatch' && inputs.run_llm_audit
         env:

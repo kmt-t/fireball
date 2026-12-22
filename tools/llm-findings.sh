@@ -49,8 +49,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "llm-findings"
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "llm-findings"
           "--config" "$CONFIG" "--min-confidence" "$MIN_CONFIDENCE"
           "--limit" "$LIMIT")
 for value in "${CLASSIFICATIONS[@]}"; do CMD_ARGS+=("--classification" "$value"); done
@@ -58,4 +57,4 @@ if [[ -n "$ALL_OUTCOMES" ]]; then CMD_ARGS+=("$ALL_OUTCOMES"); fi
 if [[ -n "$RUN_TYPE" ]]; then CMD_ARGS+=("--run-type" "$RUN_TYPE"); fi
 if [[ -n "$BACKEND" ]]; then CMD_ARGS+=("--backend" "$BACKEND"); fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

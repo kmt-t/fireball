@@ -9,5 +9,5 @@ if [[ $# -ne 1 ]]; then
 fi
 
 cd "$repo_root"
-exec uv run --project "$script_dir/spec-integrator" python -m spec_integrator.cli \
+exec node "$script_dir/spec-integrator/src/cli.ts" \
     next-id --config spec-integrator.yaml "$1"

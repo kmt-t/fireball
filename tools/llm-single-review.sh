@@ -58,8 +58,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "llm-single-review"
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "llm-single-review"
           "--config" "$CONFIG")
 if [[ -n "$FILE" ]]; then CMD_ARGS+=("--file" "$FILE"); fi
 if [[ -n "$TAGGED" ]]; then CMD_ARGS+=("$TAGGED"); fi
@@ -71,4 +70,4 @@ if [[ -n "$DRY_RUN" ]]; then CMD_ARGS+=("$DRY_RUN"); fi
 if [[ -n "$BACKEND" ]]; then CMD_ARGS+=("--backend" "$BACKEND"); fi
 if [[ -n "$MODEL" ]]; then CMD_ARGS+=("--model" "$MODEL"); fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

@@ -52,8 +52,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "llm-keyword-review"
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "llm-keyword-review"
           "--config" "$CONFIG")
 if [[ -n "$KEYWORD" ]]; then CMD_ARGS+=("--keyword" "$KEYWORD"); fi
 if [[ -n "$MIN_RISK" ]]; then CMD_ARGS+=("--min-risk" "$MIN_RISK"); fi
@@ -63,4 +62,4 @@ if [[ -n "$DRY_RUN" ]]; then CMD_ARGS+=("$DRY_RUN"); fi
 if [[ -n "$BACKEND" ]]; then CMD_ARGS+=("--backend" "$BACKEND"); fi
 if [[ -n "$MODEL" ]]; then CMD_ARGS+=("--model" "$MODEL"); fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

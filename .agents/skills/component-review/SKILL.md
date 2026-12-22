@@ -23,7 +23,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
 1. **チェーンを収集する**: コンポーネント名または仕様書パスから関連ファイルを特定する。
 
    ```bash
-   uv run python .agents/skills/component-review/scripts/collect_chain.py <component_name> --json
+   node .agents/skills/component-review/scripts/collect_chain.ts <component_name> --json
    ```
 
    出力された specification、formal（`.lean` / `*_model.py`）、concept、test_spec、WIT、`contract_only`、欠落証跡を実ファイルと照合する。

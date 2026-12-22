@@ -33,8 +33,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "format-doc" "--config" "$CONFIG")
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "format-doc" "--config" "$CONFIG")
 
 if [[ ${#FILES[@]} -gt 0 ]]; then
     CMD_ARGS+=("${FILES[@]}")
@@ -44,4 +43,4 @@ else
     done < <(find docs -type f -name "*.md" | sort)
 fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

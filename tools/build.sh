@@ -36,8 +36,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("run" "--system-certs" "--project" "tools/spec-integrator"
-          "python" "-m" "spec_integrator.cli" "build" "--config" "$CONFIG")
+CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "build" "--config" "$CONFIG")
 if [[ -n "$CLEAN" ]]; then
     CMD_ARGS+=("$CLEAN")
 fi
@@ -50,4 +49,4 @@ else
     done < <(find docs -type f -name "*.md" | sort)
 fi
 
-exec uv "${CMD_ARGS[@]}"
+exec node "${CMD_ARGS[@]}"

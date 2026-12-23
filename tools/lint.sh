@@ -91,6 +91,10 @@ if [[ "$GRP" == "all" || "$GRP" == "ts" ]]; then
             if [[ -f "experiments/tssim/package.json" ]]; then
                 echo "=== TypeScript (experiments/tssim) ==="
                 npm --prefix experiments/tssim run typecheck || FAILED=1
+                if [[ -d "experiments/tssim/src" ]]; then
+                    echo "=== TypeScript complexity (lizard: experiments/tssim/src) ==="
+                    run_lizard experiments/tssim/src || FAILED=1
+                fi
             fi
         fi
         TS_SKILL_TARGETS=()

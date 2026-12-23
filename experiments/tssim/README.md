@@ -19,8 +19,8 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 | :--- | :--- | :--- |
 | **Tier 1 Core** | `BumpArena`（`save`/`restore` ロールバック）・`RingBuffer`・`BitView<1\|2\|4>`・`ReadOnly/Mutable FlatMap/FlatSet`（`narrow`/`slice` 単調縮小・二分検索）・`ReadOnlyRadixBinaryTreeView`（`find`/`findMatching`/`findInterval`）・`fnv1a32Bytes`、COOS 協調スケジューラ、割込み FIFO、`FB_CONF_*` 21KB/32KB 予算 | `src/tier1_core/` |
 | **Tier 1 Interface** | IPC ルータ（FNV-1a `MutableFlatMapStorage`、RBAC・preflight・所有権移譲）、サービス障害隔離・自己再起動 | `src/tier1_interface/` |
-| **Tier 2 Runtime** | ゼロコピー Loader（ROM バイト範囲名・3 本の `RadixBinaryTreeView`: `export`/`import`/`entity_offset`・Element/Data 2 パス逐次適用・`BumpArena` ロールバック・`localOffsets`・マルチバリュー `s33` ブロック型・厳格 LEB128/セクション検証）、256 スロットスレッドインタープリタ（MVP 全数値/変換/sign-ext 命令・生ビット IEEE-754 NaN 保存・任意幅 `resultWords`）、vMMIO（2 段折りたたみ XOR 32 枠 TLB・64 枠 PTE FlatMap・FC=14 ビット並列連続ビットマップアロケータ・TLB ヒット時無条件権限検査）、`0xFC` 飽和変換・`memory.copy`/`fill`、協調 yield（閾値 64） | `src/tier2_runtime/` |
-| **Tier 3 Plugins** | ステンシルカタログ + 固定容量 `TraceBuilder` + 1-pass RPN 最適化、共通コード領域（`return_call_indirect` 分岐なし tail-call / `EXIT_SLOT`）、10 スロット Runtime API（テーブル添字参照・`bool` 継続/abort 時のみローカル同期）、3 面バンクキャッシュ（Active/Warm/Oldest・2-bit `BitView` カード表・`agingSweepStep(2, 8)`・二分検索スロット索引・Oldest execute-only・LIFO・逆引きアンリンク）、デバッガ RSP（`MutableFlatSetStorage` ブレークポイント・上限付き受信バッファ） | `src/tier3_plugins/` |
+| **Tier 2 Runtime** | ゼロコピー Loader（ROM バイト範囲名・3 本の `RadixBinaryTreeView`: `export`/`import`/`entity_offset`・Element/Data 2 パス逐次適用・2 パス `BumpArena` 容量確保/ロールバック・`localOffsets`・マルチバリュー `s33` ブロック型・厳格 LEB128/セクション検証）、256 スロットスレッドインタープリタ（MVP 全数値/変換/sign-ext 命令・生ビット IEEE-754 NaN 保存・任意幅 `resultWords`）、vMMIO（2 段折りたたみ XOR 32 枠 TLB・64 枠 PTE FlatMap・FC=14 ビット並列連続ビットマップアロケータ・TLB ヒット時無条件権限検査・vDMA 連携）、`observability`（32B LE イベントリング・`FBEO` バッチ）、`virq`（階層ベクタ）、`0xFC` 飽和変換・`memory.copy`/`fill`、協調 yield（閾値 64） | `src/tier2_runtime/` |
+| **Tier 3 Plugins** | ステンシルカタログ + 固定容量 `TraceBuilder` + 1-pass RPN 最適化（生ビット `f32`/`f64` 定数保持・混合型引数スピル・`br_table` 終端 CPS・`entryStackWords > 0` プレフィックス保持）、共通コード領域（`return_call_indirect` 分岐なし tail-call / `EXIT_SLOT`・`i32` スピルグローバル）、10 スロット Runtime API（テーブル添字参照・`bool` 継続/abort 時のみローカル同期）、3 面バンクキャッシュ（Active/Warm/Oldest・2-bit `BitView` カード表・`agingSweepStep(2, 8)`・二分検索スロット索引・Oldest execute-only・LIFO・逆引きアンリンク）、ホスト集計分離型 `guest_profiler`、デバッガ RSP（`MutableFlatSetStorage` ブレークポイント・上限付き受信バッファ） | `src/tier3_plugins/` |
 | **Tier 3 Platform** | WASI Preview 1、HAL stdio（`MutableFlatMapStorage`）、libfireball 接続シナリオ | `src/tier3_platform/` |
 | **アーキテクチャ制約** | Tier 依存方向、`any` ゼロ、`Map`/`Set` ゼロ、21KB/32KB メモリ予算 | `tests/architecture.test.ts` |
 | **Core Spec 機械検査** | Node.js native 3 実行系差分テスト（`tests/core_spec_diff.test.ts`）および `wabt` `wast2json` 駆動の公式 `.wast` ランナー（`scripts/wast_runner.ts`） | `tests/core_spec_diff.test.ts`, `scripts/wast_runner.ts` |
@@ -31,7 +31,7 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 - **製品適合の証明**: 本参照実装のテスト合格は、本番 C23/C++23 コードや実機適合の証明ではない（[document_structure.md](../../docs/architecture/document_structure.md)）。
 - **実機 MCU の物理値**: Arm Cortex-M33（STM32C562）のサイクル数・Flash/SRAM 実使用量・レジスタ割当・MPU/W^X 保護・I-Cache 同期は対象外（TBD）。
 - **wasm32 モジュール外皮のコスト**: ベンチマークの `mod_b` や JS 往復トランポリンは Node.js wasm32 MVP 制約（単一メモリ・`Table.set` 制約）由来のハーネス都合であり、移植可能なトレース本体指標 `body_b` と区別して読む。
-- **現時点の未実装・除外範囲**: 型不一致検証（`assert_invalid`）は `{LightweightVerifier}` の対象外。引数付き終端 `call` スピル、`entryStackWords > 0` 基本ブロック、ホスト側 `guest_profiler` 集計分離、vIRQ 階層配送と vDMA 連携は後続作業。
+- **現時点の未実装・除外範囲**: 型不一致検証（`assert_invalid`）は `{LightweightVerifier}` の対象外。`entryStackWords > 0` で入口以前の値を消費する（相対スタック深さ `< 0`）基本ブロックは Interpreter へ委譲する。ベンチマークは `bun` による AOT コンパイル後の実行を前提とし、未導入環境では保留する。
 
 ## 実行コマンド
 

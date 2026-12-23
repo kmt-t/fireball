@@ -87,7 +87,11 @@ test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpAre
   const arena = new BumpArena(1024);
   const loaded = loadWasmModule(wasm, arena);
   assert.ok(loaded.ok);
-  assert.equal(arena.used, 64);
+  assert.ok(loaded.value.arenaLayout !== null);
+  assert.ok(arena.used > 64);
+  assert.equal(arena.used, loaded.value.arenaLayout.totalBytes);
+  assert.ok(loaded.value.arenaLayout.blocksOffset > loaded.value.arenaLayout.functionsOffset);
+  assert.ok(loaded.value.arenaLayout.radixOffset > loaded.value.arenaLayout.annotationsOffset);
   assert.equal(findExportedFunc(loaded.value, "main"), 1);
   assert.ok(findImport(loaded.value, "env", "ext") !== null);
   assert.equal(findImport(loaded.value, "env", "missing"), null);
@@ -96,6 +100,12 @@ test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpAre
   assert.equal(loaded.value.exportIndex.radixShift, 28);
   assert.equal(loaded.value.importIndex.radixShift, 28);
   assert.equal(loaded.value.entityOffsetIndex.radixShift, 4);
+
+  // Tiny arena exhaustion triggers full rollback ({GOTCHA-LOAD-02})
+  const tinyArena = new BumpArena(128);
+  const oomRes = loadWasmModule(wasm, tinyArena);
+  assert.equal(oomRes.ok, false);
+  assert.equal(tinyArena.used, 0);
 
   // Malformed binary (invalid section id 0x1f) rolls back BumpArena to prior watermark ({GOTCHA-LOAD-02})
   const bad = wasm.slice();

@@ -2,6 +2,24 @@
 
 <!-- traceability: {ROMParsing} {LightweightVerifier} {ThreadedInterpreter} -->
 
+## TypeScript 参照実装（`tssim`）Core Spec・WAMR 3 エンジン実行記録（2026-12-24）
+
+<!-- traceability: {Wasm32Only} {ThreadedInterpreter} -->
+
+[`wast_runner.ts`](experiments/tssim/scripts/wast_runner.ts) と [`core_spec.json`](experiments/tssim/config/core_spec.json)（`maxLinearMemoryPages=1024`、`runtimeArenaBytes=131072`）を用い、Node.js `v26.15.1` および `wabt 1.0.36`（`wast2json`）で `interp`・`jit-raw`・`jit-rpn` の 3 実行系を実行した。
+
+- **公式 Core Spec 入力**: revision `970c4116e644e2bf7acb39aab8b733db14ccdf28`（67 ファイル実行、非 MVP 提案 30 ファイル除外）。なお `third_party/wasm-spec/UPSTREAM.md` は別 revision `9b21aa82` を記録しており、下記 12 件の `wast2json_err` は Wasm 3.0 構文に対する `wabt 1.0.36` の非対応に起因する。
+- **実行結果（全 3 エンジン完全一致）**:
+
+| スイート | 対象ファイル数 | `interp` | `jit-raw` | `jit-rpn` | 備考・失敗内訳 |
+| :--- | ---: | :--- | :--- | :--- | :--- |
+| Core Spec `970c4116`（除外 30） | 67 | `ok=50 fail=5 err=12` / `pass=17,294 fail=40 skip=1,225` | 左同 | 左同 | `fail=40` は非 MVP 機能（`binary-leb128`: passive/mode 2、`binary`: mode 5、`call_indirect`: セクション 4 multi-table 末尾バイト、`data`: passive/imported global、`token`: passive data）のみ。実行バグ 0 件。`err=12` は Wasm 3.0 構文非対応（`align`, `br_if`, `br_table`, `exports`, `func`, `global`, `imports`, `local_tee`, `memory`, `select`, `unreached-invalid`, `unreached-valid`）。`skip=1,225` は `{LightweightVerifier}` 対象外の `assert_invalid`/`assert_malformed` 等 |
+| WAMR `linear-memory-wasm` | 23 | `ok=12 fail=11 err=0` / `pass=12 fail=11 skip=0` | 左同 | 左同 | `fail=11` はすべて `mem_page_{03,04,11,13..20}.wast`（初期ページ 65,535〜65,537 宣言で V6 上限 1,024 を超過） |
+| WAMR `wasm-vm/wasm-apps` | 3 | `ok=3 fail=0 err=0` / `pass=3 fail=0 skip=0` | 左同 | 左同 | 全件成功 |
+| WAMR `regression/ba-issues/issues` | 10 | `ok=8 fail=0 err=2` / `pass=8 fail=0 skip=0` | 左同 | 左同 | `err=2` は GC 回帰（`issue-315101`, `issue-315102`: `array type not allowed`）。非 GC 8 件は全件成功 |
+
+本記録は TypeScript 参照実装（`experiments/tssim`）の検証証跡であり、Wasm 3.0 全適合・未実行提案機能・本番 C23/C++23 実装や実機 MCU の適合性は主張しない。また単体回帰は `npm --prefix experiments/tssim test` で 48/48 成功、`./tools/lint.sh -g ts`（`lizard -C 15 -L 100` 含む）は 0 警告である。
+
 ## 混在テーブルの間接呼出し修正後（2026-10-12）
 
 <!-- traceability: {Wasm32Only} {ThreadedInterpreter} -->

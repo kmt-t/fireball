@@ -3,6 +3,7 @@ import { BitSet, RingBuffer } from "../../tier1_core/containers.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
+  TRAP_OPERAND_STACK_CAPACITY,
   TRAP_UNREACHABLE,
   type ExecutionContext,
   type TrapCode,
@@ -61,61 +62,27 @@ function popcnt32(x: number): number {
   return (Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24) | 0;
 }
 
+const OPCODE_BENEFIT_TABLE: Int8Array = (() => {
+  const t = new Int8Array(256);
+  for (let op = OP.I32_EQZ; op <= OP.I32_GE_U; op += 1) t[op] = 6;
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) t[op] = 5;
+  for (let op = OP.I64_EQZ; op <= OP.F64_PROMOTE_F32; op += 1) t[op] = 3;
+  const assign = (ops: readonly number[], score: number): void => {
+    for (const op of ops) t[op] = score;
+  };
+  assign([OP.I32_ADD, OP.I32_SUB, OP.I32_AND, OP.I32_OR, OP.I32_XOR, OP.I32_SHL, OP.I32_SHR_S, OP.I32_SHR_U], 7);
+  assign([OP.I32_MUL, OP.I32_CLZ, OP.I32_CTZ, OP.I32_CONST, OP.I64_CONST, OP.F32_CONST, OP.F64_CONST, OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE], 6);
+  assign([OP.I32_ROTL, OP.I32_ROTR, OP.I32_REM_S, OP.I32_REM_U], 5);
+  assign([OP.I32_DIV_S, OP.I32_DIV_U, OP.GLOBAL_GET, OP.GLOBAL_SET, OP.MEMORY_SIZE, OP.SELECT, OP.DROP, OP.NOP], 4);
+  assign([OP.BLOCK, OP.LOOP, OP.ELSE, OP.END], 0);
+  assign([OP.CALL, OP.CALL_INDIRECT], -1);
+  assign([OP.MEMORY_GROW, OP.PREFIX_FC], -2);
+  t[OP.UNREACHABLE] = -8;
+  return t;
+})();
+
 export function opcodeBenefitScore(opcode: number): number {
-  switch (opcode) {
-    case OP.I32_ADD:
-    case OP.I32_SUB:
-    case OP.I32_AND:
-    case OP.I32_OR:
-    case OP.I32_XOR:
-    case OP.I32_SHL:
-    case OP.I32_SHR_S:
-    case OP.I32_SHR_U:
-      return 7;
-    case OP.I32_MUL:
-    case OP.I32_CLZ:
-    case OP.I32_CTZ:
-    case OP.I32_CONST:
-    case OP.I64_CONST:
-    case OP.F32_CONST:
-    case OP.F64_CONST:
-    case OP.LOCAL_GET:
-    case OP.LOCAL_SET:
-    case OP.LOCAL_TEE:
-      return 6;
-    case OP.I32_ROTL:
-    case OP.I32_ROTR:
-    case OP.I32_REM_S:
-    case OP.I32_REM_U:
-      return 5;
-    case OP.I32_DIV_S:
-    case OP.I32_DIV_U:
-    case OP.GLOBAL_GET:
-    case OP.GLOBAL_SET:
-    case OP.MEMORY_SIZE:
-    case OP.SELECT:
-    case OP.DROP:
-    case OP.NOP:
-      return 4;
-    case OP.BLOCK:
-    case OP.LOOP:
-    case OP.ELSE:
-    case OP.END:
-      return 0;
-    case OP.CALL:
-    case OP.CALL_INDIRECT:
-      return -1;
-    case OP.MEMORY_GROW:
-    case OP.PREFIX_FC:
-      return -2;
-    case OP.UNREACHABLE:
-      return -8;
-    default:
-      if (opcode >= OP.I32_EQZ && opcode <= OP.I32_GE_U) return 6;
-      if (opcode >= OP.I32_LOAD && opcode <= OP.I64_STORE32) return 5;
-      if (opcode >= OP.I64_EQZ && opcode <= OP.F64_PROMOTE_F32) return 3;
-      return 0;
-  }
+  return OPCODE_BENEFIT_TABLE[opcode] ?? 0;
 }
 
 function isBlockTerminator(opcode: number): boolean {
@@ -265,115 +232,81 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return this.common;
   }
 
+  private trapFromApi(trapCode: TrapCode, reason: string, pc: number): number {
+    this.pendingAbort = { kind: "trap", trapCode, reason, pc };
+    return 0;
+  }
+
+  private apiGlobalGet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
+    const def = ctx.mod.globals[idx];
+    const val = ctx.globals[idx];
+    if (!def || val === undefined) return this.trapFromApi(TRAP_UNREACHABLE, `global.get OOB: ${idx}`, pc);
+    if (def.valType === VALTYPE_I64) common.apiResI64.value = typeof val === "bigint" ? val : BigInt(val | 0);
+    else if (def.valType === VALTYPE_F32) common.apiResF32.value = Number(val);
+    else if (def.valType === VALTYPE_F64) common.apiResF64.value = Number(val);
+    else common.apiResI32.value = typeof val === "bigint" ? Number(val) | 0 : val | 0;
+    return 1;
+  }
+
+  private apiGlobalSet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
+    const def = ctx.mod.globals[idx];
+    if (!def || idx >= ctx.globals.length) return this.trapFromApi(TRAP_UNREACHABLE, `global.set OOB: ${idx}`, pc);
+    if (def.valType === VALTYPE_I64) ctx.globals[idx] = BigInt.asIntN(64, BigInt(common.apiArg0I64.value));
+    else if (def.valType === VALTYPE_F32) ctx.globals[idx] = Number(common.apiArg0F32.value);
+    else if (def.valType === VALTYPE_F64) ctx.globals[idx] = Number(common.apiArg0F64.value);
+    else ctx.globals[idx] = Number(common.apiArg0I32.value) | 0;
+    return 1;
+  }
+
+  private apiDivRem(common: CommonCodeRegion, apiSlot: number, pc: number): number {
+    const signed = apiSlot === API_SLOT_DIV_S || apiSlot === API_SLOT_REM_S;
+    const isDiv = apiSlot === API_SLOT_DIV_S || apiSlot === API_SLOT_DIV_U;
+    const a = signed ? Number(common.apiArg0I32.value) | 0 : Number(common.apiArg0I32.value) >>> 0;
+    const b = signed ? Number(common.apiArg1I32.value) | 0 : Number(common.apiArg1I32.value) >>> 0;
+    if (b === 0) return this.trapFromApi(TRAP_DIV_ZERO, "integer divide by zero", pc);
+    if (apiSlot === API_SLOT_DIV_S && a === -2147483648 && b === -1) {
+      return this.trapFromApi(TRAP_INT_OVERFLOW, "integer overflow", pc);
+    }
+    common.apiResI32.value = isDiv ? (signed ? Math.trunc(a / b) | 0 : ((a / b) >>> 0) | 0) : (a % b) | 0;
+    return 1;
+  }
+
+  private apiBackedge(ctx: ExecutionContext, trace: CompiledTrace): number {
+    const nextCount = ctx.loop_jump_count + 1;
+    if (nextCount < ctx.loop_jump_threshold) {
+      ctx.loop_jump_count = nextCount;
+      return 1;
+    }
+    ctx.loop_jump_count = 0;
+    const loopBlock = ctx.current_module_blocks[trace.blockIndex];
+    this.pendingAbort = {
+      kind: "yield",
+      nextPc: trace.loopPc + 2,
+      nextRel: loopBlock ? loopBlock.entryRel + 1 : 0,
+      nextBlockIndex: trace.blockIndex,
+    };
+    return 0;
+  }
+
   private handleRuntimeApi(apiSlot: number, packedRec: number): number {
     const ctx = this.activeCtx!;
     const common = this.common!;
-    const traceSlot = packedRec >>> 8;
-    const recIdx = packedRec & 0xff;
-    const trace = this.slotTraces[traceSlot]!;
-    const rec = trace.apiRecords[recIdx]!;
+    const trace = this.slotTraces[packedRec >>> 8]!;
+    const rec = trace.apiRecords[packedRec & 0xff]!;
     this.stats.apiCalls += 1;
 
-    switch (apiSlot) {
-      case API_SLOT_UNREACHABLE:
-        this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: "unreachable", pc: rec.sourceIp };
-        return 0;
-      case API_SLOT_GLOBAL_GET: {
-        const def = ctx.mod.globals[rec.imm];
-        const val = ctx.globals[rec.imm];
-        if (!def || val === undefined) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: `global.get OOB: ${rec.imm}`, pc: rec.sourceIp };
-          return 0;
-        }
-        if (def.valType === VALTYPE_I64) common.apiResI64.value = typeof val === "bigint" ? val : BigInt(val | 0);
-        else if (def.valType === VALTYPE_F32) common.apiResF32.value = Number(val);
-        else if (def.valType === VALTYPE_F64) common.apiResF64.value = Number(val);
-        else common.apiResI32.value = typeof val === "bigint" ? Number(val) | 0 : val | 0;
-        return 1;
-      }
-      case API_SLOT_GLOBAL_SET: {
-        const def = ctx.mod.globals[rec.imm];
-        if (!def || rec.imm >= ctx.globals.length) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: `global.set OOB: ${rec.imm}`, pc: rec.sourceIp };
-          return 0;
-        }
-        if (def.valType === VALTYPE_I64) ctx.globals[rec.imm] = BigInt.asIntN(64, BigInt(common.apiArg0I64.value));
-        else if (def.valType === VALTYPE_F32) ctx.globals[rec.imm] = Number(common.apiArg0F32.value);
-        else if (def.valType === VALTYPE_F64) ctx.globals[rec.imm] = Number(common.apiArg0F64.value);
-        else ctx.globals[rec.imm] = Number(common.apiArg0I32.value) | 0;
-        return 1;
-      }
-      case API_SLOT_DIV_S: {
-        const a = Number(common.apiArg0I32.value) | 0;
-        const b = Number(common.apiArg1I32.value) | 0;
-        if (b === 0) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_DIV_ZERO, reason: "integer divide by zero", pc: rec.sourceIp };
-          return 0;
-        }
-        if (a === -2147483648 && b === -1) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_INT_OVERFLOW, reason: "integer overflow", pc: rec.sourceIp };
-          return 0;
-        }
-        common.apiResI32.value = Math.trunc(a / b) | 0;
-        return 1;
-      }
-      case API_SLOT_DIV_U: {
-        const a = Number(common.apiArg0I32.value) >>> 0;
-        const b = Number(common.apiArg1I32.value) >>> 0;
-        if (b === 0) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_DIV_ZERO, reason: "integer divide by zero", pc: rec.sourceIp };
-          return 0;
-        }
-        common.apiResI32.value = ((a / b) >>> 0) | 0;
-        return 1;
-      }
-      case API_SLOT_REM_S: {
-        const a = Number(common.apiArg0I32.value) | 0;
-        const b = Number(common.apiArg1I32.value) | 0;
-        if (b === 0) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_DIV_ZERO, reason: "integer divide by zero", pc: rec.sourceIp };
-          return 0;
-        }
-        common.apiResI32.value = (a % b) | 0;
-        return 1;
-      }
-      case API_SLOT_REM_U: {
-        const a = Number(common.apiArg0I32.value) >>> 0;
-        const b = Number(common.apiArg1I32.value) >>> 0;
-        if (b === 0) {
-          this.pendingAbort = { kind: "trap", trapCode: TRAP_DIV_ZERO, reason: "integer divide by zero", pc: rec.sourceIp };
-          return 0;
-        }
-        common.apiResI32.value = (a % b) | 0;
-        return 1;
-      }
-      case API_SLOT_POPCNT:
-        common.apiResI32.value = popcnt32(Number(common.apiArg0I32.value));
-        return 1;
-      case API_SLOT_MEMORY_GROW:
-        common.apiResI32.value = ctx.memory.grow(Number(common.apiArg0I32.value) >>> 0) | 0;
-        ctx.syncMemorySize();
-        return 1;
-      case API_SLOT_BACKEDGE: {
-        const nextCount = ctx.loop_jump_count + 1;
-        if (nextCount < ctx.loop_jump_threshold) {
-          ctx.loop_jump_count = nextCount;
-          return 1;
-        }
-        ctx.loop_jump_count = 0;
-        const loopBlock = ctx.current_module_blocks[trace.blockIndex];
-        this.pendingAbort = {
-          kind: "yield",
-          nextPc: trace.loopPc + 2,
-          nextRel: loopBlock ? loopBlock.entryRel + 1 : 0,
-          nextBlockIndex: trace.blockIndex,
-        };
-        return 0;
-      }
-      default:
-        this.pendingAbort = { kind: "trap", trapCode: TRAP_UNREACHABLE, reason: `Invalid API slot ${apiSlot}`, pc: rec.sourceIp };
-        return 0;
+    if (apiSlot === API_SLOT_UNREACHABLE) return this.trapFromApi(TRAP_UNREACHABLE, "unreachable", rec.sourceIp);
+    if (apiSlot === API_SLOT_GLOBAL_GET) return this.apiGlobalGet(ctx, common, rec.imm, rec.sourceIp);
+    if (apiSlot === API_SLOT_GLOBAL_SET) return this.apiGlobalSet(ctx, common, rec.imm, rec.sourceIp);
+    if (apiSlot >= API_SLOT_DIV_S && apiSlot <= API_SLOT_REM_U) return this.apiDivRem(common, apiSlot, rec.sourceIp);
+    if (apiSlot === API_SLOT_POPCNT) { common.apiResI32.value = popcnt32(Number(common.apiArg0I32.value)); return 1; }
+    if (apiSlot === API_SLOT_MEMORY_GROW) {
+      common.apiResI32.value = ctx.memory.grow(Number(common.apiArg0I32.value) >>> 0) | 0;
+      ctx.syncMemorySize();
+      return 1;
     }
+    if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);
+    return this.trapFromApi(TRAP_UNREACHABLE, `Invalid API slot ${apiSlot}`, rec.sourceIp);
   }
 
   private handleEvict(mod: WasmModuleView, victim: CachedTraceEntry): void {
@@ -550,7 +483,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     }
   }
 
-  private finishExecution(lastTrace: CompiledTrace): PluginAction {
+  private finishExecution(ctx: ExecutionContext, lastTrace: CompiledTrace): PluginAction {
     const abort = this.pendingAbort;
     this.pendingAbort = null;
     this.activeCtx = null;
@@ -564,6 +497,20 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         nextRel: abort.nextRel,
         nextBlockIndex: abort.nextBlockIndex,
       };
+    }
+    if (lastTrace.spillWordCount > 0) {
+      if (ctx.operand_stack_pointer + lastTrace.spillWordCount > ctx.operand_stack_limit) {
+        return {
+          kind: "trap",
+          trapCode: TRAP_OPERAND_STACK_CAPACITY,
+          reason: "operand stack overflow on JIT spill",
+          pc: lastTrace.pendingPc,
+        };
+      }
+      const common = this.common!;
+      for (let w = 0; w < lastTrace.spillWordCount; w += 1) {
+        ctx.pushWord(Number(common.getSpillGlobal(w).value) >>> 0);
+      }
     }
     if (lastTrace.exitKind === 2) {
       return {
@@ -603,7 +550,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       ctx.writeLocalValue(i, lastTrace.mappedLocals[i]!.global.value);
     }
     this.stats.traceHits += 1;
-    return this.finishExecution(lastTrace);
+    return this.finishExecution(ctx, lastTrace);
   }
 
   private runInstrumented(ctx: ExecutionContext, startSlot: number): PluginAction {
@@ -625,6 +572,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.stats.dynamicInstructionsTotal += common.dynCounterGlobal.value as bigint;
     this.stats.traceHits += hops;
     this.stats.chainHits += hops > 1 ? hops - 1 : 0;
-    return this.finishExecution(lastTrace);
+    return this.finishExecution(ctx, lastTrace);
   }
 }

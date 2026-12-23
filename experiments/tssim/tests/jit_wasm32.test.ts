@@ -844,3 +844,86 @@ test("RPN JIT folds identical-local algebraic ops and separates bodyBytes from m
   assert.ok(rpn.jit!.stats.bodyBytesTotal < raw.jit!.stats.bodyBytesTotal);
   assert.ok(rpn.jit!.stats.bodyBytesTotal < rpn.jit!.stats.codeBytesTotal);
 });
+
+test("JIT spills mixed-type args for terminal call/br_table and handles entryStackWords > 0", () => {
+  // Helper callee: (i32, i64, f32, f64) -> i32
+  // Caller block computes mixed args and invokes `call 0` (exitKind=2 with spillWordCount=6),
+  // then a post-call block leaves callee return on stack (entryStackWords=1) while computing a local update.
+  const argSpillWasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I64, 0x7d, 0x7c], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        body: new CodeBuilder()
+          .localGet(0)
+          .localGet(1).op(OP.I32_WRAP_I64).op(OP.I32_ADD)
+          .localGet(2).raw([0xbc]).op(OP.I32_ADD) // i32.reinterpret_f32
+          .localGet(3).raw([0xbd, OP.I32_WRAP_I64]).op(OP.I32_ADD)
+          .bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [VALTYPE_I32],
+        exportName: "spill_call",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(3).op(OP.I32_ADD)
+          .i64Const(100n)
+          .op(OP.F32_CONST).raw([0x01, 0x00, 0xa0, 0x7f]) // signaling NaN payload 0x7fa00001
+          .op(OP.F64_CONST).raw([0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x7f])
+          .call(0)
+          .localGet(0).i32Const(1).op(OP.I32_ADD).localSet(1) // entryStackWords=1 preserved
+          .localGet(1).op(OP.I32_ADD)
+          .bytes,
+      },
+    ],
+  });
+  const interp = createSystem({ mode: "interpreter" });
+  const jitRaw = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, optimizeRpn: false });
+  const jitRpn = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, optimizeRpn: true });
+  assert.ok(interp.vsoc.load(argSpillWasm).ok);
+  assert.ok(jitRaw.vsoc.load(argSpillWasm).ok);
+  assert.ok(jitRpn.vsoc.load(argSpillWasm).ok);
+  for (const x of [1, 2, 3, 4]) {
+    const exp = interp.vsoc.callExport("spill_call", [x]);
+    assert.deepEqual(jitRaw.vsoc.callExport("spill_call", [x]), exp);
+    assert.deepEqual(jitRpn.vsoc.callExport("spill_call", [x]), exp);
+  }
+  assert.ok(jitRaw.jit!.stats.compilations >= 1);
+  assert.ok(jitRpn.jit!.stats.compilations >= 1);
+
+  // Terminal br_table with computed index spilled cleanly to Interpreter CPS
+  const brTableWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "tbl_dispatch",
+        body: new CodeBuilder()
+          .block().block().block()
+          .localGet(0).i32Const(10).op(OP.I32_ADD).localSet(1)
+          .localGet(0)
+          .op(OP.BR_TABLE).raw([0x02, 0x00, 0x01, 0x02])
+          .end()
+          .localGet(1).i32Const(1).op(OP.I32_ADD).op(OP.RETURN)
+          .end()
+          .localGet(1).i32Const(2).op(OP.I32_ADD).op(OP.RETURN)
+          .end()
+          .localGet(1).i32Const(3).op(OP.I32_ADD)
+          .bytes,
+      },
+    ],
+  });
+  const bi = createSystem({ mode: "interpreter" });
+  const bj = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.ok(bi.vsoc.load(brTableWasm).ok);
+  assert.ok(bj.vsoc.load(brTableWasm).ok);
+  for (const x of [0, 1, 2, 5]) {
+    assert.deepEqual(bj.vsoc.callExport("tbl_dispatch", [x]), bi.vsoc.callExport("tbl_dispatch", [x]));
+  }
+  assert.ok(bj.jit!.stats.compilations >= 1);
+});

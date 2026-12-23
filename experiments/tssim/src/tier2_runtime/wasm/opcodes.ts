@@ -253,64 +253,70 @@ export const NUMERIC_STACK_EFFECT: Uint8Array = (() => {
   return t;
 })();
 
+const IMM_NONE = 0;
+const IMM_BLOCK = 1;
+const IMM_U32 = 2;
+const IMM_U32_U32 = 3;
+const IMM_BR_TABLE = 4;
+const IMM_I32 = 5;
+const IMM_I64 = 6;
+const IMM_F32 = 7;
+const IMM_F64 = 8;
+const IMM_FC = 9;
+
+const OPCODE_IMM_KIND: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  t[OP.BLOCK] = IMM_BLOCK;
+  t[OP.LOOP] = IMM_BLOCK;
+  t[OP.IF] = IMM_BLOCK;
+  t[OP.BR] = IMM_U32;
+  t[OP.BR_IF] = IMM_U32;
+  t[OP.CALL] = IMM_U32;
+  t[OP.LOCAL_GET] = IMM_U32;
+  t[OP.LOCAL_SET] = IMM_U32;
+  t[OP.LOCAL_TEE] = IMM_U32;
+  t[OP.GLOBAL_GET] = IMM_U32;
+  t[OP.GLOBAL_SET] = IMM_U32;
+  t[OP.MEMORY_SIZE] = IMM_U32;
+  t[OP.MEMORY_GROW] = IMM_U32;
+  t[OP.CALL_INDIRECT] = IMM_U32_U32;
+  t[OP.BR_TABLE] = IMM_BR_TABLE;
+  t[OP.I32_CONST] = IMM_I32;
+  t[OP.I64_CONST] = IMM_I64;
+  t[OP.F32_CONST] = IMM_F32;
+  t[OP.F64_CONST] = IMM_F64;
+  t[OP.PREFIX_FC] = IMM_FC;
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) t[op] = IMM_U32_U32;
+  return t;
+})();
+
 /**
  * Skip the immediate operands of a single opcode starting right after the opcode byte.
  */
 export function skipImmediate(
-  bytes: Uint8Array,
+  _bytes: Uint8Array,
   offset: number,
   opcode: number,
   readU32: (pos: number) => { value: number; next: number },
   readI32: (pos: number) => { value: number; next: number },
   readI64: (pos: number) => { value: bigint; next: number },
 ): number {
-  switch (opcode) {
-    case OP.BLOCK:
-    case OP.LOOP:
-    case OP.IF:
-      return offset + 1;
-    case OP.BR:
-    case OP.BR_IF:
-    case OP.CALL:
-    case OP.LOCAL_GET:
-    case OP.LOCAL_SET:
-    case OP.LOCAL_TEE:
-    case OP.GLOBAL_GET:
-    case OP.GLOBAL_SET:
-    case OP.MEMORY_SIZE:
-    case OP.MEMORY_GROW:
-      return readU32(offset).next;
-    case OP.CALL_INDIRECT: {
-      const a = readU32(offset);
-      return readU32(a.next).next;
-    }
-    case OP.BR_TABLE: {
-      const count = readU32(offset);
-      let pos = count.next;
-      for (let i = 0; i <= count.value; i += 1) {
-        pos = readU32(pos).next;
-      }
-      return pos;
-    }
-    case OP.I32_CONST:
-      return readI32(offset).next;
-    case OP.I64_CONST:
-      return readI64(offset).next;
-    case OP.F32_CONST:
-      return offset + 4;
-    case OP.F64_CONST:
-      return offset + 8;
-    case OP.PREFIX_FC: {
-      const sub = readU32(offset);
-      if (sub.value === FC_SUBOP.MEMORY_COPY) return sub.next + 2;
-      if (sub.value === FC_SUBOP.MEMORY_FILL) return sub.next + 1;
-      return sub.next;
-    }
-    default:
-      if (opcode >= OP.I32_LOAD && opcode <= OP.I64_STORE32) {
-        const align = readU32(offset);
-        return readU32(align.next).next;
-      }
-      return offset;
+  const kind = OPCODE_IMM_KIND[opcode] ?? IMM_NONE;
+  if (kind === IMM_NONE) return offset;
+  if (kind === IMM_BLOCK) return offset + 1;
+  if (kind === IMM_U32) return readU32(offset).next;
+  if (kind === IMM_U32_U32) return readU32(readU32(offset).next).next;
+  if (kind === IMM_I32) return readI32(offset).next;
+  if (kind === IMM_I64) return readI64(offset).next;
+  if (kind === IMM_F32) return offset + 4;
+  if (kind === IMM_F64) return offset + 8;
+  if (kind === IMM_FC) {
+    const sub = readU32(offset);
+    if (sub.value === FC_SUBOP.MEMORY_COPY) return sub.next + 2;
+    return sub.value === FC_SUBOP.MEMORY_FILL ? sub.next + 1 : sub.next;
   }
+  const count = readU32(offset);
+  let pos = count.next;
+  for (let i = 0; i <= count.value; i += 1) pos = readU32(pos).next;
+  return pos;
 }

@@ -10,7 +10,7 @@
 ## 1. コンセプト
 <!-- traceability: {META_3TierSeparation} {META_ContractImplSplit} -->
 
-本契約は Runtime の意味上のイベントを C++ で記録し、停止点で Python へ渡す契約を定める。C++ と Python
+本契約は Runtime の意味上のイベントを C++ で記録し、停止点でホスト側（TypeScript シミュレータまたは診断アダプタ）へ渡す契約を定める。C++ とホスト側
 で同じイベント型やメモリ配置を共有せず、境界で明示的に変換する。Runtime Event Sink（`{RuntimeEventSink}`）は <!-- definition: {RuntimeEventSink} -->
 関数・ホスト呼出・実行方式などの意味上の境界イベントだけを記録する。
 
@@ -27,13 +27,13 @@
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} {META_ContractImplSplit} -->
 
-本契約は Tier 2 Runtime が所有する観測契約である。C++ 内のイベント生成境界と Python へ公開する転送
+本契約は Tier 2 Runtime が所有する観測契約である。C++ 内のイベント生成境界とホスト側へ公開する転送
 ABI を定める。集計ポリシーおよび表示は上位の観測プラグインやホスト上の計測・診断ツールが担い、本契約はイベント記録と転送境界だけを提供する。
 
 | 項目 | 内容 |
 | :--- | :--- |
 | Tier | Tier 2 Runtime |
-| 役割 | C++ Runtime Event Sink と Python への転送 ABI の契約 |
+| 役割 | C++ Runtime Event Sink とホスト側への転送 ABI の契約 |
 | 依存先 | Tier 2 Runtime の実行境界（時計方針は静的構成で注入） |
 | 被依存側 | 観測プラグインおよびホスト上の観測・診断ツール |
 | 正本 | 本書 |
@@ -45,18 +45,18 @@ ABI を定める。集計ポリシーおよび表示は上位の観測プラグ�
 
 | 層 | 責務 | データ形式 | 実行時の制約 |
 | :--- | :--- | :--- | :--- |
-| C++ Runtime Event Sink | 意味上の実行境界イベントを記録する | 固定幅レコードの固定長リング | C++ 内で記録し、Python を呼ばない |
-| C++/Python 転送 ABI | Runtime イベント履歴を出力する | Versioned little-endian batch | 停止点で呼び出し、バッファを保持しない |
-| Python イベント API | バッチを消費側向け Python 値へ変換する | Enum、dataclass、Protocol | C++ レコード配置を直接公開しない |
+| C++ Runtime Event Sink | 意味上の実行境界イベントを記録する | 固定幅レコードの固定長リング | C++ 内で記録し、ホスト側を呼ばない |
+| C++/ホスト転送 ABI | Runtime イベント履歴を出力する | Versioned little-endian batch | 停止点で呼び出し、バッファを保持しない |
+| ホストイベント API | バッチを消費側向けホスト値へ変換する | 列挙型、値オブジェクト、インタフェース | C++ レコード配置を直接公開しない |
 
 ```mermaid
 graph TD
     Runtime["Runtime と C++ 実行器"] -->|意味上の境界| CppEvents["C++ Runtime Event Sink"]
     CppEvents --> CppState["固定容量イベントリング"]
     CppState -->|safe point で一括出力| Bridge["Versioned Batch ABI"]
-    Bridge --> Adapter["Python Adapter"]
-    Adapter --> PythonAPI["Python Event API"]
-    PythonAPI --> Consumer["観測コンシューマ / 診断ツール"]
+    Bridge --> Adapter["ホスト Adapter"]
+    Adapter --> HostAPI["ホスト Event API"]
+    HostAPI --> Consumer["観測コンシューマ / 診断ツール"]
 ```
 
 ### 3.2 C++ Runtime イベントレコード案
@@ -114,7 +114,7 @@ Sink の `record(event)` を静的に呼び出す。Sink は関数ポインタ�
 `N` は Runtime 構成で与える 2 の冪の固定容量とする。`read_index` と `write_index` は
 `[0, N)` のリング内位置であり、`count` によりN件すべてを保持できる。`count == N`のとき最古イベントを新しいイベントで上書きして`dropped_count`を増やす。読出位置を1件進め、保持件数はNを維持する。通常書込みはレコード1件のコピー、`write_index`の巡回、および容量未満の場合の`count`加算だけを行う。
 
-イベントは Runtime 実行コンテキストから直列に書き込む。Python 側の読出しは Runtime 停止点でのみ許可し、
+イベントは Runtime 実行コンテキストから直列に書き込む。ホスト側の読出しは Runtime 停止点でのみ許可し、
 実行中の同時読書き、atomic、mutex は要求しない。時刻取得は Runtime Event Sink
 の時計方針で選び、時刻不要構成では時計型と読出しを具象型から除く。
 
@@ -128,14 +128,14 @@ Runtime Event Sink は実行境界の粗粒度イベントだけを運ぶ。基�
 ホットスポット分析、キャッシュカード更新はこのリングへ記録しない。これらは実行系拡張プラグインの内部処理であり、
 本書のイベント契約には含めない。
 
-### 3.5 C++ と Python の型境界
+### 3.5 C++ とホスト（TypeScript）の型境界
 
-| 項目 | C++ 側 | Python 側 |
+| 項目 | C++ 側 | ホスト側 |
 | :--- | :--- | :--- |
 | Runtime イベント | 固定幅レコードと Concept 制約を満たす型付きシンク | `RuntimeEvent` 値オブジェクトと `EventKind` |
-| Runtime イベント状態 | 固定長 C++ リング | 変換後に Python 側で所有する値 |
-| メモリ所有権 | C++ Runtime または呼出側バッファ | Python Adapter が生成した Python オブジェクト |
-| 型互換性 | C++ ABI の固定レイアウト | Python ABI は C++ のサイズ・オフセットと独立 |
+| Runtime イベント状態 | 固定長 C++ リング | 変換後にホスト側で所有する値 |
+| メモリ所有権 | C++ Runtime または呼出側バッファ | ホスト Adapter が生成した値オブジェクト |
+| 型互換性 | C++ ABI の固定レイアウト | ホスト ABI は C++ のサイズ・オフセットと独立 |
 
 C++ Runtime イベントシンクは `record(event)` を受けて固定長リングへ記録する。仮想関数表、関数ポインタ表、
 opcode 別のイベント関数テーブルを設けない。シンクは Runtime の実行状態を変更せず、渡されたレコードの
@@ -165,7 +165,7 @@ Runtime Event Sink の通常イベントには基本ブロックごとの通知�
 | `trap` / `debug_stop` | PC、理由 | 終了・停止が確定した地点で発行する |
 
 一般イベントは選択された C++ シンクに同期配送する。イベント配送は非ブロッキング、`noexcept` とし、
-ログ整形、外部 I/O、Python 呼出しを行わない。観測シンクは Runtime を停止・再開・変更できない。
+ログ整形、外部 I/O、ホスト呼出しを行わない。観測シンクは Runtime を停止・再開・変更できない。
 
 トラップでは `trap` を一度発行した後、巻き戻す関数フレームごとに `function_exit` を内側から外側の順に
 発行する。JIT 内でトラップが起きた場合は、関数フレームを閉じる前に `jit_exit` を発行する。
@@ -173,10 +173,10 @@ Runtime Event Sink の通常イベントには基本ブロックごとの通知�
 モジュールは Runtime の寿命中に登録されたままとする。個別の `module_unloaded` イベントは設けない。
 観測データの有効期間は Runtime の破棄までとし、アンロード通知や再利用世代の管理を要求しない。
 
-### 4.3 C++/Python 転送バッチ
+### 4.3 C++/ホスト転送バッチ
 
-C++ から Python へ値を渡す操作は、Runtime の安全な停止点で呼出側が用意したバッファへ一括出力する。
-C++ はバッファを保持せず、Python オブジェクトの生成やコールバックを実行ホットパスで行わない。
+C++ からホスト側へ値を渡す操作は、Runtime の安全な停止点で呼出側が用意したバッファへ一括出力する。
+C++ はバッファを保持せず、ホスト側オブジェクトの生成やコールバックを実行ホットパスで行わない。
 
 バッチは little-endian のバイト列とし、ヘッダは 32 バイトに固定する。レコード種別 1 は Runtime
 イベント履歴である。後続レコードはすべて 32 バイトとする。
@@ -197,7 +197,7 @@ C++ はバッファを保持せず、Python オブジェクトの生成やコー
 
 Runtime イベントレコードは前節の 32 バイト配置を little-endian で符号化する。
 
-ホスト側 Python Adapter が使う C ABI の関数案は次のとおりとする。
+ホスト側 Adapter が使う C ABI の関数案は次のとおりとする。
 
 | 項目 | 型・意味 |
 | :--- | :--- |
@@ -209,8 +209,8 @@ Runtime イベントレコードは前節の 32 バイト配置を little-endian
 | 引数 5 | `uint32_t* required_size`。成功時の出力長、不足時の必要長 |
 | 戻り値 | `int32_t` の状態コード |
 
-C ABI はホスト側 Adapter との境界だけに用い、組み込み Runtime は Python またはこの ABI に依存しない。
-C++ 標準ライブラリ型や C++ オブジェクトの値渡し、Python オブジェクト、生ポインタの保持は境界へ出さない。
+C ABI はホスト側 Adapter との境界だけに用い、組み込み Runtime はホスト側言語またはこの ABI に依存しない。
+C++ 標準ライブラリ型や C++ オブジェクトの値渡し、ホスト側オブジェクト、生ポインタの保持は境界へ出さない。
 出力バッファは呼出し中だけ借用し、C++ は返却後に保持しない。
 
 状態コードは `OK=0`、`BUFFER_TOO_SMALL=1`、`INVALID_HANDLE=2`、`UNSUPPORTED_VERSION=3`、
@@ -225,7 +225,7 @@ C 呼出規約はホストの C ABI に従う。
 
 ### 4.4 過負荷と欠落
 
-イベント生成側は動的確保、ブロッキング、Python 遷移を行わない。C++ の Runtime イベントリング容量は
+イベント生成側は動的確保、ブロッキング、ホスト遷移を行わない。C++ の Runtime イベントリング容量は
 Runtime 構成から与える。リングが満杯の場合は最古の履歴レコードを上書きし、`dropped_count` を増やす。エクスポートは保持した最新履歴を発行順に返す。
 Runtime の実行結果には影響させない。
 
@@ -242,16 +242,16 @@ Runtime の実行結果には影響させない。
 | 事後条件 | Runtime の実行状態を変えず、レコード参照を保持しない |
 | エラー時の挙動 | シンクは例外を送出しない。リング満杯は最古レコードを上書きして欠落カウンタへ反映する |
 
-### 5.2 Python イベント API
+### 5.2 ホストイベント API
 
-Python 側は `EventKind`、`RuntimeEvent`、`RuntimeEventBatch` を値オブジェクトとして公開する。
+ホスト（TypeScript）側は `EventKind`、`RuntimeEvent`、`RuntimeEventBatch` を値オブジェクトとして公開する。
 `RuntimeEvent` の値は `kind`、`flags`、`module_id`、`function_id`、`guest_pc`、`correlation_id`、
-`value`、任意の `timestamp_ticks` とする。Python API の列挙値やオブジェクト配置は C++ ABI と独立して変更できるが、
+`value`、任意の `timestamp_ticks` とする。ホスト API の列挙値やオブジェクト配置は C++ ABI と独立して変更できるが、
 バッチ変換の意味はこの契約と一致させる。`RuntimeEventBatch` はイベント列に加えて、時計周波数、時計 ID、
 累積 dropped count を保持する。
 
-Python の sink/consumer はイベントまたは集計レコードを受け取る。C++ 呼出中に Python callback を使う
-経路は提供しない。Python callback が必要な場合は ABI 読出し完了後に Adapter が呼び出す。
+ホストの sink/consumer はイベントまたは集計レコードを受け取る。C++ 呼出中にホスト callback を使う
+経路は提供しない。ホスト callback が必要な場合は ABI 読出し完了後に Adapter が呼び出す。
 
 ## 6. 制約達成の方策
 <!-- traceability: {LowOverhead} {GLOBAL_Policy_Memory} -->
@@ -268,14 +268,14 @@ Python の sink/consumer はイベントまたは集計レコードを受け取�
 ### 6.2 メモリ制約と方策
 
 - C++ のイベントリングは固定容量で、Runtime の構成予算から確保する。
-- Python Adapter のオブジェクト生成はバッチ読出し後に限定し、C++ 実行時アロケータへ依存させない。
+- ホスト Adapter のオブジェクト生成はバッチ読出し後に限定し、C++ 実行時アロケータへ依存させない。
 - Runtime に属する C++ の観測状態は Runtime と同じ寿命とし、個別モジュールアンロードや独立した寿命管理を設けない。
 
 ### 6.3 安全性・決定性制約と方策
 
 - Runtime イベントレコードにはゲストメモリへのポインタを含めない。
 - バッチ ABI は長さ、バージョン、レコードサイズ、レコード数を検証し、範囲外の読取りを行わない。
-- Profiler や Python Adapter 等の観測コンシューマは観測データだけを受け取り、実行制御契約を保持しない。
+- Profiler やホスト Adapter 等の観測コンシューマは観測データだけを受け取り、実行制御契約を保持しない。
 - Runtime イベントリングは実行停止点で出力し、同じ Runtime の実行状態を同時に変更しない。
 
 ## 7. 形式検証・テスト仕様との対応
@@ -297,7 +297,7 @@ Runtimeイベントの意味、リング容量超過、バッチABIの境界検�
 
 - Runtimeイベントリングは満杯時に最古イベントを上書きし、最新履歴を発行順に保持する。欠落を許容して累積件数を公開する。容量超過、再充填、およびexport拒否時の保持は対応するテスト仕様で検証する。
 
-- C ABI はホスト側 Adapter との境界に限定し、組み込み Runtime は Python やホスト用 ABI に依存しない。
+- C ABI はホスト側 Adapter との境界に限定し、組み込み Runtime はホスト側言語やホスト用 ABI に依存しない。
 - 時刻source、周波数、時計IDはRuntime構成で固定し、時刻なし構成は時計状態と読出しを持たない。
 - 基本ブロック単位のホットスポット履歴とキャッシュ更新状態は実行拡張プラグイン側の責務であり、本契約の対象外とする。
 - 停止要求検出機構、ログ形式、および物理通信トランスポートは本契約の対象外とする。

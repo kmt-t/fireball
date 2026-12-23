@@ -121,6 +121,21 @@ export interface MemoryLimits {
   readonly maxPages: number | null;
 }
 
+export interface ModuleArenaLayout {
+  readonly totalBytes: number;
+  readonly headerOffset: number;
+  readonly typesOffset: number;
+  readonly importsOffset: number;
+  readonly funcTypeIndicesOffset: number;
+  readonly globalsOffset: number;
+  readonly exportsOffset: number;
+  readonly functionsOffset: number;
+  readonly blocksOffset: number;
+  readonly entitiesOffset: number;
+  readonly annotationsOffset: number;
+  readonly radixOffset: number;
+}
+
 export interface WasmModuleView {
   readonly bytes: Uint8Array;
   readonly codeSectionOffset: number;
@@ -139,6 +154,7 @@ export interface WasmModuleView {
   readonly exportIndex: ReadOnlyRadixBinaryTreeView<ExportEntry>;
   readonly importIndex: ReadOnlyRadixBinaryTreeView<ImportEntry>;
   readonly entityOffsetIndex: ReadOnlyRadixBinaryTreeView<DecodedEntity>;
+  readonly arenaLayout: ModuleArenaLayout | null;
   readonly elementSectionOffset: number;
   readonly elementSectionSize: number;
   readonly dataSectionOffset: number;
@@ -209,6 +225,122 @@ function readLimits(cursor: ByteCursor): MemoryLimits {
   if (flag === 0x00) return { initialPages: cursor.readU32(), maxPages: null };
   if (flag === 0x01) return { initialPages: cursor.readU32(), maxPages: cursor.readU32() };
   throw new WasmDecodeError(`Invalid limits flag: 0x${flag.toString(16)}`);
+}
+
+const ARENA_HEADER_BYTES = 64;
+const ARENA_FUNC_TYPE_BYTES = 8;
+const ARENA_IMPORT_BYTES = 16;
+const ARENA_FUNC_TYPE_IDX_BYTES = 2;
+const ARENA_GLOBAL_BYTES = 12;
+const ARENA_EXPORT_BYTES = 12;
+const ARENA_FUNC_BYTES = 24;
+const ARENA_BLOCK_BYTES = 24;
+const ARENA_ENTITY_BYTES = 12;
+const ARENA_OP_ANNOTATION_BYTES = 4;
+const ARENA_RADIX_ENTRY_BYTES = 8;
+const ARENA_RADIX_BUCKET_BYTES = 4;
+
+interface SectionSpan {
+  readonly id: number;
+  readonly headerStart: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+interface ModuleCounts {
+  sections: SectionSpan[];
+  typeCount: number;
+  importCount: number;
+  funcImportCount: number;
+  funcCount: number;
+  globalCount: number;
+  exportCount: number;
+  dataSegmentCount: number;
+  dataCount: number | null;
+  unsupportedMemory: boolean;
+}
+
+function arenaReserve(arena: BumpArena | undefined, sizeBytes: number, align: number): number {
+  if (!arena) return 0;
+  const off = arena.alloc(sizeBytes, align);
+  if (off === null) {
+    throw new WasmDecodeError(`Runtime metadata arena exhausted (need ${sizeBytes}B, rem ${arena.remaining}B)`);
+  }
+  return off;
+}
+
+function writeHeaderRecord(arena: BumpArena | undefined, headerOffset: number, counts: ModuleCounts): void {
+  if (!arena) return;
+  const dv = new DataView(arena.bytes.buffer, arena.bytes.byteOffset + headerOffset, ARENA_HEADER_BYTES);
+  dv.setUint32(0, 0x4d564246, true); // "FBVM"
+  dv.setUint16(4, counts.typeCount, true);
+  dv.setUint16(6, counts.importCount, true);
+  dv.setUint16(8, counts.funcCount, true);
+  dv.setUint16(10, counts.globalCount, true);
+  dv.setUint16(12, counts.exportCount, true);
+  dv.setUint16(14, counts.dataSegmentCount, true);
+}
+
+function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
+  const n = sec.readU32();
+  counts.importCount = n;
+  for (let i = 0; i < n; i += 1) {
+    readRomNameSpan(sec);
+    readRomNameSpan(sec);
+    const kind = sec.readU8();
+    if (kind === 0) { sec.readU32(); counts.funcImportCount += 1; }
+    else if (kind === 1) { sec.readU8(); readLimits(sec); }
+    else if (kind === 2) { readLimits(sec); }
+    else if (kind === 3) { readValType(sec); sec.readU8(); }
+    else throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
+  }
+}
+
+/**
+ * Pass 1: validate section headers/order/bounds and collect exact fixed capacities
+ * before reserving any metadata slice from BumpArena (runtime_loader.md §4.1).
+ */
+function scanModulePass1(bytes: Uint8Array): ModuleCounts {
+  const counts: ModuleCounts = {
+    sections: [],
+    typeCount: 0,
+    importCount: 0,
+    funcImportCount: 0,
+    funcCount: 0,
+    globalCount: 0,
+    exportCount: 0,
+    dataSegmentCount: 0,
+    dataCount: null,
+    unsupportedMemory: false,
+  };
+  const root = new ByteCursor(bytes, 8, bytes.byteLength);
+  let lastOrder = 0;
+  while (root.remaining > 0) {
+    const headerStart = root.offset;
+    const id = root.readU8();
+    if (id > 12) throw new WasmDecodeError(`Malformed section id: ${id}`);
+    if (id !== 0) {
+      const order = id === 12 ? 9.5 : id;
+      if (order <= lastOrder) throw new WasmDecodeError(`Section ${id} out of order or duplicated`);
+      lastOrder = order;
+    }
+    const len = root.readU32();
+    const start = root.offset;
+    const end = start + len;
+    if (end > bytes.byteLength) throw new WasmDecodeError(`Section ${id} overflows binary`);
+    counts.sections.push({ id, headerStart, start, end });
+    const sec = new ByteCursor(bytes, start, end);
+    if (id === 1) counts.typeCount = sec.readU32();
+    else if (id === 2) countImportSection(sec, counts);
+    else if (id === 3) counts.funcCount = sec.readU32();
+    else if (id === 5 && sec.readU32() > 1) counts.unsupportedMemory = true;
+    else if (id === 6) counts.globalCount = sec.readU32();
+    else if (id === 7) counts.exportCount = sec.readU32();
+    else if (id === 11) counts.dataSegmentCount = sec.readU32();
+    else if (id === 12) counts.dataCount = sec.readU32();
+    root.offset = end;
+  }
+  return counts;
 }
 
 interface BuildFrame {
@@ -733,18 +865,40 @@ export function loadWasmModule(
     ) {
       throw new WasmDecodeError("Invalid WASM magic or version");
     }
-    if (arena && arena.alloc(64, 8) === null) {
-      throw new WasmDecodeError("Runtime metadata arena exhausted");
-    }
 
-    const types: FuncType[] = [];
-    const imports: ImportEntry[] = [];
-    const funcTypeIndices: number[] = [];
-    const functions: FunctionBody[] = [];
+    // Pass 1: validate section headers/order/bounds and collect exact fixed capacities.
+    const counts = scanModulePass1(bytes);
+    if (counts.unsupportedMemory) {
+      if (arena) arena.restore(watermark);
+      return err({ code: "unsupported_feature", message: "Only single linear memory is supported ({Wasm32Only})" });
+    }
+    const headerOffset = arenaReserve(arena, ARENA_HEADER_BYTES, 8);
+    const typesOffset = arenaReserve(arena, counts.typeCount * ARENA_FUNC_TYPE_BYTES, 4);
+    const importsOffset = arenaReserve(arena, counts.importCount * ARENA_IMPORT_BYTES, 4);
+    const funcTypeIndicesOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_TYPE_IDX_BYTES, 2);
+    const globalsOffset = arenaReserve(arena, counts.globalCount * ARENA_GLOBAL_BYTES, 4);
+    const exportsOffset = arenaReserve(arena, counts.exportCount * ARENA_EXPORT_BYTES, 4);
+    const functionsOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_BYTES, 4);
+    const entityCap = counts.sections.length + counts.funcCount + counts.dataSegmentCount;
+    const entitiesOffset = arenaReserve(arena, entityCap * ARENA_ENTITY_BYTES, 4);
+    writeHeaderRecord(arena, headerOffset, counts);
+
+    // Pass 2: fill pre-sized storage slots without dynamic array resizing.
+    const types = new Array<FuncType>(counts.typeCount);
+    let typesLen = 0;
+    const imports = new Array<ImportEntry>(counts.importCount);
+    let importsLen = 0;
+    const funcTypeIndices = new Array<number>(counts.funcCount);
+    let funcTypesLen = 0;
+    const functions = new Array<FunctionBody>(counts.funcCount);
+    let functionsLen = 0;
     const blocks: BasicBlock[] = [];
-    const globals: GlobalDef[] = [];
-    const exports: ExportEntry[] = [];
-    const entities: DecodedEntity[] = [];
+    const globals = new Array<GlobalDef>(counts.globalCount);
+    let globalsLen = 0;
+    const exports = new Array<ExportEntry>(counts.exportCount);
+    let exportsLen = 0;
+    const entities = new Array<DecodedEntity>(entityCap);
+    let entitiesLen = 0;
     let tableSize = 0;
     let memoryLimits: MemoryLimits | null = null;
     let startFuncIndex: number | null = null;
@@ -756,29 +910,14 @@ export function loadWasmModule(
     let dataSectionSize = 0;
     let dataSegmentCount = 0;
     let importedFuncCount = 0;
+    const dataCount = counts.dataCount;
 
-    const root = new ByteCursor(bytes, 8, bytes.byteLength);
-    let lastSectionOrder = 0;
-    let dataCount: number | null = null;
-    while (root.remaining > 0) {
-      const secHeaderStart = root.offset;
-      const sectionId = root.readU8();
-      if (sectionId > 12) {
-        throw new WasmDecodeError(`Malformed section id: ${sectionId}`);
-      }
-      if (sectionId !== 0) {
-        // DataCount (12) sits between Element (9) and Code (10) in WebAssembly binary order.
-        const order = sectionId === 12 ? 9.5 : sectionId;
-        if (order <= lastSectionOrder) {
-          throw new WasmDecodeError(`Section ${sectionId} out of order or duplicated`);
-        }
-        lastSectionOrder = order;
-      }
-      const sectionLen = root.readU32();
-      const sectionStart = root.offset;
-      const sectionEnd = sectionStart + sectionLen;
-      if (sectionEnd > bytes.byteLength) throw new WasmDecodeError(`Section ${sectionId} overflows binary`);
-      entities.push({ kind: "SECTION", startOffset: secHeaderStart, endOffset: sectionEnd, index: sectionId });
+    for (const span of counts.sections) {
+      const sectionId = span.id;
+      const sectionStart = span.start;
+      const sectionEnd = span.end;
+      const sectionLen = sectionEnd - sectionStart;
+      entities[entitiesLen++] = { kind: "SECTION", startOffset: span.headerStart, endOffset: sectionEnd, index: sectionId };
       const sec = new ByteCursor(bytes, sectionStart, sectionEnd);
 
       switch (sectionId) {
@@ -790,12 +929,12 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             if (sec.readU8() !== 0x60) throw new WasmDecodeError("Unsupported type form");
             const pCount = sec.readU32();
-            const params: ValType[] = [];
-            for (let p = 0; p < pCount; p += 1) params.push(readValType(sec));
+            const params = new Array<ValType>(pCount);
+            for (let p = 0; p < pCount; p += 1) params[p] = readValType(sec);
             const rCount = sec.readU32();
-            const results: ValType[] = [];
-            for (let r = 0; r < rCount; r += 1) results.push(readValType(sec));
-            types.push({ params, results });
+            const results = new Array<ValType>(rCount);
+            for (let r = 0; r < rCount; r += 1) results[r] = readValType(sec);
+            types[typesLen++] = { params, results };
           }
           break;
         }
@@ -806,44 +945,44 @@ export function loadWasmModule(
             const fldSpan = readRomNameSpan(sec);
             const kind = sec.readU8();
             if (kind === 0) {
-              imports.push({
+              imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
                 nameOffset: fldSpan.offset,
                 nameLength: fldSpan.length,
                 kind: "func",
                 typeIndex: sec.readU32(),
-              });
+              };
               importedFuncCount += 1;
             } else if (kind === 1) {
               sec.readU8();
               tableSize = readLimits(sec).initialPages;
-              imports.push({
+              imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
                 nameOffset: fldSpan.offset,
                 nameLength: fldSpan.length,
                 kind: "table",
-              });
+              };
             } else if (kind === 2) {
               memoryLimits = readLimits(sec);
-              imports.push({
+              imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
                 nameOffset: fldSpan.offset,
                 nameLength: fldSpan.length,
                 kind: "memory",
-              });
+              };
             } else if (kind === 3) {
               readValType(sec);
               sec.readU8();
-              imports.push({
+              imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
                 nameOffset: fldSpan.offset,
                 nameLength: fldSpan.length,
                 kind: "global",
-              });
+              };
             } else {
               throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
             }
@@ -852,7 +991,7 @@ export function loadWasmModule(
         }
         case 3: {
           const count = sec.readU32();
-          for (let i = 0; i < count; i += 1) funcTypeIndices.push(sec.readU32());
+          for (let i = 0; i < count; i += 1) funcTypeIndices[funcTypesLen++] = sec.readU32();
           break;
         }
         case 4: {
@@ -864,16 +1003,16 @@ export function loadWasmModule(
         }
         case 5: {
           const count = sec.readU32();
-          if (count > 1) {
-            return err({ code: "unsupported_feature", message: "Only single linear memory is supported ({Wasm32Only})" });
-          }
           if (count === 1) memoryLimits = readLimits(sec);
           break;
         }
         case 6: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            globals.push({ valType: readValType(sec), mutable: sec.readU8() === 1, initValue: readConstExpr(sec, globals) });
+            const valType = readValType(sec);
+            const mutable = sec.readU8() === 1;
+            const initValue = readConstExpr(sec, globals.slice(0, globalsLen));
+            globals[globalsLen++] = { valType, mutable, initValue };
           }
           break;
         }
@@ -883,12 +1022,12 @@ export function loadWasmModule(
             const nameSpan = readRomNameSpan(sec);
             const kb = sec.readU8();
             const index = sec.readU32();
-            exports.push({
+            exports[exportsLen++] = {
               nameOffset: nameSpan.offset,
               nameLength: nameSpan.length,
               kind: kb === 0 ? "func" : kb === 1 ? "table" : kb === 2 ? "memory" : "global",
               index,
-            });
+            };
           }
           break;
         }
@@ -903,34 +1042,34 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const flags = sec.readU32();
             if (flags !== 0) throw new WasmDecodeError(`Unsupported element segment mode: ${flags}`);
-            readConstExpr(sec, globals);
+            readConstExpr(sec, globals.slice(0, globalsLen));
             const n = sec.readU32();
             for (let j = 0; j < n; j += 1) sec.readU32();
           }
           break;
         }
         case 12:
-          dataCount = sec.readU32();
+          sec.readU32();
           break;
         case 10: {
           codeSectionOffset = sectionStart;
           codeSectionSize = sectionLen;
           const codeSlice = bytes.subarray(sectionStart, sectionEnd);
           const count = sec.readU32();
-          if (count !== funcTypeIndices.length) {
-            throw new WasmDecodeError(`Code count ${count} != function count ${funcTypeIndices.length}`);
+          if (count !== funcTypesLen) {
+            throw new WasmDecodeError(`Code count ${count} != function count ${funcTypesLen}`);
           }
           for (let i = 0; i < count; i += 1) {
             const bodyLen = sec.readU32();
             const bodyStartAbs = sec.offset;
             const bodyEndAbs = bodyStartAbs + bodyLen;
             if (bodyEndAbs > sectionEnd) throw new WasmDecodeError(`Function body ${i} overflows code section`);
-            entities.push({
+            entities[entitiesLen++] = {
               kind: "FUNCTION",
               startOffset: bodyStartAbs,
               endOffset: bodyEndAbs,
               index: importedFuncCount + i,
-            });
+            };
             const declCount = sec.readU32();
             const declaredLocals: ValType[] = [];
             for (let d = 0; d < declCount; d += 1) {
@@ -965,7 +1104,7 @@ export function loadWasmModule(
               resultWords,
               blocks,
             );
-            functions.push({
+            functions[functionsLen++] = {
               funcIndex: importedFuncCount + i,
               typeIndex: typeIdx,
               localTypes,
@@ -977,7 +1116,7 @@ export function loadWasmModule(
               startPc,
               endPc,
               ops: analyzed.ops,
-            });
+            };
             sec.offset = bodyEndAbs;
           }
           break;
@@ -994,10 +1133,10 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const segStart = sec.offset;
             if (sec.readU32() !== 0) throw new WasmDecodeError("Unsupported data segment mode");
-            readConstExpr(sec, globals);
+            readConstExpr(sec, globals.slice(0, globalsLen));
             const dataLen = sec.readU32();
             sec.readBytes(dataLen);
-            entities.push({ kind: "DATA", startOffset: segStart, endOffset: sec.offset, index: i });
+            entities[entitiesLen++] = { kind: "DATA", startOffset: segStart, endOffset: sec.offset, index: i };
           }
           break;
         }
@@ -1007,22 +1146,21 @@ export function loadWasmModule(
       if (sectionId !== 0 && sec.remaining !== 0) {
         throw new WasmDecodeError(`Section ${sectionId} has ${sec.remaining} trailing byte(s)`);
       }
-      root.offset = sectionEnd;
     }
 
-    if (funcTypeIndices.length !== functions.length) {
-      throw new WasmDecodeError(`Code count ${functions.length} != function count ${funcTypeIndices.length}`);
+    if (funcTypesLen !== functionsLen) {
+      throw new WasmDecodeError(`Code count ${functionsLen} != function count ${funcTypesLen}`);
     }
-    if (limits?.maxTypes !== undefined && types.length > limits.maxTypes) {
-      throw new WasmDecodeError(`Type count ${types.length} exceeds FB_CONF_MAX_TYPES (${limits.maxTypes})`);
+    if (limits?.maxTypes !== undefined && typesLen > limits.maxTypes) {
+      throw new WasmDecodeError(`Type count ${typesLen} exceeds FB_CONF_MAX_TYPES (${limits.maxTypes})`);
     }
-    if (limits?.maxImports !== undefined && imports.length > limits.maxImports) {
-      throw new WasmDecodeError(`Import count ${imports.length} exceeds FB_CONF_MAX_IMPORTS (${limits.maxImports})`);
+    if (limits?.maxImports !== undefined && importsLen > limits.maxImports) {
+      throw new WasmDecodeError(`Import count ${importsLen} exceeds FB_CONF_MAX_IMPORTS (${limits.maxImports})`);
     }
-    if (limits?.maxGlobals !== undefined && globals.length > limits.maxGlobals) {
-      throw new WasmDecodeError(`Global count ${globals.length} exceeds FB_CONF_MAX_GLOBALS (${limits.maxGlobals})`);
+    if (limits?.maxGlobals !== undefined && globalsLen > limits.maxGlobals) {
+      throw new WasmDecodeError(`Global count ${globalsLen} exceeds FB_CONF_MAX_GLOBALS (${limits.maxGlobals})`);
     }
-    if (limits?.maxFunctions !== undefined && importedFuncCount + functions.length > limits.maxFunctions) {
+    if (limits?.maxFunctions !== undefined && importedFuncCount + functionsLen > limits.maxFunctions) {
       throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${limits.maxFunctions})`);
     }
     if (
@@ -1037,13 +1175,19 @@ export function loadWasmModule(
     if (dataCount !== null && dataSegmentCount !== dataCount) {
       throw new WasmDecodeError(`Data count mismatch: header=${dataCount} actual=${dataSegmentCount}`);
     }
+    const funcImports = new Array<ImportEntry>(counts.funcImportCount);
+    let funcImportsLen = 0;
+    for (let i = 0; i < importsLen; i += 1) {
+      const im = imports[i]!;
+      if (im.kind === "func") funcImports[funcImportsLen++] = im;
+    }
     if (startFuncIndex !== null) {
-      const totalFuncs = importedFuncCount + functions.length;
+      const totalFuncs = importedFuncCount + functionsLen;
       if (startFuncIndex >= totalFuncs) {
         throw new WasmDecodeError(`Start function index out of bounds: ${startFuncIndex}`);
       }
       const stIdx = startFuncIndex < importedFuncCount
-        ? imports.filter((im) => im.kind === "func")[startFuncIndex]?.typeIndex
+        ? funcImports[startFuncIndex]?.typeIndex
         : funcTypeIndices[startFuncIndex - importedFuncCount];
       const stType = stIdx !== undefined ? types[stIdx] : undefined;
       if (!stType || stType.params.length !== 0 || stType.results.length !== 0) {
@@ -1051,7 +1195,10 @@ export function loadWasmModule(
       }
     }
 
-    const funcImports = imports.filter((im) => im.kind === "func");
+    const totalOps = functions.reduce((acc, fn) => acc + fn.ops.length, 0);
+    const blocksOffset = arenaReserve(arena, blocks.length * ARENA_BLOCK_BYTES, 4);
+    const annotationsOffset = arenaReserve(arena, totalOps * ARENA_OP_ANNOTATION_BYTES, 4);
+
     const exportIndex = new ReadOnlyRadixBinaryTreeView<ExportEntry>(
       exports.map((e) => ({ key: fnv1a32Bytes(bytes, e.nameOffset, e.nameOffset + e.nameLength), value: e })),
       28,
@@ -1064,9 +1211,35 @@ export function loadWasmModule(
       28,
     );
     const entityOffsetIndex = new ReadOnlyRadixBinaryTreeView<DecodedEntity>(
-      entities.map((ent) => ({ key: ent.startOffset, value: ent })),
+      entities.slice(0, entitiesLen).map((ent) => ({ key: ent.startOffset, value: ent })),
       4,
     );
+    const radixBytes =
+      (exportIndex.size + importIndex.size + entityOffsetIndex.size) * ARENA_RADIX_ENTRY_BYTES +
+      (exportIndex.radixTable.length + importIndex.radixTable.length + entityOffsetIndex.radixTable.length) * ARENA_RADIX_BUCKET_BYTES;
+    const radixOffset = arenaReserve(arena, radixBytes, 4);
+    const arenaLayout: ModuleArenaLayout | null = arena
+      ? {
+          totalBytes: arena.used - watermark,
+          headerOffset,
+          typesOffset,
+          importsOffset,
+          funcTypeIndicesOffset,
+          globalsOffset,
+          exportsOffset,
+          functionsOffset,
+          blocksOffset,
+          entitiesOffset,
+          annotationsOffset,
+          radixOffset,
+        }
+      : null;
+    if (arena) {
+      const dv = new DataView(arena.bytes.buffer, arena.bytes.byteOffset + headerOffset, ARENA_HEADER_BYTES);
+      dv.setUint16(16, blocks.length, true);
+      dv.setUint32(20, arenaLayout!.totalBytes, true);
+    }
+
     return ok({
       bytes,
       codeSectionOffset,
@@ -1085,6 +1258,7 @@ export function loadWasmModule(
       exportIndex,
       importIndex,
       entityOffsetIndex,
+      arenaLayout,
       elementSectionOffset,
       elementSectionSize,
       dataSectionOffset,

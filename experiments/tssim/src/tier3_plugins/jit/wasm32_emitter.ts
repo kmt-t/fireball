@@ -197,113 +197,37 @@ function encodeInitExpr(valType: ValType, value: number | bigint): number[] {
   return [OP.I32_CONST, ...encodeI32Leb128(Number(value)), OP.END];
 }
 
-export function emitWasmModule(spec: WasmModuleSpec): Uint8Array {
-  const out: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-
-  // Type section
-  if (spec.types.length > 0) {
-    const items = spec.types.map((t) => [
-      0x60,
-      ...encodeU32Leb128(t.params.length),
-      ...t.params,
-      ...encodeU32Leb128(t.results.length),
-      ...t.results,
-    ]);
-    out.push(...encodeSection(1, encodeVec(items)));
-  }
-
-  // Import section
+function pushImportSection(out: number[], imports: NonNullable<WasmModuleSpec["imports"]>): number {
   let importedFuncCount = 0;
-  const imports = spec.imports ?? [];
-  if (imports.length > 0) {
-    const items = imports.map((imp) => {
-      const base = [...encodeString(imp.module), ...encodeString(imp.name)];
-      if (imp.kind === "func") {
-        importedFuncCount += 1;
-        return [...base, 0x00, ...encodeU32Leb128(imp.typeIndex ?? 0)];
-      }
-      const init = encodeU32Leb128(imp.initialPages ?? 1);
-      if (imp.maxPages !== undefined) {
-        return [...base, 0x02, 0x01, ...init, ...encodeU32Leb128(imp.maxPages)];
-      }
-      return [...base, 0x02, 0x00, ...init];
-    });
-    out.push(...encodeSection(2, encodeVec(items)));
-  }
-
-  // Function section
-  if (spec.functions.length > 0) {
-    out.push(
-      ...encodeSection(
-        3,
-        encodeVec(spec.functions.map((f) => encodeU32Leb128(f.typeIndex))),
-      ),
-    );
-  }
-
-  // Table section
-  if (spec.table) {
-    const sz = spec.table.funcIndices.length;
-    out.push(...encodeSection(4, encodeVec([[0x70, 0x00, ...encodeU32Leb128(sz)]])));
-  }
-
-  // Memory section
-  if (spec.memory) {
-    const lim =
-      spec.memory.maxPages !== undefined
-        ? [0x01, ...encodeU32Leb128(spec.memory.initialPages), ...encodeU32Leb128(spec.memory.maxPages)]
-        : [0x00, ...encodeU32Leb128(spec.memory.initialPages)];
-    out.push(...encodeSection(5, encodeVec([lim])));
-  }
-
-  // Global section
-  const globals = spec.globals ?? [];
-  if (globals.length > 0) {
-    const items = globals.map((g) => [
-      g.valType,
-      g.mutable ? 0x01 : 0x00,
-      ...encodeInitExpr(g.valType, g.initValue),
-    ]);
-    out.push(...encodeSection(6, encodeVec(items)));
-  }
-
-  // Export section
-  const exportItems: number[][] = [];
-  if (spec.memory?.exportName) {
-    exportItems.push([...encodeString(spec.memory.exportName), 0x02, ...encodeU32Leb128(0)]);
-  }
-  globals.forEach((g, idx) => {
-    if (g.exportName) {
-      exportItems.push([...encodeString(g.exportName), 0x03, ...encodeU32Leb128(idx)]);
+  if (imports.length === 0) return 0;
+  const items = imports.map((imp) => {
+    const base = [...encodeString(imp.module), ...encodeString(imp.name)];
+    if (imp.kind === "func") {
+      importedFuncCount += 1;
+      return [...base, 0x00, ...encodeU32Leb128(imp.typeIndex ?? 0)];
     }
+    const init = encodeU32Leb128(imp.initialPages ?? 1);
+    return imp.maxPages !== undefined
+      ? [...base, 0x02, 0x01, ...init, ...encodeU32Leb128(imp.maxPages)]
+      : [...base, 0x02, 0x00, ...init];
+  });
+  out.push(...encodeSection(2, encodeVec(items)));
+  return importedFuncCount;
+}
+
+function pushExportSection(out: number[], spec: WasmModuleSpec, importedFuncCount: number): void {
+  const exportItems: number[][] = [];
+  if (spec.memory?.exportName) exportItems.push([...encodeString(spec.memory.exportName), 0x02, ...encodeU32Leb128(0)]);
+  (spec.globals ?? []).forEach((g, idx) => {
+    if (g.exportName) exportItems.push([...encodeString(g.exportName), 0x03, ...encodeU32Leb128(idx)]);
   });
   spec.functions.forEach((f, idx) => {
-    if (f.exportName) {
-      exportItems.push([
-        ...encodeString(f.exportName),
-        0x00,
-        ...encodeU32Leb128(importedFuncCount + idx),
-      ]);
-    }
+    if (f.exportName) exportItems.push([...encodeString(f.exportName), 0x00, ...encodeU32Leb128(importedFuncCount + idx)]);
   });
-  if (exportItems.length > 0) {
-    out.push(...encodeSection(7, encodeVec(exportItems)));
-  }
+  if (exportItems.length > 0) out.push(...encodeSection(7, encodeVec(exportItems)));
+}
 
-  // Element section
-  if (spec.table && spec.table.funcIndices.length > 0) {
-    const elem = [
-      0x00,
-      OP.I32_CONST,
-      ...encodeI32Leb128(0),
-      OP.END,
-      ...encodeU32Leb128(spec.table.funcIndices.length),
-      ...spec.table.funcIndices.flatMap((idx) => encodeU32Leb128(idx)),
-    ];
-    out.push(...encodeSection(9, encodeVec([elem])));
-  }
-
-  // Code section
+function pushCodeAndDataSections(out: number[], spec: WasmModuleSpec): void {
   if (spec.functions.length > 0) {
     const bodies = spec.functions.map((f) => {
       const localDecls = f.locals.map((vt) => [...encodeU32Leb128(1), vt]);
@@ -312,20 +236,41 @@ export function emitWasmModule(spec: WasmModuleSpec): Uint8Array {
     });
     out.push(...encodeSection(10, encodeVec(bodies)));
   }
-
-  // Data section
   const data = spec.data ?? [];
   if (data.length > 0) {
-    const items = data.map((d) => [
-      0x00,
-      OP.I32_CONST,
-      ...encodeI32Leb128(d.offset),
-      OP.END,
-      ...encodeU32Leb128(d.bytes.length),
-      ...d.bytes,
-    ]);
+    const items = data.map((d) => [0x00, OP.I32_CONST, ...encodeI32Leb128(d.offset), OP.END, ...encodeU32Leb128(d.bytes.length), ...d.bytes]);
     out.push(...encodeSection(11, encodeVec(items)));
   }
+}
 
+export function emitWasmModule(spec: WasmModuleSpec): Uint8Array {
+  const out: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  if (spec.types.length > 0) {
+    const items = spec.types.map((t) => [0x60, ...encodeU32Leb128(t.params.length), ...t.params, ...encodeU32Leb128(t.results.length), ...t.results]);
+    out.push(...encodeSection(1, encodeVec(items)));
+  }
+  const importedFuncCount = pushImportSection(out, spec.imports ?? []);
+  if (spec.functions.length > 0) {
+    out.push(...encodeSection(3, encodeVec(spec.functions.map((f) => encodeU32Leb128(f.typeIndex)))));
+  }
+  if (spec.table) {
+    out.push(...encodeSection(4, encodeVec([[0x70, 0x00, ...encodeU32Leb128(spec.table.funcIndices.length)]])));
+  }
+  if (spec.memory) {
+    const lim = spec.memory.maxPages !== undefined
+      ? [0x01, ...encodeU32Leb128(spec.memory.initialPages), ...encodeU32Leb128(spec.memory.maxPages)]
+      : [0x00, ...encodeU32Leb128(spec.memory.initialPages)];
+    out.push(...encodeSection(5, encodeVec([lim])));
+  }
+  const globals = spec.globals ?? [];
+  if (globals.length > 0) {
+    out.push(...encodeSection(6, encodeVec(globals.map((g) => [g.valType, g.mutable ? 0x01 : 0x00, ...encodeInitExpr(g.valType, g.initValue)]))));
+  }
+  pushExportSection(out, spec, importedFuncCount);
+  if (spec.table && spec.table.funcIndices.length > 0) {
+    const elem = [0x00, OP.I32_CONST, ...encodeI32Leb128(0), OP.END, ...encodeU32Leb128(spec.table.funcIndices.length), ...spec.table.funcIndices.flatMap((idx) => encodeU32Leb128(idx))];
+    out.push(...encodeSection(9, encodeVec([elem])));
+  }
+  pushCodeAndDataSections(out, spec);
   return new Uint8Array(out);
 }

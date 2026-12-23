@@ -190,6 +190,10 @@ export class ExecutionContext {
     return this.localStackWords[this.current_local_base + off] ?? 0;
   }
 
+  private readWordPair(base: number): readonly [number, number] {
+    return [this.localStackWords[base] ?? 0, this.localStackWords[base + 1] ?? 0];
+  }
+
   readLocalValue(localIndex: number): WasmValue {
     const body = this.currentFuncBody;
     const off = body.localOffsets[localIndex];
@@ -197,20 +201,21 @@ export class ExecutionContext {
     if (off === undefined || vt === undefined) return 0;
     const base = this.current_local_base + off;
     if (vt === 0x7e) {
-      const lo = BigInt(this.localStackWords[base] ?? 0);
-      const hi = BigInt(this.localStackWords[base + 1] ?? 0);
-      return BigInt.asIntN(64, (hi << 32n) | lo);
+      const [lo, hi] = this.readWordPair(base);
+      return BigInt.asIntN(64, (BigInt(hi) << 32n) | BigInt(lo));
     }
     if (vt === 0x7c) {
-      SCRATCH_DV.setUint32(0, this.localStackWords[base] ?? 0, true);
-      SCRATCH_DV.setUint32(4, this.localStackWords[base + 1] ?? 0, true);
+      const [lo, hi] = this.readWordPair(base);
+      SCRATCH_DV.setUint32(0, lo, true);
+      SCRATCH_DV.setUint32(4, hi, true);
       return SCRATCH_DV.getFloat64(0, true);
     }
+    const w = this.localStackWords[base] ?? 0;
     if (vt === 0x7d) {
-      SCRATCH_DV.setUint32(0, this.localStackWords[base] ?? 0, true);
+      SCRATCH_DV.setUint32(0, w, true);
       return SCRATCH_DV.getFloat32(0, true);
     }
-    return (this.localStackWords[base] ?? 0) | 0;
+    return w | 0;
   }
 
   writeLocalBits(localIndex: number, raw: WasmValue): void {

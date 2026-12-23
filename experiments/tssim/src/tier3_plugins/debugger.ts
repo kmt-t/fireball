@@ -194,96 +194,86 @@ export class Debugger implements ExecutionPlugin {
     return true;
   }
 
+  private handleReadRegs(): string {
+    let hex = "";
+    for (let i = 0; i < 20; i += 1) hex += u32ToLeHex(this.readReg(i) ?? 0);
+    return hex;
+  }
+
+  private handleWriteRegs(data: string): string {
+    if (data.length !== 20 * 8) return "E01";
+    for (let i = 0; i < 20; i += 1) {
+      const val = leHexToU32(data.slice(i * 8, i * 8 + 8));
+      if (val === null || !this.writeReg(i, val)) return "E01";
+    }
+    return "OK";
+  }
+
+  private handleWriteOneReg(spec: string): string {
+    const eq = spec.indexOf("=");
+    if (eq === -1) return "E01";
+    const regIdx = Number.parseInt(spec.slice(0, eq), 16);
+    const val = leHexToU32(spec.slice(eq + 1));
+    return val !== null && this.writeReg(regIdx, val) ? "OK" : "E01";
+  }
+
+  private handleMemRead(spec: string): string {
+    const mem = this.runtime?.currentMemory;
+    const parts = spec.split(",");
+    if (!mem || parts.length !== 2) return "E01";
+    const slice = mem.readSlice(Number.parseInt(parts[0]!, 16), Number.parseInt(parts[1]!, 16));
+    if (!slice.ok) return "E01";
+    return [...slice.value].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  private handleMemWrite(spec: string): string {
+    const mem = this.runtime?.currentMemory;
+    const colon = spec.indexOf(":");
+    if (!mem || colon === -1) return "E01";
+    const parts = spec.slice(0, colon).split(",");
+    if (parts.length !== 2) return "E01";
+    const addr = Number.parseInt(parts[0]!, 16);
+    const len = Number.parseInt(parts[1]!, 16);
+    const hex = spec.slice(colon + 1);
+    if (hex.length !== len * 2 || !/^[0-9a-fA-F]*$/.test(hex)) return "E01";
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return mem.writeSlice(addr, out).ok ? "OK" : "E01";
+  }
+
+  private handleBreakpoint(spec: string, add: boolean): string {
+    const addr = Number.parseInt(spec.split(",")[0] ?? "", 16);
+    if (Number.isNaN(addr)) return "E01";
+    if (add) return this.addBreakpoint(addr) ? "OK" : "E01";
+    this.removeBreakpoint(addr);
+    return "OK";
+  }
+
+  private handleStepOrContinue(step: boolean): string {
+    if (!this.runtime) return "E01";
+    this.skipBreakpointOnce = true;
+    if (step) this.runtime.stepInstruction();
+    else this.runtime.resume();
+    this.lastStopSignal = 5;
+    return "T05thread:01;";
+  }
+
   private dispatch(payload: string): string {
-    if (payload === "?") {
-      return `T${this.lastStopSignal.toString(16).padStart(2, "0")}thread:01;`;
-    }
-    if (payload.startsWith("qSupported")) {
-      return `PacketSize=${this.config.debugPacketSize}`;
-    }
-    if (payload === "g") {
-      let hex = "";
-      for (let i = 0; i < 20; i += 1) {
-        hex += u32ToLeHex(this.readReg(i) ?? 0);
-      }
-      return hex;
-    }
-    if (payload.startsWith("G")) {
-      const data = payload.slice(1);
-      if (data.length !== 20 * 8) return "E01";
-      for (let i = 0; i < 20; i += 1) {
-        const val = leHexToU32(data.slice(i * 8, i * 8 + 8));
-        if (val === null || !this.writeReg(i, val)) return "E01";
-      }
-      return "OK";
-    }
+    if (payload === "?") return `T${this.lastStopSignal.toString(16).padStart(2, "0")}thread:01;`;
+    if (payload.startsWith("qSupported")) return `PacketSize=${this.config.debugPacketSize}`;
+    if (payload === "g") return this.handleReadRegs();
+    if (payload.startsWith("G")) return this.handleWriteRegs(payload.slice(1));
     if (payload.startsWith("p")) {
-      const regIdx = Number.parseInt(payload.slice(1), 16);
-      const val = this.readReg(regIdx);
+      const val = this.readReg(Number.parseInt(payload.slice(1), 16));
       return val === null ? "E01" : u32ToLeHex(val);
     }
-    if (payload.startsWith("P")) {
-      const eq = payload.indexOf("=");
-      if (eq === -1) return "E01";
-      const regIdx = Number.parseInt(payload.slice(1, eq), 16);
-      const val = leHexToU32(payload.slice(eq + 1));
-      if (val === null || !this.writeReg(regIdx, val)) return "E01";
-      return "OK";
-    }
-    if (payload.startsWith("m")) {
-      const mem = this.runtime?.currentMemory;
-      const parts = payload.slice(1).split(",");
-      if (!mem || parts.length !== 2) return "E01";
-      const addr = Number.parseInt(parts[0]!, 16);
-      const len = Number.parseInt(parts[1]!, 16);
-      const slice = mem.readSlice(addr, len);
-      if (!slice.ok) return "E01";
-      return [...slice.value].map((b) => b.toString(16).padStart(2, "0")).join("");
-    }
-    if (payload.startsWith("M")) {
-      const mem = this.runtime?.currentMemory;
-      const colon = payload.indexOf(":");
-      if (!mem || colon === -1) return "E01";
-      const parts = payload.slice(1, colon).split(",");
-      if (parts.length !== 2) return "E01";
-      const addr = Number.parseInt(parts[0]!, 16);
-      const len = Number.parseInt(parts[1]!, 16);
-      const hex = payload.slice(colon + 1);
-      if (hex.length !== len * 2 || !/^[0-9a-fA-F]*$/.test(hex)) return "E01";
-      const out = new Uint8Array(len);
-      for (let i = 0; i < len; i += 1) {
-        out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-      }
-      const wrote = mem.writeSlice(addr, out);
-      return wrote.ok ? "OK" : "E01";
-    }
-    if (payload.startsWith("Z0,")) {
-      const parts = payload.slice(3).split(",");
-      const addr = Number.parseInt(parts[0] ?? "", 16);
-      if (Number.isNaN(addr)) return "E01";
-      return this.addBreakpoint(addr) ? "OK" : "E01";
-    }
-    if (payload.startsWith("z0,")) {
-      const parts = payload.slice(3).split(",");
-      const addr = Number.parseInt(parts[0] ?? "", 16);
-      if (Number.isNaN(addr)) return "E01";
-      this.removeBreakpoint(addr);
-      return "OK";
-    }
-    if (payload === "s") {
-      if (!this.runtime) return "E01";
-      this.skipBreakpointOnce = true;
-      this.runtime.stepInstruction();
-      this.lastStopSignal = 5;
-      return "T05thread:01;";
-    }
-    if (payload === "c") {
-      if (!this.runtime) return "E01";
-      this.skipBreakpointOnce = true;
-      this.runtime.resume();
-      this.lastStopSignal = 5;
-      return "T05thread:01;";
-    }
+    if (payload.startsWith("P")) return this.handleWriteOneReg(payload.slice(1));
+    if (payload.startsWith("m")) return this.handleMemRead(payload.slice(1));
+    if (payload.startsWith("M")) return this.handleMemWrite(payload.slice(1));
+    if (payload.startsWith("Z0,")) return this.handleBreakpoint(payload.slice(3), true);
+    if (payload.startsWith("z0,")) return this.handleBreakpoint(payload.slice(3), false);
+    if (payload === "s") return this.handleStepOrContinue(true);
+    if (payload === "c") return this.handleStepOrContinue(false);
     return "";
   }
 }

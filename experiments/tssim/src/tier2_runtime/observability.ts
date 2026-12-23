@@ -91,18 +91,21 @@ export class RuntimeEventRing implements RuntimeEventSink {
     return this.count;
   }
 
-  record(ev: RuntimeEventV1): void {
-    const off = this.writeIndex * EVENT_RECORD_BYTES;
+  private writeEventRecord(off: number, ev: RuntimeEventV1): void {
+    const u32 = (v: number | undefined, fallback: number): number => (v ?? fallback) >>> 0;
     const flags = ev.flags ?? (ev.timestampTicks !== undefined ? EVENT_FLAG_TICK_VALID : 0);
     this.view.setUint16(off + 0, ev.kind & 0xffff, true);
     this.view.setUint16(off + 2, flags & 0xffff, true);
-    this.view.setUint32(off + 4, (ev.moduleId ?? 0xffff_ffff) >>> 0, true);
-    this.view.setUint32(off + 8, (ev.functionId ?? 0xffff_ffff) >>> 0, true);
-    this.view.setUint32(off + 12, (ev.guestPc ?? 0xffff_ffff) >>> 0, true);
-    this.view.setUint32(off + 16, (ev.correlationId ?? 0xffff_ffff) >>> 0, true);
-    this.view.setUint32(off + 20, (ev.value ?? 0) >>> 0, true);
+    this.view.setUint32(off + 4, u32(ev.moduleId, 0xffff_ffff), true);
+    this.view.setUint32(off + 8, u32(ev.functionId, 0xffff_ffff), true);
+    this.view.setUint32(off + 12, u32(ev.guestPc, 0xffff_ffff), true);
+    this.view.setUint32(off + 16, u32(ev.correlationId, 0xffff_ffff), true);
+    this.view.setUint32(off + 20, u32(ev.value, 0), true);
     this.view.setBigUint64(off + 24, BigInt.asUintN(64, ev.timestampTicks ?? 0n), true);
+  }
 
+  record(ev: RuntimeEventV1): void {
+    this.writeEventRecord(this.writeIndex * EVENT_RECORD_BYTES, ev);
     this.writeIndex = (this.writeIndex + 1) & (this.capacity - 1);
     if (this.count === this.capacity) {
       this.readIndex = (this.readIndex + 1) & (this.capacity - 1);

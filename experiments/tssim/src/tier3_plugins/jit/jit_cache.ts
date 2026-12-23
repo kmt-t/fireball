@@ -35,6 +35,7 @@ export const POOL_I32_CAP = 8;
 export const POOL_I64_CAP = 4;
 export const POOL_F32_CAP = 4;
 export const POOL_F64_CAP = 4;
+export const MAX_SPILL_WORDS = 16;
 
 export const CARD_UNEXECUTED = 0;
 export const CARD_EXECUTED = 1;
@@ -181,6 +182,7 @@ export class CommonCodeRegion {
   private readonly i64Globals: WebAssembly.Global[];
   private readonly f32Globals: WebAssembly.Global[];
   private readonly f64Globals: WebAssembly.Global[];
+  private readonly spillGlobals: WebAssembly.Global[];
   private apiDispatcher: RuntimeApiDispatchFn;
 
   constructor(options: CommonCodeRegionOptions = {}) {
@@ -212,6 +214,7 @@ export class CommonCodeRegion {
     this.i64Globals = Array.from({ length: POOL_I64_CAP }, () => new WebAssembly.Global({ value: "i64", mutable: true }, 0n));
     this.f32Globals = Array.from({ length: POOL_F32_CAP }, () => new WebAssembly.Global({ value: "f32", mutable: true }, 0));
     this.f64Globals = Array.from({ length: POOL_F64_CAP }, () => new WebAssembly.Global({ value: "f64", mutable: true }, 0));
+    this.spillGlobals = Array.from({ length: MAX_SPILL_WORDS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
 
     const owned = new Uint8Array(bin.byteLength);
     owned.set(bin);
@@ -273,6 +276,10 @@ export class CommonCodeRegion {
 
   getAltChainTargetGlobal(slotId: number): WebAssembly.Global {
     return this.altChainTargetGlobals[slotId]!;
+  }
+
+  getSpillGlobal(wordIndex: number): WebAssembly.Global {
+    return this.spillGlobals[wordIndex]!;
   }
 
   registerSlot(slotId: number, fn: Function): void {

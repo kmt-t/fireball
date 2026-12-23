@@ -12,60 +12,66 @@ const WASI_ERRNO_BADF = 8;
 const WASI_ERRNO_FAULT = 21;
 const WASI_ERRNO_NOSYS = 52;
 
+function runIovecs(
+  memory: VmmioSpace,
+  iovsPtr: number,
+  iovsLen: number,
+  outCountPtr: number,
+  onChunk: (slice: Uint8Array) => number | null,
+): HostCallResult {
+  let total = 0;
+  for (let i = 0; i < iovsLen; i += 1) {
+    const ptrRes = memory.loadU32(iovsPtr + i * 8);
+    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4);
+    if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
+    const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
+    if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
+    const n = onChunk(sliceRes.value);
+    if (n === null) return { kind: "ok", value: WASI_ERRNO_FAULT };
+    total += n;
+  }
+  return { kind: "ok", value: memory.storeU32(outCountPtr, total).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+}
+
 export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): void {
   const modName = "wasi_snapshot_preview1";
 
   bridge.register(modName, "fd_write", (args, memory): HostCallResult => {
     const fd = Number(args[0] ?? 0) | 0;
-    const iovsPtr = Number(args[1] ?? 0) >>> 0;
-    const iovsLen = Number(args[2] ?? 0) >>> 0;
-    const nwrittenPtr = Number(args[3] ?? 0) >>> 0;
     if (fd !== 1 && fd !== 2) return { kind: "ok", value: WASI_ERRNO_BADF };
-
     const mapped = hal.mapBuffer(0);
     if (!mapped.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
     try {
-      let total = 0;
-      for (let i = 0; i < iovsLen; i += 1) {
-        const ptrRes = memory.loadU32(iovsPtr + i * 8);
-        const lenRes = memory.loadU32(iovsPtr + i * 8 + 4);
-        if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
-        if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        const wrote = hal.streamWrite(1, mapped.value, sliceRes.value);
-        if (!wrote.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        total += wrote.value;
-      }
-      const saved = memory.storeU32(nwrittenPtr, total);
-      return { kind: "ok", value: saved.ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+      return runIovecs(
+        memory,
+        Number(args[1] ?? 0) >>> 0,
+        Number(args[2] ?? 0) >>> 0,
+        Number(args[3] ?? 0) >>> 0,
+        (slice) => {
+          const wrote = hal.streamWrite(1, mapped.value, slice);
+          return wrote.ok ? wrote.value : null;
+        },
+      );
     } finally {
       hal.unmapBuffer(mapped.value.handle);
     }
   });
 
   bridge.register(modName, "fd_read", (args, memory): HostCallResult => {
-    const fd = Number(args[0] ?? 0) | 0;
-    const iovsPtr = Number(args[1] ?? 0) >>> 0;
-    const iovsLen = Number(args[2] ?? 0) >>> 0;
-    const nreadPtr = Number(args[3] ?? 0) >>> 0;
-    if (fd !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
-
+    if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
     const mapped = hal.mapBuffer(1);
     if (!mapped.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
     try {
-      let total = 0;
-      for (let i = 0; i < iovsLen; i += 1) {
-        const ptrRes = memory.loadU32(iovsPtr + i * 8);
-        const lenRes = memory.loadU32(iovsPtr + i * 8 + 4);
-        if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
-        if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        const read = hal.streamRead(2, mapped.value, sliceRes.value);
-        if (!read.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-        total += read.value;
-      }
-      const saved = memory.storeU32(nreadPtr, total);
-      return { kind: "ok", value: saved.ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+      return runIovecs(
+        memory,
+        Number(args[1] ?? 0) >>> 0,
+        Number(args[2] ?? 0) >>> 0,
+        Number(args[3] ?? 0) >>> 0,
+        (slice) => {
+          const read = hal.streamRead(2, mapped.value, slice);
+          return read.ok ? read.value : null;
+        },
+      );
     } finally {
       hal.unmapBuffer(mapped.value.handle);
     }

@@ -31,7 +31,7 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 - **製品適合の証明**: 本参照実装のテスト合格は、本番 C23/C++23 コードや実機適合の証明ではない（[document_structure.md](../../docs/architecture/document_structure.md)）。
 - **実機 MCU の物理値**: Arm Cortex-M33（STM32C562）のサイクル数・Flash/SRAM 実使用量・レジスタ割当・MPU/W^X 保護・I-Cache 同期は対象外（TBD）。
 - **wasm32 モジュール外皮のコスト**: ベンチマークの `mod_b` や JS 往復トランポリンは Node.js wasm32 MVP 制約（単一メモリ・`Table.set` 制約）由来のハーネス都合であり、移植可能なトレース本体指標 `body_b` と区別して読む。
-- **現時点の未実装・除外範囲**: 型不一致検証（`assert_invalid`）は `{LightweightVerifier}` の対象外。`entryStackWords > 0` で入口以前の値を消費する（相対スタック深さ `< 0`）基本ブロックは Interpreter へ委譲する。ベンチマークは `bun` による AOT コンパイル後の実行を前提とし、未導入環境では保留する。
+- **現時点の未実装・除外範囲**: 型不一致検証（`assert_invalid`）は `{LightweightVerifier}` の対象外。`entryStackWords > 0` で入口以前の値を消費する（相対スタック深さ `< 0`）基本ブロックは Interpreter へ委譲する。ベンチマークは `bun build --compile`（AOT）＋ `FIREBALL_CONFIG` 指定で実行する。
 
 ## 実行コマンド
 
@@ -40,7 +40,8 @@ Node.js 24+（`fnm` 等で有効化）で実行する。`wast_runner.ts` は `wa
 ```bash
 npm --prefix experiments/tssim run typecheck
 npm --prefix experiments/tssim test
-npm --prefix experiments/tssim run bench
+bun build --compile experiments/tssim/benchmarks/wasm_insn_bench.ts --outfile /tmp/wasm_insn_bench
+FIREBALL_CONFIG="$PWD/experiments/tssim/config/default.json" /tmp/wasm_insn_bench
 node experiments/tssim/scripts/wast_runner.ts --dir <wast-dir> --engine interp --skip-invalid
 ```
 

@@ -228,4 +228,4 @@ export function loadSystemConfig(configPath?: string): SystemConfig {
   return parseSystemConfig(parsed);
 }
 
-export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig(DEFAULT_CONFIG_PATH);
+export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig();

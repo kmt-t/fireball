@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { loadSystemConfig, parseSystemConfig } from "../src/tier1_core/config.ts";
 import {
   EVENT_EXPORT_BUFFER_TOO_SMALL,
@@ -93,21 +95,23 @@ test("RuntimeEventRing writes 32-byte LE records, overwrites oldest, and exports
   assert.equal(dv.getUint16(64, true), EVENT_KIND_TRAP);
 });
 
-test("GuestProfiler emits 0x0501/0x0502 logs and host aggregator handles wraparound & unmatched exits", () => {
+test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and host aggregator handles wraparound & unmatched exits", () => {
   const logged: ProfileLogRecord[] = [];
   const profiler = new GuestProfiler({
     logEvent: (_level, dictId, arg0, arg1, arg2) => {
       logged.push({ eventId: dictId, functionId: arg0, callId: arg1, tick32: arg2 });
     },
   });
-  profiler.onRuntimeBatch([
+  for (const ev of [
     { kind: EVENT_KIND_FUNCTION_ENTER, functionId: 1, correlationId: 1, timestampTicks: 0xffff_fff0n },
     { kind: EVENT_KIND_FUNCTION_ENTER, functionId: 2, correlationId: 2, timestampTicks: 0xffff_fff8n },
     { kind: EVENT_KIND_TRAP, guestPc: 4, timestampTicks: 0xffff_ffffn }, // ignored
     { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 2, correlationId: 2, timestampTicks: 0x0000_0008n },
     { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 9, correlationId: 9, timestampTicks: 0x0000_000an }, // unmatched
     { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 1, correlationId: 1, timestampTicks: 0x0000_0010n },
-  ]);
+  ]) {
+    profiler.record(ev);
+  }
   assert.equal(logged.length, 5);
   assert.equal(logged[0]!.eventId, PROF_LOG_FUNCTION_ENTER);
   assert.equal(logged[4]!.eventId, PROF_LOG_FUNCTION_EXIT);
@@ -118,6 +122,59 @@ test("GuestProfiler emits 0x0501/0x0502 logs and host aggregator handles wraparo
   assert.deepEqual(report.functions.find(1), { calls: 1, inclusiveTicks: 32, selfTicks: 16 });
   assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 16, selfTicks: 16 });
   assert.equal(report.edgeCounts.find((1 << 16) | 2), 1);
+});
+
+test("Single EventSink slot supports profiler-only (no 32B ring) and static fan-out when both enabled", () => {
+  const mod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "inc",
+        body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_ADD).bytes,
+      },
+    ],
+  });
+
+  const profOnlyLogs: ProfileLogRecord[] = [];
+  const profOnly = createSystem({
+    mode: "interpreter",
+    logger: {
+      logEvent: (_lvl, id, a0, a1, a2) => profOnlyLogs.push({ eventId: id, functionId: a0, callId: a1, tick32: a2 }),
+    },
+    config: {
+      features: { enableJit: false, enableDebugger: false, enableObservability: false, enableProfiler: true },
+    },
+  });
+  assert.equal(profOnly.eventRing, null);
+  assert.ok(profOnly.profiler !== null);
+  assert.ok(profOnly.vsoc.load(mod).ok);
+  assert.deepEqual(profOnly.vsoc.callExport("inc", [41]), { kind: "returned", values: [42] });
+  assert.deepEqual(
+    profOnlyLogs.map((r) => [r.eventId, r.functionId, r.callId]),
+    [
+      [PROF_LOG_FUNCTION_ENTER, 0, 1],
+      [PROF_LOG_FUNCTION_EXIT, 0, 1],
+    ],
+  );
+
+  const bothLogs: ProfileLogRecord[] = [];
+  const both = createSystem({
+    mode: "interpreter",
+    logger: {
+      logEvent: (_lvl, id, a0, a1, a2) => bothLogs.push({ eventId: id, functionId: a0, callId: a1, tick32: a2 }),
+    },
+    config: {
+      features: { enableJit: false, enableDebugger: false, enableObservability: true, enableProfiler: true },
+    },
+  });
+  assert.ok(both.eventRing !== null);
+  assert.ok(both.profiler !== null);
+  assert.ok(both.vsoc.load(mod).ok);
+  assert.deepEqual(both.vsoc.callExport("inc", [1]), { kind: "returned", values: [2] });
+  assert.equal(bothLogs.length, 2);
+  assert.equal(both.eventRing.pendingCount, 3); // module_loaded + enter + exit
 });
 
 test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-width Stage 3 + vDMA", () => {

@@ -6,7 +6,7 @@
 
 ## 1. コンセプト
 <!-- traceability: {META_3TierSeparation} {META_ContractImplSplit} {META_StaticDI} {GLOBAL_Policy_Memory} {RuntimeEventSink} -->
-本コンポーネントは、Tier 2 の [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) が定義する関数入退出イベントを固定辞書ログへ変換し、ホスト側の集計入力を生成する Tier 3 プラグインである。デバイス上で時間統計やコールグラフを集計しない。
+本コンポーネントは、Tier 2 の [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) が定める `{RuntimeEventSink}` 契約の具象実装として関数入退出イベントを直接受け取り、固定辞書ログ（`0x0501` / `0x0502`）へ変換する Tier 3 プラグインである。32 バイトの `EventRingSink` を前段に挟む二重バッファ構成を必須としない。デバイス上で時間統計やコールグラフを集計しない。集計器はホスト専用ツールである。
 
 プロファイラは Runtime の実行状態を変更しない。停止、再開、ステップ、メモリ書込みは Debugger プラグインの責務である。
 
@@ -46,8 +46,8 @@ flowchart LR
 
 デバッグ出力バスは到達と正しさを保証せず、ログレコードは欠落しうる。ホスト集計は欠けた区間を推定せず、結果が欠落を含む可能性を明記する。リング溢れや書込み失敗に対する追加の欠落計数はプロファイラに設けない。
 
-### 4.2 バッチ受信
-`on_runtime_batch` は `batch.records` を順に変換する。累積 `dropped_count`、イベントの推定・中断フラグを集計状態へ保存しない。バッチ順序を保つ。
+### 4.2 単一シンク結線と併用時のファンアウト
+`GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。プロファイル単体構成では `EventRingSink` を生成しない。
 
 ## 5. インターフェース定義
 
@@ -55,7 +55,7 @@ flowchart LR
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 関数入退出イベントを固定辞書ログへ変換する。 |
-| 入力 | `RuntimeEvent` または `RuntimeEventBatch` |
+| 入力 | `RuntimeEventV1`（`{RuntimeEventSink}` 契約の `record(event)` で直接受信） |
 | 出力 | `0x0501` / `0x0502`、引数は関数ID・呼出ID・tickの順。tickは下位32ビット。 |
 | 副作用 | Tier 2 `LoggerPort.log_event` への追記要求。リング溢れ時の挙動は `runtime_logging.md` に従う。 |
 | 非機能 | 関数入退出以外を無視し、Runtime状態を変更しない。 |

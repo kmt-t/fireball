@@ -25,7 +25,14 @@ import {
   type WasmValue,
 } from "./execution_context.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "./numeric_ops.ts";
-import type { RuntimeEventSink } from "./observability.ts";
+import {
+  EVENT_KIND_FUNCTION_ENTER,
+  EVENT_KIND_FUNCTION_EXIT,
+  EVENT_KIND_HOST_CALL_EXIT,
+  EVENT_KIND_TRAP,
+  EVENT_KIND_YIELD,
+  type RuntimeEventSink,
+} from "./observability.ts";
 import {
   BLOCK_INDEX_NONE,
   JIT_REF_UNOBSERVED,
@@ -162,7 +169,6 @@ HANDLER_TABLE[OP.LOOP] = (interp, ctx) => {
   if (bodyBlockIdx !== BLOCK_INDEX_NONE) {
     ctx.current_block = ctx.current_module_blocks[bodyBlockIdx] ?? ctx.current_block;
   }
-  interp.events.emit({ kind: "block_enter", pc: ctx.ip, funcIndex: ctx.func_index });
   ctx.rel += 3;
   ctx.ip += width;
   return null;
@@ -500,6 +506,9 @@ export class WasmInterpreter {
   vdmaHandler: VdmaHandler | null = null;
   private readonly handlers: readonly OpcodeHandler[];
   private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
+  private eventCorrSeq = 0;
+  private readonly eventCorrStack: Uint32Array;
+  private eventCorrDepth = 0;
 
   constructor(
     config: SystemConfig,
@@ -513,6 +522,7 @@ export class WasmInterpreter {
     this.events = events;
     this.plugin = plugin;
     this.enableRpn = enableRpn;
+    this.eventCorrStack = new Uint32Array(config.maxCallDepth + 1);
     this.handlers = enableRpn ? HANDLER_TABLE_RPN : HANDLER_TABLE;
     this.runOneStep = plugin.beforeInstruction
       ? (ctx) => this.stepDebug(ctx, plugin.beforeInstruction!.bind(plugin))
@@ -534,6 +544,7 @@ export class WasmInterpreter {
     ctx.local_stack_pointer = ctx.local_stack_base;
     ctx.current_local_base = ctx.local_stack_base;
     ctx.call_stack.length = 0;
+    this.eventCorrDepth = 0;
     ctx.runtime_flags = 0;
     ctx.trap_code = TRAP_NONE;
     ctx.trap_reason = "";
@@ -606,7 +617,7 @@ export class WasmInterpreter {
     if (act.kind === "yield") {
       this.applyHandled(ctx, { kind: "handled", nextPc: act.nextPc, nextRel: act.nextRel, nextBlockIndex: act.nextBlockIndex });
       ctx.runtime_flags |= FLAG_YIELD;
-      this.events.emit({ kind: "yield", pc: ctx.ip });
+      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: 0, guestPc: ctx.ip });
       return { kind: "yield", pc: ctx.ip };
     }
     if (act.kind === "trap") {
@@ -691,7 +702,6 @@ export class WasmInterpreter {
     ctx.current_block = targetBlock;
     const isLoop = targetBlock.loopsToBlockIndex === targetBlock.blockIndex && targetBlock.headPc <= sourcePc;
     if (!isLoop) return this.dispatchBlockRef(ctx, targetBlock);
-    this.events.emit({ kind: "loop_backedge", pc: targetBlock.headPc });
     const ref = targetBlock.jitCacheReference;
     if (ref !== JIT_REF_UNOBSERVED) {
       const act =
@@ -706,7 +716,7 @@ export class WasmInterpreter {
     if (ctx.loop_jump_count >= ctx.loop_jump_threshold) {
       ctx.loop_jump_count = 0;
       ctx.runtime_flags |= FLAG_YIELD;
-      this.events.emit({ kind: "yield", pc: ctx.ip });
+      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: 0, guestPc: ctx.ip });
       return { kind: "yield", pc: ctx.ip };
     }
     return null;
@@ -735,7 +745,7 @@ export class WasmInterpreter {
       if (res.value.kind === "exit") {
         ctx.runtime_flags |= FLAG_EXIT;
         ctx.exit_code = res.value.code;
-        this.events.emit({ kind: "exit", code: res.value.code });
+        this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, moduleId: 0, value: res.value.code >>> 0 });
         return { kind: "exit", code: res.value.code };
       }
       if (type.results.length > 0) {
@@ -789,12 +799,34 @@ export class WasmInterpreter {
     ctx.ip = body.startPc;
     const entryBlock = ctx.current_module_blocks[body.entryBlockIndex] ?? null;
     ctx.current_block = entryBlock;
-    this.events.emit({ kind: "func_call", funcIndex });
+    const corr = (this.eventCorrSeq + 1) >>> 0;
+    this.eventCorrSeq = corr;
+    if (this.eventCorrDepth < this.eventCorrStack.length) {
+      this.eventCorrStack[this.eventCorrDepth] = corr;
+      this.eventCorrDepth += 1;
+    }
+    this.events.record({
+      kind: EVENT_KIND_FUNCTION_ENTER,
+      moduleId: 0,
+      functionId: funcIndex,
+      guestPc: body.startPc,
+      correlationId: corr,
+    });
     return entryBlock ? this.dispatchBlockRef(ctx, entryBlock) : null;
   }
 
   leaveFunction(ctx: ExecutionContext): ExecOutcome | null {
-    const type = getFuncType(ctx.mod, ctx.func_index);
+    const exitingFunc = ctx.func_index;
+    const exitCorr = this.eventCorrDepth > 0 ? this.eventCorrStack[--this.eventCorrDepth]! : 0;
+    this.events.record({
+      kind: EVENT_KIND_FUNCTION_EXIT,
+      moduleId: 0,
+      functionId: exitingFunc,
+      guestPc: ctx.ip,
+      correlationId: exitCorr,
+      value: 0,
+    });
+    const type = getFuncType(ctx.mod, exitingFunc);
     const results = type?.results ?? [];
     const resultWords = results.reduce((acc, vt) => acc + valTypeWords(vt), 0);
     if (ctx.call_stack.length === 0) {
@@ -826,7 +858,7 @@ export class WasmInterpreter {
     ctx.runtime_flags |= FLAG_TRAP;
     ctx.trap_code = trapCode;
     ctx.trap_reason = reason;
-    this.events.emit({ kind: "trap", pc: ctx.ip, reason });
+    this.events.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: ctx.func_index, guestPc: ctx.ip, value: trapCode });
     this.plugin.onTrap(ctx, trapCode, reason);
     return { kind: "trap", pc: ctx.ip, trapCode, reason };
   }

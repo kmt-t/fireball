@@ -3,7 +3,7 @@ import { BumpArena, RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
 import { TRAP_UNSUPPORTED, type WasmValue } from "./execution_context.ts";
-import type { RuntimeEventSink } from "./observability.ts";
+import { EVENT_KIND_MODULE_LOADED, type RuntimeEventSink } from "./observability.ts";
 import { VirqController } from "./virq.ts";
 import { VmmioSpace, type VdmaHandler } from "./vmmio.ts";
 import { forEachDataSegment, loadWasmModule, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
@@ -112,7 +112,7 @@ export class VsocRuntime {
     this.execContext = new ExecutionContext(mod, vmmio, this.config, callerTaskId);
     this.interpreter.onModuleLoaded(this.execContext);
     this.state = "stopped";
-    this.events.emit({ kind: "module_loaded", funcCount: mod.functions.length });
+    this.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
     if (mod.startFuncIndex !== null) {
       const prepErr = this.interpreter.prepareCall(this.execContext, mod.startFuncIndex, []);
       if (prepErr) {

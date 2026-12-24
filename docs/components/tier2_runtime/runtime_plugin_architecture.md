@@ -37,9 +37,9 @@ System と Runtime の責務は次のように分離する。
 - **`runtime_context`**: 一ゲストに専有される可変状態である。実行コンテキスト、メモリ境界、トラップ、停止理由、観測統計の所有権を保持する。
 - **`execution_strategy`**: WASM命令を実行する必須のTier 2 Interpreterである。
 - **`interpreter_execution_plugin`**: Interpreter構成時に任意接続する汎用ネイティブ実行拡張の契約である。Tier 3 JITはこの契約を実装し、ホットスポット履歴、コードキャッシュ、トレース検索、コンパイル待ち列、コンパイラを所有する。トレースentryの呼出しと実行状態の更新はInterpreter dispatcherが行う。
-- **`runtime_event_sink`**: 意味上のRuntimeイベントを固定長リングへ記録し、安全点でABIバッチとして出力する契約である（正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）。ホットスポット履歴を記録しない。
+- **`runtime_event_sink`**: 意味上の Runtime 境界イベントを配送する単一の型付きポートである（正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）。具象シンクとして停止点バッチ用 `EventRingSink`、関数入退出ログ変換用の `GuestProfiler`（Tier 3）、または両者の静的ファンアウトを選べる。ホットスポット履歴は受けない。
 - **`debugger_plugin`**: 停止、再開、ブレークポイント、レジスタ・メモリ観測を担当する契約である。実行状態を変更できる唯一の補助プラグインとする。
-- **`profiler_plugin`**: Runtime 観測イベントを読み取り、関数コールグラフと実行時間を集計する契約である。実行状態を変更しない。
+- **`profiler_plugin`**: `runtime_event_sink` の具象実装として関数入退出を固定辞書ログへ変換する Tier 3 プラグインである。デバイス上でコールグラフや時間統計を集計せず、実行状態を変更しない（集計器はホスト専用）。
 - **`wasi_plugin`**: ゲストの WASI 呼出をホスト契約へ変換する契約である。WASI ABI の具体的な実装方式は Tier 3 が選択する。
 
 ### 3.2 内部ブロック図
@@ -50,13 +50,10 @@ graph TD
     System --> Runtime[Runtime<br/>一ゲストの実行管理]
     Runtime --> Harness[RuntimeHarness<br/>Tier 2 契約束]
     Harness --> Exec[ExecutionStrategy<br/>Tier 2 Interpreter]
-    Harness --> Debugger[Debugger Plugin]
-    Harness --> Profiler[Profiler Plugin]
-    Harness --> EventSink[Runtime Event Sink]
+    Harness --> EventSink["EventSink Slot<br/>(void / EventRingSink / GuestProfiler / MultiSink)"]
     Harness --> Wasi[WASI Plugin]
     Runtime --> Context[RuntimeContext<br/>共有実行状態]
     Runtime --> EventSink
-    EventSink --> Profiler
     Exec -->|任意Interpreter拡張: 共有実行状態| JitRuntime[JIT Extension Plugin<br/>Tier 3]
 ```
 
@@ -67,13 +64,12 @@ graph TD
 | Execution | 共通 `call` とInterpreter実行の完了結果 | Tier 2 Interpreter | 許可しない。必ずInterpreterを結線する |
 | Interpreter native extension | Interpreter dispatcherへの接続 | Tier 2が汎用接続契約を定め、Tier 3 JITがホットスポット状態、コードキャッシュ、トレース検索、コンパイラを実装する。選択したtrace entryはTier 2 Interpreter dispatcherが呼び出す | Interpreter構成時に拡張を接続しない |
 | Debugger | 停止、再開、観測、書込みの境界 | GDB RSP 等のプロトコルと停止処理 | デバッグ要求を無効化する |
-| Profiler | VM イベントの受信と終了通知 | コールグラフ、実行時間、ログ出力 | フック、イベント生成、状態、呼出しを合成しない |
-| Runtime Event Sink | 意味上のRuntimeイベントを記録し、停止点でABIバッチを出力する | 固定長イベントリング | 観測無効構成ではSink、リング、発行経路を合成しない |
+| EventSink | 意味上の Runtime 境界イベント配送ポート（`{RuntimeEventSink}`） | 停止点バッチ用 `EventRingSink`、ログ変換用 `GuestProfiler`（集計はホスト専用）、または静的ファンアウト `MultiSink` | フック、イベント生成、リング、時計、呼出しを合成しない |
 | WASI | ゲスト呼出とホスト結果の変換境界 | Preview 1、Component Model、uvwasi 等 | WASI import を未対応として返す |
 
 構成は翻訳単位共通のマクロで切り替えない。
-`runtime_configuration<Interpreter, Debugger, Profiler, RuntimeEventSink>`の型で表す。
-Runtime Event Sinkは独立した型スロットで選択する。JIT拡張の選択はInterpreterの構成に属する。
+`runtime_configuration<Interpreter, Debugger, EventSink>`の型で表す。
+`EventSink`は単一の型スロットで選択する（`void`、`EventRingSink`、`GuestProfiler`、または `MultiSink<EventRingSink, GuestProfiler>`）。これにより「Profiler 有効・EventSink 無効」の矛盾構成および不要な二重バッファを構造的に排除する。JIT 拡張の選択は Interpreter の構成に属する。
 無効なスロットの型には`void`を指定する。
 `runtime_harness<Configuration>`は選択済みコンポーネントへの参照だけを保持する。
 `runtime_composer<Configuration>`はそのハーネスを値として保持する。
@@ -90,7 +86,7 @@ sequenceDiagram
     participant C as RuntimeComposer
     participant R as Runtime
     participant O as Runtime Event Sink
-    participant A as Python Adapter
+    participant A as Host Adapter
     participant E as ExecutionStrategy
     participant P as Optional Plugins
     C->>R: RuntimeContext を構築
@@ -133,7 +129,7 @@ RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystem�
 - JIT 有効時はInterpreter構成に単一のネイティブ実行拡張を結線する。キャッシュ検索方針とコンパイラ選択はTier 3拡張内部に置き、RuntimeへJIT管理スロットを追加しない。
 - 無効なアスペクトに対応する `constexpr` 条件は偽でなければならない。このとき、イベントペイロード計算、フック呼出し、Null 判定、状態領域を翻訳単位へ生成してはならない。
 - JIT拡張はInterpreterから見た単一プラグイン境界とする。コンパイラはその内部実装であり、別スロットやC++ Runtime操作APIを増やさない。trace未常駐またはコンパイル対象外のBasicBlockは、同じInterpreter dispatcherが対応CPS handlerを実行し、その後も次のBasicBlockのtraceまたはhandlerを選ぶ。JIT無効構成には代替Nullオブジェクトを置かない。
-- Runtime Event Sink は C++ Runtime 内で固定長レコードを記録し、C++実行中にPython callbackを呼び出さない。Python Adapterは停止点で変換したイベント値をProfilerへ渡す。
+- `EventRingSink` は C++ Runtime 内で固定長レコードを記録し、C++ 実行中にホスト callback を呼び出さない。ホスト Adapter は停止点でバッチを変換して診断ツール等へ渡す。`GuestProfiler` 単独構成は `EventRingSink` を経由せず `LoggerPort` へ直接書く。
 - Runtime Event Sinkは意味上のイベントだけを記録し、基本ブロック履歴を受けない。JIT履歴はTier 3 JIT拡張が内部状態として所有する。
 - Profiler から Runtime の実行メソッドを呼び出してはならない。
 - Debugger の停止・再開・メモリ書込みは `ExecutionControl` 契約を使う。Profiler の観測契約へ書込み操作を追加してはならない。

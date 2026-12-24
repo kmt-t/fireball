@@ -10,9 +10,7 @@
 ## 1. コンセプト
 <!-- traceability: {META_3TierSeparation} {META_ContractImplSplit} -->
 
-本契約は Runtime の意味上のイベントを C++ で記録し、停止点でホスト側（TypeScript シミュレータまたは診断アダプタ）へ渡す契約を定める。C++ とホスト側
-で同じイベント型やメモリ配置を共有せず、境界で明示的に変換する。Runtime Event Sink（`{RuntimeEventSink}`）は <!-- definition: {RuntimeEventSink} -->
-関数・ホスト呼出・実行方式などの意味上の境界イベントだけを記録する。
+本契約は Runtime の意味上のイベントを発行する単一の型付きポート `{RuntimeEventSink}` と、停止点でホスト側へ渡すバッチ ABI を定める。C++ とホスト側で同じイベント型やメモリ配置を共有せず、境界で明示的に変換する。Runtime Event Sink（`{RuntimeEventSink}`）は <!-- definition: {RuntimeEventSink} --> 関数・ホスト呼出・実行方式などの意味上の境界イベントだけを同期配送する。具象シンクには、停止点バッチ用の固定長リング（`EventRingSink`）、関数入退出を固定辞書ログへ直接変換するプロファイラシンク（Tier 3）、および両者を静的合成するファンアウトシンクを選択できる。プロファイル単体構成では 32 バイトリングを保持しない。
 
 この分割により、Interpreter や拡張実行系のホットパスは C++ 内で完結させる。通常のイベント経路は
 関数・ホスト呼出・実行方式の境界など意味上の境界だけを扱い、WASM 命令ごとのイベントを発行しない。
@@ -51,12 +49,13 @@ ABI を定める。集計ポリシーおよび表示は上位の観測プラグ�
 
 ```mermaid
 graph TD
-    Runtime["Runtime と C++ 実行器"] -->|意味上の境界| CppEvents["C++ Runtime Event Sink"]
-    CppEvents --> CppState["固定容量イベントリング"]
-    CppState -->|safe point で一括出力| Bridge["Versioned Batch ABI"]
+    Runtime["Runtime と C++ 実行器"] -->|"意味上の境界 (RuntimeEventSink)"| SinkChoice{"構成時の静的選択"}
+    SinkChoice -->|"EventRingSink"| CppState["固定容量 32B イベントリング"]
+    CppState -->|"safe point で一括出力"| Bridge["Versioned Batch ABI (FBEO)"]
     Bridge --> Adapter["ホスト Adapter"]
-    Adapter --> HostAPI["ホスト Event API"]
-    HostAPI --> Consumer["観測コンシューマ / 診断ツール"]
+    Adapter --> Consumer["診断ツール / ホスト解析"]
+    SinkChoice -->|"GuestProfiler (Tier 3)"| Logger["Tier 2 Logger (0x0501 / 0x0502)"]
+    SinkChoice -->|"無効 (void)"| Omitted["発行経路・状態・時計を除去"]
 ```
 
 ### 3.2 C++ Runtime イベントレコード案
@@ -97,11 +96,11 @@ C++ 内の標準レイアウトレコードは 32 バイト、8 バイト境界�
 `ESTIMATED`、bit 2 を `JIT` とし、bit 3〜15 を予約する。未定義 bit は 0 を書く。終了理由と
 ホスト関数番号の名前空間は本契約の承認時に確定する。
 
-### 3.3 Runtime Event Sink の内部構造
+### 3.3 具象シンク（`EventRingSink`）の内部構造
 
-Runtime Event Sink は C++ Runtime 構成の型スロットとして選ぶ。実行境界の発行箇所は、選択された具象
-Sink の `record(event)` を静的に呼び出す。Sink は関数ポインタ表、仮想関数、イベント種別別handler表を
-持たず、受け取ったレコードを次の固定長リングへコピーする。
+Runtime Event Sink は C++ Runtime 構成の単一型スロットとして選ぶ。実行境界の発行箇所は、選択された具象シンクの `record(event)` を静的に呼び出す。Sink は関数ポインタ表、仮想関数、イベント種別別ハンドラ表を持たない。停止点バッチ用の具象実装である `EventRingSink` は、受け取ったレコードを次の固定長リングへコピーする。
+
+（関数入退出のログ変換だけを行う構成では `EventRingSink` を合成せず、Tier 3 の `GuestProfiler` を同スロットへ直接結線する。両方を併用する場合はコンパイル時の静的ファンアウトで双方の `record(event)` を順に呼ぶ。）
 
 | 保持状態 | 内容 | 更新箇所 |
 | :--- | :--- | :--- |
@@ -124,9 +123,7 @@ Runtime インスタンスと同じバイナリへ配置できる。したがっ
 
 ### 3.4 ホットスポット契約との分離
 
-Runtime Event Sink は実行境界の粗粒度イベントだけを運ぶ。基本ブロックごとのPC履歴、
-ホットスポット分析、キャッシュカード更新はこのリングへ記録しない。これらは実行系拡張プラグインの内部処理であり、
-本書のイベント契約には含めない。
+Runtime Event Sink は実行境界の粗粒度イベントだけを運ぶ。基本ブロックごとの PC 履歴、ホットスポット分析、キャッシュカード更新はこのポートへ流さない。これらは実行系拡張プラグインの内部処理であり、本書のイベント契約には含めない。
 
 ### 3.5 C++ とホスト（TypeScript）の型境界
 

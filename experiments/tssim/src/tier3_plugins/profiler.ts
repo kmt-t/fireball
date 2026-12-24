@@ -2,11 +2,13 @@ import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import {
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
+  type RuntimeEventSink,
   type RuntimeEventV1,
 } from "../tier2_runtime/observability.ts";
 
 /**
  * Tier 3 GuestProfiler aligned with docs/components/tier3_plugins/guest_profiler.md:
+ * - Implements Tier 2 `RuntimeEventSink` directly (no mandatory 32-byte ring double-buffer).
  * - On-device `GuestProfiler` performs ZERO aggregation and keeps NO stack/stats/drop counters;
  *   it only forwards FUNCTION_ENTER (0x0501) / FUNCTION_EXIT (0x0502) to `LoggerPort` with 32-bit ticks.
  * - Host-only `aggregateProfileRecords()` decodes and computes inclusive/self times, edges, and
@@ -20,14 +22,14 @@ export interface LoggerPort {
   logEvent(level: number, dictId: number, arg0: number, arg1: number, arg2: number): void;
 }
 
-export class GuestProfiler {
+export class GuestProfiler implements RuntimeEventSink {
   private readonly logger: LoggerPort;
 
   constructor(logger: LoggerPort) {
     this.logger = logger;
   }
 
-  onRuntimeEvent(ev: RuntimeEventV1): void {
+  record(ev: RuntimeEventV1): void {
     const tick32 = Number((ev.timestampTicks ?? 0n) & 0xffff_ffffn) >>> 0;
     if (ev.kind === EVENT_KIND_FUNCTION_ENTER) {
       this.logger.logEvent(
@@ -45,12 +47,6 @@ export class GuestProfiler {
         (ev.correlationId ?? 0) >>> 0,
         tick32,
       );
-    }
-  }
-
-  onRuntimeBatch(records: readonly RuntimeEventV1[]): void {
-    for (let i = 0; i < records.length; i += 1) {
-      this.onRuntimeEvent(records[i]!);
     }
   }
 }
@@ -83,7 +79,7 @@ interface ActiveFrame {
 }
 
 /**
- * Host-side aggregator (guest_profiler.md §4.1 & §5.2).
+ * Host-side aggregator (guest_profiler.md: ログ変換と時間意味論 / ホスト集計).
  * Handles nesting, recursion, 32-bit tick wraparound, and unmatched exits without estimating.
  */
 export function aggregateProfileRecords(

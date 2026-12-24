@@ -4,6 +4,7 @@ import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
 import {
+  createMultiEventSink,
   NOOP_EVENT_SINK,
   RuntimeEventRing,
   type RuntimeEventSink,
@@ -22,8 +23,8 @@ import { GuestProfiler, type LoggerPort } from "../tier3_plugins/profiler.ts";
 /**
  * Composition Root — the ONLY module allowed to import concrete classes across all Tiers.
  * Loads external JSON configuration ({META_ConfigurableSystem}), validates feature exclusivity
- * ({DebuggerInterpreterComposition}: debug mode statically excludes JIT), and omits disabled
- * plugin/event slots (runtime_plugin_architecture.md §3.3).
+ * ({DebuggerInterpreterComposition}: debug mode statically excludes JIT), and composes the
+ * single `eventSink` slot (`NOOP_EVENT_SINK` / `RuntimeEventRing` / `GuestProfiler` / static fan-out).
  */
 export type RuntimeMode = "interpreter" | "jit" | "debug";
 
@@ -89,11 +90,18 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const eventRing = config.features.enableObservability
     ? new RuntimeEventRing(config.observabilityRingCapacity)
     : null;
-  const eventSink: RuntimeEventSink = eventRing ?? NOOP_EVENT_SINK;
   const profiler =
     config.features.enableProfiler && options.logger
       ? new GuestProfiler(options.logger)
       : null;
+  let eventSink: RuntimeEventSink = NOOP_EVENT_SINK;
+  if (eventRing && profiler) {
+    eventSink = createMultiEventSink(eventRing, profiler);
+  } else if (eventRing) {
+    eventSink = eventRing;
+  } else if (profiler) {
+    eventSink = profiler;
+  }
 
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;

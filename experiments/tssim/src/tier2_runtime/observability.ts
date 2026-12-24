@@ -1,9 +1,9 @@
 /**
  * Tier 2 Runtime observability contract aligned with docs/components/tier2_runtime/runtime_observability.md:
- * - 32-byte little-endian `RuntimeEventV1` fixed-capacity ring (overwrite-oldest + `droppedCount`).
- * - Safe-point `FBEO` 32-byte header batch export (`OK=0`, `BUFFER_TOO_SMALL=1`, `INVALID_HANDLE=2`,
- *   `UNSUPPORTED_VERSION=3`, `NOT_AT_SAFE_POINT=4`).
- * - Disabled configuration uses NOOP_EVENT_SINK with zero ring allocation or clock reads.
+ * - Single typed `RuntimeEventSink` port carrying only coarse semantic boundary events.
+ * - Concrete sinks: `RuntimeEventRing` (32-byte LE fixed ring + safe-point `FBEO` batch export),
+ *   Tier 3 `GuestProfiler` (direct `0x0501`/`0x0502` log emission without a 32-byte ring),
+ *   `createMultiEventSink` (static fan-out when both are enabled), or `NOOP_EVENT_SINK`.
  */
 export const EVENT_KIND_MODULE_LOADED = 1;
 export const EVENT_KIND_FUNCTION_ENTER = 2;
@@ -39,24 +39,27 @@ export interface RuntimeEventV1 {
   readonly timestampTicks?: bigint;
 }
 
-export type RuntimeEvent =
-  | { readonly kind: "module_loaded"; readonly funcCount: number }
-  | { readonly kind: "block_enter"; readonly pc: number; readonly funcIndex: number }
-  | { readonly kind: "func_call"; readonly funcIndex: number }
-  | { readonly kind: "loop_backedge"; readonly pc: number }
-  | { readonly kind: "yield"; readonly pc: number }
-  | { readonly kind: "trap"; readonly pc: number; readonly reason: string }
-  | { readonly kind: "exit"; readonly code: number };
-
 export interface RuntimeEventSink {
-  emit(event: RuntimeEvent): void;
+  record(ev: RuntimeEventV1): void;
 }
 
 export const NOOP_EVENT_SINK: RuntimeEventSink = {
-  emit(): void {
-    // intentional no-op when observability is disabled
+  record(): void {
+    // intentional no-op when observability and profiling are disabled
   },
 };
+
+export function createMultiEventSink(
+  primary: RuntimeEventSink,
+  secondary: RuntimeEventSink,
+): RuntimeEventSink {
+  return {
+    record(ev: RuntimeEventV1): void {
+      primary.record(ev);
+      secondary.record(ev);
+    },
+  };
+}
 
 export interface BatchExportResult {
   readonly status: number;
@@ -73,7 +76,6 @@ export class RuntimeEventRing implements RuntimeEventSink {
   private writeIndex = 0;
   private count = 0;
   droppedCount = 0;
-  private correlationSeq = 0;
   atSafePoint = true;
 
   constructor(capacity: number, clockFrequencyHz = 0, clockDomain = 0) {
@@ -112,32 +114,6 @@ export class RuntimeEventRing implements RuntimeEventSink {
       this.droppedCount = (this.droppedCount + 1) >>> 0;
     } else {
       this.count += 1;
-    }
-  }
-
-  emit(event: RuntimeEvent): void {
-    // Only coarse semantic boundary events enter RuntimeEventRing (runtime_observability.md §3.4).
-    switch (event.kind) {
-      case "module_loaded":
-        this.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: event.funcCount });
-        break;
-      case "func_call":
-        this.correlationSeq = (this.correlationSeq + 1) >>> 0;
-        this.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: event.funcIndex, correlationId: this.correlationSeq });
-        break;
-      case "yield":
-        this.record({ kind: EVENT_KIND_YIELD, moduleId: 0, guestPc: event.pc });
-        break;
-      case "trap":
-        this.record({ kind: EVENT_KIND_TRAP, moduleId: 0, guestPc: event.pc });
-        break;
-      case "exit":
-        this.record({ kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, value: event.code >>> 0 });
-        break;
-      case "block_enter":
-      case "loop_backedge":
-        // Explicitly excluded from RuntimeEventSink per runtime_observability.md §3.4.
-        break;
     }
   }
 

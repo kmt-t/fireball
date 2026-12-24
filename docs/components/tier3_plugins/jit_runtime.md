@@ -7,7 +7,7 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {JIT_MultiBuffer_Cache} {META_AccessDictionary} {META_BinarySearch} {LowOverhead} {RuntimeHotspotProfiler} {GLOBAL_PeriodicTask} {Runtime_BumpAllocator} -->
+<!-- traceability: {JIT_MultiBuffer_Cache} {META_AccessDictionary} {META_BinarySearch} {LowOverhead} {HotspotHistory} {GLOBAL_PeriodicTask} {Runtime_BumpAllocator} -->
 
 JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 プラグインの実行拡張である。
 
@@ -57,7 +57,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。idle hook および満杯時にキューが空になるまで処理し、後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
 - **被チェイン逆引きテーブル**: 後続 PC のハッシュ（`FB_CONF_JIT_INBOUND_BUCKET_COUNT` バケット）から連結元を辿り、退役時にリンクを局所解除する。
 - **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
-- **実行履歴バッファ（`{RuntimeHotspotProfiler}`, `{HistoryBuffer}`）**: <!-- definition: {RuntimeHotspotProfiler} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。Interpreter 実行境界で分析し、JIT trace/chain 実行中は記録しない。
+- **実行履歴バッファ（`{HotspotHistory}`, `{HistoryBuffer}`）**: <!-- definition: {HotspotHistory} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。Interpreter 実行境界で分析し、JIT trace/chain 実行中は記録しない（Tier 2 `{RuntimeEventSink}` や Tier 3 `GuestProfiler` とは別機構）。
 
 ### 3.2 内部ブロック図
 ```mermaid

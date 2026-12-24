@@ -12,7 +12,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-PLUGIN-01 | 構成の共存 | 異なるRuntime構成 | 同一プログラムで生成・実行する | 各構成が選択した実行器とプラグインだけを使う | 構成選択 |
-| TEST-PLUGIN-02 | 観測とJITの独立選択 | Interpreter／JITと観測有効／無効 | 各構成で呼出しを実行する | 一方の選択が他方の生成・記録・分析を変えず、有効な観測先だけへ配送する | 独立選択 |
+| TEST-PLUGIN-02 | 観測とJITの独立選択 | Interpreter／JIT と単一 `EventSink` スロット（`void` / `EventRingSink` / `GuestProfiler` / 併用） | 各構成で呼出しを実行する | 一方の選択が他方の生成・記録・分析を変えず、有効な観測先だけへ配送する。プロファイル単体では `EventRingSink` を生成しない | 独立選択 |
 | TEST-PLUGIN-03 | 無効機能の除去 | 一部または全プラグインが無効 | 生成と実行を観測し、C++生成物も調べる | 無効機能を生成・呼出し・破棄しない。全観測無効なら時計も読まない | 無効機能の除去 |
 | TEST-PLUGIN-04 | 初期化と終了順序 | 複数の選択済み要素 | 正常起動、初期化失敗、破棄を実行する | 依存順に初期化し、初期化済み要素だけを逆順に終了する | ライフサイクル |
 | TEST-PLUGIN-05 | DebuggerとInterpreter拡張の排他 | ネイティブ実行拡張を接続したInterpreter | 最初のnative dispatch前にDebuggerをattachする | Interpreterがassertで拒否し、DebuggerとJIT拡張を同時に接続しない | `{DebuggerInterpreterComposition}` |

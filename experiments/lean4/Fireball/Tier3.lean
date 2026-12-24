@@ -84,27 +84,83 @@ theorem no_dangling_chain_after_rotate (entries : List TraceEntry) :
         exact ⟨_, ⟨dst, hDstMem, rfl⟩, rfl⟩
       · case isFalse => cases hTgt
 
-/-- Descriptor slot bound helper (`slotId < maxSlots`). -/
-theorem descriptor_slot_bounded (slot maxSlots : Nat) (h : slot < maxSlots) :
-    slot < maxSlots := h
+/-- Fixed-capacity descriptor pool modeling bounded trace entry registration. -/
+structure DescriptorPool where
+  cap     : Nat
+  entries : List TraceEntry
+  inv     : entries.length ≤ cap
 
-/-! ### 3. Abstract W^X state exclusion -/
+def DescriptorPool.insert (p : DescriptorPool) (e : TraceEntry) : Option (Nat × DescriptorPool) :=
+  if h : p.entries.length + 1 ≤ p.cap then
+    let idx := p.entries.length
+    let next : List TraceEntry := p.entries ++ [{ e with slotId := idx }]
+    have hLen : next.length ≤ p.cap := by
+      simp [next, List.length_append]
+      exact h
+    some (idx, { p with entries := next, inv := hLen })
+  else
+    none
 
-inductive MemPerm where
-  | writable | executable | locked
+/-- Every slot index assigned by `DescriptorPool.insert` is strictly inside the new pool and cap. -/
+theorem descriptor_insert_slot_in_bounds (p p' : DescriptorPool) (e : TraceEntry) (slot : Nat)
+    (h : p.insert e = some (slot, p')) :
+    slot < p'.entries.length ∧ p'.entries.length ≤ p.cap := by
+  unfold DescriptorPool.insert at h
+  split at h
+  · case isTrue hFit =>
+    cases h
+    simp [List.length_append]
+    exact hFit
+  · case isFalse => cases h
+
+/-- A full descriptor pool rejects insertion instead of overflowing. -/
+theorem descriptor_insert_full_rejects (p : DescriptorPool) (e : TraceEntry)
+    (hFull : p.entries.length = p.cap) :
+    p.insert e = none := by
+  unfold DescriptorPool.insert
+  have : ¬(p.entries.length + 1 ≤ p.cap) := by omega
+  simp [this]
+
+/-! ### 3. Bit-flag W^X permission state machine (physical MPU/PTE: TBD) -/
+
+structure PagePerm where
+  writable   : Bool
+  executable : Bool
 deriving DecidableEq, Repr
 
-def isWritable : MemPerm → Bool
-  | .writable => true
-  | _         => false
+def wxInvariant (p : PagePerm) : Prop :=
+  ¬(p.writable = true ∧ p.executable = true)
 
-def isExecutable : MemPerm → Bool
-  | .executable => true
-  | _           => false
+inductive PermOp where
+  | beginWrite
+  | sealExecute
+  | lockPage
+deriving DecidableEq, Repr
 
-theorem w_xor_x_safety_proof (p : MemPerm) :
-    ¬(isWritable p = true ∧ isExecutable p = true) := by
-  cases p <;> decide
+def applyPermOp : PermOp → PagePerm → PagePerm
+  | .beginWrite, _  => { writable := true, executable := false }
+  | .sealExecute, _ => { writable := false, executable := true }
+  | .lockPage, _    => { writable := false, executable := false }
+
+def canPatch (p : PagePerm) : Bool := p.writable && !p.executable
+def canExecute (p : PagePerm) : Bool := p.executable && !p.writable
+
+/-- Every permission transition restores and preserves `¬(W ∧ X)`, even from `(W=true, X=true)`. -/
+theorem wxInvariant_preserved_by_op (op : PermOp) (p : PagePerm) :
+    wxInvariant (applyPermOp op p) := by
+  cases op <;> simp [applyPermOp, wxInvariant]
+
+/-- Patching and execution guards are mutually exclusive for every possible bit-flag state. -/
+theorem canPatch_excludes_canExecute (p : PagePerm) :
+    ¬(canPatch p = true ∧ canExecute p = true) := by
+  cases p with
+  | mk w x => cases w <;> cases x <;> decide
+
+theorem beginWrite_disables_execute (p : PagePerm) :
+    canExecute (applyPermOp .beginWrite p) = false := rfl
+
+theorem sealExecute_disables_write (p : PagePerm) :
+    canPatch (applyPermOp .sealExecute p) = false := rfl
 
 /-! ### 4. Cooperative backedge yield contract (`{JIT_BackedgeYield}`) -/
 

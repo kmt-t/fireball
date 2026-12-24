@@ -13,6 +13,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 ## 2. テストケース一覧
 
 ### 軽量検証 (runtime_loader.md (Validation))
+<!-- traceability: {LightweightVerifier} {LoaderRollbackOnFailure} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -38,6 +39,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」 |
 
 ### 複数モジュール・インポート解決
+<!-- traceability: {MultiModule_Support} {ZeroCopyIndexing} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -48,6 +50,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-24 | モジュール登録数上限 | `FB_CONF_MAX_MODULES`（既定4）到達 | 5個目をprepare | `WasmLinkError`（レジストリ上限超過） | runtime_loader.md (Resource Constraints) |
 
 ### 容量制約 (runtime_loader.md (Resource Constraints))
+<!-- traceability: {Runtime_BumpAllocator} {GLOBAL_StrictMemoryLimit} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

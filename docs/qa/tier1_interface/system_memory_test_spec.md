@@ -8,8 +8,10 @@
 パーティション貸与ポリシー、型付きスロット貸与、共有ブロックのRAII所有権契約、および公開APIの最小面を検証する。物理メモリ保護方式とARMv8-Mでの実装はTBDとし、Tier 2の実装仕様が確定した後に受け入れ条件を定める。
 
 ## 2. テストケース一覧
+<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} -->
 
 ### パーティション管理 (system_memory.md (Partition Manager))
+<!-- traceability: {GLOBAL_Policy_Memory} {GLOBAL_IndependentHeap} {MemoryIsolation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -53,6 +55,15 @@
 他タスクの領域、owner、実体identityおよび全バイトを保存する。
 対象領域はゼロ初期化し、総貸与量を増やさない。
 製品既定のVMスロット数は変更しない。
+
+### 形式検証の確認項目
+<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} -->
+
+以下は [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) で証明済みの共有メモリ所有権不変条件である。
+
+| 形式検証ID | 検証項目 | 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-MEM-01 | SHM 所有権移譲の単一所有と拒否時保全 | `transferShm_exclusive`, `transferShm_denied_preserves` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

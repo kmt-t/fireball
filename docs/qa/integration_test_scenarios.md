@@ -98,6 +98,7 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 以下の表は受入条件を定義する。現行スクリプトがその条件を検査できない場合も要求は残す。実装済みの観測と未検証条件はRTMおよび各シナリオの実行範囲に記録する。
 
 ### シナリオ 1: Tier 1 Core + Tier 2 Loader & Linear Memory
+<!-- traceability: {ROMParsing} {Runtime_BumpAllocator} {MemoryBoundaryCheck} -->
 - **対象コンポーネント**: `runtime_loader`, `interpreter`, `system_containers` (RadixBinaryTreeView, FlatMapView)
 - **WAT シナリオ**:
   - アクティブデータセグメント（Active Data Segments）による ROM 文字列・バイナリ配列の初期配置
@@ -114,6 +115,7 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 ---
 
 ### シナリオ 2: Tier 2 Runtime + System Call & WASI I/O
+<!-- traceability: {NativeAPI_Export} {WASI_Implementation} {Syscall_Return_Value} -->
 - **対象コンポーネント**: `interpreter`, `runtime_syscall`, `hal_dispatch`, `libfireball`
 - **WAT シナリオ**:
   - WASI 標準 ABI（`wasi_snapshot_preview1`）による `fd_write` および `proc_exit` のインポート解決
@@ -130,6 +132,7 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 ---
 
 ### シナリオ 3: Tier 2 Interpreter + Recursion & Indirect Table Dispatch
+<!-- traceability: {ThreadedInterpreter} {CallFrame_Layout} {CPS_3Args} -->
 - **対象コンポーネント**: `interpreter`（統合値領域、関数呼出し記述子）
 - **WAT シナリオ**:
   - 再帰フィボナッチ関数（`fib(12)`）による深いコールスタック構築と巻き戻し
@@ -180,6 +183,7 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 ---
 
 ### シナリオ 6: COOS Cooperative Multitasking & 協調Yield境界
+<!-- traceability: {CooperativeMultitasking} {COOS_Deterministic} {JIT_BackedgeYield} -->
 - **対象コンポーネント**: `os_scheduler`, `os_coos`, `interpreter`
 - **WAT シナリオ**:
   - プロデューサ・タスク（メモリへ 100 件のデータ書き込み）
@@ -201,6 +205,7 @@ InterpreterのLOOP後方分岐しきい値4で、進捗(4,4)から(96,96)まで�
 ---
 
 ### シナリオ 7: GDB Remote Serial Protocol (RSP) Socket Debugger
+<!-- traceability: {Debug_Integrated} {RSP_Transport_Selectable} {RSPChecksumVerify} -->
 - **対象コンポーネント**: `debugger`, `runtime_vsoc`, `interpreter`
 - **通信シナリオ**:
   - GDB サーバー（`GDBServer`）が実 TCP ソケットでリッスン
@@ -226,6 +231,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 ---
 
 ### シナリオ 8: Storage Coverage (Globals / Locals / Memory Full-Width) & GDB Debugger
+<!-- traceability: {LocalLayoutTable} {UntypedWordStack} {DebuggerInterpreterComposition} -->
 - **対象コンポーネント**: `interpreter`, `debugger`, `runtime_loader`
 - **WAT & デバッグシナリオ**:
   - 全幅メモリアクセス: `i32.store8`/`load8_u`/`load8_s`, `i32.store16`/`load16_u`/`load16_s`, `i32.store`/`load`
@@ -245,6 +251,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 ---
 
 ### シナリオ 9: Tier 1 Interface IPC Router & Structured Logging
+<!-- traceability: {IPCRouter} {OwnershipTransfer} {BufferedLogging} -->
 - **対象コンポーネント**: `ipc_router`, `runtime_logging`, `system_containers`, `platform_driver`
 - **検証シナリオ**:
   - 3段階ルーティングパイプライン: FlatMapView URI 検索、RBAC ロール権限判定、Zero-Copy 所有権移譲
@@ -283,6 +290,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 ---
 
 ### シナリオ 11: HAL Peripheral Drivers & WASI Preview 1 Full Dummy Stack
+<!-- traceability: {HAL_Interface} {WASI_Implementation} {WASI_ScatteredIO} -->
 - **対象コンポーネント**: `platform_driver`, `interface_wit`, `hal_dispatch`, `libfireball`, `runtime_syscall`, `interpreter`
 - **検証シナリオ**:
   - **HAL 周辺機器ダミードライバ**:
@@ -309,6 +317,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 ---
 
 ### シナリオ 12: WASI 0.3p Hierarchical URI Resolver & IPC Commands
+<!-- traceability: {URIAbstraction} {IPCRouter} {WASI_Implementation} -->
 
 - **対象コンポーネント**: `interface_wit`, `hal_dispatch`, `runtime_syscall`, `libfireball`, `platform_driver`
 - **検証シナリオ**:
@@ -390,6 +399,7 @@ stdout長は固定7水準でバッファ境界を補い、生成履歴は各構�
 GPIO/I2C/SPIとIRQの製品ドライバはこの試験の対象外であり、個別の公開操作へ同じ方法で層横断試験を接続する。
 
 ### 実行入口の試験
+<!-- traceability: {OneRuntimeOneGuest} {ThreadedInterpreter} -->
 
 | テストケースID | 契約 | 操作 | 期待結果 | 検証観点 |
 | :--- | :--- | :--- | :--- | :--- |

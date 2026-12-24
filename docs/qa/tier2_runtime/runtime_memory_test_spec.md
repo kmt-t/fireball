@@ -8,8 +8,10 @@
 `system_allocator`/`shm_allocator` のソフトウェア契約、共有ブロック所有権、および vMMIO PTE/TLB 通知を検証する。ARMv8-MのMPU/W^X物理実装はTBDであり、この仕様書の受け入れ対象に含めない。契約レベルの公開API振る舞い（TEST-MEM-01..TEST-MEM-13）は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) の責務とする。
 
 ## 2. テストケース一覧
+<!-- traceability: {MemoryIsolation} {System_Allocator} {Shm_Allocator} {PageGranularPermissionIsolation} -->
 
 ### ページ単位権限分離の物理実装
+<!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

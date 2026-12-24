@@ -19,6 +19,16 @@
 | TEST-HAL-08 | RSP Parserの責務分離 | Raw RSPバイト列を受信 | platform_driverの出力をDebugger Pluginへ渡し、物理ドライバにチェックサム・ACK/NAK・コマンド解析がないことを確認 | platform_driverはRawバイトの物理入出力と専用Sinkへの受け渡しだけを行い、RSP ParserはDebugger Plugin側にだけ存在する | platform_driver.md |
 | TEST-HAL-26 | ファイルSinkへのロガー出力分離 | `FileLogSink`を`System`へ注入し、標準出力用ドライバを起動 | システムログを1行出力してフラッシュし、ゲストの標準出力へ別のバイト列を書く | ログ行は注入したファイルSinkだけに現れ、標準出力にはゲストのバイト列だけが残る。ログ出力にロガーHALタスクの起動を要求しない | `BufferedLogging`, `HAL_Interface` |
 
+### 形式検証の確認項目
+<!-- traceability: {ISR_Safety} {GLOBAL_InterruptWakeup} -->
+
+以下は [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に対する CTL 検証・`guards=False` 変異反証である。
+
+| 形式検証ID | 検証項目 | 性質 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-HAL-01 | ISR によるタスク状態直接更新の禁止 | `AG(Not(bad_direct_update))`（`isr_does_not_update_task_state_directly`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-HAL-02 | 割り込みイベントの協調境界到達保証 | `AG(event_queued -> AF(scheduler_boundary))`（`interrupt_event_reaches_scheduler_boundary`） | 通常モデルで成立し、変異モデルで反証される |
+
 ### 実装上の注意点に対応する検証
 <!-- traceability: {HalFixedBufferBounds} {UartDuplexRingIsolation} {GOTCHA-HAL-03} -->
 

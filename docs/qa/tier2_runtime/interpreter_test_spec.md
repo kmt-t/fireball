@@ -9,6 +9,7 @@
 <!-- traceability: {InterpreterContextStackless} -->
 
 ### 継続渡しディスパッチ方式そのもの ({ThreadedInterpreter})
+<!-- traceability: {ThreadedInterpreter} {CPS_3Args} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -19,6 +20,7 @@
 | TEST-INTP-05 | Runtime APIとCPSハンドラの責務分離 | 主opcodeと`0xFC`副opcodeの実装がある | 各C++ハンドラと対応するRuntime APIを確認し、通常継続・trap・Runtime API境界を実行する | 命令意味論と状態更新はRuntime APIにある。通常時は更新済み4引数で次handlerへ継続する。trapはその場でCPS列を中断し、Runtime API所有の処理は明示的なRuntime API境界でRuntimeへ渡す。汎用fallback経路は持たない | `{ThreadedInterpreter}`, `interpreter.md`「継続渡しハンドラの実行境界」 |
 
 ### 命令実行とロード済みモジュール
+<!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} -->
 <!-- traceability: {DirectBytecodeExecution} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
@@ -29,6 +31,7 @@
 | TEST-INTP-28 | AO-Bench全命令差分 | wasmtimeとTier 2/Tier 3を利用可能 | AO-Benchカーネルを実行 | Float32 sanity、全AO出力、Tier 2/Tier 3の528バイト出力が完全一致する | `{META_RecoveryStrategy}` |
 
 ### 2本の独立値領域と関数呼出し記述子 ({ContextPointerRegister})
+<!-- traceability: {ContextPointerRegister} {CallFrame_Layout} {SharedOperandStack} {UntypedWordLocalRegion} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -57,6 +60,7 @@
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、参照実装の`Module.get_block()`とネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。block lookupと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
 ### ラベルアリティ・スタックプルーニング (`prune_stack`)
+<!-- traceability: {StaticBranchResultPreserve} {GOTCHA-INTP-16} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -69,6 +73,7 @@
 | TEST-INTP-26 | `if` 内からの`br`脱出と静的stack復元 | `loop`内に`if`を配置し`br 1`で脱出 | ループ内を実行する | 静的branch edgeが`if`と`loop`を越えるtargetとstack baseを選び、後続命令が正しい結果を返す | `interpreter.md` |
 
 ### i64整数演算 (interpreter_concept.py)
+<!-- traceability: {UntypedWordStack} {Wasm32Only} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -80,6 +85,7 @@
 | TEST-INTP-35 | `i64.extend_i32_s`/`extend_i32_u` | i32値（符号付き/符号なし） | 変換実行 | 符号拡張/ゼロ拡張された64bit値になる | interpreter_concept.py |
 
 ### RPN式注釈（REQ-097 D）
+<!-- traceability: {RPN_ExpressionEvaluation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -94,6 +100,7 @@
 | TEST-RPN-09 | `END_TEE`（`0x3F`）が 1 語/2 語の `local.tee` を単一 RPN 式として終端し、trap 時は書込みを抑止する | 1 語 `i32` / 2 語 `i64` の `local.tee` を含む式と、`div_s` ゼロ除算 trap 後に `local.tee` が続く式 | 同じ入力で、RPN 経路と参照経路を実行する | `local.tee` が単一式として終端され（結果が局所へ書かれつつスタック頂に残り）、trap 時は対象局所が未変更である | REQ-097 D（RPN 式注釈）の設計 |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
+<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -103,6 +110,7 @@
 | TEST-INTP-43 | 全幅共通の境界外トラップ | `addr + width > len(memory)` | 各load/store | `WASMTrap("OUT_OF_BOUNDS_MEMORY_ACCESS")` | interpreter_concept.py 全load/store |
 
 ### LOOP後方分岐のyield threshold
+<!-- traceability: {JIT_BackedgeYield} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -110,6 +118,7 @@
 | TEST-INTP-51 | LOOP後方分岐yieldしきい値未満で実行継続 | 実行contextの後方分岐回数がInterpreter設定のしきい値未満 | ループを実行 | C++ dispatcherはhandlerと常駐JIT traceを同一実行内で継続し、しきい値前にRuntimeEngineやCOOSへyieldしない | `runtime_vsoc.md`「後方分岐とyield回数」 |
 
 ### デバッグ構成とインタープリタ専用実行 ({DebuggerInterpreterComposition})
+<!-- traceability: {DebuggerInterpreterComposition} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -170,6 +179,19 @@
 | GOTCHA-INTP-20 | テスト用起動処理の配置監査 | 製品Interpreterとテストコードがある | 製品側APIとテストの起動処理を確認する | テストはstart/stepで状態を構成し、専用起動・検査APIが製品側へ追加されていない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要配置監査 |
 | {DirectHostCallBinding} | fireball_callのhost import経路 | WASMがfireball:host/trapのfireball_callを呼ぶ | IDと6引数を渡し、呼出し先・戻り値・vMMIO副作用を観測する | ホストハンドラが指定引数を受け、戻り値がWASMへ返る。SYSCTL doorbellとsyscall vectorへのアクセスがない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | {LocalLayoutTable} | Loaderのローカルoffsetと型幅 | i32/f32/i64/f64を混在する関数がある | ロード済みoffset、WASM型、localアクセス、占有word数、戻り値を照合する | offset表は連続配置規則と一致する。幅はWASM型から導出し、各localの値と隣接境界が保たれる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+
+### 形式検証の確認項目
+<!-- traceability: {LocalLayoutTable} {RPN_ExpressionEvaluation} {SharedOperandStack} {MemoryBoundaryCheck} -->
+
+以下は [`Tier2.lean`](experiments/lean4/Fireball/Tier2.lean) および [`Wasm.lean`](experiments/lean4/Fireball/Wasm.lean) で証明済みの不変条件である（RPN 対象範囲は i32 二項 25 / 単項 4 / 特化 18 形）。
+
+| 形式検証ID | 検証項目 | 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-INTP-01 | 分離メモリ領域の非重複と入口容量検査 | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound` | `sorry` なしで証明成立 |
+| FORMAL-INTP-02 | `localOffsets` の単調増加・非重複パッキング | `Tier2.packOffsetsAux_lower_bound`, `Tier2.packOffsetsAux_head_disjoint_from_tail` | `sorry` なしで証明成立 |
+| FORMAL-INTP-03 | `call_indirect` 動的型照合の健全性 | `Tier2.callIndirect_calls_only_matching_sig` | `sorry` なしで証明成立 |
+| FORMAL-INTP-04 | RPN 式評価の双模倣・`div`/`rem` trap PC 一致・プレフィックス保存 | `Wasm.rpn_program_bisim`, `Wasm.rpn_div_rem_trap_preserves_state_and_pc`, `Wasm.rpn_elem_preserves_prefix` | `sorry` なしで証明成立 |
+| FORMAL-INTP-05 | フラット `StencilOp` 低下の意味保存と `0xFC 0..7` 飽和抽象モデル | `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range` | `sorry` なしで証明成立（実 IEEE 754 / 物理機械語エンコードは公式 spec・実装テスト担当） |
 
 ## 3. テスト検証実績と網羅状況
 

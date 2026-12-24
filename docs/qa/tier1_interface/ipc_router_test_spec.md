@@ -8,9 +8,10 @@
 URIベースのサービス検索（3段パイプライン）、デバイス種別だけを表すロールとURIインスタンスの分離、ロールベースアクセス制御、ゼロコピー要求・応答（Request Revoke→Rendezvous→Grant→Response、バッファなし同期CSPハンドオフ）、Schedulerによる送信元TCB IDの認証、および受信側のガード付き外部選択（select、複数の許可された送信元エッジを同時に待ち受ける）を検証する。本APIはCOOSのCSPチャネルそのものであり、有界キューやDrop Handlerは存在しない。
 
 ## 2. テストケース一覧
-<!-- traceability: {IPCRouter} {IPCDI} {IPCRegistry} {RoleBasedAccessControl} -->
+<!-- traceability: {IPCRouter} {IPCDI} {IPCRegistry} {RoleBasedAccessControl} {IPC_Resource_Isolation} {EliminateDataRace} -->
 
 ### 2.1 検証因子と独立した期待値
+<!-- traceability: {TypeSafeMessaging} {OwnershipTransfer} {RoleBasedAccessControl} -->
 
 | 検証対象 | 因子と水準 | 組み合わせと判定根拠 |
 | :--- | :--- | :--- |
@@ -23,6 +24,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 送信先RUNTIMEはURIレジストリへ登録されていない。72組の分母には含めない。同種デバイスの複数URI構成は、参考実装の専用ケースで検証する。
 
 ### 2.2 検証する契約
+<!-- traceability: {IPCRouter} {IPC_ZeroCopy} {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -53,6 +55,18 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-25 | 応答前の送信側ブロック | 要求のRendezvousが成立し、受信側が処理中 | 受信側がreplyする前のScheduler状態を確認する | 送信元TCBは応答待ちで起床せず、reply後にだけREADYへ戻る | `{OwnershipTransfer}`, [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
 | TEST-IPCR-26 | 内部KVバッチの構築契約 | 一意なu32 KV、最大8要素、実体容量内 | 正常生成例と重複・容量外・u32外のバッチを書き込む | 正常例はソート済み実体から検索できる。契約違反は書込み前にassertし、全共有バイトを保存する | `ipc_router.md` |
 | TEST-IPCR-27 | KVエントリのu64 wire配置 | keyとvalueに異なる32bitパターンを使う | SharedBlockのwriterとreaderを別々に実行する | u64上位32bitはkey、下位32bitはvalueである。writerの全byte列を独立した既知値と比較する。readerには規定byte列を直接入力する。隣接領域を保存する | `ipc_router.md`「IPCメッセージ」 |
+
+### 形式検証の確認項目
+<!-- traceability: {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} {EliminateDataRace} -->
+
+以下は [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) に対する CTL 検証・`guards=False` 変異反証である。
+
+| 形式検証ID | 検証項目 | 性質 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-IPCR-01 | 所有権移譲の二重所有不在 | `AG(Not(double_owned))`（`double_ownership_freedom_proof`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-IPCR-02 | 単一待機者の孤児化不在 | `AG(Not(orphaned))`（`single_waiter_no_orphaning`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-IPCR-03 | preflight 拒否時の所有権保全 | `AG(Not(preflight_leaked))`（`preflight_rejection_preserves_ownership`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-IPCR-04 | 応答受信前の送信側再開禁止 | `AG(Not(sender_replied_before_response))`（`sender_unblocks_only_after_response`） | 通常モデルで成立し、変異モデルで反証される |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} -->

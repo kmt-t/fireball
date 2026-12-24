@@ -7,6 +7,7 @@
 構成選択、無効機能の除去、初期化・終了順序、Runtime間の状態分離を対象とする。
 
 ## 2. テストケース一覧
+<!-- traceability: {DebuggerInterpreterComposition} {ExplicitResourceInjection} {RuntimeEventSink} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

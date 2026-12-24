@@ -23,6 +23,7 @@
 | TEST-WASM-06 | Tail Call(`return_call`/`return_call_indirect`)の拒否 | 該当命令 | ロード | 同上 | Wasm32Only |
 
 ### 制御フロー
+<!-- traceability: {ThreadedInterpreter} {StaticControlAnnotation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -34,6 +35,7 @@
 | TEST-WASM-15 | `call`/`call_indirect` | 直接/間接呼出しと異なる型のテーブル要素 | 実行・リンク | 選択した関数の型が適合すれば呼び出す。未選択の別型要素は許可する。選択先の型不一致、範囲外、未初期化は実行時にtrapとなり、本体・host callbackを実行しない。リンク済みテーブルは不変とする | wasm_instruction_set.md (Control Flow) |
 
 ### パラメトリック
+<!-- traceability: {ThreadedInterpreter} {UntypedWordStack} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -42,6 +44,7 @@
 | TEST-WASM-22 | 広幅値を含む混在operand stack上の`drop` | 周囲にi32値を残し、f32/i64/f64値を順に積む | 各値を`drop`してからi32演算・returnをInterpreterとJITで実行する | i64/f64はそれぞれ2 raw word分が除去され、下のi32値を壊さない。型混在やBasicBlock入口stackを理由にJIT全体を辞退しない | wasm_instruction_set.md (Parametric) |
 
 ### 変数アクセス
+<!-- traceability: {RawWordLocalCopy} {LocalLayoutTable} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -49,6 +52,7 @@
 | TEST-WASM-31 | `global.get`/`set` | グローバル変数宣言済み | 実行 | `env`(グローバル配列)経由で正しく読み書き | wasm_instruction_set.md (Variable Access) |
 
 ### メモリアクセス ({MemoryBoundaryCheck})
+<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -61,6 +65,7 @@
 | TEST-WASM-46 | `memory.grow` | 拡張要求ページ数 | 実行 | メモリ拡張後、旧ページ数を返す（ランタイムAPI呼出） | {MemoryBoundaryCheck} |
 
 ### 整数算術・論理・比較
+<!-- traceability: {RPN_ExpressionEvaluation} {Wasm32Only} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

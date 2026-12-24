@@ -9,9 +9,10 @@
 `fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、戻り値は常にWASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／VDMA の vMMIO レジスタを使用しないことも検証する。
 
 ## 2. テストケース一覧
-<!-- traceability: {Syscall_Return_Value} -->
+<!-- traceability: {Syscall_Return_Value} {NativeAPI_Export} {Trap_Interface} {WASI_Async_Bridge} -->
 
 ### System (`0x00`-`0x0F`)
+<!-- traceability: {Trap_Interface} {Syscall_Mapping} {Syscall_Return_Value} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -72,6 +73,7 @@
 | TEST-SYS-51 | `IPC_RECV`バッファ容量不足 | データ出力容量が最大ペイロード28バイト未満 | 相手を待たせず`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け前に`MSGSIZE`を返し、受信メッセージを消費しない | runtime_syscall.md (IPC) |
 
 ### WASI (`0x80`-`0xBF`)
+<!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -83,6 +85,7 @@
 | TEST-SYS-85 | `WASI_RANDOM_GET` | - | `fireball_call(0x85, buf_ptr, buf_len,...)` | `buf_ptr`に`buf_len`バイトのランダムデータが書き込まれ、`0`を返す | runtime_syscall.md (WASI) |
 
 ### 共通・エラー処理
+<!-- traceability: {UndefinedSyscallNoSys} {PrecheckedGuestOffset} {Errorcode_To_Strategy} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

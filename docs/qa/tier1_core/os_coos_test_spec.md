@@ -57,9 +57,12 @@
 | FORMAL-COOS-05 | ハンドオフ上限時のカウンタ初期化と末尾登録 | `AG(at_max_limit -> AF(counter_reset AND target_ready_tail))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
 | FORMAL-COOS-06 | 先行READYタスクへの実行機会 | `AG(at_max_limit -> AF(other_ready_dispatched))` | 既存READYタスクが1つあるモデルで成立し、強制yieldを外す変異モデルで反証される。実時間の応答上限は対象外 |
 | FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `AG(reschedule_pending -> AF(generation_complete))` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-08 | 一致した受信の完了 | `AG(matching_recv -> AF(receiver_resumed))` | 正常モデルで成立し、完了遷移を失う変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-09 | 期限待機タスクの期限後起床 | `AG(timer_waiting -> AF(timer_wait_resumed))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-10 | 期限待機中の他 READY タスク進行 | `EF(timer_peer_pending) -> AG(timer_peer_pending -> AF(timer_peer_dispatched))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {CSPCommunication} {ISR_Safety} {Orthogonal_Design} -->
+<!-- traceability: {CSPCommunication} {ISR_Safety} {Orthogonal_Design} {COOS_Deterministic} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

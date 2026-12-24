@@ -187,6 +187,19 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-125 | JIT を使わない dispatch は、trace の参照を持つ module を流れの中で完了する | JIT 付きで5回呼んで trace を設置し、JIT なしの dispatch で同じ module を呼ぶ | 結果と trace 実行数を読む | 結果は Interpreter の値と一致し、trace は実行されない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITR-126 | JIT を閉じると、全 block の記録は Loader の既定値（UNOBSERVED）に戻る | JIT を付けて関数を実行し、trace を設置した後に閉じる | 閉じた後の全 block の記録を読み、名前のある定数（Loader の既定値）と比べる | 全記録が既定値に戻る。JIT を外した module は既定値の印で流れを抜けない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 
+### 形式検証の確認項目
+<!-- traceability: {AgingExecutedCardsOnly} {JIT_OldestExecuteOnly} {JIT_BackedgeYield} -->
+
+以下は [`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) で証明済みの不変条件である。
+
+| 形式検証ID | 検証項目 | 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-JITR-01 | カード aging で `HOT` / `COMPILED` 不変 | `aging_never_drops_hot`, `aging_never_drops_compiled`, `executed_card_decays_to_unexecuted` | `sorry` なしで証明成立 |
+| FORMAL-JITR-02 | Oldest 新規リンク禁止とローテーション後のリンク健全性 | `new_chains_never_target_oldest`, `no_dangling_chain_after_rotate` | `sorry` なしで証明成立 |
+| FORMAL-JITR-03 | `DescriptorPool` 挿入の境界保証と満杯拒否 | `descriptor_insert_slot_in_bounds`, `descriptor_insert_full_rejects` | `sorry` なしで証明成立 |
+| FORMAL-JITR-04 | bit フラグ W^X 状態遷移の不変条件 | `wxInvariant_preserved_by_op`, `canPatch_excludes_canExecute` | `sorry` なしで証明成立（ARMv8-M 物理 MPU/PTE は TBD） |
+| FORMAL-JITR-05 | 後方分岐 yield 閾値到達と非採用辺の非計数 | `untaken_branch_does_not_count_as_backedge`, `loop_threshold_reaches_yield` | `sorry` なしで証明成立 |
+
 ### 実装上の注意点に対応する検証
 <!-- traceability: {JitTerminalBranchEdge} {GOTCHA-JITR-01} {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {TraceTwoExitBranchChain} {GOTCHA-JITR-07} {JitReturnViaRuntimeApi} {AgingExecutedCardsOnly} -->
 
@@ -229,6 +242,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 計測契約の正本は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を参照する。dispatcher外の低水準直接呼出しは計数対象外である。製品の計測状態の有無を計測ハーネスから要求しない。
 
 ### コンパイル候補の待ち列処理
+<!-- traceability: {JIT_ReverseCompilationOrder} {GOTCHA-JITR-01} {TrackableBlockMask} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

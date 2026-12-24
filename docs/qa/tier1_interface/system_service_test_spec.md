@@ -8,7 +8,7 @@
 サービス分離・障害隔離・自己再起動、およびサービス境界の振る舞いを検証する。WASI Preview1 からHAL IFへの変換はTier 3ゲストアダプタのテスト仕様の責務とする。
 
 ## 2. テストケース一覧
-<!-- traceability: {IPCRouter} {SelfReboot_via_Event} -->
+<!-- traceability: {IPCRouter} {SelfReboot_via_Event} {FaultTolerant} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -24,6 +24,17 @@
 | TEST-SVC-10 | サービスメッセージ境界 | - | メッセージを公開境界へ渡す | サービス仕様はHALの内部コマンドIDを定義しない | `IPCRouter` |
 | TEST-SVC-11 | サービス障害の自己再起動 | サービスが異常終了 | 障害イベント通知 | TCBスロットがリセットされ、当該サービスのみ再初期化される（他サービス波及なし） | 「自己再起動」`SelfReboot_via_Event`, `service_concept.py` `test_fault_isolation_and_targeted_restart` |
 | TEST-SVC-12 | 再起動による失敗要求の自動再実行禁止 | 外部副作用を伴う要求の処理中に障害を確認する | 対象を再初期化し、操作回数と応答を観測する | 初期化成功でも元要求の成功を返さず、元操作の回数を増やさない。他サービスの状態は変わらない | `{SelfReboot_via_Event}`、[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)（抽象モデル） |
+
+### 形式検証の確認項目
+<!-- traceability: {FaultTolerant} {ServiceSelfReboot} {SelfReboot_via_Event} -->
+
+以下は [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) および [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) に対する検証項目である。
+
+| 形式検証ID | 検証項目 | 性質 / 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-SVC-01 | 再起動時の失敗要求リプレイ不在 | `AG(Not(request_replayed))`（`restart_never_replays_failed_request`）、`Tier1.restartAt_discards_failed_request` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
+| FORMAL-SVC-02 | 他サービスへのクラッシュ非伝播 | `AG(Not(corrupted_peer))`（`crash_does_not_propagate`）、`Tier1.restartAt_isolates_other_services` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
+| FORMAL-SVC-03 | 異常サービスの復帰 | `AG(down -> AF(up))`（`crashed_service_always_recovers`） | 通常モデルで成立し、変異モデルで反証される |
 
 ## 3. テスト検証実績と網羅状況
 

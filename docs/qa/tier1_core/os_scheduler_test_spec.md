@@ -8,7 +8,7 @@
 純粋協調型ラウンドロビンスケジューラの、タスクライフサイクル・READYキュー・イベント駆動起床に関する振る舞いを定義する。CSPランデブーと値の所有権移譲は対象外とする。実装上の注意点はコンポーネント仕様書を参照し、本書では対応する検証条件を扱う。
 
 ## 2. テストケース一覧
-<!-- traceability: {GLOBAL_IdleDetection} {GOTCHA-SCHED-03} {TaskSliceDurationLog} -->
+<!-- traceability: {GLOBAL_IdleDetection} {GOTCHA-SCHED-03} {TaskSliceDurationLog} {TaskPollInterruptEvent} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

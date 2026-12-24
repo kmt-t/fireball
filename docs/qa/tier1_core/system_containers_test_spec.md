@@ -33,6 +33,17 @@
 | TEST-CONT-20 | 絞り込みの連続適用 | 空表を含む一意なキー列 | 2〜6回のキー範囲による絞り込みを行う | 線形フィルタで求めた部分集合と一致する。除外済みのキーを復元しない | {FlatViewNarrowing} |
 | TEST-CONT-21 | ビット状態列の一括更新 | 最終バイトに未使用領域を持つ幅1・2・4の表 | 借用後にfill・put・clearを行う | 全論理要素と借用ビューへ更新が反映される。裏打ちバッファの同一性と容量を保つ | {PackedBitView} |
 
+### 形式検証の確認項目
+<!-- traceability: {META_BumpAllocator} {FixedCapacityStorage} {PackedBitView} -->
+
+以下は [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) で証明済みの不変条件である。
+
+| 形式検証ID | 検証項目 | 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-CONT-01 | BumpArena 非重複確保とリセット | `bump_alloc_non_overlapping`, `bump_reset_zero` | `sorry` なしで証明成立 |
+| FORMAL-CONT-02 | 固定長リングの有界性と満杯拒否 | `ring_push_bounded`, `ring_full_rejects` | `sorry` なしで証明成立 |
+| FORMAL-CONT-03 | BitSet 書き込みの直交性 | `bitSet_get_same`, `bitSet_get_other` | `sorry` なしで証明成立 |
+
 ### 実装上の注意点に対応する検証
 <!-- traceability: {FixedCapacityStorage} {PackedBitView} {FlatViewNarrowing} {FlatSetViewIndependent} -->
 

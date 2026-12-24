@@ -7,6 +7,7 @@
 本書は参照モデルおよびWIT由来のraw 4 import C++ guest bindingを検証する。WASI Preview1アダプタの実装は対象外である。ホスト側WASIとvIRQ/vDMA処理は、対応するTier 2/3テスト仕様書で検証する。
 
 ## 2. テストケース一覧
+<!-- traceability: {WASI_Implementation} {WASI_ScatteredIO} {WASI_InMemVFS} {NativeAPI_Export} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

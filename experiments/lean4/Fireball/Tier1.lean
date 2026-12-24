@@ -112,17 +112,47 @@ theorem transferShm_denied_preserves (r : ShmRegion) (caller dst : Nat) :
     transferShm r caller dst false = .error () := by
   simp [transferShm]
 
-/-! ### 5. SystemService fault isolation (no replay of failed request) -/
+/-! ### 5. SystemService fault isolation (no replay of failed request & peer isolation) -/
 
 structure ServiceState where
   pendingReqId : Option Nat
   faulted      : Bool
+deriving DecidableEq, Repr
 
-def restartService (_s : ServiceState) : ServiceState :=
-  { pendingReqId := none, faulted := false }
+abbrev ServiceTable := Nat → ServiceState
 
-theorem restart_discards_failed_request (s : ServiceState) :
-    (restartService s).pendingReqId = none ∧ (restartService s).faulted = false :=
-  ⟨rfl, rfl⟩
+def enqueueReq (tbl : ServiceTable) (sid reqId : Nat) : ServiceTable :=
+  fun s =>
+    if s = sid && !(tbl s).faulted && (tbl s).pendingReqId.isNone then
+      { pendingReqId := some reqId, faulted := false }
+    else
+      tbl s
+
+def markFault (tbl : ServiceTable) (sid : Nat) : ServiceTable :=
+  fun s => if s = sid then { tbl s with faulted := true } else tbl s
+
+def restartAt (tbl : ServiceTable) (sid : Nat) : ServiceTable :=
+  fun s => if s = sid then { pendingReqId := none, faulted := false } else tbl s
+
+def dispatchAt (tbl : ServiceTable) (sid : Nat) : Option Nat :=
+  if (tbl sid).faulted then none else (tbl sid).pendingReqId
+
+/-- After a fault and restart, the failed request cannot be dispatched/replayed. -/
+theorem restartAt_discards_failed_request (tbl : ServiceTable) (sid : Nat) :
+    dispatchAt (restartAt (markFault tbl sid) sid) sid = none ∧
+    (restartAt (markFault tbl sid) sid sid).faulted = false := by
+  simp [dispatchAt, restartAt]
+
+/-- Faulting and restarting one service never mutates any other service slot. -/
+theorem restartAt_isolates_other_services (tbl : ServiceTable) (sid other : Nat)
+    (hNe : other ≠ sid) :
+    restartAt (markFault tbl sid) sid other = tbl other := by
+  simp [restartAt, markFault, hNe]
+
+/-- A healthy service cannot be overwritten while busy with an active request. -/
+theorem enqueueReq_preserves_busy_slot (tbl : ServiceTable) (sid reqId existing : Nat)
+    (hBusy : (tbl sid).pendingReqId = some existing) :
+    (enqueueReq tbl sid reqId sid).pendingReqId = some existing := by
+  simp [enqueueReq, hBusy]
 
 end Fireball.Tier1

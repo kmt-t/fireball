@@ -13,6 +13,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 ## 2. テストケース一覧
 
 ### GDB RSP プロトコル & 仮想レジスタ ({RSPMinimalSet}, gdb_rsp_protocol.md)
+<!-- traceability: {RSPMinimalSet} {RSPChecksumVerify} {RspFragmentAssembly} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -27,6 +28,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-07 | ゲストメモリ書き込み境界外エラー | 範囲外 `addr` 指定 | `M <addr>,<len>:<hex>` 送信 | メモリは更新されず `E01` が返却される | `{MemoryBoundaryCheck}` |
 
 ### 実行制御 & ブレークポイント
+<!-- traceability: {DebuggerInterpreterComposition} {Debug_Integrated} {WasmCodeSectionPC} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

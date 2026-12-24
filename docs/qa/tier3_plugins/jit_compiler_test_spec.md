@@ -12,6 +12,7 @@
 <!-- traceability: {StencilLinkRelocation} -->
 
 ### build-time stencil compiler ({JIT_AssemblyStencilCodegen})
+<!-- traceability: {JIT_AssemblyStencilCodegen} {StencilLinkRelocation} {PositionIndependentCode} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -30,6 +31,7 @@
 | TEST-JITC-09 | trace形成上限と定数pool容量 | `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` WASM operationとそのRuntime API引数recordを含むtrace、および最大stack使用量を含む命令列 | C++ trace compilerで上限までのoperation数、body/poolサイズ、定数record staging数を確認する。stack上限内・超過の両方を実行してtrap結果を確認する | 対応命令列が`FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` operation・`FB_CONF_JIT_MAX_BODY_BYTES` byteのtrace出力領域に収まり、operation stagingは`FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1`件、再配置record stagingは`8 × FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1`件の範囲内に収まる。stack overflowはJITもInterpreterと同じtrapにする。入口stack shapeを理由にコンパイルを拒否しない | `{JIT_AssemblyStencilCodegen}`, `TraceBoundaryInvariant`, [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 
 ### ABI規約と共有オペランドスタック
+<!-- traceability: {CPS_3Args} {SharedOperandStack} {TraceBoundaryInvariant} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -48,6 +50,7 @@
 | TEST-JITC-23 | 物理ヘッダの実行に必要な情報だけを保持 | 生成したトレース | ヘッダとcache indexを解析 | 固定headerに実行時target、配置長、スタック要件、関数相対frame depthを持ち、patch位置一覧・再配置位置表・汎用flags・variant欄を別管理で複製しない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `{PositionIndependentCode}` |
 
 ### コードオフセット表現
+<!-- traceability: {PositionIndependentCode} {JIT_MultiBuffer_Cache} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

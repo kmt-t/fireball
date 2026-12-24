@@ -8,6 +8,7 @@
 Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE + `FB_CONF_VMMIO_TLB_ENTRIES`エントリDirect-Mapped TLB、Stage1/2/3の3段階セキュリティゲート、SHM所有権チェック、TLB無効化を検証する。システムコールとVDMAのhost-call transportは本書の対象外とし、`runtime_syscall_test_spec.md`で検証する。
 
 ## 2. テストケース一覧
+<!-- traceability: {DynamicMmap} {vMMIO_Isolation} {VmmioShmDelegation} {vMMIO_TLB} -->
 
 ### 2.1 直交表マトリクス（Pairwise / Combinatorial Matrix）
 
@@ -40,6 +41,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-03 | 境界外アドレスの黙示的ラップアラウンド禁止 | 境界外アドレス | アクセス | 必ずトラップし、折り畳んで継続しない | MemoryBoundaryCheck, `vmmio_concept.py` `test_linear_ram_is_bounds_checked_not_waved_through` |
 
 ### FlatMap PTE + TLB ({META_FlatMapIndexed})
+<!-- traceability: {META_FlatMapIndexed} {vMMIO_TLB} {vMMIO_Isolation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -72,6 +74,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
 
 ### vIRQ原因付き階層ディスパッチ
+<!-- traceability: {Asynchronous_Notification} {vMMIO_TrapAndEmulate} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -83,6 +86,16 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VMMIO-30 | VDMA制御ページの非提供 | VDMAレジスタアドレスへアクセスする | `0xC000_2000`をvMMIO `access`する | VDMA制御ページは未登録として `TRAP_UNREGISTERED_PAGE` になる | {VDMA}, runtime_syscall_test_spec.md |
 | TEST-VMMIO-31 | VDMA転送の検証範囲 | vDMA専用host callを発行する | `fireball:host/vdma.start`の転送結果と転送先権限を確認する | 専用host callによる転送と共通vMMIO権限ゲートを検証する | {VDMA}, runtime_syscall_test_spec.md |
+
+### 形式検証の確認項目
+<!-- traceability: {FastAddressCheck} {vMMIO_Isolation} {MemoryBoundaryCheck} -->
+
+以下は [`Tier2.lean`](experiments/lean4/Fireball/Tier2.lean) および [`Wasm.lean`](experiments/lean4/Fireball/Wasm.lean) で証明済みの境界不変条件である。
+
+| 形式検証ID | 検証項目 | 定理 | 期待結果 |
+| :--- | :--- | :--- | :--- |
+| FORMAL-VMMIO-01 | Stage 1 ゲスト RAM と vMMIO の非エイリアス | `Tier2.guestRam_never_aliases_vmmio` | `sorry` なしで証明成立 |
+| FORMAL-VMMIO-02 | 非ラップ境界不等式と範囲外ストア不変性 | `Wasm.safeInBounds_iff_add_le`, `Wasm.checkedStore_oob_no_mutation`, `Wasm.checkedStore_preserves_length` | `sorry` なしで証明成立 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {GOTCHA-VMMIO-01} {GOTCHA-VMMIO-02} {GOTCHA-VMMIO-03} -->

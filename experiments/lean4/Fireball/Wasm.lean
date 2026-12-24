@@ -418,7 +418,7 @@ theorem execAtProg_append_none (st : MachineState) (p1 p2 : List (Nat × Instr))
                   rw [hs'] at h1
                   exact ih s' h1
 
-/-- RPN annotation element stream (`0x00..0x35`, abstracting L8/L16 and I8/I32 widths). -/
+/-- RPN annotation element stream (headerless inline RPN `0x00..0x3F`, abstracting L8/L16 and I8/I32 widths). -/
 inductive RpnElem where
   | pushL (wordOff : Nat)
   | pushI (val : Word32)
@@ -432,7 +432,16 @@ inductive RpnElem where
   | endStack
 deriving DecidableEq, Repr
 
-/-- Clamp helper matching `0xFC 0` (`i32.trunc_sat_f32_s` abstract integer model). -/
+/-- Abstract IEEE 754 input class for `0xFC 0..7` saturating float-to-int conversions (Claim N2). -/
+inductive FloatClass where
+  | nan
+  | posInf
+  | negInf
+  | finite (truncTowardZero : Int)
+deriving DecidableEq, Repr
+
+/-- Legacy abstract integer pass-through retained for RPN element expansion (`fcSatOp`).
+    Real IEEE 754 saturation semantics are modeled below by `evalFcSat`. -/
 def fcSatEval (subop : Nat) (v : Word32) : Word32 :=
   if subop < 8 then v else 0
 
@@ -863,22 +872,134 @@ theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat →
                       · cases hstep; exact ⟨v :: w2, by simp [hw2]⟩
       · case isFalse => cases hstep
 
-/-- Tier 3 JIT direct RPN compilation model: emits wasm32 instructions directly
-    from `rpnPool` elements (preserving `headPc + dist` trap PC for `div`/`rem`). -/
-def compileRpnElemToWasm32 (headPc : Nat) : RpnElem → List (Nat × Instr) :=
-  expandElemToWasm headPc
+/-- Flat stencil IR emitted by Tier 3 JIT directly from inline RPN elements
+    (no runtime `rpnPool` cursor; `endStack` emits 0 stencils). Physical ARMv8-M encoding is TBD. -/
+inductive StencilOp where
+  | emitLocalGet (pc off : Nat)
+  | emitConst (pc : Nat) (v : Word32)
+  | emitBinOp (pc : Nat) (op : RpnBinOp)
+  | emitUnOp (pc : Nat) (op : RpnUnOp)
+  | emitLocalSet (pc off : Nat)
+  | emitLocalTee (pc off : Nat)
+deriving DecidableEq, Repr
 
-def compileRpnProgramToWasm32 (headPc : Nat) : List RpnElem → List (Nat × Instr) :=
-  expandProgram headPc
+def compileOperandStencil (pc : Nat) : SpecOperand → List StencilOp
+  | .loc off => [.emitLocalGet pc off]
+  | .imm v   => [.emitConst pc v]
+  | .temp    => []
 
-/-- Claim R1 (JIT): Tier 3 direct compilation of `rpnPool` matches Tier 2 RPN evaluation
-    identically, including trap PC and unmutated locals on `div`/`rem` trap. -/
+def compileDestStencil (pc : Nat) : DestKind → Option Nat → List StencilOp
+  | .L, some dst => [.emitLocalSet pc dst]
+  | _, _         => []
+
+def compileRpnElemToStencils (headPc : Nat) : RpnElem → List StencilOp
+  | .pushL off         => [.emitLocalGet headPc off]
+  | .pushI v           => [.emitConst headPc v]
+  | .binop op dist     => [.emitBinOp (headPc + dist) op]
+  | .unop op           => [.emitUnOp headPc op]
+  | .numericOp op dist => [.emitBinOp (headPc + dist) op]
+  | .fcSatOp sub v     => [.emitConst headPc (fcSatEval sub v)]
+  | .spec id l r dst   =>
+      compileOperandStencil headPc l ++ compileOperandStencil headPc r ++
+      [.emitBinOp headPc (specDesc id).op] ++
+      compileDestStencil headPc (specDesc id).dst dst
+  | .endL off          => [.emitLocalSet headPc off]
+  | .endTee off        => [.emitLocalTee headPc off]
+  | .endStack          => []
+
+def compileRpnToStencils (headPc : Nat) : List RpnElem → List StencilOp
+  | [] => []
+  | e :: es => compileRpnElemToStencils headPc e ++ compileRpnToStencils headPc es
+
+def stepStencil (st : MachineState) : StencilOp → Option MachineState
+  | .emitLocalGet pc off => stepAt pc st (.localGet off)
+  | .emitConst pc v      => stepAt pc st (.const v)
+  | .emitBinOp pc op     => stepAt pc st (.binop op)
+  | .emitUnOp pc op      => stepAt pc st (.unop op)
+  | .emitLocalSet pc off => stepAt pc st (.localSet off)
+  | .emitLocalTee pc off => stepAt pc st (.localTee off)
+
+def execStencils (st : MachineState) : List StencilOp → Option MachineState
+  | [] => some st
+  | s :: rest =>
+      match st.trap with
+      | some _ => some st
+      | none =>
+          match stepStencil st s with
+          | none => none
+          | some st' => execStencils st' rest
+
+def stencilToInstr : StencilOp → Nat × Instr
+  | .emitLocalGet pc off => (pc, .localGet off)
+  | .emitConst pc v      => (pc, .const v)
+  | .emitBinOp pc op     => (pc, .binop op)
+  | .emitUnOp pc op      => (pc, .unop op)
+  | .emitLocalSet pc off => (pc, .localSet off)
+  | .emitLocalTee pc off => (pc, .localTee off)
+
+theorem execStencils_trap_id (st : MachineState) (ops : List StencilOp)
+    (h : st.trap.isSome = true) : execStencils st ops = some st := by
+  cases ops with
+  | nil => rfl
+  | cons s rest =>
+      cases ht : st.trap with
+      | none => simp [ht] at h
+      | some _ => simp [execStencils, ht]
+
+theorem stencilToInstr_equiv (st : MachineState) (ops : List StencilOp) :
+    execStencils st ops = execAtProg st (ops.map stencilToInstr) := by
+  induction ops generalizing st with
+  | nil => simp [execStencils, execAtProg]
+  | cons s rest ih =>
+      simp only [execStencils, execAtProg, List.map]
+      cases htr : st.trap with
+      | some _ => rfl
+      | none =>
+          have hStep : stepStencil st s = stepAt (stencilToInstr s).1 st (stencilToInstr s).2 := by
+            cases s <;> rfl
+          rw [hStep]
+          cases hs : stepAt (stencilToInstr s).1 st (stencilToInstr s).2 with
+          | none => rfl
+          | some st' =>
+              simp only []
+              cases ht' : st'.trap with
+              | some _ =>
+                  exact execStencils_trap_id st' rest (by simp [ht'])
+              | none =>
+                  exact ih st'
+
+theorem compileRpnElemToStencils_lower (headPc : Nat) (e : RpnElem) :
+    (compileRpnElemToStencils headPc e).map stencilToInstr = expandElemToWasm headPc e := by
+  cases e with
+  | pushL _ | pushI _ | binop _ _ | unop _ | numericOp _ _ | fcSatOp _ _
+  | endL _ | endTee _ | endStack =>
+      simp [compileRpnElemToStencils, stencilToInstr, expandElemToWasm]
+  | spec id l r dst =>
+      cases l <;> cases r <;> cases h : (specDesc id).dst <;> cases dst <;>
+        simp [compileRpnElemToStencils, compileOperandStencil, compileDestStencil,
+              stencilToInstr, expandElemToWasm, operandToInstr, destToInstr, h]
+
+theorem compileRpnToStencils_lower (headPc : Nat) (elems : List RpnElem) :
+    (compileRpnToStencils headPc elems).map stencilToInstr = expandProgram headPc elems := by
+  induction elems with
+  | nil => simp [compileRpnToStencils, expandProgram]
+  | cons e es ih =>
+      simp [compileRpnToStencils, expandProgram, List.map_append,
+            compileRpnElemToStencils_lower, ih]
+
+/-- Claim R1 (JIT): lowering inline RPN elements directly into flat `StencilOp` sequences
+    (with no runtime annotation cursor) preserves exact evaluation semantics and trap PC. -/
 theorem jit_compile_rpn_equiv_eval (headPc : Nat) (st : MachineState) (elems : List RpnElem)
     (hwf : programWellFormed elems) :
-    execAtProg st (compileRpnProgramToWasm32 headPc elems) = evalRpnProgram headPc st elems :=
-  (rpn_program_bisim headPc st elems hwf).symm
+    execStencils st (compileRpnToStencils headPc elems) = evalRpnProgram headPc st elems := by
+  rw [stencilToInstr_equiv, compileRpnToStencils_lower]
+  exact (rpn_program_bisim headPc st elems hwf).symm
 
-/-! ### 3. Saturation clamp totality (Claim N2: `0xFC 0..7`) -/
+/-- `endStack` produces zero stencils in the flat JIT stream. -/
+theorem compile_endStack_emits_zero (headPc : Nat) :
+    compileRpnElemToStencils headPc .endStack = [] := rfl
+
+/-! ### 3. Saturation conversion totality & range bounds (Claim N2: `0xFC 0..7`) -/
 
 def clampSigned32 (v : Int) : Int :=
   if v < -2147483648 then -2147483648
@@ -900,6 +1021,99 @@ def clampUnsigned32 (v : Int) : Int :=
 theorem clampUnsigned32_in_range (v : Int) :
     0 ≤ clampUnsigned32 v ∧ clampUnsigned32 v ≤ 4294967295 := by
   unfold clampUnsigned32
+  split
+  · omega
+  · split <;> omega
+
+def clampSigned64 (v : Int) : Int :=
+  if v < -9223372036854775808 then -9223372036854775808
+  else if v > 9223372036854775807 then 9223372036854775807
+  else v
+
+theorem clampSigned64_in_range (v : Int) :
+    -9223372036854775808 ≤ clampSigned64 v ∧ clampSigned64 v ≤ 9223372036854775807 := by
+  unfold clampSigned64
+  split
+  · omega
+  · split <;> omega
+
+def clampUnsigned64 (v : Int) : Int :=
+  if v < 0 then 0
+  else if v > 18446744073709551615 then 18446744073709551615
+  else v
+
+theorem clampUnsigned64_in_range (v : Int) :
+    0 ≤ clampUnsigned64 v ∧ clampUnsigned64 v ≤ 18446744073709551615 := by
+  unfold clampUnsigned64
+  split
+  · omega
+  · split <;> omega
+
+def truncSatS32 : FloatClass → Int
+  | .nan       => 0
+  | .negInf    => -2147483648
+  | .posInf    => 2147483647
+  | .finite z  => clampSigned32 z
+
+def truncSatU32 : FloatClass → Int
+  | .nan       => 0
+  | .negInf    => 0
+  | .posInf    => 4294967295
+  | .finite z  => clampUnsigned32 z
+
+def truncSatS64 : FloatClass → Int
+  | .nan       => 0
+  | .negInf    => -9223372036854775808
+  | .posInf    => 9223372036854775807
+  | .finite z  => clampSigned64 z
+
+def truncSatU64 : FloatClass → Int
+  | .nan       => 0
+  | .negInf    => 0
+  | .posInf    => 18446744073709551615
+  | .finite z  => clampUnsigned64 z
+
+def evalFcSat (subop : Nat) (x : FloatClass) : Option Int :=
+  match subop with
+  | 0 | 2 => some (truncSatS32 x)
+  | 1 | 3 => some (truncSatU32 x)
+  | 4 | 6 => some (truncSatS64 x)
+  | 5 | 7 => some (truncSatU64 x)
+  | _     => none
+
+theorem evalFcSat_total (subop : Nat) (x : FloatClass) (h : subop < 8) :
+    ∃ r, evalFcSat subop x = some r := by
+  match subop, h with
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ =>
+      exact ⟨_, rfl⟩
+
+theorem evalFcSat_nan_zero (subop : Nat) (h : subop < 8) :
+    evalFcSat subop .nan = some 0 := by
+  match subop, h with
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+
+theorem truncSatS32_in_range (x : FloatClass) :
+    -2147483648 ≤ truncSatS32 x ∧ truncSatS32 x ≤ 2147483647 := by
+  cases x with
+  | nan | negInf | posInf => simp [truncSatS32]
+  | finite z => exact clampSigned32_in_range z
+
+theorem truncSatU32_in_range (x : FloatClass) :
+    0 ≤ truncSatU32 x ∧ truncSatU32 x ≤ 4294967295 := by
+  cases x with
+  | nan | negInf | posInf => simp [truncSatU32]
+  | finite z => exact clampUnsigned32_in_range z
+
+theorem truncSatS32_exact_in_range (z : Int) (hLo : -2147483648 ≤ z) (hHi : z ≤ 2147483647) :
+    truncSatS32 (.finite z) = z := by
+  simp only [truncSatS32, clampSigned32]
+  split
+  · omega
+  · split <;> omega
+
+theorem truncSatU32_exact_in_range (z : Int) (hLo : 0 ≤ z) (hHi : z ≤ 4294967295) :
+    truncSatU32 (.finite z) = z := by
+  simp only [truncSatU32, clampUnsigned32]
   split
   · omega
   · split <;> omega

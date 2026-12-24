@@ -8,6 +8,7 @@
 初期シミュレーション構成の定数（`FB_CONF_*`）と、その内部整合性を検証する。これらの値からARMv8-Mの物理容量や実機適合性を判断しない。
 
 ## 2. テストケース一覧
+<!-- traceability: {META_ConfigurableSystem} {GLOBAL_StaticScalability} {GLOBAL_StrictMemoryLimit} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |

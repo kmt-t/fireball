@@ -3,14 +3,21 @@
  *   1. Tier 2 Interpreter (plain, enableRpn: false)
  *   2. Tier 2 Interpreter + RPN Annotation Pool ({RPN_ExpressionEvaluation}, enableRpn: true)
  *   3. Tier 3 Stencil JIT (pure stencil compiler, measureInstructions: true/false)
- *   4. Host native WebAssembly.Instance (upper-bound oracle)
+ *   4. WAMR classic interpreter compiled to wasm32 (benchmarks/wamr_wasm/build/wamr_classic.wasm)
+ *   5. WAMR fast interpreter compiled to wasm32 (benchmarks/wamr_wasm/build/wamr_fast.wasm)
+ *
+ * Build WAMR wasm32 comparators first:
+ *   bash benchmarks/wamr_wasm/build.sh
  *
  * Run AOT-compiled with Bun:
  *   bun build --compile benchmarks/wasm_insn_bench.ts --outfile /tmp/wasm_insn_bench
  *   FIREBALL_CONFIG="$PWD/config/default.json" /tmp/wasm_insn_bench
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { ExecOutcome } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -83,32 +90,124 @@ function measureMedianMs(
   return median(samples);
 }
 
-function measureNativeWasmMs(
-  wasm: Uint8Array,
-  fn: string,
-  args: readonly number[],
-  expectedVal: number | bigint,
-  warmup: number,
-  iters: number,
-  rounds: number,
-  scale: number,
-): number {
-  const owned = new Uint8Array(wasm.byteLength);
-  owned.set(wasm);
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(owned), {});
-  const call = inst.exports[fn] as (...a: readonly number[]) => number | bigint;
-  for (let i = 0; i < warmup; i += 1) {
-    const out = call(...args);
-    if (i === 0) assert.equal(out, expectedVal);
+interface WamrExports {
+  readonly memory: WebAssembly.Memory;
+  readonly wamr_get_wasm_buf: () => number;
+  readonly wamr_get_name_buf: () => number;
+  readonly wamr_get_args_buf: () => number;
+  readonly wamr_get_error_buf: () => number;
+  readonly wamr_has_error: () => number;
+  readonly wamr_load: (wasmLen: number, nameLen: number) => number;
+  readonly wamr_call_i32: (argc: number) => number;
+  readonly wamr_call_i64: (argc: number) => bigint;
+  readonly wamr_unload: () => void;
+}
+
+interface WamrRunner {
+  readonly sizeBytes: number;
+  readonly measureMs: (
+    wasm: Uint8Array,
+    fn: string,
+    args: readonly number[],
+    expectedVal: number | bigint,
+    warmup: number,
+    iters: number,
+    rounds: number,
+  ) => number;
+}
+
+function resolveWamrBuildDir(): string {
+  const envDir = process.env.WAMR_WASM_DIR;
+  if (envDir) return envDir;
+  const candidates = [
+    path.resolve(process.cwd(), "experiments/tssim/benchmarks/wamr_wasm/build"),
+    path.resolve(process.cwd(), "benchmarks/wamr_wasm/build"),
+  ];
+  try {
+    candidates.unshift(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "wamr_wasm/build"));
+  } catch {
+    // Bun AOT embedded virtual path may not exist on disk.
   }
-  const samples: number[] = [];
-  const total = iters * scale;
-  for (let r = 0; r < rounds; r += 1) {
-    const t0 = performance.now();
-    for (let i = 0; i < total; i += 1) call(...args);
-    samples.push((performance.now() - t0) / scale);
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "wamr_classic.wasm")) && fs.existsSync(path.join(dir, "wamr_fast.wasm"))) {
+      return dir;
+    }
   }
-  return median(samples);
+  throw new Error(
+    `WAMR wasm32 binaries not found. Run: bash experiments/tssim/benchmarks/wamr_wasm/build.sh (searched: ${candidates.join(", ")})`,
+  );
+}
+
+function readCString(mem: Uint8Array, ptr: number): string {
+  let end = ptr;
+  while (end < mem.length && mem[end] !== 0) end += 1;
+  return new TextDecoder().decode(mem.subarray(ptr, end));
+}
+
+function createWamrRunner(wasmPath: string, label: string): WamrRunner {
+  const bytes = fs.readFileSync(wasmPath);
+  const owned = new Uint8Array(bytes.byteLength);
+  owned.set(bytes);
+  const mod = new WebAssembly.Module(owned);
+  const inst = new WebAssembly.Instance(mod, {});
+  const exp = inst.exports as unknown as WamrExports;
+  const wasmPtr = exp.wamr_get_wasm_buf();
+  const namePtr = exp.wamr_get_name_buf();
+  const argsPtr = exp.wamr_get_args_buf();
+  const errPtr = exp.wamr_get_error_buf();
+  const encoder = new TextEncoder();
+
+  const measureMs = (
+    wasm: Uint8Array,
+    fn: string,
+    args: readonly number[],
+    expectedVal: number | bigint,
+    warmup: number,
+    iters: number,
+    rounds: number,
+  ): number => {
+    const nameBytes = encoder.encode(fn);
+    const memU8 = new Uint8Array(exp.memory.buffer);
+    memU8.set(wasm, wasmPtr);
+    memU8.set(nameBytes, namePtr);
+    const rc = exp.wamr_load(wasm.byteLength, nameBytes.byteLength);
+    if (rc !== 0) {
+      throw new Error(`${label} wamr_load(${fn}) failed (rc=${rc}): ${readCString(new Uint8Array(exp.memory.buffer), errPtr)}`);
+    }
+
+    const argsView = new Uint32Array(exp.memory.buffer);
+    const argsWord = argsPtr >>> 2;
+    const argc = args.length;
+    const isI64 = typeof expectedVal === "bigint";
+    const callOnce = (): number | bigint => {
+      for (let k = 0; k < argc; k += 1) argsView[argsWord + k] = args[k]!;
+      return isI64 ? exp.wamr_call_i64(argc) : exp.wamr_call_i32(argc);
+    };
+
+    for (let i = 0; i < warmup; i += 1) {
+      const out = callOnce();
+      if (i === 0) {
+        if (exp.wamr_has_error() !== 0) {
+          throw new Error(`${label} runtime error (${fn}): ${readCString(new Uint8Array(exp.memory.buffer), errPtr)}`);
+        }
+        assert.equal(out, expectedVal, `${label} result mismatch on ${fn}`);
+      }
+    }
+
+    const samples: number[] = [];
+    for (let r = 0; r < rounds; r += 1) {
+      const t0 = performance.now();
+      for (let i = 0; i < iters; i += 1) callOnce();
+      samples.push(performance.now() - t0);
+      if (exp.wamr_has_error() !== 0) {
+        throw new Error(`${label} runtime error (${fn}): ${readCString(new Uint8Array(exp.memory.buffer), errPtr)}`);
+      }
+    }
+    exp.wamr_unload();
+    return median(samples);
+  };
+
+  return { sizeBytes: bytes.byteLength, measureMs };
 }
 
 function fmtPct(num: number | bigint, den: number | bigint): string {
@@ -339,9 +438,13 @@ const cases: BenchCase[] = [
 const TIME_WARMUP = 5;
 const TIME_ITERS = 150;
 const TIME_ROUNDS = 5;
-const NATIVE_SCALE = 50;
 
-console.log(`=== Fireball tssim Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, native scaled ${NATIVE_SCALE}x, yield_threshold=64) ===`);
+const wamrBuildDir = resolveWamrBuildDir();
+const wamrClassic = createWamrRunner(path.join(wamrBuildDir, "wamr_classic.wasm"), "wamr_classic");
+const wamrFast = createWamrRunner(path.join(wamrBuildDir, "wamr_fast.wasm"), "wamr_fast");
+
+console.log(`=== Fireball tssim vs WAMR(wasm32) Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, yield_threshold=64) ===`);
+console.log(`WAMR binaries: wamr_classic.wasm=${(wamrClassic.sizeBytes / 1024).toFixed(1)} KiB, wamr_fast.wasm=${(wamrFast.sizeBytes / 1024).toFixed(1)} KiB (switch dispatch, no libc/WASI)`);
 console.log("");
 console.log("### 1. Tier 2 Flat Annotation Pool (Plan B Headerless RPN) & Tier 3 JIT Metrics");
 console.log("| case | result | interp_disp | rpn_disp | rpn/interp_d | rpn_exprs | ann_b | ann/body | jit_rpn_exprs | jit_skip_b | jit_static | jit_dyn | jit_body_b | jit_mod_b | api_ops | api_calls |");
@@ -379,14 +482,15 @@ for (const c of cases) {
   const interpMs = measureMedianMs(() => { runToCompletion(interpPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
   const interpRpnMs = measureMedianMs(() => { runToCompletion(interpRpnSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
   const jitMs = measureMedianMs(() => { runToCompletion(jitPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
-  const nativeMs = measureNativeWasmMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS, NATIVE_SCALE);
+  const wamrClassicMs = wamrClassic.measureMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const wamrFastMs = wamrFast.measureMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
   timingRows.push(
-    `| ${c.name} | ${fmtMs(interpMs)} | ${fmtMs(interpRpnMs)} | ${fmtMs(jitMs)} | ${fmtMs(nativeMs)} | ${(interpMs / interpRpnMs).toFixed(2)}x | ${(interpMs / jitMs).toFixed(2)}x | ${(jitMs / nativeMs).toFixed(1)}x |`,
+    `| ${c.name} | ${fmtMs(interpMs)} | ${fmtMs(interpRpnMs)} | ${fmtMs(jitMs)} | ${fmtMs(wamrClassicMs)} | ${fmtMs(wamrFastMs)} | ${(interpMs / interpRpnMs).toFixed(2)}x | ${(interpMs / jitMs).toFixed(2)}x | ${(interpMs / wamrClassicMs).toFixed(2)}x | ${(interpRpnMs / wamrClassicMs).toFixed(2)}x | ${(jitMs / wamrClassicMs).toFixed(2)}x | ${(jitMs / wamrFastMs).toFixed(2)}x |`,
   );
 }
 
 console.log("");
-console.log(`### 2. Uninstrumented Median Wall Time (ms per ${TIME_ITERS} runs)`);
-console.log("| case | interp_ms | interp_rpn_ms | jit_ms | native_ms | interp/rpn | interp/jit | jit/native |");
-console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+console.log(`### 2. Uninstrumented Median Wall Time (ms per ${TIME_ITERS} runs; ratio < 1.0x means numerator is faster)`);
+console.log("| case | interp_ms | interp_rpn_ms | jit_ms | wamr_c_ms | wamr_f_ms | interp/rpn | interp/jit | interp/wamr_c | rpn/wamr_c | jit/wamr_c | jit/wamr_f |");
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 for (const row of timingRows) console.log(row);

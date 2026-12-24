@@ -8,13 +8,13 @@
 **適用範囲外の明記**: `runtime_logging.md` はビルド時に辞書登録された固定フォーマットの内部ログを対象とする。ゲストの `wasi:cli/stdout` は別経路（`interface_wit.md` の `console-output`、`fireball://hal/stdout/0`）で扱う。TEST-LOG-14は、独立したTier 1 printkイベントが同じ可変長レコード形式を共有する境界検査である。
 
 ## 2. テストケース一覧
-<!-- traceability: {BufferedLogging} {WasmCodeSectionPC} {GOTCHA-LOG-01} {GOTCHA-LOG-04} -->
+<!-- traceability: {BufferedLogging} {WasmCodeSectionPC} {DictionaryIndexedLogging} {GOTCHA-LOG-04} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-LOG-01 | 最大`FB_CONF_LOG_MAX_ARGUMENTS`引数レコードの符号化 | 辞書オフセットと`FB_CONF_LOG_MAX_ARGUMENTS`個のu32引数を指定 | `log_event`→`flush`後のバイト列を検査 | level:u8、辞書ID:u24 LE、`FB_CONF_LOG_MAX_ARGUMENTS`個の引数:u32 LEの順に`FB_CONF_LOG_MAX_RECORD_SIZE`バイトが出力され、ログ呼び出し中に文字列展開しない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
 | TEST-LOG-02 | ホスト側辞書展開と未登録ID | 既知のoffsetを含む可変長レコードと未知IDのヘッダを用意 | ホストデコーダーで展開 | 既知IDは辞書書式で展開し、未知IDではassertで停止する | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
-| TEST-LOG-03 | 辞書書式の静的検証 | 辞書ビルダーへ数値指定子と不正な書式を渡す | 辞書生成を実行 | 最大`FB_CONF_LOG_MAX_ARGUMENTS`個の数値指定子だけ受理し、`%s`/`%08s`/`%*d`/位置指定子/`%f`を生成時に拒否する | GOTCHA-LOG-01 |
+| TEST-LOG-03 | 辞書書式の静的検証 | 辞書ビルダーへ数値指定子と不正な書式を渡す | 辞書生成を実行 | 最大`FB_CONF_LOG_MAX_ARGUMENTS`個の数値指定子だけ受理し、`%s`/`%08s`/`%*d`/位置指定子/`%f`を生成時に拒否する | {DictionaryIndexedLogging} |
 | TEST-LOG-04 | 固定長リングバッファ・オーバーライト | バッファ容量4に連番0〜3を投入 | 4、5を追加してflushし、その後6を投入する | 0、1が除外され、2、3、4、5が順序どおり出力される。追加2件は`OVERWRITTEN`、上書き累計は2となる。flush後の6は`SUCCESS`となり、累計は増えない | `{BufferedLogging}` |
 | TEST-LOG-05 | ログレベルフィルタリング | `min_level=WARN`に設定 | DEBUG/INFOレベルでlog_event | `LogResult.FILTERED`を返し、リングバッファに積まれない | Logger.log_event |
 | TEST-LOG-06 | idle_hookでのフラッシュ | ログを複数件queueした状態 | `System.scheduler.run_until_idle()`で実idle hookを発火する | 全レコードがSinkへ順序どおり出力され、バッファが空になる。単体の直接flushとscheduler結線の検査を分ける | `{GLOBAL_IdleDetection}` |
@@ -34,13 +34,13 @@
 | TEST-LOG-18 | printkのBase64バイナリ送信 | 共有printk Sinkと任意のバイナリを用意する | `write_base64`の物理書込みバイト数、全出力バイト、復元結果、作業領域を照合する。出力拒否と部分書込みも検査する | 標準Base64の文字集合と末尾パディングを使い、末尾LFを1個付ける。空データはLFだけとなる。入力0〜2バイトの端数、15バイトのチャンク境界、全256バイト値を復元できる。途中パディングや改行はなく、固定領域を再利用する。実際の書込みバイト数を返し、出力済みの接頭部を残して再送しない | [`printk.md`](docs/components/tier1_core/printk.md)（バイナリのBase64出力） |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-LOG-01} {GOTCHA-LOG-02} {GOTCHA-LOG-03} {GOTCHA-LOG-04} {DeterministicRingBuffer} {InterruptibleFlush} -->
+<!-- traceability: {DictionaryIndexedLogging} {DeterministicRingBuffer} {InterruptibleFlush} {GOTCHA-LOG-04} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `GOTCHA-LOG-01` | 実行時文字列ポインタの完全排除（ダングリングポインタ防止） | ログAPI呼び出し | 実行時文字列ポインタの受け渡しを試行 | ログAPIは固定長辞書オフセットと`FB_CONF_LOG_MAX_ARGUMENTS`個以下のu32スカラー引数のみを受け付け、任意長文字列を直接埋め込む手段が存在しない。 | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `GOTCHA-LOG-01` |
-| `GOTCHA-LOG-02` | リングバッファ満杯時の最古上書き（システム非ブロック不変条件） | リングバッファが満杯 | さらに `log_event` を実行 | エラーやブロックを起こさず、最も古いエントリを上書きして直近のログを保存する。 | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `GOTCHA-LOG-02` {DeterministicRingBuffer} |
-| `GOTCHA-LOG-03` | バッチ完了後の協調復帰 | flush 実行中 | `batch_size`件以内の同期書込み完了後に`interrupt_pending()`がTrueを返す | 次バッチを開始せず、残りのログを保持してスケジューラへ制御を戻す。書込み途中の中断や実時間応答上限は判定しない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `GOTCHA-LOG-03`, {InterruptibleFlush} |
+| `{DictionaryIndexedLogging}` | 実行時文字列ポインタの完全排除（ダングリングポインタ防止） | ログAPI呼び出し | 実行時文字列ポインタの受け渡しを試行 | ログAPIは固定長辞書オフセットと`FB_CONF_LOG_MAX_ARGUMENTS`個以下のu32スカラー引数のみを受け付け、任意長文字列を直接埋め込む手段が存在しない。 | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `{DictionaryIndexedLogging}` |
+| `{DeterministicRingBuffer}` | リングバッファ満杯時の最古上書き（システム非ブロック不変条件） | リングバッファが満杯 | さらに `log_event` を実行 | エラーやブロックを起こさず、最も古いエントリを上書きして直近のログを保存する。 | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `{DeterministicRingBuffer}` {DeterministicRingBuffer} |
+| `{InterruptibleFlush}` | バッチ完了後の協調復帰 | flush 実行中 | `batch_size`件以内の同期書込み完了後に`interrupt_pending()`がTrueを返す | 次バッチを開始せず、残りのログを保持してスケジューラへ制御を戻す。書込み途中の中断や実時間応答上限は判定しない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), `{InterruptibleFlush}`, {InterruptibleFlush} |
 | `GOTCHA-LOG-04` | トラップ発生箇所での診断情報捕捉順序 | インタープリタがトラップを検知 | 呼出しフレーム解体前にCode section payload相対`unified_pc`とトラップ原因コードを確定してロガーへ渡す | 診断ログにモジュール内命令位置が記録される。PC単独はモジュールを特定しない。 | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md), [`interpreter.md`](docs/components/tier2_runtime/interpreter.md), `GOTCHA-LOG-04` |
 
 ## 3. テスト検証実績と網羅状況

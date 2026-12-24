@@ -2,17 +2,17 @@
 docs/components/tier1_core/concepts/coos_concept.py
 Reference Concept Implementation: COOS (Cooperative OS)
 Implementation Invariants & Gotchas:
-- GOTCHA-COOS-01: Channel has no internal value slot (ADR_RendezvousChannel). Values stay
+- {CSPCommunication}: Channel has no internal value slot. Values stay
   in sender frame until receiver handoff, preventing double-ownership.
-- GOTCHA-COOS-02: 1-channel-1-waiter constraint enforces single-waiter per direction;
+- {CSPCommunication}: 1-channel-1-waiter constraint enforces single-waiter per direction;
   concurrent senders or receivers trigger assertion error.
-- GOTCHA-COOS-03: ISR interrupt notification queue is non-blocking; task wake-up is
+- {ISR_Safety}: ISR interrupt notification queue is non-blocking; task wake-up is
   deferred to cooperative drain_interrupts at scheduler yield points.
-- ADR_InterruptRescheduleGeneration: an accepted interrupt opens one generation;
+- ADR-SCHED-02: an accepted interrupt opens one generation;
   each task in the fixed round snapshot observes it once before normal dispatch resumes.
-- GOTCHA-SCHED-01: Consecutive direct handoff bound returns control to the scheduler
+- {MainLoopReturnGuarantee}: Consecutive direct handoff bound returns control to the scheduler
   after the configured limit; it does not guarantee task fairness or response time.
-- ADR-SharedBlockRaii: Move-only RAII shared memory block guarantees zero-copy ownership transfer
+- ADR-MEM-02: Move-only RAII shared memory block guarantees zero-copy ownership transfer
   via C++23 move semantics (rvalue reference &&), eliminating double-ownership.
 """
 
@@ -51,7 +51,7 @@ class ChannelAction(IntEnum):
 
 
 class SharedBlock:
-    """Move-only RAII shared memory block for zero-copy IPC ({ADR_SharedBlockRaii}).
+    """Move-only RAII shared memory block for zero-copy IPC (ADR-MEM-02).
     Enforces move semantics (rvalue transfer in C++23): once moved/released into
     a channel, sender access is strictly prohibited to prevent double-ownership."""
 
@@ -109,7 +109,7 @@ class SharedBlock:
 
 
 class Channel(Generic[MsgT]):
-    """Bufferless synchronous CSP rendezvous channel (ADR_RendezvousChannel)."""
+    """Bufferless synchronous CSP rendezvous channel ({CSPCommunication})."""
 
     def __init__(self, kernel: "COOSKernel | None" = None):
         self.kernel = kernel
@@ -291,7 +291,7 @@ class COOSKernel:
 
     # --- Interrupt Handling ---
     def notify_interrupt(self, irq_id: int) -> bool:
-        """GOTCHA-COOS-03: enqueue without blocking; drop and count on FIFO full."""
+        """{ISR_Safety}: enqueue without blocking; drop and count on FIFO full."""
         if len(self.interrupt_event_queue) >= FB_CONF_INTERRUPT_QUEUE_SIZE:
             self.dropped_interrupt_events += 1
             return False
@@ -417,7 +417,7 @@ def test_coos_synchronous_rendezvous() -> None:
 
 
 def test_value_has_exactly_one_owner_across_a_rendezvous() -> None:
-    """ADR_RendezvousChannel: while a sender waits, the value lives only in the
+    """{CSPCommunication}: while a sender waits, the value lives only in the
     sender's frame; after the rendezvous it lives only in the receiver's. It is
     never reachable from the channel, and never from both tasks at once."""
     kernel = COOSKernel()
@@ -481,7 +481,7 @@ def test_one_waiter_per_channel_is_enforced() -> None:
 
 
 def test_consecutive_handoff_limit_forces_yield() -> None:
-    """GOTCHA-SCHED-01 / TEST-COOS-07: Consecutive handoff limit forces yield back to main loop."""
+    """{MainLoopReturnGuarantee} / TEST-COOS-07: Consecutive handoff limit forces yield back to main loop."""
     kernel = COOSKernel(max_consecutive_handoffs=2)
     ch1 = kernel.create_channel()
     ch2 = kernel.create_channel()
@@ -541,7 +541,7 @@ def test_coos_interrupt_wakeup() -> None:
     assert kernel.idle_hook_called
     # Step 3: External ISR fires notify_interrupt(16)
     kernel.notify_interrupt(16)
-    # GOTCHA-COOS-03 invariant: ISR does not wake task immediately; status remains BLOCKED
+    # {ISR_Safety} invariant: ISR does not wake task immediately; status remains BLOCKED
     assert kernel.tasks["worker"].state == TaskState.BLOCKED
     assert kernel.interrupt_event_queue == [16]
     assert "worker" not in kernel.ready_queue
@@ -569,7 +569,7 @@ def test_coos_interrupt_fifo_drops_when_full() -> None:
 
 
 def test_shared_block_move_semantics_across_rendezvous() -> None:
-    """ADR_SharedBlockRaii / IPC_ZeroCopy: Move-only SharedBlock transfer across CSP channel.
+    """ADR-MEM-02 / IPC_ZeroCopy: Move-only SharedBlock transfer across CSP channel.
     Upon rendezvous, ownership moves directly from sender to receiver.
     Sender instance is invalidated (use-after-move triggers assertion),
     while receiver acquires full ownership of the backing buffer."""

@@ -122,19 +122,19 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
   * `buf`: データの開始アドレスを示すポインタ（`uint32_t` / 4バイト）
   * `buf_len`: データのバイト長（`uint32_t` / 4バイト）
 
-**境界検査先行と整数オーバーフロー防止 (`GOTCHA-SYS-02`)**: {GOTCHA-SYS-02} <!-- definition: {GOTCHA-SYS-02} -->
+**境界検査先行と整数オーバーフロー防止 (`{PrecheckedGuestOffset}`)**: {PrecheckedGuestOffset} <!-- definition: {PrecheckedGuestOffset} -->
 ゲスト空間のアドレス `fb_offset_t` は、物理アドレスへの解決前に必ず境界を検査する。`offset + size` は32ビットを超えると小さな値に折り返す。この整数オーバーフローを利用した境界検査の回避を防ぐ。
 
 境界検査には、`offset > guest_memory_size or size > guest_memory_size - offset` の減算形式を使う。この式を先に評価する。違反時はメモリアクセス前に WASI `errno_t` の `EFAULT` で拒絶する。エラー値の正本は [`wasi_preview1_abi.md`](docs/specs/wasi_preview1_abi.md) とする。
 
-**WASI iovec 散在ギャザーの全要素事前検証 (`GOTCHA-SYS-03`)**: {GOTCHA-SYS-03} <!-- definition: {GOTCHA-SYS-03} -->
+**WASI iovec 散在ギャザーの全要素事前検証 (`{IovecFullPrevalidation}`)**: {IovecFullPrevalidation} <!-- definition: {IovecFullPrevalidation} -->
 散在ギャザー（iovec 配列）の各バッファ要素（`buf + len`）は、実際の出力ストリームへの書き込みを開始する前に全数事前検証される。途中の要素に境界外アドレスが含まれている場合、先行する正常要素であっても 1 バイトも出力ストリームへ書き込まず即座に `EFAULT` を返却する。これにより、異常終了時に中途半端なデータが出力先に漏洩・残存することを防止する。
 
 #### 5.2.2 戻り値
 
 `fireball_call` は常に `u32` 型の WASI `errno_t`（`{Syscall_Return_Value}`）を返す。 <!-- definition: {Syscall_Return_Value} --> 成功時は `0`、失敗時は非0のエラーコードを返す（`{Errorcode_To_Strategy}`）。 <!-- definition: {Errorcode_To_Strategy} --> 読み出し値、ハンドル、受信長などのデータは各システムコールの出力ポインタまたはデータバッファへ書き込む。raw return をデータにも使うと、データが有効な errno と同じ数値の場合に成功と失敗を区別できないためである。エラーコードの定義は [`wasi_preview1_abi.md`](docs/specs/wasi_preview1_abi.md) を参照する。ゲスト側の `libfireball` は必要に応じてこの errno を WASI の戻り値へ変換する。
 
-**未定義 Syscall ID の非パニック安全復帰 (`GOTCHA-SYS-01`)**: {GOTCHA-SYS-01} <!-- definition: {GOTCHA-SYS-01} -->
+**未定義 Syscall ID の非パニック安全復帰 (`{UndefinedSyscallNoSys}`)**: {UndefinedSyscallNoSys} <!-- definition: {UndefinedSyscallNoSys} -->
 未定義または予約済みのシステムコール ID が呼び出された場合、ホスト側はアボートやカーネルパニックを起こさない。WASI 準拠の `WasiErrno.NOSYS`（52）を返して安全に復帰する。この動作により、新機能の有無を問い合わせるゲストランタイムや WASI libc 等の標準ライブラリはフォールバックできる。
 
 ### 5.3 システムコールID
@@ -173,7 +173,7 @@ vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/D
 | `0x13` | `MMIO_WRITE8` | `addr` (`fb_val_t`: 物理アドレス), `value` (`fb_val_t`: 8bit値) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | 8bit書き込み |
 | `0x14` | `MMIO_BULK_READ` | `addr` (`fb_val_t`: 物理アドレス), `dest_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク読み出し（ゲストメモリへコピー） |
 | `0x15` | `MMIO_BULK_WRITE` | `addr` (`fb_val_t`: 物理アドレス), `src_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク書き込み（ゲストメモリから書込） |
-| `0x16` | `TRIGGER_SET_PIN` | `pin` (`fb_val_t`), `value` (`fb_val_t`: 0/1) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | GPIOピン出力設定（Fast_Path_GPIOのhost-call経路、`FB_SYSCALL_TRIGGER_SET_PIN`）。未実装環境は`GOTCHA-SYS-01`に従って`WasiErrno.NOSYS`を返す。高速な実機GPIOアクセスは別契約の直接vMMIOストアで行う。 |
+| `0x16` | `TRIGGER_SET_PIN` | `pin` (`fb_val_t`), `value` (`fb_val_t`: 0/1) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | GPIOピン出力設定（Fast_Path_GPIOのhost-call経路、`FB_SYSCALL_TRIGGER_SET_PIN`）。未実装環境は`{UndefinedSyscallNoSys}`に従って`WasiErrno.NOSYS`を返す。高速な実機GPIOアクセスは別契約の直接vMMIOストアで行う。 |
 
 #### 5.3.4 専用ホストコール（vIRQ / vDMA）
 <!-- traceability: {VDMA} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
@@ -260,7 +260,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 ## 6. 制約達成の方策
 
 ### 6.1 メモリ安全性
-<!-- traceability: {OwnershipTransfer} {FastAddressCheck} {GOTCHA-SYS-02} {GOTCHA-SYS-03} -->
+<!-- traceability: {OwnershipTransfer} {FastAddressCheck} {PrecheckedGuestOffset} {IovecFullPrevalidation} -->
 `fireball_call` を介してゲストメモリへのポインタを渡す場合も、アクセス禁止領域は仮想アドレス空間から物理的に **unmap（マッピング解除）** する。他タスク所有の SHM 領域、転送中（`IN_FLIGHT`）のページ、未割当領域には PTE / TLB が存在しない。これらへのアクセスは、未登録ページトラップ（`TRAP_UNREGISTERED_PAGE`）としてハードウェア・仮想化境界で遮断する。
 
 ゲスト RAM（リニアメモリ）は、単一の境界比較（`FastAddressCheck`）で保護する。そのためホスト側の二重ポインタ検証（`vsoc_validate_ptr` 等）は不要である。アクセスごとに必要な境界比較で保護し、同じ境界の重複検証を避ける。
@@ -268,7 +268,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-<!-- traceability: {GOTCHA-SYS-02} {GOTCHA-SYS-03} {CooperativeMultitasking} -->
+<!-- traceability: {PrecheckedGuestOffset} {IovecFullPrevalidation} {CooperativeMultitasking} -->
 
 - **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
 - **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ホストハンドラが正常完了した後は、必ずゲスト継続実行へ復帰すること。

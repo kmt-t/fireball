@@ -66,9 +66,9 @@ graph TD
 | 待機方向 | 待機タスクが送信側か受信側かの区別 | 列挙 | `NONE` / `SEND` / `RECV` |
 
 **チャネルがバッファも待機列も持たない設計理由と不変条件**:
-- **値スロット完全不在による二重所有排除 (`GOTCHA-COOS-01`)**: {GOTCHA-COOS-01} <!-- definition: {GOTCHA-COOS-01} -->
+- **値スロット完全不在による二重所有排除 (`{CSPCommunication}`)**: {CSPCommunication}
   チャネル構造体はメッセージバッファ（値スロット）を保持しない。送信側は相手が現れるまで、コルーチンフレームに値を保持する。受信側が到着した時点で、値をフレーム間で直接手渡す（ゼロコピー所有権移譲）。チャネル満杯（overflow）や送信失敗時の複雑なロールバックは発生しない。チャネルは中間状態で値を保持しないため、チャネル機構内の二重所有と滞留メッセージは発生しない。タスク終了時の破棄やチャネル外のビューの寿命は別の所有権契約で管理する。
-- **1チャネル1待機者制約とキューイングの排除 (`GOTCHA-COOS-02`)**: {GOTCHA-COOS-02} <!-- definition: {GOTCHA-COOS-02} -->
+- **1チャネル1待機者制約とキューイングの排除 (`{CSPCommunication}`)**: {CSPCommunication}
   同一チャネルで複数の送信側または受信側が同時に待機することは、重大な設計違反（プログラミングエラー）である。違反時はエラー返却やキューイングではなく、`assert` で即時停止する。待機列を設けると、未制限な実行時メモリ確保（`malloc`/`new`）、優先度逆転、待機順序調停のロック競合が避けられない。
 
 Fireball はサービス URI とロールベースの直交設計により、「1 チャネル＝単一の待機者スロット」を静的に強制する {Orthogonal_Design}。複数クライアントが同一サービスを利用する場合は、IPC ルータの受信選択（`select`）でチャネルを個別に分離する。 <!-- definition: {Orthogonal_Design} -->
@@ -160,7 +160,7 @@ flowchart TD
 ```
 
 #### CSP送受信とスケジューラ復帰の参照実装
-<!-- traceability: {CSPCommunication} {CSP_Handoff} {GOTCHA-SCHED-01} {MainLoopReturnGuarantee} -->
+<!-- traceability: {CSPCommunication} {CSP_Handoff} {MainLoopReturnGuarantee} -->
 CSP送受信のコンセプトコードは [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。連続ハンドオフ上限とスケジューラへの復帰手順は [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) を正本とする。
 
 ## 4. 動的モデル
@@ -174,14 +174,14 @@ COOS の動的スケジューリングおよび同期通信の基本アルゴリ
 | :--- | :--- | :--- | :--- | :--- |
 | **CSP Handoff** | `send`/`recv` 時に相手タスクが待機中 | スケジューラをバイパスして即座に相手タスクへ直接対称遷移 | ディスパッチオーバーヘッドの極小化 | |
 | **直接コンテキストスイッチ (Direct Context Switch)** | コルーチンの対称遷移 | コールスタックを消費せず相手タスクのコルーチンハンドルへ直接ジャンプ | 2KB極小スタックでのスタックオーバーフロー完全防止 | |
-| **割り込みウェイクアップ (Interrupt Wakeup)** | 外部イベント発生 | ISRは固定長ロックフリーFIFOへ汎用`interrupt-event`を投函し、保留中でなければ再スケジュール要求世代を進める。スケジューラが協調境界でドレインして待機タスクをREADY化し、対象タスクが世代を観測するまで要求を保持する | ISRクリティカルセクション極小化・mutex／スピンロック不使用（`GOTCHA-COOS-03`） | {GOTCHA-COOS-03} <!-- definition: {GOTCHA-COOS-03} --> |
+| **割り込みウェイクアップ (Interrupt Wakeup)** | 外部イベント発生 | ISRは固定長ロックフリーFIFOへ汎用`interrupt-event`を投函し、保留中でなければ再スケジュール要求世代を進める。スケジューラが協調境界でドレインして待機タスクをREADY化し、対象タスクが世代を観測するまで要求を保持する | ISRクリティカルセクション極小化・mutex／スピンロック不使用（`{ISR_Safety}`） | {ISR_Safety} |
 | **Idle Detection** | 全タスクがBLOCKEDかつイベントキュー空 | 登録済み `idle_hook` コールバック群を専用Idleタスクとして呼び出す（呼び出し先の内部状態・トリガー条件には関与しない） | CPU省電力化および低優先度保守タスクの安全実行 | |
 | **Memory Management** | タスク生成時 | コンパイル時固定プールから独立したメモリパーティションを切り出して貸与 | タスク間ヒープ干渉の物理排除 | |
 
 - **CSP Handoff (直接スイッチ)**: `send`/`recv` 時に相手タスクが既に待機状態であった場合、スケジューラを介さず即座に相手タスクへ実行権を移譲する。
 - **直接コンテキストスイッチ (Direct Context Switch)**: コルーチンの対称遷移（Symmetric Transfer）により、コールスタックを消費せずに相手タスクのコルーチンハンドルへ直接ジャンプする。OSスケジューラのキュー処理オーバーヘッドを完全にバイパスし、極小スタック（2KB）環境下でもスタックオーバーフローを起こさない決定論的 $O(1)$ スイッチを実現する。実測は [`direct_context_switch_bench.py`](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py) を参照。
   - **割り込みウェイクアップ (Interrupt Wakeup)**: 外部イベントの発生時に、ISR は `notify_interrupt(interrupt-event)` を呼び出す。この関数は固定長ロックフリー FIFO へ原因レコードを投函する。
-    **実装の勘所と設計理由 (`GOTCHA-COOS-03`)**: ISR コンテキストでは、タスク状態や優先度キューを直接変更しない。ISR で mutex やスピンロックを取得すると、割り込み無効化区間が延びる。これにより、最高優先度割り込みの応答レイテンシが劣化する。
+    **実装の勘所と設計理由 (`{ISR_Safety}`)**: ISR コンテキストでは、タスク状態や優先度キューを直接変更しない。ISR で mutex やスピンロックを取得すると、割り込み無効化区間が延びる。これにより、最高優先度割り込みの応答レイテンシが劣化する。
     ISR はロックを取得せず、原因レコードを FIFO へ公開する。スケジューラは各協調境界（`run_step` 開始時）で `drain_interrupts` を実行する。この時点で初めて、`vector_id` に対応する vSoC ランタイム待機タスクへ 5 ワードのイベント本体を移す。対象タスクを READY 状態へ遷移させ、実行可能キューの末尾へ投入する。
     COOS は vIRQ 階層を評価せず、ゲスト関数も呼び出さない。FIFO が満杯の場合、または待機先が未登録の場合はイベントをドロップし、ドロップ数を記録する。FIFO溢れの診断はTier 1 [`printk.md`](docs/components/tier1_core/printk.md)へ直接出力する。要求が保留中に到着したイベントは同じ世代へ集約する。FIFO 上の原因レコードは個別に処理する。
 - **Idle Detection**: 全ての実行中タスクがブロック状態にあり、かつイベントキューが空（割り込みや外部イベントによる起床待ちのみ）の場合にアイドル状態と判定する。この条件が成立した時のみ、登録済みの `idle_hook` コールバック群をREADYリング外の専用Idleタスクとして呼び出す。個々のコールバック（ログフラッシュ等）が実際にいつ・何を処理するかはコールバック側の内部実装事項であり、COOS はそれを規定・関知しない（登録・起動機構のみを提供する）。ログフラッシュの具体的なトリガー条件は `runtime_logging` を正本とする。

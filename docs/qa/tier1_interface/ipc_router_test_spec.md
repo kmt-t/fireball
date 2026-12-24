@@ -8,7 +8,7 @@
 URIベースのサービス検索（3段パイプライン）、デバイス種別だけを表すロールとURIインスタンスの分離、ロールベースアクセス制御、ゼロコピー要求・応答（Request Revoke→Rendezvous→Grant→Response、バッファなし同期CSPハンドオフ）、Schedulerによる送信元TCB IDの認証、および受信側のガード付き外部選択（select、複数の許可された送信元エッジを同時に待ち受ける）を検証する。本APIはCOOSのCSPチャネルそのものであり、有界キューやDrop Handlerは存在しない。
 
 ## 2. テストケース一覧
-<!-- traceability: {IPCRouter} {IPCRegistry} {RoleBasedAccessControl} -->
+<!-- traceability: {IPCRouter} {IPCDI} {IPCRegistry} {RoleBasedAccessControl} -->
 
 ### 2.1 検証因子と独立した期待値
 
@@ -55,12 +55,12 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-27 | KVエントリのu64 wire配置 | keyとvalueに異なる32bitパターンを使う | SharedBlockのwriterとreaderを別々に実行する | u64上位32bitはkey、下位32bitはvalueである。writerの全byte列を独立した既知値と比較する。readerには規定byte列を直接入力する。隣接領域を保存する | `ipc_router.md`「IPCメッセージ」 |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-IPCR-01} {GOTCHA-IPCR-02} -->
+<!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-IPCR-01 | 単一要求・応答トランザクションとキュー完全不在 | 同一 CSP エッジへ要求を送信し、応答待ち状態にする | 同一エッジへさらに `send` を試行 | `ERR_QUEUE_FULL` のような差し戻しエラーではなく、即座にアサーション違反（プログラミングエラー）で停止する。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) |
-| GOTCHA-IPCR-02 | Preflight Rejection による所有権保全 | RBAC 拒否エッジまたは未登録 URI 宛のメッセージ送信 | `send` を実行 | 権限・URI・サイズ検証がメッセージ Revoke（所有権剥奪）の前に先行して行われ、エラー時は所有権が `SENDER_OWNS` のまま1ミリも動かない。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{OwnershipTransfer}` |
+| {SingleWaiterChannel} | 単一要求・応答トランザクションとキュー完全不在 | 同一 CSP エッジへ要求を送信し、応答待ち状態にする | 同一エッジへさらに `send` を試行 | `ERR_QUEUE_FULL` のような差し戻しエラーではなく、即座にアサーション違反（プログラミングエラー）で停止する。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) |
+| {PreflightOwnershipPreserve} | Preflight Rejection による所有権保全 | RBAC 拒否エッジまたは未登録 URI 宛のメッセージ送信 | `send` を実行 | 権限・URI・サイズ検証がメッセージ Revoke（所有権剥奪）の前に先行して行われ、エラー時は所有権が `SENDER_OWNS` のまま1ミリも動かない。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{OwnershipTransfer}` |
 
 ## 3. テスト検証実績と網羅状況
 

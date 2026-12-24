@@ -19,7 +19,7 @@
 | TEST-SCHED-05 | 終了(StopIteration)でTERMINATED | コルーチンが正常終了 | run_cycle/run_until_idle を実行 | タスク状態がTERMINATEDになり、以後READYキューにもBLOCKEDリストにも現れない | `os_scheduler.md` terminate |
 | TEST-SCHED-06 | 全タスクBLOCKEDでアイドル検出 | 全タスクをblock | 1サイクル実行 | `schedule_next` が `None` を返し、`idle_handler`（設定済みの場合）が呼び出される | `GLOBAL_IdleDetection` |
 | TEST-SCHED-07 | 割り込み通知によるREADY復帰 | vSoCランタイムタスクが`vector_id`待ちでBLOCKED | 固定5ワードの`interrupt-event`を`notify_interrupt`へ渡す | 呼び出し直後はFIFOに投入されるのみで対象タスクの状態は変化せず、イベントループがイベントを処理した時点で5ワードを対象タスクへ引き渡し、対象タスクのみREADYキュー末尾に追加する（他のBLOCKEDタスクは無関係） | `{GLOBAL_InterruptWakeup}` |
-| TEST-SCHED-08 | READYキューpush/popのO(1) | 多数のREADYタスクと侵入型ringがある | enqueue/dequeueを実行し、操作対象を確認する | 隣接リンクとhead/sizeだけを操作する。割り込み待機者検索の計算量は別途評価する | `ADR_EventDrivenWakeQueue` |
+| TEST-SCHED-08 | READYキューpush/popのO(1) | 多数のREADYタスクと侵入型ringがある | enqueue/dequeueを実行し、操作対象を確認する | 隣接リンクとhead/sizeだけを操作する。割り込み待機者検索の計算量は別途評価する | `ADR-SCHED-01` |
 | TEST-SCHED-09 | 最大タスク数の上限 | `FB_CONF_MAX_TASKS`（既定16）に達するまでspawn | 上限+1個目をspawn | 拒否される（アサーション相当のエラー） | scheduler_concept.py `assert len(self.tasks) < self.max_tasks` |
 | TEST-SCHED-10 | 重複task_idの拒否 | 既存のtask_idを再度spawn | 同一IDでspawn | 拒否される | scheduler_concept.py `assert task_id not in self.tasks` |
 | TEST-SCHED-11 | 割り込み未通知タスクのアイドル時観測 | 割り込み通知を待つタスクがあり、通知元も保留イベントもない | `run_until_idle`を実行する | この条件では呼出しが戻り、タスクはBLOCKEDのまま、READYキューと割り込みイベントFIFOは空で、idle hookが呼ばれている | `os_scheduler.md`「アイドル検出」 |
@@ -36,12 +36,12 @@
 | TEST-SCHED-22 | 診断ログ出力失敗後も通常のスケジューリング結果を保つ | 閾値を超える区間を実行し、printk出力先が失敗を返す | 対象タスクをyieldさせ、後続のREADYタスクも実行する | printkの失敗結果にかかわらずREADY順、タスク状態、および実行結果が通常時と一致する | `{TaskSliceDurationLog}`, `printk.md` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-SCHED-01} {GOTCHA-SCHED-02} {GOTCHA-SCHED-03} -->
+<!-- traceability: {MainLoopReturnGuarantee} {RescheduleGenerationBoundary} {GOTCHA-SCHED-03} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-SCHED-01 | 連続直接ハンドオフ上限後のスケジューラ復帰 | 2つのタスクが CSP Rendezvous でピンポン通信し、連続ハンドオフ数が設定上限に達している | 上限到達後にさらにランデブーを成立させる | 直接遷移せず `YIELD` でスケジューラへ制御を戻し、連続回数を0に戻す。上限は全タスクの公平性や実時間応答上限を保証しない。`TEST-COOS-07` は `YIELD`、カウンタリセット、先行READYタスクの後ろへの登録、および次の実ディスパッチで先行タスクが選ばれることを検証する | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) |
-| GOTCHA-SCHED-02 | 割り込み保留中の追加ハンドオフ連鎖停止 | CSPランデブー成立時に`reschedule_pending=true` | ランデブーを成立させ、遷移先の世代観測と追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先が世代を観測した後、追加の直接ハンドオフ連鎖を停止してスケジューラへ制御を戻す | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) |
+| {MainLoopReturnGuarantee} | 連続直接ハンドオフ上限後のスケジューラ復帰 | 2つのタスクが CSP Rendezvous でピンポン通信し、連続ハンドオフ数が設定上限に達している | 上限到達後にさらにランデブーを成立させる | 直接遷移せず `YIELD` でスケジューラへ制御を戻し、連続回数を0に戻す。上限は全タスクの公平性や実時間応答上限を保証しない。`TEST-COOS-07` は `YIELD`、カウンタリセット、先行READYタスクの後ろへの登録、および次の実ディスパッチで先行タスクが選ばれることを検証する | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) |
+| {RescheduleGenerationBoundary} | 割り込み保留中の追加ハンドオフ連鎖停止 | CSPランデブー成立時に`reschedule_pending=true` | ランデブーを成立させ、遷移先の世代観測と追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先が世代を観測した後、追加の直接ハンドオフ連鎖を停止してスケジューラへ制御を戻す | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) |
 | GOTCHA-SCHED-03 | 最早タイマー期限の取消し後に最小期限を再計算 | 異なる未来期限を持つ`BLOCKED_TIMER`タスクが2つある | 最早期限のタスクを終了させる | 期限キャッシュは残るタスクの最小期限へ更新され、終了した期限で不要なアイドル待機サイクルや起床を発生させない | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md), `TEST-SCHED-19` |
 
 ## 3. テスト検証実績と網羅状況

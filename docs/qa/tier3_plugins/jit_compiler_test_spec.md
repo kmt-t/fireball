@@ -6,9 +6,10 @@
 
 本書の論理コード生成受け入れ条件は、[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約と参照実装テストで確認する。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理 ABI、命令列、ヘッダサイズ・オフセット、メモリ保護、物理配置はすべて TBD であり、本書で物理受け入れ条件を定めない。
 
-三つのアセンブリsourceから生成するPIC stencilとtrace単位のネイティブコード生成、Runtime APIのJIT内呼出し、Interpreter/JITのentry signature、共有オペランドスタックの不変条件、JITトレースヘッダ、`code_offset`スケーラビリティ（`ADR_ScalableCodeOffset`）、位置独立性（`{PositionIndependentCode}`）を検証する。
+三つのアセンブリsourceから生成するPIC stencilとtrace単位のネイティブコード生成、Runtime APIのJIT内呼出し、Interpreter/JITのentry signature、共有オペランドスタックの不変条件、JITトレースヘッダ、`code_offset`のバイト単位表現、位置独立性（`{PositionIndependentCode}`）を検証する。
 
 ## 2. テストケース一覧
+<!-- traceability: {StencilLinkRelocation} -->
 
 ### build-time stencil compiler ({JIT_AssemblyStencilCodegen})
 
@@ -46,12 +47,11 @@
 | TEST-JITC-22 | header直後から始まるtrace entry | 生成したtrace | ヘッダ直後のbody開始位置と4論理引数ABI entryを確認して実行する | header直後からassembly trace entryと操作stencilが始まり、追加のentry adapterを挟まず4論理引数ABIで実行できる。結果が一致する（ARMv8-Mの物理配置はTBD） | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITC-23 | 物理ヘッダの実行に必要な情報だけを保持 | 生成したトレース | ヘッダとcache indexを解析 | 固定headerに実行時target、配置長、スタック要件、関数相対frame depthを持ち、patch位置一覧・再配置位置表・汎用flags・variant欄を別管理で複製しない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `{PositionIndependentCode}` |
 
-### ADR_ScalableCodeOffset
+### コードオフセット表現
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITC-30 | code_offsetはアライメントシフト保持 | エントリテーブル | `code_offset`の格納方式を確認 | `actual_offset >> code_align_shift`で16bitに収めている（32bit化していない） | ADR_ScalableCodeOffset 結論 |
-| TEST-JITC-31 | 最大キャッシュサイズの計算 | `code_align_shift`設定値 | 最大アドレス可能範囲を確認 | `65535 << code_align_shift`が理論上限と一致する | 同上 |
+| TEST-JITC-30 | `code_offset_t` はバイト単位の `uint32_t` で保持 | エントリテーブル・トレースメタデータ | `code_offset_t` の型と表現を確認 | シフト圧縮せずバイト単位の `uint32_t` で保持する（64KB 超の拡張と ARMv8-M の配置方式は TBD） | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)「バイト単位オフセット管理」 |
 
 ### 安全性制約
 <!-- traceability: {PositionIndependentCode} {MemoryBoundaryCheck} {FastAddressCheck} {JIT_RuntimeAPI} -->
@@ -84,14 +84,14 @@
 | TEST-JITC-57 | 共通コード区画とchain targetの有効性 | JIT cacheでtraceをlinkし、対象バンクをrotate | chain targetと共通dispatcherを確認 | 共通コードはcache rotationで保持され、無効化されたtraceを指すtargetは0に戻る。ARMv8-Mの分岐範囲とrelay方式はTBD | `jit_abi.md`, `jit_runtime.md` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {GOTCHA-JITC-01} {GOTCHA-JITC-03} {GOTCHA-JITC-04} {GOTCHA-JITC-07} -->
+<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {CPS_3Args} {TraceBoundaryInvariant} {TraceExitBoolContract} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `GOTCHA-JITC-01` | ABI probeと各生成経路のレジスタ規約 | トレース生成 | ABI probe由来の関数型と構造体offsetを確認し、assembly sourceの引数レジスタを対象ABIに照合する | assembly sourceは対象ABIの引数レジスタを明示し、Runtime API stencilは対象ABIの保存規則に従う。ABI probeは関数型と構造体offsetの一致を検証する（ARMv8-MのABIはTBD） | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{JIT_RegisterMapping}` |
-| GOTCHA-JITC-03 | trace境界の共有stackと実行状態同期 | JIT trace終端 | Interpreter handlerへ復帰した状態を確認する | WASM値は既に共有スタック上にあり、`ip`と`stack_pointer`を同期する。ARMv8-Mの物理配置とポインタ更新はTBD | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{CPS_3Args}` |
-| GOTCHA-JITC-04 | 境界チェック先行性と副作用ゼロ（Wrapping禁止） | メモリアクセス命令 | `addr + width - 1 >= mem_size` でトレース実行 | メモリアクセス（LDR/STR）前に範囲検査で評価され、境界外時はメモリ書き込みや値更新の副作用が一切発生せず即座にトラップテールへ分岐する。 | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、MemoryBoundaryCheck, FastAddressCheck |
-| GOTCHA-JITC-07 | trace結果値とホスト関数戻り値の分離 | 残余値を持つtrace | 共通stackとInterpreter handler復帰後の値を確認する | WASM値は共有operand stackに残し、JIT traceの戻り値として返さない。論理契約は`jit_abi.md`に従い、ARMv8-Mの物理配置はTBD | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{CPS_3Args}` |
+| `{CPS_3Args}` | ABI probeと各生成経路のレジスタ規約 | トレース生成 | ABI probe由来の関数型と構造体offsetを確認し、assembly sourceの引数レジスタを対象ABIに照合する | assembly sourceは対象ABIの引数レジスタを明示し、Runtime API stencilは対象ABIの保存規則に従う。ABI probeは関数型と構造体offsetの一致を検証する（ARMv8-MのABIはTBD） | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{JIT_RegisterMapping}` |
+| {TraceBoundaryInvariant} | trace境界の共有stackと実行状態同期 | JIT trace終端 | Interpreter handlerへ復帰した状態を確認する | WASM値は既に共有スタック上にあり、`ip`と`stack_pointer`を同期する。ARMv8-Mの物理配置とポインタ更新はTBD | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{CPS_3Args}` |
+| {MemoryBoundaryCheck} | 境界チェック先行性と副作用ゼロ（Wrapping禁止） | メモリアクセス命令 | `addr + width - 1 >= mem_size` でトレース実行 | メモリアクセス（LDR/STR）前に範囲検査で評価され、境界外時はメモリ書き込みや値更新の副作用が一切発生せず即座にトラップテールへ分岐する。 | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、MemoryBoundaryCheck, FastAddressCheck |
+| {TraceExitBoolContract} | trace結果値とホスト関数戻り値の分離 | 残余値を持つtrace | 共通stackとInterpreter handler復帰後の値を確認する | WASM値は共有operand stackに残し、JIT traceの戻り値として返さない。論理契約は`jit_abi.md`に従い、ARMv8-Mの物理配置はTBD | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)、`{CPS_3Args}` |
 
 ## 3. テスト検証実績と網羅状況
 

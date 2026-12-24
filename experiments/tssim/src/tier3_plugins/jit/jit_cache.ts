@@ -11,7 +11,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
  * - ThreeBankCodeCache (ZERO Map/Set): 3 rotating banks (Active/Warm/Oldest),
  *   headPc-sorted bank arrays + total index, 2-bit card table + dirty bitmap aging
- *   ({GOTCHA-JITR-09}), Oldest execute-only ({GOTCHA-JITR-02}), Int8Array intrusive
+ *   ({AgingExecutedCardsOnly}), Oldest execute-only ({JIT_OldestExecuteOnly}), Int8Array intrusive
  *   inbound reverse index ({GOTCHA-JITR-03}), and Uint16Array LIFO compile queue.
  */
 export const JIT_CARD_SHIFT = 2; // FB_CONF_JIT_CARD_SHIFT = 2 (4-byte cards)

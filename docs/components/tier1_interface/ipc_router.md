@@ -118,7 +118,7 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
     4. **Sender Unblock**: Scheduler は要求時に記録した送信元 TCBだけを起床し、同じメッセージを `SENDER_OWNS` で返す。応答完了まで同一エッジへの次の送信は許可しない。
 - **送信前チェックの失敗とロールバック境界**:
     - URI 未登録、RBAC 拒否、KV ペア数超過はいずれも Revoke 前段の静的検査である。
-    - これらの失敗時、メッセージ所有権は送信側のまま維持され、回復処理を要しない。拒否前に所有権を剥奪すると、拒否時に所有権を復元する追加処理が必要になる。 {GOTCHA-IPCR-02} <!-- definition: {GOTCHA-IPCR-02} -->
+    - これらの失敗時、メッセージ所有権は送信側のまま維持され、回復処理を要しない。拒否前に所有権を剥奪すると、拒否時に所有権を復元する追加処理が必要になる。 {PreflightOwnershipPreserve} <!-- definition: {PreflightOwnershipPreserve} -->
     - メッセージパッシング自体は CSP ランデブーのためロールバック経路を持たない。
     - 転送中に相手タスクが異常終了した場合、物理メモリ層の回復機構が送信元タスクへの再マッピングを復元する。
 
@@ -128,7 +128,7 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
 IPCのRBAC拒否、未知URI、メッセージサイズ超過、所有権違反はTier 1の[`printk.md`](docs/components/tier1_core/printk.md)へ直接出力する。IPCルータはTier 2ロギングAPIを参照せず、拒否・アサーションの処理をロガーの稼働状態に依存させない。
 
 #### IPC 要求・応答ルーティング & 所有権移譲プロトコル（責務シーケンス図）
-<!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {URIAbstraction} {GOTCHA-IPCR-01} {GOTCHA-IPCR-02} -->
+<!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {URIAbstraction} {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
 共有メモリのRevoke/Grantと送信元TCBの`sender_id`刻印は、CSPチャネルがSchedulerへ委譲する転送スタンパの責務である。IPC RouterはURI探索、RBAC、チャネル選択だけを担当する。
 Caller、IPC Router、COOS Channel、vMMIO/MemoryManager、Callee の各責務と 3 段階ルーティング（URI探索 $	o$ RBAC $	o$ CSPランデブー/権限移譲）を示す。
 
@@ -540,7 +540,7 @@ URI や送信元ロールの引数指定を必要としない。
 
 ### 5.3 サービスファサード
 
-IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現するため、サービスの利用側（内側の層）がファサードクラスを定義する（`{ServiceFacade}`）。 <!-- definition: {ServiceFacade} --> ファサードの各メソッドは、KVマップへの生のパッキングやアンパッキングを外部に露出しない。引数や戻り値の型をシグネチャとして静的に固定した型安全なメソッドとして提供する。内部変換は型安全な Key-Value 構造を利用する。呼び出し側は `kv_pair` の型スコープやビットフラグを直接扱わない。
+IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現するため、サービスの利用側（内側の層）がファサードクラスを定義する。ファサードの各メソッドは、KVマップへの生のパッキングやアンパッキングを外部に露出しない。引数や戻り値の型をシグネチャとして静的に固定した型安全なメソッドとして提供する。内部変換は型安全な Key-Value 構造を利用する。呼び出し側は `kv_pair` の型スコープやビットフラグを直接扱わない。
 
 ## 6. 制約達成の方策
 
@@ -570,7 +570,7 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 | **所有権単調性** | 要求は Sender → In-flight → Receiver、応答は Receiver → In-flight → Sender の順に移譲され、二重所有が発生しないこと。`{OwnershipTransfer}` | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) CTL 安全性検証 (`AG(Not(sender_owns & receiver_owns))` ➔ True) |
 | **デッドロック不在** | クライアント・サーバ規律（非循環チャネル依存）により、Send/Recv の循環待ちデッドロックが発生しないこと。`RoleBasedAccessControl` | 設計レビュー（自動の機械的閉路検査ツールは無し） |
 | **要求・応答待機の安全性** | 相手が未到達なら送信側は要求In-flightで待機し、受信後は応答コード設定と応答ハンドオフが完了するまで送信側をブロックする。相手タスクの到達・有限時間内の応答はCSP単独では保証しない。 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) で要求待機・応答待機の自己ループを含めて検査。無条件の有限応答時間は証明しない |
-| **単一待機者制約** | 1 本の CSP チャネルは同時に高々 1 つの送信待機または受信待機しか保持しない（キューではない）こと。 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) 不変式検証（二重待機の禁止） {GOTCHA-IPCR-01} <!-- definition: {GOTCHA-IPCR-01} --> |
+| **単一待機者制約** | 1 本の CSP チャネルは同時に高々 1 つの送信待機または受信待機しか保持しない（キューではない）こと。 | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) 不変式検証（二重待機の禁止） {SingleWaiterChannel} <!-- definition: {SingleWaiterChannel} --> |
 
 ### 7.2 検証対象のプロパティ
 

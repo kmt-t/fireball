@@ -15,7 +15,7 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 
 組み込み環境の極小メモリ制約（`{GLOBAL_Policy_Memory}`）を遵守する。WASM opcodeはFlashやROM上の関数コードビューから直接フェッチする。中間命令オブジェクト（`Instr`）は生成しない。opcodeから命令オブジェクトを引く表も設けない。これを {DirectBytecodeExecution} と定義する。 <!-- definition: {DirectBytecodeExecution} -->
 
-- **ネイティブ注釈プールと静的制御遷移（`{GOTCHA-INTP-05}`）**: <!-- definition: {GOTCHA-INTP-05} -->
+- **ネイティブ注釈プールと静的制御遷移（`{StaticControlAnnotation}`）**: <!-- definition: {StaticControlAnnotation} -->
   - Loader がロード時に各 BasicBlock の導出値（ローカルオフセット、分岐先、命令幅等）を [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) の Interpreter 注釈プールへ格納し、実行時は `rel` ポインタから読み取る。
   - 制御構造の対応終端・分岐先・スタック復元値はロード時に解決し（ネスト上限はロード時検査）、実行時の制御フレーム配列や PC→BasicBlock 検索を持たない。
   - 制御を移す Runtime API は遷移先の `ip`、`current_block_index`、`rel` を確定し、CPS 終端時のみ `false` を返す。
@@ -81,7 +81,7 @@ graph TD
 
 TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出状態生成・実行完了・トラップ確定を行う。C++インタープリタは `NativeInterpreter.call()` で単独実行できる。JIT実行ではInterpreter構成時にネイティブ実行拡張を接続し、同じ `NativeInterpreter.call()` から同じdispatcherを実行する。RuntimeEngineにJIT選択や実行APIを持たせない。
 
-実行に必要な `memory`、host function、vMMIO 等の外部資源は呼び出し側が明示的に注入し、インタープリタがJIT専用の初期化経路を持たない（{GOTCHA-INTP-18}）。 <!-- definition: {GOTCHA-INTP-18} --> テスト専用の起動・検査APIを製品側へ追加せず、テストは製品の実行境界を通じて状態を構成する（{GOTCHA-INTP-20}）。 <!-- definition: {GOTCHA-INTP-20} -->
+実行に必要な `memory`、host function、vMMIO 等の外部資源は呼び出し側が明示的に注入し、インタープリタがJIT専用の初期化経路を持たない（{ExplicitResourceInjection}）。 <!-- definition: {ExplicitResourceInjection} --> テスト専用の起動・検査APIを製品側へ追加せず、テストは製品の実行境界を通じて状態を構成する（{GOTCHA-INTP-20}）。 <!-- definition: {GOTCHA-INTP-20} -->
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -91,12 +91,12 @@ TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出�
 
 #### 実行コンテキスト（execution_context）
 <!-- traceability: {PositionIndependentCode} {ContextPointerRegister} {MemoryBoundaryCheck} {EnvironmentPointer} {WasmCodeSectionPC} -->
-WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想CPUレジスタ群として設計する（{GOTCHA-INTP-11}）。 <!-- definition: {GOTCHA-INTP-11} -->
+WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想CPUレジスタ群として設計する（{VirtualCpuContextRegs}）。 <!-- definition: {VirtualCpuContextRegs} -->
 
 **独立した固定構造体としての配置**:
 `execution_context` は、単体の固定サイズ構造体（物理サイズは対象ABIで確定、ARMv8-MはTBD）である。オペランド領域、ローカル値領域、関数呼出し記述子領域のいずれにもインライン配置されない。ハンドラは`ctx`、命令カーソルポインタ`ip`、オペランドスタック位置ポインタ`sp`、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`を受け取る。`ctx`、`ip`、`sp`は実行状態を表す3論理引数である（{CPS_3Args}）。現在のローカルフレーム基点は`ctx.current_local_base`から取得し、スタック頂点値は共有オペランド領域から読む。物理レジスタと退避規則は対象ABIで定義する。
 
-ハンドラ連鎖中のスタック頂点は`sp`だけで管理する。`execution_context.operand_stack_pointer`はCPS列がtrap・yield・Runtime境界で終了するときに`sp`を保存するフィールドであり、命令ごとには更新しない。基本ブロック末尾では`ip`と`sp`を実行コンテキストへ保存する（{GOTCHA-INTP-09}）。 <!-- definition: {GOTCHA-INTP-09} -->
+ハンドラ連鎖中のスタック頂点は`sp`だけで管理する。`execution_context.operand_stack_pointer`はCPS列がtrap・yield・Runtime境界で終了するときに`sp`を保存するフィールドであり、命令ごとには更新しない。基本ブロック末尾では`ip`と`sp`を実行コンテキストへ保存する（{OperandSpSyncBoundary}）。 <!-- definition: {OperandSpSyncBoundary} -->
 
 ##### 4引数の引渡し（ディスパッチ境界）
 
@@ -142,10 +142,10 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 参照実装（`experiments/tssim`）もロード時に確定したdelimiter、ELSE継続先、分岐先とstack復元値を注釈列（`AnnotatedOp`）へ保持する。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
 
-**共有オペランドスタックの不変条件 (`{GOTCHA-INTP-01}`)**: <!-- definition: {GOTCHA-INTP-01} -->
+**共有オペランドスタックの不変条件 (`{SharedOperandStack}`)**: <!-- definition: {SharedOperandStack} -->
 オペランドスタックをWASM値の格納先とする。`sp`はスタック頂点の次を指す。Interpreter/JIT間の遷移、Runtime API呼出し、トラップ処理は共有オペランドスタックと`execution_context`を正本にする。対象アーキテクチャ間でこの状態契約を共有する。
 
-**WASM Code section 相対PC (`{GOTCHA-INTP-04}`)**: <!-- definition: {GOTCHA-INTP-04} -->
+**WASM Code section 相対PC (`{WasmCodeSectionPC}`)**:
 WASM PCは、当該モジュールのCode section payload先頭を0とし、命令の最初のバイトまでのオフセットで表す。payload先頭はsection IDとpayload lengthのLEB128の後であり、payload内の関数数、各body size、locals宣言を含む。PCは関数body内オフセットでも、WASMファイル全体のオフセットでも、ネイティブアドレスでもない。LoaderはCode section payloadのファイル位置を保持し、命令のファイル位置からpayload先頭位置を減じてPCを得る。
 
 この座標はDWARF for WebAssemblyが定めるCode section相対命令位置と一致する。命令アドレスは命令先頭バイトを指す。参照: [WebAssembly tool-conventions: DWARF Code Addresses](https://github.com/WebAssembly/tool-conventions/blob/main/Dwarf.md#code-addresses)、[Wasmtime: DWARF PC lookup](https://docs.wasmtime.dev/api/src/wasmtime/runtime/trap.rs.html)。
@@ -157,13 +157,13 @@ PCはモジュール内の座標であり、異なるモジュール間では同
 関数実行記述子は、実行時メタデータである。
 function view、ローカル・オペランド基点、復帰位置、境界停止PCを結び付ける。関数番号は共有function viewから取得する。
 `ローカル値領域`のフレーム開始位置は32-bit wordポインタで保持する。
-記述子はCallStackへ固定容量で積む。関数メタデータは記述子の生成時に一度取得して紐付け、命令実行中にコードや制御表を再検索しない（{GOTCHA-INTP-14}）。 <!-- definition: {GOTCHA-INTP-14} --> ローカル値は現在の空き位置から確保し、記述子に保存した開始位置から参照する。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{GOTCHA-INTP-13}）。 <!-- definition: {GOTCHA-INTP-13} -->
+記述子はCallStackへ固定容量で積む。関数メタデータは記述子の生成時に一度取得して紐付け、命令実行中にコードや制御表を再検索しない（{CallFrameMetadataCache}）。 <!-- definition: {CallFrameMetadataCache} --> ローカル値は現在の空き位置から確保し、記述子に保存した開始位置から参照する。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{UntypedWordLocalRegion}）。 <!-- definition: {UntypedWordLocalRegion} -->
 
-`local.get`, `local.set`, `local.tee` は型を解釈しない。CallFrameの `local_offsets[local_index]` と関数viewの `local_types[local_index]` から対象ワード範囲を取得する。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{GOTCHA-INTP-15}）。 <!-- definition: {GOTCHA-INTP-15} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIがcallee選択、frame設定、型検査を行う。通常のInterpreter opcode経路はcallee入口を確定してnative dispatcherのcall boundaryへ戻り、dispatcherが確定済みのcalleeから実行を続ける。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済みcalleeをそのCPS列から実行する。callee復帰時は保存した復帰BasicBlock (`return_block`) からcaller metadataと`rel`を取得し、native dispatcherがcallerの次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこからcallerを再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{GOTCHA-INTP-21}）。 <!-- definition: {GOTCHA-INTP-21} -->
+`local.get`, `local.set`, `local.tee` は型を解釈しない。CallFrameの `local_offsets[local_index]` と関数viewの `local_types[local_index]` から対象ワード範囲を取得する。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIがcallee選択、frame設定、型検査を行う。通常のInterpreter opcode経路はcallee入口を確定してnative dispatcherのcall boundaryへ戻り、dispatcherが確定済みのcalleeから実行を続ける。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済みcalleeをそのCPS列から実行する。callee復帰時は保存した復帰BasicBlock (`return_block`) からcaller metadataと`rel`を取得し、native dispatcherがcallerの次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこからcallerを再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
 
-値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{GOTCHA-INTP-12}）。 <!-- definition: {GOTCHA-INTP-12} -->
+値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{UntypedWordStack}）。 <!-- definition: {UntypedWordStack} -->
 
-**ローカルレイアウト表 (`{GOTCHA-INTP-22}`)**: <!-- definition: {GOTCHA-INTP-22} -->
+**ローカルレイアウト表 (`{LocalLayoutTable}`)**: <!-- definition: {LocalLayoutTable} -->
 Loaderは関数の全ローカルについて、引数を先頭に含むワードオフセットとワード数を一度だけ計算する。ローカルは連続配置し、i32/f32は1ワード、i64/f64は2ワードを占有する。同一フレーム内でサイズを混在できる。
 オフセット表はローカルあたり16bitで保持する。幅は保持済みlocal typeから決定する。`local_slot_count` は全ローカルのワード数の合計である。
 Interpreterはローカルindexから事前計算済みword offsetとlocal typeを参照し、幅を型から決定する。JITコンパイラも同様に`local.get`、`local.set`、`local.tee`を操作・型別のステンシルへlowerし、trace compile時に解決したword offsetを命令へ直接書き込む。offset別のステンシルvariantやRuntime API経路は設けない。
@@ -187,18 +187,18 @@ CallFrameには呼出しごとに変わるポインタと復帰情報だけを�
 
 `br`、`br_if`、`br_table`は分岐先のstack baseまでSPを戻し、上端にある最大2結果wordを保存・復元する。LOOP分岐はloop body headへ進み、block/if分岐はmatching END直後へ進む。関数ラベルへのbranchは関数復帰を起動する。`br_if`の条件が偽ならスタック上の条件だけを消費し、分岐edgeを適用しない。`if`と`else`の遷移先もロード済みPCから決める。JIT境界では共有execution contextとWASM PCを保ち、処理済み命令を再実行しない。
 
-結果wordは対象stack baseへの復元時に保持する。`{GOTCHA-INTP-02}` <!-- definition: {GOTCHA-INTP-02} -->
+結果wordは対象stack baseへの復元時に保持する。`{StaticBranchResultPreserve}` <!-- definition: {StaticBranchResultPreserve} -->
 
 共有値領域の巻き戻しは保存位置へのSP更新で行い、要素ごとのpopを繰り返さない。`{GOTCHA-INTP-16}` <!-- definition: {GOTCHA-INTP-16} -->
 
-`if`の偽辺は静的なelseまたはend後のtargetへ移り、実行時制御フレームを生成しない。`{GOTCHA-INTP-03}` <!-- definition: {GOTCHA-INTP-03} -->
+`if`の偽辺は静的なelseまたはend後のtargetへ移り、実行時制御フレームを生成しない。`{StaticIfFalseEdge}` <!-- definition: {StaticIfFalseEdge} -->
 
-JIT終端命令も命令ごとの注釈済みbranch edgeを使う。ブロック全体の継続先で上書きしない。`{GOTCHA-INTP-06}` <!-- definition: {GOTCHA-INTP-06} -->
+JIT終端命令も命令ごとの注釈済みbranch edgeを使う。ブロック全体の継続先で上書きしない。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
 
 ControlMapキャッシュを使う参照経路では4枠の固定容量とする。PCを16、8、4、2bitずつ右シフトした値とのXORで縮約し、下位2bitを枠番号にする。各枠は元のPCを照合し、衝突時は静的表から再取得する。`{GOTCHA-INTP-19}` <!-- definition: {GOTCHA-INTP-19} -->
 
 #### 静的branch edgeによるスタック復元
-<!-- traceability: {GOTCHA-INTP-01} {GOTCHA-INTP-02} {GOTCHA-INTP-03} {GOTCHA-INTP-06} {CallFrame_Layout} -->
+<!-- traceability: {SharedOperandStack} {StaticBranchResultPreserve} {StaticIfFalseEdge} {JitTerminalBranchEdge} {CallFrame_Layout} -->
 
 ```mermaid
 flowchart TD
@@ -226,14 +226,14 @@ flowchart TD
 #### オプコードハンドラ / トレース実行（opcode_handler / exec_trace）
 <!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {EnvironmentPointer} {JIT_RegisterMapping} {CPS_3Args} -->
 
-- **4引数契約と表構造（`{GOTCHA-INTP-07}`, `{GOTCHA-INTP-08}`）**: <!-- definition: {GOTCHA-INTP-07} --> <!-- definition: {GOTCHA-INTP-08} -->
+- **4引数契約と表構造（`{CPS_3Args}`, `{CPS_3Args}`）**:
   - Interpreter ハンドラと JIT トレースはともに `ctx`, `ip*`, `sp*`, `rel*` の 4 引数を受け取る（物理レジスタは対象 ABI 正本）。
   - Tier 2 は独立した固定長の opcode ハンドラ表（Interpreter 用 CPS ハンドラのみ）と opcode 属性表を所有し、Tier 3 の JIT Runtime API 表とは分離する。
 - **CPS 継続と Runtime API**:
   - 各命令の意味論は Runtime API が担当し、`true`（通常継続）または `false`（trap、CPS 終端、yield、デバッグ停止、JIT trace 入口を `ctx.runtime_flags` へ記録済み）を返す。
   - Interpreter CPS ハンドラ（`void` 戻り値）は `[[clang::musttail]]` で次ハンドラへ末尾継続し、`false` 時は後続ハンドラを呼ばず dispatcher へ戻る。
   - JIT trace entry（`bool` 戻り値）は未接続 chain 終端時のみ `ctx.rel` へ境界メタデータ、`ctx.ip` へ `body_end_ip` を設定して `true` を返し、trap/CPS exit 時は `false` を返す。
-- **トラップ契約（`{GOTCHA-INTP-10}`）**: <!-- definition: {GOTCHA-INTP-10} --> 実行中の WASM トラップは例外を送出せず、トラップコードと終了理由を `ctx` に記録して戻る。実行器は全アクティブフレームを破棄し、同期 API は正常値と混同せず明示的にトラップを返す（検証条件: [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md#継続状態と資源境界の検証)）。
+- **トラップ契約（`{NonThrowingTrapContract}`）**: <!-- definition: {NonThrowingTrapContract} --> 実行中の WASM トラップは例外を送出せず、トラップコードと終了理由を `ctx` に記録して戻る。実行器は全アクティブフレームを破棄し、同期 API は正常値と混同せず明示的にトラップを返す（検証条件: [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md#継続状態と資源境界の検証)）。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -252,7 +252,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 ## 4. 動的モデル
 
 ### 4.1 アルゴリズム
-<!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {ADR_LoopBackedgeYield} {GOTCHA-INTP-06} {GOTCHA-INTP-15} -->
+<!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {JitTerminalBranchEdge} {RawWordLocalCopy} -->
 - **Threaded Dispatch with Continuation Passing Style**（`{ThreadedInterpreter}`）: <!-- definition: {ThreadedInterpreter} -->
   - opcode で固定長関数ポインタ表を引き、`[[clang::musttail]]` で `ctx, ip*, sp*, rel*` を次ハンドラへ渡して末尾継続する（C++ コールスタックを増やさない）。
   - 可変幅命令は注釈プールの `instruction_width` で `ip` を進め、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
@@ -266,7 +266,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - JITは演算を直接生成するか、opcodeに対応するRuntime API stencilへlowerする。Runtime API内の数値演算loweringは対象ABIに従い、ARMv8-MのFPU構成と物理ABIはTBDとする。
 - **分岐Runtime APIの処理**:
   - 深さ相対の分岐命令は、Loader注釈に記録したtarget block index、stack base word数、結果word数を読む。
-  - Runtime APIは注釈値からoperand stackを復元し、対象BasicBlockへ遷移する。実行時に制御frameを探さない（`{GOTCHA-INTP-06}`）。
+  - Runtime APIは注釈値からoperand stackを復元し、対象BasicBlockへ遷移する。実行時に制御frameを探さない（`{JitTerminalBranchEdge}`）。
 - **スタック Pruning (Label Arity対応)**:
   - `br` 命令等の実行時、ジャンプ先の復帰情報に記録された結果個数に基づき、スタック上のオペランドを残してスタック長を保存済みスタック長まで巻き戻す。
 - **JIT実行構成**:
@@ -283,7 +283,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - JIT 拡張有効時は、判定点で `current_block_index` と開始 PC を JIT 拡張の観測入口へ通知し、候補マスク外のブロックは追跡を省略する。
   - 履歴の記録・分析・コンパイル要求は Tier 3 JIT 拡張内部（yield / Runtime API / trap / 完了境界）で完結し、JIT trace/chain 実行中は記録しない。
   - Interpreter や vSoC は JIT キャッシュ・候補マスク・キューを直接参照しない。
-- **トレース境界での協調的Yield (`ADR_LoopBackedgeYield`)**:
+- **トレース境界での協調的Yield (`ADR-VSOC-01`)**:
   - インタープリタは命令ごとの精密なカウンタ評価や中断を行わない。
   - Interpreterは `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を所有する。C++ディスパッチャはその値を使って常駐JITトレースとC++ handlerを連続実行し、取得済み後方分岐数がしきい値に達した境界で状態とyield statusを返す。Tier 3 JIT拡張は同じ境界内で履歴処理を行い、RuntimeEngineは返されたstatusをvSoCへ伝える。C++ Interpreter単独とJIT拡張経路は同じInterpreter設定を使う。
   - 非対応命令、外部呼出し、トラップ、関数完了など、処理をC++内で続けられない境界では回数条件より先に制御を返す。
@@ -305,7 +305,7 @@ Interpreterは`0xFC`の後続サブオペコードを符号なしLEB128で読み
 実行経路の統合検証は、本コンポーネントのテスト仕様書と [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) を参照する。ARMv8-Mの物理ABIとメモリ保護はTBDである。
 
 ### 4.2 状態遷移図
-<!-- traceability: {JIT_RuntimeAPI} {ADR_LoopBackedgeYield} -->
+<!-- traceability: {JIT_RuntimeAPI} -->
 ```mermaid
 stateDiagram-v2
     [*] --> Ready
@@ -318,7 +318,7 @@ stateDiagram-v2
 ```
 
 ### 4.3 内部シーケンス
-<!-- traceability: {JIT_RuntimeAPI} {ADR_LoopBackedgeYield} -->
+<!-- traceability: {JIT_RuntimeAPI} -->
 #### Interpreter 実行シーケンス
 ```mermaid
 sequenceDiagram
@@ -474,7 +474,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 本コンポーネントは vSoC の内部ライブラリとして利用され、直接のIPCインターフェースは持たない。
 
 ### 5.3 関連コンポーネントとの連携
-<!-- traceability: {META_RecoveryStrategy} {GOTCHA-INTP-18} {GOTCHA-INTP-20} {GOTCHA-INTP-21} -->
+<!-- traceability: {META_RecoveryStrategy} {ExplicitResourceInjection} {GOTCHA-INTP-20} {DirectHostCallBinding} -->
 | コンポーネント | 連携内容 | 参照データ構造 |
 | :--- | :--- | :--- |
 | **WASM Loader** | WASMバイナリの索引情報（関数、命令、即値）の提供 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md#モジュールビューmodule_view) |
@@ -491,14 +491,14 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 - **方策**: 直接末尾呼び出しによる分岐削減と、ホットスポット検出による JIT 移行を組み合わせる。
 
 ### 6.2 メモリ制約と方策
-<!-- traceability: {GOTCHA-INTP-12} -->
+<!-- traceability: {UntypedWordStack} -->
 - **目標**: 構成で定めるメモリ上限内で動作する。ARMv8-Mの物理容量適合性はTBDとする。
 - **方策**: `execution_context` と関数呼出し記述子を最小化し、スタック領域を固定サイズ化する。
 
 ### 6.3 安全性制約と方策
-<!-- traceability: {META_FaultIsolation} {MemoryBoundaryCheck} {GOTCHA-INTP-10} -->
+<!-- traceability: {META_FaultIsolation} {MemoryBoundaryCheck} {NonThrowingTrapContract} -->
 - **目標**: ゲストの暴走を確実に隔離する。
-- **方策**: `sp_boundary` と `memory_size` による境界チェックを実施する。不正な引数、未初期化状態、無効なフレーム、範囲外の内部状態、ホストAPI引数、設定、所有権、実装環境の前提の違反は、回復せず `assert` で停止する（{GOTCHA-INTP-17}）。`assert` で停止した契約違反は、WASM の trap として報告しない。 <!-- definition: {GOTCHA-INTP-17} --> COOS協調境界での `interrupt-event` 保留処理により安全な割り込み処理を行う。
+- **方策**: `sp_boundary` と `memory_size` による境界チェックを実施する。不正な引数、未初期化状態、無効なフレーム、範囲外の内部状態、ホストAPI引数、設定、所有権、実装環境の前提の違反は、回復せず `assert` で停止する（{AssertTrapSeparation}）。`assert` で停止した契約違反は、WASM の trap として報告しない。 <!-- definition: {AssertTrapSeparation} --> COOS協調境界での `interrupt-event` 保留処理により安全な割り込み処理を行う。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -511,7 +511,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。分岐 edge による stack 復元および関数復帰時の結果保持を保証し、`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
-<!-- traceability: {GOTCHA-INTP-03} -->
+<!-- traceability: {StaticIfFalseEdge} -->
 Loader が確定した block index を PC と照合し、branch edge の stack base へ復元して結果 word を保持する。loop 分岐は loop body 先頭へ移り、`if` 偽辺は静的な else または end 後の target を使う。実行時制御フレームは生成しない。実命令列や値型の意味論は `experiments/lean4/` と実行可能テストで検証する。
 
 #### 7.1.3 実行境界と割り込み分離
@@ -526,7 +526,7 @@ JIT 実行中の割り込み処理開始禁止および後方分岐しきい値�
 ### 8.1 設計判断 (ADR)
 
 #### ADR-INTERP-01: LOOP後方分岐回数による協調yield
-<!-- traceability: {ADR_LoopBackedgeYield} -->
+
 
 - **ステータス**: 承認 (Approved)
 - **コンテキスト**:

@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 /**
  * Fireball static container vocabulary aligned with docs/components/tier1_core/system_containers.md
  * and docs/components/tier1_core/concepts/flat_view_concept.py:
- * - BumpArena with transactional save() / restore() rollback ({GOTCHA-LOAD-02})
+ * - BumpArena with transactional save() / restore() rollback ({LoaderRollbackOnFailure})
  * - RingBuffer fixed-capacity FIFO
- * - BitView (Bits in {1, 2, 4}, {GOTCHA-CONT-01}, non-byte-aligned slice {GOTCHA-CONT-02}, no search)
+ * - BitView (Bits in {1, 2, 4}, {PackedBitView}, non-byte-aligned slice {FlatViewNarrowing}, no search)
  * - BitSet (1-bit convenience wrapper over BitView)
- * - ReadOnlyFlatSetView / MutableFlatSetStorage (monotonic narrow/slice, O(log N) binary search, no value span {GOTCHA-CONT-03})
- * - ReadOnlyFlatMapView / MutableFlatMapStorage (monotonic narrow/slice, O(log N) binary search, {GOTCHA-CONT-04})
+ * - ReadOnlyFlatSetView / MutableFlatSetStorage (monotonic narrow/slice, O(log N) binary search, no value span {FlatSetViewIndependent})
+ * - ReadOnlyFlatMapView / MutableFlatMapStorage (monotonic narrow/slice, O(log N) binary search, {FixedCapacityStorage})
  * - ReadOnlyRadixBinaryTreeView (O(1) radix table + O(log n) bounded binary search, findInterval)
  */
 export class BumpArena {
@@ -112,7 +112,7 @@ export class RingBuffer<T> {
 export type PackedBits = 1 | 2 | 4;
 
 /**
- * Non-owning dense packed bit table (Bits strictly in {1, 2, 4}, {GOTCHA-CONT-01}).
+ * Non-owning dense packed bit table (Bits strictly in {1, 2, 4}, {PackedBitView}).
  * Index-addressed only — intentionally exposes no find/contains search methods.
  */
 export class BitView {
@@ -225,8 +225,8 @@ export function upperBoundU32(keys: Uint32Array, lo: number, hi: number, key: nu
 }
 
 /**
- * Non-owning read-only view over sorted u32 keys (no value span, {GOTCHA-CONT-03}).
- * Enforces monotonic shrink on slice() / narrow() ({GOTCHA-CONT-02}).
+ * Non-owning read-only view over sorted u32 keys (no value span, {FlatSetViewIndependent}).
+ * Enforces monotonic shrink on slice() / narrow() ({FlatViewNarrowing}).
  */
 export class ReadOnlyFlatSetView {
   private readonly keys: Uint32Array;
@@ -318,7 +318,7 @@ export class MutableFlatSetStorage {
 
 /**
  * Non-owning read-only view over sorted u32 -> V storage (system_containers.md).
- * Enforces monotonic shrink on slice() / narrow() ({GOTCHA-CONT-02}).
+ * Enforces monotonic shrink on slice() / narrow() ({FlatViewNarrowing}).
  */
 export class ReadOnlyFlatMapView<V> {
   private readonly keys: Uint32Array;

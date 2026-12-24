@@ -88,14 +88,14 @@ flowchart TD
 <!-- traceability: {JIT_LazyChaining} {JIT_RegisterMapping} {ContextPointerRegister} {EnvironmentPointer} {PositionIndependentCode} -->
 
 - **共有スタック同期**: すべての WASM 値は共有オペランドスタックへ命令ごとに確定し、別の値キャッシュを持たない（`{ExecutionContext_Layout}`）。
-- **呼出し境界（`{GOTCHA-JITC-01}`）**: <!-- definition: {GOTCHA-JITC-01} --> Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を使う。ターゲットアセンブリは対象 ABI の引数レジスタ規約に従い、ABI probe が型と構造体オフセットを照合する（ARMv8-M 物理規約は TBD）。
+- **呼出し境界（`{CPS_3Args}`）**: Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を使う。ターゲットアセンブリは対象 ABI の引数レジスタ規約に従い、ABI probe が型と構造体オフセットを照合する（ARMv8-M 物理規約は TBD）。
 - **Runtime API テーブル**: opcode から Runtime API ラッパーへの対応表と関数ポインタ表は Tier 3 JIT が所有し、trace にはテーブル添字のみを埋め込む。共通コード領域にはテーブルへの借用ポインタだけを置き、Tier 2 ハンドラ表を複製しない。
-- **スロット置換と局所分岐再配置（`{GOTCHA-JITC-05}`）**: <!-- definition: {GOTCHA-JITC-05} --> trace builder は各操作の成功 link slot を後続本体で置き換え、abort slot のみを trace 共通 abort 出口へ接続する。操作内の局所分岐は `.fb_branch_records` に基づき合成後の位置へ再配置し、各ステンシルは操作単位の `ret` やエピローグを持たない。
+- **スロット置換と局所分岐再配置（`{StencilLinkRelocation}`）**: <!-- definition: {StencilLinkRelocation} --> trace builder は各操作の成功 link slot を後続本体で置き換え、abort slot のみを trace 共通 abort 出口へ接続する。操作内の局所分岐は `.fb_branch_records` に基づき合成後の位置へ再配置し、各ステンシルは操作単位の `ret` やエピローグを持たない。
 
-#### トレース境界不変条件（`{TraceBoundaryInvariant}`, `{GOTCHA-JITC-03}`）
+#### トレース境界不変条件（`{TraceBoundaryInvariant}`, `{TraceBoundaryInvariant}`）
 <!-- traceability: {PositionIndependentCode} {JIT_RuntimeAPI} -->
 
-JIT トレースとインタープリタが共有オペランド領域上で相互運用するため、以下の不変条件（`{TraceBoundaryInvariant}`）を保持し、C++ Interpreter 復帰境界で共有状態を同期する（`{GOTCHA-JITC-03}`）。 <!-- definition: {TraceBoundaryInvariant} --> <!-- definition: {GOTCHA-JITC-03} -->
+JIT トレースとインタープリタが共有オペランド領域上で相互運用するため、以下の不変条件（`{TraceBoundaryInvariant}`）を保持し、C++ Interpreter 復帰境界で共有状態を同期する（`{TraceBoundaryInvariant}`）。 <!-- definition: {TraceBoundaryInvariant} -->
 
 1. **基本ブロック入口の共有スタック契約**: 入口 `sp` は BasicBlock 開始時の共有スタック位置を指す。コンパイラは相対 stack effect を追跡し、入口以前から存在する値を消費しても負の相対深さで拒否しない。
 2. **境界での状態同期**: chain 先の trace は現在 trace が確定した共有状態を引き継ぐ。Interpreter へ戻る境界では `execution_context` と共有オペランドスタックを同期する。
@@ -194,7 +194,7 @@ sequenceDiagram
 ## 5. インターフェース定義
 
 ### 5.1 公開API
-<!-- traceability: {TraceBoundaryInvariant} {PositionIndependentCode} {ExecutionContext_Layout} {GOTCHA-JITC-03} {JIT_MultiBuffer_Cache} -->
+<!-- traceability: {TraceBoundaryInvariant} {PositionIndependentCode} {ExecutionContext_Layout} {JIT_MultiBuffer_Cache} -->
 
 本コンポーネントの公開境界は、Tier 3 JIT 拡張から C++ コンパイラ入口へ渡す WASM コード範囲と出力領域である。ABI は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。
 
@@ -227,7 +227,7 @@ sequenceDiagram
 
 - **位置独立コード (PIC)**: プロセス絶対アドレスを命令列へ埋め込まず、任意のキャッシュバンクで再配置不要とする。
 - **キャッシュ容量検査**: 生成時にキャッシュ溢れを検査し、溢れた場合は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) のローテーションで領域を回収する。
-- **メモリ境界検査 (`{GOTCHA-JITC-04}`)**: <!-- definition: {GOTCHA-JITC-04} --> ゲストメモリアクセス命令は load/store 前にアクセス幅を含めて境界を検査し、範囲外は WASM trap へ変換する。アドレスのラップアラウンド継続は禁止し、拒否時はメモリと演算対象を変更しない。
+- **メモリ境界検査 (`{MemoryBoundaryCheck}`)**: ゲストメモリアクセス命令は load/store 前にアクセス幅を含めて境界を検査し、範囲外は WASM trap へ変換する。アドレスのラップアラウンド継続は禁止し、拒否時はメモリと演算対象を変更しない。
 - **コード領域保護**: パッチ区間外の書込みを API 契約で拒否する。対象ターゲット（ARMv8-M）の物理保護機構（MPU / W^X 等）は TBD とする。
 
 ## 7. 形式検証・テスト仕様との対応
@@ -261,6 +261,6 @@ sequenceDiagram
 ### 8.1 境界値返却とオフセット表現
 <!-- traceability: {JIT_LazyChaining} -->
 
-- **Trace 境界の値返却 (`{GOTCHA-JITC-07}`)**: <!-- definition: {GOTCHA-JITC-07} --> WASM 値は共有オペランドスタックに残し、trace entry の `bool` 戻り値は完了種別の通知にのみ用いる。`true` 時は終端 dispatcher が境界メタデータと `body_end_ip` を設定し、`false` 時は `execution_context` の trap/CPS exit 状態に従って Interpreter dispatcher が処理する。
+- **Trace 境界の値返却 (`{TraceExitBoolContract}`)**: <!-- definition: {TraceExitBoolContract} --> WASM 値は共有オペランドスタックに残し、trace entry の `bool` 戻り値は完了種別の通知にのみ用いる。`true` 時は終端 dispatcher が境界メタデータと `body_end_ip` を設定し、`false` 時は `execution_context` の trap/CPS exit 状態に従って Interpreter dispatcher が処理する。
 - **バイト単位オフセット管理**: 生成コードは可変長であるため、キャッシュ内位置は一定アラインメントのシフト圧縮ではなくバイト単位オフセットで保持する（64KB 超の拡張や ARMv8-M の配置方式は TBD）。
 - **重複要求の抑止**: 同一 PC のコンパイル要求は固定キューへ二重登録しない。キュー管理・置換・回復方策は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) に従う。

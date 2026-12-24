@@ -2,11 +2,11 @@
 docs/components/tier1_core/concepts/scheduler_concept.py
 Reference Concept Implementation: COOS Round-Robin Scheduler
 Implementation Invariants & Gotchas:
-- Pure FIFO round-robin dispatch without priority (ADR_CoosPureRoundRobin).
+- Pure FIFO round-robin dispatch without priority (ADR-SCHED-03).
 - Fixed task-capacity bound (FB_CONF_MAX_TASKS = 16) at the behavioral-model level.
-- GOTCHA-SCHED-01: READY tasks are dispatched in FIFO order when running tasks yield;
+- {MainLoopReturnGuarantee}: READY tasks are dispatched in FIFO order when running tasks yield;
   non-yielding tasks can prevent further dispatch, so fairness and response time are not guaranteed.
-- ADR_InterruptRescheduleGeneration: an accepted interrupt advances one generation;
+- ADR-SCHED-02: an accepted interrupt advances one generation;
   each task in the fixed target snapshot observes it once before normal dispatch resumes.
 """
 

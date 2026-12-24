@@ -7,7 +7,7 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {DirectBytecodeExecution} {GOTCHA-INTP-05} {ROMParsing} -->
+<!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} {ROMParsing} -->
 
 本書は、Tier 2 Loader がロード時に基本ブロック内の演算式から構築し、Tier 2 Interpreter および上位実行系プラグインが共通で参照する **インライン RPN 式注釈** の要素符号、評価規則、終端規則、および安全契約の単一正本である。
 
@@ -48,7 +48,7 @@ flowchart TD
 ```
 
 ### 3.3 RPN 式要素符号と特化形
-<!-- traceability: {DirectBytecodeExecution} {GOTCHA-INTP-05} -->
+<!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} -->
 
 #### RPN 式要素符号（6bit `0x00..0x3F`）
 
@@ -186,14 +186,14 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - 実行時の評価状態は固定作業領域を再利用し、式評価ごとの動的メモリ確保を行わない。
 
 ### 6.3 安全性・決定性制約と方策
-<!-- traceability: {GOTCHA-INTP-05} -->
+<!-- traceability: {StaticControlAnnotation} -->
 - trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`）発生時は、式の先頭からのバイト差分 `ip_delta`（`u8`）で元 PC を復元し、終端 `local.set` / `local.tee` や後続命令の副作用を抑止する。
 - 1 式の要素数上限（64）・覆う命令長上限（254）・元バイトコード長上限（255 バイト）および `maxValueStack` 上限で分割し、スタック超過や既存要素破壊を防ぐ。
 
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の主張と定理
-<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {GOTCHA-INTP-05} -->
+<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
 - **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子のプログラム順遅延評価、18 種の特化形、汎用数値命令（`0x36`）、飽和変換（`0x37`）、2 語ローカル/定数（`0x38..0x3E`）、`END_TEE`（`0x3F`）、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の `div`/`rem`/`trunc` トラップ発生時は式先頭からのバイト差分 `ip_delta` により元の WASM PC を一意に特定でき、後続命令や終端 `local.set`/`local.tee` を実行しないこと。
 - **プレフィックス非干渉**: 式より下に存在する VM 値スタック要素が式の評価前後で不変であること。

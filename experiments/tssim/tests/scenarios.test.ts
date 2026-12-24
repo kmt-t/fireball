@@ -65,9 +65,9 @@ test("Scenario: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_ex
   assert.ok(now.ok && now.value > 0n);
 });
 
-test("Scenario: Debugger RSP enforces GOTCHA-DBG-02/03/04 via injected stream sink", () => {
+test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPChecksumVerify}/{RspFragmentAssembly} via injected stream sink", () => {
   const sys = createSystem({ mode: "debug" });
-  // GOTCHA-DBG-02: debug composition statically excludes JIT plugin
+  // {DebuggerInterpreterComposition}: debug composition statically excludes JIT plugin
   assert.equal(sys.jit, null);
   assert.ok(sys.debugger !== null && sys.debuggerStream !== null);
 
@@ -89,13 +89,13 @@ test("Scenario: Debugger RSP enforces GOTCHA-DBG-02/03/04 via injected stream si
   const dbg = sys.debugger!;
   const stream = sys.debuggerStream!;
 
-  // GOTCHA-DBG-03: bad checksum returns '-' (NAK) and does not execute
+  // {RSPChecksumVerify}: bad checksum returns '-' (NAK) and does not execute
   stream.pushInput("$?#00");
   assert.equal(dbg.poll(), true);
   assert.equal(stream.getOutput(), "-");
   stream.clearOutput();
 
-  // GOTCHA-DBG-04: fragmented frame assembly across multiple recv chunks
+  // {RspFragmentAssembly}: fragmented frame assembly across multiple recv chunks
   const query = formatRspPacket("qSupported");
   stream.pushInput(query.slice(0, 4));
   assert.equal(dbg.poll(), false);

@@ -39,7 +39,7 @@ Storage は実体を単独で所有し、生成時および変更時にキー順
 
 `BitView`、`ReadOnlyBitStorage`、`MutableBitStorage`、`RingBuffer`、`StaticVector` はこの検索コンテナ行列の対象外であり、密な状態表または順序付き逐次コンテナとして独立に定義する。
 
-**固定長配列と有効エントリカウント規約 ({GOTCHA-CONT-04})**: <!-- definition: {GOTCHA-CONT-04} -->
+**固定長配列と有効エントリカウント規約 ({FixedCapacityStorage})**: <!-- definition: {FixedCapacityStorage} -->
 - **固定長事前確保バッファ**: `mutable_*_storage` は、動的リサイズ（`std::vector` 等のヒープ再確保）を完全に禁止する。インスタンス化時に `Capacity` サイズの固定長内部バッファを一括して事前確保する。
 - **有効エントリカウンタ (`count`)**: バッファ内に格納されている有効なエントリ数を整数値で追跡する（`0 ≤ count ≤ Capacity`）。
 - **容量上限到達時の動作**: 未登録キーの `insert` 呼び出し時、`count ≥ Capacity` であればメモリ再確保を行わず即座に `false` を返却する。既存キーの更新は `count` を増加させずインプレースで上書きし `true` を返却する。
@@ -111,7 +111,7 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 <!-- traceability: {META_BinarySearch} {META_ZeroCostAbstraction} -->
 ソート済みキー列のみに対する非所有ビュー。値列を持たない。
 
-**型分離の設計理由と不変条件 (`GOTCHA-CONT-03`)**: {GOTCHA-CONT-03} <!-- definition: {GOTCHA-CONT-03} -->
+**型分離の設計理由と不変条件 (`{FlatSetViewIndependent}`)**: {FlatSetViewIndependent} <!-- definition: {FlatSetViewIndependent} -->
 `flat_set_view` を `flat_map_view` のダミー値付き特殊形として実装せず独立した型としているのは、不要な値列ポインタの保持によるメモリおよびレジスタ浪費を完全に防ぐためである。キー配列のポインタと長さ（計2ワード）のみで構成する。物理引数レジスタへの割当は対象ABIに従い、ARMv8-MではTBDとする。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
@@ -146,7 +146,7 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 | 4 | 2 | vMMIO PTE の権限ニブル |
 
 **設計上の制約**:
-- `Bits` は 1、2、4 のいずれかに限る (`GOTCHA-CONT-01`)。8 の約数だけを許すため、1 要素は最大 1 バイトに収まる。読み出しは単一のロードとシフト・マスクで完結し、バイトを跨ぐ結合処理は不要である。**設計理由と不変条件**: 3bit や 5bit などを許すと、1 要素が複数バイトに跨がる。アライメント問題が生じ、1 要素の読み出しに複数回のメモリアクセスと複雑なビット合成が必要になる。これによりロード性能が低下し、アトミック性も損なわれる。8 の約数に制限すると、要素アクセスは「単一バイトロード＋ビットシフト＋マスク」の定数時間 $O(1)$ 命令列で完結する。この制約は `static_assert` で強制する。8 ビット以上の密な表には本型を用いず、`std::span<T>` を使う。 `{META_CompileTimeValidation}` {GOTCHA-CONT-01} <!-- definition: {GOTCHA-CONT-01} -->
+- `Bits` は 1、2、4 のいずれかに限る (`{PackedBitView}`)。8 の約数だけを許すため、1 要素は最大 1 バイトに収まる。読み出しは単一のロードとシフト・マスクで完結し、バイトを跨ぐ結合処理は不要である。**設計理由と不変条件**: 3bit や 5bit などを許すと、1 要素が複数バイトに跨がる。アライメント問題が生じ、1 要素の読み出しに複数回のメモリアクセスと複雑なビット合成が必要になる。これによりロード性能が低下し、アトミック性も損なわれる。8 の約数に制限すると、要素アクセスは「単一バイトロード＋ビットシフト＋マスク」の定数時間 $O(1)$ 命令列で完結する。この制約は `static_assert` で強制する。8 ビット以上の密な表には本型を用いず、`std::span<T>` を使う。 `{META_CompileTimeValidation}` {PackedBitView}
 - `slice()` の開始添字にバイト境界の制約を課さない。ビット原点フィールドが端数を吸収する。
 - 読み出しは `(byte >> shift) & mask` に展開される。`Bits` がコンパイル時定数であるため `shift` と `mask` は即値となり、実行時の除算・剰余は発生しない。
 - 書き込みは同一バイト内の読み出し・マスク・書き戻しで完結し、隣接要素のビットを破壊しない。
@@ -316,7 +316,7 @@ sequenceDiagram
 | 事前条件 | 開始が終了以下であり、両者が現在の区間内にあること（デバッグビルドでアサート） |
 | 補足 | `bit_view` では開始添字にバイト境界の制約を課さない。ビット原点が端数を吸収する |
 | エラー時の挙動 | 区間外指定はプログラミングエラーとして扱い、リリースビルドでは未定義動作を避けるため現在の区間へクランプする |
-| 単調縮小不変条件 | **設計理由と不変条件 (`GOTCHA-CONT-02`)**: ビューのスライスおよびナローイングは親ビューの区間（`[self.first, self.last]`）を単調縮小（縮小または同等）させることのみを許可し、親の境界外（`first < self.first` または `last > self.last`）を指定した拡張は例外またはアサーション違反により厳格に遮断される。ビューが親スパンの境界を超えて拡張できると、外部メモリ領域への不正アクセス（バッファオーバーラン）を引き起こすため、ビューの縮小性を静的不変条件として強制する。 {GOTCHA-CONT-02} <!-- definition: {GOTCHA-CONT-02} --> |
+| 単調縮小不変条件 | **設計理由と不変条件 (`{FlatViewNarrowing}`)**: ビューのスライスおよびナローイングは親ビューの区間（`[self.first, self.last]`）を単調縮小（縮小または同等）させることのみを許可し、親の境界外（`first < self.first` または `last > self.last`）を指定した拡張は例外またはアサーション違反により厳格に遮断される。ビューが親スパンの境界を超えて拡張できると、外部メモリ領域への不正アクセス（バッファオーバーラン）を引き起こすため、ビューの縮小性を静的不変条件として強制する。 {FlatViewNarrowing} |
 
 #### 区間内探索（find）
 <!-- traceability: {META_BinarySearch} {LowLatencyLookup} -->
@@ -388,10 +388,10 @@ sequenceDiagram
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-<!-- traceability: {GOTCHA-CONT-01} {GOTCHA-CONT-02} {FlatViewNarrowing} {PackedBitView} -->
+<!-- traceability: {PackedBitView} {FlatViewNarrowing} -->
 
-- **疎ビューの単調縮小性（`GOTCHA-CONT-02`）**: `narrow` と `slice` が親区間を超えて拡張せず、二分探索範囲の整合性を保つこと。
-- **ビット詰め境界の近傍非破壊（`GOTCHA-CONT-01`）**: 8 の約数幅（1/2/4 bit）に限定した `bit_view::put` が 1 バイト内で完結し隣接要素を破壊しないこと。
+- **疎ビューの単調縮小性（`{FlatViewNarrowing}`）**: `narrow` と `slice` が親区間を超えて拡張せず、二分探索範囲の整合性を保つこと。
+- **ビット詰め境界の近傍非破壊（`{PackedBitView}`）**: 8 の約数幅（1/2/4 bit）に限定した `bit_view::put` が 1 バイト内で完結し隣接要素を破壊しないこと。
 - **可変ストレージの順序・容量保護**: `mutable_flat_map_storage` の昇順維持、容量超過時の安全拒否、および本番 C++23 実装前の構造不変条件を保証すること。
 
 ### 7.2 検証モデルと反証可能性

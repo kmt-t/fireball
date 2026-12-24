@@ -53,7 +53,7 @@ flowchart TD
 
 #### 4.1.3 ページ単位権限分離仕様（Page-Granular Permission Isolation）
 <!-- traceability: {META_FaultIsolation} -->
-物理RAMの割当方法はプラットフォーム依存でTBDとする。FC=14仮想アドレス予約は物理バック領域の割当から独立する。`FB_PAGE_SIZE`はFC=14の仮想予約スロット幅であり、物理割当の粒度・最小量ではない。共有メモリの物理使用量は`FB_CONF_SHM_SIZE`の予算内で、要求されたサイズだけを確保する。 {PageGranularPermissionIsolation} <!-- definition: {PageGranularPermissionIsolation} --> {GOTCHA-MEM-01} <!-- definition: {GOTCHA-MEM-01} -->
+物理RAMの割当方法はプラットフォーム依存でTBDとする。FC=14仮想アドレス予約は物理バック領域の割当から独立する。`FB_PAGE_SIZE`はFC=14の仮想予約スロット幅であり、物理割当の粒度・最小量ではない。共有メモリの物理使用量は`FB_CONF_SHM_SIZE`の予算内で、要求されたサイズだけを確保する。 {PageGranularPermissionIsolation} <!-- definition: {PageGranularPermissionIsolation} --> {PageGranularPermissionIsolation}
 
 1. **独立した仮想予約**: `allocate_shared(size)`はcurrent taskを所有者として認証し、1〜`FB_CONF_SHM_SIZE`バイトを受け付ける。ブロックごとに`FB_PAGE_SIZE`の仮想スロットを予約するが、この予約は物理メモリ使用量へ加算しない。同じタスクのブロックも異なる仮想スロットを使う。
 2. **物理バック領域の計上**: 物理プールから消費するのは要求された`size`バイトだけであり、全ブロックの合計を`FB_CONF_SHM_SIZE`以下に保つ。物理基点は`FB_PAGE_SIZE`境界に揃える必要はなく、空き領域へ再利用可能に配置する。
@@ -75,10 +75,10 @@ flowchart TD
 | 8 | 読出 | - | 読出可能 | 正常アクセス（本コンポーネントの関与なし） |
 | 9 | 自動解放 | - | **解放** | 仮想予約を解放し、要求サイズ分の物理バック領域をプールへ返却してアンマップ通知を発火 |
 
-- **非所有タスク操作の完全遮断 (`GOTCHA-MEM-02`)**: {GOTCHA-MEM-02} <!-- definition: {GOTCHA-MEM-02} --> `SharedBlock` APIはハンドルの所有者・現行タスク・ページ所有者・所有権世代を照合し、非所有者または移譲後の古いハンドルを拒絶する。共有バック領域を直接返すAPIや、全ブロックの複製を暗黙に作るAPIは設けない。読み書きは操作ごとに所有権を検査する。ゲストのFC=14アクセスではマップ済みページの所有者不一致を`OWNER_MISMATCH`、未登録・Revoke済みページを`UNREGISTERED_PAGE`で拒絶する。具体的なvMMIO契約は `runtime_vmmio.md` を正本とする。
-- **送信中ブロックの保護状態 {GOTCHA-MEM-03}**: 送信開始（`release()`）から受信完了（`claim()`）まで、送信元タスクの旧アドレスアクセスを遮断する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
+- **非所有タスク操作の完全遮断 (`{NonOwnerAccessBlock}`)**: {NonOwnerAccessBlock} <!-- definition: {NonOwnerAccessBlock} --> `SharedBlock` APIはハンドルの所有者・現行タスク・ページ所有者・所有権世代を照合し、非所有者または移譲後の古いハンドルを拒絶する。共有バック領域を直接返すAPIや、全ブロックの複製を暗黙に作るAPIは設けない。読み書きは操作ごとに所有権を検査する。ゲストのFC=14アクセスではマップ済みページの所有者不一致を`OWNER_MISMATCH`、未登録・Revoke済みページを`UNREGISTERED_PAGE`で拒絶する。具体的なvMMIO契約は `runtime_vmmio.md` を正本とする。
+- **送信中ブロックの保護状態 {OwnershipRevokeBoundary}**: 送信開始（`release()`）から受信完了（`claim()`）まで、送信元タスクの旧アドレスアクセスを遮断する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
 
-この境界により、TOCTOU競合と不正アクセスを構造的に排除する。遮断の具体的な実装（PTEアンマップ・TLB即時フラッシュ）は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。 <!-- definition: {GOTCHA-MEM-03} -->
+この境界により、TOCTOU競合と不正アクセスを構造的に排除する。遮断の具体的な実装（PTEアンマップ・TLB即時フラッシュ）は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。 <!-- definition: {OwnershipRevokeBoundary} -->
 - **障害時回復**: Rendezvous中に通信が中断された場合、`rollback_transfer(original_sender_id, shm_id)` により送信元タスクへ所有権を復元し、リソースのダングリングを防止する。物理的なマッピング復元手順は `runtime_vmmio.md` を正本とする。
 
 ## 5. インターフェース定義
@@ -132,9 +132,9 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `GOTCHA-MEM-01`）。分離所有権不変条件は Lean 4 で証明する。
-- **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `GOTCHA-MEM-02`）。
-- **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`GOTCHA-MEM-02`）。
+- **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `{PageGranularPermissionIsolation}`）。分離所有権不変条件は Lean 4 で証明する。
+- **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `{NonOwnerAccessBlock}`）。
+- **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`{NonOwnerAccessBlock}`）。
 - **転送の完了性**: 共有メモリ層は相手タスクの到達を保証しない。`s_in_flight`から無期限に待機する経路が存在するため、転送完了は受信側到達・回復処理を環境条件とする上位契約で検証する。
 - **抽象W^X不変条件**: 書込可能状態と実行可能状態を同時に許可しない抽象状態遷移と3面バンク回転の契約は `jit_compiler` と `jit_runtime` を参照する。ARMv8-Mの物理保護方式と実機受け入れ条件はTBDである。
 
@@ -151,14 +151,15 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 
 ### 8.1 設計判断 (ADR)
 
-このコンポーネントはページ権限分離ADRに従う。公開API設計に関する `ADR_SharedBlockRaii` / `ADR_MemoryManagerMinimalSurface` は契約側 [`system_memory.md`](docs/components/tier1_interface/system_memory.md) を正本とする。
+このコンポーネントはページ権限分離ADRに従う。公開API設計に関する `ADR-MEM-02` / `ADR-MEM-03` は契約側 [`system_memory.md`](docs/components/tier1_interface/system_memory.md) を正本とする。
 
-- **決定事項**: (2026-09-02)
+#### ADR-RMEM-01: ページ単位の権限分離 (2026-09-02)
+
   - **背景**: FC=14の仮想予約は4KBスロットで管理する。1スロット内に複数所有者のブロックを混在させると、ソフトウェア上の所有権分離が破綻する。ハードウェアのマッピング粒度と権限制御方式はプラットフォーム依存でTBDとする。
   - **選択肢と評価**:
     - 案1: 単一ページ内に複数タスクのスロットを混在させ、ソフトウェアで領域ごとの境界と所有者を管理する。ページ索引だけで所有者を確定できず、追加の区間情報と検査が必要になる。
     - 案2: ブロックごとに独立した4KB仮想予約スロットを割り当て、物理バック領域は要求サイズ分だけ確保する。仮想スロットのPTEと実サイズ境界によりタスク間隔離を担保する。
-  - **結論**: 案2を採用する。 {ADR_PageGranularPermissionIsolation} <!-- definition: {ADR_PageGranularPermissionIsolation} -->
+  - **結論**: 案2を採用する。
   - **理由**: `{META_FaultIsolation}`に従い、仮想スロットの所有者と実サイズ境界を一意に判定するため。現行参照構成のソフトウェアPTEは`owner_id`を保持し、現在タスクIDを照合する。所有権変更・Revokeでは登録と対応するvMMIOキャッシュを無効化し、未登録ページとして遮断する。物理PTEやハードウェアTLBによる隔離はこの決定から保証せず、ARMv8-Mの保護方式はTBDとする。
 
 ### 8.2 参考実装リスト

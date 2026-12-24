@@ -60,17 +60,17 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-26 | チェックサム不一致パケットの破棄 | デバッグセッション接続中 | 不正なチェックサム付き`M`パケットと正しい`?`を順に送る | 不正パケットへ`-`を返し、メモリを変更せず、後続の正しいパケットを処理する | `{RSPChecksumVerify}`, `gdb_rsp_protocol.md` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {DebuggerInterpreterComposition} {RSPChecksumVerify} {WasmCodeSectionPC} {GOTCHA-DBG-04} {GOTCHA-DBG-01} {GOTCHA-DBG-02} {GOTCHA-DBG-03} -->
+<!-- traceability: {DebuggerInterpreterComposition} {RSPChecksumVerify} {WasmCodeSectionPC} {RspFragmentAssembly} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-DBG-01 | デバッガとInterpreter実行拡張の同時接続拒否 | JITネイティブ実行拡張を接続したNativeInterpreter | native dispatch前にDebuggerをattachする | attach時に`assert`し、DebuggerとJIT拡張を同じInterpreterへ接続しない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
-| GOTCHA-DBG-02 | アタッチ中のインタープリタ専用実行 | `Interpreter + Debugger` 構成 | デバッガをアタッチして実行する | アタッチ中もインタープリタだけが実行され、JIT実行器およびデバッグ専用ハンドラテーブルへの切替は発生しない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
-| GOTCHA-DBG-03 | GDB RSP チェックサム照合と再送制御（通信化け耐性） | GDB リモートセッション接続中 | チェックサムが不一致の破損パケットを送信 | サーバーはパケットを破棄し、NAK（`-`）を返信してクライアントに再送を要求する。 | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、[`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md) |
-| GOTCHA-DBG-04 | RSP応答の部分送信と複数yield跨ぎ | COOS上のGDBServerへ長い応答を要求し、送信可能量を制限する | 複数回の協調実行と`recv`でACKおよび応答フレームを受信する | ACKに続いて完全な`$...#xx`フレームが届き、応答の欠落・重複・順序変更がない。1回のyield/recvでの完了を前提にしない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
+| {DebuggerInterpreterComposition} | デバッガとInterpreter実行拡張の同時接続拒否 | JITネイティブ実行拡張を接続したNativeInterpreter | native dispatch前にDebuggerをattachする | attach時に`assert`し、DebuggerとJIT拡張を同じInterpreterへ接続しない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
+| {DebuggerInterpreterComposition} | アタッチ中のインタープリタ専用実行 | `Interpreter + Debugger` 構成 | デバッガをアタッチして実行する | アタッチ中もインタープリタだけが実行され、JIT実行器およびデバッグ専用ハンドラテーブルへの切替は発生しない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
+| {RSPChecksumVerify} | GDB RSP チェックサム照合と再送制御（通信化け耐性） | GDB リモートセッション接続中 | チェックサムが不一致の破損パケットを送信 | サーバーはパケットを破棄し、NAK（`-`）を返信してクライアントに再送を要求する。 | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、[`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md) |
+| {RspFragmentAssembly} | RSP応答の部分送信と複数yield跨ぎ | COOS上のGDBServerへ長い応答を要求し、送信可能量を制限する | 複数回の協調実行と`recv`でACKおよび応答フレームを受信する | ACKに続いて完全な`$...#xx`フレームが届き、応答の欠落・重複・順序変更がない。1回のyield/recvでの完了を前提にしない | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
 
 ## 3. テスト検証実績と網羅状況
-<!-- traceability: {GOTCHA-DBG-01} -->
+<!-- traceability: {DebuggerInterpreterComposition} -->
 
 パケット解析、仮想レジスタ、メモリの読書き、固定容量ブレークポイント、チェックサム拒否、注入Sink、実TCP接続を検査する。
 TEST-DBG-14..TEST-DBG-15は実DebuggerManagerの記録・値照合を検査する。
@@ -107,7 +107,7 @@ QAブロックドライバはローダメタデータ取得と既存のブロッ
 | `TEST-DBG-10, TEST-DBG-11` | `PC(unreachable)`でs/cが停止し、global更新とW00を発生させない |
 | `TEST-DBG-12` | 通常native入口は160byteのABI領域を使い、debug hookを有効化せず、構成時weaveを呼ばない |
 | `TEST-DBG-12, TEST-DBG-13` | 2002命令のcが既存native stepの1回で完了する |
-| GOTCHA-DBG-01 | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、JITとDebuggerの同時構成を生成前に拒否する |
+| {DebuggerInterpreterComposition} | [`debugger.md`](docs/components/tier3_plugins/debugger.md)、JITとDebuggerの同時構成を生成前に拒否する |
 | `TEST-DBG-12, TEST-DBG-13` | 通常構成と2つのデバッグ構成の状態・ブレークポイントを相互に変更しない |
 | TEST-DBG-20..TEST-DBG-24 | 実TCPのsでlocal.getだけを実行し、同じ状態から結果498とW00を得る |
 

@@ -22,7 +22,7 @@ inductive ValType where
   | i32 | i64 | f32 | f64
 deriving DecidableEq, Repr
 
-/-- Word width in 32-bit slots (`{GOTCHA-INTP-22}`). -/
+/-- Word width in 32-bit slots (`{LocalLayoutTable}`). -/
 def valTypeWords : ValType → Nat
   | .i32 | .f32 => 1
   | .i64 | .f64 => 2

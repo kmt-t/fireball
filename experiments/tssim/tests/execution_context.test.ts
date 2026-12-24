@@ -49,7 +49,7 @@ test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserv
   const loaded = sys.vsoc.load(mod);
   assert.ok(loaded.ok);
   const fn = loaded.value.functions[0]!;
-  // {GOTCHA-INTP-22}: i32=1w, i64=2w, f64=2w, i32=1w -> offsets [0, 1, 3, 5], total 6 words
+  // {LocalLayoutTable}: i32=1w, i64=2w, f64=2w, i32=1w -> offsets [0, 1, 3, 5], total 6 words
   assert.deepEqual([...fn.localOffsets], [0, 1, 3, 5]);
   assert.equal(fn.localSlotCount, 6);
 

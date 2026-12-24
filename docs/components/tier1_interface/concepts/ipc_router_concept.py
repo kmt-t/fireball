@@ -2,9 +2,9 @@
 docs/components/tier1_interface/concepts/ipc_router_concept.py
 Reference Concept Implementation: IPC Router & Zero-Copy Ownership Handoff
 Implementation Invariants & Gotchas:
-- GOTCHA-IPCR-01: Duplicate send on an already-waiting CSP channel triggers an assertion
+- {SingleWaiterChannel}: Duplicate send on an already-waiting CSP channel triggers an assertion
   error, stopping illegal concurrent access (no queue exists in pure CSP).
-- GOTCHA-IPCR-02: Preflight validation failure preserves sender ownership; permissions
+- {PreflightOwnershipPreserve}: Preflight validation failure preserves sender ownership; permissions
 and destination must be fully verified before revoking resource ownership.
 """
 
@@ -116,7 +116,7 @@ class IPCMessage:
 
 class Channel:
     """
-    Bufferless synchronous CSP rendezvous ({ADR_RendezvousChannel}): a
+    Bufferless synchronous CSP rendezvous ({CSPCommunication}): a
     single in-flight slot, never a bounded queue -- so there is no "queue
     full" state to roll back from. A real cooperative scheduler additionally
     suspends the caller here until the counterpart arrives; this concept

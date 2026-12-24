@@ -8,6 +8,7 @@
 `recovery-strategy-category`（ignore/retry/restart/panic）、低レベルトラップインターフェース（`fireball-call`）、vIRQ/vDMA専用ホストコール、コンソール生バイト出力経路に関する契約を検証する。個別デバイスのIPCコマンドID実装（GPIO/タイマー/バス等）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) / [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) の責務とする。
 
 ## 2. テストケース一覧
+<!-- traceability: {WIT_Interface_Purpose} -->
 
 ### リカバリー戦略
 <!-- traceability: {META_RecoveryStrategy} {Errorcode_To_Strategy} {META_ConfigurableSystem} -->

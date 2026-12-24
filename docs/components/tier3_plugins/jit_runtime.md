@@ -109,11 +109,11 @@ flowchart TD
 2. **観測と昇格**: `FB_NATIVE_JIT_NO_TRACE_OBSERVED` のブロックだけ観測入口を呼び、通常命令を含むブロックの履歴を記録する。実行頻度が閾値に達したカードは `HOT` として待ち列へ積み、コンパイル・挿入成功で `COMPILED` へ遷移する（失敗時は Trackable Mask を解除、eviction/flush 時は `UNEXECUTED` へ戻す）。
 3. **二重コンパイル抑止（`{GOTCHA-JITR-01}`）**: <!-- definition: {GOTCHA-JITR-01} --> 待ち列処理時にカードが既に `COMPILED` なら再コンパイルせずスキップする。
 4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> Active 満杯時は Oldest を退役させる。退役前に逆引き表で被チェイン元のリンクを解除し、全ブロックの `jit_cache_reference` を更新・無効化して誤参照を防ぐ。
-5. **Oldest のその場実行（`{GOTCHA-JITR-02}`）**: <!-- definition: {GOTCHA-JITR-02} --> Oldest の常駐 trace はコピーや再配置をせずそのまま実行する。Warm からの既存 chain は維持し、Oldest への新規 chain 登録は禁止する。
+5. **Oldest のその場実行（`{JIT_OldestExecuteOnly}`）**: Oldest の常駐 trace はコピーや再配置をせずそのまま実行する。Warm からの既存 chain は維持し、Oldest への新規 chain 登録は禁止する。
 6. **エイジングスイープ（`{JIT_CardAgingSweep}`）**: <!-- definition: {JIT_CardAgingSweep} --> ローテーション 1 回につき 1 ステップ実行し、Card Update Bitmap のカーソルから最大 `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` バイト（非ゼロ処理上限 `FB_CONF_JIT_AGING_STEP_UNITS`）を走査して、`EXECUTED` カードだけを `UNEXECUTED` へ減衰させる（`HOT` / `COMPILED` は不変）。
 
 #### エイジングスイープ手順（手順アクティビティ図）
-<!-- traceability: {JIT_CardAgingSweep} {TrackableBlockMask} {GOTCHA-JITR-09} -->
+<!-- traceability: {JIT_CardAgingSweep} {TrackableBlockMask} {AgingExecutedCardsOnly} -->
 
 ```mermaid
 flowchart TD
@@ -149,7 +149,7 @@ flowchart TD
 ```
 
 #### 3面世代交代ローテーションと被チェイン局所アンリンク（責務シーケンス図）
-<!-- traceability: {GOTCHA-JITR-02} {GOTCHA-JITR-03} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} {JIT_CardAgingSweep} -->
+<!-- traceability: {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} {JIT_CardAgingSweep} -->
 
 ```mermaid
 sequenceDiagram
@@ -175,7 +175,7 @@ sequenceDiagram
 ```
 
 ### 4.2 状態遷移図
-<!-- traceability: {GOTCHA-JITR-09} -->
+<!-- traceability: {AgingExecutedCardsOnly} -->
 ```mermaid
 stateDiagram-v2
     [*] --> UNEXECUTED
@@ -187,12 +187,12 @@ stateDiagram-v2
 ```
 
 ### 4.3 トレース実行時の境界整合と復帰
-<!-- traceability: {JIT_RuntimeAPI} {DirectBytecodeExecution} {GOTCHA-JITR-02} -->
+<!-- traceability: {JIT_RuntimeAPI} {DirectBytecodeExecution} {JIT_OldestExecuteOnly} -->
 
-- **分岐と後方辺の扱い（`{GOTCHA-JITR-06}`）**: <!-- definition: {GOTCHA-JITR-06} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に CPS exit する。復帰後に実行済み命令を再実行しない。
+- **分岐と後方辺の扱い（`{TraceTwoExitBranchChain}`）**: <!-- definition: {TraceTwoExitBranchChain} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に CPS exit する。復帰後に実行済み命令を再実行しない。
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
-- **関数復帰（`{GOTCHA-JITR-08}`）**: <!-- definition: {GOTCHA-JITR-08} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
-- **エイジング分離（`{GOTCHA-JITR-09}`）**: <!-- definition: {GOTCHA-JITR-09} --> エイジングは `EXECUTED` カードのみを対象とし、`HOT` と `COMPILED` は変更しない。
+- **関数復帰（`{JitReturnViaRuntimeApi}`）**: <!-- definition: {JitReturnViaRuntimeApi} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
+- **エイジング分離（`{AgingExecutedCardsOnly}`）**: <!-- definition: {AgingExecutedCardsOnly} --> エイジングは `EXECUTED` カードのみを対象とし、`HOT` と `COMPILED` は変更しない。
 - **スタック入口契約**: 関数入口で Loader が記録した最大オペランド高を検査し、関数途中の trace 入口では再検査しない（`experiments/lean4/` および実行テストで検証）。
 
 ```mermaid
@@ -234,7 +234,7 @@ flowchart TD
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-<!-- traceability: {GOTCHA-JITR-09} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
+<!-- traceability: {AgingExecutedCardsOnly} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。記述子スロットを溢れさせず、索引参照時は後続 PC を厳密照合すること（`descriptor_slots_never_overflow`, `indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制とエイジング安全**: 抽象 W^X 不変性、空キャッシュ復帰、ダングリングチェイン不在、失敗ブロックの再試行除外、追い出し後の再コンパイル可能性を保つこと（`w_xor_x_safety_proof`, `cache_liveness`, `no_dangling_chain`, `compiled_requires_hot_transit`, `compile_failure_excludes_block_from_retries`, `eviction_always_recompilable`）。エイジングが `HOT`/`COMPILED` を落とさず、`EXECUTED` カードが有限回で老化または昇格すること（`aging_never_drops_compiled`, `aging_never_drops_hot`, `executed_card_eventually_ages_or_promotes`）。

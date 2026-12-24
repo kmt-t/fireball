@@ -4,9 +4,9 @@ Reference Concept Implementation & Test Suite: Memory Manager Implementation
 (system_allocator / shm_allocator), realizing the abstract contract defined in
 docs/components/tier1_interface/system_memory.md (co_mem).
 Implementation Invariants & Gotchas:
-- GOTCHA-MEM-01: 4KB virtual reservation slots are isolated; physical SHM usage is charged by requested bytes.
-- GOTCHA-MEM-02: Strict ownership enforcement prevents non-owners from releasing or accessing blocks.
-- GOTCHA-MEM-03: In-flight blocks are unmapped from vMMIO and TLB is flushed immediately.
+- {PageGranularPermissionIsolation}: 4KB virtual reservation slots are isolated; physical SHM usage is charged by requested bytes.
+- {NonOwnerAccessBlock}: Strict ownership enforcement prevents non-owners from releasing or accessing blocks.
+- {OwnershipRevokeBoundary}: In-flight blocks are unmapped from vMMIO and TLB is flushed immediately.
 - ARMv8-M MPU/W^X realization is TBD and is not modeled as a conformance claim.
 """
 
@@ -192,11 +192,11 @@ class SharedBlock:
 
     def get_address(self, caller_task_id: int) -> int:
         assert self._is_active, "Cannot access released or dropped SharedBlock"
-        assert self.owner == caller_task_id, "GOTCHA-MEM-02: non-owner cannot access SharedBlock"
+        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot access SharedBlock"
         return self.base_address
 
     def get_size(self, caller_task_id: int) -> int:
-        assert self.owner == caller_task_id, "GOTCHA-MEM-02: non-owner cannot access SharedBlock"
+        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot access SharedBlock"
         return self.size
 
     def get_owner(self) -> int:
@@ -205,7 +205,7 @@ class SharedBlock:
     def release(self, caller_task_id: int) -> int:
         """Revoke sender access and prepare for transfer (unmaps from vMMIO & flushes TLB)."""
         assert self._is_active, "Cannot release inactive SharedBlock"
-        assert self.owner == caller_task_id, "GOTCHA-MEM-02: non-owner cannot release SharedBlock"
+        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot release SharedBlock"
         self._is_active = False
         self._is_in_flight = True
         # Unmap from vMMIO page table and invalidate TLB (Revoke phase)
@@ -643,7 +643,7 @@ def test_mem_10_shared_block_ownership_transfer() -> None:
 
 
 def test_mem_gotcha_02_shared_block_release_owner_only() -> None:
-    """GOTCHA-MEM-02: non-owner task cannot release() or access another task's SharedBlock."""
+    """{NonOwnerAccessBlock}: non-owner task cannot release() or access another task's SharedBlock."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
     sb = mm.allocate_shared(caller_task_id=1, size=1024).unwrap()
@@ -653,7 +653,7 @@ def test_mem_gotcha_02_shared_block_release_owner_only() -> None:
         sb.release(caller_task_id=2)
     except AssertionError as e:
         release_rejected = True
-        assert "GOTCHA-MEM-02" in str(e)
+        assert "{NonOwnerAccessBlock}" in str(e)
     assert release_rejected, "Non-owner must not be able to release() another task's SharedBlock"
     # Rogue task 2 attempts to read task 1's block
     address_rejected = False
@@ -661,7 +661,7 @@ def test_mem_gotcha_02_shared_block_release_owner_only() -> None:
         sb.get_address(caller_task_id=2)
     except AssertionError as e:
         address_rejected = True
-        assert "GOTCHA-MEM-02" in str(e)
+        assert "{NonOwnerAccessBlock}" in str(e)
     assert address_rejected, (
         "Non-owner must not be able to get_address() another task's SharedBlock"
     )
@@ -750,7 +750,7 @@ def test_mem_12_shm_id_kv_pair_encoding() -> None:
 
 
 def test_mem_13_query_and_check_ownership_are_removed() -> None:
-    """TEST-MEM-13: query() and check_ownership() are removed per ADR_MemoryManagerMinimalSurface."""
+    """TEST-MEM-13: query() and check_ownership() are removed per ADR-MEM-03."""
     mm = MemoryManager()
     assert not hasattr(mm, "query"), "query() API must be removed"
     assert not hasattr(mm, "check_ownership"), "check_ownership() API must be removed"

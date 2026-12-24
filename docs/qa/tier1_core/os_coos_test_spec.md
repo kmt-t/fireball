@@ -26,7 +26,7 @@
 | 8 | ISR通知 | - | `SUSPENDED_CSP`/`READY` | (継続) | **INT イベント投入 → yield点でドレイン → READY 遷移** | TEST-COOS-08 |
 
 ### 2.2 テストケース詳細一覧
-<!-- traceability: {GOTCHA-SCHED-01} {GOTCHA-SCHED-02} -->
+<!-- traceability: {MainLoopReturnGuarantee} {RescheduleGenerationBoundary} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -36,13 +36,13 @@
 | TEST-COOS-04 | 送信者到着でランデブー成立（受信側視点） | Bが受信待機中(RECV) | タスクAが`channel_send`を呼ぶ | A・B双方がREADYに遷移し、値の所有権がAからBへ移る | 直交表 ケース2 |
 | TEST-COOS-05 | 1チャネル1待機者の強制（同方向多重待機は不可能） | (1) Aが送信待機中(SEND) または<br>(2) Bが受信待機中(RECV) | (1) 別タスクCが同チャネルへ`channel_send`<br>(2) 別タスクDが同チャネルへ`channel_recv` | 到達不能ケースとして`assert`で即座に検出される（設計違反フェイルファスト） | 直交表 ケース5/6 |
 | TEST-COOS-06 | CSP Handoffは待機相手へ直接切り替える | ランデブー成立、ハンドオフ回数が上限未満 | ランデブー完了時の結果を観測 | 結果が直接切替を示し、切替先が待機相手である | `{CSP_Handoff}` |
-| TEST-COOS-07 | 連続ハンドオフ上限後のスケジューラ復帰 | `max_handoffs=2` とし、2タスク間で2回の直接ハンドオフを完了 | 3回目のランデブーを成立させる | 操作結果が `YIELD` となり、連続回数が0へ戻る。待機相手は先行READYタスクの後ろへ登録され、次の実dispatchは先行タスクを選ぶ。全タスクの公平性と実時間応答上限は対象外である | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md), `GOTCHA-SCHED-01` |
+| TEST-COOS-07 | 連続ハンドオフ上限後のスケジューラ復帰 | `max_handoffs=2` とし、2タスク間で2回の直接ハンドオフを完了 | 3回目のランデブーを成立させる | 操作結果が `YIELD` となり、連続回数が0へ戻る。待機相手は先行READYタスクの後ろへ登録され、次の実dispatchは先行タスクを選ぶ。全タスクの公平性と実時間応答上限は対象外である | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md), `{MainLoopReturnGuarantee}` |
 | TEST-COOS-08 | 割り込み通知を協調境界で処理して待機タスクを起床する | vSoCランタイムタスクが`vector_id`待ち | 固定5ワードの`interrupt-event`を`notify_interrupt`へ渡し、スケジューラにイベントを処理させる | 通知イベントが協調境界で処理され、5ワードを対応する待機タスクへ引き渡したうえでREADYとなって再開する | 直交表 ケース8, `{GLOBAL_InterruptWakeup}` |
 | TEST-COOS-09 | 割り込みイベントFIFO満杯時のドロップ | 容量`FB_CONF_INTERRUPT_QUEUE_SIZE`のFIFOが満杯 | 原因レコードを追加で`notify_interrupt` | `false`を返し、既存のFIFO順序と再スケジュール世代を変えずにドロップカウンタだけを1増やす | `os_scheduler.md` `notify-interrupt`, `coos_concept.py` `test_coos_interrupt_fifo_drops_when_full` |
 | TEST-COOS-10 | READYタスクと保留イベントを処理した後のアイドル検出 | READYタスク、または最後のタスクが通知した未処理イベントがある | スケジューラをidleまで実行し、タスク順とイベントFIFOを観測する | READYタスクを先に実行し、保留イベントを処理した後にだけidle hookを呼ぶ | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（`{GLOBAL_IdleDetection}`） |
 | TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 | TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | selectグループ内の全チャネル登録とIRQ登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（タスク状態遷移図） |
-| TEST-COOS-16 | 世代保留中のCSP追加ハンドオフ停止 | `reschedule_pending=true`でCSPランデブーが成立する | `channel_send`/`channel_recv`後の所有権、遷移先の世代観測、追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先の世代観測後に追加連鎖が止まり、スケジューラへ制御が戻る | `GOTCHA-SCHED-02` |
+| TEST-COOS-16 | 世代保留中のCSP追加ハンドオフ停止 | `reschedule_pending=true`でCSPランデブーが成立する | `channel_send`/`channel_recv`後の所有権、遷移先の世代観測、追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先の世代観測後に追加連鎖が止まり、スケジューラへ制御が戻る | `{RescheduleGenerationBoundary}` |
 
 ### 2.3 形式検証の確認項目
 
@@ -59,13 +59,13 @@
 | FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `AG(reschedule_pending -> AF(generation_complete))` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-COOS-01} {GOTCHA-COOS-02} {GOTCHA-COOS-03} {Orthogonal_Design} {ISR_Safety} -->
+<!-- traceability: {CSPCommunication} {ISR_Safety} {Orthogonal_Design} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-COOS-01 | チャネル自身が送信値を保持しないこと | 送信側がブロック中 | フィールド名の有無だけで判定せず、送信・受信前後の値の保持先を観測する | チャネルに送信値が存在せず、値は送信側フレームにのみ保持される。受信側が到着すると直接移譲される。 | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
-| GOTCHA-COOS-02 | 1チャネル1待機者の強制（多重待機はプログラミングエラー） | チャネルに既に送信側Aが待機中 | 別タスクBが同チャネルへ送信を試行 | 実行時アサーションで違反を検出する。 | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
-| GOTCHA-COOS-03 | ISR コンテキストとスケジューラ境界の分離 | タスクが IRQ 待ちでブロック中 | ISR 模擬ルーチンから `notify_interrupt` を呼び、スケジューラにイベントを処理させる | notify直後は対象タスクの状態とREADY列が不変である。イベントドレイン後、登録済みの待機タスクだけがREADYへ戻る | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
+| {CSPCommunication} | チャネル自身が送信値を保持しないこと | 送信側がブロック中 | フィールド名の有無だけで判定せず、送信・受信前後の値の保持先を観測する | チャネルに送信値が存在せず、値は送信側フレームにのみ保持される。受信側が到着すると直接移譲される。 | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
+| {CSPCommunication} | 1チャネル1待機者の強制（多重待機はプログラミングエラー） | チャネルに既に送信側Aが待機中 | 別タスクBが同チャネルへ送信を試行 | 実行時アサーションで違反を検出する。 | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
+| {ISR_Safety} | ISR コンテキストとスケジューラ境界の分離 | タスクが IRQ 待ちでブロック中 | ISR 模擬ルーチンから `notify_interrupt` を呼び、スケジューラにイベントを処理させる | notify直後は対象タスクの状態とREADY列が不変である。イベントドレイン後、登録済みの待機タスクだけがREADYへ戻る | [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
 
 ## 3. テスト検証実績と網羅状況
 

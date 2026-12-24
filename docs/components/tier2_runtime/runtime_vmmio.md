@@ -214,7 +214,7 @@ flowchart TD
 ```
 
 #### 共有メモリ権限剥奪と TLB 即時無効化（責務シーケンス図）
-<!-- traceability: {GOTCHA-VMMIO-03} {GOTCHA-MEM-03} {OwnershipTransfer} -->
+<!-- traceability: {GOTCHA-VMMIO-03} {OwnershipRevokeBoundary} {OwnershipTransfer} -->
 タスク間共有メモリ転送における、Sender Task、MemoryManager、vMMIO Controller、Receiver Task の責務分離と TLB 即時フラッシュを示す。
 
 ```mermaid

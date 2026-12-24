@@ -24,7 +24,7 @@ ALLOWED_BITS = (1, 2, 4)
 class BitView:
     """
     bit_view<Bits>: a dense, index-addressed table of sub-byte states.
-        GOTCHA-CONT-01: Bits must strictly divide 8 (1, 2, or 4) so that an element never
+        {PackedBitView}: Bits must strictly divide 8 (1, 2, or 4) so that an element never
         straddles a byte boundary, ensuring atomic single-byte load/shift/mask.
     """
 
@@ -143,7 +143,7 @@ class StaticFlatMap(Generic[KeyT, ValT]):
     Provides non-owning FlatMapView via .view().
     Leverages standard sorting algorithms and binary search.
 
-    GOTCHA-CONT-04: This logical model checks capacity rejection and borrowed-view
+    {FixedCapacityStorage}: This logical model checks capacity rejection and borrowed-view
     visibility; Python list allocation does not model physical buffer stability.
     """
 
@@ -400,7 +400,7 @@ def test_static_flat_map_operations() -> None:
 
 
 def test_static_flat_map_update_and_capacity_rejection() -> None:
-    """GOTCHA-CONT-04: Existing views observe in-place updates; full maps reject growth."""
+    """{FixedCapacityStorage}: Existing views observe in-place updates; full maps reject growth."""
     m = StaticFlatMap(capacity=2)
     assert m.insert(2, 20)
     assert m.insert(1, 10)

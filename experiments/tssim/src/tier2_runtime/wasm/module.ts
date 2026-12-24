@@ -22,7 +22,7 @@ import {
 
 /**
  * Immutable zero-copy WASM module view built once at load time ({ROMParsing}, {WasmCodeSectionPC}).
- * - Computes word-based `localOffsets` (`{GOTCHA-INTP-22}`: i32/f32=1w, i64/f64=2w).
+ * - Computes word-based `localOffsets` (`{LocalLayoutTable}`: i32/f32=1w, i64/f64=2w).
  * - Computes `maxOperandWords` per function for single entry-point capacity checking (interpreter.md §2).
  * - Emits ONE flat 8-bit `annotationPool: Uint8Array` per function with monotonic byte cursor `rel`
  *   (zero `AnnotatedOp[]`, zero separate `rpnPool`, zero `rpn_ext` offsets; enforces `5 * bodyBytes`).
@@ -1053,7 +1053,7 @@ export function loadWasmModule(
             const typeIdx = funcTypeIndices[i]!;
             const fnType = types[typeIdx];
             const localTypes: ValType[] = [...(fnType?.params ?? []), ...declaredLocals];
-            // {GOTCHA-INTP-22}: word offsets (i32/f32 = 1 word, i64/f64 = 2 words)
+            // {LocalLayoutTable}: word offsets (i32/f32 = 1 word, i64/f64 = 2 words)
             const localOffsets = new Uint16Array(localTypes.length);
             let slotCursor = 0;
             for (let li = 0; li < localTypes.length; li += 1) {

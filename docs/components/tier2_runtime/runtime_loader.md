@@ -13,7 +13,7 @@ WASM ローダは、ROM 上の WASM32 バイナリを解析し、実行環境向
 **インポートテーブルとエクスポートシンボルの検索**では、FNV-1a 32-bit のシンボル名ハッシュをキーに `RadixBinaryTreeView` で候補を絞る。候補ごとに ROM 上の元文字列を照合する。索引探索は $O(1) + O(\log n)$ である。衝突照合を含む最悪計算量は $O(1) + O(\log n) + O(L)$ である。
 本設計の動作モデルと軽量検証スコープ（V1〜V6）は、コンセプトコードで検証されている。対象には、ハッシュと RadixBinaryTreeView によるシンボル・インポート検索が含まれる。ファイル位置の逆引きと、`save` / `restore` によるバンプアロケータのトランザクション保護も含む。検証コードは [`loader_concept.py`](docs/components/tier2_runtime/concepts/loader_concept.py) である。
 
-不正なWASMバイナリの検証失敗は`InvalidWasm`としてtrapを送出する。バイナリ検証は実行構成にかかわらず行い、ホストAPI、内部状態、所有領域の契約違反を検証trapへ変換しない。どちらの失敗でも、途中確保したアリーナはロード開始時のwatermarkへ戻す。 <!-- traceability: {GOTCHA-LOAD-02} -->
+不正なWASMバイナリの検証失敗は`InvalidWasm`としてtrapを送出する。バイナリ検証は実行構成にかかわらず行い、ホストAPI、内部状態、所有領域の契約違反を検証trapへ変換しない。どちらの失敗でも、途中確保したアリーナはロード開始時のwatermarkへ戻す。 <!-- traceability: {LoaderRollbackOnFailure} -->
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
@@ -35,7 +35,7 @@ ROM 上の索引構築（ModuleView）も担当する。
 - **`code_section_payload_file_offset`**: `ModuleView` が保持するCode section payloadの先頭ファイル位置（section IDとpayload lengthの後）。命令のファイル位置からこの値を引いた差分をCode section相対PC（`{WasmCodeSectionPC}`）とする。 <!-- definition: {WasmCodeSectionPC} -->
 - **`entity_offset_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: ファイル内のバイト位置（開始オフセット）をキーとしてデコード済みエンティティへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
 - **`import_storage` / `export_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: シンボル名（インポート名・エクスポート名）のハッシュ値をキーとして各エントリへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
-- **`module.blocks` と `block_storage`（`{Loader_BasicBlockIndex}`, `{GOTCHA-LOAD-04}`）**: <!-- definition: {Loader_BasicBlockIndex} --> <!-- definition: {GOTCHA-LOAD-04} -->
+- **`module.blocks` と `block_storage`（`{Loader_BasicBlockIndex}`, `{Loader_BasicBlockIndex}`）**: <!-- definition: {Loader_BasicBlockIndex} -->
   - **基本ブロック分割規則**: `br`・`br_if`・`br_table`・`return`・`block`/`if` の `end` で分割する。`call`・`call_indirect` は復帰継続位置から次ブロックを始め、`if`・`else` の各本体も命令の次から始める。`loop` の `end`、および `0xFC` プレフィックス命令では分割しない。
   - **メタデータと可変参照**: 各ブロックは `head_pc`、`head_code`、`interpreter_rel`、`next_block_index`、`loops_to_block_index`、`entry_stack_words`（u16）を不変メタデータとして持つ（32bit 構成で 24 バイト目安、物理配置は対象ABIで確定）。`jit_cache_reference`（8bit）のみ可変ヒントとして保持し、Loader は `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED` で初期化する（値定義は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）。
   - **Native 遷移と Python 参照**: Native 実行は `current_block_index` と注釈プールの遷移先 index を直接使い、PC→block 検索表や JIT 用 Radix 表を持たない（index 遷移時は PC 一致を検証）。Python 参照実装は `Module.get_block()` で `block_storage` を使う。
@@ -136,13 +136,13 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 
 ### 4.1 アルゴリズム
 <!-- traceability: {META_AccessDictionary} {META_BinarySearch} {META_BumpAllocator} {MultiModule_Support} {OneRuntimeOneGuest} {ROMParsing} -->
-- **バイナリパース & トランザクション保護 (`GOTCHA-LOAD-02`)**:
+- **バイナリパース & トランザクション保護 (`{LoaderRollbackOnFailure}`)**:
   - ROM 上のデータを `BinaryStream` でラップする。
   - `read_leb128` などで境界を検査しながら順次読み取る。読み取りガードは最大5バイトまたは10バイトである。
   - パース開始前に `bump_allocator::save()` で位置を記録する。
   - 失敗時は `bump_allocator::restore()` で追加確保を戻す。
 
-  **設計理由と不変条件**: WASM バイナリで検証エラーが発生する場合がある。例はセクション長の不整合、未定義型参照、リソース上限超過である。途中確保した領域が残ると、静的バンプアロケータのメモリを枯渇させる。すべての失敗時にアロケータを開始前の位置へ戻す。不正バイナリによるメモリリークと断片化を防ぐ。 {GOTCHA-LOAD-02} <!-- definition: {GOTCHA-LOAD-02} -->
+  **設計理由と不変条件**: WASM バイナリで検証エラーが発生する場合がある。例はセクション長の不整合、未定義型参照、リソース上限超過である。途中確保した領域が残ると、静的バンプアロケータのメモリを枯渇させる。すべての失敗時にアロケータを開始前の位置へ戻す。不正バイナリによるメモリリークと断片化を防ぐ。 {LoaderRollbackOnFailure} <!-- definition: {LoaderRollbackOnFailure} -->
 - **module_view 構築 & デコード値レジストリ登録 (Zero-Copy & Radix-Indexed)**:
     - セクションスキャン時に内容をRAMにコピーせず、ROM上の開始オフセットとサイズを索引化する。
     - 各セクション、関数コードブロック、グローバル変数等について、内容を展開しない最小ディスクリプタを登録する。
@@ -170,7 +170,7 @@ JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定�
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 
 #### トランザクション的パース & ロールバック手順（手順アクティビティ図）
-<!-- traceability: {GOTCHA-LOAD-02} {META_BumpAllocator} -->
+<!-- traceability: {LoaderRollbackOnFailure} {META_BumpAllocator} -->
 WASM バイナリパース中の軽量検証（V1-V6）判定と、エラー発生時のバンプアロケータ完全ロールバックによるメモリリーク防止手順を示す。
 
 ```mermaid

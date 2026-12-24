@@ -2,7 +2,7 @@
 
 本書は、Fireball のコンポーネント配置、Tier 分類、責務境界、および依存関係を示す概要図である。個別コンポーネントの状態、アルゴリズム、データ構造、ABI、形式検証、テスト条件は本書に再掲しない。詳細は各コンポーネント設計書を正本とする。
 
-文書階層と配置規則は [`document_structure.md`](docs/architecture/document_structure.md) が定義する。コンポーネントの依存性解決方針は [`dependency_resolution.md`](docs/architecture/dependency_resolution.md) が定義する。キーワードの意味上の定義は正本文書の本文または表に置き、同じセクション内の `<!-- definition: &#123;Keyword&#125; -->` 宣言で定義元を識別する。参照側は `<!-- traceability: &#123;Keyword&#125; -->` コメントで紐付ける。
+文書階層と配置規則は [`document_structure.md`](docs/architecture/document_structure.md) が定義する。コンポーネントの依存性解決方針は [`dependency_resolution.md`](docs/architecture/dependency_resolution.md) が定義する。キーワードの意味上の定義は正本文書の本文または表に置き、同じセクション内の `definition` コメント 宣言で定義元を識別する。参照側は `traceability` コメント コメントで紐付ける。
 
 ## 1. Tier 構成
 

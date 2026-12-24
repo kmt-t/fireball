@@ -97,7 +97,7 @@ vSoC全体の可変な実行時状態を保持する構造体。
 
 #### vSoCランタイム環境
 <!-- traceability: {ContextPointerRegister} {EnvironmentPointer} {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} -->
-vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は論理項目の概念名であり、独立した物理構造体や固定オフセットは定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} 全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（`{ExecutionContext_Layout}`）を、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)（`{PositionIndependentCode}`）を正本とする。境界では`ctx`、`ip*`、`sp*`を渡し、TOS値を重複して渡さない（`{GOTCHA-VSOC-03}`）。 <!-- definition: {GOTCHA-VSOC-03} -->
+vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は論理項目の概念名であり、独立した物理構造体や固定オフセットは定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} 全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（`{ExecutionContext_Layout}`）を、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)（`{PositionIndependentCode}`）を正本とする。境界では`ctx`、`ip*`、`sp*`を渡し、TOS値を重複して渡さない（`{VsocRuntime_Layout}`）。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -129,8 +129,8 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
 
 | アルゴリズム / 機構 | 契機・条件 | 動作内容 | 目的・安全性不変条件 |
 | :--- | :--- | :--- | :--- |
-| **C++ Interpreter dispatcher** | WASM実行開始時 | Interpreter dispatcherはBasicBlockを解決し、JIT拡張が接続されていれば記録の枠番号から常駐traceのheaderを得る。得たtrace entryをdispatcher自身が呼び出す。traceがない場合はopcode handlerを実行し、いずれもyield・trap・完了などの境界まで同じdispatchで続ける | JIT拡張は候補・cache・枠表を所有し、trace bodyの呼出しと実行状態更新はInterpreter dispatcherが行う。handler-mediated遷移をchainと数えない（`GOTCHA-VSOC-01`） |
-| **LOOP後方分岐yield** | C++ branch handlerが取得済みLOOP後方辺を処理した時 | handlerが実行contextの回数を増やす。Interpreter設定のしきい値に達するまではC++ dispatcherが続行し、到達時にyield statusを返す。RuntimeEngineはstatusをSystemへ伝える | Interpreter単独とHybrid JITがInterpreter設定の同じ回数条件で協調境界へ戻る。割り込みイベントはCOOS境界で処理する {GOTCHA-VSOC-02} <!-- definition: {GOTCHA-VSOC-02} --> |
+| **C++ Interpreter dispatcher** | WASM実行開始時 | Interpreter dispatcherはBasicBlockを解決し、JIT拡張が接続されていれば記録の枠番号から常駐traceのheaderを得る。得たtrace entryをdispatcher自身が呼び出す。traceがない場合はopcode handlerを実行し、いずれもyield・trap・完了などの境界まで同じdispatchで続ける | JIT拡張は候補・cache・枠表を所有し、trace bodyの呼出しと実行状態更新はInterpreter dispatcherが行う。handler-mediated遷移をchainと数えない（`{CPS_3Args}`） |
+| **LOOP後方分岐yield** | C++ branch handlerが取得済みLOOP後方辺を処理した時 | handlerが実行contextの回数を増やす。Interpreter設定のしきい値に達するまではC++ dispatcherが続行し、到達時にyield statusを返す。RuntimeEngineはstatusをSystemへ伝える | Interpreter単独とHybrid JITがInterpreter設定の同じ回数条件で協調境界へ戻る。割り込みイベントはCOOS境界で処理する {JIT_BackedgeYield} |
 | **trace chain** | 互換な直線後続traceがキャッシュ常駐時 | trace末尾が共通コード領域のchain dispatcherへ進み、dispatcherがheaderのtarget bodyへtail-jumpする | 遷移前にWASM意味論上の共有状態を確定し、LOOP後方辺のyieldしきい値を守る |
 | **デバッガとInterpreter拡張の接続排他** | Interpreter構成時 | デバッガ付きInterpreterへのネイティブ実行拡張の接続を`assert`で拒否する | 同一InterpreterでDebuggerとJITを同時に実行しない |
 | **1ランタイム1ゲスト・専用アリーナ** | ランタイム生成時および破棄時 | データと実行可能コード用の領域を別のアロケータで管理し、ランタイム破棄時に所有する領域を一括返却する | 領域の寿命と所有権をランタイム単位で分離する。ARMv8-Mの物理配置と保護方式はTBD |
@@ -142,7 +142,7 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
   一方、JIT コンパイラは実行可能コード領域から専用アロケータを用いて機械語トレースを確保する。ARMv8-Mの物理配置と保護方式（MPU / W^X 等）はTBDである。
   ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時にJIT キャッシュを無効化（3-Bank Flush）し、データバンプアロケータとJITコードアロケータのアリーナを $O(1)$ で一括リセットして返還する。
   個別の `free()` や複雑なデストラクタ走査は一切行わない。これにより動的メモリ断片化や他モジュールからのダングリング参照を原理的に根絶する。
-- **C++実行dispatcherと3論理引数契約 (`{GOTCHA-VSOC-01}`)**: <!-- definition: {GOTCHA-VSOC-01} -->
+- **C++実行dispatcherと3論理引数契約 (`{CPS_3Args}`)**:
   実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter dispatcherは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ handler後に実行拡張が次の本体を選ぶ遷移はchainではない。
 #### ランタイム生成と破棄のライフサイクル（責務シーケンス図）
 <!-- traceability: {OneRuntimeOneGuest} {Runtime_BumpAllocator} {META_FaultIsolation} -->
@@ -188,7 +188,7 @@ sequenceDiagram
 ```
 
 #### C++実行dispatcherとLOOP後方分岐yield（責務シーケンス図）
-<!-- traceability: {GOTCHA-VSOC-01} {GOTCHA-VSOC-02} {ADR_LoopBackedgeYield} {ThreadedInterpreter} -->
+<!-- traceability: {CPS_3Args} {JIT_BackedgeYield} {ThreadedInterpreter} -->
 COOS Scheduler、System、RuntimeEngine、C++ Interpreter handlerおよびJIT trace間の継続を示す。
 
 ```mermaid
@@ -299,7 +299,10 @@ stateDiagram-v2
 
 **重要な設計ポイント:**
 
-- **LOOP後方分岐yield {ADR_LoopBackedgeYield}**: InterpreterとJITは取得後方辺を共通contextへ記録する。各実行経路はInterpreterが所有するしきい値到達まで処理する。到達時だけRuntimeEngineへstatusを返し、SystemがCOOSへの協調yieldを行う。 <!-- definition: {ADR_LoopBackedgeYield} -->
+#### ADR-VSOC-01: LOOP後方分岐yield
+<!-- traceability: {JIT_BackedgeYield} -->
+
+InterpreterとJITは取得後方辺を共通contextへ記録する。各実行経路はInterpreterが所有するしきい値到達まで処理する。到達時だけRuntimeEngineへstatusを返し、SystemがCOOSへの協調yieldを行う。
 
 ### 4.2.1 LOOP後方分岐とJIT chain
 <!-- traceability: {JIT_BackedgeYield} -->

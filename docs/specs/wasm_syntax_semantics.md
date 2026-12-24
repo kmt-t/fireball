@@ -44,7 +44,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 ---
 
 ## 3. 静的型付け（バリデーション）と型健全性から導出される主張
-<!-- traceability: {LightweightVerifier} {GOTCHA-LOAD-02} {Loader_BasicBlockIndex} -->
+<!-- traceability: {LightweightVerifier} {LoaderRollbackOnFailure} {Loader_BasicBlockIndex} -->
 
 型付け規則と健全性不変条件の正本は、wasm-1.0 の [`6-typing.spectec`](third_party/wasm-spec/specification/wasm-1.0/6-typing.spectec)、[`9-module.spectec`](third_party/wasm-spec/specification/wasm-1.0/9-module.spectec)、[`B-soundness.spectec`](third_party/wasm-spec/specification/wasm-1.0/B-soundness.spectec)、および wasm-2.0 の [`6-typing.spectec`](third_party/wasm-spec/specification/wasm-2.0/6-typing.spectec) である。
 
@@ -70,7 +70,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 小ステップ簡約と数値演算の正本は、wasm-1.0 の [`8-reduction.spectec`](third_party/wasm-spec/specification/wasm-1.0/8-reduction.spectec) と [`3-numerics.spectec`](third_party/wasm-spec/specification/wasm-1.0/3-numerics.spectec)、および wasm-2.0 の [`8-reduction.spectec`](third_party/wasm-spec/specification/wasm-2.0/8-reduction.spectec) である。
 
 ### 4.1 制御フローと事前解決注釈の意味保存
-<!-- traceability: {ThreadedInterpreter} {DirectBytecodeExecution} {Loader_BasicBlockIndex} {GOTCHA-INTP-03} -->
+<!-- traceability: {ThreadedInterpreter} {DirectBytecodeExecution} {Loader_BasicBlockIndex} {StaticIfFalseEdge} -->
 
 1. **主張 E1（ラベル巻き戻しと継続遷移の等価性）**: `block`・`loop`・`if`・`else`・`end` と分岐命令（`br`・`br_if`・`br_table`・`return`）の遷移結果は、[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) が定める基本ブロック遷移および `stack_base_words` / `result_words` 復元と一致する。
 2. **主張 E2（静的ターゲット解決と実行時フレーム省略）**: 実行系は実行時に動的制御ラベルフレームを生成せず、ロード時に確定した継続先ブロック索引、ループ本体先頭索引、および `if` の `else` / 継続ブロック索引のみへ遷移する。
@@ -79,7 +79,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 - **導出に必要な定理（Lean 4 対象）**: `LABEL_` 構造を持つ公式小ステップ簡約系と、基本ブロック＋継続注釈プール＋`execution_context.rel` で表された Fireball 遷移系との間の**前方シミュレーションおよび双模倣定理**。
 
 ### 4.2 分離記憶モデル（オペランド・ローカル・呼出し記述子）
-<!-- traceability: {InterpreterContextStackless} {GOTCHA-INTP-04} -->
+<!-- traceability: {InterpreterContextStackless} {WasmCodeSectionPC} -->
 
 1. **主張 M1（非別名性と境界独立性）**: 共有オペランドスタック、ローカル値領域、関数呼出しフレーム記述子領域は論理的に分離され、ある領域の伸縮や書換えが他領域の値を破壊しない。
 2. **主張 M2（関数呼出しと復帰の値幅保存）**: `call`・`return`・関数末尾 `end` の前後で、`FRAME_` 規則が定める引数コピーと返却値 `val^n` が、1 語値および 2 語値を崩さずに呼び出し元のオペランド頂上へ復元される。
@@ -95,7 +95,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 - **導出に必要な定理（Lean 4 対象）**: `Step_read/call_indirect-call` と `call_indirect-trap` の条件排他性、ならびに拒否経路におけるストア・ローカル・スタックの無副作用性定理。
 
 ### 4.4 RPN 式評価の意味保存とトラップ位置一致
-<!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} {GOTCHA-INTP-05} -->
+<!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} {StaticControlAnnotation} -->
 
 1. **主張 R1（RPN 式評価および JIT 直接コンパイルの段階的等価性）**: [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) が定義する RPN 式（全 136 演算命令 `0x45..0xC4` / `0xFC 0..7`、全定数・1 語/2 語ローカル先頭、プログラム順保留被演算子、18 種の特化形、汎用数値/飽和変換要素、および `END` / `END_TEE` / `END_STACK` / `STACK_TAIL` 終端）の Tier 2 直接評価効果、および Tier 3 JIT が注釈 `rpnPool` から直接コンパイルした命令列の実行効果は、対象 WASM 命令列を公式小ステップ規則で順次実行した結果と完全に一致する。
 2. **主張 R2（算術トラップ発生点と状態の保存）**: RPN 式内部の trap 対象命令（`i32`/`i64` の `div_s` / `div_u` / `rem_s` / `rem_u`、および非飽和 `trunc`）でトラップ条件が成立した場合、直ちに `TRAP` を発生させて式の残余演算や終端 `local.set` / `local.tee` を実行しない。さらに注釈に記録された先頭からのバイト差分 `ip_delta`（`u8`）から、元 WASM 命令の PC を一意に特定できる。

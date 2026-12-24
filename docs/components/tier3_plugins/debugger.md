@@ -75,13 +75,13 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
 
 ### 4.1 アルゴリズム
 
-1. **コマンド取得とチェックサム照合 ({GOTCHA-DBG-03})**: <!-- definition: {GOTCHA-DBG-03} -->
+1. **コマンド取得とチェックサム照合 ({RSPChecksumVerify})**:
    - GDBServerが注入されたRaw Sinkから完全な`$`〜`#`フレームを組み立て、Debugger側RSP parserでチェックサムを検証する。一致時だけACK (`+`)を返してコマンドを実行し、不一致時はNAK (`-`)を返して破棄する。
    **設計理由と不変条件**: GDB RSP はシリアル通信等の低信頼通信路での利用を想定しているため、パケット末尾の 2 桁の 16 進チェックサムを厳格に照合する。破損した書込みコマンドを解釈すると、意図しないアドレスやレジスタ値で対象状態を変更するおそれがある。万一チェックサムが不一致であった場合は一切のコマンド解釈・実行を行わず、直ちに NAK（`-`）を返信してホスト側の GDB クライアントへ再送を要求する。
 2. **コマンドディスパッチとゲストメモリ書き換え (`MemoryBoundaryCheck`)**:
    - 取得したコマンド（`?`, `g/G`, `m/M`, `c`, `s`, `Z0/z0` 等）の GDB コマンド構文を解析し、ディスパッチする。
    **設計理由と不変条件**: メモリ書き込みコマンド（`M` パケット）は、境界検査に成功した場合だけゲストリニアメモリを更新する。デバッガはJITキャッシュを保持せず、キャッシュの無効化や世代管理を担当しない。
-3. **デバッグ構成でのインタープリタ専用実行 ({GOTCHA-DBG-02})**: <!-- definition: {GOTCHA-DBG-02} -->
+3. **デバッグ構成でのインタープリタ専用実行 ({DebuggerInterpreterComposition})**:
    - デバッグ実行は `Interpreter + Debugger` の静的構成で生成し、JIT実行器を構成しない。アタッチ中の `step` と `continue` は同じインタープリタの命令意味論を通り、デバッグ専用ハンドラテーブルへの切替は行わない。
    **設計理由と不変条件**: JITをアタッチ時に停止・再開する動的モード切替を実行経路へ持ち込まず、デバッグ時の命令境界、ブレークポイント、および停止状態をインタープリタの境界で一貫して観測する。通常のJIT実行構成はデバッガを含まないため、通常実行のホットパスにもデバッグ分岐を追加しない。
 4. **ステップ実行**:
@@ -89,13 +89,13 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
 5. **応答の協調送信**:
    - GDBServer は ACK と RSP 応答を同じ送信キューへ順に追加する。
    - ノンブロッキング送信が一部だけ進んだ場合、未送信の末尾を保持して次の協調実行へ持ち越す。部分送信を完了扱いにすると応答の末尾を失うため、1回の協調実行で送信が完了するとは仮定しない。
-   - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。{GOTCHA-DBG-04} <!-- definition: {GOTCHA-DBG-04} -->
+   - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。{RspFragmentAssembly} <!-- definition: {RspFragmentAssembly} -->
 #### デバッガ・インタープリタ結合コンセプトコード (`concepts/debugger_concept.py`)
 デバッガとインタープリタの結合を示す概念コードである。旧来の4レジスタ表現と簡略化したパケット処理を含み、現行の20レジスタ配置やRSPチェックサムの検証証拠には使用しない。プロトコルの期待値と実行テストは`debugger_test_spec.md`を正本とする。
 [`debugger_concept.py`](docs/components/tier3_plugins/concepts/debugger_concept.py)
 
 #### GDB メモリ書き換え（責務シーケンス図）
-<!-- traceability: {MemoryBoundaryCheck} {GOTCHA-DBG-03} {RSPChecksumVerify} -->
+<!-- traceability: {MemoryBoundaryCheck} {RSPChecksumVerify} -->
 GDB ホストからのチェックサム検証付きパケット受信とゲストメモリ更新の責務連携を示す。
 
 ```mermaid
@@ -108,7 +108,7 @@ sequenceDiagram
 
     Host->>Sink: '$M<addr>,<len>:<data>#<chksum>'
     Sink->>Dbg: 完全なRawパケット
-    Note over Dbg: GOTCHA-DBG-03: 2桁チェックサムを検証
+    Note over Dbg: {RSPChecksumVerify}: 2桁チェックサムを検証
     alt Checksum Mismatch
         Dbg-->>Sink: '-' (NAK: request retransmission)
         Sink-->>Host: '-'
@@ -211,7 +211,7 @@ sequenceDiagram
 
 ### 7.1 デバッガとJITの同時構成拒否
 
-デバッグ構成は `Interpreter + Debugger` に限定する。`RuntimeComposer` が `Debugger + JIT` の同時構成を受け取った場合は、実行器を生成する前に `assert` で拒否する（{GOTCHA-DBG-01}）。 <!-- definition: {GOTCHA-DBG-01} --> デバッガがJITキャッシュを操作する経路を作らず、静的構成の責務境界を保つ。
+デバッグ構成は `Interpreter + Debugger` に限定する。`RuntimeComposer` が `Debugger + JIT` の同時構成を受け取った場合は、実行器を生成する前に `assert` で拒否する（{DebuggerInterpreterComposition}）。 デバッガがJITキャッシュを操作する経路を作らず、静的構成の責務境界を保つ。
 
 ### 7.2 テスト仕様書との連携
 

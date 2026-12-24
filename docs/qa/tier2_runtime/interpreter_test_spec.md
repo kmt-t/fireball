@@ -49,10 +49,10 @@
 | TEST-INTP-86 | デバッグ構成の一命令ごとのCPS | デバッグ構成のInterpreterで、ブロック内の連続する命令を含む関数 | `step_instruction`を繰り返す | デバッグ構成のCPSハンドラ表は、ブロック境界と一命令ごとにCPSを出す。各停止で命令が一つだけ進む | `interpreter.md`「実行ステップ」、`debugger.md`「命令ステップ実行」 |
 | TEST-INTP-87 | 単一 step で呼出し先の先頭ブロックに止まる | JITを使わない構成。関数の先頭ブロックの最初の命令が `call` で、呼出し先は `i32.const 7` を積んで返す。試験の準備で、呼出し命令の pc に保留中のブロック先頭フラグと境界を設定する（QA の試験ドライバ。公開の経路ではない） | 単一 step（`RUN_STEP`）を 1 回実行する。その後、完了まで step を繰り返す | 1 回目の step は、呼出し先の先頭命令の位置で止まり、保留中のブロック先頭フラグが立つ。CPS の終了種別は kBlockBoundary。呼出し前のオペランドスタックは変わらない。完了まで繰り返すと、結果は 12（手計算: 7 + 5）と一致する | `interpreter.md`「実行ステップ」（文言 (1)）、`debugger.md`「命令ステップ実行」（TEST-DBG-10 と同じ期待: callee 先頭で止まる） |
 | TEST-INTP-88 | trap コードは trap のときだけ残る | JITを使わない構成。(a) 整数のゼロ除算で trap する関数、(b) 7 を返す関数、(c) 呼出しを含み、保留中の先頭ブロックと境界を設定した単一 step | (a) 実行する。(b) 実行する。(c) trap コードを 99 にしてから単一 step を 1 回実行する。(a)、(b) は trap コードを 99 にしてから実行する | (a) 完了せず、trap コードは INTEGER_DIVIDE_BY_ZERO（15）になる。(b) 結果は [7] で、trap コードは 0 になる。(c) 境界で止まり、trap コードは 0 になる | `interpreter.md`「実行ステップ」、`TrapCode`（WASM の trap 定義） |
-| TEST-INTP-89 | fall-through の遷移で BasicBlock index が更新される | JITを使わない構成。ブロック末尾の `end` の直後が別 BasicBlock の先頭 | `end` を実行する | `end` は別 BasicBlock への遷移として CPS を終了し、`current_block_index` は遷移先 BasicBlock の index になる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{GOTCHA-INTP-05}` |
-| TEST-INTP-90 | 同一 BasicBlock 内の `end` は遷移せず CPS を継続する | JITを使わない構成。同じ BasicBlock 内で続く `end` | `end` を実行する | CPS を継続し、`current_block_index` は変わらず、次の命令へ進む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{GOTCHA-INTP-05}` |
-| TEST-INTP-91 | 関数末尾の `end` は関数復帰で CPS を終了する | JITを使わない構成。遷移先が 0xFFFF（関数末尾）の `end` を持つ関数 | 呼出し元から関数を呼ぶ | `end` は関数復帰として CPS を終了し、呼出し元へ戻る。戻り値は仕様どおり | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{GOTCHA-INTP-05}`、`kInvalidBlockIndex` の規約 |
-| TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{GOTCHA-INTP-02}` |
+| TEST-INTP-89 | fall-through の遷移で BasicBlock index が更新される | JITを使わない構成。ブロック末尾の `end` の直後が別 BasicBlock の先頭 | `end` を実行する | `end` は別 BasicBlock への遷移として CPS を終了し、`current_block_index` は遷移先 BasicBlock の index になる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}` |
+| TEST-INTP-90 | 同一 BasicBlock 内の `end` は遷移せず CPS を継続する | JITを使わない構成。同じ BasicBlock 内で続く `end` | `end` を実行する | CPS を継続し、`current_block_index` は変わらず、次の命令へ進む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}` |
+| TEST-INTP-91 | 関数末尾の `end` は関数復帰で CPS を終了する | JITを使わない構成。遷移先が 0xFFFF（関数末尾）の `end` を持つ関数 | 呼出し元から関数を呼ぶ | `end` は関数復帰として CPS を終了し、呼出し元へ戻る。戻り値は仕様どおり | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}`、`kInvalidBlockIndex` の規約 |
+| TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticBranchResultPreserve}` |
 | TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、callerの生存値、callee引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化とcallee引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、参照実装の`Module.get_block()`とネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。block lookupと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
@@ -119,7 +119,7 @@
 | TEST-INTP-65 | アタッチ中のインタープリタ専用実行 | デバッグ構成でデバッガアタッチ中 | `step` または `continue` を実行 | アタッチ中はInterpreter handlerだけが実行され、JITへの動的切替が発生しない | `{DebuggerInterpreterComposition}` |
 
 ### ROM/Flash バイトコード直接フェッチと即値プール (DirectBytecodeExecution)
-<!-- traceability: {CallFrame_Layout} {DirectBytecodeExecution} {GOTCHA-INTP-22} -->
+<!-- traceability: {CallFrame_Layout} {DirectBytecodeExecution} {LocalLayoutTable} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -127,49 +127,49 @@
 | TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu16 label countに続き4-byte branch record列を使う。固定幅float payloadは元コードから読む。制御移動を終える命令が遷移先の`ip`、block index、`rel`を確定して停止し、dispatcherは確定済み状態をそのまま使う。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
 | TEST-INTP-83 | br_table注釈件数と容量計算の一致 | label countが0、1、255、256のbr_tableと、255ラベルを選択する実行可能な関数 | 各入力をロードし、計算容量と書込byte数を照合する。NativeInterpreterでdefault、1ラベル、255ラベルの分岐先を実行する | 格納形式はu16 label countとdefaultを含む`label_count + 1`個の4-byte記録（u16 target block index、u8 stack_base_words、u8 result_words）である。計算容量は`2 + 4 × (label_count + 1)` byteで実書込量と一致し、分岐結果とtrapは既存意味論を保つ | `interpreter.md`「Interpreter注釈プール」 |
 | TEST-INTP-72 | 静的制御表によるブロック境界解決 | `block/loop/if` 構文の実行 | 分岐および終了時の遷移を確認 | モジュールロード時に事前計算された疎なdelimiterとbranch edge metadataを参照し、実行時制御フレームを持たず、全命令再デコードを行わない | `interpreter.md` |
-| TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | GOTCHA-INTP-22 |
-| TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | GOTCHA-INTP-22 |
+| TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
+| TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
 | TEST-INTP-75 | 縮小CallFrame ABIと固定順序 | 関数を1つ開始し、CallStackが空 | `_build_frame` 後にコンテキスト、CallFrame、function viewを検査する | `call_stack` がコンテキストへ接続される。48-byte CallFrameはfunction view、local base、operand stack base、復帰IP、JIT境界PC、JIT境界loop先、復帰blockだけを保持する。関数番号、コード、ローカル配置、引数数、結果アリティはすべてfunction viewから参照する。終了後はCallStack自身の深さが0へ戻る | `interpreter.md` `CallFrame_Layout` `{ExecutionContext_Layout}` |
 | TEST-INTP-76 | LOOP辺のBasicBlock index継続とyield | 同じloop headへ繰り返し戻るWASM関数 | Native Interpreterで実行し、yield前後のPC、loop count、結果とBasicBlock indexの再開契約を確認する | backedge終端で取得済み後方辺数を増やす。閾値未満では停止せず続行する。閾値に達したときだけ、loop headの`ip`、block index、`rel`を確定して境界停止する。遷移先block indexとPCの一致は、遷移先を確定する側でassertする。block PC検索cacheは使わず、しきい値到達時にyieldし、再開後に実行を完了する | `interpreter.md`「BasicBlock注釈開始位置」、`runtime_loader.md` `block_storage` |
-| TEST-INTP-77 | LOOP後方分岐しきい値と再開 | LOOP後方辺を持つWASM関数がある | しきい値の2倍を超える後方分岐を実行し、yield後に再開する | しきい値到達ごとにyield状態を返し、再開時に回数を0へ戻す。最終的に実行が完了する | `{ADR_LoopBackedgeYield}`, `runtime_vsoc.md` |
+| TEST-INTP-77 | LOOP後方分岐しきい値と再開 | LOOP後方辺を持つWASM関数がある | しきい値の2倍を超える後方分岐を実行し、yield後に再開する | しきい値到達ごとにyield状態を返し、再開時に回数を0へ戻す。最終的に実行が完了する | ``ADR-VSOC-01``, `runtime_vsoc.md` |
 
 | TEST-INTP-79 | assert無効化時のcopy/fill継続 | `NDEBUG`でビルドしたNative Interpreterとリニアメモリ | `memory.copy`と`memory.fill`の直後に結果を返す命令を実行する | 注釈カーソル更新がassert無効化でも残る。関数結果42、宛先4byteの更新、コピー元と周辺メモリの保持を確認する | `{WasmFCSubset}` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {InterpreterContextStackless} {JIT_RuntimeAPI} {GOTCHA-INTP-01} {GOTCHA-INTP-02} {GOTCHA-INTP-03} {WasmCodeSectionPC} {GOTCHA-INTP-04} {GOTCHA-INTP-05} {GOTCHA-INTP-06} -->
+<!-- traceability: {InterpreterContextStackless} {JIT_RuntimeAPI} {SharedOperandStack} {StaticBranchResultPreserve} {StaticIfFalseEdge} {WasmCodeSectionPC} {StaticControlAnnotation} {JitTerminalBranchEdge} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-INTP-01 | 共有オペランドスタックを正本とするハンドラ状態 | スタック空状態から複数回の push/pop | `i32.const` および二項演算を連続実行 | 各値がpush/popごとに共有オペランドスタックへ反映され、次命令は`sp`から現行の頂点を読む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)「実行コンテキスト」, `{CPS_3Args}` |
-| GOTCHA-INTP-02 | Label Arity スタック巻き戻し時の結果値復元 | `block (result i32)` 内で値をpush後に`br 0` | ブロック脱出を実行 | ブロック開始時の深さまでスタックが巻き戻され、宣言アリティ分の結果値が共有オペランドスタックへ復元される。破棄された値は残らない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| GOTCHA-INTP-03 | if条件偽時の静的end target | `if (cond=0)` で else 節なし | `if` 命令を実行 | Loaderが記録したend後targetへ移り、実行時制御フレームを参照しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| GOTCHA-INTP-04 | Code section 相対PCとモジュールスコープ | Code section payloadより前に複数関数bodyがあり、対象関数のbody sizeとlocals宣言を含むWASMモジュールを用意する | 先行bodyと対象命令のファイル位置、Code section payload先頭位置、Loaderが返すPCを比較し、別モジュールで同じPC値になる基本ブロックも照合する | PCは命令先頭のファイル位置からCode section payload先頭のファイル位置を引いた値である。関数数・body size・locals宣言の符号化バイトを含み、関数内オフセットを使わない。別モジュールで同じPC値を許し、モジュール横断のJIT・履歴キーは`(module_id, pc)`で区別する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| GOTCHA-INTP-05 | 実行時の命令オブジェクトと逆引き表の排除 | 関数呼び出しおよび命令ステップ実行 | opcodeフェッチと注釈プール開始位置の選択を確認する | opcodeを関数コードから直接読み、中間命令オブジェクトや命令PCごとの逆引き表を使わない。即値はLoader生成済み注釈プールから読む。 | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{DirectBytecodeExecution}` |
-| GOTCHA-INTP-06 | JIT終端命令の分岐と静的edge復元 | 入れ子のloop/ifを持つ関数で、内側の分岐条件ブロックがコンパイル済み | JIT実行後、条件分岐を複数回通過する | 終端命令PCから命令handlerを呼び、Runtime APIが残余条件を一度だけ消費し、注釈済みbranch edgeから分岐先とstackを復元する。Interpreter単独実行と同じ結果になる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`{InterpreterContextStackless}`, `{JIT_RuntimeAPI}` |
+| {SharedOperandStack} | 共有オペランドスタックを正本とするハンドラ状態 | スタック空状態から複数回の push/pop | `i32.const` および二項演算を連続実行 | 各値がpush/popごとに共有オペランドスタックへ反映され、次命令は`sp`から現行の頂点を読む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)「実行コンテキスト」, `{CPS_3Args}` |
+| {StaticBranchResultPreserve} | Label Arity スタック巻き戻し時の結果値復元 | `block (result i32)` 内で値をpush後に`br 0` | ブロック脱出を実行 | ブロック開始時の深さまでスタックが巻き戻され、宣言アリティ分の結果値が共有オペランドスタックへ復元される。破棄された値は残らない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {StaticIfFalseEdge} | if条件偽時の静的end target | `if (cond=0)` で else 節なし | `if` 命令を実行 | Loaderが記録したend後targetへ移り、実行時制御フレームを参照しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {WasmCodeSectionPC} | Code section 相対PCとモジュールスコープ | Code section payloadより前に複数関数bodyがあり、対象関数のbody sizeとlocals宣言を含むWASMモジュールを用意する | 先行bodyと対象命令のファイル位置、Code section payload先頭位置、Loaderが返すPCを比較し、別モジュールで同じPC値になる基本ブロックも照合する | PCは命令先頭のファイル位置からCode section payload先頭のファイル位置を引いた値である。関数数・body size・locals宣言の符号化バイトを含み、関数内オフセットを使わない。別モジュールで同じPC値を許し、モジュール横断のJIT・履歴キーは`(module_id, pc)`で区別する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {StaticControlAnnotation} | 実行時の命令オブジェクトと逆引き表の排除 | 関数呼び出しおよび命令ステップ実行 | opcodeフェッチと注釈プール開始位置の選択を確認する | opcodeを関数コードから直接読み、中間命令オブジェクトや命令PCごとの逆引き表を使わない。即値はLoader生成済み注釈プールから読む。 | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{DirectBytecodeExecution}` |
+| {JitTerminalBranchEdge} | JIT終端命令の分岐と静的edge復元 | 入れ子のloop/ifを持つ関数で、内側の分岐条件ブロックがコンパイル済み | JIT実行後、条件分岐を複数回通過する | 終端命令PCから命令handlerを呼び、Runtime APIが残余条件を一度だけ消費し、注釈済みbranch edgeから分岐先とstackを復元する。Interpreter単独実行と同じ結果になる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`{InterpreterContextStackless}`, `{JIT_RuntimeAPI}` |
 
 ### 継続状態と資源境界の検証
-<!-- traceability: {GOTCHA-INTP-07} {GOTCHA-INTP-08} {GOTCHA-INTP-09} {GOTCHA-INTP-10} {GOTCHA-INTP-11} {GOTCHA-INTP-12} {GOTCHA-INTP-13} {GOTCHA-INTP-14} {GOTCHA-INTP-15} {GOTCHA-INTP-16} {GOTCHA-INTP-17} {GOTCHA-INTP-18} {GOTCHA-INTP-19} {GOTCHA-INTP-20} {GOTCHA-INTP-21} {GOTCHA-INTP-22} -->
+<!-- traceability: {CPS_3Args} {OperandSpSyncBoundary} {NonThrowingTrapContract} {VirtualCpuContextRegs} {UntypedWordStack} {UntypedWordLocalRegion} {CallFrameMetadataCache} {RawWordLocalCopy} {GOTCHA-INTP-16} {AssertTrapSeparation} {ExplicitResourceInjection} {GOTCHA-INTP-19} {GOTCHA-INTP-20} {DirectHostCallBinding} {LocalLayoutTable} -->
 
 各行はコンポーネント仕様書のGOTCHAを参照する検証項目である。確認状況は既存の記録を保持する。
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-INTP-07 | Opcode属性と継続ディスパッチ | 複数処理区分のopcodeがある | 属性表、独立したハンドラ表、対応handlerへの継続を検査する | 属性表は関数ポインタを持たず、ハンドラ表から選んだhandlerへ3つの実行状態引数と、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`が末尾継続で渡る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
-| GOTCHA-INTP-08 | コンテキスト終了理由の判定とtrap伝播 | 複数の正常命令の後にtrapを起こす命令がある | 正常handlerの連鎖後にtrap命令を実行し、native実行境界の結果を確認する | Interpreter Runtime APIはtrapまたは境界停止を記録して`false`を返す。CPS handlerは`false`時に次のhandlerを呼ばず、実行境界は終了理由と具体的なtrapコードを`ctx`から取得する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
-| GOTCHA-INTP-09 | 次PCの観測元 | 連続実行、分岐、JIT境界の操作列がある | handler後のctx.ipと次の命令位置を照合する | 次PCがctx.ipと一致し、別の戻り値フィールドから再構築されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
-| GOTCHA-INTP-10 | 異なる原因のtrap報告 | vMMIO、call_indirect、整数変換、メモリ境界の異常入力がある | 各入力を実行し、実行境界の結果を確認する | 各原因が同じ結果形式の具体的なTrapとして報告される | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・主要経路テスト済み |
-| GOTCHA-INTP-11 | Interpreter/JIT境界の共有記憶領域 | JITへ移行する関数がある | 境界前後のctx、sp、local_baseと値を確認する | 同一ctxと共有値領域を参照し、JIT専用のlocals/resultコピーが発生しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存JITテストで確認 |
-| GOTCHA-INTP-12 | 値スタックのraw表現 | 複数型の値がある | 型付きpush/popとraw wordを比較する | 値が復元され、スタックの要素へ型タグが追加されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要追加網羅テスト |
-| GOTCHA-INTP-13 | 型別ワード数の整合 | i32/f32/i64/f64の引数、戻り値、localを持つ関数がある | 引数搬送、push/pop、復帰後の値と占有ワード数を確認する | 占有ワード数が正本の型別規則と一致し、後続値が保存される | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存i64テスト済み |
-| GOTCHA-INTP-14 | 関数記述子の生成と実行時参照 | ロード済みの呼出し対象がある | 記述子生成後に命令実行を繰り返し、検索の発生を観測する | コード、制御表、local情報が同じ記述子から参照され、命令ごとの再探索が発生しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要追加性能計測 |
-| GOTCHA-INTP-15 | local操作のraw値保存 | 1/2ワードのraw値がある | local.get/local.set/local.teeの前後を比較する | 有効ワードが同じビット列で搬送され、型変換による値変更がない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 仕様反映済み・要追加直接テスト |
+| {CPS_3Args} | Opcode属性と継続ディスパッチ | 複数処理区分のopcodeがある | 属性表、独立したハンドラ表、対応handlerへの継続を検査する | 属性表は関数ポインタを持たず、ハンドラ表から選んだhandlerへ3つの実行状態引数と、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`が末尾継続で渡る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
+| {CPS_3Args} | コンテキスト終了理由の判定とtrap伝播 | 複数の正常命令の後にtrapを起こす命令がある | 正常handlerの連鎖後にtrap命令を実行し、native実行境界の結果を確認する | Interpreter Runtime APIはtrapまたは境界停止を記録して`false`を返す。CPS handlerは`false`時に次のhandlerを呼ばず、実行境界は終了理由と具体的なtrapコードを`ctx`から取得する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
+| {OperandSpSyncBoundary} | 次PCの観測元 | 連続実行、分岐、JIT境界の操作列がある | handler後のctx.ipと次の命令位置を照合する | 次PCがctx.ipと一致し、別の戻り値フィールドから再構築されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
+| {NonThrowingTrapContract} | 異なる原因のtrap報告 | vMMIO、call_indirect、整数変換、メモリ境界の異常入力がある | 各入力を実行し、実行境界の結果を確認する | 各原因が同じ結果形式の具体的なTrapとして報告される | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・主要経路テスト済み |
+| {VirtualCpuContextRegs} | Interpreter/JIT境界の共有記憶領域 | JITへ移行する関数がある | 境界前後のctx、sp、local_baseと値を確認する | 同一ctxと共有値領域を参照し、JIT専用のlocals/resultコピーが発生しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存JITテストで確認 |
+| {UntypedWordStack} | 値スタックのraw表現 | 複数型の値がある | 型付きpush/popとraw wordを比較する | 値が復元され、スタックの要素へ型タグが追加されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要追加網羅テスト |
+| {UntypedWordLocalRegion} | 型別ワード数の整合 | i32/f32/i64/f64の引数、戻り値、localを持つ関数がある | 引数搬送、push/pop、復帰後の値と占有ワード数を確認する | 占有ワード数が正本の型別規則と一致し、後続値が保存される | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存i64テスト済み |
+| {CallFrameMetadataCache} | 関数記述子の生成と実行時参照 | ロード済みの呼出し対象がある | 記述子生成後に命令実行を繰り返し、検索の発生を観測する | コード、制御表、local情報が同じ記述子から参照され、命令ごとの再探索が発生しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要追加性能計測 |
+| {RawWordLocalCopy} | local操作のraw値保存 | 1/2ワードのraw値がある | local.get/local.set/local.teeの前後を比較する | 有効ワードが同じビット列で搬送され、型変換による値変更がない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 仕様反映済み・要追加直接テスト |
 | GOTCHA-INTP-16 | 分岐・復帰時の一括巻き戻し | 保存高さの異なる制御ブロックがある | 分岐・復帰後の高さと値、巻き戻し操作を確認する | 保存位置とarityに一致し、要素ごとのpopループが実行されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・gotchaテスト済み |
-| GOTCHA-INTP-17 | 内部事前条件違反の停止 | 未初期化状態、無効frame、範囲外位置がある | 各不正状態で対象APIを呼ぶ | 当該事前条件のassertで停止し、後続命令を実行しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要不足箇所監査 |
-| GOTCHA-INTP-18 | 注入資源による通常経路の実行 | memory、host function、vMMIOを呼び出し側から注入済み | 製品の実行APIから対象命令を実行する | 注入した資源へアクセスし、JIT専用・テスト専用の初期化を要求しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要実装境界監査 |
+| {AssertTrapSeparation} | 内部事前条件違反の停止 | 未初期化状態、無効frame、範囲外位置がある | 各不正状態で対象APIを呼ぶ | 当該事前条件のassertで停止し、後続命令を実行しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要不足箇所監査 |
+| {ExplicitResourceInjection} | 注入資源による通常経路の実行 | memory、host function、vMMIOを呼び出し側から注入済み | 製品の実行APIから対象命令を実行する | 注入した資源へアクセスし、JIT専用・テスト専用の初期化を要求しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要実装境界監査 |
 | GOTCHA-INTP-19 | ControlMapキャッシュの容量と衝突 | 異なるキーが同じ縮約スロットへ対応する | 挿入・検索・挿入失敗を検査する | 4エントリを超えず、正本の2bit縮約式と一致する。衝突してもキーを誤認せず、挿入失敗はassertで検出する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存テスト済み |
 | GOTCHA-INTP-20 | テスト用起動処理の配置監査 | 製品Interpreterとテストコードがある | 製品側APIとテストの起動処理を確認する | テストはstart/stepで状態を構成し、専用起動・検査APIが製品側へ追加されていない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要配置監査 |
-| GOTCHA-INTP-21 | fireball_callのhost import経路 | WASMがfireball:host/trapのfireball_callを呼ぶ | IDと6引数を渡し、呼出し先・戻り値・vMMIO副作用を観測する | ホストハンドラが指定引数を受け、戻り値がWASMへ返る。SYSCTL doorbellとsyscall vectorへのアクセスがない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| GOTCHA-INTP-22 | Loaderのローカルoffsetと型幅 | i32/f32/i64/f64を混在する関数がある | ロード済みoffset、WASM型、localアクセス、占有word数、戻り値を照合する | offset表は連続配置規則と一致する。幅はWASM型から導出し、各localの値と隣接境界が保たれる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {DirectHostCallBinding} | fireball_callのhost import経路 | WASMがfireball:host/trapのfireball_callを呼ぶ | IDと6引数を渡し、呼出し先・戻り値・vMMIO副作用を観測する | ホストハンドラが指定引数を受け、戻り値がWASMへ返る。SYSCTL doorbellとsyscall vectorへのアクセスがない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {LocalLayoutTable} | Loaderのローカルoffsetと型幅 | i32/f32/i64/f64を混在する関数がある | ロード済みoffset、WASM型、localアクセス、占有word数、戻り値を照合する | offset表は連続配置規則と一致する。幅はWASM型から導出し、各localの値と隣接境界が保たれる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 
 ## 3. テスト検証実績と網羅状況
 

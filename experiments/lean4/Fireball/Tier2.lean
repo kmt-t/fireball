@@ -35,7 +35,7 @@ theorem entry_capacity_check_sound (opBase maxWords opLimit h : Nat)
     opBase + h < opLimit := by
   omega
 
-/-! ### 2. Monotonic non-overlapping `localOffsets` packing (`{GOTCHA-INTP-22}`) -/
+/-! ### 2. Monotonic non-overlapping `localOffsets` packing (`{LocalLayoutTable}`) -/
 
 def packOffsetsAux (cursor : Nat) : List ValType → List (Nat × Nat) × Nat
   | [] => ([], cursor)

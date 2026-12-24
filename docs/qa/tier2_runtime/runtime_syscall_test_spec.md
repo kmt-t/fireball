@@ -9,6 +9,7 @@
 `fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、戻り値は常にWASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／VDMA の vMMIO レジスタを使用しないことも検証する。
 
 ## 2. テストケース一覧
+<!-- traceability: {Syscall_Return_Value} -->
 
 ### System (`0x00`-`0x0F`)
 
@@ -19,7 +20,7 @@
 | TEST-SYS-03 | `SYS_RESET`(0x03) | - | `fireball_call(0x03, ...)` | `0`を返し、ゲストリセット相当の状態変化が起こる | runtime_syscall.md (Lifecycle) |
 
 ### vMMIO Generic (`0x10`-`0x1F`)
-<!-- traceability: {GOTCHA-SYS-01} -->
+<!-- traceability: {UndefinedSyscallNoSys} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -29,7 +30,7 @@
 | TEST-SYS-13 | `MMIO_READ8`/`MMIO_WRITE8` | 同上をバイト単位で | 同様の手順 | 同様の結果（幅8bit） | runtime_syscall.md (MMIO) |
 | TEST-SYS-14 | `MMIO_BULK_READ`/`WRITE`のサイズ不正 | `byte_count`が不正（範囲外・0等） | 呼び出す | `ERR_INVALID_SIZE`相当を返す | runtime_syscall.md (MMIO) |
 | TEST-SYS-15 | `MMIO_BULK_READ`のゲスト書き込み先境界チェック | `dest_offset`がゲストメモリ範囲外 | 呼び出す | `ERR_OUT_OF_BOUNDS`相当を返し、ゲストメモリ外への書き込みが発生しない | fb_offset_t |
-| TEST-SYS-16 | `TRIGGER_SET_PIN`(0x16)の安全なNOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 専用GPIOレジスタ配線が未実装のためディスパッチテーブル未登録であり、`GOTCHA-SYS-01`の規定通り`WasiErrno.NOSYS`(52)を安全に返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), GOTCHA-SYS-01 |
+| TEST-SYS-16 | `TRIGGER_SET_PIN`(0x16)の安全なNOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 専用GPIOレジスタ配線が未実装のためディスパッチテーブル未登録であり、`{UndefinedSyscallNoSys}`の規定通り`WasiErrno.NOSYS`(52)を安全に返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), {UndefinedSyscallNoSys} |
 
 ### 専用 vDMA host call
 <!-- traceability: {VDMA} {OwnershipTransfer} -->
@@ -53,7 +54,7 @@
 | TEST-SYS-32 | 不正vIRQ要求で有効・保留登録を保存 | 有効登録Aと保留登録Bがある。範囲外ノード、存在しない関数、不適合シグネチャを使う | 専用importから登録または解除を試す。その後commitする | `INVAL`を返し、有効表、保留表、静的原因源表を変更しない。commit後は正常な保留登録Bが有効になる | runtime_syscall.md, runtime_vsoc.md |
 
 ### IPC (`0x40`-`0x4F`)
-<!-- traceability: {IPC_HandleBased} {GOTCHA-SYS-02} -->
+<!-- traceability: {IPC_HandleBased} {PrecheckedGuestOffset} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -63,10 +64,10 @@
 | TEST-SYS-43 | `IPC_SEND`宛先未登録／RBAC拒否／サイズ超過 | 未登録URIから得たhandle_id、許可されないロール、9個以上のkv_pair、または29バイト以上のゲストペイロード | 同上 | 未登録・権限拒否・KV上限超過を対応するerrnoへ変換する。29バイト以上は共有メッセージ構築前に `EMSGSIZE` を返し、所有権移譲やチャネル状態変更を起こさない | ipc_router.md, runtime_syscall.md (IPC) |
 | TEST-SYS-44 | `IPC_RECV`成功 | 呼び出し元ロールに受信許可された送信側が到達し、出力範囲が重ならない | `fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` (`handle_id`は未使用) | raw returnは`SUCCESS`で、データが`buf_offset`に、`recv_len`が出力ポインタに書かれる | runtime_syscall.md (IPC) |
 | TEST-SYS-45 | `IPC_RECV`相手未到達 | 送信側がまだ到達していない | 同上 | `fireball_call`の呼び出し元タスクのコルーチンが協調スケジューラ上でブロックし、送信側が到達するまで再開しない（EAGAINのような即時errnoは返さない。ブロックがCSPランデブーの本来の意味論であり、実装依存の妥協ではない） | 「バッファが空の場合はコルーチンがサスペンドされる」、runtime_syscall.md (IPC) |
-| TEST-SYS-46 | `IPC_RECV`出力範囲不正 | データ出力または4バイト受信長出力が現在のゲストメモリ範囲を超える | 相手を待機させずに`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け開始前に`EFAULT`を返し、タスクをブロックせず送信メッセージも消費しない | runtime_syscall.md (IPC), GOTCHA-SYS-02 |
+| TEST-SYS-46 | `IPC_RECV`出力範囲不正 | データ出力または4バイト受信長出力が現在のゲストメモリ範囲を超える | 相手を待機させずに`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け開始前に`EFAULT`を返し、タスクをブロックせず送信メッセージも消費しない | runtime_syscall.md (IPC), {PrecheckedGuestOffset} |
 | TEST-SYS-47 | `IPC_LOOKUP` RBAC拒否 | 登録URIへの送信が呼び出し元ロールで許可されない | `fireball_call(0x42, uri_offset, uri_len, handle_out_ptr,...)` | `PERM`を返す。URI未登録の`NOENT`へ誤変換しない | runtime_syscall.md (IPC), ipc_router.md |
 | TEST-SYS-48 | `IPC_RECV` RBAC拒否 | 受信可能な送信元エッジを持たないロール | 有効なデータ出力領域、受信長出力領域を指定して `fireball_call(0x41,...)` | ブロックせず `PERM` を返し、`NOENT` へ誤変換しない | runtime_syscall.md (IPC), ipc_router.md |
-| TEST-SYS-49 | `IPC_SEND`応答コード出力範囲の事前検査 | `response_code_ptr` の4バイト範囲がゲストメモリ外 | 相手を待たせず `fireball_call(0x40,...)` | CSP送信を開始する前に `EFAULT` を返し、相手側の処理・メッセージ所有権に影響しない | runtime_syscall.md (IPC), GOTCHA-SYS-02 |
+| TEST-SYS-49 | `IPC_SEND`応答コード出力範囲の事前検査 | `response_code_ptr` の4バイト範囲がゲストメモリ外 | 相手を待たせず `fireball_call(0x40,...)` | CSP送信を開始する前に `EFAULT` を返し、相手側の処理・メッセージ所有権に影響しない | runtime_syscall.md (IPC), {PrecheckedGuestOffset} |
 | TEST-SYS-50 | `IPC_RECV`出力領域重複 | 送信者が待機済みである。4バイト受信長領域がデータ領域の直前から重なる、先頭で重なる、内部で重なる、末尾1バイトで重なる4条件を使う | 重複領域で`fireball_call(0x41,...)`を試す。その後、非重複領域で受信と応答を行う | 拒否は待受け前に`INVAL`を返す。ゲストRAM、受信側の状態、応答待ちメッセージ、送信側の待機と所有権は不変である。再受信で元の内容を取得でき、応答後にだけ送信側が完了する | runtime_syscall.md (IPC) |
 | TEST-SYS-51 | `IPC_RECV`バッファ容量不足 | データ出力容量が最大ペイロード28バイト未満 | 相手を待たせず`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け前に`MSGSIZE`を返し、受信メッセージを消費しない | runtime_syscall.md (IPC) |
 
@@ -92,13 +93,13 @@
 | TEST-SYS-94 | MMIOアクセス幅がSHMのマッピング範囲を越えない | `mapping_size=4`のSHMページと、開始アドレスが範囲内の32bit操作 | 先頭の32bit操作と1バイト進めた32bit書き込みを行う | 先頭は指定バイト列を書き、後者は`FAULT`となる。マッピング外のsentinelを含む全物理バック領域を保存する | `runtime_syscall.md` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-SYS-01} {GOTCHA-SYS-02} {GOTCHA-SYS-03} -->
+<!-- traceability: {UndefinedSyscallNoSys} {PrecheckedGuestOffset} {IovecFullPrevalidation} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-SYS-01 | 未定義 Syscall ID の非パニック・ENOSYS 安全復帰 | 存在しないシステムコール ID（例: `0xFF`） | `fireball_call(0xFF)` を実行 | システムが停止・パニックせず、WASI 準拠の `WasiErrno.NOSYS`（52）を返して安全に復帰する。 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
-| GOTCHA-SYS-02 | `fb_offset_t`境界違反の副作用前拒否 | ゲストメモリ終端を超える範囲と32bit加算overflow相当の入力がある | `fd_write`や`mmio_bulk_read`を実行する | `WasiErrno.FAULT`（21）で拒否され、ホスト側の対象メモリアクセスと出力先の変更が発生しない | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
-| GOTCHA-SYS-03 | WASI iovec 散在ギャザー（Scatter-Gather）の全要素事前検証 | 一部要素が境界外を指す iovec 配列 | `fd_write` を実行 | 途中の正常要素も含めて 1 バイトも出力ストリームへ書き込まず、即座に `EFAULT` を返却する。 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
+| {UndefinedSyscallNoSys} | 未定義 Syscall ID の非パニック・ENOSYS 安全復帰 | 存在しないシステムコール ID（例: `0xFF`） | `fireball_call(0xFF)` を実行 | システムが停止・パニックせず、WASI 準拠の `WasiErrno.NOSYS`（52）を返して安全に復帰する。 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
+| {PrecheckedGuestOffset} | `fb_offset_t`境界違反の副作用前拒否 | ゲストメモリ終端を超える範囲と32bit加算overflow相当の入力がある | `fd_write`や`mmio_bulk_read`を実行する | `WasiErrno.FAULT`（21）で拒否され、ホスト側の対象メモリアクセスと出力先の変更が発生しない | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
+| {IovecFullPrevalidation} | WASI iovec 散在ギャザー（Scatter-Gather）の全要素事前検証 | 一部要素が境界外を指す iovec 配列 | `fd_write` を実行 | 途中の正常要素も含めて 1 バイトも出力ストリームへ書き込まず、即座に `EFAULT` を返却する。 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
 
 ### DYNAMIC実体の境界
 
@@ -106,7 +107,7 @@
 拒否時はguest memory、HAL buffer、PTEとownerを保存する。
 
 ## 3. テスト検証実績と網羅状況
-<!-- traceability: {GOTCHA-SYS-03} -->
+<!-- traceability: {IovecFullPrevalidation} -->
 
 仕様表の定義数と実行済み件数を区別する。ケースIDの範囲をdocstringに記しただけでは、その範囲を検証済みとしない。
 
@@ -122,7 +123,7 @@
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
 | TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、全メモリとstdin状態を保存する。closeは対象fdの除去と別fdの保存を直接検査する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既存参照バックエンドのentropy入力を既知16バイトに固定し、要求長・全バイト・範囲外の保存を照合する |
-| GOTCHA-SYS-03 | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
+| {IovecFullPrevalidation} | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
 
 結果は成功52件、失敗0件、skip 0件である。所要時間は0.33秒である。
 この結果は本書の全契約や実機動作の網羅を意味しない。vDMAのguest結線と外部サービス境界は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) で検証する。

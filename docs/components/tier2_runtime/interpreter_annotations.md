@@ -7,7 +7,7 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {DirectBytecodeExecution} {GOTCHA-INTP-05} {ROMParsing} -->
+<!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} {ROMParsing} -->
 
 本書は、Tier 2 Loader がロード時に構築し、Tier 2 Interpreter および任意の実行系プラグインが共通で参照する **Interpreter 注釈プール（`interpreter_annotation_pool`）** のコンテナおよび命令別注釈レコードレイアウトの正本である。注釈プールは関数単位の単一フラット 8bit バイト列であり、`execution_context.rel` はこの配列上を単調増加するバイトカーソルである。式先頭の注釈直後へインライン配置する RPN 式プログラム（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
@@ -51,7 +51,7 @@ graph TD
 ```
 
 ### 3.3 主要な構成要素
-<!-- traceability: {DirectBytecodeExecution} {GOTCHA-INTP-05} -->
+<!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} -->
 
 | 項目 | 機能と役割 | 制約・型・配置 |
 | :--- | :--- | :--- |
@@ -125,14 +125,14 @@ graph TD
 - 関数ごとの注釈容量は `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` を上限とし、親ランタイムのアリーナ内に収める。
 
 ### 6.3 安全性・決定性制約と方策
-<!-- traceability: {GOTCHA-INTP-05} -->
+<!-- traceability: {StaticControlAnnotation} -->
 - `instruction_width` は `u8` 上限（255 バイト）を超過する入力をロード時に拒否する。
 - RPN 式内の trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`）発生時は、先頭からのバイト差分 `ip_delta`（`u8`）から元 PC を復元し、終端 `local.set` や後続命令の副作用を抑止する。
 
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の主張と定理
-<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {GOTCHA-INTP-05} -->
+<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
 - **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
 - **静的制御遷移の整合性**: ローダ解決済み分岐レコードの `target_block_index`、`stack_base_words`、および `result_words` は公式 WASM のラベル巻き戻し結果と一致すること。

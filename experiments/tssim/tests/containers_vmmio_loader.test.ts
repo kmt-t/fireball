@@ -105,13 +105,13 @@ test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpAre
   assert.equal(loaded.value.importIndex.radixShift, 28);
   assert.equal(loaded.value.entityOffsetIndex.radixShift, 4);
 
-  // Tiny arena exhaustion triggers full rollback ({GOTCHA-LOAD-02})
+  // Tiny arena exhaustion triggers full rollback ({LoaderRollbackOnFailure})
   const tinyArena = new BumpArena(128);
   const oomRes = loadWasmModule(wasm, tinyArena);
   assert.equal(oomRes.ok, false);
   assert.equal(tinyArena.used, 0);
 
-  // Malformed binary (invalid section id 0x1f) rolls back BumpArena to prior watermark ({GOTCHA-LOAD-02})
+  // Malformed binary (invalid section id 0x1f) rolls back BumpArena to prior watermark ({LoaderRollbackOnFailure})
   const bad = wasm.slice();
   bad[8] = 0x1f;
   const before = arena.used;

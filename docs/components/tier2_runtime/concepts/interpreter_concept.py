@@ -5,7 +5,7 @@ Reference Concept Implementation: Exhaustive WASM MVP (v1) Stack Interpreter wit
 - OperandStack and LocalStack use independent value regions; CallFrame
   descriptors retain their LocalStack and OperandStack base offsets
 - Loader-resolved branch targets and operand restore points replace runtime
-  ControlFrame storage (interpreter.md {GOTCHA-INTP-05})
+  ControlFrame storage (interpreter.md {StaticControlAnnotation})
 - Direct-Threaded __fastcall Continuation Passing Style (CPS) dispatch with a shared operand stack
 - Full stack pruning (Label Arity handling) on br / br_if / br_table
 - 64-bit integer arithmetic, memory loads/stores (8/16/32/64-bit), and type conversions

@@ -28,16 +28,16 @@
 | TEST-JITR-71 | カード表と候補抑止表はコード領域単位 | 4バイトカード境界をまたぐ2関数が同じCode-sectionカードに属する | 一方をtouchし、候補カードをmark/unmarkする | 両関数のPCが同じホットスポット状態と候補抑止bitを共有する。各表はコード領域全体を覆う単一の密ストレージを持つ | `jit_runtime.md`「Card Marking」「Trackable Mask」 |
 
 ### ホットスポット判定 (yield時) と バッチコンパイル
-<!-- traceability: {GOTCHA-JITR-09} {JIT_CardAgingSweep} -->
+<!-- traceability: {AgingExecutedCardsOnly} {JIT_CardAgingSweep} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITR-10 | 検出と通常コンパイルの遅延、および満杯時の即時drain | カードがHOTになる | 通常時とキュー満杯時を分けて実行 | 通常時はyield/idleまでコンパイルせず、キュー満杯時だけその場でLIFO drainしてキューを空ける。キュー容量を超えて保持しない | jit_compiler.md ADR_SafeQueuingOnHotMiss, `{JIT_ReverseCompilationOrder}` |
+| TEST-JITR-10 | 検出と通常コンパイルの遅延、および満杯時の即時drain | カードがHOTになる | 通常時とキュー満杯時を分けて実行 | 通常時はyield/idleまでコンパイルせず、キュー満杯時だけその場でLIFO drainしてキューを空ける。キュー容量を超えて保持しない | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)「コンパイル時期と待ち列処理」、`{JIT_ReverseCompilationOrder}` |
 | TEST-JITR-12 | LIFO順でのバッチコンパイル | 直線後続がA→B→Cとなる適格なブロックをA、B、Cの順にキューへ投入済み | `idle_hook`を実行する | C、B、Aの順にコンパイルされる。Aのinstall時にはBが常駐済みで、共通chain dispatcherを経由する後続chainが成立する | {JIT_ReverseCompilationOrder} |
 | TEST-JITR-13 | 常駐トレース再確認とカード状態の整合 | コンパイル要求PCがキューに重複登録済み、またはキャッシュ常駐済み | idle_hookを実行 | 常駐済みなら再コンパイルせず`COMPILED`へ同期する。全キャッシュmissはコンパイル要求として扱い、eviction後のPCを`COMPILED`のまま放置しない | `GOTCHA-JITR-01`, `jit_runtime.md`「オンデマンドコンパイルキュー」 |
 | TEST-JITR-14 | コンパイル失敗時の恒久的候補除外 | C++コンパイラが失敗を返す | idle_hookを実行 | Trackable Maskの対象ビットだけを解除し、カードを`COMPILED`へ設定しない。同一モジュール内で再履歴・再キュー・再コンパイルを行わない | `{TrackableBlockMask}` |
 | TEST-JITR-15 | eviction／明示的flush後の再計測 | 常駐トレースがevictまたはJIT cache flushされる | そのPCを再実行 | キャッシュ参照はInterpreterへ戻り、カードは`UNEXECUTED`からhotnessを再計測する。候補性は維持される | `TEST-JITR-04`, `{TrackableBlockMask}` |
-| TEST-JITR-16 | エイジングスイープは`EXECUTED`カードだけを`UNEXECUTED`へ戻す | コード領域内に`EXECUTED`が複数枚、`HOT`が1枚、`COMPILED`が1枚のカードがある | dirtyカードを含む表を一周以上スイープする | `EXECUTED`カードだけが`UNEXECUTED`になる。`HOT`と`COMPILED`は変化しない。減衰後に1回touchしたカードは`EXECUTED`であり`HOT`にならない。 | `GOTCHA-JITR-09`, `JIT_CardAgingSweep` |
+| TEST-JITR-16 | エイジングスイープは`EXECUTED`カードだけを`UNEXECUTED`へ戻す | コード領域内に`EXECUTED`が複数枚、`HOT`が1枚、`COMPILED`が1枚のカードがある | dirtyカードを含む表を一周以上スイープする | `EXECUTED`カードだけが`UNEXECUTED`になる。`HOT`と`COMPILED`は変化しない。減衰後に1回touchしたカードは`EXECUTED`であり`HOT`にならない。 | `{AgingExecutedCardsOnly}`, `JIT_CardAgingSweep` |
 | TEST-JITR-17 | カード更新表の包含不変条件 | コード領域内のカードを複数関数からtouchし、touchとスイープを交互に行う | 各操作の後に観測済みカード状態とdirty bitを照合する | dirty bitが0のカードは`EXECUTED`状態ではない。`UNEXECUTED`から`EXECUTED`への遷移時だけ、そのカードのbitが立つ。スイープはbitを立てない | `JIT_CardAgingSweep` |
 | TEST-JITR-18 | エイジングは3面キャッシュのローテーション1回につき1ステップ進む | カード更新表にdirty bitがあり、待ち列が空・処理済み・コンパイル無効のいずれかである | 各状態でidle_hookを実行し、続けて`flush_all`と`rotate`を行う。さらにバンクが満杯になるまでトレースを挿入する。各段階でカーソルを確認する | idle_hookと`flush_all`ではカーソルは進まない。`rotate`の実行で1ステップ進む。バンク満杯による自動ローテーションでも1ステップ進む | `JIT_CardAgingSweep` |
 | TEST-JITR-19 | カードdirty表の巡回、走査上限、有限減衰 | コード領域カード数が9以上で複数バイトにわたりdirty bitが立つ | スイープを1ステップずつ実行する | 1ステップで処理する非ゼロバイト数は設定値（`FB_CONF_JIT_AGING_STEP_UNITS`）以下。0バイトは処理数に数えず読み飛ばす。走査バイト数が上限（`FB_CONF_JIT_AGING_STEP_SCAN_BYTES`）に達した場合も終了する。カーソルは表末尾から先頭へ戻る。1バイトに複数カードbitが立つ場合はその全カードを同じステップで処理する。全dirtyカードは有限回のローテーション内に減衰する | `JIT_CardAgingSweep` |
@@ -101,7 +101,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-LOAD-50 | JITCandidateBitmap 非候補ブロックの touch/履歴バイパス | 非候補ブロック（カードビット 0）の実行 | `eng.run(cold_pc, ctx)` | インタープリタ実行は行われるが、HotspotBitmap.touch() および履歴リングへの記録が完全にバイパスされ、カード状態が UNEXECUTED のまま維持される | `{JIT_CandidateBitmap}` |
 
 ### トレース・チェイニング
-<!-- traceability: {GOTCHA-INTP-06} -->
+<!-- traceability: {JitTerminalBranchEdge} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -109,7 +109,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-31 | 常駐後続traceへの共通dispatcher chainと通常dispatch復帰 | 互換な直線後続traceがActiveまたはWarmに常駐し、chain終端traceに制御命令が続く。各traceは定数領域値を参照する | source traceを実行し、JIT entry callback、trace body、bool結果、終端metadata handoff、C++ dispatcherの次処理を観測する | source traceは共通コード領域のchain dispatcherからtarget entry prologue後のcall slotへtail-jumpする。chain先でフレームやcallee-saveレジスタを積み重ねない。targetの`rel`はtarget定数領域先頭から始まる。終端traceにchain targetがない場合に限り、終端dispatcherはmetadata pointerを`execution_context.rel`へ一時保存し、`body_end_ip`を`execution_context.ip`へ設定して`true`を返す。`false`ではC++ dispatcherがtrap/CPS exitを処理する。`true`ではC++ dispatcherがmetadataからstack・Interpreter `rel`を更新し、終端control opcodeを処理する。次BasicBlock indexはboundary metadataから取得し、PCとの一致を検証する。JIT lookupはchain終端を走査せず、終端descriptorを組み立てない。 | `{JIT_LazyChaining}`, [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITR-38 | リロケーション定数の逐次消費 | 直線traceに複数のリロケーション値を含む | traceを実行し、定数領域と`rel`の開始・終了位置を確認する | 各生成箇所は命令列へ個別アドレスやslot offsetをパッチせず、`rel`がtrace内の出現順に定数を読み進める。終端時のカーソルは消費件数分だけ進み、trace入口ごとに先頭へ戻る | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITR-32 | Oldest traceをchain targetにしない | 直線後続traceがOldestにのみ存在 | source traceを登録・実行する | chain targetは0のままで、共通chain dispatcherから呼出し元へ戻る。Oldestは次回rotateで破棄される可能性がある | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
-| TEST-JITR-33 | 制御命令の状態整合と二重実行防止 | `br`、`br_if`、`br_table`または構造命令を持つブロック | 対応するJIT経路とInterpreter単独実行の条件値、stack、frame、PCを比較する | 条件値と制御状態が一致する。JITで処理済みの制御命令をhandlerで再実行しない。未実行命令をInterpreterへ渡した場合はhandlerが一度だけ処理する | `{JIT_RuntimeAPI}`, `GOTCHA-INTP-06` |
+| TEST-JITR-33 | 制御命令の状態整合と二重実行防止 | `br`、`br_if`、`br_table`または構造命令を持つブロック | 対応するJIT経路とInterpreter単独実行の条件値、stack、frame、PCを比較する | 条件値と制御状態が一致する。JITで処理済みの制御命令をhandlerで再実行しない。未実行命令をInterpreterへ渡した場合はhandlerが一度だけ処理する | `{JIT_RuntimeAPI}`, `{JitTerminalBranchEdge}` |
 | TEST-JITR-34 | targetがOldestへ移った後の既存chain維持 | Warmのtargetにsourceがchain済み | rotateとOldest lookupの前後でheaderを確認し、新sourceを挿入する | 既存target addressは維持する。新sourceはOldestへchainしない。target破棄前に既存リンクを解除する | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
 | TEST-JITR-35 | target eviction後のchain無効化 | 直線後続のtarget traceがpurgeされる | rotate後にsource headerを確認する | `chain_target_addr`を0にし、次のchain dispatcher実行は呼出し元へ戻る。分岐opcodeからのchainは作成しない | `{JIT_LazyChaining}`, `jit_runtime.md`「被チェイン逆引きテーブル」 |
 | TEST-JITR-36 | WarmからOldestへ移動したresident target | target traceがWarmからOldestへ移動する | rotate直後のsource headerを確認する | targetがWarmからOldestへ移っても既存chainを維持する。Oldestだけに存在する後続へ新たにリンクしない。targetがpurgeされた時に既存chainを解除する | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
@@ -122,11 +122,11 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 旧ホスト固有の `ExecutableBuffer` パッチAPI試験は廃止済み。ARMv8-M の MPU/W^X 保護およびパッチ区間境界の実機検証は、対象物理仕様の確定後に定義する。
 
 ### 関数戻り値とInterpreter境界
-<!-- traceability: {TraceBoundaryInvariant} {GOTCHA-INTP-06} {GOTCHA-JITR-02} -->
+<!-- traceability: {TraceBoundaryInvariant} {JitTerminalBranchEdge} {JIT_OldestExecuteOnly} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITR-44 | JIT終了ブロックからInterpreter return処理へ委譲 | JITトレースが`return`を含む関数 | トレース後のInterpreter PCと共有スタックを確認する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す（GOTCHA-JITR-08 を正本とする） | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、TEST-INTP-16, TEST-INTP-17 |
+| TEST-JITR-44 | JIT終了ブロックからInterpreter return処理へ委譲 | JITトレースが`return`を含む関数 | トレース後のInterpreter PCと共有スタックを確認する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す（{JitReturnViaRuntimeApi} を正本とする） | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、TEST-INTP-16, TEST-INTP-17 |
 | TEST-JITR-45 | terminal call traceからTier 2 CPS handlerへの接続 | callerが定義済みcalleeを反復して呼び、callerのcall traceをJIT常駐させる | QAの`RuntimeStatsEngine.call()`でJIT拡張を接続した`NativeInterpreter`を実行し、Interpreter単独結果、stack、frame、`ip`、driver復帰数を比較する | call operationはtraceの最後に置く。stencilは共通コード領域の借用function pointer tableのhandler slotからTier 2 CPS handlerへtail-callする。traceに関数の絶対アドレスを埋め込まない。呼出し意味論は[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)を正本とする | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITR-46 | JIT有効時のWASMスカラー結果型維持 | i32/i64/f32/f64のトップレベル関数 | QAの`RuntimeStatsEngine.call()`でJIT拡張を接続した`NativeInterpreter`を各関数に対して反復実行する | JITコンパイル可能な結果はJIT経由、未対応型はInterpreterへ委譲し、全結果の値を保持する。f32/f64を整数へ変換しない | `interpreter.md` 関数復帰 |
 | TEST-JITR-47 | terminal direct callからCPS handlerへの直接tail-call | ゲスト関数がWASM importを呼び、戻り値をmemoryと後続命令で使う | caller traceとsuccessor traceを常駐させ、Interpreter単独とJIT有効の結果、memory、stack、復帰`ip`、trace exit数を比較する | call opcodeはtraceの最後のoperationである。共通コード領域のborrowed table pointerとslotを介してTier 2 CPS handlerへtail-callする。traceに関数の絶対アドレスを埋め込まない。最終状態はInterpreter単独実行と一致する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
@@ -135,16 +135,16 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-50 | `br_table`の全分岐先と状態整合 | 既定先を含む3分岐先を持つ関数 | 各selectorでInterpreter単独構成と対応するJIT構成を実行する | case 0/1/defaultの結果、stack、frame、PCが一致する。selectorと分岐命令を二重に処理しない | `{JIT_RuntimeAPI}` |
 | TEST-JITR-51 | 異種型混在時のRuntime API実行と後続JIT | 共有operand stack上にi32/f32/i64/f64値を積み、広幅値を`drop`する関数 | JIT compile結果、trace内Runtime API実行、後続JIT命令と最終結果を検証する | i64/f64のDROPが2 raw wordを除去する。必要な操作はtrace内Runtime API tableから実行し、通常継続後のi32演算もJIT trace内で完了する | `{CPS_3Args}` |
 | TEST-JITR-52 | 混在型関数呼出しを含むterminal call trace | i32/f32/i64/f64を返すcalleeを順に呼び、i32 calleeをJIT hotにするcaller | JIT拡張を接続した`NativeInterpreter`でcallerを反復実行し、resident trace、結果、stackを確認する | call operationはtraceの最後に置く。終端stencilはTier 2 CPS handlerへtail-callする。関数結果と呼出し状態の意味論はInterpreter仕様に従う | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`{JIT_RuntimeAPI}` |
-| TEST-JITR-53 | `block`命令後の静的分岐metadata整合 | `block`を含むコンパイル対象と後続loopを持つ関数 | 関数を繰り返し呼び、wasmtime、Tier 2、Tier 3の結果と遷移先を比較する | 3実行系の結果が一致する。Loaderの分岐metadataを使い、実行時制御フレームの二重更新やリークがない | TraceBoundaryInvariant, `GOTCHA-INTP-06` |
+| TEST-JITR-53 | `block`命令後の静的分岐metadata整合 | `block`を含むコンパイル対象と後続loopを持つ関数 | 関数を繰り返し呼び、wasmtime、Tier 2、Tier 3の結果と遷移先を比較する | 3実行系の結果が一致する。Loaderの分岐metadataを使い、実行時制御フレームの二重更新やリークがない | TraceBoundaryInvariant, `{JitTerminalBranchEdge}` |
 | TEST-JITR-54 | ブロック先頭でない再開位置がコンパイルキューへ入らない | 短い`br_if`ブロックの不成立経路が`end`へ落ち、その`end`が後続の長いブロックと同じ4バイトカードに入る。コード配置を4通りにずらす | 各配置で3実行系の結果を比較する | 全配置で結果が一致し、判定点でない再開位置は履歴に記録されず、ブロックが存在しないPCのコンパイル要求で停止しない | TraceBoundaryInvariant |
-| TEST-JITR-55 | 再開位置で静的branch edgeを使う | ネストした`br`の脱出と、ループを抜けた直後の`br 0`（ブロック先頭でも構造命令でもない位置）を持つ関数 | 3実行系の結果を比較する | 結果が一致し、注釈済みbranch edgeが正しいPCとstackを復元する。実行時制御フレームを保持しない。判定点でない`br 0`の再開位置は履歴に記録しない | `GOTCHA-INTP-06` |
+| TEST-JITR-55 | 再開位置で静的branch edgeを使う | ネストした`br`の脱出と、ループを抜けた直後の`br 0`（ブロック先頭でも構造命令でもない位置）を持つ関数 | 3実行系の結果を比較する | 結果が一致し、注釈済みbranch edgeが正しいPCとstackを復元する。実行時制御フレームを保持しない。判定点でない`br 0`の再開位置は履歴に記録しない | `{JitTerminalBranchEdge}` |
 | TEST-JITR-56 | 混在幅ローカルを持つフレームでのJIT実行 | i32専用のホットループと、同一関数内のf64ローカルを持つ関数 | 3実行系の結果を比較する | Loaderのオフセット・サイズ表に従ってローカルが連続配置され、f64ローカルの存在でi32トレース実行が停止しない | TraceBoundaryInvariant |
 | TEST-JITR-57 | `if`で終わるホットブロック | 条件式で終わるブロックを持つホットループ | 3実行系の結果を比較する | `if`をインタープリタが実行し、条件値がオペランドスタックに残る。結果が一致する | TraceBoundaryInvariant |
 | TEST-JITR-58 | 生成した構造化制御フローの3実行系差分 | シード固定で生成した60本のblock/loop/if/br入れ子 | 3実行系の結果を比較し、JIT実行回数とC++制御ハンドラ回数を確認する | 全プログラムの結果が一致し、JITトレースとC++ Interpreterの分岐ハンドラが実際に使われる | TraceBoundaryInvariant, `{JIT_RuntimeAPI}` |
 | TEST-JITR-59 | assembly stencilから生成したカーネルスイートの3実行系差分 | `suite.wasm`の16カーネル（呼び出し、`br_table`、f64、i64、サブワードメモリを含む） | 各カーネルの結果を3実行系で比較する | 全結果が一致し、JIT traceはassembly stencilと必要なRuntime APIを使って実行される | `{JIT_AssemblyStencilCodegen}`, `{ThreadedInterpreter}` |
 | TEST-JITR-60 | 広幅ローカルを含む異なるレイアウトの混在実行 | i32だけの関数とi64ローカルを含む関数が、同一のホットループから交互に呼ばれる | 3実行系の結果を比較し、両関数のトレースが存在することを確認する | 結果が一致し、2つの関数のトレースが同時に実行される。各関数はロード時のオフセット・サイズ表に従う | `{ContextPointerRegister}`, TraceBoundaryInvariant |
 | TEST-JITR-61 | terminal call trace実行時のオペランドスタックoverflow | JIT適格callerがterminal `call`を持つ。callee `pad`は62個のi64値（124ワード）を保留した状態で18段のi32関数`work`を呼び、容量128ワードを超える | Tier 2とJIT有効のエンジンで実行し、caller traceの実行とtrap codeを比較する | callerのterminal call traceが実行される。共有stackの容量超過はInterpreterの`OPERAND_STACK_CAPACITY`として検出され、JIT callerとInterpreter単独のtrap codeは一致し、範囲外stack書込みを行わない。callとoverflowの意味論は[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)およびTEST-INTP-80に従う | TraceBoundaryInvariant、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、TEST-INTP-80 |
-| TEST-JITR-62 | 参照・ローテーション後のチェイン整合 | 1面のentry上限を超える本数の連鎖トレースと、3面キャッシュ（本数は entry 上限 + 2）。乱数で、挿入・参照・ローテーションを繰り返す（40シード、各90手） | 各手の後にリンクを検査し、参照したトレースをネイティブ実行する | すべてのチェインポインタが、常駐トレースの有効な入口を指す。論理的な後続PCと機械語ヘッダのターゲットが一致する。同一トレースが複数の面に常駐しない。各リンク先は生成入力のindexとstrideから導いた直後のtraceである。Native実行の副作用と最終PCが生成入力から導いた期待値に一致する。trace entryは`bool`を返す。通常完了時は未接続chain targetに到達した終端dispatcherが`ip`を設定して復帰する。Interpreter dispatcherがmetadataから実行状態を確定する | `{JIT_MultiBuffer_Cache}`, `GOTCHA-JITR-02` |
+| TEST-JITR-62 | 参照・ローテーション後のチェイン整合 | 1面のentry上限を超える本数の連鎖トレースと、3面キャッシュ（本数は entry 上限 + 2）。乱数で、挿入・参照・ローテーションを繰り返す（40シード、各90手） | 各手の後にリンクを検査し、参照したトレースをネイティブ実行する | すべてのチェインポインタが、常駐トレースの有効な入口を指す。論理的な後続PCと機械語ヘッダのターゲットが一致する。同一トレースが複数の面に常駐しない。各リンク先は生成入力のindexとstrideから導いた直後のtraceである。Native実行の副作用と最終PCが生成入力から導いた期待値に一致する。trace entryは`bool`を返す。通常完了時は未接続chain targetに到達した終端dispatcherが`ip`を設定して復帰する。Interpreter dispatcherがmetadataから実行状態を確定する | `{JIT_MultiBuffer_Cache}`, `{JIT_OldestExecuteOnly}` |
 | TEST-JITR-63 | LOOP後方辺回数とyield境界 | Interpreterに有限のyieldしきい値を設定し、自己後方辺へ戻る`br_if`を持つJIT候補を用意する | Interpreter CPS経路で分岐条件、共有カウンタ、trace実行数、yield statusを観測する | 条件不成立では取得辺数を増やさない。成立した辺を判定点で一度だけ数えて履歴に記録し、traceを終了して次の反復をInterpreter CPS経由で処理する。しきい値到達時はC++ dispatcherからyieldする。RuntimeEngineはカウンタとしきい値を変更しない | `{JIT_BackedgeYield}` |
 | TEST-JITR-64 | Interpreter warm-upからJIT実行へ移行 | 未コンパイルの数値ループを実行し、idle時に対象トレースをコンパイルする | QAの`RuntimeStatsEngine`でJIT拡張接続済みInterpreterを駆動し、返値・実行統計・キャッシュ常駐を確認する | 結果は15で、Interpreter warm-up後にLOOP traceが常駐する。各反復の`br_if`はInterpreter CPS handlerで処理し、後方辺のしきい値到達時はC++ dispatcherからRuntimeEngineへyieldを返す | `jit_runtime.md`「トレース実行時の分岐解決とインタープリタ復帰」 |
 | TEST-JITR-65 | QA snapshotの常駐状態への追従 | 未コンパイル候補blockと常駐traceを持つQA専用JITハーネス | trace挿入前後のQA snapshotとnative実行を確認する | QA snapshotは常駐状態の変更を反映する。製品実行はJIT拡張の本体実行入口を使い、snapshotを供給しない。候補マスクのQA観測は既存ストレージを借用する | QA専用fixtureの検査 |
@@ -188,18 +188,18 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-126 | JIT を閉じると、全 block の記録は Loader の既定値（UNOBSERVED）に戻る | JIT を付けて関数を実行し、trace を設置した後に閉じる | 閉じた後の全 block の記録を読み、名前のある定数（Loader の既定値）と比べる | 全記録が既定値に戻る。JIT を外した module は既定値の印で流れを抜けない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {GOTCHA-INTP-06} {GOTCHA-JITR-01} {GOTCHA-JITR-02} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {GOTCHA-JITR-06} {GOTCHA-JITR-07} {GOTCHA-JITR-08} {GOTCHA-JITR-09} -->
+<!-- traceability: {JitTerminalBranchEdge} {GOTCHA-JITR-01} {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {TraceTwoExitBranchChain} {GOTCHA-JITR-07} {JitReturnViaRuntimeApi} {AgingExecutedCardsOnly} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-JITR-01 | `COMPILED`カードによる重複要求の除外 | トレースがキャッシュに常駐し、カード状態が`COMPILED`のPCが待ち列にもある | `idle_hook` のキュー処理を実行 | C++ Runtimeは再コンパイルせず要求を破棄し、カード状態と常駐トレースを保つ。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)「コンパイル待ち列」 |
-| GOTCHA-JITR-02 | Oldestのその場実行と新規chain抑止 | 試験1: BはOldest所属で、Aから既存chainされている（連結元は1つ）。試験2: BだけがOldestにあり、新しい連結元Aを挿入する（連結元は1つ） | 試験1: Bをlookupし、Bの番地を変えずに実行する。試験2: Aを挿入する | 試験1: Bの所在とAの既存chainは変わらず、Bの局所の副作用が出る。試験2: 新しい連結元Aの連結先がNoneであり、Oldestへの新規chainを作らない | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) 「Oldestの実行と既存chainの維持」 |
+| {JIT_OldestExecuteOnly} | Oldestのその場実行と新規chain抑止 | 試験1: BはOldest所属で、Aから既存chainされている（連結元は1つ）。試験2: BだけがOldestにあり、新しい連結元Aを挿入する（連結元は1つ） | 試験1: Bをlookupし、Bの番地を変えずに実行する。試験2: Aを挿入する | 試験1: Bの所在とAの既存chainは変わらず、Bの局所の副作用が出る。試験2: 新しい連結元Aの連結先がNoneであり、Oldestへの新規chainを作らない | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) 「Oldestの実行と既存chainの維持」 |
 | GOTCHA-JITR-03 | 3面ローテーション時の局所アンリンク | Oldest内のtraceが他バンクのtraceからchainされている | Active満杯によるローテーションを実行する | Oldestを新Activeへ再利用する前に、逆引き表から候補sourceを照合して退役targetへのリンクを解除する | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) |
 | GOTCHA-JITR-05 | 3面ローテーション・フラッシュ時のBasicBlock参照更新 | rotate() または flush_all() 実行時 | 有効な`jit_cache_reference`を持つtraceを移動または退役させ、直後に旧PCをlookup | 移動したtraceは新しいbank/entry位置からlookupできる。退役したtraceのBasicBlock参照は、カードのtrackableに従う印（正本は[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）へ戻り、別PCのtraceへ誤接続しない。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) |
-| GOTCHA-JITR-06 | JIT境界の制御状態と二重実行防止 | if内のloop脱出条件ブロックがコンパイル済み | JIT実行後の条件値、stack、frame、再開PCと結果を観測する | 制御命令を実行した経路が条件値とframeを一度だけ更新する。Interpreter復帰後に実行済み命令を再実行しない。結果はInterpreter単独実行と一致する | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md), `{JIT_RuntimeAPI}`, `GOTCHA-INTP-06` |
+| {TraceTwoExitBranchChain} | JIT境界の制御状態と二重実行防止 | if内のloop脱出条件ブロックがコンパイル済み | JIT実行後の条件値、stack、frame、再開PCと結果を観測する | 制御命令を実行した経路が条件値とframeを一度だけ更新する。Interpreter復帰後に実行済み命令を再実行しない。結果はInterpreter単独実行と一致する | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md), `{JIT_RuntimeAPI}`, `{JitTerminalBranchEdge}` |
 | GOTCHA-JITR-07 | 短小ブロック判定の符号（後方分岐ブロックの誤除外） | ループ本体の末尾が、自分自身の先頭より前へ戻る後方分岐になっている | 短小ブロックの足切り判定を経て実行を反復する | 後方分岐ブロックも足切り判定を通過し、命令数が十分ならコンパイル対象になる。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) |
-| GOTCHA-JITR-08 | return直前のJIT終了とInterpreter復帰 | `return`を含むWASM関数 | トレース実行後の結果をInterpreter単独実行と比較する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| GOTCHA-JITR-09 | エイジングスイープと常駐状態・待ち列の分離 | カードが`COMPILED`（キャッシュに常駐）、別のカードが`HOT`（コンパイル待ち列に登録済み）、別のカードが`EXECUTED` | 全ブロックを覆うまでエイジングスイープを実行し、常駐トレースをlookup | `COMPILED`のカードは`COMPILED`のままで、lookupは常駐トレースを返す。`HOT`のカードは`HOT`のままで、待ち列の要求と対応する。`EXECUTED`のカードだけが`UNEXECUTED`になる。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) 「エイジングスイープ」, `TEST-JITR-16` |
+| {JitReturnViaRuntimeApi} | return直前のJIT終了とInterpreter復帰 | `return`を含むWASM関数 | トレース実行後の結果をInterpreter単独実行と比較する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| {AgingExecutedCardsOnly} | エイジングスイープと常駐状態・待ち列の分離 | カードが`COMPILED`（キャッシュに常駐）、別のカードが`HOT`（コンパイル待ち列に登録済み）、別のカードが`EXECUTED` | 全ブロックを覆うまでエイジングスイープを実行し、常駐トレースをlookup | `COMPILED`のカードは`COMPILED`のままで、lookupは常駐トレースを返す。`HOT`のカードは`HOT`のままで、待ち列の要求と対応する。`EXECUTED`のカードだけが`UNEXECUTED`になる。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) 「エイジングスイープ」, `TEST-JITR-16` |
 
 ### QA専用計測構成のトレース実行回数
 

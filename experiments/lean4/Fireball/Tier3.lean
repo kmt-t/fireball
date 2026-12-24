@@ -16,7 +16,7 @@ inductive CardState where
   | unexecuted | executed | hot | compiled
 deriving DecidableEq, Repr
 
-/-- Aging step decays only `executed` cards (`{GOTCHA-JITR-09}`). -/
+/-- Aging step decays only `executed` cards (`{AgingExecutedCardsOnly}`). -/
 def decayCard : CardState → CardState
   | .executed => .unexecuted
   | other     => other

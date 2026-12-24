@@ -7,9 +7,9 @@ import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 /**
  * Tier 3 Debugger plugin implementing docs/specs/gdb_rsp_protocol.md
  * and docs/components/tier3_plugins/debugger.md:
- * - GOTCHA-DBG-02: Interpreter-only composition (no JIT cache ownership).
- * - GOTCHA-DBG-03: Strict 2-hex modulo-256 checksum check before ACK/dispatch.
- * - GOTCHA-DBG-04: Fragmented frame assembly across multiple recv calls.
+ * - {DebuggerInterpreterComposition}: Interpreter-only composition (no JIT cache ownership).
+ * - {RSPChecksumVerify}: Strict 2-hex modulo-256 checksum check before ACK/dispatch.
+ * - {RspFragmentAssembly}: Fragmented frame assembly across multiple recv calls.
  * - 20 virtual 32-bit LE registers (0: pc, 1: sp, 2: fp=0, 3: tos, 4..19: local0..15).
  */
 export interface DebuggerSink {

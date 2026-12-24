@@ -27,13 +27,13 @@
 物理メモリ保護機構、領域配置、実行可能メモリの権限遷移、命令キャッシュ同期、実機受け入れ条件はすべてTBDであり、本書ではテスト期待値を定めない。
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {OwnerMismatchTrap} {GOTCHA-MEM-01} {GOTCHA-MEM-02} {GOTCHA-MEM-03} -->
+<!-- traceability: {OwnerMismatchTrap} {PageGranularPermissionIsolation} {NonOwnerAccessBlock} {OwnershipRevokeBoundary} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-MEM-01 | 4KB仮想予約と物理SHM予算の分離 | タスクAとタスクBが共有メモリブロックを要求 | `page_idx`、物理基点、実サイズ、`shm_allocated_bytes`を検証 | 異なるブロックは異なる4KB仮想予約スロットを使い、物理バック領域は要求サイズだけを消費する。4KBの仮想予約自体は4KB物理RAMの消費として計上しない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {PageGranularPermissionIsolation} |
-| GOTCHA-MEM-02 | ハンドル所有者と現在タスクの一致、および移譲後の失効 | タスクAが共有ブロックを所有し、タスクBも登録済み | タスクBからAのハンドルAPIを試し、さらにAがRESOURCE用にRevokeした古いハンドルをGrant後にも試す | 非所有タスクと古い世代のハンドルによる読み書きを拒否する。受信側の内容は不正な操作で変更されない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
-| GOTCHA-MEM-03 | 送信中状態のアンマップとロールバック保護 | 送信タスクが `release()` を実行 | 送信中ブロックに対する送受信双方からのアクセスを試行 | vMMIO から PTE がアンマップされ、TLB が即時破棄されるため、双方とも`UNREGISTERED_PAGE`で遮断される。転送失敗時は`rollback_transfer()`により送信元空間へ再マッピングされる。 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
+| {PageGranularPermissionIsolation} | 4KB仮想予約と物理SHM予算の分離 | タスクAとタスクBが共有メモリブロックを要求 | `page_idx`、物理基点、実サイズ、`shm_allocated_bytes`を検証 | 異なるブロックは異なる4KB仮想予約スロットを使い、物理バック領域は要求サイズだけを消費する。4KBの仮想予約自体は4KB物理RAMの消費として計上しない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {PageGranularPermissionIsolation} |
+| {NonOwnerAccessBlock} | ハンドル所有者と現在タスクの一致、および移譲後の失効 | タスクAが共有ブロックを所有し、タスクBも登録済み | タスクBからAのハンドルAPIを試し、さらにAがRESOURCE用にRevokeした古いハンドルをGrant後にも試す | 非所有タスクと古い世代のハンドルによる読み書きを拒否する。受信側の内容は不正な操作で変更されない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
+| {OwnershipRevokeBoundary} | 送信中状態のアンマップとロールバック保護 | 送信タスクが `release()` を実行 | 送信中ブロックに対する送受信双方からのアクセスを試行 | vMMIO から PTE がアンマップされ、TLB が即時破棄されるため、双方とも`UNREGISTERED_PAGE`で遮断される。転送失敗時は`rollback_transfer()`により送信元空間へ再マッピングされる。 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
 
 ## 3. テスト検証実績と網羅状況
 

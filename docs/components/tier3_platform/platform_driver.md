@@ -101,7 +101,7 @@ flowchart TD
 - **割り込み配送**: COOSから渡された`interrupt-event`は、COOS協調境界でvSoCが受け取り、ゲスト配送またはドロップを行う。vIRQの分類・デバイスノード・ゲスト関数登録はvSoCとvMMIOの契約に従い、物理ドライバはゲスト関数を直接呼び出さない。
 
 #### HalBufferPool 固定スロット・境界検査手順（手順アクティビティ図）
-<!-- traceability: {GOTCHA-HAL-01} {HAL_Interface} {IPC_ZeroCopy} -->
+<!-- traceability: {HalFixedBufferBounds} {HAL_Interface} {IPC_ZeroCopy} -->
 デバイス通信用固定スロットの境界検証、Runtimeバインド、および不正アクセス防御手順を示す。
 
 ```mermaid
@@ -112,7 +112,7 @@ flowchart TD
     Busy -- "Yes" --> Reject(["Return: BUSY / retry"])
     Busy -- "No" --> Select["Select slot by buffer_id"]
     Select --> Bounds{"offset + length <= FB_CONF_HAL_BUFFER_SIZE (256B)?"}
-    Bounds -- "No" --> Trap(["GOTCHA-HAL-01 Trap: HalBufferTrap"])
+    Bounds -- "No" --> Trap(["{HalFixedBufferBounds} Trap: HalBufferTrap"])
     Bounds -- "Yes" --> Access["Runtime and HAL driver access the same fixed slot"]
     Access --> Unmap(["Guest: unmap-buffer(handle)"])
 ```
@@ -153,7 +153,7 @@ sequenceDiagram
 
 `{BufferedLogging}` の物理出力は Tier 1 `printk` 契約を実装する`PrintkSink`経由で行い、HALの`stream-write`経路を使わない。ロガーのリングバッファとHALドライバーの固定長I/Oバッファプールは別の所有領域である。
 
-**静的固定長バッファプールの境界厳格検査 ({GOTCHA-HAL-01})**: <!-- definition: {GOTCHA-HAL-01} -->
+**静的固定長バッファプールの境界厳格検査 ({HalFixedBufferBounds})**: <!-- definition: {HalFixedBufferBounds} -->
 `HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。ゲストの`map-buffer(buffer_id)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、境界超過や不正なハンドルだけを`HalBufferTrap`で即時停止させる。
 **設計理由と不変条件**: 固定スロットは共有メモリの所有権を持たず、HALの`acquire`/`release`も存在しない。HALドライバは専用Sinkとしてマッピング中のスロットだけを参照する。スロット境界の検査を省くと、隣接する別スロットの領域まで書込みが及ぶおそれがある。
 
@@ -165,7 +165,7 @@ Tier 3の`PrintkSink`は出力バイトを構成から注入された`FileLogSin
 ホスト実行では、出力先の実体をホストファイルとする。出力先は `System` の生成時に呼び出し側が渡す。
 **設計理由**: 標準出力とログが同じ固定長バッファを共有すると、システムの警告ログがゲスト出力の途中に割り込む。この混入は、ゲスト出力の完全性検証を困難にする。
 
-**UART トランスポートの双方向独立性 ({GOTCHA-HAL-02})**: <!-- definition: {GOTCHA-HAL-02} -->
+**UART トランスポートの双方向独立性 ({UartDuplexRingIsolation})**: <!-- definition: {UartDuplexRingIsolation} -->
 UART デバイスドライバにおける送信リングバッファと受信リングバッファは、メモリ領域・ポインタ共に完全に独立したデータ構造として管理される。送受信でバッファや状態変数を不用意に共有・使い回すことを禁止し、全二重シリアル通信時における送受信ポインタ競合やデータ化けを防止する。
 
 **単調増加タイマーの差分計算安全性 ({GOTCHA-HAL-03})**: <!-- definition: {GOTCHA-HAL-03} -->
@@ -193,7 +193,7 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 
 ### 7.1 検証対象の不変条件
 - **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。
-- **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`GOTCHA-HAL-01`）。
+- **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`{HalFixedBufferBounds}`）。
 - **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（`platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
 
 ### 7.2 テスト仕様書との連携

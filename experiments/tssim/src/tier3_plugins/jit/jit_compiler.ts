@@ -921,7 +921,7 @@ function emitMemSlowPath(
 
 /**
  * Guard guest memory ops with a single wraparound-safe i64 range check
- * (`u64(addr) + offset + width <= memory.size << 16`, {GOTCHA-JITC-04}):
+ * (`u64(addr) + offset + width <= memory.size << 16`, {MemoryBoundaryCheck}):
  * - RAM fast path runs raw wasm32 load/store inline.
  * - Bit-31 vMMIO/SHM, u32 wraparound, and OOB trap via Runtime API with exact `pc`.
  */

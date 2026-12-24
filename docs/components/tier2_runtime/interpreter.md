@@ -16,7 +16,7 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 組み込み環境の極小メモリ制約（`{GLOBAL_Policy_Memory}`）を遵守する。WASM opcodeはFlashやROM上の関数コードビューから直接フェッチする。中間命令オブジェクト（`Instr`）は生成しない。opcodeから命令オブジェクトを引く表も設けない。これを {DirectBytecodeExecution} と定義する。 <!-- definition: {DirectBytecodeExecution} -->
 
 - **ネイティブ注釈プールと静的制御遷移（`{GOTCHA-INTP-05}`）**: <!-- definition: {GOTCHA-INTP-05} -->
-  - Loader がロード時に各 BasicBlock の導出値（ローカルオフセット、分岐先、命令幅等）を §3.4 の Interpreter 注釈プールへ格納し、実行時は `rel` ポインタから読み取る。
+  - Loader がロード時に各 BasicBlock の導出値（ローカルオフセット、分岐先、命令幅等）を [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) の Interpreter 注釈プールへ格納し、実行時は `rel` ポインタから読み取る。
   - 制御構造の対応終端・分岐先・スタック復元値はロード時に解決し（ネスト上限はロード時検査）、実行時の制御フレーム配列や PC→BasicBlock 検索を持たない。
   - 制御を移す Runtime API は遷移先の `ip`、`current_block_index`、`rel` を確定し、CPS 終端時のみ `false` を返す。
   - `block`、`loop`、`else` は CPS を終了しない。`end` は同一 BasicBlock 内なら継続し、別 BasicBlock 遷移または関数復帰なら終了する。
@@ -36,7 +36,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 ### 3.1 データ構造
 - **`Interpreter`**: WASM命令の実行、コンテキスト管理、外部環境との連携をカプセル化した主要クラスである。
 - **`execution_context`**: 仮想CPUレジスタ、コードビュー、CallStackビュー、現在のローカルフレーム基点、現在のオペランドスタック基点、現在のモジュール関数表・BasicBlock表、Interpreter注釈プールカーソル、現在のBasicBlockポインタ、スタックの基点・現在位置・上限、LOOP後方辺のyield状態、リニアメモリビューを保持する構造体である（物理サイズは対象ABIで確定、ARMv8-MはTBD）。
-- **`オペランドスタック`（オペランドスタック）**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
+- **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `local_base + local_offsets[local_index]` から得る。
 - **関数実行記述子領域**: 関数ごとの実行メタデータを保持する独立した固定容量領域である。各記述子は`ローカル値領域`内のフレーム開始位置を保持し、`ローカル値領域`にはローカル値だけを置く。
 - **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
@@ -110,7 +110,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 ##### `execution_context` 論理レイアウト（物理サイズ・オフセットは ARMv8-M で TBD）
 <!-- definition: {ExecutionContext_Layout} -->
 
-`execution_context` の固定フィールドを示す。値スタックとローカル値領域は、それぞれ基点・現在位置・上限をポインタで保持する。ハンドラ連鎖中の現在位置は`sp`引数が保持し、`execution_context.operand_stack_pointer`は実行境界へ戻る際の保存値としてだけ使う。現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表は`current_local_base`・`current_operand_stack_base`・`current_module_functions`・`current_module_blocks`に保持する。高頻度フィールドを先頭側に集約し、物理サイズ・各オフセットは対象ABI（ARMv8-M）で確定する（TBD）。CallStack深さは `call_stack->size` から取得し、コンテキストへ複製しない。
+`execution_context` の固定フィールドを示す。値スタックとローカル値領域は、それぞれ基点・現在位置・上限をポインタで保持する。ハンドラ連鎖中の現在位置は`sp`引数が保持し、`execution_context.operand_stack_pointer`は実行境界へ戻る際の保存値としてだけ使う。高頻度フィールドを先頭側に集約し、物理サイズ・各オフセットは対象ABI（ARMv8-M）で確定する（TBD）。CallStack深さは `call_stack->size` から取得し、コンテキストへ複製しない。
 
 | 項目名 | 機能と役割 | 型分類 | 備考 |
 | :--- | :--- | :--- | :--- |
@@ -159,7 +159,7 @@ function view、ローカル・オペランド基点、復帰位置、境界停�
 `ローカル値領域`のフレーム開始位置は32-bit wordポインタで保持する。
 記述子はCallStackへ固定容量で積む。関数メタデータは記述子の生成時に一度取得して紐付け、命令実行中にコードや制御表を再検索しない（{GOTCHA-INTP-14}）。 <!-- definition: {GOTCHA-INTP-14} --> ローカル値は現在の空き位置から確保し、記述子に保存した開始位置から参照する。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{GOTCHA-INTP-13}）。 <!-- definition: {GOTCHA-INTP-13} -->
 
-`local.get`, `local.set`, `local.tee` は型を解釈しない。CallFrameの `local_offsets[local_index]` と関数viewの `local_types[local_index]` から対象ワード範囲を取得する。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{GOTCHA-INTP-15}）。 <!-- definition: {GOTCHA-INTP-15} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIがcallee選択、frame設定、型検査を行う。通常のInterpreter opcode経路はcallee入口を確定してnative dispatcherのcall boundaryへ戻り、dispatcherが確定済みのcalleeから実行を続ける。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済みcalleeをそのCPS列から実行する。callee復帰時は保存した復帰BasicBlock indexからcaller metadataと`rel`を取得し、native dispatcherがcallerの次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこからcallerを再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{GOTCHA-INTP-21}）。 <!-- definition: {GOTCHA-INTP-21} -->
+`local.get`, `local.set`, `local.tee` は型を解釈しない。CallFrameの `local_offsets[local_index]` と関数viewの `local_types[local_index]` から対象ワード範囲を取得する。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{GOTCHA-INTP-15}）。 <!-- definition: {GOTCHA-INTP-15} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIがcallee選択、frame設定、型検査を行う。通常のInterpreter opcode経路はcallee入口を確定してnative dispatcherのcall boundaryへ戻り、dispatcherが確定済みのcalleeから実行を続ける。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済みcalleeをそのCPS列から実行する。callee復帰時は保存した復帰BasicBlock (`return_block`) からcaller metadataと`rel`を取得し、native dispatcherがcallerの次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこからcallerを再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{GOTCHA-INTP-21}）。 <!-- definition: {GOTCHA-INTP-21} -->
 
 値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{GOTCHA-INTP-12}）。 <!-- definition: {GOTCHA-INTP-12} -->
 
@@ -243,9 +243,7 @@ flowchart TD
 WASM オプコードごとのスタック遷移およびハンドラ実装マトリクスは `{ThreadedInterpreter}` を参照する。
 
 **スタック頂点値の引渡しと対称性**:
-実行環境情報は `execution_context` に含め、独立した環境引数を追加しない。第3論理引数`sp`はスタック頂点の次を指すポインタであり、TOS値を別引数として渡さない。Interpreter handlerとJIT trace entryは`ctx`, `ip`, `sp`, `rel`を共有する。Interpreter handlerの`rel`は注釈プールを、JIT trace entryの`rel`はtrace定数領域を指す。物理レジスタと値の保持方法は対象ABIに従う。
-
-トレースは共有オペランド領域へ状態を書き戻す。ARMv8-Mのレジスタ割当とトレース境界同期はTBDである。
+実行環境情報は `execution_context` に含め、独立した環境引数を追加しない。第3論理引数`sp`はスタック頂点の次を指すポインタであり、TOS値を別引数として渡さない。トレースは共有オペランド領域へ状態を書き戻す。ARMv8-Mのレジスタ割当とトレース境界同期はTBDである。
 
 ### 3.4 Interpreter注釈プールとRPN式注釈
 
@@ -534,7 +532,7 @@ JIT 実行中の割り込み処理開始禁止および後方分岐しきい値�
 - **コンテキスト**:
   COOS協調型マルチタスク環境で、Interpreterの命令ディスパッチループがyield statusを返す条件を定める。インタープリタ自身はコルーチンにせず、Interpreterが所有する取得LOOP後方辺のしきい値まで命令handlerとディスパッチャが実行を続ける。
 - **決定事項**:
-  取得されたLOOP後方分岐は実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。C++ dispatcherはInterpreter設定のしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。RuntimeEngineはしきい値を保持せず、返されたstatusをSystemへ渡す。接続中のTier 3 JIT拡張はその実行境界で履歴とcache方針を処理し、Systemは協調境界で`co_yield`を発行する。各handler後にvSoC境界へ戻ってcacheを再判定してはならない。
+  取得されたLOOP後方分岐では、実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。C++ dispatcherはInterpreter設定のしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。RuntimeEngineはしきい値を保持せず、返されたstatusをSystemへ渡す。接続中のTier 3 JIT拡張はその実行境界で履歴とcache方針を処理し、Systemは協調境界で`co_yield`を発行する。各handler後にvSoC境界へ戻ってcacheを再判定してはならない。
 
 #### ADR-INTERP-02: 再スケジュール世代の観測境界
 
@@ -553,12 +551,10 @@ JIT 実行中の割り込み処理開始禁止および後方分岐しきい値�
 - **影響範囲**:
   - `interpreter.md`, `runtime_vsoc.md`, `os_coos.md`, `jit_compiler.md`
 
-#### ADR-INTERP-03: 制御状態の実行時配列を廃止
+#### ADR-INTERP-03: 制御状態の実行時配列を持たない静的branch edge
 
-- **ステータス**: Superseded by loader-resolved branch annotations
-- **旧決定**: 制御ブロックごとにControlFrameを専用スタックへ積み、分岐時に開始PCと保存SPを参照する。
-- **置換後の決定**: Loaderがblock終端、else継続、branch target block、stack base、結果word数を事前計算する。InterpreterとJITの実行中にControlFrame配列を持たない。`if`、`else`、`br`、`br_if`、`br_table`の実行は注釈済みedgeからstackとPCを更新する。制御深さ上限はLoaderで拒否する。
-- **互換性**: WASMの分岐先、結果値、trap順序を維持する。実行時制御フレーム容量trapは不要になる。
+- **ステータス**: 承認 (Approved)
+- **決定事項**: Loaderがblock終端、else継続、branch target block、stack base、結果word数を事前計算する。InterpreterとJITの実行中にControlFrame配列を持たない。`if`、`else`、`br`、`br_if`、`br_table`の実行は注釈済みedgeからstackとPCを更新する。制御深さ上限はLoaderで拒否する。
 - **影響範囲**:
   - `interpreter.md`, `jit_runtime.md`, `jit_abi.md`
 

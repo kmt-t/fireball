@@ -269,7 +269,7 @@ class MemoryManager:
         self.shm_allocated_bytes = 0
         return Result(value=True)
 
-    # --- Partition Management (§4 acquire-task-heap / release-task-heap) ---
+    # --- Partition Management (system_memory.md: task-heap acquire-task-heap / release-task-heap) ---
     def acquire_task_heap(self, owner: int) -> Result[PartitionView]:
         """Lease a fixed-size partition to a task (NOT a general-purpose heap allocator)."""
         if owner in self.partition_owners:
@@ -320,7 +320,7 @@ class MemoryManager:
         pv = self.partition_owners.pop(caller_task_id)
         self.total_allocated_bytes -= pv.size
 
-    # --- Typed Slot Pool (§4 acquire-slot / release-slot) ---
+    # --- Typed Slot Pool (system_memory.md: task-heap acquire-slot / release-slot) ---
     def acquire_slot(self, owner: int, cls: type[T]) -> Result[PoolRef[T]]:
         """Lease a pre-allocated typed slot from static pool."""
         slot_size = getattr(cls, "__size__", 256)
@@ -349,7 +349,7 @@ class MemoryManager:
             slot_size = getattr(cls, "__size__", 256)
             self.total_allocated_bytes -= slot_size
 
-    # --- Shared Block IPC Allocation & Transfer (system_memory.md §4, §6) ---
+    # --- Shared Block IPC Allocation & Transfer (system_memory.md: 動的モデル / 制約達成の方策) ---
     def allocate_shared(self, caller_task_id: int, size: int) -> Result[SharedBlock]:
         """Allocate an IPC shared memory buffer with RAII ownership."""
         assert caller_task_id != 0, "Shared block must be owned by an explicit task"
@@ -449,7 +449,7 @@ class MemoryManager:
 
 
 # -----------------------------------------------------------------------------
-# HAL fixed-buffer boundary (hal_dispatch.md §5.1 contract)
+# HAL fixed-buffer boundary (hal_dispatch.md: 公開 API contract)
 # -----------------------------------------------------------------------------
 
 
@@ -716,7 +716,7 @@ def test_mem_11_shared_block_raii_auto_deallocate() -> None:
 
 
 def test_mem_12_shm_id_kv_pair_encoding() -> None:
-    """TEST-MEM-12: shm-id kv_pair encoding conforms to ipc_router.md §3.3's type-scope vocabulary
+    """TEST-MEM-12: shm-id kv_pair encoding conforms to ipc_router.md's {TypeSafeMessaging} type-scope vocabulary
     table (上位3ビット=種別/下位5ビット=型). Two independent checks:
     (1) the pack/unpack bit-layout formula itself, exercised on arbitrary non-canonical
         values so it cannot pass by re-declaring the same numbers twice;
@@ -736,12 +736,12 @@ def test_mem_12_shm_id_kv_pair_encoding() -> None:
             f"pack/unpack round-trip failed for scope={scope:#05b} dtype={dtype:#07b}"
         )
 
-    # (2) ipc_router.md §3.3: 上位3ビット=0b000(機能的/Functional), 下位5ビット=0b00001(uint32_t)
+    # (2) ipc_router.md ({TypeSafeMessaging}): 上位3ビット=0b000(機能的/Functional), 下位5ビット=0b00001(uint32_t)
     scope_functional = 0b000  # 機能的 (Functional) -- メソッド呼び出しやコマンド指示
     type_u32 = 0b00001  # uint32_t / 32ビット即値
     kv_type_byte = pack_type_byte(scope_functional, type_u32)
     assert kv_type_byte == 0x01, (
-        "Functional u32 kv_pair type byte must be 0x01 per ipc_router.md §3.3"
+        "Functional u32 kv_pair type byte must be 0x01 per ipc_router.md ({TypeSafeMessaging})"
     )
     # Ensure no custom unvocabularized dtype=handle is used
     assert scope_functional != 0b010, (

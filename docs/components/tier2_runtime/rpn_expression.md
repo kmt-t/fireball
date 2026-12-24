@@ -37,7 +37,7 @@
 ### 3.2 内部ブロック図
 
 ```mermaid
-graph TD
+flowchart TD
     ROM["Flash/ROM 上の元 WASM コード (直接参照)"]
     Pool["interpreter_annotation_pool (現在位置 rel)"]
     RPN["インライン RPN 要素列 (0x00..0x3F・途中注釈省略)"]
@@ -199,7 +199,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - **プレフィックス非干渉**: 式より下に存在する VM 値スタック要素が式の評価前後で不変であること。
 
 ### 7.2 形式仕様と検証モデル
-RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) §4.4 の契約に従い [Wasm.lean](experiments/lean4/Fireball/Wasm.lean) で本番 C23/C++23 コードの実装に先立って証明する。
+RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Wasm.lean](experiments/lean4/Fireball/Wasm.lean) で本番 C23/C++23 コードの実装に先立って証明する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..09` である。エンコーディング、特化形、全 136 演算、`END_TEE`、および trap PC 一致の検証条件は同仕様を正本とする。

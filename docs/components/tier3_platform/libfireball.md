@@ -184,4 +184,4 @@ sequenceDiagram
 
 ### host-call bindingの契約
 <!-- traceability: {WIT_Interface_Spec} -->
-汎用host-callの0〜6引数を固定7引数の呼出規約へ配置する。専用vIRQ/vDMA入口はWITで定義したbindingを使用する。WASI Preview1変換は本書§1に、HAL bufferの処理はTier 2 HAL仕様に従う。
+汎用host-callの0〜6引数を固定7引数の呼出規約へ配置する。専用vIRQ/vDMA入口はWITで定義したbindingを使用する。WASI Preview1変換は本書のコンセプト（責務と依存方向）に、HAL bufferの処理はTier 2 HAL仕様に従う。

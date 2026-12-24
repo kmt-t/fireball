@@ -401,7 +401,7 @@ sequenceDiagram
 - **未検証実行の禁止（`execution_requires_verification`）**: ローダ検証を通過していないモジュールはいかなる実行状態へも遷移しないこと。
 - **検証の有限確定性（`verification_always_settles`）**: 検証開始状態から有限ステップで必ず受理（`VERIFIED`）または拒否（`REJECTED`）へ到達すること。
 - **拒否時の完全ロールバック（`rejection_guarantees_memory_rollback`）**: 検証失敗時はバンプアロケータとロード状態を検証開始前の基準位置へ完全に巻き戻し、部分確保を残さないこと。
-- **部分集合復号と事前型検証入力に対する幅・深さ整合性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、および事前型検証済み入力に対する幅・深さ抽出の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) §3.2 を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
+- **部分集合復号と事前型検証入力に対する幅・深さ整合性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、および事前型検証済み入力に対する幅・深さ抽出の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（静的型付けと型健全性の導出に必要な定理）を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
 未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。

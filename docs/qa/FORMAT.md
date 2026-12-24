@@ -20,7 +20,7 @@
 
 直交表を用いる場合は、テストケース表より前に因子と水準を示す。GOTCHAや形式検証の確認項目を記載する場合は、テストケースIDと区別できるID列を使用する。
 
-GOTCHAの定義と参照の配置は [`document_structure.md`](docs/architecture/document_structure.md) §4.5 に従う。GOTCHAの検証一覧には、定義元への参照と観測する条件・結果を記述する。
+GOTCHAの定義と参照の配置は [`document_structure.md`](docs/architecture/document_structure.md)（キーワードとテストケースIDの区別）に従う。GOTCHAの検証一覧には、定義元への参照と観測する条件・結果を記述する。
 
 各ケースは、前提条件、手順、期待結果を分離して記述する。期待結果は、実装の現在値ではなく設計正本から独立に導出する。未実装のケースは、未実装であることと検証予定の範囲を明記する。
 

@@ -12,14 +12,14 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-PROF-01 | enter辞書ID | 関数入イベント | プロファイラへ渡す | `0x0501`と関数ID・呼出ID・tickを記録する | 4.1 |
-| TEST-PROF-02 | exit辞書ID | 関数退出イベント | プロファイラへ渡す | `0x0502`と関数ID・呼出ID・tickを記録する | 4.1 |
-| TEST-PROF-03 | イベント順序 | 入れ子の入退出列 | バッチを変換する | 対象イベントの順を保ち、他のイベントを無視する | 4.2 |
-| TEST-PROF-04 | 再帰集計 | 再帰呼出IDが異なる記録 | ホスト集計する | 呼出数と自己時間を呼出単位で対応付ける | 5.2 |
-| TEST-PROF-05 | 入れ子・辺集計 | 親子の入退出記録 | ホスト集計する | 呼出辺、呼出回数、包括時間、自己時間が一致する | 5.2 |
-| TEST-PROF-06 | 対応しない退出 | 空または異なるスタック先頭 | ホスト集計する | スタックを変更せず、件数を増やす | 4.1 |
-| TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | 4.1 |
-| TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | 5.1/5.2 |
+| TEST-PROF-01 | enter辞書ID | 関数入イベント | プロファイラへ渡す | `0x0501`と関数ID・呼出ID・tickを記録する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
+| TEST-PROF-02 | exit辞書ID | 関数退出イベント | プロファイラへ渡す | `0x0502`と関数ID・呼出ID・tickを記録する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
+| TEST-PROF-03 | イベント順序 | 入れ子の入退出列 | バッチを変換する | 対象イベントの順を保ち、他のイベントを無視する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（バッチ受信） |
+| TEST-PROF-04 | 再帰集計 | 再帰呼出IDが異なる記録 | ホスト集計する | 呼出数と自己時間を呼出単位で対応付ける | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ホスト集計） |
+| TEST-PROF-05 | 入れ子・辺集計 | 親子の入退出記録 | ホスト集計する | 呼出辺、呼出回数、包括時間、自己時間が一致する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ホスト集計） |
+| TEST-PROF-06 | 対応しない退出 | 空または異なるスタック先頭 | ホスト集計する | スタックを変更せず、件数を増やす | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
+| TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
+| TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（Runtimeイベント変換、ホスト集計） |
 
 ## 3. テスト検証実績と網羅状況
 

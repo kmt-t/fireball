@@ -269,7 +269,7 @@ class COOSKernel:
 
     def _handoff_or_yield(self, target: str) -> tuple[ChannelAction, str | None]:
         """Bounds the handoff chain so the scheduler main loop stays reachable.
-        This bound is exactly what os_coos.md 6.1 'main loop return guarantee'
+        This bound is exactly what os_coos.md {MainLoopReturnGuarantee}
         proves via AG(at_max_limit -> AF(main_loop))."""
         if self.consecutive_handoffs < self.max_consecutive_handoffs:
             if self.reschedule_pending:

@@ -61,7 +61,7 @@ graph TD
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
 | RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）の `rel` に直接インライン配置。`has_rpn` なし、覆われた命令の個別注釈は省略（詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)） |
 
-#### 命令別注釈レコード形式（各命令で完全固定長・形式分岐 `if` なし、RPN のみ例外）
+#### 命令別注釈レコード形式（形式分岐 `if` なし、RPN のみ例外・`br_table` は `label_count` 件の固定幅要素列）
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
@@ -70,7 +70,7 @@ graph TD
 | `local.tee` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `instruction_width` | `u16 global_index` | 固定 3B |
-| `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | 可変 `s8`/`s16`/`i32` 分岐・`has_rpn` 廃止 |
+| `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | プレーン時は固定 5B（`has_rpn`・幅タグなし） |
 | `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I64, END_STACK, width]`）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
 | メモリロード/ストア（`memarg`） | `instruction_width` | `u32 effective_offset`（固定 4B） | 固定 5B。alignment は検証後に破棄し、offset 幅分岐（0/2/4B）を廃止 |
@@ -139,13 +139,13 @@ graph TD
 - RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ### 7.2 形式仕様と検証モデル
-命令幅・分岐先・スタック復元境界の不変条件は `experiments/lean4/` および実行テストで検証する。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) §7.2 を正本とする。
+命令幅・分岐先・スタック復元境界の不変条件は `experiments/lean4/` および実行テストで検証する。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-状態・メモリ境界命令（`global.get/set`、メモリ `load/store`、`memory.copy/fill/size/grow`）は通常命令注釈として扱う。RPN 式注釈の対象範囲および制限は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) §7.4 を正本とする。
+状態・メモリ境界命令（`global.get/set`、メモリ `load/store`、`memory.copy/fill/size/grow`）は通常命令注釈として扱う。RPN 式注釈の対象範囲および制限は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（既知の制限・対象外）を正本とする。
 
 ## 8. 設計判断と参考実装
 

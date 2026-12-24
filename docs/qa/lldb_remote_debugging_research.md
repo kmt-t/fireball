@@ -36,7 +36,7 @@ LLDB 21.1.8 は `Z0` の対応状態を初期状態で有効とし、挿入要�
 
 ## Fireball側の対応
 
-FireballのRSP仕様は `Z0,<addr>,<kind>` をサポート対象とし、アドレスをWASM Code section payload相対オフセットと定義している。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md#3-サポートコマンドマトリクス-gdb-rsp-commands)
+FireballのRSP仕様は `Z0,<addr>,<kind>` をサポート対象とし、アドレスをWASM Code section payload相対オフセットと定義している。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md)（サポートコマンド・マトリクス）
 
 Fireballの最小RSP実装は `Z0` の形式とアドレスを検証し、デバッガへブレークポイントを登録した後に `OK` を返す。
 

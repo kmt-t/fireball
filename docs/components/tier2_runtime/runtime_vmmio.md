@@ -124,17 +124,17 @@ graph TD
 
 #### 静的デバイスページテーブルエントリ
 <!-- traceability: {META_Static_Resolution} -->
-Static Devices (Stage 2) 向け。PTE には Device Type やパーミッションフラグ、ハンドラ情報を保持する。
+Static Devices (Stage 2) 向け。32bit PTE 自体は Device Type とパーミッションフラグを保持し、ハンドラ参照は `Device Type` を索引として静的ハンドラ表から解決する。
 
 ```
-32-bit Static Device PTE:
+32-bit Static Device PTE (bit positions are absolute):
 [31:24] Reserved
 [23:20] Flags (4 bits):
-        [3] Type (FC に対応した値 — FC=12 では 0 = Static Device)
-        [2] CACHEABLE (JIT キャッシュ可能)
-        [1] WRITE_ENABLED
-        [0] READ_ENABLED
-[19:16] Device Type (4 bits) — {IPCR=1, vIRQ=3, ...}
+        [23] Type (FC に対応した値 — FC=12 では 0 = Static Device)
+        [22] CACHEABLE (JIT キャッシュ可能)
+        [21] WRITE_ENABLED
+        [20] READ_ENABLED
+[19:16] Device Type (4 bits) — {IPCR=1, vIRQ=3, ...}（静的ハンドラ表の索引）
 [15:0]  Reserved
 ```
 
@@ -336,11 +336,10 @@ HALが用意した固定長バッファは vMMIO の DYNAMIC 領域へ、ゲス�
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->
-SHM へのアクセスは **IPCルータ経由でのみ許可される**。ゲストは IPCルータからハンドルを受け取ることによってのみ FC=14 アドレス空間にアクセスできる。SHM の所有権状態は IPCルータが一元管理し（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) の 準拠）、vMMIO はその状態を執行するのみ。
+SHM へのアクセスは **IPCルータ経由でのみ許可される**。ゲストは IPCルータからハンドルを受け取ることによってのみ FC=14 アドレス空間にアクセスできる。SHM の所有権状態は IPCルータが一元管理し（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) 準拠）、vMMIO はその状態を執行するのみ。
 
-- **SHMハンドル**: `(page_idx << 8) | slot_idx` の識別値。`page_idx`は4KB仮想予約スロット番号であり、物理ページ番号ではない。
-- **アクセスアドレス**: `0xE000_0000 | (page_idx << 12) | offset_in_page`。
-- `page_idx` は4KB仮想予約スロットを識別し、物理アドレスや物理ページ番号を表さない。PTEはその予約を物理バック基点へ対応付け、アクセスオフセットが要求サイズ以上なら`TRAP_OUT_OF_BOUNDS`とする。
+- **SHMハンドル**: `(page_idx << 8) | slot_idx` の識別値。`page_idx`は4KB仮想予約スロット番号であり、物理アドレスや物理ページ番号ではない。
+- **アクセスアドレス**: `0xE000_0000 | (page_idx << 12) | offset_in_page`。PTEはその予約を物理バック基点へ対応付け、アクセスオフセットが要求サイズ以上なら`TRAP_OUT_OF_BOUNDS`とする。
 
 ```mermaid
 graph LR

@@ -97,23 +97,16 @@ vSoC全体の可変な実行時状態を保持する構造体。
 
 #### vSoCランタイム環境
 <!-- traceability: {ContextPointerRegister} {EnvironmentPointer} {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} -->
-vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は環境の論理項目をまとめる概念であり、独立した物理構造体や固定オフセットを定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} リニアメモリのホスト基点と有効サイズは `execution_context` が保持する。グローバル値と幅情報はモジュール実行情報が保持する。両者の論理配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の `{ExecutionContext_Layout}` に従う（物理オフセットは ARMv8-M で TBD）。JITとInterpreterは同じ実行状態と共有オペランドスタックを参照する。境界では`ctx`、`ip*`、`sp*`を渡し、TOS値を重複して渡さない（`{GOTCHA-VSOC-03}`）。 <!-- definition: {GOTCHA-VSOC-03} -->
+vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は論理項目の概念名であり、独立した物理構造体や固定オフセットは定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} 全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（`{ExecutionContext_Layout}`）を、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)（`{PositionIndependentCode}`）を正本とする。境界では`ctx`、`ip*`、`sp*`を渡し、TOS値を重複して渡さない（`{GOTCHA-VSOC-03}`）。 <!-- definition: {GOTCHA-VSOC-03} -->
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| リニアメモリ基点 | リニアメモリ実体の借用ホスト基点。ゲスト論理アドレスとは区別する | 非所有ポインタ | `execution_context` 内の配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする |
-| リニアメモリ有効サイズ | 境界検査対象の有効バイト数。ゲスト論理アドレス幅とは区別する | 64bit符号なし | `execution_context` 内の配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする |
+| リニアメモリ基点 | リニアメモリ実体の借用ホスト基点（ゲスト論理アドレスとは区別） | 非所有ポインタ | `execution_context` 内（TBD: ARMv8-M） |
+| リニアメモリ有効サイズ | 境界検査対象の有効バイト数（ゲスト論理アドレス幅とは区別） | 64bit符号なし | `execution_context` 内（TBD: ARMv8-M） |
 | グローバル値と幅 | WASM `global` の値配列と型幅 | モジュール実行情報への非所有ビュー | `execution_context` へ重複配置しない |
 
-`execution_context` の全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とし、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) のPIC契約に従う。 `{PositionIndependentCode}`
-
-オペランド領域とローカル値領域およびCallStack記述子配列の構成は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする。
-
 > [!NOTE]
-> **構造体の役割分離**:
-> - **`execution_context` の環境フィールド**: JITトレースおよびインタープリタハンドラが参照するリニアメモリのホスト基点と有効サイズ。
-> - **モジュール実行情報**: WASMモジュールのグローバル値と幅を保持する。実行コンテキストに重複格納しない。
-> - **`vsoc_context`**: タスク全体のライフサイクル、保留中の`interrupt-event`とvIRQ配送状態、WASM モジュール構造体へのポインタを管理する**上位マネージャ層の制御構造体**。実行ループ外でのタスク切り替えやデバッガ連携時に参照される。両者は明確に役割分離して維持する。
+> **制御構造体との分離**: `vsoc_context` はタスク全体のライフサイクル、保留中の`interrupt-event`とvIRQ配送状態、WASM モジュール構造体へのポインタを管理する上位マネージャ層の制御構造体であり、実行ループ外でのタスク切り替えやデバッガ連携時に参照する。
 
 #### vSoC構成（vsoc_config）
 <!-- traceability: {META_ConfigurableSystem} -->
@@ -352,7 +345,7 @@ Interpreter dispatcherは接続済みネイティブ実行拡張を呼び出す�
 
 #### 形式検証 (pyModelChecking) 検証対象
 
-本節で述べたLOOP後方分岐yieldとキャッシュ一貫性の性質は、検証対象の不変条件表に列挙したプロパティとして形式検証されている。個々のモデルファイルとプロパティ名の対応は **[検証対象の不変条件](#71-検証対象の不変条件)** を正本とする。
+本節で述べたLOOP後方分岐yieldとキャッシュ一貫性の性質は、検証対象の不変条件表に列挙したプロパティとして形式検証されている。個々のモデルファイルとプロパティ名の対応は、本書の「検証対象の不変条件」の表を正本とする。
 
 ### 4.3 内部シーケンス
 <!-- traceability: {ThreadedInterpreter} {JIT_BackedgeYield} -->
@@ -364,34 +357,34 @@ sequenceDiagram
     participant S as Scheduler
     participant V as vSoC
     participant R as RuntimeEngine
-    participant I as NativeInterpreter
+    participant N as NativeInterpreter
     participant D as C++ディスパッチャ
-    participant I as C++ Interpreter handler
+    participant H as C++ Interpreter handler
     participant J as 実行拡張
 
     S->>V: run_guest()
     V->>R: run()
-    R->>I: step_native_boundary()
-    I->>D: run_dispatch()
+    R->>N: step_native_boundary()
+    N->>D: run_dispatch()
     loop until yield, trap, or completion
         alt execution extension executes body
             D->>J: execute body at current PC
             J-->>D: updated shared execution state
         else PC uses Interpreter
-            D->>I: call opcode-specific handler
-            I-->>D: updated context and next PC
+            D->>H: call opcode-specific handler
+            H-->>D: updated context and next PC
             opt taken LOOP backedge
-                I->>I: increment shared loop counter
+                H->>H: increment shared loop counter
             end
         end
         Note over D: Continue inside C++ until the shared threshold is reached
     end
-    D-->>I: YIELD status and shared execution state
-    I-->>R: boundary result
+    D-->>N: YIELD status and shared execution state
+    N-->>R: boundary result
     R-->>V: yield_requested
     V-->>S: co_yield to COOS
 
-    Note over I: JIT trace header read and hotspot processing run inside the Interpreter extension
+    Note over N: JIT trace header read and hotspot processing run inside the Interpreter extension
 ```
 
 #### WASM `memory.copy`の端点別実行
@@ -469,7 +462,7 @@ sequenceDiagram
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 指定されたWASMバイナリデータを読み込み、実行準備を完了させる。 |
-| シグネチャ | `prepare(wasm: binary-view) -> result<wasm-module-view, sys-recovery-strategy>` |
+| シグネチャ | `prepare(ctx: vsoc_context, wasm: binary-view) -> result<wasm-module-view, sys-recovery-strategy>` |
 | 引数 | `ctx`: vsoc_context, `wasm`: バイナリデータとサイズ |
 | 期待する結果 | 正常：モジュールがロードされ、内部状態がReadyになる。異常：検証失敗時等のエラー。 |
 | 事前条件 | システムが初期化済みであること。 |

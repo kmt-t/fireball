@@ -57,7 +57,7 @@ class OwnershipState(IntEnum):
 
 class IPCMessage:
     """A message owns its sorted (key, value) entries and presents
-    them via non-owning FlatMapView (ipc_router.md §3.3) -- no free-form dict payload."""
+    them via non-owning FlatMapView (ipc_router.md {TypeSafeMessaging}) -- no free-form dict payload."""
 
     def __init__(
         self,

@@ -110,6 +110,14 @@ llm_judge:
       api_key_env: "OPENROUTER_API_KEY"
       endpoint: "https://openrouter.ai/api/alpha/decisions"
       model: "perplexity/pplx-decider-v1.3:free"
+    cloud_qwen:
+      protocol: "openai_chat"
+      api_key_env: "OPENROUTER_API_KEY"
+      endpoint: "https://openrouter.ai/api/v1/chat/completions"
+      model: "qwen/qwen4-35b-a3b"
+      requires_api_key: true
+      context_window_tokens: 131072
+      timeout_seconds: 180
     local:
       endpoint: "http://localhost:11434/v1/systemone"
       model: "nimble-v3:9b-q4_K_M"

@@ -111,16 +111,16 @@ flowchart TD
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} {OneRuntimeOneGuest} {System_Allocator} {Shm_Allocator} -->
 - **目標**: 総メモリ消費を有界化し、タスク間のヒープ干渉を完全に防止。
 - **方策**:
-  - : システム全体の総割当量をコンパイル時定数 `FB_CONF_MEMORY_POOL_SIZE` 以内に厳格制限。
-  - : 各タスク・各ランタイムに独立した静的パーティション（アリーナ）を割り当て、ヒープ干渉を物理的に排除する。共有メモリは4KB仮想予約スロット単位で所有者を分離し、物理バック領域は要求バイト数だけ消費する。
-  - : Runtime、Kernel、Subsystemの各ヒープ容量を `FB_CONF_RUNTIME_HEAP_SIZE`、`FB_CONF_KERNEL_HEAP_SIZE`、`FB_CONF_SUBSYS_HEAP_SIZE` でコンパイル時静的確定し、共有メモリ容量は `FB_CONF_SHM_SIZE` で定める。無制限な動的拡張（OS からの再確保）を禁止。
+  - `{GLOBAL_StrictMemoryLimit}`: システム全体の総割当量をコンパイル時定数 `FB_CONF_MEMORY_POOL_SIZE` 以内に厳格制限。
+  - `{GLOBAL_IndependentHeap}` / `{OneRuntimeOneGuest}`: 各タスク・各ランタイムに独立した静的パーティション（アリーナ）を割り当て、ヒープ干渉を物理的に排除する。共有メモリは4KB仮想予約スロット単位で所有者を分離し、物理バック領域は要求バイト数だけ消費する。
+  - `{System_Allocator}` / `{Shm_Allocator}`: Runtime、Kernel、Subsystemの各ヒープ容量を `FB_CONF_RUNTIME_HEAP_SIZE`、`FB_CONF_KERNEL_HEAP_SIZE`、`FB_CONF_SUBSYS_HEAP_SIZE` でコンパイル時静的確定し、共有メモリ容量は `FB_CONF_SHM_SIZE` で定める。無制限な動的拡張（OS からの再確保）を禁止。
 
 ### 6.3 安全性制約と方策
 <!-- traceability: {META_FaultIsolation} {PageGranularPermissionIsolation} -->
 - **目標**: 所有権契約および仮想マッピングの検査による不正アクセス・二重解放の検出。
 - **方策**:
-  - : FC=14の4KB仮想予約スロット単位で所有権を分離し、異種タスクの同一スロット共有を禁止する。物理バック領域は要求バイト数だけを消費する。
-  - : 非所有タスクからの操作をソフトウェア契約で拒絶する。物理的なアクセス遮断機構はプラットフォーム仕様が確定するまで定めない。
+  - `{PageGranularPermissionIsolation}`: FC=14の4KB仮想予約スロット単位で所有権を分離し、異種タスクの同一スロット共有を禁止する。物理バック領域は要求バイト数だけを消費する。
+  - `{META_FaultIsolation}`: 非所有タスクからの操作をソフトウェア契約で拒絶する。物理的なアクセス遮断機構はプラットフォーム仕様が確定するまで定めない。
 
 ### 6.4 ハードウェアメモリ保護とW^Xの物理実装（ARMv8-M: TBD）
 <!-- traceability: {META_FaultIsolation} -->

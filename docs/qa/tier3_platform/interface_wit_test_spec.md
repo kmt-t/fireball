@@ -54,7 +54,7 @@
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} {META_RecoveryStrategy} {Syscall_Mapping} {GLOBAL_InterruptWakeup} {VDMA} -->
 
-8ケースでTEST-WIT-01..TEST-WIT-05の戦略選択、既定10msの待機値、3回上限、reset・panic通知順序を検査する。待機はspyで記録し、実時間を待たない。最大3回の初期操作とresetを区別する。reset成功後に元要求を再実行せず、元のエラーとRESTART戦略を返す。`TEST-RECOVERY-*`と存在しない`system_recovery_spec`への旧参照を、本書のTEST-WIT IDへ置き換えた。
+8ケースでTEST-WIT-01..TEST-WIT-05の戦略選択、既定10msの待機値、3回上限、reset・panic通知順序を検査する。待機はspyで記録し、実時間を待たない。最大3回の初期操作とresetを区別する。reset成功後に元要求を再実行せず、元のエラーとRESTART戦略を返す。
 
 TEST-WIT-12, TEST-WIT-13は専用ホスト入口の転送と状態を検査する。TEST-WIT-14はホスト側のCore Wasm名解決を検査する。TEST-WIT-15はコメントを除いたworld宣言のimport/export方向を検査する。TEST-WIT-23のpollable操作はコメントを除いたHAL WITの関数宣言を検査する。WITの構文検査と機能適合を区別する。
 

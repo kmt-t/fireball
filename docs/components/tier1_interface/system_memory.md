@@ -224,8 +224,8 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} -->
 - **目標**: 総メモリ消費を有界化し、5プール間の相互干渉を完全に防止。
 - **方策**:
-  - : システム全体の総割当量をコンパイル時定数（`FB_CONF_MEMORY_POOL_SIZE`、定義は `system_config.md` 正本）以内に厳格制限する契約とする。
-  - : 5プールそれぞれに独立した静的領域を割り当て、プール間干渉を物理的に排除する契約とする。共有メモリ用ヒープの排他制御・境界検査の物理実装は `runtime_memory.md` を正本とする。
+  - `{GLOBAL_StrictMemoryLimit}`: システム全体の総割当量をコンパイル時定数（`FB_CONF_MEMORY_POOL_SIZE`、定義は `system_config.md` 正本）以内に厳格制限する契約とする。
+  - `{GLOBAL_IndependentHeap}`: 5プールそれぞれに独立した静的領域を割り当て、プール間干渉を物理的に排除する契約とする。共有メモリ用ヒープの排他制御・境界検査の物理実装は `runtime_memory.md` を正本とする。
 
 ### 6.3 安全性制約と方策
 - **目標**: 不正アクセス・二重解放の完全排除。

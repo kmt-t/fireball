@@ -16,7 +16,7 @@
 | TEST-CFG-04 | ロール間通信許可マトリクスの形状 | - | `FB_CONF_ROUTER_ROLE_MATRIX`を確認 | 9x9の`bool`表で、`ipc_router_concept.py`のrole_matrixと一致する（RUNTIME→CORE_SERVICE/HAL_*(6ロール)=true、RUNTIME→DEBUGGER=false等） | - |
 | TEST-CFG-05 | タスクID予約値の非衝突 | - | `FB_CONF_MAX_TASKS`(16) ≤ 254であることを確認 | `FB_TASK_ID_FLIGHT`(0xFF=255)と衝突しない | - |
 | TEST-CFG-06 | 参照シミュレーションのJIT領域区画 | cache=8192, page=4096, common=2048, bank=2048, buffers=3 | 総量と各区画の境界を照合 | シミュレーション領域は `8192 = 2*4096 = 2048 + 3*2048`。共通コード・Active・Warm・Oldestは重複せず連続し、共通コードはエビクション対象外。ARMv8-Mの物理領域には適用しない | `system_config.md`, `runtime_vsoc.md` |
-| TEST-CFG-07 | リトライ回数・待機時間の単一情報源 | 複数コンポーネントがリトライを実装 | `FB_CONF_RETRY_BACKOFF_MS`(10ms)と`FB_CONF_RETRY_MAX_ATTEMPTS`(3回)の参照元を確認 | すべてのコンポーネントが`system_config.md`で定義された2値を参照し、独自の待機時間・回数を定義していない | `system_config.md` §3.3.8 |
+| TEST-CFG-07 | リトライ回数・待機時間の単一情報源 | 複数コンポーネントがリトライを実装 | `FB_CONF_RETRY_BACKOFF_MS`(10ms)と`FB_CONF_RETRY_MAX_ATTEMPTS`(3回)の参照元を確認 | すべてのコンポーネントが`system_config.md`で定義された2値を参照し、独自の待機時間・回数を定義していない | [`system_config.md`](docs/components/tier1_core/system_config.md)（`{META_RecoveryStrategy}`） |
 | TEST-CFG-08 | シミュレーション上のゲスト仮想アドレス領域 | - | RAM base (0x0)、vMMIO base (0x8000_0000)、PASSTHROUGH base (0xF000_0000)を確認 | RAMとvMMIOのBit31区分、およびFC=15の仮想PASSTHROUGH窓が一致する。物理デバイスへの対応付けとARMv8-MのアドレスはTBD | - |
 
 ## 3. テスト検証実績と網羅状況

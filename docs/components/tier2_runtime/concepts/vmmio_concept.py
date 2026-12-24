@@ -43,7 +43,7 @@ FB_TASK_ID_FLIGHT = 0xFF
 
 
 class VmmioAddress:
-    """Decodes a 32-bit guest address into fields. See runtime_vmmio.md §3.3."""
+    """Decodes a 32-bit guest address into fields. See runtime_vmmio.md (主要なクラス・構造体・配列・定数)."""
 
     def __init__(self, raw: int):
         self.raw = raw & 0xFFFF_FFFF

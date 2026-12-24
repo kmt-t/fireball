@@ -5,6 +5,8 @@ import {
 } from "../../tier1_core/containers.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
+import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
+import { type RpnBuildStats } from "./rpn_annotations.ts";
 import { ByteCursor, WasmDecodeError } from "./leb128.ts";
 import {
   BLOCKTYPE_EMPTY,
@@ -22,8 +24,9 @@ import {
  * Immutable zero-copy WASM module view built once at load time ({ROMParsing}, {WasmCodeSectionPC}).
  * - Computes word-based `localOffsets` (`{GOTCHA-INTP-22}`: i32/f32=1w, i64/f64=2w).
  * - Computes `maxOperandWords` per function for single entry-point capacity checking (interpreter.md §2).
- * - Pre-decodes every instruction into `ops` (`rel` annotation pool) with zero hot-path LEB128 decoding.
- * - Precomputes static `BranchEdge` records in **32-bit word units** with direct `targetBlockIndex`.
+ * - Emits ONE flat 8-bit `annotationPool: Uint8Array` per function with monotonic byte cursor `rel`
+ *   (zero `AnnotatedOp[]`, zero separate `rpnPool`, zero `rpn_ext` offsets; enforces `5 * bodyBytes`).
+ * - Precomputes static `RawBranchEdge` records in **32-bit word units** encoded inline as 4B records.
  * - Zero `Map`/`Set` indices (jit_abi.md §3, interpreter_annotations.md §3.1, runtime_loader.md §3.1).
  */
 export interface FuncType {
@@ -64,42 +67,19 @@ export interface DecodedEntity {
   readonly index: number;
 }
 
-export interface BranchEdge {
-  targetRel: number;
-  targetPc: number;
-  targetBlockIndex: number; // BLOCK_INDEX_NONE if unchanged / func return
-  readonly stackBaseWords: number;
-  readonly resultWords: number;
-  readonly isLoop: boolean;
-  readonly isFuncReturn: boolean;
-}
-
 export interface BasicBlock {
   readonly blockIndex: number;
   readonly funcIndex: number;
   readonly headPc: number;
   endPc: number; // exclusive
-  readonly entryRel: number;
+  entryRel: number; // byte offset in FunctionBody.annotationPool
   readonly entryStackWords: number;
   nextBlockIndex: number; // BLOCK_INDEX_NONE if none
   loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
   loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
-  loopExitRel: number; // annotation cursor right after loop END
+  loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
   loopExitBlockIndex: number; // block opening right after loop END (if any)
   jitCacheReference: number; // u8: 0xfe unobserved, 0xff observed, 0..0xfd resident slot
-}
-
-export interface AnnotatedOp {
-  readonly pc: number;
-  readonly opcode: number;
-  readonly width: number;
-  readonly imm0: number; // for drop/select: operand width in words (1 or 2)
-  readonly imm1: number;
-  readonly immBig: bigint;
-  targetBlockIndex: number; // loop block for LOOP, then block for IF, return block for CALL/CALL_INDIRECT
-  readonly branchEdge: BranchEdge | null;
-  readonly elseEdge: BranchEdge | null;
-  readonly tableEdges: readonly BranchEdge[] | null;
 }
 
 export interface FunctionBody {
@@ -113,7 +93,9 @@ export interface FunctionBody {
   readonly entryBlockIndex: number;
   readonly startPc: number;
   readonly endPc: number;
-  readonly ops: readonly AnnotatedOp[];
+  readonly annotationPool: Uint8Array; // single flat 8-bit stream (<= 5 * bodyBytes)
+  readonly enableRpn: boolean;
+  readonly rpnStats: RpnBuildStats;
 }
 
 export interface MemoryLimits {
@@ -236,7 +218,6 @@ const ARENA_EXPORT_BYTES = 12;
 const ARENA_FUNC_BYTES = 24;
 const ARENA_BLOCK_BYTES = 24;
 const ARENA_ENTITY_BYTES = 12;
-const ARENA_OP_ANNOTATION_BYTES = 4;
 const ARENA_RADIX_ENTRY_BYTES = 8;
 const ARENA_RADIX_BUCKET_BYTES = 4;
 
@@ -354,21 +335,18 @@ interface BuildFrame {
   readonly resultWordWidths: readonly number[];
   readonly entryWords: number;
   readonly entryWordWidths: readonly number[];
-  readonly pendingExits: BranchEdge[];
+  readonly pendingExits: RawBranchEdge[];
   elsePc: number | null;
-  ifFalseEdge: BranchEdge | null;
-  elseSkipEdge: BranchEdge | null;
+  ifFalseEdge: RawBranchEdge | null;
+  elseSkipEdge: RawBranchEdge | null;
 }
 
-function makeBranchEdge(target: BuildFrame): BranchEdge {
+function makeBranchEdge(target: BuildFrame): RawBranchEdge {
   const isLoop = target.kind === "loop";
-  const edge: BranchEdge = {
-    targetRel: isLoop ? target.bodyRel : -1,
-    targetPc: isLoop ? target.pc + 2 : -1,
+  const edge: RawBranchEdge = {
     targetBlockIndex: isLoop ? target.loopBlockIndex : BLOCK_INDEX_NONE,
     stackBaseWords: target.entryWords,
     resultWords: isLoop ? target.paramWords : target.resultWords,
-    isLoop,
     isFuncReturn: target.kind === "func",
   };
   if (!isLoop) {
@@ -391,7 +369,7 @@ function analyzeFunctionBody(
   resultWords: number,
   moduleBlocks: BasicBlock[],
 ): {
-  readonly ops: readonly AnnotatedOp[];
+  readonly ops: readonly RawBuildOp[];
   readonly maxOperandWords: number;
   readonly entryBlockIndex: number;
 } {
@@ -409,7 +387,7 @@ function analyzeFunctionBody(
     return ti !== undefined ? types[ti] : undefined;
   };
 
-  const ops: AnnotatedOp[] = [];
+  const ops: RawBuildOp[] = [];
   const frames: BuildFrame[] = [
     {
       kind: "func",
@@ -497,9 +475,9 @@ function analyzeFunctionBody(
     let imm1 = 0;
     let immBig = 0n;
     let targetBlockIndex = BLOCK_INDEX_NONE;
-    let branchEdge: BranchEdge | null = null;
-    let elseEdge: BranchEdge | null = null;
-    let tableEdges: BranchEdge[] | null = null;
+    let branchEdge: RawBranchEdge | null = null;
+    let elseEdge: RawBranchEdge | null = null;
+    let tableEdges: RawBranchEdge[] | null = null;
     let closedIfFrame: BuildFrame | null = null;
     let closedNonLoopBlock = false;
     let closedElseFrame: BuildFrame | null = null;
@@ -519,9 +497,9 @@ function analyzeFunctionBody(
         const entryWords = stackWords - bt.paramWords;
         const entryWordWidths = wordWidths.slice(0, Math.max(0, wordWidths.length - bt.paramWordWidths.length));
         if (opcode === OP.IF) {
-          const falseEdge: BranchEdge = {
-            targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
-            stackBaseWords: entryWords, resultWords: bt.paramWords, isLoop: false, isFuncReturn: false,
+          const falseEdge: RawBranchEdge = {
+            targetBlockIndex: BLOCK_INDEX_NONE,
+            stackBaseWords: entryWords, resultWords: bt.paramWords, isFuncReturn: false,
           };
           branchEdge = falseEdge;
           frames.push({
@@ -556,13 +534,9 @@ function analyzeFunctionBody(
         const top = frames[frames.length - 1];
         if (!top || top.kind !== "if") throw new WasmDecodeError(`Unexpected ELSE at code pc ${pc}`);
         top.elsePc = pc;
-        if (top.ifFalseEdge) {
-          top.ifFalseEdge.targetRel = rel + 1;
-          top.ifFalseEdge.targetPc = cursor.offset;
-        }
-        const skipEdge: BranchEdge = {
-          targetRel: -1, targetPc: -1, targetBlockIndex: BLOCK_INDEX_NONE,
-          stackBaseWords: top.entryWords, resultWords: top.resultWords, isLoop: false, isFuncReturn: false,
+        const skipEdge: RawBranchEdge = {
+          targetBlockIndex: BLOCK_INDEX_NONE,
+          stackBaseWords: top.entryWords, resultWords: top.resultWords, isFuncReturn: false,
         };
         top.elseSkipEdge = skipEdge;
         elseEdge = skipEdge;
@@ -576,22 +550,12 @@ function analyzeFunctionBody(
         const top = frames.pop();
         if (!top) throw new WasmDecodeError(`Unexpected END at code pc ${pc}`);
         const afterRel = rel + 1;
-        const afterPc = cursor.offset;
-        for (const e of top.pendingExits) { e.targetRel = afterRel; e.targetPc = afterPc; }
         if (top.kind === "loop") {
           const loopBlk = moduleBlocks[top.loopBlockIndex]!;
           loopBlk.loopEndPc = pc;
           loopBlk.loopExitRel = afterRel;
           pendingLoopExits.push(top.loopBlockIndex);
         } else if (top.kind !== "func") {
-          if (top.ifFalseEdge && top.ifFalseEdge.targetRel === -1) {
-            top.ifFalseEdge.targetRel = afterRel;
-            top.ifFalseEdge.targetPc = afterPc;
-          }
-          if (top.elseSkipEdge) {
-            top.elseSkipEdge.targetRel = afterRel;
-            top.elseSkipEdge.targetPc = afterPc;
-          }
           closedIfFrame = top;
           closedNonLoopBlock = true;
         }
@@ -613,7 +577,7 @@ function analyzeFunctionBody(
       }
       case OP.BR_TABLE: {
         const count = cursor.readU32();
-        const edges: BranchEdge[] = [];
+        const edges: RawBranchEdge[] = [];
         for (let i = 0; i <= count; i += 1) {
           const depth = cursor.readU32();
           const target = frames[frames.length - 1 - depth];
@@ -716,6 +680,7 @@ function analyzeFunctionBody(
       default: {
         if (opcode >= OP.I32_LOAD && opcode <= OP.I64_STORE32) {
           imm0 = cursor.readU32();
+          if (imm0 >= 0x40) throw new WasmDecodeError("malformed memop flags");
           imm1 = cursor.readU32();
           if (opcode >= OP.I32_STORE) {
             popW(); popW(1);
@@ -744,7 +709,7 @@ function analyzeFunctionBody(
       }
     }
 
-    const opRecord: AnnotatedOp = {
+    const opRecord: RawBuildOp = {
       pc,
       opcode,
       width: cursor.offset - pc,
@@ -846,6 +811,9 @@ export interface LoaderLimits {
   readonly maxFunctionArguments?: number;
   readonly maxNestingDepth?: number;
   readonly maxLinearMemoryPages?: number;
+  readonly maxValueStack?: number;
+  readonly annotationPoolBytesPerBodyByte?: number;
+  readonly enableRpn?: boolean;
 }
 
 const UTF8_VALIDATOR = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -975,7 +943,8 @@ export function loadWasmModule(
               };
             } else if (kind === 3) {
               readValType(sec);
-              sec.readU8();
+              const mutByte = sec.readU8();
+              if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
               imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
@@ -1010,7 +979,9 @@ export function loadWasmModule(
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
             const valType = readValType(sec);
-            const mutable = sec.readU8() === 1;
+            const mutByte = sec.readU8();
+            if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
+            const mutable = mutByte === 1;
             const initValue = readConstExpr(sec, globals.slice(0, globalsLen));
             globals[globalsLen++] = { valType, mutable, initValue };
           }
@@ -1090,6 +1061,7 @@ export function loadWasmModule(
               slotCursor += valTypeWords(localTypes[li]!);
             }
             const resultWords = (fnType?.results ?? []).reduce((a, vt) => a + valTypeWords(vt), 0);
+            const funcBlockStart = blocks.length;
             const analyzed = analyzeFunctionBody(
               codeSlice,
               importedFuncCount + i,
@@ -1104,6 +1076,19 @@ export function loadWasmModule(
               resultWords,
               blocks,
             );
+            const bodyByteLen = Math.max(1, endPc - startPc);
+            const poolLimit = (limits?.annotationPoolBytesPerBodyByte ?? 5) * bodyByteLen;
+            const encoded = encodeFunctionAnnotations(
+              analyzed.ops,
+              endPc - startPc,
+              localTypes,
+              localOffsets,
+              blocks,
+              funcBlockStart,
+              limits?.maxValueStack ?? 64,
+              limits?.enableRpn !== false,
+              poolLimit,
+            );
             functions[functionsLen++] = {
               funcIndex: importedFuncCount + i,
               typeIndex: typeIdx,
@@ -1115,7 +1100,9 @@ export function loadWasmModule(
               entryBlockIndex: analyzed.entryBlockIndex,
               startPc,
               endPc,
-              ops: analyzed.ops,
+              annotationPool: encoded.pool,
+              enableRpn: limits?.enableRpn !== false,
+              rpnStats: encoded.rpnStats,
             };
             sec.offset = bodyEndAbs;
           }
@@ -1195,9 +1182,9 @@ export function loadWasmModule(
       }
     }
 
-    const totalOps = functions.reduce((acc, fn) => acc + fn.ops.length, 0);
+    const totalAnnBytes = functions.reduce((acc, fn) => acc + fn.annotationPool.byteLength, 0);
     const blocksOffset = arenaReserve(arena, blocks.length * ARENA_BLOCK_BYTES, 4);
-    const annotationsOffset = arenaReserve(arena, totalOps * ARENA_OP_ANNOTATION_BYTES, 4);
+    const annotationsOffset = arenaReserve(arena, totalAnnBytes, 1);
 
     const exportIndex = new ReadOnlyRadixBinaryTreeView<ExportEntry>(
       exports.map((e) => ({ key: fnv1a32Bytes(bytes, e.nameOffset, e.nameOffset + e.nameLength), value: e })),

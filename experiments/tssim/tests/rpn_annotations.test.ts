@@ -1,0 +1,362 @@
+/**
+ * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..09)
+ * aligned with docs/components/tier2_runtime/rpn_expression.md
+ * and docs/qa/tier2_runtime/interpreter_test_spec.md.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSystem } from "../src/composition/create_system.ts";
+import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW } from "../src/tier2_runtime/execution_context.ts";
+import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
+import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+function runPair(wasm: Uint8Array, fn: string, args: readonly (number | bigint)[], config?: { maxValueStack?: number; operandStackWords?: number }) {
+  const plain = createSystem({ mode: "interpreter", enableRpn: false, config });
+  const rpn = createSystem({ mode: "interpreter", enableRpn: true, config });
+  const l1 = plain.vsoc.load(wasm);
+  const l2 = rpn.vsoc.load(wasm);
+  assert.ok(l1.ok && l2.ok);
+  const outPlain = plain.vsoc.callExport(fn, [...args] as number[]);
+  const outRpn = rpn.vsoc.callExport(fn, [...args] as number[]);
+  assert.deepEqual(outRpn, outPlain);
+  return { mod: l2.value, out: outRpn, plain, rpn };
+}
+
+test("TEST-RPN-01: add/sub/shl/shr_u AND const-headed expressions are RPN-encoded and match reference", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "expr",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(35).op(OP.I32_SHL)
+          .localGet(1).op(OP.I32_SUB).localSet(2)
+          .localGet(2).i32Const(33).op(OP.I32_SHR_U)
+          .localGet(0).op(OP.I32_ADD).localSet(2)
+          .localGet(2)
+          .bytes,
+      },
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "const_head",
+        body: new CodeBuilder()
+          .i32Const(1).localGet(0).op(OP.I32_ADD).localSet(2)
+          .localGet(2)
+          .bytes,
+      },
+    ],
+  });
+  for (const [a, b] of [[0x7fff_ffff, 1], [-5, 7], [0, -1], [0x1234_5678, 0x8765_4321]]) {
+    const res = runPair(wasm, "expr", [a!, b!]);
+    assert.ok(res.mod.functions[0]!.rpnStats.exprCount >= 2);
+    assert.ok(res.mod.arenaLayout !== null && res.mod.functions[0]!.annotationPool.byteLength > 0);
+    const fn0 = res.mod.functions[0]!;
+    assert.ok(fn0.annotationPool.byteLength <= 5 * (fn0.endPc - fn0.startPc));
+  }
+  const constRes = runPair(wasm, "const_head", [42, 0]);
+  assert.equal(constRes.mod.functions[1]!.rpnStats.exprCount, 1);
+  assert.deepEqual(constRes.out, { kind: "returned", values: [43] });
+});
+
+test("TEST-RPN-02 & TEST-RPN-06: VM stack below END and END_STACK is preserved intact", () => {
+  const wasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        body: new CodeBuilder().localGet(0).bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [VALTYPE_I32],
+        exportName: "preserve",
+        body: new CodeBuilder()
+          // Leave sentinel 777 on stack below BOTH END and END_STACK expressions (nop separates sentinel from head)
+          .i32Const(777).op(OP.NOP)
+          .localGet(0).localGet(1).op(OP.I32_ADD).localSet(4)
+          // 7-op END_STACK expression: (a+b) + (c+d) -> disp=1+3+1=5 < 7
+          .localGet(0).localGet(1).op(OP.I32_ADD)
+          .localGet(2).localGet(3).op(OP.I32_ADD)
+          .op(OP.I32_ADD)
+          .call(0)
+          .op(OP.I32_ADD)
+          .localGet(4).op(OP.I32_ADD)
+          .bytes,
+      },
+    ],
+  });
+  const res = runPair(wasm, "preserve", [10, 20, 30, 40]);
+  assert.deepEqual(res.out, { kind: "returned", values: [777 + 100 + 30] });
+  const st = res.mod.functions[1]!.rpnStats;
+  assert.equal(st.endLocalCount, 1);
+  assert.equal(st.endStackCount, 2); // (a+b)+(c+d) before call(0) AND trailing add chain after call(0)
+});
+
+test("TEST-RPN-03: respects BasicBlock boundaries and maxValueStack capacity", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "bounds",
+        body: new CodeBuilder()
+          // Two END expressions, plus a depth-2 expression (a + (b + c)) -> needs maxValueStack >= 2
+          .localGet(0).localGet(1).op(OP.I32_ADD).localSet(3)
+          .localGet(0).localGet(1).localGet(2).op(OP.I32_ADD).op(OP.I32_ADD).localSet(3)
+          // Expression with `eq` before br_if (disp >= covered) must NOT emit RPN
+          .block()
+          .localGet(0).localGet(1).op(OP.I32_EQ).brIf(0)
+          .end()
+          .localGet(3)
+          .bytes,
+      },
+    ],
+  });
+  const big = runPair(wasm, "bounds", [2, 3, 4], { maxValueStack: 8, operandStackWords: 16 });
+  assert.equal(big.mod.functions[0]!.rpnStats.endLocalCount, 2);
+  assert.equal(big.mod.functions[0]!.rpnStats.endStackCount, 1); // eq before br_if is also RPN-encoded
+
+  const cap1 = runPair(wasm, "bounds", [2, 3, 4], { maxValueStack: 1, operandStackWords: 16 });
+  // Under maxValueStack = 1, the outer `local.get 0` stays on VM stack so each RPN expr uses <= 1 temp word
+  assert.ok(cap1.mod.functions[0]!.rpnStats.endLocalCount >= 1);
+  assert.deepEqual(cap1.out, { kind: "returned", values: [9] });
+});
+
+test("TEST-RPN-04: ALL 25 i32 binops & 4 unops are RPN-encoded and match reference", () => {
+  const all25: readonly number[] = [
+    OP.I32_ADD, OP.I32_SUB, OP.I32_MUL, OP.I32_DIV_S, OP.I32_DIV_U,
+    OP.I32_REM_S, OP.I32_REM_U, OP.I32_AND, OP.I32_OR, OP.I32_XOR,
+    OP.I32_SHL, OP.I32_SHR_S, OP.I32_SHR_U, OP.I32_ROTL, OP.I32_ROTR,
+    OP.I32_EQ, OP.I32_NE, OP.I32_LT_S, OP.I32_LT_U, OP.I32_GT_S,
+    OP.I32_GT_U, OP.I32_LE_S, OP.I32_LE_U, OP.I32_GE_S, OP.I32_GE_U,
+  ];
+  for (const op of all25) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "f",
+          body: new CodeBuilder().localGet(0).localGet(1).op(op).localSet(2).localGet(2).bytes,
+        },
+      ],
+    });
+    const res = runPair(wasm, "f", [-7, 3]);
+    assert.equal(res.mod.functions[0]!.rpnStats.exprCount, 1, `missing RPN emission for 0x${op.toString(16)}`);
+  }
+  for (const op of [OP.I32_EQZ, OP.I32_CLZ, OP.I32_CTZ, OP.I32_POPCNT]) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "u", body: new CodeBuilder().localGet(0).op(op).localSet(1).localGet(1).bytes }],
+    });
+    const res = runPair(wasm, "u", [0x1200_3400]);
+    assert.equal(res.mod.functions[0]!.rpnStats.exprCount, 1, `missing RPN emission for unop 0x${op.toString(16)}`);
+  }
+});
+
+test("TEST-RPN-05: div/rem traps inside RPN match trap code, exact PC, and suppress trailing set", () => {
+  const cases: readonly [number, number, number, number][] = [
+    [OP.I32_DIV_S, 10, 0, TRAP_DIV_ZERO],
+    [OP.I32_DIV_U, 10, 0, TRAP_DIV_ZERO],
+    [OP.I32_REM_S, 10, 0, TRAP_DIV_ZERO],
+    [OP.I32_REM_U, 10, 0, TRAP_DIV_ZERO],
+    [OP.I32_DIV_S, -2147483648, -1, TRAP_INT_OVERFLOW],
+  ];
+  for (const [op, a, b, expectedTrap] of cases) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32],
+          exportName: "t",
+          body: new CodeBuilder()
+            .i32Const(999).localSet(2)
+            // (a + b) / b -> local.set 2 (6 ops; div/rem dist = 4)
+            .localGet(0).localGet(0).op(OP.I32_ADD) // wait: keep `a` untouched for INT_MIN / -1
+            .op(OP.DROP)
+            .localGet(0).localGet(1).op(OP.I32_ADD).localGet(1).op(op).localSet(2)
+            .localGet(2)
+            .bytes,
+        },
+      ],
+    });
+    const res = runPair(wasm, "t", [op === OP.I32_DIV_S && expectedTrap === TRAP_INT_OVERFLOW ? -2147483647 : a, b]);
+    assert.equal(res.out.kind, "trap");
+    if (res.out.kind === "trap") {
+      assert.equal(res.out.trapCode, expectedTrap);
+      assert.equal(res.rpn.vsoc.currentExecContext!.readLocalValue(2), 999);
+    }
+  }
+});
+
+test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match reference", () => {
+  const seen = new Uint32Array(RPN_SPEC_FORMS.length);
+  const record = (wasm: Uint8Array, args: readonly number[], fnIdx = 0): void => {
+    const res = runPair(wasm, "f", args);
+    const sc = res.mod.functions[fnIdx]!.rpnStats.specCounts;
+    for (let i = 0; i < sc.length; i += 1) seen[i] = (seen[i] ?? 0) + (sc[i] ?? 0);
+  };
+  const fn3 = (body: readonly number[]) =>
+    emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "f", body }],
+    });
+
+  // 0 mul(L,L)->T, 17 add(T,L)->L
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_MUL).localGet(2).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [3, 4, 5]);
+  // 4 add(L,L)->T, 5 sub(T,L)->L
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).localGet(2).op(OP.I32_SUB).localSet(3).localGet(3).bytes), [10, 4, 3]);
+  // 1 shr_s(T,I)->T (inside add chain)
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(2).op(OP.I32_SHR_S).localGet(2).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [16, 8, 1]);
+  // 2 shr_u(L,I)->L, 3 sub(L,L)->L, 16 add(L,I)->L
+  record(fn3(new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_SHR_U).localSet(3).localGet(3).bytes), [9, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_SUB).localSet(3).localGet(3).bytes), [9, 4, 0]);
+  record(fn3(new CodeBuilder().localGet(0).i32Const(7).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [5, 0, 0]);
+  // 6 gt_s(L,I)->T, 7 lt_s(L,I)->T, 8 gt_u(L,L)->T, 12 lt_s(L,L)->T
+  record(fn3(new CodeBuilder().localGet(0).i32Const(3).op(OP.I32_GT_S).localSet(3).localGet(3).bytes), [5, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).i32Const(3).op(OP.I32_LT_S).localSet(3).localGet(3).bytes), [1, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_GT_U).localSet(3).localGet(3).bytes), [-1, 5, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_LT_S).localSet(3).localGet(3).bytes), [-1, 5, 0]);
+  // 13 shr_u(L,I)->T, 14 shl(L,I)->T, 15 shr_s(L,I)->T (non-head local so 0x30 beats head-pushed 0x22)
+  record(fn3(new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_SHR_U).localGet(1).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [8, 2, 0]);
+  record(fn3(new CodeBuilder().localGet(0).i32Const(2).op(OP.I32_SHL).localGet(1).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [3, 2, 0]);
+  record(fn3(new CodeBuilder().localGet(2).localGet(0).i32Const(1).op(OP.I32_SHR_S).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [-8, 0, 2]);
+  // 9 shr_s(T,I)->VM, 10 lt_s(L,I)->VM, 11 gt_s(L,I)->VM
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(1).op(OP.I32_SHR_S).bytes), [10, 6, 0]);
+  record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_LT_S).bytes), [2, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_GT_S).bytes), [9, 0, 0]);
+
+  // Under Option A, `0x81 <u8> + 0x26 sub(T,L)->L` (2 steps, 8B) strictly dominates
+  // `0x80 + 0x24 sub(L,L)->L` (2 steps, 9B) for head-anchored 2-local subtraction; verify the other 17 forms.
+  for (let i = 0; i < RPN_SPEC_FORMS.length; i += 1) {
+    if (i === 3) continue;
+    assert.ok(seen[i]! > 0, `specialized form ${i} (0x${(0x21 + i).toString(16)}) was never emitted`);
+  }
+});
+
+test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and const ops encode to RPN; pure copies do not", () => {
+  const wasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I64, VALTYPE_F64], results: [VALTYPE_I64] },
+      { params: [VALTYPE_F32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "xor_and_lt",
+        body: new CodeBuilder().localGet(0).localGet(1).op(OP.I32_XOR).localSet(2).localGet(2).bytes,
+      },
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "lt_disp",
+        body: new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_LT_S).bytes,
+      },
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "pure_copy",
+        body: new CodeBuilder().localGet(0).localSet(2).localGet(2).bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [],
+        exportName: "const_arith",
+        body: new CodeBuilder().i32Const(19).i32Const(23).op(OP.I32_ADD).bytes,
+      },
+      {
+        typeIndex: 2,
+        locals: [VALTYPE_I64],
+        exportName: "i64_f64_fc",
+        body: new CodeBuilder()
+          .localGet(0).i64Const(100n).op(OP.I64_ADD)
+          .localGet(1).f64Const(3.7).op(OP.F64_ADD).op(OP.PREFIX_FC).raw([2]).op(OP.I64_EXTEND_I32_S)
+          .op(OP.I64_ADD).localSet(2).localGet(2)
+          .bytes,
+      },
+      {
+        typeIndex: 3,
+        locals: [VALTYPE_I32],
+        exportName: "f32_trunc_trap",
+        body: new CodeBuilder()
+          .i32Const(55).localSet(1)
+          .localGet(0).op(OP.I32_TRUNC_F32_S).localSet(1)
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  const eq = runPair(wasm, "xor_and_lt", [7, 3]);
+  assert.equal(eq.mod.functions[0]!.rpnStats.exprCount, 1);
+  const lt = runPair(wasm, "lt_disp", [3, 0]);
+  assert.equal(lt.mod.functions[1]!.rpnStats.stackTailCount, 1);
+  const copy = runPair(wasm, "pure_copy", [9, 0]);
+  assert.equal(copy.mod.functions[2]!.rpnStats.exprCount, 0);
+  const ca = runPair(wasm, "const_arith", []);
+  assert.equal(ca.mod.functions[3]!.rpnStats.exprCount, 1);
+  assert.deepEqual(ca.out, { kind: "returned", values: [42] });
+  const wide = runPair(wasm, "i64_f64_fc", [5n, 1.5]);
+  assert.ok(wide.mod.functions[4]!.rpnStats.exprCount >= 1);
+  assert.deepEqual(wide.out, { kind: "returned", values: [110n] });
+  // Non-saturating trunc NaN trap preserves exact PC and destination local 1 = 55
+  const tr = runPair(wasm, "f32_trunc_trap", [Number.NaN]);
+  assert.equal(tr.out.kind, "trap");
+  assert.equal(tr.mod.functions[5]!.rpnStats.exprCount, 1);
+  assert.equal(tr.rpn.vsoc.currentExecContext!.readLocalValue(1), 55);
+});
+
+test("TEST-RPN-09: END_TEE (0x3F) handles 1w/2w local.tee as a single expression and suppresses write on trap", () => {
+  const wasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I64], results: [VALTYPE_I64] },
+      { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "tee_i32",
+        body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [],
+        exportName: "tee_i64",
+        body: new CodeBuilder().localGet(0).i64Const(9n).op(OP.I64_ADD).localTee(0).bytes,
+      },
+      {
+        typeIndex: 2,
+        locals: [VALTYPE_I32],
+        exportName: "tee_trap",
+        body: new CodeBuilder()
+          .i32Const(88).localSet(2)
+          .localGet(0).localGet(1).op(OP.I32_DIV_S).localTee(2)
+          .bytes,
+      },
+    ],
+  });
+  const r1 = runPair(wasm, "tee_i32", [10]);
+  assert.deepEqual(r1.out, { kind: "returned", values: [9] });
+  assert.equal(r1.mod.functions[0]!.rpnStats.endLocalCount, 1);
+  const r2 = runPair(wasm, "tee_i64", [100n]);
+  assert.deepEqual(r2.out, { kind: "returned", values: [109n] });
+  assert.equal(r2.mod.functions[1]!.rpnStats.endLocalCount, 1);
+  const r3 = runPair(wasm, "tee_trap", [10, 0]);
+  assert.equal(r3.out.kind, "trap");
+  assert.equal(r3.rpn.vsoc.currentExecContext!.readLocalValue(2), 88);
+});

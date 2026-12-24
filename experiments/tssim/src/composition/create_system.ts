@@ -33,7 +33,7 @@ export interface CreateSystemOptions {
   readonly config?: Partial<SystemConfig>;
   readonly logger?: LoggerPort;
   readonly measureInstructions?: boolean;
-  readonly optimizeRpn?: boolean;
+  readonly enableRpn?: boolean;
 }
 
 export interface SystemHandle {
@@ -52,7 +52,7 @@ export interface SystemHandle {
   readonly debuggerStream: InMemoryDebuggerStream | null;
 }
 
-export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
+function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
   const baseConfig = loadSystemConfig(options.configPath);
   const modeOverride = options.mode;
   const mergedFeatures =
@@ -63,11 +63,15 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
           enableJit: modeOverride === "jit",
           enableDebugger: modeOverride === "debug",
         };
-  const config: SystemConfig = validateSystemConfig({
+  return validateSystemConfig({
     ...baseConfig,
     ...options.config,
     features: options.config?.features ?? mergedFeatures,
   });
+}
+
+export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
+  const config = buildSystemConfig(options);
 
   const printk = new BufferedPrintkSink();
   const coos = new CoosKernel(config, printk);
@@ -99,7 +103,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   if (config.features.enableJit) {
     jit = new Wasm32JitPlugin(config, {
       measureInstructions: options.measureInstructions,
-      optimizeRpn: options.optimizeRpn,
+      enableRpn: options.enableRpn ?? true,
     });
     plugin = jit;
   } else if (config.features.enableDebugger) {
@@ -108,7 +112,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     plugin = dbg;
   }
 
-  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin);
+  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin, options.enableRpn ?? true);
   const vsoc = new VsocRuntime(config, interpreter, eventSink);
   if (dbg) {
     dbg.attachRuntime(vsoc);

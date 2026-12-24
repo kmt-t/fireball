@@ -53,6 +53,10 @@ export class VsocRuntime {
     return this.memory;
   }
 
+  get interpreterInstance(): WasmInterpreter {
+    return this.interpreter;
+  }
+
   get lastOutcome(): ExecOutcome | null {
     return this.lastExecOutcome;
   }
@@ -68,6 +72,9 @@ export class VsocRuntime {
       maxFunctionArguments: this.config.maxFunctionArguments,
       maxNestingDepth: this.config.maxNestingDepth,
       maxLinearMemoryPages: this.config.maxLinearMemoryPages,
+      maxValueStack: this.config.maxValueStack,
+      annotationPoolBytesPerBodyByte: this.config.annotationPoolBytesPerBodyByte,
+      enableRpn: this.interpreter.enableRpn,
     });
     if (!loaded.ok) {
       this.state = "trapped";

@@ -53,6 +53,7 @@
   "loopBackedgeYieldThreshold": 64,
   "maxNestingDepth": 32,
   "maxCallDepth": 32,
+  "annotationPoolBytesPerBodyByte": 5,
   "maxBreakpoints": 8,
   "maxAssertions": 64,
   "debugPacketSize": 256,

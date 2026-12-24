@@ -48,6 +48,7 @@ flowchart LR
     jit_abi["jit_abi"]
     interpreter["interpreter"]
     annotations["interpreter_annotations"]
+    rpn["rpn_expression"]
   end
   subgraph T3P["Tier 3 Plugins"]
     jit_compiler["jit_compiler"]
@@ -74,6 +75,8 @@ flowchart LR
   loader --> containers
   loader --> memory
   loader --> annotations
+  loader --> rpn
+  rpn --> annotations
   vmmio --> memory
   vmmio --> config
   hal --> ipc
@@ -97,10 +100,12 @@ flowchart LR
   interpreter --> loader
   interpreter --> vmmio
   interpreter --> annotations
+  interpreter --> rpn
   jit_runtime --> interpreter
   jit_runtime --> jit_compiler
   jit_compiler --> interpreter
   jit_compiler --> annotations
+  jit_compiler --> rpn
   jit_compiler --> jit_abi
   jit_compiler --> memory
   jit_runtime --> jit_abi
@@ -144,7 +149,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | `runtime_vsoc` | ゲスト実行環境のライフサイクルと統合 | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) |
 | `interpreter` | WASM命令を実行するTier 2 Interpreter基盤 | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
-| `interpreter_annotations` | Loader/Interpreter/JITが共有する注釈プール・RPN式仕様 | [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) |
+| `interpreter_annotations` | Loader/Interpreter/JITが共有する注釈プールレイアウト | [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) |
+| `rpn_expression` | 基本ブロック内演算式のRPN要素符号・評価規則 | [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) |
 | `runtime_loader` | WASMモジュールのロードと静的メタデータ構築 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
 | `runtime_vmmio` | ゲストアドレス空間とvMMIOの変換 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) |
 | `runtime_memory` | Runtime用メモリ領域の実装 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) |

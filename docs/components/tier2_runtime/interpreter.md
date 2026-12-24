@@ -39,7 +39,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`（オペランドスタック）**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `local_base + local_offsets[local_index]` から得る。
 - **関数実行記述子領域**: 関数ごとの実行メタデータを保持する独立した固定容量領域である。各記述子は`ローカル値領域`内のフレーム開始位置を保持し、`ローカル値領域`にはローカル値だけを置く。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅および RPN 式注釈の詳細は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlockポインタを持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -249,7 +249,7 @@ WASM オプコードごとのスタック遷移およびハンドラ実装マト
 
 ### 3.4 Interpreter注釈プールとRPN式注釈
 
-Interpreter注釈プールおよびRPN式注釈（`{RPN_ExpressionEvaluation}`）のレイアウト・符号化規則は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) を正本とする。
+Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN式注釈（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ## 4. 動的モデル
 

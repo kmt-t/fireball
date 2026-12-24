@@ -97,11 +97,11 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 ### 4.4 RPN 式評価の意味保存とトラップ位置一致
 <!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} {GOTCHA-INTP-05} -->
 
-1. **主張 R1（RPN 式評価の段階的等価性）**: [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) が定義する RPN 式（保留被演算子圧縮、18 種の特化形、および `END` / `END_STACK` / `STACK_TAIL` 終端）の実行効果は、対象 WASM 命令列を公式小ステップ規則で順次実行した結果と完全に一致する。
-2. **主張 R2（算術トラップ発生点と状態の保存）**: RPN 式内部の `div_s` / `div_u` / `rem_s` / `rem_u` でトラップ条件が成立した場合、直ちに `TRAP` を発生させて式の残余演算や終端 `local.set` を実行しない。さらに注釈に記録された先頭からの命令距離から、元 WASM 命令の PC を一意に特定できる。
-3. **主張 R3（非干渉・ディスパッチ純削減条件）**: RPN 式は基本ブロック境界を跨がず、式の一時値と保留被演算子は VM 値スタック下位の既存値を上書きしない。
+1. **主張 R1（RPN 式評価および JIT 直接コンパイルの段階的等価性）**: [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) が定義する RPN 式（全 136 演算命令 `0x45..0xC4` / `0xFC 0..7`、全定数・1 語/2 語ローカル先頭、プログラム順保留被演算子、18 種の特化形、汎用数値/飽和変換要素、および `END` / `END_TEE` / `END_STACK` / `STACK_TAIL` 終端）の Tier 2 直接評価効果、および Tier 3 JIT が注釈 `rpnPool` から直接コンパイルした命令列の実行効果は、対象 WASM 命令列を公式小ステップ規則で順次実行した結果と完全に一致する。
+2. **主張 R2（算術トラップ発生点と状態の保存）**: RPN 式内部の trap 対象命令（`i32`/`i64` の `div_s` / `div_u` / `rem_s` / `rem_u`、および非飽和 `trunc`）でトラップ条件が成立した場合、直ちに `TRAP` を発生させて式の残余演算や終端 `local.set` / `local.tee` を実行しない。さらに注釈に記録された先頭からのバイト差分 `ip_delta`（`u8`）から、元 WASM 命令の PC を一意に特定できる。
+3. **主張 R3（非干渉・基本ブロック完結条件）**: RPN 式は基本ブロック境界を跨がず、式の一時値と保留被演算子は VM 値スタック下位の既存値を上書きしない。
 
-- **導出に必要な定理（Lean 4 対象）**: ブロック内 WASM 部分列から RPN 式プログラムへの変換と実行器意味論に対する**コンパイラ正当性（RPN 双模倣）定理**、および除算/剰余トラップ発生命令オフセット一致定理。
+- **導出に必要な定理（Lean 4 対象）**: ブロック内 WASM 部分列から RPN 式プログラムへの変換と実行器意味論に対する**コンパイラ正当性（RPN 双模倣）定理**、汎用数値/飽和変換・2 語値の保存、および `div`/`rem`/`trunc` トラップ発生命令オフセット一致定理。
 
 ### 4.5 数値演算および飽和浮動小数点→整数変換
 <!-- traceability: {WasmFCSubset} {JIT_RuntimeAPI} -->
@@ -132,5 +132,5 @@ Lean 4 で証明された小ステップ簡約規則および記憶表現不変�
 | :--- | :--- | :--- |
 | モジュール復号・構成検証 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) | `experiments/lean4/`、[`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) |
 | 制御フロー・スタック・`call_indirect` | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、[`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) | `experiments/lean4/`、[`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md)、[`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) |
-| 注釈プール・RPN 式変換 | [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) | `experiments/lean4/`、[`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) |
+| 注釈プール・RPN 式変換 | [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) | `experiments/lean4/`、[`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) |
 | `0xFC` 飽和変換・Bulk Memory | [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md)、[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)、[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) | `experiments/lean4/`、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)、[`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) |

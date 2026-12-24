@@ -29,7 +29,9 @@ export const API_SLOT_REM_U = 6;
 export const API_SLOT_POPCNT = 7;
 export const API_SLOT_MEMORY_GROW = 8;
 export const API_SLOT_BACKEDGE = 9;
-export const RUNTIME_API_SLOTS = 10;
+export const API_SLOT_MEM_LOAD = 10;
+export const API_SLOT_MEM_STORE = 11;
+export const RUNTIME_API_SLOTS = 12;
 
 export const POOL_I32_CAP = 8;
 export const POOL_I64_CAP = 4;

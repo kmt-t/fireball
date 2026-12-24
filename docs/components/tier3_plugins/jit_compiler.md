@@ -12,7 +12,7 @@
 JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列をネイティブ機械語へ変換する Tier 3 コンポーネントである。
 
 - **ビルド時ステンシル生成（`{JIT_AssemblyStencilCodegen}`）**: <!-- definition: {JIT_AssemblyStencilCodegen} --> ターゲット命令セットの操作・共通 trace 入口・共通 chain dispatcher を PIC アセンブリで定義し、ビルド時に機械語バイト列と symbol・分岐メタデータを配列へ抽出する。
-- **実行時トレース合成**: コンパイラが WASM 命令をデコードして操作ステンシルを選び、成功接続スロットを後続ステンシル本体で置き換えて、命令間の分岐やエピローグがない flat な trace body へ連結する。
+- **実行時トレース合成（注釈 RPN 直接コンパイル）**: コンパイラはすべての演算部分（`0x45..0xC4`・`0xFC 0..7` の全 136 命令、全定数・ローカル先頭）について元 WASM バイトコードを再復号せず、Tier 2 Loader が構築した単一フラット注釈プール（`interpreter_annotation_pool`、[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)）の `rel` にヘッダレスでインライン配置された RPN 要素列（[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)、`0x00..0x3F`）を直接読み、操作ステンシルへ変換して終端の `u8 code_bytes` 分だけ元バイトコード範囲を進める（`has_rpn` フラグなし、途中・終端命令の個別注釈は省略済み）。非演算命令（制御・メモリ・`global.get/set`・`local.set/tee`・`memory.copy/fill/size/grow`）のみ固定長注釈から命令別ステンシルまたは Runtime API ステンシルへ lower し、成功接続スロットを連結して flat な trace body を生成する。
 - **即値・ローカル・定数プール**: 数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
 - **Tier 2 境界の維持**: WASM 値は共有オペランドスタックに保持し、直接ステンシルを持たない有効 opcode は Runtime API ステンシルへ lower する。不正命令は Loader が拒否し、Tier 2 に JIT 専用 API を追加しない。
 - **対象アーキテクチャ**: 本書はターゲット非依存の論理契約を定める。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理命令列・ABI・保護方式・資源予算はすべて TBD とする。
@@ -35,7 +35,7 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 
 | 構成要素 | 役割と配置 | 正本・補足 |
 | :--- | :--- | :--- |
-| **トレースコンパイラ (`trace_compiler.cxx`)** | 適格な基本ブロックをデコードし、ステンシル本体と定数プールを固定長出力バッファへ合成する。 | 単体入力と状態検査は QA 専用ライブラリで扱う。 |
+| **トレースコンパイラ (`trace_compiler.cxx`)** | 適格な基本ブロックを走査し、RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）は注釈プール `rel` の要素列から直接、それ以外は固定長注釈と命令別／Runtime API ステンシルから固定長出力バッファへ合成する。 | 単体入力と状態検査は QA 専用ライブラリで扱う。 |
 | **操作ステンシル** | 算術、ローカル操作、Runtime API 呼出しをターゲット別 PIC アセンブリで定義する。 | ビルド時に raw binary と再配置メタデータへ変換する（ARMv8-M 物理定義は TBD）。 |
 | **共通コード領域** | 共通 trace 入口と共通 chain dispatcher、および Runtime API 関数テーブルへの借用ポインタを配置する。 | サイズとオフセットは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。 |
 | **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く固定長ヘッダ。物理サイズと body 開始位置は対象構成で確定する（TBD）。 | 論理フィールドは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
@@ -76,7 +76,8 @@ flowchart TD
 | **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `br` 位置で CPS exit する。 |
 | **関数呼出し**（`call`, `call_indirect`） | 最後の operation として出力し、直後を終端位置に記録する。 | 共通コード領域の借用テーブル経由で Tier 2 CPS ハンドラへ tail-call する（絶対アドレスを埋め込まない、chain しない）。 |
-| **直接ステンシル対象命令** | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
+| **RPN 注釈式区間**（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列（`0x00..0x3F`：`PUSH_*`・`BINOP`・`UNOP`・18 種 `SPEC`・`NUMERIC_OP`・`FC_SAT_OP`・2 語 `PUSH/END`・`END_TEE`・`END_*`）を直接ステンシルへ lower する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |
+| **直接ステンシル対象命令**（非 RPN 固定長注釈命令） | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
 | **ローカル操作**（`local.get/set/tee`） | Loader 確定のワードオフセットを命令へ直接書き込む。 | offset 別 variant や Runtime API を設けず、対象命令エンコーダがコンパクトな即値オフセットで埋め込む（`i64`/`f64` は 2 ワード、物理エンコード幅は ARMv8-M で TBD）。 |
 | **`nop`** | 何も出力しない。 | スタック・ローカル・命令数を増やさず次命令へ進む。 |
 | **その他の有効 opcode** | `runtime_api` ステンシルと定数プールレコードへ lower する。 | 通常継続なら次のステンシルへ進み、trap または境界 exit なら共通 abort 出口へ分岐する。 |
@@ -124,7 +125,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 ### 4.1 アルゴリズム
 <!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
-1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した WASM コードとメタデータを復号し、操作ステンシル（または Runtime API ステンシル）を固定出力バッファへ連結する。
+1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した単一フラット注釈プール（RPN 覆い済み命令の個別注釈は省略済み）・WASM コード・メタデータを `ip`/`rel` で単調走査する。RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）では `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列を直接ステンシルへ変換し（元バイトコード範囲は `u8 code_bytes` で一括スキップ）、非 RPN 命令のみ固定長注釈から操作ステンシル（または Runtime API ステンシル）へ lower して固定出力バッファへ連結する。
 2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
 3. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
 
@@ -240,7 +241,7 @@ sequenceDiagram
 - **トレース境界状態**: 生存する WASM 値が共有オペランドスタックで引き継がれること（`TEST-INT-41`, `TEST-JITC-52`）。
 - **W^X 保護とキャッシュ・チェイン整合性**: パッチ区間外書込みを拒否し、抽象 W^X 不変性、Oldest 非標的チェイン、およびダングリングチェイン不在を保つこと（`w_xor_x_safety_proof`, `new_chains_never_target_oldest`, `no_dangling_chain`, `retired_cycle_target_has_no_resident_inbound_link`）。
 - **後方分岐・循環チェインとキャッシュ一貫性**: 循環ウォーク有限性、後方分岐しきい値での yield 到達、未成立分岐非計数、および SHM 剥奪時の古いトレース無効化を保つこと（`cyclic_chain_walk_is_finite`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `shared_memory_revoke_invalidates_stale_traces`, `resident_trace_duplicate_compile_suppression`）。
-- **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter と JIT（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。
+- **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter、注釈 `rpnPool` の直接評価・JIT コンパイル経路（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査・`div`/`rem` trap PC 復元と終端 `local.set` 未実行の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。
 
 ### 7.2 検証基盤との連携
 命令境界・W^X 契約・キャッシュ整合性の検証は `experiments/lean4/` の事前証明と実行テストで実施する。

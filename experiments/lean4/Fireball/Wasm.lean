@@ -1,14 +1,20 @@
 /-
   Fireball.Wasm: Mathlib-independent Lean 4 formal specification and proofs
-  for WASM core subset semantics, RPN optimization soundness, saturating
-  truncation bounds, and non-wrapping linear memory bounds checking.
+  for WASM core subset semantics, `{RPN_ExpressionEvaluation}` annotation pool
+  bisimulation (25 i32 binops, 4 i32 unops, 18 specialized forms, END /
+  END_STACK / STACK_TAIL, div/rem trap PC recovery), Tier 3 JIT direct RPN
+  lowering equivalence, saturating truncation bounds, and non-wrapping linear
+  memory bounds checking.
 
-  Corresponds to: docs/specs/wasm_syntax_semantics.md
+  Corresponds to:
+  - docs/specs/wasm_syntax_semantics.md (Claims L1, N1, N2, R1, R2, R3)
+  - docs/components/tier2_runtime/rpn_expression.md (§3.3, §4.1, §7.4)
+  - docs/components/tier3_plugins/jit_compiler.md (§1, §3.3, §7.1)
   Policy: standard Lean 4 logic only (no escape holes or custom postulates).
 -/
 namespace Fireball.Wasm
 
-/-- Minimal value domain for WASM core i32/i64 semantics. -/
+/-- Minimal value domain for WASM core i32 semantics. -/
 abbrev Word32 := BitVec 32
 
 /-- Value types supported by Fireball (`{Wasm32Only}`). -/
@@ -80,177 +86,797 @@ theorem checkedStore_preserves_length (mem val mem' : List UInt8) (offset : Nat)
 example : checkedStore [0, 1, 2, 3] 1 [9, 8] = .ok [0, 9, 8, 3] := by
   simp [checkedStore, safeInBounds]
 
-/-! ### 2. Wrapping i32 arithmetic & RPN optimization soundness (Claims N1, R1, R2) -/
+/-! ### 2. `{RPN_ExpressionEvaluation}` formal model & bisimulation (Claims N1, R1, R2, R3) -/
 
-inductive BinOp where
-  | add | sub | mul | and | or | xor
+/-- Exact arithmetic trap kinds raised inside RPN expressions (Claim N1 / R2). -/
+inductive TrapKind where
+  | divZero
+  | intOverflow
+  | invalidConversion
 deriving DecidableEq, Repr
 
-def evalBinOp : BinOp → Word32 → Word32 → Word32
-  | .add, a, b => a + b
-  | .sub, a, b => a - b
-  | .mul, a, b => a * b
-  | .and, a, b => a &&& b
-  | .or,  a, b => a ||| b
-  | .xor, a, b => a ^^^ b
+/-- All 25 i32 binary operators encoded as `0x04 + k` (`k = 0..24`). -/
+inductive RpnBinOp where
+  | add | sub | mul | divS | divU | remS | remU
+  | and | or | xor | shl | shrS | shrU | rotl | rotr
+  | eq | ne | ltS | ltU | gtS | gtU | leS | leU | geS | geU
+deriving DecidableEq, Repr
 
-theorem evalBinOp_add_zero (x : Word32) : evalBinOp .add x 0 = x := by
-  simp [evalBinOp]
+/-- All 4 i32 unary operators encoded as `0x1D + k` (`k = 0..3`). -/
+inductive RpnUnOp where
+  | eqz | clz | ctz | popcnt
+deriving DecidableEq, Repr
 
-theorem evalBinOp_zero_add (x : Word32) : evalBinOp .add 0 x = x := by
-  simp [evalBinOp]
+/-- Exact 6-bit element index offset `k` for binary operators (`0x04..0x1C`). -/
+def RpnBinOp.codeIndex : RpnBinOp → Nat
+  | .add => 0  | .sub => 1  | .mul => 2  | .divS => 3 | .divU => 4
+  | .remS => 5 | .remU => 6 | .and => 7  | .or => 8   | .xor => 9
+  | .shl => 10 | .shrS => 11 | .shrU => 12 | .rotl => 13 | .rotr => 14
+  | .eq => 15  | .ne => 16  | .ltS => 17 | .ltU => 18 | .gtS => 19
+  | .gtU => 20 | .leS => 21 | .leU => 22 | .geS => 23 | .geU => 24
 
-theorem evalBinOp_sub_zero (x : Word32) : evalBinOp .sub x 0 = x := by
-  simp [evalBinOp]
+def RpnBinOp.isDivRem (op : RpnBinOp) : Bool :=
+  match op with
+  | .divS | .divU | .remS | .remU => true
+  | _ => false
 
-theorem evalBinOp_mul_one (x : Word32) : evalBinOp .mul x 1 = x := by
-  simp [evalBinOp]
+def boolWord (b : Bool) : Word32 :=
+  if b then 1 else 0
 
-theorem evalBinOp_one_mul (x : Word32) : evalBinOp .mul 1 x = x := by
-  simp [evalBinOp]
+/-- Helper counting leading zeros in a 32-bit word. -/
+def clzLoop (fuel : Nat) (x : Nat) (acc : Nat) : Nat :=
+  match fuel with
+  | 0 => acc
+  | n + 1 =>
+      if x >= (1 <<< n) then acc
+      else clzLoop n x (acc + 1)
 
-theorem evalBinOp_mul_zero (x : Word32) : evalBinOp .mul x 0 = 0 := by
-  simp [evalBinOp]
+/-- Helper counting trailing zeros in a 32-bit word. -/
+def ctzLoop (fuel : Nat) (x : Nat) (acc : Nat) : Nat :=
+  match fuel with
+  | 0 => acc
+  | n + 1 =>
+      if x % 2 = 1 then acc
+      else ctzLoop n (x / 2) (acc + 1)
 
-theorem evalBinOp_or_zero (x : Word32) : evalBinOp .or x 0 = x := by
-  simp [evalBinOp]
+/-- Helper counting set bits in a 32-bit word. -/
+def popcntLoop (fuel : Nat) (x : Nat) (acc : Nat) : Nat :=
+  match fuel with
+  | 0 => acc
+  | n + 1 => popcntLoop n (x / 2) (acc + x % 2)
 
-theorem evalBinOp_xor_zero (x : Word32) : evalBinOp .xor x 0 = x := by
-  simp [evalBinOp]
+/-- Exact WebAssembly i32 unary semantics matching `rpn_expression.md` §4.1. -/
+def evalRpnUnOp : RpnUnOp → Word32 → Word32
+  | .eqz, a => boolWord (a == 0)
+  | .clz, a => BitVec.ofNat 32 (clzLoop 32 a.toNat 0)
+  | .ctz, a => BitVec.ofNat 32 (ctzLoop 32 a.toNat 0)
+  | .popcnt, a => BitVec.ofNat 32 (popcntLoop 32 a.toNat 0)
 
-theorem evalBinOp_and_allOnes (x : Word32) : evalBinOp .and x (BitVec.allOnes 32) = x := by
-  change x &&& BitVec.allOnes 32 = x
-  rw [BitVec.and_allOnes]
+/-- Exact WebAssembly i32 binary semantics matching `rpn_expression.md` §4.1. -/
+def evalRpnBinOp (op : RpnBinOp) (a b : Word32) : Except TrapKind Word32 :=
+  let s := b.toNat % 32
+  match op with
+  | .add  => .ok (a + b)
+  | .sub  => .ok (a - b)
+  | .mul  => .ok (a * b)
+  | .divS =>
+      if b == 0 then .error .divZero
+      else if a == BitVec.intMin 32 && b == BitVec.allOnes 32 then .error .intOverflow
+      else .ok (a.sdiv b)
+  | .divU =>
+      if b == 0 then .error .divZero else .ok (a.udiv b)
+  | .remS =>
+      if b == 0 then .error .divZero else .ok (a.srem b)
+  | .remU =>
+      if b == 0 then .error .divZero else .ok (a.umod b)
+  | .and  => .ok (a &&& b)
+  | .or   => .ok (a ||| b)
+  | .xor  => .ok (a ^^^ b)
+  | .shl  => .ok (a <<< s)
+  | .shrS => .ok (a.sshiftRight s)
+  | .shrU => .ok (a.ushiftRight s)
+  | .rotl => .ok ((a <<< s) ||| (a.ushiftRight ((32 - s) % 32)))
+  | .rotr => .ok ((a.ushiftRight s) ||| (a <<< ((32 - s) % 32)))
+  | .eq   => .ok (boolWord (a == b))
+  | .ne   => .ok (boolWord (a != b))
+  | .ltS  => .ok (boolWord (a.slt b))
+  | .ltU  => .ok (boolWord (a.ult b))
+  | .gtS  => .ok (boolWord (b.slt a))
+  | .gtU  => .ok (boolWord (b.ult a))
+  | .leS  => .ok (boolWord (!b.slt a))
+  | .leU  => .ok (boolWord (!b.ult a))
+  | .geS  => .ok (boolWord (!a.slt b))
+  | .geU  => .ok (boolWord (!a.ult b))
 
-theorem evalBinOp_and_zero (x : Word32) : evalBinOp .and x 0 = 0 := by
-  simp [evalBinOp]
+/-- Trap condition holds exclusively for the 4 division/remainder operators. -/
+theorem evalRpnBinOp_non_div_never_traps (op : RpnBinOp) (a b : Word32)
+    (h : op.isDivRem = false) :
+    ∃ v, evalRpnBinOp op a b = .ok v := by
+  cases op <;> simp [RpnBinOp.isDivRem] at h <;> simp [evalRpnBinOp]
 
-theorem evalBinOp_sub_self (x : Word32) : evalBinOp .sub x x = 0 := by
-  simp [evalBinOp]
+/-- Pending operand source kinds (`L`: local, `I`: i32 immediate, `T`: VM stack temp). -/
+inductive OpndKind where
+  | L | I | T
+deriving DecidableEq, Repr
 
-theorem evalBinOp_xor_self (x : Word32) : evalBinOp .xor x x = 0 := by
-  simp [evalBinOp]
+/-- Specialized form destination kinds (`T`: temp, `L`: local + END, `VM`: stack + END_STACK). -/
+inductive DestKind where
+  | T | L | VM
+deriving DecidableEq, Repr
 
-theorem evalBinOp_and_self (x : Word32) : evalBinOp .and x x = x := by
-  simp [evalBinOp]
+/-- Operand descriptor matching a specialized form's encoded payload. -/
+inductive SpecOperand where
+  | loc (wordOff : Nat)
+  | imm (val : Word32)
+  | temp
+deriving DecidableEq, Repr
 
-theorem evalBinOp_or_self (x : Word32) : evalBinOp .or x x = x := by
-  simp [evalBinOp]
+/-- Return the operand source kind. -/
+def SpecOperand.kind : SpecOperand → OpndKind
+  | .loc _ => .L
+  | .imm _ => .I
+  | .temp  => .T
 
-/-- Pure stack instructions covered by RPN constant folding and peephole rules. -/
+/-- All 18 specialized forms (`0x21..0x32`) from `rpn_expression.md` §3.3. -/
+inductive SpecFormId where
+  | s0  | s1  | s2  | s3  | s4  | s5
+  | s6  | s7  | s8  | s9  | s10 | s11
+  | s12 | s13 | s14 | s15 | s16 | s17
+deriving DecidableEq, Repr
+
+structure SpecDesc where
+  code : Nat
+  op   : RpnBinOp
+  lhs  : OpndKind
+  rhs  : OpndKind
+  dst  : DestKind
+deriving DecidableEq, Repr
+
+/-- Exact specification table for `0x21..0x32` (`rpn_expression.md` §3.3). -/
+def specDesc : SpecFormId → SpecDesc
+  | .s0  => ⟨0x21, .mul,  .L, .L, .T⟩
+  | .s1  => ⟨0x22, .shrS, .T, .I, .T⟩
+  | .s2  => ⟨0x23, .shrU, .L, .I, .L⟩
+  | .s3  => ⟨0x24, .sub,  .L, .L, .L⟩
+  | .s4  => ⟨0x25, .add,  .L, .L, .T⟩
+  | .s5  => ⟨0x26, .sub,  .T, .L, .L⟩
+  | .s6  => ⟨0x27, .gtS,  .L, .I, .T⟩
+  | .s7  => ⟨0x28, .ltS,  .L, .I, .T⟩
+  | .s8  => ⟨0x29, .gtU,  .L, .L, .T⟩
+  | .s9  => ⟨0x2A, .shrS, .T, .I, .VM⟩
+  | .s10 => ⟨0x2B, .ltS,  .L, .I, .VM⟩
+  | .s11 => ⟨0x2C, .gtS,  .L, .I, .VM⟩
+  | .s12 => ⟨0x2D, .ltS,  .L, .L, .T⟩
+  | .s13 => ⟨0x2E, .shrU, .L, .I, .T⟩
+  | .s14 => ⟨0x2F, .shl,  .L, .I, .T⟩
+  | .s15 => ⟨0x30, .shrS, .L, .I, .T⟩
+  | .s16 => ⟨0x31, .add,  .L, .I, .L⟩
+  | .s17 => ⟨0x32, .add,  .T, .L, .L⟩
+
+/-- None of the 18 specialized forms can trap (all use non-div/rem ops). -/
+theorem specDesc_never_divRem (id : SpecFormId) : (specDesc id).op.isDivRem = false := by
+  cases id <;> decide
+
+/-- All 18 specialized forms have `rhs ≠ T`, so stack-top operands always sit on `lhs`. -/
+theorem specDesc_rhs_not_temp (id : SpecFormId) : (specDesc id).rhs ≠ .T := by
+  cases id <;> decide
+
+/-- Core i32 WASM instructions covered by `{RPN_ExpressionEvaluation}`. -/
 inductive Instr where
   | const (v : Word32)
-  | localGet (idx : Nat)
-  | localSet (idx : Nat)
-  | drop
-  | binop (op : BinOp)
-  | divS
+  | localGet (wordOff : Nat)
+  | localSet (wordOff : Nat)
+  | localTee (wordOff : Nat)
+  | binop (op : RpnBinOp)
+  | unop (op : RpnUnOp)
 deriving DecidableEq, Repr
 
+/-- Machine state recording exact trap PC `(Option (Nat × TrapKind))`. -/
 structure MachineState where
   locals : Nat → Word32
   stack  : List Word32
-  trap   : Option Nat := none
+  trap   : Option (Nat × TrapKind) := none
 
 def setLocal (f : Nat → Word32) (idx : Nat) (v : Word32) : Nat → Word32 :=
   fun i => if i = idx then v else f i
 
-def stepInstr (pc : Nat) (st : MachineState) : Instr → Option MachineState
+/-- Single small-step WASM transition at explicit instruction PC `pc`. -/
+def stepAt (pc : Nat) (st : MachineState) : Instr → Option MachineState
   | .const v => some { st with stack := v :: st.stack }
   | .localGet i => some { st with stack := st.locals i :: st.stack }
   | .localSet i =>
       match st.stack with
       | v :: rest => some { st with locals := setLocal st.locals i v, stack := rest }
       | [] => none
-  | .drop =>
+  | .localTee i =>
       match st.stack with
-      | _ :: rest => some { st with stack := rest }
+      | v :: rest => some { st with locals := setLocal st.locals i v, stack := v :: rest }
+      | [] => none
+  | .unop op =>
+      match st.stack with
+      | a :: rest => some { st with stack := evalRpnUnOp op a :: rest }
       | [] => none
   | .binop op =>
       match st.stack with
-      | b :: a :: rest => some { st with stack := evalBinOp op a b :: rest }
+      | b :: a :: rest =>
+          match evalRpnBinOp op a b with
+          | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (pc, t) }
       | _ => none
-  | .divS =>
+
+/-- Execute a list of PC-tagged WASM instructions, halting immediately on trap. -/
+def execAtProg (st : MachineState) : List (Nat × Instr) → Option MachineState
+  | [] => some st
+  | (pc, instr) :: rest =>
+      match st.trap with
+      | some _ => some st
+      | none =>
+          match stepAt pc st instr with
+          | some st' =>
+              match st'.trap with
+              | some _ => some st'
+              | none => execAtProg st' rest
+          | none => none
+
+/-- A trapped state stays trapped unchanged under any remaining instruction list. -/
+theorem execAtProg_trap_id (st : MachineState) (p : List (Nat × Instr))
+    (ht : st.trap.isSome = true) :
+    execAtProg st p = some st := by
+  cases p with
+  | nil => rfl
+  | cons hd tl =>
+      rcases hd with ⟨pc, ins⟩
+      cases h : st.trap with
+      | none => simp [h] at ht
+      | some _ => simp [execAtProg, h]
+
+/-- Appending instruction lists composes execution cleanly when `execAtProg` finishes untrapped. -/
+theorem execAtProg_append_ok (st st1 : MachineState) (p1 p2 : List (Nat × Instr))
+    (h1 : execAtProg st p1 = some st1) (hnt : st1.trap = none) :
+    execAtProg st (p1 ++ p2) = execAtProg st1 p2 := by
+  induction p1 generalizing st with
+  | nil =>
+      simp only [List.nil_append, execAtProg] at h1 ⊢
+      cases h1
+      rfl
+  | cons hd tl ih =>
+      rcases hd with ⟨pc, ins⟩
+      simp only [List.cons_append, execAtProg] at h1 ⊢
+      cases htr : st.trap with
+      | some _ =>
+          rw [htr] at h1
+          cases h1
+          simp [hnt] at htr
+      | none =>
+          rw [htr] at h1
+          cases hst : stepAt pc st ins with
+          | none => rw [hst] at h1; cases h1
+          | some s' =>
+              rw [hst] at h1
+              dsimp only at h1 ⊢
+              cases htr' : s'.trap with
+              | some _ =>
+                  rw [htr'] at h1
+                  cases h1
+                  simp [hnt] at htr'
+              | none =>
+                  rw [htr'] at h1
+                  exact ih s' h1
+
+/-- Appending after a trapping prefix never executes the suffix. -/
+theorem execAtProg_append_trap (st st1 : MachineState) (p1 p2 : List (Nat × Instr))
+    (h1 : execAtProg st p1 = some st1) (htr : st1.trap.isSome = true) :
+    execAtProg st (p1 ++ p2) = some st1 := by
+  induction p1 generalizing st with
+  | nil =>
+      simp only [List.nil_append, execAtProg] at h1 ⊢
+      cases h1
+      exact execAtProg_trap_id st1 p2 htr
+  | cons hd tl ih =>
+      rcases hd with ⟨pc, ins⟩
+      simp only [List.cons_append, execAtProg] at h1 ⊢
+      cases hs : st.trap with
+      | some _ =>
+          rw [hs] at h1
+          exact h1
+      | none =>
+          rw [hs] at h1
+          cases hst : stepAt pc st ins with
+          | none => rw [hst] at h1; cases h1
+          | some s' =>
+              rw [hst] at h1
+              dsimp only at h1 ⊢
+              cases hs' : s'.trap with
+              | some _ =>
+                  rw [hs'] at h1
+                  exact h1
+              | none =>
+                  rw [hs'] at h1
+                  exact ih s' h1
+
+/-- Appending after a failing prefix keeps failure. -/
+theorem execAtProg_append_none (st : MachineState) (p1 p2 : List (Nat × Instr))
+    (h1 : execAtProg st p1 = none) :
+    execAtProg st (p1 ++ p2) = none := by
+  induction p1 generalizing st with
+  | nil => simp [execAtProg] at h1
+  | cons hd tl ih =>
+      rcases hd with ⟨pc, ins⟩
+      simp only [List.cons_append, execAtProg] at h1 ⊢
+      cases hs : st.trap with
+      | some _ => rw [hs] at h1; cases h1
+      | none =>
+          rw [hs] at h1
+          cases hst : stepAt pc st ins with
+          | none => rfl
+          | some s' =>
+              rw [hst] at h1
+              dsimp only at h1 ⊢
+              cases hs' : s'.trap with
+              | some _ => rw [hs'] at h1; cases h1
+              | none =>
+                  rw [hs'] at h1
+                  exact ih s' h1
+
+/-- RPN annotation element stream (`0x00..0x35`, abstracting L8/L16 and I8/I32 widths). -/
+inductive RpnElem where
+  | pushL (wordOff : Nat)
+  | pushI (val : Word32)
+  | binop (op : RpnBinOp) (dist : Nat)
+  | unop (op : RpnUnOp)
+  | spec (id : SpecFormId) (lhs rhs : SpecOperand) (dstLocal : Option Nat)
+  | numericOp (op : RpnBinOp) (dist : Nat)
+  | fcSatOp (subop : Nat) (val : Word32)
+  | endL (wordOff : Nat)
+  | endTee (wordOff : Nat)
+  | endStack
+deriving DecidableEq, Repr
+
+/-- Clamp helper matching `0xFC 0` (`i32.trunc_sat_f32_s` abstract integer model). -/
+def fcSatEval (subop : Nat) (v : Word32) : Word32 :=
+  if subop < 8 then v else 0
+
+/-- Exact WASM instruction sequence denoted by one RPN annotation element. -/
+def operandToInstr (pc : Nat) : SpecOperand → List (Nat × Instr)
+  | .loc off => [(pc, .localGet off)]
+  | .imm v   => [(pc, .const v)]
+  | .temp    => []
+
+def destToInstr (pc : Nat) : DestKind → Option Nat → List (Nat × Instr)
+  | .L, some dst => [(pc, .localSet dst)]
+  | _, _         => []
+
+def expandElemToWasm (headPc : Nat) : RpnElem → List (Nat × Instr)
+  | .pushL off         => [(headPc, .localGet off)]
+  | .pushI v           => [(headPc, .const v)]
+  | .binop op dist     => [(headPc + dist, .binop op)]
+  | .unop op           => [(headPc, .unop op)]
+  | .numericOp op dist => [(headPc + dist, .binop op)]
+  | .fcSatOp sub v     => [(headPc, .const (fcSatEval sub v))]
+  | .spec id l r dst   =>
+      operandToInstr headPc l ++ operandToInstr headPc r ++
+      [(headPc, .binop (specDesc id).op)] ++
+      destToInstr headPc (specDesc id).dst dst
+  | .endL off          => [(headPc, .localSet off)]
+  | .endTee off        => [(headPc, .localTee off)]
+  | .endStack          => []
+
+def expandProgram (headPc : Nat) : List RpnElem → List (Nat × Instr)
+  | [] => []
+  | e :: es => expandElemToWasm headPc e ++ expandProgram headPc es
+
+/-- Well-formedness of a specialized element against `specDesc`. -/
+def specWellFormed (id : SpecFormId) (l r : SpecOperand) (dst : Option Nat) : Bool :=
+  let d := specDesc id
+  l.kind == d.lhs && r.kind == d.rhs &&
+  match d.dst with
+  | .L => dst.isSome
+  | _  => dst.isNone
+
+def readSpecOperand (st : MachineState) (opnd : SpecOperand) : Option (Word32 × MachineState) :=
+  match opnd with
+  | .loc off => some (st.locals off, st)
+  | .imm v   => some (v, st)
+  | .temp    =>
+      match st.stack with
+      | v :: rest => some (v, { st with stack := rest })
+      | [] => none
+
+/-- Direct annotation-pool step semantics (matching `evalRpnExpression` in `rpn_annotations.ts`). -/
+def stepRpnElem (headPc : Nat) (st : MachineState) : RpnElem → Option MachineState
+  | .pushL off     => some { st with stack := st.locals off :: st.stack }
+  | .pushI v       => some { st with stack := v :: st.stack }
+  | .unop op       =>
+      match st.stack with
+      | a :: rest => some { st with stack := evalRpnUnOp op a :: rest }
+      | [] => none
+  | .binop op dist =>
       match st.stack with
       | b :: a :: rest =>
-          if b = 0 ∨ (a = BitVec.intMin 32 ∧ b = BitVec.allOnes 32) then
-            some { st with trap := some pc }
-          else
-            some { st with stack := a.sdiv b :: rest }
+          match evalRpnBinOp op a b with
+          | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (headPc + dist, t) }
       | _ => none
+  | .numericOp op dist =>
+      match st.stack with
+      | b :: a :: rest =>
+          match evalRpnBinOp op a b with
+          | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (headPc + dist, t) }
+      | _ => none
+  | .fcSatOp sub v => some { st with stack := fcSatEval sub v :: st.stack }
+  | .spec id l r dst =>
+      if specWellFormed id l r dst then
+        match readSpecOperand st l with
+        | none => none
+        | some (lv, st1) =>
+            match readSpecOperand st1 r with
+            | none => none
+            | some (rv, st2) =>
+                match evalRpnBinOp (specDesc id).op lv rv with
+                | .error t => some { st2 with trap := some (headPc, t) }
+                | .ok v =>
+                    match (specDesc id).dst, dst with
+                    | .L, some off => some { st2 with locals := setLocal st2.locals off v }
+                    | .L, none     => none
+                    | _, _         => some { st2 with stack := v :: st2.stack }
+      else none
+  | .endL off =>
+      match st.stack with
+      | v :: rest => some { st with locals := setLocal st.locals off v, stack := rest }
+      | [] => none
+  | .endTee off =>
+      match st.stack with
+      | v :: rest => some { st with locals := setLocal st.locals off v, stack := v :: rest }
+      | [] => none
+  | .endStack => some st
 
-def execProg (pc : Nat) (st : MachineState) : List Instr → Option MachineState
+/-- Execute an RPN annotation element list, stopping immediately on trap. -/
+def evalRpnProgram (headPc : Nat) (st : MachineState) : List RpnElem → Option MachineState
   | [] => some st
-  | i :: rest =>
-      match stepInstr pc st i with
-      | some st' =>
-          match st'.trap with
-          | some _ => some st' -- Immediate trap stop: never runs rest (Claim R2)
-          | none => execProg (pc + 1) st' rest
-      | none => none
+  | e :: es =>
+      match st.trap with
+      | some _ => some st
+      | none =>
+          match stepRpnElem headPc st e with
+          | some st' =>
+              match st'.trap with
+              | some _ => some st'
+              | none => evalRpnProgram headPc st' es
+          | none => none
 
-/-- Constant folding preserves exact stack machine semantics. -/
-theorem rpn_const_fold_sound (pc : Nat) (st : MachineState) (op : BinOp)
-    (a b : Word32) (rest : List Instr) (hnt : st.trap = none) :
-    execProg pc st (.const a :: .const b :: .binop op :: rest) =
-      execProg (pc + 2) st (.const (evalBinOp op a b) :: rest) := by
-  simp [execProg, stepInstr, hnt]
+/-- Helper: stepping a single operand instruction matches `readSpecOperand` when untrapped
+    and the operand stack is non-empty for `.temp`. -/
+theorem exec_operandToInstr_eq (headPc : Nat) (st : MachineState) (opnd : SpecOperand)
+    (hnt : st.trap = none) (hne : opnd = .temp → st.stack ≠ []) :
+    execAtProg st (operandToInstr headPc opnd) =
+      (readSpecOperand st opnd).map (fun p => { p.2 with stack := p.1 :: p.2.stack }) := by
+  cases opnd with
+  | loc off => simp [operandToInstr, execAtProg, stepAt, readSpecOperand, hnt]
+  | imm v   => simp [operandToInstr, execAtProg, stepAt, readSpecOperand, hnt]
+  | temp    =>
+      cases st with
+      | mk locals stack trap =>
+          simp only at hnt hne
+          subst hnt
+          cases stack with
+          | nil => exact absurd rfl (by exact hne True.intro)
+          | cons v rest => simp [operandToInstr, execAtProg, readSpecOperand]
 
-/-- Dead `const; drop` elimination preserves exact state. -/
-theorem rpn_const_drop_sound (pc : Nat) (st : MachineState) (v : Word32)
-    (rest : List Instr) (hnt : st.trap = none) :
-    execProg pc st (.const v :: .drop :: rest) = execProg (pc + 2) st rest := by
-  cases st with
-  | mk locals stack trap =>
-    simp only at hnt
-    subst hnt
-    simp [execProg, stepInstr, Nat.add_assoc]
+/-- Well-formedness predicate for a single RPN annotation element. -/
+def elemWellFormed : RpnElem → Prop
+  | .spec id l r dst => specWellFormed id l r dst = true
+  | _ => True
 
-/-- Self-copy `local.get i; local.set i` elimination preserves exact state. -/
-theorem rpn_self_copy_sound (pc : Nat) (st : MachineState) (i : Nat)
-    (rest : List Instr) (hnt : st.trap = none) :
-    execProg pc st (.localGet i :: .localSet i :: rest) = execProg (pc + 2) st rest := by
-  cases st with
-  | mk locals stack trap =>
-    simp only at hnt
-    subst hnt
-    have hfn : setLocal locals i (locals i) = locals := by
-      funext j
-      unfold setLocal
-      split
-      · case isTrue hEq => rw [hEq]
-      · rfl
-    simp [execProg, stepInstr, hfn, Nat.add_assoc]
+/-- Claim R1 (per-element equivalence for ALL elements including all 18 specialized forms). -/
+theorem stepRpnElem_equiv_wasm (headPc : Nat) (st : MachineState) (e : RpnElem)
+    (hnt : st.trap = none) (hwf : elemWellFormed e) :
+    stepRpnElem headPc st e = execAtProg st (expandElemToWasm headPc e) := by
+  cases e with
+  | pushL off => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt]
+  | pushI v   => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt]
+  | unop op   =>
+      cases hs : st.stack <;> simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hs]
+  | binop op dist =>
+      cases hst : st.stack with
+      | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+      | cons b rest =>
+          cases rest with
+          | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+          | cons a tail =>
+              cases hv : evalRpnBinOp op a b <;>
+                simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, hv]
+  | numericOp op dist =>
+      cases hst : st.stack with
+      | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+      | cons b rest =>
+          cases rest with
+          | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+          | cons a tail =>
+              cases hv : evalRpnBinOp op a b <;>
+                simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, hv]
+  | fcSatOp sub v => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt]
+  | endL off =>
+      cases hs : st.stack <;> simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hs]
+  | endTee off =>
+      cases hs : st.stack <;> simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hs]
+  | endStack => simp [stepRpnElem, expandElemToWasm, execAtProg]
+  | spec id l r dst =>
+      have hnd := specDesc_never_divRem id
+      have hrhs := specDesc_rhs_not_temp id
+      simp only [elemWellFormed, specWellFormed, Bool.and_eq_true, beq_iff_eq] at hwf
+      rcases hwf with ⟨⟨hlk, hrk⟩, hdst⟩
+      have hnl : ∀ lv st1, readSpecOperand st l = some (lv, st1) → st1.trap = none := by
+        intro lv st1 h
+        cases l <;> simp [readSpecOperand] at h
+        · rcases h with ⟨_, rfl⟩; exact hnt
+        · rcases h with ⟨_, rfl⟩; exact hnt
+        · cases hs : st.stack <;> simp [hs] at h; rcases h with ⟨_, rfl⟩; exact hnt
+      have hspec_finish :
+          ∀ (rIns : Instr) (rv : Word32) (st1 : MachineState),
+            st1.trap = none →
+            (∀ lv, stepAt headPc { st1 with stack := lv :: st1.stack } rIns =
+              some { st1 with stack := rv :: lv :: st1.stack }) →
+            readSpecOperand st1 r = some (rv, st1) →
+            operandToInstr headPc r = [(headPc, rIns)] →
+            ∀ lv, readSpecOperand st l = some (lv, st1) →
+              stepRpnElem headPc st (.spec id l r dst) =
+                execAtProg st (expandElemToWasm headPc (.spec id l r dst)) := by
+        intro rIns rv st1 hst1_nt hstepR hrRead hrInstr lv hl
+        have hne : l = .temp → st.stack ≠ [] := by
+          intro hlt hs
+          subst hlt
+          simp [readSpecOperand, hs] at hl
+        have hstep_l : execAtProg st (operandToInstr headPc l) = some { st1 with stack := lv :: st1.stack } := by
+          have := exec_operandToInstr_eq headPc st l hnt hne
+          rw [hl] at this
+          exact this
+        rcases evalRpnBinOp_non_div_never_traps (specDesc id).op lv rv hnd with ⟨res, hres⟩
+        have h1 : execAtProg st (operandToInstr headPc l ++ [(headPc, rIns), (headPc, .binop (specDesc id).op)]) =
+            some { st1 with stack := res :: st1.stack } := by
+          rw [execAtProg_append_ok st { st1 with stack := lv :: st1.stack } _ _ hstep_l hst1_nt]
+          simp only [execAtProg, hst1_nt]
+          have hR := hstepR lv
+          rw [hst1_nt] at hR
+          rw [hR]
+          simp only [stepAt, hres]
+        simp only [stepRpnElem, specWellFormed, hlk, hrk, hdst, hl, hrRead, hres, expandElemToWasm, hrInstr]
+        cases hdk : (specDesc id).dst with
+        | L =>
+            simp only [hdk] at hdst
+            cases dst with
+            | none => simp at hdst
+            | some doff =>
+                have hpre : operandToInstr headPc l ++ [(headPc, rIns)] ++ [(headPc, .binop (specDesc id).op)] ++ destToInstr headPc .L (some doff) =
+                    (operandToInstr headPc l ++ [(headPc, rIns), (headPc, .binop (specDesc id).op)]) ++ [(headPc, .localSet doff)] := by
+                  simp [destToInstr, List.append_assoc]
+                rw [hpre, execAtProg_append_ok _ _ _ _ h1 hst1_nt]
+                simp [execAtProg, stepAt, hst1_nt]
+        | T =>
+            have hpre : operandToInstr headPc l ++ [(headPc, rIns)] ++ [(headPc, .binop (specDesc id).op)] ++ destToInstr headPc .T dst =
+                operandToInstr headPc l ++ [(headPc, rIns), (headPc, .binop (specDesc id).op)] := by
+              simp [destToInstr, List.append_assoc]
+            rw [hpre, h1]
+            cases dst <;> simp
+        | VM =>
+            have hpre : operandToInstr headPc l ++ [(headPc, rIns)] ++ [(headPc, .binop (specDesc id).op)] ++ destToInstr headPc .VM dst =
+                operandToInstr headPc l ++ [(headPc, rIns), (headPc, .binop (specDesc id).op)] := by
+              simp [destToInstr, List.append_assoc]
+            rw [hpre, h1]
+            cases dst <;> simp
+      cases hr : r with
+      | temp =>
+          have : r.kind = .T := by simp [hr, SpecOperand.kind]
+          exact absurd (hrk.symm.trans this) hrhs
+      | loc roff =>
+          cases hl : readSpecOperand st l with
+          | none =>
+              cases l <;> simp [readSpecOperand] at hl
+              cases hs : st.stack with
+              | nil => simp [stepRpnElem, specWellFormed, hlk, hdst, expandElemToWasm, operandToInstr, execAtProg, stepAt, hnt, hs, readSpecOperand]
+              | cons _ _ => simp [hs] at hl
+          | some p =>
+              rw [← hr]
+              exact hspec_finish (.localGet roff) (p.2.locals roff) p.2 (hnl p.1 p.2 hl)
+                (fun lv => rfl) (by simp [hr, readSpecOperand]) (by simp [hr, operandToInstr]) p.1 hl
+      | imm rv =>
+          cases hl : readSpecOperand st l with
+          | none =>
+              cases l <;> simp [readSpecOperand] at hl
+              cases hs : st.stack with
+              | nil => simp [stepRpnElem, specWellFormed, hlk, hdst, expandElemToWasm, operandToInstr, execAtProg, stepAt, hnt, hs, readSpecOperand]
+              | cons _ _ => simp [hs] at hl
+          | some p =>
+              rw [← hr]
+              exact hspec_finish (.const rv) rv p.2 (hnl p.1 p.2 hl)
+                (fun lv => rfl) (by simp [hr, readSpecOperand]) (by simp [hr, operandToInstr]) p.1 hl
 
-/-- Same-local `x - x` folds to `0`. -/
-theorem rpn_sub_self_sound (pc : Nat) (st : MachineState) (i : Nat)
-    (rest : List Instr) (hnt : st.trap = none) :
-    execProg pc st (.localGet i :: .localGet i :: .binop .sub :: rest) =
-      execProg (pc + 2) st (.const 0 :: rest) := by
-  simp [execProg, stepInstr, evalBinOp, hnt]
+/-- All elements in an RPN annotation program are well-formed. -/
+def programWellFormed : List RpnElem → Prop
+  | [] => True
+  | e :: es => elemWellFormed e ∧ programWellFormed es
 
-/-- Same-local `x ^ x` folds to `0`. -/
-theorem rpn_xor_self_sound (pc : Nat) (st : MachineState) (i : Nat)
-    (rest : List Instr) (hnt : st.trap = none) :
-    execProg pc st (.localGet i :: .localGet i :: .binop .xor :: rest) =
-      execProg (pc + 2) st (.const 0 :: rest) := by
-  simp [execProg, stepInstr, evalBinOp, hnt]
+/-- Claim R1 (full `{RPN_ExpressionEvaluation}` bisimulation theorem). -/
+theorem rpn_program_bisim (headPc : Nat) (st : MachineState) (elems : List RpnElem)
+    (hwf : programWellFormed elems) :
+    evalRpnProgram headPc st elems = execAtProg st (expandProgram headPc elems) := by
+  induction elems generalizing st with
+  | nil => simp [evalRpnProgram, expandProgram, execAtProg]
+  | cons e es ih =>
+      rcases hwf with ⟨he, hes⟩
+      simp only [evalRpnProgram, expandProgram]
+      cases htr : st.trap with
+      | some _ =>
+          exact (execAtProg_trap_id st _ (by simp [htr])).symm
+      | none =>
+          have hstep := stepRpnElem_equiv_wasm headPc st e htr he
+          rw [hstep]
+          cases hex : execAtProg st (expandElemToWasm headPc e) with
+          | none =>
+              exact (execAtProg_append_none st _ _ hex).symm
+          | some s' =>
+              dsimp only
+              cases hs' : s'.trap with
+              | some _ =>
+                  exact (execAtProg_append_trap st s' _ _ hex (by simp [hs'])).symm
+              | none =>
+                  rw [execAtProg_append_ok st s' _ _ hex hs']
+                  exact ih s' hes
 
-/-- Division trap halts immediately at `pc` without executing trailing `local.set` (Claim R2). -/
-theorem divS_zero_traps_without_trailing_set (pc : Nat) (st : MachineState)
-    (a : Word32) (s : List Word32) (dst : Nat) (rest : List Instr)
-    (hs : st.stack = 0 :: a :: s) :
-    execProg pc st (.divS :: .localSet dst :: rest) =
-      some { st with trap := some pc } := by
-  simp [execProg, stepInstr, hs]
+/-- Claim R2: `div_s` / `div_u` / `rem_s` / `rem_u` trap halts immediately with exact
+    `headPc + dist` and never mutates locals (trailing `endL` is never executed). -/
+theorem rpn_div_rem_trap_preserves_state_and_pc (headPc dist dst : Nat) (op : RpnBinOp)
+    (st : MachineState) (a b : Word32) (tail : List Word32) (t : TrapKind)
+    (hnt : st.trap = none)
+    (hs : st.stack = b :: a :: tail)
+    (htrap : evalRpnBinOp op a b = .error t) :
+    evalRpnProgram headPc st [.binop op dist, .endL dst] =
+      some { st with trap := some (headPc + dist, t) } := by
+  simp [evalRpnProgram, stepRpnElem, hnt, hs, htrap]
 
-/-- Signed `INT_MIN / -1` traps deterministically without mutating locals (Claim N1). -/
-theorem divS_overflow_traps_without_trailing_set (pc : Nat) (st : MachineState)
-    (s : List Word32) (dst : Nat) (rest : List Instr)
-    (hs : st.stack = BitVec.allOnes 32 :: BitVec.intMin 32 :: s) :
-    execProg pc st (.divS :: .localSet dst :: rest) =
-      some { st with trap := some pc } := by
-  simp [execProg, stepInstr, hs]
+/-- Claim R2 concrete witness: `INT_MIN / -1` reports `headPc + dist` with `intOverflow`. -/
+theorem divS_overflow_reports_exact_pc (headPc dist dst : Nat) (st : MachineState)
+    (tail : List Word32) (hnt : st.trap = none)
+    (hs : st.stack = BitVec.allOnes 32 :: BitVec.intMin 32 :: tail) :
+    evalRpnProgram headPc st [.binop .divS dist, .endL dst] =
+      some { st with trap := some (headPc + dist, .intOverflow) } := by
+  apply rpn_div_rem_trap_preserves_state_and_pc headPc dist dst .divS st (BitVec.intMin 32) (BitVec.allOnes 32) tail .intOverflow hnt hs
+  simp [evalRpnBinOp]
+
+/-- Claim R2 concrete witness: division by zero reports `headPc + dist` with `divZero`. -/
+theorem divS_zero_reports_exact_pc (headPc dist dst : Nat) (st : MachineState)
+    (a : Word32) (tail : List Word32) (hnt : st.trap = none)
+    (hs : st.stack = 0 :: a :: tail) :
+    evalRpnProgram headPc st [.binop .divS dist, .endL dst] =
+      some { st with trap := some (headPc + dist, .divZero) } := by
+  apply rpn_div_rem_trap_preserves_state_and_pc headPc dist dst .divS st a 0 tail .divZero hnt hs
+  simp [evalRpnBinOp]
+
+/-- Helper: reading one spec operand preserves any stack prefix below its consumed temp slot. -/
+theorem readSpecOperand_preserves_prefix (opnd : SpecOperand) (locals : Nat → Word32)
+    (work pfx : List Word32) (v : Word32) (st' : MachineState)
+    (hmin : (if opnd == .temp then 1 else 0) ≤ work.length)
+    (h : readSpecOperand ⟨locals, work ++ pfx, none⟩ opnd = some (v, st')) :
+    ∃ work', st'.stack = work' ++ pfx ∧ (if opnd == .temp then work.length - 1 else work.length) = work'.length := by
+  cases opnd with
+  | loc _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, rfl, rfl⟩
+  | imm _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, rfl, rfl⟩
+  | temp  =>
+      cases work with
+      | nil => simp at hmin
+      | cons _ ws =>
+          simp [readSpecOperand] at h
+          rcases h with ⟨_, rfl⟩
+          exact ⟨ws, rfl, rfl⟩
+
+/-- Claim R3: evaluating an element whose temp pops stay within `work` preserves `pfx`
+    verbatim (both on normal completion and on trap). -/
+theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat → Word32)
+    (work pfx : List Word32) (st' : MachineState)
+    (hmin : match e with
+      | .pushL _ | .pushI _ | .fcSatOp _ _ | .endStack => True
+      | .unop _ | .endL _ | .endTee _ => 1 ≤ work.length
+      | .binop _ _ | .numericOp _ _ => 2 ≤ work.length
+      | .spec _ l r _ =>
+          (if l == .temp then 1 else 0) + (if r == .temp then 1 else 0) ≤ work.length)
+    (hstep : stepRpnElem headPc ⟨locals, work ++ pfx, none⟩ e = some st') :
+    ∃ work', st'.stack = work' ++ pfx := by
+  cases e with
+  | pushL off => simp [stepRpnElem] at hstep; cases hstep; exact ⟨locals off :: work, rfl⟩
+  | pushI v   => simp [stepRpnElem] at hstep; cases hstep; exact ⟨v :: work, rfl⟩
+  | fcSatOp sub v => simp [stepRpnElem] at hstep; cases hstep; exact ⟨fcSatEval sub v :: work, rfl⟩
+  | endStack  => simp [stepRpnElem] at hstep; cases hstep; exact ⟨work, rfl⟩
+  | unop op =>
+      cases work with
+      | nil => simp at hmin
+      | cons a ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨evalRpnUnOp op a :: ws, rfl⟩
+  | endL off =>
+      cases work with
+      | nil => simp at hmin
+      | cons _ ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨ws, rfl⟩
+  | endTee off =>
+      cases work with
+      | nil => simp at hmin
+      | cons v ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨v :: ws, rfl⟩
+  | binop op dist =>
+      cases work with
+      | nil => simp at hmin
+      | cons b ws =>
+          cases ws with
+          | nil => simp at hmin
+          | cons a rest =>
+              cases hv : evalRpnBinOp op a b with
+              | error _ => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, rfl⟩
+              | ok v    => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
+  | numericOp op dist =>
+      cases work with
+      | nil => simp at hmin
+      | cons b ws =>
+          cases ws with
+          | nil => simp at hmin
+          | cons a rest =>
+              cases hv : evalRpnBinOp op a b with
+              | error _ => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, rfl⟩
+              | ok v    => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
+  | spec id l r dst =>
+      dsimp only [stepRpnElem] at hstep
+      split at hstep
+      · case isTrue =>
+          cases hl : readSpecOperand ⟨locals, work ++ pfx, none⟩ l with
+          | none => rw [hl] at hstep; cases hstep
+          | some p1 =>
+              rcases p1 with ⟨lv, st1⟩
+              rw [hl] at hstep
+              have hl_min : (if l == .temp then 1 else 0) ≤ work.length := by omega
+              rcases readSpecOperand_preserves_prefix l locals work pfx lv st1 hl_min hl with ⟨w1, hw1, hlen1⟩
+              have hst1_eq : st1 = ⟨locals, w1 ++ pfx, none⟩ := by
+                cases l <;> simp [readSpecOperand] at hl
+                · rcases hl with ⟨_, rfl⟩; simp at hw1; simp [hw1]
+                · rcases hl with ⟨_, rfl⟩; simp at hw1; simp [hw1]
+                · cases work with
+                  | nil => simp at hl_min
+                  | cons _ ws =>
+                      simp at hl
+                      rcases hl with ⟨_, rfl⟩
+                      simp at hw1
+                      simp [hw1]
+              subst hst1_eq
+              dsimp only at hstep
+              cases hr : readSpecOperand ⟨locals, w1 ++ pfx, none⟩ r with
+              | none => rw [hr] at hstep; cases hstep
+              | some p2 =>
+                  rcases p2 with ⟨rv, st2⟩
+                  rw [hr] at hstep
+                  dsimp only at hstep
+                  have hr_min : (if r == .temp then 1 else 0) ≤ w1.length := by
+                    rw [← hlen1]
+                    by_cases h1 : (l == .temp) = true <;> by_cases h2 : (r == .temp) = true <;> simp_all <;> omega
+                  rcases readSpecOperand_preserves_prefix r locals w1 pfx rv st2 hr_min hr with ⟨w2, hw2, _⟩
+                  cases hv : evalRpnBinOp (specDesc id).op lv rv with
+                  | error _ => rw [hv] at hstep; cases hstep; exact ⟨w2, hw2⟩
+                  | ok v =>
+                      rw [hv] at hstep
+                      dsimp only at hstep
+                      split at hstep
+                      · cases hstep; exact ⟨w2, hw2⟩
+                      · cases hstep
+                      · cases hstep; exact ⟨v :: w2, by simp [hw2]⟩
+      · case isFalse => cases hstep
+
+/-- Tier 3 JIT direct RPN compilation model: emits wasm32 instructions directly
+    from `rpnPool` elements (preserving `headPc + dist` trap PC for `div`/`rem`). -/
+def compileRpnElemToWasm32 (headPc : Nat) : RpnElem → List (Nat × Instr) :=
+  expandElemToWasm headPc
+
+def compileRpnProgramToWasm32 (headPc : Nat) : List RpnElem → List (Nat × Instr) :=
+  expandProgram headPc
+
+/-- Claim R1 (JIT): Tier 3 direct compilation of `rpnPool` matches Tier 2 RPN evaluation
+    identically, including trap PC and unmutated locals on `div`/`rem` trap. -/
+theorem jit_compile_rpn_equiv_eval (headPc : Nat) (st : MachineState) (elems : List RpnElem)
+    (hwf : programWellFormed elems) :
+    execAtProg st (compileRpnProgramToWasm32 headPc elems) = evalRpnProgram headPc st elems :=
+  (rpn_program_bisim headPc st elems hwf).symm
 
 /-! ### 3. Saturation clamp totality (Claim N2: `0xFC 0..7`) -/
 

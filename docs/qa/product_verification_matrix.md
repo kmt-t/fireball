@@ -31,6 +31,7 @@
 | Tier 2 Runtime | `jit_abi` | N/A（ABI 契約） | N/A（ABI の実レイアウトテストで検証） | N/A（ABI配置の検査条件は`jit_abi.md`を正本とする） | contract_only |
 | Tier 2 Runtime | `interpreter` | `interpreter_concept.py`, `indirect_call_concept.py`, `bulk_memory_concept.py` | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 2 Runtime | `interpreter_annotations` | N/A（共有注釈レイアウト契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `runtime_loader_test_spec.md` | contract_only |
+| Tier 2 Runtime | `rpn_expression` | N/A（RPN 式注釈契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_loader` | `loader_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_logging` | `logging_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_logging_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_memory` | `runtime_memory_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
@@ -69,6 +70,7 @@
 | Tier 2 Runtime | [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) |
 | Tier 2 Runtime | [interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | Tier 2 Runtime | [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
+| Tier 2 Runtime | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) |
 | Tier 3 Plugins | [guest_profiler.md](docs/components/tier3_plugins/guest_profiler.md) |
 | Tier 2 Runtime | [runtime_plugin_architecture.md](docs/components/tier2_runtime/runtime_plugin_architecture.md) |
 | Tier 2 Runtime | [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) |

@@ -14,6 +14,7 @@ interface ShmSlot {
   readonly handle: number;
   readonly baseAddress: number;
   readonly sizeBytes: number;
+  readonly alignedSize: number;
   ownerTask: TaskId; // 0 means revoked/in-transit
   active: boolean;
 }
@@ -21,6 +22,73 @@ interface ShmSlot {
 interface HostAllocSlot {
   readonly addr: number;
   readonly sizeBytes: number;
+  readonly alignedSize: number;
+}
+
+interface FreeSegment {
+  offset: number;
+  size: number;
+}
+
+/**
+ * Fixed-backing, address-sorted first-fit allocator with immediate neighbor coalescing.
+ * Zero Map/Set; reclaims freed slices back into `bytes` so repeated alloc/free never leaks.
+ */
+class CoalescingFreeListPool {
+  readonly bytes: Uint8Array;
+  private readonly segments: FreeSegment[];
+
+  constructor(capacityBytes: number) {
+    this.bytes = new Uint8Array(capacityBytes);
+    this.segments = capacityBytes > 0 ? [{ offset: 0, size: capacityBytes }] : [];
+  }
+
+  alloc(sizeBytes: number, align = 8): { readonly offset: number; readonly alignedSize: number } | null {
+    if (sizeBytes < 0 || align <= 0 || (align & (align - 1)) !== 0) return null;
+    const alignedSize = sizeBytes === 0 ? 0 : (sizeBytes + align - 1) & ~(align - 1);
+    for (let i = 0; i < this.segments.length; i += 1) {
+      const seg = this.segments[i]!;
+      const start = (seg.offset + align - 1) & ~(align - 1);
+      const pad = start - seg.offset;
+      const end = start + alignedSize;
+      if (end > seg.offset + seg.size) continue;
+      if (pad === 0 && alignedSize === seg.size) {
+        this.segments.splice(i, 1);
+      } else if (pad === 0) {
+        seg.offset = end;
+        seg.size -= alignedSize;
+      } else if (end === seg.offset + seg.size) {
+        seg.size = pad;
+      } else {
+        const tail: FreeSegment = { offset: end, size: seg.offset + seg.size - end };
+        seg.size = pad;
+        this.segments.splice(i + 1, 0, tail);
+      }
+      return { offset: start, alignedSize };
+    }
+    return null;
+  }
+
+  free(offset: number, alignedSize: number): void {
+    if (alignedSize <= 0) return;
+    let ins = 0;
+    while (ins < this.segments.length && this.segments[ins]!.offset < offset) ins += 1;
+    const prev = ins > 0 ? this.segments[ins - 1] : undefined;
+    const next = ins < this.segments.length ? this.segments[ins] : undefined;
+    const mergePrev = prev !== undefined && prev.offset + prev.size === offset;
+    const mergeNext = next !== undefined && offset + alignedSize === next.offset;
+    if (mergePrev && mergeNext) {
+      prev.size += alignedSize + next.size;
+      this.segments.splice(ins, 1);
+    } else if (mergePrev) {
+      prev.size += alignedSize;
+    } else if (mergeNext) {
+      next.offset = offset;
+      next.size += alignedSize;
+    } else {
+      this.segments.splice(ins, 0, { offset, size: alignedSize });
+    }
+  }
 }
 
 interface RuntimeArenaSlot {
@@ -34,12 +102,12 @@ interface RuntimeArenaSlot {
  */
 export class RuntimeMemory implements MemoryContract {
   private readonly config: SystemConfig;
-  private readonly hostPool: BumpArena;
+  private readonly hostPool: CoalescingFreeListPool;
   private readonly taskHeaps: (PartitionSlice | undefined)[];
   private taskHeapCount = 0;
   private readonly runtimeArenas: (RuntimeArenaSlot | undefined)[];
   private readonly freeArenaSlots: number[] = [];
-  private readonly shmPool: BumpArena;
+  private readonly shmPool: CoalescingFreeListPool;
   private readonly shmSlots: (ShmSlot | undefined)[];
   private readonly freeShmSlots: number[] = [];
   private readonly hostAllocs: (HostAllocSlot | undefined)[];
@@ -50,8 +118,8 @@ export class RuntimeMemory implements MemoryContract {
 
   constructor(config: SystemConfig) {
     this.config = config;
-    this.hostPool = new BumpArena(config.hostHeapBytes);
-    this.shmPool = new BumpArena(config.shmPoolBytes);
+    this.hostPool = new CoalescingFreeListPool(config.hostHeapBytes);
+    this.shmPool = new CoalescingFreeListPool(config.shmPoolBytes);
     this.taskHeaps = new Array<PartitionSlice | undefined>(config.maxTasks + 1).fill(undefined);
     this.runtimeArenas = new Array<RuntimeArenaSlot | undefined>(config.maxRuntimeArenas).fill(undefined);
     for (let i = config.maxRuntimeArenas - 1; i >= 0; i -= 1) {
@@ -71,19 +139,21 @@ export class RuntimeMemory implements MemoryContract {
   hostAlloc(sizeBytes: number): Result<number, MemoryError> {
     const freeIdx = this.freeHostSlots.pop();
     if (freeIdx === undefined) return err("out_of_memory");
-    const addr = this.hostPool.alloc(sizeBytes, 8);
-    if (addr === null) {
+    const block = this.hostPool.alloc(sizeBytes, 8);
+    if (block === null) {
       this.freeHostSlots.push(freeIdx);
       return err("out_of_memory");
     }
-    this.hostAllocs[freeIdx] = { addr, sizeBytes };
-    this.hostAllocIndex.insert(addr, freeIdx);
-    return ok(addr);
+    this.hostAllocs[freeIdx] = { addr: block.offset, sizeBytes, alignedSize: block.alignedSize };
+    this.hostAllocIndex.insert(block.offset, freeIdx);
+    return ok(block.offset);
   }
 
   hostFree(addr: number): Result<void, MemoryError> {
     const idx = this.hostAllocIndex.find(addr);
     if (idx === undefined) return err("invalid_owner");
+    const entry = this.hostAllocs[idx]!;
+    this.hostPool.free(entry.addr, entry.alignedSize);
     this.hostAllocIndex.remove(addr);
     this.hostAllocs[idx] = undefined;
     this.freeHostSlots.push(idx);
@@ -128,17 +198,18 @@ export class RuntimeMemory implements MemoryContract {
     if (slotIdx === undefined) {
       return err("out_of_memory");
     }
-    const offset = this.shmPool.alloc(sizeBytes, 8);
-    if (offset === null) {
+    const block = this.shmPool.alloc(sizeBytes, 8);
+    if (block === null) {
       this.freeShmSlots.push(slotIdx);
       return err("out_of_memory");
     }
     const handle = slotIdx + 1;
-    const baseAddress = 0x2000_0000 + offset;
+    const baseAddress = 0x2000_0000 + block.offset;
     this.shmSlots[slotIdx] = {
       handle,
       baseAddress,
       sizeBytes,
+      alignedSize: block.alignedSize,
       ownerTask,
       active: true,
     };
@@ -191,6 +262,7 @@ export class RuntimeMemory implements MemoryContract {
     if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
+    this.shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
     slot.active = false;
     slot.ownerTask = 0;
     this.shmSlots[handle - 1] = undefined;

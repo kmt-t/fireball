@@ -1,0 +1,364 @@
+import { BLOCK_INDEX_NONE } from "../plugin.ts";
+import { ByteCursor, WasmDecodeError } from "./leb128.ts";
+import { NUMERIC_STACK_EFFECT, OP, VALTYPE_F64, VALTYPE_I64, type ValType } from "./opcodes.ts";
+import {
+  encodeStandaloneRpnOp,
+  isNumericOrSatOp,
+  matchBestRpnExpr,
+  peekRpnExprInfo,
+  RPN_SPEC_FORMS,
+  type RpnBuildStats,
+  type RpnExprMatch,
+  type RpnOpDescriptor,
+} from "./rpn_annotations.ts";
+
+/**
+ * Single flat 8-bit little-endian annotation stream codec (Plan B):
+ * - Every non-RPN Wasm opcode has ONE fixed-length record layout (zero format `if`s).
+ * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
+ *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
+ *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
+ * - `0xFC` keeps fixed 2B `[u8 width, u8 sub]` (sub `<= 7` enters inline RPN at `rel + 2`).
+ * - Enforces `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE * bodyBytes` at load time.
+ */
+export interface RawBranchEdge {
+  targetBlockIndex: number;
+  readonly stackBaseWords: number;
+  readonly resultWords: number;
+  readonly isFuncReturn: boolean;
+}
+
+export interface RawBuildOp extends RpnOpDescriptor {
+  readonly imm1: number;
+  targetBlockIndex: number;
+  readonly branchEdge: RawBranchEdge | null;
+  readonly elseEdge: RawBranchEdge | null;
+  readonly tableEdges: readonly RawBranchEdge[] | null;
+}
+
+export interface EncodedBlockRef {
+  readonly headPc: number;
+  entryRel: number;
+  loopEndPc: number;
+  loopExitRel: number;
+}
+
+export interface EncodedFunctionAnnotations {
+  readonly pool: Uint8Array;
+  readonly rpnStats: RpnBuildStats;
+}
+
+export function readAnnU16(p: Uint8Array, off: number): number {
+  return (p[off]! | (p[off + 1]! << 8)) >>> 0;
+}
+
+export function readAnnU32(p: Uint8Array, off: number): number {
+  return (p[off]! | (p[off + 1]! << 8) | (p[off + 2]! << 16) | (p[off + 3]! << 24)) >>> 0;
+}
+
+export function readAnnI32(p: Uint8Array, off: number): number {
+  return readAnnU32(p, off) | 0;
+}
+
+export function readAnnI64(p: Uint8Array, off: number): bigint {
+  const lo = BigInt(readAnnU32(p, off));
+  const hi = BigInt(readAnnU32(p, off + 4));
+  return BigInt.asIntN(64, (hi << 32n) | lo);
+}
+
+const HEADERLESS_RPN_MASK: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  for (const op of [OP.LOCAL_GET, OP.I32_CONST, OP.I64_CONST, OP.F32_CONST, OP.F64_CONST]) t[op] = 1;
+  for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
+    if (NUMERIC_STACK_EFFECT[op] !== 0xff) t[op] = 1;
+  }
+  return t;
+})();
+
+/** Return true if `opcode` always enters inline RPN directly at `ctx.rel` (no `has_rpn` flag). */
+export function isHeaderlessRpnOpcode(opcode: number): boolean {
+  return HEADERLESS_RPN_MASK[opcode] === 1;
+}
+
+class FlatWriter {
+  private readonly buf: number[] = [];
+  get length(): number { return this.buf.length; }
+  u8(v: number): void { this.buf.push(v & 0xff); }
+  u16(v: number): void { this.buf.push(v & 0xff, (v >>> 8) & 0xff); }
+  u32(v: number): void {
+    const u = v >>> 0;
+    this.buf.push(u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff);
+  }
+  u64(v: bigint): void {
+    const u = BigInt.asUintN(64, v);
+    this.u32(Number(u & 0xffff_ffffn));
+    this.u32(Number(u >> 32n));
+  }
+  bytes(arr: readonly number[]): void {
+    for (let i = 0; i < arr.length; i += 1) this.buf.push(arr[i]! & 0xff);
+  }
+  finish(): Uint8Array { return new Uint8Array(this.buf); }
+}
+
+function writeBranchRec(w: FlatWriter, edge: RawBranchEdge): void {
+  if (edge.stackBaseWords > 255 || edge.resultWords > 255) {
+    throw new WasmDecodeError("Branch record stack/result words exceed u8 limit");
+  }
+  w.u16(edge.isFuncReturn ? BLOCK_INDEX_NONE : edge.targetBlockIndex);
+  w.u8(edge.stackBaseWords);
+  w.u8(edge.resultWords);
+}
+
+function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean): void {
+  if (wordOff > 0x3fff) throw new WasmDecodeError(`Local word offset ${wordOff} exceeds 14-bit limit`);
+  w.u16((wordOff & 0x3fff) | (isW2 ? 0x8000 : 0));
+}
+
+const ZERO_ANN_MASK: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN, OP.MEMORY_SIZE, OP.MEMORY_GROW, OP.F32_CONST, OP.F64_CONST]) {
+    t[op] = 1;
+  }
+  return t;
+})();
+
+function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
+  if (op.opcode === OP.BR || op.opcode === OP.BR_IF) {
+    w.u8(op.width); writeBranchRec(w, op.branchEdge!); return true;
+  }
+  if (op.opcode === OP.BR_TABLE) {
+    const edges = op.tableEdges!;
+    w.u8(op.width); w.u16(edges.length - 1);
+    for (const e of edges) writeBranchRec(w, e);
+    return true;
+  }
+  if (op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT) {
+    w.u8(op.width); w.u16(op.imm0); w.u16(op.targetBlockIndex); return true;
+  }
+  return false;
+}
+
+function writePlainControlOp(w: FlatWriter, op: RawBuildOp): boolean {
+  if (ZERO_ANN_MASK[op.opcode] === 1) return true;
+  if (op.opcode === OP.BLOCK) { w.u8(op.width); return true; }
+  if (op.opcode === OP.LOOP) { w.u8(op.width); w.u16(op.targetBlockIndex); return true; }
+  if (op.opcode === OP.IF) { w.u8(op.width); w.u16(op.targetBlockIndex); w.u16(op.branchEdge!.targetBlockIndex); return true; }
+  if (op.opcode === OP.ELSE) { w.u16(op.elseEdge!.targetBlockIndex); return true; }
+  if (op.opcode === OP.END) { w.u16(op.targetBlockIndex); return true; }
+  return writePlainBranchOrCall(w, op);
+}
+
+function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly ValType[], localOffsets: Uint16Array): boolean {
+  if (op.opcode === OP.DROP || op.opcode === OP.SELECT) { w.u8(op.imm0); return true; }
+  if (op.opcode === OP.LOCAL_GET || op.opcode === OP.LOCAL_SET || op.opcode === OP.LOCAL_TEE) {
+    const vt = localTypes[op.imm0]!;
+    w.u8(op.width);
+    writePackedLocalSlot(w, localOffsets[op.imm0]!, vt === VALTYPE_I64 || vt === VALTYPE_F64);
+    return true;
+  }
+  if (op.opcode === OP.GLOBAL_GET || op.opcode === OP.GLOBAL_SET) { w.u8(op.width); w.u16(op.imm0); return true; }
+  if (op.opcode === OP.I32_CONST) { w.u8(op.width); w.u32(op.imm0 | 0); return true; }
+  if (op.opcode === OP.I64_CONST) { w.u8(op.width); w.u64(op.immBig); return true; }
+  return false;
+}
+
+function writePlainOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly ValType[], localOffsets: Uint16Array): void {
+  if (op.width > 255) throw new WasmDecodeError(`Instruction width ${op.width} exceeds u8 limit`);
+  if (writePlainControlOp(w, op) || writePlainValueOp(w, op, localTypes, localOffsets)) return;
+  if (op.opcode === OP.PREFIX_FC) { w.u8(op.width); w.u8(op.imm0); return; }
+  if (op.opcode >= OP.I32_LOAD && op.opcode <= OP.I64_STORE32) { w.u8(op.width); w.u32(op.imm1); return; }
+}
+
+function recordRpnStats(stats: RpnBuildStats, match: RpnExprMatch): void {
+  stats.exprCount += 1;
+  stats.skippedInsns += match.covered - 1;
+  if (match.kind === "end_local") stats.endLocalCount += 1;
+  else if (match.kind === "end_stack") stats.endStackCount += 1;
+  else stats.stackTailCount += 1;
+  for (const si of match.specCounts) stats.specCounts[si] = (stats.specCounts[si] ?? 0) + 1;
+}
+
+function emitOneAnnotation(
+  w: FlatWriter,
+  rawOps: readonly RawBuildOp[],
+  oi: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  blockHeads: readonly number[],
+  maxValueStack: number,
+  enableRpn: boolean,
+  stats: RpnBuildStats,
+): number {
+  const op = rawOps[oi]!;
+  if (op.width > 255) throw new WasmDecodeError(`Instruction width ${op.width} exceeds u8 limit`);
+  if (!enableRpn) {
+    writePlainOp(w, op, localTypes, localOffsets);
+    return 1;
+  }
+  const isFcSat = op.opcode === OP.PREFIX_FC && op.imm0 >= 0 && op.imm0 <= 7;
+  const match = matchBestRpnExpr(rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack);
+  if (isFcSat) {
+    w.u8(op.width);
+    w.u8(op.imm0);
+    if (match) { w.bytes(match.bytes); recordRpnStats(stats, match); return match.covered; }
+    w.bytes(encodeStandaloneRpnOp(op, localTypes, localOffsets));
+    return 1;
+  }
+  if (match) { w.bytes(match.bytes); recordRpnStats(stats, match); return match.covered; }
+  if (HEADERLESS_RPN_MASK[op.opcode] === 1) {
+    w.bytes(encodeStandaloneRpnOp(op, localTypes, localOffsets));
+    return 1;
+  }
+  writePlainOp(w, op, localTypes, localOffsets);
+  return 1;
+}
+
+/**
+ * Encode one function's instructions into a single flat 8-bit annotation stream,
+ * omitting every covered RPN middle/end instruction and patching block byte cursors.
+ */
+export function encodeFunctionAnnotations(
+  rawOps: readonly RawBuildOp[],
+  bodyBytes: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  blocks: readonly EncodedBlockRef[],
+  funcBlockStart: number,
+  maxValueStack: number,
+  enableRpn: boolean,
+  maxPoolBytes: number,
+): EncodedFunctionAnnotations {
+  const w = new FlatWriter();
+  const blockHeads: number[] = [];
+  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) blockHeads.push(blocks[bi]!.headPc);
+  const remap = new Int32Array(rawOps.length + 1);
+  const stats: RpnBuildStats = {
+    exprCount: 0, endLocalCount: 0, endStackCount: 0, stackTailCount: 0, skippedInsns: 0,
+    specCounts: new Uint32Array(RPN_SPEC_FORMS.length),
+  };
+
+  for (let oi = 0; oi < rawOps.length; ) {
+    const bytePos = w.length;
+    const consumed = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats);
+    for (let k = 0; k < consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;
+    oi += consumed;
+  }
+  remap[rawOps.length] = w.length;
+
+  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
+    const blk = blocks[bi]!;
+    blk.entryRel = remap[blk.entryRel]!;
+    if (blk.loopEndPc > 0 || blk.loopExitRel > 0) blk.loopExitRel = remap[blk.loopExitRel]!;
+  }
+  const pool = w.finish();
+  if (pool.byteLength > maxPoolBytes) {
+    throw new WasmDecodeError(
+      `Annotation pool ${pool.byteLength}B exceeds FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE budget (${maxPoolBytes}B for ${bodyBytes}B body)`,
+    );
+  }
+  return { pool, rpnStats: stats };
+}
+
+const PLAIN_FIXED_IP = new Uint8Array(256);
+const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
+(() => {
+  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 0; }
+  for (const op of [OP.MEMORY_SIZE, OP.MEMORY_GROW]) { PLAIN_FIXED_IP[op] = 2; PLAIN_FIXED_REL[op] = 0; }
+  for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
+    if (NUMERIC_STACK_EFFECT[op] !== 0xff) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 0; }
+  }
+  for (const op of [OP.DROP, OP.SELECT]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 1; }
+  for (const op of [OP.ELSE, OP.END]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 2; }
+  PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
+  PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
+  PLAIN_FIXED_REL[OP.BLOCK] = 1;
+  PLAIN_FIXED_REL[OP.LOOP] = 3;
+  for (const op of [OP.IF, OP.CALL, OP.CALL_INDIRECT, OP.BR, OP.BR_IF]) PLAIN_FIXED_REL[op] = 5;
+  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
+  PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
+  PLAIN_FIXED_REL[OP.I32_CONST] = 5;
+  PLAIN_FIXED_REL[OP.I64_CONST] = 9;
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) PLAIN_FIXED_REL[op] = 5;
+})();
+
+/**
+ * Advance `(ip, rel)` forward across one fixed-layout plain instruction OR one headerless inline RPN.
+ */
+export function stepAnnotationCursor(
+  codeBytes: Uint8Array,
+  codeOff: number,
+  pool: Uint8Array,
+  ip: number,
+  rel: number,
+  enableRpn: boolean,
+): { readonly nextIp: number; readonly nextRel: number; readonly isRpn: boolean } {
+  const op = codeBytes[codeOff + ip]!;
+  if (enableRpn && HEADERLESS_RPN_MASK[op] === 1) {
+    const info = peekRpnExprInfo(pool, rel);
+    return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
+  }
+  if (enableRpn && op === OP.PREFIX_FC && pool[rel + 1]! <= 7) {
+    const info = peekRpnExprInfo(pool, rel + 2);
+    return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
+  }
+  const fixedRel = PLAIN_FIXED_REL[op]!;
+  if (fixedRel >= 0) {
+    const ipStep = PLAIN_FIXED_IP[op]!;
+    return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
+  }
+  if (op === OP.BR_TABLE) {
+    return { nextIp: ip + pool[rel]!, nextRel: rel + 3 + (readAnnU16(pool, rel + 1) + 1) * 4, isRpn: false };
+  }
+  return { nextIp: ip + 1, nextRel: rel, isRpn: false };
+}
+
+/** Read raw IEEE-754 f32/f64 payload directly from ROM (zero RAM duplication). */
+export function readRomF32Bits(codeBytes: Uint8Array, codeOff: number, ip: number): number {
+  const p = codeOff + ip + 1;
+  return (codeBytes[p]! | (codeBytes[p + 1]! << 8) | (codeBytes[p + 2]! << 16) | (codeBytes[p + 3]! << 24)) >>> 0;
+}
+
+export function readRomF64Bits(codeBytes: Uint8Array, codeOff: number, ip: number): bigint {
+  const lo = BigInt(readRomF32Bits(codeBytes, codeOff, ip));
+  const hi = BigInt(readRomF32Bits(codeBytes, codeOff, ip + 4));
+  return BigInt.asIntN(64, (hi << 32n) | lo);
+}
+
+/** Debug-only helper: locate `(block, rel)` for an arbitrary `pc` without any Map/AnnotatedOp[]. */
+export function resolveBlockAndRelForPc(
+  codeBytes: Uint8Array,
+  codeOff: number,
+  pool: Uint8Array,
+  blocks: readonly EncodedBlockRef[],
+  targetPc: number,
+  funcStartPc: number,
+  funcEndPc: number,
+  startBlockIdx: number,
+  enableRpn: boolean,
+): { readonly blockIdx: number; readonly rel: number } {
+  let chosen = startBlockIdx;
+  for (let i = startBlockIdx; i < blocks.length; i += 1) {
+    const blk = blocks[i]!;
+    if (blk.headPc < funcStartPc || blk.headPc > funcEndPc) continue;
+    if (blk.headPc <= targetPc) chosen = i;
+    else break;
+  }
+  let ip = blocks[chosen]!.headPc;
+  let rel = blocks[chosen]!.entryRel;
+  while (ip < targetPc && rel < pool.byteLength) {
+    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn);
+    if (next.nextIp <= ip) break;
+    ip = next.nextIp;
+    rel = next.nextRel;
+  }
+  return { blockIdx: chosen, rel };
+}
+
+export function isEligibleRpnOpcode(op: number, imm0: number): boolean {
+  return isNumericOrSatOp(op, imm0);
+}
+
+/** Unused guard export to satisfy strict lint if needed. */
+export function readLebU32At(bytes: Uint8Array, absOff: number, limit: number): number {
+  return new ByteCursor(bytes, absOff, limit).readU32();
+}

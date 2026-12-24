@@ -1,0 +1,996 @@
+import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../numeric_ops.ts";
+import {
+  NUMERIC_STACK_EFFECT,
+  OP,
+  VALTYPE_F32,
+  VALTYPE_F64,
+  VALTYPE_I32,
+  VALTYPE_I64,
+  type ValType,
+} from "./opcodes.ts";
+
+/**
+ * Shared inline RPN expression annotation encoder & evaluator
+ * strictly aligned with docs/components/tier2_runtime/rpn_expression.md
+ * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..09):
+ * - Covers ALL 136 arithmetic/comparison/conversion/saturating-truncation ops
+ *   (`0x45..0xC4` + `0xFC 0..7`) with zero head-type or dispatch-reduction exclusions.
+ * - Supports 1-word/2-word `local.get`, `i32`/`i64`/`f32`/`f64.const`, and stack-fed
+ *   numeric heads (preserving raw IEEE-754 bit patterns).
+ * - Inline layout at current monotonic byte cursor `rel`: no `rpn_ext` offset, no `contDelta`.
+ *   Head handlers push their operand when optimal (`headInRpn=false`, omitting duplicate `PUSH_*`),
+ *   or hand off directly to `lhs === "L"` specialized forms (`headInRpn=true`).
+ *   Terminators carry `u8 code_bytes` (split at 255B via `END_STACK`); trapping ops carry `u8 ip_delta`.
+ * - Shared by Tier 2 Interpreter and Tier 3 JIT (`jit_compiler.md`).
+ */
+export const RPN_PUSH_L16 = 0x00;
+export const RPN_PUSH_I32 = 0x01;
+export const RPN_END_L16 = 0x02;
+export const RPN_END_STACK = 0x03;
+export const RPN_BINOP_BASE = 0x04; // 0x04..0x1C (25 i32 binary ops)
+export const RPN_UNOP_BASE = 0x1d; // 0x1D..0x20 (4 i32 unary ops)
+export const RPN_SPEC_BASE = 0x21; // 0x21..0x32 (18 specialized i32 forms)
+export const RPN_PUSH_L8 = 0x33;
+export const RPN_PUSH_I8 = 0x34;
+export const RPN_END_L8 = 0x35;
+export const RPN_NUMERIC_OP = 0x36; // u8 wasm_opcode (+ u8 ip_delta if trapping)
+export const RPN_FC_SAT_OP = 0x37; // u8 subop (0..7)
+export const RPN_PUSH_W2_L16 = 0x38; // u16 wordOff (i64/f64 local)
+export const RPN_PUSH_I64 = 0x39; // u64 LE
+export const RPN_PUSH_F32 = 0x3a; // u32 LE raw IEEE-754 bits
+export const RPN_PUSH_F64 = 0x3b; // u64 LE raw IEEE-754 bits
+export const RPN_END_W2_L16 = 0x3c; // u16 dstWord, u8 code_bytes
+export const RPN_PUSH_W2_L8 = 0x3d; // u8 wordOff (0..255)
+export const RPN_END_W2_L8 = 0x3e; // u8 dstWord, u8 code_bytes
+export const RPN_END_TEE = 0x3f; // u8 flags (bit0=isW2), u16 dstWord, u8 code_bytes
+
+export const RPN_MAX_ELEMENTS = 64;
+const RPN_MAX_COVERED = 254;
+const RPN_MAX_CODE_BYTES = 255;
+
+export type RpnOperandKind = "L" | "I" | "T";
+export type RpnDestKind = "T" | "L" | "VM";
+
+export interface RpnSpecForm {
+  readonly index: number;
+  readonly code: number;
+  readonly binopK: number;
+  readonly lhs: RpnOperandKind;
+  readonly rhs: RpnOperandKind;
+  readonly dst: RpnDestKind;
+}
+
+export const RPN_BINOP_OPCODES: readonly number[] = [
+  OP.I32_ADD, OP.I32_SUB, OP.I32_MUL, OP.I32_DIV_S, OP.I32_DIV_U,
+  OP.I32_REM_S, OP.I32_REM_U, OP.I32_AND, OP.I32_OR, OP.I32_XOR,
+  OP.I32_SHL, OP.I32_SHR_S, OP.I32_SHR_U, OP.I32_ROTL, OP.I32_ROTR,
+  OP.I32_EQ, OP.I32_NE, OP.I32_LT_S, OP.I32_LT_U, OP.I32_GT_S,
+  OP.I32_GT_U, OP.I32_LE_S, OP.I32_LE_U, OP.I32_GE_S, OP.I32_GE_U,
+];
+
+export const RPN_UNOP_OPCODES: readonly number[] = [OP.I32_EQZ, OP.I32_CLZ, OP.I32_CTZ, OP.I32_POPCNT];
+
+const BINOP_INDEX_BY_OP: Int8Array = (() => {
+  const t = new Int8Array(256).fill(-1);
+  for (let k = 0; k < RPN_BINOP_OPCODES.length; k += 1) t[RPN_BINOP_OPCODES[k]!] = k;
+  return t;
+})();
+
+const UNOP_INDEX_BY_OP: Int8Array = (() => {
+  const t = new Int8Array(256).fill(-1);
+  for (let k = 0; k < RPN_UNOP_OPCODES.length; k += 1) t[RPN_UNOP_OPCODES[k]!] = k;
+  return t;
+})();
+
+const TRAPPING_NUMERIC_MASK: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  const ops = [
+    OP.I32_DIV_S, OP.I32_DIV_U, OP.I32_REM_S, OP.I32_REM_U,
+    OP.I64_DIV_S, OP.I64_DIV_U, OP.I64_REM_S, OP.I64_REM_U,
+    OP.I32_TRUNC_F32_S, OP.I32_TRUNC_F32_U, OP.I32_TRUNC_F64_S, OP.I32_TRUNC_F64_U,
+    OP.I64_TRUNC_F32_S, OP.I64_TRUNC_F32_U, OP.I64_TRUNC_F64_S, OP.I64_TRUNC_F64_U,
+  ];
+  for (const op of ops) t[op] = 1;
+  return t;
+})();
+
+const UNARY_NUMERIC_MASK: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  t[OP.I32_EQZ] = 1;
+  t[OP.I64_EQZ] = 1;
+  for (let op = OP.I32_CLZ; op <= OP.I32_POPCNT; op += 1) t[op] = 1;
+  for (let op = OP.I64_CLZ; op <= OP.I64_POPCNT; op += 1) t[op] = 1;
+  for (let op = OP.F32_ABS; op <= OP.F32_SQRT; op += 1) t[op] = 1;
+  for (let op = OP.F64_ABS; op <= OP.F64_SQRT; op += 1) t[op] = 1;
+  for (let op = OP.I32_WRAP_I64; op <= OP.I64_EXTEND32_S; op += 1) t[op] = 1;
+  return t;
+})();
+
+export function isTrappingNumericOp(opcode: number): boolean {
+  return TRAPPING_NUMERIC_MASK[opcode] === 1;
+}
+
+export function isNumericOrSatOp(opcode: number, imm0: number): boolean {
+  if (opcode === OP.PREFIX_FC) return imm0 >= 0 && imm0 <= 7;
+  return NUMERIC_STACK_EFFECT[opcode] !== 0xff;
+}
+
+function numericArity(opcode: number): 1 | 2 {
+  return UNARY_NUMERIC_MASK[opcode] === 1 ? 1 : 2;
+}
+
+function numericOpEffect(opcode: number, imm0: number): { readonly args: 1 | 2; readonly argWords: 1 | 2; readonly pushWords: 1 | 2 } {
+  if (opcode === OP.PREFIX_FC) {
+    return { args: 1, argWords: (imm0 & 2) !== 0 ? 2 : 1, pushWords: imm0 >= 4 ? 2 : 1 };
+  }
+  const eff = NUMERIC_STACK_EFFECT[opcode]!;
+  const args = numericArity(opcode);
+  const popWords = eff >>> 4;
+  return { args, argWords: (popWords / args) as 1 | 2, pushWords: (eff & 0xf) as 1 | 2 };
+}
+
+function isI32ResultOp(opcode: number): boolean {
+  return (
+    (opcode >= OP.I32_EQZ && opcode <= OP.I32_GE_U) ||
+    (opcode >= OP.I32_CLZ && opcode <= OP.I32_ROTR) ||
+    (opcode >= OP.I64_EQZ && opcode <= OP.F64_GE) ||
+    (opcode >= OP.I32_WRAP_I64 && opcode <= OP.I32_TRUNC_F64_U) ||
+    opcode === OP.I32_REINTERPRET_F32 ||
+    opcode === OP.I32_EXTEND8_S ||
+    opcode === OP.I32_EXTEND16_S
+  );
+}
+
+const SPEC_DEFS: readonly (readonly [number, RpnOperandKind, RpnOperandKind, RpnDestKind])[] = [
+  [2, "L", "L", "T"],   // 0: 0x21 mul(L, L) -> T
+  [11, "T", "I", "T"],  // 1: 0x22 shr_s(T, I) -> T
+  [12, "L", "I", "L"],  // 2: 0x23 shr_u(L, I) -> L
+  [1, "L", "L", "L"],   // 3: 0x24 sub(L, L) -> L
+  [0, "L", "L", "T"],   // 4: 0x25 add(L, L) -> T
+  [1, "T", "L", "L"],   // 5: 0x26 sub(T, L) -> L
+  [19, "L", "I", "T"],  // 6: 0x27 gt_s(L, I) -> T
+  [17, "L", "I", "T"],  // 7: 0x28 lt_s(L, I) -> T
+  [20, "L", "L", "T"],  // 8: 0x29 gt_u(L, L) -> T
+  [11, "T", "I", "VM"], // 9: 0x2A shr_s(T, I) -> VM
+  [17, "L", "I", "VM"], // 10: 0x2B lt_s(L, I) -> VM
+  [19, "L", "I", "VM"], // 11: 0x2C gt_s(L, I) -> VM
+  [17, "L", "L", "T"],  // 12: 0x2D lt_s(L, L) -> T
+  [12, "L", "I", "T"],  // 13: 0x2E shr_u(L, I) -> T
+  [10, "L", "I", "T"],  // 14: 0x2F shl(L, I) -> T
+  [11, "L", "I", "T"],  // 15: 0x30 shr_s(L, I) -> T
+  [0, "L", "I", "L"],   // 16: 0x31 add(L, I) -> L
+  [0, "T", "L", "L"],   // 17: 0x32 add(T, L) -> L
+];
+
+export const RPN_SPEC_FORMS: readonly RpnSpecForm[] = SPEC_DEFS.map(([binopK, lhs, rhs, dst], index) => ({
+  index,
+  code: RPN_SPEC_BASE + index,
+  binopK,
+  lhs,
+  rhs,
+  dst,
+}));
+
+const SPEC_VM_TWIN: Readonly<Record<number, number>> = {
+  [RPN_SPEC_BASE + 1]: RPN_SPEC_BASE + 9,
+  [RPN_SPEC_BASE + 7]: RPN_SPEC_BASE + 10,
+  [RPN_SPEC_BASE + 6]: RPN_SPEC_BASE + 11,
+};
+
+function findSpecForm(binopK: number, lhs: RpnOperandKind, rhs: RpnOperandKind, dst: RpnDestKind): RpnSpecForm | null {
+  for (const s of RPN_SPEC_FORMS) {
+    if (s.binopK === binopK && s.lhs === lhs && s.rhs === rhs && s.dst === dst) return s;
+  }
+  return null;
+}
+
+function popcnt32(x: number): number {
+  let v = x >>> 0;
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24) | 0;
+}
+
+function ctz32(x: number): number {
+  const v = x | 0;
+  return v === 0 ? 32 : 31 - Math.clz32(v & -v);
+}
+
+const BINOP_FUNCS: readonly ((a: number, b: number) => number)[] = [
+  (a, b) => (a + b) | 0,
+  (a, b) => (a - b) | 0,
+  (a, b) => Math.imul(a, b),
+  (a, b) => Math.trunc(a / b) | 0,
+  (a, b) => (((a >>> 0) / (b >>> 0)) >>> 0) | 0,
+  (a, b) => (a % b) | 0,
+  (a, b) => (((a >>> 0) % (b >>> 0)) >>> 0) | 0,
+  (a, b) => a & b,
+  (a, b) => a | b,
+  (a, b) => a ^ b,
+  (a, b) => a << (b & 31),
+  (a, b) => a >> (b & 31),
+  (a, b) => (a >>> (b & 31)) | 0,
+  (a, b) => { const s = b & 31; return (((a >>> 0) << s) | ((a >>> 0) >>> ((32 - s) & 31))) | 0; },
+  (a, b) => { const s = b & 31; return (((a >>> 0) >>> s) | ((a >>> 0) << ((32 - s) & 31))) | 0; },
+  (a, b) => (a === b ? 1 : 0),
+  (a, b) => (a !== b ? 1 : 0),
+  (a, b) => (a < b ? 1 : 0),
+  (a, b) => ((a >>> 0) < (b >>> 0) ? 1 : 0),
+  (a, b) => (a > b ? 1 : 0),
+  (a, b) => ((a >>> 0) > (b >>> 0) ? 1 : 0),
+  (a, b) => (a <= b ? 1 : 0),
+  (a, b) => ((a >>> 0) <= (b >>> 0) ? 1 : 0),
+  (a, b) => (a >= b ? 1 : 0),
+  (a, b) => ((a >>> 0) >= (b >>> 0) ? 1 : 0),
+];
+
+const UNOP_FUNCS: readonly ((a: number) => number)[] = [
+  (a) => (a === 0 ? 1 : 0),
+  (a) => Math.clz32(a),
+  (a) => ctz32(a),
+  (a) => popcnt32(a),
+];
+
+export type RpnTrapKind = "div_zero" | "int_overflow" | "invalid_conversion";
+
+export interface RpnEvalHooks {
+  onDispatch?: () => void;
+  onStackPush?: () => void;
+  onStackPop?: () => void;
+}
+
+export interface RpnEvalState {
+  trap: number; // 0=ok, 1=div_zero, 2=int_overflow, 3=invalid_conversion
+  nextRel: number;
+  codeBytes: number;
+  ipDelta: number;
+  sp: number;
+}
+
+class ByteWriter {
+  private readonly out: number[] = [];
+  u8(v: number): void { this.out.push(v & 0xff); }
+  i8(v: number): void { this.out.push(v & 0xff); }
+  u16(v: number): void { this.out.push(v & 0xff, (v >>> 8) & 0xff); }
+  i16(v: number): void { const u = v & 0xffff; this.out.push(u & 0xff, (u >>> 8) & 0xff); }
+  i32(v: number): void {
+    const u = v >>> 0;
+    this.out.push(u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff);
+  }
+  u64(v: bigint): void {
+    const u = BigInt.asUintN(64, v);
+    this.i32(Number(u & 0xffff_ffffn));
+    this.i32(Number(u >> 32n));
+  }
+  get length(): number { return this.out.length; }
+  snapshot(): number[] { return this.out.slice(); }
+}
+
+interface RpnOperand {
+  readonly kind: RpnOperandKind;
+  readonly words: 1 | 2;
+  readonly isI32: boolean;
+  readonly isF32: boolean;
+  readonly isF64: boolean;
+  readonly value: number;
+  readonly bigValue: bigint;
+}
+
+function writePushOperand(w: ByteWriter, opnd: RpnOperand): void {
+  if (opnd.kind === "L") {
+    if (opnd.words === 2) {
+      if (opnd.value <= 255) { w.u8(RPN_PUSH_W2_L8); w.u8(opnd.value); }
+      else { w.u8(RPN_PUSH_W2_L16); w.u16(opnd.value); }
+    } else if (opnd.value <= 255) { w.u8(RPN_PUSH_L8); w.u8(opnd.value); }
+    else { w.u8(RPN_PUSH_L16); w.u16(opnd.value); }
+    return;
+  }
+  if (opnd.kind === "I") {
+    if (opnd.isF32) { w.u8(RPN_PUSH_F32); w.i32(opnd.value); }
+    else if (opnd.isF64) { w.u8(RPN_PUSH_F64); w.u64(opnd.bigValue); }
+    else if (opnd.words === 2) { w.u8(RPN_PUSH_I64); w.u64(opnd.bigValue); }
+    else if (opnd.value >= -128 && opnd.value <= 127) { w.u8(RPN_PUSH_I8); w.i8(opnd.value); }
+    else { w.u8(RPN_PUSH_I32); w.i32(opnd.value); }
+  }
+}
+
+function writeSpecOperand(w: ByteWriter, opnd: RpnOperand): void {
+  if (opnd.kind === "L") w.u16(opnd.value);
+  else if (opnd.kind === "I") w.i32(opnd.value);
+}
+
+function writeEndLocal(w: ByteWriter, dstWord: number, words: 1 | 2, codeBytes: number): void {
+  if (words === 2) {
+    if (dstWord <= 255) { w.u8(RPN_END_W2_L8); w.u8(dstWord); }
+    else { w.u8(RPN_END_W2_L16); w.u16(dstWord); }
+  } else if (dstWord <= 255) { w.u8(RPN_END_L8); w.u8(dstWord); }
+  else { w.u8(RPN_END_L16); w.u16(dstWord); }
+  w.u8(codeBytes);
+}
+
+export interface RpnBuildStats {
+  exprCount: number;
+  endLocalCount: number;
+  endStackCount: number;
+  stackTailCount: number;
+  skippedInsns: number;
+  specCounts: Uint32Array;
+}
+
+export interface RpnOpDescriptor {
+  readonly pc: number;
+  readonly width: number;
+  readonly opcode: number;
+  readonly imm0: number;
+  readonly immBig: bigint;
+}
+
+export interface RpnExprMatch {
+  readonly bytes: readonly number[];
+  readonly covered: number;
+  readonly codeBytes: number;
+  readonly kind: "end_local" | "end_stack" | "stack_tail";
+  readonly specCounts: readonly number[];
+}
+
+interface CandidateState {
+  readonly stack: RpnOperand[];
+  readonly writer: ByteWriter;
+  elemCount: number;
+  tempDepth: number;
+  maxTempDepth: number;
+  hasArith: boolean;
+  lastSpecCode: number;
+  lastSpecBytePos: number;
+}
+
+function tempOperand(words: 1 | 2, isI32: boolean): RpnOperand {
+  return { kind: "T", words, isI32, isF32: false, isF64: false, value: 0, bigValue: 0n };
+}
+
+function makePushOperand(op: RpnOpDescriptor, localTypes: readonly ValType[], localOffsets: Uint16Array): RpnOperand | null {
+  if (op.opcode === OP.LOCAL_GET) {
+    const vt = localTypes[op.imm0];
+    if (vt === undefined) return null;
+    const isW2 = vt === VALTYPE_I64 || vt === VALTYPE_F64;
+    return { kind: "L", words: isW2 ? 2 : 1, isI32: vt === VALTYPE_I32, isF32: vt === VALTYPE_F32, isF64: vt === VALTYPE_F64, value: localOffsets[op.imm0]!, bigValue: 0n };
+  }
+  if (op.opcode === OP.I32_CONST) return { kind: "I", words: 1, isI32: true, isF32: false, isF64: false, value: op.imm0 | 0, bigValue: 0n };
+  if (op.opcode === OP.F32_CONST) return { kind: "I", words: 1, isI32: false, isF32: true, isF64: false, value: op.imm0 | 0, bigValue: 0n };
+  if (op.opcode === OP.I64_CONST) return { kind: "I", words: 2, isI32: false, isF32: false, isF64: false, value: 0, bigValue: op.immBig };
+  if (op.opcode === OP.F64_CONST) return { kind: "I", words: 2, isI32: false, isF32: false, isF64: true, value: 0, bigValue: op.immBig };
+  return null;
+}
+
+function isLocalSet(op: RpnOpDescriptor, localTypes: readonly ValType[]): boolean {
+  return op.opcode === OP.LOCAL_SET && localTypes[op.imm0] !== undefined;
+}
+
+function isLocalTee(op: RpnOpDescriptor, localTypes: readonly ValType[]): boolean {
+  return op.opcode === OP.LOCAL_TEE && localTypes[op.imm0] !== undefined;
+}
+
+function flushPendingPrefix(st: CandidateState, limit: number): void {
+  for (let i = 0; i < limit; i += 1) {
+    const item = st.stack[i]!;
+    if (item.kind !== "T") {
+      writePushOperand(st.writer, item);
+      st.elemCount += 1;
+      st.tempDepth += item.words;
+      if (st.tempDepth > st.maxTempDepth) st.maxTempDepth = st.tempDepth;
+      st.stack[i] = tempOperand(item.words, item.isI32);
+    }
+  }
+}
+
+function pushOneIfPending(st: CandidateState, opnd: RpnOperand): void {
+  if (opnd.kind === "T") return;
+  writePushOperand(st.writer, opnd);
+  st.elemCount += 1;
+  st.tempDepth += opnd.words;
+  if (st.tempDepth > st.maxTempDepth) st.maxTempDepth = st.tempDepth;
+}
+
+function emitBinopStep(st: CandidateState, binopK: number, lhs: RpnOperand, rhs: RpnOperand, ipDelta: number): void {
+  const canSpec = lhs.isI32 && rhs.isI32;
+  const spec = canSpec ? findSpecForm(binopK, lhs.kind, rhs.kind, "T") : null;
+  if (spec) {
+    st.lastSpecBytePos = st.writer.length;
+    st.lastSpecCode = spec.code;
+    st.writer.u8(spec.code);
+    writeSpecOperand(st.writer, lhs);
+    writeSpecOperand(st.writer, rhs);
+    st.elemCount += 1;
+    if (lhs.kind !== "T" && rhs.kind !== "T") st.tempDepth += 1;
+  } else {
+    st.lastSpecCode = -1;
+    pushOneIfPending(st, lhs);
+    pushOneIfPending(st, rhs);
+    st.writer.u8(RPN_BINOP_BASE + binopK);
+    if (binopK >= 3 && binopK <= 6) st.writer.u8(ipDelta);
+    st.elemCount += 1;
+    st.tempDepth = Math.max(0, st.tempDepth - 1);
+  }
+  if (st.tempDepth > st.maxTempDepth) st.maxTempDepth = st.tempDepth;
+  st.stack.push(tempOperand(1, true));
+  st.hasArith = true;
+}
+
+function emitGenericNumeric(st: CandidateState, op: RpnOpDescriptor, ipDelta: number): boolean {
+  const eff = numericOpEffect(op.opcode, op.imm0);
+  const popRhs = st.stack.pop() ?? tempOperand(eff.argWords, false);
+  const popLhs = eff.args === 2 ? (st.stack.pop() ?? tempOperand(eff.argWords, false)) : null;
+  flushPendingPrefix(st, st.stack.length);
+  if (popLhs) pushOneIfPending(st, popLhs);
+  pushOneIfPending(st, popRhs);
+  st.lastSpecCode = -1;
+  if (op.opcode === OP.PREFIX_FC) {
+    st.writer.u8(RPN_FC_SAT_OP);
+    st.writer.u8(op.imm0);
+  } else {
+    st.writer.u8(RPN_NUMERIC_OP);
+    st.writer.u8(op.opcode);
+    if (isTrappingNumericOp(op.opcode)) st.writer.u8(ipDelta);
+  }
+  st.elemCount += 1;
+  st.tempDepth = Math.max(0, st.tempDepth - eff.args * eff.argWords) + eff.pushWords;
+  if (st.tempDepth > st.maxTempDepth) st.maxTempDepth = st.tempDepth;
+  st.stack.push(tempOperand(eff.pushWords, op.opcode === OP.PREFIX_FC ? eff.pushWords === 1 : isI32ResultOp(op.opcode)));
+  st.hasArith = true;
+  return true;
+}
+
+function tryEmitLocalSetSpec(
+  st: CandidateState,
+  binopK: number,
+  dstWord: number,
+  codeBytes: number,
+  maxValueStack: number,
+): number[] | null {
+  if (st.stack.length !== 2) return null;
+  const rhs = st.stack[1]!;
+  const lhs = st.stack[0]!;
+  if (!lhs.isI32 || !rhs.isI32) return null;
+  const spec = findSpecForm(binopK, lhs.kind, rhs.kind, "L");
+  if (!spec) return null;
+  if (st.elemCount + 1 > RPN_MAX_ELEMENTS || st.maxTempDepth > maxValueStack) return null;
+  const w = new ByteWriter();
+  w.u8(spec.code);
+  writeSpecOperand(w, lhs);
+  writeSpecOperand(w, rhs);
+  w.u16(dstWord);
+  w.u8(codeBytes);
+  return w.snapshot();
+}
+
+function tryFinalizeStack(st: CandidateState, codeBytes: number, maxValueStack: number): {
+  readonly bytes: number[];
+  readonly isTail: boolean;
+} | null {
+  if (!st.hasArith || st.stack.length === 0 || st.maxTempDepth > maxValueStack) return null;
+  const twinCode = SPEC_VM_TWIN[st.lastSpecCode];
+  if (twinCode !== undefined && st.stack.length === 1 && st.lastSpecBytePos >= 0 && st.stack[0]!.kind === "T") {
+    const patched = st.writer.snapshot();
+    patched[st.lastSpecBytePos] = twinCode;
+    return { bytes: [...patched, codeBytes & 0xff], isTail: true };
+  }
+  const cloned = new ByteWriter();
+  for (const b of st.writer.snapshot()) cloned.u8(b);
+  let elems = st.elemCount;
+  let depth = st.tempDepth;
+  let maxDepth = st.maxTempDepth;
+  for (const item of st.stack) {
+    if (item.kind !== "T") {
+      writePushOperand(cloned, item);
+      elems += 1;
+      depth += item.words;
+      if (depth > maxDepth) maxDepth = depth;
+    }
+  }
+  if (elems + 1 > RPN_MAX_ELEMENTS || maxDepth > maxValueStack) return null;
+  cloned.u8(RPN_END_STACK);
+  cloned.u8(codeBytes);
+  return { bytes: cloned.snapshot(), isTail: false };
+}
+
+function isBlockBoundary(pc: number, blockHeads: readonly number[], headCursor: { i: number }): boolean {
+  while (headCursor.i < blockHeads.length && blockHeads[headCursor.i]! < pc) headCursor.i += 1;
+  return headCursor.i < blockHeads.length && blockHeads[headCursor.i] === pc;
+}
+
+interface BestMatch {
+  readonly bytes: number[];
+  readonly covered: number;
+  readonly codeBytes: number;
+  readonly elemCount: number;
+  readonly kind: "end_local" | "end_stack" | "stack_tail";
+  readonly specCounts: number[];
+}
+
+function specElemExtraBytes(spec: RpnSpecForm): number {
+  let n = 0;
+  if (spec.lhs === "L") n += 2;
+  else if (spec.lhs === "I") n += 4;
+  if (spec.rhs === "L") n += 2;
+  else if (spec.rhs === "I") n += 4;
+  if (spec.dst === "L") return n + 3;
+  return spec.dst === "VM" ? n + 1 : n;
+}
+
+const FIXED_ELEM_SKIP: Readonly<Record<number, number>> = {
+  [RPN_PUSH_L8]: 1,
+  [RPN_PUSH_I8]: 1,
+  [RPN_PUSH_L16]: 2,
+  [RPN_PUSH_I32]: 4,
+  [RPN_PUSH_W2_L8]: 1,
+  [RPN_PUSH_W2_L16]: 2,
+  [RPN_PUSH_I64]: 8,
+  [RPN_PUSH_F32]: 4,
+  [RPN_PUSH_F64]: 8,
+  [RPN_FC_SAT_OP]: 1,
+  [RPN_END_L8]: 2,
+  [RPN_END_L16]: 3,
+  [RPN_END_W2_L8]: 2,
+  [RPN_END_W2_L16]: 3,
+  [RPN_END_TEE]: 4,
+  [RPN_END_STACK]: 1,
+};
+
+function scanElemStats(pool: readonly number[]): { readonly specs: number[]; readonly elems: number } {
+  const specs: number[] = [];
+  let elems = 0;
+  for (let cur = 0; cur < pool.length; ) {
+    const code = pool[cur++]!;
+    elems += 1;
+    const fixed = FIXED_ELEM_SKIP[code];
+    if (fixed !== undefined) { cur += fixed; continue; }
+    if (code === RPN_NUMERIC_OP) {
+      const wasmOp = pool[cur++]!;
+      if (isTrappingNumericOp(wasmOp)) cur += 1;
+    } else if (code >= RPN_BINOP_BASE && code < RPN_UNOP_BASE) {
+      const k = code - RPN_BINOP_BASE;
+      if (k >= 3 && k <= 6) cur += 1;
+    } else if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
+      const spec = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
+      specs.push(spec.index);
+      cur += specElemExtraBytes(spec);
+    }
+  }
+  return { specs, elems };
+}
+
+function makeMatch(bytes: number[], covered: number, codeBytes: number, kind: BestMatch["kind"]): BestMatch {
+  const st = scanElemStats(bytes);
+  return { bytes, covered, codeBytes, elemCount: st.elems, kind, specCounts: st.specs };
+}
+
+function tryFinishLocalSet(st: CandidateState, dstWord: number, dstWords: 1 | 2, covered: number, codeBytes: number, maxValueStack: number): BestMatch | null {
+  if (!st.hasArith || st.stack.length !== 1 || st.maxTempDepth > maxValueStack) return null;
+  const top = st.stack[0]!;
+  if (top.kind !== "T") {
+    writePushOperand(st.writer, top);
+    st.elemCount += 1;
+    st.maxTempDepth = Math.max(st.maxTempDepth, st.tempDepth + top.words);
+  }
+  if (st.elemCount + 1 > RPN_MAX_ELEMENTS || st.maxTempDepth > maxValueStack) return null;
+  writeEndLocal(st.writer, dstWord, dstWords, codeBytes);
+  return makeMatch(st.writer.snapshot(), covered, codeBytes, "end_local");
+}
+
+function stepBinopOp(
+  ops: readonly RpnOpDescriptor[],
+  rel: number,
+  headRel: number,
+  binopK: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  st: CandidateState,
+  maxValueStack: number,
+): BestMatch | "continue" {
+  const headPc = ops[headRel]!.pc;
+  const nextOp = ops[rel + 1];
+  if (nextOp && isLocalSet(nextOp, localTypes) && localTypes[nextOp.imm0] === VALTYPE_I32 && st.stack.length === 2) {
+    const codeBytes = nextOp.pc + nextOp.width - headPc;
+    if (codeBytes <= RPN_MAX_CODE_BYTES) {
+      const specEnd = tryEmitLocalSetSpec(st, binopK, localOffsets[nextOp.imm0]!, codeBytes, maxValueStack);
+      if (specEnd) {
+        return makeMatch([...st.writer.snapshot(), ...specEnd], rel - headRel + 2, codeBytes, "end_local");
+      }
+    }
+  }
+  const rhs = st.stack.pop() ?? tempOperand(1, true);
+  const lhs = st.stack.pop() ?? tempOperand(1, true);
+  flushPendingPrefix(st, st.stack.length);
+  emitBinopStep(st, binopK, lhs, rhs, ops[rel]!.pc - headPc);
+  return "continue";
+}
+
+function stepArithmeticOp(
+  ops: readonly RpnOpDescriptor[],
+  rel: number,
+  headRel: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  st: CandidateState,
+  maxValueStack: number,
+): BestMatch | "continue" | "stop" {
+  const op = ops[rel]!;
+  if (!isNumericOrSatOp(op.opcode, op.imm0)) return "stop";
+  const eff = numericOpEffect(op.opcode, op.imm0);
+  if (st.stack.length + eff.pushWords > RPN_MAX_ELEMENTS || st.elemCount + 4 >= RPN_MAX_ELEMENTS) return "stop";
+  const unopK = UNOP_INDEX_BY_OP[op.opcode]!;
+  if (unopK >= 0) {
+    const operand = st.stack.pop() ?? tempOperand(1, true);
+    flushPendingPrefix(st, st.stack.length);
+    pushOneIfPending(st, operand);
+    st.lastSpecCode = -1;
+    st.writer.u8(RPN_UNOP_BASE + unopK);
+    st.elemCount += 1;
+    st.stack.push(tempOperand(1, true));
+    st.hasArith = true;
+    return "continue";
+  }
+  const binopK = BINOP_INDEX_BY_OP[op.opcode]!;
+  if (binopK >= 0) return stepBinopOp(ops, rel, headRel, binopK, localTypes, localOffsets, st, maxValueStack);
+  return emitGenericNumeric(st, op, op.pc - ops[headRel]!.pc) ? "continue" : "stop";
+}
+
+function tryFinishLocalTee(st: CandidateState, dstWord: number, dstWords: 1 | 2, covered: number, codeBytes: number, maxValueStack: number): BestMatch | null {
+  if (!st.hasArith || st.stack.length !== 1 || st.maxTempDepth > maxValueStack) return null;
+  const top = st.stack[0]!;
+  if (top.kind !== "T") {
+    writePushOperand(st.writer, top);
+    st.elemCount += 1;
+    st.maxTempDepth = Math.max(st.maxTempDepth, st.tempDepth + top.words);
+  }
+  if (st.elemCount + 1 > RPN_MAX_ELEMENTS || st.maxTempDepth > maxValueStack) return null;
+  st.writer.u8(RPN_END_TEE);
+  st.writer.u8(dstWords === 2 ? 1 : 0);
+  st.writer.u16(dstWord);
+  st.writer.u8(codeBytes);
+  return makeMatch(st.writer.snapshot(), covered, codeBytes, "end_local");
+}
+
+function advanceScanOp(
+  ops: readonly RpnOpDescriptor[],
+  rel: number,
+  headRel: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  st: CandidateState,
+  maxValueStack: number,
+): { readonly stop: boolean; readonly best: BestMatch | null } {
+  const op = ops[rel]!;
+  const covered = rel - headRel + 1;
+  const codeBytes = op.pc + op.width - ops[headRel]!.pc;
+  if (codeBytes > RPN_MAX_CODE_BYTES) return { stop: true, best: null };
+  const pushed = makePushOperand(op, localTypes, localOffsets);
+  if (pushed !== null) {
+    st.stack.push(pushed);
+    return { stop: false, best: null };
+  }
+  if (isLocalSet(op, localTypes)) {
+    const dstVt = localTypes[op.imm0]!;
+    const dstWords: 1 | 2 = dstVt === VALTYPE_I64 || dstVt === VALTYPE_F64 ? 2 : 1;
+    return { stop: true, best: tryFinishLocalSet(st, localOffsets[op.imm0]!, dstWords, covered, codeBytes, maxValueStack) };
+  }
+  if (isLocalTee(op, localTypes)) {
+    const dstVt = localTypes[op.imm0]!;
+    const dstWords: 1 | 2 = dstVt === VALTYPE_I64 || dstVt === VALTYPE_F64 ? 2 : 1;
+    return { stop: true, best: tryFinishLocalTee(st, localOffsets[op.imm0]!, dstWords, covered, codeBytes, maxValueStack) };
+  }
+  const stepRes = stepArithmeticOp(ops, rel, headRel, localTypes, localOffsets, st, maxValueStack);
+  if (stepRes === "stop") return { stop: true, best: null };
+  if (stepRes !== "continue") return { stop: true, best: stepRes };
+  if (st.maxTempDepth > maxValueStack) return { stop: true, best: null };
+  const snap = tryFinalizeStack(st, codeBytes, maxValueStack);
+  if (!snap) return { stop: false, best: null };
+  return { stop: false, best: makeMatch(snap.bytes, covered, codeBytes, snap.isTail ? "stack_tail" : "end_stack") };
+}
+
+/**
+ * Encode a single standalone RPN-eligible op (`local.get`, `*.const`, numeric `0x45..0xC4`,
+ * or `0xFC 0..7`) as a 1-element `[PUSH_* / OP, END_STACK, width]` sequence so RPN dispatch
+ * needs zero `has_rpn` flags and zero format branches.
+ */
+export function encodeStandaloneRpnOp(
+  op: RpnOpDescriptor,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+): number[] {
+  const w = new ByteWriter();
+  const pushOpnd = makePushOperand(op, localTypes, localOffsets);
+  if (pushOpnd !== null) {
+    writePushOperand(w, pushOpnd);
+  } else if (op.opcode === OP.PREFIX_FC) {
+    w.u8(RPN_FC_SAT_OP);
+    w.u8(op.imm0);
+  } else {
+    w.u8(RPN_NUMERIC_OP);
+    w.u8(op.opcode);
+    if (isTrappingNumericOp(op.opcode)) w.u8(0);
+  }
+  w.u8(RPN_END_STACK);
+  w.u8(op.width);
+  return w.snapshot();
+}
+
+/**
+ * Find the optimal headerless inline RPN expression starting straight at `headRel` (Plan B):
+ * zero `has_rpn` flag, zero head push duplication, and all 18 specialized forms available at elem 0.
+ */
+export function matchBestRpnExpr(
+  ops: readonly RpnOpDescriptor[],
+  headRel: number,
+  localTypes: readonly ValType[],
+  localOffsets: Uint16Array,
+  blockHeads: readonly number[],
+  maxValueStack: number,
+): RpnExprMatch | null {
+  const headOp = ops[headRel]!;
+  if (makePushOperand(headOp, localTypes, localOffsets) === null && !isNumericOrSatOp(headOp.opcode, headOp.imm0)) {
+    return null;
+  }
+  const st: CandidateState = {
+    stack: [],
+    writer: new ByteWriter(),
+    elemCount: 0, tempDepth: 0, maxTempDepth: 0,
+    hasArith: false, lastSpecCode: -1, lastSpecBytePos: -1,
+  };
+  const headCursor = { i: 0 };
+  let best: BestMatch | null = null;
+  for (let rel = headRel; rel < ops.length && rel - headRel < RPN_MAX_COVERED && st.elemCount < RPN_MAX_ELEMENTS; rel += 1) {
+    if (rel > headRel && isBlockBoundary(ops[rel]!.pc, blockHeads, headCursor)) break;
+    const step = advanceScanOp(ops, rel, headRel, localTypes, localOffsets, st, maxValueStack);
+    if (step.best) best = step.best;
+    if (step.stop) break;
+  }
+  return best ? { bytes: best.bytes, covered: best.covered, codeBytes: best.codeBytes, kind: best.kind, specCounts: best.specCounts } : null;
+}
+
+export function readRpnU16(pool: Uint8Array, pos: number): number {
+  return (pool[pos]! | (pool[pos + 1]! << 8)) >>> 0;
+}
+
+export function readRpnI16(pool: Uint8Array, pos: number): number {
+  const u = readRpnU16(pool, pos);
+  return u >= 0x8000 ? u - 0x10000 : u;
+}
+
+export function readRpnI32(pool: Uint8Array, pos: number): number {
+  return (pool[pos]! | (pool[pos + 1]! << 8) | (pool[pos + 2]! << 16) | (pool[pos + 3]! << 24)) | 0;
+}
+
+export function readRpnI8(pool: Uint8Array, pos: number): number {
+  const u = pool[pos]!;
+  return u >= 0x80 ? u - 0x100 : u;
+}
+
+export function readRpnU64(pool: Uint8Array, pos: number): bigint {
+  const lo = BigInt(readRpnI32(pool, pos) >>> 0);
+  const hi = BigInt(readRpnI32(pool, pos + 4) >>> 0);
+  return BigInt.asIntN(64, (hi << 32n) | lo);
+}
+
+function checkDivTrap(binopK: number, a: number, b: number): RpnTrapKind | null {
+  if (binopK < 3 || binopK > 6) return null;
+  if (b === 0) return "div_zero";
+  if (binopK === 3 && a === -2147483648 && b === -1) return "int_overflow";
+  return null;
+}
+
+function peekEndCodeBytes(pool: Uint8Array, code: number, cur: number): { readonly codeBytes: number; readonly nextCur: number } | null {
+  if (code === RPN_END_L8 || code === RPN_END_W2_L8) return { codeBytes: pool[cur + 1]!, nextCur: cur + 2 };
+  if (code === RPN_END_L16 || code === RPN_END_W2_L16) return { codeBytes: pool[cur + 2]!, nextCur: cur + 3 };
+  if (code === RPN_END_TEE) return { codeBytes: pool[cur + 3]!, nextCur: cur + 4 };
+  return code === RPN_END_STACK ? { codeBytes: pool[cur]!, nextCur: cur + 1 } : null;
+}
+
+function advancePeekNonEnd(pool: Uint8Array, code: number, cur: number): { readonly nextCur: number; readonly codeBytes: number | null } {
+  const fixed = FIXED_ELEM_SKIP[code];
+  if (fixed !== undefined) return { nextCur: cur + fixed, codeBytes: null };
+  if (code === RPN_NUMERIC_OP) return { nextCur: cur + (isTrappingNumericOp(pool[cur]!) ? 2 : 1), codeBytes: null };
+  if (code >= RPN_BINOP_BASE && code < RPN_UNOP_BASE) {
+    const k = code - RPN_BINOP_BASE;
+    return { nextCur: cur + (k >= 3 && k <= 6 ? 1 : 0), codeBytes: null };
+  }
+  if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
+    const spec = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
+    const nextCur = cur + specElemExtraBytes(spec);
+    return { nextCur, codeBytes: spec.dst === "L" || spec.dst === "VM" ? pool[nextCur - 1]! : null };
+  }
+  return { nextCur: cur, codeBytes: null };
+}
+
+/**
+ * Return `code_bytes` (`u8`) and byte cursor right after the inline RPN expression starting at `startRel`.
+ */
+export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly codeBytes: number; readonly nextRel: number } {
+  let cur = startRel;
+  while (cur < pool.byteLength) {
+    const code = pool[cur++]!;
+    const endInfo = peekEndCodeBytes(pool, code, cur);
+    if (endInfo !== null) return { codeBytes: endInfo.codeBytes, nextRel: endInfo.nextCur };
+    const step = advancePeekNonEnd(pool, code, cur);
+    if (step.codeBytes !== null) return { codeBytes: step.codeBytes, nextRel: step.nextCur };
+    cur = step.nextCur;
+  }
+  return { codeBytes: 0, nextRel: cur };
+}
+
+interface RpnRunState {
+  pool: Uint8Array;
+  cur: number;
+  locals: Uint32Array;
+  localBase: number;
+  stack: Uint32Array;
+  sp: number;
+  rollbackSp: number;
+  hooks: RpnEvalHooks | undefined;
+  trap: number;
+  codeBytes: number;
+  ipDelta: number;
+  done: boolean;
+}
+
+type RpnElementHandler = (rt: RpnRunState) => void;
+
+const EMPTY_U8 = new Uint8Array(0);
+const EMPTY_U32 = new Uint32Array(0);
+const RPN_RUN_STATE: RpnRunState = {
+  pool: EMPTY_U8, cur: 0, locals: EMPTY_U32, localBase: 0,
+  stack: EMPTY_U32, sp: 0, rollbackSp: 0, hooks: undefined,
+  trap: 0, codeBytes: 0, ipDelta: 0, done: false,
+};
+
+function makeSpecHandler(spec: RpnSpecForm): RpnElementHandler {
+  const fn = BINOP_FUNCS[spec.binopK]!;
+  return (rt) => {
+    const p = rt.pool;
+    let c = rt.cur;
+    let lv = 0;
+    let rv = 0;
+    if (spec.rhs === "T") { rv = rt.stack[--rt.sp]! | 0; rt.hooks?.onStackPop?.(); }
+    if (spec.lhs === "L") { lv = rt.locals[rt.localBase + readRpnU16(p, c)]! | 0; c += 2; }
+    else if (spec.lhs === "I") { lv = readRpnI32(p, c); c += 4; }
+    else { lv = rt.stack[--rt.sp]! | 0; rt.hooks?.onStackPop?.(); }
+    if (spec.rhs === "L") { rv = rt.locals[rt.localBase + readRpnU16(p, c)]! | 0; c += 2; }
+    else if (spec.rhs === "I") { rv = readRpnI32(p, c); c += 4; }
+    const res = fn(lv, rv) >>> 0;
+    if (spec.dst === "L") {
+      rt.locals[rt.localBase + readRpnU16(p, c)] = res;
+      rt.codeBytes = p[c + 2]!;
+      rt.cur = c + 3;
+      rt.done = true;
+      return;
+    }
+    rt.stack[rt.sp++] = res;
+    rt.hooks?.onStackPush?.();
+    if (spec.dst === "VM") {
+      rt.codeBytes = p[c]!;
+      rt.cur = c + 1;
+      rt.done = true;
+      return;
+    }
+    rt.cur = c;
+  };
+}
+
+function makeBinopHandler(k: number): RpnElementHandler {
+  const fn = BINOP_FUNCS[k]!;
+  if (k < 3 || k > 6) {
+    return (rt) => {
+      rt.hooks?.onStackPop?.();
+      const b = rt.stack[--rt.sp]! | 0;
+      rt.stack[rt.sp - 1] = fn(rt.stack[rt.sp - 1]! | 0, b) >>> 0;
+    };
+  }
+  return (rt) => {
+    const ipDelta = rt.pool[rt.cur++]!;
+    rt.hooks?.onStackPop?.();
+    const b = rt.stack[--rt.sp]! | 0;
+    const a = rt.stack[rt.sp - 1]! | 0;
+    const trap = checkDivTrap(k, a, b);
+    if (trap !== null) {
+      rt.sp = rt.rollbackSp;
+      rt.trap = trap === "div_zero" ? 1 : 2;
+      rt.ipDelta = ipDelta;
+      rt.done = true;
+      return;
+    }
+    rt.stack[rt.sp - 1] = fn(a, b) >>> 0;
+  };
+}
+
+const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
+  const t = new Array<RpnElementHandler>(64).fill((rt) => {
+    throw new Error(`Invalid RPN element code at offset ${rt.cur - 1}`);
+  });
+  t[RPN_PUSH_L16] = (rt) => { rt.stack[rt.sp++] = rt.locals[rt.localBase + readRpnU16(rt.pool, rt.cur)]! >>> 0; rt.cur += 2; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_L8] = (rt) => { rt.stack[rt.sp++] = rt.locals[rt.localBase + rt.pool[rt.cur++]!]! >>> 0; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_I32] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.cur += 4; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_I8] = (rt) => { rt.stack[rt.sp++] = readRpnI8(rt.pool, rt.cur++) >>> 0; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_F32] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.cur += 4; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_I64] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur + 4) >>> 0; rt.cur += 8; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_F64] = t[RPN_PUSH_I64]!;
+  t[RPN_PUSH_W2_L8] = (rt) => { const off = rt.localBase + rt.pool[rt.cur++]!; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_W2_L16] = (rt) => { const off = rt.localBase + readRpnU16(rt.pool, rt.cur); rt.cur += 2; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
+  t[RPN_END_L8] = (rt) => { const p = rt.pool; const c = rt.cur; rt.locals[rt.localBase + p[c]!] = rt.stack[--rt.sp]! >>> 0; rt.hooks?.onStackPop?.(); rt.codeBytes = p[c + 1]!; rt.cur = c + 2; rt.done = true; };
+  t[RPN_END_L16] = (rt) => { const p = rt.pool; const c = rt.cur; rt.locals[rt.localBase + readRpnU16(p, c)] = rt.stack[--rt.sp]! >>> 0; rt.hooks?.onStackPop?.(); rt.codeBytes = p[c + 2]!; rt.cur = c + 3; rt.done = true; };
+  t[RPN_END_W2_L8] = (rt) => { const p = rt.pool; const c = rt.cur; const dst = rt.localBase + p[c]!; rt.sp -= 2; rt.hooks?.onStackPop?.(); rt.locals[dst] = rt.stack[rt.sp]! >>> 0; rt.locals[dst + 1] = rt.stack[rt.sp + 1]! >>> 0; rt.codeBytes = p[c + 1]!; rt.cur = c + 2; rt.done = true; };
+  t[RPN_END_W2_L16] = (rt) => { const p = rt.pool; const c = rt.cur; const dst = rt.localBase + readRpnU16(p, c); rt.sp -= 2; rt.hooks?.onStackPop?.(); rt.locals[dst] = rt.stack[rt.sp]! >>> 0; rt.locals[dst + 1] = rt.stack[rt.sp + 1]! >>> 0; rt.codeBytes = p[c + 2]!; rt.cur = c + 3; rt.done = true; };
+  t[RPN_END_TEE] = (rt) => {
+    const p = rt.pool; const c = rt.cur;
+    const isW2 = (p[c]! & 1) !== 0;
+    const dst = rt.localBase + readRpnU16(p, c + 1);
+    if (isW2) { rt.locals[dst] = rt.stack[rt.sp - 2]! >>> 0; rt.locals[dst + 1] = rt.stack[rt.sp - 1]! >>> 0; }
+    else { rt.locals[dst] = rt.stack[rt.sp - 1]! >>> 0; }
+    rt.codeBytes = p[c + 3]!;
+    rt.cur = c + 4;
+    rt.done = true;
+  };
+  t[RPN_END_STACK] = (rt) => { rt.codeBytes = rt.pool[rt.cur]!; rt.cur += 1; rt.done = true; };
+  for (let k = 0; k < 25; k += 1) t[RPN_BINOP_BASE + k] = makeBinopHandler(k);
+  for (let k = 0; k < 4; k += 1) {
+    const ufn = UNOP_FUNCS[k]!;
+    t[RPN_UNOP_BASE + k] = (rt) => { rt.stack[rt.sp - 1] = ufn(rt.stack[rt.sp - 1]! | 0) >>> 0; };
+  }
+  for (const spec of RPN_SPEC_FORMS) t[spec.code] = makeSpecHandler(spec);
+  t[RPN_NUMERIC_OP] = (rt) => {
+    const wasmOp = rt.pool[rt.cur++]!;
+    const traps = isTrappingNumericOp(wasmOp);
+    const ipDelta = traps ? rt.pool[rt.cur++]! : 0;
+    const rc = execNumericOnWordStack(wasmOp, rt.stack, rt);
+    if (rc !== 0) {
+      rt.sp = rt.rollbackSp;
+      rt.trap = rc > 0 ? rc : 3;
+      rt.ipDelta = ipDelta;
+      rt.done = true;
+    }
+  };
+  t[RPN_FC_SAT_OP] = (rt) => {
+    execFcTruncSatOnWordStack(rt.pool[rt.cur++]!, rt.stack, rt);
+  };
+  return t;
+})();
+
+const EVAL_RESULT: RpnEvalState = { trap: 0, nextRel: 0, codeBytes: 0, ipDelta: 0, sp: 0 };
+
+/**
+ * Execute one inline RPN expression directly from the monotonic annotation pool (`kLabels[64]` mirror).
+ * Zero heap allocation; advances `nextRel` strictly forward; on trap rewinds `sp` to `rollbackSp`.
+ */
+export function evalRpnExpression(
+  pool: Uint8Array,
+  startRel: number,
+  locals: Uint32Array,
+  localBase: number,
+  stack: Uint32Array,
+  sp: number,
+  rollbackSp: number,
+  hooks?: RpnEvalHooks,
+): RpnEvalState {
+  const rt = RPN_RUN_STATE;
+  rt.pool = pool;
+  rt.cur = startRel;
+  rt.locals = locals;
+  rt.localBase = localBase;
+  rt.stack = stack;
+  rt.sp = sp;
+  rt.rollbackSp = rollbackSp;
+  rt.hooks = hooks;
+  rt.trap = 0;
+  rt.codeBytes = 0;
+  rt.ipDelta = 0;
+  rt.done = false;
+  while (!rt.done) {
+    hooks?.onDispatch?.();
+    RPN_HANDLERS[pool[rt.cur++]!]!(rt);
+  }
+  EVAL_RESULT.trap = rt.trap;
+  EVAL_RESULT.nextRel = rt.cur;
+  EVAL_RESULT.codeBytes = rt.codeBytes;
+  EVAL_RESULT.ipDelta = rt.ipDelta;
+  EVAL_RESULT.sp = rt.sp;
+  return EVAL_RESULT;
+}

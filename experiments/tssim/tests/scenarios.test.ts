@@ -59,9 +59,9 @@ test("Scenario: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_ex
   assert.ok(sys.vsoc.load(mod).ok);
   assert.deepEqual(sys.vsoc.callExport("_start"), { kind: "exit", code: 0 });
   assert.equal(sys.hal.getStdoutText(), "Hi Fireball\n");
-  const nwritten = sys.vsoc.currentMemory!.loadU32(24);
+  const nwritten = sys.vsoc.currentMemory!.loadU32(24, undefined);
   assert.deepEqual(nwritten, { ok: true, value: msgBytes.length });
-  const now = sys.vsoc.currentMemory!.loadU64(32);
+  const now = sys.vsoc.currentMemory!.loadU64(32, undefined);
   assert.ok(now.ok && now.value > 0n);
 });
 

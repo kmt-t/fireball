@@ -66,6 +66,7 @@ export interface SystemConfig {
   readonly loopBackedgeYieldThreshold: number;
   readonly maxNestingDepth: number;
   readonly maxCallDepth: number;
+  readonly annotationPoolBytesPerBodyByte: number;
   readonly maxBreakpoints: number;
   readonly maxAssertions: number;
   readonly debugPacketSize: number;
@@ -197,6 +198,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     loopBackedgeYieldThreshold: readInt(raw, "loopBackedgeYieldThreshold", 1),
     maxNestingDepth: readInt(raw, "maxNestingDepth", 1),
     maxCallDepth: readInt(raw, "maxCallDepth", 1),
+    annotationPoolBytesPerBodyByte: readInt(raw, "annotationPoolBytesPerBodyByte", 1),
     maxBreakpoints: readInt(raw, "maxBreakpoints", 1),
     maxAssertions: readInt(raw, "maxAssertions", 1),
     debugPacketSize: readInt(raw, "debugPacketSize", 16),

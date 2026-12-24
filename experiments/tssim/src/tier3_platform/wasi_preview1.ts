@@ -21,8 +21,8 @@ function runIovecs(
 ): HostCallResult {
   let total = 0;
   for (let i = 0; i < iovsLen; i += 1) {
-    const ptrRes = memory.loadU32(iovsPtr + i * 8);
-    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4);
+    const ptrRes = memory.loadU32(iovsPtr + i * 8, undefined);
+    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4, undefined);
     if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
     const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
     if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
@@ -30,7 +30,7 @@ function runIovecs(
     if (n === null) return { kind: "ok", value: WASI_ERRNO_FAULT };
     total += n;
   }
-  return { kind: "ok", value: memory.storeU32(outCountPtr, total).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+  return { kind: "ok", value: memory.storeU32(outCountPtr, total, undefined).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
 }
 
 export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): void {
@@ -91,7 +91,7 @@ export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): 
     const timePtr = Number(args[2] ?? 0) >>> 0;
     const now = hal.clockGetNow(3);
     if (!now.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const stored = memory.storeU64(timePtr, now.value);
+    const stored = memory.storeU64(timePtr, now.value, undefined);
     return { kind: "ok", value: stored.ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
   });
 

@@ -327,7 +327,7 @@ export class VmmioSpace {
     return ok(pte);
   }
 
-  loadU8(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+  loadU8(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 1);
@@ -339,7 +339,7 @@ export class VmmioSpace {
     return ok(res.value.view.getUint8(uaddr - res.value.guestBase));
   }
 
-  storeU8(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeU8(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 1);
@@ -354,7 +354,7 @@ export class VmmioSpace {
     return ok(undefined);
   }
 
-  loadU16(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+  loadU16(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 2);
@@ -366,7 +366,7 @@ export class VmmioSpace {
     return ok(res.value.view.getUint16(uaddr - res.value.guestBase, true));
   }
 
-  storeU16(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeU16(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 2);
@@ -381,7 +381,7 @@ export class VmmioSpace {
     return ok(undefined);
   }
 
-  loadU32(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+  loadU32(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
     // Stage 1: Bit 31 == 0 fast RAM bypass (never touches TLB/FlatMap).
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
@@ -395,7 +395,7 @@ export class VmmioSpace {
     return ok(pte.view.getUint32(uaddr - pte.guestBase, true));
   }
 
-  storeU32(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeU32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       if (addr < 0 || uaddr !== addr || uaddr + 4 > this.bytes.byteLength) return err("oob_access");
@@ -410,7 +410,7 @@ export class VmmioSpace {
     return ok(undefined);
   }
 
-  loadU64(addr: number, callerTaskId?: TaskId): Result<bigint, MemoryTrap> {
+  loadU64(addr: number, callerTaskId: TaskId | undefined): Result<bigint, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
@@ -422,7 +422,7 @@ export class VmmioSpace {
     return ok(res.value.view.getBigUint64(uaddr - res.value.guestBase, true));
   }
 
-  storeU64(addr: number, val: bigint, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeU64(addr: number, val: bigint, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
@@ -437,7 +437,7 @@ export class VmmioSpace {
     return ok(undefined);
   }
 
-  loadF32(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+  loadF32(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 4);
@@ -449,7 +449,7 @@ export class VmmioSpace {
     return ok(res.value.view.getFloat32(uaddr - res.value.guestBase, true));
   }
 
-  storeF32(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeF32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 4);
@@ -464,7 +464,7 @@ export class VmmioSpace {
     return ok(undefined);
   }
 
-  loadF64(addr: number, callerTaskId?: TaskId): Result<number, MemoryTrap> {
+  loadF64(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
@@ -476,7 +476,7 @@ export class VmmioSpace {
     return ok(res.value.view.getFloat64(uaddr - res.value.guestBase, true));
   }
 
-  storeF64(addr: number, val: number, callerTaskId?: TaskId): Result<void, MemoryTrap> {
+  storeF64(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);

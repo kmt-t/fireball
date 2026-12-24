@@ -1,6 +1,7 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
 import type { TaskId } from "../tier1_core/types.ts";
 import type { VmmioSpace } from "./vmmio.ts";
+import { resolveBlockAndRelForPc } from "./wasm/annotation_codec.ts";
 import { forEachElement, type BasicBlock, type FunctionBody, type WasmModuleView } from "./wasm/module.ts";
 
 /**
@@ -255,14 +256,8 @@ export class ExecutionContext {
     }
   }
 
-  syncIpFromRel(): void {
-    const body = this.currentFuncBody;
-    const op = body.ops[this.rel];
-    this.ip = op ? op.pc : body.endPc;
-  }
-
   /**
-   * O(1) transition using Loader-resolved BasicBlock index and precomputed rel cursor
+   * O(1) transition using Loader-resolved BasicBlock index and precomputed byte cursor `rel`
    * (no PC->block or PC->rel maps per jit_abi.md §3 and interpreter_annotations.md §3.1).
    */
   syncToBlock(blockIndex: number, pc: number, rel?: number): void {
@@ -283,40 +278,24 @@ export class ExecutionContext {
 
   /**
    * Debug-only fallback for arbitrary PC writes (GDB RSP `P0=<pc>`).
-   * Scans the active function's sorted ops/blocks with zero runtime Map indices.
+   * Walks monotonically from the containing BasicBlock's `entryRel` with zero Map indices.
    */
   syncRelFromIp(pc: number): void {
     const body = this.currentFuncBody;
     this.ip = pc;
-    const ops = body.ops;
-    let lo = 0;
-    let hi = ops.length - 1;
-    let foundRel = ops.length;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const op = ops[mid]!;
-      if (op.pc === pc) {
-        foundRel = mid;
-        break;
-      }
-      if (op.pc < pc) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    this.rel = foundRel;
-
-    const blocks = this.current_module_blocks;
-    lo = 0;
-    hi = blocks.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const blk = blocks[mid]!;
-      if (pc < blk.headPc) hi = mid - 1;
-      else if (pc >= blk.endPc) lo = mid + 1;
-      else {
-        this.current_block = blk;
-        break;
-      }
-    }
+    const found = resolveBlockAndRelForPc(
+      this.mod.bytes,
+      this.mod.codeSectionOffset,
+      body.annotationPool,
+      this.current_module_blocks,
+      pc,
+      body.startPc,
+      body.endPc,
+      body.entryBlockIndex,
+      body.enableRpn,
+    );
+    this.current_block = this.current_module_blocks[found.blockIdx] ?? this.current_block;
+    this.rel = found.rel;
   }
 
   syncMemorySize(): void {

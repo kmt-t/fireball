@@ -406,3 +406,120 @@ export function execFcTruncSat(sub: number, pop: () => WasmValue): WasmValue | n
     default: return null;
   }
 }
+
+/**
+ * Zero-allocation word-stack numeric evaluator (returns 0=ok, 1=div_zero, 2=int_overflow,
+ * 3=invalid_conversion, -1=unsupported). Used by both plain interpreter and inline RPN 0x36.
+ */
+interface WordStackRef {
+  stack: Uint32Array;
+  sp: number;
+}
+
+const ZERO_ALLOC_REF: WordStackRef = { stack: new Uint32Array(0), sp: 0 };
+
+function popI32Word(): number {
+  return ZERO_ALLOC_REF.stack[--ZERO_ALLOC_REF.sp]! | 0;
+}
+
+function popI64Word(): bigint {
+  const hi = BigInt(ZERO_ALLOC_REF.stack[--ZERO_ALLOC_REF.sp]! >>> 0);
+  const lo = BigInt(ZERO_ALLOC_REF.stack[--ZERO_ALLOC_REF.sp]! >>> 0);
+  return BigInt.asIntN(64, (hi << 32n) | lo);
+}
+
+function pushI64Word(v: bigint): void {
+  const u = BigInt.asUintN(64, v);
+  ZERO_ALLOC_REF.stack[ZERO_ALLOC_REF.sp++] = Number(u & 0xffff_ffffn) >>> 0;
+  ZERO_ALLOC_REF.stack[ZERO_ALLOC_REF.sp++] = Number(u >> 32n) >>> 0;
+}
+
+const POP_W2_MASK: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  for (let op = OP.I64_EQZ; op <= OP.I64_GE_U; op += 1) t[op] = 1;
+  for (let op = OP.F64_EQ; op <= OP.F64_GE; op += 1) t[op] = 1;
+  for (let op = OP.I64_CLZ; op <= OP.I64_ROTR; op += 1) t[op] = 1;
+  for (let op = OP.F64_ABS; op <= OP.F64_COPYSIGN; op += 1) t[op] = 1;
+  const extra = [
+    OP.I32_WRAP_I64, OP.I32_TRUNC_F64_S, OP.I32_TRUNC_F64_U,
+    OP.I64_TRUNC_F64_S, OP.I64_TRUNC_F64_U, OP.F32_CONVERT_I64_S,
+    OP.F32_CONVERT_I64_U, OP.F32_DEMOTE_F64, OP.F64_CONVERT_I64_S,
+    OP.F64_CONVERT_I64_U, OP.I64_EXTEND8_S, OP.I64_EXTEND16_S, OP.I64_EXTEND32_S,
+  ];
+  for (const op of extra) t[op] = 1;
+  return t;
+})();
+
+function popW2Flag(opcode: number): boolean {
+  return POP_W2_MASK[opcode] === 1;
+}
+
+function pushW2Flag(opcode: number): boolean {
+  return (
+    (opcode >= OP.I64_CLZ && opcode <= OP.I64_ROTR) ||
+    (opcode >= OP.F64_ABS && opcode <= OP.F64_COPYSIGN) ||
+    (opcode >= OP.I64_EXTEND_I32_S && opcode <= OP.I64_TRUNC_F64_U) ||
+    (opcode >= OP.F64_CONVERT_I32_S && opcode <= OP.F64_PROMOTE_F32) ||
+    (opcode >= OP.I64_EXTEND8_S && opcode <= OP.I64_EXTEND32_S)
+  );
+}
+
+function execFastI32Pair(opcode: number, st: Uint32Array, spRef: { sp: number }): number {
+  const b = st[--spRef.sp]! | 0;
+  const a = st[spRef.sp - 1]! | 0;
+  if (opcode === OP.I32_ADD) st[spRef.sp - 1] = (a + b) >>> 0;
+  else if (opcode === OP.I32_SUB) st[spRef.sp - 1] = (a - b) >>> 0;
+  else if (opcode === OP.I32_MUL) st[spRef.sp - 1] = Math.imul(a, b) >>> 0;
+  else if (opcode === OP.I32_AND) st[spRef.sp - 1] = (a & b) >>> 0;
+  else if (opcode === OP.I32_OR) st[spRef.sp - 1] = (a | b) >>> 0;
+  else if (opcode === OP.I32_XOR) st[spRef.sp - 1] = (a ^ b) >>> 0;
+  else if (opcode === OP.I32_SHL) st[spRef.sp - 1] = (a << (b & 31)) >>> 0;
+  else if (opcode === OP.I32_SHR_S) st[spRef.sp - 1] = (a >> (b & 31)) >>> 0;
+  else if (opcode === OP.I32_SHR_U) st[spRef.sp - 1] = a >>> (b & 31);
+  else { spRef.sp += 1; return -1; }
+  return 0;
+}
+
+export function execNumericOnWordStack(opcode: number, stack: Uint32Array, spRef: { sp: number }): number {
+  if (opcode >= OP.I32_REINTERPRET_F32 && opcode <= OP.F64_REINTERPRET_I64) return 0;
+  if (opcode >= OP.I32_ADD && opcode <= OP.I32_SHR_U) {
+    const fast = execFastI32Pair(opcode, stack, spRef);
+    if (fast === 0) return 0;
+  }
+  const fn = NUMERIC_OPS[opcode];
+  if (!fn) return -1;
+  ZERO_ALLOC_REF.stack = stack;
+  ZERO_ALLOC_REF.sp = spRef.sp;
+  const pop = popW2Flag(opcode) ? popI64Word : popI32Word;
+  const res = fn(pop);
+  spRef.sp = ZERO_ALLOC_REF.sp;
+  if (!res.ok) {
+    if (res.error === "integer divide by zero") return 1;
+    return res.error === "integer overflow" ? 2 : 3;
+  }
+  if (pushW2Flag(opcode)) {
+    ZERO_ALLOC_REF.sp = spRef.sp;
+    pushI64Word(typeof res.value === "bigint" ? res.value : BigInt(res.value | 0));
+    spRef.sp = ZERO_ALLOC_REF.sp;
+  } else {
+    stack[spRef.sp++] = (typeof res.value === "bigint" ? Number(res.value) : res.value) >>> 0;
+  }
+  return 0;
+}
+
+export function execFcTruncSatOnWordStack(sub: number, stack: Uint32Array, spRef: { sp: number }): number {
+  ZERO_ALLOC_REF.stack = stack;
+  ZERO_ALLOC_REF.sp = spRef.sp;
+  const pop = (sub & 2) !== 0 ? popI64Word : popI32Word;
+  const val = execFcTruncSat(sub, pop);
+  spRef.sp = ZERO_ALLOC_REF.sp;
+  if (val === null) return -1;
+  if (sub >= 4) {
+    ZERO_ALLOC_REF.sp = spRef.sp;
+    pushI64Word(typeof val === "bigint" ? val : BigInt(val | 0));
+    spRef.sp = ZERO_ALLOC_REF.sp;
+  } else {
+    stack[spRef.sp++] = (typeof val === "bigint" ? Number(val) : val) >>> 0;
+  }
+  return 0;
+}

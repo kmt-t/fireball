@@ -1,8 +1,9 @@
 /**
- * Differential Core Spec conformance suite comparing three independent engines:
+ * Differential Core Spec conformance suite comparing all spec engines:
  *   1. Node.js native WebAssembly.Instance (WASM 1.0 spec oracle)
- *   2. tssim WasmInterpreter
- *   3. tssim Wasm32JitPlugin (both raw and 1-pass RPN)
+ *   2. tssim WasmInterpreter (plain, enableRpn: false)
+ *   3. tssim WasmInterpreter (with Tier 2 {RPN_ExpressionEvaluation}, enableRpn: true)
+ *   4. tssim Wasm32JitPlugin (pure stencil compiler)
  *
  * Requires zero external tools (no wat2wasm/wasmtime).
  */
@@ -28,12 +29,12 @@ function oracleInstantiate(wasm: Uint8Array): WebAssembly.Instance {
 function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (readonly WasmValue[])[]): void {
   const oracle = oracleInstantiate(wasm);
   const oracleFn = oracle.exports[fn] as (...args: WasmValue[]) => WasmValue | undefined;
-  const interp = createSystem({ mode: "interpreter" });
-  const rawJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, optimizeRpn: false });
-  const rpnJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, optimizeRpn: true });
+  const interp = createSystem({ mode: "interpreter", enableRpn: false });
+  const interpRpn = createSystem({ mode: "interpreter", enableRpn: true });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, enableRpn: true });
   assert.ok(interp.vsoc.load(wasm).ok);
-  assert.ok(rawJit.vsoc.load(wasm).ok);
-  assert.ok(rpnJit.vsoc.load(wasm).ok);
+  assert.ok(interpRpn.vsoc.load(wasm).ok);
+  assert.ok(jit.vsoc.load(wasm).ok);
 
   for (const args of inputs) {
     let oracleErr = false;
@@ -44,21 +45,21 @@ function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (r
       oracleErr = true;
     }
     const iOut = runToDone(interp, fn, args);
-    const jRaw = runToDone(rawJit, fn, args);
-    const jRpn = runToDone(rpnJit, fn, args);
+    const iRpn = runToDone(interpRpn, fn, args);
+    const jOut = runToDone(jit, fn, args);
     if (oracleErr) {
       assert.equal(iOut.kind, "trap", `interp should trap on ${fn}(${args.join(",")})`);
-      assert.equal(jRaw.kind, "trap", `raw JIT should trap on ${fn}(${args.join(",")})`);
-      assert.equal(jRpn.kind, "trap", `rpn JIT should trap on ${fn}(${args.join(",")})`);
+      assert.equal(iRpn.kind, "trap", `interp-rpn should trap on ${fn}(${args.join(",")})`);
+      assert.equal(jOut.kind, "trap", `JIT should trap on ${fn}(${args.join(",")})`);
     } else {
       const expected = oracleVal === undefined ? [] : [oracleVal];
       assert.equal(iOut.kind, "returned");
-      assert.equal(jRaw.kind, "returned");
-      assert.equal(jRpn.kind, "returned");
-      if (iOut.kind === "returned" && jRaw.kind === "returned" && jRpn.kind === "returned") {
+      assert.equal(iRpn.kind, "returned");
+      assert.equal(jOut.kind, "returned");
+      if (iOut.kind === "returned" && iRpn.kind === "returned" && jOut.kind === "returned") {
         assert.deepEqual(iOut.values, expected, `interp mismatch ${fn}(${args.join(",")})`);
-        assert.deepEqual(jRaw.values, expected, `raw JIT mismatch ${fn}(${args.join(",")})`);
-        assert.deepEqual(jRpn.values, expected, `rpn JIT mismatch ${fn}(${args.join(",")})`);
+        assert.deepEqual(iRpn.values, expected, `interp-rpn mismatch ${fn}(${args.join(",")})`);
+        assert.deepEqual(jOut.values, expected, `JIT mismatch ${fn}(${args.join(",")})`);
       }
     }
   }

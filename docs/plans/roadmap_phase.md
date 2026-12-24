@@ -4,7 +4,7 @@
 
 ## 現在の段階（Phase 1: `tssim` 検証・仕様整合）
 
-旧 `experiments/pysim` を廃止し、TypeScript 参照実装 `experiments/tssim`（`wasm32` 仮想機械語評価・固定容量コンテナ・3 本の ROM 基数木索引・vMMIO TLB・3-Bank キャッシュ）を仕様正本と完全整合させ、WebAssembly Core Spec `.wast` の機械検査（`wast2json` + `interp`/`jit-raw`/`jit-rpn`）と TypeScript レビュープロセス（`.agents/skills/ts-review/`）を確立する。Lean 4（Mathlib 非依存）と 4 領域 `pyModelChecking` の機械ゲートは先行整備済みである。
+旧 `experiments/pysim` を廃止し、TypeScript 参照実装 `experiments/tssim`（`wasm32` 仮想機械語評価・固定容量コンテナ・3 本の ROM 基数木索引・vMMIO TLB・3-Bank キャッシュ・Tier 2 RPN 注釈プール）を仕様正本と完全整合させ、WebAssembly Core Spec `.wast` の機械検査（`wast2json` + `interp`/`interp-rpn`/`jit`）と TypeScript レビュープロセス（`.agents/skills/ts-review/`）を確立する。Lean 4（Mathlib 非依存）と 4 領域 `pyModelChecking` の機械ゲートは先行整備済みである。
 
 ## 次の段階
 

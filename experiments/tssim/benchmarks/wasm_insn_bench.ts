@@ -1,9 +1,13 @@
 /**
- * Deterministic wasm32 JIT quality benchmark (runs with real default
- * FB_CONF_INTERPRETER_YIELD_THRESHOLD = 64 via cooperative yield/resume).
+ * Deterministic comparative benchmark aligned with Fireball's real architecture:
+ *   1. Tier 2 Interpreter (plain, enableRpn: false)
+ *   2. Tier 2 Interpreter + RPN Annotation Pool ({RPN_ExpressionEvaluation}, enableRpn: true)
+ *   3. Tier 3 Stencil JIT (pure stencil compiler, measureInstructions: true/false)
+ *   4. Host native WebAssembly.Instance (upper-bound oracle)
  *
- * Separates portable JIT trace-body metrics (`*_static`, `*_dynamic`, `*_body_b`,
- * `api_ops`, `api_calls`) from wasm32 module wrapper bytes (`*_mod_b`).
+ * Run AOT-compiled with Bun:
+ *   bun build --compile benchmarks/wasm_insn_bench.ts --outfile /tmp/wasm_insn_bench
+ *   FIREBALL_CONFIG="$PWD/config/default.json" /tmp/wasm_insn_bench
  */
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -11,102 +15,6 @@ import { createSystem } from "../src/composition/create_system.ts";
 import type { ExecOutcome } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
-
-/** Non-emitted syntax delimiters excluded from static/dynamic counts to match JIT accounting. */
-function isCountedOp(opcode: number): boolean {
-  return (
-    opcode !== OP.NOP &&
-    opcode !== OP.BLOCK &&
-    opcode !== OP.LOOP &&
-    opcode !== OP.ELSE &&
-    opcode !== OP.END
-  );
-}
-
-interface GuestMetrics {
-  readonly staticInsns: number;
-  readonly dynamicInsns: number;
-  readonly bodyBytes: number;
-}
-
-function measureGuestBaseline(wasm: Uint8Array, fn: string, args: readonly number[]): GuestMetrics {
-  const sys = createSystem({ mode: "interpreter" });
-  const loaded = sys.vsoc.load(wasm);
-  assert.ok(loaded.ok);
-  const body = loaded.value.functions[0]!;
-  const staticInsns = body.ops.filter((op) => isCountedOp(op.opcode)).length;
-  const bodyBytes = Math.max(0, body.endPc - body.startPc - 1); // exclude function trailing END
-  const prep = sys.vsoc.prepareExport(fn, [...args]);
-  assert.equal(prep, null);
-  let dynamicInsns = 0;
-  while (true) {
-    const ctx = sys.vsoc.currentExecContext!;
-    const curOp = ctx.currentFuncBody.ops[ctx.rel];
-    if (curOp && isCountedOp(curOp.opcode)) dynamicInsns += 1;
-    const step = sys.vsoc.stepInstruction();
-    if (step !== null) {
-      if (step.kind === "yield") continue;
-      assert.equal(step.kind, "returned");
-      break;
-    }
-  }
-  return { staticInsns, dynamicInsns, bodyBytes };
-}
-
-function measureSystemMs(
-  mode: "interpreter" | "jit",
-  optimizeRpn: boolean,
-  wasm: Uint8Array,
-  fn: string,
-  args: readonly number[],
-  warmup: number,
-  iters: number,
-): number {
-  const sys =
-    mode === "interpreter"
-      ? createSystem({ mode: "interpreter" })
-      : createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: false, optimizeRpn });
-  assert.ok(sys.vsoc.load(wasm).ok);
-  for (let i = 0; i < warmup; i += 1) runToCompletion(sys, fn, args);
-  const t0 = performance.now();
-  for (let i = 0; i < iters; i += 1) runToCompletion(sys, fn, args);
-  return performance.now() - t0;
-}
-
-function measureNativeWasmMs(
-  wasm: Uint8Array,
-  fn: string,
-  args: readonly number[],
-  expectedVal: number | bigint,
-  warmup: number,
-  iters: number,
-  scale: number,
-): number {
-  const owned = new Uint8Array(wasm.byteLength);
-  owned.set(wasm);
-  const mod = new WebAssembly.Module(owned);
-  const inst = new WebAssembly.Instance(mod, {});
-  const exported = inst.exports[fn];
-  assert.equal(typeof exported, "function");
-  const call = exported as (...a: readonly number[]) => number | bigint;
-  for (let i = 0; i < warmup; i += 1) {
-    const out = call(...args);
-    if (i === 0) assert.equal(out, expectedVal);
-  }
-  const total = iters * scale;
-  const t0 = performance.now();
-  for (let i = 0; i < total; i += 1) call(...args);
-  return (performance.now() - t0) / scale;
-}
-
-function fmtRatio(num: number | bigint, den: number | bigint): string {
-  const d = Number(den);
-  return d === 0 ? "-" : `${((Number(num) / d) * 100).toFixed(1)}%`;
-}
-
-function fmtMs(ms: number): string {
-  return ms >= 1 ? ms.toFixed(2) : ms.toFixed(4);
-}
 
 interface BenchCase {
   readonly name: string;
@@ -119,6 +27,97 @@ function runToCompletion(sys: ReturnType<typeof createSystem>, fn: string, args:
   let out = sys.vsoc.callExport(fn, [...args]);
   while (out.kind === "yield") out = sys.vsoc.resume();
   return out;
+}
+
+function countInterpreterDispatches(wasm: Uint8Array, fn: string, args: readonly number[], enableRpn: boolean): {
+  readonly dispatches: number;
+  readonly rpnExprs: number;
+  readonly annBytes: number;
+  readonly bodyBytes: number;
+} {
+  const sys = createSystem({ mode: "interpreter", enableRpn });
+  const loaded = sys.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  const rpnExprs = loaded.value.functions.reduce((acc, f) => acc + f.rpnStats.exprCount, 0);
+  const annBytes = loaded.value.functions.reduce((acc, f) => acc + f.annotationPool.byteLength, 0);
+  const bodyBytes = loaded.value.functions.reduce((acc, f) => acc + (f.endPc - f.startPc), 0);
+  let rpnDispatches = 0;
+  if (enableRpn) {
+    sys.vsoc.interpreterInstance.rpnHooks = {
+      onDispatch: () => { rpnDispatches += 1; },
+    };
+  }
+  const prep = sys.vsoc.prepareExport(fn, [...args]);
+  assert.equal(prep, null);
+  let plainSteps = 0;
+  while (true) {
+    plainSteps += 1;
+    const step = sys.vsoc.stepInstruction();
+    if (step !== null) {
+      if (step.kind === "yield") continue;
+      assert.equal(step.kind, "returned");
+      break;
+    }
+  }
+  return { dispatches: plainSteps + rpnDispatches, rpnExprs, annBytes, bodyBytes };
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[sorted.length >>> 1]!;
+}
+
+function measureMedianMs(
+  fnRun: () => void,
+  warmup: number,
+  iters: number,
+  rounds: number,
+): number {
+  for (let i = 0; i < warmup; i += 1) fnRun();
+  const samples: number[] = [];
+  for (let r = 0; r < rounds; r += 1) {
+    const t0 = performance.now();
+    for (let i = 0; i < iters; i += 1) fnRun();
+    samples.push(performance.now() - t0);
+  }
+  return median(samples);
+}
+
+function measureNativeWasmMs(
+  wasm: Uint8Array,
+  fn: string,
+  args: readonly number[],
+  expectedVal: number | bigint,
+  warmup: number,
+  iters: number,
+  rounds: number,
+  scale: number,
+): number {
+  const owned = new Uint8Array(wasm.byteLength);
+  owned.set(wasm);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(owned), {});
+  const call = inst.exports[fn] as (...a: readonly number[]) => number | bigint;
+  for (let i = 0; i < warmup; i += 1) {
+    const out = call(...args);
+    if (i === 0) assert.equal(out, expectedVal);
+  }
+  const samples: number[] = [];
+  const total = iters * scale;
+  for (let r = 0; r < rounds; r += 1) {
+    const t0 = performance.now();
+    for (let i = 0; i < total; i += 1) call(...args);
+    samples.push((performance.now() - t0) / scale);
+  }
+  return median(samples);
+}
+
+function fmtPct(num: number | bigint, den: number | bigint): string {
+  const d = Number(den);
+  return d === 0 ? "-" : `${((Number(num) / d) * 100).toFixed(1)}%`;
+}
+
+function fmtMs(ms: number): string {
+  return ms >= 1 ? ms.toFixed(2) : ms.toFixed(4);
 }
 
 const cases: BenchCase[] = [
@@ -140,6 +139,32 @@ const cases: BenchCase[] = [
             .brIf(0)
             .end()
             .localGet(1)
+            .bytes,
+        },
+      ],
+    }),
+  },
+  {
+    name: "rpn_expr_loop_500",
+    fn: "expr_loop",
+    args: [500, 3, 7],
+    wasm: emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [
+        {
+          typeIndex: 0,
+          locals: [VALTYPE_I32, VALTYPE_I32],
+          exportName: "expr_loop",
+          body: new CodeBuilder()
+            .loop()
+            // Specialized RPN expressions: mul(L,L)->T + add(T,L)->L, add(L,L)->T + sub(T,L)->L, add(L,I)->L
+            .localGet(1).localGet(2).op(OP.I32_MUL).localGet(3).op(OP.I32_ADD).localSet(3)
+            .localGet(3).localGet(0).op(OP.I32_ADD).localGet(1).op(OP.I32_SUB).localSet(3)
+            .localGet(4).i32Const(1).op(OP.I32_ADD).localSet(4)
+            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+            .brIf(0)
+            .end()
+            .localGet(3).localGet(4).op(OP.I32_ADD)
             .bytes,
         },
       ],
@@ -170,65 +195,6 @@ const cases: BenchCase[] = [
             .brIf(0)
             .end()
             .localGet(2)
-            .bytes,
-        },
-      ],
-    }),
-  },
-  {
-    name: "rpn_fold_drop_1000",
-    fn: "fold_loop",
-    args: [1000],
-    wasm: emitWasmModule({
-      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
-      functions: [
-        {
-          typeIndex: 0,
-          locals: [VALTYPE_I32],
-          exportName: "fold_loop",
-          body: new CodeBuilder()
-            .loop()
-            .i32Const(99).op(OP.DROP)
-            .localGet(1).localSet(1)
-            .localGet(1)
-            .i32Const(2).i32Const(3).op(OP.I32_ADD).i32Const(1).op(OP.I32_MUL).i32Const(0).op(OP.I32_ADD)
-            .op(OP.I32_ADD)
-            .localSet(1)
-            .localGet(0).i32Const(0).op(OP.I32_ADD).i32Const(1).op(OP.I32_SUB).localTee(0)
-            .brIf(0)
-            .end()
-            .localGet(1)
-            .bytes,
-        },
-      ],
-    }),
-  },
-  {
-    name: "rpn_same_local_1000",
-    fn: "same_local",
-    args: [1000],
-    wasm: emitWasmModule({
-      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
-      functions: [
-        {
-          typeIndex: 0,
-          locals: [VALTYPE_I32],
-          exportName: "same_local",
-          body: new CodeBuilder()
-            .loop()
-            // x - x = 0, x ^ x = 0, x & x = x, x | x = x
-            .localGet(0).localGet(0).op(OP.I32_SUB)
-            .localGet(0).localGet(0).op(OP.I32_XOR)
-            .op(OP.I32_ADD)
-            .localGet(0).localGet(0).op(OP.I32_AND)
-            .localGet(0).localGet(0).op(OP.I32_OR)
-            .op(OP.I32_ADD)
-            .op(OP.I32_ADD)
-            .localGet(1).op(OP.I32_ADD).localSet(1)
-            .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
-            .brIf(0)
-            .end()
-            .localGet(1)
             .bytes,
         },
       ],
@@ -371,51 +337,56 @@ const cases: BenchCase[] = [
 ];
 
 const TIME_WARMUP = 5;
-const TIME_ITERS = 200;
+const TIME_ITERS = 150;
+const TIME_ROUNDS = 5;
 const NATIVE_SCALE = 50;
 
-console.log(`=== Fireball tssim Benchmark (plain timing: ${TIME_ITERS} iters, native scaled from ${TIME_ITERS * NATIVE_SCALE} iters, yield_threshold=64) ===`);
+console.log(`=== Fireball tssim Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, native scaled ${NATIVE_SCALE}x, yield_threshold=64) ===`);
 console.log("");
-console.log("### 1. Code Quality (wasm32 instructions & bytes vs original guest .wasm)");
-console.log("| case | result | guest_static | raw_static | rpn_static | rpn/guest_s | guest_dyn | raw_dyn | rpn_dyn | rpn/guest_d | guest_b | raw_body_b | rpn_body_b | rpn/guest_b | raw_mod_b | rpn_mod_b | api_ops | api_calls | folded | id | drop | copy |");
-console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+console.log("### 1. Tier 2 Flat Annotation Pool (Option A RPN) & Tier 3 JIT Metrics");
+console.log("| case | result | interp_disp | rpn_disp | rpn/interp_d | rpn_exprs | ann_b | ann/body | jit_rpn_exprs | jit_skip_b | jit_static | jit_dyn | jit_body_b | jit_mod_b | api_ops | api_calls |");
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 const timingRows: string[] = [];
+
 for (const c of cases) {
-  const guest = measureGuestBaseline(c.wasm, c.fn, c.args);
-  const interp = createSystem({ mode: "interpreter" });
-  const raw = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: false });
-  const rpn = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, optimizeRpn: true });
+  const plainDisp = countInterpreterDispatches(c.wasm, c.fn, c.args, false);
+  const rpnDisp = countInterpreterDispatches(c.wasm, c.fn, c.args, true);
 
+  const interp = createSystem({ mode: "interpreter", enableRpn: false });
+  const interpRpn = createSystem({ mode: "interpreter", enableRpn: true });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, enableRpn: true });
   assert.ok(interp.vsoc.load(c.wasm).ok);
-  assert.ok(raw.vsoc.load(c.wasm).ok);
-  assert.ok(rpn.vsoc.load(c.wasm).ok);
-
+  assert.ok(interpRpn.vsoc.load(c.wasm).ok);
+  assert.ok(jit.vsoc.load(c.wasm).ok);
   const expected = runToCompletion(interp, c.fn, c.args);
-  assert.deepEqual(runToCompletion(raw, c.fn, c.args), expected);
-  assert.deepEqual(runToCompletion(rpn, c.fn, c.args), expected);
+  assert.deepEqual(runToCompletion(interpRpn, c.fn, c.args), expected);
+  assert.deepEqual(runToCompletion(jit, c.fn, c.args), expected);
   assert.equal(expected.kind, "returned");
 
-  const rawExpected = expected.values[0]!;
-  const val = String(rawExpected);
-  const a = raw.jit!.stats;
-  const b = rpn.jit!.stats;
+  const expectedVal = expected.values[0]!;
+  const j = jit.jit!.stats;
   console.log(
-    `| ${c.name} | ${val} | ${guest.staticInsns} | ${a.staticInstructionsTotal} | ${b.staticInstructionsTotal} | ${fmtRatio(b.staticInstructionsTotal, guest.staticInsns)} | ${guest.dynamicInsns} | ${a.dynamicInstructionsTotal} | ${b.dynamicInstructionsTotal} | ${fmtRatio(b.dynamicInstructionsTotal, guest.dynamicInsns)} | ${guest.bodyBytes} | ${a.bodyBytesTotal} | ${b.bodyBytesTotal} | ${fmtRatio(b.bodyBytesTotal, guest.bodyBytes)} | ${a.codeBytesTotal} | ${b.codeBytesTotal} | ${b.staticApiOpsTotal} | ${b.apiCalls} | ${b.foldedConstants} | ${b.simplifiedIdentities} | ${b.eliminatedDrops} | ${b.eliminatedCopies} |`,
+    `| ${c.name} | ${expectedVal} | ${plainDisp.dispatches} | ${rpnDisp.dispatches} | ${fmtPct(rpnDisp.dispatches, plainDisp.dispatches)} | ${rpnDisp.rpnExprs} | ${rpnDisp.annBytes} | ${(rpnDisp.annBytes / Math.max(1, rpnDisp.bodyBytes)).toFixed(2)}x | ${j.rpnExprsCompiled} | ${j.rpnSkippedBytes} | ${j.staticInstructionsTotal} | ${j.dynamicInstructionsTotal} | ${j.bodyBytesTotal} | ${j.codeBytesTotal} | ${j.staticApiOpsTotal} | ${j.apiCalls} |`,
   );
 
-  const interpMs = measureSystemMs("interpreter", false, c.wasm, c.fn, c.args, TIME_WARMUP, TIME_ITERS);
-  const rawMs = measureSystemMs("jit", false, c.wasm, c.fn, c.args, TIME_WARMUP, TIME_ITERS);
-  const rpnMs = measureSystemMs("jit", true, c.wasm, c.fn, c.args, TIME_WARMUP, TIME_ITERS);
-  const nativeMs = measureNativeWasmMs(c.wasm, c.fn, c.args, rawExpected, TIME_WARMUP, TIME_ITERS, NATIVE_SCALE);
-  const speedup = rpnMs > 0 ? `${(interpMs / rpnMs).toFixed(2)}x` : "-";
-  const rpnVsNative = nativeMs > 0 ? `${(rpnMs / nativeMs).toFixed(1)}x` : "-";
+  const interpPlainSys = createSystem({ mode: "interpreter", enableRpn: false });
+  const interpRpnSys = createSystem({ mode: "interpreter", enableRpn: true });
+  const jitPlainSys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: false });
+  assert.ok(interpPlainSys.vsoc.load(c.wasm).ok);
+  assert.ok(interpRpnSys.vsoc.load(c.wasm).ok);
+  assert.ok(jitPlainSys.vsoc.load(c.wasm).ok);
+
+  const interpMs = measureMedianMs(() => { runToCompletion(interpPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const interpRpnMs = measureMedianMs(() => { runToCompletion(interpRpnSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const jitMs = measureMedianMs(() => { runToCompletion(jitPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const nativeMs = measureNativeWasmMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS, NATIVE_SCALE);
   timingRows.push(
-    `| ${c.name} | ${fmtMs(interpMs)} | ${fmtMs(rawMs)} | ${fmtMs(rpnMs)} | ${fmtMs(nativeMs)} | ${speedup} | ${rpnVsNative} |`,
+    `| ${c.name} | ${fmtMs(interpMs)} | ${fmtMs(interpRpnMs)} | ${fmtMs(jitMs)} | ${fmtMs(nativeMs)} | ${(interpMs / interpRpnMs).toFixed(2)}x | ${(interpMs / jitMs).toFixed(2)}x | ${(jitMs / nativeMs).toFixed(1)}x |`,
   );
 }
 
 console.log("");
-console.log(`### 2. Uninstrumented Wall Time (ms per ${TIME_ITERS} runs, plain mode)`);
-console.log("| case | interp_ms | raw_ms | rpn_ms | native_ms | interp/rpn | rpn/native |");
-console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+console.log(`### 2. Uninstrumented Median Wall Time (ms per ${TIME_ITERS} runs)`);
+console.log("| case | interp_ms | interp_rpn_ms | jit_ms | native_ms | interp/rpn | interp/jit | jit/native |");
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 for (const row of timingRows) console.log(row);

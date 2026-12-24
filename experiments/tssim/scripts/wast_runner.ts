@@ -1,11 +1,11 @@
 /**
  * Official WebAssembly Core Spec (.wast) runner using wabt's `wast2json`.
  *
- * Runs each command against tssim engines (`interp`, `jit-raw`, `jit-rpn`)
+ * Runs each command against tssim engines (`interp`, `interp-rpn`, `jit`)
  * with strict `unknown` JSON validation (zero `any`).
  *
  * Usage:
- *   node scripts/wast_runner.ts --dir <wast-dir> [--engine interp|jit-raw|jit-rpn|all] [--files a.wast,b.wast] [--max-failures 5]
+ *   node scripts/wast_runner.ts --dir <wast-dir> [--engine interp|interp-rpn|jit|all] [--files a.wast,b.wast] [--max-failures 5]
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import { createSystem, type SystemHandle } from "../src/composition/create_syste
 import { loadSystemConfig } from "../src/tier1_core/config.ts";
 import type { ExecOutcome, WasmValue } from "../src/tier2_runtime/execution_context.ts";
 
-type EngineMode = "interp" | "jit-raw" | "jit-rpn";
+type EngineMode = "interp" | "interp-rpn" | "jit";
 
 interface WastArg {
   readonly type: string;
@@ -242,9 +242,9 @@ const DEFAULT_SPEC_CONFIG_PATH = path.resolve(import.meta.dirname, "../config/co
 function makeSystem(engine: EngineMode, configPath: string): SystemHandle {
   const specConfig = loadSystemConfig(configPath);
   const sys =
-    engine === "interp"
-      ? createSystem({ mode: "interpreter", config: specConfig })
-      : createSystem({ mode: "jit", config: specConfig, optimizeRpn: engine === "jit-rpn" });
+    engine === "jit"
+      ? createSystem({ mode: "jit", config: specConfig, enableRpn: true })
+      : createSystem({ mode: "interpreter", config: specConfig, enableRpn: engine === "interp-rpn" });
   const noop = (): { readonly kind: "ok"; readonly value: number } => ({ kind: "ok", value: 0 });
   for (const name of ["print", "print_i32", "print_i64", "print_f32", "print_f64", "print_i32_f32", "print_f64_f64"]) {
     sys.hostCalls.register("spectest", name, noop);
@@ -486,8 +486,8 @@ function parseCli(argv: readonly string[]): {
   if (!dir) throw new Error("Missing --dir <wast-dir>");
   const engines: EngineMode[] =
     engineArg === "all"
-      ? ["interp", "jit-raw", "jit-rpn"]
-      : engineArg === "interp" || engineArg === "jit-raw" || engineArg === "jit-rpn"
+      ? ["interp", "interp-rpn", "jit"]
+      : engineArg === "interp" || engineArg === "interp-rpn" || engineArg === "jit"
         ? [engineArg]
         : (() => {
             throw new Error(`Unknown --engine ${engineArg}`);

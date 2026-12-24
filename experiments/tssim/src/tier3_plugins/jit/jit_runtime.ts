@@ -3,11 +3,15 @@ import { BitSet, RingBuffer } from "../../tier1_core/containers.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
+  TRAP_OOB_ACCESS,
   TRAP_OPERAND_STACK_CAPACITY,
+  TRAP_OWNER_MISMATCH,
   TRAP_UNREACHABLE,
   type ExecutionContext,
   type TrapCode,
 } from "../../tier2_runtime/execution_context.ts";
+import type { Result, TaskId } from "../../tier1_core/types.ts";
+import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
   BLOCK_INDEX_NONE,
   JIT_REF_OBSERVED,
@@ -24,6 +28,8 @@ import {
   API_SLOT_DIV_U,
   API_SLOT_GLOBAL_GET,
   API_SLOT_GLOBAL_SET,
+  API_SLOT_MEM_LOAD,
+  API_SLOT_MEM_STORE,
   API_SLOT_MEMORY_GROW,
   API_SLOT_POPCNT,
   API_SLOT_REM_S,
@@ -84,6 +90,51 @@ const OPCODE_BENEFIT_TABLE: Int8Array = (() => {
 export function opcodeBenefitScore(opcode: number): number {
   return OPCODE_BENEFIT_TABLE[opcode] ?? 0;
 }
+
+type JitMemLoaderFn = (m: VmmioSpace, common: CommonCodeRegion, addr: number, tid: TaskId | undefined) => MemoryTrap | null;
+type JitMemStorerFn = (m: VmmioSpace, common: CommonCodeRegion, addr: number, tid: TaskId | undefined) => MemoryTrap | null;
+
+const JIT_MEM_LOADERS: (JitMemLoaderFn | undefined)[] = (() => {
+  const t = new Array<JitMemLoaderFn | undefined>(256);
+  const put32 = (op: number, read: (m: VmmioSpace, a: number, tid: TaskId | undefined) => Result<number, MemoryTrap>, conv: (v: number) => number): void => {
+    t[op] = (m, c, a, tid) => { const r = read(m, a, tid); if (!r.ok) return r.error; c.apiResI32.value = conv(r.value); return null; };
+  };
+  const put64 = <T extends number | bigint>(op: number, read: (m: VmmioSpace, a: number, tid: TaskId | undefined) => Result<T, MemoryTrap>, conv: (v: T) => bigint): void => {
+    t[op] = (m, c, a, tid) => { const r = read(m, a, tid); if (!r.ok) return r.error; c.apiResI64.value = conv(r.value); return null; };
+  };
+  put32(OP.I32_LOAD, (m, a, tid) => m.loadU32(a, tid), (v) => v | 0);
+  put32(OP.F32_LOAD, (m, a, tid) => m.loadU32(a, tid), (v) => v | 0);
+  put32(OP.I32_LOAD8_S, (m, a, tid) => m.loadU8(a, tid), (v) => (v << 24) >> 24);
+  put32(OP.I32_LOAD8_U, (m, a, tid) => m.loadU8(a, tid), (v) => v);
+  put32(OP.I32_LOAD16_S, (m, a, tid) => m.loadU16(a, tid), (v) => (v << 16) >> 16);
+  put32(OP.I32_LOAD16_U, (m, a, tid) => m.loadU16(a, tid), (v) => v);
+  put64(OP.I64_LOAD, (m, a, tid) => m.loadU64(a, tid), (v) => BigInt.asIntN(64, v));
+  put64(OP.F64_LOAD, (m, a, tid) => m.loadU64(a, tid), (v) => BigInt.asIntN(64, v));
+  put64(OP.I64_LOAD8_S, (m, a, tid) => m.loadU8(a, tid), (v) => BigInt((v << 24) >> 24));
+  put64(OP.I64_LOAD8_U, (m, a, tid) => m.loadU8(a, tid), (v) => BigInt(v));
+  put64(OP.I64_LOAD16_S, (m, a, tid) => m.loadU16(a, tid), (v) => BigInt((v << 16) >> 16));
+  put64(OP.I64_LOAD16_U, (m, a, tid) => m.loadU16(a, tid), (v) => BigInt(v));
+  put64(OP.I64_LOAD32_S, (m, a, tid) => m.loadU32(a, tid), (v) => BigInt(v | 0));
+  put64(OP.I64_LOAD32_U, (m, a, tid) => m.loadU32(a, tid), (v) => BigInt(v >>> 0));
+  return t;
+})();
+
+const JIT_MEM_STORERS: (JitMemStorerFn | undefined)[] = (() => {
+  const t = new Array<JitMemStorerFn | undefined>(256);
+  const put = (op: number, write: (m: VmmioSpace, c: CommonCodeRegion, a: number, tid: TaskId | undefined) => Result<void, MemoryTrap>): void => {
+    t[op] = (m, c, a, tid) => { const r = write(m, c, a, tid); return r.ok ? null : r.error; };
+  };
+  put(OP.I32_STORE, (m, c, a, tid) => m.storeU32(a, Number(c.apiArg1I32.value) >>> 0, tid));
+  put(OP.F32_STORE, (m, c, a, tid) => m.storeU32(a, Number(c.apiArg1I32.value) >>> 0, tid));
+  put(OP.I32_STORE8, (m, c, a, tid) => m.storeU8(a, Number(c.apiArg1I32.value) | 0, tid));
+  put(OP.I32_STORE16, (m, c, a, tid) => m.storeU16(a, Number(c.apiArg1I32.value) | 0, tid));
+  put(OP.I64_STORE, (m, c, a, tid) => m.storeU64(a, BigInt.asUintN(64, BigInt(c.apiArg0I64.value)), tid));
+  put(OP.F64_STORE, (m, c, a, tid) => m.storeU64(a, BigInt.asUintN(64, BigInt(c.apiArg0I64.value)), tid));
+  put(OP.I64_STORE8, (m, c, a, tid) => m.storeU8(a, Number(BigInt.asUintN(8, BigInt(c.apiArg0I64.value))), tid));
+  put(OP.I64_STORE16, (m, c, a, tid) => m.storeU16(a, Number(BigInt.asUintN(16, BigInt(c.apiArg0I64.value))), tid));
+  put(OP.I64_STORE32, (m, c, a, tid) => m.storeU32(a, Number(BigInt.asUintN(32, BigInt(c.apiArg0I64.value))), tid));
+  return t;
+})();
 
 function isBlockTerminator(opcode: number): boolean {
   return (
@@ -156,16 +207,14 @@ export interface JitStats {
   bodyBytesTotal: number;
   codeBytesTotal: number;
   staticApiOpsTotal: number;
-  foldedConstants: number;
-  simplifiedIdentities: number;
-  eliminatedDrops: number;
-  eliminatedCopies: number;
-  spilledLocals: number;
+  rpnExprsCompiled: number;
+  rpnElemsCompiled: number;
+  rpnSkippedBytes: number;
 }
 
 export interface JitPluginOptions {
   readonly measureInstructions?: boolean;
-  readonly optimizeRpn?: boolean;
+  readonly enableRpn?: boolean;
 }
 
 interface HistoryEntry {
@@ -183,7 +232,7 @@ type TraceRunner = (ctx: ExecutionContext, slot: number) => PluginAction;
 export class Wasm32JitPlugin implements ExecutionPlugin {
   private readonly config: SystemConfig;
   private readonly measureInstructions: boolean;
-  private readonly optimizeRpn: boolean;
+  private readonly enableRpn: boolean;
   private readonly runTrace: TraceRunner;
   private readonly slotTraces: (CompiledTrace | undefined)[] = new Array<CompiledTrace | undefined>(MAX_RESIDENT_SLOTS).fill(undefined);
   private readonly history: RingBuffer<HistoryEntry>;
@@ -207,17 +256,15 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     bodyBytesTotal: 0,
     codeBytesTotal: 0,
     staticApiOpsTotal: 0,
-    foldedConstants: 0,
-    simplifiedIdentities: 0,
-    eliminatedDrops: 0,
-    eliminatedCopies: 0,
-    spilledLocals: 0,
+    rpnExprsCompiled: 0,
+    rpnElemsCompiled: 0,
+    rpnSkippedBytes: 0,
   };
 
   constructor(config: SystemConfig, options: JitPluginOptions = {}) {
     this.config = config;
     this.measureInstructions = options.measureInstructions ?? false;
-    this.optimizeRpn = options.optimizeRpn ?? true;
+    this.enableRpn = options.enableRpn ?? true;
     this.history = new RingBuffer<HistoryEntry>(config.jitHistoryCapacity);
     this.runTrace = this.measureInstructions
       ? (ctx, slot) => this.runInstrumented(ctx, slot)
@@ -235,6 +282,26 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private trapFromApi(trapCode: TrapCode, reason: string, pc: number): number {
     this.pendingAbort = { kind: "trap", trapCode, reason, pc };
     return 0;
+  }
+
+  private apiMemLoad(ctx: ExecutionContext, common: CommonCodeRegion, opcode: number, addr: number, pc: number): number {
+    const loader = JIT_MEM_LOADERS[opcode];
+    if (!loader) return this.trapFromApi(TRAP_OOB_ACCESS, "oob_access", pc);
+    const errTrap = loader(ctx.memory, common, addr, ctx.caller_task_id);
+    if (errTrap !== null) {
+      return this.trapFromApi(errTrap === "owner_mismatch" ? TRAP_OWNER_MISMATCH : TRAP_OOB_ACCESS, errTrap, pc);
+    }
+    return 1;
+  }
+
+  private apiMemStore(ctx: ExecutionContext, common: CommonCodeRegion, opcode: number, addr: number, pc: number): number {
+    const storer = JIT_MEM_STORERS[opcode];
+    if (!storer) return this.trapFromApi(TRAP_OOB_ACCESS, "oob_access", pc);
+    const errTrap = storer(ctx.memory, common, addr, ctx.caller_task_id);
+    if (errTrap !== null) {
+      return this.trapFromApi(errTrap === "owner_mismatch" ? TRAP_OWNER_MISMATCH : TRAP_OOB_ACCESS, errTrap, pc);
+    }
+    return 1;
   }
 
   private apiGlobalGet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
@@ -281,8 +348,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const loopBlock = ctx.current_module_blocks[trace.blockIndex];
     this.pendingAbort = {
       kind: "yield",
-      nextPc: trace.loopPc + 2,
-      nextRel: loopBlock ? loopBlock.entryRel + 1 : 0,
+      nextPc: trace.loopPc,
+      nextRel: loopBlock ? loopBlock.entryRel : 0,
       nextBlockIndex: trace.blockIndex,
     };
     return 0;
@@ -304,6 +371,14 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       common.apiResI32.value = ctx.memory.grow(Number(common.apiArg0I32.value) >>> 0) | 0;
       ctx.syncMemorySize();
       return 1;
+    }
+    if (apiSlot === API_SLOT_MEM_LOAD) {
+      const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
+      return this.apiMemLoad(ctx, common, rec.imm, addr, rec.sourceIp);
+    }
+    if (apiSlot === API_SLOT_MEM_STORE) {
+      const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
+      return this.apiMemStore(ctx, common, rec.imm, addr, rec.sourceIp);
     }
     if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);
     return this.trapFromApi(TRAP_UNREACHABLE, `Invalid API slot ${apiSlot}`, rec.sourceIp);
@@ -349,7 +424,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       this.config.jitAgingStepScanBytes,
     );
     for (const block of mod.blocks) {
-      if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block) === null) continue;
+      if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block, this.enableRpn) === null) continue;
       const card = block.headPc >>> JIT_CARD_SHIFT;
       if (card < candidateBitmap.size && candidateBitmap.get(card)) {
         block.jitCacheReference = JIT_REF_OBSERVED;
@@ -441,8 +516,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const slotId = cache.peekNextSlot();
       const opts = {
         withInstrumentation: this.measureInstructions,
-        optimizeRpn: this.optimizeRpn,
         maxBodyBytes: this.config.jitMaxBodyBytes,
+        enableRpn: this.enableRpn,
       };
       const compiled =
         block.loopEndPc > 0
@@ -475,11 +550,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       this.stats.bodyBytesTotal += trace.bodyBytes;
       this.stats.codeBytesTotal += trace.codeBytes;
       this.stats.staticApiOpsTotal += trace.apiRecords.length;
-      this.stats.foldedConstants += trace.rpnStats.foldedConstants;
-      this.stats.simplifiedIdentities += trace.rpnStats.simplifiedIdentities;
-      this.stats.eliminatedDrops += trace.rpnStats.eliminatedDrops;
-      this.stats.eliminatedCopies += trace.rpnStats.eliminatedCopies;
-      this.stats.spilledLocals += trace.rpnStats.spilledLocals;
+      this.stats.rpnExprsCompiled += trace.rpnExprCount;
+      this.stats.rpnElemsCompiled += trace.rpnElemCount;
+      this.stats.rpnSkippedBytes += trace.rpnSkippedBytes;
     }
   }
 

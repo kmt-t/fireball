@@ -154,7 +154,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
     assert.equal(opTrap.trapCode, TRAP_OPERAND_STACK_CAPACITY);
     assert.equal(opTrap.reason, "OPERAND_STACK_CAPACITY");
   }
-  assert.deepEqual(opSys.vsoc.currentMemory!.loadU32(0), { ok: true, value: 0 });
+  assert.deepEqual(opSys.vsoc.currentMemory!.loadU32(0, undefined), { ok: true, value: 0 });
 
   const localMod = emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32] }],
@@ -176,7 +176,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
     assert.equal(locTrap.trapCode, TRAP_LOCAL_STACK_CAPACITY);
     assert.equal(locTrap.reason, "LOCAL_STACK_CAPACITY");
   }
-  assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0), { ok: true, value: 0 });
+  assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0, undefined), { ok: true, value: 0 });
 });
 
 test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff (attach) -> slot -> 0xff on eviction", () => {

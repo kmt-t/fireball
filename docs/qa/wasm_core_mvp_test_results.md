@@ -18,7 +18,7 @@
 | WAMR `wasm-vm/wasm-apps`（2026-12-24 先行記録・旧 `jit-raw`/`jit-rpn`） | 3 | `ok=3 fail=0 err=0` / `pass=3 fail=0 skip=0` | 未再実行 | 未再実行 | 全件成功 |
 | WAMR `regression/ba-issues/issues`（2026-12-24 先行記録・旧 `jit-raw`/`jit-rpn`） | 10 | `ok=8 fail=0 err=2` / `pass=8 fail=0 skip=0` | 未再実行 | 未再実行 | `err=2` は GC 回帰（`issue-315101`, `issue-315102`: `array type not allowed`）。非 GC 8 件は全件成功 |
 
-本記録は TypeScript 参照実装（`experiments/tssim`）の検証証跡であり、Wasm 3.0 全適合・未実行提案機能・本番 C23/C++23 実装や実機 MCU の適合性は主張しない。また単体回帰は `npm --prefix experiments/tssim test` で 56/56 成功（`TEST-RPN-01..09`・`TEST-JITC-62` 含む）、`./tools/lint.sh -g ts`（`lizard -C 15 -L 100` 含む）は 0 警告、Lean 4（`Wasm.lean` `{RPN_ExpressionEvaluation}` `0x00..0x3F` 双模倣・`END_TEE`・`div`/`rem`/`trunc` trap PC 復元・JIT `rpnPool` コンパイル等価証明含む）と 4 領域モデル検査は `./tools/check-src.sh -g formal` で全件成功である。
+本記録は TypeScript 参照実装（`experiments/tssim`）の検証証跡であり、Wasm 3.0 全適合・未実行提案機能・本番 C23/C++23 実装や実機 MCU の適合性は主張しない。また単体回帰は `npm --prefix experiments/tssim test` で 63/63 成功（`TEST-RPN-01..09`・`TEST-JITC-62`・入れ子ループ yield / SHM 全幅所有権検査 / JIT vMMIO & OOB trap PC / `CoalescingFreeListPool` / mutability & memop flags / JIT `i64.div_s` & 非飽和 `trunc` trap PC 回帰含む）、`./tools/lint.sh -g ts`（`lizard -C 15 -L 100` 含む）は 0 警告、Lean 4（`Wasm.lean` `{RPN_ExpressionEvaluation}` `0x00..0x3F` 双模倣・`END_TEE`・`div`/`rem`/`trunc` trap PC 復元・JIT `rpnPool` コンパイル等価証明含む）と 4 領域モデル検査は `./tools/check-src.sh -g formal` で全件成功である。
 
 ## 混在テーブルの間接呼出し修正後（2026-10-12）
 

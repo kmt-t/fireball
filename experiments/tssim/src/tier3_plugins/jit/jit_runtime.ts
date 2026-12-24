@@ -7,9 +7,11 @@ import {
   TRAP_OPERAND_STACK_CAPACITY,
   TRAP_OWNER_MISMATCH,
   TRAP_UNREACHABLE,
+  TRAP_UNSUPPORTED,
   type ExecutionContext,
   type TrapCode,
 } from "../../tier2_runtime/execution_context.ts";
+import { execNumericOnWordStack } from "../../tier2_runtime/numeric_ops.ts";
 import type { Result, TaskId } from "../../tier1_core/types.ts";
 import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
@@ -31,6 +33,7 @@ import {
   API_SLOT_MEM_LOAD,
   API_SLOT_MEM_STORE,
   API_SLOT_MEMORY_GROW,
+  API_SLOT_NUMERIC_TRAP,
   API_SLOT_POPCNT,
   API_SLOT_REM_S,
   API_SLOT_REM_U,
@@ -93,6 +96,21 @@ export function opcodeBenefitScore(opcode: number): number {
 
 type JitMemLoaderFn = (m: VmmioSpace, common: CommonCodeRegion, addr: number, tid: TaskId | undefined) => MemoryTrap | null;
 type JitMemStorerFn = (m: VmmioSpace, common: CommonCodeRegion, addr: number, tid: TaskId | undefined) => MemoryTrap | null;
+
+const JIT_TRAP_WORDS = new Uint32Array(4);
+const JIT_TRAP_SP = { sp: 0 };
+
+function isI64DivRemOp(op: number): boolean {
+  return op >= OP.I64_DIV_S && op <= OP.I64_REM_U;
+}
+
+function isF64TruncOp(op: number): boolean {
+  return op === OP.I32_TRUNC_F64_S || op === OP.I32_TRUNC_F64_U || op === OP.I64_TRUNC_F64_S || op === OP.I64_TRUNC_F64_U;
+}
+
+function isI64ResultTrapOp(op: number): boolean {
+  return isI64DivRemOp(op) || (op >= OP.I64_TRUNC_F32_S && op <= OP.I64_TRUNC_F64_U);
+}
 
 const JIT_MEM_LOADERS: (JitMemLoaderFn | undefined)[] = (() => {
   const t = new Array<JitMemLoaderFn | undefined>(256);
@@ -304,6 +322,40 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return 1;
   }
 
+  private apiNumericTrap(common: CommonCodeRegion, opcode: number, pc: number): number {
+    JIT_TRAP_SP.sp = 0;
+    if (isI64DivRemOp(opcode)) {
+      const a = BigInt.asUintN(64, BigInt(common.apiArg0I64.value));
+      JIT_TRAP_WORDS[0] = Number(a & 0xffff_ffffn) >>> 0;
+      JIT_TRAP_WORDS[1] = Number(a >> 32n) >>> 0;
+      JIT_TRAP_WORDS[2] = Number(common.apiArg0I32.value) >>> 0;
+      JIT_TRAP_WORDS[3] = Number(common.apiArg1I32.value) >>> 0;
+      JIT_TRAP_SP.sp = 4;
+    } else if (isF64TruncOp(opcode)) {
+      const u = BigInt.asUintN(64, BigInt(common.apiArg0I64.value));
+      JIT_TRAP_WORDS[0] = Number(u & 0xffff_ffffn) >>> 0;
+      JIT_TRAP_WORDS[1] = Number(u >> 32n) >>> 0;
+      JIT_TRAP_SP.sp = 2;
+    } else {
+      JIT_TRAP_WORDS[0] = Number(common.apiArg0I32.value) >>> 0;
+      JIT_TRAP_SP.sp = 1;
+    }
+    const rc = execNumericOnWordStack(opcode, JIT_TRAP_WORDS, JIT_TRAP_SP);
+    if (rc !== 0) {
+      const code = rc === 1 ? TRAP_DIV_ZERO : rc === 2 ? TRAP_INT_OVERFLOW : TRAP_UNSUPPORTED;
+      const reason = rc === 1 ? "integer divide by zero" : rc === 2 ? "integer overflow" : "invalid conversion to integer";
+      return this.trapFromApi(code, reason, pc);
+    }
+    if (isI64ResultTrapOp(opcode)) {
+      const lo = BigInt(JIT_TRAP_WORDS[0]! >>> 0);
+      const hi = BigInt(JIT_TRAP_WORDS[1]! >>> 0);
+      common.apiResI64.value = BigInt.asIntN(64, (hi << 32n) | lo);
+    } else {
+      common.apiResI32.value = JIT_TRAP_WORDS[0]! | 0;
+    }
+    return 1;
+  }
+
   private apiGlobalGet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
     const def = ctx.mod.globals[idx];
     const val = ctx.globals[idx];
@@ -380,6 +432,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
       return this.apiMemStore(ctx, common, rec.imm, addr, rec.sourceIp);
     }
+    if (apiSlot === API_SLOT_NUMERIC_TRAP) return this.apiNumericTrap(common, rec.imm, rec.sourceIp);
     if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);
     return this.trapFromApi(TRAP_UNREACHABLE, `Invalid API slot ${apiSlot}`, rec.sourceIp);
   }

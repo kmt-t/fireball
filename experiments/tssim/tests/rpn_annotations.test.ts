@@ -237,10 +237,8 @@ test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match r
   record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_LT_S).bytes), [2, 0, 0]);
   record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_GT_S).bytes), [9, 0, 0]);
 
-  // Under Option A, `0x81 <u8> + 0x26 sub(T,L)->L` (2 steps, 8B) strictly dominates
-  // `0x80 + 0x24 sub(L,L)->L` (2 steps, 9B) for head-anchored 2-local subtraction; verify the other 17 forms.
+  // Under Plan B (headerless inline RPN), all 18 specialized forms (0x21..0x32) are emitted directly.
   for (let i = 0; i < RPN_SPEC_FORMS.length; i += 1) {
-    if (i === 3) continue;
     assert.ok(seen[i]! > 0, `specialized form ${i} (0x${(0x21 + i).toString(16)}) was never emitted`);
   }
 });

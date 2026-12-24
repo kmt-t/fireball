@@ -3,8 +3,10 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import {
   TRAP_DIV_ZERO,
+  TRAP_INT_OVERFLOW,
   TRAP_OOB_ACCESS,
   TRAP_UNREACHABLE,
+  TRAP_UNSUPPORTED,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -1087,4 +1089,84 @@ test("Regression #6: JIT RAM OOB and u32 wraparound match Interpreter TRAP_OOB_A
     }
   }
   assert.ok(jit.jit!.stats.compilations >= 1);
+});
+
+test("JIT wraps i64.div_s and non-sat trunc traps with exact trap code, PC, and zero side effect", () => {
+  const div64Wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I64, VALTYPE_I64], results: [VALTYPE_I64] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I64],
+        exportName: "div64_loop",
+        body: new CodeBuilder()
+          .i64Const(99n).localSet(2)
+          .loop()
+          .localGet(0).localGet(1).op(OP.I64_DIV_S).localSet(2)
+          .localGet(0).i64Const(1n).op(OP.I64_SUB).localTee(0)
+          .i64Const(0n).op(OP.I64_NE)
+          .brIf(0)
+          .end()
+          .localGet(2)
+          .bytes,
+      },
+    ],
+  });
+  for (const [a, b, expectedTrap] of [
+    [10n, 0n, TRAP_DIV_ZERO],
+    [-9223372036854775808n, -1n, TRAP_INT_OVERFLOW],
+  ] as const) {
+    const interp = createSystem({ mode: "interpreter", enableRpn: false });
+    const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 1 }, enableRpn: true });
+    assert.ok(interp.vsoc.load(div64Wasm).ok && jit.vsoc.load(div64Wasm).ok);
+    const ti = interp.vsoc.callExport("div64_loop", [a, b]);
+    const tj = jit.vsoc.callExport("div64_loop", [a, b]);
+    assert.equal(ti.kind, "trap");
+    assert.equal(tj.kind, "trap");
+    if (ti.kind === "trap" && tj.kind === "trap") {
+      assert.equal(ti.trapCode, expectedTrap);
+      assert.equal(tj.trapCode, expectedTrap);
+      assert.equal(tj.pc, ti.pc);
+    }
+    assert.equal(jit.vsoc.currentExecContext!.readLocalValue(2), 99n);
+    assert.ok(jit.jit!.stats.compilations >= 1);
+  }
+
+  const truncWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_F32], results: [VALTYPE_I32] }],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "trunc_loop",
+        body: new CodeBuilder()
+          .i32Const(55).localSet(1)
+          .loop()
+          .localGet(0).op(OP.I32_TRUNC_F32_S).localSet(1)
+          .localGet(1).brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+    ],
+  });
+  for (const [x, expectedTrap] of [
+    [Number.NaN, TRAP_UNSUPPORTED],
+    [1e20, TRAP_INT_OVERFLOW],
+  ] as const) {
+    const interp = createSystem({ mode: "interpreter", enableRpn: false });
+    const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 1 }, enableRpn: true });
+    assert.ok(interp.vsoc.load(truncWasm).ok && jit.vsoc.load(truncWasm).ok);
+    const ti = interp.vsoc.callExport("trunc_loop", [x]);
+    const tj = jit.vsoc.callExport("trunc_loop", [x]);
+    assert.equal(ti.kind, "trap");
+    assert.equal(tj.kind, "trap");
+    if (ti.kind === "trap" && tj.kind === "trap") {
+      assert.equal(ti.trapCode, expectedTrap);
+      assert.equal(tj.trapCode, expectedTrap);
+      assert.equal(tj.pc, ti.pc);
+    }
+    assert.equal(jit.vsoc.currentExecContext!.readLocalValue(1), 55);
+    assert.ok(jit.jit!.stats.compilations >= 1);
+  }
 });

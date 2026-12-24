@@ -343,7 +343,7 @@ const NATIVE_SCALE = 50;
 
 console.log(`=== Fireball tssim Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, native scaled ${NATIVE_SCALE}x, yield_threshold=64) ===`);
 console.log("");
-console.log("### 1. Tier 2 Flat Annotation Pool (Option A RPN) & Tier 3 JIT Metrics");
+console.log("### 1. Tier 2 Flat Annotation Pool (Plan B Headerless RPN) & Tier 3 JIT Metrics");
 console.log("| case | result | interp_disp | rpn_disp | rpn/interp_d | rpn_exprs | ann_b | ann/body | jit_rpn_exprs | jit_skip_b | jit_static | jit_dyn | jit_body_b | jit_mod_b | api_ops | api_calls |");
 console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 const timingRows: string[] = [];

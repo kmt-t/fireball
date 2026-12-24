@@ -17,9 +17,9 @@ import {
  *   (`0x45..0xC4` + `0xFC 0..7`) with zero head-type or dispatch-reduction exclusions.
  * - Supports 1-word/2-word `local.get`, `i32`/`i64`/`f32`/`f64.const`, and stack-fed
  *   numeric heads (preserving raw IEEE-754 bit patterns).
- * - Inline layout at current monotonic byte cursor `rel`: no `rpn_ext` offset, no `contDelta`.
- *   Head handlers push their operand when optimal (`headInRpn=false`, omitting duplicate `PUSH_*`),
- *   or hand off directly to `lhs === "L"` specialized forms (`headInRpn=true`).
+ * - Headerless inline layout at current monotonic byte cursor `rel` (Plan B): no `has_rpn` flag,
+ *   no `ANN_*` tag, no `rpn_ext` offset, no `contDelta`. All 18 specialized forms apply at elem 0.
+ *   Standalone RPN-eligible ops encode as `[PUSH_* / OP, END_STACK, width]`.
  *   Terminators carry `u8 code_bytes` (split at 255B via `END_STACK`); trapping ops carry `u8 ip_delta`.
  * - Shared by Tier 2 Interpreter and Tier 3 JIT (`jit_compiler.md`).
  */

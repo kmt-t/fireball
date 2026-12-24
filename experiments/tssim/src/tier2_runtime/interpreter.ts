@@ -51,7 +51,7 @@ export { ExecutionContext, type CallFrame, type ExecOutcome };
 
 /**
  * Threaded 256-slot opcode handler table ({ThreadedInterpreter}, interpreter.md,
- * interpreter_annotations.md, rpn_expression.md Option A):
+ * interpreter_annotations.md, rpn_expression.md Plan B):
  * - Dispatches opcode directly from ROM (`mod.bytes[codeSectionOffset + ip]`).
  * - Reads derived metadata from ONE flat 8-bit `annotationPool` via strictly monotonic
  *   byte cursor `ctx.rel` (zero `AnnotatedOp[]`, zero `rpnOffset`, zero separate `rpnPool`).

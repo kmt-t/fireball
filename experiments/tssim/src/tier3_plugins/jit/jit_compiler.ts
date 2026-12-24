@@ -54,6 +54,7 @@ import {
   API_SLOT_MEM_LOAD,
   API_SLOT_MEM_STORE,
   API_SLOT_MEMORY_GROW,
+  API_SLOT_NUMERIC_TRAP,
   API_SLOT_POPCNT,
   API_SLOT_REM_S,
   API_SLOT_REM_U,
@@ -77,10 +78,10 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   `global.get/set` for all 4 types i32/i64/f32/f64, `div/rem`, `popcnt`, `memory.grow`,
  *   `backedge`) lowers to `RUNTIME_API_STENCIL` with `bool` continue/abort contract
  *   (`0` -> sync locals & `EXIT_SLOT`).
- * - Pure stencil emission for `has_rpn_ext == 0` ops; for `has_rpn_ext == 1` arithmetic
- *   expressions, compiles directly from the single flat Tier 2 `annotationPool`
- *   (`rpn_expression.md` §3.3/§4.1/§7.4 Option A) advancing `rel` monotonically and skipping
- *   `u8 code_bytes` of raw bytecode (zero `AnnotatedOp[]`, zero `rpnOffset`).
+ * - Pure stencil emission for non-RPN ops; for RPN-eligible ops (`local.get`, `*.const`,
+ *   `0x45..0xC4`, `0xFC 0..7`), compiles directly from the single flat Tier 2 `annotationPool`
+ *   (`rpn_expression.md` §3.3/§4.1/§7.4 Plan B, no `has_rpn` flag), advancing `rel` monotonically
+ *   and skipping `u8 code_bytes` of raw bytecode (zero `AnnotatedOp[]`, zero `rpnOffset`).
  */
 export const MAX_COMPILE_POOL_BYTES = 64;
 export const MAX_API_RECORDS_PER_TRACE = 16;
@@ -141,20 +142,30 @@ export const WASM32_STENCILS: readonly (StencilView | null)[] = (() => {
   return table;
 })();
 
+const RUNTIME_API_SLOT_TABLE: Int8Array = (() => {
+  const t = new Int8Array(256).fill(-1);
+  t[OP.UNREACHABLE] = API_SLOT_UNREACHABLE;
+  t[OP.GLOBAL_GET] = API_SLOT_GLOBAL_GET;
+  t[OP.GLOBAL_SET] = API_SLOT_GLOBAL_SET;
+  t[OP.I32_DIV_S] = API_SLOT_DIV_S;
+  t[OP.I32_DIV_U] = API_SLOT_DIV_U;
+  t[OP.I32_REM_S] = API_SLOT_REM_S;
+  t[OP.I32_REM_U] = API_SLOT_REM_U;
+  t[OP.I32_POPCNT] = API_SLOT_POPCNT;
+  t[OP.MEMORY_GROW] = API_SLOT_MEMORY_GROW;
+  const trapped = [
+    OP.I64_DIV_S, OP.I64_DIV_U, OP.I64_REM_S, OP.I64_REM_U,
+    OP.I32_TRUNC_F32_S, OP.I32_TRUNC_F32_U, OP.I32_TRUNC_F64_S, OP.I32_TRUNC_F64_U,
+    OP.I64_TRUNC_F32_S, OP.I64_TRUNC_F32_U, OP.I64_TRUNC_F64_S, OP.I64_TRUNC_F64_U,
+  ];
+  for (const op of trapped) t[op] = API_SLOT_NUMERIC_TRAP;
+  return t;
+})();
+
 /** Map non-direct valid opcodes to their `commonCode.runtimeApiTable` slot. */
 export function runtimeApiSlot(opcode: number): number | null {
-  switch (opcode) {
-    case OP.UNREACHABLE: return API_SLOT_UNREACHABLE;
-    case OP.GLOBAL_GET: return API_SLOT_GLOBAL_GET;
-    case OP.GLOBAL_SET: return API_SLOT_GLOBAL_SET;
-    case OP.I32_DIV_S: return API_SLOT_DIV_S;
-    case OP.I32_DIV_U: return API_SLOT_DIV_U;
-    case OP.I32_REM_S: return API_SLOT_REM_S;
-    case OP.I32_REM_U: return API_SLOT_REM_U;
-    case OP.I32_POPCNT: return API_SLOT_POPCNT;
-    case OP.MEMORY_GROW: return API_SLOT_MEMORY_GROW;
-    default: return null;
-  }
+  const slot = RUNTIME_API_SLOT_TABLE[opcode] ?? -1;
+  return slot >= 0 ? slot : null;
 }
 
 interface GlobalLayout {
@@ -552,6 +563,37 @@ function emitRpnPushOrEnd(
   return { nextCur: cur + 1, done: true }; // RPN_END_STACK
 }
 
+function emitNumericTrapApiCall(
+  builder: TraceBuilder,
+  layout: GlobalLayout,
+  wasmOp: number,
+  trapPc: number,
+): void {
+  const isDivRem64 = wasmOp >= OP.I64_DIV_S && wasmOp <= OP.I64_REM_U;
+  const isF64In = wasmOp === OP.I32_TRUNC_F64_S || wasmOp === OP.I32_TRUNC_F64_U || wasmOp === OP.I64_TRUNC_F64_S || wasmOp === OP.I64_TRUNC_F64_U;
+  const isI64Out = isDivRem64 || (wasmOp >= OP.I64_TRUNC_F32_S && wasmOp <= OP.I64_TRUNC_F64_U);
+  builder.usesWideGlobals = true;
+  if (isDivRem64) {
+    const tmp = builder.allocMemScratch(2, VALTYPE_I64, layout.localCount);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, tmp);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg0I64Idx);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, tmp);
+    builder.emitBytes([OP.I32_WRAP_I64]);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg0Idx);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, tmp);
+    builder.emitPatchedI64(WASM32_STENCILS[OP.I64_CONST]!, 32n);
+    builder.emitBytes([OP.I64_SHR_U, OP.I32_WRAP_I64]);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg1Idx);
+  } else if (isF64In) {
+    builder.emitBytes([OP.I64_REINTERPRET_F64]);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg0I64Idx);
+  } else {
+    builder.emitBytes([OP.I32_REINTERPRET_F32]);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg0Idx);
+  }
+  builder.emitRuntimeApiCall(layout, API_SLOT_NUMERIC_TRAP, trapPc, wasmOp, true, 0, isI64Out ? VALTYPE_I64 : VALTYPE_I32);
+}
+
 function emitRpnGenericOrFc(
   builder: TraceBuilder,
   pool: Uint8Array,
@@ -573,9 +615,9 @@ function emitRpnGenericOrFc(
   const apiSlot = runtimeApiSlot(wasmOp);
   if (apiSlot !== null) {
     const trapPc = headPc + ipDelta;
-    const argCount = wasmOp === OP.I32_POPCNT ? 1 : 2;
     flush();
-    builder.emitRuntimeApiCall(layout, apiSlot, trapPc, 0, true, argCount);
+    if (apiSlot === API_SLOT_NUMERIC_TRAP) emitNumericTrapApiCall(builder, layout, wasmOp, trapPc);
+    else builder.emitRuntimeApiCall(layout, apiSlot, trapPc, 0, true, wasmOp === OP.I32_POPCNT ? 1 : 2);
   } else {
     const stencil = WASM32_STENCILS[wasmOp];
     if (stencil && stencil.patchKind === "none") builder.emitStencil(stencil);
@@ -949,6 +991,10 @@ function emitOneRawOp(
   const apiSlot = runtimeApiSlot(opcode);
   if (apiSlot !== null) {
     flush();
+    if (apiSlot === API_SLOT_NUMERIC_TRAP) {
+      emitNumericTrapApiCall(builder, layout, opcode, pc);
+      return null;
+    }
     const g = resolveApiGlobal(opcode, pc + 1, globalTypes, readers);
     if (!g) return "unsupported_opcode";
     const sig = apiSignatureForOpcode(opcode, g.gType);

@@ -63,7 +63,8 @@ test("External config files switch hypervisor profile and enforce invariants", (
 });
 
 test("RuntimeEventRing writes 32-byte LE records, overwrites oldest, and exports FBEO batch", () => {
-  const ring = new RuntimeEventRing(2, 144_000_000, 1);
+  let safe = true;
+  const ring = new RuntimeEventRing(2, 144_000_000, 1, () => safe);
   ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, functionId: 1, correlationId: 10, timestampTicks: 100n });
   ring.record({ kind: EVENT_KIND_FUNCTION_EXIT, functionId: 1, correlationId: 10, timestampTicks: 150n });
   ring.record({ kind: EVENT_KIND_TRAP, guestPc: 0x20, timestampTicks: 200n });
@@ -71,9 +72,9 @@ test("RuntimeEventRing writes 32-byte LE records, overwrites oldest, and exports
   assert.equal(ring.droppedCount, 1);
 
   assert.equal(ring.exportBatch(2, new Uint8Array(128)).status, EVENT_EXPORT_UNSUPPORTED_VERSION);
-  ring.atSafePoint = false;
+  safe = false;
   assert.equal(ring.exportBatch(1, new Uint8Array(128)).status, EVENT_EXPORT_NOT_AT_SAFE_POINT);
-  ring.atSafePoint = true;
+  safe = true;
 
   const tooSmall = ring.exportBatch(1, new Uint8Array(64));
   assert.equal(tooSmall.status, EVENT_EXPORT_BUFFER_TOO_SMALL);

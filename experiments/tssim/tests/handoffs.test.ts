@@ -33,8 +33,13 @@ for (const mode of ["interpreter", "jit", "debug"] as const) {
       assert.equal(vsoc.stepInstruction()?.kind, "trap");
       assert.ok(vsoc.load(valid).ok);
       const previous = vsoc.currentExecContext;
+      const event = { vectorId: 257, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
+      assert.ok(vsoc.virq.register(257, 0));
+      assert.ok(vsoc.dispatchInterruptEvent(event));
       assert.equal(vsoc.load(bad).ok, false);
       assert.ok(vsoc.currentExecContext === previous);
+      assert.equal(vsoc.virq.resolveHandler(event), 0);
+      assert.deepEqual(vsoc.drainVirq(), [event]);
       assert.deepEqual(vsoc.callExport("f"), { kind: "returned", values: [42] });
     });
   }

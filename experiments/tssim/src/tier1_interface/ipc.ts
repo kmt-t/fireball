@@ -9,7 +9,7 @@ import {
   type SecurityRole,
   type TaskId,
 } from "../tier1_core/types.ts";
-import type { MemoryContract } from "./memory.ts";
+import type { MemoryContract, SharedLoan } from "./memory.ts";
 
 /**
  * Tier 1 Interface IPC Router
@@ -28,7 +28,27 @@ export interface KvPair {
 export interface IpcMessage {
   readonly senderId: TaskId;
   responseCode: number;
+  cancelled?: boolean;
+  recoveryFailed?: boolean;
   readonly entries: KvPair[];
+}
+
+// The scheduler holds this object until reply or cancellation. Keep the
+// original grant list independent of the mutable response entries.
+class RequestMessage implements IpcMessage {
+  readonly senderId: TaskId;
+  responseCode = IPC_RESPONSE_PENDING;
+  cancelled?: boolean;
+  recoveryFailed?: boolean;
+  readonly handles: readonly number[];
+  loans: readonly SharedLoan[] = [];
+  readonly entries: KvPair[];
+
+  constructor(senderId: TaskId, entries: readonly KvPair[], handles: readonly number[]) {
+    this.senderId = senderId;
+    this.entries = entries.map(entry => ({ ...entry }));
+    this.handles = handles;
+  }
 }
 
 export type IpcStatus =
@@ -172,22 +192,15 @@ export class IpcRouter {
 
     const shmHandles = this.ownedHandles(entries, caller.id);
     if (!shmHandles) return err("err_invalid_ownership");
-    // Revoke only after all preflight checks pass.
-    for (const handle of shmHandles) {
-      const revoked = this.memory.revokeShared(caller.id, handle);
-      if (!revoked.ok) {
-        return err("err_invalid_ownership");
-      }
-    }
-
-    const msg: IpcMessage = {
-      senderId: caller.id,
-      responseCode: IPC_RESPONSE_PENDING,
-      entries: [...entries],
-    };
-    this.taskPort.cspSend(channel, msg, () => {
-      // An undelivered grant still belongs to the rendezvous (owner 0).
-      for (const handle of shmHandles) this.memory.releaseShared(0, handle);
+    const msg = new RequestMessage(caller.id, entries, shmHandles);
+    this.taskPort.cspRequest(channel, msg, () => {
+      msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
+      return (senderAlive, receiver) => {
+        msg.cancelled = true;
+        for (const { recover } of msg.loans) {
+          if (!recover(senderAlive, receiver)) msg.recoveryFailed = true;
+        }
+      };
     });
     return ok(msg);
   }
@@ -202,13 +215,13 @@ export class IpcRouter {
       return err("err_not_found");
     }
     const msg = delivered.payload;
-    for (const entry of msg.entries) {
-      if (entry.isShmHandle) {
-        const granted = this.memory.grantShared(caller.id, entry.value);
-        if (!granted.ok) {
-          return err("err_invalid_ownership");
-        }
-      }
+    if (!(msg instanceof RequestMessage) || msg.loans.some(loan => !loan.isCurrent()) ||
+        msg.handles.some(h => this.memory.readSharedOwner(h) !== 0)) {
+      return err("err_invalid_ownership");
+    }
+    for (const handle of msg.handles) {
+      const granted = this.memory.grantShared(caller.id, handle);
+      if (!granted.ok) return err("err_invalid_ownership");
     }
     return ok(msg);
   }
@@ -221,10 +234,15 @@ export class IpcRouter {
     if (responseCode === IPC_RESPONSE_PENDING) {
       return "err_invalid_response";
     }
+    const commit = this.taskPort.replyCommit(message.senderId, message);
+    if (!commit) return "err_invalid_response";
     // GOTCHA-IPC-01: response entries may include resources added by the receiver.
     if (message.entries.length > this.config.maxKvPairsPerMessage) return "err_message_too_large";
     const handles = this.ownedHandles(message.entries, caller.id);
-    if (!handles) return "err_invalid_ownership";
+    if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
+        message.handles.some(h => !handles.includes(h))) {
+      return "err_invalid_ownership";
+    }
     for (const handle of handles) {
       const revoked = this.memory.revokeShared(caller.id, handle);
       if (!revoked.ok) return "err_invalid_ownership";
@@ -232,6 +250,7 @@ export class IpcRouter {
       if (!granted.ok) return "err_invalid_ownership";
     }
     message.responseCode = responseCode;
+    commit();
     return "success";
   }
 }

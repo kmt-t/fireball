@@ -5,7 +5,7 @@ pyModelChecking による IPC CSP チャネル所有権移譲、事前検証（P
 """
 
 from pyModelChecking import Kripke
-from pyModelChecking.CTL import AG, And, AtomicProposition, Not
+from pyModelChecking.CTL import AG, EX, And, AtomicProposition, Not
 
 BACKS = ["components/tier1_interface/ipc_router.md"]
 
@@ -50,7 +50,10 @@ def build_model(*, guards: bool = True) -> Kripke:
         # 事前検証パス ➔ Revoke して in_flight へ
         ("s_preflight_check", "s_in_flight"),
         # channel_send 分岐1: 受信者が既に待機していれば即座にランデブー成立
-        ("s_in_flight", "s_receiver_holds"),
+        ("s_in_flight", "s_mailbox"),
+        ("s_mailbox", "s_receiver_holds"),
+        ("s_mailbox", "s_other_channel"),
+        ("s_other_channel", "s_mailbox"),
         # channel_send 分岐2: まだ受信者が到達しておらずブロック
         ("s_in_flight", "s_awaiting_peer"),
         # 相手タスクが到達しない実行も許す。CSP単独では進行性を保証しない。
@@ -69,6 +72,19 @@ def build_model(*, guards: bool = True) -> Kripke:
         ("s_preflight_leak", "s_preflight_leak"),
         ("s_sender_unblocked_early", "s_sender_unblocked_early"),
     ]
+    # 同じ数値 ID の再登録を含め、終了・取消しは正常返信と区別する。
+    S.extend(["s_mailbox", "s_other_channel", "s_receiver_exit", "s_restored",
+              "s_sender_exit", "s_reused_id", "s_released"])
+    for waiting in ("s_mailbox", "s_receiver_holds", "s_awaiting_reply"):
+        R.extend([(waiting, "s_receiver_exit"), (waiting, "s_sender_exit")])
+    R.extend([
+        ("s_awaiting_peer", "s_sender_exit"),
+        ("s_receiver_exit", "s_restored"),
+        ("s_restored", "s_sender_holds"),
+        ("s_sender_exit", "s_reused_id"),
+        ("s_reused_id", "s_released"),
+        ("s_released", "s_released"),
+    ])
     if not guards:
         # ガード無効時（変異検査）:
         # 1. 送信時に Revoke によるアトミック剥奪を行わず直接 Grant すると二重所有
@@ -80,7 +96,20 @@ def build_model(*, guards: bool = True) -> Kripke:
         # 4. 応答待ちを省略すると、応答コード pending のまま送信元へ戻る
         R = [*R, ("s_receiver_holds", "s_sender_unblocked_early")]
 
+        R.extend([
+            ("s_other_channel", "s_receiver_holds"),
+            ("s_receiver_exit", "s_released"),
+            ("s_reused_id", "s_sender_holds"),
+        ])
+
     L = {
+        "s_mailbox": {"in_flight", "queued"},
+        "s_other_channel": {"in_flight", "wrong_channel"},
+        "s_receiver_exit": {"receiver_exit"},
+        "s_restored": {"sender_owns", "cancelled"},
+        "s_sender_exit": {"sender_exit"},
+        "s_reused_id": {"reused_id"},
+        "s_released": {"released"},
         "s_sender_holds": {"sender_owns"},
         "s_preflight_check": {"sender_owns", "checking"},
         "s_preflight_rejected": {"sender_owns", "rejected"},
@@ -104,7 +133,21 @@ def properties():
     sender_replied_before_response = And(
         AtomicProposition("sender_owns"), AtomicProposition("response_pending")
     )
+    def requires_next(name, trigger, required):
+        violation = And(AtomicProposition(trigger), EX(Not(AtomicProposition(required))))
+        return {
+            "name": name,
+            "kind": "safety",
+            "logic": "CTL",
+            "formula": AG(Not(violation)),
+            "violation": violation,
+            "expect": True,
+        }
+
     return [
+        requires_next("wrong_channel_keeps_mailbox", "wrong_channel", "queued"),
+        requires_next("receiver_exit_restores_sender", "receiver_exit", "sender_owns"),
+        requires_next("reused_id_cannot_inherit_grant", "reused_id", "released"),
         {
             "name": "double_ownership_freedom_proof",
             "kind": "safety",

@@ -87,7 +87,26 @@ export class VsocRuntime {
     return ok(vmmio);
   }
 
+  private activeDepth = 0;
+
+  get atSafePoint(): boolean {
+    return this.activeDepth === 0;
+  }
+
+  private executing<T>(body: () => T): T {
+    this.activeDepth++;
+    try {
+      return body();
+    } finally {
+      this.activeDepth--;
+    }
+  }
+
   load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
+    return this.executing(() => this.loadImpl(bytes, callerTaskId, imports));
+  }
+
+  private loadImpl(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
     // GOTCHA-VSOC-01: keep the published guest and its arena intact until commit.
     const arena = this.execContext ? new BumpArena(this.config.runtimeArenaBytes) : this.metadataArena;
     if (!this.execContext) {
@@ -143,6 +162,10 @@ export class VsocRuntime {
     this.metadataArena = arena;
     this.lastExecOutcome = startOutcome;
     this.memory = memory.value;
+    if (this.execContext) {
+      this.virqQueue.clear();
+      this.virq.clear();
+    }
     this.execContext = candidate;
     this.state = "stopped";
     this.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
@@ -150,6 +173,10 @@ export class VsocRuntime {
   }
 
   prepareExport(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
+    return this.executing(() => this.prepareExportImpl(exportName, args, rawBits));
+  }
+
+  private prepareExportImpl(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
@@ -165,6 +192,10 @@ export class VsocRuntime {
   }
 
   resume(maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
+    return this.executing(() => this.resumeImpl(maxSteps, continueOnYield));
+  }
+
+  private resumeImpl(maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
@@ -177,6 +208,10 @@ export class VsocRuntime {
   }
 
   stepInstruction(): ExecOutcome | null {
+    return this.executing(() => this.stepInstructionImpl());
+  }
+
+  private stepInstructionImpl(): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };

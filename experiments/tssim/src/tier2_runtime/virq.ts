@@ -19,6 +19,10 @@ export class VirqController {
     this.handlers = new MutableFlatMapStorage<number>(maxNodes);
   }
 
+  clear(): void {
+    this.handlers.clear();
+  }
+
   register(nodeId: number, functionIndex: number): boolean {
     return this.handlers.insert(nodeId >>> 0, functionIndex >>> 0);
   }

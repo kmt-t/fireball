@@ -1,3 +1,4 @@
+import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
 import type { SystemConfig } from "../../tier1_core/config.ts";
 import { BitSet, RingBuffer } from "../../tier1_core/containers.ts";
 import {
@@ -232,6 +233,7 @@ export interface JitStats {
 }
 
 export interface JitPluginOptions {
+  readonly events?: RuntimeEventSink;
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
 }
@@ -285,9 +287,23 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
     this.history = new RingBuffer<HistoryEntry>(config.jitHistoryCapacity);
-    this.runTrace = this.measureInstructions
+    const runner: TraceRunner = this.measureInstructions
       ? (ctx, slot) => this.runInstrumented(ctx, slot)
       : (ctx, slot) => this.runPlain(ctx, slot);
+    const events = options.events;
+    this.runTrace = events ? (ctx, slot) => {
+      const span = { moduleId: 0, flags: EVENT_FLAG_JIT, functionId: ctx.func_index };
+      events.record({ kind: EVENT_KIND_JIT_ENTER, ...span, guestPc: ctx.ip });
+      let action: PluginAction | undefined;
+      try {
+        action = runner(ctx, slot);
+        return action;
+      } finally {
+        const guestPc = action?.kind === "trap" ? action.pc :
+          action && "nextPc" in action ? action.nextPc : ctx.ip;
+        events.record({ kind: EVENT_KIND_JIT_EXIT, ...span, guestPc });
+      }
+    } : runner;
   }
 
   get codeCache(): ThreeBankCodeCache | null {

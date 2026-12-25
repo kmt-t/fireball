@@ -60,6 +60,7 @@ interface router {
     lookup-service: func(uri: string) -> result<u32, ipc-status>;
 
     /// 宛先チャネルへ要求を送り、受信側の応答まで送信側をブロックする
+    /// 要求の受信だけでは再開しない。取消し後の返信を、同じ ID を再取得したタスクへ渡さない。
     route-message: func(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>;
 
     /// 自タスクのロール宛てに許可された全エッジからメッセージを受信する

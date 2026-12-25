@@ -76,9 +76,10 @@ export class RuntimeEventRing implements RuntimeEventSink {
   private writeIndex = 0;
   private count = 0;
   droppedCount = 0;
-  atSafePoint = true;
+  private readonly isSafePoint: () => boolean;
 
-  constructor(capacity: number, clockFrequencyHz = 0, clockDomain = 0) {
+  constructor(capacity: number, clockFrequencyHz = 0, clockDomain = 0, isSafePoint: () => boolean = () => true) {
+    this.isSafePoint = isSafePoint;
     if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) {
       throw new Error("RuntimeEventRing capacity must be a power of 2");
     }
@@ -119,7 +120,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
 
   exportBatch(abiMajor: number, destination: Uint8Array): BatchExportResult {
     if (abiMajor !== 1) return { status: EVENT_EXPORT_UNSUPPORTED_VERSION, requiredSize: 0 };
-    if (!this.atSafePoint) return { status: EVENT_EXPORT_NOT_AT_SAFE_POINT, requiredSize: 0 };
+    if (!this.isSafePoint()) return { status: EVENT_EXPORT_NOT_AT_SAFE_POINT, requiredSize: 0 };
     const requiredSize = EVENT_HEADER_BYTES + this.count * EVENT_RECORD_BYTES;
     if (destination.byteLength < requiredSize) {
       return { status: EVENT_EXPORT_BUFFER_TOO_SMALL, requiredSize };

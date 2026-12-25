@@ -287,6 +287,27 @@ export class VmmioSpace {
     this.shmVpns[shmHandle] = mapped;
   }
 
+  captureSharedMapping(handle: number): (() => boolean) | undefined {
+    const pages = this.shmVpns[handle];
+    if (!pages) return undefined;
+    const entries = pages.map((vpn) => {
+      const entry = this.ptes.find(vpn);
+      assert.ok(entry?.kind === "shm" && entry.shmHandle === handle);
+      return entry;
+    });
+    return () => {
+      // Never overwrite an unrelated translation or install a partial range.
+      if (this.ptes.size + pages.length > this.ptes.capacity ||
+          pages.some((vpn) => this.ptes.find(vpn) !== undefined)) return false;
+      for (const entry of entries) {
+        this.ptes.insert(entry.vpn, entry);
+        this.invalidateVpn(entry.vpn);
+      }
+      this.shmVpns[handle] = pages;
+      return true;
+    };
+  }
+
   unmapShared(shmHandle: number): void {
     const mapped = this.shmVpns[shmHandle];
     if (!mapped) return;

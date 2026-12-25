@@ -30,6 +30,8 @@ export interface MemoryContract {
   releaseTaskHeap(ownerTask: TaskId): Result<void, MemoryError>;
 
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError>;
+  /** Begin an exclusive handoff and retain the recovery action for this allocation. */
+  lendShared(ownerTask: TaskId, handle: number): SharedLoan;
   revokeShared(ownerTask: TaskId, handle: number): Result<void, MemoryError>;
   grantShared(newOwnerTask: TaskId, handle: number): Result<ShmHandle, MemoryError>;
   claimShared(ownerTask: TaskId, handle: number): Result<ShmHandle, MemoryError>;
@@ -42,4 +44,9 @@ export interface MemoryContract {
   releaseRuntimeArena(arena: RuntimeArenaHandle): void;
 
   acquireJitCache(): Result<JitCacheRegionHandle, MemoryError>;
+}
+
+export interface SharedLoan {
+  isCurrent(): boolean;
+  recover(senderAlive: boolean, receiver: TaskId | null): boolean;
 }

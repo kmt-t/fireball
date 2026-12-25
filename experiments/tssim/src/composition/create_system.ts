@@ -72,6 +72,20 @@ function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
   });
 }
 
+function selectEventSink(ring: RuntimeEventRing | null, profiler: GuestProfiler | null): RuntimeEventSink {
+  if (ring && profiler) return createMultiEventSink(ring, profiler);
+  return ring ?? profiler ?? NOOP_EVENT_SINK;
+}
+
+function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
+  memory.captureSharedMapping = (handle) => {
+    const space = vsoc.currentMemory;
+    const restore = space?.captureSharedMapping(handle);
+    if (restore) return () => space === vsoc.currentMemory && restore();
+  };
+  memory.onUnmapShared = (handle) => vsoc.currentMemory?.unmapShared(handle);
+}
+
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const config = buildSystemConfig(options);
 
@@ -89,20 +103,13 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   registerWasiPreview1(hostCalls, hal);
 
   const eventRing = config.features.enableObservability
-    ? new RuntimeEventRing(config.observabilityRingCapacity)
+    ? new RuntimeEventRing(config.observabilityRingCapacity, 0, 0, (): boolean => vsoc.atSafePoint)
     : null;
   const profiler =
     config.features.enableProfiler && options.logger
       ? new GuestProfiler(options.logger)
       : null;
-  let eventSink: RuntimeEventSink = NOOP_EVENT_SINK;
-  if (eventRing && profiler) {
-    eventSink = createMultiEventSink(eventRing, profiler);
-  } else if (eventRing) {
-    eventSink = eventRing;
-  } else if (profiler) {
-    eventSink = profiler;
-  }
+  const eventSink = selectEventSink(eventRing, profiler);
 
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;
@@ -111,6 +118,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
 
   if (config.features.enableJit) {
     jit = new Wasm32JitPlugin(config, {
+      events: eventRing ?? undefined,
       measureInstructions: options.measureInstructions,
       enableRpn: options.enableRpn ?? true,
     });
@@ -123,7 +131,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
 
   const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true);
   const vsoc = new VsocRuntime(config, interpreter, eventSink);
-  memory.onUnmapShared = (handle) => vsoc.currentMemory?.unmapShared(handle);
+  bindSharedMappings(memory, vsoc);
   if (dbg) {
     dbg.attachRuntime(vsoc);
   }

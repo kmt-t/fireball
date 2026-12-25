@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
@@ -8,6 +9,7 @@ import type {
   PartitionSlice,
   RuntimeArenaHandle,
   ShmHandle,
+  SharedLoan,
 } from "../tier1_interface/memory.ts";
 
 interface ShmSlot {
@@ -116,6 +118,7 @@ export class RuntimeMemory implements MemoryContract {
   private nextTaskHeapBase = 0x1000_0000;
   private jitRegionIssued = false;
 
+  captureSharedMapping?: (handle: number) => (() => boolean) | undefined;
   onUnmapShared?: (handle: number) => void;
 
   constructor(config: SystemConfig) {
@@ -221,6 +224,31 @@ export class RuntimeMemory implements MemoryContract {
   readSharedOwner(handle: number): TaskId | null {
     const slot = this.getShmSlot(handle);
     return slot && slot.active ? slot.ownerTask : null;
+  }
+
+  lendShared(ownerTask: TaskId, handle: number): SharedLoan {
+    const slot = this.getShmSlot(handle);
+    assert.ok(slot?.active && slot.ownerTask === ownerTask);
+    const restore = this.captureSharedMapping?.(handle);
+    const revoked = this.revokeShared(ownerTask, handle);
+    assert.ok(revoked.ok);
+    const recover: SharedLoan["recover"] = (senderAlive, receiver) => {
+      // A freed and reallocated numeric handle is not the original allocation.
+      if (!slot.active || slot.ownerTask !== (receiver ?? 0)) return false;
+      if (!senderAlive) {
+        const released = this.releaseShared(slot.ownerTask, handle);
+        assert.ok(released.ok);
+        return true;
+      }
+      if (receiver !== null) {
+        const reclaimed = this.revokeShared(receiver, handle);
+        assert.ok(reclaimed.ok);
+      }
+      const granted = this.grantShared(ownerTask, handle);
+      assert.ok(granted.ok);
+      return restore?.() ?? true;
+    };
+    return { isCurrent: () => slot.active, recover };
   }
 
   revokeShared(ownerTask: TaskId, handle: number): Result<void, MemoryError> {

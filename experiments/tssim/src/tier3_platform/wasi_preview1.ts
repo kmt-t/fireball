@@ -20,16 +20,26 @@ function runIovecs(
   outCountPtr: number,
   onChunk: (slice: Uint8Array) => number | null,
 ): HostCallResult {
+  const fault = { kind: "ok", value: WASI_ERRNO_FAULT } as const;
+  const table = memory.readSlice(iovsPtr, iovsLen * 8);
+  if (!table.ok || !memory.readSlice(outCountPtr, 4).ok) return fault;
+  // Snapshot descriptors before fd_read can overwrite an aliased table.
+  const descriptors = new DataView(table.value.slice().buffer);
+  let size = 0;
+  for (let off = 0; off < descriptors.byteLength; off += 8) {
+    const length = descriptors.getUint32(off + 4, true);
+    size += length;
+    if (size > 0xffffffff || !memory.readSlice(descriptors.getUint32(off, true), length).ok) return fault;
+  }
   let total = 0;
-  for (let i = 0; i < iovsLen; i += 1) {
-    const ptrRes = memory.loadU32(iovsPtr + i * 8, callerTaskId);
-    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4, callerTaskId);
-    if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
-    if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const n = onChunk(sliceRes.value);
+  for (let off = 0; off < descriptors.byteLength; off += 8) {
+    const length = descriptors.getUint32(off + 4, true);
+    const slice = memory.readSlice(descriptors.getUint32(off, true), length);
+    if (!slice.ok) return fault;
+    const n = onChunk(slice.value);
     if (n === null) return { kind: "ok", value: WASI_ERRNO_FAULT };
     total += n;
+    if (n < length) break;
   }
   return { kind: "ok", value: memory.storeU32(outCountPtr, total, callerTaskId).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
 }

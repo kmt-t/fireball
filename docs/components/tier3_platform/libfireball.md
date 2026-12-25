@@ -76,7 +76,7 @@ graph LR
 | `proc_exit` | `fireball_call` host call の終了操作 | ゲストの終了状態を通知する |
 | `random_get` | `WasiPreview1Backend.random_get` | uvwasiへ委譲する |
 
-標準ストリームの`fd_write`は複数iovecを全件検証して順に転送する散在I/O契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> ファイル記述子、クロック、乱数等のインメモリWASI機能はuvwasiバックエンドへ委譲する（{WASI_InMemVFS}）。 <!-- definition: {WASI_InMemVFS} -->
+標準ストリームの`fd_write`は件数の格納先、記述子表、全 iovec の範囲を最初の出力前に検証して順に転送する散在I/O契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> ファイル記述子、クロック、乱数等のインメモリWASI機能はuvwasiバックエンドへ委譲する（{WASI_InMemVFS}）。 <!-- definition: {WASI_InMemVFS} -->
 
 Preview1 の errno と Fireball の戻り値の対応は `runtime_syscall.md` の契約に従う。HAL のデバイス固有コマンドや物理ドライバ型は、このライブラリの公開 API に含めない。
 

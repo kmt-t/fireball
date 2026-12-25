@@ -28,6 +28,7 @@ import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "./numeric_ops
 import {
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
+  EVENT_KIND_HOST_CALL_ENTER,
   EVENT_KIND_HOST_CALL_EXIT,
   EVENT_KIND_TRAP,
   EVENT_KIND_YIELD,
@@ -741,19 +742,28 @@ export class WasmInterpreter {
       }
       const imp = ctx.mod.funcImports[funcIndex];
       if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
-      const res = this.hostCalls.invoke(
-        decodeRomName(ctx.mod, imp.moduleOffset, imp.moduleLength),
-        decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
-        args,
-        ctx.memory,
-        ctx.caller_task_id,
-      );
+      const call = { moduleId: 0, functionId: funcIndex, guestPc: ctx.ip, correlationId: ++this.eventCorrSeq >>> 0 };
+      this.events.record({ kind: EVENT_KIND_HOST_CALL_ENTER, ...call });
+      let res;
+      let reason = TRAP_HOST;
+      try {
+        res = this.hostCalls.invoke(
+          decodeRomName(ctx.mod, imp.moduleOffset, imp.moduleLength),
+          decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
+          args, ctx.memory, ctx.caller_task_id,
+        );
+        if (res.ok && res.value.kind !== "trap") reason = res.value.kind === "exit" ? res.value.code : 0;
+      } catch (error) {
+        res = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      } finally {
+        this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: reason });
+      }
       if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error);
       if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
       if (res.value.kind === "exit") {
         ctx.runtime_flags |= FLAG_EXIT;
         ctx.exit_code = res.value.code;
-        this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, moduleId: 0, value: res.value.code >>> 0 });
+        this.closeFrames(ctx, res.value.code);
         return { kind: "exit", code: res.value.code };
       }
       if (type.results.length > 0) {
@@ -876,6 +886,12 @@ export class WasmInterpreter {
     ctx.trap_code = trapCode;
     ctx.trap_reason = reason;
     this.events.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: ctx.func_index, guestPc: ctx.ip, value: trapCode });
+    this.closeFrames(ctx, trapCode);
+    this.plugin.onTrap(ctx, trapCode, reason);
+    return { kind: "trap", pc: ctx.ip, trapCode, reason };
+  }
+
+  private closeFrames(ctx: ExecutionContext, reason: number): void {
     // Preserve the frames for debugger inspection while closing profiler spans.
     while (this.eventCorrDepth > 0) {
       const depth = --this.eventCorrDepth;
@@ -884,11 +900,9 @@ export class WasmInterpreter {
         kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0,
         functionId: frame?.function_view.funcIndex ?? ctx.func_index,
         guestPc: frame?.return_ip ?? ctx.ip,
-        correlationId: this.eventCorrStack[depth]!, value: trapCode,
+        correlationId: this.eventCorrStack[depth]!, value: reason,
       });
     }
-    this.plugin.onTrap(ctx, trapCode, reason);
-    return { kind: "trap", pc: ctx.ip, trapCode, reason };
   }
 
   private haltedOutcome(ctx: ExecutionContext): ExecOutcome {

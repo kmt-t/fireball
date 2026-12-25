@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSystem } from "../src/composition/create_system.ts";
+import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ipc.ts";
+import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+for (const receiverFirst of [false, true]) {
+  test(`TEST-IPCR-25: scheduler cannot resume pending sender, receiverFirst=${receiverFirst}`, () => {
+    const { coos, ipc } = createSystem();
+    ipc.registerService("hal://uart/0", "hal_uart", 3);
+    const log: string[] = [];
+    let sent: IpcMessage | undefined;
+    let received: IpcMessage | undefined;
+    function client() {
+      if (sent) {
+        log.push("resume " + sent.responseCode);
+        return "done" as const;
+      }
+      const result = ipc.sendMessage(3, []);
+      assert.ok(result.ok);
+      sent = result.value;
+      log.push("send");
+      return "yield" as const;
+    }
+    function server() {
+      if (received) {
+        assert.equal(ipc.replyMessage(received, 42), "success");
+        log.push("reply");
+        return "done" as const;
+      }
+      const result = ipc.receiveMessage(3);
+      if (result.ok) {
+        received = result.value;
+        assert.equal(received, sent);
+        log.push("receive");
+      }
+      return "yield" as const;
+    }
+    for (const step of receiverFirst ? [server, client] : [client, server]) {
+      assert.ok(coos.registerTask(step.name, step === client ? "runtime" : "hal_uart", step).ok);
+    }
+    coos.runUntilIdle(10);
+    assert.deepEqual(log, ["send", "receive", "reply", "resume 42"]);
+  });
+}
+
+function pending() {
+  const { coos, ipc, memory, vsoc } = createSystem();
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  const server = coos.registerTask("server", "hal_uart", () => "yield");
+  assert.ok(client.ok && server.ok);
+  const a = client.value, b = server.value;
+  for (const ch of [3, 4]) assert.equal(ipc.registerService("hal://uart/" + ch, "hal_uart", ch), "success");
+  const block = memory.allocateShared(a, 64);
+  assert.ok(block.ok);
+  const handle = block.value.handle;
+  assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), a).ok);
+  const ram = vsoc.currentMemory!;
+  const base = 0xe0000000;
+  ram.mapShared(base, handle, new Uint8Array(64), (h) => memory.readSharedOwner(h));
+  assert.ok(ram.storeU8(base, 17, a).ok);
+  const receive = (ch = 3) => coos.runAsTask(b, () => ipc.receiveMessage(ch));
+  assert.equal(receive().ok, false);
+  const send = coos.runAsTask(a, () => ipc.sendMessage(3, [{ typeScope: 1, keyId: 1, value: handle, isShmHandle: true }]));
+  assert.ok(send.ok);
+  assert.equal(ram.loadU8(base, a).ok, false);
+  const reply = (msg: IpcMessage) => coos.runAsTask(b, () => ipc.replyMessage(msg, 1));
+  return { coos, ipc, memory, a, b, ram, base, handle, receive, reply, msg: send.value };
+}
+
+test("a different channel with the same role cannot consume a pending request", () => {
+  const { receive, msg, memory, handle, reply } = pending();
+  assert.equal(receive(4).ok, false);
+  assert.equal(memory.readSharedOwner(handle), 0);
+  assert.deepEqual(receive(), { ok: true, value: msg });
+  assert.equal(reply(msg), "success");
+  assert.notEqual(reply(msg), "success");
+});
+
+for (const delivered of [false, true]) {
+  test(`receiver termination restores the live sender's access, delivered=${delivered}`, () => {
+    const { coos, memory, a, b, ram, base, handle, receive } = pending();
+    if (delivered) assert.ok(receive().ok);
+    assert.ok(coos.terminateTask(b).ok);
+    assert.equal(memory.readSharedOwner(handle), a);
+    assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 17 });
+    assert.equal(coos.getTaskState(a), "ready");
+    assert.equal(coos.getChannelState(3), "none");
+  });
+
+  test(`sender ID reuse cannot inherit a reply or a grant, delivered=${delivered}`, () => {
+    const { coos, memory, a, handle, receive, reply, msg } = pending();
+    if (delivered) assert.ok(receive().ok);
+    assert.ok(coos.terminateTask(a).ok);
+    assert.ok(coos.registerTask("replacement", "runtime", () => "yield", a).ok);
+    assert.notEqual(reply(msg), "success");
+    if (!delivered) assert.equal(receive().ok, false);
+    assert.equal(memory.readSharedOwner(handle), null);
+    assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
+  });
+}
+
+test("reply requires the original transaction and receiver, even without resources", () => {
+  const { coos, ipc, receive, reply, msg } = pending();
+  assert.ok(receive().ok);
+  const peer = coos.registerTask("peer", "hal_uart", () => "yield");
+  assert.ok(peer.ok);
+  assert.notEqual(reply({ ...msg, entries: [] }), "success");
+  assert.notEqual(coos.runAsTask(peer.value, () => ipc.replyMessage(msg, 7)), "success");
+  assert.equal(reply(msg), "success");
+});
+
+test("cancellation preserves a new mapping at the original address and reports incomplete recovery", () => {
+  const { coos, memory, a, b, handle, ram, base, msg } = pending();
+  const other = memory.allocateShared(a, 64);
+  assert.ok(other.ok);
+  ram.mapShared(base, other.value.handle, Uint8Array.of(42), h => memory.readSharedOwner(h));
+  assert.ok(coos.terminateTask(b).ok);
+  assert.equal(msg.cancelled, true);
+  assert.equal(msg.recoveryFailed, true);
+  assert.equal(memory.readSharedOwner(handle), a);
+  assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
+  assert.equal(coos.getTaskState(a), "ready");
+});
+
+test("reply cannot silently drop a requested SHM grant", () => {
+  const { receive, reply, msg, memory, handle, b } = pending();
+  assert.ok(receive().ok);
+  const entry = msg.entries.pop()!;
+  assert.equal(reply(msg), "err_invalid_ownership");
+  assert.equal(memory.readSharedOwner(handle), b);
+  msg.entries.push(entry);
+  assert.equal(reply(msg), "success");
+});
+
+test("reusing a handle cannot substitute a different allocation for the original grant", () => {
+  const { coos, receive, reply, msg, memory, handle, a, b } = pending();
+  assert.ok(receive().ok);
+  assert.ok(memory.releaseShared(b, handle).ok);
+  const other = memory.allocateShared(b, 64);
+  assert.ok(other.ok && other.value.handle === handle);
+  assert.equal(reply(msg), "err_invalid_ownership");
+  assert.ok(coos.terminateTask(a).ok);
+  assert.equal(memory.readSharedOwner(handle), b);
+});

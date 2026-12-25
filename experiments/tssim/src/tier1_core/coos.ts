@@ -25,6 +25,8 @@ export interface CurrentTaskPort {
   getCurrentTask(): CurrentTaskInfo | null;
   getChannelState(channel: ChannelId): WaitDirection;
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
+  cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void;
+  replyCommit(senderId: TaskId, payload: unknown): (() => void) | null;
   cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined };
 }
 
@@ -45,11 +47,22 @@ interface Tcb {
   state: TaskState;
   waitingChannel: ChannelId | null;
   mailbox: unknown;
-  hasMailbox: boolean;
+  mailboxChannel: ChannelId | null;
   cancelMailbox?: () => void;
 }
 
+type CancelRequest = (senderAlive: boolean, grantedTo: TaskId | null) => void;
+
+interface Request {
+  readonly sender: Tcb;
+  readonly payload: unknown;
+  readonly cancel: CancelRequest;
+  receiver?: Tcb;
+  delivered: boolean;
+}
+
 interface ChannelSlot {
+  request?: Request;
   waiter: TaskId | null;
   direction: WaitDirection;
   payload: unknown;
@@ -128,7 +141,7 @@ export class CoosKernel implements CurrentTaskPort {
       state: "ready",
       waitingChannel: null,
       mailbox: undefined,
-      hasMailbox: false,
+      mailboxChannel: null,
     };
     this.taskCount += 1;
     const pushed = this.readyQueue.push(id);
@@ -148,6 +161,11 @@ export class CoosKernel implements CurrentTaskPort {
     if (!tcb) {
       return err("task_not_found");
     }
+    // A numeric id may be reused as soon as this TCB is removed.
+    for (const slot of this.channels) {
+      const req = slot.request;
+      if (req && (req.sender === tcb || req.receiver === tcb)) this.cancelRequest(slot, req, tcb);
+    }
     if (tcb.waitingChannel !== null) {
       const slot = this.channels[tcb.waitingChannel];
       if (slot && slot.waiter === id) {
@@ -163,7 +181,7 @@ export class CoosKernel implements CurrentTaskPort {
     this.removeReady(id);
     tcb.state = "terminated";
     tcb.mailbox = undefined;
-    tcb.hasMailbox = false;
+    tcb.mailboxChannel = null;
     this.tasks[id] = undefined;
     this.taskCount -= 1;
     this.freeIds.push(id);
@@ -191,6 +209,7 @@ export class CoosKernel implements CurrentTaskPort {
   runAsTask<T>(id: TaskId, fn: () => T): T {
     const tcb = this.tasks[id];
     assert.ok(tcb !== undefined, `Task not found: ${id}`);
+    assert.ok(tcb.waitingChannel === null, "A blocked task cannot run");
     const prev = this.currentTaskId;
     const prevState = tcb.state;
     this.currentTaskId = id;
@@ -212,6 +231,50 @@ export class CoosKernel implements CurrentTaskPort {
     return slot.direction;
   }
 
+  private wake(tcb: Tcb): void {
+    tcb.waitingChannel = null;
+    tcb.state = "ready";
+    const pushed = this.readyQueue.push(tcb.id);
+    assert.ok(pushed, "READY queue overflow");
+  }
+
+  private cancelRequest(slot: ChannelSlot, req: Request, exiting: Tcb): void {
+    const peer = req.receiver;
+    if (peer && !req.delivered) {
+      peer.mailboxChannel = null;
+      peer.mailbox = undefined;
+    }
+    slot.request = undefined;
+    const senderAlive = req.sender !== exiting;
+    req.cancel(senderAlive, req.delivered && peer ? peer.id : null);
+    if (senderAlive) this.wake(req.sender);
+  }
+
+  cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void {
+    const slot = this.channels[channel];
+    const sender = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(sender && sender.waitingChannel === null);
+    assert.ok(slot && !slot.request && slot.direction !== "send", "Outstanding request on channel");
+    // All admission checks must precede the first Revoke.
+    slot.request = { sender, payload, cancel: begin(), delivered: false };
+    this.cspSend(channel, payload);
+    sender.state = "blocked_send";
+    sender.waitingChannel = channel;
+  }
+
+  replyCommit(senderId: TaskId, payload: unknown): (() => void) | null {
+    const sender = this.tasks[senderId];
+    const slot = sender && sender.waitingChannel !== null ? this.channels[sender.waitingChannel] : undefined;
+    const req = slot?.request;
+    if (!slot || !req || req.sender !== sender || req.payload !== payload || !req.delivered ||
+        req.receiver !== this.tasks[this.currentTaskId ?? 0]) return null;
+    return () => {
+      assert.equal(slot.request, req);
+      slot.request = undefined;
+      this.wake(req.sender);
+    };
+  }
+
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction {
     const senderId = this.currentTaskId;
     assert.ok(senderId !== null, "cspSend requires an active task");
@@ -220,6 +283,8 @@ export class CoosKernel implements CurrentTaskPort {
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
 
+    assert.ok(!slot.request || (slot.request.sender === sender && slot.request.payload === payload &&
+      !slot.request.receiver), "Channel awaiting reply");
     if (slot.direction === "recv" && slot.waiter !== null) {
       const receiver = this.tasks[slot.waiter];
       assert.ok(receiver !== undefined, "Waiting receiver missing");
@@ -227,12 +292,11 @@ export class CoosKernel implements CurrentTaskPort {
       slot.direction = "none";
       slot.payload = undefined;
 
+      if (slot.request) slot.request.receiver = receiver;
       receiver.cancelMailbox = cancel;
       receiver.mailbox = payload;
-      receiver.hasMailbox = true;
-      receiver.waitingChannel = null;
-      receiver.state = "ready";
-      this.readyQueue.push(receiver.id);
+      receiver.mailboxChannel = channel;
+      this.wake(receiver);
 
       // GOTCHA-COOS: bound consecutive CSP handoffs so READY peers are not starved.
       this.consecutiveHandoffs += 1;
@@ -261,11 +325,13 @@ export class CoosKernel implements CurrentTaskPort {
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
 
-    if (receiver.hasMailbox) {
+    if (receiver.mailboxChannel !== null) {
+      if (receiver.mailboxChannel !== channel) return { action: "direct_switch", payload: undefined };
+      if (slot.request) slot.request.delivered = true;
       const delivered = receiver.mailbox as T;
       receiver.cancelMailbox = undefined;
       receiver.mailbox = undefined;
-      receiver.hasMailbox = false;
+      receiver.mailboxChannel = null;
       return { action: "direct_switch", payload: delivered };
     }
 
@@ -278,9 +344,12 @@ export class CoosKernel implements CurrentTaskPort {
       slot.direction = "none";
       slot.payload = undefined;
 
-      sender.waitingChannel = null;
-      sender.state = "ready";
-      this.readyQueue.push(sender.id);
+      if (slot.request) {
+        slot.request.receiver = receiver;
+        slot.request.delivered = true;
+      } else {
+        this.wake(sender);
+      }
 
       this.consecutiveHandoffs += 1;
       if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
@@ -290,6 +359,7 @@ export class CoosKernel implements CurrentTaskPort {
       return { action: "direct_switch", payload: delivered };
     }
 
+    if (slot.request) return { action: "direct_switch", payload: undefined };
     assert.ok(slot.direction === "none", `Channel ${channel} already has a waiting receiver`);
     slot.waiter = recvId;
     slot.direction = "recv";

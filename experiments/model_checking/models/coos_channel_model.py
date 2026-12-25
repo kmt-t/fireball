@@ -140,6 +140,7 @@ def build_model(*, guards: bool = True, max_handoffs: int = DEFAULT_MAX_HANDOFFS
                 ("s_complete_with_late_event", "s_main_loop"),
                 # 待機タスクを期限起床させない変異と、待機処理中にREADYタスクを
                 # 実行しない変異を、それぞれ別の反例状態として残す。
+                ("s_timed_wait_blocked", "s_timed_wait_resumed"),
                 ("s_timed_wait_blocked", "s_timed_wait_stuck"),
                 ("s_timed_wait_blocked", "s_timer_peer_starved"),
             ]
@@ -220,6 +221,9 @@ def properties() -> list[FormalProperty]:
         AtomicProposition("reschedule_pending"),
         Not(AF(AtomicProposition("generation_complete"))),
     )
+    early_resume = And(
+        Not(AtomicProposition("timer_expired")), EX(AtomicProposition("timer_wait_resumed"))
+    )
     timed_wait_completion_violation = And(
         AtomicProposition("timer_waiting"),
         Not(AF(AtomicProposition("timer_wait_resumed"))),
@@ -228,6 +232,7 @@ def properties() -> list[FormalProperty]:
         AtomicProposition("timer_peer_pending"),
         Not(AF(AtomicProposition("timer_peer_dispatched"))),
     )
+
     def next_guard(name: str, trigger: str, required: str) -> FormalProperty:
         violation = And(AtomicProposition(trigger), EX(Not(AtomicProposition(required))))
         return {
@@ -337,7 +342,15 @@ def properties() -> list[FormalProperty]:
             "expect": True,
         },
         {
-            "name": "timed_wait_resumes_after_its_deadline",
+            "name": "timer_resume_requires_expiry",
+            "kind": "safety",
+            "logic": "CTL",
+            "formula": AG(Not(early_resume)),
+            "violation": early_resume,
+            "expect": True,
+        },
+        {
+            "name": "timed_wait_eventually_resumes",
             "kind": "liveness",
             "logic": "CTL",
             "formula": AG(

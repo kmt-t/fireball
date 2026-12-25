@@ -120,6 +120,19 @@ test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpAre
   assert.equal(arena.used, before);
 });
 
+test("TEST-VMMIO-01 / TEST-VMMIO-02: RAM bypass checks the entire width before writing", () => {
+  const mem = new VmmioSpace(1, 1, 64, 32, 8);
+  const end = 65536;
+  assert.ok(mem.storeU32(end - 4, 0x12345678, undefined).ok);
+  const oob = { ok: false, error: "oob_access" };
+  assert.deepEqual(mem.loadU8(end - 1, undefined), { ok: true, value: 0x12 });
+  assert.deepEqual(mem.loadU8(end, undefined), oob);
+  assert.deepEqual(mem.storeU16(end - 1, 0, undefined), oob);
+  assert.deepEqual(mem.loadU32(end - 3, undefined), oob);
+  assert.deepEqual(mem.loadU32(end - 4, undefined), { ok: true, value: 0x12345678 });
+  assert.deepEqual([mem.tlbHits, mem.tlbMisses], [0, 0]);
+});
+
 test("VmmioSpace 2-stage folding XOR TLB separates FCs, checks perms on hit, and allocates SHM pages", () => {
   const s12 = foldXorTlbIndex(0xc0003, 0x1f);
   const s14 = foldXorTlbIndex(0xe0003, 0x1f);

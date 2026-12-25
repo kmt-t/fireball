@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .spec-integrator/doc_cache.db
-          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.ts', 'tools/spec-integrator/package.json', 'tools/spec-integrator/package-lock.json', 'tools/spec-integrator/prompts/**', 'tools/*.sh', 'tools/*.prompt', 'tools/select/*.mjs') }}
+          key: document-audit-v1-${{ hashFiles('.github/workflows/document-lint.yml', 'docs/**/*.md', 'docs/**/*.py', 'experiments/lean4/**/*.lean', 'experiments/lean4/lean-toolchain', 'experiments/model_checking/**/*.py', 'spec-integrator.yaml', 'spec-consistency.lock', 'tools/spec-integrator/src/**/*.ts', 'tools/spec-integrator/package.json', 'tools/spec-integrator/package-lock.json', 'tools/spec-integrator/prompts/**', 'tools/*.sh', 'tools/*.prompt', 'tools/*.mjs', 'tools/select/*.mjs') }}
       - name: Run explicitly requested cloud LLM audit
         if: github.event_name == 'workflow_dispatch' && inputs.run_llm_audit
         env:

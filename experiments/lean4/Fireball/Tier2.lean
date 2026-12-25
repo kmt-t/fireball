@@ -53,9 +53,33 @@ theorem packOffsetsAux_lower_bound (cursor : Nat) (ts : List ValType) :
       have hStep := ih (cursor + valTypeWords t)
       omega
 
-theorem packOffsetsAux_head_disjoint_from_tail (cursor : Nat) (t : ValType) (rest : List ValType) :
+theorem packOffsetsAux_end_le_final (cursor : Nat) (t : ValType) (rest : List ValType) :
     cursor + valTypeWords t ≤ (packOffsetsAux (cursor + valTypeWords t) rest).2 :=
   packOffsetsAux_lower_bound (cursor + valTypeWords t) rest
+
+theorem packOffsetsAux_start_bound (cursor : Nat) (ts : List ValType) :
+    ∀ r ∈ (packOffsetsAux cursor ts).1, cursor ≤ r.1 := by
+  induction ts generalizing cursor with
+  | nil => simp [packOffsetsAux]
+  | cons t rest ih =>
+    intro r hr
+    simp only [packOffsetsAux, List.mem_cons] at hr
+    rcases hr with he | ht
+    · subst r
+      exact Nat.le_refl _
+    · exact Nat.le_trans (Nat.le_add_right _ _) (ih _ r ht)
+
+theorem packOffsetsAux_head_disjoint_from_tail (cursor : Nat) (t : ValType) (rest : List ValType) :
+    ∀ r ∈ (packOffsetsAux (cursor + valTypeWords t) rest).1, cursor + valTypeWords t ≤ r.1 :=
+  packOffsetsAux_start_bound _ _
+
+theorem packOffsetsAux_pairwise (cursor : Nat) (ts : List ValType) :
+    (packOffsetsAux cursor ts).1.Pairwise (fun a b => a.1 + a.2 ≤ b.1) := by
+  induction ts generalizing cursor with
+  | nil => simp [packOffsetsAux]
+  | cons t rest ih =>
+    simp only [packOffsetsAux, List.pairwise_cons]
+    exact ⟨packOffsetsAux_head_disjoint_from_tail cursor t rest, ih _⟩
 
 /-- Non-vacuity witness: `[i32, i64, f32, f64]` packs tightly into 6 words (`[0, 1, 3, 4]`). -/
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =

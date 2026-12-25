@@ -42,12 +42,12 @@ graph TD
     ROM["Flash/ROM 上の元 WASM コード (直接参照)"]
     BB["BasicBlock metadata (interpreter_rel)"]
     Pool["interpreter_annotation_pool (8bit-packed バイト列)"]
-    RPN["インライン RPN 要素列 (has_rpn_ext=1 直後・途中注釈省略)"]
+    RPN["インライン RPN 要素列（途中の個別注釈を省略）"]
 
     BB -->|先頭カーソル| Pool
     Pool -->|"rel がそのまま RPN 先頭 (has_rpn なし)"| RPN
     RPN -->|code_bytes でまとめてスキップ| ROM
-    Pool -.->|固定幅 IEEE754 定数のみ元参照| ROM
+    Pool -.->|プレーン時の浮動小数点定数| ROM
 ```
 
 ### 3.3 主要な構成要素
@@ -57,11 +57,11 @@ graph TD
 | :--- | :--- | :--- |
 | BasicBlock 先頭位置 | 制御遷移時に `execution_context.rel` へ設定する開始位置 | `interpreter_rel`、命令別変換表なし |
 | 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令は opcode 定数で代替 |
-| 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | 注釈へ複製せず元 ROM コードから直接読む |
+| 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | プレーン時は ROM から直接読み、RPN 符号化時は定数のビット列を要素に含める |
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
 | RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）の `rel` に直接インライン配置。`has_rpn` なし、覆われた命令の個別注釈は省略（詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)） |
 
-#### 命令別注釈レコード形式（形式分岐 `if` なし、RPN のみ例外・`br_table` は `label_count` 件の固定幅要素列）
+#### 命令別注釈レコード形式（形式分岐 `if` なし、RPN のみ例外・`br_table` は default を含む `label_count + 1` 件の固定幅要素列）
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |

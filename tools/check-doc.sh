@@ -20,7 +20,7 @@ Usage:
 
 Options:
   -r, --report <path> Path to generated markdown report (default: reports/doc_report.md).
-  --clean             Run clean verification without using cached assessment/graph state.
+  --clean             Delete all rows in the selected DB, including audit evidence, before verifying.
   -c, --config <path> Path to configuration file (default: spec-integrator.yaml).
   -h, --help          Show this help message.
 EOF
@@ -56,6 +56,6 @@ else
 fi
 
 if [[ "$CONFIG" == "spec-integrator.yaml" && ${#FILES[@]} -eq 0 ]]; then
-    node --test --test-isolation=none tools/select/contract.test.mjs
+    node --test --test-isolation=none tools/select/contract.test.mjs tools/evidence-matrix.test.mjs
 fi
 exec node "${CMD_ARGS[@]}"

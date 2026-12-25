@@ -196,3 +196,21 @@ test("TEST-COOS-01/02/05: a second sender cannot overwrite a suspended sender", 
   assert.equal(coos.getTaskState(runtime), "ready");
   assert.equal(coos.getChannelState(1), "none");
 });
+
+test("TEST-IPCR-09 / TEST-INT-80: an unmatched request survives idle until its peer arrives", () => {
+  const { coos, ipc, runtime, server, lookup, receive } = fixture();
+  const channel = lookup(runtime);
+  const sent = coos.runAsTask(runtime, () => ipc.sendMessage(channel, []));
+  assert.ok(sent.ok);
+  for (let round = 0; round < 3; round++) {
+    coos.triggerIdle();
+    assert.equal(coos.getTaskState(runtime), "blocked_send");
+    assert.equal(coos.getChannelState(channel), "send");
+  }
+  const received = receive();
+  assert.ok(received.ok);
+  assert.equal(received.value, sent.value);
+  assert.equal(coos.getTaskState(runtime), "blocked_send");
+  assert.equal(coos.runAsTask(server, () => ipc.replyMessage(received.value, 1)), "success");
+  assert.equal(coos.getTaskState(runtime), "ready");
+});

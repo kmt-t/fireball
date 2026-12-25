@@ -165,6 +165,8 @@ $$
 
 | そのまま適用すると破れる規則 | 区別を必要とした反例 | 理論へ戻した条件 | 再検証する境界 |
 | --- | --- | --- | --- |
+| 同じ値なら同じ経路を通った | 設定上書きで JIT が起動せず、比較した実行系が一致した | 観測に対象版と実経路を含める。構成の前提が崩れたら、その証拠に依存する主張も再判定する | [`wasm_core_mvp_test_results.md`](docs/qa/wasm_core_mvp_test_results.md) |
+| 最終位置が進めば各領域も重ならない | 中間の二つの開始位置が同じでも最終位置は進められる | 消去した各領域の位置が必要なら、順序付きの全対に対して終端と開始を比較する | [`Tier2.lean`](experiments/lean4/Fireball/Tier2.lean) |
 | 入退出が対なら集計も正しい | 中断した関数の間に別の候補の start を挟むと、呼出していない相手への辺ができる | 発行元を識別できる段階で観測列を分け、集計後の関係も比較する | 公開前の観測（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） と 呼出し集計（[`guest_profiler_test_spec.md`](docs/qa/tier3_plugins/guest_profiler_test_spec.md)） |
 | 識別子が等しければ同じ相手へ返せる | 返信待ちに送信者が終了し、別タスクが同じ ID を取得する | 要求の開始から完了まで存続した実体と配送経路を照合する。途中の失効を取消しとして観測する | IPC（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)） の受信・返信・終了 |
 | 注入した条件で通れば結線も正しい | 試験が安全点フラグを操作すると、ホスト呼出し中にも転送できる誤配線を見逃す | 条件を生成する実経路を一度は通し、拒否後に保存された状態も比較する | 観測（[`runtime_observability_test_spec.md`](docs/qa/tier2_runtime/runtime_observability_test_spec.md)） の再入と復帰 |

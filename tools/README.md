@@ -22,7 +22,7 @@
 
 | 分類 | 対象・役割 | 主な入口 |
 | :--- | :--- | :--- |
-| **準備・更新** | フォーマッタはファイルを変更する。build は DocGraph と整合性の基準データを更新する。どちらも合否を示す検査ではない。 | format-doc、format-src、build |
+| **準備・更新** | フォーマッタはファイルを変更する。build は DocGraph と索引を更新する。どちらも合否を示す検査ではない。 | format-doc、format-src、build |
 | **決定的な品質ゲート** | ドキュメント構造・Mermaid 構文・要求追跡・Tier・WIT・証跡・検証義務・整合性・識別子を `check-doc` で機械判定する。形式モデル・複雑度（`lizard`）・`ruff` は `check-src` で実行する。 | check-doc、check-src |
 | **証拠の実行** | 単体・結合テスト、形式モデル、シナリオ、ベンチマークを実行して動作や性質を確かめる。必要な証拠と登録先は製品仕様マトリクスで確認する。 | 各検証成果物の実行入口。`experiments/tssim` は `npm --prefix experiments/tssim test`。 |
 | **意味・リスク監査** | LLM によるリスク評価・意味整合性を調べる。API 利用を伴う監査はユーザーの明示指示がある場合だけ実行する。 | risk、llm-single-review、llm-keyword-review、llm-judge |
@@ -46,7 +46,7 @@ check-doc と check-src はそれぞれドキュメント検証とソース検�
 | :--- | :--- |
 | Markdown の仕様・設計・検証資料 | 対象ファイルを指定した check-doc（Mermaid 構文検査を含む）。 |
 | C++、Python、TypeScript、コンセプト、形式モデル | 対象の check-src / lint を使う。変更ファイルに合う -g を指定し、直接関係するテストも実行する。 |
-| 設計書と要求キーワードの編集 | check-doc で連動修正漏れを確認する。問題を解消してから build で基準データを更新する。先に build すると編集差分を検査できない。 |
+| 設計書と要求キーワードの編集 | check-doc は現在の文書を再読込して整合性を検査する。build は索引を再構築する。版間の変更は Git の差分で確認する。 |
 | LLM 判定義務 {VERIFY_LLM} の履行 | ユーザーの明示指示を受けて llm-judge を実行する。他のレビュー結果では義務を履行できない。 |
 
 LLM リスク評価・意味監査の未実施・未固定・陳腐化・対象漏れは `check-doc` の警告とする。記録済みの `FAIL` と高リスクキーワードへの検証タグ欠落はエラーとして扱う。
@@ -100,7 +100,9 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 ## 標準コマンド
 
 Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files...]` は対象ファイルの省略可能な指定を表す。
-`-g` / `--group` には `cpp`、`python`、`concepts`、`formal`、`ts`、`sh`、`all` を指定する。
+`check-src` と `lint` のグループは `cpp`、`python`、`concepts`、`formal`、`ts`、`sh`、`all`。TS プロジェクト内のファイル指定では所属プロジェクト全体を型検査する。`format-src` はこのうち `ts` と `sh` を除く。
+
+**監査記録の保護**　`check-doc.sh --clean` は指定 DB のユーザーテーブルから監査記録も含めて全行を削除する。再現試験では `SPEC_INTEGRATOR_DB_PATH="$(mktemp -d)/trial.db" ./tools/check-doc.sh --clean` で隔離する。
 
 | 目的 | コマンド |
 | :--- | :--- |
@@ -111,6 +113,12 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 | ソース整形 | `./tools/format-src.sh -g <group> [files...]` |
 | DocGraph・索引の更新 | `./tools/build.sh` |
 | 識別子の次番号確認 | `./tools/next-id.sh <prefix>` |
+
+### 文書と実行物の対応
+
+既定設定の全件検査は [製品仕様・証拠マトリクス](../docs/qa/product_verification_matrix.md) の各行を設計書の宣言と照合する。設計書・コンセプト・形式モデル・試験仕様のファイル集合、宣言、一覧の三者が一致しなければ失敗する。複数の証拠を同じキーで列挙できる。各パスは設計書のディレクトリ、文書ルート、リポジトリルートの順に解決する。ファイルの存在だけでは、証明や実行の範囲は確定しない。
+
+`check-src.sh -g formal` は COOS 試験仕様の命題名と CTL 式を実行モデルの出力と照合する。式の欄は `properties()` が返す命題名と式の文字列表現をそれぞれインラインコードにし、間を `<br>` で区切る。到達不能な待機と早すぎる再開を反例として検査する。
 
 ### 受信選択の検証
 
@@ -153,12 +161,9 @@ OpenRouter の判定APIが HTTP エラーを返した場合、その結果を PA
 
 CIは `tools/check-src.sh`（`bash -n`・`tsc`・`lizard`・`ruff`・形式モデル）、`experiments/tssim` テスト、`tools/spec-integrator` テスト、CMakeビルドを実行する。
 
-文書ゲートもpush・PRで実行する。
-監査DBは、文書・概念・形式モデル・設定・検証器のハッシュが完全一致するGitHub Actionsキャッシュから復元する。
-キャッシュがない場合や検証義務が古い場合は失敗する。
-監査を省略して合格にする経路は設けない。
+push・PR の文書検査では、監査結果の欠落は警告として報告する。検査が成功しても意味監査の完了を示さない。
 キャッシュの参照範囲は[GitHubのbranch規則](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)に従う。
-作業branchの証跡をmainから復元できない場合は、mainでも明示監査が必要となる。
+キャッシュキーの入力は [document-lint.yml](../.github/workflows/document-lint.yml) の `hashFiles` に従う。復元した判定の有効範囲は入力に含まれるファイルに限る。
 有料監査の更新は、手動workflowの`run_llm_audit`を明示指定して実行する。
 その実行にはrepository secretの`OPENROUTER_API_KEY`が必要である。
 ジョブでriskと記録付きjudgeを全件実行し、文書ゲート合格後に証跡を保存する。

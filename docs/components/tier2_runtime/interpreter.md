@@ -18,7 +18,7 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 - **ネイティブ注釈プールと静的制御遷移（`{StaticControlAnnotation}`）**: <!-- definition: {StaticControlAnnotation} -->
   - Loader がロード時に各 BasicBlock の導出値（ローカルオフセット、分岐先、命令幅等）を [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) の Interpreter 注釈プールへ格納し、実行時は `rel` ポインタから読み取る。
   - 制御構造の対応終端・分岐先・スタック復元値はロード時に解決し（ネスト上限はロード時検査）、実行時の制御フレーム配列や PC→BasicBlock 検索を持たない。
-  - 制御を移す Runtime API は遷移先の `ip`、`current_block_index`、`rel` を確定し、CPS 終端時のみ `false` を返す。
+  - 制御を移す Runtime API は遷移先の `ip`、`current_block`、`rel` を確定し、CPS 終端時のみ `false` を返す。
   - `block`、`loop`、`else` は CPS を終了しない。`end` は同一 BasicBlock 内なら継続し、別 BasicBlock 遷移または関数復帰なら終了する。
 
 ## 2. アーキテクチャ分類
@@ -140,7 +140,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 構造体全体の物理サイズとオフセットは対象ABI（ARMv8-M）で確定する（TBD）。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。Interpreter dispatcherは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
 
-参照実装（`experiments/tssim`）もロード時に確定したdelimiter、ELSE継続先、分岐先とstack復元値を注釈列（`AnnotatedOp`）へ保持する。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
+参照実装（`experiments/tssim`）もロード時に確定したdelimiter、ELSE継続先、分岐先とstack復元値を単一の `annotationPool` に保持し、`rel` で読み進める。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
 
 **共有オペランドスタックの不変条件 (`{SharedOperandStack}`)**: <!-- definition: {SharedOperandStack} -->
 オペランドスタックをWASM値の格納先とする。`sp`はスタック頂点の次を指す。Interpreter/JIT間の遷移、Runtime API呼出し、トラップ処理は共有オペランドスタックと`execution_context`を正本にする。対象アーキテクチャ間でこの状態契約を共有する。
@@ -159,14 +159,14 @@ function view、ローカル・オペランド基点、復帰位置、境界停�
 `ローカル値領域`のフレーム開始位置は32-bit wordポインタで保持する。
 記述子はCallStackへ固定容量で積む。関数メタデータは記述子の生成時に一度取得して紐付け、命令実行中にコードや制御表を再検索しない（{CallFrameMetadataCache}）。 <!-- definition: {CallFrameMetadataCache} --> ローカル値は現在の空き位置から確保し、記述子に保存した開始位置から参照する。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{UntypedWordLocalRegion}）。 <!-- definition: {UntypedWordLocalRegion} -->
 
-`local.get`, `local.set`, `local.tee` は型を解釈しない。CallFrameの `local_offsets[local_index]` と関数viewの `local_types[local_index]` から対象ワード範囲を取得する。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常のInterpreter opcode経路は呼出し先の入口を確定してnative dispatcherのcall boundaryへ戻り、dispatcherが確定済みの呼出し先から実行を続ける。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済み呼出し先をそのCPS列から実行する。呼出し先復帰時は保存した復帰BasicBlock (`return_block`) から呼出し元の metadataと`rel`を取得し、native dispatcherが呼出し元の次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこから呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
+`local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。JIT trace末尾のcall stencilは専用Tier 2 CPS handlerへ直接tail-callし、定義済み呼出し先をそのCPS列から実行する。呼出し先復帰時は保存した復帰BasicBlock (`return_block`) から呼出し元の metadataと`rel`を取得し、native dispatcherが呼出し元の次命令を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、そこから呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
 
 値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{UntypedWordStack}）。 <!-- definition: {UntypedWordStack} -->
 
 **ローカルレイアウト表 (`{LocalLayoutTable}`)**: <!-- definition: {LocalLayoutTable} -->
 Loaderは関数の全ローカルについて、引数を先頭に含むワードオフセットとワード数を一度だけ計算する。ローカルは連続配置し、i32/f32は1ワード、i64/f64は2ワードを占有する。同一フレーム内でサイズを混在できる。
 オフセット表はローカルあたり16bitで保持する。幅は保持済みlocal typeから決定する。`local_slot_count` は全ローカルのワード数の合計である。
-Interpreterはローカルindexから事前計算済みword offsetとlocal typeを参照し、幅を型から決定する。JITコンパイラも同様に`local.get`、`local.set`、`local.tee`を操作・型別のステンシルへlowerし、trace compile時に解決したword offsetを命令へ直接書き込む。offset別のステンシルvariantやRuntime API経路は設けない。
+非融合命令の幅とスロットの配置は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md) に従う。JITコンパイラは`local.get`、`local.set`、`local.tee`を操作・型別のステンシルへlowerし、trace compile時に解決したword offsetを命令へ直接書き込む。offset別のステンシルvariantやRuntime API経路は設けない。
 **設計理由**: 32bitローカルだけのフレームの使用量を保ち、wide localがある場合も他のローカルへ余分なslotを割り当てない。RAM追加分はロード時offset表の2バイト/ローカルである。
 
 | 項目名 | 機能と役割 | 型分類 | 備考 |
@@ -280,7 +280,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - インタープリタの return ハンドラが呼ぶRuntime APIが callee の `関数呼出し記述子` をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
 - **Hotspot検知と JIT 候補ビットマップ（`JIT_CandidateBitmap`）**:
-  - JIT 拡張有効時は、判定点で `current_block_index` と開始 PC を JIT 拡張の観測入口へ通知し、候補マスク外のブロックは追跡を省略する。
+  - JIT 拡張有効時は、判定点で現在のブロック参照から得るブロック番号と開始 PC を JIT 拡張の観測入口へ通知し、候補マスク外のブロックは追跡を省略する。
   - 履歴の記録・分析・コンパイル要求は Tier 3 JIT 拡張内部（yield / Runtime API / trap / 完了境界）で完結し、JIT trace/chain 実行中は記録しない。
   - Interpreter や vSoC は JIT キャッシュ・候補マスク・キューを直接参照しない。
 - **トレース境界での協調的Yield (`ADR-VSOC-01`)**:
@@ -441,8 +441,8 @@ sequenceDiagram
 
 - **スタックレス実行（`{InterpreterContextStackless}`）**: <!-- definition: {InterpreterContextStackless} --> C++ CPS ハンドラは `ctx, ip, sp, rel` の 4 引数で末尾継続するため、WASM 命令ごとに C++ コールスタックを消費しない。
 - **制御境界と `call` / `call_indirect`**:
-  - 遷移先確定済み（`ip`, `current_block_index`, `rel`）の状態で次のハンドラを継続し、JIT trace 入口や閾値到達時のみ `false` で CPS を終える（`kCallBoundary` は使わない）。
-  - 定義済みゲスト関数の `call` / `call_indirect` は CallFrame と遷移先メタデータを設定してそのまま 呼出し先 入口から継続し、復帰時は `return_block_index` から呼出し元の次命令を再開する（JIT trace 末尾からの call も専用 Tier 2 CPS ハンドラへ tail-call する）。
+  - 遷移先確定済み（`ip`, `current_block`, `rel`）の状態で次のハンドラを継続し、JIT trace 入口や閾値到達時のみ `false` で CPS を終える（`kCallBoundary` は使わない）。
+  - 定義済みゲスト関数の `call` / `call_indirect` は CallFrame と遷移先メタデータを設定してそのまま呼出し先の入口から継続し、復帰時は `return_block` から呼出し元の次命令を再開する（JIT trace 末尾からの call も専用 Tier 2 CPS ハンドラへ tail-call する）。
   - 対象命令: 制御・スタック（`block`, `loop`, `if`, `br`, `br_if`, `drop`, `select`, `return`）、ローカル変数（`local.get/set/tee`）、数値演算（`i32`/`i64`/`f32`/`f64`）。
 
 `call_indirect`は実行時に選択した関数だけを期待シグネチャと照合する。

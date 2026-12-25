@@ -377,7 +377,7 @@ stateDiagram-v2
 
 ### 4.3.1 二分探索による O(log N) 低遅延ルックアップ
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} -->
-* **サービス検索**: サービスレジストリ（URI から channel_id への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。実装詳細は `ipc_router_concept.py` を参照する。実測性能は [`low_latency_lookup_bench.py`](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py) で検証済みである。キー数を1000倍にした場合でも、探索時間は理論通り約2倍に留まる。
+* **サービス検索**: サービスレジストリ（URI から channel_id への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。実装詳細は `ipc_router_concept.py` を参照する。整数キーの FlatMap ベンチが測るのは索引操作のみ。TS の URI 解決にはハッシュ計算とバケット内の文字列比較もあり、名前解決全体の所要時間は未測定。
 * **メッセージ内検索**: メッセージ引数は、キー値を昇順にソートした固定長配列として実装する。受信側でのパラメータ探索に $O(\log N)$ の二分探索を適用し、ゼロコスト抽象化を保証する。
 
 ### 4.3.2 CSP Handoff の協調復帰条件

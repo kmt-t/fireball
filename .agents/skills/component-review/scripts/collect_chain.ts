@@ -4,6 +4,7 @@
  * （仕様書 → 形式検証 → コンセプトコード → 単体テスト / WIT）
  * の構成ファイルを自動収集・存在確認するヘルパースクリプト。
  */
+import { parseEvidence, resolveEvidence } from "../../../../tools/spec-integrator/src/evidence_paths.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -59,26 +60,7 @@ function listDirectFiles(dirPath: string, predicate: (name: string) => boolean):
     .map((entry) => path.join(dirPath, entry.name));
 }
 
-function parseEvidenceBlock(content: string): Record<string, string[]> {
-  const match = /<!--\s*evidence:\s*([\s\S]*?)\s*-->/i.exec(content);
-  const block = match?.[1];
-  if (!block) return {};
 
-  const result: Record<string, string[]> = {};
-  for (const rawLine of block.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const colon = line.indexOf(":");
-    if (colon === -1) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
-    if (!val) continue;
-    const list = result[key] ?? [];
-    list.push(val);
-    result[key] = list;
-  }
-  return result;
-}
 
 function topLevelSections(filePath: string): string[] {
   const sections: string[] = [];
@@ -141,7 +123,7 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   const componentName = path.parse(specFile).name;
 
   const content = fs.readFileSync(specFile, "utf8");
-  const evidences = parseEvidenceBlock(content);
+  const evidences = parseEvidence(content);
   const contractOnly = (evidences["contract-only"] ?? []).some((v) => v.toLowerCase() === "true");
 
   const formalFiles: string[] = [];
@@ -151,38 +133,13 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   const benchmarkFiles: string[] = [];
   const missingEvidences: string[] = [];
 
-  for (const f of evidences.formal ?? []) {
-    const candTier = path.resolve(tierDir, f);
-    const candRepo = path.resolve(repoRoot, f);
-    const resolved = fs.existsSync(candTier) ? candTier : candRepo;
-    if (fs.existsSync(resolved)) {
-      formalFiles.push(resolved);
-    } else {
-      missingEvidences.push(`formal: ${f}`);
-    }
-  }
-  for (const c of evidences.concept ?? []) {
-    const resolved = path.resolve(tierDir, c);
-    if (fs.existsSync(resolved)) {
-      conceptFiles.push(resolved);
-    } else {
-      missingEvidences.push(`concept: ${c}`);
-    }
-  }
-  for (const b of evidences.benchmark ?? []) {
-    const resolved = path.resolve(tierDir, b);
-    if (fs.existsSync(resolved)) {
-      benchmarkFiles.push(resolved);
-    } else {
-      missingEvidences.push(`benchmark: ${b}`);
-    }
-  }
-  for (const w of evidences.wit ?? []) {
-    const resolved = path.resolve(tierDir, w);
-    if (fs.existsSync(resolved)) {
-      witFiles.push(resolved);
-    } else {
-      missingEvidences.push(`wit: ${w}`);
+  for (const [key, files] of Object.entries({
+    formal: formalFiles, concept: conceptFiles, benchmark: benchmarkFiles, wit: witFiles, test: testSpecFiles,
+  })) {
+    for (const ref of evidences[key] ?? []) {
+      const resolved = resolveEvidence(ref, tierDir, path.join(repoRoot, "docs"), repoRoot);
+      if (resolved) files.push(resolved);
+      else missingEvidences.push(key + ": " + ref);
     }
   }
 
@@ -204,7 +161,7 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   }
 
   const qaTierDir = path.join(repoRoot, "docs", "qa", tierName);
-  testSpecFiles.push(
+  if (!evidences.test) testSpecFiles.push(
     ...listDirectFiles(qaTierDir, (n) => n.includes(componentName) && n.endsWith("_test_spec.md")),
   );
   if (testSpecFiles.length === 0) {

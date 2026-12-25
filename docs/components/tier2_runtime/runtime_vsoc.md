@@ -606,7 +606,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 ## 7. 形式検証・テスト仕様との対応
 
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-現行C++ dispatcherと共通chain dispatcherの実行経路は、参照実装の直接テストと形式モデルで確認する。
+[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は TS の COOS からの再開と外部出力を照合する。製品 C++ の dispatcher および共通 chain dispatcher の実経路は未検証である。
 この証拠からARMv8-Mの実機適合性を推定しない。
 
 ### 7.1 検証対象の不変条件

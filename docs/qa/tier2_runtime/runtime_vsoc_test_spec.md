@@ -297,7 +297,11 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 - `TEST-VSOC-11`、`TEST-VSOC-51`、`TEST-VSOC-54`、`TEST-VSOC-56` は割込みの保留、拒否、処理結果、再スケジュールの世代を照合する。
 - `TEST-VSOC-13..TEST-VSOC-17` の競合・回収に関するモデル上の判定と、`TEST-IDLE-01`、`TEST-TIER-02..TEST-TIER-03` の idle・ウォームアップ・分岐時の実行経路を別に記録する。
 
-### 同期copy経路の確認範囲
+### 現行 TS の観測と旧環境の区別
+
+[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は yield 時のキュー順と WASI 出力、ロード失敗時の非公開を、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は idle 境界の出力を検査する。以下の旧環境の件数・生成範囲は現行 TS や C++ の実績には含めない。
+
+### 旧 Python 環境の記録（同期 copy）
 
 | 実際に観測する条件 | 設計との対応と限界 |
 | :--- | :--- |
@@ -306,10 +310,10 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、PTEとownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
 | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
 
-### vDMA転送の検証
+### 旧 Python 環境の記録・vDMA転送の検証
 <!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->
 
-通常転送は実guestから `System.run_guest` を通す。
+旧環境の通常転送は guest から `System.run_guest` を通した。
 bulkの拒否は同じRuntimeEngineの既存実行境界で構造化trapを直接観測する。
 内部の `AssertionError` は成功扱いにしない。
 期待byte列は転送前snapshotとfixtureで定めた領域配置から導く。
@@ -344,7 +348,7 @@ aliasには3つの固定例も置く。
 製品ファイルは変異検査で変更していない。
 関連9ファイルの回帰428件も成功した。
 
-### 外部vDMAサービスのモックによる検証
+### 旧 Python 環境の記録・外部vDMAサービスのモックによる検証
 <!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
 
 実機がないことは、外部依存の状態を制御したテストを省略する理由にならない。
@@ -382,7 +386,7 @@ clean、barrier、invalidateの手順は外部サービスモックの入力条�
 実Gatewayでの失敗結果の成功化、実SchedulerでのISR即時配送、実guest loadでの誤った読出し値を隔離環境で注入した。
 3種類すべてを検出した。
 
-### 実行対応
+### 旧 Python 環境の記録・実行対応
 
 | 要求・契約 | 直接観測する状態 |
 | :--- | :--- |
@@ -396,7 +400,7 @@ clean、barrier、invalidateの手順は外部サービスモックの入力条�
 
 LoaderとDebuggerの補助統合ケースには、実際に観測する操作と限定したケースIDを記載する。
 補助driverでの実行を、通常Interpreterの命令粒度変更や全native ABIの証拠へ読み替えない。
-線形CPU copyのHypothesis試験も、pytest入口と通常ランナーから実行する。
+旧環境の線形 CPU copy 試験には pytest と旧ランナーの実行入口があった。
 
 ## 4. 未検証・スコープ外
 

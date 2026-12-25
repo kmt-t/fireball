@@ -245,7 +245,7 @@ test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match r
   }
 });
 
-test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and const ops encode to RPN; pure copies do not", () => {
+test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and const ops encode to RPN; pure copies do not increase exprCount", () => {
   const wasm = emitWasmModule({
     types: [
       { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
@@ -359,4 +359,56 @@ test("TEST-RPN-09: END_TEE (0x3F) handles 1w/2w local.tee as a single expression
   const r3 = runPair(wasm, "tee_trap", [10, 0]);
   assert.equal(r3.out.kind, "trap");
   assert.equal(r3.rpn.vsoc.currentExecContext!.readLocalValue(2), 88);
+});
+
+test("TEST-INTP-83: br_table source width and annotation storage have separate bounds", () => {
+  for (const enableRpn of [false, true]) {
+    for (const n of [0, 1, 251, 252, 255, 256]) {
+      const count = n < 128 ? [n] : [(n & 127) | 128, n >> 7];
+      const table = [OP.BR_TABLE, ...count, ...Array<number>(n + 1).fill(0)];
+      const wasm = emitWasmModule({
+        types: [{ params: [VALTYPE_I32], results: [] }],
+        functions: [{ typeIndex: 0, locals: [], exportName: "run",
+          body: [OP.BLOCK, 0x40, OP.LOCAL_GET, 0, ...table, OP.END] }],
+      });
+      assert.doesNotThrow(() => new WebAssembly.Module(wasm));
+      const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
+      const loaded = vsoc.load(wasm);
+      if (n > 251) {
+        assert.ok(!loaded.ok);
+        assert.match(loaded.error.message, /Instruction width .* exceeds u8 limit/);
+        continue;
+      }
+      assert.ok(loaded.ok);
+      const pool = loaded.value.functions[0]!.annotationPool;
+      const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
+      assert.deepEqual([...pool.slice(start, start + 3)], [table.length, n, 0]);
+      assert.equal(pool.length - start - 4, 3 + 4 * (n + 1)); // two end records
+      for (const index of [0, n]) assert.equal(vsoc.callExport("run", [index]).kind, "returned");
+    }
+  }
+});
+
+test("TEST-RPN-08: standalone transfers encode values without counting arithmetic expressions", () => {
+  for (const [type, body, bytes, arg] of [
+    [VALTYPE_I32, [OP.LOCAL_GET, 0], 4, 7],
+    [VALTYPE_F32, [OP.F32_CONST, 0, 0, 160, 63], 7, 1.25],
+    [VALTYPE_F64, [OP.F64_CONST, 0, 0, 0, 0, 0, 0, 4, 64], 11, 2.5],
+  ] as const) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [type] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: [...body] }],
+    });
+    for (const enableRpn of [false, true]) {
+      const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
+      const loaded = vsoc.load(wasm);
+      assert.ok(loaded.ok);
+      const fn = loaded.value.functions[0]!;
+      assert.equal(fn.annotationPool.length - 2, enableRpn ? bytes : type === VALTYPE_I32 ? 3 : 0);
+      assert.equal(fn.rpnStats.exprCount, 0);
+      const output = vsoc.callExport("run", [7]);
+      assert.equal(output.kind, "returned");
+      assert.deepEqual(output.values, [arg]);
+    }
+  }
 });

@@ -19,27 +19,30 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 | :--- | :--- | :--- |
 | **Tier 1 Core** | `BumpArena`（`save`/`restore` ロールバック）・`RingBuffer`・`BitView<1\|2\|4>`・`ReadOnly/Mutable FlatMap/FlatSet`（`narrow`/`slice` 単調縮小・二分検索）・`ReadOnlyRadixBinaryTreeView`（`find`/`findMatching`/`findInterval`）・`fnv1a32Bytes`、COOS 協調スケジューラ、割込み FIFO、`FB_CONF_*` 21KB/32KB 予算 | `src/tier1_core/` |
 | **Tier 1 Interface** | IPC ルータ（FNV-1a `MutableFlatMapStorage`、RBAC・preflight・所有権移譲）、サービス障害隔離・自己再起動 | `src/tier1_interface/` |
-| **Tier 2 Runtime** | ゼロコピー Loader（ROM バイト範囲名・3 本の `RadixBinaryTreeView`・Element/Data 2 パス逐次適用・2 パス `BumpArena` 容量確保/ロールバック・`localOffsets`・マルチバリュー `s33` ブロック型・厳格 LEB128/セクション検証）、**8bit 注釈プール & RPN 式プログラム（6bit 符号 `0x00..0x35`・保留被演算子 `L`/`I`/`T`・18 種特化形・`END`/`END_STACK`/`STACK_TAIL`・`div`/`rem` 命令距離復元）**、256 スロットスレッドインタープリタ（MVP 全数値/変換/sign-ext 命令・生ビット IEEE-754 NaN 保存・任意幅 `resultWords`）、vMMIO（2 段折りたたみ XOR 32 枠 TLB・64 枠 PTE FlatMap・FC=14 ビット並列連続ビットマップアロケータ・TLB ヒット時無条件権限検査・vDMA 連携）、`observability`、`virq`、`0xFC` 飽和変換・`memory.copy`/`fill`、協調 yield（閾値 64） | `src/tier2_runtime/` |
-| **Tier 3 Plugins** | 純粋ステンシルカタログ + 固定容量 `TraceBuilder`（混合型引数スピル・`br_table` 終端 CPS・`entryStackWords > 0` プレフィックス保持。RPN 展開は `interpreter_annotations.md §7.4` により含めない）、共通コード領域（`return_call_indirect` 分岐なし tail-call / `EXIT_SLOT`・`i32` スピルグローバル）、10 スロット Runtime API、3 面バンクキャッシュ、ホスト集計分離型 `guest_profiler`、デバッガ RSP | `src/tier3_plugins/` |
+| **Tier 2 Runtime** | ゼロコピー Loader（ROM バイト範囲名・3 本の `RadixBinaryTreeView`・Element/Data 2 パス逐次適用・2 パス `BumpArena` 容量確保/ロールバック・`localOffsets`・マルチバリュー `s33` ブロック型・厳格 LEB128/セクション検証）、**8bit 注釈プール & RPN 式プログラム（6bit 符号 `0x00..0x3F`・保留被演算子 `L`/`I`/`T`・18 種特化形・`END`/`END_STACK`/`STACK_TAIL`/`END_TEE`・`div`/`rem` 命令距離復元）**、256 スロットスレッドインタープリタ（MVP 全数値/変換/sign-ext 命令・生ビット IEEE-754 NaN 保存・任意幅 `resultWords`）、vMMIO（2 段折りたたみ XOR 32 枠 TLB・64 枠 PTE FlatMap・FC=14 ビット並列連続ビットマップアロケータ・TLB ヒット時無条件権限検査・vDMA 連携）、`observability`、`virq`、`0xFC` 飽和変換・`memory.copy`/`fill`、協調 yield（閾値 64） | `src/tier2_runtime/` |
+| **Tier 3 Plugins** | 純粋ステンシルカタログ + 固定容量 `TraceBuilder`（混合型引数スピル・`br_table` 終端 CPS・`entryStackWords > 0` プレフィックス保持。RPN は注釈プールから直接ステンシルへ変換する）、共通コード領域（`return_call_indirect` 分岐なし tail-call / `EXIT_SLOT`・`i32` スピルグローバル）、14 スロット Runtime API、3 面バンクキャッシュ、ホスト集計分離型 `guest_profiler`、デバッガ RSP | `src/tier3_plugins/` |
 | **Tier 3 Platform** | WASI Preview 1、HAL stdio（`MutableFlatMapStorage`）、libfireball 接続シナリオ | `src/tier3_platform/` |
 | **アーキテクチャ制約** | Tier 依存方向、`any` ゼロ、`Map`/`Set` ゼロ、21KB/32KB メモリ予算 | `tests/architecture.test.ts` |
 | **Core Spec 機械検査** | Node.js native 3 実行系差分テスト（`tests/core_spec_diff.test.ts`）および `wabt` `wast2json` 駆動の公式 `.wast` ランナー（`scripts/wast_runner.ts`） | `tests/core_spec_diff.test.ts`, `scripts/wast_runner.ts` |
-| **性能ベンチマーク** | 既定 `FB_CONF_INTERPRETER_YIELD_THRESHOLD = 64`・Bun AOT 中央値計測で `interp` / `interp-rpn`（ディスパッチ数・`rpn_pool_b`） / `jit`（`static`/`dynamic`/`body_b`/`mod_b`/`api_calls`） / `native` を比較 | `benchmarks/wasm_insn_bench.ts` |
+| **性能ベンチマーク** | `interp`、`interp-rpn`、`jit` と WAMR wasm32 の classic / fast を比較する。注釈の容量は `ann_b`、JIT の静的・動的指標は `jit_static`、`jit_dyn`、API 呼出し回数は `api_calls` | `benchmarks/wasm_insn_bench.ts` |
 
 ## 検証しない内容（対象外）
 
 - **製品適合の証明**: 本参照実装のテスト合格は、本番 C23/C++23 コードや実機適合の証明ではない（[document_structure.md](../../docs/architecture/document_structure.md)）。
 - **実機 MCU の物理値**: Arm Cortex-M33（STM32C562）のサイクル数・Flash/SRAM 実使用量・レジスタ割当・MPU/W^X 保護・I-Cache 同期は対象外（TBD）。
-- **wasm32 モジュール外皮のコスト**: ベンチマークの `mod_b` や JS 往復トランポリンは Node.js wasm32 MVP 制約（単一メモリ・`Table.set` 制約）由来のハーネス都合であり、移植可能なトレース本体指標 `body_b` と区別して読む。
+- **wasm32 モジュール外皮のコスト**: ベンチマークの `jit_mod_b` や JS 往復トランポリンは Node.js wasm32 MVP 制約（単一メモリ・`Table.set` 制約）由来のハーネス都合であり、移植可能なトレース本体指標 `jit_body_b` と区別して読む。
 - **現時点の未実装・除外範囲**: 型不一致検証（`assert_invalid`）は `{LightweightVerifier}` の対象外。`entryStackWords > 0` で入口以前の値を消費する（相対スタック深さ `< 0`）基本ブロックは Interpreter へ委譲する。ベンチマークは `bun build --compile`（AOT）＋ `FIREBALL_CONFIG` 指定で実行する。
 
 ## 実行コマンド
 
-Node.js 24+（`fnm` 等で有効化）で実行する。`wast_runner.ts` は `wabt` (`wast2json`) を利用する。
+Node.js 24+（`fnm` 等で有効化）で実行する。`wast_runner.ts` は `wabt` (`wast2json`) を利用する。 ルートでサブモジュールと型検査の依存を準備する。ベンチのみ Clang、wasm-ld、Bun と `wamr_classic.wasm`、`wamr_fast.wasm` が必要。既存の2ファイルを使う場合は格納先を `WAMR_WASM_DIR` で指定できる。
 
 ```bash
+git submodule update --init --recursive
+npm ci --prefix tools/spec-integrator
 npm --prefix experiments/tssim run typecheck
 npm --prefix experiments/tssim test
+bash experiments/tssim/benchmarks/wamr_wasm/build.sh
 bun build --compile experiments/tssim/benchmarks/wasm_insn_bench.ts --outfile /tmp/wasm_insn_bench
 FIREBALL_CONFIG="$PWD/experiments/tssim/config/default.json" /tmp/wasm_insn_bench
 node experiments/tssim/scripts/wast_runner.ts --dir <wast-dir> --engine interp --skip-invalid

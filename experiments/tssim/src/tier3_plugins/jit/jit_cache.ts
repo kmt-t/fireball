@@ -6,7 +6,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
 /**
  * JIT code cache & non-evicted common code region (FB_CONF_JIT_CACHE_SIZE = 8192):
  * - CommonCodeRegion: 73-slot funcref `traceTable` (0..71 traces, 72 EXIT_SLOT stub),
- *   10-slot `runtimeApiTable` (wasm32 trampolines forwarding `(slot, packed_rec) -> i32`
+ *   `runtimeApiTable` sized by RUNTIME_API_SLOTS (wasm32 trampolines forwarding `(slot, packed_rec) -> i32`
  *   to one borrowed host dispatcher — traces embed ONLY table slot indices),
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
  * - ThreeBankCodeCache (ZERO Map/Set): 3 rotating banks (Active/Warm/Oldest),

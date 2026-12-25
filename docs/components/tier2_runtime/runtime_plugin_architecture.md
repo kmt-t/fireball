@@ -89,6 +89,7 @@ sequenceDiagram
     participant A as Host Adapter
     participant E as ExecutionStrategy
     participant P as Optional Plugins
+    participant J as JIT 拡張
     C->>R: RuntimeContext を構築
     alt 観測有効
         R->>O: Runtime Event Sinkを初期化
@@ -109,11 +110,15 @@ sequenceDiagram
     E-->>R: yield、trap、完了
     opt 観測有効
         R->>O: Runtimeイベントを記録
-        R->>A: 停止点でイベントバッチを出力
-        A->>P: Python値を配信
+        opt EventRingSink 有効
+            R->>A: 停止点でイベントバッチを出力
+        end
+        opt Profiler 有効
+            O->>P: 境界イベントを直接集計
+        end
     end
-    opt Interpreter実行履歴あり
-        E->>H: 終了境界で履歴を分析
+    opt JIT 拡張有効かつ履歴あり
+        E->>J: 終了境界で拡張内部の履歴を分析
     end
 ```
 

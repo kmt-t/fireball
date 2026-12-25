@@ -8,9 +8,7 @@ The `src/` directory contains the implementation files and main logic for the Fi
 src/
 ├── main.cxx              // Main program entry point
 ├── allocator/            // Implementations for memory allocators
-├── coos/                 // Implementations for COOS kernel components
-├── hal/                  // Implementations for HAL (Hardware Abstraction Layer) drivers
-├── vsoc/                 // Implementations for Virtual System-on-Chip (vSoC) components
+│   └── malloc.c
 └── utils/                // Implementations for general utilities
     └── backtrace.cxx     // Stack backtrace implementation
 ```

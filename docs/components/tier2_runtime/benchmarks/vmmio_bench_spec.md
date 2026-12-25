@@ -18,7 +18,7 @@ BENCHMARK-VMMIO-01..BENCHMARK-VMMIO-04 ではヒットと再登録を分け、�
 | **BENCHMARK-VMMIO-02** | Folding XORハッシュの計算遅延 | ns/op, M ops/sec | ハッシュ計算が均等分散し、低コストである | `runtime_vmmio.md` GOTCHA-VMMIO-02 |
 | **BENCHMARK-VMMIO-03** | TLBミス時のPTE探索と再登録 | ns/walk, M ops/sec | 二分探索によるPTE解決を計測する | {META_FlatMapIndexed} |
 | **BENCHMARK-VMMIO-04** | TLBヒットとPTE探索の相対性能 | Ratio | TLBヒットがPTE探索より高速である | `runtime_vmmio.md` {META_RestrictedPhysicalAccess} |
-| **BENCHMARK-VMMIO-05** | 静的デバイスのシステムコールディスパッチ | ns/dispatch | ハンドラ呼出しの遅延を記録する | `runtime_vmmio.md` |
+| **BENCHMARK-VMMIO-05** | vMMIO にマップした静的デバイスへのアクセス（ホスト import の syscall を除外） | ns/dispatch | ハンドラ呼出しの遅延を記録する | `runtime_vmmio.md` |
 | **BENCHMARK-VMMIO-06** | マッピング解除後の未登録ページ検出 | ns/check, trap rate | `TRAP_UNREGISTERED_PAGE`を検出してアクセスを遮断する | {META_RestrictedPhysicalAccess} |
 
 通常アクセスではPTEの`owner_id`と現在タスクIDを照合し、マッピング解除ではPTEとTLBを削除して未登録ページとして遮断する。動作の正本は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) とする。

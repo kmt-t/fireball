@@ -15,7 +15,7 @@
   - Tier 境界・セキュリティ境界を破壊する依存逆流。
   - 最小ターゲット予算（RAM 32KB / ROM 96KB）または 20 KSLOC 制約の超過が計測または設計値で確定している状態。
 - **MAJOR（主要な改善項目 / 設計・保守規約違反）**:
-  - `inc/`・`src/` における複雑度超過（CCN > 15 または NLOC > 100）および `spec-integrator.yaml` への本番 allowlist 追加。
+  - `inc/`・`src/` における複雑度超過（CCN > 15 または NLOC > 100）および `tools/lint.sh` への本番 allowlist 追加。
   - 入口で確定済みの契約に対する下流の再判定分岐、事前条件違反の防衛的フォールバック・握りつぶし、不要な状態複製（[code-design-principles.md](../../../rules/code-design-principles.md) 違反）。
   - ROM 配置可能な定数表・構成情報の RAM 配置（`constexpr` / `consteval` / `constinit` 欠落）。
   - テンプレート展開によるコード肥大、`.hxx` への不要な非テンプレート実装混入、または定数・制御隠蔽マクロの使用。

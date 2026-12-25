@@ -142,11 +142,11 @@ Lean 4 で証明された小ステップ簡約規則および記憶表現不変�
 | S1–S4（構文復号・部分集合排他・容量上界） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) および公式 spec テスト担当 |
 | T1–T4（型付け・Progress / Preservation） | 未証明（TBD） | 将来の Lean 4 対象。事前型検証済み入力を前提とし、現時点は実行テスト担当 |
 | E1–E3（制御フロー・ラベル遷移・シミュレーション） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
-| M1（分離記憶領域・`localOffsets` 非重複） | **Lean 4 証明済み** | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound`, `Tier2.packOffsetsAux_head_disjoint_from_tail`（`FORMAL-INTP-01`, `FORMAL-INTP-02`） |
+| M1（分離記憶領域・`localOffsets` 非重複） | **Lean 4 証明済み** | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound`, `Tier2.packOffsetsAux_pairwise`（`FORMAL-INTP-01`, `FORMAL-INTP-02`） |
 | M2（`call` / `return` / `FRAME_` 復帰） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
 | C1–C2（`call_indirect` 動的型照合） | **Lean 4 証明済み（抽象モデル）** | `Tier2.callIndirect_calls_only_matching_sig`（`FORMAL-INTP-03`） |
 | R1–R3（RPN 双模倣・`StencilOp` 低下・`div`/`rem` trap PC・非干渉） | **Lean 4 証明済み（部分範囲）** | `Wasm.rpn_program_bisim`, `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.rpn_div_rem_trap_preserves_state_and_pc`, `Wasm.rpn_elem_preserves_prefix`（`FORMAL-INTP-04`, `FORMAL-INTP-05`）。**i32 二項 25 / 単項 4 / 特化 18 形が対象**であり、i64 / f32 / f64 / 非飽和 `trunc` と物理機械語エンコードは未証明（TBD）・公式 spec テスト担当 |
 | N1, N3（整数・浮動小数点演算・共通意味論） | 一部のみ（Lean 4 は i32 二項/単項、`div`/`rem`） | 実ビット列一致は公式 spec テスト・`tssim` 3 エンジン比較担当 |
 | N2（`0xFC 0..7` 飽和変換の全定義性） | **Lean 4 証明済み（抽象 `FloatClass`）** | `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range`, `Wasm.truncSatU32_in_range`, `Wasm.truncSatS32_exact_in_range`, `Wasm.truncSatU32_exact_in_range`, `Wasm.clampSigned64_in_range`, `Wasm.clampUnsigned64_in_range`。IEEE 754 実丸めは公式 spec テスト担当 |
-| L1（非ラップ境界検査・原子性） | **Lean 4 証明済み** | `Wasm.safeInBounds_iff_add_le`, `Wasm.checkedStore_oob_no_mutation`, `Wasm.checkedStore_preserves_length`, `Tier2.guestRam_never_aliases_vmmio`（`FORMAL-VMMIO-01`, `FORMAL-VMMIO-02`） |
+| L1（非ラップ境界検査・原子性） | 部分証明（自然数の境界式、抽象 store の拒否・長さ保存、アドレス領域の分離。各実装操作への対応と部分更新禁止は未証明） | `Wasm.safeInBounds_iff_add_le`, `Wasm.checkedStore_oob_no_mutation`, `Wasm.checkedStore_preserves_length`, `Tier2.guestRam_never_aliases_vmmio`（`FORMAL-VMMIO-01`, `FORMAL-VMMIO-02`） |
 | L2–L3（`memmove` 重複・`memory.fill`） | 未証明（TBD） | 現時点は [`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) および公式 spec テスト担当 |

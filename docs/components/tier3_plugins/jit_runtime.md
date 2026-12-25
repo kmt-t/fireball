@@ -12,7 +12,7 @@
 JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 プラグインの実行拡張である。
 
 - **責務の集約**: ホットスポット履歴、カード状態、コンパイル待ち列、常駐トレース索引、および 3 面コードキャッシュを Tier 3 拡張が単独で所有する（Runtime Event Sink とは別経路）。
-- **BasicBlock 参照による $O(1)$ 選択**: Interpreter は `execution_context.current_block_index` から BasicBlock を引き、8bit の `jit_cache_reference`（値契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）を読む。常駐参照がないブロックでは JIT 検索を呼ばずに Interpreter を実行し、通常 dispatch で PC→trace 検索（`find_cached_trace_by_pc` や Radix 表）は使わない。
+- **BasicBlock 参照による $O(1)$ 選択**: Interpreter は `execution_context.current_block` が指す BasicBlock から、8bit の `jit_cache_reference`（値契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）を読む。常駐参照がないブロックでは JIT 検索を呼ばずに Interpreter を実行し、通常 dispatch で PC→trace 検索（`find_cached_trace_by_pc` や Radix 表）は使わない。
 - **キャッシュと実行可能領域**: コードキャッシュはデータ用バンプアロケータと分離して管理する。パッチ区間外の書込みは API 契約で拒否し、ARMv8-M の物理メモリ保護方式は TBD とする。
 
 ## 2. アーキテクチャ分類
@@ -33,7 +33,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 | :--- | :--- | :--- |
 | **Tier 3 Native JitRuntime** | 候補選択、履歴リング・分析、コンパイル待ち列、カード状態遷移・エイジング、常駐索引、3 面ローテーション、被チェイン管理、実行可能領域の所有 | Tier 2 実行状態契約、Tier 3 コンパイラと共通コード |
 | **Tier 3 Native Trace Compiler** | Loader 所有の WASM コードを走査し、1 回の呼出しで 1 trace を生成 | Loader の借用 WASM コード、Tier 3 共通コード |
-| **Tier 2 Runtime / Interpreter** | `current_block_index` と注釈済み辺を管理し、接続時は Tier 3 拡張へ境界を委譲 | Tier 1、Tier 2 実行契約 |
+| **Tier 2 Runtime / Interpreter** | `current_block` と注釈済み辺を管理し、接続時は Tier 3 拡張へ境界を委譲 | Tier 1、Tier 2 実行契約 |
 
 - **借用領域契約**: 上位 Runtime 構成から受け取る保存領域の先頭アラインメント違反は、失敗を返さず `assert` で停止する。
 - **不変表と非公開境界**: 命令スコア表と Runtime API 関数表は不変データとし、履歴・待ち列・キャッシュ内部構造や QA 計測 API は製品 ABI へ露出しない。
@@ -105,7 +105,7 @@ flowchart TD
 
 #### キャッシュ参照・ホットスポット昇格・3 面ローテーション
 
-1. **参照と検索抑止 ($O(1)$)**: Interpreter は `current_block_index` から `jit_cache_reference` を読み、常駐参照がある場合だけ trace を実行する。参照がなければ JIT 検索を呼ばない。
+1. **参照と検索抑止 ($O(1)$)**: Interpreter は `current_block` から `jit_cache_reference` を読み、常駐参照がある場合だけ trace を実行する。参照がなければ JIT 検索を呼ばない。
 2. **観測と昇格**: `FB_NATIVE_JIT_NO_TRACE_OBSERVED` のブロックだけ観測入口を呼び、通常命令を含むブロックの履歴を記録する。実行頻度が閾値に達したカードは `HOT` として待ち列へ積み、コンパイル・挿入成功で `COMPILED` へ遷移する（失敗時は Trackable Mask を解除、eviction/flush 時は `UNEXECUTED` へ戻す）。
 3. **二重コンパイル抑止（`{GOTCHA-JITR-01}`）**: <!-- definition: {GOTCHA-JITR-01} --> 待ち列処理時にカードが既に `COMPILED` なら再コンパイルせずスキップする。
 4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> Active 満杯時は Oldest を退役させる。退役前に逆引き表で被チェイン元のリンクを解除し、全ブロックの `jit_cache_reference` を更新・無効化して誤参照を防ぐ。
@@ -139,8 +139,8 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start(["Interpreter reaches block start PC"]) --> Context["Read current_block_index from execution_context"]
-    Context --> Metadata["Read module.blocks[index]"]
+    Start(["Interpreter reaches block start PC"]) --> Context["Read current_block from execution_context"]
+    Context --> Metadata["Read metadata through the resolved block reference"]
     Metadata --> Validate{"head_pc == execution PC?"}
     Validate -->|"No"| Assert["Internal contract assertion"]
     Validate -->|"Yes"| ReadRef["Read BasicBlock jit_cache_reference (O(1))"]
@@ -229,7 +229,7 @@ flowchart TD
 
 ## 6. 制約達成の方策
 
-- **性能制約**: `current_block_index` と `jit_cache_reference` の直接参照により、未コンパイルブロックでの探索コストをゼロにする。
+- **性能制約**: `current_block` と `jit_cache_reference` の直接参照により、未コンパイルブロックでの探索コストをゼロにする。
 - **メモリ制約（`{JIT_MultiBuffer_Cache}`, `{JIT_OldestExecuteOnly}`）**: 各 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件の `FB_CONF_JIT_NUM_BUFFERS` 面循環バッファを用い、固定予算内で運用する。
 
 ## 7. 形式検証・テスト仕様との対応

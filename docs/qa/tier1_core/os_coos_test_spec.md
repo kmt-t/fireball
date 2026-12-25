@@ -50,18 +50,19 @@
 
 | 形式検証ID | 検証項目 | 性質 | 期待結果 |
 | :--- | :--- | :--- | :--- |
-| FORMAL-COOS-01 | 単一ランデブー抽象状態のdeadlock状態不在 | `AG(Not(deadlock))` | 正常モデルで成立し、一致後に明示的deadlock状態へ遷移する変異モデルで反証される。多チャネル依存グラフの循環性はこのモデルの対象外 |
-| FORMAL-COOS-02 | ランデブー中の単一所有 | `AG(Not(sender_owns AND receiver_owns))` | 正常モデルで成立し、原子的移譲を壊す変異モデルで反証される |
-| FORMAL-COOS-03 | 一致した送受信の完了 | `AG(matching_send -> AF(sender_resumed))` および対応する受信側の式 | 相手到着前の無期限待機を許し、一致状態から完了状態へ進む。完了遷移を失う変異モデルで反証される |
-| FORMAL-COOS-04 | ハンドオフ上限時のスケジューラ復帰 | `AG(at_max_limit -> AF(main_loop))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
-| FORMAL-COOS-05 | ハンドオフ上限時のカウンタ初期化と末尾登録 | `AG(at_max_limit -> AF(counter_reset AND target_ready_tail))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
-| FORMAL-COOS-06 | 先行READYタスクへの実行機会 | `AG(at_max_limit -> AF(other_ready_dispatched))` | 既存READYタスクが1つあるモデルで成立し、強制yieldを外す変異モデルで反証される。実時間の応答上限は対象外 |
-| FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `AG(reschedule_pending -> AF(generation_complete))` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
-| FORMAL-COOS-08 | 一致した受信の完了 | `AG(matching_recv -> AF(receiver_resumed))` | 正常モデルで成立し、完了遷移を失う変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
-| FORMAL-COOS-09 | 期限待機タスクの期限後起床 | `AG(timer_waiting -> AF(timer_wait_resumed))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
-| FORMAL-COOS-10 | 期限待機中の他 READY タスク進行 | `EF(timer_peer_pending) -> AG(timer_peer_pending -> AF(timer_peer_dispatched))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
-| FORMAL-COOS-11 | 一巡中の追加通知 | `late_fifo_starts_next_round` | FIFO に残る追加イベントを無視して要求を解除する変異で反証する |
-| FORMAL-COOS-12 | 世代保留中の引渡し | `pending_handoff_yields_after_observation` | 成立後に世代観測と yield を経ずに連鎖を続ける変異で反証する |
+| FORMAL-COOS-01 | 単一ランデブー抽象状態のdeadlock状態不在 | `no_deadlock_state_in_single_rendezvous_abstraction`<br>`AG not deadlock` | 正常モデルで成立し、一致後に明示的deadlock状態へ遷移する変異モデルで反証される。多チャネル依存グラフの循環性はこのモデルの対象外 |
+| FORMAL-COOS-02 | ランデブー中の単一所有 | `single_ownership_during_rendezvous`<br>`AG not (sender_owns and receiver_owns)` | 正常モデルで成立し、原子的移譲を壊す変異モデルで反証される |
+| FORMAL-COOS-03 | 一致した送信の完了 | `matched_send_completes_rendezvous`<br>`AG (matching_send --> AF sender_resumed)` | 相手到着前の無期限待機を許し、一致状態から完了状態へ進む。完了遷移を失う変異モデルで反証される |
+| FORMAL-COOS-04 | ハンドオフ上限時のスケジューラ復帰 | `handoff_limit_forces_scheduler_return`<br>`AG (at_max_limit --> AF main_loop)` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
+| FORMAL-COOS-05 | ハンドオフ上限時のカウンタ初期化と末尾登録 | `handoff_limit_resets_counter_and_queues_target_at_tail`<br>`AG (at_max_limit --> AF (counter_reset and target_ready_tail))` | 正常モデルで成立し、強制yieldを外す変異モデルで反証される |
+| FORMAL-COOS-06 | 先行READYタスクへの実行機会 | `handoff_limit_dispatches_preexisting_ready_peer`<br>`AG (at_max_limit --> AF other_ready_dispatched)` | 既存READYタスクが1つあるモデルで成立し、強制yieldを外す変異モデルで反証される。実時間の応答上限は対象外 |
+| FORMAL-COOS-07 | 割り込み再スケジュール世代の完了 | `interrupt_generation_completes_after_target_observation`<br>`AG (reschedule_pending --> AF generation_complete)` | 正常モデルでは対象スナップショットとタスク観測を経て成立し、対象確定ガードを外した変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-08 | 一致した受信の完了 | `matched_receive_completes_rendezvous`<br>`AG (matching_receive --> AF receiver_resumed)` | 正常モデルで成立し、完了遷移を失う変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-09 | 期限待機タスクの最終的な起床 | `timed_wait_eventually_resumes`<br>`AG (timer_waiting --> AF timer_wait_resumed)` | 正常モデルで成立し、起床しない変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-10 | 期限待機中の他 READY タスク進行 | `ready_peer_runs_while_another_task_waits_for_time`<br>`(EF timer_peer_pending and AG (timer_peer_pending --> AF timer_peer_dispatched))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-11 | 一巡中の追加通知 | `late_fifo_starts_next_round`<br>`AG not (fifo_nonempty and EX not reschedule_pending)` | FIFO に残る追加イベントを無視して要求を解除する変異で反証する |
+| FORMAL-COOS-12 | 世代保留中の引渡し | `pending_handoff_yields_after_observation`<br>`AG not (pending_handoff and EX not observed_yield)` | 成立後に世代観測と yield を経ずに連鎖を続ける変異で反証する |
+| FORMAL-COOS-13 | 期限前の起床禁止 | `timer_resume_requires_expiry`<br>`AG not (not timer_expired and EX timer_wait_resumed)` | 期限到達を経ずに待機から再開する辺を追加すると反証される。時計の精度は対象外 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {CSPCommunication} {ISR_Safety} {Orthogonal_Design} {COOS_Deterministic} -->
@@ -80,7 +81,7 @@ TEST-COOS の TS 照合範囲は次の通り。
 - 06 は切替指示まで、11 は IPC 取引（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） の所有権までを確認した。C++ の直接コルーチン切替は未検証。
 - 08、10、12、16 は TS のスケジューラ試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で 5 語の引渡し、idle 順序、IRQ 待機解除、実行中の終了拒否、世代保留時の引渡しと復帰指示を確認した。12 の選択待ち解除は選択受信試験で確認した。
 
-- 仕様書に定義した対象ケースは `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-12` である。
+- 仕様書に定義した対象ケースは `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01..FORMAL-COOS-13` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外

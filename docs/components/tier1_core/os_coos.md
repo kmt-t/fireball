@@ -194,7 +194,6 @@ COOS の動的スケジューリングおよび同期通信の基本アルゴリ
 
 ##### コンセプトコード参照 (Reference Concept Implementation)
 <!-- traceability: {CSPCommunication} {CooperativeMultitasking} -->
-<!-- evidence: concept: concepts/coos_concept.py -->
 
 実行可能なコンセプトコードとその検証範囲は [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。COOS固有の条件と不変条件は本書で定義する。
 
@@ -357,10 +356,10 @@ COOSは固定容量のタスク・チャネル資源を使い、実行時の動�
 | **上限時の初期化と末尾再配置** | 上限到達時にハンドオフ回数を初期化し、相手タスクを READY キュー末尾へ積むこと。 | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) CTL 安全性検証 (`handoff_limit_resets_counter_and_queues_target_at_tail`) |
 | **既存 READY タスクのディスパッチ** | 上限到達時点ですでに READY キューにいたタスクが、対象タスクより前にディスパッチされることをモデル内で確認する。後続の実行時間や全タスクの公平性は対象外。 | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) CTL 進行性検証 (`handoff_limit_dispatches_preexisting_ready_peer`) |
 | **割り込み世代観測の完了条件** | 割り込み世代は対象タスクが協調境界で観測した後に完了すること。 | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) CTL 安全性検証 (`interrupt_generation_completes_after_target_observation`) |
-| **期限待機起床と READY 非ブロック** | 時刻待機タスクは期限後にのみ再開し、待機中でも READY タスクが先に進行できること。 | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) CTL 安全性・活性検証 (`timed_wait_resumes_after_its_deadline`, `ready_peer_runs_while_another_task_waits_for_time`) |
+| **期限待機起床と READY 非ブロック** | 時刻待機タスクは期限後にのみ再開し、待機中でも READY タスクが先に進行できること。 | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) CTL 安全性・活性検証 (`timer_resume_requires_expiry`, `timed_wait_eventually_resumes`, `ready_peer_runs_while_another_task_waits_for_time`) |
 | **状態一貫性** | タスク状態 (READY/BLOCKED/SUSPENDED) が各操作後も整合していること。 | 直交表（ケース1-8） |
 
-COOS チャネルとスケジューラの並行・活性領域は [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) をモデル検査の正本とする。通常モデルと `guards=False` 変異の双方を実行し、全 10 性質が保護条件の無効化で反証されることを確認する。
+COOS チャネルとスケジューラの並行・活性領域は [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) をモデル検査の正本とする。通常モデルと `guards=False` 変異の双方を実行し、各性質が保護条件の無効化で反証されることを確認する。
 
 ### 7.2 直交表: CSP通信と状態遷移
 <!-- traceability: {CSP_Handoff} {GLOBAL_InterruptWakeup} -->

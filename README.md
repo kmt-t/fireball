@@ -28,6 +28,8 @@ Fireball uses standard CMake and Ninja build systems. C23 and C++23 code (using 
 You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and verify the project.
 
 ### 1. Prerequisites
+
+Run `git submodule update --init --recursive` from the repository root before installing dependencies. Full source checks also require `lake` on PATH and the toolchain pinned in [lean-toolchain](experiments/lean4/lean-toolchain).
 - **Toolchain & Build**:
   - Clang (17+ mandatory: `clang` / `clang++`)
   - CMake (3.25+)
@@ -50,7 +52,7 @@ You need Clang, CMake, Ninja, and Python (with `uv` recommended) to build and ve
   - **Testing, Formatting & Complexity**: `ruff` and `lizard`.
 
 ### 2. Verification & Quality Gates
-Fireball enforces an automated verification pipeline via `tools/check-doc.sh` (`spec-integrator`, 8 document gates including Mermaid syntax) and `tools/check-src.sh` (verification matrix, formal models, `lizard`, `ruff`, source size, dead paths) (see `tools/README.md`):
+Run `tools/check-doc.sh` for the eight document gates, the evidence matrix and the IPC link checks. Run `tools/check-src.sh` for lint, complexity, formal verification and the IPC trace comparison. See [tools/README.md](tools/README.md).
 
 ```bash
 # Document Quality Gates (8 Gates, Cost: 0)
@@ -62,8 +64,8 @@ Fireball enforces an automated verification pipeline via `tools/check-doc.sh` (`
 
 For Cloud LLM Semantic Audit (milestone / release gate — explicit user instruction only):
 ```bash
-./tools/risk.sh               # risk assessment
-./tools/llm-keyword-review.sh # high-risk keyword link-pair audit
+./tools/risk.sh --exhaustive --backend cloud
+./tools/llm-judge.sh --exhaustive --backend cloud
 ```
 
 ## How to Build
@@ -76,13 +78,9 @@ cmake -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ..
 ninja
 ```
 
-### 2. Embedded Target (ARM Cortex-M33 Cross-Compilation with Clang)
-```bash
-mkdir cmake-build-m33
-cd cmake-build-m33
-cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-clang.cmake -DTARGET_CPU=cortex-m33 ..
-ninja
-```
+### 2. Embedded Target (ARM Cortex-M33)
+
+The cross-compilation toolchain file and target build procedure are pending. The host build does not validate this target.
 
 ### 3. TypeScript Reference Simulator (`experiments/tssim/`)
 ```bash

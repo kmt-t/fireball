@@ -6,7 +6,7 @@
 
 - 状態空間は `pyModelChecking.Kripke` で定義し、`build_model(*, guards: bool = True)` でガード無効化変異検査（`guards=False` で違反状態が到達可能になること）を必須とする。
 - Python コードでは `typing.Any` を完全禁止とし、具象型・`TypedDict`・`Protocol` を用いる。
-- 既存の `docs/**/formal/*_model.py` は、`spec-integrator` のパス対応完了まで現行ゲート維持のため保持し、準備完了後に恒常 4 領域のモデルを `models/` 配下へ移管する。
+- 並行・活性の 4 領域は `models/` の Python モデルを正本とする。各設計書への対応はモデルの `BACKS` を参照する。
 
 ## 実行
 

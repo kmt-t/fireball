@@ -9,7 +9,7 @@
 3. 各成果物の所有Tierと文書間リンクを対応させる。
 4. ツールは母集合、件数、ファイル実在性を実データから検査する。期待値をテスト仕様へ重複記述しない。
 
-`spec-integrator.yaml` の厳格なマトリクス検査は、この仕様成果物集合の完全性を確認する。成果物の追加・削除は設定と本表を同じ変更で更新する。実行テストスイート、結合シナリオ、ワークロードの登録は本表の対象に含めない。
+既定設定で全件の文書検査を実行すると、Fireball 側で各設計書の証拠宣言と本表の対応、一覧の重複・欠落を調べる。実行テストの登録や意味上の十分性は対象外とする。
 
 ## 2. 成果物連鎖マトリクス
 
@@ -18,7 +18,7 @@
 | Tier | コンポーネント | コンセプト | 形式モデル | テスト仕様 | 判定 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Tier 1 Core | `os_coos` | `coos_concept.py` | `coos_channel_model.py` | `os_coos_test_spec.md` | required |
-| Tier 1 Core | `os_scheduler` | `scheduler_concept.py` | N/A（決定的キュー操作はテストで直接検証） | `os_scheduler_test_spec.md` | required |
+| Tier 1 Core | `os_scheduler` | `scheduler_concept.py` | `coos_channel_model.py` | `os_scheduler_test_spec.md` | required |
 | Tier 1 Core | `system_config` | N/A（静的設定の正本） | N/A（並行・活性領域外；設定検査と Lean 4 で検証） | `system_config_test_spec.md` | required |
 | Tier 1 Core | [`printk.md`](docs/components/tier1_core/printk.md) | N/A（診断出力契約） | N/A（診断出力の契約はテスト仕様で定義） | [`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md) | contract_only |
 | Tier 1 Core | `system_containers` | `flat_view_concept.py` | N/A（コンテナ不変条件を直接検証） | `system_containers_test_spec.md` | required |
@@ -28,7 +28,7 @@
 | Tier 1 Interface | `system_service` | `service_concept.py` | `service_fault_isolation_model.py` | `system_service_test_spec.md` | required |
 | Tier 3 Plugins | `debugger` | `debugger_concept.py` | N/A（RSP の境界テストで直接検証） | `debugger_test_spec.md` | required |
 | Tier 2 Runtime | `hal_dispatch` | N/A（WIT/ディスパッチ契約） | N/A（並行・活性領域外；WIT とテスト仕様で検証） | `hal_dispatch_test_spec.md` | contract_only |
-| Tier 2 Runtime | `jit_abi` | N/A（ABI 契約） | N/A（ABI の実レイアウトテストで検証） | N/A（ABI配置の検査条件は`jit_abi.md`を正本とする） | contract_only |
+| Tier 2 Runtime | `jit_abi` | N/A（ABI 契約） | N/A（ABI の実レイアウトテストで検証） | `jit_runtime_test_spec.md` | contract_only |
 | Tier 2 Runtime | `interpreter` | `interpreter_concept.py`, `indirect_call_concept.py`, `bulk_memory_concept.py` | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 2 Runtime | `interpreter_annotations` | N/A（共有注釈レイアウト契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `runtime_loader_test_spec.md` | contract_only |
 | Tier 2 Runtime | `rpn_expression` | N/A（RPN 式注釈契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md` | contract_only |
@@ -50,7 +50,7 @@
 
 ### 2.1 成果物インベントリ
 
-以下の一覧は本表の母集合である。ツールは各パスの実在と本表への記載を検査する。
+設計書の集合と、各設計書が宣言したコンセプト・形式モデル・テスト仕様の集合を以下の一覧と照合する。同じ成果物を共有する場合、一覧には一度だけ載せる。
 
 #### コンポーネント設計書
 

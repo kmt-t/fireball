@@ -85,9 +85,22 @@ fi
 if [[ "$GRP" == "all" || "$GRP" == "ts" ]]; then
     TSC_BIN="tools/spec-integrator/node_modules/.bin/tsc"
     if [[ -x "$TSC_BIN" ]]; then
-        if [[ ${#FILES[@]} -eq 0 ]]; then
+        TS_PROJECTS=()
+        CHECK_CLI=0
+        CHECK_SIM=0
+        for f in "${FILES[@]}"; do
+            rel="$(realpath --relative-to=. "$f")"
+            TS_PROJECTS+=("$rel")
+            case "$rel" in
+                tools/spec-integrator/*) CHECK_CLI=1 ;;
+                experiments/tssim/*) CHECK_SIM=1 ;;
+            esac
+        done
+        if [[ ${#FILES[@]} -eq 0 || $CHECK_CLI -eq 1 ]]; then
             echo "=== TypeScript (tools/spec-integrator) ==="
             npm --prefix tools/spec-integrator run typecheck || FAILED=1
+        fi
+        if [[ ${#FILES[@]} -eq 0 || $CHECK_SIM -eq 1 ]]; then
             if [[ -f "experiments/tssim/package.json" ]]; then
                 echo "=== TypeScript (experiments/tssim) ==="
                 npm --prefix experiments/tssim run typecheck || FAILED=1
@@ -99,7 +112,7 @@ if [[ "$GRP" == "all" || "$GRP" == "ts" ]]; then
         fi
         TS_SKILL_TARGETS=()
         if [[ ${#FILES[@]} -gt 0 ]]; then
-            for f in "${FILES[@]}"; do
+            for f in "${TS_PROJECTS[@]}"; do
                 [[ "$f" == *.ts && "$f" != tools/spec-integrator/* && "$f" != experiments/tssim/* && -f "$f" ]] && TS_SKILL_TARGETS+=("$f")
             done
         else
@@ -153,6 +166,7 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" ==
             while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find docs -type f -name "*_concept.py" 2>/dev/null | sort)
         fi
         if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
+            RUFF_TARGETS+=(experiments/model_checking/check_coos_spec.py)
             while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/model_checking/models -type f -name "*_model.py" 2>/dev/null | sort)
         fi
     fi

@@ -134,6 +134,13 @@ llm_judge:
         chat_template_kwargs:
           enable_thinking: false
   checks:
+    - id: "guarantee_preservation"
+      name: "Guarantee gaps, stronger assumptions and counterexamples"
+      mode: ["link_pair"]
+      enabled: true
+      severity: "ERROR"
+      prompt_file: "tools/link-guarantees.prompt"
+
     - id: "vertical_consistency"
       name: "Vertical Consistency (Definition vs. Designs)"
       mode: ["link_pair"]

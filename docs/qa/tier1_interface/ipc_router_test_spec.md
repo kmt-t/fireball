@@ -24,7 +24,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 送信先RUNTIMEはURIレジストリへ登録されていない。72組の分母には含めない。同種デバイスの複数URI構成は、参考実装の専用ケースで検証する。
 
 ### 2.2 検証する契約
-<!-- traceability: {IPCRouter} {IPC_ZeroCopy} {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
+<!-- traceability: {SelectDetach} {IPCRouter} {IPC_ZeroCopy} {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -96,6 +96,13 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 - 仕様書に定義した対象ケースは `TEST-IPCR-01..TEST-IPCR-27` である。
 - 概念モデル（[`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)）および形式モデル（[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py)）でランデブーと所有権遷移の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 - 要求と応答の双方に同期ランデブーを適用する契約のうち、応答側先行時の送信側サスペンド経路はランデブー成立境界の直接検証対象として追跡する。直接借用における 8要素探索の上限は KV 読出し 5回以下とし、新しい所有者による再借用と `IN_FLIGHT` 中のアクセス拒否を合格条件とする。
+
+### 受信選択の観測範囲
+<!-- traceability: {SelectDetach} {IPC_Resource_Isolation} -->
+
+`TEST-IPCR-17`、`TEST-IPCR-18` と `TEST-COOS-12` のうち、受信側が二つのエッジで先に待つ場合を照合する。[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) の到達可能な選択状態から、各送信元の成立と待機中の終了を取り出す。[`select_trace.ts`](experiments/tssim/tests/select_trace.ts) は実際の IPC と COOS を通し、登録集合、起床回数と直前の登録集合、完了時の状態、受信した送信元を記録する。成立時は起床より先に全登録が消え、終了時は起床が一度もないことを確認する。
+
+モデルの転送中ラベルは、送信前に終了する TS 経路の所有権と対応させない。ここでの照合から送信側の進行、全ロールの網羅、製品 C++ の動作は導けない。敗退側だけ残す、解除を起床後に移す、終了時の解除を抜く変異と、起床記録の欠落、実行証拠の欠落を区別して検出する。
 
 ## 4. 未検証・スコープ外
 

@@ -55,4 +55,7 @@ else
     done < <(find docs -type f -name "*.md" | sort)
 fi
 
+if [[ "$CONFIG" == "spec-integrator.yaml" && ${#FILES[@]} -eq 0 ]]; then
+    node --test --test-isolation=none tools/select/contract.test.mjs
+fi
 exec node "${CMD_ARGS[@]}"

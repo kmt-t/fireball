@@ -1,0 +1,14 @@
+Use only the labelled definition and reference. For the linked operation, identify an
+explicit guarantee in the definition and the conditions under which it applies.
+Test whether the reference preserves the guarantee when those conditions hold.
+Look for an omitted branch or ordering constraint, a stronger precondition, or an
+observation that merges outcomes the guarantee distinguishes. Try to construct
+a concrete input and sequence allowed by the reference that violates the definition.
+
+Classify a gap as confirmed_violation only when the reference explicitly claims
+complete coverage or permits the counterexample. A summary, delegation, or
+truncated excerpt cannot establish an omission. Use insufficient_context for
+missing evidence, possible_violation for a specific unresolved risk, and no_issue
+when the applicable guarantee is supported or this pair has no behavioral duty.
+Where reasons are supported, cite both clauses, the lost guarantee or extra
+assumption and the distinguishing trace. Never infer execution from a test ID.

@@ -523,7 +523,8 @@ sequenceDiagram
 | 事後条件 | メッセージは `IN_FLIGHT` を経由して元の `sender_id` の TCBへ戻り、送信側の待機が解除される。同一エッジ上の新規要求は応答完了後にだけ許可される。 |
 
 #### メッセージ受信（receive_message）
-<!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} -->
+<!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} {SelectDetach} -->
+<!-- obligation: {"source":"SelectDetach","relation":"preserves","target":"receive-message","scope":"two-edge-receiver-first","property":"select_detaches_all_edges","tests":["TEST-IPCR-17","TEST-IPCR-18","TEST-COOS-12"]} -->
 
 **ガード付き外部選択（Guarded External Choice / Select）**: 受信側は自タスクのロール宛てへの全 ALLOW エッジを同時に待ち受ける。
 待受け候補は RBAC マトリックスの該当列で許可された送信元と、受信タスクが担当するサービス実体との組である。特定の実体に束縛されたタスクは同じロールの別インスタンスを待ち受けない。送信時にも実行中の TCB とエッジの送信元を照合し、別ロールのハンドルの流用を Revoke 前に拒否する。

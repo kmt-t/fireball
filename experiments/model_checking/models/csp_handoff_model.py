@@ -131,7 +131,7 @@ def build_model(*, guards: bool = True) -> Kripke:
         after = f"s_select_{winner}"
         S.append(after)
         remaining = 0b11 & ~(0b11 if guards else winner)
-        L[after] = {"in_flight", "registered" if remaining else "detached"}
+        L[after] = {"in_flight", "registered" if remaining else "detached", f"winner_{winner}"}
         if winner:
             L[after].add("ready")
         else:

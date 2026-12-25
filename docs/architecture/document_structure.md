@@ -131,6 +131,7 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 各設計書は、システムの一貫性を保つため、以下の静的チェックおよびフォーマットに適合しなければならない。
 
 - **親フォーマット適合**: 文書が直接属するディレクトリから最も近い `FORMAT.md` を適用し、その見出し構成、必須要素、禁止事項に従うこと。コンポーネント設計書は [`FORMAT.md`](docs/components/FORMAT.md)、テスト仕様書は [`FORMAT.md`](docs/qa/FORMAT.md)、要求仕様書は [`FORMAT.md`](docs/requires/FORMAT.md) を正本とする。`architecture_overview.md` は固有のFORMATを持たず、アーキテクチャレビューのTier、責務、依存方向、および一覧・リンク整合性の規則に従う。対象文書の設計意図と親 `FORMAT.md` が一致しない場合は、文書だけを黙ってFORMATへ合わせず、設計意図を確定したうえで `FORMAT.md` を先に改定し、その後に対象文書を準拠させること。
+- **型付きリンクの試行**　[`sheaf_design.md`](docs/architecture/sheaf_design.md) §4.3 に従い、IPC の受信選択では参照節の `traceability` の直後に一行の `obligation` コメントを置く。`source` は定義キーワード、`relation` は保存関係、`target` は WIT 操作、`scope` は照合する条件、`property` はモデルの命題、`tests` は受入条件を指す。型や状態表の複製、手書きの合格宣言は置かない。現在機械判定する関係はこの事例の `preserves` に限る。
 - **キーワードによるトレーサビリティ**: 各文書は、検索で意味が伝わるよう定義・説明の本文に対象語を自然な文章で記述する。定義元は本文または表に定義を置いて同じセクション内に `definition` コメントを付け、他の文書や要求仕様への参照はセクション見出し直下の `traceability` コメントに記録する。キーワード一覧を別ファイルで手作業管理せず、検索用DBは文書本文から構築する。
 
 ---

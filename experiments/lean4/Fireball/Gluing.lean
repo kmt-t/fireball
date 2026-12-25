@@ -205,4 +205,30 @@ example : ¬ Compatible (fragments 3 4) :=
 
 example : glue sources (fragments 3 3) ((shared_generation 3 3).mpr rfl) logger = 7 := rfl
 end HarnessExample
+
+/-- Concrete observations must meet the next layer's assumptions as well as
+    its guarantees. A link name alone supplies neither proof. -/
+structure Contract (X : Type) where
+  assumes : X → Prop
+  allowed : X → Prop
+
+namespace Contract
+variable {X Y Z : Type} {a : Contract X} {b : Contract Y} {c : Contract Z}
+
+structure Refines (a : Contract X) (b : Contract Y) (project : Y → X) : Prop where
+  applicable : ∀ y, a.assumes (project y) → b.assumes y
+  preserves : ∀ y, a.assumes (project y) → b.allowed y → a.allowed (project y)
+
+theorem Refines.compose {p : Y → X} {q : Z → Y}
+    (ab : Refines a b p) (bc : Refines b c q) :
+    Refines a c (p ∘ q) where
+  applicable z h := bc.applicable z (ab.applicable (q z) h)
+  preserves z ha hz := ab.preserves (q z) ha (bc.preserves z (ab.applicable (q z) ha) hz)
+
+theorem Refines.transfer {p : Y → X} (ab : Refines a b p)
+    (safe : X → Prop) (proof : ∀ x, a.assumes x → a.allowed x → safe x)
+    (y : Y) (ha : a.assumes (p y)) (hy : b.allowed y) : safe (p y) :=
+  proof (p y) ha (ab.preserves y ha hy)
+
+end Contract
 end Fireball.Gluing

@@ -45,11 +45,15 @@ bash "$SCRIPT_DIR/lint.sh" "${LINT_ARGS[@]}" || FAILED=1
 
 if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
     echo "=== Formal model checks ==="
+    run_formal_models() {
+        "$1" experiments/model_checking/runner.py || FAILED=1
+        node tools/select/check.mjs "$1" || FAILED=1
+    }
     if [[ -x ".venv/bin/python" ]]; then
-        .venv/bin/python experiments/model_checking/runner.py || FAILED=1
+        run_formal_models .venv/bin/python
     elif [[ -d ".venv/lib/python3.13/site-packages" ]]; then
         PYTHONPATH=".venv/lib/python3.13/site-packages${PYTHONPATH:+:$PYTHONPATH}" \
-            python3 experiments/model_checking/runner.py || FAILED=1
+            run_formal_models python3
     else
         echo "[ERROR] Python environment for model_checking not found." >&2
         FAILED=1

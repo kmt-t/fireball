@@ -1,29 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
+import { fixture, uri } from "./ipc_fixture.ts";
 import { createSystem } from "../src/composition/create_system.ts";
-import type { SecurityRole } from "../src/tier1_core/types.ts";
 
 const denied = { ok: false, error: "err_permission_denied" };
-const uri = "sys://core";
-
-function fixture() {
-  const { coos, ipc, memory } = createSystem();
-  function task(role: SecurityRole, serviceUri?: string) {
-    const t = coos.registerTask(role, role, () => "yield", undefined, serviceUri);
-    assert.ok(t.ok);
-    return t.value;
-  }
-  const runtime = task("runtime"), debuggerId = task("debugger"), server = task("core_service");
-  assert.equal(ipc.registerService(uri, "core_service", 3), "success");
-  const lookup = (id: number, name = uri) => {
-    const result = coos.runAsTask(id, () => ipc.lookupService(name));
-    assert.ok(result.ok);
-    return result.value;
-  };
-  const receive = (id = server) => coos.runAsTask(id, () => ipc.receiveMessage());
-  return { coos, ipc, memory, task, runtime, debuggerId, server, lookup, receive };
-}
 
 test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge is reusable", () => {
   const { coos, ipc, memory, task, runtime, debuggerId, server, lookup, receive } = fixture();

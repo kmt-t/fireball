@@ -112,6 +112,16 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 | DocGraph・索引の更新 | `./tools/build.sh` |
 | 識別子の次番号確認 | `./tools/next-id.sh <prefix>` |
 
+### 受信選択の検証
+
+既定設定の全件 `check-doc.sh` は Fireball 側で spec-integrator の節と監査設定を読み、受信選択の定義・参照節、WIT 操作、モデル命題名、試験 ID と監査規則の接続を調べる。`guarantee_preservation` はリンクペア監査時に、保証の脱落や前提の追加を示す反例を探す。要約や抜粋で根拠が足りないときは判断を保留する。通常の検査では LLM を呼ばない。
+
+`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。実行ごとに現行ソースから観測を採り直す。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
+
+末尾に追加の JSON ファイルを指定すると同じ基準で照合できる。配列の各要素は `event`（runtime、debugger、terminate）、`before` と `after`（runtime、debugger 順のスロット状態）、`wakes`（各起床直前の同形式の配列）、`state`（ready または null）、`delivered`（送信元または null）を持つ。外部記録の生成元は認証しない。C++ の IPC 実装と生成経路がない間は製品を未検証と扱う。
+
+### 共通の検証項目
+
 ドキュメント検証（`tools/spec-integrator` TypeScript CLI / Node.js 24+）では、Format（Mermaid 構文検査を含む）、Traceability、Hierarchy、WIT、Evidence、Obligation、Consistency、Identifier の 8 ゲートを確認する。
 ソース検証（`tools/check-src.sh`）では、`tools/lint.sh`（`bash -n`・`tsc --noEmit`・`lizard`・`ruff`）と `experiments/model_checking/runner.py` を実行する。
 詳しい検査項目は [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。

@@ -317,7 +317,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
     - タイマードライバ: 単調増加ナノ秒クロック（`monotonic_ns`）およびハードウェア Tick 進行
   - **WASI Preview 1 インメモリスタック**:
     - 仮想ファイルディスクリプタ（`fd_read`, `fd_write`, `fd_seek`: SET/CUR/END）
-    - 標準入出力（stdin バッファ入力、stdout/stderr キャプチャ）
+    - 標準入出力（`stdin` バッファ入力、stdout/stderr キャプチャ）
     - ユーティリティ（`random_get` 乱数エントロピ充填、`clock_time_get` 高精度タイムスタンプ）
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
@@ -326,7 +326,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-101 | HAL I2C 仮想温度センサ読み書き | I2C バス初期化 | 0x48 のレジスタ R/W | 温度値 `0x1980` が読み出され、設定レジスタが正常に更新される | `HAL_PeripheralDrivers` |
 | TEST-INT-102 | HAL SPI 4KB EEPROM 書き込み・読み出し | SPI ドライバ初期化 | WREN $\to$ Write $\to$ Read | 指定アドレスに書き込んだバイト列が 100% 一致して読み出される | `HAL_PeripheralDrivers` |
 | TEST-INT-103 | WASI In-Memory VFS シークと読み書き | 仮想 FD 3 (config.ini) | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる | `WASI_InMemVFS` |
-| TEST-INT-104 | WASI 標準ストリームバッファリング | stdin にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
+| TEST-INT-104 | WASI 標準ストリームバッファリング | `stdin` にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
 | TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_InMemVFS` |
 
 現行スクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。WASMゲスト、libfireball、ゲストhost call経由の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
@@ -412,7 +412,7 @@ stdout長は固定7水準でバッファ境界を補い、生成履歴は各構�
 これらの局所因子を、既存の横断pairwise因子表の網羅へ加算しない。
 
 範囲は単一ページのreactor guestである。
-`_start`、argv/environ、stdioの初期化、printf、ファイルpreopen、Component Model Canonical ABIは未検証である。
+`_start`、argv/environ、`stdio` の初期化、`printf`、ファイルpreopen、Component Model Canonical ABIは未検証である。
 GPIO/I2C/SPIとIRQの製品ドライバはこの試験の対象外であり、個別の公開操作へ同じ方法で層横断試験を接続する。
 
 ### 実行入口の試験
@@ -430,6 +430,13 @@ GPIO/I2C/SPIとIRQの製品ドライバはこの試験の対象外であり、�
 | TEST-ENTRY-08 | QA import pathの分離 | テスト設定のimport経路を読む | QA rootを製品側top-level import pathに含めない | 名前空間分離 |
 
 ## 3. 実装検証環境と実証実績
+
+受入判定では、実行入口の検査とゲスト実行中の観測を分ける。
+
+- `TEST-ENTRY-01..TEST-ENTRY-05` でデモ・試験登録・集計対象を照合し、`TEST-ENTRY-06..TEST-ENTRY-08` で製品から QA への依存を調べる。
+- `TEST-INT-02..TEST-INT-03`、`TEST-INT-21` ではページ拡張後の値、呼出し間の状態、間接呼出し先をゲストから確認する。
+- `TEST-INT-61..TEST-INT-62` のデバッガによる読書きと、`TEST-INT-71..TEST-INT-73` の変更後に再開したゲストの計算結果を突き合わせる。
+- `TEST-INT-91` はデバイス側の配送、`TEST-INT-120` は SDK の実リンクまで追う。`TEST-INT-122..TEST-INT-124` は連続転送・ログ分離・占有解除後の再試行、`TEST-INT-127` は時刻変換後の値で判定する。
 
 本書に定義された結合テストシナリオは、Fireball ハイパーバイザの本番実装および参照実装に対する共通の受入基準（Acceptance Criteria）として機能する。
 

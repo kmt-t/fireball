@@ -38,6 +38,8 @@
 
 ## 3. テスト検証実績と網羅状況
 
+`TEST-SVC-03`、`TEST-SVC-06` は依存先の検査、`TEST-SVC-07..TEST-SVC-08`、`TEST-SVC-10` は待機・名前解決・メッセージ境界の検査に分ける。公開 IF だけに依存することを確認しても、待機中の挙動は未確認のまま残る。
+
 概念モデル（[`service_concept.py`](docs/components/tier1_interface/concepts/service_concept.py)）および形式モデル（[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)）で、ロード失敗時リカバリー戦略、障害隔離、対象サービス再起動の基本遷移を検査している。実ランタイムへの統合検証は本番実装で実施する。
 
 ## 4. 未検証・スコープ外

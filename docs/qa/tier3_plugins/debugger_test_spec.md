@@ -74,6 +74,8 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {DebuggerInterpreterComposition} -->
 
+`TEST-DBG-01..TEST-DBG-03`、`TEST-DBG-03b`、`TEST-DBG-03c` は停止応答とレジスタ、`TEST-DBG-04..TEST-DBG-07` はメモリ境界、`TEST-DBG-08`、`TEST-DBG-08b` は登録と容量超過を扱う。`TEST-DBG-25..TEST-DBG-26` は Sink の選択と不正パケット破棄を区別して確認する。
+
 パケット解析、仮想レジスタ、メモリの読書き、固定容量ブレークポイント、チェックサム拒否、注入Sink、実TCP接続を検査する。
 TEST-DBG-14..TEST-DBG-15は実DebuggerManagerの記録・値照合を検査する。
 
@@ -100,7 +102,7 @@ QAブロックドライバはローダメタデータ取得と既存のブロッ
 | TEST-DBG-08c | 32bit最大PCを含む固定配列を保存し、幅超過を0へ丸めずE01で拒否する |
 | `TEST-DBG-10, TEST-DBG-23` | `PC(41 0a)=5` / `PC(6a)=7`と全stackを照合し、同じ呼出しから結果15へ継続する |
 | TEST-DBG-09, TEST-DBG-10 | ブロック内の停止命令をCode section payload相対PCで指定し、書いたlocal0=7を使用して結果17へ継続する |
-| `TEST-DBG-10` | call/call_indirectでcallee先頭、endでcaller次命令へ止まり、結果12を得る |
+| `TEST-DBG-10` | call/call_indirectで呼出し先の先頭、endで呼出し元の次命令へ止まり、結果12を得る |
 | `TEST-DBG-10` | ifの真偽それぞれの固定PC列と全stackを照合する |
 | `TEST-DBG-10` | 2回のloopのPC・値履歴を照合し、結果0へ継続する。実行時制御フレームは保持しない |
 | `TEST-DBG-10` | 各停止後の全65536byteを照合し、後続storeの先行実行を検出する |

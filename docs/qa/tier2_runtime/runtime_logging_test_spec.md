@@ -45,6 +45,8 @@
 
 ## 3. テスト検証実績と網羅状況
 
+`TEST-LOG-10` のうち、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) の TS 試験は trap 通知から idle 時の出力までを扱う。辞書と関数 ID の対応は復号結果で別途判定する。
+
 同スイートはTEST-LOG-01..TEST-LOG-08、TEST-LOG-11..TEST-LOG-18に対応する。旧設計の辞書書式検証、上書き、所有権、printkレコード互換性、割り込みのIDを、それぞれ03、04、11、14、07へ合わせた。
 
 TEST-LOG-01はu24 IDと`FB_CONF_LOG_MAX_ARGUMENTS`個の異なるu32を`FB_CONF_LOG_MAX_RECORD_SIZE`バイト列で照合する。辞書展開のspyで、投入とflush中の展開が0回であることを検査する。TEST-LOG-02はエンコーダーを使わない既知のバイト列でホスト側の展開と未知IDの拒否を検査する。TEST-LOG-15, TEST-LOG-16は転送長の`FB_CONF_LOG_MAX_ARGUMENTS + 1`個の境界と不正入力を検査する。TEST-LOG-04, TEST-LOG-07は全出力順序と残存状態を検査する。TEST-LOG-05, TEST-LOG-06はレベル境界と空flushの副作用を検査する。

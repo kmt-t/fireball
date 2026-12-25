@@ -81,7 +81,7 @@ TEST-MEM の証拠を実行層ごとに区別する。
 - 26〜30 は同じ TS 試験で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
 - 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。これらの TS 専用試験と 31・32 の C++ 境界・領域配置は今回の対象外。
 
-- 仕様書に定義した対象ケースは `TEST-MEM-01` 〜 `TEST-MEM-13`、`TEST-MEM-26` 〜 `TEST-MEM-32` である。
+- 仕様書に定義した対象ケースは `TEST-MEM-01..TEST-MEM-13`、`TEST-MEM-26..TEST-MEM-32` である。
 - 概念モデル（[`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)）により `shared-block` 所有権移動と `PageMappingCallbacks` の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 - `TEST-MEM-26..TEST-MEM-30` は契約定義のみであり、対象実装（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)、[`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)）の完了に合わせて実行検証を接続する。
 

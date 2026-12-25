@@ -11,6 +11,8 @@ trace構成と実行性能、ホットスポット状態判定、BasicBlock参�
 ## 2. ベンチマーク測定項目一覧
 <!-- traceability: {META_BinarySearch} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
+BENCHMARK-JIT-01..BENCHMARK-JIT-02 の生成時間と BENCHMARK-JIT-03..BENCHMARK-JIT-04 の判定・検索時間を分ける。BENCHMARK-JIT-05 の実行時間を比較するときは BENCHMARK-JIT-06 の共通コード領域での API 呼出し時間を別記する。
+
 | ベンチマーク ID | 測定対象 | 計測単位 | 合格基準 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- |
 | **BENCHMARK-JIT-01** | assembly stencilからのnative trace構成 | traces/sec, µs/trace, bytes | 適格traceのサイズとコンパイル遅延を記録する | {JIT_AssemblyStencilCodegen} |

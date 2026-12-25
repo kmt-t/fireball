@@ -80,7 +80,7 @@ TEST-COOS の TS 照合範囲は次の通り。
 - 06 は切替指示まで、11 は IPC 取引（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） の所有権までを確認した。C++ の直接コルーチン切替は未検証。
 - 08、10、12、16 は TS のスケジューラ試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で 5 語の引渡し、idle 順序、IRQ 待機解除、実行中の終了拒否、世代保留時の引渡しと復帰指示を確認した。12 の選択待ち解除は選択受信試験で確認した。
 
-- 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-12` である。
+- 仕様書に定義した対象ケースは `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-12` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外

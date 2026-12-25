@@ -48,7 +48,7 @@
 
 - TEST-SCHED-12、14、15 は TS の逐次試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で FIFO 順序、未登録ドロップ、世代ごとの観測、一巡中に届いたイベントの次世代への保持、新規タスクの対象外化を確認する。物理 ISR と消費側の並行性は扱わない。
 
-- 仕様書に定義した対象ケースは `TEST-SCHED-01` 〜 `TEST-SCHED-22` である。
+- 仕様書に定義した対象ケースは `TEST-SCHED-01..TEST-SCHED-22` である。
 - 概念モデル（[`scheduler_concept.py`](docs/components/tier1_core/concepts/scheduler_concept.py)）によりスケジューラ状態遷移と容量制約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 - `TEST-SCHED-08`, `TEST-SCHED-13` のリンクリスト操作数確認は、各操作で前後リンクへの読出し8回以下・書込み8回以下、満杯拒否時はリンク操作0回・既存FIFO順保存を合格条件とする。
 

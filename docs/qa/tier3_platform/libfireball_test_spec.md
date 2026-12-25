@@ -18,6 +18,8 @@
 
 ## 3. テスト検証実績と網羅状況
 
+`TEST-LIBFB-01..TEST-LIBFB-03` は汎用呼出しでの引数個数と入出力の値域、`TEST-LIBFB-04` は専用呼出しの配送先を検査する。静的リンクの成功だけでは引数の転送は確認できない。
+
 - 同じスイートでTEST-WIT-14のホスト側module/field解決と、TEST-WIT-15のHAL world宣言も検査する。
 - TEST-WIT-10, TEST-WIT-14はWITから生成したbindingをobjectと静的archiveへ変換し、コンパイル済みguestを実NativeInterpreterとCOOSで実行する。
 - 最終guestのimport集合と型、0〜6引数の順序・0補完、専用入口、u32上位bitおよびguestが書いた戻り値を確認する。

@@ -10,6 +10,8 @@
 ## 2. ベンチマーク測定項目一覧
 <!-- traceability: {FastAddressCheck} {MemoryBoundaryCheck} {VDMA} {WasmFCSubset} -->
 
+BENCHMARK-MEM-01 を基準に、BENCHMARK-MEM-02 の境界検査の遅延と BENCHMARK-MEM-03..BENCHMARK-MEM-04 の経路・幅別のスループットを分けて記録する。BENCHMARK-MEM-05 の一括コピーは転送サイズ別に集計する。
+
 | ベンチマーク ID | 測定対象 | 計測単位 | 合格基準 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- |
 | **BENCHMARK-MEM-01** | ゲストRAMの読み書きスループット | M ops/sec, ns/op | 基準値を記録する | `runtime_vmmio.md`, `interpreter.md` |

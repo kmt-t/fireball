@@ -42,9 +42,9 @@
 | TEST-INTP-14 | オペランド領域とローカル値領域の容量独立性 | オペランド領域の残容量が1、ローカル値領域に空きがある | 既存のオペランド値を保持したまま引数付き関数を呼び出す | ローカル値領域へ引数を積め、関数結果と呼び出し元オペランド領域の値が正しく保持される | `interpreter_concept.py` `test_independent_operand_and_local_stacks`、`experiments/lean4/` |
 | TEST-INTP-15 | 3本の値領域・関数呼出し記述子分離・関数復帰結果の検証 | 独立スタック構成 | 実行境界でスタック分離と関数復帰後の値保持を検査する | 値領域独立性、関数呼出し記述子とローカル値の分離、関数結果保持が成立する | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-19 | 分岐時制御frame復元の検証 | `block`/`loop`/`if`を含むWASM関数 | 静的分岐と`if`偽辺の遷移を実行し制御状態を照合する | loop対象frameの維持、block対象frameの除去、オペランド高さ・分岐結果の保持、elseなし偽`if`のframe不在が成立する | `interpreter.md`、`experiments/lean4/` |
-| TEST-INTP-16 | ネストしたcalleeの戻り値と関数呼出し記述子の復帰 | callerがcalleeを呼び、calleeがi32/i64/f32/f64を返す | calleeの`return`処理を実行 | 戻り値は共有オペランド領域へ残り、calleeの関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費してcallerへ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
+| TEST-INTP-16 | ネストした呼出し先の戻り値と関数呼出し記述子の復帰 | 呼出し元が呼出し先を呼び、呼出し先がi32/i64/f32/f64を返す | 呼出し先の`return`処理を実行 | 戻り値は共有オペランド領域へ残り、呼出し先の関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費して呼出し元へ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntimeEngineを実行 | sentinelはInterpreterのreturn handlerだけが生成し、RuntimeEngineが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
-| TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | callerが引数付きcalleeを呼び出す | call helperでcalleeの実行区画を開始し、calleeから復帰する | 記述子は独立した領域に置かれ、`local_base`はローカル値領域内のフレーム先頭を指す。ローカル値領域にはローカル値だけが入り、復帰時に記述子を取り除いて`local_stack_pointer`を保存位置へ戻す | `interpreter.md` 関数呼び出し境界、`interpreter_concept.py` |
+| TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | 呼出し元が引数付き呼出し先を呼び出す | call helperで呼出し先の実行区画を開始し、呼出し先から復帰する | 記述子は独立した領域に置かれ、`local_base`はローカル値領域内のフレーム先頭を指す。ローカル値領域にはローカル値だけが入り、復帰時に記述子を取り除いて`local_stack_pointer`を保存位置へ戻す | `interpreter.md` 関数呼び出し境界、`interpreter_concept.py` |
 | TEST-INTP-82 | 静的分岐edgeによるstack復元 | 入れ子の`block`/`loop`と条件分岐を含むWASM | 複数の`end`を越える静的後続PCへ分岐する | Loaderが記録したtarget block index、stack base、結果word数から分岐先とstackを直接復元し、実行時制御フレームを使わない | `interpreter.md` 分岐処理 |
 | TEST-INTP-78 | 間接呼出しの選択先型と副作用 | 型の混在、重複型定義、未初期化、範囲外を含む不変テーブル | 参照実装とネイティブ実装で間接呼出しを実行する。引数・結果の型、個数、ワード幅を変える | 適合する選択先だけを呼び、未選択の別型は許可する。不一致はtrapコード8となり、本体のglobal更新とhost callbackを実行しない | `interpreter.md` 関数呼出し境界、`indirect_call_concept.py` |
 | TEST-INTP-84 | 左から右の評価順 | 固定revisionの公式`left-to-right.wast` | 全95アサーションを参照実装とネイティブ実装で実行する | メモリに残る副作用と結果値が全ケースで期待値と一致し、skipは0件となる | `Wasm32Only` |
@@ -56,7 +56,7 @@
 | TEST-INTP-90 | 同一 BasicBlock 内の `end` は遷移せず CPS を継続する | JITを使わない構成。同じ BasicBlock 内で続く `end` | `end` を実行する | CPS を継続し、`current_block_index` は変わらず、次の命令へ進む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}` |
 | TEST-INTP-91 | 関数末尾の `end` は関数復帰で CPS を終了する | JITを使わない構成。遷移先が 0xFFFF（関数末尾）の `end` を持つ関数 | 呼出し元から関数を呼ぶ | `end` は関数復帰として CPS を終了し、呼出し元へ戻る。戻り値は仕様どおり | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}`、`kInvalidBlockIndex` の規約 |
 | TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticBranchResultPreserve}` |
-| TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、callerの生存値、callee引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化とcallee引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
+| TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、呼出し元の生存値、呼出し先の引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化と呼出し先の引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
 ### ラベルアリティ・スタックプルーニング (`prune_stack`)
@@ -194,6 +194,12 @@
 | FORMAL-INTP-05 | フラット `StencilOp` 低下の意味保存と `0xFC 0..7` 飽和抽象モデル | `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range` | `sorry` なしで証明成立（実 IEEE 754 / 物理機械語エンコードは公式 spec・実装テスト担当） |
 
 ## 3. テスト検証実績と網羅状況
+
+境界ごとの照合対象は次のとおり。
+
+- `TEST-INTP-15`、`TEST-INTP-19`、`TEST-INTP-24..TEST-INTP-27` は関数入口と分岐先で値領域と復帰位置を照合し、`TEST-INTP-28` は AO-Bench の命令列全体で差分を追う。
+- `TEST-INTP-70..TEST-INTP-71`、`TEST-INTP-81`、`TEST-INTP-83` は命令表現・索引・注釈容量を検査する。`TEST-INTP-77` は再開位置、`TEST-INTP-79` は assert 無効構成でのコピー結果を確認する。
+- `TEST-INTP-84..TEST-INTP-88` は評価順、継続の発行、単歩停止位置、trap コードをそれぞれ観測する。
 
 - **継続渡しディスパッチと2本の独立値領域 (TEST-INTP-01..TEST-INTP-14)**: 3論理引数、共有オペランド領域のアンダー／オーバーフロー、ローカル値領域上の再帰呼出し、戻り値、値領域の容量独立性。CallFrameは固定CallStack上の呼出し記述子であり、制御ブロック用の実行時フレーム配列は持たない。
 - **命令実行とロード済みモジュール (TEST-INTP-06, TEST-INTP-09)**: 命令別handlerの継続ディスパッチ、境界復帰、Loaderによる即値プール構築と実行時の順次消費。

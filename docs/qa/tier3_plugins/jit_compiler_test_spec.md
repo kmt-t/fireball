@@ -98,6 +98,12 @@
 
 ## 3. テスト検証実績と網羅状況
 
+生成物と実行時の観測を分ける。
+
+- `TEST-JITC-23`、`TEST-JITC-30` はヘッダとオフセット表現、`TEST-JITC-63..TEST-JITC-66`、`TEST-JITC-68` は即値・ローカル参照・出口の生成結果を調べる。
+- `TEST-JITC-12..TEST-JITC-13`、`TEST-JITC-50`、`TEST-JITC-59..TEST-JITC-61` は入口と出口で共有スタックの値順とローカル位置を照合する。
+- `TEST-JITC-41`、`TEST-JITC-43..TEST-JITC-45` は境界検査と委譲前後の副作用、`TEST-JITC-54`、`TEST-JITC-57` は共通コードからの遷移先を追う。
+
 - **TEST-JITC-01..TEST-JITC-09**: assembly stencil composition を対象とする。build-time assembly raw stencil からの trace composition と compact constant pool を検証する。即値と local offset の trace code 埋め込み、および連続 trace blob も検証対象とする。実行時codegenと次opcode fetch、operation dispatchが不在であることも確認する。さらにRuntime API stencilの継続、除算・剰余、共通chain dispatcher、trace上限を検証する。ARMv8-Mの実装と物理検証はTBDである。
 - **TEST-JITC-10 (entry signatureと定数cursor)**: Interpreterの`(ctx, ip*, sp*)`とJITの`(ctx, ip*, sp*, rel*)`の関数型を照合する。WASM数値即値とlocal offsetはnative codeへ埋め込み、`rel`はRuntime API argument recordを読むときだけ進める。pool先頭のtrace単位4-byte referenceを`ctx.rel` anchorに保持し、chain先ではanchorからrecord cursorを再初期化する。終端recordのannotation offsetで関数のInterpreter注釈を再参照する。
 - **TEST-JITC-20..TEST-JITC-22 (物理ヘッダ)**: `jit_trace_header`は実行に必要なtrace targetとmetadataを保持する。header直後からassembly trace entryとoperation stencilを配置し、alignment後の末尾に定数領域を置く。追加のentry adapterは置かない（物理サイズ・オフセットはARMv8-MでTBD）。

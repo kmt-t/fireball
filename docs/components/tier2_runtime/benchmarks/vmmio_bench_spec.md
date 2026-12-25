@@ -10,6 +10,8 @@
 ## 2. ベンチマーク測定項目一覧
 <!-- traceability: {GOTCHA-VMMIO-02} -->
 
+BENCHMARK-VMMIO-01..BENCHMARK-VMMIO-04 ではヒットと再登録を分け、同じページ列で探索コストを比較する。デバイス配送（BENCHMARK-VMMIO-05）と解除後の拒否（BENCHMARK-VMMIO-06）は成功経路の平均に含めない。
+
 | ベンチマーク ID | 測定対象 | 計測単位 | 合格基準 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- |
 | **BENCHMARK-VMMIO-01** | Direct-Mapped TLBのヒット遅延 | ns/hit, M ops/sec | ヒット解決が $O(1)$ で完了する | `runtime_vmmio.md` |

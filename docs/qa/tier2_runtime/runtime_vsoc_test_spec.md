@@ -290,6 +290,13 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 
 ## 3. テスト検証実績と網羅状況
 
+次の観測を区別して網羅状況を判定する。
+
+- `TEST-VSOC-01..TEST-VSOC-03` はハーネスの依存先とフック登録、`TEST-VSOC-30..TEST-VSOC-31` は名前解決と呼出し先への反映を追う。
+- `TEST-VSOC-20..TEST-VSOC-22`、`TEST-VSOC-24..TEST-VSOC-26` はロード失敗・yield・停止後の実行状態と再開経路を確認する。
+- `TEST-VSOC-11`、`TEST-VSOC-51`、`TEST-VSOC-54`、`TEST-VSOC-56` は割込みの保留、拒否、処理結果、再スケジュールの世代を照合する。
+- `TEST-VSOC-13..TEST-VSOC-17` の競合・回収に関するモデル上の判定と、`TEST-IDLE-01`、`TEST-TIER-02..TEST-TIER-03` の idle・ウォームアップ・分岐時の実行経路を別に記録する。
+
 ### 同期copy経路の確認範囲
 
 | 実際に観測する条件 | 設計との対応と限界 |

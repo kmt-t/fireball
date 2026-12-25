@@ -532,7 +532,10 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
   const peerLog: string[] = [];
   assert.equal(ipcSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   const guestMod = emitWasmModule({
-    types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }, { params: [], results: [] }],
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [], results: [] },
+    ],
     imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
     memory: { initialPages: 1 },
     functions: [{
@@ -540,8 +543,8 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
       locals: [],
       exportName: "main",
       body: new CodeBuilder()
-        .i32Const(SYS_YIELD).i32Const(0).i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP)
-        .i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4).i32Const(16).call(0).op(OP.DROP)
+        .i32Const(SYS_YIELD).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP)
+        .i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4).i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP)
         .bytes,
     }],
   });
@@ -594,13 +597,25 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   if (!overSec.ok) assert.equal(overSec.error.offset, 8);
 
   // #8: WASI host signature mismatch rejected + multi-value cross-module call
-  const modSys = createSystem({ mode: "interpreter" });
+  const modSys = createSystem({ mode: "interpreter", config: { maxLinearMemoryPages: 4 } });
   const badWasi = emitWasmModule({
     types: [{ params: [], results: [] }],
     imports: [{ module: "wasi_snapshot_preview1", name: "fd_write", kind: "func", typeIndex: 0 }],
     functions: [],
   });
   assert.equal(modSys.vsoc.load(badWasi, 1).ok, false);
+  const badPathOpen = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "path_open", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  assert.equal(modSys.vsoc.load(badPathOpen, 1).ok, false);
+  const badFbCall = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  assert.equal(modSys.vsoc.load(badFbCall, 1).ok, false);
   const mvProv = emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32, VALTYPE_I32] }],
     functions: [{ typeIndex: 0, locals: [], exportName: "pair", body: new CodeBuilder().i32Const(1).i32Const(2).bytes }],
@@ -627,7 +642,10 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.ok(modSys.vsoc.load(rstMod, 1).ok);
   modSys.vsoc.currentMemory!.storeU8(0, 0x99, 1);
   modSys.vsoc.currentMemory!.storeU8(4, 0x77, 1);
+  assert.equal(modSys.vsoc.currentMemory!.grow(2), 1);
+  assert.equal(modSys.vsoc.currentMemory!.pageCount, 3);
   assert.equal(modSys.vsoc.reset(), true);
+  assert.equal(modSys.vsoc.currentMemory!.pageCount, 1);
   assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(0, 1), { ok: true, value: 0x11 });
   assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(4, 1), { ok: true, value: 0 });
   modSys.coos.enterRecovery();
@@ -659,10 +677,10 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.ok(modSys.runGuest("fib26", "fib", [26]).ok);
   modSys.coos.runUntilIdle(200);
   assert.deepEqual(modSys.vsoc.lastOutcome, { kind: "returned", values: [121393] });
-  // #36: syncInterrupts stores 5-word event on ctx
+  // #36: dispatchInterruptEvent updates last_interrupt_event directly + lastRecoveryStrategy populated
   const ev = { vectorId: 0x0100, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
-  modSys.coos.notifyInterrupt(ev);
-  modSys.vsoc.deliverFromCoos(modSys.coos);
+  assert.ok(modSys.vsoc.dispatchInterruptEvent(ev));
   assert.deepEqual(modSys.vsoc.currentExecContext!.last_interrupt_event, ev);
+  assert.equal(modSys.vsoc.lastRecoveryStrategy, "ignore");
   modSys.destroy();
 });

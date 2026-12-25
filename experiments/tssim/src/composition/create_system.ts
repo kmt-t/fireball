@@ -3,7 +3,7 @@ import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { Result, SchedulerError, SecurityRole, TaskId } from "../tier1_core/types.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
-import { loadService, type ServiceLoadDescriptor, type SystemService } from "../tier1_interface/service.ts";
+import { loadServiceFromUri, type ServiceLoadDescriptor, type SystemService } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
@@ -261,16 +261,23 @@ function runCleanups(cleanups: (() => void)[]): void {
   }
 }
 
-function wireSystemServices(options: CreateSystemOptions): SystemService[] {
+function wireSystemServices(options: CreateSystemOptions, coos: CoosKernel): SystemService[] {
   const services: SystemService[] = [];
   for (const desc of options.services ?? []) {
-    const loaded = loadService(desc);
+    const loaded = loadServiceFromUri(desc.name, desc.policy, coos, desc.role, desc.step);
     if (loaded.ok) services.push(loaded.value);
   }
   return services;
 }
 
 const VSOC_CTL_CMDS = ["status", "recover", "reset", "destroy"] as const;
+const VSOC_STATE_CODES: Readonly<Record<string, number>> = {
+  stopped: 0,
+  running: 1,
+  paused: 2,
+  breakpoint_hit: 3,
+  trapped: 4,
+};
 
 function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRuntime, explicitId?: TaskId): void {
   const reg = coos.registerTask("vsoc_control_task", "core_service", () => {
@@ -279,6 +286,9 @@ function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRun
     const cmdId = recv.value.entries.find(0x100_0000) ?? 0;
     const cmd = VSOC_CTL_CMDS[cmdId] ?? "status";
     const r = vsoc.handleControlCommand(cmd);
+    if (r.ok) {
+      recv.value.entries.push({ typeScope: 1, keyId: 1, value: VSOC_STATE_CODES[r.value] ?? 0 });
+    }
     ipc.replyMessage(recv.value, r.ok ? ERRNO_SUCCESS : ERRNO_INVAL);
     return ipc.receiveMessage().ok ? "yield" : "blocked";
   }, explicitId, vsoc.controlUri);
@@ -400,7 +410,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalPollables,
       config.maxHalInterfaces,
     );
-    const services = wireSystemServices(options);
+    const services = wireSystemServices(options, coos);
     const hostCalls = new HostCallBridge(config.maxHostCalls);
     registerWasiPreview1(hostCalls, hal, sink, {
       args: options.wasiArgs,

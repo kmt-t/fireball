@@ -201,7 +201,10 @@ export class LinearMemory extends WebAssembly.Memory {
 
 export class VmmioSpace {
   vdmaHandler?: VdmaHandler;
-  readonly wasmMemory: LinearMemory;
+  private _wasmMemory: LinearMemory;
+  get wasmMemory(): LinearMemory {
+    return this._wasmMemory;
+  }
   private readonly ptes: MutableFlatMapStorage<PteEntry>;
   private readonly tlbVpns: Int32Array;
   private readonly tlbEntries: (PteEntry | undefined)[];
@@ -225,7 +228,7 @@ export class VmmioSpace {
     maxShmPages = 32,
   ) {
     assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
-    this.wasmMemory = typeof initialPages === "number"
+    this._wasmMemory = typeof initialPages === "number"
       ? new LinearMemory(Math.max(0, Math.min(initialPages, maxPages)), maxPages)
       : initialPages;
     this.ptes = new MutableFlatMapStorage<PteEntry>(maxPtes);
@@ -247,6 +250,12 @@ export class VmmioSpace {
 
   setGuestRamWindow(sizeBytes: number | null): void {
     this.guestRamSizeLimit = sizeBytes;
+  }
+
+  resetMemory(initialPages: number): void {
+    const maxPages = this._wasmMemory.maxPages;
+    const declaredMax = this._wasmMemory.declaredMax;
+    this._wasmMemory = new LinearMemory(Math.max(0, Math.min(initialPages, maxPages)), maxPages, declaredMax);
   }
 
   isAllowedAddress(addr: number, size: number): boolean {

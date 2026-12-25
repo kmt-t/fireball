@@ -630,7 +630,8 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     // #9 real-time clock + CMD_STREAM_WRITE_BUFFER + #12 deferred CMD_POLL_WAIT + #53 vsoc_control_task
     const halSys = createSystem();
     const buf = halSys.hal.mapBuffer(0);
-    assert.ok(buf.ok);
+    const buf1 = halSys.hal.mapBuffer(1);
+    assert.ok(buf.ok && buf1.ok);
     const rtCh = (() => {
       const t = halSys.coos.registerTask("tmp", "runtime", () => "yield");
       assert.ok(t.ok);
@@ -643,8 +644,11 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     })();
     let rtNow = 0n;
     let ctlCode = -1;
+    let ctlState = -1;
     let pollReply = -1;
     let writeCode = -1;
+    let write1Code = -1;
+    let write1RelCode = -1;
     const req = halSys.coos.registerTask("req", "runtime", (() => {
       let step = 0;
       let cur: import("../src/tier1_interface/ipc.ts").IpcMessage | null = null;
@@ -663,6 +667,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
         }
         if (step === 2) {
           ctlCode = cur!.responseCode;
+          ctlState = cur!.entries.find(0x100_0001) ?? -1;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
             { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
@@ -674,6 +679,28 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
         }
         if (step === 3) {
           writeCode = cur!.responseCode;
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.out, [
+            { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.value.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG1, value: buf1.value.offset },
+            { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
+          ]);
+          assert.ok(s.ok); cur = s.value; step = 35; return "yield";
+        }
+        if (step === 35) {
+          write1Code = cur!.responseCode;
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.out, [
+            { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.value.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
+            { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
+          ]);
+          assert.ok(s.ok); cur = s.value; step = 36; return "yield";
+        }
+        if (step === 36) {
+          write1RelCode = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.rt, [
             { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_SUBSCRIBE },
@@ -706,7 +733,10 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     }
     assert.ok(rtNow > 1_000_000_000_000_000_000n);
     assert.equal(ctlCode, 0);
+    assert.equal(ctlState, 0);
     assert.equal(writeCode, 0);
+    assert.equal(write1Code, 0);
+    assert.equal(write1RelCode, 0);
     assert.equal(pollReply, 1);
     halSys.destroy();
   } finally {

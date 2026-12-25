@@ -507,6 +507,10 @@ export class ThreeBankCodeCache {
     }
   }
 
+  get isCompileQueueFull(): boolean {
+    return this.compileQueueLen >= this.compileQueue.length;
+  }
+
   enqueueHot(pc: number, payload: number = pc): boolean {
     const card = pc >>> JIT_CARD_SHIFT;
     if (card >= this.cardCount) return false;

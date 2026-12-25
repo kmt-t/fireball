@@ -386,6 +386,19 @@ export function registerWasiPreview1(
     ["environ_get", SIG_I32X2_I32],
     ["args_sizes_get", SIG_I32X2_I32],
     ["args_get", SIG_I32X2_I32],
+    ["path_open", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I64, VALTYPE_I64, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["path_create_directory", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["path_unlink_file", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["path_readlink", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["path_rename", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["path_filestat_get", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["fd_readdir", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["fd_allocate", { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I64], results: [VALTYPE_I32] }],
+    ["fd_datasync", SIG_I32_I32],
+    ["fd_sync", SIG_I32_I32],
+    ["sock_recv", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["sock_send", { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    ["sock_shutdown", SIG_I32X2_I32],
   ];
   for (const [name, sig] of sigs) bridge.setSignature(modName, name, sig);
 }

@@ -425,6 +425,18 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
   }
   assert.equal(sawEstimatedTick, true);
   sys.coos.triggerIdle();
-  assert.ok(sys.printk.decodedLines.some((l) => /PROFILE: enter function=0 call=1 tick=[1-9]/.test(l)));
+  assert.ok(sys.printk.decodedLines.some((l) => /PROFILE: enter function=0 call=1 tick=-?\d+/.test(l)));
   sys.destroy();
+
+  const fixed = createSystem({
+    clock: () => 123n,
+    config: {
+      features: { enableObservability: true, enableProfiler: true, enableJit: false, enableDebugger: false },
+    },
+  });
+  assert.ok(fixed.vsoc.load(mod, 1).ok);
+  assert.deepEqual(fixed.vsoc.callExport("f"), { kind: "returned", values: [7] });
+  fixed.coos.triggerIdle();
+  assert.ok(fixed.printk.decodedLines.some((l) => l.includes("PROFILE: enter function=0 call=1 tick=123")));
+  fixed.destroy();
 });

@@ -1,4 +1,5 @@
 import type { HostCallBridge, HostCallHandler, HostCallResult } from "../tier2_runtime/syscall.ts";
+import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 
 /**
  * Tier 3 Platform guest/host import shims (`libfireball.md` §5.1.1, `interface_wit.md` §5.3):
@@ -68,5 +69,8 @@ export function registerLibFireball(bridge: HostCallBridge, dispatch: RawFirebal
 }
 
 export function registerFireballCall(bridge: HostCallBridge, dispatch: HostCallHandler): void {
-  bridge.register("fireball", "fireball_call", dispatch);
+  bridge.register("fireball", "fireball_call", dispatch, {
+    params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
+    results: [VALTYPE_I32],
+  });
 }

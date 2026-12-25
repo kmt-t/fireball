@@ -49,13 +49,17 @@ export class SharedBlockPool {
   private readonly blockBytes: number;
   private readonly freeSlots: number[];
   private readonly liveBlocks: (SharedBlock | undefined)[];
-  private readonly canReclaim: (SharedBlock | undefined)[] = [];
+  private readonly slotSenders: (TaskId | undefined)[];
+  private readonly canReclaim: (SharedBlock | undefined)[];
 
   constructor(maxBlocks: number, blockBytes = 64) {
     this.blockBytes = blockBytes;
-    this.backing = new Uint8Array(Math.max(0, maxBlocks) * blockBytes);
+    const cap = Math.max(0, maxBlocks);
+    this.backing = new Uint8Array(cap * blockBytes);
     this.freeSlots = [];
-    this.liveBlocks = new Array<SharedBlock | undefined>(Math.max(0, maxBlocks)).fill(undefined);
+    this.liveBlocks = new Array<SharedBlock | undefined>(cap).fill(undefined);
+    this.slotSenders = new Array<TaskId | undefined>(cap).fill(undefined);
+    this.canReclaim = new Array<SharedBlock | undefined>(cap).fill(undefined);
     for (let i = maxBlocks - 1; i >= 0; i -= 1) this.freeSlots.push(i);
   }
 
@@ -68,10 +72,11 @@ export class SharedBlockPool {
     if (idx >= 0) this.canReclaim[idx] = block;
   }
 
-  acquire(ownerGuard?: () => boolean): SharedBlock | null {
+  acquire(ownerGuard?: () => boolean, senderId?: TaskId): SharedBlock | null {
     let slot = this.freeSlots.pop();
-    if (slot === undefined) {
-      const idx = this.canReclaim.findIndex((b) => b !== undefined);
+    if (slot === undefined && senderId !== undefined) {
+      // Only reclaim a replied block belonging to the SAME sender so unread replies of other tasks are never lost.
+      const idx = this.canReclaim.findIndex((b, i) => b !== undefined && this.slotSenders[i] === senderId);
       if (idx >= 0) {
         const old = this.canReclaim[idx]!;
         this.canReclaim[idx] = undefined;
@@ -86,10 +91,12 @@ export class SharedBlockPool {
     const blk = new SharedBlock(view, ownerGuard, () => {
       this.canReclaim[slot!] = undefined;
       this.liveBlocks[slot!] = undefined;
+      this.slotSenders[slot!] = undefined;
       view.fill(0);
       this.freeSlots.push(slot!);
     });
     this.liveBlocks[slot] = blk;
+    this.slotSenders[slot] = senderId;
     return blk;
   }
 }
@@ -387,7 +394,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 1, 1);
       return err("err_invalid_ownership");
     }
-    const block = this.blockPool.acquire(this.taskPort.currentOwner());
+    const block = this.blockPool.acquire(this.taskPort.currentOwner(), caller.id);
     if (!block) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, 1, this.config.maxShmBlocks);
       return err("err_message_too_large");

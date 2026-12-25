@@ -1469,4 +1469,33 @@ test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createS
   assert.equal(eagerSys.jit!.analyzeHistory(), null);
   eagerSys.destroy();
   assert.equal(eagerSys.jit!.compileIdle(), 0);
+
+  // #24: idle mode does not drain early when re-hitting a queued block, and drains immediately when queue fills
+  const manyLoops = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: Array.from({ length: 16 }, (_v, idx) => ({
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: `f${idx}`,
+      body: new CodeBuilder()
+        .loop()
+        .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0)
+        .end()
+        .localGet(1).bytes,
+    })),
+  });
+  const qSys = createSystem({ mode: "jit", jitCompileMode: "idle", config: { jitHotThreshold: 2, jitBankEntryCapacity: 4 } });
+  assert.ok(qSys.vsoc.load(manyLoops).ok);
+  assert.deepEqual(qSys.vsoc.callExport("f0", [3]), { kind: "returned", values: [6] });
+  assert.deepEqual(qSys.vsoc.callExport("f0", [3]), { kind: "returned", values: [6] });
+  assert.equal(qSys.jit!.stats.compilations, 0);
+  for (let i = 1; i < 16; i += 1) {
+    assert.deepEqual(qSys.vsoc.callExport(`f${i}`, [2]), { kind: "returned", values: [3] });
+  }
+  assert.ok(qSys.jit!.stats.compilations >= 1);
+  const beforeIdle = qSys.jit!.stats.compilations;
+  qSys.coos.triggerIdle();
+  assert.ok(qSys.jit!.stats.compilations > beforeIdle);
+  qSys.destroy();
 });

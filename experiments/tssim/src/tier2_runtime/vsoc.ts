@@ -71,8 +71,10 @@ export class VsocRuntime {
   private metadataArena: BumpArena;
   private state: VsocState = "stopped";
   private memory: VmmioSpace | null = null;
+  private memoryIsImported = false;
   private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
+  lastRecoveryStrategy: import("../tier1_core/types.ts").RecoveryStrategy = "ignore";
 
   constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink, instanceId = 0) {
     this.config = config;
@@ -410,6 +412,7 @@ export class VsocRuntime {
     this.metadataArena = arena;
     this.lastExecOutcome = startOutcome;
     this.memory = memory.value;
+    this.memoryIsImported = supplied !== undefined;
     this.onMemoryChanged?.(memory.value);
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
@@ -452,9 +455,10 @@ export class VsocRuntime {
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
-    const { outcome } = this.interpreter.runStepWithRecovery(
+    const { outcome, recovery } = this.interpreter.runStepWithRecovery(
       this.execContext, maxSteps, continueOnYield, yieldOnStepLimit,
     );
+    this.lastRecoveryStrategy = recovery;
     this.lastExecOutcome = outcome;
     this.updateStateFromOutcome(outcome);
     return outcome;
@@ -486,7 +490,11 @@ export class VsocRuntime {
   }
 
   dispatchInterruptEvent(event: InterruptEvent): boolean {
-    return this.virqQueue.push(event);
+    const pushed = this.virqQueue.push(event);
+    if (pushed && this.execContext) {
+      this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext, event);
+    }
+    return pushed;
   }
 
   drainVirq(): InterruptEvent[] {
@@ -557,13 +565,22 @@ export class VsocRuntime {
    */
   reset(): boolean {
     if (!this.execContext) return false;
-    this.clearExecContextState(this.execContext, true);
+    const prev = this.execContext;
+    this.clearExecContextState(prev, true);
     if (this.memory) {
-      this.memory.rawBytes().fill(0);
-      forEachDataSegment(this.execContext.mod, (offset, data) => this.memory!.writeSlice(offset, data).ok);
+      if (!this.memoryIsImported) {
+        this.memory.resetMemory(prev.mod.memoryLimits?.initialPages ?? 1);
+      } else {
+        this.memory.rawBytes().fill(0);
+      }
+      forEachDataSegment(prev.mod, (offset, data) => this.memory!.writeSlice(offset, data).ok);
+      if (!this.memoryIsImported) {
+        this.interpreter.onModuleLoaded(prev);
+      }
     }
     this.virqQueue.clear();
     this.lastExecOutcome = null;
+    this.lastRecoveryStrategy = "ignore";
     this.state = "stopped";
     return true;
   }

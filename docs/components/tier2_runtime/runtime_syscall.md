@@ -159,7 +159,7 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
 | `0x00` | `RESERVED` | — | — | 予約済み |
 | `0x01` | `SYS_YIELD` | — | `0` | 現在のゲスト呼出しが未完了なら、次の安全な Runtime 境界で COOS へ制御を返す。スケジューラ再開後は保存した Interpreter 継続から実行する |
 | `0x02` | `SYS_HALT` | — | — | システム停止 |
-| `0x03` | `SYS_RESET` | — | `0` | ゲストリセット |
+| `0x03` | `SYS_RESET` | — | `0` | ゲストリセット（実行状態・大域変数・線形メモリ内容・初期ページ数を初期化） |
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->

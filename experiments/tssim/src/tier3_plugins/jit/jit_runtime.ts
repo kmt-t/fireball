@@ -614,7 +614,10 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const nextCount = Math.min(255, (this.hotCounts[card] ?? 0) + 1);
     this.hotCounts[card] = nextCount;
     if (nextCount < this.config.jitHotThreshold) return { kind: "continue" };
-    cache.enqueueHot(block.headPc, block.blockIndex);
+    if (!cache.enqueueHot(block.headPc, block.blockIndex) && cache.isCompileQueueFull) {
+      this.drainCompileQueue();
+      cache.enqueueHot(block.headPc, block.blockIndex);
+    }
     if (this.compileMode === "idle") return { kind: "continue" };
     this.drainCompileQueue();
     const compiledSlot = block.jitCacheReference;

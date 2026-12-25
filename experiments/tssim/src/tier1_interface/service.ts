@@ -18,6 +18,8 @@ export interface ServicePolicy {
 export interface ServiceLoadDescriptor {
   readonly name: string;
   readonly policy?: ServicePolicy;
+  readonly role?: import("../tier1_core/types.ts").SecurityRole;
+  readonly step?: (svc: SystemService) => "yield" | "blocked" | "done";
 }
 
 export class SystemService {

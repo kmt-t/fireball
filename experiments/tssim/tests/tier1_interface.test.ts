@@ -201,6 +201,19 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
     assert.equal(coos.runAsTask(srv.value, () => ipc.replyMessage(recvMsg.value, i)), "success");
   }
 
+  // #29: 5 distinct tasks sending concurrently with maxShmBlocks=1 never overwrite task A's unread reply
+  const m1 = coos.runAsTask(a.value, () => ipc.sendMessage(1, [{ typeScope: 1, keyId: 1, value: 99 }]));
+  assert.ok(m1.ok);
+  const r1 = coos.runAsTask(srv.value, () => ipc.receiveMessage(1));
+  assert.ok(r1.ok);
+  assert.equal(coos.runAsTask(srv.value, () => ipc.replyMessage(r1.value, 55)), "success");
+  assert.deepEqual(coos.runAsTask(b.value, () => ipc.sendMessage(1, [])), {
+    ok: false,
+    error: "err_message_too_large",
+  });
+  assert.equal(m1.value.responseCode, 55);
+  ipc.releaseMessage(m1.value);
+
   // #19: loadServiceFromUri runs as COOS task and auto-recovers on thrown fault
   const { loadServiceFromUri } = await import("../src/tier1_interface/service.ts");
   let ticks = 0;

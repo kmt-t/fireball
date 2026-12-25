@@ -255,9 +255,12 @@ export class StdioHalResolver implements HalResolver {
   private executeStreamIpc(cmd: number, devHandle: number, bufHandle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
     const idx = bufHandle - 1;
     const buf = idx >= 0 && idx < this.buffers.length ? this.buffers[idx] : undefined;
-    if (!buf || offset < 0 || len < 0 || offset + len > buf.byteLength) return err("ignore");
-    const slice: HalBufferSlice = { handle: bufHandle, offset, len };
-    return this.dispatchStreamIo(cmd, devHandle, slice, buf.subarray(offset, offset + len));
+    const slotIndex = this.slotOwners.indexOf(bufHandle);
+    if (!buf || slotIndex < 0 || slotIndex > 15 || offset < 0 || len < 0) return err("ignore");
+    const relOffset = offset >= this.bufferSize ? offset - slotIndex * this.bufferSize : offset;
+    if (relOffset < 0 || relOffset + len > buf.byteLength) return err("ignore");
+    const slice: HalBufferSlice = { handle: bufHandle, offset: slotIndex * this.bufferSize + relOffset, len };
+    return this.dispatchStreamIo(cmd, devHandle, slice, buf.subarray(relOffset, relOffset + len));
   }
 
   private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, defaultHandle: number): void {

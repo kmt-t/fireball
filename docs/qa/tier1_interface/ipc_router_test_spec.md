@@ -69,10 +69,11 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | FORMAL-IPCR-04 | 応答受信前の送信側再開禁止 | `AG(Not(sender_replied_before_response))`（`sender_unblocks_only_after_response`） | 通常モデルで成立し、変異モデルで反証される |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
+<!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} {GOTCHA-IPC-01} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| GOTCHA-IPC-01 | 返信拒否時の全件保全 | 受信者が先頭の SHM をマップし、末尾に他者所有または重複のハンドルを追加 | 返信を試み、各所有者、先頭の読書き、応答コードを検査する。末尾を正当な別の SHM に直して再送する | 拒否時は全所有者とマッピングを保持し pending のまま。成功時だけ両方が要求元に戻り、旧マッピングは失効する | [要求・応答移譲](docs/components/tier1_interface/ipc_router.md) |
 | {SingleWaiterChannel} | 単一要求・応答トランザクションとキュー完全不在 | 同一 CSP エッジへ要求を送信し、応答待ち状態にする | 同一エッジへさらに `send` を試行 | `ERR_QUEUE_FULL` のような差し戻しエラーではなく、即座にアサーション違反（プログラミングエラー）で停止する。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) |
 | {PreflightOwnershipPreserve} | Preflight Rejection による所有権保全 | RBAC 拒否エッジまたは未登録 URI 宛のメッセージ送信 | `send` を実行 | 権限・URI・サイズ検証がメッセージ Revoke（所有権剥奪）の前に先行して行われ、エラー時は所有権が `SENDER_OWNS` のまま1ミリも動かない。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{OwnershipTransfer}` |
 

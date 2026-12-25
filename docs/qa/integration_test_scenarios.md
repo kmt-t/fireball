@@ -52,6 +52,23 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 | Tier 3 Platform | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) | StreamTransport、stdio、Timer、互換バックエンド | 2, 7, 9, 11, 12 | GPIO、I2C、SPIとエッジIRQ |
 | Tier 3 Platform | [`libfireball.md`](docs/components/tier3_platform/libfireball.md) | ゲスト側アダプタを実行しない | 未検証 | Preview1から公開Fireball IFへのゲスト側変換は未実装 |
 
+#### 境界をまたぐ状態と副作用の照合
+
+上表の 22 件に加え、アーキテクチャから参照される [printk](docs/components/tier1_core/printk.md)、[Interpreter 注釈](docs/components/tier2_runtime/interpreter_annotations.md)、[RPN](docs/components/tier2_runtime/rpn_expression.md)、[JIT ABI](docs/components/tier2_runtime/jit_abi.md)、[プラグイン接続](docs/components/tier2_runtime/runtime_plugin_architecture.md)、[観測](docs/components/tier2_runtime/runtime_observability.md) を含めて経路を追う。下表の TS は参照実装での確認範囲を示す。試験側が部品をつなぐ箇所は「手動接続」と記す。製品の自動配送や実機での成立は別途確認する。
+
+同一の入力列と外部応答に対して、引渡し直前、受取直後、失敗後の再試行で、所有者・再開点・副作用の列を比較する。失敗が確定前なら旧状態の保存を、確定後なら完了済みの作用を再実行しないことを確認する。外部に確定した作用の扱いは各契約に従う。
+
+| 境界と対応シナリオ | 受け渡すものと判定点 | TS の証拠と残る条件 |
+| --- | --- | --- |
+| 設定・コンテナ → ローダ → Runtime メモリ・vSoC（1, 3） | 容量超過や不正入力で候補を公開しない。ホストメモリの実サイズは TEST-LOAD-16、置換と再開は GOTCHA-VSOC-01 に従う | ネイティブ WASM で検証拒否と start trap を区別し、TS の初回・再ロードで実行対象を検査。全容量の組合せは未検証 |
+| SystemService → vSoC（1, 9） | 障害要求と後続要求を区別する。再起動で失敗要求を一度だけ破棄し、別ゲストの実行を保つ | 手動接続で要求 ID 列と別ゲストの返値を照合。イベント起因の自動再起動は未検証 |
+| COOS・Scheduler → vSoC → vIRQ（6, 10） | 通知時には割り込まず、協調境界で 5 語を順序通り一度だけ渡す。個別ベクタとカテゴリの選択を区別する | 手動接続で yield 前後のキュー、解決先、再開後の出力を照合。自動起床・ゲストハンドラ実行は未検証 |
+| IPC → COOS → System Memory → vMMIO（9, 10） | 要求元、配送中、受信者、返信後の所有者と旧アドレスの有効性を追う。返信拒否は GOTCHA-IPC-01 に従う | TS で Revoke に伴う自動 unmap と再マップ後の値を照合。マッピング作成は試験側。移譲途中の障害回収全体は未検証 |
+| Interpreter・注釈・RPN → JIT コンパイラ・JIT Runtime → Interpreter（4〜6） | ABI の再開位置、確定した書込み、後方辺数を照合する。GOTCHA-JITR-08 参照 | TS で閾値を変えて実際の trace 進入と終了結果を確認。任意の退役・再リンク列は未検証 |
+| ゲスト → syscall → HAL → ドライバ（2, 11, 12） | 最初の不正な iovec で出力と件数を変更せずバッファを返す。正常時は中断をまたいで出力を一度ずつ確定する | TS Preview1 と stdio で 1 バッファを再利用。libfireball → 公開 WIT → 実機の経路は未検証 |
+| プラグイン → デバッガ・プロファイラ・観測（7, 8） | 失敗した候補の trap と登録完了を区別し、実行フレーム・停止位置を追う | TS で登録イベント列と debug 構成の復旧を確認。既存の trap 時の呼出し終了試験とは別に、実機停止中の集計は未検証 |
+| COOS・IPC → printk／Runtime ログ（9） | 警告やログの容量超過が元の配送結果を変えないこと、idle 時に確定済みレコードを重複送信しないことを照合する | TS でキュー満杯時の警告対象と受理済みイベント列を照合。Runtime ログの idle への自動接続と配送結果の比較は未検証 |
+
 ### 1.3 仕様キーワード・不変条件カバレッジ追跡表 (Requirements Traceability Matrix: RTM)
 <!-- traceability: {OwnerMismatchTrap} {UnregisteredPageTrap} {TraceBoundaryInvariant} {ServiceSelfReboot} {SelfReboot_via_Event} {WASI_ScatteredIO} {WASI_InMemVFS} -->
 

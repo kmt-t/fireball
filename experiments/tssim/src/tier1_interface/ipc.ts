@@ -145,6 +145,15 @@ export class IpcRouter {
    * Preflight checks (RBAC, size limit, SHM ownership) run before mutating ownership
    * or entering CSP rendezvous (csp_handoff_model.py).
    */
+  private ownedHandles(entries: readonly KvPair[], owner: TaskId): number[] | null {
+    const handles = entries.filter((e) => e.isShmHandle).map((e) => e.value);
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i]!;
+      if (handles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== owner) return null;
+    }
+    return handles;
+  }
+
   sendMessage(channel: ChannelId, entries: readonly KvPair[]): Result<IpcMessage, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
     if (!caller) {
@@ -161,13 +170,8 @@ export class IpcRouter {
       return err("err_message_too_large");
     }
 
-    const shmHandles = entries.filter((e) => e.isShmHandle).map((e) => e.value);
-    for (let i = 0; i < shmHandles.length; i += 1) {
-      const handle = shmHandles[i]!;
-      if (shmHandles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== caller.id) {
-        return err("err_invalid_ownership");
-      }
-    }
+    const shmHandles = this.ownedHandles(entries, caller.id);
+    if (!shmHandles) return err("err_invalid_ownership");
     // Revoke only after all preflight checks pass.
     for (const handle of shmHandles) {
       const revoked = this.memory.revokeShared(caller.id, handle);
@@ -217,13 +221,15 @@ export class IpcRouter {
     if (responseCode === IPC_RESPONSE_PENDING) {
       return "err_invalid_response";
     }
-    for (const entry of message.entries) {
-      if (entry.isShmHandle) {
-        const revoked = this.memory.revokeShared(caller.id, entry.value);
-        if (!revoked.ok) return "err_invalid_ownership";
-        const granted = this.memory.grantShared(message.senderId, entry.value);
-        if (!granted.ok) return "err_invalid_ownership";
-      }
+    // GOTCHA-IPC-01: response entries may include resources added by the receiver.
+    if (message.entries.length > this.config.maxKvPairsPerMessage) return "err_message_too_large";
+    const handles = this.ownedHandles(message.entries, caller.id);
+    if (!handles) return "err_invalid_ownership";
+    for (const handle of handles) {
+      const revoked = this.memory.revokeShared(caller.id, handle);
+      if (!revoked.ok) return "err_invalid_ownership";
+      const granted = this.memory.grantShared(message.senderId, handle);
+      if (!granted.ok) return "err_invalid_ownership";
     }
     message.responseCode = responseCode;
     return "success";

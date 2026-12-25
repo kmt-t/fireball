@@ -66,6 +66,7 @@ interface router {
     receive-message: func() -> result<ipc-message, ipc-status>;
 
     /// 応答コードを設定した同一メッセージを送信元へ返す。entries の変更はそのまま応答データになる。
+    /// 応答の事前検査と拒否時の状態保存は ipc_router.md の GOTCHA-IPC-01 に従う。
     reply-message: func(message: ipc-message) -> ipc-status;
 }
 

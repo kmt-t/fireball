@@ -270,10 +270,11 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | TEST-VSOC-40 | `fireball_call` host-call の引数個数とパッキング | 汎用システムコール発行 | `fireball:host/trap` import の受け渡しを検証 | `fireball_call(id, arg0..arg5)`（計7引数）として統一され、6つの汎用引数がvMMIOレジスタを経由せずホストハンドラへ直接渡る。vIRQ/vDMA専用host callはこのABIに含めない | `{Syscall_Mapping}` |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {CPS_3Args} {JIT_BackedgeYield} {VsocRuntime_Layout} {Interpreter_LazyJITSwitch} {ExecutionContext_Layout} {EnvironmentPointer} -->
+<!-- traceability: {CPS_3Args} {JIT_BackedgeYield} {VsocRuntime_Layout} {Interpreter_LazyJITSwitch} {ExecutionContext_Layout} {EnvironmentPointer} {GOTCHA-VSOC-01} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| GOTCHA-VSOC-01 | 準備失敗時の実行対象 | 初回と、中断中の旧ゲストがいる場合を用意 | 不正バイナリ、start の trap を与え、登録通知と実行対象を調べ、正常な準備を再試行する | 失敗した候補の登録完了は 0 件。初回は呼出し・再開不可。置換時は旧ゲストだけが再開でき、既に出力したデータを再送しない。再試行の成功通知は 1 件 | [準備](docs/components/tier2_runtime/runtime_vsoc.md) |
 | {CPS_3Args} | 命令handler後のディスパッチ | handlerが分岐後のPCを確定した状態 | ディスパッチの制御遷移を確認する | ディスパッチャは同じ実行区間内で次PCのtraceまたはhandlerを実行し、命令ごとにはRuntimeEngineへ戻らない | `{JIT_BackedgeYield}`, [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) |
 | {JIT_BackedgeYield} | Interpreter設定によるLOOP後方分岐yield条件 | Interpreter単独またはHybrid JIT経路 | 分岐回数と実行状態を確認する | 実行contextのLOOP後方分岐数がInterpreter設定のしきい値に達した時だけInterpreterがyield statusをRuntimeEngineへ返す。両経路はInterpreter設定の同じ条件で復帰する | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)、``ADR-VSOC-01`` |
 | {VsocRuntime_Layout} | `execution_context` レイアウトと委譲シグネチャ | WASMスタック初期化 | コンテキスト構成と関数ポインタ型を確認する | `execution_context`はリニアメモリのホスト基点、64bit有効サイズ、ローカル基点、Interpreter注釈プール位置（`rel`）を保持し、値スタックとローカル値領域の基点・現在位置・上限はポインタで保持する（物理サイズ・オフセットはARMv8-MでTBD）。Interpreter handlerと`exec_trace`は4引数`(ctx, ip*, sp*, rel*)`で呼び出し、TOS値を重複して渡さない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`{ExecutionContext_Layout}`, `{EnvironmentPointer}`, `{VsocRuntime_Layout}` |

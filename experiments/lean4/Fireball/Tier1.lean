@@ -112,6 +112,33 @@ theorem transferShm_denied_preserves (r : ShmRegion) (caller dst : Nat) :
     transferShm r caller dst false = .error () := by
   simp [transferShm]
 
+/-- GOTCHA-IPC-01. After key uniqueness and size checks, construct the whole
+    ownership update before publishing it. No prefix escapes on failure. -/
+def planTransfers (caller dst : Nat) : List ShmRegion → Option (List ShmRegion)
+  | [] => some []
+  | r :: rs =>
+    match transferShm r caller dst true with
+    | .error _ => none
+    | .ok moved => (planTransfers caller dst rs).map (moved :: ·)
+
+theorem invalid_suffix_rejects_batch (caller dst : Nat) (front suffix : List ShmRegion)
+    (bad : ShmRegion) (wrong : bad.owner ≠ caller) :
+    planTransfers caller dst (front ++ bad :: suffix) = none := by
+  induction front with
+  | nil =>
+    have unequal : (bad.owner == caller) = false := by
+      cases eq : bad.owner == caller with
+      | false => rfl
+      | true => exact False.elim (wrong (Nat.eq_of_beq_eq_true eq))
+    rw [List.nil_append, planTransfers, transferShm, unequal, Bool.and_false]
+    rfl
+  | cons r rs ih =>
+    rw [List.cons_append, planTransfers, ih]
+    cases transferShm r caller dst true <;> rfl
+
+example : planTransfers 2 1 [⟨2, false⟩, ⟨2, false⟩] =
+    some [⟨1, false⟩, ⟨1, false⟩] := rfl
+
 /-! ### 5. SystemService fault isolation (no replay of failed request & peer isolation) -/
 
 structure ServiceState where

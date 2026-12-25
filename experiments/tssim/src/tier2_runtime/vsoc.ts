@@ -26,9 +26,8 @@ export class VsocRuntime {
   private readonly events: RuntimeEventSink;
   private readonly virqQueue: RingBuffer<InterruptEvent>;
   readonly virq: VirqController;
-  private readonly metadataArena: BumpArena;
+  private metadataArena: BumpArena;
   private state: VsocState = "stopped";
-  private moduleView: WasmModuleView | null = null;
   private memory: VmmioSpace | null = null;
   private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
@@ -89,9 +88,15 @@ export class VsocRuntime {
   }
 
   load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
-    this.metadataArena.reset();
+    // GOTCHA-VSOC-01: keep the published guest and its arena intact until commit.
+    const arena = this.execContext ? new BumpArena(this.config.runtimeArenaBytes) : this.metadataArena;
+    if (!this.execContext) {
+      this.state = "trapped";
+      this.lastExecOutcome = null;
+      arena.reset();
+    }
     let supplied: LinearMemory | undefined;
-    const loaded = loadWasmModule(bytes, this.metadataArena, {
+    const loaded = loadWasmModule(bytes, arena, {
       importedGlobals: imports?.globals,
       resolveMemory: (module, name, limits) => {
         const host = imports?.memories?.findLast((m) => m.module === module && m.name === name)?.memory;
@@ -114,46 +119,33 @@ export class VsocRuntime {
       annotationPoolBytesPerBodyByte: this.config.annotationPoolBytesPerBodyByte,
       enableRpn: this.interpreter.enableRpn,
     });
-    if (!loaded.ok) {
-      this.state = "trapped";
-      return loaded;
-    }
+    if (!loaded.ok) return loaded;
     const mod = loaded.value;
     const memory = this.initializeMemory(mod, supplied);
-    if (!memory.ok) {
-      this.state = "trapped";
-      return memory;
-    }
-    const vmmio = memory.value;
-    this.moduleView = mod;
-    this.memory = vmmio;
-    this.execContext = new ExecutionContext(mod, vmmio, this.config, callerTaskId);
-    this.interpreter.onModuleLoaded(this.execContext);
-    this.state = "stopped";
-    this.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
+    if (!memory.ok) return memory;
+    const candidate = new ExecutionContext(mod, memory.value, this.config, callerTaskId);
+    let startOutcome: ExecOutcome | null = null;
     if (mod.startFuncIndex !== null) {
-      const prepErr = this.interpreter.prepareCall(this.execContext, mod.startFuncIndex, []);
-      if (prepErr) {
-        if (prepErr.kind === "returned") {
-          this.lastExecOutcome = prepErr;
-          this.state = "stopped";
-          return ok(mod);
-        }
-        this.state = "trapped";
-        this.lastExecOutcome = prepErr;
-        return err({ code: "invalid_wasm_binary", message: prepErr.kind === "trap" ? prepErr.reason : "start failed" });
-      }
-      const outcome = this.interpreter.run(this.execContext, 1_000_000, true);
-      this.lastExecOutcome = outcome;
-      if (outcome.kind !== "returned") {
-        this.updateStateFromOutcome(outcome);
+      // The candidate must not rebind the active JIT, debugger or call stack.
+      const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.events,
+        undefined, this.interpreter.enableRpn);
+      startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
+        ?? starter.run(candidate, 1_000_000, true);
+      if (startOutcome.kind !== "returned") {
+        if (!this.execContext) this.lastExecOutcome = startOutcome;
         return err({
           code: "invalid_wasm_binary",
-          message: outcome.kind === "trap" ? `start trap: ${outcome.reason}` : `start halted: ${outcome.kind}`,
+          message: startOutcome.kind === "trap" ? `start trap: ${startOutcome.reason}` : `start halted: ${startOutcome.kind}`,
         });
       }
-      this.state = "stopped";
     }
+    this.interpreter.onModuleLoaded(candidate);
+    this.metadataArena = arena;
+    this.lastExecOutcome = startOutcome;
+    this.memory = memory.value;
+    this.execContext = candidate;
+    this.state = "stopped";
+    this.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
     return ok(mod);
   }
 

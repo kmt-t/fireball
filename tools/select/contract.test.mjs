@@ -31,6 +31,9 @@ test("offline checksheet includes the ordered guarantee and its IPC delegation",
   assert.equal(results.length, 1);
   assert.equal(results[0].coveredFiles.length, 2);
   const sheet = JSON.parse(log.mock.calls[1].arguments[0]);
+  assert.deepEqual(sheet.state.link_obligation, link);
+  assert.doesNotMatch(sheet.state.specification_content, /<!-- obligation:/);
+  assert.match(sheet.questions.guarantee_preservation.instructions, /ordering violation/);
   assert.match(sheet.state.specification_content, /解除してから一度だけ起床/);
   assert.match(sheet.state.specification_content, /起床前の解除/);
   assert.match(sheet.questions.guarantee_preservation.instructions, /counterexample/);

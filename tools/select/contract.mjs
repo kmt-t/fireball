@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { getPromptText, loadConfig } from "../spec-integrator/src/config.ts";
+import { readObligations } from "../spec-integrator/src/link_obligations.ts";
 import { parseDocumentFile } from "../spec-integrator/src/parser.ts";
 import { getEffectiveChecks } from "../spec-integrator/src/judge/reviewer.ts";
 
@@ -16,18 +17,20 @@ export function obligation() {
 }
 
 export function validate(sources, targets) {
-  const links = targets.flatMap(section =>
-    Array.from(section.bodyText.matchAll(/<!-- obligation: (.+?) -->/g),
-      match => ({ section, link: JSON.parse(match[1]) })));
+  const links = targets.flatMap(section => {
+    const { links, errors } = readObligations(section);
+    assert.deepEqual(errors, [], section.sectionId);
+    const link = links.get("SelectDetach");
+    return link ? [{ section, link }] : [];
+  });
   assert.equal(links.length, 1, "expected one IPC select obligation");
   const { section, link } = links[0];
-  assert.equal(link.source, "SelectDetach");
+  assert.equal(link.target, "receive-message");
   assert.equal(sources.filter(s => s.canonicalDefinitionKeywords.includes(link.source)).length, 1, "missing or ambiguous definition");
   assert.ok(section.referenceKeywords.includes(link.source), "wrong reference section");
   assert.ok(section.heading.includes(link.target.replaceAll("-", "_")), "wrong WIT operation section");
   assert.equal(link.relation, "preserves");
   assert.equal(link.scope, "two-edge-receiver-first");
-  assert.equal(link.target, "receive-message");
   assert.match(read("docs/components/tier1_interface/wit/ipc_router_contract.wit"),
     /^\s*receive-message:\s*func\(\)\s*->\s*result<ipc-message, ipc-status>;/m);
   assert.deepEqual(link.tests, ["TEST-IPCR-17", "TEST-IPCR-18", "TEST-COOS-12"]);

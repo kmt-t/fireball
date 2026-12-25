@@ -1,14 +1,19 @@
-Use only the labelled definition and reference. For the linked operation, identify an
-explicit guarantee in the definition and the conditions under which it applies.
-Test whether the reference preserves the guarantee when those conditions hold.
-Look for an omitted branch or ordering constraint, a stronger precondition, or an
-observation that merges outcomes the guarantee distinguishes. Try to construct
-a concrete input and sequence allowed by the reference that violates the definition.
+Read the DEFINITION as the upstream contract and the REFERENCE as its use.
+If link_obligation is present, test only its relation for the indicated target
+and scope. The property and test IDs identify intended evidence. They do not
+establish a pass. Otherwise rely on the explicit duty of this keyword pair
+and never borrow the type of a neighboring keyword.
 
-Classify a gap as confirmed_violation only when the reference explicitly claims
-complete coverage or permits the counterexample. A summary, delegation, or
-truncated excerpt cannot establish an omission. Use insufficient_context for
-missing evidence, possible_violation for a specific unresolved risk, and no_issue
-when the applicable guarantee is supported or this pair has no behavioral duty.
-Where reasons are supported, cite both clauses, the lost guarantee or extra
-assumption and the distinguishing trace. Never infer execution from a test ID.
+Identify the triggering condition and the required outcome, including order
+and failure behavior where applicable. Try one minimal counterexample: an
+input and sequence allowed downstream that breaks the upstream guarantee,
+or a stronger precondition that excludes a previously valid input. Distinguish
+a guarantee lost in a complete contract from a detail delegated to another
+section. Do not infer missing behavior from a truncated excerpt.
+
+Use confirmed_violation for a concrete conflict or a demonstrated gap in
+claimed complete coverage, possible_violation for a specific unresolved risk,
+and insufficient_context when a needed clause or observation is unavailable.
+Use no_issue for a supported obligation or an inapplicable criterion.
+Where reasons are supported, cite the two clauses and the first observable
+difference, or identify the exact evidence needed to decide.

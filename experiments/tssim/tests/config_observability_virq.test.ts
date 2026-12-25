@@ -13,9 +13,11 @@ import {
   EVENT_EXPORT_UNSUPPORTED_VERSION,
   EVENT_FLAG_ESTIMATED,
   EVENT_FLAG_TICK_VALID,
+  EVENT_HEADER_BYTES,
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
   EVENT_KIND_TRAP,
+  EVENT_RECORD_BYTES,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
 import { ERRNO_INVAL, ERRNO_SUCCESS } from "../src/tier2_runtime/syscall.ts";
@@ -399,3 +401,30 @@ function mustOkSize(res: { readonly ok: true; readonly value: { readonly sizeByt
   assert.ok(res.ok);
   return res.value.sizeBytes;
 }
+
+test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks estimated flag", () => {
+  const sys = createSystem({
+    config: {
+      features: { enableObservability: true, enableProfiler: true, enableJit: false, enableDebugger: false },
+    },
+  });
+  const mod = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(7).bytes }],
+  });
+  assert.ok(sys.vsoc.load(mod, 1).ok);
+  assert.deepEqual(sys.vsoc.callExport("f"), { kind: "returned", values: [7] });
+  const batch = new Uint8Array(EVENT_HEADER_BYTES + sys.eventRing!.pendingCount * EVENT_RECORD_BYTES);
+  assert.equal(sys.eventRing!.exportBatch(1, batch).status, EVENT_EXPORT_OK);
+  const dv = new DataView(batch.buffer);
+  let sawEstimatedTick = false;
+  for (let off = EVENT_HEADER_BYTES; off < batch.length; off += EVENT_RECORD_BYTES) {
+    const flags = dv.getUint16(off + 2, true);
+    const ticks = dv.getBigUint64(off + 24, true);
+    if ((flags & EVENT_FLAG_ESTIMATED) !== 0 && ticks > 0n) sawEstimatedTick = true;
+  }
+  assert.equal(sawEstimatedTick, true);
+  sys.coos.triggerIdle();
+  assert.ok(sys.printk.decodedLines.some((l) => /PROFILE: enter function=0 call=1 tick=[1-9]/.test(l)));
+  sys.destroy();
+});

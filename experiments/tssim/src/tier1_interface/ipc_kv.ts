@@ -69,6 +69,17 @@ export class KvStorage {
     }
     return undefined;
   }
+
+  replaceResourceHandle(oldHandle: number, newHandle: number): void {
+    const target = unsigned(oldHandle, 32);
+    const replacement = unsigned(newHandle, 32);
+    for (let i = 0; i < this.count; i += 1) {
+      const scope = this.data.getUint32(i * 8 + 4, true) >>> 24;
+      if (unpackScope(scope).kind === 2 && this.data.getUint32(i * 8, true) === target) {
+        this.data.setUint32(i * 8, replacement, true);
+      }
+    }
+  }
 }
 
 export class KvView {

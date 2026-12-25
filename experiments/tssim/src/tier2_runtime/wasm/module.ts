@@ -856,6 +856,7 @@ export function loadWasmModule(
   limits?: LoaderLimits,
 ): Result<WasmModuleView, WasmLoadError> {
   const watermark = arena ? arena.save() : 0;
+  let activeCursor: ByteCursor | null = null;
   try {
     if (bytes.byteLength < 8) throw new WasmDecodeError("WASM binary shorter than 8-byte header");
     if (
@@ -925,6 +926,7 @@ export function loadWasmModule(
       const sectionLen = sectionEnd - sectionStart;
       entities[entitiesLen++] = { kind: "SECTION", startOffset: span.headerStart, endOffset: sectionEnd, index: sectionId };
       const sec = new ByteCursor(bytes, sectionStart, sectionEnd);
+      activeCursor = sec;
 
       switch (sectionId) {
         case 0:
@@ -1370,7 +1372,7 @@ export function loadWasmModule(
     if (arena) arena.restore(watermark);
     const msg = e instanceof Error ? e.message : String(e);
     const offMatch = /(?:offset|at)\s+(\d+)/i.exec(msg);
-    const offset = offMatch ? Number.parseInt(offMatch[1]!, 10) : undefined;
+    const offset = offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0);
     return err({ code: "invalid_wasm_binary", message: msg, offset, recovery: "restart" });
   }
 }

@@ -1,7 +1,9 @@
 import { loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
+import type { PrintkByteSink, PrintkEventSink, PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { Result, SchedulerError, SecurityRole, TaskId } from "../tier1_core/types.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
+import { loadService, type ServiceLoadDescriptor, type SystemService } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
@@ -13,7 +15,15 @@ import {
   type RuntimeEventSink,
 } from "../tier2_runtime/observability.ts";
 import { NOOP_EXECUTION_PLUGIN, type ExecutionPlugin } from "../tier2_runtime/plugin.ts";
-import { createFireballCallDispatcher, ERRNO_FAULT, ERRNO_INVAL, ERRNO_SUCCESS, HostCallBridge } from "../tier2_runtime/syscall.ts";
+import {
+  createFireballCallDispatcher,
+  ERRNO_FAULT,
+  ERRNO_INVAL,
+  ERRNO_SUCCESS,
+  flushPendingIpcReply,
+  HostCallBridge,
+  type PendingIpcReply,
+} from "../tier2_runtime/syscall.ts";
 import { VMMIO_PAGE_SIZE } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
@@ -34,12 +44,18 @@ import { GuestProfiler } from "../tier3_plugins/profiler.ts";
  */
 export type RuntimeMode = "interpreter" | "jit" | "debug";
 
+export type FullPrintkSink = PrintkEventSink & PrintkByteSink & PrintkRawByteSink;
+
 export interface CreateSystemOptions {
   readonly mode?: RuntimeMode;
   readonly instanceId?: number;
   readonly configPath?: string;
   readonly config?: Partial<SystemConfig>;
   readonly logger?: LoggerPort;
+  readonly printkSink?: FullPrintkSink;
+  readonly clock?: () => bigint;
+  readonly jitCompileMode?: "eager" | "idle";
+  readonly services?: readonly ServiceLoadDescriptor[];
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
   readonly wasiArgs?: readonly string[];
@@ -54,6 +70,7 @@ export interface SystemHandle {
   readonly memory: RuntimeMemory;
   readonly ipc: IpcRouter;
   readonly hal: StdioHalResolver;
+  readonly services: readonly SystemService[];
   readonly hostCalls: HostCallBridge;
   readonly eventRing: RuntimeEventRing | null;
   readonly profiler: GuestProfiler | null;
@@ -61,6 +78,7 @@ export interface SystemHandle {
   readonly jit: Wasm32JitPlugin | null;
   readonly debugger: Debugger | null;
   readonly debuggerStream: InMemoryDebuggerStream | null;
+  notifyServiceFault(name: string, reason: string): number | null;
   runGuest(
     name: string,
     exportName: string,
@@ -96,35 +114,38 @@ function selectEventSink(ring: RuntimeEventRing | null, profiler: GuestProfiler 
 
 function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime, maxShmBlocks: number): void {
   const mappedPages = new Array<{ vpageStart: number; numPages: number } | undefined>(maxShmBlocks + 1).fill(undefined);
-  const releaseAuto = (handle: number): void => {
-    const slot = mappedPages[handle];
-    mappedPages[handle] = undefined;
+  const releaseAuto = (slotId: number): void => {
+    const slot = mappedPages[slotId];
+    mappedPages[slotId] = undefined;
     if (!slot) return;
-    vsoc.currentMemory?.unmapAndFreeShm(slot.vpageStart, slot.numPages, handle);
+    vsoc.currentMemory?.unmapAndFreeShm(slot.vpageStart, slot.numPages, slotId);
   };
   memory.onMapPage = (handle, _base, _owner, size) => {
+    const slotId = handle & 0xffff;
     const space = vsoc.currentMemory;
-    const bytes = memory.getSharedBytes(handle);
+    const bytes = memory.getSharedBytes(slotId);
     if (!space || !bytes) return;
-    releaseAuto(handle);
+    releaseAuto(slotId);
     const numPages = Math.max(1, Math.ceil(size / VMMIO_PAGE_SIZE));
     const vpageStart = space.shmAllocator.allocConsecutive(numPages);
     if (vpageStart === null) return;
-    mappedPages[handle] = { vpageStart, numPages };
-    space.mapShared(0xe000_0000 | (vpageStart << 12), handle, bytes, (h) => memory.readSharedOwner(h));
+    mappedPages[slotId] = { vpageStart, numPages };
+    space.mapShared(0xe000_0000 | (vpageStart << 12), slotId, bytes, (h) => memory.readSharedOwner(h));
   };
-  memory.onUnmapPage = (handle) => releaseAuto(handle);
+  memory.onUnmapPage = (handle) => releaseAuto(handle & 0xffff);
   memory.onOwnerChanged = (handle, _base, _prev, next) => {
-    if (next === 0xff) releaseAuto(handle);
+    if (next === 0xff) releaseAuto(handle & 0xffff);
   };
   memory.captureSharedMapping = (handle) => {
+    const slotId = handle & 0xffff;
     const space = vsoc.currentMemory;
-    const restore = space?.captureSharedMapping(handle);
+    const restore = space?.captureSharedMapping(slotId);
     if (restore) return () => space === vsoc.currentMemory && restore();
   };
   memory.onUnmapShared = (handle) => {
-    releaseAuto(handle);
-    vsoc.currentMemory?.unmapShared(handle);
+    const slotId = handle & 0xffff;
+    releaseAuto(slotId);
+    vsoc.currentMemory?.unmapShared(slotId);
   };
 }
 
@@ -134,14 +155,16 @@ function registerDedicatedHostCalls(
   ipc: IpcRouter,
   config: SystemConfig,
   coos: CoosKernel,
+  pendingIpc: (PendingIpcReply | undefined)[],
 ): void {
   registerFireballCall(hostCalls, createFireballCallDispatcher({
     bridge: hostCalls,
     ipc,
     maxKvPairsPerMessage: config.maxKvPairsPerMessage,
     maxTasks: config.maxTasks,
+    pendingIpc,
     onHalt: () => coos.shutdown(),
-    onReset: () => { vsoc.recover(); },
+    onReset: () => { vsoc.reset(); },
   }));
   hostCalls.register("fireball", "virq_register", (args) => {
     const nodeId = Number(args[0] ?? -1) >>> 0;
@@ -174,6 +197,7 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
       events: eventRing ?? undefined,
       measureInstructions: options.measureInstructions,
       enableRpn: options.enableRpn ?? true,
+      compileMode: options.jitCompileMode ?? "eager",
     });
     plugin = jit;
   } else if (config.features.enableDebugger) {
@@ -185,24 +209,71 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
   return { plugin, jit, dbg, dbgStream };
 }
 
-function createRunGuest(coos: CoosKernel, vsoc: VsocRuntime): SystemHandle["runGuest"] {
+function createRunGuest(
+  coos: CoosKernel,
+  vsoc: VsocRuntime,
+  memory: RuntimeMemory,
+  pendingIpc: (PendingIpcReply | undefined)[],
+): SystemHandle["runGuest"] {
   return (name, exportName, args = [], role = "runtime") => {
     let started = false;
-    return coos.registerTask(name, role, () => {
+    let id = 0;
+    const reg = coos.registerTask(name, role, () => {
+      if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
+      flushPendingIpcReply(pendingIpc, id, vsoc.currentMemory);
       vsoc.deliverFromCoos(coos);
       if (!started) {
         started = true;
-        if (vsoc.prepareExport(exportName, args)) return "done";
+        memory.acquireTaskHeap(id);
+        const prep = vsoc.prepareExport(exportName, args);
+        if (prep) {
+          if (prep.kind === "trap") coos.enterRecovery();
+          return prep.kind === "yield" || prep.kind === "pause" ? "yield" : "done";
+        }
       }
       const outcome = vsoc.resume(1_000_000, false);
+      if (outcome.kind === "trap") coos.enterRecovery();
       return outcome.kind === "yield" || outcome.kind === "pause" ? "yield" : "done";
     });
+    if (reg.ok) id = reg.value;
+    return reg;
   };
 }
 
 function runCleanups(cleanups: (() => void)[]): void {
   for (let i = cleanups.length - 1; i >= 0; i -= 1) {
     cleanups[i]!();
+  }
+}
+
+function wireSystemServices(options: CreateSystemOptions): SystemService[] {
+  const services: SystemService[] = [];
+  for (const desc of options.services ?? []) {
+    const loaded = loadService(desc);
+    if (loaded.ok) services.push(loaded.value);
+  }
+  return services;
+}
+
+function wireHalAndControl(
+  hal: StdioHalResolver,
+  vsoc: VsocRuntime,
+  ipc: IpcRouter,
+  coos: CoosKernel,
+  config: SystemConfig,
+): void {
+  hal.bindCoos(coos);
+  let registered = 0;
+  if (config.maxChannels >= 32) {
+    registered += hal.registerIpcServices(ipc, 16);
+    if (ipc.registerService(vsoc.controlUri, "core_service", 15) === "success") {
+      registered += 1;
+    }
+  }
+  vsoc.updateIpcrPage(registered, config.maxKvPairsPerMessage);
+  if (config.maxTasks >= 4) {
+    hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, config.maxTasks);
+    hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, config.maxTasks - 1);
   }
 }
 
@@ -217,8 +288,10 @@ function wireVsoc(
   dbg: Debugger | null,
   dbgStream: InMemoryDebuggerStream | null,
   eventRing: RuntimeEventRing | null,
+  pendingIpc: (PendingIpcReply | undefined)[],
 ): void {
   vsoc.onMemoryChanged = (space) => hal.bindDynamicSpace(space);
+  coos.onUnclaimedInterrupt = (ev) => { vsoc.dispatchInterruptEvent(ev); };
   vsoc.setVdmaHandler({
     transfer: (dst, src, len) => {
       const space = vsoc.currentMemory;
@@ -226,9 +299,13 @@ function wireVsoc(
       return space.transferVdma(dst, src, len, vsoc.currentExecContext?.caller_task_id);
     },
   });
-  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos);
+  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, pendingIpc);
   bindSharedMappings(memory, vsoc, config.maxShmBlocks);
-  if (dbg) dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
+  wireHalAndControl(hal, vsoc, ipc, coos, config);
+  if (dbg) {
+    dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
+    dbg.registerAsTask(coos, "debugger_task", config.maxTasks >= 4 ? config.maxTasks - 2 : undefined);
+  }
 }
 
 function resolveInstanceId(options: CreateSystemOptions, config: SystemConfig): number {
@@ -239,7 +316,22 @@ function resolveInstanceId(options: CreateSystemOptions, config: SystemConfig): 
   return id;
 }
 
-function createConfiguredLogger(config: SystemConfig, printk: BufferedPrintkSink): Logger {
+function createObservability(
+  config: SystemConfig,
+  options: CreateSystemOptions,
+  logger: Logger,
+  isSafePoint: () => boolean,
+): { readonly eventRing: RuntimeEventRing | null; readonly profiler: GuestProfiler | null; readonly eventSink: RuntimeEventSink } {
+  const clock = options.clock ?? (() => process.hrtime.bigint());
+  const clockIsEstimated = options.clock === undefined;
+  const eventRing = config.features.enableObservability
+    ? new RuntimeEventRing(config.observabilityRingCapacity, 1_000_000_000, 0, isSafePoint, clock, clockIsEstimated)
+    : null;
+  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, clock) : null;
+  return { eventRing, profiler, eventSink: selectEventSink(eventRing, profiler) };
+}
+
+function createConfiguredLogger(config: SystemConfig, printk: PrintkByteSink): Logger {
   return new Logger(
     config.logBufferSize,
     printk,
@@ -256,20 +348,22 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   try {
     const config = buildSystemConfig(options);
     const printk = new BufferedPrintkSink(true);
-    const coos = new CoosKernel(config, printk);
+    const sink: FullPrintkSink = options.printkSink ?? printk;
+    const coos = new CoosKernel(config, sink);
     cleanups.push(() => coos.shutdown());
     const memory = new RuntimeMemory(config);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
     coos.onTaskTerminated = (id) => memory.reclaimTaskResources(id);
-    const ipc = new IpcRouter(config, coos, memory, undefined, printk);
+    const ipc = new IpcRouter(config, coos, memory, undefined, sink);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,
       config.halBufferSize,
       config.maxHalPollables,
       config.maxHalInterfaces,
     );
+    const services = wireSystemServices(options);
     const hostCalls = new HostCallBridge(config.maxHostCalls);
-    registerWasiPreview1(hostCalls, hal, printk, {
+    registerWasiPreview1(hostCalls, hal, sink, {
       args: options.wasiArgs,
       env: options.wasiEnv,
       stdinIsEof: () => hal.isStdinEof(),
@@ -282,14 +376,11 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     }
 
     const instanceId = resolveInstanceId(options, config);
-    const eventRing = config.features.enableObservability
-      ? new RuntimeEventRing(config.observabilityRingCapacity, 0, 0, (): boolean => vsoc.atSafePoint)
-      : null;
-    const logger = createConfiguredLogger(config, printk);
+    const logger = createConfiguredLogger(config, sink);
     const interruptPending = () => coos.reschedulePending;
     coos.onIdle(() => logger.flush(undefined, interruptPending));
-    const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger) : null;
-    const eventSink = selectEventSink(eventRing, profiler);
+    let vsocRef: VsocRuntime | null = null;
+    const { eventRing, profiler, eventSink } = createObservability(config, options, logger, () => vsocRef?.atSafePoint ?? true);
 
     const { plugin, jit, dbg, dbgStream } = createExecutionPlugin(config, options, eventRing);
     if (jit) {
@@ -302,10 +393,16 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true, logger,
     );
     const vsoc = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), instanceId);
+    vsocRef = vsoc;
     cleanups.push(() => vsoc.destroy());
-    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing);
+    const pendingIpc = new Array<PendingIpcReply | undefined>(config.maxTasks + 1).fill(undefined);
+    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, pendingIpc);
 
-    const runGuest = createRunGuest(coos, vsoc);
+    const runGuest = createRunGuest(coos, vsoc, memory, pendingIpc);
+    const notifyServiceFault = (name: string, reason: string): number | null => {
+      const svc = services.find((s) => s.name === name);
+      return svc ? svc.handleRestartEvent(reason) : null;
+    };
     let destroyed = false;
     const destroy = (): void => {
       if (destroyed) return;
@@ -321,6 +418,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       memory,
       ipc,
       hal,
+      services,
       hostCalls,
       eventRing,
       profiler,
@@ -329,6 +427,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       debugger: dbg,
       debuggerStream: dbgStream,
       runGuest,
+      notifyServiceFault,
       destroy,
     };
   } catch (error) {

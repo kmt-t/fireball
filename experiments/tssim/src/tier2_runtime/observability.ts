@@ -86,6 +86,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
   droppedCount = 0;
   private readonly isSafePoint: () => boolean;
   private readonly clock?: () => bigint;
+  private readonly clockIsEstimated: boolean;
 
   constructor(
     capacity: number,
@@ -93,9 +94,11 @@ export class RuntimeEventRing implements RuntimeEventSink {
     clockDomain = 0,
     isSafePoint: () => boolean = () => true,
     clock?: () => bigint,
+    clockIsEstimated = false,
   ) {
     this.isSafePoint = isSafePoint;
     this.clock = clock;
+    this.clockIsEstimated = clockIsEstimated;
     if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) {
       throw new Error("RuntimeEventRing capacity must be a power of 2");
     }
@@ -114,7 +117,10 @@ export class RuntimeEventRing implements RuntimeEventSink {
     const u32 = (v: number | undefined, fallback: number): number => (v ?? fallback) >>> 0;
     const ticks = ev.timestampTicks ?? this.clock?.();
     const baseFlags = ev.flags ?? 0;
-    const flags = ticks !== undefined ? (baseFlags | EVENT_FLAG_TICK_VALID) : baseFlags;
+    const withTick = ticks !== undefined ? (baseFlags | EVENT_FLAG_TICK_VALID) : baseFlags;
+    const flags = ticks !== undefined && this.clockIsEstimated && ev.timestampTicks === undefined
+      ? (withTick | EVENT_FLAG_ESTIMATED)
+      : withTick;
     this.view.setUint16(off + 0, ev.kind & 0xffff, true);
     this.view.setUint16(off + 2, flags & 0xffff, true);
     this.view.setUint32(off + 4, u32(ev.moduleId, 0xffff_ffff), true);

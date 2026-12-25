@@ -139,9 +139,10 @@ test("reply cannot silently drop a requested SHM grant", () => {
 test("reusing a handle cannot substitute a different allocation for the original grant", () => {
   const { coos, receive, reply, msg, memory, handle, a, b } = pending();
   assert.ok(receive().ok);
-  assert.ok(memory.releaseShared(b, handle).ok);
+  const grantedHandle = coos.runAsTask(b, () => msg.entries.at(0).value);
+  assert.ok(memory.releaseShared(b, grantedHandle).ok);
   const other = memory.allocateShared(b, 64);
-  assert.ok(other.ok && other.value.handle === handle);
+  assert.ok(other.ok && (other.value.handle & 0xffff) === (handle & 0xffff) && other.value.handle !== handle);
   assert.equal(reply(msg), "err_invalid_ownership");
   assert.ok(coos.terminateTask(a).ok);
   assert.equal(memory.readSharedOwner(handle), b);

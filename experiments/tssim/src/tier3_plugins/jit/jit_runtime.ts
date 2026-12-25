@@ -24,7 +24,7 @@ import {
 } from "../../tier2_runtime/plugin.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
 import type { BasicBlock, FunctionBody, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
-import { FC_SUBOP, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
+import { FC_SUBOP, isBlockTerminatorOpcode, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
   API_SLOT_BULK_MEMORY,
@@ -76,11 +76,15 @@ function popcnt32(x: number): number {
 const OPCODE_BENEFIT_TABLE: Int8Array = (() => {
   const t = new Int8Array(256);
   for (let op = OP.I32_EQZ; op <= OP.I32_GE_U; op += 1) t[op] = 6;
-  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) t[op] = 5;
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) t[op] = 3;
   for (let op = OP.I64_EQZ; op <= OP.F64_PROMOTE_F32; op += 1) t[op] = 3;
   const assign = (ops: readonly number[], score: number): void => {
     for (const op of ops) t[op] = score;
   };
+  assign([
+    OP.I32_LOAD, OP.I32_LOAD8_S, OP.I32_LOAD8_U, OP.I32_LOAD16_S, OP.I32_LOAD16_U,
+    OP.I32_STORE, OP.I32_STORE8, OP.I32_STORE16,
+  ], 5);
   assign([OP.I32_ADD, OP.I32_SUB, OP.I32_AND, OP.I32_OR, OP.I32_XOR, OP.I32_SHL, OP.I32_SHR_S, OP.I32_SHR_U], 7);
   assign([OP.I32_MUL, OP.I32_CLZ, OP.I32_CTZ, OP.I32_CONST, OP.I64_CONST, OP.F32_CONST, OP.F64_CONST, OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE], 6);
   assign([OP.I32_ROTL, OP.I32_ROTR, OP.I32_REM_S, OP.I32_REM_U], 5);
@@ -157,18 +161,7 @@ const JIT_MEM_STORERS: (JitMemStorerFn | undefined)[] = (() => {
 })();
 
 function isBlockTerminator(opcode: number): boolean {
-  return (
-    opcode === OP.BR ||
-    opcode === OP.BR_IF ||
-    opcode === OP.BR_TABLE ||
-    opcode === OP.IF ||
-    opcode === OP.ELSE ||
-    opcode === OP.END ||
-    opcode === OP.RETURN ||
-    opcode === OP.CALL ||
-    opcode === OP.CALL_INDIRECT ||
-    opcode === OP.UNREACHABLE
-  );
+  return isBlockTerminatorOpcode(opcode);
 }
 
 function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, bitmap: BitSet): void {

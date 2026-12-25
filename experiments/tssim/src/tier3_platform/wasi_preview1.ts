@@ -267,7 +267,7 @@ function registerEnvAndClockCalls(
 
   bridge.register(modName, "sched_yield", (): HostCallResult => {
     onYield?.();
-    return { kind: "ok", value: WASI_ERRNO_SUCCESS };
+    return { kind: "yield", value: WASI_ERRNO_SUCCESS };
   });
 
   bridge.register(modName, "clock_time_get", (args, memory, callerTaskId): HostCallResult => {

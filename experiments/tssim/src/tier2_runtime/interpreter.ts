@@ -621,8 +621,13 @@ export class WasmInterpreter {
     return this.runOneStep(ctx);
   }
 
-  syncInterrupts(hasPending: () => boolean): boolean {
-    return hasPending();
+  syncInterrupts(hasPending: () => boolean, ctx?: ExecutionContext, onSync?: (ctx: ExecutionContext) => void): boolean {
+    const pending = hasPending();
+    if (ctx) {
+      ctx.interrupt_pending = pending;
+      if (pending) onSync?.(ctx);
+    }
+    return pending;
   }
 
   runStepWithRecovery(
@@ -784,6 +789,26 @@ export class WasmInterpreter {
         ensureOperandWords(ctx, valTypeWords(vt), ctx.ip);
         args[i] = ctx.readTypedResult(vt);
       }
+      const bound = ctx.importedFuncs[funcIndex];
+      if (bound) {
+        const child = new ExecutionContext(bound.mod, bound.memory, this.config, ctx.caller_task_id);
+        for (let i = 0; i < bound.globals.length; i += 1) child.globals[i] = bound.globals[i]!;
+        for (let i = 0; i < bound.table.length; i += 1) child.table[i] = bound.table[i]!;
+        const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn);
+        const outcome = runner.prepareCall(child, bound.funcIndex, args) ?? runner.run(child, 1_000_000, true);
+        for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
+        if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
+        if (outcome.kind === "exit") {
+          ctx.runtime_flags |= FLAG_EXIT;
+          ctx.exit_code = outcome.code;
+          this.closeFrames(ctx, outcome.code);
+          return { kind: "exit", code: outcome.code };
+        }
+        if (outcome.kind === "returned" && type.results.length > 0 && outcome.values.length > 0) {
+          ctx.pushTypedValue(type.results[0]!, outcome.values[0]!);
+        }
+        return null;
+      }
       const imp = ctx.mod.funcImports[funcIndex];
       if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
       const call = { moduleId: 0, functionId: funcIndex, guestPc: ctx.ip, correlationId: ++this.eventCorrSeq >>> 0 };
@@ -816,6 +841,10 @@ export class WasmInterpreter {
         const rt = type.results[0]!;
         ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value);
       }
+      if (res.value.kind === "yield") {
+        ctx.runtime_flags |= FLAG_YIELD;
+        return { kind: "yield", pc: ctx.ip };
+      }
       return null;
     }
     return this.enterFunction(ctx, funcIndex, null, false);
@@ -830,7 +859,9 @@ export class WasmInterpreter {
     const nextLocalPtr = nextLocalBase + body.localSlotCount;
     const nextOpBase = isRoot ? ctx.operand_stack_base : ctx.operand_stack_pointer - paramWords;
 
-    if (!isRoot && ctx.call_stack.length >= ctx.call_stack_limit) return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted");
+    if (!isRoot && ctx.call_stack.length >= ctx.call_stack_limit) {
+      return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
+    }
     if (!isRoot && nextOpBase < ctx.current_operand_stack_base) return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow calling func ${funcIndex}`);
     if (nextLocalPtr > ctx.local_stack_limit) return this.trap(ctx, TRAP_LOCAL_STACK_CAPACITY, "LOCAL_STACK_CAPACITY");
     if (nextOpBase + body.maxOperandWords > ctx.operand_stack_limit) return this.trap(ctx, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");

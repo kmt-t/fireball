@@ -391,6 +391,7 @@ export class VmmioSpace {
     readOwner: (handle: number) => TaskId | null,
     perms?: PtePermissions,
   ): void {
+    const slotId = shmHandle & 0xffff;
     const ubase = guestBase >>> 0;
     const usize = bytes.byteLength;
     if (usize === 0) return;
@@ -398,25 +399,26 @@ export class VmmioSpace {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
     const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
-    this.unmapShared(shmHandle);
+    this.unmapShared(slotId);
     const mapped: number[] = [];
     for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
       const entry: PteEntry = {
-        kind: "shm", vpn, guestBase: ubase, size: usize, perms: packed, shmHandle, view, readOwner,
+        kind: "shm", vpn, guestBase: ubase, size: usize, perms: packed, shmHandle: slotId, view, readOwner,
       };
       assert.ok(this.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
       this.invalidateVpn(vpn);
       mapped.push(vpn);
     }
-    this.shmVpns[shmHandle] = mapped;
+    this.shmVpns[slotId] = mapped;
   }
 
   captureSharedMapping(handle: number): (() => boolean) | undefined {
-    const pages = this.shmVpns[handle];
+    const slotId = handle & 0xffff;
+    const pages = this.shmVpns[slotId];
     if (!pages) return undefined;
     const entries = pages.map((vpn) => {
       const entry = this.ptes.find(vpn);
-      assert.ok(entry?.kind === "shm" && entry.shmHandle === handle);
+      assert.ok(entry?.kind === "shm" && entry.shmHandle === slotId);
       return entry;
     });
     return () => {
@@ -427,20 +429,21 @@ export class VmmioSpace {
         this.ptes.insert(entry.vpn, entry);
         this.invalidateVpn(entry.vpn);
       }
-      this.shmVpns[handle] = pages;
+      this.shmVpns[slotId] = pages;
       return true;
     };
   }
 
   unmapShared(shmHandle: number): void {
-    const mapped = this.shmVpns[shmHandle];
+    const slotId = shmHandle & 0xffff;
+    const mapped = this.shmVpns[slotId];
     if (!mapped) return;
     for (let i = 0; i < mapped.length; i += 1) {
       const vpn = mapped[i]!;
       this.ptes.remove(vpn);
       this.invalidateVpn(vpn);
     }
-    this.shmVpns[shmHandle] = undefined;
+    this.shmVpns[slotId] = undefined;
   }
 
   private checkRamRange(addr: number, length: number): Result<number, MemoryTrap> {

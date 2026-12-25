@@ -7,7 +7,7 @@ import { EVENT_KIND_DEBUG_STOP } from "../src/tier2_runtime/observability.ts";
 import { ERRNO_BADF, ERRNO_FAULT, ERRNO_INVAL } from "../src/tier2_runtime/syscall.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { createDebuggerTransportStub, TcpDebuggerStream } from "../src/tier3_platform/debugger_stream.ts";
-import { HAL_CMD_CLOCK_RES, timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
+import { HAL_CMD_CLOCK_NOW, HAL_CMD_CLOCK_RES, HAL_CMD_QUERY_CAPS, HAL_KV_CMD, HAL_KV_RESULT_HI, HAL_KV_RESULT_LO, timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
 import { Debugger, formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -354,7 +354,7 @@ test("WASI node:wasi adapter handles args, env, clocks, random, bounds checks, r
   assert.deepEqual(call("fd_seek", [1, 0n, 0, 260]), { ok: true, value: { kind: "ok", value: 70 } });
   assert.deepEqual(call("fd_fdstat_get", [0, 280]), { ok: true, value: { kind: "ok", value: 0 } });
   assert.deepEqual(call("fd_fdstat_set_flags", [0, 4]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(call("sched_yield", []), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("sched_yield", []), { ok: true, value: { kind: "yield", value: 0 } });
 
   assert.equal(mem.grow(1), 1);
   assert.deepEqual(call("args_sizes_get", [70000, 70004]), { ok: true, value: { kind: "ok", value: 0 } });
@@ -461,8 +461,8 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
   assert.ok(sys.hal.uartRings.tx.push(0x41) && sys.hal.uartRings.rx.push(0x42));
   assert.equal(sys.hal.uartRings.tx.pop(), 0x41);
   assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
-  assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1 });
-  assert.ok(sys.hal.registerIpcServices(sys.ipc, 0) >= 4);
+  assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1n });
+  assert.ok(sys.hal.registerIpcServices(sys.ipc, 16) >= 4);
   assert.ok(sys.hal.registerHalTask(sys.coos).ok);
   const reg = sys.hal.getDeviceRegistry();
   assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));
@@ -505,4 +505,99 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
     await tcp.close();
   }
   sys.destroy();
+});
+
+test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue, services, and injected FilePrintkSink", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { FilePrintkSink } = await import("../src/tier3_platform/printk_console.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-sys-"));
+  const logFile = path.join(dir, "printk.log");
+  try {
+    let restarted = "";
+    const sys = createSystem({
+      printkSink: new FilePrintkSink(logFile),
+      services: [{ name: "net", policy: { onEventRestart: (_n, r) => { restarted = r; } } }],
+    });
+    assert.equal(sys.services.length, 1);
+    assert.equal(sys.notifyServiceFault("net", "timeout"), null);
+    assert.equal(restarted, "timeout");
+
+    // #9: HAL IPC command/reply over COOS to hal_timer_task
+    let replyCode = -1;
+    let clockVal = 0n;
+    let sentMsg: import("../src/tier1_interface/ipc.ts").IpcMessage | null = null;
+    const client = sys.coos.registerTask("hal_cli", "runtime", () => {
+      if (!sentMsg) {
+        const ch = sys.ipc.lookupService("fireball://hal/clock/monotonic/0");
+        assert.ok(ch.ok);
+        const s = sys.ipc.sendMessage(ch.value, [{ typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW }]);
+        assert.ok(s.ok);
+        sentMsg = s.value;
+        return "yield";
+      }
+      replyCode = sentMsg.responseCode;
+      const lo = sentMsg.entries.find(0x100_0000 + HAL_KV_RESULT_LO) ?? 0;
+      const hi = sentMsg.entries.find(0x100_0000 + HAL_KV_RESULT_HI) ?? 0;
+      clockVal = BigInt(lo >>> 0) | (BigInt(hi >>> 0) << 32n);
+      return "done";
+    });
+    assert.ok(client.ok);
+    sys.coos.runUntilIdle(10);
+    assert.equal(replyCode, 0);
+    assert.ok(clockVal > 0n);
+    assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_QUERY_CAPS, HAL_CMD_CLOCK_NOW), { ok: true, value: 1n });
+
+    // #12: pollWait inside COOS task uses blocked_timer instead of spinning
+    const sub = sys.hal.clockSubscribe(10_000_000n);
+    assert.ok(sub.ok);
+    const waiter = sys.coos.registerTask("waiter", "runtime", () => {
+      sys.hal.pollWait(sub.value);
+      return "yield";
+    });
+    assert.ok(waiter.ok);
+    sys.coos.runStep();
+    assert.equal(sys.coos.getTaskState(waiter.value), "blocked_timer");
+    assert.ok(sys.hal.pollDrop(sub.value).ok);
+
+    // #56: injected FilePrintkSink receives records
+    sys.logger.logEvent(3, 0x0309, 0x10);
+    sys.coos.triggerIdle();
+    assert.match(fs.readFileSync(logFile, "utf8"), /TRAP: unreachable instruction executed/);
+    sys.destroy();
+
+    // #23: debugger continue under COOS interleaves with peer task
+    const dbgSys = createSystem({ mode: "debug", config: { loopBackedgeYieldThreshold: 1000 } });
+    const bigLoop = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [{
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "spin",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(0).i32Const(1).op(OP.I32_ADD).localTee(0).i32Const(8000).op(OP.I32_LT_U).brIf(0)
+          .end().bytes,
+      }],
+    });
+    assert.ok(dbgSys.vsoc.load(bigLoop, 1).ok);
+    assert.equal(dbgSys.vsoc.prepareExport("spin"), null);
+    let peerRuns = 0;
+    const peer = dbgSys.coos.registerTask("peer", "runtime", () => {
+      peerRuns += 1;
+      return peerRuns >= 2 ? "done" : "yield";
+    });
+    assert.ok(peer.ok);
+    dbgSys.debuggerStream!.pushInput(formatRspPacket("c"));
+    for (let i = 0; i < 20; i += 1) {
+      if (!dbgSys.coos.runStep()) break;
+      if (dbgSys.debuggerStream!.getOutput().includes("W00")) break;
+    }
+    assert.ok(peerRuns >= 1);
+    assert.ok(dbgSys.debuggerStream!.getOutput().includes("W00"));
+    dbgSys.destroy();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

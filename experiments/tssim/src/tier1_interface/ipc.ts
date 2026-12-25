@@ -43,14 +43,45 @@ export interface IpcMessage {
  * B-25: Owned 64-byte shared_block wrapper for IPC message bodies.
  * Tracks ownership strictly through caller authority tokens (zero raw unguarded access).
  */
+export class SharedBlockPool {
+  private readonly backing: Uint8Array;
+  private readonly blockBytes: number;
+  private readonly freeSlots: number[];
+
+  constructor(maxBlocks: number, blockBytes = 64) {
+    this.blockBytes = blockBytes;
+    this.backing = new Uint8Array(Math.max(0, maxBlocks) * blockBytes);
+    this.freeSlots = [];
+    for (let i = maxBlocks - 1; i >= 0; i -= 1) this.freeSlots.push(i);
+  }
+
+  get available(): number {
+    return this.freeSlots.length;
+  }
+
+  acquire(ownerGuard?: () => boolean): SharedBlock | null {
+    const slot = this.freeSlots.pop();
+    if (slot === undefined) return null;
+    const off = slot * this.blockBytes;
+    const view = this.backing.subarray(off, off + this.blockBytes);
+    view.fill(0);
+    return new SharedBlock(view, ownerGuard, () => {
+      view.fill(0);
+      this.freeSlots.push(slot);
+    });
+  }
+}
+
 export class SharedBlock {
   readonly bytes: Uint8Array;
   private ownerGuard?: () => boolean;
+  private readonly onRelease?: () => void;
   private active = true;
 
-  constructor(byteLength = 64, ownerGuard?: () => boolean) {
-    this.bytes = new Uint8Array(byteLength);
+  constructor(storage: number | Uint8Array = 64, ownerGuard?: () => boolean, onRelease?: () => void) {
+    this.bytes = typeof storage === "number" ? new Uint8Array(storage) : storage;
     this.ownerGuard = ownerGuard;
+    this.onRelease = onRelease;
   }
 
   get isActive(): boolean { return this.active; }
@@ -66,9 +97,11 @@ export class SharedBlock {
   }
 
   release(): void {
+    if (!this.active) return;
     this.active = false;
     this.ownerGuard = undefined;
-    this.bytes.fill(0);
+    if (this.onRelease) this.onRelease();
+    else this.bytes.fill(0);
   }
 }
 
@@ -79,17 +112,17 @@ class RequestMessage implements IpcMessage {
   responseCode = IPC_RESPONSE_PENDING;
   cancelled?: boolean;
   recoveryFailed?: boolean;
-  readonly handles: readonly number[];
+  readonly handles: number[];
   loans: readonly SharedLoan[] = [];
   readonly block: SharedBlock;
   readonly #storage: KvStorage;
   readonly #sender: () => boolean;
   #owner?: () => boolean;
 
-  constructor(senderId: TaskId, entries: readonly KvPair[], handles: readonly number[], sender: () => boolean) {
+  constructor(senderId: TaskId, entries: readonly KvPair[], handles: number[], sender: () => boolean, block: SharedBlock) {
     this.senderId = senderId;
     this.#sender = sender;
-    this.block = new SharedBlock(64, sender);
+    this.block = block;
     this.#storage = new KvStorage(this.block.bytes);
     this.#storage.write(entries);
     this.handles = handles;
@@ -103,6 +136,12 @@ class RequestMessage implements IpcMessage {
   returnToSender(): void {
     this.#owner = this.#sender;
     this.block.transferTo(this.#sender);
+  }
+
+  replaceHandle(index: number, newHandle: number): void {
+    const oldHandle = this.handles[index]!;
+    this.handles[index] = newHandle;
+    this.#storage.replaceResourceHandle(oldHandle, newHandle);
   }
 
   get entries(): KvView {
@@ -167,6 +206,7 @@ export class IpcRouter {
   private readonly memory: MemoryContract;
   private readonly rbac: RbacPolicy;
   private readonly printk?: PrintkEventSink;
+  private readonly blockPool: SharedBlockPool;
   private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
   private routeCount = 0;
   private readonly edges: (Edge | undefined)[];
@@ -183,8 +223,13 @@ export class IpcRouter {
     this.memory = memory;
     this.rbac = rbac;
     this.printk = printk;
+    this.blockPool = new SharedBlockPool(config.maxShmBlocks, 64);
     this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
     this.edges = new Array<Edge | undefined>(config.maxChannels).fill(undefined);
+  }
+
+  get availableMessageBlocks(): number {
+    return this.blockPool.available;
   }
 
   private emitDiag(level: number, eventId: number, a0 = 0, a1 = 0): void {
@@ -283,7 +328,10 @@ export class IpcRouter {
     const handles = entries.filter((e) => unpackScope(e.typeScope).kind === 2).map((e) => e.value);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
+      const packedGen = handle >>> 16;
+      const liveGen = this.memory.readSharedGeneration(handle);
       if (handles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== owner) return null;
+      if (packedGen !== 0 && (liveGen === null || (liveGen & 0xffff) !== packedGen)) return null;
     }
     return handles;
   }
@@ -314,7 +362,12 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 1, 1);
       return err("err_invalid_ownership");
     }
-    const msg = new RequestMessage(caller.id, entries, shmHandles, this.taskPort.currentOwner());
+    const block = this.blockPool.acquire(this.taskPort.currentOwner());
+    if (!block) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, 1, this.config.maxShmBlocks);
+      return err("err_message_too_large");
+    }
+    const msg = new RequestMessage(caller.id, entries, shmHandles, this.taskPort.currentOwner(), block);
     this.taskPort.cspRequest(channel, msg, () => {
       msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
       return (senderAlive, receiver) => {
@@ -322,6 +375,7 @@ export class IpcRouter {
         for (const { recover } of msg.loans) {
           if (!recover(senderAlive, receiver)) msg.recoveryFailed = true;
         }
+        msg.block.release();
       };
     });
     return ok(msg);
@@ -347,6 +401,7 @@ export class IpcRouter {
       return err("err_permission_denied");
     }
     const delivered = this.taskPort.cspSelect<IpcMessage>(channels);
+    if (delivered.action === "block" && !delivered.payload) return err("err_not_found");
     return this.grantRequest(caller.id, delivered.payload);
   }
 
@@ -361,12 +416,13 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 2, 2);
       return err("err_invalid_ownership");
     }
-    for (const handle of msg.handles) {
-      const granted = this.memory.grantShared(receiver, handle);
+    for (let i = 0; i < msg.handles.length; i += 1) {
+      const granted = this.memory.grantShared(receiver, msg.handles[i]!);
       if (!granted.ok) {
         this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 2);
         return err("err_invalid_ownership");
       }
+      msg.replaceHandle(i, granted.value.handle);
     }
     msg.grant(this.taskPort.currentOwner());
     return ok(msg);
@@ -390,11 +446,12 @@ export class IpcRouter {
     }
     const handles = this.ownedHandles([...message.entries], caller.id);
     if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
-        message.handles.some(h => !handles.includes(h))) {
+        message.handles.some(h => !handles.some((rh) => (rh & 0xffff) === (h & 0xffff) && rh === h))) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 4, 3);
       return "err_invalid_ownership";
     }
-    for (const handle of handles) {
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i]!;
       const revoked = this.memory.revokeShared(caller.id, handle);
       if (!revoked.ok) {
         this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 5, 3);
@@ -405,6 +462,8 @@ export class IpcRouter {
         this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 3);
         return "err_invalid_ownership";
       }
+      const idx = message.handles.indexOf(handle);
+      if (idx >= 0) message.replaceHandle(idx, granted.value.handle);
     }
     message.responseCode = responseCode;
     message.returnToSender();

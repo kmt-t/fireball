@@ -5,7 +5,7 @@ import type { SecurityRole } from "../src/tier1_core/types.ts";
 export const uri = "fireball://core/service/0";
 
 export function fixture() {
-  const { coos, ipc, memory } = createSystem();
+  const { coos, ipc, memory } = createSystem({ config: { profileName: "host-ipc-matrix", maxChannels: 64 } });
   function task(role: SecurityRole, serviceUri?: string) {
     const t = coos.registerTask(role, role, () => "yield", undefined, serviceUri);
     assert.ok(t.ok);

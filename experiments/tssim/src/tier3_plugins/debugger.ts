@@ -128,6 +128,10 @@ export class Debugger implements ExecutionPlugin {
   private debugState: DebuggerState = "disabled";
   private txPending = "";
   private skipBreakpointOnce = false;
+  private taskId: TaskId | null = null;
+  private inTaskSlice = false;
+  private continuing = false;
+  private continueQuantum = 10_000;
   lastStopSignal = 5; // SIGTRAP
 
   constructor(config: SystemConfig, sink: DebuggerSink, events?: RuntimeEventSink) {
@@ -211,11 +215,54 @@ export class Debugger implements ExecutionPlugin {
   /**
    * B-16: Register Debugger polling as a cooperative COOS task (`debugger.md` §1).
    */
-  registerAsTask(coos: CoosKernel, name = "debugger_task"): Result<TaskId, SchedulerError> {
-    return coos.registerTask(name, "debugger", () => {
-      this.poll();
+  registerAsTask(coos: CoosKernel, name = "debugger_task", explicitId?: TaskId): Result<TaskId, SchedulerError> {
+    if (this.taskId !== null && coos.getTaskState(this.taskId) !== "terminated") {
+      return ok(this.taskId);
+    }
+    const res = coos.registerTask(name, "debugger", () => {
+      if (this.continuing) {
+        this.stepContinueQuantum();
+        return this.debugState === "terminated" ? "done" : "yield";
+      }
+      this.inTaskSlice = true;
+      try {
+        this.poll();
+      } finally {
+        this.inTaskSlice = false;
+      }
       return this.debugState === "terminated" ? "done" : "yield";
-    });
+    }, explicitId);
+    if (res.ok) {
+      this.taskId = res.value;
+    }
+    return res;
+  }
+
+  private finishContinueOutcome(outcome: ExecOutcome | null): string {
+    this.continuing = false;
+    if (outcome?.kind === "returned") {
+      this.debugState = "terminated";
+      return "W00";
+    }
+    if (outcome?.kind === "exit") {
+      this.debugState = "terminated";
+      return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
+    }
+    this.lastStopSignal = 5;
+    this.debugState = "stopped";
+    this.emitStop(1);
+    return "T05thread:01;";
+  }
+
+  private stepContinueQuantum(): void {
+    if (!this.runtime) {
+      this.continuing = false;
+      this.queueWrite(formatRspPacket("E01"));
+      return;
+    }
+    const outcome = this.runtime.resume(this.continueQuantum, false);
+    if (outcome.kind === "yield") return;
+    this.queueWrite(formatRspPacket(this.finishContinueOutcome(outcome)));
   }
 
   addBreakpoint(pc: number): boolean {
@@ -277,7 +324,11 @@ export class Debugger implements ExecutionPlugin {
       return true;
     }
     const response = this.dispatch(frame.payload);
-    this.queueWrite("+" + (response !== null ? formatRspPacket(response) : ""));
+    if (response === null) {
+      this.queueWrite("+");
+    } else {
+      this.queueWrite("+" + formatRspPacket(response));
+    }
     return true;
   }
 
@@ -404,7 +455,7 @@ export class Debugger implements ExecutionPlugin {
     return "OK";
   }
 
-  private handleStepOrContinue(step: boolean, addrHex?: string): string {
+  private handleStepOrContinue(step: boolean, addrHex?: string): string | null {
     if (!this.runtime) return "E01";
     if (addrHex !== undefined && addrHex.length > 0) {
       const target = parseStrictHexU32(addrHex);
@@ -414,7 +465,12 @@ export class Debugger implements ExecutionPlugin {
     }
     this.debugState = "running";
     this.skipBreakpointOnce = true;
+    if (!step && this.inTaskSlice) {
+      this.continuing = true;
+      return null;
+    }
     const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(Number.POSITIVE_INFINITY, true);
+    if (!step) return this.finishContinueOutcome(outcome);
     if (outcome?.kind === "returned") {
       this.debugState = "terminated";
       return "W00";
@@ -425,11 +481,11 @@ export class Debugger implements ExecutionPlugin {
     }
     this.lastStopSignal = 5;
     this.debugState = "stopped";
-    this.emitStop(step ? 3 : 1);
+    this.emitStop(3);
     return "T05thread:01;";
   }
 
-  private dispatch(payload: string): string {
+  private dispatch(payload: string): string | null {
     if (payload === "?") return `T${this.lastStopSignal.toString(16).padStart(2, "0")}thread:01;`;
     if (payload.startsWith("qSupported")) return `PacketSize=${this.config.debugPacketSize}`;
     if (payload === "g") return this.handleReadRegs();

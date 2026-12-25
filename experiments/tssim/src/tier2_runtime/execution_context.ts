@@ -55,6 +55,14 @@ export type ExecOutcome =
 const SCRATCH_BUF = new ArrayBuffer(8);
 const SCRATCH_DV = new DataView(SCRATCH_BUF);
 
+export interface ImportedModuleFunc {
+  readonly mod: WasmModuleView;
+  readonly funcIndex: number;
+  readonly memory: VmmioSpace;
+  readonly globals: WasmValue[];
+  readonly table: (number | null)[];
+}
+
 export class ExecutionContext {
   // High-frequency logical fields matching {ExecutionContext_Layout}
   current_local_base = 0;
@@ -75,6 +83,7 @@ export class ExecutionContext {
   exit_code = 0;
   func_index = 0;
   caller_task_id: TaskId | undefined;
+  interrupt_pending = false;
 
   // Contiguous untagged 32-bit word buffers (no per-call JS arrays!)
   readonly operand_stack_base = 0;
@@ -97,6 +106,7 @@ export class ExecutionContext {
   readonly memory: VmmioSpace;
   readonly globals: WasmValue[];
   readonly table: (number | null)[];
+  importedFuncs: (ImportedModuleFunc | undefined)[] = [];
 
   constructor(mod: WasmModuleView, memory: VmmioSpace, config: SystemConfig, callerTaskId?: TaskId) {
     this.mod = mod;

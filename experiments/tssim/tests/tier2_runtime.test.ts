@@ -218,7 +218,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
     assert.ok(sys.memory.releaseShared(1, handle).ok);
     assert.deepEqual(mem.loadU32(base, 1), { ok: false, error: "unregistered_page" });
     const moved = sys.memory.allocateShared(1, 128);
-    assert.ok(moved.ok && moved.value.handle === handle);
+    assert.ok(moved.ok && (moved.value.handle & 0xffff) === (handle & 0xffff) && moved.value.handle !== handle);
     const other = sys.memory.allocateShared(2, 64);
     assert.ok(other.ok);
     sys.memory.getSharedBytes(other.value.handle)!.fill(0xab);
@@ -269,7 +269,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   const fb = (args: number[], taskId = client.value) =>
     sys.hostCalls.invoke("fireball", "fireball_call", args, mem, taskId);
 
-  assert.deepEqual(fb([SYS_YIELD]), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  assert.deepEqual(fb([SYS_YIELD]), { ok: true, value: { kind: "yield", value: ERRNO_SUCCESS } });
   assert.deepEqual(fb([SYS_RESET]), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
   assert.deepEqual(fb([0x16]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
   assert.deepEqual(fb([0xff]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
@@ -320,7 +320,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   });
   mem.writeSlice(200, new Uint8Array([10, 20, 30, 40]));
   assert.deepEqual(sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 4, 164])), {
-    ok: true, value: { kind: "ok", value: 0 },
+    ok: true, value: { kind: "yield", value: 0 },
   });
   assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 12, 224], server.value)), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
@@ -445,7 +445,144 @@ test("Loader accessors/events/recovery, vSoC environment/control URI, and libfir
   const bindings = generateRawCoreWasmBindings(sys.hostCalls);
   assert.equal(Object.keys(bindings).length, 4);
   const wrappers = createFireballCallWrappers(bindings["fireball.fireball_call"]!);
-  assert.deepEqual(wrappers.fireballCall0(SYS_YIELD, sys.vsoc.currentMemory!, 1), { kind: "ok", value: 0 });
+  assert.deepEqual(wrappers.fireballCall0(SYS_YIELD, sys.vsoc.currentMemory!, 1), { kind: "yield", value: 0 });
   assert.deepEqual(wrappers.fireballCall0(0x16, sys.vsoc.currentMemory!, 1), { kind: "ok", value: ERRNO_NOSYS });
   assert.deepEqual(sys.vsoc.handleControlCommand("destroy"), { ok: true, value: "stopped" });
+});
+
+test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ delivery, imports, IPCR, and loader offsets", () => {
+  // #8: default import validation + host signature check + cross-module call dispatch
+  const impSys = createSystem({ mode: "interpreter" });
+  const provider = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "inc", body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(impSys.vsoc.load(provider, 1, { moduleName: "math" }).ok);
+  const caller = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    imports: [{ module: "math", name: "inc", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().localGet(0).call(0).bytes }],
+  });
+  assert.ok(impSys.vsoc.load(caller, 1).ok);
+  assert.deepEqual(impSys.vsoc.callExport("run", [41]), { kind: "returned", values: [42] });
+  const missing = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    imports: [{ module: "missing", name: "fn", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  assert.equal(impSys.vsoc.load(missing, 1).ok, false);
+  impSys.hostCalls.register("sig", "fn", () => ({ kind: "ok", value: 0 }), { params: [VALTYPE_I32], results: [] });
+  const badSig = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    imports: [{ module: "sig", name: "fn", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  assert.equal(impSys.vsoc.load(badSig, 1).ok, false);
+
+  // #51: loader offset on unsupported section
+  const badSec = loadWasmModule(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x0d, 0x01, 0x00]));
+  assert.equal(badSec.ok, false);
+  if (!badSec.ok) assert.equal(typeof badSec.error.offset, "number");
+
+  // #53, #14, #15, #7: control URI, IPCR page, passthrough, JIT runGuest across yields + callerTaskId
+  const jitSys = createSystem({ mode: "jit", config: { jitHotThreshold: 1, loopBackedgeYieldThreshold: 2 } });
+  const loop = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 5 }],
+    functions: [{
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: "run",
+      body: new CodeBuilder()
+        .loop()
+        .localGet(0).i32Const(1).op(OP.I32_ADD).localTee(0).i32Const(4).op(OP.I32_LT_U).brIf(0)
+        .end()
+        .i32Const(0).localGet(0).i32Store(0)
+        .localGet(0).bytes,
+    }],
+  });
+  assert.ok(jitSys.vsoc.load(loop, 1).ok);
+  const ipcr = jitSys.vsoc.currentMemory!.loadU32(0xc000_1000, 1);
+  assert.deepEqual(ipcr, { ok: true, value: 0x4950_4352 });
+  assert.ok(jitSys.vsoc.currentMemory!.storeU32(jitSys.config.vsocPassthroughBase, 0x55aa, 1).ok);
+  assert.deepEqual(jitSys.vsoc.currentMemory!.loadU32(jitSys.config.vsocPassthroughBase, 1), { ok: true, value: 0x55aa });
+  const ctlTask = jitSys.coos.registerTask("ctl", "runtime", () => "yield");
+  assert.ok(ctlTask.ok);
+  assert.equal(jitSys.coos.runAsTask(ctlTask.value, () => jitSys.ipc.lookupService("fireball://vsoc/control/0")).ok, true);
+  assert.ok(jitSys.coos.terminateTask(ctlTask.value).ok);
+
+  for (let i = 0; i < 4; i += 1) {
+    const g = jitSys.runGuest(`g${i}`, "run", []);
+    assert.ok(g.ok);
+    jitSys.coos.runUntilIdle(50);
+    assert.deepEqual(jitSys.vsoc.currentMemory!.loadU32(0, 1), { ok: true, value: 4 });
+  }
+
+  // #1 SYS_RESET restores globals even when not trapped
+  jitSys.vsoc.currentExecContext!.globals[0] = 99;
+  assert.deepEqual(
+    jitSys.hostCalls.invoke("fireball", "fireball_call", [SYS_RESET], jitSys.vsoc.currentMemory!, 1),
+    { ok: true, value: { kind: "ok", value: 0 } },
+  );
+  assert.equal(jitSys.vsoc.currentExecContext!.globals[0], 5);
+
+  // #1 SYS_YIELD & IPC_SEND round-trip via COOS
+  const ipcSys = createSystem({ mode: "interpreter" });
+  const peerLog: string[] = [];
+  assert.equal(ipcSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+  const guestMod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }, { params: [], results: [] }],
+    imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
+    memory: { initialPages: 1 },
+    functions: [{
+      typeIndex: 1,
+      locals: [],
+      exportName: "main",
+      body: new CodeBuilder()
+        .i32Const(SYS_YIELD).i32Const(0).i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP)
+        .i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4).i32Const(16).call(0).op(OP.DROP)
+        .bytes,
+    }],
+  });
+  assert.ok(ipcSys.vsoc.load(guestMod, 1).ok);
+  const srv = ipcSys.coos.registerTask("srv", "hal_uart", () => {
+    peerLog.push("srv");
+    const r = ipcSys.ipc.receiveMessage();
+    if (!r.ok) return "blocked";
+    assert.equal(ipcSys.ipc.replyMessage(r.value, 77), "success");
+    return "done";
+  });
+  assert.ok(srv.ok);
+  const gIpc = ipcSys.runGuest("guest_ipc", "main", []);
+  assert.ok(gIpc.ok);
+  ipcSys.coos.runUntilIdle(30);
+  assert.ok(peerLog.length >= 1);
+  assert.deepEqual(ipcSys.vsoc.currentMemory!.loadU32(16, 1), { ok: true, value: 77 });
+  assert.equal(ipcSys.coos.getTaskState(gIpc.value), null);
+
+  // #6 unclaimed interrupt forwarded via runStep -> deliverFromCoos
+  const irqSys = createSystem({ mode: "interpreter" });
+  const irqMod = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [], results: [] },
+    ],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0).i32Const(1).bytes },
+      { typeIndex: 1, locals: [], exportName: "noop", body: new CodeBuilder().op(OP.NOP).bytes },
+    ],
+  });
+  assert.ok(irqSys.vsoc.load(irqMod, 1).ok);
+  assert.ok(irqSys.vsoc.virq.registerPending(0, 0, irqSys.vsoc.currentExecContext!.mod).ok);
+  irqSys.coos.notifyInterrupt({ vectorId: 0x0100, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+  assert.ok(irqSys.runGuest("irq_guest", "noop", []).ok);
+  irqSys.coos.runUntilIdle(10);
+  assert.equal(irqSys.vsoc.currentExecContext!.globals[0], 1);
+  assert.equal(irqSys.vsoc.currentExecContext!.interrupt_pending, true);
+  impSys.destroy();
+  jitSys.destroy();
+  ipcSys.destroy();
+  irqSys.destroy();
 });

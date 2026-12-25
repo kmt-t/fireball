@@ -2,7 +2,7 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { TRAP_NONE, TRAP_UNSUPPORTED, type WasmValue } from "./execution_context.ts";
+import { TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
 import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
@@ -38,6 +38,7 @@ export interface GuestImports {
 interface RegisteredModule {
   readonly name: string;
   readonly mod: WasmModuleView;
+  readonly ctx?: ExecutionContext;
 }
 
 function funcTypesMatch(a: FuncType, b: FuncType): boolean {
@@ -66,6 +67,7 @@ export class VsocRuntime {
   readonly controlUri: string;
   private readonly moduleRegistry: (RegisteredModule | undefined)[];
   private readonly ipcrSnapshot = new Uint32Array(1024);
+  private readonly passthroughBacking = new Uint8Array(VMMIO_PAGE_SIZE);
   private metadataArena: BumpArena;
   private state: VsocState = "stopped";
   private memory: VmmioSpace | null = null;
@@ -156,7 +158,7 @@ export class VsocRuntime {
     return r.ok ? ok(undefined) : err(r.error);
   }
 
-  registerModule(name: string, mod: WasmModuleView): boolean {
+  registerModule(name: string, mod: WasmModuleView, ctx?: ExecutionContext): boolean {
     if (name.length === 0) return false;
     let empty = -1;
     for (let i = 0; i < this.moduleRegistry.length; i += 1) {
@@ -164,21 +166,33 @@ export class VsocRuntime {
       if (!slot) {
         if (empty < 0) empty = i;
       } else if (slot.name === name) {
-        this.moduleRegistry[i] = { name, mod };
+        this.moduleRegistry[i] = { name, mod, ctx };
         return true;
       }
     }
     if (empty < 0) return false;
-    this.moduleRegistry[empty] = { name, mod };
+    this.moduleRegistry[empty] = { name, mod, ctx };
     return true;
   }
 
-  findRegisteredModule(name: string): WasmModuleView | null {
+  private findRegisteredSlot(name: string): RegisteredModule | null {
     for (let i = 0; i < this.moduleRegistry.length; i += 1) {
       const slot = this.moduleRegistry[i];
-      if (slot && slot.name === name) return slot.mod;
+      if (slot && slot.name === name) return slot;
     }
     return null;
+  }
+
+  findRegisteredModule(name: string): WasmModuleView | null {
+    return this.findRegisteredSlot(name)?.mod ?? null;
+  }
+
+  updateIpcrPage(serviceCount: number, maxKvPairs: number): void {
+    this.ipcrSnapshot[0] = 0x4950_4352; // "IPCR"
+    this.ipcrSnapshot[1] = 1; // ABI version
+    this.ipcrSnapshot[2] = serviceCount >>> 0;
+    this.ipcrSnapshot[3] = maxKvPairs >>> 0;
+    this.ipcrSnapshot[4] = this.instanceId >>> 0;
   }
 
   get registeredModuleCount(): number {
@@ -201,16 +215,34 @@ export class VsocRuntime {
     imp: WasmModuleView["imports"][number],
     modName: string,
     fldName: string,
+    importedFuncs?: (ImportedModuleFunc | undefined)[],
+    funcImportIdx?: number,
   ): Result<void, string> {
-    if (this.interpreter.hostCalls.has(modName, fldName)) return ok(undefined);
-    const target = this.findRegisteredModule(modName);
-    if (!target) return err(`Unresolved import: ${modName}.${fldName}`);
-    const exp = target.exports.find((e) => e.kind === "func" && decodeRomName(target, e.nameOffset, e.nameLength) === fldName);
     const wantType = imp.typeIndex !== undefined ? mod.types[imp.typeIndex] : undefined;
+    if (this.interpreter.hostCalls.has(modName, fldName)) {
+      const hostSig = this.interpreter.hostCalls.getSignature(modName, fldName);
+      if (hostSig && (!wantType || !funcTypesMatch(wantType, hostSig))) {
+        return err(`Import signature mismatch: ${modName}.${fldName}`);
+      }
+      return ok(undefined);
+    }
+    const slot = this.findRegisteredSlot(modName);
+    if (!slot) return err(`Unresolved import: ${modName}.${fldName}`);
+    const target = slot.mod;
+    const exp = target.exports.find((e) => e.kind === "func" && decodeRomName(target, e.nameOffset, e.nameLength) === fldName);
     if (!exp || !wantType) return err(`Unresolved import: ${modName}.${fldName}`);
     const gotType = this.getExportFuncType(target, exp.index);
     if (!gotType || !funcTypesMatch(wantType, gotType)) {
       return err(`Import signature mismatch: ${modName}.${fldName}`);
+    }
+    if (importedFuncs && funcImportIdx !== undefined && slot.ctx) {
+      importedFuncs[funcImportIdx] = {
+        mod: slot.mod,
+        funcIndex: exp.index,
+        memory: slot.ctx.memory,
+        globals: slot.ctx.globals,
+        table: slot.ctx.table,
+      };
     }
     return ok(undefined);
   }
@@ -219,10 +251,12 @@ export class VsocRuntime {
     mod: WasmModuleView,
     imp: WasmModuleView["imports"][number],
     imports?: GuestImports,
+    importedFuncs?: (ImportedModuleFunc | undefined)[],
+    funcImportIdx?: number,
   ): Result<void, string> {
     const modName = decodeRomName(mod, imp.moduleOffset, imp.moduleLength);
     const fldName = decodeRomName(mod, imp.nameOffset, imp.nameLength);
-    if (imp.kind === "func") return this.resolveFuncImport(mod, imp, modName, fldName);
+    if (imp.kind === "func") return this.resolveFuncImport(mod, imp, modName, fldName, importedFuncs, funcImportIdx);
     if (imp.kind === "global") {
       return imports?.globals?.some((g) => g.module === modName && g.name === fldName)
         ? ok(undefined)
@@ -236,9 +270,16 @@ export class VsocRuntime {
     return err(`Unresolved table import: ${modName}.${fldName}`);
   }
 
-  resolveImports(mod: WasmModuleView, imports?: GuestImports): Result<void, string> {
+  resolveImports(
+    mod: WasmModuleView,
+    imports?: GuestImports,
+    importedFuncs?: (ImportedModuleFunc | undefined)[],
+  ): Result<void, string> {
+    let funcIdx = 0;
     for (let i = 0; i < mod.imports.length; i += 1) {
-      const res = this.resolveSingleImport(mod, mod.imports[i]!, imports);
+      const imp = mod.imports[i]!;
+      const res = this.resolveSingleImport(mod, imp, imports, importedFuncs, imp.kind === "func" ? funcIdx : undefined);
+      if (imp.kind === "func") funcIdx += 1;
       if (!res.ok) return res;
     }
     return ok(undefined);
@@ -267,6 +308,9 @@ export class VsocRuntime {
       this.config.vmmioVirqBase,
       this.config.vmmioVirqPageSize,
     );
+    if (this.config.vsocPassthroughBase !== 0 && this.config.vsocPassthroughBase !== this.config.vmmioVirqBase) {
+      vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking);
+    }
     let segError: number | null = null;
     const copied = forEachDataSegment(mod, (offset, data) => {
       const wrote = vmmio.writeSlice(offset, data);
@@ -337,13 +381,15 @@ export class VsocRuntime {
       return loaded;
     }
     const mod = loaded.value;
-    if (imports?.strictImports) {
-      const resolved = this.resolveImports(mod, imports);
+    const importedFuncs = new Array<ImportedModuleFunc | undefined>(mod.importedFuncCount).fill(undefined);
+    if (imports?.strictImports !== false) {
+      const resolved = this.resolveImports(mod, imports, importedFuncs);
       if (!resolved.ok) return err({ code: "invalid_wasm_binary", message: resolved.error });
     }
     const memory = this.initializeMemory(mod, supplied);
     if (!memory.ok) return memory;
     const candidate = new ExecutionContext(mod, memory.value, this.config, callerTaskId);
+    candidate.importedFuncs = importedFuncs;
     let startOutcome: ExecOutcome | null = null;
     if (mod.startFuncIndex !== null) {
       // The candidate must not rebind the active JIT, debugger or call stack.
@@ -370,7 +416,7 @@ export class VsocRuntime {
       this.virq.clear();
     }
     this.execContext = candidate;
-    if (imports?.moduleName) this.registerModule(imports.moduleName, mod);
+    if (imports?.moduleName) this.registerModule(imports.moduleName, mod, candidate);
     this.state = "stopped";
     this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
     return ok(mod);
@@ -405,7 +451,7 @@ export class VsocRuntime {
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
-    const outcome = this.interpreter.run(this.execContext, maxSteps, continueOnYield);
+    const { outcome } = this.interpreter.runStepWithRecovery(this.execContext, maxSteps, continueOnYield);
     this.lastExecOutcome = outcome;
     this.updateStateFromOutcome(outcome);
     return outcome;
@@ -469,10 +515,13 @@ export class VsocRuntime {
 
   deliverFromCoos(coos: { drainInterrupts(): InterruptEvent[] }): number {
     this.virq.commitPending();
-    for (const ev of coos.drainInterrupts()) {
+    const queued = coos.drainInterrupts();
+    for (const ev of queued) {
       this.virqQueue.push(ev);
     }
-    if (!this.execContext || !this.atSafePoint) return 0;
+    if (!this.execContext) return 0;
+    this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext);
+    if (!this.atSafePoint) return 0;
     const events = this.drainVirq();
     let handled = 0;
     for (const ev of events) {
@@ -494,7 +543,25 @@ export class VsocRuntime {
 
   recover(): boolean {
     if (this.state !== "trapped" || !this.execContext) return false;
-    const ctx = this.execContext;
+    this.clearExecContextState(this.execContext, false);
+    this.lastExecOutcome = null;
+    this.state = "stopped";
+    return true;
+  }
+
+  /**
+   * SYS_RESET: reset execution state, globals, and pending vIRQ regardless of current state.
+   */
+  reset(): boolean {
+    if (!this.execContext) return false;
+    this.clearExecContextState(this.execContext, true);
+    this.virqQueue.clear();
+    this.lastExecOutcome = null;
+    this.state = "stopped";
+    return true;
+  }
+
+  private clearExecContextState(ctx: ExecutionContext, restoreGlobals: boolean): void {
     ctx.runtime_flags = 0;
     ctx.trap_code = TRAP_NONE;
     ctx.trap_reason = "";
@@ -505,9 +572,11 @@ export class VsocRuntime {
     ctx.current_local_base = ctx.local_stack_base;
     ctx.call_stack.length = 0;
     ctx.loop_jump_count = 0;
-    this.lastExecOutcome = null;
-    this.state = "stopped";
-    return true;
+    if (restoreGlobals) {
+      for (let i = 0; i < ctx.mod.globals.length; i += 1) {
+        ctx.globals[i] = ctx.mod.globals[i]!.initValue;
+      }
+    }
   }
 
   destroy(): void {

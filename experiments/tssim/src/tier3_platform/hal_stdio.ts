@@ -5,12 +5,38 @@ import type { IpcRouter } from "../tier1_interface/ipc.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 import { VMMIO_PAGE_SIZE, type MmioDeviceHandler, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
-export const HAL_CMD_READ = 1;
-export const HAL_CMD_WRITE = 2;
-export const HAL_CMD_FLUSH = 3;
-export const HAL_CMD_CLOSE = 4;
-export const HAL_CMD_CLOCK_NOW = 5;
-export const HAL_CMD_CLOCK_RES = 6;
+export const HAL_CMD_QUERY_CAPS = 0x00;
+export const HAL_CMD_WRITE = 0x01;
+export const HAL_CMD_READ = 0x02;
+export const HAL_CMD_FLUSH = 0x03;
+export const HAL_CMD_CLOSE = 0x04;
+export const HAL_CMD_CLOCK_NOW = 0x10;
+export const HAL_CMD_CLOCK_SUBSCRIBE = 0x11;
+export const HAL_CMD_CLOCK_RES = 0x12;
+export const HAL_CMD_POLL_CHECK = 0x40;
+export const HAL_CMD_POLL_WAIT = 0x41;
+export const HAL_CMD_POLL_DROP = 0x42;
+
+export const HAL_KV_CMD = 0;
+export const HAL_KV_ARG0 = 1;
+export const HAL_KV_ARG1 = 2;
+export const HAL_KV_ARG2 = 3;
+export const HAL_KV_RESULT_LO = 16;
+export const HAL_KV_RESULT_HI = 17;
+
+const SUPPORTED_HAL_CMDS: readonly number[] = [
+  HAL_CMD_QUERY_CAPS,
+  HAL_CMD_WRITE,
+  HAL_CMD_READ,
+  HAL_CMD_FLUSH,
+  HAL_CMD_CLOSE,
+  HAL_CMD_CLOCK_NOW,
+  HAL_CMD_CLOCK_SUBSCRIBE,
+  HAL_CMD_CLOCK_RES,
+  HAL_CMD_POLL_CHECK,
+  HAL_CMD_POLL_WAIT,
+  HAL_CMD_POLL_DROP,
+];
 
 export interface HalDeviceInfo {
   readonly uri: string;
@@ -104,6 +130,7 @@ export class StdioHalResolver implements HalResolver {
   private readonly maxInterfaces: number;
   private interfaceCount = 0;
   private dynamicSpace: VmmioSpace | null = null;
+  private coosKernel: CoosKernel | null = null;
   private readonly dynamicMapped: (number | undefined)[] = new Array<number | undefined>(16).fill(undefined);
 
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
@@ -138,56 +165,108 @@ export class StdioHalResolver implements HalResolver {
   }
 
   /**
-   * B-03: Dispatch structured HAL CMD_* operations (`hal_dispatch.md` §3-5).
+   * Dispatch structured HAL CMD_* operations (`hal_dispatch.md` §5.2).
    */
-  dispatchCommand(cmd: number, handle: number, buffer?: HalBufferSlice, payload?: Uint8Array): Result<number, RecoveryStrategy> {
-    if (cmd === HAL_CMD_WRITE && buffer && payload) return this.streamWrite(handle, buffer, payload);
-    if (cmd === HAL_CMD_READ && buffer && payload) return this.streamRead(handle, buffer, payload);
-    if (cmd === HAL_CMD_FLUSH) {
-      const r = this.streamFlush(handle);
-      return r.ok ? ok(0) : r;
+  dispatchCommand(cmd: number, handle: number, buffer?: HalBufferSlice, payload?: Uint8Array): Result<bigint, RecoveryStrategy> {
+    if (cmd === HAL_CMD_QUERY_CAPS) return ok(SUPPORTED_HAL_CMDS.includes(handle) ? 1n : 0n);
+    if (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ) {
+      return this.dispatchStreamIo(cmd, handle, buffer, payload);
     }
-    if (cmd === HAL_CMD_CLOSE) {
-      const r = this.streamClose(handle);
-      return r.ok ? ok(0) : r;
-    }
-    if (cmd === HAL_CMD_CLOCK_NOW) {
-      const r = this.clockGetNow(handle);
-      return r.ok ? ok(Number(r.value & 0xffff_ffffn) >>> 0) : r;
-    }
-    if (cmd === HAL_CMD_CLOCK_RES) {
-      const r = this.clockGetResolution(handle);
-      return r.ok ? ok(Number(r.value & 0xffff_ffffn) >>> 0) : r;
-    }
+    if (cmd === HAL_CMD_FLUSH) return this.wrapVoid(this.streamFlush(handle));
+    if (cmd === HAL_CMD_CLOSE) return this.wrapVoid(this.streamClose(handle));
+    return this.dispatchClockOrPoll(cmd, handle);
+  }
+
+  private dispatchStreamIo(cmd: number, handle: number, buffer?: HalBufferSlice, payload?: Uint8Array): Result<bigint, RecoveryStrategy> {
+    if (!buffer || !payload) return err("ignore");
+    return this.wrapNum(cmd === HAL_CMD_WRITE ? this.streamWrite(handle, buffer, payload) : this.streamRead(handle, buffer, payload));
+  }
+
+  private dispatchClockOrPoll(cmd: number, handle: number): Result<bigint, RecoveryStrategy> {
+    if (cmd === HAL_CMD_CLOCK_NOW) return this.clockGetNow(handle);
+    if (cmd === HAL_CMD_CLOCK_SUBSCRIBE) return this.wrapNum(this.clockSubscribe(BigInt(handle >>> 0)));
+    if (cmd === HAL_CMD_CLOCK_RES) return this.clockGetResolution(handle);
+    if (cmd === HAL_CMD_POLL_CHECK) return this.wrapBool(this.pollCheck(handle));
+    if (cmd === HAL_CMD_POLL_WAIT) return this.wrapBool(this.pollWait(handle));
+    if (cmd === HAL_CMD_POLL_DROP) return this.wrapVoid(this.pollDrop(handle));
     return err("ignore");
   }
 
+  private wrapNum(r: Result<number, RecoveryStrategy>): Result<bigint, RecoveryStrategy> {
+    return r.ok ? ok(BigInt(r.value >>> 0)) : r;
+  }
+
+  private wrapBool(r: Result<boolean, RecoveryStrategy>): Result<bigint, RecoveryStrategy> {
+    return r.ok ? ok(r.value ? 1n : 0n) : r;
+  }
+
+  private wrapVoid(r: Result<void, RecoveryStrategy>): Result<bigint, RecoveryStrategy> {
+    return r.ok ? ok(0n) : r;
+  }
+
   /**
-   * B-02: Register implemented HAL endpoints with IpcRouter.
+   * Register implemented HAL endpoints with IpcRouter.
    */
   registerIpcServices(ipc: IpcRouter, baseChannel = 0): number {
     let registered = 0;
     for (let i = 0; i < this.deviceRegistry.length; i += 1) {
       const dev = this.deviceRegistry[i]!;
-      if (ipc.registerService(dev.uri, dev.role, (baseChannel + i) as ChannelId) === "success") {
-        registered += 1;
-      }
+      const st = ipc.registerService(dev.uri, dev.role, (baseChannel + i) as ChannelId);
+      if (st === "success") registered += 1;
     }
     return registered;
   }
 
+  private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, handle: number): void {
+    const cmd = msg.entries.find(HAL_KV_CMD + 0x100_0000) ?? msg.entries.find(HAL_KV_CMD) ?? -1;
+    const arg0 = msg.entries.find(HAL_KV_ARG0 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG0) ?? handle;
+    const arg1 = msg.entries.find(HAL_KV_ARG1 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG1) ?? 0;
+    const effective = cmd === HAL_CMD_CLOCK_SUBSCRIBE ? BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n) : null;
+    const res = effective !== null
+      ? this.wrapNum(this.clockSubscribe(effective))
+      : this.dispatchCommand(cmd, cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? handle : arg0);
+    if (res.ok) {
+      msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_LO, value: Number(res.value & 0xffff_ffffn) >>> 0 });
+      msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_HI, value: Number((res.value >> 32n) & 0xffff_ffffn) >>> 0 });
+      ipc.replyMessage(msg, 0);
+    } else {
+      ipc.replyMessage(msg, 28);
+    }
+  }
+
   /**
-   * B-01: Register a cooperative HAL service task on CoosKernel (`hal_dispatch.md` §3).
+   * Register cooperative HAL service tasks on CoosKernel (`hal_dispatch.md` §3).
    */
-  registerHalTask(coos: CoosKernel, name = "hal_task", role: SecurityRole = "hal_stdout"): Result<TaskId, string> {
-    const r = coos.registerTask(name, role, () => {
+  registerHalTask(
+    coos: CoosKernel,
+    name = "hal_task",
+    role: SecurityRole = "hal_stdout",
+    ipc?: IpcRouter,
+    explicitId?: TaskId,
+  ): Result<TaskId, string> {
+    this.coosKernel = coos;
+    const defaultHandle = role === "hal_timer" ? 3 : 1;
+    const step = (): "yield" | "blocked" => {
+      if (ipc) {
+        const recv = ipc.receiveMessage();
+        if (!recv.ok) return "blocked";
+        this.handleIpcCommand(ipc, recv.value, defaultHandle);
+        return ipc.receiveMessage().ok ? "yield" : "blocked";
+      }
       const msg = coos.cspSelect<{ cmd: number; handle: number; buffer?: HalBufferSlice; payload?: Uint8Array }>([0]);
       if (msg.payload) {
         this.dispatchCommand(msg.payload.cmd, msg.payload.handle, msg.payload.buffer, msg.payload.payload);
       }
       return "yield";
-    });
-    return r.ok ? ok(r.value) : err(r.error);
+    };
+    const r = coos.registerTask(name, role, step, explicitId);
+    if (!r.ok) return err(r.error);
+    if (ipc) coos.runAsTask(r.value, () => ipc.receiveMessage());
+    return ok(r.value);
+  }
+
+  bindCoos(coos: CoosKernel | null): void {
+    this.coosKernel = coos;
   }
 
   bindDynamicSpace(space: VmmioSpace | null): void {
@@ -363,10 +442,14 @@ export class StdioHalResolver implements HalResolver {
     const slot = this.resolvePollableSlot(handle);
     if (slot === null) return err("ignore");
     const deadline = this.pollables[slot]!;
+    if (process.hrtime.bigint() >= deadline) return ok(true);
+    if (this.coosKernel?.getCurrentTask() && this.coosKernel.waitUntil(deadline)) {
+      return ok(false);
+    }
     const cap = process.hrtime.bigint() + maxWaitNs;
     const stopAt = deadline < cap ? deadline : cap;
     while (process.hrtime.bigint() < stopAt) {
-      // Bounded synchronous wait for host evaluation.
+      // Bounded synchronous wait only when called outside a COOS task.
     }
     return ok(process.hrtime.bigint() >= deadline);
   }

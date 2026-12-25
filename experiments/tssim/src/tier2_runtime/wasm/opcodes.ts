@@ -290,6 +290,32 @@ const OPCODE_IMM_KIND: Uint8Array = (() => {
   return t;
 })();
 
+// Shared opcode attribute flags consumed by both Interpreter and JIT (interpreter.md §3/5).
+export const OP_ATTR_TERMINATOR = 1 << 0;
+export const OP_ATTR_BRANCH = 1 << 1;
+export const OP_ATTR_CALL = 1 << 2;
+export const OP_ATTR_MEMORY = 1 << 3;
+export const OP_ATTR_TRAP = 1 << 4;
+
+export const OPCODE_ATTR_TABLE: Uint8Array = (() => {
+  const t = new Uint8Array(256);
+  for (const op of [OP.BR, OP.BR_IF, OP.BR_TABLE, OP.IF, OP.ELSE, OP.END, OP.RETURN]) {
+    t[op] = OP_ATTR_TERMINATOR | (op <= OP.BR_TABLE ? OP_ATTR_BRANCH : 0);
+  }
+  t[OP.CALL] = OP_ATTR_TERMINATOR | OP_ATTR_CALL;
+  t[OP.CALL_INDIRECT] = OP_ATTR_TERMINATOR | OP_ATTR_CALL | OP_ATTR_TRAP;
+  t[OP.UNREACHABLE] = OP_ATTR_TERMINATOR | OP_ATTR_TRAP;
+  for (let op = OP.I32_LOAD; op <= OP.MEMORY_GROW; op += 1) t[op] = OP_ATTR_MEMORY | OP_ATTR_TRAP;
+  for (const op of [OP.I32_DIV_S, OP.I32_DIV_U, OP.I32_REM_S, OP.I32_REM_U, OP.I64_DIV_S, OP.I64_DIV_U, OP.I64_REM_S, OP.I64_REM_U]) {
+    t[op] = OP_ATTR_TRAP;
+  }
+  return t;
+})();
+
+export function isBlockTerminatorOpcode(opcode: number): boolean {
+  return ((OPCODE_ATTR_TABLE[opcode] ?? 0) & OP_ATTR_TERMINATOR) !== 0;
+}
+
 /**
  * Skip the immediate operands of a single opcode starting right after the opcode byte.
  */

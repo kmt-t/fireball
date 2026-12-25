@@ -73,7 +73,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
     "success",
   );
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
-  assert.ok(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry])).ok);
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry])),
+    { ok: false, error: "err_invalid_ownership" });
+  const returnedEntry = coos.runAsTask(client.value, () => sent.value.entries.at(0));
+  assert.ok(coos.runAsTask(client.value, () => ipc.sendMessage(3, [returnedEntry])).ok);
   assert.ok(coos.terminateTask(client.value).ok);
   assert.equal(mem.readSharedOwner(shm.value.handle), null);
   assert.equal(coos.getChannelState(3), "none");
@@ -153,4 +156,35 @@ test("SystemService loadService, self-restart, retry/restart/panic escalation, S
   const c = coos.registerTask("c", "runtime", () => "yield");
   assert.ok(c.ok);
   assert.equal(coos.runAsTask(c.value, () => facade.lookup("fireball://hal/uart/0")).ok, true);
+});
+
+test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: 1 };
+  const coos = new CoosKernel(cfg, new BufferedPrintkSink());
+  const mem = new RuntimeMemory(cfg);
+  mem.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
+  const ipc = new IpcRouter(cfg, coos, mem);
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 1), "success");
+  const a = coos.registerTask("a", "runtime", () => "yield");
+  const b = coos.registerTask("b", "runtime", () => "yield");
+  assert.ok(a.ok && b.ok);
+
+  const shm = coos.runAsTask(a.value, () => mem.allocateShared(a.value, 32));
+  assert.ok(shm.ok);
+  assert.deepEqual(coos.runAsTask(b.value, () => mem.claimShared(a.value, shm.value.handle)), {
+    ok: false,
+    error: "invalid_owner",
+  });
+  assert.deepEqual(coos.runAsTask(b.value, () => mem.releaseShared(a.value, shm.value.handle)), {
+    ok: false,
+    error: "invalid_owner",
+  });
+
+  assert.equal(ipc.availableMessageBlocks, 1);
+  assert.ok(coos.runAsTask(a.value, () => ipc.sendMessage(1, [])).ok);
+  assert.equal(ipc.availableMessageBlocks, 0);
+  assert.deepEqual(coos.runAsTask(b.value, () => ipc.sendMessage(1, [])), {
+    ok: false,
+    error: "err_message_too_large",
+  });
 });

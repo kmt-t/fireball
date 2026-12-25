@@ -227,3 +227,14 @@ test("Storage containers and StaticVector enforce fixed capacities and lookups",
   assert.equal(coos.runAsTask(t.value, () => coos.waitUntil(2000n)), true);
   assert.equal(coos.nextTimerWaitNs(), 500n);
 });
+
+test("CoosKernel catches throwing task and transitions systemState to recovery", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const bad = coos.registerTask("boom", "runtime", () => {
+    throw new Error("simulated fault");
+  });
+  assert.ok(bad.ok);
+  assert.doesNotThrow(() => coos.runStep());
+  assert.equal(coos.state, "recovery");
+  assert.equal(coos.getTaskState(bad.value), null);
+});

@@ -71,8 +71,9 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   const recv = coos.runAsTask(b, () => ipc.receiveMessage(3));
   assert.ok(recv.ok);
   const msg = recv.value;
+  const receivedEntry = coos.runAsTask(b, () => msg.entries.at(0));
   assert.deepEqual(ram.loadU8(base, b), { ok: true, value: 17 });
-  coos.runAsTask(b, () => msg.entries.push({ ...entry, keyId: 2, value: other.value.handle }));
+  coos.runAsTask(b, () => msg.entries.push({ ...receivedEntry, keyId: 2, value: other.value.handle }));
   const reply = () => coos.runAsTask(b, () => ipc.replyMessage(msg, 0));
   assert.equal(reply(), "err_invalid_ownership");
   assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
@@ -80,13 +81,13 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   assert.equal(memory.readSharedOwner(other.value.handle), a);
   assert.ok(ram.storeU8(base, 23, b).ok);
   coos.runAsTask(b, () => msg.entries.pop());
-  coos.runAsTask(b, () => msg.entries.push({ ...entry, keyId: 2 }));
+  coos.runAsTask(b, () => msg.entries.push({ ...receivedEntry, keyId: 2 }));
   assert.equal(reply(), "err_invalid_ownership");
   assert.equal(memory.readSharedOwner(handle), b);
   coos.runAsTask(b, () => msg.entries.pop());
   const extra = memory.allocateShared(b, 64);
   assert.ok(extra.ok);
-  coos.runAsTask(b, () => msg.entries.push({ ...entry, keyId: 2, value: extra.value.handle }));
+  coos.runAsTask(b, () => msg.entries.push({ ...receivedEntry, keyId: 2, value: extra.value.handle }));
   coos.runAsTask(b, () => msg.entries.push({ typeScope: 1, keyId: 3, value: 42 }));
   assert.equal(reply(), "err_message_too_large");
   assert.equal(memory.readSharedOwner(handle), b);
@@ -96,8 +97,8 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
     msg.entries.pop();
     msg.entries.pop();
     msg.entries.pop();
-    msg.entries.push(entry);
-    msg.entries.push({ ...entry, keyId: 2, value: extra.value.handle });
+    msg.entries.push(receivedEntry);
+    msg.entries.push({ ...receivedEntry, keyId: 2, value: extra.value.handle });
   });
   assert.equal(reply(), "success");
   assert.equal(memory.readSharedOwner(extra.value.handle), a);

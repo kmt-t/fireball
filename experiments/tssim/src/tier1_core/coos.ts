@@ -117,6 +117,7 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly monotonicClock: () => bigint;
 
   onTaskTerminated?: (id: TaskId) => void;
+  onUnclaimedInterrupt?: (event: InterruptEvent) => void;
 
   constructor(
     config: SystemConfig,
@@ -647,7 +648,10 @@ export class CoosKernel implements CurrentTaskPort {
       this.roundActive = true;
       for (const event of this.drainInterrupts()) {
         const task = this.tasks.find(t => t?.waitingVector === event.vectorId);
-        if (!task) continue;
+        if (!task) {
+          this.onUnclaimedInterrupt?.(event);
+          continue;
+        }
         task.waitingVector = undefined;
         task.interrupt = event;
         this.wake(task);
@@ -758,7 +762,17 @@ export class CoosKernel implements CurrentTaskPort {
       this.finishRound();
       return true;
     }
-    const outcome = this.runTaskSlice(tcb);
+    let outcome: TaskStepOutcome;
+    try {
+      outcome = this.runTaskSlice(tcb);
+    } catch {
+      this.enterRecovery();
+      if (this.tasks[id] === tcb) {
+        tcb.state = "terminated";
+        this.terminateTask(id);
+      }
+      return true;
+    }
     if (this.tasks[id] !== tcb) {
       return true;
     }

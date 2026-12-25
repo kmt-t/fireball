@@ -26,7 +26,7 @@ import {
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { compileLoopTrace, instantiateCommonBoundTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
-import { Wasm32JitPlugin } from "../src/tier3_plugins/jit/jit_runtime.ts";
+import { opcodeBenefitScore, Wasm32JitPlugin } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function buildSumLoopWasm(): Uint8Array {
@@ -1429,4 +1429,35 @@ test("JIT supports history analysis, idle compilation, non-loop br chaining, val
   const e0 = boundedCache.insert(0, 4, 16);
   const e1 = boundedCache.insert(8, 12, 16);
   assert.equal(boundedCache.linkChain(e0.slotId, e1.slotId), false);
+});
+
+test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createSystem supports idle compileMode", () => {
+  assert.equal(opcodeBenefitScore(OP.I32_LOAD), 5);
+  assert.equal(opcodeBenefitScore(OP.I32_STORE), 5);
+  assert.equal(opcodeBenefitScore(OP.I64_LOAD), 3);
+  assert.equal(opcodeBenefitScore(OP.F32_LOAD), 3);
+  assert.equal(opcodeBenefitScore(OP.F64_STORE), 3);
+
+  const loop = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: "sum",
+      body: new CodeBuilder()
+        .loop()
+        .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0)
+        .end()
+        .localGet(1).bytes,
+    }],
+  });
+  const sys = createSystem({ mode: "jit", jitCompileMode: "idle", config: { jitHotThreshold: 2 } });
+  assert.ok(sys.vsoc.load(loop).ok);
+  assert.deepEqual(sys.vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+  assert.deepEqual(sys.vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+  assert.equal(sys.jit!.stats.compilations, 0);
+  sys.coos.triggerIdle();
+  assert.equal(sys.jit!.stats.compilations, 1);
+  sys.destroy();
 });

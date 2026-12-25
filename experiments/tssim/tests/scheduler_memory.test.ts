@@ -125,13 +125,18 @@ test("TEST-MEM-10d: ownership and mapping notifications follow successful transi
   const h = block.value.handle;
   assert.equal(memory.revokeShared(2, h).ok, false);
   const loan = memory.lendShared(1, h);
-  assert.ok(memory.grantShared(2, h).ok);
-  assert.ok(memory.claimShared(2, h).ok);
+  const g2 = memory.grantShared(2, h);
+  assert.ok(g2.ok);
+  assert.equal(memory.claimShared(2, h).ok, false);
+  assert.ok(memory.claimShared(2, g2.value.handle).ok);
   assert.ok(loan.recover(true, 2));
-  assert.ok(memory.releaseShared(1, h).ok);
+  assert.equal(memory.releaseShared(1, h).ok, false);
+  const restoredHandle = ((memory.readSharedGeneration(h)! & 0xffff) << 16) | (h & 0xffff);
+  assert.ok(memory.releaseShared(1, restoredHandle).ok);
   const p = block.value.baseAddress;
+  const slotId = h & 0xffff;
   assert.deepEqual(changes, [
-    [h,p,1,8], [h,p,1,255], [h,p,255,2], [h,p,2,8], [h,p,2,255], [h,p,255,1], [h,p,1,8], [h,p],
+    [slotId,p,1,8], [slotId,p,1,255], [slotId,p,255,2], [slotId,p,2,8], [slotId,p,2,255], [slotId,p,255,1], [slotId,p,1,8], [slotId,p],
   ]);
 });
 
@@ -161,12 +166,14 @@ test("RuntimeMemory enforces SHM flight sentinel, generation invalidation, owner
   assert.ok(granted.ok);
   assert.notEqual(granted.value.generation, g0);
   assert.deepEqual(memory.claimShared(b.value, h, g0), { ok: false, error: "invalid_owner" });
-  assert.ok(memory.claimShared(b.value, h, granted.value.generation).ok);
-  assert.ok(memory.revokeShared(b.value, h, granted.value.generation).ok);
+  assert.deepEqual(memory.claimShared(b.value, h), { ok: false, error: "invalid_owner" });
+  assert.ok(memory.claimShared(b.value, granted.value.handle, granted.value.generation).ok);
+  assert.ok(memory.revokeShared(b.value, granted.value.handle, granted.value.generation).ok);
   const back = memory.grantShared(a.value, h);
   assert.ok(back.ok);
+  assert.deepEqual(memory.claimShared(a.value, h), { ok: false, error: "invalid_owner" });
   assert.deepEqual(memory.claimShared(a.value, h, g0), { ok: false, error: "invalid_owner" });
-  assert.ok(memory.releaseShared(a.value, h, back.value.generation).ok);
+  assert.ok(memory.releaseShared(a.value, back.value.handle, back.value.generation).ok);
 
   const shm = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
   const heap1 = coos.runAsTask(a.value, () => memory.acquireTaskHeap(a.value));

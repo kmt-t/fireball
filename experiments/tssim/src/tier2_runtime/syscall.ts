@@ -1,8 +1,9 @@
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { Result, TaskId } from "../tier1_core/types.ts";
-import type { IpcMessage, IpcRouter, IpcStatus } from "../tier1_interface/ipc.ts";
+import { IPC_RESPONSE_PENDING, type IpcMessage, type IpcRouter, type IpcStatus } from "../tier1_interface/ipc.ts";
 import { packScope, type KvPair } from "../tier1_interface/ipc_kv.ts";
 import type { MemoryTrap, VmmioSpace } from "./vmmio.ts";
+import type { FuncType } from "./wasm/module.ts";
 
 /**
  * Tier 2 guest->host syscall boundary (runtime_syscall) using a sorted FlatMap
@@ -45,8 +46,14 @@ const KV_TYPE_U32 = packScope(0, 1);
 
 export type HostCallResult =
   | { readonly kind: "ok"; readonly value: number }
+  | { readonly kind: "yield"; readonly value: number }
   | { readonly kind: "exit"; readonly code: number }
   | { readonly kind: "trap"; readonly message: string };
+
+export interface PendingIpcReply {
+  readonly msg: IpcMessage;
+  readonly respPtr: number;
+}
 
 export type HostCallHandler = (
   args: readonly (number | bigint)[],
@@ -58,6 +65,7 @@ interface HostCallEntry {
   readonly moduleName: string;
   readonly fieldName: string;
   readonly handler: HostCallHandler;
+  readonly signature?: FuncType;
 }
 
 export class HostCallBridge {
@@ -70,26 +78,36 @@ export class HostCallBridge {
     this.index = new MutableFlatMapStorage<HostCallEntry[]>(maxHandlers);
   }
 
-  register(moduleName: string, fieldName: string, handler: HostCallHandler): void {
+  register(moduleName: string, fieldName: string, handler: HostCallHandler, signature?: FuncType): void {
     const key = fnv1a32(`${moduleName}\0${fieldName}`);
     const bucket = this.index.find(key);
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         const e = bucket[i]!;
         if (e.moduleName === moduleName && e.fieldName === fieldName) {
-          bucket[i] = { moduleName, fieldName, handler };
+          bucket[i] = { moduleName, fieldName, handler, signature };
           return;
         }
       }
       if (this.count >= this.maxHandlers) throw new Error("HostCallBridge capacity exceeded");
-      bucket.push({ moduleName, fieldName, handler });
+      bucket.push({ moduleName, fieldName, handler, signature });
       this.count += 1;
       return;
     }
-    if (this.count >= this.maxHandlers || !this.index.insert(key, [{ moduleName, fieldName, handler }])) {
+    if (this.count >= this.maxHandlers || !this.index.insert(key, [{ moduleName, fieldName, handler, signature }])) {
       throw new Error("HostCallBridge capacity exceeded");
     }
     this.count += 1;
+  }
+
+  getSignature(moduleName: string, fieldName: string): FuncType | undefined {
+    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    if (!bucket) return undefined;
+    for (let i = 0; i < bucket.length; i += 1) {
+      const e = bucket[i]!;
+      if (e.moduleName === moduleName && e.fieldName === fieldName) return e.signature;
+    }
+    return undefined;
   }
 
   invoke(
@@ -127,9 +145,22 @@ export interface SyscallDispatchDeps {
   readonly ipc: IpcRouter;
   readonly maxKvPairsPerMessage: number;
   readonly maxTasks: number;
+  readonly pendingIpc?: (PendingIpcReply | undefined)[];
   readonly onYield?: () => void;
   readonly onHalt?: () => void;
   readonly onReset?: () => void;
+}
+
+export function flushPendingIpcReply(
+  pending: (PendingIpcReply | undefined)[],
+  taskId: TaskId,
+  memory: VmmioSpace | null,
+): boolean {
+  const slot = pending[taskId];
+  if (!slot || slot.msg.responseCode === IPC_RESPONSE_PENDING) return false;
+  pending[taskId] = undefined;
+  memory?.storeU32(slot.respPtr, slot.msg.responseCode >>> 0, taskId);
+  return true;
 }
 
 function mapTrapErrno(trap: MemoryTrap): number {
@@ -246,7 +277,14 @@ function handleIpcSend(
   if (handleId === 0) return { kind: "ok", value: ERRNO_BADF };
   const sent = deps.ipc.sendMessage(handleId - 1, encodeBytesToKv(raw.value));
   if (!sent.ok) return { kind: "ok", value: mapIpcErrno(sent.error) };
-  return { kind: "ok", value: memory.storeU32(respPtr, sent.value.responseCode >>> 0, callerTaskId).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+  if (sent.value.responseCode !== IPC_RESPONSE_PENDING) {
+    return { kind: "ok", value: memory.storeU32(respPtr, sent.value.responseCode >>> 0, callerTaskId).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+  }
+  if (deps.pendingIpc && callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < deps.pendingIpc.length) {
+    deps.pendingIpc[callerTaskId] = { msg: sent.value, respPtr };
+  }
+  deps.onYield?.();
+  return { kind: "yield", value: ERRNO_SUCCESS };
 }
 
 function handleIpcRecv(
@@ -329,7 +367,7 @@ export function createFireballCallDispatcher(deps: SyscallDispatchDeps): HostCal
     const a3 = Number(args[4] ?? 0) >>> 0;
     if (op === SYS_YIELD) {
       deps.onYield?.();
-      return { kind: "ok", value: ERRNO_SUCCESS };
+      return { kind: "yield", value: ERRNO_SUCCESS };
     }
     if (op === SYS_HALT) {
       deps.onHalt?.();

@@ -34,7 +34,11 @@ test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge
     const got = receive(id);
     assert.ok(got.ok);
     assert.equal(got.value, expected);
-    if (id === server) assert.ok(memory.claimShared(server, handle).ok);
+    if (id === server) {
+      assert.equal(memory.claimShared(server, handle).ok, false);
+      const grantedHandle = coos.runAsTask(id, () => got.value.entries.at(0).value);
+      assert.ok(memory.claimShared(server, grantedHandle).ok);
+    }
     assert.equal(coos.runAsTask(id, () => ipc.replyMessage(got.value, 7)), "success");
   }
   assert.equal(memory.readSharedOwner(handle), debuggerId);
@@ -152,11 +156,13 @@ test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by 
   assert.deepEqual(memory.releaseShared(0, h), invalid);
   assert.deepEqual(memory.revokeShared(0, h), invalid);
   assert.deepEqual(memory.allocateShared(0, 32), invalid);
-  assert.ok(memory.grantShared(server, h).ok);
+  const granted = memory.grantShared(server, h);
+  assert.ok(granted.ok);
   assert.deepEqual(memory.claimShared(runtime, h), invalid);
-  assert.ok(memory.claimShared(server, h).ok);
-  assert.ok(memory.releaseShared(server, h).ok);
   assert.deepEqual(memory.claimShared(server, h), invalid);
+  assert.ok(memory.claimShared(server, granted.value.handle).ok);
+  assert.ok(memory.releaseShared(server, granted.value.handle).ok);
+  assert.deepEqual(memory.claimShared(server, granted.value.handle), invalid);
 });
 
 test("TEST-COOS-05: conflicting select leaves no partial registration", () => {

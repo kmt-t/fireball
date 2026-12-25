@@ -117,9 +117,10 @@ export class VsocRuntime {
   /**
    * B-33: Handle `fireball://vsoc/control/<instance_id>` lifecycle commands (`runtime_vsoc.md` §5.4).
    */
-  handleControlCommand(command: "status" | "recover" | "destroy"): Result<VsocState, string> {
+  handleControlCommand(command: "status" | "recover" | "reset" | "destroy"): Result<VsocState, string> {
     if (command === "status") return ok(this.state);
     if (command === "recover") return this.recover() ? ok(this.state) : err("Not trapped");
+    if (command === "reset") return this.reset() ? ok(this.state) : err("No module loaded");
     this.destroy();
     return ok(this.state);
   }
@@ -441,17 +442,19 @@ export class VsocRuntime {
     return null;
   }
 
-  resume(maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
-    return this.executing(() => this.resumeImpl(maxSteps, continueOnYield));
+  resume(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
+    return this.executing(() => this.resumeImpl(maxSteps, continueOnYield, yieldOnStepLimit));
   }
 
-  private resumeImpl(maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
+  private resumeImpl(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
-    const { outcome } = this.interpreter.runStepWithRecovery(this.execContext, maxSteps, continueOnYield);
+    const { outcome } = this.interpreter.runStepWithRecovery(
+      this.execContext, maxSteps, continueOnYield, yieldOnStepLimit,
+    );
     this.lastExecOutcome = outcome;
     this.updateStateFromOutcome(outcome);
     return outcome;
@@ -520,7 +523,7 @@ export class VsocRuntime {
       this.virqQueue.push(ev);
     }
     if (!this.execContext) return 0;
-    this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext);
+    this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext, queued[queued.length - 1]);
     if (!this.atSafePoint) return 0;
     const events = this.drainVirq();
     let handled = 0;
@@ -555,6 +558,10 @@ export class VsocRuntime {
   reset(): boolean {
     if (!this.execContext) return false;
     this.clearExecContextState(this.execContext, true);
+    if (this.memory) {
+      this.memory.rawBytes().fill(0);
+      forEachDataSegment(this.execContext.mod, (offset, data) => this.memory!.writeSlice(offset, data).ok);
+    }
     this.virqQueue.clear();
     this.lastExecOutcome = null;
     this.state = "stopped";

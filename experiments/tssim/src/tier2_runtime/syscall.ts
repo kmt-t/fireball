@@ -110,6 +110,18 @@ export class HostCallBridge {
     return undefined;
   }
 
+  setSignature(moduleName: string, fieldName: string, signature: FuncType): void {
+    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    if (!bucket) return;
+    for (let i = 0; i < bucket.length; i += 1) {
+      const e = bucket[i]!;
+      if (e.moduleName === moduleName && e.fieldName === fieldName) {
+        bucket[i] = { ...e, signature };
+        return;
+      }
+    }
+  }
+
   invoke(
     moduleName: string,
     fieldName: string,
@@ -140,12 +152,19 @@ export class HostCallBridge {
   }
 }
 
+export interface PendingIpcRecv {
+  readonly bufOff: number;
+  readonly bufLen: number;
+  readonly lenOutPtr: number;
+}
+
 export interface SyscallDispatchDeps {
   readonly bridge: HostCallBridge;
   readonly ipc: IpcRouter;
   readonly maxKvPairsPerMessage: number;
   readonly maxTasks: number;
   readonly pendingIpc?: (PendingIpcReply | undefined)[];
+  readonly pendingRecv?: (PendingIpcRecv | undefined)[];
   readonly onYield?: () => void;
   readonly onHalt?: () => void;
   readonly onReset?: () => void;
@@ -155,11 +174,33 @@ export function flushPendingIpcReply(
   pending: (PendingIpcReply | undefined)[],
   taskId: TaskId,
   memory: VmmioSpace | null,
+  ipc?: IpcRouter,
 ): boolean {
   const slot = pending[taskId];
   if (!slot || slot.msg.responseCode === IPC_RESPONSE_PENDING) return false;
   pending[taskId] = undefined;
   memory?.storeU32(slot.respPtr, slot.msg.responseCode >>> 0, taskId);
+  ipc?.releaseMessage(slot.msg);
+  return true;
+}
+
+export function flushPendingIpcRecv(
+  pending: (PendingIpcRecv | undefined)[],
+  taskId: TaskId,
+  memory: VmmioSpace | null,
+  ipc: IpcRouter,
+  lastReceived: (IpcMessage | undefined)[],
+): boolean {
+  const slot = pending[taskId];
+  if (!slot || !memory) return false;
+  const got = ipc.receiveMessage();
+  if (!got.ok) return false;
+  pending[taskId] = undefined;
+  const payload = decodeKvToBytes(got.value, slot.bufLen);
+  if (!payload) return true;
+  memory.writeSlice(slot.bufOff, payload);
+  memory.storeU32(slot.lenOutPtr, payload.byteLength, taskId);
+  if (taskId >= 0 && taskId < lastReceived.length) lastReceived[taskId] = got.value;
   return true;
 }
 
@@ -301,7 +342,15 @@ function handleIpcRecv(
   if (rangesOverlap(bufOff, bufLen, lenOutPtr, 4)) return { kind: "ok", value: ERRNO_INVAL };
   if (bufLen < maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
   const got = deps.ipc.receiveMessage();
-  if (!got.ok) return { kind: "ok", value: mapIpcErrno(got.error) };
+  if (!got.ok) {
+    if (got.error === "err_not_found" && deps.pendingRecv && callerTaskId !== undefined &&
+        callerTaskId >= 0 && callerTaskId < deps.pendingRecv.length) {
+      deps.pendingRecv[callerTaskId] = { bufOff, bufLen, lenOutPtr };
+      deps.onYield?.();
+      return { kind: "yield", value: ERRNO_SUCCESS };
+    }
+    return { kind: "ok", value: mapIpcErrno(got.error) };
+  }
   const payload = decodeKvToBytes(got.value, bufLen);
   if (!payload) return { kind: "ok", value: ERRNO_MSGSIZE };
   if (!memory.writeSlice(bufOff, payload).ok || !memory.storeU32(lenOutPtr, payload.byteLength, callerTaskId).ok) {
@@ -357,8 +406,10 @@ function wasiNameForSyscall(op: number): string | null {
   }
 }
 
-export function createFireballCallDispatcher(deps: SyscallDispatchDeps): HostCallHandler {
-  const lastReceived = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined);
+export function createFireballCallDispatcher(
+  deps: SyscallDispatchDeps,
+  lastReceived: (IpcMessage | undefined)[] = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined),
+): HostCallHandler {
   return (args, memory, callerTaskId): HostCallResult => {
     const op = Number(args[0] ?? 0) >>> 0;
     const a0 = Number(args[1] ?? 0) >>> 0;

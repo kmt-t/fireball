@@ -1,6 +1,6 @@
 import { loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
-import type { PrintkByteSink, PrintkEventSink, PrintkRawByteSink } from "../tier1_core/printk.ts";
+import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { Result, SchedulerError, SecurityRole, TaskId } from "../tier1_core/types.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { loadService, type ServiceLoadDescriptor, type SystemService } from "../tier1_interface/service.ts";
@@ -20,10 +20,14 @@ import {
   ERRNO_FAULT,
   ERRNO_INVAL,
   ERRNO_SUCCESS,
+  flushPendingIpcRecv,
   flushPendingIpcReply,
   HostCallBridge,
+  type PendingIpcRecv,
   type PendingIpcReply,
 } from "../tier2_runtime/syscall.ts";
+import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
+import type { IpcMessage } from "../tier1_interface/ipc.ts";
 import { VMMIO_PAGE_SIZE } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
@@ -156,6 +160,8 @@ function registerDedicatedHostCalls(
   config: SystemConfig,
   coos: CoosKernel,
   pendingIpc: (PendingIpcReply | undefined)[],
+  pendingRecv: (PendingIpcRecv | undefined)[],
+  lastReceived: (IpcMessage | undefined)[],
 ): void {
   registerFireballCall(hostCalls, createFireballCallDispatcher({
     bridge: hostCalls,
@@ -163,27 +169,28 @@ function registerDedicatedHostCalls(
     maxKvPairsPerMessage: config.maxKvPairsPerMessage,
     maxTasks: config.maxTasks,
     pendingIpc,
+    pendingRecv,
     onHalt: () => coos.shutdown(),
     onReset: () => { vsoc.reset(); },
-  }));
+  }, lastReceived));
   hostCalls.register("fireball", "virq_register", (args) => {
     const nodeId = Number(args[0] ?? -1) >>> 0;
     const funcIdx = Number(args[1] ?? -1) >>> 0;
     const res = vsoc.virq.registerPending(nodeId, funcIdx, vsoc.currentExecContext?.mod ?? null);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error };
-  });
+  }, { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
   hostCalls.register("fireball", "virq_unregister", (args) => {
     const nodeId = Number(args[0] ?? -1) >>> 0;
     const res = vsoc.virq.unregisterPending(nodeId);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error };
-  });
+  }, { params: [VALTYPE_I32], results: [VALTYPE_I32] });
   hostCalls.register("fireball", "vdma_start", (args, memory, callerTaskId) => {
     const src = Number(args[0] ?? 0) >>> 0;
     const dst = Number(args[1] ?? 0) >>> 0;
     const byteCount = Number(args[2] ?? 0) >>> 0;
     const res = memory.transferVdma(dst, src, byteCount, callerTaskId);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error === "oob_access" || res.error === "unregistered_page" ? ERRNO_FAULT : ERRNO_INVAL };
-  });
+  }, { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
 }
 
 function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, eventRing: RuntimeEventRing | null) {
@@ -213,14 +220,18 @@ function createRunGuest(
   coos: CoosKernel,
   vsoc: VsocRuntime,
   memory: RuntimeMemory,
+  ipc: IpcRouter,
   pendingIpc: (PendingIpcReply | undefined)[],
+  pendingRecv: (PendingIpcRecv | undefined)[],
+  lastReceived: (IpcMessage | undefined)[],
 ): SystemHandle["runGuest"] {
   return (name, exportName, args = [], role = "runtime") => {
     let started = false;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
-      flushPendingIpcReply(pendingIpc, id, vsoc.currentMemory);
+      flushPendingIpcReply(pendingIpc, id, vsoc.currentMemory, ipc);
+      flushPendingIpcRecv(pendingRecv, id, vsoc.currentMemory, ipc, lastReceived);
       vsoc.deliverFromCoos(coos);
       if (!started) {
         started = true;
@@ -228,11 +239,15 @@ function createRunGuest(
         const prep = vsoc.prepareExport(exportName, args);
         if (prep) {
           if (prep.kind === "trap") coos.enterRecovery();
+          else if (coos.state === "recovery") coos.completeRecovery();
           return prep.kind === "yield" || prep.kind === "pause" ? "yield" : "done";
         }
       }
-      const outcome = vsoc.resume(1_000_000, false);
+      const outcome = vsoc.resume(1_000_000, false, true);
       if (outcome.kind === "trap") coos.enterRecovery();
+      else if ((outcome.kind === "returned" || outcome.kind === "exit") && coos.state === "recovery") {
+        coos.completeRecovery();
+      }
       return outcome.kind === "yield" || outcome.kind === "pause" ? "yield" : "done";
     });
     if (reg.ok) id = reg.value;
@@ -255,25 +270,46 @@ function wireSystemServices(options: CreateSystemOptions): SystemService[] {
   return services;
 }
 
+const VSOC_CTL_CMDS = ["status", "recover", "reset", "destroy"] as const;
+
+function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRuntime, explicitId?: TaskId): void {
+  const reg = coos.registerTask("vsoc_control_task", "core_service", () => {
+    const recv = ipc.receiveMessage();
+    if (!recv.ok) return "blocked";
+    const cmdId = recv.value.entries.find(0x100_0000) ?? 0;
+    const cmd = VSOC_CTL_CMDS[cmdId] ?? "status";
+    const r = vsoc.handleControlCommand(cmd);
+    ipc.replyMessage(recv.value, r.ok ? ERRNO_SUCCESS : ERRNO_INVAL);
+    return ipc.receiveMessage().ok ? "yield" : "blocked";
+  }, explicitId, vsoc.controlUri);
+  if (reg.ok) coos.runAsTask(reg.value, () => ipc.receiveMessage());
+}
+
 function wireHalAndControl(
   hal: StdioHalResolver,
   vsoc: VsocRuntime,
   ipc: IpcRouter,
   coos: CoosKernel,
   config: SystemConfig,
+  sink: FullPrintkSink,
 ): void {
   hal.bindCoos(coos);
   let registered = 0;
   if (config.maxChannels >= 32) {
     registered += hal.registerIpcServices(ipc, 16);
-    if (ipc.registerService(vsoc.controlUri, "core_service", 15) === "success") {
+    if (ipc.registerService(vsoc.controlUri, "core_service", 15, true) === "success") {
       registered += 1;
     }
+  } else {
+    sink.writeEvent(PRINTK_LEVEL_WARN, PRINTK_IPC_MSG_TOO_LARGE, 32, config.maxChannels);
   }
   vsoc.updateIpcrPage(registered, config.maxKvPairsPerMessage);
   if (config.maxTasks >= 4) {
     hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, config.maxTasks);
     hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, config.maxTasks - 1);
+  }
+  if (config.maxTasks >= 5 && config.maxChannels >= 32) {
+    registerVsocControlTask(coos, ipc, vsoc, config.maxTasks - 3);
   }
 }
 
@@ -289,6 +325,9 @@ function wireVsoc(
   dbgStream: InMemoryDebuggerStream | null,
   eventRing: RuntimeEventRing | null,
   pendingIpc: (PendingIpcReply | undefined)[],
+  pendingRecv: (PendingIpcRecv | undefined)[],
+  lastReceived: (IpcMessage | undefined)[],
+  sink: FullPrintkSink,
 ): void {
   vsoc.onMemoryChanged = (space) => hal.bindDynamicSpace(space);
   coos.onUnclaimedInterrupt = (ev) => { vsoc.dispatchInterruptEvent(ev); };
@@ -299,9 +338,9 @@ function wireVsoc(
       return space.transferVdma(dst, src, len, vsoc.currentExecContext?.caller_task_id);
     },
   });
-  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, pendingIpc);
+  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, pendingIpc, pendingRecv, lastReceived);
   bindSharedMappings(memory, vsoc, config.maxShmBlocks);
-  wireHalAndControl(hal, vsoc, ipc, coos, config);
+  wireHalAndControl(hal, vsoc, ipc, coos, config, sink);
   if (dbg) {
     dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
     dbg.registerAsTask(coos, "debugger_task", config.maxTasks >= 4 ? config.maxTasks - 2 : undefined);
@@ -396,9 +435,11 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     vsocRef = vsoc;
     cleanups.push(() => vsoc.destroy());
     const pendingIpc = new Array<PendingIpcReply | undefined>(config.maxTasks + 1).fill(undefined);
-    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, pendingIpc);
+    const pendingRecv = new Array<PendingIpcRecv | undefined>(config.maxTasks + 1).fill(undefined);
+    const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
+    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, pendingIpc, pendingRecv, lastReceived, sink);
 
-    const runGuest = createRunGuest(coos, vsoc, memory, pendingIpc);
+    const runGuest = createRunGuest(coos, vsoc, memory, ipc, pendingIpc, pendingRecv, lastReceived);
     const notifyServiceFault = (name: string, reason: string): number | null => {
       const svc = services.find((s) => s.name === name);
       return svc ? svc.handleRestartEvent(reason) : null;

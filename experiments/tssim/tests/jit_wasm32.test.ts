@@ -1460,4 +1460,13 @@ test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createS
   sys.coos.triggerIdle();
   assert.equal(sys.jit!.stats.compilations, 1);
   sys.destroy();
+
+  // #24: compileIdle() before load and after destroy must not throw, and eager mode skips history recording
+  const eagerSys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  assert.equal(eagerSys.jit!.compileIdle(), 0);
+  assert.ok(eagerSys.vsoc.load(loop).ok);
+  assert.deepEqual(eagerSys.vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+  assert.equal(eagerSys.jit!.analyzeHistory(), null);
+  eagerSys.destroy();
+  assert.equal(eagerSys.jit!.compileIdle(), 0);
 });

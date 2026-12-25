@@ -7,7 +7,7 @@ import { EVENT_KIND_DEBUG_STOP } from "../src/tier2_runtime/observability.ts";
 import { ERRNO_BADF, ERRNO_FAULT, ERRNO_INVAL } from "../src/tier2_runtime/syscall.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { createDebuggerTransportStub, TcpDebuggerStream } from "../src/tier3_platform/debugger_stream.ts";
-import { HAL_CMD_CLOCK_NOW, HAL_CMD_CLOCK_RES, HAL_CMD_QUERY_CAPS, HAL_KV_CMD, HAL_KV_RESULT_HI, HAL_KV_RESULT_LO, timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
+import { HAL_CMD_CLOCK_NOW, HAL_CMD_CLOCK_RES, HAL_CMD_CLOCK_SUBSCRIBE, HAL_CMD_POLL_WAIT, HAL_CMD_QUERY_CAPS, HAL_CMD_WRITE, HAL_KV_ARG0, HAL_KV_ARG1, HAL_KV_ARG2, HAL_KV_CMD, HAL_KV_RESULT_HI, HAL_KV_RESULT_LO, timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
 import { Debugger, formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -596,7 +596,119 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     }
     assert.ok(peerRuns >= 1);
     assert.ok(dbgSys.debuggerStream!.getOutput().includes("W00"));
+
+    // #23: fib(18) under debugger c does not trap on 10k-step slice limit
+    const dbgSys2 = createSystem({ mode: "debug" });
+    const fib18 = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{
+        typeIndex: 0,
+        locals: [],
+        exportName: "fib",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(2).op(OP.I32_LT_S).if_(VALTYPE_I32)
+          .localGet(0)
+          .else_()
+          .localGet(0).i32Const(1).op(OP.I32_SUB).call(0)
+          .localGet(0).i32Const(2).op(OP.I32_SUB).call(0)
+          .op(OP.I32_ADD)
+          .end().bytes,
+      }],
+    });
+    assert.ok(dbgSys2.vsoc.load(fib18, 1).ok);
+    assert.equal(dbgSys2.vsoc.prepareExport("fib", [18]), null);
+    dbgSys2.debuggerStream!.pushInput(formatRspPacket("c"));
+    for (let i = 0; i < 60; i += 1) {
+      dbgSys2.coos.runStep();
+      if (dbgSys2.debuggerStream!.getOutput().includes("W00")) break;
+    }
+    assert.ok(dbgSys2.debuggerStream!.getOutput().includes("W00"));
+    assert.deepEqual(dbgSys2.vsoc.lastOutcome, { kind: "returned", values: [2584] });
+    dbgSys2.destroy();
     dbgSys.destroy();
+
+    // #9 real-time clock + CMD_STREAM_WRITE_BUFFER + #12 deferred CMD_POLL_WAIT + #53 vsoc_control_task
+    const halSys = createSystem();
+    const buf = halSys.hal.mapBuffer(0);
+    assert.ok(buf.ok);
+    const rtCh = (() => {
+      const t = halSys.coos.registerTask("tmp", "runtime", () => "yield");
+      assert.ok(t.ok);
+      const r = halSys.coos.runAsTask(t.value, () => halSys.ipc.lookupService("fireball://hal/clock/realtime/0"));
+      const ctl = halSys.coos.runAsTask(t.value, () => halSys.ipc.lookupService("fireball://vsoc/control/0"));
+      const out = halSys.coos.runAsTask(t.value, () => halSys.ipc.lookupService("fireball://hal/stdout/0"));
+      assert.ok(r.ok && ctl.ok && out.ok);
+      halSys.coos.terminateTask(t.value);
+      return { rt: r.value, ctl: ctl.value, out: out.value };
+    })();
+    let rtNow = 0n;
+    let ctlCode = -1;
+    let pollReply = -1;
+    let writeCode = -1;
+    const req = halSys.coos.registerTask("req", "runtime", (() => {
+      let step = 0;
+      let cur: import("../src/tier1_interface/ipc.ts").IpcMessage | null = null;
+      return () => {
+        if (step === 0) {
+          const s = halSys.ipc.sendMessage(rtCh.rt, [{ typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW }]);
+          assert.ok(s.ok); cur = s.value; step = 1; return "yield";
+        }
+        if (step === 1) {
+          const lo = cur!.entries.find(0x100_0000 + HAL_KV_RESULT_LO) ?? 0;
+          const hi = cur!.entries.find(0x100_0000 + HAL_KV_RESULT_HI) ?? 0;
+          rtNow = BigInt(lo >>> 0) | (BigInt(hi >>> 0) << 32n);
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.ctl, [{ typeScope: 1, keyId: 0, value: 0 }]);
+          assert.ok(s.ok); cur = s.value; step = 2; return "yield";
+        }
+        if (step === 2) {
+          ctlCode = cur!.responseCode;
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.out, [
+            { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf.value.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
+            { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
+          ]);
+          assert.ok(s.ok); cur = s.value; step = 3; return "yield";
+        }
+        if (step === 3) {
+          writeCode = cur!.responseCode;
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.rt, [
+            { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_SUBSCRIBE },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: 1_000_000 },
+            { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
+          ]);
+          assert.ok(s.ok); cur = s.value; step = 4; return "yield";
+        }
+        if (step === 4) {
+          const ph = cur!.entries.find(0x100_0000 + HAL_KV_RESULT_LO) ?? 0;
+          halSys.ipc.releaseMessage(cur!);
+          const s = halSys.ipc.sendMessage(rtCh.rt, [
+            { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_POLL_WAIT },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: ph },
+          ]);
+          assert.ok(s.ok); cur = s.value; step = 5; return "yield";
+        }
+        pollReply = cur!.entries.find(0x100_0000 + HAL_KV_RESULT_LO) ?? 0;
+        halSys.ipc.releaseMessage(cur!);
+        return "done";
+      };
+    })());
+    assert.ok(req.ok);
+    for (let i = 0; i < 40; i += 1) {
+      if (halSys.coos.getTaskState(req.value) === null) break;
+      halSys.coos.runStep();
+      if (halSys.coos.getTaskState(req.value) === "blocked_send") {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    }
+    assert.ok(rtNow > 1_000_000_000_000_000_000n);
+    assert.equal(ctlCode, 0);
+    assert.equal(writeCode, 0);
+    assert.equal(pollReply, 1);
+    halSys.destroy();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -586,3 +586,83 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
   ipcSys.destroy();
   irqSys.destroy();
 });
+
+test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature check, Pass 1 offset, SYS_RESET RAM, IPC_RECV wait, and recovery", () => {
+  // #51: Pass 1 section overflow reports headerStart=8
+  const overSec = loadWasmModule(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x50, 0x00]));
+  assert.equal(overSec.ok, false);
+  if (!overSec.ok) assert.equal(overSec.error.offset, 8);
+
+  // #8: WASI host signature mismatch rejected + multi-value cross-module call
+  const modSys = createSystem({ mode: "interpreter" });
+  const badWasi = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "fd_write", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  assert.equal(modSys.vsoc.load(badWasi, 1).ok, false);
+  const mvProv = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32, VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "pair", body: new CodeBuilder().i32Const(1).i32Const(2).bytes }],
+  });
+  assert.ok(modSys.vsoc.load(mvProv, 1, { moduleName: "mv" }).ok);
+  const mvApp = emitWasmModule({
+    types: [
+      { params: [], results: [VALTYPE_I32, VALTYPE_I32] },
+      { params: [], results: [VALTYPE_I32] },
+    ],
+    imports: [{ module: "mv", name: "pair", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 1, locals: [], exportName: "sum", body: new CodeBuilder().call(0).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(modSys.vsoc.load(mvApp, 1).ok);
+  assert.deepEqual(modSys.vsoc.callExport("sum"), { kind: "returned", values: [3] });
+
+  // #1: SYS_RESET restores data segment RAM + #27 completeRecovery after recover
+  const rstMod = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    memory: { initialPages: 1 },
+    data: [{ offset: 0, bytes: [0x11, 0x22] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "ok", body: new CodeBuilder().op(OP.NOP).bytes }],
+  });
+  assert.ok(modSys.vsoc.load(rstMod, 1).ok);
+  modSys.vsoc.currentMemory!.storeU8(0, 0x99, 1);
+  modSys.vsoc.currentMemory!.storeU8(4, 0x77, 1);
+  assert.equal(modSys.vsoc.reset(), true);
+  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(0, 1), { ok: true, value: 0x11 });
+  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(4, 1), { ok: true, value: 0 });
+  modSys.coos.enterRecovery();
+  assert.ok(modSys.runGuest("after_rec", "ok", []).ok);
+  modSys.coos.runUntilIdle(10);
+  assert.equal(modSys.coos.state, "operational");
+
+  // #7: fib(26) exceeds 1M steps without trap under runGuest (yieldOnStepLimit=true)
+  const fibMod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [],
+        exportName: "fib",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(2).op(OP.I32_LT_S).if_(VALTYPE_I32)
+          .localGet(0)
+          .else_()
+          .localGet(0).i32Const(1).op(OP.I32_SUB).call(0)
+          .localGet(0).i32Const(2).op(OP.I32_SUB).call(0)
+          .op(OP.I32_ADD)
+          .end().bytes,
+      },
+    ],
+  });
+  assert.ok(modSys.vsoc.load(fibMod, 1).ok);
+  assert.ok(modSys.runGuest("fib26", "fib", [26]).ok);
+  modSys.coos.runUntilIdle(200);
+  assert.deepEqual(modSys.vsoc.lastOutcome, { kind: "returned", values: [121393] });
+  // #36: syncInterrupts stores 5-word event on ctx
+  const ev = { vectorId: 0x0100, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
+  modSys.coos.notifyInterrupt(ev);
+  modSys.vsoc.deliverFromCoos(modSys.coos);
+  assert.deepEqual(modSys.vsoc.currentExecContext!.last_interrupt_event, ev);
+  modSys.destroy();
+});

@@ -593,10 +593,11 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
    * B-37: Compile hot candidates during COOS idle hook.
    */
   compileIdle(): number {
+    if (!this.cache || !this.mod) return 0;
     const before = this.stats.compilations;
     const analysis = this.analyzeHistory();
     if (analysis && analysis.count >= this.config.jitHotThreshold) {
-      this.cache?.enqueueHot(analysis.topPc, analysis.topBlockIndex);
+      this.cache.enqueueHot(analysis.topPc, analysis.topBlockIndex);
     }
     this.drainCompileQueue();
     return this.stats.compilations - before;
@@ -605,7 +606,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
     const cache = this.cache!;
     cache.markExecuted(block.headPc);
-    this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
+    if (this.compileMode === "idle") {
+      this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
+    }
     const card = block.headPc >>> this.config.jitCardShift;
     if (card < this.failedMask.size && this.failedMask.get(card)) return { kind: "continue" };
     const nextCount = Math.min(255, (this.hotCounts[card] ?? 0) + 1);

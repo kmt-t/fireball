@@ -158,7 +158,7 @@ test("SystemService loadService, self-restart, retry/restart/panic escalation, S
   assert.equal(coos.runAsTask(c.value, () => facade.lookup("fireball://hal/uart/0")).ok, true);
 });
 
-test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", () => {
+test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", async () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: 1 };
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
   const mem = new RuntimeMemory(cfg);
@@ -187,4 +187,30 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
     ok: false,
     error: "err_message_too_large",
   });
+
+  // #29: replied blocks are reclaimable (6 consecutive send/recv/reply succeed with maxShmBlocks=1)
+  const srv = coos.registerTask("srv", "hal_uart", () => "yield");
+  assert.ok(srv.ok);
+  const firstRecv = coos.runAsTask(srv.value, () => ipc.receiveMessage(1));
+  assert.ok(firstRecv.ok);
+  assert.equal(coos.runAsTask(srv.value, () => ipc.replyMessage(firstRecv.value, 0)), "success");
+  for (let i = 0; i < 6; i += 1) {
+    assert.ok(coos.runAsTask(a.value, () => ipc.sendMessage(1, [])).ok);
+    const recvMsg: ReturnType<IpcRouter["receiveMessage"]> = coos.runAsTask(srv.value, () => ipc.receiveMessage(1));
+    assert.ok(recvMsg.ok);
+    assert.equal(coos.runAsTask(srv.value, () => ipc.replyMessage(recvMsg.value, i)), "success");
+  }
+
+  // #19: loadServiceFromUri runs as COOS task and auto-recovers on thrown fault
+  const { loadServiceFromUri } = await import("../src/tier1_interface/service.ts");
+  let ticks = 0;
+  const uriSvc = loadServiceFromUri("fireball://core/auto/0", { retryMaxAttempts: 3 }, coos, "core_service", () => {
+    ticks += 1;
+    if (ticks === 1) throw new Error("transient");
+    return "done";
+  });
+  assert.ok(uriSvc.ok);
+  coos.runUntilIdle(10);
+  assert.equal(ticks, 2);
+  assert.equal(uriSvc.value.currentState, "running");
 });

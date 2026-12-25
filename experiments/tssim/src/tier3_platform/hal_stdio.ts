@@ -131,6 +131,13 @@ export class StdioHalResolver implements HalResolver {
   private interfaceCount = 0;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
+  private readonly channelHandles: (number | undefined)[] = new Array<number | undefined>(64).fill(undefined);
+  private readonly pendingPollWaits: {
+    readonly ipc: IpcRouter;
+    readonly msg: import("../tier1_interface/ipc.ts").IpcMessage;
+    readonly pollHandle: number;
+    readonly deadline: bigint;
+  }[] = [];
   private readonly dynamicMapped: (number | undefined)[] = new Array<number | undefined>(16).fill(undefined);
 
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
@@ -211,27 +218,70 @@ export class StdioHalResolver implements HalResolver {
     let registered = 0;
     for (let i = 0; i < this.deviceRegistry.length; i += 1) {
       const dev = this.deviceRegistry[i]!;
-      const st = ipc.registerService(dev.uri, dev.role, (baseChannel + i) as ChannelId);
-      if (st === "success") registered += 1;
+      const ch = (baseChannel + i) as ChannelId;
+      const st = ipc.registerService(dev.uri, dev.role, ch);
+      if (st === "success") {
+        this.channelHandles[ch] = dev.handle;
+        registered += 1;
+      }
     }
     return registered;
   }
 
-  private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, handle: number): void {
-    const cmd = msg.entries.find(HAL_KV_CMD + 0x100_0000) ?? msg.entries.find(HAL_KV_CMD) ?? -1;
-    const arg0 = msg.entries.find(HAL_KV_ARG0 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG0) ?? handle;
-    const arg1 = msg.entries.find(HAL_KV_ARG1 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG1) ?? 0;
-    const effective = cmd === HAL_CMD_CLOCK_SUBSCRIBE ? BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n) : null;
-    const res = effective !== null
-      ? this.wrapNum(this.clockSubscribe(effective))
-      : this.dispatchCommand(cmd, cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? handle : arg0);
-    if (res.ok) {
-      msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_LO, value: Number(res.value & 0xffff_ffffn) >>> 0 });
-      msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_HI, value: Number((res.value >> 32n) & 0xffff_ffffn) >>> 0 });
-      ipc.replyMessage(msg, 0);
-    } else {
-      ipc.replyMessage(msg, 28);
+  private replyHalValue(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, value: bigint): void {
+    msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_LO, value: Number(value & 0xffff_ffffn) >>> 0 });
+    msg.entries.push({ typeScope: 1, keyId: HAL_KV_RESULT_HI, value: Number((value >> 32n) & 0xffff_ffffn) >>> 0 });
+    ipc.replyMessage(msg, 0);
+  }
+
+  private flushPendingPollWaits(): void {
+    let earliest: bigint | null = null;
+    for (let i = this.pendingPollWaits.length - 1; i >= 0; i -= 1) {
+      const pw = this.pendingPollWaits[i]!;
+      const chk = this.pollCheck(pw.pollHandle);
+      if (!chk.ok) {
+        this.pendingPollWaits.splice(i, 1);
+        pw.ipc.replyMessage(pw.msg, 28);
+      } else if (chk.value) {
+        this.pendingPollWaits.splice(i, 1);
+        this.replyHalValue(pw.ipc, pw.msg, 1n);
+      } else if (earliest === null || pw.deadline < earliest) {
+        earliest = pw.deadline;
+      }
     }
+    if (earliest !== null) this.coosKernel?.waitUntil(earliest);
+  }
+
+  private executeStreamIpc(cmd: number, devHandle: number, bufHandle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
+    const idx = bufHandle - 1;
+    const buf = idx >= 0 && idx < this.buffers.length ? this.buffers[idx] : undefined;
+    if (!buf || offset < 0 || len < 0 || offset + len > buf.byteLength) return err("ignore");
+    const slice: HalBufferSlice = { handle: bufHandle, offset, len };
+    return this.dispatchStreamIo(cmd, devHandle, slice, buf.subarray(offset, offset + len));
+  }
+
+  private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, defaultHandle: number): void {
+    const devHandle = (msg.channel !== undefined ? this.channelHandles[msg.channel] : undefined) ?? defaultHandle;
+    const cmd = msg.entries.find(HAL_KV_CMD + 0x100_0000) ?? msg.entries.find(HAL_KV_CMD) ?? -1;
+    const arg0 = msg.entries.find(HAL_KV_ARG0 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG0) ?? devHandle;
+    const arg1 = msg.entries.find(HAL_KV_ARG1 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG1) ?? 0;
+    const arg2 = msg.entries.find(HAL_KV_ARG2 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG2) ?? 0;
+    if (cmd === HAL_CMD_POLL_WAIT) {
+      const slot = this.resolvePollableSlot(arg0);
+      if (slot === null) { ipc.replyMessage(msg, 28); return; }
+      const deadline = this.pollables[slot]!;
+      if (process.hrtime.bigint() >= deadline) { this.replyHalValue(ipc, msg, 1n); return; }
+      this.pendingPollWaits.push({ ipc, msg, pollHandle: arg0, deadline });
+      this.coosKernel?.waitUntil(deadline);
+      return;
+    }
+    const res = cmd === HAL_CMD_CLOCK_SUBSCRIBE
+      ? this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)))
+      : (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ)
+        ? this.executeStreamIpc(cmd, devHandle, arg0, arg1, arg2)
+        : this.dispatchCommand(cmd, cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? devHandle : arg0);
+    if (res.ok) this.replyHalValue(ipc, msg, res.value);
+    else ipc.replyMessage(msg, 28);
   }
 
   /**
@@ -248,9 +298,11 @@ export class StdioHalResolver implements HalResolver {
     const defaultHandle = role === "hal_timer" ? 3 : 1;
     const step = (): "yield" | "blocked" => {
       if (ipc) {
+        this.flushPendingPollWaits();
         const recv = ipc.receiveMessage();
-        if (!recv.ok) return "blocked";
+        if (!recv.ok) return this.pendingPollWaits.length > 0 ? "blocked" : "blocked";
         this.handleIpcCommand(ipc, recv.value, defaultHandle);
+        if (this.pendingPollWaits.length > 0) return "blocked";
         return ipc.receiveMessage().ok ? "yield" : "blocked";
       }
       const msg = coos.cspSelect<{ cmd: number; handle: number; buffer?: HalBufferSlice; payload?: Uint8Array }>([0]);

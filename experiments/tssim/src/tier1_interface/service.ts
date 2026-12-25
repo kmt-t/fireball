@@ -145,3 +145,32 @@ export function loadService(descriptor: ServiceLoadDescriptor): Result<SystemSer
   if (!started.ok) return started;
   return ok(svc);
 }
+
+/**
+ * #19: Load a SystemService by service URI and optionally bind it to a cooperative COOS task
+ * with automatic retry/restart/panic recovery on thrown errors (`system_service.md` §4-5).
+ */
+export function loadServiceFromUri(
+  uri: string,
+  policy: ServicePolicy = {},
+  coos?: import("../tier1_core/coos.ts").CoosKernel,
+  role: import("../tier1_core/types.ts").SecurityRole = "core_service",
+  step?: (svc: SystemService) => "yield" | "blocked" | "done",
+): Result<SystemService, ServiceError> {
+  const loaded = loadService({ name: uri, policy });
+  if (!loaded.ok) return loaded;
+  const svc = loaded.value;
+  if (coos && step) {
+    coos.registerTask(uri, role, () => {
+      try {
+        return step(svc);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        svc.handleRequest(0, () => err("faulted"));
+        const action = svc.applyRecovery("retry", msg);
+        return action === "panic" ? "done" : "yield";
+      }
+    }, undefined, uri);
+  }
+  return ok(svc);
+}

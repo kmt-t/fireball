@@ -22,7 +22,7 @@ export interface ExecutionControl {
   readonly currentExecContext: ExecutionContext | null;
   readonly currentMemory: VmmioSpace | null;
   stepInstruction(): ExecOutcome | null;
-  resume(maxSteps?: number, continueOnYield?: boolean): ExecOutcome;
+  resume(maxSteps?: number, continueOnYield?: boolean, yieldOnStepLimit?: boolean): ExecOutcome;
 }
 
 export interface DebuggerSink {
@@ -260,7 +260,7 @@ export class Debugger implements ExecutionPlugin {
       this.queueWrite(formatRspPacket("E01"));
       return;
     }
-    const outcome = this.runtime.resume(this.continueQuantum, false);
+    const outcome = this.runtime.resume(this.continueQuantum, false, true);
     if (outcome.kind === "yield") return;
     this.queueWrite(formatRspPacket(this.finishContinueOutcome(outcome)));
   }

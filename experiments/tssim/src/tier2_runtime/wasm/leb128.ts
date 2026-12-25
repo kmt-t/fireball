@@ -2,9 +2,12 @@
  * Zero-copy LEB128 and binary readers over ROM Uint8Array ({ROMParsing}).
  */
 export class WasmDecodeError extends Error {
-  constructor(message: string) {
+  readonly offset?: number;
+
+  constructor(message: string, offset?: number) {
     super(message);
     this.name = "WasmDecodeError";
+    this.offset = offset;
   }
 }
 

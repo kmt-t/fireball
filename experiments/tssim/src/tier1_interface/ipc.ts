@@ -33,6 +33,7 @@ export const IPC_RESPONSE_PENDING = 0xffffffff;
 
 export interface IpcMessage {
   readonly senderId: TaskId;
+  readonly channel?: ChannelId;
   responseCode: number;
   cancelled?: boolean;
   recoveryFailed?: boolean;
@@ -47,11 +48,14 @@ export class SharedBlockPool {
   private readonly backing: Uint8Array;
   private readonly blockBytes: number;
   private readonly freeSlots: number[];
+  private readonly liveBlocks: (SharedBlock | undefined)[];
+  private readonly canReclaim: (SharedBlock | undefined)[] = [];
 
   constructor(maxBlocks: number, blockBytes = 64) {
     this.blockBytes = blockBytes;
     this.backing = new Uint8Array(Math.max(0, maxBlocks) * blockBytes);
     this.freeSlots = [];
+    this.liveBlocks = new Array<SharedBlock | undefined>(Math.max(0, maxBlocks)).fill(undefined);
     for (let i = maxBlocks - 1; i >= 0; i -= 1) this.freeSlots.push(i);
   }
 
@@ -59,16 +63,34 @@ export class SharedBlockPool {
     return this.freeSlots.length;
   }
 
+  markReclaimable(block: SharedBlock): void {
+    const idx = this.liveBlocks.indexOf(block);
+    if (idx >= 0) this.canReclaim[idx] = block;
+  }
+
   acquire(ownerGuard?: () => boolean): SharedBlock | null {
-    const slot = this.freeSlots.pop();
+    let slot = this.freeSlots.pop();
+    if (slot === undefined) {
+      const idx = this.canReclaim.findIndex((b) => b !== undefined);
+      if (idx >= 0) {
+        const old = this.canReclaim[idx]!;
+        this.canReclaim[idx] = undefined;
+        old.release();
+        slot = this.freeSlots.pop();
+      }
+    }
     if (slot === undefined) return null;
     const off = slot * this.blockBytes;
     const view = this.backing.subarray(off, off + this.blockBytes);
     view.fill(0);
-    return new SharedBlock(view, ownerGuard, () => {
+    const blk = new SharedBlock(view, ownerGuard, () => {
+      this.canReclaim[slot!] = undefined;
+      this.liveBlocks[slot!] = undefined;
       view.fill(0);
-      this.freeSlots.push(slot);
+      this.freeSlots.push(slot!);
     });
+    this.liveBlocks[slot] = blk;
+    return blk;
   }
 }
 
@@ -109,6 +131,7 @@ export class SharedBlock {
 // original grant list independent of the mutable response entries.
 class RequestMessage implements IpcMessage {
   readonly senderId: TaskId;
+  readonly channel: ChannelId;
   responseCode = IPC_RESPONSE_PENDING;
   cancelled?: boolean;
   recoveryFailed?: boolean;
@@ -119,8 +142,9 @@ class RequestMessage implements IpcMessage {
   readonly #sender: () => boolean;
   #owner?: () => boolean;
 
-  constructor(senderId: TaskId, entries: readonly KvPair[], handles: number[], sender: () => boolean, block: SharedBlock) {
+  constructor(senderId: TaskId, channel: ChannelId, entries: readonly KvPair[], handles: number[], sender: () => boolean, block: SharedBlock) {
     this.senderId = senderId;
+    this.channel = channel;
     this.#sender = sender;
     this.block = block;
     this.#storage = new KvStorage(this.block.bytes);
@@ -166,6 +190,7 @@ interface ServiceRoute {
   readonly uri: string;
   readonly serviceRole: SecurityRole;
   readonly channels: readonly ChannelId[];
+  readonly dedicated?: boolean;
 }
 
 export type RbacPolicy = (senderRole: SecurityRole, targetRole: SecurityRole) => boolean;
@@ -255,7 +280,7 @@ export class IpcRouter {
     return channels;
   }
 
-  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
+  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, dedicated = false): IpcStatus {
     if (!isValidServiceUri(uri)) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
       return "err_not_found";
@@ -284,7 +309,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
-    const route = { uri, serviceRole, channels };
+    const route: ServiceRoute = { uri, serviceRole, channels, dedicated };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
     if (bucket) bucket.push(route);
@@ -367,7 +392,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, 1, this.config.maxShmBlocks);
       return err("err_message_too_large");
     }
-    const msg = new RequestMessage(caller.id, entries, shmHandles, this.taskPort.currentOwner(), block);
+    const msg = new RequestMessage(caller.id, channel, entries, shmHandles, this.taskPort.currentOwner(), block);
     this.taskPort.cspRequest(channel, msg, () => {
       msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
       return (senderAlive, receiver) => {
@@ -393,6 +418,7 @@ export class IpcRouter {
       const edge = this.edges[id];
       if (!edge || edge.route.serviceRole !== caller.role) continue;
       if (caller.serviceUri !== undefined && edge.route.uri !== caller.serviceUri) continue;
+      if (caller.serviceUri === undefined && channel === undefined && edge.route.dedicated) continue;
       if (this.rbac(edge.sender, caller.role)) channels.push(id);
     }
     if (!channels.length) {
@@ -467,8 +493,16 @@ export class IpcRouter {
     }
     message.responseCode = responseCode;
     message.returnToSender();
+    this.blockPool.markReclaimable(message.block);
     commit();
     return "success";
+  }
+
+  /** Release the static SharedBlock backing a completed IPC message back to the pool. */
+  releaseMessage(message: IpcMessage): void {
+    if (message instanceof RequestMessage) {
+      message.block.release();
+    }
   }
 }
 

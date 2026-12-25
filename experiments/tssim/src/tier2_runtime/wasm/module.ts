@@ -314,16 +314,16 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
   while (root.remaining > 0) {
     const headerStart = root.offset;
     const id = root.readU8();
-    if (id > 12) throw new WasmDecodeError(`Malformed section id: ${id}`);
+    if (id > 12) throw new WasmDecodeError(`Malformed section id: ${id}`, headerStart);
     if (id !== 0) {
       const order = id === 12 ? 9.5 : id;
-      if (order <= lastOrder) throw new WasmDecodeError(`Section ${id} out of order or duplicated`);
+      if (order <= lastOrder) throw new WasmDecodeError(`Section ${id} out of order or duplicated`, headerStart);
       lastOrder = order;
     }
     const len = root.readU32();
     const start = root.offset;
     const end = start + len;
-    if (end > bytes.byteLength) throw new WasmDecodeError(`Section ${id} overflows binary`);
+    if (end > bytes.byteLength) throw new WasmDecodeError(`Section ${id} overflows binary`, headerStart);
     counts.sections.push({ id, headerStart, start, end });
     const sec = new ByteCursor(bytes, start, end);
     if (id === 1) counts.typeCount = sec.readU32();
@@ -1372,7 +1372,8 @@ export function loadWasmModule(
     if (arena) arena.restore(watermark);
     const msg = e instanceof Error ? e.message : String(e);
     const offMatch = /(?:offset|at)\s+(\d+)/i.exec(msg);
-    const offset = offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0);
+    const errOffset = e instanceof WasmDecodeError && e.offset !== undefined ? e.offset : undefined;
+    const offset = errOffset ?? (offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0));
     return err({ code: "invalid_wasm_binary", message: msg, offset, recovery: "restart" });
   }
 }

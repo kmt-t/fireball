@@ -84,6 +84,13 @@ export class ExecutionContext {
   func_index = 0;
   caller_task_id: TaskId | undefined;
   interrupt_pending = false;
+  last_interrupt_event: {
+    readonly vectorId: number;
+    readonly sourceId: number;
+    readonly causeCode: number;
+    readonly payload0: number;
+    readonly payload1: number;
+  } | null = null;
 
   // Contiguous untagged 32-bit word buffers (no per-call JS arrays!)
   readonly operand_stack_base = 0;

@@ -1,5 +1,15 @@
 import { WASI } from "node:wasi";
 import type { PrintkRawByteSink } from "../tier1_core/printk.ts";
+import type { FuncType } from "../tier2_runtime/wasm/module.ts";
+import { VALTYPE_I32, VALTYPE_I64 } from "../tier2_runtime/wasm/opcodes.ts";
+
+const SIG_IOV: FuncType = { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
+const SIG_I32_I32: FuncType = { params: [VALTYPE_I32], results: [VALTYPE_I32] };
+const SIG_SEEK: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
+const SIG_I32X2_I32: FuncType = { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
+const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
+const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
+const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 import type { HalResolver } from "../tier2_runtime/hal.ts";
 import type { HostCallBridge, HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
@@ -360,4 +370,22 @@ export function registerWasiPreview1(
   for (const name of UNSUPPORTED_WASI_CALLS) {
     bridge.register(modName, name, (): HostCallResult => ({ kind: "ok", value: WASI_ERRNO_NOTSUP }));
   }
+  const sigs: readonly (readonly [string, FuncType])[] = [
+    ["fd_write", SIG_IOV],
+    ["fd_read", SIG_IOV],
+    ["fd_close", SIG_I32_I32],
+    ["fd_seek", SIG_SEEK],
+    ["fd_fdstat_get", SIG_I32X2_I32],
+    ["fd_fdstat_set_flags", SIG_I32X2_I32],
+    ["proc_exit", SIG_EXIT],
+    ["sched_yield", SIG_YIELD],
+    ["clock_time_get", SIG_CLOCK_TIME],
+    ["clock_res_get", SIG_I32X2_I32],
+    ["random_get", SIG_I32X2_I32],
+    ["environ_sizes_get", SIG_I32X2_I32],
+    ["environ_get", SIG_I32X2_I32],
+    ["args_sizes_get", SIG_I32X2_I32],
+    ["args_get", SIG_I32X2_I32],
+  ];
+  for (const [name, sig] of sigs) bridge.setSignature(modName, name, sig);
 }

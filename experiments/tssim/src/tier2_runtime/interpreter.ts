@@ -55,7 +55,7 @@ import {
   readRomF64Bits,
 } from "./wasm/annotation_codec.ts";
 import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type BasicBlock, type FuncType } from "./wasm/module.ts";
-import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
+import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OP_ATTR_TRAP, OPCODE_ATTR_TABLE, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
 import { evalRpnExpression, type RpnEvalHooks } from "./wasm/rpn_annotations.ts";
 
 export { ExecutionContext, type CallFrame, type ExecOutcome };
@@ -602,7 +602,7 @@ export class WasmInterpreter {
     return this.prepareCall(ctx, funcIdx, args, rawBits);
   }
 
-  run(ctx: ExecutionContext, maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
+  run(ctx: ExecutionContext, maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
     for (let i = 0; i < maxSteps && !ctx.isHalted; i += 1) {
@@ -612,7 +612,13 @@ export class WasmInterpreter {
         ctx.runtime_flags &= ~FLAG_YIELD;
       }
     }
-    if (!ctx.isHalted) return this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
+    if (!ctx.isHalted) {
+      if (yieldOnStepLimit) {
+        ctx.runtime_flags |= FLAG_YIELD;
+        return { kind: "yield", pc: ctx.ip };
+      }
+      return this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
+    }
     return this.haltedOutcome(ctx);
   }
 
@@ -621,10 +627,18 @@ export class WasmInterpreter {
     return this.runOneStep(ctx);
   }
 
-  syncInterrupts(hasPending: () => boolean, ctx?: ExecutionContext, onSync?: (ctx: ExecutionContext) => void): boolean {
+  syncInterrupts(
+    hasPending: () => boolean,
+    ctx?: ExecutionContext,
+    event?: { readonly vectorId: number; readonly sourceId: number; readonly causeCode: number; readonly payload0: number; readonly payload1: number },
+    onSync?: (ctx: ExecutionContext) => void,
+  ): boolean {
     const pending = hasPending();
     if (ctx) {
       ctx.interrupt_pending = pending;
+      if (event) {
+        ctx.last_interrupt_event = event;
+      }
       if (pending) onSync?.(ctx);
     }
     return pending;
@@ -634,8 +648,9 @@ export class WasmInterpreter {
     ctx: ExecutionContext,
     maxSteps = 1_000_000,
     continueOnYield = false,
+    yieldOnStepLimit = false,
   ): { readonly outcome: ExecOutcome; readonly recovery: RecoveryStrategy } {
-    const outcome = this.run(ctx, maxSteps, continueOnYield);
+    const outcome = this.run(ctx, maxSteps, continueOnYield, yieldOnStepLimit);
     return { outcome, recovery: outcome.kind === "trap" ? "restart" : "ignore" };
   }
 
@@ -656,6 +671,9 @@ export class WasmInterpreter {
     const body = ctx.currentFuncBody;
     if (ctx.ip >= body.endPc) return this.trap(ctx, TRAP_UNREACHABLE, `Instruction fetch OOB at pc ${ctx.ip}`);
     const opcode = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
+    if (((OPCODE_ATTR_TABLE[opcode] ?? 0) & OP_ATTR_TRAP) === 0) {
+      return this.handlers[opcode]!(this, ctx, opcode);
+    }
     try {
       return this.handlers[opcode]!(this, ctx, opcode);
     } catch (e) {
@@ -804,8 +822,11 @@ export class WasmInterpreter {
           this.closeFrames(ctx, outcome.code);
           return { kind: "exit", code: outcome.code };
         }
-        if (outcome.kind === "returned" && type.results.length > 0 && outcome.values.length > 0) {
-          ctx.pushTypedValue(type.results[0]!, outcome.values[0]!);
+        if (outcome.kind === "returned") {
+          const count = Math.min(type.results.length, outcome.values.length);
+          for (let r = 0; r < count; r += 1) {
+            ctx.pushTypedValue(type.results[r]!, outcome.values[r]!);
+          }
         }
         return null;
       }

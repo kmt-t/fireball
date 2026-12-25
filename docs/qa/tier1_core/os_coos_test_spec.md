@@ -72,6 +72,12 @@
 
 ## 3. テスト検証実績と網羅状況
 
+TEST-COOS の TS 照合範囲は次の通り。
+
+- 01〜05、07、09 は [コア試験](experiments/tssim/tests/tier1_core.test.ts) と [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) で両到着順、二重待機拒否、上限での復帰指示、FIFO 満杯を確認した。
+- 06 は切替指示まで、08 は通知時の状態保存まで、11 は [IPC 取引](experiments/tssim/tests/ipc_transaction.test.ts) の所有権まで、12 は選択待ち全解除と ID 再利用までを確認した。直接のコルーチン切替、IRQ 待機解除、実行中の終了拒否は TS で未検証。
+- 10 の保留イベント込みの idle 判定と 16 の世代保留による引渡し停止は TS で未検証。
+
 - 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-07` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 

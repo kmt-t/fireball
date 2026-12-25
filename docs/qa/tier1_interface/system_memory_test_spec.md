@@ -65,7 +65,20 @@
 | :--- | :--- | :--- | :--- |
 | FORMAL-MEM-01 | SHM 所有権移譲の単一所有と拒否時保全 | `transferShm_exclusive`, `transferShm_denied_preserves` | `sorry` なしで証明成立 |
 
+### 移譲中の所有者検査
+<!-- traceability: {GOTCHA-MEM-01} -->
+
+| GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| GOTCHA-MEM-01 | 内部値の流用拒否 | 送信側の権限剥奪後、移譲先の確定前 | 内部の非所有値で取得・解放・再移譲を試み、正当な受信者へ移譲する | 不正操作はすべて拒否され、受信者だけが取得できる | [所有権遷移](docs/components/tier1_interface/system_memory.md) |
+
 ## 3. テスト検証実績と網羅状況
+
+TEST-MEM の証拠を実行層ごとに区別する。
+
+- 08、10 は [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
+- 10c は [IPC 取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で受信者終了時の所有権回復と旧写像を照合。10d の通知列全体は TS で未検証。
+- 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。TS での専用試験、26〜32 のランタイムアリーナ・JIT 領域と C++ 境界の照合は今回の対象外。
 
 - 仕様書に定義した対象ケースは `TEST-MEM-01` 〜 `TEST-MEM-13`、`TEST-MEM-26` 〜 `TEST-MEM-32` である。
 - 概念モデル（[`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)）により `shared-block` 所有権移動と `PageMappingCallbacks` の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。

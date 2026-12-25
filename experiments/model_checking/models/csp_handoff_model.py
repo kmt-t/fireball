@@ -50,7 +50,7 @@ def build_model(*, guards: bool = True) -> Kripke:
         # 事前検証パス ➔ Revoke して in_flight へ
         ("s_preflight_check", "s_in_flight"),
         # channel_send 分岐1: 受信者が既に待機していれば即座にランデブー成立
-        ("s_in_flight", "s_mailbox"),
+        ("s_in_flight", "s_select"),
         ("s_mailbox", "s_receiver_holds"),
         ("s_mailbox", "s_other_channel"),
         ("s_other_channel", "s_mailbox"),
@@ -123,6 +123,20 @@ def build_model(*, guards: bool = True) -> Kripke:
         "s_orphaned": {"in_flight", "leaked"},  # 違反状態
         "s_preflight_leak": {"in_flight", "leaked", "preflight_leaked"},  # 違反状態
     }
+    # 2 本の待機登録をビット集合で表す。片方の成立と待機中の終了を分ける。
+    # 終了時はまだ配送先が確定していないため、送信側は次の受信者を待てる。
+    S.append("s_select")
+    L["s_select"] = {"in_flight", "select_wait"}
+    for winner in (1, 2, 0):
+        after = f"s_select_{winner}"
+        S.append(after)
+        remaining = 0b11 & ~(0b11 if guards else winner)
+        L[after] = {"in_flight", "registered" if remaining else "detached"}
+        if winner:
+            L[after].add("ready")
+        else:
+            L[after].add("terminated")
+        R.extend([("s_select", after), (after, "s_mailbox" if winner else "s_awaiting_peer")])
     return Kripke(S=S, S0=S0, R=R, L=L)
 
 
@@ -133,6 +147,7 @@ def properties():
     sender_replied_before_response = And(
         AtomicProposition("sender_owns"), AtomicProposition("response_pending")
     )
+
     def requires_next(name, trigger, required):
         violation = And(AtomicProposition(trigger), EX(Not(AtomicProposition(required))))
         return {
@@ -145,6 +160,7 @@ def properties():
         }
 
     return [
+        requires_next("select_detaches_all_edges", "select_wait", "detached"),
         requires_next("wrong_channel_keeps_mailbox", "wrong_channel", "queued"),
         requires_next("receiver_exit_restores_sender", "receiver_exit", "sender_owns"),
         requires_next("reused_id_cannot_inherit_grant", "reused_id", "released"),

@@ -70,6 +70,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | FORMAL-IPCR-05 | 別チャネルでの受信 | `wrong_channel_keeps_mailbox` | 次状態で配送待ちを保つ。別経路への Grant で反証 |
 | FORMAL-IPCR-06 | 受信者終了 | `receiver_exit_restores_sender` | 次状態で生存送信者が所有する。解放への遷移で反証 |
 | FORMAL-IPCR-07 | 送信者 ID 再利用 | `reused_id_cannot_inherit_grant` | 旧要求の領域を回収する。新タスクへの Grant で反証 |
+| FORMAL-IPCR-08 | 選択受信の登録解除 | `select_detaches_all_edges` | 2 本のどちらが成立しても待機中に終了しても次状態の旧登録は 0 件。敗退登録を残す変異で反証 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} {GOTCHA-IPC-01} {GOTCHA-IPC-02} -->
@@ -82,6 +83,15 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | {PreflightOwnershipPreserve} | Preflight Rejection による所有権保全 | RBAC 拒否エッジまたは未登録 URI 宛のメッセージ送信 | `send` を実行 | 権限・URI・サイズ検証がメッセージ Revoke（所有権剥奪）の前に先行して行われ、エラー時は所有権が `SENDER_OWNS` のまま1ミリも動かない。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{OwnershipTransfer}` |
 
 ## 3. テスト検証実績と網羅状況
+
+以下は TEST-IPCR の番号ごとの確認範囲。TS の [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) は引数なしの受信を通す。明示チャネル指定の試験だけでは 17・18 を満たさない。
+
+| 番号 | 証拠と残る条件 |
+| --- | --- |
+| 02〜06、15、20、21 | TS で URI 検索、全81セルの権限表、別ロールのチャネル流用拒否、同種サービスの分離、送信元 ID を確認。全 DENY 列はサービス登録前に拒否するため、登録済み DEBUGGER 宛ての検索拒否は未検証 |
+| 07、08、10〜12、14、17、18、22〜25 | 選択受信試験と [取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で両到着順、敗退エッジの即時再利用、二重送信拒否、所有者、8件と9件の境界、応答と再開を照合。無期限待機は形式モデルで扱う |
+| 01、09、16 | 概念モデルまたは設計とコードの照合対象。TS のハッシュ索引は ROM 上の URI 順配置の証拠にはならない |
+| 13、19、26、27 | TS の KV オブジェクトではビット配置、所有状態別の借用、バッチ構築の全条件、独立した wire 読書きを未検証 |
 
 - 仕様書に定義した対象ケースは `TEST-IPCR-01` 〜 `TEST-IPCR-27` である。
 - 概念モデル（[`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)）および形式モデル（[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py)）でランデブーと所有権遷移の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。

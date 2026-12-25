@@ -198,7 +198,12 @@ export class RuntimeMemory implements MemoryContract {
     return this.shmSlots[idx];
   }
 
+  private validTaskId(id: TaskId): boolean {
+    return Number.isInteger(id) && id > 0 && id <= this.config.maxTasks;
+  }
+
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError> {
+    if (!this.validTaskId(ownerTask)) return err("invalid_owner");
     const slotIdx = this.freeShmSlots.pop();
     if (slotIdx === undefined) {
       return err("out_of_memory");
@@ -236,8 +241,7 @@ export class RuntimeMemory implements MemoryContract {
       // A freed and reallocated numeric handle is not the original allocation.
       if (!slot.active || slot.ownerTask !== (receiver ?? 0)) return false;
       if (!senderAlive) {
-        const released = this.releaseShared(slot.ownerTask, handle);
-        assert.ok(released.ok);
+        this.freeShared(slot);
         return true;
       }
       if (receiver !== null) {
@@ -253,7 +257,7 @@ export class RuntimeMemory implements MemoryContract {
 
   revokeShared(ownerTask: TaskId, handle: number): Result<void, MemoryError> {
     const slot = this.getShmSlot(handle);
-    if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
+    if (!this.validTaskId(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
     this.onUnmapShared?.(handle);
@@ -263,7 +267,7 @@ export class RuntimeMemory implements MemoryContract {
 
   grantShared(newOwnerTask: TaskId, handle: number): Result<ShmHandle, MemoryError> {
     const slot = this.getShmSlot(handle);
-    if (!slot || !slot.active || slot.ownerTask !== 0) {
+    if (!this.validTaskId(newOwnerTask) || !slot?.active || slot.ownerTask !== 0) {
       return err("invalid_owner");
     }
     slot.ownerTask = newOwnerTask;
@@ -277,7 +281,7 @@ export class RuntimeMemory implements MemoryContract {
 
   claimShared(ownerTask: TaskId, handle: number): Result<ShmHandle, MemoryError> {
     const slot = this.getShmSlot(handle);
-    if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
+    if (!this.validTaskId(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
     return ok({
@@ -290,16 +294,21 @@ export class RuntimeMemory implements MemoryContract {
 
   releaseShared(ownerTask: TaskId, handle: number): Result<void, MemoryError> {
     const slot = this.getShmSlot(handle);
-    if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
+    if (!this.validTaskId(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
+    this.freeShared(slot);
+    return ok(undefined);
+  }
+
+  private freeShared(slot: ShmSlot): void {
+    const handle = slot.handle;
     this.onUnmapShared?.(handle);
     this.shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
     slot.active = false;
     slot.ownerTask = 0;
     this.shmSlots[handle - 1] = undefined;
     this.freeShmSlots.push(handle - 1);
-    return ok(undefined);
   }
 
   acquireRuntimeArena(runtime: RuntimeId): Result<RuntimeArenaHandle, MemoryError> {

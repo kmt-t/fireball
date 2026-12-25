@@ -62,26 +62,24 @@ export type IpcStatus =
 interface ServiceRoute {
   readonly uri: string;
   readonly serviceRole: SecurityRole;
-  readonly channel: ChannelId;
+  readonly channels: readonly ChannelId[];
 }
 
 export type RbacPolicy = (senderRole: SecurityRole, targetRole: SecurityRole) => boolean;
 
+const ROLES: readonly SecurityRole[] = [
+  "runtime", "core_service", "debugger", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer", "hal_i2c", "hal_spi",
+];
+
 export const DEFAULT_RBAC_POLICY: RbacPolicy = (sender, target) => {
-  if (sender === "core_service" || sender === "debugger") return true;
-  if (sender === "runtime") {
-    return (
-      target === "core_service" ||
-      target === "hal_uart" ||
-      target === "hal_stdout" ||
-      target === "hal_gpio" ||
-      target === "hal_timer" ||
-      target === "hal_i2c" ||
-      target === "hal_spi"
-    );
-  }
-  return sender === target;
+  if (sender === "runtime" || sender === "debugger") return target === "core_service" || target.startsWith("hal_");
+  return sender === "core_service" && target.startsWith("hal_");
 };
+
+interface Edge {
+  readonly sender: SecurityRole;
+  readonly route: ServiceRoute;
+}
 
 export class IpcRouter {
   private readonly config: SystemConfig;
@@ -90,7 +88,7 @@ export class IpcRouter {
   private readonly rbac: RbacPolicy;
   private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
   private routeCount = 0;
-  private readonly channelRoles: (SecurityRole | undefined)[];
+  private readonly edges: (Edge | undefined)[];
 
   constructor(
     config: SystemConfig,
@@ -103,7 +101,7 @@ export class IpcRouter {
     this.memory = memory;
     this.rbac = rbac;
     this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
-    this.channelRoles = new Array<SecurityRole | undefined>(config.maxChannels).fill(undefined);
+    this.edges = new Array<Edge | undefined>(config.maxChannels).fill(undefined);
   }
 
   private findRoute(uri: string): ServiceRoute | undefined {
@@ -115,34 +113,36 @@ export class IpcRouter {
     return undefined;
   }
 
-  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
-    if (channel < 0 || channel >= this.config.maxChannels) {
-      return "err_not_found";
+  private planChannels(channel: ChannelId, count: number): ChannelId[] {
+    // Preserve the supplied primary channel and reserve the remaining edges
+    // before exposing the URI. Registration never reallocates a live edge.
+    const channels = [channel];
+    for (let i = this.edges.length - 1; i >= 0 && channels.length < count; i--) {
+      if (i !== channel && !this.edges[i]) channels.push(i);
     }
+    return channels;
+  }
+
+  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
+    if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) return "err_not_found";
+    const existing = this.findRoute(uri);
+    if (existing) {
+      return existing.serviceRole === serviceRole && existing.channels[0] === channel ? "success" : "err_permission_denied";
+    }
+    if (this.edges[channel]) return "err_permission_denied";
+    const senders = ROLES.filter(role => this.rbac(role, serviceRole));
+    if (!senders.length) return "err_permission_denied";
+    const channels = this.planChannels(channel, senders.length);
+    if (this.routeCount >= this.config.maxRouterServices || channels.length !== senders.length) {
+      return "err_message_too_large";
+    }
+    const route = { uri, serviceRole, channels };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
-    if (bucket) {
-      for (let i = 0; i < bucket.length; i += 1) {
-        if (bucket[i]!.uri === uri) {
-          bucket[i] = { uri, serviceRole, channel };
-          this.channelRoles[channel] = serviceRole;
-          return "success";
-        }
-      }
-      if (this.routeCount >= this.config.maxRouterServices) return "err_message_too_large";
-      bucket.push({ uri, serviceRole, channel });
-      this.routeCount += 1;
-      this.channelRoles[channel] = serviceRole;
-      return "success";
-    }
-    if (this.routeCount >= this.config.maxRouterServices) {
-      return "err_message_too_large";
-    }
-    if (!this.routeIndex.insert(key, [{ uri, serviceRole, channel }])) {
-      return "err_message_too_large";
-    }
-    this.routeCount += 1;
-    this.channelRoles[channel] = serviceRole;
+    if (bucket) bucket.push(route);
+    else if (!this.routeIndex.insert(key, [route])) return "err_message_too_large";
+    channels.forEach((id, index) => { this.edges[id] = { sender: senders[index]!, route }; });
+    this.routeCount++;
     return "success";
   }
 
@@ -158,7 +158,8 @@ export class IpcRouter {
     if (!this.rbac(caller.role, route.serviceRole)) {
       return err("err_permission_denied");
     }
-    return ok(route.channel);
+    const channel = route.channels.find(id => this.edges[id]?.sender === caller.role);
+    return channel === undefined ? err("err_permission_denied") : ok(channel);
   }
 
   /**
@@ -179,11 +180,11 @@ export class IpcRouter {
     if (!caller) {
       return err("err_permission_denied");
     }
-    const targetRole = this.channelRoles[channel];
-    if (targetRole === undefined) {
+    const edge = this.edges[channel];
+    if (!edge) {
       return err("err_not_found");
     }
-    if (!this.rbac(caller.role, targetRole)) {
+    if (edge.sender !== caller.role || !this.rbac(caller.role, edge.route.serviceRole)) {
       return err("err_permission_denied");
     }
     if (entries.length > this.config.maxKvPairsPerMessage) {
@@ -205,22 +206,33 @@ export class IpcRouter {
     return ok(msg);
   }
 
-  receiveMessage(channel: ChannelId): Result<IpcMessage, IpcStatus> {
+  receiveMessage(channel?: ChannelId): Result<IpcMessage, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
-    if (!caller || this.channelRoles[channel] !== caller.role) {
-      return err("err_permission_denied");
+    if (!caller) return err("err_permission_denied");
+    const channels: ChannelId[] = [];
+    for (let id = 0; id < this.edges.length; id++) {
+      if (channel !== undefined && channel !== id) continue;
+      const edge = this.edges[id];
+      if (!edge || edge.route.serviceRole !== caller.role) continue;
+      if (caller.serviceUri !== undefined && edge.route.uri !== caller.serviceUri) continue;
+      if (this.rbac(edge.sender, caller.role)) channels.push(id);
     }
-    const delivered = this.taskPort.cspRecv<IpcMessage>(channel);
-    if (!delivered.payload) {
+    if (!channels.length) return err("err_permission_denied");
+    const delivered = this.taskPort.cspSelect<IpcMessage>(channels);
+    return this.grantRequest(caller.id, delivered.payload);
+  }
+
+  private grantRequest(receiver: TaskId, payload: IpcMessage | undefined): Result<IpcMessage, IpcStatus> {
+    if (!payload) {
       return err("err_not_found");
     }
-    const msg = delivered.payload;
+    const msg = payload;
     if (!(msg instanceof RequestMessage) || msg.loans.some(loan => !loan.isCurrent()) ||
         msg.handles.some(h => this.memory.readSharedOwner(h) !== 0)) {
       return err("err_invalid_ownership");
     }
     for (const handle of msg.handles) {
-      const granted = this.memory.grantShared(caller.id, handle);
+      const granted = this.memory.grantShared(receiver, handle);
       if (!granted.ok) return err("err_invalid_ownership");
     }
     return ok(msg);

@@ -52,6 +52,7 @@ export type SecurityRole =
 export type TaskState = "ready" | "running" | "blocked_send" | "blocked_recv" | "terminated";
 
 export interface CurrentTaskInfo {
+  readonly serviceUri?: string;
   readonly id: TaskId;
   readonly role: SecurityRole;
 }

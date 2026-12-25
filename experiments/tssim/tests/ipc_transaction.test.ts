@@ -5,7 +5,7 @@ import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ip
 import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 for (const receiverFirst of [false, true]) {
-  test(`TEST-IPCR-25: scheduler cannot resume pending sender, receiverFirst=${receiverFirst}`, () => {
+  test(`TEST-IPCR-23/25: scheduler cannot resume pending sender, receiverFirst=${receiverFirst}`, () => {
     const { coos, ipc } = createSystem();
     ipc.registerService("hal://uart/0", "hal_uart", 3);
     const log: string[] = [];
@@ -13,10 +13,11 @@ for (const receiverFirst of [false, true]) {
     let received: IpcMessage | undefined;
     function client() {
       if (sent) {
+        assert.deepEqual(sent.entries, [{ typeScope: 1, keyId: 2, value: 3 }]);
         log.push("resume " + sent.responseCode);
         return "done" as const;
       }
-      const result = ipc.sendMessage(3, []);
+      const result = ipc.sendMessage(3, [{ typeScope: 1, keyId: 2, value: 3 }]);
       assert.ok(result.ok);
       sent = result.value;
       log.push("send");
@@ -28,7 +29,7 @@ for (const receiverFirst of [false, true]) {
         log.push("reply");
         return "done" as const;
       }
-      const result = ipc.receiveMessage(3);
+      const result = ipc.receiveMessage();
       if (result.ok) {
         received = result.value;
         assert.equal(received, sent);

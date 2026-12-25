@@ -63,7 +63,7 @@ interface router {
     /// 要求の受信だけでは再開しない。取消し後の返信を、同じ ID を再取得したタスクへ渡さない。
     route-message: func(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>;
 
-    /// 自タスクのロール宛てに許可された全エッジからメッセージを受信する
+    /// 自タスクが担当するサービスの許可エッジを同時に待ち受け、先着した要求を一つ受信する
     receive-message: func() -> result<ipc-message, ipc-status>;
 
     /// 応答コードを設定した同一メッセージを送信元へ返す。entries の変更はそのまま応答データになる。

@@ -27,6 +27,7 @@ export interface CurrentTaskPort {
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
   cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void;
   replyCommit(senderId: TaskId, payload: unknown): (() => void) | null;
+  cspSelect<T>(channels: readonly ChannelId[]): { readonly action: ChannelAction; readonly payload: T | undefined };
   cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined };
 }
 
@@ -40,6 +41,8 @@ export interface TaskEntry {
 }
 
 interface Tcb {
+  readonly serviceUri?: string;
+  receiveGroup?: readonly ChannelId[];
   readonly id: TaskId;
   readonly name: string;
   readonly role: SecurityRole;
@@ -62,6 +65,7 @@ interface Request {
 }
 
 interface ChannelSlot {
+  arrival: number;
   request?: Request;
   waiter: TaskId | null;
   direction: WaitDirection;
@@ -84,6 +88,7 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly interruptQueue: RingBuffer<InterruptEvent>;
   private readonly idleHooks: (() => void)[] = [];
   private currentTaskId: TaskId | null = null;
+  private arrival = 0;
   private consecutiveHandoffs = 0;
 
   constructor(config: SystemConfig, printk: PrintkSink) {
@@ -97,6 +102,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.freeIds.push(id);
     }
     this.channels = Array.from({ length: config.maxChannels }, () => ({
+      arrival: 0,
       waiter: null,
       direction: "none" as const,
       payload: undefined,
@@ -108,6 +114,7 @@ export class CoosKernel implements CurrentTaskPort {
     role: SecurityRole,
     stepFn: () => TaskStepOutcome,
     explicitId?: TaskId,
+    serviceUri?: string,
   ): Result<TaskId, SchedulerError> {
     if (this.taskCount >= this.config.maxTasks) {
       return err("task_capacity_exceeded");
@@ -138,6 +145,7 @@ export class CoosKernel implements CurrentTaskPort {
       name,
       role,
       stepFn,
+      serviceUri,
       state: "ready",
       waitingChannel: null,
       mailbox: undefined,
@@ -166,6 +174,7 @@ export class CoosKernel implements CurrentTaskPort {
       const req = slot.request;
       if (req && (req.sender === tcb || req.receiver === tcb)) this.cancelRequest(slot, req, tcb);
     }
+    this.detachReceivers(tcb);
     if (tcb.waitingChannel !== null) {
       const slot = this.channels[tcb.waitingChannel];
       if (slot && slot.waiter === id) {
@@ -200,7 +209,7 @@ export class CoosKernel implements CurrentTaskPort {
       return null;
     }
     const tcb = this.tasks[this.currentTaskId];
-    return tcb ? { id: tcb.id, role: tcb.role } : null;
+    return tcb ? { id: tcb.id, role: tcb.role, serviceUri: tcb.serviceUri } : null;
   }
 
   /**
@@ -288,9 +297,7 @@ export class CoosKernel implements CurrentTaskPort {
     if (slot.direction === "recv" && slot.waiter !== null) {
       const receiver = this.tasks[slot.waiter];
       assert.ok(receiver !== undefined, "Waiting receiver missing");
-      slot.waiter = null;
-      slot.direction = "none";
-      slot.payload = undefined;
+      this.detachReceivers(receiver);
 
       if (slot.request) slot.request.receiver = receiver;
       receiver.cancelMailbox = cancel;
@@ -308,6 +315,7 @@ export class CoosKernel implements CurrentTaskPort {
     }
 
     assert.ok(slot.direction === "none", `Channel ${channel} already has a waiting sender`);
+    slot.arrival = ++this.arrival;
     slot.waiter = senderId;
     slot.direction = "send";
     slot.cancel = cancel;
@@ -317,17 +325,29 @@ export class CoosKernel implements CurrentTaskPort {
     return "block";
   }
 
-  cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined } {
-    const recvId = this.currentTaskId;
-    assert.ok(recvId !== null, "cspRecv requires an active task");
-    const receiver = this.tasks[recvId];
-    assert.ok(receiver !== undefined, "Active receiver missing from task table");
-    const slot = this.channels[channel];
-    assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
+  private detachReceivers(receiver: Tcb): void {
+    if (!receiver.receiveGroup) return;
+    for (const channel of receiver.receiveGroup) {
+      const slot = this.channels[channel]!;
+      assert.ok(slot.direction === "recv" && slot.waiter === receiver.id);
+      slot.waiter = null;
+      slot.direction = "none";
+    }
+    receiver.receiveGroup = undefined;
+    receiver.waitingChannel = null;
+  }
 
+  cspRecv<T>(channel: ChannelId) {
+    return this.cspSelect<T>([channel]);
+  }
+
+  cspSelect<T>(channels: readonly ChannelId[]): { readonly action: ChannelAction; readonly payload: T | undefined } {
+    const receiver = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(receiver && receiver.waitingChannel === null, "select requires an active task");
     if (receiver.mailboxChannel !== null) {
-      if (receiver.mailboxChannel !== channel) return { action: "direct_switch", payload: undefined };
-      if (slot.request) slot.request.delivered = true;
+      if (!channels.includes(receiver.mailboxChannel)) return { action: "direct_switch", payload: undefined };
+      const request = this.channels[receiver.mailboxChannel]!.request;
+      if (request) request.delivered = true;
       const delivered = receiver.mailbox as T;
       receiver.cancelMailbox = undefined;
       receiver.mailbox = undefined;
@@ -335,38 +355,55 @@ export class CoosKernel implements CurrentTaskPort {
       return { action: "direct_switch", payload: delivered };
     }
 
-    if (slot.direction === "send" && slot.waiter !== null) {
-      const sender = this.tasks[slot.waiter];
-      assert.ok(sender !== undefined, "Waiting sender missing");
-      const delivered = slot.payload as T;
-      slot.cancel = undefined;
-      slot.waiter = null;
-      slot.direction = "none";
-      slot.payload = undefined;
-
-      if (slot.request) {
-        slot.request.receiver = receiver;
-        slot.request.delivered = true;
-      } else {
-        this.wake(sender);
+    // Check the entire group before publishing a single waiter.
+    const available: ChannelId[] = [];
+    let first: ChannelSlot | undefined;
+    for (const channel of channels) {
+      const slot = this.channels[channel];
+      assert.ok(slot && !available.includes(channel), "Invalid select channel");
+      if (slot.direction === "send") {
+        if (!first || slot.arrival < first.arrival) first = slot;
+      } else if (!slot.request) {
+        assert.equal(slot.direction, "none", "Channel already has a waiting receiver");
+        available.push(channel);
       }
+    }
+    if (first) return this.acceptSender<T>(receiver, first);
+    if (!available.length) return { action: "direct_switch", payload: undefined };
+    receiver.receiveGroup = available;
+    receiver.waitingChannel = available[0]!;
+    receiver.state = "blocked_recv";
+    for (const channel of available) {
+      const slot = this.channels[channel]!;
+      slot.waiter = receiver.id;
+      slot.direction = "recv";
+    }
+    return { action: "block", payload: undefined };
+  }
 
-      this.consecutiveHandoffs += 1;
-      if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
-        this.consecutiveHandoffs = 0;
-        return { action: "yield_to_scheduler", payload: delivered };
-      }
-      return { action: "direct_switch", payload: delivered };
+  private acceptSender<T>(receiver: Tcb, slot: ChannelSlot): { readonly action: ChannelAction; readonly payload: T } {
+    assert.ok(slot.waiter !== null);
+    const sender = this.tasks[slot.waiter];
+    assert.ok(sender !== undefined, "Waiting sender missing");
+    const delivered = slot.payload as T;
+    slot.cancel = undefined;
+    slot.waiter = null;
+    slot.direction = "none";
+    slot.payload = undefined;
+
+    if (slot.request) {
+      slot.request.receiver = receiver;
+      slot.request.delivered = true;
+    } else {
+      this.wake(sender);
     }
 
-    if (slot.request) return { action: "direct_switch", payload: undefined };
-    assert.ok(slot.direction === "none", `Channel ${channel} already has a waiting receiver`);
-    slot.waiter = recvId;
-    slot.direction = "recv";
-    slot.payload = undefined;
-    receiver.state = "blocked_recv";
-    receiver.waitingChannel = channel;
-    return { action: "block", payload: undefined };
+    this.consecutiveHandoffs += 1;
+    if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
+      this.consecutiveHandoffs = 0;
+      return { action: "yield_to_scheduler", payload: delivered };
+    }
+    return { action: "direct_switch", payload: delivered };
   }
 
   /**

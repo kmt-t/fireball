@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
+import { createSystem } from "../src/composition/create_system.ts";
+import type { SecurityRole } from "../src/tier1_core/types.ts";
+
+const denied = { ok: false, error: "err_permission_denied" };
+const uri = "sys://core";
+
+function fixture() {
+  const { coos, ipc, memory } = createSystem();
+  function task(role: SecurityRole, serviceUri?: string) {
+    const t = coos.registerTask(role, role, () => "yield", undefined, serviceUri);
+    assert.ok(t.ok);
+    return t.value;
+  }
+  const runtime = task("runtime"), debuggerId = task("debugger"), server = task("core_service");
+  assert.equal(ipc.registerService(uri, "core_service", 3), "success");
+  const lookup = (id: number, name = uri) => {
+    const result = coos.runAsTask(id, () => ipc.lookupService(name));
+    assert.ok(result.ok);
+    return result.value;
+  };
+  const receive = (id = server) => coos.runAsTask(id, () => ipc.receiveMessage());
+  return { coos, ipc, memory, task, runtime, debuggerId, server, lookup, receive };
+}
+
+test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge is reusable", () => {
+  const { coos, ipc, memory, task, runtime, debuggerId, server, lookup, receive } = fixture();
+  const a = lookup(runtime), b = lookup(debuggerId);
+  assert.notEqual(a, b);
+  const state = () => [coos.getChannelState(a), coos.getChannelState(b)];
+  assert.equal(receive().ok, false);
+  assert.deepEqual(state(), ["recv", "recv"]);
+  const block = memory.allocateShared(debuggerId, 64);
+  assert.ok(block.ok);
+  const handle = block.value.handle;
+  const send = coos.runAsTask(debuggerId, () => ipc.sendMessage(b, [
+    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+  ]));
+  assert.ok(send.ok);
+  assert.deepEqual(state(), ["none", "none"]);
+  assert.equal(memory.readSharedOwner(handle), 0);
+  const other = task("core_service");
+  assert.equal(receive(other).ok, false);
+  assert.deepEqual(state(), ["recv", "none"]);
+  const next = coos.runAsTask(runtime, () => ipc.sendMessage(a, []));
+  assert.ok(next.ok);
+  assert.equal(memory.claimShared(server, handle).ok, false);
+  for (const [id, expected] of [[other, next.value], [server, send.value]] as const) {
+    const got = receive(id);
+    assert.ok(got.ok);
+    assert.equal(got.value, expected);
+    if (id === server) assert.ok(memory.claimShared(server, handle).ok);
+    assert.equal(coos.runAsTask(id, () => ipc.replyMessage(got.value, 7)), "success");
+  }
+  assert.equal(memory.readSharedOwner(handle), debuggerId);
+  assert.equal(memory.claimShared(server, handle).ok, false);
+});
+
+test("TEST-IPCR-17: already waiting senders retain arrival order across edges", () => {
+  const { coos, ipc, runtime, debuggerId, server, lookup, receive } = fixture();
+  for (const id of [debuggerId, runtime]) {
+    const channel = lookup(id);
+    assert.ok(coos.runAsTask(id, () => ipc.sendMessage(channel, [])).ok);
+  }
+  for (const id of [debuggerId, runtime]) {
+    const got = receive();
+    assert.ok(got.ok);
+    assert.equal(got.value.senderId, id);
+    assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 0)), "success");
+  }
+});
+
+test("TEST-COOS-12: killing a blocked selector clears every edge before ID reuse", () => {
+  const { coos, ipc, runtime, debuggerId, server, lookup, receive } = fixture();
+  const a = lookup(runtime), b = lookup(debuggerId);
+  receive();
+  assert.equal(coos.getTaskState(server), "blocked_recv");
+  assert.ok(coos.terminateTask(server).ok);
+  assert.ok(coos.registerTask("replacement", "core_service", () => "yield", server).ok);
+  for (const ch of [a, b]) assert.equal(coos.getChannelState(ch), "none");
+  assert.ok(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])).ok);
+  assert.equal(coos.getChannelState(a), "send");
+});
+
+test("TEST-IPCR-05/06/15: reject cross-edge sends before revoke, HAL rows and denied columns", () => {
+  const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive, task } = fixture();
+  const a = lookup(runtime);
+  const block = memory.allocateShared(debuggerId, 8);
+  assert.ok(block.ok);
+  const handle = block.value.handle;
+  assert.deepEqual(coos.runAsTask(debuggerId, () => ipc.sendMessage(a, [
+    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+  ])), denied);
+  assert.equal(memory.readSharedOwner(handle), debuggerId);
+  assert.equal(coos.getChannelState(a), "none");
+  for (const id of [runtime, debuggerId]) {
+    assert.deepEqual(receive(id), denied);
+    assert.equal(coos.getTaskState(id), "ready");
+  }
+  assert.deepEqual(coos.runAsTask(server, () => ipc.lookupService(uri)), denied);
+  assert.deepEqual(coos.runAsTask(runtime, () => ipc.lookupService("missing")), { ok: false, error: "err_not_found" });
+  for (const [i, role] of (["hal_uart","hal_stdout","hal_gpio","hal_timer","hal_i2c","hal_spi"] as const).entries()) {
+    assert.equal(ipc.registerService(role, role, 5 + i), "success");
+    const id = task(role);
+    assert.deepEqual(coos.runAsTask(id, () => ipc.lookupService(role)), denied);
+    assert.deepEqual(coos.runAsTask(id, () => ipc.sendMessage(5 + i, [])), denied);
+  }
+});
+
+test("TEST-IPCR-20: task-bound URI isolates instances of the same role", () => {
+  const { task, coos, ipc, runtime, receive, lookup } = fixture();
+  const u0 = "hal://uart/0", u1 = "hal://uart/1";
+  const first = task("hal_uart", u0), second = task("hal_uart", u1);
+  assert.equal(ipc.registerService(u0, "hal_uart", 4), "success");
+  assert.equal(ipc.registerService(u1, "hal_uart", 5), "success");
+  const a = lookup(runtime, u0), b = lookup(runtime, u1);
+  assert.notEqual(a, b);
+  assert.deepEqual(coos.runAsTask(first, () => ipc.receiveMessage(b)), denied);
+  assert.equal(receive(first).ok, false);
+  assert.equal(coos.getChannelState(b), "none");
+  assert.ok(coos.runAsTask(runtime, () => ipc.sendMessage(b, [])).ok);
+  assert.ok(receive(second).ok);
+  assert.equal(coos.getChannelState(a), "recv");
+});
+
+test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve the live request", () => {
+  const { task, coos, ipc, runtime, server, receive, lookup, memory } = fixture();
+  const edge = lookup(runtime);
+  const peer = task("runtime");
+  const kv = Array.from({ length: 9 }, (_, keyId) => ({ keyId, typeScope: 1, value: keyId }));
+  assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(edge, kv)),
+    { ok: false, error: "err_message_too_large" });
+  const sent = coos.runAsTask(runtime, () => ipc.sendMessage(edge, kv.slice(0, 7)));
+  assert.ok(sent.ok);
+  const block = memory.allocateShared(peer, 8);
+  assert.ok(block.ok);
+  const handle = block.value.handle;
+  assert.throws(() => coos.runAsTask(peer, () => ipc.sendMessage(edge, [
+    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+  ])), /Outstanding request/);
+  assert.equal(memory.readSharedOwner(handle), peer);
+  const got = receive();
+  assert.ok(got.ok);
+  assert.equal(got.value, sent.value);
+  assert.throws(() => coos.runAsTask(peer, () => ipc.sendMessage(edge, [])), /Outstanding request/);
+  assert.equal(got.value.responseCode, 0xffffffff);
+  assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 0xffffffff)), "err_invalid_response");
+  assert.equal(coos.getTaskState(runtime), "blocked_send");
+  got.value.entries.push(kv[7]!);
+  assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 1)), "success");
+  assert.equal(sent.value.responseCode, 1);
+  assert.deepEqual(sent.value.entries, kv.slice(0, 8));
+  assert.ok(coos.runAsTask(peer, () => ipc.sendMessage(edge, [])).ok);
+});
+
+test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by the former owner", () => {
+  const { memory, runtime, server } = fixture();
+  const invalid = { ok: false, error: "invalid_owner" };
+  assert.deepEqual(memory.claimShared(runtime, 0), invalid);
+  const block = memory.allocateShared(runtime, 32);
+  assert.ok(block.ok);
+  const h = block.value.handle;
+  assert.ok(memory.revokeShared(runtime, h).ok);
+  for (const id of [0, runtime, server]) assert.deepEqual(memory.claimShared(id, h), invalid);
+  assert.deepEqual(memory.grantShared(0, h), invalid);
+  assert.deepEqual(memory.releaseShared(0, h), invalid);
+  assert.deepEqual(memory.revokeShared(0, h), invalid);
+  assert.deepEqual(memory.allocateShared(0, 32), invalid);
+  assert.ok(memory.grantShared(server, h).ok);
+  assert.deepEqual(memory.claimShared(runtime, h), invalid);
+  assert.ok(memory.claimShared(server, h).ok);
+  assert.ok(memory.releaseShared(server, h).ok);
+  assert.deepEqual(memory.claimShared(server, h), invalid);
+});
+
+test("TEST-COOS-05: conflicting select leaves no partial registration", () => {
+  const { coos, server, task } = fixture();
+  const other = task("core_service");
+  coos.runAsTask(server, () => coos.cspRecv(2));
+  assert.throws(() => coos.runAsTask(other, () => coos.cspSelect([1, 2])), /waiting receiver/);
+  assert.equal(coos.getChannelState(1), "none");
+  assert.equal(coos.getChannelState(2), "recv");
+  assert.equal(coos.getTaskState(other), "ready");
+});
+
+test("insufficient channel capacity publishes neither the URI nor a partial edge", () => {
+  const { coos, ipc } = createSystem({ config: { maxChannels: 2 } });
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(client.ok);
+  assert.equal(ipc.registerService("uart", "hal_uart", 0), "err_message_too_large");
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService("uart")), { ok: false, error: "err_not_found" });
+  assert.equal(ipc.registerService(uri, "core_service", 0), "success");
+});
+
+test("TEST-IPCR-04/05/06: all 81 default policy cells match the design matrix", () => {
+  const roles = ["runtime", "core_service", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer",
+    "hal_i2c", "hal_spi", "debugger"] as const;
+  const rows = ["011111110", "001111110", "000000000", "000000000", "000000000", "000000000",
+    "000000000", "000000000", "011111110"];
+  for (const [i, from] of roles.entries()) {
+    for (const [j, to] of roles.entries()) {
+      assert.equal(DEFAULT_RBAC_POLICY(from, to), rows[i]![j] === "1", from + " -> " + to);
+    }
+  }
+});
+
+test("TEST-COOS-01/02/05: a second sender cannot overwrite a suspended sender", () => {
+  const { coos, runtime, debuggerId, server } = fixture();
+  assert.equal(coos.runAsTask(runtime, () => coos.cspSend(1, 42)), "block");
+  assert.equal(coos.getTaskState(runtime), "blocked_send");
+  assert.throws(() => coos.runAsTask(debuggerId, () => coos.cspSend(1, 0)), /waiting sender/);
+  assert.deepEqual(coos.runAsTask(server, () => coos.cspRecv(1)), { action: "direct_switch", payload: 42 });
+  assert.equal(coos.getTaskState(runtime), "ready");
+  assert.equal(coos.getChannelState(1), "none");
+});

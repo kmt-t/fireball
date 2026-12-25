@@ -165,7 +165,7 @@ JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定�
 ローダはロード時に各関数の命令ストリームを検証し、実行用メタデータ（制御対応表、基本ブロック範囲、注釈プール、`drop`/`select` 幅）を確定する。ここで $B$ はローカル宣言の直後から関数末尾の `end` までの命令バイト数である。
 
 - **入力・構文検証**: 命令と即値を復号し、対応する命令形式と最大制御ネスト深さ（`FB_CONF_MAX_NESTING_DEPTH` 以下）を検証する。
-- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` / `Module_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。WASM Core 1.0 仕様上ありえない範囲外の `local` / `global` / `call` / `call_indirect` 索引および不変グローバルへの `global.set` は事前検証の責務とし、オンデバイスローダおよび実行ホットパスでは再検査しない（事前検証を満たさない入力は保証外）。
+- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` / `Module_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。事前検証とオンデバイス検証の責務分担は §4.3 を正本とする。
 - **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で65,535件以下の基本ブロック境界を確定する。
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 
@@ -242,6 +242,14 @@ flowchart TD
 | V4 | セクション順 | Customセクション以外はID昇順 | reject |
 | V5 | インポート/エクスポート型整合 | 型インデックスがTypeセクション範囲内 | reject |
 | V6 | 初期リニアメモリページ数 | 初期ページ数が`FB_CONF_MAX_WASM_PAGES`以下であること（ターゲット物理容量・配置は[`system_config.md`](docs/components/tier1_core/system_config.md)で定める） | reject |
+
+**事前検証へ委譲する項目（オンデバイスでは検査しない・保証外）**:
+
+- 完全な静的型推論（`Module_ok` / `Func_ok`）
+- 範囲外の `local` / `global` / `call` / `call_indirect` 索引
+- 不変グローバルへの `global.set`
+
+上記を満たさない未検証入力に対する動作は保証しない。オンデバイスローダおよび実行ホットパスではこれらを再検査しない。
 
 ### 4.4 状態遷移図
 <!-- traceability: {META_AccessDictionary} {META_ConfigurableSystem} -->
@@ -411,7 +419,7 @@ sequenceDiagram
 
 ### 7.4 既知の制限・対象外
 <!-- traceability: {JIT_RuntimeAPI} -->
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。事前検証へ委譲する入力検証項目（範囲外の索引・不変グローバル書込み等）は §4.3 を参照。
 
 JIT候補スコアとopcode loweringは `jit_runtime` と `jit_compiler` が定める。候補スコアはcompile優先度の便益評価である。Loaderが受理したopcodeは直接stencilまたはJIT Runtime API経路で処理する。スコア値は対象CPUの実測で校正する。
 

@@ -543,7 +543,7 @@ URI や送信元ロールの引数指定を必要としない。
 
 ### 5.2 URI/IPCインターフェース
 
-- **URI形式**: `fireball://<subsystem_id>/<stream>/<instance_id>`
+- **URI形式**: 命名規約として `fireball://<subsystem_id>/<stream>/<instance_id>` を推奨する（名前解決自体は任意の文字列の完全一致比較であり、フォーマット検査を必須としない）。
 - **メッセージ形式**: `fireball::flat_map_view` を用いた、`FB_CONF_ROUTER_MAX_KV_PAIRS` 要素の型安全なKey-Value構造。定数や識別キーの型安全なパッキングをサポートし、動的なアロケーションを行うことなく動作する。
 
 ### 5.3 サービスファサード

@@ -402,7 +402,10 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     cleanups.push(() => coos.shutdown());
     const memory = new RuntimeMemory(config);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
-    coos.onTaskTerminated = (id) => memory.reclaimTaskResources(id);
+    coos.onTaskTerminated = (id) => {
+      memory.reclaimTaskResources(id);
+      ipc.reclaimTaskBlocks(id);
+    };
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,

@@ -72,6 +72,16 @@ export class SharedBlockPool {
     if (idx >= 0) this.canReclaim[idx] = block;
   }
 
+  releaseBySender(senderId: TaskId): void {
+    for (let i = 0; i < this.canReclaim.length; i += 1) {
+      const blk = this.canReclaim[i];
+      if (blk !== undefined && this.slotSenders[i] === senderId) {
+        this.canReclaim[i] = undefined;
+        blk.release();
+      }
+    }
+  }
+
   acquire(ownerGuard?: () => boolean, senderId?: TaskId): SharedBlock | null {
     let slot = this.freeSlots.pop();
     if (slot === undefined && senderId !== undefined) {
@@ -226,12 +236,6 @@ function roleCode(role: SecurityRole | undefined): number {
   return role === undefined ? 0xffffffff : ROLES.indexOf(role) >>> 0;
 }
 
-const SERVICE_URI_RE = /^fireball:\/\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)+\/(?:0|[1-9][0-9]*)$/;
-
-export function isValidServiceUri(uri: string): boolean {
-  return SERVICE_URI_RE.test(uri);
-}
-
 export class IpcRouter {
   private readonly config: SystemConfig;
   private readonly taskPort: CurrentTaskPort;
@@ -288,10 +292,6 @@ export class IpcRouter {
   }
 
   registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, dedicated = false): IpcStatus {
-    if (!isValidServiceUri(uri)) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
-      return "err_not_found";
-    }
     if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return "err_not_found";
@@ -510,6 +510,11 @@ export class IpcRouter {
     if (message instanceof RequestMessage) {
       message.block.release();
     }
+  }
+
+  /** Reclaim replied SharedBlocks still owned by a terminated sender task. */
+  reclaimTaskBlocks(taskId: TaskId): void {
+    this.blockPool.releaseBySender(taskId);
   }
 }
 

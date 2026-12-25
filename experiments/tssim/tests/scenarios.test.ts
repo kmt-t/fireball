@@ -387,6 +387,19 @@ test("StdioHalResolver validates fixed buffers, maps DYNAMIC FC=13, tags pollabl
   assert.equal(hal.streamWrite(1, slice, new Uint8Array(999)).ok, false);
   assert.deepEqual(hal.streamWrite(1, slice, new TextEncoder().encode("ok")), { ok: true, value: 2 });
   assert.equal(hal.getStdoutText(), "ok");
+  // #9: mid-buffer offset READ/WRITE preserves leading bytes 0..3
+  assert.deepEqual(mem.storeU32(0xd000_2000, 0x55aa_1234, 1), { ok: true, value: undefined });
+  const midSlice = { handle: slice.handle, offset: slice.offset + 4, len: 4 };
+  assert.deepEqual(hal.streamWrite(1, midSlice, new Uint8Array([0x41, 0x42])), { ok: true, value: 2 });
+  assert.deepEqual(mem.loadU32(0xd000_2000, 1), { ok: true, value: 0x55aa_1234 });
+  assert.deepEqual(mem.loadU32(0xd000_2004, 1), { ok: true, value: 0x0000_4241 });
+  hal.setStdin(new Uint8Array([0x58, 0x59]), true);
+  const readBuf = new Uint8Array(2);
+  assert.deepEqual(hal.streamRead(2, midSlice, readBuf), { ok: true, value: 2 });
+  assert.deepEqual([...readBuf], [0x58, 0x59]);
+  assert.deepEqual(mem.loadU32(0xd000_2000, 1), { ok: true, value: 0x55aa_1234 });
+  assert.deepEqual(mem.loadU32(0xd000_2004, 1), { ok: true, value: 0x0000_5958 });
+  assert.equal(hal.streamWrite(1, { handle: slice.handle, offset: slice.offset + slice.len - 2, len: 4 }, new Uint8Array(2)).ok, false);
   assert.ok(hal.unmapBuffer(slice.handle).ok);
   assert.equal(hal.streamWrite(1, slice, new Uint8Array(1)).ok, false);
   assert.equal(mem.loadU32(0xd000_2000, 1).ok, false);
@@ -739,6 +752,25 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     assert.equal(write1RelCode, 0);
     assert.equal(pollReply, 1);
     halSys.destroy();
+
+    // #29: createSystem wires coos.onTaskTerminated -> ipc.reclaimTaskBlocks
+    const blkSys = createSystem({ config: { maxShmBlocks: 1 } });
+    const srv = blkSys.coos.registerTask("srv", "hal_uart", () => "yield");
+    const s1 = blkSys.coos.registerTask("s1", "runtime", () => "yield");
+    assert.ok(srv.ok && s1.ok);
+    assert.equal(blkSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+    const msg1 = blkSys.coos.runAsTask(s1.value, () => blkSys.ipc.sendMessage(3, []));
+    assert.ok(msg1.ok);
+    const recv1 = blkSys.coos.runAsTask(srv.value, () => blkSys.ipc.receiveMessage(3));
+    assert.ok(recv1.ok);
+    assert.equal(blkSys.coos.runAsTask(srv.value, () => blkSys.ipc.replyMessage(recv1.value, 0)), "success");
+    assert.equal(blkSys.ipc.availableMessageBlocks, 0);
+    assert.ok(blkSys.coos.terminateTask(s1.value).ok);
+    assert.equal(blkSys.ipc.availableMessageBlocks, 1);
+    const s2 = blkSys.coos.registerTask("s2", "runtime", () => "yield");
+    assert.ok(s2.ok);
+    assert.ok(blkSys.coos.runAsTask(s2.value, () => blkSys.ipc.sendMessage(3, [])).ok);
+    blkSys.destroy();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

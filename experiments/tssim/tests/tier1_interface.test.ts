@@ -105,13 +105,15 @@ test("SystemService isolates faults and discards failed request on restart", () 
   assert.deepEqual(svc.handleRequest(44, () => ({ ok: true, value: 7 })), { ok: true, value: 7 });
 });
 
-test("IpcRouter validates fireball:// service URIs on registration", () => {
+test("IpcRouter matches service URIs by exact string without format enforcement", () => {
   const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
   const ipc = new IpcRouter(DEFAULT_SYSTEM_CONFIG, coos, new RuntimeMemory(DEFAULT_SYSTEM_CONFIG));
-  for (const bad of ["", "http://hal/uart/0", "fireball://hal/uart", "fireball://hal/uart/abc", "hal://uart/0"]) {
-    assert.equal(ipc.registerService(bad, "hal_uart", 3), "err_not_found");
-  }
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+  assert.equal(ipc.registerService("custom-uri", "hal_uart", 3), "success");
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 4), "success");
+  const task = coos.registerTask("cli", "runtime", () => "yield");
+  assert.ok(task.ok);
+  assert.deepEqual(coos.runAsTask(task.value, () => ipc.lookupService("custom-uri")), { ok: true, value: 3 });
+  assert.deepEqual(coos.runAsTask(task.value, () => ipc.lookupService("custom-uri-other")), { ok: false, error: "err_not_found" });
 });
 
 test("SystemService loadService, self-restart, retry/restart/panic escalation, SharedBlock, ServiceFacade, and RBAC matrix", () => {
@@ -213,6 +215,15 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
   });
   assert.equal(m1.value.responseCode, 55);
   ipc.releaseMessage(m1.value);
+
+  // #29: replied SharedBlock is automatically reclaimed when sender terminates
+  const m2 = coos.runAsTask(a.value, () => ipc.sendMessage(1, []));
+  assert.ok(m2.ok);
+  const r2 = coos.runAsTask(srv.value, () => ipc.receiveMessage(1));
+  assert.ok(r2.ok);
+  assert.equal(coos.runAsTask(srv.value, () => ipc.replyMessage(r2.value, 12)), "success");
+  ipc.reclaimTaskBlocks(a.value);
+  assert.equal(ipc.availableMessageBlocks, 1);
 
   // #19: loadServiceFromUri runs as COOS task and auto-recovers on thrown fault
   const { loadServiceFromUri } = await import("../src/tier1_interface/service.ts");

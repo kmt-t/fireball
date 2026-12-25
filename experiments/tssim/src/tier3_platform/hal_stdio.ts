@@ -418,14 +418,16 @@ export class StdioHalResolver implements HalResolver {
     return ok(undefined);
   }
 
-  private resolveActiveBuffer(buffer: HalBufferSlice, length: number): Uint8Array | null {
+  private resolveActiveBuffer(buffer: HalBufferSlice, length: number): { buf: Uint8Array; relOffset: number } | null {
     const idx = buffer.handle - 1;
     if (!Number.isInteger(idx) || idx < 0 || idx >= this.buffers.length) return null;
     const buf = this.buffers[idx];
-    if (!buf || length < 0 || length > buffer.len || length > buf.byteLength) return null;
+    if (!buf || length < 0 || length > buffer.len) return null;
     const slotIndex = this.bufferSize > 0 ? Math.floor(buffer.offset / this.bufferSize) : -1;
     if (slotIndex < 0 || slotIndex > 15 || this.slotOwners[slotIndex] !== buffer.handle) return null;
-    return buf;
+    const relOffset = buffer.offset - slotIndex * this.bufferSize;
+    if (relOffset < 0 || relOffset + length > buf.byteLength || relOffset + buffer.len > buf.byteLength) return null;
+    return { buf, relOffset };
   }
 
   streamRead(handle: number, buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
@@ -435,8 +437,8 @@ export class StdioHalResolver implements HalResolver {
     const avail = this.stdinBuffer.byteLength - this.stdinOffset;
     const count = Math.min(avail, target.byteLength);
     if (count > 0) {
-      fixed.set(this.stdinBuffer.subarray(this.stdinOffset, this.stdinOffset + count), 0);
-      target.set(fixed.subarray(0, count), 0);
+      fixed.buf.set(this.stdinBuffer.subarray(this.stdinOffset, this.stdinOffset + count), fixed.relOffset);
+      target.set(fixed.buf.subarray(fixed.relOffset, fixed.relOffset + count), 0);
       this.stdinOffset += count;
     }
     return ok(count);
@@ -446,8 +448,8 @@ export class StdioHalResolver implements HalResolver {
     if (handle !== 1 || this.streamClosed[handle]) return err("ignore");
     const fixed = this.resolveActiveBuffer(buffer, source.byteLength);
     if (!fixed) return err("ignore");
-    fixed.set(source, 0);
-    this.stdoutChunks.push(fixed.slice(0, source.byteLength));
+    fixed.buf.set(source, fixed.relOffset);
+    this.stdoutChunks.push(fixed.buf.slice(fixed.relOffset, fixed.relOffset + source.byteLength));
     return ok(source.byteLength);
   }
 

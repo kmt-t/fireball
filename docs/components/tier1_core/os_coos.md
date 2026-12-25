@@ -231,7 +231,7 @@ stateDiagram-v2
   - **Ready**: 実行可能タスクが存在し、ディスパッチ待ちの状態。
   - **Running Task**: 1つ以上のタスクが実行中。各タスクは独立メモリプール（`GLOBAL_IndependentHeap`）から論理的に切り出された固定サイズメモリ内に完全に隔離され、実行が保護される。
   - **Idle**: 全タスクが BLOCKED で、イベント待ちの状態。アイドルフック実行時は追加のメモリ消費は発生しない。
-- **Recovery**: タスク障害（panic、メモリ保護例外等）が発生し、安全な状態への復旧処理中である。リカバリー戦略の分類との対応は次のとおりである。`Recovery --> Operational`（recovery complete）は当該タスクの `restart`（TCB・ヒープ初期化、他サービス・カーネルのメモリ空間は隔離済みのため波及なし）に相当する。`Recovery --> Shutdown`（unrecoverable error）は `panic`（全タスク停止、クラッシュダンプ出力、フェイルセーフ停止）に相当し、`ignore`/`retry` では継続不能と判定された場合のみ到達する。
+- **Recovery**: タスク障害（panic、メモリ保護例外等）が発生し、安全な状態への復旧処理中である。リカバリー戦略の分類との対応は次のとおりである。`Recovery --> Operational`（recovery complete）は当該タスクの `restart`（TCB・ヒープ初期化、他サービス・カーネルのメモリ空間は隔離済みのため波及なし）に相当する。`Recovery --> Shutdown`（unrecoverable error）はカーネルレベルの回復不能な `panic`（全タスク停止、クラッシュダンプ出力、フェイルセーフ停止）に相当し、`ignore`/`retry` では継続不能と判定された場合のみ到達する。個別サービスの再起動上限到達（サービス単位の `panic`）は `system_service.md` の障害非伝播（`crash_does_not_propagate`）に従い、当該サービスタスクの停止に留め、他正常サービスを停止させない。
 - **Shutdown**: システム終了処理中であり、静的リソースを解放する。`panic` が要求するフェイルセーフ停止の完了状態である。
 
 ### 4.3 タスク状態遷移図 (SMD: Task ライフサイクル概要)

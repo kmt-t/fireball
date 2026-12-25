@@ -12,7 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createSystem, type SystemHandle } from "../src/composition/create_system.ts";
-import { loadSystemConfig } from "../src/tier1_core/config.ts";
+import { LinearMemory } from "../src/tier2_runtime/vmmio.ts";
+import { decodeRomName } from "../src/tier2_runtime/wasm/module.ts";
+import { VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import type { ExecOutcome, WasmValue } from "../src/tier2_runtime/execution_context.ts";
 
 type EngineMode = "interp" | "interp-rpn" | "jit";
@@ -42,6 +44,7 @@ interface WastCommand {
 }
 
 interface FileStats {
+  compilations: number;
   readonly file: string;
   wast2jsonError: string | null;
   pass: number;
@@ -237,14 +240,15 @@ function readRootRawResults(sys: SystemHandle, expected: readonly WastArg[]): Wa
   return out;
 }
 
+const SPECTEST_GLOBALS = [{ module: "spectest", name: "global_i32", valType: VALTYPE_I32, value: 666 }] as const;
 const DEFAULT_SPEC_CONFIG_PATH = path.resolve(import.meta.dirname, "../config/core_spec.json");
 
 function makeSystem(engine: EngineMode, configPath: string): SystemHandle {
-  const specConfig = loadSystemConfig(configPath);
   const sys =
     engine === "jit"
-      ? createSystem({ mode: "jit", config: specConfig, enableRpn: true })
-      : createSystem({ mode: "interpreter", config: specConfig, enableRpn: engine === "interp-rpn" });
+      ? createSystem({ mode: "jit", configPath, enableRpn: true })
+      : createSystem({ mode: "interpreter", configPath, enableRpn: engine === "interp-rpn" });
+  if ((sys.jit !== null) !== (engine === "jit")) throw new Error("Engine configuration mismatch");
   const noop = (): { readonly kind: "ok"; readonly value: number } => ({ kind: "ok", value: 0 });
   for (const name of ["print", "print_i32", "print_i64", "print_f32", "print_f64", "print_i32_f32", "print_f64_f64"]) {
     sys.hostCalls.register("spectest", name, noop);
@@ -273,17 +277,19 @@ function runSingleWast(
   configPath: string,
 ): FileStats {
   const file = path.basename(wastPath);
-  const stats: FileStats = { file, wast2jsonError: null, pass: 0, fail: 0, skip: 0, failures: [], skipReasons: [] };
+  const stats: FileStats = { compilations: 0, file, wast2jsonError: null, pass: 0, fail: 0, skip: 0, failures: [], skipReasons: [] };
   const jsonPath = path.join(tmpDir, `${file.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
   try {
     execFileSync("wast2json", [wastPath, "-o", jsonPath], { stdio: "pipe" });
   } catch (e) {
     const stderr = e instanceof Error && "stderr" in e ? String((e as { stderr: unknown }).stderr) : String(e);
-    stats.wast2jsonError = stderr.split("\n")[0]?.trim() ?? "wast2json failed";
+    stats.wast2jsonError = stderr.split("\n")[0]?.trim() || String(e);
     return stats;
   }
   const cmds = parseWastCommands(JSON.parse(fs.readFileSync(jsonPath, "utf8")) as unknown);
   const baseDir = path.dirname(jsonPath);
+  const memories = [{ module: "spectest", name: "memory", memory: new LinearMemory(1, 2) }];
+  const imports = { globals: SPECTEST_GLOBALS, memories };
   let current: SystemHandle | null = null;
   const named = new Array<{ name: string; sys: SystemHandle }>();
   const findNamed = (name: string): SystemHandle | null => {
@@ -304,7 +310,7 @@ function runSingleWast(
       }
       const wasm = new Uint8Array(fs.readFileSync(path.join(baseDir, cmd.filename)));
       const sys = makeSystem(engine, configPath);
-      const loaded = sys.vsoc.load(wasm);
+      const loaded = sys.vsoc.load(wasm, undefined, imports);
       if (!loaded.ok) {
         recordFail(stats, `L${cmd.line} module load failed: ${loaded.error.message}`, maxFailures);
         current = null;
@@ -317,7 +323,18 @@ function runSingleWast(
     }
 
     if (cmd.type === "register") {
-      recordSkip(stats, "multi-module register");
+      const source = cmd.name ? findNamed(cmd.name) : current;
+      const mod = source?.vsoc.currentExecContext?.mod;
+      const memory = source?.vsoc.currentMemory?.wasmMemory;
+      const exports = mod?.exports.filter((e) => e.kind === "memory" && e.index === 0);
+      if (!cmd.as || !mod || !memory || !exports?.length) {
+        recordSkip(stats, "multi-module register");
+        continue;
+      }
+      for (const e of exports) {
+        memories.push({ module: cmd.as, name: decodeRomName(mod, e.nameOffset, e.nameLength), memory });
+      }
+      stats.pass += 1;
       continue;
     }
 
@@ -336,7 +353,7 @@ function runSingleWast(
       }
       const wasm = new Uint8Array(fs.readFileSync(path.join(baseDir, cmd.filename)));
       const sys = makeSystem(engine, configPath);
-      const loaded = sys.vsoc.load(wasm);
+      const loaded = sys.vsoc.load(wasm, undefined, imports);
       if (!loaded.ok) {
         stats.pass += 1;
       } else {
@@ -381,17 +398,12 @@ function runSingleWast(
       }
       if (badArgType) continue;
 
-      const prepErr = target.vsoc.prepareExport(action.field, decodedArgs);
+      const before = target.jit?.stats.compilations ?? 0;
+      const prepErr = target.vsoc.prepareExport(action.field, decodedArgs, rawArgBits);
       let out: ExecOutcome;
       if (prepErr) {
         out = prepErr;
       } else {
-        const ctx = target.vsoc.currentExecContext;
-        if (ctx) {
-          for (let i = 0; i < rawArgBits.length; i += 1) {
-            ctx.writeLocalBits(i, rawArgBits[i]!);
-          }
-        }
         out = target.vsoc.resume(10_000_000);
         let yields = 0;
         while (out.kind === "yield" && yields < 100) {
@@ -399,6 +411,7 @@ function runSingleWast(
           out = target.vsoc.resume(10_000_000);
         }
       }
+      stats.compilations += (target.jit?.stats.compilations ?? 0) - before;
       if (cmd.type === "action") {
         if (out.kind === "returned") stats.pass += 1;
         else recordFail(stats, `L${cmd.line} action ${action.field} -> ${out.kind}`, maxFailures);
@@ -509,6 +522,7 @@ function main(): void {
   try {
     let anyFail = false;
     for (const engine of opts.engines) {
+      let compilations = 0;
       let totalPass = 0;
       let totalFail = 0;
       let totalSkip = 0;
@@ -531,6 +545,7 @@ function main(): void {
           console.log(`  [WAST2JSON_ERR] ${st.file}: ${st.wast2jsonError}`);
           continue;
         }
+        compilations += st.compilations;
         totalPass += st.pass;
         totalFail += st.fail;
         totalSkip += st.skip;
@@ -544,6 +559,13 @@ function main(): void {
         }
         if (st.skip > 0 && st.fail === 0) {
           console.log(`  [OK* ] ${st.file}: pass=${st.pass} skip=${st.skip} (${st.skipReasons.join(", ")})`);
+        }
+      }
+      if (engine === "jit") {
+        console.log(`JIT compilations: ${compilations}`);
+        if (compilations === 0) {
+          console.error("No JIT compilation observed during guest actions");
+          anyFail = true;
         }
       }
       console.log(

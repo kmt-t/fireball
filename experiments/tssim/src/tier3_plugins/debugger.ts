@@ -189,8 +189,9 @@ export class Debugger implements ExecutionPlugin {
       return true;
     }
     const localIdx = regIdx - 4;
-    if (localIdx >= ctx.currentFuncBody.localTypes.length) return false;
-    ctx.writeLocalValue(localIdx, val | 0);
+    const offset = ctx.currentFuncBody.localOffsets[localIdx];
+    if (offset === undefined) return false;
+    ctx.localStackWords[ctx.current_local_base + offset] = val >>> 0;
     return true;
   }
 
@@ -204,7 +205,10 @@ export class Debugger implements ExecutionPlugin {
     if (data.length !== 20 * 8) return "E01";
     for (let i = 0; i < 20; i += 1) {
       const val = leHexToU32(data.slice(i * 8, i * 8 + 8));
-      if (val === null || !this.writeReg(i, val)) return "E01";
+      if (val === null) return "E01";
+      const ctx = this.runtime?.currentExecContext;
+      if (ctx && i >= 4 + ctx.currentFuncBody.localTypes.length && val === 0) continue;
+      if (!this.writeReg(i, val)) return "E01";
     }
     return "OK";
   }
@@ -252,8 +256,9 @@ export class Debugger implements ExecutionPlugin {
   private handleStepOrContinue(step: boolean): string {
     if (!this.runtime) return "E01";
     this.skipBreakpointOnce = true;
-    if (step) this.runtime.stepInstruction();
-    else this.runtime.resume();
+    const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(1_000_000, true);
+    if (outcome?.kind === "returned") return "W00";
+    if (outcome?.kind === "exit") return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
     this.lastStopSignal = 5;
     return "T05thread:01;";
   }

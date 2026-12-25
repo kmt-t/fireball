@@ -7,7 +7,7 @@ interface environment {
     record vsoc-runtime {
         /// ゲストから見たリニアメモリ基点。
         mem-base: u32,
-        /// リニアメモリの有効バイト数。
+        /// リニアメモリの有効バイト数。インポート時は提供元の現在のバイト長。
         mem-size: u32,
         /// global値領域の開始位置。
         globals-base: u32,

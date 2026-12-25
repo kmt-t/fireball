@@ -24,7 +24,7 @@ import {
 export interface CurrentTaskPort {
   getCurrentTask(): CurrentTaskInfo | null;
   getChannelState(channel: ChannelId): WaitDirection;
-  cspSend<T>(channel: ChannelId, payload: T): ChannelAction;
+  cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
   cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined };
 }
 
@@ -46,12 +46,14 @@ interface Tcb {
   waitingChannel: ChannelId | null;
   mailbox: unknown;
   hasMailbox: boolean;
+  cancelMailbox?: () => void;
 }
 
 interface ChannelSlot {
   waiter: TaskId | null;
   direction: WaitDirection;
   payload: unknown;
+  cancel?: () => void;
 }
 
 /**
@@ -134,6 +136,13 @@ export class CoosKernel implements CurrentTaskPort {
     return ok(id);
   }
 
+  private removeReady(id: TaskId): void {
+    for (let n = this.readyQueue.length; n > 0; n -= 1) {
+      const queued = this.readyQueue.pop()!;
+      if (queued !== id) this.readyQueue.push(queued);
+    }
+  }
+
   terminateTask(id: TaskId): Result<void, SchedulerError> {
     const tcb = this.tasks[id];
     if (!tcb) {
@@ -142,12 +151,16 @@ export class CoosKernel implements CurrentTaskPort {
     if (tcb.waitingChannel !== null) {
       const slot = this.channels[tcb.waitingChannel];
       if (slot && slot.waiter === id) {
+        slot.cancel?.();
+        slot.cancel = undefined;
         slot.waiter = null;
         slot.direction = "none";
         slot.payload = undefined;
       }
       tcb.waitingChannel = null;
     }
+    tcb.cancelMailbox?.();
+    this.removeReady(id);
     tcb.state = "terminated";
     tcb.mailbox = undefined;
     tcb.hasMailbox = false;
@@ -186,7 +199,8 @@ export class CoosKernel implements CurrentTaskPort {
       return fn();
     } finally {
       this.currentTaskId = prev;
-      if (this.tasks[id] !== undefined && tcb.state === "running") {
+      if (tcb.waitingChannel !== null) this.removeReady(id);
+      if (this.tasks[id] === tcb && tcb.state === "running") {
         tcb.state = prevState === "terminated" ? "terminated" : "ready";
       }
     }
@@ -198,7 +212,7 @@ export class CoosKernel implements CurrentTaskPort {
     return slot.direction;
   }
 
-  cspSend<T>(channel: ChannelId, payload: T): ChannelAction {
+  cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction {
     const senderId = this.currentTaskId;
     assert.ok(senderId !== null, "cspSend requires an active task");
     const sender = this.tasks[senderId];
@@ -213,6 +227,7 @@ export class CoosKernel implements CurrentTaskPort {
       slot.direction = "none";
       slot.payload = undefined;
 
+      receiver.cancelMailbox = cancel;
       receiver.mailbox = payload;
       receiver.hasMailbox = true;
       receiver.waitingChannel = null;
@@ -231,6 +246,7 @@ export class CoosKernel implements CurrentTaskPort {
     assert.ok(slot.direction === "none", `Channel ${channel} already has a waiting sender`);
     slot.waiter = senderId;
     slot.direction = "send";
+    slot.cancel = cancel;
     slot.payload = payload;
     sender.state = "blocked_send";
     sender.waitingChannel = channel;
@@ -247,6 +263,7 @@ export class CoosKernel implements CurrentTaskPort {
 
     if (receiver.hasMailbox) {
       const delivered = receiver.mailbox as T;
+      receiver.cancelMailbox = undefined;
       receiver.mailbox = undefined;
       receiver.hasMailbox = false;
       return { action: "direct_switch", payload: delivered };
@@ -256,6 +273,7 @@ export class CoosKernel implements CurrentTaskPort {
       const sender = this.tasks[slot.waiter];
       assert.ok(sender !== undefined, "Waiting sender missing");
       const delivered = slot.payload as T;
+      slot.cancel = undefined;
       slot.waiter = null;
       slot.direction = "none";
       slot.payload = undefined;
@@ -337,7 +355,7 @@ export class CoosKernel implements CurrentTaskPort {
       } finally {
         this.currentTaskId = null;
       }
-      if (this.tasks[id] === undefined) {
+      if (this.tasks[id] !== tcb) {
         return true;
       }
       if (outcome === "done") {

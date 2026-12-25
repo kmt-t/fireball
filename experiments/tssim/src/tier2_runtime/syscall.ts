@@ -1,5 +1,5 @@
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
-import type { Result } from "../tier1_core/types.ts";
+import type { Result, TaskId } from "../tier1_core/types.ts";
 import type { VmmioSpace } from "./vmmio.ts";
 
 /**
@@ -14,6 +14,7 @@ export type HostCallResult =
 export type HostCallHandler = (
   args: readonly (number | bigint)[],
   memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
 ) => HostCallResult;
 
 interface HostCallEntry {
@@ -59,13 +60,14 @@ export class HostCallBridge {
     fieldName: string,
     args: readonly (number | bigint)[],
     memory: VmmioSpace,
+    callerTaskId?: TaskId,
   ): Result<HostCallResult, string> {
     const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         const e = bucket[i]!;
         if (e.moduleName === moduleName && e.fieldName === fieldName) {
-          return { ok: true, value: e.handler(args, memory) };
+          return { ok: true, value: e.handler(args, memory, callerTaskId) };
         }
       }
     }

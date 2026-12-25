@@ -125,10 +125,12 @@ test("TEST-RPN-03: respects BasicBlock boundaries and maxValueStack capacity", (
   assert.equal(big.mod.functions[0]!.rpnStats.endLocalCount, 2);
   assert.equal(big.mod.functions[0]!.rpnStats.endStackCount, 1); // eq before br_if is also RPN-encoded
 
-  const cap1 = runPair(wasm, "bounds", [2, 3, 4], { maxValueStack: 1, operandStackWords: 16 });
-  // Under maxValueStack = 1, the outer `local.get 0` stays on VM stack so each RPN expr uses <= 1 temp word
-  assert.ok(cap1.mod.functions[0]!.rpnStats.endLocalCount >= 1);
-  assert.deepEqual(cap1.out, { kind: "returned", values: [9] });
+  for (const enableRpn of [true, false]) {
+    const limited = createSystem({ enableRpn, config: { maxValueStack: 1, operandStackWords: 16 } });
+    const loaded = limited.vsoc.load(wasm);
+    assert.ok(!loaded.ok);
+    assert.match(loaded.error.message, /MAX_VALUE_STACK/);
+  }
 });
 
 test("TEST-RPN-04: ALL 25 i32 binops & 4 unops are RPN-encoded and match reference", () => {

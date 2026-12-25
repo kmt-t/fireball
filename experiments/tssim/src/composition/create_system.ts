@@ -55,19 +55,20 @@ export interface SystemHandle {
 
 function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
   const baseConfig = loadSystemConfig(options.configPath);
+  const features = options.config?.features ?? baseConfig.features;
   const modeOverride = options.mode;
   const mergedFeatures =
     modeOverride === undefined
-      ? baseConfig.features
+      ? features
       : {
-          ...baseConfig.features,
+          ...features,
           enableJit: modeOverride === "jit",
           enableDebugger: modeOverride === "debug",
         };
   return validateSystemConfig({
     ...baseConfig,
     ...options.config,
-    features: options.config?.features ?? mergedFeatures,
+    features: mergedFeatures,
   });
 }
 
@@ -120,8 +121,9 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     plugin = dbg;
   }
 
-  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin, options.enableRpn ?? true);
+  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true);
   const vsoc = new VsocRuntime(config, interpreter, eventSink);
+  memory.onUnmapShared = (handle) => vsoc.currentMemory?.unmapShared(handle);
   if (dbg) {
     dbg.attachRuntime(vsoc);
   }

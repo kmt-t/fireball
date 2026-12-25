@@ -223,3 +223,52 @@ test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-w
   mem.unmapAndFreeShm(0, 1, 1);
   assert.deepEqual(mem.loadU8(addr!, 3), { ok: false, error: "unregistered_page" });
 });
+
+test("An explicit JIT mode survives a complete Core Spec config", () => {
+  const config = loadSystemConfig(path.resolve(import.meta.dirname, "../config/core_spec.json"));
+  const sys = createSystem({ mode: "jit", config });
+  assert.ok(sys.jit);
+  assert.equal(sys.config.maxLinearMemoryPages, config.maxLinearMemoryPages);
+});
+
+test("A trap closes every active profiler call in reverse order", () => {
+  const events: number[][] = [];
+  const sys = createSystem({
+    config: { features: { enableJit: false, enableDebugger: false, enableObservability: false, enableProfiler: true } },
+    logger: { logEvent: (_level, id, fn, corr) => events.push([id, fn, corr]) },
+  });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().call(1).bytes },
+      { typeIndex: 0, locals: [], body: [OP.UNREACHABLE] },
+    ],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.callExport("f").kind, "trap");
+  assert.deepEqual(events, [
+    [PROF_LOG_FUNCTION_ENTER, 0, 1], [PROF_LOG_FUNCTION_ENTER, 1, 2],
+    [PROF_LOG_FUNCTION_EXIT, 1, 2], [PROF_LOG_FUNCTION_EXIT, 0, 1],
+  ]);
+});
+
+test("vDMA checks both endpoints even at zero length and validates every SHM page before dispatch", () => {
+  const mem = new VmmioSpace(1, 1, 64, 32, 8);
+  const shm = 0xe0000000;
+  let transfers = 0;
+  const dma = { transfer: () => { transfers += 1; return { ok: true as const, value: undefined }; } };
+  mem.registerMmio(0xc0000000, 32, {
+    readU32: () => assert.fail("unexpected MMIO read"), writeU32: () => assert.fail("unexpected MMIO write"),
+  });
+  mem.mapShared(shm, 1, new Uint8Array(4096), () => 1);
+  mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 2);
+  for (const [end, len] of [[shm + 8192, 0], [0xc0000000, 1], [65537, 0], [shm, 5000]] as const) {
+    assert.equal(mem.copyMemory(end, 0, len, dma, 1).ok, false);
+    assert.equal(mem.copyMemory(0, end, len, dma, 1).ok, false);
+  }
+  assert.ok(mem.copyMemory(shm, 65536, 0, dma, 1).ok);
+  assert.equal(transfers, 0);
+  mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 1);
+  assert.ok(mem.copyMemory(shm, 0, 5000, dma, 1).ok);
+  assert.equal(transfers, 1);
+});

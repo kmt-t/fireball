@@ -12,7 +12,7 @@ import {
   type FunctionBody,
   type WasmModuleView,
 } from "../../tier2_runtime/wasm/module.ts";
-import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
+import { FC_SUBOP, isValType, OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   isTrappingNumericOp,
   peekRpnExprInfo,
@@ -47,6 +47,7 @@ import {
 } from "../../tier2_runtime/wasm/rpn_annotations.ts";
 import {
   API_SLOT_BACKEDGE,
+  API_SLOT_BULK_MEMORY,
   API_SLOT_DIV_S,
   API_SLOT_DIV_U,
   API_SLOT_GLOBAL_GET,
@@ -171,6 +172,7 @@ export function runtimeApiSlot(opcode: number): number | null {
 interface GlobalLayout {
   readonly slotId: number;
   readonly localCount: number;
+  readonly localTypes: readonly ValType[];
   readonly nextSlotIdx: number;
   readonly lastSlotIdx: number;
   readonly apiArg0Idx: number;
@@ -178,15 +180,12 @@ interface GlobalLayout {
   readonly apiResIdx: number;
   readonly apiArg0I64Idx: number;
   readonly apiResI64Idx: number;
-  readonly apiArg0F32Idx: number;
-  readonly apiResF32Idx: number;
-  readonly apiArg0F64Idx: number;
-  readonly apiResF64Idx: number;
   readonly dynCounterIdx: number;
   readonly hopsIdx: number;
 }
 
-function makeGlobalLayout(slotId: number, localCount: number, includeInstrumentation: boolean): GlobalLayout {
+function makeGlobalLayout(slotId: number, localTypes: readonly ValType[], includeInstrumentation: boolean): GlobalLayout {
+  const localCount = localTypes.length;
   const nextSlotIdx = localCount;
   const lastSlotIdx = localCount + 1;
   const dynCounterIdx = localCount + 2;
@@ -195,6 +194,7 @@ function makeGlobalLayout(slotId: number, localCount: number, includeInstrumenta
   return {
     slotId,
     localCount,
+    localTypes,
     nextSlotIdx,
     lastSlotIdx,
     apiArg0Idx: apiBase,
@@ -202,20 +202,26 @@ function makeGlobalLayout(slotId: number, localCount: number, includeInstrumenta
     apiResIdx: apiBase + 2,
     apiArg0I64Idx: apiBase + 3,
     apiResI64Idx: apiBase + 4,
-    apiArg0F32Idx: apiBase + 5,
-    apiResF32Idx: apiBase + 6,
-    apiArg0F64Idx: apiBase + 7,
-    apiResF64Idx: apiBase + 8,
     dynCounterIdx,
     hopsIdx,
   };
 }
 
+function transportType(vt: ValType): ValType {
+  return vt === VALTYPE_F32 ? VALTYPE_I32 : vt === VALTYPE_F64 ? VALTYPE_I64 : vt;
+}
+
+function toBitsOpcode(vt: ValType): number | null {
+  return vt === VALTYPE_F32 ? OP.I32_REINTERPRET_F32 : vt === VALTYPE_F64 ? OP.I64_REINTERPRET_F64 : null;
+}
+
+function fromBitsOpcode(vt: ValType): number | null {
+  return vt === VALTYPE_F32 ? OP.F32_REINTERPRET_I32 : vt === VALTYPE_F64 ? OP.F64_REINTERPRET_I64 : null;
+}
+
 function typedApiGlobalsFor(layout: GlobalLayout, vt: ValType): { readonly arg0Idx: number; readonly resIdx: number } {
   switch (vt) {
     case VALTYPE_I64: return { arg0Idx: layout.apiArg0I64Idx, resIdx: layout.apiResI64Idx };
-    case VALTYPE_F32: return { arg0Idx: layout.apiArg0F32Idx, resIdx: layout.apiResF32Idx };
-    case VALTYPE_F64: return { arg0Idx: layout.apiArg0F64Idx, resIdx: layout.apiResF64Idx };
     default: return { arg0Idx: layout.apiArg0Idx, resIdx: layout.apiResIdx };
   }
 }
@@ -288,17 +294,12 @@ export class TraceBuilder {
     return this.emitStencil(stencil) && this.emitBytes(encodeI64Leb128(value));
   }
 
-  private pushLocalSync(layout: GlobalLayout, toGlobals: boolean): boolean {
-    const op = toGlobals ? OP.GLOBAL_SET : OP.GLOBAL_GET;
-    const localOp = toGlobals ? OP.LOCAL_GET : OP.LOCAL_SET;
+  private pushLocalSync(layout: GlobalLayout): boolean {
     for (let i = 0; i < layout.localCount; i += 1) {
-      if (toGlobals) {
-        if (!this.emitPatchedU32(WASM32_STENCILS[localOp]!, i)) return false;
-        if (!this.emitPatchedU32(WASM32_STENCILS[op]!, i)) return false;
-      } else {
-        if (!this.emitPatchedU32(WASM32_STENCILS[op]!, i)) return false;
-        if (!this.emitPatchedU32(WASM32_STENCILS[localOp]!, i)) return false;
-      }
+      if (!this.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, i)) return false;
+      const cast = toBitsOpcode(layout.localTypes[i]!);
+      if (cast !== null && !this.emitBytes([cast])) return false;
+      if (!this.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, i)) return false;
     }
     return true;
   }
@@ -349,7 +350,7 @@ export class TraceBuilder {
     if (!this.emitBytes(callStencil)) return false;
 
     if (!this.emitBytes([OP.I32_EQZ, OP.IF, 0x40])) return false;
-    if (!this.pushLocalSync(layout, true)) return false;
+    if (!this.pushLocalSync(layout)) return false;
     const abortTail = new CodeBuilder()
       .i32Const(layout.slotId)
       .globalSet(layout.lastSlotIdx)
@@ -955,6 +956,39 @@ function emitMemoryAccessGuarded(
   builder.emitBytes([OP.END]);
 }
 
+function emitRuntimeOp(
+  builder: TraceBuilder, codeBytes: Uint8Array, pc: number, nextPc: number, opcode: number,
+  layout: GlobalLayout, readers: CodeReaders, globalTypes: readonly ValType[], flush: () => void, apiSlot: number | null,
+): CompileError | null {
+  if (opcode === OP.PREFIX_FC) {
+    const sub = readers.readU32(pc + 1).value;
+    if (sub === FC_SUBOP.MEMORY_COPY || sub === FC_SUBOP.MEMORY_FILL) {
+      flush();
+      // Void operation. The unused result register carries the third operand.
+      builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiResIdx);
+      builder.emitRuntimeApiCall(layout, API_SLOT_BULK_MEMORY, pc, sub, false, 2);
+      return null;
+    }
+  }
+  if (apiSlot !== null) {
+    flush();
+    if (apiSlot === API_SLOT_NUMERIC_TRAP) {
+      emitNumericTrapApiCall(builder, layout, opcode, pc);
+      return null;
+    }
+    const g = resolveApiGlobal(opcode, pc + 1, globalTypes, readers);
+    if (!g) return "unsupported_opcode";
+    const sig = apiSignatureForOpcode(opcode, g.gType);
+    const cast = opcode === OP.GLOBAL_SET ? toBitsOpcode(g.gType) : fromBitsOpcode(g.gType);
+    if (cast !== null && opcode === OP.GLOBAL_SET) builder.emitBytes([cast]);
+    builder.emitRuntimeApiCall(layout, apiSlot, pc, g.imm, sig.hasResult, sig.argCount, transportType(g.gType));
+    if (cast !== null && opcode === OP.GLOBAL_GET) builder.emitBytes([cast]);
+    return null;
+  }
+  builder.emitBytes(codeBytes.subarray(pc, nextPc));
+  return null;
+}
+
 function emitOneRawOp(
   builder: TraceBuilder,
   codeBytes: Uint8Array,
@@ -989,17 +1023,8 @@ function emitOneRawOp(
   }
   countInsn();
   const apiSlot = runtimeApiSlot(opcode);
-  if (apiSlot !== null) {
-    flush();
-    if (apiSlot === API_SLOT_NUMERIC_TRAP) {
-      emitNumericTrapApiCall(builder, layout, opcode, pc);
-      return null;
-    }
-    const g = resolveApiGlobal(opcode, pc + 1, globalTypes, readers);
-    if (!g) return "unsupported_opcode";
-    const sig = apiSignatureForOpcode(opcode, g.gType);
-    builder.emitRuntimeApiCall(layout, apiSlot, pc, g.imm, sig.hasResult, sig.argCount, g.gType);
-    return null;
+  if (opcode === OP.PREFIX_FC || apiSlot !== null) {
+    return emitRuntimeOp(builder, codeBytes, pc, nextPc, opcode, layout, readers, globalTypes, flush, apiSlot);
   }
   const memMeta = MEM_OP_META[opcode];
   if (memMeta) {
@@ -1062,17 +1087,15 @@ function buildTraceImports(
     entries.push([...encodeString("env"), ...encodeString("api"), 0x01, 0x70, 0x01, ...encodeU32Leb128(RUNTIME_API_SLOTS), ...encodeU32Leb128(RUNTIME_API_SLOTS)]);
   }
   if (usesMemory) {
-    entries.push([...encodeString("env"), ...encodeString("mem"), 0x02, 0x01, ...encodeU32Leb128(1), ...encodeU32Leb128(maxMemoryPages)]);
+    entries.push([...encodeString("env"), ...encodeString("mem"), 0x02, 0x01, ...encodeU32Leb128(0), ...encodeU32Leb128(maxMemoryPages)]);
   }
-  for (const ml of mappedLocals) entries.push(imp(ml.importName, ml.valType));
+  for (const ml of mappedLocals) entries.push(imp(ml.importName, transportType(ml.valType)));
   entries.push(imp("next_slot", VALTYPE_I32), imp("last_slot", VALTYPE_I32));
   if (includeInstrumentation) entries.push(imp("g_dyn_insn", VALTYPE_I64), imp("g_chain_hops", VALTYPE_I32));
   if (usesRuntimeApi) entries.push(imp("api_arg0", VALTYPE_I32), imp("api_arg1", VALTYPE_I32), imp("api_res", VALTYPE_I32));
   if (usesWideGlobals) {
     entries.push(
       imp("api_arg0_i64", VALTYPE_I64), imp("api_res_i64", VALTYPE_I64),
-      imp("api_arg0_f32", VALTYPE_F32), imp("api_res_f32", VALTYPE_F32),
-      imp("api_arg0_f64", VALTYPE_F64), imp("api_res_f64", VALTYPE_F64),
     );
   }
   if (twoExits) entries.push(imp("last_branch", VALTYPE_I32), imp("taken_slot", VALTYPE_I32));
@@ -1092,10 +1115,23 @@ function buildTraceCode(
   spillGlobalBase: number,
 ): CodeBuilder {
   const code = new CodeBuilder();
-  for (let i = 0; i < localCount; i += 1) code.globalGet(i).localSet(i);
-  code.raw(traceBody);
+  // JS number conversion can quiet signalling NaNs. Transport floats as integer words.
+  for (let i = 0; i < localCount; i += 1) {
+    code.globalGet(i);
+    const cast = fromBitsOpcode(layout.localTypes[i]!);
+    if (cast !== null) code.op(cast);
+    code.localSet(i);
+  }
+  // Validate stack balance before the polymorphic tail call.
+  code.block(twoExits ? VALTYPE_I32 : 0x40).raw(traceBody);
   emitSpillEpilogue(code, spillTypes, localCount + extraLocalCount, spillGlobalBase);
-  for (let i = 0; i < localCount; i += 1) code.localGet(i).globalSet(i);
+  code.end();
+  for (let i = 0; i < localCount; i += 1) {
+    code.localGet(i);
+    const cast = toBitsOpcode(layout.localTypes[i]!);
+    if (cast !== null) code.op(cast);
+    code.globalSet(i);
+  }
   if (includeInstrumentation) code.globalGet(layout.hopsIdx).i32Const(1).op(OP.I32_ADD).globalSet(layout.hopsIdx);
   if (twoExits) {
     code.if_();
@@ -1127,7 +1163,7 @@ function emitTraceBinary(
     ? encodeSection(1, [2, 0x60, 0, 0, 0x60, 1, VALTYPE_I32, 1, VALTYPE_I32])
     : encodeSection(1, [1, 0x60, 0, 0]);
   const lastBranchGlobalIdx =
-    mappedLocals.length + 2 + (includeInstrumentation ? 2 : 0) + (usesRuntimeApi ? 3 : 0) + (usesWideGlobals ? 6 : 0);
+    mappedLocals.length + 2 + (includeInstrumentation ? 2 : 0) + (usesRuntimeApi ? 3 : 0) + (usesWideGlobals ? 2 : 0);
   const spillGlobalBase = lastBranchGlobalIdx + (twoExits ? 2 : 0);
   const spillWordCount = spillTypes.reduce((acc, vt) => acc + valTypeWords(vt), 0);
   const importEntries = buildTraceImports(mappedLocals, usesMemory, usesRuntimeApi, usesWideGlobals, maxMemoryPages, includeInstrumentation, twoExits, spillWordCount);
@@ -1203,7 +1239,7 @@ function buildTraceArtifact(
   const scan = (layout: GlobalLayout, inst: boolean): Result<TraceScanResult, CompileError> =>
     scanTraceFromAnnotations(codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc, globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn);
 
-  const plainLayout = makeGlobalLayout(slotId, localTypes.length, false);
+  const plainLayout = makeGlobalLayout(slotId, localTypes, false);
   const plainRes = scan(plainLayout, false);
   if (!plainRes.ok) return plainRes;
   const plainBytes = emitTraceBinary(
@@ -1217,7 +1253,7 @@ function buildTraceArtifact(
   let instrumentedModule: WebAssembly.Module | null = null;
   let instrumentedBytes: number | null = null;
   if (options.withInstrumentation) {
-    const instLayout = makeGlobalLayout(slotId, localTypes.length, true);
+    const instLayout = makeGlobalLayout(slotId, localTypes, true);
     const instRes = scan(instLayout, true);
     if (instRes.ok) {
       const instBin = emitTraceBinary(
@@ -1253,13 +1289,16 @@ export function compileLoopTrace(
   options: CompileTraceOptions = {},
 ): Result<CompiledTrace, CompileError> {
   if (block.loopEndPc === 0 || !getFuncType(mod, block.funcIndex)) return err("missing_loop_target");
+  const blockType = mod.bytes[mod.codeSectionOffset + block.headPc + 1]!;
+  if (blockType !== 0x40 && !isValType(blockType)) return err("unsupported_opcode");
+  const spillTypes: ValType[] = blockType === 0x40 ? [] : [blockType];
   return buildTraceArtifact(mod, {
     kind: "loop", exitKind: 0, blockIndex: block.blockIndex, funcIndex: block.funcIndex,
     startRelHint: block.entryRel, startPc: block.headPc, endPc: block.loopEndPc, loopPc: block.headPc,
     exitPc: block.loopEndPc + 1, exitRel: block.loopExitRel, exitBlockIndex: block.loopExitBlockIndex,
     takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
     pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff,
-    spillTypes: [], spillWordCount: 0,
+    spillTypes, spillWordCount: spillTypes.length ? valTypeWords(spillTypes[0]!) : 0,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
 
@@ -1334,7 +1373,6 @@ const SIMPLE_TYPE_EFFECTS: Readonly<Record<number, readonly [number, ValType | n
     [OP.MEMORY_SIZE]: [0, VALTYPE_I32],
     [OP.MEMORY_GROW]: [1, VALTYPE_I32],
     [OP.I32_EQZ]: [1, VALTYPE_I32],
-    [OP.I64_EQZ]: [1, VALTYPE_I32],
     [OP.I32_CLZ]: [1, VALTYPE_I32],
     [OP.I32_CTZ]: [1, VALTYPE_I32],
     [OP.I32_POPCNT]: [1, VALTYPE_I32],
@@ -1356,6 +1394,7 @@ const SIMPLE_TYPE_EFFECTS: Readonly<Record<number, readonly [number, ValType | n
   for (let op = OP.I64_LOAD8_S; op <= OP.I64_LOAD32_U; op += 1) m[op] = [1, VALTYPE_I64];
   for (let op = OP.I32_STORE; op <= OP.I64_STORE32; op += 1) m[op] = [2, null];
   for (let op = OP.I32_EQ; op <= OP.F64_GE; op += 1) m[op] = [2, VALTYPE_I32];
+  m[OP.I64_EQZ] = [1, VALTYPE_I32];
   for (let op = OP.I32_ADD; op <= OP.I32_ROTR; op += 1) m[op] = [2, VALTYPE_I32];
   for (let op = OP.I64_ADD; op <= OP.I64_SHR_U; op += 1) m[op] = [2, VALTYPE_I64];
   for (let op = OP.F32_ADD; op <= OP.F32_DIV; op += 1) m[op] = [2, VALTYPE_F32];
@@ -1711,10 +1750,6 @@ export function instantiateCommonBoundTrace(
   if (trace.usesWideGlobals) {
     envImports.api_arg0_i64 = commonCode.apiArg0I64;
     envImports.api_res_i64 = commonCode.apiResI64;
-    envImports.api_arg0_f32 = commonCode.apiArg0F32;
-    envImports.api_res_f32 = commonCode.apiResF32;
-    envImports.api_arg0_f64 = commonCode.apiArg0F64;
-    envImports.api_res_f64 = commonCode.apiResF64;
   }
   if (trace.usesMemory) envImports.mem = guestMemory;
   for (const ml of trace.mappedLocals) envImports[ml.importName] = ml.global;

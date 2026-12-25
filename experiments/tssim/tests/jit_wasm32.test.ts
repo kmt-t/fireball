@@ -1170,3 +1170,113 @@ test("JIT wraps i64.div_s and non-sat trunc traps with exact trap code, PC, and 
     assert.ok(jit.jit!.stats.compilations >= 1);
   }
 });
+
+test("JIT preserves loop results, values below i64.eqz and descriptor slots across rotations", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: Array.from({ length: 60 }, (_, i) => ({
+      typeIndex: 0, locals: [], exportName: `f${i}`,
+      body: new CodeBuilder().loop(VALTYPE_I32)
+        .i32Const(i).i64Const(0n).op(OP.I64_EQZ).op(OP.I32_ADD)
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0)
+        .end().bytes,
+    })),
+  });
+  const oracle = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm)));
+  const sys = createSystem({ mode: "jit", config: { runtimeArenaBytes: 131072 } });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  for (let round = 0; round < 4; round += 1) {
+    for (let i = 0; i < 60; i += 1) {
+      const fn = oracle.exports[`f${i}`];
+      assert.ok(typeof fn === "function");
+      assert.deepEqual(sys.vsoc.callExport(`f${i}`, [6]), { kind: "returned", values: [fn(6)] });
+    }
+  }
+  assert.ok(sys.jit!.stats.compilations >= 60);
+  assert.ok(sys.jit!.stats.traceHits >= 240);
+});
+
+test("Hot blocks preserve the operand below i64.eqz across a call", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().localGet(0).bytes },
+      { typeIndex: 0, locals: [], exportName: "eqz", body: new CodeBuilder()
+        .localGet(0).i32Const(3).op(OP.I32_MUL).i64Const(0n).op(OP.I64_EQZ).call(0).op(OP.I32_ADD).bytes },
+    ],
+  });
+  const sys = createSystem({ mode: "jit" });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  for (let i = 0; i < 4; i += 1) assert.deepEqual(sys.vsoc.callExport("eqz", [10]), { kind: "returned", values: [31] });
+  assert.ok(sys.jit!.stats.traceHits > 0);
+});
+
+test("JIT bulk operations trap in the guest at zero pages and route SHM copies through vDMA", () => {
+  for (const pages of [0, 1]) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [] }],
+      memory: { initialPages: pages },
+      functions: ["copy", "fill"].map((name) => {
+        const b = new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_MUL).i32Const(0).i32Const(4);
+        return { typeIndex: 0, locals: [], exportName: name, body: (name === "copy" ? b.memoryCopy() : b.memoryFill()).op(OP.RETURN).bytes };
+      }),
+    });
+    const sys = createSystem({ mode: "jit" });
+    assert.ok(sys.vsoc.load(wasm, 1).ok);
+    for (const name of ["copy", "fill"]) {
+      for (let i = 0; i < 3; i += 1) {
+        const out = sys.vsoc.callExport(name, [65534]);
+        assert.ok(out.kind === "trap");
+        assert.equal(out.trapCode, TRAP_OOB_ACCESS);
+      }
+    }
+    assert.ok(sys.jit!.stats.traceHits >= 4);
+    if (!pages) continue;
+    const base = 0xe0000000;
+    sys.vsoc.currentMemory!.mapShared(base, 1, new Uint8Array(4), () => 1);
+    let transfers = 0;
+    sys.vsoc.setVdmaHandler({ transfer(dst, src, len) {
+      assert.deepEqual([dst, src, len], [base, 0, 4]);
+      transfers += 1;
+      return { ok: true, value: undefined };
+    } });
+    assert.equal(sys.vsoc.callExport("copy", [base]).kind, "returned");
+    assert.equal(transfers, 1);
+  }
+});
+
+test("f32 signalling NaN bits survive global and local round trips across hot loops", () => {
+  const bits = 0x7fa00001;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    globals: [{ valType: VALTYPE_F32, mutable: true, initValue: 0 }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_F32], exportName: "bits",
+      body: new CodeBuilder().i32Const(bits).op(OP.F32_REINTERPRET_I32).localSet(1)
+        .loop().localGet(1).globalSet(0).globalGet(0).localSet(1)
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end()
+        .localGet(1).op(OP.I32_REINTERPRET_F32).bytes }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("bits", [6]), { kind: "returned", values: [bits] });
+    if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
+  }
+});
+
+test("First-call JIT receives raw f64 arguments before executing the entry trace", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_F64], results: [VALTYPE_F64] }],
+    globals: [{ valType: VALTYPE_F64, mutable: true, initValue: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "bits", body: new CodeBuilder()
+      .localGet(0).globalSet(0).globalGet(0).localSet(0).localGet(0).op(OP.RETURN).bytes }],
+  });
+  const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 1 } });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  const bits = 0x7ff4000000000001n;
+  assert.equal(sys.vsoc.prepareExport("bits", [Number.NaN], [bits]), null);
+  assert.equal(sys.vsoc.resume().kind, "returned");
+  const ctx = sys.vsoc.currentExecContext!;
+  assert.deepEqual([...ctx.operandStackWords.slice(ctx.lastRootResultBase, ctx.lastRootResultBase + 2)], [1, 0x7ff40000]);
+  assert.ok(sys.jit!.stats.traceHits > 0);
+});

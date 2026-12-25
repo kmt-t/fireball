@@ -26,7 +26,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-07 | ロード失敗時の完全ロールバック | V1〜V6の検証失敗またはランタイムアリーナ容量超過 | 失敗前後のアロケータwatermarkを比較 | `bump_allocator.offset`がロード開始前の値に完全復元される | 「トランザクション保護」, `loader_concept.py` `test_wasm_loader_lifecycle_and_verification` |
 
 ### ゼロコピー索引化
-<!-- traceability: {META_BinarySearch} {ZeroCopyIndexing} -->
+<!-- traceability: {META_BinarySearch} {ZeroCopyIndexing} {GOTCHA-LOAD-02} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -36,7 +36,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-13 | ハッシュ＋RadixBinaryTreeView シンボル検索 | エクスポートシンボル登録済み | `lookup_export(name)` | FNV-1a ハッシュと RadixBinaryTreeView による $O(1)+O(\log n)$ 索引探索後、ROM上の元文字列を照合して正しい`ExportEntry`を返す。未登録名は`None` | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
 | TEST-LOAD-14 | 関数アクセサの遅延デコード | 任意の関数 | `get_function(idx).get_code_stream()` | localsベクタ宣言をスキップした実行本体ストリームを返す | function_accessor |
 | TEST-LOAD-15 | グローバルアクセサ | 任意のグローバル変数宣言 | `get_global(idx).get_metadata()` | (valtype, mutable)を正しく返す | global_accessor |
-| TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」 |
+| TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」、`GOTCHA-LOAD-02` |
 
 ### 複数モジュール・インポート解決
 <!-- traceability: {MultiModule_Support} {ZeroCopyIndexing} -->
@@ -83,11 +83,12 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-58 | BasicBlock単位の導出値注釈プール構築 | 複数ブロックにLEB128即値、`br_table`、固定幅`f32.const`/`f64.const`を含む関数 | Loaderの各ブロック別pool範囲、連結順、BasicBlockの開始byte offsetを検査する | 各BasicBlockのコード範囲を個別にパースし、実行時の導出値だけを8bit-packed関数poolへブロック順に追加する。LEB128復号値は保存しない。localはu16フレーム語offsetとu8幅、indexはu16、定数はi32=u32/i64=u64、メモリ実効offsetはu32とする。可変LEB128命令だけu8幅recordを持ち、固定幅命令はopcodeから長さを求める。`br_table`はu16 label countと4-byte branch record列（u16 target block index、u8 stack_base_words、u8 result_words）を格納し、label countのu16超過は`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。fixed-width float payloadとtable indexはpoolへ入れず、PC/注釈offset表も生成しない | `{Loader_BasicBlockIndex}`, `interpreter.md`「Interpreter注釈プール」 |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {Loader_BasicBlockIndex} {GOTCHA-LOAD-01} {LoaderRollbackOnFailure} -->
+<!-- traceability: {Loader_BasicBlockIndex} {GOTCHA-LOAD-01} {GOTCHA-LOAD-02} {LoaderRollbackOnFailure} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-LOAD-01 | ハッシュ衝突時の文字列完全一致確認（シンボル誤認防止） | 同一ハッシュ値を持つ異なるシンボル名 | `lookup_export(name)` を実行 | ハッシュ値による探索後に ROM 上の文字列を 1 回比較し、異なる文字列であれば一致と誤判定しない。 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
+| GOTCHA-LOAD-02 | TEST-LOAD-16 インポートメモリの初期化 | 最小0ページの宣言に現在1ページ・最大2ページのメモリを提供する。対照としてモジュール内で0ページを定義する | 定数とインポート済み不変グローバルでオフセットを指定し、末尾の内外にDataを配置する。後続セグメントだけが範囲外の場合と、拡張後に再エクスポートして別モジュールで解決する場合も試す | 提供元とゲストの両方から同じ初期化結果を読める。再インポートでは拡張後のページ数を参照し、vMMIOのマッピングは引き継がない。末尾ちょうどの空データは成功する。範囲外では先行分を含め提供元の内容を保存する。内部定義の0ページには1バイトも配置できない | [ローダ設計](docs/components/tier2_runtime/runtime_loader.md) |
 | {LoaderRollbackOnFailure} | ロード失敗時のアロケータ完全ロールバック（メモリリーク防止） | 不正なセクションまたはアリーナ容量を超える WASM バイナリ | `prepare_module` を実行 | パースまたは確保失敗時にバンプポインタがロード開始前の位置へ巻き戻される。 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
 | {Loader_BasicBlockIndex} | 基本ブロックメタ情報の所有と可変JIT参照の分離 | WASMモジュールをロード済み | 同じPCをRadix検索し、境界・制御情報とJIT参照をキャッシュ変更の前後で比較する | 境界・制御情報・注釈プールoffsetは不変である。`jit_cache_reference`だけはJITキャッシュの挿入・移動・退役で更新または無効化される。索引の再構築や動的確保は発生しない | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md), `Loader_BasicBlockIndex` |
 | TEST-LOAD-59 | assert無効時の不正バイナリtrap | 不正ヘッダ、短い整数・float即値、短いmemory index、未対応subopcode、型スタック違反 | アサート無効構成（`-O`相当）から`parse`を実行する | `InvalidWasm`を送出し、`INVALID_WASM_BINARY`を保持する | `{LoaderRollbackOnFailure}` |
@@ -103,7 +104,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | :--- | :--- |
 | TEST-LOAD-01..TEST-LOAD-07 | 不正ヘッダ、section境界・順序、型・メモリ上限の拒否とアロケータwatermark復元 |
 | `TEST-LOAD-10` | 型レコードの範囲、引数型・戻り型・関数コードと原本バイナリの同一所有者参照 |
-| `TEST-LOAD-16` | 原本上のData/Elementセクション範囲、インポート済みimmutable globalを使う初期化、メモリとテーブル状態 |
+| `TEST-LOAD-16` | 原本上のData/Elementセクション範囲、インポート済みimmutable globalを使う初期化、提供元とゲストのメモリ内容、テーブル状態 |
 | TEST-LOAD-20..TEST-LOAD-24 | 未解決状態、関数リンク、シグネチャ拒否、部分リンク防止、登録上限 |
 | TEST-LOAD-30..TEST-LOAD-32 | 関数上限、64件超のexport保持、u32/u64 LEB128のバイト上限 |
 | `TEST-LOAD-46` | 既知のハッシュ衝突名をパーサのエクスポート検索で区別 |

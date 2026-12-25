@@ -156,3 +156,39 @@ test("Loader rejects malformed WASM binaries with invalid_wasm_binary", () => {
   assert.equal(res.ok, false);
   if (!res.ok) assert.equal(res.error.code, "invalid_wasm_binary");
 });
+
+test("SHM rejects overflowing addresses, missing identity and stale translations after handle reuse", () => {
+  const base = 0xe0000000;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], exportName: "read",
+      body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_MUL).i32Load(base + 1).op(OP.RETURN).bytes }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode });
+    assert.ok(sys.vsoc.load(wasm, 1).ok);
+    const mem = sys.vsoc.currentMemory!;
+    const block = sys.memory.allocateShared(1, 64);
+    assert.ok(block.ok);
+    const handle = block.value.handle;
+    mem.mapShared(base, handle, sys.memory.getSharedBytes(handle)!, (h) => sys.memory.readSharedOwner(h));
+    assert.ok(mem.loadU32(base, 1).ok);
+    assert.deepEqual(mem.storeU32(base, 42, undefined), { ok: false, error: "owner_mismatch" });
+    assert.deepEqual(mem.storeU32(base + 2 ** 32, 42, 1), { ok: false, error: "oob_access" });
+    for (let i = 0; i < 3; i += 1) {
+      const result = sys.vsoc.callExport("read", [-1]);
+      assert.ok(result.kind === "trap");
+      assert.equal(result.reason, "oob_access");
+    }
+    if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
+    assert.ok(sys.memory.allocateShared(3, 64).ok);
+    assert.ok(sys.memory.releaseShared(1, handle).ok);
+    const moved = sys.memory.allocateShared(1, 128);
+    assert.ok(moved.ok && moved.value.handle === handle);
+    const other = sys.memory.allocateShared(2, 64);
+    assert.ok(other.ok);
+    sys.memory.getSharedBytes(other.value.handle)!.fill(0xab);
+    assert.deepEqual(mem.loadU32(base, 1), { ok: false, error: "unregistered_page" });
+  }
+});

@@ -32,7 +32,9 @@ theorem valTypeWords_pos (t : ValType) : 1 ≤ valTypeWords t ∧ valTypeWords t
 
 /-! ### 1. Non-wrapping linear memory bounds checking (Claim L1) -/
 
-/-- Overflow-free bounds check: `offset ≤ memSize ∧ len ≤ memSize - offset`. -/
+/-- Overflow-free bounds check: `offset ≤ memSize ∧ len ≤ memSize - offset`.
+For active data segments, `memSize` is the resolved memory's current byte
+length, including growth before import (GOTCHA-LOAD-02). -/
 def safeInBounds (offset len memSize : Nat) : Bool :=
   decide (offset ≤ memSize ∧ len ≤ memSize - offset)
 

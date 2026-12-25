@@ -32,7 +32,8 @@ export const API_SLOT_BACKEDGE = 9;
 export const API_SLOT_MEM_LOAD = 10;
 export const API_SLOT_MEM_STORE = 11;
 export const API_SLOT_NUMERIC_TRAP = 12;
-export const RUNTIME_API_SLOTS = 13;
+export const API_SLOT_BULK_MEMORY = 13;
+export const RUNTIME_API_SLOTS = 14;
 
 export const POOL_I32_CAP = 8;
 export const POOL_I64_CAP = 4;
@@ -172,10 +173,6 @@ export class CommonCodeRegion {
   readonly apiResI32: WebAssembly.Global;
   readonly apiArg0I64: WebAssembly.Global;
   readonly apiResI64: WebAssembly.Global;
-  readonly apiArg0F32: WebAssembly.Global;
-  readonly apiResF32: WebAssembly.Global;
-  readonly apiArg0F64: WebAssembly.Global;
-  readonly apiResF64: WebAssembly.Global;
   readonly dynCounterGlobal: WebAssembly.Global;
   readonly chainHopsGlobal: WebAssembly.Global;
   private readonly chainTargetGlobals: WebAssembly.Global[];
@@ -205,18 +202,14 @@ export class CommonCodeRegion {
     this.apiResI32 = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.apiArg0I64 = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.apiResI64 = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
-    this.apiArg0F32 = new WebAssembly.Global({ value: "f32", mutable: true }, 0);
-    this.apiResF32 = new WebAssembly.Global({ value: "f32", mutable: true }, 0);
-    this.apiArg0F64 = new WebAssembly.Global({ value: "f64", mutable: true }, 0);
-    this.apiResF64 = new WebAssembly.Global({ value: "f64", mutable: true }, 0);
     this.dynCounterGlobal = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.chainHopsGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.chainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
     this.altChainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
     this.i32Globals = Array.from({ length: POOL_I32_CAP }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
     this.i64Globals = Array.from({ length: POOL_I64_CAP }, () => new WebAssembly.Global({ value: "i64", mutable: true }, 0n));
-    this.f32Globals = Array.from({ length: POOL_F32_CAP }, () => new WebAssembly.Global({ value: "f32", mutable: true }, 0));
-    this.f64Globals = Array.from({ length: POOL_F64_CAP }, () => new WebAssembly.Global({ value: "f64", mutable: true }, 0));
+    this.f32Globals = Array.from({ length: POOL_F32_CAP }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
+    this.f64Globals = Array.from({ length: POOL_F64_CAP }, () => new WebAssembly.Global({ value: "i64", mutable: true }, 0n));
     this.spillGlobals = Array.from({ length: MAX_SPILL_WORDS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
 
     const owned = new Uint8Array(bin.byteLength);
@@ -538,13 +531,14 @@ export class ThreeBankCodeCache {
   }
 
   insert(headPc: number, successorPc: number | null, codeBytes: number): CachedTraceEntry {
+    // The compiler has embedded peekNextSlot() in the trace and its API records.
+    const slotId = this.allocateSlot();
     const active = this.banks[this.activeBankIdx]!;
     if ((active.usedBytes + codeBytes > active.capacityBytes && active.entries.length > 0) || this.residentCountValue >= MAX_RESIDENT_SLOTS) {
       this.rotateAndEvictOldest();
     }
     const bankIndex = this.activeBankIdx;
     const targetBank = this.banks[bankIndex]!;
-    const slotId = this.allocateSlot();
     const entry: CachedTraceEntry = { slotId, headPc, successorPc, bankIndex, codeBytes, chainTargetSlot: null, altChainTargetSlot: null };
     const insertPos = this.lowerBoundBank(targetBank.entries, headPc);
     targetBank.entries.splice(insertPos, 0, entry);

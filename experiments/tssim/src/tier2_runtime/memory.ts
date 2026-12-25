@@ -116,6 +116,8 @@ export class RuntimeMemory implements MemoryContract {
   private nextTaskHeapBase = 0x1000_0000;
   private jitRegionIssued = false;
 
+  onUnmapShared?: (handle: number) => void;
+
   constructor(config: SystemConfig) {
     this.config = config;
     this.hostPool = new CoalescingFreeListPool(config.hostHeapBytes);
@@ -226,6 +228,7 @@ export class RuntimeMemory implements MemoryContract {
     if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
+    this.onUnmapShared?.(handle);
     slot.ownerTask = 0;
     return ok(undefined);
   }
@@ -262,6 +265,7 @@ export class RuntimeMemory implements MemoryContract {
     if (!slot || !slot.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
+    this.onUnmapShared?.(handle);
     this.shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
     slot.active = false;
     slot.ownerTask = 0;

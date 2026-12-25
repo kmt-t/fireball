@@ -195,6 +195,15 @@ export class ExecutionContext {
     return [this.localStackWords[base] ?? 0, this.localStackWords[base + 1] ?? 0];
   }
 
+  readLocalBits(localIndex: number): WasmValue {
+    const body = this.currentFuncBody;
+    const base = this.current_local_base + body.localOffsets[localIndex]!;
+    const low = this.localStackWords[base]!;
+    const type = body.localTypes[localIndex];
+    if (type !== 0x7e && type !== 0x7c) return low;
+    return (BigInt(this.localStackWords[base + 1]!) << 32n) | BigInt(low);
+  }
+
   readLocalValue(localIndex: number): WasmValue {
     const body = this.currentFuncBody;
     const off = body.localOffsets[localIndex];

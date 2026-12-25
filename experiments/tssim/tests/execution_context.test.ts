@@ -129,6 +129,17 @@ test("Single function-entry capacity checks trap before side effects", () => {
         typeIndex: 0,
         locals: [],
         exportName: "deep_op",
+        // Each function fits the loader limit, but the third frame would exceed
+        // the shared eight-word stack before entering its body.
+        body: new CodeBuilder().i64Const(1n).i64Const(2n).call(1).op(OP.DROP)
+          .op(OP.DROP).op(OP.DROP).i32Const(1).bytes,
+      },
+      {
+        typeIndex: 0, locals: [],
+        body: new CodeBuilder().i64Const(1n).call(2).op(OP.DROP).op(OP.DROP).i32Const(1).bytes,
+      },
+      {
+        typeIndex: 0, locals: [],
         body: new CodeBuilder()
           // Side effect BEFORE the deep expression must NOT execute when entry check fails
           .i32Const(0)
@@ -146,7 +157,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
     ],
   });
 
-  const opSys = createSystem({ mode: "interpreter", config: { operandStackWords: 3, maxValueStack: 1 } });
+  const opSys = createSystem({ mode: "interpreter", config: { operandStackWords: 8, maxValueStack: 4 } });
   assert.ok(opSys.vsoc.load(opMod).ok);
   const opTrap = opSys.vsoc.callExport("deep_op");
   assert.equal(opTrap.kind, "trap");

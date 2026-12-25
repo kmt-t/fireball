@@ -5,8 +5,13 @@ import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpret
 import { TRAP_UNSUPPORTED, type WasmValue } from "./execution_context.ts";
 import { EVENT_KIND_MODULE_LOADED, type RuntimeEventSink } from "./observability.ts";
 import { VirqController } from "./virq.ts";
-import { VmmioSpace, type VdmaHandler } from "./vmmio.ts";
-import { forEachDataSegment, loadWasmModule, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
+import { LinearMemory, VmmioSpace, WASM_PAGE_SIZE, type VdmaHandler } from "./vmmio.ts";
+import { forEachDataSegment, loadWasmModule, type ImmutableGlobalImport, type WasmLoadError, type WasmModuleView } from "./wasm/module.ts";
+
+export interface GuestImports {
+  readonly globals?: readonly ImmutableGlobalImport[];
+  readonly memories?: readonly { module: string; name: string; memory: LinearMemory }[];
+}
 
 /**
  * Tier 2 VsocRuntime ({OneRuntimeOneGuest}): owns one guest instance's lifecycle,
@@ -37,8 +42,11 @@ export class VsocRuntime {
     this.metadataArena = new BumpArena(config.runtimeArenaBytes);
   }
 
+  private vdmaHandler?: VdmaHandler;
+
   setVdmaHandler(handler: VdmaHandler | null): void {
-    this.interpreter.vdmaHandler = handler;
+    this.vdmaHandler = handler ?? undefined;
+    if (this.memory) this.memory.vdmaHandler = this.vdmaHandler;
   }
 
   get executionState(): VsocState {
@@ -61,9 +69,39 @@ export class VsocRuntime {
     return this.lastExecOutcome;
   }
 
-  load(bytes: Uint8Array, callerTaskId?: TaskId): Result<WasmModuleView, WasmLoadError> {
+  private initializeMemory(mod: WasmModuleView, supplied?: LinearMemory): Result<VmmioSpace, WasmLoadError> {
+    const limit = this.config.maxLinearMemoryPages;
+    const declaredMax = mod.memoryLimits?.maxPages ?? null;
+    const backing = supplied ?? new LinearMemory(
+      mod.memoryLimits?.initialPages ?? 1, Math.min(declaredMax ?? limit, limit), declaredMax,
+    );
+    const vmmio = new VmmioSpace(backing, backing.maxPages, this.config.vmmioMaxPtes, this.config.vmmioTlbEntries,
+      this.config.maxShmBlocks, this.config.maxShmPages);
+    vmmio.vdmaHandler = this.vdmaHandler;
+    let segError: number | null = null;
+    const copied = forEachDataSegment(mod, (offset, data) => {
+      const wrote = vmmio.writeSlice(offset, data);
+      if (!wrote.ok) segError = offset;
+      return wrote.ok;
+    });
+    if (!copied) return err({ code: "invalid_wasm_binary", message: `Data segment OOB at ${segError}` });
+    return ok(vmmio);
+  }
+
+  load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
     this.metadataArena.reset();
+    let supplied: LinearMemory | undefined;
     const loaded = loadWasmModule(bytes, this.metadataArena, {
+      importedGlobals: imports?.globals,
+      resolveMemory: (module, name, limits) => {
+        const host = imports?.memories?.findLast((m) => m.module === module && m.name === name)?.memory;
+        if (!host || host.maxPages > this.config.maxLinearMemoryPages) return null;
+        // GOTCHA-LOAD-02: the import minimum is a constraint, not an allocation size.
+        if (host.buffer.byteLength < limits.initialPages * WASM_PAGE_SIZE) return null;
+        if (limits.maxPages !== null && (host.declaredMax === null || host.declaredMax > limits.maxPages)) return null;
+        supplied = host;
+        return host.buffer.byteLength;
+      },
       maxFunctions: this.config.maxFunctions,
       maxTypes: this.config.maxTypes,
       maxImports: this.config.maxImports,
@@ -81,32 +119,12 @@ export class VsocRuntime {
       return loaded;
     }
     const mod = loaded.value;
-    const initPages = mod.memoryLimits?.initialPages ?? 1;
-    const maxPages = Math.min(
-      mod.memoryLimits?.maxPages ?? this.config.maxLinearMemoryPages,
-      this.config.maxLinearMemoryPages,
-    );
-    const vmmio = new VmmioSpace(
-      initPages,
-      Math.max(initPages, maxPages),
-      this.config.vmmioMaxPtes,
-      this.config.vmmioTlbEntries,
-      this.config.maxShmBlocks,
-      this.config.maxShmPages,
-    );
-    let segError: number | null = null;
-    const copied = forEachDataSegment(mod, (offset, data) => {
-      const wrote = vmmio.writeSlice(offset, data);
-      if (!wrote.ok) {
-        segError = offset;
-        return false;
-      }
-      return true;
-    });
-    if (!copied) {
+    const memory = this.initializeMemory(mod, supplied);
+    if (!memory.ok) {
       this.state = "trapped";
-      return err({ code: "invalid_wasm_binary", message: `Data segment OOB at ${segError}` });
+      return memory;
     }
+    const vmmio = memory.value;
     this.moduleView = mod;
     this.memory = vmmio;
     this.execContext = new ExecutionContext(mod, vmmio, this.config, callerTaskId);
@@ -125,7 +143,7 @@ export class VsocRuntime {
         this.lastExecOutcome = prepErr;
         return err({ code: "invalid_wasm_binary", message: prepErr.kind === "trap" ? prepErr.reason : "start failed" });
       }
-      const outcome = this.interpreter.run(this.execContext, 1_000_000);
+      const outcome = this.interpreter.run(this.execContext, 1_000_000, true);
       this.lastExecOutcome = outcome;
       if (outcome.kind !== "returned") {
         this.updateStateFromOutcome(outcome);
@@ -139,27 +157,28 @@ export class VsocRuntime {
     return ok(mod);
   }
 
-  prepareExport(exportName: string, args: readonly WasmValue[] = []): ExecOutcome | null {
+  prepareExport(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
-    const res = this.interpreter.prepareExportCall(this.execContext, exportName, args);
+    const res = this.interpreter.prepareExportCall(this.execContext, exportName, args, rawBits);
     if (res) {
-      this.state = "trapped";
+      this.lastExecOutcome = res;
+      this.updateStateFromOutcome(res);
       return res;
     }
     this.state = "running";
     return null;
   }
 
-  resume(maxSteps = 1_000_000): ExecOutcome {
+  resume(maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
     if (!this.execContext) {
       this.state = "trapped";
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
-    const outcome = this.interpreter.run(this.execContext, maxSteps);
+    const outcome = this.interpreter.run(this.execContext, maxSteps, continueOnYield);
     this.lastExecOutcome = outcome;
     this.updateStateFromOutcome(outcome);
     return outcome;
@@ -171,6 +190,7 @@ export class VsocRuntime {
       return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     const res = this.interpreter.stepOne(this.execContext);
+    this.lastExecOutcome = res;
     if (res) {
       this.updateStateFromOutcome(res);
     } else {

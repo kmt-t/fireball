@@ -162,8 +162,9 @@ export class IpcRouter {
     }
 
     const shmHandles = entries.filter((e) => e.isShmHandle).map((e) => e.value);
-    for (const handle of shmHandles) {
-      if (this.memory.readSharedOwner(handle) !== caller.id) {
+    for (let i = 0; i < shmHandles.length; i += 1) {
+      const handle = shmHandles[i]!;
+      if (shmHandles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== caller.id) {
         return err("err_invalid_ownership");
       }
     }
@@ -180,13 +181,16 @@ export class IpcRouter {
       responseCode: IPC_RESPONSE_PENDING,
       entries: [...entries],
     };
-    this.taskPort.cspSend(channel, msg);
+    this.taskPort.cspSend(channel, msg, () => {
+      // An undelivered grant still belongs to the rendezvous (owner 0).
+      for (const handle of shmHandles) this.memory.releaseShared(0, handle);
+    });
     return ok(msg);
   }
 
   receiveMessage(channel: ChannelId): Result<IpcMessage, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
-    if (!caller) {
+    if (!caller || this.channelRoles[channel] !== caller.role) {
       return err("err_permission_denied");
     }
     const delivered = this.taskPort.cspRecv<IpcMessage>(channel);

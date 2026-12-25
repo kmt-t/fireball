@@ -87,3 +87,16 @@ test("CoosKernel interrupt queue stays bounded and never mutates task states on 
   assert.equal(printk.records.length, 1);
   assert.equal(coos.drainInterrupts().length, 2);
 });
+
+test("Terminated READY ids are removed before reuse at capacity", () => {
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, maxTasks: 2 }, new BufferedPrintkSink());
+  const old = coos.registerTask("old", "runtime", () => "done");
+  const seen: string[] = [];
+  assert.ok(old.ok);
+  assert.ok(coos.registerTask("peer", "runtime", () => { seen.push("peer"); return "yield"; }).ok);
+  assert.ok(coos.terminateTask(old.value).ok);
+  const next = coos.registerTask("new", "runtime", () => { seen.push("new"); return "yield"; });
+  assert.deepEqual(next, old);
+  coos.runUntilIdle(4);
+  assert.deepEqual(seen, ["peer", "new", "peer", "new"]);
+});

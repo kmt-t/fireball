@@ -50,7 +50,7 @@ export interface ImportEntry {
 export interface GlobalDef {
   readonly valType: ValType;
   readonly mutable: boolean;
-  readonly initValue: number | bigint;
+  readonly initValue: number | bigint; // Floating-point initializers retain their IEEE-754 bits
 }
 
 export interface ExportEntry {
@@ -165,8 +165,8 @@ function readConstExpr(cursor: ByteCursor, globals: readonly GlobalDef[]): numbe
   switch (op) {
     case OP.I32_CONST: val = cursor.readI32(); break;
     case OP.I64_CONST: val = cursor.readI64(); break;
-    case OP.F32_CONST: val = cursor.readF32(); break;
-    case OP.F64_CONST: val = cursor.readF64(); break;
+    case OP.F32_CONST: val = cursor.readF32Bits(); break;
+    case OP.F64_CONST: val = cursor.readF64Bits(); break;
     case OP.GLOBAL_GET: {
       const idx = cursor.readU32();
       const g = globals[idx];
@@ -205,7 +205,12 @@ function readBlockType(
 function readLimits(cursor: ByteCursor): MemoryLimits {
   const flag = cursor.readU8();
   if (flag === 0x00) return { initialPages: cursor.readU32(), maxPages: null };
-  if (flag === 0x01) return { initialPages: cursor.readU32(), maxPages: cursor.readU32() };
+  if (flag === 0x01) {
+    const initialPages = cursor.readU32();
+    const maxPages = cursor.readU32();
+    if (maxPages < initialPages) throw new WasmDecodeError("Maximum below minimum");
+    return { initialPages, maxPages };
+  }
   throw new WasmDecodeError(`Invalid limits flag: 0x${flag.toString(16)}`);
 }
 
@@ -238,7 +243,7 @@ interface ModuleCounts {
   exportCount: number;
   dataSegmentCount: number;
   dataCount: number | null;
-  unsupportedMemory: boolean;
+  memoryCount: number;
 }
 
 function arenaReserve(arena: BumpArena | undefined, sizeBytes: number, align: number): number {
@@ -271,8 +276,8 @@ function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
     const kind = sec.readU8();
     if (kind === 0) { sec.readU32(); counts.funcImportCount += 1; }
     else if (kind === 1) { sec.readU8(); readLimits(sec); }
-    else if (kind === 2) { readLimits(sec); }
-    else if (kind === 3) { readValType(sec); sec.readU8(); }
+    else if (kind === 2) { readLimits(sec); counts.memoryCount += 1; }
+    else if (kind === 3) { readValType(sec); sec.readU8(); counts.globalCount += 1; }
     else throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
   }
 }
@@ -292,7 +297,7 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     exportCount: 0,
     dataSegmentCount: 0,
     dataCount: null,
-    unsupportedMemory: false,
+    memoryCount: 0,
   };
   const root = new ByteCursor(bytes, 8, bytes.byteLength);
   let lastOrder = 0;
@@ -314,8 +319,8 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     if (id === 1) counts.typeCount = sec.readU32();
     else if (id === 2) countImportSection(sec, counts);
     else if (id === 3) counts.funcCount = sec.readU32();
-    else if (id === 5 && sec.readU32() > 1) counts.unsupportedMemory = true;
-    else if (id === 6) counts.globalCount = sec.readU32();
+    else if (id === 5) counts.memoryCount += sec.readU32();
+    else if (id === 6) counts.globalCount += sec.readU32();
     else if (id === 7) counts.exportCount = sec.readU32();
     else if (id === 11) counts.dataSegmentCount = sec.readU32();
     else if (id === 12) counts.dataCount = sec.readU32();
@@ -368,6 +373,7 @@ function analyzeFunctionBody(
   localTypes: readonly ValType[],
   resultWords: number,
   moduleBlocks: BasicBlock[],
+  limits?: LoaderLimits,
 ): {
   readonly ops: readonly RawBuildOp[];
   readonly maxOperandWords: number;
@@ -490,6 +496,7 @@ function analyzeFunctionBody(
       case OP.BLOCK:
       case OP.LOOP:
       case OP.IF: {
+        if (frames.length > (limits?.maxNestingDepth ?? 32)) throw new WasmDecodeError("FB_CONF_MAX_NESTING_DEPTH exceeded");
         const bt = readBlockType(cursor, types);
         imm0 = bt.imm;
         const bw = bt.resultWords;
@@ -664,11 +671,10 @@ function analyzeFunctionBody(
       case OP.PREFIX_FC: {
         imm0 = cursor.readU32();
         if (imm0 === FC_SUBOP.MEMORY_COPY) {
-          cursor.readU8();
-          cursor.readU8();
+          if (cursor.readU8() !== 0 || cursor.readU8() !== 0) throw new WasmDecodeError("memory.copy requires memory 0");
           popW(1); popW(1); popW(1);
         } else if (imm0 === FC_SUBOP.MEMORY_FILL) {
-          cursor.readU8();
+          if (cursor.readU8() !== 0) throw new WasmDecodeError("memory.fill requires memory 0");
           popW(1); popW(1); popW(1);
         } else if (imm0 >= 0 && imm0 <= 3) {
           popW(); pushW(1);
@@ -709,6 +715,7 @@ function analyzeFunctionBody(
       }
     }
 
+    if (wordWidths.length > (limits?.maxValueStack ?? 64)) throw new WasmDecodeError("FB_CONF_MAX_VALUE_STACK exceeded");
     const opRecord: RawBuildOp = {
       pc,
       opcode,
@@ -802,7 +809,16 @@ function hashImportPairBytes(bytes: Uint8Array, mOff: number, mLen: number, fOff
   return h >>> 0;
 }
 
+export interface ImmutableGlobalImport {
+  readonly module: string;
+  readonly name: string;
+  readonly valType: ValType;
+  readonly value: number | bigint;
+}
+
 export interface LoaderLimits {
+  readonly importedGlobals?: readonly ImmutableGlobalImport[];
+  readonly resolveMemory?: (module: string, name: string, limits: MemoryLimits) => number | null;
   readonly maxFunctions?: number;
   readonly maxTypes?: number;
   readonly maxImports?: number;
@@ -836,7 +852,7 @@ export function loadWasmModule(
 
     // Pass 1: validate section headers/order/bounds and collect exact fixed capacities.
     const counts = scanModulePass1(bytes);
-    if (counts.unsupportedMemory) {
+    if (counts.memoryCount > 1) {
       if (arena) arena.restore(watermark);
       return err({ code: "unsupported_feature", message: "Only single linear memory is supported ({Wasm32Only})" });
     }
@@ -869,6 +885,7 @@ export function loadWasmModule(
     let entitiesLen = 0;
     let tableSize = 0;
     let memoryLimits: MemoryLimits | null = null;
+    let importedMemoryBytes: number | undefined;
     let startFuncIndex: number | null = null;
     let codeSectionOffset = 0;
     let codeSectionSize = 0;
@@ -879,6 +896,11 @@ export function loadWasmModule(
     let dataSegmentCount = 0;
     let importedFuncCount = 0;
     const dataCount = counts.dataCount;
+    const readTypeIndex = (cursor: ByteCursor): number => {
+      const idx = cursor.readU32();
+      if (idx >= typesLen) throw new WasmDecodeError(`Unknown function type ${idx}`);
+      return idx;
+    };
 
     for (const span of counts.sections) {
       const sectionId = span.id;
@@ -919,7 +941,7 @@ export function loadWasmModule(
                 nameOffset: fldSpan.offset,
                 nameLength: fldSpan.length,
                 kind: "func",
-                typeIndex: sec.readU32(),
+                typeIndex: readTypeIndex(sec),
               };
               importedFuncCount += 1;
             } else if (kind === 1) {
@@ -934,6 +956,18 @@ export function loadWasmModule(
               };
             } else if (kind === 2) {
               memoryLimits = readLimits(sec);
+              if (limits?.resolveMemory) {
+                const size = limits.resolveMemory(
+                  UTF8_VALIDATOR.decode(bytes.subarray(modSpan.offset, modSpan.offset + modSpan.length)),
+                  UTF8_VALIDATOR.decode(bytes.subarray(fldSpan.offset, fldSpan.offset + fldSpan.length)),
+                  memoryLimits,
+                );
+                if (size === null) {
+                  if (arena) arena.restore(watermark);
+                  return err({ code: "unsupported_feature", message: "Unresolved or incompatible memory import" });
+                }
+                importedMemoryBytes = size;
+              }
               imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
@@ -942,9 +976,25 @@ export function loadWasmModule(
                 kind: "memory",
               };
             } else if (kind === 3) {
-              readValType(sec);
+              const valType = readValType(sec);
               const mutByte = sec.readU8();
               if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
+              const binding = limits?.importedGlobals?.find((g) =>
+                romSpanEqualsBytes(bytes, modSpan.offset, modSpan.length, UTF8_ENCODER.encode(g.module)) &&
+                romSpanEqualsBytes(bytes, fldSpan.offset, fldSpan.length, UTF8_ENCODER.encode(g.name)));
+              if (!binding || mutByte !== 0) {
+                if (arena) arena.restore(watermark);
+                return err({ code: "unsupported_feature", message: "Unresolved or mutable global import" });
+              }
+              if (binding.valType !== valType || (typeof binding.value === "bigint") !== (valType === VALTYPE_I64)) {
+                throw new WasmDecodeError("Global import type mismatch");
+              }
+              const initValue = valType === VALTYPE_F32
+                ? new Uint32Array(new Float32Array([Number(binding.value)]).buffer)[0]!
+                : valType === VALTYPE_F64
+                  ? new BigUint64Array(new Float64Array([Number(binding.value)]).buffer)[0]!
+                  : binding.value;
+              globals[globalsLen++] = { valType, mutable: false, initValue };
               imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
@@ -960,7 +1010,7 @@ export function loadWasmModule(
         }
         case 3: {
           const count = sec.readU32();
-          for (let i = 0; i < count; i += 1) funcTypeIndices[funcTypesLen++] = sec.readU32();
+          for (let i = 0; i < count; i += 1) funcTypeIndices[funcTypesLen++] = readTypeIndex(sec);
           break;
         }
         case 4: {
@@ -1013,9 +1063,12 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const flags = sec.readU32();
             if (flags !== 0) throw new WasmDecodeError(`Unsupported element segment mode: ${flags}`);
-            readConstExpr(sec, globals.slice(0, globalsLen));
+            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen))) >>> 0;
             const n = sec.readU32();
-            for (let j = 0; j < n; j += 1) sec.readU32();
+            if (offset + n > tableSize) throw new WasmDecodeError("Element segment exceeds table bounds");
+            for (let j = 0; j < n; j += 1) {
+              if (sec.readU32() >= importedFuncCount + funcTypesLen) throw new WasmDecodeError("Unknown element function");
+            }
           }
           break;
         }
@@ -1046,6 +1099,9 @@ export function loadWasmModule(
             for (let d = 0; d < declCount; d += 1) {
               const lc = sec.readU32();
               const vt = readValType(sec);
+              if (lc > (limits?.maxLocals ?? 256) - declaredLocals.length) {
+                throw new WasmDecodeError("FB_CONF_MAX_LOCALS exceeded");
+              }
               for (let k = 0; k < lc; k += 1) declaredLocals.push(vt);
             }
             const startPc = sec.offset - sectionStart;
@@ -1075,6 +1131,7 @@ export function loadWasmModule(
               localTypes,
               resultWords,
               blocks,
+              limits,
             );
             const bodyByteLen = Math.max(1, endPc - startPc);
             const poolLimit = (limits?.annotationPoolBytesPerBodyByte ?? 5) * bodyByteLen;
@@ -1120,8 +1177,12 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const segStart = sec.offset;
             if (sec.readU32() !== 0) throw new WasmDecodeError("Unsupported data segment mode");
-            readConstExpr(sec, globals.slice(0, globalsLen));
+            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen))) >>> 0;
             const dataLen = sec.readU32();
+            // GOTCHA-LOAD-02: validate every range before any host-visible write.
+            if (importedMemoryBytes !== undefined && offset + dataLen > importedMemoryBytes) {
+              throw new WasmDecodeError(`Data segment OOB at ${offset}`);
+            }
             sec.readBytes(dataLen);
             entities[entitiesLen++] = { kind: "DATA", startOffset: segStart, endOffset: sec.offset, index: i };
           }
@@ -1337,7 +1398,7 @@ export function forEachDataSegment(
   const count = sec.readU32();
   for (let i = 0; i < count; i += 1) {
     sec.readU32(); // mode 0 validated in pass 1
-    const offset = Number(readConstExpr(sec, mod.globals));
+    const offset = Number(readConstExpr(sec, mod.globals)) >>> 0;
     const dataLen = sec.readU32();
     if (!onSegment(offset, sec.readBytes(dataLen))) return false;
   }

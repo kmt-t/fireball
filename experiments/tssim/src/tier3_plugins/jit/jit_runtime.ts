@@ -23,9 +23,10 @@ import {
 } from "../../tier2_runtime/plugin.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
 import type { BasicBlock, FunctionBody, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
-import { OP, skipImmediate, VALTYPE_F32, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
+import { FC_SUBOP, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
+  API_SLOT_BULK_MEMORY,
   API_SLOT_DIV_S,
   API_SLOT_DIV_U,
   API_SLOT_GLOBAL_GET,
@@ -360,20 +361,16 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const def = ctx.mod.globals[idx];
     const val = ctx.globals[idx];
     if (!def || val === undefined) return this.trapFromApi(TRAP_UNREACHABLE, `global.get OOB: ${idx}`, pc);
-    if (def.valType === VALTYPE_I64) common.apiResI64.value = typeof val === "bigint" ? val : BigInt(val | 0);
-    else if (def.valType === VALTYPE_F32) common.apiResF32.value = Number(val);
-    else if (def.valType === VALTYPE_F64) common.apiResF64.value = Number(val);
-    else common.apiResI32.value = typeof val === "bigint" ? Number(val) | 0 : val | 0;
+    if (typeof val === "bigint") common.apiResI64.value = val;
+    else common.apiResI32.value = val;
     return 1;
   }
 
   private apiGlobalSet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
     const def = ctx.mod.globals[idx];
     if (!def || idx >= ctx.globals.length) return this.trapFromApi(TRAP_UNREACHABLE, `global.set OOB: ${idx}`, pc);
-    if (def.valType === VALTYPE_I64) ctx.globals[idx] = BigInt.asIntN(64, BigInt(common.apiArg0I64.value));
-    else if (def.valType === VALTYPE_F32) ctx.globals[idx] = Number(common.apiArg0F32.value);
-    else if (def.valType === VALTYPE_F64) ctx.globals[idx] = Number(common.apiArg0F64.value);
-    else ctx.globals[idx] = Number(common.apiArg0I32.value) | 0;
+    ctx.globals[idx] = def.valType === VALTYPE_I64 || def.valType === VALTYPE_F64
+      ? BigInt(common.apiArg0I64.value) : Number(common.apiArg0I32.value);
     return 1;
   }
 
@@ -407,6 +404,18 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return 0;
   }
 
+  private apiBulkMemory(ctx: ExecutionContext, common: CommonCodeRegion, sub: number, pc: number): number {
+    const dst = Number(common.apiArg0I32.value) >>> 0;
+    const arg = Number(common.apiArg1I32.value) >>> 0;
+    const len = Number(common.apiResI32.value) >>> 0;
+    const result = sub === FC_SUBOP.MEMORY_COPY
+      ? ctx.memory.copyMemory(dst, arg, len, ctx.memory.vdmaHandler, ctx.caller_task_id)
+      : ctx.memory.fillRam(dst, arg, len);
+    if (result.ok) return 1;
+    const trap = result.error === "owner_mismatch" ? TRAP_OWNER_MISMATCH : TRAP_OOB_ACCESS;
+    return this.trapFromApi(trap, result.error, pc);
+  }
+
   private handleRuntimeApi(apiSlot: number, packedRec: number): number {
     const ctx = this.activeCtx!;
     const common = this.common!;
@@ -424,16 +433,19 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       ctx.syncMemorySize();
       return 1;
     }
-    if (apiSlot === API_SLOT_MEM_LOAD) {
-      const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
-      return this.apiMemLoad(ctx, common, rec.imm, addr, rec.sourceIp);
-    }
-    if (apiSlot === API_SLOT_MEM_STORE) {
-      const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
-      return this.apiMemStore(ctx, common, rec.imm, addr, rec.sourceIp);
-    }
-    if (apiSlot === API_SLOT_NUMERIC_TRAP) return this.apiNumericTrap(common, rec.imm, rec.sourceIp);
     if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);
+    if (apiSlot === API_SLOT_NUMERIC_TRAP) return this.apiNumericTrap(common, rec.imm, rec.sourceIp);
+    return this.dispatchMemoryApi(ctx, common, apiSlot, rec);
+  }
+
+  private dispatchMemoryApi(ctx: ExecutionContext, common: CommonCodeRegion, apiSlot: number, rec: CompiledTrace["apiRecords"][number]): number {
+    if (apiSlot === API_SLOT_BULK_MEMORY) return this.apiBulkMemory(ctx, common, rec.imm, rec.sourceIp);
+    if (apiSlot === API_SLOT_MEM_LOAD || apiSlot === API_SLOT_MEM_STORE) {
+      const addr = (Number(common.apiArg0I32.value) >>> 0) + (rec.aux ?? 0);
+      return apiSlot === API_SLOT_MEM_LOAD
+        ? this.apiMemLoad(ctx, common, rec.imm, addr, rec.sourceIp)
+        : this.apiMemStore(ctx, common, rec.imm, addr, rec.sourceIp);
+    }
     return this.trapFromApi(TRAP_UNREACHABLE, `Invalid API slot ${apiSlot}`, rec.sourceIp);
   }
 
@@ -488,31 +500,27 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     }
   }
 
+  private linkOutbound(trace: CompiledTrace, entry: CachedTraceEntry, mod: WasmModuleView): void {
+    if (trace.exitKind === 2 || trace.spillWordCount > 0) return;
+    const next = mod.blocks[trace.exitBlockIndex];
+    if (next?.funcIndex === trace.funcIndex && this.slotTraces[next.jitCacheReference]?.loopPc === trace.exitPc) {
+      this.cache!.linkChain(entry.slotId, next.jitCacheReference);
+    }
+    if (trace.exitKind !== 3) return;
+    const taken = mod.blocks[trace.takenBlockIndex];
+    if (taken?.funcIndex === trace.funcIndex && this.slotTraces[taken.jitCacheReference]?.loopPc === trace.takenPc) {
+      this.cache!.linkAltChain(entry.slotId, taken.jitCacheReference);
+    }
+  }
+
   private tryLinkTraceNeighbors(mod: WasmModuleView, trace: CompiledTrace, entry: CachedTraceEntry): void {
     const cache = this.cache!;
-    // Primary (fallthrough / loop-exit) outbound link
-    if (trace.exitKind !== 2 && trace.exitBlockIndex !== BLOCK_INDEX_NONE) {
-      const nextBlock = mod.blocks[trace.exitBlockIndex];
-      if (nextBlock && nextBlock.funcIndex === trace.funcIndex && nextBlock.jitCacheReference < JIT_REF_UNOBSERVED) {
-        const nextSlot = nextBlock.jitCacheReference;
-        const nextTrace = this.slotTraces[nextSlot];
-        if (nextTrace && nextTrace.loopPc === trace.exitPc) cache.linkChain(entry.slotId, nextSlot);
-      }
-    }
-    // Alt (taken branch) outbound link for 2-exit traces (exitKind = 3)
-    if (trace.exitKind === 3 && trace.takenBlockIndex !== BLOCK_INDEX_NONE) {
-      const takenBlock = mod.blocks[trace.takenBlockIndex];
-      if (takenBlock && takenBlock.funcIndex === trace.funcIndex && takenBlock.jitCacheReference < JIT_REF_UNOBSERVED) {
-        const takenSlot = takenBlock.jitCacheReference;
-        const takenTrace = this.slotTraces[takenSlot];
-        if (takenTrace && takenTrace.loopPc === trace.takenPc) cache.linkAltChain(entry.slotId, takenSlot);
-      }
-    }
+    this.linkOutbound(trace, entry, mod);
     // Inbound links from already-resident traces
     cache.forEachResident((candidate) => {
       if (candidate.slotId === entry.slotId) return;
       const prevTrace = this.slotTraces[candidate.slotId];
-      if (!prevTrace || prevTrace.funcIndex !== trace.funcIndex || prevTrace.exitKind === 2) return;
+      if (!prevTrace || prevTrace.funcIndex !== trace.funcIndex || prevTrace.exitKind === 2 || prevTrace.spillWordCount > 0) return;
       if (prevTrace.exitBlockIndex === trace.blockIndex && prevTrace.exitPc === trace.loopPc) {
         cache.linkChain(candidate.slotId, entry.slotId);
       }
@@ -662,38 +670,35 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     };
   }
 
-  private runPlain(ctx: ExecutionContext, startSlot: number): PluginAction {
-    const common = this.common!;
+  private executeTrace(ctx: ExecutionContext, startSlot: number, common: CommonCodeRegion): CompiledTrace {
     const startTrace = this.slotTraces[startSlot]!;
     this.activeCtx = ctx;
     this.pendingAbort = null;
     for (let i = 0; i < startTrace.mappedLocals.length; i += 1) {
-      startTrace.mappedLocals[i]!.global.value = ctx.readLocalValue(i);
+      const local = startTrace.mappedLocals[i]!;
+      local.global.value = ctx.readLocalBits(i);
     }
     const lastSlot = common.enterTrace(startSlot);
     const lastTrace = this.slotTraces[lastSlot]!;
     for (let i = 0; i < lastTrace.mappedLocals.length; i += 1) {
-      ctx.writeLocalValue(i, lastTrace.mappedLocals[i]!.global.value);
+      const local = lastTrace.mappedLocals[i]!;
+      ctx.writeLocalBits(i, local.global.value);
     }
+    return lastTrace;
+  }
+
+  private runPlain(ctx: ExecutionContext, startSlot: number): PluginAction {
+    const common = this.common!;
+    const lastTrace = this.executeTrace(ctx, startSlot, common);
     this.stats.traceHits += 1;
     return this.finishExecution(ctx, lastTrace);
   }
 
   private runInstrumented(ctx: ExecutionContext, startSlot: number): PluginAction {
     const common = this.common!;
-    const startTrace = this.slotTraces[startSlot]!;
-    this.activeCtx = ctx;
-    this.pendingAbort = null;
-    for (let i = 0; i < startTrace.mappedLocals.length; i += 1) {
-      startTrace.mappedLocals[i]!.global.value = ctx.readLocalValue(i);
-    }
     common.dynCounterGlobal.value = 0n;
     common.chainHopsGlobal.value = 0;
-    const lastSlot = common.enterTrace(startSlot);
-    const lastTrace = this.slotTraces[lastSlot]!;
-    for (let i = 0; i < lastTrace.mappedLocals.length; i += 1) {
-      ctx.writeLocalValue(i, lastTrace.mappedLocals[i]!.global.value);
-    }
+    const lastTrace = this.executeTrace(ctx, startSlot, common);
     const hops = Number(common.chainHopsGlobal.value);
     this.stats.dynamicInstructionsTotal += common.dynCounterGlobal.value as bigint;
     this.stats.traceHits += hops;

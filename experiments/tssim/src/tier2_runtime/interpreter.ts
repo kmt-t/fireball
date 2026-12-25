@@ -41,7 +41,7 @@ import {
   type PluginAction,
 } from "./plugin.ts";
 import type { HostCallBridge } from "./syscall.ts";
-import type { MemoryTrap, VdmaHandler } from "./vmmio.ts";
+import type { MemoryTrap } from "./vmmio.ts";
 import {
   readAnnI32,
   readAnnI64,
@@ -51,7 +51,7 @@ import {
   readRomF64Bits,
 } from "./wasm/annotation_codec.ts";
 import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type BasicBlock, type FuncType } from "./wasm/module.ts";
-import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, VALTYPE_I64 } from "./wasm/opcodes.ts";
+import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
 import { evalRpnExpression, type RpnEvalHooks } from "./wasm/rpn_annotations.ts";
 
 export { ExecutionContext, type CallFrame, type ExecOutcome };
@@ -330,7 +330,8 @@ HANDLER_TABLE[OP.GLOBAL_GET] = (interp, ctx) => {
   const def = ctx.mod.globals[idx];
   const v = ctx.globals[idx];
   if (!def || v === undefined) return interp.trap(ctx, TRAP_UNREACHABLE, `global.get OOB: ${idx}`);
-  ctx.pushTypedValue(def.valType, v);
+  if (typeof v === "bigint") ctx.pushI64(v);
+  else ctx.pushWord(v);
   ctx.rel += 3;
   ctx.ip += width;
   return null;
@@ -342,7 +343,7 @@ HANDLER_TABLE[OP.GLOBAL_SET] = (interp, ctx) => {
   const def = ctx.mod.globals[idx];
   if (!def || idx >= ctx.globals.length) return interp.trap(ctx, TRAP_UNREACHABLE, `global.set OOB: ${idx}`);
   ensureOperandWords(ctx, valTypeWords(def.valType), ctx.ip);
-  ctx.globals[idx] = ctx.readTypedResult(def.valType);
+  ctx.globals[idx] = valTypeWords(def.valType) === 2 ? ctx.popI64() : ctx.popWord();
   ctx.rel += 3;
   ctx.ip += width;
   return null;
@@ -448,7 +449,7 @@ const execFcPlain = (interp: WasmInterpreter, ctx: ExecutionContext, sub: number
     const len = popI32Checked(ctx) >>> 0;
     const src = popI32Checked(ctx) >>> 0;
     const dst = popI32Checked(ctx) >>> 0;
-    const r = ctx.memory.copyMemory(dst, src, len, interp.vdmaHandler ?? undefined, ctx.caller_task_id);
+    const r = ctx.memory.copyMemory(dst, src, len, ctx.memory.vdmaHandler, ctx.caller_task_id);
     if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error);
   } else if (sub === FC_SUBOP.MEMORY_FILL) {
     const len = popI32Checked(ctx) >>> 0;
@@ -503,7 +504,6 @@ export class WasmInterpreter {
   readonly plugin: ExecutionPlugin;
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
-  vdmaHandler: VdmaHandler | null = null;
   private readonly handlers: readonly OpcodeHandler[];
   private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
   private eventCorrSeq = 0;
@@ -533,10 +533,10 @@ export class WasmInterpreter {
     this.plugin.attachModule?.(ctx.mod, ctx.memory.wasmMemory);
   }
 
-  prepareCall(ctx: ExecutionContext, funcIndex: number, args: readonly WasmValue[]): ExecOutcome | null {
+  prepareCall(ctx: ExecutionContext, funcIndex: number, args: readonly WasmValue[], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
-    if (args.length !== type.params.length) {
+    if (args.length !== type.params.length || (rawBits && rawBits.length !== args.length)) {
       return this.trap(ctx, TRAP_UNSUPPORTED, `Arg count mismatch: got ${args.length}, expected ${type.params.length}`);
     }
     ctx.operand_stack_pointer = ctx.operand_stack_base;
@@ -556,24 +556,30 @@ export class WasmInterpreter {
       for (let i = 0; i < type.params.length; i += 1) {
         ctx.pushTypedValue(type.params[i]!, args[i]!);
       }
-      return this.invokeFunction(ctx, funcIndex) ?? { kind: "returned", values: [] };
+      const outcome = this.invokeFunction(ctx, funcIndex);
+      if (outcome) return outcome;
+      return this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base);
     }
-    return this.enterFunction(ctx, funcIndex, args, true);
+    return this.enterFunction(ctx, funcIndex, args, true, rawBits);
   }
 
-  prepareExportCall(ctx: ExecutionContext, exportName: string, args: readonly WasmValue[]): ExecOutcome | null {
+  prepareExportCall(ctx: ExecutionContext, exportName: string, args: readonly WasmValue[], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     const funcIdx = findExportedFunc(ctx.mod, exportName);
     if (funcIdx === null) return this.trap(ctx, TRAP_UNSUPPORTED, `Exported function not found: ${exportName}`);
-    return this.prepareCall(ctx, funcIdx, args);
+    return this.prepareCall(ctx, funcIdx, args, rawBits);
   }
 
-  run(ctx: ExecutionContext, maxSteps = 1_000_000): ExecOutcome {
+  run(ctx: ExecutionContext, maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
     ctx.loop_jump_count = 0;
     for (let i = 0; i < maxSteps && !ctx.isHalted; i += 1) {
       const outcome = this.runOneStep(ctx);
-      if (outcome !== null) return outcome;
+      if (outcome !== null) {
+        if (!continueOnYield || outcome.kind !== "yield") return outcome;
+        ctx.runtime_flags &= ~FLAG_YIELD;
+        ctx.loop_jump_count = 0;
+      }
     }
     if (!ctx.isHalted) return this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
     return this.haltedOutcome(ctx);
@@ -739,6 +745,7 @@ export class WasmInterpreter {
         decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
         args,
         ctx.memory,
+        ctx.caller_task_id,
       );
       if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error);
       if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
@@ -750,14 +757,14 @@ export class WasmInterpreter {
       }
       if (type.results.length > 0) {
         const rt = type.results[0]!;
-        ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value | 0);
+        ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value);
       }
       return null;
     }
     return this.enterFunction(ctx, funcIndex, null, false);
   }
 
-  private enterFunction(ctx: ExecutionContext, funcIndex: number, rootArgs: readonly WasmValue[] | null, isRoot: boolean): ExecOutcome | null {
+  private enterFunction(ctx: ExecutionContext, funcIndex: number, rootArgs: readonly WasmValue[] | null, isRoot: boolean, rawBits?: readonly WasmValue[]): ExecOutcome | null {
     const body = ctx.current_module_functions[funcIndex - ctx.mod.importedFuncCount];
     const type = getFuncType(ctx.mod, funcIndex);
     if (!body || !type) return this.trap(ctx, TRAP_UNSUPPORTED, `Missing function body for ${funcIndex}`);
@@ -785,7 +792,12 @@ export class WasmInterpreter {
     if (isRoot && rootArgs) {
       ctx.current_local_base = nextLocalBase;
       ctx.func_index = funcIndex;
-      for (let i = 0; i < rootArgs.length; i += 1) ctx.writeLocalValue(i, rootArgs[i]!);
+      // Entry traces can execute synchronously during dispatch, even on the first call.
+      if (rawBits) {
+        for (let i = 0; i < rawBits.length; i += 1) ctx.writeLocalBits(i, rawBits[i]!);
+      } else {
+        for (let i = 0; i < rootArgs.length; i += 1) ctx.writeLocalValue(i, rootArgs[i]!);
+      }
     } else {
       for (let w = 0; w < paramWords; w += 1) ctx.localStackWords[nextLocalBase + w] = ctx.operandStackWords[nextOpBase + w] ?? 0;
     }
@@ -815,6 +827,16 @@ export class WasmInterpreter {
     return entryBlock ? this.dispatchBlockRef(ctx, entryBlock) : null;
   }
 
+  private finishRoot(ctx: ExecutionContext, results: readonly ValType[], resultWords: number): ExecOutcome {
+    ctx.lastRootResultBase = ctx.operand_stack_pointer - resultWords;
+    const values: WasmValue[] = new Array<WasmValue>(results.length);
+    for (let i = results.length - 1; i >= 0; i -= 1) values[i] = ctx.readTypedResult(results[i]!);
+    ctx.runtime_flags |= FLAG_RETURNED;
+    ctx.operand_stack_pointer = ctx.operand_stack_base;
+    ctx.local_stack_pointer = ctx.local_stack_base;
+    return { kind: "returned", values };
+  }
+
   leaveFunction(ctx: ExecutionContext): ExecOutcome | null {
     const exitingFunc = ctx.func_index;
     const exitCorr = this.eventCorrDepth > 0 ? this.eventCorrStack[--this.eventCorrDepth]! : 0;
@@ -830,13 +852,7 @@ export class WasmInterpreter {
     const results = type?.results ?? [];
     const resultWords = results.reduce((acc, vt) => acc + valTypeWords(vt), 0);
     if (ctx.call_stack.length === 0) {
-      ctx.lastRootResultBase = ctx.operand_stack_pointer - resultWords;
-      const values: WasmValue[] = new Array<WasmValue>(results.length);
-      for (let i = results.length - 1; i >= 0; i -= 1) values[i] = ctx.readTypedResult(results[i]!);
-      ctx.runtime_flags |= FLAG_RETURNED;
-      ctx.operand_stack_pointer = ctx.operand_stack_base;
-      ctx.local_stack_pointer = ctx.local_stack_base;
-      return { kind: "returned", values };
+      return this.finishRoot(ctx, results, resultWords);
     }
     const srcStart = ctx.operand_stack_pointer - resultWords;
     const caller = ctx.call_stack.pop()!;
@@ -859,6 +875,17 @@ export class WasmInterpreter {
     ctx.trap_code = trapCode;
     ctx.trap_reason = reason;
     this.events.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: ctx.func_index, guestPc: ctx.ip, value: trapCode });
+    // Preserve the frames for debugger inspection while closing profiler spans.
+    while (this.eventCorrDepth > 0) {
+      const depth = --this.eventCorrDepth;
+      const frame = ctx.call_stack[depth];
+      this.events.record({
+        kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0,
+        functionId: frame?.function_view.funcIndex ?? ctx.func_index,
+        guestPc: frame?.return_ip ?? ctx.ip,
+        correlationId: this.eventCorrStack[depth]!, value: trapCode,
+      });
+    }
     this.plugin.onTrap(ctx, trapCode, reason);
     return { kind: "trap", pc: ctx.ip, trapCode, reason };
   }

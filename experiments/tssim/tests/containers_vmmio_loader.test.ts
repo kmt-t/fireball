@@ -12,7 +12,7 @@ import {
 } from "../src/tier1_core/containers.ts";
 import { TRAP_OWNER_MISMATCH } from "../src/tier2_runtime/execution_context.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
-import { foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
+import { LinearMemory, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import { findExportedFunc, findImport, loadWasmModule, lookupByFileOffset } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
@@ -273,4 +273,126 @@ test("Regression #5 & #7: Loader rejects malformed global mutability and memop f
     });
     assert.equal(loadWasmModule(mod).ok, false, `memop flags ${alignBytes.join(",")} must fail`);
   }
+});
+
+test("Loader rejects excessive declarations, stack depth, invalid indices and element bounds", () => {
+  const bodyModule = (body: number[]) => emitWasmModule({
+    types: [{ params: [], results: [] }], memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], body }],
+  });
+  const invalid: [Uint8Array, RegExp][] = [
+    [Buffer.from("0061736d01000000010401600000030201000a0a010801ffffffff077f0b", "hex"), /MAX_LOCALS/],
+    [emitWasmModule({ types: [{ params: [], results: [] }],
+      functions: [{ typeIndex: 0, locals: Array.from({ length: 300 }, () => VALTYPE_I32), body: [] }] }), /MAX_LOCALS/],
+    [emitWasmModule({ types: [], functions: [{ typeIndex: 1, locals: [], body: [] }] }), /function type/],
+    [emitWasmModule({ types: [], imports: [{ module: "m", name: "f", kind: "func", typeIndex: 2 }], functions: [] }), /function type/],
+    [bodyModule([...Array.from({ length: 60 }, () => [OP.BLOCK, 0x40]).flat(), ...Array(60).fill(OP.END)]), /NESTING/],
+    [bodyModule([...Array.from({ length: 300 }, () => [OP.I32_CONST, 0]).flat(), ...Array(300).fill(OP.DROP)]), /VALUE_STACK/],
+    [Buffer.from("0061736d01000000010401600000030201000404017000000907010041000b01000a040102000b", "hex"), /table bounds/],
+    [bodyModule([OP.PREFIX_FC, 11, 1]), /memory.fill/],
+    [bodyModule([OP.PREFIX_FC, 10, 0, 1]), /memory.copy/],
+  ];
+  const arena = new BumpArena(65536);
+  for (const [bytes, reason] of invalid) {
+    const before = arena.save();
+    const loaded = loadWasmModule(bytes, arena, DEFAULT_SYSTEM_CONFIG);
+    assert.ok(!loaded.ok, String(reason));
+    assert.match(loaded.error.message, reason);
+    assert.equal(arena.save(), before);
+  }
+});
+
+test("Start resumes after 64 backedges and immutable global imports precede definitions", () => {
+  const sys = createSystem();
+  // (start $s), with $s incrementing a local until 65.
+  const start = Buffer.from("0061736d01000000010401600000030201000801000a16011401017f0340200041016a220041c100490d000b0b", "hex");
+  assert.ok(sys.vsoc.load(start).ok);
+  assert.equal(sys.vsoc.currentExecContext!.readLocalWord(0), 65);
+  // (import "m" "g" (global i32)) (global i32 (i32.const 777)), with two getters.
+  const wasm = Buffer.from("0061736d010000000105016000017f020801016d0167037f0003030200000607017f004189060b070d0203696d7000000364656600010a0b02040023000b040023010b", "hex");
+  const unbound = sys.vsoc.load(wasm);
+  assert.ok(!unbound.ok && unbound.error.code === "unsupported_feature");
+  assert.ok(sys.vsoc.load(wasm, undefined, { globals: [{ module: "m", name: "g", valType: VALTYPE_I32, value: 42 }] }).ok);
+  assert.deepEqual(sys.vsoc.callExport("imp"), { kind: "returned", values: [42] });
+  assert.deepEqual(sys.vsoc.callExport("def"), { kind: "returned", values: [777] });
+});
+
+test("TEST-LOAD-16 / GOTCHA-LOAD-02: an import minimum of zero preserves the host memory and its limits", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "env", name: "ram", kind: "memory", initialPages: 0, maxPages: 3 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "read",
+      body: new CodeBuilder().i32Const(0).i32Load().i32Const(1).op(OP.I32_ADD).op(OP.RETURN).bytes }],
+    data: [{ offset: 0, bytes: [1, 2] }, { offset: 1, bytes: [3] },
+      { offset: 65535, bytes: [7] }, { offset: 65536, bytes: [] }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, config: { maxLinearMemoryPages: 3 } });
+    const memory = new LinearMemory(1, 2);
+    const data = new Uint8Array(memory.buffer);
+    data[2] = 5;
+    assert.ok(sys.vsoc.load(wasm, undefined, { memories: [{ module: "env", name: "ram", memory }] }).ok);
+    const guest = sys.vsoc.currentMemory!;
+    assert.equal(guest.wasmMemory, memory);
+    assert.deepEqual([...data.slice(0, 3)], [1, 3, 5]);
+    assert.equal(data[65535], 7);
+    for (const value of [10, 11, 12]) {
+      data[0] = value;
+      assert.deepEqual(sys.vsoc.callExport("read"), { kind: "returned", values: [0x50300 + value + 1] });
+    }
+    if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
+    assert.equal(guest.grow(1), 1);
+    assert.equal(guest.grow(1), -1);
+    assert.equal(memory.buffer.byteLength, 2 * 65536);
+  }
+});
+
+test("TEST-LOAD-16: failed initialization leaves all host bytes intact and never substitutes a private memory", () => {
+  const sys = createSystem({ config: { maxLinearMemoryPages: 3 } });
+  const memory = new LinearMemory(1, 2);
+  const bytes = new Uint8Array(memory.buffer);
+  bytes.fill(42);
+  const before = bytes.slice();
+  const entry = { module: "env", name: "ram", kind: "memory", initialPages: 0, maxPages: 2 } as const;
+  const base = { types: [], functions: [], data: [{ offset: 0, bytes: [99] }] };
+  for (const invalid of [
+    emitWasmModule({ ...base, imports: [entry], data: [...base.data, { offset: 65536, bytes: [1] }] }),
+    emitWasmModule({ ...base, imports: [{ ...entry, initialPages: 2 }] }),
+    emitWasmModule({ ...base, imports: [{ ...entry, maxPages: 1 }] }),
+    emitWasmModule({ ...base, imports: [{ ...entry, name: "other" }] }),
+    emitWasmModule({ ...base, imports: [entry, entry] }),
+    emitWasmModule({ ...base, imports: [entry], memory: { initialPages: 1 } }),
+    emitWasmModule({ ...base, memory: { initialPages: 0 } }),
+  ]) {
+    assert.equal(sys.vsoc.load(invalid, undefined, { memories: [{ module: "env", name: "ram", memory }] }).ok, false);
+    assert.deepEqual(bytes, before);
+  }
+  assert.equal(sys.vsoc.load(emitWasmModule({ ...base, imports: [entry] })).ok, false);
+});
+
+test("TEST-LOAD-16: re-export uses the grown memory without sharing vMMIO mappings", () => {
+  const source = createSystem({ config: { maxLinearMemoryPages: 3 } });
+  const target = createSystem({ config: { maxLinearMemoryPages: 3 } });
+  const provider = emitWasmModule({
+    types: [], functions: [], memory: { initialPages: 1, maxPages: 3, exportName: "ram" },
+  });
+  assert.ok(source.vsoc.load(provider).ok);
+  const original = source.vsoc.currentMemory!;
+  original.mapShared(0xe0000000, 1, new Uint8Array(4), () => 1);
+  const imports = { memories: [{ module: "env", name: "ram", memory: original.wasmMemory }] };
+  const consumer = emitWasmModule({
+    types: [], functions: [],
+    imports: [{ kind: "memory", module: "env", name: "ram", initialPages: 2 }],
+    data: [{ offset: 65536, bytes: [42] }],
+  });
+  assert.equal(target.vsoc.load(consumer, 1, imports).ok, false);
+  assert.equal(original.grow(1), 1);
+  assert.ok(target.vsoc.load(consumer, 1, imports).ok);
+  const bound = target.vsoc.currentMemory!;
+  assert.deepEqual(original.loadU8(65536, 1), { ok: true, value: 42 });
+  assert.deepEqual(bound.loadU32(0xe0000000, 1), { ok: false, error: "unregistered_page" });
+  assert.equal(bound.grow(1), 2);
+  assert.equal(original.pageCount, 3);
+  assert.ok(original.storeU32(131072, 1234, 1).ok);
+  assert.deepEqual(bound.loadU32(131072, 1), { ok: true, value: 1234 });
 });

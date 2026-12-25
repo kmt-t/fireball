@@ -129,11 +129,31 @@ export interface VdmaHandler {
   transfer(dst: number, src: number, byteCount: number): Result<void, MemoryTrap>;
 }
 
+/** One linear memory can be re-exported. Its views change together on growth.
+ * Each vSoC keeps its own vMMIO permissions, devices and translations. */
+export class LinearMemory extends WebAssembly.Memory {
+  readonly maxPages: number;
+  readonly declaredMax: number | null;
+  bytes = new Uint8Array(this.buffer);
+  view = new DataView(this.buffer);
+
+  constructor(initial: number, maximum: number, declaredMax: number | null = maximum) {
+    super({ initial, maximum });
+    this.maxPages = maximum;
+    this.declaredMax = declaredMax;
+  }
+
+  override grow(delta: number): number {
+    const prev = super.grow(delta);
+    this.bytes = new Uint8Array(this.buffer);
+    this.view = new DataView(this.buffer);
+    return prev;
+  }
+}
+
 export class VmmioSpace {
-  private memory: WebAssembly.Memory;
-  private view: DataView;
-  private bytes: Uint8Array;
-  private readonly maxPages: number;
+  vdmaHandler?: VdmaHandler;
+  readonly wasmMemory: LinearMemory;
   private readonly ptes: MutableFlatMapStorage<PteEntry>;
   private readonly tlbVpns: Int32Array;
   private readonly tlbEntries: (PteEntry | undefined)[];
@@ -144,7 +164,7 @@ export class VmmioSpace {
   tlbMisses = 0;
 
   constructor(
-    initialPages: number,
+    initialPages: number | LinearMemory,
     maxPages: number,
     maxPtes = 64,
     tlbSize = 32,
@@ -152,11 +172,9 @@ export class VmmioSpace {
     maxShmPages = 32,
   ) {
     assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
-    this.maxPages = maxPages;
-    const clampedInit = Math.max(0, Math.min(initialPages, maxPages));
-    this.memory = new WebAssembly.Memory({ initial: clampedInit, maximum: maxPages });
-    this.bytes = new Uint8Array(this.memory.buffer);
-    this.view = new DataView(this.memory.buffer);
+    this.wasmMemory = typeof initialPages === "number"
+      ? new LinearMemory(Math.max(0, Math.min(initialPages, maxPages)), maxPages)
+      : initialPages;
     this.ptes = new MutableFlatMapStorage<PteEntry>(maxPtes);
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
     this.tlbEntries = new Array<PteEntry | undefined>(tlbSize).fill(undefined);
@@ -184,35 +202,25 @@ export class VmmioSpace {
     this.shmAllocator.freeConsecutive(vpageStart, numPages);
   }
 
-  get wasmMemory(): WebAssembly.Memory {
-    return this.memory;
-  }
-
   get pageCount(): number {
-    return this.bytes.byteLength / WASM_PAGE_SIZE;
+    return this.wasmMemory.bytes.byteLength / WASM_PAGE_SIZE;
   }
 
   get byteLength(): number {
-    return this.bytes.byteLength;
+    return this.wasmMemory.bytes.byteLength;
   }
 
   rawBytes(): Uint8Array {
-    return this.bytes;
+    return this.wasmMemory.bytes;
   }
 
   grow(deltaPages: number): number {
-    const prev = this.pageCount;
-    if (deltaPages < 0 || prev + deltaPages > this.maxPages) {
-      return -1;
-    }
+    if (deltaPages < 0 || this.pageCount + deltaPages > this.wasmMemory.maxPages) return -1;
     try {
-      this.memory.grow(deltaPages);
+      return this.wasmMemory.grow(deltaPages);
     } catch {
       return -1;
     }
-    this.bytes = new Uint8Array(this.memory.buffer);
-    this.view = new DataView(this.memory.buffer);
-    return prev;
   }
 
   private invalidateVpn(vpn: number): void {
@@ -266,6 +274,7 @@ export class VmmioSpace {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
     const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
+    this.unmapShared(shmHandle);
     const mapped: number[] = [];
     for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
       const entry: PteEntry = {
@@ -292,7 +301,7 @@ export class VmmioSpace {
   private checkRamRange(addr: number, length: number): Result<number, MemoryTrap> {
     if (addr < 0 || length < 0) return err("oob_access");
     const uaddr = addr >>> 0;
-    if (uaddr !== addr || uaddr + length > this.bytes.byteLength) {
+    if (uaddr !== addr || uaddr + length > this.wasmMemory.bytes.byteLength) {
       return err("oob_access");
     }
     return ok(uaddr);
@@ -305,10 +314,11 @@ export class VmmioSpace {
     callerTaskId?: TaskId,
   ): Result<PteEntry, MemoryTrap> {
     const uaddr = addr >>> 0;
+    if (addr !== uaddr) return err("oob_access");
     const fc = uaddr >>> 28;
     if (!isKnownFc(fc)) return err("undefined_fc");
     const vpn = uaddr >>> VMMIO_PAGE_SHIFT;
-    const endVpn = (uaddr + width - 1) >>> VMMIO_PAGE_SHIFT;
+    const endVpn = (uaddr + Math.max(width, 1) - 1) >>> VMMIO_PAGE_SHIFT;
     if (vpn !== endVpn) return err("oob_access");
     const pte = this.lookupPte(vpn);
     if (!pte) return err("unregistered_page");
@@ -320,8 +330,12 @@ export class VmmioSpace {
       if (uaddr < pte.base || uaddr + width > pte.base + pte.size) return err("oob_access");
       return ok(pte);
     }
+    return this.checkSharedAccess(pte, uaddr, width, callerTaskId);
+  }
+
+  private checkSharedAccess(pte: Extract<PteEntry, { kind: "shm" }>, uaddr: number, width: number, callerTaskId?: TaskId): Result<PteEntry, MemoryTrap> {
     if (uaddr < pte.guestBase || uaddr + width > pte.guestBase + pte.size) return err("oob_access");
-    if (callerTaskId !== undefined && pte.readOwner(pte.shmHandle) !== callerTaskId) {
+    if (!callerTaskId || pte.readOwner(pte.shmHandle) !== callerTaskId) {
       return err("owner_mismatch");
     }
     return ok(pte);
@@ -331,9 +345,9 @@ export class VmmioSpace {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 1);
-      return r.ok ? ok(this.bytes[r.value]!) : r;
+      return r.ok ? ok(this.wasmMemory.bytes[r.value]!) : r;
     }
-    const res = this.resolveCheckedVmmio(uaddr, 1, false, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 1, false, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     return ok(res.value.view.getUint8(uaddr - res.value.guestBase));
@@ -344,10 +358,10 @@ export class VmmioSpace {
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 1);
       if (!r.ok) return r;
-      this.bytes[r.value] = val & 0xff;
+      this.wasmMemory.bytes[r.value] = val & 0xff;
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(uaddr, 1, true, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 1, true, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     res.value.view.setUint8(uaddr - res.value.guestBase, val & 0xff);
@@ -358,9 +372,9 @@ export class VmmioSpace {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 2);
-      return r.ok ? ok(this.view.getUint16(r.value, true)) : r;
+      return r.ok ? ok(this.wasmMemory.view.getUint16(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(uaddr, 2, false, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 2, false, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     return ok(res.value.view.getUint16(uaddr - res.value.guestBase, true));
@@ -371,10 +385,10 @@ export class VmmioSpace {
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 2);
       if (!r.ok) return r;
-      this.view.setUint16(r.value, val & 0xffff, true);
+      this.wasmMemory.view.setUint16(r.value, val & 0xffff, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(uaddr, 2, true, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 2, true, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     res.value.view.setUint16(uaddr - res.value.guestBase, val & 0xffff, true);
@@ -385,10 +399,10 @@ export class VmmioSpace {
     // Stage 1: Bit 31 == 0 fast RAM bypass (never touches TLB/FlatMap).
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
-      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.bytes.byteLength) return err("oob_access");
-      return ok(this.view.getUint32(uaddr, true));
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.wasmMemory.bytes.byteLength) return err("oob_access");
+      return ok(this.wasmMemory.view.getUint32(uaddr, true));
     }
-    const resolved = this.resolveCheckedVmmio(uaddr, 4, false, callerTaskId);
+    const resolved = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
     if (pte.kind === "mmio") return pte.handler.readU32(uaddr - pte.base);
@@ -398,11 +412,11 @@ export class VmmioSpace {
   storeU32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
-      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.bytes.byteLength) return err("oob_access");
-      this.view.setUint32(uaddr, val >>> 0, true);
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.wasmMemory.bytes.byteLength) return err("oob_access");
+      this.wasmMemory.view.setUint32(uaddr, val >>> 0, true);
       return ok(undefined);
     }
-    const resolved = this.resolveCheckedVmmio(uaddr, 4, true, callerTaskId);
+    const resolved = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
     if (pte.kind === "mmio") return pte.handler.writeU32(uaddr - pte.base, val >>> 0);
@@ -414,9 +428,9 @@ export class VmmioSpace {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
-      return r.ok ? ok(this.view.getBigUint64(r.value, true)) : r;
+      return r.ok ? ok(this.wasmMemory.view.getBigUint64(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(uaddr, 8, false, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     return ok(res.value.view.getBigUint64(uaddr - res.value.guestBase, true));
@@ -427,10 +441,10 @@ export class VmmioSpace {
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
       if (!r.ok) return r;
-      this.view.setBigUint64(r.value, BigInt.asUintN(64, val), true);
+      this.wasmMemory.view.setBigUint64(r.value, BigInt.asUintN(64, val), true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(uaddr, 8, true, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     res.value.view.setBigUint64(uaddr - res.value.guestBase, BigInt.asUintN(64, val), true);
@@ -441,9 +455,9 @@ export class VmmioSpace {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 4);
-      return r.ok ? ok(this.view.getFloat32(r.value, true)) : r;
+      return r.ok ? ok(this.wasmMemory.view.getFloat32(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(uaddr, 4, false, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     return ok(res.value.view.getFloat32(uaddr - res.value.guestBase, true));
@@ -454,10 +468,10 @@ export class VmmioSpace {
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 4);
       if (!r.ok) return r;
-      this.view.setFloat32(r.value, val, true);
+      this.wasmMemory.view.setFloat32(r.value, val, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(uaddr, 4, true, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     res.value.view.setFloat32(uaddr - res.value.guestBase, val, true);
@@ -468,9 +482,9 @@ export class VmmioSpace {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
-      return r.ok ? ok(this.view.getFloat64(r.value, true)) : r;
+      return r.ok ? ok(this.wasmMemory.view.getFloat64(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(uaddr, 8, false, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     return ok(res.value.view.getFloat64(uaddr - res.value.guestBase, true));
@@ -481,10 +495,10 @@ export class VmmioSpace {
     if ((uaddr & 0x8000_0000) === 0) {
       const r = this.checkRamRange(addr, 8);
       if (!r.ok) return r;
-      this.view.setFloat64(r.value, val, true);
+      this.wasmMemory.view.setFloat64(r.value, val, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(uaddr, 8, true, callerTaskId);
+    const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
     if (res.value.kind !== "shm") return err("access_violation");
     res.value.view.setFloat64(uaddr - res.value.guestBase, val, true);
@@ -494,13 +508,13 @@ export class VmmioSpace {
   readSlice(addr: number, length: number): Result<Uint8Array, MemoryTrap> {
     const r = this.checkRamRange(addr, length);
     if (!r.ok) return r;
-    return ok(this.bytes.subarray(r.value, r.value + length));
+    return ok(this.wasmMemory.bytes.subarray(r.value, r.value + length));
   }
 
   writeSlice(addr: number, data: Uint8Array): Result<void, MemoryTrap> {
     const r = this.checkRamRange(addr, data.byteLength);
     if (!r.ok) return r;
-    this.bytes.set(data, r.value);
+    this.wasmMemory.bytes.set(data, r.value);
     return ok(undefined);
   }
 
@@ -509,7 +523,7 @@ export class VmmioSpace {
     if (!d.ok) return d;
     const s = this.checkRamRange(src, len);
     if (!s.ok) return s;
-    this.bytes.copyWithin(d.value, s.value, s.value + len);
+    this.wasmMemory.bytes.copyWithin(d.value, s.value, s.value + len);
     return ok(undefined);
   }
 
@@ -530,29 +544,36 @@ export class VmmioSpace {
     if (!dstMmio && !srcMmio) {
       return this.copyWithinRam(dst, src, len);
     }
+    const d = this.checkCopyEndpoint(dst, len, true, callerTaskId);
+    if (!d.ok) return d;
+    const s = this.checkCopyEndpoint(src, len, false, callerTaskId);
+    if (!s.ok) return s;
     if (len === 0) return ok(undefined);
-    if (dstMmio) {
-      const checkD = this.resolveCheckedVmmio(dst, len, true, callerTaskId);
-      if (!checkD.ok) return checkD;
-    } else {
-      const checkD = this.checkRamRange(dst, len);
-      if (!checkD.ok) return checkD;
-    }
-    if (srcMmio) {
-      const checkS = this.resolveCheckedVmmio(src, len, false, callerTaskId);
-      if (!checkS.ok) return checkS;
-    } else {
-      const checkS = this.checkRamRange(src, len);
-      if (!checkS.ok) return checkS;
-    }
     if (!vdma) return err("access_violation");
     return vdma.transfer(dst >>> 0, src >>> 0, len);
+  }
+
+  private checkCopyEndpoint(addr: number, len: number, write: boolean, caller?: TaskId): Result<void, MemoryTrap> {
+    if (addr < 0x8000_0000) {
+      const range = this.checkRamRange(addr, len);
+      return range.ok ? ok(undefined) : range;
+    }
+    const end = addr + len;
+    if (len < 0 || end > 0x1_0000_0000) return err("oob_access");
+    do {
+      if ((addr >>> 28) === FC_STATIC_DEVICE) return err("access_violation");
+      const width = Math.min(end - addr, VMMIO_PAGE_SIZE - (addr & (VMMIO_PAGE_SIZE - 1)));
+      const page = this.resolveCheckedVmmio(addr, width, write, caller);
+      if (!page.ok) return page;
+      addr += width;
+    } while (addr < end);
+    return ok(undefined);
   }
 
   fillRam(dst: number, val: number, len: number): Result<void, MemoryTrap> {
     const d = this.checkRamRange(dst, len);
     if (!d.ok) return d;
-    this.bytes.fill(val & 0xff, d.value, d.value + len);
+    this.wasmMemory.bytes.fill(val & 0xff, d.value, d.value + len);
     return ok(undefined);
   }
 }

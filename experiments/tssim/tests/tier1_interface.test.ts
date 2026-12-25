@@ -39,6 +39,11 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.deepEqual(tooLarge, { ok: false, error: "err_message_too_large" });
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
 
+  const entry = { typeScope: 1, keyId: 1, value: shm.value.handle, isShmHandle: true };
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry, { ...entry, keyId: 2 }])),
+    { ok: false, error: "err_invalid_ownership" });
+  assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
+
   // Valid send revokes sender ownership -> receive grants server ownership -> reply returns it
   const sent = coos.runAsTask(client.value, () =>
     ipc.sendMessage(3, [{ typeScope: 1, keyId: 1, value: shm.value.handle, isShmHandle: true }]),
@@ -46,6 +51,8 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.ok(sent.ok);
   assert.equal(mem.readSharedOwner(shm.value.handle), 0);
 
+  assert.deepEqual(coos.runAsTask(unauth.value, () => ipc.receiveMessage(3)),
+    { ok: false, error: "err_permission_denied" });
   const recv = coos.runAsTask(server.value, () => ipc.receiveMessage(3));
   assert.ok(recv.ok);
   assert.equal(mem.readSharedOwner(shm.value.handle), server.value);
@@ -55,6 +62,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
     "success",
   );
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
+  assert.ok(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry])).ok);
+  assert.ok(coos.terminateTask(client.value).ok);
+  assert.equal(mem.readSharedOwner(shm.value.handle), null);
+  assert.equal(coos.getChannelState(3), "none");
 });
 
 test("SystemService isolates faults and discards failed request on restart", () => {

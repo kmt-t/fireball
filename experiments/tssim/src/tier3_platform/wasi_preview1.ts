@@ -14,6 +14,7 @@ const WASI_ERRNO_NOSYS = 52;
 
 function runIovecs(
   memory: VmmioSpace,
+  callerTaskId: number | undefined,
   iovsPtr: number,
   iovsLen: number,
   outCountPtr: number,
@@ -21,8 +22,8 @@ function runIovecs(
 ): HostCallResult {
   let total = 0;
   for (let i = 0; i < iovsLen; i += 1) {
-    const ptrRes = memory.loadU32(iovsPtr + i * 8, undefined);
-    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4, undefined);
+    const ptrRes = memory.loadU32(iovsPtr + i * 8, callerTaskId);
+    const lenRes = memory.loadU32(iovsPtr + i * 8 + 4, callerTaskId);
     if (!ptrRes.ok || !lenRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
     const sliceRes = memory.readSlice(ptrRes.value, lenRes.value);
     if (!sliceRes.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
@@ -30,13 +31,13 @@ function runIovecs(
     if (n === null) return { kind: "ok", value: WASI_ERRNO_FAULT };
     total += n;
   }
-  return { kind: "ok", value: memory.storeU32(outCountPtr, total, undefined).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+  return { kind: "ok", value: memory.storeU32(outCountPtr, total, callerTaskId).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
 }
 
 export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): void {
   const modName = "wasi_snapshot_preview1";
 
-  bridge.register(modName, "fd_write", (args, memory): HostCallResult => {
+  bridge.register(modName, "fd_write", (args, memory, callerTaskId): HostCallResult => {
     const fd = Number(args[0] ?? 0) | 0;
     if (fd !== 1 && fd !== 2) return { kind: "ok", value: WASI_ERRNO_BADF };
     const mapped = hal.mapBuffer(0);
@@ -44,6 +45,7 @@ export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): 
     try {
       return runIovecs(
         memory,
+        callerTaskId,
         Number(args[1] ?? 0) >>> 0,
         Number(args[2] ?? 0) >>> 0,
         Number(args[3] ?? 0) >>> 0,
@@ -57,13 +59,14 @@ export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): 
     }
   });
 
-  bridge.register(modName, "fd_read", (args, memory): HostCallResult => {
+  bridge.register(modName, "fd_read", (args, memory, callerTaskId): HostCallResult => {
     if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
     const mapped = hal.mapBuffer(1);
     if (!mapped.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
     try {
       return runIovecs(
         memory,
+        callerTaskId,
         Number(args[1] ?? 0) >>> 0,
         Number(args[2] ?? 0) >>> 0,
         Number(args[3] ?? 0) >>> 0,
@@ -87,11 +90,11 @@ export function registerWasiPreview1(bridge: HostCallBridge, hal: HalResolver): 
     code: Number(args[0] ?? 0) | 0,
   }));
 
-  bridge.register(modName, "clock_time_get", (args, memory): HostCallResult => {
+  bridge.register(modName, "clock_time_get", (args, memory, callerTaskId): HostCallResult => {
     const timePtr = Number(args[2] ?? 0) >>> 0;
     const now = hal.clockGetNow(3);
     if (!now.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const stored = memory.storeU64(timePtr, now.value, undefined);
+    const stored = memory.storeU64(timePtr, now.value, callerTaskId);
     return { kind: "ok", value: stored.ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
   });
 

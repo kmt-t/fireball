@@ -31,6 +31,8 @@ node .agents/skills/architecture-review/scripts/collect_arch_context.ts --json
 
 概要書の責務・経路・契約を `docs/requires/requirement_list.md` と下位の正本へ対応付ける。未結線の既存機構と、新しい責務・経路が必要な問題を分け、既存機構で解決できる不要な責務・経路の追加を指摘する。下位仕様はこの判定に必要な範囲を確認し、個別アルゴリズムやABIの適否は component-review で扱う。
 
+複数の実行主体が同じ出力先を借りる箇所では、発行元を区別できる最後の境界を図と配線から特定する。誰が公開を確定し、誰が候補の作用を各利用者に振り分けるかを追う。依存方向が正しくても、帰属を判定する前に区別が失われる経路は指摘する。
+
 ### 3. 構造と正本分担の照合
 
 [architecture review rubric](references/architecture_review_rubric.md) の全評価軸を適用し、自然言語仕様と形式仕様（WIT・Lean 4・4 領域モデル検査）間の正本分担と重複排除を確認する。

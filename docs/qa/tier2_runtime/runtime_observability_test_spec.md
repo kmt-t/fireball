@@ -20,6 +20,13 @@
 | TEST-OBS-07 | 無効機能の除去 | Sink有効／無効 | 同時生成・実行し、生成物とROM/RAMを比べる | 無効構成にSink、リング、時計、発行経路を含めない | 正本の構成契約 |
 | TEST-OBS-08 | JIT履歴との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 履歴更新、容量超過、無効化を実行する | JIT 履歴（`{HotspotHistory}`）の操作が `{RuntimeEventSink}` と実行経路を変えず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
 
+### 公開前の観測の帰属
+<!-- traceability: {GOTCHA-OBS-01} -->
+
+| GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| GOTCHA-OBS-01 | 候補実行の分離 | 旧実行の関数を中断しリングと Profiler を併用 | 同じ関数番号の start を成功・失敗させ、バッチを復号 | 未登録の列に start の入退出、失敗時のみ trap がある。旧実行は失敗後に再開し、成功時は旧退出が新登録より先に現れる | [発行契約](docs/components/tier2_runtime/runtime_observability.md) |
+
 ## 3. テスト検証実績と網羅状況
 
 制御した実行器を使い、構成器・Sink・転送ABI・Adapterを通った結果を照合する。

@@ -5,6 +5,7 @@ import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
 import {
   createMultiEventSink,
+  startupDiagnostics,
   NOOP_EVENT_SINK,
   RuntimeEventRing,
   type RuntimeEventSink,
@@ -134,7 +135,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const interpreter = new WasmInterpreter(
     config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true, logger,
   );
-  const vsoc = new VsocRuntime(config, interpreter, eventSink);
+  const vsoc = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing));
   bindSharedMappings(memory, vsoc);
   if (dbg) {
     dbg.attachRuntime(vsoc);

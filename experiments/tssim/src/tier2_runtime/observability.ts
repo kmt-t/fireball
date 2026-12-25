@@ -20,6 +20,7 @@ export const EVENT_FLAG_TICK_VALID = 1 << 0;
 export const EVENT_FLAG_ESTIMATED = 1 << 1;
 export const EVENT_FLAG_JIT = 1 << 2;
 
+export const EVENT_EXIT_REPLACED = 0xffff_ffff;
 export const EVENT_RECORD_BYTES = 32;
 export const EVENT_HEADER_BYTES = 32;
 export const EVENT_EXPORT_OK = 0;
@@ -48,6 +49,13 @@ export const NOOP_EVENT_SINK: RuntimeEventSink = {
     // intentional no-op when observability and profiling are disabled
   },
 };
+
+// start runs before the candidate has a published module ID. Never send
+// this stream to a profiler tracking the suspended guest's call stack.
+export function startupDiagnostics(ring: RuntimeEventRing | null): RuntimeEventSink {
+  if (!ring) return NOOP_EVENT_SINK;
+  return { record: ev => ring.record({ ...ev, moduleId: undefined }) };
+}
 
 export function createMultiEventSink(
   primary: RuntimeEventSink,

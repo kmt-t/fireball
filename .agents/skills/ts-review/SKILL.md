@@ -44,6 +44,8 @@ description: TypeScript 実装（experiments/tssim および tools/spec-integrat
 - **小規模性・複雑度・計算量**: 関数ごとに CCN <= 15・NLOC <= 100 を目指し（超過は要報告・分割検討）、ホットパスが $O(1)$ / $O(\log N)$ である。
 - **Tier 境界・テスト真実性**: 下位 Tier からの逆流がなく、差分テストが独立オラクル（Node.js native `WebAssembly.Instance` / 公式 `.wast` 等）と状態・副作用・trap 理由を直接検証している。
 
+- **実際の配線と集計**。観測先の合成を変更したら、構成ルートで単独構成と併用構成を作り、同じローカル ID を持つ別の実行を交差させる。生の出力順と実際の集計器が返す辺・件数を独立に確認する。[観測対象の混同](../../rules/verification-antipatterns.md) を参照する。
+
 ## 結果
 
 全指摘を **CRITICAL（仕様・型安全境界・`tssim` 必須制約違反）**、**MAJOR（設計原則・複雑度・計測分離・保守性違反）**、**MINOR（可読性・コメント・軽微改善）** に分類し、総合判定（PASS / CONDITIONAL / FAIL）、根拠ファイルと行、未検証範囲を報告した時点で完了とする。

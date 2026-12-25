@@ -23,7 +23,7 @@ export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "t
 export class VsocRuntime {
   private readonly config: SystemConfig;
   private readonly interpreter: WasmInterpreter;
-  private readonly events: RuntimeEventSink;
+  private readonly startupEvents: RuntimeEventSink;
   private readonly virqQueue: RingBuffer<InterruptEvent>;
   readonly virq: VirqController;
   private metadataArena: BumpArena;
@@ -32,10 +32,10 @@ export class VsocRuntime {
   private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
 
-  constructor(config: SystemConfig, interpreter: WasmInterpreter, events: RuntimeEventSink) {
+  constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink) {
     this.config = config;
     this.interpreter = interpreter;
-    this.events = events;
+    this.startupEvents = startupEvents;
     this.virqQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
     this.virq = new VirqController(1 + 4 + config.maxHalInterfaces);
     this.metadataArena = new BumpArena(config.runtimeArenaBytes);
@@ -146,7 +146,7 @@ export class VsocRuntime {
     let startOutcome: ExecOutcome | null = null;
     if (mod.startFuncIndex !== null) {
       // The candidate must not rebind the active JIT, debugger or call stack.
-      const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.events,
+      const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
         undefined, this.interpreter.enableRpn);
       startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
         ?? starter.run(candidate, 1_000_000, true);
@@ -163,12 +163,13 @@ export class VsocRuntime {
     this.lastExecOutcome = startOutcome;
     this.memory = memory.value;
     if (this.execContext) {
+      this.interpreter.retireGuest(this.execContext);
       this.virqQueue.clear();
       this.virq.clear();
     }
     this.execContext = candidate;
     this.state = "stopped";
-    this.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
+    this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
     return ok(mod);
   }
 

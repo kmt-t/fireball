@@ -47,6 +47,8 @@ flowchart LR
 デバッグ出力バスは到達と正しさを保証せず、ログレコードは欠落しうる。ホスト集計は欠けた区間を推定せず、結果が欠落を含む可能性を明記する。リング溢れや書込み失敗に対する追加の欠落計数はプロファイラに設けない。
 
 ### 4.2 単一シンク結線と併用時のファンアウト
+[Runtime 観測の発行契約](docs/components/tier2_runtime/runtime_observability.md) により、集計対象は公開済みゲストの実行に限る。候補の start はホスト集計器に渡る前に配送対象から外れる。呼出し辺は公開済みの呼出しだけから作る。
+
 `GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。プロファイル単体構成では `EventRingSink` を生成しない。
 
 ## 5. インターフェース定義

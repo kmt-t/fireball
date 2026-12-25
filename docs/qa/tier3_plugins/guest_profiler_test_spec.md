@@ -20,10 +20,13 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-06 | 対応しない退出 | 空または異なるスタック先頭 | ホスト集計する | スタックを変更せず、件数を増やす | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
 | TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
 | TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（Runtimeイベント変換、ホスト集計） |
+| TEST-PROF-09 | 置換をまたぐ呼出し集計 | Profiler 単独とリング併用で旧関数を中断 | 同じ関数番号の start が失敗する場合と成功する場合で旧実行を再開または新関数を実行し、ログを集計する | 候補の呼出しは 0 件。旧関数は 1 件、新関数は成功時だけ 1 件。呼出し辺と未対応退出はともに 0 件 | [観測の帰属](docs/components/tier2_runtime/runtime_observability.md) |
 
 ## 3. テスト検証実績と網羅状況
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-08` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+TEST-PROF-09 は [TS 結合試験](experiments/tssim/tests/handoffs.test.ts) で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
+
+仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-09` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 

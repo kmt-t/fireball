@@ -5,7 +5,9 @@ import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
 import { SystemService } from "../src/tier1_interface/service.ts";
 import {
   EVENT_EXPORT_OK, EVENT_HEADER_BYTES, EVENT_RECORD_BYTES, EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP,
+  EVENT_KIND_FUNCTION_ENTER, EVENT_KIND_FUNCTION_EXIT,
 } from "../src/tier2_runtime/observability.ts";
+import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
 import { VIRQ_DEVICE_BASE } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
@@ -201,4 +203,86 @@ test("WASI invalid first iovec leaves output and count intact and releases the o
   bytes.set([79, 75], 24);
   assert.deepEqual(vsoc.callExport("run", [8]), { kind: "returned", values: [2] });
   assert.equal(hal.getStdoutText(), "OK");
+});
+
+// Same module as badStart, but the start body contains nop instead of unreachable.
+const goodStart = Buffer.from("0061736d010000000104016000000303020000070501016600010801000a08020300010b02000b", "hex");
+
+for (const ring of [false, true]) {
+  for (const success of [false, true]) {
+    test(`TEST-PROF-09: separate start from open guest frame, ring=${ring} success=${success}`, () => {
+      const logs: ProfileLogRecord[] = [];
+      const { vsoc, eventRing } = createSystem({
+        logger: { logEvent: (_, eventId, functionId, callId, tick32) =>
+          logs.push({ eventId, functionId, callId, tick32 }) },
+        config: { features: {
+          enableJit: false, enableDebugger: false, enableProfiler: true, enableObservability: ring,
+        } },
+      });
+      assert.ok(vsoc.load(valid).ok);
+      assert.equal(vsoc.prepareExport("f"), null);
+      assert.equal(vsoc.load(success ? goodStart : badStart).ok, success);
+      if (success) {
+        assert.deepEqual(vsoc.callExport("f"), { kind: "returned", values: [] });
+      } else {
+        assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+      }
+      const profile = aggregateProfileRecords(logs);
+      assert.equal(profile.edgeCounts.size, 0, "no recursion or parent across guests");
+      assert.equal(profile.unmatchedExits, 0);
+      assert.equal(profile.functions.find(0)?.calls, 1);
+      const expected = [[PROF_LOG_FUNCTION_ENTER, 0, 1], [PROF_LOG_FUNCTION_EXIT, 0, 1]];
+      if (success) expected.push([PROF_LOG_FUNCTION_ENTER, 1, 2], [PROF_LOG_FUNCTION_EXIT, 1, 2]);
+      assert.deepEqual(logs.map(r => [r.eventId, r.functionId, r.callId]), expected);
+      if (!ring) return assert.equal(eventRing, null);
+      assert.ok(eventRing);
+      const out = new Uint8Array(EVENT_HEADER_BYTES + eventRing.pendingCount * EVENT_RECORD_BYTES);
+      assert.equal(eventRing.exportBatch(1, out).status, EVENT_EXPORT_OK);
+      const view = new DataView(out.buffer);
+      const candidate: number[] = [], published: number[] = [];
+      for (let i = EVENT_HEADER_BYTES; i < out.length; i += EVENT_RECORD_BYTES) {
+        const target = view.getUint32(i + 4, true) === 0xffffffff ? candidate : published;
+        const kind = view.getUint16(i, true);
+        if (target === published && kind === EVENT_KIND_FUNCTION_EXIT && published.length === 2) {
+          assert.equal(view.getUint32(i + 20, true), success ? 0xffffffff : 0);
+        }
+        target.push(kind);
+      }
+      const enter = EVENT_KIND_FUNCTION_ENTER, exit = EVENT_KIND_FUNCTION_EXIT, load = EVENT_KIND_MODULE_LOADED;
+      assert.deepEqual(candidate, success ? [enter, exit] : [enter, EVENT_KIND_TRAP, exit]);
+      assert.deepEqual(published, success ? [load, enter, exit, load, enter, exit] : [load, enter, exit]);
+    });
+  }
+}
+
+test("TEST-PROF-09: failed replacement preserves genuine parent edges and the exact resumed trace", () => {
+  const nested = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().op(OP.NOP).bytes },
+      { typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes },
+    ],
+  });
+  function trace(replace: boolean) {
+    const logs: ProfileLogRecord[] = [];
+    const { vsoc } = createSystem({
+      logger: { logEvent: (_, eventId, functionId, callId, tick32) =>
+        logs.push({ eventId, functionId, callId, tick32 }) },
+      config: { features: {
+        enableJit: false, enableDebugger: false, enableProfiler: true, enableObservability: true,
+      } },
+    });
+    assert.ok(vsoc.load(nested).ok);
+    assert.equal(vsoc.prepareExport("run"), null);
+    assert.equal(vsoc.stepInstruction(), null);
+    assert.deepEqual(logs.map(r => r.functionId), [1, 0]);
+    if (replace) assert.equal(vsoc.load(badStart).ok, false);
+    assert.equal(vsoc.resume().kind, "returned");
+    const report = aggregateProfileRecords(logs);
+    assert.equal(report.edgeCounts.size, 1);
+    assert.equal(report.edgeCounts.find(1 << 16), 1);
+    assert.equal(report.unmatchedExits, 0);
+    return logs.map(r => [r.eventId, r.functionId, r.callId]);
+  }
+  assert.deepEqual(trace(true), trace(false));
 });

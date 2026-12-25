@@ -29,6 +29,7 @@ import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "./numeric_ops
 import {
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
+  EVENT_EXIT_REPLACED,
   EVENT_KIND_HOST_CALL_ENTER,
   EVENT_KIND_HOST_CALL_EXIT,
   EVENT_KIND_TRAP,
@@ -916,6 +917,10 @@ export class WasmInterpreter {
     this.closeFrames(ctx, trapCode);
     this.plugin.onTrap(ctx, trapCode, reason);
     return { kind: "trap", pc: ctx.ip, trapCode, reason };
+  }
+
+  retireGuest(ctx: ExecutionContext): void {
+    this.closeFrames(ctx, EVENT_EXIT_REPLACED);
   }
 
   private closeFrames(ctx: ExecutionContext, reason: number): void {

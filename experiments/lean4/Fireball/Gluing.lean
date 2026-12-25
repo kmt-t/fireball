@@ -82,6 +82,21 @@ theorem continuation_sufficient (boundary : A → B) (future : A → C → D)
     (x y : A) (same : boundary x = boundary y) (w : C) :
     future x w = future y w := by
   rw [← correct, ← correct y, same]
+
+/-- A hidden interval preserves any deterministic report computed solely
+    from this observer's projected trace, including cross-boundary edges. -/
+theorem hidden_interval (project : A → Option B) (report : List B → C)
+    (left hidden right : List A) (invisible : ∀ e ∈ hidden, project e = none) :
+    report ((left ++ hidden ++ right).filterMap project) =
+      report ((left ++ right).filterMap project) := by
+  have erased : hidden.filterMap project = [] := by
+    induction hidden with
+    | nil => rfl
+    | cons e tail ih =>
+      have head := invisible e (by simp)
+      have rest := ih (fun x hx => invisible x (by simp [hx]))
+      simp [List.filterMap, head, rest]
+  simp [List.filterMap_append, erased]
 end Observation
 
 section Execution

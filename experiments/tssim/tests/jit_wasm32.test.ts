@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -8,7 +9,11 @@ import {
   TRAP_UNREACHABLE,
   TRAP_UNSUPPORTED,
 } from "../src/tier2_runtime/execution_context.ts";
+import { WasmInterpreter } from "../src/tier2_runtime/interpreter.ts";
+import { NOOP_EVENT_SINK } from "../src/tier2_runtime/observability.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
+import { HostCallBridge } from "../src/tier2_runtime/syscall.ts";
+import { VsocRuntime } from "../src/tier2_runtime/vsoc.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
@@ -21,6 +26,7 @@ import {
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { compileLoopTrace, instantiateCommonBoundTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { Wasm32JitPlugin } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function buildSumLoopWasm(): Uint8Array {
@@ -487,7 +493,8 @@ test("JIT fails closed on mid-trace call and compiles i64 global via typed Runti
   assert.ok(jit.vsoc.load(callWasm).ok);
   assert.deepEqual(jit.vsoc.callExport("loop_call", [5]), interp.vsoc.callExport("loop_call", [5]));
   assert.deepEqual(jit.vsoc.callExport("loop_call", [5]), { kind: "returned", values: [30] });
-  assert.equal(jit.jit!.stats.compileFailures, 1);
+  assert.ok(jit.jit!.stats.compilations >= 1);
+  assert.equal(jit.jit!.stats.compileFailures, 0);
 
   const i64GlobalWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
@@ -781,7 +788,7 @@ test("JIT separates bodyBytes from module bytes on identical-local ops", () => {
   assert.ok(jit.jit!.stats.bodyBytesTotal < jit.jit!.stats.codeBytesTotal);
 });
 
-test("JIT spills mixed-type args for terminal call/br_table and handles entryStackWords > 0", () => {
+test("JIT spills mixed-type args for terminal call/br_table (entry prefix consumption delegated to Interpreter)", () => {
   // Helper callee: (i32, i64, f32, f64) -> i32
   // Caller block computes mixed args and invokes `call 0` (exitKind=2 with spillWordCount=6),
   // then a post-call block leaves callee return on stack (entryStackWords=1) while computing a local update.
@@ -1183,7 +1190,7 @@ test("JIT preserves loop results, values below i64.eqz and descriptor slots acro
     })),
   });
   const oracle = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm)));
-  const sys = createSystem({ mode: "jit", config: { runtimeArenaBytes: 131072 } });
+  const sys = createSystem({ mode: "jit", config: { profileName: "host-large-arena", runtimeArenaBytes: 131072 } });
   assert.ok(sys.vsoc.load(wasm).ok);
   for (let round = 0; round < 4; round += 1) {
     for (let i = 0; i < 60; i += 1) {
@@ -1279,4 +1286,147 @@ test("First-call JIT receives raw f64 arguments before executing the entry trace
   const ctx = sys.vsoc.currentExecContext!;
   assert.deepEqual([...ctx.operandStackWords.slice(ctx.lastRootResultBase, ctx.lastRootResultBase + 2)], [1, 0x7ff40000]);
   assert.ok(sys.jit!.stats.traceHits > 0);
+});
+
+test("JIT records exit reason on EVENT_KIND_JIT_EXIT and populates trace header metadata", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [],
+      exportName: "trap_after_work",
+      body: new CodeBuilder()
+        .loop()
+        .localGet(0)
+        .i32Const(1)
+        .op(OP.I32_SUB)
+        .localTee(0)
+        .brIf(0)
+        .end()
+        .i32Const(1)
+        .localGet(0)
+        .op(OP.I32_DIV_S)
+        .bytes,
+    }],
+  });
+  const sys = createSystem({
+    mode: "jit",
+    config: {
+      jitHotThreshold: 1,
+      features: { enableJit: true, enableDebugger: false, enableObservability: true, enableProfiler: false },
+    },
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.callExport("trap_after_work", [2]).kind, "trap");
+  const entry = sys.jit!.codeCache?.getEntryBySlot(0);
+  assert.ok(entry);
+  assert.equal(typeof entry.stackWords, "number");
+  assert.equal(typeof entry.chainWords, "number");
+  assert.equal(entry.chainBodyCount, 1);
+  assert.equal(entry.frameDepth, 0);
+
+  // Trigger a second JIT-entered trap inside the loop using div by zero in the loop body
+  const divLoop = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [],
+      exportName: "div0",
+      body: new CodeBuilder()
+        .loop()
+        .i32Const(1)
+        .localGet(0)
+        .op(OP.I32_DIV_S)
+        .op(OP.DROP)
+        .localGet(0)
+        .brIf(0)
+        .end()
+        .bytes,
+    }],
+  });
+  assert.ok(sys.vsoc.load(divLoop).ok);
+  assert.equal(sys.vsoc.callExport("div0", [0]).kind, "trap");
+  const ring = sys.eventRing!;
+  const batch = new Uint8Array(32 + 32 * ring.pendingCount);
+  assert.equal(ring.exportBatch(1, batch).status, 0);
+  const dv = new DataView(batch.buffer);
+  let sawNonZeroJitExit = false;
+  for (let off = 32; off < batch.byteLength; off += 32) {
+    if (dv.getUint16(off, true) === 5 && dv.getUint32(off + 20, true) !== 0) sawNonZeroJitExit = true;
+  }
+  assert.equal(sawNonZeroJitExit, true);
+  sys.destroy();
+});
+
+test("JIT supports history analysis, idle compilation, non-loop br chaining, value br_if exit, and cache bank limits", () => {
+  const loopWasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: "sum",
+      body: new CodeBuilder()
+        .loop()
+        .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0)
+        .end()
+        .localGet(1).bytes,
+    }],
+  });
+  const idleCfg = { ...DEFAULT_SYSTEM_CONFIG, jitHotThreshold: 2, features: { enableJit: true, enableDebugger: false, enableObservability: false, enableProfiler: false } };
+  const idleJit = new Wasm32JitPlugin(idleCfg, { compileMode: "idle" });
+  const hostCalls = new HostCallBridge(16);
+  const vsoc = new VsocRuntime(idleCfg, new WasmInterpreter(idleCfg, hostCalls, NOOP_EVENT_SINK, idleJit, true), NOOP_EVENT_SINK);
+  assert.ok(vsoc.load(loopWasm).ok);
+  assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+  assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+  assert.equal(idleJit.stats.compilations, 0);
+  assert.ok((idleJit.analyzeHistory()?.count ?? 0) >= 2);
+  assert.equal(idleJit.compileIdle(), 1);
+  assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+
+  const brMod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: "br_chain",
+      body: new CodeBuilder()
+        .block()
+        .localGet(0).i32Const(1).op(OP.I32_ADD).i32Const(2).op(OP.I32_ADD).localSet(1)
+        .br(0)
+        .end()
+        .localGet(1).bytes,
+    }],
+  });
+  const brSys = createSystem({ mode: "jit", config: { jitHotThreshold: 1 } });
+  assert.ok(brSys.vsoc.load(brMod).ok);
+  assert.deepEqual(brSys.vsoc.callExport("br_chain", [5]), { kind: "returned", values: [8] });
+  assert.ok(brSys.jit!.stats.compilations >= 1);
+  brSys.destroy();
+
+  const valBrIfMod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{
+      typeIndex: 0,
+      locals: [VALTYPE_I32],
+      exportName: "val_br_if",
+      body: new CodeBuilder()
+        .block(VALTYPE_I32)
+        .localGet(0).i32Const(10).op(OP.I32_ADD).localTee(1)
+        .localGet(0).brIf(0)
+        .end().bytes,
+    }],
+  });
+  const brIfSys = createSystem({ mode: "jit", config: { jitHotThreshold: 1 } });
+  assert.ok(brIfSys.vsoc.load(valBrIfMod).ok);
+  assert.deepEqual(brIfSys.vsoc.callExport("val_br_if", [1]), { kind: "returned", values: [11] });
+  assert.deepEqual(brIfSys.vsoc.callExport("val_br_if", [0]), { kind: "returned", values: [10] });
+  assert.ok(brIfSys.jit!.stats.compilations >= 1);
+  brIfSys.destroy();
+
+  const boundedCache = new ThreeBankCodeCache(2048, 256, {}, 64, 72, 2, 8, 3, 24, 0);
+  const e0 = boundedCache.insert(0, 4, 16);
+  const e1 = boundedCache.insert(8, 12, 16);
+  assert.equal(boundedCache.linkChain(e0.slotId, e1.slotId), false);
 });

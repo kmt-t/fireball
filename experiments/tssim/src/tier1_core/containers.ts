@@ -377,6 +377,11 @@ export class MutableFlatMapStorage<V> {
     return this.count;
   }
 
+  at(index: number): { readonly key: number; readonly value: V } {
+    assert.ok(Number.isInteger(index) && index >= 0 && index < this.count, "FlatMap index out of bounds");
+    return { key: this.keys[index]!, value: this.values[index]! };
+  }
+
   view(): ReadOnlyFlatMapView<V> {
     return new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this.count);
   }
@@ -504,5 +509,160 @@ export class ReadOnlyRadixBinaryTreeView<V> {
     if (idx < 0 || idx >= this.values.length) return undefined;
     const entity = this.values[idx]!;
     return getStart(entity) <= u && u < getEnd(entity) ? entity : undefined;
+  }
+}
+
+/**
+ * B-45: Immutable backing storage for ReadOnlyFlatSetView (`system_containers.md`).
+ */
+export class ReadOnlyFlatSetStorage {
+  readonly keys: Uint32Array;
+  readonly view: ReadOnlyFlatSetView;
+
+  constructor(keys: readonly number[]) {
+    this.keys = Uint32Array.from([...keys].map((k) => k >>> 0).sort((a, b) => a - b));
+    this.view = new ReadOnlyFlatSetView(this.keys, 0, this.keys.length);
+  }
+
+  get size(): number { return this.keys.length; }
+  contains(key: number): boolean { return this.view.contains(key); }
+  asView(): ReadOnlyFlatSetView { return this.view; }
+}
+
+/**
+ * B-46: Immutable backing storage for ReadOnlyFlatMapView (`system_containers.md`).
+ */
+export class ReadOnlyFlatMapStorage<V> {
+  readonly keys: Uint32Array;
+  readonly values: readonly V[];
+  readonly view: ReadOnlyFlatMapView<V>;
+
+  constructor(entries: readonly { readonly key: number; readonly value: V }[]) {
+    const sorted = [...entries].sort((a, b) => (a.key >>> 0) - (b.key >>> 0));
+    this.keys = Uint32Array.from(sorted, (e) => e.key >>> 0);
+    this.values = sorted.map((e) => e.value);
+    this.view = new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this.keys.length);
+  }
+
+  get size(): number { return this.keys.length; }
+  find(key: number): V | undefined { return this.view.find(key); }
+  asView(): ReadOnlyFlatMapView<V> { return this.view; }
+}
+
+/**
+ * B-47: Immutable backing storage for ReadOnlyRadixBinaryTreeView (`system_containers.md`).
+ */
+export class ReadOnlyRadixBinaryTreeStorage<V> {
+  readonly tree: ReadOnlyRadixBinaryTreeView<V>;
+
+  constructor(entries: readonly { readonly key: number; readonly value: V }[], radixShift: number) {
+    this.tree = new ReadOnlyRadixBinaryTreeView<V>(entries, radixShift);
+  }
+
+  get size(): number { return this.tree.size; }
+  find(key: number): V | undefined { return this.tree.find(key); }
+  asView(): ReadOnlyRadixBinaryTreeView<V> { return this.tree; }
+}
+
+/**
+ * B-48: Fixed-capacity mutable RadixBinaryTree storage (`system_containers.md`).
+ */
+export class MutableRadixBinaryTreeStorage<V> {
+  readonly capacity: number;
+  readonly radixShift: number;
+  private readonly entries: MutableFlatMapStorage<V>;
+  private cached: ReadOnlyRadixBinaryTreeView<V> | null = null;
+
+  constructor(capacity: number, radixShift: number) {
+    assert.ok(Number.isInteger(capacity) && capacity >= 0, "Invalid capacity");
+    assert.ok(Number.isInteger(radixShift) && radixShift >= 0 && radixShift <= 31, "Invalid radixShift");
+    this.capacity = capacity;
+    this.radixShift = radixShift;
+    this.entries = new MutableFlatMapStorage<V>(capacity);
+  }
+
+  get size(): number { return this.entries.size; }
+
+  insert(key: number, value: V): boolean {
+    const ok = this.entries.insert(key, value);
+    if (ok) this.cached = null;
+    return ok;
+  }
+
+  remove(key: number): boolean {
+    const ok = this.entries.remove(key);
+    if (ok) this.cached = null;
+    return ok;
+  }
+
+  private rebuild(): ReadOnlyRadixBinaryTreeView<V> {
+    if (!this.cached) {
+      const list: { key: number; value: V }[] = [];
+      for (let i = 0; i < this.entries.size; i += 1) {
+        const pair = this.entries.at(i);
+        list.push({ key: pair.key, value: pair.value });
+      }
+      this.cached = new ReadOnlyRadixBinaryTreeView<V>(list, this.radixShift);
+    }
+    return this.cached;
+  }
+
+  find(key: number): V | undefined { return this.rebuild().find(key); }
+  clear(): void { this.entries.clear(); this.cached = null; }
+}
+
+/**
+ * B-49: Immutable packed bit storage (`Bits` in {1, 2, 4}, `system_containers.md`).
+ */
+export class ReadOnlyBitStorage {
+  readonly view: BitView;
+
+  constructor(bytes: Uint8Array, bits: PackedBits, count?: number) {
+    this.view = new BitView(bytes.slice(), bits, 0, count);
+  }
+
+  get size(): number { return this.view.size(); }
+  at(index: number): number { return this.view.at(index); }
+  asView(): BitView { return this.view; }
+}
+
+/**
+ * B-50: Fixed-capacity contiguous vector with zero dynamic growth (`system_containers.md`).
+ */
+export class StaticVector<T> {
+  readonly capacity: number;
+  private readonly items: (T | undefined)[];
+  private count = 0;
+
+  constructor(capacity: number) {
+    assert.ok(Number.isInteger(capacity) && capacity >= 0, "Invalid StaticVector capacity");
+    this.capacity = capacity;
+    this.items = new Array<T | undefined>(capacity);
+  }
+
+  get length(): number { return this.count; }
+  get isFull(): boolean { return this.count >= this.capacity; }
+
+  push(item: T): boolean {
+    if (this.count >= this.capacity) return false;
+    this.items[this.count++] = item;
+    return true;
+  }
+
+  pop(): T | undefined {
+    if (this.count === 0) return undefined;
+    const val = this.items[--this.count];
+    this.items[this.count] = undefined;
+    return val;
+  }
+
+  at(index: number): T | undefined {
+    if (index < 0 || index >= this.count) return undefined;
+    return this.items[index];
+  }
+
+  clear(): void {
+    this.items.fill(undefined);
+    this.count = 0;
   }
 }

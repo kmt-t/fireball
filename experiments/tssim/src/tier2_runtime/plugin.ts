@@ -44,6 +44,7 @@ export interface ExecutionPlugin {
   onObserveBlock?(ctx: ExecutionContext, block: BasicBlock): PluginAction;
   onLoopBackedge(ctx: ExecutionContext, loopBlockIndex: number, loopPc: number): PluginAction;
   onTrap(ctx: ExecutionContext, trapCode: TrapCode, reason: string): void;
+  dispose?(): void;
 }
 
 export const NOOP_EXECUTION_PLUGIN: ExecutionPlugin = {

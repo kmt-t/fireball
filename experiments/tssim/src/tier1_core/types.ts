@@ -7,6 +7,9 @@ export type TaskId = number;
 export type ChannelId = number;
 export type RuntimeId = number;
 
+export const FB_TASK_ID_INVALID = 0;
+export const FB_TASK_ID_FLIGHT = 0xff;
+
 export type Result<T, E> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: E };
@@ -49,7 +52,16 @@ export type SecurityRole =
   | "hal_spi"
   | "debugger";
 
-export type TaskState = "ready" | "running" | "blocked_send" | "blocked_recv" | "blocked_irq" | "terminated";
+export type TaskState =
+  | "ready"
+  | "running"
+  | "blocked_send"
+  | "blocked_recv"
+  | "blocked_irq"
+  | "blocked_timer"
+  | "blocked_event"
+  | "terminated";
+export type CoosSystemState = "operational" | "recovery" | "shutdown";
 
 export interface CurrentTaskInfo {
   readonly serviceUri?: string;

@@ -17,6 +17,7 @@ export interface ShmHandle {
   readonly baseAddress: number;
   readonly sizeBytes: number;
   readonly ownerTask: TaskId;
+  readonly generation: number;
 }
 
 export type RuntimeArenaHandle = number;
@@ -32,11 +33,12 @@ export interface MemoryContract {
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError>;
   /** Begin an exclusive handoff and retain the recovery action for this allocation. */
   lendShared(ownerTask: TaskId, handle: number): SharedLoan;
-  revokeShared(ownerTask: TaskId, handle: number): Result<void, MemoryError>;
+  revokeShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError>;
   grantShared(newOwnerTask: TaskId, handle: number): Result<ShmHandle, MemoryError>;
-  claimShared(ownerTask: TaskId, handle: number): Result<ShmHandle, MemoryError>;
-  releaseShared(ownerTask: TaskId, handle: number): Result<void, MemoryError>;
+  claimShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<ShmHandle, MemoryError>;
+  releaseShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError>;
   readSharedOwner(handle: number): TaskId | null;
+  readSharedGeneration(handle: number): number | null;
 
   acquireRuntimeArena(runtime: RuntimeId): Result<RuntimeArenaHandle, MemoryError>;
   bumpAlloc(arena: RuntimeArenaHandle, sizeBytes: number): Result<number, MemoryError>;
@@ -44,6 +46,7 @@ export interface MemoryContract {
   releaseRuntimeArena(arena: RuntimeArenaHandle): void;
 
   acquireJitCache(): Result<JitCacheRegionHandle, MemoryError>;
+  releaseJitCache?(): void;
 }
 
 export interface SharedLoan {

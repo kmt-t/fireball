@@ -1,28 +1,110 @@
-import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
-import { err, ok, type RecoveryStrategy, type Result } from "../tier1_core/types.ts";
+import { fnv1a32, MutableFlatMapStorage, RingBuffer } from "../tier1_core/containers.ts";
+import type { CoosKernel } from "../tier1_core/coos.ts";
+import { err, ok, type ChannelId, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
+import type { IpcRouter } from "../tier1_interface/ipc.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
+import { VMMIO_PAGE_SIZE, type MmioDeviceHandler, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
+
+export const HAL_CMD_READ = 1;
+export const HAL_CMD_WRITE = 2;
+export const HAL_CMD_FLUSH = 3;
+export const HAL_CMD_CLOSE = 4;
+export const HAL_CMD_CLOCK_NOW = 5;
+export const HAL_CMD_CLOCK_RES = 6;
+
+export interface HalDeviceInfo {
+  readonly uri: string;
+  readonly handle: number;
+  readonly role: SecurityRole;
+  readonly implemented: boolean;
+}
+
+/**
+ * B-14: Unsigned 32-bit timer wraparound delta helper (`platform_driver.md`).
+ */
+export function timerDeltaU32(startTick: number, endTick: number): number {
+  return ((endTick >>> 0) - (startTick >>> 0)) >>> 0;
+}
+
+/**
+ * B-13: Separate UART TX/RX ring buffer pair (`platform_driver.md`).
+ */
+export class UartRingPair {
+  readonly rx: RingBuffer<number>;
+  readonly tx: RingBuffer<number>;
+
+  constructor(capacity = 64) {
+    this.rx = new RingBuffer<number>(capacity);
+    this.tx = new RingBuffer<number>(capacity);
+  }
+}
+
+/**
+ * B-04..B-11: Unimplemented physical peripheral stubs retained intentionally in tssim.
+ * Specifications remain in `hal_dispatch.md` §5.2 and TEST-HAL-23/24.
+ */
+const UNIMPLEMENTED_HAL_URIS: readonly { readonly uri: string; readonly role: SecurityRole; readonly reason: string }[] = [
+  { uri: "fireball://hal/uart/0", role: "hal_uart", reason: "B-04: physical UART peripheral stub (tssim uses stdio)" },
+  { uri: "fireball://hal/gpio/0", role: "hal_gpio", reason: "B-05: physical GPIO peripheral stub" },
+  { uri: "fireball://hal/i2c/0", role: "hal_i2c", reason: "B-06: physical I2C bus stub" },
+  { uri: "fireball://hal/spi/0", role: "hal_spi", reason: "B-07: physical SPI bus stub" },
+  { uri: "fireball://hal/rtt/0", role: "hal_uart", reason: "B-08: SEGGER RTT debug channel stub" },
+  { uri: "fireball://hal/adc/0", role: "hal_gpio", reason: "B-09: analog ADC peripheral stub" },
+  { uri: "fireball://hal/pwm/0", role: "hal_gpio", reason: "B-10: PWM timer output stub" },
+  { uri: "fireball://hal/timer/0", role: "hal_timer", reason: "B-11: controllable hardware timer stub" },
+];
 
 interface HalInterfaceEntry {
   readonly uri: string;
   readonly handle: number;
 }
 
+const HAL_DYNAMIC_BASE = 0xd000_0000;
+const DEFAULT_MAX_POLL_WAIT_NS = 5_000_000n;
+
+function bufferMmioHandler(buf: Uint8Array): MmioDeviceHandler {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return {
+    readU8: (off) => (off >= 0 && off < buf.byteLength ? ok(buf[off]!) : err("oob_access")),
+    writeU8: (off, v) => {
+      if (off < 0 || off >= buf.byteLength) return err("oob_access");
+      buf[off] = v & 0xff;
+      return ok(undefined);
+    },
+    readU32: (off) => (off >= 0 && off + 4 <= buf.byteLength ? ok(dv.getUint32(off, true)) : err("oob_access")),
+    writeU32: (off, v) => {
+      if (off < 0 || off + 4 > buf.byteLength) return err("oob_access");
+      dv.setUint32(off, v >>> 0, true);
+      return ok(undefined);
+    },
+  };
+}
+
 /**
  * Tier 3 Platform in-memory/stdio HalResolver implementing fireball_hal_contract.wit
- * with fixed-capacity slot tables (zero Map/Set).
+ * with fixed-capacity slot tables, DYNAMIC (FC=13) mapping, fixed-buffer validation,
+ * and generation-tagged pollable handles (zero Map/Set).
  */
 export class StdioHalResolver implements HalResolver {
   private readonly stdoutChunks: Uint8Array[] = [];
   private stdinBuffer: Uint8Array = new Uint8Array(0);
   private stdinOffset = 0;
+  private stdinEof = true;
   private readonly buffers: (Uint8Array | undefined)[];
+  private readonly slotOwners: Int32Array = new Int32Array(16);
   private readonly bufferSize: number;
   private readonly freeBuffers: number[] = [];
   private readonly pollables: (bigint | undefined)[];
+  private readonly pollableGens: Uint32Array;
   private readonly freePollables: number[] = [];
+  private readonly streamClosed: boolean[] = [false, false, false, false, false];
   private readonly interfaces: MutableFlatMapStorage<HalInterfaceEntry[]>;
+  private readonly deviceRegistry: HalDeviceInfo[] = [];
+  readonly uartRings = new UartRingPair(64);
   private readonly maxInterfaces: number;
   private interfaceCount = 0;
+  private dynamicSpace: VmmioSpace | null = null;
+  private readonly dynamicMapped: (number | undefined)[] = new Array<number | undefined>(16).fill(undefined);
 
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
     this.bufferSize = bufferSize;
@@ -30,16 +112,97 @@ export class StdioHalResolver implements HalResolver {
     this.buffers = new Array<Uint8Array | undefined>(maxBuffers).fill(undefined);
     for (let i = maxBuffers - 1; i >= 0; i -= 1) this.freeBuffers.push(i);
     this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
+    this.pollableGens = new Uint32Array(maxPollables).fill(1);
     for (let i = maxPollables - 1; i >= 0; i -= 1) this.freePollables.push(i);
     this.interfaces = new MutableFlatMapStorage<HalInterfaceEntry[]>(maxInterfaces);
-    this.registerInterface("hal://stdio/stdout", 1);
-    this.registerInterface("hal://stdio/stdin", 2);
-    this.registerInterface("hal://clock/monotonic", 3);
+    this.registerInterface("fireball://hal/stdout/0", 1);
+    this.registerInterface("fireball://hal/stdin/0", 2);
+    this.registerInterface("fireball://hal/clock/monotonic/0", 3);
+    this.registerInterface("fireball://hal/clock/realtime/0", 4);
+    this.deviceRegistry.push(
+      { uri: "fireball://hal/stdout/0", handle: 1, role: "hal_stdout", implemented: true },
+      { uri: "fireball://hal/stdin/0", handle: 2, role: "hal_stdout", implemented: true },
+      { uri: "fireball://hal/clock/monotonic/0", handle: 3, role: "hal_timer", implemented: true },
+      { uri: "fireball://hal/clock/realtime/0", handle: 4, role: "hal_timer", implemented: true },
+    );
   }
 
-  setStdin(data: Uint8Array): void {
+  /**
+   * B-12: Return registered device metadata including documented B-04..B-11 stubs.
+   */
+  getDeviceRegistry(): readonly HalDeviceInfo[] {
+    return [
+      ...this.deviceRegistry,
+      ...UNIMPLEMENTED_HAL_URIS.map((s) => ({ uri: s.uri, handle: 0, role: s.role, implemented: false })),
+    ];
+  }
+
+  /**
+   * B-03: Dispatch structured HAL CMD_* operations (`hal_dispatch.md` §3-5).
+   */
+  dispatchCommand(cmd: number, handle: number, buffer?: HalBufferSlice, payload?: Uint8Array): Result<number, RecoveryStrategy> {
+    if (cmd === HAL_CMD_WRITE && buffer && payload) return this.streamWrite(handle, buffer, payload);
+    if (cmd === HAL_CMD_READ && buffer && payload) return this.streamRead(handle, buffer, payload);
+    if (cmd === HAL_CMD_FLUSH) {
+      const r = this.streamFlush(handle);
+      return r.ok ? ok(0) : r;
+    }
+    if (cmd === HAL_CMD_CLOSE) {
+      const r = this.streamClose(handle);
+      return r.ok ? ok(0) : r;
+    }
+    if (cmd === HAL_CMD_CLOCK_NOW) {
+      const r = this.clockGetNow(handle);
+      return r.ok ? ok(Number(r.value & 0xffff_ffffn) >>> 0) : r;
+    }
+    if (cmd === HAL_CMD_CLOCK_RES) {
+      const r = this.clockGetResolution(handle);
+      return r.ok ? ok(Number(r.value & 0xffff_ffffn) >>> 0) : r;
+    }
+    return err("ignore");
+  }
+
+  /**
+   * B-02: Register implemented HAL endpoints with IpcRouter.
+   */
+  registerIpcServices(ipc: IpcRouter, baseChannel = 0): number {
+    let registered = 0;
+    for (let i = 0; i < this.deviceRegistry.length; i += 1) {
+      const dev = this.deviceRegistry[i]!;
+      if (ipc.registerService(dev.uri, dev.role, (baseChannel + i) as ChannelId) === "success") {
+        registered += 1;
+      }
+    }
+    return registered;
+  }
+
+  /**
+   * B-01: Register a cooperative HAL service task on CoosKernel (`hal_dispatch.md` §3).
+   */
+  registerHalTask(coos: CoosKernel, name = "hal_task", role: SecurityRole = "hal_stdout"): Result<TaskId, string> {
+    const r = coos.registerTask(name, role, () => {
+      const msg = coos.cspSelect<{ cmd: number; handle: number; buffer?: HalBufferSlice; payload?: Uint8Array }>([0]);
+      if (msg.payload) {
+        this.dispatchCommand(msg.payload.cmd, msg.payload.handle, msg.payload.buffer, msg.payload.payload);
+      }
+      return "yield";
+    });
+    return r.ok ? ok(r.value) : err(r.error);
+  }
+
+  bindDynamicSpace(space: VmmioSpace | null): void {
+    this.dynamicSpace = space;
+    this.dynamicMapped.fill(undefined);
+  }
+
+  setStdin(data: Uint8Array, eof = true): void {
     this.stdinBuffer = data;
     this.stdinOffset = 0;
+    this.stdinEof = eof;
+  }
+
+  isStdinEof(): boolean {
+    return this.stdinEof && this.stdinOffset >= this.stdinBuffer.byteLength;
   }
 
   getStdoutText(): string {
@@ -85,12 +248,21 @@ export class StdioHalResolver implements HalResolver {
   }
 
   mapBuffer(slotIndex: number): Result<HalBufferSlice, RecoveryStrategy> {
-    if (slotIndex > 15) return err("ignore");
+    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 15) return err("ignore");
+    if (this.slotOwners[slotIndex] !== 0) return err("retry");
     const slot = this.freeBuffers.pop();
-    if (slot === undefined) return err("ignore");
+    if (slot === undefined) return err("retry");
     const len = this.bufferSize;
-    this.buffers[slot] = new Uint8Array(len);
-    return ok({ handle: slot + 1, offset: slotIndex * len, len });
+    const handle = slot + 1;
+    const buf = new Uint8Array(len);
+    this.buffers[slot] = buf;
+    this.slotOwners[slotIndex] = handle;
+    if (this.dynamicSpace) {
+      const base = (HAL_DYNAMIC_BASE | (slotIndex << 12)) >>> 0;
+      this.dynamicSpace.registerMmio(base, VMMIO_PAGE_SIZE, bufferMmioHandler(buf), { read: true, write: true });
+      this.dynamicMapped[slotIndex] = base;
+    }
+    return ok({ handle, offset: slotIndex * len, len });
   }
 
   unmapBuffer(handle: number): Result<void, RecoveryStrategy> {
@@ -99,37 +271,66 @@ export class StdioHalResolver implements HalResolver {
       return err("ignore");
     }
     this.buffers[idx] = undefined;
+    for (let i = 0; i < this.slotOwners.length; i += 1) {
+      if (this.slotOwners[i] !== handle) continue;
+      this.slotOwners[i] = 0;
+      const base = this.dynamicMapped[i];
+      if (base !== undefined) {
+        this.dynamicSpace?.unregisterMmio(base, VMMIO_PAGE_SIZE);
+        this.dynamicMapped[i] = undefined;
+      }
+    }
     this.freeBuffers.push(idx);
     return ok(undefined);
   }
 
-  streamRead(handle: number, _buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
-    if (handle !== 2) return err("ignore");
+  private resolveActiveBuffer(buffer: HalBufferSlice, length: number): Uint8Array | null {
+    const idx = buffer.handle - 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= this.buffers.length) return null;
+    const buf = this.buffers[idx];
+    if (!buf || length < 0 || length > buffer.len || length > buf.byteLength) return null;
+    const slotIndex = this.bufferSize > 0 ? Math.floor(buffer.offset / this.bufferSize) : -1;
+    if (slotIndex < 0 || slotIndex > 15 || this.slotOwners[slotIndex] !== buffer.handle) return null;
+    return buf;
+  }
+
+  streamRead(handle: number, buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
+    if (handle !== 2 || this.streamClosed[handle]) return err("ignore");
+    const fixed = this.resolveActiveBuffer(buffer, target.byteLength);
+    if (!fixed) return err("ignore");
     const avail = this.stdinBuffer.byteLength - this.stdinOffset;
     const count = Math.min(avail, target.byteLength);
     if (count > 0) {
-      target.set(this.stdinBuffer.subarray(this.stdinOffset, this.stdinOffset + count), 0);
+      fixed.set(this.stdinBuffer.subarray(this.stdinOffset, this.stdinOffset + count), 0);
+      target.set(fixed.subarray(0, count), 0);
       this.stdinOffset += count;
     }
     return ok(count);
   }
 
-  streamWrite(handle: number, _buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
-    if (handle !== 1) return err("ignore");
-    this.stdoutChunks.push(source.slice());
+  streamWrite(handle: number, buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
+    if (handle !== 1 || this.streamClosed[handle]) return err("ignore");
+    const fixed = this.resolveActiveBuffer(buffer, source.byteLength);
+    if (!fixed) return err("ignore");
+    fixed.set(source, 0);
+    this.stdoutChunks.push(fixed.slice(0, source.byteLength));
     return ok(source.byteLength);
   }
 
-  streamFlush(_handle: number): Result<void, RecoveryStrategy> {
+  streamFlush(handle: number): Result<void, RecoveryStrategy> {
+    return handle >= 1 && handle <= 2 && !this.streamClosed[handle] ? ok(undefined) : err("ignore");
+  }
+
+  streamClose(handle: number): Result<void, RecoveryStrategy> {
+    if (handle < 1 || handle >= this.streamClosed.length) return err("ignore");
+    this.streamClosed[handle] = true;
     return ok(undefined);
   }
 
-  streamClose(_handle: number): Result<void, RecoveryStrategy> {
-    return ok(undefined);
-  }
-
-  clockGetNow(_handle: number): Result<bigint, RecoveryStrategy> {
-    return ok(process.hrtime.bigint());
+  clockGetNow(handle: number): Result<bigint, RecoveryStrategy> {
+    if (handle === 4) return ok(BigInt(Date.now()) * 1_000_000n);
+    if (handle === 3) return ok(process.hrtime.bigint());
+    return err("ignore");
   }
 
   clockGetResolution(_handle: number): Result<bigint, RecoveryStrategy> {
@@ -140,27 +341,43 @@ export class StdioHalResolver implements HalResolver {
     const slot = this.freePollables.pop();
     if (slot === undefined) return err("ignore");
     this.pollables[slot] = process.hrtime.bigint() + nanos;
-    return ok(slot + 1);
+    const gen = this.pollableGens[slot]! & 0xffff;
+    return ok(((gen << 8) | (slot + 1)) >>> 0);
+  }
+
+  private resolvePollableSlot(handle: number): number | null {
+    const slot = (handle & 0xff) - 1;
+    const gen = (handle >>> 8) & 0xffff;
+    if (slot < 0 || slot >= this.pollables.length || gen === 0) return null;
+    if (this.pollables[slot] === undefined || (this.pollableGens[slot]! & 0xffff) !== gen) return null;
+    return slot;
   }
 
   pollCheck(handle: number): Result<boolean, RecoveryStrategy> {
-    const idx = handle - 1;
-    const deadline = idx >= 0 && idx < this.pollables.length ? this.pollables[idx] : undefined;
-    if (deadline === undefined) return err("ignore");
+    const slot = this.resolvePollableSlot(handle);
+    if (slot === null) return err("ignore");
+    return ok(process.hrtime.bigint() >= this.pollables[slot]!);
+  }
+
+  pollWait(handle: number, maxWaitNs: bigint = DEFAULT_MAX_POLL_WAIT_NS): Result<boolean, RecoveryStrategy> {
+    const slot = this.resolvePollableSlot(handle);
+    if (slot === null) return err("ignore");
+    const deadline = this.pollables[slot]!;
+    const cap = process.hrtime.bigint() + maxWaitNs;
+    const stopAt = deadline < cap ? deadline : cap;
+    while (process.hrtime.bigint() < stopAt) {
+      // Bounded synchronous wait for host evaluation.
+    }
     return ok(process.hrtime.bigint() >= deadline);
   }
 
-  pollWait(handle: number): Result<boolean, RecoveryStrategy> {
-    return this.pollCheck(handle);
-  }
-
   pollDrop(handle: number): Result<void, RecoveryStrategy> {
-    const idx = handle - 1;
-    if (idx < 0 || idx >= this.pollables.length || this.pollables[idx] === undefined) {
-      return err("ignore");
-    }
-    this.pollables[idx] = undefined;
-    this.freePollables.push(idx);
+    const slot = this.resolvePollableSlot(handle);
+    if (slot === null) return err("ignore");
+    this.pollables[slot] = undefined;
+    const nextGen = (this.pollableGens[slot]! + 1) & 0xffff;
+    this.pollableGens[slot] = nextGen === 0 ? 1 : nextGen;
+    this.freePollables.push(slot);
     return ok(undefined);
   }
 }

@@ -4,7 +4,6 @@ export interface KvPair {
   readonly typeScope: number;
   readonly keyId: number;
   readonly value: number;
-  readonly isShmHandle?: boolean;
 }
 
 function unsigned(n: number, bits: number): number {
@@ -20,14 +19,15 @@ export function unpackScope(scope: number) {
   return { kind: unsigned(scope, 8) >>> 5, type: scope & 31 };
 }
 
+/** Canonical typeScope byte (0x41) for shared_block shm-id entries (RESOURCE=0b010, u32=0b00001). */
+export const IPC_SCOPE_RESOURCE_U32 = packScope(2, 1);
+
 function key(pair: KvPair): number {
   return unsigned(pair.typeScope, 8) * 0x1000000 + unsigned(pair.keyId, 24);
 }
 
-// The TS resource marker is local metadata, never a ninth wire byte.
 export class KvStorage {
   private readonly data: DataView;
-  private resources = 0;
   private count: number;
 
   constructor(bytes: Uint8Array, count = 0) {
@@ -41,14 +41,12 @@ export class KvStorage {
   write(rows: readonly KvPair[]): void {
     assert.ok(rows.length <= 8 && rows.length * 8 <= this.data.byteLength);
     const sorted = rows.map(row => ({
-      key: key(row), value: unsigned(row.value, 32), resource: row.isShmHandle,
+      key: key(row), value: unsigned(row.value, 32),
     })).sort((a, b) => a.key - b.key);
     for (let i = 1; i < sorted.length; i++) assert.notEqual(sorted[i - 1]!.key, sorted[i]!.key);
-    this.resources = 0;
     for (const [i, row] of sorted.entries()) {
       this.data.setUint32(i * 8, row.value, true);
       this.data.setUint32(i * 8 + 4, row.key, true);
-      if (row.resource) this.resources |= 1 << i;
     }
     this.count = sorted.length;
   }
@@ -56,8 +54,7 @@ export class KvStorage {
   at(i: number): KvPair {
     assert.ok(Number.isInteger(i) && i >= 0 && i < this.count);
     const k = this.data.getUint32(i * 8 + 4, true);
-    const row = { typeScope: k >>> 24, keyId: k & 0xffffff, value: this.data.getUint32(i * 8, true) };
-    return this.resources & (1 << i) ? { ...row, isShmHandle: true } : row;
+    return { typeScope: k >>> 24, keyId: k & 0xffffff, value: this.data.getUint32(i * 8, true) };
   }
 
   find(k: number): number | undefined {

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
+import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { SystemService } from "../src/tier1_interface/service.ts";
 import {
   EVENT_EXPORT_OK, EVENT_HEADER_BYTES, EVENT_RECORD_BYTES, EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP,
@@ -55,24 +57,20 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   const a = client.value, b = server.value;
   assert.ok(vsoc.load(valid, a).ok);
   const ram = vsoc.currentMemory!;
-  assert.equal(ipc.registerService("hal://uart/0", "hal_uart", 3), "success");
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   const block = memory.allocateShared(a, 64);
   const other = memory.allocateShared(a, 64);
   assert.ok(block.ok && other.ok);
   const handle = block.value.handle;
   const base = 0xe0000000;
-  const bytes = new Uint8Array(64);
-  const map = () => ram.mapShared(base, handle, bytes, (id) => memory.readSharedOwner(id));
-  map();
   assert.ok(ram.storeU8(base, 17, a).ok);
-  const entry = { typeScope: 1, keyId: 1, value: handle, isShmHandle: true };
+  const entry = { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle };
   assert.ok(coos.runAsTask(a, () => ipc.sendMessage(3, [entry])).ok);
-  assert.equal(memory.readSharedOwner(handle), 0);
+  assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
   assert.equal(ram.loadU8(base, a).ok, false);
   const recv = coos.runAsTask(b, () => ipc.receiveMessage(3));
   assert.ok(recv.ok);
   const msg = recv.value;
-  map();
   assert.deepEqual(ram.loadU8(base, b), { ok: true, value: 17 });
   coos.runAsTask(b, () => msg.entries.push({ ...entry, keyId: 2, value: other.value.handle }));
   const reply = () => coos.runAsTask(b, () => ipc.replyMessage(msg, 0));
@@ -94,14 +92,18 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   assert.equal(memory.readSharedOwner(handle), b);
   assert.equal(memory.readSharedOwner(extra.value.handle), b);
   assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
-  coos.runAsTask(b, () => msg.entries.pop());
+  coos.runAsTask(b, () => {
+    msg.entries.pop();
+    msg.entries.pop();
+    msg.entries.pop();
+    msg.entries.push(entry);
+    msg.entries.push({ ...entry, keyId: 2, value: extra.value.handle });
+  });
   assert.equal(reply(), "success");
   assert.equal(memory.readSharedOwner(extra.value.handle), a);
   assert.equal(msg.responseCode, 0);
   assert.equal(memory.readSharedOwner(handle), a);
   assert.equal(ram.loadU8(base, b).ok, false);
-  assert.equal(ram.loadU8(base, a).ok, false);
-  map();
   assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 23 });
 });
 

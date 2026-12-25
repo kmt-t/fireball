@@ -1,8 +1,11 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { MutableFlatSetStorage } from "../tier1_core/containers.ts";
-import type { ExecutionContext } from "../tier2_runtime/execution_context.ts";
+import type { CoosKernel } from "../tier1_core/coos.ts";
+import { err, ok, type Result, type SchedulerError, type TaskId } from "../tier1_core/types.ts";
+import type { ExecOutcome, ExecutionContext } from "../tier2_runtime/execution_context.ts";
+import { EVENT_KIND_DEBUG_STOP, type RuntimeEventSink } from "../tier2_runtime/observability.ts";
 import type { ExecutionPlugin, PluginAction } from "../tier2_runtime/plugin.ts";
-import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
+import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
  * Tier 3 Debugger plugin implementing docs/specs/gdb_rsp_protocol.md
@@ -10,11 +13,21 @@ import type { VsocRuntime } from "../tier2_runtime/vsoc.ts";
  * - {DebuggerInterpreterComposition}: Interpreter-only composition (no JIT cache ownership).
  * - {RSPChecksumVerify}: Strict 2-hex modulo-256 checksum check before ACK/dispatch.
  * - {RspFragmentAssembly}: Fragmented frame assembly across multiple recv calls.
+ * - State machine: disabled -> stopped -> running -> stopped / terminated.
  * - 20 virtual 32-bit LE registers (0: pc, 1: sp, 2: fp=0, 3: tos, 4..19: local0..15).
  */
+export type DebuggerState = "disabled" | "stopped" | "running" | "terminated";
+
+export interface ExecutionControl {
+  readonly currentExecContext: ExecutionContext | null;
+  readonly currentMemory: VmmioSpace | null;
+  stepInstruction(): ExecOutcome | null;
+  resume(maxSteps?: number, continueOnYield?: boolean): ExecOutcome;
+}
+
 export interface DebuggerSink {
   readChunk(): string | null;
-  write(data: string): void;
+  write(data: string): void | number;
 }
 
 export function computeRspChecksum(payload: string): string {
@@ -45,6 +58,13 @@ function leHexToU32(hex: string): number | null {
   const b2 = Number.parseInt(hex.slice(4, 6), 16);
   const b3 = Number.parseInt(hex.slice(6, 8), 16);
   return ((b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0);
+}
+
+function parseStrictHexU32(text: string): number | null {
+  if (!/^[0-9a-fA-F]+$/.test(text)) return null;
+  const value = Number.parseInt(text, 16);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) return null;
+  return value;
 }
 
 export class RspFrameAssembler {
@@ -83,24 +103,119 @@ export class RspFrameAssembler {
   }
 }
 
+export interface MemoryAssertion {
+  readonly addr: number;
+  readonly expected: number;
+  readonly label: string;
+}
+
+export interface AssertionViolation {
+  readonly addr: number;
+  readonly expected: number;
+  readonly actual: number;
+  readonly label: string;
+}
+
 export class Debugger implements ExecutionPlugin {
   private readonly config: SystemConfig;
-  private readonly sink: DebuggerSink;
+  private sink: DebuggerSink;
   private readonly assembler: RspFrameAssembler;
   private readonly breakpoints: MutableFlatSetStorage;
-  private runtime: VsocRuntime | null = null;
+  private readonly assertions: MemoryAssertion[] = [];
+  readonly assertionViolations: AssertionViolation[] = [];
+  private runtime: ExecutionControl | null = null;
+  private events?: RuntimeEventSink;
+  private debugState: DebuggerState = "disabled";
+  private txPending = "";
   private skipBreakpointOnce = false;
   lastStopSignal = 5; // SIGTRAP
 
-  constructor(config: SystemConfig, sink: DebuggerSink) {
+  constructor(config: SystemConfig, sink: DebuggerSink, events?: RuntimeEventSink) {
     this.config = config;
     this.sink = sink;
+    this.events = events;
     this.assembler = new RspFrameAssembler(config.debugPacketSize);
     this.breakpoints = new MutableFlatSetStorage(config.maxBreakpoints);
   }
 
-  attachRuntime(runtime: VsocRuntime): void {
+  get state(): DebuggerState {
+    return this.debugState;
+  }
+
+  attach(runtime: ExecutionControl, sink?: DebuggerSink, events?: RuntimeEventSink): Result<void, string> {
+    if (this.debugState === "terminated") return err("debugger terminated");
     this.runtime = runtime;
+    if (sink) this.sink = sink;
+    if (events) this.events = events;
+    this.debugState = "stopped";
+    return ok(undefined);
+  }
+
+  attachRuntime(runtime: ExecutionControl): void {
+    this.attach(runtime);
+  }
+
+  dispose(): void {
+    this.runtime = null;
+    this.txPending = "";
+    this.debugState = "terminated";
+  }
+
+  private emitStop(reason: number): void {
+    this.events?.record({
+      kind: EVENT_KIND_DEBUG_STOP,
+      moduleId: 0,
+      guestPc: this.runtime?.currentExecContext?.ip ?? 0,
+      value: reason,
+    });
+  }
+
+  private queueWrite(data: string): boolean {
+    const payload = this.txPending + data;
+    const written = this.sink.write(payload);
+    if (typeof written === "number" && written < payload.length) {
+      this.txPending = payload.slice(Math.max(0, written));
+      return false;
+    }
+    this.txPending = "";
+    return true;
+  }
+
+  /**
+   * B-20 / B-57: Bounded memory assertions verified against guest RAM (TEST-DBG-15).
+   */
+  addMemoryAssertion(addr: number, expected: number, label = ""): boolean {
+    if (this.assertions.length >= this.config.maxAssertions) return false;
+    this.assertions.push({ addr: addr >>> 0, expected: expected & 0xff, label });
+    return true;
+  }
+
+  verifyMemoryAssertions(): readonly AssertionViolation[] {
+    const mem = this.runtime?.currentMemory;
+    if (!mem) return this.assertionViolations;
+    for (let i = 0; i < this.assertions.length; i += 1) {
+      const a = this.assertions[i]!;
+      const got = mem.loadU8(a.addr, undefined);
+      if (!got.ok || got.value !== a.expected) {
+        this.assertionViolations.push({
+          addr: a.addr,
+          expected: a.expected,
+          actual: got.ok ? got.value : -1,
+          label: a.label,
+        });
+      }
+    }
+    return this.assertionViolations;
+  }
+
+  /**
+   * B-16: Register Debugger polling as a cooperative COOS task (`debugger.md` §1).
+   */
+  registerAsTask(coos: CoosKernel, name = "debugger_task"): Result<TaskId, SchedulerError> {
+    return coos.registerTask(name, "debugger", () => {
+      this.poll();
+      return this.debugState === "terminated" ? "done" : "yield";
+    });
   }
 
   addBreakpoint(pc: number): boolean {
@@ -118,6 +233,8 @@ export class Debugger implements ExecutionPlugin {
     }
     if (this.breakpoints.contains(ctx.ip)) {
       this.lastStopSignal = 5;
+      this.debugState = "stopped";
+      this.emitStop(1);
       return { kind: "pause", reason: "breakpoint" };
     }
     return { kind: "continue" };
@@ -129,31 +246,44 @@ export class Debugger implements ExecutionPlugin {
 
   onTrap(): void {
     this.lastStopSignal = 5;
+    this.debugState = "stopped";
+    this.emitStop(2);
+  }
+
+  stepInstruction(): ExecOutcome | null {
+    if (!this.runtime) return null;
+    this.debugState = "running";
+    this.skipBreakpointOnce = true;
+    const outcome = this.runtime.stepInstruction();
+    this.debugState = outcome && (outcome.kind === "returned" || outcome.kind === "exit") ? "terminated" : "stopped";
+    if (this.debugState === "stopped") this.emitStop(3);
+    return outcome;
   }
 
   /**
-   * Poll the injected DebuggerSink and process at most one framed RSP packet.
+   * Poll the injected DebuggerSink, flush any pending partial transmit suffix,
+   * and process at most one framed RSP packet.
    */
   poll(): boolean {
+    if (this.txPending.length > 0 && !this.queueWrite("")) {
+      return true;
+    }
     const chunk = this.sink.readChunk();
     if (chunk === null) return false;
     const frame = this.assembler.feed(chunk);
     if (frame === null) return false;
     if (frame.kind === "bad_checksum") {
-      this.sink.write("-");
+      this.queueWrite("-");
       return true;
     }
-    this.sink.write("+");
     const response = this.dispatch(frame.payload);
-    if (response !== null) {
-      this.sink.write(formatRspPacket(response));
-    }
+    this.queueWrite("+" + (response !== null ? formatRspPacket(response) : ""));
     return true;
   }
 
   private readReg(regIdx: number): number | null {
     const ctx = this.runtime?.currentExecContext;
-    if (!ctx || regIdx < 0 || regIdx >= 20) return null;
+    if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return null;
     if (regIdx === 0) return ctx.ip >>> 0;
     if (regIdx === 1) return (ctx.operand_stack_pointer - ctx.current_operand_stack_base) >>> 0;
     if (regIdx === 2) return 0; // fp is fixed to 0
@@ -166,7 +296,7 @@ export class Debugger implements ExecutionPlugin {
 
   private writeReg(regIdx: number, val: number): boolean {
     const ctx = this.runtime?.currentExecContext;
-    if (!ctx || regIdx < 0 || regIdx >= 20) return false;
+    if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
       ctx.syncRelFromIp(val >>> 0);
       return true;
@@ -201,13 +331,27 @@ export class Debugger implements ExecutionPlugin {
     return hex;
   }
 
+  private validateWriteReg(ctx: ExecutionContext, index: number, val: number, nextSp: number): boolean {
+    if (index === 1) return nextSp <= ctx.operand_stack_limit;
+    if (index === 2) return val === 0;
+    if (index === 3) return nextSp > ctx.current_operand_stack_base || val === 0;
+    if (index >= 4) return ctx.currentFuncBody.localOffsets[index - 4] !== undefined || val === 0;
+    return true;
+  }
+
   private handleWriteRegs(data: string): string {
-    if (data.length !== 20 * 8) return "E01";
+    const ctx = this.runtime?.currentExecContext;
+    if (!ctx || data.length !== 20 * 8) return "E01";
+    let nextSp = ctx.operand_stack_pointer;
     for (let i = 0; i < 20; i += 1) {
       const val = leHexToU32(data.slice(i * 8, i * 8 + 8));
       if (val === null) return "E01";
-      const ctx = this.runtime?.currentExecContext;
-      if (ctx && i >= 4 + ctx.currentFuncBody.localTypes.length && val === 0) continue;
+      if (i === 1) nextSp = ctx.current_operand_stack_base + val;
+      if (!this.validateWriteReg(ctx, i, val, nextSp)) return "E01";
+    }
+    for (let i = 0; i < 20; i += 1) {
+      const val = leHexToU32(data.slice(i * 8, i * 8 + 8))!;
+      if (i >= 4 && ctx.currentFuncBody.localOffsets[i - 4] === undefined) continue;
       if (!this.writeReg(i, val)) return "E01";
     }
     return "OK";
@@ -216,16 +360,19 @@ export class Debugger implements ExecutionPlugin {
   private handleWriteOneReg(spec: string): string {
     const eq = spec.indexOf("=");
     if (eq === -1) return "E01";
-    const regIdx = Number.parseInt(spec.slice(0, eq), 16);
+    const regIdx = parseStrictHexU32(spec.slice(0, eq));
     const val = leHexToU32(spec.slice(eq + 1));
-    return val !== null && this.writeReg(regIdx, val) ? "OK" : "E01";
+    return regIdx !== null && val !== null && this.writeReg(regIdx, val) ? "OK" : "E01";
   }
 
   private handleMemRead(spec: string): string {
     const mem = this.runtime?.currentMemory;
     const parts = spec.split(",");
     if (!mem || parts.length !== 2) return "E01";
-    const slice = mem.readSlice(Number.parseInt(parts[0]!, 16), Number.parseInt(parts[1]!, 16));
+    const addr = parseStrictHexU32(parts[0]!);
+    const len = parseStrictHexU32(parts[1]!);
+    if (addr === null || len === null) return "E01";
+    const slice = mem.readSlice(addr, len);
     if (!slice.ok) return "E01";
     return [...slice.value].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -236,8 +383,9 @@ export class Debugger implements ExecutionPlugin {
     if (!mem || colon === -1) return "E01";
     const parts = spec.slice(0, colon).split(",");
     if (parts.length !== 2) return "E01";
-    const addr = Number.parseInt(parts[0]!, 16);
-    const len = Number.parseInt(parts[1]!, 16);
+    const addr = parseStrictHexU32(parts[0]!);
+    const len = parseStrictHexU32(parts[1]!);
+    if (addr === null || len === null) return "E01";
     const hex = spec.slice(colon + 1);
     if (hex.length !== len * 2 || !/^[0-9a-fA-F]*$/.test(hex)) return "E01";
     const out = new Uint8Array(len);
@@ -246,20 +394,38 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private handleBreakpoint(spec: string, add: boolean): string {
-    const addr = Number.parseInt(spec.split(",")[0] ?? "", 16);
-    if (Number.isNaN(addr)) return "E01";
+    const parts = spec.split(",");
+    if (parts.length !== 2) return "E01";
+    const addr = parseStrictHexU32(parts[0]!);
+    const kind = parseStrictHexU32(parts[1]!);
+    if (addr === null || kind === null) return "E01";
     if (add) return this.addBreakpoint(addr) ? "OK" : "E01";
     this.removeBreakpoint(addr);
     return "OK";
   }
 
-  private handleStepOrContinue(step: boolean): string {
+  private handleStepOrContinue(step: boolean, addrHex?: string): string {
     if (!this.runtime) return "E01";
+    if (addrHex !== undefined && addrHex.length > 0) {
+      const target = parseStrictHexU32(addrHex);
+      const ctx = this.runtime.currentExecContext;
+      if (target === null || !ctx) return "E01";
+      ctx.syncRelFromIp(target);
+    }
+    this.debugState = "running";
     this.skipBreakpointOnce = true;
-    const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(1_000_000, true);
-    if (outcome?.kind === "returned") return "W00";
-    if (outcome?.kind === "exit") return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
+    const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(Number.POSITIVE_INFINITY, true);
+    if (outcome?.kind === "returned") {
+      this.debugState = "terminated";
+      return "W00";
+    }
+    if (outcome?.kind === "exit") {
+      this.debugState = "terminated";
+      return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
+    }
     this.lastStopSignal = 5;
+    this.debugState = "stopped";
+    this.emitStop(step ? 3 : 1);
     return "T05thread:01;";
   }
 
@@ -269,7 +435,8 @@ export class Debugger implements ExecutionPlugin {
     if (payload === "g") return this.handleReadRegs();
     if (payload.startsWith("G")) return this.handleWriteRegs(payload.slice(1));
     if (payload.startsWith("p")) {
-      const val = this.readReg(Number.parseInt(payload.slice(1), 16));
+      const regIdx = parseStrictHexU32(payload.slice(1));
+      const val = regIdx === null ? null : this.readReg(regIdx);
       return val === null ? "E01" : u32ToLeHex(val);
     }
     if (payload.startsWith("P")) return this.handleWriteOneReg(payload.slice(1));
@@ -277,8 +444,8 @@ export class Debugger implements ExecutionPlugin {
     if (payload.startsWith("M")) return this.handleMemWrite(payload.slice(1));
     if (payload.startsWith("Z0,")) return this.handleBreakpoint(payload.slice(3), true);
     if (payload.startsWith("z0,")) return this.handleBreakpoint(payload.slice(3), false);
-    if (payload === "s") return this.handleStepOrContinue(true);
-    if (payload === "c") return this.handleStepOrContinue(false);
+    if (payload.startsWith("s")) return this.handleStepOrContinue(true, payload.slice(1));
+    if (payload.startsWith("c")) return this.handleStepOrContinue(false, payload.slice(1));
     return "";
   }
 }

@@ -21,6 +21,6 @@ export interface HalResolver {
   clockGetResolution(handle: number): Result<bigint, RecoveryStrategy>;
   clockSubscribe(nanos: bigint): Result<number, RecoveryStrategy>;
   pollCheck(handle: number): Result<boolean, RecoveryStrategy>;
-  pollWait(handle: number): Result<boolean, RecoveryStrategy>;
+  pollWait(handle: number, maxWaitNs?: bigint): Result<boolean, RecoveryStrategy>;
   pollDrop(handle: number): Result<void, RecoveryStrategy>;
 }

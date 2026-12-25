@@ -1440,17 +1440,65 @@ function makeStraightExit(bodyStartPc: number, bodyEndPc: number, exitPc: number
   };
 }
 
-function tryBranchOrIfExit(
-  mod: WasmModuleView,
+function makePendingExit(
   block: BasicBlock,
-  pool: Uint8Array,
-  opcode: number,
   ip: number,
   rel: number,
+  typeStack: readonly ValType[],
   stackWords: number,
   bodyStartPc: number,
   bodyEndPc: number,
+): BasicBlockPlan {
+  return {
+    exitKind: 2, bodyStartPc, bodyEndPc, exitPc: ip, exitRel: rel, exitBlockIndex: block.blockIndex,
+    takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
+    pendingPc: ip, pendingRel: rel, pendingBlockIndex: block.blockIndex,
+    spillTypes: typeStack, spillWordCount: stackWords,
+  };
+}
+
+function tryBrExit(
+  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
+  stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): BasicBlockPlan | null {
+  const targetIdx = readAnnU16(pool, rel + 1);
+  const stackBaseWords = pool[rel + 3]!;
+  const resultWords = pool[rel + 4]!;
+  const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
+  const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
+  if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && stackBaseWords === block.entryStackWords) {
+    return makeStraightExit(bodyStartPc, bodyEndPc, targetBlk.headPc, targetBlk.entryRel, targetIdx);
+  }
+  return null;
+}
+
+function tryBrIfExit(
+  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
+  typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
+): BasicBlockPlan | null {
+  const targetIdx = readAnnU16(pool, rel + 1);
+  const stackBaseWords = pool[rel + 3]!;
+  const resultWords = pool[rel + 4]!;
+  const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
+  const fallBlock = mod.blocks[block.nextBlockIndex];
+  const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
+  if (stackWords === 1 && targetBlk && fallBlock && !isLoop && resultWords === 0 && stackBaseWords === block.entryStackWords) {
+    return {
+      exitKind: 3, bodyStartPc, bodyEndPc,
+      exitPc: fallBlock.headPc, exitRel: fallBlock.entryRel, exitBlockIndex: block.nextBlockIndex,
+      takenPc: targetBlk.headPc, takenRel: targetBlk.entryRel, takenBlockIndex: targetIdx,
+      pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
+    };
+  }
+  return stackWords <= MAX_SPILL_WORDS ? makePendingExit(block, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc) : null;
+}
+
+function tryBranchOrIfExit(
+  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, opcode: number, ip: number, rel: number,
+  typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
+): BasicBlockPlan | null {
+  if (opcode === OP.BR) return tryBrExit(mod, block, pool, ip, rel, stackWords, bodyStartPc, bodyEndPc);
+  if (opcode === OP.BR_IF) return tryBrIfExit(mod, block, pool, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
   if (opcode === OP.IF && stackWords === 1) {
     const thenIdx = readAnnU16(pool, rel + 1);
     const elseIdx = readAnnU16(pool, rel + 3);
@@ -1461,21 +1509,6 @@ function tryBranchOrIfExit(
       exitKind: 3, bodyStartPc, bodyEndPc,
       exitPc: elseBlock.headPc, exitRel: elseBlock.entryRel, exitBlockIndex: elseIdx,
       takenPc: thenBlock.headPc, takenRel: thenBlock.entryRel, takenBlockIndex: thenIdx,
-      pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
-    };
-  }
-  if (opcode === OP.BR_IF && stackWords === 1) {
-    const targetIdx = readAnnU16(pool, rel + 1);
-    const stackBaseWords = pool[rel + 3]!;
-    const resultWords = pool[rel + 4]!;
-    const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
-    const fallBlock = mod.blocks[block.nextBlockIndex];
-    const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
-    if (!targetBlk || !fallBlock || isLoop || resultWords !== 0 || stackBaseWords !== block.entryStackWords) return null;
-    return {
-      exitKind: 3, bodyStartPc, bodyEndPc,
-      exitPc: fallBlock.headPc, exitRel: fallBlock.entryRel, exitBlockIndex: block.nextBlockIndex,
-      takenPc: targetBlk.headPc, takenRel: targetBlk.entryRel, takenBlockIndex: targetIdx,
       pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
     };
   }
@@ -1512,9 +1545,9 @@ function tryPlanTerminator(
   bodyStartPc: number,
   bodyEndPc: number,
 ): BasicBlockPlan | null {
-  const brPlan = tryBranchOrIfExit(mod, block, pool, opcode, ip, rel, stackWords, bodyStartPc, bodyEndPc);
+  const brPlan = tryBranchOrIfExit(mod, block, pool, opcode, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
   if (brPlan) return brPlan;
-  if (isTerminalCpsOpcode(opcode) && stackWords <= MAX_SPILL_WORDS) {
+  if ((isTerminalCpsOpcode(opcode) || opcode === OP.LOOP) && stackWords <= MAX_SPILL_WORDS) {
     return {
       exitKind: 2, bodyStartPc, bodyEndPc, exitPc: ip, exitRel: rel, exitBlockIndex: block.blockIndex,
       takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
@@ -1656,8 +1689,26 @@ function applyPlainPoolOpType(
   return applyOpToTypeStack(opcode, imm0, body.localTypes, globalTypes, typeStack);
 }
 
-export function planBasicBlockTrace(mod: WasmModuleView, block: BasicBlock, enableRpn = true): BasicBlockPlan | null {
-  if (block.loopEndPc !== 0 || block.endPc <= block.headPc) return null;
+/**
+ * B-39/B-40/B-41: Plan a straight prefix trace for a loop header that contains
+ * mid-loop `call`, `br_table`, or nested `loop`, spilling live words before the boundary.
+ * B-42: Entry-prefix consumption metadata helper is exported via `canConsumeEntryPrefix`.
+ */
+export function canConsumeEntryPrefix(block: BasicBlock): boolean {
+  return block.entryStackWords > 0;
+}
+
+function isEntryHeaderOp(emittedCount: number, opcode: number, allowLoopPrefix: boolean): boolean {
+  return emittedCount === 0 && (opcode === OP.BLOCK || (allowLoopPrefix && opcode === OP.LOOP));
+}
+
+export function planBasicBlockTrace(
+  mod: WasmModuleView,
+  block: BasicBlock,
+  enableRpn = true,
+  allowLoopPrefix = false,
+): BasicBlockPlan | null {
+  if ((!allowLoopPrefix && block.loopEndPc !== 0) || block.endPc <= block.headPc) return null;
   const body = mod.functions[block.funcIndex - mod.importedFuncCount];
   if (!body) return null;
   const pool = body.annotationPool;
@@ -1675,7 +1726,7 @@ export function planBasicBlockTrace(mod: WasmModuleView, block: BasicBlock, enab
 
   while (ip < block.endPc && rel <= pool.byteLength) {
     const opcode = codeBytes[ip]!;
-    if (emittedCount === 0 && opcode === OP.BLOCK) {
+    if (isEntryHeaderOp(emittedCount, opcode, allowLoopPrefix)) {
       const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn);
       bodyStartPc = step.nextIp; bodyEndPc = step.nextIp; ip = step.nextIp; rel = step.nextRel;
       continue;
@@ -1706,9 +1757,10 @@ export function compileBasicBlockTrace(
   maxMemoryPages: number,
   commonCode: CommonCodeRegion,
   options: CompileTraceOptions = {},
+  allowLoopPrefix = false,
 ): Result<CompiledTrace, CompileError> {
   const enableRpn = options.enableRpn ?? true;
-  const plan = planBasicBlockTrace(mod, block, enableRpn);
+  const plan = planBasicBlockTrace(mod, block, enableRpn, allowLoopPrefix);
   if (!plan) return err("unsupported_opcode");
   const pool = mod.functions[block.funcIndex - mod.importedFuncCount]!.annotationPool;
   let startIp = block.headPc;

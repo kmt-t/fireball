@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
+import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { CoosKernel } from "../src/tier1_core/coos.ts";
-import { IpcRouter } from "../src/tier1_interface/ipc.ts";
-import { SystemService } from "../src/tier1_interface/service.ts";
+import { createRbacPolicyFromConfig, IpcRouter, ServiceFacade, SharedBlock } from "../src/tier1_interface/ipc.ts";
+import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
+import { loadService, SystemService } from "../src/tier1_interface/service.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 
@@ -18,10 +20,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   const unauth = coos.registerTask("gpio", "hal_gpio", () => "yield");
   assert.ok(client.ok && server.ok && unauth.ok);
 
-  assert.equal(ipc.registerService("hal://uart/0", "hal_uart", 3), "success");
-  assert.equal(coos.runAsTask(client.value, () => ipc.lookupService("hal://uart/0")).ok, true);
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+  assert.equal(coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/uart/0")).ok, true);
   assert.deepEqual(
-    coos.runAsTask(unauth.value, () => ipc.lookupService("hal://uart/0")),
+    coos.runAsTask(unauth.value, () => ipc.lookupService("fireball://hal/uart/0")),
     { ok: false, error: "err_permission_denied" },
   );
 
@@ -31,7 +33,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   // Oversized message rejected in preflight WITHOUT revoking SHM ownership
   const tooLarge = coos.runAsTask(client.value, () =>
     ipc.sendMessage(3, [
-      { typeScope: 1, keyId: 1, value: shm.value.handle, isShmHandle: true },
+      { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: shm.value.handle },
       { typeScope: 1, keyId: 2, value: 0 },
       { typeScope: 1, keyId: 3, value: 0 },
     ]),
@@ -39,17 +41,17 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.deepEqual(tooLarge, { ok: false, error: "err_message_too_large" });
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
 
-  const entry = { typeScope: 1, keyId: 1, value: shm.value.handle, isShmHandle: true };
+  const entry = { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: shm.value.handle };
   assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry, { ...entry, keyId: 2 }])),
     { ok: false, error: "err_invalid_ownership" });
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
 
   // Valid send revokes sender ownership -> receive grants server ownership -> reply returns it
   const sent = coos.runAsTask(client.value, () =>
-    ipc.sendMessage(3, [{ typeScope: 1, keyId: 1, value: shm.value.handle, isShmHandle: true }]),
+    ipc.sendMessage(3, [{ typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: shm.value.handle }]),
   );
   assert.ok(sent.ok);
-  assert.equal(mem.readSharedOwner(shm.value.handle), 0);
+  assert.equal(mem.readSharedOwner(shm.value.handle), FB_TASK_ID_FLIGHT);
 
   assert.deepEqual(coos.runAsTask(unauth.value, () => ipc.receiveMessage(3)),
     { ok: false, error: "err_permission_denied" });
@@ -89,4 +91,57 @@ test("SystemService isolates faults and discards failed request on restart", () 
   assert.equal(svc.restarts, 1);
   assert.equal(svc.lastDroppedRequestId, null);
   assert.deepEqual(svc.handleRequest(44, () => ({ ok: true, value: 7 })), { ok: true, value: 7 });
+});
+
+test("IpcRouter validates fireball:// service URIs on registration", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const ipc = new IpcRouter(DEFAULT_SYSTEM_CONFIG, coos, new RuntimeMemory(DEFAULT_SYSTEM_CONFIG));
+  for (const bad of ["", "http://hal/uart/0", "fireball://hal/uart", "fireball://hal/uart/abc", "hal://uart/0"]) {
+    assert.equal(ipc.registerService(bad, "hal_uart", 3), "err_not_found");
+  }
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+});
+
+test("SystemService loadService, self-restart, retry/restart/panic escalation, SharedBlock, ServiceFacade, and RBAC matrix", () => {
+  let panicked = false;
+  let eventReason = "";
+  const loaded = loadService({
+    name: "sensor",
+    policy: { retryMaxAttempts: 2, retryBackoffMs: 5, onPanic: () => { panicked = true; }, onEventRestart: (_n, r) => { eventReason = r; } },
+  });
+  assert.ok(loaded.ok);
+  const svc = loaded.value;
+  assert.equal(svc.handleRequest(1, () => ({ ok: false, error: "faulted" })).ok, false);
+  assert.equal(svc.applyRecovery("retry"), "retry");
+  assert.equal(svc.lastAppliedBackoffMs, 5);
+  assert.equal(svc.handleRequest(2, () => ({ ok: false, error: "faulted" })).ok, false);
+  assert.equal(svc.applyRecovery("retry"), "restart");
+  assert.equal(svc.handleRestartEvent("manual"), null);
+  assert.equal(eventReason, "manual");
+  assert.equal(svc.applyRecovery("restart"), "restart");
+  assert.equal(svc.applyRecovery("restart"), "panic");
+  assert.equal(panicked, true);
+  assert.equal(svc.currentState, "panicked");
+
+  let owns = true;
+  const blk = new SharedBlock(16, () => owns);
+  blk.accessBytes()[0] = 0x42;
+  owns = false;
+  assert.throws(() => blk.accessBytes());
+  blk.transferTo(() => true);
+  assert.equal(blk.accessBytes()[0], 0x42);
+  blk.release();
+  assert.throws(() => blk.accessBytes());
+
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, routerRoleMatrix: [{ sender: "runtime", target: "hal_uart" }] };
+  const policy = createRbacPolicyFromConfig(cfg);
+  assert.equal(policy("runtime", "hal_uart"), true);
+  assert.equal(policy("runtime", "hal_gpio"), false);
+
+  const coos = new CoosKernel(cfg, new BufferedPrintkSink());
+  const facade = new ServiceFacade(new IpcRouter(cfg, coos, new RuntimeMemory(cfg)));
+  assert.equal(facade.register("fireball://hal/uart/0", "hal_uart", 1), "success");
+  const c = coos.registerTask("c", "runtime", () => "yield");
+  assert.ok(c.ok);
+  assert.equal(coos.runAsTask(c.value, () => facade.lookup("fireball://hal/uart/0")).ok, true);
 });

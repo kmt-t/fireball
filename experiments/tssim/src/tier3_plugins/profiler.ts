@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from "../tier1_core/config.ts";
 import { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type LoggerPort } from "../tier2_runtime/logging.ts";
 import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import {
@@ -19,13 +20,16 @@ export { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type 
 
 export class GuestProfiler implements RuntimeEventSink {
   private readonly logger: LoggerPort;
+  private readonly clock?: () => bigint;
 
-  constructor(logger: LoggerPort) {
+  constructor(logger: LoggerPort, clock?: () => bigint) {
     this.logger = logger;
+    this.clock = clock;
   }
 
   record(ev: RuntimeEventV1): void {
-    const tick32 = Number((ev.timestampTicks ?? 0n) & 0xffff_ffffn) >>> 0;
+    const ticks = ev.timestampTicks ?? this.clock?.() ?? 0n;
+    const tick32 = Number(ticks & 0xffff_ffffn) >>> 0;
     if (ev.kind === EVENT_KIND_FUNCTION_ENTER) {
       this.logger.logEvent(
         LOG_LEVEL_DEBUG,
@@ -79,8 +83,8 @@ interface ActiveFrame {
  */
 export function aggregateProfileRecords(
   records: readonly ProfileLogRecord[],
-  maxFunctions = 64,
-  maxEdges = 128,
+  maxFunctions = DEFAULT_SYSTEM_CONFIG.maxProfilerEntries,
+  maxEdges = DEFAULT_SYSTEM_CONFIG.maxProfilerEntries * 2,
 ): ProfileReport {
   const functions = new MutableFlatMapStorage<FunctionSummary>(maxFunctions);
   const edgeCounts = new MutableFlatMapStorage<number>(maxEdges);

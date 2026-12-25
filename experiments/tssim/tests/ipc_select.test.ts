@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
+import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { fixture, uri } from "./ipc_fixture.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 
@@ -17,11 +19,11 @@ test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge
   assert.ok(block.ok);
   const handle = block.value.handle;
   const send = coos.runAsTask(debuggerId, () => ipc.sendMessage(b, [
-    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+    { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
   ]));
   assert.ok(send.ok);
   assert.deepEqual(state(), ["none", "none"]);
-  assert.equal(memory.readSharedOwner(handle), 0);
+  assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
   const other = task("core_service");
   assert.equal(receive(other).ok, false);
   assert.deepEqual(state(), ["recv", "none"]);
@@ -72,7 +74,7 @@ test("TEST-IPCR-05/06/15: reject cross-edge sends before revoke, HAL rows and de
   assert.ok(block.ok);
   const handle = block.value.handle;
   assert.deepEqual(coos.runAsTask(debuggerId, () => ipc.sendMessage(a, [
-    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+    { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
   ])), denied);
   assert.equal(memory.readSharedOwner(handle), debuggerId);
   assert.equal(coos.getChannelState(a), "none");
@@ -83,16 +85,17 @@ test("TEST-IPCR-05/06/15: reject cross-edge sends before revoke, HAL rows and de
   assert.deepEqual(coos.runAsTask(server, () => ipc.lookupService(uri)), denied);
   assert.deepEqual(coos.runAsTask(runtime, () => ipc.lookupService("missing")), { ok: false, error: "err_not_found" });
   for (const [i, role] of (["hal_uart","hal_stdout","hal_gpio","hal_timer","hal_i2c","hal_spi"] as const).entries()) {
-    assert.equal(ipc.registerService(role, role, 5 + i), "success");
+    const roleUri = `fireball://hal/${role}/0`;
+    assert.equal(ipc.registerService(roleUri, role, 5 + i), "success");
     const id = task(role);
-    assert.deepEqual(coos.runAsTask(id, () => ipc.lookupService(role)), denied);
+    assert.deepEqual(coos.runAsTask(id, () => ipc.lookupService(roleUri)), denied);
     assert.deepEqual(coos.runAsTask(id, () => ipc.sendMessage(5 + i, [])), denied);
   }
 });
 
 test("TEST-IPCR-20: task-bound URI isolates instances of the same role", () => {
   const { task, coos, ipc, runtime, receive, lookup } = fixture();
-  const u0 = "hal://uart/0", u1 = "hal://uart/1";
+  const u0 = "fireball://hal/uart/0", u1 = "fireball://hal/uart/1";
   const first = task("hal_uart", u0), second = task("hal_uart", u1);
   assert.equal(ipc.registerService(u0, "hal_uart", 4), "success");
   assert.equal(ipc.registerService(u1, "hal_uart", 5), "success");
@@ -119,7 +122,7 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
   assert.ok(block.ok);
   const handle = block.value.handle;
   assert.throws(() => coos.runAsTask(peer, () => ipc.sendMessage(edge, [
-    { typeScope: 1, keyId: 1, value: handle, isShmHandle: true },
+    { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
   ])), /Outstanding request/);
   assert.equal(memory.readSharedOwner(handle), peer);
   const got = receive();
@@ -170,8 +173,8 @@ test("insufficient channel capacity publishes neither the URI nor a partial edge
   const { coos, ipc } = createSystem({ config: { maxChannels: 2 } });
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
-  assert.equal(ipc.registerService("uart", "hal_uart", 0), "err_message_too_large");
-  assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService("uart")), { ok: false, error: "err_not_found" });
+  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 0), "err_message_too_large");
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/uart/0")), { ok: false, error: "err_not_found" });
   assert.equal(ipc.registerService(uri, "core_service", 0), "success");
 });
 

@@ -409,3 +409,17 @@ test("TEST-LOAD-16: re-export uses the grown memory without sharing vMMIO mappin
   assert.ok(original.storeU32(131072, 1234, 1).ok);
   assert.deepEqual(bound.loadU32(131072, 1), { ok: true, value: 1234 });
 });
+
+test("Loader enforces maxTables, maxMemories, maxElements, and maxDataSegments limits", () => {
+  const data = Array.from({ length: 65 }, (_v, i) => ({ offset: i, bytes: [1] }));
+  const tooManyData = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [], data });
+  const sys = createSystem({ config: { maxDataSegments: 64, maxElements: 64, maxTables: 0, maxMemories: 1 } });
+  assert.equal(sys.vsoc.load(tooManyData).ok, false);
+  const withTable = emitWasmModule({ types: [{ params: [], results: [] }], table: { funcIndices: [0] }, functions: [{ typeIndex: 0, locals: [], body: [] }] });
+  assert.equal(sys.vsoc.load(withTable).ok, false);
+  const zeroMemSys = createSystem({ config: { maxMemories: 0 } });
+  const withMem = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] });
+  assert.equal(zeroMemSys.vsoc.load(withMem).ok, false);
+  sys.destroy();
+  zeroMemSys.destroy();
+});

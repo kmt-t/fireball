@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import net from "node:net";
 import { createSystem } from "../src/composition/create_system.ts";
+import type { Result } from "../src/tier1_core/types.ts";
+import { EVENT_KIND_DEBUG_STOP } from "../src/tier2_runtime/observability.ts";
+import { ERRNO_BADF, ERRNO_FAULT, ERRNO_INVAL } from "../src/tier2_runtime/syscall.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
+import { createDebuggerTransportStub, TcpDebuggerStream } from "../src/tier3_platform/debugger_stream.ts";
+import { HAL_CMD_CLOCK_RES, timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
+import { Debugger, formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+function mustOk<T, E>(res: Result<T, E>): T {
+  assert.ok(res.ok);
+  return res.value;
+}
 
 test("Scenario: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_exit", () => {
   const sys = createSystem({ mode: "interpreter" });
@@ -207,4 +218,291 @@ test("RSP steps within expressions, preserves raw register words and continues o
   assert.equal(ctx.ip, start + 4);
   assert.equal(send("c"), "W00");
   assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0x3fc00000] });
+});
+
+test("WASI stderr routes to printk.writeRaw and errno/clock follow POSIX", () => {
+  const sys = createSystem({ mode: "interpreter", config: { maxHalBuffers: 1 } });
+  const mod = emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } });
+  assert.ok(sys.vsoc.load(mod).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const bytes = mem.rawBytes();
+  bytes.set([32, 0, 0, 0, 3, 0, 0, 0], 0);
+  bytes.set([101, 114, 114], 32);
+  const call = (name: string, args: readonly (number | bigint)[]) =>
+    sys.hostCalls.invoke("wasi_snapshot_preview1", name, args, mem);
+
+  assert.deepEqual(call("fd_write", [2, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(sys.printk.getRawText(), "err");
+  assert.equal(sys.hal.getStdoutText(), "");
+  assert.deepEqual(call("fd_seek", [1, 0n, 0, 16]), { ok: true, value: { kind: "ok", value: 70 } });
+  assert.deepEqual(call("clock_time_get", [99, 0n, 16]), { ok: true, value: { kind: "ok", value: 28 } });
+  assert.deepEqual(call("clock_time_get", [0, 0n, 16]), { ok: true, value: { kind: "ok", value: 0 } });
+  const realtime = mem.loadU64(16, undefined);
+  assert.ok(realtime.ok && realtime.value > 1_000_000_000_000_000_000n);
+
+  sys.hal.setStdin(new Uint8Array(0), false);
+  assert.deepEqual(call("fd_fdstat_set_flags", [0, 4]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("fd_read", [0, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 6 } });
+  sys.hal.setStdin(new Uint8Array(0), true);
+  assert.deepEqual(call("fd_read", [0, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 0 } });
+
+  const held = sys.hal.mapBuffer(0);
+  assert.ok(held.ok);
+  assert.deepEqual(call("fd_write", [1, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 6 } });
+  assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
+});
+
+test("RSP validates ?, strict hex, atomic G, >32-bit Z0/z0, and runs >1M steps on c", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    memory: { initialPages: 1 },
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: -1 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "loop_n", body: new CodeBuilder()
+      .loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end()
+      .localGet(0).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("loop_n", [350_000]), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  assert.equal(ctx.globals[0], 0xffff_ffff);
+  const stream = sys.debuggerStream!;
+  const send = (packet: string): string => {
+    stream.clearOutput();
+    stream.pushInput(formatRspPacket(packet));
+    assert.ok(sys.debugger!.poll());
+    const out = stream.getOutput();
+    const data = out.slice(2, -3);
+    assert.equal(out, `+${formatRspPacket(data)}`);
+    return data;
+  };
+  assert.equal(send("?"), "T05thread:01;");
+  assert.equal(send("p"), "E01");
+  assert.equal(send("pzz"), "E01");
+  assert.equal(send("p0xyz"), "E01");
+  assert.equal(send("m0,zz"), "E01");
+  assert.ok(sys.debugger!.addBreakpoint(0));
+  assert.equal(send("Z0,100000000,0"), "E01");
+  assert.equal(send("z0,100000000,0"), "E01");
+  assert.equal(sys.debugger!.removeBreakpoint(0), true);
+  const origPc = ctx.ip;
+  const origRegs = send("g");
+  const badG = "01000000" + origRegs.slice(8, 16) + "01000000" + origRegs.slice(24);
+  assert.equal(send("G" + badG), "E01");
+  assert.equal(ctx.ip, origPc);
+  assert.equal(send("c"), "W00");
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
+});
+
+test("R-01: run() preserves loop_jump_count across non-yield pause", () => {
+  const sys = createSystem({ mode: "debug", config: { loopBackedgeYieldThreshold: 3 } });
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "spin", body: new CodeBuilder()
+      .loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end()
+      .localGet(0).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("spin", [5]), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  ctx.loop_jump_count = 2;
+  const outcome = sys.vsoc.resume(100, false);
+  assert.equal(outcome.kind, "yield");
+  assert.equal(ctx.loop_jump_count, 0);
+});
+
+test("WASI node:wasi adapter handles args, env, clocks, random, bounds checks, reload/grow, and 13 NOTSUP calls", () => {
+  const unsupported = [
+    "path_open", "path_create_directory", "path_unlink_file", "path_readlink",
+    "path_rename", "path_filestat_get", "fd_readdir", "fd_allocate",
+    "fd_datasync", "fd_sync", "sock_recv", "sock_send", "sock_shutdown",
+  ] as const;
+  const wasm = emitWasmModule({ types: [], memory: { initialPages: 1, maxPages: 4 }, functions: [] });
+  const sys = createSystem({ config: { maxLinearMemoryPages: 4 }, wasiArgs: ["prog", "hi"], wasiEnv: { FOO: "bar" } });
+  assert.ok(sys.vsoc.load(wasm, 1).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const dec = new TextDecoder();
+  const call = (name: string, args: (number | bigint)[]) =>
+    sys.hostCalls.invoke("wasi_snapshot_preview1", name, args, mem, 1);
+
+  assert.deepEqual(call("args_sizes_get", [0, 4]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(mustOk(mem.loadU32(0, 1)), 2);
+  assert.equal(mustOk(mem.loadU32(4, 1)), 8);
+  assert.deepEqual(call("args_get", [65532, 16]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.deepEqual(call("args_get", [16, 65532]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.deepEqual(call("args_get", [16, 64]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(dec.decode(mustOk(mem.readSlice(mustOk(mem.loadU32(16, 1)), 4))), "prog");
+
+  assert.deepEqual(call("environ_sizes_get", [128, 132]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(mustOk(mem.loadU32(128, 1)), 1);
+  assert.deepEqual(call("environ_get", [65534, 160]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.deepEqual(call("environ_get", [144, 160]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(dec.decode(mustOk(mem.readSlice(mustOk(mem.loadU32(144, 1)), 7))), "FOO=bar");
+
+  assert.deepEqual(call("clock_res_get", [1, 200]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("clock_res_get", [99, 200]), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+  assert.deepEqual(call("clock_res_get", [0, 65532]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.deepEqual(call("clock_time_get", [0, 0n, 216]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.ok(mustOk(mem.loadU64(216, 1)) > 1_000_000_000_000_000_000n);
+  assert.deepEqual(call("clock_time_get", [9, 0n, 216]), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+
+  assert.deepEqual(call("random_get", [65530, 16]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.deepEqual(call("random_get", [240, 16]), { ok: true, value: { kind: "ok", value: 0 } });
+
+  assert.deepEqual(call("fd_close", [1]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("fd_close", [9]), { ok: true, value: { kind: "ok", value: ERRNO_BADF } });
+  assert.deepEqual(call("fd_seek", [1, 0n, 0, 260]), { ok: true, value: { kind: "ok", value: 70 } });
+  assert.deepEqual(call("fd_fdstat_get", [0, 280]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("fd_fdstat_set_flags", [0, 4]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(call("sched_yield", []), { ok: true, value: { kind: "ok", value: 0 } });
+
+  assert.equal(mem.grow(1), 1);
+  assert.deepEqual(call("args_sizes_get", [70000, 70004]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.ok(sys.vsoc.load(wasm, 1).ok);
+  assert.deepEqual(
+    sys.hostCalls.invoke("wasi_snapshot_preview1", "args_sizes_get", [0, 4], sys.vsoc.currentMemory!, 1),
+    { ok: true, value: { kind: "ok", value: 0 } },
+  );
+
+  for (const name of unsupported) {
+    assert.deepEqual(call(name, [0, 0, 0, 0]), { ok: true, value: { kind: "ok", value: 58 } }, `expected NOTSUP for ${name}`);
+  }
+  sys.destroy();
+});
+
+test("StdioHalResolver validates fixed buffers, maps DYNAMIC FC=13, tags pollable generations, and waits", () => {
+  const sys = createSystem();
+  const wasm = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] });
+  assert.ok(sys.vsoc.load(wasm, 1).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const hal = sys.hal;
+
+  const slice = mustOk(hal.mapBuffer(2));
+  assert.deepEqual(hal.mapBuffer(2), { ok: false, error: "retry" });
+  // DYNAMIC FC=13 page mapped while held
+  assert.deepEqual(mem.storeU32(0xd000_2000, 0x55aa_1234, 1), { ok: true, value: undefined });
+  assert.deepEqual(mem.loadU32(0xd000_2000, 1), { ok: true, value: 0x55aa_1234 });
+  // Reject invalid handle and oversized buffer
+  assert.equal(hal.streamWrite(1, { handle: 99, offset: 0, len: 256 }, new Uint8Array(4)).ok, false);
+  assert.equal(hal.streamWrite(1, slice, new Uint8Array(999)).ok, false);
+  assert.deepEqual(hal.streamWrite(1, slice, new TextEncoder().encode("ok")), { ok: true, value: 2 });
+  assert.equal(hal.getStdoutText(), "ok");
+  assert.ok(hal.unmapBuffer(slice.handle).ok);
+  assert.equal(hal.streamWrite(1, slice, new Uint8Array(1)).ok, false);
+  assert.equal(mem.loadU32(0xd000_2000, 1).ok, false);
+  assert.ok(hal.streamClose(1).ok);
+  const slice2 = mustOk(hal.mapBuffer(2));
+  assert.equal(hal.streamWrite(1, slice2, new Uint8Array(1)).ok, false);
+  assert.ok(hal.unmapBuffer(slice2.handle).ok);
+
+  // Pollable generation prevents stale handle reuse; pollWait waits for short timer
+  const p1 = mustOk(hal.clockSubscribe(1_000_000n));
+  assert.deepEqual(hal.pollWait(p1, 50_000_000n), { ok: true, value: true });
+  assert.ok(hal.pollDrop(p1).ok);
+  const p2 = mustOk(hal.clockSubscribe(0n));
+  assert.notEqual(p1, p2);
+  assert.equal(hal.pollCheck(p1).ok, false);
+  assert.deepEqual(hal.pollCheck(p2), { ok: true, value: true });
+  assert.ok(hal.pollDrop(p2).ok);
+  sys.destroy();
+});
+
+test("Debugger manages state transitions, emits debug_stop, carries partial writes, and supports c/s addresses", () => {
+  const sys = createSystem({
+    mode: "debug",
+    config: { features: { enableJit: false, enableDebugger: true, enableObservability: true, enableProfiler: false } },
+  });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(1).i32Const(2).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("f"), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  const start = ctx.ip;
+
+  const chunks: string[] = [];
+  let inQ: string | null = formatRspPacket(`s${(start + 2).toString(16)}`);
+  const dbg = new Debugger(sys.config, {
+    readChunk: () => { const c = inQ; inQ = null; return c; },
+    write: (data) => {
+      const n = Math.min(2, data.length);
+      chunks.push(data.slice(0, n));
+      return n;
+    },
+  }, sys.eventRing ?? undefined);
+  assert.equal(dbg.state, "disabled");
+  assert.ok(dbg.attach(sys.vsoc).ok);
+  assert.equal(dbg.state, "stopped");
+  assert.ok(dbg.poll());
+  assert.equal(ctx.ip, start + 4);
+  for (let i = 0; i < 16; i += 1) dbg.poll();
+  assert.equal(chunks.join(""), `+${formatRspPacket("T05thread:01;")}`);
+  assert.ok(sys.eventRing && sys.eventRing.pendingCount > 0);
+  const batch = new Uint8Array(32 + 32 * sys.eventRing.pendingCount);
+  assert.equal(sys.eventRing.exportBatch(1, batch).status, 0);
+  const dv = new DataView(batch.buffer);
+  let sawDebugStop = false;
+  for (let off = 32; off < batch.byteLength; off += 32) {
+    if (dv.getUint16(off, true) === EVENT_KIND_DEBUG_STOP) sawDebugStop = true;
+  }
+  assert.equal(sawDebugStop, true);
+  dbg.dispose();
+  assert.equal(dbg.state, "terminated");
+  sys.destroy();
+});
+
+test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debugger task/assertions, and TCP RSP", async () => {
+  const sys = createSystem({ mode: "debug", config: { maxAssertions: 2 } });
+  const wasm = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] });
+  assert.ok(sys.vsoc.load(wasm, 1).ok);
+
+  assert.equal(timerDeltaU32(0xffff_fff0, 0x0000_000f), 0x1f);
+  assert.ok(sys.hal.uartRings.tx.push(0x41) && sys.hal.uartRings.rx.push(0x42));
+  assert.equal(sys.hal.uartRings.tx.pop(), 0x41);
+  assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
+  assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1 });
+  assert.ok(sys.hal.registerIpcServices(sys.ipc, 0) >= 4);
+  assert.ok(sys.hal.registerHalTask(sys.coos).ok);
+  const reg = sys.hal.getDeviceRegistry();
+  assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));
+  assert.ok(reg.some((d) => d.uri === "fireball://hal/uart/0" && !d.implemented));
+  assert.ok(reg.some((d) => d.uri === "fireball://hal/timer/0" && !d.implemented));
+
+  assert.throws(() => createDebuggerTransportStub("uart"));
+  assert.throws(() => createDebuggerTransportStub("rtt"));
+  const dbg = sys.debugger!;
+  assert.ok(dbg.registerAsTask(sys.coos).ok);
+  sys.vsoc.currentMemory!.storeU8(0, 0x5a, 1);
+  assert.equal(dbg.addMemoryAssertion(0, 0x5a, "ok"), true);
+  assert.equal(dbg.addMemoryAssertion(1, 0x99, "bad"), true);
+  assert.equal(dbg.addMemoryAssertion(2, 0x00, "overflow"), false);
+  const violations = dbg.verifyMemoryAssertions();
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0]!.addr, 1);
+
+  const tcp = new TcpDebuggerStream();
+  const port = await tcp.listen(0);
+  const client = net.createConnection({ host: "127.0.0.1", port });
+  try {
+    const reply = new Promise<string>((resolve) => {
+      let buf = "";
+      client.on("data", (d) => {
+        buf += d.toString("utf8");
+        if (buf.includes("#") && buf.length >= buf.indexOf("#") + 3) resolve(buf);
+      });
+    });
+    const tcpDbg = new Debugger(sys.config, tcp);
+    tcpDbg.attach(sys.vsoc);
+    client.write(formatRspPacket("?"));
+    for (let i = 0; i < 40; i += 1) {
+      if (tcpDbg.poll()) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(await reply, `+${formatRspPacket("T05thread:01;")}`);
+  } finally {
+    client.destroy();
+    await tcp.close();
+  }
+  sys.destroy();
 });

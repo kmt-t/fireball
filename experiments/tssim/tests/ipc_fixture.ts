@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { SecurityRole } from "../src/tier1_core/types.ts";
 
-export const uri = "sys://core";
+export const uri = "fireball://core/service/0";
 
 export function fixture() {
   const { coos, ipc, memory } = createSystem();

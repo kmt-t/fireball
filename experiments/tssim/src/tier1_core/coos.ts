@@ -7,6 +7,7 @@ import {
   ok,
   type ChannelAction,
   type ChannelId,
+  type CoosSystemState,
   type CurrentTaskInfo,
   type InterruptEvent,
   type Result,
@@ -47,6 +48,9 @@ interface Tcb {
   seenGeneration: number;
   waitingVector?: number;
   interrupt?: InterruptEvent;
+  deadlineNs?: bigint;
+  waitingEventMask?: number;
+  pendingEventMask: number;
   readonly serviceUri?: string;
   receiveGroup?: readonly ChannelId[];
   readonly id: TaskId;
@@ -94,12 +98,27 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly interruptQueue: RingBuffer<InterruptEvent>;
   private readonly idleHooks: (() => void)[] = [];
   private currentTaskId: TaskId | null = null;
+  private directSwitchTarget: TaskId | null = null;
+  private systemState: CoosSystemState = "operational";
+  private interruptDropCount = 0;
   private arrival = 0;
   private consecutiveHandoffs = 0;
+  private earliestDeadlineNs: bigint | null = null;
+  private readonly sliceClock: () => bigint;
+  private readonly monotonicClock: () => bigint;
 
-  constructor(config: SystemConfig, printk: PrintkSink) {
+  onTaskTerminated?: (id: TaskId) => void;
+
+  constructor(
+    config: SystemConfig,
+    printk: PrintkSink,
+    sliceClock: () => bigint = () => process.hrtime.bigint(),
+    monotonicClock: () => bigint = sliceClock,
+  ) {
     this.config = config;
     this.printk = printk;
+    this.sliceClock = sliceClock;
+    this.monotonicClock = monotonicClock;
     this.readyQueue = new RingBuffer<TaskId>(config.maxTasks);
     this.interruptQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
     this.tasks = new Array<Tcb | undefined>(config.maxTasks + 1).fill(undefined);
@@ -115,6 +134,62 @@ export class CoosKernel implements CurrentTaskPort {
     }));
   }
 
+  get state(): CoosSystemState {
+    return this.systemState;
+  }
+
+  get interruptDrops(): number {
+    return this.interruptDropCount;
+  }
+
+  get idlePollSliceNs(): bigint {
+    return BigInt(this.config.timerIdlePollSliceNs);
+  }
+
+  nextTimerWaitNs(): bigint | null {
+    if (this.earliestDeadlineNs === null) return null;
+    const rem = this.earliestDeadlineNs - this.monotonicClock();
+    if (rem <= 0n) return 0n;
+    const cap = this.idlePollSliceNs;
+    return rem < cap ? rem : cap;
+  }
+
+  getTaskStates(): readonly TaskState[] {
+    const out = new Array<TaskState>(this.config.maxTasks);
+    for (let i = 0; i < this.config.maxTasks; i += 1) {
+      out[i] = this.tasks[i + 1]?.state ?? "terminated";
+    }
+    return out;
+  }
+
+  enterRecovery(taskId?: TaskId): void {
+    if (this.systemState === "shutdown") return;
+    this.systemState = "recovery";
+    if (taskId !== undefined && taskId !== this.currentTaskId) {
+      this.terminateTask(taskId);
+    }
+  }
+
+  completeRecovery(): boolean {
+    if (this.systemState !== "recovery") return false;
+    this.systemState = "operational";
+    return true;
+  }
+
+  shutdown(): void {
+    this.systemState = "shutdown";
+    this.directSwitchTarget = null;
+    for (let id = 1; id <= this.config.maxTasks; id += 1) {
+      const tcb = this.tasks[id];
+      if (!tcb) continue;
+      tcb.state = "terminated";
+      this.terminateTask(id);
+    }
+    this.drainInterrupts();
+    this.pending = false;
+    this.roundActive = false;
+  }
+
   registerTask(
     name: string,
     role: SecurityRole,
@@ -122,6 +197,9 @@ export class CoosKernel implements CurrentTaskPort {
     explicitId?: TaskId,
     serviceUri?: string,
   ): Result<TaskId, SchedulerError> {
+    if (this.systemState === "shutdown") {
+      return err("task_capacity_exceeded");
+    }
     if (this.taskCount >= this.config.maxTasks) {
       return err("task_capacity_exceeded");
     }
@@ -153,6 +231,7 @@ export class CoosKernel implements CurrentTaskPort {
       stepFn,
       createdGeneration: this.generation,
       seenGeneration: 0,
+      pendingEventMask: 0,
       serviceUri,
       state: "ready",
       waitingChannel: null,
@@ -196,6 +275,10 @@ export class CoosKernel implements CurrentTaskPort {
       tcb.waitingChannel = null;
     }
     tcb.cancelMailbox?.();
+    const hadDeadline = tcb.deadlineNs !== undefined;
+    tcb.deadlineNs = undefined;
+    tcb.waitingEventMask = undefined;
+    tcb.pendingEventMask = 0;
     this.removeReady(id);
     tcb.state = "terminated";
     tcb.mailbox = undefined;
@@ -203,9 +286,14 @@ export class CoosKernel implements CurrentTaskPort {
     this.tasks[id] = undefined;
     this.taskCount -= 1;
     this.freeIds.push(id);
+    if (hadDeadline) this.recomputeEarliestDeadline();
+    if (this.directSwitchTarget === id) {
+      this.directSwitchTarget = null;
+    }
     if (this.currentTaskId === id) {
       this.currentTaskId = null;
     }
+    this.onTaskTerminated?.(id);
     return ok(undefined);
   }
 
@@ -233,7 +321,11 @@ export class CoosKernel implements CurrentTaskPort {
   runAsTask<T>(id: TaskId, fn: () => T): T {
     const tcb = this.tasks[id];
     assert.ok(tcb !== undefined, `Task not found: ${id}`);
-    assert.ok(tcb.waitingChannel === null && tcb.waitingVector === undefined, "A blocked task cannot run");
+    assert.ok(
+      tcb.waitingChannel === null && tcb.waitingVector === undefined &&
+        tcb.deadlineNs === undefined && tcb.waitingEventMask === undefined,
+      "A blocked task cannot run",
+    );
     const prev = this.currentTaskId;
     const prevState = tcb.state;
     this.currentTaskId = id;
@@ -242,7 +334,10 @@ export class CoosKernel implements CurrentTaskPort {
       return fn();
     } finally {
       this.currentTaskId = prev;
-      if (tcb.waitingChannel !== null || tcb.waitingVector !== undefined) this.removeReady(id);
+      if (tcb.waitingChannel !== null || tcb.waitingVector !== undefined ||
+          tcb.deadlineNs !== undefined || tcb.waitingEventMask !== undefined) {
+        this.removeReady(id);
+      }
       if (this.tasks[id] === tcb && tcb.state === "running") {
         tcb.state = prevState === "terminated" ? "terminated" : "ready";
       }
@@ -325,8 +420,10 @@ export class CoosKernel implements CurrentTaskPort {
       this.consecutiveHandoffs += 1;
       if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
         this.consecutiveHandoffs = 0;
+        this.directSwitchTarget = null;
         return "yield_to_scheduler";
       }
+      this.directSwitchTarget = receiver.id;
       return "direct_switch";
     }
 
@@ -431,6 +528,71 @@ export class CoosKernel implements CurrentTaskPort {
   get reschedulePending(): boolean { return this.pending; }
   lastSeenGeneration(id: TaskId): number | undefined { return this.tasks[id]?.seenGeneration; }
 
+  private recomputeEarliestDeadline(): void {
+    let min: bigint | null = null;
+    for (let id = 1; id <= this.config.maxTasks; id += 1) {
+      const tcb = this.tasks[id];
+      if (!tcb || tcb.state !== "blocked_timer" || tcb.deadlineNs === undefined) continue;
+      if (min === null || tcb.deadlineNs < min) min = tcb.deadlineNs;
+    }
+    this.earliestDeadlineNs = min;
+  }
+
+  private wakeExpiredTimers(): void {
+    if (this.earliestDeadlineNs === null) return;
+    const now = this.monotonicClock();
+    if (now < this.earliestDeadlineNs) return;
+    for (let id = 1; id <= this.config.maxTasks; id += 1) {
+      const tcb = this.tasks[id];
+      if (!tcb || tcb.state !== "blocked_timer" || tcb.deadlineNs === undefined) continue;
+      if (now >= tcb.deadlineNs) {
+        tcb.deadlineNs = undefined;
+        this.wake(tcb);
+      }
+    }
+    this.recomputeEarliestDeadline();
+  }
+
+  waitUntil(deadlineNs: bigint): boolean {
+    const task = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(task && task.state === "running" && task.waitingChannel === null);
+    if (deadlineNs <= this.monotonicClock()) return false;
+    task.deadlineNs = deadlineNs;
+    task.targetGeneration = undefined;
+    task.state = "blocked_timer";
+    if (this.earliestDeadlineNs === null || deadlineNs < this.earliestDeadlineNs) {
+      this.earliestDeadlineNs = deadlineNs;
+    }
+    return true;
+  }
+
+  waitEvent(mask: number): number | undefined {
+    const task = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(task && task.state === "running" && task.waitingChannel === null);
+    const m = mask >>> 0;
+    const matched = (task.pendingEventMask & m) >>> 0;
+    if (matched !== 0) {
+      task.pendingEventMask = (task.pendingEventMask & ~matched) >>> 0;
+      return matched;
+    }
+    task.waitingEventMask = m;
+    task.targetGeneration = undefined;
+    task.state = "blocked_event";
+    return undefined;
+  }
+
+  signalEvent(taskId: TaskId, mask: number): boolean {
+    const task = this.tasks[taskId];
+    if (!task || task.state === "terminated") return false;
+    const m = mask >>> 0;
+    task.pendingEventMask = (task.pendingEventMask | m) >>> 0;
+    if (task.state === "blocked_event" && task.waitingEventMask !== undefined && (task.waitingEventMask & m) !== 0) {
+      task.waitingEventMask = undefined;
+      this.wake(task);
+    }
+    return true;
+  }
+
   waitInterrupt(vector: number): InterruptEvent | undefined {
     const task = this.tasks[this.currentTaskId ?? 0];
     assert.ok(task && task.state === "running" && task.waitingChannel === null);
@@ -495,10 +657,11 @@ export class CoosKernel implements CurrentTaskPort {
       this.generation++;
     }
     if (!okPush) {
+      this.interruptDropCount += 1;
       this.printk.write({
         level: "warn",
         tag: "coos",
-        message: "interrupt queue full; dropping event",
+        message: `COOS: irq queue overflow dropped (dropped_total=${this.interruptDropCount})`,
         value: event.vectorId,
       });
     }
@@ -525,49 +688,77 @@ export class CoosKernel implements CurrentTaskPort {
     }
   }
 
+  private pickNextTaskId(): TaskId | undefined {
+    if (this.directSwitchTarget !== null) {
+      const target = this.directSwitchTarget;
+      this.directSwitchTarget = null;
+      const tcb = this.tasks[target];
+      if (tcb && tcb.state === "ready") {
+        this.removeReady(target);
+        return target;
+      }
+    }
+    while (!this.readyQueue.isEmpty) {
+      const id = this.readyQueue.pop();
+      if (id !== undefined && this.tasks[id]?.state === "ready") return id;
+    }
+    return undefined;
+  }
+
+  private runTaskSlice(tcb: Tcb): TaskStepOutcome {
+    const start = this.sliceClock();
+    this.currentTaskId = tcb.id;
+    tcb.state = "running";
+    try {
+      return tcb.stepFn();
+    } finally {
+      this.currentTaskId = null;
+      const elapsed = this.sliceClock() - start;
+      if (elapsed > BigInt(this.config.taskSliceLogThresholdNs)) {
+        this.printk.write({
+          level: "warn",
+          tag: "coos",
+          message: `COOS: long task slice (duration_ns=${elapsed})`,
+          value: tcb.id,
+        });
+      }
+    }
+  }
+
   /**
    * Advance the deterministic cooperative scheduler by one task quantum.
    * Returns false when no READY task exists (triggers idle hooks).
    */
   runStep(): boolean {
+    if (this.systemState === "shutdown") return false;
+    this.wakeExpiredTimers();
     this.finishRound();
     this.beginRound();
-    while (!this.readyQueue.isEmpty) {
-      const id = this.readyQueue.pop();
-      if (id === undefined) break;
-      const tcb = this.tasks[id];
-      if (!tcb || tcb.state !== "ready") {
-        continue;
-      }
-      if (this.roundActive && this.needsYield(tcb)) {
-        tcb.seenGeneration = this.generation;
-        this.readyQueue.push(id);
-        this.finishRound();
-        return true;
-      }
-      this.currentTaskId = id;
-      tcb.state = "running";
-      let outcome: TaskStepOutcome;
-      try {
-        outcome = tcb.stepFn();
-      } finally {
-        this.currentTaskId = null;
-      }
-      if (this.tasks[id] !== tcb) {
-        return true;
-      }
-      if (outcome === "done") {
-        tcb.state = "terminated";
-        this.terminateTask(id);
-      } else if (outcome === "yield" && tcb.state === "running") {
-        tcb.state = "ready";
-        this.readyQueue.push(id);
-      }
+    const id = this.pickNextTaskId();
+    if (id === undefined) {
+      this.consecutiveHandoffs = 0;
+      this.triggerIdle();
+      return false;
+    }
+    const tcb = this.tasks[id]!;
+    if (this.roundActive && this.needsYield(tcb)) {
+      tcb.seenGeneration = this.generation;
+      this.readyQueue.push(id);
+      this.finishRound();
       return true;
     }
-    this.consecutiveHandoffs = 0;
-    this.triggerIdle();
-    return false;
+    const outcome = this.runTaskSlice(tcb);
+    if (this.tasks[id] !== tcb) {
+      return true;
+    }
+    if (outcome === "done") {
+      tcb.state = "terminated";
+      this.terminateTask(id);
+    } else if (outcome === "yield" && tcb.state === "running") {
+      tcb.state = "ready";
+      this.readyQueue.push(id);
+    }
+    return true;
   }
 
   runUntilIdle(maxSteps = 1024): number {

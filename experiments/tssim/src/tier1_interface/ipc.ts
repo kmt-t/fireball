@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { KvStorage, KvView, type KvPair } from "./ipc_kv.ts";
+import { KvStorage, KvView, unpackScope, type KvPair } from "./ipc_kv.ts";
 export type { KvPair } from "./ipc_kv.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import {
   err,
+  FB_TASK_ID_FLIGHT,
   ok,
   type ChannelId,
   type Result,
@@ -29,6 +30,39 @@ export interface IpcMessage {
   readonly entries: KvView;
 }
 
+/**
+ * B-25: Owned 64-byte shared_block wrapper for IPC message bodies.
+ * Tracks ownership strictly through caller authority tokens (zero raw unguarded access).
+ */
+export class SharedBlock {
+  readonly bytes: Uint8Array;
+  private ownerGuard?: () => boolean;
+  private active = true;
+
+  constructor(byteLength = 64, ownerGuard?: () => boolean) {
+    this.bytes = new Uint8Array(byteLength);
+    this.ownerGuard = ownerGuard;
+  }
+
+  get isActive(): boolean { return this.active; }
+
+  transferTo(nextOwner: () => boolean): void {
+    assert.ok(this.active, "SharedBlock already released");
+    this.ownerGuard = nextOwner;
+  }
+
+  accessBytes(): Uint8Array {
+    assert.ok(this.active && (!this.ownerGuard || this.ownerGuard()), "No SharedBlock ownership");
+    return this.bytes;
+  }
+
+  release(): void {
+    this.active = false;
+    this.ownerGuard = undefined;
+    this.bytes.fill(0);
+  }
+}
+
 // The scheduler holds this object until reply or cancellation. Keep the
 // original grant list independent of the mutable response entries.
 class RequestMessage implements IpcMessage {
@@ -38,19 +72,29 @@ class RequestMessage implements IpcMessage {
   recoveryFailed?: boolean;
   readonly handles: readonly number[];
   loans: readonly SharedLoan[] = [];
-  readonly #storage = new KvStorage(new Uint8Array(64));
+  readonly block: SharedBlock;
+  readonly #storage: KvStorage;
   readonly #sender: () => boolean;
   #owner?: () => boolean;
 
   constructor(senderId: TaskId, entries: readonly KvPair[], handles: readonly number[], sender: () => boolean) {
     this.senderId = senderId;
     this.#sender = sender;
+    this.block = new SharedBlock(64, sender);
+    this.#storage = new KvStorage(this.block.bytes);
     this.#storage.write(entries);
     this.handles = handles;
   }
 
-  grant(receiver: () => boolean): void { this.#owner = receiver; }
-  returnToSender(): void { this.#owner = this.#sender; }
+  grant(receiver: () => boolean): void {
+    this.#owner = receiver;
+    this.block.transferTo(receiver);
+  }
+
+  returnToSender(): void {
+    this.#owner = this.#sender;
+    this.block.transferTo(this.#sender);
+  }
 
   get entries(): KvView {
     const owner = this.#owner;
@@ -87,9 +131,21 @@ export const DEFAULT_RBAC_POLICY: RbacPolicy = (sender, target) => {
   return sender === "core_service" && target.startsWith("hal_");
 };
 
+export function createRbacPolicyFromConfig(config: SystemConfig): RbacPolicy {
+  const matrix = config.routerRoleMatrix;
+  if (matrix.length === 0) return DEFAULT_RBAC_POLICY;
+  return (sender, target) => matrix.some((e) => e.sender === sender && e.target === target);
+}
+
 interface Edge {
   readonly sender: SecurityRole;
   readonly route: ServiceRoute;
+}
+
+const SERVICE_URI_RE = /^fireball:\/\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)+\/(?:0|[1-9][0-9]*)$/;
+
+export function isValidServiceUri(uri: string): boolean {
+  return SERVICE_URI_RE.test(uri);
 }
 
 export class IpcRouter {
@@ -105,7 +161,7 @@ export class IpcRouter {
     config: SystemConfig,
     taskPort: CurrentTaskPort,
     memory: MemoryContract,
-    rbac: RbacPolicy = DEFAULT_RBAC_POLICY,
+    rbac: RbacPolicy = createRbacPolicyFromConfig(config),
   ) {
     this.config = config;
     this.taskPort = taskPort;
@@ -135,6 +191,7 @@ export class IpcRouter {
   }
 
   registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
+    if (!isValidServiceUri(uri)) return "err_not_found";
     if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) return "err_not_found";
     const existing = this.findRoute(uri);
     if (existing) {
@@ -178,7 +235,7 @@ export class IpcRouter {
    * or entering CSP rendezvous (csp_handoff_model.py).
    */
   private ownedHandles(entries: readonly KvPair[], owner: TaskId): number[] | null {
-    const handles = entries.filter((e) => e.isShmHandle).map((e) => e.value);
+    const handles = entries.filter((e) => unpackScope(e.typeScope).kind === 2).map((e) => e.value);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
       if (handles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== owner) return null;
@@ -239,7 +296,7 @@ export class IpcRouter {
     }
     const msg = payload;
     if (!(msg instanceof RequestMessage) || msg.loans.some(loan => !loan.isCurrent()) ||
-        msg.handles.some(h => this.memory.readSharedOwner(h) !== 0)) {
+        msg.handles.some(h => this.memory.readSharedOwner(h) !== FB_TASK_ID_FLIGHT)) {
       return err("err_invalid_ownership");
     }
     for (const handle of msg.handles) {
@@ -277,5 +334,38 @@ export class IpcRouter {
     message.returnToSender();
     commit();
     return "success";
+  }
+}
+
+/**
+ * B-26: Thin typed service facade over IpcRouter (`ipc_router.md` §5.3).
+ */
+export class ServiceFacade {
+  private readonly router: IpcRouter;
+
+  constructor(router: IpcRouter) {
+    this.router = router;
+  }
+
+  register(uri: string, role: SecurityRole, channel: ChannelId): IpcStatus {
+    return this.router.registerService(uri, role, channel);
+  }
+
+  lookup(uri: string): Result<ChannelId, IpcStatus> {
+    return this.router.lookupService(uri);
+  }
+
+  call(uri: string, entries: readonly KvPair[]): Result<IpcMessage, IpcStatus> {
+    const ch = this.router.lookupService(uri);
+    if (!ch.ok) return ch;
+    return this.router.sendMessage(ch.value, entries);
+  }
+
+  receive(channel?: ChannelId): Result<IpcMessage, IpcStatus> {
+    return this.router.receiveMessage(channel);
+  }
+
+  reply(message: IpcMessage, responseCode: number): IpcStatus {
+    return this.router.replyMessage(message, responseCode);
   }
 }

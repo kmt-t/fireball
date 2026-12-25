@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
-import { BitSet, BumpArena, RingBuffer } from "../src/tier1_core/containers.ts";
+import {
+  BitSet,
+  BumpArena,
+  MutableRadixBinaryTreeStorage,
+  ReadOnlyBitStorage,
+  ReadOnlyFlatMapStorage,
+  ReadOnlyFlatSetStorage,
+  ReadOnlyRadixBinaryTreeStorage,
+  RingBuffer,
+  StaticVector,
+} from "../src/tier1_core/containers.ts";
 import { CoosKernel } from "../src/tier1_core/coos.ts";
 import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 
@@ -99,4 +109,114 @@ test("Terminated READY ids are removed before reuse at capacity", () => {
   assert.deepEqual(next, old);
   coos.runUntilIdle(4);
   assert.deepEqual(seen, ["peer", "new", "peer", "new"]);
+});
+
+test("CoosKernel prioritizes direct_switch, logs long slices, counts IRQ drops, and handles Recovery/Shutdown", () => {
+  const printk = new BufferedPrintkSink();
+  let now = 0n;
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, interruptQueueCapacity: 1, taskSliceLogThresholdNs: 100 };
+  const coos = new CoosKernel(cfg, printk, () => now);
+  const order: string[] = [];
+
+  const receiver = coos.registerTask("recv", "core_service", () => {
+    const got = coos.cspRecv<number>(1);
+    if (got.payload !== undefined) {
+      order.push(`recv:${got.payload}`);
+      return "done";
+    }
+    return "blocked";
+  });
+  const sender = coos.registerTask("send", "runtime", () => {
+    now += 250n;
+    const action = coos.cspSend(1, 7);
+    order.push(`send:${action}`);
+    return "done";
+  });
+  const bystander = coos.registerTask("peer", "runtime", () => {
+    order.push("peer");
+    return "done";
+  });
+  assert.ok(receiver.ok && sender.ok && bystander.ok);
+
+  const states = coos.getTaskStates();
+  assert.equal(states[receiver.value - 1], "ready");
+  assert.equal(states[cfg.maxTasks - 1], "terminated");
+
+  coos.runUntilIdle(10);
+  assert.deepEqual(order, ["send:direct_switch", "recv:7", "peer"]);
+  assert.ok(printk.records.some((r) => r.message.includes("long task slice") && r.value === sender.value));
+
+  assert.equal(coos.notifyInterrupt({ vectorId: 1, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }), true);
+  assert.equal(coos.notifyInterrupt({ vectorId: 2, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }), false);
+  assert.equal(coos.interruptDrops, 1);
+  assert.ok(printk.records.some((r) => r.message.includes("dropped_total=1")));
+
+  coos.enterRecovery();
+  assert.equal(coos.state, "recovery");
+  assert.equal(coos.completeRecovery(), true);
+  assert.equal(coos.state, "operational");
+  coos.shutdown();
+  assert.equal(coos.state, "shutdown");
+  assert.equal(coos.runStep(), false);
+  assert.equal(coos.registerTask("late", "runtime", () => "done").ok, false);
+});
+
+test("CoosKernel waitUntil wakes after deadline and waitEvent wakes on signalEvent", () => {
+  let nowNs = 0n;
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink(), () => nowNs, () => nowNs);
+  const t1 = coos.registerTask("timer", "runtime", () => "yield");
+  const t2 = coos.registerTask("evt", "runtime", () => "yield");
+  assert.ok(t1.ok && t2.ok);
+  assert.equal(coos.runAsTask(t1.value, () => coos.waitUntil(100n)), true);
+  assert.equal(coos.getTaskState(t1.value), "blocked_timer");
+  nowNs = 50n;
+  coos.runStep();
+  assert.equal(coos.getTaskState(t1.value), "blocked_timer");
+  nowNs = 100n;
+  coos.runStep();
+  assert.equal(coos.getTaskState(t1.value), "ready");
+
+  assert.equal(coos.runAsTask(t2.value, () => coos.waitEvent(0x04)), undefined);
+  assert.equal(coos.getTaskState(t2.value), "blocked_event");
+  assert.equal(coos.signalEvent(t2.value, 0x04), true);
+  assert.equal(coos.getTaskState(t2.value), "ready");
+  assert.equal(coos.runAsTask(t2.value, () => coos.waitEvent(0x04)), 0x04);
+});
+
+test("Storage containers and StaticVector enforce fixed capacities and lookups", () => {
+  const fset = new ReadOnlyFlatSetStorage([30, 10, 20]);
+  assert.equal(fset.contains(20), true);
+  assert.equal(fset.contains(99), false);
+
+  const fmap = new ReadOnlyFlatMapStorage([{ key: 5, value: "five" }, { key: 2, value: "two" }]);
+  assert.equal(fmap.find(5), "five");
+  assert.equal(fmap.find(3), undefined);
+
+  const rtree = new ReadOnlyRadixBinaryTreeStorage([{ key: 0x100, value: "a" }, { key: 0x200, value: "b" }], 4);
+  assert.equal(rtree.find(0x200), "b");
+
+  const mrtree = new MutableRadixBinaryTreeStorage<string>(2, 4);
+  assert.equal(mrtree.insert(1, "x"), true);
+  assert.equal(mrtree.insert(2, "y"), true);
+  assert.equal(mrtree.insert(3, "z"), false);
+  assert.equal(mrtree.find(2), "y");
+  assert.equal(mrtree.remove(1), true);
+  assert.equal(mrtree.find(1), undefined);
+
+  const rbits = new ReadOnlyBitStorage(Uint8Array.of(0b10_01_11_00), 2, 4);
+  assert.equal(rbits.size, 4);
+  assert.equal(rbits.at(1), 0b11);
+
+  const vec = new StaticVector<number>(2);
+  assert.equal(vec.push(1), true);
+  assert.equal(vec.push(2), true);
+  assert.equal(vec.push(3), false);
+  assert.equal(vec.pop(), 2);
+  assert.equal(vec.at(0), 1);
+
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, timerIdlePollSliceNs: 500 }, new BufferedPrintkSink(), () => 0n, () => 0n);
+  const t = coos.registerTask("sleep", "runtime", () => "yield");
+  assert.ok(t.ok);
+  assert.equal(coos.runAsTask(t.value, () => coos.waitUntil(2000n)), true);
+  assert.equal(coos.nextTimerWaitNs(), 500n);
 });

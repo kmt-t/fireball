@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ipc.ts";
+import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 for (const receiverFirst of [false, true]) {
   test(`TEST-IPCR-23/25: scheduler cannot resume pending sender, receiverFirst=${receiverFirst}`, () => {
     const { coos, ipc } = createSystem();
-    ipc.registerService("hal://uart/0", "hal_uart", 3);
+    ipc.registerService("fireball://hal/uart/0", "hal_uart", 3);
     const log: string[] = [];
     let sent: IpcMessage | undefined;
     let received: IpcMessage | undefined;
@@ -51,7 +53,7 @@ function pending() {
   const server = coos.registerTask("server", "hal_uart", () => "yield");
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
-  for (const ch of [3, 4]) assert.equal(ipc.registerService("hal://uart/" + ch, "hal_uart", ch), "success");
+  for (const ch of [3, 4]) assert.equal(ipc.registerService("fireball://hal/uart/" + ch, "hal_uart", ch), "success");
   const block = memory.allocateShared(a, 64);
   assert.ok(block.ok);
   const handle = block.value.handle;
@@ -62,7 +64,7 @@ function pending() {
   assert.ok(ram.storeU8(base, 17, a).ok);
   const receive = (ch = 3) => coos.runAsTask(b, () => ipc.receiveMessage(ch));
   assert.equal(receive().ok, false);
-  const send = coos.runAsTask(a, () => ipc.sendMessage(3, [{ typeScope: 1, keyId: 1, value: handle, isShmHandle: true }]));
+  const send = coos.runAsTask(a, () => ipc.sendMessage(3, [{ typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle }]));
   assert.ok(send.ok);
   assert.equal(ram.loadU8(base, a).ok, false);
   const reply = (msg: IpcMessage) => coos.runAsTask(b, () => ipc.replyMessage(msg, 1));
@@ -72,7 +74,7 @@ function pending() {
 test("a different channel with the same role cannot consume a pending request", () => {
   const { receive, msg, memory, handle, reply } = pending();
   assert.equal(receive(4).ok, false);
-  assert.equal(memory.readSharedOwner(handle), 0);
+  assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
   assert.deepEqual(receive(), { ok: true, value: msg });
   assert.equal(reply(msg), "success");
   assert.notEqual(reply(msg), "success");

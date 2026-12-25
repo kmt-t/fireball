@@ -1,11 +1,48 @@
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { Result, TaskId } from "../tier1_core/types.ts";
-import type { VmmioSpace } from "./vmmio.ts";
+import type { IpcMessage, IpcRouter, IpcStatus } from "../tier1_interface/ipc.ts";
+import { packScope, type KvPair } from "../tier1_interface/ipc_kv.ts";
+import type { MemoryTrap, VmmioSpace } from "./vmmio.ts";
 
 /**
  * Tier 2 guest->host syscall boundary (runtime_syscall) using a sorted FlatMap
  * keyed by FNV-1a 32-bit hash with collision verification (O(log N), zero Map/Set).
  */
+export const SYS_YIELD = 0x01;
+export const SYS_HALT = 0x02;
+export const SYS_RESET = 0x03;
+
+export const MMIO_READ32 = 0x10;
+export const MMIO_WRITE32 = 0x11;
+export const MMIO_READ8 = 0x12;
+export const MMIO_WRITE8 = 0x13;
+export const MMIO_BULK_READ = 0x14;
+export const MMIO_BULK_WRITE = 0x15;
+
+export const IPC_SEND = 0x40;
+export const IPC_RECV = 0x41;
+export const IPC_LOOKUP = 0x42;
+export const IPC_REPLY = 0x43;
+
+export const WASI_FD_WRITE = 0x80;
+export const WASI_FD_READ = 0x81;
+export const WASI_FD_CLOSE = 0x82;
+export const WASI_CLOCK_TIME_GET = 0x83;
+export const WASI_PROC_EXIT = 0x84;
+export const WASI_RANDOM_GET = 0x85;
+
+export const ERRNO_SUCCESS = 0;
+export const ERRNO_ACCES = 2;
+export const ERRNO_BADF = 8;
+export const ERRNO_FAULT = 21;
+export const ERRNO_INVAL = 28;
+export const ERRNO_MSGSIZE = 35;
+export const ERRNO_NOENT = 44;
+export const ERRNO_NOSYS = 52;
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const KV_TYPE_U32 = packScope(0, 1);
+
 export type HostCallResult =
   | { readonly kind: "ok"; readonly value: number }
   | { readonly kind: "exit"; readonly code: number }
@@ -73,4 +110,247 @@ export class HostCallBridge {
     }
     return { ok: false, error: `Unresolved import: ${moduleName}.${fieldName}` };
   }
+
+  has(moduleName: string, fieldName: string): boolean {
+    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i += 1) {
+      const e = bucket[i]!;
+      if (e.moduleName === moduleName && e.fieldName === fieldName) return true;
+    }
+    return false;
+  }
+}
+
+export interface SyscallDispatchDeps {
+  readonly bridge: HostCallBridge;
+  readonly ipc: IpcRouter;
+  readonly maxKvPairsPerMessage: number;
+  readonly maxTasks: number;
+  readonly onYield?: () => void;
+  readonly onHalt?: () => void;
+  readonly onReset?: () => void;
+}
+
+function mapTrapErrno(trap: MemoryTrap): number {
+  return trap === "oob_access" || trap === "unregistered_page" ? ERRNO_FAULT : ERRNO_ACCES;
+}
+
+function mapIpcErrno(status: IpcStatus): number {
+  switch (status) {
+    case "success": return ERRNO_SUCCESS;
+    case "err_not_found": return ERRNO_NOENT;
+    case "err_permission_denied": return ERRNO_ACCES;
+    case "err_message_too_large": return ERRNO_MSGSIZE;
+    default: return ERRNO_INVAL;
+  }
+}
+
+function rangesOverlap(aStart: number, aLen: number, bStart: number, bLen: number): boolean {
+  return aStart < bStart + bLen && bStart < aStart + aLen;
+}
+
+function encodeBytesToKv(bytes: Uint8Array): KvPair[] {
+  const pairs: KvPair[] = [{ typeScope: KV_TYPE_U32, keyId: 0, value: bytes.byteLength >>> 0 }];
+  for (let off = 0, key = 1; off < bytes.byteLength; off += 4, key += 1) {
+    let word = 0;
+    for (let i = 0; i < 4 && off + i < bytes.byteLength; i += 1) {
+      word |= bytes[off + i]! << (i * 8);
+    }
+    pairs.push({ typeScope: KV_TYPE_U32, keyId: key, value: word >>> 0 });
+  }
+  return pairs;
+}
+
+function kvKey(keyId: number): number {
+  return KV_TYPE_U32 * 0x100_0000 + keyId;
+}
+
+function decodeKvToBytes(msg: IpcMessage, maxBytes: number): Uint8Array | null {
+  const len = (msg.entries.find(kvKey(0)) ?? 0) >>> 0;
+  if (len > maxBytes) return null;
+  const out = new Uint8Array(len);
+  for (let off = 0, key = 1; off < len; off += 4, key += 1) {
+    const word = (msg.entries.find(kvKey(key)) ?? 0) >>> 0;
+    for (let i = 0; i < 4 && off + i < len; i += 1) {
+      out[off + i] = (word >>> (i * 8)) & 0xff;
+    }
+  }
+  return out;
+}
+
+function mmioRead(op: number, addr: number, outPtr: number, memory: VmmioSpace, caller?: TaskId): HostCallResult {
+  if (!memory.readSlice(outPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
+  const r = op === MMIO_READ32 ? memory.loadU32(addr, caller) : memory.loadU8(addr, caller);
+  if (!r.ok) return { kind: "ok", value: mapTrapErrno(r.error) };
+  return { kind: "ok", value: memory.storeU32(outPtr, r.value >>> 0, caller).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+}
+
+function dispatchMmio(
+  op: number,
+  a0: number,
+  a1: number,
+  a2: number,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+): HostCallResult {
+  const isByte = op === MMIO_READ8 || op === MMIO_WRITE8;
+  const isBulk = op === MMIO_BULK_READ || op === MMIO_BULK_WRITE;
+  const width = isByte ? 1 : isBulk ? a2 : 4;
+  if (!memory.isAllowedAddress(a0, width)) return { kind: "ok", value: ERRNO_ACCES };
+  if (op === MMIO_READ32 || op === MMIO_READ8) return mmioRead(op, a0, a1, memory, callerTaskId);
+  if (op === MMIO_WRITE32 || op === MMIO_WRITE8) {
+    const r = op === MMIO_WRITE32 ? memory.storeU32(a0, a1, callerTaskId) : memory.storeU8(a0, a1, callerTaskId);
+    return { kind: "ok", value: r.ok ? ERRNO_SUCCESS : mapTrapErrno(r.error) };
+  }
+  const res = op === MMIO_BULK_READ
+    ? memory.transferVdma(a1, a0, a2, callerTaskId)
+    : memory.transferVdma(a0, a1, a2, callerTaskId);
+  return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : mapTrapErrno(res.error) };
+}
+
+function handleIpcLookup(
+  uriOff: number,
+  uriLen: number,
+  handleOutPtr: number,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  ipc: IpcRouter,
+): HostCallResult {
+  const raw = memory.readSlice(uriOff, uriLen);
+  if (!raw.ok || !memory.readSlice(handleOutPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
+  let uri: string;
+  try {
+    uri = UTF8_DECODER.decode(raw.value);
+  } catch {
+    return { kind: "ok", value: ERRNO_INVAL };
+  }
+  const found = ipc.lookupService(uri);
+  if (!found.ok) return { kind: "ok", value: mapIpcErrno(found.error) };
+  return { kind: "ok", value: memory.storeU32(handleOutPtr, found.value + 1, callerTaskId).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+}
+
+function handleIpcSend(
+  handleId: number,
+  msgOff: number,
+  msgLen: number,
+  respPtr: number,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+): HostCallResult {
+  const maxPayload = Math.max(0, (deps.maxKvPairsPerMessage - 1) * 4);
+  if (msgLen > maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  const raw = memory.readSlice(msgOff, msgLen);
+  if (!raw.ok || !memory.readSlice(respPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
+  if (handleId === 0) return { kind: "ok", value: ERRNO_BADF };
+  const sent = deps.ipc.sendMessage(handleId - 1, encodeBytesToKv(raw.value));
+  if (!sent.ok) return { kind: "ok", value: mapIpcErrno(sent.error) };
+  return { kind: "ok", value: memory.storeU32(respPtr, sent.value.responseCode >>> 0, callerTaskId).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+}
+
+function handleIpcRecv(
+  bufOff: number,
+  bufLen: number,
+  lenOutPtr: number,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+  lastReceived: (IpcMessage | undefined)[],
+): HostCallResult {
+  const maxPayload = Math.max(0, (deps.maxKvPairsPerMessage - 1) * 4);
+  if (!memory.readSlice(bufOff, bufLen).ok || !memory.readSlice(lenOutPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
+  if (rangesOverlap(bufOff, bufLen, lenOutPtr, 4)) return { kind: "ok", value: ERRNO_INVAL };
+  if (bufLen < maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  const got = deps.ipc.receiveMessage();
+  if (!got.ok) return { kind: "ok", value: mapIpcErrno(got.error) };
+  const payload = decodeKvToBytes(got.value, bufLen);
+  if (!payload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  if (!memory.writeSlice(bufOff, payload).ok || !memory.storeU32(lenOutPtr, payload.byteLength, callerTaskId).ok) {
+    return { kind: "ok", value: ERRNO_FAULT };
+  }
+  if (callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < lastReceived.length) {
+    lastReceived[callerTaskId] = got.value;
+  }
+  return { kind: "ok", value: ERRNO_SUCCESS };
+}
+
+function handleIpcReply(
+  respCode: number,
+  callerTaskId: TaskId | undefined,
+  ipc: IpcRouter,
+  lastReceived: (IpcMessage | undefined)[],
+): HostCallResult {
+  if (callerTaskId === undefined || callerTaskId < 0 || callerTaskId >= lastReceived.length) {
+    return { kind: "ok", value: ERRNO_BADF };
+  }
+  const msg = lastReceived[callerTaskId];
+  if (!msg) return { kind: "ok", value: ERRNO_BADF };
+  lastReceived[callerTaskId] = undefined;
+  return { kind: "ok", value: mapIpcErrno(ipc.replyMessage(msg, respCode)) };
+}
+
+function dispatchIpc(
+  op: number,
+  a0: number,
+  a1: number,
+  a2: number,
+  a3: number,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+  lastReceived: (IpcMessage | undefined)[],
+): HostCallResult {
+  if (op === IPC_LOOKUP) return handleIpcLookup(a0, a1, a2, memory, callerTaskId, deps.ipc);
+  if (op === IPC_SEND) return handleIpcSend(a0, a1, a2, a3, memory, callerTaskId, deps);
+  if (op === IPC_RECV) return handleIpcRecv(a1, a2, a3, memory, callerTaskId, deps, lastReceived);
+  return handleIpcReply(a1, callerTaskId, deps.ipc, lastReceived);
+}
+
+function wasiNameForSyscall(op: number): string | null {
+  switch (op) {
+    case WASI_FD_WRITE: return "fd_write";
+    case WASI_FD_READ: return "fd_read";
+    case WASI_FD_CLOSE: return "fd_close";
+    case WASI_CLOCK_TIME_GET: return "clock_time_get";
+    case WASI_PROC_EXIT: return "proc_exit";
+    case WASI_RANDOM_GET: return "random_get";
+    default: return null;
+  }
+}
+
+export function createFireballCallDispatcher(deps: SyscallDispatchDeps): HostCallHandler {
+  const lastReceived = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined);
+  return (args, memory, callerTaskId): HostCallResult => {
+    const op = Number(args[0] ?? 0) >>> 0;
+    const a0 = Number(args[1] ?? 0) >>> 0;
+    const a1 = Number(args[2] ?? 0) >>> 0;
+    const a2 = Number(args[3] ?? 0) >>> 0;
+    const a3 = Number(args[4] ?? 0) >>> 0;
+    if (op === SYS_YIELD) {
+      deps.onYield?.();
+      return { kind: "ok", value: ERRNO_SUCCESS };
+    }
+    if (op === SYS_HALT) {
+      deps.onHalt?.();
+      return { kind: "exit", code: 0 };
+    }
+    if (op === SYS_RESET) {
+      deps.onReset?.();
+      return { kind: "ok", value: ERRNO_SUCCESS };
+    }
+    if (op >= MMIO_READ32 && op <= MMIO_BULK_WRITE) {
+      return dispatchMmio(op, a0, a1, a2, memory, callerTaskId);
+    }
+    if (op >= IPC_SEND && op <= IPC_REPLY) {
+      return dispatchIpc(op, a0, a1, a2, a3, memory, callerTaskId, deps, lastReceived);
+    }
+    const wasiName = wasiNameForSyscall(op);
+    if (wasiName !== null) {
+      const forwarded = args.slice(1);
+      const res = deps.bridge.invoke("wasi_snapshot_preview1", wasiName, forwarded, memory, callerTaskId);
+      return res.ok ? res.value : { kind: "ok", value: ERRNO_NOSYS };
+    }
+    return { kind: "ok", value: ERRNO_NOSYS };
+  };
 }

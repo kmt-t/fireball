@@ -2,9 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { ReadOnlyFlatMapView } from "../src/tier1_core/containers.ts";
-import { Logger } from "../src/tier2_runtime/logging.ts";
+import {
+  decodeLogRecord,
+  LOG_FORMAT_DICT,
+  LOG_LEVEL_ERROR,
+  LOG_LEVEL_WARN,
+  Logger,
+  validatePrintfFormat,
+} from "../src/tier2_runtime/logging.ts";
 import { OP } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { BufferedPrintkSink, FilePrintkSink } from "../src/tier3_platform/printk_console.ts";
 import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 test("TEST-LOG-01/15: encode u24 IDs and only the dictionary arguments, little endian", () => {
@@ -28,8 +38,17 @@ test("TEST-LOG-04/05/07: filter before overwrite and resume FIFO at a batch boun
     assert.equal(logger.logEvent(3, 0x0309, i), i < 4 ? "success" : "overwritten");
   }
   assert.equal(logger.logEvent(1, 0x0309), "filtered");
-  assert.equal(logger.logEvent(3, 0x030a), "unknown");
-  assert.equal(logger.logEvent(3, 0x100000309), "unknown");
+  assert.equal(logger.logEvent(3, 0x030a), "filtered");
+  assert.equal(logger.logEvent(3, 0x100000309), "filtered");
+  assert.equal(logger.logEvent(-1, 0x0309), "filtered");
+  assert.equal(logger.logEvent(5, 0x0309), "filtered");
+  assert.equal(logger.logEvent(Number.NaN, 0x0309), "filtered");
+  assert.equal(sink.byteRecords.length, 5);
+  for (const diag of sink.byteRecords) {
+    assert.equal(diag.length, 12);
+    assert.deepEqual([...diag.slice(0, 4)], [3, 0x01, 0x04, 0x00]);
+  }
+  sink.clear();
   assert.equal(logger.dropped, 2);
   assert.equal(logger.flush(2, () => true), 2);
   assert.equal(logger.size, 2);
@@ -85,4 +104,44 @@ test("An interrupt at idle leaves the next batch in the configured ring", () => 
   sys.coos.runUntilIdle();
   assert.equal(sys.printk.byteRecords.length, 33);
   assert.equal(sys.printk.byteRecords[32]![4], 32);
+});
+
+test("validatePrintfFormat, Tier 1 dictionary decoding, writeEvent, and writeBase64 enforce printk contract", () => {
+  assert.equal(validatePrintfFormat("hello %% %u 0x%08X"), 2);
+  for (const bad of ["%s", "%p", "%c", "%*d", "%ld", "%", "%.d", "%d %d %d %d %d"]) {
+    assert.throws(() => validatePrintfFormat(bad));
+  }
+  for (const id of [0x0101, 0x0102, 0x0103, 0x0104, 0x0105, 0x0201, 0x0202, 0x0203, 0x0204]) {
+    assert.ok(LOG_FORMAT_DICT.find(id) !== undefined, `missing format for 0x${id.toString(16)}`);
+  }
+
+  const sink = new BufferedPrintkSink(true);
+  assert.equal(sink.writeEvent(LOG_LEVEL_WARN, 0x0104, 7, 3), 12);
+  assert.equal(sink.decodedLines[0], "[WARN] COOS: irq queue overflow dropped (vector=7, dropped_total=3)\n");
+  assert.equal(sink.writeEvent(LOG_LEVEL_ERROR, 0x030e, 0x10), 8);
+  assert.equal(sink.decodedLines[1], "[ERROR] TRAP: memory access without a declared memory section (pc=0x00000010)\n");
+  assert.match(decodeLogRecord(Uint8Array.of(3, 0x99, 0x99, 0x00)), /LOG: invalid log \(id=0x009999, level=3\)/);
+  assert.match(decodeLogRecord(Uint8Array.of(3, 0x09, 0x03, 0x00)), /LOG: invalid log/);
+  assert.match(decodeLogRecord(Uint8Array.of(3, 0x09)), /LOG: invalid log/);
+
+  sink.clear();
+  assert.equal(sink.writeBase64(new Uint8Array(0)), 1);
+  assert.equal(sink.getRawText(), "\n");
+  sink.clear();
+  assert.equal(sink.writeBase64(new TextEncoder().encode("fire")), 9);
+  assert.equal(sink.getRawText(), "ZmlyZQ==\n");
+
+  assert.throws(() => new Logger(64, sink, 1, new ReadOnlyFlatMapView(Uint32Array.of(1, 2), [0, 0]), 1));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-log-"));
+  const file = path.join(dir, "printk.log");
+  try {
+    const fsink = new FilePrintkSink(file);
+    fsink.write({ level: "warn", tag: "t", message: "hello" });
+    fsink.writeBytes(Uint8Array.of(LOG_LEVEL_ERROR, 0x09, 0x03, 0x00, 4, 0, 0, 0));
+    const text = fs.readFileSync(file, "utf8");
+    assert.match(text, /\[WARN\] t: hello/);
+    assert.match(text, /TRAP: unreachable instruction executed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

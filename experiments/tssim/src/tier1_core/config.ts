@@ -16,6 +16,16 @@ export interface FeatureFlags {
   readonly enableProfiler: boolean;
 }
 
+export interface AllowedAddressRange {
+  readonly base: number;
+  readonly size: number;
+}
+
+export interface RoleMatrixEdge {
+  readonly sender: string;
+  readonly target: string;
+}
+
 export interface SystemConfig {
   readonly profileName: string;
   readonly features: FeatureFlags;
@@ -25,6 +35,7 @@ export interface SystemConfig {
   readonly interruptQueueCapacity: number;
   readonly maxRouterServices: number;
   readonly maxKvPairsPerMessage: number;
+  readonly routerRoleMatrix: readonly RoleMatrixEdge[];
   readonly maxShmBlocks: number;
   readonly shmPoolBytes: number;
   readonly maxShmPages: number;
@@ -32,6 +43,13 @@ export interface SystemConfig {
   readonly runtimeArenaBytes: number;
   readonly maxTaskHeaps: number;
   readonly taskHeapBytes: number;
+  readonly taskHeapSizes: readonly number[];
+  readonly kernelHeapSize: number;
+  readonly subsysHeapSize: number;
+  readonly memoryPoolSize: number;
+  readonly guestRamBase: number; // physical-target layout constant (ARMv8-M)
+  readonly guestRamSize: number;
+  readonly maxGuestVms: number;
   readonly hostHeapBytes: number;
   readonly maxHostAllocs: number;
   readonly maxHostCalls: number;
@@ -42,6 +60,7 @@ export interface SystemConfig {
   readonly logBufferSize: number;
   readonly logDictMaxEntries: number;
   readonly logMaxArguments: number;
+  readonly logMaxRecordSize: number;
   readonly observabilityRingCapacity: number;
   readonly maxProfilerEntries: number;
   readonly retryBackoffMs: number;
@@ -71,8 +90,15 @@ export interface SystemConfig {
   readonly maxAssertions: number;
   readonly debugPacketSize: number;
   readonly vmmioMaxPtes: number;
+  readonly vmmioMaxRegions: number;
+  readonly vmmioAllowedAddrs: readonly AllowedAddressRange[];
   readonly vmmioTlbEntries: number;
   readonly vmmioVirqBase: number;
+  readonly vmmioVirqPageSize: number;
+  readonly vsocPassthroughBase: number; // physical-target layout constant (ARMv8-M)
+  readonly virqCategoryCount: number;
+  readonly virqMaxNodes: number;
+  readonly virqMaxSources: number;
   readonly jitCacheBytes: number;
   readonly jitCommonCodeBytes: number;
   readonly jitBankSize: number;
@@ -114,6 +140,33 @@ function readBool(obj: Record<string, unknown>, key: string): boolean {
   return v;
 }
 
+function readIntArray(obj: Record<string, unknown>, key: string, fallback: readonly number[]): number[] {
+  const v = obj[key];
+  if (v === undefined) return [...fallback];
+  assert.ok(Array.isArray(v) && v.every((x) => typeof x === "number" && Number.isInteger(x) && x >= 0), `Invalid int array '${key}'`);
+  return v as number[];
+}
+
+function readAllowedAddrs(obj: Record<string, unknown>, key: string): AllowedAddressRange[] {
+  const v = obj[key];
+  if (v === undefined) return [];
+  assert.ok(Array.isArray(v), `Invalid range array '${key}'`);
+  return v.map((item) => {
+    assert.ok(isRecord(item), `Invalid range entry in '${key}'`);
+    return { base: readInt(item, "base", 0), size: readInt(item, "size", 0) };
+  });
+}
+
+function readRoleMatrix(obj: Record<string, unknown>, key: string): RoleMatrixEdge[] {
+  const v = obj[key];
+  if (v === undefined) return [];
+  assert.ok(Array.isArray(v), `Invalid role matrix '${key}'`);
+  return v.map((item) => {
+    assert.ok(isRecord(item), `Invalid edge in '${key}'`);
+    return { sender: readStr(item, "sender"), target: readStr(item, "target") };
+  });
+}
+
 function isPowerOfTwo(n: number): boolean {
   return n > 0 && (n & (n - 1)) === 0;
 }
@@ -133,10 +186,82 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",
   );
   assert.ok(
+    cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
+    "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
+  );
+  assert.ok(
+    cfg.logMaxRecordSize === 4 + 4 * cfg.logMaxArguments,
+    "FB_CONF_LOG_MAX_RECORD_SIZE must equal 4 + 4 * FB_CONF_LOG_MAX_ARGUMENTS",
+  );
+  assert.ok(
+    cfg.virqMaxNodes === 1 + cfg.virqCategoryCount + cfg.maxHalInterfaces,
+    "FB_CONF_VIRQ_MAX_NODES must equal 1 + virqCategoryCount + maxHalInterfaces",
+  );
+  assert.ok(
+    cfg.virqMaxSources === 3 + cfg.maxHalInterfaces,
+    "FB_CONF_VIRQ_MAX_SOURCES must equal 3 + maxHalInterfaces",
+  );
+  assert.ok(
     !(cfg.features.enableJit && cfg.features.enableDebugger),
     "{DebuggerInterpreterComposition}: enableJit and enableDebugger are mutually exclusive",
   );
+  if (cfg.profileName === "embedded-default") {
+    const nonJitStaticBytes =
+      cfg.operandStackWords * 4 +
+      cfg.localStackWords * 4 +
+      160 +
+      cfg.maxCallDepth * 48 + 8 +
+      cfg.maxHalBuffers * cfg.halBufferSize +
+      cfg.hostHeapBytes +
+      cfg.maxTaskHeaps * cfg.taskHeapBytes +
+      cfg.maxRuntimeArenas * cfg.runtimeArenaBytes +
+      cfg.shmPoolBytes +
+      cfg.interruptQueueCapacity * 20 +
+      cfg.maxTasks * 32 +
+      cfg.maxRouterServices * 16 +
+      cfg.maxChannels * 16 +
+      512 +
+      cfg.debugPacketSize +
+      cfg.maxBreakpoints * 4;
+    const jitExtBytes =
+      cfg.jitCacheBytes +
+      cfg.jitInboundBuckets +
+      cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 3 +
+      cfg.jitHistoryCapacity * 8;
+    assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
+    assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
+  }
   return cfg;
+}
+
+function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
+  return {
+    vmmioMaxPtes: readInt(raw, "vmmioMaxPtes", 1),
+    vmmioMaxRegions: readInt(raw, "vmmioMaxRegions", 1),
+    vmmioAllowedAddrs: readAllowedAddrs(raw, "vmmioAllowedAddrs"),
+    vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
+    vmmioVirqBase: readInt(raw, "vmmioVirqBase", 0),
+    vmmioVirqPageSize: readInt(raw, "vmmioVirqPageSize", 4096),
+    vsocPassthroughBase: readInt(raw, "vsocPassthroughBase", 0),
+    virqCategoryCount: readInt(raw, "virqCategoryCount", 1),
+    virqMaxNodes: readInt(raw, "virqMaxNodes", 1),
+    virqMaxSources: readInt(raw, "virqMaxSources", 1),
+    jitCacheBytes: readInt(raw, "jitCacheBytes", 0),
+    jitCommonCodeBytes: readInt(raw, "jitCommonCodeBytes", 0),
+    jitBankSize: readInt(raw, "jitBankSize", 0),
+    jitCachePageSize: readInt(raw, "jitCachePageSize", 1),
+    jitNumBuffers: readInt(raw, "jitNumBuffers", 1),
+    jitBankEntryCapacity: readInt(raw, "jitBankEntryCapacity", 1),
+    jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
+    jitInboundBuckets: readInt(raw, "jitInboundBuckets", 1),
+    jitHistoryCapacity: readInt(raw, "jitHistoryCapacity", 1),
+    jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
+    jitCardShift: readInt(raw, "jitCardShift", 0),
+    jitAgingStepUnits: readInt(raw, "jitAgingStepUnits", 0),
+    jitAgingStepScanBytes: readInt(raw, "jitAgingStepScanBytes", 1),
+    jitHotThreshold: readInt(raw, "jitHotThreshold", 1),
+    maxTraceInstructions: readInt(raw, "maxTraceInstructions", 1),
+  };
 }
 
 export function parseSystemConfig(raw: unknown): SystemConfig {
@@ -157,6 +282,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     interruptQueueCapacity: readInt(raw, "interruptQueueCapacity", 1),
     maxRouterServices: readInt(raw, "maxRouterServices", 1),
     maxKvPairsPerMessage: readInt(raw, "maxKvPairsPerMessage", 1),
+    routerRoleMatrix: readRoleMatrix(raw, "routerRoleMatrix"),
     maxShmBlocks: readInt(raw, "maxShmBlocks", 1),
     shmPoolBytes: readInt(raw, "shmPoolBytes", 0),
     maxShmPages: readInt(raw, "maxShmPages", 1),
@@ -164,6 +290,13 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     runtimeArenaBytes: readInt(raw, "runtimeArenaBytes", 64),
     maxTaskHeaps: readInt(raw, "maxTaskHeaps", 1),
     taskHeapBytes: readInt(raw, "taskHeapBytes", 0),
+    taskHeapSizes: readIntArray(raw, "taskHeapSizes", [readInt(raw, "taskHeapBytes", 0)]),
+    kernelHeapSize: readInt(raw, "kernelHeapSize", 0),
+    subsysHeapSize: readInt(raw, "subsysHeapSize", 0),
+    memoryPoolSize: readInt(raw, "memoryPoolSize", 0),
+    guestRamBase: readInt(raw, "guestRamBase", 0),
+    guestRamSize: readInt(raw, "guestRamSize", 0),
+    maxGuestVms: readInt(raw, "maxGuestVms", 1),
     hostHeapBytes: readInt(raw, "hostHeapBytes", 0),
     maxHostAllocs: readInt(raw, "maxHostAllocs", 1),
     maxHostCalls: readInt(raw, "maxHostCalls", 1),
@@ -174,6 +307,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     logBufferSize: readInt(raw, "logBufferSize", 1),
     logDictMaxEntries: readInt(raw, "logDictMaxEntries", 1),
     logMaxArguments: readInt(raw, "logMaxArguments", 1),
+    logMaxRecordSize: readInt(raw, "logMaxRecordSize", 4),
     observabilityRingCapacity: readInt(raw, "observabilityRingCapacity", 1),
     maxProfilerEntries: readInt(raw, "maxProfilerEntries", 1),
     retryBackoffMs: readInt(raw, "retryBackoffMs", 0),
@@ -202,24 +336,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     maxBreakpoints: readInt(raw, "maxBreakpoints", 1),
     maxAssertions: readInt(raw, "maxAssertions", 1),
     debugPacketSize: readInt(raw, "debugPacketSize", 16),
-    vmmioMaxPtes: readInt(raw, "vmmioMaxPtes", 1),
-    vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
-    vmmioVirqBase: readInt(raw, "vmmioVirqBase", 0),
-    jitCacheBytes: readInt(raw, "jitCacheBytes", 0),
-    jitCommonCodeBytes: readInt(raw, "jitCommonCodeBytes", 0),
-    jitBankSize: readInt(raw, "jitBankSize", 0),
-    jitCachePageSize: readInt(raw, "jitCachePageSize", 1),
-    jitNumBuffers: readInt(raw, "jitNumBuffers", 1),
-    jitBankEntryCapacity: readInt(raw, "jitBankEntryCapacity", 1),
-    jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
-    jitInboundBuckets: readInt(raw, "jitInboundBuckets", 1),
-    jitHistoryCapacity: readInt(raw, "jitHistoryCapacity", 1),
-    jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
-    jitCardShift: readInt(raw, "jitCardShift", 0),
-    jitAgingStepUnits: readInt(raw, "jitAgingStepUnits", 0),
-    jitAgingStepScanBytes: readInt(raw, "jitAgingStepScanBytes", 1),
-    jitHotThreshold: readInt(raw, "jitHotThreshold", 1),
-    maxTraceInstructions: readInt(raw, "maxTraceInstructions", 1),
+    ...parseJitAndVmmioConfig(raw),
   };
   return validateSystemConfig(cfg);
 }

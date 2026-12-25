@@ -19,3 +19,8 @@ export interface PrintkSink {
 export interface PrintkByteSink {
   writeBytes(bytes: Uint8Array): number;
 }
+
+/** Synchronous raw byte output for guest stderr (no dictionary decoding or newline injection). */
+export interface PrintkRawByteSink {
+  writeRaw(bytes: Uint8Array): number;
+}

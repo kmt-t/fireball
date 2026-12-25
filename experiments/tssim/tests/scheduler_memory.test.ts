@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import type { InterruptEvent } from "../src/tier1_core/types.ts";
+import { FB_TASK_ID_FLIGHT, type InterruptEvent } from "../src/tier1_core/types.ts";
 
 function event(vectorId: number): InterruptEvent {
   return { vectorId, sourceId: 3, causeCode: 4, payload0: 5, payload1: 6 };
@@ -93,7 +93,7 @@ test("TEST-COOS-16: handoff completes while pending generation stops chaining", 
 });
 
 test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after release", () => {
-  const { memory } = createSystem({ config: { maxRuntimeArenas: 2 } });
+  const { memory } = createSystem({ config: { profileName: "host-multi-arena", maxRuntimeArenas: 2 } });
   const first = memory.acquireRuntimeArena(1);
   assert.ok(first.ok);
   assert.deepEqual(memory.acquireRuntimeArena(1), first);
@@ -131,6 +131,51 @@ test("TEST-MEM-10d: ownership and mapping notifications follow successful transi
   assert.ok(memory.releaseShared(1, h).ok);
   const p = block.value.baseAddress;
   assert.deepEqual(changes, [
-    [h,p,1,8], [h,p,1,0], [h,p,0,2], [h,p,2,8], [h,p,2,0], [h,p,0,1], [h,p,1,8], [h,p],
+    [h,p,1,8], [h,p,1,255], [h,p,255,2], [h,p,2,8], [h,p,2,255], [h,p,255,1], [h,p,1,8], [h,p],
   ]);
+});
+
+test("RuntimeMemory enforces SHM flight sentinel, generation invalidation, owner checks, and exit reclaim", () => {
+  const { coos, memory } = createSystem();
+  const a = coos.registerTask("a", "runtime", () => "yield");
+  const b = coos.registerTask("b", "runtime", () => "yield");
+  assert.ok(a.ok && b.ok);
+
+  assert.deepEqual(coos.runAsTask(a.value, () => memory.allocateShared(b.value, 32)), {
+    ok: false,
+    error: "invalid_owner",
+  });
+  assert.deepEqual(coos.runAsTask(a.value, () => memory.acquireTaskHeap(b.value)), {
+    ok: false,
+    error: "invalid_owner",
+  });
+
+  const alloc = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
+  assert.ok(alloc.ok);
+  const h = alloc.value.handle;
+  const g0 = alloc.value.generation;
+  assert.ok(memory.revokeShared(a.value, h, g0).ok);
+  assert.equal(memory.readSharedOwner(h), FB_TASK_ID_FLIGHT);
+  assert.equal(memory.getSharedBytes(h), null);
+  const granted = memory.grantShared(b.value, h);
+  assert.ok(granted.ok);
+  assert.notEqual(granted.value.generation, g0);
+  assert.deepEqual(memory.claimShared(b.value, h, g0), { ok: false, error: "invalid_owner" });
+  assert.ok(memory.claimShared(b.value, h, granted.value.generation).ok);
+  assert.ok(memory.revokeShared(b.value, h, granted.value.generation).ok);
+  const back = memory.grantShared(a.value, h);
+  assert.ok(back.ok);
+  assert.deepEqual(memory.claimShared(a.value, h, g0), { ok: false, error: "invalid_owner" });
+  assert.ok(memory.releaseShared(a.value, h, back.value.generation).ok);
+
+  const shm = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
+  const heap1 = coos.runAsTask(a.value, () => memory.acquireTaskHeap(a.value));
+  assert.ok(shm.ok && heap1.ok);
+  assert.ok(coos.terminateTask(a.value).ok);
+  assert.equal(memory.readSharedOwner(shm.value.handle), null);
+  const c = coos.registerTask("c", "runtime", () => "yield");
+  assert.ok(c.ok);
+  const heap2 = coos.runAsTask(c.value, () => memory.acquireTaskHeap(c.value));
+  assert.ok(heap2.ok);
+  assert.ok(heap2.value.baseAddress <= heap1.value.baseAddress);
 });

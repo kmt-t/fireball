@@ -1,21 +1,43 @@
-import { err, ok, type Result } from "../tier1_core/types.ts";
+import { err, ok, type RecoveryStrategy, type Result } from "../tier1_core/types.ts";
 
 /**
- * Tier 1 Interface system service lifecycle & fault isolation
- * (aligned with service_fault_isolation_model.py: no replay of failed requests on restart).
+ * Tier 1 Interface system service lifecycle, fault isolation, self-restart,
+ * and retry/restart/panic escalation (system_service.md §4-5).
  */
-export type ServiceState = "stopped" | "running" | "faulted" | "restarting";
+export type ServiceState = "stopped" | "running" | "faulted" | "restarting" | "panicked";
 
-export type ServiceError = "not_running" | "faulted" | "already_running";
+export type ServiceError = "not_running" | "faulted" | "already_running" | "panicked";
+
+export interface ServicePolicy {
+  readonly retryMaxAttempts?: number;
+  readonly retryBackoffMs?: number;
+  readonly onPanic?: (serviceName: string, lastError: string) => void;
+  readonly onEventRestart?: (serviceName: string, reason: string) => void;
+}
+
+export interface ServiceLoadDescriptor {
+  readonly name: string;
+  readonly policy?: ServicePolicy;
+}
 
 export class SystemService {
   readonly name: string;
+  readonly retryMaxAttempts: number;
+  readonly retryBackoffMs: number;
+  private readonly onPanic?: (serviceName: string, lastError: string) => void;
+  private readonly onEventRestart?: (serviceName: string, reason: string) => void;
   private state: ServiceState = "stopped";
   private restartCount = 0;
+  private consecutiveFailures = 0;
   private pendingFailedRequestId: number | null = null;
+  private lastBackoffMs = 0;
 
-  constructor(name: string) {
+  constructor(name: string, policy: ServicePolicy = {}) {
     this.name = name;
+    this.retryMaxAttempts = policy.retryMaxAttempts ?? 3;
+    this.retryBackoffMs = policy.retryBackoffMs ?? 10;
+    this.onPanic = policy.onPanic;
+    this.onEventRestart = policy.onEventRestart;
   }
 
   get currentState(): ServiceState {
@@ -30,9 +52,16 @@ export class SystemService {
     return this.pendingFailedRequestId;
   }
 
+  get lastAppliedBackoffMs(): number {
+    return this.lastBackoffMs;
+  }
+
   start(): Result<void, ServiceError> {
     if (this.state === "running") {
       return err("already_running");
+    }
+    if (this.state === "panicked") {
+      return err("panicked");
     }
     this.state = "running";
     return ok(undefined);
@@ -40,14 +69,55 @@ export class SystemService {
 
   handleRequest<T>(requestId: number, handler: () => Result<T, ServiceError>): Result<T, ServiceError> {
     if (this.state !== "running") {
-      return err(this.state === "faulted" ? "faulted" : "not_running");
+      return err(this.state === "faulted" ? "faulted" : this.state === "panicked" ? "panicked" : "not_running");
     }
     const res = handler();
     if (!res.ok && res.error === "faulted") {
       this.state = "faulted";
       this.pendingFailedRequestId = requestId;
+      this.consecutiveFailures += 1;
+    } else if (res.ok) {
+      this.consecutiveFailures = 0;
     }
     return res;
+  }
+
+  /**
+   * B-24: Escalate retry -> restart -> panic according to retryMaxAttempts/retryBackoffMs.
+   */
+  applyRecovery(strategy: RecoveryStrategy, reason = "fault"): RecoveryStrategy {
+    if (strategy === "ignore") return "ignore";
+    if (strategy === "retry") {
+      if (this.consecutiveFailures < this.retryMaxAttempts) {
+        this.lastBackoffMs = this.retryBackoffMs * Math.max(1, this.consecutiveFailures);
+        this.state = "running";
+        return "retry";
+      }
+      return this.applyRecovery("restart", reason);
+    }
+    if (strategy === "restart") {
+      if (this.restartCount < this.retryMaxAttempts) {
+        this.state = "restarting";
+        this.pendingFailedRequestId = null;
+        this.restartCount += 1;
+        this.state = "running";
+        return "restart";
+      }
+      return this.applyRecovery("panic", reason);
+    }
+    this.state = "panicked";
+    this.onPanic?.(this.name, reason);
+    return "panic";
+  }
+
+  /**
+   * B-23: Event-driven self-restart dropping any pending failed request.
+   */
+  handleRestartEvent(reason: string): number | null {
+    if (this.state === "panicked") return null;
+    const dropped = this.restart();
+    this.onEventRestart?.(this.name, reason);
+    return dropped;
   }
 
   /**
@@ -64,4 +134,14 @@ export class SystemService {
     this.state = "running";
     return dropped;
   }
+}
+
+/**
+ * B-22: Fixed-capacity loader helper for registering and starting SystemService instances.
+ */
+export function loadService(descriptor: ServiceLoadDescriptor): Result<SystemService, ServiceError> {
+  const svc = new SystemService(descriptor.name, descriptor.policy);
+  const started = svc.start();
+  if (!started.ok) return started;
+  return ok(svc);
 }

@@ -68,8 +68,17 @@ export interface CachedTraceEntry {
   readonly successorPc: number | null;
   readonly bankIndex: number;
   readonly codeBytes: number;
+  readonly stackWords: number;
+  chainWords: number;
+  chainBodyCount: number;
+  readonly frameDepth: number;
   chainTargetSlot: number | null;
   altChainTargetSlot: number | null;
+}
+
+export interface TraceHeaderMeta {
+  readonly stackWords?: number;
+  readonly frameDepth?: number;
 }
 
 interface CacheBank {
@@ -322,7 +331,7 @@ export class CommonCodeRegion {
 }
 
 export class ThreeBankCodeCache {
-  private readonly banks: [CacheBank, CacheBank, CacheBank];
+  private readonly banks: CacheBank[];
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
   private readonly allSortedSlots = new Uint8Array(MAX_RESIDENT_SLOTS);
   private residentCountValue = 0;
@@ -344,6 +353,9 @@ export class ThreeBankCodeCache {
   private oldestBankIdx = 2;
   private readonly agingStepUnits: number;
   private readonly agingStepScanBytes: number;
+  readonly numBuffers: number;
+  readonly bankEntryCapacity: number;
+  readonly maxInboundChainsPerBank: number;
   private agingCursor = 0;
   private nextFreshSlot = 0;
   readonly stats: CacheStats = { rotations: 0, evictions: 0, unlinkedChains: 0, agingDecays: 0, rejectedOldestChains: 0 };
@@ -356,15 +368,23 @@ export class ThreeBankCodeCache {
     compileQueueCapacity = MAX_RESIDENT_SLOTS,
     agingStepUnits = 2,
     agingStepScanBytes = 8,
+    numBuffers = 3,
+    bankEntryCapacity = 24,
+    maxInboundChainsPerBank = 32,
   ) {
     this.agingStepUnits = agingStepUnits;
     this.agingStepScanBytes = agingStepScanBytes;
-    this.banks = [
-      { role: "active", usedBytes: 0, capacityBytes: bankCapacityBytes, entries: [] },
-      { role: "warm", usedBytes: 0, capacityBytes: bankCapacityBytes, entries: [] },
-      { role: "oldest", usedBytes: 0, capacityBytes: bankCapacityBytes, entries: [] },
-    ];
-    this.entriesBySlot = new Array<CachedTraceEntry | undefined>(MAX_RESIDENT_SLOTS).fill(undefined);
+    this.numBuffers = numBuffers;
+    this.bankEntryCapacity = bankEntryCapacity;
+    this.maxInboundChainsPerBank = maxInboundChainsPerBank;
+    this.banks = Array.from({ length: numBuffers }, (_v, idx) => ({
+      role: (idx === 0 ? "active" : idx === 1 ? "warm" : "oldest") as BankRole,
+      usedBytes: 0,
+      capacityBytes: bankCapacityBytes,
+      entries: [],
+    }));
+    const slotCap = Math.min(MAX_RESIDENT_SLOTS, numBuffers * bankEntryCapacity);
+    this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
     this.inboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
     this.inboundTargetOf.fill(-1);
     this.inboundNext.fill(-1);
@@ -530,7 +550,7 @@ export class ThreeBankCodeCache {
     }
   }
 
-  insert(headPc: number, successorPc: number | null, codeBytes: number): CachedTraceEntry {
+  insert(headPc: number, successorPc: number | null, codeBytes: number, header?: TraceHeaderMeta): CachedTraceEntry {
     // The compiler has embedded peekNextSlot() in the trace and its API records.
     const slotId = this.allocateSlot();
     const active = this.banks[this.activeBankIdx]!;
@@ -539,7 +559,21 @@ export class ThreeBankCodeCache {
     }
     const bankIndex = this.activeBankIdx;
     const targetBank = this.banks[bankIndex]!;
-    const entry: CachedTraceEntry = { slotId, headPc, successorPc, bankIndex, codeBytes, chainTargetSlot: null, altChainTargetSlot: null };
+    const stackWords = header?.stackWords ?? 0;
+    const frameDepth = header?.frameDepth ?? 0;
+    const entry: CachedTraceEntry = {
+      slotId,
+      headPc,
+      successorPc,
+      bankIndex,
+      codeBytes,
+      stackWords,
+      chainWords: stackWords,
+      chainBodyCount: 1,
+      frameDepth,
+      chainTargetSlot: null,
+      altChainTargetSlot: null,
+    };
     const insertPos = this.lowerBoundBank(targetBank.entries, headPc);
     targetBank.entries.splice(insertPos, 0, entry);
     targetBank.usedBytes += codeBytes;
@@ -550,6 +584,15 @@ export class ThreeBankCodeCache {
     return entry;
   }
 
+  private countBankInbound(bankIndex: number): number {
+    let n = 0;
+    for (let s = 0; s < this.entriesBySlot.length; s += 1) {
+      const target = this.inboundTargetOf[s]!;
+      if (target >= 0 && this.entriesBySlot[target]?.bankIndex === bankIndex) n += 1;
+    }
+    return n;
+  }
+
   linkChain(srcSlot: number, targetSlot: number): boolean {
     const src = this.getEntryBySlot(srcSlot);
     const dst = this.getEntryBySlot(targetSlot);
@@ -558,6 +601,7 @@ export class ThreeBankCodeCache {
       this.stats.rejectedOldestChains += 1;
       return false;
     }
+    if (this.countBankInbound(dst.bankIndex) >= this.maxInboundChainsPerBank) return false;
     if (src.chainTargetSlot === targetSlot) return true;
     if (src.chainTargetSlot !== null) {
       const oldTarget = src.chainTargetSlot;
@@ -565,6 +609,8 @@ export class ThreeBankCodeCache {
       this.hooks.onUnlink?.(srcSlot, oldTarget);
     }
     src.chainTargetSlot = targetSlot;
+    src.chainWords = Math.max(src.stackWords, dst.chainWords);
+    src.chainBodyCount = Math.min(255, 1 + dst.chainBodyCount);
     const b = this.bucketFor(targetSlot);
     this.inboundTargetOf[srcSlot] = targetSlot;
     this.inboundNext[srcSlot] = this.inboundBuckets[b]!;

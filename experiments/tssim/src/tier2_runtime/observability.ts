@@ -85,9 +85,17 @@ export class RuntimeEventRing implements RuntimeEventSink {
   private count = 0;
   droppedCount = 0;
   private readonly isSafePoint: () => boolean;
+  private readonly clock?: () => bigint;
 
-  constructor(capacity: number, clockFrequencyHz = 0, clockDomain = 0, isSafePoint: () => boolean = () => true) {
+  constructor(
+    capacity: number,
+    clockFrequencyHz = 0,
+    clockDomain = 0,
+    isSafePoint: () => boolean = () => true,
+    clock?: () => bigint,
+  ) {
     this.isSafePoint = isSafePoint;
+    this.clock = clock;
     if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) {
       throw new Error("RuntimeEventRing capacity must be a power of 2");
     }
@@ -104,7 +112,9 @@ export class RuntimeEventRing implements RuntimeEventSink {
 
   private writeEventRecord(off: number, ev: RuntimeEventV1): void {
     const u32 = (v: number | undefined, fallback: number): number => (v ?? fallback) >>> 0;
-    const flags = ev.flags ?? (ev.timestampTicks !== undefined ? EVENT_FLAG_TICK_VALID : 0);
+    const ticks = ev.timestampTicks ?? this.clock?.();
+    const baseFlags = ev.flags ?? 0;
+    const flags = ticks !== undefined ? (baseFlags | EVENT_FLAG_TICK_VALID) : baseFlags;
     this.view.setUint16(off + 0, ev.kind & 0xffff, true);
     this.view.setUint16(off + 2, flags & 0xffff, true);
     this.view.setUint32(off + 4, u32(ev.moduleId, 0xffff_ffff), true);
@@ -112,7 +122,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
     this.view.setUint32(off + 12, u32(ev.guestPc, 0xffff_ffff), true);
     this.view.setUint32(off + 16, u32(ev.correlationId, 0xffff_ffff), true);
     this.view.setUint32(off + 20, u32(ev.value, 0), true);
-    this.view.setBigUint64(off + 24, BigInt.asUintN(64, ev.timestampTicks ?? 0n), true);
+    this.view.setBigUint64(off + 24, BigInt.asUintN(64, ticks ?? 0n), true);
   }
 
   record(ev: RuntimeEventV1): void {
@@ -124,6 +134,11 @@ export class RuntimeEventRing implements RuntimeEventSink {
     } else {
       this.count += 1;
     }
+  }
+
+  exportBatchWithHandle(validHandle: boolean, abiMajor: number, destination: Uint8Array): BatchExportResult {
+    if (!validHandle) return { status: EVENT_EXPORT_INVALID_HANDLE, requiredSize: 0 };
+    return this.exportBatch(abiMajor, destination);
   }
 
   exportBatch(abiMajor: number, destination: Uint8Array): BatchExportResult {

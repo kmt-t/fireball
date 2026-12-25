@@ -236,6 +236,13 @@ export interface JitPluginOptions {
   readonly events?: RuntimeEventSink;
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
+  readonly compileMode?: "eager" | "idle";
+}
+
+export interface HistoryAnalysis {
+  readonly topBlockIndex: number;
+  readonly topPc: number;
+  readonly count: number;
 }
 
 interface HistoryEntry {
@@ -254,6 +261,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private readonly config: SystemConfig;
   private readonly measureInstructions: boolean;
   private readonly enableRpn: boolean;
+  private readonly compileMode: "eager" | "idle";
   private readonly runTrace: TraceRunner;
   private readonly slotTraces: (CompiledTrace | undefined)[] = new Array<CompiledTrace | undefined>(MAX_RESIDENT_SLOTS).fill(undefined);
   private readonly history: RingBuffer<HistoryEntry>;
@@ -286,6 +294,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.config = config;
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
+    this.compileMode = options.compileMode ?? "eager";
     this.history = new RingBuffer<HistoryEntry>(config.jitHistoryCapacity);
     const runner: TraceRunner = this.measureInstructions
       ? (ctx, slot) => this.runInstrumented(ctx, slot)
@@ -295,13 +304,19 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const span = { moduleId: 0, flags: EVENT_FLAG_JIT, functionId: ctx.func_index };
       events.record({ kind: EVENT_KIND_JIT_ENTER, ...span, guestPc: ctx.ip });
       let action: PluginAction | undefined;
+      let exitReason = 0;
       try {
         action = runner(ctx, slot);
+        if (action.kind === "trap") exitReason = action.trapCode;
+        else if (action.kind === "yield") exitReason = 1;
         return action;
+      } catch (e) {
+        exitReason = 2;
+        throw e;
       } finally {
         const guestPc = action?.kind === "trap" ? action.pc :
           action && "nextPc" in action ? action.nextPc : ctx.ip;
-        events.record({ kind: EVENT_KIND_JIT_EXIT, ...span, guestPc });
+        events.record({ kind: EVENT_KIND_JIT_EXIT, ...span, guestPc, value: exitReason });
       }
     } : runner;
   }
@@ -386,7 +401,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const def = ctx.mod.globals[idx];
     if (!def || idx >= ctx.globals.length) return this.trapFromApi(TRAP_UNREACHABLE, `global.set OOB: ${idx}`, pc);
     ctx.globals[idx] = def.valType === VALTYPE_I64 || def.valType === VALTYPE_F64
-      ? BigInt(common.apiArg0I64.value) : Number(common.apiArg0I32.value);
+      ? BigInt(common.apiArg0I64.value) : Number(common.apiArg0I32.value) >>> 0;
     return 1;
   }
 
@@ -470,7 +485,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.slotTraces[victim.slotId] = undefined;
     this.common?.clearSlot(victim.slotId);
     if (trace) {
-      this.hotCounts[trace.blockIndex] = 0;
+      const card = trace.loopPc >>> this.config.jitCardShift;
+      this.hotCounts[card] = 0;
       const block = mod.blocks[trace.blockIndex];
       if (block) block.jitCacheReference = JIT_REF_OBSERVED;
     }
@@ -482,9 +498,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.slotTraces.fill(undefined);
     this.history.clear();
     const candidateBitmap = buildModuleCandidateBitmap(mod);
-    const blockCount = Math.max(1, mod.blocks.length);
-    this.hotCounts = new Uint8Array(blockCount);
-    this.failedMask = new BitSet(blockCount);
+    const cardCount = Math.max(1, (mod.codeSectionSize >>> this.config.jitCardShift) + 1);
+    this.hotCounts = new Uint8Array(cardCount);
+    this.failedMask = new BitSet(cardCount);
     this.common = new CommonCodeRegion({
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
@@ -500,9 +516,12 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
       this.config.jitInboundBuckets,
-      MAX_RESIDENT_SLOTS,
+      Math.min(MAX_RESIDENT_SLOTS, this.config.jitNumBuffers * this.config.jitBankEntryCapacity),
       this.config.jitAgingStepUnits,
       this.config.jitAgingStepScanBytes,
+      this.config.jitNumBuffers,
+      this.config.jitBankEntryCapacity,
+      this.config.jitMaxInboundChainsPerBank,
     );
     for (const block of mod.blocks) {
       if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block, this.enableRpn) === null) continue;
@@ -550,14 +569,57 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return this.runTrace(ctx, slot);
   }
 
+  /**
+   * B-36: Analyze execution history ring using fixed-capacity counters (zero Map/Set).
+   */
+  analyzeHistory(): HistoryAnalysis | null {
+    const mod = this.mod;
+    if (!mod || this.history.isEmpty) return null;
+    const blockCount = Math.max(1, mod.blocks.length);
+    const counts = new Uint16Array(blockCount);
+    let topBlockIndex = -1;
+    let topPc = 0;
+    let topCount = 0;
+    for (let n = this.history.length; n > 0; n -= 1) {
+      const ev = this.history.pop()!;
+      this.history.push(ev);
+      if (ev.blockIndex < 0 || ev.blockIndex >= blockCount) continue;
+      const next = counts[ev.blockIndex]! + 1;
+      counts[ev.blockIndex] = next;
+      const blk = mod.blocks[ev.blockIndex];
+      if (blk && blk.jitCacheReference === JIT_REF_OBSERVED && next > topCount) {
+        topCount = next;
+        topBlockIndex = ev.blockIndex;
+        topPc = ev.pc;
+      }
+    }
+    return topBlockIndex >= 0 ? { topBlockIndex, topPc, count: topCount } : null;
+  }
+
+  /**
+   * B-37: Compile hot candidates during COOS idle hook.
+   */
+  compileIdle(): number {
+    const before = this.stats.compilations;
+    const analysis = this.analyzeHistory();
+    if (analysis && analysis.count >= this.config.jitHotThreshold) {
+      this.cache?.enqueueHot(analysis.topPc, analysis.topBlockIndex);
+    }
+    this.drainCompileQueue();
+    return this.stats.compilations - before;
+  }
+
   onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
     const cache = this.cache!;
     cache.markExecuted(block.headPc);
     this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
-    const nextCount = Math.min(255, (this.hotCounts[block.blockIndex] ?? 0) + 1);
-    this.hotCounts[block.blockIndex] = nextCount;
+    const card = block.headPc >>> this.config.jitCardShift;
+    if (card < this.failedMask.size && this.failedMask.get(card)) return { kind: "continue" };
+    const nextCount = Math.min(255, (this.hotCounts[card] ?? 0) + 1);
+    this.hotCounts[card] = nextCount;
     if (nextCount < this.config.jitHotThreshold) return { kind: "continue" };
     cache.enqueueHot(block.headPc, block.blockIndex);
+    if (this.compileMode === "idle") return { kind: "continue" };
     this.drainCompileQueue();
     const compiledSlot = block.jitCacheReference;
     return compiledSlot < JIT_REF_UNOBSERVED ? this.runTrace(ctx, compiledSlot) : { kind: "continue" };
@@ -587,7 +649,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const targetBlockIdx = cache.popCompileRequest();
       if (targetBlockIdx === undefined) break;
       const block = mod.blocks[targetBlockIdx];
-      if (!block || this.failedMask.get(targetBlockIdx)) continue;
+      if (!block) continue;
+      const card = block.headPc >>> this.config.jitCardShift;
+      if (card < this.failedMask.size && this.failedMask.get(card)) continue;
       if (block.jitCacheReference < JIT_REF_UNOBSERVED) continue;
 
       const slotId = cache.peekNextSlot();
@@ -596,12 +660,17 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         maxBodyBytes: this.config.jitMaxBodyBytes,
         enableRpn: this.enableRpn,
       };
-      const compiled =
+      let compiled =
         block.loopEndPc > 0
           ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
           : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
+      // B-39/B-40/B-41: If whole-loop compilation fails (call/br_table/nested loop),
+      // compile the loop header's straight prefix up to the boundary.
+      if (!compiled.ok && block.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
+        compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
+      }
       if (!compiled.ok) {
-        this.failedMask.set(targetBlockIdx, true);
+        if (card < this.failedMask.size) this.failedMask.set(card, true);
         block.jitCacheReference = JIT_REF_UNOBSERVED;
         this.stats.compileFailures += 1;
         continue;
@@ -610,13 +679,16 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const trace = compiled.value;
       const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
       if (!runFn) {
-        this.failedMask.set(targetBlockIdx, true);
+        if (card < this.failedMask.size) this.failedMask.set(card, true);
         block.jitCacheReference = JIT_REF_UNOBSERVED;
         this.stats.compileFailures += 1;
         continue;
       }
 
-      const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.codeBytes);
+      const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.codeBytes, {
+        stackWords: trace.spillWordCount,
+        frameDepth: block.entryStackWords,
+      });
       this.slotTraces[entry.slotId] = trace;
       block.jitCacheReference = entry.slotId;
       common.registerSlot(entry.slotId, runFn);
@@ -701,6 +773,28 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       ctx.writeLocalBits(i, local.global.value);
     }
     return lastTrace;
+  }
+
+  flush(): void {
+    if (this.mod) {
+      for (const block of this.mod.blocks) {
+        block.jitCacheReference = JIT_REF_UNOBSERVED;
+      }
+    }
+    this.slotTraces.fill(undefined);
+    this.history.clear();
+    this.hotCounts = new Uint8Array(0);
+    this.failedMask = new BitSet(0);
+    this.cache = null;
+    this.common = null;
+    this.activeCtx = null;
+    this.pendingAbort = null;
+  }
+
+  dispose(): void {
+    this.flush();
+    this.mod = null;
+    this.guestMemory = null;
   }
 
   private runPlain(ctx: ExecutionContext, startSlot: number): PluginAction {

@@ -51,22 +51,23 @@ test("TEST-IPCR-19: in-flight denial and old borrows stay invalid after reply an
   const from = coos.registerTask("a", "runtime", () => "yield");
   const to = coos.registerTask("b", "core_service", () => "yield");
   assert.ok(from.ok && to.ok);
-  ipc.registerService("core", "core_service", 1);
-  const sent = coos.runAsTask(from.value, () => ipc.sendMessage(1, [pair]));
+  const scalarPair = { typeScope: 0x01, keyId: 0x234567, value: 0x89abcdef };
+  ipc.registerService("fireball://core/service/0", "core_service", 1);
+  const sent = coos.runAsTask(from.value, () => ipc.sendMessage(1, [scalarPair]));
   assert.ok(sent.ok);
   const msg = sent.value;
   assert.throws(() => coos.runAsTask(to.value, () => msg.entries));
   const old = coos.runAsTask(to.value, () => {
     assert.ok(ipc.receiveMessage().ok);
     const view = msg.entries;
-    assert.equal(view.find(0x41234567), pair.value);
+    assert.equal(view.find(0x01234567), scalarPair.value);
     assert.equal(ipc.replyMessage(msg, 0), "success");
-    assert.throws(() => view.push(pair));
+    assert.throws(() => view.push(scalarPair));
     return view;
   });
   const current = coos.runAsTask(from.value, () => {
     assert.throws(() => old.at(0));
-    assert.deepEqual(msg.entries.at(0), pair);
+    assert.deepEqual(msg.entries.at(0), scalarPair);
     return msg.entries;
   });
   assert.ok(coos.terminateTask(from.value).ok);

@@ -1,5 +1,6 @@
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
+import type { RecoveryStrategy } from "../tier1_core/types.ts";
 import {
   ExecutionContext,
   FLAG_EXIT,
@@ -73,6 +74,7 @@ const WORD_SP_REF = { sp: 0 };
 
 function memoryLogId(error: MemoryTrap): number | undefined {
   if (error === "unregistered_page") return 0x030b;
+  if (error === "access_violation" || error === "owner_mismatch") return 0x030c;
   if (error === "oob_access") return 0x030d;
   return undefined;
 }
@@ -416,6 +418,9 @@ const bindLoad = (
     const p = ctx.currentFuncBody.annotationPool;
     const width = p[ctx.rel]!;
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
+    if ((addr & 0x8000_0000) === 0 && !ctx.mod.hasMemory) {
+      return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
+    }
     const r = fn(ctx, addr);
     if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
     pushFn(ctx, r.value);
@@ -449,6 +454,9 @@ const bindStore = (
     const width = p[ctx.rel]!;
     const val = popVal(ctx);
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
+    if ((addr & 0x8000_0000) === 0 && !ctx.mod.hasMemory) {
+      return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
+    }
     const r = fn(ctx, addr, val);
     if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
     ctx.rel += 5;
@@ -524,7 +532,7 @@ export class WasmInterpreter {
   readonly hostCalls: HostCallBridge;
   readonly events: RuntimeEventSink;
   readonly plugin: ExecutionPlugin;
-  private readonly logger?: LoggerPort;
+  readonly logger?: LoggerPort;
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
   private readonly handlers: readonly OpcodeHandler[];
@@ -597,13 +605,11 @@ export class WasmInterpreter {
   run(ctx: ExecutionContext, maxSteps = 1_000_000, continueOnYield = false): ExecOutcome {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
-    ctx.loop_jump_count = 0;
     for (let i = 0; i < maxSteps && !ctx.isHalted; i += 1) {
       const outcome = this.runOneStep(ctx);
       if (outcome !== null) {
         if (!continueOnYield || outcome.kind !== "yield") return outcome;
         ctx.runtime_flags &= ~FLAG_YIELD;
-        ctx.loop_jump_count = 0;
       }
     }
     if (!ctx.isHalted) return this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
@@ -613,6 +619,19 @@ export class WasmInterpreter {
   stepOne(ctx: ExecutionContext): ExecOutcome | null {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
     return this.runOneStep(ctx);
+  }
+
+  syncInterrupts(hasPending: () => boolean): boolean {
+    return hasPending();
+  }
+
+  runStepWithRecovery(
+    ctx: ExecutionContext,
+    maxSteps = 1_000_000,
+    continueOnYield = false,
+  ): { readonly outcome: ExecOutcome; readonly recovery: RecoveryStrategy } {
+    const outcome = this.run(ctx, maxSteps, continueOnYield);
+    return { outcome, recovery: outcome.kind === "trap" ? "restart" : "ignore" };
   }
 
   private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => PluginAction): ExecOutcome | null {
@@ -921,6 +940,10 @@ export class WasmInterpreter {
 
   retireGuest(ctx: ExecutionContext): void {
     this.closeFrames(ctx, EVENT_EXIT_REPLACED);
+  }
+
+  dispose(): void {
+    this.plugin.dispose?.();
   }
 
   private closeFrames(ctx: ExecutionContext, reason: number): void {

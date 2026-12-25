@@ -4,19 +4,34 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
-import { loadSystemConfig, parseSystemConfig } from "../src/tier1_core/config.ts";
+import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, validateSystemConfig } from "../src/tier1_core/config.ts";
 import {
   EVENT_EXPORT_BUFFER_TOO_SMALL,
+  EVENT_EXPORT_INVALID_HANDLE,
   EVENT_EXPORT_NOT_AT_SAFE_POINT,
   EVENT_EXPORT_OK,
   EVENT_EXPORT_UNSUPPORTED_VERSION,
+  EVENT_FLAG_ESTIMATED,
+  EVENT_FLAG_TICK_VALID,
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
   EVENT_KIND_TRAP,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
-import { VIRQ_DEVICE_BASE, VIRQ_FAULT, VirqController } from "../src/tier2_runtime/virq.ts";
-import { VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
+import { ERRNO_INVAL, ERRNO_SUCCESS } from "../src/tier2_runtime/syscall.ts";
+import {
+  VIRQ_DEVICE_BASE,
+  VIRQ_FAULT,
+  VIRQ_NODE_DEV_BASE,
+  VIRQ_NODE_DEVICE,
+  VIRQ_NODE_ROOT,
+  VIRQ_RET_HANDLED,
+  VIRQ_RET_PASS_THROUGH,
+  VIRQ_RET_REJECT,
+  VIRQ_UNREGISTERED,
+  VirqController,
+} from "../src/tier2_runtime/virq.ts";
+import { VMMIO_IPCR_BASE, VMMIO_VIRQ_BASE, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import {
   aggregateProfileRecords,
   GuestProfiler,
@@ -270,6 +285,117 @@ test("vDMA checks both endpoints even at zero length and validates every SHM pag
   assert.ok(mem.copyMemory(shm, 65536, 0, dma, 1).ok);
   assert.equal(transfers, 0);
   mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 1);
-  assert.ok(mem.copyMemory(shm, 0, 5000, dma, 1).ok);
-  assert.equal(transfers, 1);
+  assert.equal(mem.copyMemory(shm, 0, 5000, dma, 1).ok, false);
+  assert.equal(transfers, 0);
 });
+
+test("validateSystemConfig rejects embedded-default memory budget overflow", () => {
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 16 * 1024 * 1024 }));
+});
+
+test("VirqController validates registrations, commits at COOS boundaries, dispatches hierarchy, and protects read-only pages", () => {
+  const sys = createSystem();
+  const virqMod = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0).i32Const(VIRQ_RET_PASS_THROUGH).bytes },
+      { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(10).op(OP.I32_ADD).globalSet(0).i32Const(VIRQ_RET_PASS_THROUGH).bytes },
+      { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(100).op(OP.I32_ADD).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes },
+      { typeIndex: 1, locals: [], body: new CodeBuilder().localGet(0).bytes },
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(VIRQ_RET_REJECT).bytes },
+    ],
+  });
+  assert.ok(sys.vsoc.load(virqMod, 1).ok);
+  const mem = sys.vsoc.currentMemory!;
+
+  const reg = (node: number, fn: number) => sys.hostCalls.invoke("fireball", "virq_register", [node, fn], mem, 1);
+  assert.deepEqual(reg(999, 0), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+  assert.deepEqual(reg(VIRQ_NODE_ROOT, 99), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+  assert.deepEqual(reg(VIRQ_NODE_ROOT, 3), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+  assert.deepEqual(reg(VIRQ_NODE_ROOT, 0), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  assert.deepEqual(reg(VIRQ_NODE_DEVICE, 1), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  assert.deepEqual(reg(VIRQ_NODE_DEV_BASE, 2), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
+  assert.equal(mem.storeU32(VMMIO_VIRQ_BASE + 0x100, 0, 1).ok, false);
+  assert.equal(mem.storeU32(VMMIO_IPCR_BASE, 0, 1).ok, false);
+  assert.equal(mem.loadU32(VMMIO_IPCR_BASE, 1).ok, true);
+
+  sys.coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+  assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 3);
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: 0 });
+  assert.equal(sys.vsoc.currentExecContext!.globals[0], 111);
+
+  assert.deepEqual(reg(VIRQ_NODE_ROOT, 4), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  sys.coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 2, payload0: 0, payload1: 0 });
+  assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 1);
+  assert.equal(sys.vsoc.currentExecContext!.globals[0], 111);
+
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "virq_unregister", [VIRQ_NODE_ROOT], mem, 1), {
+    ok: true, value: { kind: "ok", value: ERRNO_SUCCESS },
+  });
+  sys.vsoc.deliverFromCoos(sys.coos);
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
+
+  const ptBuf = new Uint8Array([0x11, 0x22, 0x33, 0x44]);
+  assert.ok(mem.registerPassthrough(0xf000_0000, ptBuf).ok);
+  assert.deepEqual(mem.loadU32(0xf000_0000, undefined), { ok: true, value: 0x4433_2211 });
+  assert.equal(sys.vsoc.registerHook(1, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) }).ok, false);
+  sys.destroy();
+});
+
+test("RuntimeEventRing records timestamps, estimated flags, invalid handle status, and profiler ticks", () => {
+  let tick = 100n;
+  const ring = new RuntimeEventRing(4, 1_000_000, 1, () => true, () => (tick += 5n));
+  ring.record({ kind: EVENT_KIND_TRAP, flags: EVENT_FLAG_ESTIMATED, guestPc: 8, value: 1 });
+  assert.equal(ring.exportBatchWithHandle(false, 1, new Uint8Array(64)).status, EVENT_EXPORT_INVALID_HANDLE);
+  const out = new Uint8Array(64);
+  assert.equal(ring.exportBatchWithHandle(true, 1, out).status, EVENT_EXPORT_OK);
+  const dv = new DataView(out.buffer);
+  assert.equal(dv.getUint16(32 + 2, true), EVENT_FLAG_ESTIMATED | EVENT_FLAG_TICK_VALID);
+  assert.equal(dv.getBigUint64(32 + 24, true), 105n);
+
+  const profCalls: number[][] = [];
+  const profiler = new GuestProfiler({ logEvent: (_l, id, a0, a1, a2) => profCalls.push([id, a0, a1, a2]) }, () => 0x1_0000_0042n);
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, functionId: 2, correlationId: 9 });
+  assert.deepEqual(profCalls, [[PROF_LOG_FUNCTION_ENTER, 2, 9, 0x42]]);
+});
+
+test("validateSystemConfig checks page alignment, record size, vIRQ counts, region cap, heap pools, and maxGuestVms", () => {
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, jitCachePageSize: 3000 }));
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, logMaxRecordSize: 16 }));
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, virqMaxNodes: 99 }));
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, virqMaxSources: 99 }));
+  assert.throws(() => createSystem({ instanceId: 1 }));
+
+  const sys = createSystem({
+    config: {
+      vmmioMaxRegions: 1,
+      vmmioAllowedAddrs: [{ base: 0xc000_0000, size: 0x100 }],
+      taskHeapSizes: [512],
+      kernelHeapSize: 128,
+      subsysHeapSize: 64,
+      memoryPoolSize: 256,
+    },
+  });
+  assert.equal(mustOkSize(sys.memory.acquireTaskHeap(1)), 512);
+  assert.ok(sys.memory.kernelAlloc(64).ok);
+  assert.ok(sys.memory.subsysAlloc(32).ok);
+  assert.ok(sys.memory.poolAlloc(128).ok);
+  assert.equal(sys.memory.poolAlloc(256).ok, false);
+
+  const mem = new VmmioSpace(1, 1, 64, 32);
+  mem.setMaxRegions(1);
+  mem.registerMmio(0xc000_0000, 0x100, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) });
+  assert.throws(() => mem.registerMmio(0xc000_1000, 0x100, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) }));
+  sys.destroy();
+});
+
+function mustOkSize(res: { readonly ok: true; readonly value: { readonly sizeBytes: number } } | { readonly ok: false }): number {
+  assert.ok(res.ok);
+  return res.value.sizeBytes;
+}

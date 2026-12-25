@@ -49,7 +49,7 @@ export type SecurityRole =
   | "hal_spi"
   | "debugger";
 
-export type TaskState = "ready" | "running" | "blocked_send" | "blocked_recv" | "terminated";
+export type TaskState = "ready" | "running" | "blocked_send" | "blocked_recv" | "blocked_irq" | "terminated";
 
 export interface CurrentTaskInfo {
   readonly serviceUri?: string;

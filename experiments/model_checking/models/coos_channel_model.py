@@ -3,7 +3,7 @@
 from typing import Literal, TypedDict
 
 from pyModelChecking import Kripke
-from pyModelChecking.CTL import AF, AG, EF, And, AtomicProposition, Formula, Imply, Not
+from pyModelChecking.CTL import AF, AG, EF, EX, And, AtomicProposition, Formula, Imply, Not
 
 BACKS = [
     "components/tier1_core/os_coos.md",
@@ -58,6 +58,9 @@ def build_model(*, guards: bool = True, max_handoffs: int = DEFAULT_MAX_HANDOFFS
         "s_generation_pending",
         "s_round_snapshot",
         "s_generation_observing",
+        "s_pending_handoff",
+        "s_handoff_observed",
+        "s_complete_with_late_event",
         "s_generation_complete",
         "s_deadlock",
         "s_double_owned",
@@ -101,6 +104,11 @@ def build_model(*, guards: bool = True, max_handoffs: int = DEFAULT_MAX_HANDOFFS
         ("s_round_snapshot", "s_generation_observing"),
         ("s_generation_observing", "s_generation_complete"),
         ("s_generation_complete", "s_main_loop"),
+        ("s_generation_pending", "s_pending_handoff"),
+        ("s_pending_handoff", "s_handoff_observed"),
+        ("s_handoff_observed", "s_round_snapshot"),
+        ("s_generation_observing", "s_complete_with_late_event"),
+        ("s_complete_with_late_event", "s_generation_pending"),
         # 到達可能な違反状態は Kripke 構造の全状態に後続状態を持たせる。
         ("s_deadlock", "s_deadlock"),
         ("s_double_owned", "s_double_owned"),
@@ -128,6 +136,8 @@ def build_model(*, guards: bool = True, max_handoffs: int = DEFAULT_MAX_HANDOFFS
                 # 上限時の yield を外すと、上限判定位置で連鎖が閉じる。
                 ("s_limit_handoff", "s_handoff_livelock"),
                 ("s_round_snapshot", "s_generation_lost"),
+                ("s_pending_handoff", "s_limit_handoff"),
+                ("s_complete_with_late_event", "s_main_loop"),
                 # 待機タスクを期限起床させない変異と、待機処理中にREADYタスクを
                 # 実行しない変異を、それぞれ別の反例状態として残す。
                 ("s_timed_wait_blocked", "s_timed_wait_stuck"),
@@ -170,6 +180,9 @@ def build_model(*, guards: bool = True, max_handoffs: int = DEFAULT_MAX_HANDOFFS
         "s_round_snapshot": {"reschedule_pending", "round_snapshotted"},
         "s_generation_observing": {"reschedule_pending", "task_observed"},
         "s_generation_complete": {"generation_complete"},
+        "s_pending_handoff": {"reschedule_pending", "pending_handoff", "receiver_owns"},
+        "s_handoff_observed": {"reschedule_pending", "receiver_owns", "observed_yield"},
+        "s_complete_with_late_event": {"generation_complete", "fifo_nonempty"},
         "s_deadlock": {"deadlock", "blocked_sender", "blocked_receiver"},
         "s_double_owned": {"sender_owns", "receiver_owns"},
         "s_handoff_livelock": {"at_max_limit", "handoff_livelock"},
@@ -215,7 +228,20 @@ def properties() -> list[FormalProperty]:
         AtomicProposition("timer_peer_pending"),
         Not(AF(AtomicProposition("timer_peer_dispatched"))),
     )
+    def next_guard(name: str, trigger: str, required: str) -> FormalProperty:
+        violation = And(AtomicProposition(trigger), EX(Not(AtomicProposition(required))))
+        return {
+            "name": name,
+            "kind": "safety",
+            "logic": "CTL",
+            "formula": AG(Not(violation)),
+            "violation": violation,
+            "expect": True,
+        }
+
     return [
+        next_guard("late_fifo_starts_next_round", "fifo_nonempty", "reschedule_pending"),
+        next_guard("pending_handoff_yields_after_observation", "pending_handoff", "observed_yield"),
         {
             "name": "no_deadlock_state_in_single_rendezvous_abstraction",
             "kind": "safety",

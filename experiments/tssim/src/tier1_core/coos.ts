@@ -23,6 +23,7 @@ import {
  */
 export interface CurrentTaskPort {
   getCurrentTask(): CurrentTaskInfo | null;
+  currentOwner(): () => boolean;
   getChannelState(channel: ChannelId): WaitDirection;
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
   cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void;
@@ -41,6 +42,11 @@ export interface TaskEntry {
 }
 
 interface Tcb {
+  readonly createdGeneration: number;
+  targetGeneration?: number;
+  seenGeneration: number;
+  waitingVector?: number;
+  interrupt?: InterruptEvent;
   readonly serviceUri?: string;
   receiveGroup?: readonly ChannelId[];
   readonly id: TaskId;
@@ -145,6 +151,8 @@ export class CoosKernel implements CurrentTaskPort {
       name,
       role,
       stepFn,
+      createdGeneration: this.generation,
+      seenGeneration: 0,
       serviceUri,
       state: "ready",
       waitingChannel: null,
@@ -169,6 +177,7 @@ export class CoosKernel implements CurrentTaskPort {
     if (!tcb) {
       return err("task_not_found");
     }
+    assert.notEqual(tcb.state, "running", "Cannot kill running task");
     // A numeric id may be reused as soon as this TCB is removed.
     for (const slot of this.channels) {
       const req = slot.request;
@@ -204,6 +213,12 @@ export class CoosKernel implements CurrentTaskPort {
     return this.tasks[id]?.state ?? null;
   }
 
+  currentOwner(): () => boolean {
+    const owner = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(owner);
+    return () => this.currentTaskId === owner.id && this.tasks[owner.id] === owner;
+  }
+
   getCurrentTask(): CurrentTaskInfo | null {
     if (this.currentTaskId === null) {
       return null;
@@ -218,7 +233,7 @@ export class CoosKernel implements CurrentTaskPort {
   runAsTask<T>(id: TaskId, fn: () => T): T {
     const tcb = this.tasks[id];
     assert.ok(tcb !== undefined, `Task not found: ${id}`);
-    assert.ok(tcb.waitingChannel === null, "A blocked task cannot run");
+    assert.ok(tcb.waitingChannel === null && tcb.waitingVector === undefined, "A blocked task cannot run");
     const prev = this.currentTaskId;
     const prevState = tcb.state;
     this.currentTaskId = id;
@@ -227,7 +242,7 @@ export class CoosKernel implements CurrentTaskPort {
       return fn();
     } finally {
       this.currentTaskId = prev;
-      if (tcb.waitingChannel !== null) this.removeReady(id);
+      if (tcb.waitingChannel !== null || tcb.waitingVector !== undefined) this.removeReady(id);
       if (this.tasks[id] === tcb && tcb.state === "running") {
         tcb.state = prevState === "terminated" ? "terminated" : "ready";
       }
@@ -305,6 +320,7 @@ export class CoosKernel implements CurrentTaskPort {
       receiver.mailboxChannel = channel;
       this.wake(receiver);
 
+      if (this.observeHandoff(receiver)) return "yield_to_scheduler";
       // GOTCHA-COOS: bound consecutive CSP handoffs so READY peers are not starved.
       this.consecutiveHandoffs += 1;
       if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
@@ -398,6 +414,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.wake(sender);
     }
 
+    if (this.observeHandoff(receiver)) return { action: "yield_to_scheduler", payload: delivered };
     this.consecutiveHandoffs += 1;
     if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
       this.consecutiveHandoffs = 0;
@@ -406,11 +423,77 @@ export class CoosKernel implements CurrentTaskPort {
     return { action: "direct_switch", payload: delivered };
   }
 
+  private generation = 0;
+  private pending = false;
+  private roundActive = false;
+
+  get rescheduleGeneration(): number { return this.generation; }
+  get reschedulePending(): boolean { return this.pending; }
+  lastSeenGeneration(id: TaskId): number | undefined { return this.tasks[id]?.seenGeneration; }
+
+  waitInterrupt(vector: number): InterruptEvent | undefined {
+    const task = this.tasks[this.currentTaskId ?? 0];
+    assert.ok(task && task.state === "running" && task.waitingChannel === null);
+    if (task.interrupt) {
+      assert.equal(task.interrupt.vectorId, vector);
+      const event = task.interrupt;
+      task.interrupt = undefined;
+      return event;
+    }
+    assert.ok(!this.tasks.some(t => t?.waitingVector === vector), "Vector already has a waiter");
+    task.waitingVector = vector;
+    task.state = "blocked_irq";
+    return undefined;
+  }
+
+  private observeHandoff(target: Tcb): boolean {
+    if (!this.pending) return false;
+    if (target.createdGeneration < this.generation && (!this.roundActive || target.targetGeneration === this.generation)) target.seenGeneration = this.generation;
+    this.consecutiveHandoffs = 0;
+    return true;
+  }
+
+  private needsYield(task: Tcb): boolean {
+    return task.state === "ready" && task.targetGeneration === this.generation &&
+      task.seenGeneration !== this.generation;
+  }
+
+  private finishRound(): void {
+    if (!this.roundActive || this.tasks.some(t => t && this.needsYield(t))) return;
+    this.roundActive = false;
+    this.pending = !this.interruptQueue.isEmpty;
+    if (this.pending) this.generation++;
+  }
+
+  private beginRound(): void {
+    while (this.pending && !this.roundActive) {
+      this.roundActive = true;
+      for (const event of this.drainInterrupts()) {
+        const task = this.tasks.find(t => t?.waitingVector === event.vectorId);
+        if (!task) continue;
+        task.waitingVector = undefined;
+        task.interrupt = event;
+        this.wake(task);
+      }
+      // Snapshot after wakeups. A task that becomes ready later cannot join this round.
+      for (const task of this.tasks) {
+        if (task?.state === "ready" && task.createdGeneration < this.generation) {
+          task.targetGeneration = this.generation;
+        }
+      }
+      this.finishRound();
+    }
+  }
+
   /**
    * ISR-safe enqueue: never mutates task states directly (interrupt_boundary_model.py).
    */
   notifyInterrupt(event: InterruptEvent): boolean {
-    const okPush = this.interruptQueue.push(event);
+    const okPush = this.interruptQueue.push({ ...event });
+    if (okPush && !this.pending) {
+      this.pending = true;
+      this.generation++;
+    }
     if (!okPush) {
       this.printk.write({
         level: "warn",
@@ -447,12 +530,20 @@ export class CoosKernel implements CurrentTaskPort {
    * Returns false when no READY task exists (triggers idle hooks).
    */
   runStep(): boolean {
+    this.finishRound();
+    this.beginRound();
     while (!this.readyQueue.isEmpty) {
       const id = this.readyQueue.pop();
       if (id === undefined) break;
       const tcb = this.tasks[id];
       if (!tcb || tcb.state !== "ready") {
         continue;
+      }
+      if (this.roundActive && this.needsYield(tcb)) {
+        tcb.seenGeneration = this.generation;
+        this.readyQueue.push(id);
+        this.finishRound();
+        return true;
       }
       this.currentTaskId = id;
       tcb.state = "running";
@@ -466,6 +557,7 @@ export class CoosKernel implements CurrentTaskPort {
         return true;
       }
       if (outcome === "done") {
+        tcb.state = "terminated";
         this.terminateTask(id);
       } else if (outcome === "yield" && tcb.state === "running") {
         tcb.state = "ready";

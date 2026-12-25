@@ -13,7 +13,7 @@ for (const receiverFirst of [false, true]) {
     let received: IpcMessage | undefined;
     function client() {
       if (sent) {
-        assert.deepEqual(sent.entries, [{ typeScope: 1, keyId: 2, value: 3 }]);
+        assert.deepEqual([...sent.entries], [{ typeScope: 1, keyId: 2, value: 3 }]);
         log.push("resume " + sent.responseCode);
         return "done" as const;
       }
@@ -102,11 +102,11 @@ for (const delivered of [false, true]) {
 }
 
 test("reply requires the original transaction and receiver, even without resources", () => {
-  const { coos, ipc, receive, reply, msg } = pending();
+  const { coos, ipc, receive, reply, msg, b } = pending();
   assert.ok(receive().ok);
   const peer = coos.registerTask("peer", "hal_uart", () => "yield");
   assert.ok(peer.ok);
-  assert.notEqual(reply({ ...msg, entries: [] }), "success");
+  assert.notEqual(reply({ ...msg, entries: coos.runAsTask(b, () => msg.entries) }), "success");
   assert.notEqual(coos.runAsTask(peer.value, () => ipc.replyMessage(msg, 7)), "success");
   assert.equal(reply(msg), "success");
 });
@@ -125,12 +125,12 @@ test("cancellation preserves a new mapping at the original address and reports i
 });
 
 test("reply cannot silently drop a requested SHM grant", () => {
-  const { receive, reply, msg, memory, handle, b } = pending();
+  const { coos, receive, reply, msg, memory, handle, b } = pending();
   assert.ok(receive().ok);
-  const entry = msg.entries.pop()!;
+  const entry = coos.runAsTask(b, () => msg.entries.pop()!);
   assert.equal(reply(msg), "err_invalid_ownership");
   assert.equal(memory.readSharedOwner(handle), b);
-  msg.entries.push(entry);
+  coos.runAsTask(b, () => msg.entries.push(entry));
   assert.equal(reply(msg), "success");
 });
 

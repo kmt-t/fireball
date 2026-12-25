@@ -77,8 +77,9 @@
 TEST-MEM の証拠を実行層ごとに区別する。
 
 - 08、10 は [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
-- 10c は [IPC 取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で受信者終了時の所有権回復と旧写像を照合。10d の通知列全体は TS で未検証。
-- 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。TS での専用試験、26〜32 のランタイムアリーナ・JIT 領域と C++ 境界の照合は今回の対象外。
+- 10c は [IPC 取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で受信者終了時の所有権回復と旧写像を照合。10d は [通知列の試験](experiments/tssim/tests/scheduler_memory.test.ts) で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
+- 26〜30 は同じ TS 試験で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
+- 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。これらの TS 専用試験と 31・32 の C++ 境界・領域配置は今回の対象外。
 
 - 仕様書に定義した対象ケースは `TEST-MEM-01` 〜 `TEST-MEM-13`、`TEST-MEM-26` 〜 `TEST-MEM-32` である。
 - 概念モデル（[`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)）により `shared-block` 所有権移動と `PageMappingCallbacks` の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。

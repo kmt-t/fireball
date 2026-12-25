@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+
+export interface KvPair {
+  readonly typeScope: number;
+  readonly keyId: number;
+  readonly value: number;
+  readonly isShmHandle?: boolean;
+}
+
+function unsigned(n: number, bits: number): number {
+  assert.ok(Number.isInteger(n) && n >= 0 && n < 2 ** bits, "KV field out of range");
+  return n;
+}
+
+export function packScope(kind: number, type: number): number {
+  return unsigned(kind, 3) * 32 + unsigned(type, 5);
+}
+
+export function unpackScope(scope: number) {
+  return { kind: unsigned(scope, 8) >>> 5, type: scope & 31 };
+}
+
+function key(pair: KvPair): number {
+  return unsigned(pair.typeScope, 8) * 0x1000000 + unsigned(pair.keyId, 24);
+}
+
+// The TS resource marker is local metadata, never a ninth wire byte.
+export class KvStorage {
+  private readonly data: DataView;
+  private resources = 0;
+  private count: number;
+
+  constructor(bytes: Uint8Array, count = 0) {
+    this.data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    assert.ok(Number.isInteger(count) && count >= 0 && count <= 8 && count * 8 <= bytes.length);
+    this.count = count;
+  }
+
+  get length(): number { return this.count; }
+
+  write(rows: readonly KvPair[]): void {
+    assert.ok(rows.length <= 8 && rows.length * 8 <= this.data.byteLength);
+    const sorted = rows.map(row => ({
+      key: key(row), value: unsigned(row.value, 32), resource: row.isShmHandle,
+    })).sort((a, b) => a.key - b.key);
+    for (let i = 1; i < sorted.length; i++) assert.notEqual(sorted[i - 1]!.key, sorted[i]!.key);
+    this.resources = 0;
+    for (const [i, row] of sorted.entries()) {
+      this.data.setUint32(i * 8, row.value, true);
+      this.data.setUint32(i * 8 + 4, row.key, true);
+      if (row.resource) this.resources |= 1 << i;
+    }
+    this.count = sorted.length;
+  }
+
+  at(i: number): KvPair {
+    assert.ok(Number.isInteger(i) && i >= 0 && i < this.count);
+    const k = this.data.getUint32(i * 8 + 4, true);
+    const row = { typeScope: k >>> 24, keyId: k & 0xffffff, value: this.data.getUint32(i * 8, true) };
+    return this.resources & (1 << i) ? { ...row, isShmHandle: true } : row;
+  }
+
+  find(k: number): number | undefined {
+    unsigned(k, 32);
+    let lo = 0, hi = this.count;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const candidate = this.data.getUint32(mid * 8 + 4, true);
+      if (candidate === k) return this.data.getUint32(mid * 8, true);
+      if (candidate < k) lo = mid + 1;
+      else hi = mid;
+    }
+    return undefined;
+  }
+}
+
+export class KvView {
+  readonly #access: () => KvStorage;
+
+  constructor(access: () => KvStorage) {
+    this.#access = access;
+  }
+
+  get length(): number { return this.#access().length; }
+  at(index: number): KvPair { return this.#access().at(index); }
+  find(k: number): number | undefined { return this.#access().find(k); }
+
+  *[Symbol.iterator](): IterableIterator<KvPair> {
+    for (let i = 0; i < this.length; i++) yield this.at(i);
+  }
+
+  push(row: KvPair): void {
+    this.#access().write([...this, row]);
+  }
+
+  pop(): KvPair | undefined {
+    const rows = [...this];
+    const result = rows.pop();
+    this.#access().write(rows);
+    return result;
+  }
+}

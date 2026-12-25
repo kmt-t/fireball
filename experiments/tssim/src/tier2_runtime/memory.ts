@@ -118,6 +118,9 @@ export class RuntimeMemory implements MemoryContract {
   private nextTaskHeapBase = 0x1000_0000;
   private jitRegionIssued = false;
 
+  onOwnerChanged?: (handle: number, base: number, previous: TaskId, next: TaskId) => void;
+  onMapPage?: (handle: number, base: number, owner: TaskId, size: number) => void;
+  onUnmapPage?: (handle: number, base: number) => void;
   captureSharedMapping?: (handle: number) => (() => boolean) | undefined;
   onUnmapShared?: (handle: number) => void;
 
@@ -223,6 +226,7 @@ export class RuntimeMemory implements MemoryContract {
       ownerTask,
       active: true,
     };
+    this.onMapPage?.(handle, baseAddress, ownerTask, sizeBytes);
     return ok({ handle, baseAddress, sizeBytes, ownerTask });
   }
 
@@ -260,8 +264,9 @@ export class RuntimeMemory implements MemoryContract {
     if (!this.validTaskId(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask) {
       return err("invalid_owner");
     }
-    this.onUnmapShared?.(handle);
     slot.ownerTask = 0;
+    this.onUnmapShared?.(handle);
+    this.onOwnerChanged?.(handle, slot.baseAddress, ownerTask, 0);
     return ok(undefined);
   }
 
@@ -271,6 +276,8 @@ export class RuntimeMemory implements MemoryContract {
       return err("invalid_owner");
     }
     slot.ownerTask = newOwnerTask;
+    this.onOwnerChanged?.(handle, slot.baseAddress, 0, newOwnerTask);
+    this.onMapPage?.(handle, slot.baseAddress, newOwnerTask, slot.sizeBytes);
     return ok({
       handle: slot.handle,
       baseAddress: slot.baseAddress,
@@ -304,6 +311,7 @@ export class RuntimeMemory implements MemoryContract {
   private freeShared(slot: ShmSlot): void {
     const handle = slot.handle;
     this.onUnmapShared?.(handle);
+    this.onUnmapPage?.(handle, slot.baseAddress);
     this.shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
     slot.active = false;
     slot.ownerTask = 0;
@@ -312,6 +320,8 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   acquireRuntimeArena(runtime: RuntimeId): Result<RuntimeArenaHandle, MemoryError> {
+    const existing = this.runtimeArenas.findIndex(slot => slot?.runtime === runtime);
+    if (existing >= 0) return ok(existing + 1);
     const slotIdx = this.freeArenaSlots.pop();
     if (slotIdx === undefined) {
       return err("out_of_memory");

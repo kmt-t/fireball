@@ -75,6 +75,8 @@ IPC通信の最小単位。1つのメッセージで `FB_CONF_ROUTER_MAX_KV_PAIR
 | | `0b00010` | `int32_t` / 32ビット符号付き整数 |
 | | `0b00011` | `uint16_t` / 16ビット即値 |
 
+バッチのキーは型スコープを上位 8 ビット、識別キーを下位 24 ビットに連結する。件数、実体容量、各フィールドの範囲、キーの一意性を最初の書込み前に検査する。受信側が応答を追記した後も符号なしキーの昇順を維持する。
+
 ##### スコープ定義
 
 - **機能的IPC**: キーを、受信側が定義する関数やリクエスト種類を特定する識別子として使用する。
@@ -83,7 +85,7 @@ IPC通信の最小単位。1つのメッセージで `FB_CONF_ROUTER_MAX_KV_PAIR
 
 #### IPCメッセージ（message）
 <!-- traceability: {META_FlatMapIndexed} {OwnershipTransfer} -->
-Key-Valueペアを複数集約した要求・応答の基本単位である（`{TypeSafeMessaging}`）。 <!-- definition: {TypeSafeMessaging} --> メッセージ自身が共有メモリ（`fireball::shared_block`）上に実体化される。内部の固定長 `uint64_t` 配列をストレージとして直接利用する。動的メモリ確保を伴わない物理メモリ上のKey-Valueペア配列と、`fireball::flat_map_view` による二分探索を採用する。上位32ビットをキー、下位32ビットを値とし、メッセージ内のキー検索を $O(\log N)$ で行う。エントリやペイロードへのアクセス時には所有権（`SENDER_OWNS` または `RECEIVER_OWNS`）を検証する。`IN_FLIGHT` 中のアクセスは禁止する。タスクを跨ぐバルクデータは、別の共有メモリ（`fireball::shared_block`）の `shm_id` をエントリ値に格納して伝送できる。要求・応答ランデブーごとに、自動で vMMIO PTE の権限付け替え（`grant_shared`）が行われる。`sender_id` は COOS Scheduler が送信元 TCB の `task_id` から設定し、ゲストまたはルータの引数は採用しない。`response_code` は受信側が設定する状態または errno 専用の `u32` であり、`0xffffffff` は応答待ちを表す。操作の戻り値やデータは同じメッセージのKVへ追加して返却し、64bit値は下位32bit・上位32bitの2キーへ分割する。
+Key-Valueペアを複数集約した要求・応答の基本単位である（`{TypeSafeMessaging}`）。 <!-- definition: {TypeSafeMessaging} --> メッセージ自身が共有メモリ（`fireball::shared_block`）上に実体化される。内部の固定長 `uint64_t` 配列をストレージとして直接利用する。動的メモリ確保を伴わない物理メモリ上のKey-Valueペア配列と、`fireball::flat_map_view` による二分探索を採用する。上位32ビットをキー、下位32ビットを値とし、メッセージ内のキー検索を $O(\log N)$ で行う。エントリやペイロードへのアクセス時には所有権（`SENDER_OWNS` または `RECEIVER_OWNS`）を検証する。`IN_FLIGHT` 中のアクセスは禁止する。借用したビューはアクセスごとに現在の所有者と取得時の所有期間を照合する。返信や取消しをまたぐ借用は失効し、同じタスク ID が再利用されても復活しない。タスクを跨ぐバルクデータは、別の共有メモリ（`fireball::shared_block`）の `shm_id` をエントリ値に格納して伝送できる。要求・応答ランデブーごとに、自動で vMMIO PTE の権限付け替え（`grant_shared`）が行われる。`sender_id` は COOS Scheduler が送信元 TCB の `task_id` から設定し、ゲストまたはルータの引数は採用しない。`response_code` は受信側が設定する状態または errno 専用の `u32` であり、`0xffffffff` は応答待ちを表す。操作の戻り値やデータは同じメッセージのKVへ追加して返却し、64bit値は下位32bit・上位32bitの2キーへ分割する。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |

@@ -60,6 +60,8 @@
 | FORMAL-COOS-08 | 一致した受信の完了 | `AG(matching_recv -> AF(receiver_resumed))` | 正常モデルで成立し、完了遷移を失う変異モデルで反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 | FORMAL-COOS-09 | 期限待機タスクの期限後起床 | `AG(timer_waiting -> AF(timer_wait_resumed))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 | FORMAL-COOS-10 | 期限待機中の他 READY タスク進行 | `EF(timer_peer_pending) -> AG(timer_peer_pending -> AF(timer_peer_dispatched))` | 正常モデルで成立し、ガード無効化変異で反証される。モデル: [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
+| FORMAL-COOS-11 | 一巡中の追加通知 | `late_fifo_starts_next_round` | FIFO に残る追加イベントを無視して要求を解除する変異で反証する |
+| FORMAL-COOS-12 | 世代保留中の引渡し | `pending_handoff_yields_after_observation` | 成立後に世代観測と yield を経ずに連鎖を続ける変異で反証する |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {CSPCommunication} {ISR_Safety} {Orthogonal_Design} {COOS_Deterministic} -->
@@ -75,10 +77,10 @@
 TEST-COOS の TS 照合範囲は次の通り。
 
 - 01〜05、07、09 は [コア試験](experiments/tssim/tests/tier1_core.test.ts) と [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) で両到着順、二重待機拒否、上限での復帰指示、FIFO 満杯を確認した。
-- 06 は切替指示まで、08 は通知時の状態保存まで、11 は [IPC 取引](experiments/tssim/tests/ipc_transaction.test.ts) の所有権まで、12 は選択待ち全解除と ID 再利用までを確認した。直接のコルーチン切替、IRQ 待機解除、実行中の終了拒否は TS で未検証。
-- 10 の保留イベント込みの idle 判定と 16 の世代保留による引渡し停止は TS で未検証。
+- 06 は切替指示まで、11 は [IPC 取引](experiments/tssim/tests/ipc_transaction.test.ts) の所有権までを確認した。C++ の直接コルーチン切替は未検証。
+- 08、10、12、16 は [TS のスケジューラ試験](experiments/tssim/tests/scheduler_memory.test.ts) で 5 語の引渡し、idle 順序、IRQ 待機解除、実行中の終了拒否、世代保留時の引渡しと復帰指示を確認した。12 の選択待ち解除は選択受信試験で確認した。
 
-- 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-07` である。
+- 仕様書に定義した対象ケースは `TEST-COOS-01` 〜 `TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01` 〜 `FORMAL-COOS-12` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外

@@ -180,7 +180,7 @@ WIT インターフェース名は kebab-case で定義する。C++ の公開 AP
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | ランタイムインスタンスに専用のバンプアロケータアリーナを貸与する。 |
+| 機能概要 | ランタイムインスタンスに専用のバンプアロケータアリーナを貸与する。貸与中の同じランタイムからの再取得で別の領域を消費したり、確保位置を初期化したりしない。 |
 | シグネチャ | `acquire-runtime-arena(runtime: runtime-id) -> result<runtime-arena, memory-error>`<br>(C++マッピング: `fireball::co_mem::acquire_runtime_arena`) |
 | 引数 | `runtime`: 貸与先ランタイムID |
 | 戻り値 | 成功時は `runtime-arena` ハンドル |

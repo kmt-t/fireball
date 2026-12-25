@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import { KvStorage, KvView, type KvPair } from "./ipc_kv.ts";
+export type { KvPair } from "./ipc_kv.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
@@ -18,19 +21,12 @@ import type { MemoryContract, SharedLoan } from "./memory.ts";
  */
 export const IPC_RESPONSE_PENDING = 0xffffffff;
 
-export interface KvPair {
-  readonly typeScope: number;
-  readonly keyId: number;
-  readonly value: number;
-  readonly isShmHandle?: boolean;
-}
-
 export interface IpcMessage {
   readonly senderId: TaskId;
   responseCode: number;
   cancelled?: boolean;
   recoveryFailed?: boolean;
-  readonly entries: KvPair[];
+  readonly entries: KvView;
 }
 
 // The scheduler holds this object until reply or cancellation. Keep the
@@ -42,12 +38,27 @@ class RequestMessage implements IpcMessage {
   recoveryFailed?: boolean;
   readonly handles: readonly number[];
   loans: readonly SharedLoan[] = [];
-  readonly entries: KvPair[];
+  readonly #storage = new KvStorage(new Uint8Array(64));
+  readonly #sender: () => boolean;
+  #owner?: () => boolean;
 
-  constructor(senderId: TaskId, entries: readonly KvPair[], handles: readonly number[]) {
+  constructor(senderId: TaskId, entries: readonly KvPair[], handles: readonly number[], sender: () => boolean) {
     this.senderId = senderId;
-    this.entries = entries.map(entry => ({ ...entry }));
+    this.#sender = sender;
+    this.#storage.write(entries);
     this.handles = handles;
+  }
+
+  grant(receiver: () => boolean): void { this.#owner = receiver; }
+  returnToSender(): void { this.#owner = this.#sender; }
+
+  get entries(): KvView {
+    const owner = this.#owner;
+    assert.ok(owner && owner() && !this.cancelled, "No IPC ownership");
+    return new KvView(() => {
+      assert.ok(!this.cancelled && this.#owner === owner && owner(), "Expired IPC borrow");
+      return this.#storage;
+    });
   }
 }
 
@@ -187,13 +198,13 @@ export class IpcRouter {
     if (edge.sender !== caller.role || !this.rbac(caller.role, edge.route.serviceRole)) {
       return err("err_permission_denied");
     }
-    if (entries.length > this.config.maxKvPairsPerMessage) {
+    if (entries.length > Math.min(8, this.config.maxKvPairsPerMessage)) {
       return err("err_message_too_large");
     }
 
     const shmHandles = this.ownedHandles(entries, caller.id);
     if (!shmHandles) return err("err_invalid_ownership");
-    const msg = new RequestMessage(caller.id, entries, shmHandles);
+    const msg = new RequestMessage(caller.id, entries, shmHandles, this.taskPort.currentOwner());
     this.taskPort.cspRequest(channel, msg, () => {
       msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
       return (senderAlive, receiver) => {
@@ -235,6 +246,7 @@ export class IpcRouter {
       const granted = this.memory.grantShared(receiver, handle);
       if (!granted.ok) return err("err_invalid_ownership");
     }
+    msg.grant(this.taskPort.currentOwner());
     return ok(msg);
   }
 
@@ -250,7 +262,7 @@ export class IpcRouter {
     if (!commit) return "err_invalid_response";
     // GOTCHA-IPC-01: response entries may include resources added by the receiver.
     if (message.entries.length > this.config.maxKvPairsPerMessage) return "err_message_too_large";
-    const handles = this.ownedHandles(message.entries, caller.id);
+    const handles = this.ownedHandles([...message.entries], caller.id);
     if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
         message.handles.some(h => !handles.includes(h))) {
       return "err_invalid_ownership";
@@ -262,6 +274,7 @@ export class IpcRouter {
       if (!granted.ok) return "err_invalid_ownership";
     }
     message.responseCode = responseCode;
+    message.returnToSender();
     commit();
     return "success";
   }

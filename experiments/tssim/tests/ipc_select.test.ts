@@ -148,10 +148,10 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
   assert.equal(got.value.responseCode, 0xffffffff);
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 0xffffffff)), "err_invalid_response");
   assert.equal(coos.getTaskState(runtime), "blocked_send");
-  got.value.entries.push(kv[7]!);
+  coos.runAsTask(server, () => got.value.entries.push(kv[7]!));
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 1)), "success");
   assert.equal(sent.value.responseCode, 1);
-  assert.deepEqual(sent.value.entries, kv.slice(0, 8));
+  assert.deepEqual(coos.runAsTask(runtime, () => [...sent.value.entries]), kv.slice(0, 8));
   assert.ok(coos.runAsTask(peer, () => ipc.sendMessage(edge, [])).ok);
 });
 

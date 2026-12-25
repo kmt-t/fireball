@@ -317,7 +317,7 @@ class Logger:
 def decode_record(data: bytes, dictionary: LogDictionary) -> str:
     """完全な1レコードを物理出力前に復号する。不正入力は停止せず0x0401相当を返す。"""
     if len(data) < 4:
-        return f"[ERROR] LOG: invalid log (id=0x000000, level=-1)"
+        return "[ERROR] LOG: invalid log (id=0x000000, level=-1)"
     record = memoryview(data)
     raw_level = record[0]
     offset = record[1] | (record[2] << 8) | (record[3] << 16)

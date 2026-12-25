@@ -530,7 +530,7 @@ sequenceDiagram
 受信側は最初に到達した送信側とランデブーする。
 自タスクのロールは TCB から確定取得される。
 URI や送信元ロールの引数指定を必要としない。
-待機登録、競合、起床前の解除は [COOS の受信選択](docs/components/tier1_core/os_coos.md) に従う。選択で確定した経路は返信または取消しまで保持する。
+待機登録、競合、起床前の解除は COOS の受信選択（[`os_coos.md`](docs/components/tier1_core/os_coos.md)） に従う。選択で確定した経路は返信または取消しまで保持する。
 
 | 項目 | 内容 |
 | :--- | :--- |

@@ -8,7 +8,7 @@
 
 ---
 
-[層ベースプログラミングの設計理論](docs/architecture/sheaf_design.md) は Meta に置き、複数の責務を接続できる条件と推論の限界を扱う。領域の分割は既存の Tier を横断できる。個々の契約は所有コンポーネント、複数の契約を同時に観測する条件は[結合試験仕様](docs/qa/integration_test_scenarios.md)を正本とする。
+層ベースプログラミングの設計理論（[`sheaf_design.md`](docs/architecture/sheaf_design.md)） は Meta に置き、複数の責務を接続できる条件と推論の限界を扱う。領域の分割は既存の Tier を横断できる。個々の契約は所有コンポーネント、複数の契約を同時に観測する条件は結合試験仕様（[`integration_test_scenarios.md`](docs/qa/integration_test_scenarios.md)）を正本とする。
 
 ## 1. 設計複雑度に基づく Tier（分解階層）の定義
 

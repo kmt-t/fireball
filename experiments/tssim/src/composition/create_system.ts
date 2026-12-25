@@ -89,6 +89,28 @@ function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
   memory.onUnmapShared = (handle) => vsoc.currentMemory?.unmapShared(handle);
 }
 
+function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, eventRing: RuntimeEventRing | null) {
+  let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
+  let jit: Wasm32JitPlugin | null = null;
+  let dbg: Debugger | null = null;
+  let dbgStream: InMemoryDebuggerStream | null = null;
+
+  if (config.features.enableJit) {
+    jit = new Wasm32JitPlugin(config, {
+      events: eventRing ?? undefined,
+      measureInstructions: options.measureInstructions,
+      enableRpn: options.enableRpn ?? true,
+    });
+    plugin = jit;
+  } else if (config.features.enableDebugger) {
+    dbgStream = new InMemoryDebuggerStream();
+    dbg = new Debugger(config, dbgStream);
+    plugin = dbg;
+  }
+
+  return { plugin, jit, dbg, dbgStream };
+}
+
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const config = buildSystemConfig(options);
 
@@ -114,24 +136,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger) : null;
   const eventSink = selectEventSink(eventRing, profiler);
 
-  let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
-  let jit: Wasm32JitPlugin | null = null;
-  let dbg: Debugger | null = null;
-  let dbgStream: InMemoryDebuggerStream | null = null;
-
-  if (config.features.enableJit) {
-    jit = new Wasm32JitPlugin(config, {
-      events: eventRing ?? undefined,
-      measureInstructions: options.measureInstructions,
-      enableRpn: options.enableRpn ?? true,
-    });
-    plugin = jit;
-  } else if (config.features.enableDebugger) {
-    dbgStream = new InMemoryDebuggerStream();
-    dbg = new Debugger(config, dbgStream);
-    plugin = dbg;
-  }
-
+  const { plugin, jit, dbg, dbgStream } = createExecutionPlugin(config, options, eventRing);
   const interpreter = new WasmInterpreter(
     config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true, logger,
   );

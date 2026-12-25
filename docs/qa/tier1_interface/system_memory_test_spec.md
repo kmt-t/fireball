@@ -70,14 +70,14 @@
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-MEM-01 | 内部値の流用拒否 | 送信側の権限剥奪後、移譲先の確定前 | 内部の非所有値で取得・解放・再移譲を試み、正当な受信者へ移譲する | 不正操作はすべて拒否され、受信者だけが取得できる | [所有権遷移](docs/components/tier1_interface/system_memory.md) |
+| GOTCHA-MEM-01 | 内部値の流用拒否 | 送信側の権限剥奪後、移譲先の確定前 | 内部の非所有値で取得・解放・再移譲を試み、正当な受信者へ移譲する | 不正操作はすべて拒否され、受信者だけが取得できる | 所有権遷移（[`system_memory.md`](docs/components/tier1_interface/system_memory.md)） |
 
 ## 3. テスト検証実績と網羅状況
 
 TEST-MEM の証拠を実行層ごとに区別する。
 
-- 08、10 は [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
-- 10c は [IPC 取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で受信者終了時の所有権回復と旧写像を照合。10d は [通知列の試験](experiments/tssim/tests/scheduler_memory.test.ts) で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
+- 08、10 は 選択受信試験（[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts)） で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
+- 10c は IPC 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で受信者終了時の所有権回復と旧写像を照合。10d は 通知列の試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
 - 26〜30 は同じ TS 試験で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
 - 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。これらの TS 専用試験と 31・32 の C++ 境界・領域配置は今回の対象外。
 

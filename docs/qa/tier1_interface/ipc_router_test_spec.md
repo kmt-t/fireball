@@ -77,21 +77,21 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-IPC-02 | 配送から返信までの同一性 | 送信先行と受信先行、同ロールの別チャネルを用意 | 配送後のスケジュール、別チャネル受信、受信実行の前後での各当事者の終了、ID 再利用後の返信を試す | 正常時は応答確定後に一度だけ再開。取消しは正常応答と区別し、生存者の所有権と旧アドレスの値を検査する。衝突時は新しい写像を保つ | [要求・応答移譲](docs/components/tier1_interface/ipc_router.md) |
-| GOTCHA-IPC-01 | 返信拒否時の全件保全 | 受信者が先頭の SHM をマップし、末尾に他者所有または重複のハンドルを追加 | 返信を試み、各所有者、先頭の読書き、応答コードを検査する。末尾を正当な別の SHM に直して再送する | 拒否時は全所有者とマッピングを保持し pending のまま。成功時だけ両方が要求元に戻り、旧マッピングは失効する | [要求・応答移譲](docs/components/tier1_interface/ipc_router.md) |
+| GOTCHA-IPC-02 | 配送から返信までの同一性 | 送信先行と受信先行、同ロールの別チャネルを用意 | 配送後のスケジュール、別チャネル受信、受信実行の前後での各当事者の終了、ID 再利用後の返信を試す | 正常時は応答確定後に一度だけ再開。取消しは正常応答と区別し、生存者の所有権と旧アドレスの値を検査する。衝突時は新しい写像を保つ | 要求・応答移譲（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)） |
+| GOTCHA-IPC-01 | 返信拒否時の全件保全 | 受信者が先頭の SHM をマップし、末尾に他者所有または重複のハンドルを追加 | 返信を試み、各所有者、先頭の読書き、応答コードを検査する。末尾を正当な別の SHM に直して再送する | 拒否時は全所有者とマッピングを保持し pending のまま。成功時だけ両方が要求元に戻り、旧マッピングは失効する | 要求・応答移譲（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)） |
 | {SingleWaiterChannel} | 単一要求・応答トランザクションとキュー完全不在 | 同一 CSP エッジへ要求を送信し、応答待ち状態にする | 同一エッジへさらに `send` を試行 | `ERR_QUEUE_FULL` のような差し戻しエラーではなく、即座にアサーション違反（プログラミングエラー）で停止する。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) |
 | {PreflightOwnershipPreserve} | Preflight Rejection による所有権保全 | RBAC 拒否エッジまたは未登録 URI 宛のメッセージ送信 | `send` を実行 | 権限・URI・サイズ検証がメッセージ Revoke（所有権剥奪）の前に先行して行われ、エラー時は所有権が `SENDER_OWNS` のまま1ミリも動かない。 | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{OwnershipTransfer}` |
 
 ## 3. テスト検証実績と網羅状況
 
-以下は TEST-IPCR の番号ごとの確認範囲。TS の [選択受信試験](experiments/tssim/tests/ipc_select.test.ts) は引数なしの受信を通す。明示チャネル指定の試験だけでは 17・18 を満たさない。
+以下は TEST-IPCR の番号ごとの確認範囲。TS の 選択受信試験（[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts)） は引数なしの受信を通す。明示チャネル指定の試験だけでは 17・18 を満たさない。
 
 | 番号 | 証拠と残る条件 |
 | --- | --- |
 | 02〜06、15、20、21 | TS で URI 検索、全81セルの権限表、別ロールのチャネル流用拒否、同種サービスの分離、送信元 ID を確認。全 DENY 列はサービス登録前に拒否するため、登録済み DEBUGGER 宛ての検索拒否は未検証 |
-| 07、08、10〜12、14、17、18、22〜25 | 選択受信試験と [取引試験](experiments/tssim/tests/ipc_transaction.test.ts) で両到着順、敗退エッジの即時再利用、二重送信拒否、所有者、8件と9件の境界、応答と再開を照合。無期限待機は形式モデルで扱う |
+| 07、08、10〜12、14、17、18、22〜25 | 選択受信試験と 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で両到着順、敗退エッジの即時再利用、二重送信拒否、所有者、8件と9件の境界、応答と再開を照合。無期限待機は形式モデルで扱う |
 | 01、09、16 | 概念モデルまたは設計とコードの照合対象。TS のハッシュ索引は ROM 上の URI 順配置の証拠にはならない |
-| 13、19、26、27 | [TS の KV 試験](experiments/tssim/tests/ipc_wire.test.ts) で型のビット境界、配送中の拒否、返信と ID 再利用後の失効、入力全件の事前検査、既知のリトルエンディアン列と隣接バイトを確認。送受信はメッセージ内の固定長領域を共有し、共有ブロック上の wire 試験は同じ読み書き処理を単独で実行する。C++ の実体配置と読出し回数は未検証 |
+| 13、19、26、27 | TS の KV 試験（[`ipc_wire.test.ts`](experiments/tssim/tests/ipc_wire.test.ts)） で型のビット境界、配送中の拒否、返信と ID 再利用後の失効、入力全件の事前検査、既知のリトルエンディアン列と隣接バイトを確認。送受信はメッセージ内の固定長領域を共有し、共有ブロック上の wire 試験は同じ読み書き処理を単独で実行する。C++ の実体配置と読出し回数は未検証 |
 
 - 仕様書に定義した対象ケースは `TEST-IPCR-01` 〜 `TEST-IPCR-27` である。
 - 概念モデル（[`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)）および形式モデル（[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py)）でランデブーと所有権遷移の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。

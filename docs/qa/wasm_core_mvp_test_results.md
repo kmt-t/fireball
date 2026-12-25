@@ -18,7 +18,7 @@ Node.js 24.22.1 と wabt 1.0.36 で、下記の旧記録と同じ Core Spec 入�
 
 各実行系で 67 ファイル中 50 ファイルが成功した。失敗はすべてロード時に発生し、`binary-leb128` 6 件、`binary` 2 件、`call_indirect` 1 件、`data` 6 件、`token` 15 件である。内訳は未対応の Data 形式 19 件、Element 形式 6 件、拡張定数式 4 件、複数テーブル 1 件である。変換できなかった `align.wast` を含む 12 ファイルとスキップした入力は未検証である。JIT の回数はスイート全体の集計で、個別の命令の実行経路を保証しない。
 
-`data.wast` では不変グローバルのインポートで 4 件、提供元のメモリを使う初期化でさらに 6 件（144、149、154、160、166、171 行目）が成功に転じた。[TEST-LOAD-16](docs/qa/tier2_runtime/runtime_loader_test_spec.md) で提供元への反映と範囲違反時の内容保持も確認した。`memory_grow.wast` では、従来スキップしていたメモリの登録 2 件を実行し、拡張後の再インポート先で 3 ページを確認した。
+`data.wast` では不変グローバルのインポートで 4 件、提供元のメモリを使う初期化でさらに 6 件（144、149、154、160、166、171 行目）が成功に転じた。TEST-LOAD-16（[`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md)） で提供元への反映と範囲違反時の内容保持も確認した。`memory_grow.wast` では、従来スキップしていたメモリの登録 2 件を実行し、拡張後の再インポート先で 3 ページを確認した。
 
 追加で `jitHotThreshold=1` とした `float_exprs.wast` は 927 件すべて成功し、コンパイルは 31 回だった。単体・結合回帰は `node --test --test-isolation=none tests/*.test.ts` で 82 件すべて成功した。キャッシュ回転については 60 関数を 4 巡し、Node.js のネイティブ WebAssembly と戻り値を比較した。
 
@@ -26,7 +26,7 @@ Node.js 24.22.1 と wabt 1.0.36 で、下記の旧記録と同じ Core Spec 入�
 
 <!-- traceability: {Wasm32Only} {ThreadedInterpreter} -->
 
-[`wast_runner.ts`](../../experiments/tssim/scripts/wast_runner.ts) と [`core_spec.json`](../../experiments/tssim/config/core_spec.json)（`maxLinearMemoryPages=1024`、`runtimeArenaBytes=131072`）を用い、Node.js `v26.15.1` および `wabt 1.0.36`（`wast2json`）で `interp`（RPN 無効）・`interp-rpn`（Tier 2 `{RPN_ExpressionEvaluation}` 有効）・`jit`（Tier 3 注釈 `rpnPool` 直接コンパイル JIT）の 3 モードを指定した。
+[`wast_runner.ts`](experiments/tssim/scripts/wast_runner.ts) と [`core_spec.json`](experiments/tssim/config/core_spec.json)（`maxLinearMemoryPages=1024`、`runtimeArenaBytes=131072`）を用い、Node.js `v26.15.1` および `wabt 1.0.36`（`wast2json`）で `interp`（RPN 無効）・`interp-rpn`（Tier 2 `{RPN_ExpressionEvaluation}` 有効）・`jit`（Tier 3 注釈 `rpnPool` 直接コンパイル JIT）の 3 モードを指定した。
 
 - **公式 Core Spec 入力**: revision `970c4116e644e2bf7acb39aab8b733db14ccdf28`（67 ファイル実行、非 MVP 提案 30 ファイル除外）。なお `third_party/wasm-spec/UPSTREAM.md` は別 revision `9b21aa82` を記録しており、下記 12 件の `wast2json_err` は Wasm 3.0 構文に対する `wabt 1.0.36` の非対応に起因する。
 - **旧実行結果（2026-12-25 訂正。Core Spec の旧 `jit` 列は `interp-rpn` 相当のため JIT 適合性の根拠から除外する）**:

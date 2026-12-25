@@ -470,7 +470,7 @@ sequenceDiagram
 | 引数 | `ctx`: vsoc_context, `wasm`: バイナリデータとサイズ |
 | 期待する結果 | 正常：モジュールがロードされ、内部状態がReadyになる。異常：検証失敗時等のエラー。 |
 | 事前条件 | システムが初期化済みであること。 |
-| 事後条件 | `ctx->module_view` が構築され、実行可能状態になる。メモリのインポート時は[ローダが解決したリニアメモリ](docs/components/tier2_runtime/runtime_loader.md)を実行環境に束縛する。vMMIOのマッピングと権限は各vSoCが保持する。 |
+| 事後条件 | `ctx->module_view` が構築され、実行可能状態になる。メモリのインポート時はローダが解決したリニアメモリ（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)）を実行環境に束縛する。vMMIOのマッピングと権限は各vSoCが保持する。 |
 | 不変条件 | 既存の実行コンテキストが破壊されないこと。 |
 | エラー時の挙動 | 不正なバイナリの場合はロードを中断し、エラー値を返す。 |
 | 補足 | ROM上のデータを直接参照するため、RAMへのコピーは発生しない。 |
@@ -479,7 +479,7 @@ sequenceDiagram
 
 検証、メモリの束縛、必要な start の正常終了を確認してから、実行対象と登録完了通知を確定する。途中で失敗した候補は export、step、resume のいずれからも実行できない。初回の失敗では実行対象を持たず、置換の失敗では従来の実行状態、メモリの束縛、再開位置を保つ。候補の初期化に旧ゲストの作業領域やプラグインの接続を流用すると、公開前でも旧ゲストを破壊し得る。
 
-候補の start と公開済み実行の観測は [Runtime 観測の発行契約](docs/components/tier2_runtime/runtime_observability.md) に従う。旧実行の呼出しを終了できるのは置換の成功が確定してからである。
+候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは置換の成功が確定してからである。
 
 保留中の vIRQ とハンドラの関数番号も公開済みゲストに属する。置換失敗時は両方を維持し、置換成功時に旧ゲスト分を破棄する。同じ番号でも新ゲストの関数へ配送してはならない。
 

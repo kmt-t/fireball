@@ -54,7 +54,7 @@ Scenario 9、11、12はPythonからIPC、ドライバ、ホスト互換層を直
 
 #### 境界をまたぐ状態と副作用の照合
 
-上表の 22 件に加え、アーキテクチャから参照される [printk](docs/components/tier1_core/printk.md)、[Interpreter 注釈](docs/components/tier2_runtime/interpreter_annotations.md)、[RPN](docs/components/tier2_runtime/rpn_expression.md)、[JIT ABI](docs/components/tier2_runtime/jit_abi.md)、[プラグイン接続](docs/components/tier2_runtime/runtime_plugin_architecture.md)、[観測](docs/components/tier2_runtime/runtime_observability.md) を含めて経路を追う。下表の TS は参照実装での確認範囲を示す。試験側が部品をつなぐ箇所は「手動接続」と記す。製品の自動配送や実機での成立は別途確認する。
+上表の 22 件に加え、アーキテクチャから参照される printk（[`printk.md`](docs/components/tier1_core/printk.md)）、Interpreter 注釈（[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)）、RPN（[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）、JIT ABI（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）、プラグイン接続（[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md)）、観測（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） を含めて経路を追う。下表の TS は参照実装での確認範囲を示す。試験側が部品をつなぐ箇所は「手動接続」と記す。製品の自動配送や実機での成立は別途確認する。
 
 同一の入力列と外部応答に対して、引渡し直前、受取直後、失敗後の再試行で、所有者・再開点・副作用の列を比較する。失敗が確定前なら旧状態の保存を、確定後なら完了済みの作用を再実行しないことを確認する。外部に確定した作用の扱いは各契約に従う。
 

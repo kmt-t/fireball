@@ -38,8 +38,13 @@ jobs:
           uv sync --locked
           npm ci --prefix tools/spec-integrator
           sudo apt-get update
-          sudo apt-get install -y clang llvm lld cmake ninja-build
+          sudo apt-get install -y clang llvm lld cmake ninja-build elan
           chmod +x tools/*.sh
+      - name: Install the pinned Lean toolchain
+        working-directory: experiments/lean4
+        run: |
+          elan toolchain install "$(cat lean-toolchain)"
+          lake --version
       - name: Build CMake executable
         run: |
           cmake -S . -B build/ci -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFIREBALL_BUILD_UVWASI=ON

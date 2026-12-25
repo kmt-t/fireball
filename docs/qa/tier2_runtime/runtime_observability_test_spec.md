@@ -25,7 +25,7 @@
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-OBS-01 | 候補実行の分離 | 旧実行の関数を中断しリングと Profiler を併用 | 同じ関数番号の start を成功・失敗させ、バッチを復号 | 未登録の列に start の入退出、失敗時のみ trap がある。旧実行は失敗後に再開し、成功時は旧退出が新登録より先に現れる | [発行契約](docs/components/tier2_runtime/runtime_observability.md) |
+| GOTCHA-OBS-01 | 候補実行の分離 | 旧実行の関数を中断しリングと Profiler を併用 | 同じ関数番号の start を成功・失敗させ、バッチを復号 | 未登録の列に start の入退出、失敗時のみ trap がある。旧実行は失敗後に再開し、成功時は旧退出が新登録より先に現れる | 発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） |
 
 ## 3. テスト検証実績と網羅状況
 

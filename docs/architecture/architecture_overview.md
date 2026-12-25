@@ -4,7 +4,7 @@
 
 文書階層と配置規則は [`document_structure.md`](docs/architecture/document_structure.md) が定義する。コンポーネントの依存性解決方針は [`dependency_resolution.md`](docs/architecture/dependency_resolution.md) が定義する。キーワードの意味上の定義は正本文書の本文または表に置き、同じセクション内の `definition` コメント 宣言で定義元を識別する。参照側は `traceability` コメント コメントで紐付ける。
 
-部品を分割し、再び接続できる条件は[層ベースプログラミングの設計理論](docs/architecture/sheaf_design.md)で扱う。
+部品を分割し、再び接続できる条件は層ベースプログラミングの設計理論（[`sheaf_design.md`](docs/architecture/sheaf_design.md)）で扱う。
 
 ## 1. Tier 構成
 

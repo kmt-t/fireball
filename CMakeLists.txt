@@ -43,7 +43,7 @@ if(FIREBALL_BUILD_UVWASI)
     set_target_properties(uvwasi_a PROPERTIES OUTPUT_NAME "uvwasi_static")
     if(WIN32)
         # The upstream export annotation is ELF-oriented. Export the public
-        # C API from the Windows DLL so the Python ctypes adapter can load it.
+        # C API from the Windows DLL.
         set_target_properties(uvwasi PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     endif()
 endif()

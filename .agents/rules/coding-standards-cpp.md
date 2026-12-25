@@ -33,7 +33,7 @@ scope: GLOBAL
   - 実行時型情報（RTTI: `typeid`, `dynamic_cast`）を禁止する（`-fno-rtti`）。
 - **型安全性とポインタ規約**:
   - 生の `void*` によるメモリ操作、および内部 C++ 関数・構造体での `(T* ptr, size_t len)` や `(const uint8_t* cursor, const uint8_t* limit)` といった生ポインタ対によるバッファ引き回しを禁止する。内部 API は `std::span`・`std::string_view` を用い、切り出しやカーソル進行は `subspan` または明示的なバイトオフセットで行う。
-  - 例外として許容するのは次の 2 箇所のみとする: (1) `extern "C"` の C ABI 境界および C / Python `ctypes` 共有構造体（C++ 側の入口で `ptr == nullptr && len > 0` を検査した上で即座に `std::span` へ変換する）、(2) レジスタ渡しが必須となる `[[clang::musttail]]` の 4 引数 CPS ホットパス（`execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel`）。
+  - 例外として許容するのは次の 2 箇所のみとする: (1) `extern "C"` の C ABI 境界とその共有構造体（C++ 側の入口で `ptr == nullptr && len > 0` を検査した上で即座に `std::span` へ変換する）、(2) レジスタ渡しが必須となる `[[clang::musttail]]` の 4 引数 CPS ホットパス（`execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel`）。
   - ROM・バイトコード・アノテーション・スクラッチ領域のパース／デコードにおける境界チェックを `assert` のみに依存させてはならない（`-DNDEBUG` のリリースビルドで消失し範囲外アクセスを生むため）。読み取り幅・オフセット加算・アラインメント切り出しの前後で、`NDEBUG` に依存しない実行時条件分岐による境界検証を必ず行う。
   - ポインタ間接参照の多重化を避け、メモリ境界チェックを徹底する。
 - **公開名前空間**:

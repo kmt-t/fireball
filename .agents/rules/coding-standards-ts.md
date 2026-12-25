@@ -1,13 +1,13 @@
 ---
 name: coding-standards-ts
-description: "TypeScript コーディング標準（検証ツール・スクリプト・今後の実験コード共通: Node.js 24+ ネイティブ実行、strict 型安全性、any 禁止、境界検証）"
+description: "TypeScript コーディング標準（検証ツール・スクリプト・tssim 共通: Node.js 24+ ネイティブ実行、strict 型安全性、any 禁止、境界検証）"
 globs: ["tools/spec-integrator/**/*.ts", ".agents/skills/**/*.ts", "experiments/**/*.ts", "**/*.ts"]
 scope: GLOBAL
 ---
 
 # Fireball TypeScript コーディング標準
 
-本ドキュメントは、Fireball プロジェクトにおける検証ツール（`tools/spec-integrator`）、スキル補助スクリプト（`.agents/skills/**/scripts/*.ts`）、および今後の実験コードにおける TypeScript 実装規約を定義する。
+本ドキュメントは、Fireball プロジェクトにおける検証ツール（`tools/spec-integrator`）、スキル補助スクリプト（`.agents/skills/**/scripts/*.ts`）、および実験用参照実装（`experiments/tssim/`）における TypeScript 実装規約を定義する。
 
 ## 1. 実行環境と構成
 

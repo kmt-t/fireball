@@ -1,13 +1,13 @@
 ---
 name: coding-standards-python
-description: "Python コーディング標準（コンセプトコード、形式検証モデル、補助スクリプト、テストコード共通: typing.Any 禁止、明確な型注釈、変異検査、Ruff）"
-globs: ["docs/**/concepts/**/*.py", "experiments/model_checking/**/*.py", "**/*.py"]
+description: "Python コーディング標準（モデル検査・補助ツールとそのテスト共通: typing.Any 禁止、明確な型注釈、変異検査、Ruff）"
+globs: ["experiments/model_checking/**/*.py", "tools/**/*.py", ".agents/hooks/**/*.py"]
 scope: GLOBAL
 ---
 
 # Fireball Python コーディング標準
 
-本ドキュメントは、Fireball プロジェクトにおけるコンセプトコード（`docs/**/concepts/`）、形式検証モデル（`experiments/model_checking/`）、および残存・新規の Python スクリプトとテストコードの実装規約を定義する。
+本規約はモデル検査（`experiments/model_checking/`）、Python 製の補助ツール（フックを含む）とそれらのテストに適用する。
 
 ## 1. 型安全性
 
@@ -28,7 +28,7 @@ scope: GLOBAL
 
 ## 3. Gotchas と不変条件
 
-- コンセプトコード・形式モデル・テストのコメントや docstring に、対応する固有識別子（例: `GOTCHA-COOS-01`, `FORMAL-COOS-01`）と設計理由を明記し、仕様書（Markdown）・実装・テスト間で一致させる。
+- 形式モデルとそのテストのコメントや docstring に、対応する固有識別子（例: `GOTCHA-COOS-01`, `FORMAL-COOS-01`）と設計理由を明記し、仕様書（Markdown）・実装・テスト間で一致させる。
 - Python 固有の実装詳細や一時的回避策を、製品仕様や上位契約へ昇格させない。
 
 ## 4. 形式検証モデル（`pyModelChecking`）

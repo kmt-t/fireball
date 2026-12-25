@@ -43,7 +43,7 @@ scope: GLOBAL
 `typing.Any` や根拠のないキャストで静的検査を迂回しない。具体型と代数的データ型を使う。
 
 ### J. 抽象仕様への特定言語実装用語の混入 (Language-Specific Leakage in Specs)
-言語非依存の自然言語仕様を、C++ 内部型や Python 一時表現で定義しない。目的、主張、導出に必要な定理、不変条件を自然言語で記述し、厳密な型や遷移モデルは形式仕様へ置く。
+言語非依存の自然言語仕様を、C++ 内部型や tssim の内部表現で定義しない。目的、主張、導出に必要な定理、不変条件を自然言語で記述し、厳密な型や遷移モデルは形式仕様へ置く。
 
 ### K. 未証明・独自公理による逃避 (Sorry / Custom Axiom Escape in Lean 4)
 Lean 4 の形式仕様・証明に `sorry`、`admit`、新規 `axiom`、および非標準公理への依存を残さない。`#print axioms` で標準公理（`propext`・`Classical.choice`・`Quot.sound` 等）以外を含まないことを確認する。

@@ -63,7 +63,7 @@ identifiers:
     BENCHMARK: '^BENCHMARK-(?P<comp>[A-Z][A-Z0-9]*)-(?P<serial>[0-9]{2})$'
     FORMAL: '^FORMAL-(?P<comp>[A-Z][A-Z0-9]*)-(?P<serial>[0-9]{2})$'
     ADR: '^ADR-(?P<name>[A-Z][A-Z0-9]*)-(?P<serial>[0-9]{2})$'
-  candidate_pattern: '(?i:\b(?:TEST(?!-PAIR)(?!-PYSIM-INTP-FC-)|GOTCHA|BENCHMARK|FORMAL|ADR)(?:-[A-Z0-9]+){2,}\b)'
+  candidate_pattern: '(?i:\b(?:TEST(?!-PAIR)|GOTCHA|BENCHMARK|FORMAL|ADR)(?:-[A-Z0-9]+){2,}\b)'
   range_notation: ".."
   scan_globs:
     - "docs/**/*.md"

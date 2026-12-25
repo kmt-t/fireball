@@ -17,7 +17,7 @@ Usage:
   ./tools/format-src.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Source group to format: cpp, python, concepts, formal, pysim, all (default: all).
+  -g, --group <name> Source group to format: cpp, python, concepts, formal, all (default: all).
   -h, --help          Show this help message.
 EOF
     exit 0

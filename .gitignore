@@ -53,7 +53,6 @@ doc_graph.json
 
 # Logs and generated state
 *.log
-!/experiments/pysim/benchmarks/results/latest/*.log
 /outputs/
 reports/
 temp/

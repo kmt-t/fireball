@@ -97,7 +97,7 @@
 
 ## 3. 判定方法
 
-1. collect_arch_context.py --json で Tier 別ファイル、図のノード、リンク先を収集する。
+1. `node .agents/skills/architecture-review/scripts/collect_arch_context.ts --json` で Tier 別ファイル、図のノード、リンク先を収集する。
 2. すべての評価軸を個別に確認し、問題のファイルと行を記録する。
 3. 同じ原因から生じた指摘は一つの設計問題としてまとめる。
 4. 総合判定は §2 の基準に従い、根拠と未確認範囲を明記する。
@@ -111,6 +111,6 @@
 - Interpreter の命令実装やスタック構造。
 - ABI のバイト配置、物理レジスタ、メモリレイアウト。
 - IPC、vMMIO、WASI、形式検証モデルの個別不変条件。
-- C++、Python、概念コード、テストコードの実装品質。
+- C++、TypeScript、Python、概念コード、テストコードの実装品質。
 
 これらは各コンポーネントの仕様・検証レビューで扱い、architecture_overview.md には詳細を戻さない。

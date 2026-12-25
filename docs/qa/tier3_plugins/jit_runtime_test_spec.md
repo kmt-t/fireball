@@ -32,7 +32,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITR-10 | 検出と通常コンパイルの遅延、および満杯時の即時drain | カードがHOTになる | 通常時とキュー満杯時を分けて実行 | 通常時はyield/idleまでコンパイルせず、キュー満杯時だけその場でLIFO drainしてキューを空ける。キュー容量を超えて保持しない | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)「コンパイル時期と待ち列処理」、`{JIT_ReverseCompilationOrder}` |
+| TEST-JITR-10 | 既定の即時コンパイル、および遅延構成・満杯時のdrain | カードがHOTになる | 既定（即時）構成と任意の遅延（idle）構成・キュー満杯時を実行 | 既定はHOT到達時に即時コンパイルし、履歴記録のオーバーヘッドを避ける。明示的に遅延構成を選んだ場合のみyield/idleまで遅延し、キュー満杯時はその場でLIFO drainしてキューを空ける。キュー容量を超えて保持しない | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)「コンパイル時期と待ち列処理」、`{JIT_ReverseCompilationOrder}` |
 | TEST-JITR-12 | LIFO順でのバッチコンパイル | 直線後続がA→B→Cとなる適格なブロックをA、B、Cの順にキューへ投入済み | `idle_hook`を実行する | C、B、Aの順にコンパイルされる。Aのinstall時にはBが常駐済みで、共通chain dispatcherを経由する後続chainが成立する | {JIT_ReverseCompilationOrder} |
 | TEST-JITR-13 | 常駐トレース再確認とカード状態の整合 | コンパイル要求PCがキューに重複登録済み、またはキャッシュ常駐済み | idle_hookを実行 | 常駐済みなら再コンパイルせず`COMPILED`へ同期する。全キャッシュmissはコンパイル要求として扱い、eviction後のPCを`COMPILED`のまま放置しない | `GOTCHA-JITR-01`, `jit_runtime.md`「オンデマンドコンパイルキュー」 |
 | TEST-JITR-14 | コンパイル失敗時の恒久的候補除外 | C++コンパイラが失敗を返す | idle_hookを実行 | Trackable Maskの対象ビットだけを解除し、カードを`COMPILED`へ設定しない。同一モジュール内で再履歴・再キュー・再コンパイルを行わない | `{TrackableBlockMask}` |

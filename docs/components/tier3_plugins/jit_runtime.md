@@ -54,10 +54,10 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **カード更新表とエイジングカーソル**: `UNEXECUTED` から `EXECUTED` への遷移時に該当カードの dirty bit を立てる 1 bit 表（`fireball::bit_view<1>`）と、巡回位置を保持するカーソル。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。ARMv8-M の物理配置と先頭領域サイズは TBD とする。
-- **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。idle hook および満杯時にキューが空になるまで処理し、後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
+- **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。既定構成では HOT 到達時に即時コンパイルしてキューを空にし、遅延コンパイル（`idle`）構成を選択した場合のみ idle hook および満杯時に処理する。後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
 - **被チェイン逆引きテーブル**: 後続 PC のハッシュ（`FB_CONF_JIT_INBOUND_BUCKET_COUNT` バケット）から連結元を辿り、退役時にリンクを局所解除する。
 - **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
-- **実行履歴バッファ（`{HotspotHistory}`, `{HistoryBuffer}`）**: <!-- definition: {HotspotHistory} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。Interpreter 実行境界で分析し、JIT trace/chain 実行中は記録しない（Tier 2 `{RuntimeEventSink}` や Tier 3 `GuestProfiler` とは別機構）。
+- **実行履歴バッファ（`{HotspotHistory}`, `{HistoryBuffer}`）**: <!-- definition: {HotspotHistory} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。既定の即時コンパイル構成では記録オーバーヘッドを避けるため使用せず、遅延コンパイル（`idle`）構成を選んだ場合のみ Interpreter 実行境界で記録・分析する（JIT trace/chain 実行中は記録しない。Tier 2 `{RuntimeEventSink}` や Tier 3 `GuestProfiler` とは別機構）。
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -255,7 +255,8 @@ flowchart TD
 
 ### 8.1 コンパイル時期と待ち列処理
 
-- 全タスク idle 時およびキュー満杯時の協調境界で待ち列を処理し、未処理候補を持ち越さない。
+- 既定は HOT 到達時の**即時コンパイル**とする（履歴リング記録の常時オーバーヘッドを避けるため）。
+- 明示的に遅延コンパイル（`idle`）構成を選んだ場合のみ履歴を記録し、全タスク idle 時およびキュー満杯時の協調境界で待ち列を処理して未処理候補を持ち越さない。
 
 ### 8.2 コンパイル採否とキャッシュ代謝
 

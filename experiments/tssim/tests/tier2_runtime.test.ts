@@ -236,8 +236,10 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
   assert.equal(sys.vsoc.recover(), false);
   assert.equal(sys.vsoc.callExport("boom").kind, "trap");
   assert.equal(sys.vsoc.executionState, "trapped");
+  sys.coos.enterRecovery();
   assert.equal(sys.vsoc.recover(), true);
   assert.equal(sys.vsoc.executionState, "stopped");
+  assert.equal(sys.coos.state, "operational");
   const mod = sys.vsoc.currentExecContext!.mod;
   sys.destroy();
   assert.equal(sys.coos.state, "shutdown");

@@ -934,9 +934,6 @@ export function loadWasmModule(
           break;
         case 1: {
           const count = sec.readU32();
-          if (limits?.maxElements !== undefined && count > limits.maxElements) {
-            throw new WasmDecodeError(`Element count ${count} exceeds maxElements (${limits.maxElements})`);
-          }
           for (let i = 0; i < count; i += 1) {
             if (sec.readU8() !== 0x60) throw new WasmDecodeError("Unsupported type form");
             const pCount = sec.readU32();
@@ -951,9 +948,6 @@ export function loadWasmModule(
         }
         case 2: {
           const count = sec.readU32();
-          if (limits?.maxElements !== undefined && count > limits.maxElements) {
-            throw new WasmDecodeError(`Element count ${count} exceeds maxElements (${limits.maxElements})`);
-          }
           for (let i = 0; i < count; i += 1) {
             const modSpan = readRomNameSpan(sec);
             const fldSpan = readRomNameSpan(sec);
@@ -1062,9 +1056,6 @@ export function loadWasmModule(
         }
         case 6: {
           const count = sec.readU32();
-          if (limits?.maxElements !== undefined && count > limits.maxElements) {
-            throw new WasmDecodeError(`Element count ${count} exceeds maxElements (${limits.maxElements})`);
-          }
           for (let i = 0; i < count; i += 1) {
             const valType = readValType(sec);
             const mutByte = sec.readU8();
@@ -1077,9 +1068,6 @@ export function loadWasmModule(
         }
         case 7: {
           const count = sec.readU32();
-          if (limits?.maxElements !== undefined && count > limits.maxElements) {
-            throw new WasmDecodeError(`Element count ${count} exceeds maxElements (${limits.maxElements})`);
-          }
           for (let i = 0; i < count; i += 1) {
             const nameSpan = readRomNameSpan(sec);
             const kb = sec.readU8();

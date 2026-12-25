@@ -69,7 +69,7 @@ graph LR
 | :--- | :--- | :--- | :--- |
 | `{IPCRouter}` | システムサービスおよびデバイスへのアクセスをIPCルータ経由で仲介する。 | 高 | テスト <!-- definition: {IPCRouter} --> |
 | `{IPC_HandleBased}` | 名前解決後の通信はハンドルを用いて直接行い、毎回の名前解決を不要とする。 | 高 | テスト <!-- definition: {IPC_HandleBased} --> |
-| `{URIAbstraction}` | コンポーネント間の依存関係を「スキーマ://ドメイン/サービス/ID」形式のURIで疎結合に識別する。 | 高 | レビュー <!-- definition: {URIAbstraction} --> |
+| `{URIAbstraction}` | コンポーネント間の依存関係をURI文字列で疎結合に識別する（命名規約は「スキーマ://ドメイン/サービス/ID」を推奨し、解決は完全一致比較とする）。 | 高 | レビュー <!-- definition: {URIAbstraction} --> |
 | `{RoleBasedAccessControl}` | URIとロールに基づく静的なアクセス制御を実施する。 | 高 | テスト <!-- definition: {RoleBasedAccessControl} --> |
 | `{OwnershipTransfer}` | メッセージパッシング時にデータの所有権を論理的に移動し、二重所有と不要なコピーを防ぐ。 | 高 | テスト <!-- definition: {OwnershipTransfer} --> |
 | `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |

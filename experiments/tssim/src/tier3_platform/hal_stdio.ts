@@ -263,26 +263,41 @@ export class StdioHalResolver implements HalResolver {
     return this.dispatchStreamIo(cmd, devHandle, slice, buf.subarray(relOffset, relOffset + len));
   }
 
+  private readIpcKv(msg: import("../tier1_interface/ipc.ts").IpcMessage, key: number, fallback: number): number {
+    return msg.entries.find(key + 0x100_0000) ?? msg.entries.find(key) ?? fallback;
+  }
+
+  private handlePollWaitIpc(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, pollHandle: number): void {
+    const slot = this.resolvePollableSlot(pollHandle);
+    if (slot === null) { ipc.replyMessage(msg, 28); return; }
+    const deadline = this.pollables[slot]!;
+    if (process.hrtime.bigint() >= deadline) { this.replyHalValue(ipc, msg, 1n); return; }
+    this.pendingPollWaits.push({ ipc, msg, pollHandle, deadline });
+    this.coosKernel?.waitUntil(deadline);
+  }
+
+  private resolveNonPollIpc(cmd: number, devHandle: number, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
+    if (cmd === HAL_CMD_CLOCK_SUBSCRIBE) {
+      return this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)));
+    }
+    if (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ) {
+      return this.executeStreamIpc(cmd, devHandle, arg0, arg1, arg2);
+    }
+    const target = cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? devHandle : arg0;
+    return this.dispatchCommand(cmd, target);
+  }
+
   private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, defaultHandle: number): void {
     const devHandle = (msg.channel !== undefined ? this.channelHandles[msg.channel] : undefined) ?? defaultHandle;
-    const cmd = msg.entries.find(HAL_KV_CMD + 0x100_0000) ?? msg.entries.find(HAL_KV_CMD) ?? -1;
-    const arg0 = msg.entries.find(HAL_KV_ARG0 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG0) ?? devHandle;
-    const arg1 = msg.entries.find(HAL_KV_ARG1 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG1) ?? 0;
-    const arg2 = msg.entries.find(HAL_KV_ARG2 + 0x100_0000) ?? msg.entries.find(HAL_KV_ARG2) ?? 0;
+    const cmd = this.readIpcKv(msg, HAL_KV_CMD, -1);
+    const arg0 = this.readIpcKv(msg, HAL_KV_ARG0, devHandle);
+    const arg1 = this.readIpcKv(msg, HAL_KV_ARG1, 0);
+    const arg2 = this.readIpcKv(msg, HAL_KV_ARG2, 0);
     if (cmd === HAL_CMD_POLL_WAIT) {
-      const slot = this.resolvePollableSlot(arg0);
-      if (slot === null) { ipc.replyMessage(msg, 28); return; }
-      const deadline = this.pollables[slot]!;
-      if (process.hrtime.bigint() >= deadline) { this.replyHalValue(ipc, msg, 1n); return; }
-      this.pendingPollWaits.push({ ipc, msg, pollHandle: arg0, deadline });
-      this.coosKernel?.waitUntil(deadline);
+      this.handlePollWaitIpc(ipc, msg, arg0);
       return;
     }
-    const res = cmd === HAL_CMD_CLOCK_SUBSCRIBE
-      ? this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)))
-      : (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ)
-        ? this.executeStreamIpc(cmd, devHandle, arg0, arg1, arg2)
-        : this.dispatchCommand(cmd, cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? devHandle : arg0);
+    const res = this.resolveNonPollIpc(cmd, devHandle, arg0, arg1, arg2);
     if (res.ok) this.replyHalValue(ipc, msg, res.value);
     else ipc.replyMessage(msg, 28);
   }

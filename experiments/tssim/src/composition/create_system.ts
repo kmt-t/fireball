@@ -340,6 +340,9 @@ function wireVsoc(
   sink: FullPrintkSink,
 ): void {
   vsoc.onMemoryChanged = (space) => hal.bindDynamicSpace(space);
+  vsoc.onRecovered = () => {
+    if (coos.state === "recovery") coos.completeRecovery();
+  };
   coos.onUnclaimedInterrupt = (ev) => { vsoc.dispatchInterruptEvent(ev); };
   vsoc.setVdmaHandler({
     transfer: (dst, src, len) => {

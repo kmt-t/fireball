@@ -190,11 +190,15 @@ export class Logger implements LoggerPort {
     this.sink.writeBytes(this.recordViews[2]!);
   }
 
+  private isValidEvent(level: number, id: number): boolean {
+    if (!Number.isInteger(level) || level < LOG_LEVEL_DEBUG || level > LOG_LEVEL_FATAL) return false;
+    if (!Number.isInteger(id) || id < 0 || id > 0xffffff) return false;
+    const n = this.dictionary.find(id);
+    return n !== undefined && Number.isInteger(n) && n >= 0 && n <= this.maxArgs;
+  }
+
   logEvent(level: number, id: number, a = 0, b = 0, c = 0, d = 0): LogResult {
-    const validLevel = Number.isInteger(level) && level >= LOG_LEVEL_DEBUG && level <= LOG_LEVEL_FATAL;
-    const validId = Number.isInteger(id) && id >= 0 && id <= 0xffffff;
-    const n = validId ? this.dictionary.find(id) : undefined;
-    if (!validLevel || n === undefined || !Number.isInteger(n) || n < 0 || n > this.maxArgs) {
+    if (!this.isValidEvent(level, id)) {
       this.emitInvalidLog(id, level);
       return "filtered";
     }

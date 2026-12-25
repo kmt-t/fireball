@@ -328,6 +328,38 @@ function handleIpcSend(
   return { kind: "yield", value: ERRNO_SUCCESS };
 }
 
+function queueOrMapRecvMiss(
+  error: IpcStatus,
+  slot: PendingIpcRecv,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+): HostCallResult {
+  const canQueue = error === "err_not_found" && deps.pendingRecv && callerTaskId !== undefined &&
+    callerTaskId >= 0 && callerTaskId < deps.pendingRecv.length;
+  if (!canQueue) return { kind: "ok", value: mapIpcErrno(error) };
+  deps.pendingRecv![callerTaskId!] = slot;
+  deps.onYield?.();
+  return { kind: "yield", value: ERRNO_SUCCESS };
+}
+
+function writeReceivedPayload(
+  msg: IpcMessage,
+  slot: PendingIpcRecv,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  lastReceived: (IpcMessage | undefined)[],
+): HostCallResult {
+  const payload = decodeKvToBytes(msg, slot.bufLen);
+  if (!payload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  if (!memory.writeSlice(slot.bufOff, payload).ok || !memory.storeU32(slot.lenOutPtr, payload.byteLength, callerTaskId).ok) {
+    return { kind: "ok", value: ERRNO_FAULT };
+  }
+  if (callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < lastReceived.length) {
+    lastReceived[callerTaskId] = msg;
+  }
+  return { kind: "ok", value: ERRNO_SUCCESS };
+}
+
 function handleIpcRecv(
   bufOff: number,
   bufLen: number,
@@ -341,25 +373,10 @@ function handleIpcRecv(
   if (!memory.readSlice(bufOff, bufLen).ok || !memory.readSlice(lenOutPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
   if (rangesOverlap(bufOff, bufLen, lenOutPtr, 4)) return { kind: "ok", value: ERRNO_INVAL };
   if (bufLen < maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  const slot: PendingIpcRecv = { bufOff, bufLen, lenOutPtr };
   const got = deps.ipc.receiveMessage();
-  if (!got.ok) {
-    if (got.error === "err_not_found" && deps.pendingRecv && callerTaskId !== undefined &&
-        callerTaskId >= 0 && callerTaskId < deps.pendingRecv.length) {
-      deps.pendingRecv[callerTaskId] = { bufOff, bufLen, lenOutPtr };
-      deps.onYield?.();
-      return { kind: "yield", value: ERRNO_SUCCESS };
-    }
-    return { kind: "ok", value: mapIpcErrno(got.error) };
-  }
-  const payload = decodeKvToBytes(got.value, bufLen);
-  if (!payload) return { kind: "ok", value: ERRNO_MSGSIZE };
-  if (!memory.writeSlice(bufOff, payload).ok || !memory.storeU32(lenOutPtr, payload.byteLength, callerTaskId).ok) {
-    return { kind: "ok", value: ERRNO_FAULT };
-  }
-  if (callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < lastReceived.length) {
-    lastReceived[callerTaskId] = got.value;
-  }
-  return { kind: "ok", value: ERRNO_SUCCESS };
+  if (!got.ok) return queueOrMapRecvMiss(got.error, slot, callerTaskId, deps);
+  return writeReceivedPayload(got.value, slot, memory, callerTaskId, lastReceived);
 }
 
 function handleIpcReply(

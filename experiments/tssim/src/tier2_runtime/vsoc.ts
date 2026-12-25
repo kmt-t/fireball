@@ -129,6 +129,7 @@ export class VsocRuntime {
 
   private vdmaHandler?: VdmaHandler;
   onMemoryChanged?: (space: VmmioSpace | null) => void;
+  onRecovered?: () => void;
 
   setVdmaHandler(handler: VdmaHandler | null): void {
     this.vdmaHandler = handler ?? undefined;
@@ -557,6 +558,7 @@ export class VsocRuntime {
     this.clearExecContextState(this.execContext, false);
     this.lastExecOutcome = null;
     this.state = "stopped";
+    this.onRecovered?.();
     return true;
   }
 

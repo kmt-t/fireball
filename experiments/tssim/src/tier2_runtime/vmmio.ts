@@ -469,6 +469,26 @@ export class VmmioSpace {
     return ok(uaddr);
   }
 
+  private checkPteAccess(
+    pte: PteEntry,
+    uaddr: number,
+    width: number,
+    isWrite: boolean,
+    callerTaskId?: TaskId,
+  ): Result<PteEntry, MemoryTrap> {
+    // Unconditional permission check (runs on BOTH TLB hit and TLB miss).
+    if ((pte.perms & PTE_VALID) === 0) return err("access_violation");
+    if (isWrite && (pte.perms & PTE_WRITE) === 0) return err("access_violation");
+    if (!isWrite && (pte.perms & PTE_READ) === 0) return err("access_violation");
+    if (pte.kind === "mmio") {
+      return uaddr < pte.base || uaddr + width > pte.base + pte.size ? err("oob_access") : ok(pte);
+    }
+    if (pte.kind === "passthrough") {
+      return uaddr < pte.guestBase || uaddr + width > pte.guestBase + pte.size ? err("oob_access") : ok(pte);
+    }
+    return this.checkSharedAccess(pte, uaddr, width, callerTaskId);
+  }
+
   private resolveCheckedVmmio(
     addr: number,
     width: number,
@@ -484,19 +504,7 @@ export class VmmioSpace {
     if (vpn !== endVpn) return err("oob_access");
     const pte = this.lookupPte(vpn);
     if (!pte) return err("unregistered_page");
-    // Unconditional permission check (runs on BOTH TLB hit and TLB miss).
-    if ((pte.perms & PTE_VALID) === 0) return err("access_violation");
-    if (isWrite && (pte.perms & PTE_WRITE) === 0) return err("access_violation");
-    if (!isWrite && (pte.perms & PTE_READ) === 0) return err("access_violation");
-    if (pte.kind === "mmio") {
-      if (uaddr < pte.base || uaddr + width > pte.base + pte.size) return err("oob_access");
-      return ok(pte);
-    }
-    if (pte.kind === "passthrough") {
-      if (uaddr < pte.guestBase || uaddr + width > pte.guestBase + pte.size) return err("oob_access");
-      return ok(pte);
-    }
-    return this.checkSharedAccess(pte, uaddr, width, callerTaskId);
+    return this.checkPteAccess(pte, uaddr, width, isWrite, callerTaskId);
   }
 
   private checkSharedAccess(pte: Extract<PteEntry, { kind: "shm" }>, uaddr: number, width: number, callerTaskId?: TaskId): Result<PteEntry, MemoryTrap> {

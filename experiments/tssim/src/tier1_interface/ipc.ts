@@ -413,12 +413,7 @@ export class IpcRouter {
     return ok(msg);
   }
 
-  receiveMessage(channel?: ChannelId): Result<IpcMessage, IpcStatus> {
-    const caller = this.taskPort.getCurrentTask();
-    if (!caller) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
-      return err("err_permission_denied");
-    }
+  private collectReceivableChannels(caller: { readonly role: SecurityRole; readonly serviceUri?: string }, channel?: ChannelId): ChannelId[] {
     const channels: ChannelId[] = [];
     for (let id = 0; id < this.edges.length; id++) {
       if (channel !== undefined && channel !== id) continue;
@@ -428,6 +423,16 @@ export class IpcRouter {
       if (caller.serviceUri === undefined && channel === undefined && edge.route.dedicated) continue;
       if (this.rbac(edge.sender, caller.role)) channels.push(id);
     }
+    return channels;
+  }
+
+  receiveMessage(channel?: ChannelId): Result<IpcMessage, IpcStatus> {
+    const caller = this.taskPort.getCurrentTask();
+    if (!caller) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
+      return err("err_permission_denied");
+    }
+    const channels = this.collectReceivableChannels(caller, channel);
     if (!channels.length) {
       const targetRole = channel === undefined ? undefined : this.edges[channel]?.route.serviceRole;
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(targetRole));

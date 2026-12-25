@@ -420,6 +420,23 @@ test("Loader enforces maxTables, maxMemories, maxElements, and maxDataSegments l
   const zeroMemSys = createSystem({ config: { maxMemories: 0 } });
   const withMem = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] });
   assert.equal(zeroMemSys.vsoc.load(withMem).ok, false);
+
+  // #25: maxElements applies ONLY to element segments, never to exports/types/imports/globals
+  const expEntries: number[] = [65];
+  for (let i = 0; i < 65; i += 1) {
+    const name = `e${i}`;
+    expEntries.push(name.length, ...Buffer.from(name), 0, 0);
+  }
+  const manyExports = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type 0: () -> ()
+    0x03, 0x02, 0x01, 0x00, // func 0: type 0
+    0x07, ...(() => { const n = expEntries.length; return n < 128 ? [n] : [(n & 0x7f) | 0x80, n >>> 7]; })(), ...expEntries,
+    0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b, // code 0: end
+  ]);
+  const bigExpSys = createSystem({ config: { profileName: "test-host", maxElements: 64, runtimeArenaBytes: 8192 } });
+  assert.equal(bigExpSys.vsoc.load(manyExports).ok, true);
+  bigExpSys.destroy();
   sys.destroy();
   zeroMemSys.destroy();
 });

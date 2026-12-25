@@ -11,9 +11,10 @@ import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 
 test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxKvPairsPerMessage: 2 };
-  const coos = new CoosKernel(cfg, new BufferedPrintkSink());
+  const printk = new BufferedPrintkSink(true);
+  const coos = new CoosKernel(cfg, printk);
   const mem = new RuntimeMemory(cfg);
-  const ipc = new IpcRouter(cfg, coos, mem);
+  const ipc = new IpcRouter(cfg, coos, mem, undefined, printk);
 
   const client = coos.registerTask("client", "runtime", () => "yield");
   const server = coos.registerTask("server", "hal_uart", () => "yield");
@@ -22,6 +23,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
 
   assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   assert.equal(coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/uart/0")).ok, true);
+  assert.deepEqual(
+    coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/missing/0")),
+    { ok: false, error: "err_not_found" },
+  );
   assert.deepEqual(
     coos.runAsTask(unauth.value, () => ipc.lookupService("fireball://hal/uart/0")),
     { ok: false, error: "err_permission_denied" },
@@ -45,6 +50,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry, { ...entry, keyId: 2 }])),
     { ok: false, error: "err_invalid_ownership" });
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
+  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: unknown uri routing failed")));
+  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: rbac denied")));
+  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: message too large (kv_count=3, max=2)")));
+  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: invalid ownership state (current_state=1, op=1)")));
 
   // Valid send revokes sender ownership -> receive grants server ownership -> reply returns it
   const sent = coos.runAsTask(client.value, () =>

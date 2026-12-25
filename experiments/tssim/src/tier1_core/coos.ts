@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import type { SystemConfig } from "./config.ts";
 import { RingBuffer } from "./containers.ts";
-import type { PrintkSink } from "./printk.ts";
+import {
+  PRINTK_COOS_DUPLICATE_TASK,
+  PRINTK_COOS_HANDOFF_LIMIT,
+  PRINTK_COOS_IRQ_DROP,
+  PRINTK_COOS_LONG_SLICE,
+  PRINTK_COOS_TASK_CAPACITY,
+  PRINTK_LEVEL_ERROR,
+  PRINTK_LEVEL_WARN,
+  type PrintkEventSink,
+} from "./printk.ts";
 import {
   err,
   ok,
@@ -89,7 +98,7 @@ interface ChannelSlot {
  */
 export class CoosKernel implements CurrentTaskPort {
   private readonly config: SystemConfig;
-  private readonly printk: PrintkSink;
+  private readonly printk: PrintkEventSink;
   private readonly tasks: (Tcb | undefined)[];
   private taskCount = 0;
   private readonly freeIds: number[];
@@ -111,7 +120,7 @@ export class CoosKernel implements CurrentTaskPort {
 
   constructor(
     config: SystemConfig,
-    printk: PrintkSink,
+    printk: PrintkEventSink,
     sliceClock: () => bigint = () => process.hrtime.bigint(),
     monotonicClock: () => bigint = sliceClock,
   ) {
@@ -198,15 +207,18 @@ export class CoosKernel implements CurrentTaskPort {
     serviceUri?: string,
   ): Result<TaskId, SchedulerError> {
     if (this.systemState === "shutdown") {
+      this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
       return err("task_capacity_exceeded");
     }
     if (this.taskCount >= this.config.maxTasks) {
+      this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
       return err("task_capacity_exceeded");
     }
     let id: TaskId;
     if (explicitId !== undefined) {
       assert.ok(explicitId >= 1 && explicitId <= this.config.maxTasks, `Invalid task id: ${explicitId}`);
       if (this.tasks[explicitId] !== undefined) {
+        this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_DUPLICATE_TASK, explicitId);
         return err("duplicate_task");
       }
       id = explicitId;
@@ -220,6 +232,7 @@ export class CoosKernel implements CurrentTaskPort {
         }
       }
       if (next === undefined) {
+        this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
         return err("task_capacity_exceeded");
       }
       id = next;
@@ -419,6 +432,7 @@ export class CoosKernel implements CurrentTaskPort {
       // GOTCHA-COOS: bound consecutive CSP handoffs so READY peers are not starved.
       this.consecutiveHandoffs += 1;
       if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
+        this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_HANDOFF_LIMIT, receiver.id, this.consecutiveHandoffs);
         this.consecutiveHandoffs = 0;
         this.directSwitchTarget = null;
         return "yield_to_scheduler";
@@ -514,6 +528,7 @@ export class CoosKernel implements CurrentTaskPort {
     if (this.observeHandoff(receiver)) return { action: "yield_to_scheduler", payload: delivered };
     this.consecutiveHandoffs += 1;
     if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
+      this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_HANDOFF_LIMIT, receiver.id, this.consecutiveHandoffs);
       this.consecutiveHandoffs = 0;
       return { action: "yield_to_scheduler", payload: delivered };
     }
@@ -658,12 +673,7 @@ export class CoosKernel implements CurrentTaskPort {
     }
     if (!okPush) {
       this.interruptDropCount += 1;
-      this.printk.write({
-        level: "warn",
-        tag: "coos",
-        message: `COOS: irq queue overflow dropped (dropped_total=${this.interruptDropCount})`,
-        value: event.vectorId,
-      });
+      this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_IRQ_DROP, event.vectorId, this.interruptDropCount);
     }
     return okPush;
   }
@@ -715,12 +725,13 @@ export class CoosKernel implements CurrentTaskPort {
       this.currentTaskId = null;
       const elapsed = this.sliceClock() - start;
       if (elapsed > BigInt(this.config.taskSliceLogThresholdNs)) {
-        this.printk.write({
-          level: "warn",
-          tag: "coos",
-          message: `COOS: long task slice (duration_ns=${elapsed})`,
-          value: tcb.id,
-        });
+        this.printk.writeEvent(
+          PRINTK_LEVEL_WARN,
+          PRINTK_COOS_LONG_SLICE,
+          tcb.id,
+          Number((elapsed >> 32n) & 0xffffffffn),
+          Number(elapsed & 0xffffffffn),
+        );
       }
     }
   }

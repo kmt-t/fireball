@@ -154,8 +154,11 @@ test("manual COOS to vSoC handoff at yield preserves queue order and WASI output
   for (const event of events) assert.ok(coos.notifyInterrupt({ ...event }));
   const rejected = { vectorId: VIRQ_DEVICE_BASE + 3, sourceId: 3, causeCode: 3, payload0: 4, payload1: 5 };
   assert.equal(coos.notifyInterrupt(rejected), false);
-  assert.equal(printk.records.length, 1);
-  assert.equal(printk.records[0]?.value, rejected.vectorId);
+  assert.equal(printk.byteRecords.length, 1);
+  assert.equal(
+    printk.decodedLines[0],
+    `[WARN] COOS: irq queue overflow dropped (vector=${rejected.vectorId}, dropped_total=1)\n`,
+  );
   assert.deepEqual(vsoc.drainVirq(), []);
   assert.equal(vsoc.callExport("run", [0]).kind, "yield");
   assert.equal(hal.getStdoutText(), "A");

@@ -1,18 +1,30 @@
 import fs from "node:fs";
-import type { PrintkByteSink, PrintkRawByteSink, PrintkRecord, PrintkSink } from "../tier1_core/printk.ts";
+import type { PrintkByteSink, PrintkEventSink, PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { decodeLogRecord, LOG_ARITY } from "../tier2_runtime/logging.ts";
 
 const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const UTF8_DECODER = new TextDecoder("utf-8");
 
+function encodePrintkEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): Uint8Array {
+  const arity = LOG_ARITY.find(eventId);
+  const args = [a0, a1, a2, a3];
+  const len = arity !== undefined ? 4 + arity * 4 : 4;
+  const buf = new Uint8Array(len);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, ((eventId & 0xffffff) << 8) | (level & 0xff), true);
+  if (arity !== undefined) {
+    for (let i = 0; i < arity; i += 1) dv.setUint32(4 + i * 4, args[i]! >>> 0, true);
+  }
+  return buf;
+}
+
 /**
- * Tier 3 Platform in-memory PrintkSink (captures records, raw stderr, Base64, and decoded text).
+ * Tier 3 Platform in-memory PrintkSink (captures dictionary records, raw stderr, Base64, and decoded text).
  */
-export class BufferedPrintkSink implements PrintkSink, PrintkByteSink, PrintkRawByteSink {
+export class BufferedPrintkSink implements PrintkEventSink, PrintkByteSink, PrintkRawByteSink {
   readonly byteRecords: Uint8Array[] = [];
   readonly rawChunks: Uint8Array[] = [];
   readonly decodedLines: string[] = [];
-  readonly records: PrintkRecord[] = [];
   private readonly decodeOnWrite: boolean;
 
   constructor(decodeOnWrite = false) {
@@ -31,19 +43,10 @@ export class BufferedPrintkSink implements PrintkSink, PrintkByteSink, PrintkRaw
   }
 
   writeEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): number {
-    const arity = LOG_ARITY.find(eventId);
-    const args = [a0, a1, a2, a3];
-    const len = arity !== undefined ? 4 + arity * 4 : 4;
-    const buf = new Uint8Array(len);
-    const dv = new DataView(buf.buffer);
-    dv.setUint32(0, ((eventId & 0xffffff) << 8) | (level & 0xff), true);
-    if (arity !== undefined) {
-      for (let i = 0; i < arity; i += 1) dv.setUint32(4 + i * 4, args[i]! >>> 0, true);
-    }
-    const line = decodeLogRecord(buf);
+    const buf = encodePrintkEvent(level, eventId, a0, a1, a2, a3);
     this.byteRecords.push(buf);
-    this.decodedLines.push(line);
-    return len;
+    this.decodedLines.push(decodeLogRecord(buf));
+    return buf.byteLength;
   }
 
   writeBase64(data: Uint8Array): number {
@@ -79,12 +82,7 @@ export class BufferedPrintkSink implements PrintkSink, PrintkByteSink, PrintkRaw
     return UTF8_DECODER.decode(merged);
   }
 
-  write(record: PrintkRecord): void {
-    this.records.push(record);
-  }
-
   clear(): void {
-    this.records.length = 0;
     this.byteRecords.length = 0;
     this.rawChunks.length = 0;
     this.decodedLines.length = 0;
@@ -94,7 +92,7 @@ export class BufferedPrintkSink implements PrintkSink, PrintkByteSink, PrintkRaw
 /**
  * B-15: Injectable file-backed PrintkSink (`platform_driver.md`).
  */
-export class FilePrintkSink implements PrintkSink, PrintkByteSink, PrintkRawByteSink {
+export class FilePrintkSink implements PrintkEventSink, PrintkByteSink, PrintkRawByteSink {
   private readonly filePath: string;
 
   constructor(filePath: string) {
@@ -111,7 +109,9 @@ export class FilePrintkSink implements PrintkSink, PrintkByteSink, PrintkRawByte
     return bytes.byteLength;
   }
 
-  write(record: PrintkRecord): void {
-    fs.appendFileSync(this.filePath, `[${record.level.toUpperCase()}] ${record.tag}: ${record.message}\n`, "utf8");
+  writeEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): number {
+    const buf = encodePrintkEvent(level, eventId, a0, a1, a2, a3);
+    fs.appendFileSync(this.filePath, decodeLogRecord(buf), "utf8");
+    return buf.byteLength;
   }
 }

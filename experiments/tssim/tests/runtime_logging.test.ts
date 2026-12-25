@@ -136,10 +136,10 @@ test("validatePrintfFormat, Tier 1 dictionary decoding, writeEvent, and writeBas
   const file = path.join(dir, "printk.log");
   try {
     const fsink = new FilePrintkSink(file);
-    fsink.write({ level: "warn", tag: "t", message: "hello" });
+    assert.equal(fsink.writeEvent(LOG_LEVEL_WARN, 0x0104, 7, 3), 12);
     fsink.writeBytes(Uint8Array.of(LOG_LEVEL_ERROR, 0x09, 0x03, 0x00, 4, 0, 0, 0));
     const text = fs.readFileSync(file, "utf8");
-    assert.match(text, /\[WARN\] t: hello/);
+    assert.match(text, /\[WARN\] COOS: irq queue overflow dropped \(vector=7, dropped_total=3\)/);
     assert.match(text, /TRAP: unreachable instruction executed/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

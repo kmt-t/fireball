@@ -1,11 +1,18 @@
 import { ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
-import type { PrintkByteSink } from "../tier1_core/printk.ts";
+import {
+  PRINTK_LEVEL_DEBUG,
+  PRINTK_LEVEL_ERROR,
+  PRINTK_LEVEL_FATAL,
+  PRINTK_LEVEL_INFO,
+  PRINTK_LEVEL_WARN,
+  type PrintkByteSink,
+} from "../tier1_core/printk.ts";
 
-export const LOG_LEVEL_DEBUG = 0;
-export const LOG_LEVEL_INFO = 1;
-export const LOG_LEVEL_WARN = 2;
-export const LOG_LEVEL_ERROR = 3;
-export const LOG_LEVEL_FATAL = 4;
+export const LOG_LEVEL_DEBUG = PRINTK_LEVEL_DEBUG;
+export const LOG_LEVEL_INFO = PRINTK_LEVEL_INFO;
+export const LOG_LEVEL_WARN = PRINTK_LEVEL_WARN;
+export const LOG_LEVEL_ERROR = PRINTK_LEVEL_ERROR;
+export const LOG_LEVEL_FATAL = PRINTK_LEVEL_FATAL;
 export const LOG_INVALID_ID = 0x0401;
 export const PROF_LOG_FUNCTION_ENTER = 0x0501;
 export const PROF_LOG_FUNCTION_EXIT = 0x0502;

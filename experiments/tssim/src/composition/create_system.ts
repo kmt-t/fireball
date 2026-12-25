@@ -255,13 +255,13 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const cleanups: (() => void)[] = [];
   try {
     const config = buildSystemConfig(options);
-    const printk = new BufferedPrintkSink();
+    const printk = new BufferedPrintkSink(true);
     const coos = new CoosKernel(config, printk);
     cleanups.push(() => coos.shutdown());
     const memory = new RuntimeMemory(config);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
     coos.onTaskTerminated = (id) => memory.reclaimTaskResources(id);
-    const ipc = new IpcRouter(config, coos, memory);
+    const ipc = new IpcRouter(config, coos, memory, undefined, printk);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,
       config.halBufferSize,

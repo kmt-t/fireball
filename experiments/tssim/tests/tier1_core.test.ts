@@ -80,6 +80,7 @@ test("CoosKernel runs cooperative tasks deterministically and bounds CSP handoff
   coos.runAsTask(receiver.value, () => coos.cspRecv<string>(1));
   const send2 = coos.runAsTask(sender.value, () => coos.cspSend(1, "world"));
   assert.equal(send2, "yield_to_scheduler");
+  assert.ok(printk.decodedLines.some((line) => line.includes(`COOS: handoff limit reached (task=${receiver.value}, count=2)`)));
 });
 
 test("CoosKernel interrupt queue stays bounded and never mutates task states on enqueue", () => {
@@ -94,7 +95,8 @@ test("CoosKernel interrupt queue stays bounded and never mutates task states on 
   assert.equal(coos.notifyInterrupt({ vectorId: 2, sourceId: 2, causeCode: 3, payload0: 0, payload1: 0 }), true);
   assert.equal(coos.notifyInterrupt({ vectorId: 3, sourceId: 2, causeCode: 3, payload0: 0, payload1: 0 }), false);
   assert.equal(coos.getTaskState(t.value), "ready");
-  assert.equal(printk.records.length, 1);
+  assert.equal(printk.byteRecords.length, 1);
+  assert.match(printk.decodedLines[0]!, /COOS: irq queue overflow dropped \(vector=3, dropped_total=1\)/);
   assert.equal(coos.drainInterrupts().length, 2);
 });
 
@@ -144,21 +146,26 @@ test("CoosKernel prioritizes direct_switch, logs long slices, counts IRQ drops, 
 
   coos.runUntilIdle(10);
   assert.deepEqual(order, ["send:direct_switch", "recv:7", "peer"]);
-  assert.ok(printk.records.some((r) => r.message.includes("long task slice") && r.value === sender.value));
+  assert.ok(printk.decodedLines.some((line) => line.includes(`COOS: long task slice (task=${sender.value}, duration_ns=0x00000000000000fa)`)));
 
   assert.equal(coos.notifyInterrupt({ vectorId: 1, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }), true);
   assert.equal(coos.notifyInterrupt({ vectorId: 2, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }), false);
   assert.equal(coos.interruptDrops, 1);
-  assert.ok(printk.records.some((r) => r.message.includes("dropped_total=1")));
+  assert.ok(printk.decodedLines.some((line) => line.includes("COOS: irq queue overflow dropped (vector=2, dropped_total=1)")));
 
   coos.enterRecovery();
   assert.equal(coos.state, "recovery");
   assert.equal(coos.completeRecovery(), true);
   assert.equal(coos.state, "operational");
+  const live = coos.registerTask("live", "runtime", () => "yield");
+  assert.ok(live.ok);
+  assert.equal(coos.registerTask("dup", "runtime", () => "done", live.value).ok, false);
+  assert.ok(printk.decodedLines.some((line) => line.includes(`COOS: duplicate task id rejected (task=${live.value})`)));
   coos.shutdown();
   assert.equal(coos.state, "shutdown");
   assert.equal(coos.runStep(), false);
   assert.equal(coos.registerTask("late", "runtime", () => "done").ok, false);
+  assert.ok(printk.decodedLines.some((line) => line.includes("COOS: task capacity exceeded")));
 });
 
 test("CoosKernel waitUntil wakes after deadline and waitEvent wakes on signalEvent", () => {

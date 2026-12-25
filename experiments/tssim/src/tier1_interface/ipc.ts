@@ -5,6 +5,15 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import {
+  PRINTK_IPC_INVALID_OWNERSHIP,
+  PRINTK_IPC_MSG_TOO_LARGE,
+  PRINTK_IPC_RBAC_DENIED,
+  PRINTK_IPC_UNKNOWN_URI,
+  PRINTK_LEVEL_ERROR,
+  PRINTK_LEVEL_WARN,
+  type PrintkEventSink,
+} from "../tier1_core/printk.ts";
+import {
   err,
   FB_TASK_ID_FLIGHT,
   ok,
@@ -142,6 +151,10 @@ interface Edge {
   readonly route: ServiceRoute;
 }
 
+function roleCode(role: SecurityRole | undefined): number {
+  return role === undefined ? 0xffffffff : ROLES.indexOf(role) >>> 0;
+}
+
 const SERVICE_URI_RE = /^fireball:\/\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)+\/(?:0|[1-9][0-9]*)$/;
 
 export function isValidServiceUri(uri: string): boolean {
@@ -153,6 +166,7 @@ export class IpcRouter {
   private readonly taskPort: CurrentTaskPort;
   private readonly memory: MemoryContract;
   private readonly rbac: RbacPolicy;
+  private readonly printk?: PrintkEventSink;
   private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
   private routeCount = 0;
   private readonly edges: (Edge | undefined)[];
@@ -162,13 +176,19 @@ export class IpcRouter {
     taskPort: CurrentTaskPort,
     memory: MemoryContract,
     rbac: RbacPolicy = createRbacPolicyFromConfig(config),
+    printk?: PrintkEventSink,
   ) {
     this.config = config;
     this.taskPort = taskPort;
     this.memory = memory;
     this.rbac = rbac;
+    this.printk = printk;
     this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
     this.edges = new Array<Edge | undefined>(config.maxChannels).fill(undefined);
+  }
+
+  private emitDiag(level: number, eventId: number, a0 = 0, a1 = 0): void {
+    this.printk?.writeEvent(level, eventId, a0, a1);
   }
 
   private findRoute(uri: string): ServiceRoute | undefined {
@@ -191,24 +211,42 @@ export class IpcRouter {
   }
 
   registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
-    if (!isValidServiceUri(uri)) return "err_not_found";
-    if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) return "err_not_found";
+    if (!isValidServiceUri(uri)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
+      return "err_not_found";
+    }
+    if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
+      return "err_not_found";
+    }
     const existing = this.findRoute(uri);
     if (existing) {
-      return existing.serviceRole === serviceRole && existing.channels[0] === channel ? "success" : "err_permission_denied";
+      if (existing.serviceRole === serviceRole && existing.channels[0] === channel) return "success";
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(existing.serviceRole), roleCode(serviceRole));
+      return "err_permission_denied";
     }
-    if (this.edges[channel]) return "err_permission_denied";
+    if (this.edges[channel]) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(this.edges[channel]!.route.serviceRole), roleCode(serviceRole));
+      return "err_permission_denied";
+    }
     const senders = ROLES.filter(role => this.rbac(role, serviceRole));
-    if (!senders.length) return "err_permission_denied";
+    if (!senders.length) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, roleCode(serviceRole));
+      return "err_permission_denied";
+    }
     const channels = this.planChannels(channel, senders.length);
     if (this.routeCount >= this.config.maxRouterServices || channels.length !== senders.length) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
     const route = { uri, serviceRole, channels };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
     if (bucket) bucket.push(route);
-    else if (!this.routeIndex.insert(key, [route])) return "err_message_too_large";
+    else if (!this.routeIndex.insert(key, [route])) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
+      return "err_message_too_large";
+    }
     channels.forEach((id, index) => { this.edges[id] = { sender: senders[index]!, route }; });
     this.routeCount++;
     return "success";
@@ -217,17 +255,24 @@ export class IpcRouter {
   lookupService(uri: string): Result<ChannelId, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
     if (!caller) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
       return err("err_permission_denied");
     }
     const route = this.findRoute(uri);
     if (!route) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
       return err("err_not_found");
     }
     if (!this.rbac(caller.role, route.serviceRole)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
       return err("err_permission_denied");
     }
     const channel = route.channels.find(id => this.edges[id]?.sender === caller.role);
-    return channel === undefined ? err("err_permission_denied") : ok(channel);
+    if (channel === undefined) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
+      return err("err_permission_denied");
+    }
+    return ok(channel);
   }
 
   /**
@@ -246,21 +291,29 @@ export class IpcRouter {
   sendMessage(channel: ChannelId, entries: readonly KvPair[]): Result<IpcMessage, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
     if (!caller) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
       return err("err_permission_denied");
     }
     const edge = this.edges[channel];
     if (!edge) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return err("err_not_found");
     }
     if (edge.sender !== caller.role || !this.rbac(caller.role, edge.route.serviceRole)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(edge.route.serviceRole));
       return err("err_permission_denied");
     }
-    if (entries.length > Math.min(8, this.config.maxKvPairsPerMessage)) {
+    const maxSend = Math.min(8, this.config.maxKvPairsPerMessage);
+    if (entries.length > maxSend) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, entries.length, maxSend);
       return err("err_message_too_large");
     }
 
     const shmHandles = this.ownedHandles(entries, caller.id);
-    if (!shmHandles) return err("err_invalid_ownership");
+    if (!shmHandles) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 1, 1);
+      return err("err_invalid_ownership");
+    }
     const msg = new RequestMessage(caller.id, entries, shmHandles, this.taskPort.currentOwner());
     this.taskPort.cspRequest(channel, msg, () => {
       msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
@@ -276,7 +329,10 @@ export class IpcRouter {
 
   receiveMessage(channel?: ChannelId): Result<IpcMessage, IpcStatus> {
     const caller = this.taskPort.getCurrentTask();
-    if (!caller) return err("err_permission_denied");
+    if (!caller) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
+      return err("err_permission_denied");
+    }
     const channels: ChannelId[] = [];
     for (let id = 0; id < this.edges.length; id++) {
       if (channel !== undefined && channel !== id) continue;
@@ -285,23 +341,32 @@ export class IpcRouter {
       if (caller.serviceUri !== undefined && edge.route.uri !== caller.serviceUri) continue;
       if (this.rbac(edge.sender, caller.role)) channels.push(id);
     }
-    if (!channels.length) return err("err_permission_denied");
+    if (!channels.length) {
+      const targetRole = channel === undefined ? undefined : this.edges[channel]?.route.serviceRole;
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(targetRole));
+      return err("err_permission_denied");
+    }
     const delivered = this.taskPort.cspSelect<IpcMessage>(channels);
     return this.grantRequest(caller.id, delivered.payload);
   }
 
   private grantRequest(receiver: TaskId, payload: IpcMessage | undefined): Result<IpcMessage, IpcStatus> {
     if (!payload) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, 0);
       return err("err_not_found");
     }
     const msg = payload;
     if (!(msg instanceof RequestMessage) || msg.loans.some(loan => !loan.isCurrent()) ||
         msg.handles.some(h => this.memory.readSharedOwner(h) !== FB_TASK_ID_FLIGHT)) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 2, 2);
       return err("err_invalid_ownership");
     }
     for (const handle of msg.handles) {
       const granted = this.memory.grantShared(receiver, handle);
-      if (!granted.ok) return err("err_invalid_ownership");
+      if (!granted.ok) {
+        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 2);
+        return err("err_invalid_ownership");
+      }
     }
     msg.grant(this.taskPort.currentOwner());
     return ok(msg);
@@ -310,6 +375,7 @@ export class IpcRouter {
   replyMessage(message: IpcMessage, responseCode: number): IpcStatus {
     const caller = this.taskPort.getCurrentTask();
     if (!caller) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
       return "err_permission_denied";
     }
     if (responseCode === IPC_RESPONSE_PENDING) {
@@ -318,17 +384,27 @@ export class IpcRouter {
     const commit = this.taskPort.replyCommit(message.senderId, message);
     if (!commit) return "err_invalid_response";
     // GOTCHA-IPC-01: response entries may include resources added by the receiver.
-    if (message.entries.length > this.config.maxKvPairsPerMessage) return "err_message_too_large";
+    if (message.entries.length > this.config.maxKvPairsPerMessage) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, message.entries.length, this.config.maxKvPairsPerMessage);
+      return "err_message_too_large";
+    }
     const handles = this.ownedHandles([...message.entries], caller.id);
     if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
         message.handles.some(h => !handles.includes(h))) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 4, 3);
       return "err_invalid_ownership";
     }
     for (const handle of handles) {
       const revoked = this.memory.revokeShared(caller.id, handle);
-      if (!revoked.ok) return "err_invalid_ownership";
+      if (!revoked.ok) {
+        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 5, 3);
+        return "err_invalid_ownership";
+      }
       const granted = this.memory.grantShared(message.senderId, handle);
-      if (!granted.ok) return "err_invalid_ownership";
+      if (!granted.ok) {
+        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 3);
+        return "err_invalid_ownership";
+      }
     }
     message.responseCode = responseCode;
     message.returnToSender();

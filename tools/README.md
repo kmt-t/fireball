@@ -8,6 +8,7 @@
 | :--- | :--- | :--- |
 | 開発・実装上の必須条件 | [開発ルール](../.agents/rules/development-policy.md)、各コーディングルール | 守るべき条件を定める。 |
 | 検証の反パターン | [verification-antipatterns](../.agents/rules/verification-antipatterns.md) | 証拠のない検証、恒真アサーション、未結線テストなどを防ぐ。 |
+| 合成に使う推論と仮定 | [層ベースプログラミングの設計理論](../docs/architecture/sheaf_design.md) | 境界で保存する情報、結線と実行の関係、オラクルを適用できる範囲を選ぶ。 |
 | コード設計の原則 | [code-design-principles](../.agents/rules/code-design-principles.md) | 確定情報の再判定、分岐結果の読み直し、状態の重複、事前に確定できる分岐を防ぐ。 |
 | 製品仕様の証拠連鎖 | [製品仕様・証拠マトリクス](../docs/qa/product_verification_matrix.md) | コンポーネント設計、コンセプト、形式モデル、テスト仕様の対応を定める。 |
 | テスト仕様・結果の配置 | [品質保証資料の案内](../docs/qa/README.md) | テスト仕様と記録済み証跡を分類する。 |
@@ -55,6 +56,46 @@ LLM リスク評価・意味監査の未実施・未固定・陳腐化・対象�
 回帰テストは変更ファイルと直接関係する範囲に絞る。
 検査結果を不具合として報告するときは、要求仕様と対象設計を確認する。違反箇所、技術的理由、要求への影響、修正方向を示す。
 処理速度・計算量・RAM・ROM の条件を正本で確認できない場合は推測しない。未確認として報告する。
+
+### 合成実行の検証手順
+
+[設計原則 2.6](../.agents/rules/code-design-principles.md) を適用する変更では、単独の経路と、経路を切り替えて最後まで実行する場合の両方を検証する。以下は検証の設計と判定の手順であり、自動化の完了範囲は個々の試験で確認する。
+
+1. **比較条件を固定する。** 要求・境界契約・試験 ID を起点に、初期状態、入力列、ホスト応答、比較する論理位置、観測項目、許容差を決める。各構成を独立に初期化し、同じ呼出し列を再生する。実行順を固定できない場合は仕様が許す事象列と照合する。
+2. **観測項目ごとにオラクルを選ぶ。** 決定的な観測を同じ基準で比較できれば、各経路と合成実行を共通のオラクルに突き合わせる。複数の結果が許される場合、各結果が許容集合に入っても相互一致は導けない。経路間で保存すべき関係は別に検査する。
+3. **受け渡しを検査する。** 単独実行を確認した後、切替、復帰、中断・再開、失敗のうち変更に関わる境界を実際に通す。送り手の最終状態と受け手の開始状態を共通の表現で照合し、続きの実行で作用の欠落・重複を検出する。途中状態を取得できない場合は、その境界の直接照合を未検証と記録する。
+4. **切替条件を動かす。** 同じ仕事量で一つずつ設定を変え、判定の直前・到達・通過後を含める。複数の条件が同じ境界で成立する例も選ぶ。対象の処理が実際に走った証拠と、意味が保存された証拠を分けて残す。
+5. **判定と再現条件を残す。** 必要な経路に到達し、対象の観測がすべて契約を満たせばそのケースを合格とする。契約違反は不合格とし、入力、設定、外部事象列、最初に差が出た観測点と期待値・実測値を残す。検査側の例外は試験エラーとして扱う。経路未到達、観測不足、試験用の実行上限による打切りは未検証とし、合格に含めない。有限の試験結果から全設定での成立を主張しない。
+
+#### 理論を実際の境界に適用する
+
+設計レビューでは、設計書の主張一つについて「汎用定理の変数に何を当てたか」「仮定を誰が確かめたか」「実装で何を観測したか」を順に追う。次の例はモデルと実装の間に残る確認事項を示す。
+
+| 変更の例 | 適用する仮定 | 反例と照合先 | 合格から言えないこと |
+| --- | --- | --- | --- |
+| IPC 返信に KV を追加 | `constraint_preserved` の検査範囲に全ハンドルと所有者表を含める。検査から移譲まで同じ版を使う | 末尾だけが他者所有の例で `invalid_suffix_rejects_batch` と GOTCHA-IPC-01 を照合する | 移譲途中に所有者が変わる場合の原子性 |
+| vSoC のゲスト置換 | `continuation_sufficient` の続きを旧ゲストの resume とする。旧メモリと既出力の位置を保持する | `failed_start_keeps_guest` の候補選択に加え、GOTCHA-VSOC-01 で再開後の出力列を照合する | ホストに確定した任意の副作用の取消し |
+| JIT への移譲 | `switching_preserves` の一歩に対応する観測区間と移送可能点を同定する | `accountedEdges_exact` が仮定する分岐列を GOTCHA-JITR-08 の停止位置と書込みで検査する | 任意の JIT trace が一歩の条件を満たすという一般証明 |
+
+汎用定理の変更時は `experiments/lean4` で `lake build Fireball.Gluing` を実行する。公理依存は、例えば `printf 'import Fireball.Gluing\n#print axioms Fireball.Gluing.switching_preserves\n' | lake env lean --stdin` で確認する。公開入口への組込みは同ディレクトリの `lake build` で確認する。
+
+#### 適用例　Interpreter と JIT
+
+対象範囲は[要求一覧](../docs/requires/requirement_list.md)の Wasm32Only、WasmFCSubset、MemoryBoundaryCheck に従う。後方辺と再開位置の根拠は [Interpreter の設定と実行状態](../docs/components/tier2_runtime/interpreter.md) および [JIT の分岐と後方辺の扱い](../docs/components/tier3_plugins/jit_runtime.md) に置く。
+
+| 比較対象 | オラクルと観測 |
+| --- | --- |
+| 標準 WASM の共通部分 | ネイティブ WebAssembly 等で TS の素の Interpreter（RPN・JIT 無効）も照合する。戻り値、公開メモリ・大域変数、ゲストの trap を比較し、ホスト例外を trap に数えない。 |
+| TS の RPN・JIT、C++ の各経路と合成実行 | 共通にモデル化した範囲で TS の素の Interpreter を基準にする。ホスト呼出しの順序・引数、trap 前に確定した作用、再開位置も比較する。ネイティブ API が示さない trap 理由やゲスト命令位置は、仕様から期待値を独立に定める。TS と共有する処理の誤りは TS との一致だけでは検出できない。 |
+| Fireball 固有の実行制御 | [JIT 試験仕様](../docs/qa/tier3_plugins/jit_runtime_test_spec.md) の TEST-HOTSPOT-07、TEST-JITR-63、64、67 などから、設定ごとに期待する後方辺の計数と yield 位置を導く。製品固有の契約は製品経路で確認する。 |
+
+例えば、ループ内でメモリを更新するゲストを、正常終了する場合と途中で境界外アクセスする場合に分ける。yield 閾値を固定して JIT 昇格条件を変えるときは、yield 位置も一致させる。JIT 本体への進入と Interpreter 復帰は実行記録で確認する。コンパイル件数だけでは進入を確認できない。
+
+yield 閾値を変えるときは、各設定で所定の後方辺で停止することを確認し、同じ論理位置と終了時点でゲスト状態・作用列を比較する。停止回数は設定間で異なり得る。例えば後方辺を 6 回通る処理なら、閾値 2 の 3 回目と閾値 3 の 2 回目が同じ比較点になる。
+
+[TS 差分試験](../experiments/tssim/tests/core_spec_diff.test.ts) の後方辺の回帰試験は `node --test --test-isolation=none experiments/tssim/tests/core_spec_diff.test.ts` で実行する。[Lean の Tier 3 モデル](../experiments/lean4/Fireball/Tier3.lean) が入力とする分岐判定列に対し、TS 側では停止ごとのループ変数、PC、計数、メモリ、大域変数と終了結果を照合する。JIT 進入の有無も別に確認する。この試験の対象は単一ループで、任意の制御フローや製品経路への適合は未検証である。参照実装で見つかった反例も、[開発方針 Step 2](../.agents/rules/development-policy.md) に従って上流へ戻す必要性を判断する。
+
+[結合試験の境界別の観測範囲](../docs/qa/integration_test_scenarios.md) に対応する TS 試験は `node --test --test-isolation=none experiments/tssim/tests/handoffs.test.ts` で実行する。対応する抽象モデルは `experiments/lean4` で `lake build Fireball.Tier1 Fireball.Tier2 Fireball.Tier3`、並行性の既存 4 領域は [モデル検査の入口](../experiments/model_checking/README.md) で確認する。
 
 ## 標準コマンド
 

@@ -584,6 +584,7 @@ export class VsocRuntime {
     this.lastExecOutcome = null;
     this.lastRecoveryStrategy = "ignore";
     this.state = "stopped";
+    this.onRecovered?.();
     return true;
   }
 

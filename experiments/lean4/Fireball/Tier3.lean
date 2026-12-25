@@ -183,4 +183,64 @@ theorem loop_threshold_reaches_yield (s : BackedgeState)
     (stepBackedge s true).yielded = true ∧ (stepBackedge s true).count = 0 := by
   simp [stepBackedge, h]
 
+/- A finite history records each branch decision, including untaken branches.
+   A yield closes a nonempty slice. Resume clears the pending yield flag.
+   The history is an input here: the guest must independently produce it. -/
+def prependDecision (taken : Bool) : List (List Bool) → List (List Bool)
+  | [] => [[taken]]
+  | block :: rest => (taken :: block) :: rest
+
+def yieldSlices (s : BackedgeState) : List Bool → List (List Bool)
+  | [] => []
+  | taken :: rest =>
+    let next := stepBackedge s taken
+    if next.yielded then
+      [taken] :: yieldSlices { next with yielded := false } rest
+    else prependDecision taken (yieldSlices next rest)
+
+theorem yieldSlices_restore (s : BackedgeState) (history : List Bool) :
+    (yieldSlices s history).flatten = history := by
+  induction history generalizing s with
+  | nil => rfl
+  | cons taken rest ih =>
+    have prepend (blocks : List (List Bool)) :
+        (prependDecision taken blocks).flatten = taken :: blocks.flatten := by
+      cases blocks <;> rfl
+    simp only [yieldSlices]
+    split <;> simp [prepend, ih]
+
+theorem yield_threshold_preserves_history (a b : Nat) (history : List Bool) :
+    (yieldSlices ⟨0, a, false⟩ history).flatten =
+    (yieldSlices ⟨0, b, false⟩ history).flatten := by
+  rw [yieldSlices_restore, yieldSlices_restore]
+
+/-- Charge a full threshold at every yield, plus the residual count at exit. -/
+def accountedEdges (s : BackedgeState) : List Bool → Nat
+  | [] => s.count
+  | taken :: rest =>
+    let next := stepBackedge s taken
+    if next.yielded then
+      s.threshold + accountedEdges { next with yielded := false } rest
+    else accountedEdges next rest
+
+theorem accountedEdges_exact (s : BackedgeState) (history : List Bool)
+    (ready : s.yielded = false) (valid : s.count < s.threshold) :
+    accountedEdges s history = s.count + history.count true := by
+  induction history generalizing s with
+  | nil => simp [accountedEdges]
+  | cons taken rest ih =>
+    cases taken with
+    | false => simp [accountedEdges, stepBackedge, ready, ih s ready valid]
+    | true =>
+      by_cases hit : s.count + 1 ≥ s.threshold
+      · have h := ih ⟨0, s.threshold, false⟩ rfl (by change 0 < s.threshold; omega)
+        simp [accountedEdges, stepBackedge, hit, h]
+        omega
+      · have h := ih ⟨s.count + 1, s.threshold, false⟩ rfl (by change s.count + 1 < s.threshold; omega)
+        simp [accountedEdges, stepBackedge, hit, h]
+        omega
+
+example : yieldSlices ⟨0, 2, false⟩ [true, false, true, true] =
+    [[true, false, true], [true]] := rfl
+
 end Fireball.Tier3

@@ -201,7 +201,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | FORMAL-JITR-05 | 後方分岐 yield 閾値到達と非採用辺の非計数 | `untaken_branch_does_not_count_as_backedge`, `loop_threshold_reaches_yield` | `sorry` なしで証明成立 |
 
 ### 実装上の注意点に対応する検証
-<!-- traceability: {JitTerminalBranchEdge} {GOTCHA-JITR-01} {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {TraceTwoExitBranchChain} {GOTCHA-JITR-07} {JitReturnViaRuntimeApi} {AgingExecutedCardsOnly} -->
+<!-- traceability: {JitTerminalBranchEdge} {GOTCHA-JITR-01} {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {TraceTwoExitBranchChain} {GOTCHA-JITR-07} {GOTCHA-JITR-08} {JitReturnViaRuntimeApi} {AgingExecutedCardsOnly} -->
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -211,6 +211,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | GOTCHA-JITR-05 | 3面ローテーション・フラッシュ時のBasicBlock参照更新 | rotate() または flush_all() 実行時 | 有効な`jit_cache_reference`を持つtraceを移動または退役させ、直後に旧PCをlookup | 移動したtraceは新しいbank/entry位置からlookupできる。退役したtraceのBasicBlock参照は、カードのtrackableに従う印（正本は[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）へ戻り、別PCのtraceへ誤接続しない。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) |
 | {TraceTwoExitBranchChain} | JIT境界の制御状態と二重実行防止 | if内のloop脱出条件ブロックがコンパイル済み | JIT実行後の条件値、stack、frame、再開PCと結果を観測する | 制御命令を実行した経路が条件値とframeを一度だけ更新する。Interpreter復帰後に実行済み命令を再実行しない。結果はInterpreter単独実行と一致する | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md), `{JIT_RuntimeAPI}`, `{JitTerminalBranchEdge}` |
 | GOTCHA-JITR-07 | 短小ブロック判定の符号（後方分岐ブロックの誤除外） | ループ本体の末尾が、自分自身の先頭より前へ戻る後方分岐になっている | 短小ブロックの足切り判定を経て実行を反復する | 後方分岐ブロックも足切り判定を通過し、命令数が十分ならコンパイル対象になる。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) |
+| GOTCHA-JITR-08 | Interpreter から JIT への移譲と後方辺の計数 | 反復ごとに連続する 4 byte を書き、成功回数を大域変数に記録する。後方辺を 6 回取り、7 回目の書込みは正常またはページ末尾を 2 byte 越える | yield 閾値を 2、3、5、6、7 とし、Interpreter 単独、途中で JIT に入る構成、昇格しない構成で停止ごとに照合する。JIT 進入は実行記録で確認する | 閾値の正の倍数回目の取得辺で次の書込み前に停止し、PC はループ先頭、計数は 0。書込み済み範囲と成功回数は取得辺数に対応する。正常時は 7 を返し、越境時は store 位置で trap し、成功回数は 6 で部分書込みがない | `{JIT_BackedgeYield}`、`jit_runtime.md`「後方辺の計数と制御移譲」 |
 | {JitReturnViaRuntimeApi} | return直前のJIT終了とInterpreter復帰 | `return`を含むWASM関数 | トレース実行後の結果をInterpreter単独実行と比較する | JIT traceは native の`return`を生成せず、Interpreter と同じ Runtime API で関数復帰を実行し、CPS 境界で戻す | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | {AgingExecutedCardsOnly} | エイジングスイープと常駐状態・待ち列の分離 | カードが`COMPILED`（キャッシュに常駐）、別のカードが`HOT`（コンパイル待ち列に登録済み）、別のカードが`EXECUTED` | 全ブロックを覆うまでエイジングスイープを実行し、常駐トレースをlookup | `COMPILED`のカードは`COMPILED`のままで、lookupは常駐トレースを返す。`HOT`のカードは`HOT`のままで、待ち列の要求と対応する。`EXECUTED`のカードだけが`UNEXECUTED`になる。 | [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) 「エイジングスイープ」, `TEST-JITR-16` |
 

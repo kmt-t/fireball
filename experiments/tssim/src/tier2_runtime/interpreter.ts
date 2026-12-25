@@ -708,6 +708,14 @@ export class WasmInterpreter {
     ctx.current_block = targetBlock;
     const isLoop = targetBlock.loopsToBlockIndex === targetBlock.blockIndex && targetBlock.headPc <= sourcePc;
     if (!isLoop) return this.dispatchBlockRef(ctx, targetBlock);
+    // Commit the taken edge before the target trace can execute another iteration.
+    ctx.loop_jump_count += 1;
+    if (ctx.loop_jump_count >= ctx.loop_jump_threshold) {
+      ctx.loop_jump_count = 0;
+      ctx.runtime_flags |= FLAG_YIELD;
+      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: 0, guestPc: ctx.ip });
+      return { kind: "yield", pc: ctx.ip };
+    }
     const ref = targetBlock.jitCacheReference;
     if (ref !== JIT_REF_UNOBSERVED) {
       const act =
@@ -717,13 +725,6 @@ export class WasmInterpreter {
             ? this.plugin.onObserveBlock(ctx, targetBlock)
             : this.plugin.onLoopBackedge(ctx, targetBlockIndex, targetBlock.headPc);
       if (act.kind !== "continue") return this.applyPluginBoundary(ctx, act);
-    }
-    ctx.loop_jump_count += 1;
-    if (ctx.loop_jump_count >= ctx.loop_jump_threshold) {
-      ctx.loop_jump_count = 0;
-      ctx.runtime_flags |= FLAG_YIELD;
-      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: 0, guestPc: ctx.ip });
-      return { kind: "yield", pc: ctx.ip };
     }
     return null;
   }

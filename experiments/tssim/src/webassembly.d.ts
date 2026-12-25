@@ -4,6 +4,9 @@ declare namespace WebAssembly {
   type ExportValue = Function | Global | Memory | Table;
   type Imports = Record<string, Record<string, Memory | Global | Function | Table | number | bigint>>;
 
+  class RuntimeError extends Error {}
+  class CompileError extends Error {}
+
   class Memory {
     constructor(descriptor: { initial: number; maximum?: number });
     readonly buffer: ArrayBuffer;

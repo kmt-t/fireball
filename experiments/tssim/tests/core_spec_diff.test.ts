@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import type { ExecOutcome, WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_OOB_ACCESS, type ExecOutcome, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -28,7 +28,8 @@ function oracleInstantiate(wasm: Uint8Array): WebAssembly.Instance {
 
 function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (readonly WasmValue[])[]): void {
   const oracle = oracleInstantiate(wasm);
-  const oracleFn = oracle.exports[fn] as (...args: WasmValue[]) => WasmValue | undefined;
+  const oracleFn = oracle.exports[fn];
+  assert.ok(typeof oracleFn === "function");
   const interp = createSystem({ mode: "interpreter", enableRpn: false });
   const interpRpn = createSystem({ mode: "interpreter", enableRpn: true });
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, enableRpn: true });
@@ -41,7 +42,8 @@ function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (r
     let oracleVal: WasmValue | undefined;
     try {
       oracleVal = oracleFn(...args);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
       oracleErr = true;
     }
     const iOut = runToDone(interp, fn, args);
@@ -52,7 +54,7 @@ function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (r
       assert.equal(iRpn.kind, "trap", `interp-rpn should trap on ${fn}(${args.join(",")})`);
       assert.equal(jOut.kind, "trap", `JIT should trap on ${fn}(${args.join(",")})`);
     } else {
-      const expected = oracleVal === undefined ? [] : [oracleVal];
+      const expected: WasmValue[] = oracleVal === undefined ? [] : [oracleVal];
       assert.equal(iOut.kind, "returned");
       assert.equal(iRpn.kind, "returned");
       assert.equal(jOut.kind, "returned");
@@ -246,3 +248,77 @@ test("Core Spec diff: subword memory, overlapping memory.copy, OOB zero partial 
   assertAllEnginesMatch(ltrCollatzWasm, "ltr_sub", [[]]);
   assertAllEnginesMatch(ltrCollatzWasm, "collatz", [[6], [1], [27], [6], [27]]);
 });
+
+// Six taken backedges, then a final store which may straddle the page boundary.
+// Code-section PC follows three one-byte fields: function count, body size, local group count.
+const loopPc = 3;
+const sliceBody = new CodeBuilder().loop()
+  .localGet(0).globalGet(0).i32Const(4).op(OP.I32_MUL).op(OP.I32_ADD)
+  .localGet(1).op(OP.I32_STORE).raw([2, 0])
+  .globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0)
+  .localGet(1).i32Const(1).op(OP.I32_SUB).localTee(1).brIf(0)
+  .end().globalGet(0).bytes;
+const sliceModule = emitWasmModule({
+  types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+  memory: { initialPages: 1, maxPages: 1, exportName: "memory" },
+  globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0, exportName: "count" }],
+  functions: [{ typeIndex: 0, locals: [], exportName: "run", body: sliceBody }],
+});
+
+function nativeSlices(base: number) {
+  const { run, memory, count } = oracleInstantiate(sliceModule).exports;
+  assert.ok(typeof run === "function" && memory instanceof WebAssembly.Memory && count instanceof WebAssembly.Global);
+  if (base === 0) assert.equal(run(base, 7), 7);
+  else assert.throws(() => run(base, 7), WebAssembly.RuntimeError);
+  assert.equal(count.value, base === 0 ? 7 : 6);
+  return new Uint8Array(memory.buffer);
+}
+
+function checkSlices(base: number, expected: Uint8Array, threshold: number, hot: number, enableRpn: boolean) {
+  const sys = createSystem({
+    mode: hot ? "jit" : "interpreter", enableRpn,
+    config: { loopBackedgeYieldThreshold: threshold, jitHotThreshold: hot || 1 },
+  });
+  assert.ok(sys.vsoc.load(sliceModule).ok);
+  let out = sys.vsoc.callExport("run", [base, 7]);
+  const ctx = sys.vsoc.currentExecContext!;
+  const memory = sys.vsoc.currentMemory!.rawBytes();
+  const stops: number[] = [];
+  for (let n = threshold; n <= 6; n += threshold) {
+    assert.equal(out.kind, "yield");
+    assert.equal(out.pc, loopPc);
+    assert.equal(ctx.loop_jump_count, 0);
+    assert.equal(ctx.globals[0], n);
+    assert.equal(ctx.readLocalValue(1), 7 - n);
+    const prefix = new Uint8Array(expected.length);
+    prefix.set(expected.subarray(base, base + n * 4), base);
+    assert.deepEqual(memory, prefix);
+    stops.push(out.pc);
+    out = sys.vsoc.resume();
+  }
+  if (base === 0) {
+    assert.equal(out.kind, "returned");
+    assert.deepEqual(out.values, [7]);
+  } else {
+    assert.equal(out.kind, "trap");
+    assert.equal(out.trapCode, TRAP_OOB_ACCESS);
+    assert.equal(out.pc, loopPc + sliceBody.indexOf(OP.I32_STORE));
+    stops.push(out.pc);
+  }
+  assert.equal(ctx.globals[0], base === 0 ? 7 : 6);
+  assert.deepEqual(memory, expected);
+  if (sys.jit) assert.equal(sys.jit.stats.traceHits > 0, hot <= 2);
+  return stops;
+}
+
+for (const base of [0, 65534 - 6 * 4]) {
+  for (const threshold of [2, 3, 5, 6, 7]) {
+    test(`Core Spec diff: store base=${base}, yield threshold=${threshold}`, () => {
+      const expected = nativeSlices(base);
+      const plain = checkSlices(base, expected, threshold, 0, false);
+      for (const hot of [0, 1, 2, 8]) {
+        assert.deepEqual(checkSlices(base, expected, threshold, hot, true), plain, `hot=${hot}`);
+      }
+    });
+  }
+}

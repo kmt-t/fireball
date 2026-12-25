@@ -1,3 +1,4 @@
+import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import {
   ExecutionContext,
@@ -69,6 +70,25 @@ type OpcodeHandler = (interp: WasmInterpreter, ctx: ExecutionContext, opcode: nu
 
 const WORD_SP_REF = { sp: 0 };
 
+function memoryLogId(error: MemoryTrap): number | undefined {
+  if (error === "unregistered_page") return 0x030b;
+  if (error === "oob_access") return 0x030d;
+  return undefined;
+}
+
+// Simulator trap codes are shared with the JIT and differ from the dictionary IDs.
+function trapLogId(code: TrapCode): number | undefined {
+  switch (code) {
+    case TRAP_LOCAL_STACK_CAPACITY: return 0x0301;
+    case TRAP_CALL_STACK: return 0x0303;
+    case TRAP_OPERAND_STACK_CAPACITY: return 0x0304;
+    case TRAP_INDIRECT_TYPE: return 0x0308;
+    case TRAP_DIV_ZERO: return 0x030f;
+    case TRAP_INT_OVERFLOW: return 0x0310;
+    default: return undefined;
+  }
+}
+
 function mapMemoryTrap(trap: MemoryTrap): TrapCode {
   return trap === "owner_mismatch" ? TRAP_OWNER_MISMATCH : TRAP_OOB_ACCESS;
 }
@@ -128,7 +148,7 @@ const runInlineRpn = (
   ctx.operand_stack_pointer = res.sp;
   if (res.trap !== 0) {
     ctx.ip = headIp + res.ipDelta;
-    return interp.trap(ctx, mapNumericTrapCode(res.trap), mapNumericTrapReason(res.trap));
+    return interp.trap(ctx, mapNumericTrapCode(res.trap), mapNumericTrapReason(res.trap), res.trap === 3 ? 0x0311 : undefined);
   }
   ctx.rel = res.nextRel;
   ctx.ip = headIp + res.codeBytes;
@@ -139,7 +159,7 @@ const execNumericPlain = (interp: WasmInterpreter, ctx: ExecutionContext, opcode
   WORD_SP_REF.sp = ctx.operand_stack_pointer;
   const rc = execNumericOnWordStack(opcode, ctx.operandStackWords, WORD_SP_REF);
   ctx.operand_stack_pointer = WORD_SP_REF.sp;
-  if (rc !== 0) return interp.trap(ctx, mapNumericTrapCode(rc), mapNumericTrapReason(rc));
+  if (rc !== 0) return interp.trap(ctx, mapNumericTrapCode(rc), mapNumericTrapReason(rc), rc === 3 ? 0x0311 : undefined);
   ctx.ip += 1;
   return null;
 };
@@ -156,7 +176,7 @@ for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
 }
 
 // Control flow (zero controlStack; reads inline byte annotations monotonically)
-HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHABLE, "unreachable");
+HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHABLE, "unreachable", 0x0309);
 HANDLER_TABLE[OP.NOP] = (_interp, ctx) => { ctx.ip += 1; return null; };
 HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => {
   const width = ctx.currentFuncBody.annotationPool[ctx.rel++]!;
@@ -242,10 +262,10 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
     ctx.current_block = ctx.current_module_blocks[retBlockIdx] ?? ctx.current_block;
   }
   const elemIdx = popI32Checked(ctx) >>> 0;
-  if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element");
+  if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
   const calleeIdx = ctx.table[elemIdx];
   if (calleeIdx === null || calleeIdx === undefined) {
-    return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element");
+    return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
   }
   const expected = ctx.mod.types[typeIdx];
   const actual = getFuncType(ctx.mod, calleeIdx);
@@ -396,7 +416,7 @@ const bindLoad = (
     const width = p[ctx.rel]!;
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
     const r = fn(ctx, addr);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error);
+    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
     pushFn(ctx, r.value);
     ctx.rel += 5;
     ctx.ip += width;
@@ -429,7 +449,7 @@ const bindStore = (
     const val = popVal(ctx);
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
     const r = fn(ctx, addr, val);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error);
+    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
     ctx.rel += 5;
     ctx.ip += width;
     return null;
@@ -457,7 +477,7 @@ const execFcPlain = (interp: WasmInterpreter, ctx: ExecutionContext, sub: number
     const val = popI32Checked(ctx);
     const dst = popI32Checked(ctx) >>> 0;
     const r = ctx.memory.fillRam(dst, val, len);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error);
+    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), dst);
   } else {
     WORD_SP_REF.sp = ctx.operand_stack_pointer;
     const rc = execFcTruncSatOnWordStack(sub, ctx.operandStackWords, WORD_SP_REF);
@@ -503,6 +523,7 @@ export class WasmInterpreter {
   readonly hostCalls: HostCallBridge;
   readonly events: RuntimeEventSink;
   readonly plugin: ExecutionPlugin;
+  private readonly logger?: LoggerPort;
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
   private readonly handlers: readonly OpcodeHandler[];
@@ -517,7 +538,9 @@ export class WasmInterpreter {
     events: RuntimeEventSink,
     plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN,
     enableRpn = true,
+    logger?: LoggerPort,
   ) {
+    this.logger = logger;
     this.config = config;
     this.hostCalls = hostCalls;
     this.events = events;
@@ -629,7 +652,8 @@ export class WasmInterpreter {
     }
     if (act.kind === "trap") {
       ctx.ip = act.pc;
-      return this.trap(ctx, act.trapCode, act.reason);
+      const logId = act.trapCode === TRAP_UNREACHABLE && act.reason === "unreachable" ? 0x0309 : undefined;
+      return this.trap(ctx, act.trapCode, act.reason, logId);
     }
     const prevBlock = ctx.current_block;
     this.applyHandled(ctx, act);
@@ -746,19 +770,21 @@ export class WasmInterpreter {
       this.events.record({ kind: EVENT_KIND_HOST_CALL_ENTER, ...call });
       let res;
       let reason = TRAP_HOST;
+      let unresolved = false;
       try {
         res = this.hostCalls.invoke(
           decodeRomName(ctx.mod, imp.moduleOffset, imp.moduleLength),
           decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
           args, ctx.memory, ctx.caller_task_id,
         );
+        unresolved = !res.ok;
         if (res.ok && res.value.kind !== "trap") reason = res.value.kind === "exit" ? res.value.code : 0;
       } catch (error) {
         res = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
       } finally {
         this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: reason });
       }
-      if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error);
+      if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error, unresolved ? 0x0305 : undefined, funcIndex);
       if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
       if (res.value.kind === "exit") {
         ctx.runtime_flags |= FLAG_EXIT;
@@ -881,7 +907,8 @@ export class WasmInterpreter {
     return null;
   }
 
-  trap(ctx: ExecutionContext, trapCode: TrapCode, reason: string): ExecOutcome {
+  trap(ctx: ExecutionContext, trapCode: TrapCode, reason: string, logId = trapLogId(trapCode), detail = 0): ExecOutcome {
+    if (logId !== undefined) this.logger?.logEvent(LOG_LEVEL_ERROR, logId, ctx.ip, detail, 0);
     ctx.runtime_flags |= FLAG_TRAP;
     ctx.trap_code = trapCode;
     ctx.trap_reason = reason;

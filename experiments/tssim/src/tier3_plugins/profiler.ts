@@ -1,3 +1,4 @@
+import { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type LoggerPort } from "../tier2_runtime/logging.ts";
 import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import {
   EVENT_KIND_FUNCTION_ENTER,
@@ -14,13 +15,7 @@ import {
  * - Host-only `aggregateProfileRecords()` decodes and computes inclusive/self times, edges, and
  *   unmatched exits (never imported by runtime execution path).
  */
-export const PROF_LOG_FUNCTION_ENTER = 0x0501;
-export const PROF_LOG_FUNCTION_EXIT = 0x0502;
-export const LOG_LEVEL_DEBUG = 1;
-
-export interface LoggerPort {
-  logEvent(level: number, dictId: number, arg0: number, arg1: number, arg2: number): void;
-}
+export { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type LoggerPort };
 
 export class GuestProfiler implements RuntimeEventSink {
   private readonly logger: LoggerPort;

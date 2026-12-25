@@ -14,3 +14,8 @@ export interface PrintkRecord {
 export interface PrintkSink {
   write(record: PrintkRecord): void;
 }
+
+/** Synchronous byte transport. The caller reuses the buffer after return. */
+export interface PrintkByteSink {
+  writeBytes(bytes: Uint8Array): number;
+}

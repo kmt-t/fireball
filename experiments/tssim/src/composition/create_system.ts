@@ -18,7 +18,8 @@ import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
 import { registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
 import { Debugger } from "../tier3_plugins/debugger.ts";
 import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_runtime.ts";
-import { GuestProfiler, type LoggerPort } from "../tier3_plugins/profiler.ts";
+import { Logger, LOG_LEVEL_DEBUG, type LoggerPort } from "../tier2_runtime/logging.ts";
+import { GuestProfiler } from "../tier3_plugins/profiler.ts";
 
 /**
  * Composition Root — the ONLY module allowed to import concrete classes across all Tiers.
@@ -40,6 +41,7 @@ export interface CreateSystemOptions {
 export interface SystemHandle {
   readonly config: SystemConfig;
   readonly printk: BufferedPrintkSink;
+  readonly logger: Logger;
   readonly coos: CoosKernel;
   readonly memory: RuntimeMemory;
   readonly ipc: IpcRouter;
@@ -105,10 +107,10 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const eventRing = config.features.enableObservability
     ? new RuntimeEventRing(config.observabilityRingCapacity, 0, 0, (): boolean => vsoc.atSafePoint)
     : null;
-  const profiler =
-    config.features.enableProfiler && options.logger
-      ? new GuestProfiler(options.logger)
-      : null;
+  const logger = new Logger(config.logBufferSize, printk, config.features.enableProfiler ? LOG_LEVEL_DEBUG : undefined);
+  const interruptPending = () => coos.reschedulePending;
+  coos.onIdle(() => logger.flush(undefined, interruptPending));
+  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger) : null;
   const eventSink = selectEventSink(eventRing, profiler);
 
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
@@ -129,7 +131,9 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     plugin = dbg;
   }
 
-  const interpreter = new WasmInterpreter(config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true);
+  const interpreter = new WasmInterpreter(
+    config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true, logger,
+  );
   const vsoc = new VsocRuntime(config, interpreter, eventSink);
   bindSharedMappings(memory, vsoc);
   if (dbg) {
@@ -139,6 +143,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   return {
     config,
     printk,
+    logger,
     coos,
     memory,
     ipc,

@@ -71,7 +71,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-45 | インポートテーブルのハッシュ＋RadixBinaryTreeView 検索 | インポートエントリ多数 | `find_import(module, field)` | ハッシュ値から RadixBinaryTreeView を $O(1)+O(\log n)$ で探索し、元のモジュール名・フィールド名を照合して解決される | 「インポートテーブル検索」 |
 | TEST-LOAD-46 | シンボルハッシュ衝突時の安全な文字列一致検証 | 同一ハッシュ値を持つ異なるシンボル名 | `lookup_export(name)` | ハッシュ一致後に ROM 上の文字列を 1 回照合し、誤ったシンボルの誤認を確実に防ぐ | 「シンボル検索」 |
 | TEST-LOAD-47 | 未定義シンボルの高速不存在判定 | 未エクスポートのシンボル名 | `lookup_export(non_existent)` | ハッシュ索引の $O(1)$ の区間絞り込みと有界探索 $O(\log n)$ の後、候補がなければ `None` を返す。候補がある場合のみ元文字列を照合する | - |
-| TEST-LOAD-48 | 参照用BasicBlock検索とネイティブ索引の分離 | 10,000件以上のBasicBlockを持つパース済みWASMモジュール | `Module.get_block()`で`block_storage`を検索し、Native ModuleExecutionViewに検索用行・radix表がないことをABIとNative dispatch経路で確認する | 参照実装の`block_storage`は自然順`module.blocks`のindexを返し、元PCとの完全一致確認後に正しいBasicBlockを得る。Native ModuleExecutionViewへPC→block検索表を転送せず、実行中のblock indexと注釈済み遷移先で進む。WASM PCのCode section payload相対仕様とJIT PC cache keyは維持する | `{Loader_BasicBlockIndex}` |
+| TEST-LOAD-48 | BasicBlock番号と遷移先PCの一致 | 10,000件以上のBasicBlockを持つパース済みWASMモジュール | tssimで注釈済みの遷移先indexから`module.blocks`を参照し、Native ModuleExecutionViewに検索用行・radix表がないことをABIとNative dispatch経路で確認する | 取得したブロックの`blockIndex`は指定したindexに、`headPc`は遷移先PCに一致する。Native ModuleExecutionViewへPC→block検索表を転送せず、実行中のblock indexと注釈済み遷移先で進む。WASM PCのCode section payload相対仕様とJIT PC cache keyは維持する | `{Loader_BasicBlockIndex}` |
 | TEST-LOAD-51 | 到達不能な外側フレームの型ポリモーフィズム分離 | `unreachable` の後に値を要求するネストブロック | `parse(module)` | 外側フレームのunreachable状態を内側ブロックへ漏らさず、operand stack underflowとして拒否する | `runtime_loader.md` operand stack validation |
 | TEST-LOAD-52 | Custom section 名のセクション境界 | 名前長がCustom sectionの残りバイト数を超える | `parse(module)` | 次セクションのバイトを名前として読まず、section bounds違反で拒否する | `runtime_loader.md` custom section bounds |
 | TEST-LOAD-53 | LEB128幅とsection件数の事前検証 | 幅超過LEB128、短いsection内の巨大な型件数 | `parse(module)` | LEB128を最大幅・現在のsection終端で停止し、設定容量を構成する前に不正件数を拒否する | `runtime_loader.md`（LEB128・section bounds検証） |
@@ -94,7 +94,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-59 | assert無効時の不正バイナリtrap | 不正ヘッダ、短い整数・float即値、短いmemory index、未対応subopcode、型スタック違反 | アサート無効構成（`-O`相当）から`parse`を実行する | `InvalidWasm`を送出し、`INVALID_WASM_BINARY`を保持する | `{LoaderRollbackOnFailure}` |
 | TEST-LOAD-60 | 内部契約違反の原因維持 | Loader内部で領域を確保した後に契約assertが失敗する | `parse`の内部手続きから`AssertionError`を送出する | 同じ例外を伝播し、trapへ変換せずwatermarkを復元する | `{LoaderRollbackOnFailure}` |
 | TEST-LOAD-61 | 型検証表の不変性 | opcode対応表の構築完了 | 対応表の上書きを試み、その後でWASMを解析する | 書き換えを拒否し、解析に使うhandlerを維持する | `{ROMParsing}` |
-| TEST-LOAD-62 | u16 BasicBlock index上限とNative PC索引の非保持 | 65,536件のBasicBlockを生成するWASM、および複数blockを持つ通常WASM | overflow入力をparseし、通常入力の`Module.get_block()`とNative ModuleExecutionViewのlayoutを確認する | 65,535件を超えるblock数を`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。参照実装`block_storage`はPC検索を解決する。Native ModuleExecutionViewはPC index entry・radix表を保持せず、実行中のBasicBlock indexと注釈済み遷移先を使う | `{Loader_BasicBlockIndex}` |
+| TEST-LOAD-62 | u16 BasicBlock index上限とNative PC索引の非保持 | 65,536件のBasicBlockを生成するWASM、および複数blockを持つ通常WASM | overflow入力をparseし、通常入力のブロック番号とNative ModuleExecutionViewのlayoutを確認する | 65,535件を超えるblock数を`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。通常入力ではブロック番号に予約値`0xffff`を使わない。Native ModuleExecutionViewはPC index entry・radix表を保持せず、実行中のBasicBlock indexと注釈済み遷移先を使う | `{Loader_BasicBlockIndex}` |
 
 ## 3. テスト検証実績と網羅状況
 

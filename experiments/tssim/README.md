@@ -4,7 +4,7 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 
 ## 作成する目的
 
-旧 `experiments/pysim` の失敗（Python 選択・C++ との二重検証・RV32/x64 固有事情の混入）を踏まえ、本番 C23/C++23 実装の前に次を軽量・型安全に検証する。
+本番 C23/C++23 実装の前に次を軽量・型安全に検証する。
 
 1. **本番へ移植可能なアルゴリズム・データ構造・責務境界を先に動かして検証する**
    - `Map`/`Set`・`any`・仕様違反の全件線形検索を排除し、`BitView<1|2|4>`・`FlatMap`/`FlatSet`（`narrow`/`slice`）・`RadixBinaryTreeView`・2 段折りたたみ XOR vMMIO TLB・連続 untagged 32bit ワード `ExecutionContext`・`FB_CONF_*` 21KB/32KB 予算の下で成立させる。

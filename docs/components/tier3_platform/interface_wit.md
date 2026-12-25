@@ -27,7 +27,7 @@
 - **URI Resolver メソッド**: `resolver.get-interface(uri: string)` により、URI 文字列からインターフェースハンドルを取得可能とする。個別デバイスの WIT リソース型は存在しない——ハンドルに対する操作はすべて IPC コマンドID経由で行う。
 - **HALバッファプール（vMMIO/DYNAMIC）ゼロコピー I/O**: デバイス通信のデータ送受信は、ゲストがI/O開始時に`map-buffer`で選択し、完了時に`unmap-buffer`で解除する固定スロット（vMMIO/DYNAMIC 領域の `hal-buffer-slice`）を通じてゼロコピー／極低レイテンシで実行される。 `{META_RestrictedPhysicalAccess}`
 - **IPC 宛先 URI と階層命名規則**: URI は、`fireball://hal/<type>/<instance>`（例: `fireball://hal/uart/0`, `fireball://hal/gpio/0`, `fireball://hal/timer/0`, `fireball://hal/i2c/0`, `fireball://hal/stdout/0`）の**階層型 URI 命名規則**に従い、**IPC ルータ（`ipc_router`）でHALサブシステムと通信するための宛先 URI** として機能する。
-- **WASI 0.1p 互換ラッパー (Adapter Pattern)**: WASI Preview 1 の標準出力とログ出力は、Tier 3ゲストアダプタが上記の URI Resolver + HALバッファプール機構へ変換する。その他の Preview 1 操作は Tier 3 の uvwasi ドライバへ委譲し、`proc_exit` は Fireball host call でランタイムへ通知する。
+- **WASI 0.1p 互換ラッパー (Adapter Pattern)**: WASI Preview 1 の標準出力は上記の URI Resolver + HALバッファプール機構へ、標準エラーはTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` へ変換する。その他の Preview 1 操作は構成で選択した `WasiPreview1Backend`（製品ではプラットフォーム実装、ホスト評価構成では `uvwasi`）へ委譲し、`proc_exit` は Fireball host call でランタイムへ通知する。
 - **Stateless Interface**: リソースハンドルを通じた操作を行い、ホスト側で状態を管理する。
 
 ## 3. 静的モデル
@@ -130,12 +130,9 @@ FireballのC ABIアダプタをCore Wasmへ静的リンクする場合、WIT名�
 
 各操作の戻り値は`u32`であり、`0`は成功、非0はWASI errno互換の失敗を表す。
 
-#### 5.1.3. 高応答トリガーインターフェース
-<!-- traceability: {Syscall_Mapping} -->
-GPIO のような割り込み応答性・ビットバンギング等の要求から、URI Resolver 経由のハンドルルックアップを介さず、`fireball-call` に直接マッピングされた ID を通じて操作するものとする。ゲスト側の呼び出しラッパーはTier 3で定義し、本書では raw host-call 契約だけを扱う。
-
-- **理由**: ハンドルルックアップのオーバーヘッド排除、レジスタ直結に近いレイテンシの確保。
-- **ID**: `FB_SYSCALL_TRIGGER_SET_PIN`。
+#### 5.1.3. GPIO 操作経路（vMMIO / IPC 両対応）
+<!-- traceability: {Fast_Path_GPIO} {URIAbstraction} -->
+GPIO 操作は、低遅延な **vMMIO 直接ストア（PASSTHROUGH 領域経由）** と、**IPC（`fireball://hal/gpio/0`、`hal_dispatch.md` 正本）** の両対応とする。専用の `fireball_call` ID（旧 `0x16` / `FB_SYSCALL_TRIGGER_SET_PIN`）は設けず、未定義 ID として `WasiErrno.NOSYS` (52) を返す。
 
 ### 5.2 `console-output` の位置づけ
 <!-- traceability: {DictionaryBasedIPC} -->
@@ -145,7 +142,7 @@ GPIO のような割り込み応答性・ビットバンギング等の要求か
 
 標準入出力の物理出力はHALドライバが担当する。ドライバはHAL固定スロットを読み取り、注入された物理トランスポートへ出力する。内部ロガーとは辞書・リングバッファを経由しない別経路であり、両者は排他的に出力順序が保証されるわけではない（インターリーブし得る）。
 
-ゲスト側アダプタが `fireball_call(WASI_FD_WRITE, ...)`（`runtime_syscall.md` 正本）を発行し、ゲストの `print` 呼び出しをこの `fireball://hal/stdout/0` 経路へ変換する。`eprint` はTier 2内部ロガーへ渡し、その出力は低層の`printk` Sinkを使う。`fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・ログ以外の `fd_write` は uvwasi ドライバへ委譲する。ホスト側のディスパッチとHAL操作は、それぞれ `runtime_syscall.md` と `hal_dispatch.md` の契約に従う。
+ゲスト側アダプタが `fireball_call(WASI_FD_WRITE, ...)`（`runtime_syscall.md` 正本）を発行し、ゲストの `print` 呼び出しをこの `fireball://hal/stdout/0` 経路へ変換する。`eprint`（`fd=2`）はTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` で同じ物理出力先へ生バイト同期出力する（辞書ロガー・HAL stdout 非経由）。`fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の `fd_write` は選択した `WasiPreview1Backend`（製品ではプラットフォーム実装、ホスト評価構成では `uvwasi`）へ委譲する。ホスト側のディスパッチとHAL操作は、それぞれ `runtime_syscall.md` と `hal_dispatch.md` の契約に従う。
 
 ### 5.3 命名規則 (Naming Conventions)
 

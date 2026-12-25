@@ -50,7 +50,7 @@ Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索�
 
 ### コンテキストと PIC 契約
 
-- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と関数内 `br_if`（`result_words == 0`）は trace 内で分岐判定して 2 出口チェインへ接続でき、関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラが処理する。`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に CPS exit する）。
+- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と関数内 `br_if`（`result_words == 0`）は trace 内で分岐判定して 2 出口チェインへ接続でき、関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラが処理する。`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止し、同じ辺をハンドラ側で再計数しない）。
 - **リニアメモリビュー**: 借用ホスト基点と有効サイズは `execution_context` に配置する（物理オフセットは対象 ABI で確定、ARMv8-M は TBD）。
 - **位置独立コード（`{PositionIndependentCode}`）**: <!-- definition: {PositionIndependentCode} --> 共通 chain dispatcher はターゲット別アセンブリから生成し、trace ヘッダの `common_code_relative` で相対参照する。共通コード領域には Runtime API 関数ポインタ表への借用ポインタだけを置き、trace にはテーブル添字のみを埋め込む（GOT/PLT や絶対アドレスを埋め込まない）。
 

@@ -82,6 +82,7 @@ COOSとIPCは下表の異常系イベントのみを出力する。イベントI
 | `0x0202` | IPC | `WARN` | `IPC: unknown uri routing failed (uri_handle=%d)` | `uri_handle`, `0`, `0`, `0` |
 | `0x0203` | IPC | `ERROR` | `IPC: message too large (kv_count=%d, max=%d)` | `kv_count`, `max_kv_pairs`, `0`, `0` |
 | `0x0204` | IPC | `ERROR` | `IPC: invalid ownership state (current_state=%d, op=%d)` | `ownership_state`, `operation`, `0`, `0` |
+| `0x0401` | Logging / printk | `ERROR` | `LOG: invalid log (id=0x%06x, level=%d)` | `dict_id`, `level`, `0`, `0` |
 
 ## 4. 動的モデル
 
@@ -93,8 +94,8 @@ COOSとIPCは下表の異常系イベントのみを出力する。イベントI
 部分書込みは未完了として0を返す。呼出元は戻り値から欠落を判定する。出力バスは到達と正しさを保証しない。停止と再送は行わない。
 
 辞書IDは`0..0xFFFFFF`、各引数は`u32`の範囲に限る。
-未知ID、不正レベル、ヘッダ欠損、引数部欠損は契約違反として検出する。
-未知IDから次の境界を推測して復号を継続しない。
+未知IDまたは不正レベルを検出した場合はシステムを停止させず、`0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を診断出力して処理を継続する。
+ヘッダ欠損・引数部欠損はレコード境界を決定できないため、その位置以降の復号を継続せず`0x0401`を出力して当該レコードを破棄する（未知IDから次の境界を推測して復号を継続しない）。
 異なる引数数の辞書と旧20バイト固定形式は対象外である。
 
 ### 4.2 バイナリのBase64出力

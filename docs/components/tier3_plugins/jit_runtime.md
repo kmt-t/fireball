@@ -50,7 +50,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
   - `1: EXECUTED`（実行済み）
   - `2: HOT`（コンパイル要求中）
   - `3: COMPILED`（コンパイル済み・常駐 trace 対応あり）
-- **コンパイル対象可否マスク（`{TrackableBlockMask}`）**: <!-- definition: {TrackableBlockMask} --> コード領域全体に対するカード単位の 1 bit マスク。通常命令を含み後続ブロックを持ち `min_trace_bytes` 以上のブロックを候補とし、コンパイル失敗時は該当カードを解除する。trackable 変化・trace 設置/破棄時は、ブロックの `jit_cache_reference` を [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約値に同期する。
+- **コンパイル対象可否マスク（`{TrackableBlockMask}`）**: <!-- definition: {TrackableBlockMask} --> コード領域全体に対するカード単位の 1 bit マスク。通常命令を含み後続ブロックを持ち、命令別利得スコア閾値（`S_threshold = 9`、`{JIT_CandidateBitmap}`）を満たすブロックを候補とし、コンパイル失敗時は該当カードを解除する。trackable 変化・trace 設置/破棄時は、ブロックの `jit_cache_reference` を [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約値に同期する。
 - **カード更新表とエイジングカーソル**: `UNEXECUTED` から `EXECUTED` への遷移時に該当カードの dirty bit を立てる 1 bit 表（`fireball::bit_view<1>`）と、巡回位置を保持するカーソル。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。ARMv8-M の物理配置と先頭領域サイズは TBD とする。
@@ -97,11 +97,13 @@ flowchart TD
 | **`+6`** | 約 +12〜13 命令短縮 | 整数乗算・比較・即値・ローカル操作（`i32.clz`/`ctz` は API 経路） | `i32.mul`, `i32.eqz..ge_u`, `i32.clz/ctz`, `*.const`, `local.get/set/tee` |
 | **`+5`** | 約 +10〜11 命令短縮 | 境界検査付きメモリアクセス・剰余・循環シフト | `i32.load*`, `i32.store*`, `i32.rotl/rotr`, `i32.rem_s/u` |
 | **`+4`** | 約 +8 命令短縮 | 整数除算・global・メモリサイズ・スタック操作 | `i32.div_s/u`, `global.get/set`, `memory.size`, `select`, `drop`, `nop` |
-| **`+3`** | 約 +6〜7 命令相当 | 64bit/浮動小数点演算・変換・その他 Runtime API 経路 | `i64.add/sub/mul`, `f32/f64.*`, `i32.popcnt`, `i64` 比較/演算, 型変換 (`0xA7..0xC4`), その他 memory access |
-| **`0`** | 0 命令短縮 | 構文デリミタ | `block`, `loop`, `else`, `end` |
-| **`-1`** | 約 -2 命令ペナルティ | 関数間 call 境界 | `call` |
+| **`+3`** | 約 +6〜7 命令相当 | 64bit/浮動小数点演算・変換・その他 Runtime API 経路 | `i64.add/sub/mul`, `f32/f64.*`, `i32.popcnt`, `i64` 比較/演算, 型変換 (`0xA7..0xC4`のうちstencil対応済み命令。未対応命令は `0` 以下), その他 memory access |
+| **`0`** | 0 命令短縮 | 構文デリミタ・制御境界・未対応命令 | `block`, `loop`, `if`, `else`, `end`, `br`, `br_if`, `br_table`, `return` |
+| **`-1`** | 約 -2 命令ペナルティ | 関数間 call 境界 | `call`, `call_indirect` |
 | **`-2`** | 約 -4 命令ペナルティ | 一括メモリ操作・拡張等の重量 API | `memory.grow`, `0xFC` 飽和変換・`memory.copy/fill` |
 | **`-8` (MIN)** | 最大ペナルティ | 必ず trap する命令 | `unreachable` |
+
+※ 本スコア表はヒューリスティック値であり、各命令の stencil 実装範囲および対象ターゲットの実測短縮命令数に基づいて校正する（stencil 未対応の命令へ正スコアを与えて誤昇格させない）。
 
 #### キャッシュ参照・ホットスポット昇格・3 面ローテーション
 
@@ -189,7 +191,7 @@ stateDiagram-v2
 ### 4.3 トレース実行時の境界整合と復帰
 <!-- traceability: {JIT_RuntimeAPI} {DirectBytecodeExecution} {JIT_OldestExecuteOnly} -->
 
-- **分岐と後方辺の扱い（`{TraceTwoExitBranchChain}`）**: <!-- definition: {TraceTwoExitBranchChain} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に CPS exit する。復帰後に実行済み命令を再実行しない。
+- **分岐と後方辺の扱い（`{TraceTwoExitBranchChain}`）**: <!-- definition: {TraceTwoExitBranchChain} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。復帰後に実行済み命令を再実行しない。
 - **後方辺の計数と制御移譲（`{GOTCHA-JITR-08}`）** <!-- definition: {GOTCHA-JITR-08} --> 取得した後方辺は、遷移先の命令を実行する前に一度だけ計数し、閾値に達したら遷移先で停止する。JIT 昇格や常駐 trace への移譲が先に起きると、復帰せずに処理した辺が計数から抜け、次の反復の書込みが yield より先に見える。計数を別の経路へ引き渡す場合も、同じ辺を双方で数えない。
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
 - **関数復帰（`{JitReturnViaRuntimeApi}`）**: <!-- definition: {JitReturnViaRuntimeApi} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。

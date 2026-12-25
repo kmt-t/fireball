@@ -74,7 +74,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | **構文デリミタ**（`block`, `loop`, `else`, `end`） | 機械語を生成しない（0 バイト）。 | Loader の静的メタデータで解決する。 |
 | **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
-| **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `br` 位置で CPS exit する。 |
+| **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。 |
 | **関数呼出し**（`call`, `call_indirect`） | 最後の operation として出力し、直後を終端位置に記録する。 | 共通コード領域の借用テーブル経由で Tier 2 CPS ハンドラへ tail-call する（絶対アドレスを埋め込まない、chain しない）。 |
 | **RPN 注釈式区間**（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列（`0x00..0x3F`：`PUSH_*`・`BINOP`・`UNOP`・18 種 `SPEC`・`NUMERIC_OP`・`FC_SAT_OP`・2 語 `PUSH/END`・`END_TEE`・`END_*`）を直接ステンシルへ lower する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |
 | **直接ステンシル対象命令**（非 RPN 固定長注釈命令） | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
@@ -97,7 +97,7 @@ flowchart TD
 
 JIT トレースとインタープリタが共有オペランド領域上で相互運用するため、以下の不変条件（`{TraceBoundaryInvariant}`）を保持し、C++ Interpreter 復帰境界で共有状態を同期する（`{TraceBoundaryInvariant}`）。 <!-- definition: {TraceBoundaryInvariant} -->
 
-1. **基本ブロック入口の共有スタック契約**: 入口 `sp` は BasicBlock 開始時の共有スタック位置を指す。コンパイラは相対 stack effect を追跡し、入口以前から存在する値を消費しても負の相対深さで拒否しない。
+1. **基本ブロック入口の共有スタック契約**: 入口 `sp` は BasicBlock 開始時の共有スタック位置を指す。相対深さ `< 0`（入口以前の値を消費するブロック）は Interpreter へ委譲でき、任意拡張として相対 stack effect を追跡して JIT 化してもよい（負の相対深さ時の入口値消費は必須要件としない）。
 2. **境界での状態同期**: chain 先の trace は現在 trace が確定した共有状態を引き継ぐ。Interpreter へ戻る境界では `execution_context` と共有オペランドスタックを同期する。
 3. **二重実行の防止**: 制御状態・条件値・スタック巻き戻しは処理経路側で一度だけ実行し、復帰後に制御命令を再実行しない。取得済み LOOP 後方辺は `loop_jump_count` へ一度だけ加算する。
 4. **共有スタック範囲不変条件**: コンパイラはトレースが使用する最大ワード数を `stack_words` としてヘッダに記録し、予約済み関数最大高の範囲内で書き込む。

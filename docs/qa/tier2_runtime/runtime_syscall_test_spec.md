@@ -31,7 +31,7 @@
 | TEST-SYS-13 | `MMIO_READ8`/`MMIO_WRITE8` | 同上をバイト単位で | 同様の手順 | 同様の結果（幅8bit） | runtime_syscall.md (MMIO) |
 | TEST-SYS-14 | `MMIO_BULK_READ`/`WRITE`のサイズ不正 | `byte_count`が不正（範囲外・0等） | 呼び出す | `ERR_INVALID_SIZE`相当を返す | runtime_syscall.md (MMIO) |
 | TEST-SYS-15 | `MMIO_BULK_READ`のゲスト書き込み先境界チェック | `dest_offset`がゲストメモリ範囲外 | 呼び出す | `ERR_OUT_OF_BOUNDS`相当を返し、ゲストメモリ外への書き込みが発生しない | fb_offset_t |
-| TEST-SYS-16 | `TRIGGER_SET_PIN`(0x16)の安全なNOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 専用GPIOレジスタ配線が未実装のためディスパッチテーブル未登録であり、`{UndefinedSyscallNoSys}`の規定通り`WasiErrno.NOSYS`(52)を安全に返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), {UndefinedSyscallNoSys} |
+| TEST-SYS-16 | 廃止済み旧ID `0x16`の未定義NOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 旧`TRIGGER_SET_PIN`（`0x16`）は廃止済みであり、GPIOはvMMIO直接ストアとIPC（`fireball://hal/gpio/0`）の両対応とする。未定義IDとして`{UndefinedSyscallNoSys}`の規定通り`WasiErrno.NOSYS`(52)を返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), {UndefinedSyscallNoSys} |
 
 ### 専用 vDMA host call
 <!-- traceability: {VDMA} {OwnershipTransfer} -->

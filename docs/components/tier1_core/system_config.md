@@ -142,7 +142,6 @@ vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較�
 | `FB_CONF_DEBUG_MAX_BREAKPOINTS` | 最大ブレークポイント数 | `8` | `{META_ConfigurableSystem}` |
 | `FB_CONF_DEBUG_MAX_ASSERTIONS` | デバッガが保持するassertion記録の最大数 | `64` | |
 | `FB_CONF_DEBUG_PACKET_SIZE` | RSPパケットバッファサイズ | `256` | |
-| `FB_CONF_DEBUG_MAX_PC_SAMPLES` | プロファイラバッファに保持可能なPCサンプリングエントリの最大件数 | `64` | `Debug_Integrated` `{META_NoStdVector}` |
 
 #### 3.3.6 タスクID型・予約値
 <!-- traceability: {GLOBAL_StaticScalability} -->

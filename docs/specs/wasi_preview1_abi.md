@@ -48,7 +48,9 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | `NOENT` | 44 | 対象未登録 |
 | `NOMEM` | 48 | メモリ確保失敗 |
 | `NOSYS` | 52 | 未実装システムコール |
+| `NOTSUP` | 58 | 非サポート操作 |
 | `PERM` | 63 | 権限拒否 |
+| `SPIPE` | 70 | シーク不可（パイプ/ストリーム） |
 | `NOTCAPABLE` | 76 | capability権限不足 |
 
 ---
@@ -60,11 +62,11 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
-| **`fd_write`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nwritten: ptr) -> errno_t` | `libfireball` が `get-interface`、HALバッファ、`stream-write`へ変換する。 | `SUCCESS` (0)<br>`EBADF` (不正なFD)<br>`EFAULT` (メモリ境界外) |
-| **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `libfireball` が `get-interface`、HALバッファ、`stream-read`へ変換する。 | `SUCCESS` (0)<br>`EAGAIN` (データ未着)<br>`EBADF` |
-| **`fd_close`** | `(fd: fd_t) -> errno_t` | `fd>=3` の IPC 接続チャネルをクローズ。`fd=0..2` のクローズは無視して成功。 | `SUCCESS` (0)<br>`EBADF` |
-| **`fd_seek`** | `(fd: fd_t, offset: int64, whence: uint8, newoffset: ptr) -> errno_t` | ストリーム型デバイスのため非サポート。 | `ESPIPE` (パイプ/ストリームのためシーク不可) |
-| **`fd_fdstat_get`**| `(fd: fd_t, stat: ptr) -> errno_t` | `fd=0..2` に対し `FILETYPE_CHARACTER_DEVICE` と `RIGHTS_FD_READ/WRITE` を返却。 | `SUCCESS` (0)<br>`EBADF` |
+| **`fd_write`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nwritten: ptr) -> errno_t` | `fd=1`: `libfireball` が `get-interface`、HALバッファ、`stream-write`へ変換する。<br>`fd=2`: Tier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` で生バイト同期出力する（辞書ロガー・HAL stdout 非経由）。<br>`fd>=3`: プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲。 | `SUCCESS` (0)<br>`AGAIN` (6: HALバッファ占有)<br>`BADF` (8: 不正なFD)<br>`FAULT` (21: メモリ境界外) |
+| **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `fd=0`: プラットフォーム実装（HAL `stream-read` 等、ホスト評価構成では `uvwasi`）へ委譲する。POSIXに準拠し、EOFは `SUCCESS` (0)・`nread=0`、非ブロッキング（`FDFLAG_NONBLOCK`）でデータ未着の場合は `AGAIN` (6) を返す。<br>`fd>=3`: プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲。 | `SUCCESS` (0: 正常読込またはEOF)<br>`AGAIN` (6: `FDFLAG_NONBLOCK`時のデータ未着・HALバッファ占有)<br>`BADF` (8)<br>`FAULT` (21) |
+| **`fd_close`** | `(fd: fd_t) -> errno_t` | `fd>=3` のチャネル／ハンドルをクローズ（ホスト評価構成では `uvwasi`）。`fd=0..2` のクローズは無視して成功。 | `SUCCESS` (0)<br>`BADF` (8) |
+| **`fd_seek`** | `(fd: fd_t, offset: int64, whence: uint8, newoffset: ptr) -> errno_t` | ストリーム型デバイスのため非サポート（POSIX準拠で `SPIPE`）。 | `SPIPE` (70: パイプ/ストリームのためシーク不可) |
+| **`fd_fdstat_get`**| `(fd: fd_t, stat: ptr) -> errno_t` | `fd=0..2` に対し `FILETYPE_CHARACTER_DEVICE` と `RIGHTS_FD_READ/WRITE` を返却。 | `SUCCESS` (0)<br>`BADF` (8) |
 | **`fd_fdstat_set_flags`**| `(fd: fd_t, flags: uint16) -> errno_t` | ノンブロッキングフラグ（`FDFLAG_NONBLOCK`）の設定。 | `SUCCESS` (0) |
 
 ---
@@ -74,8 +76,8 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
-| **`clock_time_get`** | `(id: clockid_t, precision: timestamp_t, time: ptr) -> errno_t` | `CLOCKID_MONOTONIC`: SysTick / Hardware Timer HAL から起動後ナノ秒を取得。<br>`CLOCKID_REALTIME`: RTC HAL（またはエポック時刻）を取得。 | `SUCCESS` (0)<br>`EINVAL` (未定義クロックID) |
-| **`clock_res_get`** | `(id: clockid_t, resolution: ptr) -> errno_t` | ハードウェアタイマーの分解能（例: 1000ns = 1µs）を返却。 | `SUCCESS` (0) |
+| **`clock_time_get`** | `(id: clockid_t, precision: timestamp_t, time: ptr) -> errno_t` | `CLOCKID_MONOTONIC` (1): SysTick / Hardware Timer HAL から単調増加ナノ秒を取得。<br>`CLOCKID_REALTIME` (0): POSIXに準拠し、Unixエポック（`1970-01-01T00:00:00Z`）基準のナノ秒（RTC HAL、ホスト評価構成ではホストエポック時刻）。 | `SUCCESS` (0)<br>`FAULT` (21)<br>`INVAL` (28: 未定義クロックID)<br>`NOTSUP` (58: RTC非搭載環境での `REALTIME`) |
+| **`clock_res_get`** | `(id: clockid_t, resolution: ptr) -> errno_t` | ハードウェアタイマーの分解能（例: 1000ns = 1µs）を返却。 | `SUCCESS` (0)<br>`INVAL` (28: 未定義クロックID) |
 
 ---
 
@@ -85,7 +87,7 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
 | **`proc_exit`** | `(rval: exitcode_t) -> void` | カレントタスクを `TERMINATED` 状態へ遷移させ、COOS スケジューラへ通知。タスクスタックを回収。 | 復帰しない（`noreturn`） |
-| **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | マイコン内蔵の TRNG (True Random Number Generator) HAL から物理乱数バイト列を充填。 | `SUCCESS` (0)<br>`EFAULT` |
+| **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | プラットフォーム実装（マイコン内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）から乱数バイト列を書込み権限・境界検査つきで充填。 | `SUCCESS` (0)<br>`FAULT` (21) |
 | **`sched_yield`** | `() -> errno_t` | カレントタスクを一時中断し、READY キュー内の同優先度タスクへ制御を譲渡（COOS `yield` 呼出）。 | `SUCCESS` (0) |
 | **`environ_get`** / **`environ_sizes_get`** | `(environ: ptr, environ_buf: ptr) -> errno_t` | 静的コンフィグ（`system_config_details`）で定義された環境変数テーブルを返却。 | `SUCCESS` (0) |
 | **`args_get`** / **`args_sizes_get`** | `(argv: ptr, argv_buf: ptr) -> errno_t` | タスク起動時に渡された引数文字列テーブルを返却。 | `SUCCESS` (0) |

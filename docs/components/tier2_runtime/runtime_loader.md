@@ -165,7 +165,7 @@ JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定�
 ローダはロード時に各関数の命令ストリームを検証し、実行用メタデータ（制御対応表、基本ブロック範囲、注釈プール、`drop`/`select` 幅）を確定する。ここで $B$ はローカル宣言の直後から関数末尾の `end` までの命令バイト数である。
 
 - **入力・構文検証**: 命令と即値を復号し、対応する命令形式と最大制御ネスト深さ（`FB_CONF_MAX_NESTING_DEPTH` 以下）を検証する。
-- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。
+- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` / `Module_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。WASM Core 1.0 仕様上ありえない範囲外の `local` / `global` / `call` / `call_indirect` 索引および不変グローバルへの `global.set` は事前検証の責務とし、オンデバイスローダおよび実行ホットパスでは再検査しない（事前検証を満たさない入力は保証外）。
 - **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で65,535件以下の基本ブロック境界を確定する。
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 

@@ -158,7 +158,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-20 | 深い再帰呼出しとCallStack復帰 | 統合スタック初期化 | `fib(12)` を実行 | スタックオーバーフローやCallFrame破壊を起こさず、正確に `144` を返す | `ThreadedInterpreter`, `StaticBranchMetadata` |
+| TEST-INT-20 | 深い再帰呼出しとCallStack復帰 | 分離スタック（CallStack / オペランドスタック / ローカル値領域）初期化 | `fib(12)` を実行 | スタックオーバーフローやCallFrame破壊を起こさず、正確に `144` を返す | `ThreadedInterpreter`, `StaticBranchMetadata` |
 | TEST-INT-21 | テーブル動的ディスパッチ (`call_indirect`) | 関数テーブル登録済み | `dispatch_calc(op_id, a, b)` | 指定した演算関数（add/sub/mul/xor）が型安全にディスパッチされて正しい値を返す | `ThreadedInterpreter`, `CPS_3Args` |
 | TEST-INT-22 | 多段ジャンプスイッチ (`br_table`) | ブロックネスト | `test_br_table(selector)` | セレクタ値（0/1/2/default）に応じて注釈済みの分岐先へジャンプし、結果を正しく保持する | `StaticBranchMetadata` |
 
@@ -228,13 +228,13 @@ InterpreterのLOOP後方分岐しきい値4で、進捗(4,4)から(96,96)まで�
   - GDB サーバー（`GDBServer`）が実 TCP ソケットでリッスン
   - GDB クライアントからの接続、パケット送受信（`?`, `g`, `G`, `m`, `M`, `Z0`, `z0`, `s`, `c`）
   - 仮想レジスタ（PC, SP, FP, TOS, Locals）の読み出し・動的書き換え
-  - ブレークポイント設定とヒット時の `$S05`（SIGTRAP）停止
+  - ブレークポイント設定とヒット時の `$T05thread:01;`（SIGTRAP）停止
   - デバッグ構成のInterpreter-only実行とDebugger + JIT同時構成の拒否（`{DebuggerInterpreterComposition}`）
   - 単歩ステップ実行（`s`）と正常終了（`$W00`）
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-60 | TCP ソケット接続と停止理由クエリ | GDBServer 稼働中 | `?` パケット送信 | クライアント接続が受理され、`$S05#b8`（SIGTRAP）が返却される | `RSPMinimalSet` |
+| TEST-INT-60 | TCP ソケット接続と停止理由クエリ | GDBServer 稼働中 | `?` パケット送信 | クライアント接続が受理され、`$T05thread:01;#...`（SIGTRAP）が返却される | `RSPMinimalSet` |
 | TEST-INT-61 | 20 仮想レジスタ読み出し・書き換え | 停止中 | `g` および `G` パケット送信 | 160文字 HEX 列で全仮想レジスタが正しく取得・変更される | `RSPMinimalSet` |
 | TEST-INT-62 | メモリ検査・書き換え | 停止中 | `m` および `M` パケット送信 | 指定オフセットのバイト列が読み書きされ、JITキャッシュ操作は発生しない | `RSPMinimalSet`, `MemoryBoundaryCheck` |
 | TEST-INT-63 | ブレークポイント停止とステップ実行 | 実行中 | `Z0` でブレークポイント設定後 `c` / `s` | 指定 PC で正確にトラップ停止し、単歩ステップ実行で 1 命令進む | `RSPMinimalSet` |
@@ -325,7 +325,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-100 | HAL GPIO 入出力とエッジ IRQ | GPIO ドライバ初期化 | ピン出力設定後値トグル | ピン状態が正しく反転し、登録された IRQ コールバックがトリガされる | `HAL_PeripheralDrivers` |
 | TEST-INT-101 | HAL I2C 仮想温度センサ読み書き | I2C バス初期化 | 0x48 のレジスタ R/W | 温度値 `0x1980` が読み出され、設定レジスタが正常に更新される | `HAL_PeripheralDrivers` |
 | TEST-INT-102 | HAL SPI 4KB EEPROM 書き込み・読み出し | SPI ドライバ初期化 | WREN $\to$ Write $\to$ Read | 指定アドレスに書き込んだバイト列が 100% 一致して読み出される | `HAL_PeripheralDrivers` |
-| TEST-INT-103 | WASI In-Memory VFS シークと読み書き | 仮想 FD 3 (config.ini) | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる | `WASI_InMemVFS` |
+| TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホスト評価VFSの仮想 FD 3 (config.ini) | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる（ストリームFD `0..2` は `SPIPE (70)`） | `WASI_InMemVFS` |
 | TEST-INT-104 | WASI 標準ストリームバッファリング | `stdin` にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
 | TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_InMemVFS` |
 
@@ -391,7 +391,7 @@ sequenceDiagram
 
 NativeInterpreter、RuntimeEngine、Gateway、WASI変換、IPC、COOS、HALタスク、DummyDriverを実実装で接続する。
 物理ストリーム境界を置換し、実HALタスク上の呼出し、固定スロットの参照、guestの結果更新前の実行を観測する。
-標準出力以外のWASI委譲は、既存uvwasi portの制御可能なモックを使う。
+標準出力・標準エラー以外のWASI委譲は、ホスト評価構成向けuvwasi portの制御可能なモックを使う。
 製品のUVWASI実装や物理ハードウェアの適合確認とは独立した試験である。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |

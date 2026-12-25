@@ -236,8 +236,14 @@ class Logger:
         arg3: int = 0,
     ) -> LogResult:
         """Logs an event via dictionary offset and up to 4 integer arguments."""
-        assert 0 <= dict_offset <= 0x00FF_FFFF
-        self.dictionary.argument_count(dict_offset)
+        if not (0 <= level <= int(LogLevel.FATAL)) or not (0 <= dict_offset <= 0x00FF_FFFF):
+            self._emit_invalid_log(dict_offset, int(level))
+            return LogResult.FILTERED
+        try:
+            self.dictionary.argument_count(dict_offset)
+        except AssertionError:
+            self._emit_invalid_log(dict_offset, int(level))
+            return LogResult.FILTERED
         assert 0 <= arg0 <= 0xFFFF_FFFF
         assert 0 <= arg1 <= 0xFFFF_FFFF
         assert 0 <= arg2 <= 0xFFFF_FFFF
@@ -245,6 +251,10 @@ class Logger:
         if level < self.min_level:
             return LogResult.FILTERED
         return self.ring_buffer.push(level, dict_offset, arg0, arg1, arg2, arg3)
+
+    def _emit_invalid_log(self, dict_offset: int, level: int) -> None:
+        msg = f"[ERROR] LOG: invalid log (id=0x{dict_offset & 0xFFFF_FFFF:06x}, level={level})\n"
+        self.transport.transmit(memoryview(msg.encode("utf-8")))
 
     def _encode(self, entry: LogEntry) -> int:
         argument_count = self.dictionary.argument_count(entry.dict_offset)
@@ -305,14 +315,21 @@ class Logger:
 
 
 def decode_record(data: bytes, dictionary: LogDictionary) -> str:
-    """完全な1レコードを物理出力前に復号する。"""
-    assert len(data) >= 4
+    """完全な1レコードを物理出力前に復号する。不正入力は停止せず0x0401相当を返す。"""
+    if len(data) < 4:
+        return f"[ERROR] LOG: invalid log (id=0x000000, level=-1)"
     record = memoryview(data)
-    assert 0 <= record[0] <= int(LogLevel.FATAL)
-    level = LogLevel(record[0])
+    raw_level = record[0]
     offset = record[1] | (record[2] << 8) | (record[3] << 16)
-    record_size = 4 + 4 * dictionary.argument_count(offset)
-    assert len(data) == record_size
+    if not (0 <= raw_level <= int(LogLevel.FATAL)):
+        return f"[ERROR] LOG: invalid log (id=0x{offset:06x}, level={raw_level})"
+    try:
+        record_size = 4 + 4 * dictionary.argument_count(offset)
+    except AssertionError:
+        return f"[ERROR] LOG: invalid log (id=0x{offset:06x}, level={raw_level})"
+    if len(data) != record_size:
+        return f"[ERROR] LOG: invalid log (id=0x{offset:06x}, level={raw_level})"
+    level = LogLevel(raw_level)
     args = tuple(
         record[index]
         | (record[index + 1] << 8)

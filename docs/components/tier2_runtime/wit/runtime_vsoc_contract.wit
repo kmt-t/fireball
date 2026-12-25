@@ -42,9 +42,6 @@ interface debug {
     /// ブレークポイント設定・解除
     set-breakpoint: func(pc: u32) -> bool;
     clear-breakpoint: func(pc: u32) -> bool;
-
-    /// 実行時プロファイラサンプリング頻度の問い合わせ
-    get-execution-count: func(pc: u32) -> u32;
 }
 
 /// vSoC ワールド

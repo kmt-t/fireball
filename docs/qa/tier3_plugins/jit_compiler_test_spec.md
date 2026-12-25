@@ -73,10 +73,10 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITC-50 | BasicBlock入口から持ち越すoperand stack値 | 有効なWASM control-flow mergeで既存stack値を消費する命令から始まるBasicBlock | 直前命令が積んだ値を残してBasicBlockへ入り、traceを生成・実行する | 相対stack depthが負になることを拒否理由にせず、traceが入口`sp`を基準に既存値を読み、正しい`sp`と結果を維持してJIT実行を続ける | `TraceBoundaryInvariant` |
+| TEST-JITC-50 | BasicBlock入口から持ち越すoperand stack値（任意拡張） | 有効なWASM control-flow mergeで既存stack値を消費する命令から始まるBasicBlock | 直前命令が積んだ値を残してBasicBlockへ入り、任意拡張有効時はtraceを生成・実行する（非対応時はInterpreterへ委譲） | 相対stack depthが負になるブロックはInterpreterへ安全に委譲して結果を一致させる。任意拡張を実装する場合は入口`sp`を基準に既存値を読み、正しい`sp`と結果を維持してJIT実行を続ける | `TraceBoundaryInvariant` |
 | TEST-JITC-51 | 制御命令と実行境界の状態整合 | `call`, `call_indirect`, `br_table`, import／host call, `return`を含む関数 | Interpreter単独実行と、対応するJIT経路の結果・共有状態・境界理由を比較する | 条件値、結果値、stack、frame、PC、境界理由がInterpreter単独実行と一致する。呼出し意味論はInterpreter仕様に従う。JIT処理済み命令をInterpreterで再実行しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)「関数呼出し境界」、TraceBoundaryInvariant |
 | TEST-JITC-52 | トレース境界での共有スタック位置 | JIT トレース実行終了時 | スタック内容とコンテキストを確認 | 命令の後も生存するWASM値は共有オペランド領域に保持し、trace脱出時の`ip`と`stack_pointer`が最終状態に一致する | 「共有スタック範囲不変条件」 |
-| TEST-JITC-53 | 制御分岐の意味論とInterpreter CPS境界 | `if`、`br`、`br_if`、`br_table`で終わるtraceと常駐target | 条件値、stack、遷移先、CPS handlerとnative chainの有無を観測する | `if`、`br`、`br_if`はtraceとRuntime APIに含めず、Interpreter CPS handlerが一度だけ実行する。分岐先へnative chainせず、制御状態はInterpreter単独実行と一致する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `TraceBoundaryInvariant` |
+| TEST-JITC-53 | 制御分岐のtrace内処理と対象外CPS境界 | 関数内`if`・`br_if`（`result_words == 0`）・`br`、および対象外（関数脱出・`result_words != 0`・`br_table`）で終わるtraceと常駐target | 条件値、stack、遷移先、2出口chainとInterpreter CPS handler呼出しを観測する | 関数内`if`・`br_if`（`result_words == 0`）と`br`はtrace内で判定・スタック調整して対象先へchainできる。対象外分岐のみInterpreter CPS handlerが一度だけ実行し、制御状態はInterpreter単独実行と一致する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `TraceBoundaryInvariant` |
 | TEST-JITC-54 | 共通コード領域chain dispatcher経由のtrace遷移 | 直線後続ブロックのtraceが常駐 | trace終端の相対分岐とchain targetを確認して実行 | trace末尾の相対分岐が共通コード領域のchain dispatcherを指す。dispatcherはtarget bodyへtail-jumpし、未接続なら現在traceへ戻る。C++ handler実行後のdispatcher遷移はchainに含めない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITC-55 | JIT対応命令と制御終端のhandler経由 | JITが対応する算術・ローカル命令、および`BR`/`BR_IF`/`BR_TABLE`等の制御終端 | 各traceの生成・実行とC++ handler呼出しを確認する | 対応命令はtrace bodyで実行され、制御終端はInterpreter handlerが一度処理する。構文終端を無条件に消去せず、条件値を一度消費し、静的branch metadataからstackと遷移先を復元する | `jit_abi.md` |
 | TEST-JITC-58 | Interpreter CPS分岐時のstack巻き戻しと結果値保持 | ラベル脱出に伴うstack巻き戻しを持つ`br` / `br_if` | Interpreter単独実行と、分岐直前trace後にCPS handlerを実行する経路を比較する | 分岐opcodeはtrace外で一度だけ実行する。条件値の消費、結果値保持、stack復元、遷移先PCが一致する | 「制御フロー・コール境界の状態整合不変条件」 |
@@ -112,7 +112,7 @@
 
 ## 4. 未検証・スコープ外
 
-`if`、`br`、`br_if`をJIT機械語またはRuntime APIで直接処理する経路と、分岐先へのnative chainは対象外である。TEST-JITC-51, TEST-JITC-53, TEST-JITC-55, TEST-JITC-58はtrace終端後のInterpreter CPS処理を検証する。`br_table`、関数境界、および他の境界命令はそれぞれのInterpreter復帰契約に従う。
+関数脱出や`result_words != 0`の`br_if`、`br_table`、関数境界、および他の対象外境界命令はそれぞれのInterpreter CPS復帰契約に従う。TEST-JITC-51, TEST-JITC-53, TEST-JITC-55, TEST-JITC-58はtrace内分岐チェインおよび対象外命令のInterpreter CPS処理を検証する。
 
 - TEST-JITC-22は本番C++ ABI probeと通常C ABIでコンパイルしたステンシルの関数型、header、body位置を確認する。`local_base`は`execution_context`から読み出す。異なるホストABIの検証は対応する環境で行う。ARMv8-Mの物理配置はTBDとする。
 

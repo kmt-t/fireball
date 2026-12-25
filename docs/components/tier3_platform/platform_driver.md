@@ -31,9 +31,9 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 | :--- | :--- |
 | `stdout_uri` | `fireball://hal/stdout/0` |
 
-WASIの結線設定は標準出力とログだけを対象とする。WASI Preview 1 の
-`fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・ログ以外の
-`fd_write` は、構成で選択されたWASI Preview 1バックエンドへ委譲する。
+WASIの結線設定は標準出力とprintk（標準エラー生バイト出力）だけを対象とする。WASI Preview 1 の
+`fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の
+`fd_write` は、構成で選択されたWASI Preview 1バックエンド（製品ターゲットではTRNG・RTC等のプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
 タイマーやUARTのURIをWASI結線へ追加してはならない。
 
 Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、`DebuggerSink`契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。

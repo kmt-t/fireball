@@ -26,7 +26,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WIT-10 | WIT由来raw Core Wasm binding | raw host-call WITとClang・llvm-ar・wasm-ldがある | WITを生成器へ渡し、bindingをarchiveへ格納してguestへリンクする | 実guestのimportが4fieldと規定のi32型になる。archiveを省くとリンク失敗する。未対応WITは生成失敗する | `WIT_Interface_Spec` |
-| TEST-WIT-11 | Trigger(GPIO)の直接マッピング | `FB_SYSCALL_TRIGGER_SET_PIN`等 | `fireball_call`に直接該当IDを渡す | ハンドルルックアップを経由せず直接操作される | WIT_Interface_Spec |
+| TEST-WIT-11 | GPIO操作のvMMIO / IPC両対応と旧`0x16`廃止 | GPIO操作および旧ID `0x16` | vMMIO直接ストア、IPC（`fireball://hal/gpio/0`）、および`fireball_call(0x16, ...)`を実行 | GPIOはvMMIO直接ストアとIPCで操作され、廃止済みの`fireball_call(0x16, ...)`は`WasiErrno.NOSYS`(52)を返す | `runtime_syscall.md`, `hal_dispatch.md` |
 
 ### vIRQ / vDMA 専用ホストコール
 <!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {VDMA} -->
@@ -40,9 +40,9 @@
 <!-- traceability: {HAL_Interface} {URIAbstraction} {WASI_Implementation} -->
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-WIT-20 | 任意長生バイト列の出力 | ゲストが`print`/`eprint`相当を実行 | `resolver.get-interface("fireball://hal/stdout/0")`、固定バッファスロット、`stream-write`を順に利用 | データがそのまま物理トランスポートへ渡される（辞書変換もリングバッファ構造化もされない） | `libfireball_test_spec.md` |
+| TEST-WIT-20 | 任意長生バイト列の出力（stdout） | ゲストが`print`相当（`fd=1`）を実行 | `resolver.get-interface("fireball://hal/stdout/0")`、固定バッファスロット、`stream-write`を順に利用 | データがそのまま物理トランスポートへ渡される（辞書変換もリングバッファ構造化もされない）。`eprint`（`fd=2`）はTier 1 `printk.write_raw`へ送る | `libfireball_test_spec.md` |
 | TEST-WIT-21 | 内部ロガーとの排他性なし（インターリーブ許容） | 内部ロガーのflushとコンソール出力経路の書き込みが同時期に発生 | 両方を実行 | 出力順序の保証はされない（インターリーブし得る）ことを仕様として確認する（バグではない） | 末尾 |
-| TEST-WIT-22 | WASI_FD_WRITE→コンソール出力経路への自動ルーティング | ゲストの`print`/`eprint` | `libfireball` が `fireball_call(WASI_FD_WRITE,...)`を発行 | `fireball://hal/stdout/0`を解決し、HALの`stream-write`へ変換される | `libfireball_test_spec.md` |
+| TEST-WIT-22 | WASI_FD_WRITE→stdout / stderr経路への自動ルーティング | ゲストの`print`（`fd=1`）および`eprint`（`fd=2`） | `libfireball` が `fireball_call(WASI_FD_WRITE,...)`を発行 | `fd=1`は`fireball://hal/stdout/0`の`stream-write`へ、`fd=2`はTier 1 `printk.write_raw`へ変換される（辞書ロガー・HAL stdout 非経由） | `libfireball_test_spec.md` |
 
 ### HAL公開契約
 <!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} -->
@@ -55,7 +55,7 @@
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} {META_RecoveryStrategy} {Syscall_Mapping} {GLOBAL_InterruptWakeup} {VDMA} -->
 
-`TEST-WIT-11` では GPIO の直接操作経路を追う。`TEST-WIT-20..TEST-WIT-22` では生バイト列を出力端で比較し、内部ログとの共存と WASI からの到達を個別に判定する。
+`TEST-WIT-11` では GPIO の vMMIO / IPC 両対応と旧 `0x16` の `NOSYS` 復帰を追う。`TEST-WIT-20..TEST-WIT-22` では stdout 生バイト列と stderr（`printk.write_raw`）の経路分離、および内部ログとの共存を個別に判定する。
 
 8ケースでTEST-WIT-01..TEST-WIT-05の戦略選択、既定10msの待機値、3回上限、reset・panic通知順序を検査する。待機はspyで記録し、実時間を待たない。最大3回の初期操作とresetを区別する。reset成功後に元要求を再実行せず、元のエラーとRESTART戦略を返す。
 

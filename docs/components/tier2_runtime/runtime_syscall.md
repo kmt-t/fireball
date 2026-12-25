@@ -173,7 +173,6 @@ vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/D
 | `0x13` | `MMIO_WRITE8` | `addr` (`fb_val_t`: 物理アドレス), `value` (`fb_val_t`: 8bit値) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | 8bit書き込み |
 | `0x14` | `MMIO_BULK_READ` | `addr` (`fb_val_t`: 物理アドレス), `dest_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク読み出し（ゲストメモリへコピー） |
 | `0x15` | `MMIO_BULK_WRITE` | `addr` (`fb_val_t`: 物理アドレス), `src_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク書き込み（ゲストメモリから書込） |
-| `0x16` | `TRIGGER_SET_PIN` | `pin` (`fb_val_t`), `value` (`fb_val_t`: 0/1) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | GPIOピン出力設定（Fast_Path_GPIOのhost-call経路、`FB_SYSCALL_TRIGGER_SET_PIN`）。未実装環境は`{UndefinedSyscallNoSys}`に従って`WasiErrno.NOSYS`を返す。高速な実機GPIOアクセスは別契約の直接vMMIOストアで行う。 |
 
 #### 5.3.4 専用ホストコール（vIRQ / vDMA）
 <!-- traceability: {VDMA} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
@@ -218,7 +217,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 本カテゴリのIDは、Tier 3 の `libfireball` がWASI互換呼び出しから適切に発行する。ホスト側では本書のディスパッチ契約に従って処理する。
 
 > [!NOTE]
-> 最速のGPIOアクセスは `Fast_Path_GPIO` に従い vMMIO 空間への直接ストア（PASSTHROUGH領域経由、トラップ不要）を用いる。専用syscallは原則不要であるが、WASI互換用途では `libfireball` が MMIO Generic または `FB_SYSCALL_TRIGGER_SET_PIN` を介した呼び出しを提供できる。
+> GPIOはvMMIO直接ストア（`Fast_Path_GPIO`、PASSTHROUGH領域経由、トラップ不要）とIPC（`fireball://hal/gpio/0`、`hal_dispatch.md`正本）の両対応とし、専用の`TRIGGER_SET_PIN`（旧`0x16`）host-callは廃止する。`0x16`を含む未定義IDは`{UndefinedSyscallNoSys}`に従って`WasiErrno.NOSYS`(52)を返す。
 
 ###### システムコール ID 定義一覧表 (`fb_syscall_id`) <!-- definition: {Syscall_Mapping} -->
 
@@ -236,7 +235,6 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 | | `mmio_write8` | `0x13` | 8-bit MMIO 書き込み |
 | | `mmio_bulk_read` | `0x14` | 一括 MMIO 読み出し |
 | | `mmio_bulk_write`| `0x15` | 一括 MMIO 書き込み |
-| | `trigger_set_pin` (`FB_SYSCALL_TRIGGER_SET_PIN`) | `0x16` | GPIOピン出力設定（ゲストアダプタ経路） |
 | **IPC** | `ipc_send` | `0x40` | IPC メッセージ送信 |
 | | `ipc_recv` | `0x41` | IPC メッセージ受信 |
 | | `ipc_lookup` | `0x42` | サービス/デバイス URI 検索 |

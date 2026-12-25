@@ -8,7 +8,7 @@
 <!-- traceability: {BufferedLogging} {GLOBAL_IdleDetection} -->
 ロギングコンポーネントは、Tier 2 RuntimeとTier 3プラグインの状態を固定辞書オフセットとスカラー引数で記録し、固定長リングバッファへ格納する。COOSの **Idle Hook** は低負荷時にバッファをTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の出力契約へ転送する。Tier 1のCOOSとIPCは本ロガーを利用せず、OS診断を同じprintk契約へ直接出力する。ゲスト標準出力は本コンポーネントの対象外である。自己完結した参照実装は [`logging_concept.py`](docs/components/tier2_runtime/concepts/logging_concept.py) を参照。
 
-**適用範囲外**: 本コンポーネントが扱うのはビルド時に辞書登録された固定フォーマットの内部状態ログのみである。ゲストの `wasi:cli/stdout`/`stderr`（`print`/`eprint` による実行時生成の任意長文字列）はここでは表現できず、コンソール生バイト出力経路（`interface_wit.md` の `console-output` の位置づけ節）という別経路で扱う。
+**適用範囲外**: 本コンポーネントが扱うのはビルド時に辞書登録された固定フォーマットの内部状態ログのみである。ゲストの `wasi:cli/stdout`（`print`）はHALコンソール経路（`fireball://hal/stdout/0`）、`wasi:cli/stderr`（`eprint` / `fd=2`）はTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` による生バイト同期出力経路で扱い、いずれも本辞書ロガーを経由しない。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
@@ -101,8 +101,8 @@ ROM上に固定配置されたフォーマット文字列配列の非所有ア�
 デバイス上のロガーはフォーマット文字列を走査・展開しない。`printk` へ送る1レコードは `4 + 4n` バイトであり、最大長は `FB_CONF_LOG_MAX_RECORD_SIZE` である。先頭に `level:u8` と `dict_offset:u24 little-endian` を格納し、辞書IDに対応する引数数 $n$ 個の `u32 little-endian` を順に続ける。引数数やレコード長のフィールドは送信しない。リングバッファの各スロットと送信作業領域は `FB_CONF_LOG_MAX_ARGUMENTS` 個の引数を収める固定容量を維持する。
 
 ロガーとprintkは同一ビルドの辞書IDと引数数を共有する。
-復号、未知ID・欠損入力の拒否、物理出力、戻り値はTier 1の[`printk.md`](docs/components/tier1_core/printk.md)を正本とする。
-送信側は未登録IDをリングへの投入前に拒否する。
+復号、未知ID・不正レベル・欠損入力の扱い、物理出力、戻り値はTier 1の[`printk.md`](docs/components/tier1_core/printk.md)を正本とする。
+送信側で未登録IDまたは不正レベルを検出した場合はシステムを停止させず、リングバッファへ投入せずに `printk` の `0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を同期出力して処理を継続する。
 出力先の受理量によらず、ロガーは試行したエントリを取り出す。符号化長に満たない書込みは1件の欠落として既存の累積`dropped`へ加算する。停止、再送、ロールバックは行わない。
 ホスト側ツールも同じ辞書の引数数からレコード境界を決める。未知IDから境界を推測して復号を継続しない。
 Tier 1診断イベントの辞書エントリと引数数も、構成時に共有する同一辞書へ含める。
@@ -216,7 +216,7 @@ sequenceDiagram
 | 機能概要 | 発生したイベントを、レベルと辞書オフセット形式で記録する。 |
 | シグネチャ | `log_event(level: log-level, offset: dictionary-offset, args: scalar-argument-view<FB_CONF_LOG_MAX_ARGUMENTS>) -> log-result` |
 | 引数 | `level`: ログレベル重要度<br>`offset`: 辞書オフセット（24bit）<br>`args`: ログパラメータとなる最大 `FB_CONF_LOG_MAX_ARGUMENTS` 個のスカラー引数ビュー |
-| 戻り値 | `log-result`（概念実装では `SUCCESS`、レベル除外時は `FILTERED`、満杯時に上書きした場合は `OVERWRITTEN`） |
+| 戻り値 | `log-result`（概念実装では `SUCCESS`、レベル除外時は `FILTERED`、満杯時に上書きした場合は `OVERWRITTEN`。未登録ID・不正レベル時は停止せず `0x0401` を出力して投入を見送り、`FILTERED` 扱いとする） |
 | 期待する結果 | 正常：ログ情報がリングバッファにキューイングされる。 |
 
 #### バッファリング出力 (`flush`)
@@ -229,7 +229,7 @@ sequenceDiagram
 | 補足 | COOSの`set_idle_hook`で登録する。同期書込みを`batch_size`件以内でまとめ、その完了後に割り込みを確認する。保留中なら次バッチを開始せず、残余エントリを保持してスケジューラへ戻る。{InterruptibleFlush} <!-- definition: {InterruptibleFlush} --> |
 
 ### 5.2 内部呼出し境界
-LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり、公開IPCサービスではない。Tier 1のSchedulerとIPCルータは`LoggerPort`を参照せず、`printk` の同期診断APIを使う。インタープリタとRuntime Event LoggerなどTier 2以上のコンポーネントは型付き`log_event` APIを呼び出す。ゲストの標準出力はWASI/HALの別経路を使い、標準エラーはTier 2ロガーへ渡す。
+LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり、公開IPCサービスではない。Tier 1のSchedulerとIPCルータは`LoggerPort`を参照せず、`printk` の同期診断APIを使う。インタープリタとRuntime Event LoggerなどTier 2以上のコンポーネントは型付き`log_event` APIを呼び出す。ゲストの標準出力はWASI/HALの別経路（`fireball://hal/stdout/0`）を使い、標準エラーはTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` へ直接渡す。
 
 ## 6. 制約達成の方策
 

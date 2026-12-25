@@ -13,7 +13,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-LOG-01 | 最大`FB_CONF_LOG_MAX_ARGUMENTS`引数レコードの符号化 | 辞書オフセットと`FB_CONF_LOG_MAX_ARGUMENTS`個のu32引数を指定 | `log_event`→`flush`後のバイト列を検査 | level:u8、辞書ID:u24 LE、`FB_CONF_LOG_MAX_ARGUMENTS`個の引数:u32 LEの順に`FB_CONF_LOG_MAX_RECORD_SIZE`バイトが出力され、ログ呼び出し中に文字列展開しない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
-| TEST-LOG-02 | ホスト側辞書展開と未登録ID | 既知のoffsetを含む可変長レコードと未知IDのヘッダを用意 | ホストデコーダーで展開 | 既知IDは辞書書式で展開し、未知IDではassertで停止する | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
+| TEST-LOG-02 | ホスト側辞書展開と未登録ID | 既知のoffsetを含む可変長レコードと未知IDのヘッダを用意 | ホストデコーダーで展開 | 既知IDは辞書書式で展開し、未知IDは停止せず`0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を出力して境界を推測せず継続を打ち切る | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造）、[`printk.md`](docs/components/tier1_core/printk.md) |
 | TEST-LOG-03 | 辞書書式の静的検証 | 辞書ビルダーへ数値指定子と不正な書式を渡す | 辞書生成を実行 | 最大`FB_CONF_LOG_MAX_ARGUMENTS`個の数値指定子だけ受理し、`%s`/`%08s`/`%*d`/位置指定子/`%f`を生成時に拒否する | {DictionaryIndexedLogging} |
 | TEST-LOG-04 | 固定長リングバッファ・オーバーライト | バッファ容量4に連番0〜3を投入 | 4、5を追加してflushし、その後6を投入する | 0、1が除外され、2、3、4、5が順序どおり出力される。追加2件は`OVERWRITTEN`、上書き累計は2となる。flush後の6は`SUCCESS`となり、累計は増えない | `{BufferedLogging}` |
 | TEST-LOG-05 | ログレベルフィルタリング | `min_level=WARN`に設定 | DEBUG/INFOレベルでlog_event | `LogResult.FILTERED`を返し、リングバッファに積まれない | Logger.log_event |
@@ -27,9 +27,9 @@
 | TEST-LOG-13 | トラップログ辞書のインタープリタ・ロガー間同期 | インタープリタのトラップログ辞書とロガーの標準診断イベント表を突合 | 全17トラップ原因コードを走査 | 各イベントIDおよびフォーマット文字列が両モジュール間で完全一致する（登録漏れ・字面ずれの機械的検出） | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（インタープリタ診断ログイベント仕様）, `GOTCHA-LOG-04` |
 | TEST-LOG-14 | Tier 1 printkイベントとのレコード互換性 | COOS/IPCの異常条件と共有printk Sinkを用意する | 各操作の拒否結果とSinkへ同期出力された全レコードを照合する | COOS/IPCはTier 2 Loggerを呼ばず、同じ可変長レコードをprintkの書込み時に復号して同期出力する。全9イベントの改行付きテキストと未使用引数の省略を照合する | [`printk.md`](docs/components/tier1_core/printk.md) |
 | TEST-LOG-15 | 辞書IDによる転送長と境界の復元 | 引数0〜`FB_CONF_LOG_MAX_ARGUMENTS`個の辞書を送受信側で同一内容から生成する | 異なる長さを連続送信し、独立した期待バイト列と全展開結果を照合する | 各長さは`4 + 4n`バイトとなり、最大長は`FB_CONF_LOG_MAX_RECORD_SIZE`となる。未使用スロットの非0値は送信されず、使用引数の0値は省略されない。`%%`は引数数に含めない。送信経路で書式を走査しない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
-| TEST-LOG-16 | 境界を決定できない入力の拒否 | 未登録IDと欠損レコードを用意する | 送信側の状態と受信側の拒否を検査する | 未登録IDは投入前にassertで拒否され、リング・Sinkに副作用がない。受信側は未知ID、不正レベル、ヘッダ欠損、引数欠損でassertとなる | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
+| TEST-LOG-16 | 不正ログ入力の診断出力と継続 | 未登録ID、不正レベル、欠損レコードを用意する | 送信側の状態と受信側の動作を検査する | 送信側は未登録ID・不正レベルをリングへ投入せず、停止せずに`0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を同期出力して継続する。受信側も未知ID・不正レベル・ヘッダ欠損・引数欠損で停止せず`0x0401`を出力し、欠損・未知IDでは境界推測による後続復号を行わない | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造）、[`printk.md`](docs/components/tier1_core/printk.md) |
 
-| TEST-LOG-17 | printk書込み時の復号 | 同一辞書をロガーとprintkへ注入する | ログ投入後にflushし、物理Sinkの出力とリング状態を照合する。不正レコードと出力拒否も検査する | 投入時は展開せず、書込み時に改行付きUTF-8テキストを出力する。完全出力時の戻り値は入力レコード長となる。0〜`FB_CONF_LOG_MAX_ARGUMENTS`引数、全レベル、`%%`、日本語を照合する。不正入力は出力前にassertとなり、出力拒否と部分書込みでは停止せず、エントリを取り出して累積欠落数を増やす | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造） |
+| TEST-LOG-17 | printk書込み時の復号 | 同一辞書をロガーとprintkへ注入する | ログ投入後にflushし、物理Sinkの出力とリング状態を照合する。不正レコードと出力拒否も検査する | 投入時は展開せず、書込み時に改行付きUTF-8テキストを出力する。完全出力時の戻り値は入力レコード長となる。0〜`FB_CONF_LOG_MAX_ARGUMENTS`引数、全レベル、`%%`、日本語を照合する。不正入力は停止せず`0x0401`を出力して当該レコードを破棄し、出力拒否と部分書込みでは停止せず、エントリを取り出して累積欠落数を増やす | [`runtime_logging.md`](docs/components/tier2_runtime/runtime_logging.md)（辞書構造）、[`printk.md`](docs/components/tier1_core/printk.md) |
 
 | TEST-LOG-18 | printkのBase64バイナリ送信 | 共有printk Sinkと任意のバイナリを用意する | `write_base64`の物理書込みバイト数、全出力バイト、復元結果、作業領域を照合する。出力拒否と部分書込みも検査する | 標準Base64の文字集合と末尾パディングを使い、末尾LFを1個付ける。空データはLFだけとなる。入力0〜2バイトの端数、15バイトのチャンク境界、全256バイト値を復元できる。途中パディングや改行はなく、固定領域を再利用する。実際の書込みバイト数を返し、出力済みの接頭部を残して再送しない | [`printk.md`](docs/components/tier1_core/printk.md)（バイナリのBase64出力） |
 
@@ -57,7 +57,7 @@ TEST-LOG-12は参照実装とNativeで、直接呼出しとcallee呼出しの4�
 
 - TEST-LOG-08は固定レコードの再利用を検査する。引数タプルや一時文字列を含む全割当ての不在は、同一性検査だけでは証明しない。
 - TEST-LOG-09の実行時文字列禁止は、本スイートでは未検査である。コンセプト側の合格だけで実ランタイムの実行経路を検証済みとしない。
-- `wasi:cli/stdout`/`stderr`（コンソール生バイト出力経路）は対象外。[`interface_wit_test_spec.md`](docs/qa/tier3_platform/interface_wit_test_spec.md)を参照。
+- `wasi:cli/stdout`（HALコンソール生バイト出力経路）は [`interface_wit_test_spec.md`](docs/qa/tier3_platform/interface_wit_test_spec.md)、`wasi:cli/stderr`（Tier 1 `printk.write_raw`）は [`printk.md`](docs/components/tier1_core/printk.md) を参照。
 - Tier 1 `printk`の実機物理デバイスの挙動は本テストの対象外である。復号と出力Sink境界はTEST-LOG-17で検査する。RuntimeロガーにDMA開始・完了割り込み処理は要求しない。
 
 ### 2026-10-02のidle結線確認

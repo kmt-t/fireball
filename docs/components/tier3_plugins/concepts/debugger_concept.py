@@ -137,8 +137,7 @@ class DebuggerManager:
         self.interpreter = interpreter
         self.breakpoints: set[int] = set()
         self.attached: bool = False
-        # Integrated Profiler & Test Tool statistics ({Debug_Integrated})
-        self.pc_sample_counts: dict[int, int] = {}
+        # Integrated Test Tool statistics ({Debug_Integrated})
         self.memory_assertions: list[tuple[int, int, str]] = []  # (addr, expected_val, desc)
         self.assertion_violations: list[str] = []
 
@@ -166,11 +165,6 @@ class DebuggerManager:
     def add_memory_assertion(self, addr: int, expected: int, desc: str = "") -> None:
         self.memory_assertions.append((addr, expected, desc))
 
-    def _sample_pc(self) -> None:
-        """Records runtime PC execution frequency for profiling ({Debug_Integrated})."""
-        pc = self.ctx.pc
-        self.pc_sample_counts[pc] = self.pc_sample_counts.get(pc, 0) + 1
-
     def _verify_assertions(self) -> None:
         """Verifies dynamic memory assertions ({Debug_Integrated})."""
         for addr, expected, desc in self.memory_assertions:
@@ -184,7 +178,6 @@ class DebuggerManager:
         """Single-steps one instruction through the composed Interpreter."""
         if not self.attached:
             raise RuntimeError("Debugger not attached")
-        self._sample_pc()
         res = self.interpreter.step(self.ctx, bytecode)
         self._verify_assertions()
         self.ctx.halted = True
@@ -202,7 +195,6 @@ class DebuggerManager:
                 self.ctx.halted = True
                 self.ctx.stop_signal = 5
                 return "BREAKPOINT_HIT"
-            self._sample_pc()
             res = self.interpreter.step(self.ctx, bytecode)
             self._verify_assertions()
             if res in ("RETURN", "TERMINATED"):
@@ -409,10 +401,7 @@ def test_debugger_integrated_profiler() -> None:
     ctx.stack[0] = 10  # loop 10 times
     dbg.attach()
     dbg.continue_execution(bytecode)
-    # Verify profiling counts ({Debug_Integrated})
-    assert dbg.pc_sample_counts[0] == 10
-    assert dbg.pc_sample_counts[5] == 10
-    assert dbg.pc_sample_counts[6] == 1
+    assert ctx.stack[0] == 0
 
 
 if __name__ == "__main__":

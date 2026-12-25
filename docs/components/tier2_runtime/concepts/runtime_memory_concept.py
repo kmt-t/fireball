@@ -720,8 +720,8 @@ def test_mem_12_shm_id_kv_pair_encoding() -> None:
     table (上位3ビット=種別/下位5ビット=型). Two independent checks:
     (1) the pack/unpack bit-layout formula itself, exercised on arbitrary non-canonical
         values so it cannot pass by re-declaring the same numbers twice;
-    (2) the specific FUNCTIONAL(0b000)/uint32_t(0b00001) byte value ipc_router.md's table
-        assigns, which producers must independently reproduce as 0x01."""
+    (2) the specific RESOURCE(0b010)/uint32_t(0b00001) byte value ipc_router.md's table
+        assigns to shared_block shm-id entries, which producers must independently reproduce as 0x41."""
 
     def pack_type_byte(scope: int, dtype: int) -> int:
         return ((scope & 0x7) << 5) | (dtype & 0x1F)
@@ -736,16 +736,12 @@ def test_mem_12_shm_id_kv_pair_encoding() -> None:
             f"pack/unpack round-trip failed for scope={scope:#05b} dtype={dtype:#07b}"
         )
 
-    # (2) ipc_router.md ({TypeSafeMessaging}): 上位3ビット=0b000(機能的/Functional), 下位5ビット=0b00001(uint32_t)
-    scope_functional = 0b000  # 機能的 (Functional) -- メソッド呼び出しやコマンド指示
+    # (2) ipc_router.md ({TypeSafeMessaging}): 上位3ビット=0b010(リソース/Resource), 下位5ビット=0b00001(uint32_t)
+    scope_resource = 0b010  # リソース (Resource) -- 所有権付き shared_block / ハードウェア記述子
     type_u32 = 0b00001  # uint32_t / 32ビット即値
-    kv_type_byte = pack_type_byte(scope_functional, type_u32)
-    assert kv_type_byte == 0x01, (
-        "Functional u32 kv_pair type byte must be 0x01 per ipc_router.md ({TypeSafeMessaging})"
-    )
-    # Ensure no custom unvocabularized dtype=handle is used
-    assert scope_functional != 0b010, (
-        "shm-id is not a hardware resource descriptor (ScopeKind.RESOURCE)"
+    kv_type_byte = pack_type_byte(scope_resource, type_u32)
+    assert kv_type_byte == 0x41, (
+        "Resource u32 kv_pair type byte for shm-id must be 0x41 per ipc_router.md ({TypeSafeMessaging})"
     )
 
 

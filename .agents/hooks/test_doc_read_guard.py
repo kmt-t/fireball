@@ -62,7 +62,8 @@ def _create_mock_db(repo: Path) -> None:
         INSERT INTO document_links VALUES
             ('components/a.md', 'docs/components/b.md', 1),
             ('components/a.md', 'docs/components/c.md', 1),
-            ('components/a.md', 'docs/components/d.md', 1);
+            ('components/a.md', 'docs/components/d.md', 1),
+            ('components/a.md', 'docs/architecture/dependency_resolution.md', 1);
         """
     )
     conn.commit()
@@ -209,6 +210,7 @@ class DocReadGuardTest(unittest.TestCase):
 
             self.assertEqual(msg_a.count("docs/components/b.md"), 1)
             self.assertEqual(msg_a.count("docs/components/c.md"), 1)
+            self.assertEqual(msg_a.count("docs/architecture/dependency_resolution.md"), 1)
             self.assertIn("TEST-X-02", msg_a)
             self.assertIn("docs/qa/y_test_spec.md", msg_a)
             self.assertLess(
@@ -249,6 +251,39 @@ class DocReadGuardTest(unittest.TestCase):
 
             self.assertEqual(len(state.reminded_targets), guard.MAX_KEYWORD_FILES)
             self.assertIn("...ほか 2 ファイル", "\n".join(lines))
+
+    def test_dep_resolution_dedup_keeps_keyword_section_and_avoids_arch_dup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            _create_mock_repo(root)
+            conn = sqlite3.connect(root / ".spec-integrator/doc_cache.db")
+            conn.execute(
+                "INSERT INTO keyword_references VALUES "
+                "('DepPolicy', 'components/a.md', 'refers_to', 5), "
+                "('DepPolicy', 'architecture/dependency_resolution.md', 'defines', 12)"
+            )
+            conn.commit()
+            conn.close()
+
+            state = guard.HookState(read_files=["docs/components/a.md"])
+            msg = guard.build_guidance_message(root, state, ["docs/components/a.md"])
+            assert msg is not None
+            _, link_section = msg.split("4. 【ドキュメント内リンク先】", 1)
+            self.assertIn(f"(依存解決方針: `{guard.DEP_RESOLUTION_DOC}`)", msg)
+            self.assertIn("`DepPolicy`(#L12)", msg)
+            self.assertNotIn(guard.DEP_RESOLUTION_DOC, link_section)
+            self.assertEqual(msg.count(guard.DEP_RESOLUTION_DOC), 2)
+
+            deps_path = root / "docs/architecture/document_dependencies.json"
+            deps = json.loads(deps_path.read_text(encoding="utf-8"))
+            deps["documentDependencies"]["docs/components/a.md"].append(guard.DEP_RESOLUTION_DOC)
+            deps_path.write_text(json.dumps(deps), encoding="utf-8")
+
+            state_direct = guard.HookState(read_files=["docs/components/a.md"])
+            msg_direct = guard.build_guidance_message(root, state_direct, ["docs/components/a.md"])
+            assert msg_direct is not None
+            self.assertNotIn("(依存解決方針:", msg_direct)
+            self.assertEqual(msg_direct.count(guard.DEP_RESOLUTION_DOC), 1)
 
     def test_fallback_markdown_links_skips_code_fences(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

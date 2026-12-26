@@ -556,7 +556,7 @@ def _collect_fresh_references(
     read_set: set[str],
     reminded_set: set[str],
     path_to_deps: dict[str, list[str]],
-) -> tuple[list[str], list[tuple[str, list[KeywordTarget]]], list[str]]:
+) -> tuple[list[str], bool, list[tuple[str, list[KeywordTarget]]], list[str]]:
     arch_deps: list[str] = []
     kw_targets: list[KeywordTarget] = []
     links: list[str] = []
@@ -573,12 +573,20 @@ def _collect_fresh_references(
             if lnk.endswith(".md") and lnk not in links:
                 links.append(lnk)
 
+    show_dep_resolution = (
+        bool(arch_deps)
+        and DEP_RESOLUTION_DOC not in read_set
+        and DEP_RESOLUTION_DOC not in reminded_set
+        and DEP_RESOLUTION_DOC not in arch_deps
+    )
     excluded_kw = read_set | reminded_set | set(arch_deps)
     kw_groups = _group_keyword_targets(kw_targets, excluded_kw)
     shown_kw_files = {file_path for file_path, _ in kw_groups[:MAX_KEYWORD_FILES]}
     excluded_links = excluded_kw | shown_kw_files
+    if show_dep_resolution:
+        excluded_links.add(DEP_RESOLUTION_DOC)
     fresh_links = [lnk for lnk in links if lnk not in excluded_links]
-    return arch_deps, kw_groups, fresh_links
+    return arch_deps, show_dep_resolution, kw_groups, fresh_links
 
 
 def _append_requirement_section(lines: list[str], missing_req_docs: list[str]) -> None:
@@ -600,8 +608,7 @@ def _append_arch_section(
     lines: list[str],
     state: HookState,
     fresh_arch_deps: list[str],
-    read_set: set[str],
-    reminded_set: set[str],
+    show_dep_resolution: bool,
 ) -> None:
     if not fresh_arch_deps:
         return
@@ -613,7 +620,7 @@ def _append_arch_section(
         lines.append(f"   - `{dep}`")
         if dep not in state.reminded_targets:
             state.reminded_targets.append(dep)
-    if DEP_RESOLUTION_DOC not in read_set and DEP_RESOLUTION_DOC not in reminded_set:
+    if show_dep_resolution:
         lines.append(f"   - (依存解決方針: `{DEP_RESOLUTION_DOC}`)")
         if DEP_RESOLUTION_DOC not in state.reminded_targets:
             state.reminded_targets.append(DEP_RESOLUTION_DOC)
@@ -674,7 +681,7 @@ def build_guidance_message(
     missing_req_docs = [
         req for req in global_reqs if req not in read_set and req not in newly_read_docs
     ]
-    fresh_arch_deps, kw_groups, fresh_links = _collect_fresh_references(
+    fresh_arch_deps, show_dep_resolution, kw_groups, fresh_links = _collect_fresh_references(
         repo_root,
         newly_read_docs,
         read_set,
@@ -687,7 +694,7 @@ def build_guidance_message(
 
     lines = [f"[Document Dependency & Requirement Hook] 読込済み: {', '.join(newly_read_docs)}"]
     _append_requirement_section(lines, missing_req_docs)
-    _append_arch_section(lines, state, fresh_arch_deps, read_set, reminded_set)
+    _append_arch_section(lines, state, fresh_arch_deps, show_dep_resolution)
     _append_keyword_section(lines, state, kw_groups)
     _append_links_section(lines, state, fresh_links)
     lines.append("")

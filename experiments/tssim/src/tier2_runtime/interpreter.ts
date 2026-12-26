@@ -56,7 +56,7 @@ import {
 } from "./wasm/annotation_codec.ts";
 import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type BasicBlock, type FuncType } from "./wasm/module.ts";
 import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OP_ATTR_TRAP, OPCODE_ATTR_TABLE, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
-import { evalRpnExpression, type RpnEvalHooks } from "./wasm/rpn_annotations.ts";
+import { evalRpnExpression, type RpnEvalHooks, type RpnMemoryContext } from "./wasm/rpn_annotations.ts";
 
 export { ExecutionContext, type CallFrame, type ExecOutcome };
 
@@ -130,6 +130,8 @@ const popI64Checked = (ctx: ExecutionContext): bigint => {
   return ctx.popI64();
 };
 
+const RPN_MEM_CTX: RpnMemoryContext = { memory: null, hasMemory: false, callerTaskId: undefined };
+
 const runInlineRpn = (
   interp: WasmInterpreter,
   ctx: ExecutionContext,
@@ -138,6 +140,9 @@ const runInlineRpn = (
   rollbackSp: number,
 ): ExecOutcome | null => {
   const headIp = ctx.ip;
+  RPN_MEM_CTX.memory = ctx.memory;
+  RPN_MEM_CTX.hasMemory = ctx.mod.hasMemory;
+  RPN_MEM_CTX.callerTaskId = ctx.caller_task_id;
   const res = evalRpnExpression(
     pool,
     startRel,
@@ -147,10 +152,18 @@ const runInlineRpn = (
     ctx.operand_stack_pointer,
     rollbackSp,
     interp.rpnHooks,
+    RPN_MEM_CTX,
   );
   ctx.operand_stack_pointer = res.sp;
   if (res.trap !== 0) {
     ctx.ip = headIp + res.ipDelta;
+    if (res.trap === 6) {
+      return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, res.trapAddr);
+    }
+    if (res.trap === 4 || res.trap === 5) {
+      const memErr = res.trapMemErr ?? (res.trap === 5 ? "owner_mismatch" : "oob_access");
+      return interp.trap(ctx, mapMemoryTrap(memErr), memErr, memoryLogId(memErr), res.trapAddr);
+    }
     return interp.trap(ctx, mapNumericTrapCode(res.trap), mapNumericTrapReason(res.trap), res.trap === 3 ? 0x0311 : undefined);
   }
   ctx.rel = res.nextRel;
@@ -535,6 +548,7 @@ const HANDLER_TABLE_RPN: readonly OpcodeHandler[] = (() => {
     if (sub <= 7) return runInlineRpn(interp, ctx, p, ctx.rel + 2, ctx.operand_stack_pointer);
     return execFcPlain(interp, ctx, sub, p[ctx.rel]!);
   };
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) copy[op] = runInlineRpnAtCursor;
   for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
     if (NUMERIC_STACK_EFFECT[op] !== 0xff) copy[op] = runInlineRpnAtCursor;
   }

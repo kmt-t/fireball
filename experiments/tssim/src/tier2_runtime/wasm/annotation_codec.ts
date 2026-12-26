@@ -9,6 +9,8 @@ import {
   peekRpnExprInfo,
   RPN_CONT_FLAG,
   RPN_SPEC_FORMS,
+  RPN_STORE_END,
+  RPN_STORE_END_CONT,
   type RpnBuildStats,
   type RpnExprMatch,
   type RpnOpDescriptor,
@@ -71,6 +73,7 @@ export function readAnnI64(p: Uint8Array, off: number): bigint {
 const HEADERLESS_RPN_MASK: Uint8Array = (() => {
   const t = new Uint8Array(256);
   for (const op of [OP.LOCAL_GET, OP.I32_CONST, OP.I64_CONST, OP.F32_CONST, OP.F64_CONST]) t[op] = 1;
+  for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) t[op] = 1;
   for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
     if (NUMERIC_STACK_EFFECT[op] !== 0xff) t[op] = 1;
   }
@@ -98,6 +101,12 @@ class FlatWriter {
   }
   bytes(arr: readonly number[]): void {
     for (let i = 0; i < arr.length; i += 1) this.buf.push(arr[i]! & 0xff);
+  }
+  setByteAt(pos: number, val: number): void {
+    this.buf[pos] = val & 0xff;
+  }
+  byteAt(pos: number): number {
+    return this.buf[pos]!;
   }
   orByteAt(pos: number, mask: number): void {
     this.buf[pos] = (this.buf[pos]! | mask) & 0xff;
@@ -276,7 +285,8 @@ export function encodeFunctionAnnotations(
     const bytePos = w.length;
     const emitted = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats);
     if (emitted.isHeaderlessRpn && prevTermPos >= 0 && barriers[oi] === 0) {
-      w.orByteAt(prevTermPos, RPN_CONT_FLAG);
+      if (w.byteAt(prevTermPos) === RPN_STORE_END) w.setByteAt(prevTermPos, RPN_STORE_END_CONT);
+      else w.orByteAt(prevTermPos, RPN_CONT_FLAG);
     }
     prevTermPos = emitted.termPos;
     for (let k = 0; k < emitted.consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;

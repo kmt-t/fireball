@@ -30,6 +30,7 @@ import {
   RPN_END_W2_L16,
   RPN_END_W2_L8,
   RPN_FC_SAT_OP,
+  RPN_LOAD_OP,
   RPN_NUMERIC_OP,
   RPN_PUSH_F32,
   RPN_PUSH_F64,
@@ -42,6 +43,9 @@ import {
   RPN_PUSH_W2_L8,
   RPN_SPEC_BASE,
   RPN_SPEC_FORMS,
+  RPN_STORE_END,
+  RPN_STORE_END_CONT,
+  RPN_STORE_OP,
   RPN_UNOP_BASE,
   RPN_UNOP_OPCODES,
   type RpnOperandKind,
@@ -662,6 +666,34 @@ function emitRpnArithElem(
   return cur;
 }
 
+function emitRpnMemElem(
+  builder: TraceBuilder,
+  pool: Uint8Array,
+  cur: number,
+  rawCode: number,
+  curHeadPc: number,
+  layout: GlobalLayout,
+  flush: () => void,
+  countInsn: () => void,
+): { readonly nextCur: number; readonly done: boolean; readonly cont: boolean; readonly termBytes: number } {
+  const wasmOp = pool[cur]!;
+  const offset = (pool[cur + 1]! | (pool[cur + 2]! << 8) | (pool[cur + 3]! << 16) | (pool[cur + 4]! << 24)) >>> 0;
+  const ipDelta = pool[cur + 5]!;
+  const meta = MEM_OP_META[wasmOp];
+  if (!meta) {
+    builder.overflowed = true;
+    return { nextCur: cur + 6, done: true, cont: false, termBytes: 0 };
+  }
+  builder.usesMemory = true;
+  flush();
+  countInsn();
+  emitMemoryAccessAtOffset(builder, curHeadPc + ipDelta, wasmOp, offset, layout, meta, [wasmOp, 0x00, ...encodeU32Leb128(offset)]);
+  if (rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
+    return { nextCur: cur + 7, done: true, cont: rawCode === RPN_STORE_END_CONT, termBytes: pool[cur + 6]! };
+  }
+  return { nextCur: cur + 6, done: false, cont: false, termBytes: 0 };
+}
+
 function emitRpnExprFromPool(
   builder: TraceBuilder,
   pool: Uint8Array,
@@ -689,6 +721,17 @@ function emitRpnExprFromPool(
   };
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
+    elems += 1;
+    if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
+      const m = emitRpnMemElem(builder, pool, cur, rawCode, curHeadPc, layout, flush, countInsn);
+      cur = m.nextCur;
+      if (builder.overflowed) return -1;
+      if (m.done) {
+        finishSeg(m.termBytes);
+        if (!m.cont) break;
+      }
+      continue;
+    }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
     const code = rawCode & 0x3f;
     elems += 1;
@@ -944,18 +987,15 @@ function emitMemSlowPath(
  * - RAM fast path runs raw wasm32 load/store inline.
  * - Bit-31 vMMIO/SHM, u32 wraparound, and OOB trap via Runtime API with exact `pc`.
  */
-function emitMemoryAccessGuarded(
+function emitMemoryAccessAtOffset(
   builder: TraceBuilder,
-  codeBytes: Uint8Array,
-  pc: number,
-  nextPc: number,
+  trapPc: number,
   opcode: number,
-  readers: CodeReaders,
+  offset: number,
   layout: GlobalLayout,
   meta: MemOpMeta,
+  rawInsnBytes: Uint8Array | readonly number[],
 ): void {
-  const alignRes = readers.readU32(pc + 1);
-  const offset = readers.readU32(alignRes.next).value;
   const valLocal = meta.isStore ? builder.allocMemScratch(meta.scratchKind, meta.valType, layout.localCount) : -1;
   const addrLocal = builder.allocMemScratch(0, VALTYPE_I32, layout.localCount);
   if (meta.isStore) builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, valLocal);
@@ -968,10 +1008,25 @@ function emitMemoryAccessGuarded(
   builder.emitBytes([OP.IF, meta.isStore ? 0x40 : meta.valType]);
   builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, addrLocal);
   if (meta.isStore) builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, valLocal);
-  builder.emitBytes(codeBytes.subarray(pc, nextPc));
+  builder.emitBytes(rawInsnBytes);
   builder.emitBytes([OP.ELSE]);
-  emitMemSlowPath(builder, layout, opcode, pc, offset, meta, addrLocal, valLocal);
+  emitMemSlowPath(builder, layout, opcode, trapPc, offset, meta, addrLocal, valLocal);
   builder.emitBytes([OP.END]);
+}
+
+function emitMemoryAccessGuarded(
+  builder: TraceBuilder,
+  codeBytes: Uint8Array,
+  pc: number,
+  nextPc: number,
+  opcode: number,
+  readers: CodeReaders,
+  layout: GlobalLayout,
+  meta: MemOpMeta,
+): void {
+  const alignRes = readers.readU32(pc + 1);
+  const offset = readers.readU32(alignRes.next).value;
+  emitMemoryAccessAtOffset(builder, pc, opcode, offset, layout, meta, codeBytes.subarray(pc, nextPc));
 }
 
 function emitBulkMemoryGuarded(
@@ -1693,6 +1748,22 @@ function applyRpnNonPushType(pool: Uint8Array, cur: number, code: number, typeSt
   return typeStack.pop() !== undefined ? { nextCur: cur + (isByte ? 2 : 3), done: true } : null;
 }
 
+function applyRpnMemType(
+  pool: Uint8Array,
+  cur: number,
+  rawCode: number,
+  typeStack: ValType[],
+): { readonly nextCur: number; readonly done: boolean; readonly cont: boolean } | null {
+  const eff = opSimpleTypeEffect(pool[cur]!, 0);
+  if (!eff || typeStack.length < eff.pop) return null;
+  for (let i = 0; i < eff.pop; i += 1) typeStack.pop();
+  if (eff.push !== null) typeStack.push(eff.push);
+  if (rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
+    return { nextCur: cur + 7, done: true, cont: rawCode === RPN_STORE_END_CONT };
+  }
+  return { nextCur: cur + 6, done: false, cont: false };
+}
+
 function applyRpnPoolToTypeStack(
   pool: Uint8Array,
   startOffset: number,
@@ -1703,6 +1774,13 @@ function applyRpnPoolToTypeStack(
   let cur = startOffset;
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
+    if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
+      const m = applyRpnMemType(pool, cur, rawCode, typeStack);
+      if (!m) return false;
+      if (m.done && !m.cont) return true;
+      cur = m.nextCur;
+      continue;
+    }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
     const code = rawCode & 0x3f;
     const pushed = applyRpnPushType(pool, cur, code, wordToLocal, localTypes, typeStack);

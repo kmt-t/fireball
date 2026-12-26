@@ -468,3 +468,131 @@ test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed
   rpn.destroy();
   jit.destroy();
 });
+
+test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC, prior store, vMMIO, SHM owner, and JIT parity", () => {
+  const memMod = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I64] },
+      { params: [VALTYPE_I32, VALTYPE_I64], results: [] },
+    ],
+    memory: { initialPages: 1 },
+    functions: [
+      {
+        // loop: mem[p + 4] += 1; return mem[p + 4]
+        typeIndex: 0,
+        locals: [],
+        exportName: "inc_loop",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(0).localGet(0).i32Load(4).i32Const(1).op(OP.I32_ADD).i32Store(4)
+          .localGet(1).i32Const(1).op(OP.I32_SUB).localTee(1).brIf(0)
+          .end()
+          .localGet(0).i32Load(4)
+          .bytes,
+      },
+      {
+        // prior store at 0 succeeds, second store at 65536 traps OOB; trailing local.set must not run
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "prior_then_oob",
+        body: new CodeBuilder()
+          .i32Const(11).localSet(2)
+          .localGet(0).i32Const(0x42).i32Store(0)
+          .localGet(1).i32Const(0x99).i32Store(0)
+          .localGet(0).i32Load(0).localSet(2)
+          .localGet(2)
+          .bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [],
+        exportName: "ld_u8",
+        body: new CodeBuilder().localGet(0).op(OP.I32_LOAD8_U).raw([0x00, 0x00]).bytes,
+      },
+      {
+        typeIndex: 1,
+        locals: [],
+        exportName: "ld_u32",
+        body: new CodeBuilder().localGet(0).i32Load(0).bytes,
+      },
+      {
+        typeIndex: 2,
+        locals: [],
+        exportName: "ld_u64",
+        body: new CodeBuilder().localGet(0).op(OP.I64_LOAD).raw([0x03, 0x00]).bytes,
+      },
+      {
+        typeIndex: 3,
+        locals: [],
+        exportName: "st_u64",
+        body: new CodeBuilder().localGet(0).localGet(1).op(OP.I64_STORE).raw([0x03, 0x00]).bytes,
+      },
+    ],
+  });
+  const plain = createSystem({ mode: "interpreter", enableRpn: false });
+  const rpn = createSystem({ mode: "interpreter", enableRpn: true });
+  const jit = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 1 } });
+  assert.ok(plain.vsoc.load(memMod, 1).ok && rpn.vsoc.load(memMod, 1).ok && jit.vsoc.load(memMod, 1).ok);
+  const pool = rpn.vsoc.currentExecContext!.mod.functions[0]!.annotationPool;
+  assert.ok(pool.includes(0x40), "expected RPN_LOAD_OP (0x40)");
+  assert.ok(pool.includes(0x44) || pool.includes(0x45), "expected RPN_STORE_END (0x44/0x45)");
+
+  assert.deepEqual(rpn.vsoc.callExport("inc_loop", [16, 5]), plain.vsoc.callExport("inc_loop", [16, 5]));
+  assert.deepEqual(jit.vsoc.callExport("inc_loop", [16, 5]), { kind: "returned", values: [5] });
+  assert.ok(jit.jit!.stats.traceHits > 0);
+
+  const pOob = plain.vsoc.callExport("prior_then_oob", [8, 65536]);
+  const rOob = rpn.vsoc.callExport("prior_then_oob", [8, 65536]);
+  assert.equal(pOob.kind, "trap");
+  assert.equal(rOob.kind, "trap");
+  if (pOob.kind === "trap" && rOob.kind === "trap") {
+    assert.equal(rOob.pc, pOob.pc);
+    assert.equal(rOob.trapCode, pOob.trapCode);
+  }
+  assert.deepEqual(rpn.vsoc.currentMemory!.loadU32(8, 1), { ok: true, value: 0x42 });
+  assert.equal(rpn.vsoc.currentExecContext!.readLocalValue(2), 11);
+  rpn.coos.runUntilIdle();
+  assert.ok(rpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030d));
+
+  // SHM owner mismatch across 8/32/64-bit load/store under task 2 vs owner task 1
+  const shmAddr = 0xe000_0000;
+  const backing = new Uint8Array(64);
+  rpn.vsoc.currentMemory!.mapShared(shmAddr, 1, backing, () => 1, { read: true, write: true });
+  assert.ok(rpn.vsoc.currentMemory!.storeU64(shmAddr, 0x1122_3344_5566_7788n, 1).ok);
+  rpn.vsoc.currentExecContext!.caller_task_id = 2;
+  for (const [fn, args] of [
+    ["ld_u8", [shmAddr | 0]],
+    ["ld_u32", [shmAddr | 0]],
+    ["ld_u64", [shmAddr | 0]],
+    ["st_u64", [shmAddr | 0, 0n]],
+  ] as const) {
+    const out = rpn.vsoc.callExport(fn, args);
+    assert.equal(out.kind, "trap");
+    if (out.kind === "trap") assert.equal(out.reason, "owner_mismatch");
+  }
+  assert.deepEqual(rpn.vsoc.currentMemory!.loadU64(shmAddr, 1), { ok: true, value: 0x1122_3344_5566_7788n });
+  rpn.coos.runUntilIdle();
+  assert.ok(rpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030c));
+  // Owner task 1 succeeds via RPN load/store on Bit-31 vMMIO/SHM
+  rpn.vsoc.currentExecContext!.caller_task_id = 1;
+  assert.deepEqual(rpn.vsoc.callExport("ld_u64", [shmAddr | 0]), { kind: "returned", values: [0x1122_3344_5566_7788n] });
+  // Undeclared memory load -> 0x030e matching plain Interpreter
+  const noMem = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "ld", body: new CodeBuilder().i32Const(0).i32Load(0).bytes }],
+  });
+  const nmPlain = createSystem({ mode: "interpreter", enableRpn: false });
+  const nmRpn = createSystem({ mode: "interpreter", enableRpn: true });
+  assert.ok(nmPlain.vsoc.load(noMem, 1).ok && nmRpn.vsoc.load(noMem, 1).ok);
+  const pNm = nmPlain.vsoc.callExport("ld");
+  const rNm = nmRpn.vsoc.callExport("ld");
+  assert.equal(pNm.kind, "trap");
+  assert.equal(rNm.kind, "trap");
+  if (pNm.kind === "trap" && rNm.kind === "trap") assert.equal(rNm.pc, pNm.pc);
+  nmRpn.coos.runUntilIdle();
+  assert.ok(nmRpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
+
+  plain.destroy(); rpn.destroy(); jit.destroy(); nmPlain.destroy(); nmRpn.destroy();
+});

@@ -98,6 +98,7 @@
 | TEST-RPN-07 | 特化形の各形が、その被演算子と書き先で要素として出力され、参照経路と一致する | 特化形ごとの一式（局所、即値、一時値の組と書き先） | 要素の並びを読み、同じ入力で、ネイティブ経路と参照経路を実行する | 特化形の要素が出力され（書き先 VM の形を含む）、両経路の結果が一致する | REQ-097 D（RPN 式注釈）の設計 |
 | TEST-RPN-08 | ディスパッチ数が覆う命令数以上の演算式（定数演算・単項演算・2 語 `i64`/`f64`/`f32`・変換・`0xFC 0..7` 飽和変換を含む）も漏れなく RPN 化され、参照経路と一致する | `i32.const` 先頭式、`local.get; i32.eqz`、`i64`/`f32`/`f64` 演算、`0xFC 0..7` 飽和変換、変換/再解釈命令、および演算を含まない単純転送 | 式の検出を行い、同じ入力で両経路を実行する | 全演算命令が `annotationPool` 内の RPN 要素（`0x04..0x3F`）へ変換され、単独の `local.get` も符号化されるが `exprCount` は 0。両経路の結果が一致する | REQ-097 D（RPN 式注釈）の設計 |
 | TEST-RPN-09 | `END_TEE`（`0x3F`）が 1 語/2 語の `local.tee` を単一 RPN 式として終端し、trap 時は書込みを抑止する | 1 語 `i32` / 2 語 `i64` の `local.tee` を含む式と、`div_s` ゼロ除算 trap 後に `local.tee` が続く式 | 同じ入力で、RPN 経路と参照経路を実行する | `local.tee` が単一式として終端され（結果が局所へ書かれつつスタック頂に残り）、trap 時は対象局所が未変更である | REQ-097 D（RPN 式注釈）の設計 |
+| TEST-RPN-10 | RPN 内 `load`/`store`（`0x40`/`0x41`/`0x44`/`0x45`）が OOB trap PC（`ip_delta`）・Bit 31 vMMIO・SHM 所有権検査（`caller_task_id`）・先行 `store` 保持および JIT 一致を守る | `local.get; load; add; store` ループ、先行 `store` の後に OOB `store` が続く式、未宣言メモリ `load`、他タスク所有 SHM への 8/32/64bit `load`/`store` | プレーン Interpreter・RPN Interpreter・JIT で同じ入力を実行する | 正常時は結果とメモリ内容が一致し、trap 時はログ ID（`0x030c`/`0x030d`/`0x030e`）・`TRAP_*`・元 PC が一致し、失敗命令はメモリを更新せず先行 `store` は保持される | `rpn_expression.md` §3.3・§4.1 |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
 <!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} -->

@@ -95,6 +95,9 @@ inductive TrapKind where
   | divZero
   | intOverflow
   | invalidConversion
+  | oobAccess
+  | ownerMismatch
+  | noMemory
 deriving DecidableEq, Repr
 
 /-- All 25 i32 binary operators encoded as `0x04 + k` (`k = 0..24`). -/
@@ -263,7 +266,7 @@ theorem specDesc_never_divRem (id : SpecFormId) : (specDesc id).op.isDivRem = fa
 theorem specDesc_rhs_not_temp (id : SpecFormId) : (specDesc id).rhs ≠ .T := by
   cases id <;> decide
 
-/-- Core i32 WASM instructions covered by `{RPN_ExpressionEvaluation}`. -/
+/-- Core i32 WASM instructions covered by `{RPN_ExpressionEvaluation}` (including `load`/`store`). -/
 inductive Instr where
   | const (v : Word32)
   | localGet (wordOff : Nat)
@@ -271,13 +274,63 @@ inductive Instr where
   | localTee (wordOff : Nat)
   | binop (op : RpnBinOp)
   | unop (op : RpnUnOp)
+  | memLoad (memOff : Nat)
+  | memStore (memOff : Nat)
 deriving DecidableEq, Repr
 
-/-- Machine state recording exact trap PC `(Option (Nat × TrapKind))`. -/
+/-- Machine state recording exact trap PC `(Option (Nat × TrapKind))` and abstract memory/vMMIO/SHM view. -/
 structure MachineState where
-  locals : Nat → Word32
-  stack  : List Word32
-  trap   : Option (Nat × TrapKind) := none
+  locals     : Nat → Word32
+  stack      : List Word32
+  trap       : Option (Nat × TrapKind) := none
+  mem        : List UInt8 := []
+  hasMem     : Bool := true
+  ownerOk    : Nat → Bool := fun _ => true
+  vmmioRead  : Nat → Option UInt8 := fun _ => none
+  vmmioWrite : Nat → UInt8 → Bool := fun _ _ => false
+
+def vmmioBaseAddr : Nat := 0x80000000
+
+/-- Abstract byte load routing Bit-31 addresses through vMMIO/SHM owner checks and RAM via `safeInBounds`. -/
+def memLoadByte (st : MachineState) (addr : Nat) : Except TrapKind Word32 :=
+  if addr ≥ vmmioBaseAddr then
+    if !st.ownerOk addr then .error .ownerMismatch
+    else match st.vmmioRead addr with
+      | some b => .ok (BitVec.ofNat 32 b.toNat)
+      | none   => .error .oobAccess
+  else if !st.hasMem then .error .noMemory
+  else if safeInBounds addr 1 st.mem.length then
+    .ok (BitVec.ofNat 32 ((st.mem.getD addr 0).toNat))
+  else .error .oobAccess
+
+/-- Abstract byte store reusing `checkedStore` so OOB / owner / no-memory traps never mutate `st.mem`. -/
+def memStoreByte (st : MachineState) (addr : Nat) (val : Word32) : Except TrapKind MachineState :=
+  let b := UInt8.ofNat (val.toNat % 256)
+  if addr ≥ vmmioBaseAddr then
+    if !st.ownerOk addr then .error .ownerMismatch
+    else if st.vmmioWrite addr b then .ok st
+    else .error .oobAccess
+  else if !st.hasMem then .error .noMemory
+  else match checkedStore st.mem addr [b] with
+    | .ok mem'   => .ok { st with mem := mem' }
+    | .error ()  => .error .oobAccess
+
+/-- `memStoreByte` preserves `trap` and `stack` on success. -/
+theorem memStoreByte_preserves_trap_and_stack (s0 : MachineState) (addr : Nat) (val : Word32) (s1 : MachineState)
+    (h : memStoreByte s0 addr val = .ok s1) : s1.trap = s0.trap ∧ s1.stack = s0.stack := by
+  unfold memStoreByte at h
+  dsimp only at h
+  split at h
+  · split at h
+    · cases h
+    · split at h
+      · cases h; exact ⟨rfl, rfl⟩
+      · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h; exact ⟨rfl, rfl⟩
+      · cases h
 
 def setLocal (f : Nat → Word32) (idx : Nat) (v : Word32) : Nat → Word32 :=
   fun i => if i = idx then v else f i
@@ -303,6 +356,20 @@ def stepAt (pc : Nat) (st : MachineState) : Instr → Option MachineState
       | b :: a :: rest =>
           match evalRpnBinOp op a b with
           | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (pc, t) }
+      | _ => none
+  | .memLoad memOff =>
+      match st.stack with
+      | base :: rest =>
+          match memLoadByte st (base.toNat + memOff) with
+          | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (pc, t) }
+      | [] => none
+  | .memStore memOff =>
+      match st.stack with
+      | val :: base :: rest =>
+          match memStoreByte { st with stack := rest } (base.toNat + memOff) val with
+          | .ok st'  => some st'
           | .error t => some { st with trap := some (pc, t) }
       | _ => none
 
@@ -429,6 +496,9 @@ inductive RpnElem where
   | spec (id : SpecFormId) (lhs rhs : SpecOperand) (dstLocal : Option Nat)
   | numericOp (op : RpnBinOp) (dist : Nat)
   | fcSatOp (subop : Nat) (val : Word32)
+  | loadOp (memOff dist : Nat)
+  | storeOp (memOff dist : Nat)
+  | storeEnd (memOff dist : Nat)
   | endL (wordOff : Nat)
   | endTee (wordOff : Nat)
   | endStack
@@ -464,6 +534,9 @@ def expandElemToWasm (headPc : Nat) : RpnElem → List (Nat × Instr)
   | .unop op           => [(headPc, .unop op)]
   | .numericOp op dist => [(headPc + dist, .binop op)]
   | .fcSatOp sub v     => [(headPc, .const (fcSatEval sub v))]
+  | .loadOp off dist   => [(headPc + dist, .memLoad off)]
+  | .storeOp off dist  => [(headPc + dist, .memStore off)]
+  | .storeEnd off dist => [(headPc + dist, .memStore off)]
   | .spec id l r dst   =>
       operandToInstr headPc l ++ operandToInstr headPc r ++
       [(headPc, .binop (specDesc id).op)] ++
@@ -540,6 +613,27 @@ def stepRpnElem (headPc : Nat) (st : MachineState) : RpnElem → Option MachineS
       match st.stack with
       | v :: rest => some { st with locals := setLocal st.locals off v, stack := v :: rest }
       | [] => none
+  | .loadOp off dist =>
+      match st.stack with
+      | base :: rest =>
+          match memLoadByte st (base.toNat + off) with
+          | .ok v    => some { st with stack := v :: rest }
+          | .error t => some { st with trap := some (headPc + dist, t) }
+      | [] => none
+  | .storeOp off dist =>
+      match st.stack with
+      | val :: base :: rest =>
+          match memStoreByte { st with stack := rest } (base.toNat + off) val with
+          | .ok st'  => some st'
+          | .error t => some { st with trap := some (headPc + dist, t) }
+      | _ => none
+  | .storeEnd off dist =>
+      match st.stack with
+      | val :: base :: rest =>
+          match memStoreByte { st with stack := rest } (base.toNat + off) val with
+          | .ok st'  => some st'
+          | .error t => some { st with trap := some (headPc + dist, t) }
+      | _ => none
   | .endStack => some st
 
 /-- Execute an RPN annotation element list, stopping immediately on trap. -/
@@ -567,7 +661,7 @@ theorem exec_operandToInstr_eq (headPc : Nat) (st : MachineState) (opnd : SpecOp
   | imm v   => simp [operandToInstr, execAtProg, stepAt, readSpecOperand, hnt]
   | temp    =>
       cases st with
-      | mk locals stack trap =>
+      | mk locals stack trap mem hasMem ownerOk vmmioRead vmmioWrite =>
           simp only at hnt hne
           subst hnt
           cases stack with
@@ -607,6 +701,42 @@ theorem stepRpnElem_equiv_wasm (headPc : Nat) (st : MachineState) (e : RpnElem)
               cases hv : evalRpnBinOp op a b <;>
                 simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, hv]
   | fcSatOp sub v => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt]
+  | loadOp off dist =>
+      cases hst : st.stack with
+      | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+      | cons base rest =>
+          cases hv : memLoadByte st (base.toNat + off) <;>
+            simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, hv]
+  | storeOp off dist =>
+      cases hst : st.stack with
+      | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+      | cons val rest =>
+          cases rest with
+          | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+          | cons base tail =>
+              have htrap_eq : { st with stack := tail, trap := none } = { st with stack := tail } := by
+                cases st; simp at hnt; simp [hnt]
+              cases hv : memStoreByte { st with stack := tail } (base.toNat + off) val with
+              | error t => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, htrap_eq, hv]
+              | ok st' =>
+                  have hst'_nt : st'.trap = none :=
+                    (memStoreByte_preserves_trap_and_stack _ _ _ _ hv).1.trans hnt
+                  simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, htrap_eq, hv, hst'_nt]
+  | storeEnd off dist =>
+      cases hst : st.stack with
+      | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+      | cons val rest =>
+          cases rest with
+          | nil => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst]
+          | cons base tail =>
+              have htrap_eq : { st with stack := tail, trap := none } = { st with stack := tail } := by
+                cases st; simp at hnt; simp [hnt]
+              cases hv : memStoreByte { st with stack := tail } (base.toNat + off) val with
+              | error t => simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, htrap_eq, hv]
+              | ok st' =>
+                  have hst'_nt : st'.trap = none :=
+                    (memStoreByte_preserves_trap_and_stack _ _ _ _ hv).1.trans hnt
+                  simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hst, htrap_eq, hv, hst'_nt]
   | endL off =>
       cases hs : st.stack <;> simp [stepRpnElem, expandElemToWasm, execAtProg, stepAt, hnt, hs]
   | endTee off =>
@@ -763,52 +893,118 @@ theorem divS_zero_reports_exact_pc (headPc dist dst : Nat) (st : MachineState)
   apply rpn_div_rem_trap_preserves_state_and_pc headPc dist dst .divS st a 0 tail .divZero hnt hs
   simp [evalRpnBinOp]
 
+/-- Claim R4a: trapping `storeOp` halts immediately at `headPc + dist`, never mutates memory or locals,
+    and suppresses trailing `endL`. -/
+theorem rpn_store_trap_no_mutation_and_exact_pc (headPc off dist dst : Nat)
+    (st : MachineState) (val base : Word32) (tail : List Word32) (t : TrapKind)
+    (hnt : st.trap = none)
+    (hs : st.stack = val :: base :: tail)
+    (htrap : memStoreByte { st with stack := tail } (base.toNat + off) val = .error t) :
+    evalRpnProgram headPc st [.storeOp off dist, .endL dst] =
+      some { st with trap := some (headPc + dist, t) } := by
+  cases st; simp only at hnt hs htrap ⊢; subst hnt; simp [evalRpnProgram, stepRpnElem, hs, htrap]
+
+/-- Claim R4b: if a preceding `storeOp` commits `st1` and a later `storeOp` traps,
+    the committed `st1.mem` is preserved while the failing store halts at `headPc + d2`. -/
+theorem rpn_prior_store_kept_on_later_trap (headPc off1 d1 off2 d2 : Nat)
+    (st st1 : MachineState) (v1 b1 v2 b2 : Word32) (t1 t2 : List Word32) (tk : TrapKind)
+    (hnt : st.trap = none)
+    (hnt1 : st1.trap = none)
+    (hs1 : st.stack = v1 :: b1 :: t1)
+    (hs2 : st1.stack = v2 :: b2 :: t2)
+    (hok : memStoreByte { st with stack := t1 } (b1.toNat + off1) v1 = .ok st1)
+    (htrap : memStoreByte { st1 with stack := t2 } (b2.toNat + off2) v2 = .error tk) :
+    evalRpnProgram headPc st [.storeOp off1 d1, .storeOp off2 d2] =
+      some { st1 with trap := some (headPc + d2, tk) } := by
+  cases st; cases st1; simp only at hnt hnt1 hs1 hs2 hok htrap ⊢; subst hnt; subst hnt1
+  simp [evalRpnProgram, stepRpnElem, hs1, hs2, hok, htrap]
+
 /-- Helper: reading one spec operand preserves any stack prefix below its consumed temp slot. -/
-theorem readSpecOperand_preserves_prefix (opnd : SpecOperand) (locals : Nat → Word32)
+theorem readSpecOperand_preserves_prefix (opnd : SpecOperand) (st : MachineState)
     (work pfx : List Word32) (v : Word32) (st' : MachineState)
+    (hnt : st.trap = none)
+    (hs : st.stack = work ++ pfx)
     (hmin : (if opnd == .temp then 1 else 0) ≤ work.length)
-    (h : readSpecOperand ⟨locals, work ++ pfx, none⟩ opnd = some (v, st')) :
-    ∃ work', st'.stack = work' ++ pfx ∧ (if opnd == .temp then work.length - 1 else work.length) = work'.length := by
+    (h : readSpecOperand st opnd = some (v, st')) :
+    ∃ work', st'.stack = work' ++ pfx ∧ (if opnd == .temp then work.length - 1 else work.length) = work'.length ∧
+      { st' with stack := st.stack } = st ∧ st'.trap = none := by
   cases opnd with
-  | loc _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, rfl, rfl⟩
-  | imm _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, rfl, rfl⟩
+  | loc _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, hs, rfl, rfl, hnt⟩
+  | imm _ => simp [readSpecOperand] at h; rcases h with ⟨_, rfl⟩; exact ⟨work, hs, rfl, rfl, hnt⟩
   | temp  =>
       cases work with
       | nil => simp at hmin
       | cons _ ws =>
-          simp [readSpecOperand] at h
+          simp [readSpecOperand, hs] at h
           rcases h with ⟨_, rfl⟩
-          exact ⟨ws, rfl, rfl⟩
+          refine ⟨ws, rfl, rfl, ?_, hnt⟩
+          cases st; simp at hs; simp [hs]
 
 /-- Claim R3: evaluating an element whose temp pops stay within `work` preserves `pfx`
     verbatim (both on normal completion and on trap). -/
-theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat → Word32)
+theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (st : MachineState)
     (work pfx : List Word32) (st' : MachineState)
+    (hnt : st.trap = none)
+    (hs : st.stack = work ++ pfx)
     (hmin : match e with
       | .pushL _ | .pushI _ | .fcSatOp _ _ | .endStack => True
-      | .unop _ | .endL _ | .endTee _ => 1 ≤ work.length
-      | .binop _ _ | .numericOp _ _ => 2 ≤ work.length
+      | .unop _ | .endL _ | .endTee _ | .loadOp _ _ => 1 ≤ work.length
+      | .binop _ _ | .numericOp _ _ | .storeOp _ _ | .storeEnd _ _ => 2 ≤ work.length
       | .spec _ l r _ =>
           (if l == .temp then 1 else 0) + (if r == .temp then 1 else 0) ≤ work.length)
-    (hstep : stepRpnElem headPc ⟨locals, work ++ pfx, none⟩ e = some st') :
+    (hstep : stepRpnElem headPc st e = some st') :
     ∃ work', st'.stack = work' ++ pfx := by
   cases e with
-  | pushL off => simp [stepRpnElem] at hstep; cases hstep; exact ⟨locals off :: work, rfl⟩
-  | pushI v   => simp [stepRpnElem] at hstep; cases hstep; exact ⟨v :: work, rfl⟩
-  | fcSatOp sub v => simp [stepRpnElem] at hstep; cases hstep; exact ⟨fcSatEval sub v :: work, rfl⟩
-  | endStack  => simp [stepRpnElem] at hstep; cases hstep; exact ⟨work, rfl⟩
+  | pushL off => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨st.locals off :: work, rfl⟩
+  | pushI v   => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨v :: work, rfl⟩
+  | fcSatOp sub v => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨fcSatEval sub v :: work, rfl⟩
+  | endStack  => simp [stepRpnElem] at hstep; cases hstep; exact ⟨work, hs⟩
+  | loadOp off dist =>
+      cases work with
+      | nil => simp at hmin
+      | cons base ws =>
+          simp only [stepRpnElem, hs, List.cons_append] at hstep
+          cases hv : memLoadByte st (base.toNat + off) with
+          | error _ => rw [hv] at hstep; cases hstep; exact ⟨base :: ws, by simp [List.cons_append]⟩
+          | ok v    => rw [hv] at hstep; cases hstep; exact ⟨v :: ws, rfl⟩
+  | storeOp off dist =>
+      cases work with
+      | nil => simp at hmin
+      | cons val rest =>
+          cases rest with
+          | nil => simp at hmin
+          | cons base ws =>
+              simp only [stepRpnElem, hs, List.cons_append] at hstep
+              cases hv : memStoreByte { st with stack := ws ++ pfx } (base.toNat + off) val with
+              | error _ => rw [hv] at hstep; cases hstep; exact ⟨val :: base :: ws, by simp [List.cons_append]⟩
+              | ok s1   =>
+                  rw [hv] at hstep; cases hstep
+                  exact ⟨ws, (memStoreByte_preserves_trap_and_stack _ _ _ _ hv).2⟩
+  | storeEnd off dist =>
+      cases work with
+      | nil => simp at hmin
+      | cons val rest =>
+          cases rest with
+          | nil => simp at hmin
+          | cons base ws =>
+              simp only [stepRpnElem, hs, List.cons_append] at hstep
+              cases hv : memStoreByte { st with stack := ws ++ pfx } (base.toNat + off) val with
+              | error _ => rw [hv] at hstep; cases hstep; exact ⟨val :: base :: ws, by simp [List.cons_append]⟩
+              | ok s1   =>
+                  rw [hv] at hstep; cases hstep
+                  exact ⟨ws, (memStoreByte_preserves_trap_and_stack _ _ _ _ hv).2⟩
   | unop op =>
       cases work with
       | nil => simp at hmin
-      | cons a ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨evalRpnUnOp op a :: ws, rfl⟩
+      | cons a ws => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨evalRpnUnOp op a :: ws, rfl⟩
   | endL off =>
       cases work with
       | nil => simp at hmin
-      | cons _ ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨ws, rfl⟩
+      | cons _ ws => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨ws, rfl⟩
   | endTee off =>
       cases work with
       | nil => simp at hmin
-      | cons v ws => simp [stepRpnElem] at hstep; cases hstep; exact ⟨v :: ws, rfl⟩
+      | cons v ws => simp [stepRpnElem, hs] at hstep; cases hstep; exact ⟨v :: ws, rfl⟩
   | binop op dist =>
       cases work with
       | nil => simp at hmin
@@ -817,8 +1013,8 @@ theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat →
           | nil => simp at hmin
           | cons a rest =>
               cases hv : evalRpnBinOp op a b with
-              | error _ => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, rfl⟩
-              | ok v    => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
+              | error _ => simp [stepRpnElem, hs, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, by simp [List.cons_append]⟩
+              | ok v    => simp [stepRpnElem, hs, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
   | numericOp op dist =>
       cases work with
       | nil => simp at hmin
@@ -827,33 +1023,21 @@ theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat →
           | nil => simp at hmin
           | cons a rest =>
               cases hv : evalRpnBinOp op a b with
-              | error _ => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, rfl⟩
-              | ok v    => simp [stepRpnElem, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
+              | error _ => simp [stepRpnElem, hs, hv] at hstep; cases hstep; exact ⟨b :: a :: rest, by simp [List.cons_append]⟩
+              | ok v    => simp [stepRpnElem, hs, hv] at hstep; cases hstep; exact ⟨v :: rest, rfl⟩
   | spec id l r dst =>
       dsimp only [stepRpnElem] at hstep
       split at hstep
       · case isTrue =>
-          cases hl : readSpecOperand ⟨locals, work ++ pfx, none⟩ l with
+          cases hl : readSpecOperand st l with
           | none => rw [hl] at hstep; cases hstep
           | some p1 =>
               rcases p1 with ⟨lv, st1⟩
               rw [hl] at hstep
               have hl_min : (if l == .temp then 1 else 0) ≤ work.length := by omega
-              rcases readSpecOperand_preserves_prefix l locals work pfx lv st1 hl_min hl with ⟨w1, hw1, hlen1⟩
-              have hst1_eq : st1 = ⟨locals, w1 ++ pfx, none⟩ := by
-                cases l <;> simp [readSpecOperand] at hl
-                · rcases hl with ⟨_, rfl⟩; simp at hw1; simp [hw1]
-                · rcases hl with ⟨_, rfl⟩; simp at hw1; simp [hw1]
-                · cases work with
-                  | nil => simp at hl_min
-                  | cons _ ws =>
-                      simp at hl
-                      rcases hl with ⟨_, rfl⟩
-                      simp at hw1
-                      simp [hw1]
-              subst hst1_eq
+              rcases readSpecOperand_preserves_prefix l st work pfx lv st1 hnt hs hl_min hl with ⟨w1, hw1, hlen1, _, hnt1⟩
               dsimp only at hstep
-              cases hr : readSpecOperand ⟨locals, w1 ++ pfx, none⟩ r with
+              cases hr : readSpecOperand st1 r with
               | none => rw [hr] at hstep; cases hstep
               | some p2 =>
                   rcases p2 with ⟨rv, st2⟩
@@ -862,7 +1046,7 @@ theorem rpn_elem_preserves_prefix (headPc : Nat) (e : RpnElem) (locals : Nat →
                   have hr_min : (if r == .temp then 1 else 0) ≤ w1.length := by
                     rw [← hlen1]
                     by_cases h1 : (l == .temp) = true <;> by_cases h2 : (r == .temp) = true <;> simp_all <;> omega
-                  rcases readSpecOperand_preserves_prefix r locals w1 pfx rv st2 hr_min hr with ⟨w2, hw2, _⟩
+                  rcases readSpecOperand_preserves_prefix r st1 w1 pfx rv st2 hnt1 hw1 hr_min hr with ⟨w2, hw2, _, _, _⟩
                   cases hv : evalRpnBinOp (specDesc id).op lv rv with
                   | error _ => rw [hv] at hstep; cases hstep; exact ⟨w2, hw2⟩
                   | ok v =>
@@ -881,6 +1065,8 @@ inductive StencilOp where
   | emitConst (pc : Nat) (v : Word32)
   | emitBinOp (pc : Nat) (op : RpnBinOp)
   | emitUnOp (pc : Nat) (op : RpnUnOp)
+  | emitMemLoad (pc memOff : Nat)
+  | emitMemStore (pc memOff : Nat)
   | emitLocalSet (pc off : Nat)
   | emitLocalTee (pc off : Nat)
 deriving DecidableEq, Repr
@@ -901,6 +1087,9 @@ def compileRpnElemToStencils (headPc : Nat) : RpnElem → List StencilOp
   | .unop op           => [.emitUnOp headPc op]
   | .numericOp op dist => [.emitBinOp (headPc + dist) op]
   | .fcSatOp sub v     => [.emitConst headPc (fcSatEval sub v)]
+  | .loadOp off dist   => [.emitMemLoad (headPc + dist) off]
+  | .storeOp off dist  => [.emitMemStore (headPc + dist) off]
+  | .storeEnd off dist => [.emitMemStore (headPc + dist) off]
   | .spec id l r dst   =>
       compileOperandStencil headPc l ++ compileOperandStencil headPc r ++
       [.emitBinOp headPc (specDesc id).op] ++
@@ -918,6 +1107,8 @@ def stepStencil (st : MachineState) : StencilOp → Option MachineState
   | .emitConst pc v      => stepAt pc st (.const v)
   | .emitBinOp pc op     => stepAt pc st (.binop op)
   | .emitUnOp pc op      => stepAt pc st (.unop op)
+  | .emitMemLoad pc off  => stepAt pc st (.memLoad off)
+  | .emitMemStore pc off => stepAt pc st (.memStore off)
   | .emitLocalSet pc off => stepAt pc st (.localSet off)
   | .emitLocalTee pc off => stepAt pc st (.localTee off)
 
@@ -936,6 +1127,8 @@ def stencilToInstr : StencilOp → Nat × Instr
   | .emitConst pc v      => (pc, .const v)
   | .emitBinOp pc op     => (pc, .binop op)
   | .emitUnOp pc op      => (pc, .unop op)
+  | .emitMemLoad pc off  => (pc, .memLoad off)
+  | .emitMemStore pc off => (pc, .memStore off)
   | .emitLocalSet pc off => (pc, .localSet off)
   | .emitLocalTee pc off => (pc, .localTee off)
 
@@ -974,6 +1167,7 @@ theorem compileRpnElemToStencils_lower (headPc : Nat) (e : RpnElem) :
     (compileRpnElemToStencils headPc e).map stencilToInstr = expandElemToWasm headPc e := by
   cases e with
   | pushL _ | pushI _ | binop _ _ | unop _ | numericOp _ _ | fcSatOp _ _
+  | loadOp _ _ | storeOp _ _ | storeEnd _ _
   | endL _ | endTee _ | endStack =>
       simp [compileRpnElemToStencils, stencilToInstr, expandElemToWasm]
   | spec id l r dst =>

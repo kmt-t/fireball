@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_OOB_ACCESS, type ExecOutcome, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
-import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function runToDone(sys: ReturnType<typeof createSystem>, fn: string, args: readonly WasmValue[]): ExecOutcome {
@@ -322,3 +322,79 @@ for (const base of [0, 65534 - 6 * 4]) {
     });
   }
 }
+
+test("Core Spec diff: all 136 numeric opcodes (0x45..0xC4 + 0xFC 0..7) execute through JIT loops and match native Wasm", () => {
+  type Spec = readonly [number, readonly ValType[], ValType]; // [opcode, params, result]
+  const cases: { readonly name: string; readonly bytes: readonly number[]; readonly params: readonly ValType[]; readonly result: ValType; readonly args: readonly WasmValue[]; readonly key: string }[] = [];
+  const add = (key: string, opBytes: readonly number[], params: readonly ValType[], result: ValType, args: readonly WasmValue[]) => {
+    cases.push({ name: key, bytes: opBytes, params, result, args, key });
+  };
+  const i32 = VALTYPE_I32; const i64 = VALTYPE_I64; const f32 = VALTYPE_F32; const f64 = VALTYPE_F64;
+  // 0x45..0x4f
+  add("0x45", [0x45], [i32], i32, [0]);
+  for (let op = 0x46; op <= 0x4f; op += 1) add(`0x${op.toString(16)}`, [op], [i32, i32], i32, [7, 3]);
+  // 0x50..0x5a
+  add("0x50", [0x50], [i64], i32, [0n]);
+  for (let op = 0x51; op <= 0x5a; op += 1) add(`0x${op.toString(16)}`, [op], [i64, i64], i32, [7n, 3n]);
+  // 0x5b..0x60, 0x61..0x66
+  for (let op = 0x5b; op <= 0x60; op += 1) add(`0x${op.toString(16)}`, [op], [f32, f32], i32, [1.5, 2.5]);
+  for (let op = 0x61; op <= 0x66; op += 1) add(`0x${op.toString(16)}`, [op], [f64, f64], i32, [1.5, 2.5]);
+  // 0x67..0x78
+  for (let op = 0x67; op <= 0x69; op += 1) add(`0x${op.toString(16)}`, [op], [i32], i32, [0x0f0]);
+  for (let op = 0x6a; op <= 0x78; op += 1) add(`0x${op.toString(16)}`, [op], [i32, i32], i32, [17, 5]);
+  // 0x79..0x8a
+  for (let op = 0x79; op <= 0x7b; op += 1) add(`0x${op.toString(16)}`, [op], [i64], i64, [0x0f0n]);
+  for (let op = 0x7c; op <= 0x8a; op += 1) add(`0x${op.toString(16)}`, [op], [i64, i64], i64, [17n, 5n]);
+  // 0x8b..0x98, 0x99..0xa6
+  for (let op = 0x8b; op <= 0x91; op += 1) add(`0x${op.toString(16)}`, [op], [f32], f32, [3.25]);
+  for (let op = 0x92; op <= 0x98; op += 1) add(`0x${op.toString(16)}`, [op], [f32, f32], f32, [3.5, 1.25]);
+  for (let op = 0x99; op <= 0x9f; op += 1) add(`0x${op.toString(16)}`, [op], [f64], f64, [3.25]);
+  for (let op = 0xa0; op <= 0xa6; op += 1) add(`0x${op.toString(16)}`, [op], [f64, f64], f64, [3.5, 1.25]);
+  // 0xa7..0xc4
+  const convSpecs: readonly Spec[] = [
+    [0xa7, [i64], i32], [0xa8, [f32], i32], [0xa9, [f32], i32], [0xaa, [f64], i32], [0xab, [f64], i32],
+    [0xac, [i32], i64], [0xad, [i32], i64], [0xae, [f32], i64], [0xaf, [f32], i64], [0xb0, [f64], i64], [0xb1, [f64], i64],
+    [0xb2, [i32], f32], [0xb3, [i32], f32], [0xb4, [i64], f32], [0xb5, [i64], f32], [0xb6, [f64], f32],
+    [0xb7, [i32], f64], [0xb8, [i32], f64], [0xb9, [i64], f64], [0xba, [i64], f64], [0xbb, [f32], f64],
+    [0xbc, [f32], i32], [0xbd, [f64], i64], [0xbe, [i32], f32], [0xbf, [i64], f64],
+    [0xc0, [i32], i32], [0xc1, [i32], i32], [0xc2, [i64], i64], [0xc3, [i64], i64], [0xc4, [i64], i64],
+  ];
+  for (const [op, ps, r] of convSpecs) {
+    const args = ps.map((t) => (t === i64 ? 42n : t === i32 ? 42 : 3.5));
+    add(`0x${op.toString(16)}`, [op], ps, r, args);
+  }
+  // 0xFC 0..7
+  for (let sub = 0; sub <= 7; sub += 1) {
+    const inT = (sub & 2) === 0 ? f32 : f64;
+    const outT = sub < 4 ? i32 : i64;
+    add(`fc:${sub}`, [OP.PREFIX_FC, sub], [inT], outT, [3.75]);
+  }
+  assert.equal(cases.length, 136);
+
+  for (const c of cases) {
+    const countIdx = c.params.length;
+    const resIdx = countIdx + 1;
+    const cb = new CodeBuilder().loop();
+    for (let i = 0; i < c.params.length; i += 1) cb.localGet(i);
+    cb.raw(c.bytes).localSet(resIdx);
+    cb.localGet(countIdx).i32Const(1).op(OP.I32_SUB).localTee(countIdx).brIf(0).end().localGet(resIdx);
+    const mod = emitWasmModule({
+      types: [{ params: [...c.params, i32], results: [c.result] }],
+      functions: [{ typeIndex: 0, locals: [c.result], exportName: "run", body: cb.bytes }],
+    });
+    const native = oracleInstantiate(mod).exports["run"] as (...xs: WasmValue[]) => WasmValue;
+    const expected = native(...c.args, 4);
+    const sys = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 2 } });
+    assert.ok(sys.vsoc.load(mod).ok, `load failed for ${c.name}`);
+    const out = runToDone(sys, "run", [...c.args, 4]);
+    assert.equal(out.kind, "returned", `expected returned for ${c.name}`);
+    if (out.kind === "returned") {
+      assert.equal(out.values.length, 1, c.name);
+      const act = out.values[0]!;
+      if (typeof expected === "number" && Number.isNaN(expected)) assert.ok(typeof act === "number" && Number.isNaN(act), c.name);
+      else assert.equal(act, expected, `mismatch for ${c.name}`);
+    }
+    assert.ok(sys.jit!.stats.traceHits > 0, `expected JIT traceHits > 0 for ${c.name}`);
+    sys.destroy();
+  }
+});

@@ -974,6 +974,40 @@ function emitMemoryAccessGuarded(
   builder.emitBytes([OP.END]);
 }
 
+function emitBulkMemoryGuarded(
+  builder: TraceBuilder,
+  codeBytes: Uint8Array,
+  pc: number,
+  nextPc: number,
+  sub: number,
+  layout: GlobalLayout,
+  flush: () => void,
+): void {
+  flush();
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiResIdx);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg1Idx);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiArg0Idx);
+  const emitFits = (idx: number): void => {
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, idx);
+    builder.emitBytes([OP.I64_EXTEND_I32_U]);
+    builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, layout.apiResIdx);
+    builder.emitBytes([OP.I64_EXTEND_I32_U, OP.I64_ADD, OP.MEMORY_SIZE, 0x00, OP.I64_EXTEND_I32_U, OP.I64_CONST, 0x10, OP.I64_SHL, OP.I64_LE_U]);
+  };
+  emitFits(layout.apiArg0Idx);
+  if (sub === FC_SUBOP.MEMORY_COPY) {
+    emitFits(layout.apiArg1Idx);
+    builder.emitBytes([OP.I32_AND]);
+  }
+  builder.emitBytes([OP.IF, 0x40]);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, layout.apiArg0Idx);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, layout.apiArg1Idx);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, layout.apiResIdx);
+  builder.emitBytes(codeBytes.subarray(pc, nextPc));
+  builder.emitBytes([OP.ELSE]);
+  builder.emitRuntimeApiCall(layout, API_SLOT_BULK_MEMORY, pc, sub, false, 0);
+  builder.emitBytes([OP.END]);
+}
+
 function emitRuntimeOp(
   builder: TraceBuilder, codeBytes: Uint8Array, pc: number, nextPc: number, opcode: number,
   layout: GlobalLayout, readers: CodeReaders, globalTypes: readonly ValType[], flush: () => void, apiSlot: number | null,
@@ -981,10 +1015,7 @@ function emitRuntimeOp(
   if (opcode === OP.PREFIX_FC) {
     const sub = readers.readU32(pc + 1).value;
     if (sub === FC_SUBOP.MEMORY_COPY || sub === FC_SUBOP.MEMORY_FILL) {
-      flush();
-      // Void operation. The unused result register carries the third operand.
-      builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, layout.apiResIdx);
-      builder.emitRuntimeApiCall(layout, API_SLOT_BULK_MEMORY, pc, sub, false, 2);
+      emitBulkMemoryGuarded(builder, codeBytes, pc, nextPc, sub, layout, flush);
       return null;
     }
   }

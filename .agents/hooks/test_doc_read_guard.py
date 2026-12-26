@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Unit tests for .agents/hooks.json and doc_read_guard.py."""
+"""Unit tests for .agents/hooks.json, .agents/settings.json and doc_read_guard.py."""
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -16,6 +17,7 @@ HOOKS_DIR = Path(__file__).resolve().parent
 AGENTS_DIR = HOOKS_DIR.parent
 REPO_ROOT = AGENTS_DIR.parent
 HOOKS_JSON = AGENTS_DIR / "hooks.json"
+CLAUDE_SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 SCRIPT_PATH = HOOKS_DIR / "doc_read_guard.py"
 
 sys.path.insert(0, str(HOOKS_DIR))
@@ -141,6 +143,69 @@ class HooksJsonSchemaTest(unittest.TestCase):
         timeout = handler.get("timeout", 30)
         self.assertIsInstance(timeout, int)
         self.assertGreater(timeout, 0)
+
+
+class ClaudeCodeHookTest(unittest.TestCase):
+    """Run the command registered in .claude/settings.json with Claude Code payloads."""
+
+    def _run(
+        self,
+        tmp: str,
+        rel: str,
+        tool: str = "Read",
+        agent_id: str | None = None,
+    ) -> guard.HookOutputPayload:
+        config = json.loads(CLAUDE_SETTINGS.read_text(encoding="utf-8"))
+        (group,) = config["hooks"]["PostToolUse"]
+        self.assertEqual(group["matcher"], "Read")
+        (handler,) = group["hooks"]
+        self.assertEqual(handler["type"], "command")
+        root = Path(tmp) / "repo"
+        payload = {
+            "session_id": "s1",
+            "cwd": str(root),
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": {"file_path": str(root / rel)},
+        }
+        if agent_id is not None:
+            payload["agent_id"] = agent_id
+        proc = subprocess.run(
+            handler["command"],
+            shell=True,
+            cwd=tmp,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(REPO_ROOT), "TMPDIR": tmp},
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        return json.loads(proc.stdout)
+
+    def test_read_injects_context_and_dedups_per_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _create_mock_repo(Path(tmp) / "repo")
+            out = self._run(tmp, "docs/components/a.md")
+            self.assertEqual(set(out), {"hookSpecificOutput"})
+            specific = out["hookSpecificOutput"]
+            self.assertEqual(specific["hookEventName"], "PostToolUse")
+            self.assertIn("docs/requires/requirement_list.md", specific["additionalContext"])
+            self.assertIn("docs/components/b.md", specific["additionalContext"])
+
+            again = self._run(tmp, "docs/components/a.md")
+            self.assertNotIn(
+                "docs/components/b.md", again["hookSpecificOutput"]["additionalContext"]
+            )
+            sub = self._run(tmp, "docs/components/a.md", agent_id="sub")
+            self.assertIn("docs/components/b.md", sub["hookSpecificOutput"]["additionalContext"])
+
+    def test_other_tools_and_non_docs_are_silent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _create_mock_repo(Path(tmp) / "repo")
+            self.assertEqual(self._run(tmp, "docs/components/a.md", tool="Edit"), {})
+            self.assertEqual(self._run(tmp, "src/main.cxx"), {})
 
 
 class DocReadGuardTest(unittest.TestCase):

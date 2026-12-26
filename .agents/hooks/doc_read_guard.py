@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Antigravity hook to remind agents to read requirements, dependencies, and links."""
+"""Antigravity / Claude Code hook to remind agents to read requirements, dependencies, and links.
+
+Antigravity records reads on PostToolUse and injects guidance on PreInvocation (.agents/hooks.json).
+Claude Code injects guidance directly from PostToolUse (.agents/settings.json, via .claude).
+"""
 
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ MAX_KEYS_PER_FILE = 3
 MAX_LINK_TARGETS = 10
 SQL_IN_CHUNK_SIZE = 400
 TARGET_TOOL_NAMES = frozenset({"read_file", "view_file"})
+CLAUDE_READ_TOOL_NAME = "Read"
 GENERIC_KEYWORD_PREFIXES = ("META_", "GLOBAL_")
 
 
@@ -53,6 +58,19 @@ class HookInputPayload(TypedDict, total=False):
     toolCall: ToolCallPayload
 
 
+class ClaudeToolInput(TypedDict, total=False):
+    file_path: str
+
+
+class ClaudeHookInputPayload(TypedDict, total=False):
+    session_id: str
+    agent_id: str
+    cwd: str
+    hook_event_name: str
+    tool_name: str
+    tool_input: ClaudeToolInput
+
+
 class SystemMessageContent(TypedDict):
     systemMessage: str
 
@@ -61,8 +79,14 @@ class InjectStep(TypedDict):
     systemMessage: SystemMessageContent
 
 
+class ClaudeHookSpecificOutput(TypedDict):
+    hookEventName: str
+    additionalContext: str
+
+
 class HookOutputPayload(TypedDict, total=False):
     injectSteps: list[InjectStep]
+    hookSpecificOutput: ClaudeHookSpecificOutput
 
 
 @dataclass
@@ -699,7 +723,7 @@ def build_guidance_message(
     _append_links_section(lines, state, fresh_links)
     lines.append("")
     lines.append(
-        "設計・実装・レビューの判断を下す前に、上記の未読ドキュメントを `read_file` で確認してください。"
+        "設計・実装・レビューの判断を下す前に、上記の未読ドキュメントを読んで確認してください。"
     )
     return "\n".join(lines)
 
@@ -737,16 +761,21 @@ def handle_post_tool_use(payload: HookInputPayload, repo_root: Path) -> HookOutp
     return {}
 
 
-def handle_pre_invocation(payload: HookInputPayload, repo_root: Path) -> HookOutputPayload:
+def take_pending_guidance(payload: HookInputPayload, repo_root: Path) -> str | None:
+    """Drain the docs read since the last call and build their guidance message."""
     s_path = state_file_path(payload)
     with locked_state(s_path) as state:
         if not state.pending_docs:
-            return {}
+            return None
         newly_read = list(state.pending_docs)
         state.pending_docs.clear()
         msg = build_guidance_message(repo_root, state, newly_read)
         save_state(s_path, state)
+    return msg
 
+
+def handle_pre_invocation(payload: HookInputPayload, repo_root: Path) -> HookOutputPayload:
+    msg = take_pending_guidance(payload, repo_root)
     if not msg:
         return {}
     return {
@@ -758,6 +787,49 @@ def handle_pre_invocation(payload: HookInputPayload, repo_root: Path) -> HookOut
             }
         ]
     }
+
+
+def from_claude_payload(payload: ClaudeHookInputPayload) -> HookInputPayload:
+    """Convert a Claude Code payload to the Antigravity shape shared by the handlers."""
+    # サブエージェントは親と session_id を共有するが文脈は別なので、既読状態を分ける。
+    ids = [payload.get("session_id"), payload.get("agent_id")]
+    result: HookInputPayload = {
+        "conversationId": "_".join(["claude", *(i for i in ids if isinstance(i, str) and i)]),
+    }
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str):
+        result["cwd"] = cwd
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") == CLAUDE_READ_TOOL_NAME and isinstance(tool_input, dict):
+        file_path = tool_input.get("file_path")
+        if isinstance(file_path, str):
+            result["toolCall"] = {"name": "read_file", "args": {"path": file_path}}
+    return result
+
+
+def handle_claude_event(payload: ClaudeHookInputPayload) -> HookOutputPayload:
+    event = payload.get("hook_event_name")
+    if event != "PostToolUse":
+        warn(f"unsupported hook_event_name: {event!r}")
+        return {}
+    common = from_claude_payload(payload)
+    repo_root = resolve_repo_root(common)
+    handle_post_tool_use(common, repo_root)
+    msg = take_pending_guidance(common, repo_root)
+    if not msg:
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": msg}}
+
+
+def handle_antigravity_event(payload: HookInputPayload) -> HookOutputPayload:
+    repo_root = resolve_repo_root(payload)
+    event = payload.get("hookEventName")
+    if event == "PostToolUse":
+        return handle_post_tool_use(payload, repo_root)
+    if event == "PreInvocation":
+        return handle_pre_invocation(payload, repo_root)
+    warn(f"unsupported hookEventName: {event!r}")
+    return {}
 
 
 def main() -> int:
@@ -779,15 +851,10 @@ def main() -> int:
         return 0
 
     try:
-        repo_root = resolve_repo_root(payload)
-        event = payload.get("hookEventName")
-        if event == "PostToolUse":
-            out = handle_post_tool_use(payload, repo_root)
-        elif event == "PreInvocation":
-            out = handle_pre_invocation(payload, repo_root)
+        if "hook_event_name" in payload:
+            out = handle_claude_event(payload)
         else:
-            warn(f"unsupported hookEventName: {event!r}")
-            out = {}
+            out = handle_antigravity_event(payload)
     except OSError as exc:
         warn(f"hook I/O failure: {exc}")
         out = {}

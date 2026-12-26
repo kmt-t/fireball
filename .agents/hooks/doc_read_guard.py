@@ -574,6 +574,22 @@ def _group_keyword_targets(
     )
 
 
+def _collect_doc_references(
+    repo_root: Path,
+    docs: list[str],
+) -> tuple[list[KeywordTarget], list[str]]:
+    kw_targets: list[KeywordTarget] = []
+    links: list[str] = []
+    for doc in docs:
+        cache = query_doc_cache(repo_root, doc)
+        doc_links = cache.link_targets if cache.in_db else fallback_markdown_links(repo_root, doc)
+        kw_targets.extend(cache.keyword_targets)
+        for lnk in doc_links:
+            if lnk.endswith(".md") and lnk not in links:
+                links.append(lnk)
+    return kw_targets, links
+
+
 def _collect_fresh_references(
     repo_root: Path,
     newly_read_docs: list[str],
@@ -581,21 +597,13 @@ def _collect_fresh_references(
     reminded_set: set[str],
     path_to_deps: dict[str, list[str]],
 ) -> tuple[list[str], bool, list[tuple[str, list[KeywordTarget]]], list[str]]:
-    arch_deps: list[str] = []
-    kw_targets: list[KeywordTarget] = []
-    links: list[str] = []
+    kw_targets, links = _collect_doc_references(repo_root, newly_read_docs)
 
+    arch_deps: list[str] = []
     for doc in newly_read_docs:
         for dep in path_to_deps.get(doc, []):
             if dep not in read_set and dep not in reminded_set and dep not in arch_deps:
                 arch_deps.append(dep)
-
-        cache = query_doc_cache(repo_root, doc)
-        doc_links = cache.link_targets if cache.in_db else fallback_markdown_links(repo_root, doc)
-        kw_targets.extend(cache.keyword_targets)
-        for lnk in doc_links:
-            if lnk.endswith(".md") and lnk not in links:
-                links.append(lnk)
 
     show_dep_resolution = (
         bool(arch_deps)

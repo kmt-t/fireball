@@ -124,7 +124,8 @@ export class BitView {
 
   constructor(storage: Uint8Array, bits: number, origin = 0, count = 0) {
     assert.ok(bits === 1 || bits === 2 || bits === 4, "Bits must be 1, 2, or 4");
-    assert.ok(origin >= 0 && count >= 0, "Invalid BitView bounds");
+    assert.ok(Number.isSafeInteger(origin) && origin >= 0 && origin % bits === 0, "Invalid BitView origin");
+    assert.ok(Number.isSafeInteger(count) && count >= 0, "Invalid BitView count");
     assert.ok(origin + count * bits <= storage.byteLength * 8, "BitView exceeds storage");
     this.storage = storage;
     this.bits = bits;
@@ -138,22 +139,23 @@ export class BitView {
   }
 
   at(index: number): number {
-    assert.ok(index >= 0 && index < this.count, `BitView index out of range: ${index}`);
+    assert.ok(Number.isInteger(index) && index >= 0 && index < this.count, `BitView index out of range: ${index}`);
     const bit = this.origin + index * this.bits;
-    return ((this.storage[bit >>> 3] ?? 0) >>> (bit & 7)) & this.mask;
+    return ((this.storage[Math.floor(bit / 8)] ?? 0) >>> (bit & 7)) & this.mask;
   }
 
   put(index: number, value: number): void {
-    assert.ok(index >= 0 && index < this.count, `BitView index out of range: ${index}`);
-    assert.ok(value >= 0 && value <= this.mask, `BitView value ${value} out of ${this.bits}-bit range`);
+    assert.ok(Number.isInteger(index) && index >= 0 && index < this.count, `BitView index out of range: ${index}`);
+    assert.ok(Number.isInteger(value) && value >= 0 && value <= this.mask, `BitView value ${value} out of ${this.bits}-bit range`);
     const bit = this.origin + index * this.bits;
-    const byteIdx = bit >>> 3;
+    const byteIdx = Math.floor(bit / 8);
     const shift = bit & 7;
     const cleared = (this.storage[byteIdx] ?? 0) & ~(this.mask << shift) & 0xff;
     this.storage[byteIdx] = cleared | (value << shift);
   }
 
   slice(first: number, last: number): BitView {
+    assert.ok(Number.isInteger(first) && Number.isInteger(last), "Invalid BitView slice");
     assert.ok(first >= 0 && first <= last && last <= this.count, "a view may only ever shrink");
     return new BitView(this.storage, this.bits, this.origin + first * this.bits, last - first);
   }

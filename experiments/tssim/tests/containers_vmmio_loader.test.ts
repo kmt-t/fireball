@@ -18,7 +18,36 @@ import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.
 import { ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
-test("BitView packs 1/2/4-bit tables, absorbs non-byte slice origins, and rejects 3-bit", () => {
+test("BitView rejects invalid widths, origins and extents before access", () => {
+  const store = new Uint8Array(2);
+  for (const bits of [3, 5, 8]) assert.throws(() => new BitView(store, bits, 0, 1));
+  assert.throws(() => new BitView(store, 2, 7, 1), /origin/);
+  assert.throws(() => new BitView(store, 4, 2, 1), /origin/);
+  assert.throws(() => new BitView(store, 2, -2, 1), /origin/);
+  assert.throws(() => new BitView(store, 2, 14, 2), /exceeds/);
+  assert.throws(() => new BitView(store, 2, 0, -1), /count/);
+  assert.deepEqual(store, new Uint8Array(2));
+});
+
+test("BitView nested slices preserve every aligned field and its neighbours", () => {
+  for (const bits of [1, 2, 4]) {
+    const store = new Uint8Array(2);
+    const view = new BitView(store, bits, 0, 16 / bits);
+    assert.equal(view.slice(view.size(), view.size()).size(), 0);
+    assert.throws(() => view.slice(0.5, 1.5));
+    assert.throws(() => view.put(0.5, 1));
+    for (let i = 1; i < view.size(); ++i) {
+      const window = view.slice(1, view.size()).slice(i - 1, i);
+      const value = (1 << bits) - 1;
+      window.put(0, value);
+      assert.equal(window.at(0), value);
+      assert.equal(new DataView(store.buffer).getUint16(0, true), value << (i * bits));
+      window.put(0, 0);
+    }
+  }
+});
+
+test("BitView packs 2-bit cards and absorbs non-byte slice origins", () => {
   const store = new Uint8Array(4);
   const cards = new BitView(store, 2, 0, 16);
   for (let i = 0; i < 16; i += 1) cards.put(i, i % 4);
@@ -30,7 +59,6 @@ test("BitView packs 1/2/4-bit tables, absorbs non-byte slice origins, and reject
   const win = cards.slice(5, 9);
   assert.equal(win.size(), 4);
   assert.deepEqual([win.at(0), win.at(1), win.at(2), win.at(3)], [3, 2, 3, 0]);
-  assert.throws(() => new BitView(new Uint8Array(4), 3, 0, 4));
   assert.throws(() => win.slice(0, 6));
   assert.equal("find" in cards, false);
   assert.equal("contains" in cards, false);

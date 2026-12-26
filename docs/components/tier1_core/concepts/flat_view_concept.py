@@ -24,12 +24,14 @@ ALLOWED_BITS = (1, 2, 4)
 class BitView:
     """
     bit_view<Bits>: a dense, index-addressed table of sub-byte states.
-        {PackedBitView}: Bits must strictly divide 8 (1, 2, or 4) so that an element never
-        straddles a byte boundary, ensuring atomic single-byte load/shift/mask.
+        {PackedBitView}: An element-aligned origin and a width of 1, 2 or 4
+        keep each element within a single byte.
     """
 
     def __init__(self, storage: bytearray, bits: int, origin: int = 0, count: int = 0):
-        assert bits in ALLOWED_BITS, "Bits must be 1, 2 or 4"
+        assert isinstance(bits, int) and bits in ALLOWED_BITS, "Bits must be 1, 2 or 4"
+        assert isinstance(origin, int) and origin >= 0 and origin % bits == 0
+        assert isinstance(count, int) and count >= 0 and origin + count * bits <= len(storage) * 8
         self.storage = storage
         self.bits = bits
         self.origin = origin  # bit offset of logical element 0
@@ -356,14 +358,37 @@ def test_set_view_answers_membership_without_any_value_storage() -> None:
     assert window.contains(0x300) is False, "a key outside the window must not be found"
 
 
-def test_bits_must_divide_a_byte() -> None:
-    """3-bit elements would straddle bytes and force a two-load read, which the
-    design deliberately excludes."""
-    try:
-        BitView(bytearray(4), bits=3, count=4)
-        raise AssertionError("a non-divisor Bits was accepted")
-    except AssertionError as e:
-        assert "1, 2 or 4" in str(e), e
+def test_bit_view_boundaries() -> None:
+    """PackedBitView: reject invalid views before access, including the 2-bit counterexample."""
+    storage = bytearray(2)
+    for bits, origin, count in (
+        (3, 0, 1),
+        (5, 0, 1),
+        (8, 0, 1),
+        (2, 7, 1),
+        (4, 2, 1),
+        (2, -2, 1),
+        (2, 0, -1),
+        (2, 14, 2),
+    ):
+        try:
+            BitView(storage, bits, origin, count)
+        except AssertionError:
+            continue
+        raise AssertionError((bits, origin, count))
+    assert storage == bytearray(2)
+
+    for bits in ALLOWED_BITS:
+        storage = bytearray(2)
+        view = BitView(storage, bits, 0, 16 // bits)
+        assert view.slice(view.size(), view.size()).size() == 0
+        for i in range(1, view.size()):
+            window = view.slice(1, view.size()).slice(i - 1, i)
+            value = (1 << bits) - 1
+            window.put(0, value)
+            assert window.at(0) == value
+            assert int.from_bytes(storage, "little") == value << (i * bits)
+            window.put(0, 0)
 
 
 def test_radix_binary_tree_view() -> None:
@@ -418,7 +443,7 @@ if __name__ == "__main__":
     test_narrowing_only_ever_shrinks_and_composes()
     test_set_view_answers_membership_without_any_value_storage()
     test_radix_binary_tree_view()
-    test_bits_must_divide_a_byte()
+    test_bit_view_boundaries()
     test_static_flat_map_operations()
     test_static_flat_map_update_and_capacity_rejection()
     print("[PASS] All container vocabulary concept tests passed successfully.")

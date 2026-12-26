@@ -1,6 +1,7 @@
 import Fireball.Access
 import Fireball.LoanReuse
 import Fireball.LoanPool
+import Fireball.PackedBitView
 import Fireball.StaticConfig
 import Fireball.Commit
 import Fireball.Gluing

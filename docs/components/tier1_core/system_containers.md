@@ -146,9 +146,9 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 | 4 | 2 | vMMIO PTE の権限ニブル |
 
 **設計上の制約**:
-- `Bits` は 1、2、4 のいずれかに限る (`{PackedBitView}`)。8 の約数だけを許すため、1 要素は最大 1 バイトに収まる。読み出しは単一のロードとシフト・マスクで完結し、バイトを跨ぐ結合処理は不要である。**設計理由と不変条件**: 3bit や 5bit などを許すと、1 要素が複数バイトに跨がる。アライメント問題が生じ、1 要素の読み出しに複数回のメモリアクセスと複雑なビット合成が必要になる。これによりロード性能が低下し、アトミック性も損なわれる。8 の約数に制限すると、要素アクセスは「単一バイトロード＋ビットシフト＋マスク」の定数時間 $O(1)$ 命令列で完結する。この制約は `static_assert` で強制する。8 ビット以上の密な表には本型を用いず、`std::span<T>` を使う。 `{META_CompileTimeValidation}` {PackedBitView}
+- `{PackedBitView}` の幅・原点・範囲の条件を構築時に満たす。幅は型の `static_assert` で検査する。8 ビット以上の表には `std::span<T>` を使う。
 - `slice()` の開始添字にバイト境界の制約を課さない。ビット原点フィールドが端数を吸収する。
-- 読み出しは `(byte >> shift) & mask` に展開される。`Bits` がコンパイル時定数であるため `shift` と `mask` は即値となり、実行時の除算・剰余は発生しない。
+- 読み出しは `(byte >> shift) & mask` に展開する。マスクはビット幅で決まり、シフト量はビット位置の下位 3 ビットで決まる。
 - 書き込みは同一バイト内の読み出し・マスク・書き戻しで完結し、隣接要素のビットを破壊しない。
 
 ```text
@@ -258,7 +258,7 @@ struct mutable_flat_map_storage {
 - **疎なキーの検索**: `FlatMapView` と `FlatSetView` は、現在のビューに含まれる昇順のキーを二分探索する。現在のビューの要素数を $n$ とすると、検索の計算量は $O(\log n)$ である。全件ビューでは $n=N$ となる。
 - **キー範囲による絞り込み**: `narrow(lo, hi)` は現在のビュー内で境界を二分探索し、該当する非所有サブビューを返す（`{FlatViewNarrowing}`）。 <!-- definition: {FlatViewNarrowing} --> 返されたビューに対する検索は、そのサブビューの要素数を $n$ として $O(\log n)$ である。再度の絞り込みは現在のビュー内で行い、除外済みの要素を復元しない。
 - **Radix検索**: `RadixBinaryTreeView` は Radix Table からキーに対応する区間を $O(1)$ で求め、その区間の要素だけを二分探索する。区間の要素数を $n$ とすると検索は $O(\log n)$ であり、$n$ は全体件数 $N$ 以下である。ハッシュ衝突候補の照合用に同キー全件を返す `find_all`（または述語付き走査）と、ROM ファイル位置等の半開区間 `[start, end)` を逆引きする `find_interval` を備える（参照: [`loader_concept.py`](docs/components/tier2_runtime/concepts/loader_concept.py)）。
-- **ビット詰めアクセス**: 論理添字 $i$ に対する物理位置は `bit = origin + i * Bits` として求まり、`byte = bit >> 3`、`shift = bit & 7` となる（`{PackedBitView}`）。 <!-- definition: {PackedBitView} --> `Bits` が 8 の約数であるため 1 要素がバイトを跨ぐことはなく、単一バイトのロードとシフト・マスクで読み出しが完結する。
+- **ビット詰めアクセス**（`{PackedBitView}`） <!-- definition: {PackedBitView} --> 構築条件は `Bits ∈ {1, 2, 4}`、`origin % Bits = 0`、`origin + count * Bits ≤ 8 * storage.size()` とする。位置と要素数は非負整数とし、範囲検査では算術オーバーフローを許さない。論理添字 `i < count` の開始位置 `bit = origin + i * Bits` は幅の倍数で、幅は 8 を割り切る。従って `(bit % 8) + Bits ≤ 8` が成立し、要素は `byte = bit >> 3` の 1 バイトに収まる。`slice(first, last)` は原点を `first * Bits` 進め、要素数を `last - first` とするため、条件を保存する。
 - **AoS 標準ソートと二分探索 (Standard Sort & Binary Search)**: 自前のソート関数（連動ヒープソート等）を再実装せず、C++ 標準の `std::sort` と射影付き `std::lower_bound` を利用する。`std::sort` は C++20 の `constexpr` に対応する。
 
 - **小規模表**: 追加の索引メモリを必要としない `FlatMapView` の二分探索を用いる。データ件数だけからキャッシュライン数やキャッシュミスの有無は断定せず、Radix Table の効果とメモリコストは対象環境で測定して判断する。
@@ -383,7 +383,7 @@ sequenceDiagram
 ### 6.3 安全性制約と方策
 <!-- traceability: {META_CompileTimeValidation} {META_ZeroCostAbstraction} -->
 - **目標**: 索引の取り違え、区間外アクセス、隣接ビットの破壊を防止する。
-- **方策**: キー区間と値区間をビューとして束ねることで、両者を取り違えた組み合わせをそもそも表現できなくする。絞り込み操作の単調縮小性により、合成した絞り込みが区間外へ広がることはない。`Bits` を 8 の約数に `static_assert` で限定することで、1 要素がバイトを跨ぐ場合の部分書き込みを設計から排除する。探索を持つ型と持たない型、値を返す型と返さない型を分離することで、密な状態表を誤って探索対象として扱う設計や、存在しない値列への参照を型で阻む。
+- **方策**: キー区間と値区間をビューとして束ねることで、両者を取り違えた組み合わせをそもそも表現できなくする。絞り込み操作の単調縮小性により、合成した絞り込みが区間外へ広がることはない。`{PackedBitView}` の幅と原点の整列条件により、1 要素がバイトを跨ぐ場合の部分書き込みを設計から排除する。探索を持つ型と持たない型、値を返す型と返さない型を分離することで、密な状態表を誤って探索対象として扱う設計や、存在しない値列への参照を型で阻む。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -391,11 +391,11 @@ sequenceDiagram
 <!-- traceability: {PackedBitView} {FlatViewNarrowing} -->
 
 - **疎ビューの単調縮小性（`{FlatViewNarrowing}`）**: `narrow` と `slice` が親区間を超えて拡張せず、二分探索範囲の整合性を保つこと。
-- **ビット詰め境界の近傍非破壊（`{PackedBitView}`）**: 8 の約数幅（1/2/4 bit）に限定した `bit_view::put` が 1 バイト内で完結し隣接要素を破壊しないこと。
+- **ビット詰め境界の近傍非破壊（`{PackedBitView}`）**: 整列したビューを絞り込んでも各要素は 1 バイトに収まり、`put` が隣接要素を破壊しないこと。
 - **可変ストレージの順序・容量保護**: `mutable_flat_map_storage` の昇順維持、容量超過時の安全拒否、および本番 C++23 実装前の構造不変条件を保証すること。
 
 ### 7.2 検証モデルと反証可能性
-`pyModelChecking` による状態遷移モデルは設定しない。境界縮小性と隣接非破壊の構造不変条件は本番 C23/C++23 コードの実装に先立ち Lean 4 で検証し、キー順序と探索結果はコンセプトコードおよび実行テストで検証する。
+`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みの隣接非破壊、キー順序と探索結果は概念モデルと実行テストで検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

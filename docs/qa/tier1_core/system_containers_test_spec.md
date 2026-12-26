@@ -36,13 +36,14 @@
 ### 形式検証の確認項目
 <!-- traceability: {META_BumpAllocator} {FixedCapacityStorage} {PackedBitView} -->
 
-以下は [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) で証明済みの不変条件である。
+基本コンテナは [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、ビット詰めビューの整列と区間は [PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) で証明する。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
 | FORMAL-CONT-01 | BumpArena 非重複確保とリセット | `bump_alloc_non_overlapping`, `bump_reset_zero` | `sorry` なしで証明成立 |
 | FORMAL-CONT-02 | 固定長リングの有界性と満杯拒否 | `ring_push_bounded`, `ring_full_rejects` | `sorry` なしで証明成立 |
 | FORMAL-CONT-03 | BitSet 書き込みの直交性 | `bitSet_get_same`, `bitSet_get_other` | `sorry` なしで証明成立 |
+| FORMAL-CONT-04 | ビット詰めビューの区間と整列 | `slice_valid`、`element_fits`、`disjoint` | 絞り込みで構築条件を保存し、各要素が記憶域内の単一バイトに収まり、異なる要素のビット区間は重ならない |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {FixedCapacityStorage} {PackedBitView} {FlatViewNarrowing} {FlatSetViewIndependent} -->
@@ -50,6 +51,7 @@
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | {PackedBitView} | `bit_view`の許可ビット幅と拒否境界 | 1/2/4bitと3/5/8bitの候補がある | 各ビット幅で構築を試行する | 正本で許可する1/2/4bitでは構築でき、3/5/8bitでは拒否される | [`system_containers.md`](docs/components/tier1_core/system_containers.md) |
+| {PackedBitView} | 原点と区間の境界 | 2 バイトの記憶域を用意する | 2 bit 幅・原点 7、4 bit 幅・原点 2、末尾超過を試し、整列した要素を二段階で切り出して書く | 不正な構築は記憶域を変更せず拒否する。バイト境界以外でも要素境界から切り出せ、隣接要素は変化しない | [flat_view_concept.py](docs/components/tier1_core/concepts/flat_view_concept.py)、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 | {FlatViewNarrowing} | ビューの単調縮小性（親スパン拡張の絶対禁止） | 任意の構築済みビュー | 親ビューの境界外（`first < self.first` または `last > self.last`）を指定して `slice` | デバッグビルドではアサーション違反で停止し、リリースビルドでは未定義動作を避けるため現在の区間へクランプする（いずれの場合もビューは縮小のみ可能で親境界を超えて拡張されない）。 | [`system_containers.md`](docs/components/tier1_core/system_containers.md), `{FlatViewNarrowing}` |
 | {FlatSetViewIndependent} | `flat_set_view` と `flat_map_view` の型分離（不要メンバの排除） | 集合判定コンテナの構築 | フィールド構成を走査 | `flat_set_view` は値列スパンを持たず、ポインタと長さ（計2ワード）のみで構成される。 | [`system_containers.md`](docs/components/tier1_core/system_containers.md) 「なぜ4つに分けるか」 |
 | {FixedCapacityStorage} | ミュータブルストレージの動的拡張禁止と借用中Viewへの動的伝播 | 可変ストレージ構築とView借用 | 要素追加・削除 | 動的な再確保（list.append/insert）を一切行わず固定長バッファ内でインプレースシフトが完結する。借用中の非所有ViewはStorageのcount更新とシフト済みバッファに即座に追従して正しく二分探索できる。 | [`system_containers.md`](docs/components/tier1_core/system_containers.md), `{GLOBAL_Policy_Memory}`, `{META_NoStdVector}` |

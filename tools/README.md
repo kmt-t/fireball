@@ -101,7 +101,7 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 
 ## 標準コマンド
 
-Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files...]` は対象ファイルの省略可能な指定を表す。
+以下のコマンドはリポジトリ直下で実行する。`.sh` は Bash（Linux / WSL）、TypeScript CLI は Node.js 24 以上を使う。`[files...]` は対象ファイルの省略可能な指定を表す。
 `check-src` と `lint` のグループは `cpp`、`python`、`concepts`、`formal`、`ts`、`sh`、`all`。TS プロジェクト内のファイル指定では所属プロジェクト全体を型検査する。`format-src` はこのうち `ts` と `sh` を除く。
 
 **監査記録の保護**　`check-doc.sh --clean` は指定 DB のユーザーテーブルから監査記録も含めて全行を削除する。再現試験では `SPEC_INTEGRATOR_DB_PATH="$(mktemp -d)/trial.db" ./tools/check-doc.sh --clean` で隔離する。
@@ -113,8 +113,8 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 | ソース検証 | `./tools/check-src.sh -g <group> [files...]` |
 | Lint・複雑度（`lizard`）のみ | `./tools/lint.sh -g <group> [files...]` |
 | ソース整形 | `./tools/format-src.sh -g <group> [files...]` |
-| DocGraph・索引の更新 | `./tools/build.sh` |
-| 識別子の次番号確認 | `./tools/next-id.sh <prefix>` |
+| DocGraph・索引の更新 | `node tools/spec-integrator/src/cli.ts build [files...]` |
+| 識別子の次番号確認 | `node tools/spec-integrator/src/cli.ts next-id <prefix>` |
 
 ### 文書と実行物の対応
 
@@ -143,10 +143,10 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 | 目的 | コマンド | 区分 |
 | :--- | :--- | :--- |
 | キーワードのリスク評価 | `./tools/risk.sh` | 設定済みの既定バックエンドを使用 |
-| 文書単体のレビュー | `./tools/llm-single-review.sh --file <path>` | 設定済みの既定バックエンドを使用 |
-| キーワード定義・参照ペアのレビュー | `./tools/llm-keyword-review.sh --keyword <name>` | 定義セクションと参照セクションを1組ずつ評価 |
+| 文書単体のレビュー | `node tools/spec-integrator/src/cli.ts llm-single-review --file <path>` | 設定済みの既定バックエンドを使用 |
+| キーワード定義・参照ペアのレビュー | `node tools/spec-integrator/src/cli.ts llm-keyword-review --keyword <name>` | 定義セクションと参照セクションを1組ずつ評価 |
 | {VERIFY_LLM} 義務の履行 | `./tools/llm-judge.sh` | 設定済みの既定バックエンドを使用し、判定を記録 |
-| 保存済み判定のスコア検索 | `./tools/llm-findings.sh --min-confidence 0.70` | DBを検索。既定バックエンドに絞る。API利用なし |
+| 保存済み判定のスコア検索 | `node tools/spec-integrator/src/cli.ts llm-findings --min-confidence 0.70` | DBを検索。既定バックエンドに絞る。API利用なし |
 
 LLM監査はローカルとクラウドのどちらのバックエンドでも、ユーザーから明示指示があった場合だけ実行する。OpenRouter 経由の `cloud_chat` は課金対象である。
 `{VERIFY_LLM}` の義務は `llm-judge` で記録付きで履行する。詳細なオプションは [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。

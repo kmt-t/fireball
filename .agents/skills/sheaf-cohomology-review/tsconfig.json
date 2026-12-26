@@ -1,0 +1,7 @@
+{
+  "extends": "../../../tools/spec-integrator/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["../../../tools/spec-integrator/node_modules/@types"]
+  },
+  "include": ["scripts/*.ts"]
+}

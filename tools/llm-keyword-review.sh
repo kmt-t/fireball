@@ -29,7 +29,7 @@ Options:
   --check <id>          Run only a specific check ID.
   --list-checks         List all available link-pair review checks and exit.
   --dry-run             Display prompt without calling LLM backend.
-  --backend <name>      Checksheet backend override (cloud, local, strata, mock).
+  --backend <name>      Checksheet backend override (cloud_decision, cloud_chat, local, strata, mock).
   --model <name>        LLM model name override.
   -c, --config <path>   Path to configuration file (default: spec-integrator.yaml).
   -h, --help            Show this help message.

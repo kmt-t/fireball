@@ -224,7 +224,7 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 | `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `experiments/lean4/**`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `experiments/model_checking/models/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする | **Evidence Gate** で宣言を検査。証明とモデル検査は `check-src.sh -g formal` |
 | `VERIFY_WIT` | インターフェース契約義務 | `wit: wit/*.wit`<br>（型安全・物理バイトオフセット・リカバリー戦略） | **WIT Gate** |
 | `VERIFY_BENCHMARK` | 定量性能・予算実測義務 | `benchmark` に Python または TS の計測入口を指定<br>（計算量 $O(1)/O(\log N)$、レイテンシ実測） | **Evidence Gate** |
-| `VERIFY_LLM` | 意味的整合性・ADR監査義務 | LLM as a Judge 判定ログ（`spec-integrator.yaml` で設定した `cloud` / `local` / `strata` 等。運用は [`README.md`](tools/README.md) 正本） | **Obligation Gate** |
+| `VERIFY_LLM` | 意味的整合性・ADR監査義務 | LLM as a Judge 判定ログ（`spec-integrator.yaml` で設定した `cloud_decision` / `cloud_chat` / `local` / `strata` 等。運用は [`README.md`](tools/README.md) 正本） | **Obligation Gate** |
 | *(原則・実装コンポーネント)* | 参照オラクル・実行テスト | `concept: concepts/*_concept.py` または本番テスト。責務上不要な例外と既存参照実装は下記の判定に従う | 対応する実行テスト |
 | *(暗黙・全件)* | テスト仕様（振る舞い網羅） | `docs/qa/tier*/` に所有Tier別で配置するテスト仕様書。WASM命令セットの横断仕様は `docs/qa/specs/` に置く | 各コンポーネント設計書の `<!-- evidence: ... -->` にリポジトリルート相対パスで宣言する。テストケースは設計正本から期待結果を導出する。参照シミュレータの実行QAは専用マトリクスで管理し、その合格を製品適合の証拠として扱わない。実装の現在値から期待結果を逆算しない。 |
 

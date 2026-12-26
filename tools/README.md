@@ -146,13 +146,13 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 | {VERIFY_LLM} 義務の履行 | `./tools/llm-judge.sh` | 設定済みの既定バックエンドを使用し、判定を記録 |
 | 保存済み判定のスコア検索 | `./tools/llm-findings.sh --min-confidence 0.70` | DBを検索。既定バックエンドに絞る。API利用なし |
 
-LLM監査はローカルとクラウドのどちらのバックエンドでも、ユーザーから明示指示があった場合だけ実行する。OpenRouter 経由の `cloud` は課金対象である。
+LLM監査はローカルとクラウドのどちらのバックエンドでも、ユーザーから明示指示があった場合だけ実行する。OpenRouter 経由の `cloud_chat` は課金対象である。
 `{VERIFY_LLM}` の義務は `llm-judge` で記録付きで履行する。詳細なオプションは [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。
-OpenRouter 経由の `cloud` (`perplexity/pplx-decider-v1.3:free`) は `--backend cloud` で選択する。`cloud` を使う場合は `OPENROUTER_API_KEY` を設定する。詳細は [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。
+OpenRouter 経由の `cloud_decision` (`perplexity/pplx-decider-v1.3:free`) は `--backend cloud_decision`、`cloud_chat` (`qwen/qwen4-35b-a3b`) は `--backend cloud_chat` で選択する。どちらも `OPENROUTER_API_KEY` を設定する。詳細は [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。
 
-文書レビューとリスク評価は既定値 `local`（Ollama 上の `system_one`）、`cloud`（OpenRouter 上の `system_one`）、またはローカル Strata サーバー想定の `strata`（`Strata/Qwen4-35B-A3B`、`protocol: "openai_chat"`）で実行できる。`local` の値はバックエンドスコアとして扱い、判定の正答確率とはみなさない。`cloud` と `strata` の確信度は各バックエンドが返す値である。
+文書レビューとリスク評価は既定値 `local`（Ollama 上の `system_one`）、`cloud_decision`（OpenRouter 上の `system_one`）、`cloud_chat`（OpenRouter 上の `openai_chat`）、またはローカル Strata サーバー想定の `strata`（`Strata/Qwen4-35B-A3B`、`protocol: "openai_chat"`）で実行できる。`local` の値はバックエンドスコアとして扱い、判定の正答確率とはみなさない。`cloud_decision`・`cloud_chat`・`strata` の確信度は各バックエンドが返す値である。
 
-出力結果の `reason`（根拠説明文）はプロトコルごとに扱いが異なる。`system_one` バックエンド（`cloud` / `local`）は説明文や引用箇所を生成しないため `reason` を空文字 `""` とし、チャットプロトコル（`openai_chat`、`strata`）は各判定・スコアに対する根拠説明文を `reason` に格納する。確信度検索（`llm-findings`）は既定で設定中のバックエンドだけを対象とし、別のバックエンドは `--backend` で指定する。System One のリクエスト本文は64 KiBまでである。
+出力結果の `reason`（根拠説明文）はプロトコルごとに扱いが異なる。`system_one` バックエンド（`cloud_decision` / `local`）は説明文や引用箇所を生成しないため `reason` を空文字 `""` とし、チャットプロトコル（`openai_chat`、`cloud_chat`、`strata`）は各判定・スコアに対する根拠説明文を `reason` に格納する。確信度検索（`llm-findings`）は既定で設定中のバックエンドだけを対象とし、別のバックエンドは `--backend` で指定する。System One のリクエスト本文は64 KiBまでである。
 
 リスク評価では定義・参照を各最大4セクション標本化する（`local` 以外のバックエンドでは全件を予算内で渡す）。`local` では各セクションを `500文字 × (context_window_tokens / 8,192)` または `section_char_budget` の小さい方に制限し、本文上限に近づく場合はさらに短縮して省略範囲を要約に記録する。
 OpenRouter の判定APIが HTTP エラーを返した場合、その結果を PASS/FAIL や数値スコアとして記録せず、コマンドを失敗終了する。HTTP 4xx（429 を除く）は再試行せず、現在のキャッシュ済み判定を維持する。

@@ -91,8 +91,8 @@ jobs:
             echo 'OPENROUTER_API_KEY is required for the explicitly requested cloud LLM audit.' >&2
             exit 1
           fi
-          ./tools/risk.sh --exhaustive --backend cloud
-          ./tools/llm-judge.sh --exhaustive --backend cloud
+          ./tools/risk.sh --exhaustive --backend cloud_decision
+          ./tools/llm-judge.sh --exhaustive --backend cloud_decision
       - name: Warn when current audit evidence is unavailable
         if: steps.audit-cache.outputs.cache-hit != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.run_llm_audit)
         run: |

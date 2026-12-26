@@ -39,17 +39,31 @@
 ## 4. 動的モデル
 
 ### 4.1 所有権追跡と共有メモリライフサイクル
-<!-- traceability: {GLOBAL_Policy_Memory} {META_FaultIsolation} {OwnershipTransfer} -->
+<!-- traceability: {GLOBAL_Policy_Memory} {META_FaultIsolation} {OwnershipTransfer} {UnifiedAccessModel} {MemoryIsolation} {GLOBAL_IndependentHeap} {ResourceLifecycle} {StateConsistency} -->
+
+専用領域は割当てごとの実サイズで終端を求め、同一空間の既存の論理範囲と、割り当てる実メモリの双方で重複を防ぐ。確保を拒否した場合は空き領域と管理枠の両方を再利用可能に保つ。終了時は管理責任の引継ぎが成立した資源を除いて回収する。
 
 #### 4.1.1 所有権追跡仕様
 各共有メモリブロックは `memory-info.owner` で割り当て元の task-id を追跡する。本コンポーネントは `acquire-task-heap` / `acquire-slot` / `release-task-heap` / `release-slot` を提供する。`RAII` / `drop` による解放は、システム全体の無秩序なヒープ確保を意味しない。用途別に事前確保した独立プールから有界に切り出し、使用後に返却・合体する契約である。具体的なアロケータ（`shm_allocator`、`system_allocator` 等）は `runtime_memory.md` を正本とする。
 
 - **自動設定**: `acquire-task-heap` / `acquire-slot` / `allocate-shared` 時に、スケジューラが認証した実行中タスクIDを所有者として自動設定する。呼び出し側が task-id を申告する引数は持たない。
+- **貸与の根拠**: 共有ブロックを生成したメモリマネージャが初期所有者を台帳に記録する。ハンドルの所有者欄は発行時の情報であり、複製や書換えで権限は生じない。実行主体を確定できないタスク操作は拒否する。IPC 移譲では、許可された受信者への所有者更新で送信者の権限を置き換える。送信者の利用権に依存する再貸与とは区別する。
 - **所有者限定操作**: `release-task-heap`/`release-slot` は所有者タスクのみが実行可能。
 - **RAII自動返却**: `shared-block` リソースの RAII / drop によるプールへの自動返却（`release()` の暗黙呼び出し）。
 
+**新規貸与時の時間的隔離**。旧データだけが異なる二つの履歴で、貸与条件と以後の入力が同じなら、新しい借り手が観測する値と操作の成否は一致する。タスク ID が同じでも、終了後に起動したタスクは別の主体として扱う。IPC による同一ブロックの明示的な所有権移譲と、その取消しによる復元は新規貸与に含めない。
+
+[`MemoryIsolation.lean`](experiments/lean4/Fireball/MemoryIsolation.lean) の `fresh_isolated` は、未書込みバイトの読取り結果が旧データに依存せず、書込みが対象バイトだけを更新するモデルで、任意の有限な読書き列の観測一致を示す。`write_visible` は新たな書込みの反映を示す。実際の貸与経路は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 で照合する。
+
 #### 4.1.2 共有メモリライフサイクルと所有権遷移（契約レベル）
-<!-- traceability: {OwnershipTransfer} {META_FaultIsolation} -->
+<!-- traceability: {OwnershipTransfer} {META_FaultIsolation} {ResourceLifecycle} {UnifiedAccessModel} -->
+
+**番号の再利用**。同じ主体に同じ番号を再発行しても、旧貸与に由来する操作を新しい割当てに引き継がせない。番号は現在の実行文脈に許可された対象を選ぶ。保存された数値と再発行した数値が等しい場合、値の由来は判定できない。新しい貸与が同じ操作を許す場合に限り、その数値を現在の権限で使える。
+
+**返却と再利用**。返却時に旧貸与による新たなアクセスと参照の取得を禁止する。進行中の操作や遅延処理がなお物理領域に作用し得る場合は、その領域とスロットを回収待ちにする。最後の参照が外れた時点で空きに戻す。残存参照がなければ返却と同時に再利用できる。単に保存された数値や、既に作用できない旧ビューは残存参照に数えない。
+
+回収待ちが続く間も領域を予算に計上する。空きが不足すれば新規貸与を拒否し、既存の割当てを保つ。世代番号の省略や周回を許し、全参照の強制失効や一定時間内の回収は前提としない。IPC の所有権移譲は同じ割当ての引継ぎとして扱う。
+
 `shared-block` リソースが共有メモリ用ヒープにおける所有権の単位である。`shared-block` の `release()` は現在の所有者を無効化して移譲可能状態にし、`claim()` は許可された実行中タスクへ所有権を確立する。アクセス可否の物理的な執行手段は Tier 2 の実装詳細（`runtime_memory.md`）を正本とし、本契約はそれを規定しない。
 
 ###### ライフサイクルフェーズ遷移表
@@ -69,7 +83,7 @@
 物理層での各フェーズの具体的な執行内容は `runtime_memory` の共有メモリライフサイクルと権限遷移プロトコル（物理実装）節を正本とする。
 
 - **非所有タスク操作の完全遮断**: 共有メモリブロックの操作時、ブロックの所有タスク ID を厳格に照合し、非所有タスクからの操作は拒否される。具体的な検出・遮断機構は Tier 2 の実装詳細（`runtime_memory.md`）を正本とし、本契約はそれを規定しない。
-- **障害時回復**: 所有権移譲が完了しない場合、`rollback_transfer(handle)` を現在実行中の送信タスクから呼び出して元の所有者へ戻し、リソースのダングリングを防止する。
+- **終了時の返還・回収**: [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従い、IPC が保持する取引記録を根拠に所有者台帳を更新する。送信タスクの実行や ID の申告を要しない。返還した領域は終了タスクの残存資源の回収対象から外れる。
 
 #### 4.1.3 共有ページマッピング・所有権変更通知フック
 <!-- traceability: {OwnershipTransfer} {META_FaultIsolation} -->
@@ -77,11 +91,11 @@ Tier 1 は、共有メモリ予約の外部マッピング管理者がライフ�
 
 | コールバック | シグネチャ | 発火条件 | 契約上の意味 |
 | :--- | :--- | :--- | :--- |
-| `on_map_page` | `(page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、`claim`、ロールバックで有効な所有ビューを作るとき | 外部管理者が4KB仮想予約を物理基点へ対応付け、要求サイズを超えるアクセスを拒否する |
+| `on_map_page` | `(page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、`claim`、取消しに伴う返還で有効な所有ビューを作るとき | 外部管理者が4KB仮想予約を物理基点へ対応付け、要求サイズを超えるアクセスを拒否する |
 | `on_owner_changed` | `(page_idx, physical_addr, previous_owner_id, new_owner_id)` | 所有者が変わるとき（`release` による `IN_FLIGHT` 遷移を含む） | 旧ビューを先に無効化する。所有者変更だけでは再マップしない |
 | `on_unmap_page` | `(page_idx, physical_addr)` | 共有ページをプールへ返却するとき | 外部管理者がページのビューを破棄する |
 
-`on_owner_changed` はメモリマネージャが所有者台帳を更新した後に一度だけ発火し、登録側は旧マッピングをアンマップする。新しい所有ビューは、所有権確立後の `on_map_page`（`claim` または `rollback_transfer`）で明示的に再登録する。コールバックの呼び出し側が task-id を引数で自己申告することはない。
+`on_owner_changed` はメモリマネージャが所有者台帳を更新した後に一度だけ発火し、登録側は旧マッピングをアンマップする。新しい所有ビューは、所有権確立後の `on_map_page`で登録する。返還時に旧写像を復元できない場合は既存の写像を保持し、IPC に復元失敗を伝える。コールバックの呼び出し側が task-id を引数で自己申告することはない。
 
 ## 5. インターフェース定義
 
@@ -113,7 +127,9 @@ WIT インターフェース名は kebab-case で定義する。C++ の公開 AP
 | 戻り値 | 成功時は空。不正アドレス・二重解放時は `memory-error` |
 
 #### 5.1.2 タスクヒープ（`task-heap`）
-<!-- traceability: {GLOBAL_Policy_Memory} -->
+<!-- traceability: {GLOBAL_Policy_Memory} {GLOBAL_IndependentHeap} {OneRuntimeOneGuest} {ResourceLifecycle} -->
+
+VM 生成時に管理側が選択した VM スロットを COOS の実行文脈に結び付ける。取得・返却はそのスロット専用の区間を使う。未結合、二重取得、他の実体への貸与中は拒否する。別の空き枠への代替、タスク ID や貸与中の件数からの位置推定は許さない。新しい実体への再貸与には §4.1 の隔離条件を適用する。
 
 | 項目 | 内容 |
 | :--- | :--- |
@@ -163,12 +179,12 @@ WIT インターフェース名は kebab-case で定義する。C++ の公開 AP
 | シグネチャ | `claim(handle: address) -> result<shm-handle, memory-error>` |
 | 引数 | `handle`: 共有メモリハンドル値（`system_memory_contract.wit` の `shm-handle.handle` と同一の `(page_idx << 8) \| slot_idx` 形式。慣用的に `shm-id` とも呼ぶ） |
 | 戻り値 | 成功時は `shm-handle`（C++ 実装は `shared_block` ラッパーとして返す） |
-| 事前条件 | 対象ハンドルが移譲済みで、実行中タスクへの所有権確立が許可されていること |
+| 事前条件 | IPC が同じ割当てを実行中タスクへ Grant 済みであること。数値だけから新たな Grant や二つ目の所有ラッパーを生成しない |
 
 ##### 解放（release）
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 共有メモリブロックを解放しプールへ返却する。 |
+| 機能概要 | 共有メモリの貸与を終了する。再利用可能になる条件は §4.1.2 に従う。 |
 | シグネチャ | `release(handle: address) -> result<_, memory-error>` |
 | 引数 | `handle`: 解放するブロックのハンドル値 |
 | 戻り値 | 成功時は空。所有者以外からの呼び出しは `memory-error`（`invalid-owner`） |
@@ -176,7 +192,7 @@ WIT インターフェース名は kebab-case で定義する。C++ の公開 AP
 
 #### 5.1.4 ランタイム用バンプアロケータ（`runtime-bump-allocator`）
 <!-- traceability: {OneRuntimeOneGuest} -->
-1ランタイム1ゲストの直交分離原則に従い、各ランタイムは専用のバンプアロケータアリーナを所有する。アリーナはランタイムごとに独立する。WASM モジュールのロード時に使うシステムコンテナストレージ（`module_view`、シンボルテーブル等）は、このアリーナから一括確保する。モジュールのメタデータはランタイム破棄まで保持する。ランタイム破棄時は個別モジュールの解放を行わず、$O(1)$ で決定論的に一括解放する。
+1ランタイム1ゲストの直交分離原則に従い、各ランタイムは専用のバンプアロケータアリーナを所有する。管理側の実体と VM スロットの結合から専用アリーナを決定し、指定された `runtime-id` と現在の結合を照合する。アリーナはランタイムごとに独立する。WASM モジュールのロード時に使うシステムコンテナストレージ（`module_view`、シンボルテーブル等）は、このアリーナから一括確保する。モジュールのメタデータはランタイム破棄まで保持する。ランタイム破棄時は個別モジュールの解放を行わず、$O(1)$ で決定論的に一括解放する。
 
 | 項目 | 内容 |
 | :--- | :--- |
@@ -239,7 +255,11 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-共有ブロックの二重所有禁止・抽象総予算超過禁止・所有権移譲またはロールバック完了の不変条件は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。具体的な境界検査は、[`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
+[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜06 で検証する。全ビューを列挙して切り離す FORMAL-MEM-03 は実現方法の一例である。
+
+実装側は、作用し得る参照を取得時から終了時まで漏れなく把握し、対応する終了を一度だけ処理すること、返却と新規参照の取得の順序を確定することを示す。モデルの参照数は証明用であり、製品に参照カウンタを要求しない。
+
+共有ブロックの二重所有禁止・抽象総予算超過禁止・移譲および取消しの各結果と所有者台帳の整合性は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。具体的な境界検査は、[`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
 
 ## 8. 設計判断と参考実装
 

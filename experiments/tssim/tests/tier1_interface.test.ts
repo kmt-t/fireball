@@ -116,26 +116,21 @@ test("IpcRouter matches service URIs by exact string without format enforcement"
   assert.deepEqual(coos.runAsTask(task.value, () => ipc.lookupService("custom-uri-other")), { ok: false, error: "err_not_found" });
 });
 
-test("SystemService loadService, self-restart, retry/restart/panic escalation, SharedBlock, ServiceFacade, and RBAC matrix", () => {
-  let panicked = false;
-  let eventReason = "";
-  const loaded = loadService({
-    name: "sensor",
-    policy: { retryMaxAttempts: 2, retryBackoffMs: 5, onPanic: () => { panicked = true; }, onEventRestart: (_n, r) => { eventReason = r; } },
-  });
+test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RBAC matrix", () => {
+  const loaded = loadService({ name: "sensor" });
   assert.ok(loaded.ok);
   const svc = loaded.value;
-  assert.equal(svc.handleRequest(1, () => ({ ok: false, error: "faulted" })).ok, false);
-  assert.equal(svc.applyRecovery("retry"), "retry");
-  assert.equal(svc.lastAppliedBackoffMs, 5);
-  assert.equal(svc.handleRequest(2, () => ({ ok: false, error: "faulted" })).ok, false);
-  assert.equal(svc.applyRecovery("retry"), "restart");
-  assert.equal(svc.handleRestartEvent("manual"), null);
-  assert.equal(eventReason, "manual");
-  assert.equal(svc.applyRecovery("restart"), "restart");
-  assert.equal(svc.applyRecovery("restart"), "panic");
-  assert.equal(panicked, true);
-  assert.equal(svc.currentState, "panicked");
+  let calls = 0;
+  assert.throws(() => svc.handleRequest(1, () => {
+    calls++;
+    throw new Error("after write");
+  }), /after write/);
+  assert.equal(svc.currentState, "faulted");
+  assert.equal(svc.lastDroppedRequestId, 1);
+  assert.equal(svc.handleRequest(1, () => ({ ok: true, value: ++calls })).ok, false);
+  assert.equal(calls, 1);
+  assert.equal(svc.restart(), 1);
+  assert.equal(svc.restarts, 1);
 
   let owns = true;
   const blk = new SharedBlock(16, () => owns);
@@ -187,6 +182,11 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
   assert.equal(ipc.availableMessageBlocks, 0);
   assert.deepEqual(coos.runAsTask(b.value, () => ipc.sendMessage(1, [])), {
     ok: false,
+    error: "err_busy",
+  });
+  assert.equal(ipc.registerService("fireball://hal/uart/1", "hal_uart", 2), "success");
+  assert.deepEqual(coos.runAsTask(b.value, () => ipc.sendMessage(2, [])), {
+    ok: false,
     error: "err_message_too_large",
   });
 
@@ -225,16 +225,99 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
   ipc.reclaimTaskBlocks(a.value);
   assert.equal(ipc.availableMessageBlocks, 1);
 
-  // #19: loadServiceFromUri runs as COOS task and auto-recovers on thrown fault
+  // #19: loadServiceFromUri never retries a one-shot closure after a thrown fault
   const { loadServiceFromUri } = await import("../src/tier1_interface/service.ts");
   let ticks = 0;
-  const uriSvc = loadServiceFromUri("fireball://core/auto/0", { retryMaxAttempts: 3 }, coos, "core_service", () => {
+  const uriSvc = loadServiceFromUri("fireball://core/auto/0", {}, coos, "core_service", () => {
     ticks += 1;
     if (ticks === 1) throw new Error("transient");
     return "done";
   });
   assert.ok(uriSvc.ok);
   coos.runUntilIdle(10);
-  assert.equal(ticks, 2);
-  assert.equal(uriSvc.value.currentState, "running");
+  assert.equal(ticks, 1);
+  assert.equal(uriSvc.value.currentState, "faulted");
+});
+
+test("TEST-SVC-17: shutdown preserves a nested call and withdraws cached handles in reverse order", async () => {
+  const { createSystem } = await import("../src/composition/create_system.ts");
+  const core = "fireball://core/service/0", uart = "fireball://hal/uart/0";
+  let outer: import("../src/tier1_interface/ipc.ts").IpcMessage | undefined;
+  let inner: typeof outer;
+  const log: string[] = [];
+  const sys = createSystem({ services: [
+    { name: core, dependencies: [uart], role: "core_service", step: () => {
+      if (!outer) {
+        const got = sys.ipc.receiveMessage();
+        if (!got.ok) return "blocked";
+        outer = got.value;
+        const device = sys.ipc.lookupService(uart);
+        assert.ok(device.ok);
+        const sent = sys.ipc.sendMessage(device.value, []);
+        assert.ok(sent.ok);
+        inner = sent.value;
+        log.push("inner");
+        return "blocked";
+      }
+      assert.ok(inner);
+      assert.equal(sys.ipc.replyMessage(outer, inner.responseCode), "success");
+      log.push("outer");
+      return "yield";
+    } },
+    { name: uart, role: "hal_uart", step: () => {
+      const got = sys.ipc.receiveMessage();
+      if (!got.ok) return "blocked";
+      assert.equal(sys.ipc.replyMessage(got.value, 77), "success");
+      log.push("device");
+      return "yield";
+    } },
+  ] });
+  const { coos, ipc } = sys;
+  assert.deepEqual(sys.services.map(s => s.name), [uart, core]);
+  assert.equal(ipc.registerService(core, "core_service", 3), "success");
+  assert.equal(ipc.registerService(uart, "hal_uart", 4), "success");
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(client.ok);
+  const route = coos.runAsTask(client.value, () => ipc.lookupService(core));
+  assert.ok(route.ok);
+  const sent = coos.runAsTask(client.value, () => ipc.sendMessage(route.value, []));
+  assert.ok(sent.ok);
+  assert.equal(sys.shutdownServices(), false);
+  assert.deepEqual(sys.services.map(s => s.currentState), ["running", "running"]);
+  coos.runUntilIdle(12);
+  assert.deepEqual(log, ["inner", "device", "outer"]);
+  assert.equal(sent.value.responseCode, 77);
+  assert.deepEqual(sys.services.map(s => s.currentState), [null, null]);
+  assert.equal(sys.shutdownServices(), true);
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(route.value, [])),
+    { ok: false, error: "err_not_found" });
+  assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService(uart)),
+    { ok: false, error: "err_not_found" });
+  sys.destroy();
+});
+
+test("shutdown cannot reclaim an executing handler or restart an absent instance", async () => {
+  const { createSystem } = await import("../src/composition/create_system.ts");
+  let report!: (reason: string) => boolean;
+  let observed = false;
+  const sys = createSystem({ services: [{
+    name: "worker",
+    bindFaultReporter: f => { report = f; },
+    step: worker => {
+      const result = worker.handleRequest(1, () => {
+        assert.equal(sys.shutdownServices(), false);
+        assert.equal(worker.currentState, "running");
+        return { ok: true, value: 42 };
+      });
+      assert.deepEqual(result, { ok: true, value: 42 });
+      observed = true;
+      return "yield";
+    },
+  }] });
+  sys.coos.runStep();
+  assert.ok(observed);
+  assert.equal(sys.shutdownServices(), true);
+  assert.equal(report("late notification"), false);
+  assert.equal(sys.services[0]!.currentState, null);
+  sys.destroy();
 });

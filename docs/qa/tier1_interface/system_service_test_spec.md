@@ -13,17 +13,24 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SVC-01 | サービスロード成功 | 有効なURI | `load_service(uri)` | `SUCCESS`を返し、サービスを`Loaded`にする。ゲスト実行はまだ開始しない | `service_concept.py` |
-| TEST-SVC-02 | サービスロード失敗時のリカバリー戦略 | 固定構成URIと下位初期化結果`RETRY`/`RESTART`/`PANIC` | `load_service(uri)`へ各結果を与えて初期化完了前に返す | 同じ回復戦略を返し、サービスを`Running`へ遷移させない。`IGNORE`は非適用。再試行回数やエスカレーションは`RecoveryManager`の責務 | `service_concept.py` `test_load_failures_return_recovery_strategy_without_starting_service` |
+| TEST-SVC-02 | サービスロード失敗時のリカバリー戦略 | 固定構成URIと下位初期化結果`RETRY`/`RESTART`/`PANIC` | `load_service(uri)`へ各結果を与えて初期化完了前に返す | 同じ回復戦略を返し、サービスを`Running`へ遷移させない。`IGNORE`は非適用。再試行回数やエスカレーションは管理側の責務 | `service_concept.py` `test_load_failures_return_recovery_strategy_without_starting_service` |
 | TEST-SVC-03 | サービスから公開IFへのアクセス境界 | サービスが稼働中 | サービスが公開インターフェースを呼び出す | サービスはゲスト側アダプタや物理ドライバの内部構造を保持しない | `{META_FaultIsolation}` |
 | TEST-SVC-04 | サービス障害の局所化 | サービスが異常終了 | 他サービスの状態を確認する | 失敗したサービス以外の状態は変更されない | `{META_FaultIsolation}`, `service_concept.py` `test_fault_isolation_and_targeted_restart` |
 | TEST-SVC-05 | サービス再起動後の隔離 | サービスが再起動する | 対象サービスを再ロードする | 対象のTCB・ヒープだけが初期化される | `SelfReboot_via_Event`, `service_concept.py` `test_fault_isolation_and_targeted_restart` |
 | TEST-SVC-06 | サービスから物理実装への非依存 | HALやドライバが差し替えられる | 同じ公開IFを利用する | サービス仕様の変更なしに実装を差し替えられる | `CleanArchitecture` |
 | TEST-SVC-07 | サービス境界の待機 | サービスがIPC応答を待つ | IPC境界で待機する | サービスの状態遷移だけが変化し、HAL内部の待機方式は漏れない | `IPCRouter` |
 | TEST-SVC-08 | サービスの公開URI利用 | 有効なサービスURI | `load_service(uri)`相当を呼ぶ | 固定構成のURIだけがロード対象になる | `{META_ConfigurableSystem}` |
-| TEST-SVC-09 | ロード後の明示起動 | `Loaded`のサービス | `start_guest(uri)` | `Running`へ遷移する | `system_service.md` 状態遷移図, `service_concept.py` |
+| TEST-SVC-09 | ロード後の明示起動 | `Loaded`のサービス | `start_guest(uri)` | 実行主体の確保と初期化が完了するまで `Starting`、完了後に `Running` へ遷移する | `system_service.md` 状態遷移図, `service_concept.py` |
 | TEST-SVC-10 | サービスメッセージ境界 | - | メッセージを公開境界へ渡す | サービス仕様はHALの内部コマンドIDを定義しない | `IPCRouter` |
-| TEST-SVC-11 | サービス障害の自己再起動 | サービスが異常終了 | 障害イベント通知 | TCBスロットがリセットされ、当該サービスのみ再初期化される（他サービス波及なし） | 「自己再起動」`SelfReboot_via_Event`, `service_concept.py` `test_fault_isolation_and_targeted_restart` |
+| TEST-SVC-11 | 管理側による再起動 | 再起動を選ぶ設定で異常終了 | 障害イベント通知後に新しい要求を送る | 旧権限と待機登録を回収し、新しい TCB・ヒープで後続要求を処理する。他サービスの要求も完了する | `SelfReboot_via_Event`, `service_concept.py` `test_fault_isolation_and_targeted_restart` |
 | TEST-SVC-12 | 再起動による失敗要求の自動再実行禁止 | 外部副作用を伴う要求の処理中に障害を確認する | 対象を再初期化し、操作回数と応答を観測する | 初期化成功でも元要求の成功を返さず、元操作の回数を増やさない。他サービスの状態は変わらない | `{SelfReboot_via_Event}`、[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)（抽象モデル） |
+| TEST-SVC-13 | 再起動期限と上限 | 再起動待ち時間を1件設定 | 重複通知、期限直前と到達時、旧世代の通知、無障害期間内の再障害を順に与える | 期限前には起動せず、重複・旧通知は無効。再障害時は当該サービスだけを停止し、正常サービスの処理は継続する | `{ServiceSelfReboot}` |
+| TEST-SVC-14 | 無障害期間と正常停止 | 1度再起動済み | 稼働開始から設定期間ちょうどで障害を起こす。再起動待機中に明示停止し、期限を越える | 初回の待ち時間が適用され、明示停止後に再起動しない。通常稼働中からの正常停止も同様 | `{ServiceSelfReboot}` |
+| TEST-SVC-15 | 起動失敗 | 依存先停止、タスク確保失敗、初期化失敗を個別に与える | 公開状態と残存資源を観測する | 稼働を公開しない。回収後にポリシーを進め、上限到達時は局所停止する | `{ServiceSelfReboot}` |
+| TEST-SVC-16 | 正常停止と同期 IPC | A が B に送信し、受信前後で双方を明示停止 | 取得済みチャネルへの再送、強制終了、正常返信、B の障害による取消しを検査 | 競合送信は BUSY、受付解除後は未登録扱い。強制終了は panic。既存要求の解決前は停止を確定せず、解決後は自動再起動しない。明示起動後の同じチャネルは利用できる | `test_service_shutdown`、`{ServiceSelfReboot}` |
+| TEST-SVC-17 | 下位サービス呼び出しと終了要求の競合 | Runtime が上位サービスに要求を送信済み | 配送前に全体の終了を要求し、上位サービスが下位へ送信、返信を処理する | 下位への送信が成立し、元の送信者に応答が返る。上位から順に消滅し、古いチャネルへの送信は所有権移譲前に失敗する | `test_shutdown_during_nested_call`、[tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) |
+| TEST-SVC-18 | 障害通知権限の失効 | 同一 URI で再起動しタスク ID を再利用する | 新実体が別要求を所有中に旧通知を繰り返し、その後に新通知を2回配送する | 旧通知は実体、先行取引、障害回数を保持する。新通知だけが一度受理されて取引を取り消す。正常終了後と起動不成立の通知も無効 | `test_reporter_reuse`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
+| TEST-SVC-19 | 管理処理の復帰順序 | 時刻1で障害、12で回収復帰、待ち時間10 | 回収・起動中に再判定し、別試行で終了を要求する | 期限は22。起動復帰まで未公開。終了要求を受けた試行では再公開しない | `test_fault_isolation_and_targeted_restart`、`test_shutdown_during_call`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
 
 ### 形式検証の確認項目
 <!-- traceability: {FaultTolerant} {ServiceSelfReboot} {SelfReboot_via_Event} -->
@@ -32,9 +39,16 @@
 
 | 形式検証ID | 検証項目 | 性質 / 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
-| FORMAL-SVC-01 | 再起動時の失敗要求リプレイ不在 | `AG(Not(request_replayed))`（`restart_never_replays_failed_request`）、`Tier1.restartAt_discards_failed_request` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
-| FORMAL-SVC-02 | 他サービスへのクラッシュ非伝播 | `AG(Not(corrupted_peer))`（`crash_does_not_propagate`）、`Tier1.restartAt_isolates_other_services` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
-| FORMAL-SVC-03 | 異常サービスの復帰 | `AG(down -> AF(up))`（`crashed_service_always_recovers`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-SVC-01 | 再起動時の失敗要求リプレイ不在 | `AG(¬(ready ∧ failed_request))`（`restart_never_replays_failed_request`）、`Tier1.restartAt_discards_failed_request`、`Tier1.no_dispatch_during_recovery`、`Tier1.restart_accepts_next_request` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
+| FORMAL-SVC-02 | 他サービスへのクラッシュ非伝播 | `AG(peer_ok)`（`crash_does_not_propagate`）、`Tier1.restartAt_isolates_other_services` | モデル検査・Lean 4 双方で成立し、変異モデルで反証される |
+| FORMAL-SVC-03 | 障害処理の完了 | `AG(crash → AF(ready ∨ absent))`（`fault_reaches_ready_or_absent`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-SVC-04 | 稼働公開条件 | `publish_after_cleanup_and_start`、`Tier1.running_requires_ready` | 回収前または起動未完了の公開を拒否する |
+| FORMAL-SVC-05 | 期限の遵守 | `wait_for_deadline`、`Tier1.restart_at_deadline` | 期限前の起動を拒否する |
+| FORMAL-SVC-06 | 局所停止の保持 | `no_automatic_start_after_stop`、`Tier1.absent_has_no_restart` | 明示起動のない区間では停止を維持する |
+| FORMAL-SVC-07 | 正常終了前の取引解決 | `normal_stop_drains_ipc`、`Tier1.normal_stop_drained`、`Tier1.send_before_exit`、`Tier1.exit_before_send` | 未完了取引を残す回収を拒否し、受付解除後の新規送信を受理しない |
+| FORMAL-SVC-08 | 依存先の保持 | `dependency_outlives_user`、`Tier1.dependency_survives`、`Tier1.nested_call_during_exit` | 利用側より先に依存先を消滅させる変異を検出する |
+| FORMAL-SVC-09 | 通知元と実行実体の結合 | `Tier1.FaultNotice.stale_preserves`、`Tier1.FaultNotice.fresh_consumed_once`、`stale_notice_preserves_request` | 旧通知を現在の実体に配送して回収する変異を検出し、数値の再利用後も旧権限が無効であることを確認する |
+| FORMAL-SVC-10 | 回収・起動からの復帰 | `supervisor_waits_for_return`、`Tier1.cleanup_pending`、`Tier1.recovery_running_iff` | 回収復帰前の再起動判断と起動復帰前の公開を検出し、期限を回収復帰時刻から導出する |
 
 ## 3. テスト検証実績と網羅状況
 
@@ -42,9 +56,15 @@
 
 概念モデル（[`service_concept.py`](docs/components/tier1_interface/concepts/service_concept.py)）および形式モデル（[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)）で、ロード失敗時リカバリー戦略、障害隔離、対象サービス再起動の基本遷移を検査している。実ランタイムへの統合検証は本番実装で実施する。
 
+TEST-SVC-12 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) の `test_no_replay_after_device_write` と [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で検査する。受信前の障害では旧要求の書き込みは0回、書き込み後・返信前の障害では1回となる。取消し、旧要求の正常応答不在、新規要求への正常応答を別々に確認する。TEST-SVC-13 は TS で再起動期限、上限、終了時のタイマー解除も確認する。
+
+TEST-SVC-16・17 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) で管理側と IPC を接続した。モデル検査では停止待ちの自己遷移を許し、未完了取引を保持したまま回収する変異を反証する。
+
 ## 4. 未検証・スコープ外
 
+- TEST-SVC-13..TEST-SVC-15 は概念モデルで管理側の判断を確認する。実際の時刻待機、回収と IPC 受付の結線は未検証。
+
 - TEST-SVC-01, TEST-SVC-02, TEST-SVC-04, TEST-SVC-05, TEST-SVC-09, TEST-SVC-11の実ランタイムサービス実装への統合は未検証である。概念モデルの状態を、実ランタイムのTCBとヒープの状態に対応付ける証拠が必要である。
-- TEST-SVC-12の実サービス要求・IPC後始末との統合は未実装である。reset callbackの操作回数から実TCB・Runtime・heapの再初期化を主張しない。
+- TEST-SVC-12 の TS 試験は COOS のタスクと IPC ルータを使用する。製品の WASM ヒープ再初期化、実機 UART の副作用は未検証。
 - `service_load_result_t`のC++列挙型そのもの。
 - 物理メモリパーティション分離の実効性（`system_memory.md`/`runtime_memory.md`側）。

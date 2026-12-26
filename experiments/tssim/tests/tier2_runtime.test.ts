@@ -6,6 +6,8 @@ import type { Result } from "../src/tier1_core/types.ts";
 import { JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import {
   ERRNO_ACCES,
+  ERRNO_BUSY,
+  ERRNO_CANCELED,
   ERRNO_FAULT,
   ERRNO_INVAL,
   ERRNO_MSGSIZE,
@@ -327,9 +329,9 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
     ok: true, value: { kind: "ok", value: ERRNO_MSGSIZE },
   });
   mem.writeSlice(200, new Uint8Array([10, 20, 30, 40]));
-  assert.deepEqual(sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 4, 164])), {
-    ok: true, value: { kind: "yield", value: 0 },
-  });
+  const waiting = sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 4, 164]));
+  assert.ok(waiting.ok && waiting.value.kind === "ipc_wait");
+  assert.equal(waiting.value.resume(), undefined);
   assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 12, 224], server.value)), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
   });
@@ -341,10 +343,14 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   });
   assert.deepEqual(mem.loadU32(240, server.value), { ok: true, value: 4 });
   assert.deepEqual([...mustOk(mem.readSlice(220, 4))], [10, 20, 30, 40]);
+  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_REPLY, 0, -1], server.value)), {
+    ok: true, value: { kind: "ok", value: ERRNO_INVAL },
+  });
   assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_REPLY, 0, 77], server.value)), {
     ok: true, value: { kind: "ok", value: 0 },
   });
 
+  assert.equal(waiting.value.resume(), ERRNO_SUCCESS);
   assert.deepEqual(fb([SYS_HALT]), { ok: true, value: { kind: "exit", code: 0 } });
   assert.equal(sys.coos.state, "shutdown");
   sys.destroy();
@@ -751,3 +757,118 @@ test("Shared WasmTable links across modules, checks limits, and rolls back faile
   sysOt.destroy();
   sysMt.destroy();
 });
+
+test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation, BUSY returns immediately", () => {
+  for (const mode of ["interpreter", "jit"] as const) {
+    for (const action of ["reply", "cancel", "busy"] as const) {
+      const sys = createSystem({ mode });
+      assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+      const mod = emitWasmModule({
+        types: [{ params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }, { params: [], results: [] }],
+        imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
+        memory: { initialPages: 1 },
+        functions: [{ typeIndex: 1, locals: [], exportName: "main", body: new CodeBuilder()
+          .i32Const(16).i32Const(99).i32Store(0)
+          .i32Const(20).i32Const(98).i32Store(0)
+          .i32Const(20).i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4)
+          .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0).bytes }],
+      });
+      assert.ok(sys.vsoc.load(mod, 1).ok);
+      let deliveries = 0;
+      if (action === "busy") {
+        const peer = sys.coos.registerTask("peer", "runtime", () => {
+          assert.ok(sys.ipc.sendMessage(3, []).ok);
+          return "blocked";
+        });
+        assert.ok(peer.ok);
+      } else {
+        const server = sys.coos.registerTask("server", "hal_uart", () => {
+          const got = sys.ipc.receiveMessage();
+          if (!got.ok) return "blocked";
+          deliveries++;
+          if (action === "reply") assert.equal(sys.ipc.replyMessage(got.value, 77), "success");
+          return "done";
+        });
+        assert.ok(server.ok);
+      }
+      const guest = sys.runGuest("guest", "main", []);
+      assert.ok(guest.ok);
+      sys.coos.runStep();
+      sys.coos.runStep();
+      const ctx = sys.vsoc.currentExecContext!;
+      const read = (off: number) => mustOk(sys.vsoc.currentMemory!.loadU32(off, guest.value));
+      if (action !== "busy") {
+        assert.equal(sys.coos.getTaskState(guest.value), "blocked_send");
+        assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [20]);
+        assert.equal(read(20), 98);
+        assert.equal(read(16), 99);
+      } else {
+        assert.equal(sys.coos.getTaskState(guest.value), null);
+      }
+      sys.coos.runUntilIdle(30);
+      assert.equal(deliveries, action === "busy" ? 0 : 1);
+      assert.equal(sys.coos.getTaskState(guest.value), null);
+      assert.equal(ctx.resumeIpc, undefined);
+      assert.equal(read(20), action === "reply" ? ERRNO_SUCCESS : action === "busy" ? ERRNO_BUSY : ERRNO_CANCELED);
+      assert.equal(read(16), action === "reply" ? 77 : 99);
+      sys.destroy();
+    }
+  }
+});
+
+for (const repeat of [false, true]) {
+  const name = repeat ? "TEST-SYS-53: second IPC_RECV traps and cancels" : "TEST-SYS-45: IPC_RECV waits for delivery";
+  test(name, () => {
+    const sys = createSystem({ mode: "interpreter" });
+    assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+    const code = new CodeBuilder()
+      .i32Const(20).i32Const(98).i32Store(0)
+      .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
+      .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0);
+    if (repeat) {
+      code.i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
+        .i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP);
+    } else {
+      code.i32Const(IPC_REPLY).i32Const(0).i32Const(77).i32Const(0).i32Const(0)
+        .i32Const(0).i32Const(0).call(0).op(OP.DROP);
+    }
+    const guest = emitWasmModule({
+      types: [{ params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }, { params: [], results: [] }],
+      imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
+      memory: { initialPages: 1 },
+      functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
+    });
+    assert.ok(sys.vsoc.load(guest, 1).ok);
+    const receiver = sys.runGuest("receiver", "main", [], "hal_uart");
+    assert.ok(receiver.ok);
+    sys.coos.runStep();
+    assert.equal(sys.coos.getTaskState(receiver.value), "blocked_recv");
+    const ctx = sys.vsoc.currentExecContext!;
+    assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [20]);
+    const read = (off: number) => mustOk(sys.vsoc.currentMemory!.loadU32(off, receiver.value));
+    assert.equal(read(20), 98);
+    const sender = sys.coos.registerTask("client", "runtime", () => "done");
+    assert.ok(sender.ok);
+    const sent = sys.coos.runAsTask(sender.value, () => sys.ipc.sendMessage(3, [
+      { typeScope: 1, keyId: 0, value: 4 }, { typeScope: 1, keyId: 1, value: 123 },
+    ]));
+    assert.ok(sent.ok);
+    sys.coos.runUntilIdle(20);
+    assert.equal(read(20), ERRNO_SUCCESS);
+    assert.equal(read(16), 4);
+    assert.equal(read(32), 123);
+    assert.equal(ctx.resumeIpc, undefined);
+    assert.equal(sys.coos.getTaskState(receiver.value), null);
+    if (repeat) {
+      const outcome = sys.vsoc.lastOutcome;
+      assert.ok(outcome?.kind === "trap");
+      assert.match(outcome.reason, /IPC receive before reply/);
+      assert.equal(sent.value.cancelled, true);
+      assert.equal(sys.coos.getTaskState(sender.value), null);
+    } else {
+      assert.equal(sent.value.responseCode, 77);
+      assert.equal(sys.coos.state, "operational");
+    }
+    sys.destroy();
+  });
+}

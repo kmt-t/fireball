@@ -28,6 +28,7 @@
 | :--- | :--- | :--- | :--- |
 | FORMAL-HAL-01 | ISR によるタスク状態直接更新の禁止 | `AG(Not(bad_direct_update))`（`isr_does_not_update_task_state_directly`） | 通常モデルで成立し、変異モデルで反証される |
 | FORMAL-HAL-02 | 割り込みイベントの協調境界到達保証 | `AG(event_queued -> AF(scheduler_boundary))`（`interrupt_event_reaches_scheduler_boundary`） | 通常モデルで成立し、変異モデルで反証される |
+| FORMAL-HAL-03 | 配送不能の記録 | `delivery_loss_recorded` | FIFO 満杯と後段の引渡し拒否の各経路で記録を経る。記録を飛ばす変異を検出する。 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {HalFixedBufferBounds} {UartDuplexRingIsolation} {GOTCHA-HAL-03} -->

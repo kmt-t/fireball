@@ -41,7 +41,7 @@
 | TEST-COOS-09 | 割り込みイベントFIFO満杯時のドロップ | 容量`FB_CONF_INTERRUPT_QUEUE_SIZE`のFIFOが満杯 | 原因レコードを追加で`notify_interrupt` | `false`を返し、既存のFIFO順序と再スケジュール世代を変えずにドロップカウンタだけを1増やす | `os_scheduler.md` `notify-interrupt`, `coos_concept.py` `test_coos_interrupt_fifo_drops_when_full` |
 | TEST-COOS-10 | READYタスクと保留イベントを処理した後のアイドル検出 | READYタスク、または最後のタスクが通知した未処理イベントがある | スケジューラをidleまで実行し、タスク順とイベントFIFOを観測する | READYタスクを先に実行し、保留イベントを処理した後にだけidle hookを呼ぶ | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（`{GLOBAL_IdleDetection}`） |
 | TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
-| TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | selectグループ内の全チャネル登録とIRQ登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（タスク状態遷移図） |
+| TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | 担当チャネルの受信登録と IRQ 登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（タスク状態遷移図） |
 | TEST-COOS-16 | 世代保留中のCSP追加ハンドオフ停止 | `reschedule_pending=true`でCSPランデブーが成立する | `channel_send`/`channel_recv`後の所有権、遷移先の世代観測、追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先の世代観測後に追加連鎖が止まり、スケジューラへ制御が戻る | `{RescheduleGenerationBoundary}` |
 
 ### 2.3 形式検証の確認項目

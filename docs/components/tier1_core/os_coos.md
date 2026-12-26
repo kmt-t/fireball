@@ -71,12 +71,12 @@ graph TD
 - **1チャネル1待機者制約とキューイングの排除 (`{CSPCommunication}`)**: {CSPCommunication}
   同一チャネルで複数の送信側または受信側が同時に待機することは、重大な設計違反（プログラミングエラー）である。違反時はエラー返却やキューイングではなく、`assert` で即時停止する。待機列を設けると、未制限な実行時メモリ確保（`malloc`/`new`）、優先度逆転、待機順序調停のロック競合が避けられない。
 
-Fireball はサービス URI とロールベースの直交設計により、「1 チャネル＝単一の待機者スロット」を静的に強制する {Orthogonal_Design}。IPC ルータが送信元ロールとサービス実体から専用チャネルを決める。同じエッジに複数の送信者を待機させない。 <!-- definition: {Orthogonal_Design} -->
+{Orthogonal_Design} では宛先サービス実体ごとにチャネルを静的に割り当てる。送信元のロールが異なっても宛先が同じなら共有する。[ipc_router.md](docs/components/tier1_interface/ipc_router.md) の送信受理条件で競合を検出し、最初の要求だけを COOS へ渡す。受信待ちの登録は送信とランデブーできる。COOS 内部での同方向の二重登録は引き続き設計違反とする。 <!-- definition: {Orthogonal_Design} -->
 
 ##### 受信選択の解除順序
 <!-- traceability: {CSPCommunication} -->
 
-受信選択（`select`、`{SelectDetach}`）では、一つの受信待ちを複数のスロットに登録する。候補の検査と登録の間に制御を渡さない。競合があれば部分登録を残さない。既に送信待ちがある場合は最初に到着した送信を受け、ほかの送信待ちを保つ。受信待ちが先なら、成立時に同じ待機に属する全登録を解除してから一度だけ起床する。待機中の終了でも全登録を解除する。返信待ちの取引は別の受信待ちとして登録しない。 <!-- definition: {SelectDetach} -->
+受信選択（`select`、`{SelectDetach}`）では、受信者が担当する一つのチャネルで複数の許可送信元のいずれかとランデブーする。送信待ちがあればその一件を受け取る。空なら検査から受信待ち一件の登録まで制御を渡さない。受信者が先に待っているときは最初に受理した送信との成立時に登録を解除してから一度だけ起床する。待機中の終了では登録を解除し、起床させない。返信待ちを受信待ちとして再登録しない。 <!-- definition: {SelectDetach} -->
 
 ##### チャネル送受信動作の挙動定義
 <!-- traceability: {CSPCommunication} -->
@@ -188,7 +188,7 @@ COOS の動的スケジューリングおよび同期通信の基本アルゴリ
   - **割り込みウェイクアップ (Interrupt Wakeup)**: 外部イベントの発生時に、ISR は `notify_interrupt(interrupt-event)` を呼び出す。この関数は固定長ロックフリー FIFO へ原因レコードを投函する。
     **実装の勘所と設計理由 (`{ISR_Safety}`)**: ISR コンテキストでは、タスク状態や優先度キューを直接変更しない。ISR で mutex やスピンロックを取得すると、割り込み無効化区間が延びる。これにより、最高優先度割り込みの応答レイテンシが劣化する。
     ISR はロックを取得せず、原因レコードを FIFO へ公開する。スケジューラは各協調境界（`run_step` 開始時）で `drain_interrupts` を実行する。この時点で初めて、`vector_id` に対応する vSoC ランタイム待機タスクへ 5 ワードのイベント本体を移す。対象タスクを READY 状態へ遷移させ、実行可能キューの末尾へ投入する。
-    COOS は vIRQ 階層を評価せず、ゲスト関数も呼び出さない。FIFO が満杯の場合、または待機先が未登録の場合はイベントをドロップし、ドロップ数を記録する。FIFO溢れの診断はTier 1 [`printk.md`](docs/components/tier1_core/printk.md)へ直接出力する。要求が保留中に到着したイベントは同じ世代へ集約する。FIFO 上の原因レコードは個別に処理する。
+    COOS は vIRQ 階層を評価せず、ゲスト関数も呼び出さない。FIFO が満杯の場合、待機先が未登録の場合、または待機先への引渡しが拒否された場合はイベントをドロップし、ドロップ数を記録する。FIFO溢れの診断はTier 1 [`printk.md`](docs/components/tier1_core/printk.md)へ直接出力する。要求が保留中に到着したイベントは同じ世代へ集約する。FIFO 上の原因レコードは個別に処理する。
 - **Idle Detection**: 全ての実行中タスクがブロック状態にあり、かつイベントキューが空（割り込みや外部イベントによる起床待ちのみ）の場合にアイドル状態と判定する。この条件が成立した時のみ、登録済みの `idle_hook` コールバック群をREADYリング外の専用Idleタスクとして呼び出す。個々のコールバック（ログフラッシュ等）が実際にいつ・何を処理するかはコールバック側の内部実装事項であり、COOS はそれを規定・関知しない（登録・起動機構のみを提供する）。ログフラッシュの具体的なトリガー条件は `runtime_logging` を正本とする。
 - **Memory Management**: タスク生成時に独立したメモリパーティションを割り当てる。
 
@@ -198,7 +198,7 @@ COOS の動的スケジューリングおよび同期通信の基本アルゴリ
 実行可能なコンセプトコードとその検証範囲は [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。COOS固有の条件と不変条件は本書で定義する。
 
 ### 4.2 状態遷移図 (SMD: COOS システムレベル)
-<!-- traceability: {CSP_Handoff} {DirectContextSwitch} {GLOBAL_IdleDetection} {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} {META_RecoveryStrategy} -->
+<!-- traceability: {CSP_Handoff} {DirectContextSwitch} {GLOBAL_IdleDetection} {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} {META_RecoveryStrategy} {FaultTolerant} {ResourceLifecycle} -->
 
 COOS 全体のシステムレベル状態遷移を以下に示す。各タスクのブロック要因ごとの詳細な状態遷移については **[os_scheduler.md](docs/components/tier1_core/os_scheduler.md)** の状態遷移図（Scheduler視点）を正本とする。
 
@@ -231,7 +231,7 @@ stateDiagram-v2
   - **Ready**: 実行可能タスクが存在し、ディスパッチ待ちの状態。
   - **Running Task**: 1つ以上のタスクが実行中。各タスクは独立メモリプール（`GLOBAL_IndependentHeap`）から論理的に切り出された固定サイズメモリ内に完全に隔離され、実行が保護される。
   - **Idle**: 全タスクが BLOCKED で、イベント待ちの状態。アイドルフック実行時は追加のメモリ消費は発生しない。
-- **Recovery**: タスク障害（panic、メモリ保護例外等）が発生し、安全な状態への復旧処理中である。リカバリー戦略の分類との対応は次のとおりである。`Recovery --> Operational`（recovery complete）は当該タスクの `restart`（TCB・ヒープ初期化、他サービス・カーネルのメモリ空間は隔離済みのため波及なし）に相当する。`Recovery --> Shutdown`（unrecoverable error）はカーネルレベルの回復不能な `panic`（全タスク停止、クラッシュダンプ出力、フェイルセーフ停止）に相当し、`ignore`/`retry` では継続不能と判定された場合のみ到達する。個別サービスの再起動上限到達（サービス単位の `panic`）は `system_service.md` の障害非伝播（`crash_does_not_propagate`）に従い、当該サービスタスクの停止に留め、他正常サービスを停止させない。ゲスト以外のタスク例外後は、監督者の明示的な復旧完了（またはゲストの `recover` / `reset` / 正常完了）まで `Recovery` 状態を保持する。
+- **Recovery**: タスク障害（panic、メモリ保護例外等）が発生し、安全な状態への復旧処理中である。リカバリー戦略の分類との対応は次のとおりである。`Recovery --> Operational`（recovery complete）は監督者が当該タスクの回収と復旧または局所停止を確認したことを表す。`Recovery --> Shutdown`（unrecoverable error）はカーネルレベルの回復不能な `panic`（全タスク停止、クラッシュダンプ出力、フェイルセーフ停止）に相当し、`ignore`/`retry` では継続不能と判定された場合のみ到達する。個別サービスの再起動上限到達（サービス単位の `panic`）は `system_service.md` の障害非伝播（`crash_does_not_propagate`）に従い、当該サービスタスクの停止に留め、他正常サービスを停止させない。ゲスト以外のタスク例外後は、監督者の明示的な復旧完了（またはゲストの `recover` / `reset` / 正常完了）まで `Recovery` 状態を保持する。
 - **Shutdown**: システム終了処理中であり、静的リソースを解放する。`panic` が要求するフェイルセーフ停止の完了状態である。
 
 ### 4.3 タスク状態遷移図 (SMD: Task ライフサイクル概要)
@@ -268,7 +268,7 @@ stateDiagram-v2
   - **Wait CSP**: チャネル通信（Send/Recv）の相手タスクが到着するのを待機。
   - **Wait Event**: 非同期イベント（システムコールやIPC応答）の到着を待機。
   - **Wait Interrupt**: 汎用`interrupt-event`（ISRによる`notify_interrupt`）を待機。
-- **Terminated**: タスクが実行対象から外れ、待機登録とコルーチンが破棄された状態。自然終了に加え、`Blocked` または `SUSPENDED_CSP` のタスクを `task_killed` で終了できる。終了時はチャネルおよびselectグループの待機登録、割り込み待機登録を解除する。未登録IDまたは終了済みタスクへの要求は `false` を返し、現在実行中など対象条件を満たさない状態はアサーションで拒否する。
+- **Terminated**: タスクが実行対象から外れ、待機登録とコルーチンが破棄された状態。[system_service.md](docs/components/tier1_interface/system_service.md) §4.1 の正常停止では同期送信待ちのサービスを強制終了しない。この状態への `task_killed` は待機解除前に不変条件違反として拒否し、`panic` を適用する。その他の対象では自然終了に加え、`Blocked` または `SUSPENDED_CSP` のタスクを `task_killed` で終了できる。未完了の IPC があるときは [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取消し処理を呼ぶ。終了通知に伴う残存資源の回収が済むまで同じ ID を別タスクに割り当てない。終了時はチャネルの待機登録、割り込み待機登録を解除する。未登録IDまたは終了済みタスクへの要求は `false` を返し、現在実行中など対象条件を満たさない状態はアサーションで拒否する。
 
 ## 5. インターフェース定義
 

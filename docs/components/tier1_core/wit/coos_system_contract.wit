@@ -64,6 +64,8 @@ interface scheduler {
     yield-task: func();
 
     /// 汎用割り込みイベントをISRコンテキストから固定長ロックフリーFIFOへ投函する
+    /// このイベントの数値 ID はサービス障害の通知権限を付与しない。
+    /// FIFO への投函または待機先への引渡しで破棄したイベントは COOS が計数する。
     notify-interrupt: func(event: interrupt-event);
 
     /// アイドル時フックコールバックの登録（システムアイドル時のログフラッシュ等）

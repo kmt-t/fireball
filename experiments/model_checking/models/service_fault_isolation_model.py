@@ -1,141 +1,169 @@
-"""
-experiments/model_checking/models/service_fault_isolation_model.py
-pyModelChecking による Service コンポーネントの
-(1) あるサービスの異常終了が他サービスへ伝播・破壊しないこと（障害隔離）
-(2) 異常終了したサービスはイベント通知契機の自己再起動により必ず復旧すること
-の形式検証（証明・変異検査対応）モデル
+"""FORMAL-SVC-01..10: one failure episode with a healthy peer.
 
-サービス A・B が対称に異常終了しうる構造とすることで、単一経路モデル
-（インターリーブが存在せず、隔離の証明が自明になってしまう）を避ける。
+Both services can be the subject. The finite policy samples immediate stop
+and one delayed restart followed by stop on initialization failure. Delivery,
+cleanup, timer progress and startup completion are explicit progress assumptions.
 """
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from pyModelChecking import Kripke
-from pyModelChecking.CTL import AF, AG, AtomicProposition, Imply, Not
+from pyModelChecking.CTL import AF, AG, AX, And, AtomicProposition, Imply, Not, Or, modelcheck
+
+if TYPE_CHECKING:
+    from experiments.model_checking.runner import PropertyDescriptor
 
 BACKS = ["components/tier1_interface/system_service.md"]
 
 
 def build_model(*, guards: bool = True) -> Kripke:
-    """
-    Service コンポーネントの変異検査対応保護証明モデル（A・B 対称）
-    - s_all_running: サービス A・B ともに正常稼働中 (up)
-    - s_{a,b}_crashed: 当該サービスが異常終了、他方は無傷 (down)
-    - s_{a,b}_isolated: IPC ルータ経由のタスク分離により異常が境界内に隔離される (down)
-    - s_{a,b}_rebooting: 障害イベント通知契機の自己再起動処理中 (down)
-    - s_{a,b}_recovered: 復旧し正常稼働へ復帰 (up)
-    - s_corrupted: 違反状態（障害隔離が破れ、異常終了が他方を破壊/道連れにした）
-    - s_stuck: 違反状態（自己再起動が発火せず、異常終了状態のまま放置される）
-    """
-    S = [
-        "s_all_running",
-        "s_a_crashed",
-        "s_a_isolated",
-        "s_a_rebooting",
-        "s_a_recovered",
-        "s_b_crashed",
-        "s_b_isolated",
-        "s_b_rebooting",
-        "s_b_recovered",
-        "s_corrupted",
-        "s_stuck",
-        "s_request_replayed",
-    ]
-    S0 = {"s_all_running"}
-    R = [
-        ("s_all_running", "s_a_crashed"),
-        ("s_a_crashed", "s_a_isolated"),
-        ("s_a_isolated", "s_a_rebooting"),
-        ("s_a_rebooting", "s_a_recovered"),
-        ("s_a_recovered", "s_all_running"),
-        ("s_all_running", "s_b_crashed"),
-        ("s_b_crashed", "s_b_isolated"),
-        ("s_b_isolated", "s_b_rebooting"),
-        ("s_b_rebooting", "s_b_recovered"),
-        ("s_b_recovered", "s_all_running"),
-        # 違反状態の自己ループ（Kripke 構造は全域的でなければならない）
-        ("s_corrupted", "s_corrupted"),
-        ("s_stuck", "s_stuck"),
-    ]
-    if not guards:
-        # ガード無効時（変異検査）:
-        # 1. 障害隔離（IPC ルータ経由のタスク分離）を外すと、異常終了が他方を直接破壊する
-        R = [*R, ("s_a_crashed", "s_corrupted"), ("s_b_crashed", "s_corrupted")]
-        # 2. イベント通知契機の自己再起動を外すと、隔離済みのまま復旧しない経路が生じる
-        R = [*R, ("s_a_isolated", "s_stuck"), ("s_b_isolated", "s_stuck")]
+    labels: dict[str, set[str]] = {"running": {"peer_ok"}}
+    edges: list[tuple[str, str]] = []
+    for target in ("a", "b"):
 
-    R.append(("s_request_replayed", "s_request_replayed"))
-    if not guards:
-        R.extend(
+        def state(phase: str, *facts: str, service: str = target) -> str:
+            key = f"{service}_{phase}"
+            labels[key] = {phase, "peer_ok", *facts}
+            return key
+
+        crash = state("crash", "old_loan", "failed_request")
+        cleanup = state("cleanup", "old_loan", "failed_request")
+        cleaned = state("cleanup_returned")
+        started = state("start_returned")
+        decide = state("decide")
+        wait = state("waiting")
+        due = state("due")
+        start = state("starting")
+        failed = state("init_failed")
+        ready = state("ready", "new_task", "initialized")
+        absent = state("absent")
+        handling = state("handling", "new_task", "pending_ipc")
+        delayed = state("stale_notice", "new_task", "pending_ipc")
+        # These nodes are observations of the manager and IPC ledger.
+        normal = state("outer", "running", "pending_ipc", "user_live", "provider_live")
+        nested = state("nested", "running", "pending_ipc", "user_live", "provider_live")
+        replied = state("inner_reply", "running", "pending_ipc", "user_live", "provider_live")
+        drained = state("drained")
+        cancelled = state("cancelled")
+        reclaim = state("reclaim")
+        edges.extend(
             [
-                ("s_a_rebooting", "s_request_replayed"),
-                ("s_b_rebooting", "s_request_replayed"),
+                ("running", crash),
+                ("running", normal),
+                (normal, normal),  # No unconditional peer progress.
+                ("running", reclaim),  # exit wins the race with submission
+                (normal, nested),
+                (nested, nested),
+                (nested, replied),
+                (replied, drained),
+                (normal, drained),
+                (normal, cancelled),
+                (drained, reclaim),
+                (cancelled, reclaim),
+                (reclaim, absent),
+                (crash, cleanup),
+                (cleanup, cleaned),
+                (cleaned, decide),
+                (decide, wait),
+                (decide, absent),
+                (wait, due),
+                (due, start),
+                (start, started),
+                (started, ready),
+                (started, failed),
+                (failed, absent),
+                (ready, ready),
+                (ready, handling),
+                (handling, delayed),
+                (delayed, handling),  # repeated old notifications
+                (handling, ready),
+                (absent, absent),
             ]
         )
-    L = {
-        "s_request_replayed": {"request_replayed"},
-        "s_all_running": {"up"},
-        "s_a_crashed": {"down"},
-        "s_a_isolated": {"down"},
-        "s_a_rebooting": {"down"},
-        "s_a_recovered": {"up"},
-        "s_b_crashed": {"down"},
-        "s_b_isolated": {"down"},
-        "s_b_rebooting": {"down"},
-        "s_b_recovered": {"up"},
-        "s_corrupted": {"corrupted"},  # 違反状態
-        "s_stuck": {"stuck"},  # 違反状態
+        if not guards:
+            # Remove each boundary independently as a possible execution.
+            missing = state("provider_gone", "user_live", "pending_ipc")
+            premature = state("premature", "reclaim", "pending_ipc")
+            replay = state("replayed", "ready", "new_task", "initialized", "failed_request")
+            broken = state("peer_lost")
+            labels[broken].remove("peer_ok")
+            early = state("published", "ready", "old_loan")
+            edges.extend(
+                [
+                    (delayed, cleanup),  # name-only lookup targets the replacement
+                    (normal, missing),
+                    (missing, cancelled),
+                    (normal, premature),
+                    (premature, absent),
+                    (cleanup, decide),
+                    (start, ready),
+                    (start, replay),
+                    (replay, replay),
+                    (crash, broken),
+                    (broken, absent),
+                    (cleanup, cleanup),
+                    (cleanup, early),
+                    (early, early),
+                    (wait, start),
+                    (absent, start),
+                ]
+            )
+    return Kripke(S=list(labels), S0={"running"}, R=edges, L=labels)
+
+
+def properties() -> list[PropertyDescriptor]:
+    atom = AtomicProposition
+    ready = atom("ready")
+    absent = atom("absent")
+    safe = {
+        "restart_never_replays_failed_request": Not(And(ready, atom("failed_request"))),
+        "crash_does_not_propagate": atom("peer_ok"),
+        "publish_after_cleanup_and_start": Imply(
+            ready, And(Not(atom("old_loan")), atom("new_task"), atom("initialized"))
+        ),
+        "stale_notice_preserves_request": Imply(
+            atom("stale_notice"), AX(And(atom("new_task"), atom("pending_ipc")))
+        ),
+        "dependency_outlives_user": Imply(atom("user_live"), atom("provider_live")),
+        "normal_stop_drains_ipc": Imply(Or(atom("reclaim"), absent), Not(atom("pending_ipc"))),
+        "supervisor_waits_for_return": And(
+            Imply(atom("cleanup"), AX(atom("cleanup_returned"))),
+            Imply(atom("starting"), AX(atom("start_returned"))),
+        ),
+        "wait_for_deadline": Imply(atom("waiting"), AX(atom("due"))),
+        "no_automatic_start_after_stop": Imply(absent, AX(absent)),
     }
-    return Kripke(S=S, S0=S0, R=R, L=L)
-
-
-def properties():
-    bad_corrupted = AtomicProposition("corrupted")
-    bad_stuck = AtomicProposition("stuck")
-    down = AtomicProposition("down")
-    up = AtomicProposition("up")
-    return [
+    props: list[PropertyDescriptor] = [
         {
-            "name": "restart_never_replays_failed_request",
+            "name": name,
             "kind": "safety",
             "logic": "CTL",
-            "formula": AG(Not(AtomicProposition("request_replayed"))),
-            "violation": AtomicProposition("request_replayed"),
+            "formula": AG(rule),
+            "violation": Not(rule),
             "expect": True,
-        },
+        }
+        for name, rule in safe.items()
+    ]
+    resolution = Imply(atom("crash"), AF(Or(ready, absent)))
+    props.append(
         {
-            "name": "crash_does_not_propagate",
-            "kind": "safety",
-            "logic": "CTL",
-            "formula": AG(Not(bad_corrupted)),
-            "violation": bad_corrupted,
-            "expect": True,  # 障害隔離により、他サービスの破壊状態は到達不能
-        },
-        {
-            "name": "crashed_service_always_recovers",
+            "name": "fault_reaches_ready_or_absent",
             "kind": "liveness",
             "logic": "CTL",
-            "formula": AG(Imply(down, AF(up))),
-            "violation": bad_stuck,
-            "expect": True,  # イベント通知契機の自己再起動により、異常終了は必ず復旧する (AF)
-        },
-    ]
+            "formula": AG(resolution),
+            "violation": Not(resolution),
+            "expect": True,
+        }
+    )
+    return props
 
 
 if __name__ == "__main__":
-    from pyModelChecking.CTL import modelcheck
-
-    print("=== Formal Verification: Service Fault Isolation Model (guards=True) ===")
-    km = build_model(guards=True)
-    for prop in properties():
-        res = modelcheck(km, prop["formula"])
-        passed = km.S0.issubset(res)
-        assert passed == prop["expect"], f"Property {prop['name']} verification failed!"
-        print(f"  [{'PASS' if passed else 'FAIL'}] {prop['name']}")
-
-    print("=== Mutation Testing: Service Fault Isolation Model (guards=False) ===")
-    km_mut = build_model(guards=False)
-    for prop in properties():
-        res_mut = modelcheck(km_mut, prop["formula"])
-        violated = not km_mut.S0.issubset(res_mut)
-        assert violated, f"Mutation for {prop['name']} was NOT detected!"
-        print(f"  [PASS (Refuted as expected)] {prop['name']}")
+    for guarded in (True, False):
+        model = build_model(guards=guarded)
+        for prop in properties():
+            holds = model.S0.issubset(modelcheck(model, prop["formula"]))
+            assert holds == guarded, prop["name"]
+            print(f"[PASS] {prop['name']} guards={guarded}")

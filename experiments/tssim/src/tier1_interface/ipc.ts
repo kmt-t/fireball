@@ -196,6 +196,7 @@ class RequestMessage implements IpcMessage {
 }
 
 export type IpcStatus =
+  | "err_busy"
   | "success"
   | "err_not_found"
   | "err_permission_denied"
@@ -204,6 +205,7 @@ export type IpcStatus =
   | "err_invalid_response";
 
 interface ServiceRoute {
+  readonly published?: (() => boolean) | undefined;
   readonly uri: string;
   readonly serviceRole: SecurityRole;
   readonly channels: readonly ChannelId[];
@@ -245,6 +247,18 @@ export class IpcRouter {
   private readonly blockPool: SharedBlockPool;
   private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
   private routeCount = 0;
+  // Resolve the manager binding once, when building the static route.
+  publicationFor?: (uri: string) => (() => boolean) | undefined;
+
+  cancelUndelivered(uri: string): void {
+    const route = this.findRoute(uri);
+    if (route) for (const channel of route.channels) this.taskPort.cancelUndelivered(channel);
+  }
+
+  hasIncomingRequest(uri: string): boolean {
+    const route = this.findRoute(uri);
+    return route?.channels.some(id => this.taskPort.hasRequest(id)) ?? false;
+  }
   private readonly edges: (Edge | undefined)[];
 
   constructor(
@@ -316,7 +330,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
-    const route: ServiceRoute = { uri, serviceRole, channels, dedicated };
+    const route: ServiceRoute = { uri, serviceRole, channels, dedicated, published: this.publicationFor?.(uri) };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
     if (bucket) bucket.push(route);
@@ -336,7 +350,7 @@ export class IpcRouter {
       return err("err_permission_denied");
     }
     const route = this.findRoute(uri);
-    if (!route) {
+    if (!route || route.published?.() === false) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
       return err("err_not_found");
     }
@@ -383,6 +397,11 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(edge.route.serviceRole));
       return err("err_permission_denied");
     }
+    if (edge.route.published?.() === false) return err("err_not_found");
+    // Role-specific TS edges share one destination until reply or cancellation.
+    for (const id of edge.route.channels) {
+      if (this.taskPort.hasRequest(id)) return err("err_busy");
+    }
     const maxSend = Math.min(8, this.config.maxKvPairsPerMessage);
     if (entries.length > maxSend) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, entries.length, maxSend);
@@ -416,6 +435,8 @@ export class IpcRouter {
   private collectReceivableChannels(caller: { readonly role: SecurityRole; readonly serviceUri?: string }, channel?: ChannelId): ChannelId[] {
     const channels: ChannelId[] = [];
     for (let id = 0; id < this.edges.length; id++) {
+      // Check all edges of this receiver before select publishes any waiter.
+      assert.ok(!this.taskPort.ownsDeliveredRequest(id), "IPC receive before reply");
       if (channel !== undefined && channel !== id) continue;
       const edge = this.edges[id];
       if (!edge || edge.route.serviceRole !== caller.role) continue;

@@ -5,8 +5,16 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} -->
+<!-- traceability: {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} {ResourceLifecycle} {StateConsistency} {VDMA} -->
 vMMIO（Virtual Memory-Mapped I/O）は、ホストが仲介するリソースへのアクセスを統一的に扱う層である。対象には物理レジスタ（GPIO 等）、共有メモリ、システムコール用バッファがある。
+
+貸与を伴う写像では、資源の生成者が認めた対象範囲・操作・借り手を、登録側が信頼できる情報から確定する。物理アドレス許可表だけでは借り手を特定できない。vMMIO はアクセス時の実行主体と有効な貸与を照合し、失効後は派生した写像や TLB ヒットからも旧権限を行使させない。タスク ID やアドレスの再利用で旧貸与が復活してはならない。
+
+写像の設定・復元では予約範囲、空きエントリ、貸与の有効性を事前に照合する。IPC 取消しで旧写像を復元した範囲は次の割当てから除外する。競合時は既存の予約・写像・権限を維持し、復元失敗を返す。解除後は旧写像経由のアクセスを許さない。同じ仮想アドレスを再割当てした場合、ゲストが保存した数値による新規アクセスは現在の写像の主体・実サイズ・操作権限で判定する。旧写像に基づいて開始した操作は新しい写像に引き継がない。
+
+vDMA では両端の最終バイトまでの範囲と操作権限・所有権を確認してから転送を開始する。後続部分を拒否する場合も先頭部分の書込みを行わない。
+
+[Access.lean](experiments/lean4/Fireball/Access.lean) の `authenticated`、`non_amplification`、`revoked` は、一つの資源の生存期間と操作範囲を固定して、主体の一致、生成者から各貸与を経た許可、途中の失効による拒否を示す。発行記録の真正性、実行主体の取得、失効とキャッシュ無効化の同期は実装で確認する。貸与列の実行時保持は要求しない。PASSTHROUGH の実行経路は [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-33 で照合する。
 
 ホストとゲストの境界を越え、vMMIO アドレス空間（Bit 31 == 1、Stage 2 / 3）を経由するアクセスは、この層が仲介する。ゲスト専用 RAM（Stage 1: Bit 31 == 0）は vMMIO の管理対象外である。ゲスト専用 RAM には、境界検査だけで完結する高速バイパス経路を設ける。詳細は後述する。
 
@@ -382,9 +390,9 @@ sequenceDiagram
 
 1. **Alloc (`allocate-shared`)**: COOS / 物理メモリマネージャが4KB仮想予約スロットを1つ確保し、要求サイズ分だけSHM物理バック領域から割り当てる。vMMIOは物理基点・実サイズ・所有者をそのVPNへ登録する。
 2. **Revoke (`shm.release()`)**: 送信側がリソースを手放し、IPCルータが送信タスクの権限を無効化する。vMMIO から PTE をアンマップ（削除）し、TLB の該当エントリを即時フラッシュする。この時点で送信タスクからの旧アドレスアクセスは即座に `TRAP_UNREGISTERED_PAGE`（未登録ページフォルト）となり安全に遮断される。
-3. **Rendezvous**: IPCルータが `(sender_role, target_role)` エッジ専用の CSP チャネル上でハンドルを含むメッセージのバッファなし同期ハンドオフを試みる。受信タスクが既に待機していれば即座に、まだ到達していなければ送信タスクが協調スケジューラ上でブロックする。キューが存在しないため、キュー満杯による差し戻しは発生しない。
+3. **Rendezvous**: IPCルータが 宛先インスタンス専用の CSP チャネル上でハンドルを含むメッセージのバッファなし同期ハンドオフを試みる。受信タスクが既に待機していれば即座に、まだ到達していなければ送信タスクが協調スケジューラ上でブロックする。キューが存在しないため、キュー満杯による差し戻しは発生しない。
 4. **Grant (`claim(shm-id)`)**: 所有権変更時に Tier 1 の `PageMappingCallbacks.on_owner_changed` を受け、vMMIO は旧 PTE と TLB エントリを無効化する。ランデブー成立後、受信タスク側で `claim()` を呼び出すと `on_map_page` により受信タスクの仮想アドレス空間へ PTE がマッピングされ、有効な `shared-block` ハンドルが取得可能となる。
-5. **障害時回復 (`rollback_transfer`)**: 相手タスクが永久に到達しない場合、送信タスクはブロックし続ける。タスク異常終了やタイムアウト等によるフォールト発生時は、物理メモリ層の `rollback_transfer()` により送信元タスクの空間へ PTE を再マッピングし、リソースの回収・再利用を行う。
+5. **IPC 取消し**: [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 で生存送信者に返還する場合だけ、旧アドレスの予約・PTE・アクセス権を復元する。競合時は既存の写像を保ち、復元失敗を通知する。回収する場合は旧写像を無効のままにする。
 
 ### 4.7 原因付き vIRQ ディスパッチ
 <!-- traceability: {META_ConfigurableSystem} {GLOBAL_InterruptWakeup} -->

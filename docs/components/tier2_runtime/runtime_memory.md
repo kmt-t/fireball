@@ -7,8 +7,12 @@
 本コンポーネントは、Tier 1 Interface の抽象契約 [`system_memory.md`](docs/components/tier1_interface/system_memory.md)（`co_mem` インターフェース、パーティション貸与ポリシー、独立ヒープ不変条件）の物理実装である。契約と実装の記述に食い違いがあれば `system_memory.md` を正とする（`{META_ContractImplSplit}` 契約/実装分割パターン）。
 
 ## 1. コンセプト
-<!-- traceability: {System_Allocator} {Shm_Allocator} {ConsolidatedHeap} {Runtime_BumpAllocator} -->
+<!-- traceability: {System_Allocator} {Shm_Allocator} {ConsolidatedHeap} {Runtime_BumpAllocator} {MemoryIsolation} -->
 [`system_memory.md`](docs/components/tier1_interface/system_memory.md) が定義する5プール契約のうち、ホスト用ヒープ、タスクヒープ、共有メモリ用ヒープの3プールを直接実装する。システム用アロケータ（`system_allocator`）は、システムコンテナの動的確保・個別解放を担当する。タスク起動時には固定長パーティションを貸与する。SHM用アロケータ（`shm_allocator`）は、共有メモリ用の固定長プールから可変長バッファを切り出す。両アロケータは事前確保された固定長アリーナ上で個別解放・合体可能な方式により運用する。残る2プール（ランタイム用バンプアロケータ、JITキャッシュアロケータ）は、[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) および `jit_runtime` が実現する。本書が定義するのはソフトウェア上の割当・所有権契約であり、ARMv8-Mの物理メモリ配置と保護方式はTBDとする。
+
+タスク専用ヒープは [system_config.md](docs/components/tier1_core/system_config.md) §3.3.1 の配置表を VM スロットで直接参照する。返却は貸与時のスロットに対して行う。サイズが異なるため、共通幅による乗除算で基点や返却先を求めない。VM スロットと同じ番号を使う専用アリーナも、ヒープとは独立の区間として扱う。共有ブロックの位置は §4.1 の空き区間から決める。
+
+タスク領域や共有ブロックを再利用するときは、貸与先へのビュー返却やマッピング公開のうち最初の観測可能点までに、[`system_memory.md`](docs/components/tier1_interface/system_memory.md) の時間的隔離を成立させる。旧ハンドルの失効だけでは、新しい有効なビューからの残存データの読取りを防げない。分割・合体した領域にも同じ条件を適用する。初期化の方式は固定しない。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
@@ -49,14 +53,14 @@ flowchart TD
 <!-- traceability: {VmmioShmDelegation} {OwnerMismatchTrap} -->
 物理メモリマネージャは、クリーンアーキテクチャ（依存性逆転の原則: DIP）に従い、特定の上位仮想化ハードウェア（vMMIO 等）の内部シンボルや特定の仮想アドレス体系（`0xE000_0000`）に直接依存しない。Tier 1 Interface の [`system_memory.md`](docs/components/tier1_interface/system_memory.md) が定義する `PageMappingCallbacks` の供給元を生成時に受け取る。所有する物理バック領域を供給元へ渡し、仮想化層（vMMIO コントローラ等）の通知先を生成時に確定する。
 
-物理メモリマネージャは4KBの仮想予約スロットごとに、予約番号、物理バック領域の基点、所有者、実サイズを通知する。4KBはアドレス予約とアクセス判定の単位であり、4KB分の物理RAMを確保する意味ではない。所有者が変わる場合は `on_owner_changed` を発火し、仮想化層側は旧PTEをアンマップしてTLBエントリをフラッシュする。`claim` またはロールバックが `on_map_page` を発火した後に、仮想化層側が予約VPNを物理基点へ対応付ける。PTEは要求サイズを保持し、その範囲を超えるアクセスを拒否する。
+物理メモリマネージャは4KBの仮想予約スロットごとに、予約番号、物理バック領域の基点、所有者、実サイズを通知する。4KBはアドレス予約とアクセス判定の単位であり、4KB分の物理RAMを確保する意味ではない。所有者が変わる場合は `on_owner_changed` を発火し、仮想化層側は旧PTEをアンマップしてTLBエントリをフラッシュする。`claim` または取消しに伴う返還が `on_map_page` を発火した後に、仮想化層側が予約VPNを物理基点へ対応付ける。PTEは要求サイズを保持し、その範囲を超えるアクセスを拒否する。
 
 #### 4.1.3 ページ単位権限分離仕様（Page-Granular Permission Isolation）
 <!-- traceability: {META_FaultIsolation} -->
 物理RAMの割当方法はプラットフォーム依存でTBDとする。FC=14仮想アドレス予約は物理バック領域の割当から独立する。`FB_PAGE_SIZE`はFC=14の仮想予約スロット幅であり、物理割当の粒度・最小量ではない。共有メモリの物理使用量は`FB_CONF_SHM_SIZE`の予算内で、要求されたサイズだけを確保する。 {PageGranularPermissionIsolation} <!-- definition: {PageGranularPermissionIsolation} --> {PageGranularPermissionIsolation}
 
 1. **独立した仮想予約**: `allocate_shared(size)`はcurrent taskを所有者として認証し、1〜`FB_CONF_SHM_SIZE`バイトを受け付ける。ブロックごとに`FB_PAGE_SIZE`の仮想スロットを予約するが、この予約は物理メモリ使用量へ加算しない。同じタスクのブロックも異なる仮想スロットを使う。
-2. **物理バック領域の計上**: 物理プールから消費するのは要求された`size`バイトだけであり、全ブロックの合計を`FB_CONF_SHM_SIZE`以下に保つ。物理基点は`FB_PAGE_SIZE`境界に揃える必要はなく、空き領域へ再利用可能に配置する。
+2. **物理バック領域の計上**: 物理プールから消費するのは要求された`size`バイトだけであり、貸与中と回収待ちの合計を`FB_CONF_SHM_SIZE`以下に保つ。既存の空き区間から要求が収まる区間を選び、使用量の総和から割当て位置を決めない。物理基点は`FB_PAGE_SIZE`境界に揃える必要はなく、空き領域へ再利用可能に配置する。
 3. **境界検査と所有権移譲**: 各仮想スロットは1ブロックだけを指し、PTEは実サイズを保持する。`offset >= size`は境界trapとする。IPCのRevoke/Grantではそのブロックの仮想スロットを単位に旧マッピングを外し、所有者台帳が一致した場合だけ新所有者へ対応付ける。
 
 #### 4.1.4 共有メモリライフサイクルと権限遷移プロトコル（物理実装）
@@ -73,13 +77,13 @@ flowchart TD
 | 6 | 認可・受信 | 待機解除 | 受信完了 | 受信タスクへのハンドオフ確約 |
 | 7 | 所有権取得 | - | **所有** (`TaskB`) | `owner=TaskB` を記録し、`on_map_page` を発火。登録済み仮想化層がマップ (Grant) |
 | 8 | 読出 | - | 読出可能 | 正常アクセス（本コンポーネントの関与なし） |
-| 9 | 自動解放 | - | **解放** | 仮想予約を解放し、要求サイズ分の物理バック領域をプールへ返却してアンマップ通知を発火 |
+| 9 | 自動解放 | - | **解放** | 旧写像を無効化し、[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の再利用条件が成立した時点で仮想予約と物理領域を解放 |
 
-- **非所有タスク操作の完全遮断 (`{NonOwnerAccessBlock}`)**: {NonOwnerAccessBlock} <!-- definition: {NonOwnerAccessBlock} --> `SharedBlock` APIはハンドルの所有者・現行タスク・ページ所有者・所有権世代を照合し、非所有者または移譲後の古いハンドルを拒絶する。共有バック領域を直接返すAPIや、全ブロックの複製を暗黙に作るAPIは設けない。読み書きは操作ごとに所有権を検査する。ゲストのFC=14アクセスではマップ済みページの所有者不一致を`OWNER_MISMATCH`、未登録・Revoke済みページを`UNREGISTERED_PAGE`で拒絶する。具体的なvMMIO契約は `runtime_vmmio.md` を正本とする。
+- **非所有タスク操作の完全遮断 (`{NonOwnerAccessBlock}`)**: {NonOwnerAccessBlock} <!-- definition: {NonOwnerAccessBlock} --> `SharedBlock` APIは[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 に従い、所有ビューの有効性、現行タスクとページ所有者を照合する。再移譲で所有者と番号が元に戻っても失効したビューの操作や解放を拒む。共有バック領域を直接返すAPIや、全ブロックの複製を暗黙に作るAPIは設けない。読み書きは操作ごとに所有権を検査する。ゲストのFC=14アクセスではマップ済みページの所有者不一致を`OWNER_MISMATCH`、未登録・Revoke済みページを`UNREGISTERED_PAGE`で拒絶する。具体的なvMMIO契約は `runtime_vmmio.md` を正本とする。
 - **送信中ブロックの保護状態 {OwnershipRevokeBoundary}**: 送信開始（`release()`）から受信完了（`claim()`）まで、送信元タスクの旧アドレスアクセスを遮断する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
 
 この境界により、TOCTOU競合と不正アクセスを構造的に排除する。遮断の具体的な実装（PTEアンマップ・TLB即時フラッシュ）は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。 <!-- definition: {OwnershipRevokeBoundary} -->
-- **障害時回復**: Rendezvous中に通信が中断された場合、`rollback_transfer(original_sender_id, shm_id)` により送信元タスクへ所有権を復元し、リソースのダングリングを防止する。物理的なマッピング復元手順は `runtime_vmmio.md` を正本とする。
+- **IPC 取消し**: [system_memory.md](docs/components/tier1_interface/system_memory.md) の終了時の返還・回収に従う。取引開始時の割当てと現在の割当ての同一性を確認し、同じ番号で再確保された別領域には作用させない。旧写像の復元は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) に従う。
 
 ## 5. インターフェース定義
 
@@ -89,7 +93,7 @@ flowchart TD
 - 起動時初期化: `system_allocator`/`shm_allocator` それぞれに対応する固定長プールを初期化する（`system_config.md` の `FB_CONF_*` 静的構成に基づく）。
 - `host-alloc`/`host-free`: `system_allocator` 上で有界レイテンシの動的確保・個別解放を行う（ホスト用ヒープ）。
 - `acquire-task-heap`/`release-task-heap`/`acquire_slot`/`release_slot`: `system_allocator` 上で固定長パーティション・型付きスロットを貸与・返却する（タスクヒープ）。
-- `allocate-shared`/`claim`/`release`: `shm_allocator` 上で可変長 `shared_block` を切り出し、RAII 解放時にプールへ返却・再利用する（共有メモリ用ヒープ）。
+- `allocate-shared`/`claim`/`release`: `shm_allocator` 上で可変長 `shared_block` を切り出し、RAII による返却後、再利用可能になった領域を空きに戻す（共有メモリ用ヒープ）。
 - `acquire-runtime-arena`/`bump-alloc`/`reset-runtime-arena`/`release-runtime-arena`: `{Runtime_BumpAllocator}`（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) 正本）へ委譲する（ランタイム用バンプアロケータ）。
 - `acquire-jit-cache`: 対象プラットフォームのコードキャッシュ領域へ対応する固定長ハンドル（ARMv8-Mの物理割当とMPU方式はTBD）を返す。バンク分割・世代交代は `jit_runtime` が管轄する（JITキャッシュアロケータ）。
 
@@ -104,7 +108,7 @@ flowchart TD
   - `META_BumpAllocator`: 固定長パーティションおよび型付きプールスロットによる断片化なき高速貸与。
   - `{Runtime_BumpAllocator}`: 1ランタイム1ゲストのモデルにおいて、各ランタイムに固定長データパーティションを一括貸与する。コンテナストレージはこのアリーナから順次切り出す。ランタイム破棄時に個別モジュールの破棄を行わず、$O(1)$ でアリーナ全体を回収する。JIT コードキャッシュ（3-Bank）の物理分離・保護方式はARMv8-MでTBDとする。
   - `{System_Allocator}`: システム層のコンテナストレージ向けに、固定長システムヒープアリーナを dlmalloc で運用する。動的な登録・破棄に対応し、$O(\log n)$ の有界レイテンシで個別解放と自動合体を提供する。
-  - `{Shm_Allocator}`: 共有メモリ用の固定長アリーナを dlmalloc で運用する。RAII 解放時の自動合体により、長時間の通信下でも断片化を最小化する。
+  - `{Shm_Allocator}`: 共有メモリ用の固定長アリーナを dlmalloc で運用する。隣接する空き区間の自動合体により、長時間の通信下でも断片化を最小化する。
   - `WasmPageAlignment`: ゲスト線形メモリの境界検査はWASMページ意味論に従う。ARMv8-Mの物理配置とMPU境界との整合方法はTBDとする。
 
 ### 6.2 メモリ制約と方策
@@ -144,6 +148,9 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 - `TEST-MEM-06`, `TEST-MEM-07`, `TEST-MEM-10b`
 - `TEST-MEM-14..TEST-MEM-16`
 - `TEST-MEM-33..TEST-MEM-34`
+- `TEST-MEM-36..TEST-MEM-38`
+
+[runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) では [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の区間分割を、予約済み領域とその間の空き区間で表現する。先頭から要求を収容できる最初の空きを探し、仮想ページ番号は独立に選ぶ。`pin` と `finish` は旧領域に作用し得る処理の開始と終了を試験で表す。概念モデルでは参照を明示的に登録するため、製品経路での登録漏れや並行実行時の同期は別途検証する。
 
 検証手順と期待結果は[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)に記載する。同書では、本書で定義する実装上の注意点を検証する。
 

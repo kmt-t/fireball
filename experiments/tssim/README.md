@@ -63,3 +63,28 @@ experiments/tssim/
 ├── tests/                 # 単体・コンテナ/TLB/ROM索引・Core Spec 差分・シナリオ・アーキテクチャ制約テスト
 └── benchmarks/            # wasm32 命令数・バイト数比較ベンチマーク
 ```
+
+<a id="rom-probe"></a>
+## Cortex-M33 の ROM 見積もり
+
+リポジトリ直下で `node experiments/tssim/benchmarks/rom_budget.ts` を実行する。Arm 対応の Clang と `llvm-size` を PATH に置く。[RomBudget.lean](../lean4/Fireball/RomBudget.lean) の標本は Clang 23.1.0、Thumb、`-Oz` で採取した。コンパイラや実装を変更したら、関数別の出力と Lean の予約値を照合する。
+
+- [命令表](src/tier2_runtime/wasm/opcodes.ts)の符号拡張5命令を含む構成を使う。主 opcode、RPN、直接索引の副 opcode 表は各1本。属性、即値形式、数値スタック効果の各表を1回ずつ計上する。その他の固定表は残余に含める。
+- [Interpreter](src/tier2_runtime/interpreter.ts) と [RPN](src/tier2_runtime/wasm/rpn_annotations.ts) の経路を参考に C23 断片を生成し、個別の `.text` を測る。分岐復元・メモリサービスの本体、trap 復元、残りの Loader 検証、融合の認識と符号化、ABI 補助関数、配置パディングは別途計上する。単一の代表命令のサイズを他命令へ一律に掛けない。
+- [rpn_expr_loop_500](benchmarks/wasm_insn_bench.ts) の入力1本を常駐させる。融合案は u8 ローカル番号、末尾での累積命令幅、既存表の空き枠利用を仮定する。既存の汎用ハンドラは残す。性能式は同一の内外ディスパッチ単価を置いた場合の目標で、候補の意味保存や製品での達成は未検証。
+
+アロケータの標本は次の部分リンクの `text + data`。未解決の参照先はシステムの残余予算に含める。最終的な ROM 適合は[ロードイメージの会計](../../docs/architecture/resource_budget_estimation.md)に従って製品のリンカマップで判定する。
+
+```bash
+work=$(mktemp -d)
+clang --target=arm-none-eabi -mcpu=cortex-m33 -mthumb -std=c23 -Oz -ffunction-sections -fdata-sections \
+  -DMSPACES=1 -DONLY_MSPACES=1 -DHAVE_MMAP=0 -DHAVE_MORECORE=0 -DUSE_LOCKS=0 \
+  -c src/allocator/malloc.c -o "$work/malloc.o"
+ld.lld -r --gc-sections -u create_mspace_with_base -u mspace_malloc -u mspace_free "$work/malloc.o" -o "$work/used.o"
+llvm-size "$work/used.o"
+llvm-nm -u "$work/used.o"
+```
+
+### サービス障害の再現
+
+[サービス設計 §4.1](../../docs/components/tier1_interface/system_service.md) の検査には `tests/service_recovery.test.ts` を使う。`createSystem` のサービス定義で `createStep` は実行実体ごとに新しい関数と要求保持領域を作る。単独の `step` は一回の実体専用で、障害時に再利用しない。`policy.restartDelaysMs` は管理側が回収後に消費する待ち時間列で、省略時または空列では局所停止する。`resetAfterMs` を指定すると無障害稼働期間の経過後に列の先頭へ戻る。サービス定義の `bindFaultReporter` が、実体ごとに発行された通知関数を受け取る。監視元は観測時の関数を保持し、配送時にその関数へ理由を渡す。受理時だけ `true` が返る。`SystemHandle.services` には状態の参照だけを公開する。

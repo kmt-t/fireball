@@ -1,4 +1,14 @@
+import Fireball.Access
+import Fireball.LoanReuse
+import Fireball.LoanPool
+import Fireball.StaticConfig
+import Fireball.Commit
 import Fireball.Gluing
+import Fireball.MemoryIsolation
+import Fireball.PerformanceBudget
+import Fireball.PerformanceBudget.RpnLoop
+import Fireball.RamBudget
+import Fireball.RomBudget
 import Fireball.Wasm
 import Fireball.Tier1
 import Fireball.Tier2

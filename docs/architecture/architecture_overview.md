@@ -19,6 +19,8 @@
 
 `docs/specs/` は複数Tierから参照する外部規格・ABI・命令カタログを置く。`docs/qa/` は各コンポーネントのテスト仕様と横断検証資料を置く。これらは実行コンポーネントのTierには含めない。
 
+固定構成から配置・結線・容量を導出する責務と実行時の寿命管理の境界は [dependency_resolution.md](docs/architecture/dependency_resolution.md) §1.1 に従う。
+
 ## 2. コンポーネント依存図
 
 矢印は「依存元 → 依存先」を表す。Tier 3 は Tier 2 が定義する契約を利用し、Tier 2 は Tier 1 が定義する契約を利用する。上位Tierの契約を下位Tierの具象構造へ逆流させない。

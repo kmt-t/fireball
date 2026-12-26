@@ -12,7 +12,7 @@
 
 ### 1.2 背景
 <!-- traceability: {UnifiedAccessModel} -->
-`fireball_call` は、WASM の import からホストディスパッチへ直結する**ホストコール境界**である。ホストは `id` と6個の引数を直接受け取り、登録済みハンドラを同期実行する。ホストコールの転送に vMMIO の SYSCTL レジスタや VDMA レジスタは使用しない。ゲスト専用RAM（Stage 1, Bit 31 == 0）は `FastAddressCheck` により保護し、MMIO操作を要求するIDだけが対象アドレスの vMMIO ゲートを明示的に利用する。
+`fireball_call` は、WASM の import からホストディスパッチへ直結する**ホストコール境界**である。ホストは `id` と6個の引数を直接受け取り、登録済みハンドラを同期実行する。組込みホスト関数の名前・シグネチャと実装の対応は構成時に固定し、起動時にランタイム固有の文脈を結合する。ホストコールの転送に vMMIO の SYSCTL レジスタや VDMA レジスタは使用しない。ゲスト専用RAM（Stage 1, Bit 31 == 0）は `FastAddressCheck` により保護し、MMIO操作を要求するIDだけが対象アドレスの vMMIO ゲートを明示的に利用する。
 
 ```
 アクセスパスA: guest load/store(vMMIO_addr) → PTEマッピング解決 (未登録時 TRAP) → 直接物理アクセス
@@ -42,7 +42,7 @@ vMMIOアドレス空間（Stage 2/3）に対しては、どちらのパスも最
 | 機構名 | 課題と背景 | 解決方針・設計構造 | 関連キーワード |
 | :--- | :--- | :--- | :--- |
 | **Scatter/Gather 分割処理** | WASI `fd_write` は `ciovec` 配列による一括書き込みを要求するが、ホスト側でベクタ解析ループを抱えるとホスト実装が肥大化する | **`libfireball` 側ループ設計**: ゲスト側ライブラリがベクタを反復し、1 ベクタごとに `fireball_call` を発行する。ホスト側はステートレスな単一ブロックディスパッチに専念する | |
-| **同期WASI・非同期IPC ブリッジ** | ゲスト側の同期 WASI 呼び出しと Fireball の非同期 CSP IPC の実行モデル不一致 | **コルーチン Yield 連動**: ラッパー内の `wait_for_ipc_response` が内部で `co_yield()` を発行し、VSoC/COOS が I/O 完了までタスクを安全にサスペンドする | |
+| **同期IPC** | ゲストの同期呼び出し中に他タスクを実行する | Runtimeのゲストタスクが既存のホスト呼び出し境界でIPC操作を直接 `co_await` する（§4.3） |
 
 ### 4.2 ホストからゲストへの非同期通知メカニズム
 <!-- traceability: {Asynchronous_Notification} -->
@@ -78,8 +78,16 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
 1. **ゲスト実行**: ゲストが `fireball_call(id, a0, ...)` を呼び出す。
 2. **ホストコール検知**: 実行エンジンが `fireball_call` import を解決する。
 3. **引数受け渡し**: 引数 `id` および `a0`〜`a5` を固定 host-call シグネチャでホストへ渡す。
-4. **ホストディスパッチ**: ホスト側ハンドラが同期実行される。この間、ゲストタスクのPC（Program Counter）は import 呼び出し位置で停止する。
-5. **完了と復帰**: ホストコールの戻り値を WASM の結果値へ変換し、実行エンジンが次の命令からゲストを再開する。
+4. **ホストディスパッチ**　即時に完了する操作は直接処理する。待機し得る `IPC_SEND` と `IPC_RECV` は、SystemがCOOSに登録したRuntimeのゲストタスクから直接 `co_await` する。
+5. **完了と復帰**　出力処理を終え、確定したerrnoを一度だけ積む。保存済みの次命令から実行を続ける。
+
+<!-- traceability: {DirectHostCallBinding} {IPCRouter} {CSPCommunication} -->
+InterpreterとJITは通常関数のまま、引数を取り出した後のSP、次PC、対応する注釈カーソルと呼出しフレームを保存し、既存のRuntimeEngine境界に戻る。待機に必要なメッセージ参照と出力先はコルーチンフレームに保持する。通常のC++関数の途中に復帰する必要はない。
+
+`IPC_SEND` がBUSYなら貸与前に即時完了する。受理後は受信側が取得しただけでは完了しない。返信か取消しでCOOSが送信側を再開し、`await_resume` の結果を§5の規則で変換する。`IPC_RECV` は受信データと長さの出力後に成功を返す。待機中は結果スロットを積まず、再開時にimportを再発行しない。`SYS_YIELD` は呼び出し結果が確定してから制御を譲る。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc` はTier 1の `IpcChannel.step` からBUSY、受信時の待機継続、返信・取消し時のスタックと出力、確定後の不変性を導く。TS参照実装では実行コンテキストの単一の継続がコルーチンフレームに対応する。
+
 
 ## 5. インターフェース定義
 
@@ -163,7 +171,7 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->
-vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と VDMA レジスタは対象に含めない。アクセス可否は、対象物理アドレスが `FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）の許可範囲に属するかで判定される。この許可判定はタスク単位ではなく物理アドレス単位のグローバルなゲートであり、PTEに埋め込まれた権限フィールドが唯一の検証点となる（`runtime_vmmio.md` を正本とする）。SHM領域（FC=14）等、タスク間で所有権が移動するリソースの排他制御はRBACとIPCルータの所有権移譲によって別途行われ、vMMIOの物理アクセス許可判定とは独立している。
+vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と VDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は物理アドレスの許可範囲を定める。ホストは実行文脈から利用主体を確定し、ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）を適用する。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -187,18 +195,20 @@ vIRQとvDMAは汎用 `fireball_call` のID空間には含めない。ゲスト�
 vIRQのイベント本体は専用host callの呼出し中には配送せず、ISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で処理する。`REG_IRQ_FLAGS` の読み書き、vIRQ固定スロットへのゲストからの直接store、およびWASIのpoll APIへの接続は採用しない。
 
 #### 5.3.5 IPC (`0x40`-`0x4F`)
-<!-- traceability: {CSPCommunication} {IPC_HandleBased} -->
+<!-- traceability: {CSPCommunication} {IPC_HandleBased} {IPCRouter} {StateConsistency} -->
 CSPチャネルおよびハンドルベースのプロセス間通信。
-URIによる名前解決後の接続確立（`lookup`）によって取得した `handle_id` を用いて、以降は直接メッセージパッシングを行う。メッセージの送受信は、ホーアのCSPモデルに基づくゼロコピー所有権移譲を伴う同期通信として処理される。
+URIによる名前解決後の接続確立（`lookup`）によって取得した `handle_id` を用いて、以降は直接メッセージパッシングを行う。ホスト側の同期 IPC は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の同一メッセージ往復契約に従う。ゲストの入出力バッファは値の受渡しに使い、メッセージ本体の貸与をゲストに要求しない。
 
-`IPC_SEND`のゲストバッファは、長さメタデータ1ペアと4バイト単位のデータペアへ変換される。データペアに使えるのは `FB_CONF_ROUTER_MAX_KV_PAIRS - 1` 個であり、ゲストペイロード上限は `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトである。上限を超える送信はメッセージ構築前に `EMSGSIZE`（35）で拒否する。`IPC_RECV`は待受け前にデータ出力範囲と受信長出力範囲を検証し、範囲外なら `EFAULT` を返す。二つの出力範囲が重なる場合は `EINVAL`、データ出力容量が `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイト未満の場合は `EMSGSIZE` を返す。これらの失敗では送信メッセージを消費しない。受信は呼び出し元タスクのロールで許可された入力チャネルを選択するため、`handle_id` はABI対称性の引数であり、受信先の選択には使わない。
+`IPC_SEND` では長さとデータの全キーにホストが機能的な `uint32_t` の型スコープを付ける。値のビット列からリソースを解釈しない。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.no_resource_loans` により、長さと最大 7 語の入力から生成した要求に埋込み貸与はない。この入力に由来する写像復元は不要である。受信側障害による取引の取消しは引き続き起こり得る。
+
+`IPC_SEND`のゲストバッファは、長さメタデータ1ペアと4バイト単位のデータペアへ変換される。データペアに使えるのは `FB_CONF_ROUTER_MAX_KV_PAIRS - 1` 個であり、ゲストペイロード上限は `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトである。上限を超える送信はメッセージ構築前に `EMSGSIZE`（35）で拒否する。`IPC_RECV`は待受け前にデータ出力範囲と受信長出力範囲を検証し、範囲外なら `EFAULT` を返す。二つの出力範囲が重なる場合は `EINVAL`、データ出力容量が `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイト未満の場合は `EMSGSIZE` を返す。これらの失敗では送信メッセージを消費しない。受信は呼び出し元の TCB に結合されたサービス実体のチャネル一つを使うため、`handle_id` はABI対称性の引数であり、受信先の選択には使わない。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `0x40` | `IPC_SEND` | `handle_id`, `msg_offset`, `msg_len`, `response_code_ptr` | `0` / errno | `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトまでのメッセージ要求を送り、応答までコルーチンをサスペンドする。上限超過は `EMSGSIZE`。応答コードは指定ポインタへ `u32` で書き戻す。応答メッセージは同一オブジェクトを返す。 |
-| `0x41` | `IPC_RECV` | `handle_id`（未使用）, `buf_offset`, `buf_len`, `recv_len_out_ptr` | errno | 出力範囲を先に検証して、呼び出し元の許可済み入力チャネルから受信する。成功時は受信データを`buf_offset`へ、受信バイト数をlittle-endian `u32`で`recv_len_out_ptr`へ書く。受信後は`IPC_REPLY`まで送信側がブロックされる。範囲外なら`EFAULT`、出力領域の重なりなら`EINVAL`を返し、メッセージを消費しない。 |
+| `0x40` | `IPC_SEND` | `handle_id`, `msg_offset`, `msg_len`, `response_code_ptr` | `0` / errno | `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトまでのメッセージ要求を送る。宛先の使用中は待機せず `BUSY` (10) を返す。受理後は返信または取消しの結果が確定するまでコルーチンをサスペンドする。上限超過は `EMSGSIZE`。正常返信時だけ応答コードを指定ポインタへ `u32` で書き戻す。取消しは `CANCELED` (11)、復元失敗は `NOTRECOVERABLE` (56) を返す。応答メッセージは同一オブジェクトを返す。 |
+| `0x41` | `IPC_RECV` | `handle_id`（未使用）, `buf_offset`, `buf_len`, `recv_len_out_ptr` | errno | 未返信の要求を所有中の再受信はゲストをトラップし、受信者終了時に元の取引を取り消す。通常は出力範囲を先に検証して、担当実体の入力チャネルから受信する。実体の結合が無効なら待機前に `PERM` を返す。成功時は受信データを`buf_offset`へ、受信バイト数をlittle-endian `u32`で`recv_len_out_ptr`へ書く。受信後は返信または取消しの結果が確定するまで送信側がブロックされる。範囲外なら`EFAULT`、出力領域の重なりなら`EINVAL`を返し、メッセージを消費しない。 |
 | `0x42` | `IPC_LOOKUP` | `uri_offset`, `uri_len`, `handle_out_ptr` | errno | 名前解決を行い、取得した1始まりの通信ハンドルをlittle-endian `u32`で`handle_out_ptr`へ書く。URIおよび出力範囲の検証に失敗した場合、ハンドル表を変更しない。 |
-| `0x43` | `IPC_REPLY` | `handle_id`, `response_code` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。IPCルータAPIでは受信後のKV追加も応答データになる。 |
+| `0x43` | `IPC_REPLY` | `handle_id`, `response_code` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。返信の事前検査で拒否した場合は直前の受信記録を保ち、同じ要求への再返信を許す。IPCルータAPIでは受信後のKV追加も応答データになる。 |
 
 #### 5.3.6 WASI (`0x80`-`0xBF`)
 <!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} -->

@@ -249,6 +249,9 @@ stateDiagram-v2
 
     Executing --> Executing: handler or resident trace advances next PC
     Executing --> RuntimeBoundary: taken LOOP backedge count reaches threshold
+    Executing --> RuntimeBoundary: blocking IPC import
+    RuntimeBoundary --> IpcWait: await suspends
+    IpcWait --> RuntimeBoundary: COOS resumes the completed operation
     Executing --> RuntimeBoundary: guest call completes
     Executing --> Debugging: breakpoint_debugger / configured debug boundary
     Executing --> Error: trap / invalid opcode
@@ -273,7 +276,8 @@ stateDiagram-v2
 | **Loading** | WASM モジュール読み込み・リンク中 | パーサ実行、セクション検証 |
 | **Ready** | 実行準備完了 | `RuntimeEngine.run()`でC++ディスパッチへ入る |
 | **Executing** | C++ Interpreter handlerと常駐JIT traceの実行 | 次PCで実行拡張またはInterpreter handlerをC++内から呼ぶ。取得したLOOP後方辺だけを数え、handlerごとにはRuntimeEngineへ戻らない |
-| **RuntimeBoundary** | yieldまたはゲスト呼出完了時のRuntimeEngine境界 | statusと共有実行状態をSystemへ返す |
+| **RuntimeBoundary** | IPC import、yieldまたはゲスト呼出完了時のRuntimeEngine境界 | statusと共有実行状態をSystemへ返す |
+| **IpcWait** | IPC操作の完了を待つゲストタスク | 同期ホスト呼び出し（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）の継続を保持する |
 | **CoosYield** | SystemがRuntimeEngineのYield要求を受けた状態 | COOSへ制御を返し、割り込みイベントや再スケジュール要求を処理可能にする |
 | **Debugging** | デバッガによる停止中 | メモリ検査、変数書き換え。JITキャッシュは管理しない |
 | **Error** | エラー発生（復帰可能） | トラップハンドラ実行、状態リセット |
@@ -288,6 +292,9 @@ stateDiagram-v2
 | Executing → Executing | handlerまたはtrace終了 | LOOPしきい値未到達、trap・完了なし | C++内で次PCの本体実行を拡張へ委譲する | Executing |
 | Executing → RuntimeBoundary | [count >= interpreter.yield_threshold] | 取得LOOP後方辺がInterpreter設定のしきい値に達した | C++ dispatcherがyield statusを返す | RuntimeBoundary |
 | Executing → RuntimeBoundary | call_complete() | ゲスト関数が正常終了した | RuntimeEngineが完了状態と結果をSystemへ返す | RuntimeBoundary |
+| Executing → RuntimeBoundary | IPC import | 待機し得る呼び出し | 次命令の実行状態を保存する | RuntimeBoundary |
+| RuntimeBoundary → IpcWait | await_suspend | 操作が未完了 | COOSに制御を渡す | IpcWait |
+| IpcWait → RuntimeBoundary | await_resume | 操作が完了し再選択された | 結果を確定し通常の復帰経路へ戻す | RuntimeBoundary |
 | RuntimeBoundary → CoosYield | [yield_requested] | RuntimeEngineがyield statusを受け取る | SystemがCOOSへ制御を返す | CoosYield |
 | RuntimeBoundary → Executing | [continue] | 継続可能な状態 | 保存した状態から同じ実行経路を再開する | Executing |
 | RuntimeBoundary → Ready | [call_complete] | ゲスト関数の呼出しが完了した | 呼出結果を呼出元へ返し、実行状態をReadyへ戻す | Ready |
@@ -500,7 +507,9 @@ sequenceDiagram
 | 補足 | C++ InterpreterとHybrid JITはInterpreter構成のLOOP後方分岐しきい値でCOOS協調境界へ戻る。ARMv8-Mの物理ABIとJIT実装はTBDである。 |
 
 #### `dispatch-interrupt-event`
-<!-- traceability: {META_RecoveryStrategy} -->
+<!-- traceability: {META_RecoveryStrategy} {GLOBAL_InterruptWakeup} -->
+割込み原因源から分類・デバイスノードと配送候補の VM が構成で一意に決まる部分は固定表を参照する。実行中の VM、待機登録、ロード済みモジュールの関数と登録の有効性は配送時に照合する。
+
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | COOS協調境界で取り出した`interrupt-event`を受け、vIRQの静的階層をゲスト関数へ配送する。 |
@@ -510,7 +519,7 @@ sequenceDiagram
 | 事前条件 | `event`の`vector_id`が静的原因源表に登録され、COOS協調境界にあること。 |
 | 事後条件 | `HANDLED`なら配送を終了し、`PASS_THROUGH`だけが子ノードへ進み、`REJECT`は診断記録後に終了する。 |
 | 不変条件 | ISRからゲスト関数を直接呼び出さず、REJECTを原因とする再帰的なFAULT配送を行わない。 |
-| エラー時の挙動 | 未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。 |
+| エラー時の挙動 | 未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
 | 補足 | `fireball:host/virq` の `register` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
 
 #### `register-virq-dispatcher`

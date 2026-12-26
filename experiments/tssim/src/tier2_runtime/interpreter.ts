@@ -600,6 +600,7 @@ export class WasmInterpreter {
     if (args.length !== type.params.length || (rawBits && rawBits.length !== args.length)) {
       return this.trap(ctx, TRAP_UNSUPPORTED, `Arg count mismatch: got ${args.length}, expected ${type.params.length}`);
     }
+    ctx.resumeIpc = undefined;
     ctx.operand_stack_pointer = ctx.operand_stack_base;
     ctx.current_operand_stack_base = ctx.operand_stack_base;
     ctx.local_stack_pointer = ctx.local_stack_base;
@@ -617,7 +618,7 @@ export class WasmInterpreter {
       for (let i = 0; i < type.params.length; i += 1) {
         ctx.pushTypedValue(type.params[i]!, args[i]!);
       }
-      const outcome = this.invokeFunction(ctx, funcIndex);
+      const outcome = this.invokeFunction(ctx, funcIndex, true);
       if (outcome) return outcome;
       return this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base);
     }
@@ -632,11 +633,13 @@ export class WasmInterpreter {
 
   run(ctx: ExecutionContext, maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
+    const resumed = ctx.resumeIpc?.();
+    if (resumed) return resumed;
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
     for (let i = 0; i < maxSteps && !ctx.isHalted; i += 1) {
       const outcome = this.runOneStep(ctx);
       if (outcome !== null) {
-        if (!continueOnYield || outcome.kind !== "yield") return outcome;
+        if (ctx.resumeIpc || !continueOnYield || outcome.kind !== "yield") return outcome;
         ctx.runtime_flags &= ~FLAG_YIELD;
       }
     }
@@ -652,7 +655,7 @@ export class WasmInterpreter {
 
   stepOne(ctx: ExecutionContext): ExecOutcome | null {
     if (ctx.isHalted) return this.haltedOutcome(ctx);
-    return this.runOneStep(ctx);
+    return ctx.resumeIpc?.() ?? this.runOneStep(ctx);
   }
 
   syncInterrupts(
@@ -852,25 +855,33 @@ export class WasmInterpreter {
     );
     for (let i = 0; i < bound.globals.length; i += 1) child.globals[i] = bound.globals[i]!;
     const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn);
-    const outcome = runner.prepareCall(child, bound.funcIndex, args) ?? runner.run(child, 1_000_000, true);
-    for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
-    if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
-    if (outcome.kind === "exit") {
-      ctx.runtime_flags |= FLAG_EXIT;
-      ctx.exit_code = outcome.code;
-      this.closeFrames(ctx, outcome.code);
-      return { kind: "exit", code: outcome.code };
-    }
-    if (outcome.kind === "returned") {
-      const count = Math.min(type.results.length, outcome.values.length);
-      for (let r = 0; r < count; r += 1) {
-        ctx.pushTypedValue(type.results[r]!, outcome.values[r]!);
+    const finish = (outcome: ExecOutcome): ExecOutcome | null => {
+      if (outcome.kind === "yield" && child.resumeIpc) {
+        ctx.resumeIpc = () => finish(runner.run(child, 1_000_000, true));
+        ctx.runtime_flags |= FLAG_YIELD;
+        return { kind: "yield", pc: ctx.ip };
       }
-    }
-    return null;
+      ctx.resumeIpc = undefined;
+      for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
+      if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
+      if (outcome.kind === "exit") {
+        ctx.runtime_flags |= FLAG_EXIT;
+        ctx.exit_code = outcome.code;
+        this.closeFrames(ctx, outcome.code);
+        return { kind: "exit", code: outcome.code };
+      }
+      if (outcome.kind === "returned") {
+        const count = Math.min(type.results.length, outcome.values.length);
+        for (let r = 0; r < count; r += 1) {
+          ctx.pushTypedValue(type.results[r]!, outcome.values[r]!);
+        }
+      }
+      return null;
+    };
+    return finish(runner.prepareCall(child, bound.funcIndex, args) ?? runner.run(child, 1_000_000, true));
   }
 
-  invokeFunction(ctx: ExecutionContext, funcIndex: number): ExecOutcome | null {
+  invokeFunction(ctx: ExecutionContext, funcIndex: number, root = false): ExecOutcome | null {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
     if (funcIndex < ctx.mod.importedFuncCount) {
@@ -901,10 +912,24 @@ export class WasmInterpreter {
         if (res.ok && res.value.kind !== "trap") reason = res.value.kind === "exit" ? res.value.code : 0;
       } catch (error) {
         res = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
-      } finally {
+      }
+      if (!res.ok || res.value.kind !== "ipc_wait") {
         this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: reason });
       }
       if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error, unresolved ? 0x0305 : undefined, funcIndex);
+      if (res.value.kind === "ipc_wait") {
+        const { resume } = res.value;
+        ctx.resumeIpc = () => {
+          const errno = resume();
+          if (errno === undefined) return { kind: "yield", pc: ctx.ip };
+          ctx.resumeIpc = undefined;
+          this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
+          if (type.results.length) ctx.pushI32(errno);
+          return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base) : null;
+        };
+        ctx.runtime_flags |= FLAG_YIELD;
+        return { kind: "yield", pc: ctx.ip };
+      }
       if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message);
       if (res.value.kind === "exit") {
         ctx.runtime_flags |= FLAG_EXIT;

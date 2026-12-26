@@ -11,7 +11,7 @@
 <!-- traceability: {MemoryIsolation} {System_Allocator} {Shm_Allocator} {PageGranularPermissionIsolation} -->
 
 ### ページ単位権限分離の物理実装
-<!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} -->
+<!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} {ResourceLifecycle} {StateConsistency} {GLOBAL_Policy_Memory} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -20,9 +20,12 @@
 | TEST-MEM-14 | 4KB仮想予約スロットの所有権分離 | タスク1とタスク2が`allocate-shared`実行 | 割り当てられた`page_idx`を比較 | 各ブロックは異なる4KB仮想予約スロット（異なる`page_idx`）を占有し、物理SHMバイト予算は要求サイズ分だけ増える | 「4KB仮想予約と可変長物理バック領域」 |
 | TEST-MEM-15 | vMMIO FC=14マッピングとTLBフラッシュ連動 | 共有メモリ操作 | `allocate_shared`/`release`/`claim`/`drop`実行 | vMMIO FC=14 PTEのマップ／アンマップと連動して対応VPNのTLBスロットが即座にフラッシュされる | 「共有メモリマッピングと仮想化リスナーへのコールバック委譲」 |
 | TEST-MEM-16 | 他タスク所有SHMページへのvMMIOアクセス遮断 | タスク1がSHM確保しPTEがマップ済み | タスク2のコンテキストで同じページへvMMIOアクセス | `OWNER_MISMATCH`により拒絶される。Revoke後にPTEがない場合は`UNREGISTERED_PAGE`となる | runtime_vmmio.md |
-| TEST-MEM-34 | RESOURCE Revoke後の古いハンドル無効化 | タスク1がSHMを確保し書き込み後、RESOURCE用にRevoke | 送信側の既存ハンドルで読み書きを試し、受信側へGrant/Claimする。同じ送信元へ再移譲する | 古いハンドル操作は再移譲後もアサーションで拒否される。正規の所有者は移譲前の内容を読める | runtime_memory.md |
+| TEST-MEM-34 | 同一主体・同一番号での再貸与 | 旧所有ビューまたは旧 IPC 要求を保持 | 世代なしで A→B→A と移譲する。TS では受信後に同じスロットを世代が一周するまで再確保し、旧要求へ返信し送信者を終了する | 旧ビューでの参照・再移譲を拒み、旧ビューの破棄が現貸与に影響しない。現所有者が利用できる新領域を旧要求から移譲・回収できない | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) と [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) |
 | TEST-MEM-10b | 送信中共有ブロックのPTE/TLB遮断とclaim再マッピング | 送信タスクが`release()`を実行 | 送信中にアクセスし、受信タスクが`claim()` | 送信中は旧PTE/TLBが無効化され、`claim()`後は受信側へ再マッピングされる | `runtime_memory_concept.py` `test_mem_10b_shared_block_vmmio_pte_flight_and_claim` |
-| TEST-MEM-33 | 転送失敗時の所有権・PTEロールバック | `release()`済みで転送失敗 | `rollback_transfer(original_sender_id, shm_id)`を実行 | 所有権とPTEが送信元へ復元される | `runtime_memory_concept.py` `test_mem_33_rollback_transfer_restores_mapping` |
+| TEST-MEM-33 | 受信者終了時の写像復元 | 送信者の旧写像を無効化済み | 配送先確定後、受信前後の各時点で COOS から受信者を終了する。旧アドレスを別用途に使った場合も試す | 送信者の再実行前に所有権が戻る。旧アドレスで元の値を読める。競合時は別用途の値を保持し復元失敗を通知する | [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) |
+| TEST-MEM-36 | 残存参照と再貸与 | FORMAL-MEM-04〜06 の 192 B の例 | A の返却後に参照取得と再貸与を試す。完了通知を重複させ、最後の参照が外れた後で C を確保し B を解放する | A の写像は返却時に消える。重複通知で回収は進まない。C は A の跡地と番号を使い、B の解放後もアクセスできる | `test_mem_36_delayed_reuse` |
+| TEST-MEM-37 | 断片化・分割・合体 | 192 B に 64 B の領域を三つ確保 | 両端を返却して 96 B を要求する。先頭に 32 B を確保し中央を返却して 160 B を要求する | 最初の要求は既存領域・写像・容量を保ったまま拒否する。次の 160 B は先頭から 32 B の位置に確保できる | `test_mem_37_fragmentation_and_merge` |
+| TEST-MEM-38 | IPC 移譲後の回収待ち | 参照を保持して移譲し、受信者が返却する | 残りの仮想スロットを使い切り、参照の終了前後で 1 B を要求する | 物理容量が残っても回収待ちの番号は使えない。最後の参照が外れると同じ番号を利用できる | `test_mem_38_slot_pinned_across_transfer` |
 
 ### ARMv8-M物理メモリ保護（TBD）
 
@@ -34,8 +37,8 @@
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | {PageGranularPermissionIsolation} | 4KB仮想予約と物理SHM予算の分離 | タスクAとタスクBが共有メモリブロックを要求 | `page_idx`、物理基点、実サイズ、`shm_allocated_bytes`を検証 | 異なるブロックは異なる4KB仮想予約スロットを使い、物理バック領域は要求サイズだけを消費する。4KBの仮想予約自体は4KB物理RAMの消費として計上しない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {PageGranularPermissionIsolation} |
-| {NonOwnerAccessBlock} | ハンドル所有者と現在タスクの一致、および移譲後の失効 | タスクAが共有ブロックを所有し、タスクBも登録済み | タスクBからAのハンドルAPIを試し、さらにAがRESOURCE用にRevokeした古いハンドルをGrant後にも試す | 非所有タスクと古い世代のハンドルによる読み書きを拒否する。受信側の内容は不正な操作で変更されない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
-| {OwnershipRevokeBoundary} | 送信中状態のアンマップとロールバック保護 | 送信タスクが `release()` を実行 | 送信中ブロックに対する送受信双方からのアクセスを試行 | vMMIO から PTE がアンマップされ、TLB が即時破棄されるため、双方とも`UNREGISTERED_PAGE`で遮断される。転送失敗時は`rollback_transfer()`により送信元空間へ再マッピングされる。 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
+| {NonOwnerAccessBlock} | ハンドル所有者と現在タスクの一致、および移譲後の失効 | タスクAが共有ブロックを所有し、タスクBも登録済み | タスクBからAのハンドルAPIを試し、さらにAがRESOURCE用にRevokeした古いハンドルをGrant後にも試す | 非所有タスクと失効した所有ビューによる読み書きを拒否する。受信側の内容は不正な操作で変更されない | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
+| {OwnershipRevokeBoundary} | 送信中のアクセス遮断 | 送信タスクが `release()` を実行 | 送信中ブロックに対する送受信双方からのアクセスを試行 | vMMIO から PTE がアンマップされ、TLB が即時破棄されるため、双方とも`UNREGISTERED_PAGE`で遮断される。終了時の写像は TEST-MEM-33 で検査する。 | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) {OwnershipTransfer} |
 
 ## 3. テスト検証実績と網羅状況
 

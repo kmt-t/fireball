@@ -5,7 +5,7 @@ pyModelChecking による IPC CSP チャネル所有権移譲、事前検証（P
 """
 
 from pyModelChecking import Kripke
-from pyModelChecking.CTL import AG, EX, And, AtomicProposition, Not
+from pyModelChecking.CTL import AG, EX, And, AtomicProposition, Not, Or
 
 BACKS = ["components/tier1_interface/ipc_router.md"]
 
@@ -35,6 +35,7 @@ def build_model(*, guards: bool = True) -> Kripke:
         "s_receiver_holds",
         "s_awaiting_reply",
         "s_reply_in_flight",
+        "s_returned",
         "s_sender_unblocked_early",
         "s_both_owns",
         "s_orphaned",
@@ -50,7 +51,7 @@ def build_model(*, guards: bool = True) -> Kripke:
         # 事前検証パス ➔ Revoke して in_flight へ
         ("s_preflight_check", "s_in_flight"),
         # channel_send 分岐1: 受信者が既に待機していれば即座にランデブー成立
-        ("s_in_flight", "s_select"),
+        ("s_sender_holds", "s_select"),
         ("s_mailbox", "s_receiver_holds"),
         ("s_mailbox", "s_other_channel"),
         ("s_other_channel", "s_mailbox"),
@@ -65,7 +66,8 @@ def build_model(*, guards: bool = True) -> Kripke:
         ("s_awaiting_reply", "s_awaiting_reply"),
         # 応答ランデブー後にだけ送信元へ所有権を戻す
         ("s_awaiting_reply", "s_reply_in_flight"),
-        ("s_reply_in_flight", "s_sender_holds"),
+        ("s_reply_in_flight", "s_returned"),
+        ("s_returned", "s_sender_holds"),
         # 違反状態の自己ループ
         ("s_both_owns", "s_both_owns"),
         ("s_orphaned", "s_orphaned"),
@@ -73,19 +75,39 @@ def build_model(*, guards: bool = True) -> Kripke:
         ("s_sender_unblocked_early", "s_sender_unblocked_early"),
     ]
     # 同じ数値 ID の再登録を含め、終了・取消しは正常返信と区別する。
-    S.extend(["s_mailbox", "s_other_channel", "s_receiver_exit", "s_restored",
-              "s_sender_exit", "s_reused_id", "s_released"])
-    for waiting in ("s_mailbox", "s_receiver_holds", "s_awaiting_reply"):
+    S.extend(
+        [
+            "s_mailbox",
+            "s_other_channel",
+            "s_receiver_exit",
+            "s_restored",
+            "s_sender_exit",
+            "s_reclaimed",
+            "s_reused_id",
+            "s_released",
+        ]
+    )
+    S.extend(["s_restore_failed", "s_cancel_notice", "s_failure_notice"])
+    for waiting in ("s_awaiting_peer", "s_mailbox", "s_receiver_holds", "s_awaiting_reply"):
         R.extend([(waiting, "s_receiver_exit"), (waiting, "s_sender_exit")])
-    R.extend([
-        ("s_awaiting_peer", "s_sender_exit"),
-        ("s_receiver_exit", "s_restored"),
-        ("s_restored", "s_sender_holds"),
-        ("s_sender_exit", "s_reused_id"),
-        ("s_reused_id", "s_released"),
-        ("s_released", "s_released"),
-    ])
+    R.extend(
+        [
+            ("s_receiver_exit", "s_restored"),
+            ("s_receiver_exit", "s_restore_failed"),
+            ("s_restored", "s_cancel_notice"),
+            ("s_restore_failed", "s_failure_notice"),
+            ("s_cancel_notice", "s_sender_holds"),
+            ("s_failure_notice", "s_sender_holds"),
+            ("s_sender_exit", "s_reclaimed"),
+            ("s_reclaimed", "s_reused_id"),
+            ("s_reused_id", "s_released"),
+            ("s_released", "s_released"),
+        ]
+    )
     if not guards:
+        # A value-equal reply on a different allocation still violates identity.
+        S.append("s_substitute")
+        R.extend([("s_reply_in_flight", "s_substitute"), ("s_substitute", "s_sender_holds")])
         # ガード無効時（変異検査）:
         # 1. 送信時に Revoke によるアトミック剥奪を行わず直接 Grant すると二重所有
         R = [*R, ("s_sender_holds", "s_both_owns")]
@@ -96,18 +118,27 @@ def build_model(*, guards: bool = True) -> Kripke:
         # 4. 応答待ちを省略すると、応答コード pending のまま送信元へ戻る
         R = [*R, ("s_receiver_holds", "s_sender_unblocked_early")]
 
-        R.extend([
-            ("s_other_channel", "s_receiver_holds"),
-            ("s_receiver_exit", "s_released"),
-            ("s_reused_id", "s_sender_holds"),
-        ])
+        R.extend(
+            [
+                ("s_other_channel", "s_receiver_holds"),
+                ("s_receiver_exit", "s_released"),
+                ("s_restored", "s_failure_notice"),
+                ("s_restore_failed", "s_cancel_notice"),
+                ("s_sender_exit", "s_reused_id"),
+                ("s_reused_id", "s_sender_holds"),
+            ]
+        )
 
     L = {
         "s_mailbox": {"in_flight", "queued"},
         "s_other_channel": {"in_flight", "wrong_channel"},
         "s_receiver_exit": {"receiver_exit"},
-        "s_restored": {"sender_owns", "cancelled"},
+        "s_restored": {"sender_owns", "restored"},
+        "s_restore_failed": {"sender_owns", "restore_failed"},
+        "s_cancel_notice": {"sender_owns", "cancelled"},
+        "s_failure_notice": {"sender_owns", "failure_notice"},
         "s_sender_exit": {"sender_exit"},
+        "s_reclaimed": {"released"},
         "s_reused_id": {"reused_id"},
         "s_released": {"released"},
         "s_sender_holds": {"sender_owns"},
@@ -123,20 +154,41 @@ def build_model(*, guards: bool = True) -> Kripke:
         "s_orphaned": {"in_flight", "leaked"},  # 違反状態
         "s_preflight_leak": {"in_flight", "leaked", "preflight_leaked"},  # 違反状態
     }
-    # 2 本の待機登録をビット集合で表す。片方の成立と待機中の終了を分ける。
-    # 終了時はまだ配送先が確定していないため、送信側は次の受信者を待てる。
+    # Choose request object 0 as the representative live allocation.
+    for labels in L.values():
+        if labels.intersection({"in_flight", "receiver_owns"}):
+            labels.add("allocation_0")
+    # Two allocation identities, identical response values. Both deliveries
+    # are exclusively sender-owned, so ownership alone cannot distinguish them.
+    for state, allocation in (("s_returned", 0), ("s_substitute", 1)):
+        if state in S:
+            L[state] = {"sender_owns", "completed", f"allocation_{allocation}"}
+    # One destination, one receiver registration. The winner identifies a sender, not a slot.
+    # 終了時は未送信のため取引は生じない。
     S.append("s_select")
-    L["s_select"] = {"in_flight", "select_wait"}
+    L["s_select"] = {"select_wait", "registered"}
     for winner in (1, 2, 0):
         after = f"s_select_{winner}"
         S.append(after)
-        remaining = 0b11 & ~(0b11 if guards else winner)
-        L[after] = {"in_flight", "registered" if remaining else "detached", f"winner_{winner}"}
+        remaining = 0 if guards else 1
+        L[after] = {"registered" if remaining else "detached", f"winner_{winner}"}
         if winner:
-            L[after].add("ready")
+            L[after].update({"ready", "in_flight", "allocation_0"})
         else:
             L[after].add("terminated")
-        R.extend([("s_select", after), (after, "s_mailbox" if winner else "s_awaiting_peer")])
+        R.extend([("s_select", after), (after, "s_mailbox" if winner else "s_sender_holds")])
+    # A second authorized sender attempts admission before and after delivery.
+    # Its rejection leaves the original transaction in the same phase.
+    for phase in ("s_awaiting_peer", "s_awaiting_reply"):
+        attempt, outcome = phase + "_attempt", phase + "_outcome"
+        S.extend([attempt, outcome])
+        L[attempt] = L[phase] | {"contender"}
+        L[outcome] = L[phase] | {"busy", "second_sender_owns"}
+        R.extend([(phase, attempt), (attempt, outcome), (outcome, phase)])
+        if not guards:
+            # Removing the guard permits the second sender to revoke and
+            # displace the first request before it has completed.
+            R.append((attempt, "s_in_flight"))
     return Kripke(S=S, S0=S0, R=R, L=L)
 
 
@@ -159,10 +211,32 @@ def properties():
             "expect": True,
         }
 
+    def contention_violation(phase):
+        observed = And(AtomicProposition("contender"), AtomicProposition(phase))
+        preserved = And(
+            AtomicProposition(phase),
+            AtomicProposition("busy"),
+            AtomicProposition("second_sender_owns"),
+        )
+        return And(observed, EX(Not(preserved)))
+
+    lost = Or(contention_violation("in_flight"), contention_violation("response_pending"))
     return [
-        requires_next("select_detaches_all_edges", "select_wait", "detached"),
+        {
+            "name": "busy_preserves_transaction",
+            "kind": "safety",
+            "logic": "CTL",
+            "formula": AG(Not(lost)),
+            "violation": lost,
+            "expect": True,
+        },
+        requires_next("reply_returns_same_message", "response_ready", "allocation_0"),
+        requires_next("restored_reports_cancellation", "restored", "cancelled"),
+        requires_next("conflict_reports_failure", "restore_failed", "failure_notice"),
+        requires_next("select_detaches_receiver", "select_wait", "detached"),
         requires_next("wrong_channel_keeps_mailbox", "wrong_channel", "queued"),
         requires_next("receiver_exit_restores_sender", "receiver_exit", "sender_owns"),
+        requires_next("sender_exit_reclaims_before_reuse", "sender_exit", "released"),
         requires_next("reused_id_cannot_inherit_grant", "reused_id", "released"),
         {
             "name": "double_ownership_freedom_proof",

@@ -1,178 +1,311 @@
-import { err, ok, type RecoveryStrategy, type Result } from "../tier1_core/types.ts";
+import { err, ok, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
+import type { IpcRouter } from "./ipc.ts";
+import type { CoosKernel, TaskStepOutcome } from "../tier1_core/coos.ts";
 
-/**
- * Tier 1 Interface system service lifecycle, fault isolation, self-restart,
- * and retry/restart/panic escalation (system_service.md §4-5).
- */
-export type ServiceState = "stopped" | "running" | "faulted" | "restarting" | "panicked";
-
-export type ServiceError = "not_running" | "faulted" | "already_running" | "panicked";
+export type ServiceState = "running" | "faulted";
+export type ServiceError = "not_running" | "faulted" | "already_running";
+export type ServiceStep = (svc: SystemService) => TaskStepOutcome;
 
 export interface ServicePolicy {
-  readonly retryMaxAttempts?: number;
-  readonly retryBackoffMs?: number;
-  readonly onPanic?: (serviceName: string, lastError: string) => void;
+  readonly restartDelaysMs?: readonly number[];
+  readonly resetAfterMs?: number;
   readonly onEventRestart?: (serviceName: string, reason: string) => void;
 }
 
+/** A single issuance, delivered only to the configured fault observer. */
+export type FaultReporter = (reason: string) => boolean;
+export type ServiceStatus = Readonly<Pick<SystemService, "name" | "currentState" | "restarts">>;
+
 export interface ServiceLoadDescriptor {
+  readonly bindFaultReporter?: (report: FaultReporter) => void;
   readonly name: string;
+  readonly dependencies?: readonly string[];
   readonly policy?: ServicePolicy;
-  readonly role?: import("../tier1_core/types.ts").SecurityRole;
-  readonly step?: (svc: SystemService) => "yield" | "blocked" | "done";
+  readonly role?: SecurityRole;
+  /** Single-use handlers may retain a message. Only a factory can bind a new lifetime. */
+  readonly step?: ServiceStep;
+  readonly createStep?: () => ServiceStep;
 }
 
 export class SystemService {
   readonly name: string;
-  readonly retryMaxAttempts: number;
-  readonly retryBackoffMs: number;
-  private readonly onPanic?: (serviceName: string, lastError: string) => void;
-  private readonly onEventRestart?: (serviceName: string, reason: string) => void;
-  private state: ServiceState = "stopped";
+  private state: ServiceState | null = null;
+  private activeHandlers = 0;
   private restartCount = 0;
-  private consecutiveFailures = 0;
   private pendingFailedRequestId: number | null = null;
-  private lastBackoffMs = 0;
+  private faultReason: string | null = null;
+  private readonly managed: boolean;
 
-  constructor(name: string, policy: ServicePolicy = {}) {
+  constructor(name: string, managed = false) {
     this.name = name;
-    this.retryMaxAttempts = policy.retryMaxAttempts ?? 3;
-    this.retryBackoffMs = policy.retryBackoffMs ?? 10;
-    this.onPanic = policy.onPanic;
-    this.onEventRestart = policy.onEventRestart;
+    this.managed = managed;
   }
 
-  get currentState(): ServiceState {
-    return this.state;
+  get currentState(): ServiceState | null { return this.state; }
+  get processing(): boolean { return this.activeHandlers !== 0; }
+  get restarts(): number { return this.restartCount; }
+  get lastDroppedRequestId(): number | null { return this.pendingFailedRequestId; }
+  get failure(): string | null { return this.faultReason; }
+
+  unpublish(): void {
+    this.state = null;
+    this.pendingFailedRequestId = null;
+    this.faultReason = null;
   }
 
-  get restarts(): number {
-    return this.restartCount;
-  }
-
-  get lastDroppedRequestId(): number | null {
-    return this.pendingFailedRequestId;
-  }
-
-  get lastAppliedBackoffMs(): number {
-    return this.lastBackoffMs;
-  }
-
-  start(): Result<void, ServiceError> {
-    if (this.state === "running") {
-      return err("already_running");
-    }
-    if (this.state === "panicked") {
-      return err("panicked");
-    }
+  start(restarts = 0): Result<void, ServiceError> {
+    if (this.state !== null) return err("already_running");
+    this.restartCount = restarts;
     this.state = "running";
     return ok(undefined);
   }
 
+  fail(reason: string, requestId: number | null = null): void {
+    if (this.state !== "running") return;
+    this.state = "faulted";
+    this.pendingFailedRequestId = requestId;
+    this.faultReason = reason;
+  }
+
   handleRequest<T>(requestId: number, handler: () => Result<T, ServiceError>): Result<T, ServiceError> {
-    if (this.state !== "running") {
-      return err(this.state === "faulted" ? "faulted" : this.state === "panicked" ? "panicked" : "not_running");
+    if (this.state !== "running") return err(this.state === "faulted" ? "faulted" : "not_running");
+    this.activeHandlers++;
+    try {
+      const res = handler();
+      if (!res.ok && res.error === "faulted") this.fail("faulted", requestId);
+      return res;
+    } catch (error) {
+      this.fail(error instanceof Error ? error.message : String(error), requestId);
+      throw error;
+    } finally {
+      this.activeHandlers--;
     }
-    const res = handler();
-    if (!res.ok && res.error === "faulted") {
-      this.state = "faulted";
-      this.pendingFailedRequestId = requestId;
-      this.consecutiveFailures += 1;
-    } else if (res.ok) {
-      this.consecutiveFailures = 0;
-    }
-    return res;
   }
 
-  /**
-   * B-24: Escalate retry -> restart -> panic according to retryMaxAttempts/retryBackoffMs.
-   */
-  applyRecovery(strategy: RecoveryStrategy, reason = "fault"): RecoveryStrategy {
-    if (strategy === "ignore") return "ignore";
-    if (strategy === "retry") {
-      if (this.consecutiveFailures < this.retryMaxAttempts) {
-        this.lastBackoffMs = this.retryBackoffMs * Math.max(1, this.consecutiveFailures);
-        this.state = "running";
-        return "retry";
-      }
-      return this.applyRecovery("restart", reason);
-    }
-    if (strategy === "restart") {
-      if (this.restartCount < this.retryMaxAttempts) {
-        this.state = "restarting";
-        this.pendingFailedRequestId = null;
-        this.restartCount += 1;
-        this.state = "running";
-        return "restart";
-      }
-      return this.applyRecovery("panic", reason);
-    }
-    this.state = "panicked";
-    this.onPanic?.(this.name, reason);
-    return "panic";
-  }
-
-  /**
-   * B-23: Event-driven self-restart dropping any pending failed request.
-   */
-  handleRestartEvent(reason: string): number | null {
-    if (this.state === "panicked") return null;
-    const dropped = this.restart();
-    this.onEventRestart?.(this.name, reason);
-    return dropped;
-  }
-
-  /**
-   * Restart explicitly discards the failed request rather than replaying it.
-   */
+  /** Standalone model only. COOS services must pass through supervisor cleanup. */
   restart(): number | null {
-    if (this.state !== "faulted" && this.state !== "stopped") {
-      return null;
-    }
-    this.state = "restarting";
+    if (this.managed || this.state !== "faulted" || this.processing) return null;
     const dropped = this.pendingFailedRequestId;
-    this.pendingFailedRequestId = null;
-    this.restartCount += 1;
-    this.state = "running";
+    this.unpublish();
+    this.start(this.restartCount + 1);
     return dropped;
   }
 }
 
-/**
- * B-22: Fixed-capacity loader helper for registering and starting SystemService instances.
- */
 export function loadService(descriptor: ServiceLoadDescriptor): Result<SystemService, ServiceError> {
-  const svc = new SystemService(descriptor.name, descriptor.policy);
+  const svc = new SystemService(descriptor.name);
   const started = svc.start();
   if (!started.ok) return started;
   return ok(svc);
 }
 
-/**
- * #19: Load a SystemService by service URI and optionally bind it to a cooperative COOS task
- * with automatic retry/restart/panic recovery on thrown errors (`system_service.md` §4-5).
- */
+/** Bind exactly one execution instance. Never re-enter a failed step. */
 export function loadServiceFromUri(
   uri: string,
-  policy: ServicePolicy = {},
-  coos?: import("../tier1_core/coos.ts").CoosKernel,
-  role: import("../tier1_core/types.ts").SecurityRole = "core_service",
-  step?: (svc: SystemService) => "yield" | "blocked" | "done",
+  _policy: ServicePolicy = {},
+  coos?: CoosKernel,
+  role: SecurityRole = "core_service",
+  step?: ServiceStep,
+  bindTask?: (id: TaskId) => void,
+  restarts = 0,
 ): Result<SystemService, ServiceError> {
-  const loaded = loadService({ name: uri, policy });
-  if (!loaded.ok) return loaded;
-  const svc = loaded.value;
+  const svc = new SystemService(uri, !!coos);
   if (coos && step) {
-    coos.registerTask(uri, role, () => {
+    const task = coos.registerTask(uri, role, () => {
       try {
-        return step(svc);
+        const result = step(svc);
+        if (svc.failure !== null) return "done";
+        if (result === "done") svc.unpublish();
+        return result;
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        svc.handleRequest(0, () => err("faulted"));
-        const action = svc.applyRecovery("retry", msg);
-        return action === "panic" ? "done" : "yield";
+        svc.fail(e instanceof Error ? e.message : String(e));
+        return "done";
       }
     }, undefined, uri);
+    if (!task.ok) return err("not_running");
+    bindTask?.(task.value);
   }
+  svc.start(restarts);
   return ok(svc);
+}
+
+function issueReporter(bind: (report: FaultReporter) => void) {
+  let target: FaultReporter | undefined;
+  bind(reason => target?.(reason) ?? false);
+  return {
+    activate(report: FaultReporter) { target = report; },
+    revoke() { target = undefined; },
+  };
+}
+
+export function superviseServices(
+  descriptors: readonly ServiceLoadDescriptor[],
+  coos: CoosKernel,
+  ipc: IpcRouter,
+) {
+  const remaining = [...descriptors];
+  const services: SystemService[] = [];
+  const statuses: ServiceStatus[] = [];
+  const slots: {
+    desc: ServiceLoadDescriptor;
+    revoke?: (() => void) | undefined;
+    id?: TaskId | undefined;
+    timer?: TaskId | undefined;
+    timerDue?: boolean;
+    failures: number;
+    since: bigint;
+    reason: string;
+  }[] = [];
+  let shutdown = false;
+
+  function start(i: number): boolean {
+    const slot = slots[i]!;
+    const d = slot.desc;
+    const canStart = () => !shutdown && coos.state !== "shutdown" &&
+      (d.dependencies ?? []).every(name => services.some(s => s.name === name && s.currentState === "running"));
+    if (!canStart()) return false;
+    const previous = services[i];
+    const step = d.createStep ? d.createStep() : d.step;
+    // Keep the reporter inert until registration succeeds. A failed bind cannot
+    // leave a live task or a reporter that will activate on a later attempt.
+    const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
+    // Factory and observer callbacks may have requested shutdown or lost a dependency.
+    if (!canStart()) return false;
+    const loaded = loadServiceFromUri(d.name, d.policy, coos, d.role, step,
+      id => { slot.id = id; }, previous ? previous.restarts + 1 : 0);
+    if (!loaded.ok) return false;
+    const svc = loaded.value;
+    services[i] = svc;
+    statuses[i] = Object.freeze({
+      name: svc.name,
+      get currentState() { return svc.currentState; },
+      get restarts() { return svc.restarts; },
+    });
+    slot.revoke = loan?.revoke;
+    loan?.activate(reason => reportFault(i, svc, reason));
+    slot.since = coos.nowNs();
+    return true;
+  }
+
+  while (remaining.length) {
+    const index = remaining.findIndex(d => (d.dependencies ?? []).every(
+      name => services.some(s => s.name === name),
+    ));
+    if (index < 0) throw new Error("Missing or cyclic service dependency");
+    const desc = remaining.splice(index, 1)[0]!;
+    if (services.some(s => s.name === desc.name)) throw new Error("Duplicate service URI");
+    if (desc.step && desc.createStep) throw new Error("Ambiguous service entry point");
+    const policy = desc.policy;
+    for (const delay of policy?.restartDelaysMs ?? []) {
+      if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid restart delay");
+    }
+    if (policy?.resetAfterMs !== undefined &&
+        (!Number.isSafeInteger(policy.resetAfterMs) || policy.resetAfterMs <= 0)) throw new Error("Invalid reset interval");
+    slots.push({ desc, failures: 0, since: 0n, reason: "" });
+    if (!start(slots.length - 1)) throw new Error("Service task registration failed");
+  }
+  ipc.publicationFor = uri => {
+    const i = services.findIndex(s => s.name === uri);
+    return i < 0 ? undefined : () => services[i]!.currentState === "running";
+  };
+
+  // Consume restart delays only after IPC cancellation and resource reclamation.
+  function recover(i: number, due = false): void {
+    const slot = slots[i]!;
+    const { name, policy, step } = slot.desc;
+    if (step) return; // A single-use closure may retain the failed request.
+    while (!shutdown && coos.state !== "shutdown") {
+      if (!due) {
+        const delay = policy?.restartDelaysMs?.[slot.failures];
+        if (delay === undefined) return;
+        slot.failures++;
+        if (delay > 0) {
+          const deadline = coos.nowNs() + BigInt(delay) * 1_000_000n;
+          slot.timerDue = false;
+          const timer = coos.registerTask("recovery:" + name, "core_service", () => {
+            if (coos.waitUntil(deadline)) return "blocked";
+            slot.timerDue = true;
+            return "done";
+          });
+          if (timer.ok) slot.timer = timer.value;
+          return;
+        }
+      }
+      due = false;
+      try {
+        if (!start(i)) continue;
+      } catch {
+        continue; // Initialization failed before publication. Consume the next delay.
+      }
+      policy?.onEventRestart?.(name, slot.reason);
+      return;
+    }
+  }
+
+  function retire(i: number, reclaim: () => void): void {
+    const slot = slots[i]!;
+    const svc = services[i]!;
+    slot.revoke?.();
+    slot.revoke = undefined;
+    const reason = svc.failure;
+    const endedAt = coos.nowNs();
+    svc.unpublish();
+    ipc.cancelUndelivered(svc.name);
+    reclaim();
+    if (reason === null) return;
+    slot.reason = reason;
+    const reset = slot.desc.policy?.resetAfterMs;
+    if (reset !== undefined && endedAt - slot.since >= BigInt(reset) * 1_000_000n) slot.failures = 0;
+    recover(i);
+  }
+
+  function taskExited(id: TaskId, reclaim: () => void): void {
+    const i = slots.findIndex(slot => slot.id === id || slot.timer === id);
+    if (i < 0) return reclaim();
+    const slot = slots[i]!;
+    if (slot.timer === id) {
+      slot.timer = undefined;
+      reclaim();
+      if (slot.timerDue) recover(i, true);
+      return;
+    }
+    slot.id = undefined;
+    retire(i, reclaim);
+  }
+
+  function reportFault(i: number, svc: SystemService, reason: string): boolean {
+    if (coos.state === "shutdown" || services[i] !== svc || svc.currentState !== "running") return false;
+    const slot = slots[i]!;
+    if (slot.id !== undefined && coos.getTaskState(slot.id) === "blocked_send") {
+      throw new Error("panic: forced exit of a blocked service sender");
+    }
+    slot.revoke?.();
+    svc.fail(reason);
+    if (slot.id !== undefined) {
+      if (coos.getTaskState(slot.id) !== "running") coos.terminateTask(slot.id);
+    } else {
+      retire(i, () => {});
+    }
+    return true;
+  }
+
+  function shutdownServices(): boolean {
+    shutdown = true;
+    for (let i = services.length - 1; i >= 0; --i) {
+      const svc = services[i]!;
+      const { id, timer } = slots[i]!;
+      if (timer !== undefined) coos.terminateTask(timer);
+      const state = id === undefined ? null : coos.getTaskState(id);
+      if (svc.processing || state === "running" || state === "blocked_send" || ipc.hasIncomingRequest(svc.name)) {
+        coos.onTaskBoundary = shutdownServices;
+        return false;
+      }
+      slots[i]!.revoke?.();
+      svc.unpublish();
+      if (id !== undefined) coos.terminateTask(id);
+    }
+    coos.onTaskBoundary = undefined;
+    return true;
+  }
+  return { services: statuses, taskExited, shutdownServices };
 }

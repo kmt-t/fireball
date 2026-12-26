@@ -32,15 +32,15 @@ const expected = events.map((event, index) => {
   const ready = labels.includes("ready");
   assert.equal(ready, index !== 0);
   assert.equal(labels.includes("terminated"), !ready);
-  const after = ["none", "none"];
-  return { event, before: ["recv", "recv"], wakes: ready ? [after] : [], after,
+  const after = ["none"];
+  return { event, before: ["recv"], wakes: ready ? [after] : [], after,
     state: ready ? "ready" : null, delivered: ready ? event : null };
 });
 
-function compare(rows) {
+function compare(rows, expectedRows = expected) {
   assert.ok(Array.isArray(rows), "expected an array of observations");
-  assert.equal(rows.length, expected.length, "missing branch");
-  for (const want of expected) {
+  assert.equal(rows.length, expectedRows.length, "missing branch");
+  for (const want of expectedRows) {
     const row = rows.find(item => item.event === want.event);
     assert.ok(row, "missing " + want.event);
     for (const field of Object.keys(want)) {
@@ -53,18 +53,35 @@ function compare(rows) {
   }
 }
 
+compare(model.python);
+for (const [event, field, wrong] of [
+  ["runtime", "before", ["recv", "recv"]],
+  ["debugger", "wakes", [["recv"]]],
+  ["terminate", "after", ["recv"]],
+]) {
+  const changed = model.python.map(row => row.event === event ? { ...row, [field]: wrong } : row);
+  assert.throws(() => compare(changed), e => e.cause === event + "." + field);
+}
+console.log(link.property + ": model ↔ Python (3 branches), 3 negative controls passed");
+
+// Frozen TS still registers two channels. Preserve its existing regression
+// checks separately. Its layout is not evidence for the one-channel contract.
+const legacy = expected.map(row => ({
+  ...row, before: ["recv", "recv"], after: ["none", "none"],
+  wakes: row.wakes.map(() => ["none", "none"]),
+}));
 const actual = await replay();
-compare(actual);
+compare(actual, legacy);
 for (const [name, field] of [["loser", "runtime.wakes"], ["late", "runtime.wakes"],
   ["exit", "terminate.after"]]) {
   const rows = await replay(name);
   if (name === "late") assert.deepEqual(rows.map(r => r.after), actual.map(r => r.after));
-  assert.throws(() => compare(rows), e => e.cause === field);
+  assert.throws(() => compare(rows, legacy), e => e.cause === field);
 }
-const incomplete = actual.map(({ wakes, ...rest }) => rest);
+const incomplete = model.python.map(({ wakes, ...rest }) => rest);
 assert.throws(() => compare(incomplete), e => e.cause === "terminate.wakes");
 assert.throws(() => compare([]), /missing branch/);
-console.log(link.property + ": model ↔ TS (3 branches), 5 negative controls passed");
+console.log("Legacy TS regression (two channels), 3 mutations and 2 missing-evidence checks passed");
 if (process.argv[3]) {
   compare(JSON.parse(readFileSync(process.argv[3], "utf8")));
   console.log("Supplied trace matches the select fragment (producer not attested)");

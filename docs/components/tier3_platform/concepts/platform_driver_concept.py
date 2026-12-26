@@ -7,6 +7,7 @@ register access and RSP framing remain separate physical-driver concerns.
 """
 
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 BACKS = [
@@ -46,6 +47,35 @@ class InterruptEvent:
             self.payload0,
             self.payload1,
         )
+
+
+class PlatformBindings:
+    """Immutable device bindings. IRQ candidates confer no runtime handler rights."""
+
+    def __init__(
+        self,
+        devices: tuple[tuple[int, str], ...],
+        drivers: dict[str, object],
+        interrupts: tuple[tuple[int, int, str], ...] = (),
+    ) -> None:
+        services = {}
+        by_uri = {}
+        for service, uri in devices:
+            if service < 0 or service in services or uri in by_uri or drivers.get(uri) is None:
+                raise ValueError("Duplicate device or missing driver")
+            services[service] = drivers[uri]
+            by_uri[uri] = service
+        sources = {}
+        for vector, source, uri in interrupts:
+            key = (vector, source)
+            if key in sources or uri not in by_uri:
+                raise ValueError("Conflicting or unbound interrupt source")
+            sources[key] = by_uri[uri]
+        self.drivers = MappingProxyType(services)
+        self.sources = MappingProxyType(sources)
+
+    def candidate(self, event: InterruptEvent) -> int | None:
+        return self.sources.get((event.vector_id, event.source_id))
 
 
 class LockFreeInterruptFifo:
@@ -112,6 +142,30 @@ class PlatformDriverConcept:
         return event
 
 
+def test_platform_bindings() -> None:
+    devices = ((1, "uart0"), (2, "uart1"))
+    drivers = {"uart0": object(), "uart1": object()}
+    source = (1, 2, "uart1")
+    bindings = PlatformBindings(devices, drivers, (source,))
+    fifo = PlatformDriverConcept()
+    assert fifo.isr_notify((1, 2, 3, 4, 5))
+    event = fifo.scheduler_drain()
+    assert event is not None
+    service = bindings.candidate(event)
+    assert service == 2 and bindings.drivers[service] is drivers["uart1"]
+    assert bindings.candidate(InterruptEvent(1, 3, 3, 4, 5)) is None
+    for supplied, interrupts in (
+        ({"uart0": object()}, (source,)),
+        (drivers, (source, (1, 2, "uart0"))),
+        (drivers, ((1, 2, "unknown"),)),
+    ):
+        try:
+            PlatformBindings(devices, supplied, interrupts)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid device or interrupt binding accepted")
+
+
 def test_isr_push_preserves_event_and_delays_ready() -> None:
     driver = PlatformDriverConcept(fifo_capacity=2)
     words = (1, 2, 3, 4, 5)
@@ -140,6 +194,7 @@ def test_u32_timer_elapsed_handles_wraparound() -> None:
 
 
 if __name__ == "__main__":
+    test_platform_bindings()
     test_isr_push_preserves_event_and_delays_ready()
     test_fixed_fifo_rejects_overflow()
     test_u32_timer_elapsed_handles_wraparound()

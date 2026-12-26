@@ -33,9 +33,12 @@ interface types {
         err-message-too-large,
         err-invalid-ownership,
         err-invalid-response,
+        err-cancelled,
+        err-recovery-failed,
+        err-busy,
     }
 
-    /// 要求・応答で共有する固定長メッセージ。
+    /// 要求と正常応答で同じ本体を往復させる。record は値の形式を表し、実体の同一性は IPC が検査する。
     /// sender-id はゲスト入力を採用せず、COOS Scheduler の sender stamper が送信元 TCB から設定する。
     /// sender stamper と reply stamper はメッセージ本体および埋込みSHMを Revoke し、Scheduler が対象TCBで Grant/Claim する。
     /// response-code の 0xffffffff は応答待ちを表し、受信側が別の u32 値へ更新する。
@@ -51,21 +54,30 @@ interface types {
 /// 呼び出し元の権限ロール（sender_role / receiver_role）は、偽装防止のため
 /// スケジューラが現在実行中の TCB（Task Control Block）から暗黙的・確定的に取得される。
 interface router {
-    use types.{role, kv-pair, ipc-status};
+    use types.{role, ipc-message, ipc-status};
 
-    /// WASMサービスまたはHALサブシステム固有のURIと、それを処理するチャネルおよびロールを関連付けて登録する
+    /// 管理側が構成済み URI に実体を結合する。channel は構成で決まる宛先チャネル。
+    /// URI、宛先ロール、宛先チャネルの不一致を拒否し、宛先ごとに一つのチャネルを使う。
     register-service: func(uri: string, service-role: role, channel: u32) -> ipc-status;
 
-    /// 登録済みWASMサービス/HALエンドポイントのURIからチャネルハンドルを解決する（現在実行中タスクのロールでRBAC検証）
+    /// URI と現在実行中タスクのロールから、権限を検査し、許可された全ロールに同じ宛先チャネルを返す。
     lookup-service: func(uri: string) -> result<u32, ipc-status>;
 
-    /// 宛先チャネルへ要求を送り、受信側の応答まで送信側をブロックする
+    /// 送信時にも TCB ロールを検査する。他ロールを含む先行取引が宛先チャネルを占有中なら err-busy を返し、所有権と先行要求を維持する。
+    /// 受信待ちだけなら送信を受理できる。
+    /// 受理時は宛先チャネルへ要求を送り、返信または取消しの結果が確定するまで送信側をブロックする
+    /// 終了要求後も稼働実体の公開中は通常の送受信規則を適用する。
+    /// 受付解除後は取得済みチャネルでも所有権移譲前に err-not-found を返す。
     /// 要求の受信だけでは再開しない。取消し後の返信を、同じ ID を再取得したタスクへ渡さない。
+    /// 取消し後に基盤は要求を再実行しない。取消しは外部副作用の巻戻しを保証しない。
+    /// 受信者終了時の所有権返還と旧写像の復元結果は ipc_router.md の GOTCHA-IPC-02 に従う。
     route-message: func(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>;
 
-    /// 自タスクが担当するサービスの許可エッジを同時に待ち受け、先着した要求を一つ受信する
+    /// 担当するサービスの一つのチャネルで、許可された送信元から最初に受理した要求を受信する
+    /// 未返信の要求を所有中の再受信は契約違反。待機登録前に受信者の障害とする。
     receive-message: func() -> result<ipc-message, ipc-status>;
 
+    /// 内容だけが一致する別実体は受理しない。
     /// 応答コードを設定した同一メッセージを送信元へ返す。entries の変更はそのまま応答データになる。
     /// 応答の事前検査と拒否時の状態保存は ipc_router.md の GOTCHA-IPC-01 に従う。
     reply-message: func(message: ipc-message) -> ipc-status;

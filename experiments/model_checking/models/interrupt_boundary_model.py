@@ -5,7 +5,7 @@ pyModelChecking による物理割り込み境界・FIFO 投函・スケジュ�
 """
 
 from pyModelChecking import Kripke
-from pyModelChecking.CTL import AF, AG, AtomicProposition, Imply, Not
+from pyModelChecking.CTL import AF, AG, EX, And, AtomicProposition, Imply, Not
 
 BACKS = [
     "components/tier3_platform/platform_driver.md",
@@ -31,6 +31,9 @@ def build_model(*, guards: bool = True) -> Kripke:
         "s_fifo_enqueued",
         "s_scheduler_boundary",
         "s_scheduler_boundary_deferred",
+        "s_fifo_full",
+        "s_handoff_rejected",
+        "s_recorded",
         "s_task_ready",
         "s_isr_direct_ready",
         "s_fifo_stalled",
@@ -48,11 +51,18 @@ def build_model(*, guards: bool = True) -> Kripke:
         ("s_scheduler_boundary", "s_task_ready"),
         ("s_scheduler_boundary_deferred", "s_task_ready"),
         ("s_task_ready", "s_idle"),
+        ("s_isr_capture", "s_fifo_full"),
+        ("s_scheduler_boundary", "s_handoff_rejected"),
+        ("s_scheduler_boundary_deferred", "s_handoff_rejected"),
+        ("s_fifo_full", "s_recorded"),
+        ("s_handoff_rejected", "s_recorded"),
+        ("s_recorded", "s_idle"),
         # 違反状態の自己ループ
         ("s_isr_direct_ready", "s_isr_direct_ready"),
         ("s_fifo_stalled", "s_fifo_stalled"),
     ]
     if not guards:
+        R.extend([("s_fifo_full", "s_idle"), ("s_handoff_rejected", "s_idle")])
         # ガード無効時（変異検査）:
         # 1. ISR からタスク状態を直接変更すると、FIFO を経由しない READY 遷移が発生
         R = [*R, ("s_isr_capture", "s_isr_direct_ready")]
@@ -65,6 +75,9 @@ def build_model(*, guards: bool = True) -> Kripke:
         "s_fifo_enqueued": {"event_queued", "interrupt_pending"},
         "s_scheduler_boundary": {"scheduler_boundary", "fifo_draining"},
         "s_scheduler_boundary_deferred": {"scheduler_boundary", "fifo_draining"},
+        "s_fifo_full": {"delivery_lost"},
+        "s_handoff_rejected": {"delivery_lost"},
+        "s_recorded": {"loss_recorded"},
         "s_task_ready": {"task_ready"},
         "s_isr_direct_ready": {"isr_direct_task_update"},
         "s_fifo_stalled": {"event_queued", "interrupt_pending", "fifo_stalled"},
@@ -76,7 +89,16 @@ def properties():
     bad_direct_update = AtomicProposition("isr_direct_task_update")
     event_queued = AtomicProposition("event_queued")
     scheduler_boundary = AtomicProposition("scheduler_boundary")
+    bad_loss = And(AtomicProposition("delivery_lost"), EX(Not(AtomicProposition("loss_recorded"))))
     return [
+        {
+            "name": "delivery_loss_recorded",
+            "kind": "safety",
+            "logic": "CTL",
+            "formula": AG(Not(bad_loss)),
+            "violation": bad_loss,
+            "expect": True,
+        },
         {
             "name": "isr_does_not_update_task_state_directly",
             "kind": "safety",

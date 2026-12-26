@@ -47,9 +47,9 @@ graph LR
 | `{vMMIO_Isolation}` | 認可された仮想I/O空間へのアクセスのみを許可し、不正なデバイスアクセスを遮断する。 | 高 | テスト <!-- definition: {vMMIO_Isolation} --> |
 | `{MemoryBoundaryCheck}` | ゲストによるメモリアクセス時の境界チェックを強制し、黙ったラップアラウンドを防いで即座にトラップする。 | 高 | テスト <!-- definition: {MemoryBoundaryCheck} --> |
 | `{WasmPageAlignment}` | ゲストのメモリ割り当てをWASM標準ページサイズ単位で管理する。 | 中 | レビュー <!-- definition: {WasmPageAlignment} --> |
-| `{DynamicMmap}` | 共有メモリ等の外部バッファを、認可されたゲスト空間へ一時的にマッピングする。 | 高 | テスト <!-- definition: {DynamicMmap} --> |
-| `{VDMA}` | ゲストリニアメモリと共有メモリ・仮想デバイス領域間のデータ転送を、権限・所有権検査および完了確認を伴って安全に行う。 | 中 | テスト <!-- definition: {VDMA} --> |
-| `{UnifiedAccessModel}` | 物理・共有メモリへの全アクセスを統一的な権限・所有権モデルで認可し、未認可領域へのアクセスを遮断する。ゲスト専用リニアメモリに対しては低遅延で境界を検査する。 | 高 | レビュー <!-- definition: {UnifiedAccessModel} --> |
+| `{DynamicMmap}` | 共有メモリ等の外部バッファを認可されたゲスト空間へ一時的に写像する。設定・解除・復元の各結果で領域の予約、写像、実効アクセス権の対応を保ち、他の有効な割当てを侵さない。 | 高 | テスト <!-- definition: {DynamicMmap} --> |
+| `{VDMA}` | ゲストリニアメモリと共有メモリ・仮想デバイス領域間の転送では、開始前に転送元・転送先の全範囲、権限、所有権を検査する。検査拒否時は転送先を変更せず、転送の完了を確認できるようにする。 | 中 | テスト <!-- definition: {VDMA} --> |
+| `{UnifiedAccessModel}` | 物理・共有メモリへのアクセス権限はリソースの生成者を起点とする。利用主体は信頼できる実行文脈から確定し、自己申告で権限を得ることはできない。借り手には有効な貸与の範囲内でのみアクセスを許し、再貸与は明示的に許された範囲に限る。貸与が失効すれば、それに依存する権限も失効する。ゲスト専用リニアメモリに対しては低遅延で境界を検査する。 | 高 | レビュー <!-- definition: {UnifiedAccessModel} --> |
 
 #### 3.1.2 タスク管理・通信 (COOS)
 
@@ -57,8 +57,8 @@ graph LR
 | :--- | :--- | :--- | :--- |
 | `{CooperativeMultitasking}` | 協調型マルチタスクにより複数タスクを並行実行する。 | 高 | テスト <!-- definition: {CooperativeMultitasking} --> |
 | `{COOS_Deterministic}` | タスクの切り替えを明示的な協調境界に限定し、確定的な実行順序を確保する。 | 高 | テスト <!-- definition: {COOS_Deterministic} --> |
-| `{IPC_ZeroCopy}` | タスク間通信時のデータコピーを排除し、ゼロコピーでメッセージを受け渡す。 | 高 | テスト <!-- definition: {IPC_ZeroCopy} --> |
-| `{GLOBAL_InterruptWakeup}` | 割り込み発生時、協調境界で関連タスクを安全に起床させ、仮想割り込みをゲストへ配送する。 | 高 | テスト |
+| `{IPC_ZeroCopy}` | 同期 IPC では要求と正常応答で同一のメッセージ実体を往復させ、所有権を排他的に移譲する。移譲時に本体を複製しない。利用者が権限の範囲で KV や HAL バッファの値を複製することは許す。 | 高 | テスト <!-- definition: {IPC_ZeroCopy} --> |
+| `{GLOBAL_InterruptWakeup}` | 割り込み発生時、協調境界で関連タスクを安全に起床させ、仮想割り込みをゲストへ配送する。受付からゲストへの引渡しまでに配送できず破棄したイベントを検出し、記録する。 | 高 | テスト |
 | `{GLOBAL_PeriodicTask}` | システムティックまたはアイドルループを利用した定期実行タスクをサポートする。 | 中 | テスト |
 | `{GLOBAL_IdleDetection}` | システムのアイドル状態を検知し、バックグラウンド処理を実行する。 | 中 | テスト |
 | `{TaskSliceDurationLog}` | OSはタスクの実行区間を計測し、閾値を超過した区間をタスク識別子と経過時間つきで診断ログに出力する。この機能は診断専用であり、スケジューリング順序や実時間性を保証しない。 | 中 | テスト <!-- definition: {TaskSliceDurationLog} --> |
@@ -67,11 +67,11 @@ graph LR
 
 | キーワード | 内容 | 優先度 | 検証方法 |
 | :--- | :--- | :--- | :--- |
-| `{IPCRouter}` | システムサービスおよびデバイスへのアクセスをIPCルータ経由で仲介する。 | 高 | テスト <!-- definition: {IPCRouter} --> |
+| `{IPCRouter}` | システムサービスおよびデバイスへのアクセスをIPCルータ経由で仲介する。同じ宛先インスタンスへの通信は許可された送信元間で共有する。送信元ロールを問わず宛先が未完了の取引で使用中なら、新規要求の所有権を移さずに使用中であることを送信者へ返す。受理済み要求の終了時には、送信者が正常返信、取消し、取消しに伴う復元失敗を区別できるようにする。 | 高 | テスト <!-- definition: {IPCRouter} --> |
 | `{IPC_HandleBased}` | 名前解決後の通信はハンドルを用いて直接行い、毎回の名前解決を不要とする。 | 高 | テスト <!-- definition: {IPC_HandleBased} --> |
 | `{URIAbstraction}` | コンポーネント間の依存関係をURI文字列で疎結合に識別する（命名規約は「スキーマ://ドメイン/サービス/ID」を推奨し、解決は完全一致比較とする）。 | 高 | レビュー <!-- definition: {URIAbstraction} --> |
 | `{RoleBasedAccessControl}` | URIとロールに基づく静的なアクセス制御を実施する。 | 高 | テスト <!-- definition: {RoleBasedAccessControl} --> |
-| `{OwnershipTransfer}` | メッセージパッシング時にデータの所有権を論理的に移動し、二重所有と不要なコピーを防ぐ。 | 高 | テスト <!-- definition: {OwnershipTransfer} --> |
+| `{OwnershipTransfer}` | メッセージパッシング時にデータの所有権を論理的に移動し、二重所有と不要なコピーを防ぐ。移譲拒否時は元の所有権を保ち、移譲先が処理中に消滅した場合は元の所有者へ返還し、返還先も消滅していれば回収する。 | 高 | テスト <!-- definition: {OwnershipTransfer} --> |
 | `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |
 | `{Fast_Path_GPIO}` | 遅延に敏感なI/O操作（GPIO等）のために、通常経路のオーバーヘッドを省いた高速パスを提供する。 | 高 | 計測 <!-- definition: {Fast_Path_GPIO} --> |
 | `{PhysicalPassthrough}` | メモリコピーを介さず、認可された物理リソースへ直接アクセスする高速パスを提供する。 | 高 | 計測 <!-- definition: {PhysicalPassthrough} --> |
@@ -97,14 +97,16 @@ graph LR
 | `{Resource_Estimation_Model}` | 設計段階でROM/RAMフットプリントを見積もり、制約適合性を検証可能とする。 | 高 | 概算レポート <!-- definition: {Resource_Estimation_Model} --> |
 | `{ConsolidatedHeap}` | 物理メモリ全体から各パーティションを切り出す際、単一の物理プールとして一括管理し、メモリ効率を最大化する。 | 高 | 計測 <!-- definition: {ConsolidatedHeap} --> |
 | `{GLOBAL_StrictMemoryLimit}` | 厳格なメモリ割り当て制限を適用する（最小構成において静的合計 21KB / 物理RAM 32KB以内）。 | 高 | テスト |
-| `{GLOBAL_IndependentHeap}` | 各タスクおよびセキュリティドメインに独立したメモリ領域を割り当て、障害波及を防ぐ。 | 高 | テスト |
-| `{GLOBAL_Policy_Memory}` | 実行時の動的ヒープ枯渇や断片化によるシステム停止を防ぐため、ドメインごとに有界で安全なメモリ管理を行う。 | 高 | プロセス監査 |
-| `{MemoryIsolation}` | ハードウェアまたは論理的な境界により、メモリ空間の安全な隔離を実現する。 | 高 | テスト <!-- definition: {MemoryIsolation} --> |
+| `{GLOBAL_IndependentHeap}` | 各タスクおよびセキュリティドメインの専用メモリ領域を独立させ、障害波及を防ぐ。同一アドレス空間内の論理範囲を重複させず、異なる専用領域に同じ物理領域を同時に割り当てない。 | 高 | テスト |
+| `{GLOBAL_Policy_Memory}` | ドメインごとにメモリ使用量を有界に保ち、動的ヒープ枯渇や断片化によるシステム停止を防ぐ。割当てを拒否した要求が利用可能容量を消費してはならない。 | 高 | プロセス監査 |
+| `{MemoryIsolation}` | ハードウェアまたは論理的な境界により、メモリ空間を隔離する。返却・障害回収後の領域を別の主体に新規貸与するとき、明示的に移譲を許可したデータを除き、新しい借り手が以前の借り手のデータを観測できないようにする。 | 高 | テスト <!-- definition: {MemoryIsolation} --> |
 | `{LowOverhead}` | 最小限のリソース消費と低遅延なシステム実行を実現する。 | 高 | 計測 <!-- definition: {LowOverhead} --> |
 | `{LowOverheadSwitch}` | タスク切り替え時のコンテキスト退避・復帰オーバーヘッドを最小化する。 | 高 | 計測 <!-- definition: {LowOverheadSwitch} --> |
-| `{FaultTolerant}` | タスク障害を局所化し、他タスクおよびシステム全体への波及を防ぐ。 | 高 | レビュー <!-- definition: {FaultTolerant} --> |
-| `{ServiceSelfReboot}` | 異常終了したサービスを自律的に再起動し復旧させる。 | 高 | テスト <!-- definition: {ServiceSelfReboot} --> |
-| `{IPC_Resource_Isolation}` | IPC通信におけるリソースをタスク間で分離し保護する。 | 高 | テスト <!-- definition: {IPC_Resource_Isolation} --> |
+| `{ResourceLifecycle}` | 資源の生成・貸与・移譲・返却・失効の各時点で管理責任を一意に定める。責任主体の終了・障害時には資源を回収するか責任を明示的に引き継ぎ、識別子や領域の再利用で旧権限を復活させない。 | 高 | テスト <!-- definition: {ResourceLifecycle} --> |
+| `{StateConsistency}` | 操作の受理前に拒否した場合は対象の公開状態、所有権、利用可能容量を保つ。受理後は不整合な中間状態を他の主体に利用させず、完了時には取消しを含む各結果の事後条件と不変条件を満たす。 | 高 | テスト <!-- definition: {StateConsistency} --> |
+| `{FaultTolerant}` | タスク障害を局所化し、健全なタスクとサービスの動作を維持する。整合性を保証できない範囲は停止または再初期化し、システム全体の安全を保証できない場合は全体を安全に停止または再起動する。 | 高 | レビュー <!-- definition: {FaultTolerant} --> |
+| `{ServiceSelfReboot}` | 管理側はサービスの実行実体ごとに障害通知権限を貸与し、旧実体の通知や重複通知を無効にする。異常終了を検出し、旧実行主体の資源を回収した後、サービス別の障害回復ポリシーに従って自律的に再起動または当該サービスだけを停止する。受理後に障害で取り消した要求を基盤が自動再実行することを禁止する。新しい実行主体が後続要求を処理できる時点で復旧とする。正常終了では利用側を依存先より先に終了させる。処理中の要求と当該実行主体が関わる未完了の IPC 取引がなくなった境界で受付を解除し、資源を回収する。正常終了後は自動再起動しない。他の正常なサービスの稼働を維持する。 | 高 | テスト <!-- definition: {ServiceSelfReboot} --> |
+| `{IPC_Resource_Isolation}` | IPC資源をタスク間で分離する。要求の終了、資源の返却、利用主体の終了により根拠を失った派生権限を失効させ、正当に移譲済みの独立した権限を保つ。 | 高 | テスト <!-- definition: {IPC_Resource_Isolation} --> |
 
 #### 3.2.2 開発方針・品質
 <!-- traceability: {VERIFY_LLM} -->

@@ -156,6 +156,7 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 - **パースイベントと保持領域の分離**: セクションパーサはROMの読み取りと形式検証を担当し、定義の登録・保持方法はパースイベントコールバックへ分離する。通常の固定長メタデータは2パスで確定した容量へ登録し、Element/Dataの初期化定義はイベントとしてストリーミングする。
 - **ランタイム所有アリーナへの 2 パス割り当て（`{Runtime_BumpAllocator}`）**: <!-- definition: {Runtime_BumpAllocator} --> 第 1 パスで各セクション件数を数え、第 2 パスで親ランタイムの `bump_allocator` から必要容量の `StaticVector` を確保して登録する。確保失敗時は開始時 watermark までロールバックし、成功したモジュールはランタイム破棄まで保持する。
 - **シンボル検索と衝突排除（`{GOTCHA-LOAD-01}`, `META_BinarySearch`）**: <!-- definition: {GOTCHA-LOAD-01} --> FNV-1a 32-bit ハッシュをキーに `export_storage` の `radix_binary_tree_view` を探索（$O(1) + O(\log n)$）し、ヒット後は ROM 上の元文字列と完全一致照合して衝突誤認を完全に防ぐ（最悪 $O(1) + O(\log n) + O(L)$）。
+- **固定モジュールの結線**: 構成で対象バイナリと提供側が確定する場合は import の解決先を事前計算できる。ロード時に同一性・型・実体の結合を確認し、差し替えで前提が変われば通常の解決と検証を行う。
 - **インポート解決とファイル位置逆引き**: `resolve_imports` は同じハッシュ＋元文字列照合で依存関係を解決し、`lookup_by_file_offset` は `entity_offset_storage` からファイル位置に対応するエンティティを $O(1) + O(\log n)$ で特定する。
 - **メモリセクション検証**: 論理ページ数と `FB_CONF_MAX_WASM_PAGES` を照合する（ターゲット物理配置・RAM 上限は [`system_config.md`](docs/components/tier1_core/system_config.md) の STM32C562 構成で定める）。
 - **ランタイム単位のメモリ寿命（`OneRuntimeOneGuest`）**: モジュール単位のアンロードは提供せず、ランタイム破棄時にアリーナ全体を $O(1)$ で一括解放する。

@@ -34,6 +34,9 @@ import {
 export interface CurrentTaskPort {
   getCurrentTask(): CurrentTaskInfo | null;
   currentOwner(): () => boolean;
+  hasRequest(channel: ChannelId): boolean;
+  cancelUndelivered(channel: ChannelId): void;
+  ownsDeliveredRequest(channel: ChannelId): boolean;
   getChannelState(channel: ChannelId): WaitDirection;
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
   cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void;
@@ -116,7 +119,8 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly sliceClock: () => bigint;
   private readonly monotonicClock: () => bigint;
 
-  onTaskTerminated?: (id: TaskId) => void;
+  onTaskBoundary?: () => void;
+  readonly #onTaskTerminated: ((id: TaskId) => void) | undefined;
   onUnclaimedInterrupt?: (event: InterruptEvent) => void;
 
   constructor(
@@ -124,11 +128,13 @@ export class CoosKernel implements CurrentTaskPort {
     printk: PrintkEventSink,
     sliceClock: () => bigint = () => process.hrtime.bigint(),
     monotonicClock: () => bigint = sliceClock,
+    onTaskTerminated?: (id: TaskId) => void,
   ) {
     this.config = config;
     this.printk = printk;
     this.sliceClock = sliceClock;
     this.monotonicClock = monotonicClock;
+    this.#onTaskTerminated = onTaskTerminated;
     this.readyQueue = new RingBuffer<TaskId>(config.maxTasks);
     this.interruptQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
     this.tasks = new Array<Tcb | undefined>(config.maxTasks + 1).fill(undefined);
@@ -307,7 +313,7 @@ export class CoosKernel implements CurrentTaskPort {
     if (this.currentTaskId === id) {
       this.currentTaskId = null;
     }
-    this.onTaskTerminated?.(id);
+    this.#onTaskTerminated?.(id);
     return ok(undefined);
   }
 
@@ -358,6 +364,15 @@ export class CoosKernel implements CurrentTaskPort {
     }
   }
 
+  hasRequest(channel: ChannelId): boolean {
+    return this.channels[channel]?.request !== undefined;
+  }
+
+  ownsDeliveredRequest(channel: ChannelId): boolean {
+    const req = this.channels[channel]?.request;
+    return req?.delivered === true && req.receiver === this.tasks[this.currentTaskId ?? 0];
+  }
+
   getChannelState(channel: ChannelId): WaitDirection {
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
@@ -371,7 +386,20 @@ export class CoosKernel implements CurrentTaskPort {
     assert.ok(pushed, "READY queue overflow");
   }
 
-  private cancelRequest(slot: ChannelSlot, req: Request, exiting: Tcb): void {
+  /** A published service failed before it ever entered receive. */
+  cancelUndelivered(channel: ChannelId): void {
+    const slot = this.channels[channel];
+    const req = slot?.request;
+    if (!slot || !req || req.receiver) return;
+    assert.ok(slot.direction === "send" && slot.waiter === req.sender.id);
+    slot.direction = "none";
+    slot.waiter = null;
+    slot.payload = undefined;
+    slot.cancel = undefined;
+    this.cancelRequest(slot, req);
+  }
+
+  private cancelRequest(slot: ChannelSlot, req: Request, exiting?: Tcb): void {
     const peer = req.receiver;
     if (peer && !req.delivered) {
       peer.mailboxChannel = null;
@@ -569,6 +597,8 @@ export class CoosKernel implements CurrentTaskPort {
     this.recomputeEarliestDeadline();
   }
 
+  nowNs(): bigint { return this.monotonicClock(); }
+
   waitUntil(deadlineNs: bigint): boolean {
     const task = this.tasks[this.currentTaskId ?? 0];
     assert.ok(task && task.state === "running" && task.waitingChannel === null);
@@ -745,6 +775,12 @@ export class CoosKernel implements CurrentTaskPort {
    * Returns false when no READY task exists (triggers idle hooks).
    */
   runStep(): boolean {
+    const ran = this.runScheduledTask();
+    if (ran) this.onTaskBoundary?.();
+    return ran;
+  }
+
+  private runScheduledTask(): boolean {
     if (this.systemState === "shutdown") return false;
     this.wakeExpiredTimers();
     this.finishRound();

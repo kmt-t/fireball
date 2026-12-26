@@ -30,7 +30,7 @@ export function validate(sources, targets) {
   assert.ok(section.referenceKeywords.includes(link.source), "wrong reference section");
   assert.ok(section.heading.includes(link.target.replaceAll("-", "_")), "wrong WIT operation section");
   assert.equal(link.relation, "preserves");
-  assert.equal(link.scope, "two-edge-receiver-first");
+  assert.equal(link.scope, "one-channel-receiver-first");
   assert.match(read("docs/components/tier1_interface/wit/ipc_router_contract.wit"),
     /^\s*receive-message:\s*func\(\)\s*->\s*result<ipc-message, ipc-status>;/m);
   assert.deepEqual(link.tests, ["TEST-IPCR-17", "TEST-IPCR-18", "TEST-COOS-12"]);
@@ -41,7 +41,7 @@ export function validate(sources, targets) {
     assert.equal(cases.length, 1, id);
     if (id.startsWith("TEST-IPCR")) assert.ok(cases[0].referenceKeywords.includes(link.source), id);
   }
-  assert.equal(link.property, "select_detaches_all_edges");
+  assert.equal(link.property, "select_detaches_receiver");
   return link;
 }
 

@@ -31,6 +31,7 @@ interface execution {
     }
 
     /// vIRQ階層へ原因イベントを渡す（WASI pollableとは別経路）
+    /// 受領後の配送不能による破棄は vSoC が記録する。
     dispatch-interrupt-event: func(event: interrupt-event);
 
     /// 現在の実行状態を取得

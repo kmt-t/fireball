@@ -5,7 +5,7 @@
 
 ## 1. コンセプト
 <!-- traceability: {META_ConfigurableSystem} {META_Static_Resolution} {GLOBAL_IndependentHeap} {GLOBAL_StrictMemoryLimit} {ConsolidatedHeap} {GLOBAL_StaticScalability} {RoleBasedAccessControl} {vMMIO_Isolation} {META_RestrictedPhysicalAccess} -->
-Fireballハイパーバイザは、リソース制約の厳しい組み込み環境で動作するため、メモリサイズや最大リソース数をコンパイル時に固定する設計を採用する。設定はヘッダファイル形式のコンフィグファイル（`inc/fireball_config.hxx`）内のマクロ定義および `constexpr` 定数によって行われ、実行時オーバーヘッドを完全に排除する（ゼロコスト抽象化）。
+Fireballハイパーバイザは、リソース制約の厳しい組み込み環境で動作するため、メモリサイズや最大リソース数をコンパイル時に固定する設計を採用する。設定はヘッダファイル形式のコンフィグファイル（`inc/fireball_config.hxx`）内のマクロ定義および `constexpr` 定数によって行われ、構成値の計算をビルド時に完了する。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} {META_Static_Resolution} -->
@@ -17,6 +17,20 @@ Fireballハイパーバイザは、リソース制約の厳しい組み込み環
 ### 3.1 データ構造
 <!-- traceability: {Resource_Estimation_Model} -->
 コンフィグ項目は、実行時のオーバーヘッドを排除するため、主にプリプロセッサマクロおよび C++ `constexpr` 定数として定義される。設計段階でリソース使用量を概算し、制約適合性を検証するためのモデルを提供する。
+
+#### 固定構成の導出と受入条件
+<!-- traceability: {META_Static_Resolution} {GLOBAL_StaticScalability} {GLOBAL_IndependentHeap} {RoleBasedAccessControl} {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} -->
+
+構成入力は対象の搭載一覧と容量上限である。各コンポーネントの正本が定める制約を適用し、次の対応と必要数を同じ構成から生成する。生成表は読み取り専用とし、実行状態の配列だけを変更可能にする。
+
+| 構成入力 | 導出する対応と検査 | 実行時に確定するもの |
+| --- | --- | --- |
+| VM スロットと領域サイズ列 | 専用ヒープ、ランタイムアリーナの区間と総量。別プールごとに整列・範囲・非重複を検査 | 実行実体との結合、貸与、使用位置 |
+| サービス・サブシステムの URI、宛先ロール、依存先 | URI 索引、依存順、送信許可関係と宛先別チャネル。重複 URI、依存先欠落・循環、経路衝突を拒否 | 初期化、稼働公開、待機、再起動 |
+| プラットフォームが選んだデバイスと割込み源 | デバイスと担当サービスの対応、バッファ実体の区間、割込み源の配送候補。未結線と予約番号の競合を拒否 | I/O 占有、写像、ハンドラの有効化 |
+| 組込みホスト関数と固定モジュール | 名前・型の索引。固定した組合せでは import の解決先も検査 | ロード対象の同一性、差し替え時の再解決 |
+
+各プールの必要量は整列余白を含む区間長の総和とする。アドレス加算・件数・配列サイズの表現範囲を検査してから対象の整数型へ変換する。外部予約や他用途の領域を含めて上限超過なら構成を拒否する。内数の SHM はカーネル予算に一度だけ計上する。定数表は ROM、待機や貸与などの可変状態は RAM に計上し、物理バック領域を持たない仮想予約を RAM に加算しない。
 
 ### 3.2 内部ブロック図
 <!-- traceability: {Resource_Estimation_Model} -->
@@ -51,7 +65,7 @@ graph TD
 | `FB_CONF_MAX_SHM_PAGES` | FC=14で予約する仮想アドレススロット数。物理SHMバイト予算とは独立 | `32`（`vmmio_concept.py` 基準値） | |
 | `FB_CONF_MEMORY_POOL_SIZE` | 管理対象の静的メモリプール総量 | 要求と対象構成で定義 | |
 
-`FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各要素が表す物理配置と、各プールを要求上限内へ収める具体的な割当式は対象構成で定義する。
+`FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各スロットの基点は、プール先頭に先行スロットの配置幅の累積和を加えた値とする。配置幅は使用可能サイズに必要な整列余白を加えた値であり、余白を貸し出さない。対象構成はプール基点・整列条件と物理上限を与える。
 
 ##### 対象ターゲット物理構成（STM32C562 / NUCLEO-C562RE・Renode）
 
@@ -76,6 +90,8 @@ graph TD
 ロールの型と列挙値は [`ipc_router_contract.wit`](docs/components/tier1_interface/wit/ipc_router_contract.wit) の `types.role` を正本とする。ロール間の通信許可は [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)（名前解決パイプラインとアクセス制御フロー）の許可マトリクスを正本とする。
 
 本コンポーネントは許可マトリクスをビルド時構成 `FB_CONF_ROUTER_ROLE_MATRIX` へ反映する。ロールの意味と許可セルを本書で再定義しない。
+
+IPC で公開する各宛先インスタンスに一つの論理チャネルを割り当てる。必要数は公開する宛先の数に等しい。同じ種別でも異なる宛先には別番号を割り当てる。送信許可表から宛先ごとに送信可能なロールを求め、空なら構成を拒否する。許可関係の件数はチャネル数に加算しない。論理番号を予約と他用途を除いた物理番号へ単射で対応付け、利用可能数の不足、重複、配列範囲外を拒否する。
 
 #### 3.3.3 HAL
 <!-- traceability: {META_ConfigurableSystem} -->
@@ -226,9 +242,11 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 本コンポーネントは静的設定の正本であり、実行時アルゴリズムを持たない。
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-設定値と上限の直接検査は、対応するテスト仕様を用いる。
+[system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 と TEST-CFG-10 で生成結果を照合し、TEST-CFG-11 で異常構成を個別に拒否できることを確認する。
 
 ### 7.1 形式検証との対応
+
+[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。自然数上の証明であり、整列幅の算出、実機の整数幅、URI の一意性、実際の許可表と物理番号への変換は対象構成で照合する。
 
 実行時変更禁止および定義済みリソース予算への適合性は、静的設定契約として [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) および Lean 4 の固定容量モデルで検証する（対象構成が TBD の数値予算は確定後に静的検査で確認する）。
 

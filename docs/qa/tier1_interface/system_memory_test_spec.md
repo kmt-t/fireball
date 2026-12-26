@@ -8,7 +8,7 @@
 パーティション貸与ポリシー、型付きスロット貸与、共有ブロックのRAII所有権契約、および公開APIの最小面を検証する。物理メモリ保護方式とARMv8-Mでの実装はTBDとし、Tier 2の実装仕様が確定した後に受け入れ条件を定める。
 
 ## 2. テストケース一覧
-<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} -->
+<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} {ResourceLifecycle} -->
 
 ### パーティション管理 (system_memory.md (Partition Manager))
 <!-- traceability: {GLOBAL_Policy_Memory} {GLOBAL_IndependentHeap} {MemoryIsolation} -->
@@ -21,17 +21,18 @@
 | TEST-MEM-03 | 総割当量の上限 | - | 複数回`acquire-task-heap`/`acquire-slot`/`allocate-shared` | `total_allocated_bytes <= FB_CONF_MEMORY_POOL_SIZE`を常に満たす | `{GLOBAL_StrictMemoryLimit}` |
 | TEST-MEM-04 | 所有者task-idの自動設定 | - | `acquire-task-heap`/`acquire-slot`/`allocate-shared` | 呼び出し元task-idが自動設定される（`block.owner != 0`） | - |
 | TEST-MEM-05 | `release-task-heap`/`release-slot`は所有者のみ実行可能 | 他タスクが確保したブロック | 別task-idから`release-task-heap`/`release-slot` | 拒否される（`memory-error`: `invalid-owner`） | 「所有者タスクのみ実行可能」 |
+| TEST-MEM-35 | 新規貸与の時間的隔離 | 旧内容だけを変えた2実行で同じ物理領域の再利用を確認する | 通常返却と障害回収、別 ID と ID 再利用を組み合わせる。新しい借り手が初回読取り後に一部を書き、未書込み部分を含めて再読する | 値と成否の列が両実行で一致し、書込み済み部分には新しい値が反映される。対照として同一ブロックの明示的な IPC 移譲では送信内容を保持する | `{MemoryIsolation}`, `{OwnershipTransfer}` |
 | TEST-MEM-08 | `claim`は有効なハンドルを要求する | 無効・解放済みハンドル | `claim(handle)` | 拒否される（`memory-error`: `invalid-owner`または`out-of-bounds`） | claim 事前条件 |
 | TEST-MEM-09 | HAL固定バッファと共有メモリの分離 | HAL固定スロットをRuntimeへマップ | I/O開始時に`map-buffer`で固定スロットを取得し、完了時に`unmap-buffer`する | HAL固定バッファは共有メモリと別プールであり、`allocate-shared`を呼び出さない。DYNAMICマッピングはRuntime寿命を越えて残らない | runtime_vmmio.md |
 
 ### `shared-block`ライフサイクル（契約レベル）
-<!-- traceability: {OwnershipTransfer} -->
+<!-- traceability: {OwnershipTransfer} {ResourceLifecycle} {GOTCHA-IPC-02} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-MEM-10 | `allocate-shared`→`release`→`claim`の所有権移動 | タスクAが`allocate-shared`済み | ライフサイクル手順を実行 | `release`後はA側で無効化され、`claim`後はB側が所有権を得る（二重所有なし） | `{OwnershipTransfer}` |
-| TEST-MEM-10c | `rollback_transfer()`による所有権の復元 | `release()`済みで送信中断 | `rollback_transfer(handle)`を送信タスクの実行コンテキストから実行 | 所有権が送信元タスクへ復元される（ダングリングのまま放置されない）。物理的なページ再マッピング挙動の検証は [`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md) TEST-MEM-33(物理)を正本とする | ipc_router.md |
-| TEST-MEM-10d | 所有権変更通知フック | `PageMappingCallbacks`を登録済み | `release()`、`claim()`、`rollback_transfer()`を順に実行 | 所有権変更ごとに`on_owner_changed`が旧・新所有者を通知し、再利用可能な所有ビューの作成時だけ`on_map_page`が発火する。コールバックはtask-idを引数で自己申告させない | [`system_memory.md`](docs/components/tier1_interface/system_memory.md)「共有ページマッピング・所有権変更通知フック」 |
+| TEST-MEM-10c | 終了時の返還と回収 | 送信者が応答待ち、配送先確定済み | 受信前後でそれぞれ受信者または送信者を終了する | 受信者終了なら送信者の再実行前に所有権が戻る。送信者終了なら領域を回収し、同じ ID の新タスクに引き継がせない。写像は TEST-MEM-33 で確認する | {GOTCHA-IPC-02} |
+| TEST-MEM-10d | 所有権変更通知フック | `PageMappingCallbacks`を登録済み | 移譲開始、受信、取消しに伴う返還の各段階で通知列を観測 | 所有権変更ごとに`on_owner_changed`が旧・新所有者を通知し、再利用可能な所有ビューの作成時だけ`on_map_page`が発火する。コールバックはtask-idを引数で自己申告させない | [`system_memory.md`](docs/components/tier1_interface/system_memory.md)「共有ページマッピング・所有権変更通知フック」 |
 | TEST-MEM-11 | `shared-block`のRAII自動解放 | Bがdropする | drop実行 | メモリが自動解放される（明示的`release`呼び出し不要） | `{OwnershipTransfer}` |
 | TEST-MEM-12 | `shm-id`のkv_pairエンコーディング | IPC送信 | メッセージ構築 | 型スコープ上位3bit=`0b010`（リソース/`ScopeKind.RESOURCE`）、下位5bit=`0b00001`（u32）、結合値`0x41`のkv_pairとして格納される。`ipc_router.md`の型語彙表にない独自の`dtype=handle`やサイドバンド印は使わない | ipc_router.md |
 | TEST-MEM-13 | `query()`/`check_ownership()`が削除されている | - | APIサーフェスを確認 | これらのAPIは存在しない（`shared_block.get_size()`/`get_owner()`で代替） | ADR-MEM-03 |
@@ -51,19 +52,28 @@
 
 ### 固定パーティションの返却後再利用
 
-固定2スロット構成をテスト側で選び、先行スロットの返却と再貸与を4回繰り返す。
+[system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 と同じ 2 スロットで、先行スロットの返却と再貸与を4回繰り返す。後続スロットを先に取得する場合も、貸与基点と実サイズは同じとする。別のスロットに空きがあっても、指定済みスロットの二重貸与は拒否する。
 他タスクの領域、owner、実体identityおよび全バイトを保存する。
 対象領域はゼロ初期化し、総貸与量を増やさない。
 製品既定のVMスロット数は変更しない。
 
-### 形式検証の確認項目
-<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} -->
+Python 概念モデルの `test_cfg_09_fixed_vm_layout` で両方の取得順を試し、先行枠を4回再起動しても後続枠の内容とアリーナ使用位置が変わらないことを確認した。TS 参照実装では共通幅 1024 B のとき初回から二領域が重なるため、修正と再検証が必要である。
 
-以下は [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) で証明済みの共有メモリ所有権不変条件である。
+### 形式検証の確認項目
+<!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} {ResourceLifecycle} -->
+
+FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean)、04〜06 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) で検証する。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
 | FORMAL-MEM-01 | SHM 所有権移譲の単一所有と拒否時保全 | `transferShm_exclusive`, `transferShm_denied_preserves` | `sorry` なしで証明成立 |
+| FORMAL-MEM-02 | 未完了要求に属する割当ての取消し | `cancelLoan_effect` | 生存送信者への返還、終了時の回収、別割当ての不変。割当ての同一性と送信者の生存判定は前提とし、実際の終了順序と写像は TEST-MEM-10c、33 で照合する |
+| FORMAL-MEM-03 | 同じ番号での再貸与 | `indistinguishable`、`close_all`、`old_view_closed`、`new_view_authorized` | 同じ入力値の新旧を区別できないこと、対象スロットの旧ビューだけを外し以後の再発行でも失効を保つこと、新しいビューに現行の許可判定を適用することを確認する。全経路の網羅は実装側の責務 |
+| FORMAL-MEM-04 | 物理プールの直和分割 | `covers`、`inside_pool`、`disjoint`、`stable_suffix`、`invariant` | 任意の有限操作列で空き・貸与中・回収待ちの合計が容量に一致し、区間は重複せず、編集した区間より後ろの基点と使用中スロットの一意性を保つ |
+| FORMAL-MEM-05 | 返却後のアクセスと再貸与 | `checked`、`returned`、`no_reuse`、`slot_reserved`、`retiring_next` | 返却後の新規アクセスを拒否し、参照が残る間は別番号による物理領域の貸与も別領域への同じ番号の発行も拒否する |
+| FORMAL-MEM-06 | 空き容量の変化 | `allotted`、`refusal`、`immediate_recovery`、`return_pending`、`last_recovers`、`reissue_after_last` | 成功時だけ要求分を空きから引く。参照がなければ即時に、残れば最後の参照の終了時に同じ容量が戻る。候補選択と参照追跡の完全性は実装側で照合する |
+
+192 B の例では先頭の A に 64 B、次の B に 128 B を貸与する。A の返却後に参照が 2 本、1 本と残る間は C への 64 B の貸与を拒否し、最後の 1 本が外れた後に先頭へ貸与する。B は全期間を通じて半開区間 `[64, 192)` を保持する。同じ操作列を Python 概念モデルで実行する試験は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-36 に示す。
 
 ### 移譲中の所有者検査
 <!-- traceability: {GOTCHA-MEM-01} -->
@@ -77,7 +87,7 @@
 TEST-MEM の証拠を実行層ごとに区別する。
 
 - 08、10 は 選択受信試験（[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts)） で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
-- 10c は IPC 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で受信者終了時の所有権回復と旧写像を照合。10d は 通知列の試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
+- 10c は IPC 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で受信者終了時の返還、送信者終了時の回収と ID 再利用を照合。10d は 通知列の試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
 - 26〜30 は同じ TS 試験で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
 - 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。これらの TS 専用試験と 31・32 の C++ 境界・領域配置は今回の対象外。
 
@@ -87,7 +97,7 @@ TEST-MEM の証拠を実行層ごとに区別する。
 
 ## 4. 未検証・スコープ外
 
-- `TEST-MEM-05` の `invalid-owner` 境界（`release_task_heap` における非所有者拒否）および型付き `acquire-slot` / `release-slot` は未検証範囲として追跡し、`TEST-MEM-08` や `TEST-MEM-10d` の確認をもって完了とみなさない。
+- `TEST-MEM-05` のうち、Python 概念モデルでは別 VM からの返却要求に対する `invalid-owner` と元の貸与の維持を確認した。本番実装での同境界と型付き `acquire-slot` / `release-slot` は未検証範囲として追跡し、`TEST-MEM-08` や `TEST-MEM-10d` の確認をもって完了とみなさない。
 - 共有メモリのソフトウェア所有権・vMMIO通知（TEST-MEM-14..TEST-MEM-16）は [`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md) を参照する。ARMv8-Mの物理メモリ保護と実機受け入れ条件はTBDである。
 - vMMIO PTE / TLB の具体的な物理挙動（マッピング登録・アンマップ・再マッピング）は本書のスコープ外であり、`runtime_memory_test_spec.md` を正本とする（本契約はvMMIO等の内部シンボル・アドレス体系を一切参照しないため）。
 

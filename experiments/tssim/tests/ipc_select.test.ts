@@ -6,10 +6,11 @@ import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { fixture, uri } from "./ipc_fixture.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 
+const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
 
 test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge is reusable", () => {
-  const { coos, ipc, memory, task, runtime, debuggerId, server, lookup, receive } = fixture();
+  const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive } = fixture();
   const a = lookup(runtime), b = lookup(debuggerId);
   assert.notEqual(a, b);
   const state = () => [coos.getChannelState(a), coos.getChannelState(b)];
@@ -24,34 +25,44 @@ test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge
   assert.ok(send.ok);
   assert.deepEqual(state(), ["none", "none"]);
   assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
-  const other = task("core_service");
-  assert.equal(receive(other).ok, false);
-  assert.deepEqual(state(), ["recv", "none"]);
-  const next = coos.runAsTask(runtime, () => ipc.sendMessage(a, []));
-  assert.ok(next.ok);
+  assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])), busy);
+  const got = receive();
+  assert.ok(got.ok);
+  assert.equal(got.value, send.value);
   assert.equal(memory.claimShared(server, handle).ok, false);
-  for (const [id, expected] of [[other, next.value], [server, send.value]] as const) {
-    const got = receive(id);
-    assert.ok(got.ok);
-    assert.equal(got.value, expected);
-    if (id === server) {
-      assert.equal(memory.claimShared(server, handle).ok, false);
-      const grantedHandle = coos.runAsTask(id, () => got.value.entries.at(0).value);
-      assert.ok(memory.claimShared(server, grantedHandle).ok);
-    }
-    assert.equal(coos.runAsTask(id, () => ipc.replyMessage(got.value, 7)), "success");
-  }
+  const grantedHandle = coos.runAsTask(server, () => got.value.entries.at(0).value);
+  assert.ok(memory.claimShared(server, grantedHandle).ok);
+  assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])), busy);
+  assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 7)), "success");
+  assert.ok(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])).ok);
   assert.equal(memory.readSharedOwner(handle), debuggerId);
   assert.equal(memory.claimShared(server, handle).ok, false);
 });
 
-test("TEST-IPCR-17: already waiting senders retain arrival order across edges", () => {
+test("TEST-IPCR-29: receive before reply faults before registering any waiter", () => {
+  const { coos, ipc, runtime, debuggerId, server, lookup, receive } = fixture();
+  const a = lookup(runtime), b = lookup(debuggerId);
+  const sent = coos.runAsTask(runtime, () => ipc.sendMessage(a, []));
+  assert.ok(sent.ok && receive().ok);
+  assert.throws(() => receive(), /IPC receive before reply/);
+  assert.equal(coos.getTaskState(server), "ready");
+  assert.equal(coos.getChannelState(b), "none");
+  assert.equal(coos.getTaskState(runtime), "blocked_send");
+  assert.ok(coos.terminateTask(server).ok);
+  assert.equal(sent.value.cancelled, true);
+  assert.equal(coos.getTaskState(runtime), "ready");
+  assert.ok(coos.runAsTask(debuggerId, () => ipc.sendMessage(b, [])).ok);
+});
+
+test("TEST-IPCR-17: busy destination rejects the other role until reply", () => {
   const { coos, ipc, runtime, debuggerId, server, lookup, receive } = fixture();
   for (const id of [debuggerId, runtime]) {
     const channel = lookup(id);
     assert.ok(coos.runAsTask(id, () => ipc.sendMessage(channel, [])).ok);
-  }
-  for (const id of [debuggerId, runtime]) {
+    if (id === debuggerId) {
+      const other = lookup(runtime);
+      assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(other, [])), busy);
+    }
     const got = receive();
     assert.ok(got.ok);
     assert.equal(got.value.senderId, id);
@@ -125,14 +136,14 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
   const block = memory.allocateShared(peer, 8);
   assert.ok(block.ok);
   const handle = block.value.handle;
-  assert.throws(() => coos.runAsTask(peer, () => ipc.sendMessage(edge, [
+  assert.deepEqual(coos.runAsTask(peer, () => ipc.sendMessage(edge, [
     { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
-  ])), /Outstanding request/);
+  ])), busy);
   assert.equal(memory.readSharedOwner(handle), peer);
   const got = receive();
   assert.ok(got.ok);
   assert.equal(got.value, sent.value);
-  assert.throws(() => coos.runAsTask(peer, () => ipc.sendMessage(edge, [])), /Outstanding request/);
+  assert.deepEqual(coos.runAsTask(peer, () => ipc.sendMessage(edge, [])), busy);
   assert.equal(got.value.responseCode, 0xffffffff);
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 0xffffffff)), "err_invalid_response");
   assert.equal(coos.getTaskState(runtime), "blocked_send");

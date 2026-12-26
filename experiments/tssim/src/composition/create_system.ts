@@ -3,7 +3,7 @@ import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { Result, SchedulerError, SecurityRole, TaskId } from "../tier1_core/types.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
-import { loadServiceFromUri, type ServiceLoadDescriptor, type SystemService } from "../tier1_interface/service.ts";
+import { superviseServices, type ServiceLoadDescriptor, type ServiceStatus } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import { RuntimeMemory } from "../tier2_runtime/memory.ts";
@@ -20,11 +20,7 @@ import {
   ERRNO_FAULT,
   ERRNO_INVAL,
   ERRNO_SUCCESS,
-  flushPendingIpcRecv,
-  flushPendingIpcReply,
   HostCallBridge,
-  type PendingIpcRecv,
-  type PendingIpcReply,
 } from "../tier2_runtime/syscall.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
@@ -74,7 +70,7 @@ export interface SystemHandle {
   readonly memory: RuntimeMemory;
   readonly ipc: IpcRouter;
   readonly hal: StdioHalResolver;
-  readonly services: readonly SystemService[];
+  readonly services: readonly ServiceStatus[];
   readonly hostCalls: HostCallBridge;
   readonly eventRing: RuntimeEventRing | null;
   readonly profiler: GuestProfiler | null;
@@ -82,7 +78,7 @@ export interface SystemHandle {
   readonly jit: Wasm32JitPlugin | null;
   readonly debugger: Debugger | null;
   readonly debuggerStream: InMemoryDebuggerStream | null;
-  notifyServiceFault(name: string, reason: string): number | null;
+  shutdownServices(): boolean;
   runGuest(
     name: string,
     exportName: string,
@@ -159,8 +155,6 @@ function registerDedicatedHostCalls(
   ipc: IpcRouter,
   config: SystemConfig,
   coos: CoosKernel,
-  pendingIpc: (PendingIpcReply | undefined)[],
-  pendingRecv: (PendingIpcRecv | undefined)[],
   lastReceived: (IpcMessage | undefined)[],
 ): void {
   registerFireballCall(hostCalls, createFireballCallDispatcher({
@@ -168,8 +162,6 @@ function registerDedicatedHostCalls(
     ipc,
     maxKvPairsPerMessage: config.maxKvPairsPerMessage,
     maxTasks: config.maxTasks,
-    pendingIpc,
-    pendingRecv,
     onHalt: () => coos.shutdown(),
     onReset: () => { vsoc.reset(); },
   }, lastReceived));
@@ -220,18 +212,12 @@ function createRunGuest(
   coos: CoosKernel,
   vsoc: VsocRuntime,
   memory: RuntimeMemory,
-  ipc: IpcRouter,
-  pendingIpc: (PendingIpcReply | undefined)[],
-  pendingRecv: (PendingIpcRecv | undefined)[],
-  lastReceived: (IpcMessage | undefined)[],
 ): SystemHandle["runGuest"] {
   return (name, exportName, args = [], role = "runtime") => {
     let started = false;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
-      flushPendingIpcReply(pendingIpc, id, vsoc.currentMemory, ipc);
-      flushPendingIpcRecv(pendingRecv, id, vsoc.currentMemory, ipc, lastReceived);
       vsoc.deliverFromCoos(coos);
       if (!started) {
         started = true;
@@ -259,15 +245,6 @@ function runCleanups(cleanups: (() => void)[]): void {
   for (let i = cleanups.length - 1; i >= 0; i -= 1) {
     cleanups[i]!();
   }
-}
-
-function wireSystemServices(options: CreateSystemOptions, coos: CoosKernel): SystemService[] {
-  const services: SystemService[] = [];
-  for (const desc of options.services ?? []) {
-    const loaded = loadServiceFromUri(desc.name, desc.policy, coos, desc.role, desc.step);
-    if (loaded.ok) services.push(loaded.value);
-  }
-  return services;
 }
 
 const VSOC_CTL_CMDS = ["status", "recover", "reset", "destroy"] as const;
@@ -334,8 +311,6 @@ function wireVsoc(
   dbg: Debugger | null,
   dbgStream: InMemoryDebuggerStream | null,
   eventRing: RuntimeEventRing | null,
-  pendingIpc: (PendingIpcReply | undefined)[],
-  pendingRecv: (PendingIpcRecv | undefined)[],
   lastReceived: (IpcMessage | undefined)[],
   sink: FullPrintkSink,
 ): void {
@@ -351,7 +326,7 @@ function wireVsoc(
       return space.transferVdma(dst, src, len, vsoc.currentExecContext?.caller_task_id);
     },
   });
-  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, pendingIpc, pendingRecv, lastReceived);
+  registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, lastReceived);
   bindSharedMappings(memory, vsoc, config.maxShmBlocks);
   wireHalAndControl(hal, vsoc, ipc, coos, config, sink);
   if (dbg) {
@@ -401,14 +376,13 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const config = buildSystemConfig(options);
     const printk = new BufferedPrintkSink(true);
     const sink: FullPrintkSink = options.printkSink ?? printk;
-    const coos = new CoosKernel(config, sink);
+    // COOS alone emits synchronous exit events. The hook is private after composition.
+    let onExit: ((id: TaskId) => void) | undefined;
+    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id));
     cleanups.push(() => coos.shutdown());
     const memory = new RuntimeMemory(config);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
-    coos.onTaskTerminated = (id) => {
-      memory.reclaimTaskResources(id);
-      ipc.reclaimTaskBlocks(id);
-    };
+    const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,
@@ -416,7 +390,12 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalPollables,
       config.maxHalInterfaces,
     );
-    const services = wireSystemServices(options, coos);
+    const { services, taskExited, shutdownServices } = superviseServices(options.services ?? [], coos, ipc);
+    onExit = id => taskExited(id, () => {
+      lastReceived[id] = undefined;
+      memory.reclaimTaskResources(id);
+      ipc.reclaimTaskBlocks(id);
+    });
     const hostCalls = new HostCallBridge(config.maxHostCalls);
     registerWasiPreview1(hostCalls, hal, sink, {
       args: options.wasiArgs,
@@ -450,16 +429,9 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const vsoc = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), instanceId);
     vsocRef = vsoc;
     cleanups.push(() => vsoc.destroy());
-    const pendingIpc = new Array<PendingIpcReply | undefined>(config.maxTasks + 1).fill(undefined);
-    const pendingRecv = new Array<PendingIpcRecv | undefined>(config.maxTasks + 1).fill(undefined);
-    const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
-    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, pendingIpc, pendingRecv, lastReceived, sink);
+    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, lastReceived, sink);
 
-    const runGuest = createRunGuest(coos, vsoc, memory, ipc, pendingIpc, pendingRecv, lastReceived);
-    const notifyServiceFault = (name: string, reason: string): number | null => {
-      const svc = services.find((s) => s.name === name);
-      return svc ? svc.handleRestartEvent(reason) : null;
-    };
+    const runGuest = createRunGuest(coos, vsoc, memory);
     let destroyed = false;
     const destroy = (): void => {
       if (destroyed) return;
@@ -484,7 +456,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       debugger: dbg,
       debuggerStream: dbgStream,
       runGuest,
-      notifyServiceFault,
+      shutdownServices,
       destroy,
     };
   } catch (error) {

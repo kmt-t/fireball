@@ -5,6 +5,7 @@
   and call_indirect soundness.
 -/
 import Fireball.Wasm
+import Fireball.Tier1
 
 namespace Fireball.Tier2
 
@@ -168,5 +169,81 @@ theorem failed_start_keeps_guest {Guest : Type} (previous : Option Guest)
     (g : Guest) (startGuest : Guest → Option Guest) (failed : startGuest g = none) :
     commitGuest previous (prepareGuest (some g) startGuest) = previous := by
   simp [prepareGuest, failed, commitGuest]
+
+/-! IPC_SEND takes bytes, including bit patterns that might look like handles.
+The host builds a length word and data words. The high byte of each key
+is the functional u32 type (1). Only this byte determines the resource class. -/
+namespace GuestIpc
+
+def encode (length : Nat) (words : List Nat) : List (Nat × Nat) :=
+  (length :: words).zipIdx.map fun (value, i) => (2^24 + i, value)
+
+def loans (kv : List (Nat × Nat)) :=
+  kv.filterMap fun (key, value) =>
+    if key / 2^29 % 8 = 2 then some value else none
+
+theorem no_resource_loans (length : Nat) (words : List Nat) (fits : words.length ≤ 7) :
+    loans (encode length words) = [] := by
+  apply List.eq_nil_iff_forall_not_mem.mpr
+  intro v hv
+  obtain ⟨kv, hkv, hv⟩ := List.mem_filterMap.mp hv
+  obtain ⟨⟨w, i⟩, hi, rfl⟩ := List.mem_map.mp hkv
+  have bound := List.mem_zipIdx_iff_getElem?.mp hi
+  have small : i < (length :: words).length := by
+    obtain ⟨lt, _⟩ := List.getElem?_eq_some_iff.mp bound
+    exact lt
+  simp only [List.length_cons] at small
+  have zero : (2^24 + i) / 2^29 = 0 := by omega
+  simp [zero] at hv
+
+/-! One synchronous import. The stack starts just after argument removal.
+Only the channel's accepted terminal action may publish a result. -/
+open Fireball.Tier1.IpcChannel
+
+structure Call where
+  pending : Bool
+  stack : List Nat
+  output : Nat
+
+def publish (c : Call) (errno : Nat) (out : Nat) : Call :=
+  if c.pending then ⟨false, errno :: c.stack, out⟩ else c
+
+def start (xs : Ledger) (i : Nat) (stack : List Nat) (out : Nat) : Ledger × Call :=
+  let (r, ys) := step xs (.send i)
+  let c : Call := ⟨true, stack, out⟩
+  (ys, match r with | .busy => publish c 10 out | _ => c)
+
+def advance (s : Ledger × Call) (a : Action) (code : Nat) (failed : Bool) : Ledger × Call :=
+  let (r, ys) := step s.1 a
+  let c := s.2
+  (ys, match r, a with
+    | .done, .reply _ => publish c 0 code
+    | .done, .cancel _ => publish c (if failed then 56 else 11) c.output
+    | _, _ => c)
+
+theorem busy_preserves (x : Entry) (xs : Ledger) (i out : Nat) (st : List Nat) :
+    start (x :: xs) i st out = (x :: xs, ⟨false, 10 :: st, out⟩) := by
+  rfl
+
+theorem receive_still_waits (i code out : Nat) (st : List Nat) (f : Bool) :
+    advance (start [] i st out) .receive code f =
+      ([(i, .delivered)], ⟨true, st, out⟩) := by rfl
+
+theorem reply_after_receive (i code out : Nat) (st : List Nat) :
+    advance (advance (start [] i st out) .receive code false) (.reply i) code false =
+      ([], ⟨false, 0 :: st, code⟩) := by
+  simp [advance, start, step, publish]
+
+theorem cancel_preserves_output (i code out : Nat) (p : Phase) (st : List Nat) (f : Bool) :
+    advance ([(i, p)], ⟨true, st, out⟩) (.cancel i) code f =
+      ([], ⟨false, (if f then 56 else 11) :: st, out⟩) := by
+  cases p <;> simp [advance, step, publish]
+
+theorem published_once (xs : Ledger) (c : Call) (h : c.pending = false)
+    (a : Action) (code : Nat) (f : Bool) :
+    (advance (xs, c) a code f).2 = c := by
+  cases a <;> simp [advance, publish, h] <;> split <;> simp_all
+
+end GuestIpc
 
 end Fireball.Tier2

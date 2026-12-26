@@ -13,10 +13,16 @@ Implementation Invariants & Gotchas:
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from types import TracebackType
 from typing import Generic, TypeVar
+
+if __package__:
+    from .loader_concept import BumpAllocator
+else:
+    from loader_concept import BumpAllocator
 
 BACKS = ["components/tier2_runtime/runtime_memory.md"]
 
@@ -28,6 +34,7 @@ T = TypeVar("T")
 
 FB_CONF_MEMORY_POOL_SIZE = 23552  # system_config.md: sum of all sub-pools (bytes)
 FB_CONF_TASK_HEAP_SIZES = (4096,)  # system_config.md: per-VM-slot partition-size table
+FB_CONF_RUNTIME_BUMP_ARENA_BYTES = 131072  # Separate simulator arena per VM.
 FB_CONF_MAX_TASKS = 16
 FB_CONF_MAX_SHM_PAGES = 32
 FB_PAGE_SIZE = 4096  # 4KB SHM page size
@@ -90,6 +97,41 @@ class Result(Generic[T]):
 # -----------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class VmLayout:
+    heap_offset: int
+    heap_size: int
+    arena_offset: int
+    heap_end_with_padding: int
+
+
+def vm_layouts(sizes: tuple[int, ...], alignment: int) -> tuple[VmLayout, ...]:
+    """StaticConfig.base over padded widths. Padding is never lent."""
+    if alignment <= 0 or alignment & (alignment - 1):
+        raise ValueError("Invalid heap alignment")
+    offset = 0
+    layouts = []
+    for index, size in enumerate(sizes):
+        if size <= 0:
+            raise ValueError("Empty VM partition")
+        end = offset + ((size + alignment - 1) & -alignment)
+        arena_offset = index * FB_CONF_RUNTIME_BUMP_ARENA_BYTES
+        if end > 0xFFFF_FFFF or arena_offset + FB_CONF_RUNTIME_BUMP_ARENA_BYTES > 0xFFFF_FFFF:
+            raise ValueError("VM layout exceeds 32-bit pool size")
+        layouts.append(VmLayout(offset, size, arena_offset, end))
+        offset = end
+    return tuple(layouts)
+
+
+@dataclass(frozen=True, eq=False)
+class VmBinding:
+    """One execution lifetime supplied by the scheduler, independent of numeric ID reuse."""
+
+    slot: int
+    task_id: int
+    runtime_id: int
+
+
 @dataclass
 class PartitionView:
     """Fixed-size non-owning partition view leased to a specific task."""
@@ -98,12 +140,13 @@ class PartitionView:
     base_address: int
     size: int
     data: bytearray
+    active: bool = True
 
     def is_valid_for(self, task_id: int) -> bool:
-        return self.owner == task_id
+        return self.active and self.owner == task_id
 
 
-@dataclass
+@dataclass(eq=False)
 class PoolRef(Generic[T]):
     """Typed slot reference within static pool."""
 
@@ -167,36 +210,71 @@ class VMMIOPTERegistry:
 # -----------------------------------------------------------------------------
 
 
+@dataclass(eq=False)
+class ShmSlot:
+    """One physical interval and its independent virtual reservation."""
+
+    page_idx: int
+    base_address: int
+    size: int
+    owner: int | None  # None represents R. In-flight IPC stays in L.
+    claimable: bool = False
+    pins: set[SharedPin] = field(default_factory=set)
+
+    @property
+    def shm_id(self) -> int:
+        return self.page_idx << 8  # One block per virtual page, slot_idx = 0.
+
+
+class SharedPin:
+    """An outstanding trusted operation. Its completion grants no new access."""
+
+    def __init__(self, manager: MemoryManager, slot: ShmSlot) -> None:
+        self._manager = manager
+        self._slot = slot
+        assert slot.owner not in (None, FB_TASK_ID_FLIGHT) and not slot.claimable
+        slot.pins.add(self)
+
+    def finish(self) -> None:
+        slot = self._slot
+        if self not in slot.pins:
+            return
+        slot.pins.remove(self)
+        if slot.owner is None and not slot.pins:
+            self._manager._reclaim(slot)
+
+
 class SharedBlock:
     """RAII-managed shared memory block for zero-copy IPC."""
 
-    def __init__(
-        self,
-        shm_id: int,
-        page_idx: int,
-        slot_idx: int,
-        size: int,
-        owner: int,
-        base_address: int,
-        manager: MemoryManager,
-    ):
-        self.shm_id = shm_id
-        self.page_idx = page_idx
-        self.slot_idx = slot_idx
-        self.size = size
-        self.owner = owner
-        self.base_address = base_address
+    def __init__(self, manager: MemoryManager, slot: ShmSlot) -> None:
+        assert slot.owner is not None
+        self._slot = slot
+        self.shm_id = slot.shm_id
+        self.page_idx = slot.page_idx
+        self.slot_idx = 0
+        self.size = slot.size
+        self.owner = slot.owner
+        self.base_address = slot.base_address
         self._manager = manager
         self._is_active = True
         self._is_in_flight = False
 
+    def pin(self, caller_task_id: int) -> SharedPin:
+        """Record a use before starting work that may outlive this view."""
+        self.get_address(caller_task_id)
+        return SharedPin(self._manager, self._slot)
+
     def get_address(self, caller_task_id: int) -> int:
         assert self._is_active, "Cannot access released or dropped SharedBlock"
-        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot access SharedBlock"
+        assert self.owner == caller_task_id, (
+            "{NonOwnerAccessBlock}: non-owner cannot access SharedBlock"
+        )
+        assert self._slot.owner == self.owner
         return self.base_address
 
     def get_size(self, caller_task_id: int) -> int:
-        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot access SharedBlock"
+        self.get_address(caller_task_id)
         return self.size
 
     def get_owner(self) -> int:
@@ -205,20 +283,24 @@ class SharedBlock:
     def release(self, caller_task_id: int) -> int:
         """Revoke sender access and prepare for transfer (unmaps from vMMIO & flushes TLB)."""
         assert self._is_active, "Cannot release inactive SharedBlock"
-        assert self.owner == caller_task_id, "{NonOwnerAccessBlock}: non-owner cannot release SharedBlock"
+        assert self.owner == caller_task_id, (
+            "{NonOwnerAccessBlock}: non-owner cannot release SharedBlock"
+        )
         self._is_active = False
         self._is_in_flight = True
+        self._slot.owner = FB_TASK_ID_FLIGHT
         # Unmap from vMMIO page table and invalidate TLB (Revoke phase)
         self._manager.vmmio_registry.unmap_page(self.page_idx)
         return self.shm_id
 
     def drop(self) -> None:
-        """RAII drop handler: automatically deallocates physical buffer if still owned."""
+        """Close access immediately. The last pin releases the reservation."""
         if self._is_active:
             self._is_active = False
-            self._manager._deallocate_shared_slot(self.page_idx, self.slot_idx, self.owner)
-        elif self._is_in_flight:
-            pass
+            self._manager.vmmio_registry.unmap_page(self.page_idx)
+            self._slot.owner = None
+            if not self._slot.pins:
+                self._manager._reclaim(self._slot)
 
     def __del__(self) -> None:
         self.drop()
@@ -245,86 +327,142 @@ class MemoryManager:
     (tier1_interface/system_memory.md), realized via system_allocator / shm_allocator
     (runtime_memory.md)."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        shm_capacity: int = FB_CONF_SHM_SIZE,
+        task_heap_sizes: tuple[int, ...] = FB_CONF_TASK_HEAP_SIZES,
+        heap_alignment: int = 1,
+    ) -> None:
+        assert 0 <= shm_capacity <= FB_CONF_SHM_SIZE
+        self.shm_capacity = shm_capacity
         self.pool_base: int = 0
         self.pool_size: int = 0
         self.total_allocated_bytes: int = 0
-        self.shm_allocated_bytes: int = 0
         self.vmmio_registry = VMMIOPTERegistry()
-        # Per-task pool partitions use configured sizes; these are not WASM pages.
-        self.partition_owners: dict[int, PartitionView] = {}
+        self.layouts = vm_layouts(task_heap_sizes, heap_alignment)
+        self._alignment = heap_alignment
+        self._typed_capacity = 0
+        self._typed_bytes = 0
+        self._bindings: list[VmBinding | None] = [None] * len(self.layouts)
+        self._heaps: list[PartitionView | None] = [None] * len(self.layouts)
+        self._arenas: list[BumpAllocator | None] = [None] * len(self.layouts)
+        self.current_vm: VmBinding | None = None
         # Typed slot pools
         self.typed_slots: dict[type, list[PoolRef]] = {}
-        # Shared block slots (page_idx -> (slot_idx -> metadata))
-        self.shm_slots: dict[int, dict[str, object]] = {}
+        self.shm_slots: dict[int, ShmSlot] = {}
 
     def init_manager(self, pool_base: int, pool_size: int) -> Result[bool]:
         """Initialize physical pool with 64KB WASM page alignment."""
         assert pool_base % FB_WASM_PAGE_SIZE == 0, (
             f"pool_base 0x{pool_base:X} must be 64KB aligned (WasmPageAlignment)"
         )
+        if self.shm_slots or any(self._bindings) or self.total_allocated_bytes:
+            raise ValueError("Cannot reset a pool with live reservations")
+        if pool_base < 0 or pool_size < 0 or pool_base + pool_size > 1 << 32:
+            raise ValueError("Pool outside the 32-bit address space")
+        if pool_base % self._alignment:
+            raise ValueError("Misaligned VM pool")
+        end = self.layouts[-1].heap_end_with_padding if self.layouts else 0
+        if end + self.shm_capacity > pool_size:
+            raise ValueError("Static reservations exceed pool capacity")
+        self._typed_capacity = pool_size - end - self.shm_capacity
         self.pool_base = pool_base
         self.pool_size = pool_size
         self.total_allocated_bytes = 0
-        self.shm_allocated_bytes = 0
         return Result(value=True)
 
     # --- Partition Management (system_memory.md: task-heap acquire-task-heap / release-task-heap) ---
-    def acquire_task_heap(self, owner: int) -> Result[PartitionView]:
-        """Lease a fixed-size partition to a task (NOT a general-purpose heap allocator)."""
-        if owner in self.partition_owners:
-            return Result(
-                error=MemoryErrorResult(
-                    "ERR_ALREADY_ACQUIRED",
-                    RecoveryStrategy(
-                        RecoveryAction.RETRY,
-                        f"Task {owner} already has an active partition",
-                    ),
-                )
-            )
+    def bind_vm(self, slot: int, task_id: int, runtime_id: int) -> VmBinding:
+        """Management-side startup. A busy slot has no fallback to another slot."""
+        if (
+            not self.pool_size
+            or not 0 <= slot < len(self.layouts)
+            or not 1 <= task_id <= FB_CONF_MAX_TASKS
+        ):
+            raise ValueError("Invalid VM slot or task")
+        if self._bindings[slot] or any(
+            b and (b.task_id == task_id or b.runtime_id == runtime_id) for b in self._bindings
+        ):
+            raise ValueError("VM slot, task or runtime already bound")
+        binding = VmBinding(slot, task_id, runtime_id)
+        self._bindings[slot] = binding
+        return binding
 
-        slot_index = len(self.partition_owners)
-        if slot_index >= len(FB_CONF_TASK_HEAP_SIZES):
-            return Result(
-                error=MemoryErrorResult(
-                    "ERR_POOL_EXHAUSTED",
-                    RecoveryStrategy(RecoveryAction.DEGRADE, "Physical memory pool exhausted"),
-                )
-            )
+    def _bound(self, vm: VmBinding | None) -> bool:
+        return vm is not None and 0 <= vm.slot < len(self.layouts) and self._bindings[vm.slot] is vm
 
-        slot_size = FB_CONF_TASK_HEAP_SIZES[slot_index]
-        if self.total_allocated_bytes + slot_size > self.pool_size:
-            return Result(
-                error=MemoryErrorResult(
-                    "ERR_POOL_EXHAUSTED",
-                    RecoveryStrategy(RecoveryAction.DEGRADE, "Physical memory pool exhausted"),
-                )
-            )
+    def end_vm(self, vm: VmBinding) -> None:
+        """Trusted COOS termination. Late notifications cannot retire a replacement."""
+        if self._bound(vm):
+            self._return_heap(vm.slot)
+            self._arenas[vm.slot] = None
+            self._bindings[vm.slot] = None
+            if self.current_vm is vm:
+                self.current_vm = None
 
-        offset = sum(FB_CONF_TASK_HEAP_SIZES[:slot_index])
-        base_addr = self.pool_base + offset
-        pv = PartitionView(
-            owner=owner,
-            base_address=base_addr,
-            size=slot_size,
-            data=bytearray(slot_size),
+    def acquire_runtime_arena(self, runtime_id: int) -> Result[BumpAllocator]:
+        vm = self.current_vm
+        if vm is None or not self._bound(vm) or vm.runtime_id != runtime_id:
+            return Result(error=self._invalid_vm())
+        arena = self._arenas[vm.slot]
+        if arena is None:
+            arena = BumpAllocator(FB_CONF_RUNTIME_BUMP_ARENA_BYTES)
+            self._arenas[vm.slot] = arena
+        return Result(value=arena)
+
+    @staticmethod
+    def _invalid_vm() -> MemoryErrorResult:
+        return MemoryErrorResult(
+            "ERR_INVALID_OWNER", RecoveryStrategy(RecoveryAction.RETRY, "No matching live VM")
         )
-        self.partition_owners[owner] = pv
-        self.total_allocated_bytes += slot_size
-        return Result(value=pv)
 
-    def release_task_heap(self, caller_task_id: int) -> None:
-        """Release partition back to pool. Only owner can release."""
-        if caller_task_id not in self.partition_owners:
-            return  # Non-owner or unallocated call is safely ignored / rejected
-        pv = self.partition_owners.pop(caller_task_id)
-        self.total_allocated_bytes -= pv.size
+    def acquire_task_heap(self) -> Result[PartitionView]:
+        vm = self.current_vm
+        if vm is None or not self._bound(vm):
+            return Result(error=self._invalid_vm())
+        if self._heaps[vm.slot] is not None:
+            return Result(
+                error=MemoryErrorResult(
+                    "ERR_ALREADY_ACQUIRED", RecoveryStrategy(RecoveryAction.RETRY, "Already leased")
+                )
+            )
+        layout = self.layouts[vm.slot]
+        if self.total_allocated_bytes + layout.heap_size > self.pool_size:
+            return Result(
+                error=MemoryErrorResult(
+                    "ERR_POOL_EXHAUSTED", RecoveryStrategy(RecoveryAction.DEGRADE, "Pool exhausted")
+                )
+            )
+        view = PartitionView(
+            vm.task_id,
+            self.pool_base + layout.heap_offset,
+            layout.heap_size,
+            bytearray(layout.heap_size),
+        )
+        self._heaps[vm.slot] = view
+        self.total_allocated_bytes += view.size
+        return Result(value=view)
+
+    def _return_heap(self, slot: int) -> None:
+        view = self._heaps[slot]
+        if view is not None:
+            view.active = False
+            self._heaps[slot] = None
+            self.total_allocated_bytes -= self.layouts[slot].heap_size
+
+    def release_task_heap(self) -> Result[bool]:
+        vm = self.current_vm
+        if vm is None or not self._bound(vm) or self._heaps[vm.slot] is None:
+            return Result(error=self._invalid_vm())
+        self._return_heap(vm.slot)
+        return Result(value=True)
 
     # --- Typed Slot Pool (system_memory.md: task-heap acquire-slot / release-slot) ---
     def acquire_slot(self, owner: int, cls: type[T]) -> Result[PoolRef[T]]:
         """Lease a pre-allocated typed slot from static pool."""
         slot_size = getattr(cls, "__size__", 256)
-        if self.total_allocated_bytes + slot_size > self.pool_size:
+        if self._typed_bytes + slot_size > self._typed_capacity:
             return Result(
                 error=MemoryErrorResult(
                     "ERR_SLOT_EXHAUSTED",
@@ -333,9 +471,11 @@ class MemoryManager:
             )
 
         instance = cls()
-        slot_idx = len(self.typed_slots.get(cls, []))
+        occupied = {ref.slot_idx for ref in self.typed_slots.get(cls, [])}
+        slot_idx = next(i for i in range(len(occupied) + 1) if i not in occupied)
         ref = PoolRef(owner=owner, slot_idx=slot_idx, instance=instance)
         self.typed_slots.setdefault(cls, []).append(ref)
+        self._typed_bytes += slot_size
         self.total_allocated_bytes += slot_size
         return Result(value=ref)
 
@@ -347,13 +487,32 @@ class MemoryManager:
         if cls in self.typed_slots and ref in self.typed_slots[cls]:
             self.typed_slots[cls].remove(ref)
             slot_size = getattr(cls, "__size__", 256)
+            self._typed_bytes -= slot_size
             self.total_allocated_bytes -= slot_size
 
     # --- Shared Block IPC Allocation & Transfer (system_memory.md: 動的モデル / 制約達成の方策) ---
+    @property
+    def shm_allocated_bytes(self) -> int:
+        """Lean L + R. Outstanding IPC transfers retain the same allocation."""
+        return sum(slot.size for slot in self.shm_slots.values())
+
+    def _free_intervals(self) -> Iterator[tuple[int, int]]:
+        """Lean F. Gaps between reserved intervals coalesce on removal."""
+        cursor = FB_CONF_SHM_SIM_BASE
+        for slot in sorted(self.shm_slots.values(), key=lambda s: s.base_address):
+            assert cursor <= slot.base_address
+            if cursor < slot.base_address:
+                yield cursor, slot.base_address - cursor
+            cursor = slot.base_address + slot.size
+        end = FB_CONF_SHM_SIM_BASE + self.shm_capacity
+        assert cursor <= end
+        if cursor < end:
+            yield cursor, end - cursor
+
     def allocate_shared(self, caller_task_id: int, size: int) -> Result[SharedBlock]:
-        """Allocate an IPC shared memory buffer with RAII ownership."""
-        assert caller_task_id != 0, "Shared block must be owned by an explicit task"
-        if size <= 0 or size > FB_CONF_SHM_SIZE:
+        """First fit within the physical pool, with a separate free FC=14 slot."""
+        assert caller_task_id not in (FB_TASK_ID_KERNEL, FB_TASK_ID_FLIGHT)
+        if not 0 < size <= self.shm_capacity:
             return Result(
                 error=MemoryErrorResult(
                     "ERR_INVALID_SIZE",
@@ -361,45 +520,40 @@ class MemoryManager:
                 )
             )
 
-        if self.shm_allocated_bytes + size > FB_CONF_SHM_SIZE:
+        base = next((addr for addr, length in self._free_intervals() if length >= size), None)
+        page = next(
+            (i for i in range(FB_CONF_MAX_SHM_PAGES) if (i << 8) not in self.shm_slots), None
+        )
+        if base is None or page is None or self.total_allocated_bytes + size > self.pool_size:
             return Result(
                 error=MemoryErrorResult(
                     "ERR_SHM_EXHAUSTED",
-                    RecoveryStrategy(RecoveryAction.DEGRADE, "No free SHM pages in physical pool"),
+                    RecoveryStrategy(
+                        RecoveryAction.DEGRADE, "No fitting SHM interval or virtual slot"
+                    ),
                 )
             )
 
-        page_idx = len(self.shm_slots)
-        slot_idx = 0
-        shm_id = (page_idx << 8) | slot_idx
-        base_addr = FB_CONF_SHM_SIM_BASE + self.shm_allocated_bytes
-        # Map page into vMMIO FC=14 table
-        self.vmmio_registry.map_page(page_idx, base_addr, mapping_size=size)
-        self.shm_slots[shm_id] = {
-            "page_idx": page_idx,
-            "slot_idx": slot_idx,
-            "size": size,
-            "owner": caller_task_id,
-            "base_address": base_addr,
-            "allocated": True,
-        }
+        slot = ShmSlot(page, base, size, caller_task_id)
+        self.vmmio_registry.map_page(page, base, mapping_size=size)
+        self.shm_slots[slot.shm_id] = slot
         self.total_allocated_bytes += size
-        self.shm_allocated_bytes += size
-        sb = SharedBlock(
-            shm_id=shm_id,
-            page_idx=page_idx,
-            slot_idx=slot_idx,
-            size=size,
-            owner=caller_task_id,
-            base_address=base_addr,
-            manager=self,
-        )
-        return Result(value=sb)
+        return Result(value=SharedBlock(self, slot))
+
+    def _grant_from_ipc(self, transfer: SharedBlock, receiver: int) -> None:
+        """The trusted IPC fixture supplies the actual transfer and the scheduled peer."""
+        assert transfer._manager is self and transfer._is_in_flight
+        assert receiver not in (FB_TASK_ID_KERNEL, FB_TASK_ID_FLIGHT)
+        slot = self.shm_slots[transfer.shm_id]
+        assert slot is transfer._slot and slot.owner == FB_TASK_ID_FLIGHT
+        transfer._is_in_flight = False
+        slot.owner = receiver
+        slot.claimable = True
 
     def claim(self, receiver_task_id: int, shm_id: int) -> Result[SharedBlock]:
         """Claim a shared memory block after Grant phase is completed."""
         slot = self.shm_slots.get(shm_id)
-        if not slot or not slot["allocated"]:
+        if slot is None or slot.owner is None:
             return Result(
                 error=MemoryErrorResult(
                     "ERR_INVALID_SHM_ID",
@@ -407,45 +561,31 @@ class MemoryManager:
                 )
             )
 
-        page_idx = slot["page_idx"]
-        # Grant phase establishes mapping for receiver
-        self.vmmio_registry.map_page(page_idx, slot["base_address"], mapping_size=slot["size"])
-        slot["owner"] = receiver_task_id
-        sb = SharedBlock(
-            shm_id=shm_id,
-            page_idx=page_idx,
-            slot_idx=slot["slot_idx"],
-            size=slot["size"],
-            owner=receiver_task_id,
-            base_address=slot["base_address"],
-            manager=self,
-        )
-        return Result(value=sb)
+        # receiver_task_id models the authenticated current task, not guest input.
+        if slot.owner != receiver_task_id or not slot.claimable:
+            return Result(
+                error=MemoryErrorResult(
+                    "ERR_INVALID_OWNER",
+                    RecoveryStrategy(RecoveryAction.RETRY, "No pending grant for this task"),
+                )
+            )
+        slot.claimable = False
+        self.vmmio_registry.map_page(slot.page_idx, slot.base_address, mapping_size=slot.size)
+        return Result(value=SharedBlock(self, slot))
 
-    def rollback_transfer(self, original_sender_id: int, shm_id: int) -> None:
-        """Rollback transfer on queue full: remap to original sender."""
-        slot = self.shm_slots.get(shm_id)
-        if slot:
-            page_idx = slot["page_idx"]
-            self.vmmio_registry.map_page(page_idx, slot["base_address"], mapping_size=slot["size"])
-            slot["owner"] = original_sender_id
-
-    def _deallocate_shared_slot(self, page_idx: int, slot_idx: int, owner: int) -> None:
-        shm_id = (page_idx << 8) | slot_idx
-        if shm_id in self.shm_slots:
-            slot = self.shm_slots[shm_id]
-            del self.shm_slots[shm_id]
-            self.vmmio_registry.unmap_page(page_idx)
-            self.total_allocated_bytes -= slot["size"]
-            self.shm_allocated_bytes -= slot["size"]
+    def _reclaim(self, slot: ShmSlot) -> None:
+        assert slot.owner is None and not slot.pins
+        assert self.shm_slots[slot.shm_id] is slot
+        del self.shm_slots[slot.shm_id]
+        self.total_allocated_bytes -= slot.size
 
     def deallocate(self, caller_task_id: int, addr: int) -> None:
         """Deallocate local static partition or slot. Owner enforced."""
-        for owner, pv in list(self.partition_owners.items()):
-            if pv.base_address == addr:
-                if owner == caller_task_id:
-                    self.release_task_heap(caller_task_id)
-                return
+        vm = self.current_vm
+        if vm is not None and self._bound(vm) and vm.task_id == caller_task_id:
+            view = self._heaps[vm.slot]
+            if view is not None and view.base_address == addr:
+                self.release_task_heap()
 
 
 # -----------------------------------------------------------------------------
@@ -481,12 +621,10 @@ def test_mem_01_acquire_task_heap_fixed_size() -> None:
     """TEST-MEM-01: acquire-task-heap provides task-specific fixed partition (no arbitrary size)."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
-    # Signature must only take owner (task_id), NOT a size parameter
-    sig = inspect.signature(mm.acquire_task_heap)
-    assert list(sig.parameters.keys()) == ["owner"], (
-        "acquire_task_heap must only take 'owner' parameter"
-    )
-    res = mm.acquire_task_heap(owner=1)
+    assert not inspect.signature(mm.acquire_task_heap).parameters
+    assert mm.acquire_task_heap().is_err
+    mm.current_vm = mm.bind_vm(0, 1, 1)
+    res = mm.acquire_task_heap()
     assert res.is_ok
     pv = res.unwrap()
     assert pv.size == FB_CONF_TASK_HEAP_SIZES[0], (
@@ -518,40 +656,46 @@ def test_mem_01b_acquire_slot_typed() -> None:
 
 def test_mem_02_recovery_strategy_on_exhaustion() -> None:
     """TEST-MEM-02: Failure returns MemoryErrorResult with actionable recovery strategy."""
-    mm = MemoryManager()
-    # Small pool that fits only 1 partition
-    mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_TASK_HEAP_SIZES[0])
-    r1 = mm.acquire_task_heap(owner=1)
-    assert r1.is_ok
-    # Second allocation must fail and return structured error
-    r2 = mm.acquire_task_heap(owner=2)
-    assert r2.is_err
-    err = r2.error
-    assert err is not None
-    assert err.error_code == "ERR_POOL_EXHAUSTED"
-    assert err.recovery.action in (RecoveryAction.DEGRADE, RecoveryAction.RETRY)
+
+    class Frame:
+        __size__ = 64
+
+    mm = MemoryManager(task_heap_sizes=(128, 128), shm_capacity=64)
+    mm.init_manager(0x10000, 384)
+    held = mm.acquire_slot(1, Frame).unwrap()
+    blocked = mm.acquire_slot(2, Frame)
+    assert blocked.error is not None and blocked.error.error_code == "ERR_SLOT_EXHAUSTED"
+    assert blocked.error.recovery.action == RecoveryAction.DEGRADE
+    assert mm.total_allocated_bytes == 64
+    mm.current_vm = mm.bind_vm(1, 2, 2)
+    assert mm.acquire_task_heap().is_ok
+    mm.release_slot(1, held)
+    assert mm.acquire_slot(2, Frame).is_ok
 
 
 def test_mem_03_total_allocation_bound() -> None:
-    """TEST-MEM-03: Total allocated bytes never exceeds FB_CONF_MEMORY_POOL_SIZE."""
-    mm = MemoryManager()
-    pool_size = FB_CONF_MEMORY_POOL_SIZE
-    mm.init_manager(pool_base=0x00010000, pool_size=pool_size)
-    allocation_failed = False
-    for i in range(1, 10):
-        res = mm.acquire_task_heap(owner=i)
-        assert mm.total_allocated_bytes <= pool_size
-        if res.is_err:
-            allocation_failed = True
-            break
-    assert allocation_failed, "The configured pool must reject an allocation at its boundary"
+    mm = MemoryManager(task_heap_sizes=(1536, 512), shm_capacity=0)
+    try:
+        mm.init_manager(0x10000, 2047)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Undersized pool admitted")
+    mm.init_manager(0x10000, 2048)
+    for i in (1, 0):
+        mm.current_vm = mm.bind_vm(i, i + 1, i + 1)
+        assert mm.acquire_task_heap().is_ok
+        assert mm.total_allocated_bytes <= mm.pool_size
+    assert mm.total_allocated_bytes == 2048
+    assert mm.allocate_shared(1, 1).is_err
 
 
 def test_mem_04_owner_task_id_auto_set() -> None:
     """TEST-MEM-04: Caller task-id is automatically recorded on all allocations."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
-    p_res = mm.acquire_task_heap(owner=5)
+    mm.current_vm = mm.bind_vm(0, 5, 11)
+    p_res = mm.acquire_task_heap()
     assert p_res.unwrap().owner == 5
     s_res = mm.allocate_shared(caller_task_id=5, size=1024)
     assert s_res.unwrap().owner == 5
@@ -559,18 +703,71 @@ def test_mem_04_owner_task_id_auto_set() -> None:
 
 def test_mem_05_release_and_deallocate_owner_only() -> None:
     """TEST-MEM-05: release-task-heap / deallocate is permitted ONLY by owner task."""
-    mm = MemoryManager()
-    mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
-    mm.acquire_task_heap(owner=3)
-    assert 3 in mm.partition_owners
-    # Rogue task 4 attempts to release task 3's partition
-    mm.release_task_heap(caller_task_id=4)
-    assert 3 in mm.partition_owners, (
-        "Rogue task must not be able to release another task's partition"
-    )
-    # Owner task 3 releases its partition
-    mm.release_task_heap(caller_task_id=3)
-    assert 3 not in mm.partition_owners
+    mm = MemoryManager(task_heap_sizes=(128, 256))
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    owner = mm.bind_vm(0, 3, 1)
+    mm.current_vm = owner
+    view = mm.acquire_task_heap().unwrap()
+    mm.current_vm = mm.bind_vm(1, 4, 2)
+    mm.deallocate(3, view.base_address)
+    result = mm.release_task_heap()
+    assert result.error is not None and result.error.error_code == "ERR_INVALID_OWNER"
+    assert view.is_valid_for(3)
+    mm.current_vm = owner
+    assert mm.release_task_heap().is_ok and not view.is_valid_for(3)
+
+
+def test_cfg_09_fixed_vm_layout() -> None:
+    try:
+        vm_layouts((0xFFFF_FFFF,), 16)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Padding overflow accepted")
+    aligned = vm_layouts((17, 33), 16)
+    assert aligned[1].heap_end_with_padding == 80
+    assert aligned[1].heap_offset == 32 and aligned[0].heap_size == 17
+    assert aligned[1].arena_offset == FB_CONF_RUNTIME_BUMP_ARENA_BYTES
+    for order in ((0, 1), (1, 0)):
+        mm = MemoryManager(task_heap_sizes=(1536, 512), shm_capacity=0)
+        mm.init_manager(0x10000, 2048)
+        first = mm.bind_vm(0, 5, 50)
+        try:
+            mm.bind_vm(0, 3, 30)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("An occupied slot was silently substituted")
+        vm = [first, mm.bind_vm(1, 2, 20)]
+        views = {}
+        for slot in order:
+            mm.current_vm = vm[slot]
+            views[slot] = mm.acquire_task_heap().unwrap()
+            assert mm.acquire_task_heap().is_err
+        peer = views[1]
+        assert (peer.base_address, peer.size) == (0x10600, 512)
+        peer.data[:] = b"B" * 512
+        mm.current_vm = vm[1]
+        arena = mm.acquire_runtime_arena(20).unwrap()
+        arena.allocate(12)
+        assert mm.acquire_runtime_arena(50).is_err
+        for _ in range(4):
+            old = vm[0]
+            views[0].data[0] = 42
+            mm.end_vm(old)
+            assert not views[0].is_valid_for(5) and mm.total_allocated_bytes == 512
+            vm[0] = mm.bind_vm(0, 5, 50)
+            mm.current_vm = old
+            assert mm.acquire_task_heap().is_err
+            mm.current_vm = vm[0]
+            views[0] = mm.acquire_task_heap().unwrap()
+            mm.end_vm(old)
+            assert views[0].base_address == 0x10000 and views[0].data == bytes(1536)
+            assert mm.acquire_runtime_arena(50).unwrap() is not arena
+            mm.current_vm = vm[1]
+            assert mm.acquire_runtime_arena(20).unwrap() is arena and arena.offset == 12
+            assert mm._heaps[1] is peer and peer.is_valid_for(2) and peer.data == b"B" * 512
+            assert mm.total_allocated_bytes == 2048
 
 
 def test_mem_06_guest_ram_64kb_alignment() -> None:
@@ -636,6 +833,7 @@ def test_mem_10_shared_block_ownership_transfer() -> None:
     assert not sb_a._is_active
     assert not mm.vmmio_registry.is_mapped(sb_a.page_idx)
     # 3. Task B claims (Grant): mapped for receiver
+    mm._grant_from_ipc(sb_a, 2)
     sb_b = mm.claim(receiver_task_id=2, shm_id=shm_id).unwrap()
     assert sb_b.get_owner() == 2
     assert sb_b._is_active
@@ -683,21 +881,142 @@ def test_mem_10b_shared_block_vmmio_pte_flight_and_claim() -> None:
     sb.release(caller_task_id=1)
     # During flight, page is unmapped (blocking stale access)
     assert not mm.vmmio_registry.is_mapped(page_idx)
+    mm._grant_from_ipc(sb, 2)
     claimed_sb = mm.claim(receiver_task_id=2, shm_id=sb.shm_id).unwrap()
     # Claim remaps the page
     assert mm.vmmio_registry.is_mapped(page_idx)
     assert claimed_sb.get_owner() == 2
 
 
-def test_mem_33_rollback_transfer_restores_mapping() -> None:
-    """TEST-MEM-33: rollback_transfer() remaps PTE to original sender."""
+def test_mem_34_reissue_without_generation() -> None:
+    """TEST-MEM-34: identical task and selector, distinct live and retired views."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
-    sb = mm.allocate_shared(caller_task_id=1, size=1024).unwrap()
-    shm_id = sb.release(caller_task_id=1)
-    assert not mm.vmmio_registry.is_mapped(sb.page_idx)
-    mm.rollback_transfer(original_sender_id=1, shm_id=shm_id)
-    assert mm.vmmio_registry.is_mapped(sb.page_idx), "PTE mapping must be restored to sender"
+    old = mm.allocate_shared(caller_task_id=1, size=64).unwrap()
+    saved = old.release(1)
+    assert mm.claim(1, saved).is_err
+    mm._grant_from_ipc(old, 2)
+    assert mm.claim(1, saved).is_err
+    peer = mm.claim(2, saved).unwrap()
+    assert peer.release(2) == saved
+    mm._grant_from_ipc(peer, 1)
+    current = mm.claim(1, saved).unwrap()
+    assert mm.claim(1, saved).is_err
+    for stale in (old.get_address, old.get_size, old.release):
+        try:
+            stale(1)
+        except AssertionError:
+            continue
+        raise AssertionError("A retired view survived reissue")
+    old.drop()
+    assert current.get_size(1) == 64
+    assert mm.vmmio_registry.is_mapped(current.page_idx)
+    current.drop()
+    assert saved not in mm.shm_slots
+
+
+def _check_shm_budget(mm: MemoryManager, free: int, live: int, retiring: int) -> None:
+    """Compare the observed SHM-only layout against the expected Lean F, L, R."""
+    slots = list(mm.shm_slots.values())
+    assert sum(n for _, n in mm._free_intervals()) == free
+    assert sum(s.size for s in slots if s.owner is not None) == live
+    assert sum(s.size for s in slots if s.owner is None) == retiring
+    assert free + live + retiring == mm.shm_capacity
+    assert mm.total_allocated_bytes == mm.shm_allocated_bytes == live + retiring
+    assert all(s.pins for s in slots if s.owner is None)
+
+
+def _expect_exhausted(mm: MemoryManager, size: int) -> None:
+    """An unsuccessful search must consume neither a gap nor a virtual page."""
+    before = list(mm._free_intervals())
+    slots = mm.shm_slots.copy()
+    mappings = mm.vmmio_registry.ptes.copy()
+    used = mm.total_allocated_bytes
+    result = mm.allocate_shared(3, size)
+    assert result.error is not None and result.error.error_code == "ERR_SHM_EXHAUSTED"
+    assert list(mm._free_intervals()) == before and mm.shm_slots == slots
+    assert mm.vmmio_registry.ptes == mappings and mm.total_allocated_bytes == used
+
+
+def test_mem_36_delayed_reuse() -> None:
+    """TEST-MEM-36: reproduce LoanPool.pending and preserve B across reuse of A."""
+    mm = MemoryManager(shm_capacity=192)
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    a = mm.allocate_shared(1, 64).unwrap()
+    b = mm.allocate_shared(2, 128).unwrap()
+    b_pte = mm.vmmio_registry.ptes[b.page_idx]
+    assert b_pte.physical_addr == FB_CONF_SHM_SIM_BASE + 64 and b_pte.mapping_size == 128
+    first, second = a.pin(1), a.pin(1)
+    _check_shm_budget(mm, 0, 192, 0)
+    a.drop()
+    assert not mm.vmmio_registry.is_mapped(a.page_idx)
+    assert mm.claim(1, a.shm_id).is_err
+    try:
+        a.pin(1)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("A retired allocation accepted another pin")
+    _check_shm_budget(mm, 0, 128, 64)
+    _expect_exhausted(mm, 64)
+    second.finish()
+    second.finish()  # A duplicate completion cannot consume the first pin.
+    _check_shm_budget(mm, 0, 128, 64)
+    _expect_exhausted(mm, 64)
+    first.finish()
+    _check_shm_budget(mm, 64, 128, 0)
+    c = mm.allocate_shared(3, 64).unwrap()
+    assert c.base_address == FB_CONF_SHM_SIM_BASE and c.shm_id == a.shm_id
+    assert mm.vmmio_registry.ptes[b.page_idx] is b_pte
+    assert b.get_address(2) == b_pte.physical_addr
+    _check_shm_budget(mm, 0, 192, 0)
+    first.finish()
+    b.drop()
+    assert mm.vmmio_registry.is_mapped(c.page_idx)
+    assert c.get_address(3) == FB_CONF_SHM_SIM_BASE
+    c.drop()
+    _check_shm_budget(mm, 192, 0, 0)
+
+
+def test_mem_37_fragmentation_and_merge() -> None:
+    """TEST-MEM-37: disjoint gaps do not satisfy a contiguous request."""
+    mm = MemoryManager(shm_capacity=192)
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    a, b, c = (mm.allocate_shared(i, 64).unwrap() for i in (1, 2, 3))
+    a.drop()
+    c.drop()
+    _check_shm_budget(mm, 128, 64, 0)
+    _expect_exhausted(mm, 96)
+    d = mm.allocate_shared(4, 32).unwrap()
+    assert d.base_address == a.base_address
+    b.drop()
+    with mm.allocate_shared(5, 160).unwrap() as merged:
+        assert merged.base_address == d.base_address + 32
+        _check_shm_budget(mm, 0, 192, 0)
+    d.drop()
+    _check_shm_budget(mm, 192, 0, 0)
+
+
+def test_mem_38_slot_pinned_across_transfer() -> None:
+    """TEST-MEM-38: R reserves its page even when physical space remains."""
+    mm = MemoryManager()
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    a = mm.allocate_shared(1, 1).unwrap()
+    pin = a.pin(1)
+    handle = a.release(1)
+    mm._grant_from_ipc(a, 2)
+    b = mm.claim(2, handle).unwrap()
+    b.drop()
+    others = [mm.allocate_shared(3, 1).unwrap() for _ in range(FB_CONF_MAX_SHM_PAGES - 1)]
+    assert all(block.page_idx != a.page_idx for block in others)
+    _check_shm_budget(mm, FB_CONF_SHM_SIZE - FB_CONF_MAX_SHM_PAGES, len(others), 1)
+    _expect_exhausted(mm, 1)
+    pin.finish()
+    with mm.allocate_shared(3, 1).unwrap() as replacement:
+        assert replacement.shm_id == handle
+    for block in others:
+        block.drop()
+    _check_shm_budget(mm, FB_CONF_SHM_SIZE, 0, 0)
 
 
 def test_mem_11_shared_block_raii_auto_deallocate() -> None:
@@ -763,6 +1082,7 @@ if __name__ == "__main__":
     test_mem_03_total_allocation_bound()
     test_mem_04_owner_task_id_auto_set()
     test_mem_05_release_and_deallocate_owner_only()
+    test_cfg_09_fixed_vm_layout()
     test_mem_06_guest_ram_64kb_alignment()
     test_mem_07_allocate_shared_registers_vmmio_pte()
     test_mem_08_claim_requires_valid_shm_id()
@@ -770,7 +1090,10 @@ if __name__ == "__main__":
     test_mem_10_shared_block_ownership_transfer()
     test_mem_gotcha_02_shared_block_release_owner_only()
     test_mem_10b_shared_block_vmmio_pte_flight_and_claim()
-    test_mem_33_rollback_transfer_restores_mapping()
+    test_mem_34_reissue_without_generation()
+    test_mem_36_delayed_reuse()
+    test_mem_37_fragmentation_and_merge()
+    test_mem_38_slot_pinned_across_transfer()
     test_mem_11_shared_block_raii_auto_deallocate()
     test_mem_12_shm_id_kv_pair_encoding()
     test_mem_13_query_and_check_ownership_are_removed()

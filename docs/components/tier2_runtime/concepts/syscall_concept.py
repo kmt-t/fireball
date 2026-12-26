@@ -7,8 +7,17 @@ syscall boundary. vMMIO address translation remains the responsibility of
 vmmio_concept.py.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import NamedTuple
+
+from docs.components.tier1_interface.concepts.ipc_router_concept import (
+    IPC_RESPONSE_PENDING,
+    Channel,
+    IPCMessage,
+    IPCRouter,
+    Role,
+)
 
 BACKS = [
     "components/tier2_runtime/runtime_syscall.md",
@@ -17,6 +26,8 @@ BACKS = [
 
 class WasiErrno:
     SUCCESS = 0
+    BUSY = 10
+    CANCELED = 11
     FAULT = 21
     NOSYS = 52
 
@@ -30,22 +41,38 @@ class SyscallResult(NamedTuple):
 class SyscallDispatcher:
     """Fixed-arity fireball_call dispatcher used by the concept tests."""
 
-    def __init__(self, guest_memory_size: int) -> None:
-        if guest_memory_size <= 0:
-            raise ValueError("guest_memory_size must be positive")
-        self.guest_memory_size = guest_memory_size
-        self.handlers: Mapping[int, str] = {
+    handlers: Mapping[int, str] = MappingProxyType(
+        {
             0x01: "SYS_YIELD",
             0x10: "MMIO_READ32",
             0x40: "IPC_SEND",
             0x80: "WASI_FD_WRITE",
         }
+    )
+
+    def __init__(
+        self, guest_memory_size: int, send: Callable[[int, int, int, int], int] | None = None
+    ) -> None:
+        self.send = send
+        if guest_memory_size <= 0:
+            raise ValueError("guest_memory_size must be positive")
+        self.guest_memory_size = guest_memory_size
+
+    @staticmethod
+    def encode_ipc_values(data: bytes | bytearray) -> list[tuple[int, int]]:
+        """IPC_SEND copies guest values. Only the host supplies the u32 type tag."""
+        if len(data) > 28:
+            raise ValueError("EMSGSIZE")
+        words = [len(data)]
+        words.extend(int.from_bytes(data[i : i + 4], "little") for i in range(0, len(data), 4))
+        return [((1 << 24) | i, word) for i, word in enumerate(words)]
 
     @staticmethod
     def pack_args(args: tuple[int, ...]) -> tuple[int, int, int, int, int, int]:
         if len(args) > 6:
             raise ValueError("fireball_call accepts at most six arguments")
-        return (*args, 0, 0, 0, 0, 0, 0)[:6]
+        a, b, c, d, e, f = args + (0,) * (6 - len(args))
+        return a, b, c, d, e, f
 
     def validate_guest_range(self, offset: int, size: int) -> bool:
         """Validate without evaluating an overflowing offset + size expression."""
@@ -68,6 +95,10 @@ class SyscallDispatcher:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
         if guest_range is not None and not self.validate_guest_range(*guest_range):
             return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+        if handler == "IPC_SEND":
+            if self.send is None:
+                return SyscallResult(WasiErrno.NOSYS, handler, packed_args)
+            return SyscallResult(self.send(*packed_args[:4]), handler, packed_args)
         return SyscallResult(WasiErrno.SUCCESS, handler, packed_args)
 
     def fireball_call(
@@ -88,11 +119,89 @@ class SyscallDispatcher:
         )
 
 
+def send_on_bound_channel(
+    router: IPCRouter,
+    channel: Channel,
+    data: bytes,
+    output: memoryview,
+    await_completion: Callable[[], None],
+) -> int:
+    """After preflight, only the Runtime hands control to COOS."""
+    message = IPCMessage(SyscallDispatcher.encode_ipc_values(data))
+    status, _ = router.send(channel, message)
+    if status == "ERR_BUSY":
+        return WasiErrno.BUSY
+    assert status == "COMPLETED"
+    await_completion()
+    if message.cancelled:
+        return WasiErrno.CANCELED
+    assert message.response_code != IPC_RESPONSE_PENDING
+    output[:] = message.response_code.to_bytes(4, "little")
+    return WasiErrno.SUCCESS
+
+
+def test_sync_send() -> None:
+    uri = "fireball://hal/gpio/0"
+    for cancel in (True, False):
+        router = IPCRouter([(uri, Role.HAL_GPIO)])
+        _, bound = router.lookup(uri)
+        assert bound is not None
+        channel: Channel = bound
+        output = memoryview(bytearray(b"keep"))
+        results: list[int] = []
+
+        def run_receiver() -> None:
+            router.current_task_id = 3
+            assert (
+                send_on_bound_channel(router, channel, b"", output, run_receiver) == WasiErrno.BUSY
+            )
+            router.current_task_role, router.current_task_id = Role.HAL_GPIO, 2
+            receiver = router._running[channel.slot.service]
+            assert receiver is not None
+            router.current_service = receiver
+            message = router.receive()
+            assert isinstance(message, IPCMessage)
+            assert not results and output == b"keep"
+            if cancel:
+                router.receiver_failed(receiver)
+            else:
+                assert router.reply(message, 77) == "COMPLETED"
+            router.current_service = None
+            router.current_task_role, router.current_task_id = Role.RUNTIME, 1
+
+        def send(handle: int, off: int, length: int, ptr: int) -> int:
+            assert (handle, off, length, ptr) == (1, 0, 2, 8)
+            return send_on_bound_channel(router, channel, b"hi", output, run_receiver)
+
+        dispatcher = SyscallDispatcher(16, send)
+        results.append(dispatcher.fireball_call(0x40, 1, 0, 2, 8).errno)
+        assert results == [WasiErrno.CANCELED if cancel else WasiErrno.SUCCESS]
+        assert output == (b"keep" if cancel else (77).to_bytes(4, "little"))
+
+
+def test_ipc_values_cannot_supply_handles() -> None:
+    for size in range(29):
+        data = bytearray([0xFF] * size)
+        entries = SyscallDispatcher.encode_ipc_values(data)
+        data.clear()
+        assert entries[0] == (1 << 24, size) and len(entries) <= 8
+        assert all(key >> 24 == 1 for key, _ in entries)
+        raw = b"".join(word.to_bytes(4, "little") for _, word in entries[1:])
+        assert raw[:size] == bytes([0xFF] * size)
+    try:
+        SyscallDispatcher.encode_ipc_values(bytes(29))
+    except ValueError as exc:
+        assert str(exc) == "EMSGSIZE"
+    else:
+        raise AssertionError("Oversize payload accepted")
+
+
 def test_dispatch_and_argument_packing() -> None:
     dispatcher = SyscallDispatcher(guest_memory_size=1024)
-    result = dispatcher.fireball_call(0x40, 1, 2, 3)
+    assert dispatcher.handlers is SyscallDispatcher(guest_memory_size=2048).handlers
+    result = dispatcher.fireball_call(0x10, 1, 2, 3)
     assert result.errno == WasiErrno.SUCCESS
-    assert result.handler == "IPC_SEND"
+    assert result.handler == "MMIO_READ32"
     assert result.packed_args == (1, 2, 3, 0, 0, 0)
 
 
@@ -115,6 +224,8 @@ def test_guest_range_validation_precedes_access() -> None:
 
 
 if __name__ == "__main__":
+    test_sync_send()
+    test_ipc_values_cannot_supply_handles()
     test_dispatch_and_argument_packing()
     test_reserved_irq_and_unknown_id_return_nosys()
     test_guest_range_validation_precedes_access()

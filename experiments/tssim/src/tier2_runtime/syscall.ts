@@ -35,6 +35,9 @@ export const WASI_RANDOM_GET = 0x85;
 export const ERRNO_SUCCESS = 0;
 export const ERRNO_ACCES = 2;
 export const ERRNO_BADF = 8;
+export const ERRNO_BUSY = 10;
+export const ERRNO_CANCELED = 11;
+export const ERRNO_NOTRECOVERABLE = 56;
 export const ERRNO_FAULT = 21;
 export const ERRNO_INVAL = 28;
 export const ERRNO_MSGSIZE = 35;
@@ -46,14 +49,10 @@ const KV_TYPE_U32 = packScope(0, 1);
 
 export type HostCallResult =
   | { readonly kind: "ok"; readonly value: number }
+  | { readonly kind: "ipc_wait"; readonly resume: () => number | undefined }
   | { readonly kind: "yield"; readonly value: number }
   | { readonly kind: "exit"; readonly code: number }
   | { readonly kind: "trap"; readonly message: string };
-
-export interface PendingIpcReply {
-  readonly msg: IpcMessage;
-  readonly respPtr: number;
-}
 
 export type HostCallHandler = (
   args: readonly (number | bigint)[],
@@ -163,45 +162,9 @@ export interface SyscallDispatchDeps {
   readonly ipc: IpcRouter;
   readonly maxKvPairsPerMessage: number;
   readonly maxTasks: number;
-  readonly pendingIpc?: (PendingIpcReply | undefined)[];
-  readonly pendingRecv?: (PendingIpcRecv | undefined)[];
   readonly onYield?: () => void;
   readonly onHalt?: () => void;
   readonly onReset?: () => void;
-}
-
-export function flushPendingIpcReply(
-  pending: (PendingIpcReply | undefined)[],
-  taskId: TaskId,
-  memory: VmmioSpace | null,
-  ipc?: IpcRouter,
-): boolean {
-  const slot = pending[taskId];
-  if (!slot || slot.msg.responseCode === IPC_RESPONSE_PENDING) return false;
-  pending[taskId] = undefined;
-  memory?.storeU32(slot.respPtr, slot.msg.responseCode >>> 0, taskId);
-  ipc?.releaseMessage(slot.msg);
-  return true;
-}
-
-export function flushPendingIpcRecv(
-  pending: (PendingIpcRecv | undefined)[],
-  taskId: TaskId,
-  memory: VmmioSpace | null,
-  ipc: IpcRouter,
-  lastReceived: (IpcMessage | undefined)[],
-): boolean {
-  const slot = pending[taskId];
-  if (!slot || !memory) return false;
-  const got = ipc.receiveMessage();
-  if (!got.ok) return false;
-  pending[taskId] = undefined;
-  const payload = decodeKvToBytes(got.value, slot.bufLen);
-  if (!payload) return true;
-  memory.writeSlice(slot.bufOff, payload);
-  memory.storeU32(slot.lenOutPtr, payload.byteLength, taskId);
-  if (taskId >= 0 && taskId < lastReceived.length) lastReceived[taskId] = got.value;
-  return true;
 }
 
 function mapTrapErrno(trap: MemoryTrap): number {
@@ -211,6 +174,7 @@ function mapTrapErrno(trap: MemoryTrap): number {
 function mapIpcErrno(status: IpcStatus): number {
   switch (status) {
     case "success": return ERRNO_SUCCESS;
+    case "err_busy": return ERRNO_BUSY;
     case "err_not_found": return ERRNO_NOENT;
     case "err_permission_denied": return ERRNO_ACCES;
     case "err_message_too_large": return ERRNO_MSGSIZE;
@@ -318,28 +282,20 @@ function handleIpcSend(
   if (handleId === 0) return { kind: "ok", value: ERRNO_BADF };
   const sent = deps.ipc.sendMessage(handleId - 1, encodeBytesToKv(raw.value));
   if (!sent.ok) return { kind: "ok", value: mapIpcErrno(sent.error) };
-  if (sent.value.responseCode !== IPC_RESPONSE_PENDING) {
-    return { kind: "ok", value: memory.storeU32(respPtr, sent.value.responseCode >>> 0, callerTaskId).ok ? ERRNO_SUCCESS : ERRNO_FAULT };
+  const msg = sent.value;
+  function resume(): number | undefined {
+    // Cancellation already released the block in the router.
+    if (msg.recoveryFailed) return ERRNO_NOTRECOVERABLE;
+    if (msg.cancelled) return ERRNO_CANCELED;
+    if (msg.responseCode === IPC_RESPONSE_PENDING) return undefined;
+    const stored = memory.storeU32(respPtr, msg.responseCode >>> 0, callerTaskId);
+    deps.ipc.releaseMessage(msg);
+    return stored.ok ? ERRNO_SUCCESS : ERRNO_FAULT;
   }
-  if (deps.pendingIpc && callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < deps.pendingIpc.length) {
-    deps.pendingIpc[callerTaskId] = { msg: sent.value, respPtr };
-  }
+  const value = resume();
+  if (value !== undefined) return { kind: "ok", value };
   deps.onYield?.();
-  return { kind: "yield", value: ERRNO_SUCCESS };
-}
-
-function queueOrMapRecvMiss(
-  error: IpcStatus,
-  slot: PendingIpcRecv,
-  callerTaskId: TaskId | undefined,
-  deps: SyscallDispatchDeps,
-): HostCallResult {
-  const canQueue = error === "err_not_found" && deps.pendingRecv && callerTaskId !== undefined &&
-    callerTaskId >= 0 && callerTaskId < deps.pendingRecv.length;
-  if (!canQueue) return { kind: "ok", value: mapIpcErrno(error) };
-  deps.pendingRecv![callerTaskId!] = slot;
-  deps.onYield?.();
-  return { kind: "yield", value: ERRNO_SUCCESS };
+  return { kind: "ipc_wait", resume };
 }
 
 function writeReceivedPayload(
@@ -348,16 +304,16 @@ function writeReceivedPayload(
   memory: VmmioSpace,
   callerTaskId: TaskId | undefined,
   lastReceived: (IpcMessage | undefined)[],
-): HostCallResult {
+): number {
   const payload = decodeKvToBytes(msg, slot.bufLen);
-  if (!payload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  if (!payload) return ERRNO_MSGSIZE;
   if (!memory.writeSlice(slot.bufOff, payload).ok || !memory.storeU32(slot.lenOutPtr, payload.byteLength, callerTaskId).ok) {
-    return { kind: "ok", value: ERRNO_FAULT };
+    return ERRNO_FAULT;
   }
   if (callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < lastReceived.length) {
     lastReceived[callerTaskId] = msg;
   }
-  return { kind: "ok", value: ERRNO_SUCCESS };
+  return ERRNO_SUCCESS;
 }
 
 function handleIpcRecv(
@@ -369,14 +325,22 @@ function handleIpcRecv(
   deps: SyscallDispatchDeps,
   lastReceived: (IpcMessage | undefined)[],
 ): HostCallResult {
+  const prior = callerTaskId === undefined ? undefined : lastReceived[callerTaskId];
+  if (prior && !prior.cancelled) return { kind: "trap", message: "IPC receive before reply" };
   const maxPayload = Math.max(0, (deps.maxKvPairsPerMessage - 1) * 4);
   if (!memory.readSlice(bufOff, bufLen).ok || !memory.readSlice(lenOutPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
   if (rangesOverlap(bufOff, bufLen, lenOutPtr, 4)) return { kind: "ok", value: ERRNO_INVAL };
   if (bufLen < maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
   const slot: PendingIpcRecv = { bufOff, bufLen, lenOutPtr };
-  const got = deps.ipc.receiveMessage();
-  if (!got.ok) return queueOrMapRecvMiss(got.error, slot, callerTaskId, deps);
-  return writeReceivedPayload(got.value, slot, memory, callerTaskId, lastReceived);
+  function resume(): number | undefined {
+    const got = deps.ipc.receiveMessage();
+    if (!got.ok) return got.error === "err_not_found" ? undefined : mapIpcErrno(got.error);
+    return writeReceivedPayload(got.value, slot, memory, callerTaskId, lastReceived);
+  }
+  const value = resume();
+  if (value !== undefined) return { kind: "ok", value };
+  deps.onYield?.();
+  return { kind: "ipc_wait", resume };
 }
 
 function handleIpcReply(
@@ -390,8 +354,9 @@ function handleIpcReply(
   }
   const msg = lastReceived[callerTaskId];
   if (!msg) return { kind: "ok", value: ERRNO_BADF };
-  lastReceived[callerTaskId] = undefined;
-  return { kind: "ok", value: mapIpcErrno(ipc.replyMessage(msg, respCode)) };
+  const status = ipc.replyMessage(msg, respCode);
+  if (status === "success" || msg.cancelled) lastReceived[callerTaskId] = undefined;
+  return { kind: "ok", value: mapIpcErrno(status) };
 }
 
 function dispatchIpc(

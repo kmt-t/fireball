@@ -98,6 +98,8 @@ export class ExecutionContext {
   exit_code = 0;
   func_index = 0;
   caller_task_id: TaskId | undefined;
+  // TS representation of the Runtime coroutine suspended at an IPC import.
+  resumeIpc: (() => ExecOutcome | null) | undefined;
   interrupt_pending = false;
   last_interrupt_event: {
     readonly vectorId: number;

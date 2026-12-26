@@ -81,10 +81,13 @@ test("a different channel with the same role cannot consume a pending request", 
 });
 
 for (const delivered of [false, true]) {
-  test(`receiver termination restores the live sender's access, delivered=${delivered}`, () => {
-    const { coos, memory, a, b, ram, base, handle, receive } = pending();
+  test(`TEST-MEM-10c/33: receiver termination restores the live sender's access, delivered=${delivered}`, () => {
+    const { coos, memory, a, b, ram, base, handle, receive, msg } = pending();
     if (delivered) assert.ok(receive().ok);
     assert.ok(coos.terminateTask(b).ok);
+    // The sender has not run since cancellation.
+    assert.equal(msg.cancelled, true);
+    assert.notEqual(msg.recoveryFailed, true);
     assert.equal(memory.readSharedOwner(handle), a);
     assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 17 });
     assert.equal(coos.getTaskState(a), "ready");
@@ -95,6 +98,7 @@ for (const delivered of [false, true]) {
     const { coos, memory, a, handle, receive, reply, msg } = pending();
     if (delivered) assert.ok(receive().ok);
     assert.ok(coos.terminateTask(a).ok);
+    assert.equal(memory.readSharedOwner(handle), null);
     assert.ok(coos.registerTask("replacement", "runtime", () => "yield", a).ok);
     assert.notEqual(reply(msg), "success");
     if (!delivered) assert.equal(receive().ok, false);
@@ -113,18 +117,23 @@ test("reply requires the original transaction and receiver, even without resourc
   assert.equal(reply(msg), "success");
 });
 
-test("cancellation preserves a new mapping at the original address and reports incomplete recovery", () => {
-  const { coos, memory, a, b, handle, ram, base, msg } = pending();
-  const other = memory.allocateShared(a, 64);
-  assert.ok(other.ok);
-  ram.mapShared(base, other.value.handle, Uint8Array.of(42), h => memory.readSharedOwner(h));
-  assert.ok(coos.terminateTask(b).ok);
-  assert.equal(msg.cancelled, true);
-  assert.equal(msg.recoveryFailed, true);
-  assert.equal(memory.readSharedOwner(handle), a);
-  assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
-  assert.equal(coos.getTaskState(a), "ready");
-});
+for (const delivered of [false, true]) {
+  test(`TEST-MEM-33: cancellation preserves a new mapping at the original address and reports incomplete recovery, delivered=${delivered}`, () => {
+    const { coos, memory, a, b, handle, ram, base, msg, receive } = pending();
+    // Reuse the vacant address before Grant can reserve it for the receiver.
+    const other = memory.allocateShared(a, 64);
+    assert.ok(other.ok);
+    assert.ok(ram.storeU8(base, 42, a).ok);
+    if (delivered) assert.ok(receive().ok);
+    assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
+    assert.ok(coos.terminateTask(b).ok);
+    assert.equal(msg.cancelled, true);
+    assert.equal(msg.recoveryFailed, true);
+    assert.equal(memory.readSharedOwner(handle), a);
+    assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
+    assert.equal(coos.getTaskState(a), "ready");
+  });
+}
 
 test("reply cannot silently drop a requested SHM grant", () => {
   const { coos, receive, reply, msg, memory, handle, b } = pending();
@@ -146,4 +155,25 @@ test("reusing a handle cannot substitute a different allocation for the original
   assert.equal(reply(msg), "err_invalid_ownership");
   assert.ok(coos.terminateTask(a).ok);
   assert.equal(memory.readSharedOwner(handle), b);
+});
+
+test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after SHM generation wrap", () => {
+  const { coos, receive, reply, msg, memory, a, b } = pending();
+  assert.ok(receive().ok);
+  const saved = coos.runAsTask(b, () => msg.entries.at(0).value);
+  coos.runAsTask(b, () => {
+    let handle = saved;
+    for (let n = 0; n < 0xffff; ++n) {
+      assert.ok(memory.releaseShared(b, handle).ok);
+      const next = memory.allocateShared(b, 64);
+      assert.ok(next.ok);
+      handle = next.value.handle;
+    }
+    assert.equal(handle, saved);
+    assert.ok(memory.claimShared(b, handle).ok);
+  });
+  assert.equal(reply(msg), "err_invalid_ownership");
+  assert.equal(memory.readSharedOwner(saved), b);
+  assert.ok(coos.terminateTask(a).ok);
+  assert.equal(memory.readSharedOwner(saved), b);
 });

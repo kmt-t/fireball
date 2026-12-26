@@ -53,6 +53,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | Tier 3 Platform | [`libfireball.md`](docs/components/tier3_platform/libfireball.md) | ゲスト側アダプタを実行しない | 未検証 | Preview1から公開Fireball IFへのゲスト側変換は未実装 |
 
 #### 境界をまたぐ状態と副作用の照合
+<!-- traceability: {ResourceLifecycle} {StateConsistency} {GLOBAL_IndependentHeap} {GLOBAL_Policy_Memory} {GLOBAL_InterruptWakeup} {IPCRouter} {OwnershipTransfer} {IPC_Resource_Isolation} {DynamicMmap} {VDMA} {FaultTolerant} -->
 
 上表の 22 件に加え、アーキテクチャから参照される printk（[`printk.md`](docs/components/tier1_core/printk.md)）、Interpreter 注釈（[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)）、RPN（[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）、JIT ABI（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）、プラグイン接続（[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md)）、観測（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） を含めて経路を追う。下表の TS は参照実装での確認範囲を示す。試験側が部品をつなぐ箇所は「手動接続」と記す。製品の自動配送や実機での成立は別途確認する。
 
@@ -60,10 +61,14 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 | 境界と対応シナリオ | 受け渡すものと判定点 | TS の証拠と残る条件 |
 | --- | --- | --- |
+| COOS → vIRQ（6, 10） | FIFO と後段を別々に満杯にし、保留分を排出後、配送数と破棄記録数の和を入力数と照合する | TS の後段満杯時の破棄記録は要確認 |
+| IPC → Syscall（9, 10） | 正常返信・受信者終了・旧写像競合で戻り値を区別し、正常返信時だけ応答欄が変わることを確認する。返信拒否後に同じ要求へ再返信する | モデルは通知まで。ゲストの戻り値と再返信は別途照合する |
+| IPC → 資源管理（9, 10） | 同一宛先への送信拒否を繰り返し、残りの確保可能数を比較する。解放後の旧 KV 参照を再利用前後で拒否し、復元した写像を次の割当てが上書きしないことを確認する | モデル外の容量・参照・予約を TS で照合する |
+| System Memory → vMMIO（1, 3） | 1536 B と 512 B の専用領域を隣接配置し、論理・物理範囲を照合する。vDMA の片端だけ最終バイトを範囲外にし、両方向で転送先全体の不変を確認する | [Commit.lean](experiments/lean4/Fireball/Commit.lean) の `Pages.request_consistent` は予約数と写像数の整合性、拒否時の状態保存を示す。実アドレスの配置と転送は対象外 |
 | 設定・コンテナ → ローダ → Runtime メモリ・vSoC（1, 3） | 容量超過や不正入力で候補を公開しない。ホストメモリの実サイズは TEST-LOAD-16、置換と再開は GOTCHA-VSOC-01 に従う | ネイティブ WASM で検証拒否と start trap を区別し、TS の初回・再ロードで実行対象を検査。全容量の組合せは未検証 |
 | SystemService → vSoC（1, 9） | 障害要求と後続要求を区別する。再起動で失敗要求を一度だけ破棄し、別ゲストの実行を保つ | 手動接続で要求 ID 列と別ゲストの返値を照合。イベント起因の自動再起動は未検証 |
 | COOS・Scheduler → vSoC → vIRQ（6, 10） | 通知時には割り込まず、協調境界で 5 語を順序通り一度だけ渡す。個別ベクタとカテゴリの選択を区別する | TS で置換成否ごとの保留イベントと登録先を検査。手動接続で yield 前後のキュー、解決先、再開後の出力を照合。COOS の待機タスクの自動起床と 5 語の引渡しは TS で確認。vSoC への自動接続・ゲストハンドラ実行は未検証 |
-| IPC → COOS → System Memory → vMMIO（9, 10） | 要求元、配送中、受信者、返信後の所有者と旧アドレスの有効性を追う。返信拒否は GOTCHA-IPC-01 に従う | TS の `ipc_transaction.test.ts` で両到着順、別チャネル、終了、ID 再利用、旧写像の復元・衝突を照合。初期マッピングは試験側。モデルは所有者までを扱い、PTE と実スケジュールは含まない |
+| IPC → COOS → System Memory → vMMIO（9, 10） | 要求元、配送中、受信者、返信後の所有者と旧アドレスの有効性を追う。返信拒否は GOTCHA-IPC-01 に従う | TS の `ipc_transaction.test.ts` で両到着順、別チャネル、終了、ID 再利用、旧写像の復元・衝突を照合。初期マッピングは試験側。モデルは所有者と取消し時の通知までを扱い、PTE と実スケジュールは含まない |
 | Interpreter・注釈・RPN → JIT コンパイラ・JIT Runtime → Interpreter（4〜6） | ABI の再開位置、確定した書込み、後方辺数を照合する。GOTCHA-JITR-08 参照 | TS で閾値を変えて実際の trace 進入と終了結果を確認。任意の退役・再リンク列は未検証 |
 | ゲスト → syscall → HAL → ドライバ（2, 11, 12） | 結果格納先または後続 iovec が不正なら転送前に拒否し、バッファを返す。正常時は中断をまたいで出力を一度ずつ確定する | TS Preview1 の読書きで再試行時の入力位置・出力・件数を照合。転送開始後の障害の巻戻しは対象外。libfireball → 公開 WIT → 実機の経路は未検証 |
 | プラグイン → デバッガ・プロファイラ・観測（7, 8） | 失敗した候補の trap と登録完了を区別し、実行フレーム・停止位置を追う | TS で登録イベント列と debug 構成の復旧を確認。`runtime_boundaries.test.ts` で JIT trap、host call の終了順と実行中の転送拒否を検査。実機停止中の集計は未検証 |
@@ -106,7 +111,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 `TEST-INT-63` の実 TCP 接続は別途検証する。TS では注入ストリームを通して単歩実行後のレジスタを照合する。
 
-サービスの受入条件は[system_service.md](docs/components/tier1_interface/system_service.md)のLoaded→Running→Failed→Loadedと障害隔離である。Scenario 2、11、12のI/O成功はload_service、start_guest、自己再起動、retry/restart/panicの結果を検査しない。libfireballのゲスト側WASI adapterは[libfireball.md](docs/components/tier3_platform/libfireball.md)に記載された未実装範囲である。ホスト互換層と参照バックエンドの成功を、その実装実証へ振り替えない。
+サービスの受入条件は[system_service.md](docs/components/tier1_interface/system_service.md)の管理側による資源回収、ポリシーに従う再起動または局所停止と障害隔離である。再起動時は後続要求の処理、局所停止時は新規要求の拒否を観測し、どちらも正常な別サービスの要求完了を確認する。Scenario 2、11、12のI/O成功はload_service、start_guest、自己再起動、retry/restart/panicの結果を検査しない。libfireballのゲスト側WASI adapterは[libfireball.md](docs/components/tier3_platform/libfireball.md)に記載された未実装範囲である。ホスト互換層と参照バックエンドの成功を、その実装実証へ振り替えない。
 
 ---
 

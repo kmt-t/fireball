@@ -37,6 +37,7 @@ check-doc と check-src はそれぞれドキュメント検証とソース検�
 | :--- | :--- | :--- |
 | 最上位アーキテクチャと下位Tier | [architecture-review](../.agents/skills/architecture-review/SKILL.md) | 概要設計、下位仕様、自然言語/形式仕様分担、WIT、実装の垂直整合性。 |
 | 個別コンポーネント | [component-review](../.agents/skills/component-review/SKILL.md) | 自然言語仕様（主張・定理）、形式仕様（WIT・Lean 4・4領域モデル検査）、オラクル、テストの証跡連鎖。 |
+| 性能の見積もり・設計案の比較 | [performance-estimate](../.agents/skills/performance-estimate/SKILL.md) | 実装ごとの操作数と単価の大小関係から性能予算を導出し、局所目標を上位要求へ合成する。 |
 | TypeScript 参照実装・検証 CLI | [ts-review](../.agents/skills/ts-review/SKILL.md) | 仕様整合、Node 24+ / strict 型安全、`tssim` の `Map`/`Set` 禁止・メモリ予算・ホットパス無分岐・計測分離、複雑度（`lizard`）。 |
 | 本番 C23/C++23 実装・テスト | [cpp-production-review](../.agents/skills/cpp-production-review/SKILL.md) | 仕様・形式契約整合、組込み規約、RAM/ROM 予算、CCN/NLOC・allowlist 禁止、Tier 境界。 |
 
@@ -124,9 +125,9 @@ Bash（Linux / WSL）の入口を使う（PowerShell 版は廃止）。`[files..
 
 既定設定の全件 `check-doc.sh` は Fireball 側で spec-integrator の節と監査設定を読み、受信選択の定義・参照節、WIT 操作、モデル命題名、試験 ID と監査規則の接続を調べる。`guarantee_preservation` はリンクペア監査時に、保証の脱落や前提の追加を示す反例を探す。要約や抜粋で根拠が足りないときは判断を保留する。通常の検査では LLM を呼ばない。
 
-`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。実行ごとに現行ソースから観測を採り直す。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
+`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。受信者が一つの宛先チャネルで待つ場合を Python 概念モデルの起床入口で観測する。旧 TS の 2 チャネル構成は独立した回帰試験として残す。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
 
-末尾に追加の JSON ファイルを指定すると同じ基準で照合できる。配列の各要素は `event`（runtime、debugger、terminate）、`before` と `after`（runtime、debugger 順のスロット状態）、`wakes`（各起床直前の同形式の配列）、`state`（ready または null）、`delivered`（送信元または null）を持つ。外部記録の生成元は認証しない。C++ の IPC 実装と生成経路がない間は製品を未検証と扱う。
+末尾に追加の JSON ファイルを指定すると同じ基準で照合できる。配列の各要素は `event`（runtime、debugger、terminate）、`before` と `after`（宛先チャネル一件の登録状態を表す長さ 1 の配列）、`wakes`（各起床直前の同形式の配列）、`state`（ready または null）、`delivered`（送信元または null）を持つ。外部記録の生成元は認証しない。C++ の IPC 実装と生成経路がない間は製品を未検証と扱う。
 
 ### 共通の検証項目
 

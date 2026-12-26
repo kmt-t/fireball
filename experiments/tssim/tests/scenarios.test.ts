@@ -529,12 +529,13 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
   const logFile = path.join(dir, "printk.log");
   try {
     let restarted = "";
+    let reportFault!: (reason: string) => boolean;
     const sys = createSystem({
       printkSink: new FilePrintkSink(logFile),
-      services: [{ name: "net", policy: { onEventRestart: (_n, r) => { restarted = r; } } }],
+      services: [{ name: "net", bindFaultReporter: f => { reportFault = f; }, policy: { restartDelaysMs: [0], onEventRestart: (_n, r) => { restarted = r; } } }],
     });
     assert.equal(sys.services.length, 1);
-    assert.equal(sys.notifyServiceFault("net", "timeout"), null);
+    assert.equal(reportFault("timeout"), true);
     assert.equal(restarted, "timeout");
 
     // #9: HAL IPC command/reply over COOS to hal_timer_task
@@ -753,7 +754,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     assert.equal(pollReply, 1);
     halSys.destroy();
 
-    // #29: createSystem wires coos.onTaskTerminated -> ipc.reclaimTaskBlocks
+    // #29: COOS termination invokes ipc.reclaimTaskBlocks
     const blkSys = createSystem({ config: { maxShmBlocks: 1 } });
     const srv = blkSys.coos.registerTask("srv", "hal_uart", () => "yield");
     const s1 = blkSys.coos.registerTask("s1", "runtime", () => "yield");

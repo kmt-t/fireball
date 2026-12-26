@@ -13,7 +13,9 @@ interface types {
     }
 
     /// 共有メモリスライスハンドル
+    /// owner-task は発行時の記録。操作時の主体は実行文脈から確定し、現在の貸与状態と照合する。
     record shm-handle {
+        /// 現在の貸与内での選択値。再利用と世代の周回を許す。値の一致は権限の根拠にならない。
         handle: u32,
         base-address: u32,
         size-bytes: u32,
@@ -41,6 +43,7 @@ interface types {
 }
 
 /// 独立したメモリ貸与・返却・所有権移譲契約
+/// 再利用領域の新規貸与には時間的隔離を適用する。claim は既存の割当てを引き継ぐ。
 interface memory {
     use types.{task-id, runtime-id, runtime-arena, jit-cache-region, partition-slice, shm-handle, memory-error};
 
@@ -50,7 +53,7 @@ interface memory {
     /// ホスト用ヒープのブロックを解放する
     host-free: func(addr: u32) -> result<_, memory-error>;
 
-    /// タスク固有の静的メモリパーティションを貸与する
+    /// 認証したタスクに結合済みの VM スロットの専用区間を貸与する。他の空き枠へ代替しない。
     acquire-task-heap: func() -> result<partition-slice, memory-error>;
 
     /// タスク終了時にパーティションを返却する
@@ -59,13 +62,14 @@ interface memory {
     /// 実行中タスクを初期所有者として共有メモリを割り当てる
     allocate-shared: func(size-bytes: u32) -> result<shm-handle, memory-error>;
 
-    /// 移譲済み共有メモリの所有権を実行中タスクへ確立する
+    /// IPC が実行中タスクへ付与した同じ割当てについて所有ビューを取得する。数値から貸与を生成しない。
     claim: func(handle: u32) -> result<shm-handle, memory-error>;
 
-    /// 実行中タスクが所有する共有メモリを解放する
+    /// 成功時に実行中タスクの貸与を終了する。残存参照がある間は領域とスロットの再利用を保留する。
+    /// 未完了 IPC の取消しは取引に結び付いた内部処理であり、タスクからは呼べない。
     release: func(handle: u32) -> result<_, memory-error>;
 
-    /// ランタイム専用アリーナを貸与する
+    /// 現在の VM スロットに結合された runtime を照合し、専用アリーナを貸与する。
     acquire-runtime-arena: func(runtime: runtime-id) -> result<runtime-arena, memory-error>;
 
     /// アリーナから固定長データを切り出す

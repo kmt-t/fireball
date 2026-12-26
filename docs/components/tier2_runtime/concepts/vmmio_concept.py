@@ -449,9 +449,19 @@ def test_dynamic_mapping_is_single_guest() -> None:
             0xD000_0000 + offset, is_write=True, current_task_id=7, access_size=width
         )
         assert status == TrapCode.OUT_OF_BOUNDS
+    # Read the mapped HAL slot through the current translation. Retaining
+    # a value copy must not retain access to the underlying slot.
+    slot = bytearray(256)
+    slot[64:68] = b"data"
+    status, physical = ctrl.access(0xD000_0040, is_write=False, current_task_id=7, access_size=4)
+    assert status == VmmioStatus.OK_PHYSICAL and physical is not None
+    offset = physical - (0x2000 << 12)
+    snapshot = bytes(memoryview(slot)[offset : offset + 4])
     ctrl.unmap_dynamic_page(0xD0000)
-    status, _ = ctrl.access(0xD000_0040, is_write=True)
+    slot[64:68] = b"next"
+    status, _ = ctrl.access(0xD000_0040, is_write=False, current_task_id=7, access_size=4)
     assert status == TrapCode.UNREGISTERED_PAGE
+    assert snapshot == b"data"
 
 
 def test_undefined_fc_traps() -> None:

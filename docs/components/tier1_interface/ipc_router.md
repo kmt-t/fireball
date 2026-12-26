@@ -19,8 +19,15 @@ IPCルータは、URIベースのサービスディスカバリ（`{IPCDI}`）�
 
 ### 3.1 データ構造
 <!-- traceability: {META_FlatMapIndexed} {RoleBasedAccessControl} -->
-- **レジストリエントリ**: 登録されたサービスのURI、ロール、チャンネルIDを保持する（`{IPCRegistry}`）。 <!-- definition: {IPCRegistry} --> 内部的には、ROM 上の `constexpr` ソート済み配列（`FB_CONF_IPC_MAX_SERVICES` 件）に対する `fireball::flat_map_view<std::string_view, registry_entry>` を用い、高速なディスパッチを実現する。
+- **レジストリエントリ**: 構成済みの URI、宛先ロール、サービス番号を保持する（`{IPCRegistry}`）。 <!-- definition: {IPCRegistry} --> 内部的には、ROM 上の `constexpr` ソート済み配列（`FB_CONF_IPC_MAX_SERVICES` 件）に対する `fireball::flat_map_view<std::string_view, registry_entry>` を用い、高速なディスパッチを実現する。
 - **ロールマトリックス**: コンパイル時に定義された、ロール間の通信許可を判定するマトリックス。
+
+#### サービス番号と CSP チャネル
+<!-- traceability: {IPCRegistry} {IPC_HandleBased} {RoleBasedAccessControl} {META_Static_Resolution} -->
+
+[system_config.md](docs/components/tier1_core/system_config.md) §3.3.2 の宛先一覧からサービス番号とチャネル番号の相互変換表を生成する。送信元のロールは権限検査に使う。許可されたすべての送信元が同じ URI に対して同じチャネルを取得する。受信実体は担当する一つのチャネルだけを待つ。
+
+静的な経路と現在の受信実体の結合を分ける。稼働実体が公開されていない宛先への新規要求は所有権を動かす前に拒否する。稼働中の相手の受信待ちには既存の CSP 規則を適用する。キャッシュした番号を使う場合も送信ロール、稼働状態と現在の受信実体との結合を照合する。
 
 ### 3.2 内部ブロック図
 <!-- traceability: {META_FlatMapIndexed} {RoleBasedAccessControl} -->
@@ -29,12 +36,12 @@ IPCルータは、URIベースのサービスディスカバリ（`{IPCDI}`）�
 flowchart TB
     subgraph "IPC Router Layer"
         subgraph "Lookup Pipeline"
-            Reg["Registry<br/>URI → role → Registry Entry (security role)<br/>FlatMap O(log N)"]
+            Reg["Registry<br/>URI → service handle + target role<br/>FlatMap O(log N)"]
             AC["AccessControl<br/>Role matrix check<br/>sender_role ⊗ receiver_role"]
         end
 
         subgraph "Routing & Ownership"
-            R["Router<br/>Request routing<br/>Edge channel dispatch<br/>Channel derived from (sender_role, target_role)"]
+            R["Router<br/>Request routing<br/>Destination channel dispatch<br/>Channel derived from service_handle"]
             OM["OwnershipManager<br/>Revoke/Rendezvous/Grant<br/>Zero-copy CSP handoff"]
         end
 
@@ -105,29 +112,34 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
 | セキュリティロール | サービスのデバイス種別に割り当てられた権限レベル | ビットフラグ | - |
 | デバイスインスタンスID | 同じデバイス種別の物理インスタンスをURI内で識別する番号 | 整数 | URIの`<instance-id>` |
 
-※ 待ち受けチャネルはレジストリエントリのデバイスインスタンスへ対応付ける。`FB_CONF_ROUTER_ROLE_MATRIX`（9x9）の ALLOW セルはデバイス種別間の権限を定義し、URIのインスタンスIDが同じ種別の宛先を区別する。1 本のチャネルは 1 対の送受信方向と1デバイスインスタンスにのみ使用する。RoleへインスタンスIDを追加してはならない。
+※ 待ち受けチャネルはレジストリエントリのデバイスインスタンスへ対応付ける。`FB_CONF_ROUTER_ROLE_MATRIX`（9x9）の ALLOW セルはデバイス種別間の権限を定義し、URIのインスタンスIDが同じ種別の宛先を区別する。1 本のチャネルは一つの宛先インスタンスに対応する。RoleへインスタンスIDを追加してはならない。
 
 ## 4. 動的モデル
 
 ### 4.1 アルゴリズム
-<!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} {OwnershipTransfer} {IPC_ZeroCopy} -->
-- **サービス検索**: `fireball::flat_map_view` を用いて、URI文字列からチャンネルIDを $O(\log N)$ で取得する（`{LowLatencyLookup}`）。 <!-- definition: {LowLatencyLookup} -->
+<!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} {OwnershipTransfer} {IPC_ZeroCopy} {ResourceLifecycle} {StateConsistency} {IPCRouter} {IPC_Resource_Isolation} -->
+- **サービス検索**: `fireball::flat_map_view` を用いて、URI文字列からサービス番号を $O(\log N)$ で取得する（`{LowLatencyLookup}`）。 <!-- definition: {LowLatencyLookup} -->
 - **メッセージ内検索**: メッセージ本体をソート済み配列とし `fireball::flat_map_view` で引くことで、受信側でのパラメータ検索を高速化する。
 - **要求・応答を伴う所有権移譲 (Zero-Copy CSP Handoff)**:
-    1. **Request Revoke**: URI 検索・RBAC 判定・サイズ制限チェックをすべて通過した後に実行する。送信側タスクの権限を無効化し、リソースを `IN_FLIGHT` 状態にする。Scheduler は現在実行中の送信元 TCB の `task_id` を `sender_id` へ設定する。
-    2. **Request Rendezvous / Grant**: 送信側は専用 CSP チャネル 1 本上でバッファなし同期ハンドオフを行う。受信側が自ロールへの全 ALLOW エッジを待ち受け、到達した要求を `RECEIVER_OWNS` で取得する。受信側が未到達の場合は送信側を協調スケジューラ上でブロックする。
+    1. **Request Revoke**: URI 検索・RBAC 判定・サイズ制限チェックを通過して宛先チャネルを確保した後に実行する。送信側タスクの権限を無効化し、リソースを `IN_FLIGHT` 状態にする。Scheduler は現在実行中の送信元 TCB の `task_id` を `sender_id` へ設定する。
+    2. **Request Rendezvous / Grant**: 送信側は専用 CSP チャネル 1 本上でバッファなし同期ハンドオフを行う。受信側が担当実体のチャネルを待ち受け、到達した要求を `RECEIVER_OWNS` で取得する。受信側が未到達の場合は送信側を協調スケジューラ上でブロックする。
     3. **Response**: 受信側は要求を処理し、`response_code` を pending 以外へ設定する。要求をそのままエコーするか、追加KVを同じメッセージへ書き込んで `reply` を呼ぶ。共有メモリの所有権を送信元へ戻す。
-    4. **Sender Unblock**: Scheduler は要求時に記録した送信元 TCBだけを起床し、同じメッセージを `SENDER_OWNS` で返す。応答完了まで同一エッジへの次の送信は許可しない。
+    4. **Sender Unblock**: Scheduler は要求時に記録した送信元 TCBだけを起床し、同じメッセージを `SENDER_OWNS` で返す。応答完了まで同一宛先のチャネルへの次の送信は許可しない。
 - **応答に追加したリソースの検査（`{GOTCHA-IPC-01}`）** <!-- definition: {GOTCHA-IPC-01} -->
     - 受信後に追加された KV を含む応答全体について、件数、共有ハンドルの重複、返信者の所有権を最初の Revoke より前に検査する。後続要素を理由に拒否するとき、先頭の所有者やマッピングを変更せず、応答を pending のまま保つ。修正後に同じ要求へ返信できる。
     - `invalid_suffix_rejects_batch` は件数・重複検査後に所有者の異なる要素があれば移譲計画全体を棄却することを示す。検査中の所有者の安定性を前提とする。実際の Revoke 後の障害回収は別に検証する。
 - **要求の同一性と終了時の回収（`{GOTCHA-IPC-02}`）** <!-- definition: {GOTCHA-IPC-02} -->
     - 送受信の到着順にかかわらず、要求の配送だけでは送信者を起床しない。待機解除から受信実行までの間もチャネルを保持し、同じロールの別チャネルからは消費させない。返信は当該要求を受け取った実体だけが行う。要求に含まれた共有領域を欠く返信や、同じ番号の別の割当てに差し替えた返信は移譲前に拒否する。
-    - 受信者が終了したら、生存する送信者へ要求の共有領域を戻し、旧マッピングを回復して取消しを通知する。旧アドレスが既に別の用途に使われている場合は上書きを禁止し、回復失敗を区別する。送信者の終了時は要求を取り消し、要求に残る領域を回収する。数値 ID を再利用したタスクへの応答・Grant を禁止する。
-- **送信前チェックの失敗とロールバック境界**:
+    - [system_service.md](docs/components/tier1_interface/system_service.md) §4.1 の終了要求があっても、実体の公開中は通常の送受信規則を適用する。受付解除後は取得済みの番号でも送信を拒否する。同期送信待ちのサービスを強制終了する経路は設けない。以下の送信者終了時の回収は終了が許されるタスクに適用する。
+    - COOS は終了するタスクの実体に結び付いた未完了要求を待機登録から外し、登録済みの IPC 取消し処理を一度だけ呼ぶ。IPC は取引に記録した割当てだけを対象に System Memory へ返還・回収を指示する。送信者の再開や終了タスクの残存資源の一括回収に先立ってこの処理を終える。
+    - 受信者が終了したら、生存する送信者へ要求の共有領域を戻し、旧マッピングを回復して取消しを通知する。旧アドレスが既に別の用途に使われている場合は上書きを禁止し、復元失敗を区別する。送信者の終了時は要求を取り消し、要求に残る領域を回収する。数値 ID を再利用したタスクへの応答・Grant を禁止する。
+    - 返信・取消し・解放で貸与が終了したら、保存済みの KV 参照からも当該資源を利用できなくする。移譲先が独立に取得した所有権は維持する。
+- **送信の受理条件**
+    - 認可と実行実体の検査を通った送信について、同一宛先のチャネルに受理済みの未完了取引があれば `err-busy` を直ちに返す。要求の未配送・受信済み・返信の移譲中を含み、返信または取消しの確定で解放する。受信側の `select` 登録だけなら受理できる。
+    - 空き判定から取引の確保まで協調実行の制御を渡さない。使用中なら送信者 ID の刻印、Revoke、COOS への送信待ち登録を行わず、先行取引と新規要求の内容・所有権を維持する。拒否時は要求枠やプールの空き数を減らさない。再送は呼出し側の判断とし、順番や公平性は保証しない。
     - URI 未登録、RBAC 拒否、KV ペア数超過はいずれも Revoke 前段の静的検査である。
     - これらの失敗時、メッセージ所有権は送信側のまま維持され、回復処理を要しない。拒否前に所有権を剥奪すると、拒否時に所有権を復元する追加処理が必要になる。 {PreflightOwnershipPreserve} <!-- definition: {PreflightOwnershipPreserve} -->
-    - メッセージパッシング自体は CSP ランデブーのためロールバック経路を持たない。
+    - 相手の未到達だけでは待機を取り消さない。確定処理の不変条件違反は実装障害として COOS の障害処理に従う。
     - 転送中に相手タスクが異常終了した場合、物理メモリ層の回復機構が送信元タスクへの再マッピングを復元する。
 
 #### 診断出力
@@ -137,7 +149,7 @@ IPCのRBAC拒否、未知URI、メッセージサイズ超過、所有権違反�
 
 #### IPC 要求・応答ルーティング & 所有権移譲プロトコル（責務シーケンス図）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {URIAbstraction} {SingleWaiterChannel} {PreflightOwnershipPreserve} -->
-共有メモリのRevoke/Grantと送信元TCBの`sender_id`刻印は、CSPチャネルがSchedulerへ委譲する転送スタンパの責務である。IPC RouterはURI探索、RBAC、チャネル選択だけを担当する。
+共有メモリのRevoke/Grantと送信元TCBの`sender_id`刻印は、CSPチャネルがSchedulerへ委譲する転送スタンパの責務である。IPC Router は URI 探索、RBAC、チャネル選択と取引の受理判定を担当する。
 Caller、IPC Router、COOS Channel、vMMIO/MemoryManager、Callee の各責務と 3 段階ルーティング（URI探索 $	o$ RBAC $	o$ CSPランデブー/権限移譲）を示す。
 
 ```mermaid
@@ -147,7 +159,7 @@ sequenceDiagram
     participant Router as IPC Router
     participant Sched as COOS Scheduler
     participant Mem as MemoryManager / vMMIO
-    participant Ch as COOS Channel (Role Edge)
+    participant Ch as COOS Channel (Destination)
     actor Callee as Callee Task
 
     Note over Caller,Router: [Discovery Phase] Stage 1 & 2 Preflight
@@ -232,7 +244,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **Stage 1: URI Lookup** | `fireball::flat_map_view` による二分探索 | O(log N) | N = サービス数（通常 ≤ 16）。動的確保なし。 |
 | **Stage 2: Access Control** | TCB から取得した送信元ロールと対象デバイス種別のマトリックス参照 `role_matrix[tcb_role][target_role]` | O(1) | 事前計算済みの2次元配列による静的検査。引数による自己申告ロールは完全排除（偽装防止）。 |
-| **Stage 3: Channel Grant** | `(sender_role, service_handle)` エッジに対応する専用 CSP チャネルオブジェクトを返却 | O(1) | RBACはロールの組、宛先インスタンスはURIのサービスハンドルで確定する。送信側はこれを保持して直接 `send(channel, msg)` を実行。 |
+| **Stage 3: Channel Grant** | `service_handle` に対応する宛先専用 CSP チャネルオブジェクトを返却 | O(1) | RBACはロールの組、宛先インスタンスはURIのサービスハンドルで確定する。送信側はこれを保持して直接 `send(channel, msg)` を実行。 |
 
 #### ロール間通信許可マトリクス (FB_CONF_ROUTER_ROLE_MATRIX)
 <!-- traceability: {RoleBasedAccessControl} {META_ConfigurableSystem} {URIAbstraction} -->
@@ -280,7 +292,8 @@ stateDiagram-v2
     PermissionCheck --> PermissionDenied: [access denied]
 
     %% Request ownership transfer
-    MessageRouting --> RequestRevoke: begin request send
+    MessageRouting --> Idle: err-busy / preserve both requests
+    MessageRouting --> RequestRevoke: edge acquired
     RequestRevoke --> RequestRendezvous: mark In-flight
     RequestRendezvous --> RequestGrant: receiver arrived
     RequestGrant --> Response: receiver owns request
@@ -304,7 +317,7 @@ stateDiagram-v2
 | **Idle** | 初期待機状態 | - |
 | **Service Lookup** | URI文字列をレジストリで検索 | `fireball::flat_map_view` による $O(\log N)$ 二分探索 |
 | **Permission Check** | 送信側ロールと受信側ロールのマトリックスで許可判定 | ロールマトリックス参照 |
-| **Message Routing** | 送信メッセージの転送処理 | エッジ専用 CSP チャネルへのディスパッチ |
+| **Message Routing** | 送信メッセージの転送処理 | 宛先専用 CSP チャネルへのディスパッチ |
 | **Ownership Transfer** | ゼロコピー CSP の要求・応答所有権移譲フロー | 要求 Revoke → Rendezvous → Grant、応答 Revoke → Rendezvous → Grant |
 | **Request Revoke / Response Revoke** | 要求では送信側、応答では受信側の権限を無効化し、In-flight 状態へ遷移 | リソースロック設定（要求または応答の再送は不可） |
 | **Request Rendezvous / Response Rendezvous** | バッファなし同期ハンドオフ。相手が既に待機していれば即座に、いなければ協調スケジューラ上でブロックして待つ | 要求は受信側、応答は記録済み送信元TCBとの1対1ハンドオフ |
@@ -325,7 +338,8 @@ stateDiagram-v2
 
     Uninitialized --> SenderOwned: create_message() / sender allocates
 
-    SenderOwned --> RevokePhase: send(msg) / initiate transfer
+    SenderOwned --> SenderOwned: err-busy
+    SenderOwned --> RevokePhase: send(msg) / edge acquired
 
     RevokePhase --> InFlight: revoke_sender_access / mark in-flight
 
@@ -372,12 +386,13 @@ stateDiagram-v2
 
 **注記:**
 - **In-flight 状態**: 要求または応答がチャネル上でランデブー成立待ちの状態で、送受信側は操作できない状態。ダングリング参照を防止。
-- **所有権移譲とゼロコピー (`IPC_ZeroCopy`)**: チャネルの所有権移譲（Grant）では、メモリデータの物理コピーは発生しない。ゲストRAM上のメッセージバッファを指す相対オフセットポインタの所有権を、送信側から受信側へ移転する。これにより極小レイテンシのゼロコピー転送を実現する。
+- **所有権移譲とゼロコピー (`IPC_ZeroCopy`)**: 要求の受理から正常返信の完了まで同じメッセージ本体ブロックを使う。受信者がその実体に応答コードと必要な KV を書き、記録された送信者に返す。内容が等しい別の割当てへの差し替えは返信前に拒否する。要求・応答の転送中はどちらも読み書きできない。取消しは GOTCHA-IPC-02 に従う。
+- **値と借用**: 所有者は KV の値を手元に複製できる。直接参照は取得時の貸与に限り有効で、返信後に同じ所有者へ戻っても以前の参照は復活しない。ハンドルの数値を複製しても利用権限は増えない。
 - **キューが存在しないことの帰結**: 本 API はバッファなし同期ランデブーである。応答も要求と一対一であり、応答キューは存在しない。受信側が応答しない場合、送信側は応答待ちでブロックし続ける。タイムアウトや強制解除は上位レイヤの責務である。
 
 ### 4.3.1 二分探索による O(log N) 低遅延ルックアップ
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} -->
-* **サービス検索**: サービスレジストリ（URI から channel_id への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。実装詳細は `ipc_router_concept.py` を参照する。整数キーの FlatMap ベンチが測るのは索引操作のみ。TS の URI 解決にはハッシュ計算とバケット内の文字列比較もあり、名前解決全体の所要時間は未測定。
+* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。実装詳細は `ipc_router_concept.py` を参照する。整数キーの FlatMap ベンチが測るのは索引操作のみ。TS の URI 解決にはハッシュ計算とバケット内の文字列比較もあり、名前解決全体の所要時間は未測定。
 * **メッセージ内検索**: メッセージ引数は、キー値を昇順にソートした固定長配列として実装する。受信側でのパラメータ探索に $O(\log N)$ の二分探索を適用し、ゼロコスト抽象化を保証する。
 
 ### 4.3.2 CSP Handoff の協調復帰条件
@@ -463,8 +478,8 @@ sequenceDiagram
 ```
 
 **フロー説明:**
-1. **Request Revoke**: URI検索・RBAC・サイズチェックを通過した`channel_send`で、COOS Schedulerのsender stamperが現在実行中の送信元TCBの`task_id`を`sender_id`へ設定し、メッセージSHMと埋込みリソースSHMを`IN_FLIGHT`へ移す。IPC Routerは所有権を直接変更しない。要求が確定した後、送信側は応答取得まで完了しない。
-2. **Rendezvous**: `(sender_role, target_role)` エッジ専用の CSP チャネル上でバッファなしの同期ハンドオフを試みる。受信側タスクが既に待機していれば即座に完了し、まだ到達していなければ送信側タスクは協調スケジューラ上でブロックし、受信側が到達した瞬間にランデブーが成立する。メッセージはバッファに滞留しない——値を保持するのは「相手が既に待っているか」という 1 ビットの状態のみである。
+1. **Request Revoke**: URI検索・RBAC・サイズチェックと宛先チャネルの確保を終えた後の `channel_send` で、COOS Schedulerのsender stamperが現在実行中の送信元TCBの`task_id`を`sender_id`へ設定し、メッセージSHMと埋込みリソースSHMを`IN_FLIGHT`へ移す。IPC Routerは所有権を直接変更しない。要求が確定した後、送信側は応答取得まで完了しない。
+2. **Rendezvous**: 宛先インスタンス専用の CSP チャネル上でバッファなしの同期ハンドオフを試みる。受信側タスクが既に待機していれば即座に完了し、まだ到達していなければ送信側タスクは協調スケジューラ上でブロックし、受信側が到達した瞬間にランデブーが成立する。メッセージはバッファに滞留しない——値を保持するのは「相手が既に待っているか」という 1 ビットの状態のみである。
 3. **Request Grant**: ランデブーが成立した瞬間に、COOS Schedulerが受信先TCBの実行コンテキストでメッセージSHMを`grant_shared`/`claim`し、埋込みリソースSHMをGrantする。受信側はメッセージを処理し、`response_code`を設定する。
 4. **Response Revoke / Grant**: 受信側の`reply`でCOOS Schedulerのreply stamperが受信側SHMを`IN_FLIGHT`へ移し、記録済みの`sender_id`のTCBの実行コンテキストでSHMをGrantする。SchedulerはそのTCBだけを起床し、応答完了後に送信側が`SENDER_OWNS`を取得する。
 
@@ -477,12 +492,12 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | サービス固有のURIと、それを処理するチャネルおよびロールを関連付けて登録する。 |
-| シグネチャ | `register_service(uri: 文字列ビュー, role: ビットフラグ, channel: ID値) -> 結果型` |
-| 引数 | `uri`: サービスURI<br>`role`: アクセス権限<br>`channel`: 通信チャネル |
+| 機能概要 | 管理側が起動したサービス実体を構成済み URI に結合する。 |
+| シグネチャ | `register_service(uri: 文字列ビュー, role: 宛先ロール, channel: ID値) -> 結果型` |
+| 引数 | `uri`: サービスURI<br>`role`: 宛先ロール<br>`channel`: 構成で当該 URI に割り当てたチャネル |
 | 戻り値 | 結果型 (成功時は空、失敗時はエラー) |
-| 事前条件 | レジストリに空きがあること。URIが重複していないこと。 |
-| 事後条件 | レジストリがURI順に維持され、高速検索が保証される。許可された送信元ごとのチャネルがそろってから URI を公開する。登録失敗時に一部のエッジだけを公開しない。 |
+| 事前条件 | 管理側からの呼出しであり、URI・ロール・チャネルが同じ構成エントリを指し、別実体が占有していないこと。 |
+| 事後条件 | 固定表を変更せず宛先チャネルを稼働実体に結合する。失敗時は既存の結合を保つ。新規要求の受付は管理側の稼働公開に従う。 |
 
 #### サービス検索（lookup_service）
 <!-- traceability: {IPC_HandleBased} -->
@@ -499,17 +514,17 @@ sequenceDiagram
 #### メッセージルーティング（route_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} -->
 
-**COOS の CSP チャネルと同一の機構**: 本 API は COOS が定めるバッファなし同期ランデブーそのものである。`(sender_role, target_role)` の RBAC エッジ 1 本につき専用の CSP チャネルを持つ。値を保持するバッファが存在しないため、キュー満杯状態は原理的に発生しない。送信ホットパスから URI 探索を排除し、認可済み `Channel` オブジェクトを直接操作する。
+**COOS の CSP チャネルと同一の機構**: 本 API は COOS が定めるバッファなし同期ランデブーそのものである。各宛先に一つの CSP チャネルを持つ。値を保持するバッファが存在しないため、キュー満杯状態は原理的に発生しない。送信ホットパスから URI 探索を排除し、認可済み `Channel` オブジェクトを直接操作する。
 
 割り込み時の再スケジュール要求が保留されている場合、IPCルータはCOOSの要求世代を参照して直接ハンドオフを制限する。ランデブー成立に必要な一回の直接ハンドオフだけを許可し、遷移先タスクが世代を観測した後は追加のハンドオフ連鎖を行わず、協調スケジューラへ制御を戻す。所有権の要求 `Sender → In-flight → Receiver` と応答 `Receiver → In-flight → Sender` の遷移はこの制限によって変更しない。
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 事前認可された `Channel` オブジェクト上で要求を送信し、受信側の応答まで送信側をブロックする。応答は受信側が同じメッセージへ応答コードを設定し、エコーまたは追加KV付きで返す。呼び出し元 TCB ロールがチャネルの送信元エッジと一致することを検証する。 |
-| シグネチャ | `route_message(channel: 通信チャネルオブジェクト, msg: ipc-message) -> result<ipc-message, operation-result>` |
+| 機能概要 | 事前認可された `Channel` オブジェクト上で要求を送信し、返信または取消しの結果が確定するまで送信側をブロックする。応答は受信側が同じメッセージへ応答コードを設定し、エコーまたは追加KV付きで返す。送信のたびに呼び出し元 TCB ロールと宛先ロールの組を権限表で検証する。 |
+| シグネチャ | `route_message(channel: 通信チャネルオブジェクト, msg: ipc-message) -> result<ipc-message, ipc-status>` |
 | 引数 | `channel`: 認可済み通信チャネルオブジェクト<br>`msg`: 送信メッセージ (`ipc-message`) |
-| 戻り値 | 成功時は応答コードと応答データを含む同一 `ipc-message` を返す。メッセージのKey-Valueペア数が `FB_CONF_ROUTER_MAX_KV_PAIRS` の静的制限を超えている場合は `ERR_MSG_TOO_LARGE`、ロール不一致の場合は `ERR_PERMISSION_DENIED` を返す。 |
-| エラー時の挙動 | `ERR_MSG_TOO_LARGE`/`ERR_PERMISSION_DENIED` はいずれも Revoke より前段の静的チェックであり、これらで失敗した場合メッセージの所有権は送信側から一度も動いていない（Rollback のような事後的な回復処理を必要としない）。Revoke 後は失敗経路が存在せず、相手の到達を待つのみである。 |
+| 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。メッセージのKey-Valueペア数が `FB_CONF_ROUTER_MAX_KV_PAIRS` の静的制限を超えている場合は `ERR_MSG_TOO_LARGE`、ロール不一致の場合は `ERR_PERMISSION_DENIED` を返す。 |
+| エラー時の挙動 | 使用中は `err-busy` を返す。サイズ超過・権限不足・使用中の拒否は Revoke 前に確定し、送信側が所有権を保持する。Revoke 後の相手の未到達は待機を継続する。配送先確定後の受信者終了は GOTCHA-IPC-02 に従う。 |
 
 #### メッセージ応答（reply_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} -->
@@ -518,28 +533,29 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| シグネチャ | `reply_message(message: ipc-message, response_code: u32) -> operation-result` |
+| シグネチャ | `reply_message(message: ipc-message, response_code: u32) -> ipc-status` |
 | 前提条件 | 呼び出し元が `RECEIVER_OWNS` を持ち、`response_code != 0xffffffff` であること |
-| 事後条件 | メッセージは `IN_FLIGHT` を経由して元の `sender_id` の TCBへ戻り、送信側の待機が解除される。同一エッジ上の新規要求は応答完了後にだけ許可される。 |
+| 事後条件 | メッセージは `IN_FLIGHT` を経由して元の `sender_id` の TCBへ戻り、送信側の待機が解除される。同一宛先のチャネル上の新規要求は応答完了後にだけ許可される。 |
 
 #### メッセージ受信（receive_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} {SelectDetach} -->
-<!-- obligation: {"source":"SelectDetach","relation":"preserves","target":"receive-message","scope":"two-edge-receiver-first","property":"select_detaches_all_edges","tests":["TEST-IPCR-17","TEST-IPCR-18","TEST-COOS-12"]} -->
+<!-- obligation: {"source":"SelectDetach","relation":"preserves","target":"receive-message","scope":"one-channel-receiver-first","property":"select_detaches_receiver","tests":["TEST-IPCR-17","TEST-IPCR-18","TEST-COOS-12"]} -->
 
-**ガード付き外部選択（Guarded External Choice / Select）**: 受信側は自タスクのロール宛てへの全 ALLOW エッジを同時に待ち受ける。
-待受け候補は RBAC マトリックスの該当列で許可された送信元と、受信タスクが担当するサービス実体との組である。特定の実体に束縛されたタスクは同じロールの別インスタンスを待ち受けない。送信時にも実行中の TCB とエッジの送信元を照合し、別ロールのハンドルの流用を Revoke 前に拒否する。
-受信側は最初に到達した送信側とランデブーする。
+**受信選択（select）** では担当実体のチャネル一つで待ち、最初に受理した要求の送信元を選ぶ。
+同じロールの別インスタンスの要求は受信できない。チャネル番号だけでは送信権限を得られない。
 自タスクのロールは TCB から確定取得される。
 URI や送信元ロールの引数指定を必要としない。
 待機登録、競合、起床前の解除は COOS の受信選択（[`os_coos.md`](docs/components/tier1_core/os_coos.md)） に従う。選択で確定した経路は返信または取消しまで保持する。
 
+受信者が未返信の要求を所有したまま再度受信を呼ぶのはプログラムの契約違反とする。受信待ちを登録する前に検出し、受信者の障害として扱う。元の取引は検出時点では維持し、受信者の終了処理で GOTCHA-IPC-02 に従って取り消す。返信の事前検査が失敗した場合も未返信のままである。許可された下位サービスへの送信は引き続き可能とする。[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_before_reply_faults` が再受信時の障害と終了時の取消しを示す。
+
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 呼び出し元自身の TCB ロールへの、RBAC で許可された全エッジの専用 CSP チャネルに対してガード付き外部選択を行い、最初に到達した送信側とランデブーする（Grant）。相手がまだ誰も到達していなければ協調スケジューラ上でブロックし、いずれかの送信側到達時に必ず完了する。 |
-| シグネチャ | `receive_message() -> result<ipc-message, operation-result>` |
-| 引数 | なし（自タスクのロール宛てに許可された全チャネルから選択受信） |
-| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。失敗時は `operation-result`（RBAC 上どの送信元からも許可されていない場合は `ERR_PERMISSION_DENIED`） |
-| エラー時の挙動 | `ERR_PERMISSION_DENIED` はチャネル選択より前段の静的チェックであり、許可エッジが存在しない場合はブロックすら発生しない。 |
+| 機能概要 | 担当する実体のチャネルで送信待ちの一件を受け取る。空なら協調スケジューラで待機し、許可された送信者とランデブーする。 |
+| シグネチャ | `receive_message() -> result<ipc-message, ipc-status>` |
+| 引数 | なし（担当実体からチャネルを確定） |
+| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。失敗時は `ipc-status`（担当実体の検査に失敗した場合は `ERR_PERMISSION_DENIED`） |
+| エラー時の挙動 | `ERR_PERMISSION_DENIED` はチャネル選択より前段の静的チェックであり、稼働実体との結合を確認できない場合はブロックすら発生しない。 |
 
 ### 5.2 URI/IPCインターフェース
 
@@ -583,7 +599,9 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 ### 7.2 検証対象のプロパティ
 
 - **Safety**:
-  - 二重所有不在（所有権競合不在）`{IPC_ZeroCopy}`
+  - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcMessage` は割当て実体を生存期間を区別するキーで表し、正常往復でキーと両実行主体を維持する。受理時の認証とキーの一意性を前提とする。実機上のコピー回数はこの証明の対象外。
+  - `reply_returns_same_message` は正常返信に別実体を渡す変異を、二重所有の検査とは独立に検出する。
+  - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.safe` と `accepted_only_when_idle` は各宛先の未完了取引数を高々 1 件に保つ。`shared_busy` は同一宛先への許可済み送信がロールをまたいで競合することを示す。`select_first` は最初の受理後に任意件数の送信が続いても、次の受信が先行要求を取得することを示す。`busy_preserves` は拒否時に渡された資源状態を保存する。取引の実体識別、協調実行中の確保区間と実際の刻印・写像更新との対応は実装で確認する。
   - 単一待機者制約（1 チャネルにつき送信待機・受信待機のいずれか高々 1 つ、キュー化されない）
 - **Liveness**: CSPチャネル単独では相手タスク到達の公平性・有界応答時間を保証しないため、本モデルは無条件livenessを主張しない。
 

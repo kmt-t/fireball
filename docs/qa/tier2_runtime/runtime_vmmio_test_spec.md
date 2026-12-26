@@ -8,7 +8,7 @@
 Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE + `FB_CONF_VMMIO_TLB_ENTRIES`エントリDirect-Mapped TLB、Stage1/2/3の3段階セキュリティゲート、SHM所有権チェック、TLB無効化を検証する。システムコールとVDMAのhost-call transportは本書の対象外とし、`runtime_syscall_test_spec.md`で検証する。
 
 ## 2. テストケース一覧
-<!-- traceability: {DynamicMmap} {vMMIO_Isolation} {VmmioShmDelegation} {vMMIO_TLB} -->
+<!-- traceability: {DynamicMmap} {vMMIO_Isolation} {VmmioShmDelegation} {vMMIO_TLB} {UnifiedAccessModel} -->
 
 ### 2.1 直交表マトリクス（Pairwise / Combinatorial Matrix）
 
@@ -67,10 +67,11 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-23 | Revoke後（in-flight中）は誰もアクセス不可 | Revoke直後 | 送信元・他タスク双方でアクセス | 両方とも`TRAP_UNREGISTERED_PAGE`（未マッピング状態） | {OwnershipTransfer}, `vmmio_concept.py` `test_revoke_invalidates_tlb_and_blocks_unmapped_access` |
 | TEST-VMMIO-24 | FC=14への書き込みはIPCルータのみ | 通常のゲストアクセス | FC=14へ直接書き込もうとする | 「FC=14エントリへの書き込みはIPCルータのみが行う」制約に反する経路が存在しないことを確認 | {OwnershipTransfer}, `vmmio_concept.py` `test_shm_unmap_isolation` |
 | TEST-VMMIO-25 | PASSTHROUGH(FC=15)の物理アドレス変換 | `map_passthrough_page`済み | アクセス | `phys_addr = (pte.phys_page << 12) \| offset`で正しく解決 | {PhysicalPassthrough}, `vmmio_concept.py` `test_passthrough_page_access` |
+| TEST-VMMIO-33 | PASSTHROUGH の貸与と失効（未検証） | 許可範囲内の同一ページを A に読取り限定で貸与 | 直接アクセスと MMIO host call で A の読取り後、書込み、B による A の ID 申告、主体不明、貸与失効後、同じ ID の再利用後を試す | 最初の読取りだけ成功。TLB のヒット・ミスとも拒否時はデバイスの読書き回数が増えない | {UnifiedAccessModel} |
 | TEST-VMMIO-26 | ビット並列連続ビットマップアロケータ | 32ページの空き仮想空間 | `alloc_consecutive(k)` / `free_consecutive` | $O(1)$で連続$k$ページが確保・解放され、断片化時も正しく探索される | `vmmio_concept.py` `test_shm_virtual_address_allocator_consecutive` |
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 連続3ページをアロケート・マップ | 3ページすべてのアドレスへアクセス | 全ページが正しい物理アドレスに変換され、一括アンマップ後は全て未登録トラップとなる | `vmmio_concept.py` `test_vmmio_alloc_and_map_multipage` |
 | TEST-VMMIO-28 | アクセス幅がRAM/PTEマッピング境界を越えない | ゲストRAM末尾または実容量を持つSHM/DYNAMIC PTE | 範囲が収まる幅と1バイト越える幅でアクセスする。DYNAMICでは実guestの1/2/4/8byte load/storeも使う | 収まる範囲だけ許可し、範囲外は物理アクセス前に`OUT_OF_BOUNDS`で拒否する。拒否時の実バッファとguest RAMを保存する | `vmmio_concept.py` `test_access_width_stays_inside_ram_and_shm_mappings` |
-| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | ゲストA所有でFC=13 PTEが登録済み | ゲストAとBの両方から同一アドレスを直接`vmmio.access`する | Aのみ`OK_PHYSICAL`、Bは`OWNER_MISMATCH`となる | `runtime_vmmio.md` |
+| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | ゲストA所有でFC=13 PTEが登録済み | ゲストAとBから同一アドレスを検査し、A が 4 バイトを複製後に写像を解除して HAL が元の値を更新する | Aのみ`OK_PHYSICAL`、Bは`OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない | `runtime_vmmio.md` |
 | TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
 
 ### vIRQ原因付き階層ディスパッチ

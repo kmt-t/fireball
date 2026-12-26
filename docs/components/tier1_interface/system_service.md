@@ -17,7 +17,8 @@
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-- **サービスレジストリ**: システム起動時に構成ファイルから静的に構築され、ロードされているサービスの情報（URI、Tier、エントリポイント）のインデックスを管理する不変の構造体。
+- **サービスレジストリ**: ビルド時に URI、エントリポイント、必須依存先、障害回復ポリシーを固定する。依存先の欠落と循環は構成時に拒否する。起動順と依存先の索引をビルド時に生成し、起動と再起動で共用し、正常終了では逆順に使う。必須依存先の稼働は各起動時に確認する。
+- **管理主体**: サービスの外で生存する管理側が、実行実体と通知権限の結合、公開状態、障害回数と期限を管理する。
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -52,36 +53,57 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | ゲスト識別子 | 構成設定が適用されるWASMゲストの管理ID | ID値 | 32bit |
 | ロード対象リスト | ゲスト起動時に自動的に接続・初期化されるサービスのURI一覧 | `std::span<const std::string_view>` | 固定長配列へのスパン |
+| 障害回復ポリシー | 障害ごとの再起動待ち時間列と、障害回数をリセットする無障害稼働期間 | 単調時計に基づく時間 | サービス別の静的設定。空列は初回から局所停止 |
 
 ## 4. 動的モデル
 
 ### 4.1 アルゴリズム
-<!-- traceability: {META_FaultIsolation} {IPCRouter} {ServiceSelfReboot} {FaultTolerant} -->
-- **サービス分離**: 各サービスは WASM 上で実行される独立した常駐タスクとして動作し、IPCルータを介してゼロコピーで通信する。タスク単位の障害局所化と自己再起動を組み合わせることで、単一サービスの異常終了が他サービスへ波及せず、かつ自律的に復旧するフォールトトレラント設計を実現する。
-- **WASI呼び出し**: ゲストからのWASIシステムコールを、HALサブシステムのIPCコマンドへ変換して転送する。
-- **自己再起動**: 異常終了したサービスは、IPCルータまたは上位マネージャからの障害イベント通知を契機として自律的に初期化・再起動される（`{SelfReboot_via_Event}`）。 <!-- definition: {SelfReboot_via_Event} --> TCBスロットの状態をリセットし、当該サービスのみを再初期化する（他サービスやシステム全体への波及はない）。
+<!-- traceability: {META_FaultIsolation} {IPCRouter} {ServiceSelfReboot} {FaultTolerant} {UnifiedAccessModel} {MemoryIsolation} -->
+管理側は起動・回収を自ら呼び出し、同じ呼出しから復帰した箇所でのみ結果を扱う。途中で協調待機しても、起動中は未公開のまま、障害回収中は再起動期限を未設定のまま保つ。サービス名や世代番号を指定する独立した完了通知は設けない。途中で終了要求を受けた場合も、復帰後に必要な回収を済ませ、公開と自動再起動を抑止する。
+
+- **起動**: 管理側は必須依存先の稼働を確認してから起動する。ロード成功は起動準備の完了を示す。新しい世代に TCB・ヒープ・必要な権限を確保し、依存先の稼働と初期化完了を確認して、後続 IPC 要求を受けられる時点で初めて稼働を公開する。初期化失敗時は部分確保分も回収する。
+- **障害検出（`{SelfReboot_via_Event}`）**: COOS はタスク終了時に管理側の非公開フックを同期実行する。遅延し得る障害通知は下記の貸与規則で照合する。管理側が対象の受付を閉じ、終了したサービス自身に回収を委ねない。 <!-- definition: {SelfReboot_via_Event} -->
+- **回収**: [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) の取消し・返却規則で取引を解決し、待機登録を解除する。旧権限を失効させ、対象の TCB・ヒープを返却する。回収完了まで新世代へ貸与しない。他サービスの資源を維持し、正常な要求の処理を継続させる。
+- **決定**: 管理側は回収から復帰した時刻に今回の障害に対応する待ち時間を加えて期限を定め、期限以降に通常の起動経路を使う。期限までは COOS の時刻待機を使い、他タスクの実行を妨げない。待ち時間列を使い切った場合は当該サービスだけを停止する。再起動時の依存先不足・ロード失敗・初期化失敗も回収後に次の判断へ進める。
+- **回数と停止**: 稼働公開から設定期間以上無障害で動作した後の障害は初回として扱う。起動中と待機中は無障害稼働時間に含めない。明示停止時は保留中の再起動を取り消し、必要な回収後に停止する。以後は明示的な起動要求を待つ。
+
+#### 障害通知権限の貸与
+<!-- traceability: {SelfReboot_via_Event} {ResourceLifecycle} {UnifiedAccessModel} -->
+
+管理側は起動ごとに、その実行実体の障害だけを通知できる権限を生成し、構成で指定した監視元に貸与する。起動が成立した実体についてのみ権限を有効にする。監視元は事象を観測したときの権限を保持し、配送時にもその結合を使う。サービス名、タスク ID、世代番号による通知先の再検索は禁止する。障害理由は診断用の値として扱う。管理内部の結合はゲスト向け WIT に公開しない。
+
+最初の有効な通知を受けた管理側は、取消しと回収に先立って通知権限を失効させる。正常終了でも受付解除時に失効させる。使用済み、失効済み、起動不成立の権限による通知は、稼働実体、未完了取引、障害回数、再起動期限を変更しない。古い参照が残っていても新しい実体へ結び直さない。
+
+#### 正常終了の順序
+<!-- traceability: {ServiceSelfReboot} {FaultTolerant} {GOTCHA-IPC-02} -->
+
+1. 管理側が終了要求を記録し、静的な起動順の逆順に利用側から終了させる。利用側の実体が残る間は、その必須依存先の正常終了を保留する。終了を要求した依存先を使う新たな利用側は起動しない。
+2. 処理中の要求、送信中の取引、受信チャネルに受理済みの取引（未配送を含む）のいずれかがあれば、サービスは `Running` のまま通常の規則で実行する。受信した要求を完了するために下位サービスへ送信できる。管理側は処理・取引・利用側の終了通知で再判定する。完了期限は保証しない。
+3. これらがすべて空の協調境界で、判定から受付解除と空の受信待ちの解除まで他タスクに制御を渡さない。先に送信が成立すればその要求を処理する。先に受付が解除されれば取得済みのチャネルでも新規送信は所有権移譲前に失敗する。COOS が貸与を返却し、権限を失効させて TCB とヒープを回収する。静的な登録は残り、実行実体は消滅する。
+
+終了要求を受けた実体に障害が発生した場合は §4.1 の障害回収を行い、自動再起動を抑止する。同期送信待ちのサービスの強制終了と未完了取引を残した回収の強行には `panic` を適用する。
 
 ### 4.2 状態遷移図
-<!-- traceability: {META_FaultIsolation} {IPCRouter} -->
+<!-- traceability: {META_FaultIsolation} {ServiceSelfReboot} -->
 ```mermaid
 stateDiagram-v2
-    [*] --> Loaded: load_service (static)
-    Loaded --> Running: start_guest
-    Running --> Failed: fault detected
-    Failed --> Loaded: self_reboot (SelfReboot_via_Event)
+    [*] --> Loaded: explicit load succeeded
+    Loaded --> Starting: start_guest
+    Starting --> Running: ready for requests
+    Running --> Running: request or IPC still active
+    Running --> [*]: exit requested, idle and reclaimed
+    Starting --> Faulted: startup failed
+    Running --> Faulted: abnormal exit
+    Faulted --> RecoveryWait: reclaimed and restart selected
+    Faulted --> [*]: reclaimed without restart
+    RecoveryWait --> Loaded: deadline reached and reload succeeded
+    RecoveryWait --> Faulted: restart attempt failed
+    RecoveryWait --> [*]: cancel restart
+    Loaded --> [*]: unload
+    Starting --> [*]: startup cancelled and reclaimed
 ```
 
-形式検証モデルでは、複数サービスの障害隔離を検証するため、上図の単一サービスの状態を次の抽象状態へ写像する。`s_all_running` は `Running`、`s_a_crashed`/`s_b_crashed` は `Failed`、`s_a_isolated`/`s_b_isolated` は障害を局所化した `Failed` の中間状態、`s_a_rebooting`/`s_b_rebooting` は `self_reboot` 実行中、`s_a_recovered`/`s_b_recovered` は `Loaded` から `Running` へ戻る復旧状態に対応する。`s_corrupted` と `s_stuck` は仕様上到達してはならない違反状態である。
-
-図中の各ブロックは以下を指す：
-- **Isolated IPC Service**（サービス）: IPCルータ経由で隔離実行される、WASI以外の汎用サービス（本節冒頭で定義した「サービス」の実体。WASM上で実行される常駐タスクである）。
-- **libfireball**（ゲスト側ライブラリ）: ゲストの WASI 呼び出しを公開WIT／HAL IFへ変換する静的ライブラリ。サービスやサブシステムではない。詳細はTier 3のゲストアダプタ仕様を参照する。
-- **Logging Subsystem**（サブシステム）: Tier 2 `runtime_logging.md` の内部ロガー、Tier 1 `printk.md` の低層診断出力、および `interface_wit.md` のコンソール生バイト出力経路（`fireball://hal/stdout/0`）を含む、ネイティブコードとして常駐する基盤機能。サービスではない。COOSとIPCの障害診断はTier 2ロガーを経由せずprintkへ出力する。
-- **HAL Subsystem**（サブシステム）: HAL（ハードウェア抽象化層）ドライバ群全体。ネイティブコードとして常駐する基盤機能であり、サービスではない。
-
-ゲストWASMサービスは、起動時に独立した物理メモリパーティションを割り当てられ、メモリのハードウェア境界が確立される（障害伝播防止）。すべてのサービスへのアクセスおよびシステムコール呼び出しは、必ずIPCルータ（`IPCRouter`）のルックアップおよびアクセス制御チェックを経由してのみ開始される。
-
-※ `load_service (static)` における `static` とは、システムビルド時にコンフィグによって登録されたサービス一覧に基づき、実行時の動的なURI追加を行わずに、起動時に固定配列からサービスをロードする静的ロード処理を意味する。
+終点は実行実体の不在を表す。`Loaded` と `Starting` は起動準備と実行主体の初期化を区別する。`Faulted` と `RecoveryWait` は管理側が扱う障害回収と再起動待ちの記録である。明示的な終了要求は起動途中や障害回収中も自動再起動を抑止する。
 
 ### 4.3 内部シーケンス
 <!-- traceability: {META_FaultIsolation} {IPCRouter} -->
@@ -120,9 +142,9 @@ sequenceDiagram
 #### リカバリー戦略の種類と具体的ポリシー
 <!-- traceability: {META_RecoveryStrategy} -->
 - **ignore**: エラーを無視し、処理を継続する。一時的な軽微なエラーに適用され、呼び出し側は特に対処を行わずそのまま継続する。
-- **retry**: 一時的な失敗。再試行により成功する可能性がある。I/Oビジーなどの一時的エラーに適用され、呼び出し側は `FB_CONF_RETRY_BACKOFF_MS` のウェイトを挟み、`FB_CONF_RETRY_MAX_ATTEMPTS` 回を上限として再試行を行う。
-- **restart**: モジュールまたはシステムの再初期化が必要な失敗。内部状態矛盾などの復旧可能エラーに適用され、サービスマネージャに対してサービスの再初期化（Restart）を要求し、TCBスロットの状態をリセットして再起動する。
-- **panic**: システムを即座に停止し、ダンプを出力する。カーネルパニックに適用され、システムを即座に停止（Halt）し、デバッグポートへ状態ダンプを出力する。
+- **retry**: 受理前の `BUSY` など、処理が開始されていない一時的な失敗に対し、呼び出し側が再試行を判断する。再試行時は `FB_CONF_RETRY_BACKOFF_MS` の間隔と `FB_CONF_RETRY_MAX_ATTEMPTS` の上限を適用する。サービス例外から操作の再試行へ遷移しない。
+- **restart**: 対象の再初期化を管理側に要求する。障害回復の可否と待機期限は §4.1 に従う。操作単位の `retry` 回数とは独立に扱う。
+- **panic**: サービス単位の回復不能な失敗は当該サービスの局所停止とする。カーネル自体が回復不能な場合の全体停止とダンプは [`os_coos.md`](docs/components/tier1_core/os_coos.md) の責務とする。
 
 #### 設計判断
 <!-- traceability: {META_RecoveryStrategy} -->
@@ -135,11 +157,11 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 指定されたURIに対応するサービスを初期化し、システムから利用可能な状態にする。 |
+| 機能概要 | 指定 URI の起動準備を行う。 |
 | シグネチャ | `load_service(std::string_view uri) -> service_load_result_t` |
 | 引数 | `uri`: サービスの識別子を示す `std::string_view` |
 | 戻り値 | `service_load_result_t` (成功時は `SUCCESS`、失敗時は `RETRY`/`RESTART`/`PANIC` のいずれかを示す列挙型) |
-| 期待する結果 | 正常：サービスが初期化（またはリンク）され、Ready状態になる。 |
+| 期待する結果 | 成功時は `Loaded`。この時点では要求を受け付けない。 |
 | 補足 | 戻り値となる `service_load_result_t` は、呼び出し元のリカバリー戦略（META_RecoveryStrategy）の決定に使用される。 |
 
 ##### service_load_result_t の定義
@@ -148,7 +170,7 @@ enum class service_load_result_t : uint32_t {
     SUCCESS = 0,
     RETRY = 1,     // 一時的障害に対する再ロード試行
     RESTART = 2,   // モジュール/サービスの再初期化・TCBスロットリセット
-    PANIC = 3      // 起動不可、システム停止
+    PANIC = 3      // 当該サービスは起動不可
 };
 ```
 サービスロード処理において `IGNORE` は非適用（ロード失敗を無視して未初期化のまま続行することは許容されない）であり、`SUCCESS` または 3 つのエラーリカバリー戦略（`RETRY`, `RESTART`, `PANIC`）のいずれかを返却する。各ステータスに応じて、呼び出し側（システムマネージャなど）は本書のリカバリー戦略ポリシーに従うアクションを決定し、実行する。 `{META_RecoveryStrategy}`
@@ -178,22 +200,26 @@ enum class service_load_result_t : uint32_t {
 
 ### 障害確認後の要求処理
 <!-- traceability: {META_FaultIsolation} -->
-障害確認後の再初期化は、対象サービスの実行状態を初期化する。
-再初期化の成功を、障害時に処理中だった要求の成功へ読み替えない。
-処理中だった要求は自動再実行しない。
-障害前に発生した外部副作用の巻戻しを、再初期化の事後条件に含めない。
+サービス例外が起きた時点で旧実体の実行を打ち切る。未配送分を含む受理済みの未完了要求を取り消し、正常返信と区別して送信者を再開する。既に確定した正常返信は保持する。管理側は §4.1 の回収後に再起動の可否を決める。新しい実体に旧要求やその継続を渡さない。
+
+例えば UART への書き込み直後に障害が起きると、送信者は取消しを受け取るが、既に出力したバイトは残る。取消しから副作用の有無は判定できない。基盤による再実行は禁止し、同じ操作を再度依頼するかは呼び出し側が判断する。
 
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
 <!-- traceability: {META_FaultIsolation} -->
 
-- **失敗要求の非再送（`restart_never_replays_failed_request`）**: サービス再起動時に、クラッシュ時点で処理中だった失敗要求を自動再実行しないこと。
+- **失敗要求の非再送（`restart_never_replays_failed_request`）**: 受理済みの旧要求が再起動時に自動再実行されないこと。
 - **障害の非伝播（`crash_does_not_propagate`）**: 障害を起こしたサービスの実行停止が、他の正常サービスの状態や進行を破壊しないこと。
-- **障害サービスの有限回復（`crashed_service_always_recovers`）**: クラッシュ状態へ遷移したサービスは、監督者の回復ポリシーに従い必ず回復可能状態へ戻ること。
+- **障害処理の完了（`fault_reaches_ready_or_absent`）**: 障害の検出後、後続要求を処理できる状態か、回収済みの局所停止に到達する。
+- **起動と停止**: 旧権限失効前・初期化完了前の稼働公開、期限前の再起動、停止後の自動起動を禁止する。
 
 ### 7.2 検証モデルと反証可能性
-サービス障害隔離は並行・活性検証の恒常的対象領域であり、形式検証モデルは [service_fault_isolation_model.py](experiments/model_checking/models/service_fault_isolation_model.py) である。正常系で上記 3 性質の CTL 成立を確認し、`guards=False` 変異（再起動時の要求リプレイ、他サービスへの障害波及、復旧欠落）で反証されることを検証する。
+[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) は正常な相手がいる単一の障害処理を、即時停止と再起動 1 回の構成で検査する。起動準備と初期化をまとめ、明示停止は稼働中からの停止を扱い、期限到達を一つの遷移で表す。通知配送、回収完了、時計と管理側の進行、起動結果の確定を仮定する。これらの実行保証、相手の実スケジュールや多重障害への拡張は別途検証する。`guards=False` では各保護条件を破る遷移で反証する。
+
+[`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) の `recovery_running_iff` は、再起動を選んだ一試行で回収からの復帰、期限到達、起動からの成功復帰がそろうことと稼働公開の同値性を示す。終了要求の割込みは概念モデルで検査する。残りの待ち時間列について、要求の破棄、他サービスの保存、期限判定、局所停止と起動完了条件を検証する。正常停止については、対象実体に関わる全取引が台帳に載る前提で、管理側から渡された利用側一覧、処理中の要求、対象取引がすべて空の場合に限り稼働実体を解除できることを示す。送信と終了の両順序、利用側が残る間の依存先の保持も検査する。実際の回収と通知は仮定である。
+
+障害通知については [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与と失効を `Tier1.FaultNotice` に適用する。旧参照を新たな貸与へ結び直さない前提で、同一番号を任意回再利用した後の旧通知による状態不変と、認可された新規通知の一度限りの受理を示す。実装上の通知元への配線と IPC 取引の保持は結合試験で確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

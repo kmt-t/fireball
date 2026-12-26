@@ -11,6 +11,7 @@ Reference Concept Implementation: WASM Loader & Zero-Copy Indexing Engine
 
 import bisect
 import struct
+from dataclasses import dataclass
 
 # ==============================================================================
 # 0. Configuration Constants & Error Definitions
@@ -535,6 +536,8 @@ class ModuleView:
     def __init__(self, module_name: str, rom_binary: bytes | bytearray | memoryview):
         self.module_name = module_name
         self.rom_binary = memoryview(rom_binary)
+        # A slice may share a backing object with a different image.
+        self.fixed_image = rom_binary if isinstance(rom_binary, bytes) else None
         self.sections: dict[int, SectionView] = {}
         self.types: list[FuncType] = []
         self.imports: list[ImportEntry] = []
@@ -664,6 +667,13 @@ class ModuleView:
 # ==============================================================================
 # 5. WASM Loader Engine & Lightweight Verifier (V1-V6)
 # ==============================================================================
+
+
+@dataclass(frozen=True)
+class FixedImports:
+    # Only immutable ROM images can share these export positions across loads.
+    consumer: bytes
+    providers: tuple[tuple[bytes, int], ...]
 
 
 class WasmLoader:
@@ -914,16 +924,35 @@ class WasmLoader:
                 )
                 stream.seek(body_start + body_size)
 
-    def resolve_imports(self, module: ModuleView) -> bool:
-        """
-        Resolves imported symbols against other modules registered in WasmLoader.
-        `{MultiModule_Support}`
-        """
-        for imp in module.imports:
+    def plan_imports(self, module: ModuleView) -> FixedImports:
+        """Check a fixed combination without publishing runtime bindings."""
+        if module.fixed_image is None:
+            raise WasmLinkError("Fixed consumer requires immutable ROM")
+        positions = []
+        for target, export in self._checked_imports(module, None):
+            if target.fixed_image is None:
+                raise WasmLinkError("Fixed provider requires immutable ROM")
+            positions.append((target.fixed_image, target.exports_dict.index(export)))
+        return FixedImports(module.fixed_image, tuple(positions))
+
+    def _checked_imports(self, module: ModuleView, plan: FixedImports | None):
+        if plan and (
+            module.fixed_image is not plan.consumer or len(module.imports) != len(plan.providers)
+        ):
+            plan = None
+        for i, imp in enumerate(module.imports):
             target_mod = self.lookup(imp.module_name)
             if target_mod is None:
                 raise WasmLinkError(f"Dependency module '{imp.module_name}' not found in registry")
-            export_entry = target_mod.lookup_export(imp.field_name)
+            export_entry = None
+            if plan:
+                image, position = plan.providers[i]
+                if target_mod.fixed_image is image and 0 <= position < len(target_mod.exports_dict):
+                    candidate = target_mod.exports_dict[position]
+                    if candidate.name == imp.field_name:
+                        export_entry = candidate
+            if export_entry is None:
+                export_entry = target_mod.lookup_export(imp.field_name)
             if export_entry is None:
                 raise WasmLinkError(
                     f"Symbol '{imp.field_name}' not exported by target module '{imp.module_name}'"
@@ -945,7 +974,17 @@ class WasmLoader:
                         f"imported {imp_type} vs exported {exp_type}"
                     )
 
-            module.resolved_imports[f"{imp.module_name}.{imp.field_name}"] = export_entry
+            yield target_mod, export_entry
+
+    def resolve_imports(self, module: ModuleView, plan: FixedImports | None = None) -> bool:
+        """Bind current instances only after all imports pass the same checks."""
+        module.is_ready = False
+        module.resolved_imports.clear()
+        checked = self._checked_imports(module, plan)
+        module.resolved_imports = {
+            f"{imp.module_name}.{imp.field_name}": export
+            for imp, (_, export) in zip(module.imports, checked, strict=True)
+        }
 
         module.is_ready = True
         return True
@@ -1177,9 +1216,32 @@ def test_wasm_loader_lifecycle_and_verification() -> None:
     app_buf.extend(app_imp)
     app_view = loader.prepare("app_module", bytes(app_buf))
     assert app_view.is_ready is False  # Not ready until imports resolved
-    assert loader.resolve_imports(app_view) is True
+    plan = loader.plan_imports(app_view)
+    assert not app_view.is_ready and not app_view.resolved_imports
+    assert loader.resolve_imports(app_view, plan) is True
     assert app_view.is_ready is True
     assert "lib_module.helper" in app_view.resolved_imports
+    replacement = loader.prepare("lib_module", _build_test_wasm_binary(export_names=["other"]))
+    try:
+        loader.resolve_imports(app_view, plan)
+    except WasmLinkError:
+        assert not app_view.is_ready and not app_view.resolved_imports
+    else:
+        raise AssertionError("A different provider inherited the old binding")
+    assert replacement is not lib_view
+    new_lib = loader.prepare("lib_module", lib_wasm)
+    assert loader.resolve_imports(app_view, plan)
+    assert app_view.resolved_imports["lib_module.helper"] is new_lib.lookup_export("helper")
+    bad_binary = bytes(app_buf).replace(
+        bytes([0x60, 2, ValType.I32]), bytes([0x60, 2, ValType.I64])
+    )
+    bad = loader.prepare("bad_app", bad_binary)
+    try:
+        loader.plan_imports(bad)
+    except WasmLinkError as exc:
+        assert "Signature mismatch" in str(exc) and not bad.is_ready
+    else:
+        raise AssertionError("Invalid fixed function signature accepted")
     # Module metadata stays allocated until the owning runtime is destroyed.
     assert loader.lookup("app_module") is app_view
     assert runtime_allocator.offset > watermark_before

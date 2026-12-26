@@ -43,6 +43,15 @@ if [[ ${#FILES[@]} -gt 0 ]]; then
 fi
 bash "$SCRIPT_DIR/lint.sh" "${LINT_ARGS[@]}" || FAILED=1
 
+if [[ "$GRP" == "all" || "$GRP" == "python" ]]; then
+    echo "=== Hook tests (.agents/hooks) ==="
+    if [[ -x ".venv/bin/python" ]]; then
+        .venv/bin/python -m unittest discover -s .agents/hooks -p "test_*.py" -v || FAILED=1
+    else
+        python3 -m unittest discover -s .agents/hooks -p "test_*.py" -v || FAILED=1
+    fi
+fi
+
 if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
     echo "=== Formal model checks ==="
     run_formal_models() {

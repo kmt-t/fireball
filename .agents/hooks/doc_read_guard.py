@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Antigravity hook to enforce reading architecture dependencies, keyword targets, and resource requirements."""
+"""Antigravity hook to remind agents to read requirements, dependencies, and links."""
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
 import sqlite3
 import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
 REQ_DOC = "docs/requires/requirement_list.md"
 RESOURCE_DOC = "docs/architecture/resource_budget_estimation.md"
-ARCH_OVERVIEW_DOC = "docs/architecture/architecture_overview.md"
 DOC_DEPS_JSON = "docs/architecture/document_dependencies.json"
 DEP_RESOLUTION_DOC = "docs/architecture/dependency_resolution.md"
 
-MAX_KEYWORD_TARGETS = 12
+MAX_KEYWORD_FILES = 8
+MAX_KEYS_PER_FILE = 3
 MAX_LINK_TARGETS = 10
+SQL_IN_CHUNK_SIZE = 400
+TARGET_TOOL_NAMES = frozenset({"read_file", "view_file"})
+GENERIC_KEYWORD_PREFIXES = ("META_", "GLOBAL_")
 
 
 class ToolCallArgs(TypedDict, total=False):
@@ -36,6 +44,12 @@ class HookInputPayload(TypedDict, total=False):
     conversationId: str
     hookEventName: str
     cwd: str
+    workspacePaths: list[str]
+    artifactDirectoryPath: str
+    invocationNum: int
+    initialNumSteps: int
+    stepIdx: int
+    error: str
     toolCall: ToolCallPayload
 
 
@@ -65,41 +79,97 @@ class KeywordTarget:
     line_number: int
 
 
-def find_repo_root(start: Path) -> Path:
+@dataclass(frozen=True)
+class DocCacheResult:
+    in_db: bool
+    keyword_targets: list[KeywordTarget]
+    link_targets: list[str]
+
+
+def warn(message: str) -> None:
+    print(f"[doc_read_guard] {message}", file=sys.stderr)
+
+
+def find_git_root(start: Path) -> Path | None:
     cur = start.resolve()
     for candidate in [cur, *cur.parents]:
         if (candidate / ".git").exists():
             return candidate
-    return cur
+    return None
 
 
-def state_file_path(conversation_id: str) -> Path:
-    safe_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", conversation_id) or "default"
-    state_dir = Path("/tmp/fireball-doc-hook")
-    state_dir.mkdir(parents=True, exist_ok=True)
+def is_fireball_root(candidate: Path) -> bool:
+    return (candidate / DOC_DEPS_JSON).exists() or (
+        candidate / ".agents" / "hooks" / "doc_read_guard.py"
+    ).exists()
+
+
+def resolve_repo_root(payload: HookInputPayload) -> Path:
+    candidates: list[Path] = []
+    cwd_str = payload.get("cwd")
+    if isinstance(cwd_str, str) and cwd_str:
+        cwd_root = find_git_root(Path(cwd_str))
+        if cwd_root is not None:
+            candidates.append(cwd_root)
+        candidates.append(Path(cwd_str).resolve())
+
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list):
+        for ws in ws_paths:
+            if isinstance(ws, str) and ws:
+                candidates.append(Path(ws).resolve())
+
+    for cand in candidates:
+        if is_fireball_root(cand):
+            return cand
+
+    return Path(__file__).resolve().parents[2]
+
+
+def state_file_path(payload: HookInputPayload) -> Path:
+    raw_id = payload.get("conversationId")
+    conv_id = raw_id if isinstance(raw_id, str) else "default"
+    safe_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", conv_id) or "default"
+
+    artifact_dir = payload.get("artifactDirectoryPath")
+    if isinstance(artifact_dir, str) and artifact_dir:
+        state_dir = Path(artifact_dir) / "scratch"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        return state_dir / f"doc_read_guard_{safe_id}.json"
+
+    state_dir = Path(tempfile.gettempdir()) / f"fireball-doc-hook-{os.getuid()}"
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     return state_dir / f"{safe_id}.json"
+
+
+def _read_str_list(data: dict[str, str | list[str]], key: str) -> list[str]:
+    raw = data.get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        warn(f"invalid state field '{key}': expected list")
+        return []
+    return [item for item in raw if isinstance(item, str)]
 
 
 def load_state(path: Path) -> HookState:
     if not path.exists():
         return HookState()
     try:
-        raw_text = path.read_text(encoding="utf-8")
-        data = json.loads(raw_text)
-        if not isinstance(data, dict):
-            return HookState()
-        read_files = [str(x) for x in data.get("read_files", []) if isinstance(x, str)]
-        pending_docs = [str(x) for x in data.get("pending_docs", []) if isinstance(x, str)]
-        reminded_targets = [
-            str(x) for x in data.get("reminded_targets", []) if isinstance(x, str)
-        ]
-        return HookState(
-            read_files=read_files,
-            pending_docs=pending_docs,
-            reminded_targets=reminded_targets,
-        )
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        warn(f"failed to load state '{path}': {exc}")
         return HookState()
+
+    if not isinstance(data, dict):
+        warn(f"invalid state file '{path}': expected JSON object")
+        return HookState()
+
+    return HookState(
+        read_files=_read_str_list(data, "read_files"),
+        pending_docs=_read_str_list(data, "pending_docs"),
+        reminded_targets=_read_str_list(data, "reminded_targets"),
+    )
 
 
 def save_state(path: Path, state: HookState) -> None:
@@ -108,7 +178,32 @@ def save_state(path: Path, state: HookState) -> None:
         "pending_docs": state.pending_docs,
         "reminded_targets": state.reminded_targets,
     }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(payload, fp, ensure_ascii=False, indent=2)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(tmp_path, path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def locked_state(path: Path) -> Iterator[HookState]:
+    lock_path = path.with_suffix(f"{path.suffix}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_fp:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
+        try:
+            yield load_state(path)
+        finally:
+            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
 
 
 def normalize_rel_path(raw_path: str, repo_root: Path) -> str | None:
@@ -118,105 +213,35 @@ def normalize_rel_path(raw_path: str, repo_root: Path) -> str | None:
     if not p.is_absolute():
         p = repo_root / p
     try:
-        rel = p.resolve().relative_to(repo_root.resolve())
+        return p.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         return None
-    return rel.as_posix()
 
 
 def is_target_doc(rel_path: str) -> bool:
-    if not rel_path.endswith(".md"):
-        return False
-    return rel_path.startswith("docs/") or rel_path in {"AGENTS.md", "GEMINI.md"}
-
-
-def parse_architecture_dependencies(
-    repo_root: Path,
-) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Parse component -> doc path and component -> dependent components from architecture_overview.md."""
-    overview_path = repo_root / ARCH_OVERVIEW_DOC
-    if not overview_path.exists():
-        return {}, {}
-
-    text = overview_path.read_text(encoding="utf-8")
-
-    # Table mapping: | `component_name` | ... | [`...`](docs/components/...) |
-    comp_to_path: dict[str, str] = {}
-    table_re = re.compile(
-        r"^\|\s*`([a-zA-Z0-9_]+)`\s*\|[^|]*\|\s*\[[^\]]+\]\((docs/components/[^)]+\.md)\)"
+    return rel_path.endswith(".md") and (
+        rel_path.startswith("docs/") or rel_path in {"AGENTS.md", "GEMINI.md"}
     )
-    for line in text.splitlines():
-        m = table_re.match(line.strip())
-        if m:
-            comp_to_path[m.group(1)] = m.group(2)
-
-    # Mermaid graph: alias["component_name"] and src_alias --> dst_alias
-    alias_to_comp: dict[str, str] = {}
-    comp_deps: dict[str, list[str]] = {}
-    node_re = re.compile(r'^\s*([a-zA-Z0-9_]+)\s*\["([^"]+)"\]')
-    edge_re = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*-->\s*([a-zA-Z0-9_]+)")
-
-    in_mermaid = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```mermaid"):
-            in_mermaid = True
-            continue
-        if in_mermaid and stripped.startswith("```"):
-            break
-        if not in_mermaid:
-            continue
-
-        nm = node_re.match(stripped)
-        if nm:
-            alias_to_comp[nm.group(1)] = nm.group(2)
-            continue
-
-        em = edge_re.match(stripped)
-        if em:
-            src_alias, dst_alias = em.group(1), em.group(2)
-            src_comp = alias_to_comp.get(src_alias, src_alias)
-            dst_comp = alias_to_comp.get(dst_alias, dst_alias)
-            deps = comp_deps.setdefault(src_comp, [])
-            if dst_comp not in deps:
-                deps.append(dst_comp)
-
-    path_to_deps: dict[str, list[str]] = {}
-    for comp, dep_comps in comp_deps.items():
-        src_path = comp_to_path.get(comp)
-        if not src_path:
-            continue
-        dep_paths: list[str] = []
-        for dc in dep_comps:
-            dp = comp_to_path.get(dc)
-            if dp and dp not in dep_paths:
-                dep_paths.append(dp)
-        path_to_deps[src_path] = dep_paths
-
-    return comp_to_path, path_to_deps
 
 
 def db_doc_key(rel_path: str) -> str:
-    if rel_path.startswith("docs/"):
-        return rel_path[len("docs/") :]
-    return rel_path
+    return rel_path[len("docs/") :] if rel_path.startswith("docs/") else rel_path
 
 
-def normalize_db_target(
-    target_path: str, repo_root: Path, source_rel: str
-) -> str:
+def normalize_db_target(target_path: str, repo_root: Path, source_rel: str) -> str:
     cleaned = target_path.strip().lstrip("./")
     if not cleaned:
         return ""
 
-    candidates: list[Path] = []
     if cleaned.startswith(("docs/", "inc/", "src/", "experiments/", "tools/")):
-        candidates.append(repo_root / cleaned)
+        candidates = [repo_root / cleaned]
     else:
         source_dir = (repo_root / source_rel).parent
-        candidates.append((source_dir / cleaned).resolve())
-        candidates.append((repo_root / "docs" / cleaned).resolve())
-        candidates.append((repo_root / cleaned).resolve())
+        candidates = [
+            (source_dir / cleaned).resolve(),
+            (repo_root / "docs" / cleaned).resolve(),
+            (repo_root / cleaned).resolve(),
+        ]
 
     root_resolved = repo_root.resolve()
     for cand in candidates:
@@ -228,108 +253,226 @@ def normalize_db_target(
     return ""
 
 
-def query_doc_cache(
-    repo_root: Path, rel_path: str
-) -> tuple[list[KeywordTarget], list[str]]:
-    """Return (keyword definition targets, linked document paths) from doc_cache.db."""
+def _parse_expanded_ids(raw_expanded: str, fallback_ident: str) -> list[str]:
+    result = [fallback_ident]
+    if not raw_expanded or raw_expanded == "[]":
+        return result
+    try:
+        parsed = json.loads(raw_expanded)
+    except json.JSONDecodeError as exc:
+        warn(f"invalid expanded_ids JSON for '{fallback_ident}': {exc}")
+        return result
+    if not isinstance(parsed, list):
+        warn(f"invalid expanded_ids type for '{fallback_ident}': expected list")
+        return result
+    for item in parsed:
+        if isinstance(item, str) and item and item not in result:
+            result.append(item)
+    return result
+
+
+def _append_keyword_target(
+    results: list[KeywordTarget],
+    seen_pairs: set[tuple[str, str]],
+    kw: str,
+    def_file: str,
+    def_line: int,
+    repo_root: Path,
+    rel_path: str,
+) -> None:
+    norm_def = normalize_db_target(def_file, repo_root, rel_path)
+    if not norm_def or norm_def == rel_path:
+        return
+    pair = (kw, norm_def)
+    if pair in seen_pairs:
+        return
+    seen_pairs.add(pair)
+    results.append(KeywordTarget(keyword=kw, file_path=norm_def, line_number=def_line))
+
+
+def _query_keyword_targets(
+    conn: sqlite3.Connection,
+    candidates: tuple[str, str],
+    repo_root: Path,
+    rel_path: str,
+    seen_pairs: set[tuple[str, str]],
+) -> list[KeywordTarget]:
+    query = """
+        SELECT DISTINCT ref.keyword, def.file_path, def.line_number
+        FROM keyword_references ref
+        JOIN keyword_references def
+          ON ref.keyword = def.keyword AND def.relation_type = 'defines'
+        WHERE ref.file_path IN (?, ?)
+          AND ref.relation_type = 'refers_to'
+          AND def.file_path != ref.file_path
+        ORDER BY def.file_path, ref.keyword
+    """
+    results: list[KeywordTarget] = []
+    for kw, def_file, def_line in conn.execute(query, candidates):
+        line_num = def_line if isinstance(def_line, int) else 0
+        _append_keyword_target(
+            results,
+            seen_pairs,
+            str(kw),
+            str(def_file),
+            line_num,
+            repo_root,
+            rel_path,
+        )
+    return results
+
+
+def _collect_referenced_identifiers(
+    conn: sqlite3.Connection,
+    candidates: tuple[str, str],
+) -> dict[str, set[str]]:
+    query = """
+        SELECT DISTINCT family, identifier, expanded_ids
+        FROM identifier_references
+        WHERE file_path IN (?, ?)
+    """
+    by_family: dict[str, set[str]] = {}
+    for family, ident, raw_expanded in conn.execute(query, candidates):
+        fam_str = str(family)
+        ident_set = by_family.setdefault(fam_str, set())
+        for item in _parse_expanded_ids(str(raw_expanded), str(ident)):
+            ident_set.add(item)
+    return by_family
+
+
+def _query_identifier_targets(
+    conn: sqlite3.Connection,
+    candidates: tuple[str, str],
+    repo_root: Path,
+    rel_path: str,
+    seen_pairs: set[tuple[str, str]],
+) -> list[KeywordTarget]:
+    by_family = _collect_referenced_identifiers(conn, candidates)
+    results: list[KeywordTarget] = []
+    for family in sorted(by_family):
+        idents = sorted(by_family[family])
+        for start in range(0, len(idents), SQL_IN_CHUNK_SIZE):
+            chunk = idents[start : start + SQL_IN_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            query = f"""
+                SELECT DISTINCT normalized_id, file_path, line
+                FROM identifiers
+                WHERE family = ?
+                  AND normalized_id IN ({placeholders})
+                  AND file_path NOT IN (?, ?)
+                ORDER BY file_path, normalized_id
+            """
+            params = (family, *chunk, candidates[0], candidates[1])
+            for ident, def_file, def_line in conn.execute(query, params):
+                line_num = def_line if isinstance(def_line, int) else 0
+                _append_keyword_target(
+                    results,
+                    seen_pairs,
+                    str(ident),
+                    str(def_file),
+                    line_num,
+                    repo_root,
+                    rel_path,
+                )
+    return results
+
+
+def _query_document_links(
+    conn: sqlite3.Connection,
+    candidates: tuple[str, str],
+    repo_root: Path,
+    rel_path: str,
+) -> list[str]:
+    query = """
+        SELECT DISTINCT target_path
+        FROM document_links
+        WHERE source_file IN (?, ?) AND is_valid = 1
+        ORDER BY target_path
+    """
+    links: list[str] = []
+    for (target_path,) in conn.execute(query, candidates):
+        norm_target = normalize_db_target(str(target_path), repo_root, rel_path)
+        if norm_target and norm_target != rel_path and norm_target not in links:
+            links.append(norm_target)
+    return links
+
+
+def query_doc_cache(repo_root: Path, rel_path: str) -> DocCacheResult:
     db_path = repo_root / ".spec-integrator" / "doc_cache.db"
     if not db_path.exists():
-        return [], []
+        return DocCacheResult(in_db=False, keyword_targets=[], link_targets=[])
 
-    doc_key = db_doc_key(rel_path)
-    candidates = [doc_key, rel_path]
-    keyword_targets: list[KeywordTarget] = []
-    link_targets: list[str] = []
-
+    candidates = (db_doc_key(rel_path), rel_path)
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return [], []
+    except sqlite3.Error as exc:
+        warn(f"failed to open doc_cache.db '{db_path}': {exc}")
+        return DocCacheResult(in_db=False, keyword_targets=[], link_targets=[])
 
     try:
-        seen_kw_pairs: set[tuple[str, str]] = set()
-        kw_query = """
-            SELECT DISTINCT ref.keyword, def.file_path, def.line_number
-            FROM keyword_references ref
-            JOIN keyword_references def
-              ON ref.keyword = def.keyword AND def.relation_type = 'defines'
-            WHERE ref.file_path IN (?, ?)
-              AND ref.relation_type = 'refers_to'
-              AND def.file_path != ref.file_path
-            ORDER BY def.file_path, ref.keyword
-        """
-        for kw, def_file, def_line in conn.execute(kw_query, candidates):
-            norm_def = normalize_db_target(str(def_file), repo_root, rel_path)
-            if not norm_def or norm_def == rel_path:
-                continue
-            pair = (str(kw), norm_def)
-            if pair in seen_kw_pairs:
-                continue
-            seen_kw_pairs.add(pair)
-            line_num = int(def_line) if isinstance(def_line, int) else 0
-            keyword_targets.append(
-                KeywordTarget(keyword=str(kw), file_path=norm_def, line_number=line_num)
-            )
-
-        id_query = """
-            SELECT DISTINCT ir.identifier, i.file_path, i.line
-            FROM identifier_references ir
-            JOIN identifiers i
-              ON ir.family = i.family AND ir.identifier = i.normalized_id
-            WHERE ir.file_path IN (?, ?)
-              AND i.file_path != ir.file_path
-            ORDER BY i.file_path, ir.identifier
-        """
-        for ident, def_file, def_line in conn.execute(id_query, candidates):
-            norm_def = normalize_db_target(str(def_file), repo_root, rel_path)
-            if not norm_def or norm_def == rel_path:
-                continue
-            pair = (str(ident), norm_def)
-            if pair in seen_kw_pairs:
-                continue
-            seen_kw_pairs.add(pair)
-            line_num = int(def_line) if isinstance(def_line, int) else 0
-            keyword_targets.append(
-                KeywordTarget(
-                    keyword=str(ident), file_path=norm_def, line_number=line_num
-                )
-            )
-
-        link_query = """
-            SELECT DISTINCT target_path
-            FROM document_links
-            WHERE source_file IN (?, ?) AND is_valid = 1
-            ORDER BY target_path
-        """
-        for (target_path,) in conn.execute(link_query, candidates):
-            norm_target = normalize_db_target(str(target_path), repo_root, rel_path)
-            if norm_target and norm_target != rel_path and norm_target not in link_targets:
-                link_targets.append(norm_target)
-    except sqlite3.Error:
-        return [], []
+        in_db = (
+            conn.execute(
+                "SELECT 1 FROM documents WHERE file_path IN (?, ?) LIMIT 1",
+                candidates,
+            ).fetchone()
+            is not None
+        )
+        seen_pairs: set[tuple[str, str]] = set()
+        kw_targets = _query_identifier_targets(conn, candidates, repo_root, rel_path, seen_pairs)
+        kw_targets.extend(_query_keyword_targets(conn, candidates, repo_root, rel_path, seen_pairs))
+        links = _query_document_links(conn, candidates, repo_root, rel_path)
+        return DocCacheResult(in_db=in_db, keyword_targets=kw_targets, link_targets=links)
+    except sqlite3.Error as exc:
+        warn(f"failed to query doc_cache.db for '{rel_path}': {exc}")
+        return DocCacheResult(in_db=False, keyword_targets=[], link_targets=[])
     finally:
         conn.close()
 
-    return keyword_targets, link_targets
+
+def _iter_non_fence_lines(text: str) -> Iterator[str]:
+    fence_char = ""
+    fence_len = 0
+    fence_re = re.compile(r"^\s*(`{3,}|~{3,})")
+    for line in text.splitlines():
+        match = fence_re.match(line)
+        if match:
+            marker = match.group(1)
+            if not fence_char:
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+            continue
+        if not fence_char:
+            yield line
 
 
 def fallback_markdown_links(repo_root: Path, rel_path: str) -> list[str]:
     doc_path = repo_root / rel_path
     if not doc_path.exists():
         return []
-    text = doc_path.read_text(encoding="utf-8")
+    try:
+        text = doc_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        warn(f"failed to read markdown links from '{doc_path}': {exc}")
+        return []
+
     link_re = re.compile(r"\[[^\]]+\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
+    root_resolved = repo_root.resolve()
     results: list[str] = []
-    for match in link_re.finditer(text):
-        raw_target = match.group(1)
-        if raw_target.startswith(("http://", "https://")):
-            continue
-        candidate = (doc_path.parent / raw_target).resolve()
-        if not candidate.exists():
-            candidate = (repo_root / raw_target).resolve()
-        if candidate.exists():
+    for line in _iter_non_fence_lines(text):
+        for match in link_re.finditer(line):
+            raw_target = match.group(1)
+            if raw_target.startswith(("http://", "https://")):
+                continue
+            candidate = (doc_path.parent / raw_target).resolve()
+            if not candidate.exists():
+                candidate = (repo_root / raw_target).resolve()
+            if not candidate.exists():
+                continue
             try:
-                norm = candidate.relative_to(repo_root.resolve()).as_posix()
+                norm = candidate.relative_to(root_resolved).as_posix()
             except ValueError:
                 continue
             if norm != rel_path and norm not in results:
@@ -340,144 +483,213 @@ def fallback_markdown_links(repo_root: Path, rel_path: str) -> list[str]:
 def load_document_dependencies(
     repo_root: Path,
 ) -> tuple[list[str], dict[str, list[str]]]:
-    """Load global required documents and document dependency map from JSON, falling back to Markdown."""
+    """Load global required documents and component dependencies from the single JSON source."""
     deps_path = repo_root / DOC_DEPS_JSON
-    if deps_path.exists():
-        try:
-            data = json.loads(deps_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_globals = data.get("globalRequiredDocuments", [])
-                globals_list = [
-                    str(x)
-                    for x in raw_globals
-                    if isinstance(x, str)
-                ] or [REQ_DOC, RESOURCE_DOC]
-                raw_doc_deps = data.get("documentDependencies", {})
-                doc_deps: dict[str, list[str]] = {}
-                if isinstance(raw_doc_deps, dict):
-                    for k, v in raw_doc_deps.items():
-                        if isinstance(k, str) and isinstance(v, list):
-                            doc_deps[k] = [str(item) for item in v if isinstance(item, str)]
-                return globals_list, doc_deps
-        except (OSError, json.JSONDecodeError):
-            pass
+    default_globals = [REQ_DOC, RESOURCE_DOC]
+    if not deps_path.exists():
+        warn(f"missing dependency map '{deps_path}'")
+        return default_globals, {}
 
-    _, path_to_deps = parse_architecture_dependencies(repo_root)
-    return [REQ_DOC, RESOURCE_DOC], path_to_deps
+    try:
+        data = json.loads(deps_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        warn(f"failed to load dependency map '{deps_path}': {exc}")
+        return default_globals, {}
+
+    if not isinstance(data, dict):
+        warn(f"invalid dependency map '{deps_path}': expected JSON object")
+        return default_globals, {}
+
+    raw_globals = data.get("globalRequiredDocuments")
+    globals_list = (
+        [item for item in raw_globals if isinstance(item, str)]
+        if isinstance(raw_globals, list)
+        else []
+    ) or default_globals
+
+    raw_doc_deps = data.get("documentDependencies")
+    doc_deps: dict[str, list[str]] = {}
+    if isinstance(raw_doc_deps, dict):
+        for key, value in raw_doc_deps.items():
+            if isinstance(key, str) and isinstance(value, list):
+                doc_deps[key] = [item for item in value if isinstance(item, str)]
+    else:
+        warn(f"invalid dependency map '{deps_path}': missing 'documentDependencies'")
+
+    return globals_list, doc_deps
 
 
-def build_guidance_message(
-    repo_root: Path, state: HookState, newly_read_docs: list[str]
-) -> str | None:
-    read_set = set(state.read_files)
-    global_reqs, path_to_deps = load_document_dependencies(repo_root)
+def _is_generic_keyword(keyword: str) -> bool:
+    return keyword.startswith(GENERIC_KEYWORD_PREFIXES)
 
-    missing_arch_deps: list[str] = []
-    missing_kw_targets: list[KeywordTarget] = []
-    missing_links: list[str] = []
+
+def _group_keyword_targets(
+    targets: list[KeywordTarget],
+    excluded: set[str],
+) -> list[tuple[str, list[KeywordTarget]]]:
+    grouped: dict[str, list[KeywordTarget]] = {}
+    for kt in targets:
+        if kt.file_path in excluded:
+            continue
+        grouped.setdefault(kt.file_path, []).append(kt)
+
+    ordered: list[tuple[str, list[KeywordTarget]]] = []
+    for file_path, items in grouped.items():
+        sorted_items = sorted(
+            items,
+            key=lambda item: (_is_generic_keyword(item.keyword), item.keyword),
+        )
+        ordered.append((file_path, sorted_items))
+
+    return sorted(
+        ordered,
+        key=lambda entry: (
+            all(_is_generic_keyword(item.keyword) for item in entry[1]),
+            entry[0],
+        ),
+    )
+
+
+def _collect_fresh_references(
+    repo_root: Path,
+    newly_read_docs: list[str],
+    read_set: set[str],
+    reminded_set: set[str],
+    path_to_deps: dict[str, list[str]],
+) -> tuple[list[str], list[tuple[str, list[KeywordTarget]]], list[str]]:
+    arch_deps: list[str] = []
+    kw_targets: list[KeywordTarget] = []
+    links: list[str] = []
 
     for doc in newly_read_docs:
         for dep in path_to_deps.get(doc, []):
-            if dep not in read_set and dep not in missing_arch_deps:
-                missing_arch_deps.append(dep)
+            if dep not in read_set and dep not in reminded_set and dep not in arch_deps:
+                arch_deps.append(dep)
 
-        kw_targets, db_links = query_doc_cache(repo_root, doc)
-        if not db_links:
-            db_links = fallback_markdown_links(repo_root, doc)
+        cache = query_doc_cache(repo_root, doc)
+        doc_links = cache.link_targets if cache.in_db else fallback_markdown_links(repo_root, doc)
+        kw_targets.extend(cache.keyword_targets)
+        for lnk in doc_links:
+            if lnk.endswith(".md") and lnk not in links:
+                links.append(lnk)
 
-        for kt in kw_targets:
-            if kt.file_path not in read_set:
-                missing_kw_targets.append(kt)
+    excluded_kw = read_set | reminded_set | set(arch_deps)
+    kw_groups = _group_keyword_targets(kw_targets, excluded_kw)
+    shown_kw_files = {file_path for file_path, _ in kw_groups[:MAX_KEYWORD_FILES]}
+    excluded_links = excluded_kw | shown_kw_files
+    fresh_links = [lnk for lnk in links if lnk not in excluded_links]
+    return arch_deps, kw_groups, fresh_links
 
-        for lnk in db_links:
-            if (
-                lnk.endswith(".md")
-                and lnk not in read_set
-                and lnk not in missing_arch_deps
-                and lnk not in missing_links
-            ):
-                missing_links.append(lnk)
 
-    missing_req_docs: list[str] = []
-    for req in global_reqs:
-        if req not in read_set and req not in newly_read_docs:
-            missing_req_docs.append(req)
-
-    # Filter out non-requirement targets already reminded unless unread requirements exist
-    reminded_set = set(state.reminded_targets)
-    fresh_arch_deps = [d for d in missing_arch_deps if d not in reminded_set]
-    fresh_kw_targets = [
-        kt for kt in missing_kw_targets if kt.file_path not in reminded_set
-    ]
-    fresh_links = [
-        lnk
-        for lnk in missing_links
-        if lnk not in reminded_set and lnk not in missing_arch_deps
-    ]
-
-    if (
-        not fresh_arch_deps
-        and not fresh_kw_targets
-        and not fresh_links
-        and not missing_req_docs
-    ):
-        return None
-
-    lines: list[str] = [
-        f"[Document Dependency & Requirement Hook] 読込済み: {', '.join(newly_read_docs)}"
-    ]
-
+def _append_requirement_section(lines: list[str], missing_req_docs: list[str]) -> None:
+    lines.append("")
     if missing_req_docs:
-        lines.append("")
         lines.append("1. 【必須】要件・リソース制約ドキュメント（未読）:")
         for req in missing_req_docs:
             lines.append(f"   - `{req}`")
         lines.append(
-            "   ※ 最小構成制約を忘れないこと: Cortex-M33 / RAM 32KB (32,768B, 静的合計 21KB=21,504B) / ROM 96KB (98,304B) / 製品C++ 20 KSLOC以内 / malloc・free・通常new/delete・標準動的STL禁止。"
+            f"   ※ 最小構成制約・禁止事項は `{REQ_DOC}` および `{RESOURCE_DOC}` の正本を毎回確認すること。"
         )
-    else:
-        lines.append("")
-        lines.append(
-            "1. 【リソース要件リマインダ】Cortex-M33 / RAM 32KB (静的合計 21KB) / ROM 96KB / 20 KSLOC 以内・動的メモリ禁止の制約に適合しているか常に確認すること。"
+        return
+    lines.append(
+        f"1. 【リソース要件リマインダ】判断前に `{REQ_DOC}` および `{RESOURCE_DOC}` の制約適合を確認すること。"
+    )
+
+
+def _append_arch_section(
+    lines: list[str],
+    state: HookState,
+    fresh_arch_deps: list[str],
+    read_set: set[str],
+    reminded_set: set[str],
+) -> None:
+    if not fresh_arch_deps:
+        return
+    lines.append("")
+    lines.append(
+        "2. 【クリーンアーキテクチャ依存先】document_dependencies.json 上の直接依存ドキュメント（未読）:"
+    )
+    for dep in fresh_arch_deps:
+        lines.append(f"   - `{dep}`")
+        if dep not in state.reminded_targets:
+            state.reminded_targets.append(dep)
+    if DEP_RESOLUTION_DOC not in read_set and DEP_RESOLUTION_DOC not in reminded_set:
+        lines.append(f"   - (依存解決方針: `{DEP_RESOLUTION_DOC}`)")
+        if DEP_RESOLUTION_DOC not in state.reminded_targets:
+            state.reminded_targets.append(DEP_RESOLUTION_DOC)
+
+
+def _append_keyword_section(
+    lines: list[str],
+    state: HookState,
+    kw_groups: list[tuple[str, list[KeywordTarget]]],
+) -> None:
+    if not kw_groups:
+        return
+    lines.append("")
+    lines.append("3. 【キーワード・識別子リンク先（定義元）】参照中の定義ファイル（未読）:")
+    for file_path, items in kw_groups[:MAX_KEYWORD_FILES]:
+        preview = ", ".join(
+            f"`{item.keyword}`" + (f"(#L{item.line_number})" if item.line_number > 0 else "")
+            for item in items[:MAX_KEYS_PER_FILE]
         )
+        extra = len(items) - MAX_KEYS_PER_FILE
+        suffix = f" ほか {extra} 件" if extra > 0 else ""
+        lines.append(f"   - `{file_path}`: {preview}{suffix}")
+        if file_path not in state.reminded_targets:
+            state.reminded_targets.append(file_path)
+    remaining_files = len(kw_groups) - MAX_KEYWORD_FILES
+    if remaining_files > 0:
+        lines.append(f"   - ...ほか {remaining_files} ファイル")
 
-    if fresh_arch_deps:
-        lines.append("")
-        lines.append(
-            "2. 【クリーンアーキテクチャ依存先】architecture_overview.md 上の直接依存ドキュメント（未読）:"
-        )
-        for dep in fresh_arch_deps:
-            lines.append(f"   - `{dep}`")
-            if dep not in state.reminded_targets:
-                state.reminded_targets.append(dep)
-        if DEP_RESOLUTION_DOC not in read_set and DEP_RESOLUTION_DOC not in reminded_set:
-            lines.append(f"   - (依存解決方針: `{DEP_RESOLUTION_DOC}`)")
 
-    if fresh_kw_targets:
-        lines.append("")
-        lines.append("3. 【キーワードリンク先（定義元）】参照中のキーワード定義ファイル（未読）:")
-        shown_kw = 0
-        for kt in fresh_kw_targets:
-            if shown_kw >= MAX_KEYWORD_TARGETS:
-                remaining = len(fresh_kw_targets) - shown_kw
-                lines.append(f"   - ...ほか {remaining} 件")
-                break
-            loc = f"#L{kt.line_number}" if kt.line_number > 0 else ""
-            lines.append(f"   - `{{{kt.keyword}}}` -> `{kt.file_path}{loc}`")
-            if kt.file_path not in state.reminded_targets:
-                state.reminded_targets.append(kt.file_path)
-            shown_kw += 1
+def _append_links_section(
+    lines: list[str],
+    state: HookState,
+    fresh_links: list[str],
+) -> None:
+    if not fresh_links:
+        return
+    lines.append("")
+    lines.append("4. 【ドキュメント内リンク先】関連リンク（未読）:")
+    for lnk in fresh_links[:MAX_LINK_TARGETS]:
+        lines.append(f"   - `{lnk}`")
+        if lnk not in state.reminded_targets:
+            state.reminded_targets.append(lnk)
+    remaining = len(fresh_links) - MAX_LINK_TARGETS
+    if remaining > 0:
+        lines.append(f"   - ...ほか {remaining} 件")
 
-    if fresh_links:
-        lines.append("")
-        lines.append("4. 【ドキュメント内リンク先】関連リンク（未読）:")
-        for lnk in fresh_links[:MAX_LINK_TARGETS]:
-            lines.append(f"   - `{lnk}`")
-            if lnk not in state.reminded_targets:
-                state.reminded_targets.append(lnk)
-        if len(fresh_links) > MAX_LINK_TARGETS:
-            lines.append(f"   - ...ほか {len(fresh_links) - MAX_LINK_TARGETS} 件")
 
+def build_guidance_message(
+    repo_root: Path,
+    state: HookState,
+    newly_read_docs: list[str],
+) -> str | None:
+    read_set = set(state.read_files)
+    reminded_set = set(state.reminded_targets)
+    global_reqs, path_to_deps = load_document_dependencies(repo_root)
+
+    # 未読の必須文書は見落とし防止のため reminded_targets に記録せず毎回通知する。
+    missing_req_docs = [
+        req for req in global_reqs if req not in read_set and req not in newly_read_docs
+    ]
+    fresh_arch_deps, kw_groups, fresh_links = _collect_fresh_references(
+        repo_root,
+        newly_read_docs,
+        read_set,
+        reminded_set,
+        path_to_deps,
+    )
+
+    if not missing_req_docs and not fresh_arch_deps and not kw_groups and not fresh_links:
+        return None
+
+    lines = [f"[Document Dependency & Requirement Hook] 読込済み: {', '.join(newly_read_docs)}"]
+    _append_requirement_section(lines, missing_req_docs)
+    _append_arch_section(lines, state, fresh_arch_deps, read_set, reminded_set)
+    _append_keyword_section(lines, state, kw_groups)
+    _append_links_section(lines, state, fresh_links)
     lines.append("")
     lines.append(
         "設計・実装・レビューの判断を下す前に、上記の未読ドキュメントを `read_file` で確認してください。"
@@ -485,12 +697,16 @@ def build_guidance_message(
     return "\n".join(lines)
 
 
-def handle_post_tool_use(
-    payload: HookInputPayload, repo_root: Path
-) -> HookOutputPayload:
-    conv_id = str(payload.get("conversationId", "default"))
+def handle_post_tool_use(payload: HookInputPayload, repo_root: Path) -> HookOutputPayload:
+    err = payload.get("error")
+    if isinstance(err, str) and err:
+        return {}
+
     tool_call = payload.get("toolCall")
     if not isinstance(tool_call, dict):
+        return {}
+    tool_name = tool_call.get("name")
+    if isinstance(tool_name, str) and tool_name and tool_name not in TARGET_TOOL_NAMES:
         return {}
     args = tool_call.get("args")
     if not isinstance(args, dict):
@@ -504,33 +720,28 @@ def handle_post_tool_use(
     if not rel_path or not is_target_doc(rel_path):
         return {}
 
-    s_path = state_file_path(conv_id)
-    state = load_state(s_path)
-    if rel_path not in state.read_files:
-        state.read_files.append(rel_path)
-    if rel_path not in state.pending_docs:
-        state.pending_docs.append(rel_path)
-    save_state(s_path, state)
+    s_path = state_file_path(payload)
+    with locked_state(s_path) as state:
+        if rel_path not in state.read_files:
+            state.read_files.append(rel_path)
+        if rel_path not in state.pending_docs:
+            state.pending_docs.append(rel_path)
+        save_state(s_path, state)
     return {}
 
 
-def handle_pre_invocation(
-    payload: HookInputPayload, repo_root: Path
-) -> HookOutputPayload:
-    conv_id = str(payload.get("conversationId", "default"))
-    s_path = state_file_path(conv_id)
-    state = load_state(s_path)
-    if not state.pending_docs:
-        return {}
+def handle_pre_invocation(payload: HookInputPayload, repo_root: Path) -> HookOutputPayload:
+    s_path = state_file_path(payload)
+    with locked_state(s_path) as state:
+        if not state.pending_docs:
+            return {}
+        newly_read = list(state.pending_docs)
+        state.pending_docs.clear()
+        msg = build_guidance_message(repo_root, state, newly_read)
+        save_state(s_path, state)
 
-    newly_read = list(state.pending_docs)
-    state.pending_docs.clear()
-
-    msg = build_guidance_message(repo_root, state, newly_read)
-    save_state(s_path, state)
     if not msg:
         return {}
-
     return {
         "injectSteps": [
             {
@@ -550,24 +761,28 @@ def main() -> int:
 
     try:
         payload = json.loads(raw)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        warn(f"invalid stdin JSON: {exc}")
         print("{}")
         return 0
 
     if not isinstance(payload, dict):
+        warn("invalid stdin payload: expected JSON object")
         print("{}")
         return 0
 
-    cwd_str = payload.get("cwd")
-    start_path = Path(cwd_str) if isinstance(cwd_str, str) and cwd_str else Path.cwd()
-    repo_root = find_repo_root(start_path)
-
-    event = str(payload.get("hookEventName", ""))
-    if event == "PostToolUse":
-        out = handle_post_tool_use(payload, repo_root)
-    elif event == "PreInvocation":
-        out = handle_pre_invocation(payload, repo_root)
-    else:
+    try:
+        repo_root = resolve_repo_root(payload)
+        event = payload.get("hookEventName")
+        if event == "PostToolUse":
+            out = handle_post_tool_use(payload, repo_root)
+        elif event == "PreInvocation":
+            out = handle_pre_invocation(payload, repo_root)
+        else:
+            warn(f"unsupported hookEventName: {event!r}")
+            out = {}
+    except OSError as exc:
+        warn(f"hook I/O failure: {exc}")
         out = {}
 
     print(json.dumps(out, ensure_ascii=False))

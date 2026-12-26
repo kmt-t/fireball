@@ -179,6 +179,22 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" ==
         echo "=== Python lint (ruff check) ==="
         run_ruff "${RUFF_TARGETS[@]}" || FAILED=1
     fi
+    if [[ "$GRP" == "all" || "$GRP" == "python" ]] && [[ -d ".agents/hooks" ]]; then
+        HOOK_LIZARD_TARGETS=()
+        if [[ ${#FILES[@]} -gt 0 ]]; then
+            for f in "${FILES[@]}"; do
+                [[ -f "$f" ]] || continue
+                rel="$(realpath --relative-to=. "$f")"
+                [[ "$rel" == .agents/hooks/*.py ]] && HOOK_LIZARD_TARGETS+=("$rel")
+            done
+        else
+            while IFS= read -r f; do HOOK_LIZARD_TARGETS+=("$f"); done < <(find .agents/hooks -type f -name "*.py" 2>/dev/null | sort)
+        fi
+        if [[ ${#HOOK_LIZARD_TARGETS[@]} -gt 0 ]]; then
+            echo "=== Python complexity (lizard: .agents/hooks) ==="
+            run_lizard "${HOOK_LIZARD_TARGETS[@]}" || FAILED=1
+        fi
+    fi
 fi
 
 exit "$FAILED"

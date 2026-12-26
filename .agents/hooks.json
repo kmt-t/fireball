@@ -14,13 +14,9 @@
     ],
     "PreInvocation": [
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ./hooks/doc_read_guard.py",
-            "timeout": 10
-          }
-        ]
+        "type": "command",
+        "command": "python3 ./hooks/doc_read_guard.py",
+        "timeout": 10
       }
     ]
   }

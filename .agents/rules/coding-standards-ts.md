@@ -1,7 +1,8 @@
 ---
 name: coding-standards-ts
 description: "TypeScript コーディング標準（検証ツール・スクリプト・tssim 共通: Node.js 24+ ネイティブ実行、strict 型安全性、any 禁止、境界検証）"
-globs: ["tools/spec-integrator/**/*.ts", ".agents/skills/**/*.ts", "experiments/**/*.ts", "**/*.ts"]
+globs: ["**/*.ts"]
+paths: ["**/*.ts"]
 scope: GLOBAL
 ---
 
@@ -41,4 +42,4 @@ scope: GLOBAL
 ## 4. 検証
 
 - 型検査は `tsc --noEmit`（エラー 0 件）、単体テストは `node --test` を使う。
-- 日常の検証はコスト 0 のローカル検証に限定し、外部 API 呼び出しはユーザー明示指示時のみ実行する。
+- 外部 API を呼び出す検証は、ユーザーの明示指示がある場合だけ実行する。

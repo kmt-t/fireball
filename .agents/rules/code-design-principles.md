@@ -1,7 +1,8 @@
 ---
 name: code-design-principles
 description: 言語とプロジェクトに依存しない、コードの設計原則。確定済みの情報を再判定しない、重複した状態や経路を持たない。
-globs: ["inc/**", "src/**", "experiments/**"]
+globs: ["inc/**", "src/**", "tests/**", "experiments/**", "tools/**", ".agents/hooks/**", ".agents/skills/**/scripts/**"]
+paths: ["inc/**", "src/**", "tests/**", "experiments/**", "tools/**", ".agents/hooks/**", ".agents/skills/**/scripts/**"]
 scope: GLOBAL
 ---
 

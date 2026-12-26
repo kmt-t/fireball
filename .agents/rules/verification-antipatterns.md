@@ -1,7 +1,8 @@
 ---
 name: verification-antipatterns
 description: 形式検証（Lean 4・モデル検査）・シミュレータ・仕様に共通する検証アンチパターン（A〜P）と確認方法
-globs: ["docs/**", "experiments/**", "inc/**", "src/**"]
+globs: ["docs/**", "experiments/**", "inc/**", "src/**", "tests/**", "tools/**"]
+paths: ["docs/**", "experiments/**", "inc/**", "src/**", "tests/**", "tools/**"]
 scope: GLOBAL
 ---
 

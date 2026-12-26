@@ -2,6 +2,7 @@
 name: coding-standards-cpp
 description: 極小組み込み環境向け C23/C++23 コーディング標準（Clang 17+ 必須、[[clang::musttail]]、メモリ確保 API/例外/RTTI/STL ポリシー、独自ユーティリティ）
 globs: ["src/**", "inc/**", "tests/**/*.cxx", "tests/**/*.hxx"]
+paths: ["src/**", "inc/**", "tests/**/*.cxx", "tests/**/*.hxx"]
 scope: GLOBAL
 ---
 
@@ -20,7 +21,7 @@ scope: GLOBAL
 
 ## 2. 組み込みメモリ・安全制約 (Embedded & Safety Constraints)
 
-- **内部契約と処理経路**: [コード設計の原則](code-design-principles.md) 2.1 と、[Interpreter の設計書](../../docs/components/tier2_runtime/interpreter.md) の GOTCHA-INTP-10 と GOTCHA-INTP-17 を適用する。WIT・Lean 4・モデル検査および自然言語仕様で確定した境界契約を入口で `assert` し、下流の重複したエラー分岐を削る。アサーションを無効化しても必要な状態更新が実行される構造とする。
+- **内部契約と処理経路**: [コード設計の原則](code-design-principles.md) 2.1 と、[Interpreter の設計書](../../docs/components/tier2_runtime/interpreter.md) の `{NonThrowingTrapContract}` と `{AssertTrapSeparation}` を適用する。WIT・Lean 4・モデル検査および自然言語仕様で確定した境界契約を入口で `assert` し、下流の重複したエラー分岐を削る。アサーションを無効化しても必要な状態更新が実行される構造とする。
 - **関数小規模性と複雑度制限**: 本番コード（`inc/`, `src/`）の全関数は `tools/scripts/lint.sh` の上限（CCN <= 15、NLOC <= 100）を満たし、複雑度 allowlist 追加は原則禁止とする。監査基準は [cpp-production-review](../skills/cpp-production-review/SKILL.md) を参照する。
 
 - **メモリ確保 API とコンテナの制約**:
@@ -35,6 +36,7 @@ scope: GLOBAL
   - 生の `void*` によるメモリ操作、および内部 C++ 関数・構造体での `(T* ptr, size_t len)` や `(const uint8_t* cursor, const uint8_t* limit)` といった生ポインタ対によるバッファ引き回しを禁止する。内部 API は `std::span`・`std::string_view` を用い、切り出しやカーソル進行は `subspan` または明示的なバイトオフセットで行う。
   - 例外として許容するのは次の 2 箇所のみとする: (1) `extern "C"` の C ABI 境界とその共有構造体（C++ 側の入口で `ptr == nullptr && len > 0` を検査した上で即座に `std::span` へ変換する）、(2) レジスタ渡しが必須となる `[[clang::musttail]]` の 4 引数 CPS ホットパス（`execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel`）。
   - ROM・バイトコード・アノテーション・スクラッチ領域のパース／デコードにおける境界チェックを `assert` のみに依存させてはならない（`-DNDEBUG` のリリースビルドで消失し範囲外アクセスを生むため）。読み取り幅・オフセット加算・アラインメント切り出しの前後で、`NDEBUG` に依存しない実行時条件分岐による境界検証を必ず行う。
+  - 上記の実行時検証と `assert` は、失敗の原因で使い分ける。データの内容しだいで失敗し得る検査は、[コード設計の原則](code-design-principles.md) 2.1 の「外部入力の拒否」にあたるため、実行時に分岐して明示的な戻り値で返す。呼び出し側のバグでしか失敗しない検査は契約違反にあたるため、`assert` で停止する。
   - ポインタ間接参照の多重化を避け、メモリ境界チェックを徹底する。
 - **公開名前空間**:
   - Fireball のすべての公開 API・型・定数は `fireball` 名前空間に配置する。

@@ -37,6 +37,7 @@ check-doc と check-src はそれぞれドキュメント検証とソース検�
 | :--- | :--- | :--- |
 | 最上位アーキテクチャと下位Tier | [architecture-review](../.agents/skills/architecture-review/SKILL.md) | 概要設計、下位仕様、自然言語/形式仕様分担、WIT、実装の垂直整合性。 |
 | 層ベース設計の内部整合性 | `$sheaf-cohomology-review` | 被覆と相対差の根拠を確認し、二値の選択に対して三重交差と閉路の矛盾を検査する。入力例と実行方法は `.agents/skills/sheaf-cohomology-review/SKILL.md` を参照。 |
+| 仕様とコードの照合（明示依頼時のみ） | [spec-code-audit](../.agents/skills/spec-code-audit/SKILL.md) | 部品一つの仕様を主張ごとに台帳化し、参照実装・本番実装と照合する。 |
 | 個別コンポーネント | [component-review](../.agents/skills/component-review/SKILL.md) | 自然言語仕様（主張・定理）、形式仕様（WIT・Lean 4・4領域モデル検査）、オラクル、テストの証跡連鎖。 |
 | 性能の見積もり・設計案の比較 | [performance-estimate](../.agents/skills/performance-estimate/SKILL.md) | 実装ごとの操作数と単価の大小関係から性能予算を導出し、局所目標を上位要求へ合成する。 |
 | TypeScript 参照実装・検証 CLI | [ts-review](../.agents/skills/ts-review/SKILL.md) | 仕様整合、Node 24+ / strict 型安全、`tssim` の `Map`/`Set` 禁止・メモリ予算・ホットパス無分岐・計測分離、複雑度（`lizard`）。 |
@@ -56,8 +57,7 @@ LLM リスク評価・意味監査の未実施・未固定・陳腐化・対象�
 ### 検査範囲と報告
 
 回帰テストは変更ファイルと直接関係する範囲に絞る。
-検査結果を不具合として報告するときは、要求仕様と対象設計を確認する。違反箇所、技術的理由、要求への影響、修正方向を示す。
-処理速度・計算量・RAM・ROM の条件を正本で確認できない場合は推測しない。未確認として報告する。
+検査結果を不具合として報告するときは [issue-report](../.agents/skills/issue-report/SKILL.md) に従う。
 
 ### 合成実行の検証手順
 

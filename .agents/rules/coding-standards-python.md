@@ -2,6 +2,7 @@
 name: coding-standards-python
 description: "Python コーディング標準（モデル検査・補助ツールとそのテスト共通: typing.Any 禁止、明確な型注釈、変異検査、Ruff）"
 globs: ["experiments/model_checking/**/*.py", "tools/**/*.py", ".agents/hooks/**/*.py"]
+paths: ["experiments/model_checking/**/*.py", "tools/**/*.py", ".agents/hooks/**/*.py"]
 scope: GLOBAL
 ---
 

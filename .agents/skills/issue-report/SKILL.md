@@ -1,8 +1,6 @@
 ---
-name: error-reporting-requirements
-description: 検査エラーや問題を報告する前に、要求、仕様、実装の順で確認し、構造化された形式で報告する。
-globs: ["**/*"]
-scope: GLOBAL
+name: issue-report
+description: 検査エラー、規約違反、実装や仕様の不具合をユーザーに報告する前に使う。要求、仕様、実装の順で確認し、実装の誤り・仕様の誤り・要求未確認・誤検出に分類して、決まった項目で報告する。
 ---
 
 # 問題の報告

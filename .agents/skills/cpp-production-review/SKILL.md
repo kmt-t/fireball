@@ -15,7 +15,7 @@ description: 本番の inc/・src/・tests/ に実装した C23/C++23 コード�
 
 ## 仕様照合（明示依頼時）
 
-[共通手順と台帳](../../rules/spec-code-audit.md) の順序を優先し、通常レビューの実装調査やテストに先立って台帳を起こす。
+[共通手順と台帳](../spec-code-audit/SKILL.md) の順序を優先し、通常レビューの実装調査やテストに先立って台帳を起こす。
 
 対象主張の tssim 監査を先に済ませ、本番 C23/C++23 も仕様と直接照合する。
 
@@ -34,7 +34,7 @@ description: 本番の inc/・src/・tests/ に実装した C23/C++23 コード�
    ```bash
    ./tools/scripts/check-src.sh -g cpp
    ```
-   - `tools/scripts/check-src.sh` の `lizard` 複雑度設定（`-C 15 -L 100`）に本番コード（`inc/`・`src/`）の除外エントリが追加されていないか確認する。
+   - `tools/scripts/lint.sh` の `lizard` 設定に、本番コード（`inc/`・`src/`）の除外が追加されていないか確認する。既存の除外は、外部由来の `src/allocator/malloc.c` だけである。
 3. **契約と処理経路の単純化を監査する**:
    - [コード設計の原則](../../rules/code-design-principles.md) §2.1 に従い、境界入口の `assert` で事前条件・不変条件を確定し、下流の再判定分岐・防衛的フォールバック・不要な状態複製を削れているか追う。
    - 通常の失敗（外部入力拒否、資源不足、仕様上の I/O 失敗）は `std::expected` 等の明示的戻り値で返し、内部契約違反（`assert`）を戻り値やフォールバックへ変換していないか確認する。

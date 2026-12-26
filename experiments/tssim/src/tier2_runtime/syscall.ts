@@ -157,14 +157,16 @@ export interface PendingIpcRecv {
   readonly lenOutPtr: number;
 }
 
+export type GuestExitAction = "halt" | "restart";
+export type RequestGuestExit = (caller: TaskId | undefined, action: GuestExitAction) => number;
+
 export interface SyscallDispatchDeps {
   readonly bridge: HostCallBridge;
   readonly ipc: IpcRouter;
   readonly maxKvPairsPerMessage: number;
   readonly maxTasks: number;
   readonly onYield?: () => void;
-  readonly onHalt?: () => void;
-  readonly onReset?: () => void;
+  readonly requestGuestExit?: RequestGuestExit;
 }
 
 function mapTrapErrno(trap: MemoryTrap): number {
@@ -402,13 +404,10 @@ export function createFireballCallDispatcher(
       deps.onYield?.();
       return { kind: "yield", value: ERRNO_SUCCESS };
     }
-    if (op === SYS_HALT) {
-      deps.onHalt?.();
-      return { kind: "exit", code: 0 };
-    }
-    if (op === SYS_RESET) {
-      deps.onReset?.();
-      return { kind: "ok", value: ERRNO_SUCCESS };
+    if (op === SYS_HALT || op === SYS_RESET) {
+      const status = deps.requestGuestExit?.(callerTaskId, op === SYS_HALT ? "halt" : "restart") ?? ERRNO_NOSYS;
+      // Only rejection returns to the old instruction stream.
+      return status === ERRNO_SUCCESS ? { kind: "exit", code: 0 } : { kind: "ok", value: status };
     }
     if (op >= MMIO_READ32 && op <= MMIO_BULK_WRITE) {
       return dispatchMmio(op, a0, a1, a2, memory, callerTaskId);

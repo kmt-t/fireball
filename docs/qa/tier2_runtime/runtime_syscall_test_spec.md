@@ -6,7 +6,7 @@
 関連正本: [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（vMMIOアドレス空間と対象アドレスの保護）、[`system_config.md`](docs/components/tier1_core/system_config.md)（アドレス定数）
 参考実装: [`syscall_concept.py`](docs/components/tier2_runtime/concepts/syscall_concept.py)
 
-`fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、戻り値は常にWASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／VDMA の vMMIO レジスタを使用しないことも検証する。
+`fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、ゲストに復帰する場合の戻り値は WASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／VDMA の vMMIO レジスタを使用しないことも検証する。
 
 ## 2. テストケース一覧
 <!-- traceability: {Syscall_Return_Value} {NativeAPI_Export} {Trap_Interface} {WASI_Async_Bridge} -->
@@ -17,8 +17,8 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-01 | `SYS_YIELD`(0x01) | ゲスト関数が後続処理を持ち、別タスクがREADYである | ゲストから `fireball_call(0x01, ...)` を呼ぶ | `0`を返し、現在のRuntime境界でゲストをREADYへ戻して別タスクを実行し、再開後に後続処理を完了する | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)（`{Syscall_Mapping}`、`SYS_YIELD`） |
-| TEST-SYS-02 | `SYS_HALT`(0x02) | - | `fireball_call(0x02, ...)` | システム停止状態になる（戻り値は規定なし） | runtime_syscall.md (Lifecycle) |
-| TEST-SYS-03 | `SYS_RESET`(0x03) | - | `fireball_call(0x03, ...)` | `0`を返し、ゲストリセット相当の状態変化が起こる | runtime_syscall.md (Lifecycle) |
+| TEST-SYS-02 | `SYS_HALT` (0x02) | 別サービスが他のタスクからの要求を処理中 | ゲストから `fireball_call(0x02, ...)` を呼び、直後に書込み命令を置く。ゲスト自身が未返信の要求を持つ場合も試す | 受理時は書込みを実行せずゲストだけを回収し、再起動しない。COOS は稼働を続け、別サービスは元の要求に返信できる。ゲスト自身が未返信なら `BUSY` を返し、返信を可能とする | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md)（`{Syscall_Mapping}`） |
+| TEST-SYS-03 | `SYS_RESET` (0x03) | A のメモリを C がインポートし、B は独立したメモリを持つ | メモリを拡張・変更後、C で `fireball_call(0x03, ...)` を実行し、直後に書込み命令を置く | 受理時は旧ゲストを終了し、呼出し直後の書込みは実行しない。再起動で全モジュールが再生成されたことを初期ページ数・初期値と新しい写像で確認する。拒否時のみ errno を返し、旧ゲストが後続命令を実行する | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md)（`{Syscall_Mapping}`） |
 
 ### vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {UndefinedSyscallNoSys} -->
@@ -92,7 +92,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-90 | 未定義ID | 予約済み範囲・未割当ID | `fireball_call(未定義ID,...)` | 定義されたエラーコード（WASI `errno_t`準拠、実装は`ENOSYS`相当）を返す | `syscall_concept.py` `test_reserved_irq_and_unknown_id_return_nosys` |
-| TEST-SYS-91 | 戻り値は常にWASI `errno_t`準拠 | 任意の失敗ケース | 各失敗パスの戻り値を確認 | プロジェクト独自の非標準エラーコードを使わない | 「WASIの`errno_t`に準拠」 |
+| TEST-SYS-91 | ゲストに復帰する場合の戻り値は WASI `errno_t`準拠 | 任意の失敗ケース | 各失敗パスの戻り値を確認 | プロジェクト独自の非標準エラーコードを使わない | 「WASIの`errno_t`に準拠」 |
 | TEST-SYS-92 | `fb_offset_t`のゲスト境界チェック | offset引数がゲストメモリ範囲外 | 該当syscallを呼ぶ | 即座に境界外エラーを返す（加算オーバーフローを起こさない減算形式で判定） | `syscall_concept.py` `test_guest_range_validation_precedes_access` |
 | TEST-SYS-93 | raw returnにデータ値を混在させない | MMIO/IPC成功データがWASI errnoの有効値と一致する | `fireball_call`を呼び出し、戻り値と出力領域を確認する | raw returnは`SUCCESS`、データ値は指定出力領域から取得する | runtime_syscall.md |
 | TEST-SYS-94 | MMIOアクセス幅がSHMのマッピング範囲を越えない | `mapping_size=4`のSHMページと、開始アドレスが範囲内の32bit操作 | 先頭の32bit操作と1バイト進めた32bit書き込みを行う | 先頭は指定バイト列を書き、後者は`FAULT`となる。マッピング外のsentinelを含む全物理バック領域を保存する | `runtime_syscall.md` |
@@ -120,7 +120,8 @@ TEST-SYS-42・TEST-SYS-43 の値変換は [syscall_concept.py](docs/components/t
 
 呼出し後の照合対象を経路ごとに分ける。
 
-- `TEST-SYS-01..TEST-SYS-03` は実行状態、`TEST-SYS-15..TEST-SYS-16` はデバイスへの転送と設定、`TEST-SYS-80`、`TEST-SYS-84` は出力と終了状態を追う。
+- `TEST-SYS-02`、`TEST-SYS-03` は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) でゲスト単独の終了、再生成と起動失敗、[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) で受理条件と終了要求の優先を検査する。
+- `TEST-SYS-01` は実行状態、`TEST-SYS-15..TEST-SYS-16` はデバイスへの転送と設定、`TEST-SYS-80`、`TEST-SYS-84` は出力と終了状態を追う。
 - `TEST-SYS-40`、`TEST-SYS-42..TEST-SYS-44` では名前解決から配送までを追う。`TEST-SYS-46..TEST-SYS-49`、`TEST-SYS-51` では権限、出力範囲、容量ごとに応答とキューの変化を照合する。
 - `TEST-SYS-90..TEST-SYS-92` は未知の番号、エラー表現、ゲストオフセットの共通境界を検査する。
 

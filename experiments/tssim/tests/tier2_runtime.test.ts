@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WasmTable } from "../src/tier2_runtime/execution_context.ts";
 import { createSystem } from "../src/composition/create_system.ts";
+import type { IpcMessage } from "../src/tier1_interface/ipc.ts";
 import type { Result } from "../src/tier1_core/types.ts";
 import { JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import {
@@ -28,7 +29,7 @@ import {
   SYS_YIELD,
   WASI_RANDOM_GET,
 } from "../src/tier2_runtime/syscall.ts";
-import { formatShmVmmioHandle, parseShmVmmioHandle } from "../src/tier2_runtime/vmmio.ts";
+import { LinearMemory, formatShmVmmioHandle, parseShmVmmioHandle } from "../src/tier2_runtime/vmmio.ts";
 import { getFunction, getGlobal, getSection, loadWasmModule, type ParseEvent } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { createFireballCallWrappers, generateRawCoreWasmBindings } from "../src/tier3_platform/libfireball.ts";
@@ -245,7 +246,8 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
   assert.equal(sys.coos.state, "operational");
   assert.equal(sys.vsoc.callExport("boom").kind, "trap");
   sys.coos.enterRecovery();
-  assert.equal(sys.vsoc.reset(), true);
+  assert.equal(sys.vsoc.reset(), false);
+  assert.equal(sys.vsoc.recover(), true);
   assert.equal(sys.vsoc.executionState, "stopped");
   assert.equal(sys.coos.state, "operational");
   const mod = sys.vsoc.currentExecContext!.mod;
@@ -280,7 +282,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
     sys.hostCalls.invoke("fireball", "fireball_call", args, mem, taskId);
 
   assert.deepEqual(fb([SYS_YIELD]), { ok: true, value: { kind: "yield", value: ERRNO_SUCCESS } });
-  assert.deepEqual(fb([SYS_RESET]), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  assert.deepEqual(fb([SYS_RESET]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
   assert.deepEqual(fb([0x16]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
   assert.deepEqual(fb([0xff]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
 
@@ -351,8 +353,8 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   });
 
   assert.equal(waiting.value.resume(), ERRNO_SUCCESS);
-  assert.deepEqual(fb([SYS_HALT]), { ok: true, value: { kind: "exit", code: 0 } });
-  assert.equal(sys.coos.state, "shutdown");
+  assert.deepEqual(fb([SYS_HALT]), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
+  assert.equal(sys.coos.state, "operational");
   sys.destroy();
 });
 
@@ -533,13 +535,13 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
     assert.deepEqual(jitSys.vsoc.currentMemory!.loadU32(0, 1), { ok: true, value: 4 });
   }
 
-  // #1 SYS_RESET restores globals even when not trapped
+  // No boot configuration: SYS_RESET must not touch live globals.
   jitSys.vsoc.currentExecContext!.globals[0] = 99;
   assert.deepEqual(
     jitSys.hostCalls.invoke("fireball", "fireball_call", [SYS_RESET], jitSys.vsoc.currentMemory!, 1),
-    { ok: true, value: { kind: "ok", value: 0 } },
+    { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } },
   );
-  assert.equal(jitSys.vsoc.currentExecContext!.globals[0], 5);
+  assert.equal(jitSys.vsoc.currentExecContext!.globals[0], 99);
 
   // #1 SYS_YIELD & IPC_SEND round-trip via COOS
   const ipcSys = createSystem({ mode: "interpreter" });
@@ -646,7 +648,7 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.ok(modSys.vsoc.load(mvApp, 1).ok);
   assert.deepEqual(modSys.vsoc.callExport("sum"), { kind: "returned", values: [3] });
 
-  // #1: SYS_RESET restores data segment RAM + #27 completeRecovery after recover
+  // #1: no boot configuration preserves RAM + #27 completeRecovery after recover
   const rstMod = emitWasmModule({
     types: [{ params: [], results: [] }],
     memory: { initialPages: 1 },
@@ -658,10 +660,10 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   modSys.vsoc.currentMemory!.storeU8(4, 0x77, 1);
   assert.equal(modSys.vsoc.currentMemory!.grow(2), 1);
   assert.equal(modSys.vsoc.currentMemory!.pageCount, 3);
-  assert.equal(modSys.vsoc.reset(), true);
-  assert.equal(modSys.vsoc.currentMemory!.pageCount, 1);
-  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(0, 1), { ok: true, value: 0x11 });
-  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(4, 1), { ok: true, value: 0 });
+  assert.equal(modSys.vsoc.reset(), false);
+  assert.equal(modSys.vsoc.currentMemory!.pageCount, 3);
+  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(0, 1), { ok: true, value: 0x99 });
+  assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(4, 1), { ok: true, value: 0x77 });
   modSys.coos.enterRecovery();
   assert.ok(modSys.runGuest("after_rec", "ok", []).ok);
   modSys.coos.runUntilIdle(10);
@@ -849,8 +851,6 @@ test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation
 for (const repeat of [false, true]) {
   const name = repeat ? "TEST-SYS-53: second IPC_RECV traps and cancels" : "TEST-SYS-45: IPC_RECV waits for delivery";
   test(name, () => {
-    const sys = createSystem({ mode: "interpreter" });
-    assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
     const code = new CodeBuilder()
       .i32Const(20).i32Const(98).i32Store(0)
       .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
@@ -859,6 +859,11 @@ for (const repeat of [false, true]) {
       code.i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
         .i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP);
     } else {
+      // TEST-SYS-02/03: both rejections must preserve the request for IPC_REPLY.
+      code.i32Const(28).i32Const(SYS_HALT).i32Const(0).i32Const(0).i32Const(0)
+        .i32Const(0).i32Const(0).i32Const(0).call(0).i32Store(0);
+      code.i32Const(24).i32Const(SYS_RESET).i32Const(0).i32Const(0).i32Const(0)
+        .i32Const(0).i32Const(0).i32Const(0).call(0).i32Store(0);
       code.i32Const(IPC_REPLY).i32Const(0).i32Const(77).i32Const(0).i32Const(0)
         .i32Const(0).i32Const(0).call(0).op(OP.DROP);
     }
@@ -866,9 +871,16 @@ for (const repeat of [false, true]) {
       types: [{ params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }, { params: [], results: [] }],
       imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
       memory: { initialPages: 1 },
-      functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
+      functions: [
+        { typeIndex: 1, locals: [], exportName: "boot", body: [] },
+        { typeIndex: 1, locals: [], exportName: "main", body: code.bytes },
+      ],
     });
-    assert.ok(sys.vsoc.load(guest, 1).ok);
+    const sys = createSystem({ mode: "interpreter", guestBoot: {
+      entry: "boot", load: runtime => runtime.load(guest).ok,
+    } });
+    sys.coos.runUntilIdle(5);
+    assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
     const receiver = sys.runGuest("receiver", "main", [], "hal_uart");
     assert.ok(receiver.ok);
     sys.coos.runStep();
@@ -896,9 +908,196 @@ for (const repeat of [false, true]) {
       assert.equal(sent.value.cancelled, true);
       assert.equal(sys.coos.getTaskState(sender.value), null);
     } else {
+      assert.equal(read(28), ERRNO_BUSY);
+      assert.equal(read(24), ERRNO_BUSY);
       assert.equal(sent.value.responseCode, 77);
       assert.equal(sys.coos.state, "operational");
     }
     sys.destroy();
   });
 }
+
+function guestExitModule(op?: typeof SYS_HALT | typeof SYS_RESET): Uint8Array {
+  const body = new CodeBuilder();
+  if (op !== undefined) {
+    body.i32Const(op).i32Const(0).i32Const(0).i32Const(0)
+      .i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP);
+  }
+  return emitWasmModule({
+    types: [
+      { params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] },
+      { params: [], results: [] },
+    ],
+    imports: [
+      { module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 },
+      { module: "A", name: "ram", kind: "memory", initialPages: 1 },
+    ],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 5 }],
+    functions: [{ typeIndex: 1, locals: [], exportName: "main",
+      body: body.i32Const(4).i32Const(42).i32Store(0).bytes }],
+  });
+}
+
+test("TEST-SYS-02: halt releases only the guest while a service holds an unrelated IPC request", () => {
+  const uri = "fireball://hal/uart/0";
+  const memory = new LinearMemory(1, 1);
+  let request: IpcMessage | undefined;
+  let boots = 0;
+  const sys = createSystem({
+    services: [{ name: uri, role: "hal_uart", step() {
+      if (!request) {
+        const got = sys.ipc.receiveMessage();
+        if (!got.ok) return "blocked";
+        request = got.value;
+      }
+      if (!sys.vsoc.destroyed) return "yield";
+      assert.equal(sys.ipc.replyMessage(request, 77), "success");
+      request = undefined;
+      return "yield";
+    } }],
+    guestBoot: { entry: "main", load(runtime) {
+      ++boots;
+      return runtime.load(guestExitModule(SYS_HALT), undefined, {
+        memories: [{ module: "A", name: "ram", memory }],
+      }).ok;
+    } },
+  });
+  assert.equal(sys.ipc.registerService(uri, "hal_uart", 3, true), "success");
+  const client = mustOk(sys.coos.registerTask("client", "runtime", () => "done"));
+  const sent = mustOk(sys.coos.runAsTask(client, () => sys.ipc.sendMessage(3, [])));
+  sys.coos.runStep();
+  assert.equal(request, sent);
+  assert.equal(sys.vsoc.destroyed, false);
+  sys.coos.runUntilIdle(20);
+  assert.equal(sys.vsoc.destroyed, true);
+  assert.equal(sys.vsoc.registeredModuleCount, 0);
+  assert.equal(boots, 1);
+  assert.equal(memory.bytes[4], 0);
+  assert.equal(sent.responseCode, 77);
+  assert.ok(!sent.cancelled);
+  assert.equal(sys.services[0]!.currentState, "running");
+  assert.equal(sys.coos.state, "operational");
+  sys.destroy();
+});
+
+test("TEST-SYS-02: manual guest can halt without a boot recipe during shutdown", () => {
+  const sys = createSystem();
+  const memory = new LinearMemory(1, 1);
+  assert.ok(sys.vsoc.load(guestExitModule(SYS_HALT), undefined, {
+    memories: [{ module: "A", name: "ram", memory }],
+  }).ok);
+  const id = mustOk(sys.runGuest("guest", "main"));
+  assert.ok(sys.shutdownServices());
+  sys.coos.runUntilIdle(10);
+  assert.equal(sys.coos.getTaskState(id), null);
+  assert.equal(sys.vsoc.destroyed, true);
+  assert.equal(memory.bytes[4], 0);
+  assert.equal(sys.coos.state, "operational");
+  sys.destroy();
+});
+
+test("TEST-SYS-03: restart replaces all modules after guest exit and never returns to the old PC", () => {
+  const provider = emitWasmModule({
+    types: [], functions: [], memory: { initialPages: 1, maxPages: 2, exportName: "ram" },
+    data: [{ offset: 0, bytes: [10] }],
+  });
+  const independent = emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } });
+  for (const mode of ["interpreter", "jit", "debug"] as const) {
+    let boots = 0;
+    const sys = createSystem({ mode, config: { maxTasks: mode === "debug" ? 5 : 4, maxLinearMemoryPages: 2, maxModules: 3 },
+      guestBoot: { entry: "main", load(runtime) {
+        boots++;
+        return runtime.load(provider, undefined, { moduleName: "A" }).ok &&
+          runtime.load(independent, undefined, { moduleName: "B" }).ok &&
+          runtime.load(guestExitModule(boots === 1 ? SYS_RESET : undefined)).ok;
+      } },
+    });
+    const old = sys.vsoc;
+    const mem = old.currentMemory!;
+    old.currentExecContext!.globals[0] = 99;
+    assert.equal(mem.grow(1), 1);
+    assert.ok(mem.storeU32(0, 99, 1).ok);
+    assert.equal(old.reset(), false);
+    assert.deepEqual(sys.hostCalls.invoke("fireball", "fireball_call", [SYS_RESET], mem, 1),
+      { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
+    sys.coos.runUntilIdle(20);
+    assert.equal(boots, 2, mode);
+    assert.notEqual(sys.vsoc, old);
+    assert.equal(old.currentMemory, null);
+    assert.equal(old.registeredModuleCount, 0);
+    assert.equal(old.reset(), false);
+    assert.deepEqual(mem.loadU32(0, 1), { ok: true, value: 99 });
+    assert.deepEqual(mem.loadU32(4, 1), { ok: true, value: 0 });
+    const fresh = sys.vsoc.currentMemory!;
+    assert.equal(sys.vsoc.registeredModuleCount, 3);
+    assert.equal(fresh.sharesMappings(mem), false);
+    assert.equal(fresh.pageCount, 1);
+    assert.deepEqual(fresh.loadU32(0, 1), { ok: true, value: 10 });
+    assert.deepEqual(fresh.loadU32(4, 1), { ok: true, value: 42 });
+    assert.equal(sys.vsoc.currentExecContext!.globals[0], 5);
+    const idle = sys.vsoc;
+    assert.ok(idle.handleControlCommand("reset").ok);
+    assert.equal(idle.destroyed, true);
+    assert.equal(boots, 3);
+    assert.equal(sys.vsoc.reset(), false);
+    sys.coos.runUntilIdle(20);
+    assert.deepEqual(sys.vsoc.currentMemory!.loadU32(4, 1), { ok: true, value: 42 });
+    assert.equal(sys.coos.state, "operational");
+    sys.destroy();
+  }
+});
+
+test("TEST-SYS-03: a failed reboot leaves the old task absent and host-owned RAM intact", () => {
+  const memory = new LinearMemory(1, 2);
+  memory.bytes[123] = 91;
+  let boots = 0;
+  const sys = createSystem({ config: { maxTasks: 4, maxLinearMemoryPages: 2 }, guestBoot: {
+    entry: "main", load(runtime) {
+      ++boots;
+      const linked = runtime.load(guestExitModule(SYS_RESET), undefined, {
+        memories: [{ module: "A", name: "ram", memory }],
+      });
+      return linked.ok && boots === 1;
+    },
+  } });
+  const old = sys.vsoc;
+  sys.coos.runUntilIdle(8);
+  assert.equal(boots, 2);
+  assert.equal(old.destroyed, true);
+  assert.equal(sys.vsoc.destroyed, true);
+  assert.equal(sys.vsoc.currentExecContext, null);
+  assert.equal(sys.vsoc.registeredModuleCount, 0);
+  assert.equal(memory.bytes[123], 91);
+  assert.equal(memory.bytes[4], 0);
+  assert.equal(sys.coos.state, "operational");
+  assert.ok(sys.coos.registerTask("unrelated", "runtime", () => "done").ok);
+  sys.destroy();
+});
+
+test("TEST-SYS-03: shutdown rejects a request before exit and suppresses a pending restart", () => {
+  for (const late of [false, true]) {
+    const memory = new LinearMemory(1, 1);
+    let boots = 0;
+    const sys = createSystem({ guestBoot: { entry: "main", load(runtime) {
+      ++boots;
+      return runtime.load(guestExitModule(SYS_RESET), undefined, {
+        memories: [{ module: "A", name: "ram", memory }],
+      }).ok;
+    } } });
+    const old = sys.vsoc;
+    if (late) {
+      const reclaim = sys.memory.reclaimTaskResources.bind(sys.memory);
+      sys.memory.reclaimTaskResources = (id, vm) => {
+        reclaim(id, vm);
+        if (vm) sys.shutdownServices();
+      };
+    } else {
+      assert.ok(sys.shutdownServices());
+    }
+    sys.coos.runUntilIdle(8);
+    assert.equal(boots, 1);
+    assert.equal(old.destroyed, late);
+    assert.equal(memory.bytes[4], late ? 0 : 42);
+    sys.destroy();
+  }
+});

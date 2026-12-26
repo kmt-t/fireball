@@ -143,6 +143,22 @@ function issueReporter(bind: (report: FaultReporter) => void) {
   };
 }
 
+function validateServiceStart(desc: Pick<ServiceLoadDescriptor, "step" | "createStep" | "policy">): void {
+  if (!((typeof desc.step === "function" && desc.createStep === undefined) ||
+        (typeof desc.createStep === "function" && desc.step === undefined))) {
+    throw new Error("Expected exactly one service entry point");
+  }
+  if (desc.policy?.restartDelaysMs?.length && !desc.createStep) {
+    throw new Error("Service restart requires createStep");
+  }
+  const policy = desc.policy;
+  for (const delay of policy?.restartDelaysMs ?? []) {
+    if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid restart delay");
+  }
+  if (policy?.resetAfterMs !== undefined &&
+      (!Number.isSafeInteger(policy.resetAfterMs) || policy.resetAfterMs <= 0)) throw new Error("Invalid reset interval");
+}
+
 export function superviseServices(
   descriptors: readonly ServiceLoadDescriptor[],
   coos: CoosKernel,
@@ -212,19 +228,7 @@ export function superviseServices(
     if (index < 0) throw new Error("Missing or cyclic service dependency");
     const desc = remaining.splice(index, 1)[0]!;
     if (slots.some(s => s.desc.name === desc.name)) throw new Error("Duplicate service URI");
-    if (!((typeof desc.step === "function" && desc.createStep === undefined) ||
-          (typeof desc.createStep === "function" && desc.step === undefined))) {
-      throw new Error("Expected exactly one service entry point");
-    }
-    if (desc.policy.restartDelaysMs.length && !desc.createStep) {
-      throw new Error("Service restart requires createStep");
-    }
-    const policy = desc.policy;
-    for (const delay of policy?.restartDelaysMs ?? []) {
-      if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid restart delay");
-    }
-    if (policy?.resetAfterMs !== undefined &&
-        (!Number.isSafeInteger(policy.resetAfterMs) || policy.resetAfterMs <= 0)) throw new Error("Invalid reset interval");
+    validateServiceStart(desc);
     slots.push({ desc, failures: 0, since: 0n, reason: "" });
   }
   for (let i = 0; i < slots.length; ++i) {

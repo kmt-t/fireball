@@ -97,6 +97,10 @@ VM スロットごとに `runtimeArenaBytes` バイトを確保し、配置幅�
 
 ### モジュールとアドレス変換
 
+`SYS_HALT` はゲストだけを終了し、ランタイムを破棄する。手動起動でも利用できる。ゲストに未完了の IPC があれば `SYS_HALT` と起動手順のある `SYS_RESET` は `BUSY` を返す。
+
+管理側からの初回起動と `SYS_RESET` 後の起動には同じ `guestBoot` を使う。例えば `createSystem({ guestBoot: { load: runtime => runtime.load(bytes).ok, entry: "main" } })` は入口タスクまで登録する。`coos.runStep()` などで実行し、再起動後の実体は `system.vsoc` から取得し直す。手動で `load` と `runGuest` を行うだけの構成では起動手順を推測せず、`SYS_RESET` に `NOSYS` を返す。
+
 `VmmioMappings` は vSoC ごとに 1 組。各 `VmmioSpace` はその共通の写像と Stage 1 の `LinearMemory` を組み合わせる。メモリの定義ごとに独立した実体を生成し、登録済みモジュールの公開メモリは名前でインポートできる。他の vSoC にホスト経由で同じメモリを提供しても、デバイス接続や SHM の写像は引き継がない。
 
 ### サービス障害の再現

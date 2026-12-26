@@ -75,7 +75,6 @@ export class VsocRuntime {
   #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
   private state: VsocState = "stopped";
   private memory: VmmioSpace | null = null;
-  private memoryIsImported = false;
   private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
   lastRecoveryStrategy: import("../tier1_core/types.ts").RecoveryStrategy = "ignore";
@@ -129,7 +128,7 @@ export class VsocRuntime {
   handleControlCommand(command: "status" | "recover" | "reset" | "destroy"): Result<VsocState, string> {
     if (command === "status") return ok(this.state);
     if (command === "recover") return this.recover() ? ok(this.state) : err("Not trapped");
-    if (command === "reset") return this.reset() ? ok(this.state) : err("No module loaded");
+    if (command === "reset") return this.reset() ? ok(this.state) : err("Restart unavailable");
     this.destroy();
     return ok(this.state);
   }
@@ -142,6 +141,8 @@ export class VsocRuntime {
   setVdmaHandler(handler: VdmaHandler | null): void {
     this.mappings.vdmaHandler = handler ?? undefined;
   }
+
+  get destroyed(): boolean { return !this.#metadata; }
 
   get executionState(): VsocState {
     return this.state;
@@ -473,7 +474,6 @@ export class VsocRuntime {
     this.appendModule(imports?.moduleName, mod, candidate);
     this.lastExecOutcome = startOutcome;
     this.memory = memory.value;
-    this.memoryIsImported = supplied !== undefined;
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
       this.virqQueue.clear();
@@ -612,51 +612,27 @@ export class VsocRuntime {
 
   recover(): boolean {
     if (this.state !== "trapped" || !this.execContext) return false;
-    this.clearExecContextState(this.execContext, false);
+    this.clearExecContextState(this.execContext);
     this.lastExecOutcome = null;
     this.state = "stopped";
     this.onRecovered?.();
     return true;
   }
 
-  /**
-   * SYS_RESET: reset execution state, globals, and pending vIRQ regardless of current state.
-   */
+  /** Management commands may replace an idle runtime only at a safe point. */
+  onRestart?: () => boolean;
+
   reset(): boolean {
-    if (!this.execContext) return false;
-    const prev = this.execContext;
-    this.clearExecContextState(prev, true);
-    if (this.memory) {
-      if (!this.memoryIsImported) {
-        this.memory.resetMemory(prev.mod.memoryLimits?.initialPages ?? 1);
-      } else {
-        this.memory.rawBytes().fill(0);
-      }
-      forEachDataSegment(prev.mod, (offset, data) => this.memory!.writeSlice(offset, data).ok);
-      if (!this.memoryIsImported) {
-        this.interpreter.onModuleLoaded(prev);
-      }
-    }
-    this.virqQueue.clear();
-    this.lastExecOutcome = null;
-    this.lastRecoveryStrategy = "ignore";
-    this.state = "stopped";
-    this.onRecovered?.();
-    return true;
+    return !!this.#metadata && this.atSafePoint && (this.onRestart?.() ?? false);
   }
 
-  private clearExecContextState(ctx: ExecutionContext, restoreGlobals: boolean): void {
+  private clearExecContextState(ctx: ExecutionContext): void {
     ctx.runtime_flags = 0;
     ctx.trap_code = TRAP_NONE;
     ctx.trap_reason = "";
     ctx.exit_code = 0;
     ctx.resetStackPointers();
     ctx.loop_jump_count = 0;
-    if (restoreGlobals) {
-      for (let i = 0; i < ctx.mod.globals.length; i += 1) {
-        ctx.globals[i] = ctx.mod.globals[i]!.initValue;
-      }
-    }
   }
 
   destroy(): void {
@@ -664,6 +640,7 @@ export class VsocRuntime {
     if (!this.atSafePoint) throw new Error("Cannot destroy an executing runtime");
     const metadata = this.#metadata;
     this.#metadata = undefined;
+    this.onRestart = undefined;
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
       this.execContext = null;

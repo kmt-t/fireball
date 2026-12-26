@@ -232,7 +232,7 @@ export class VmmioMappings {
 /** A module binding selects only the Stage 1 backing. */
 export class VmmioSpace {
   private readonly mappings: VmmioMappings;
-  private _wasmMemory: LinearMemory;
+  private readonly _wasmMemory: LinearMemory;
 
   constructor(memory: LinearMemory, mappings: VmmioMappings);
   constructor(initialPages: number | LinearMemory, maxPages: number, maxPtes?: number, tlbSize?: number,
@@ -270,12 +270,6 @@ export class VmmioSpace {
 
   setGuestRamWindow(sizeBytes: number | null): void {
     this.mappings.guestRamSizeLimit = Math.min(sizeBytes ?? 0x8000_0000, 0x8000_0000);
-  }
-
-  resetMemory(initialPages: number): void {
-    const maxPages = this._wasmMemory.maxPages;
-    const declaredMax = this._wasmMemory.declaredMax;
-    this._wasmMemory = new LinearMemory(Math.max(0, Math.min(initialPages, maxPages)), maxPages, declaredMax);
   }
 
   isAllowedAddress(addr: number, size: number): boolean {

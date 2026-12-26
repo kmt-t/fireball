@@ -495,7 +495,7 @@ test("TEST-LOAD-07: failed links and start traps preserve the runtime metadata p
   assert.equal(vsoc.findRegisteredModule("failed"), null);
   assert.equal(vsoc.registeredModuleCount, 1);
   assert.deepEqual(vsoc.callExport("get"), { kind: "returned", values: [42] });
-  assert.ok(vsoc.reset());
+  assert.equal(vsoc.reset(), false); // No managed boot configuration.
   const second = vsoc.load(good);
   assert.ok(second.ok && second.value.arenaLayout);
   assert.equal(second.value.arenaLayout.headerOffset, Math.ceil(watermark / 8) * 8);

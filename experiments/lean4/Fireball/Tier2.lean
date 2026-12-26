@@ -359,6 +359,77 @@ theorem failed_start_keeps_guest {Guest : Type} (previous : Option Guest)
     commitGuest previous (prepareGuest (some g) startGuest) = previous := by
   simp [prepareGuest, failed, commitGuest]
 
+/-! SYS_HALT and SYS_RESET. Admission is for an authenticated running guest.
+Only restart requires a boot plan and permission to start again.
+The guest is a leaf. Its live IPC includes requests awaiting delivery. -/
+namespace GuestRestart
+
+open Fireball.Tier1
+
+def admitHalt (id : Nat) (live : List Transaction) : Prop :=
+  (retire ⟨none, some .running⟩ id live []).phase = none
+
+theorem halt_iff (id : Nat) (live : List Transaction) :
+    admitHalt id live ↔ ∀ t ∈ live, t.sender ≠ id ∧ t.receiver ≠ id := by
+  unfold admitHalt
+  rw [normal_stop_drained _ _ _ _ rfl]
+  simp
+
+/-- Model the guest slot separately from other live execution instances. -/
+def halt (id : Nat) (live : List Transaction) (slots : Nat → ServiceState)
+    (i : Nat) : ServiceState :=
+  if i = id then retire (slots id) id live [] else slots i
+
+theorem halt_local (id : Nat) (live : List Transaction) (slots : Nat → ServiceState)
+    (running : slots id = ⟨none, some .running⟩) (accepted : admitHalt id live) :
+    (halt id live slots id).phase = none ∧
+      (∀ i, i ≠ id → halt id live slots i = slots i) ∧
+      ∀ t ∈ live, halt id live slots t.sender = slots t.sender ∧
+        halt id live slots t.receiver = slots t.receiver := by
+  have other : ∀ i, i ≠ id → halt id live slots i = slots i := by
+    intro i hi
+    simp [halt, hi]
+  refine ⟨by simpa [halt, running, admitHalt] using accepted, other, ?_⟩
+  intro t ht
+  obtain ⟨hs, hr⟩ := (halt_iff id live).mp accepted t ht
+  exact ⟨other _ hs, other _ hr⟩
+
+def admitReset (id : Nat) (live : List Transaction) (stopping : Bool) : Prop :=
+  stopping = false ∧ admitHalt id live
+
+theorem admitted_iff (id : Nat) (live : List Transaction) (stopping : Bool) :
+    admitReset id live stopping ↔ stopping = false ∧
+      ∀ t ∈ live, t.sender ≠ id ∧ t.receiver ≠ id := by
+  rw [admitReset, halt_iff]
+
+/-- An accepted exit has no continuation. Reclamation is the only transition
+    handing a boot input to the supervisor. It can observe a late shutdown. -/
+def afterExit {Boot Guest : Type} (reclaim : Unit → Option Boot)
+    (load : Boot → Option Guest) (start : Guest → Option Guest) : Option Guest :=
+  (reclaim ()).bind fun boot => prepareGuest (load boot) start
+
+theorem restarted_iff {Boot Guest : Type} (reclaim : Unit → Option Boot)
+    (load : Boot → Option Guest) (start : Guest → Option Guest) (ready : Guest) :
+    afterExit reclaim load start = some ready ↔
+      ∃ boot candidate, reclaim () = some boot ∧ load boot = some candidate ∧
+        start candidate = some ready := by
+  cases h : reclaim () <;> simp [afterExit, h, published_iff_ready]
+
+theorem failed_boot_absent {Boot Guest : Type} (reclaim : Unit → Option Boot)
+    (load : Boot → Option Guest) (start : Guest → Option Guest)
+    (failed : ∀ b g, load b = some g → start g = none) :
+    afterExit reclaim load start = none := by
+  unfold afterExit
+  cases reclaim () with
+  | none => rfl
+  | some b =>
+    simp only [Option.bind_some, prepareGuest]
+    cases h : load b with
+    | none => rfl
+    | some g => exact failed b g h
+
+end GuestRestart
+
 /-! IPC_SEND takes bytes, including bit patterns that might look like handles.
 The host builds a length word and data words. The high byte of each key
 is the functional u32 type (1). Only this byte determines the resource class. -/

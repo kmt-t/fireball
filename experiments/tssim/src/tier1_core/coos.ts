@@ -372,6 +372,13 @@ export class CoosKernel implements CurrentTaskPort {
     }
   }
 
+  /** Include accepted requests that have not yet reached their receiver. */
+  currentTaskHasTransaction(): boolean {
+    const task = this.tasks[this.currentTaskId ?? 0];
+    return !!task && this.channels.some(({ request }) =>
+      request !== undefined && (request.sender === task || request.receiver === task));
+  }
+
   hasRequest(channel: ChannelId): boolean {
     return this.channels[channel]?.request !== undefined;
   }

@@ -26,6 +26,7 @@ BACKS = [
 
 class WasiErrno:
     SUCCESS = 0
+    ACCES = 2
     BUSY = 10
     CANCELED = 11
     FAULT = 21
@@ -38,12 +39,50 @@ class SyscallResult(NamedTuple):
     packed_args: tuple[int, int, int, int, int, int]
 
 
+class GuestExit(Exception):
+    """Control transfer to the COOS exit boundary. No guest return value."""
+
+
+class GuestSupervisor:
+    """One managed guest. The scheduler supplies the current execution identity."""
+
+    def __init__(self, boot: Callable[[], object | None] | None = None) -> None:
+        self.boot = boot
+        self.active = boot() if boot else None
+        self.current: object | None = None
+        self.busy = False
+        self.stopping = False
+        self.pending: str | None = None
+
+    def request(self, action: str) -> int:
+        if action == "SYS_RESET" and not self.boot:
+            return WasiErrno.NOSYS
+        if self.current is None or self.current is not self.active:
+            return WasiErrno.ACCES
+        if (self.stopping and action == "SYS_RESET") or self.busy or self.pending:
+            return WasiErrno.BUSY
+        self.pending = action
+        raise GuestExit
+
+    def exited(self, owner: object, reclaim: Callable[[], None]) -> None:
+        if not self.pending or owner is not self.active:
+            return
+        action, self.pending = self.pending, None
+        self.current = None
+        self.active = None
+        reclaim()
+        if action == "SYS_RESET" and not self.stopping and self.boot:
+            self.active = self.boot()
+
+
 class SyscallDispatcher:
     """Fixed-arity fireball_call dispatcher used by the concept tests."""
 
     handlers: Mapping[int, str] = MappingProxyType(
         {
             0x01: "SYS_YIELD",
+            0x02: "SYS_HALT",
+            0x03: "SYS_RESET",
             0x10: "MMIO_READ32",
             0x40: "IPC_SEND",
             0x80: "WASI_FD_WRITE",
@@ -51,8 +90,12 @@ class SyscallDispatcher:
     )
 
     def __init__(
-        self, guest_memory_size: int, send: Callable[[int, int, int, int], int] | None = None
+        self,
+        guest_memory_size: int,
+        send: Callable[[int, int, int, int], int] | None = None,
+        supervisor: GuestSupervisor | None = None,
     ) -> None:
+        self.supervisor = supervisor
         self.send = send
         if guest_memory_size <= 0:
             raise ValueError("guest_memory_size must be positive")
@@ -95,6 +138,9 @@ class SyscallDispatcher:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
         if guest_range is not None and not self.validate_guest_range(*guest_range):
             return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+        if handler in ("SYS_HALT", "SYS_RESET"):
+            errno = self.supervisor.request(handler) if self.supervisor else WasiErrno.NOSYS
+            return SyscallResult(errno, handler, packed_args)
         if handler == "IPC_SEND":
             if self.send is None:
                 return SyscallResult(WasiErrno.NOSYS, handler, packed_args)
@@ -223,7 +269,78 @@ def test_guest_range_validation_precedes_access() -> None:
     assert overflow.errno == WasiErrno.FAULT
 
 
+def test_guest_halt() -> None:
+    for managed in (False, True):
+        supervisor = GuestSupervisor(object if managed else None)
+        if not managed:
+            supervisor.active = object()
+            supervisor.stopping = True
+        old = supervisor.active
+        assert old is not None
+        dispatcher = SyscallDispatcher(64, supervisor=supervisor)
+        assert dispatcher.fireball_call(2).errno == WasiErrno.ACCES
+        supervisor.current = old
+        supervisor.busy = True
+        assert dispatcher.fireball_call(2).errno == WasiErrno.BUSY
+        assert supervisor.active is old and not supervisor.pending
+        supervisor.busy = False
+        if not managed:
+            assert dispatcher.fireball_call(3).errno == WasiErrno.NOSYS
+        reclaimed: list[object] = []
+        try:
+            dispatcher.fireball_call(2)
+        except GuestExit:
+            assert dispatcher.fireball_call(2).errno == WasiErrno.BUSY
+            supervisor.exited(old, lambda: reclaimed.append(old))
+            supervisor.exited(old, lambda: reclaimed.append(old))
+        else:
+            raise AssertionError("accepted halt returned to old guest")
+        assert reclaimed == [old] and supervisor.active is None
+
+
+def test_managed_restart() -> None:
+    assert SyscallDispatcher(64).fireball_call(3).errno == WasiErrno.NOSYS
+    for shutdown in (False, True):
+        events: list[str] = []
+
+        def boot() -> object:
+            events.append("boot")
+            return object()
+
+        supervisor = GuestSupervisor(boot)
+        dispatcher = SyscallDispatcher(64, supervisor=supervisor)
+        old = supervisor.active
+        assert old is not None
+        supervisor.current = object()
+        assert dispatcher.fireball_call(3).errno == WasiErrno.ACCES
+        supervisor.current = old
+        supervisor.busy = True
+        assert dispatcher.fireball_call(3).errno == WasiErrno.BUSY
+        assert not supervisor.pending and supervisor.active is old
+        supervisor.busy = False
+
+        def reclaim() -> None:
+            assert supervisor.active is None
+            events.append("reclaim")
+            supervisor.stopping = shutdown
+
+        try:
+            dispatcher.fireball_call(3)
+        except GuestExit:
+            supervisor.exited(object(), reclaim)
+            assert events == ["boot"] and supervisor.active is old
+            supervisor.exited(old, reclaim)
+            supervisor.exited(old, reclaim)
+        else:
+            raise AssertionError("accepted reset returned to old guest")
+        assert events == (["boot", "reclaim"] if shutdown else ["boot", "reclaim", "boot"])
+        assert (supervisor.active is None) == shutdown
+        assert supervisor.active is not old
+
+
 if __name__ == "__main__":
+    test_guest_halt()
+    test_managed_restart()
     test_sync_send()
     test_ipc_values_cannot_supply_handles()
     test_dispatch_and_argument_packing()

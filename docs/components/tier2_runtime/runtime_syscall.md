@@ -160,14 +160,20 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 | WASI | `0x80`-`0xBF` | WASI互換レイヤー |
 
 #### 5.3.2 System (`0x00`-`0x0F`)
-<!-- traceability: {CooperativeMultitasking} -->
+<!-- traceability: {CooperativeMultitasking} {OneRuntimeOneGuest} {ServiceSelfReboot} {StateConsistency} -->
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x00` | `RESERVED` | — | — | 予約済み |
 | `0x01` | `SYS_YIELD` | — | `0` | 現在のゲスト呼出しが未完了なら、次の安全な Runtime 境界で COOS へ制御を返す。スケジューラ再開後は保存した Interpreter 継続から実行する |
-| `0x02` | `SYS_HALT` | — | — | システム停止 |
-| `0x03` | `SYS_RESET` | — | `0` | ゲストリセット（実行状態・大域変数・線形メモリ内容・初期ページ数を初期化） |
+| `0x02` | `SYS_HALT` | — | 拒否時のみ errno | 実行中のゲストが自身の正常終了を要求する。受理時は後続命令に戻らず、再起動しない。 |
+| `0x03` | `SYS_RESET` | — | 拒否時のみ errno | 実行中のゲストが管理側に自身の再起動を要求する。受理時は旧ゲストの実行を終了し、後続命令に戻らない。 |
+
+`SYS_HALT` と `SYS_RESET` は現在のゲストタスクの通常実行からのみ受理する。起動中の start、割り込みハンドラ、タスク番号だけを指定した呼出しは `ACCES` (2) とする。当該実体に未完了の IPC がある場合、または終了要求をすでに受理した場合は `BUSY` (10) を返す。他の実体間の IPC は終了を妨げない。拒否時は資源と IPC を保ち、呼出し元に制御を戻す。
+
+`SYS_RESET` に限り、最初に管理側の起動手順の有無を検査し、なければ `NOSYS` (52) を返す。管理側の終了手続き中は再起動要求を `BUSY` とし、`SYS_HALT` による正常終了は許す。
+
+受理判断と終了の間に他のタスクを実行しない。管理側は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) のゲスト終了・再起動手順に従う。どちらも障害回数を消費せず、他のサービスと COOS は稼働を続ける。システム全体の停止は管理側の責務とする。
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->
@@ -237,8 +243,8 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 | :--- | :--- | :--- | :--- |
 | **Reserved** | `reserved` | `0x00` | 予約済み |
 | **System** | `sys_yield` | `0x01` | スケジューラへ協調的制御譲渡 |
-| | `sys_halt` | `0x02` | システム停止 |
-| | `sys_reset` | `0x03` | システムリセット |
+| | `sys_halt` | `0x02` | 自ゲストの正常終了要求 |
+| | `sys_reset` | `0x03` | ゲスト再起動要求 |
 | **vMMIO Generic** | `mmio_read32` | `0x10` | 32-bit MMIO 読み出し |
 | | `mmio_write32` | `0x11` | 32-bit MMIO 書き込み |
 | | `mmio_read8` | `0x12` | 8-bit MMIO 読み出し |
@@ -279,7 +285,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 <!-- traceability: {PrecheckedGuestOffset} {IovecFullPrevalidation} {CooperativeMultitasking} -->
 
 - **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
-- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ホストハンドラが正常完了した後は、必ずゲスト継続実行へ復帰すること。
+- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。終了を確定した `SYS_HALT` と受理済みの `SYS_RESET` に継続はない。
 - **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
 - **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 

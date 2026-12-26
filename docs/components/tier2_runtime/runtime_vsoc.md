@@ -10,7 +10,7 @@
 <!-- traceability: {MemoryIsolation} {META_FaultIsolation} {EnvironmentPointer} {OneRuntimeOneGuest} {Runtime_BumpAllocator} {WasmFCSubset} {VDMA} -->
 vSoC (Virtual System-on-Chip) は WASM 実行環境の統合マネージャである。Loader、Interpreter、vMMIO、Debugger を統括して実行制御を行う。JITはInterpreter dispatcherへ任意接続する実行拡張であり、vSoCの独立した実行器ではない。
 各サブコンポーネントを統合する環境としての役割を担う。`execution_context` 内のリニアメモリ情報やグローバル変数テーブル（`vsoc_runtime` 領域）を介して実行環境を提供する。
-本システムは **1ランタイム1ゲストの直交分離原則** を採用する。各 vSoC インスタンスは厳密に 1 つのゲストモジュールのみを担当する。
+本システムは **1ランタイム1ゲストの直交分離原則** を採用する。各 vSoC インスタンスは、複数のモジュールを含み得る 1 つのゲストを担当する。
 各ランタイムは**自身専用の固定長データバンプアロケータ**を所有する。ロードした全モジュールのシステムコンテナストレージ（RAM/XN）の確保を一元管理する。モジュールはランタイムと同じ期間保持し、個別アンロードは行わない。ランタイム破棄時にアリーナ全体を $O(1)$ で一括リセットし、メモリ断片化を根絶する。
 JIT機械語キャッシュ（3-Bank）は、Tier 3のJIT拡張が専用のコード領域に構築する。Tier 2 vSoCは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) のInterpreter拡張契約に従い、Interpreter構成時に拡張を結線する。Interpreter dispatcherは記録の枠番号から接続時の表でtraceのheaderを得て、entryを呼び出して実行する。RuntimeはInterpreterをscheduler境界まで進める。JIT拡張はキャッシュ、ホットスポット、コンパイル待ち列を所有する。ARMv8-Mの物理保護方式、領域配置、同期処理はすべてTBDとする。
 
@@ -486,7 +486,7 @@ sequenceDiagram
 
 検証、メモリの束縛、必要な start の正常終了を確認してから、実行対象と登録完了通知を確定する。途中で失敗した候補は export、step、resume のいずれからも実行できない。初回の失敗では実行対象を持たず、置換の失敗では従来の実行状態、メモリの束縛、再開位置を保つ。候補の初期化に旧ゲストの作業領域やプラグインの接続を流用すると、公開前でも旧ゲストを破壊し得る。
 
-候補のメタデータとランタイム所有のグローバル値・テーブル実体は同じランタイムの専用アリーナの未使用部分に確保する。ロード開始時の確保位置を保存し、検証、インポート解決、メモリ束縛、start のいずれかで失敗した場合はその位置に戻す。成功した場合は旧モジュール分も保持し、実行状態のリセットでは解放しない。この操作で戻せるのはアリーナの確保位置に限る。
+候補のメタデータとランタイム所有のグローバル値・テーブル実体は同じランタイムの専用アリーナの未使用部分に確保する。ロード開始時の確保位置を保存し、検証、インポート解決、メモリ束縛、start のいずれかで失敗した場合はその位置に戻す。成功した場合は旧モジュール分も保持し、同じ実体の `recover()` では解放しない。この操作で戻せるのはアリーナの確保位置に限る。
 
 実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧ゲストの再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。容量不足時は start の失敗として置換を拒否し、vIRQ ではハンドラの拒否として扱う。置換成功後の実行は各配列の先頭から開始する。
 
@@ -497,6 +497,17 @@ sequenceDiagram
 保留中の vIRQ とハンドラの関数番号も公開済みゲストに属する。置換失敗時は両方を維持し、置換成功時に旧ゲスト分を破棄する。同じ番号でも新ゲストの関数へ配送してはならない。
 
 `published_iff_ready` と `failed_start_keeps_guest` は候補の選択を扱う。外部へ渡した書込みや import 先の作用を取り消す保証は含まない。実行状態の保存と登録通知は結合試験で確認する。
+
+#### ゲスト終了・再起動
+<!-- traceability: {OneRuntimeOneGuest} {ServiceSelfReboot} {ResourceLifecycle} {MultiModule_Support} {Runtime_BumpAllocator} -->
+
+[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT` と `SYS_RESET` は手順1、2を共用する。`SYS_HALT` は手順2で完了し、自動再起動しない。`SYS_RESET` のために管理側は初回と同じ起動手順を保持する。動的ロード履歴、処理中の要求、旧実体の継続は起動入力にしない。
+
+1. 受理した実行を終了し、[system_service.md](docs/components/tier1_interface/system_service.md) の正常終了手順に従って COOS のタスク終了通知で貸与資源を回収する。実行中のホスト呼出しからランタイムを破棄しない。
+2. 管理側は旧ランタイムを破棄し、全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを手放す。インポート先のメモリを一律に消去しない。ホストが所有する実体の再提供は管理側の起動手順で決める。
+3. `SYS_RESET` の場合のみ、タスク枠の返却後に同じ VM 枠で新しいランタイムを生成し、起動構成に従ってロード、リンク、初期化と入口タスクの登録を行う。終了要求が優先された場合は再起動を抑止する。起動不成立なら候補を回収し、旧実体を復活させない。管理用の `reset` もゲストタスク不在の安全な境界から同じ起動手順を使う。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03 で検証する。
 
 #### ステップ実行（step）
 <!-- traceability: {META_RecoveryStrategy} -->

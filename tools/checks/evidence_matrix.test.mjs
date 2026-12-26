@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { parseEvidence, resolveEvidence } from "./spec-integrator/src/evidence_paths.ts";
+import { parseEvidence, resolveEvidence } from "../spec-integrator/src/evidence_paths.ts";
 
 const matrix = readFileSync("docs/qa/product_verification_matrix.md", "utf8");
 const kinds = ["concept", "formal", "test"];
@@ -68,8 +68,8 @@ test("matrix rejects missing shared evidence and missing inventory rows", () => 
 });
 
 test("simulator guide follows the exported RPN opcode, API slots and benchmark headings", async () => {
-  const { RPN_END_TEE } = await import("../experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts");
-  const { RUNTIME_API_SLOTS } = await import("../experiments/tssim/src/tier3_plugins/jit/jit_cache.ts");
+  const { RPN_END_TEE } = await import("../../experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts");
+  const { RUNTIME_API_SLOTS } = await import("../../experiments/tssim/src/tier3_plugins/jit/jit_cache.ts");
   const guide = readFileSync("experiments/tssim/README.md", "utf8");
   assert.equal(guide.match(/6bit 符号 `0x00\.\.(0x[0-9a-f]+)`/i)?.[1]?.toLowerCase(),
     "0x" + RPN_END_TEE.toString(16));

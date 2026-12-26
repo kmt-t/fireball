@@ -5,7 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 MAX_DOCUMENTS=20
@@ -23,7 +23,7 @@ usage() {
 Fireball Anchored LLM Semantic Judge
 
 Usage:
-  ./tools/llm-judge.sh [OPTIONS]
+  ./tools/scripts/llm-judge.sh [OPTIONS]
 
 Options:
   --max-documents <N>   Max tagged documents to audit in whole-document mode (default: 20, 0 for unlimited).
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "llm-judge"
+CMD_ARGS=("$REPO_ROOT/tools/spec-integrator/src/cli.ts" "llm-judge"
           "--config" "$CONFIG" "--max-documents" "$MAX_DOCUMENTS"
           "--max-keyword-groups" "$MAX_KEYWORD_GROUPS")
 if [[ -n "$EXHAUSTIVE" ]]; then CMD_ARGS+=("$EXHAUSTIVE"); fi

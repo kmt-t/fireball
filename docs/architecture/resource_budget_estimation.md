@@ -8,7 +8,7 @@
 
 最小構成はCortex-M33 / RAM 32KB / ROM 96KB、想定構成はCortex-M33 / RAM 64KB / ROM 128KBとする。最小構成の静的合計21KBと物理RAM 32KBの適合を確認する。容量計算では21KBを21,504バイト、32KBを32,768バイト、96KBを98,304バイト、128KBを131,072バイトとして扱う。リファレンスボードは STM32C562（`NUCLEO-C562RE`、144 MHz、SRAM 128KB / Flash 512KB、TrustZoneなし・MPU 8領域）とする。Renode（`nucleo_c562re`）および実機のリンカマップで上記予算への適合性を評価する。
 
-見積もりは対象ABI、ボード構成、同時実行数、メモリ配置、リンカmapを固定して行う。参照実装やホスト計測の値から、組み込み対象の適合を推定しない。初期評価は非 JIT コア（COOS・IPC・メモリ・vSoC・軽量ローダ・vMMIO・Interpreter/RPN）の単独構成を優先し、JIT 領域は Tier 3 JIT 拡張有効時の増分評価として分離する。
+見積もりは対象ABI、ボード構成、同時実行数、メモリ配置、リンカmapを固定して行う。参照実装やホスト計測の値から、組み込み対象の適合を推定しない。初期評価は非 JIT コア（COOS・IPC・メモリ・vSoC・軽量ローダ・vMMIO・Interpreter/RPN）の単独構成を優先し、JIT 領域は Tier 3 JIT 拡張有効時の増分評価として分離する。現在の非 JIT 仮配分モデルは [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) と [RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean) に置く。これらはいずれも試算であり、実機適合は未判定とする。
 
 ## 2. 計測方法と計上範囲
 
@@ -76,19 +76,19 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 <!-- traceability: {Resource_Estimation_Model} {ROMParsing} {JIT_AssemblyStencilCodegen} -->
 評価上のROM上限は最小構成で98,304バイト、想定構成で131,072バイトとする（STM32C562 物理 Flash は 512 KB）。ROM使用量にはfirmwareのcode、read-only data、初期値付きdataのload image、常駐WASM入力、その他の固定資産を含める。複数のWASM moduleをROMへ置く場合は、同時に配置する全入力byte lengthを加える。
 
-RAMの`.bss`、実行時に生成するcode、debug情報、再配置情報などはROM load imageとの重複を避け、対象linker mapの各sectionに従って分類する。対象CPUのlinker mapがないhost用機械語サイズを、組み込みROM容量へ換算しない。
+RAMの`.bss`、実行時に生成するcode、debug情報、再配置情報などはROM load imageとの重複を避け、対象linker mapの各sectionに従って分類する。対象CPUのlinker mapがないhost用機械語サイズを、組み込みROM容量へ換算しない。残余予算の試算は [RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean)、断片サイズの計測入口は [rom_budget.ts](experiments/tssim/benchmarks/rom_budget.ts) を参照する。
 
 ## 7. 実装規模
 
 <!-- traceability: {Size_20KSLOC} {Resource_Estimation_Model} -->
 SLOCは空行、コメント、docstringを除いた製品コード行数とする。C/C++は字句解析でコメントを除き、プリプロセッサ指令と文字列中のコメント記号はコードとして数える。計測器の版、ファイル一覧、各ファイルのhashを結果に保存する。
 
-`third_party/`、QA、概念コード、形式モデル、benchmark、scenarioは製品SLOCの対象外とする。20,000 SLOC制約の判定は、firmwareへ実際に含めるファイル一覧とbuild構成を固定して行う。ソース行数からROM/RAM容量を外挿しない。
+`third_party/`、同梱サードパーティ実装の [malloc.c](src/allocator/malloc.c)（Doug Lea malloc 2.8.6、MIT-0）、`experiments/`（`tssim/` を含む）、`tools/`、QA、テストコード、概念コード、形式モデル、benchmark、scenario は製品 SLOC の対象外とする。20,000 SLOC 制約の判定は、firmware へ実際に含めるファイル一覧と build 構成を固定して行う。ソース行数から ROM/RAM 容量を外挿しない。
 
 ## 8. 適合判定
 
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {Size_20KSLOC} {ROMParsing} -->
-最小構成では、要件に定める静的合計21,504バイトとRAM 32,768バイトの関係を確認する。差分は名目上の余裕であり、未計上領域を含む実行時空き容量の確定値ではない。
+最小構成では、要件に定める静的合計21,504バイトとRAM 32,768バイトの関係を確認する。差分は名目上の余裕であり、未計上領域を含む実行時空き容量の確定値ではない。仮配分の整合は [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) で確認する。
 
 適合判定には、構成別の静的領域、同時生存するworkspace、linear memory、JIT領域（拡張時）、各種stack、driver、IPC、ROM load imageを重複なく計上する。ROM/RAM両方について、STM32C562 / Renode 向け実ビルドのリンカマップを保存する。すべての要素を含む測定が完了するまで、STM32C562 適合は未判定とする。
 
@@ -100,7 +100,7 @@ BasicBlock indexはLoader metadataとInterpreterの検索領域の両方へ影�
 ## 10. 注釈poolと座標型
 
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {Loader_BasicBlockIndex} -->
-Interpreter注釈と座標indexは、対象入力の命令数、block数、関数数、各fieldの幅から容量を見積もる。field幅、alignment、検索用indexをそれぞれ分けて記録し、削減前後の結果を比較する際は同一入力と同一ABIを使う。
+Interpreter注釈と座標indexは、対象入力の命令数、block数、関数数、各fieldの幅から容量を見積もる。field幅、alignment、検索用indexをそれぞれ分けて記録し、削減前後の結果を比較する際は同一入力と同一ABIを使う。注釈プールのレイアウトは [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ## 11. JIT定数pool
 

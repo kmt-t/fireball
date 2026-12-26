@@ -9,7 +9,7 @@
 - **CRITICAL（重大な欠陥 / ブロッキング）**:
   - 要求・自然言語仕様の主張/定理・WIT 契約・形式仕様（Lean 4 / モデル検査）の不変条件に反する実装、または実装都合による無断の仕様改変（Runtime API 契約削除、ステンシル廃止等）。
   - `any` 型の使用、外部入力（JSON / YAML / 環境変数 / HTTP 応答 / WASM バイナリ）の未検証受け入れ、または型安全性を形骸化する無検査 `as SomeType` キャスト。
-  - `experiments/tssim/src/` における `Map` / `Set` の使用、`FB_CONF_*` 静的メモリ予算（非 JIT コア 21KB / 全体 32KB）の超過、Tier 依存方向の逆流（例: Tier 1→2/3、Tier 2→3 の直接 import）。
+  - `experiments/tssim/src/` における `Map` / `Set` の使用、`FB_CONF_*` 静的メモリ予算（静的合計 21KB / 物理 RAM 全体 32KB）の超過、Tier 依存方向の逆流（例: Tier 1→2/3、Tier 2→3 の直接 import）。
   - `experiments/tssim/src/` の JIT / Interpreter ホットパスにおける実行時フラグ分岐（構築時束縛できる `runPlain`/`runInstrumented` や `stepFast`/`stepDebug` の再判定）、または非サポート提案（`0xFD`/`0xFE`/Memory64 等）の黙認。
   - 仕様書や `tssim` への `x64`（SysV / Windows x64 / RWX 等）・RV32I エミュレータ・C++ 二重検証の混入。
   - テスト用バックドアやモック分岐の本体モジュールへの埋め込み、空 `catch` による例外握りつぶし。
@@ -42,7 +42,7 @@
 
 ### 2.3 `tssim` 固有制約（組込み写像・JIT 品質評価）
 - 動的連想配列（`Map` / `Set`）や非確定ヒープ成長に依存せず、固定長配列・TypedArray・オフセット表で構成されているか。
-- `FB_CONF_*` の容量定数と実確保バイト数が非 JIT コア 21KB / 全体 32KB 予算内に収まっているか。
+- `FB_CONF_*` の容量定数と実確保バイト数が静的合計 21KB / 物理 RAM 全体 32KB 予算内に収まっているか。
 - JIT が共通コード領域・Runtime API テーブル・ステンシル構造を維持し、ホットパスに実行時モード分岐や不要なローカル同期を持たないか。
 - 評価指標（静的/動的 wasm32 命令数・`body_b`・`mod_b`・`api_calls`）が分離・再現可能に出力されているか。
 

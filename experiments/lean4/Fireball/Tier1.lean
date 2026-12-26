@@ -689,18 +689,18 @@ theorem dependency_survives (r : ServiceState) (sid user : Nat) (live : List Tra
 
 /-- The normal IPC admission rule for a published destination, also for a cached handle.
     Authorization and an available destination slot are checked separately. -/
-def admit (dst : ServiceState) (t : Transaction) (live : List Transaction) :=
+def acceptTransaction (dst : ServiceState) (t : Transaction) (live : List Transaction) :=
   if dst.phase == some .running then t :: live else live
 
 theorem send_before_exit (r : ServiceState) (sid peer : Nat) (live : List Transaction)
     (h : r.phase = some .running) :
-    retire r sid (admit r ⟨peer, sid⟩ live) [] = r := by
-  simp [admit, h, retire, Transaction.involves]
+    retire r sid (acceptTransaction r ⟨peer, sid⟩ live) [] = r := by
+  simp [acceptTransaction, h, retire, Transaction.involves]
 
 theorem exit_before_send (r : ServiceState) (sid : Nat) (live : List Transaction)
     (h : (retire r sid live []).phase = none) (peer : Nat) :
-    admit (retire r sid live []) ⟨peer, sid⟩ live = live := by
-  simp [admit, h]
+    acceptTransaction (retire r sid live []) ⟨peer, sid⟩ live = live := by
+  simp [acceptTransaction, h]
 
 theorem nested_call_during_exit (client core hal : Nat) :
     let r : ServiceState := ⟨none, some .running⟩
@@ -708,7 +708,7 @@ theorem nested_call_during_exit (client core hal : Nat) :
     let inner : Transaction := ⟨core, hal⟩
     let a := retire r core [outer] []
     let b := retire r hal [outer] [core]
-    let nested := admit b inner [outer]
+    let nested := acceptTransaction b inner [outer]
     let afterInner := nested.erase inner
     let afterOuter := afterInner.erase outer
     let retired := retire a core afterOuter []
@@ -716,6 +716,6 @@ theorem nested_call_during_exit (client core hal : Nat) :
     a.phase = some .running ∧ nested = [inner, outer] ∧
     retire a core afterInner [] = a ∧ retired.phase = none ∧
     (retire b hal afterOuter users).phase = none := by
-  simp [retire, Transaction.involves, admit]
+  simp [retire, Transaction.involves, acceptTransaction]
 
 end Fireball.Tier1

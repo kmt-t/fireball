@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 MAX_KEYWORDS=15
@@ -19,7 +19,7 @@ usage() {
 Fireball Keyword Risk Assessment (LLM)
 
 Usage:
-  ./tools/risk.sh [OPTIONS]
+  ./tools/scripts/risk.sh [OPTIONS]
 
 Options:
   --max-keywords <N>    Maximum keywords to assess (default: 15, 0 for unlimited).
@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "risk"
+CMD_ARGS=("$REPO_ROOT/tools/spec-integrator/src/cli.ts" "risk"
           "--config" "$CONFIG" "--max-keywords" "$MAX_KEYWORDS"
           "--min-references" "$MIN_REFERENCES")
 if [[ -n "$EXHAUSTIVE" ]]; then CMD_ARGS+=("$EXHAUSTIVE"); fi

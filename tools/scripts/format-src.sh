@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 GROUP="all"
@@ -14,7 +14,7 @@ usage() {
 Fireball Source Code Formatter
 
 Usage:
-  ./tools/format-src.sh [OPTIONS] [FILES...]
+  ./tools/scripts/format-src.sh [OPTIONS] [FILES...]
 
 Options:
   -g, --group <name> Source group to format: cpp, python, concepts, formal, all (default: all).

@@ -104,15 +104,15 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 以下のコマンドはリポジトリ直下で実行する。`.sh` は Bash（Linux / WSL）、TypeScript CLI は Node.js 24 以上を使う。`[files...]` は対象ファイルの省略可能な指定を表す。
 `check-src` と `lint` のグループは `cpp`、`python`、`concepts`、`formal`、`ts`、`sh`、`all`。TS プロジェクト内のファイル指定では所属プロジェクト全体を型検査する。`format-src` はこのうち `ts` と `sh` を除く。
 
-**監査記録の保護**　`check-doc.sh --clean` は指定 DB のユーザーテーブルから監査記録も含めて全行を削除する。再現試験では `SPEC_INTEGRATOR_DB_PATH="$(mktemp -d)/trial.db" ./tools/check-doc.sh --clean` で隔離する。
+**監査記録の保護**　`check-doc.sh --clean` は指定 DB のユーザーテーブルから監査記録も含めて全行を削除する。再現試験では `SPEC_INTEGRATOR_DB_PATH="$(mktemp -d)/trial.db" ./tools/scripts/check-doc.sh --clean` で隔離する。
 
 | 目的 | コマンド |
 | :--- | :--- |
-| ドキュメント整形 | `./tools/format-doc.sh [files...]` |
-| ドキュメント検証 | `./tools/check-doc.sh [files...]` |
-| ソース検証 | `./tools/check-src.sh -g <group> [files...]` |
-| Lint・複雑度（`lizard`）のみ | `./tools/lint.sh -g <group> [files...]` |
-| ソース整形 | `./tools/format-src.sh -g <group> [files...]` |
+| ドキュメント整形 | `./tools/scripts/format-doc.sh [files...]` |
+| ドキュメント検証 | `./tools/scripts/check-doc.sh [files...]` |
+| ソース検証 | `./tools/scripts/check-src.sh -g <group> [files...]` |
+| Lint・複雑度（`lizard`）のみ | `./tools/scripts/lint.sh -g <group> [files...]` |
+| ソース整形 | `./tools/scripts/format-src.sh -g <group> [files...]` |
 | DocGraph・索引の更新 | `node tools/spec-integrator/src/cli.ts build [files...]` |
 | 識別子の次番号確認 | `node tools/spec-integrator/src/cli.ts next-id <prefix>` |
 
@@ -133,7 +133,7 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 ### 共通の検証項目
 
 ドキュメント検証（`tools/spec-integrator` TypeScript CLI / Node.js 24+）では、Format（Mermaid 構文検査を含む）、Traceability、Hierarchy、WIT、Evidence、Obligation、Consistency、Identifier の 8 ゲートを確認する。
-ソース検証（`tools/check-src.sh`）では、`tools/lint.sh`（`bash -n`・`tsc --noEmit`・`lizard`・`ruff`）と `experiments/model_checking/runner.py` を実行する。
+ソース検証（`tools/scripts/check-src.sh`）では、`tools/scripts/lint.sh`（`bash -n`・`tsc --noEmit`・`lizard`・`ruff`）と `experiments/model_checking/runner.py` を実行する。
 詳しい検査項目は [spec-integrator のリファレンス](spec-integrator/README.md) を参照する。
 
 初回に `tools/spec-integrator` の依存を入れる場合は `npm ci --prefix tools/spec-integrator` を実行する。
@@ -142,10 +142,10 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 
 | 目的 | コマンド | 区分 |
 | :--- | :--- | :--- |
-| キーワードのリスク評価 | `./tools/risk.sh` | 設定済みの既定バックエンドを使用 |
+| キーワードのリスク評価 | `./tools/scripts/risk.sh` | 設定済みの既定バックエンドを使用 |
 | 文書単体のレビュー | `node tools/spec-integrator/src/cli.ts llm-single-review --file <path>` | 設定済みの既定バックエンドを使用 |
 | キーワード定義・参照ペアのレビュー | `node tools/spec-integrator/src/cli.ts llm-keyword-review --keyword <name>` | 定義セクションと参照セクションを1組ずつ評価 |
-| {VERIFY_LLM} 義務の履行 | `./tools/llm-judge.sh` | 設定済みの既定バックエンドを使用し、判定を記録 |
+| {VERIFY_LLM} 義務の履行 | `./tools/scripts/llm-judge.sh` | 設定済みの既定バックエンドを使用し、判定を記録 |
 | 保存済み判定のスコア検索 | `node tools/spec-integrator/src/cli.ts llm-findings --min-confidence 0.70` | DBを検索。既定バックエンドに絞る。API利用なし |
 
 LLM監査はローカルとクラウドのどちらのバックエンドでも、ユーザーから明示指示があった場合だけ実行する。OpenRouter 経由の `cloud_chat` は課金対象である。
@@ -161,7 +161,7 @@ OpenRouter の判定APIが HTTP エラーを返した場合、その結果を PA
 
 ## CIとコミット前の検証
 
-CIは `tools/check-src.sh`（`bash -n`・`tsc`・`lizard`・`ruff`・形式モデル）、`experiments/tssim` テスト、`tools/spec-integrator` テスト、CMakeビルドを実行する。
+CIは `tools/scripts/check-src.sh`（`bash -n`・`tsc`・`lizard`・`ruff`・形式モデル）、`experiments/tssim` テスト、`tools/spec-integrator` テスト、CMakeビルドを実行する。
 
 push・PR の文書検査では、監査結果の欠落は警告として報告する。検査が成功しても意味監査の完了を示さない。
 キャッシュの参照範囲は[GitHubのbranch規則](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)に従う。

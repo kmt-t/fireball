@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 REPORT="reports/doc_report.md"
@@ -16,7 +16,7 @@ usage() {
 Fireball Document Quality Check
 
 Usage:
-  ./tools/check-doc.sh [OPTIONS] [FILES...]
+  ./tools/scripts/check-doc.sh [OPTIONS] [FILES...]
 
 Options:
   -r, --report <path> Path to generated markdown report (default: reports/doc_report.md).
@@ -41,7 +41,7 @@ done
 
 mkdir -p "$(dirname "$REPORT")"
 
-CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "check-doc"
+CMD_ARGS=("$REPO_ROOT/tools/spec-integrator/src/cli.ts" "check-doc"
           "--config" "$CONFIG" "--report" "$REPORT")
 if [[ -n "$CLEAN" ]]; then
     CMD_ARGS+=("$CLEAN")
@@ -56,6 +56,6 @@ else
 fi
 
 if [[ "$CONFIG" == "spec-integrator.yaml" && ${#FILES[@]} -eq 0 ]]; then
-    node --test --test-isolation=none tools/select/contract.test.mjs tools/evidence-matrix.test.mjs
+    node --test --test-isolation=none tools/select/contract.test.mjs tools/checks/evidence_matrix.test.mjs tools/checks/document_dependencies.test.mjs
 fi
 exec node "${CMD_ARGS[@]}"

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 GROUP="all"
@@ -14,7 +14,7 @@ usage() {
 Fireball Lint & Lizard Check
 
 Usage:
-  ./tools/lint.sh [OPTIONS] [FILES...]
+  ./tools/scripts/lint.sh [OPTIONS] [FILES...]
 
 Options:
   -g, --group <name> Target group: cpp, python, concepts, formal, ts, sh, all (default: all).
@@ -36,15 +36,17 @@ FAILED=0
 
 run_lizard() {
     local targets=("$@")
+    # src/allocator/malloc.c is vendored Doug Lea malloc (dlmalloc 2.8.6, MIT-0).
+    local excludes=(-x "src/allocator/malloc.c")
     if [[ -x ".venv/bin/lizard" ]] && .venv/bin/lizard --version >/dev/null 2>&1; then
-        .venv/bin/lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" "${targets[@]}"
+        .venv/bin/lizard -C 15 -L 100 -w "${excludes[@]}" "${targets[@]}"
     elif command -v lizard >/dev/null 2>&1; then
-        lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" "${targets[@]}"
+        lizard -C 15 -L 100 -w "${excludes[@]}" "${targets[@]}"
     elif [[ -d ".venv/lib/python3.13/site-packages" ]]; then
         PYTHONPATH=".venv/lib/python3.13/site-packages${PYTHONPATH:+:$PYTHONPATH}" \
-            python3 -m lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" "${targets[@]}"
+            python3 -m lizard -C 15 -L 100 -w "${excludes[@]}" "${targets[@]}"
     elif command -v uv >/dev/null 2>&1; then
-        uv run --offline --no-sync --group shared lizard -C 15 -L 100 -w -x "src/allocator/malloc.c" "${targets[@]}"
+        uv run --offline --no-sync --group shared lizard -C 15 -L 100 -w "${excludes[@]}" "${targets[@]}"
     else
         echo "[ERROR] lizard not found." >&2
         return 1
@@ -73,7 +75,7 @@ if [[ "$GRP" == "all" || "$GRP" == "sh" ]]; then
             [[ "$f" == *.sh && -f "$f" ]] && SH_TARGETS+=("$f")
         done
     else
-        SH_TARGETS=(tools/*.sh)
+        SH_TARGETS=(tools/scripts/*.sh)
     fi
     if [[ ${#SH_TARGETS[@]} -gt 0 ]]; then
         echo "=== Shell syntax (bash -n) ==="
@@ -168,6 +170,9 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" ==
         if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
             RUFF_TARGETS+=(experiments/model_checking/check_coos_spec.py)
             while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/model_checking/models -type f -name "*_model.py" 2>/dev/null | sort)
+        fi
+        if [[ "$GRP" == "all" || "$GRP" == "python" ]]; then
+            while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find .agents/hooks -type f -name "*.py" 2>/dev/null | sort)
         fi
     fi
     if [[ ${#RUFF_TARGETS[@]} -gt 0 ]]; then

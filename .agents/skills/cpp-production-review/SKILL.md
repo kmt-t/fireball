@@ -7,7 +7,7 @@ description: 本番の inc/・src/・tests/ に実装した C23/C++23 コード�
 
 ## 目的
 
-本番プロダクションコード（`inc/`・`src/`）および本番テスト（`tests/`）が、要求仕様・自然言語仕様（主張と必要定理）・形式仕様（WIT / Lean 4 / 4 領域モデル検査）・組込み C23/C++23 規約・資源予算を満たしているかを監査する。評価条件と重大度は [cpp production review rubric](references/cpp_production_review_rubric.md)、言語規約は [C++ コーディング標準](../../rules/coding-standards-cpp.md)、設計原則は [コード設計の原則](../../rules/code-design-principles.md) を正本とする。
+本番プロダクションコード（`inc/`・`src/`）および本番テスト（`tests/`）が、要求仕様・自然言語仕様（主張と必要定理）・形式仕様（WIT / Lean 4 / 4 領域モデル検査）・組込み C23/C++23 規約・資源予算を満たしているかを監査する。評価条件と重大度は [cpp production review rubric](references/rubric.md)、言語規約は [C++ コーディング標準](../../rules/coding-standards-cpp.md)、設計原則は [コード設計の原則](../../rules/code-design-principles.md) を正本とする。
 
 ## 対象
 
@@ -32,14 +32,14 @@ description: 本番の inc/・src/・tests/ に実装した C23/C++23 コード�
 2. **機械ゲートとビルド・テストを確認する**:
    - 変更範囲に絞って C++ ゲートおよび対象テストを実行し、結果を実ファイルと照合する。
    ```bash
-   ./tools/check-src.sh -g cpp
+   ./tools/scripts/check-src.sh -g cpp
    ```
-   - `tools/check-src.sh` の `lizard` 複雑度設定（`-C 15 -L 100`）に本番コード（`inc/`・`src/`）の除外エントリが追加されていないか確認する。
+   - `tools/scripts/check-src.sh` の `lizard` 複雑度設定（`-C 15 -L 100`）に本番コード（`inc/`・`src/`）の除外エントリが追加されていないか確認する。
 3. **契約と処理経路の単純化を監査する**:
    - [コード設計の原則](../../rules/code-design-principles.md) §2.1 に従い、境界入口の `assert` で事前条件・不変条件を確定し、下流の再判定分岐・防衛的フォールバック・不要な状態複製を削れているか追う。
    - 通常の失敗（外部入力拒否、資源不足、仕様上の I/O 失敗）は `std::expected` 等の明示的戻り値で返し、内部契約違反（`assert`）を戻り値やフォールバックへ変換していないか確認する。
 4. **ルーブリックを適用する**:
-   - [cpp production review rubric](references/cpp_production_review_rubric.md) の全評価軸（仕様・形式契約整合、コンパイラ/言語規約、メモリ/所有権、静的確定・ROM/RAM 配置、計算量/複雑度/コード規模、Tier 境界、デッドコード/テスト真実性）を確認する。
+   - [cpp production review rubric](references/rubric.md) の全評価軸（仕様・形式契約整合、コンパイラ/言語規約、メモリ/所有権、静的確定・ROM/RAM 配置、計算量/複雑度/コード規模、Tier 境界、デッドコード/テスト真実性）を確認する。
 5. **所見をまとめる**:
    - 重大度（CRITICAL / MAJOR / MINOR）を判定し、対象コードのファイル・行・関数と、根拠となる要求・仕様・形式契約・規約条項を併記する。未ビルドまたは未実行のテストがあれば未確認範囲として明記する。
 

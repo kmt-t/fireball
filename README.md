@@ -48,24 +48,24 @@ Run `git submodule update --init --recursive` from the repository root before in
   Key modules include:
   - **Document Verification Engine (`tools/spec-integrator`)**: TypeScript CLI on Node.js (`marked`, `mermaid`, `jsdom`, `yaml`, built-in `node:sqlite` and `fetch`).
   - **TypeScript Reference Simulator (`experiments/tssim`)**: Clean-architecture Node.js/TS simulator with zero runtime dependencies and native `wasm32` JIT execution.
-  - **Formal Model Checking**: `pyModelChecking` (run via `experiments/model_checking/runner.py` from `tools/check-src.sh`).
+  - **Formal Model Checking**: `pyModelChecking` (run via `experiments/model_checking/runner.py` from `tools/scripts/check-src.sh`).
   - **Testing, Formatting & Complexity**: `ruff` and `lizard`.
 
 ### 2. Verification & Quality Gates
-Run `tools/check-doc.sh` for the eight document gates, the evidence matrix and the IPC link checks. Run `tools/check-src.sh` for lint, complexity, formal verification and the IPC trace comparison. See [tools/README.md](tools/README.md).
+Run `tools/scripts/check-doc.sh` for the eight document gates, the evidence matrix, the document dependency sync check and the IPC link checks. Run `tools/scripts/check-src.sh` for lint, complexity, formal verification and the IPC trace comparison. See [tools/README.md](tools/README.md).
 
 ```bash
 # Document Quality Gates (8 Gates, Cost: 0)
-./tools/check-doc.sh
+./tools/scripts/check-doc.sh
 
 # Source Code Quality & Verification Check (Cost: 0)
-./tools/check-src.sh -g all
+./tools/scripts/check-src.sh -g all
 ```
 
 For Cloud LLM Semantic Audit (milestone / release gate — explicit user instruction only):
 ```bash
-./tools/risk.sh --exhaustive --backend cloud
-./tools/llm-judge.sh --exhaustive --backend cloud
+./tools/scripts/risk.sh --exhaustive --backend cloud
+./tools/scripts/llm-judge.sh --exhaustive --backend cloud
 ```
 
 ## How to Build

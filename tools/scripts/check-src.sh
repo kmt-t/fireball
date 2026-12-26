@@ -1,10 +1,10 @@
 #!/bin/bash
 # Fireball Source Code Quality Gate & Verification Runner (Bash)
-# Runs lint/lizard checks (tools/lint.sh) and formal models without calling LLMs.
+# Runs lint/lizard checks (tools/scripts/lint.sh) and formal models without calling LLMs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 GROUP="all"
@@ -15,7 +15,7 @@ usage() {
 Fireball Source Code Quality Check
 
 Usage:
-  ./tools/check-src.sh [OPTIONS] [FILES...]
+  ./tools/scripts/check-src.sh [OPTIONS] [FILES...]
 
 Options:
   -g, --group <name> Source group to verify: cpp, python, concepts, formal, ts, sh, all (default: all).
@@ -65,8 +65,10 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
 const fs = require("node:fs");
 const path = require("node:path");
 const files = ["experiments/lean4/Fireball.lean"];
-for (const entry of fs.readdirSync("experiments/lean4/Fireball")) {
-  if (entry.endsWith(".lean")) files.push(path.join("experiments/lean4/Fireball", entry));
+for (const entry of fs.readdirSync("experiments/lean4/Fireball", { recursive: true })) {
+  if (typeof entry === "string" && entry.endsWith(".lean")) {
+    files.push(path.join("experiments/lean4/Fireball", entry));
+  }
 }
 let bad = false;
 for (const f of files) {

@@ -35,7 +35,7 @@ node .agents/skills/architecture-review/scripts/collect_arch_context.ts --json
 
 ### 3. 構造と正本分担の照合
 
-[architecture review rubric](references/architecture_review_rubric.md) の全評価軸を適用し、自然言語仕様と形式仕様（WIT・Lean 4・4 領域モデル検査）間の正本分担と重複排除を確認する。
+[architecture review rubric](references/rubric.md) の全評価軸を適用し、自然言語仕様と形式仕様（WIT・Lean 4・4 領域モデル検査）間の正本分担と重複排除を確認する。
 
 ## チェックリスト
 

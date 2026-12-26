@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
 CONFIG="spec-integrator.yaml"
@@ -14,7 +14,7 @@ usage() {
 Fireball Document Formatter
 
 Usage:
-  ./tools/format-doc.sh [OPTIONS] [FILES...]
+  ./tools/scripts/format-doc.sh [OPTIONS] [FILES...]
 
 Options:
   -c, --config   Path to configuration file (default: spec-integrator.yaml).
@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-CMD_ARGS=("$SCRIPT_DIR/spec-integrator/src/cli.ts" "format-doc" "--config" "$CONFIG")
+CMD_ARGS=("$REPO_ROOT/tools/spec-integrator/src/cli.ts" "format-doc" "--config" "$CONFIG")
 
 if [[ ${#FILES[@]} -gt 0 ]]; then
     CMD_ARGS+=("${FILES[@]}")

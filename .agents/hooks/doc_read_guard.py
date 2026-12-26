@@ -4,14 +4,12 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
-
 
 REQ_DOC = "docs/requires/requirement_list.md"
 RESOURCE_DOC = "docs/architecture/resource_budget_estimation.md"

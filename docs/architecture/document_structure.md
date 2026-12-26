@@ -31,7 +31,7 @@ Tier は単なる「OSやハードウェアの実行レイヤ」ではなく、*
            │  複雑な状態空間・機能のサブシステム分解 / 契約と実装の意図的分割
            ▼
 [ Tier 2: 分解されたサブコンポーネント (Decomposed Subcomponents) ] ─ (How - Subsystem)
-  · Runtime and Interpreter (runtime_vsoc, runtime_loader, runtime_vmmio, interpreter)
+  · Runtime and Interpreter (runtime_vsoc, runtime_loader, runtime_vmmio, interpreter, interpreter_annotations, rpn_expression)
   · Runtime Contracts (runtime_plugin_architecture, runtime_observability, jit_abi)
   · Memory Implementation (runtime_memory) — `system_memory` 契約を実装する `system_allocator`/`shm_allocator`（dlmalloc アリーナ）
   · HAL Abstraction (hal_dispatch) — URI Resolver・トランスポート抽象、`{IPCRouter}` 経由のデバイス仲介
@@ -47,7 +47,7 @@ Tier は単なる「OSやハードウェアの実行レイヤ」ではなく、*
   · Guest Adapter (libfireball) — WASMゲストへ組み込むWASI／Fireball ABIアダプタ。物理ドライバやCOOSタスクは実装しない
 
 [ Meta: 横断的メタ設計・開発計画 (Cross-cutting / Meta) ] ─ (全Tier横断)
-  · Architecture (architecture_overview, document_structure, dependency_resolution, resource_budget_estimation)
+  · Architecture (architecture_overview, document_structure, dependency_resolution, resource_budget_estimation, sheaf_design)
   · Plans (roadmap_phase, backlog_list)
 
 [ Specs: 横串物理仕様・規格マトリクス (Cross-cutting Physical Specs & Catalogs) ] ─ (全Tier横断・具象規格、個々のファイルにTierラベルを明示)
@@ -65,7 +65,7 @@ Tier は単なる「OSやハードウェアの実行レイヤ」ではなく、*
 | :--- | :--- | :--- | :--- |
 | **Tier 0** | `docs/requires/` | システム要求仕様書 (`requirement_list.md`) | **最上位要求 (Why)**<br>システム全体が満たすべき受入基準・機能要求。 |
 | **Tier 1** | `docs/components/tier1_core/`<br>`docs/components/tier1_interface/` | スケジューラ、低層診断出力契約（`printk`）、チャネル通信、システムサービス、ホスト内部のインターフェース契約、IPCルータ、共有静的コンテナ語彙等のコア仕様書 | **粗粒度主要コンポーネント (What)**<br>要求（Tier 0）を直接受け取る。単一仕様書で状態遷移・ポリシーを自己完結して記述可能なシステム要素。契約/実装分割パターン（`{META_ContractImplSplit}`）では抽象契約側を担う。 |
-| **Tier 2** | `docs/components/tier2_runtime/` | Runtimeのライフサイクル・Interpreter実行契約・プラグイン構成・Runtimeイベント契約（`runtime_observability.md`）、WASMローダー、vMMIO、メモリマネージャ実装（`runtime_memory.md`）、HAL抽象化層（`hal_dispatch.md`）、ホストコール契約（`runtime_syscall.md`）等のサブコンポーネント仕様書 | **分解されたサブコンポーネント (How - Subsystem)**<br>Tier 1で扱うには状態空間やアルゴリズムが複雑化するため、独立した責務としてブレークダウンされた要素。契約/実装分割パターン（`{META_ContractImplSplit}`）では実装側を担う場合がある。 |
+| **Tier 2** | `docs/components/tier2_runtime/` | Runtimeのライフサイクル・Interpreter実行契約（`interpreter.md`、`interpreter_annotations.md`、`rpn_expression.md`）・プラグイン構成・Runtimeイベント契約（`runtime_observability.md`）、WASMローダー、vMMIO、メモリマネージャ実装（`runtime_memory.md`）、HAL抽象化層（`hal_dispatch.md`）、ホストコール契約（`runtime_syscall.md`）等のサブコンポーネント仕様書 | **分解されたサブコンポーネント (How - Subsystem)**<br>Tier 1で扱うには状態空間やアルゴリズムが複雑化するため、独立した責務としてブレークダウンされた要素。契約/実装分割パターン（`{META_ContractImplSplit}`）では実装側を担う場合がある。 |
 | **Tier 3** | `docs/components/tier3_plugins/`<br>`docs/components/tier3_platform/` | Interpreterへ任意接続するJIT、Debugger、Guest Profiler、ゲスト公開WIT（`interface_wit.md`）、HALドライバ実装（`platform_driver.md`）、ゲストアダプタ（`libfireball.md`）| **詳細リーフ / 物理コンポーネント (How - Leaf)**<br>Tier 2 からさらに責務が切り出された具象コンポーネント、ゲストから見える公開契約、ハードウェア抽象化層の最終物理実装、またはゲストへ組み込むABIアダプタ。 |
 | **Specs** | `docs/specs/` | WASM命令セット、WASI Preview 1 ABI、GDB RSP、JITステンシルカタログ等の規格マトリクス | **横串物理規格・具象カタログ (How - Physical Specs)**<br>コンポーネントを横断して統一される具象バイナリ列、ABI、パケット形式、命令セットマトリクス。各ファイル冒頭にアーキテクチャ分類（Tierラベル）を明示する。 |
 | **QA** | `docs/qa/` | Tier別のテスト仕様書、検証データ、テスト実行結果、品質ゲート結果、ベンチマーク結果などの横断的品質資料 | **横断的品質保証 (Quality Assurance)**<br>コンポーネントの設計正本や実行可能テストを置き換えず、テスト仕様書と検証データは `tier1_core/` 等のTier別または `specs/` のサブディレクトリへ集約する。実行結果には範囲、環境、成否、未実行項目を記録する。 |
@@ -131,7 +131,7 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 各設計書は、システムの一貫性を保つため、以下の静的チェックおよびフォーマットに適合しなければならない。
 
 - **親フォーマット適合**: 文書が直接属するディレクトリから最も近い `FORMAT.md` を適用し、その見出し構成、必須要素、禁止事項に従うこと。コンポーネント設計書は [`FORMAT.md`](docs/components/FORMAT.md)、テスト仕様書は [`FORMAT.md`](docs/qa/FORMAT.md)、要求仕様書は [`FORMAT.md`](docs/requires/FORMAT.md) を正本とする。`architecture_overview.md` は固有のFORMATを持たず、アーキテクチャレビューのTier、責務、依存方向、および一覧・リンク整合性の規則に従う。対象文書の設計意図と親 `FORMAT.md` が一致しない場合は、文書だけを黙ってFORMATへ合わせず、設計意図を確定したうえで `FORMAT.md` を先に改定し、その後に対象文書を準拠させること。
-- **型付きリンクの試行**　[`sheaf_design.md`](docs/architecture/sheaf_design.md) §4.3 に従い、IPC の受信選択では参照節の `traceability` の直後に一行の `obligation` コメントを置く。`source` は定義キーワード、`relation` は保存関係、`target` は WIT 操作、`scope` は照合する条件、`property` はモデルの命題、`tests` は受入条件を指す。型や状態表の複製、手書きの合格宣言は置かない。現在機械判定する関係はこの事例の `preserves` に限る。
+- **型付きリンクの試行**　[`sheaf_design.md`](docs/architecture/sheaf_design.md) §4.3 に従い、IPC の受信選択では参照節の `traceability` の直後に一行の `obligation` コメントを置く。`source` は定義キーワード、`relation` は保存関係、`target` は WIT 操作、`scope` は照合する条件、`property` はモデルの命題、`tests` は受入条件を指す。型や状態表の複製、手書きの合格宣言は置かない。現在機械判定する関係はこの事例の `preserves` に限り、仕様照合の監査台帳で使う関係区分（`spec-code-audit.md`）とは別用途である。
 - **キーワードによるトレーサビリティ**: 各文書は、検索で意味が伝わるよう定義・説明の本文に対象語を自然な文章で記述する。定義元は本文または表に定義を置いて同じセクション内に `definition` コメントを付け、他の文書や要求仕様への参照はセクション見出し直下の `traceability` コメントに記録する。キーワード一覧を別ファイルで手作業管理せず、検索用DBは文書本文から構築する。
 
 ---
@@ -198,14 +198,14 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 
 中括弧表記のキーワード（`{...}`）について、定義元正本と参照側コンポーネントとで記述箇所を厳格に区別する。キーワードIDの一覧を手作業で管理せず、文書本文から検索・抽出する。
 
-- **定義元（Source of Truth）**: 定義内容を記述する仕様本文または表の中に `&#123;Keyword&#125;` をインラインで記述する。同じセクション内に `definition` コメント（対象キーワード名）を置き、機械的に識別する。このコメントは定義元の位置情報であり、意味上の定義は本文に置く。各キーワードの宣言は全文書を通じて必ず1箇所とし、0箇所または複数箇所はエラーとする。
-- **参照側（Reference / Traceability）**: 上位要求や他コンポーネントを参照・追跡する場合は、セクション見出し直下の HTML コメント `<!-- traceability: &#123;Keyword1&#125; &#123;Keyword2&#125; -->` 内に記述する。参照は複数の文書・セクションにあってよい。本文中に参照目的のキーワード列（例: `関連キーワード: &#123;...&#125;`）をインライン記述してはならない。未定義のキーワードを参照することはエラーとなる。
+- **定義元（Source of Truth）**: 定義内容を記述する仕様本文または表の中に `{Keyword}` をインラインで記述する。同じセクション内に `definition` コメント（対象キーワード名）を置き、機械的に識別する。このコメントは定義元の位置情報であり、意味上の定義は本文に置く。各キーワードの宣言は全文書を通じて必ず1箇所とし、0箇所または複数箇所はエラーとする。
+- **参照側（Reference / Traceability）**: 上位要求や他コンポーネントを参照・追跡する場合は、セクション見出し直下の HTML コメント `<!-- traceability: {Keyword1} {Keyword2} -->` 内に記述する。参照は複数の文書・セクションにあってよい。本文中に参照目的のキーワード列（例: `関連キーワード: {...}`）をインライン記述してはならない。未定義のキーワードを参照することはエラーとなる。
 
 ### 4.5 キーワードとテストケースIDの区別
 
 識別子の記法・採番・範囲参照の規則は[documentation-standards.md](.agents/rules/documentation-standards.md)に従う。
 
-- `&#123;Keyword&#125;` は意味的なトレーサビリティアンカーであり、連番だけの名前を付けない。
+- `{Keyword}` は意味的なトレーサビリティアンカーであり、連番だけの名前を付けない。
 - `TEST-<コンポーネント>-<テスト番号>`（例: `TEST-INT-01`、`TEST-MEM-14`、`TEST-JITR-26`）はテスト仕様書のテストケースIDであり、キーワードとは別欄で管理する。テスト仕様書では「テストケースID」と明記して区別する。
 - `GOTCHA-<COMPONENT>-<連番>` は、実装上の注意点・不変条件を表す説明付きの固有IDとしてのみ許可する。設計理由、注意点、不変条件、および `definition` 宣言は、責務を持つコンポーネント仕様書に置く。テスト仕様書は見出し直下の `traceability` コメントで定義元を参照し、対応する検証条件・期待結果・テストケースを記述する。
 - ベンチマークIDは `BENCHMARK-<コンポーネント>-<ID>` とし、テストケースIDとは区別する。
@@ -221,27 +221,17 @@ Fireball の Tier 構造では、上位 Tier が粗粒度の方針を示す。�
 
 | 検証タグ | 検証義務の分類 | 必要なエビデンス宣言 (`<!-- evidence: ... -->`) | 検証を実行・判定する Verifier |
 | :--- | :--- | :--- | :--- |
-| `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `experiments/lean4/**`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `experiments/model_checking/models/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする | **Evidence Gate** で宣言を検査。証明とモデル検査は `check-src.sh -g formal` |
+| `VERIFY_FORMAL` | 形式検証義務 | 構造・意味論・算術・メモリ安全性は `experiments/lean4/**`、並行・活性 4 領域（スケジューラ・IPC・割り込み境界・障害隔離）は `experiments/model_checking/models/*_model.py`（`BACKS` 宣言と `guards=False` 変異検査）を正本とする | **Evidence Gate** で宣言を検査。証明とモデル検査は [check-src.sh](tools/scripts/check-src.sh)（`-g formal`） |
 | `VERIFY_WIT` | インターフェース契約義務 | `wit: wit/*.wit`<br>（型安全・物理バイトオフセット・リカバリー戦略） | **WIT Gate** |
 | `VERIFY_BENCHMARK` | 定量性能・予算実測義務 | `benchmark` に Python または TS の計測入口を指定<br>（計算量 $O(1)/O(\log N)$、レイテンシ実測） | **Evidence Gate** |
 | `VERIFY_LLM` | 意味的整合性・ADR監査義務 | LLM as a Judge 判定ログ（`spec-integrator.yaml` で設定した `cloud_decision` / `cloud_chat` / `local` / `strata` 等。運用は [`README.md`](tools/README.md) 正本） | **Obligation Gate** |
 | *(原則・実装コンポーネント)* | 参照オラクル・実行テスト | `concept: concepts/*_concept.py` または本番テスト。責務上不要な例外と既存参照実装は下記の判定に従う | 対応する実行テスト |
 | *(暗黙・全件)* | テスト仕様（振る舞い網羅） | `docs/qa/tier*/` に所有Tier別で配置するテスト仕様書。WASM命令セットの横断仕様は `docs/qa/specs/` に置く | 各コンポーネント設計書の `<!-- evidence: ... -->` にリポジトリルート相対パスで宣言する。テストケースは設計正本から期待結果を導出する。参照シミュレータの実行QAは専用マトリクスで管理し、その合格を製品適合の証拠として扱わない。実装の現在値から期待結果を逆算しない。 |
 
-製品仕様と設計証拠の対応は、[`product_verification_matrix.md`](docs/qa/product_verification_matrix.md)を正本とする。参照実装は `experiments/tssim/`（TypeScript）に置き、参照実装の合格は製品適合を証明しない。
-Markdownのコンポーネント設計書は、目的、境界、ADR、制約根拠、検証すべき主張、および導出に必要な定理を自然言語で記述する。厳密な構文AST、小ステップ操作的意味論、導出公理的契約、詳細遷移系、形式定理文および証明はWITまたは形式仕様（Lean 4・対象領域のモデル検査）へ置き、Markdown側へ重複記載しない。
-evidenceの`implementation`は指定された実装ファイルの実在パスを示す。`benchmark`と`benchmark_record`は測定入口と結果記録を示し、製品APIや対象ハードウェアの資源適合は、それぞれの製品検証で確認する。
-通常の実装コンポーネントは、独立したコンセプトコードと実行テストを結び付ける。
-次の例外は、同マトリクスが責務と代替証拠を明記した対象に限る。
-
-- 契約だけの文書は、evidenceに`contract-only: true`を宣言する。製品契約のテスト仕様と、参照シミュレータの実行QAを別の証拠として扱う。
-- `system_config`は静的設定の正本であり、実行時アルゴリズムを持たない。設定の直接検査と抽象構成モデルを用いる。
-- `runtime_vsoc`、`jit_compiler`、`jit_runtime`は、参照実装の直接テストと形式モデルを用いる。独立コンセプト層を`N/A`とする理由を各仕様に記述する。
-- `runtime_observability`、`guest_profiler`、`libfireball`は、evidenceに指定した参照実装の検証範囲を限定する。参照実装の試験結果は、製品実装との一致や製品適合を主張しない。
-
-実装ファイルが存在するだけでは、コンセプト層の欠落を免除しない。
-マトリクスが未実装・未検証とする性質を、別層の成功から検証済みと推定しない。
-新しい例外には、責務上不要な理由と代替証拠の対応が必要である。
+製品仕様と設計証拠の対応、および `contract-only: true` やコンセプト層 `N/A` の例外一覧は、[`product_verification_matrix.md`](docs/qa/product_verification_matrix.md) を正本とする。参照実装は `experiments/tssim/`（TypeScript）に置き、参照実装の合格は製品適合を証明しない。
+Markdown のコンポーネント設計書は、目的、境界、ADR、制約根拠、検証すべき主張、および導出に必要な定理を自然言語で記述する。厳密な構文AST、小ステップ操作的意味論、導出公理的契約、詳細遷移系、形式定理文および証明はWITまたは形式仕様（Lean 4・対象領域のモデル検査）へ置き、Markdown側へ重複記載しない。
+evidence の `implementation` は指定された実装ファイルの実在パスを示す。`benchmark` と `benchmark_record` は測定入口と結果記録を示し、製品APIや対象ハードウェアの資源適合は、それぞれの製品検証で確認する。
+通常の実装コンポーネントは、独立したコンセプトコードと実行テストを結び付ける。実装ファイルが存在するだけでは、コンセプト層の欠落を免除しない。マトリクスが未実装・未検証とする性質を、別層の成功から検証済みと推定しない。新しい例外には、責務上不要な理由と代替証拠の対応が必要であり、同マトリクスへ登録する。
 
 ### 5.2 現行 `pyModelChecking` モデル（`experiments/model_checking/models/*_model.py`）の責任分担正本表
 

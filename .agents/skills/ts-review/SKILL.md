@@ -7,7 +7,7 @@ description: TypeScript 実装（experiments/tssim および tools/spec-integrat
 
 ## 目的
 
-`experiments/tssim`（本番 C23/C++23 実装前のアルゴリズム・データ構造・アーキテクチャ検証用参照実装）および `tools/spec-integrator`（文書品質ゲート CLI）が、要求仕様・コンポーネント設計書・形式契約（WIT / Lean 4 / 4 領域モデル検査）・[TypeScript コーディング標準](../../rules/coding-standards-ts.md)・[コード設計の原則](../../rules/code-design-principles.md)・[検証のアンチパターン](../../rules/verification-antipatterns.md) を満たしているかを監査する。評価条件と重大度は [ts review rubric](references/ts_review_rubric.md) を正本とする。
+`experiments/tssim`（本番 C23/C++23 実装前のアルゴリズム・データ構造・アーキテクチャ検証用参照実装）および `tools/spec-integrator`（文書品質ゲート CLI）が、要求仕様・コンポーネント設計書・形式契約（WIT / Lean 4 / 4 領域モデル検査）・[TypeScript コーディング標準](../../rules/coding-standards-ts.md)・[コード設計の原則](../../rules/code-design-principles.md)・[検証のアンチパターン](../../rules/verification-antipatterns.md) を満たしているかを監査する。評価条件と重大度は [ts review rubric](references/rubric.md) を正本とする。
 
 ## 対象
 
@@ -27,7 +27,7 @@ tssim の結論は参照実装の範囲に限定する。JavaScript の数値表
 2. **機械ゲートとテストを実行する**:
    - 変更範囲に応じて型検査・テスト・ベンチマーク・複雑度（`lizard`）を実行し、結果を実ファイルと照合する。
    ```bash
-   ./tools/lint.sh -g ts
+   ./tools/scripts/lint.sh -g ts
    npm --prefix experiments/tssim test
    npm --prefix experiments/tssim run bench
    .venv/bin/lizard -C 15 -L 100 -w experiments/tssim/src
@@ -35,10 +35,10 @@ tssim の結論は参照実装の範囲に限定する。JavaScript の数値表
    - `tools/spec-integrator` を変更した場合は `npm --prefix tools/spec-integrator test` と `.venv/bin/lizard -C 15 -L 100 -w tools/spec-integrator/src` も実行する。
 3. **契約・データ構造・ホットパスを監査する**:
    - `any`・無検査キャスト・暗黙フォールバック・テスト用バックドアがないか確認する。
-   - `experiments/tssim/src/` では、`Map` / `Set` 不使用（固定長配列・型付き配列）、`FB_CONF_*` 予算（非 JIT コア 21KB / 全体 32KB）遵守、Tier 1→2→3 依存方向、JIT ホットパス無分岐（構築時束縛）、`body_b` と `mod_b` / JS ハーネス費用の分離を確認する。
+   - `experiments/tssim/src/` では、`Map` / `Set` 不使用（固定長配列・型付き配列）、`FB_CONF_*` 予算（静的合計 21KB / 物理 RAM 全体 32KB）遵守、Tier 1→2→3 依存方向、JIT ホットパス無分岐（構築時束縛）、`body_b` と `mod_b` / JS ハーネス費用の分離を確認する。
    - `tools/spec-integrator/src/` では、外部入力（JSON / YAML / 環境変数 / HTTP 応答）が `unknown` 経由で検証され、LLM 呼び出しや外部依存を最小に保っているか確認する。
 4. **ルーブリックを適用する**:
-   - [ts review rubric](references/ts_review_rubric.md) の全評価軸（仕様整合、型安全性・境界検証、`tssim` 固有制約、複雑度・計算量、Tier 境界、デッドコード・テスト真実性）を確認する。
+   - [ts review rubric](references/rubric.md) の全評価軸（仕様整合、型安全性・境界検証、`tssim` 固有制約、複雑度・計算量、Tier 境界、デッドコード・テスト真実性）を確認する。
 5. **所見をまとめる**:
    - 重大度（CRITICAL / MAJOR / MINOR）を判定し、対象ファイル・行・関数と、根拠となる要求・仕様・規約条項を併記する。未実行のテスト・未確認仕様・既知ギャップを明記する。
 

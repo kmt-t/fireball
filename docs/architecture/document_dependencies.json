@@ -42,8 +42,15 @@
         "runtime_observability",
         "runtime_vsoc",
         "runtime_loader",
-        "runtime_vmmio"
+        "runtime_vmmio",
+        "interpreter_annotations",
+        "rpn_expression"
       ]
+    },
+    "interpreter_annotations": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/interpreter_annotations.md",
+      "dependsOn": []
     },
     "ipc_router": {
       "tier": "tier1_interface",
@@ -64,6 +71,8 @@
       "path": "docs/components/tier3_plugins/jit_compiler.md",
       "dependsOn": [
         "interpreter",
+        "interpreter_annotations",
+        "rpn_expression",
         "jit_abi",
         "runtime_memory"
       ]
@@ -115,12 +124,21 @@
       "path": "docs/components/tier1_core/printk.md",
       "dependsOn": []
     },
+    "rpn_expression": {
+      "tier": "tier2_runtime",
+      "path": "docs/components/tier2_runtime/rpn_expression.md",
+      "dependsOn": [
+        "interpreter_annotations"
+      ]
+    },
     "runtime_loader": {
       "tier": "tier2_runtime",
       "path": "docs/components/tier2_runtime/runtime_loader.md",
       "dependsOn": [
         "system_containers",
-        "runtime_memory"
+        "runtime_memory",
+        "interpreter_annotations",
+        "rpn_expression"
       ]
     },
     "runtime_logging": {
@@ -223,8 +241,11 @@
       "docs/components/tier2_runtime/runtime_observability.md",
       "docs/components/tier2_runtime/runtime_vsoc.md",
       "docs/components/tier2_runtime/runtime_loader.md",
-      "docs/components/tier2_runtime/runtime_vmmio.md"
+      "docs/components/tier2_runtime/runtime_vmmio.md",
+      "docs/components/tier2_runtime/interpreter_annotations.md",
+      "docs/components/tier2_runtime/rpn_expression.md"
     ],
+    "docs/components/tier2_runtime/interpreter_annotations.md": [],
     "docs/components/tier1_interface/ipc_router.md": [
       "docs/components/tier1_core/printk.md",
       "docs/components/tier1_core/os_coos.md",
@@ -233,6 +254,8 @@
     "docs/components/tier2_runtime/jit_abi.md": [],
     "docs/components/tier3_plugins/jit_compiler.md": [
       "docs/components/tier2_runtime/interpreter.md",
+      "docs/components/tier2_runtime/interpreter_annotations.md",
+      "docs/components/tier2_runtime/rpn_expression.md",
       "docs/components/tier2_runtime/jit_abi.md",
       "docs/components/tier2_runtime/runtime_memory.md"
     ],
@@ -259,9 +282,14 @@
       "docs/components/tier2_runtime/hal_dispatch.md"
     ],
     "docs/components/tier1_core/printk.md": [],
+    "docs/components/tier2_runtime/rpn_expression.md": [
+      "docs/components/tier2_runtime/interpreter_annotations.md"
+    ],
     "docs/components/tier2_runtime/runtime_loader.md": [
       "docs/components/tier1_core/system_containers.md",
-      "docs/components/tier2_runtime/runtime_memory.md"
+      "docs/components/tier2_runtime/runtime_memory.md",
+      "docs/components/tier2_runtime/interpreter_annotations.md",
+      "docs/components/tier2_runtime/rpn_expression.md"
     ],
     "docs/components/tier2_runtime/runtime_logging.md": [
       "docs/components/tier1_core/os_coos.md",

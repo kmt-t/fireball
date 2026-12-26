@@ -45,6 +45,9 @@ interface WastCommand {
 
 interface FileStats {
   compilations: number;
+  jitActions: number;
+  jitTraceHits: number;
+  actions: number;
   readonly file: string;
   wast2jsonError: string | null;
   pass: number;
@@ -277,7 +280,10 @@ function runSingleWast(
   configPath: string,
 ): FileStats {
   const file = path.basename(wastPath);
-  const stats: FileStats = { compilations: 0, file, wast2jsonError: null, pass: 0, fail: 0, skip: 0, failures: [], skipReasons: [] };
+  const stats: FileStats = {
+    compilations: 0, jitActions: 0, jitTraceHits: 0, actions: 0,
+    file, wast2jsonError: null, pass: 0, fail: 0, skip: 0, failures: [], skipReasons: [],
+  };
   const jsonPath = path.join(tmpDir, `${file.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
   try {
     execFileSync("wast2json", [wastPath, "-o", jsonPath], { stdio: "pipe" });
@@ -399,6 +405,7 @@ function runSingleWast(
       if (badArgType) continue;
 
       const before = target.jit?.stats.compilations ?? 0;
+      const beforeHits = target.jit?.stats.traceHits ?? 0;
       const prepErr = target.vsoc.prepareExport(action.field, decodedArgs, rawArgBits);
       let out: ExecOutcome;
       if (prepErr) {
@@ -412,6 +419,12 @@ function runSingleWast(
         }
       }
       stats.compilations += (target.jit?.stats.compilations ?? 0) - before;
+      const hitDelta = (target.jit?.stats.traceHits ?? 0) - beforeHits;
+      stats.actions += 1;
+      if (hitDelta > 0) {
+        stats.jitActions += 1;
+        stats.jitTraceHits += hitDelta;
+      }
       if (cmd.type === "action") {
         if (out.kind === "returned") stats.pass += 1;
         else recordFail(stats, `L${cmd.line} action ${action.field} -> ${out.kind}`, maxFailures);
@@ -523,6 +536,9 @@ function main(): void {
     let anyFail = false;
     for (const engine of opts.engines) {
       let compilations = 0;
+      let totalActions = 0;
+      let totalJitActions = 0;
+      let totalJitHits = 0;
       let totalPass = 0;
       let totalFail = 0;
       let totalSkip = 0;
@@ -546,6 +562,9 @@ function main(): void {
           continue;
         }
         compilations += st.compilations;
+        totalActions += st.actions;
+        totalJitActions += st.jitActions;
+        totalJitHits += st.jitTraceHits;
         totalPass += st.pass;
         totalFail += st.fail;
         totalSkip += st.skip;
@@ -562,9 +581,12 @@ function main(): void {
         }
       }
       if (engine === "jit") {
-        console.log(`JIT compilations: ${compilations}`);
-        if (compilations === 0) {
-          console.error("No JIT compilation observed during guest actions");
+        const pct = totalActions > 0 ? ((totalJitActions / totalActions) * 100).toFixed(1) : "0.0";
+        console.log(
+          `JIT compilations: ${compilations}, actions: ${totalJitActions}/${totalActions} (${pct}%), traceHits: ${totalJitHits}`,
+        );
+        if (compilations === 0 || totalJitActions === 0) {
+          console.error("No JIT trace execution observed during guest actions");
           anyFail = true;
         }
       }

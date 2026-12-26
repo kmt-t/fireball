@@ -217,27 +217,21 @@ test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match r
 
   // 0 mul(L,L)->T, 17 add(T,L)->L
   record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_MUL).localGet(2).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [3, 4, 5]);
-  // 4 add(L,L)->T, 5 sub(T,L)->L
-  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).localGet(2).op(OP.I32_SUB).localSet(3).localGet(3).bytes), [10, 4, 3]);
-  // 1 shr_s(T,I)->T (inside add chain)
-  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(2).op(OP.I32_SHR_S).localGet(2).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [16, 8, 1]);
-  // 2 shr_u(L,I)->L, 3 sub(L,L)->L, 16 add(L,I)->L
-  record(fn3(new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_SHR_U).localSet(3).localGet(3).bytes), [9, 0, 0]);
-  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_SUB).localSet(3).localGet(3).bytes), [9, 4, 0]);
+  // 4 add(L,L)->T, 5 add(T,I)->T, 1 shr_s(T,I)->T, 8 shr_u(T,I)->T, 11 ne(T,I)->T
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(2).op(OP.I32_ADD).i32Const(1).op(OP.I32_SHR_S).i32Const(1).op(OP.I32_SHR_U).i32Const(0).op(OP.I32_NE).localGet(2).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [16, 8, 1]);
+  // 2 add(L,I)->T, 7 mul(L,I)->T, 12 lt_s(L,L)->T, 13 shr_u(L,I)->T, 14 shl(L,I)->T, 16 add(L,I)->L
   record(fn3(new CodeBuilder().localGet(0).i32Const(7).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [5, 0, 0]);
-  // 6 gt_s(L,I)->T, 7 lt_s(L,I)->T, 8 gt_u(L,L)->T, 12 lt_s(L,L)->T
-  record(fn3(new CodeBuilder().localGet(0).i32Const(3).op(OP.I32_GT_S).localSet(3).localGet(3).bytes), [5, 0, 0]);
-  record(fn3(new CodeBuilder().localGet(0).i32Const(3).op(OP.I32_LT_S).localSet(3).localGet(3).bytes), [1, 0, 0]);
-  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_GT_U).localSet(3).localGet(3).bytes), [-1, 5, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).i32Const(3).op(OP.I32_ADD).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [5, 2, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).i32Const(3).op(OP.I32_MUL).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [5, 2, 0]);
   record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_LT_S).localSet(3).localGet(3).bytes), [-1, 5, 0]);
-  // 13 shr_u(L,I)->T, 14 shl(L,I)->T, 15 shr_s(L,I)->T (non-head local so 0x30 beats head-pushed 0x22)
   record(fn3(new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_SHR_U).localGet(1).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [8, 2, 0]);
   record(fn3(new CodeBuilder().localGet(0).i32Const(2).op(OP.I32_SHL).localGet(1).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [3, 2, 0]);
-  record(fn3(new CodeBuilder().localGet(2).localGet(0).i32Const(1).op(OP.I32_SHR_S).op(OP.I32_ADD).localSet(3).localGet(3).bytes), [-8, 0, 2]);
-  // 9 shr_s(T,I)->VM, 10 lt_s(L,I)->VM, 11 gt_s(L,I)->VM
+  // 3 add(L,I)->VM, 6 add(T,I)->VM, 9 shr_s(T,I)->VM, 10 shr_u(T,I)->VM, 15 ne(T,I)->VM
+  record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_ADD).bytes), [2, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(5).op(OP.I32_ADD).bytes), [2, 3, 0]);
   record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(1).op(OP.I32_SHR_S).bytes), [10, 6, 0]);
-  record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_LT_S).bytes), [2, 0, 0]);
-  record(fn3(new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_GT_S).bytes), [9, 0, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(1).op(OP.I32_SHR_U).bytes), [10, 6, 0]);
+  record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(0).op(OP.I32_NE).bytes), [10, 6, 0]);
 
   // Under Plan B (headerless inline RPN), all 18 specialized forms (0x21..0x32) are emitted directly.
   for (let i = 0; i < RPN_SPEC_FORMS.length; i += 1) {
@@ -263,8 +257,8 @@ test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and 
       {
         typeIndex: 0,
         locals: [],
-        exportName: "lt_disp",
-        body: new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_LT_S).bytes,
+        exportName: "add_disp",
+        body: new CodeBuilder().localGet(0).i32Const(5).op(OP.I32_ADD).bytes,
       },
       {
         typeIndex: 0,
@@ -302,7 +296,7 @@ test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and 
   });
   const eq = runPair(wasm, "xor_and_lt", [7, 3]);
   assert.equal(eq.mod.functions[0]!.rpnStats.exprCount, 1);
-  const lt = runPair(wasm, "lt_disp", [3, 0]);
+  const lt = runPair(wasm, "add_disp", [3, 0]);
   assert.equal(lt.mod.functions[1]!.rpnStats.stackTailCount, 1);
   const copy = runPair(wasm, "pure_copy", [9, 0]);
   assert.equal(copy.mod.functions[2]!.rpnStats.exprCount, 0);
@@ -411,4 +405,66 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
       assert.deepEqual(output.values, [arg]);
     }
   }
+});
+
+test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed prior local, and JIT parity", () => {
+  const chained = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    functions: [
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32, VALTYPE_I32],
+        exportName: "chain_loop",
+        body: new CodeBuilder()
+          .loop()
+          .localGet(0).i32Const(3).op(OP.I32_ADD).localSet(2)
+          .localGet(2).i32Const(2).op(OP.I32_MUL).localSet(3)
+          .localGet(3).localGet(1).op(OP.I32_ADD).localSet(1)
+          .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
+          .brIf(0)
+          .end()
+          .localGet(1)
+          .bytes,
+      },
+      {
+        typeIndex: 0,
+        locals: [VALTYPE_I32],
+        exportName: "chain_trap",
+        body: new CodeBuilder()
+          .localGet(0).i32Const(5).op(OP.I32_ADD).localSet(2)
+          .localGet(2).localGet(1).op(OP.I32_DIV_S).localSet(2)
+          .localGet(2)
+          .bytes,
+      },
+    ],
+  });
+  const plain = createSystem({ mode: "interpreter", enableRpn: false });
+  const rpn = createSystem({ mode: "interpreter", enableRpn: true });
+  const jit = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 1 } });
+  assert.ok(plain.vsoc.load(chained).ok && rpn.vsoc.load(chained).ok && jit.vsoc.load(chained).ok);
+  const pool = rpn.vsoc.currentExecContext!.mod.functions[0]!.annotationPool;
+  assert.ok(pool.some((b) => (b & 0x40) !== 0), "expected RPN_CONT_FLAG (0x40) in chained loop annotation pool");
+
+  const pLoop = plain.vsoc.callExport("chain_loop", [5, 0]);
+  const rLoop = rpn.vsoc.callExport("chain_loop", [5, 0]);
+  const jLoop = jit.vsoc.callExport("chain_loop", [5, 0]);
+  assert.deepEqual(rLoop, pLoop);
+  assert.deepEqual(jLoop, pLoop);
+  assert.ok(jit.jit!.stats.traceHits > 0);
+
+  const pTrap = plain.vsoc.callExport("chain_trap", [10, 0]);
+  const rTrap = rpn.vsoc.callExport("chain_trap", [10, 0]);
+  assert.equal(pTrap.kind, "trap");
+  assert.equal(rTrap.kind, "trap");
+  if (pTrap.kind === "trap" && rTrap.kind === "trap") {
+    assert.equal(rTrap.pc, pTrap.pc);
+    assert.equal(rTrap.trapCode, pTrap.trapCode);
+  }
+  // First chained expression's local.set(2) must remain committed (10 + 5 = 15)
+  assert.equal(rpn.vsoc.currentExecContext!.readLocalValue(2), 15);
+  plain.destroy();
+  rpn.destroy();
+  jit.destroy();
 });

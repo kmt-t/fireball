@@ -43,6 +43,7 @@ export const RPN_END_W2_L16 = 0x3c; // u16 dstWord, u8 code_bytes
 export const RPN_PUSH_W2_L8 = 0x3d; // u8 wordOff (0..255)
 export const RPN_END_W2_L8 = 0x3e; // u8 dstWord, u8 code_bytes
 export const RPN_END_TEE = 0x3f; // u8 flags (bit0=isW2), u16 dstWord, u8 code_bytes
+export const RPN_CONT_FLAG = 0x40; // bit 6 on terminal elements: continue directly into next inline RPN in same block
 
 export const RPN_MAX_ELEMENTS = 64;
 const RPN_MAX_COVERED = 254;
@@ -144,20 +145,20 @@ function isI32ResultOp(opcode: number): boolean {
 const SPEC_DEFS: readonly (readonly [number, RpnOperandKind, RpnOperandKind, RpnDestKind])[] = [
   [2, "L", "L", "T"],   // 0: 0x21 mul(L, L) -> T
   [11, "T", "I", "T"],  // 1: 0x22 shr_s(T, I) -> T
-  [12, "L", "I", "L"],  // 2: 0x23 shr_u(L, I) -> L
-  [1, "L", "L", "L"],   // 3: 0x24 sub(L, L) -> L
+  [0, "L", "I", "T"],   // 2: 0x23 add(L, I) -> T
+  [0, "L", "I", "VM"],  // 3: 0x24 add(L, I) -> VM
   [0, "L", "L", "T"],   // 4: 0x25 add(L, L) -> T
-  [1, "T", "L", "L"],   // 5: 0x26 sub(T, L) -> L
-  [19, "L", "I", "T"],  // 6: 0x27 gt_s(L, I) -> T
-  [17, "L", "I", "T"],  // 7: 0x28 lt_s(L, I) -> T
-  [20, "L", "L", "T"],  // 8: 0x29 gt_u(L, L) -> T
+  [0, "T", "I", "T"],   // 5: 0x26 add(T, I) -> T
+  [0, "T", "I", "VM"],  // 6: 0x27 add(T, I) -> VM
+  [2, "L", "I", "T"],   // 7: 0x28 mul(L, I) -> T
+  [12, "T", "I", "T"],  // 8: 0x29 shr_u(T, I) -> T
   [11, "T", "I", "VM"], // 9: 0x2A shr_s(T, I) -> VM
-  [17, "L", "I", "VM"], // 10: 0x2B lt_s(L, I) -> VM
-  [19, "L", "I", "VM"], // 11: 0x2C gt_s(L, I) -> VM
+  [12, "T", "I", "VM"], // 10: 0x2B shr_u(T, I) -> VM
+  [16, "T", "I", "T"],  // 11: 0x2C ne(T, I) -> T
   [17, "L", "L", "T"],  // 12: 0x2D lt_s(L, L) -> T
   [12, "L", "I", "T"],  // 13: 0x2E shr_u(L, I) -> T
   [10, "L", "I", "T"],  // 14: 0x2F shl(L, I) -> T
-  [11, "L", "I", "T"],  // 15: 0x30 shr_s(L, I) -> T
+  [16, "T", "I", "VM"], // 15: 0x30 ne(T, I) -> VM
   [0, "L", "I", "L"],   // 16: 0x31 add(L, I) -> L
   [0, "T", "L", "L"],   // 17: 0x32 add(T, L) -> L
 ];
@@ -172,9 +173,11 @@ export const RPN_SPEC_FORMS: readonly RpnSpecForm[] = SPEC_DEFS.map(([binopK, lh
 }));
 
 const SPEC_VM_TWIN: Readonly<Record<number, number>> = {
-  [RPN_SPEC_BASE + 1]: RPN_SPEC_BASE + 9,
-  [RPN_SPEC_BASE + 7]: RPN_SPEC_BASE + 10,
-  [RPN_SPEC_BASE + 6]: RPN_SPEC_BASE + 11,
+  [RPN_SPEC_BASE + 1]: RPN_SPEC_BASE + 9,   // shr_s(T, I) -> VM
+  [RPN_SPEC_BASE + 2]: RPN_SPEC_BASE + 3,   // add(L, I) -> VM
+  [RPN_SPEC_BASE + 5]: RPN_SPEC_BASE + 6,   // add(T, I) -> VM
+  [RPN_SPEC_BASE + 8]: RPN_SPEC_BASE + 10,  // shr_u(T, I) -> VM
+  [RPN_SPEC_BASE + 11]: RPN_SPEC_BASE + 15, // ne(T, I) -> VM
 };
 
 function findSpecForm(binopK: number, lhs: RpnOperandKind, rhs: RpnOperandKind, dst: RpnDestKind): RpnSpecForm | null {
@@ -803,19 +806,55 @@ function advancePeekNonEnd(pool: Uint8Array, code: number, cur: number): { reado
 }
 
 /**
+ * Return byte offset of the terminal element inside an encoded inline RPN byte sequence, or -1.
+ */
+export function findLastRpnTermPos(bytes: readonly number[]): number {
+  let cur = 0;
+  let termPos = -1;
+  while (cur < bytes.length) {
+    termPos = cur;
+    const code = bytes[cur++]! & 0x3f;
+    const fixed = FIXED_ELEM_SKIP[code];
+    if (fixed !== undefined) { cur += fixed; continue; }
+    if (code === RPN_NUMERIC_OP) {
+      cur += isTrappingNumericOp(bytes[cur]!) ? 2 : 1;
+    } else if (code >= RPN_BINOP_BASE && code < RPN_UNOP_BASE) {
+      const k = code - RPN_BINOP_BASE;
+      if (k >= 3 && k <= 6) cur += 1;
+    } else if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
+      cur += specElemExtraBytes(RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!);
+    }
+  }
+  return termPos;
+}
+
+/**
  * Return `code_bytes` (`u8`) and byte cursor right after the inline RPN expression starting at `startRel`.
  */
 export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly codeBytes: number; readonly nextRel: number } {
   let cur = startRel;
+  let totalCodeBytes = 0;
   while (cur < pool.byteLength) {
-    const code = pool[cur++]!;
+    const rawCode = pool[cur++]!;
+    const cont = (rawCode & RPN_CONT_FLAG) !== 0;
+    const code = rawCode & 0x3f;
     const endInfo = peekEndCodeBytes(pool, code, cur);
-    if (endInfo !== null) return { codeBytes: endInfo.codeBytes, nextRel: endInfo.nextCur };
+    if (endInfo !== null) {
+      totalCodeBytes += endInfo.codeBytes;
+      cur = endInfo.nextCur;
+      if (!cont) return { codeBytes: totalCodeBytes, nextRel: cur };
+      continue;
+    }
     const step = advancePeekNonEnd(pool, code, cur);
-    if (step.codeBytes !== null) return { codeBytes: step.codeBytes, nextRel: step.nextCur };
+    if (step.codeBytes !== null) {
+      totalCodeBytes += step.codeBytes;
+      cur = step.nextCur;
+      if (!cont) return { codeBytes: totalCodeBytes, nextRel: cur };
+      continue;
+    }
     cur = step.nextCur;
   }
-  return { codeBytes: 0, nextRel: cur };
+  return { codeBytes: totalCodeBytes, nextRel: cur };
 }
 
 interface RpnRunState {
@@ -829,6 +868,7 @@ interface RpnRunState {
   hooks: RpnEvalHooks | undefined;
   trap: number;
   codeBytes: number;
+  totalCodeBytes: number;
   ipDelta: number;
   done: boolean;
 }
@@ -840,7 +880,7 @@ const EMPTY_U32 = new Uint32Array(0);
 const RPN_RUN_STATE: RpnRunState = {
   pool: EMPTY_U8, cur: 0, locals: EMPTY_U32, localBase: 0,
   stack: EMPTY_U32, sp: 0, rollbackSp: 0, hooks: undefined,
-  trap: 0, codeBytes: 0, ipDelta: 0, done: false,
+  trap: 0, codeBytes: 0, totalCodeBytes: 0, ipDelta: 0, done: false,
 };
 
 function makeSpecHandler(spec: RpnSpecForm): RpnElementHandler {
@@ -903,7 +943,7 @@ function makeBinopHandler(k: number): RpnElementHandler {
 }
 
 const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
-  const t = new Array<RpnElementHandler>(64).fill((rt) => {
+  const t = new Array<RpnElementHandler>(128).fill((rt) => {
     throw new Error(`Invalid RPN element code at offset ${rt.cur - 1}`);
   });
   t[RPN_PUSH_L16] = (rt) => { rt.stack[rt.sp++] = rt.locals[rt.localBase + readRpnU16(rt.pool, rt.cur)]! >>> 0; rt.cur += 2; rt.hooks?.onStackPush?.(); };
@@ -951,6 +991,24 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   t[RPN_FC_SAT_OP] = (rt) => {
     execFcTruncSatOnWordStack(rt.pool[rt.cur++]!, rt.stack, rt);
   };
+  const bindCont = (code: number): void => {
+    const base = t[code]!;
+    t[code | RPN_CONT_FLAG] = (rt) => {
+      base(rt);
+      if (rt.trap === 0) {
+        rt.totalCodeBytes += rt.codeBytes;
+        rt.rollbackSp = rt.sp;
+        rt.codeBytes = 0;
+        rt.done = false;
+      }
+    };
+  };
+  for (const term of [RPN_END_L8, RPN_END_L16, RPN_END_W2_L8, RPN_END_W2_L16, RPN_END_TEE, RPN_END_STACK]) {
+    bindCont(term);
+  }
+  for (const spec of RPN_SPEC_FORMS) {
+    if (spec.dst === "L" || spec.dst === "VM") bindCont(spec.code);
+  }
   return t;
 })();
 
@@ -981,6 +1039,7 @@ export function evalRpnExpression(
   rt.hooks = hooks;
   rt.trap = 0;
   rt.codeBytes = 0;
+  rt.totalCodeBytes = 0;
   rt.ipDelta = 0;
   rt.done = false;
   while (!rt.done) {
@@ -989,8 +1048,8 @@ export function evalRpnExpression(
   }
   EVAL_RESULT.trap = rt.trap;
   EVAL_RESULT.nextRel = rt.cur;
-  EVAL_RESULT.codeBytes = rt.codeBytes;
-  EVAL_RESULT.ipDelta = rt.ipDelta;
+  EVAL_RESULT.codeBytes = rt.trap === 0 ? rt.totalCodeBytes + rt.codeBytes : rt.totalCodeBytes;
+  EVAL_RESULT.ipDelta = rt.trap === 0 ? 0 : rt.totalCodeBytes + rt.ipDelta;
   EVAL_RESULT.sp = rt.sp;
   return EVAL_RESULT;
 }

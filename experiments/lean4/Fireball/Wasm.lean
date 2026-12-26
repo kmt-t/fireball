@@ -238,20 +238,20 @@ deriving DecidableEq, Repr
 def specDesc : SpecFormId → SpecDesc
   | .s0  => ⟨0x21, .mul,  .L, .L, .T⟩
   | .s1  => ⟨0x22, .shrS, .T, .I, .T⟩
-  | .s2  => ⟨0x23, .shrU, .L, .I, .L⟩
-  | .s3  => ⟨0x24, .sub,  .L, .L, .L⟩
+  | .s2  => ⟨0x23, .add,  .L, .I, .T⟩
+  | .s3  => ⟨0x24, .add,  .L, .I, .VM⟩
   | .s4  => ⟨0x25, .add,  .L, .L, .T⟩
-  | .s5  => ⟨0x26, .sub,  .T, .L, .L⟩
-  | .s6  => ⟨0x27, .gtS,  .L, .I, .T⟩
-  | .s7  => ⟨0x28, .ltS,  .L, .I, .T⟩
-  | .s8  => ⟨0x29, .gtU,  .L, .L, .T⟩
+  | .s5  => ⟨0x26, .add,  .T, .I, .T⟩
+  | .s6  => ⟨0x27, .add,  .T, .I, .VM⟩
+  | .s7  => ⟨0x28, .mul,  .L, .I, .T⟩
+  | .s8  => ⟨0x29, .shrU, .T, .I, .T⟩
   | .s9  => ⟨0x2A, .shrS, .T, .I, .VM⟩
-  | .s10 => ⟨0x2B, .ltS,  .L, .I, .VM⟩
-  | .s11 => ⟨0x2C, .gtS,  .L, .I, .VM⟩
+  | .s10 => ⟨0x2B, .shrU, .T, .I, .VM⟩
+  | .s11 => ⟨0x2C, .ne,   .T, .I, .T⟩
   | .s12 => ⟨0x2D, .ltS,  .L, .L, .T⟩
   | .s13 => ⟨0x2E, .shrU, .L, .I, .T⟩
   | .s14 => ⟨0x2F, .shl,  .L, .I, .T⟩
-  | .s15 => ⟨0x30, .shrS, .L, .I, .T⟩
+  | .s15 => ⟨0x30, .ne,   .T, .I, .VM⟩
   | .s16 => ⟨0x31, .add,  .L, .I, .L⟩
   | .s17 => ⟨0x32, .add,  .T, .L, .L⟩
 

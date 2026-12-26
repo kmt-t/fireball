@@ -3,9 +3,11 @@ import { ByteCursor, WasmDecodeError } from "./leb128.ts";
 import { NUMERIC_STACK_EFFECT, OP, VALTYPE_F64, VALTYPE_I64, type ValType } from "./opcodes.ts";
 import {
   encodeStandaloneRpnOp,
+  findLastRpnTermPos,
   isNumericOrSatOp,
   matchBestRpnExpr,
   peekRpnExprInfo,
+  RPN_CONT_FLAG,
   RPN_SPEC_FORMS,
   type RpnBuildStats,
   type RpnExprMatch,
@@ -96,6 +98,9 @@ class FlatWriter {
   }
   bytes(arr: readonly number[]): void {
     for (let i = 0; i < arr.length; i += 1) this.buf.push(arr[i]! & 0xff);
+  }
+  orByteAt(pos: number, mask: number): void {
+    this.buf[pos] = (this.buf[pos]! | mask) & 0xff;
   }
   finish(): Uint8Array { return new Uint8Array(this.buf); }
 }
@@ -188,29 +193,57 @@ function emitOneAnnotation(
   maxValueStack: number,
   enableRpn: boolean,
   stats: RpnBuildStats,
-): number {
+): { readonly consumed: number; readonly termPos: number; readonly isHeaderlessRpn: boolean } {
   const op = rawOps[oi]!;
   if (op.width > 255) throw new WasmDecodeError(`Instruction width ${op.width} exceeds u8 limit`);
   if (!enableRpn) {
     writePlainOp(w, op, localTypes, localOffsets);
-    return 1;
+    return { consumed: 1, termPos: -1, isHeaderlessRpn: false };
   }
   const isFcSat = op.opcode === OP.PREFIX_FC && op.imm0 >= 0 && op.imm0 <= 7;
   const match = matchBestRpnExpr(rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack);
   if (isFcSat) {
     w.u8(op.width);
     w.u8(op.imm0);
-    if (match) { w.bytes(match.bytes); recordRpnStats(stats, match); return match.covered; }
-    w.bytes(encodeStandaloneRpnOp(op, localTypes, localOffsets));
-    return 1;
+    const bytes = match ? match.bytes : encodeStandaloneRpnOp(op, localTypes, localOffsets);
+    w.bytes(bytes);
+    if (match) recordRpnStats(stats, match);
+    return { consumed: match ? match.covered : 1, termPos: -1, isHeaderlessRpn: false };
   }
-  if (match) { w.bytes(match.bytes); recordRpnStats(stats, match); return match.covered; }
+  if (match) {
+    const startPos = w.length;
+    w.bytes(match.bytes);
+    recordRpnStats(stats, match);
+    return { consumed: match.covered, termPos: startPos + findLastRpnTermPos(match.bytes), isHeaderlessRpn: true };
+  }
   if (HEADERLESS_RPN_MASK[op.opcode] === 1) {
-    w.bytes(encodeStandaloneRpnOp(op, localTypes, localOffsets));
-    return 1;
+    const startPos = w.length;
+    const bytes = encodeStandaloneRpnOp(op, localTypes, localOffsets);
+    w.bytes(bytes);
+    return { consumed: 1, termPos: startPos + findLastRpnTermPos(bytes), isHeaderlessRpn: true };
   }
   writePlainOp(w, op, localTypes, localOffsets);
-  return 1;
+  return { consumed: 1, termPos: -1, isHeaderlessRpn: false };
+}
+
+function buildChainBarrierFlags(
+  rawOps: readonly RawBuildOp[],
+  blockHeads: readonly number[],
+  blocks: readonly EncodedBlockRef[],
+  funcBlockStart: number,
+): Uint8Array {
+  const barriers = new Uint8Array(rawOps.length + 1);
+  let hi = 0;
+  for (let oi = 0; oi < rawOps.length; oi += 1) {
+    const pc = rawOps[oi]!.pc;
+    while (hi < blockHeads.length && blockHeads[hi]! < pc) hi += 1;
+    if (hi < blockHeads.length && blockHeads[hi] === pc) barriers[oi] = 1;
+  }
+  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
+    const blk = blocks[bi]!;
+    if (blk.loopEndPc > 0 || blk.loopExitRel > 0) barriers[blk.loopExitRel] = 1;
+  }
+  return barriers;
 }
 
 /**
@@ -237,11 +270,17 @@ export function encodeFunctionAnnotations(
     specCounts: new Uint32Array(RPN_SPEC_FORMS.length),
   };
 
+  const barriers = buildChainBarrierFlags(rawOps, blockHeads, blocks, funcBlockStart);
+  let prevTermPos = -1;
   for (let oi = 0; oi < rawOps.length; ) {
     const bytePos = w.length;
-    const consumed = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats);
-    for (let k = 0; k < consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;
-    oi += consumed;
+    const emitted = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats);
+    if (emitted.isHeaderlessRpn && prevTermPos >= 0 && barriers[oi] === 0) {
+      w.orByteAt(prevTermPos, RPN_CONT_FLAG);
+    }
+    prevTermPos = emitted.termPos;
+    for (let k = 0; k < emitted.consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;
+    oi += emitted.consumed;
   }
   remap[rawOps.length] = w.length;
 

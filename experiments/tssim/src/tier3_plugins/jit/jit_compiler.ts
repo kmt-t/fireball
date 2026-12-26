@@ -22,6 +22,7 @@ import {
   readRpnU64,
   RPN_BINOP_BASE,
   RPN_BINOP_OPCODES,
+  RPN_CONT_FLAG,
   RPN_END_L16,
   RPN_END_L8,
   RPN_END_STACK,
@@ -545,23 +546,24 @@ function emitRpnPushOrEnd(
   code: number,
   wordToLocal: Int16Array,
   countInsn: () => void,
-): { readonly nextCur: number; readonly done: boolean } {
+): { readonly nextCur: number; readonly termBytes: number; readonly done: boolean } {
   const pushed = emitRpnLocalOrConst(builder, pool, cur, code, wordToLocal, countInsn);
-  if (pushed !== null) return { nextCur: pushed, done: false };
+  if (pushed !== null) return { nextCur: pushed, termBytes: 0, done: false };
   if (code === RPN_END_TEE) {
     const dstWord = readRpnU16(pool, cur + 1);
     builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_TEE]!, wordToLocal[dstWord]!);
     countInsn();
-    return { nextCur: cur + 4, done: true };
+    return { nextCur: cur + 4, termBytes: pool[cur + 3]!, done: true };
   }
   if (code === RPN_END_L8 || code === RPN_END_L16 || code === RPN_END_W2_L8 || code === RPN_END_W2_L16) {
     const isByte = code === RPN_END_L8 || code === RPN_END_W2_L8;
     const dstWord = isByte ? pool[cur]! : readRpnU16(pool, cur);
     builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, wordToLocal[dstWord]!);
     countInsn();
-    return { nextCur: cur + (isByte ? 2 : 3), done: true };
+    const step = isByte ? 2 : 3;
+    return { nextCur: cur + step, termBytes: pool[cur + step - 1]!, done: true };
   }
-  return { nextCur: cur + 1, done: true }; // RPN_END_STACK
+  return { nextCur: cur + 1, termBytes: pool[cur]!, done: true }; // RPN_END_STACK
 }
 
 function emitNumericTrapApiCall(
@@ -670,13 +672,25 @@ function emitRpnExprFromPool(
   flush: () => void,
   countInsn: () => void,
   rpnStats: RpnEmitCounters,
-  codeBytes: number,
 ): number {
   let cur = startOffset;
+  let curHeadPc = headPc;
   let elems = 0;
   let hasArith = false;
+  const finishSeg = (termBytes: number): void => {
+    if (hasArith) {
+      rpnStats.exprs += 1;
+      rpnStats.elems += elems;
+      rpnStats.skippedBytes += termBytes;
+    }
+    elems = 0;
+    hasArith = false;
+    curHeadPc += termBytes;
+  };
   while (cur < pool.byteLength) {
-    const code = pool[cur++]!;
+    const rawCode = pool[cur++]!;
+    const cont = (rawCode & RPN_CONT_FLAG) !== 0;
+    const code = rawCode & 0x3f;
     elems += 1;
     if ((code >= RPN_BINOP_BASE && code < RPN_PUSH_L8) || code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
       hasArith = true;
@@ -690,25 +704,29 @@ function emitRpnExprFromPool(
       if (spec.dst === "L") {
         builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, wordToLocal[readRpnU16(pool, cur)]!);
         countInsn();
+        const termBytes = pool[cur + 2]!;
         cur += 3;
-        break;
+        finishSeg(termBytes);
+        if (!cont) break;
+      } else if (spec.dst === "VM") {
+        const termBytes = pool[cur]!;
+        cur += 1;
+        finishSeg(termBytes);
+        if (!cont) break;
       }
-      if (spec.dst === "VM") { cur += 1; break; }
     } else if (code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
-      cur = emitRpnGenericOrFc(builder, pool, cur, code, headPc, layout, flush, countInsn);
+      cur = emitRpnGenericOrFc(builder, pool, cur, code, curHeadPc, layout, flush, countInsn);
     } else if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) {
-      cur = emitRpnArithElem(builder, pool, cur, code, headPc, layout, flush, countInsn);
+      cur = emitRpnArithElem(builder, pool, cur, code, curHeadPc, layout, flush, countInsn);
     } else {
       const step = emitRpnPushOrEnd(builder, pool, cur, code, wordToLocal, countInsn);
       cur = step.nextCur;
-      if (step.done) break;
+      if (step.done) {
+        finishSeg(step.termBytes);
+        if (!cont) break;
+      }
     }
     if (builder.overflowed) return -1;
-  }
-  if (hasArith) {
-    rpnStats.exprs += 1;
-    rpnStats.elems += elems;
-    rpnStats.skippedBytes += codeBytes;
   }
   return builder.overflowed ? -1 : cur;
 }
@@ -790,7 +808,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   if (rpnStart >= 0) {
     const info = peekRpnExprInfo(sc.pool, rpnStart);
     if (info.codeBytes < 1 || ip + info.codeBytes - 1 > sc.endPc) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
-    const nextRel = emitRpnExprFromPool(sc.builder, sc.pool, rpnStart, ip, sc.wordToLocal, sc.layout, sc.flush, sc.countInsn, sc.rpnStats, info.codeBytes);
+    const nextRel = emitRpnExprFromPool(sc.builder, sc.pool, rpnStart, ip, sc.wordToLocal, sc.layout, sc.flush, sc.countInsn, sc.rpnStats);
     return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
   }
   const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn);
@@ -1638,9 +1656,10 @@ function applyRpnNonPushType(pool: Uint8Array, cur: number, code: number, typeSt
     const nextCur = applyRpnNumericType(pool, cur, code, typeStack);
     return nextCur === null ? null : { nextCur, done: false };
   }
-  if (code === RPN_END_TEE) return typeStack.length >= 1 ? { nextCur: cur, done: true } : null;
-  if (code === RPN_END_STACK) return { nextCur: cur, done: true };
-  return typeStack.pop() !== undefined ? { nextCur: cur, done: true } : null;
+  if (code === RPN_END_TEE) return typeStack.length >= 1 ? { nextCur: cur + 4, done: true } : null;
+  if (code === RPN_END_STACK) return { nextCur: cur + 1, done: true };
+  const isByte = code === RPN_END_L8 || code === RPN_END_W2_L8;
+  return typeStack.pop() !== undefined ? { nextCur: cur + (isByte ? 2 : 3), done: true } : null;
 }
 
 function applyRpnPoolToTypeStack(
@@ -1652,12 +1671,14 @@ function applyRpnPoolToTypeStack(
 ): boolean {
   let cur = startOffset;
   while (cur < pool.byteLength) {
-    const code = pool[cur++]!;
+    const rawCode = pool[cur++]!;
+    const cont = (rawCode & RPN_CONT_FLAG) !== 0;
+    const code = rawCode & 0x3f;
     const pushed = applyRpnPushType(pool, cur, code, wordToLocal, localTypes, typeStack);
     if (pushed !== null) { cur = pushed; continue; }
     const step = applyRpnNonPushType(pool, cur, code, typeStack);
     if (!step) return false;
-    if (step.done) return true;
+    if (step.done && !cont) return true;
     cur = step.nextCur;
   }
   return false;

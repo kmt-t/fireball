@@ -130,6 +130,7 @@ export interface WasmModuleView {
   readonly functions: readonly FunctionBody[];
   readonly blocks: readonly BasicBlock[];
   readonly tableSize: number;
+  readonly tableMax: number | null;
   readonly hasMemory: boolean;
   readonly memoryLimits: MemoryLimits | null;
   readonly globals: readonly GlobalDef[];
@@ -829,6 +830,7 @@ export interface ImmutableGlobalImport {
 export interface LoaderLimits {
   readonly importedGlobals?: readonly ImmutableGlobalImport[];
   readonly resolveMemory?: (module: string, name: string, limits: MemoryLimits) => number | null;
+  readonly resolveTable?: (module: string, name: string, limits: MemoryLimits) => number | null;
   readonly maxFunctions?: number;
   readonly maxTypes?: number;
   readonly maxImports?: number;
@@ -900,6 +902,7 @@ export function loadWasmModule(
     const entities = new Array<DecodedEntity>(entityCap);
     let entitiesLen = 0;
     let tableSize = 0;
+    let tableMax: number | null = null;
     let hasMemory = false;
     let memoryLimits: MemoryLimits | null = null;
     let importedMemoryBytes: number | undefined;
@@ -964,7 +967,21 @@ export function loadWasmModule(
               importedFuncCount += 1;
             } else if (kind === 1) {
               sec.readU8();
-              tableSize = readLimits(sec).initialPages;
+              const tblLimits = readLimits(sec);
+              tableSize = tblLimits.initialPages;
+              tableMax = tblLimits.maxPages;
+              if (limits?.resolveTable) {
+                const resolvedSize = limits.resolveTable(
+                  UTF8_VALIDATOR.decode(bytes.subarray(modSpan.offset, modSpan.offset + modSpan.length)),
+                  UTF8_VALIDATOR.decode(bytes.subarray(fldSpan.offset, fldSpan.offset + fldSpan.length)),
+                  tblLimits,
+                );
+                if (resolvedSize === null) {
+                  if (arena) arena.restore(watermark);
+                  return err({ code: "unsupported_feature", message: "Unresolved or incompatible table import" });
+                }
+                tableSize = resolvedSize;
+              }
               imports[importsLen++] = {
                 moduleOffset: modSpan.offset,
                 moduleLength: modSpan.length,
@@ -1039,7 +1056,9 @@ export function loadWasmModule(
           }
           if (tableCount > 0) {
             sec.readU8();
-            tableSize = readLimits(sec).initialPages;
+            const tblLimits = readLimits(sec);
+            tableSize = tblLimits.initialPages;
+            tableMax = tblLimits.maxPages;
           }
           break;
         }
@@ -1342,6 +1361,7 @@ export function loadWasmModule(
       functions,
       blocks,
       tableSize,
+      tableMax,
       hasMemory,
       memoryLimits,
       globals,

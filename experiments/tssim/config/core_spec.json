@@ -44,7 +44,7 @@
   "retryMaxAttempts": 3,
   "timerIdlePollSliceNs": 1000000,
   "taskSliceLogThresholdNs": 300000,
-  "maxModules": 4,
+  "maxModules": 16,
   "maxFunctions": 2048,
   "maxTypes": 1024,
   "maxImports": 256,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { WasmTable } from "../src/tier2_runtime/execution_context.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { Result } from "../src/tier1_core/types.ts";
 import { JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
@@ -690,4 +691,63 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.deepEqual(modSys.vsoc.currentExecContext!.last_interrupt_event, ev);
   assert.equal(modSys.vsoc.lastRecoveryStrategy, "ignore");
   modSys.destroy();
+});
+
+test("Shared WasmTable links across modules, checks limits, and rolls back failed element writes", () => {
+  const sec = (id: number, body: number[]): number[] => [id, body.length, ...body];
+  const str = (s: string): number[] => [s.length, ...Array.from(Buffer.from(s, "utf8"))];
+  const mod = (...secs: number[][]): Uint8Array => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...secs.flat()]);
+  const body = (code: number[]): number[] => [code.length + 1, 0x00, ...code];
+
+  // Mt: type ()->i32, type (i32)->i32; table 2 max 4 exported as "tab"; func g=4, h=-4, call(i)
+  const mt = mod(
+    sec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f]),
+    sec(3, [3, 0, 0, 1]),
+    sec(4, [1, 0x70, 0x01, 2, 4]),
+    sec(7, [3, ...str("tab"), 1, 0, ...str("h"), 0, 1, ...str("call"), 0, 2]),
+    sec(9, [1, 0, 0x41, 0, 0x0b, 1, 0]), // elem[0] = g (4)
+    sec(10, [3, ...body([0x41, 4, 0x0b]), ...body([0x41, 0x7c, 0x0b]), ...body([0x20, 0, 0x11, 0, 0, 0x0b])]),
+  );
+  // Ot: imports Mt.h (func 0) and Mt.tab (min 0, max 4); elem[0..1] = [i (6), h (-4)]
+  const ot = mod(
+    sec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f]),
+    sec(2, [2, ...str("Mt"), ...str("h"), 0, 0, ...str("Mt"), ...str("tab"), 1, 0x70, 0x01, 0, 4]),
+    sec(3, [2, 0, 1]),
+    sec(7, [1, ...str("call"), 0, 2]),
+    sec(9, [1, 0, 0x41, 0, 0x0b, 2, 1, 0]), // elem[0] = Ot.i (6), elem[1] = imported Mt.h (-4)
+    sec(10, [2, ...body([0x41, 6, 0x0b]), ...body([0x20, 0, 0x11, 0, 0, 0x0b])]),
+  );
+  // Bad table limits: min 3 > 2, or max 2 < declaredMax 4
+  const badMin = mod(sec(2, [1, ...str("Mt"), ...str("tab"), 1, 0x70, 0x00, 3]));
+  const badMax = mod(sec(2, [1, ...str("Mt"), ...str("tab"), 1, 0x70, 0x01, 0, 2]));
+  // Failing elem at index 2 (OOB) with valid elem at index 1 must not mutate Mt.tab[1]
+  const badElem = mod(
+    sec(1, [1, 0x60, 0, 0]),
+    sec(2, [1, ...str("Mt"), ...str("tab"), 1, 0x70, 0x00, 0]),
+    sec(3, [1, 0]),
+    sec(9, [2, 0, 0x41, 1, 0x0b, 1, 0, 0, 0x41, 2, 0x0b, 1, 0]),
+    sec(10, [1, ...body([0x0b])]),
+  );
+
+  const sysMt = createSystem({ mode: "interpreter" });
+  assert.ok(sysMt.vsoc.load(mt, 1, { moduleName: "Mt" }).ok);
+  const sharedTab = sysMt.vsoc.currentExecContext!.table;
+  assert.ok(sharedTab instanceof WasmTable);
+  assert.equal(sharedTab.declaredMax, 4);
+  assert.deepEqual(sysMt.vsoc.callExport("call", [0]), { kind: "returned", values: [4] });
+
+  const sysOt = createSystem({ mode: "interpreter" });
+  sysOt.vsoc.registerModule("Mt", sysMt.vsoc.currentExecContext!.mod, sysMt.vsoc.currentExecContext!);
+  const imports = { tables: [{ module: "Mt", name: "tab", table: sharedTab }] };
+  assert.equal(sysOt.vsoc.load(badMin, 1, imports).ok, false);
+  assert.equal(sysOt.vsoc.load(badMax, 1, imports).ok, false);
+  assert.equal(sysOt.vsoc.load(badElem, 1, imports).ok, false);
+  assert.equal(sharedTab.slots[1], null);
+
+  assert.ok(sysOt.vsoc.load(ot, 1, imports).ok);
+  assert.deepEqual(sysMt.vsoc.callExport("call", [0]), { kind: "returned", values: [6] });
+  assert.deepEqual(sysMt.vsoc.callExport("call", [1]), { kind: "returned", values: [-4] });
+  assert.deepEqual(sysOt.vsoc.callExport("call", [0]), { kind: "returned", values: [6] });
+  sysOt.destroy();
+  sysMt.destroy();
 });

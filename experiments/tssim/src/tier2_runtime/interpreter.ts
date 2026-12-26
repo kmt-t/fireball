@@ -254,6 +254,25 @@ HANDLER_TABLE[OP.CALL] = (interp, ctx) => {
   }
   return interp.invokeFunction(ctx, funcIdx);
 };
+const invokeTableEntry = (
+  interp: WasmInterpreter,
+  ctx: ExecutionContext,
+  typeIdx: number,
+  entry: import("./execution_context.ts").ImportedModuleFunc | number,
+): ExecOutcome | null => {
+  const expected = ctx.mod.types[typeIdx];
+  const targetMod = typeof entry === "number" ? ctx.mod : entry.mod;
+  const targetIdx = typeof entry === "number" ? entry : entry.funcIndex;
+  const actual = getFuncType(targetMod, targetIdx);
+  if (!expected || !actual || !typesEqual(expected, actual)) {
+    return interp.trap(ctx, TRAP_INDIRECT_TYPE, "indirect call type mismatch");
+  }
+  if (typeof entry === "number" || (entry.mod === ctx.mod && entry.memory === ctx.memory && entry.globals === ctx.globals)) {
+    return interp.invokeFunction(ctx, targetIdx);
+  }
+  return interp.invokeBoundFunction(ctx, entry, expected);
+};
+
 HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const width = p[ctx.rel]!;
@@ -266,16 +285,11 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   }
   const elemIdx = popI32Checked(ctx) >>> 0;
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
-  const calleeIdx = ctx.table[elemIdx];
-  if (calleeIdx === null || calleeIdx === undefined) {
+  const entry = ctx.table.slots[elemIdx];
+  if (entry === null || entry === undefined) {
     return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
   }
-  const expected = ctx.mod.types[typeIdx];
-  const actual = getFuncType(ctx.mod, calleeIdx);
-  if (!expected || !actual || !typesEqual(expected, actual)) {
-    return interp.trap(ctx, TRAP_INDIRECT_TYPE, "indirect call type mismatch");
-  }
-  return interp.invokeFunction(ctx, calleeIdx);
+  return invokeTableEntry(interp, ctx, typeIdx, entry);
 };
 
 // Stack / locals / globals / consts / memory size+grow
@@ -797,6 +811,51 @@ export class WasmInterpreter {
     return null;
   }
 
+  invokeBoundFunction(ctx: ExecutionContext, bound: import("./execution_context.ts").ImportedModuleFunc, type: FuncType): ExecOutcome | null {
+    const args: WasmValue[] = new Array<WasmValue>(type.params.length);
+    for (let i = type.params.length - 1; i >= 0; i -= 1) {
+      const vt = type.params[i]!;
+      ensureOperandWords(ctx, valTypeWords(vt), ctx.ip);
+      args[i] = ctx.readTypedResult(vt);
+    }
+    return this.callBoundWithArgs(ctx, bound, type, args);
+  }
+
+  private callBoundWithArgs(
+    ctx: ExecutionContext,
+    bound: import("./execution_context.ts").ImportedModuleFunc,
+    type: FuncType,
+    args: WasmValue[],
+  ): ExecOutcome | null {
+    const child = new ExecutionContext(
+      bound.mod,
+      bound.memory,
+      this.config,
+      ctx.caller_task_id,
+      bound.importedFuncs,
+      bound.table,
+      false,
+    );
+    for (let i = 0; i < bound.globals.length; i += 1) child.globals[i] = bound.globals[i]!;
+    const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn);
+    const outcome = runner.prepareCall(child, bound.funcIndex, args) ?? runner.run(child, 1_000_000, true);
+    for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
+    if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
+    if (outcome.kind === "exit") {
+      ctx.runtime_flags |= FLAG_EXIT;
+      ctx.exit_code = outcome.code;
+      this.closeFrames(ctx, outcome.code);
+      return { kind: "exit", code: outcome.code };
+    }
+    if (outcome.kind === "returned") {
+      const count = Math.min(type.results.length, outcome.values.length);
+      for (let r = 0; r < count; r += 1) {
+        ctx.pushTypedValue(type.results[r]!, outcome.values[r]!);
+      }
+    }
+    return null;
+  }
+
   invokeFunction(ctx: ExecutionContext, funcIndex: number): ExecOutcome | null {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
@@ -809,26 +868,7 @@ export class WasmInterpreter {
       }
       const bound = ctx.importedFuncs[funcIndex];
       if (bound) {
-        const child = new ExecutionContext(bound.mod, bound.memory, this.config, ctx.caller_task_id);
-        for (let i = 0; i < bound.globals.length; i += 1) child.globals[i] = bound.globals[i]!;
-        for (let i = 0; i < bound.table.length; i += 1) child.table[i] = bound.table[i]!;
-        const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn);
-        const outcome = runner.prepareCall(child, bound.funcIndex, args) ?? runner.run(child, 1_000_000, true);
-        for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
-        if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
-        if (outcome.kind === "exit") {
-          ctx.runtime_flags |= FLAG_EXIT;
-          ctx.exit_code = outcome.code;
-          this.closeFrames(ctx, outcome.code);
-          return { kind: "exit", code: outcome.code };
-        }
-        if (outcome.kind === "returned") {
-          const count = Math.min(type.results.length, outcome.values.length);
-          for (let r = 0; r < count; r += 1) {
-            ctx.pushTypedValue(type.results[r]!, outcome.values[r]!);
-          }
-        }
-        return null;
+        return this.callBoundWithArgs(ctx, bound, type, args);
       }
       const imp = ctx.mod.funcImports[funcIndex];
       if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);

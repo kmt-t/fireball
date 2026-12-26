@@ -569,7 +569,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 複数のWASMモジュール間の依存関係を解決し、動的にリンクする。
 
 - **Module Registry**: ロード済みのモジュールを名前で管理する。
-- **Dynamic Linking**: インポートセクションに基づき、他モジュールのエクスポートを解決する。
+- **Dynamic Linking**: インポートセクションに基づき、他モジュールのエクスポート（関数・不変グローバル・メモリ・テーブル）を解決する。インポートテーブルは提供元と共有し、モジュール横断の `call` / `call_indirect` では定義元のテーブル・`importedFuncs` 参照を引き継ぐ。可変グローバルのインポート共有は参照実装（`tssim`）の対象外とし、`loadWasmModule` で拒否する。
 
 ### 5.4 URI/IPCインターフェース
 <!-- traceability: {META_RecoveryStrategy} {vMMIO_TrapAndEmulate} {NativeAPI_Export} {MultiModule_Support} -->

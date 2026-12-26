@@ -2,6 +2,13 @@
 
 <!-- traceability: {ROMParsing} {LightweightVerifier} {ThreadedInterpreter} -->
 
+## RPN 特化形入替・式連結・テーブル共有・全 136 数値命令 JIT 検証（2026-12-26）
+
+<!-- traceability: {Wasm32Only} {ThreadedInterpreter} {RPN_ExpressionEvaluation} {MultiModule_Support} {GOTCHA-LOAD-02} -->
+
+- **Core Spec `970c4116`（67 ファイル実行・非 MVP 30 ファイル除外）**: `interp` / `interp-rpn` / `jit` の 3 実行系すべて `files_ok=50 files_fail=5 wast2json_err=12 pass=17,306 fail=30 skip=1,223` で回帰なし。`jit` は `JIT compilations: 105, actions: 245/15911 (1.5%), traceHits: 111858`（短い単一ブロック関数は候補外のため、全 136 数値命令は [`core_spec_diff.test.ts`](experiments/tssim/tests/core_spec_diff.test.ts) のループテストで JIT 通過とネイティブ Wasm 一致を別途確認）。
+- **`wg-1.0` `imports.wast` / `linking.wast`**: ランナーの `register` 拡張（`func`/`global`/`table`、`spectest.global_{i64,f32,f64}`、`spectest.table`）および `resolveTable` / 共有 `WasmTable` / `importedFuncs` 引き継ぎを実装し、3 実行系すべてで `imports.wast` は `pass=69 fail=0 skip=80`、`linking.wast` は `pass=90 fail=3 skip=25`（残 3 件は対象外の可変グローバル import `L50` と、ランナー未対応の `assert_trap(module)` 2 件 `L387, L388`）。`core_spec.json` の `maxModules` は 16 に引き上げ、`default.json` は仕様値 4 のまま維持。
+
 ## TypeScript 参照実装（`tssim`）の Core Spec 再検証（2026-12-25）
 
 <!-- traceability: {Wasm32Only} {ThreadedInterpreter} {MemoryBoundaryCheck} {UnifiedAccessModel} -->

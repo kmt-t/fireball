@@ -13,9 +13,9 @@ import os from "node:os";
 import path from "node:path";
 import { createSystem, type SystemHandle } from "../src/composition/create_system.ts";
 import { LinearMemory } from "../src/tier2_runtime/vmmio.ts";
-import { decodeRomName } from "../src/tier2_runtime/wasm/module.ts";
-import { VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import type { ExecOutcome, WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import { decodeRomName, type ImmutableGlobalImport, type WasmModuleView } from "../src/tier2_runtime/wasm/module.ts";
+import { VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { WasmTable, type ExecOutcome, type ExecutionContext, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
 
 type EngineMode = "interp" | "interp-rpn" | "jit";
 
@@ -243,7 +243,24 @@ function readRootRawResults(sys: SystemHandle, expected: readonly WastArg[]): Wa
   return out;
 }
 
-const SPECTEST_GLOBALS = [{ module: "spectest", name: "global_i32", valType: VALTYPE_I32, value: 666 }] as const;
+const SPECTEST_GLOBALS: readonly ImmutableGlobalImport[] = [
+  { module: "spectest", name: "global_i32", valType: VALTYPE_I32, value: 666 },
+  { module: "spectest", name: "global_i64", valType: VALTYPE_I64, value: 666n },
+  { module: "spectest", name: "global_f32", valType: VALTYPE_F32, value: 666.6 },
+  { module: "spectest", name: "global_f64", valType: VALTYPE_F64, value: 666.6 },
+];
+
+function decodeGlobalInitForImport(valType: number, raw: number | bigint): number | bigint {
+  if (valType === VALTYPE_F32) {
+    SCRATCH_DV.setUint32(0, Number(raw) >>> 0, true);
+    return SCRATCH_DV.getFloat32(0, true);
+  }
+  if (valType === VALTYPE_F64) {
+    SCRATCH_DV.setBigUint64(0, BigInt.asUintN(64, typeof raw === "bigint" ? raw : BigInt(raw)), true);
+    return SCRATCH_DV.getFloat64(0, true);
+  }
+  return raw;
+}
 const DEFAULT_SPEC_CONFIG_PATH = path.resolve(import.meta.dirname, "../config/core_spec.json");
 
 function makeSystem(engine: EngineMode, configPath: string): SystemHandle {
@@ -294,8 +311,11 @@ function runSingleWast(
   }
   const cmds = parseWastCommands(JSON.parse(fs.readFileSync(jsonPath, "utf8")) as unknown);
   const baseDir = path.dirname(jsonPath);
+  const globals: ImmutableGlobalImport[] = [...SPECTEST_GLOBALS];
   const memories = [{ module: "spectest", name: "memory", memory: new LinearMemory(1, 2) }];
-  const imports = { globals: SPECTEST_GLOBALS, memories };
+  const tables = [{ module: "spectest", name: "table", table: new WasmTable(10, 20) }];
+  const registered: { as: string; mod: WasmModuleView; ctx: ExecutionContext }[] = [];
+  const imports = { globals, memories, tables };
   let current: SystemHandle | null = null;
   const named = new Array<{ name: string; sys: SystemHandle }>();
   const findNamed = (name: string): SystemHandle | null => {
@@ -316,6 +336,7 @@ function runSingleWast(
       }
       const wasm = new Uint8Array(fs.readFileSync(path.join(baseDir, cmd.filename)));
       const sys = makeSystem(engine, configPath);
+      for (const r of registered) sys.vsoc.registerModule(r.as, r.mod, r.ctx);
       const loaded = sys.vsoc.load(wasm, undefined, imports);
       if (!loaded.ok) {
         recordFail(stats, `L${cmd.line} module load failed: ${loaded.error.message}`, maxFailures);
@@ -330,15 +351,31 @@ function runSingleWast(
 
     if (cmd.type === "register") {
       const source = cmd.name ? findNamed(cmd.name) : current;
-      const mod = source?.vsoc.currentExecContext?.mod;
+      const ctx = source?.vsoc.currentExecContext;
+      const mod = ctx?.mod;
       const memory = source?.vsoc.currentMemory?.wasmMemory;
-      const exports = mod?.exports.filter((e) => e.kind === "memory" && e.index === 0);
-      if (!cmd.as || !mod || !memory || !exports?.length) {
+      if (!cmd.as || !mod || !ctx) {
         recordSkip(stats, "multi-module register");
         continue;
       }
-      for (const e of exports) {
-        memories.push({ module: cmd.as, name: decodeRomName(mod, e.nameOffset, e.nameLength), memory });
+      registered.push({ as: cmd.as, mod, ctx });
+      for (const e of mod.exports) {
+        const exportName = decodeRomName(mod, e.nameOffset, e.nameLength);
+        if (e.kind === "memory" && memory) {
+          memories.push({ module: cmd.as, name: exportName, memory });
+        } else if (e.kind === "table") {
+          tables.push({ module: cmd.as, name: exportName, table: ctx.table });
+        } else if (e.kind === "global") {
+          const g = mod.globals[e.index];
+          if (g && !g.mutable) {
+            globals.push({
+              module: cmd.as,
+              name: exportName,
+              valType: g.valType,
+              value: decodeGlobalInitForImport(g.valType, g.initValue),
+            });
+          }
+        }
       }
       stats.pass += 1;
       continue;

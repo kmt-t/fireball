@@ -60,7 +60,22 @@ export interface ImportedModuleFunc {
   readonly funcIndex: number;
   readonly memory: VmmioSpace;
   readonly globals: WasmValue[];
-  readonly table: (number | null)[];
+  readonly table: WasmTable;
+  readonly importedFuncs: (ImportedModuleFunc | undefined)[];
+}
+
+export class WasmTable {
+  readonly slots: (ImportedModuleFunc | number | null)[];
+  readonly declaredMax: number | null;
+
+  constructor(initial: number, declaredMax: number | null = null) {
+    this.slots = new Array<ImportedModuleFunc | number | null>(initial).fill(null);
+    this.declaredMax = declaredMax;
+  }
+
+  get length(): number {
+    return this.slots.length;
+  }
 }
 
 export class ExecutionContext {
@@ -112,10 +127,18 @@ export class ExecutionContext {
   readonly mod: WasmModuleView;
   readonly memory: VmmioSpace;
   readonly globals: WasmValue[];
-  readonly table: (number | null)[];
+  readonly table: WasmTable;
   importedFuncs: (ImportedModuleFunc | undefined)[] = [];
 
-  constructor(mod: WasmModuleView, memory: VmmioSpace, config: SystemConfig, callerTaskId?: TaskId) {
+  constructor(
+    mod: WasmModuleView,
+    memory: VmmioSpace,
+    config: SystemConfig,
+    callerTaskId?: TaskId,
+    importedFuncs?: (ImportedModuleFunc | undefined)[],
+    suppliedTable?: WasmTable,
+    initElements = true,
+  ) {
     this.mod = mod;
     this.memory = memory;
     this.current_module_functions = mod.functions;
@@ -129,12 +152,30 @@ export class ExecutionContext {
     this.call_stack_limit = config.maxCallDepth;
     this.caller_task_id = callerTaskId;
     this.globals = mod.globals.map((g) => g.initValue);
-    this.table = new Array<number | null>(mod.tableSize).fill(null);
-    forEachElement(mod, (tableIdx, funcIdx) => {
-      if (tableIdx >= 0 && tableIdx < this.table.length) {
-        this.table[tableIdx] = funcIdx;
-      }
-    });
+    this.importedFuncs = importedFuncs ?? [];
+    const tableIsShared = suppliedTable !== undefined;
+    this.table = suppliedTable ?? new WasmTable(mod.tableSize, mod.tableMax);
+    if (initElements) {
+      forEachElement(mod, (tableIdx, funcIdx) => {
+        if (tableIdx < 0 || tableIdx >= this.table.length) return;
+        this.table.slots[tableIdx] = tableIsShared ? this.makeTableEntry(funcIdx) : funcIdx;
+      });
+    }
+  }
+
+  makeTableEntry(funcIndex: number): ImportedModuleFunc {
+    if (funcIndex < this.mod.importedFuncCount) {
+      const bound = this.importedFuncs[funcIndex];
+      if (bound) return bound;
+    }
+    return {
+      mod: this.mod,
+      funcIndex,
+      memory: this.memory,
+      globals: this.globals,
+      table: this.table,
+      importedFuncs: this.importedFuncs,
+    };
   }
 
   get currentFuncBody(): FunctionBody {

@@ -2,7 +2,7 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmValue } from "./execution_context.ts";
+import { TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
 import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
@@ -33,6 +33,7 @@ export interface GuestImports {
   readonly strictImports?: boolean;
   readonly globals?: readonly ImmutableGlobalImport[];
   readonly memories?: readonly { module: string; name: string; memory: LinearMemory }[];
+  readonly tables?: readonly { module: string; name: string; table: WasmTable }[];
 }
 
 interface RegisteredModule {
@@ -164,6 +165,14 @@ export class VsocRuntime {
 
   registerModule(name: string, mod: WasmModuleView, ctx?: ExecutionContext): boolean {
     if (name.length === 0) return false;
+    if (ctx && mod.exports.some((e) => e.kind === "table")) {
+      for (let i = 0; i < ctx.table.slots.length; i += 1) {
+        const entry = ctx.table.slots[i];
+        if (typeof entry === "number") {
+          ctx.table.slots[i] = ctx.makeTableEntry(entry);
+        }
+      }
+    }
     let empty = -1;
     for (let i = 0; i < this.moduleRegistry.length; i += 1) {
       const slot = this.moduleRegistry[i];
@@ -246,6 +255,7 @@ export class VsocRuntime {
         memory: slot.ctx.memory,
         globals: slot.ctx.globals,
         table: slot.ctx.table,
+        importedFuncs: slot.ctx.importedFuncs,
       };
     }
     return ok(undefined);
@@ -271,7 +281,9 @@ export class VsocRuntime {
         ? ok(undefined)
         : err(`Unresolved memory import: ${modName}.${fldName}`);
     }
-    return err(`Unresolved table import: ${modName}.${fldName}`);
+    return imports?.tables?.some((t) => t.module === modName && t.name === fldName)
+      ? ok(undefined)
+      : err(`Unresolved table import: ${modName}.${fldName}`);
   }
 
   resolveImports(
@@ -353,6 +365,7 @@ export class VsocRuntime {
       arena.reset();
     }
     let supplied: LinearMemory | undefined;
+    let suppliedTable: WasmTable | undefined;
     const loaded = loadWasmModule(bytes, arena, {
       importedGlobals: imports?.globals,
       resolveMemory: (module, name, limits) => {
@@ -363,6 +376,13 @@ export class VsocRuntime {
         if (limits.maxPages !== null && (host.declaredMax === null || host.declaredMax > limits.maxPages)) return null;
         supplied = host;
         return host.buffer.byteLength;
+      },
+      resolveTable: (module, name, limits) => {
+        const host = imports?.tables?.findLast((t) => t.module === module && t.name === name)?.table;
+        if (!host || host.length < limits.initialPages) return null;
+        if (limits.maxPages !== null && (host.declaredMax === null || host.declaredMax > limits.maxPages)) return null;
+        suppliedTable = host;
+        return host.length;
       },
       maxFunctions: this.config.maxFunctions,
       maxTypes: this.config.maxTypes,
@@ -392,8 +412,7 @@ export class VsocRuntime {
     }
     const memory = this.initializeMemory(mod, supplied);
     if (!memory.ok) return memory;
-    const candidate = new ExecutionContext(mod, memory.value, this.config, callerTaskId);
-    candidate.importedFuncs = importedFuncs;
+    const candidate = new ExecutionContext(mod, memory.value, this.config, callerTaskId, importedFuncs, suppliedTable);
     let startOutcome: ExecOutcome | null = null;
     if (mod.startFuncIndex !== null) {
       // The candidate must not rebind the active JIT, debugger or call stack.
@@ -511,9 +530,8 @@ export class VsocRuntime {
   private invokeVirqHandler(funcIdx: number, event: InterruptEvent): number {
     const ctx = this.execContext;
     if (!ctx) return VIRQ_RET_REJECT;
-    const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, ctx.caller_task_id);
+    const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, ctx.caller_task_id, ctx.importedFuncs, ctx.table, false);
     for (let i = 0; i < ctx.globals.length; i += 1) cbCtx.globals[i] = ctx.globals[i]!;
-    for (let i = 0; i < ctx.table.length; i += 1) cbCtx.table[i] = ctx.table[i]!;
     const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
       undefined, this.interpreter.enableRpn);
     const args = [event.vectorId, event.sourceId, event.causeCode, event.payload0, event.payload1];

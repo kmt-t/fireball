@@ -51,6 +51,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
 - evidence、`BACKS`、WIT、テスト仕様、親FORMAT、層間参照が結線している。
 - 契約のみのコンポーネントでは `contract-only: true` を確認し、実装層は実装側コンポーネントで監査する。形式仕様・テスト・WIT の証拠は引き続き確認する。
 - 実験用参照実装 `experiments/tssim/` の実装品質は [ts-review](../ts-review/SKILL.md) で扱う。
+- [仕様とコードの照合手順](../../rules/spec-code-audit.md)
 
 ## 結果
 

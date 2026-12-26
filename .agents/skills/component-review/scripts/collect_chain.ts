@@ -29,6 +29,11 @@ interface ChainArtifacts {
   readonly test_spec: string[];
   readonly wit: string[];
   readonly benchmark: string[];
+  readonly implementation: {
+    readonly reference: string[];
+    readonly production: string[];
+    readonly other: string[];
+  } | null;
   readonly contract_only: boolean;
   readonly missing_evidences: string[];
   readonly format_checks: Record<string, FormatCheck>;
@@ -116,6 +121,18 @@ function toRelSorted(repoRoot: string, paths: readonly string[]): string[] {
   return [...new Set(paths)].map((p) => toPosixRel(repoRoot, p)).sort();
 }
 
+function groupImplementations(files: readonly string[]): NonNullable<ChainArtifacts["implementation"]> {
+  const reference: string[] = [];
+  const production: string[] = [];
+  const other: string[] = [];
+  for (const file of files) {
+    if (file.startsWith("experiments/tssim/")) reference.push(file);
+    else if (file.startsWith("inc/") || file.startsWith("src/")) production.push(file);
+    else other.push(file);
+  }
+  return { reference, production, other };
+}
+
 function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   const specFile = resolveSpecFile(repoRoot, target);
   const tierDir = path.dirname(specFile);
@@ -131,9 +148,11 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   const testSpecFiles: string[] = [];
   const witFiles: string[] = [];
   const benchmarkFiles: string[] = [];
+  const implementationFiles: string[] = [];
   const missingEvidences: string[] = [];
 
   for (const [key, files] of Object.entries({
+    implementation: implementationFiles,
     formal: formalFiles, concept: conceptFiles, benchmark: benchmarkFiles, wit: witFiles, test: testSpecFiles,
   })) {
     for (const ref of evidences[key] ?? []) {
@@ -197,6 +216,9 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   }
 
   return {
+    implementation: evidences.implementation
+      ? groupImplementations(toRelSorted(repoRoot, implementationFiles))
+      : null,
     component: componentName,
     tier: tierName,
     specification: toPosixRel(repoRoot, specFile),
@@ -252,6 +274,13 @@ function main(argv: readonly string[]): number {
   }
   if (data.benchmark.length > 0) {
     console.log(`  [Benchmarks]       : ${data.benchmark.join(", ")}`);
+  }
+  if (data.implementation) {
+    for (const [kind, files] of Object.entries(data.implementation)) {
+      if (files.length > 0) console.log(`  [Implementation ${kind}] : ${files.join(", ")}`);
+    }
+  } else {
+    console.log("  [Implementation]   : 実装の指定なし");
   }
   if (data.missing_evidences.length > 0) {
     console.log(`  [! Missing Links]  : ${data.missing_evidences.join(", ")}`);

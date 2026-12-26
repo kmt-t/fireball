@@ -1,6 +1,6 @@
 ---
 name: ts-review
-description: TypeScript 実装（experiments/tssim および tools/spec-integrator）を、仕様・形式契約・Node 24+ 規約・メモリ予算・複雑度・Tier 境界・ホットパス無分岐に照らしてレビューするときに使う。
+description: TypeScript 実装（experiments/tssim および tools/spec-integrator）を、仕様・形式契約・Node 24+ 規約・メモリ予算・複雑度・Tier 境界・ホットパス無分岐に照らしてレビューするときに使う。明示依頼による部品単位の仕様照合にも対応する。
 ---
 
 # TypeScript Review
@@ -12,6 +12,12 @@ description: TypeScript 実装（experiments/tssim および tools/spec-integrat
 ## 対象
 
 ユーザーが指定した `.ts` ファイルまたはコンポーネントと、直接関係する要求・コンポーネント仕様（`docs/components/**`）・WIT・形式仕様（`experiments/lean4/**` / `experiments/model_checking/models/**`）・テスト仕様（`docs/qa/**`）を調べる。広い構造境界を扱う場合は [`document_structure.md`](../../../docs/architecture/document_structure.md) と [`architecture_overview.md`](../../../docs/architecture/architecture_overview.md) を先に確認する。
+
+## 仕様照合（明示依頼時）
+
+[共通手順と台帳](../../rules/spec-code-audit.md) の順序を優先し、通常レビューの実装調査やテストに先立って台帳を起こす。
+
+tssim の結論は参照実装の範囲に限定する。JavaScript の数値表現・整数変換・シフト・丸めを対象 WASM 命令の意味と照合し、ハーネス由来の制限と仕様上の制限を分ける。
 
 ## 手順
 

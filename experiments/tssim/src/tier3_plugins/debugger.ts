@@ -1,3 +1,4 @@
+import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { MutableFlatSetStorage } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
@@ -215,7 +216,7 @@ export class Debugger implements ExecutionPlugin {
   /**
    * B-16: Register Debugger polling as a cooperative COOS task (`debugger.md` §1).
    */
-  registerAsTask(coos: CoosKernel, name = "debugger_task", explicitId?: TaskId): Result<TaskId, SchedulerError> {
+  registerAsTask(coos: CoosKernel, name = "debugger_task", explicitId?: TaskId | FixedTaskSlot): Result<TaskId, SchedulerError> {
     if (this.taskId !== null && coos.getTaskState(this.taskId) !== "terminated") {
       return ok(this.taskId);
     }

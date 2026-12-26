@@ -228,7 +228,7 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
   // #19: loadServiceFromUri never retries a one-shot closure after a thrown fault
   const { loadServiceFromUri } = await import("../src/tier1_interface/service.ts");
   let ticks = 0;
-  const uriSvc = loadServiceFromUri("fireball://core/auto/0", {}, coos, "core_service", () => {
+  const uriSvc = loadServiceFromUri("fireball://core/auto/0", coos, "core_service", () => {
     ticks += 1;
     if (ticks === 1) throw new Error("transient");
     return "done";

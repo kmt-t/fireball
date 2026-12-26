@@ -113,9 +113,9 @@
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_sync_send` はTier 1ルータを使う。値だけのゲスト送信に埋込み貸与がないため復元失敗の分岐はLeanの抽象モデルで検査する。
+TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・TEST-SYS-52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_sync_send` はTier 1ルータを使う。値だけのゲスト送信に埋込み貸与がないため復元失敗の分岐はLeanの抽象モデルで検査する。
 
-TEST-SYS-42・43 の値変換は [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_values_cannot_supply_handles` で 0〜28 バイトの全長と 29 バイトの拒否を検査する。入力を変更しても符号化済みの語は変わらない。キーの型と埋込み貸与の関係は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.no_resource_loans` で検証する。
+TEST-SYS-42・TEST-SYS-43 の値変換は [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_values_cannot_supply_handles` で 0〜28 バイトの全長と 29 バイトの拒否を検査する。入力を変更しても符号化済みの語は変わらない。キーの型と埋込み貸与の関係は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.no_resource_loans` で検証する。
 <!-- traceability: {IovecFullPrevalidation} -->
 
 呼出し後の照合対象を経路ごとに分ける。

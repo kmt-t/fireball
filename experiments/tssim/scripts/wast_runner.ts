@@ -13,9 +13,9 @@ import os from "node:os";
 import path from "node:path";
 import { createSystem, type SystemHandle } from "../src/composition/create_system.ts";
 import { LinearMemory } from "../src/tier2_runtime/vmmio.ts";
-import { decodeRomName, type ImmutableGlobalImport, type WasmModuleView } from "../src/tier2_runtime/wasm/module.ts";
+import { decodeRomName, type ImmutableGlobalImport } from "../src/tier2_runtime/wasm/module.ts";
 import { VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { WasmTable, type ExecOutcome, type ExecutionContext, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import type { ExecOutcome, ExecutionContext, WasmValue } from "../src/tier2_runtime/execution_context.ts";
 
 type EngineMode = "interp" | "interp-rpn" | "jit";
 
@@ -223,8 +223,7 @@ function matchRawBits(actualBits: WasmValue, exp: WastArg): { ok: boolean; detai
   }
 }
 
-function readRootRawResults(sys: SystemHandle, expected: readonly WastArg[]): WasmValue[] {
-  const ctx = sys.vsoc.currentExecContext!;
+function readRootRawResults(ctx: ExecutionContext, expected: readonly WastArg[]): WasmValue[] {
   const out: WasmValue[] = [];
   // After root leaveFunction(), operand_stack_pointer equals operand_stack_base, while the
   // popped result words sit immediately below the saved return SP (`lastRootResultBase`).
@@ -273,6 +272,10 @@ function makeSystem(engine: EngineMode, configPath: string): SystemHandle {
   for (const name of ["print", "print_i32", "print_i64", "print_f32", "print_f64", "print_i32_f32", "print_f64_f64"]) {
     sys.hostCalls.register("spectest", name, noop);
   }
+  // (module (table (export "table") 10 20 funcref)) belongs to this runtime.
+  const fixture = Buffer.from("0061736d0100000004050170010a14070901057461626c650100", "hex");
+  const loaded = sys.vsoc.load(fixture, undefined, { moduleName: "spectest" });
+  if (!loaded.ok) throw new Error(loaded.error.message);
   return sys;
 }
 
@@ -313,20 +316,12 @@ function runSingleWast(
   const baseDir = path.dirname(jsonPath);
   const globals: ImmutableGlobalImport[] = [...SPECTEST_GLOBALS];
   const memories = [{ module: "spectest", name: "memory", memory: new LinearMemory(1, 2) }];
-  const tables = [{ module: "spectest", name: "table", table: new WasmTable(10, 20) }];
-  const registered: { as: string; mod: WasmModuleView; ctx: ExecutionContext }[] = [];
-  const imports = { globals, memories, tables };
-  let current: SystemHandle | null = null;
-  const named = new Array<{ name: string; sys: SystemHandle }>();
-  const findNamed = (name: string): SystemHandle | null => {
-    for (let i = named.length - 1; i >= 0; i -= 1) {
-      if (named[i]!.name === name) return named[i]!.sys;
-    }
-    return null;
-  };
-  const setNamed = (name: string, sys: SystemHandle): void => {
-    named.push({ name, sys });
-  };
+  const imports = { globals, memories };
+  // Only linked scripts require a common store for their published instances.
+  const linked = cmds.some((cmd) => cmd.type === "register") ? makeSystem(engine, configPath) : null;
+  type Subject = { sys: SystemHandle; ctx: ExecutionContext };
+  let current: Subject | null = null;
+  const named = new Map<string, Subject>();
 
   for (const cmd of cmds) {
     if (cmd.type === "module") {
@@ -335,36 +330,36 @@ function runSingleWast(
         continue;
       }
       const wasm = new Uint8Array(fs.readFileSync(path.join(baseDir, cmd.filename)));
-      const sys = makeSystem(engine, configPath);
-      for (const r of registered) sys.vsoc.registerModule(r.as, r.mod, r.ctx);
+      const sys = linked ?? makeSystem(engine, configPath);
       const loaded = sys.vsoc.load(wasm, undefined, imports);
       if (!loaded.ok) {
         recordFail(stats, `L${cmd.line} module load failed: ${loaded.error.message}`, maxFailures);
         current = null;
       } else {
-        current = sys;
-        if (cmd.name) setNamed(cmd.name, sys);
+        current = { sys, ctx: sys.vsoc.currentExecContext! };
+        if (cmd.name) named.set(cmd.name, current);
         stats.pass += 1;
       }
       continue;
     }
 
     if (cmd.type === "register") {
-      const source = cmd.name ? findNamed(cmd.name) : current;
-      const ctx = source?.vsoc.currentExecContext;
+      const source = cmd.name ? named.get(cmd.name) : current;
+      const ctx = source?.ctx;
       const mod = ctx?.mod;
-      const memory = source?.vsoc.currentMemory?.wasmMemory;
+      const memory = ctx?.memory.wasmMemory;
       if (!cmd.as || !mod || !ctx) {
         recordSkip(stats, "multi-module register");
         continue;
       }
-      registered.push({ as: cmd.as, mod, ctx });
+      if (!source?.sys.vsoc.registerModule(cmd.as, mod, ctx)) {
+        recordFail(stats, `L${cmd.line} local registration failed: ${cmd.as}`, maxFailures);
+        continue;
+      }
       for (const e of mod.exports) {
         const exportName = decodeRomName(mod, e.nameOffset, e.nameLength);
         if (e.kind === "memory" && memory) {
           memories.push({ module: cmd.as, name: exportName, memory });
-        } else if (e.kind === "table") {
-          tables.push({ module: cmd.as, name: exportName, table: ctx.table });
         } else if (e.kind === "global") {
           const g = mod.globals[e.index];
           if (g && !g.mutable) {
@@ -420,8 +415,8 @@ function runSingleWast(
         recordSkip(stats, `action.${action.type}`);
         continue;
       }
-      const target = action.module ? findNamed(action.module) : current;
-      if (!target) {
+      const subject = action.module ? named.get(action.module) : current;
+      if (!subject) {
         recordSkip(stats, "no loaded module");
         continue;
       }
@@ -441,19 +436,22 @@ function runSingleWast(
       }
       if (badArgType) continue;
 
+      const { sys: target, ctx } = subject;
       const before = target.jit?.stats.compilations ?? 0;
       const beforeHits = target.jit?.stats.traceHits ?? 0;
-      const prepErr = target.vsoc.prepareExport(action.field, decodedArgs, rawArgBits);
+      const active = target.vsoc.currentExecContext!;
+      const interpreter = target.vsoc.interpreterInstance;
+      const resume = () => ctx === active ? target.vsoc.resume(10_000_000) : interpreter.run(ctx, 10_000_000);
       let out: ExecOutcome;
-      if (prepErr) {
-        out = prepErr;
-      } else {
-        out = target.vsoc.resume(10_000_000);
-        let yields = 0;
-        while (out.kind === "yield" && yields < 100) {
-          yields += 1;
-          out = target.vsoc.resume(10_000_000);
-        }
+      if (ctx !== active) interpreter.onModuleLoaded(ctx);
+      try {
+        const prepErr = ctx === active
+          ? target.vsoc.prepareExport(action.field, decodedArgs, rawArgBits)
+          : interpreter.prepareExportCall(ctx, action.field, decodedArgs, rawArgBits);
+        out = prepErr ?? resume();
+        for (let i = 0; out.kind === "yield" && i < 100; ++i) out = resume();
+      } finally {
+        if (ctx !== active) interpreter.onModuleLoaded(active);
       }
       stats.compilations += (target.jit?.stats.compilations ?? 0) - before;
       const hitDelta = (target.jit?.stats.traceHits ?? 0) - beforeHits;
@@ -486,7 +484,7 @@ function runSingleWast(
           );
           continue;
         }
-        const rawResults = readRootRawResults(target, expected);
+        const rawResults = readRootRawResults(ctx, expected);
         let allOk = true;
         let detail = "";
         for (let i = 0; i < expected.length; i += 1) {

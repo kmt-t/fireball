@@ -23,7 +23,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-04 | V4 セクション順 | 非Customセクションが降順・重複 | 同上 | reject（Customセクション(ID=0)のみ順序制約の例外） | runtime_loader.md (Validation) (V4) |
 | TEST-LOAD-05 | V5 インポート/エクスポート型整合 | 関数宣言のtype_idxがTypeセクション範囲外 | 同上 | reject | runtime_loader.md (Validation) (V5) |
 | TEST-LOAD-06 | V6 メモリセクション境界 | 初期要求メモリサイズが`FB_CONF_GUEST_RAM_SIZE`を超える | 同上 | reject | runtime_loader.md (Validation) (V6) |
-| TEST-LOAD-07 | ロード失敗時の完全ロールバック | V1〜V6の検証失敗またはランタイムアリーナ容量超過 | 失敗前後のアロケータwatermarkを比較 | `bump_allocator.offset`がロード開始前の値に完全復元される | 「トランザクション保護」, `loader_concept.py` `test_wasm_loader_lifecycle_and_verification` |
+| TEST-LOAD-07 | ロード失敗時の確保位置の復元 | 検証失敗、容量超過、インポート解決失敗、start トラップ | 失敗前後の確保位置と次の成功時の配置を確認 | グローバル値・自己定義テーブルの確保が 1 バイト不足する場合も失敗分は枠と領域を消費せず、旧モジュールを実行できる | `loader_concept.py`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 
 ### ゼロコピー索引化
 <!-- traceability: {META_BinarySearch} {ZeroCopyIndexing} {GOTCHA-LOAD-02} -->
@@ -36,7 +36,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | TEST-LOAD-13 | ハッシュ＋RadixBinaryTreeView シンボル検索 | エクスポートシンボル登録済み | `lookup_export(name)` | FNV-1a ハッシュと RadixBinaryTreeView による $O(1)+O(\log n)$ 索引探索後、ROM上の元文字列を照合して正しい`ExportEntry`を返す。未登録名は`None` | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
 | TEST-LOAD-14 | 関数アクセサの遅延デコード | 任意の関数 | `get_function(idx).get_code_stream()` | localsベクタ宣言をスキップした実行本体ストリームを返す | function_accessor |
 | TEST-LOAD-15 | グローバルアクセサ | 任意のグローバル変数宣言 | `get_global(idx).get_metadata()` | (valtype, mutable)を正しく返す | global_accessor |
-| TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」、`GOTCHA-LOAD-02` |
+| TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 別ランタイムの登録とテーブル指定を拒否する。start から提供元を経由した呼出しは重複する最後の定義を読み、失敗後は元の関数を呼べる。成功時は再エクスポート先まで同じ実体を共有する。借用テーブルのスロットを二重確保せず、個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」、`GOTCHA-LOAD-02` |
 
 ### 複数モジュール・インポート解決
 <!-- traceability: {MultiModule_Support} {ZeroCopyIndexing} -->
@@ -106,7 +106,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 | :--- | :--- |
 | TEST-LOAD-01..TEST-LOAD-07 | 不正ヘッダ、section境界・順序、型・メモリ上限の拒否とアロケータwatermark復元 |
 | `TEST-LOAD-10` | 型レコードの範囲、引数型・戻り型・関数コードと原本バイナリの同一所有者参照 |
-| `TEST-LOAD-16` | 原本上のData/Elementセクション範囲、インポート済みimmutable globalを使う初期化、提供元とゲストのメモリ内容、テーブル状態 |
+| `TEST-LOAD-16` | 原本上のData/Elementセクション範囲、インポート済みimmutable globalを使う初期化、提供元とゲストのメモリ内容、テーブル状態、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の公開・失敗・再エクスポート |
 | TEST-LOAD-20..TEST-LOAD-24 | 未解決状態、関数リンク、シグネチャ拒否、部分リンク防止、登録上限 |
 | TEST-LOAD-30..TEST-LOAD-32 | 関数上限、64件超のexport保持、u32/u64 LEB128のバイト上限 |
 | `TEST-LOAD-46` | 既知のハッシュ衝突名をパーサのエクスポート検索で区別 |

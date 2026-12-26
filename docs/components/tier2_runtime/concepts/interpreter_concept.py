@@ -54,6 +54,14 @@ class CallFrame:
         return self.frame_offset
 
 
+class RuntimeStacks:
+    def __init__(self, operands: int, locals_count: int, max_call_depth: int):
+        self.operands = [0] * operands
+        self.locals = [0] * locals_count
+        # The Python interpreter also records the root activation.
+        self.frames: list[CallFrame | None] = [None] * (max_call_depth + 1)
+
+
 class ExecutionContext:
     """
     WASM execution state resident at Stack Bottom (offset 0).
@@ -65,13 +73,23 @@ class ExecutionContext:
         memory_size: int = 65536,
         stack_capacity: int = 1024,
         local_stack_capacity: int | None = None,
+        *,
+        max_call_depth: int = 32,
+        parent: "ExecutionContext | None" = None,
     ):
-        self.operand_stack: list[int] = [0] * stack_capacity
-        self.sp_offset: int = 0  # Operand stack growth length
         local_capacity = stack_capacity if local_stack_capacity is None else local_stack_capacity
-        self.local_stack: list[int] = [0] * local_capacity
-        self.local_offset: int = 0
-        self.call_frame_stack: list[CallFrame] = []
+        self.stacks = (
+            parent.stacks
+            if parent
+            else RuntimeStacks(stack_capacity, local_capacity, max_call_depth)
+        )
+        self.operand_stack = self.stacks.operands
+        self.local_stack = self.stacks.locals
+        self.operand_base = parent.sp_offset if parent else 0
+        self.sp_offset = self.operand_base
+        self.local_offset = parent.local_offset if parent else 0
+        self.frame_base = parent.frame_top if parent else 0
+        self.frame_top = self.frame_base
         self.globals: list[int] = [0] * 32
         self.memory: bytearray = bytearray(memory_size)
         self.mem_pages: int = memory_size // 65536
@@ -84,13 +102,13 @@ class ExecutionContext:
         self.sp_offset += 1
 
     def pop(self) -> int:
-        if self.sp_offset <= 0:
+        if self.sp_offset <= self.operand_base:
             raise WASMTrap("STACK_UNDERFLOW")
         self.sp_offset -= 1
         return self.operand_stack[self.sp_offset]
 
     def peek(self) -> int:
-        if self.sp_offset <= 0:
+        if self.sp_offset <= self.operand_base:
             raise WASMTrap("STACK_UNDERFLOW")
         return self.operand_stack[self.sp_offset - 1]
 
@@ -104,7 +122,10 @@ class ExecutionContext:
             func_idx=func_idx,
             operand_base=self.sp_offset,
         )
-        self.call_frame_stack.append(frame)
+        if self.frame_top >= len(self.stacks.frames):
+            raise WASMTrap("CALL_STACK_OVERFLOW")
+        self.stacks.frames[self.frame_top] = frame
+        self.frame_top += 1
         for index, arg in enumerate(args):
             self.local_stack[frame_offset + index] = arg
         self.local_offset += len(args)
@@ -112,22 +133,27 @@ class ExecutionContext:
 
     def end_call_frame(self, frame: CallFrame) -> None:
         """Pop the descriptor and reclaim locals back to its saved base."""
-        if not self.call_frame_stack or self.call_frame_stack[-1] is not frame:
+        if self.current_call_frame() is not frame:
             raise WASMTrap("CALL_FRAME_UNDERFLOW")
-        self.call_frame_stack.pop()
+        self.frame_top -= 1
+        self.stacks.frames[self.frame_top] = None
         self.local_offset = frame.frame_offset
 
     def current_call_frame(self) -> CallFrame:
         """Return the active descriptor, independent of LocalStack storage."""
-        if not self.call_frame_stack:
+        if self.frame_top <= self.frame_base:
             raise WASMTrap("CALL_FRAME_UNDERFLOW")
-        return self.call_frame_stack[-1]
+        frame = self.stacks.frames[self.frame_top - 1]
+        assert frame is not None
+        return frame
 
     def prune_stack(self, saved_sp: int, arity: int) -> None:
         """
         WASM Label Arity stack pruning: preserves the top `arity` operands,
         rolls back the stack to `saved_sp`, and pushes back the preserved operands.
         """
+        if not self.operand_base <= saved_sp <= self.sp_offset - arity:
+            raise WASMTrap("STACK_UNDERFLOW")
         results = [self.pop() for _ in range(arity)]
         self.sp_offset = saved_sp
         for res in reversed(results):
@@ -1319,7 +1345,7 @@ def test_full_wasm_recursive_factorial() -> None:
     ctx.funcs = [fact_bytecode]
     res = interp.execute_function(ctx, func_idx=0, args=[5])
     assert res == 120, f"Expected 120, got {res}"
-    assert not ctx.call_frame_stack
+    assert ctx.frame_top == 0
     assert ctx.local_offset == 0
 
 
@@ -1328,7 +1354,7 @@ def test_call_frame_descriptor_is_separate_from_local_values() -> None:
     ctx = ExecutionContext(stack_capacity=8, local_stack_capacity=8)
     outer = ctx.begin_call_frame(func_idx=0, args=[11, 22])
     inner = ctx.begin_call_frame(func_idx=1, args=[33])
-    assert ctx.call_frame_stack == [outer, inner]
+    assert ctx.stacks.frames[: ctx.frame_top] == [outer, inner]
     assert outer.frame_offset == 0
     assert inner.frame_offset == 2
     assert outer.local_base == 0
@@ -1340,7 +1366,7 @@ def test_call_frame_descriptor_is_separate_from_local_values() -> None:
     assert ctx.current_call_frame() is outer
     ctx.end_call_frame(outer)
     assert ctx.local_offset == 0
-    assert not ctx.call_frame_stack
+    assert ctx.frame_top == 0
 
 
 def test_independent_operand_and_local_stacks() -> None:
@@ -1617,7 +1643,32 @@ def test_globals_and_memory_grow() -> None:
     assert res == 782
 
 
+def test_runtime_stack_tail() -> None:
+    outer = ExecutionContext(stack_capacity=2, max_call_depth=1)
+    outer.push(7)
+    frame = outer.begin_call_frame(0, [35])
+    child = ExecutionContext(parent=outer)
+    assert child.stacks is outer.stacks
+    nested = child.begin_call_frame(1, [99])
+    child.push(77)
+    for action, reason in [
+        (lambda: child.push(1), "STACK_OVERFLOW"),
+        (lambda: child.begin_call_frame(2, []), "CALL_STACK_OVERFLOW"),
+        (lambda: child.begin_call_frame(2, [1]), "LOCAL_STACK_OVERFLOW"),
+    ]:
+        try:
+            action()
+        except WASMTrap as error:
+            assert str(error) == reason
+        else:
+            raise AssertionError(reason)
+    child.end_call_frame(nested)
+    assert outer.current_call_frame() is frame
+    assert outer.pop() + outer.local_stack[0] == 42
+
+
 if __name__ == "__main__":
+    test_runtime_stack_tail()
     test_full_wasm_recursive_factorial()
     test_call_frame_descriptor_is_separate_from_local_values()
     test_independent_operand_and_local_stacks()

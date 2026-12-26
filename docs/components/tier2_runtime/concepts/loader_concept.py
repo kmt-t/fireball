@@ -11,6 +11,7 @@ Reference Concept Implementation: WASM Loader & Zero-Copy Indexing Engine
 
 import bisect
 import struct
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 # ==============================================================================
@@ -422,10 +423,10 @@ def fnv1a_32(data: str | bytes) -> int:
     return h
 
 
-class FlatMapView:
+class FlatMapView[T]:
     """fireball::flat_map_view<Key, Value>: Sorted key-value slice with O(log n) binary search."""
 
-    def __init__(self, keys: list[object], values: list[object]):
+    def __init__(self, keys: list[int], values: list[T]):
         assert len(keys) == len(values)
         self.keys = keys
         self.values = values
@@ -433,24 +434,24 @@ class FlatMapView:
     def size(self) -> int:
         return len(self.keys)
 
-    def slice(self, first: int, last: int) -> "FlatMapView":
+    def slice(self, first: int, last: int) -> "FlatMapView[T]":
         assert 0 <= first <= last <= len(self.keys)
         return FlatMapView(self.keys[first:last], self.values[first:last])
 
-    def find(self, key: object) -> object | None:
+    def find(self, key: int) -> T | None:
         idx = bisect.bisect_left(self.keys, key)
         if idx < len(self.keys) and self.keys[idx] == key:
             return self.values[idx]
         return None
 
 
-class RadixBinaryTreeView:
+class RadixBinaryTreeView[T]:
     """
     fireball::radix_binary_tree_view<Key, Value, RadixShift>:
     System container combining O(1) Radix Table prefix lookup with bounded binary search ({META_BinarySearch}).
     """
 
-    def __init__(self, keys: list[int], values: list[object], radix_shift: int = 28):
+    def __init__(self, keys: list[int], values: list[T], radix_shift: int = 28):
         paired = sorted(zip(keys, values, strict=True), key=lambda p: p[0])
         self.keys = [p[0] for p in paired]
         self.values = [p[1] for p in paired]
@@ -472,7 +473,7 @@ class RadixBinaryTreeView:
         else:
             self.radix_table = [0]
 
-    def find(self, key: int) -> object | None:
+    def find(self, key: int) -> T | None:
         prefix = key >> self.radix_shift
         if prefix < 0 or prefix + 1 >= len(self.radix_table):
             return None
@@ -482,22 +483,23 @@ class RadixBinaryTreeView:
             return None
         return self.map_view.slice(first, last).find(key)
 
-    def find_all(self, key: int) -> list[object]:
+    def find_all(self, key: int) -> list[T]:
         """Return every value for a key, preserving hash-collision candidates."""
         first = bisect.bisect_left(self.keys, key)
         last = bisect.bisect_right(self.keys, key)
         return self.values[first:last]
 
-    def find_interval(self, offset: int) -> object | None:
+    def find_interval(
+        self: "RadixBinaryTreeView[DecodedEntity]", offset: int
+    ) -> "DecodedEntity | None":
         """Range lookup for interval keys [start, end) stored as DecodedEntity."""
         if not self.keys:
             return None
         idx = bisect.bisect_right(self.keys, offset) - 1
         if 0 <= idx < len(self.values):
             entity = self.values[idx]
-            if hasattr(entity, "start_offset") and hasattr(entity, "end_offset"):
-                if entity.start_offset <= offset < entity.end_offset:
-                    return entity
+            if entity.start_offset <= offset < entity.end_offset:
+                return entity
         return None
 
 
@@ -543,6 +545,9 @@ class ModuleView:
         self.imports: list[ImportEntry] = []
         self.functions: list[int] = []  # Internal function type indices
         self.tables: list[TableEntry] = []
+        self.global_values_offset: int | None = None
+        self.table_slots_offset: int | None = None
+        self.table_owner: ModuleView | None = None
         self.memories: list[MemoryEntry] = []
         self.globals: list[GlobalEntry] = []
         self.exports_dict: list[ExportEntry] = []  # Export entries
@@ -552,9 +557,9 @@ class ModuleView:
         self.is_ready: bool = False
         # Decoded entity registry & RadixBinaryTreeView indexes ({META_BinarySearch})
         self.entity_registry: list[DecodedEntity] = []
-        self.export_tree: RadixBinaryTreeView | None = None
-        self.import_tree: RadixBinaryTreeView | None = None
-        self.entity_offset_tree: RadixBinaryTreeView | None = None
+        self.export_tree: RadixBinaryTreeView[ExportEntry] | None = None
+        self.import_tree: RadixBinaryTreeView[ImportEntry] | None = None
+        self.entity_offset_tree: RadixBinaryTreeView[DecodedEntity] | None = None
 
     def register_entity(
         self,
@@ -676,6 +681,31 @@ class FixedImports:
     providers: tuple[tuple[bytes, int], ...]
 
 
+type TableRead = Callable[[int], tuple[int, int] | None]
+
+
+def _element_writes(view: ModuleView, length: int) -> Iterator[tuple[int, int]]:
+    """Replay the active i32.const subset directly from ROM."""
+    section = view.sections.get(SectionID.ELEMENT)
+    if section is None:
+        return
+    stream = BinaryStream(view.rom_binary, section.payload_offset, section.payload_size)
+    for _ in range(stream.read_leb128_u32()):
+        if stream.read_leb128_u32() != 0 or stream.read_u8() != 0x41:
+            raise WasmVerifyError("Expected active i32.const element segment")
+        offset = stream.read_leb128_s32() & 0xFFFFFFFF
+        if stream.read_u8() != 0x0B:
+            raise WasmVerifyError("Missing end of element offset")
+        count = stream.read_leb128_u32()
+        if offset + count > length:
+            raise WasmVerifyError("Element exceeds table")
+        for i in range(count):
+            fn = stream.read_leb128_u32()
+            if fn >= view.num_imported_functions() + len(view.functions):
+                raise WasmVerifyError("Unknown element function")
+            yield offset + i, fn
+
+
 class WasmLoader:
     """
     WASM Loader & Verification engine.
@@ -689,30 +719,117 @@ class WasmLoader:
         max_wasm_pages: int = FB_CONF_MAX_WASM_PAGES,
     ):
         self._allocator = allocator
-        self._registry: dict[str, ModuleView] = {}
+        self._registry: list[ModuleView | None] = [None] * max_modules
+        self._preparing = False
+        self._count = 0
         self.max_modules = max_modules
         self.max_wasm_pages = max_wasm_pages
 
     def lookup(self, name: str) -> ModuleView | None:
-        return self._registry.get(name)
+        for i in range(self._count - 1, -1, -1):
+            view = self._registry[i]
+            if view is not None and view.module_name == name:
+                return view
+        return None
 
-    def prepare(self, module_name: str, wasm_binary: bytes | bytearray | memoryview) -> ModuleView:
+    def destroy(self) -> None:
+        if self._preparing:
+            raise WasmLinkError("Cannot destroy while preparing a module")
+        self._registry = []
+        self._count = 0
+        self._allocator.reset()
+
+    def _bind_table(self, view: ModuleView) -> ModuleView:
+        imp = next((i for i in view.imports if i.kind == ExternalKind.TABLE), None)
+        required = view.tables[0]
+        if imp is None:
+            if required.initial:
+                size = 8 * required.initial
+                base = self._allocator.allocate(size, alignment=4)
+                view.table_slots_offset = base
+                for pos in range(base, base + size, 8):
+                    struct.pack_into("<II", self._allocator.storage, pos, 0, 0)
+            return view
+        provider = self.lookup(imp.module_name)
+        if provider is None or not provider.is_ready or provider.table_owner is None:
+            raise WasmLinkError("Missing local table provider")
+        export = provider.lookup_export(imp.field_name)
+        if export is None or export.kind != ExternalKind.TABLE or export.index != 0:
+            raise WasmLinkError("Missing table export")
+        owner = provider.table_owner
+        actual = owner.tables[0]
+        if actual.initial < required.initial or (
+            required.maximum is not None
+            and (actual.maximum is None or actual.maximum > required.maximum)
+        ):
+            raise WasmLinkError("Incompatible table limits")
+        return owner
+
+    def _initialize_table(
+        self, view: ModuleView, start: Callable[[TableRead], bool] | None
+    ) -> None:
+        owner = self._bind_table(view)
+        view.table_owner = owner
+        length = owner.tables[0].initial
+        base = owner.table_slots_offset or 0
+        storage = self._allocator.storage
+        for _ in _element_writes(view, length):
+            pass  # Validate the whole stream before executing start or publishing.
+
+        def preview(index: int) -> tuple[int, int] | None:
+            if not 0 <= index < length:
+                raise WasmVerifyError("Invalid table index")
+            module, fn = struct.unpack_from("<II", storage, base + 8 * index)
+            result = (module - 1, fn) if module else None
+            for slot, candidate in _element_writes(view, length):
+                if slot == index:
+                    result = (self._count, candidate)
+            return result
+
+        if view.start_func_idx is not None and (start is None or not start(preview)):
+            raise WasmLinkError("Table initialization start failed")
+        for slot, fn in _element_writes(view, length):
+            struct.pack_into("<II", storage, base + 8 * slot, self._count + 1, fn)
+
+    def prepare(
+        self,
+        module_name: str,
+        wasm_binary: bytes | bytearray | memoryview,
+        *,
+        start: Callable[[TableRead], bool] | None = None,
+    ) -> ModuleView:
         """
         Parses and verifies ROM-resident WASM binary, constructing ModuleView.
         Guarantees full transactional rollback via BumpAllocator on failure.
         `{ROMParsing}` `{ZeroCopyIndexing}` `{LightweightVerifier}`
         """
-        if len(self._registry) >= self.max_modules:
+        if self._count >= len(self._registry):
             raise WasmLinkError(f"Module registry limit ({self.max_modules}) exceeded")
+        if self._preparing:
+            raise WasmLinkError("Cannot nest module preparation")
+        self._preparing = True
         save_point = self._allocator.save()
         try:
             view = self._parse_and_verify(module_name, wasm_binary)
-            self._registry[module_name] = view
+            if len(view.tables) > 1:
+                raise WasmVerifyError("Only one function table is supported")
+            if view.globals:
+                view.global_values_offset = self._allocator.allocate(
+                    8 * len(view.globals), alignment=8
+                )
+            if view.tables:
+                if view.imports:
+                    self._resolve_local_imports(view, None)
+                self._initialize_table(view, start)
+            self._registry[self._count] = view
+            self._count += 1
             return view
         except Exception:
             # Transactional rollback of any scratch allocations
             self._allocator.restore(save_point)
             raise
+        finally:
+            self._preparing = False
 
     def _parse_and_verify(
         self, module_name: str, wasm_binary: bytes | bytearray | memoryview
@@ -978,6 +1095,11 @@ class WasmLoader:
 
     def resolve_imports(self, module: ModuleView, plan: FixedImports | None = None) -> bool:
         """Bind current instances only after all imports pass the same checks."""
+        if not any(local is module for local in self._registry):
+            raise WasmLinkError("Foreign or unpublished module")
+        return self._resolve_local_imports(module, plan)
+
+    def _resolve_local_imports(self, module: ModuleView, plan: FixedImports | None) -> bool:
         module.is_ready = False
         module.resolved_imports.clear()
         checked = self._checked_imports(module, plan)
@@ -1111,7 +1233,8 @@ def _build_test_wasm_binary(
 
 def test_wasm_loader_lifecycle_and_verification() -> None:
     runtime_allocator = BumpAllocator()
-    loader = WasmLoader(runtime_allocator)
+    # Three initial modules, two replacements and one link-check input.
+    loader = WasmLoader(runtime_allocator, max_modules=6)
     # 1. Normal prepare & parse
     valid_wasm = _build_test_wasm_binary(export_names=["zeta", "alpha", "beta"])
     view = loader.prepare("math_module", valid_wasm)
@@ -1245,8 +1368,16 @@ def test_wasm_loader_lifecycle_and_verification() -> None:
     # Module metadata stays allocated until the owning runtime is destroyed.
     assert loader.lookup("app_module") is app_view
     assert runtime_allocator.offset > watermark_before
-    runtime_allocator.reset()
-    assert runtime_allocator.offset == 0
+    used = runtime_allocator.offset
+    try:
+        loader.prepare("lib_module", lib_wasm)
+    except WasmLinkError:
+        pass
+    else:
+        raise AssertionError("Reusing a name bypassed the module limit")
+    assert loader.lookup("lib_module") is new_lib and runtime_allocator.offset == used
+    loader.destroy()
+    assert runtime_allocator.offset == 0 and loader.lookup("lib_module") is None
     print("[PASS] All WASM Loader concept tests passed successfully.")
 
 
@@ -1372,7 +1503,45 @@ def test_wasm_loader_hash_radix_binary_tree_view_symbol_lookup() -> None:
     print("[PASS] Hash + RadixBinaryTreeView symbol and import lookup verified successfully.")
 
 
+def test_instance_storage() -> None:
+    header = bytes.fromhex("0061736d01000000")
+    table = bytes.fromhex("040401700001")
+    value = bytes.fromhex("0606017f0141000b")
+    arena = BumpAllocator(80)
+    loader = WasmLoader(arena)
+    for oversized in [bytes.fromhex("0406017000818002"), bytes.fromhex("040401700002") + value]:
+        try:
+            loader.prepare("too_large", header + oversized)
+        except MemoryError:
+            assert arena.offset == 0 and loader.lookup("too_large") is None
+        else:
+            raise AssertionError("Unbounded table allocation")
+    owned = loader.prepare("owned", header + table + value)
+    assert (owned.global_values_offset, owned.table_slots_offset, arena.offset) == (64, 72, 80)
+    loader.destroy()
+    provider = header + table + bytes.fromhex("07050101740100")
+    consumer = header + bytes.fromhex(
+        "010401600000020901016d01740170000103030200000801010907010041000b01010a070202000b02000b"
+    )
+    arena = BumpAllocator(136)
+    loader = WasmLoader(arena)
+    src = loader.prepare("m", provider)
+    assert src.table_slots_offset == 64
+    for target in (WasmLoader(BumpAllocator()), loader):
+        try:
+            target.prepare("failed", consumer, start=lambda read: False)
+        except WasmLinkError as error:
+            assert ("start failed" if target is loader else "not found") in str(error)
+        else:
+            raise AssertionError("Invalid provider or failed start was accepted")
+        assert arena.offset == 72 and struct.unpack_from("<II", arena.storage, 64) == (0, 0)
+    borrowed = loader.prepare("borrowed", consumer, start=lambda read: read(0) == (1, 1))
+    assert borrowed.table_slots_offset is None and arena.offset == 136
+    assert borrowed.table_owner is src and struct.unpack_from("<II", arena.storage, 64) == (2, 1)
+
+
 if __name__ == "__main__":
+    test_instance_storage()
     test_wasm_loader_lifecycle_and_verification()
     test_wasm_loader_radix_binary_tree_offset_indexing()
     test_wasm_loader_hash_radix_binary_tree_view_symbol_lookup()

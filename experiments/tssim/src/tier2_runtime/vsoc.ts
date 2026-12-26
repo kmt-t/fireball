@@ -1,8 +1,8 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { BumpArena, RingBuffer } from "../tier1_core/containers.ts";
+import { type BumpArena, RingBuffer } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
+import { RuntimeStacks, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
 import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
@@ -13,6 +13,7 @@ import {
   VMMIO_HOOK_VIRQ,
   VMMIO_IPCR_BASE,
   VMMIO_PAGE_SIZE,
+  VmmioMappings,
   VmmioSpace,
   WASM_PAGE_SIZE,
   type MmioDeviceHandler,
@@ -37,9 +38,9 @@ export interface GuestImports {
 }
 
 interface RegisteredModule {
-  readonly name: string;
+  readonly name?: string;
   readonly mod: WasmModuleView;
-  readonly ctx?: ExecutionContext;
+  readonly instance: Pick<ExecutionContext, "memory" | "globals" | "table" | "importedFuncs">;
 }
 
 function funcTypesMatch(a: FuncType, b: FuncType): boolean {
@@ -59,6 +60,7 @@ function funcTypesMatch(a: FuncType, b: FuncType): boolean {
 export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "trapped";
 
 export class VsocRuntime {
+  private readonly stacks: RuntimeStacks;
   private readonly config: SystemConfig;
   private readonly interpreter: WasmInterpreter;
   private readonly startupEvents: RuntimeEventSink;
@@ -66,10 +68,11 @@ export class VsocRuntime {
   readonly virq: VirqController;
   readonly instanceId: number;
   readonly controlUri: string;
-  private readonly moduleRegistry: (RegisteredModule | undefined)[];
+  private moduleRegistry: (RegisteredModule | undefined)[];
   private readonly ipcrSnapshot = new Uint32Array(1024);
   private readonly passthroughBacking = new Uint8Array(VMMIO_PAGE_SIZE);
-  private metadataArena: BumpArena;
+  private moduleCount = 0;
+  #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
   private state: VsocState = "stopped";
   private memory: VmmioSpace | null = null;
   private memoryIsImported = false;
@@ -77,8 +80,11 @@ export class VsocRuntime {
   private lastExecOutcome: ExecOutcome | null = null;
   lastRecoveryStrategy: import("../tier1_core/types.ts").RecoveryStrategy = "ignore";
 
-  constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink, instanceId = 0) {
+  constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink,
+    metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId = 0) {
     this.config = config;
+    this.stacks = new RuntimeStacks(config);
+    this.mappings = new VmmioMappings(config.vmmioMaxPtes, config.vmmioTlbEntries, config.maxShmBlocks, config.maxShmPages);
     this.interpreter = interpreter;
     this.startupEvents = startupEvents;
     this.instanceId = instanceId;
@@ -91,7 +97,7 @@ export class VsocRuntime {
       config.virqMaxSources,
     );
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
-    this.metadataArena = new BumpArena(config.runtimeArenaBytes);
+    this.#metadata = metadata;
   }
 
   /**
@@ -128,13 +134,13 @@ export class VsocRuntime {
     return ok(this.state);
   }
 
-  private vdmaHandler?: VdmaHandler;
+  private readonly mappings: VmmioMappings;
+  private mappingsReady = false;
   onMemoryChanged?: (space: VmmioSpace | null) => void;
   onRecovered?: () => void;
 
   setVdmaHandler(handler: VdmaHandler | null): void {
-    this.vdmaHandler = handler ?? undefined;
-    if (this.memory) this.memory.vdmaHandler = this.vdmaHandler;
+    this.mappings.vdmaHandler = handler ?? undefined;
   }
 
   get executionState(): VsocState {
@@ -163,33 +169,49 @@ export class VsocRuntime {
     return r.ok ? ok(undefined) : err(r.error);
   }
 
+  // A name may only alias an instance already published in this runtime.
   registerModule(name: string, mod: WasmModuleView, ctx?: ExecutionContext): boolean {
-    if (name.length === 0) return false;
-    if (ctx && mod.exports.some((e) => e.kind === "table")) {
-      for (let i = 0; i < ctx.table.slots.length; i += 1) {
-        const entry = ctx.table.slots[i];
-        if (typeof entry === "number") {
-          ctx.table.slots[i] = ctx.makeTableEntry(entry);
-        }
-      }
+    if (!name || !this.atSafePoint || !this.#metadata) return false;
+    const index = this.moduleRegistry.findIndex((slot) => slot?.mod === mod);
+    const local = this.moduleRegistry[index];
+    if (!local || (ctx && (ctx.mod !== mod || ctx.stacks !== this.stacks))) return false;
+    if (local.name === name) return this.findRegisteredSlot(name) === local;
+    if (!local.name) this.moduleRegistry[index] = { ...local, name };
+    else {
+      if (this.moduleCount >= this.moduleRegistry.length) return false;
+      this.moduleRegistry[this.moduleCount++] = { ...local, name };
     }
-    let empty = -1;
-    for (let i = 0; i < this.moduleRegistry.length; i += 1) {
-      const slot = this.moduleRegistry[i];
-      if (!slot) {
-        if (empty < 0) empty = i;
-      } else if (slot.name === name) {
-        this.moduleRegistry[i] = { name, mod, ctx };
-        return true;
-      }
-    }
-    if (empty < 0) return false;
-    this.moduleRegistry[empty] = { name, mod, ctx };
     return true;
   }
 
+  private appendModule(name: string | undefined, mod: WasmModuleView, ctx: ExecutionContext): void {
+    const instance = {
+      memory: ctx.memory, globals: ctx.globals, table: ctx.table, importedFuncs: ctx.importedFuncs,
+    };
+    this.moduleRegistry[this.moduleCount++] = { name, mod, instance };
+  }
+
+  private memoryBinding(module: string, name: string, imports?: GuestImports): VmmioSpace | LinearMemory | undefined {
+    const supplied = imports?.memories?.findLast((m) => m.module === module && m.name === name)?.memory;
+    const source = this.findRegisteredSlot(module);
+    if (!source || !source.mod.exports.some((e) => e.kind === "memory")) return supplied;
+    const exported = source.mod.hasMemory && source.mod.exports.some((e) => e.kind === "memory" && e.index === 0 &&
+      decodeRomName(source.mod, e.nameOffset, e.nameLength) === name);
+    const local = source.instance.memory;
+    return exported && (!supplied || supplied === local.wasmMemory) ? local : undefined;
+  }
+
+  private exportedTable(module: string, name: string, imports?: GuestImports): WasmTable | null {
+    const source = this.findRegisteredSlot(module);
+    if (!source || !source.mod.exports.some((e) => e.kind === "table" && e.index === 0 &&
+        decodeRomName(source.mod, e.nameOffset, e.nameLength) === name)) return null;
+    const table = source.instance.table;
+    const supplied = imports?.tables?.findLast((t) => t.module === module && t.name === name);
+    return supplied && supplied.table !== table ? null : table;
+  }
+
   private findRegisteredSlot(name: string): RegisteredModule | null {
-    for (let i = 0; i < this.moduleRegistry.length; i += 1) {
+    for (let i = this.moduleCount - 1; i >= 0; --i) {
       const slot = this.moduleRegistry[i];
       if (slot && slot.name === name) return slot;
     }
@@ -209,11 +231,7 @@ export class VsocRuntime {
   }
 
   get registeredModuleCount(): number {
-    let n = 0;
-    for (let i = 0; i < this.moduleRegistry.length; i += 1) {
-      if (this.moduleRegistry[i]) n += 1;
-    }
-    return n;
+    return this.moduleCount;
   }
 
   private getExportFuncType(target: WasmModuleView, funcIndex: number): FuncType | undefined {
@@ -248,14 +266,14 @@ export class VsocRuntime {
     if (!gotType || !funcTypesMatch(wantType, gotType)) {
       return err(`Import signature mismatch: ${modName}.${fldName}`);
     }
-    if (importedFuncs && funcImportIdx !== undefined && slot.ctx) {
+    if (importedFuncs && funcImportIdx !== undefined) {
       importedFuncs[funcImportIdx] = {
         mod: slot.mod,
         funcIndex: exp.index,
-        memory: slot.ctx.memory,
-        globals: slot.ctx.globals,
-        table: slot.ctx.table,
-        importedFuncs: slot.ctx.importedFuncs,
+        memory: slot.instance.memory,
+        globals: slot.instance.globals,
+        table: slot.instance.table,
+        importedFuncs: slot.instance.importedFuncs,
       };
     }
     return ok(undefined);
@@ -277,11 +295,11 @@ export class VsocRuntime {
         : err(`Unresolved global import: ${modName}.${fldName}`);
     }
     if (imp.kind === "memory") {
-      return imports?.memories?.some((m) => m.module === modName && m.name === fldName)
+      return this.memoryBinding(modName, fldName, imports)
         ? ok(undefined)
         : err(`Unresolved memory import: ${modName}.${fldName}`);
     }
-    return imports?.tables?.some((t) => t.module === modName && t.name === fldName)
+    return this.exportedTable(modName, fldName, imports)
       ? ok(undefined)
       : err(`Unresolved table import: ${modName}.${fldName}`);
   }
@@ -301,21 +319,13 @@ export class VsocRuntime {
     return ok(undefined);
   }
 
-  private initializeMemory(mod: WasmModuleView, supplied?: LinearMemory): Result<VmmioSpace, WasmLoadError> {
-    const limit = this.config.maxLinearMemoryPages;
-    const declaredMax = mod.memoryLimits?.maxPages ?? null;
-    const backing = supplied ?? new LinearMemory(
-      mod.memoryLimits?.initialPages ?? 1, Math.min(declaredMax ?? limit, limit), declaredMax,
-    );
-    const vmmio = new VmmioSpace(backing, backing.maxPages, this.config.vmmioMaxPtes, this.config.vmmioTlbEntries,
-      this.config.maxShmBlocks, this.config.maxShmPages);
-    vmmio.vdmaHandler = this.vdmaHandler;
+  private initializeMappings(vmmio: VmmioSpace): void {
     vmmio.setMaxRegions(this.config.vmmioMaxRegions);
+    if (this.config.guestRamSize >= this.config.maxLinearMemoryPages * WASM_PAGE_SIZE) {
+      vmmio.setGuestRamWindow(this.config.guestRamSize);
+    }
     if (this.config.vmmioAllowedAddrs.length > 0) {
       vmmio.setAllowedRanges(this.config.vmmioAllowedAddrs);
-    }
-    if (this.config.guestRamSize >= backing.maxPages * WASM_PAGE_SIZE) {
-      vmmio.setGuestRamWindow(this.config.guestRamSize);
     }
     vmmio.registerHook(VMMIO_HOOK_IPCR, createReadOnlyPageHandler(() => this.ipcrSnapshot), VMMIO_IPCR_BASE, VMMIO_PAGE_SIZE);
     vmmio.registerHook(
@@ -327,6 +337,17 @@ export class VsocRuntime {
     if (this.config.vsocPassthroughBase !== 0 && this.config.vsocPassthroughBase !== this.config.vmmioVirqBase) {
       vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking);
     }
+    this.mappingsReady = true;
+  }
+
+  private initializeMemory(mod: WasmModuleView, supplied?: LinearMemory | VmmioSpace): Result<VmmioSpace, WasmLoadError> {
+    const limit = this.config.maxLinearMemoryPages;
+    const declaredMax = mod.memoryLimits?.maxPages ?? null;
+    const backing = supplied ?? new LinearMemory(
+      mod.memoryLimits?.initialPages ?? 1, Math.min(declaredMax ?? limit, limit), declaredMax,
+    );
+    const vmmio = backing instanceof VmmioSpace ? backing : new VmmioSpace(backing, this.mappings);
+    if (!this.mappingsReady) this.initializeMappings(vmmio);
     let segError: number | null = null;
     const copied = forEachDataSegment(mod, (offset, data) => {
       const wrote = vmmio.writeSlice(offset, data);
@@ -353,32 +374,45 @@ export class VsocRuntime {
   }
 
   load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
-    return this.executing(() => this.loadImpl(bytes, callerTaskId, imports));
+    if (!this.#metadata || !this.atSafePoint) {
+      return err({ code: "invalid_wasm_binary", message: "Runtime is unavailable for loading" });
+    }
+    if (this.moduleCount >= this.moduleRegistry.length) {
+      return err({ code: "unsupported_feature", message: "Runtime module limit reached" });
+    }
+    const arena = this.#metadata.arena;
+    const watermark = arena.save();
+    const before = this.moduleCount;
+    try {
+      return this.executing(() => this.loadImpl(bytes, arena, callerTaskId, imports));
+    } finally {
+      // Includes failures after decoding (linking, memory binding and start).
+      // Once published, observer failures must not rewind live metadata.
+      if (this.moduleCount === before) arena.restore(watermark);
+    }
   }
 
-  private loadImpl(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
-    // GOTCHA-VSOC-01: keep the published guest and its arena intact until commit.
-    const arena = this.execContext ? new BumpArena(this.config.runtimeArenaBytes) : this.metadataArena;
+  private loadImpl(bytes: Uint8Array, arena: BumpArena, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
     if (!this.execContext) {
       this.state = "trapped";
       this.lastExecOutcome = null;
-      arena.reset();
     }
-    let supplied: LinearMemory | undefined;
+    let supplied: LinearMemory | VmmioSpace | undefined;
     let suppliedTable: WasmTable | undefined;
     const loaded = loadWasmModule(bytes, arena, {
       importedGlobals: imports?.globals,
       resolveMemory: (module, name, limits) => {
-        const host = imports?.memories?.findLast((m) => m.module === module && m.name === name)?.memory;
+        const binding = this.memoryBinding(module, name, imports);
+        const host = binding instanceof VmmioSpace ? binding.wasmMemory : binding;
         if (!host || host.maxPages > this.config.maxLinearMemoryPages) return null;
         // GOTCHA-LOAD-02: the import minimum is a constraint, not an allocation size.
         if (host.buffer.byteLength < limits.initialPages * WASM_PAGE_SIZE) return null;
         if (limits.maxPages !== null && (host.declaredMax === null || host.declaredMax > limits.maxPages)) return null;
-        supplied = host;
+        supplied = binding;
         return host.buffer.byteLength;
       },
       resolveTable: (module, name, limits) => {
-        const host = imports?.tables?.findLast((t) => t.module === module && t.name === name)?.table;
+        const host = this.exportedTable(module, name, imports);
         if (!host || host.length < limits.initialPages) return null;
         if (limits.maxPages !== null && (host.declaredMax === null || host.declaredMax > limits.maxPages)) return null;
         suppliedTable = host;
@@ -412,14 +446,19 @@ export class VsocRuntime {
     }
     const memory = this.initializeMemory(mod, supplied);
     if (!memory.ok) return memory;
-    const candidate = new ExecutionContext(mod, memory.value, this.config, callerTaskId, importedFuncs, suppliedTable);
+    const candidate = new ExecutionContext(mod, memory.value, this.config, this.stacks, callerTaskId, importedFuncs, suppliedTable);
     let startOutcome: ExecOutcome | null = null;
     if (mod.startFuncIndex !== null) {
-      // The candidate must not rebind the active JIT, debugger or call stack.
+      candidate.bindStackTail(this.state === "stopped" ? undefined : this.execContext ?? undefined);
       const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
         undefined, this.interpreter.enableRpn);
-      startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
-        ?? starter.run(candidate, 1_000_000, true);
+      try {
+        startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
+          ?? starter.run(candidate, 1_000_000, true);
+      } finally {
+        // Discard references into unpublished metadata, including frames left by traps.
+        this.stacks.frames.fill(undefined, candidate.call_stack_base);
+      }
       if (startOutcome.kind !== "returned") {
         if (!this.execContext) this.lastExecOutcome = startOutcome;
         return err({
@@ -428,20 +467,21 @@ export class VsocRuntime {
         });
       }
     }
+    candidate.bindStackTail();
     this.interpreter.onModuleLoaded(candidate);
-    this.metadataArena = arena;
+    candidate.publishElements();
+    this.appendModule(imports?.moduleName, mod, candidate);
     this.lastExecOutcome = startOutcome;
     this.memory = memory.value;
     this.memoryIsImported = supplied !== undefined;
-    this.onMemoryChanged?.(memory.value);
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
       this.virqQueue.clear();
       this.virq.clear();
     }
     this.execContext = candidate;
-    if (imports?.moduleName) this.registerModule(imports.moduleName, mod, candidate);
     this.state = "stopped";
+    this.onMemoryChanged?.(memory.value);
     this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
     return ok(mod);
   }
@@ -530,13 +570,12 @@ export class VsocRuntime {
   private invokeVirqHandler(funcIdx: number, event: InterruptEvent): number {
     const ctx = this.execContext;
     if (!ctx) return VIRQ_RET_REJECT;
-    const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, ctx.caller_task_id, ctx.importedFuncs, ctx.table, false);
-    for (let i = 0; i < ctx.globals.length; i += 1) cbCtx.globals[i] = ctx.globals[i]!;
+    const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, this.stacks, ctx.caller_task_id, ctx.importedFuncs, ctx.table, ctx.globals);
+    cbCtx.bindStackTail(this.state === "stopped" ? undefined : ctx);
     const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
       undefined, this.interpreter.enableRpn);
     const args = [event.vectorId, event.sourceId, event.causeCode, event.payload0, event.payload1];
     const outcome = runner.prepareCall(cbCtx, funcIdx, args) ?? runner.run(cbCtx, 100_000, true);
-    for (let i = 0; i < ctx.globals.length; i += 1) ctx.globals[i] = cbCtx.globals[i]!;
     if (outcome.kind === "returned" && outcome.values.length > 0) {
       return Number(outcome.values[0]) >>> 0;
     }
@@ -559,7 +598,7 @@ export class VsocRuntime {
       for (const nodeId of chain) {
         const funcIdx = this.virq.activeNodeHandler(nodeId);
         if (funcIdx === null) continue;
-        const ret = this.invokeVirqHandler(funcIdx, ev);
+        const ret = this.executing(() => this.invokeVirqHandler(funcIdx, ev));
         handled += 1;
         if (ret === VIRQ_RET_REJECT) {
           this.startupEvents.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: funcIdx, value: ev.vectorId });
@@ -611,11 +650,7 @@ export class VsocRuntime {
     ctx.trap_code = TRAP_NONE;
     ctx.trap_reason = "";
     ctx.exit_code = 0;
-    ctx.operand_stack_pointer = ctx.operand_stack_base;
-    ctx.current_operand_stack_base = ctx.operand_stack_base;
-    ctx.local_stack_pointer = ctx.local_stack_base;
-    ctx.current_local_base = ctx.local_stack_base;
-    ctx.call_stack.length = 0;
+    ctx.resetStackPointers();
     ctx.loop_jump_count = 0;
     if (restoreGlobals) {
       for (let i = 0; i < ctx.mod.globals.length; i += 1) {
@@ -625,13 +660,19 @@ export class VsocRuntime {
   }
 
   destroy(): void {
+    if (!this.#metadata) return;
+    if (!this.atSafePoint) throw new Error("Cannot destroy an executing runtime");
+    const metadata = this.#metadata;
+    this.#metadata = undefined;
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
       this.execContext = null;
     }
     this.virqQueue.clear();
     this.virq.clear();
-    this.metadataArena.reset();
+    this.moduleRegistry = [];
+    this.moduleCount = 0;
+    metadata.release();
     this.memory = null;
     this.onMemoryChanged?.(null);
     this.lastExecOutcome = null;

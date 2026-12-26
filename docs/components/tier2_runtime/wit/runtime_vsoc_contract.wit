@@ -4,8 +4,11 @@ package fireball:vsoc@0.1.0;
 /// {EnvironmentPointer} {VsocRuntime_Layout}
 interface environment {
     /// ゲスト実行に必要なリニアメモリとglobal領域の論理ビュー。
+    /// 実行スタックはランタイム内部で共有し、モジュールの環境には含めない。
+    /// 関数参照と関数テーブルは同一ランタイム内でのみ解決し、境界を越えて貸与しない。
     record vsoc-runtime {
-        /// ゲストから見たリニアメモリ基点。
+        /// 実行中の関数の定義元が参照するリニアメモリのゲスト基点。
+        /// vMMIO の写像とアクセス検査はランタイム内で共通。
         mem-base: u32,
         /// リニアメモリの有効バイト数。インポート時は提供元の現在のバイト長。
         mem-size: u32,

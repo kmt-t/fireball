@@ -110,6 +110,8 @@ export interface ModuleArenaLayout {
   readonly importsOffset: number;
   readonly funcTypeIndicesOffset: number;
   readonly globalsOffset: number;
+  readonly globalValuesOffset: number | null;
+  readonly tableSlotsOffset: number | null;
   readonly exportsOffset: number;
   readonly functionsOffset: number;
   readonly blocksOffset: number;
@@ -229,7 +231,9 @@ const ARENA_HEADER_BYTES = 64;
 const ARENA_FUNC_TYPE_BYTES = 8;
 const ARENA_IMPORT_BYTES = 16;
 const ARENA_FUNC_TYPE_IDX_BYTES = 2;
-const ARENA_GLOBAL_BYTES = 12;
+const ARENA_GLOBAL_BYTES = 12; // definition, independent of the current value
+const GLOBAL_VALUE_BYTES = 8; // widest scalar
+const TABLE_SLOT_BYTES = 8; // module and function indices (u32 each)
 const ARENA_EXPORT_BYTES = 12;
 const ARENA_FUNC_BYTES = 24;
 const ARENA_BLOCK_BYTES = 24;
@@ -255,13 +259,15 @@ interface ModuleCounts {
   dataSegmentCount: number;
   dataCount: number | null;
   memoryCount: number;
+  importedTables: number;
+  definedTables: number;
 }
 
 function arenaReserve(arena: BumpArena | undefined, sizeBytes: number, align: number): number {
   if (!arena) return 0;
   const off = arena.alloc(sizeBytes, align);
   if (off === null) {
-    throw new WasmDecodeError(`Runtime metadata arena exhausted (need ${sizeBytes}B, rem ${arena.remaining}B)`);
+    throw new WasmDecodeError(`Runtime arena exhausted (need ${sizeBytes}B, rem ${arena.remaining}B)`);
   }
   return off;
 }
@@ -286,7 +292,7 @@ function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
     readRomNameSpan(sec);
     const kind = sec.readU8();
     if (kind === 0) { sec.readU32(); counts.funcImportCount += 1; }
-    else if (kind === 1) { sec.readU8(); readLimits(sec); }
+    else if (kind === 1) { sec.readU8(); readLimits(sec); counts.importedTables += 1; }
     else if (kind === 2) { readLimits(sec); counts.memoryCount += 1; }
     else if (kind === 3) { readValType(sec); sec.readU8(); counts.globalCount += 1; }
     else throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
@@ -309,6 +315,8 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     dataSegmentCount: 0,
     dataCount: null,
     memoryCount: 0,
+    importedTables: 0,
+    definedTables: 0,
   };
   const root = new ByteCursor(bytes, 8, bytes.byteLength);
   let lastOrder = 0;
@@ -330,6 +338,7 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     if (id === 1) counts.typeCount = sec.readU32();
     else if (id === 2) countImportSection(sec, counts);
     else if (id === 3) counts.funcCount = sec.readU32();
+    else if (id === 4) counts.definedTables = sec.readU32();
     else if (id === 5) counts.memoryCount += sec.readU32();
     else if (id === 6) counts.globalCount += sec.readU32();
     else if (id === 7) counts.exportCount = sec.readU32();
@@ -870,6 +879,13 @@ export function loadWasmModule(
 
     // Pass 1: validate section headers/order/bounds and collect exact fixed capacities.
     const counts = scanModulePass1(bytes);
+    const tables = counts.importedTables + counts.definedTables;
+    if (limits?.maxTables !== undefined && tables > limits.maxTables) {
+      throw new WasmDecodeError(`Table count ${tables} exceeds maxTables (${limits.maxTables})`);
+    }
+    if (tables > 1) {
+      return err({ code: "unsupported_feature", message: "Only one function table is supported", recovery: "ignore" });
+    }
     if (counts.memoryCount > 1) {
       if (arena) arena.restore(watermark);
       return err({ code: "unsupported_feature", message: "Only single linear memory is supported ({Wasm32Only})", recovery: "ignore" });
@@ -1051,9 +1067,6 @@ export function loadWasmModule(
         }
         case 4: {
           const tableCount = sec.readU32();
-          if (limits?.maxTables !== undefined && tableCount > limits.maxTables) {
-            throw new WasmDecodeError(`Table count ${tableCount} exceeds maxTables (${limits.maxTables})`);
-          }
           if (tableCount > 0) {
             sec.readU8();
             const tblLimits = readLimits(sec);
@@ -1091,6 +1104,7 @@ export function loadWasmModule(
             const nameSpan = readRomNameSpan(sec);
             const kb = sec.readU8();
             const index = sec.readU32();
+            if (kb === 1 && (tables !== 1 || index !== 0)) throw new WasmDecodeError("Unknown table export");
             exports[exportsLen++] = {
               nameOffset: nameSpan.offset,
               nameLength: nameSpan.length,
@@ -1320,6 +1334,10 @@ export function loadWasmModule(
       (exportIndex.size + importIndex.size + entityOffsetIndex.size) * ARENA_RADIX_ENTRY_BYTES +
       (exportIndex.radixTable.length + importIndex.radixTable.length + entityOffsetIndex.radixTable.length) * ARENA_RADIX_BUCKET_BYTES;
     const radixOffset = arenaReserve(arena, radixBytes, 4);
+    // Instance storage belongs to this same load. No charge for a provider's slots.
+    const globalValuesOffset = globalsLen ? arenaReserve(arena, globalsLen * GLOBAL_VALUE_BYTES, 8) : null;
+    const tableSlotsOffset = counts.definedTables && tableSize
+      ? arenaReserve(arena, tableSize * TABLE_SLOT_BYTES, 4) : null;
     const arenaLayout: ModuleArenaLayout | null = arena
       ? {
           totalBytes: arena.used - watermark,
@@ -1328,6 +1346,8 @@ export function loadWasmModule(
           importsOffset,
           funcTypeIndicesOffset,
           globalsOffset,
+          globalValuesOffset,
+          tableSlotsOffset,
           exportsOffset,
           functionsOffset,
           blocksOffset,

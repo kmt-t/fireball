@@ -98,6 +98,10 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | FORMAL-VMMIO-01 | Stage 1 ゲスト RAM と vMMIO の非エイリアス | `Tier2.guestRam_never_aliases_vmmio` | `sorry` なしで証明成立 |
 | FORMAL-VMMIO-02 | 非ラップ境界不等式と範囲外ストア不変性 | `Wasm.safeInBounds_iff_add_le`, `Wasm.checkedStore_oob_no_mutation`, `Wasm.checkedStore_preserves_length` | `sorry` なしで証明成立 |
 
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.shared_vmmio`、`imported_alias`、`distinct_backings` はランタイム共通の上位アドレス解決、同一実体の参照、独立した実体の分離を扱う。写像と権限検査の実装は抽象化している。
+
+A と B が別々の RAM を定義し、C が A のメモリをインポートする構成を [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) と [vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) で検査する。B から A を呼ぶ場合の転送先、拡張後の境界、モジュールをまたぐ TLB ヒット時の権限、SHM と HAL の解除結果を照合する。
+
 ### 実装上の注意点に対応する検証
 <!-- traceability: {GOTCHA-VMMIO-01} {GOTCHA-VMMIO-02} {GOTCHA-VMMIO-03} -->
 

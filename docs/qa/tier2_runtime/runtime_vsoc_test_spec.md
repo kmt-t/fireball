@@ -332,7 +332,7 @@ guestの借用ビューをunmap越しに保持しない。
 | `TEST-VSOC-69` | 手動SHMマッピングとPASSTHROUGHが同じ物理RAMを指す。仮想順と物理順の逆転、同一範囲、前後重複を、転送前byte列から導く物理配列全体と比較する。専用importの重複保証へ拡大しない |
 | TEST-VSOC-70、TEST-VSOC-71 | 元と先でFC=12、予約FC、未マップD/S/Pを拒否する。全byteと制御レジスタを保存する。有効L/D/S/Pのゼロ長とリニア末尾は成功し、末尾+1はtrapとなる |
 | `TEST-VSOC-72` | 必須のunmap→拒否→map→転送を含む履歴を生成する。各操作後のbyte、PTE、所有者を独立した状態と比較する。冗長なmap/unmapは発行しない |
-| `TEST-VSOC-72` | 実SharedBlockのrelease→grant→claimを使う。TLB充填後の旧マッピングを撤去し、旧所有者を拒否する。データ保存と新所有者からの転送を照合する。所有権を失ったSharedBlockのビューは使わない |
+| `TEST-VSOC-72` | 実SharedBlockのRevoke→Grant→claimを使う。TLB充填後の旧マッピングを撤去し、旧所有者を拒否する。データ保存と新所有者からの転送を照合する。所有権を失ったSharedBlockのビューは使わない |
 
 Hypothesisは任意byte列の転送を64例、物理aliasを48例、境界拒否と再利用を48例、DYNAMIC履歴を32例まで生成する。
 本実行ではそれぞれ64、48、48、32例が成功した。
@@ -406,7 +406,7 @@ LoaderとDebuggerの補助統合ケースには、実際に観測する操作と
 
 - TEST-VSOC-60、TEST-VSOC-61の生成範囲はoffset 0〜192・長さ0〜64である。実メモリ末尾と大きい重複copyは固定例で検査する。全入力・全履歴の網羅は未証明である。
 - TEST-VSOC-68のread/write切替はPASSTHROUGHで検査する。DYNAMICと実SHMは既存APIで定めた許可と非所有者拒否を検査し、独立した全許可組合せの証拠へ拡大しない。
-- TEST-VSOC-69のaliasは手動SHMとPASSTHROUGHの物理RAMマッピングを対象とする。全種別間のaliasを保証しない。TEST-VSOC-72のSHM移譲は固定のrelease→grant→claimであり、任意の所有権移譲履歴は未検証である。
+- TEST-VSOC-69のaliasは手動SHMとPASSTHROUGHの物理RAMマッピングを対象とする。全種別間のaliasを保証しない。TEST-VSOC-72のSHM移譲は固定のRevoke→Grant→claimであり、任意の所有権移譲履歴は未検証である。
 - TEST-VSOC-62、TEST-VSOC-63、TEST-VSOC-66、TEST-VSOC-73は外部転送サービスモックと実client・COOSの境界で検査した。製品のSystem転送サービスへ実非同期driverを結線した証拠にはしない。下位サービスの開始・待機・停止を検査する場合も、デバイス境界をモックで制御できる。
 - 非同期対象の安全性検証を、同期対象に非同期化を要求する根拠にしない。完了待ちの転送先は途中まで書き込まれ得るため、pending中の全byte不変を受入れ条件にしない。
 - DYNAMICの `map-buffer` が返すBUSYはマッピング占有の契約である。TEST-VSOC-66は対象driverが定める転送engineの開始拒否だけを検査し、全vDMA共通のBUSY結果を新設しない。

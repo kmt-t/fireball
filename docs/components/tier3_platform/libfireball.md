@@ -1,4 +1,4 @@
-# libfireball ゲストアダプタ コンポーネント設計書
+# libfireball ゲストアダプタ コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      contract-only: true
      implementation: experiments/tssim/src/tier3_platform/libfireball.ts

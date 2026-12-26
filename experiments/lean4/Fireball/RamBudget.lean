@@ -1,3 +1,5 @@
+import Fireball.StaticConfig
+import Fireball.Tier2
 import Fireball.RamBudget.Kernel
 
 /-!
@@ -41,5 +43,77 @@ theorem with_kernel (extra : Nat) (h : extra ≤ 320) :
   have ram : totalBytes ≤ 32 * 1024 := Nat.le.intro ram_fits.2
   exact ⟨Nat.le_trans bound static_fits.2,
     Nat.le_trans (Nat.add_le_add_right bound stackBytes) ram⟩
+
+open StaticConfig.Tasks
+
+/-- Account for every slot, including the dynamic pool when idle.
+    With the same FIFO and channels, each additional slot costs 80 B. -/
+theorem layout_charge (p : Layout) :
+    Kernel.fixedFor (p.builtin + p.services + p.dynamic) = 448 + 80 * p.capacity := by
+  have := p.fits
+  simp only [Layout.dynamic, Kernel.fixedFor, Kernel.tcbBytes, Kernel.eventBytes,
+    Kernel.channelBytes, Kernel.controlBytes]
+  omega
+
+theorem layout_budget (p : Layout) (cap : p.capacity ≤ Kernel.taskCapacity)
+    (extra : Nat) (overhead : extra ≤ 320) :
+    let coos := Kernel.fixedFor (p.builtin + p.services + p.dynamic) + extra
+    let used := coos + Kernel.sharedBytes + nonKernelBytes
+    coos ≤ Kernel.coosLimit ∧ used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024 := by
+  have bound := with_kernel extra overhead
+  have coos := (Kernel.coos_fits_iff extra).mpr overhead
+  have fixed : Kernel.fixedBytes = 448 + 80 * Kernel.taskCapacity := by decide
+  rw [layout_charge]
+  dsimp only at *
+  omega
+
+def tcbOffset {p : Layout} (x : Owner p) := (slot x - 1) * Kernel.tcbBytes
+
+/-- Embed the configured slots into the reserved TCB array and lift its
+    disjoint intervals to the single-guest memory budget. -/
+theorem placement_fits (p : Layout) (cap : p.capacity ≤ Kernel.taskCapacity)
+    (extra : Nat) (overhead : extra ≤ 320) :
+    (∀ x : Owner p, tcbOffset x + Kernel.tcbBytes ≤ p.capacity * Kernel.tcbBytes) ∧
+    (∀ x y : Owner p, x ≠ y →
+      tcbOffset x + Kernel.tcbBytes ≤ tcbOffset y ∨
+      tcbOffset y + Kernel.tcbBytes ≤ tcbOffset x) ∧
+    (let used := Kernel.fixedFor (p.builtin + p.services + p.dynamic) + extra +
+        Kernel.sharedBytes + nonKernelBytes
+     used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024) := by
+  refine ⟨?_, ?_, (layout_budget p cap extra overhead).2⟩
+  · intro x
+    have hx := valid x
+    simp only [tcbOffset, Kernel.tcbBytes, Kernel.eventBytes]
+    omega
+  · intro x y ne
+    have hx := valid x
+    have hy := valid y
+    have h : slot x ≠ slot y := fun eq => ne (unique x y eq)
+    simp only [tcbOffset, Kernel.tcbBytes, Kernel.eventBytes]
+    omega
+
+/-- Sensitivity of the single-guest example to separately backed VM heaps.
+    Charge only heaps not already included in the other reservations. Hold
+    the remaining components fixed; this is not a multi-VM sizing theorem. -/
+theorem additional_heaps_fit_iff (p : Layout) (sizes : List Nat) (extra : Nat) :
+    let coos := Kernel.fixedFor (p.builtin + p.services + p.dynamic) + extra
+    let heaps := (sizes.map Tier2.VmHeap.width).sum
+    let used := coos + Kernel.sharedBytes + nonKernelBytes + heaps
+    (coos ≤ Kernel.coosLimit ∧ used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024) ↔
+      (80 * p.capacity + extra ≤ 1600 ∧ 80 * p.capacity + extra + heaps ≤ 3132) := by
+  have other : Kernel.sharedBytes + nonKernelBytes = 17924 := by decide
+  rw [layout_charge]
+  simp only [Kernel.coosLimit, stackBytes]
+  omega
+
+example (p : Layout) :
+    let coos := Kernel.fixedFor (p.builtin + p.services + p.dynamic) + 320
+    let used := coos + Kernel.sharedBytes + nonKernelBytes + ([2048].map Tier2.VmHeap.width).sum
+    (coos ≤ Kernel.coosLimit ∧ used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024) ↔
+      p.capacity ≤ 9 := by
+  refine (additional_heaps_fit_iff p [2048] 320).trans ?_
+  have size : ([2048].map Tier2.VmHeap.width).sum = 2048 := by decide
+  rw [size]
+  omega
 
 end Fireball.RamBudget

@@ -1,3 +1,4 @@
+import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import { err, ok, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcRouter } from "./ipc.ts";
 import type { CoosKernel, TaskStepOutcome } from "../tier1_core/coos.ts";
@@ -16,16 +17,20 @@ export interface ServicePolicy {
 export type FaultReporter = (reason: string) => boolean;
 export type ServiceStatus = Readonly<Pick<SystemService, "name" | "currentState" | "restarts">>;
 
-export interface ServiceLoadDescriptor {
+interface ServiceDefinition {
   readonly bindFaultReporter?: (report: FaultReporter) => void;
   readonly name: string;
   readonly dependencies?: readonly string[];
   readonly policy?: ServicePolicy;
   readonly role?: SecurityRole;
-  /** Single-use handlers may retain a message. Only a factory can bind a new lifetime. */
-  readonly step?: ServiceStep;
-  readonly createStep?: () => ServiceStep;
 }
+
+/** One-shot handlers may retain a request. Only factories can restart. */
+export type ServiceLoadDescriptor = ServiceDefinition & (
+  | { readonly step: ServiceStep; readonly createStep?: never;
+      readonly policy?: ServicePolicy & { readonly restartDelaysMs?: readonly [] } }
+  | { readonly createStep: () => ServiceStep; readonly step?: never }
+);
 
 export class SystemService {
   readonly name: string;
@@ -92,7 +97,8 @@ export class SystemService {
   }
 }
 
-export function loadService(descriptor: ServiceLoadDescriptor): Result<SystemService, ServiceError> {
+/** Standalone request model, outside the managed registry. */
+export function loadService(descriptor: { readonly name: string }): Result<SystemService, ServiceError> {
   const svc = new SystemService(descriptor.name);
   const started = svc.start();
   if (!started.ok) return started;
@@ -102,29 +108,28 @@ export function loadService(descriptor: ServiceLoadDescriptor): Result<SystemSer
 /** Bind exactly one execution instance. Never re-enter a failed step. */
 export function loadServiceFromUri(
   uri: string,
-  _policy: ServicePolicy = {},
-  coos?: CoosKernel,
+  coos: CoosKernel,
   role: SecurityRole = "core_service",
-  step?: ServiceStep,
+  step: ServiceStep,
   bindTask?: (id: TaskId) => void,
   restarts = 0,
+  reservation?: FixedTaskSlot,
 ): Result<SystemService, ServiceError> {
-  const svc = new SystemService(uri, !!coos);
-  if (coos && step) {
-    const task = coos.registerTask(uri, role, () => {
-      try {
-        const result = step(svc);
-        if (svc.failure !== null) return "done";
-        if (result === "done") svc.unpublish();
-        return result;
-      } catch (e) {
-        svc.fail(e instanceof Error ? e.message : String(e));
-        return "done";
-      }
-    }, undefined, uri);
-    if (!task.ok) return err("not_running");
-    bindTask?.(task.value);
-  }
+  if (typeof step !== "function") return err("not_running");
+  const svc = new SystemService(uri, true);
+  const task = coos.registerTask(uri, role, () => {
+    try {
+      const result = step(svc);
+      if (svc.failure !== null) return "done";
+      if (result === "done") svc.unpublish();
+      return result;
+    } catch (e) {
+      svc.fail(e instanceof Error ? e.message : String(e));
+      return "done";
+    }
+  }, reservation, uri);
+  if (!task.ok) return err("not_running");
+  bindTask?.(task.value);
   svc.start(restarts);
   return ok(svc);
 }
@@ -142,12 +147,23 @@ export function superviseServices(
   descriptors: readonly ServiceLoadDescriptor[],
   coos: CoosKernel,
   ipc: IpcRouter,
+  reservations: readonly FixedTaskSlot[],
 ) {
-  const remaining = [...descriptors];
+  if (reservations.length !== descriptors.length) throw new Error("Missing service task reservations");
+  // Snapshot the configuration before any factory or observer can run.
+  const remaining = descriptors.map(d => ({
+    ...d, dependencies: [...(d.dependencies ?? [])],
+    policy: {
+      restartDelaysMs: [...(d.policy?.restartDelaysMs ?? [])],
+      resetAfterMs: d.policy?.resetAfterMs,
+      onEventRestart: d.policy?.onEventRestart,
+    },
+  }));
+  const usedSteps = new WeakSet<ServiceStep>();
   const services: SystemService[] = [];
   const statuses: ServiceStatus[] = [];
   const slots: {
-    desc: ServiceLoadDescriptor;
+    desc: typeof remaining[number];
     revoke?: (() => void) | undefined;
     id?: TaskId | undefined;
     timer?: TaskId | undefined;
@@ -166,13 +182,15 @@ export function superviseServices(
     if (!canStart()) return false;
     const previous = services[i];
     const step = d.createStep ? d.createStep() : d.step;
+    if (typeof step !== "function" || usedSteps.has(step)) return false;
+    usedSteps.add(step);
     // Keep the reporter inert until registration succeeds. A failed bind cannot
     // leave a live task or a reporter that will activate on a later attempt.
     const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
     // Factory and observer callbacks may have requested shutdown or lost a dependency.
     if (!canStart()) return false;
-    const loaded = loadServiceFromUri(d.name, d.policy, coos, d.role, step,
-      id => { slot.id = id; }, previous ? previous.restarts + 1 : 0);
+    const loaded = loadServiceFromUri(d.name, coos, d.role, step,
+      id => { slot.id = id; }, previous ? previous.restarts + 1 : 0, reservations[i]);
     if (!loaded.ok) return false;
     const svc = loaded.value;
     services[i] = svc;
@@ -189,12 +207,18 @@ export function superviseServices(
 
   while (remaining.length) {
     const index = remaining.findIndex(d => (d.dependencies ?? []).every(
-      name => services.some(s => s.name === name),
+      name => slots.some(s => s.desc.name === name),
     ));
     if (index < 0) throw new Error("Missing or cyclic service dependency");
     const desc = remaining.splice(index, 1)[0]!;
-    if (services.some(s => s.name === desc.name)) throw new Error("Duplicate service URI");
-    if (desc.step && desc.createStep) throw new Error("Ambiguous service entry point");
+    if (slots.some(s => s.desc.name === desc.name)) throw new Error("Duplicate service URI");
+    if (!((typeof desc.step === "function" && desc.createStep === undefined) ||
+          (typeof desc.createStep === "function" && desc.step === undefined))) {
+      throw new Error("Expected exactly one service entry point");
+    }
+    if (desc.policy.restartDelaysMs.length && !desc.createStep) {
+      throw new Error("Service restart requires createStep");
+    }
     const policy = desc.policy;
     for (const delay of policy?.restartDelaysMs ?? []) {
       if (!Number.isSafeInteger(delay) || delay < 0) throw new Error("Invalid restart delay");
@@ -202,7 +226,9 @@ export function superviseServices(
     if (policy?.resetAfterMs !== undefined &&
         (!Number.isSafeInteger(policy.resetAfterMs) || policy.resetAfterMs <= 0)) throw new Error("Invalid reset interval");
     slots.push({ desc, failures: 0, since: 0n, reason: "" });
-    if (!start(slots.length - 1)) throw new Error("Service task registration failed");
+  }
+  for (let i = 0; i < slots.length; ++i) {
+    if (!start(i)) throw new Error("Service task registration failed");
   }
   ipc.publicationFor = uri => {
     const i = services.findIndex(s => s.name === uri);
@@ -212,8 +238,7 @@ export function superviseServices(
   // Consume restart delays only after IPC cancellation and resource reclamation.
   function recover(i: number, due = false): void {
     const slot = slots[i]!;
-    const { name, policy, step } = slot.desc;
-    if (step) return; // A single-use closure may retain the failed request.
+    const { name, policy } = slot.desc;
     while (!shutdown && coos.state !== "shutdown") {
       if (!due) {
         const delay = policy?.restartDelaysMs?.[slot.failures];
@@ -226,8 +251,9 @@ export function superviseServices(
             if (coos.waitUntil(deadline)) return "blocked";
             slot.timerDue = true;
             return "done";
-          });
-          if (timer.ok) slot.timer = timer.value;
+          }, reservations[i]);
+          if (!timer.ok) throw new Error("Recovery task lost its reserved slot");
+          slot.timer = timer.value;
           return;
         }
       }

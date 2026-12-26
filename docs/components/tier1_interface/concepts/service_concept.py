@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from graphlib import TopologicalSorter
 from types import MappingProxyType
+from weakref import WeakSet
 
 BACKS = ["components/tier1_interface/system_service.md"]
 
@@ -49,6 +50,13 @@ def issue_reporter(
     return revoke
 
 
+@dataclass(eq=False)
+class Execution:
+    """A distinct task and its initialization procedure for one lifetime."""
+
+    initialize: Callable[[], tuple[bool, bool]] = lambda: (True, True)
+
+
 @dataclass(frozen=True)
 class Policy:
     delays_ms: tuple[int, ...]
@@ -56,15 +64,21 @@ class Policy:
     dependencies: tuple[str, ...] = ()
     bind_fault: Callable[[FaultReporter], None] | None = None
 
-    initialize: Callable[[], tuple[bool, bool]] = lambda: (True, True)
+    single: Execution | None = None
+    factory: Callable[[], Execution] | None = None
     reclaim: Callable[[], None] = lambda: None
 
     def __post_init__(self) -> None:
+        if (self.single is None) == (self.factory is None):
+            raise ValueError("expected exactly one entry point")
+        if self.delays_ms and self.factory is None:
+            raise ValueError("restart requires an execution factory")
         assert self.reset_ms > 0 and all(delay >= 0 for delay in self.delays_ms)
 
 
 @dataclass
 class ServiceRecord:
+    execution: Execution | None = None
     state: ServiceState | None = None
     failures: int = 0
     since_ms: int = 0
@@ -80,6 +94,7 @@ class ServiceManager:
     def __init__(
         self, policies: dict[str, Policy], *, clock: Callable[[], int] = lambda: 0
     ) -> None:
+        self._used: WeakSet[Execution] = WeakSet()
         self.clock = clock
         graph = {uri: policy.dependencies for uri, policy in policies.items()}
         if any(dep not in graph for deps in graph.values() for dep in deps):
@@ -109,7 +124,13 @@ class ServiceManager:
         r.state = ServiceState.STARTING
         policy = self.policies[uri]
         try:
-            ready = self.dependencies_ready(uri) and all(policy.initialize())
+            ready = False
+            if self.dependencies_ready(uri):
+                execution = policy.factory() if policy.factory is not None else policy.single
+                if execution is not None and execution not in self._used:
+                    self._used.add(execution)
+                    r.execution = execution
+                    ready = all(execution.initialize())
             if ready and not r.stop_requested and policy.bind_fault is not None:
                 r.revoke_fault = issue_reporter(policy.bind_fault, lambda t: self._fault(uri, t))
         except RuntimeError:
@@ -151,6 +172,7 @@ class ServiceManager:
         self.policies[uri].reclaim()
         now = max(now, self.clock())
         r.pending = None
+        r.execution = None
         r.retire_if_idle = r.fault_ipc = None
         delays = self.policies[uri].delays_ms
         if r.stop_requested or r.failures >= len(delays):
@@ -197,6 +219,7 @@ class ServiceManager:
         if r.revoke_fault is not None:
             r.revoke_fault()
             r.revoke_fault = None
+        r.execution = None
         r.retire_if_idle = r.fault_ipc = None
         r.state = None
 
@@ -213,16 +236,40 @@ def boot(m: ServiceManager, uri: str, now: int = 0) -> None:
     assert m.services[uri].state == ServiceState.RUNNING
 
 
+def test_registry_entries() -> None:
+    """TEST-SVC-20: require an executable binding for every policy attempt."""
+    for delays in ((), (0,), (1, 2)):
+        for single in (None, Execution()):
+            for factory in (None, Execution):
+                allowed = (single is None and factory is not None) or (
+                    single is not None and factory is None and not delays
+                )
+                try:
+                    Policy(delays, 100, single=single, factory=factory)
+                except ValueError:
+                    assert not allowed
+                else:
+                    assert allowed
+
+    reports: list[FaultReporter] = []
+    stale = Execution()
+    m = ServiceManager({"A": Policy((0,), 100, factory=lambda: stale, bind_fault=reports.append)})
+    boot(m, "A")
+    assert reports[0](1)
+    m.poll("A", 1)
+    assert m.services["A"].state is None and len(reports) == 1
+
+
 def test_fixed_uri_load_and_rejection() -> None:
-    manager = ServiceManager({"A": Policy((), 100)})
+    manager = ServiceManager({"A": Policy((), 100, single=Execution())})
     result = manager.load_service("unknown")
     assert result == LoadResult.PANIC
     boot(manager, "A")
 
 
 def test_invalid_dependencies() -> None:
-    a = Policy((), 100, ("B",))
-    for policies in ({"A": a}, {"A": a, "B": Policy((), 100, ("A",))}):
+    a = Policy((), 100, ("B",), single=Execution())
+    for policies in ({"A": a}, {"A": a, "B": Policy((), 100, ("A",), single=Execution())}):
         try:
             ServiceManager(policies)
         except ValueError:
@@ -254,8 +301,15 @@ def test_fault_isolation_and_targeted_restart() -> None:
 
     manager = ServiceManager(
         {
-            "A": Policy((10,), 100, ("B",), reports.append, initialize, reclaim),
-            "B": Policy((), 100),
+            "A": Policy(
+                (10,),
+                100,
+                ("B",),
+                reports.append,
+                factory=lambda: Execution(initialize),
+                reclaim=reclaim,
+            ),
+            "B": Policy((), 100, single=Execution()),
         },
         clock=lambda: clock,
     )
@@ -263,6 +317,8 @@ def test_fault_isolation_and_targeted_restart() -> None:
     a, b = manager.services["A"], manager.services["B"]
     for uri in manager.start_order:
         boot(manager, uri)
+    old = a.execution
+    assert old is not None
     a.pending, b.pending = 42, 99
     assert reports[0](1)
     assert not reports[0](13)
@@ -270,6 +326,7 @@ def test_fault_isolation_and_targeted_restart() -> None:
     assert a.state == ServiceState.WAITING and a.pending is None and a.deadline_ms == 22
     clock = 22
     manager.poll("A", clock)
+    assert a.execution is not None and a.execution is not old
     assert not reports[0](24)
     assert a.state == ServiceState.RUNNING and a.pending is None and a.since_ms == 23
     clock = 25
@@ -293,6 +350,7 @@ def test_shutdown_during_call() -> None:
                 "A": Policy(
                     (0,),
                     100,
+                    factory=Execution,
                     bind_fault=lambda report: (
                         shutdown() if during_start else reports.append(report)
                     ),
@@ -310,7 +368,7 @@ def test_shutdown_during_call() -> None:
 
 
 def test_load_failures_return_recovery_strategy_without_starting_service() -> None:
-    manager = ServiceManager({"A": Policy((), 100)})
+    manager = ServiceManager({"A": Policy((), 100, single=Execution())})
     for outcome in (LoadResult.RETRY, LoadResult.RESTART, LoadResult.PANIC):
         result = manager.load_service("A", outcome)
         assert result == outcome and manager.services["A"].state is None
@@ -319,7 +377,7 @@ def test_load_failures_return_recovery_strategy_without_starting_service() -> No
 def test_reporter_reuse() -> None:
     """TEST-SVC-18: reusing the same URI and record cannot revive the old loan."""
     reports: list[FaultReporter] = []
-    m = ServiceManager({"A": Policy((0,), 100, bind_fault=reports.append)})
+    m = ServiceManager({"A": Policy((0,), 100, factory=Execution, bind_fault=reports.append)})
     boot(m, "A")
     r = m.services["A"]
     assert reports[0](1)
@@ -341,7 +399,7 @@ def test_failed_reporter_binding() -> None:
         if len(reports) == 1:
             raise RuntimeError("observer initialization failed")
 
-    manager = ServiceManager({"A": Policy((0,), 100, bind_fault=bind)})
+    manager = ServiceManager({"A": Policy((0,), 100, factory=Execution, bind_fault=bind)})
     assert manager.load_service("A") == LoadResult.SUCCESS
     manager.start_guest("A", 0)
     manager.poll("A", 0)
@@ -353,7 +411,7 @@ def test_failed_reporter_binding() -> None:
 def test_reset_and_normal_stop() -> None:
     """TEST-SVC-14: stable runtime resets the count. Explicit stop cancels restart."""
     reports: list[FaultReporter] = []
-    manager = ServiceManager({"A": Policy((5,), 100, bind_fault=reports.append)})
+    manager = ServiceManager({"A": Policy((5,), 100, factory=Execution, bind_fault=reports.append)})
     boot(manager, "A")
     a = manager.services["A"]
     assert reports[0](1)
@@ -371,7 +429,7 @@ def test_reset_and_normal_stop() -> None:
 
 
 def test_stop_preserves_pending_until_completion() -> None:
-    manager = ServiceManager({"A": Policy((), 100)})
+    manager = ServiceManager({"A": Policy((), 100, single=Execution())})
     boot(manager, "A")
     r = manager.services["A"]
     r.pending = 42
@@ -396,8 +454,8 @@ def test_failed_start_is_not_published() -> None:
 
         m = ServiceManager(
             {
-                "A": Policy((1,), 50, ("B",), initialize=initialize),
-                "B": Policy((), 50, bind_fault=reports.append),
+                "A": Policy((1,), 50, ("B",), factory=lambda: Execution(initialize)),
+                "B": Policy((), 50, single=Execution(), bind_fault=reports.append),
             }
         )
         result = m.load_service("A")
@@ -413,6 +471,7 @@ def test_failed_start_is_not_published() -> None:
 
 
 if __name__ == "__main__":
+    test_registry_entries()
     test_fixed_uri_load_and_rejection()
     test_invalid_dependencies()
     test_fault_isolation_and_targeted_restart()

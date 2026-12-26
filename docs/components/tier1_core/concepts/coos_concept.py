@@ -17,8 +17,9 @@ Implementation Invariants & Gotchas:
 """
 
 from collections.abc import Generator
+from dataclasses import dataclass
 from enum import IntEnum
-from typing import Generic, TypeVar
+from typing import Generic, Protocol, Self, TypeVar, runtime_checkable
 
 BACKS = ["components/tier1_core/os_coos.md"]
 
@@ -27,6 +28,47 @@ MsgT = TypeVar("MsgT")
 
 FB_CONF_MAX_CONSECUTIVE_HANDOFFS: int = 4
 FB_CONF_INTERRUPT_QUEUE_SIZE: int = 16
+
+
+@dataclass(frozen=True)
+class TaskLayout:
+    builtin: tuple[int, ...]
+    services: tuple[int, ...]
+    dynamic: tuple[int, ...]
+
+
+def plan_tasks(capacity: int, builtin: int, services: int, runtime: int = 0) -> TaskLayout:
+    """Allocate one fixed slot per receiver, debugger and service row."""
+    if not 1 <= capacity <= 254 or min(builtin, services, runtime) < 0:
+        raise ValueError("invalid task count")
+    free = capacity - builtin - services
+    if free < runtime:
+        raise ValueError("insufficient TCBs")
+    return TaskLayout(
+        tuple(range(capacity, capacity - builtin, -1)),
+        tuple(range(capacity - builtin, free, -1)),
+        tuple(range(1, free + 1)),
+    )
+
+
+def test_task_layout() -> None:
+    """TEST-CFG-12: compare against the complete set of legal IDs."""
+    assert plan_tasks(5, 3, 2) == TaskLayout((5, 4, 3), (2, 1), ())
+    for capacity in range(1, 17):
+        for builtin in range(capacity + 1):
+            for services in range(capacity - builtin + 1):
+                remaining = capacity - builtin - services
+                plan = plan_tasks(capacity, builtin, services, remaining)
+                assert len(plan.builtin) == builtin and len(plan.services) == services
+                assert len(plan.dynamic) == remaining
+                assert sorted(plan.builtin + plan.services + plan.dynamic) == list(
+                    range(1, capacity + 1)
+                )
+                try:
+                    plan_tasks(capacity, builtin, services, remaining + 1)
+                except ValueError:
+                    continue
+                raise AssertionError("one extra task was accepted")
 
 
 class TaskState(IntEnum):
@@ -48,6 +90,11 @@ class ChannelAction(IntEnum):
     DIRECT_SWITCH = 2
     YIELD = 3
     BLOCK_IRQ = 4
+
+
+@runtime_checkable
+class Movable(Protocol):
+    def move_to(self, new_owner: str, /) -> Self: ...
 
 
 class SharedBlock:
@@ -222,7 +269,7 @@ class COOSKernel:
             receiver = ch.waiter_task
             assert receiver is not None
             ch.waiter_task, ch.waiter_dir = None, WaitDir.NONE
-            val = data.move_to(receiver) if hasattr(data, "move_to") else data
+            val = data.move_to(receiver) if isinstance(data, Movable) else data
             self.tasks[receiver].received_val = val
             self.tasks[sender].state = TaskState.READY
             self.tasks[receiver].state = TaskState.READY
@@ -253,7 +300,7 @@ class COOSKernel:
             ch.waiter_task, ch.waiter_dir = None, WaitDir.NONE
             data = self.tasks[sender].pending_val
             self.tasks[sender].pending_val = None
-            val = data.move_to(receiver) if hasattr(data, "move_to") else data
+            val = data.move_to(receiver) if isinstance(data, Movable) else data
             self.tasks[receiver].received_val = val
             self.tasks[sender].state = TaskState.READY
             self.tasks[receiver].state = TaskState.READY
@@ -673,6 +720,7 @@ def test_shared_block_move_semantics_across_rendezvous() -> None:
 
 
 if __name__ == "__main__":
+    test_task_layout()
     test_coos_synchronous_rendezvous()
     test_value_has_exactly_one_owner_across_a_rendezvous()
     test_one_waiter_per_channel_is_enforced()

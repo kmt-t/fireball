@@ -1,12 +1,13 @@
-import { loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
+import { planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
-import type { Result, SchedulerError, SecurityRole, TaskId } from "../tier1_core/types.ts";
+import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { superviseServices, type ServiceLoadDescriptor, type ServiceStatus } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
-import { RuntimeMemory } from "../tier2_runtime/memory.ts";
+import type { MemoryError } from "../tier1_interface/memory.ts";
+import { RuntimeMemory, type RuntimeBinding, type VmBinding } from "../tier2_runtime/memory.ts";
 import {
   createMultiEventSink,
   startupDiagnostics,
@@ -84,7 +85,7 @@ export interface SystemHandle {
     exportName: string,
     args?: readonly WasmValue[],
     role?: SecurityRole,
-  ): Result<TaskId, SchedulerError>;
+  ): Result<TaskId, SchedulerError | MemoryError>;
   destroy(): void;
 }
 
@@ -140,7 +141,7 @@ function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime, maxShmBloc
     const slotId = handle & 0xffff;
     const space = vsoc.currentMemory;
     const restore = space?.captureSharedMapping(slotId);
-    if (restore) return () => space === vsoc.currentMemory && restore();
+    if (space && restore) return () => space.sharesMappings(vsoc.currentMemory) && restore();
   };
   memory.onUnmapShared = (handle) => {
     const slotId = handle & 0xffff;
@@ -208,20 +209,27 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
   return { plugin, jit, dbg, dbgStream };
 }
 
+interface GuestSlot {
+  readonly index: number;
+  active?: VmBinding & { readonly isCurrent: () => boolean };
+}
+
 function createRunGuest(
   coos: CoosKernel,
   vsoc: VsocRuntime,
   memory: RuntimeMemory,
+  guest: GuestSlot,
 ): SystemHandle["runGuest"] {
   return (name, exportName, args = [], role = "runtime") => {
+    if (guest.active) return err("duplicate_task");
     let started = false;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
+      if (!memory.hasTaskHeap()) throw new Error("Guest lost its task heap");
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
       vsoc.deliverFromCoos(coos);
       if (!started) {
         started = true;
-        memory.acquireTaskHeap(id);
         const prep = vsoc.prepareExport(exportName, args);
         if (prep) {
           if (prep.kind === "trap") coos.enterRecovery();
@@ -236,7 +244,17 @@ function createRunGuest(
       }
       return outcome.kind === "yield" || outcome.kind === "pause" ? "yield" : "done";
     });
-    if (reg.ok) id = reg.value;
+    if (!reg.ok) return reg;
+    id = reg.value;
+    // No scheduler boundary between registration and the startup loan.
+    const heap = coos.runAsTask(id, () => {
+      guest.active = { slot: guest.index, taskId: id, isCurrent: coos.currentOwner() };
+      return memory.acquireTaskHeap();
+    });
+    if (!heap.ok) {
+      coos.terminateTask(id);
+      return heap;
+    }
     return reg;
   };
 }
@@ -256,7 +274,7 @@ const VSOC_STATE_CODES: Readonly<Record<string, number>> = {
   trapped: 4,
 };
 
-function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRuntime, explicitId?: TaskId): void {
+function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRuntime, slot: FixedTaskSlot): TaskId {
   const reg = coos.registerTask("vsoc_control_task", "core_service", () => {
     const recv = ipc.receiveMessage();
     if (!recv.ok) return "blocked";
@@ -268,8 +286,9 @@ function registerVsocControlTask(coos: CoosKernel, ipc: IpcRouter, vsoc: VsocRun
     }
     ipc.replyMessage(recv.value, r.ok ? ERRNO_SUCCESS : ERRNO_INVAL);
     return ipc.receiveMessage().ok ? "yield" : "blocked";
-  }, explicitId, vsoc.controlUri);
-  if (reg.ok) coos.runAsTask(reg.value, () => ipc.receiveMessage());
+  }, slot, vsoc.controlUri);
+  if (!reg.ok) throw new Error("Cannot bind vSoC control task");
+  return reg.value;
 }
 
 function wireHalAndControl(
@@ -279,25 +298,28 @@ function wireHalAndControl(
   coos: CoosKernel,
   config: SystemConfig,
   sink: FullPrintkSink,
+  plan: ReturnType<typeof planTasks>,
 ): void {
   hal.bindCoos(coos);
-  let registered = 0;
-  if (config.maxChannels >= 32) {
-    registered += hal.registerIpcServices(ipc, 16);
-    if (ipc.registerService(vsoc.controlUri, "core_service", 15, true) === "success") {
-      registered += 1;
-    }
-  } else {
+  const slots = plan.receivers;
+  if (!slots) {
     sink.writeEvent(PRINTK_LEVEL_WARN, PRINTK_IPC_MSG_TOO_LARGE, 32, config.maxChannels);
+    vsoc.updateIpcrPage(0, config.maxKvPairsPerMessage);
+    return;
   }
-  vsoc.updateIpcrPage(registered, config.maxKvPairsPerMessage);
-  if (config.maxTasks >= 4) {
-    hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, config.maxTasks);
-    hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, config.maxTasks - 1);
+  const stdout = hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, slots.stdout);
+  const timer = hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, slots.timer);
+  if (!stdout.ok || !timer.ok) throw new Error("Cannot bind HAL receiver tasks");
+  const control = registerVsocControlTask(coos, ipc, vsoc, slots.control);
+  const registered = hal.registerIpcServices(ipc, 16);
+  if (ipc.registerService(vsoc.controlUri, "core_service", 15, true) !== "success") {
+    throw new Error("Cannot register vSoC control route");
   }
-  if (config.maxTasks >= 5 && config.maxChannels >= 32) {
-    registerVsocControlTask(coos, ipc, vsoc, config.maxTasks - 3);
+  for (const id of [stdout.value, timer.value, control]) {
+    coos.runAsTask(id, () => ipc.receiveMessage());
+    if (coos.getTaskState(id) !== "blocked_recv") throw new Error("Missing IPC receiver binding");
   }
+  vsoc.updateIpcrPage(registered + 1, config.maxKvPairsPerMessage);
 }
 
 function wireVsoc(
@@ -313,6 +335,7 @@ function wireVsoc(
   eventRing: RuntimeEventRing | null,
   lastReceived: (IpcMessage | undefined)[],
   sink: FullPrintkSink,
+  plan: ReturnType<typeof planTasks>,
 ): void {
   vsoc.onMemoryChanged = (space) => hal.bindDynamicSpace(space);
   vsoc.onRecovered = () => {
@@ -320,18 +343,16 @@ function wireVsoc(
   };
   coos.onUnclaimedInterrupt = (ev) => { vsoc.dispatchInterruptEvent(ev); };
   vsoc.setVdmaHandler({
-    transfer: (dst, src, len) => {
-      const space = vsoc.currentMemory;
-      if (!space) return { ok: false, error: "access_violation" };
-      return space.transferVdma(dst, src, len, vsoc.currentExecContext?.caller_task_id);
-    },
+    transfer: (dst, src, len, space, caller) => space.transferVdma(dst, src, len, caller),
   });
   registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, coos, lastReceived);
   bindSharedMappings(memory, vsoc, config.maxShmBlocks);
-  wireHalAndControl(hal, vsoc, ipc, coos, config, sink);
+  wireHalAndControl(hal, vsoc, ipc, coos, config, sink, plan);
   if (dbg) {
     dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
-    dbg.registerAsTask(coos, "debugger_task", config.maxTasks >= 4 ? config.maxTasks - 2 : undefined);
+    if (!plan.debuggerSlot || !dbg.registerAsTask(coos, "debugger_task", plan.debuggerSlot).ok) {
+      throw new Error("Cannot bind debugger task");
+    }
   }
 }
 
@@ -374,13 +395,24 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const cleanups: (() => void)[] = [];
   try {
     const config = buildSystemConfig(options);
+    const plan = planTasks(config, options.services?.length ?? 0);
     const printk = new BufferedPrintkSink(true);
     const sink: FullPrintkSink = options.printkSink ?? printk;
     // COOS alone emits synchronous exit events. The hook is private after composition.
     let onExit: ((id: TaskId) => void) | undefined;
-    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id));
+    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id), plan.fixed);
     cleanups.push(() => coos.shutdown());
-    const memory = new RuntimeMemory(config);
+    const instanceId = resolveInstanceId(options, config);
+    const guest: GuestSlot = { index: instanceId };
+    // The runtime outlives individual runGuest tasks. Only setup can request its loan.
+    let starting: RuntimeBinding | undefined = { slot: instanceId, runtime: instanceId + 1 };
+    const memory = new RuntimeMemory(config, () =>
+      guest.active?.isCurrent() ? guest.active : undefined, () => starting);
+    const arenaRes = memory.acquireRuntimeArena(starting.runtime);
+    starting = undefined;
+    if (!arenaRes.ok) throw new Error("Cannot acquire runtime metadata arena");
+    const metadata = memory.metadataLoan(arenaRes.value);
+    cleanups.push(metadata.release);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
     const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);
@@ -390,10 +422,12 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalPollables,
       config.maxHalInterfaces,
     );
-    const { services, taskExited, shutdownServices } = superviseServices(options.services ?? [], coos, ipc);
+    const { services, taskExited, shutdownServices } = superviseServices(options.services ?? [], coos, ipc, plan.services);
     onExit = id => taskExited(id, () => {
       lastReceived[id] = undefined;
-      memory.reclaimTaskResources(id);
+      const vm = guest.active?.taskId === id ? guest.active : undefined;
+      memory.reclaimTaskResources(id, vm);
+      if (vm) guest.active = undefined;
       ipc.reclaimTaskBlocks(id);
     });
     const hostCalls = new HostCallBridge(config.maxHostCalls);
@@ -403,13 +437,6 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       stdinIsEof: () => hal.isStdinEof(),
     });
 
-    const arenaRes = memory.acquireRuntimeArena(1);
-    if (arenaRes.ok) {
-      const arenaHandle = arenaRes.value;
-      cleanups.push(() => memory.releaseRuntimeArena(arenaHandle));
-    }
-
-    const instanceId = resolveInstanceId(options, config);
     const logger = createConfiguredLogger(config, sink);
     const interruptPending = () => coos.reschedulePending;
     coos.onIdle(() => logger.flush(undefined, interruptPending));
@@ -426,12 +453,12 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const interpreter = new WasmInterpreter(
       config, hostCalls, eventSink, plugin, dbg ? false : options.enableRpn ?? true, logger,
     );
-    const vsoc = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), instanceId);
+    const vsoc = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), metadata, instanceId);
     vsocRef = vsoc;
     cleanups.push(() => vsoc.destroy());
-    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, lastReceived, sink);
+    wireVsoc(vsoc, hal, hostCalls, ipc, memory, config, coos, dbg, dbgStream, eventRing, lastReceived, sink, plan);
 
-    const runGuest = createRunGuest(coos, vsoc, memory);
+    const runGuest = createRunGuest(coos, vsoc, memory, guest);
     let destroyed = false;
     const destroy = (): void => {
       if (destroyed) return;

@@ -22,16 +22,18 @@
 | TEST-CFG-09 | VM 区間の導出 | 配置幅 1536 B、512 B、先頭 0、余白なし | 配置順を固定して起動順と再起動順を変える | 区間は `[0,1536)` と `[1536,2048)`。幅の総和は 2048 B。容量 2047 B なら構成を拒否する | `within`、`end_offset`、`separate` |
 | TEST-CFG-10 | IPC の必要数と宛先 | HAL 4 宛先に各 3 ロール、制御 1 宛先に 2 ロールを許可 | 送信許可と宛先別チャネルを独立に数え、予約番号を変えて正引き・逆引きを検査 | 14 通りの許可関係で 5 本。利用可能 4 本、予約衝突、許可送信元の欠落を拒否。同一宛先なら同一番号、異なる宛先なら別番号 | `count`、`exact_edges`、`unique_edges`、`channel_count`、`same_channel_iff`、`round_trip`、`denied` |
 | TEST-CFG-11 | 固定構成の検査 | 正常な構成から一箇所ずつ変更 | URI 重複、依存循環、ドライバ欠落、割込み源競合、固定 import の型不一致、整列後の表現幅超過を導入する | 該当する構成だけが公開前に拒否される。動的なハンドラ再登録は実行時の検証を通す | [system_config.md](docs/components/tier1_core/system_config.md) §3.1 |
+| TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
 
 ## 3. テスト検証実績と網羅状況
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネルを扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
+[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネル、TEST-CFG-12 の TCB の分割を扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
 
 Python 概念モデルでは構成の生成時点と実行時点を分け、次の範囲を確認した。
 
-- TEST-CFG-09 は [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) で配置順、容量境界、再起動と整列後の 32 bit 超過を検査する。
+- TEST-CFG-09 は [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) で配置順、容量境界、再起動と整列後の 32 bit 超過を検査する。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では逆順取得、空き枠への代替拒否、タスク ID 再利用、8 バイト整列と 1 バイト不足を確認する。
 - TEST-CFG-10 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) で 5 宛先 × 9 ロールを照合する。予約番号を変えた 2 構成で 14 通りの許可関係と 5 本の物理番号を確認し、容量不足と予約衝突を拒否する。
 - TEST-CFG-11 は同ルータで URI 重複、[service_concept.py](docs/components/tier1_interface/concepts/service_concept.py) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) で固定関数 import の型不一致と提供側差し替えを検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
+- TEST-CFG-12 は [coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) で 1〜16 枠の全分割と動的要求が 1 枠超過する場合を検査する。
 
 設定の検証では、領域総和とアドレス窓（`TEST-CFG-01`、`TEST-CFG-03`）、通信権限と予約 ID（`TEST-CFG-04..TEST-CFG-05`）、参照実装の構成値とその参照元（`TEST-CFG-06..TEST-CFG-08`）を区別する。
 

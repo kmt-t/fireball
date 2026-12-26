@@ -31,6 +31,7 @@
 | TEST-SVC-17 | 下位サービス呼び出しと終了要求の競合 | Runtime が上位サービスに要求を送信済み | 配送前に全体の終了を要求し、上位サービスが下位へ送信、返信を処理する | 下位への送信が成立し、元の送信者に応答が返る。上位から順に消滅し、古いチャネルへの送信は所有権移譲前に失敗する | `test_shutdown_during_nested_call`、[tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) |
 | TEST-SVC-18 | 障害通知権限の失効 | 同一 URI で再起動しタスク ID を再利用する | 新実体が別要求を所有中に旧通知を繰り返し、その後に新通知を2回配送する | 旧通知は実体、先行取引、障害回数を保持する。新通知だけが一度受理されて取引を取り消す。正常終了後と起動不成立の通知も無効 | `test_reporter_reuse`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
 | TEST-SVC-19 | 管理処理の復帰順序 | 時刻1で障害、12で回収復帰、待ち時間10 | 回収・起動中に再判定し、別試行で終了を要求する | 期限は22。起動復帰まで未公開。終了要求を受けた試行では再公開しない | `test_fault_isolation_and_targeted_restart`、`test_shutdown_during_call`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
+| TEST-SVC-20 | 実行実体の生成条件 | 初回専用、生成手続き、両方、指定なしと、空列、即時、遅延再起動を組み合わせる | 不正な行を正常な行の後にも配置する。再起動時に旧実体を返す | 不正な構成では先頭の生成手続きも呼ばない。初回専用は空列だけで成立し、使用済み実体は再公開しない | `test_registry_entries`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
 
 ### 形式検証の確認項目
 <!-- traceability: {FaultTolerant} {ServiceSelfReboot} {SelfReboot_via_Event} -->
@@ -49,6 +50,7 @@
 | FORMAL-SVC-08 | 依存先の保持 | `dependency_outlives_user`、`Tier1.dependency_survives`、`Tier1.nested_call_during_exit` | 利用側より先に依存先を消滅させる変異を検出する |
 | FORMAL-SVC-09 | 通知元と実行実体の結合 | `Tier1.FaultNotice.stale_preserves`、`Tier1.FaultNotice.fresh_consumed_once`、`stale_notice_preserves_request` | 旧通知を現在の実体に配送して回収する変異を検出し、数値の再利用後も旧権限が無効であることを確認する |
 | FORMAL-SVC-10 | 回収・起動からの復帰 | `supervisor_waits_for_return`、`Tier1.cleanup_pending`、`Tier1.recovery_running_iff` | 回収復帰前の再起動判断と起動復帰前の公開を検出し、期限を回収復帰時刻から導出する |
+| FORMAL-SVC-11 | 全試行の生成手段 | [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Service.covers_attempts`、`Service.restart_requires_factory`、`Service.registry_coverage` | 任意の検査済み行で初回と全再起動に生成手段があり、非空列なら生成手続きが必須となる |
 
 ## 3. テスト検証実績と網羅状況
 

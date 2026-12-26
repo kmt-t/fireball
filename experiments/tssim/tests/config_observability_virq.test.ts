@@ -381,10 +381,16 @@ test("validateSystemConfig checks page alignment, record size, vIRQ counts, regi
       taskHeapSizes: [512],
       kernelHeapSize: 128,
       subsysHeapSize: 64,
-      memoryPoolSize: 256,
+      memoryPoolSize: 512 + 1024 + 256,
     },
   });
-  assert.equal(mustOkSize(sys.memory.acquireTaskHeap(1)), 512);
+  const guest = sys.runGuest("vm", "main");
+  assert.ok(guest.ok);
+  sys.coos.runAsTask(guest.value, () => {
+    assert.ok(sys.memory.releaseTaskHeap().ok);
+    assert.equal(mustOkSize(sys.memory.acquireTaskHeap()), 512);
+  });
+  assert.ok(sys.coos.terminateTask(guest.value).ok);
   assert.ok(sys.memory.kernelAlloc(64).ok);
   assert.ok(sys.memory.subsysAlloc(32).ok);
   assert.ok(sys.memory.poolAlloc(128).ok);
@@ -439,4 +445,35 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
   fixed.coos.triggerIdle();
   assert.ok(fixed.printk.decodedLines.some((l) => l.includes("PROFILE: enter function=0 call=1 tick=123")));
   fixed.destroy();
+});
+
+test("Two VM slots charge two interpreter stacks against the embedded static budget", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] };
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1832 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1833 }), /static bytes 21520/);
+});
+
+test("vIRQ uses only free runtime locals and preserves the interrupted guest", () => {
+  const mod = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    ],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(1).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes },
+      { typeIndex: 1, locals: [], exportName: "run", body: new CodeBuilder().localGet(0).bytes },
+    ],
+  });
+  for (const localStackWords of [5, 6]) {
+    const { vsoc, coos, hostCalls } = createSystem({ config: { localStackWords } });
+    assert.ok(vsoc.load(mod, 1).ok);
+    assert.deepEqual(hostCalls.invoke("fireball", "virq_register", [VIRQ_NODE_ROOT, 0], vsoc.currentMemory!, 1),
+      { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+    assert.equal(vsoc.prepareExport("run", [42]), null);
+    coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+    assert.equal(vsoc.deliverFromCoos(coos), 1);
+    assert.equal(vsoc.currentExecContext!.globals[0], localStackWords === 6 ? 1 : 0);
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  }
 });

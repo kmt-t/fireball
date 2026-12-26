@@ -10,7 +10,7 @@
 <!-- traceability: {System_Allocator} {Shm_Allocator} {ConsolidatedHeap} {Runtime_BumpAllocator} {MemoryIsolation} -->
 [`system_memory.md`](docs/components/tier1_interface/system_memory.md) が定義する5プール契約のうち、ホスト用ヒープ、タスクヒープ、共有メモリ用ヒープの3プールを直接実装する。システム用アロケータ（`system_allocator`）は、システムコンテナの動的確保・個別解放を担当する。タスク起動時には固定長パーティションを貸与する。SHM用アロケータ（`shm_allocator`）は、共有メモリ用の固定長プールから可変長バッファを切り出す。両アロケータは事前確保された固定長アリーナ上で個別解放・合体可能な方式により運用する。残る2プール（ランタイム用バンプアロケータ、JITキャッシュアロケータ）は、[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) および `jit_runtime` が実現する。本書が定義するのはソフトウェア上の割当・所有権契約であり、ARMv8-Mの物理メモリ配置と保護方式はTBDとする。
 
-タスク専用ヒープは [system_config.md](docs/components/tier1_core/system_config.md) §3.3.1 の配置表を VM スロットで直接参照する。返却は貸与時のスロットに対して行う。サイズが異なるため、共通幅による乗除算で基点や返却先を求めない。VM スロットと同じ番号を使う専用アリーナも、ヒープとは独立の区間として扱う。共有ブロックの位置は §4.1 の空き区間から決める。
+タスク専用ヒープは [system_config.md](docs/components/tier1_core/system_config.md) §3.3.1 の配置表を VM スロットで直接参照する。管理側は COOS の実行実体と VM スロットを結び付け、貸与成功後に限りゲスト実行を開始する。貸与できない場合は起動用の TCB を回収して失敗を返す。返却は貸与時の実行実体とスロットの組に対して行う。サイズが異なるため、共通幅による乗除算で基点や返却先を求めない。VM スロットと同じ番号を使う専用アリーナも、ヒープとは独立の区間として扱う。共有ブロックの位置は §4.1 の空き区間から決める。
 
 タスク領域や共有ブロックを再利用するときは、貸与先へのビュー返却やマッピング公開のうち最初の観測可能点までに、[`system_memory.md`](docs/components/tier1_interface/system_memory.md) の時間的隔離を成立させる。旧ハンドルの失効だけでは、新しい有効なビューからの残存データの読取りを防げない。分割・合体した領域にも同じ条件を適用する。初期化の方式は固定しない。
 
@@ -53,7 +53,7 @@ flowchart TD
 <!-- traceability: {VmmioShmDelegation} {OwnerMismatchTrap} -->
 物理メモリマネージャは、クリーンアーキテクチャ（依存性逆転の原則: DIP）に従い、特定の上位仮想化ハードウェア（vMMIO 等）の内部シンボルや特定の仮想アドレス体系（`0xE000_0000`）に直接依存しない。Tier 1 Interface の [`system_memory.md`](docs/components/tier1_interface/system_memory.md) が定義する `PageMappingCallbacks` の供給元を生成時に受け取る。所有する物理バック領域を供給元へ渡し、仮想化層（vMMIO コントローラ等）の通知先を生成時に確定する。
 
-物理メモリマネージャは4KBの仮想予約スロットごとに、予約番号、物理バック領域の基点、所有者、実サイズを通知する。4KBはアドレス予約とアクセス判定の単位であり、4KB分の物理RAMを確保する意味ではない。所有者が変わる場合は `on_owner_changed` を発火し、仮想化層側は旧PTEをアンマップしてTLBエントリをフラッシュする。`claim` または取消しに伴う返還が `on_map_page` を発火した後に、仮想化層側が予約VPNを物理基点へ対応付ける。PTEは要求サイズを保持し、その範囲を超えるアクセスを拒否する。
+物理メモリマネージャは4KBの仮想予約スロットごとに、予約番号、物理バック領域の基点、所有者、実サイズを通知する。4KBはアドレス予約とアクセス判定の単位であり、4KB分の物理RAMを確保する意味ではない。所有者が変わる場合は `on_owner_changed` を発火し、仮想化層側は旧PTEをアンマップしてTLBエントリをフラッシュする。IPC Grant または取消しに伴う返還が `on_map_page` を発火した後に、仮想化層側が予約VPNを物理基点へ対応付ける。PTEは要求サイズを保持し、その範囲を超えるアクセスを拒否する。
 
 #### 4.1.3 ページ単位権限分離仕様（Page-Granular Permission Isolation）
 <!-- traceability: {META_FaultIsolation} -->
@@ -80,7 +80,7 @@ flowchart TD
 | 9 | 自動解放 | - | **解放** | 旧写像を無効化し、[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の再利用条件が成立した時点で仮想予約と物理領域を解放 |
 
 - **非所有タスク操作の完全遮断 (`{NonOwnerAccessBlock}`)**: {NonOwnerAccessBlock} <!-- definition: {NonOwnerAccessBlock} --> `SharedBlock` APIは[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 に従い、所有ビューの有効性、現行タスクとページ所有者を照合する。再移譲で所有者と番号が元に戻っても失効したビューの操作や解放を拒む。共有バック領域を直接返すAPIや、全ブロックの複製を暗黙に作るAPIは設けない。読み書きは操作ごとに所有権を検査する。ゲストのFC=14アクセスではマップ済みページの所有者不一致を`OWNER_MISMATCH`、未登録・Revoke済みページを`UNREGISTERED_PAGE`で拒絶する。具体的なvMMIO契約は `runtime_vmmio.md` を正本とする。
-- **送信中ブロックの保護状態 {OwnershipRevokeBoundary}**: 送信開始（`release()`）から受信完了（`claim()`）まで、送信元タスクの旧アドレスアクセスを遮断する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
+- **送信中ブロックの保護状態 {OwnershipRevokeBoundary}**: IPC Revoke で送信元の旧アドレスアクセスを遮断する。Grant では受信側にのみアクセス権を与え、`claim()` は付与済みの所有ビューを取得する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
 
 この境界により、TOCTOU競合と不正アクセスを構造的に排除する。遮断の具体的な実装（PTEアンマップ・TLB即時フラッシュ）は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。 <!-- definition: {OwnershipRevokeBoundary} -->
 - **IPC 取消し**: [system_memory.md](docs/components/tier1_interface/system_memory.md) の終了時の返還・回収に従う。取引開始時の割当てと現在の割当ての同一性を確認し、同じ番号で再確保された別領域には作用させない。旧写像の復元は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) に従う。
@@ -136,6 +136,7 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
+- **タスクヒープの分離**。各 VM スロットの貸与台帳が同時に保持する TCB は高々一つとする。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VmHeap.live_tasks_disjoint` は TCB 配置の単射性と整列後の累積和から、異なる実行中タスクに貸与された区間の非重複を示す。`VmHeap.pool_bound` は 8 バイト整列の構成で共有領域の予約を含めた容量条件を検証する。実行実体の切替と旧参照の失効は別途検査する。
 - **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `{PageGranularPermissionIsolation}`）。分離所有権不変条件は Lean 4 で証明する。
 - **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `{NonOwnerAccessBlock}`）。
 - **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`{NonOwnerAccessBlock}`）。

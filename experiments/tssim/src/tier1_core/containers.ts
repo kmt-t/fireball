@@ -42,7 +42,7 @@ export class BumpArena {
   alloc(sizeBytes: number, align = 1): number | null {
     assert.ok(Number.isInteger(sizeBytes) && sizeBytes >= 0, "Invalid alloc size");
     assert.ok(Number.isInteger(align) && align >= 1 && (align & (align - 1)) === 0, "Invalid align");
-    const aligned = (this.cursor + (align - 1)) & ~(align - 1);
+    const aligned = Math.ceil(this.cursor / align) * align;
     if (aligned + sizeBytes > this.capacity) {
       return null;
     }

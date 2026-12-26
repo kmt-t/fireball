@@ -477,7 +477,7 @@ sequenceDiagram
 | 引数 | `ctx`: vsoc_context, `wasm`: バイナリデータとサイズ |
 | 期待する結果 | 正常：モジュールがロードされ、内部状態がReadyになる。異常：検証失敗時等のエラー。 |
 | 事前条件 | システムが初期化済みであること。 |
-| 事後条件 | `ctx->module_view` が構築され、実行可能状態になる。メモリのインポート時はローダが解決したリニアメモリ（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)）を実行環境に束縛する。vMMIOのマッピングと権限は各vSoCが保持する。 |
+| 事後条件 | `ctx->module_view` が構築され、実行可能状態になる。メモリのインポート時はローダが解決したリニアメモリ（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)）を実行環境に束縛する。各 vSoC は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の写像と権限を 1 組保持する。直接呼出しと間接呼出しのいずれも定義元のリニアメモリを使用し、復帰後は呼出し元の束縛を使う。 |
 | 不変条件 | 既存の実行コンテキストが破壊されないこと。 |
 | エラー時の挙動 | 不正なバイナリの場合はロードを中断し、エラー値を返す。 |
 | 補足 | ROM上のデータを直接参照するため、RAMへのコピーは発生しない。 |
@@ -485,6 +485,12 @@ sequenceDiagram
 **準備中のゲストの公開（`{GOTCHA-VSOC-01}`）** <!-- definition: {GOTCHA-VSOC-01} -->
 
 検証、メモリの束縛、必要な start の正常終了を確認してから、実行対象と登録完了通知を確定する。途中で失敗した候補は export、step、resume のいずれからも実行できない。初回の失敗では実行対象を持たず、置換の失敗では従来の実行状態、メモリの束縛、再開位置を保つ。候補の初期化に旧ゲストの作業領域やプラグインの接続を流用すると、公開前でも旧ゲストを破壊し得る。
+
+候補のメタデータとランタイム所有のグローバル値・テーブル実体は同じランタイムの専用アリーナの未使用部分に確保する。ロード開始時の確保位置を保存し、検証、インポート解決、メモリ束縛、start のいずれかで失敗した場合はその位置に戻す。成功した場合は旧モジュール分も保持し、実行状態のリセットでは解放しない。この操作で戻せるのはアリーナの確保位置に限る。
+
+実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧ゲストの再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。容量不足時は start の失敗として置換を拒否し、vIRQ ではハンドラの拒否として扱う。置換成功後の実行は各配列の先頭から開始する。
+
+借用テーブルへの関数参照の公開は [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の公開条件に従う。置換失敗後、提供元の `call_indirect` からも候補を呼び出せない。
 
 候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは置換の成功が確定してからである。
 
@@ -578,7 +584,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 複数のWASMモジュール間の依存関係を解決し、動的にリンクする。
 
 - **Module Registry**: ロード済みのモジュールを名前で管理する。
-- **Dynamic Linking**: インポートセクションに基づき、他モジュールのエクスポート（関数・不変グローバル・メモリ・テーブル）を解決する。インポートテーブルは提供元と共有し、モジュール横断の `call` / `call_indirect` では定義元のテーブル・`importedFuncs` 参照を引き継ぐ。可変グローバルのインポート共有は参照実装（`tssim`）の対象外とし、`loadWasmModule` で拒否する。
+- **Dynamic Linking**: インポートセクションに基づき、他モジュールのエクスポート（関数・不変グローバル・メモリ・テーブル）を解決する。関数とテーブルは同じランタイムの登録表で解決し、インポートテーブルは提供元と共有する。モジュール横断の `call` / `call_indirect` では定義元のテーブル・`importedFuncs` 参照を引き継ぐ。可変グローバルのインポート共有は参照実装（`tssim`）の対象外とし、`loadWasmModule` で拒否する。
 
 ### 5.4 URI/IPCインターフェース
 <!-- traceability: {META_RecoveryStrategy} {vMMIO_TrapAndEmulate} {NativeAPI_Export} {MultiModule_Support} -->

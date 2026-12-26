@@ -632,6 +632,7 @@ def test_ipcr_28_clock_routes() -> None:
 def test_service_shutdown() -> None:
     """TEST-SVC-16: the manager observes the actual synchronous channels."""
     from docs.components.tier1_interface.concepts.service_concept import (
+        Execution,
         FaultReporter,
         Policy,
         ServiceManager,
@@ -645,7 +646,10 @@ def test_service_shutdown() -> None:
             router = IPCRouter(_CONFIG, Role.CORE_SERVICE, 5)
             reports: list[FaultReporter] = []
             manager = ServiceManager(
-                {uri: Policy((1,), 100, bind_fault=reports.append) for uri in (core, _REALTIME)}
+                {
+                    uri: Policy((1,), 100, factory=Execution, bind_fault=reports.append)
+                    for uri in (core, _REALTIME)
+                }
             )
             a = router._running[0]
             assert a is not None
@@ -709,6 +713,7 @@ def test_service_shutdown() -> None:
 def test_shutdown_during_nested_call() -> None:
     """TEST-SVC-17: an accepted request still needs its lower service."""
     from docs.components.tier1_interface.concepts.service_concept import (
+        Execution,
         Policy,
         ServiceManager,
         ServiceState,
@@ -716,7 +721,12 @@ def test_shutdown_during_nested_call() -> None:
     )
 
     core = _CONFIG[0][0]
-    manager = ServiceManager({core: Policy((), 100, (_REALTIME,)), _REALTIME: Policy((), 100)})
+    manager = ServiceManager(
+        {
+            core: Policy((), 100, (_REALTIME,), single=Execution()),
+            _REALTIME: Policy((), 100, single=Execution()),
+        }
+    )
     router = IPCRouter(_CONFIG)
     _, incoming = router.lookup(core)
     _, device = router.lookup(_REALTIME)
@@ -762,6 +772,7 @@ def test_shutdown_during_nested_call() -> None:
 def test_no_replay_after_device_write() -> None:
     """TEST-SVC-12: cancellation cannot undo the observed device write."""
     from docs.components.tier1_interface.concepts.service_concept import (
+        Execution,
         FaultReporter,
         Policy,
         ServiceManager,
@@ -772,7 +783,9 @@ def test_no_replay_after_device_write() -> None:
     _, channel = router.lookup(_REALTIME)
     assert channel is not None
     reports: list[FaultReporter] = []
-    manager = ServiceManager({_REALTIME: Policy((0,), 100, bind_fault=reports.append)})
+    manager = ServiceManager(
+        {_REALTIME: Policy((0,), 100, factory=Execution, bind_fault=reports.append)}
+    )
     boot(manager, _REALTIME)
     record = manager.services[_REALTIME]
     receiver = router._running[channel.slot.service]

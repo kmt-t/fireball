@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { SystemConfig } from "./config.ts";
+import type { FixedTaskSlot, SystemConfig } from "./config.ts";
 import { RingBuffer } from "./containers.ts";
 import {
   PRINTK_COOS_DUPLICATE_TASK,
@@ -104,6 +104,7 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly printk: PrintkEventSink;
   private readonly tasks: (Tcb | undefined)[];
   private taskCount = 0;
+  readonly #fixed: readonly FixedTaskSlot[];
   private readonly freeIds: number[];
   private readonly readyQueue: RingBuffer<TaskId>;
   private readonly channels: ChannelSlot[];
@@ -129,6 +130,7 @@ export class CoosKernel implements CurrentTaskPort {
     sliceClock: () => bigint = () => process.hrtime.bigint(),
     monotonicClock: () => bigint = sliceClock,
     onTaskTerminated?: (id: TaskId) => void,
+    fixed: readonly FixedTaskSlot[] = [],
   ) {
     this.config = config;
     this.printk = printk;
@@ -138,8 +140,10 @@ export class CoosKernel implements CurrentTaskPort {
     this.readyQueue = new RingBuffer<TaskId>(config.maxTasks);
     this.interruptQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
     this.tasks = new Array<Tcb | undefined>(config.maxTasks + 1).fill(undefined);
+    assert.ok(fixed.length <= config.maxTasks && fixed.every((slot, i) => slot.id === config.maxTasks - i));
+    this.#fixed = fixed.slice();
     this.freeIds = [];
-    for (let id = config.maxTasks; id >= 1; id -= 1) {
+    for (let id = config.maxTasks - fixed.length; id >= 1; id -= 1) {
       this.freeIds.push(id);
     }
     this.channels = Array.from({ length: config.maxChannels }, () => ({
@@ -210,7 +214,7 @@ export class CoosKernel implements CurrentTaskPort {
     name: string,
     role: SecurityRole,
     stepFn: () => TaskStepOutcome,
-    explicitId?: TaskId,
+    placement?: TaskId | FixedTaskSlot,
     serviceUri?: string,
   ): Result<TaskId, SchedulerError> {
     if (this.systemState === "shutdown") {
@@ -222,22 +226,26 @@ export class CoosKernel implements CurrentTaskPort {
       return err("task_capacity_exceeded");
     }
     let id: TaskId;
-    if (explicitId !== undefined) {
-      assert.ok(explicitId >= 1 && explicitId <= this.config.maxTasks, `Invalid task id: ${explicitId}`);
+    if (placement !== undefined) {
+      const explicitId = typeof placement === "number" ? placement : placement.id;
+      const reservation = this.#fixed[this.config.maxTasks - explicitId];
+      if (reservation ? reservation !== placement : typeof placement !== "number") {
+        return err("duplicate_task");
+      }
+      assert.ok(Number.isInteger(explicitId) && explicitId >= 1 && explicitId <= this.config.maxTasks, `Invalid task id: ${explicitId}`);
       if (this.tasks[explicitId] !== undefined) {
         this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_DUPLICATE_TASK, explicitId);
         return err("duplicate_task");
       }
+      if (!reservation) {
+        // An explicitly selected dynamic ID must also leave the free list.
+        const index = this.freeIds.indexOf(explicitId);
+        if (index < 0) return err("duplicate_task");
+        this.freeIds.splice(index, 1);
+      }
       id = explicitId;
     } else {
-      let next: number | undefined;
-      while (this.freeIds.length > 0) {
-        const candidate = this.freeIds.pop()!;
-        if (this.tasks[candidate] === undefined) {
-          next = candidate;
-          break;
-        }
-      }
+      const next = this.freeIds.pop();
       if (next === undefined) {
         this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
         return err("task_capacity_exceeded");
@@ -305,7 +313,6 @@ export class CoosKernel implements CurrentTaskPort {
     tcb.mailboxChannel = null;
     this.tasks[id] = undefined;
     this.taskCount -= 1;
-    this.freeIds.push(id);
     if (hadDeadline) this.recomputeEarliestDeadline();
     if (this.directSwitchTarget === id) {
       this.directSwitchTarget = null;
@@ -314,6 +321,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.currentTaskId = null;
     }
     this.#onTaskTerminated?.(id);
+    if (id <= this.config.maxTasks - this.#fixed.length) this.freeIds.push(id);
     return ok(undefined);
   }
 

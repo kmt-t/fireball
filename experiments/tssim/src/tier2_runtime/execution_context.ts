@@ -65,16 +65,45 @@ export interface ImportedModuleFunc {
 }
 
 export class WasmTable {
-  readonly slots: (ImportedModuleFunc | number | null)[];
+  readonly #slots: (ImportedModuleFunc | number | null)[];
+  readonly #owner: symbol;
   readonly declaredMax: number | null;
 
-  constructor(initial: number, declaredMax: number | null = null) {
-    this.slots = new Array<ImportedModuleFunc | number | null>(initial).fill(null);
+  constructor(owner: symbol, initial: number, declaredMax: number | null = null) {
+    this.#owner = owner;
+    this.#slots = new Array<ImportedModuleFunc | number | null>(initial).fill(null);
     this.declaredMax = declaredMax;
   }
 
   get length(): number {
-    return this.slots.length;
+    return this.#slots.length;
+  }
+
+  get(index: number): ImportedModuleFunc | number | null {
+    return this.#slots[index] ?? null;
+  }
+
+  applyElements(ctx: ExecutionContext): void {
+    if (ctx.stacks.runtimeIdentity !== this.#owner || ctx.table !== this) throw new Error("Foreign table initialization");
+    const shared = ctx.mod.exports.some((e) => e.kind === "table") || ctx.mod.imports.some((i) => i.kind === "table");
+    forEachElement(ctx.mod, (index, fn) => {
+      this.#slots[index] = shared ? ctx.makeTableEntry(fn) : fn;
+    });
+  }
+}
+
+export class RuntimeStacks {
+  readonly runtimeIdentity = Symbol("runtime");
+  readonly operands: Uint32Array;
+  readonly locals: Uint32Array;
+  readonly frames: (CallFrame | undefined)[];
+  readonly correlations: Uint32Array;
+
+  constructor(config: SystemConfig) {
+    this.operands = new Uint32Array(config.operandStackWords);
+    this.locals = new Uint32Array(config.localStackWords);
+    this.frames = new Array<CallFrame | undefined>(config.maxCallDepth).fill(undefined);
+    this.correlations = new Uint32Array(config.maxCallDepth + 1);
   }
 }
 
@@ -110,19 +139,24 @@ export class ExecutionContext {
   } | null = null;
 
   // Contiguous untagged 32-bit word buffers (no per-call JS arrays!)
-  readonly operand_stack_base = 0;
+  operand_stack_base = 0;
   operand_stack_pointer = 0;
   lastRootResultBase = 0;
   readonly operand_stack_limit: number;
   readonly operandStackWords: Uint32Array;
 
-  readonly local_stack_base = 0;
+  local_stack_base = 0;
   local_stack_pointer = 0;
   readonly local_stack_limit: number;
   readonly localStackWords: Uint32Array;
 
   // Fixed-capacity call descriptor stack ({CallFrame_Layout})
-  readonly call_stack: CallFrame[] = [];
+  readonly stacks: RuntimeStacks;
+  readonly call_stack: (CallFrame | undefined)[];
+  call_stack_base = 0;
+  call_stack_pointer = 0;
+  suspendedChild?: ExecutionContext;
+  pendingElements?: ExecutionContext;
   readonly call_stack_limit: number;
 
   // Borrowed runtime resources
@@ -136,10 +170,11 @@ export class ExecutionContext {
     mod: WasmModuleView,
     memory: VmmioSpace,
     config: SystemConfig,
+    stacks: RuntimeStacks,
     callerTaskId?: TaskId,
     importedFuncs?: (ImportedModuleFunc | undefined)[],
     suppliedTable?: WasmTable,
-    initElements = true,
+    sharedGlobals?: WasmValue[],
   ) {
     this.mod = mod;
     this.memory = memory;
@@ -147,22 +182,61 @@ export class ExecutionContext {
     this.current_module_blocks = mod.blocks;
     this.linear_memory_size = memory.byteLength;
     this.loop_jump_threshold = config.loopBackedgeYieldThreshold;
-    this.operand_stack_limit = config.operandStackWords;
-    this.operandStackWords = new Uint32Array(config.operandStackWords);
-    this.local_stack_limit = config.localStackWords;
-    this.localStackWords = new Uint32Array(config.localStackWords);
-    this.call_stack_limit = config.maxCallDepth;
+    this.stacks = stacks;
+    this.operandStackWords = stacks.operands;
+    this.operand_stack_limit = stacks.operands.length;
+    this.localStackWords = stacks.locals;
+    this.local_stack_limit = stacks.locals.length;
+    this.call_stack = stacks.frames;
+    this.call_stack_limit = stacks.frames.length;
     this.caller_task_id = callerTaskId;
-    this.globals = mod.globals.map((g) => g.initValue);
-    this.importedFuncs = importedFuncs ?? [];
-    const tableIsShared = suppliedTable !== undefined;
-    this.table = suppliedTable ?? new WasmTable(mod.tableSize, mod.tableMax);
-    if (initElements) {
-      forEachElement(mod, (tableIdx, funcIdx) => {
-        if (tableIdx < 0 || tableIdx >= this.table.length) return;
-        this.table.slots[tableIdx] = tableIsShared ? this.makeTableEntry(funcIdx) : funcIdx;
-      });
+    // The loader reserves target storage before creating these simulator views.
+    if (mod.globals.length && !sharedGlobals && mod.arenaLayout?.globalValuesOffset == null) {
+      throw new Error("Global values require a runtime arena reservation");
     }
+    if (mod.tableSize && !suppliedTable && mod.arenaLayout?.tableSlotsOffset == null) {
+      throw new Error("Function table requires a runtime arena reservation or a provider");
+    }
+    this.globals = sharedGlobals ?? mod.globals.map((g) => g.initValue);
+    this.importedFuncs = importedFuncs ?? [];
+    this.table = suppliedTable ?? new WasmTable(stacks.runtimeIdentity, mod.tableSize, mod.tableMax);
+    if (!suppliedTable) this.table.applyElements(this);
+    else if (!sharedGlobals && mod.elementSectionSize) this.pendingElements = this;
+  }
+
+  // During start, only its dynamic call chain sees the candidate's writes.
+  // Re-read verified ROM in segment order so the last matching entry wins.
+  tableEntry(index: number): ImportedModuleFunc | number | null {
+    const pending = this.pendingElements;
+    if (pending?.table !== this.table) return this.table.get(index);
+    let match: number | undefined;
+    forEachElement(pending.mod, (slot, fn) => {
+      if (slot === index) match = fn;
+    });
+    return match === undefined ? this.table.get(index) : pending.makeTableEntry(match);
+  }
+
+  publishElements(): void {
+    if (this.pendingElements !== this) return;
+    this.table.applyElements(this);
+    this.pendingElements = undefined;
+  }
+
+  // A suspended cross-module call still owns its live stack prefix.
+  bindStackTail(parent?: ExecutionContext): void {
+    while (parent?.suspendedChild) parent = parent.suspendedChild;
+    this.operand_stack_base = parent?.operand_stack_pointer ?? 0;
+    this.local_stack_base = parent?.local_stack_pointer ?? 0;
+    this.call_stack_base = parent ? parent.call_stack_pointer + 1 : 0;
+    this.resetStackPointers();
+  }
+
+  resetStackPointers(): void {
+    this.resumeIpc = undefined;
+    this.suspendedChild = undefined;
+    this.operand_stack_pointer = this.current_operand_stack_base = this.operand_stack_base;
+    this.local_stack_pointer = this.current_local_base = this.local_stack_base;
+    this.call_stack_pointer = this.call_stack_base;
   }
 
   makeTableEntry(funcIndex: number): ImportedModuleFunc {

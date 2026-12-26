@@ -67,7 +67,7 @@ test("TEST-SVC-13: recovery observes the deadline, exhaustion stays local, shutd
   for (const shutdown of [true, false]) {
     let now = 0n, calls = 0;
     const sys = createSystem({ clock: () => now, services: [
-      { name: "peer" },
+      { name: "peer", step: () => "yield" },
       { name: uri, role: "hal_uart", policy: { restartDelaysMs: [5] },
         createStep: () => () => { calls++; throw new Error("failed"); } },
     ] });
@@ -141,8 +141,8 @@ test("TEST-SVC-18: an unbound or consumed reporter cannot affect a peer or a lat
   const reports: FaultReporter[] = [];
   let binds = 0;
   const sys = createSystem({ services: [
-    { name: "peer" },
-    { name: "target", policy: { restartDelaysMs: [0, 0] }, bindFaultReporter: report => {
+    { name: "peer", step: () => "yield" },
+    { name: "target", createStep: () => () => "yield", policy: { restartDelaysMs: [0, 0] }, bindFaultReporter: report => {
       reports.push(report);
       if (++binds === 2) throw new Error("failed initialization");
     } },
@@ -194,3 +194,92 @@ for (const stop of [false, true]) {
     if (stop) assert.equal(reports[1]!("after shutdown"), false);
   });
 }
+
+test("TEST-SVC-20: reject the entire registry before invoking any factory", () => {
+  let calls = 0;
+  const step = () => "yield" as const;
+  const first = { name: "first", createStep: () => { calls++; return step; } };
+  // @ts-expect-error A JavaScript caller can omit both entry points.
+  assert.throws(() => createSystem({ services: [first, { name: "missing" }] }), /exactly one/);
+  // @ts-expect-error Both bindings are ambiguous.
+  assert.throws(() => createSystem({ services: [first, { name: "both", step, createStep: () => step }] }), /exactly one/);
+  // @ts-expect-error Even a zero delay requests a new lifetime.
+  assert.throws(() => createSystem({ services: [first, { name: "once", step, policy: { restartDelaysMs: [0] } }] }), /requires createStep/);
+  assert.equal(calls, 0);
+});
+
+test("TEST-SVC-20: a factory returning the failed handler cannot publish it again", () => {
+  const reports: FaultReporter[] = [];
+  const step = () => "yield" as const;
+  let attempts = 0;
+  const delays = [0];
+  const sys = createSystem({ services: [{
+    name: uri, createStep: () => { attempts++; return step; }, policy: { restartDelaysMs: delays },
+    bindFaultReporter: report => reports.push(report),
+  }] });
+  delays.length = 0;
+  assert.ok(reports[0]!("fault"));
+  assert.equal(attempts, 2);
+  assert.equal(sys.services[0]!.currentState, null);
+  assert.equal(reports.length, 1);
+  sys.destroy();
+});
+
+test("TEST-CFG-12: five slots cover control replies, two services and delayed recovery", () => {
+  let now = 0n;
+  const reports: FaultReporter[] = [];
+  const ids = new Map<number, number>();
+  const sys = createSystem({ config: { maxTasks: 5, maxChannels: 32 }, clock: () => now, services: [
+    { name: "client", role: "runtime", step: () => "yield" },
+    { name: "worker", policy: { restartDelaysMs: [5] }, bindFaultReporter: r => reports.push(r),
+      createStep: () => () => { ids.set(reports.length, sys.coos.getCurrentTask()!.id); return "yield"; } },
+  ] });
+  const { coos, ipc, vsoc } = sys;
+  const status = () => {
+    const sent = coos.runAsTask(2, () => {
+      const channel = ipc.lookupService(vsoc.controlUri);
+      assert.ok(channel.ok);
+      return ipc.sendMessage(channel.value, [{ typeScope: 1, keyId: 0, value: 0 }]);
+    });
+    assert.ok(sent.ok);
+    coos.runUntilIdle(12);
+    assert.equal(coos.getTaskState(2), "ready");
+    assert.equal(coos.getTaskState(3), "blocked_recv");
+    coos.runAsTask(2, () => {
+      assert.equal(sent.value.responseCode, 0);
+      assert.equal(sent.value.entries.find(0x100_0001), 0);
+      ipc.releaseMessage(sent.value);
+    });
+  };
+  assert.equal(coos.registerTask("extra", "runtime", () => "yield").ok, false);
+  status();
+  assert.equal(reports[0]!("failure"), true);
+  coos.runUntilIdle(6);
+  assert.equal(coos.getTaskState(1), "blocked_timer");
+  status();
+  now = 5_000_000n;
+  coos.runUntilIdle(8);
+  assert.equal(sys.services[1]!.restarts, 1);
+  assert.deepEqual([...ids], [[1, 1], [2, 1]]);
+  status();
+  sys.destroy();
+});
+
+test("TEST-CFG-12: capacity includes debug and a vacant service slot stays reserved", () => {
+  let creations = 0;
+  const service = { name: "worker", createStep: () => { creations++; return () => "yield" as const; } };
+  assert.throws(() => createSystem({ mode: "debug", config: { maxTasks: 4 }, services: [service] }), /exceed maxTasks/);
+  assert.equal(creations, 0);
+  const sys = createSystem({ config: { maxTasks: 5 }, services: [service] });
+  assert.ok(sys.shutdownServices());
+  const { coos } = sys;
+  const run = () => "yield" as const;
+  assert.equal(coos.registerTask("claim", "runtime", run, 2).ok, false);
+  assert.equal(coos.registerTask("copy", "runtime", run, { id: 2 }).ok, false);
+  assert.ok(coos.registerTask("named", "runtime", run, 1).ok);
+  assert.equal(coos.registerTask("second", "runtime", run).ok, false);
+  assert.ok(coos.terminateTask(1).ok);
+  assert.deepEqual(coos.registerTask("guest", "runtime", run), { ok: true, value: 1 });
+  assert.equal(coos.registerTask("overflow", "runtime", run).ok, false);
+  sys.destroy();
+});

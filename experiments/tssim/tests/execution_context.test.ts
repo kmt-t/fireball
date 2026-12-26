@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import {
+  TRAP_CALL_STACK,
   TRAP_LOCAL_STACK_CAPACITY,
   TRAP_OPERAND_STACK_CAPACITY,
 } from "../src/tier2_runtime/execution_context.ts";
@@ -107,10 +108,10 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.ok(ctx.localStackWords instanceof Uint32Array);
 
   // Step until inside callee (func 1)
-  for (let i = 0; i < 16 && ctx.call_stack.length === 0; i += 1) {
+  for (let i = 0; i < 16 && ctx.call_stack_pointer === 0; i += 1) {
     assert.equal(sys.vsoc.stepInstruction(), null);
   }
-  assert.equal(ctx.call_stack.length, 1);
+  assert.equal(ctx.call_stack_pointer, 1);
   const frame = ctx.call_stack[0]!;
   assert.equal("locals" in frame, false);
   assert.equal(frame.local_base, 0);
@@ -236,4 +237,101 @@ test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff (attach) -> slot -> 
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
   assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
+});
+
+test("Four named modules reuse one runtime stack set", () => {
+  const { vsoc } = createSystem();
+  const empty = Buffer.from("0061736d01000000", "hex");
+  const contexts = Array.from({ length: 4 }, (_, i) => {
+    assert.ok(vsoc.load(empty, 1, { moduleName: "m" + i }).ok);
+    return vsoc.currentExecContext!;
+  });
+  const first = contexts[0]!;
+  assert.equal(first.operandStackWords.byteLength + first.localStackWords.byteLength, 1024);
+  for (const ctx of contexts) {
+    assert.equal(ctx.operandStackWords, first.operandStackWords);
+    assert.equal(ctx.localStackWords, first.localStackWords);
+    assert.equal(ctx.call_stack, first.call_stack);
+    assert.equal(ctx.call_stack.length, 32);
+  }
+});
+
+test("Imported calls consume the caller's remaining locals and frame capacity", () => {
+  const types = [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }] as const;
+  const provider = emitWasmModule({
+    types,
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "inc", body: new CodeBuilder().localGet(0).call(1).bytes },
+      { typeIndex: 0, locals: [], body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_ADD).bytes },
+    ],
+  });
+  const app = emitWasmModule({
+    types,
+    imports: [{ module: "math", name: "inc", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().localGet(0).i32Const(6).call(0).op(OP.I32_ADD).localGet(0).op(OP.I32_ADD).bytes }],
+  });
+  const run = (localStackWords: number, maxCallDepth: number) => {
+    const { vsoc } = createSystem({ config: { localStackWords, maxCallDepth } });
+    assert.ok(vsoc.load(provider, 1, { moduleName: "math" }).ok);
+    assert.ok(vsoc.load(app).ok);
+    return vsoc.callExport("run", [20]);
+  };
+  assert.deepEqual(run(3, 2), { kind: "returned", values: [47] });
+  const local = run(2, 2);
+  assert.ok(local.kind === "trap" && local.trapCode === TRAP_LOCAL_STACK_CAPACITY);
+  const frame = run(3, 1);
+  assert.ok(frame.kind === "trap" && frame.trapCode === TRAP_CALL_STACK);
+});
+
+// (func $s (local i32) i32.const 99 local.set 0 i32.const 77 drop unreachable) (start $s)
+const candidate = Buffer.from("0061736d01000000010401600000030201000801000a10010e01017f41e300210041cd001a000b", "hex");
+
+test("Replacement start borrows only the free tail and leaves live operands and locals resumable", () => {
+  const app = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(7).localGet(0).op(OP.I32_ADD).bytes }],
+  });
+  for (const localStackWords of [1, 2]) {
+    const { vsoc } = createSystem({ mode: "interpreter", config: { localStackWords }, enableRpn: false });
+    assert.ok(vsoc.load(app).ok);
+    assert.equal(vsoc.prepareExport("run", [35]), null);
+    assert.equal(vsoc.stepInstruction(), null);
+    const ctx = vsoc.currentExecContext!;
+    assert.equal(ctx.operand_stack_pointer, 1);
+    const result = vsoc.load(candidate);
+    assert.ok(!result.ok);
+    assert.match(result.error.message, localStackWords === 1 ? /LOCAL_STACK_CAPACITY/ : /unreachable/i);
+    assert.equal(ctx.operandStackWords[0], 7);
+    assert.equal(ctx.localStackWords[0], 35);
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  }
+});
+
+test("A suspended imported IPC call keeps its stack prefix during replacement", (t) => {
+  const { vsoc, hostCalls } = createSystem({ mode: "interpreter", enableRpn: false });
+  const types = [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }] as const;
+  const provider = emitWasmModule({
+    types,
+    imports: [{ module: "test", name: "wait", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "wait",
+      body: new CodeBuilder().i32Const(4).localGet(0).call(0).op(OP.I32_ADD).localGet(0).op(OP.I32_ADD).bytes }],
+  });
+  const app = emitWasmModule({
+    types,
+    imports: [{ module: "lib", name: "wait", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().localGet(0).call(0).bytes }],
+  });
+  assert.ok(vsoc.load(provider, 1, { moduleName: "lib", strictImports: false }).ok);
+  assert.ok(vsoc.load(app).ok);
+  t.mock.method(hostCalls, "invoke", () => ({ ok: true, value: { kind: "ipc_wait", resume: () => 3 } }));
+  assert.equal(vsoc.callExport("run", [35]).kind, "yield");
+  const ctx = vsoc.currentExecContext!;
+  assert.equal(ctx.suspendedChild?.stacks, ctx.stacks);
+  const result = vsoc.load(candidate);
+  assert.ok(!result.ok && /unreachable/i.test(result.error.message));
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  assert.equal(ctx.suspendedChild, undefined);
 });

@@ -40,11 +40,11 @@ graph LR
 | `{Wasm32Only}` | wasm32の単一リニアメモリを対象とし、WASM Core 1.0 MVPを基礎に明示選択した `0xFC` 命令のみを追加する。Wasm64やマルチスレッド等の拡張は対象外とする。 | 高 | テスト <!-- definition: {Wasm32Only} --> |
 | `{WasmFCSubset}` | `0xFC` 命令のうち、飽和型浮動小数点→整数変換8命令と単一メモリ向け `memory.copy` / `memory.fill` のみをサポートする。変換はNaN・無限大・範囲外値をWASM規則で飽和させ、メモリ操作は全範囲を事前検証した上でWASMのmemmove意味論を保つ。 | 高 | テスト <!-- definition: {WasmFCSubset} --> |
 | `{ROMParsing}` | WASMモジュールをRAMに展開せず、ROM上のデータを直接解析・実行する（Zero Copy Loading）。 | 高 | テスト <!-- definition: {ROMParsing} --> |
-| `{MultiModule_Support}` | 複数WASMモジュールのロードと、モジュール間の動的リンクをサポートする。 | 中 | テスト <!-- definition: {MultiModule_Support} --> |
+| `{MultiModule_Support}` | 複数WASMモジュールのロードと、同一ランタイム内のモジュール間の動的リンクをサポートする。関数参照と関数テーブルの共有は同一ランタイム内に限定する。 | 中 | テスト <!-- definition: {MultiModule_Support} --> |
 | `{OneRuntimeOneGuest}` | 1つのWASMランタイムは1つのゲストインスタンスのみを担当し、マルチインスタンス実行は独立したランタイムの並行実行とIPCによってメモリ・障害を隔離する。 | 高 | レビュー <!-- definition: {OneRuntimeOneGuest} --> |
 | `{NativeAPI_Export}` | ゲストからホストサービスを呼び出すための安全な境界を提供する。 | 高 | テスト <!-- definition: {NativeAPI_Export} --> |
 | `{vMMIO_TrapAndEmulate}` | ゲストからの仮想デバイス空間へのアクセスを捕捉し、ホスト側の処理を呼び出す。 | 高 | テスト <!-- definition: {vMMIO_TrapAndEmulate} --> |
-| `{vMMIO_Isolation}` | 認可された仮想I/O空間へのアクセスのみを許可し、不正なデバイスアクセスを遮断する。 | 高 | テスト <!-- definition: {vMMIO_Isolation} --> |
+| `{vMMIO_Isolation}` | 各ランタイムはゲスト仮想アドレスの構成と vMMIO を 1 組だけ持つ。リニアメモリはモジュールごとに束縛し、複数の実体とインポートによる同一実体の参照を許す。vMMIO は同じランタイムの全モジュールに共通とし、アクセスごとに権限を検査する。 | 高 | テスト <!-- definition: {vMMIO_Isolation} --> |
 | `{MemoryBoundaryCheck}` | ゲストによるメモリアクセス時の境界チェックを強制し、黙ったラップアラウンドを防いで即座にトラップする。 | 高 | テスト <!-- definition: {MemoryBoundaryCheck} --> |
 | `{WasmPageAlignment}` | ゲストのメモリ割り当てをWASM標準ページサイズ単位で管理する。 | 中 | レビュー <!-- definition: {WasmPageAlignment} --> |
 | `{DynamicMmap}` | 共有メモリ等の外部バッファを認可されたゲスト空間へ一時的に写像する。設定・解除・復元の各結果で領域の予約、写像、実効アクセス権の対応を保ち、他の有効な割当てを侵さない。 | 高 | テスト <!-- definition: {DynamicMmap} --> |
@@ -98,7 +98,7 @@ graph LR
 | `{ConsolidatedHeap}` | 物理メモリ全体から各パーティションを切り出す際、単一の物理プールとして一括管理し、メモリ効率を最大化する。 | 高 | 計測 <!-- definition: {ConsolidatedHeap} --> |
 | `{GLOBAL_StrictMemoryLimit}` | 厳格なメモリ割り当て制限を適用する（最小構成において静的合計 21KB / 物理RAM 32KB以内）。 | 高 | テスト |
 | `{GLOBAL_IndependentHeap}` | 各タスクおよびセキュリティドメインの専用メモリ領域を独立させ、障害波及を防ぐ。同一アドレス空間内の論理範囲を重複させず、異なる専用領域に同じ物理領域を同時に割り当てない。 | 高 | テスト |
-| `{GLOBAL_Policy_Memory}` | ドメインごとにメモリ使用量を有界に保ち、動的ヒープ枯渇や断片化によるシステム停止を防ぐ。割当てを拒否した要求が利用可能容量を消費してはならない。 | 高 | プロセス監査 |
+| `{GLOBAL_Policy_Memory}` | 所有者、解放時点、容量が決まる時点から確保方式を決定する（[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2.1）。ドメインごとにメモリ使用量を有界に保ち、動的ヒープ枯渇や断片化によるシステム停止を防ぐ。割当てを拒否した要求が利用可能容量を消費してはならない。 | 高 | プロセス監査 |
 | `{MemoryIsolation}` | ハードウェアまたは論理的な境界により、メモリ空間を隔離する。返却・障害回収後の領域を別の主体に新規貸与するとき、明示的に移譲を許可したデータを除き、新しい借り手が以前の借り手のデータを観測できないようにする。 | 高 | テスト <!-- definition: {MemoryIsolation} --> |
 | `{LowOverhead}` | 最小限のリソース消費と低遅延なシステム実行を実現する。 | 高 | 計測 <!-- definition: {LowOverhead} --> |
 | `{LowOverheadSwitch}` | タスク切り替え時のコンテキスト退避・復帰オーバーヘッドを最小化する。 | 高 | 計測 <!-- definition: {LowOverheadSwitch} --> |

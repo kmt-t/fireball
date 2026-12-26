@@ -42,6 +42,88 @@ theorem bump_reset_zero (a : BumpArena) : a.reset.used = 0 := rfl
 example : ((BumpArena.empty 16).alloc 8).isSome = true := by decide
 example : ((BumpArena.empty 16).alloc 17).isNone = true := by decide
 
+namespace Metadata
+open Fireball.Access Fireball.Access.Reuse
+
+/-- Each demand includes the alignment padding at that step. The cursor
+    belongs to the whole runtime, not to an individual module. -/
+def reserve (a : BumpArena) : List Nat → Option BumpArena
+  | [] => some a
+  | size :: rest => (a.alloc size).bind (fun r => reserve r.2 rest)
+
+theorem reserve_usage (sizes : List Nat) (a b : BumpArena)
+    (ok : reserve a sizes = some b) :
+    b.cap = a.cap ∧ b.used = a.used + sizes.sum := by
+  induction sizes generalizing a with
+  | nil => simp [reserve] at ok; subst b; simp
+  | cons size rest ih =>
+    simp only [reserve, BumpArena.alloc] at ok
+    split at ok
+    · simp only [Option.bind_some] at ok
+      simpa [Nat.add_assoc] using ih _ ok
+    · contradiction
+
+theorem reserve_iff (a : BumpArena) (sizes : List Nat) :
+    (∃ b, reserve a sizes = some b) ↔ a.used + sizes.sum ≤ a.cap := by
+  induction sizes generalizing a with
+  | nil => simp [reserve, a.inv]
+  | cons n ns ih =>
+    simp only [reserve, BumpArena.alloc, List.sum_cons]
+    split
+    · simp only [Option.bind_some, ih, Nat.add_assoc]
+    · simp; omega
+
+/-- Metadata includes its own padding. Instance padding is charged once
+    for each nonempty owned region. Borrowed slots stay with the provider. -/
+def instanceNeeds (metadata : List Nat) (globals slots padding : Nat)
+    (borrowed : Bool) : List Nat :=
+  metadata ++ [padding, 8 * globals, if borrowed then 0 else 8 * slots]
+
+theorem instance_fits (a : BumpArena) (metadata : List Nat)
+    (globals slots padding : Nat) (borrowed : Bool) :
+    (∃ b, reserve a (instanceNeeds metadata globals slots padding borrowed) = some b) ↔
+      a.used + metadata.sum + padding + 8 * globals +
+        (if borrowed then 0 else 8 * slots) ≤ a.cap := by
+  simp [reserve_iff, instanceNeeds, Nat.add_assoc]
+
+example : (reserve (BumpArena.empty 4096) (instanceNeeds [100] 0 32769 0 false)) = none := by
+  decide
+
+def load (a : BumpArena) (sizes : List Nat) (publish : Bool) : BumpArena :=
+  match reserve a sizes with
+  | none => a
+  | some b => if publish then b else a
+
+theorem failed_restores (a : BumpArena) (sizes : List Nat) (publish : Bool)
+    (failure : reserve a sizes = none ∨ publish = false) :
+    load a sizes publish = a := by
+  rcases failure with h | h
+  · simp [load, h]
+  · cases ok : reserve a sizes <;> simp [load, ok, h]
+
+theorem retained_prefix (a b : BumpArena) (sizes : List Nat)
+    (ok : reserve a sizes = some b) :
+    (load a sizes true).used = a.used + sizes.sum ∧ a.used + sizes.sum ≤ a.cap := by
+  obtain ⟨cap, used⟩ := reserve_usage sizes a b ok
+  constructor
+  · simp [load, ok, used]
+  · rw [← used, ← cap]
+    exact b.inv
+
+/-- Allocation, reset and release (none) all check the original loan. -/
+def applyLoan (p : Policy) (owner : Option Nat) (slot : UInt32) (v : View)
+    (op : BumpArena → Option BumpArena) (a : BumpArena) : Option BumpArena :=
+  if useView p owner slot v then op a else some a
+
+theorem stale_preserves (old fresh : Binding) (same : old.slot = fresh.slot)
+    (later : List Binding) (p : Policy) (owner : Option Nat) (slot : UInt32)
+    (op : BumpArena → Option BumpArena) (a : BumpArena) :
+    let saved := later.foldl (fun v b => detach b.slot v) (detach fresh.slot (some old))
+    applyLoan p owner slot saved op a = some a := by
+  simp [applyLoan, old_view_closed old fresh same later p owner slot]
+
+end Metadata
+
 /-! ### 2. Fixed-capacity RingBuffer -/
 
 structure RingState where

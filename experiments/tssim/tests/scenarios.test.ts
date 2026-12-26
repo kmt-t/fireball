@@ -529,14 +529,18 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
   const logFile = path.join(dir, "printk.log");
   try {
     let restarted = "";
+    let netRuns = 0;
     let reportFault!: (reason: string) => boolean;
     const sys = createSystem({
       printkSink: new FilePrintkSink(logFile),
-      services: [{ name: "net", bindFaultReporter: f => { reportFault = f; }, policy: { restartDelaysMs: [0], onEventRestart: (_n, r) => { restarted = r; } } }],
+      services: [{ name: "net", createStep: () => () => { netRuns++; return "yield"; }, bindFaultReporter: f => { reportFault = f; }, policy: { restartDelaysMs: [0], onEventRestart: (_n, r) => { restarted = r; } } }],
     });
     assert.equal(sys.services.length, 1);
     assert.equal(reportFault("timeout"), true);
     assert.equal(restarted, "timeout");
+    sys.coos.runUntilIdle(4);
+    assert.ok(netRuns > 0);
+    assert.ok(sys.shutdownServices());
 
     // #9: HAL IPC command/reply over COOS to hal_timer_task
     let replyCode = -1;

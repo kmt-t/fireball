@@ -1,4 +1,4 @@
-# システムコール仕様 コンポーネント設計書
+# システムコール仕様 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      concept: concepts/syscall_concept.py
      test: docs/qa/tier2_runtime/runtime_syscall_test_spec.md
@@ -42,7 +42,7 @@ vMMIOアドレス空間（Stage 2/3）に対しては、どちらのパスも最
 | 機構名 | 課題と背景 | 解決方針・設計構造 | 関連キーワード |
 | :--- | :--- | :--- | :--- |
 | **Scatter/Gather 分割処理** | WASI `fd_write` は `ciovec` 配列による一括書き込みを要求するが、ホスト側でベクタ解析ループを抱えるとホスト実装が肥大化する | **`libfireball` 側ループ設計**: ゲスト側ライブラリがベクタを反復し、1 ベクタごとに `fireball_call` を発行する。ホスト側はステートレスな単一ブロックディスパッチに専念する | |
-| **同期IPC** | ゲストの同期呼び出し中に他タスクを実行する | Runtimeのゲストタスクが既存のホスト呼び出し境界でIPC操作を直接 `co_await` する（§4.3） |
+| **同期IPC** | ゲストの同期呼び出し中に他タスクを実行する | Runtimeのゲストタスクが既存のホスト呼び出し境界でIPC操作を直接 `co_await` する（`{DirectHostCallBinding}`） |
 
 ### 4.2 ホストからゲストへの非同期通知メカニズム
 <!-- traceability: {Asynchronous_Notification} -->
@@ -84,7 +84,7 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
 <!-- traceability: {DirectHostCallBinding} {IPCRouter} {CSPCommunication} -->
 InterpreterとJITは通常関数のまま、引数を取り出した後のSP、次PC、対応する注釈カーソルと呼出しフレームを保存し、既存のRuntimeEngine境界に戻る。待機に必要なメッセージ参照と出力先はコルーチンフレームに保持する。通常のC++関数の途中に復帰する必要はない。
 
-`IPC_SEND` がBUSYなら貸与前に即時完了する。受理後は受信側が取得しただけでは完了しない。返信か取消しでCOOSが送信側を再開し、`await_resume` の結果を§5の規則で変換する。`IPC_RECV` は受信データと長さの出力後に成功を返す。待機中は結果スロットを積まず、再開時にimportを再発行しない。`SYS_YIELD` は呼び出し結果が確定してから制御を譲る。
+`IPC_SEND` がBUSYなら貸与前に即時完了する。受理後は受信側が取得しただけでは完了しない。返信か取消しでCOOSが送信側を再開し、`await_resume` の結果を `{IPC_HandleBased}` の `IPC_SEND` 戻り値規則に従ってゲストに返す。`IPC_RECV` は受信データと長さの出力後に成功を返す。待機中は結果スロットを積まず、再開時にimportを再発行しない。`SYS_YIELD` は呼び出し結果が確定してから制御を譲る。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc` はTier 1の `IpcChannel.step` からBUSY、受信時の待機継続、返信・取消し時のスタックと出力、確定後の不変性を導く。TS参照実装では実行コンテキストの単一の継続がコルーチンフレームに対応する。
 

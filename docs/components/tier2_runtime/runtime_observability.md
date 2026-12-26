@@ -1,4 +1,4 @@
-# Runtime 観測イベント・ABI契約 コンポーネント設計書
+# Runtime 観測イベント・ABI契約 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      implementation: experiments/tssim/src/tier2_runtime/observability.ts
      implementation: experiments/tssim/src/composition/create_system.ts

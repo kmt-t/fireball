@@ -29,6 +29,98 @@ theorem disjoint_no_shared_addr {a b : Region} (h : disjoint a b) (addr : Nat)
     ¬(b.base ≤ addr ∧ addr < b.limit) := by
   rcases h with h1 | h2 <;> omega
 
+namespace RuntimeStack
+
+/-- One fixed array, measured in words or descriptors. Each nested activation
+    borrows just the suffix after the deepest suspended activation. -/
+def enter (limit used : Nat) : List Nat → Option Nat
+  | [] => some used
+  | n :: ns => if used + n ≤ limit then enter limit (used + n) ns else none
+
+theorem nested_fits (limit used : Nat) (needs : List Nat) (valid : used ≤ limit) :
+    enter limit used needs = some (used + needs.sum) ↔ used + needs.sum ≤ limit := by
+  induction needs generalizing used with
+  | nil => simp [enter, valid]
+  | cons n ns ih =>
+    simp only [enter, List.sum_cons, ← Nat.add_assoc]
+    split
+    · next h => exact ih _ h
+    · simp; omega
+
+/-- Writes confined to borrowed indices cannot change a suspended prefix,
+    including after a trap. No copy of that prefix is required. -/
+theorem suspended_prefix {α : Type} (before : Nat → α) (used limit : Nat)
+    (writes : List (Nat × α))
+    (inside : ∀ w ∈ writes, used ≤ w.1 ∧ w.1 < limit)
+    (i : Nat) (live : i < used) :
+    (writes.foldl (fun a w j => if j = w.1 then w.2 else a j) before) i = before i := by
+  induction writes generalizing before with
+  | nil => rfl
+  | cons w ws ih =>
+    have ne := Nat.ne_of_lt (Nat.lt_of_lt_of_le live (inside w (by simp)).1)
+    rw [List.foldl_cons, ih _ (fun v h => inside v (List.mem_cons_of_mem _ h))]
+    simp [ne]
+
+end RuntimeStack
+
+namespace VmHeap
+
+open Fireball.StaticConfig
+
+def width (bytes : Nat) := (bytes + 7) / 8 * 8
+
+theorem padding (bytes : Nat) : bytes ≤ width bytes ∧ width bytes < bytes + 8 := by
+  unfold width
+  omega
+
+/-- The manager records at most one live TCB per VM row. The row index
+    selects the bytes. A task number is never used as a byte offset. -/
+def leased {p : Tasks.Layout} {sizes : List Nat}
+    (ledger : Fin sizes.length → Option Nat) (task : Tasks.Owner p) (vm : Fin sizes.length) :=
+  ledger vm = some (Tasks.slot task)
+
+def region (sizes : List Nat) (vm : Fin sizes.length) : Region :=
+  let start := base (sizes.map width) vm.val
+  ⟨start, start + sizes[vm], Nat.le_add_right _ _⟩
+
+theorem end_bound (sizes : List Nat) (vm : Fin sizes.length) :
+    (region sizes vm).limit ≤ base (sizes.map width) (vm.val + 1) := by
+  have h : vm.val < (sizes.map width).length := by simp
+  rw [← end_offset h, List.getElem_map]
+  exact Nat.add_le_add_left (padding sizes[vm]).1 _
+
+theorem pool_bound (sizes : List Nat) (vm : Fin sizes.length) (shm pool : Nat)
+    (fits : (sizes.map width).sum + shm ≤ pool) :
+    (region sizes vm).limit + shm ≤ pool := by
+  have h := Nat.le_trans (end_bound sizes vm) (within (sizes.map width) (vm.val + 1))
+  omega
+
+theorem ordered (sizes : List Nat) (i j : Fin sizes.length) (lt : i.val < j.val) :
+    (region sizes i).limit ≤ (region sizes j).base := by
+  have h : i.val < (sizes.map width).length := by simp
+  have sep := separate h lt
+  rw [List.getElem_map] at sep
+  exact Nat.le_trans (Nat.add_le_add_left (padding sizes[i]).1 _) sep
+
+theorem live_tasks_disjoint {p : Tasks.Layout} (sizes : List Nat)
+    (ledger : Fin sizes.length → Option Nat) (a b : Tasks.Owner p)
+    (i j : Fin sizes.length) (ne : a ≠ b)
+    (ha : leased (sizes := sizes) ledger a i) (hb : leased (sizes := sizes) ledger b j) :
+    disjoint (region sizes i) (region sizes j) := by
+  have diff : i.val ≠ j.val := by
+    intro eq
+    have same := Fin.ext eq
+    subst j
+    exact ne (Tasks.unique a b (Option.some.inj (ha.symm.trans hb)))
+  rcases Nat.lt_or_gt_of_ne diff with lt | gt
+  · exact Or.inl (ordered sizes i j lt)
+  · exact Or.inr (ordered sizes j i gt)
+
+example : (region [1536, 512] ⟨1, by decide⟩).base = 1536 ∧
+    ([17, 33].map width).sum = 64 := by decide
+
+end VmHeap
+
 /-- Single entry-point capacity check guarantees every push within `maxWords` stays in range. -/
 theorem entry_capacity_check_sound (opBase maxWords opLimit h : Nat)
     (hEntry : opBase + maxWords ≤ opLimit)
@@ -98,12 +190,109 @@ theorem guestRam_never_aliases_vmmio (addr ramSize : Nat)
     addr < vmmioBase ∧ addr < ramSize := by
   simpa [isGuestRamAddr] using h
 
+namespace AddressSpace
+
+/-- A backing identity is not a physical address. Imports repeat the identity.
+    The runtime checks high addresses with the same task and operation. -/
+structure Runtime where
+  binding : Nat → Nat
+  size : Nat → Nat
+  window : Nat
+  device : Nat → Nat → Bool → Nat → Option Nat
+
+inductive Target where
+  | linear (backing offset : Nat)
+  | mapped (destination : Nat)
+
+def resolve (r : Runtime) (m task : Nat) (write : Bool) (a width : Nat) : Option Target :=
+  if a < vmmioBase then
+    let b := r.binding m
+    if a + width ≤ min vmmioBase (min r.window (r.size b)) then some (.linear b a) else none
+  else (r.device task a write width).map Target.mapped
+
+theorem shared_vmmio (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
+    (high : vmmioBase ≤ a) :
+    resolve r m task write a width = resolve r n task write a width := by
+  simp [resolve, Nat.not_lt.mpr high]
+
+theorem imported_alias (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
+    (same : r.binding m = r.binding n) :
+    resolve r m task write a width = resolve r n task write a width := by
+  simp [resolve, same]
+
+theorem distinct_backings (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
+    (low : a < vmmioBase) (ne : r.binding m ≠ r.binding n) (dest : Target)
+    (ok : resolve r m task write a width = some dest) :
+    resolve r n task write a width ≠ some dest := by
+  simp only [resolve, low, ↓reduceIte] at ok ⊢
+  split at ok
+  · cases ok
+    split <;> simp [Ne.symm ne]
+  · contradiction
+
+end AddressSpace
+
 /-! ### 4. `call_indirect` dynamic type-check soundness -/
 
 structure FuncSig where
   params  : List ValType
   results : List ValType
 deriving DecidableEq, Repr
+
+namespace SharedTable
+
+/-- The runtime identity denotes the lifetime of a particular registry,
+    not a reusable VM slot. Slots in an element segment are local indices. -/
+structure Ref where
+  runtime : Nat
+  moduleIndex : Nat
+  fn : Nat
+
+abbrev Table := Nat → Option Ref
+abbrev Writes := List (Nat × Nat)
+
+def Local (r : Nat) (t : Table) : Prop :=
+  ∀ i f, t i = some f → f.runtime = r
+
+/-- A start-time read walks the verified ROM in order. -/
+def preview (r m : Nat) (t : Table) (ws : Writes) (i : Nat) : Option Ref :=
+  ws.foldl (fun old w => if i = w.1 then some ⟨r, m, w.2⟩ else old) (t i)
+
+/-- Stream the same writes to the provider only after success. -/
+def applyWrites (r m : Nat) (t : Table) (ws : Writes) : Table :=
+  ws.foldl (fun a w j => if j = w.1 then some ⟨r, m, w.2⟩ else a j) t
+
+theorem preview_matches_publication (r m : Nat) (t : Table) (ws : Writes) (i : Nat) :
+    applyWrites r m t ws i = preview r m t ws i := by
+  induction ws generalizing t with
+  | nil => rfl
+  | cons w ws ih =>
+    unfold applyWrites preview
+    rw [List.foldl_cons, List.foldl_cons]
+    exact ih _
+
+theorem preserves_local (r m : Nat) (t : Table) (ws : Writes) (h : Local r t) :
+    Local r (applyWrites r m t ws) := by
+  induction ws generalizing t with
+  | nil => exact h
+  | cons w ws ih =>
+    unfold applyWrites
+    rw [List.foldl_cons]
+    apply ih
+    intro i f eq
+    simp only at eq
+    split at eq
+    · cases eq; rfl
+    · exact h i f eq
+
+def finish (r owner m : Nat) (t : Table) (ws : Writes) (success : Bool) : Table :=
+  if owner = r ∧ success = true then applyWrites r m t ws else t
+
+theorem rejected_unchanged (r owner m : Nat) (t : Table) (ws : Writes) (ok : Bool)
+    (reject : owner ≠ r ∨ ok = false) : finish r owner m t ws ok = t := by
+  rcases reject with h | h <;> simp [finish, h]
+
+end SharedTable
 
 inductive CallIndirectResult where
   | call (funcIdx : Nat)

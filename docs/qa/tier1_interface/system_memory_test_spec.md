@@ -30,10 +30,10 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-MEM-10 | `allocate-shared`→`release`→`claim`の所有権移動 | タスクAが`allocate-shared`済み | ライフサイクル手順を実行 | `release`後はA側で無効化され、`claim`後はB側が所有権を得る（二重所有なし） | `{OwnershipTransfer}` |
+| TEST-MEM-10 | IPC による同一割当ての移譲 | タスクAが`allocate-shared`済み | A から B へ送信し、Grant 前後に `claim` を試す | Revoke で A の権限が失効する。Grant 前は取得できず、Grant 後は B だけが同じ割当ての所有ビューを一度取得できる | `{OwnershipTransfer}` |
 | TEST-MEM-10c | 終了時の返還と回収 | 送信者が応答待ち、配送先確定済み | 受信前後でそれぞれ受信者または送信者を終了する | 受信者終了なら送信者の再実行前に所有権が戻る。送信者終了なら領域を回収し、同じ ID の新タスクに引き継がせない。写像は TEST-MEM-33 で確認する | {GOTCHA-IPC-02} |
 | TEST-MEM-10d | 所有権変更通知フック | `PageMappingCallbacks`を登録済み | 移譲開始、受信、取消しに伴う返還の各段階で通知列を観測 | 所有権変更ごとに`on_owner_changed`が旧・新所有者を通知し、再利用可能な所有ビューの作成時だけ`on_map_page`が発火する。コールバックはtask-idを引数で自己申告させない | [`system_memory.md`](docs/components/tier1_interface/system_memory.md)「共有ページマッピング・所有権変更通知フック」 |
-| TEST-MEM-11 | `shared-block`のRAII自動解放 | Bがdropする | drop実行 | メモリが自動解放される（明示的`release`呼び出し不要） | `{OwnershipTransfer}` |
+| TEST-MEM-11 | `shared-block`のRAII自動解放 | Bがdropする | drop実行 | 貸与が終了し、残存参照がなくなると再利用できる（明示的`release`呼び出し不要） | `{OwnershipTransfer}` |
 | TEST-MEM-12 | `shm-id`のkv_pairエンコーディング | IPC送信 | メッセージ構築 | 型スコープ上位3bit=`0b010`（リソース/`ScopeKind.RESOURCE`）、下位5bit=`0b00001`（u32）、結合値`0x41`のkv_pairとして格納される。`ipc_router.md`の型語彙表にない独自の`dtype=handle`やサイドバンド印は使わない | ipc_router.md |
 | TEST-MEM-13 | `query()`/`check_ownership()`が削除されている | - | APIサーフェスを確認 | これらのAPIは存在しない（`shared_block.get_size()`/`get_owner()`で代替） | ADR-MEM-03 |
 
@@ -45,9 +45,9 @@
 | TEST-MEM-26 | `acquire-runtime-arena`は1ランタイム1アリーナを貸与する | 任意のランタイムID | 同一`runtime-id`で2回`acquire-runtime-arena` | 1回目は`runtime-arena`ハンドルを返す。2回目は`OneRuntimeOneGuest`により拒否されるか同一ハンドルを返す（実装は`runtime_loader.md`を正本とする） | `OneRuntimeOneGuest` |
 | TEST-MEM-27 | `bump-alloc`は単調増加・非重複のアドレスを返す | アリーナ取得済み | 複数回`bump-alloc`を発行 | アドレスは単調増加し重複しない。アリーナ枯渇時は`memory-error`（`out-of-memory`）を返す | `{Runtime_BumpAllocator}` |
 | TEST-MEM-28 | `reset-runtime-arena`はO(1)でバンプポインタを先頭へ巻き戻す | N個確保済み | `reset-runtime-arena`後に再度`bump-alloc` | リセット後最初の`bump-alloc`はアリーナ基点アドレスを返す | `{Runtime_BumpAllocator}` |
-| TEST-MEM-29 | `release-runtime-arena`後は`bump-alloc`が拒否される | アリーナ返却済み | 返却済みアリーナへ`bump-alloc` | `memory-error`（`invalid-owner`）を返す | `{Runtime_BumpAllocator}` |
+| TEST-MEM-29 | 旧貸与からの操作の拒否 | 返却直後および同一スロットの再貸与後 | 旧ハンドルで確保、リセット、返却を試みる | 確保は `invalid-owner`、現在の貸与と確保位置は不変 | `{Runtime_BumpAllocator}` |
 | TEST-MEM-30 | `acquire-jit-cache`は起動時1回のみ許可される | - | 2回目の`acquire-jit-cache` | 2回目は拒否される（単一リージョン保証、`{GLOBAL_StrictMemoryLimit}`） | `{JIT_MultiBuffer_Cache}`, `{GLOBAL_StrictMemoryLimit}` |
-| TEST-MEM-31 | WIT handleとC++ RAII所有権の境界 | WIT `shm-handle`をC++バインディングへ渡す | handle recordを複製しつつ所有権操作を実行 | recordの複製は所有権を複製しない。C++ `shared_block`はmove-onlyで、release成功後のsource wrapperは無効、claim成功時だけ受信側wrapperが所有者となる | [`system_memory.md`](docs/components/tier1_interface/system_memory.md)（共有メモリ用ヒープ、`shared-memory-heap`） |
+| TEST-MEM-31 | WIT handleとC++ RAII所有権の境界 | WIT `shm-handle`をC++バインディングへ渡す | handle recordを複製しつつ所有権操作を実行 | recordの複製は所有権を複製しない。C++ `shared_block`はmove-onlyで、返却または Revoke 後の元のラッパーは無効。受信側は Grant 後の claim でのみ所有ラッパーを取得できる | [`system_memory.md`](docs/components/tier1_interface/system_memory.md)（共有メモリ用ヒープ、`shared-memory-heap`） |
 | TEST-MEM-32 | 参照JIT領域の連続性と固定区画 | `acquire-jit-cache`成功 | 参照領域の容量と区画境界を検査 | 論理参照構成は8,192バイトを共通コード2KB + Active/Warm/Oldest各2KBに分ける。共通領域をバンク管理へ渡さない。この容量・ページ単位をARMv8-Mの物理要件とはしない | `system_config.md`, `runtime_memory.md` |
 
 ### 固定パーティションの返却後再利用
@@ -93,10 +93,11 @@ TEST-MEM の証拠を実行層ごとに区別する。
 
 - 仕様書に定義した対象ケースは `TEST-MEM-01..TEST-MEM-13`、`TEST-MEM-26..TEST-MEM-32` である。
 - 概念モデル（[`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)）により `shared-block` 所有権移動と `PageMappingCallbacks` の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
-- `TEST-MEM-26..TEST-MEM-30` は契約定義のみであり、対象実装（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)、[`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md)）の完了に合わせて実行検証を接続する。
+- `TEST-MEM-26..TEST-MEM-30` は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で検査する。ネイティブ実装の検証は別途行う。
 
 ## 4. 未検証・スコープ外
 
+- TEST-MEM-01・02・04・05 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で VM 結合のない取得・返却の拒否と、貸与失敗時のゲスト未実行、TCB 回収、再起動後の所有者を確認する。
 - `TEST-MEM-05` のうち、Python 概念モデルでは別 VM からの返却要求に対する `invalid-owner` と元の貸与の維持を確認した。本番実装での同境界と型付き `acquire-slot` / `release-slot` は未検証範囲として追跡し、`TEST-MEM-08` や `TEST-MEM-10d` の確認をもって完了とみなさない。
 - 共有メモリのソフトウェア所有権・vMMIO通知（TEST-MEM-14..TEST-MEM-16）は [`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md) を参照する。ARMv8-Mの物理メモリ保護と実機受け入れ条件はTBDである。
 - vMMIO PTE / TLB の具体的な物理挙動（マッピング登録・アンマップ・再マッピング）は本書のスコープ外であり、`runtime_memory_test_spec.md` を正本とする（本契約はvMMIO等の内部シンボル・アドレス体系を一切参照しないため）。

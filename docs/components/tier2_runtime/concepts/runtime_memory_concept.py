@@ -280,18 +280,10 @@ class SharedBlock:
     def get_owner(self) -> int:
         return self.owner
 
-    def release(self, caller_task_id: int) -> int:
-        """Revoke sender access and prepare for transfer (unmaps from vMMIO & flushes TLB)."""
-        assert self._is_active, "Cannot release inactive SharedBlock"
-        assert self.owner == caller_task_id, (
-            "{NonOwnerAccessBlock}: non-owner cannot release SharedBlock"
-        )
-        self._is_active = False
-        self._is_in_flight = True
-        self._slot.owner = FB_TASK_ID_FLIGHT
-        # Unmap from vMMIO page table and invalidate TLB (Revoke phase)
-        self._manager.vmmio_registry.unmap_page(self.page_idx)
-        return self.shm_id
+    def release(self, caller_task_id: int) -> None:
+        """End the loan. A returned block cannot authorize an IPC grant."""
+        self.get_address(caller_task_id)
+        self.drop()
 
     def drop(self) -> None:
         """Close access immediately. The last pin releases the reservation."""
@@ -540,6 +532,16 @@ class MemoryManager:
         self.total_allocated_bytes += size
         return Result(value=SharedBlock(self, slot))
 
+    def _revoke_from_ipc(self, block: SharedBlock, sender: int) -> int:
+        """Only committed IPC retains the allocation for a subsequent grant."""
+        assert block._manager is self
+        block.get_address(sender)
+        block._is_active = False
+        block._is_in_flight = True
+        block._slot.owner = FB_TASK_ID_FLIGHT
+        self.vmmio_registry.unmap_page(block.page_idx)
+        return block.shm_id
+
     def _grant_from_ipc(self, transfer: SharedBlock, receiver: int) -> None:
         """The trusted IPC fixture supplies the actual transfer and the scheduled peer."""
         assert transfer._manager is self and transfer._is_in_flight
@@ -549,6 +551,7 @@ class MemoryManager:
         transfer._is_in_flight = False
         slot.owner = receiver
         slot.claimable = True
+        self.vmmio_registry.map_page(slot.page_idx, slot.base_address, mapping_size=slot.size)
 
     def claim(self, receiver_task_id: int, shm_id: int) -> Result[SharedBlock]:
         """Claim a shared memory block after Grant phase is completed."""
@@ -570,7 +573,6 @@ class MemoryManager:
                 )
             )
         slot.claimable = False
-        self.vmmio_registry.map_page(slot.page_idx, slot.base_address, mapping_size=slot.size)
         return Result(value=SharedBlock(self, slot))
 
     def _reclaim(self, slot: ShmSlot) -> None:
@@ -724,6 +726,8 @@ def test_cfg_09_fixed_vm_layout() -> None:
         pass
     else:
         raise AssertionError("Padding overflow accepted")
+    padded = vm_layouts((17, 33), 8)
+    assert (padded[1].heap_offset, padded[1].heap_end_with_padding) == (24, 64)
     aligned = vm_layouts((17, 33), 16)
     assert aligned[1].heap_end_with_padding == 80
     assert aligned[1].heap_offset == 32 and aligned[0].heap_size == 17
@@ -805,6 +809,7 @@ def test_mem_08_claim_requires_valid_shm_id() -> None:
     # Attempt claim with non-existent SHM ID
     c_res = mm.claim(receiver_task_id=2, shm_id=0x9999)
     assert c_res.is_err
+    assert c_res.error is not None
     assert c_res.error.error_code == "ERR_INVALID_SHM_ID"
 
 
@@ -821,20 +826,24 @@ def test_mem_09_hal_fixed_buffer_is_separate_from_shared_memory() -> None:
 
 
 def test_mem_10_shared_block_ownership_transfer() -> None:
-    """TEST-MEM-10: allocate-shared -> release -> claim moves ownership cleanly without double-ownership."""
+    """TEST-MEM-10: IPC replaces the owner before claim delivers the view."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
     # 1. Task A allocates: mapped in vMMIO
     sb_a = mm.allocate_shared(caller_task_id=1, size=1024).unwrap()
     assert sb_a.get_owner() == 1
     assert mm.vmmio_registry.is_mapped(sb_a.page_idx)
-    # 2. Task A releases (Revoke): unmapped and TLB flushed
-    shm_id = sb_a.release(caller_task_id=1)
+    # 2. IPC revokes task A: unmapped and TLB flushed
+    shm_id = mm._revoke_from_ipc(sb_a, 1)
     assert not sb_a._is_active
     assert not mm.vmmio_registry.is_mapped(sb_a.page_idx)
-    # 3. Task B claims (Grant): mapped for receiver
+    assert mm.claim(2, shm_id).is_err
+    # 3. IPC grants the allocation to B, even if A drops the old wrapper.
     mm._grant_from_ipc(sb_a, 2)
+    sb_a.drop()
     sb_b = mm.claim(receiver_task_id=2, shm_id=shm_id).unwrap()
+    assert mm.claim(2, shm_id).is_err
+    assert sb_b.base_address == sb_a.base_address
     assert sb_b.get_owner() == 2
     assert sb_b._is_active
     assert mm.vmmio_registry.is_mapped(sb_b.page_idx)
@@ -869,22 +878,34 @@ def test_mem_gotcha_02_shared_block_release_owner_only() -> None:
     # The rightful owner can still release it
     sb.release(caller_task_id=1)
     assert not sb._is_active
+    assert not sb._is_in_flight
+    assert sb.shm_id not in mm.shm_slots
+    assert mm.claim(2, sb.shm_id).is_err
+    with mm.allocate_shared(1, 1024).unwrap() as replacement:
+        assert replacement.shm_id == sb.shm_id
+        try:
+            mm._grant_from_ipc(sb, 2)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("A returned block authorized a new grant")
+        assert replacement.get_address(1) == sb.base_address
 
 
 def test_mem_10b_shared_block_vmmio_pte_flight_and_claim() -> None:
-    """TEST-MEM-10b: release() unmaps PTE; claim() remaps PTE to receiver."""
+    """TEST-MEM-10b: Revoke unmaps the PTE and Grant remaps it before claim."""
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
     sb = mm.allocate_shared(caller_task_id=1, size=1024).unwrap()
     page_idx = sb.page_idx
     assert mm.vmmio_registry.is_mapped(page_idx)
-    sb.release(caller_task_id=1)
+    mm._revoke_from_ipc(sb, 1)
     # During flight, page is unmapped (blocking stale access)
     assert not mm.vmmio_registry.is_mapped(page_idx)
     mm._grant_from_ipc(sb, 2)
+    pte = mm.vmmio_registry.ptes[page_idx]
     claimed_sb = mm.claim(receiver_task_id=2, shm_id=sb.shm_id).unwrap()
-    # Claim remaps the page
-    assert mm.vmmio_registry.is_mapped(page_idx)
+    assert mm.vmmio_registry.ptes[page_idx] is pte
     assert claimed_sb.get_owner() == 2
 
 
@@ -893,12 +914,13 @@ def test_mem_34_reissue_without_generation() -> None:
     mm = MemoryManager()
     mm.init_manager(pool_base=0x00010000, pool_size=FB_CONF_MEMORY_POOL_SIZE)
     old = mm.allocate_shared(caller_task_id=1, size=64).unwrap()
-    saved = old.release(1)
+    saved = mm._revoke_from_ipc(old, 1)
     assert mm.claim(1, saved).is_err
     mm._grant_from_ipc(old, 2)
     assert mm.claim(1, saved).is_err
     peer = mm.claim(2, saved).unwrap()
-    assert peer.release(2) == saved
+    reply = mm._revoke_from_ipc(peer, 2)
+    assert reply == saved
     mm._grant_from_ipc(peer, 1)
     current = mm.claim(1, saved).unwrap()
     assert mm.claim(1, saved).is_err
@@ -948,7 +970,7 @@ def test_mem_36_delayed_reuse() -> None:
     assert b_pte.physical_addr == FB_CONF_SHM_SIM_BASE + 64 and b_pte.mapping_size == 128
     first, second = a.pin(1), a.pin(1)
     _check_shm_budget(mm, 0, 192, 0)
-    a.drop()
+    a.release(1)
     assert not mm.vmmio_registry.is_mapped(a.page_idx)
     assert mm.claim(1, a.shm_id).is_err
     try:
@@ -1003,7 +1025,7 @@ def test_mem_38_slot_pinned_across_transfer() -> None:
     mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
     a = mm.allocate_shared(1, 1).unwrap()
     pin = a.pin(1)
-    handle = a.release(1)
+    handle = mm._revoke_from_ipc(a, 1)
     mm._grant_from_ipc(a, 2)
     b = mm.claim(2, handle).unwrap()
     b.drop()

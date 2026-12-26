@@ -52,6 +52,11 @@ graph TD
 ### 3.3 主要なデータ定義
 <!-- traceability: {GLOBAL_Policy_Memory} -->
 
+#### タスクの予約と再利用
+<!-- traceability: {META_Static_Resolution} {GLOBAL_StrictMemoryLimit} {ServiceSelfReboot} -->
+
+[system_config.md](docs/components/tier1_core/system_config.md) §3.1 で導出した固定枠を動的割当の空きリストから除外する。予約先は構成時の結合で識別する。タスク ID の指定だけでは固定枠を使用できない。終了時は待機解除と所有資源の回収を済ませ、動的枠だけを空きリストに戻す。固定の受信タスクを登録できない場合は初期化を失敗させ、その宛先を公開しない。
+
 #### CSPチャネル（channel）
 <!-- traceability: {GLOBAL_Policy_Memory} {IPC_ZeroCopy} {OwnershipTransfer} -->
 チャネル（{CSPCommunication}）は、タスク間の同期と通信を仲介するデータ構造である。ホーア CSP の定義どおり、**チャネル自身は値を保持しない**。送信側は相手が現れるまで、自身のフレーム上に転送リソースを保持する。対象には `shared_block` 等のムーブ専用オブジェクトを用いる。ランデブー成立時に、所有権を受信側へ移す。 <!-- definition: {CSPCommunication} -->
@@ -319,7 +324,7 @@ class shared_block {
   [[nodiscard]] auto shm_id() const noexcept -> uint32_t;
   [[nodiscard]] auto size() const noexcept -> uint32_t;
   [[nodiscard]] auto data() noexcept -> std::span<uint8_t>;
-  [[nodiscard]] auto release() noexcept -> uint32_t;  // 送信時に手放し (IN_FLIGHT遷移)
+  // IPC の送信確約時にスケジューラが Revoke し、元のラッパーを無効化する。
 
  private:
   uint32_t shm_id_{0xFFFFFFFF};

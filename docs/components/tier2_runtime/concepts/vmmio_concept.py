@@ -403,6 +403,46 @@ class VMMIOController:
 # ==============================================================================
 
 
+class ModuleAddressView:
+    """All module instances of one runtime share a controller; imports reuse the backing."""
+
+    def __init__(self, runtime: VMMIOController, linear: bytearray):
+        self.runtime = runtime
+        self.linear = linear
+
+    def resolve(
+        self, addr: int, width: int, task: int, write: bool = False
+    ) -> tuple[VmmioStatus, int | memoryview]:
+        status, physical = self.runtime.access(addr, write, task, width)
+        if status != VmmioStatus.OK_GUEST_RAM:
+            return status, physical
+        if addr < 0 or addr + width > min(len(self.linear), 0x8000_0000):
+            return TrapCode.OUT_OF_BOUNDS, 0
+        span = memoryview(self.linear)[addr : addr + width]
+        return status, span if write else span.toreadonly()
+
+
+def test_module_address_views() -> None:
+    runtime = VMMIOController()
+    a = ModuleAddressView(runtime, bytearray(8))
+    b = ModuleAddressView(runtime, bytearray(4))
+    c = ModuleAddressView(runtime, a.linear)
+    status, span = a.resolve(0, 4, 7, True)
+    assert status == VmmioStatus.OK_GUEST_RAM and isinstance(span, memoryview)
+    span[:] = b"data"
+    assert c.resolve(0, 4, 7)[1] == b"data"
+    assert b.resolve(0, 4, 7)[1] == bytes(4)
+    assert b.resolve(4, 1, 7)[0] == TrapCode.OUT_OF_BOUNDS
+    assert runtime.tlb_hits == runtime.tlb_misses == 0
+    runtime.map_dynamic_page(vpn=0xD0000, phys_page=0x2000, owner_id=7, mapping_size=256)
+    addr = 0xD000_0040
+    assert a.resolve(addr, 4, 7) == b.resolve(addr, 4, 7) == (VmmioStatus.OK_PHYSICAL, 0x2000040)
+    assert runtime.tlb_hits == 1
+    assert c.resolve(addr, 4, 8)[0] == TrapCode.OWNER_MISMATCH
+    runtime.unmap_dynamic_page(0xD0000)
+    assert b.resolve(addr, 4, 7)[0] == TrapCode.UNREGISTERED_PAGE
+
+
 def test_ram_bypass_never_touches_page_table() -> None:
     ctrl = VMMIOController()
     status, _ = ctrl.access(0x0000_1000, is_write=False)
@@ -698,6 +738,7 @@ def test_tlb_slot_conflict_eviction() -> None:
 
 
 if __name__ == "__main__":
+    test_module_address_views()
     test_ram_bypass_never_touches_page_table()
     test_static_device_dispatch()
     test_tlb_hit_after_first_walk()

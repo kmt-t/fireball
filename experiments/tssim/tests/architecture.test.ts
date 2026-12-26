@@ -107,17 +107,15 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   assert.equal(cfg.jitNumBuffers * cfg.jitBankEntryCapacity, 72); // FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY
 
   const nonJitStaticBytes =
-    cfg.operandStackWords * 4 +
-    cfg.localStackWords * 4 +
-    160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
-    cfg.maxCallDepth * 48 + 8 + // call_stack
+    cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
+    cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
+    cfg.maxGuestVms * (cfg.maxCallDepth * 48 + 8) + // call_stack
     cfg.maxHalBuffers * cfg.halBufferSize +
     cfg.hostHeapBytes +
-    cfg.maxTaskHeaps * cfg.taskHeapBytes +
-    cfg.maxRuntimeArenas * cfg.runtimeArenaBytes +
-    cfg.shmPoolBytes +
+    cfg.memoryPoolSize + // includes padded VM partitions, SHM and free pool
+    cfg.maxGuestVms * Math.ceil(cfg.runtimeArenaBytes / 8) * 8 +
     cfg.interruptQueueCapacity * 20 +
-    cfg.maxTasks * 32 +
+    cfg.maxTasks * 80 +
     cfg.maxRouterServices * 16 +
     cfg.maxChannels * 16 +
     512 + // FB_CONF_LOG_BUFFER_SIZE

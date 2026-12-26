@@ -150,6 +150,7 @@
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| ランタイム所有のスタック | 4 モジュール登録、モジュール間呼出し、vIRQ、置換 | 固定長配列の共有と容量境界 | 呼出し深さとローカル残量を上限ちょうどと 1 不足で比較し、IPC 待ち中にも置換を失敗させる | 配列の同一性を保ち、容量不足の関数本体を実行せず、旧実行の再開結果が一致する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | {SharedOperandStack} | 共有オペランドスタックを正本とするハンドラ状態 | スタック空状態から複数回の push/pop | `i32.const` および二項演算を連続実行 | 各値がpush/popごとに共有オペランドスタックへ反映され、次命令は`sp`から現行の頂点を読む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)「実行コンテキスト」, `{CPS_3Args}` |
 | {StaticBranchResultPreserve} | Label Arity スタック巻き戻し時の結果値復元 | `block (result i32)` 内で値をpush後に`br 0` | ブロック脱出を実行 | ブロック開始時の深さまでスタックが巻き戻され、宣言アリティ分の結果値が共有オペランドスタックへ復元される。破棄された値は残らない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | {StaticIfFalseEdge} | if条件偽時の静的end target | `if (cond=0)` で else 節なし | `if` 命令を実行 | Loaderが記録したend後targetへ移り、実行時制御フレームを参照しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |

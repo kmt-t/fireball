@@ -20,15 +20,16 @@ export interface ShmHandle {
   readonly generation: number;
 }
 
-export type RuntimeArenaHandle = number;
+/** The slot number is diagnostic. Only the issued reference authorizes access. */
+export interface RuntimeArenaHandle { readonly slot: number }
 export type JitCacheRegionHandle = number;
 
 export interface MemoryContract {
   hostAlloc(sizeBytes: number): Result<number, MemoryError>;
   hostFree(addr: number): Result<void, MemoryError>;
 
-  acquireTaskHeap(ownerTask: TaskId): Result<PartitionSlice, MemoryError>;
-  releaseTaskHeap(ownerTask: TaskId): Result<void, MemoryError>;
+  acquireTaskHeap(): Result<PartitionSlice, MemoryError>;
+  releaseTaskHeap(): Result<void, MemoryError>;
 
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError>;
   /** Begin an exclusive handoff and retain the recovery action for this allocation. */

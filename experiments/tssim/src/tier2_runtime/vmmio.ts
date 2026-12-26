@@ -174,7 +174,7 @@ function isKnownFc(fc: number): boolean {
 }
 
 export interface VdmaHandler {
-  transfer(dst: number, src: number, byteCount: number): Result<void, MemoryTrap>;
+  transfer(dst: number, src: number, byteCount: number, space: VmmioSpace, caller?: TaskId): Result<void, MemoryTrap>;
 }
 
 /** One linear memory can be re-exported. Its views change together on growth.
@@ -199,38 +199,25 @@ export class LinearMemory extends WebAssembly.Memory {
   }
 }
 
-export class VmmioSpace {
+/** One translation and device domain for the lifetime of the vSoC. */
+export class VmmioMappings {
   vdmaHandler?: VdmaHandler;
-  private _wasmMemory: LinearMemory;
-  get wasmMemory(): LinearMemory {
-    return this._wasmMemory;
-  }
-  private readonly ptes: MutableFlatMapStorage<PteEntry>;
-  private readonly tlbVpns: Int32Array;
-  private readonly tlbEntries: (PteEntry | undefined)[];
-  private readonly tlbMask: number;
-  private readonly shmVpns: (number[] | undefined)[];
-  private readonly hooks: MutableFlatMapStorage<MmioDeviceHandler>;
-  private allowedRanges: readonly MmioAddressRange[] | null = null;
-  private maxRegions = Number.POSITIVE_INFINITY;
-  private regionCount = 0;
-  private guestRamSizeLimit: number | null = null;
+  readonly ptes: MutableFlatMapStorage<PteEntry>;
+  readonly tlbVpns: Int32Array;
+  readonly tlbEntries: (PteEntry | undefined)[];
+  readonly tlbMask: number;
+  readonly shmVpns: (number[] | undefined)[];
+  readonly hooks: MutableFlatMapStorage<MmioDeviceHandler>;
+  allowedRanges: readonly MmioAddressRange[] | null = null;
+  maxRegions = Number.POSITIVE_INFINITY;
+  regionCount = 0;
+  guestRamSizeLimit = 0x8000_0000;
   readonly shmAllocator: ShmVirtualAddressAllocator;
   tlbHits = 0;
   tlbMisses = 0;
 
-  constructor(
-    initialPages: number | LinearMemory,
-    maxPages: number,
-    maxPtes = 64,
-    tlbSize = 32,
-    maxShmHandles = 16,
-    maxShmPages = 32,
-  ) {
+  constructor(maxPtes = 64, tlbSize = 32, maxShmHandles = 16, maxShmPages = 32) {
     assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
-    this._wasmMemory = typeof initialPages === "number"
-      ? new LinearMemory(Math.max(0, Math.min(initialPages, maxPages)), maxPages)
-      : initialPages;
     this.ptes = new MutableFlatMapStorage<PteEntry>(maxPtes);
     this.hooks = new MutableFlatMapStorage<MmioDeviceHandler>(16);
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
@@ -240,16 +227,49 @@ export class VmmioSpace {
     this.shmAllocator = new ShmVirtualAddressAllocator(maxShmPages);
   }
 
+}
+
+/** A module binding selects only the Stage 1 backing. */
+export class VmmioSpace {
+  private readonly mappings: VmmioMappings;
+  private _wasmMemory: LinearMemory;
+
+  constructor(memory: LinearMemory, mappings: VmmioMappings);
+  constructor(initialPages: number | LinearMemory, maxPages: number, maxPtes?: number, tlbSize?: number,
+    maxShmHandles?: number, maxShmPages?: number);
+  constructor(initialPages: number | LinearMemory, limit: number | VmmioMappings,
+    maxPtes?: number, tlbSize?: number, maxShmHandles?: number, maxShmPages?: number) {
+    if (typeof limit !== "number") {
+      assert.ok(initialPages instanceof LinearMemory);
+      this._wasmMemory = initialPages;
+      this.mappings = limit;
+    } else {
+      this._wasmMemory = typeof initialPages === "number"
+        ? new LinearMemory(Math.max(0, Math.min(initialPages, limit)), limit) : initialPages;
+      this.mappings = new VmmioMappings(maxPtes, tlbSize, maxShmHandles, maxShmPages);
+    }
+  }
+
+  get wasmMemory(): LinearMemory { return this._wasmMemory; }
+  get shmAllocator(): ShmVirtualAddressAllocator { return this.mappings.shmAllocator; }
+  get tlbHits(): number { return this.mappings.tlbHits; }
+  get tlbMisses(): number { return this.mappings.tlbMisses; }
+  get vdmaHandler(): VdmaHandler | undefined { return this.mappings.vdmaHandler; }
+
+  sharesMappings(other: VmmioSpace | null): boolean {
+    return this.mappings === other?.mappings;
+  }
+
   setAllowedRanges(ranges: readonly MmioAddressRange[] | null): void {
-    this.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
+    this.mappings.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
   }
 
   setMaxRegions(limit: number): void {
-    this.maxRegions = limit;
+    this.mappings.maxRegions = limit;
   }
 
   setGuestRamWindow(sizeBytes: number | null): void {
-    this.guestRamSizeLimit = sizeBytes;
+    this.mappings.guestRamSizeLimit = Math.min(sizeBytes ?? 0x8000_0000, 0x8000_0000);
   }
 
   resetMemory(initialPages: number): void {
@@ -259,12 +279,12 @@ export class VmmioSpace {
   }
 
   isAllowedAddress(addr: number, size: number): boolean {
-    if (this.allowedRanges === null) return true;
+    if (this.mappings.allowedRanges === null) return true;
     if (!Number.isSafeInteger(addr) || !Number.isSafeInteger(size) || addr < 0 || size < 0) return false;
     const end = addr + size;
     if (end > 0x1_0000_0000) return false;
-    for (let i = 0; i < this.allowedRanges.length; i += 1) {
-      const r = this.allowedRanges[i]!;
+    for (let i = 0; i < this.mappings.allowedRanges.length; i += 1) {
+      const r = this.mappings.allowedRanges[i]!;
       if (addr >= r.base && end <= r.base + r.size) return true;
     }
     return false;
@@ -272,8 +292,8 @@ export class VmmioSpace {
 
   registerHook(hookId: number, handler: MmioDeviceHandler, base?: number, size?: number): Result<void, MemoryTrap> {
     if (!Number.isInteger(hookId) || hookId <= 0) return err("access_violation");
-    if (this.hooks.find(hookId >>> 0) !== undefined) return err("access_violation");
-    if (!this.hooks.insert(hookId >>> 0, handler)) return err("oob_access");
+    if (this.mappings.hooks.find(hookId >>> 0) !== undefined) return err("access_violation");
+    if (!this.mappings.hooks.insert(hookId >>> 0, handler)) return err("oob_access");
     const targetBase = base ?? (hookId === VMMIO_HOOK_IPCR ? VMMIO_IPCR_BASE : hookId === VMMIO_HOOK_VIRQ ? VMMIO_VIRQ_BASE : undefined);
     if (targetBase !== undefined) {
       this.registerMmio(targetBase, size ?? VMMIO_PAGE_SIZE, handler, { read: true, write: false });
@@ -292,10 +312,10 @@ export class VmmioSpace {
     const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
     const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
     const pageCount = lastVpn - firstVpn + 1;
-    if (this.ptes.size + pageCount > this.ptes.capacity) return err("oob_access");
+    if (this.mappings.ptes.size + pageCount > this.mappings.ptes.capacity) return err("oob_access");
     for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
       const entry: PteEntry = { kind: "passthrough", vpn, guestBase: ubase, size: usize, perms: packed, view };
-      this.ptes.insert(vpn, entry);
+      this.mappings.ptes.insert(vpn, entry);
       this.invalidateVpn(vpn);
     }
     return ok(undefined);
@@ -342,24 +362,24 @@ export class VmmioSpace {
   }
 
   private invalidateVpn(vpn: number): void {
-    const idx = foldXorTlbIndex(vpn, this.tlbMask);
-    if (this.tlbVpns[idx] === (vpn | 0)) {
-      this.tlbVpns[idx] = -1;
-      this.tlbEntries[idx] = undefined;
+    const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
+    if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
+      this.mappings.tlbVpns[idx] = -1;
+      this.mappings.tlbEntries[idx] = undefined;
     }
   }
 
   private lookupPte(vpn: number): PteEntry | undefined {
-    const idx = foldXorTlbIndex(vpn, this.tlbMask);
-    if (this.tlbVpns[idx] === (vpn | 0)) {
-      this.tlbHits += 1;
-      return this.tlbEntries[idx];
+    const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
+    if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
+      this.mappings.tlbHits += 1;
+      return this.mappings.tlbEntries[idx];
     }
-    this.tlbMisses += 1;
-    const entry = this.ptes.find(vpn >>> 0);
+    this.mappings.tlbMisses += 1;
+    const entry = this.mappings.ptes.find(vpn >>> 0);
     if (entry !== undefined) {
-      this.tlbVpns[idx] = vpn | 0;
-      this.tlbEntries[idx] = entry;
+      this.mappings.tlbVpns[idx] = vpn | 0;
+      this.mappings.tlbEntries[idx] = entry;
     }
     return entry;
   }
@@ -368,16 +388,16 @@ export class VmmioSpace {
     const ubase = base >>> 0;
     const usize = size >>> 0;
     if (usize === 0) return;
-    assert.ok(this.regionCount < this.maxRegions, "FB_CONF_VMMIO_MAX_REGIONS exceeded");
+    assert.ok(this.mappings.regionCount < this.mappings.maxRegions, "FB_CONF_VMMIO_MAX_REGIONS exceeded");
     const packed = packPerms(perms);
     const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
     const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
     for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
       const entry: PteEntry = { kind: "mmio", vpn, base: ubase, size: usize, perms: packed, handler };
-      assert.ok(this.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
+      assert.ok(this.mappings.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
       this.invalidateVpn(vpn);
     }
-    this.regionCount += 1;
+    this.mappings.regionCount += 1;
   }
 
   unregisterMmio(base: number, size: number): void {
@@ -387,10 +407,10 @@ export class VmmioSpace {
     const firstVpn = ubase >>> VMMIO_PAGE_SHIFT;
     const lastVpn = (ubase + usize - 1) >>> VMMIO_PAGE_SHIFT;
     for (let vpn = firstVpn; vpn <= lastVpn; vpn += 1) {
-      this.ptes.remove(vpn);
+      this.mappings.ptes.remove(vpn);
       this.invalidateVpn(vpn);
     }
-    if (this.regionCount > 0) this.regionCount -= 1;
+    if (this.mappings.regionCount > 0) this.mappings.regionCount -= 1;
   }
 
   mapShared(
@@ -414,45 +434,49 @@ export class VmmioSpace {
       const entry: PteEntry = {
         kind: "shm", vpn, guestBase: ubase, size: usize, perms: packed, shmHandle: slotId, view, readOwner,
       };
-      assert.ok(this.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
+      assert.ok(this.mappings.ptes.insert(vpn, entry), "FB_CONF_VMMIO_MAX_PTES exceeded");
       this.invalidateVpn(vpn);
       mapped.push(vpn);
     }
-    this.shmVpns[slotId] = mapped;
+    this.mappings.shmVpns[slotId] = mapped;
   }
 
   captureSharedMapping(handle: number): (() => boolean) | undefined {
     const slotId = handle & 0xffff;
-    const pages = this.shmVpns[slotId];
+    const pages = this.mappings.shmVpns[slotId];
     if (!pages) return undefined;
     const entries = pages.map((vpn) => {
-      const entry = this.ptes.find(vpn);
+      const entry = this.mappings.ptes.find(vpn);
       assert.ok(entry?.kind === "shm" && entry.shmHandle === slotId);
       return entry;
     });
     return () => {
       // Never overwrite an unrelated translation or install a partial range.
-      if (this.ptes.size + pages.length > this.ptes.capacity ||
-          pages.some((vpn) => this.ptes.find(vpn) !== undefined)) return false;
+      if (this.mappings.ptes.size + pages.length > this.mappings.ptes.capacity ||
+          pages.some((vpn) => this.mappings.ptes.find(vpn) !== undefined)) return false;
       for (const entry of entries) {
-        this.ptes.insert(entry.vpn, entry);
+        this.mappings.ptes.insert(entry.vpn, entry);
         this.invalidateVpn(entry.vpn);
       }
-      this.shmVpns[slotId] = pages;
+      this.mappings.shmVpns[slotId] = pages;
       return true;
     };
   }
 
   unmapShared(shmHandle: number): void {
     const slotId = shmHandle & 0xffff;
-    const mapped = this.shmVpns[slotId];
+    const mapped = this.mappings.shmVpns[slotId];
     if (!mapped) return;
     for (let i = 0; i < mapped.length; i += 1) {
       const vpn = mapped[i]!;
-      this.ptes.remove(vpn);
+      this.mappings.ptes.remove(vpn);
       this.invalidateVpn(vpn);
     }
-    this.shmVpns[slotId] = undefined;
+    this.mappings.shmVpns[slotId] = undefined;
+  }
+
+  private get ramLimit(): number {
+    return Math.min(this.mappings.guestRamSizeLimit, this.wasmMemory.bytes.byteLength);
   }
 
   private checkRamRange(addr: number, length: number): Result<number, MemoryTrap> {
@@ -460,10 +484,7 @@ export class VmmioSpace {
       return err("oob_access");
     }
     const uaddr = addr >>> 0;
-    const ramLimit = this.guestRamSizeLimit !== null
-      ? Math.min(this.guestRamSizeLimit, this.wasmMemory.bytes.byteLength)
-      : this.wasmMemory.bytes.byteLength;
-    if (uaddr !== addr || uaddr + length > ramLimit) {
+    if (uaddr !== addr || uaddr + length > this.ramLimit) {
       return err("oob_access");
     }
     return ok(uaddr);
@@ -579,7 +600,7 @@ export class VmmioSpace {
     // Stage 1: Bit 31 == 0 fast RAM bypass (never touches TLB/FlatMap).
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
-      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.wasmMemory.bytes.byteLength) return err("oob_access");
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.ramLimit) return err("oob_access");
       return ok(this.wasmMemory.view.getUint32(uaddr, true));
     }
     const resolved = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
@@ -592,7 +613,7 @@ export class VmmioSpace {
   storeU32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
     const uaddr = addr >>> 0;
     if ((uaddr & 0x8000_0000) === 0) {
-      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.wasmMemory.bytes.byteLength) return err("oob_access");
+      if (addr < 0 || uaddr !== addr || uaddr + 4 > this.ramLimit) return err("oob_access");
       this.wasmMemory.view.setUint32(uaddr, val >>> 0, true);
       return ok(undefined);
     }
@@ -730,7 +751,7 @@ export class VmmioSpace {
     if (!s.ok) return s;
     if (len === 0) return ok(undefined);
     if (!vdma) return err("access_violation");
-    return vdma.transfer(dst >>> 0, src >>> 0, len);
+    return vdma.transfer(dst >>> 0, src >>> 0, len, this, callerTaskId);
   }
 
   private checkCopyEndpoint(addr: number, len: number, write: boolean, caller?: TaskId): Result<void, MemoryTrap> {
@@ -787,6 +808,6 @@ export function createDefaultVdmaHandler(
   getCallerTaskId?: () => TaskId | undefined,
 ): VdmaHandler {
   return {
-    transfer: (dst, src, byteCount) => memory.transferVdma(dst, src, byteCount, getCallerTaskId?.()),
+    transfer: (dst, src, byteCount, space = memory, caller) => space.transferVdma(dst, src, byteCount, caller ?? getCallerTaskId?.()),
   };
 }

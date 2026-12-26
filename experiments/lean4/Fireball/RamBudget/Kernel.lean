@@ -34,8 +34,12 @@ def controlBytes : Nat :=
 
 -- system_config.md §3.3.6–7: 16 tasks and 16 FIFO entries.
 -- 32 channels is an example from tssim/config/default.json, not a product limit.
-def fixedBytes : Nat :=
-  16 * tcbBytes + 16 * eventBytes + 32 * channelBytes + controlBytes
+def taskCapacity : Nat := 16
+
+def fixedFor (capacity : Nat) : Nat :=
+  capacity * tcbBytes + 16 * eventBytes + 32 * channelBytes + controlBytes
+
+def fixedBytes := fixedFor taskCapacity
 
 -- system_memory.md §5.1.2: count all reserved coroutine slots, including
 -- padding, allocator metadata and any other kernel overhead, even when idle.

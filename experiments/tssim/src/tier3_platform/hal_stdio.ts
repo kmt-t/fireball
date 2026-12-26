@@ -1,3 +1,4 @@
+import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
@@ -220,10 +221,9 @@ export class StdioHalResolver implements HalResolver {
       const dev = this.deviceRegistry[i]!;
       const ch = (baseChannel + i) as ChannelId;
       const st = ipc.registerService(dev.uri, dev.role, ch);
-      if (st === "success") {
-        this.channelHandles[ch] = dev.handle;
-        registered += 1;
-      }
+      if (st !== "success") throw new Error("Cannot register HAL route " + dev.uri);
+      this.channelHandles[ch] = dev.handle;
+      registered += 1;
     }
     return registered;
   }
@@ -310,7 +310,7 @@ export class StdioHalResolver implements HalResolver {
     name = "hal_task",
     role: SecurityRole = "hal_stdout",
     ipc?: IpcRouter,
-    explicitId?: TaskId,
+    explicitId?: TaskId | FixedTaskSlot,
   ): Result<TaskId, string> {
     this.coosKernel = coos;
     const defaultHandle = role === "hal_timer" ? 3 : 1;
@@ -331,7 +331,7 @@ export class StdioHalResolver implements HalResolver {
     };
     const r = coos.registerTask(name, role, step, explicitId);
     if (!r.ok) return err(r.error);
-    if (ipc) coos.runAsTask(r.value, () => ipc.receiveMessage());
+    // Composition arms the receiver once all routes have been registered.
     return ok(r.value);
   }
 
@@ -340,8 +340,8 @@ export class StdioHalResolver implements HalResolver {
   }
 
   bindDynamicSpace(space: VmmioSpace | null): void {
+    if (!space?.sharesMappings(this.dynamicSpace)) this.dynamicMapped.fill(undefined);
     this.dynamicSpace = space;
-    this.dynamicMapped.fill(undefined);
   }
 
   setStdin(data: Uint8Array, eof = true): void {

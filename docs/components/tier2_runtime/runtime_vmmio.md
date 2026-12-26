@@ -5,8 +5,17 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} {ResourceLifecycle} {StateConsistency} {VDMA} -->
+<!-- traceability: {OneRuntimeOneGuest} {MultiModule_Support} {vMMIO_Isolation} {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} {ResourceLifecycle} {StateConsistency} {VDMA} -->
 vMMIO（Virtual Memory-Mapped I/O）は、ホストが仲介するリソースへのアクセスを統一的に扱う層である。対象には物理レジスタ（GPIO 等）、共有メモリ、システムコール用バッファがある。
+
+各ランタイムは 32 ビットのゲスト仮想アドレスを次の 2 経路で解決する。モジュール間の呼出しで切り替えるのは Stage 1 の参照先だけである。
+
+| Bit 31 | 参照先 | 切替時の規則 |
+| :--- | :--- | :--- |
+| 0 | 実行中の関数の定義元に束縛されたリニアメモリ | アドレス窓と実体の現在長の両方で全アクセス範囲を検査する。同じ実体を参照するモジュールは書込みと拡張を共有する。 |
+| 1 | ランタイム共通の vMMIO | PTE、TLB、デバイスフック、SHM 予約状態、許可範囲を各 1 組保持する。モジュールの切替では再生成しない。 |
+
+同じアドレスでも、下位側の変換先はリニアメモリの実体によって異なる。上位側の変換結果は写像、実行主体、操作、幅が同じならモジュールによらない。TLB ヒットでも権限検査を省略しない。解除は同じランタイムの全モジュールに効く。別ランタイムが同一のリニアメモリ実体をホストから提供された場合も vMMIO は独立する。vDMA の RAM 端点には転送命令を実行した関数の束縛を使い、アクセス主体には実行中のタスクを使う。
 
 貸与を伴う写像では、資源の生成者が認めた対象範囲・操作・借り手を、登録側が信頼できる情報から確定する。物理アドレス許可表だけでは借り手を特定できない。vMMIO はアクセス時の実行主体と有効な貸与を照合し、失効後は派生した写像や TLB ヒットからも旧権限を行使させない。タスク ID やアドレスの再利用で旧貸与が復活してはならない。
 
@@ -233,13 +242,14 @@ sequenceDiagram
     participant vMMIO as vMMIO Controller (PTE & TLB)
     actor Receiver as Receiver Task
 
-    Sender->>Mem: shm.release(shm_id)
+    Sender->>IPC: send(shm_id)
+    IPC->>Mem: Revoke(shm_id)
     Note over Sender: Relinquishes local ownership
     Mem->>vMMIO: Unmap Page: unmap_shm_page(vpn)
     vMMIO->>vMMIO: GOTCHA-VMMIO-03: Remove PTE & Immediate TLB Flush
     Note over vMMIO: Delete PTE from FlatMap & Invalidate TLB slot
     vMMIO-->>Mem: Page unmapped
-    Mem-->>Sender: Release committed
+    Mem-->>IPC: Revoke committed
 
     opt Stale access attempt by Sender
         Sender->>vMMIO: Access old memory address
@@ -247,9 +257,10 @@ sequenceDiagram
         vMMIO-->>Sender: TRAP_UNREGISTERED_PAGE (Access Blocked)
     end
 
-    Receiver->>Mem: claim(shm_id)
+    IPC->>Mem: Grant(shm_id, Receiver)
     Mem->>vMMIO: Map Page for Receiver: map_shm_page(vpn, phys_page)
-    vMMIO-->>Receiver: Shared memory accessible
+    Receiver->>Mem: claim(shm_id)
+    Mem-->>Receiver: Granted view
     Note over Receiver: Safe zero-copy access granted
 ```
 #### アクセスディスパッチシーケンス
@@ -373,7 +384,7 @@ sequenceDiagram
 
     Sender->>Router: send(channel, shared_block)
     Router->>Scheduler: channel_send(msg)
-    Scheduler->>Memory: release() / ownerをIN_FLIGHTへ変更
+    Scheduler->>Memory: Revoke / ownerをIN_FLIGHTへ変更
     Memory->>VMMIO: on_owner_changed(..., IN_FLIGHT)
     VMMIO->>VMMIO: 旧PTEを解除し、該当TLBを無効化
     alt 受信タスクが待機中
@@ -383,15 +394,16 @@ sequenceDiagram
         Receiver->>Scheduler: receive()で待機
         Scheduler->>Receiver: ハンドオフ
     end
-    Receiver->>Memory: claim(shm-id)
+    Scheduler->>Memory: Grant(shm-id, Receiver)
     Memory->>VMMIO: on_map_page(..., receiver)
     VMMIO-->>Receiver: 受信側アドレス空間へマッピング
+    Receiver->>Memory: claim(shm-id) で付与済みビューを取得
 ```
 
 1. **Alloc (`allocate-shared`)**: COOS / 物理メモリマネージャが4KB仮想予約スロットを1つ確保し、要求サイズ分だけSHM物理バック領域から割り当てる。vMMIOは物理基点・実サイズ・所有者をそのVPNへ登録する。
-2. **Revoke (`shm.release()`)**: 送信側がリソースを手放し、IPCルータが送信タスクの権限を無効化する。vMMIO から PTE をアンマップ（削除）し、TLB の該当エントリを即時フラッシュする。この時点で送信タスクからの旧アドレスアクセスは即座に `TRAP_UNREGISTERED_PAGE`（未登録ページフォルト）となり安全に遮断される。
+2. **IPC Revoke**: 送信確約時にスケジューラが送信タスクの権限を無効化する。vMMIO から PTE をアンマップ（削除）し、TLB の該当エントリを即時フラッシュする。この時点で送信タスクからの旧アドレスアクセスは即座に `TRAP_UNREGISTERED_PAGE`（未登録ページフォルト）となり安全に遮断される。
 3. **Rendezvous**: IPCルータが 宛先インスタンス専用の CSP チャネル上でハンドルを含むメッセージのバッファなし同期ハンドオフを試みる。受信タスクが既に待機していれば即座に、まだ到達していなければ送信タスクが協調スケジューラ上でブロックする。キューが存在しないため、キュー満杯による差し戻しは発生しない。
-4. **Grant (`claim(shm-id)`)**: 所有権変更時に Tier 1 の `PageMappingCallbacks.on_owner_changed` を受け、vMMIO は旧 PTE と TLB エントリを無効化する。ランデブー成立後、受信タスク側で `claim()` を呼び出すと `on_map_page` により受信タスクの仮想アドレス空間へ PTE がマッピングされ、有効な `shared-block` ハンドルが取得可能となる。
+4. **IPC Grant**: 所有権変更時に Tier 1 の `PageMappingCallbacks.on_owner_changed` を受け、vMMIO は旧 PTE と TLB エントリを無効化する。ランデブー成立後、Grant に伴う `on_map_page` で受信側の PTE を設定する。受信タスクは `claim(shm-id)` で付与済みの所有ビューを取得する。
 5. **IPC 取消し**: [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 で生存送信者に返還する場合だけ、旧アドレスの予約・PTE・アクセス権を復元する。競合時は既存の写像を保ち、復元失敗を通知する。回収する場合は旧写像を無効のままにする。
 
 ### 4.7 原因付き vIRQ ディスパッチ

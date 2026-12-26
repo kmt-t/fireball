@@ -85,6 +85,20 @@ llvm-size "$work/used.o"
 llvm-nm -u "$work/used.o"
 ```
 
+### VM ごとのタスクヒープ
+
+`taskHeapSizes` に `maxGuestVms` 件の使用可能バイト数を並べる。旧設定の `maxTaskHeaps` と `taskHeapBytes` は不要。各区間は 8 バイト境界に整列し、`memoryPoolSize` から全配置幅と `shmPoolBytes` を引いた残りを汎用プールに使う。`createSystem` は一つの vSoC を持ち、`instanceId` が VM スロットを選ぶ。`runGuest` は COOS の実行実体に専用ヒープを貸与してから成功を返す。複数スロットの同時貸与は [scheduler_memory.test.ts](tests/scheduler_memory.test.ts) で同じメモリ管理器に対して検査する。
+
+### ランタイムのデータアリーナ
+
+VM スロットごとに `runtimeArenaBytes` バイトを確保し、配置幅は 8 バイト単位で切り上げる。個数は `maxGuestVms` から決まり、旧設定の `maxRuntimeArenas` は不要。メタデータ、グローバル値、自モジュールで定義した関数テーブルを同じアリーナに予約する。借用テーブルは提供元の予約を使う。置換候補も同じアリーナを使う。無名・同名を含めて成功したロードごとに `maxModules` の 1 枠を消費し、ランタイム破棄まで保持する。この予算はシミュレートする領域を表し、JavaScript オブジェクトの実メモリ消費は含まない。
+
+同じランタイム内で提供モジュールを `moduleName` 付きでロードすると、後続の関数・テーブルのインポートはその登録名とエクスポート名から解決される。`GuestImports.tables` は実体の一致確認に使う。WAST ランナーは register を含むスクリプトのモジュールを同じランタイムで実行し、spectest のテーブルもローカルの提供モジュールとして 1 枠使う。
+
+### モジュールとアドレス変換
+
+`VmmioMappings` は vSoC ごとに 1 組。各 `VmmioSpace` はその共通の写像と Stage 1 の `LinearMemory` を組み合わせる。メモリの定義ごとに独立した実体を生成し、登録済みモジュールの公開メモリは名前でインポートできる。他の vSoC にホスト経由で同じメモリを提供しても、デバイス接続や SHM の写像は引き継がない。
+
 ### サービス障害の再現
 
-[サービス設計 §4.1](../../docs/components/tier1_interface/system_service.md) の検査には `tests/service_recovery.test.ts` を使う。`createSystem` のサービス定義で `createStep` は実行実体ごとに新しい関数と要求保持領域を作る。単独の `step` は一回の実体専用で、障害時に再利用しない。`policy.restartDelaysMs` は管理側が回収後に消費する待ち時間列で、省略時または空列では局所停止する。`resetAfterMs` を指定すると無障害稼働期間の経過後に列の先頭へ戻る。サービス定義の `bindFaultReporter` が、実体ごとに発行された通知関数を受け取る。監視元は観測時の関数を保持し、配送時にその関数へ理由を渡す。受理時だけ `true` が返る。`SystemHandle.services` には状態の参照だけを公開する。
+[サービス設計 §4.1](../../docs/components/tier1_interface/system_service.md) の検査には `tests/service_recovery.test.ts` を使う。`createSystem` のサービス定義で `createStep` は実行実体ごとに新しい関数と要求保持領域を作る。`step` と `createStep` のどちらか一方を必ず指定する。単独の `step` は初回専用で、非空の待ち時間列と組み合わせると全サービスの起動前に構成を拒否する。シミュレータは使用済み関数の再利用を弱参照で検出する。異なる関数が外部の要求保持領域を共有しないことは生成側の責務とする。`policy.restartDelaysMs` は管理側が回収後に消費する待ち時間列で、省略時または空列では局所停止する。`resetAfterMs` を指定すると無障害稼働期間の経過後に列の先頭へ戻る。サービス定義の `bindFaultReporter` が、実体ごとに発行された通知関数を受け取る。監視元は観測時の関数を保持し、配送時にその関数へ理由を渡す。受理時だけ `true` が返る。`SystemHandle.services` には状態の参照だけを公開する。

@@ -298,7 +298,7 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   }
   const elemIdx = popI32Checked(ctx) >>> 0;
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
-  const entry = ctx.table.slots[elemIdx];
+  const entry = ctx.tableEntry(elemIdx);
   if (entry === null || entry === undefined) {
     return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
   }
@@ -566,7 +566,6 @@ export class WasmInterpreter {
   private readonly handlers: readonly OpcodeHandler[];
   private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
   private eventCorrSeq = 0;
-  private readonly eventCorrStack: Uint32Array;
   private eventCorrDepth = 0;
 
   constructor(
@@ -583,7 +582,6 @@ export class WasmInterpreter {
     this.events = events;
     this.plugin = plugin;
     this.enableRpn = enableRpn;
-    this.eventCorrStack = new Uint32Array(config.maxCallDepth + 1);
     this.handlers = enableRpn ? HANDLER_TABLE_RPN : HANDLER_TABLE;
     this.runOneStep = plugin.beforeInstruction
       ? (ctx) => this.stepDebug(ctx, plugin.beforeInstruction!.bind(plugin))
@@ -600,13 +598,11 @@ export class WasmInterpreter {
     if (args.length !== type.params.length || (rawBits && rawBits.length !== args.length)) {
       return this.trap(ctx, TRAP_UNSUPPORTED, `Arg count mismatch: got ${args.length}, expected ${type.params.length}`);
     }
-    ctx.resumeIpc = undefined;
-    ctx.operand_stack_pointer = ctx.operand_stack_base;
-    ctx.current_operand_stack_base = ctx.operand_stack_base;
-    ctx.local_stack_pointer = ctx.local_stack_base;
-    ctx.current_local_base = ctx.local_stack_base;
-    ctx.call_stack.length = 0;
+    ctx.resetStackPointers();
     this.eventCorrDepth = 0;
+    if (ctx.call_stack_base > ctx.call_stack_limit) {
+      return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
+    }
     ctx.runtime_flags = 0;
     ctx.trap_code = TRAP_NONE;
     ctx.trap_reason = "";
@@ -615,6 +611,10 @@ export class WasmInterpreter {
     ctx.loop_jump_threshold = this.config.loopBackedgeYieldThreshold;
     ctx.syncMemorySize();
     if (funcIndex < ctx.mod.importedFuncCount) {
+      const width = (types: readonly ValType[]) => types.reduce((n, t) => n + valTypeWords(t), 0);
+      if (ctx.operand_stack_base + Math.max(width(type.params), width(type.results)) > ctx.operand_stack_limit) {
+        return this.trap(ctx, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
+      }
       for (let i = 0; i < type.params.length; i += 1) {
         ctx.pushTypedValue(type.params[i]!, args[i]!);
       }
@@ -848,21 +848,24 @@ export class WasmInterpreter {
       bound.mod,
       bound.memory,
       this.config,
+      ctx.stacks,
       ctx.caller_task_id,
       bound.importedFuncs,
       bound.table,
-      false,
+      bound.globals,
     );
-    for (let i = 0; i < bound.globals.length; i += 1) child.globals[i] = bound.globals[i]!;
+    child.bindStackTail(ctx);
+    child.pendingElements = ctx.pendingElements;
     const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn);
     const finish = (outcome: ExecOutcome): ExecOutcome | null => {
       if (outcome.kind === "yield" && child.resumeIpc) {
+        ctx.suspendedChild = child;
         ctx.resumeIpc = () => finish(runner.run(child, 1_000_000, true));
         ctx.runtime_flags |= FLAG_YIELD;
         return { kind: "yield", pc: ctx.ip };
       }
       ctx.resumeIpc = undefined;
-      for (let i = 0; i < bound.globals.length; i += 1) bound.globals[i] = child.globals[i]!;
+      ctx.suspendedChild = undefined;
       if (outcome.kind === "trap") return this.trap(ctx, outcome.trapCode, outcome.reason);
       if (outcome.kind === "exit") {
         ctx.runtime_flags |= FLAG_EXIT;
@@ -959,7 +962,7 @@ export class WasmInterpreter {
     const nextLocalPtr = nextLocalBase + body.localSlotCount;
     const nextOpBase = isRoot ? ctx.operand_stack_base : ctx.operand_stack_pointer - paramWords;
 
-    if (!isRoot && ctx.call_stack.length >= ctx.call_stack_limit) {
+    if (!isRoot && ctx.call_stack_pointer >= ctx.call_stack_limit) {
       return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
     }
     if (!isRoot && nextOpBase < ctx.current_operand_stack_base) return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow calling func ${funcIndex}`);
@@ -967,14 +970,14 @@ export class WasmInterpreter {
     if (nextOpBase + body.maxOperandWords > ctx.operand_stack_limit) return this.trap(ctx, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
 
     if (!isRoot) {
-      ctx.call_stack.push({
+      ctx.call_stack[ctx.call_stack_pointer++] = {
         function_view: ctx.currentFuncBody,
         local_base: ctx.current_local_base,
         operand_stack_base: ctx.current_operand_stack_base,
         return_ip: ctx.ip,
         return_rel: ctx.rel,
         return_block: ctx.current_block,
-      });
+      };
     }
     ctx.localStackWords.fill(0, nextLocalBase, nextLocalPtr);
     if (isRoot && rootArgs) {
@@ -1001,10 +1004,7 @@ export class WasmInterpreter {
     ctx.current_block = entryBlock;
     const corr = (this.eventCorrSeq + 1) >>> 0;
     this.eventCorrSeq = corr;
-    if (this.eventCorrDepth < this.eventCorrStack.length) {
-      this.eventCorrStack[this.eventCorrDepth] = corr;
-      this.eventCorrDepth += 1;
-    }
+    ctx.stacks.correlations[ctx.call_stack_base + this.eventCorrDepth++] = corr;
     this.events.record({
       kind: EVENT_KIND_FUNCTION_ENTER,
       moduleId: 0,
@@ -1027,7 +1027,7 @@ export class WasmInterpreter {
 
   leaveFunction(ctx: ExecutionContext): ExecOutcome | null {
     const exitingFunc = ctx.func_index;
-    const exitCorr = this.eventCorrDepth > 0 ? this.eventCorrStack[--this.eventCorrDepth]! : 0;
+    const exitCorr = this.eventCorrDepth > 0 ? ctx.stacks.correlations[ctx.call_stack_base + --this.eventCorrDepth]! : 0;
     this.events.record({
       kind: EVENT_KIND_FUNCTION_EXIT,
       moduleId: 0,
@@ -1039,11 +1039,11 @@ export class WasmInterpreter {
     const type = getFuncType(ctx.mod, exitingFunc);
     const results = type?.results ?? [];
     const resultWords = results.reduce((acc, vt) => acc + valTypeWords(vt), 0);
-    if (ctx.call_stack.length === 0) {
+    if (ctx.call_stack_pointer === ctx.call_stack_base) {
       return this.finishRoot(ctx, results, resultWords);
     }
     const srcStart = ctx.operand_stack_pointer - resultWords;
-    const caller = ctx.call_stack.pop()!;
+    const caller = ctx.call_stack[--ctx.call_stack_pointer]!;
     ctx.local_stack_pointer = ctx.current_local_base;
     ctx.current_local_base = caller.local_base;
     const dstStart = ctx.current_operand_stack_base;
@@ -1079,14 +1079,15 @@ export class WasmInterpreter {
 
   private closeFrames(ctx: ExecutionContext, reason: number): void {
     // Preserve the frames for debugger inspection while closing profiler spans.
+    const activeDepth = this.eventCorrDepth;
     while (this.eventCorrDepth > 0) {
       const depth = --this.eventCorrDepth;
-      const frame = ctx.call_stack[depth];
+      const frame = depth + 1 < activeDepth ? ctx.call_stack[ctx.call_stack_base + depth] : undefined;
       this.events.record({
         kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0,
         functionId: frame?.function_view.funcIndex ?? ctx.func_index,
         guestPc: frame?.return_ip ?? ctx.ip,
-        correlationId: this.eventCorrStack[depth]!, value: reason,
+        correlationId: ctx.stacks.correlations[ctx.call_stack_base + depth]!, value: reason,
       });
     }
   }

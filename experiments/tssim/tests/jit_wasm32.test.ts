@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -9,11 +8,7 @@ import {
   TRAP_UNREACHABLE,
   TRAP_UNSUPPORTED,
 } from "../src/tier2_runtime/execution_context.ts";
-import { WasmInterpreter } from "../src/tier2_runtime/interpreter.ts";
-import { NOOP_EVENT_SINK } from "../src/tier2_runtime/observability.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
-import { HostCallBridge } from "../src/tier2_runtime/syscall.ts";
-import { VsocRuntime } from "../src/tier2_runtime/vsoc.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
@@ -26,7 +21,7 @@ import {
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { compileLoopTrace, instantiateCommonBoundTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
-import { opcodeBenefitScore, Wasm32JitPlugin } from "../src/tier3_plugins/jit/jit_runtime.ts";
+import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function buildSumLoopWasm(): Uint8Array {
@@ -1373,10 +1368,9 @@ test("JIT supports history analysis, idle compilation, non-loop br chaining, val
         .localGet(1).bytes,
     }],
   });
-  const idleCfg = { ...DEFAULT_SYSTEM_CONFIG, jitHotThreshold: 2, features: { enableJit: true, enableDebugger: false, enableObservability: false, enableProfiler: false } };
-  const idleJit = new Wasm32JitPlugin(idleCfg, { compileMode: "idle" });
-  const hostCalls = new HostCallBridge(16);
-  const vsoc = new VsocRuntime(idleCfg, new WasmInterpreter(idleCfg, hostCalls, NOOP_EVENT_SINK, idleJit, true), NOOP_EVENT_SINK);
+  const idle = createSystem({ mode: "jit", jitCompileMode: "idle", config: { jitHotThreshold: 2 } });
+  const { vsoc, jit: idleJit } = idle;
+  assert.ok(idleJit);
   assert.ok(vsoc.load(loopWasm).ok);
   assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
   assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
@@ -1384,6 +1378,8 @@ test("JIT supports history analysis, idle compilation, non-loop br chaining, val
   assert.ok((idleJit.analyzeHistory()?.count ?? 0) >= 2);
   assert.equal(idleJit.compileIdle(), 1);
   assert.deepEqual(vsoc.callExport("sum", [4]), { kind: "returned", values: [10] });
+
+  idle.destroy();
 
   const brMod = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],

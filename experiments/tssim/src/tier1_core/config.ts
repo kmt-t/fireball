@@ -39,10 +39,7 @@ export interface SystemConfig {
   readonly maxShmBlocks: number;
   readonly shmPoolBytes: number;
   readonly maxShmPages: number;
-  readonly maxRuntimeArenas: number;
   readonly runtimeArenaBytes: number;
-  readonly maxTaskHeaps: number;
-  readonly taskHeapBytes: number;
   readonly taskHeapSizes: readonly number[];
   readonly kernelHeapSize: number;
   readonly subsysHeapSize: number;
@@ -171,8 +168,32 @@ function isPowerOfTwo(n: number): boolean {
   return n > 0 && (n & (n - 1)) === 0;
 }
 
+/** VM order is fixed. The usable interval excludes trailing alignment padding. */
+export function planTaskHeaps(cfg: SystemConfig) {
+  const base = 0x1000_0000;
+  assert.ok(cfg.maxGuestVms > 0 && cfg.taskHeapSizes.length === cfg.maxGuestVms,
+    "Expected one task heap per VM slot");
+  let reservedBytes = 0;
+  const slots = Array.from(cfg.taskHeapSizes, sizeBytes => {
+    assert.ok(Number.isSafeInteger(sizeBytes) && sizeBytes > 0, "Invalid task heap size");
+    const baseAddress = base + reservedBytes;
+    reservedBytes += Math.ceil(sizeBytes / 8) * 8;
+    assert.ok(base + reservedBytes <= 0x2000_0000, "Task heaps overlap the SHM window");
+    return { baseAddress, sizeBytes };
+  });
+  const remainingBytes = cfg.memoryPoolSize - reservedBytes - cfg.shmPoolBytes;
+  assert.ok(Number.isSafeInteger(cfg.shmPoolBytes) && cfg.shmPoolBytes >= 0 &&
+    Number.isSafeInteger(cfg.memoryPoolSize) && cfg.memoryPoolSize <= 0xffff_ffff &&
+    remainingBytes >= 0, "Task heaps and SHM exceed memoryPoolSize");
+  return { slots, reservedBytes, remainingBytes };
+}
+
+export function runtimeArenaStride(cfg: SystemConfig): number {
+  return Math.ceil(cfg.runtimeArenaBytes / 8) * 8;
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
-  assert.ok(cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");
+  assert.ok(Number.isInteger(cfg.maxTasks) && cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");
   assert.ok(isPowerOfTwo(cfg.vmmioTlbEntries), "FB_CONF_VMMIO_TLB_ENTRIES must be a power of 2");
   assert.ok(isPowerOfTwo(cfg.logBufferSize), "FB_CONF_LOG_BUFFER_SIZE must be a power of 2");
   assert.ok(isPowerOfTwo(cfg.observabilityRingCapacity), "observabilityRingCapacity must be a power of 2");
@@ -205,19 +226,22 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     !(cfg.features.enableJit && cfg.features.enableDebugger),
     "{DebuggerInterpreterComposition}: enableJit and enableDebugger are mutually exclusive",
   );
+  assert.ok(Number.isSafeInteger(cfg.runtimeArenaBytes) && cfg.runtimeArenaBytes >= 64 &&
+    cfg.maxGuestVms * runtimeArenaStride(cfg) <= 0xffff_ffff, "Invalid runtime arena capacity");
+  const heaps = planTaskHeaps(cfg);
   if (cfg.profileName === "embedded-default") {
     const nonJitStaticBytes =
-      cfg.operandStackWords * 4 +
-      cfg.localStackWords * 4 +
-      160 +
-      cfg.maxCallDepth * 48 + 8 +
+      cfg.maxGuestVms * (
+        cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
+        160 + cfg.maxCallDepth * 48 + 8
+      ) +
       cfg.maxHalBuffers * cfg.halBufferSize +
       cfg.hostHeapBytes +
-      cfg.maxTaskHeaps * cfg.taskHeapBytes +
-      cfg.maxRuntimeArenas * cfg.runtimeArenaBytes +
+      heaps.reservedBytes + heaps.remainingBytes +
+      cfg.maxGuestVms * runtimeArenaStride(cfg) +
       cfg.shmPoolBytes +
       cfg.interruptQueueCapacity * 20 +
-      cfg.maxTasks * 32 +
+      cfg.maxTasks * 80 + // RamBudget.Kernel.tcbBytes, Cortex-M33 candidate
       cfg.maxRouterServices * 16 +
       cfg.maxChannels * 16 +
       512 +
@@ -286,11 +310,8 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     maxShmBlocks: readInt(raw, "maxShmBlocks", 1),
     shmPoolBytes: readInt(raw, "shmPoolBytes", 0),
     maxShmPages: readInt(raw, "maxShmPages", 1),
-    maxRuntimeArenas: readInt(raw, "maxRuntimeArenas", 1),
     runtimeArenaBytes: readInt(raw, "runtimeArenaBytes", 64),
-    maxTaskHeaps: readInt(raw, "maxTaskHeaps", 1),
-    taskHeapBytes: readInt(raw, "taskHeapBytes", 0),
-    taskHeapSizes: readIntArray(raw, "taskHeapSizes", [readInt(raw, "taskHeapBytes", 0)]),
+    taskHeapSizes: readIntArray(raw, "taskHeapSizes", []),
     kernelHeapSize: readInt(raw, "kernelHeapSize", 0),
     subsysHeapSize: readInt(raw, "subsysHeapSize", 0),
     memoryPoolSize: readInt(raw, "memoryPoolSize", 0),
@@ -348,3 +369,21 @@ export function loadSystemConfig(configPath?: string): SystemConfig {
 }
 
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig();
+
+/** The plan owns each reservation. A numeric ID alone cannot claim one. */
+export interface FixedTaskSlot { readonly id: number }
+
+export function planTasks(config: SystemConfig, serviceCount: number) {
+  if (!Number.isSafeInteger(serviceCount) || serviceCount < 0) throw new RangeError("Invalid service count");
+  const ipc = config.maxChannels >= 32;
+  const builtin = (ipc ? 3 : 0) + Number(config.features.enableDebugger);
+  const count = builtin + serviceCount;
+  if (count > config.maxTasks) throw new RangeError("Fixed tasks exceed maxTasks");
+  const fixed = Array.from({ length: count }, (_, i) => Object.freeze({ id: config.maxTasks - i }));
+  return {
+    fixed,
+    receivers: ipc ? { stdout: fixed[0]!, timer: fixed[1]!, control: fixed[2]! } : undefined,
+    debuggerSlot: config.features.enableDebugger ? fixed[builtin - 1]! : undefined,
+    services: fixed.slice(builtin),
+  };
+}

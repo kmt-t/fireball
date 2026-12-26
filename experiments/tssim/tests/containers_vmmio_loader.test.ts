@@ -468,3 +468,176 @@ test("Loader enforces maxTables, maxMemories, maxElements, and maxDataSegments l
   sys.destroy();
   zeroMemSys.destroy();
 });
+
+test("TEST-LOAD-07: failed links and start traps preserve the runtime metadata prefix", () => {
+  const sys = createSystem({ config: { maxModules: 2 } });
+  const { vsoc } = sys;
+  const good = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "get", body: new CodeBuilder().i32Const(42).bytes }],
+  });
+  const first = vsoc.load(good, 1, { moduleName: "first" });
+  assert.ok(first.ok && first.value.arenaLayout);
+  const watermark = first.value.arenaLayout.totalBytes;
+  const missing = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    imports: [{ module: "missing", name: "fn", kind: "func", typeIndex: 0 }],
+    functions: [],
+  });
+  // (module (func unreachable) (start 0))
+  const trap = Buffer.from("0061736d01000000010401600000030201000801000a05010300000b", "hex");
+  for (let i = 0; i < 20; ++i) {
+    const link = vsoc.load(missing, 1, { moduleName: "failed" });
+    assert.ok(!link.ok && /missing/i.test(link.error.message));
+    const start = vsoc.load(trap, 1, { moduleName: "failed" });
+    assert.ok(!start.ok && /start trap/.test(start.error.message));
+  }
+  assert.equal(vsoc.findRegisteredModule("failed"), null);
+  assert.equal(vsoc.registeredModuleCount, 1);
+  assert.deepEqual(vsoc.callExport("get"), { kind: "returned", values: [42] });
+  assert.ok(vsoc.reset());
+  const second = vsoc.load(good);
+  assert.ok(second.ok && second.value.arenaLayout);
+  assert.equal(second.value.arenaLayout.headerOffset, Math.ceil(watermark / 8) * 8);
+  assert.equal(vsoc.findRegisteredModule("first"), first.value);
+  assert.equal(vsoc.registeredModuleCount, 2);
+  const full = vsoc.load(good);
+  assert.ok(!full.ok && /module limit/.test(full.error.message));
+  assert.equal(vsoc.currentExecContext!.mod, second.value);
+  vsoc.destroy();
+  assert.equal(vsoc.registeredModuleCount, 0);
+  assert.equal(vsoc.findRegisteredModule("first"), null);
+  assert.equal(sys.memory.acquireRuntimeArena(1).ok, false);
+  sys.destroy();
+});
+
+test("TEST-LOAD-07: capacity is shared across successful loads and reclaimed on failure", () => {
+  const empty = Buffer.from("0061736d01000000", "hex");
+  const sys = createSystem({ config: { runtimeArenaBytes: 156, maxModules: 8 } });
+  const first = sys.vsoc.load(empty);
+  assert.ok(first.ok && first.value.arenaLayout);
+  const big = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "big", body: new CodeBuilder().bytes }],
+  });
+  const failed = sys.vsoc.load(big);
+  assert.ok(!failed.ok && /arena exhausted/.test(failed.error.message));
+  const second = sys.vsoc.load(empty);
+  assert.ok(second.ok && second.value.arenaLayout);
+  assert.equal(second.value.arenaLayout.headerOffset, Math.ceil(first.value.arenaLayout.totalBytes / 8) * 8);
+  const overflow = sys.vsoc.load(empty);
+  assert.ok(!overflow.ok && /arena exhausted/.test(overflow.error.message));
+  assert.equal(sys.vsoc.registeredModuleCount, 2);
+  sys.destroy();
+});
+
+test("TEST-LOAD-07: instance slots use the same arena as metadata and roll back together", () => {
+  const header = "0061736d01000000";
+  const huge = Buffer.from(header + "0406017000818002", "hex"); // (table 32769 funcref)
+  const one = Buffer.from(header + "040401700001", "hex");
+  const both = Buffer.from(header + "0404017000010606017f0141000b", "hex");
+  const { vsoc } = createSystem({ config: { runtimeArenaBytes: 108 } });
+  assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(huge)));
+  const rejected = vsoc.load(huge);
+  assert.ok(!rejected.ok && /arena exhausted/.test(rejected.error.message));
+  assert.equal(vsoc.registeredModuleCount, 0);
+  const accepted = vsoc.load(one);
+  assert.ok(accepted.ok && accepted.value.arenaLayout);
+  assert.equal(accepted.value.arenaLayout.tableSlotsOffset, 100);
+  assert.equal(accepted.value.arenaLayout.totalBytes, 108);
+  assert.equal(vsoc.currentExecContext!.table.length, 1);
+
+  const probe = loadWasmModule(both, new BumpArena(512));
+  assert.ok(probe.ok && probe.value.arenaLayout);
+  const layout = probe.value.arenaLayout;
+  assert.ok(layout.globalValuesOffset !== null);
+  assert.equal(layout.globalValuesOffset % 8, 0);
+  assert.equal(layout.tableSlotsOffset, layout.globalValuesOffset + 8);
+  assert.equal(layout.totalBytes, layout.globalValuesOffset + 16);
+  for (const capacity of [layout.globalValuesOffset + 7, layout.totalBytes - 1, layout.totalBytes]) {
+    const arena = new BumpArena(capacity);
+    assert.equal(loadWasmModule(both, arena).ok, capacity === layout.totalBytes);
+    assert.equal(arena.used, capacity === layout.totalBytes ? capacity : 0);
+  }
+});
+
+test("TEST-LOAD-16: a borrowed table consumes no local slots and cannot hide a second table", () => {
+  const header = "0061736d01000000";
+  const imported = "020901016d017401700001";
+  const bytes = Buffer.from(header + imported, "hex");
+  const { vsoc } = createSystem();
+  const provider = vsoc.load(Buffer.from(header + "04040170004007050101740100", "hex"), 1, { moduleName: "m" });
+  assert.ok(provider.ok && provider.value.arenaLayout);
+  const table = vsoc.currentExecContext!.table;
+  const imports = { tables: [{ module: "m", name: "t", table }] };
+  assert.equal(vsoc.load(Buffer.from(header + imported + "040401700001", "hex"), 1, imports).ok, false);
+  const linked = vsoc.load(bytes, 1, imports);
+  assert.ok(linked.ok && linked.value.arenaLayout);
+  assert.equal(linked.value.arenaLayout.headerOffset, Math.ceil(provider.value.arenaLayout.totalBytes / 8) * 8);
+  assert.equal(linked.value.arenaLayout.tableSlotsOffset, null);
+  assert.equal(vsoc.currentExecContext!.table, table);
+  assert.equal(table.length, 64);
+  assert.equal(loadWasmModule(bytes, new BumpArena(256), { maxTables: 0 }).ok, false);
+});
+
+test("One runtime shares vMMIO across A/B/C while calls and vDMA select the bound linear memory", () => {
+  const shm = 0xe000_0000;
+  const types = [{ params: [], results: [VALTYPE_I32] }] as const;
+  const provider = emitWasmModule({
+    types, memory: { initialPages: 1, maxPages: 2, exportName: "ram" },
+    functions: [{ typeIndex: 0, locals: [], exportName: "read",
+      body: new CodeBuilder().i32Const(4).i32Const(shm | 0).i32Const(4).memoryCopy()
+        .i32Const(0).i32Load().i32Const(4).i32Load().op(OP.I32_ADD).bytes }],
+  });
+  const caller = emitWasmModule({
+    types, memory: { initialPages: 1 },
+    imports: [{ module: "A", name: "read", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().call(0).i32Const(0).i32Load().op(OP.I32_ADD).bytes }],
+  });
+  const consumer = emitWasmModule({
+    types: [], functions: [], imports: [{ module: "A", name: "ram", kind: "memory", initialPages: 1 }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, config: { maxLinearMemoryPages: 2 } });
+    const { vsoc } = sys;
+    assert.ok(vsoc.load(provider, 1, { moduleName: "A" }).ok);
+    const a = vsoc.currentMemory!;
+    assert.ok(a.storeU32(0, 10, 1).ok);
+    a.mapShared(shm, 1, new Uint8Array([2, 0, 0, 0]), () => 7);
+    const held = sys.hal.mapBuffer(2);
+    assert.ok(held.ok);
+    assert.ok(a.storeU32(0xd000_2000, 55, 1).ok);
+    assert.ok(a.loadU32(shm, 7).ok);
+    const hits = a.tlbHits;
+    assert.ok(vsoc.load(caller, 7, { moduleName: "B" }).ok);
+    const b = vsoc.currentMemory!;
+    assert.notEqual(a.wasmMemory, b.wasmMemory);
+    assert.equal(a.shmAllocator, b.shmAllocator);
+    assert.deepEqual(b.loadU32(shm, 7), { ok: true, value: 2 });
+    assert.equal(a.tlbHits, hits + 1);
+    assert.deepEqual(b.loadU32(shm, 1), { ok: false, error: "owner_mismatch" });
+    assert.deepEqual(b.loadU32(0xd000_2000, 7), { ok: true, value: 55 });
+    assert.ok(b.storeU32(0, 30, 7).ok);
+    assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
+    assert.deepEqual(b.loadU32(4, 7), { ok: true, value: 0 });
+    assert.ok(vsoc.load(consumer, 7).ok);
+    const c = vsoc.currentMemory!;
+    assert.equal(c.wasmMemory, a.wasmMemory);
+    assert.deepEqual(c.loadU32(4, 7), { ok: true, value: 2 });
+    assert.equal(c.grow(1), 1);
+    assert.equal(a.pageCount, 2);
+    assert.equal(b.pageCount, 1);
+    assert.ok(c.loadU32(65536, 7).ok);
+    assert.equal(b.loadU32(65536, 7).ok, false);
+    c.setGuestRamWindow(10);
+    assert.equal(a.loadU32(7, 7).ok, false);
+    assert.equal(b.storeU32(7, 8, 7).ok, false);
+    assert.equal(b.loadU32(6, 7).ok, true);
+    c.unmapShared(1);
+    assert.deepEqual(b.loadU32(shm, 7), { ok: false, error: "unregistered_page" });
+    assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
+    assert.deepEqual(a.loadU32(0xd000_2000, 7), { ok: false, error: "unregistered_page" });
+    sys.destroy();
+  }
+});

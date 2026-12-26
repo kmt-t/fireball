@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { DEFAULT_SYSTEM_CONFIG, planTaskHeaps } from "../src/tier1_core/config.ts";
+import { RuntimeMemory, type RuntimeBinding, type VmBinding } from "../src/tier2_runtime/memory.ts";
 import { FB_TASK_ID_FLIGHT, type InterruptEvent } from "../src/tier1_core/types.ts";
 
 function event(vectorId: number): InterruptEvent {
@@ -93,10 +95,14 @@ test("TEST-COOS-16: handoff completes while pending generation stops chaining", 
 });
 
 test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after release", () => {
-  const { memory } = createSystem({ config: { profileName: "host-multi-arena", maxRuntimeArenas: 2 } });
+  let binding: RuntimeBinding = { slot: 0, runtime: 1 };
+  const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [512, 512] },
+    undefined, () => binding);
+  assert.equal(memory.acquireRuntimeArena(2).ok, false);
   const first = memory.acquireRuntimeArena(1);
   assert.ok(first.ok);
   assert.deepEqual(memory.acquireRuntimeArena(1), first);
+  binding = { slot: 1, runtime: 2 };
   const other = memory.acquireRuntimeArena(2);
   assert.ok(other.ok && other.value !== first.value);
   const a = memory.bumpAlloc(first.value, 9), b = memory.bumpAlloc(first.value, 4);
@@ -106,7 +112,17 @@ test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after 
   assert.deepEqual(memory.bumpAlloc(first.value, 9), a);
   memory.releaseRuntimeArena(first.value);
   assert.deepEqual(memory.bumpAlloc(first.value, 4), { ok: false, error: "invalid_owner" });
-  assert.ok(memory.acquireRuntimeArena(3).ok);
+  binding = { slot: 0, runtime: 3 };
+  const next = memory.acquireRuntimeArena(3);
+  assert.ok(next.ok && next.value.slot === first.value.slot);
+  assert.deepEqual(memory.bumpAlloc(next.value, 16), { ok: true, value: 0 });
+  assert.equal(memory.bumpAlloc(first.value, 4).ok, false);
+  assert.equal(memory.bumpAlloc({ ...next.value }, 4).ok, false);
+  memory.resetRuntimeArena(first.value);
+  assert.deepEqual(memory.bumpAlloc(next.value, 8), { ok: true, value: 16 });
+  memory.releaseRuntimeArena(first.value);
+  assert.deepEqual(memory.bumpAlloc(next.value, 8), { ok: true, value: 24 });
+  assert.deepEqual(memory.bumpAlloc(other.value, 8), { ok: true, value: DEFAULT_SYSTEM_CONFIG.runtimeArenaBytes });
   assert.ok(memory.acquireJitCache().ok);
   assert.equal(memory.acquireJitCache().ok, false);
 });
@@ -150,7 +166,7 @@ test("RuntimeMemory enforces SHM flight sentinel, generation invalidation, owner
     ok: false,
     error: "invalid_owner",
   });
-  assert.deepEqual(coos.runAsTask(a.value, () => memory.acquireTaskHeap(b.value)), {
+  assert.deepEqual(coos.runAsTask(a.value, () => memory.acquireTaskHeap()), {
     ok: false,
     error: "invalid_owner",
   });
@@ -176,13 +192,99 @@ test("RuntimeMemory enforces SHM flight sentinel, generation invalidation, owner
   assert.ok(memory.releaseShared(a.value, back.value.handle, back.value.generation).ok);
 
   const shm = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
-  const heap1 = coos.runAsTask(a.value, () => memory.acquireTaskHeap(a.value));
-  assert.ok(shm.ok && heap1.ok);
+  assert.ok(shm.ok);
   assert.ok(coos.terminateTask(a.value).ok);
   assert.equal(memory.readSharedOwner(shm.value.handle), null);
   const c = coos.registerTask("c", "runtime", () => "yield");
   assert.ok(c.ok);
-  const heap2 = coos.runAsTask(c.value, () => memory.acquireTaskHeap(c.value));
-  assert.ok(heap2.ok);
-  assert.ok(heap2.value.baseAddress <= heap1.value.baseAddress);
+  assert.equal(coos.runAsTask(c.value, () => memory.acquireTaskHeap()).ok, false);
+});
+
+test("TEST-CFG-09: VM order fixes heap locations, including after TCB reuse", () => {
+  const sizes = [1536, 512];
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: sizes };
+  let current: VmBinding | undefined;
+  const memory = new RuntimeMemory(cfg, () => current);
+  sizes[0] = 1; // Mutation of the input cannot move a configured partition.
+  const a = { slot: 0, taskId: 2 };
+  const b = { slot: 1, taskId: 1 };
+  assert.equal(memory.acquireTaskHeap().ok, false);
+  const check = (vm: VmBinding, offset: number, sizeBytes: number) => {
+    current = vm;
+    assert.deepEqual(memory.acquireTaskHeap(), {
+      ok: true, value: { ownerTask: vm.taskId, baseAddress: 0x1000_0000 + offset, sizeBytes },
+    });
+    assert.equal(memory.acquireTaskHeap().ok, false);
+  };
+  check(b, 1536, 512);
+  current = { slot: 1, taskId: 3 };
+  assert.equal(memory.releaseTaskHeap().ok, false);
+  assert.deepEqual(memory.acquireTaskHeap(), { ok: false, error: "out_of_memory" });
+  check(a, 0, 1536);
+  memory.reclaimTaskResources(a.taskId, a);
+  const next = { ...a };
+  check(next, 0, 1536);
+  memory.reclaimTaskResources(a.taskId, a);
+  current = a;
+  assert.equal(memory.releaseTaskHeap().ok, false);
+  current = next;
+  assert.ok(memory.releaseTaskHeap().ok);
+  current = b;
+  assert.ok(memory.releaseTaskHeap().ok);
+  check({ ...a }, 0, 1536);
+  check({ ...b }, 1536, 512);
+});
+
+test("TEST-CFG-09: charge padding without lending it and reject invalid configurations", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [17, 33],
+    memoryPoolSize: DEFAULT_SYSTEM_CONFIG.shmPoolBytes + 64 };
+  assert.deepEqual(planTaskHeaps(cfg), {
+    slots: [{ baseAddress: 0x1000_0000, sizeBytes: 17 }, { baseAddress: 0x1000_0018, sizeBytes: 33 }],
+    reservedBytes: 64, remainingBytes: 0,
+  });
+  assert.throws(() => createSystem({ config: { ...cfg, memoryPoolSize: cfg.memoryPoolSize - 1 } }), /exceed memoryPoolSize/);
+  assert.throws(() => createSystem({ config: { taskHeapSizes: [1, 2] } }), /one task heap/);
+  for (const size of [0, -1, 1.5, 0xffff_ffff]) {
+    assert.throws(() => createSystem({ config: { taskHeapSizes: [size] } }), /heap/i);
+  }
+});
+
+test("TEST-MEM-01/04/05: only the live guest can use its configured instance slot", () => {
+  const sys = createSystem({ instanceId: 1, config: { maxGuestVms: 2, runtimeArenaBytes: 1832, taskHeapSizes: [1536, 512] } });
+  const { coos, memory } = sys;
+  const guest = sys.runGuest("guest", "main");
+  assert.ok(guest.ok);
+  assert.equal(sys.runGuest("duplicate", "main").ok, false);
+  assert.equal(memory.releaseTaskHeap().ok, false);
+  coos.runAsTask(guest.value, () => {
+    assert.ok(memory.hasTaskHeap());
+    assert.ok(memory.releaseTaskHeap().ok);
+    assert.deepEqual(memory.acquireTaskHeap(), {
+      ok: true, value: { baseAddress: 0x1000_0600, sizeBytes: 512, ownerTask: guest.value },
+    });
+  });
+  assert.ok(coos.terminateTask(guest.value).ok);
+  const peer = coos.registerTask("peer", "runtime", () => "yield");
+  assert.deepEqual(peer, guest);
+  assert.equal(coos.runAsTask(guest.value, () => memory.acquireTaskHeap()).ok, false);
+  const next = sys.runGuest("replacement", "main");
+  assert.ok(next.ok && next.value !== guest.value);
+  assert.ok(coos.runAsTask(next.value, () => memory.hasTaskHeap()));
+  sys.destroy();
+});
+
+test("TEST-MEM-02: a refused startup loan leaves no runnable guest or occupied TCB", () => {
+  const sys = createSystem({ config: { maxTasks: 4 } });
+  let starts = 0;
+  const prepare = sys.vsoc.prepareExport.bind(sys.vsoc);
+  sys.vsoc.prepareExport = (...args) => { starts++; return prepare(...args); };
+  const acquire = sys.memory.acquireTaskHeap.bind(sys.memory);
+  sys.memory.acquireTaskHeap = () => ({ ok: false, error: "out_of_memory" });
+  assert.deepEqual(sys.runGuest("refused", "main"), { ok: false, error: "out_of_memory" });
+  sys.coos.runUntilIdle(5);
+  assert.equal(starts, 0);
+  assert.equal(sys.coos.getTaskState(1), null);
+  sys.memory.acquireTaskHeap = acquire;
+  assert.deepEqual(sys.runGuest("retry", "main"), { ok: true, value: 1 });
+  sys.destroy();
 });

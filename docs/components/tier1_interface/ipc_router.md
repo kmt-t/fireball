@@ -176,13 +176,13 @@ sequenceDiagram
         Ch->>Sched: invoke sender_stamper(msg, current TCB task_id)
         Sched->>Router: stamp sender_id and enter IN_FLIGHT
         opt Bulk Shared Memory Transfer
-            Sched->>Mem: release message SHM and revoke resource SHM
+            Sched->>Mem: Revoke message and resource SHM
             Mem->>Mem: Unmap Caller PTE & Flush TLB (TRAP_UNREGISTERED_PAGE)
         end
         Router->>Ch: channel_send(msg_block)
         Ch->>Callee: Synchronous CSP Rendezvous (Direct Handoff to Callee receive())
         opt Bulk Shared Memory Transfer
-        Sched->>Mem: grant_shared/claim under Callee TCB
+        Sched->>Mem: Grant SHM to Callee
         Mem->>Mem: Map Callee PTE
         end
         Ch->>Callee: Grant access (msg.ownership = RECEIVER_OWNS)
@@ -191,7 +191,7 @@ sequenceDiagram
         Callee->>Ch: reply(same msg)
         Ch->>Caller: Response rendezvous / wake exact sender TCB
         Ch->>Sched: invoke reply_stamper and move under Sender TCB
-        Sched->>Mem: release receiver SHM and grant/claim Sender SHM
+        Sched->>Mem: Revoke Callee SHM and Grant to Caller
         Note over Caller: Sender resumes with SENDER_OWNS and response_code
     end
 ```
@@ -362,10 +362,10 @@ stateDiagram-v2
 | 状態 (State) | 所有者 (Owner) | アクセス権 | リソース状態 | 説明（共有メモリ連携含む） |
 | :--- | :--- | :--- | :--- | :--- |
 | **SenderOwned** (`SENDER_OWNS`) | Sender | Full (R/W) | 安定 | 送信側が完全な制御を持つ。SHM: 送信元 PTE map 済み |
-| **RevokePhase** | (移譲中) | Sender ロック中 | 遷移中 | 所有権を剥奪（Revoke）中。この時点で送信は完了確約（committed）となる。SHM: `shm.release()` 実行中 |
+| **RevokePhase** | (移譲中) | Sender ロック中 | 遷移中 | 所有権を剥奪（Revoke）中。この時点で送信は完了確約（committed）となる。SHM: IPC Revoke 実行中 |
 | **InFlight** (`IN_FLIGHT`) | (移譲中) | いずれもアクセス禁止 | 仲介中 | 値は送信側の待機フレームに保持し、チャネルは待機者を管理する。SHM: 送信元PTE登録と対応するvMMIOキャッシュを無効化済み |
 | **RendezvousWait** | (移譲中) | In-flight 継続 | 協調ブロック中 | 相手側タスクがまだ到達しておらず、協調スケジューラ上でブロック中。タイムアウトや失敗はなく、相手の到達を待つのみ |
-| **GrantPhase** | (移譲中) | Receiver 取得中 | 遷移中 | 受信側にアクセス権を付与中。SHM: 所有権変更通知で旧 PTE を unmap、`claim()` 後に受信側 PTE を map |
+| **GrantPhase** | (移譲中) | Receiver 取得中 | 遷移中 | 受信側にアクセス権を付与中。SHM: 所有権変更通知で旧 PTE を unmap、Grant で受信側 PTE を map |
 | **ReceiverOwned** (`RECEIVER_OWNS`) | Receiver | Full (R/W) | 安定 | 受信側が完全な制御を持つ。SHM: 受信側で `claim(shared_block)` 完了。応答コード設定と追加KV書込みが可能 |
 | **ResponsePhase** | Receiver | 送信側アクセス禁止 | 遷移中 | `response_code` を設定し、同じメッセージを応答チャネルへ返す準備を行う |
 | **ResponseWait** | (移譲中) | 双方アクセス禁止 | 応答待ち | 応答側と元の送信側のランデブーを待つ。値は応答側の待機フレームに保持する。チャネルへ応答値を蓄積しない |
@@ -378,11 +378,11 @@ stateDiagram-v2
 | フェーズ | メッセージ状態 | 所有権 (Ownership) | 送信側タスク | 受信側タスク | リソース保護（SHM連動） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **初期** | 送信側で生成 | 送信側所有 (`SENDER_OWNS`) | RUNNING | BLOCKED/READY | 送信側 PTE map 済み |
-| **Revoke** | チャネルへ到達、送信確約 | 移譲中 (`IN_FLIGHT`) へ遷移 | **アクセス権剥奪（送信ロック）** | 待機中または未到達 | `shm.release()` 連動、送信元 PTE unmap ＆ TLB フラッシュ |
+| **Revoke** | チャネルへ到達、送信確約 | 移譲中 (`IN_FLIGHT`) へ遷移 | **アクセス権剥奪（送信ロック）** | 待機中または未到達 | IPC Revoke 連動、送信元 PTE unmap ＆ TLB フラッシュ |
 | **Rendezvous** | 相手の到達を待機（即座または協調ブロック） | 移譲中 (`IN_FLIGHT`) 継続 | **送信ロック継続** | 到達済みなら即完了、未到達ならブロック中 | 単一スロットのハンドオフ管理（キューなし、両者アクセス禁止・unmap遮断） |
-| **Grant（要求）** | ランデブー成立 | 受信側へ移譲 (`RECEIVER_OWNS`) | **応答待ちでブロック** | **所有権付与（受信完了）** | 所有権変更通知で旧 PTE を無効化、受信側 `claim()` 完了後に PTE map |
-| **Response** | 受信側が処理し応答コード・追加KVを設定 | 移譲中 (`IN_FLIGHT`) | **応答受信を待機** | **送信元の受信待機までサスペンド** | 受信側`release()`後、応答ランデブー成立で送信元へGrant |
-| **Grant（応答）** | 同一メッセージを返却 | 送信側へ移譲 (`SENDER_OWNS`) | **応答取得、再開** | **応答済み** | 送信元 `claim()` 完了後に PTE map |
+| **Grant（要求）** | ランデブー成立 | 受信側へ移譲 (`RECEIVER_OWNS`) | **応答待ちでブロック** | **所有権付与（受信完了）** | 所有権変更通知で旧 PTE を無効化、Grant で受信側 PTE を map |
+| **Response** | 受信側が処理し応答コード・追加KVを設定 | 移譲中 (`IN_FLIGHT`) | **応答受信を待機** | **送信元の受信待機までサスペンド** | 受信側の Revoke 後、応答ランデブー成立で送信元へGrant |
+| **Grant（応答）** | 同一メッセージを返却 | 送信側へ移譲 (`SENDER_OWNS`) | **応答取得、再開** | **応答済み** | Grant で送信元 PTE を map |
 
 **注記:**
 - **In-flight 状態**: 要求または応答がチャネル上でランデブー成立待ちの状態で、送受信側は操作できない状態。ダングリング参照を防止。

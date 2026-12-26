@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { SystemConfig } from "../tier1_core/config.ts";
+import { planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, FB_TASK_ID_FLIGHT, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
 import type {
@@ -22,6 +22,12 @@ function shmSlotId(handle: number): number {
 
 function shmHandleGen(handle: number): number {
   return handle >>> 16;
+}
+
+/** Issued by composition for one COOS execution. Equality is by identity. */
+export interface VmBinding {
+  readonly slot: number;
+  readonly taskId: TaskId;
 }
 
 interface ShmSlot {
@@ -111,8 +117,14 @@ class CoalescingFreeListPool {
   }
 }
 
-interface RuntimeArenaSlot {
+export interface RuntimeBinding {
+  readonly slot: number;
   readonly runtime: RuntimeId;
+}
+
+interface RuntimeArenaSlot {
+  readonly binding: RuntimeBinding;
+  readonly handle: RuntimeArenaHandle;
   readonly arena: BumpArena;
 }
 
@@ -126,11 +138,12 @@ export class RuntimeMemory implements MemoryContract {
   private readonly kernelPool: CoalescingFreeListPool;
   private readonly subsysPool: CoalescingFreeListPool;
   private readonly sharedPoolBudget: CoalescingFreeListPool;
-  private readonly taskHeaps: (PartitionSlice | undefined)[];
-  private readonly freeTaskHeapSlots: number[] = [];
-  private taskHeapCount = 0;
-  private readonly runtimeArenas: (RuntimeArenaSlot | undefined)[];
-  private readonly freeArenaSlots: number[] = [];
+  readonly #layout: ReturnType<typeof planTaskHeaps>;
+  readonly #currentVm: () => VmBinding | undefined;
+  readonly #leases: (VmBinding | undefined)[];
+  readonly #byTask: (VmBinding | undefined)[];
+  readonly #runtimeArenas: (RuntimeArenaSlot | undefined)[];
+  readonly #currentRuntime: () => RuntimeBinding | undefined;
   private readonly shmPool: CoalescingFreeListPool;
   private readonly shmSlots: (ShmSlot | undefined)[];
   private readonly freeShmSlots: number[] = [];
@@ -147,21 +160,23 @@ export class RuntimeMemory implements MemoryContract {
   captureSharedMapping?: (handle: number) => (() => boolean) | undefined;
   onUnmapShared?: (handle: number) => void;
 
-  constructor(config: SystemConfig) {
+  constructor(
+    config: SystemConfig,
+    currentVm: () => VmBinding | undefined = () => undefined,
+    currentRuntime: () => RuntimeBinding | undefined = () => undefined,
+  ) {
+    this.#currentRuntime = currentRuntime;
+    this.#layout = planTaskHeaps(config);
+    this.#currentVm = currentVm;
+    this.#leases = new Array<VmBinding | undefined>(config.maxGuestVms);
+    this.#byTask = new Array<VmBinding | undefined>(config.maxTasks + 1);
     this.config = config;
     this.hostPool = new CoalescingFreeListPool(config.hostHeapBytes);
     this.kernelPool = new CoalescingFreeListPool(config.kernelHeapSize);
     this.subsysPool = new CoalescingFreeListPool(config.subsysHeapSize);
-    this.sharedPoolBudget = new CoalescingFreeListPool(config.memoryPoolSize);
+    this.sharedPoolBudget = new CoalescingFreeListPool(this.#layout.remainingBytes);
     this.shmPool = new CoalescingFreeListPool(config.shmPoolBytes);
-    this.taskHeaps = new Array<PartitionSlice | undefined>(config.maxTasks + 1).fill(undefined);
-    for (let i = config.maxTaskHeaps - 1; i >= 0; i -= 1) {
-      this.freeTaskHeapSlots.push(i);
-    }
-    this.runtimeArenas = new Array<RuntimeArenaSlot | undefined>(config.maxRuntimeArenas).fill(undefined);
-    for (let i = config.maxRuntimeArenas - 1; i >= 0; i -= 1) {
-      this.freeArenaSlots.push(i);
-    }
+    this.#runtimeArenas = new Array<RuntimeArenaSlot | undefined>(config.maxGuestVms);
     this.shmSlots = new Array<ShmSlot | undefined>(config.maxShmBlocks).fill(undefined);
     for (let i = config.maxShmBlocks - 1; i >= 0; i -= 1) {
       this.freeShmSlots.push(i);
@@ -218,44 +233,38 @@ export class RuntimeMemory implements MemoryContract {
     return b ? ok(b.offset) : err("out_of_memory");
   }
 
-  acquireTaskHeap(ownerTask: TaskId): Result<PartitionSlice, MemoryError> {
-    if (!this.checkOwnerAuthority(ownerTask) || this.taskHeaps[ownerTask] !== undefined) {
-      return err("invalid_owner");
-    }
-    const slot = this.freeTaskHeapSlots.pop();
-    if (slot === undefined) {
-      return err("out_of_memory");
-    }
-    const slotSize = this.config.taskHeapSizes[slot] ?? this.config.taskHeapBytes;
-    const slice: PartitionSlice = {
-      baseAddress: 0x1000_0000 + slot * Math.max(1, this.config.taskHeapBytes),
-      sizeBytes: slotSize,
-      ownerTask,
-    };
-    this.taskHeaps[ownerTask] = slice;
-    this.taskHeapCount += 1;
-    return ok(slice);
+  acquireTaskHeap(): Result<PartitionSlice, MemoryError> {
+    const vm = this.#currentVm();
+    if (!vm || !this.validTaskId(vm.taskId) || this.#byTask[vm.taskId]) return err("invalid_owner");
+    const layout = this.#layout.slots[vm.slot];
+    if (!layout) return err("invalid_owner");
+    if (this.#leases[vm.slot]) return err("out_of_memory");
+    this.#leases[vm.slot] = this.#byTask[vm.taskId] = vm;
+    return ok({ ...layout, ownerTask: vm.taskId });
   }
 
-  releaseTaskHeap(ownerTask: TaskId): Result<void, MemoryError> {
-    const slice = this.validTaskId(ownerTask) ? this.taskHeaps[ownerTask] : undefined;
-    if (!slice) return err("invalid_owner");
-    if (this.config.taskHeapBytes > 0) {
-      const slot = Math.floor((slice.baseAddress - 0x1000_0000) / this.config.taskHeapBytes);
-      this.freeTaskHeapSlots.push(slot);
-    } else {
-      this.freeTaskHeapSlots.push(0);
-    }
-    this.taskHeaps[ownerTask] = undefined;
-    this.taskHeapCount -= 1;
+  hasTaskHeap(): boolean {
+    const vm = this.#currentVm();
+    return !!vm && this.#leases[vm.slot] === vm;
+  }
+
+  releaseTaskHeap(): Result<void, MemoryError> {
+    const vm = this.#currentVm();
+    if (!vm || this.#leases[vm.slot] !== vm) return err("invalid_owner");
+    this.#returnHeap(vm);
     return ok(undefined);
   }
 
-  reclaimTaskResources(taskId: TaskId): void {
+  #returnHeap(vm: VmBinding): void {
+    if (this.#leases[vm.slot] !== vm) return;
+    this.#leases[vm.slot] = this.#byTask[vm.taskId] = undefined;
+  }
+
+  reclaimTaskResources(taskId: TaskId, vm?: VmBinding): void {
     for (const slot of this.shmSlots) {
       if (slot?.active && slot.ownerTask === taskId) this.freeShared(slot);
     }
-    this.releaseTaskHeap(taskId);
+    if (vm?.taskId === taskId) this.#returnHeap(vm);
   }
 
   private getShmSlot(handle: number): ShmSlot | undefined {
@@ -416,36 +425,44 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   acquireRuntimeArena(runtime: RuntimeId): Result<RuntimeArenaHandle, MemoryError> {
-    const existing = this.runtimeArenas.findIndex(slot => slot?.runtime === runtime);
-    if (existing >= 0) return ok(existing + 1);
-    const slotIdx = this.freeArenaSlots.pop();
-    if (slotIdx === undefined) {
-      return err("out_of_memory");
-    }
-    const handle = slotIdx + 1;
-    this.runtimeArenas[slotIdx] = {
-      runtime,
-      arena: new BumpArena(this.config.runtimeArenaBytes),
-    };
+    const binding = this.#currentRuntime();
+    if (!binding || binding.runtime !== runtime || !Number.isInteger(binding.slot) ||
+        binding.slot < 0 || binding.slot >= this.#runtimeArenas.length) return err("invalid_owner");
+    const existing = this.#runtimeArenas[binding.slot];
+    if (existing) return existing.binding === binding ? ok(existing.handle) : err("invalid_owner");
+    const handle = Object.freeze({ slot: binding.slot });
+    this.#runtimeArenas[binding.slot] = { binding, handle, arena: new BumpArena(this.config.runtimeArenaBytes) };
     return ok(handle);
   }
 
-  bumpAlloc(arena: RuntimeArenaHandle, sizeBytes: number): Result<number, MemoryError> {
-    const entry = this.runtimeArenas[arena - 1];
-    if (!entry) return err("invalid_owner");
-    const addr = entry.arena.alloc(sizeBytes, 8);
-    return addr === null ? err("out_of_memory") : ok(addr);
+  #resolveArena(handle: RuntimeArenaHandle): BumpArena | undefined {
+    const entry = this.#runtimeArenas[handle.slot];
+    return entry?.handle === handle ? entry.arena : undefined;
   }
 
-  resetRuntimeArena(arena: RuntimeArenaHandle): void {
-    this.runtimeArenas[arena - 1]?.arena.reset();
+  /** Composition passes this loan to one vSoC. Never expose it through a guest import. */
+  metadataLoan(handle: RuntimeArenaHandle) {
+    const arena = this.#resolveArena(handle);
+    assert.ok(arena, "Invalid runtime arena");
+    return { arena, release: () => this.releaseRuntimeArena(handle) };
   }
 
-  releaseRuntimeArena(arena: RuntimeArenaHandle): void {
-    const idx = arena - 1;
-    if (idx < 0 || idx >= this.runtimeArenas.length || this.runtimeArenas[idx] === undefined) return;
-    this.runtimeArenas[idx] = undefined;
-    this.freeArenaSlots.push(idx);
+  bumpAlloc(handle: RuntimeArenaHandle, sizeBytes: number): Result<number, MemoryError> {
+    const arena = this.#resolveArena(handle);
+    if (!arena) return err("invalid_owner");
+    const offset = arena.alloc(sizeBytes, 8);
+    return offset === null ? err("out_of_memory") : ok(handle.slot * runtimeArenaStride(this.config) + offset);
+  }
+
+  resetRuntimeArena(handle: RuntimeArenaHandle): void {
+    this.#resolveArena(handle)?.reset();
+  }
+
+  releaseRuntimeArena(handle: RuntimeArenaHandle): void {
+    const arena = this.#resolveArena(handle);
+    if (!arena) return;
+    arena.reset();
+    this.#runtimeArenas[handle.slot] = undefined;
   }
 
   acquireJitCache(): Result<JitCacheRegionHandle, MemoryError> {

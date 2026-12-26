@@ -699,7 +699,7 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   modSys.destroy();
 });
 
-test("Shared WasmTable links across modules, checks limits, and rolls back failed element writes", () => {
+test("TEST-LOAD-16: table imports require a published local export and publish only after start", () => {
   const sec = (id: number, body: number[]): number[] => [id, body.length, ...body];
   const str = (s: string): number[] => [s.length, ...Array.from(Buffer.from(s, "utf8"))];
   const mod = (...secs: number[][]): Uint8Array => new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...secs.flat()]);
@@ -742,19 +742,49 @@ test("Shared WasmTable links across modules, checks limits, and rolls back faile
   assert.equal(sharedTab.declaredMax, 4);
   assert.deepEqual(sysMt.vsoc.callExport("call", [0]), { kind: "returned", values: [4] });
 
-  const sysOt = createSystem({ mode: "interpreter" });
-  sysOt.vsoc.registerModule("Mt", sysMt.vsoc.currentExecContext!.mod, sysMt.vsoc.currentExecContext!);
+  const other = createSystem({ mode: "interpreter" });
+  const source = sysMt.vsoc.currentExecContext!;
+  assert.equal(other.vsoc.registerModule("Mt", source.mod, source), false);
+  assert.equal(other.vsoc.registerModule("Mt", source.mod), false);
   const imports = { tables: [{ module: "Mt", name: "tab", table: sharedTab }] };
-  assert.equal(sysOt.vsoc.load(badMin, 1, imports).ok, false);
-  assert.equal(sysOt.vsoc.load(badMax, 1, imports).ok, false);
-  assert.equal(sysOt.vsoc.load(badElem, 1, imports).ok, false);
-  assert.equal(sharedTab.slots[1], null);
+  assert.equal(other.vsoc.load(ot, 1, { ...imports, strictImports: false }).ok, false);
+  assert.ok(other.vsoc.load(mt, 1, { moduleName: "Mt" }).ok);
+  assert.equal(other.vsoc.load(ot, 1, imports).ok, false);
+  assert.equal(other.vsoc.registeredModuleCount, 1);
+  other.destroy();
 
-  assert.ok(sysOt.vsoc.load(ot, 1, imports).ok);
-  assert.deepEqual(sysMt.vsoc.callExport("call", [0]), { kind: "returned", values: [6] });
-  assert.deepEqual(sysMt.vsoc.callExport("call", [1]), { kind: "returned", values: [-4] });
-  assert.deepEqual(sysOt.vsoc.callExport("call", [0]), { kind: "returned", values: [6] });
-  sysOt.destroy();
+  const { vsoc } = sysMt;
+  assert.equal(vsoc.load(badMin, 1, imports).ok, false);
+  assert.equal(vsoc.load(badMax, 1, imports).ok, false);
+  assert.equal(vsoc.load(badElem, 1, imports).ok, false);
+  assert.equal(sharedTab.get(1), null);
+
+  // start calls Mt.call(0) through an imported function. The last overlapping
+  // segment must win for this call chain even before the table is published.
+  const init = (fail: boolean) => mod(
+    sec(1, [3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 0]),
+    sec(2, [2, ...str("Mt"), ...str("call"), 0, 1, ...str("Mt"), ...str("tab"), 1, 0x70, 0, 1]),
+    sec(3, [3, 0, 0, 2]),
+    sec(7, [1, ...str("again"), 1, 0]),
+    sec(8, [3]),
+    sec(9, [2, 0, 0x41, 0, 0x0b, 1, 1, 0, 0x41, 0, 0x0b, 1, 2]),
+    sec(10, [3, ...body([0x41, 5, 0x0b]), ...body([0x41, 6, 0x0b]),
+      ...body([0x41, 0, 0x10, 0, 0x41, 6, 0x47, 0x04, 0x40, 0, 0x0b, ...(fail ? [0] : []), 0x0b])]),
+  );
+  const original = sharedTab.get(0);
+  const failed = vsoc.load(init(true), 1, { moduleName: "candidate" });
+  assert.ok(!failed.ok && /start trap:.*unreachable/i.test(failed.error.message));
+  assert.equal(sharedTab.get(0), original);
+  assert.equal(vsoc.registeredModuleCount, 1);
+  assert.deepEqual(vsoc.callExport("call", [0]), { kind: "returned", values: [4] });
+  assert.ok(vsoc.load(init(false), 1, { moduleName: "candidate" }).ok);
+  assert.notEqual(sharedTab.get(0), original);
+  const reexport = mod(sec(2, [1, ...str("candidate"), ...str("again"), 1, 0x70, 0, 1]));
+  assert.ok(vsoc.load(reexport).ok);
+  assert.equal(vsoc.currentExecContext!.table, sharedTab);
+  assert.ok(vsoc.load(ot, 1, imports).ok);
+  assert.deepEqual(vsoc.callExport("call", [0]), { kind: "returned", values: [6] });
+  assert.deepEqual(vsoc.callExport("call", [1]), { kind: "returned", values: [-4] });
   sysMt.destroy();
 });
 

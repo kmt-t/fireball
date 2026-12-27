@@ -521,6 +521,68 @@ test("TEST-INT-103: positioned I/O validates grants, full u64 offsets and all ve
   sys.destroy();
 });
 
+test("TEST-INT-106: reject ambiguous startup rows before guest execution", () => {
+  assert.throws(() => createSystem({ wasiArgs: ["a\0b"] }), /embedded NUL/);
+  assert.throws(() => createSystem({ wasiEnv: { "a=b": "c" } }), /environment key/);
+  assert.throws(() => createSystem({ wasiEnv: { X: "a\0b" } }), /embedded NUL/);
+});
+
+test("TEST-INT-106: args and environment are frozen per guest and fit exact RAM tails", () => {
+  const args = ["prog", "hi"];
+  const env = { FOO: "bar" };
+  const sys = createSystem({ wasiArgs: args, wasiEnv: env,
+    guestBoot: { load: rt => rt.load(simple).ok, entry: "run" } });
+  sys.coos.runUntilIdle(10);
+  const call = (name: string, p: number, q: number) =>
+    sys.hostCalls.invoke("wasi_snapshot_preview1", name, [p, q], sys.vsoc.currentMemory!, 1);
+  const ok = { ok: true, value: { kind: "ok", value: 0 } };
+  const fault = { ok: true, value: { kind: "ok", value: 21 } };
+  function check(kind: string, rows: string[]) {
+    const ram = sys.vsoc.currentMemory!.rawBytes();
+    const view = new DataView(ram.buffer, ram.byteOffset, ram.length);
+    const sizes = kind + "_sizes_get", get = kind + "_get";
+    const encoded = rows.map(row => new TextEncoder().encode(row + " "));
+    const bytes = encoded.reduce((sum, row) => sum + row.length, 0);
+    ram.fill(0xa5);
+    assert.deepEqual(call(sizes, 0, 4), ok);
+    assert.equal(view.getUint32(0, true), rows.length);
+    assert.equal(view.getUint32(4, true), bytes);
+    const q = ram.length - bytes;
+    const p = q - rows.length * 4;
+    assert.deepEqual(call(get, p, q), ok);
+    let pos = q;
+    for (const [i, row] of encoded.entries()) {
+      assert.equal(view.getUint32(p + 4 * i, true), pos);
+      assert.deepEqual(ram.subarray(pos, pos + row.length), row);
+      pos += row.length;
+    }
+    assert.equal(ram[p - 1], 0xa5);
+    const before = ram.slice();
+    assert.deepEqual(call(sizes, 8, 11), fault);
+    assert.deepEqual(call(sizes, 8, ram.length - 3), fault);
+    assert.deepEqual(call(get, 8, q + 1), fault);
+    if (bytes) assert.deepEqual(call(get, p + 1, q), fault);
+    assert.deepEqual(ram, before);
+  }
+  args.pop();
+  env.FOO = "雪!";
+  check("args", ["prog", "hi"]);
+  check("environ", ["FOO=bar"]);
+  assert.ok(sys.vsoc.reset());
+  sys.coos.runUntilIdle(10);
+  args.push("");
+  check("args", ["prog"]);
+  check("environ", ["FOO=雪!"]);
+  assert.ok(sys.vsoc.reset());
+  sys.coos.runUntilIdle(10);
+  args.length = 0;
+  check("args", ["prog", ""]);
+  assert.ok(sys.vsoc.reset());
+  sys.coos.runUntilIdle(10);
+  check("args", []);
+  sys.destroy();
+});
+
 test("TEST-SYS-85: Preview 1 and raw 0x85 lend exactly the checked RAM range", () => {
   const sample = Uint8Array.of(0, 255, 128, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 0);
   let calls = 0;

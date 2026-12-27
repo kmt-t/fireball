@@ -4,7 +4,6 @@ import {
   type FileTransfer, type WasiFileBackend,
 } from "./wasi_file.ts";
 import { randomFillSync } from "node:crypto";
-import { WASI } from "node:wasi";
 import type { PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { FuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32, VALTYPE_I64 } from "../tier2_runtime/wasm/opcodes.ts";
@@ -19,13 +18,13 @@ const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 import { randomGet, type RandomFill, type HostCallBridge, type HostCallHandler, type HostCallResult } from "../tier2_runtime/syscall.ts";
-import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
+import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
  * Host evaluation WASI Preview 1 adapter backed by:
  * - Tier 2 HalResolver (stdout fd=1, stdin fd=0, clocks)
  * - Tier 1 printk.writeRaw (stderr fd=2)
- * - Node.js `node:wasi` (uvwasi equivalent) for args/environ
+ * - Immutable guest startup data for args/environ
  * - Synchronous random fill into checked guest RAM
  * - Explicit NOTSUP (58) handlers for the 13 static non-goal syscalls
  */
@@ -46,8 +45,6 @@ const UNSUPPORTED_WASI_CALLS: readonly string[] = [
   "path_rename", "path_filestat_get", "fd_readdir", "fd_allocate",
   "fd_datasync", "fd_sync", "sock_recv", "sock_send", "sock_shutdown",
 ];
-
-type WasiPreview1Exports = Record<string, (...args: (number | bigint)[]) => number>;
 
 type StdioAccess = (fd: number, close: boolean) => boolean;
 type RegisterFd = (name: string, handler: HostCallHandler) => void;
@@ -72,6 +69,7 @@ export interface WasiAdapterOptions {
   readonly randomFill?: RandomFill;
   readonly accessStdio?: StdioAccess;
   readonly files?: () => WasiFileBackend | undefined;
+  readonly strings?: () => ReturnType<typeof captureWasiStrings> | undefined;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly stdinIsEof?: () => boolean;
@@ -81,47 +79,52 @@ export interface WasiAdapterOptions {
 
 const UTF8_ENCODER = new TextEncoder();
 
-interface ListSizes {
-  readonly count: number;
-  readonly bufBytes: number;
-}
+function captureList(items: readonly string[]) {
+  assert.ok(items.length <= 0x3fff_ffff);
+  let size = 0;
+  const rows = Array.from(items, item => {
+    assert.ok(!item.includes("\0"), "embedded NUL in WASI startup data");
+    const row = UTF8_ENCODER.encode(item + "\0");
+    size += row.length;
+    assert.ok(size <= 0xffff_ffff);
+    return row;
+  });
 
-function measureStringList(items: readonly string[]): ListSizes {
-  let bufBytes = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    bufBytes += UTF8_ENCODER.encode(items[i]!).byteLength + 1;
-  }
-  return { count: items.length, bufBytes };
-}
-
-class NodeWasiSession {
-  private readonly args: readonly string[];
-  private readonly env: Readonly<Record<string, string>>;
-  readonly argSizes: ListSizes;
-  readonly envSizes: ListSizes;
-  private boundMemory: LinearMemory | null = null;
-  private exports: WasiPreview1Exports | null = null;
-
-  constructor(args: readonly string[] = [], env: Readonly<Record<string, string>> = {}) {
-    this.args = args;
-    this.env = env;
-    this.argSizes = measureStringList(args);
-    this.envSizes = measureStringList(Object.entries(env).map(([k, v]) => `${k}=${v}`));
-  }
-
-  getExports(memory: LinearMemory): WasiPreview1Exports {
-    if (this.boundMemory !== memory || this.exports === null) {
-      const wasi = new WASI({
-        version: "preview1",
-        args: [...this.args],
-        env: { ...this.env },
-      });
-      wasi.initialize({ exports: { memory } });
-      this.boundMemory = memory;
-      this.exports = wasi.wasiImport as WasiPreview1Exports;
+  // Both output regions must be valid and disjoint before either is touched.
+  return (memory: VmmioSpace, p: number, q: number, sizes: boolean): number => {
+    const n = sizes ? 4 : rows.length * 4;
+    const m = sizes ? 4 : size;
+    const table = memory.readSlice(p, n);
+    const data = memory.readSlice(q, m);
+    if (!table.ok || !data.ok || (p < q + m && q < p + n)) return WASI_ERRNO_FAULT;
+    const view = memory.wasmMemory.view;
+    if (sizes) {
+      view.setUint32(p, rows.length, true);
+      view.setUint32(q, size, true);
+    } else {
+      let offset = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        view.setUint32(p + 4 * i, q + offset, true);
+        data.value.set(row, offset);
+        offset += row.length;
+      }
     }
-    return this.exports;
-  }
+    return WASI_ERRNO_SUCCESS;
+  };
+}
+
+const emptyList = captureList([]);
+
+export function captureWasiStrings(args?: readonly string[], env?: Readonly<Record<string, string>>) {
+  const entries = env ? Object.entries(env).map(([key, value]) => {
+    assert.ok(!key.includes("="), "invalid WASI environment key");
+    return key + "=" + value;
+  }) : undefined;
+  return {
+    args: args?.length ? captureList(args) : emptyList,
+    environ: entries?.length ? captureList(entries) : emptyList,
+  };
 }
 
 function runIovecs(
@@ -183,11 +186,6 @@ function mapBufferErrno(error: string): number {
 
 function checkRamSpan(memory: VmmioSpace, ptr: number, len: number): boolean {
   return memory.readSlice(ptr, len).ok;
-}
-
-function checkListBuffers(memory: VmmioSpace, listPtr: number, bufPtr: number, sizes: ListSizes): boolean {
-  if (sizes.count > 0x3fff_ffff) return false;
-  return checkRamSpan(memory, listPtr, sizes.count * 4) && checkRamSpan(memory, bufPtr, sizes.bufBytes);
 }
 
 // The HAL derives the borrower exclusively from COOS. One loan covers all iovecs.
@@ -353,7 +351,7 @@ function registerEnvAndClockCalls(
   bridge: HostCallBridge,
   modName: string,
   hal: HalResolver,
-  wasi: NodeWasiSession,
+  strings: NonNullable<WasiAdapterOptions["strings"]>,
   onYield?: () => void,
 ): void {
   bridge.register(modName, "sched_yield", (): HostCallResult => {
@@ -379,45 +377,15 @@ function registerEnvAndClockCalls(
   bridge.register(modName, "clock_time_get", clockCall(false));
   bridge.register(modName, "clock_res_get", clockCall(true));
 
-  bridge.register(modName, "environ_sizes_get", (args, memory): HostCallResult => {
-    const countPtr = Number(args[0] ?? 0) >>> 0;
-    const sizePtr = Number(args[1] ?? 0) >>> 0;
-    if (!checkRamSpan(memory, countPtr, 4) || !checkRamSpan(memory, sizePtr, 4)) {
-      return { kind: "ok", value: WASI_ERRNO_FAULT };
+  for (const kind of ["args", "environ"] as const) {
+    for (const sizes of [true, false]) {
+      bridge.register(modName, kind + (sizes ? "_sizes_get" : "_get"), (args, memory) => {
+        const list = strings()?.[kind];
+        const value = list ? list(memory, Number(args[0]) >>> 0, Number(args[1]) >>> 0, sizes) : WASI_ERRNO_FAULT;
+        return { kind: "ok", value };
+      });
     }
-    const fn = wasi.getExports(memory.wasmMemory)["environ_sizes_get"];
-    return { kind: "ok", value: fn ? fn(countPtr, sizePtr) : WASI_ERRNO_NOTSUP };
-  });
-
-  bridge.register(modName, "environ_get", (args, memory): HostCallResult => {
-    const envPtr = Number(args[0] ?? 0) >>> 0;
-    const bufPtr = Number(args[1] ?? 0) >>> 0;
-    if (!checkListBuffers(memory, envPtr, bufPtr, wasi.envSizes)) {
-      return { kind: "ok", value: WASI_ERRNO_FAULT };
-    }
-    const fn = wasi.getExports(memory.wasmMemory)["environ_get"];
-    return { kind: "ok", value: fn ? fn(envPtr, bufPtr) : WASI_ERRNO_NOTSUP };
-  });
-
-  bridge.register(modName, "args_sizes_get", (args, memory): HostCallResult => {
-    const countPtr = Number(args[0] ?? 0) >>> 0;
-    const sizePtr = Number(args[1] ?? 0) >>> 0;
-    if (!checkRamSpan(memory, countPtr, 4) || !checkRamSpan(memory, sizePtr, 4)) {
-      return { kind: "ok", value: WASI_ERRNO_FAULT };
-    }
-    const fn = wasi.getExports(memory.wasmMemory)["args_sizes_get"];
-    return { kind: "ok", value: fn ? fn(countPtr, sizePtr) : WASI_ERRNO_NOTSUP };
-  });
-
-  bridge.register(modName, "args_get", (args, memory): HostCallResult => {
-    const argvPtr = Number(args[0] ?? 0) >>> 0;
-    const bufPtr = Number(args[1] ?? 0) >>> 0;
-    if (!checkListBuffers(memory, argvPtr, bufPtr, wasi.argSizes)) {
-      return { kind: "ok", value: WASI_ERRNO_FAULT };
-    }
-    const fn = wasi.getExports(memory.wasmMemory)["args_get"];
-    return { kind: "ok", value: fn ? fn(argvPtr, bufPtr) : WASI_ERRNO_NOTSUP };
-  });
+  }
 }
 
 export function registerWasiPreview1(
@@ -429,7 +397,7 @@ export function registerWasiPreview1(
   const opts: WasiAdapterOptions =
     typeof stdinIsEofOrOpts === "function" ? { stdinIsEof: stdinIsEofOrOpts } : stdinIsEofOrOpts;
   const modName = "wasi_snapshot_preview1";
-  const wasi = new NodeWasiSession(opts.args ?? [], opts.env ?? {});
+  const startup = opts.strings ? undefined : captureWasiStrings(opts.args, opts.env);
   registerIoCalls(bridge, modName, hal, opts.files, stderrSink, opts.stdinIsEof ?? (() => true),
     opts.accessStdio ?? createStdioAccess());
   // Both the Preview 1 import and fireball_call(0x84) terminate through the guest supervisor.
@@ -437,7 +405,7 @@ export function registerWasiPreview1(
     kind: "trap", message: "proc_exit without a guest supervisor",
   })));
   bridge.register(modName, "random_get", randomGet(opts.randomFill ?? hostRandomFill));
-  registerEnvAndClockCalls(bridge, modName, hal, wasi, opts.onYield);
+  registerEnvAndClockCalls(bridge, modName, hal, opts.strings ?? (() => startup), opts.onYield);
   const sigs: readonly (readonly [string, FuncType])[] = [
     ["fd_write", SIG_IOV],
     ["fd_read", SIG_IOV],

@@ -93,16 +93,20 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 
 ---
 
-### 3.3 プロセス制御 & 乱数 & スケジューラ API (Process, Random & Scheduler)
-<!-- traceability: {CSP_Handoff} -->
+### 3.3 プロセス制御・乱数・スケジューラ・起動データ
+<!-- traceability: {CSP_Handoff} {WASI_Implementation} {MemoryBoundaryCheck} -->
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
 | **`proc_exit`** | `(rval: exitcode_t) -> void` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `WASI_PROC_EXIT` に従い、ゲストを終了する。正常終了条件を満たさない場合はトラップする。 | 復帰しない（`noreturn`） |
 | **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 に従い、リニア RAM の指定範囲を全長充填する。長さゼロは RAM 末尾まで成功する。SHM を含む vMMIO は対象外。 | `SUCCESS` (0)<br>`FAULT` (21) |
 | **`sched_yield`** | `() -> errno_t` | カレントタスクを一時中断し、READY キュー内の同優先度タスクへ制御を譲渡（COOS `yield` 呼出）。 | `SUCCESS` (0) |
-| **`environ_get`** / **`environ_sizes_get`** | `(environ: ptr, environ_buf: ptr) -> errno_t` | 静的コンフィグ（`system_config_details`）で定義された環境変数テーブルを返却。 | `SUCCESS` (0) |
-| **`args_get`** / **`args_sizes_get`** | `(argv: ptr, argv_buf: ptr) -> errno_t` | タスク起動時に渡された引数文字列テーブルを返却。 | `SUCCESS` (0) |
+| **`args_sizes_get`** / **`environ_sizes_get`** | `(count: ptr, buf_size: ptr) -> errno_t` | 件数と全終端 NUL 込みの UTF-8 バイト数をそれぞれリトルエンディアンの u32 で返す。 | `SUCCESS` (0)、`FAULT` (21) |
+| **`args_get`** / **`environ_get`** | `(table: ptr, buf: ptr) -> errno_t` | 起動引数または `KEY=VALUE` の列を構成順にコピーし、各文字列の先頭ゲストアドレスをリトルエンディアンの u32 で返す。 | `SUCCESS` (0)、`FAULT` (21) |
+
+両操作はゲスト生成時に確定した同じ列を参照する。件数を N、文字列の合計バイト数を B とすると、取得先は 4N バイトのポインタ表と B バイトの文字列領域である。各文字列は NUL で終端し、表の末尾に余分なエントリは書かない。空文字の長さは終端込みで 1、空の列では N と B はともに 0 となる。
+
+サイズ照会と取得のどちらも、出力する二つの範囲がリニア RAM 内に収まり互いに重ならないことを全書込み前に確認する。範囲外または重複時は RAM を保持して `FAULT` を返す。空の列の取得では RAM 末尾を含む同一の有効な位置を指定できる。
 
 ---
 

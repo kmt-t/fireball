@@ -6,8 +6,9 @@ The concept models the HAL driver's interrupt notification boundary. Device
 register access and RSP framing remain separate physical-driver concerns.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from struct import Struct
 from types import MappingProxyType
 from typing import Final, Protocol
 
@@ -25,6 +26,97 @@ BACKS = [
 
 INTERRUPT_EVENT_WORDS: Final[int] = 5
 U32_MASK: Final[int] = 0xFFFF_FFFF
+
+
+_U32 = Struct("<I")
+
+
+@dataclass(frozen=True)
+class WasiStringList:
+    rows: tuple[bytes, ...]
+    size: int
+
+    @classmethod
+    def capture(cls, values: Iterable[str]) -> "WasiStringList":
+        rows = tuple(value.encode("utf-8") + b"\0" for value in values)
+        size = sum(map(len, rows))
+        if len(rows) * 4 > U32_MASK or size > U32_MASK or any(row.count(0) != 1 for row in rows):
+            raise ValueError("invalid WASI startup data")
+        return cls(rows, size)
+
+    def _write(self, ram: bytearray, p: int, q: int, sizes: bool) -> int:
+        p &= U32_MASK
+        q &= U32_MASK
+        n, m = (4, 4) if sizes else (4 * len(self.rows), self.size)
+        if p + n > len(ram) or q + m > len(ram) or (p < q + m and q < p + n):
+            return WasiErrno.FAULT
+        if sizes:
+            _U32.pack_into(ram, p, len(self.rows))
+            _U32.pack_into(ram, q, self.size)
+        else:
+            with memoryview(ram) as dest:
+                for row in self.rows:
+                    _U32.pack_into(ram, p, q)
+                    dest[q : q + len(row)] = row
+                    p += 4
+                    q += len(row)
+        return WasiErrno.SUCCESS
+
+    def sizes_get(self, ram: bytearray, count: int, size: int) -> int:
+        return self._write(ram, count, size, True)
+
+    def get(self, ram: bytearray, table: int, data: int) -> int:
+        return self._write(ram, table, data, False)
+
+
+@dataclass(frozen=True)
+class WasiStrings:
+    args: WasiStringList
+    environ: WasiStringList
+
+    @classmethod
+    def capture(cls, args: Iterable[str], env: Mapping[str, str]) -> "WasiStrings":
+        if any("=" in key for key in env):
+            raise ValueError("invalid WASI environment key")
+        return cls(
+            WasiStringList.capture(args), WasiStringList.capture(f"{k}={v}" for k, v in env.items())
+        )
+
+
+def test_wasi_startup_strings() -> None:
+    args = ["prog", "hi"]
+    env = {"FOO": "bar"}
+    guest = WasiStrings.capture(args, env)
+    args.pop()
+    env["FOO"] = "雪!"
+    reboot = WasiStrings.capture(args, env)
+    ram = bytearray(64)
+    for items, rows in (
+        (guest.args, [b"prog", b"hi"]),
+        (guest.environ, [b"FOO=bar"]),
+        (reboot.args, [b"prog"]),
+        (reboot.environ, ["FOO=雪!".encode()]),
+        (WasiStringList.capture([""]), [b""]),
+        (WasiStringList.capture([]), []),
+    ):
+        ram[:] = b"!" * 64
+        assert items.sizes_get(ram, 0, 4) == WasiErrno.SUCCESS
+        count, size = _U32.unpack_from(ram)[0], _U32.unpack_from(ram, 4)[0]
+        assert count == len(rows) and size == sum(len(row) + 1 for row in rows)
+        q = len(ram) - size
+        p = q - 4 * count
+        assert items.get(ram, p, q) == WasiErrno.SUCCESS
+        cursor = q
+        for i, row in enumerate(rows):
+            assert _U32.unpack_from(ram, p + 4 * i)[0] == cursor
+            assert ram[cursor : cursor + len(row) + 1] == row + b"\0"
+            cursor += len(row) + 1
+        before = bytes(ram)
+        assert items.sizes_get(ram, 0, 3) == WasiErrno.FAULT
+        assert items.get(ram, 8, q + 1) == WasiErrno.FAULT
+        if count:
+            assert items.get(ram, p + 1, q) == WasiErrno.FAULT
+        assert ram == before
 
 
 def test_wasi_random_fill() -> None:

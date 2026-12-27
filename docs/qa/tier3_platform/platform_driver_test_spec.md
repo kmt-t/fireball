@@ -7,6 +7,8 @@
 
 物理割り込みのイベント投函経路、GPIO vMMIOストアの唯一の高速パス、HALバッファプール(vMMIO/DYNAMIC)への操作期間マッピング、RSPのRawバイトトランスポートを検証する。RSP Parser、チェックサム、ACK/NAK、およびデバッグコマンド解釈はTier 3 debuggerの責務である。契約レベルの振る舞い（IPCルータ経由アクセス、hal-buffer-id契約等）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の責務とする。
 
+起動引数と環境変数は [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) の `test_wasi_startup_strings` と [integration_test_scenarios.md](docs/qa/integration_test_scenarios.md) の TEST-INT-106 で検証する。
+
 乱数は [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) の `test_wasi_random_fill` と [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-85 で同期貸与を検証する。
 
 時計は [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) の `test_wasi_clock_hal` と [integration_test_scenarios.md](docs/qa/integration_test_scenarios.md) の TEST-INT-105 で構成時の結線と呼出し元権限を検証する。

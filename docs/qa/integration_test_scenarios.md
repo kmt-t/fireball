@@ -333,6 +333,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホストが config.ini の固定長バイト列を読み書き可で fd 3 に貸与 | `fd_seek` 後 `fd_read`/`fd_write` | 通常の転送は実転送量だけ位置が進む。位置指定操作と照会では現在位置を保持する。標準 fd のシーク・位置指定操作・照会は `SPIPE` (70) | `WASI_InMemVFS` |
 | TEST-INT-104 | WASI 標準ストリームバッファリング | `stdin` にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
 | TEST-INT-105 | WASI 乱数取得 & 高精度クロック | 乱数は RAM、時計は RAM と SHM を指定 | `random_get`、`clock_time_get`（`0x83` を含む）、`clock_res_get` | 乱数バッファを充填する。両時計の固定サンプルで同じハンドルと全 64 ビットを照合する。未定義 ID、RTC 未搭載、取得失敗、書込み拒否で出力を保持する | `WASI_Implementation` |
+| TEST-INT-106 | WASI 起動データの寿命と出力容量 | 引数と環境変数を構成し、生成後に構成元を変更する | サイズを照会し RAM 末尾に表と文字列を隙間なく出力する。再起動後に繰り返す | 生成時の件数、全ポインタ、UTF-8 と終端 NUL が一致し、新ゲストだけが新しい構成を読む。空文字と空一覧を区別し、容量不足と重複では RAM を保存する | `WASI_Implementation` |
 
 TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 の SET/CUR/END、複数 iovec の読み取り、上書き、末尾の短い読み取り、close を実行し、位置、受信長、ゲストとホスト双方の内容を照合する。さらに位置 2 で `fd_pread` による 4 バイトの読み取りと `fd_pwrite` による 3 バイトの短い書き込みを行い、各操作後の `fd_tell` が 2、続く通常の 1 バイト読み取り後に 3 になることを確認する。`runtime_boundaries.test.ts` では別のドライバを注入し、後続要素が不正なときに最初の転送を行わないことも確認する。同試験と [host_vfs_concept.py](docs/components/tier3_platform/concepts/host_vfs_concept.py) では直接 import と 0x80..0x82 の状態共有、権限不足、範囲外、容量不足、貸与なし、64 ビットの範囲外オフセット、位置指定操作の失敗時の位置保存、再起動時の位置初期化と内容保存を確認する。
 

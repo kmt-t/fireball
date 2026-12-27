@@ -35,6 +35,10 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 
 WASI 固有の結線設定は標準出力と printk（標準エラー生バイト出力）だけを対象とする。時計と UART の URI を設定項目に追加しない。WASI Preview 1 の標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read` は構成で選択したバックエンドへ委譲する。
 
+ゲスト生成時に構成側が指定した起動引数と環境変数を [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.3 の形式で確定する。文字列中の NUL、環境変数名中の `=`、表または文字列領域のバイト数が u32 に収まらない構成は生成時に拒否する。同一ゲストの全モジュールで共有し、メモリ拡張やモジュール再ロードで作り直さない。ゲスト終了時に参照を破棄し、新しいゲストではその生成時の構成を使う。
+
+製品の静的構成は ROM 上の不変な文字列と件数・総バイト数を参照できる。空構成に文字列用 RAM は不要である。TS ホストは生成時に UTF-8 列を保存し、呼出し時は照会に O(1)、取得に O(N + B) 時間を使う。ゲスト RAM へ直接出力するため両操作の追加 RAM は O(1) となる。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `WasiStrings.exact_capacity` は照会した容量で各行を順に配置すると両領域の末尾にちょうど達することを、`separate` は有効な二領域の分離を、`pointer_fits` は各先頭アドレスが u32 に収まることを示す。
+
 `random_get` の乱数源は構成時に選択する。マイコンでは内蔵 TRNG 等、TS ホストでは Node.js の `randomFillSync` を使う。信頼するドライバは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の同期貸与契約に従い、受け取ったビューに直接書き込む。ゲストアドレスの解決や要求長分の作業領域は不要である。乱数の品質は供給側の責務とする。
 
 時計は構成時に既存の HAL 登録から `fireball://hal/clock/monotonic/0`（必須）と `fireball://hal/clock/realtime/0`（任意）を一度だけ解決する。呼出し時の URI 検索や追加の対応表は不要である。TS ホストの単調時計は `process.hrtime.bigint()` の 1 ns 単位、実時間時計は `Date.now()` の 1 ms 単位をナノ秒で報告する。物理時計の精度を保証する値ではない。

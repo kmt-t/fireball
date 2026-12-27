@@ -307,6 +307,63 @@ theorem frame (addr : Nat) (outside : addr < ptr ∨ ptr + len ≤ addr) :
 
 end WasiRandom
 
+/-! Preview 1 args/environ. Each immutable row holds the encoded bytes before NUL.
+    Pointers are four bytes. The byte count includes one terminator per row. -/
+namespace WasiStrings
+
+abbrev Rows := List (List UInt8)
+
+def byteCount : Rows → Nat
+  | [] => 0
+  | x :: xs => x.length + 1 + byteCount xs
+
+def sizes (xs : Rows) := (xs.length, byteCount xs)
+
+-- The two cursors advance independently, checking each pointer and terminated row.
+def emit (tableEnd dataEnd : Nat) : Rows → Nat → Nat → Option (Nat × Nat)
+  | [], table, data => some (table, data)
+  | x :: xs, table, data =>
+      if table + 4 ≤ tableEnd ∧ data + x.length + 1 ≤ dataEnd then
+        emit tableEnd dataEnd xs (table + 4) (data + x.length + 1)
+      else none
+
+theorem exact_capacity (xs : Rows) (table data : Nat) :
+    emit (table + 4 * (sizes xs).1) (data + (sizes xs).2) xs table data =
+      some (table + 4 * (sizes xs).1, data + (sizes xs).2) := by
+  induction xs generalizing table data with
+  | nil => simp [sizes, byteCount, emit]
+  | cons x xs ih =>
+    simp only [sizes, List.length_cons, byteCount, emit]
+    have room : table + 4 ≤ table + 4 * (xs.length + 1) ∧ data + x.length + 1 ≤ data + (x.length + 1 + byteCount xs) := by omega
+    simp only [room]
+    have step := ih (table + 4) (data + x.length + 1)
+    simp only [sizes] at step
+    rw [show table + 4 * (xs.length + 1) = table + 4 + 4 * xs.length by omega,
+        show data + (x.length + 1 + byteCount xs) = data + x.length + 1 + byteCount xs by omega]
+    exact step
+
+def valid (limit p n q m : Nat) : Prop :=
+  p + n ≤ limit ∧ q + m ≤ limit ∧ (p + n ≤ q ∨ q + m ≤ p)
+
+theorem separate {limit p n q m : Nat} (h : valid limit p n q m)
+    (i j : Nat) (hi : i < n) (hj : j < m) :
+    p + i < limit ∧ q + j < limit ∧ p + i ≠ q + j := by
+  unfold valid at h
+  omega
+
+theorem pointer_fits (xs : Rows) (data limit : Nat)
+    (fits : data + (sizes xs).2 ≤ limit) (wasm32 : limit ≤ 2^32)
+    (pre tail : Rows) (x : List UInt8) (split : xs = pre ++ (x :: tail)) :
+    data + byteCount pre < 2^32 := by
+  have append (a b : Rows) : byteCount (a ++ b) = byteCount a + byteCount b := by
+    induction a with
+    | nil => simp [byteCount]
+    | cons x xs ih => simp [byteCount, ih, Nat.add_assoc]
+  simp only [sizes, split, append, byteCount] at fits
+  omega
+
+end WasiStrings
+
 /-- Contract at the validated scatter/gather boundary. The backend owns the
     cursor and storage. A failure reports no transfer and preserves the cursor. -/
 def TransferContract (before requested : Nat) (offset : Option Nat)

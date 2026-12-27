@@ -387,7 +387,8 @@ test("WASI adapter handles args, env, HAL clocks, random, bounds checks, reload/
     "fd_datasync", "fd_sync", "sock_recv", "sock_send", "sock_shutdown",
   ] as const;
   const wasm = emitWasmModule({ types: [], memory: { initialPages: 1, maxPages: 4 }, functions: [] });
-  const sys = createSystem({ config: { maxLinearMemoryPages: 4 }, wasiArgs: ["prog", "hi"], wasiEnv: { FOO: "bar" } });
+  const startup = ["prog", "hi"];
+  const sys = createSystem({ config: { maxLinearMemoryPages: 4 }, wasiArgs: startup, wasiEnv: { FOO: "bar" } });
   assert.ok(sys.vsoc.load(wasm, 1).ok);
   const mem = sys.vsoc.currentMemory!;
   const dec = new TextDecoder();
@@ -426,12 +427,19 @@ test("WASI adapter handles args, env, HAL clocks, random, bounds checks, reload/
   assert.deepEqual(call("sched_yield", []), { ok: true, value: { kind: "yield", value: 0 } });
 
   assert.equal(mem.grow(1), 1);
+  startup.pop();
   assert.deepEqual(call("args_sizes_get", [70000, 70004]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(mustOk(mem.loadU32(70000, 1)), 2);
+  assert.deepEqual(call("args_get", [70008, 70016]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(dec.decode(mustOk(mem.readSlice(70016, 8))), "prog\0hi\0");
   assert.ok(sys.vsoc.load(wasm, 1).ok);
   assert.deepEqual(
     sys.hostCalls.invoke("wasi_snapshot_preview1", "args_sizes_get", [0, 4], sys.vsoc.currentMemory!, 1),
     { ok: true, value: { kind: "ok", value: 0 } },
   );
+
+  assert.equal(mustOk(sys.vsoc.currentMemory!.loadU32(0, 1)), 2);
+  assert.equal(mustOk(sys.vsoc.currentMemory!.loadU32(4, 1)), 8);
 
   for (const name of unsupported) {
     assert.deepEqual(call(name, [0, 0, 0, 0]), { ok: true, value: { kind: "ok", value: 58 } }, `expected NOTSUP for ${name}`);

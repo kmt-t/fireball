@@ -40,7 +40,7 @@ import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
 import { registerFireballCall } from "../tier3_platform/libfireball.ts";
 import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
 import { openWasiFiles, type WasiFileGrant } from "../tier3_platform/host_vfs.ts";
-import { createStdioAccess, registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
+import { captureWasiStrings, createStdioAccess, registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
 import { Debugger } from "../tier3_plugins/debugger.ts";
 import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_runtime.ts";
 import { Logger, LOG_LEVEL_DEBUG, type LoggerPort } from "../tier2_runtime/logging.ts";
@@ -334,7 +334,6 @@ function wireHalAndControl(
 
 function wireVsoc(
   vsoc: VsocRuntime,
-  hal: StdioHalResolver,
   hostCalls: HostCallBridge,
   ipc: IpcRouter,
   memory: RuntimeMemory,
@@ -347,10 +346,6 @@ function wireVsoc(
   requestGuestExit: RequestGuestExit,
   plan: ReturnType<typeof planTasks>,
 ): void {
-  vsoc.onMemoryChanged = (space) => {
-    coos.publishInterruptReceiver(space !== null);
-    hal.bindDynamicSpace(space);
-  };
   vsoc.setVdmaHandler({
     transfer: (dst, src, len, space, caller) => space.transferVdma(dst, src, len, caller),
   });
@@ -424,11 +419,18 @@ function createRuntime(
     );
     candidate = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), metadata, guest.index,
       options.passthrough, () => coos.getCurrentTask()?.id ?? null);
-    wireVsoc(candidate, hal, hostCalls, ipc, memory, config, coos, plugins.dbg, plugins.dbgStream,
+    let strings: ReturnType<typeof captureWasiStrings> | undefined = captureWasiStrings(options.wasiArgs, options.wasiEnv);
+    candidate.onMemoryChanged = space => {
+      // Only destruction publishes null. Module reloads keep the guest snapshot.
+      if (space === null) strings = undefined;
+      coos.publishInterruptReceiver(space !== null);
+      hal.bindDynamicSpace(space);
+    };
+    wireVsoc(candidate, hostCalls, ipc, memory, config, coos, plugins.dbg, plugins.dbgStream,
       eventRing, lastReceived, requestGuestExit, plan);
     guest.reclaimPlatform = id => candidate?.currentMemory?.reclaimPassthrough(id);
     const files = options.wasiFiles?.length ? openWasiFiles(options.wasiFiles) : undefined;
-    return { vsoc: candidate, accessStdio: createStdioAccess(), files, ...plugins };
+    return { vsoc: candidate, accessStdio: createStdioAccess(), files, strings: () => strings, ...plugins };
   } catch (error) {
     if (candidate) candidate.destroy();
     else metadata.release();
@@ -459,8 +461,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
 
   registerWasiPreview1(env.hostCalls, hal, sink, {
     randomFill: options.wasiRandomFill,
-    args: options.wasiArgs,
-    env: options.wasiEnv,
+    strings: () => current.strings(),
     stdinIsEof: () => hal.isStdinEof(),
     files: () => current.vsoc.destroyed ? undefined : current.files,
     accessStdio: (fd, close) => !current.vsoc.destroyed && current.accessStdio(fd, close),

@@ -1,7 +1,7 @@
 /-!
 Performance targets for docs/requires/requirement_list.md §4, non-AOT execution.
 Use the same workload, observation interval and integral cost unit on both sides
-(docs/architecture/sheaf_design.md §4.3). Charge each cost once, including
+(docs/architecture/sheaf_design.md §3.4, Theorem 10). Charge each cost once, including
 boundary work such as yield/resume. Only disjoint additive costs may be joined.
 
 The primitive lower bounds, coverage of the execution path and attainment of

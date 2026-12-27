@@ -1,4 +1,4 @@
-/** 層ベース設計 §2.3 — 有限被覆上の F₂ 相対差を検査する。 */
+/** 層ベース設計 定理 3（§3.1）— 有限被覆上の F₂ 相対差を検査する。 */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";

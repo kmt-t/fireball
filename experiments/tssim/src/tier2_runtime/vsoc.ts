@@ -4,9 +4,9 @@ import type { BumpArena } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { FLAG_RETURNED, FLAG_TRAP, RuntimeStacks, TRAP_HOST, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
+import { FLAG_RETURNED, RuntimeStacks, TRAP_HOST, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
-import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
+import { EVENT_KIND_MODULE_LOADED, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
 import {
   LinearMemory,
@@ -206,6 +206,7 @@ export class VsocRuntime {
     const instance = {
       memory: ctx.memory, globals: ctx.globals, table: ctx.table, importedFuncs: ctx.importedFuncs,
     };
+    mod.moduleId = this.moduleCount;
     this.moduleRegistry[this.moduleCount++] = { name, mod, instance };
   }
 
@@ -503,7 +504,7 @@ export class VsocRuntime {
     this.execContext = candidate;
     this.state = "stopped";
     this.onMemoryChanged?.(memory.value);
-    this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: 0, value: mod.functions.length });
+    this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: mod.moduleId, value: mod.functions.length });
     return ok(mod);
   }
 
@@ -514,7 +515,7 @@ export class VsocRuntime {
   private prepareExportImpl(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
+      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     const res = this.interpreter.prepareExportCall(this.execContext, exportName, args, rawBits);
     if (res) {
@@ -533,7 +534,7 @@ export class VsocRuntime {
   private resumeImpl(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
     if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
+      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     this.state = "running";
     const { outcome, recovery } = this.interpreter.runStepWithRecovery(
@@ -564,7 +565,7 @@ export class VsocRuntime {
   private stepInstructionImpl(): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
+      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
     const res = this.interpreter.stepOne(this.execContext);
     this.lastExecOutcome = res;
@@ -598,8 +599,7 @@ export class VsocRuntime {
       ctx.caller_task_id, target.importedFuncs, target.table, target.globals);
     cbCtx.inVirqHandler = true;
     cbCtx.bindStackTail(this.state === "stopped" ? undefined : ctx);
-    const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
-      undefined, this.interpreter.enableRpn);
+    const runner = this.interpreter.callbackRunner();
     const args = [event.vectorId, event.sourceId, event.causeCode, event.payload0, event.payload1];
     const prepared = runner.prepareCall(cbCtx, funcIdx, args);
     const outcome = prepared ?? runner.run(cbCtx, 100_000, true);
@@ -633,9 +633,7 @@ export class VsocRuntime {
       invoked++;
       if (typeof ret !== "number") {
         // The callback already logged the fault. Keep its PC in the outcome.
-        ctx.runtime_flags = FLAG_TRAP;
-        ctx.trap_code = ret.trapCode;
-        ctx.trap_reason = ret.reason;
+        this.interpreter.propagateTrap(ctx, ret);
         this.lastExecOutcome = ret;
         this.lastRecoveryStrategy = "restart";
         this.updateStateFromOutcome(ret);
@@ -644,7 +642,6 @@ export class VsocRuntime {
       if (ret === VIRQ_RET_PASS_THROUGH) continue;
       if (ret !== VIRQ_RET_HANDLED) {
         this.droppedInterrupts++;
-        this.startupEvents.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: funcIdx, value: event.vectorId });
       }
       return invoked;
     }
@@ -670,8 +667,7 @@ export class VsocRuntime {
 
   private clearExecContextState(ctx: ExecutionContext): void {
     ctx.runtime_flags = 0;
-    ctx.trap_code = TRAP_NONE;
-    ctx.trap_reason = "";
+    ctx.fault = null;
     ctx.exit_code = 0;
     ctx.resetStackPointers();
     ctx.loop_jump_count = 0;

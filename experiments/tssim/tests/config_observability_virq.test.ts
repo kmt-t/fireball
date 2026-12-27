@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_HOST, TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_HOST, TRAP_LOCAL_STACK_CAPACITY, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, planVmmio, validateSystemConfig } from "../src/tier1_core/config.ts";
@@ -705,6 +705,7 @@ test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", 
       if (!wasi) {
         for (const arg of [op, 1, 64, op === IPC_RECV ? 64 : 8, 160, 0, 0]) code.i32Const(arg);
       }
+      const callOffset = code.bytes.length;
       const handler = emitWasmModule({
         types: [signature(wasi ? 0 : 7), signature(5)],
         imports: [{ module: wasi ? "wasi_snapshot_preview1" : "fireball",
@@ -731,6 +732,9 @@ test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", 
       assert.equal(vsoc.deliverFromCoos(coos), 1);
       assert.equal(vsoc.executionTrap?.trapCode, TRAP_HOST);
       assert.match(vsoc.executionTrap!.reason, /vIRQ handler cannot wait or yield/);
+      assert.equal(vsoc.executionTrap!.pc, provider.mod.functions[0]!.startPc + callOffset);
+      assert.equal(vsoc.executionTrap!.functionId, 1);
+      assert.equal(vsoc.executionTrap!.moduleId, provider.mod.moduleId);
       assert.equal(provider.globals[0], 1);
       assert.equal(send.mock.callCount() + receive.mock.callCount(), 0);
       assert.equal(vsoc.interruptDrops, 0);
@@ -739,5 +743,69 @@ test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", 
       assert.deepEqual(pending, [2]);
       sys.destroy();
     }
+  }
+});
+
+test("TEST-OBS-02 / TEST-VSOC-75: one fault site across module and interrupt boundaries", () => {
+  for (const interrupt of [false, true]) {
+    const profile: number[][] = [];
+    const sys = createSystem({
+      config: { features: { enableObservability: true, enableProfiler: true, enableJit: false, enableDebugger: false } },
+      logger: { logEvent: (_level, id, fn, corr) => profile.push([id, fn, corr]) },
+    });
+    const { vsoc, coos, eventRing } = sys;
+    const types = [0, 5].map(n => ({ params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const }));
+    assert.ok(vsoc.load(emitWasmModule({ types, functions: [] })).ok);
+    const provider = vsoc.load(emitWasmModule({ types, functions: [
+      { typeIndex: 0, locals: [], exportName: "f", body: [...Array<number>(7).fill(OP.NOP), OP.UNREACHABLE] },
+    ] }), 1, { moduleName: "B" });
+    assert.ok(provider.ok);
+    assert.ok(vsoc.registerModule("alias", provider.value));
+    const entry = emitWasmModule({
+      types, imports: [{ module: "alias", name: "f", kind: "func", typeIndex: 0 }],
+      functions: [
+        { typeIndex: 1, locals: [], exportName: "irq", body: new CodeBuilder().call(0).bytes },
+        { typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().i32Const(42).bytes },
+      ],
+    });
+    assert.ok(vsoc.load(entry, 1).ok);
+    const ctx = vsoc.currentExecContext!;
+    if (interrupt) {
+      assert.equal(vsoc.prepareExport("run"), null);
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 1, ctx.mod).ok);
+      coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+    } else {
+      assert.equal(vsoc.callExport("irq", [1, 2, 3, 4, 5]).kind, "trap");
+    }
+    const fault = vsoc.executionTrap;
+    assert.deepEqual(fault, { kind: "trap", moduleId: 1, functionId: 0, pc: 10, trapCode: TRAP_UNREACHABLE, reason: "unreachable" });
+    assert.equal(ctx.fault, fault);
+    assert.equal(vsoc.resume(), fault);
+    assert.ok(eventRing);
+    const batch = new Uint8Array(EVENT_HEADER_BYTES + eventRing.pendingCount * EVENT_RECORD_BYTES);
+    assert.equal(eventRing.exportBatch(1, batch).status, EVENT_EXPORT_OK);
+    const dv = new DataView(batch.buffer);
+    const trace: number[][] = [];
+    for (let off = EVENT_HEADER_BYTES; off < batch.length; off += EVENT_RECORD_BYTES) {
+      const kind = dv.getUint16(off, true);
+      if (kind === EVENT_KIND_TRAP || kind === EVENT_KIND_FUNCTION_EXIT) {
+        const row = [kind, dv.getUint32(off + 4, true), dv.getUint32(off + 8, true)];
+        if (kind === EVENT_KIND_TRAP) row.push(dv.getUint32(off + 12, true));
+        trace.push(row);
+      }
+    }
+    const expected = [[EVENT_KIND_TRAP, 1, 0, 10], [EVENT_KIND_FUNCTION_EXIT, 1, 0], [EVENT_KIND_FUNCTION_EXIT, 3, 1]];
+    if (interrupt) expected.push([EVENT_KIND_FUNCTION_EXIT, 3, 2]);
+    assert.deepEqual(trace, expected);
+    const calls = interrupt ? [2, 1, 0] : [1, 0];
+    assert.deepEqual(profile, [
+      ...calls.map((fn, i) => [PROF_LOG_FUNCTION_ENTER, fn, i + 1]),
+      ...calls.map((fn, i) => [PROF_LOG_FUNCTION_EXIT, fn, i + 1]).reverse(),
+    ]);
+    assert.ok(vsoc.recover());
+    assert.equal(ctx.fault, null);
+    assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
+    sys.destroy();
   }
 });

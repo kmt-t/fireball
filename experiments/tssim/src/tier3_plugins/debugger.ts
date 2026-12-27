@@ -168,10 +168,12 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private emitStop(reason: number): void {
+    const ctx = this.runtime?.currentExecContext;
     this.events?.record({
       kind: EVENT_KIND_DEBUG_STOP,
-      moduleId: 0,
-      guestPc: this.runtime?.currentExecContext?.ip ?? 0,
+      moduleId: ctx?.fault?.moduleId ?? ctx?.mod.moduleId,
+      functionId: ctx?.fault?.functionId ?? ctx?.func_index,
+      guestPc: ctx?.fault?.pc ?? ctx?.ip ?? 0,
       value: reason,
     });
   }
@@ -338,7 +340,7 @@ export class Debugger implements ExecutionPlugin {
   private readReg(regIdx: number): number | null {
     const ctx = this.runtime?.currentExecContext;
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return null;
-    if (regIdx === 0) return ctx.ip >>> 0;
+    if (regIdx === 0) return (ctx.fault?.pc ?? ctx.ip) >>> 0;
     if (regIdx === 1) return (ctx.operand_stack_pointer - ctx.current_operand_stack_base) >>> 0;
     if (regIdx === 2) return 0; // fp is fixed to 0
     if (regIdx === 3) {

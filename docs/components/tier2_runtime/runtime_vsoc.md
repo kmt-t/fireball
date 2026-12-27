@@ -310,7 +310,7 @@ stateDiagram-v2
 | Error → Error | 実行要求・追加ロード | 公開済みの実行実体がトラップ中 | 実行実体と最初の障害原因を保持する | Error |
 | Error → Ready | recover() | 公開済みの実行実体がトラップ中かつ安全点にある | 当該ランタイムの実行コンテキストをリセットする | Ready |
 
-公開済みゲストがトラップした場合、当該 vSoC が次の制約を課す。
+公開済みゲストがトラップした場合、vSoC は [interpreter.md](docs/components/tier2_runtime/interpreter.md) が確定した障害情報を保持する。vIRQ で中断した呼出し列にも同じ情報を渡す。`Vsoc.propagated_fault_preserved` はモジュール境界を経た後の保存則を `GuestCall.one_trap` と `Vsoc.trap_preserved` から導く。復旧まで次の制約を課す。
 
 - 入口関数の準備・呼出し、再開、単一ステップは、命令を実行せず元のトラップを返す。追加ロードは解析前に拒否し、モジュールの別名登録も拒否する。
 - vIRQ は COOS 所有の FIFO に保留する。COOS からの配送処理はイベントを取り出さず、ゲストのハンドラを起動しない。

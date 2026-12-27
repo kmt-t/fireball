@@ -50,7 +50,7 @@ export type ExecOutcome =
   | { readonly kind: "yield"; readonly pc: number }
   | { readonly kind: "pause"; readonly pc: number; readonly reason: string }
   | { readonly kind: "exit"; readonly code: number }
-  | { readonly kind: "trap"; readonly pc: number; readonly trapCode: TrapCode; readonly reason: string };
+  | { readonly kind: "trap"; readonly moduleId: number; readonly functionId: number; readonly pc: number; readonly trapCode: TrapCode; readonly reason: string };
 
 const SCRATCH_BUF = new ArrayBuffer(8);
 const SCRATCH_DV = new DataView(SCRATCH_BUF);
@@ -122,8 +122,9 @@ export class ExecutionContext {
   current_code_size = 0;
   ip = 0; // Code section payload-relative PC ({WasmCodeSectionPC})
   rel = 0; // Cursor into active function's pre-decoded `ops` annotation pool
-  trap_code: TrapCode = TRAP_NONE;
-  trap_reason = "";
+  fault: Extract<ExecOutcome, { kind: "trap" }> | null = null;
+  get trap_code(): TrapCode { return this.fault?.trapCode ?? TRAP_NONE; }
+  get trap_reason(): string { return this.fault?.reason ?? ""; }
   exit_code = 0;
   func_index = 0;
   caller_task_id: TaskId | undefined;

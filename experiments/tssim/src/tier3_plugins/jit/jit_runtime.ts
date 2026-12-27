@@ -294,7 +294,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       : (ctx, slot) => this.runPlain(ctx, slot);
     const events = options.events;
     this.runTrace = events ? (ctx, slot) => {
-      const span = { moduleId: 0, flags: EVENT_FLAG_JIT, functionId: ctx.func_index };
+      const span = { moduleId: ctx.mod.moduleId, flags: EVENT_FLAG_JIT, functionId: ctx.func_index };
       events.record({ kind: EVENT_KIND_JIT_ENTER, ...span, guestPc: ctx.ip });
       let action: PluginAction | undefined;
       let exitReason = 0;

@@ -20,6 +20,10 @@
 | TEST-OBS-07 | 無効機能の除去 | Sink有効／無効 | 同時生成・実行し、生成物とROM/RAMを比べる | 無効構成にSink、リング、時計、発行経路を含めない | 正本の構成契約 |
 | TEST-OBS-08 | JIT履歴との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 履歴更新、容量超過、無効化を実行する | JIT 履歴（`{HotspotHistory}`）の操作が `{RuntimeEventSink}` と実行経路を変えず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
 
+### モジュール間の障害伝播
+
+TEST-OBS-02 と TEST-VSOC-75 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で同じ呼出し列を通常実行と vIRQ の双方から起動する。モジュール 3 が別名を介してモジュール 1 の関数 0 を呼び、PC 10 で `unreachable` を実行する。復帰先 PC 5 と区別し、保存結果とリングの唯一の `trap` に発生元と原因が一致することを確認する。終了イベントとプロファイラの相関 ID が中断中の関数まで逆順に対応し、再開要求では記録が増えず、復旧後に通常実行できることを確認する。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_module_trap_origin` はモジュール実体と命令列の添字を使って同じ伝播順を確認する。
+
 ### 公開前の観測の帰属
 <!-- traceability: {GOTCHA-OBS-01} -->
 

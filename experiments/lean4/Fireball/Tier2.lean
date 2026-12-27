@@ -415,6 +415,7 @@ namespace GuestCall
 
 structure Frame where
   moduleId : Nat
+  functionId : Nat
   pc : Nat
   operands : List Nat
 
@@ -472,6 +473,38 @@ def returnTo (results : List Nat) : List Frame → Option (Frame × List Frame)
 theorem imported_return (callee caller : Frame) (rest : List Frame) (results : List Nat) :
     returnTo results (flatten (.imported (.active callee []) caller rest)).2 =
       returnTo results (flatten (.active callee (caller :: rest))).2 := by rfl
+
+structure Fault where
+  moduleId : Nat
+  functionId : Nat
+  pc : Nat
+  code : Nat
+  reason : String
+
+inductive Diagnostic where
+  | trap (fault : Fault)
+  | exit (frame : Frame)
+
+def capture (f : Frame) (code : Nat) (reason : String) : Fault :=
+  ⟨f.moduleId, f.functionId, f.pc, code, reason⟩
+
+-- Only the leaf emits a trap. An importing caller closes its own spans.
+def unwind (code : Nat) (reason : String) : Chain → Fault × List Diagnostic
+  | .active f fs =>
+    let fault := capture f code reason
+    (fault, .trap fault :: (f :: fs).map Diagnostic.exit)
+  | .imported child f fs =>
+    let result := unwind code reason child
+    (result.1, result.2 ++ (f :: fs).map Diagnostic.exit)
+
+theorem one_trap (c : Chain) (code : Nat) (reason : String) :
+    let frames := flatten c
+    let fault := capture frames.1 code reason
+    unwind code reason c =
+      (fault, .trap fault :: (frames.1 :: frames.2).map Diagnostic.exit) := by
+  induction c with
+  | active => rfl
+  | imported _ _ _ ih => simp [unwind, flatten, ih, List.map_append]
 
 end GuestCall
 
@@ -1655,6 +1688,12 @@ theorem trap_preserved (guest : G) (cause : F) (requests : List (Request G F)) :
   induction requests with
   | nil => rfl
   | cons req rest ih => cases req <;> exact ih
+
+theorem propagated_fault_preserved (guest : G) (chain : GuestCall.Chain)
+    (code : Nat) (reason : String) (requests : List (Request G GuestCall.Fault)) :
+    requests.foldl step (.trapped guest (GuestCall.unwind code reason chain).1) =
+      .trapped guest (GuestCall.capture (GuestCall.flatten chain).1 code reason) := by
+  rw [trap_preserved, GuestCall.one_trap]
 
 theorem retry_initial_load (g : G) (start : G → Option G) (failed : start g = none)
     (next : G) :

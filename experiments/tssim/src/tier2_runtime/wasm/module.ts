@@ -121,6 +121,8 @@ export interface ModuleArenaLayout {
 }
 
 export interface WasmModuleView {
+  // First publication slot in this runtime. Aliases retain the original ID.
+  moduleId: number;
   readonly bytes: Uint8Array;
   readonly codeSectionOffset: number;
   readonly codeSectionSize: number;
@@ -1370,6 +1372,7 @@ export function loadWasmModule(
     }
 
     return ok({
+      moduleId: 0xffff_ffff,
       bytes,
       codeSectionOffset,
       codeSectionSize,

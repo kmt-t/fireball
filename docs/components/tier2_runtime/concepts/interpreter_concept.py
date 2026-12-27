@@ -24,7 +24,8 @@ BACKS = ["components/tier2_runtime/interpreter.md", "specs/wasm_instruction_set.
 
 
 class WASMTrap(Exception):
-    pass
+    # Module identity and instruction index model the published ID and byte PC.
+    site: tuple["Module", int, int] | None = None
 
 
 class FrameCapacityError(WASMTrap):
@@ -140,6 +141,7 @@ class ExecutionContext:
         self.published_entry: Module | None = None
         self.virq: tuple[VirqNode, ...] = ()
         self.stop: Stop | None = None
+        self.fault: WASMTrap | None = None
 
     @property
     def module(self) -> Module:
@@ -257,9 +259,29 @@ class ExecutionContext:
 
 
 class WASMInterpreter:
+    def __init__(self, observe: Callable[[str, Module, int, int], None] | None = None):
+        self.observe = observe
+
+    def unwind(self, ctx: ExecutionContext, error: Exception) -> None:
+        if isinstance(error, WASMTrap):
+            ctx.fault = error
+            if error.site is None and ctx.frame_top > ctx.frame_base:
+                leaf = ctx.current_call_frame()
+                error.site = (leaf.module, leaf.func_idx, leaf.pc)
+                if self.observe:
+                    self.observe("trap", *error.site)
+        while ctx.frame_top > ctx.frame_base:
+            frame = ctx.current_call_frame()
+            if self.observe:
+                self.observe("exit", frame.module, frame.func_idx, frame.pc)
+            ctx.sp_offset = frame.operand_base
+            ctx.end_call_frame(frame)
+
     def execute_function(
         self, ctx: ExecutionContext, func_idx: int, args: list[int]
     ) -> int | Stop | None:
+        if ctx.fault is not None:
+            raise ctx.fault
         if ctx.frame_top != ctx.frame_base:
             raise WASMTrap("GUEST_ACTIVE")
         ctx.begin_call_frame(func_idx, args)
@@ -269,6 +291,8 @@ class WASMInterpreter:
         self, parent: ExecutionContext, idx: int, args: list[int], *, max_operand_words: int
     ) -> int:
         """Use the linked body's loader-computed operand bound, in words."""
+        if parent.fault is not None:
+            raise parent.fault
         ctx = ExecutionContext(memory_size=0, parent=parent, in_virq_handler=True)
         ctx.root = parent.root
         ctx.published_entry = parent.published_entry
@@ -286,7 +310,11 @@ class WASMInterpreter:
         except FrameCapacityError:
             return VIRQ_RET_REJECT
         # Body execution and nested calls are outside the admission check.
-        result = self.resume(ctx)
+        try:
+            result = self.resume(ctx)
+        except WASMTrap as fault:
+            self.unwind(parent, fault)
+            raise
         if not isinstance(result, int):
             raise WASMTrap("INVALID_VIRQ_RESULT")
         return result
@@ -310,6 +338,8 @@ class WASMInterpreter:
             raise WASMTrap("UNKNOWN_IMPORT")
 
     def resume(self, ctx: ExecutionContext, reply: int | None = None) -> int | Stop | None:
+        if ctx.fault is not None:
+            raise ctx.fault
         if ctx.stop is Stop.WAIT and reply is None:
             return Stop.WAIT
         if reply is not None and ctx.stop is not Stop.WAIT:
@@ -342,11 +372,8 @@ class WASMInterpreter:
                     return value
                 if value is not None:
                     ctx.push(value)
-        except Exception:
-            while ctx.frame_top > ctx.frame_base:
-                frame = ctx.current_call_frame()
-                ctx.sp_offset = frame.operand_base
-                ctx.end_call_frame(frame)
+        except Exception as error:
+            self.unwind(ctx, error)
             raise
 
 
@@ -1842,6 +1869,39 @@ def test_virq_entry_namespace() -> None:
     assert node.active is None
 
 
+def test_module_trap_origin() -> None:
+    for interrupt in (False, True):
+        trace: list[tuple[str, Module, int, int]] = []
+        interp = WASMInterpreter(lambda *event: trace.append(event))
+        ctx = ExecutionContext()
+        lib = Module()
+        lib.funcs = [[("nop", None)] * 7 + [("unreachable", None)]]
+        ctx.root.imports[0] = (lib, 0)
+        ctx.funcs = [[], [("call", (0, 0))], [("return", None)]]
+        args = [1, 2, 3, 4, 5]
+        try:
+            if interrupt:
+                ctx.begin_call_frame(2, [])
+                interp.invoke_virq(ctx, 1, args, max_operand_words=1)
+            else:
+                interp.execute_function(ctx, 1, args)
+        except WASMTrap as fault:
+            assert ctx.fault is fault and fault.site == (lib, 0, 7)
+            assert str(fault) == "UNREACHABLE_INSTRUCTION"
+        else:
+            raise AssertionError("missing fault")
+        try:
+            interp.resume(ctx)
+        except WASMTrap as saved:
+            assert saved is ctx.fault
+        else:
+            raise AssertionError("resumed trapped guest")
+        expected = [("trap", lib, 0, 7), ("exit", lib, 0, 7), ("exit", ctx.root, 1, 1)]
+        if interrupt:
+            expected.append(("exit", ctx.root, 2, 0))
+        assert trace == expected and ctx.frame_top == 0
+
+
 def test_virq_entry_capacity() -> None:
     interp = WASMInterpreter()
     args = [1, 2, 3, 9, 5]
@@ -1985,6 +2045,7 @@ def test_runtime_stack_tail() -> None:
 
 
 if __name__ == "__main__":
+    test_module_trap_origin()
     test_virq_entry_capacity()
     test_virq_forbids_suspension()
     test_virq_entry_namespace()

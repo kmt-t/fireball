@@ -53,6 +53,8 @@ vMMIOアドレス空間（Stage 2/3）に対しては、どちらのパスも最
 <!-- traceability: {Asynchronous_Notification} -->
 ホストは、COOSの固定長 `interrupt-event` を経由して**仮想割り込み**を通知する。COOSへ制御が戻る境界でvSoCがイベントを受け取り、登録済みのvIRQ階層へ配送する。これは `fireball:host/virq` の同期的な戻り値やWASI `pollable` では表現しない。
 
+vIRQ ハンドラの実行中は、待機し得る `IPC_SEND`・`IPC_RECV` と、明示的な譲渡を行う `SYS_YIELD`・WASI Preview 1 の `sched_yield` を禁止する。引数検査、IPC ルータの呼出し、貸与、出力書込み、スケジューラへの譲渡より先に実行文脈と操作種別を検査し、違反時はホストコールのトラップとする。即時完了できる場合も同じ規則を適用する。errno やハンドラの `REJECT` に変換しない。通常実行での待機と譲渡、および `IPC_LOOKUP`・`IPC_REPLY` の既存の条件は維持する。配送の中断は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) に従う。
+
 ##### 4.2.1.1 vIRQ原因源識別子
 <!-- traceability: {Asynchronous_Notification} -->
 vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpollable IDやゲストが自由に割り当てる通知IDとしては扱わない。具体的なノード階層と原因源表は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) が定義する。

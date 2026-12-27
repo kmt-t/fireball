@@ -131,6 +131,8 @@ TS の標準入出力と COOS の結線は [runtime_syscall.md](docs/components/
 | `fireball_virq_register(node_id, function_index)` | `fireball:host/virq.register(node_id, function_index)` を発行し、登録を保留状態にする | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う |
 | `fireball_virq_unregister(node_id)` | `fireball:host/virq.unregister(node_id)` を発行し、次のCOOS協調境界で無効化する | 登録と同じ入口・ノード検査を適用する |
 
+ハンドラから呼び出す関数にも [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の待機・譲渡の禁止が適用される。
+
 期待するゲスト関数シグネチャは、原因レコード5ワードを受けて `HANDLED`、`PASS_THROUGH`、`REJECT` のいずれかを返す `(u32, u32, u32, u32, u32) -> u32` である。`libfireball` は関数テーブルの妥当性や親子関係を判定せず、vSoCの検証結果を受け取るだけとする。
 
 ##### 5.1.5.1 登録から原因配送までの設計シーケンス

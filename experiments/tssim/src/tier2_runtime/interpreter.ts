@@ -891,6 +891,7 @@ export class WasmInterpreter {
     child.bindStackTail(ctx);
     child.pendingElements = ctx.pendingElements;
     child.moduleCaller = ctx;
+    child.inVirqHandler = ctx.inVirqHandler;
     ctx.suspendedChild = child;
     const outcome = this.prepareCall(child, bound.funcIndex, args);
     if (!outcome || outcome.kind === "yield" || outcome.kind === "pause") return outcome;

@@ -416,7 +416,12 @@ function wasiNameForSyscall(op: number): string | null {
   }
 }
 
-export function cooperativeYield(onYield?: () => void): HostCallResult {
+function forbiddenVirqWait(): HostCallResult {
+  return { kind: "trap", message: "vIRQ handler cannot wait or yield" };
+}
+
+export function cooperativeYield(onYield?: () => void, caller?: ExecutionContext): HostCallResult {
+  if (caller?.inVirqHandler) return forbiddenVirqWait();
   onYield?.();
   return { kind: "yield", value: ERRNO_SUCCESS };
 }
@@ -425,13 +430,15 @@ export function createFireballCallDispatcher(
   deps: SyscallDispatchDeps,
   lastReceived: (IpcMessage | undefined)[] = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined),
 ): HostCallHandler {
-  return (args, memory, callerTaskId): HostCallResult => {
+  return (args, memory, callerTaskId, caller): HostCallResult => {
     const op = Number(args[0] ?? 0) >>> 0;
     const a0 = Number(args[1] ?? 0) >>> 0;
     const a1 = Number(args[2] ?? 0) >>> 0;
     const a2 = Number(args[3] ?? 0) >>> 0;
     const a3 = Number(args[4] ?? 0) >>> 0;
-    if (op === SYS_YIELD) return cooperativeYield(deps.onYield);
+    if (op === SYS_YIELD) return cooperativeYield(deps.onYield, caller);
+    // IPC may transfer ownership even before the first suspension.
+    if (caller?.inVirqHandler && (op === IPC_SEND || op === IPC_RECV)) return forbiddenVirqWait();
     if (op === SYS_HALT || op === SYS_RESET) {
       const status = deps.requestGuestExit?.(callerTaskId, op === SYS_HALT ? "halt" : "restart") ?? ERRNO_NOSYS;
       // Only rejection returns to the old instruction stream.

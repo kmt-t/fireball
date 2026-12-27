@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_HOST, TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, planVmmio, validateSystemConfig } from "../src/tier1_core/config.ts";
@@ -21,7 +21,7 @@ import {
   EVENT_RECORD_BYTES,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
-import { ERRNO_ACCES, ERRNO_INVAL, ERRNO_SUCCESS } from "../src/tier2_runtime/syscall.ts";
+import { ERRNO_ACCES, ERRNO_INVAL, ERRNO_SUCCESS, IPC_RECV, IPC_SEND, SYS_YIELD } from "../src/tier2_runtime/syscall.ts";
 import {
   VIRQ_DEVICE_BASE,
   VIRQ_FAULT,
@@ -624,4 +624,56 @@ test("TEST-VSOC-50: only the entry may update vIRQ bindings, even with shared me
   assert.equal(vsoc.virq.commitPending(), 1);
   assert.equal(vsoc.virq.activeNodeHandler(0), null);
   sys.destroy();
+});
+
+test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", t => {
+  for (const op of [IPC_SEND, IPC_RECV, SYS_YIELD, "sched_yield"] as const) {
+    for (const imported of [false, true]) {
+      const sys = createSystem({ mode: "interpreter" });
+      const { vsoc, coos, ipc } = sys;
+      const send = t.mock.method(ipc, "sendMessage");
+      const receive = t.mock.method(ipc, "receiveMessage");
+      const signature = (n: number) => ({
+        params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const,
+      });
+      const wasi = op === "sched_yield";
+      const code = new CodeBuilder().i32Const(1).globalSet(0);
+      if (!wasi) {
+        for (const arg of [op, 1, 64, op === IPC_RECV ? 64 : 8, 160, 0, 0]) code.i32Const(arg);
+      }
+      const handler = emitWasmModule({
+        types: [signature(wasi ? 0 : 7), signature(5)],
+        imports: [{ module: wasi ? "wasi_snapshot_preview1" : "fireball",
+          name: wasi ? "sched_yield" : "fireball_call", kind: "func", typeIndex: 0 }],
+        memory: { initialPages: 1 },
+        globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+        functions: [{ typeIndex: 1, locals: [], exportName: "irq",
+          body: code.call(0).op(OP.DROP).i32Const(2).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes }],
+      });
+      assert.ok(vsoc.load(handler, 1, { moduleName: "provider" }).ok);
+      const provider = vsoc.currentExecContext!;
+      if (imported) {
+        const entry = emitWasmModule({
+          types: [signature(5)],
+          imports: [{ module: "provider", name: "irq", kind: "func", typeIndex: 0 }],
+          functions: [],
+        });
+        assert.ok(vsoc.load(entry, 1).ok);
+      }
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, imported ? 0 : 1, vsoc.currentExecContext!.mod).ok);
+      for (const causeCode of [1, 2]) {
+        coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode, payload0: 0, payload1: 0 });
+      }
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(vsoc.executionTrap?.trapCode, TRAP_HOST);
+      assert.match(vsoc.executionTrap!.reason, /vIRQ handler cannot wait or yield/);
+      assert.equal(provider.globals[0], 1);
+      assert.equal(send.mock.callCount() + receive.mock.callCount(), 0);
+      assert.equal(vsoc.interruptDrops, 0);
+      const pending: number[] = [];
+      coos.deliverInterrupts(event => { pending.push(event.causeCode); return true; });
+      assert.deepEqual(pending, [2]);
+      sys.destroy();
+    }
+  }
 });

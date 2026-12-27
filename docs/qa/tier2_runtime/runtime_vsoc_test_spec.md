@@ -244,6 +244,8 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 ### vIRQ登録と原因付き階層配送
 <!-- traceability: {Asynchronous_Notification} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} {MultiModule_Support} -->
 
+TEST-VSOC-75 では [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で入口のハンドラと import したハンドラに `IPC_SEND`、`IPC_RECV`、`SYS_YIELD`、`sched_yield` をそれぞれ実行させる。最初のイベントでホストトラップとなり、IPC ルータ呼出しは 0 回、Global には操作直前の値だけが残り、破棄数は増えず次のイベントが FIFO に残ることを確認する。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_virq_forbids_suspension` で待機継続が残らないこと、[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_virq_dispatch_before_ipc` で即時処理可能な場合にも禁止操作が実行されず、検索は実行できることを確認する。
+
 TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_virq_entry_namespace` と [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で検証する。入口 A と B は同一 RAM を共有し、A は B のハンドラを import する。A の番号で登録後、B からの登録・解除が `ACCES` となり保留値を保存すること、協調境界後に A の番号で B の Global に 42 を書き込むことを確認する。B が直接解除を試みた場合と、公開前の start が旧入口 A の解除関数を呼んだ場合も有効値と保留値を保存し、A からの解除だけを次の境界で反映する。
 
 

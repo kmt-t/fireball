@@ -585,6 +585,7 @@ export class VsocRuntime {
     const ctx = this.execContext;
     if (!ctx) return VIRQ_RET_REJECT;
     const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, this.stacks, ctx.caller_task_id, ctx.importedFuncs, ctx.table, ctx.globals);
+    cbCtx.inVirqHandler = true;
     cbCtx.bindStackTail(this.state === "stopped" ? undefined : ctx);
     const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
       undefined, this.interpreter.enableRpn);

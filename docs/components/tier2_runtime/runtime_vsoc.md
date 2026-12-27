@@ -561,6 +561,12 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 | エラー時の挙動 | 未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
 | 補足 | `fireball:host/virq` の `register` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
 
+<!-- traceability: {GLOBAL_InterruptWakeup} {MultiModule_Support} TEST-VSOC-75 -->
+
+vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンドラ専用の待機継続を持たない。Runtime は配送開始時にハンドラ実行であることを示し、通常の関数呼出し、間接呼出し、他モジュールへの呼出しでもこの区別を保つ。登録元や実行中のモジュール名からは判定しない。[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の禁止操作はハンドラ実行中のトラップとして扱う。待機が必要な処理はハンドラが記録した情報を使って通常実行で行う。LOOP 後方辺の内部判定は明示的な実行権の譲渡に含めない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqDispatch.trap_before_host` は、任意の呼出し列で禁止操作の実行直前の状態を保ちトラップすることを示す。`ordinary_dispatch` は通常実行とハンドラ内の即時操作が呼出し先のホスト処理へ進むことを示す。
+
 ハンドラは通常のゲスト実行とメモリおよび Global を共有する。[os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の単一 FIFO からゲスト向けの先頭を 1 件ずつ受領する。vSoC は別のイベント FIFO を持たない。受領後の配送では次の境界を区別する。
 
 - ハンドラの入口でスタック残量が不足した場合は本体を実行せず、当該イベントの配送を拒否する。中断していた実行は再開できる。

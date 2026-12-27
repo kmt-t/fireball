@@ -18,7 +18,7 @@ from collections.abc import Callable
 from enum import Enum, auto
 
 from docs.components.tier2_runtime.concepts.indirect_call_concept import FunctionSignature
-from docs.components.tier2_runtime.concepts.syscall_concept import WasiErrno
+from docs.components.tier2_runtime.concepts.syscall_concept import WasiErrno, may_suspend
 
 BACKS = ["components/tier2_runtime/interpreter.md", "specs/wasm_instruction_set.md"]
 
@@ -113,6 +113,7 @@ class ExecutionContext:
         *,
         max_call_depth: int = 32,
         parent: "ExecutionContext | None" = None,
+        in_virq_handler: bool = False,
     ):
         local_capacity = stack_capacity if local_stack_capacity is None else local_stack_capacity
         self.stacks = (
@@ -127,6 +128,7 @@ class ExecutionContext:
         self.local_offset = parent.local_offset if parent else 0
         self.frame_base = parent.frame_top if parent else 0
         self.frame_top = self.frame_base
+        self.in_virq_handler = in_virq_handler
         self.root = Module(memory_size)
         self.published_entry: Module | None = None
         self.virq: tuple[VirqNode, ...] = ()
@@ -260,6 +262,8 @@ class WASMInterpreter:
         target = ctx.module.imports.get(idx, (ctx.module, idx))
         if isinstance(target, tuple):
             ctx.begin_call_frame(target[1], args, target[0])
+        elif ctx.in_virq_handler and may_suspend(target):
+            raise WASMTrap("VIRQ_WAIT")
         elif target in ("sched_yield", "SYS_YIELD"):
             ctx.push(0)
             ctx.stop = Stop.YIELD
@@ -267,7 +271,7 @@ class WASMInterpreter:
             ctx.push(ctx.stage_virq(args[0], args[1]))
         elif target == "virq_unregister":
             ctx.push(ctx.stage_virq(args[0], None))
-        elif target == "IPC_WAIT":
+        elif target in ("IPC_SEND", "IPC_RECV"):
             ctx.stop = Stop.WAIT
         else:
             raise WASMTrap("UNKNOWN_IMPORT")
@@ -1806,6 +1810,35 @@ def test_virq_entry_namespace() -> None:
     assert node.active is None
 
 
+def test_virq_forbids_suspension() -> None:
+    interp = WASMInterpreter()
+    for name in ("IPC_SEND", "IPC_RECV", "SYS_YIELD", "sched_yield"):
+        for imported in (False, True):
+            ctx = ExecutionContext(in_virq_handler=True)
+            leaf = Module() if imported else ctx.root
+            if imported:
+                ctx.root.imports[0] = (leaf, 0)
+            leaf.imports[1] = name
+            leaf.funcs = [
+                [
+                    ("i32.const", 1),
+                    ("global.set", 0),
+                    ("call", (1, 0)),
+                    ("i32.const", 2),
+                    ("global.set", 0),
+                ]
+            ]
+            interp.call(ctx, 0, [1, 2, 3, 4, 5])
+            try:
+                interp.resume(ctx)
+            except WASMTrap as trap:
+                assert trap.args == ("VIRQ_WAIT",)
+            else:
+                raise AssertionError(name)
+            assert leaf.globals[0] == 1 and ctx.stop is None
+            assert ctx.frame_top == ctx.frame_base
+
+
 def test_module_continuation() -> None:
     for separate in (False, True):
         for name in ("sched_yield", "SYS_YIELD"):
@@ -1815,7 +1848,7 @@ def test_module_continuation() -> None:
             ctx.root.globals[0] = 1
             if separate:
                 ctx.root.imports[1] = (leaf, 1)
-            leaf.imports.update({2: name, 3: "IPC_WAIT"})
+            leaf.imports.update({2: name, 3: "IPC_SEND"})
             ctx.funcs = [
                 [
                     ("i32.const", 4),
@@ -1875,6 +1908,7 @@ def test_runtime_stack_tail() -> None:
 
 
 if __name__ == "__main__":
+    test_virq_forbids_suspension()
     test_virq_entry_namespace()
     test_module_continuation()
     test_runtime_stack_tail()

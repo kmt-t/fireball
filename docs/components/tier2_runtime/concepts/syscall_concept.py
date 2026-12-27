@@ -81,6 +81,10 @@ class GuestTrap(Exception):
     """The guest violated its execution protocol."""
 
 
+def may_suspend(operation: str) -> bool:
+    return operation in ("IPC_SEND", "IPC_RECV", "SYS_YIELD", "sched_yield")
+
+
 class GuestSupervisor:
     """One managed guest. The scheduler supplies the current execution identity."""
 
@@ -397,6 +401,7 @@ class SyscallDispatcher:
         stdio: WasiStdio | None = None,
         random: WasiRandom | None = None,
         clock_time_get: Callable[[int, int, int], int] | None = None,
+        in_virq_handler: bool = False,
         ipc_calls: Mapping[int, Callable[[int, int, int, int], int]] | None = None,
     ) -> None:
         if random is not None and len(random.ram) != guest_memory_size:
@@ -405,6 +410,7 @@ class SyscallDispatcher:
         self.clock_time_get = clock_time_get
         self.stdio = stdio
         self.supervisor = supervisor
+        self.in_virq_handler = in_virq_handler
         self.ipc_calls = dict(ipc_calls or {})
         if send is not None:
             self.ipc_calls[0x40] = send
@@ -445,6 +451,8 @@ class SyscallDispatcher:
         handler = self.handlers.get(syscall_id)
         if handler is None:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
+        if self.in_virq_handler and may_suspend(handler):
+            raise GuestTrap("VIRQ_WAIT")
         if handler == "WASI_PROC_EXIT":
             self.proc_exit(packed_args[0])
         if syscall_id == 0x85:
@@ -895,6 +903,29 @@ def test_ipc_resource_binding() -> None:
             views[renewed].release(1)
 
 
+def test_virq_dispatch_before_ipc() -> None:
+    calls = 0
+
+    def perform(a: int, b: int, c: int, d: int) -> int:
+        nonlocal calls
+        calls += 1
+        return WasiErrno.SUCCESS
+
+    dispatcher = SyscallDispatcher(
+        256, in_virq_handler=True, ipc_calls=dict.fromkeys((0x40, 0x41, 0x42), perform)
+    )
+    for op in (0x40, 0x41, 0x01):
+        try:
+            dispatcher.fireball_call(op, 1, 64, 8, 160)
+        except GuestTrap as trap:
+            assert trap.args == ("VIRQ_WAIT",)
+        else:
+            raise AssertionError(op)
+    assert calls == 0
+    dispatcher.fireball_call(0x42)
+    assert calls == 1
+
+
 def test_dispatch_and_argument_packing() -> None:
     dispatcher = SyscallDispatcher(guest_memory_size=1024)
     assert dispatcher.handlers is SyscallDispatcher(guest_memory_size=2048).handlers
@@ -1177,6 +1208,7 @@ def test_managed_restart() -> None:
 
 
 if __name__ == "__main__":
+    test_virq_dispatch_before_ipc()
     test_wasi_close()
     test_wasi_stdio_stat()
     test_wasi_nonblocking_read()

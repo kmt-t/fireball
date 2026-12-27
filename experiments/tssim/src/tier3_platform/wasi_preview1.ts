@@ -354,7 +354,7 @@ function registerEnvAndClockCalls(
   strings: NonNullable<WasiAdapterOptions["strings"]>,
   onYield?: () => void,
 ): void {
-  bridge.register(modName, "sched_yield", () => cooperativeYield(onYield));
+  bridge.register(modName, "sched_yield", (_args, _memory, _task, caller) => cooperativeYield(onYield, caller));
 
   // Resolve once at composition. RTC is optional, monotonic is required.
   const monotonic = hal.getInterface("fireball://hal/clock/monotonic/0");

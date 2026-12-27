@@ -157,6 +157,8 @@ export class ExecutionContext {
   call_stack_pointer = 0;
   suspendedChild?: ExecutionContext;
   moduleCaller?: ExecutionContext;
+  // Set by vSoC at callback entry, inherited across guest module calls.
+  inVirqHandler = false;
   // A re-exported import has no local function body to fetch after resumption.
   forwardedResults?: readonly import("./wasm/opcodes.ts").ValType[];
   eventCorrDepth = 0;

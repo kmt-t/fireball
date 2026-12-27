@@ -550,6 +550,55 @@ theorem unregister (entry : Entry) (c : GuestCall.Chain) (node : Node)
 
 end VirqBinding
 
+namespace VirqDispatch
+
+inductive Operation where
+  | ipcSend | ipcRecv | sysYield | schedYield | immediate
+
+def maySuspend : Operation → Bool
+  | .ipcSend | .ipcRecv | .sysYield | .schedYield => true
+  | .immediate => false
+
+-- The callback and its imports borrow the same stack tail. Only an ordinary
+-- guest invocation can give the scheduler a continuation.
+inductive Mode where
+  | guest | handler
+
+inductive Result where
+  | completed (value : Nat) | suspended (stop : GuestCall.Stop) | trap
+
+variable {σ : Type}
+
+-- σ includes the router, loans, guest memory and scheduler. The operation
+-- itself is supplied by the host and need not be side-effect free.
+def dispatch (host : GuestCall.Frame → Operation → σ → Result × σ)
+    (mode : Mode) (op : Operation) (s : σ) : GuestCall.Chain → Result × σ
+  | .imported child _ _ => dispatch host mode op s child
+  | .active leaf _ =>
+    match mode with
+    | .handler => if maySuspend op then (.trap, s) else host leaf op s
+    | .guest => host leaf op s
+
+theorem trap_before_host (host : GuestCall.Frame → Operation → σ → Result × σ)
+    (chain : GuestCall.Chain) (op : Operation) (s : σ) (blocked : maySuspend op = true) :
+    dispatch host .handler op s chain = (.trap, s) := by
+  induction chain with
+  | active => simp [dispatch, blocked]
+  | imported _ _ _ ih => exact ih
+
+theorem ordinary_dispatch (host : GuestCall.Frame → Operation → σ → Result × σ)
+    (chain : GuestCall.Chain) (op : Operation) (s : σ) (mode : Mode)
+    (allowed : mode = .guest ∨ maySuspend op = false) :
+    dispatch host mode op s chain = host (GuestCall.flatten chain).1 op s := by
+  induction chain with
+  | active =>
+    rcases allowed with rfl | h
+    · rfl
+    · cases mode <;> simp [dispatch, GuestCall.flatten, h]
+  | imported _ _ _ ih => exact ih
+
+end VirqDispatch
+
 namespace VmHeap
 
 open Fireball.StaticConfig

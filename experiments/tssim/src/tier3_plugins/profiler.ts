@@ -92,7 +92,7 @@ interface ActiveFrame {
  * Handles nesting, recursion, 32-bit tick wraparound, and unmatched exits without estimating.
  */
 export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): ProfileReport {
-  // A matched exit contributes at most one u16 function, a nested enter one edge.
+  // A matched exit contributes at most one u16 function, and at most one incoming edge.
   const functions = new MutableFlatMapStorage<FunctionSummary>(Math.min(records.length, 65536));
   const edgeCounts = new MutableFlatMapStorage<number>(records.length);
   const stack: ActiveFrame[] = [];
@@ -104,13 +104,6 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
       throw new RangeError("Profile function ID exceeds u16");
     }
     if (rec.eventId === PROF_LOG_FUNCTION_ENTER) {
-      if (stack.length > 0) {
-        const parent = stack[stack.length - 1]!;
-        const edgeKey = parent.functionId * 65536 + rec.functionId;
-        if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
-          throw new Error("Profile edge count exceeded the input record count");
-        }
-      }
       stack.push({
         functionId: rec.functionId >>> 0,
         callId: rec.callId >>> 0,
@@ -120,7 +113,9 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
     } else if (rec.eventId === PROF_LOG_FUNCTION_EXIT) {
       const top = stack[stack.length - 1];
       if (!top || top.functionId !== (rec.functionId >>> 0) || top.callId !== (rec.callId >>> 0)) {
+        // No remaining frame is a reliable parent for the next entry.
         unmatchedExits += 1;
+        stack.length = 0;
         continue;
       }
       stack.pop();
@@ -138,6 +133,11 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
       }
       if (stack.length > 0) {
         const parent = stack[stack.length - 1]!;
+        // A child and its incoming edge become observable together.
+        const edgeKey = parent.functionId * 65536 + top.functionId;
+        if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
+          throw new Error("Profile edge count exceeded the input record count");
+        }
         parent.childTicks = (parent.childTicks + inclusive) >>> 0;
       }
     }

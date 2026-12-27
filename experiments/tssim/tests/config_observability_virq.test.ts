@@ -127,8 +127,8 @@ test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and hos
     { kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 2, correlationId: 2, timestampTicks: 0xffff_fff8n },
     { kind: EVENT_KIND_TRAP, guestPc: 4, timestampTicks: 0xffff_ffffn }, // ignored
     { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 2, correlationId: 2, timestampTicks: 0x0000_0008n },
-    { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 9, correlationId: 9, timestampTicks: 0x0000_000an }, // unmatched
     { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 1, correlationId: 1, timestampTicks: 0x0000_0010n },
+    { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 9, correlationId: 9, timestampTicks: 0x0000_0011n }, // unmatched
   ]) {
     profiler.record(ev);
   }
@@ -945,4 +945,45 @@ test("TEST-PROF-15: nested calls retain distinct inclusive and self totals over 
   assert.deepEqual(report.functions.find(2), {
     calls: 5, inclusiveTicks: 5n * 0x4000_0000n, selfTicks: 5n * 0x4000_0000n,
   });
+});
+
+test("TEST-PROF-16: losing a child exit cannot attach the next call to the abandoned stack", () => {
+  const records: ProfileLogRecord[] = [
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 10, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 20, tick32: 1 },
+    // B's exit is lost. A's exit does not match the top.
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 10, tick32: 3 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 3, callId: 30, tick32: 4 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 4, callId: 40, tick32: 5 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 4, callId: 40, tick32: 6 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 3, callId: 30, tick32: 7 },
+  ];
+  const truncated = aggregateProfileRecords(records.slice(0, 2));
+  assert.equal(truncated.edgeCounts.size, 0);
+  assert.equal(truncated.functions.size, 0);
+  assert.equal(truncated.unmatchedExits, 0);
+  const report = aggregateProfileRecords(records);
+  assert.equal(report.unmatchedExits, 1);
+  assert.equal(report.functions.size, 2);
+  assert.deepEqual(report.functions.find(3), { calls: 1, inclusiveTicks: 3n, selfTicks: 2n });
+  assert.deepEqual(report.functions.find(4), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+  assert.equal(report.edgeCounts.size, 1);
+  assert.equal(report.edgeCounts.find(3 * 65536 + 4), 1);
+});
+
+test("TEST-PROF-17: a mismatched function or call ID keeps completed work only", () => {
+  for (const [functionId, callId] of [[1, 99], [99, 10]] as const) {
+    const report = aggregateProfileRecords([
+      { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 10, tick32: 0 },
+      { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 20, tick32: 1 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 20, tick32: 2 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId, callId, tick32: 3 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 10, tick32: 4 },
+    ]);
+    assert.equal(report.unmatchedExits, 2);
+    assert.equal(report.functions.size, 1);
+    assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+    assert.equal(report.edgeCounts.size, 1);
+    assert.equal(report.edgeCounts.find(65536 + 2), 1);
+  }
 });

@@ -89,12 +89,17 @@ class ActiveFrame:
     child_ticks: int = 0
 
 
-def aggregate_profile(
-    records: list[CallRecord],
-) -> tuple[dict[int, FunctionSummary], dict[int, int]]:
-    """Time each matched interval modulo one turn, then add as unbounded integers."""
-    functions: dict[int, FunctionSummary] = {}
-    edges: dict[int, int] = {}
+@dataclass
+class ProfileReport:
+    functions: dict[int, FunctionSummary]
+    edges: dict[int, int]
+    unmatched_exits: int = 0
+
+
+def aggregate_profile(records: list[CallRecord]) -> ProfileReport:
+    """Only matched exits commit timing, call count and incoming edge."""
+    report = ProfileReport({}, {})
+    functions, edges = report.functions, report.edges
     stack: list[ActiveFrame] = []
     function_capacity = min(len(records), 65536)
     edge_capacity = len(records)
@@ -103,33 +108,35 @@ def aggregate_profile(
         if not 0 <= fn < 65536:
             raise ValueError("Profile function ID outside u16")
         if rec.entering:
-            if stack:
-                edge = (stack[-1].entry.function_id << 16) | fn
-                assert edge in edges or len(edges) < edge_capacity
-                edges[edge] = edges.get(edge, 0) + 1
             stack.append(ActiveFrame(rec))
-        elif stack:
-            top = stack[-1]
-            if top.entry.function_id != fn or top.entry.call_id != rec.call_id:
-                continue
-            stack.pop()
-            assert fn in functions or len(functions) < function_capacity
-            inclusive = (rec.tick32 - top.entry.tick32) % (1 << 32)
-            summary = functions.setdefault(fn, FunctionSummary())
-            summary.calls += 1
-            summary.inclusive_ticks += inclusive
-            summary.self_ticks += (inclusive - top.child_ticks) % (1 << 32)
-            if stack:
-                stack[-1].child_ticks += inclusive
-    return functions, edges
+            continue
+        if not stack or stack[-1].entry.function_id != fn or stack[-1].entry.call_id != rec.call_id:
+            report.unmatched_exits += 1
+            stack.clear()
+            continue
+        top = stack.pop()
+        assert fn in functions or len(functions) < function_capacity
+        inclusive = (rec.tick32 - top.entry.tick32) % (1 << 32)
+        summary = functions.setdefault(fn, FunctionSummary())
+        summary.calls += 1
+        summary.inclusive_ticks += inclusive
+        summary.self_ticks += (inclusive - top.child_ticks) % (1 << 32)
+        if stack:
+            edge = (stack[-1].entry.function_id << 16) | fn
+            assert edge in edges or len(edges) < edge_capacity
+            edges[edge] = edges.get(edge, 0) + 1
+            stack[-1].child_ticks += inclusive
+    return report
 
 
 def test_host_table_capacity() -> None:
-    assert aggregate_profile([]) == ({}, {})
+    assert aggregate_profile([]) == ProfileReport({}, {})
     records: list[CallRecord] = []
     for fn in range(65):
         records.extend((CallRecord(True, fn, fn), CallRecord(False, fn, fn)))
-    assert aggregate_profile(records) == ({fn: FunctionSummary(1) for fn in range(65)}, {})
+    assert aggregate_profile(records) == ProfileReport(
+        {fn: FunctionSummary(1) for fn in range(65)}, {}
+    )
 
     records.clear()
     for i in range(129):
@@ -142,7 +149,8 @@ def test_host_table_capacity() -> None:
                 CallRecord(False, parent, 2 * i),
             )
         )
-    functions, edges = aggregate_profile(records)
+    report = aggregate_profile(records)
+    functions, edges = report.functions, report.edges
     assert len(functions) == 12 and sum(f.calls for f in functions.values()) == 258
     assert edges == {(i // 12) * 65536 + i % 12: 1 for i in range(129)}
 
@@ -150,7 +158,8 @@ def test_host_table_capacity() -> None:
     for i in range(65537):
         fn = i % 65536
         records.extend((CallRecord(True, fn, i), CallRecord(False, fn, i)))
-    functions, edges = aggregate_profile(records)
+    report = aggregate_profile(records)
+    functions, edges = report.functions, report.edges
     assert len(functions) == 65536 and functions[0].calls == 2 and not edges
 
 
@@ -161,7 +170,7 @@ def test_ticks_across_turns() -> None:
         CallRecord(True, 1, 1, (1 << 31) + 1),
         CallRecord(False, 1, 1, 1),
     ]
-    functions, _ = aggregate_profile(records)
+    functions = aggregate_profile(records).functions
     assert functions[1] == FunctionSummary(2, 1 << 32, 1 << 32)
 
     records.clear()
@@ -175,6 +184,36 @@ def test_ticks_across_turns() -> None:
                 CallRecord(False, 1, 2 * i, (start + 0xC0000000) & 0xFFFFFFFF),
             )
         )
-    functions, _ = aggregate_profile(records)
+    functions = aggregate_profile(records).functions
     assert functions[1] == FunctionSummary(5, 5 * 0xC0000000, 5 * 0x80000000)
     assert functions[2] == FunctionSummary(5, 5 * 0x40000000, 5 * 0x40000000)
+
+
+def test_missing_exit_resets_chain() -> None:
+    records = [
+        CallRecord(True, 1, 10, 0),
+        CallRecord(True, 2, 20, 1),
+        CallRecord(False, 1, 10, 3),
+        CallRecord(True, 3, 30, 4),
+        CallRecord(True, 4, 40, 5),
+        CallRecord(False, 4, 40, 6),
+        CallRecord(False, 3, 30, 7),
+    ]
+    assert aggregate_profile(records[:2]) == ProfileReport({}, {})
+    assert aggregate_profile(records) == ProfileReport(
+        {3: FunctionSummary(1, 3, 2), 4: FunctionSummary(1, 1, 1)}, {(3 << 16) | 4: 1}, 1
+    )
+
+
+def test_unmatched_exit_keeps_completed_child() -> None:
+    for fn, call in ((1, 99), (99, 10)):
+        records = [
+            CallRecord(True, 1, 10, 0),
+            CallRecord(True, 2, 20, 1),
+            CallRecord(False, 2, 20, 2),
+            CallRecord(False, fn, call, 3),
+            CallRecord(False, 1, 10, 4),
+        ]
+        assert aggregate_profile(records) == ProfileReport(
+            {2: FunctionSummary(1, 1, 1)}, {(1 << 16) | 2: 1}, 2
+        )

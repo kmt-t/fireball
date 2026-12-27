@@ -51,20 +51,64 @@ theorem edge_u32 (parent child : Nat) (hp : parent < 65536) (hc : child < 65536)
     unpack 65536 (pack 65536 parent child) = (parent, child) :=
   ⟨bounded 65536 65536 parent child hp hc, round_trip _ _ _ hc⟩
 
--- Each input record contributes at most one insertion attempt. A nested
--- enter proposes an edge, a matched exit proposes a function, others neither.
+-- A successful exit commits one function and at most one incoming edge.
+-- A mismatch counts one unmatched exit regardless of discarded stack depth.
+abbrev Call := Fin 65536 × Nat
+
+inductive Record where
+  | enter (call : Call)
+  | leave (call : Call)
+
 inductive Update where
-  | edge (parent child : Fin 65536)
-  | function (id : Fin 65536)
+  | completed (id : Fin 65536) (parent : Option (Fin 65536))
+  | unmatched
   | skip
 
 def functionKey : Update → Option (Fin 65536)
-  | .function id => some id
+  | .completed id _ => some id
   | _ => none
 
 def edgeKey : Update → Option Nat
-  | .edge parent child => some (pack 65536 parent.val child.val)
+  | .completed child (some parent) => some (pack 65536 parent.val child.val)
   | _ => none
+
+def step (stack : List Call) : Record → List Call × Update
+  | .enter call => (call :: stack, .skip)
+  | .leave call =>
+    if stack.head? = some call then
+      (stack.tail, .completed call.1 (stack.tail.head?.map Prod.fst))
+    else ([], .unmatched)
+
+-- The trace represents committed effects, not an extra runtime buffer.
+def scan (stack : List Call) : List Record → List Update
+  | [] => []
+  | r :: rs =>
+    let (next, update) := step stack r
+    update :: scan next rs
+
+theorem one_update_per_record (stack : List Call) (rs : List Record) :
+    (scan stack rs).length = rs.length := by
+  induction rs generalizing stack with
+  | nil => rfl
+  | cons r rs ih => simp [scan, ih]
+
+theorem mismatch_resets (stack : List Call) (call : Call) (rs : List Record)
+    (bad : stack.head? ≠ some call) :
+    scan stack (.leave call :: rs) = .unmatched :: scan [] rs := by
+  simp [scan, step, bad]
+
+theorem no_cross_edge (stack : List Call) (badExit next : Call) (rs : List Record)
+    (bad : stack.head? ≠ some badExit) :
+    scan stack (.leave badExit :: .enter next :: .leave next :: rs) =
+      .unmatched :: .skip :: .completed next.1 none :: scan [] rs := by
+  rw [mismatch_resets _ _ _ bad]
+  simp [scan, step]
+
+theorem keep_completed_child (parent child badExit : Call) (outer : List Call)
+    (rs : List Record) (bad : parent ≠ badExit) :
+    scan (child :: parent :: outer) (.leave child :: .leave badExit :: rs) =
+      .completed child.1 (some parent.1) :: .unmatched :: scan [] rs := by
+  simp [scan, step, bad]
 
 -- The key list projects a FlatMap: one slot per distinct key from the
 -- processed prefix. This also covers repeated calls and incomplete logs.
@@ -82,10 +126,10 @@ theorem function_slots (processed : List Update) (keys : List (Fin 65536))
 
 -- Before each new insertion there is strictly positive room. Existing keys
 -- can still be updated when every ID is already represented.
-theorem function_insert_fits (processed rest : List Update) (id : Fin 65536)
+theorem function_insert_fits (processed rest : List Update) (id : Fin 65536) (parent : Option (Fin 65536))
     (keys : List (Fin 65536)) (distinct : keys.Nodup)
     (seen : keys ⊆ processed.filterMap functionKey) (fresh : id ∉ keys) :
-    keys.length < min (processed ++ .function id :: rest).length 65536 := by
+    keys.length < min (processed ++ .completed id parent :: rest).length 65536 := by
   have ids : id :: keys ⊆ List.finRange 65536 := fun _ _ => List.mem_finRange _
   have cap := (List.nodup_cons.mpr ⟨fresh, distinct⟩).length_le_of_subset ids
   have count := slots_used functionKey processed keys distinct seen
@@ -94,7 +138,7 @@ theorem function_insert_fits (processed rest : List Update) (id : Fin 65536)
 
 theorem edge_insert_fits (processed rest : List Update) (parent child : Fin 65536)
     (keys : List Nat) (distinct : keys.Nodup) (seen : keys ⊆ processed.filterMap edgeKey) :
-    keys.length < (processed ++ .edge parent child :: rest).length := by
+    keys.length < (processed ++ .completed child (some parent) :: rest).length := by
   have count := slots_used edgeKey processed keys distinct seen
   simp only [List.length_append, List.length_cons]
   omega

@@ -17,7 +17,7 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-03 | イベント順序と直接受信 | 入れ子の入退出列 | `{RuntimeEventSink}` の `record` 経由で直接渡す（32B リング非経由） | 対象イベントの順を保ち、他のイベントを無視する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（単一シンク結線と併用時のファンアウト） |
 | TEST-PROF-04 | 再帰集計 | 再帰呼出IDが異なる記録 | ホスト集計する | 呼出数と自己時間を呼出単位で対応付ける | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ホスト集計） |
 | TEST-PROF-05 | 入れ子・辺集計 | 親子の入退出記録 | ホスト集計する | 呼出辺、呼出回数、包括時間、自己時間が一致する | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ホスト集計） |
-| TEST-PROF-06 | 対応しない退出 | 空または異なるスタック先頭 | ホスト集計する | スタックを変更せず、件数を増やす | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
+| TEST-PROF-06 | 対応しない退出 | 空または異なるスタック先頭 | ホスト集計する | 未対応退出数を 1 増やし、スタックを空にする | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
 | TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
 | TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（Runtimeイベント変換、ホスト集計） |
 | TEST-PROF-09 | 置換をまたぐ呼出し集計 | Profiler 単独とリング併用で旧関数を中断 | 同じ関数番号の start が失敗する場合と成功する場合で旧実行を再開または新関数を実行し、ログを集計する | 候補の呼出しは 0 件。旧関数は 1 件、新関数は成功時だけ 1 件。呼出し辺と未対応退出はともに 0 件 | 観測の帰属（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） |
@@ -27,14 +27,16 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-13 | 集計容量の境界 | 空入力と全 16 ビット ID | 空入力を集計し、別の列で全 ID を 1 回ずつ呼んでから ID 0 を再度呼ぶ | 空入力の両表は容量 0。全 ID の列は関数表が 65536 件で ID 0 は 2 回、呼出辺表の容量は入力件数に一致 | `{Debug_Integrated}` |
 | TEST-PROF-14 | 累計が一周に達する境界 | 同じ関数を 2 回呼ぶ | 入退出 tick が 0 → 0x80000000 と 0x80000001 → 1 の列を集計する | 2 回分の包括時間と自己時間はそれぞれ 4294967296 tick | `{Debug_Integrated}` |
 | TEST-PROF-15 | 入れ子の複数周分の累計 | 開始 tick は 0xFFFFFFF0 | 0xC0000000 tick の親が 0x40000000 tick の子を 1 回呼ぶ区間を 5 回連続させる | 親の包括時間は 5 × 0xC0000000、自己時間は 5 × 0x80000000。子は両方とも 5 × 0x40000000 | `{Debug_Integrated}` |
+| TEST-PROF-16 | 子の退出欠落 | A、B の順に進入 | ここまでの列と、続けて A を退出し C が D を呼んで両方が退出する列を集計する | 前者は両表とも空。後者は C と D および C から D への辺だけを集計し、未対応退出は 1 件 | `{Debug_Integrated}` |
+| TEST-PROF-17 | 完了した子の保持 | A が B を呼び B が退出済み | 関数 ID または呼出 ID の一方だけが A と異なる退出に続けて A の退出を記録する | B の集計と A から B への辺を保持し、A は未集計。未対応退出は 2 件 | `{Debug_Integrated}` |
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-PROF-10 〜 TEST-PROF-15 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
+TEST-PROF-10 〜 TEST-PROF-17 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
 
 TEST-PROF-09 は TS 結合試験（[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts)） で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-15` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-17` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 

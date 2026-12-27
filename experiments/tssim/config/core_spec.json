@@ -35,7 +35,6 @@
   "logMaxArguments": 4,
   "logMaxRecordSize": 20,
   "observabilityRingCapacity": 64,
-  "maxProfilerEntries": 64,
   "retryBackoffMs": 10,
   "retryMaxAttempts": 3,
   "timerIdlePollSliceNs": 1000000,

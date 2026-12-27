@@ -72,6 +72,12 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 | 非機能 | 関数入退出以外を無視し、Runtime状態を変更しない。 |
 
 ### 5.2 ホスト集計
+<!-- traceability: {Debug_Integrated} TEST-PROF-12 TEST-PROF-13 -->
+
+ホストは入力レコード数を N として、関数表に `min(N, 65536)` 件、呼出辺表に N 件の領域を確保する。対応する退出 1 件が追加する関数は最大 1 件で、関数 ID は 16 ビットである。親のある関数への進入 1 件が追加する呼出辺は最大 1 件である。既存キーの更新は枠を消費しない。空入力では両表とも容量 0 とする。
+
+容量はホストが受け取った列から決まり、デバイスの構成定数や RAM 予算に含めない。領域確保や挿入に失敗した場合はホスト集計をエラーで終了する。デバッグバスの欠落可能性を理由に部分的なレポートを成功として返さない。
+
 | 項目 | 内容 |
 | :--- | :--- |
 | 入力 | 同一辞書で復号した `ProfileLogRecord` の順序列 |
@@ -95,11 +101,14 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 | 符号化対応 | 入退出を正しい辞書IDと3引数で記録し、tickを32ビットへ丸める。 | TEST-PROF-01, TEST-PROF-02 |
 | 関数の識別 | 定義元と関数番号を復元でき、異なる組が同じ関数や呼出辺に集計されない。 | TEST-PROF-10、TEST-PROF-11 |
 | 順序保存 | 入力された関数入退出の順をログレコードでも保つ。 | TEST-PROF-03 |
+| 集計容量 | 受け取った記録の全ての集計対象キーが収まる。 | TEST-PROF-12、TEST-PROF-13 |
 | ホスト集計 | 再帰・入れ子・tick循環の呼出数と時間を集計する。 | TEST-PROF-04, TEST-PROF-05, TEST-PROF-07 |
 | 未対応退出 | スタックを変更せず件数だけ増やす。 | TEST-PROF-06 |
 | 非干渉 | プロファイルログ生成はゲスト結果・メモリ・globalを変えない。 | 統合TEST-PROF-08 |
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.round_trip` と `unique` は関数番号が F 未満なら逆変換と一意性が成立することを示す。`function_u16` は登録枠と構成の上限から ID の範囲を、`edge_u32` は両端の ID の範囲から辺の 32 ビット上限と逆変換を導く。
+
+同じ名前空間の `slots_used` と `function_slots` は、処理済みの入力から得た相異なるキーの個数を制限する。`function_insert_fits` と `edge_insert_fits` は、任意の未処理列を残した時点で新規挿入のための空きがあることを示す。各表が処理済みのキーだけを重複なく保持することを前提とする。
 
 ### 7.2 テスト仕様との連携
 対応するテスト仕様は [`guest_profiler_test_spec.md`](docs/qa/tier3_plugins/guest_profiler_test_spec.md) である。境界条件と順序保存の検証項目は同仕様を正本とする。

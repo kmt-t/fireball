@@ -89,13 +89,10 @@ interface ActiveFrame {
  * Host-side aggregator (guest_profiler.md: ログ変換と時間意味論 / ホスト集計).
  * Handles nesting, recursion, 32-bit tick wraparound, and unmatched exits without estimating.
  */
-export function aggregateProfileRecords(
-  records: readonly ProfileLogRecord[],
-  maxFunctions = DEFAULT_SYSTEM_CONFIG.maxProfilerEntries,
-  maxEdges = DEFAULT_SYSTEM_CONFIG.maxProfilerEntries * 2,
-): ProfileReport {
-  const functions = new MutableFlatMapStorage<FunctionSummary>(maxFunctions);
-  const edgeCounts = new MutableFlatMapStorage<number>(maxEdges);
+export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): ProfileReport {
+  // A matched exit contributes at most one u16 function, a nested enter one edge.
+  const functions = new MutableFlatMapStorage<FunctionSummary>(Math.min(records.length, 65536));
+  const edgeCounts = new MutableFlatMapStorage<number>(records.length);
   const stack: ActiveFrame[] = [];
   let unmatchedExits = 0;
 
@@ -108,7 +105,9 @@ export function aggregateProfileRecords(
       if (stack.length > 0) {
         const parent = stack[stack.length - 1]!;
         const edgeKey = parent.functionId * 65536 + rec.functionId;
-        edgeCounts.insert(edgeKey, ((edgeCounts.find(edgeKey) ?? 0) + 1) >>> 0);
+        if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
+          throw new Error("Profile edge count exceeded the input record count");
+        }
       }
       stack.push({
         functionId: rec.functionId >>> 0,
@@ -130,8 +129,8 @@ export function aggregateProfileRecords(
         existing.calls += 1;
         existing.inclusiveTicks = (existing.inclusiveTicks + inclusive) >>> 0;
         existing.selfTicks = (existing.selfTicks + self) >>> 0;
-      } else {
-        functions.insert(top.functionId, { calls: 1, inclusiveTicks: inclusive, selfTicks: self });
+      } else if (!functions.insert(top.functionId, { calls: 1, inclusiveTicks: inclusive, selfTicks: self })) {
+        throw new Error("Profile function count exceeded the derived capacity");
       }
       if (stack.length > 0) {
         const parent = stack[stack.length - 1]!;

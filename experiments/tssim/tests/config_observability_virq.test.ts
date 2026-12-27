@@ -863,3 +863,53 @@ test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at confi
   assert.equal(aggregateProfileRecords(records).edgeCounts.find(0xffffffff), 1);
   assert.throws(() => aggregateProfileRecords([{ ...records[0]!, functionId: 65536 }]), RangeError);
 });
+
+test("TEST-PROF-12: complete logs retain all 65 functions and 129 distinct edges", () => {
+  const records: ProfileLogRecord[] = [];
+  const emit = (eventId: number, functionId: number, callId: number) =>
+    records.push({ eventId, functionId, callId, tick32: records.length });
+  for (let id = 0; id < 65; id++) {
+    emit(PROF_LOG_FUNCTION_ENTER, id, id);
+    emit(PROF_LOG_FUNCTION_EXIT, id, id);
+  }
+  const flat = aggregateProfileRecords(records);
+  assert.equal(flat.functions.size, 65);
+  assert.equal(flat.edgeCounts.size, 0);
+  for (let id = 0; id < 65; id++) {
+    assert.deepEqual(flat.functions.find(id), { calls: 1, inclusiveTicks: 1, selfTicks: 1 });
+  }
+
+  records.length = 0;
+  for (let i = 0; i < 129; i++) {
+    const parent = Math.floor(i / 12), child = i % 12;
+    emit(PROF_LOG_FUNCTION_ENTER, parent, 2 * i);
+    emit(PROF_LOG_FUNCTION_ENTER, child, 2 * i + 1);
+    emit(PROF_LOG_FUNCTION_EXIT, child, 2 * i + 1);
+    emit(PROF_LOG_FUNCTION_EXIT, parent, 2 * i);
+  }
+  const nested = aggregateProfileRecords(records);
+  assert.equal(nested.unmatchedExits, 0);
+  assert.equal(nested.functions.size, 12);
+  assert.equal(nested.edgeCounts.size, 129);
+  for (let i = 0; i < 129; i++) {
+    assert.equal(nested.edgeCounts.find(Math.floor(i / 12) * 65536 + i % 12), 1);
+  }
+});
+
+test("TEST-PROF-13: empty input and a full u16 function table with repeated calls", () => {
+  const empty = aggregateProfileRecords([]);
+  assert.equal(empty.functions.capacity, 0);
+  assert.equal(empty.edgeCounts.capacity, 0);
+  const records: ProfileLogRecord[] = [];
+  for (let callId = 0; callId <= 65536; callId++) {
+    const functionId = callId % 65536;
+    records.push({ eventId: PROF_LOG_FUNCTION_ENTER, functionId, callId, tick32: callId * 2 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId, callId, tick32: callId * 2 + 1 });
+  }
+  const report = aggregateProfileRecords(records);
+  assert.equal(report.functions.capacity, 65536);
+  assert.equal(report.functions.size, 65536);
+  assert.equal(report.edgeCounts.capacity, records.length);
+  assert.deepEqual(report.functions.find(0), { calls: 2, inclusiveTicks: 2, selfTicks: 2 });
+  assert.equal(report.functions.find(65535)?.calls, 1);
+});

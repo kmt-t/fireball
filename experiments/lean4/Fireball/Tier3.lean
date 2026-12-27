@@ -51,6 +51,54 @@ theorem edge_u32 (parent child : Nat) (hp : parent < 65536) (hc : child < 65536)
     unpack 65536 (pack 65536 parent child) = (parent, child) :=
   ⟨bounded 65536 65536 parent child hp hc, round_trip _ _ _ hc⟩
 
+-- Each input record contributes at most one insertion attempt. A nested
+-- enter proposes an edge, a matched exit proposes a function, others neither.
+inductive Update where
+  | edge (parent child : Fin 65536)
+  | function (id : Fin 65536)
+  | skip
+
+def functionKey : Update → Option (Fin 65536)
+  | .function id => some id
+  | _ => none
+
+def edgeKey : Update → Option Nat
+  | .edge parent child => some (pack 65536 parent.val child.val)
+  | _ => none
+
+-- The key list projects a FlatMap: one slot per distinct key from the
+-- processed prefix. This also covers repeated calls and incomplete logs.
+theorem slots_used {α : Type} (key : Update → Option α) (processed : List Update)
+    (keys : List α) (distinct : keys.Nodup) (seen : keys ⊆ processed.filterMap key) :
+    keys.length ≤ processed.length :=
+  Nat.le_trans (distinct.length_le_of_subset seen) (List.length_filterMap_le key processed)
+
+theorem function_slots (processed : List Update) (keys : List (Fin 65536))
+    (distinct : keys.Nodup) (seen : keys ⊆ processed.filterMap functionKey) :
+    keys.length ≤ min processed.length 65536 := by
+  have ids : keys ⊆ List.finRange 65536 := fun _ _ => List.mem_finRange _
+  exact Nat.le_min.mpr ⟨slots_used functionKey processed keys distinct seen,
+    by simpa only [List.length_finRange] using distinct.length_le_of_subset ids⟩
+
+-- Before each new insertion there is strictly positive room. Existing keys
+-- can still be updated when every ID is already represented.
+theorem function_insert_fits (processed rest : List Update) (id : Fin 65536)
+    (keys : List (Fin 65536)) (distinct : keys.Nodup)
+    (seen : keys ⊆ processed.filterMap functionKey) (fresh : id ∉ keys) :
+    keys.length < min (processed ++ .function id :: rest).length 65536 := by
+  have ids : id :: keys ⊆ List.finRange 65536 := fun _ _ => List.mem_finRange _
+  have cap := (List.nodup_cons.mpr ⟨fresh, distinct⟩).length_le_of_subset ids
+  have count := slots_used functionKey processed keys distinct seen
+  simp only [List.length_append, List.length_cons, List.length_finRange] at *
+  omega
+
+theorem edge_insert_fits (processed rest : List Update) (parent child : Fin 65536)
+    (keys : List Nat) (distinct : keys.Nodup) (seen : keys ⊆ processed.filterMap edgeKey) :
+    keys.length < (processed ++ .edge parent child :: rest).length := by
+  have count := slots_used edgeKey processed keys distinct seen
+  simp only [List.length_append, List.length_cons]
+  omega
+
 end GuestProfiler
 
 /-! ### 1. 2-bit Card aging safety -/

@@ -64,3 +64,67 @@ def test_profile_function_space() -> None:
         except ValueError:
             continue
         raise AssertionError("Invalid identity accepted")
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """Projection of a decoded enter or exit onto fields used for key selection."""
+
+    entering: bool
+    function_id: int
+    call_id: int
+
+
+def aggregate_counts(records: list[CallRecord]) -> tuple[dict[int, int], dict[int, int]]:
+    """Host oracle for table occupancy and counts, independent of tick arithmetic."""
+    functions: dict[int, int] = {}
+    edges: dict[int, int] = {}
+    stack: list[tuple[int, int]] = []
+    function_capacity = min(len(records), 65536)
+    edge_capacity = len(records)
+    for rec in records:
+        fn = rec.function_id
+        if not 0 <= fn < 65536:
+            raise ValueError("Profile function ID outside u16")
+        frame = (fn, rec.call_id)
+        if rec.entering:
+            if stack:
+                edge = (stack[-1][0] << 16) | fn
+                assert edge in edges or len(edges) < edge_capacity
+                edges[edge] = edges.get(edge, 0) + 1
+            stack.append(frame)
+        elif stack and stack[-1] == frame:
+            stack.pop()
+            assert fn in functions or len(functions) < function_capacity
+            functions[fn] = functions.get(fn, 0) + 1
+    return functions, edges
+
+
+def test_host_table_capacity() -> None:
+    assert aggregate_counts([]) == ({}, {})
+    records: list[CallRecord] = []
+    for fn in range(65):
+        records.extend((CallRecord(True, fn, fn), CallRecord(False, fn, fn)))
+    assert aggregate_counts(records) == (dict.fromkeys(range(65), 1), {})
+
+    records.clear()
+    for i in range(129):
+        parent, child = divmod(i, 12)
+        records.extend(
+            (
+                CallRecord(True, parent, 2 * i),
+                CallRecord(True, child, 2 * i + 1),
+                CallRecord(False, child, 2 * i + 1),
+                CallRecord(False, parent, 2 * i),
+            )
+        )
+    functions, edges = aggregate_counts(records)
+    assert len(functions) == 12 and sum(functions.values()) == 258
+    assert edges == {(i // 12) * 65536 + i % 12: 1 for i in range(129)}
+
+    records.clear()
+    for i in range(65537):
+        fn = i % 65536
+        records.extend((CallRecord(True, fn, i), CallRecord(False, fn, i)))
+    functions, edges = aggregate_counts(records)
+    assert len(functions) == 65536 and functions[0] == 2 and not edges

@@ -58,7 +58,6 @@ export interface SystemConfig {
   readonly logMaxArguments: number;
   readonly logMaxRecordSize: number;
   readonly observabilityRingCapacity: number;
-  readonly maxProfilerEntries: number;
   readonly retryBackoffMs: number;
   readonly retryMaxAttempts: number;
   readonly timerIdlePollSliceNs: number;
@@ -356,7 +355,6 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     logMaxArguments: readInt(raw, "logMaxArguments", 1),
     logMaxRecordSize: readInt(raw, "logMaxRecordSize", 4),
     observabilityRingCapacity: readInt(raw, "observabilityRingCapacity", 1),
-    maxProfilerEntries: readInt(raw, "maxProfilerEntries", 1),
     retryBackoffMs: readInt(raw, "retryBackoffMs", 0),
     retryMaxAttempts: readInt(raw, "retryMaxAttempts", 0),
     timerIdlePollSliceNs: readInt(raw, "timerIdlePollSliceNs", 1),

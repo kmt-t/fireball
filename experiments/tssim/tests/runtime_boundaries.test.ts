@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { HostCallBridge } from "../src/tier2_runtime/syscall.ts";
+import { registerWasiPreview1 } from "../src/tier3_platform/wasi_preview1.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -470,5 +472,89 @@ test("TEST-INT-103: no implicit files, reboot renews the loan without resetting 
   fresh.set([32,0,0,0,2,0,0,0]);
   assert.deepEqual(invoke("fd_read", [3,0,1,16]), success);
   assert.deepEqual([fresh[32], fresh[33], fresh[16]], [88,66,2]);
+  sys.destroy();
+});
+
+test("TEST-INT-103: positioned I/O validates grants, full u64 offsets and all vectors before transfer", () => {
+  const bytes = Uint8Array.of(65, 66);
+  const sys = createSystem({ wasiFiles: [{ bytes, access: "read" }, { bytes, access: "write" }] });
+  assert.ok(sys.vsoc.load(simple).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  const check = (name: string, args: (number | bigint)[], errno: number) =>
+    assert.deepEqual(sys.hostCalls.invoke("wasi_snapshot_preview1", name, args, mem, 1),
+      { ok: true, value: { kind: "ok", value: errno } });
+  [32,2,65535,2,16,1].forEach((x,i) => view.setUint32(i * 4, x, true));
+  ram[32] = 90;
+  check("fd_seek", [3,1n,0,48], 0);
+  check("fd_seek", [4,1n,0,48], 0);
+  const before = ram.slice();
+  check("fd_pread", [4,0,1,0n,24], 76);
+  check("fd_pwrite", [3,0,1,0n,24], 76);
+  check("fd_pread", [3,0,1,1n << 32n,24], 28);
+  check("fd_pwrite", [4,0,1,-1n,24], 28);
+  check("fd_pwrite", [4,0,1,2n,24], 51);
+  check("fd_pread", [3,0,2,0n,24], 21);
+  check("fd_pwrite", [4,0,2,0n,24], 21);
+  check("fd_pread", [3,16,1,0n,24], 21);
+  check("fd_pwrite", [4,0,1,0n,65533], 21);
+  check("fd_tell", [3,65529], 21);
+  for (const fd of [0,1,2,5]) {
+    check("fd_tell", [fd,24], fd === 5 ? 8 : 70);
+    check("fd_pread", [fd,0,1,0n,24], fd === 5 ? 8 : 70);
+    check("fd_pwrite", [fd,0,1,0n,24], fd === 5 ? 8 : 70);
+  }
+  assert.deepEqual(ram, before);
+  assert.deepEqual([...bytes], [65,66]);
+  check("fd_pread", [3,0,1,2n,24], 0);
+  assert.equal(view.getUint32(24, true), 0);
+  check("fd_pwrite", [4,0,0,2n,24], 0);
+  for (const fd of [3,4]) {
+    check("fd_tell", [fd,48], 0);
+    assert.equal(view.getBigUint64(48, true), 1n);
+    check("fd_close", [fd], 0);
+    check("fd_tell", [fd,48], 8);
+    check("fd_pread", [fd,0,1,0n,24], 8);
+    check("fd_pwrite", [fd,0,1,0n,24], 8);
+  }
+  sys.destroy();
+});
+
+test("TEST-INT-103: Preview 1 validates every vector before handing spans to an injected driver", () => {
+  const sys = createSystem();
+  assert.ok(sys.vsoc.load(simple).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const bridge = new HostCallBridge();
+  const calls: number[] = [];
+  registerWasiPreview1(bridge, sys.hal, undefined, {
+    files: () => ({
+      close: () => false,
+      lookup: fd => fd === 42 ? {
+        rights: 38n,
+        tell: () => 17n,
+        seek: () => undefined,
+        prepare: (read, offset) => {
+          assert.equal(read, true);
+          assert.equal(offset, 0x100000001n);
+          return {
+            move: chunk => { calls.push(chunk.length); chunk.fill(65); return chunk.length; },
+            finish: (requested, total) => { calls.push(requested, total); return 0; },
+          };
+        },
+      } : undefined,
+    }),
+  });
+  const read = () => bridge.invoke("wasi_snapshot_preview1", "fd_pread", [42, 0, 2, 0x100000001n, 16], mem, 1);
+  ram.set([32,0,0,0,2,0,0,0,255,255,0,0,3,0,0,0]);
+  const before = ram.slice();
+  assert.deepEqual(read(), { ok: true, value: { kind: "ok", value: 21 } });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(ram, before);
+  ram.set([40,0,0,0], 8);
+  assert.deepEqual(read(), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(calls, [2,3,5,5]);
+  assert.deepEqual([ram[16], ram[32], ram[33], ram[34], ram[40], ram[42], ram[43]], [5,65,65,0,65,65,0]);
   sys.destroy();
 });

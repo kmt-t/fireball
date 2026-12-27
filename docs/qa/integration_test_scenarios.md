@@ -104,7 +104,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `RSPMinimalSet` | `debugger.md`, `gdb_rsp_protocol.md` | RSP最小コマンドとsの1命令ステップ | `TEST-INT-60`..`TEST-INT-64`, `TEST-INT-129` | TS は注入ストリーム上の単歩実行と停止状態を照合する。実 TCP と LLDB の接続は別途検証する |
 | `DebuggerInterpreterComposition` | `debugger.md`, `runtime_vsoc.md` | Interpreter + Debugger構成とDebugger + JIT構成の拒否 | `TEST-DBG-13`, `TEST-VSOC-23` | 別スイート。単体契約テストで検査する。結合12シナリオの合格数へ含めない |
 | `HAL_PeripheralDrivers` | `platform_driver.md` | GPIO、エッジIRQ、I2C、SPI、Timer | `TEST-INT-100`..`TEST-INT-102` | 未検証。Scenario 11にGPIO/I2C/SPI操作がない。Timerはtick_countと時計の非減少だけを検査する |
-| `WASI_InMemVFS` | `libfireball.md` | ゲスト側WASI互換アダプタによるVFS、乱数、クロック委譲 | `TEST-INT-103`..`TEST-INT-105`, `TEST-INT-125`..`TEST-INT-128` | 一部。SDK/libc guestから既存バックエンド境界へ読書き、close、u64時計を委譲し、失敗結果も照合する。実uvwasi、製品ゲストadapter、乱数品質、時計の単調増加は別の検証である |
+| `WASI_InMemVFS` | `platform_driver.md` | ホスト評価ドライバへのファイル操作の委譲 | `TEST-INT-103`, `TEST-INT-125`, `TEST-INT-126`, `TEST-INT-128` | TEST-INT-103 は実 WASM からホスト評価ドライバの位置と転送結果を検査する。SDK/libc の試験はモックへの読書きと close の委譲、失敗結果を照合する |
 | `Assembly_Stencil_Trace_JIT` | `jit_compiler.md` | assembly stencilから生成したtraceの生成と実行 | `TEST-INT-30`, `TEST-INT-40` | 一部。生成トレースの存在と戻り値を検査する。JIT実行回数を直接検査しない |
 | `TraceBoundaryInvariant` | `jit_compiler.md` | 境界のスタック自己完結性、状態同期、フォールバック | `TEST-INT-31`, `TEST-INT-41` | 未検証。戻り値の一致だけでは各境界の状態不変条件を実証できない |
 | `ThreeBankCacheEviction` | `jit_runtime.md` | Active/Warm/Oldest代謝とOldestのその場実行 | `TEST-INT-31`, `TEST-INT-41` | 未検証。バンクの世代交代と退役の状態を検査するassertがない |
@@ -321,7 +321,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
     - SPI バス・4KB EEPROM（25LC040）: WREN(0x06), WRITE(0x02), READ(0x03) による全二重トランザクション
     - タイマードライバ: 単調増加ナノ秒クロック（`monotonic_ns`）およびハードウェア Tick 進行
   - **WASI Preview 1 インメモリスタック**:
-    - 仮想ファイルディスクリプタ（`fd_read`, `fd_write`, `fd_seek`: SET/CUR/END）
+    - 仮想ファイルディスクリプタ（通常・位置指定の読み書き、現在位置の照会、SET/CUR/END シーク）
     - 標準入出力（`stdin` バッファ入力、stdout/stderr キャプチャ）
     - ユーティリティ（`random_get` 乱数エントロピ充填、`clock_time_get` 高精度タイムスタンプ）
 
@@ -330,11 +330,11 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-100 | HAL GPIO 入出力とエッジ IRQ | GPIO ドライバ初期化 | ピン出力設定後値トグル | ピン状態が正しく反転し、登録された IRQ コールバックがトリガされる | `HAL_PeripheralDrivers` |
 | TEST-INT-101 | HAL I2C 仮想温度センサ読み書き | I2C バス初期化 | 0x48 のレジスタ R/W | 温度値 `0x1980` が読み出され、設定レジスタが正常に更新される | `HAL_PeripheralDrivers` |
 | TEST-INT-102 | HAL SPI 4KB EEPROM 書き込み・読み出し | SPI ドライバ初期化 | WREN $\to$ Write $\to$ Read | 指定アドレスに書き込んだバイト列が 100% 一致して読み出される | `HAL_PeripheralDrivers` |
-| TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホストが config.ini の固定長バイト列を読み書き可で fd 3 に貸与 | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる（ストリームFD `0..2` は `SPIPE (70)`） | `WASI_InMemVFS` |
+| TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホストが config.ini の固定長バイト列を読み書き可で fd 3 に貸与 | `fd_seek` 後 `fd_read`/`fd_write` | 通常の転送は実転送量だけ位置が進む。位置指定操作と照会では現在位置を保持する。標準 fd のシーク・位置指定操作・照会は `SPIPE` (70) | `WASI_InMemVFS` |
 | TEST-INT-104 | WASI 標準ストリームバッファリング | `stdin` にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
-| TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_InMemVFS` |
+| TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_Implementation` |
 
-TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 の SET/CUR/END、複数 iovec の読み取り、上書き、末尾の短い読み取り、close を実行し、位置、受信長、ゲストとホスト双方の内容を照合する。`runtime_boundaries.test.ts` と `syscall_concept.py` では直接 import と 0x80..0x82 の状態共有、権限不足、範囲外、容量不足、貸与なし、再起動時の位置初期化と内容保存を確認する。
+TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 の SET/CUR/END、複数 iovec の読み取り、上書き、末尾の短い読み取り、close を実行し、位置、受信長、ゲストとホスト双方の内容を照合する。さらに位置 2 で `fd_pread` による 4 バイトの読み取りと `fd_pwrite` による 3 バイトの短い書き込みを行い、各操作後の `fd_tell` が 2、続く通常の 1 バイト読み取り後に 3 になることを確認する。`runtime_boundaries.test.ts` では別のドライバを注入し、後続要素が不正なときに最初の転送を行わないことも確認する。同試験と [host_vfs_concept.py](docs/components/tier3_platform/concepts/host_vfs_concept.py) では直接 import と 0x80..0x82 の状態共有、権限不足、範囲外、容量不足、貸与なし、64 ビットの範囲外オフセット、位置指定操作の失敗時の位置保存、再起動時の位置初期化と内容保存を確認する。
 
 旧 Python 環境のスクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。この旧環境では WASM ゲストとゲスト host call の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
 
@@ -410,7 +410,7 @@ NativeInterpreter、RuntimeEngine、Gateway、WASI変換、IPC、COOS、HALタ�
 | TEST-INT-124 | マッピング占有時の拒否と再試行 | 別タスクがスロットを保持する | writevを拒否させ、所有者のunmap後に同じguestを再試行する | libcは-1とEAGAINを返す。拒否時はI/O、byte変更、所有者変更がない。解放後は正常に転送する | `{IPC_ZeroCopy}`, `{MemoryBoundaryCheck}` |
 | TEST-INT-125 | fd>=3のバックエンド委譲 | モックが成功/BADF/IO/NOSYSを定める | 実guestのwritevから要求を発行する | 指定fdと全byteがバックエンドへ届く。stdoutとログへ流れない。失敗はlibcの-1とerrnoになる | `{WASI_InMemVFS}`, `{WASI_ScatteredIO}` |
 | TEST-INT-126 | libc readのABIと返却byte | バックエンドが既知byte列または失敗を返す | 実guestから32byteのreadを発行する | 読込長とbyte列が一致し、未書込みの末尾を保存する。失敗は-1とerrnoになる | `{WASI_InMemVFS}`, `{MemoryBoundaryCheck}` |
-| TEST-INT-127 | u64時刻とlibc変換 | バックエンドが既知のu64値または失敗を返す | 実guestからclock_gettimeを発行する | MONOTONICへ委譲し、timespecから再構成した全64bit値が一致する。失敗は-1とerrnoになる | `{WASI_InMemVFS}` |
+| TEST-INT-127 | u64時刻とlibc変換 | バックエンドが既知のu64値または失敗を返す | 実guestからclock_gettimeを発行する | MONOTONICへ委譲し、timespecから再構成した全64bit値が一致する。失敗は-1とerrnoになる | `{WASI_Implementation}` |
 | TEST-INT-128 | libc closeの委譲 | バックエンドが成功/BADFを返す | 実guestからcloseを発行する | 指定fdがバックエンドへ届き、成功または-1とerrnoが一致する | `{WASI_InMemVFS}` |
 
 SDK構成は2水準を全ケースで実行する。

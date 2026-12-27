@@ -44,7 +44,7 @@
 | Tier 3 Plugins | `jit_compiler` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 3 Plugins | `jit_runtime` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
-| Tier 3 Platform | `platform_driver` | `platform_driver_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
+| Tier 3 Platform | `platform_driver` | `platform_driver_concept.py`, `host_vfs_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
 
 本表は製品仕様上の成果物連鎖を管理する。実行可能なテストスイートの在庫や実行結果は本表の対象外とする。
 
@@ -103,6 +103,7 @@
 | concept | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) |
 | concept | [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) |
 | concept | [vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) |
+| concept | [host_vfs_concept.py](docs/components/tier3_platform/concepts/host_vfs_concept.py) |
 | concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |

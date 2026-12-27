@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import {
+  WASI_ERRNO_INVAL, WASI_ERRNO_NOTCAPABLE, WASI_RIGHT_FD_READ, WASI_RIGHT_FD_WRITE,
+  type FileTransfer, type WasiFileBackend,
+} from "./wasi_file.ts";
 import { WASI } from "node:wasi";
 import type { PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { FuncType } from "../tier2_runtime/wasm/module.ts";
@@ -6,6 +10,7 @@ import { VALTYPE_I32, VALTYPE_I64 } from "../tier2_runtime/wasm/opcodes.ts";
 
 const SIG_IOV: FuncType = { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
 const SIG_I32_I32: FuncType = { params: [VALTYPE_I32], results: [VALTYPE_I32] };
+const SIG_POSITIONED_IO: FuncType = { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 const SIG_SEEK: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
 const SIG_I32X2_I32: FuncType = { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] };
 const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
@@ -26,19 +31,12 @@ const WASI_ERRNO_SUCCESS = 0;
 const WASI_ERRNO_AGAIN = 6;
 const WASI_ERRNO_BADF = 8;
 const WASI_ERRNO_FAULT = 21;
-const WASI_ERRNO_INVAL = 28;
-const WASI_ERRNO_NOSPC = 51;
 const WASI_ERRNO_NOTSUP = 58;
 const WASI_ERRNO_SPIPE = 70;
-const WASI_ERRNO_NOTCAPABLE = 76;
 const WASI_CLOCKID_REALTIME = 0;
 const WASI_CLOCKID_MONOTONIC = 1;
 const WASI_FDFLAG_NONBLOCK = 4;
-const WASI_RIGHT_FD_READ = 1n << 1n;
-const WASI_RIGHT_FD_SEEK = 1n << 2n;
-const WASI_RIGHT_FD_TELL = 1n << 5n;
 const WASI_FILETYPE_REGULAR_FILE = 4;
-const WASI_RIGHT_FD_WRITE = 1n << 6n;
 const WASI_FILETYPE_CHARACTER_DEVICE = 2;
 
 const UNSUPPORTED_WASI_CALLS: readonly string[] = [
@@ -66,7 +64,7 @@ export function createStdioAccess(): StdioAccess {
 
 export interface WasiAdapterOptions {
   readonly accessStdio?: StdioAccess;
-  readonly files?: () => FileTable | undefined;
+  readonly files?: () => WasiFileBackend | undefined;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly stdinIsEof?: () => boolean;
@@ -125,8 +123,9 @@ function runIovecs(
   iovsPtr: number,
   iovsLen: number,
   outCountPtr: number,
-  op: { kind: "fd_write"; full?: boolean } | { kind: "fd_read"; isEof: () => boolean },
+  op: { kind: "fd_write" } | { kind: "fd_read"; isEof?: () => boolean },
   onChunk: (slice: Uint8Array) => number | null,
+  finish?: FileTransfer["finish"],
 ): HostCallResult {
   const fault = { kind: "ok", value: WASI_ERRNO_FAULT } as const;
   if (iovsLen > Math.floor(0xffffffff / 8)) return fault;
@@ -143,19 +142,29 @@ function runIovecs(
     if (size > 0xffffffff || !memory.readSlice(ptr, length).ok) return fault;
     if (op.kind === "fd_read" && length !== 0 && ptr < tableEnd && iovsPtr < ptr + length) return fault;
   }
-  if (op.kind === "fd_write" && op.full && size > 0) return { kind: "ok", value: WASI_ERRNO_NOSPC };
   let total = 0;
   for (let off = 0; size > 0 && off < descriptors.byteLength; off += 8) {
     const length = descriptors.getUint32(off + 4, true);
     const slice = memory.readSlice(descriptors.getUint32(off, true), length);
     if (!slice.ok) return fault;
     const n = onChunk(slice.value);
-    if (n === null) return { kind: "ok", value: WASI_ERRNO_FAULT };
+    if (n === null) {
+      if (finish) assert.equal(total, 0);
+      return fault;
+    }
+    assert.ok(Number.isInteger(n) && n >= 0 && n <= length);
     total += n;
     if (n < length) break;
   }
+  if (finish) {
+    const errno = finish(size, total);
+    if (errno !== WASI_ERRNO_SUCCESS) {
+      assert.equal(total, 0);
+      return { kind: "ok", value: errno };
+    }
+  }
   // nread may alias the live table. Decide AGAIN before touching it.
-  if (op.kind === "fd_read" && size > 0 && total === 0 && !op.isEof()) {
+  if (op.kind === "fd_read" && size > 0 && total === 0 && op.isEof && !op.isEof()) {
     return { kind: "ok", value: WASI_ERRNO_AGAIN };
   }
   return { kind: "ok", value: memory.storeU32(outCountPtr, total, callerTaskId).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
@@ -250,31 +259,6 @@ function stdioStat(fd: number) {
   return undefined;
 }
 
-/** Host-owned, fixed-size storage. A guest receives fd 3 + index, never a path. */
-export interface WasiFileGrant {
-  readonly bytes: Uint8Array;
-  readonly access: "read" | "write" | "read-write";
-}
-
-interface OpenFile {
-  readonly bytes: Uint8Array;
-  readonly rights: bigint;
-  position: number;
-}
-
-type FileTable = (OpenFile | undefined)[];
-
-export function openWasiFiles(grants: readonly WasiFileGrant[]): FileTable {
-  return grants.map(({ bytes, access }) => {
-    const read = access === "read" || access === "read-write";
-    const write = access === "write" || access === "read-write";
-    assert.ok(read || write);
-    const rights = WASI_RIGHT_FD_SEEK | WASI_RIGHT_FD_TELL |
-      (read ? WASI_RIGHT_FD_READ : 0n) | (write ? WASI_RIGHT_FD_WRITE : 0n);
-    return { bytes, rights, position: 0 };
-  });
-}
-
 function fdStat(memory: VmmioSpace, ptr: number, type: number, flags: number, rights: bigint): HostCallResult {
   const stat = new Uint8Array(24);
   const dv = new DataView(stat.buffer);
@@ -284,54 +268,43 @@ function fdStat(memory: VmmioSpace, ptr: number, type: number, flags: number, ri
   return { kind: "ok", value: memory.writeSlice(ptr, stat).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
 }
 
-function fileCall(files: FileTable | undefined, name: string, fd: number,
+function fileCall(files: WasiFileBackend | undefined, name: string, fd: number,
   args: readonly (number | bigint)[], memory: VmmioSpace, caller: number | undefined): HostCallResult {
-  const file = files?.[fd - 3];
-  if (!files || !file) return { kind: "ok", value: WASI_ERRNO_BADF };
   if (name === "fd_close") {
-    files[fd - 3] = undefined;
-    return { kind: "ok", value: WASI_ERRNO_SUCCESS };
+    return { kind: "ok", value: files?.close(fd) ? WASI_ERRNO_SUCCESS : WASI_ERRNO_BADF };
   }
+  const file = files?.lookup(fd);
+  if (!file) return { kind: "ok", value: WASI_ERRNO_BADF };
   if (name === "fd_fdstat_get") {
     return fdStat(memory, Number(args[1]) >>> 0, WASI_FILETYPE_REGULAR_FILE, 0, file.rights);
   }
   if (name === "fd_fdstat_set_flags") return { kind: "ok", value: WASI_ERRNO_NOTCAPABLE };
-  const out = Number(args[3]) >>> 0;
-  if (name === "fd_seek") {
-    const whence = Number(args[2]) >>> 0;
-    const base = whence === 0 ? 0 : whence === 1 ? file.position : file.bytes.length;
-    const position = BigInt(base) + BigInt.asIntN(64, BigInt(args[1] ?? 0));
-    if (whence > 2 || position < 0n || position > BigInt(file.bytes.length)) {
-      return { kind: "ok", value: WASI_ERRNO_INVAL };
-    }
-    if (!checkRamSpan(memory, out, 8) || !memory.storeU64(out, position, caller).ok) {
-      return { kind: "ok", value: WASI_ERRNO_FAULT };
-    }
-    file.position = Number(position);
+  if (name === "fd_seek" || name === "fd_tell") {
+    const tell = name === "fd_tell";
+    const out = Number(args[tell ? 1 : 3]) >>> 0;
+    if (!checkRamSpan(memory, out, 8)) return { kind: "ok", value: WASI_ERRNO_FAULT };
+    const position = tell ? file.tell()
+      : file.seek(BigInt.asIntN(64, BigInt(args[1] ?? 0)), Number(args[2]) >>> 0);
+    if (position === undefined) return { kind: "ok", value: WASI_ERRNO_INVAL };
+    assert.ok(memory.storeU64(out, position, caller).ok);
     return { kind: "ok", value: WASI_ERRNO_SUCCESS };
   }
-  if (name !== "fd_read" && name !== "fd_write") return { kind: "ok", value: WASI_ERRNO_NOTSUP };
-  const read = name === "fd_read";
-  if (!(file.rights & (read ? WASI_RIGHT_FD_READ : WASI_RIGHT_FD_WRITE))) {
-    return { kind: "ok", value: WASI_ERRNO_NOTCAPABLE };
-  }
-  // Device writes must never alias the live guest descriptor table.
-  if (file.bytes.buffer === memory.rawBytes().buffer) return { kind: "ok", value: WASI_ERRNO_FAULT };
+  const positioned = name === "fd_pread" || name === "fd_pwrite";
+  if (!positioned && name !== "fd_read" && name !== "fd_write") return { kind: "ok", value: WASI_ERRNO_NOTSUP };
+  const read = name === "fd_read" || name === "fd_pread";
+  const offset = positioned ? BigInt.asUintN(64, BigInt(args[3] ?? 0)) : undefined;
+  const transfer = file.prepare(read, offset);
+  if (typeof transfer === "number") return { kind: "ok", value: transfer };
+  const out = Number(args[positioned ? 4 : 3]) >>> 0;
   return runIovecs(memory, caller, Number(args[1]) >>> 0, Number(args[2]) >>> 0, out,
-    read ? { kind: "fd_read", isEof: () => file.position === file.bytes.length }
-      : { kind: "fd_write", full: file.position === file.bytes.length },
-    slice => {
-      const n = Math.min(slice.length, file.bytes.length - file.position);
-      if (read) slice.set(file.bytes.subarray(file.position, file.position + n));
-      else file.bytes.set(slice.subarray(0, n), file.position);
-      file.position += n;
-      return n;
-    });
+    read ? { kind: "fd_read" } : { kind: "fd_write" }, slice => transfer.move(slice), (requested, total) => transfer.finish(requested, total));
 }
 
 function registerFdMetaCalls(registerFd: RegisterFd): void {
   registerFd("fd_close", () => ({ kind: "ok", value: WASI_ERRNO_SUCCESS }));
-  registerFd("fd_seek", () => ({ kind: "ok", value: WASI_ERRNO_SPIPE }));
+  for (const name of ["fd_seek", "fd_tell", "fd_pread", "fd_pwrite"]) {
+    registerFd(name, () => ({ kind: "ok", value: WASI_ERRNO_SPIPE }));
+  }
   registerFd("fd_fdstat_get", (args, memory) => {
     const stdio = stdioStat(Number(args[0]));
     assert.ok(stdio);
@@ -478,6 +451,9 @@ export function registerWasiPreview1(
     ["fd_read", SIG_IOV],
     ["fd_close", SIG_I32_I32],
     ["fd_seek", SIG_SEEK],
+    ["fd_tell", SIG_I32X2_I32],
+    ["fd_pread", SIG_POSITIONED_IO],
+    ["fd_pwrite", SIG_POSITIONED_IO],
     ["fd_fdstat_get", SIG_I32X2_I32],
     ["fd_fdstat_set_flags", SIG_I32X2_I32],
     ["proc_exit", SIG_EXIT],

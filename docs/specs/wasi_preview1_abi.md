@@ -63,9 +63,9 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 
 標準 fd (0..2) はゲスト生成時にすべて有効とする。以下の `fd_*` 操作では、閉じた標準 fd に対してゲスト RAM の検査、権限判定、HAL 貸与、デバイス操作に先立ち `BADF` (8) を返す。ゲスト内で番号は再割り当てしない。
 
-**ホスト評価構成の仮想ファイル**　ゲスト生成時にホストが渡す貸与列の要素 i に fd = 3 + i を割り当てる。各要素はゲスト RAM から独立したホスト所有の固定長バイト列と読み取り専用、書き込み専用、読み書きのいずれかの権限を持つ。各 fd の位置は 0 から始まり、同じバイト列を指す別 fd とも独立する。全モジュールは同一ゲストの fd を共有する。close とゲスト破棄で貸与を失効させ、ホストのバイト列は保持する。再起動時はホスト設定から新たに貸与する。製品の最小構成では貸与列と管理領域を持たない。
+標準 fd 以外の操作は任意のファイルバックエンドに委譲する。未搭載時は `BADF` を返す。以下の仮想ファイルの動作は [platform_driver.md](docs/components/tier3_platform/platform_driver.md) §2.2 のホスト評価構成に適用する。
 
-未貸与・close 済みは `BADF`、許可されていない読み書きは `NOTCAPABLE` とし、ゲスト RAM の検査より先に判定する。読み書きは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.1 の全件検査後に現在位置から末尾までの範囲で転送し、実転送量だけ進める。要求長 0 と末尾での読み取りは 0 バイト成功。空きが足りない書き込みは入る分だけ成功し、正の要求で空きが 0 なら `NOSPC`。失敗時は位置、内容、出力欄を変更しない。パス指定やホスト OS の fd 番号によるファイル取得は提供しない。
+未貸与・close 済みは `BADF`、許可されていない読み書きは `NOTCAPABLE` とし、ゲスト RAM の検査より先に判定する。読み書きは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.1 の全件検査後に転送する。通常の読み書きは現在位置から開始し、実転送量だけ現在位置を進める。位置指定の読み書きはファイル先頭からの符号なし 64 ビットの絶対位置を使い、全要素を通じて転送位置だけを進める。ファイル長を超える指定は iovec 検査前に `INVAL` とする。`fd_tell`、`fd_pread`、`fd_pwrite` は短い転送を含め、常に現在位置を保持する。要求長 0 と末尾での読み取りは 0 バイト成功。空きが足りない書き込みは入る分だけ成功し、正の要求で空きが 0 なら `NOSPC`。失敗時は位置、内容、出力欄を変更しない。パス指定やホスト OS の fd 番号によるファイル取得は提供しない。
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
@@ -73,6 +73,9 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `fd=0`: プラットフォーム実装（HAL `stream-read` 等）へ委譲する。HAL 貸与と全件検査の成功後、要求長の総和が 0 なら入力を消費せず `SUCCESS` (0)・`nread=0`。正の要求に対しては、1 バイト以上読めたら短い転送でも成功し、実転送量を返す。0 バイトで EOF なら `SUCCESS`・`nread=0`、EOF に達しておらず未着なら `AGAIN` (6) を返す。`AGAIN` では `nread` を含むゲスト RAM を変更しない。<br>`fd>=3` は上記の仮想ファイルへ委譲。 | `SUCCESS` (0: 正常読込またはEOF)<br>`AGAIN` (6: データ未着・HALバッファ占有)<br>`BADF` (8)<br>`FAULT` (21、標準入力・仮想ファイルとも非空の入力先と記述子表の重複を含む)<br>`NOTCAPABLE` (76) |
 | **`fd_close`** | `(fd: fd_t) -> errno_t` | 仮想ファイルは対象 fd の貸与のみ終了する。有効な標準 fd はゲスト側の対象だけを無効化して成功する。再 close は `BADF`。HAL と printk は閉じない。 | `SUCCESS` (0)<br>`BADF` (8) |
 | **`fd_seek`** | `(fd: fd_t, offset: int64, whence: uint8, newoffset: ptr) -> errno_t` | 有効な標準 fd は `SPIPE`。仮想ファイルは SET (0)、CUR (1)、END (2) を先頭、現在位置、末尾として符号付き offset を加算し、0 以上ファイル長以下なら新位置を u64 リトルエンディアンで格納する。不正な基準・位置は `INVAL`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21)<br>`INVAL` (28)<br>`SPIPE` (70) |
+| **`fd_tell`** | `(fd: fd_t, offset: ptr) -> errno_t` | `FD_TELL` により現在位置を u64 リトルエンディアンで格納する。有効な標準 fd は `SPIPE`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21)<br>`SPIPE` (70) |
+| **`fd_pread`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, offset: uint64, nread: ptr) -> errno_t` | `FD_SEEK` と `FD_READ` を持つ仮想ファイルから位置指定で読み取る。有効な標準 fd は `SPIPE`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21)<br>`INVAL` (28)<br>`SPIPE` (70)<br>`NOTCAPABLE` (76) |
+| **`fd_pwrite`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, offset: uint64, nwritten: ptr) -> errno_t` | `FD_SEEK` と `FD_WRITE` を持つ仮想ファイルへ位置指定で書き込む。有効な標準 fd は `SPIPE`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21)<br>`INVAL` (28)<br>`NOSPC` (51)<br>`SPIPE` (70)<br>`NOTCAPABLE` (76) |
 | **`fd_fdstat_get`**| `(fd: fd_t, stat: ptr) -> errno_t` | `fd=0..2` は `FILETYPE_CHARACTER_DEVICE`。Fireball は標準入力の `fs_flags` を `FDFLAG_NONBLOCK` (4)、`fs_rights_base` を `FD_READ` (2) に固定する。標準出力・標準エラーは `fs_flags=0`、`fs_rights_base=FD_WRITE` (64) に固定する。仮想ファイルは `REGULAR_FILE` (4)、フラグ 0、基本権限は `FD_SEEK` とそれに伴う `FD_TELL` および付与された読み書き権限とする。いずれも `fs_rights_inheriting=0`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21) |
 | **`fd_fdstat_set_flags`**| `(fd: fd_t, flags: uint16) -> errno_t` | 標準 fd と仮想ファイルには `FD_FDSTAT_SET_FLAGS` 権限を付与しない。解除・同値の再設定を含むすべての指定を `NOTCAPABLE` で拒否し、フラグ、権限、ゲスト RAM を変更しない。 | `NOTCAPABLE` (76、有効な fd)<br>`BADF` (8、無効な fd) |
 

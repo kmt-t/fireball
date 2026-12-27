@@ -519,3 +519,37 @@ test("TEST-INT-103: a WASI guest seeks, reads, writes and closes host-lent confi
     { ok: true, value: { kind: "ok", value: 8 } });
   sys.destroy();
 });
+
+test("TEST-INT-103: WASI positioned I/O leaves the sequential cursor unchanged", () => {
+  const bytes = new TextEncoder().encode("key=ABCD");
+  const sys = createSystem({ wasiFiles: [{ bytes, access: "read-write" }] });
+  const i = VALTYPE_I32, l = VALTYPE_I64;
+  const wasm = emitWasmModule({
+    types: ([[i,l,i,i], [i,i], [i,i,i,l,i], [i,i,i,i], []] as const).map(params => ({ params, results: [i] })),
+    imports: ["fd_seek", "fd_tell", "fd_pread", "fd_pwrite", "fd_read"].map((name, index) => ({
+      module: "wasi_snapshot_preview1", name, kind: "func" as const, typeIndex: [0,1,2,2,3][index]!,
+    })),
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 4, locals: [], exportName: "edit", body: new CodeBuilder()
+      .i32Const(3).i64Const(2n).i32Const(0).i32Const(32).call(0)
+      .i32Const(3).i32Const(0).i32Const(2).i64Const(4n).i32Const(40).call(2).op(OP.I32_OR)
+      .i32Const(3).i32Const(48).call(1).op(OP.I32_OR)
+      .i32Const(3).i32Const(0).i32Const(2).i64Const(5n).i32Const(56).call(3).op(OP.I32_OR)
+      .i32Const(3).i32Const(64).call(1).op(OP.I32_OR)
+      .i32Const(3).i32Const(16).i32Const(1).i32Const(72).call(4).op(OP.I32_OR)
+      .i32Const(3).i32Const(80).call(1).op(OP.I32_OR).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  const ram = sys.vsoc.currentMemory!.rawBytes();
+  const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  [96,2,100,2,104,1].forEach((x, j) => view.setUint32(j * 4, x, true));
+  ram.fill(0xff, 32, 88);
+  assert.ok(sys.runGuest("edit", "edit").ok);
+  sys.coos.runUntilIdle(15);
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
+  assert.deepEqual([32,48,64,80].map(p => view.getBigUint64(p, true)), [2n,2n,2n,3n]);
+  assert.deepEqual([40,56,72].map(p => view.getUint32(p, true)), [4,3,1]);
+  assert.deepEqual([ram[96], ram[97], ram[100], ram[101], ram[104]], [65,66,67,68,121]);
+  assert.equal(new TextDecoder().decode(bytes), "key=AABC");
+  sys.destroy();
+});

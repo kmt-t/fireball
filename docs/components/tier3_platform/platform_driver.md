@@ -1,6 +1,7 @@
 # プラットフォーム物理ドライバ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
 <!-- evidence:
      formal: experiments/model_checking/models/interrupt_boundary_model.py
+     concept: docs/components/tier3_platform/concepts/host_vfs_concept.py
      concept: docs/components/tier3_platform/concepts/platform_driver_concept.py
      test: docs/qa/tier3_platform/platform_driver_test_spec.md
 -->
@@ -32,8 +33,19 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 | `stdout_uri` | `fireball://hal/stdout/0` |
 
 WASIの結線設定は標準出力とprintk（標準エラー生バイト出力）だけを対象とする。WASI Preview 1 の
-仮想ファイル操作は [libfireball.md](docs/components/tier3_platform/libfireball.md) §5.1.2 のホスト評価専用経路を使う。標準入力の `fd_read`、`clock_time_get`、`random_get` は、構成で選択されたWASI Preview 1バックエンド（製品ターゲットではTRNG・RTC等のプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
+標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read`、`clock_time_get`、`random_get` は、構成で選択されたWASI Preview 1バックエンド（製品ターゲットではTRNG・RTC等のプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
 タイマーやUARTのURIをWASI結線へ追加してはならない。
+
+### 2.2 ホスト評価用インメモリファイルドライバ
+<!-- traceability: {WASI_Implementation} {OneRuntimeOneGuest} -->
+
+ホスト評価用ドライバ（{WASI_InMemVFS}）は [libfireball.md](docs/components/tier3_platform/libfireball.md) §5.1.2 のバックエンド契約を実装する。 <!-- definition: {WASI_InMemVFS} --> 製品側はこのドライバを省略できる。標準 fd のみの構成ではファイルごとの領域を確保しない。
+
+ゲスト生成時にホストが渡す貸与列の要素 i に fd = 3 + i を割り当てる。各要素はゲスト RAM から独立したホスト所有の固定長バイト列と読み取り専用、書き込み専用、読み書きのいずれかの権限を持つ。各 fd の位置は 0 から始まり、同じバイト列を指す別 fd とも独立する。全モジュールは同一ゲストの fd を共有する。close とゲスト破棄で貸与を失効させ、ホストのバイト列は保持する。再起動時はホスト設定から新たに貸与する。
+
+TS のホスト評価では `createSystem` の `wasiFiles` に貸与列を指定する。各要素の `bytes` はホスト所有の `Uint8Array`、`access` は `read`、`write`、`read-write` のいずれかとする。ホストは貸与中のバイト列の長さを固定し、ゲスト RAM と共有しない。未指定なら仮想ファイル表を作らない。 `host_vfs.ts` が有効な貸与、権限、容量、現在位置を管理する。通常転送の位置は成功時に更新し、位置指定転送には呼出し中だけの位置を使う。戻り値と境界条件は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.1 に従う。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HostFile.minimum`、`after_close`、`seek_safe`、`denied`、`bounded`、`write_frame` は貸与なしの構成、失効後の拒否、位置と書き込み範囲、権限による制約を示す。`preserves_grant` はシーク・転送で権限と容量が変わらないことを、`split_count` は許可済みの要求を 2 分割しても、末尾を含め実転送量の合計が一括要求と等しいことを示す。`tell_seek_cur` は現在位置の照会と CUR の 0 シークの整合、`positioned_range` は実転送量の上限、`cursor_free_dispatch` は照会・位置指定操作で貸与表全体が保存されることを示す。 `HostFile.refines_transfer` は両転送が [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の契約を満たすことを示す。
 
 Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、`DebuggerSink`契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。
 

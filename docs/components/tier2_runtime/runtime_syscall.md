@@ -141,7 +141,7 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 1. **全件検査**　RAM 実長を `L` とする。表の先頭 `t ≤ L`、件数 `n ≤ (L - t) / 8`、実転送量の格納先 4 バイト、全要素の `p ≤ L` と `len ≤ L - p`、要求長の総和が u32 に収まることをラップなく検査する。標準入力では `len > 0` かつ `p < t + 8n` かつ `t < p + len` の要素が一つでもあれば拒否する。検査失敗時は `FAULT` (21) を返し、入力消費、出力、ゲスト RAM への書き込みを一切行わない。
 2. **転送**　要求長の総和が 0 ならストリーム操作を省略する。それ以外は各記述子を再読し、配列順に転送する。短い転送で打ち切る場合も、実転送量は成功確定後に一度だけ格納する。従って件数欄は表と重なってよい。入力先同士の重複、表に接する範囲、表内の長さ 0 の要素、`fd_write` の出力元と表の重複も許す。
 
-標準3ストリームの属性は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の `fd_fdstat_get` に従い、fd から静的に導出する。可変の属性表は持たない。標準入力は非ブロッキングに固定し、事前検査で得た要求長の総和、実転送量、EOF から `fd_read` の戻り値を確定する。未着による `AGAIN` では転送済みバイトがなく、件数欄にも書き込まないため、表と件数欄が重なっていても元の引数で再試行できる。§5.3.6 の貸与競合は全件検査より先に判定する。
+有効な標準3ストリームの属性は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の `fd_fdstat_get` に従い、fd から静的に導出する。可変の属性表は持たない。標準入力は非ブロッキングに固定し、事前検査で得た要求長の総和、実転送量、EOF から `fd_read` の戻り値を確定する。未着による `AGAIN` では転送済みバイトがなく、件数欄にも書き込まないため、表と件数欄が重なっていても元の引数で再試行できる。§5.3.6 の貸与競合は全件検査より先に判定する。
 
 実装は検査開始から転送終了までゲストへの再入とタスク切替を行わず、RAM の対応を固定する。HAL・printk の処理、割り込み、DMA を含む他の書き手が表を変更しないことを結線時に保証する。協調実行だけからこの条件は導けない。
 
@@ -253,6 +253,8 @@ URIによる名前解決後の接続確立（`lookup`）によって取得した
 WASI互換レイヤー。Tier 3 の `libfireball` が `wasi-libc` 等のゲスト側呼び出しをこれらのIDに変換する。本ドキュメントはホスト側のシステムコールIDとディスパッチ仕様に限定し、高レベルのゲストバインディングは Tier 3 の `libfireball` 仕様を正本とする。
 WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_syscall.md` のABI契約に従って実施する。ホスト側ディスパッチはゲストラッパーの呼び出し順序を知らない。
 
+標準 fd の有効性はゲストごとに 3 ビットのマスクで表す。生成時は `0b111`、`fd_close` 成功時に対象 fd と同じ位置のビットだけをクリアする。Preview 1 直接 import と `fireball_call` (0x80..0x82) は全モジュールでこのマスクを共有する。モジュール追加、メモリ拡張、同一ゲストのトラップ復帰では初期化しない。ゲスト破棄時にマスクを破棄し、再起動で新しいゲストを生成する。閉じた fd の判定順序は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) に従う。
+
 TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は Python と TS で検査する。
@@ -261,7 +263,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 | :--- | :--- | :--- | :--- | :--- |
 | `0x80` | `WASI_FD_WRITE` | `fd`, `iovs_ptr`, `iovs_len`, `nwritten_ptr` | errno | ファイル書き込み |
 | `0x81` | `WASI_FD_READ` | `fd`, `iovs_ptr`, `iovs_len`, `nread_ptr` | errno | ファイル読み出し |
-| `0x82` | `WASI_FD_CLOSE` | `fd` | errno | ファイルクローズ |
+| `0x82` | `WASI_FD_CLOSE` | `fd` | errno | 標準 fd はゲスト側だけで無効化し、それ以外はバックエンドへ委譲 |
 | `0x83` | `WASI_CLOCK_TIME_GET` | `clock_id`, `precision`, `time_ptr` | errno | 時刻取得 |
 | `0x84` | `WASI_PROC_EXIT` | `exit_code` | 復帰なし | 指定した終了コードで自ゲストを終了する。 |
 | `0x85` | `WASI_RANDOM_GET` | `buf_ptr`, `buf_len` | errno | 乱数取得 |
@@ -325,7 +327,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 - **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
 - **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。受理済みの `SYS_HALT` と `SYS_RESET`、および `WASI_PROC_EXIT` に継続はない。
 - **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
-- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
+- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。`Iovec.StdioGuest` の `boot_active`、`close_result`、`close_active`、`close_again`、`close_stat` は標準 fd の初期有効性、デバイス保存、対象だけの無効化、再 close の拒否、他の fd の属性保存を示す。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
 
 ### 7.2 検証モデルと反証可能性
 上記 4 性質および減算境界・無副作用 `EFAULT` の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で検証する。

@@ -163,6 +163,58 @@ theorem stdio_fixed (fd : Fin 3) (flags : Nat) :
   split <;>
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- The guest owns three validity bits. Device state is shared across boots. -/
+structure StdioGuest (Device : Type) where
+  mask : BitVec 3
+  device : Device
+
+namespace StdioGuest
+variable {Device : Type}
+
+def boot (device : Device) : StdioGuest Device := ⟨7, device⟩
+
+def active (g : StdioGuest Device) (fd : Fin 3) : Bool :=
+  g.mask.getLsbD fd.val
+
+def close (g : StdioGuest Device) (fd : Fin 3) : Nat × StdioGuest Device :=
+  if g.active fd then (0, {g with mask := g.mask &&& ~~~((1 : BitVec 3) <<< fd.val)})
+  else (8, g)
+
+theorem boot_active (device : Device) (fd : Fin 3) : (boot device).active fd = true := by
+  exact (by decide : ∀ i : Fin 3, (7 : BitVec 3).getLsbD i.val = true) fd
+
+theorem close_result (g : StdioGuest Device) (fd : Fin 3) :
+    (g.close fd).1 = (if g.active fd then 0 else 8) ∧ (g.close fd).2.device = g.device := by
+  unfold close
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem close_active (g : StdioGuest Device) (fd other : Fin 3) :
+    (g.close fd).2.active other = (g.active other && decide (other ≠ fd)) := by
+  have bit : ∀ (m : BitVec 3) (i j : Fin 3),
+      (m &&& ~~~((1 : BitVec 3) <<< i.val)).getLsbD j.val =
+        (m.getLsbD j.val && decide (j ≠ i)) := by decide
+  unfold close
+  split
+  · exact bit g.mask fd other
+  · next h =>
+    by_cases he : other = fd
+    · subst other; simp_all
+    · simp [he]
+
+theorem close_again (g : StdioGuest Device) (fd : Fin 3) :
+    (g.close fd).2.close fd = (8, (g.close fd).2) := by
+  rw [close]
+  simp [close_active]
+
+def stat (g : StdioGuest Device) (fd : Fin 3) : Option FdStat :=
+  if g.active fd then some (stdioStat fd) else none
+
+theorem close_stat (g : StdioGuest Device) (fd other : Fin 3) :
+    (g.close fd).2.stat other = (if other = fd then none else g.stat other) := by
+  by_cases h : other = fd <;> simp [stat, close_active, h]
+
+end StdioGuest
+
 /-- After successful loan and prevalidation. The pass is never rolled back. -/
 def fdRead (t : Table) (m : Ram) (out : Nat) (data : Nat → Ram) (taken : Nat → Nat)
     (eof : Bool) : Nat × Ram :=

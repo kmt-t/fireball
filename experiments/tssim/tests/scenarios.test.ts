@@ -358,7 +358,7 @@ test("WASI node:wasi adapter handles args, env, clocks, random, bounds checks, r
 
   assert.deepEqual(call("fd_close", [1]), { ok: true, value: { kind: "ok", value: 0 } });
   assert.deepEqual(call("fd_close", [9]), { ok: true, value: { kind: "ok", value: ERRNO_BADF } });
-  assert.deepEqual(call("fd_seek", [1, 0n, 0, 260]), { ok: true, value: { kind: "ok", value: 70 } });
+  assert.deepEqual(call("fd_seek", [1, 0n, 0, 260]), { ok: true, value: { kind: "ok", value: ERRNO_BADF } });
   assert.deepEqual(call("fd_fdstat_get", [0, 280]), { ok: true, value: { kind: "ok", value: 0 } });
   assert.deepEqual(call("fd_fdstat_set_flags", [0, 4]), { ok: true, value: { kind: "ok", value: 76 } });
   assert.deepEqual(call("sched_yield", []), { ok: true, value: { kind: "yield", value: 0 } });

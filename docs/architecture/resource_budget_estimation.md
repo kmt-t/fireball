@@ -20,7 +20,7 @@
 | 領域 | 計上の基準 |
 | :--- | :--- |
 | WASM解析metadata | 入力内の型、関数、import/export、global、table、block、注釈プール等の要素数と対象ABI上のrecordサイズ |
-| インスタンス状態 | 実体のglobal、table、linear memory、および初期化時に必要な領域 |
+| インスタンス状態 | 実体のglobal、table、linear memory、および初期化時に必要な領域。標準 fd の有効マスクはゲストごとに 1 組（3 ビット、独立した u8 では 1 バイト。配置のパディングは別途計上） |
 | 実行metadata | module、function、block、index、execution context、call frameの個数と対象ABI上のサイズ |
 | JIT領域（拡張時のみ） | 管理状態、profile情報、trace cache、共通コード、コンパイル一時領域、実行領域をそれぞれ一度計上 |
 | OS・driver領域 | TCB、IPC、共有heap、driver、logger、debugger、native stack、interrupt stackの構成別容量 |

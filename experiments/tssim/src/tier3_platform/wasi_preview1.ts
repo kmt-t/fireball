@@ -45,7 +45,23 @@ const UNSUPPORTED_WASI_CALLS: readonly string[] = [
 
 type WasiPreview1Exports = Record<string, (...args: (number | bigint)[]) => number>;
 
+type StdioAccess = (fd: number, close: boolean) => boolean;
+type RegisterFd = (name: string, handler: HostCallHandler) => void;
+
+/** One mask per guest, shared by all its modules. No device owns these bits. */
+export function createStdioAccess(): StdioAccess {
+  let openMask = 0b111;
+  return (fd, close) => {
+    if (fd < 0 || fd > 2) return false;
+    const bit = 1 << fd;
+    if ((openMask & bit) === 0) return false;
+    if (close) openMask &= ~bit;
+    return true;
+  };
+}
+
 export interface WasiAdapterOptions {
+  readonly accessStdio?: StdioAccess;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly stdinIsEof?: () => boolean;
@@ -164,12 +180,11 @@ function withStdioBuffer(hal: HalResolver, io: (buffer: HalBufferSlice) => HostC
 }
 
 function registerFdWriteCall(
-  bridge: HostCallBridge,
-  modName: string,
+  registerFd: RegisterFd,
   hal: HalResolver,
   stderrSink: PrintkRawByteSink | undefined,
 ): void {
-  bridge.register(modName, "fd_write", (args, memory, callerTaskId): HostCallResult => {
+  registerFd("fd_write", (args, memory, callerTaskId): HostCallResult => {
     const fd = Number(args[0] ?? 0) | 0;
     const iovsPtr = Number(args[1] ?? 0) >>> 0;
     const iovsLen = Number(args[2] ?? 0) >>> 0;
@@ -196,12 +211,11 @@ function registerFdWriteCall(
 }
 
 function registerFdReadCall(
-  bridge: HostCallBridge,
-  modName: string,
+  registerFd: RegisterFd,
   hal: HalResolver,
   stdinIsEof: () => boolean,
 ): void {
-  bridge.register(modName, "fd_read", (args, memory, callerTaskId): HostCallResult => {
+  registerFd("fd_read", (args, memory, callerTaskId): HostCallResult => {
     if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
     return withStdioBuffer(hal, buffer => {
       const iovsPtr = Number(args[1] ?? 0) >>> 0;
@@ -231,18 +245,17 @@ function stdioStat(fd: number) {
 }
 
 function registerFdMetaCalls(
-  bridge: HostCallBridge,
-  modName: string,
+  registerFd: RegisterFd,
   wasi: NodeWasiSession,
 ): void {
-  bridge.register(modName, "fd_close", (args, memory): HostCallResult => {
+  registerFd("fd_close", (args, memory): HostCallResult => {
     const fd = Number(args[0] ?? -1) | 0;
     if (fd >= 0 && fd <= 2) return { kind: "ok", value: WASI_ERRNO_SUCCESS };
     const fn = wasi.getExports(memory.wasmMemory)["fd_close"];
     return { kind: "ok", value: fn ? fn(fd) : WASI_ERRNO_BADF };
   });
 
-  bridge.register(modName, "fd_seek", (args, memory): HostCallResult => {
+  registerFd("fd_seek", (args, memory): HostCallResult => {
     const fd = Number(args[0] ?? -1) | 0;
     if (fd >= 0 && fd <= 2) return { kind: "ok", value: WASI_ERRNO_SPIPE };
     const off = BigInt(args[1] ?? 0);
@@ -253,7 +266,7 @@ function registerFdMetaCalls(
     return { kind: "ok", value: fn ? fn(fd, off, whence, outPtr) : WASI_ERRNO_BADF };
   });
 
-  bridge.register(modName, "fd_fdstat_get", (args, memory): HostCallResult => {
+  registerFd("fd_fdstat_get", (args, memory): HostCallResult => {
     const fd = Number(args[0] ?? -1) | 0;
     const statPtr = Number(args[1] ?? 0) >>> 0;
     if (!checkRamSpan(memory, statPtr, 24)) return { kind: "ok", value: WASI_ERRNO_FAULT };
@@ -271,7 +284,7 @@ function registerFdMetaCalls(
     return { kind: "ok", value: fn ? fn(fd, statPtr) : WASI_ERRNO_BADF };
   });
 
-  bridge.register(modName, "fd_fdstat_set_flags", (args): HostCallResult => {
+  registerFd("fd_fdstat_set_flags", (args): HostCallResult => {
     const fd = Number(args[0] ?? -1) | 0;
     // No standard stream grants FD_FDSTAT_SET_FLAGS, even for the current value.
     return { kind: "ok", value: stdioStat(fd) ? WASI_ERRNO_NOTCAPABLE : WASI_ERRNO_BADF };
@@ -285,10 +298,25 @@ function registerIoCalls(
   wasi: NodeWasiSession,
   stderrSink: PrintkRawByteSink | undefined,
   stdinIsEof: () => boolean,
+  accessStdio: StdioAccess,
 ): void {
-  registerFdWriteCall(bridge, modName, hal, stderrSink);
-  registerFdReadCall(bridge, modName, hal, stdinIsEof);
-  registerFdMetaCalls(bridge, modName, wasi);
+  const registerFd: RegisterFd = (name, handler) => {
+    bridge.register(modName, name, (args, memory, caller) => {
+      const fd = Number(args[0] ?? -1) | 0;
+      if (fd >= 0 && fd <= 2 && !accessStdio(fd, name === "fd_close")) {
+        return { kind: "ok", value: WASI_ERRNO_BADF };
+      }
+      return handler(args, memory, caller);
+    });
+  };
+  registerFdWriteCall(registerFd, hal, stderrSink);
+  registerFdReadCall(registerFd, hal, stdinIsEof);
+  registerFdMetaCalls(registerFd, wasi);
+  for (const name of UNSUPPORTED_WASI_CALLS) {
+    const unsupported: HostCallHandler = () => ({ kind: "ok", value: WASI_ERRNO_NOTSUP });
+    if (name.startsWith("fd_")) registerFd(name, unsupported);
+    else bridge.register(modName, name, unsupported);
+  }
 }
 
 function registerEnvAndClockCalls(
@@ -388,15 +416,13 @@ export function registerWasiPreview1(
     typeof stdinIsEofOrOpts === "function" ? { stdinIsEof: stdinIsEofOrOpts } : stdinIsEofOrOpts;
   const modName = "wasi_snapshot_preview1";
   const wasi = new NodeWasiSession(opts.args ?? [], opts.env ?? {});
-  registerIoCalls(bridge, modName, hal, wasi, stderrSink, opts.stdinIsEof ?? (() => true));
+  registerIoCalls(bridge, modName, hal, wasi, stderrSink, opts.stdinIsEof ?? (() => true),
+    opts.accessStdio ?? createStdioAccess());
   // Both the Preview 1 import and fireball_call(0x84) terminate through the guest supervisor.
   bridge.register(modName, "proc_exit", opts.procExit ?? (() => ({
     kind: "trap", message: "proc_exit without a guest supervisor",
   })));
   registerEnvAndClockCalls(bridge, modName, hal, wasi, opts.onYield);
-  for (const name of UNSUPPORTED_WASI_CALLS) {
-    bridge.register(modName, name, (): HostCallResult => ({ kind: "ok", value: WASI_ERRNO_NOTSUP }));
-  }
   const sigs: readonly (readonly [string, FuncType])[] = [
     ["fd_write", SIG_IOV],
     ["fd_read", SIG_IOV],

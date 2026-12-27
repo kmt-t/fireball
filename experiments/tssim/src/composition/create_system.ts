@@ -38,7 +38,7 @@ import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
 import { registerFireballCall } from "../tier3_platform/libfireball.ts";
 import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
-import { registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
+import { createStdioAccess, registerWasiPreview1 } from "../tier3_platform/wasi_preview1.ts";
 import { Debugger } from "../tier3_plugins/debugger.ts";
 import { Wasm32JitPlugin } from "../tier3_plugins/jit/jit_runtime.ts";
 import { Logger, LOG_LEVEL_DEBUG, type LoggerPort } from "../tier2_runtime/logging.ts";
@@ -423,7 +423,7 @@ function createRuntime(
     wireVsoc(candidate, hal, hostCalls, ipc, memory, config, coos, plugins.dbg, plugins.dbgStream,
       eventRing, lastReceived, requestGuestExit, plan);
     guest.reclaimPlatform = id => candidate?.currentMemory?.reclaimPassthrough(id);
-    return { vsoc: candidate, ...plugins };
+    return { vsoc: candidate, accessStdio: createStdioAccess(), ...plugins };
   } catch (error) {
     if (candidate) candidate.destroy();
     else metadata.release();
@@ -456,6 +456,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     args: options.wasiArgs,
     env: options.wasiEnv,
     stdinIsEof: () => hal.isStdinEof(),
+    accessStdio: (fd, close) => !current.vsoc.destroyed && current.accessStdio(fd, close),
     procExit(args, _memory, caller) {
       const status = requestGuestExit(caller, "halt");
       if (status === ERRNO_BUSY) return { kind: "trap", message: "proc_exit while IPC or exit is pending" };

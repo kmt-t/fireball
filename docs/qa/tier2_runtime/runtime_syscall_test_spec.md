@@ -84,7 +84,7 @@
 
 TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は `handoffs.test.ts`、`tier2_runtime.test.ts`、`runtime_boundaries.test.ts`、`scenarios.test.ts`、`syscall_concept.py` の `test_wasi_hal_context`、`test_wasi_stdio_stat`、`test_wasi_nonblocking_read` を使う。
 
-TEST-SYS-80 と TEST-SYS-81 では標準3ストリームそれぞれの `fd_fdstat_get` の 24 バイトを検査する。種別は文字デバイス、継承権限は 0、フラグと基本権限は標準入力で (4, 2)、標準出力・標準エラーで (0, 64) とする。`fd_fdstat_set_flags` に 0、4、0xffff を指定し、全件で `NOTCAPABLE` (76)、RAM と再取得した属性の不変を確認する。無効な fd の設定要求は `BADF` (8) とする。
+TEST-SYS-80 と TEST-SYS-81 では有効な標準3ストリームそれぞれの `fd_fdstat_get` の 24 バイトを検査する。種別は文字デバイス、継承権限は 0、フラグと基本権限は標準入力で (4, 2)、標準出力・標準エラーで (0, 64) とする。`fd_fdstat_set_flags` に 0、4、0xffff を指定し、全件で `NOTCAPABLE` (76)、RAM と再取得した属性の不変を確認する。無効な fd の設定要求は `BADF` (8) とする。
 
 TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返すことを確認する。空の表と全要素長 0 の表で入力を消費せず受信長を 0 に更新すること、先頭要素だけが空なら後続要素で短い読み取りが成功することを確認する。次に受信長の格納先を後続要素のポインタに重ねる。未着時の `AGAIN` と全 RAM の不変を照合し、入力到着後に表を作り直さず同じ引数で読み取れることを両経路で確認する。
 
@@ -92,7 +92,7 @@ TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返す�
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-80 | `WASI_FD_WRITE` | fd=1（stdout）、iovecが1件 | `fireball_call(0x80, fd, iovs_ptr, iovs_len, nwritten_ptr,...)` | `fireball://hal/stdout/0`宛の`CMD_STREAM_WRITE_BUFFER`相当が呼ばれ、`nwritten_ptr`に書き込みバイト数が入り、`0`(errno)を返す | interface_wit.md |
 | TEST-SYS-81 | `WASI_FD_READ` | stdinの読出し位置が終端で、出力領域には非0の初期値がある | `fireball_call(0x81,...)` | errno `0`を返して受信長に0を書き、データ領域とstdinの内容・位置を保存する | runtime_syscall.md (WASI) |
-| TEST-SYS-82 | `WASI_FD_CLOSE` | 開いたfdと、保存する別fdがある | `fireball_call(0x82, fd,...)`で閉じ、同じfdを再度閉じる | 初回は`0`を返して対象だけを表から除去し、再度のcloseは`BADF`を返す。別fdは不変である | runtime_syscall.md (WASI) |
+| TEST-SYS-82 | `WASI_FD_CLOSE` | 全標準 fd が有効、HAL スロットは貸与中 | Preview 1 直接 import と `fireball_call(0x82, fd,...)` の一方で閉じ、他方で再 close | 初回は `0`、再 close は `BADF`。対象ビットだけをクリアし、他の fd と既存貸与を保つ | runtime_syscall.md (WASI) |
 | TEST-SYS-83 | `WASI_CLOCK_TIME_GET` | 単調時計の`clock_id=1`を指定する | `fireball_call(0x83, 1, precision, time_ptr,...)` | `time_ptr`に64bitの単調非減少ナノ秒値を書き、指定範囲外を保存する。参照環境では呼出前後の単調時計値の間に入る | `hal_dispatch.md` 階層型 URI 命名規則 & WASI 0.3p IPC コマンド仕様 |
 | TEST-SYS-84 | `WASI_PROC_EXIT` | 通常実行時と未返信 IPC 保持時 | Preview 1 の直接 import と `fireball_call(0x84, exit_code, ...)` の両方で終了を要求し、直後に書込みを置く | 正常時は終了コードの全32ビットを保持し、ゲストを回収する。旧ゲストの再実行はできない。未返信時はトラップし、元の取引を取り消す。どちらも直後の書込みは実行しない。 | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 |
 | TEST-SYS-85 | `WASI_RANDOM_GET` | - | `fireball_call(0x85, buf_ptr, buf_len,...)` | `buf_ptr`に`buf_len`バイトのランダムデータが書き込まれ、`0`を返す | runtime_syscall.md (WASI) |
@@ -149,7 +149,7 @@ TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime
 | `TEST-SYS-32` | 不正登録4件・不正解除2件 | 正常な有効登録と保留登録を保存比較する。拒否後のcommitは正常な保留登録を反映する |
 | TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) と [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_errno` | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
-| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。closeは対象fdの除去と別fdの保存を直接検査する |
+| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。`runtime_boundaries.test.ts` と `syscall_concept.py` の `test_wasi_close` で、閉じた標準 fd の入出力、属性取得・設定、seek が `BADF` となり RAM・入出力・貸与が不変であることを検査する。モジュール追加でも無効状態が続き、`tier2_runtime.test.ts` でゲスト再起動後に再び close できることを確認する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既存参照バックエンドのentropy入力を既知16バイトに固定し、要求長・全バイト・範囲外の保存を照合する |
 | {IovecFullPrevalidation} | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
 | {IovecFullPrevalidation} | 標準入力と記述子表の重複 | 先頭・後続要素による表の上書き、表の両端で 1 バイト重なる場合に `FAULT` (21)、RAM と件数欄の不変、再試行で未消費入力と HAL 返却を確認する |

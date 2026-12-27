@@ -1213,6 +1213,9 @@ test("TEST-SYS-03: restart replaces all modules after guest exit and never retur
     });
     const old = sys.vsoc;
     const mem = old.currentMemory!;
+    const closeOutput = () => sys.hostCalls.invoke("wasi_snapshot_preview1", "fd_close",
+      [1], sys.vsoc.currentMemory!, 1);
+    assert.deepEqual(closeOutput(), { ok: true, value: { kind: "ok", value: 0 } });
     old.currentExecContext!.globals[0] = 99;
     assert.equal(mem.grow(1), 1);
     assert.ok(mem.storeU32(0, 99, 1).ok);
@@ -1228,6 +1231,7 @@ test("TEST-SYS-03: restart replaces all modules after guest exit and never retur
     assert.deepEqual(mem.loadU32(0, 1), { ok: true, value: 99 });
     assert.deepEqual(mem.loadU32(4, 1), { ok: true, value: 0 });
     const fresh = sys.vsoc.currentMemory!;
+    assert.deepEqual(closeOutput(), { ok: true, value: { kind: "ok", value: 0 } });
     assert.equal(sys.vsoc.registeredModuleCount, 3);
     assert.equal(fresh.sharesMappings(mem), false);
     assert.equal(fresh.pageCount, 1);
@@ -1238,6 +1242,7 @@ test("TEST-SYS-03: restart replaces all modules after guest exit and never retur
     assert.ok(idle.handleControlCommand("reset").ok);
     assert.equal(idle.destroyed, true);
     assert.equal(boots, 3);
+    assert.deepEqual(closeOutput(), { ok: true, value: { kind: "ok", value: 0 } });
     assert.equal(sys.vsoc.reset(), false);
     sys.coos.runUntilIdle(20);
     assert.deepEqual(sys.vsoc.currentMemory!.loadU32(4, 1), { ok: true, value: 42 });

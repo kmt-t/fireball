@@ -356,3 +356,43 @@ test("TEST-SYS-81: nonblocking fd_read preserves an aliased nread on AGAIN acros
     assert.equal(view.getUint32(16, true), 0);
   }
 });
+
+test("TEST-SYS-82: close affects only the guest descriptor, before RAM or device access", () => {
+  const sys = createSystem({ config: { maxModules: 2 } });
+  const { vsoc, coos, hostCalls, hal, printk } = sys;
+  assert.ok(vsoc.load(simple, undefined, { moduleName: "A" }).ok);
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  const invoke = (name: string, args: (number | bigint)[]) => coos.runAsTask(actor.value, () =>
+    hostCalls.invoke(name === "fireball_call" ? "fireball" : "wasi_snapshot_preview1",
+      name, args, vsoc.currentMemory!, actor.value));
+  const ok = { ok: true, value: { kind: "ok", value: 0 } };
+  const bad = { ok: true, value: { kind: "ok", value: 8 } };
+  hal.setStdin(Uint8Array.of(65));
+  const held = coos.runAsTask(actor.value, () => hal.mapBuffer(0));
+  assert.ok(held.ok);
+  const bytes = vsoc.currentMemory!.rawBytes();
+  bytes.set([32, 0, 0, 0, 1, 0, 0, 0]);
+  bytes[32] = 88;
+  for (const fd of [1, 0, 2]) {
+    const before = bytes.slice();
+    const close = () => invoke("fd_close", [fd]);
+    const rawClose = () => invoke("fireball_call", [0x82, fd]);
+    assert.deepEqual(fd === 0 ? close() : rawClose(), ok);
+    assert.deepEqual(fd === 0 ? rawClose() : close(), bad);
+    assert.deepEqual(invoke("fd_fdstat_get", [fd, 0xffffffff]), bad);
+    assert.deepEqual(invoke("fd_fdstat_set_flags", [fd, 0]), bad);
+    assert.deepEqual(invoke("fd_seek", [fd, 0n, 0, 16]), bad);
+    assert.deepEqual(invoke(fd === 0 ? "fd_read" : "fd_write", [fd, 0, 1, 16]), bad);
+    assert.deepEqual(invoke("fireball_call", [fd === 0 ? 0x81 : 0x80, fd, 0, 1, 16]), bad);
+    assert.deepEqual(bytes, before);
+    if (fd !== 2) assert.deepEqual(invoke("fd_fdstat_get", [2, 48]), ok);
+  }
+  assert.ok(coos.runAsTask(actor.value, () => hal.unmapBuffer(held.value.handle)).ok);
+  assert.equal(hal.isStdinEof(), false);
+  assert.equal(hal.getStdoutText(), "");
+  assert.equal(printk.getRawText(), "");
+  assert.ok(vsoc.load(simple, undefined, { moduleName: "B" }).ok);
+  for (const fd of [0, 1, 2]) assert.deepEqual(invoke("fd_fdstat_get", [fd, 48]), bad);
+  sys.destroy();
+});

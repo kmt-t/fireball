@@ -32,7 +32,7 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 | `stdout_uri` | `fireball://hal/stdout/0` |
 
 WASIの結線設定は標準出力とprintk（標準エラー生バイト出力）だけを対象とする。WASI Preview 1 の
-`fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の
+`fd_read`、標準 fd 以外の `fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の
 `fd_write` は、構成で選択されたWASI Preview 1バックエンド（製品ターゲットではTRNG・RTC等のプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
 タイマーやUARTのURIをWASI結線へ追加してはならない。
 

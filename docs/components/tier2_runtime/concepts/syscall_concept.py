@@ -42,6 +42,7 @@ class WasiErrno:
     NOSYS = 52
     NOTRECOVERABLE = 56
     PERM = 63
+    SPIPE = 70
     NOTCAPABLE = 76
 
 
@@ -144,9 +145,10 @@ def _stdio_stat(fd: int) -> tuple[int, int] | None:
 
 
 class WasiStdio:
-    """Preview1 standard streams and raw 0x80/0x81 share the same HAL loan."""
+    """One guest view shared by Preview 1 and raw 0x80..0x82."""
 
     def __init__(self, controller: VMMIOController, ram: bytearray):
+        self._open_mask = 0b111
         self.hal = controller.hal
         self.ram = ram
         self.stdin = bytearray()
@@ -154,20 +156,34 @@ class WasiStdio:
         self.stdout = bytearray()
         self.stderr = bytearray()
 
+    def is_open(self, fd: int) -> bool:
+        return 0 <= fd <= 2 and bool(self._open_mask & (1 << fd))
+
+    def close(self, fd: int) -> int:
+        if not self.is_open(fd):
+            return WasiErrno.BADF
+        self._open_mask &= ~(1 << fd)
+        return WasiErrno.SUCCESS
+
+    def seek(self, fd: int) -> int:
+        return WasiErrno.SPIPE if self.is_open(fd) else WasiErrno.BADF
+
     def fdstat_get(self, fd: int, out: int) -> int:
+        if not self.is_open(fd):
+            return WasiErrno.BADF
         if not 0 <= out <= len(self.ram) - _FDSTAT.size:
             return WasiErrno.FAULT
         stat = _stdio_stat(fd)
-        if stat is None:
-            return WasiErrno.BADF
+        assert stat is not None
         _FDSTAT.pack_into(self.ram, out, 2, *stat, 0)
         return WasiErrno.SUCCESS
 
-    @staticmethod
-    def fdstat_set_flags(fd: int, _flags: int) -> int:
-        return WasiErrno.NOTCAPABLE if _stdio_stat(fd) is not None else WasiErrno.BADF
+    def fdstat_set_flags(self, fd: int, _flags: int) -> int:
+        return WasiErrno.NOTCAPABLE if self.is_open(fd) else WasiErrno.BADF
 
     def call(self, op: int, fd: int, table: int, count: int, out: int) -> int:
+        if not self.is_open(fd):
+            return WasiErrno.BADF
         if (op, fd) == (0x80, 2):
             return self._iovecs(fd, table, count, out, None)
         if (op, fd) not in ((0x80, 1), (0x81, 0)):
@@ -244,6 +260,7 @@ class SyscallDispatcher:
             0x43: "IPC_REPLY",
             0x80: "WASI_FD_WRITE",
             0x81: "WASI_FD_READ",
+            0x82: "WASI_FD_CLOSE",
             0x84: "WASI_PROC_EXIT",
         }
     )
@@ -301,8 +318,14 @@ class SyscallDispatcher:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
         if handler == "WASI_PROC_EXIT":
             self.proc_exit(packed_args[0])
-        if guest_range is not None and not self.validate_guest_range(*guest_range):
-            return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+        if syscall_id == 0x82:
+            errno = self.stdio.close(packed_args[0]) if self.stdio else WasiErrno.NOSYS
+            return SyscallResult(errno, handler, packed_args)
+        if guest_range is not None:
+            if syscall_id in (0x80, 0x81) and self.stdio and not self.stdio.is_open(packed_args[0]):
+                return SyscallResult(WasiErrno.BADF, handler, packed_args)
+            if not self.validate_guest_range(*guest_range):
+                return SyscallResult(WasiErrno.FAULT, handler, packed_args)
         if syscall_id in (0x80, 0x81):
             errno = self.stdio.call(syscall_id, *packed_args[:4]) if self.stdio else WasiErrno.NOSYS
             return SyscallResult(errno, handler, packed_args)
@@ -766,6 +789,35 @@ def test_guest_range_validation_precedes_access() -> None:
     assert overflow.errno == WasiErrno.FAULT
 
 
+def test_wasi_close() -> None:
+    ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
+    ram = bytearray(128)
+    io = WasiStdio(ctrl, ram)
+    d = SyscallDispatcher(len(ram), stdio=io)
+    _IOVEC.pack_into(ram, 32, 64, 1)
+    io.stdin.extend(b"A")
+    held = ctrl.hal.lend(0)
+    assert held is not None
+    before = bytes(ram)
+    for fd in range(3):
+        assert io.seek(fd) == WasiErrno.SPIPE
+        assert d.fireball_call(0x82, fd).errno == 0
+        assert io.close(fd) == WasiErrno.BADF
+        assert io.seek(fd) == WasiErrno.BADF
+        assert io.fdstat_get(fd, 127) == WasiErrno.BADF
+        assert io.fdstat_set_flags(fd, 0) == WasiErrno.BADF
+        op = 0x81 if fd == 0 else 0x80
+        assert d.fireball_call(op, fd, 32, 1, 16).errno == WasiErrno.BADF
+        assert d.fireball_call(op, fd, 127, 1, 16, guest_range=(127, 8)).errno == WasiErrno.BADF
+        assert [io.is_open(i) for i in range(3)] == [i > fd for i in range(3)]
+        assert ram == before and io.stdin == b"A" and not io.stdout and not io.stderr
+        assert ctrl.hal.loan is not None
+    assert ctrl.hal.release(held)
+    fresh = WasiStdio(ctrl, ram)
+    assert all(fresh.is_open(fd) and not io.is_open(fd) for fd in range(3))
+    assert fresh.call(0x80, 1, 32, 1, 16) == 0
+
+
 def test_wasi_stdio_stat() -> None:
     ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
     ram = bytearray(128)
@@ -988,6 +1040,7 @@ def test_managed_restart() -> None:
 
 
 if __name__ == "__main__":
+    test_wasi_close()
     test_wasi_stdio_stat()
     test_wasi_nonblocking_read()
     test_wasi_iovec_overlap()

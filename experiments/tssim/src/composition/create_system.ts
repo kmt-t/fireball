@@ -130,29 +130,19 @@ function selectEventSink(ring: RuntimeEventRing | null, profiler: GuestProfiler 
   return ring ?? profiler ?? NOOP_EVENT_SINK;
 }
 
-function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime, maxShmBlocks: number): void {
-  const mappedPages = new Array<{ vpageStart: number; numPages: number } | undefined>(maxShmBlocks + 1).fill(undefined);
-  const releaseAuto = (slotId: number): void => {
-    const slot = mappedPages[slotId];
-    mappedPages[slotId] = undefined;
-    if (!slot) return;
-    vsoc.currentMemory?.unmapAndFreeShm(slot.vpageStart, slot.numPages, slotId);
-  };
+function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
   memory.onMapPage = (handle, _base, _owner, size) => {
-    const slotId = handle & 0xffff;
-    const space = vsoc.currentMemory;
-    const bytes = memory.getSharedBytes(slotId);
-    if (!space || !bytes) return;
-    releaseAuto(slotId);
-    const numPages = Math.max(1, Math.ceil(size / VMMIO_PAGE_SIZE));
-    const vpageStart = space.shmAllocator.allocConsecutive(numPages);
-    if (vpageStart === null) return;
-    mappedPages[slotId] = { vpageStart, numPages };
-    space.mapShared(0xe000_0000 | (vpageStart << 12), slotId, bytes, (h) => memory.readSharedOwner(h));
+    if (!vsoc.currentMemory) return; // No guest mapping for a host-only allocation.
+    const bytes = memory.getSharedBytes(handle);
+    assert.ok(bytes && bytes.length === size);
+    const mapped = vsoc.currentMemory.allocAndMapShm(Math.ceil(size / VMMIO_PAGE_SIZE), handle,
+      bytes, (id) => memory.readSharedOwner(id));
+    assert.notEqual(mapped, null, "Configured SHM mapping invariant failed");
   };
-  memory.onUnmapPage = (handle) => releaseAuto(handle & 0xffff);
+  const unmap = (handle: number) => vsoc.currentMemory?.unmapShared(handle);
+  memory.onUnmapPage = unmap;
   memory.onOwnerChanged = (handle, _base, _prev, next) => {
-    if (next === 0xff) releaseAuto(handle & 0xffff);
+    if (next === 0xff) vsoc.currentMemory?.unmapShared(handle);
   };
   memory.captureSharedMapping = (handle) => {
     const slotId = handle & 0xffff;
@@ -160,11 +150,7 @@ function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime, maxShmBloc
     const restore = space?.captureSharedMapping(slotId);
     if (space && restore) return () => space.sharesMappings(vsoc.currentMemory) && restore();
   };
-  memory.onUnmapShared = (handle) => {
-    const slotId = handle & 0xffff;
-    releaseAuto(slotId);
-    vsoc.currentMemory?.unmapShared(slotId);
-  };
+  memory.onUnmapShared = unmap;
 }
 
 function registerDedicatedHostCalls(
@@ -363,7 +349,7 @@ function wireVsoc(
     transfer: (dst, src, len, space, caller) => space.transferVdma(dst, src, len, caller),
   });
   registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, lastReceived, requestGuestExit);
-  bindSharedMappings(memory, vsoc, config.maxShmBlocks);
+  bindSharedMappings(memory, vsoc);
   if (dbg) {
     dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
     if (!plan.debuggerSlot || !dbg.registerAsTask(coos, "debugger_task", plan.debuggerSlot).ok) {
@@ -481,7 +467,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   }
 
   function startGuest(runtime: VsocRuntime): boolean {
-    runtime.updateIpcrPage(serviceCount);
+    runtime.setServiceCount(serviceCount);
     if (!boot) return true;
     if (!boot.load(runtime) || !runtime.currentExecContext || stopping) return false;
     const mod = runtime.currentExecContext.mod;

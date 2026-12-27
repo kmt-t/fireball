@@ -23,8 +23,12 @@
 | TEST-CFG-10 | IPC の必要数と宛先 | HAL 4 宛先に各 3 ロール、制御 1 宛先に 2 ロールを許可 | 送信許可と宛先別チャネルを独立に数え、予約番号を変えて正引き・逆引きを検査 | 14 通りの許可関係で 5 本。利用可能 4 本、予約衝突、許可送信元の欠落を拒否。同一宛先なら同一番号、異なる宛先なら別番号 | `count`、`exact_edges`、`unique_edges`、`channel_count`、`same_channel_iff`、`round_trip`、`denied` |
 | TEST-CFG-11 | 固定構成の検査 | 正常な構成から一箇所ずつ変更 | URI 重複、依存循環、ドライバ欠落、割込み源競合、固定 import の型不一致、整列後の表現幅超過を導入する | 該当する構成だけが公開前に拒否される。動的なハンドラ再登録は実行時の検証を通す | [system_config.md](docs/components/tier1_core/system_config.md) §3.1 |
 | TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
+| TEST-CFG-13 | Stage 3 の構成容量 | SHM 1024B・4 枠、HAL 同時 1 件、Passthrough 1 ページ | 100B の SHM 4 件と HAL を同時に貸与し、全ページを読む。旧 PTE 上限指定も試す | 6 件 48B。全写像が利用可能で、上限の直接指定は拒否 | `config_observability_virq.test.ts` |
+| TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | `vmmio_concept.py` の `test_stage3_capacity` |
 
 ## 3. テスト検証実績と網羅状況
+
+TEST-CFG-13 は TS の自動写像と静的予算検査、TEST-CFG-14 は Python の断片化例と TS の構成拒否で確認する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Capacity.table_fits` と `Capacity.contiguous` が両試験の一般条件を扱う。
 
 [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネル、TEST-CFG-12 の TCB の分割を扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
 

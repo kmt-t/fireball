@@ -15,6 +15,8 @@ export const VIRQ_SYSTEM = 0x1000;
 export const VIRQ_RUNTIME = 0x2000;
 export const VIRQ_FAULT = 0x3000;
 
+const fixedVectors = [VIRQ_SYSTEM, VIRQ_RUNTIME, VIRQ_FAULT] as const;
+
 export const VIRQ_NODE_ROOT = 0;
 export const VIRQ_NODE_DEVICE = 1;
 export const VIRQ_NODE_SYSTEM = 2;
@@ -44,7 +46,6 @@ export class VirqController {
   private readonly activeNodes: Uint32Array;
   private readonly pendingNodes: Uint32Array;
   private readonly pendingDirty: Uint8Array;
-  private readonly pageWords = new Uint32Array(1024);
 
   constructor(
     maxNodes: number,
@@ -59,41 +60,26 @@ export class VirqController {
     const total = 1 + categoryCount + maxDevices;
     this.activeNodes = new Uint32Array(total).fill(VIRQ_UNREGISTERED);
     this.pendingNodes = new Uint32Array(total).fill(VIRQ_UNREGISTERED);
-    this.pendingDirty = new Uint8Array(total);
-    this.initStaticSourceTable();
+    this.pendingDirty = new Uint8Array(Math.ceil(total / 8));
   }
 
-  private initStaticSourceTable(): void {
-    // 16-byte descriptors at 0x000..0x0FF (up to 16 static descriptors).
-    let slot = 0;
-    const writeDesc = (vectorId: number, catNode: number, sourceId: number, flags: number): void => {
-      if (slot >= 16 || slot >= this.maxSources) return;
-      const base = slot * 4;
-      this.pageWords[base] = vectorId >>> 0;
-      this.pageWords[base + 1] = catNode >>> 0;
-      this.pageWords[base + 2] = sourceId >>> 0;
-      this.pageWords[base + 3] = flags >>> 0;
-      slot += 1;
-    };
-    writeDesc(VIRQ_SYSTEM, VIRQ_NODE_SYSTEM, 0, 1);
-    writeDesc(VIRQ_RUNTIME, VIRQ_NODE_RUNTIME, 0, 1);
-    writeDesc(VIRQ_FAULT, VIRQ_NODE_FAULT, 0, 1);
-    for (let n = 0; n < this.maxDevices; n += 1) {
-      writeDesc(VIRQ_DEVICE_BASE + n, VIRQ_NODE_DEVICE, n, 1);
+  /** FC=12, after the fixed VPN, width and alignment checks. */
+  readRegister(offset: number): number {
+    if (offset < 0x100) {
+      const source = offset >>> 4;
+      if (source >= this.maxSources || source >= 3 + this.maxDevices) return 0;
+      switch (offset & 15) {
+        case 0: return source < 3 ? fixedVectors[source]! : VIRQ_DEVICE_BASE + source - 3;
+        case 4: return source < 3 ? VIRQ_NODE_SYSTEM + source : VIRQ_NODE_DEVICE;
+        case 8: return source < 3 ? 0 : source - 3;
+        case 12: return 1;
+      }
     }
-    this.refreshSlotSnapshot();
-  }
-
-  private refreshSlotSnapshot(): void {
-    this.pageWords[0x100 >>> 2] = this.activeNodes[VIRQ_NODE_ROOT]!;
-    this.pageWords[0x104 >>> 2] = this.activeNodes[VIRQ_NODE_DEVICE]!;
-    this.pageWords[0x108 >>> 2] = this.activeNodes[VIRQ_NODE_SYSTEM]!;
-    this.pageWords[0x10c >>> 2] = this.activeNodes[VIRQ_NODE_RUNTIME]!;
-    this.pageWords[0x110 >>> 2] = this.activeNodes[VIRQ_NODE_FAULT]!;
-    const devSlots = Math.min(this.maxDevices, 8);
-    for (let n = 0; n < devSlots; n += 1) {
-      this.pageWords[(0x120 + n * 4) >>> 2] = this.activeNodes[VIRQ_NODE_DEV_BASE + n]!;
+    if (offset >= 0x100 && offset <= 0x110) return this.activeNodes[(offset - 0x100) >>> 2] ?? 0;
+    if (offset >= 0x120 && offset < 0x140) {
+      return this.activeNodes[VIRQ_NODE_DEV_BASE + ((offset - 0x120) >>> 2)] ?? 0;
     }
+    return 0;
   }
 
   clear(): void {
@@ -101,7 +87,6 @@ export class VirqController {
     this.activeNodes.fill(VIRQ_UNREGISTERED);
     this.pendingNodes.fill(VIRQ_UNREGISTERED);
     this.pendingDirty.fill(0);
-    this.refreshSlotSnapshot();
   }
 
   // Legacy vector-keyed API preserved for existing vector-resolution unit tests.
@@ -135,26 +120,25 @@ export class VirqController {
       return err(WASI_ERRNO_INVAL);
     }
     this.pendingNodes[nodeId] = functionIndex >>> 0;
-    this.pendingDirty[nodeId] = 1;
+    this.pendingDirty[nodeId >>> 3] = this.pendingDirty[nodeId >>> 3]! | (1 << (nodeId & 7));
     return ok(undefined);
   }
 
   unregisterPending(nodeId: number): Result<void, number> {
     if (!this.isValidNodeId(nodeId)) return err(WASI_ERRNO_INVAL);
     this.pendingNodes[nodeId] = VIRQ_UNREGISTERED;
-    this.pendingDirty[nodeId] = 1;
+    this.pendingDirty[nodeId >>> 3] = this.pendingDirty[nodeId >>> 3]! | (1 << (nodeId & 7));
     return ok(undefined);
   }
 
   commitPending(): number {
     let count = 0;
     for (let i = 0; i < this.activeNodes.length; i += 1) {
-      if (this.pendingDirty[i] === 0) continue;
+      if (!(this.pendingDirty[i >>> 3]! & (1 << (i & 7)))) continue;
       this.activeNodes[i] = this.pendingNodes[i]!;
-      this.pendingDirty[i] = 0;
       count += 1;
     }
-    if (count > 0) this.refreshSlotSnapshot();
+    this.pendingDirty.fill(0);
     return count;
   }
 
@@ -173,9 +157,5 @@ export class VirqController {
     if (vec === VIRQ_RUNTIME) return [VIRQ_NODE_ROOT, VIRQ_NODE_RUNTIME];
     if (vec === VIRQ_FAULT) return [VIRQ_NODE_ROOT, VIRQ_NODE_FAULT];
     return [];
-  }
-
-  getPageSnapshot(): Uint32Array {
-    return this.pageWords;
   }
 }

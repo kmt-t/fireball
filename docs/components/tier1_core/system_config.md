@@ -65,7 +65,8 @@ graph TD
 | `FB_CONF_RUNTIME_BUMP_ARENA_BYTES` | 参照検証環境のランタイム所有バンプアリーナ容量。ターゲットRAM予算には算入しない | `131072` (ターゲット対象外) | |
 | `FB_CONF_MAX_GUEST_VMS` | 同時にロード可能なゲストVMの最大数 | `1` | |
 | `FB_CONF_SHM_SIZE` | ゼロコピーIPCで使用する静的共有メモリの総バイト数（カーネル用プールの内数） | 対象構成で定義 | |
-| `FB_CONF_MAX_SHM_PAGES` | FC=14で予約する仮想アドレススロット数。物理SHMバイト予算とは独立 | `32`（`vmmio_concept.py` 基準値） | |
+| `FB_CONF_MAX_SHM_BLOCKS` | 同時に確保できる SHM ブロック数。移譲中・回収待ちも含む | 参照構成 4 | |
+| `FB_CONF_MAX_SHM_PAGES` | FC=14 の仮想予約ページ数。連続予約の十分条件を §3.3.4 で検査する | 参照構成 32 | |
 | `FB_CONF_MEMORY_POOL_SIZE` | 管理対象の静的メモリプール総量 | 要求と対象構成で定義 | |
 
 `FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各スロットの基点は、プール先頭に先行スロットの配置幅の累積和を加えた値とする。配置幅は使用可能サイズに必要な整列余白を加えた値であり、余白を貸し出さない。対象構成はプール基点・整列条件と物理上限を与える。
@@ -133,7 +134,7 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 | `FB_CONF_GUEST_RAM_SIZE` | vMMIO Stage 1アドレス窓の境界判定サイズ。WASMリニアメモリのページ数とは別の設定である | 対象構成で定義 | |
 | `FB_CONF_VMMIO_BASE` | vMMIO領域の開始アドレス (Bit 31 == 1) | `0x80000000` | |
 | `FB_CONF_VSOC_PASSTHROUGH_BASE` | ゲスト仮想PASSTHROUGH領域（FC=15）の開始アドレス。実デバイスへの物理対応付けは対象プラットフォームで設定する | 対象構成で定義 | |
-| `FB_CONF_VMMIO_MAX_PTES` | FC=14,15 の FlatMap ページテーブルに保持可能な PTE の最大件数 | `64` | |
+| `FB_CONF_VMMIO_MAX_PTES` | 1 ランタイムの FC=13,14,15 共通 FlatMap 容量 | 導出値 | 下記のページ数の和 |
 | `FB_CONF_VMMIO_TLB_ENTRIES` | ダイレクトマップ型ソフトウェアTLBの固定エントリ数。Folding XOR indexのmaskに使うため2の冪とする | `32` | |
 | `FB_CONF_VMMIO_ALLOWED_ADDRS` | ゲストからのアクセスを許可する物理アドレス範囲 | `constexpr`構造体配列 | |
 | `FB_CONF_VIRQ_CATEGORY_COUNT` | vIRQの固定分類ノード数（DEVICE/SYSTEM/RUNTIME/FAULT） | `4` | |
@@ -145,6 +146,21 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 JITの有効・無効も個別のビルド定義では切り替えない。Interpreter専用構成とJIT構成はRuntimeComposerがそれぞれの型で合成する。
 
 vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較で保護する（`FastAddressCheck`）。境界外アドレスはトラップし、マスクで折り返して実行を継続しない。この判定は窓サイズが2の冪であることを要求しない。WASMリニアメモリは独立したページ数契約に従う。
+
+##### Stage 3 の容量導出
+<!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} {HAL_Interface} {PhysicalPassthrough} -->
+
+物理 SHM 予算を B バイト、最大ブロック数を K、仮想ページ幅を S = 4096 バイトとする。各ブロックは正のサイズを持つので同時個数は `k = min(K, B)` 以下である。構成時に次の上界を求める。
+
+- HAL は同時貸与が 1 件で実サイズが S 以下のため 1 ページ。
+- SHM は k が 0 なら U = 0、それ以外は `U = k + floor((B − k) / S)` ページ。n 個のサイズを bᵢ とすると `S × Σ ceil(bᵢ / S) ≤ Σ bᵢ + (S − 1) × n ≤ B + (S − 1) × k`。整列余白があってもこの上界は成立する。
+- Passthrough は静的に登録する互いに重ならない領域のページ数の総和を P とする。TS の構成では `vsocPassthroughBase` が 0 なら 0 ページ、指定時は整列した 1 ページを使う。
+
+`FB_CONF_VMMIO_MAX_PTES = 1 + U + P` とする。構成ファイルからの直接指定は認めない。VPN キーと PTE の組は 8 バイトで、上限件数分を各ランタイムに計上する。TLB 件数は独立の性能パラメータとする。参照構成の B = 1024、K = 4、P = 1 では 6 件、配列本体は 48 バイトとなる。
+
+仮想予約の断片化は別に扱う。k が正なら `FB_CONF_MAX_SHM_PAGES ≥ U + (k − 1) × (ceil(B / S) − 1)` を十分条件とする。新規要求が q ページなら既存の連続ブロックは最大 k − 1 個で空き区間は最大 k 個。どこにも入らないとすれば各空き区間は q − 1 ページ以下だが、上式なら既存割当てを除いても `k × (q − 1) + 1` ページ以上が空く。未写像の空きには PTE を割り当てない。k = 0 なら SHM の連続予約は不要である。参照実装のビットマップは 1〜32 ページを扱う。必要な連続予約容量、メモリ参照 ID、ブロック内ページ番号が表現できない構成は起動前に拒否する。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
 
 #### 3.3.5 ロギング・デバッガ
 <!-- traceability: {BufferedLogging} {Debug_Integrated} -->

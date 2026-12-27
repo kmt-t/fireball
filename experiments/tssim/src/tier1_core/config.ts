@@ -85,7 +85,6 @@ export interface SystemConfig {
   readonly maxBreakpoints: number;
   readonly maxAssertions: number;
   readonly debugPacketSize: number;
-  readonly vmmioMaxPtes: number;
   readonly vmmioAllowedAddrs: readonly AllowedAddressRange[];
   readonly vmmioTlbEntries: number;
   readonly vsocPassthroughBase: number; // physical-target layout constant (ARMv8-M)
@@ -188,6 +187,28 @@ export function runtimeArenaStride(cfg: SystemConfig): number {
   return Math.ceil(cfg.runtimeArenaBytes / 8) * 8;
 }
 
+export const DEVICE_PAGE_BYTES = 4096;
+
+/** Fireball.Tier2.AddressSpace.Stage3.Capacity: no RAM charge for unmapped gaps. */
+export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks" | "maxShmPages" | "vsocPassthroughBase">) {
+  const { shmPoolBytes: bytes, maxShmBlocks: blocks, maxShmPages, vsocPassthroughBase: base } = cfg;
+  assert.ok(Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 0xffff_ffff);
+  assert.ok(Number.isInteger(base) && (base === 0 ||
+    (base >= 0xf000_0000 && base <= 0xffff_f000 && base % DEVICE_PAGE_BYTES === 0)));
+  const passthroughPages = Number(base !== 0); // TS platform exposes one optional page.
+  assert.ok(Number.isInteger(blocks) && blocks >= 0 && blocks + 1 + passthroughPages <= 4096,
+    "Stage 3 memory IDs exhausted");
+  const k = Math.min(blocks, bytes);
+  const shmPages = k === 0 ? 0 : k + Math.floor((bytes - k) / DEVICE_PAGE_BYTES);
+  // With at most k-1 old blocks there are at most k gaps. A failed request
+  // for n pages would leave at most n-1 pages in each of those gaps.
+  const virtualPages = k === 0 ? 0 : shmPages + (k - 1) * (Math.ceil(bytes / DEVICE_PAGE_BYTES) - 1);
+  assert.ok(Number.isInteger(maxShmPages) && maxShmPages >= 1 && maxShmPages <= 32 &&
+    maxShmPages >= virtualPages, "FB_CONF_MAX_SHM_PAGES must cover contiguous SHM allocation within 1..32 pages");
+  const ptes = 1 + shmPages + passthroughPages;
+  return { shmPages, virtualPages, passthroughPages, ptes, pteBytes: 8 * ptes };
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
@@ -195,7 +216,8 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(isPowerOfTwo(cfg.vmmioTlbEntries), "FB_CONF_VMMIO_TLB_ENTRIES must be a power of 2");
   assert.ok(isPowerOfTwo(cfg.logBufferSize), "FB_CONF_LOG_BUFFER_SIZE must be a power of 2");
   assert.ok(isPowerOfTwo(cfg.observabilityRingCapacity), "observabilityRingCapacity must be a power of 2");
-  assert.ok(cfg.maxShmPages >= 1 && cfg.maxShmPages <= 32, "FB_CONF_MAX_SHM_PAGES must be 1..32");
+  assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
+  const vmmio = planVmmio(cfg);
   assert.ok(
     cfg.operandStackWords >= cfg.maxValueStack * 2,
     "FB_CONF_INTERP_OPSTACK_SIZE words must be >= 2 * FB_CONF_MAX_VALUE_STACK",
@@ -231,7 +253,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     const nonJitStaticBytes =
       cfg.maxGuestVms * (
         cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
-        160 + cfg.maxCallDepth * 48 + 8
+        vmmio.pteBytes + 160 + cfg.maxCallDepth * 48 + 8
       ) +
       cfg.maxHalBuffers * cfg.halBufferSize +
       cfg.hostHeapBytes +
@@ -258,7 +280,6 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
 
 function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
   return {
-    vmmioMaxPtes: readInt(raw, "vmmioMaxPtes", 1),
     vmmioAllowedAddrs: readAllowedAddrs(raw, "vmmioAllowedAddrs"),
     vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
     vsocPassthroughBase: readInt(raw, "vsocPassthroughBase", 0),
@@ -285,6 +306,7 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
 
 export function parseSystemConfig(raw: unknown): SystemConfig {
   assert.ok(isRecord(raw), "SystemConfig JSON root must be an object");
+  assert.ok(!("vmmioMaxPtes" in raw), "vmmioMaxPtes is derived, remove the override");
   const featRaw = raw["features"];
   assert.ok(isRecord(featRaw), "SystemConfig missing 'features' object");
   const cfg: SystemConfig = {

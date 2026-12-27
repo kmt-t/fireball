@@ -207,6 +207,33 @@ theorem static_exact (a : Nat) :
   unfold staticPage
   split <;> simp <;> omega
 
+structure Registers where
+  services : Nat
+  instanceId : Nat
+  descriptor : Nat → Nat
+  active : Nat → Nat
+  pending : Nat → Nat
+
+def Registers.word (r : Registers) (page : Page) (i : Nat) :=
+  match page with
+  | .ipcr => match i with
+    | 0 => 0x49504352
+    | 1 => 1
+    | 2 => r.services
+    | 3 => 8
+    | 4 => r.instanceId
+    | _ => 0
+  | .virq =>
+    if i < 64 then r.descriptor i
+    else if i ≤ 68 then r.active (i - 64)
+    else if 72 ≤ i ∧ i < 80 then r.active (i - 72 + 5)
+    else 0
+
+theorem pending_hidden (r : Registers) (p : Nat → Nat) :
+    ({ r with pending := p } : Registers).word = r.word := by
+  funext page i
+  cases page <;> rfl
+
 def readStatic (pages : Page → Nat → Nat) (a width : Nat) (write : Bool) : Option Nat := do
   let page ← staticPage a
   let off := a % 4096
@@ -216,71 +243,370 @@ def readStatic (pages : Page → Nat → Nat) (a width : Nat) (write : Bool) : O
     some (if width = 1 then word / 256^(off % 4) % 256 else word)
 
 
-/-- FC=13 has a fixed physical stride and a 4 KiB virtual stride.
-Only the loan changes. The task comes from the running context. -/
-structure HalPool where
-  count : Nat
-  size : Nat
-  bounded : count ≤ 255 ∧ 0 < size ∧ size ≤ 4096
-  loan : Option (Nat × Nat)
+theorem register_reads (r : Registers) :
+    readStatic r.word 0xC000100C 4 false = some 8 ∧
+    readStatic r.word 0xC000313C 4 false = some (r.active 12) ∧
+    readStatic r.word 0xC0003114 4 false = some 0 := by exact ⟨rfl, rfl, rfl⟩
 
-namespace HalPool
+/- Stage 3 shares one packed word and one cache across all three FCs. -/
+namespace Stage3
 
-def slot (a : Nat) := a / 4096 - 0xD0000
+/- One reservation per positive-size block, including a candidate allocation.
+   Alignment overhead can only reduce the set of physically feasible lists. -/
+namespace Capacity
 
-def lend (p : HalPool) (i task : Nat) : Option HalPool :=
-  if i < p.count ∧ task ≠ 0 ∧ p.loan = none then
-    some { p with loan := some (i, task) }
-  else none
+def pages (bytes : Nat) := (bytes + 4095) / 4096
+def shm (bytes slots : Nat) :=
+  let k := min bytes slots
+  if k = 0 then 0 else k + (bytes - k) / 4096
+def ptes (bytes slots passthrough : Nat) := 1 + shm bytes slots + passthrough
+def virtualPages (bytes slots : Nat) :=
+  shm bytes slots + (min bytes slots - 1) * (pages bytes - 1)
 
-def release (p : HalPool) : HalPool := { p with loan := none }
+private theorem rounding (xs : List Nat) (positive : ∀ x ∈ xs, 0 < x) :
+    xs.length ≤ xs.sum ∧ (xs.map pages).sum * 4096 ≤ xs.sum + xs.length * 4095 := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    have hx := positive x (by simp)
+    have tail := ih (by intro y hy; exact positive y (by simp [hy]))
+    have head : pages x * 4096 ≤ x + 4095 := by unfold pages; omega
+    simp only [List.length_cons, List.sum_cons, List.map_cons]
+    omega
 
-def access (p : HalPool) (task a width : Nat) : Option Nat :=
-  let i := slot a
-  let off := a % 4096
-  if i < p.count ∧ task ≠ 0 ∧ p.loan = some (i, task) ∧ off + width ≤ p.size then
-    some (i * p.size + off)
-  else none
+theorem shm_bound (xs : List Nat) (bytes slots : Nat) (pos : ∀ x ∈ xs, 0 < x)
+    (pool : xs.sum ≤ bytes) (handles : xs.length ≤ slots) :
+    (xs.map pages).sum ≤ shm bytes slots := by
+  have h := rounding xs pos
+  simp only [shm]
+  split
+  · have zero : xs.length = 0 := by omega
+    simp [List.eq_nil_of_length_eq_zero zero]
+  · omega
 
-theorem fixed_slot (p : HalPool) (i off : Nat) (valid : i < p.count) (inside : off < p.size) :
-    ∀ a : Nat, a = 0xD0000000 + i * 4096 + off →
-    a / 0x10000000 = 13 ∧ slot a = i ∧ a % 4096 = off := by
-  intro a base
-  have := p.bounded
-  unfold slot
+theorem table_fits (xs : List Nat) (bytes slots hal pt configured : Nat)
+    (pos : ∀ x ∈ xs, 0 < x) (pool : xs.sum ≤ bytes) (handles : xs.length ≤ slots)
+    (single : hal ≤ 1) (static : pt ≤ configured) :
+    hal + (xs.map pages).sum + pt ≤ ptes bytes slots configured := by
+  have h := shm_bound xs bytes slots pos pool handles
+  unfold ptes
   omega
 
-theorem busy (p : HalPool) (i task other owner : Nat) (held : p.loan = some (other, owner)) :
-    p.lend i task = none := by simp [lend, held]
+private theorem small_gaps (gaps : List Nat) (n : Nat) (small : ∀ g ∈ gaps, g < n) :
+    gaps.sum ≤ gaps.length * (n - 1) := by
+  induction gaps with
+  | nil => simp
+  | cons g gs ih =>
+    have hg := small g (by simp)
+    have tail := ih (by intro x hx; exact small x (by simp [hx]))
+    simp only [List.sum_cons, List.length_cons, Nat.succ_mul]
+    omega
 
-theorem access_exact (p : HalPool) (task a width dest : Nat) :
-    p.access task a width = some dest ↔
-      slot a < p.count ∧ task ≠ 0 ∧ p.loan = some (slot a, task) ∧
-      a % 4096 + width ≤ p.size ∧ dest = slot a * p.size + a % 4096 := by
-  simp [access, and_assoc, eq_comm]
+/-- Each occupied block is a contiguous run. Include empty edge gaps if desired.
+    A request can be placed without relocating any live block. -/
+theorem contiguous (xs gaps : List Nat) (bytes slots request : Nat)
+    (pos : ∀ x ∈ request :: xs, 0 < x)
+    (pool : request + xs.sum ≤ bytes) (handles : xs.length + 1 ≤ slots)
+    (runs : gaps.length ≤ xs.length + 1)
+    (room : virtualPages bytes slots ≤ (xs.map pages).sum + gaps.sum) :
+    ∃ g ∈ gaps, pages request ≤ g := by
+  have h := shm_bound (request :: xs) bytes slots pos (by simpa using pool) handles
+  have count := (rounding (request :: xs) pos).1
+  simp only [List.length_cons, List.sum_cons, List.map_cons] at count h
+  have req := pos request (by simp)
+  have step : pages request ≤ pages bytes := by unfold pages; omega
+  have extra := Nat.mul_le_mul (show xs.length ≤ min bytes slots - 1 by omega)
+    (show pages request - 1 ≤ pages bytes - 1 by omega)
+  apply Classical.byContradiction
+  intro missing
+  have small := small_gaps gaps (pages request) (by
+    intro g hg
+    exact Nat.lt_of_not_ge (fun ge => missing ⟨g, hg, ge⟩))
+  have lim := Nat.mul_le_mul_right (pages request - 1) runs
+  rw [Nat.succ_mul] at lim
+  unfold virtualPages at room
+  have nonempty : 0 < pages request := by unfold pages; omega
+  omega
 
-theorem other_denied (p : HalPool) (task other i a width : Nat)
-    (held : p.loan = some (i, task)) (different : i ≠ slot a ∨ task ≠ other) :
-    p.access other a width = none := by
-  have ne : (i, task) ≠ (slot a, other) := by
-    intro eq
-    exact different.elim (fun h => h (congrArg Prod.fst eq)) (fun h => h (congrArg Prod.snd eq))
-  simp only [access, held, Option.some.injEq, ne, false_and, and_false, ↓reduceIte]
+end Capacity
 
-theorem after_release (p : HalPool) (task a width : Nat) :
-    p.release.access task a width = none := by simp [access, release]
 
-theorem loan_access (p q : HalPool) (task a width : Nat)
-    (lent : p.lend (slot a) task = some q) (fits : a % 4096 + width ≤ p.size) :
-    q.access task a width = some (slot a * p.size + a % 4096) := by
-  unfold lend at lent
+def pack (id page flags owner : Nat) :=
+  id * 1048576 + page * 4096 + flags * 256 + owner
+
+theorem roundtrip (id page flags owner : Nat) (a : id < 4096) (b : page < 256)
+    (c : flags < 16) (d : owner < 256) :
+    let w := pack id page flags owner
+    w < 2^32 ∧ w / 1048576 = id ∧ w / 4096 % 256 = page ∧
+    w / 256 % 16 = flags ∧ w % 256 = owner := by
+  simp only [pack]
+  omega
+
+structure Span where
+  base : Nat
+  bytes : Nat
+
+def readByte (s : Span) (ram : Nat → Nat) (i : Nat) :=
+  if i < s.bytes then ram (s.base + i) else 0
+
+def store (s : Span) (ram data : Nat → Nat) :=
+  fun a => if s.base ≤ a ∧ a < s.base + s.bytes then data (a - s.base) else ram a
+
+abbrev Bytes := Nat → Nat
+
+/-- A leaf receives only the checked span and memory, never the mapping state. -/
+structure MemoryOps where
+  read : Span → Bytes → Bytes
+  write : Span → Bytes → Bytes → Bytes
+
+def bufferOps : MemoryOps := ⟨readByte, store⟩
+
+structure Backing where
+  base : Nat
+  size : Nat
+  padded : Bool
+  firstVpn : Nat
+  ops : MemoryOps
+
+structure Entry where
+  vpn : Nat
+  word : Nat
+  ctx : Backing
+
+def Entry.offset (e : Entry) := e.word / 4096 % 256 * 4096
+def Entry.base (e : Entry) := e.ctx.base + e.offset
+def Entry.count (e : Entry) := min 4096 (e.ctx.size - e.offset)
+def Entry.padded (e : Entry) := e.ctx.padded
+
+abbrev Table := Nat → Option Nat
+abbrev Memory := Nat → Option Backing
+abbrev Cache := Nat → Option Entry
+
+def decode (mem : Memory) (vpn word : Nat) : Option Entry := do
+  let b ← mem (word / 1048576)
+  let page := word / 4096 % 256
+  let off := page * 4096
+  guard (b.firstVpn + page = vpn ∧ off < b.size)
+  return ⟨vpn, word, b⟩
+
+theorem second_page (mem : Memory) (b : Backing) (h : mem 1 = some b)
+    (size : b.size = 6000) :
+    (decode mem (b.firstVpn + 1) (pack 1 1 14 7)).map (fun e => (e.base, e.count)) =
+      some (b.base + 4096, 1904) := by
+  simp [decode, pack, h, size, guard, Entry.base, Entry.offset, Entry.count]
+
+def index (vpn mask : Nat) :=
+  let t := vpn ^^^ (vpn >>> 10)
+  (t ^^^ (t >>> 5)) &&& mask
+
+theorem fc_indices : [index 0xD0000 31, index 0xE0000 31, index 0xF0000 31] =
+    [26, 28, 30] := by decide
+
+def walk (t : Table) (m : Memory) (v : Nat) := (t v).bind (decode m v)
+def lookup (t : Table) (m : Memory) (c : Cache) (mask v : Nat) : Option Entry :=
+  match c (index v mask) with
+  | some e => if e.vpn = v then some e else walk t m v
+  | none => walk t m v
+
+def Coherent (t : Table) (m : Memory) (c : Cache) (mask : Nat) :=
+  ∀ v e, c (index v mask) = some e → e.vpn = v → walk t m v = some e
+
+theorem lookup_eq (t : Table) (m : Memory) (c : Cache) (mask v : Nat)
+    (h : Coherent t m c mask) : lookup t m c mask v = walk t m v := by
+  unfold lookup
+  split
+  · split
+    · exact (h _ _ (by assumption) (by assumption)).symm
+    · rfl
+  · rfl
+
+def refill (c : Cache) (mask v : Nat) (e : Option Entry) : Cache :=
+  fun i => if i = index v mask then e else c i
+
+theorem refill_coherent (t : Table) (m : Memory) (c : Cache) (mask v : Nat)
+    (h : Coherent t m c mask) : Coherent t m (refill c mask v (walk t m v)) mask := by
+  intro u e hit tag
+  simp only [refill] at hit
+  split at hit
+  · have original := hit
+    unfold walk at hit
+    cases ht : t v with
+    | none => simp [ht] at hit
+    | some w =>
+      cases hm : m (w / 1048576) with
+      | none => simp [ht, decode, hm] at hit
+      | some b =>
+        simp [ht, decode, hm, guard] at hit
+        split at hit
+        · simp at hit
+          subst e
+          simp only at tag
+          rw [← tag]
+          exact original
+        · contradiction
+  · exact h u e hit tag
+
+def revoke (t : Table) (v : Nat) : Table := fun u => if u = v then none else t u
+
+theorem after_revoke (t : Table) (m : Memory) (c : Cache) (mask v : Nat) :
+    lookup (revoke t v) m (refill c mask v none) mask v = none := by
+  simp [lookup, refill, walk, revoke]
+
+theorem revoke_coherent (t : Table) (m : Memory) (c : Cache) (mask v : Nat)
+    (h : Coherent t m c mask) : Coherent (revoke t v) m (refill c mask v none) mask := by
+  intro u e hit tag
+  by_cases eq : index u mask = index v mask
+  · simp [refill, eq] at hit
+  have diff : u ≠ v := fun huv => eq (by rw [huv])
+  simpa [walk, revoke, diff] using h u e (by simpa [refill, eq] using hit) tag
+
+/-- ID zero is the one live HAL buffer per runtime. Hardware addresses
+come from the driver. PTE capacity and the VPN must be available first. -/
+structure Domain where
+  table : Table
+  memory : Memory
+  cache : Cache
+  mask : Nat
+
+def lendHal (r : Domain) (room : Bool) (task vpn base size : Nat) : Option Domain :=
+  if room ∧ (r.memory 0).isNone ∧ (r.table vpn).isNone ∧
+      vpn / 65536 = 13 ∧ 0 < task ∧ task < 255 ∧ 0 < size ∧ size ≤ 4096 ∧
+      base + size ≤ 2^32 then
+    some { r with
+      table := fun v => if v = vpn then some (pack 0 0 14 task) else r.table v
+      memory := fun i => if i = 0 then some ⟨base, size, true, vpn, bufferOps⟩ else r.memory i
+      cache := refill r.cache r.mask vpn none }
+  else none
+
+theorem busy (r : Domain) (b : Backing) (held : r.memory 0 = some b)
+    (room : Bool) (task vpn base size : Nat) :
+    lendHal r room task vpn base size = none := by simp [lendHal, held]
+
+theorem no_room (r : Domain) (task vpn base size : Nat) :
+    lendHal r false task vpn base size = none := by simp [lendHal]
+
+theorem hal_translation (r next : Domain) (room : Bool) (task vpn base size : Nat)
+    (lent : lendHal r room task vpn base size = some next) :
+    lookup next.table next.memory next.cache next.mask vpn =
+      some ⟨vpn, pack 0 0 14 task, ⟨base, size, true, vpn, bufferOps⟩⟩ ∧
+    next.memory 0 = some ⟨base, size, true, vpn, bufferOps⟩ := by
+  unfold lendHal at lent
   split at lent
-  · rename_i ready
+  · rename_i pre
     cases lent
-    simp [access, ready.1, ready.2.1, fits]
+    have id : pack 0 0 14 task / 1048576 = 0 := by unfold pack; omega
+    have page : pack 0 0 14 task / 4096 % 256 = 0 := by unfold pack; omega
+    have pos : 0 < size := by omega
+    simp [lookup, refill, walk, decode, id, page, pos, guard]
   · contradiction
 
-end HalPool
+def permissionDivisor (write : Bool) := if write then 512 else 1024
+
+def access (e : Entry) (task off width : Nat) (write : Bool) : Option Span :=
+  let owner := e.word % 256
+  let perm := permissionDivisor write
+  if e.word / 2048 % 2 = 1 ∧ e.word / perm % 2 = 1 ∧
+     (owner = 0 ∨ (owner = task ∧ owner < 255)) ∧ off + width ≤ 4096 ∧
+     (e.padded ∨ off + width ≤ e.count) then
+    some ⟨e.base + min off e.count, min width (e.count - off)⟩
+  else none
+
+theorem other_denied (e : Entry) (task off width : Nat) (write : Bool)
+    (owned : e.word % 256 ≠ 0) (other : e.word % 256 ≠ task) :
+    access e task off width write = none := by simp [access, owned, other]
+
+theorem span_bound (e : Entry) (task off width : Nat) (write : Bool) (s : Span)
+    (ok : access e task off width write = some s) :
+    s.base + s.bytes ≤ e.base + e.count ∧ s.bytes ≤ width ∧ off + width ≤ 4096 := by
+  simp only [access] at ok
+  split at ok
+  · cases ok
+    simp only
+    omega
+  · contradiction
+
+theorem padding (e : Entry) (task off width : Nat) (write : Bool) (s : Span)
+    (ok : access e task off width write = some s) (past : e.count ≤ off)
+    (ram data : Nat → Nat) (i : Nat) : readByte s ram i = 0 ∧ store s ram data = ram := by
+  have z : s.bytes = 0 := by
+    simp only [access] at ok
+    split at ok
+    · cases ok
+      simp [Nat.sub_eq_zero_of_le past]
+    · contradiction
+  simp [readByte, z]
+  funext a
+  simp [store, z]
+  omega
+
+structure Endpoint where
+  ops : MemoryOps
+  span : Span
+
+def translate (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
+    (write : Bool) : Option Endpoint := do
+  let e ← lookup t m c mask (a / 4096)
+  guard (13 ≤ a / 0x10000000 ∧ a / 0x10000000 ≤ 15)
+  let s ← access e task (a % 4096) width write
+  return ⟨e.ctx.ops, s⟩
+
+def dispatch (ep : Option Endpoint) (ram : Bytes) (data : Option Bytes) :=
+  ep.map fun e => match data with
+    | none => e.ops.read e.span ram
+    | some bytes => e.ops.write e.span ram bytes
+
+theorem cached_dispatch (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
+    (h : Coherent t m c mask) (ram : Bytes) (data : Option Bytes) :
+    dispatch (translate t m c mask task a width data.isSome) ram data =
+    dispatch (translate t m (fun _ => none) mask task a width data.isSome) ram data := by
+  have cold : Coherent t m (fun _ => none) mask := by simp [Coherent]
+  simp only [translate, lookup_eq t m c mask _ h, lookup_eq t m _ mask _ cold]
+
+theorem revoked_dispatch (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
+    (ram : Bytes) (data : Option Bytes) :
+    dispatch (translate (revoke t (a / 4096)) m (refill c mask (a / 4096) none)
+      mask task a width data.isSome) ram data = none := by
+  simp [translate, after_revoke, dispatch]
+
+def vdma (dst src : Option Endpoint) (ram : Bytes) : Option Bytes := do
+  let d ← dst
+  let s ← src
+  return d.ops.write d.span ram (s.ops.read s.span ram)
+
+theorem preflight (ep : Option Endpoint) (ram : Bytes) :
+    vdma none ep ram = none ∧ vdma ep none ram = none := by cases ep <;> exact ⟨rfl, rfl⟩
+
+theorem vdma_buffer (d s : Span) (ram : Bytes) (a : Nat) :
+    (vdma (some ⟨bufferOps, d⟩) (some ⟨bufferOps, s⟩) ram).map (fun r => r a) =
+      some (if d.base ≤ a ∧ a < d.base + d.bytes then
+        if a - d.base < s.bytes then ram (s.base + (a - d.base)) else 0
+      else ram a) := by rfl
+
+/-- Even an empty transfer validates the addressed bytes, without invoking a leaf. -/
+def transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src len : Nat)
+    (ram : Bytes) : Option Bytes := do
+  let d ← translate t m c mask task dst (max len 1) true
+  let s ← translate t m c mask task src (max len 1) false
+  if len = 0 then some ram else vdma (some d) (some s) ram
+
+theorem empty_transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src : Nat)
+    (ram : Bytes) :
+    transfer t m c mask task dst src 0 ram =
+      if (translate t m c mask task dst 1 true).isSome &&
+         (translate t m c mask task src 1 false).isSome then some ram else none := by
+  unfold transfer
+  rw [show max 0 1 = 1 by rfl]
+  cases translate t m c mask task dst 1 true <;>
+    cases translate t m c mask task src 1 false <;> rfl
+
+theorem cached_transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src len : Nat)
+    (h : Coherent t m c mask) (ram : Bytes) :
+    transfer t m c mask task dst src len ram =
+    transfer t m (fun _ => none) mask task dst src len ram := by
+  have cold : Coherent t m (fun _ => none) mask := by simp [Coherent]
+  simp only [transfer, translate, lookup_eq t m c mask _ h, lookup_eq t m _ mask _ cold]
+
+end Stage3
 
 /-- A backing identity is not a physical address. Imports repeat the identity.
     The runtime checks high addresses with the same task and operation. -/
@@ -288,33 +614,35 @@ structure Runtime where
   binding : Nat → Nat
   size : Nat → Nat
   window : Nat
-  hal : HalPool
-  pages : Page → Nat → Nat
-  device : Nat → Nat → Bool → Nat → Option Nat
+  table : Stage3.Table
+  memory : Stage3.Memory
+  cache : Stage3.Cache
+  mask : Nat
+  registers : Registers
 
 inductive Target where
   | linear (backing offset : Nat)
-  | buffer (offset : Nat)
   | register (value : Nat)
-  | mapped (destination : Nat)
+  | mapped (destination : Stage3.Endpoint)
 
 def resolve (r : Runtime) (m task : Nat) (write : Bool) (a width : Nat) : Option Target :=
   if a < vmmioBase then
     let b := r.binding m
     if a + width ≤ min vmmioBase (min r.window (r.size b)) then some (.linear b a) else none
-  else if a / 0x10000000 = 12 then (readStatic r.pages a width write).map Target.register
-  else if a / 0x10000000 = 13 then (r.hal.access task a width).map Target.buffer
-  else (r.device task a write width).map Target.mapped
+  else if a / 0x10000000 = 12 then (readStatic r.registers.word a width write).map Target.register
+  else (Stage3.translate r.table r.memory r.cache r.mask task a width write).map Target.mapped
 
-theorem hal_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
-    (fc : a / 0x10000000 = 13) :
-    resolve r m task write a width = (r.hal.access task a width).map Target.buffer := by
+theorem stage3_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
+    (fc : 13 ≤ a / 0x10000000) :
+    resolve r m task write a width =
+      (Stage3.translate r.table r.memory r.cache r.mask task a width write).map Target.mapped := by
   have high : ¬ a < vmmioBase := by unfold vmmioBase; omega
-  simp [resolve, high, fc]
+  have other : a / 0x10000000 ≠ 12 := by omega
+  simp [resolve, high, other]
 
 theorem static_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
     (fc : a / 0x10000000 = 12) :
-    resolve r m task write a width = (readStatic r.pages a width write).map Target.register := by
+    resolve r m task write a width = (readStatic r.registers.word a width write).map Target.register := by
   have high : ¬ a < vmmioBase := by unfold vmmioBase; omega
   simp [resolve, high, fc]
 

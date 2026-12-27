@@ -309,7 +309,7 @@ test("TEST-CFG-09: charge padding without lending it and reject invalid configur
 });
 
 test("TEST-MEM-01/04/05: only the live guest can use its configured instance slot", () => {
-  const sys = createSystem({ instanceId: 1, config: { maxGuestVms: 2, runtimeArenaBytes: 1832, taskHeapSizes: [1536, 512] } });
+  const sys = createSystem({ instanceId: 1, config: { maxGuestVms: 2, runtimeArenaBytes: 1784, taskHeapSizes: [1536, 512] } });
   const { coos, memory } = sys;
   const guest = sys.runGuest("guest", "main");
   assert.ok(guest.ok);

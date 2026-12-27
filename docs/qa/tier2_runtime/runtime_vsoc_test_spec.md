@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VSOC-01 | vSoCはTier3実装の内部ヘッダに依存しない | - | 依存関係と`vsoc_harness`のメンバ型を確認 | 具象依存型はハーネスのメンバ型としてコンパイル時に固定する。依存注入に仮想呼出しや実行時型探索を使わない。C ABIコールバック境界は対応するABI契約に従う | `{META_StaticDI}` |
 | TEST-VSOC-02 | Interpreter/JIT entry signature | インタープリタ実行/JIT実行の双方 | 実行入口と関数ポインタ型を確認する | Interpreter handlerとJIT trace entryはいずれも4引数`(ctx, ip*, sp*, rel*)`を使い、先頭3引数が実行状態を表す。`rel`は定数領域ポインタであり、各trace入口でそのtraceの定数領域先頭を指す。ローカル基点はctx内、値は共有スタックにある。物理配置は対象ABI定義で確定し、ARMv8-MはTBD | 「実行エンジン委譲」 |
-| TEST-VSOC-03 | 静的デバイスの結合 | vSoC を生成しモジュールをロード | IPCR と vIRQ を読み、動的な再登録 API の有無を確認する | 固定ページから状態を読める。再登録 API はなく、TLB 統計は変化しない | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
+| TEST-VSOC-03 | 静的デバイスの結合 | vSoC を生成しモジュールをロード | IPCR と vIRQ を読み、動的な再登録 API の有無を確認する | 固定ページから有効値を生成し、保留中の登録値を公開しない。再登録 API はなく、TLB 統計は変化しない | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 
 ### LOOP後方分岐yieldとJITキャッシュ協調
 <!-- traceability: {JIT_BackedgeYield} -->
@@ -59,7 +59,7 @@
 | 入口 | 内部 `memory.copy`、専用import | 同じ転送データを別々の実guestで実行する |
 | 転送元と転送先 | リニアメモリ、DYNAMIC、SHM、PASSTHROUGH | 全16方向を両入口で計画する。各端点に読出し・書込み可能な実マッピングを用意する |
 | 長さ | 1、複数byte、端点の残容量、残容量+1 | 大小による実行経路の切替を期待しない。ゼロ長はBulk Memoryの独立ケースとする |
-| 境界 | 内部、末尾に一致、実容量越え、ページ越え、u32加算の桁あふれ | vMMIOは1ページと実マッピング範囲の両方へ収める。隣接ページが有効でも自動分割を期待しない |
+| 境界 | 内部、末尾に一致、実容量越え、ページ越え、u32加算の桁あふれ | vMMIO は各端点を 1 ページ内に収める。HAL・SHM の最終ページの余白はゼロ読出し・書捨て、Passthrough の実範囲外は拒否する。隣接ページが有効でも自動分割を期待しない |
 | アラインメント | 整列、非整列 | RAM型バック領域を使う。実デバイスはそのアクセス契約に従う |
 | 拒否箇所 | 転送元、転送先、両端 | 単独違反では他方を有効にする。両端違反ではエラーの優先順位を仮定しない |
 | アクセス許可 | 許可、転送元の読出し拒否、転送先の書込み拒否、非所有者 | 方向ごとの共通アクセスゲートを検査する |
@@ -82,7 +82,7 @@
 範囲・権限の拒否、ゼロ長、alias、履歴、完了方式は独立したケースで検査する。
 32構成の正常転送、両端の独立した拒否、次の高リスク条件は固定例にも置く。
 
-- DYNAMICの256byte実容量に対するoffset 255・長さ2を、転送元と転送先で試す。
+- DYNAMIC の 256byte 実容量に対する offset 255・長さ 2 を試す。転送元の後半はゼロ、転送先の後半は破棄されることを確認する。
 - SHMの `mapping_size` 末尾を1byte越える要求を、転送元と転送先で試す。
 - 有効な隣接PTEを用意し、単一要求のページ越えを拒否する。
 - 所有者がTLBを充填した後、非所有者の読出しと書込みを拒否する。
@@ -312,7 +312,7 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | :--- | :--- |
 | 実NativeInterpreter・既存COOS経路。offset 0〜192、長さ0〜64のHypothesisと重複・同一・非重複・ゼロ長の固定例。全65536byteと独立snapshotを比較し、vDMA呼出し0を確認する | TEST-VSOC-60、TEST-VSOC-61。実メモリ末尾、vMMIO端点、非同期対象を含まない |
 | 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
-| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、貸与とownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
+| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、貸与とownerを保存する | 旧実容量境界の証跡。現行のパディング動作の証跡には含めない |
 | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
 
 ### 旧 Python 環境の記録・vDMA転送の検証

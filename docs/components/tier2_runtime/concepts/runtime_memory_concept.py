@@ -21,8 +21,10 @@ from typing import Generic, TypeVar
 
 if __package__:
     from .loader_concept import BumpAllocator
+    from .vmmio_concept import Backing, Stage3Capacity, VMMIOController, VmmioStatus
 else:
     from loader_concept import BumpAllocator
+    from vmmio_concept import Backing, Stage3Capacity, VMMIOController, VmmioStatus
 
 BACKS = ["components/tier2_runtime/runtime_memory.md"]
 
@@ -36,9 +38,12 @@ FB_CONF_MEMORY_POOL_SIZE = 23552  # system_config.md: sum of all sub-pools (byte
 FB_CONF_TASK_HEAP_SIZES = (4096,)  # system_config.md: per-VM-slot partition-size table
 FB_CONF_RUNTIME_BUMP_ARENA_BYTES = 131072  # Separate simulator arena per VM.
 FB_CONF_MAX_TASKS = 16
-FB_CONF_MAX_SHM_PAGES = 32
+FB_CONF_MAX_SHM_PAGES = Stage3Capacity().virtual_pages
+FB_CONF_MAX_SHM_BLOCKS = Stage3Capacity().blocks
 FB_PAGE_SIZE = 4096  # 4KB SHM page size
-FB_CONF_SHM_SIZE = 1024  # Physical SHM backing budget; virtual slots are separate.
+FB_CONF_SHM_SIZE = (
+    Stage3Capacity().shm_bytes
+)  # Physical SHM backing budget; virtual slots are separate.
 FB_WASM_PAGE_SIZE = 65536  # 64KB WASM page size
 # Abstract address used only by this Python model; not an ARM physical address.
 FB_CONF_SHM_SIM_BASE = 0
@@ -160,49 +165,28 @@ class PoolRef(Generic[T]):
 # -----------------------------------------------------------------------------
 
 
-@dataclass
-class VMMIOPTE:
-    page_idx: int
-    physical_addr: int
-    mapping_size: int = FB_PAGE_SIZE
-    is_valid: bool = True
-    read: bool = True
-    write: bool = True
-
-
 class VMMIOPTERegistry:
-    """Simulates Tier 2 runtime_vmmio.md FC=14 SHM page table (PTE without owner_id)."""
+    """Drive the actual Stage 3 model at allocation, revoke and grant."""
 
-    def __init__(self) -> None:
-        self.ptes: dict[int, VMMIOPTE] = {}
+    def __init__(self, capacity: Stage3Capacity) -> None:
+        self.controller = VMMIOController(capacity=capacity)
+        self.ptes = self.controller.ptes
 
-    def map_page(
-        self,
-        page_idx: int,
-        physical_addr: int,
-        read: bool = True,
-        write: bool = True,
-        mapping_size: int = FB_PAGE_SIZE,
-    ) -> None:
-        """Maps an SHM page into vMMIO page table."""
-        assert 0 < mapping_size <= FB_PAGE_SIZE
-        self.ptes[page_idx] = VMMIOPTE(
-            page_idx=page_idx,
-            physical_addr=physical_addr,
-            is_valid=True,
-            read=read,
-            write=write,
-            mapping_size=mapping_size,
+    def map_block(self, slot: ShmSlot) -> None:
+        assert slot.owner is not None
+        self.controller.bind(
+            slot.page_idx + 1,
+            Backing(0xE0000 + slot.page_idx, slot.base_address, slot.size, True),
+            14,
+            slot.owner,
         )
 
-    def unmap_page(self, page_idx: int) -> None:
-        """Unmaps an SHM page from vMMIO: removes PTE and invalidates TLB entry."""
-        if page_idx in self.ptes:
-            del self.ptes[page_idx]
+    def unmap_block(self, slot: ShmSlot) -> None:
+        for i in slot.pages:
+            self.controller.unmap_page(0xE0000 + i)
 
     def is_mapped(self, page_idx: int) -> bool:
-        """Checks if a page is currently mapped."""
-        return page_idx in self.ptes and self.ptes[page_idx].is_valid
+        return 0xE0000 + page_idx in self.ptes
 
 
 # -----------------------------------------------------------------------------
@@ -222,8 +206,12 @@ class ShmSlot:
     pins: set[SharedPin] = field(default_factory=set)
 
     @property
+    def pages(self) -> range:
+        return range(self.page_idx, self.page_idx + (self.size + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE)
+
+    @property
     def shm_id(self) -> int:
-        return self.page_idx << 8  # One block per virtual page, slot_idx = 0.
+        return self.page_idx << 8  # First reserved page, slot_idx = 0.
 
 
 class SharedPin:
@@ -289,7 +277,7 @@ class SharedBlock:
         """Close access immediately. The last pin releases the reservation."""
         if self._is_active:
             self._is_active = False
-            self._manager.vmmio_registry.unmap_page(self.page_idx)
+            self._manager.vmmio_registry.unmap_block(self._slot)
             self._slot.owner = None
             if not self._slot.pins:
                 self._manager._reclaim(self._slot)
@@ -323,15 +311,16 @@ class MemoryManager:
         self,
         *,
         shm_capacity: int = FB_CONF_SHM_SIZE,
+        max_shm_blocks: int = FB_CONF_MAX_SHM_BLOCKS,
         task_heap_sizes: tuple[int, ...] = FB_CONF_TASK_HEAP_SIZES,
         heap_alignment: int = 1,
     ) -> None:
-        assert 0 <= shm_capacity <= FB_CONF_SHM_SIZE
+        assert 0 <= shm_capacity <= FB_CONF_MAX_SHM_PAGES * FB_PAGE_SIZE
         self.shm_capacity = shm_capacity
         self.pool_base: int = 0
         self.pool_size: int = 0
         self.total_allocated_bytes: int = 0
-        self.vmmio_registry = VMMIOPTERegistry()
+        self.vmmio_registry = VMMIOPTERegistry(Stage3Capacity(shm_capacity, max_shm_blocks))
         self.layouts = vm_layouts(task_heap_sizes, heap_alignment)
         self._alignment = heap_alignment
         self._typed_capacity = 0
@@ -513,21 +502,33 @@ class MemoryManager:
             )
 
         base = next((addr for addr, length in self._free_intervals() if length >= size), None)
+        count = (size + FB_PAGE_SIZE - 1) // FB_PAGE_SIZE
+        occupied = {i for slot in self.shm_slots.values() for i in slot.pages}
         page = next(
-            (i for i in range(FB_CONF_MAX_SHM_PAGES) if (i << 8) not in self.shm_slots), None
+            (
+                i
+                for i in range(FB_CONF_MAX_SHM_PAGES - count + 1)
+                if occupied.isdisjoint(range(i, i + count))
+            ),
+            None,
         )
-        if base is None or page is None or self.total_allocated_bytes + size > self.pool_size:
+        if (
+            base is None
+            or len(self.shm_slots) >= self.vmmio_registry.controller.capacity.blocks
+            or self.total_allocated_bytes + size > self.pool_size
+        ):
             return Result(
                 error=MemoryErrorResult(
                     "ERR_SHM_EXHAUSTED",
                     RecoveryStrategy(
-                        RecoveryAction.DEGRADE, "No fitting SHM interval or virtual slot"
+                        RecoveryAction.DEGRADE, "No fitting SHM interval or block slot"
                     ),
                 )
             )
 
+        assert page is not None, "configured SHM virtual capacity violated"
         slot = ShmSlot(page, base, size, caller_task_id)
-        self.vmmio_registry.map_page(page, base, mapping_size=size)
+        self.vmmio_registry.map_block(slot)
         self.shm_slots[slot.shm_id] = slot
         self.total_allocated_bytes += size
         return Result(value=SharedBlock(self, slot))
@@ -539,7 +540,7 @@ class MemoryManager:
         block._is_active = False
         block._is_in_flight = True
         block._slot.owner = FB_TASK_ID_FLIGHT
-        self.vmmio_registry.unmap_page(block.page_idx)
+        self.vmmio_registry.unmap_block(block._slot)
         return block.shm_id
 
     def _grant_from_ipc(self, transfer: SharedBlock, receiver: int) -> None:
@@ -551,7 +552,7 @@ class MemoryManager:
         transfer._is_in_flight = False
         slot.owner = receiver
         slot.claimable = True
-        self.vmmio_registry.map_page(slot.page_idx, slot.base_address, mapping_size=slot.size)
+        self.vmmio_registry.map_block(slot)
 
     def claim(self, receiver_task_id: int, shm_id: int) -> Result[SharedBlock]:
         """Claim a shared memory block after Grant phase is completed."""
@@ -903,9 +904,9 @@ def test_mem_10b_shared_block_vmmio_pte_flight_and_claim() -> None:
     # During flight, page is unmapped (blocking stale access)
     assert not mm.vmmio_registry.is_mapped(page_idx)
     mm._grant_from_ipc(sb, 2)
-    pte = mm.vmmio_registry.ptes[page_idx]
+    pte = mm.vmmio_registry.ptes[0xE0000 + page_idx]
     claimed_sb = mm.claim(receiver_task_id=2, shm_id=sb.shm_id).unwrap()
-    assert mm.vmmio_registry.ptes[page_idx] is pte
+    assert mm.vmmio_registry.ptes[0xE0000 + page_idx] is pte
     assert claimed_sb.get_owner() == 2
 
 
@@ -966,8 +967,9 @@ def test_mem_36_delayed_reuse() -> None:
     mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
     a = mm.allocate_shared(1, 64).unwrap()
     b = mm.allocate_shared(2, 128).unwrap()
-    b_pte = mm.vmmio_registry.ptes[b.page_idx]
-    assert b_pte.physical_addr == FB_CONF_SHM_SIM_BASE + 64 and b_pte.mapping_size == 128
+    b_pte = mm.vmmio_registry.ptes[0xE0000 + b.page_idx]
+    backing = mm.vmmio_registry.controller.memory[b_pte >> 20]
+    assert backing.base == FB_CONF_SHM_SIM_BASE + 64 and backing.size == 128
     first, second = a.pin(1), a.pin(1)
     _check_shm_budget(mm, 0, 192, 0)
     a.release(1)
@@ -989,8 +991,8 @@ def test_mem_36_delayed_reuse() -> None:
     _check_shm_budget(mm, 64, 128, 0)
     c = mm.allocate_shared(3, 64).unwrap()
     assert c.base_address == FB_CONF_SHM_SIM_BASE and c.shm_id == a.shm_id
-    assert mm.vmmio_registry.ptes[b.page_idx] is b_pte
-    assert b.get_address(2) == b_pte.physical_addr
+    assert mm.vmmio_registry.ptes[0xE0000 + b.page_idx] is b_pte
+    assert b.get_address(2) == backing.base
     _check_shm_budget(mm, 0, 192, 0)
     first.finish()
     b.drop()
@@ -1021,7 +1023,7 @@ def test_mem_37_fragmentation_and_merge() -> None:
 
 def test_mem_38_slot_pinned_across_transfer() -> None:
     """TEST-MEM-38: R reserves its page even when physical space remains."""
-    mm = MemoryManager()
+    mm = MemoryManager(max_shm_blocks=FB_CONF_MAX_SHM_PAGES)
     mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
     a = mm.allocate_shared(1, 1).unwrap()
     pin = a.pin(1)
@@ -1093,6 +1095,46 @@ def test_mem_13_query_and_check_ownership_are_removed() -> None:
     assert not hasattr(mm, "check_ownership"), "check_ownership() API must be removed"
 
 
+def test_multipage_reference_revocation() -> None:
+    mm = MemoryManager(shm_capacity=8192)
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    prefix = mm.allocate_shared(1, 100).unwrap()
+    block = mm.allocate_shared(2, 6000).unwrap()
+    suffix = mm.allocate_shared(3, 100).unwrap()
+    assert (prefix.page_idx, block.page_idx, suffix.page_idx) == (0, 1, 3)
+    ctrl = mm.vmmio_registry.controller
+    addr = 0xE0001000
+    assert ctrl.access(addr + 5999, False, 2) == (
+        VmmioStatus.OK_PHYSICAL,
+        block.base_address + 5999,
+    )
+    assert ctrl.access(addr + 6000, False, 2)[0] == VmmioStatus.OK_PADDED
+    mm._revoke_from_ipc(block, 2)
+    for offset in (0, 4096):
+        assert ctrl.access(addr + offset, False, 2)[0] == VmmioStatus.UNREGISTERED_PAGE
+    mm._grant_from_ipc(block, 3)
+    assert ctrl.access(addr + 4096, False, 2)[0] == VmmioStatus.OWNER_MISMATCH
+    assert ctrl.access(addr + 4096, False, 3)[0] == VmmioStatus.OK_PHYSICAL
+
+
+def test_all_stage3_slots_live() -> None:
+    mm = MemoryManager()
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    ctrl = mm.vmmio_registry.controller
+    ctrl.bind(4095, Backing(0xF0000, 0x40000000, 4096, False), 14, 0)
+    loan = ctrl.hal.lend(3, 7)
+    assert loan is not None
+    blocks = [mm.allocate_shared(7, 100).unwrap() for _ in range(4)]
+    assert len(ctrl.ptes) == ctrl.capacity.ptes == 6
+    _expect_exhausted(mm, 1)
+    for block in blocks:
+        va = 0xE0000000 + block.page_idx * 4096
+        assert ctrl.access(va, False, 7) == (VmmioStatus.OK_PHYSICAL, block.base_address)
+        block.release(7)
+    assert ctrl.hal.release(loan, 7)
+    assert len(ctrl.ptes) == 1
+
+
 # =============================================================================
 # Main Runner
 # =============================================================================
@@ -1119,4 +1161,6 @@ if __name__ == "__main__":
     test_mem_11_shared_block_raii_auto_deallocate()
     test_mem_12_shm_id_kv_pair_encoding()
     test_mem_13_query_and_check_ownership_are_removed()
+    test_multipage_reference_revocation()
+    test_all_stage3_slots_live()
     print("[PASS] All runtime memory software-contract concept tests passed successfully.")

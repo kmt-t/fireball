@@ -285,6 +285,7 @@ export class RuntimeMemory implements MemoryContract {
 
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError> {
     if (!this.checkOwnerAuthority(ownerTask)) return err("invalid_owner");
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > this.config.shmPoolBytes) return err("out_of_bounds");
     const slotIdx = this.freeShmSlots.pop();
     if (slotIdx === undefined) {
       return err("out_of_memory");

@@ -17,7 +17,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-MEM-06 | ゲストRAM基点の64KB整列 | WASMページサイズに整列した基点と非整列基点 | 64KB整列基点で初期化後、4KBずれた基点で再初期化する | 整列基点では初期化に成功し、非整列基点では`AssertionError`となる | `runtime_memory_concept.py` |
 | TEST-MEM-07 | 共有ブロック確保時のvMMIO PTE登録 | 初期化済みメモリマネージャと共有メモリ要求 | 512バイトの共有ブロックを確保し、割当ページの登録状態を確認する | 確保に成功し、対応するvMMIO PTEが登録済みとなる | `runtime_memory_concept.py` |
-| TEST-MEM-14 | 4KB仮想予約スロットの所有権分離 | タスク1とタスク2が`allocate-shared`実行 | 割り当てられた`page_idx`を比較 | 各ブロックは異なる4KB仮想予約スロット（異なる`page_idx`）を占有し、物理SHMバイト予算は要求サイズ分だけ増える | 「4KB仮想予約と可変長物理バック領域」 |
+| TEST-MEM-14 | 4KB仮想予約スロットの所有権分離 | タスク1とタスク2が`allocate-shared`実行（6000B の複数ページ例を含む） | 割り当てられた`page_idx`を比較 | 各ブロックは重ならない連続 4KB 仮想予約スロットを必要数占有し、物理SHMバイト予算は要求サイズ分だけ増える | 「4KB仮想予約と可変長物理バック領域」 |
 | TEST-MEM-15 | vMMIO FC=14マッピングとTLBフラッシュ連動 | 共有メモリ操作 | `allocate_shared` → IPC Revoke → Grant → `claim` → `drop` を実行 | vMMIO FC=14 PTEのマップ／アンマップと連動して対応VPNのTLBスロットが即座にフラッシュされる | 「共有メモリマッピングと仮想化リスナーへのコールバック委譲」 |
 | TEST-MEM-16 | 他タスク所有SHMページへのvMMIOアクセス遮断 | タスク1がSHM確保しPTEがマップ済み | タスク2のコンテキストで同じページへvMMIOアクセス | `OWNER_MISMATCH`により拒絶される。Revoke後にPTEがない場合は`UNREGISTERED_PAGE`となる | runtime_vmmio.md |
 | TEST-MEM-34 | 同一主体・同一番号での再貸与 | 旧所有ビューまたは旧 IPC 要求を保持 | 世代なしで A→B→A と移譲する。TS では受信後に同じスロットを世代が一周するまで再確保し、旧要求へ返信し送信者を終了する | 旧ビューでの参照・再移譲を拒み、旧ビューの破棄が現貸与に影響しない。現所有者が利用できる新領域を旧要求から移譲・回収できない | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) と [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) |

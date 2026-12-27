@@ -795,8 +795,8 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
   }
 });
 
-test("TEST-VMMIO-29: FC=13 fixed loans use no PTE, check every access and end on task exit", () => {
-  const sys = createSystem({ config: { vmmioMaxPtes: 1, halBufferSize: 256 } });
+test("TEST-VMMIO-29: FC=13 driver loans use a shared PTE and TLB, check every access and end on task exit", () => {
+  const sys = createSystem({ config: { halBufferSize: 256 } });
   const { coos, hal, vsoc } = sys;
   const a = mustOk(coos.registerTask("a", "runtime", () => "yield"));
   const b = mustOk(coos.registerTask("b", "runtime", () => "yield"));
@@ -809,20 +809,23 @@ test("TEST-VMMIO-29: FC=13 fixed loans use no PTE, check every access and end on
   assert.equal(loan.offset, 3 * 256);
   assert.deepEqual(hal.mapBuffer(0), { ok: false, error: "retry" });
   assert.equal(hal.mapBuffer(4).ok, false);
-  assert.ok(mem.storeU32(base+252, 42, a).ok);
-  assert.deepEqual(mem.loadU32(base+253, a), { ok: false, error: "oob_access" });
+  assert.ok(mem.storeU32(base + 252, 42, a).ok);
+  assert.ok(mem.storeU32(base + 255, 0xdeadbeef, a).ok);
+  assert.equal(mustOk(mem.loadU32(base + 255, a)), 0xef);
+  assert.ok(mem.storeU32(base + 252, 42, a).ok);
+  assert.equal(mem.loadU32(base + 4093, a).ok, false);
   assert.deepEqual(mem.loadU32(base, b), { ok: false, error: "owner_mismatch" });
   assert.equal(mem.storeU8(base, 1, undefined).ok, false);
   assert.equal(coos.runAsTask(b, () => hal.unmapBuffer(loan.handle)).ok, false);
-  assert.ok(mem.transferVdma(0, base+252, 4, a).ok);
-  assert.equal(mustOk(mem.loadU32(0,a)), 42);
-  assert.equal(mem.transferVdma(0, base+252, 4, b).ok, false);
-  assert.equal(mem.transferVdma(base+253, 0, 4, a).ok, false);
+  assert.ok(mem.transferVdma(0, base + 252, 4, a).ok);
+  assert.equal(mustOk(mem.loadU32(0, a)), 42);
+  assert.equal(mem.transferVdma(0, base + 252, 4, b).ok, false);
+  assert.ok(mem.transferVdma(base + 253, 0, 4, a).ok);
   assert.ok(coos.terminateTask(a).ok);
   assert.deepEqual(mem.loadU32(base, a), { ok: false, error: "unregistered_page" });
   assert.ok(coos.runAsTask(b, () => hal.mapBuffer(3)).ok);
-  assert.equal(mustOk(mem.loadU32(base+252, b)), 0);
+  assert.equal(mustOk(mem.loadU32(base + 252, b)), 0);
   assert.equal(mem.loadU32(base, a).ok, false);
-  assert.deepEqual([mem.tlbHits, mem.tlbMisses], stats);
+  assert.ok(mem.tlbHits > stats[0]! && mem.tlbMisses > stats[1]!);
   sys.destroy();
 });

@@ -25,6 +25,32 @@ theorem single_interrupt_fifo {E : Type} (actions : List (Action E)) :
 
 def guestBytes : Nat := 1024 + 4  -- byte samples and a u32 counter
 
+/-- The PTE array is part of the single vMMIO/vIRQ reservation.
+    The residual includes TLB, bitmap, vIRQ, control and alignment. -/
+def pteBytes (bytes slots pt : Nat) :=
+  8 * Fireball.Tier2.AddressSpace.Stage3.Capacity.ptes bytes slots pt
+
+def referencePtes := pteBytes 1024 4 1
+def vmmioLimit := 2048
+
+theorem pte_budget :
+    referencePtes = 48 ∧ 64 * 8 - referencePtes = 464 ∧
+    vmmioLimit - referencePtes = 2000 ∧
+    Fireball.Tier2.AddressSpace.Stage3.Capacity.virtualPages 1024 4 = 4 := by decide
+
+/-- Candidate 32-bit layout, excluding bindings, alignment and controller metadata. -/
+def registrationBytes (nodes : Nat) := 8 * nodes + (nodes + 7) / 8
+def referenceSubtotal := referencePtes + 32 * (4 + 4 + 4) + registrationBytes 13 + 4 + 4
+
+theorem ops_budget :
+    registrationBytes 13 = 106 ∧ referenceSubtotal = 546 ∧
+    ∀ rest : Nat, referenceSubtotal + rest ≤ vmmioLimit ↔ rest ≤ 1502 := by
+  unfold referenceSubtotal referencePtes pteBytes registrationBytes vmmioLimit
+  change 106 = 106 ∧ 546 = 546 ∧ ∀ rest : Nat, 546 + rest ≤ 2048 ↔ rest ≤ 1502
+  refine ⟨rfl, rfl, ?_⟩
+  intro rest
+  omega
+
 def nonKernelBytes : Nat :=
   1024 +  -- IPC router and metadata
   1536 +  -- HAL and device buffers
@@ -32,7 +58,7 @@ def nonKernelBytes : Nat :=
   6144 +  -- runtime and loader arena
    512 +  -- interpreter operand stack
    512 +  -- interpreter local stack
-  2048 +  -- vMMIO and vIRQ
+  vmmioLimit +  -- vMMIO and vIRQ
   guestBytes +
   2048    -- other static metadata
 
@@ -43,6 +69,15 @@ def totalBytes : Nat := staticBytes + stackBytes
 theorem static_fits : staticBytes = 19972 ∧ staticBytes ≤ 21 * 1024 := by decide
 
 theorem ram_fits : totalBytes = 28164 ∧ totalBytes + 4604 = 32 * 1024 := by decide
+
+theorem with_vmmio (bytes slots pt other : Nat)
+    (fits : pteBytes bytes slots pt + other ≤ vmmioLimit) :
+    let used := staticBytes - vmmioLimit + pteBytes bytes slots pt + other
+    used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024 := by
+  have h := static_fits
+  unfold vmmioLimit at *
+  unfold stackBytes
+  omega
 
 /-- Substitute the candidate kernel layout while keeping all other reservations. -/
 theorem with_kernel (extra : Nat) (h : extra ≤ 320) :

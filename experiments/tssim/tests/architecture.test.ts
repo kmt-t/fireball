@@ -95,7 +95,7 @@ test("Fixed-capacity discipline: zero Map/Set in tssim src/", () => {
 });
 
 test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static / 32KB RAM limits", async () => {
-  const { DEFAULT_SYSTEM_CONFIG: cfg } = await import("../src/tier1_core/config.ts");
+  const { DEFAULT_SYSTEM_CONFIG: cfg, planVmmio } = await import("../src/tier1_core/config.ts");
   assert.equal(cfg.operandStackWords * 4, 512); // FB_CONF_INTERP_OPSTACK_SIZE
   assert.equal(cfg.localStackWords * 4, 512); // FB_CONF_INTERP_LOCALSTACK_SIZE
   assert.equal(cfg.maxCallDepth, 32); // FB_CONF_MAX_NESTING_DEPTH
@@ -107,6 +107,7 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   assert.equal(cfg.jitNumBuffers * cfg.jitBankEntryCapacity, 72); // FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY
 
   const nonJitStaticBytes =
+    cfg.maxGuestVms * planVmmio(cfg).pteBytes +
     cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
     cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
     cfg.maxGuestVms * (cfg.maxCallDepth * 48 + 8) + // call_stack

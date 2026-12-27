@@ -5,7 +5,7 @@ import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
-import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, validateSystemConfig } from "../src/tier1_core/config.ts";
+import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, planVmmio, validateSystemConfig } from "../src/tier1_core/config.ts";
 import {
   EVENT_EXPORT_BUFFER_TOO_SMALL,
   EVENT_EXPORT_INVALID_HANDLE,
@@ -320,6 +320,8 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   assert.deepEqual(reg(VIRQ_NODE_DEVICE, 1), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
   assert.deepEqual(reg(VIRQ_NODE_DEV_BASE, 2), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
 
+  assert.deepEqual(reg(VIRQ_NODE_DEV_BASE + 7, 2), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x13c, 1), { ok: true, value: VIRQ_UNREGISTERED });
   assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
   assert.equal(mem.storeU32(VMMIO_VIRQ_BASE + 0x100, 0, 1).ok, false);
   assert.equal(mem.storeU32(VMMIO_IPCR_BASE, 0, 1).ok, false);
@@ -327,8 +329,13 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
 
   sys.coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
   assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 3);
-  // The only Stage 3 entry is occupied by passthrough. Neither static page needs a slot.
-  const other = createSystem({ config: { vmmioMaxPtes: 1 } });
+  for (const [off, value] of [[0, 0x1000], [0xa0, VIRQ_DEVICE_BASE + 7], [0x114, 0], [0xffc, 0]] as const) {
+    assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + off, 1), { ok: true, value });
+  }
+  assert.deepEqual(mem.loadU8(VMMIO_VIRQ_BASE + 1, 1), { ok: true, value: 16 });
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x13c, 1), { ok: true, value: 2 });
+  // Neither static page consumes a Stage 3 entry.
+  const other = createSystem();
   assert.ok(other.vsoc.load(virqMod, 1).ok);
   const peer = other.vsoc.currentMemory!;
   assert.ok(peer.loadU32(0xf000_0000, 1).ok);
@@ -394,6 +401,7 @@ test("validateSystemConfig checks page alignment, record size, vIRQ counts, HAL 
 
   const sys = createSystem({
     config: {
+      vsocPassthroughBase: 0,
       vmmioAllowedAddrs: [{ base: 0xc000_0000, size: 0x100 }],
       taskHeapSizes: [512],
       kernelHeapSize: 128,
@@ -462,10 +470,10 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
   fixed.destroy();
 });
 
-test("Two VM slots charge two interpreter stacks against the embedded static budget", () => {
+test("Two VM slots charge two PTE arrays and two interpreter stacks against the embedded static budget", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] };
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1832 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1833 }), /static bytes 21520/);
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1784 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1785 }), /static bytes 21520/);
 });
 
 test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap", () => {
@@ -502,4 +510,49 @@ test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap
       assert.equal(vsoc.resume(), vsoc.executionTrap);
     }
   }
+});
+
+test("Stage 3 capacity is derived before startup, including worst-case virtual gaps", () => {
+  const cfg = DEFAULT_SYSTEM_CONFIG;
+  assert.deepEqual(planVmmio(cfg), { shmPages: 4, virtualPages: 4, passthroughPages: 1, ptes: 6, pteBytes: 48 });
+  assert.throws(() => parseSystemConfig({ ...cfg, vmmioMaxPtes: 1 }), /derived/);
+  assert.throws(() => validateSystemConfig({ ...cfg, maxShmPages: 3 }), /contiguous/);
+  assert.equal(planVmmio({ ...cfg, vsocPassthroughBase: 0 }).ptes, 5);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 0 }).shmPages, 0);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 2 }).shmPages, 2);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4099 }).shmPages, 4);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4100 }).shmPages, 5);
+  const large = { ...cfg, shmPoolBytes: 4100, maxShmPages: 8 };
+  assert.deepEqual(planVmmio(large), { shmPages: 5, virtualPages: 8, passthroughPages: 1, ptes: 7, pteBytes: 56 });
+  assert.throws(() => planVmmio({ ...large, maxShmPages: 7 }), /contiguous/);
+  assert.throws(() => planVmmio({ ...cfg, maxShmBlocks: 4095 }), /IDs/);
+  assert.throws(() => planVmmio({ ...cfg, vsocPassthroughBase: 0xf0000001 }));
+});
+
+test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HAL and passthrough", () => {
+  const sys = createSystem({ config: { maxShmPages: 4 } });
+  const reg = sys.coos.registerTask("owner", "runtime", () => "yield");
+  assert.ok(reg.ok);
+  const task = reg.value;
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), task).ok);
+  const mem = sys.vsoc.currentMemory!;
+  sys.coos.runAsTask(task, () => {
+    assert.equal(sys.memory.allocateShared(task, 0).ok, false);
+    const loan = sys.hal.mapBuffer(0);
+    assert.ok(loan.ok);
+    const handles: number[] = [];
+    for (let i = 0; i < 4; ++i) {
+      const block = sys.memory.allocateShared(task, 100);
+      assert.ok(block.ok);
+      handles.push(block.value.handle);
+      assert.ok(mem.storeU8(0xe0000000 + i * 4096, i + 1, task).ok);
+      assert.equal(sys.memory.getSharedBytes(block.value.handle)![0], i + 1);
+    }
+    assert.equal(sys.memory.allocateShared(task, 1).ok, false);
+    assert.ok(mem.loadU8(0xf0000000, task).ok);
+    assert.ok(mem.loadU8(0xd0000000, task).ok);
+    for (const handle of handles) assert.ok(sys.memory.releaseShared(task, handle).ok);
+    assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
+  });
+  sys.destroy();
 });

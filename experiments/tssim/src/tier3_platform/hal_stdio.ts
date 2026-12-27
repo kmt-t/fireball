@@ -92,7 +92,6 @@ const DEFAULT_MAX_POLL_WAIT_NS = 5_000_000n;
 interface BufferSlot {
   readonly guestBase: number;
   readonly bytes: Uint8Array;
-  readonly view: DataView;
   readonly offset: number;
 }
 
@@ -133,11 +132,9 @@ export class StdioHalResolver implements HalResolver {
     this.maxInterfaces = maxInterfaces;
     assert.ok(Number.isInteger(maxBuffers) && maxBuffers >= 1 && maxBuffers <= 255);
     assert.ok(Number.isInteger(bufferSize) && bufferSize >= 1 && bufferSize <= VMMIO_PAGE_SIZE);
-    const pool = new ArrayBuffer(maxBuffers * bufferSize);
     this.slots = Array.from({ length: maxBuffers }, (_, i) => ({
       guestBase: HAL_DYNAMIC_BASE + i * VMMIO_PAGE_SIZE,
-      bytes: new Uint8Array(pool, i * bufferSize, bufferSize),
-      view: new DataView(pool, i * bufferSize, bufferSize),
+      bytes: new Uint8Array(bufferSize),
       offset: i * bufferSize,
     }));
     this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
@@ -368,10 +365,8 @@ export class StdioHalResolver implements HalResolver {
 
   bindDynamicSpace(space: VmmioSpace | null, guestTask?: TaskId): void {
     if (this.dynamicSpace && !space?.sharesMappings(this.dynamicSpace)) {
-      this.dynamicSpace.bindHalLoan(undefined);
       this.endLoan();
     }
-    space?.bindHalLoan(this.loan);
     this.dynamicSpace = space;
     this.guestTask = guestTask;
   }
@@ -441,7 +436,11 @@ export class StdioHalResolver implements HalResolver {
     const slot = this.slots[slotIndex];
     if (!Number.isInteger(slotIndex) || !slot) return err("ignore");
     if (this.loan.slot) return err("retry");
-    this.loan.owner = this.currentTask();
+    const owner = this.currentTask();
+    if (owner && this.dynamicSpace) {
+      assert.ok(this.dynamicSpace.mapHalBuffer(slot.guestBase, slot.bytes, owner), "Configured HAL mapping invariant failed");
+    }
+    this.loan.owner = owner;
     this.loan.slot = slot;
     return ok({ handle: this.loan.handle, offset: slot.offset, len: this.bufferSize });
   }
@@ -449,6 +448,7 @@ export class StdioHalResolver implements HalResolver {
   private endLoan(): void {
     const slot = this.loan.slot;
     if (!slot) return;
+    if (this.loan.owner) this.dynamicSpace?.unmapHalBuffer();
     this.loan.slot = undefined;
     this.loan.owner = undefined;
     this.loan.handle = ((this.loan.handle + 1) >>> 0) || 1;

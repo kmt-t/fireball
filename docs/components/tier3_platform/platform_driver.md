@@ -25,7 +25,7 @@
 
 WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択する。Tier 2はURIをハードコードせず、Tier 1のWASI/HAL結線契約を通じて注入された値だけを利用する。標準出力と標準エラー以外のWASI Preview 1操作は、選択したWASIバックエンドへ委譲する。
 
-ドライバ構成は標準出力、printk、WASIバックエンドを一つの静的構成として保持する。搭載デバイスの URI と担当ドライバを構成入力に渡し、各宛先の IPC チャネルから担当ドライバを引けることを検査する。HAL バッファの物理基点は固定プールの実体番号とスロット幅から導出する。I/O ごとの占有やゲストへの一時写像は実行時に管理する。
+ドライバ構成は標準出力、printk、WASIバックエンドを一つの静的構成として保持する。搭載デバイスの URI と担当ドライバを構成入力に渡し、各宛先の IPC チャネルから担当ドライバを引けることを検査する。各 HAL ドライバはバッファを個別に確保し、物理基点と実サイズを管理する。貸与中は共通の Stage 3 PTE から参照する。I/O ごとの占有やゲストへの一時写像は実行時に管理する。
 
 | 結線 | 既定URI |
 | :--- | :--- |
@@ -46,7 +46,7 @@ Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベ
 
 ### 3.1 データ構造
 - **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線を引けない要求はエラーで返信し、他の機器を呼び出さない。
-- **HALバッファプール（物理実体）**: デバイス通信用に使用する、HALが管理する固定長バッファプール。**vMMIOの DYNAMIC 領域へI/O操作中だけ対象スロットをマップし、安全かつ有界に管理する。バッファは共有メモリの所有権を持たず、マッピング中のゲストとHALドライバがアクセスする。**
+- **HALバッファプール（物理実体）**: 各ドライバが独立に保持する固定長バッファを論理スロット番号で選択する。**vMMIOの DYNAMIC 領域へI/O操作中だけ対象スロットをマップし、安全かつ有界に管理する。バッファは共有メモリの所有権を持たず、マッピング中のゲストとHALドライバがアクセスする。**
 - **RSPパケットバッファ**: RSPパケットの送受信に使用する固定長バッファ。
 
 ### 3.2 内部ブロック図
@@ -111,7 +111,7 @@ flowchart TD
     Start --> MapSlot["Validate slot index"]
     MapSlot --> Busy{"Another I/O is mapped?"}
     Busy -- "Yes" --> Reject(["Return: BUSY / retry"])
-    Busy -- "No" --> Select["Lend fixed slot to current task"]
+    Busy -- "No" --> Select["Map driver buffer with a Stage 3 PTE"]
     Select --> Bounds{"Valid handle, borrower and range?"}
     Bounds -- "No" --> Trap(["{HalFixedBufferBounds} Trap: HalBufferTrap"])
     Bounds -- "Yes" --> Access["Runtime and HAL driver access the same fixed slot"]
@@ -155,7 +155,7 @@ sequenceDiagram
 `{BufferedLogging}` の物理出力は Tier 1 `printk` 契約を実装する`PrintkSink`経由で行い、HALの`stream-write`経路を使わない。ロガーのリングバッファとHALドライバーの固定長I/Oバッファプールは別の所有領域である。
 
 **静的固定長バッファプールの境界厳格検査 ({HalFixedBufferBounds})**: <!-- definition: {HalFixedBufferBounds} -->
-`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。物理プールは起動時に一括確保し、I/O ごとの確保・解放を行わない。ゲストの`map-buffer(slot-index)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、境界超過や不正なハンドルだけを`HalBufferTrap`で即時停止させる。
+`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。各ドライバが自身のバッファを起動時に確保し、I/O ごとの確保・解放を行わない。ゲストの`map-buffer(slot-index)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、ストリームの実サイズ超過や不正なハンドルを`HalBufferTrap`で即時停止させる。
 **設計理由と不変条件**: 固定スロットは共有メモリの所有権を持たず、HALの`acquire`/`release`も存在しない。HALドライバは専用Sinkとしてマッピング中のスロットだけを参照する。スロット境界の検査を省くと、隣接する別スロットの領域まで書込みが及ぶおそれがある。
 
 `stream-read` / `stream-write` を処理するHALドライバは、コマンドに含まれる `hal-buffer-id` を使って現在のI/Oでマップされたバッファスロットへ専用Sink経由でアクセスする。ゲスト側のマッピングは操作完了時に解除し、ドライバ側は貸与と送信者を照合し、同じ固定スロットの境界内で読み書きする。WASI Preview 1 の同期入出力は 1 枠構成でも利用できるようにスロット 0 を使う。したがって、標準入出力のストリーミングにドライバ専用の複製バッファや生ポインタは存在しない。

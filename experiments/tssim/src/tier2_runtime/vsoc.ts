@@ -1,4 +1,5 @@
-import type { SystemConfig } from "../tier1_core/config.ts";
+import assert from "node:assert/strict";
+import { planVmmio, type SystemConfig } from "../tier1_core/config.ts";
 import type { BumpArena } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
@@ -70,7 +71,7 @@ export class VsocRuntime {
   readonly instanceId: number;
   readonly controlUri: string;
   private moduleRegistry: (RegisteredModule | undefined)[];
-  private readonly ipcrSnapshot = new Uint32Array(1024);
+  private serviceCount = 0;
   private readonly passthroughBacking = new Uint8Array(VMMIO_PAGE_SIZE);
   private moduleCount = 0;
   #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
@@ -94,8 +95,8 @@ export class VsocRuntime {
       config.virqCategoryCount,
       config.virqMaxSources,
     );
-    this.mappings = new VmmioMappings(config.vmmioMaxPtes, config.vmmioTlbEntries,
-      config.maxShmBlocks, config.maxShmPages, this.ipcrSnapshot, this.virq.getPageSnapshot());
+    this.mappings = new VmmioMappings(planVmmio(config).ptes, config.vmmioTlbEntries,
+      config.maxShmBlocks, config.maxShmPages, offset => this.readIpcr(offset), offset => this.virq.readRegister(offset));
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
     this.#metadata = metadata;
   }
@@ -223,12 +224,19 @@ export class VsocRuntime {
     return this.findRegisteredSlot(name)?.mod ?? null;
   }
 
-  updateIpcrPage(serviceCount: number): void {
-    this.ipcrSnapshot[0] = 0x4950_4352; // "IPCR"
-    this.ipcrSnapshot[1] = 1; // ABI version
-    this.ipcrSnapshot[2] = serviceCount >>> 0;
-    this.ipcrSnapshot[3] = IPC_KV_SLOTS;
-    this.ipcrSnapshot[4] = this.instanceId >>> 0;
+  setServiceCount(serviceCount: number): void {
+    this.serviceCount = serviceCount >>> 0;
+  }
+
+  private readIpcr(offset: number): number {
+    switch (offset) {
+      case 0: return 0x4950_4352;
+      case 4: return 1;
+      case 8: return this.serviceCount;
+      case 12: return IPC_KV_SLOTS;
+      case 16: return this.instanceId >>> 0;
+      default: return 0;
+    }
   }
 
   get registeredModuleCount(): number {
@@ -328,7 +336,8 @@ export class VsocRuntime {
       vmmio.setAllowedRanges(this.config.vmmioAllowedAddrs);
     }
     if (this.config.vsocPassthroughBase !== 0) {
-      vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking);
+      assert.ok(vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking).ok,
+        "Configured passthrough page could not be mapped");
     }
     this.mappingsReady = true;
   }

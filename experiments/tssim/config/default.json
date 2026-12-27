@@ -62,7 +62,6 @@
   "maxBreakpoints": 8,
   "maxAssertions": 64,
   "debugPacketSize": 256,
-  "vmmioMaxPtes": 64,
   "vmmioAllowedAddrs": [],
   "vmmioTlbEntries": 32,
   "vsocPassthroughBase": 4026531840,

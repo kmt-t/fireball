@@ -43,11 +43,11 @@ graph LR
 | `{MultiModule_Support}` | 複数WASMモジュールのロードと、同一ランタイム内のモジュール間の動的リンクをサポートする。関数参照と関数テーブルの共有は同一ランタイム内に限定する。 | 中 | テスト <!-- definition: {MultiModule_Support} --> |
 | `{OneRuntimeOneGuest}` | 1つのWASMランタイムは1つのゲストインスタンスのみを担当し、マルチインスタンス実行は独立したランタイムの並行実行とIPCによってメモリ・障害を隔離する。 | 高 | レビュー <!-- definition: {OneRuntimeOneGuest} --> |
 | `{NativeAPI_Export}` | ゲストからホストサービスを呼び出すための安全な境界を提供する。 | 高 | テスト <!-- definition: {NativeAPI_Export} --> |
-| `{vMMIO_TrapAndEmulate}` | ゲストからの仮想デバイス空間へのアクセスを捕捉し、ホスト側の処理を呼び出す。IPCR と vIRQ は固定の読出し専用ページとし、実行時のページ登録を不要とする。 | 高 | テスト <!-- definition: {vMMIO_TrapAndEmulate} --> |
+| `{vMMIO_TrapAndEmulate}` | ゲストからの仮想デバイス空間へのアクセスを捕捉し、ホスト側の処理を呼び出す。IPCR と vIRQ は固定の読出し専用ページとし、実行時のページ登録とページ大の実記憶を不要とする。HAL、SHM、Passthrough の読書きはアクセス検査後に資源の管理側へ委譲する。 | 高 | テスト <!-- definition: {vMMIO_TrapAndEmulate} --> |
 | `{vMMIO_Isolation}` | 各ランタイムはゲスト仮想アドレスの構成と vMMIO を 1 組だけ持つ。リニアメモリはモジュールごとに束縛し、複数の実体とインポートによる同一実体の参照を許す。vMMIO は同じランタイムの全モジュールに共通とし、アクセスごとに権限を検査する。 | 高 | テスト <!-- definition: {vMMIO_Isolation} --> |
 | `{MemoryBoundaryCheck}` | ゲストによるメモリアクセス時の境界チェックを強制し、黙ったラップアラウンドを防いで即座にトラップする。 | 高 | テスト <!-- definition: {MemoryBoundaryCheck} --> |
 | `{WasmPageAlignment}` | ゲストのメモリ割り当てをWASM標準ページサイズ単位で管理する。 | 中 | レビュー <!-- definition: {WasmPageAlignment} --> |
-| `{DynamicMmap}` | 共有メモリ等の外部バッファを認可されたゲスト空間へ一時的に写像する。設定・解除・復元の各結果で領域の予約、写像、実効アクセス権の対応を保ち、他の有効な割当てを侵さない。 | 高 | テスト <!-- definition: {DynamicMmap} --> |
+| `{DynamicMmap}` | 共有メモリ等の外部バッファを認可されたゲスト空間へ一時的に写像する。設定・解除・復元の各結果で領域の予約、写像、実効アクセス権の対応を保ち、他の有効な割当てを侵さない。HAL と共有メモリの最終ページ内の余白は権限検査後にゼロとして読み、書き込みを破棄する。 | 高 | テスト <!-- definition: {DynamicMmap} --> |
 | `{VDMA}` | ゲストリニアメモリと共有メモリ・仮想デバイス領域間の転送では、開始前に転送元・転送先の全範囲、権限、所有権を検査する。検査拒否時は転送先を変更せず、転送の完了を確認できるようにする。 | 中 | テスト <!-- definition: {VDMA} --> |
 | `{UnifiedAccessModel}` | 物理・共有メモリへのアクセス権限はリソースの生成者を起点とする。利用主体は信頼できる実行文脈から確定し、自己申告で権限を得ることはできない。借り手には有効な貸与の範囲内でのみアクセスを許し、再貸与は明示的に許された範囲に限る。貸与が失効すれば、それに依存する権限も失効する。ゲスト専用リニアメモリに対しては低遅延で境界を検査する。 | 高 | レビュー <!-- definition: {UnifiedAccessModel} --> |
 
@@ -72,7 +72,7 @@ graph LR
 | `{URIAbstraction}` | コンポーネント間の依存関係をURI文字列で疎結合に識別する（命名規約は「スキーマ://ドメイン/サービス/ID」を推奨し、解決は完全一致比較とする）。 | 高 | レビュー <!-- definition: {URIAbstraction} --> |
 | `{RoleBasedAccessControl}` | URIとロールに基づく静的なアクセス制御を実施する。 | 高 | テスト <!-- definition: {RoleBasedAccessControl} --> |
 | `{OwnershipTransfer}` | メッセージパッシング時にデータの所有権を論理的に移動し、二重所有と不要なコピーを防ぐ。移譲拒否時は元の所有権を保ち、移譲先が処理中に消滅した場合は元の所有者へ返還し、返還先も消滅していれば回収する。 | 高 | テスト <!-- definition: {OwnershipTransfer} --> |
-| `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。HAL バッファは物理スロットと仮想ページの対応を固定し、I/O 期間中だけ選択したスロットを貸与する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |
+| `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。各 HAL ドライバが自身のバッファを管理し、I/O 期間中だけ選択したバッファを認可済みの借り手へ貸与する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |
 | `{Fast_Path_GPIO}` | 遅延に敏感なI/O操作（GPIO等）のために、通常経路のオーバーヘッドを省いた高速パスを提供する。 | 高 | 計測 <!-- definition: {Fast_Path_GPIO} --> |
 | `{PhysicalPassthrough}` | メモリコピーを介さず、認可された物理リソースへ直接アクセスする高速パスを提供する。 | 高 | 計測 <!-- definition: {PhysicalPassthrough} --> |
 | `{Asynchronous_Notification}` | ホストからの非同期イベントおよびI/O完了をゲストへ通知する。 | 中 | テスト <!-- definition: {Asynchronous_Notification} --> |

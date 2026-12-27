@@ -91,7 +91,7 @@ Tier 1 は、共有メモリ予約の外部マッピング管理者がライフ�
 
 | コールバック | シグネチャ | 発火条件 | 契約上の意味 |
 | :--- | :--- | :--- | :--- |
-| `on_map_page` | `(page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、IPC Grant、取消しに伴う返還で有効な所有ビューを作るとき | 外部管理者が4KB仮想予約を物理基点へ対応付け、要求サイズを超えるアクセスを拒否する |
+| `on_map_page` | `(page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、IPC Grant、取消しに伴う返還で有効な所有ビューを作るとき | 外部管理者は先頭予約番号から必要ページ数を対応付け、要求サイズを超える物理アクセスを行わない |
 | `on_owner_changed` | `(page_idx, physical_addr, previous_owner_id, new_owner_id)` | 所有者が変わるとき（IPC Revoke による `IN_FLIGHT` 遷移を含む） | 旧ビューを先に無効化する。所有者変更だけでは再マップしない |
 | `on_unmap_page` | `(page_idx, physical_addr)` | 貸与を終了するとき（回収待ちを含む） | 外部管理者がページのビューを破棄する |
 
@@ -170,7 +170,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | シグネチャ | `allocate-shared(size-bytes: byte-count) -> result<shm-handle, memory-error>` |
 | 引数 | `size-bytes`: 割り当てサイズ |
 | 戻り値 | 成功時は `shm-handle`（`system_memory_contract.wit` `types.shm-handle`。ハンドル値・物理バック領域の基点アドレス・サイズ・所有タスクを持つレコード）。FC=14のゲスト仮想アドレスはハンドルの予約ページ番号から別途求める。C++ 実装はこれを RAII 所有権付きの `shared_block` ラッパーで包み、デストラクタでの自動解放を保証する（`ADR-MEM-02`）。失敗時は `memory-error` |
-| 補足 | なお、HAL デバイス通信用のバッファは本共有メモリとは直交し、HAL 自身が管轄する固定長の HALバッファプールから切り出される。 |
+| 補足 | なお、HAL デバイス通信用のバッファは本共有メモリとは直交し、各 HAL ドライバが個別に確保する。 |
 
 ##### 所有ビュー取得（claim）
 | 項目 | 内容 |

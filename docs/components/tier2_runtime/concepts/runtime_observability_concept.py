@@ -1,4 +1,4 @@
-"""Clock ownership at dispatch and time fields of the FBEO ring."""
+"""Clock ownership and lifetime loss reporting for the FBEO ring."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,3 +51,45 @@ def test_timed_ring() -> None:
         except ValueError:
             continue
         raise AssertionError("Invalid clock header accepted")
+
+
+DROP_MAX = (1 << 32) - 1
+
+
+class EventRing:
+    """Keep the latest records and report losses over the entire ring lifetime."""
+
+    def __init__(self, capacity: int) -> None:
+        if capacity <= 0 or capacity & (capacity - 1):
+            raise ValueError("Ring capacity must be a positive power of two")
+        self.capacity = capacity
+        self.pending: list[int] = []
+        self.dropped = 0
+
+    def record(self, event: int) -> None:
+        if len(self.pending) == self.capacity:
+            self.pending.pop(0)
+            self.dropped = min(self.dropped + 1, DROP_MAX)
+        self.pending.append(event)
+
+    def export(self, accepted: bool) -> tuple[int, list[int]] | None:
+        if not accepted:
+            return None
+        batch, self.pending = self.pending, []
+        return self.dropped, batch
+
+
+def test_lifetime_losses() -> None:
+    for capacity in (1, 2, 4):
+        for prior in (0, DROP_MAX - 2, DROP_MAX - 1, DROP_MAX):
+            ring = EventRing(capacity)
+            ring.dropped = prior
+            actual = prior
+            for count in (capacity, capacity + 1, 3 * capacity + 1, 0, capacity + 2):
+                events = list(range(count))
+                for event in events:
+                    ring.record(event)
+                actual += max(0, count - capacity)
+                assert ring.export(False) is None
+                assert ring.export(True) == (min(actual, DROP_MAX), events[-capacity:])
+                assert not ring.pending

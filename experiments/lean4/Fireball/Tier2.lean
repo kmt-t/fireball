@@ -2307,6 +2307,67 @@ theorem missing_time (hz : Nat) (est jit : Bool) :
 theorem supplied_time (hz t : Nat) (est jit : Bool) :
     encode (hz + 1) (some t) est jit = ⟨t % (2^64), true, est, jit⟩ := by rfl
 
+-- Occupancy and lifetime losses. A successful export drains all pending
+-- records, while a rejected export leaves the entire state unchanged.
+inductive RingOp where
+  | write
+  | drain
+  | reject
+
+def dropMax : Nat := 4294967295
+
+def ringStep (capacity : Nat) (state : Nat × Nat) : RingOp → Nat × Nat
+  | .write =>
+    if state.1 = capacity then
+      (capacity, if state.2 < dropMax then state.2 + 1 else state.2)
+    else (state.1 + 1, state.2)
+  | .drain => (0, state.2)
+  | .reject => state
+
+-- Count lost records independently from the counter, using the number
+-- of writes beyond capacity since the last successful export.
+def losses (capacity writes : Nat) : List RingOp → Nat
+  | [] => writes - capacity
+  | .write :: ops => losses capacity (writes + 1) ops
+  | .drain :: ops => writes - capacity + losses capacity 0 ops
+  | .reject :: ops => losses capacity writes ops
+
+theorem drop_exact (capacity writes prior : Nat) (ops : List RingOp) :
+    (ops.foldl (ringStep capacity)
+      (min writes capacity, min (prior + (writes - capacity)) dropMax)).2 =
+      min (prior + losses capacity writes ops) dropMax := by
+  induction ops generalizing writes prior with
+  | nil => rfl
+  | cons op ops ih =>
+    rw [List.foldl_cons]
+    cases op with
+    | reject => exact ih writes prior
+    | drain =>
+      simpa [ringStep, losses, Nat.add_assoc] using ih 0 (prior + (writes - capacity))
+    | write =>
+      have h : ringStep capacity
+          (min writes capacity, min (prior + (writes - capacity)) dropMax) .write =
+          (min (writes + 1) capacity, min (prior + (writes + 1 - capacity)) dropMax) := by
+        simp only [ringStep]
+        split <;> simp only [Prod.mk.injEq] <;> (try split) <;> omega
+      rw [h]
+      exact ih (writes + 1) prior
+
+theorem drop_monotone (capacity : Nat) (state : Nat × Nat) (ops : List RingOp) :
+    state.2 ≤ (ops.foldl (ringStep capacity) state).2 := by
+  induction ops generalizing state with
+  | nil => exact Nat.le_refl _
+  | cons op ops ih =>
+    rw [List.foldl_cons]
+    apply Nat.le_trans _ (ih _)
+    cases op <;> simp [ringStep]
+    split <;> simp
+    split <;> omega
+
+theorem drop_persists (capacity : Nat) (state : Nat × Nat) (ops : List RingOp)
+    (positive : 0 < state.2) : 0 < (ops.foldl (ringStep capacity) state).2 :=
+  Nat.lt_of_lt_of_le positive (drop_monotone capacity state ops)
+
 end RuntimeObservability
 
 end Fireball.Tier2

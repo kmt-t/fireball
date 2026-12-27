@@ -1134,3 +1134,39 @@ test("TEST-OBS-10: reject inconsistent clocks and distinguish supplied zero from
   assert.equal(view.getUint16(EVENT_HEADER_BYTES + 2, true), EVENT_FLAG_TICK_VALID);
   assert.equal(view.getUint16(EVENT_HEADER_BYTES + EVENT_RECORD_BYTES + 2, true), 0);
 });
+
+test("TEST-OBS-11: saturated FBEO losses survive export and do not freeze the ring", () => {
+  const ring = new RuntimeEventRing(2);
+  const write = (value: number) => ring.record({ kind: EVENT_KIND_TRAP, value });
+  const max = 0xffff_ffff;
+  const batch = new Uint8Array(EVENT_HEADER_BYTES + 2 * EVENT_RECORD_BYTES);
+  const view = new DataView(batch.buffer);
+  function drain(expected: number[]): void {
+    assert.equal(ring.exportBatch(1, batch).status, EVENT_EXPORT_OK);
+    assert.equal(view.getUint32(16, true), expected.length);
+    assert.equal(view.getUint32(20, true), max);
+    assert.equal(ring.droppedCount, max);
+    assert.equal(ring.pendingCount, 0);
+    assert.deepEqual(expected.map((_, i) => view.getUint32(EVENT_HEADER_BYTES + i * EVENT_RECORD_BYTES + 20, true)), expected);
+  }
+
+  // Seed the lifetime total just below saturation without billions of writes.
+  ring.droppedCount = max - 2;
+  write(1);
+  write(2);
+  assert.equal(ring.droppedCount, max - 2);
+  write(3);
+  assert.equal(ring.droppedCount, max - 1);
+  write(4);
+  assert.equal(ring.droppedCount, max);
+  write(5);
+  assert.equal(ring.droppedCount, max);
+  assert.equal(ring.exportBatch(1, batch.subarray(0, EVENT_HEADER_BYTES)).status, EVENT_EXPORT_BUFFER_TOO_SMALL);
+  assert.equal(ring.pendingCount, 2);
+  drain([4, 5]);
+  drain([]);
+  write(6);
+  write(7);
+  write(8);
+  drain([7, 8]);
+});

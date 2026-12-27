@@ -152,7 +152,8 @@ export class RuntimeEventRing implements RuntimeEventSink {
     this.writeIndex = (this.writeIndex + 1) & (this.capacity - 1);
     if (this.count === this.capacity) {
       this.readIndex = (this.readIndex + 1) & (this.capacity - 1);
-      this.droppedCount = (this.droppedCount + 1) >>> 0;
+      // TEST-OBS-11: saturation must never hide a prior loss or stop the ring.
+      if (this.droppedCount < 0xffff_ffff) this.droppedCount += 1;
     } else {
       this.count += 1;
     }
@@ -183,7 +184,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
     dv.setUint16(12, 1, true); // record_kind = Runtime events
     dv.setUint16(14, (this.timed ? EVENT_FLAG_TICK_VALID : 0), true);
     dv.setUint32(16, this.count >>> 0, true);
-    dv.setUint32(20, this.droppedCount >>> 0, true);
+    dv.setUint32(20, this.droppedCount, true);
     dv.setUint32(24, this.clockFrequencyHz, true);
     dv.setUint32(28, this.clockDomain, true);
 

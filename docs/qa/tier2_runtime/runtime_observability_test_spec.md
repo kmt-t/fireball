@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-OBS-01 | 固定レイアウト | 対象C++ ABI | サイズ、整列、全フィールド位置を調べる | 32バイト、8バイト境界で、全位置が一致する | 正本のレコード定義 |
 | TEST-OBS-02 | 境界イベント | Sink有効 | 登録、入れ子の host call（正常・例外・trap・終了）、JIT 内の yield と trap を実行する | 種別、識別子、相関ID、終了理由が一致し、命令ごとの通知をしない。JIT 内異常時は jit_exit、trap、内側からの function_exit の順と PC を照合する | 正本のイベント種別 |
-| TEST-OBS-03 | 容量超過 | 容量N | N+K件を記録し、読出し・再充填する。K≤NとK>Nを試す | 最新N件を発行順に保持し、累積欠落数へKを加える | 正本のイベントバッファ規約 |
+| TEST-OBS-03 | 容量超過 | 容量N | N+K件を記録し、読出し・再充填する。K≤NとK>Nを試す | 最新N件を発行順に保持し、累積欠落数へ上限まで K を加える | 正本のイベントバッファ規約 |
 | TEST-OBS-04 | batch復号 | 既知イベント列 | little-endian batchを復号する | ヘッダ、件数、時刻情報、全イベント値が一致し、C++配置をホスト APIへ露出しない | 正本の転送ABI |
 | TEST-OBS-05 | export拒否 | 未読イベントあり | 容量不足、未対応major、不正ハンドルを指定する | 状態と必要サイズを返し、読出位置を保存する | 正本のexport契約 |
 | TEST-OBS-06 | 安全点と所有権 | 実行中／停止中 | ホスト呼出し中と復帰後に同じリングの export を要求する | 実行中は未配送分を消費せず拒否し、安全点で一括配送する。バッファを保持せず、ホットパスでホスト側を呼ばない | 正本の配送契約 |
@@ -21,8 +21,9 @@
 | TEST-OBS-08 | JIT履歴との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 履歴更新、容量超過、無効化を実行する | JIT 履歴（`{HotspotHistory}`）の操作が `{RuntimeEventSink}` と実行経路を変えず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
 | TEST-OBS-09 | 時刻なし構成 | 周波数と時計 ID が 0 | 時刻 123、0、未設定の各イベントに時刻有効・推定・JIT を付けて記録する | ヘッダの時刻情報と全時刻が 0。各レコードのフラグは JIT のみ | `{RuntimeEventSink}` |
 | TEST-OBS-10 | 時計構成と時刻欠落 | 時刻なし構成と 144 MHz 構成 | 構成の不整合と範囲外の値を試し、144 MHz のリングに時刻 0 と未設定を直接渡す | 不正な構成は生成時に拒否する。時刻 0 のみ有効で未設定時は時刻を補わない | `{RuntimeEventSink}` |
+| TEST-OBS-11 | 欠落件数の飽和 | 容量 2、累積欠落数を上限の 2 件手前に設定 | 1〜5 を順に書き、容量不足での出力拒否、成功、空出力を経て 6〜8 を書き再出力する | 4 の書込みで上限に達し、以後はヘッダと内部値が上限を保持する。成功時の列は順に [4, 5]、空、[7, 8] | `{RuntimeEventSink}` |
 
-TEST-OBS-09 と TEST-OBS-10 は [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) で符号化規則を検証し、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で結線と出力バイト列を照合する。
+TEST-OBS-09、TEST-OBS-10、TEST-OBS-11 は [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) で時刻の符号化と累積欠落数を検証し、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で結線と出力バイト列を照合する。
 
 ### モジュール間の障害伝播
 

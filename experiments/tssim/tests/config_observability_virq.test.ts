@@ -139,8 +139,8 @@ test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and hos
   const report = aggregateProfileRecords(logged);
   assert.equal(report.unmatchedExits, 1);
   assert.equal(report.mayContainDroppedRecords, true);
-  assert.deepEqual(report.functions.find(1), { calls: 1, inclusiveTicks: 32, selfTicks: 16 });
-  assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 16, selfTicks: 16 });
+  assert.deepEqual(report.functions.find(1), { calls: 1, inclusiveTicks: 32n, selfTicks: 16n });
+  assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 16n, selfTicks: 16n });
   assert.equal(report.edgeCounts.find((1 << 16) | 2), 1);
 });
 
@@ -876,7 +876,7 @@ test("TEST-PROF-12: complete logs retain all 65 functions and 129 distinct edges
   assert.equal(flat.functions.size, 65);
   assert.equal(flat.edgeCounts.size, 0);
   for (let id = 0; id < 65; id++) {
-    assert.deepEqual(flat.functions.find(id), { calls: 1, inclusiveTicks: 1, selfTicks: 1 });
+    assert.deepEqual(flat.functions.find(id), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
   }
 
   records.length = 0;
@@ -910,6 +910,39 @@ test("TEST-PROF-13: empty input and a full u16 function table with repeated call
   assert.equal(report.functions.capacity, 65536);
   assert.equal(report.functions.size, 65536);
   assert.equal(report.edgeCounts.capacity, records.length);
-  assert.deepEqual(report.functions.find(0), { calls: 2, inclusiveTicks: 2, selfTicks: 2 });
+  assert.deepEqual(report.functions.find(0), { calls: 2, inclusiveTicks: 2n, selfTicks: 2n });
   assert.equal(report.functions.find(65535)?.calls, 1);
+});
+
+test("TEST-PROF-14: two half-turn calls sum to a full clock turn", () => {
+  const report = aggregateProfileRecords([
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 0, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 0, tick32: 0x8000_0000 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 1, tick32: 0x8000_0001 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: 1 },
+  ]);
+  assert.deepEqual(report.functions.find(1), {
+    calls: 2, inclusiveTicks: 0x1_0000_0000n, selfTicks: 0x1_0000_0000n,
+  });
+});
+
+test("TEST-PROF-15: nested calls retain distinct inclusive and self totals over multiple turns", () => {
+  const rows: ProfileLogRecord[] = [];
+  for (let i = 0; i < 5; i++) {
+    const start = 0xffff_fff0 + i * 0xc000_0000;
+    rows.push(
+      { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: i * 2, tick32: start >>> 0 },
+      { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: i * 2 + 1, tick32: (start + 1) >>> 0 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: i * 2 + 1, tick32: (start + 0x4000_0001) >>> 0 },
+      { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: i * 2, tick32: (start + 0xc000_0000) >>> 0 },
+    );
+  }
+  const report = aggregateProfileRecords(rows);
+  assert.equal(report.unmatchedExits, 0);
+  assert.deepEqual(report.functions.find(1), {
+    calls: 5, inclusiveTicks: 5n * 0xc000_0000n, selfTicks: 5n * 0x8000_0000n,
+  });
+  assert.deepEqual(report.functions.find(2), {
+    calls: 5, inclusiveTicks: 5n * 0x4000_0000n, selfTicks: 5n * 0x4000_0000n,
+  });
 });

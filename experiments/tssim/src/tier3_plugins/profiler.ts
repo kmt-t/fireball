@@ -67,8 +67,9 @@ export interface ProfileLogRecord {
 
 export interface FunctionSummary {
   calls: number;
-  inclusiveTicks: number;
-  selfTicks: number;
+  // Host totals can span arbitrarily many turns of the device clock.
+  inclusiveTicks: bigint;
+  selfTicks: bigint;
 }
 
 export interface ProfileReport {
@@ -82,6 +83,7 @@ interface ActiveFrame {
   readonly functionId: number;
   readonly callId: number;
   readonly enterTick: number;
+  // Only direct children within this single sub-period interval.
   childTicks: number;
 }
 
@@ -124,12 +126,14 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
       stack.pop();
       const inclusive = ((rec.tick32 >>> 0) - top.enterTick) >>> 0;
       const self = (inclusive - top.childTicks) >>> 0;
+      const inclusiveTicks = BigInt(inclusive);
+      const selfTicks = BigInt(self);
       const existing = functions.find(top.functionId);
       if (existing) {
         existing.calls += 1;
-        existing.inclusiveTicks = (existing.inclusiveTicks + inclusive) >>> 0;
-        existing.selfTicks = (existing.selfTicks + self) >>> 0;
-      } else if (!functions.insert(top.functionId, { calls: 1, inclusiveTicks: inclusive, selfTicks: self })) {
+        existing.inclusiveTicks += inclusiveTicks;
+        existing.selfTicks += selfTicks;
+      } else if (!functions.insert(top.functionId, { calls: 1, inclusiveTicks, selfTicks })) {
         throw new Error("Profile function count exceeded the derived capacity");
       }
       if (stack.length > 0) {

@@ -25,14 +25,16 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-11 | 構成と符号化の上限 | 登録枠 256、F は 256 | 最後の関数の再帰を集計し、登録枠を 257 に増やす | 関数 ID は 65535、辺は 0xFFFFFFFF。拡大構成はプロファイラ有効時だけ拒否 | `{Debug_Integrated}` |
 | TEST-PROF-12 | 集計表の欠落防止 | 欠落のないログ | 65 関数を各 1 回呼ぶ列と、12 関数の間で 129 種類の呼出辺を各 1 回通る列を別々に集計する | 全キーの件数が各 1 回で、呼出辺の列の未対応退出は 0 件 | `{Debug_Integrated}` |
 | TEST-PROF-13 | 集計容量の境界 | 空入力と全 16 ビット ID | 空入力を集計し、別の列で全 ID を 1 回ずつ呼んでから ID 0 を再度呼ぶ | 空入力の両表は容量 0。全 ID の列は関数表が 65536 件で ID 0 は 2 回、呼出辺表の容量は入力件数に一致 | `{Debug_Integrated}` |
+| TEST-PROF-14 | 累計が一周に達する境界 | 同じ関数を 2 回呼ぶ | 入退出 tick が 0 → 0x80000000 と 0x80000001 → 1 の列を集計する | 2 回分の包括時間と自己時間はそれぞれ 4294967296 tick | `{Debug_Integrated}` |
+| TEST-PROF-15 | 入れ子の複数周分の累計 | 開始 tick は 0xFFFFFFF0 | 0xC0000000 tick の親が 0x40000000 tick の子を 1 回呼ぶ区間を 5 回連続させる | 親の包括時間は 5 × 0xC0000000、自己時間は 5 × 0x80000000。子は両方とも 5 × 0x40000000 | `{Debug_Integrated}` |
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-PROF-10 〜 TEST-PROF-13 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
+TEST-PROF-10 〜 TEST-PROF-15 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
 
 TEST-PROF-09 は TS 結合試験（[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts)） で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-13` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-15` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 

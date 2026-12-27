@@ -99,6 +99,62 @@ theorem edge_insert_fits (processed rest : List Update) (parent child : Fin 6553
   simp only [List.length_append, List.length_cons]
   omega
 
+-- The log records only the low 32 bits of the clock. Times in the host
+-- summary are unbounded naturals, including across repeated clock wraps.
+def period : Nat := 4294967296
+
+def elapsed (start finish : Nat) : Nat :=
+  (finish % period + period - start % period) % period
+
+theorem elapsed_exact (start duration : Nat) (short : duration < period) :
+    elapsed start (start + duration) = duration := by
+  unfold elapsed period
+  unfold period at short
+  omega
+
+theorem one_turn_ambiguous (start : Nat) :
+    elapsed start (start + period) = elapsed start start := by
+  unfold elapsed period
+  omega
+
+structure Span where
+  start : Nat
+  duration : Nat
+  children : List Nat
+
+def Span.valid (s : Span) : Prop :=
+  s.duration < period ∧ s.children.sum ≤ s.duration
+
+-- Direct child intervals are disjoint inside the parent. Only the per-call
+-- difference and child subtotal are computed in the clock's residue class.
+def measure (s : Span) : Nat × Nat :=
+  let ticks := elapsed s.start (s.start + s.duration)
+  (ticks, (ticks + period - s.children.sum % period) % period)
+
+theorem measure_exact (s : Span) (h : s.valid) :
+    measure s = (s.duration, s.duration - s.children.sum) := by
+  simp only [measure, elapsed_exact _ _ h.1, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt h.2 h.1)]
+  have inside := h.2
+  have regroup : s.duration + period - s.children.sum = s.duration - s.children.sum + period := by
+    omega
+  rw [regroup, Nat.add_mod_right, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) h.1)]
+
+def addSpan (total : Nat × Nat) (s : Span) : Nat × Nat :=
+  (total.1 + (measure s).1, total.2 + (measure s).2)
+
+theorem totals_exact (spans : List Span) (valid : ∀ s ∈ spans, s.valid)
+    (initial : Nat × Nat) :
+    spans.foldl addSpan initial =
+      (initial.1 + (spans.map Span.duration).sum,
+       initial.2 + (spans.map fun s => s.duration - s.children.sum).sum) := by
+  induction spans generalizing initial with
+  | nil => simp
+  | cons s ss ih =>
+    have head := measure_exact s (valid s (by simp))
+    have tail : ∀ x ∈ ss, x.valid := fun x hx => valid x (List.mem_cons_of_mem _ hx)
+    rw [List.foldl_cons, ih tail]
+    simp [addSpan, head, Nat.add_assoc]
+
 end GuestProfiler
 
 /-! ### 1. 2-bit Card aging safety -/

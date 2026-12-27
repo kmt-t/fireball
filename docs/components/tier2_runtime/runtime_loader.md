@@ -237,7 +237,7 @@ flowchart TD
 | 項目 | 定数名 | 既定値 | 根拠 |
 | :--- | :--- | :--- | :--- |
 | 最大モジュール数 | `FB_CONF_MAX_MODULES` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 単一アプリ + (`FB_CONF_MAX_MODULES - 1`) ライブラリ |
-| 最大関数数/モジュール | `FB_CONF_MAX_FUNCTIONS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 典型的な組み込みWASMアプリ |
+| モジュール内の import 関数と定義関数の合計上限 | `FB_CONF_MAX_FUNCTIONS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 典型的な組み込みWASMアプリ |
 | 最大グローバル数/モジュール | `FB_CONF_MAX_GLOBALS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | グローバルアクセサ配列 |
 | 最大インポート数/モジュール | `FB_CONF_MAX_IMPORTS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | インポート解決テーブル |
 | エクスポート数/モジュール | 個別上限なし | 規定しない | 第1パスで実数を数え、第2パスで同数の `StaticVector` を確保する。受理数は全モジュールが共有するランタイムアリーナ容量で決まる |

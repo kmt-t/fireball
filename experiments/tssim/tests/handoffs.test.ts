@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
@@ -395,7 +396,8 @@ for (const ring of [false, true]) {
       assert.equal(profile.unmatchedExits, 0);
       assert.equal(profile.functions.find(0)?.calls, 1);
       const expected = [[PROF_LOG_FUNCTION_ENTER, 0, 1], [PROF_LOG_FUNCTION_EXIT, 0, 1]];
-      if (success) expected.push([PROF_LOG_FUNCTION_ENTER, 1, 2], [PROF_LOG_FUNCTION_EXIT, 1, 2]);
+      const publishedId = DEFAULT_SYSTEM_CONFIG.maxFunctions + 1;
+      if (success) expected.push([PROF_LOG_FUNCTION_ENTER, publishedId, 2], [PROF_LOG_FUNCTION_EXIT, publishedId, 2]);
       assert.deepEqual(logs.map(r => [r.eventId, r.functionId, r.callId]), expected);
       if (!ring) return assert.equal(eventRing, null);
       assert.ok(eventRing);

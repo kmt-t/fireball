@@ -54,7 +54,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-LOAD-30 | 関数数上限 | `FB_CONF_MAX_FUNCTIONS`（256）超過 | prepare | reject/エラー | runtime_loader.md (Resource Constraints) |
+| TEST-LOAD-30 | 関数数上限 | import 関数のみ、定義関数のみ、両者の混在 | 合計を `FB_CONF_MAX_FUNCTIONS` と上限 + 1 にして prepare | 上限まで受理し、超過時は登録枠を消費せず拒否 | runtime_loader.md (Resource Constraints) |
 | TEST-LOAD-31 | エクスポート件数はアリーナ容量で決定 | 64件を超えるエクスポートを持ち、メタデータがランタイムアリーナ内に収まる | prepare | 成功し、全エクスポートを検索できる。固定件数上限はない | runtime_loader.md (Resource Constraints) |
 | TEST-LOAD-32 | LEB128の5/10バイトガード | 6バイト以上のu32 LEB128、11バイト以上のu64 LEB128 | パース | 即座にパースエラー（無限ループしない） | loader_concept.py `read_leb128_u32/u64` |
 

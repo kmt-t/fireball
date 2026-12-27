@@ -83,7 +83,7 @@ graph LR
 | キーワード | 内容 | 優先度 | 検証方法 |
 | :--- | :--- | :--- | :--- |
 | `{COOS_Transparent}` | スケジューラは各タスクの実行状態・待ち状態を外部から観測可能とする。 | 中 | デモ <!-- definition: {COOS_Transparent} --> |
-| `{Debug_Integrated}` | プロファイラおよび診断機能をシステムに内蔵する。 | 中 | デモ <!-- definition: {Debug_Integrated} --> |
+| `{Debug_Integrated}` | プロファイラおよび診断機能をシステムに内蔵する。プロファイラは同一ランタイム内で、モジュール内の関数番号が同じでも定義元が異なる関数の呼出回数、時間、呼出辺を区別する。 | 中 | デモ <!-- definition: {Debug_Integrated} --> |
 | `{Debug_Standard_Env}` | VSCode、GDB互換クライアント（RSP）、UART、J-Linkを標準のデバッグ環境としてサポートする。 | 高 | デモ <!-- definition: {Debug_Standard_Env} --> |
 | `{RSP_Transport_Selectable}` | デバッグプロトコルのトランスポート層（UART/RTT等）を選択可能とする。 | 高 | テスト <!-- definition: {RSP_Transport_Selectable} --> |
 | `{BufferedLogging}` | ログ出力を一時バッファリングし、実行時負荷を抑えて物理ポートへ転送する。 | 中 | テスト <!-- definition: {BufferedLogging} --> |

@@ -209,7 +209,17 @@ export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks
   return { shmPages, virtualPages, passthroughPages, ptes, pteBytes: 8 * ptes };
 }
 
+export type ProfileLimits = Pick<SystemConfig, "maxModules" | "maxFunctions">;
+
+export function validateProfileLimits({ maxModules, maxFunctions }: ProfileLimits): void {
+  assert.ok(Number.isSafeInteger(maxModules) && maxModules > 0 &&
+    Number.isSafeInteger(maxFunctions) && maxFunctions > 0 &&
+    maxModules * maxFunctions <= 65536,
+    "Profiler requires positive FB_CONF_MAX_MODULES × FB_CONF_MAX_FUNCTIONS <= 65536");
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
+  if (cfg.features.enableProfiler) validateProfileLimits(cfg);
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
   assert.ok(Number.isInteger(cfg.maxTasks) && cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");

@@ -381,7 +381,7 @@ function createObservability(
   const eventRing = config.features.enableObservability
     ? new RuntimeEventRing(config.observabilityRingCapacity, 1_000_000_000, 0, isSafePoint, clock, clockIsEstimated)
     : null;
-  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, clock) : null;
+  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, clock, config) : null;
   return { eventRing, profiler, eventSink: selectEventSink(eventRing, profiler) };
 }
 

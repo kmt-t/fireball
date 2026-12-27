@@ -37,6 +37,7 @@ import {
 import { VMMIO_IPCR_BASE, VMMIO_VIRQ_BASE, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import {
   aggregateProfileRecords,
+  decodeProfileFunction,
   GuestProfiler,
   PROF_LOG_FUNCTION_ENTER,
   PROF_LOG_FUNCTION_EXIT,
@@ -83,8 +84,8 @@ test("External config files switch hypervisor profile and enforce invariants", (
 test("RuntimeEventRing writes 32-byte LE records, overwrites oldest, and exports FBEO batch", () => {
   let safe = true;
   const ring = new RuntimeEventRing(2, 144_000_000, 1, () => safe);
-  ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, functionId: 1, correlationId: 10, timestampTicks: 100n });
-  ring.record({ kind: EVENT_KIND_FUNCTION_EXIT, functionId: 1, correlationId: 10, timestampTicks: 150n });
+  ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 1, correlationId: 10, timestampTicks: 100n });
+  ring.record({ kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 1, correlationId: 10, timestampTicks: 150n });
   ring.record({ kind: EVENT_KIND_TRAP, guestPc: 0x20, timestampTicks: 200n });
   assert.equal(ring.pendingCount, 2);
   assert.equal(ring.droppedCount, 1);
@@ -122,12 +123,12 @@ test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and hos
     },
   });
   for (const ev of [
-    { kind: EVENT_KIND_FUNCTION_ENTER, functionId: 1, correlationId: 1, timestampTicks: 0xffff_fff0n },
-    { kind: EVENT_KIND_FUNCTION_ENTER, functionId: 2, correlationId: 2, timestampTicks: 0xffff_fff8n },
+    { kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 1, correlationId: 1, timestampTicks: 0xffff_fff0n },
+    { kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 2, correlationId: 2, timestampTicks: 0xffff_fff8n },
     { kind: EVENT_KIND_TRAP, guestPc: 4, timestampTicks: 0xffff_ffffn }, // ignored
-    { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 2, correlationId: 2, timestampTicks: 0x0000_0008n },
-    { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 9, correlationId: 9, timestampTicks: 0x0000_000an }, // unmatched
-    { kind: EVENT_KIND_FUNCTION_EXIT, functionId: 1, correlationId: 1, timestampTicks: 0x0000_0010n },
+    { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 2, correlationId: 2, timestampTicks: 0x0000_0008n },
+    { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 9, correlationId: 9, timestampTicks: 0x0000_000an }, // unmatched
+    { kind: EVENT_KIND_FUNCTION_EXIT, moduleId: 0, functionId: 1, correlationId: 1, timestampTicks: 0x0000_0010n },
   ]) {
     profiler.record(ev);
   }
@@ -387,7 +388,7 @@ test("RuntimeEventRing records timestamps, estimated flags, invalid handle statu
 
   const profCalls: number[][] = [];
   const profiler = new GuestProfiler({ logEvent: (_l, id, a0, a1, a2) => profCalls.push([id, a0, a1, a2]) }, () => 0x1_0000_0042n);
-  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, functionId: 2, correlationId: 9 });
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 2, correlationId: 9 });
   assert.deepEqual(profCalls, [[PROF_LOG_FUNCTION_ENTER, 2, 9, 0x42]]);
 });
 
@@ -798,7 +799,8 @@ test("TEST-OBS-02 / TEST-VSOC-75: one fault site across module and interrupt bou
     const expected = [[EVENT_KIND_TRAP, 1, 0, 10], [EVENT_KIND_FUNCTION_EXIT, 1, 0], [EVENT_KIND_FUNCTION_EXIT, 3, 1]];
     if (interrupt) expected.push([EVENT_KIND_FUNCTION_EXIT, 3, 2]);
     assert.deepEqual(trace, expected);
-    const calls = interrupt ? [2, 1, 0] : [1, 0];
+    const stride = DEFAULT_SYSTEM_CONFIG.maxFunctions;
+    const calls = interrupt ? [3 * stride + 2, 3 * stride + 1, stride] : [3 * stride + 1, stride];
     assert.deepEqual(profile, [
       ...calls.map((fn, i) => [PROF_LOG_FUNCTION_ENTER, fn, i + 1]),
       ...calls.map((fn, i) => [PROF_LOG_FUNCTION_EXIT, fn, i + 1]).reverse(),
@@ -808,4 +810,56 @@ test("TEST-OBS-02 / TEST-VSOC-75: one fault site across module and interrupt bou
     assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
     sys.destroy();
   }
+});
+
+test("TEST-PROF-10: identical local indices in distinct modules form a non-recursive edge", () => {
+  for (const maxFunctions of [2, 7, 256]) {
+    const records: ProfileLogRecord[] = [];
+    const sys = createSystem({
+      config: { maxFunctions, features: { enableJit: false, enableDebugger: false, enableProfiler: true, enableObservability: false } },
+      logger: { logEvent: (_, eventId, functionId, callId, tick32) => records.push({ eventId, functionId, callId, tick32 }) },
+    });
+    const types = [{ params: [], results: [VALTYPE_I32] as const }];
+    const provider = emitWasmModule({ types, functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(0).bytes },
+      { typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(42).bytes },
+    ] });
+    const entry = emitWasmModule({ types, imports: [{ module: "B", name: "f", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes }] });
+    assert.ok(sys.vsoc.load(provider, 1, { moduleName: "B" }).ok);
+    assert.ok(sys.vsoc.load(entry, 1).ok);
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+    const parent = maxFunctions + 1;
+    assert.deepEqual(records.map(r => r.functionId), [parent, 1, 1, parent]);
+    const report = aggregateProfileRecords(records);
+    assert.equal(report.functions.size, 2);
+    assert.equal(report.functions.find(parent)?.calls, 1);
+    assert.equal(report.functions.find(1)?.calls, 1);
+    assert.equal(report.edgeCounts.size, 1);
+    assert.equal(report.edgeCounts.find(parent * 65536 + 1), 1);
+    assert.deepEqual(decodeProfileFunction(parent, sys.config), { moduleId: 1, functionIndex: 1 });
+    sys.destroy();
+  }
+});
+
+test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at configuration", () => {
+  const limits = { maxModules: 256, maxFunctions: 256 };
+  const config = { ...DEFAULT_SYSTEM_CONFIG, ...limits, features: { ...DEFAULT_SYSTEM_CONFIG.features, enableProfiler: true } };
+  validateSystemConfig(config);
+  assert.throws(() => validateSystemConfig({ ...config, maxModules: 257 }), /Profiler/);
+  validateSystemConfig({ ...config, maxModules: 257, features: { ...config.features, enableProfiler: false } });
+  const records: ProfileLogRecord[] = [];
+  const profiler = new GuestProfiler({
+    logEvent: (_, eventId, functionId, callId, tick32) => records.push({ eventId, functionId, callId, tick32 }),
+  }, undefined, limits);
+  for (const [kind, correlationId] of [[EVENT_KIND_FUNCTION_ENTER, 1], [EVENT_KIND_FUNCTION_ENTER, 2], [EVENT_KIND_FUNCTION_EXIT, 2], [EVENT_KIND_FUNCTION_EXIT, 1]] as const) {
+    profiler.record({ kind, correlationId, moduleId: 255, functionId: 255 });
+  }
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0xffffffff, functionId: 0 });
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 256 });
+  assert.deepEqual(records.map(r => r.functionId), [65535, 65535, 65535, 65535]);
+  assert.deepEqual(decodeProfileFunction(65535, limits), { moduleId: 255, functionIndex: 255 });
+  assert.throws(() => decodeProfileFunction(65536, limits), RangeError);
+  assert.equal(aggregateProfileRecords(records).edgeCounts.find(0xffffffff), 1);
+  assert.throws(() => aggregateProfileRecords([{ ...records[0]!, functionId: 65536 }]), RangeError);
 });

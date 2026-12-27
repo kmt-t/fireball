@@ -10,8 +10,48 @@ import Fireball.Tier2
     docs/components/tier2_runtime/jit_abi.md
     docs/components/tier3_plugins/jit_compiler.md
     docs/components/tier3_plugins/jit_runtime.md
+    docs/components/tier3_plugins/guest_profiler.md
 -/
 namespace Fireball.Tier3
+
+namespace GuestProfiler
+
+-- One mixed-radix encoding for a function and for the two ends of a call edge.
+def pack (stride high low : Nat) : Nat := high * stride + low
+
+def unpack (stride key : Nat) : Nat × Nat := (key / stride, key % stride)
+
+theorem round_trip (stride high low : Nat) (valid : low < stride) :
+    unpack stride (pack stride high low) = (high, low) := by
+  have pos : 0 < stride := by omega
+  unfold unpack pack
+  rw [Nat.add_comm (high * stride), Nat.mul_comm high, Nat.add_mul_div_left _ _ pos,
+      Nat.add_mul_mod_self_left, Nat.div_eq_of_lt valid, Nat.mod_eq_of_lt valid, Nat.zero_add]
+
+theorem unique (stride m i n j : Nat) (hi : i < stride) (hj : j < stride)
+    (same : pack stride m i = pack stride n j) : m = n ∧ i = j := by
+  have h := congrArg (unpack stride) same
+  rw [round_trip _ _ _ hi, round_trip _ _ _ hj] at h
+  exact Prod.mk.inj h
+
+theorem bounded (count stride high low : Nat) (h : high < count) (l : low < stride) :
+    pack stride high low < count * stride := by
+  have bound := Nat.mul_le_mul_right stride (Nat.succ_le_of_lt h)
+  rw [Nat.succ_mul] at bound
+  unfold pack
+  omega
+
+theorem function_u16 (modules functions m i : Nat) (config : modules * functions ≤ 65536)
+    (slot : m < modules) (index : i < functions) :
+    pack functions m i < 65536 :=
+  Nat.lt_of_lt_of_le (bounded modules functions m i slot index) config
+
+theorem edge_u32 (parent child : Nat) (hp : parent < 65536) (hc : child < 65536) :
+    pack 65536 parent child < 4294967296 ∧
+    unpack 65536 (pack 65536 parent child) = (parent, child) :=
+  ⟨bounded 65536 65536 parent child hp hc, round_trip _ _ _ hc⟩
+
+end GuestProfiler
 
 /-! ### 1. 2-bit Card aging safety -/
 

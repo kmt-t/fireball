@@ -1,5 +1,6 @@
 # ゲストプロファイラプラグイン設計書
 <!-- evidence:
+     concept: docs/components/tier3_plugins/concepts/guest_profiler_concept.py
      implementation: experiments/tssim/src/tier3_plugins/profiler.ts
      test: docs/qa/tier3_plugins/guest_profiler_test_spec.md
 -->
@@ -38,6 +39,14 @@ flowchart LR
 ## 4. 動的モデル
 
 ### 4.1 ログ変換と時間意味論
+<!-- traceability: {Debug_Integrated} {MultiModule_Support} {RuntimeEventSink} TEST-PROF-10 TEST-PROF-11 -->
+
+[runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) の `module_id` は定義元の初回登録枠番号、`function_id` はそのモジュール内の関数番号である。別名や再 export を経由しても同じ実行本体は同じ組を持つ。リングにはこの組をそのまま記録する。
+
+プロファイラは [system_config.md](docs/components/tier1_core/system_config.md) の `FB_CONF_MAX_FUNCTIONS` を F とし、入退出時に `module_id × F + function_id` を計算してログの第 1 引数に渡す。対応表は持たない。未公開の候補、識別子の欠落、構成範囲外の組からはログを生成しない。構成上限の積が 16 ビットの ID 空間に収まる条件はプロファイラを有効にする場合だけ課す。
+
+ホストは同じランタイムの生存期間ごとにログを集計し、収録時の F で第 1 引数を割った商と余りから登録枠と関数番号を復元する。呼出辺のキーは上位 16 ビットを親、下位 16 ビットを子のプロファイル用 ID とする。ホスト集計器は 16 ビットを超える ID を拒否する。辞書 ID、引数数、時刻形式は従来どおりである。過去にモジュール内番号だけを記録したログから定義元を復元することはできない。
+
 `FUNCTION_ENTER` は `0x0501`、`FUNCTION_EXIT` は `0x0502` として `log_event(DEBUG, id, function_id, call_id, tick & 0xFFFF_FFFF)` へ渡す。`TRAP` と `DEBUG_STOP` を含むその他のイベントは無視する。トラップ時の各フレーム退出はRuntimeが発行する `FUNCTION_EXIT` から記録する。
 
 ホスト集計器は記録順に入退出スタックを処理する。退出はスタック先頭の関数IDと呼出IDが一致した場合だけ対応付ける。不一致または先頭がない退出はスタックを変更せず、対応しない退出数へ加える。推定値は作らない。
@@ -84,10 +93,13 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 | 不変条件 | 説明 | 検証方法 |
 | :--- | :--- | :--- |
 | 符号化対応 | 入退出を正しい辞書IDと3引数で記録し、tickを32ビットへ丸める。 | TEST-PROF-01, TEST-PROF-02 |
+| 関数の識別 | 定義元と関数番号を復元でき、異なる組が同じ関数や呼出辺に集計されない。 | TEST-PROF-10、TEST-PROF-11 |
 | 順序保存 | 入力された関数入退出の順をログレコードでも保つ。 | TEST-PROF-03 |
 | ホスト集計 | 再帰・入れ子・tick循環の呼出数と時間を集計する。 | TEST-PROF-04, TEST-PROF-05, TEST-PROF-07 |
 | 未対応退出 | スタックを変更せず件数だけ増やす。 | TEST-PROF-06 |
 | 非干渉 | プロファイルログ生成はゲスト結果・メモリ・globalを変えない。 | 統合TEST-PROF-08 |
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.round_trip` と `unique` は関数番号が F 未満なら逆変換と一意性が成立することを示す。`function_u16` は登録枠と構成の上限から ID の範囲を、`edge_u32` は両端の ID の範囲から辺の 32 ビット上限と逆変換を導く。
 
 ### 7.2 テスト仕様との連携
 対応するテスト仕様は [`guest_profiler_test_spec.md`](docs/qa/tier3_plugins/guest_profiler_test_spec.md) である。境界条件と順序保存の検証項目は同仕様を正本とする。

@@ -537,6 +537,7 @@ class ModuleView:
 
     def __init__(self, module_name: str, rom_binary: bytes | bytearray | memoryview):
         self.module_name = module_name
+        self.module_id: int | None = None
         self.rom_binary = memoryview(rom_binary)
         # A slice may share a backing object with a different image.
         self.fixed_image = rom_binary if isinstance(rom_binary, bytes) else None
@@ -717,12 +718,14 @@ class WasmLoader:
         allocator: BumpAllocator,
         max_modules: int = FB_CONF_MAX_MODULES,
         max_wasm_pages: int = FB_CONF_MAX_WASM_PAGES,
+        max_functions: int = FB_CONF_MAX_FUNCTIONS,
     ):
         self._allocator = allocator
         self._registry: list[ModuleView | None] = [None] * max_modules
         self._preparing = False
         self._count = 0
         self.max_modules = max_modules
+        self.max_functions = max_functions
         self.max_wasm_pages = max_wasm_pages
 
     def lookup(self, name: str) -> ModuleView | None:
@@ -821,6 +824,7 @@ class WasmLoader:
                 if view.imports:
                     self._resolve_local_imports(view, None)
                 self._initialize_table(view, start)
+            view.module_id = self._count
             self._registry[self._count] = view
             self._count += 1
             return view
@@ -953,11 +957,15 @@ class WasmLoader:
                 view.types.append(FuncType(params, results))
         elif sec_id == SectionID.IMPORT:
             count = stream.read_leb128_u32()
+            imported_functions = 0
             for _ in range(count):
                 mod_name = stream.read_string()
                 field_name = stream.read_string()
                 kind = stream.read_u8()
                 if kind == ExternalKind.FUNCTION:
+                    imported_functions += 1
+                    if imported_functions > self.max_functions:
+                        raise WasmParseError("Imported functions exceed FB_CONF_MAX_FUNCTIONS")
                     type_idx = stream.read_leb128_u32()
                     view.imports.append(ImportEntry(mod_name, field_name, kind, type_idx))
                 elif kind == ExternalKind.TABLE:
@@ -982,9 +990,10 @@ class WasmLoader:
                     raise WasmParseError(f"Unsupported import kind 0x{kind:02X}")
         elif sec_id == SectionID.FUNCTION:
             count = stream.read_leb128_u32()
-            if count > FB_CONF_MAX_FUNCTIONS:
+            total = view.num_imported_functions() + count
+            if total > self.max_functions:
                 raise WasmParseError(
-                    f"Function count {count} exceeds FB_CONF_MAX_FUNCTIONS ({FB_CONF_MAX_FUNCTIONS})"
+                    f"Function count {total} exceeds FB_CONF_MAX_FUNCTIONS ({self.max_functions})"
                 )
             for _ in range(count):
                 type_idx = stream.read_leb128_u32()
@@ -1229,6 +1238,24 @@ def _build_test_wasm_binary(
         buf.extend(_encode_leb128_u32(len(code_payload)))
     buf.extend(code_payload)
     return bytes(buf)
+
+
+def test_function_index_limit() -> None:
+    header = b"\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00"
+    imports = b"\x02\x07\x01\x01B\x01f\x00\x00"
+    definition = b"\x03\x02\x01\x00\x0a\x04\x01\x02\x00\x0b"
+    loader = WasmLoader(BumpAllocator(), max_functions=1)
+    assert loader.prepare("B", header + definition).module_id == 0
+    for image in (header + imports + definition, header + b"\x02\x0d\x02" + imports[3:] * 2):
+        try:
+            loader.prepare("overflow", image)
+        except WasmParseError as error:
+            assert "FB_CONF_MAX_FUNCTIONS" in str(error)
+        else:
+            raise AssertionError("function index exceeded the configured stride")
+    assert loader.prepare("A", header + imports).module_id == 1
+    exact = WasmLoader(BumpAllocator(), max_functions=2)
+    assert exact.prepare("mixed", header + imports + definition).module_id == 0
 
 
 def test_wasm_loader_lifecycle_and_verification() -> None:

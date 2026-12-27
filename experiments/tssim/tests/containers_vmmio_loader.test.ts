@@ -803,3 +803,15 @@ test("TEST-VMMIO-33: revoke both pages without touching HAL or the physical reso
   assert.ok(mem.returnPassthrough());
   assert.equal(bytes[4096], 1);
 });
+
+test("TEST-LOAD-30: imported and defined functions share one index limit", () => {
+  const types = [{ params: [], results: [] }];
+  const imp = { module: "B", name: "f", kind: "func" as const, typeIndex: 0 };
+  const fn = { typeIndex: 0, locals: [], body: [] };
+  for (const [imports, functions] of [[[imp, imp], []], [[imp], [fn]], [[], [fn, fn]]] as const) {
+    const bytes = emitWasmModule({ types, imports, functions });
+    assert.ok(loadWasmModule(bytes, undefined, { maxFunctions: 2 }).ok);
+    const overflow = loadWasmModule(bytes, undefined, { maxFunctions: 1 });
+    assert.ok(!overflow.ok && /FB_CONF_MAX_FUNCTIONS/.test(overflow.error.message));
+  }
+});

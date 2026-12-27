@@ -21,12 +21,16 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-07 | tick循環 | 入退出が32ビット境界をまたぐ | ホスト集計する | 差分を`(end-start) & 0xFFFF_FFFF`で求める | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（ログ変換と時間意味論） |
 | TEST-PROF-08 | 実Runtime結合 | 固定時計、InterpreterおよびJIT | Runtimeイベントをログへ送り、復号して集計する | 関数別回数・時間が一致し、ゲスト状態と実行結果を保つ | [`guest_profiler.md`](docs/components/tier3_plugins/guest_profiler.md)（Runtimeイベント変換、ホスト集計） |
 | TEST-PROF-09 | 置換をまたぐ呼出し集計 | Profiler 単独とリング併用で旧関数を中断 | 同じ関数番号の start が失敗する場合と成功する場合で旧実行を再開または新関数を実行し、ログを集計する | 候補の呼出しは 0 件。旧関数は 1 件、新関数は成功時だけ 1 件。呼出し辺と未対応退出はともに 0 件 | 観測の帰属（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） |
+| TEST-PROF-10 | 異なる定義元の同番号関数 | 登録枠 1 の関数 1 から枠 0 の関数 1 を呼ぶ | F を 2、7、256 に変更しログを集計する | 関数 ID は F+1 と 1、各 1 回。辺は F+1 から 1 への 1 本で、自己再帰はない | `{MultiModule_Support}` |
+| TEST-PROF-11 | 構成と符号化の上限 | 登録枠 256、F は 256 | 最後の関数の再帰を集計し、登録枠を 257 に増やす | 関数 ID は 65535、辺は 0xFFFFFFFF。拡大構成はプロファイラ有効時だけ拒否 | `{Debug_Integrated}` |
 
 ## 3. テスト検証実績と網羅状況
 
+TEST-PROF-10 と TEST-PROF-11 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
+
 TEST-PROF-09 は TS 結合試験（[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts)） で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-09` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-11` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 

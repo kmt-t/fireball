@@ -146,8 +146,8 @@ Tier 3 Guest Profilerは関数入退出を次の固定辞書IDへ変換する。
 
 | イベントID | 分類 | レベル | フォーマット文字列 | 引数構成 |
 | :--- | :--- | :--- | :--- | :--- |
-| `0x0501` | PROFILE | `DEBUG` | `PROFILE: enter function=%d call=%d tick=%d` | `function_id`, `call_id`, `tick & 0xFFFF_FFFF` |
-| `0x0502` | PROFILE | `DEBUG` | `PROFILE: exit function=%d call=%d tick=%d` | `function_id`, `call_id`, `tick & 0xFFFF_FFFF` |
+| `0x0501` | PROFILE | `DEBUG` | `PROFILE: enter function=%d call=%d tick=%d` | `function_id`（ランタイム内で一意なプロファイル用 ID）, `call_id`, `tick & 0xFFFF_FFFF` |
+| `0x0502` | PROFILE | `DEBUG` | `PROFILE: exit function=%d call=%d tick=%d` | `function_id`（ランタイム内で一意なプロファイル用 ID）, `call_id`, `tick & 0xFFFF_FFFF` |
 
 各エントリは3引数、16バイトのレコードである。tickは32ビット循環値とし、差分は`(end - start) & 0xFFFF_FFFF`で求める。経過時間へ換算する場合は対象時計の周波数を用い、計測区間をカウンタの一周未満とする。デバッグバスは到達を保証せず、集計結果には欠落区間が含まれる可能性がある。
 

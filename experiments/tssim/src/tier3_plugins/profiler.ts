@@ -1,4 +1,4 @@
-import { DEFAULT_SYSTEM_CONFIG } from "../tier1_core/config.ts";
+import { DEFAULT_SYSTEM_CONFIG, type ProfileLimits, validateProfileLimits } from "../tier1_core/config.ts";
 import { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type LoggerPort } from "../tier2_runtime/logging.ts";
 import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import {
@@ -22,32 +22,40 @@ export class GuestProfiler implements RuntimeEventSink {
   private readonly logger: LoggerPort;
   private readonly clock?: () => bigint;
 
-  constructor(logger: LoggerPort, clock?: () => bigint) {
+  private readonly limits: ProfileLimits;
+
+  constructor(logger: LoggerPort, clock?: () => bigint, limits: ProfileLimits = DEFAULT_SYSTEM_CONFIG) {
+    validateProfileLimits(limits);
+    this.limits = limits;
     this.logger = logger;
     this.clock = clock;
   }
 
   record(ev: RuntimeEventV1): void {
+    if (ev.kind !== EVENT_KIND_FUNCTION_ENTER && ev.kind !== EVENT_KIND_FUNCTION_EXIT) return;
+    const { moduleId, functionId } = ev;
+    const { maxModules, maxFunctions } = this.limits;
+    // Missing or unpublished identities must never alias module zero.
+    if (moduleId === undefined || !Number.isInteger(moduleId) || moduleId < 0 || moduleId >= maxModules ||
+        functionId === undefined || !Number.isInteger(functionId) || functionId < 0 || functionId >= maxFunctions) return;
     const ticks = ev.timestampTicks ?? this.clock?.() ?? 0n;
-    const tick32 = Number(ticks & 0xffff_ffffn) >>> 0;
-    if (ev.kind === EVENT_KIND_FUNCTION_ENTER) {
-      this.logger.logEvent(
-        LOG_LEVEL_DEBUG,
-        PROF_LOG_FUNCTION_ENTER,
-        (ev.functionId ?? 0) >>> 0,
-        (ev.correlationId ?? 0) >>> 0,
-        tick32,
-      );
-    } else if (ev.kind === EVENT_KIND_FUNCTION_EXIT) {
-      this.logger.logEvent(
-        LOG_LEVEL_DEBUG,
-        PROF_LOG_FUNCTION_EXIT,
-        (ev.functionId ?? 0) >>> 0,
-        (ev.correlationId ?? 0) >>> 0,
-        tick32,
-      );
-    }
+    this.logger.logEvent(
+      LOG_LEVEL_DEBUG,
+      ev.kind === EVENT_KIND_FUNCTION_ENTER ? PROF_LOG_FUNCTION_ENTER : PROF_LOG_FUNCTION_EXIT,
+      moduleId * maxFunctions + functionId,
+      (ev.correlationId ?? 0) >>> 0,
+      Number(ticks & 0xffff_ffffn) >>> 0,
+    );
   }
+}
+
+/** Host decoder. Supply the limits used when the log was captured. */
+export function decodeProfileFunction(id: number, limits: ProfileLimits): { moduleId: number; functionIndex: number } {
+  validateProfileLimits(limits);
+  if (!Number.isInteger(id) || id < 0 || id >= limits.maxModules * limits.maxFunctions) {
+    throw new RangeError("Profile function ID outside configuration");
+  }
+  return { moduleId: Math.floor(id / limits.maxFunctions), functionIndex: id % limits.maxFunctions };
 }
 
 export interface ProfileLogRecord {
@@ -93,10 +101,13 @@ export function aggregateProfileRecords(
 
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i]!;
+    if (!Number.isInteger(rec.functionId) || rec.functionId < 0 || rec.functionId > 0xffff) {
+      throw new RangeError("Profile function ID exceeds u16");
+    }
     if (rec.eventId === PROF_LOG_FUNCTION_ENTER) {
       if (stack.length > 0) {
         const parent = stack[stack.length - 1]!;
-        const edgeKey = (((parent.functionId & 0xffff) << 16) | (rec.functionId & 0xffff)) >>> 0;
+        const edgeKey = parent.functionId * 65536 + rec.functionId;
         edgeCounts.insert(edgeKey, ((edgeCounts.find(edgeKey) ?? 0) + 1) >>> 0);
       }
       stack.push({

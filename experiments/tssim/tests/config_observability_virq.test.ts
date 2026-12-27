@@ -4,7 +4,7 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_HOST, TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, planVmmio, validateSystemConfig } from "../src/tier1_core/config.ts";
 import {
   EVENT_EXPORT_BUFFER_TOO_SMALL,
@@ -509,6 +509,70 @@ test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap
       assert.equal(vsoc.resume(), vsoc.executionTrap);
     }
   }
+});
+
+test("TEST-VSOC-75: resolving a vIRQ alias consumes no guest frame or argument scratch", () => {
+  const types = [5, 1].map(n => ({ params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const }));
+  const run = { typeIndex: 1, locals: [], exportName: "run", body: new CodeBuilder().localGet(0).bytes };
+  const irq = { typeIndex: 0, locals: [], exportName: "irq",
+    body: new CodeBuilder().i32Const(1).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes };
+  const globals = [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }] as const;
+  const imports = (module: string) => [{ module, name: "irq", kind: "func" as const, typeIndex: 0 }];
+  for (const aliases of [0, 1, 2]) {
+    // Isolate the short local stack, then exercise the exact fit with one
+    // call slot and fewer than five operand words available.
+    for (const config of [{ localStackWords: 5 }, { localStackWords: 6 },
+      { localStackWords: 6, maxCallDepth: 1, maxValueStack: 2, operandStackWords: 4 }]) {
+      const { localStackWords } = config;
+      const sys = createSystem({ config });
+      const { vsoc, coos } = sys;
+      assert.ok(vsoc.load(emitWasmModule({ types, globals, functions: [irq, run] }), 1, { moduleName: "B" }).ok);
+      const provider = vsoc.currentExecContext!;
+      if (aliases === 2) {
+        const relay = new Uint8Array([
+          ...emitWasmModule({ types, imports: imports("B"), functions: [] }),
+          ...encodeSection(7, [1, ...encodeString("irq"), 0, 0]),
+        ]);
+        assert.ok(vsoc.load(relay, 1, { moduleName: "relay" }).ok);
+      }
+      if (aliases) {
+        const app = emitWasmModule({ types, imports: imports(aliases === 2 ? "relay" : "B"), functions: [run] });
+        assert.ok(vsoc.load(app, 1).ok);
+      }
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 0, vsoc.currentExecContext!.mod).ok);
+      assert.equal(vsoc.prepareExport("run", [42]), null);
+      coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(provider.globals[0], localStackWords === 6 ? 1 : 0);
+      assert.equal(vsoc.interruptDrops, localStackWords === 6 ? 0 : 1);
+      assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+      sys.destroy();
+    }
+  }
+});
+
+test("TEST-VSOC-75: a module called by a running vIRQ handler cannot refuse entry", () => {
+  const sys = createSystem({ config: { localStackWords: 5 } });
+  const { vsoc, coos } = sys;
+  const types = [1, 5].map(n => ({ params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const }));
+  const lib = emitWasmModule({ types, functions: [
+    { typeIndex: 0, exportName: "f", locals: [], body: new CodeBuilder().localGet(0).bytes },
+  ] });
+  assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+  const app = emitWasmModule({
+    types, imports: [{ module: "lib", name: "f", kind: "func", typeIndex: 0 }],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [{ typeIndex: 1, locals: [], body: new CodeBuilder().i32Const(9).globalSet(0).i32Const(42).call(0).bytes }],
+  });
+  assert.ok(vsoc.load(app, 1).ok);
+  const ctx = vsoc.currentExecContext!;
+  assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 1, ctx.mod).ok);
+  coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+  assert.equal(vsoc.deliverFromCoos(coos), 1);
+  assert.equal(ctx.globals[0], 9);
+  assert.equal(vsoc.executionTrap?.trapCode, TRAP_LOCAL_STACK_CAPACITY);
+  assert.equal(vsoc.interruptDrops, 0);
+  sys.destroy();
 });
 
 test("Stage 3 capacity is derived before startup, including worst-case virtual gaps", () => {

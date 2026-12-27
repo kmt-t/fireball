@@ -1,3 +1,4 @@
+import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import type { RecoveryStrategy } from "../tier1_core/types.ts";
@@ -591,6 +592,15 @@ export class WasmInterpreter {
     this.plugin.attachModule?.(ctx.mod, ctx.memory.wasmMemory);
   }
 
+  private stackFailure(ctx: ExecutionContext, root: boolean, code: TrapCode, reason: string, logId?: number): ExecOutcome {
+    // Only the callback root may refuse delivery. A nested module also has
+    // a root frame, but the handler has already started in its caller.
+    if (root && ctx.inVirqHandler && !ctx.moduleCaller) {
+      return { kind: "returned", values: [VIRQ_RET_REJECT] };
+    }
+    return this.trap(ctx, code, reason, logId);
+  }
+
   prepareCall(ctx: ExecutionContext, funcIndex: number, args: readonly WasmValue[], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
@@ -600,7 +610,7 @@ export class WasmInterpreter {
     ctx.resetStackPointers();
     ctx.eventCorrDepth = 0;
     if (ctx.call_stack_base > ctx.call_stack_limit) {
-      return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
+      return this.stackFailure(ctx, true, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
     }
     ctx.runtime_flags = 0;
     ctx.trap_code = TRAP_NONE;
@@ -612,7 +622,7 @@ export class WasmInterpreter {
     if (funcIndex < ctx.mod.importedFuncCount) {
       const width = (types: readonly ValType[]) => types.reduce((n, t) => n + valTypeWords(t), 0);
       if (ctx.operand_stack_base + Math.max(width(type.params), width(type.results)) > ctx.operand_stack_limit) {
-        return this.trap(ctx, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
+        return this.stackFailure(ctx, true, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
       }
       for (let i = 0; i < type.params.length; i += 1) {
         ctx.pushTypedValue(type.params[i]!, args[i]!);
@@ -996,8 +1006,8 @@ export class WasmInterpreter {
       return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
     }
     if (!isRoot && nextOpBase < ctx.current_operand_stack_base) return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow calling func ${funcIndex}`);
-    if (nextLocalPtr > ctx.local_stack_limit) return this.trap(ctx, TRAP_LOCAL_STACK_CAPACITY, "LOCAL_STACK_CAPACITY");
-    if (nextOpBase + body.maxOperandWords > ctx.operand_stack_limit) return this.trap(ctx, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
+    if (nextLocalPtr > ctx.local_stack_limit) return this.stackFailure(ctx, isRoot, TRAP_LOCAL_STACK_CAPACITY, "LOCAL_STACK_CAPACITY");
+    if (nextOpBase + body.maxOperandWords > ctx.operand_stack_limit) return this.stackFailure(ctx, isRoot, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
 
     if (!isRoot) {
       ctx.call_stack[ctx.call_stack_pointer++] = {

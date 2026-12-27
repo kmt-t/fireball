@@ -27,6 +27,10 @@ class WASMTrap(Exception):
     pass
 
 
+class FrameCapacityError(WASMTrap):
+    """Insufficient space to enter a function."""
+
+
 # ==============================================================================
 # 1. Independent Stack Regions & Execution Context Data Structures
 # ==============================================================================
@@ -46,6 +50,9 @@ class Module:
         self.signatures: tuple[FunctionSignature, ...] = ()
         self.globals = [0] * 32
         self.memory = bytearray(memory_size)
+
+
+VIRQ_RET_REJECT = 2
 
 
 class VirqNode:
@@ -199,7 +206,7 @@ class ExecutionContext:
         """Push a descriptor and place its local values at the saved base."""
         frame_offset = self.local_offset
         if frame_offset + len(args) > len(self.local_stack):
-            raise WASMTrap("LOCAL_STACK_OVERFLOW")
+            raise FrameCapacityError("LOCAL_STACK_OVERFLOW")
         frame = CallFrame(
             frame_offset=frame_offset,
             func_idx=func_idx,
@@ -207,7 +214,7 @@ class ExecutionContext:
             module=module or self.module,
         )
         if self.frame_top >= len(self.stacks.frames):
-            raise WASMTrap("CALL_STACK_OVERFLOW")
+            raise FrameCapacityError("CALL_STACK_OVERFLOW")
         self.stacks.frames[self.frame_top] = frame
         self.frame_top += 1
         for index, arg in enumerate(args):
@@ -257,6 +264,32 @@ class WASMInterpreter:
             raise WASMTrap("GUEST_ACTIVE")
         ctx.begin_call_frame(func_idx, args)
         return self.resume(ctx)
+
+    def invoke_virq(
+        self, parent: ExecutionContext, idx: int, args: list[int], *, max_operand_words: int
+    ) -> int:
+        """Use the linked body's loader-computed operand bound, in words."""
+        ctx = ExecutionContext(memory_size=0, parent=parent, in_virq_handler=True)
+        ctx.root = parent.root
+        ctx.published_entry = parent.published_entry
+        ctx.virq = parent.virq
+        module = ctx.root
+        while idx in module.imports:
+            target = module.imports[idx]
+            if isinstance(target, str):
+                raise WASMTrap("INVALID_VIRQ_BODY")
+            module, idx = target
+        if ctx.sp_offset + max_operand_words > len(ctx.operand_stack):
+            return VIRQ_RET_REJECT
+        try:
+            ctx.begin_call_frame(idx, args, module)
+        except FrameCapacityError:
+            return VIRQ_RET_REJECT
+        # Body execution and nested calls are outside the admission check.
+        result = self.resume(ctx)
+        if not isinstance(result, int):
+            raise WASMTrap("INVALID_VIRQ_RESULT")
+        return result
 
     def call(self, ctx: ExecutionContext, idx: int, args: list[int]) -> None:
         target = ctx.module.imports.get(idx, (ctx.module, idx))
@@ -1793,8 +1826,7 @@ def test_virq_entry_namespace() -> None:
     assert node.active is None and node.pending == 0
     node.commit()
     assert node.active == 0
-    interp.call(ctx, node.active, [1, 2, 3, 42, 5])
-    assert interp.resume(ctx) == 0
+    assert interp.invoke_virq(ctx, node.active, [1, 2, 3, 42, 5], max_operand_words=1) == 0
     assert lib.globals[0] == 42 and ctx.root.globals[0] == 0
     assert interp.execute_function(ctx, 8, []) == WasiErrno.ACCES
     candidate = ExecutionContext()
@@ -1808,6 +1840,51 @@ def test_virq_entry_namespace() -> None:
     assert node.active == 0
     node.commit()
     assert node.active is None
+
+
+def test_virq_entry_capacity() -> None:
+    interp = WASMInterpreter()
+    args = [1, 2, 3, 9, 5]
+    for aliases in (0, 1, 2):
+        for depth, locals_count, operands in ((0, 6, 3), (1, 5, 3), (1, 6, 2), (1, 6, 3)):
+            ctx = ExecutionContext(
+                stack_capacity=operands, local_stack_capacity=locals_count, max_call_depth=depth
+            )
+            ctx.root.funcs = [[], [("local.get", 0), ("return", None)]]
+            provider = ctx.root
+            for _ in range(aliases):
+                child = Module()
+                provider.imports[0] = (child, 0)
+                provider = child
+                provider.funcs = [[]]
+            provider.funcs[0] = [
+                ("local.get", 3),
+                ("i32.const", 0),
+                ("i32.add", None),
+                ("global.set", 0),
+                ("i32.const", 0),
+                ("return", None),
+            ]
+            ctx.push(7)
+            frame = ctx.begin_call_frame(1, [42])
+            ready = depth == 1 and locals_count == 6 and operands == 3
+            result = interp.invoke_virq(ctx, 0, args, max_operand_words=2)
+            assert result == (0 if ready else VIRQ_RET_REJECT)
+            assert provider.globals[0] == (9 if ready else 0)
+            assert ctx.current_call_frame() is frame
+            assert interp.resume(ctx) == 42 and ctx.pop() == 7
+
+    ctx = ExecutionContext(local_stack_capacity=5)
+    lib = Module()
+    lib.funcs = [[("local.get", 0), ("return", None)]]
+    ctx.root.imports[1] = (lib, 0)
+    ctx.funcs = [[("local.get", 3), ("global.set", 0), ("i32.const", 1), ("call", (1, 1))]]
+    try:
+        interp.invoke_virq(ctx, 0, args, max_operand_words=1)
+    except WASMTrap as error:
+        assert str(error) == "LOCAL_STACK_OVERFLOW" and ctx.globals[0] == 9
+    else:
+        raise AssertionError("nested failure must trap")
 
 
 def test_virq_forbids_suspension() -> None:
@@ -1908,6 +1985,7 @@ def test_runtime_stack_tail() -> None:
 
 
 if __name__ == "__main__":
+    test_virq_entry_capacity()
     test_virq_forbids_suspension()
     test_virq_entry_namespace()
     test_module_continuation()

@@ -4,7 +4,7 @@ import type { BumpArena } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { FLAG_RETURNED, FLAG_TRAP, RuntimeStacks, TRAP_CALL_STACK, TRAP_LOCAL_STACK_CAPACITY, TRAP_OPERAND_STACK_CAPACITY, TRAP_HOST, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
+import { FLAG_RETURNED, FLAG_TRAP, RuntimeStacks, TRAP_HOST, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
 import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
@@ -171,7 +171,8 @@ export class VsocRuntime {
     if (!entry || caller?.mod !== entry.mod) return null;
     // An unpublished start may itself import a function of the previous entry.
     while (caller.moduleCaller) caller = caller.moduleCaller;
-    return caller.mod === entry.mod ? entry.mod : null;
+    // vIRQ dispatch starts at the published entry's resolved binding.
+    return caller.inVirqHandler || caller.mod === entry.mod ? entry.mod : null;
   }
 
   get currentMemory(): VmmioSpace | null {
@@ -584,20 +585,23 @@ export class VsocRuntime {
   private invokeVirqHandler(funcIdx: number, event: InterruptEvent): number | Extract<ExecOutcome, { kind: "trap" }> {
     const ctx = this.execContext;
     if (!ctx) return VIRQ_RET_REJECT;
-    const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, this.stacks, ctx.caller_task_id, ctx.importedFuncs, ctx.table, ctx.globals);
+    // Imports point to previously published modules. Follow re-exports without
+    // allocating a guest caller frame or staging arguments for each alias.
+    let target: ExecutionContext | ImportedModuleFunc = ctx;
+    for (;;) {
+      const bound: ImportedModuleFunc | undefined = target.importedFuncs[funcIdx];
+      if (!bound) break;
+      target = bound;
+      funcIdx = bound.funcIndex;
+    }
+    const cbCtx = new ExecutionContext(target.mod, target.memory, this.config, this.stacks,
+      ctx.caller_task_id, target.importedFuncs, target.table, target.globals);
     cbCtx.inVirqHandler = true;
     cbCtx.bindStackTail(this.state === "stopped" ? undefined : ctx);
     const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
       undefined, this.interpreter.enableRpn);
     const args = [event.vectorId, event.sourceId, event.causeCode, event.payload0, event.payload1];
     const prepared = runner.prepareCall(cbCtx, funcIdx, args);
-    // Imported callbacks can already execute during preparation. Only reject
-    // capacity failures before entering the five-word vIRQ callback.
-    if (prepared?.kind === "trap" &&
-        (prepared.trapCode === TRAP_CALL_STACK || prepared.trapCode === TRAP_LOCAL_STACK_CAPACITY ||
-         prepared.trapCode === TRAP_OPERAND_STACK_CAPACITY) &&
-        (funcIdx >= ctx.mod.importedFuncCount || cbCtx.call_stack_base > cbCtx.call_stack_limit ||
-         cbCtx.operand_stack_base + args.length > cbCtx.operand_stack_limit)) return VIRQ_RET_REJECT;
     const outcome = prepared ?? runner.run(cbCtx, 100_000, true);
     if (outcome.kind === "trap") return outcome;
     if (outcome.kind === "returned" && outcome.values.length > 0) {

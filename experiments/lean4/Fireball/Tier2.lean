@@ -262,6 +262,51 @@ end
 
 end Iovec
 
+/-! WASI random_get. The driver supplies one byte per offset in a nonempty loan.
+    Its samples are arbitrary. No distributional assumption is required. -/
+namespace WasiRandom
+
+open Iovec
+
+def run (limit ptr len : Nat) (ram : Ram) (source : Nat → Ram) : Nat × Ram :=
+  if ptr ≤ limit ∧ len ≤ limit - ptr then
+    if len = 0 then (0, ram)
+    else (0, transfer true ram ⟨ptr, len⟩ (source len) len)
+  else (21, ram)
+
+variable (limit ptr len : Nat) (ram : Ram) (source : Nat → Ram)
+
+theorem rejected (bad : limit < ptr + len) :
+    run limit ptr len ram source = (21, ram) := by
+  have h : ¬ (ptr ≤ limit ∧ len ≤ limit - ptr) := by omega
+  simp [run, h]
+
+theorem empty (ok : ptr ≤ limit) :
+    run limit ptr 0 ram source = (0, ram) := by simp [run, ok]
+
+theorem filled (ok : ptr + len ≤ limit) :
+    (run limit ptr len ram source).1 = 0 ∧
+    ∀ i, i < len → (run limit ptr len ram source).2 (ptr + i) = source len i := by
+  have h : ptr ≤ limit ∧ len ≤ limit - ptr := by omega
+  by_cases z : len = 0
+  · simp [run, h, z]
+  · simp only [run, ite_eq_left h, ite_eq_right z, transfer]
+    refine ⟨trivial, ?_⟩
+    intro i hi
+    simp [hi]
+
+theorem frame (addr : Nat) (outside : addr < ptr ∨ ptr + len ≤ addr) :
+    (run limit ptr len ram source).2 addr = ram addr := by
+  by_cases valid : ptr + len ≤ limit
+  · have h : ptr ≤ limit ∧ len ≤ limit - ptr := by omega
+    by_cases z : len = 0
+    · simp [run, h, z]
+    · simp only [run, ite_eq_left h, ite_eq_right z, transfer]
+      exact ite_eq_right (by omega)
+  · rw [rejected limit ptr len ram source (by omega)]
+
+end WasiRandom
+
 /-- Contract at the validated scatter/gather boundary. The backend owns the
     cursor and storage. A failure reports no transfer and preserves the cursor. -/
 def TransferContract (before requested : Nat) (offset : Option Nat)

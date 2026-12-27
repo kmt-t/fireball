@@ -150,7 +150,7 @@ TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime
 | TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) と [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_errno` | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
 | TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。`runtime_boundaries.test.ts` と `syscall_concept.py` の `test_wasi_close` で、閉じた標準 fd の入出力、属性取得・設定、seek が `BADF` となり RAM・入出力・貸与が不変であることを検査する。モジュール追加でも無効状態が続き、`tier2_runtime.test.ts` でゲスト再起動後に再び close できることを確認する |
-| TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既存参照バックエンドのentropy入力を既知16バイトに固定し、要求長・全バイト・範囲外の保存を照合する |
+| TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既知の 16 バイトを供給するドライバを注入し、直接 import と `0x85` で貸与元・要求長・全バイト・範囲外の保存を照合する。RAM 末尾の空要求、末尾超過、32 ビット加算が巡回する範囲、SHM では供給を呼ばず RAM を保存する。途中失敗はトラップを確認する |
 | {IovecFullPrevalidation} | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
 | {IovecFullPrevalidation} | 標準入力と記述子表の重複 | 先頭・後続要素による表の上書き、表の両端で 1 バイト重なる場合に `FAULT` (21)、RAM と件数欄の不変、再試行で未消費入力と HAL 返却を確認する |
 | {IovecFullPrevalidation} | 再走査時の許容範囲 | 表の直前・直後、表内の空範囲、表を出力元にする `fd_write` は成功する。件数欄が表内でも転送後に実転送量が入ることを確認する |

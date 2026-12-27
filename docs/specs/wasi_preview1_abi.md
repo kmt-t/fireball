@@ -99,7 +99,7 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
 | **`proc_exit`** | `(rval: exitcode_t) -> void` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `WASI_PROC_EXIT` に従い、ゲストを終了する。正常終了条件を満たさない場合はトラップする。 | 復帰しない（`noreturn`） |
-| **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | プラットフォーム実装（マイコン内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）から乱数バイト列を書込み権限・境界検査つきで充填。 | `SUCCESS` (0)<br>`FAULT` (21) |
+| **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 に従い、リニア RAM の指定範囲を全長充填する。長さゼロは RAM 末尾まで成功する。SHM を含む vMMIO は対象外。 | `SUCCESS` (0)<br>`FAULT` (21) |
 | **`sched_yield`** | `() -> errno_t` | カレントタスクを一時中断し、READY キュー内の同優先度タスクへ制御を譲渡（COOS `yield` 呼出）。 | `SUCCESS` (0) |
 | **`environ_get`** / **`environ_sizes_get`** | `(environ: ptr, environ_buf: ptr) -> errno_t` | 静的コンフィグ（`system_config_details`）で定義された環境変数テーブルを返却。 | `SUCCESS` (0) |
 | **`args_get`** / **`args_sizes_get`** | `(argv: ptr, argv_buf: ptr) -> errno_t` | タスク起動時に渡された引数文字列テーブルを返却。 | `SUCCESS` (0) |

@@ -249,7 +249,7 @@ URIによる名前解決後の接続確立（`lookup`）によって取得した
 | `0x43` | `IPC_REPLY` | `handle_id`, `response_code`, `kv_offset`, `kv_len` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。返信の事前検査で拒否した場合は直前の受信記録を保ち、同じ要求への再返信を許す。追加 KV の扱いは本節のゲストの KV 配列に従う。 |
 
 #### 5.3.6 WASI (`0x80`-`0xBF`)
-<!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} {ResourceLifecycle} {ServiceSelfReboot} -->
+<!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} {ResourceLifecycle} {ServiceSelfReboot} {MemoryBoundaryCheck} -->
 WASI互換レイヤー。Tier 3 の `libfireball` が `wasi-libc` 等のゲスト側呼び出しをこれらのIDに変換する。本ドキュメントはホスト側のシステムコールIDとディスパッチ仕様に限定し、高レベルのゲストバインディングは Tier 3 の `libfireball` 仕様を正本とする。
 WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_syscall.md` のABI契約に従って実施する。ホスト側ディスパッチはゲストラッパーの呼び出し順序を知らない。
 
@@ -262,6 +262,10 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は Python と TS で検査する。
+
+`0x85` と Preview 1 の `random_get` は同一の処理を使う。引数を符号なし 32 ビットとして解釈し、現在のゲストのリニア RAM 長を L として `ptr ≤ L` かつ `len ≤ L − ptr` を検査する。範囲外は RAM を変更せず `FAULT`、有効な長さゼロは `SUCCESS` とし、いずれも乱数源を呼ばない。有効な非空範囲だけを構成時に注入された乱数源に一度貸与する。乱数源は貸与範囲だけを同期的に全長充填し、復帰後に参照を保持しない。途中失敗はゲストをトラップさせ、書込み済み部分の巻き戻しは保証しない。既存の RAM ビューを使うので、搬送の追加 RAM は O(1)、各バイトの供給が定数時間なら全体は O(len) となる。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `WasiRandom.filled` と `frame` は任意の供給列について全バイトの一致と範囲外の保存を、`rejected` と `empty` は拒否と空要求の戻り値と RAM 保存を示す。証明は貸与契約を守るドライバの正常完了を前提とする。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |

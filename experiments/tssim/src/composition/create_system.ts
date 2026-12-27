@@ -28,6 +28,7 @@ import {
   ERRNO_NOSYS,
   ERRNO_SUCCESS,
   HostCallBridge,
+  type RandomFill,
 } from "../tier2_runtime/syscall.ts";
 import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
@@ -77,6 +78,7 @@ export interface CreateSystemOptions {
   readonly services?: readonly ServiceLoadDescriptor[];
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
+  readonly wasiRandomFill?: RandomFill;
   readonly wasiFiles?: readonly WasiFileGrant[];
   readonly wasiArgs?: readonly string[];
   readonly wasiEnv?: Readonly<Record<string, string>>;
@@ -456,6 +458,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   }
 
   registerWasiPreview1(env.hostCalls, hal, sink, {
+    randomFill: options.wasiRandomFill,
     args: options.wasiArgs,
     env: options.wasiEnv,
     stdinIsEof: () => hal.isStdinEof(),

@@ -33,7 +33,9 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 | :--- | :--- |
 | `stdout_uri` | `fireball://hal/stdout/0` |
 
-WASI 固有の結線設定は標準出力と printk（標準エラー生バイト出力）だけを対象とする。時計と UART の URI を設定項目に追加しない。WASI Preview 1 の標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read` と `random_get` は構成で選択したバックエンドへ委譲する。
+WASI 固有の結線設定は標準出力と printk（標準エラー生バイト出力）だけを対象とする。時計と UART の URI を設定項目に追加しない。WASI Preview 1 の標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read` は構成で選択したバックエンドへ委譲する。
+
+`random_get` の乱数源は構成時に選択する。マイコンでは内蔵 TRNG 等、TS ホストでは Node.js の `randomFillSync` を使う。信頼するドライバは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の同期貸与契約に従い、受け取ったビューに直接書き込む。ゲストアドレスの解決や要求長分の作業領域は不要である。乱数の品質は供給側の責務とする。
 
 時計は構成時に既存の HAL 登録から `fireball://hal/clock/monotonic/0`（必須）と `fireball://hal/clock/realtime/0`（任意）を一度だけ解決する。呼出し時の URI 検索や追加の対応表は不要である。TS ホストの単調時計は `process.hrtime.bigint()` の 1 ns 単位、実時間時計は `Date.now()` の 1 ms 単位をナノ秒で報告する。物理時計の精度を保証する値ではない。
 

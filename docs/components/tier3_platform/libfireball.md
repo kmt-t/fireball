@@ -76,7 +76,7 @@ graph LR
 | `clock_time_get` | HAL `clock-get-now` | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.2 に従い、指定時計の現在時刻を格納する |
 | `clock_res_get` | HAL `clock-get-resolution` | 同じ時計の分解能を同じストア経路で格納する |
 | `proc_exit` | `fireball_call(0x84, exit_code, ...)` | 終了コードの全32ビットを渡し、呼出し元には復帰しない。 |
-| `random_get` | `WasiPreview1Backend.random_get` | プラットフォーム実装（内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）へ委譲する |
+| `random_get` | `fireball_call(0x85, buf, buf_len)` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の検査と貸与を直接 import 経路と共有する |
 
 有効な標準 fd の属性照会とフラグ変更要求は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の固定権限に従い、HAL や printk への呼び出しを伴わない。標準ストリームと仮想ファイルの通常の読み書き、および仮想ファイルの位置指定の読み書きは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.1 の全件検査と再走査による散在 I/O 契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> 標準 fd 以外はゲストごとに注入された `WasiFileBackend` に委譲する。アダプタは Preview 1 の引数・戻り値を変換し、ドライバにゲストアドレスを渡さない。
 

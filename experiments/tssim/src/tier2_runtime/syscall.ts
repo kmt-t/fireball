@@ -61,6 +61,27 @@ export type HostCallHandler = (
   callerTaskId: TaskId | undefined,
 ) => HostCallResult;
 
+/** Trusted synchronous driver. Fill exactly the loan and retain no references. */
+export type RandomFill = (loan: Uint8Array) => undefined;
+
+export function randomGet(fill: RandomFill): HostCallHandler {
+  return (args, memory) => {
+    const ptr = Number(args[0]) >>> 0;
+    const len = Number(args[1]) >>> 0;
+    const loan = memory.readSlice(ptr, len);
+    if (!loan.ok) return { kind: "ok", value: ERRNO_FAULT };
+    if (len !== 0) {
+      try {
+        fill(loan.value);
+      } catch {
+        // A driver may already have written a prefix. Never report a recoverable fault.
+        return { kind: "trap", message: "random_get driver failed" };
+      }
+    }
+    return { kind: "ok", value: ERRNO_SUCCESS };
+  };
+}
+
 interface HostCallEntry {
   readonly moduleName: string;
   readonly fieldName: string;

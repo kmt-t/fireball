@@ -521,6 +521,48 @@ test("TEST-INT-103: positioned I/O validates grants, full u64 offsets and all ve
   sys.destroy();
 });
 
+test("TEST-SYS-85: Preview 1 and raw 0x85 lend exactly the checked RAM range", () => {
+  const sample = Uint8Array.of(0, 255, 128, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 0);
+  let calls = 0;
+  const sys = createSystem({ wasiRandomFill(loan) {
+    calls++;
+    assert.equal(loan.buffer, ram.buffer);
+    assert.equal(loan.byteOffset, ram.byteOffset + 17);
+    assert.equal(loan.length, sample.length);
+    loan.set(sample);
+  } });
+  assert.ok(sys.vsoc.load(simple).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const expected = new Uint8Array(ram.length).fill(0xa5);
+  expected.set(sample, 17);
+  const status = (value: number) => ({ ok: true, value: { kind: "ok", value } });
+  for (const raw of [false, true]) {
+    const call = (ptr: number, len: number) => raw
+      ? sys.hostCalls.invoke("fireball", "fireball_call", [0x85, ptr, len], mem, 1)
+      : sys.hostCalls.invoke("wasi_snapshot_preview1", "random_get", [ptr, len], mem, 1);
+    ram.fill(0xa5);
+    assert.deepEqual(call(17, 16), status(0));
+    assert.deepEqual(ram, expected);
+    assert.deepEqual(call(ram.length, 0), status(0));
+    for (const [ptr, len] of [[ram.length + 1, 0], [ram.length - 15, 16], [17, -1], [-1, 2], [0xe0000000, 16]] as const) {
+      assert.deepEqual(call(ptr, len), status(21));
+    }
+    assert.deepEqual(ram, expected);
+  }
+  assert.equal(calls, 2);
+});
+
+test("TEST-SYS-85: driver failure after a partial fill traps the guest", () => {
+  const sys = createSystem({ wasiRandomFill(loan) {
+    loan[0] = 42;
+    throw new Error("driver failed");
+  } });
+  assert.ok(sys.vsoc.load(simple).ok);
+  const result = sys.hostCalls.invoke("fireball", "fireball_call", [0x85, 0, 16], sys.vsoc.currentMemory!, 1);
+  assert.ok(result.ok && result.value.kind === "trap");
+});
+
 test("TEST-INT-105: clock bindings are fixed at registration and RTC may be absent", () => {
   const sys = createSystem();
   assert.ok(sys.vsoc.load(simple).ok);

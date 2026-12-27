@@ -344,6 +344,28 @@ class WasiStdio:
         return WasiErrno.SUCCESS
 
 
+class WasiRandom:
+    """Synchronously lend only the checked portion of this guest's linear RAM."""
+
+    def __init__(self, ram: bytearray, fill: Callable[[memoryview], None]) -> None:
+        self.ram = ram
+        self.fill = fill
+
+    def random_get(self, ptr: int, length: int) -> int:
+        ptr &= 0xFFFF_FFFF
+        length &= 0xFFFF_FFFF
+        limit = len(self.ram)
+        if ptr > limit or length > limit - ptr:
+            return WasiErrno.FAULT
+        if length:
+            with memoryview(self.ram)[ptr : ptr + length] as loan:
+                try:
+                    self.fill(loan)
+                except Exception as exc:
+                    raise GuestTrap("random_get driver failed") from exc
+        return WasiErrno.SUCCESS
+
+
 class SyscallDispatcher:
     """Fixed-arity fireball_call dispatcher used by the concept tests."""
 
@@ -362,6 +384,7 @@ class SyscallDispatcher:
             0x82: "WASI_FD_CLOSE",
             0x83: "WASI_CLOCK_TIME_GET",
             0x84: "WASI_PROC_EXIT",
+            0x85: "WASI_RANDOM_GET",
         }
     )
 
@@ -372,9 +395,13 @@ class SyscallDispatcher:
         supervisor: GuestSupervisor | None = None,
         *,
         stdio: WasiStdio | None = None,
+        random: WasiRandom | None = None,
         clock_time_get: Callable[[int, int, int], int] | None = None,
         ipc_calls: Mapping[int, Callable[[int, int, int, int], int]] | None = None,
     ) -> None:
+        if random is not None and len(random.ram) != guest_memory_size:
+            raise ValueError("random_get must use the guest RAM extent")
+        self.random = random
         self.clock_time_get = clock_time_get
         self.stdio = stdio
         self.supervisor = supervisor
@@ -420,6 +447,9 @@ class SyscallDispatcher:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
         if handler == "WASI_PROC_EXIT":
             self.proc_exit(packed_args[0])
+        if syscall_id == 0x85:
+            errno = self.random.random_get(*packed_args[:2]) if self.random else WasiErrno.NOSYS
+            return SyscallResult(errno, handler, packed_args)
         if syscall_id == 0x83:
             errno = (
                 self.clock_time_get(*packed_args[:3]) if self.clock_time_get else WasiErrno.NOSYS

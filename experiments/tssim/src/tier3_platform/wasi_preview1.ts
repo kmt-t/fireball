@@ -3,6 +3,7 @@ import {
   WASI_ERRNO_INVAL, WASI_ERRNO_NOTCAPABLE, WASI_RIGHT_FD_READ, WASI_RIGHT_FD_WRITE,
   type FileTransfer, type WasiFileBackend,
 } from "./wasi_file.ts";
+import { randomFillSync } from "node:crypto";
 import { WASI } from "node:wasi";
 import type { PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { FuncType } from "../tier2_runtime/wasm/module.ts";
@@ -17,14 +18,15 @@ const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
 const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
-import type { HostCallBridge, HostCallHandler, HostCallResult } from "../tier2_runtime/syscall.ts";
+import { randomGet, type RandomFill, type HostCallBridge, type HostCallHandler, type HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
  * Host evaluation WASI Preview 1 adapter backed by:
  * - Tier 2 HalResolver (stdout fd=1, stdin fd=0, clocks)
  * - Tier 1 printk.writeRaw (stderr fd=2)
- * - Node.js `node:wasi` (uvwasi equivalent) for args/environ/random
+ * - Node.js `node:wasi` (uvwasi equivalent) for args/environ
+ * - Synchronous random fill into checked guest RAM
  * - Explicit NOTSUP (58) handlers for the 13 static non-goal syscalls
  */
 const WASI_ERRNO_SUCCESS = 0;
@@ -62,7 +64,12 @@ export function createStdioAccess(): StdioAccess {
   };
 }
 
+function hostRandomFill(loan: Uint8Array): undefined {
+  randomFillSync(loan);
+}
+
 export interface WasiAdapterOptions {
+  readonly randomFill?: RandomFill;
   readonly accessStdio?: StdioAccess;
   readonly files?: () => WasiFileBackend | undefined;
   readonly args?: readonly string[];
@@ -372,14 +379,6 @@ function registerEnvAndClockCalls(
   bridge.register(modName, "clock_time_get", clockCall(false));
   bridge.register(modName, "clock_res_get", clockCall(true));
 
-  bridge.register(modName, "random_get", (args, memory): HostCallResult => {
-    const ptr = Number(args[0] ?? 0) >>> 0;
-    const len = Number(args[1] ?? 0) >>> 0;
-    if (!checkRamSpan(memory, ptr, len)) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const fn = wasi.getExports(memory.wasmMemory)["random_get"];
-    return { kind: "ok", value: fn ? fn(ptr, len) : WASI_ERRNO_NOTSUP };
-  });
-
   bridge.register(modName, "environ_sizes_get", (args, memory): HostCallResult => {
     const countPtr = Number(args[0] ?? 0) >>> 0;
     const sizePtr = Number(args[1] ?? 0) >>> 0;
@@ -437,6 +436,7 @@ export function registerWasiPreview1(
   bridge.register(modName, "proc_exit", opts.procExit ?? (() => ({
     kind: "trap", message: "proc_exit without a guest supervisor",
   })));
+  bridge.register(modName, "random_get", randomGet(opts.randomFill ?? hostRandomFill));
   registerEnvAndClockCalls(bridge, modName, hal, wasi, opts.onYield);
   const sigs: readonly (readonly [string, FuncType])[] = [
     ["fd_write", SIG_IOV],

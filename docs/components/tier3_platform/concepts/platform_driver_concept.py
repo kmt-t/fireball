@@ -1,6 +1,6 @@
 """
 docs/components/tier3_platform/concepts/platform_driver_concept.py
-Reference Concept Implementation: HAL clocks and physical interrupt push boundary
+Reference Concept Implementation: WASI drivers and physical interrupt push boundary
 
 The concept models the HAL driver's interrupt notification boundary. Device
 register access and RSP framing remain separate physical-driver concerns.
@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Protocol
 
-from docs.components.tier2_runtime.concepts.syscall_concept import SyscallDispatcher, WasiErrno
+from docs.components.tier2_runtime.concepts.syscall_concept import (
+    GuestTrap,
+    SyscallDispatcher,
+    WasiErrno,
+    WasiRandom,
+)
 from docs.components.tier2_runtime.concepts.vmmio_concept import ModuleAddressView, VmmioStatus
 
 BACKS = [
@@ -20,6 +25,45 @@ BACKS = [
 
 INTERRUPT_EVENT_WORDS: Final[int] = 5
 U32_MASK: Final[int] = 0xFFFF_FFFF
+
+
+def test_wasi_random_fill() -> None:
+    sample = bytes((0, 255, 128, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 0))
+    ram = bytearray(32)
+    calls = 0
+
+    def fill(loan: memoryview) -> None:
+        nonlocal calls
+        calls += 1
+        assert loan.obj is ram and len(loan) == len(sample)
+        loan[:] = sample
+
+    driver = WasiRandom(ram, fill)
+    raw = SyscallDispatcher(len(ram), random=driver)
+
+    def syscall(ptr: int, length: int) -> int:
+        return raw.dispatch(0x85, (ptr, length)).errno
+
+    for get in (driver.random_get, syscall):
+        ram[:] = b"!" * 32
+        assert get(7, 16) == WasiErrno.SUCCESS
+        assert ram == b"!" * 7 + sample + b"!" * 9
+        assert get(32, 0) == WasiErrno.SUCCESS
+        for ptr, length in ((33, 0), (17, 16), (7, -1), (-1, 2), (0xE0000000, 16)):
+            assert get(ptr, length) == WasiErrno.FAULT
+        assert ram == b"!" * 7 + sample + b"!" * 9
+    assert calls == 2
+
+    def fail(loan: memoryview) -> None:
+        loan[0] = 42
+        raise RuntimeError("driver failed")
+
+    try:
+        WasiRandom(ram, fail).random_get(0, 16)
+    except GuestTrap as exc:
+        assert isinstance(exc.__cause__, RuntimeError)
+    else:
+        raise AssertionError("partial fill must trap")
 
 
 class ClockHal(Protocol):

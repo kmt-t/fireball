@@ -521,6 +521,24 @@ test("TEST-INT-103: positioned I/O validates grants, full u64 offsets and all ve
   sys.destroy();
 });
 
+test("TEST-INT-105: clock bindings are fixed at registration and RTC may be absent", () => {
+  const sys = createSystem();
+  assert.ok(sys.vsoc.load(simple).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const bridge = new HostCallBridge();
+  const lookup = sys.hal.getInterface.bind(sys.hal);
+  sys.hal.getInterface = uri => uri.endsWith("/realtime/0") ? { ok: false, error: "ignore" }
+    : uri.endsWith("/monotonic/0") ? { ok: true, value: 42 } : lookup(uri);
+  registerWasiPreview1(bridge, sys.hal, undefined, {});
+  sys.hal.getInterface = lookup;
+  sys.hal.clockGetResolution = h => ({ ok: true, value: BigInt(h) });
+  const call = (name: string, args: number[]) => bridge.invoke("wasi_snapshot_preview1", name, args, mem, 1);
+  assert.deepEqual(call("clock_time_get", [0, 0, 0]), { ok: true, value: { kind: "ok", value: 58 } });
+  assert.deepEqual(call("clock_res_get", [0, 0]), { ok: true, value: { kind: "ok", value: 58 } });
+  assert.deepEqual(call("clock_res_get", [1, 0]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(mem.loadU64(0, 1), { ok: true, value: 42n });
+});
+
 test("TEST-INT-103: Preview 1 validates every vector before handing spans to an injected driver", () => {
   const sys = createSystem();
   assert.ok(sys.vsoc.load(simple).ok);

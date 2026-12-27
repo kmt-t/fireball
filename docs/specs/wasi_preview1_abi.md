@@ -82,12 +82,14 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 ---
 
 ### 3.2 システム時刻 & クロック API (Clocks & Timers)
-<!-- traceability: {GLOBAL_PeriodicTask} -->
+<!-- traceability: {GLOBAL_PeriodicTask} {WASI_Implementation} {MemoryBoundaryCheck} -->
+
+時計 ID だけで構成済みの HAL ハンドルを選ぶ。両 API とも未定義 ID は HAL を呼ばずに拒否し、RTC 非搭載時の REALTIME は未サポートとする。取得成功時だけ、呼出し元タスクの通常の 64 ビットストアでナノ秒単位の値をリトルエンディアンで格納する。リニア RAM と SHM で取得元を変えない。境界・権限・末尾パディングは通常のストアと同じ規則に従う。取得失敗またはストア拒否は `FAULT` とする。
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
 | **`clock_time_get`** | `(id: clockid_t, precision: timestamp_t, time: ptr) -> errno_t` | `CLOCKID_MONOTONIC` (1): SysTick / Hardware Timer HAL から単調増加ナノ秒を取得。<br>`CLOCKID_REALTIME` (0): POSIXに準拠し、Unixエポック（`1970-01-01T00:00:00Z`）基準のナノ秒（RTC HAL、ホスト評価構成ではホストエポック時刻）。 | `SUCCESS` (0)<br>`FAULT` (21)<br>`INVAL` (28: 未定義クロックID)<br>`NOTSUP` (58: RTC非搭載環境での `REALTIME`) |
-| **`clock_res_get`** | `(id: clockid_t, resolution: ptr) -> errno_t` | ハードウェアタイマーの分解能（例: 1000ns = 1µs）を返却。 | `SUCCESS` (0)<br>`INVAL` (28: 未定義クロックID) |
+| **`clock_res_get`** | `(id: clockid_t, resolution: ptr) -> errno_t` | 指定時計の分解能をナノ秒単位で返す。 | `SUCCESS` (0)<br>`FAULT` (21)<br>`INVAL` (28: 未定義クロックID)<br>`NOTSUP` (58: RTC非搭載環境での `REALTIME`) |
 
 ---
 

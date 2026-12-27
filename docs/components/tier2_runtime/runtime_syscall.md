@@ -268,7 +268,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 | `0x80` | `WASI_FD_WRITE` | `fd`, `iovs_ptr`, `iovs_len`, `nwritten_ptr` | errno | ファイル書き込み |
 | `0x81` | `WASI_FD_READ` | `fd`, `iovs_ptr`, `iovs_len`, `nread_ptr` | errno | ファイル読み出し |
 | `0x82` | `WASI_FD_CLOSE` | `fd` | errno | 標準 fd はゲスト側だけで無効化し、それ以外はバックエンドへ委譲 |
-| `0x83` | `WASI_CLOCK_TIME_GET` | `clock_id`, `precision`, `time_ptr` | errno | 時刻取得 |
+| `0x83` | `WASI_CLOCK_TIME_GET` | `clock_id`, `precision`, `time_ptr` | errno | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.2 の `clock_time_get` へ呼出し元タスクを保持して転送 |
 | `0x84` | `WASI_PROC_EXIT` | `exit_code` | 復帰なし | 指定した終了コードで自ゲストを終了する。 |
 | `0x85` | `WASI_RANDOM_GET` | `buf_ptr`, `buf_len` | errno | 乱数取得 |
 
@@ -301,7 +301,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 | **WASI** | `wasi_fd_write` | `0x80` | ファイルディスクリプタ書き込み |
 | | `wasi_fd_read` | `0x81` | ファイルディスクリプタ読み込み |
 | | `wasi_fd_close` | `0x82` | ファイルディスクリプタ破棄 |
-| | `wasi_clock_time_get` | `0x83` | 単調時刻取得 |
+| | `wasi_clock_time_get` | `0x83` | 指定時計の時刻取得 |
 | | `wasi_proc_exit` | `0x84` | プロセス終了 |
 | | `wasi_random_get` | `0x85` | 乱数取得 |
 

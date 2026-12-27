@@ -23,8 +23,9 @@
 本コンポーネントは **Tier 3 (プラットフォーム / リーフコンポーネント: Leaf Component)** に属し、ハードウェアとハイパーバイザの物理境界を抽象化する物理ドライバ実装を担当する。抽象化層（URI Resolver、コマンドプロトコル）は Tier 2 の [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) が担う。
 
 ### 2.1 WASIドライバ結線設定
+<!-- traceability: {WASI_Implementation} {MemoryBoundaryCheck} -->
 
-WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択する。Tier 2はURIをハードコードせず、Tier 1のWASI/HAL結線契約を通じて注入された値だけを利用する。標準出力と標準エラー以外のWASI Preview 1操作は、選択したWASIバックエンドへ委譲する。
+WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択する。Tier 2はURIをハードコードせず、Tier 1のWASI/HAL結線契約を通じて注入された値だけを利用する。操作ごとの委譲先は [libfireball.md](docs/components/tier3_platform/libfireball.md) §5.1.2 に従う。
 
 ドライバ構成は標準出力、printk、WASIバックエンドを一つの静的構成として保持する。搭載デバイスの URI と担当ドライバを構成入力に渡し、各宛先の IPC チャネルから担当ドライバを引けることを検査する。各 HAL ドライバはバッファを個別に確保し、物理基点と実サイズを管理する。貸与中は共通の Stage 3 PTE から参照する。I/O ごとの占有やゲストへの一時写像は実行時に管理する。
 
@@ -32,9 +33,11 @@ WASIアダプタとHALドライバのURI結線はTier 3の静的構成で選択�
 | :--- | :--- |
 | `stdout_uri` | `fireball://hal/stdout/0` |
 
-WASIの結線設定は標準出力とprintk（標準エラー生バイト出力）だけを対象とする。WASI Preview 1 の
-標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read`、`clock_time_get`、`random_get` は、構成で選択されたWASI Preview 1バックエンド（製品ターゲットではTRNG・RTC等のプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
-タイマーやUARTのURIをWASI結線へ追加してはならない。
+WASI 固有の結線設定は標準出力と printk（標準エラー生バイト出力）だけを対象とする。時計と UART の URI を設定項目に追加しない。WASI Preview 1 の標準 fd 以外のファイル操作は §2.2 の任意ドライバへ委譲する。標準入力の `fd_read` と `random_get` は構成で選択したバックエンドへ委譲する。
+
+時計は構成時に既存の HAL 登録から `fireball://hal/clock/monotonic/0`（必須）と `fireball://hal/clock/realtime/0`（任意）を一度だけ解決する。呼出し時の URI 検索や追加の対応表は不要である。TS ホストの単調時計は `process.hrtime.bigint()` の 1 ns 単位、実時間時計は `Date.now()` の 1 ms 単位をナノ秒で報告する。物理時計の精度を保証する値ではない。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `WasiClock.wired` はホスト構成の両 ID と HAL 経路の一致を示す。`invalid` と `no_rtc` は未定義 ID と RTC 未搭載を区別する。`output` と `same_sample` は一回の取得結果を固定すれば、格納先によらず同じ値がストアに渡ることを示す。別々の呼出しで時刻が一致することは仮定しない。
 
 ### 2.2 ホスト評価用インメモリファイルドライバ
 <!-- traceability: {WASI_Implementation} {OneRuntimeOneGuest} -->

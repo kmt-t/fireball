@@ -1,6 +1,6 @@
 """
 docs/components/tier3_platform/concepts/platform_driver_concept.py
-Reference Concept Implementation: physical interrupt push boundary
+Reference Concept Implementation: HAL clocks and physical interrupt push boundary
 
 The concept models the HAL driver's interrupt notification boundary. Device
 register access and RSP framing remain separate physical-driver concerns.
@@ -9,7 +9,10 @@ register access and RSP framing remain separate physical-driver concerns.
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Protocol
+
+from docs.components.tier2_runtime.concepts.syscall_concept import SyscallDispatcher, WasiErrno
+from docs.components.tier2_runtime.concepts.vmmio_concept import ModuleAddressView, VmmioStatus
 
 BACKS = [
     "components/tier3_platform/platform_driver.md",
@@ -17,6 +20,88 @@ BACKS = [
 
 INTERRUPT_EVENT_WORDS: Final[int] = 5
 U32_MASK: Final[int] = 0xFFFF_FFFF
+
+
+class ClockHal(Protocol):
+    def clock_get_now(self, handle: int) -> int | None: ...
+    def clock_get_resolution(self, handle: int) -> int | None: ...
+
+
+@dataclass(frozen=True)
+class WasiClock:
+    hal: ClockHal
+    memory: ModuleAddressView
+    physical: bytearray
+    task: int
+    realtime: int | None = 4
+    monotonic: int = 3
+
+    def clock_time_get(self, clock_id: int, precision: int, out: int) -> int:
+        return self._get(clock_id, out, self.hal.clock_get_now)
+
+    def clock_res_get(self, clock_id: int, out: int) -> int:
+        return self._get(clock_id, out, self.hal.clock_get_resolution)
+
+    def _get(self, clock_id: int, out: int, sample: Callable[[int], int | None]) -> int:
+        if clock_id not in (0, 1):
+            return WasiErrno.INVAL
+        handle = self.realtime if clock_id == 0 else self.monotonic
+        if handle is None:
+            return WasiErrno.NOTSUP
+        value = sample(handle)
+        if value is None:
+            return WasiErrno.FAULT
+        out &= U32_MASK
+        if out < 0x8000_0000:
+            status, span = self.memory.resolve(out, 8, self.task, True)
+            if status != VmmioStatus.OK_GUEST_RAM:
+                return WasiErrno.FAULT
+            assert isinstance(span, memoryview)
+            span[:] = value.to_bytes(8, "little")
+        else:
+            ep = self.memory.runtime.endpoint(out, self.task, 8, True, self.physical)
+            if ep is None:
+                return WasiErrno.FAULT
+            ops, ctx, off = ep
+            ops.write(ctx, off, 8, value)
+        return WasiErrno.SUCCESS
+
+
+def test_wasi_clock_hal() -> None:
+    from docs.components.tier2_runtime.concepts.vmmio_concept import VMMIOController
+
+    calls: list[int] = []
+
+    class Samples:
+        def clock_get_now(self, handle: int) -> int:
+            calls.append(handle)
+            return 0xFEDC_BA98_0000_0000 + handle
+
+        def clock_get_resolution(self, handle: int) -> int:
+            calls.append(handle)
+            return 100 + handle
+
+    base = 0xE000_0000
+    ctrl = VMMIOController(guest_ram_size=8)
+    ctrl.map_shm_page(base >> 12, 0, owner_id=2, mapping_size=8)
+    mem = ModuleAddressView(ctrl, bytearray(8))
+    shm = bytearray(8)
+    clock = WasiClock(Samples(), mem, shm, 2)
+    raw = SyscallDispatcher(8, clock_time_get=clock.clock_time_get)
+    for cid, handle in ((0, 4), (1, 3)):
+        for out, buf in ((0, mem.linear), (base, shm)):
+            assert raw.dispatch(0x83, (cid, 10, out)).errno == WasiErrno.SUCCESS
+            assert int.from_bytes(buf, "little") == 0xFEDC_BA98_0000_0000 + handle
+            assert clock.clock_res_get(cid, out) == WasiErrno.SUCCESS
+            assert int.from_bytes(buf, "little") == 100 + handle
+    assert clock.clock_res_get(2, base) == WasiErrno.INVAL
+    no_rtc = WasiClock(clock.hal, mem, shm, 2, realtime=None)
+    assert no_rtc.clock_time_get(0, 0, base) == WasiErrno.NOTSUP
+    assert no_rtc.clock_res_get(0, base) == WasiErrno.NOTSUP
+    assert calls == [4] * 4 + [3] * 4
+    assert WasiClock(clock.hal, mem, shm, 1).clock_time_get(0, 0, base) == WasiErrno.FAULT
+    assert clock.clock_res_get(0, 1) == WasiErrno.FAULT
+    assert mem.linear == shm == (103).to_bytes(8, "little")
 
 
 def elapsed_u32(start_tick: int, end_tick: int) -> int:

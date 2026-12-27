@@ -42,6 +42,7 @@ class WasiErrno:
     NOSPC = 51
     NOSYS = 52
     NOTRECOVERABLE = 56
+    NOTSUP = 58
     PERM = 63
     SPIPE = 70
     NOTCAPABLE = 76
@@ -359,6 +360,7 @@ class SyscallDispatcher:
             0x80: "WASI_FD_WRITE",
             0x81: "WASI_FD_READ",
             0x82: "WASI_FD_CLOSE",
+            0x83: "WASI_CLOCK_TIME_GET",
             0x84: "WASI_PROC_EXIT",
         }
     )
@@ -370,8 +372,10 @@ class SyscallDispatcher:
         supervisor: GuestSupervisor | None = None,
         *,
         stdio: WasiStdio | None = None,
+        clock_time_get: Callable[[int, int, int], int] | None = None,
         ipc_calls: Mapping[int, Callable[[int, int, int, int], int]] | None = None,
     ) -> None:
+        self.clock_time_get = clock_time_get
         self.stdio = stdio
         self.supervisor = supervisor
         self.ipc_calls = dict(ipc_calls or {})
@@ -416,6 +420,11 @@ class SyscallDispatcher:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
         if handler == "WASI_PROC_EXIT":
             self.proc_exit(packed_args[0])
+        if syscall_id == 0x83:
+            errno = (
+                self.clock_time_get(*packed_args[:3]) if self.clock_time_get else WasiErrno.NOSYS
+            )
+            return SyscallResult(errno, handler, packed_args)
         if syscall_id == 0x82:
             errno = self.stdio.close(packed_args[0]) if self.stdio else WasiErrno.NOSYS
             return SyscallResult(errno, handler, packed_args)

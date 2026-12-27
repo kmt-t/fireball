@@ -421,6 +421,75 @@ example : (List.range 3).map (fun role =>
 
 end HalRoute
 
+namespace WasiClock
+
+inductive Query where
+  | time
+  | resolution
+
+structure Binding where
+  realtime : Option Nat
+  monotonic : Nat
+
+def handle (clocks : Binding) : Nat → Option Nat
+  | 0 => clocks.realtime
+  | 1 => some clocks.monotonic
+  | _ => none
+
+theorem wired (id : Nat) (role : Nat) (valid : id < 2) (allowed : role < 3) :
+    handle ⟨some 4, 3⟩ id = (HalRoute.resolve HalRoute.clocks
+      (if id = 0 then "realtime" else "monotonic") role).bind
+        (HalRoute.dispatch HalRoute.clocks) := by
+  have ids : id = 0 ∨ id = 1 := by omega
+  have roles : role = 0 ∨ role = 1 ∨ role = 2 := by omega
+  rcases ids with rfl | rfl <;> rcases roles with rfl | rfl | rfl <;> decide
+
+-- The HAL observation is fixed for a single call. Independent calls can differ.
+abbrev Read := Nat → Query → Option UInt64
+abbrev Store (M : Type) := UInt64 → Option M
+
+variable (clocks : Binding)
+
+def run {M : Type} (binding : Binding) (read : Read) (id : Nat) (q : Query) (store : Store M) :
+    Except Nat M := do
+  if id ≥ 2 then throw 28
+  let some h := handle binding id | throw 58
+  let some value := read h q | throw 21
+  let some next := store value | throw 21
+  return next
+
+theorem invalid {M : Type} (read : Read) (id : Nat) (q : Query) (store : Store M)
+    (bad : 2 ≤ id) : run clocks read id q store = .error 28 := by
+  simp [run, bad]
+  rfl
+
+theorem no_rtc {M : Type} (read : Read) (mono : Nat) (q : Query) (store : Store M) :
+    run ⟨none, mono⟩ read 0 q store = .error 58 := by rfl
+
+theorem output {M : Type} (read : Read) (id h : Nat) (q : Query) (store : Store M)
+    (valid : handle clocks id = some h) :
+    run clocks read id q store = match (read h q).bind store with
+      | none => .error 21
+      | some next => .ok next := by
+  have bound : ¬ id ≥ 2 := by
+    intro bad
+    obtain ⟨n, rfl⟩ : ∃ n, id = n + 2 := ⟨id - 2, by omega⟩
+    simp [handle] at valid
+  unfold run
+  simp only [bound, ↓reduceIte, valid]
+  cases read h q with
+  | none => simp; rfl
+  | some v => cases saved : store v <;> simp [saved] <;> rfl
+
+theorem same_sample {M : Type} (read : Read) (id h : Nat) (q : Query)
+    (ram shm : Store M) (v : UInt64) (a b : M)
+    (valid : handle clocks id = some h) (sample : read h q = some v)
+    (ra : ram v = some a) (sh : shm v = some b) :
+    run clocks read id q ram = .ok a ∧ run clocks read id q shm = .ok b := by
+  simp [output clocks read id h q _ valid, sample, ra, sh]
+
+end WasiClock
+
 /-! Host evaluation only. The host grants a fixed extent and permissions at boot.
     Guest operations can advance or revoke a descriptor, never create a grant. -/
 namespace HostFile

@@ -7,6 +7,9 @@ import type { IpcRouter } from "../tier1_interface/ipc.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 import { HAL_DYNAMIC_BASE, VMMIO_PAGE_SIZE, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
+const HAL_CLOCK_MONOTONIC = 3;
+const HAL_CLOCK_REALTIME = 4;
+
 export const HAL_CMD_QUERY_CAPS = 0x00;
 export const HAL_CMD_WRITE = 0x01;
 export const HAL_CMD_READ = 0x02;
@@ -142,13 +145,13 @@ export class StdioHalResolver implements HalResolver {
     this.interfaces = new MutableFlatMapStorage<HalInterfaceEntry[]>(maxInterfaces);
     this.registerInterface("fireball://hal/stdout/0", 1);
     this.registerInterface("fireball://hal/stdin/0", 2);
-    this.registerInterface("fireball://hal/clock/monotonic/0", 3);
-    this.registerInterface("fireball://hal/clock/realtime/0", 4);
+    this.registerInterface("fireball://hal/clock/monotonic/0", HAL_CLOCK_MONOTONIC);
+    this.registerInterface("fireball://hal/clock/realtime/0", HAL_CLOCK_REALTIME);
     this.deviceRegistry.push(
       { uri: "fireball://hal/stdout/0", handle: 1, role: "hal_stdout", implemented: true },
       { uri: "fireball://hal/stdin/0", handle: 2, role: "hal_stdout", implemented: true },
-      { uri: "fireball://hal/clock/monotonic/0", handle: 3, role: "hal_timer", implemented: true },
-      { uri: "fireball://hal/clock/realtime/0", handle: 4, role: "hal_timer", implemented: true },
+      { uri: "fireball://hal/clock/monotonic/0", handle: HAL_CLOCK_MONOTONIC, role: "hal_timer", implemented: true },
+      { uri: "fireball://hal/clock/realtime/0", handle: HAL_CLOCK_REALTIME, role: "hal_timer", implemented: true },
     );
   }
 
@@ -507,13 +510,15 @@ export class StdioHalResolver implements HalResolver {
   }
 
   clockGetNow(handle: number): Result<bigint, RecoveryStrategy> {
-    if (handle === 4) return ok(BigInt(Date.now()) * 1_000_000n);
-    if (handle === 3) return ok(process.hrtime.bigint());
+    if (handle === HAL_CLOCK_REALTIME) return ok(BigInt(Date.now()) * 1_000_000n);
+    if (handle === HAL_CLOCK_MONOTONIC) return ok(process.hrtime.bigint());
     return err("ignore");
   }
 
-  clockGetResolution(_handle: number): Result<bigint, RecoveryStrategy> {
-    return ok(1n);
+  clockGetResolution(handle: number): Result<bigint, RecoveryStrategy> {
+    if (handle === HAL_CLOCK_REALTIME) return ok(1_000_000n); // Date.now() ticks in ms.
+    if (handle === HAL_CLOCK_MONOTONIC) return ok(1n);
+    return err("ignore");
   }
 
   clockSubscribe(nanos: bigint): Result<number, RecoveryStrategy> {

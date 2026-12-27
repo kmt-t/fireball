@@ -93,7 +93,7 @@ TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返す�
 | TEST-SYS-80 | `WASI_FD_WRITE` | fd=1（stdout）、iovecが1件 | `fireball_call(0x80, fd, iovs_ptr, iovs_len, nwritten_ptr,...)` | `fireball://hal/stdout/0`宛の`CMD_STREAM_WRITE_BUFFER`相当が呼ばれ、`nwritten_ptr`に書き込みバイト数が入り、`0`(errno)を返す | interface_wit.md |
 | TEST-SYS-81 | `WASI_FD_READ` | stdinの読出し位置が終端で、出力領域には非0の初期値がある | `fireball_call(0x81,...)` | errno `0`を返して受信長に0を書き、データ領域とstdinの内容・位置を保存する | runtime_syscall.md (WASI) |
 | TEST-SYS-82 | `WASI_FD_CLOSE` | 全標準 fd が有効、HAL スロットは貸与中 | Preview 1 直接 import と `fireball_call(0x82, fd,...)` の一方で閉じ、他方で再 close | 初回は `0`、再 close は `BADF`。対象ビットだけをクリアし、他の fd と既存貸与を保つ | runtime_syscall.md (WASI) |
-| TEST-SYS-83 | `WASI_CLOCK_TIME_GET` | 単調時計の`clock_id=1`を指定する | `fireball_call(0x83, 1, precision, time_ptr,...)` | `time_ptr`に64bitの単調非減少ナノ秒値を書き、指定範囲外を保存する。参照環境では呼出前後の単調時計値の間に入る | `hal_dispatch.md` 階層型 URI 命名規則 & WASI 0.3p IPC コマンド仕様 |
+| TEST-SYS-83 | `WASI_CLOCK_TIME_GET` | 単調時計の`clock_id=1`を指定する | `fireball_call(0x83, 1, precision, time_ptr,...)` | `time_ptr`に64bitの単調非減少ナノ秒値を書き、指定範囲外を保存する。参照環境では呼出前後の単調時計値の間に入る。SHM への格納は TEST-INT-105 で検証する | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.2 |
 | TEST-SYS-84 | `WASI_PROC_EXIT` | 通常実行時と未返信 IPC 保持時 | Preview 1 の直接 import と `fireball_call(0x84, exit_code, ...)` の両方で終了を要求し、直後に書込みを置く | 正常時は終了コードの全32ビットを保持し、ゲストを回収する。旧ゲストの再実行はできない。未返信時はトラップし、元の取引を取り消す。どちらも直後の書込みは実行しない。 | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 |
 | TEST-SYS-85 | `WASI_RANDOM_GET` | - | `fireball_call(0x85, buf_ptr, buf_len,...)` | `buf_ptr`に`buf_len`バイトのランダムデータが書き込まれ、`0`を返す | runtime_syscall.md (WASI) |
 

@@ -22,9 +22,9 @@ import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
  * Host evaluation WASI Preview 1 adapter backed by:
- * - Tier 2 HalResolver (stdout fd=1, stdin fd=0)
+ * - Tier 2 HalResolver (stdout fd=1, stdin fd=0, clocks)
  * - Tier 1 printk.writeRaw (stderr fd=2)
- * - Node.js `node:wasi` (uvwasi equivalent) for args/environ/clocks/random
+ * - Node.js `node:wasi` (uvwasi equivalent) for args/environ/random
  * - Explicit NOTSUP (58) handlers for the 13 static non-goal syscalls
  */
 const WASI_ERRNO_SUCCESS = 0;
@@ -354,31 +354,23 @@ function registerEnvAndClockCalls(
     return { kind: "yield", value: WASI_ERRNO_SUCCESS };
   });
 
-  bridge.register(modName, "clock_time_get", (args, memory, callerTaskId): HostCallResult => {
-    const clockId = Number(args[0] ?? -1) >>> 0;
-    const handle = clockId === WASI_CLOCKID_REALTIME ? 4 : clockId === WASI_CLOCKID_MONOTONIC ? 3 : 0;
-    if (handle === 0) return { kind: "ok", value: WASI_ERRNO_INVAL };
-    const timePtr = Number(args[2] ?? 0) >>> 0;
-    if ((timePtr & 0x8000_0000) !== 0) {
-      const now = hal.clockGetNow(handle);
-      if (!now.ok) return { kind: "ok", value: WASI_ERRNO_FAULT };
-      return { kind: "ok", value: memory.storeU64(timePtr, now.value, callerTaskId).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
-    }
-    if (!checkRamSpan(memory, timePtr, 8)) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const fn = wasi.getExports(memory.wasmMemory)["clock_time_get"];
-    return { kind: "ok", value: fn ? fn(clockId, BigInt(args[1] ?? 0), timePtr) : WASI_ERRNO_NOTSUP };
-  });
-
-  bridge.register(modName, "clock_res_get", (args, memory): HostCallResult => {
-    const clockId = Number(args[0] ?? -1) >>> 0;
-    if (clockId !== WASI_CLOCKID_REALTIME && clockId !== WASI_CLOCKID_MONOTONIC) {
-      return { kind: "ok", value: WASI_ERRNO_INVAL };
-    }
-    const resPtr = Number(args[1] ?? 0) >>> 0;
-    if (!checkRamSpan(memory, resPtr, 8)) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    const fn = wasi.getExports(memory.wasmMemory)["clock_res_get"];
-    return { kind: "ok", value: fn ? fn(clockId, resPtr) : WASI_ERRNO_NOTSUP };
-  });
+  // Resolve once at composition. RTC is optional, monotonic is required.
+  const monotonic = hal.getInterface("fireball://hal/clock/monotonic/0");
+  assert.ok(monotonic.ok);
+  const realtime = hal.getInterface("fireball://hal/clock/realtime/0");
+  const clockCall = (resolution: boolean): HostCallHandler => (args, memory, caller) => {
+    const id = Number(args[0] ?? -1) >>> 0;
+    const handle = id === WASI_CLOCKID_REALTIME ? realtime
+      : id === WASI_CLOCKID_MONOTONIC ? monotonic : undefined;
+    if (handle === undefined) return { kind: "ok", value: WASI_ERRNO_INVAL };
+    if (!handle.ok) return { kind: "ok", value: WASI_ERRNO_NOTSUP };
+    const sample = resolution ? hal.clockGetResolution(handle.value) : hal.clockGetNow(handle.value);
+    const out = Number(args[resolution ? 1 : 2] ?? 0) >>> 0;
+    const stored = sample.ok && memory.storeU64(out, sample.value, caller).ok;
+    return { kind: "ok", value: stored ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
+  };
+  bridge.register(modName, "clock_time_get", clockCall(false));
+  bridge.register(modName, "clock_res_get", clockCall(true));
 
   bridge.register(modName, "random_get", (args, memory): HostCallResult => {
     const ptr = Number(args[0] ?? 0) >>> 0;

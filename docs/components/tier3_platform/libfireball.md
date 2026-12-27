@@ -13,7 +13,7 @@
 
 1. `fireball-call0`〜`fireball-call6` を呼び出すゲスト側バインディングを提供する。
 2. WASI Preview1 の標準出力と標準エラーを Fireball の公開 ABI へ変換する。
-3. 標準出力・標準エラーと `proc_exit` 以外の WASI Preview1 操作は、構成で選択した `WasiPreview1Backend`（製品ターゲットではプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
+3. WASI Preview1 操作は §5.1.2 に従って構成済みの委譲先へ変換する。
 4. `fireball:host/virq` の `register` / `unregister` を発行するvIRQ登録・解除ラッパーを提供する。ただし、原因源表・親子関係・シグネチャ検証・COOS協調境界での反映はTier 2に委譲する。
 5. `fireball:host/vdma` の `start` を発行するvDMA転送ラッパーを提供する。ただし、転送先権限・所有権・完了通知はTier 2に委譲する。
 6. 物理レジスタ、IPC ロール、COOS タスク、HAL ドライバの内部構造を知らない。
@@ -73,7 +73,8 @@ graph LR
 | 仮想 fd の `fd_read`、`fd_write`、`fd_seek`、`fd_tell`、`fd_pread`、`fd_pwrite`、属性操作 | `WasiFileBackend` | 有効な貸与に限定する |
 | `fd_read(fd=0)` | `WasiPreview1Backend.fd_read` | プラットフォーム実装に委譲する。標準入力は常時非ブロッキング。TS 参照実装は HAL の `stream-read` と EOF 通知を使い、[wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) に従ってゼロ長要求・未着・EOF を区別する |
 | `fd_close` | 標準 fd は `WASI_FD_CLOSE`、その他は `WasiFileBackend.close` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 のゲスト単位の有効性を共有し、標準 fd の close はデバイスに転送しない |
-| `clock_time_get` | `WasiPreview1Backend.clock_time_get` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
+| `clock_time_get` | HAL `clock-get-now` | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.2 に従い、指定時計の現在時刻を格納する |
+| `clock_res_get` | HAL `clock-get-resolution` | 同じ時計の分解能を同じストア経路で格納する |
 | `proc_exit` | `fireball_call(0x84, exit_code, ...)` | 終了コードの全32ビットを渡し、呼出し元には復帰しない。 |
 | `random_get` | `WasiPreview1Backend.random_get` | プラットフォーム実装（内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）へ委譲する |
 
@@ -83,7 +84,7 @@ Preview1 の errno と Fireball の戻り値の対応は `runtime_syscall.md` �
 
 #### 5.1.3 WASI／HAL プロトコル変換シーケンス設計目標
 
-`libfireball` はゲスト側の標準出力をTier 2 HALのハンドル・バッファ・ストリーム操作へ変換し、標準エラーをTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` へ直接渡す。その他の Preview 1 呼び出しは選択したバックエンド（製品ではプラットフォーム実装、ホスト評価構成では `uvwasi`）へ委譲する。HAL の内部コマンド ID、IPC ロール、物理ドライバ呼び出しはこのシーケンスの外部契約である。
+`libfireball` はゲスト側の標準出力をTier 2 HALのハンドル・バッファ・ストリーム操作へ変換し、標準エラーをTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` へ直接渡す。その他の Preview 1 呼び出しは §5.1.2 に従う。HAL の内部コマンド ID、IPC ロール、物理ドライバ呼び出しはこのシーケンスの外部契約である。
 
 ```mermaid
 sequenceDiagram

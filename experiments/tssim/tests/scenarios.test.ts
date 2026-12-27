@@ -160,6 +160,68 @@ test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPCheck
   assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [42] });
 });
 
+test("TEST-SYS-83: raw monotonic time is bracketed by host samples and writes exactly eight bytes", () => {
+  const sys = createSystem();
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), 1).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const bytes = mem.rawBytes();
+  bytes.fill(0xa5, 0, 10);
+  let previous = process.hrtime.bigint();
+  for (let i = 0; i < 2; i++) {
+    const before = process.hrtime.bigint();
+    const result = sys.hostCalls.invoke("fireball", "fireball_call", [0x83, 1, 0, 1], mem, 1);
+    const after = process.hrtime.bigint();
+    assert.deepEqual(result, { ok: true, value: { kind: "ok", value: 0 } });
+    const sample = mem.loadU64(1, 1);
+    assert.ok(sample.ok && previous <= sample.value && before <= sample.value && sample.value <= after);
+    previous = sample.value;
+    assert.equal(bytes[0], 0xa5);
+    assert.equal(bytes[9], 0xa5);
+  }
+});
+
+test("TEST-INT-105: both WASI clock queries use the same HAL handle for RAM and SHM", () => {
+  const sys = createSystem();
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), 2).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const base = 0xe0000000;
+  const shm = new Uint8Array(8);
+  mem.mapShared(base, 1, shm, () => 2);
+  const call = (name: string, args: (number | bigint)[], task = 2) =>
+    sys.hostCalls.invoke("wasi_snapshot_preview1", name, args, mem, task);
+  const status = (value: number) => ({ ok: true, value: { kind: "ok", value } });
+  assert.deepEqual(sys.hal.clockGetResolution(4), { ok: true, value: 1_000_000n });
+  assert.equal(sys.hal.clockGetResolution(99).ok, false);
+  const calls: number[] = [];
+  sys.hal.clockGetNow = h => {
+    calls.push(h);
+    return { ok: true, value: 0xfedcba9800000000n + BigInt(h) };
+  };
+  sys.hal.clockGetResolution = h => {
+    calls.push(h);
+    return { ok: true, value: 100n + BigInt(h) };
+  };
+  for (const [id, handle] of [[0, 4], [1, 3]] as const) {
+    for (const out of [16, base]) {
+      assert.deepEqual(call("clock_time_get", [id, 10n, out]), status(0));
+      assert.deepEqual(mem.loadU64(out, 2), { ok: true, value: 0xfedcba9800000000n + BigInt(handle) });
+      assert.deepEqual(call("clock_res_get", [id, out]), status(0));
+      assert.deepEqual(mem.loadU64(out, 2), { ok: true, value: 100n + BigInt(handle) });
+    }
+  }
+  assert.deepEqual(call("clock_res_get", [2, base]), status(28));
+  assert.deepEqual(call("clock_time_get", [2, 0n, base]), status(28));
+  assert.deepEqual(calls, [4, 4, 4, 4, 3, 3, 3, 3]);
+  assert.deepEqual(call("clock_res_get", [0, base], 1), status(21));
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "fireball_call", [0x83, 1, 0, base], mem, 1), status(21));
+  assert.deepEqual(mem.loadU64(base, 2), { ok: true, value: 103n });
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "fireball_call", [0x83, 1, 0, base], mem, 2), status(0));
+  assert.deepEqual(mem.loadU64(base, 2), { ok: true, value: 0xfedcba9800000003n });
+  sys.hal.clockGetNow = () => ({ ok: false, error: "ignore" });
+  assert.deepEqual(call("clock_time_get", [0, 0n, base]), status(21));
+  assert.deepEqual(mem.loadU64(base, 2), { ok: true, value: 0xfedcba9800000003n });
+});
+
 test("WASI clock output uses the guest task identity for SHM", () => {
   const sys = createSystem();
   const base = 0xe0000000;
@@ -318,7 +380,7 @@ test("R-01: run() preserves loop_jump_count across non-yield pause", () => {
   assert.equal(ctx.loop_jump_count, 0);
 });
 
-test("WASI node:wasi adapter handles args, env, clocks, random, bounds checks, reload/grow, and 13 NOTSUP calls", () => {
+test("WASI adapter handles args, env, HAL clocks, random, bounds checks, reload/grow, and 13 NOTSUP calls", () => {
   const unsupported = [
     "path_open", "path_create_directory", "path_unlink_file", "path_readlink",
     "path_rename", "path_filestat_get", "fd_readdir", "fd_allocate",

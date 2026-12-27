@@ -12,7 +12,7 @@
 
 ### 1.2 背景
 <!-- traceability: {UnifiedAccessModel} -->
-`fireball_call` は、WASM の import からホストディスパッチへ直結する**ホストコール境界**である。ホストは `id` と6個の引数を直接受け取り、登録済みハンドラを同期実行する。組込みホスト関数の名前・シグネチャと実装の対応は構成時に固定し、起動時にランタイム固有の文脈を結合する。ホストコールの転送に vMMIO の SYSCTL レジスタや VDMA レジスタは使用しない。ゲスト専用RAM（Stage 1, Bit 31 == 0）は `FastAddressCheck` により保護し、MMIO操作を要求するIDだけが対象アドレスの vMMIO ゲートを明示的に利用する。
+`fireball_call` は、WASM の import からホストディスパッチへ直結する**ホストコール境界**である。ホストは `id` と6個の引数を直接受け取り、登録済みハンドラを同期実行する。組込みホスト関数の名前・シグネチャと実装の対応は構成時に固定し、起動時にランタイム固有の文脈を結合する。ホストコールの転送に vMMIO の SYSCTL レジスタや vDMA レジスタは使用しない。ゲスト専用RAM（Stage 1, Bit 31 == 0）は `FastAddressCheck` により保護し、MMIO操作を要求するIDだけが対象アドレスの vMMIO ゲートを明示的に利用する。
 
 ```
 アクセスパスA: guest load/store(vMMIO_addr) → PTEマッピング解決 (未登録時 TRAP) → 直接物理アクセス
@@ -184,7 +184,7 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->
-vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と VDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は物理アドレスの許可範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）を適用する。
+vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と vDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は物理アドレスの許可範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）を適用する。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -196,14 +196,14 @@ vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/D
 | `0x15` | `MMIO_BULK_WRITE` | `addr` (`fb_val_t`: 物理アドレス), `src_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク書き込み（ゲストメモリから書込） |
 
 #### 5.3.4 専用ホストコール（vIRQ / vDMA）
-<!-- traceability: {VDMA} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
+<!-- traceability: {vDMA} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
 vIRQとvDMAは汎用 `fireball_call` のID空間には含めない。ゲストから見えるWITの専用importとして、機能ごとに型付きのホストコールを公開する。専用ホストコールもWASM importからC++ハンドラへ同期接続するが、`fireball_call` のIDディスパッチやvMMIOレジスタ経路は使用しない。
 
 | WIT import | 操作 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `fireball:host/virq` | `register` | `node-id`, `function-index` | `u32`（WASI errno互換） | vIRQ静的ノードへのゲスト関数登録を保留する。関数シグネチャとノードはvSoCが検証する |
 | `fireball:host/virq` | `unregister` | `node-id` | `u32`（WASI errno互換） | vIRQ静的ノードの登録解除を保留する。次のCOOS協調境界で有効表から除去する |
-| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMA転送を開始する。VDMAレジスタへのvMMIO書き込みには変換しない |
+| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMA転送を開始する。vDMAレジスタへのvMMIO書き込みには変換しない |
 
 vIRQのイベント本体は専用host callの呼出し中には配送せず、ISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で処理する。`REG_IRQ_FLAGS` の読み書き、vIRQ固定スロットへのゲストからの直接store、およびWASIのpoll APIへの接続は採用しない。
 

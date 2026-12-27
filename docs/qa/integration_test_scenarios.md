@@ -53,7 +53,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | Tier 3 Platform | [`libfireball.md`](docs/components/tier3_platform/libfireball.md) | ゲスト側アダプタを実行しない | 未検証 | Preview1から公開Fireball IFへのゲスト側変換は未実装 |
 
 #### 境界をまたぐ状態と副作用の照合
-<!-- traceability: {ResourceLifecycle} {StateConsistency} {GLOBAL_IndependentHeap} {GLOBAL_Policy_Memory} {GLOBAL_InterruptWakeup} {IPCRouter} {OwnershipTransfer} {IPC_Resource_Isolation} {DynamicMmap} {VDMA} {FaultTolerant} -->
+<!-- traceability: {ResourceLifecycle} {StateConsistency} {GLOBAL_IndependentHeap} {GLOBAL_Policy_Memory} {GLOBAL_InterruptWakeup} {IPCRouter} {OwnershipTransfer} {IPC_Resource_Isolation} {DynamicMmap} {vDMA} {FaultTolerant} -->
 
 上表の 22 件に加え、アーキテクチャから参照される printk（[`printk.md`](docs/components/tier1_core/printk.md)）、Interpreter 注釈（[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)）、RPN（[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）、JIT ABI（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)）、プラグイン接続（[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md)）、観測（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） を含めて経路を追う。下表の TS は参照実装での確認範囲を示す。試験側が部品をつなぐ箇所は「手動接続」と記す。製品の自動配送や実機での成立は別途確認する。
 

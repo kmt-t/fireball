@@ -113,7 +113,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 - **導出に必要な定理（Lean 4 対象）**: SpecTec の `$binop_` / `$cvtop__` / `$lcvtop__`（`TRUNC_SAT` / `EXTEND`）関数と、C23/C++23 ハンドラ仕様（UB 回避の符号なし演算・飽和判定不等式）間の**算術意味保存定理**。
 
 ### 4.6 単一リニアメモリ・Bulk Memory・vMMIO 境界モデル
-<!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {FastAddressCheck} {VDMA} {vMMIO_TrapAndEmulate} -->
+<!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {FastAddressCheck} {vDMA} {vMMIO_TrapAndEmulate} -->
 
 1. **主張 L1（加算オーバーフロー回避境界検査と原子性）**: すべてのリニアメモリアクセス（`load` / `store` / `memory.copy` / `memory.fill`）は、32-bit 加算ラップアラウンドを起こさない形式で `[addr + offset, addr + offset + size)` の範囲検査を事前に完了する。境界外時は対象メモリを 1 バイトも部分変更せずに `TRAP` とする（`memory.copy` / `memory.fill` は `len == 0` でも端点を検査する）。
 2. **主張 L2（`memory.copy` の `memmove` 意味論と領域分岐）**: 転送元と転送先の両端点がリニアメモリ空間（Bit 31 == 0）にある場合、領域重複時を含め元のデータを破壊しない `memmove` 意味論を CPU 上で完結させ、vDMA を使用しない。少なくとも一方が認可済み vMMIO（Bit 31 == 1 かつ `FC=13..15`）である場合は内部 vDMA 経路を用い、両端点検査、転送完了、および CPU 可視化を確認するまでゲスト実行を再開しない。

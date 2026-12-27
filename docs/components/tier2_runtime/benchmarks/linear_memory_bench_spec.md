@@ -8,7 +8,7 @@
 本ベンチマークは、WASM ゲストのリニアメモリ（Guest RAM、Stage 1: Bit 31 == 0）の高速アクセス性能を計測する。単一比較による統一境界チェック（`FastAddressCheck`）のオーバーヘッドも測定する。8-bit、16-bit、32-bit の各幅で読み書きスループットを実証する。
 
 ## 2. ベンチマーク測定項目一覧
-<!-- traceability: {FastAddressCheck} {MemoryBoundaryCheck} {VDMA} {WasmFCSubset} -->
+<!-- traceability: {FastAddressCheck} {MemoryBoundaryCheck} {vDMA} {WasmFCSubset} -->
 
 BENCHMARK-MEM-01 を基準に、BENCHMARK-MEM-02 の境界検査の遅延と BENCHMARK-MEM-03..BENCHMARK-MEM-04 の経路・幅別のスループットを分けて記録する。BENCHMARK-MEM-05 の一括コピーは転送サイズ別に集計する。
 

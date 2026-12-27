@@ -7,7 +7,7 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {MemoryIsolation} {META_FaultIsolation} {EnvironmentPointer} {OneRuntimeOneGuest} {Runtime_BumpAllocator} {WasmFCSubset} {VDMA} -->
+<!-- traceability: {MemoryIsolation} {META_FaultIsolation} {EnvironmentPointer} {OneRuntimeOneGuest} {Runtime_BumpAllocator} {WasmFCSubset} {vDMA} -->
 vSoC (Virtual System-on-Chip) は WASM 実行環境の統合マネージャである。Loader、Interpreter、vMMIO、Debugger を統括して実行制御を行う。JITはInterpreter dispatcherへ任意接続する実行拡張であり、vSoCの独立した実行器ではない。
 各サブコンポーネントを統合する環境としての役割を担う。`execution_context` 内のリニアメモリ情報やグローバル変数テーブル（`vsoc_runtime` 領域）を介して実行環境を提供する。
 本システムは **1ランタイム1ゲストの直交分離原則** を採用する。各 vSoC インスタンスは、複数のモジュールを含み得る 1 つのゲストを担当する。
@@ -47,7 +47,7 @@ graph TD
         JIT["jit_compiler"]
         JITRuntime["jit_runtime (Tier 3)"]
         BulkCopy["linear-memory copy service"]
-        VDMA["vDMA synchronous transfer"]
+        vDMA["vDMA synchronous transfer"]
         vMMIO["vmmio_controller"]
         Debug["debugger"]
     end
@@ -61,7 +61,7 @@ graph TD
     Interp -- reads resident trace header --> JITRuntime
     Interp -- calls returned entry --> TraceBody[Resident JIT trace body]
     Interp -- memory.copy --> BulkCopy
-    BulkCopy -- vMMIO endpoint --> VDMA
+    BulkCopy -- vMMIO endpoint --> vDMA
     BulkCopy -- both endpoints in linear memory: CPU memmove --> Context
     Context -- owns --> Alloc
     Context -- owns --> JitAlloc
@@ -418,7 +418,7 @@ sequenceDiagram
 ```
 
 #### WASM `memory.copy`の端点別実行
-<!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} -->
+<!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
 ゲストはvDMAの転送完了とCPU可視性を確認した後にだけ成功復帰する。
 ランタイム内部の転送は、転送対象と操作に応じて同期または非同期で実行する。
 同期転送は、完了とCPU可視性の確認後に直接復帰する。
@@ -587,7 +587,7 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 vSoC の構築時に IPCR と vIRQ の読出し関数をランタイム共通の vMMIO に結び付ける。ページの選択と許可操作は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的デバイスの選択に従う。
 
 #### 内部ゲストメモリコピーサービス (`memory.copy`)
-<!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} -->
+<!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
 このサービスはInterpreterからの内部呼出しであり、guest-facing WIT import `fireball:host/vdma.start` と別の契約である。vMMIOレジスタ経路も使わない。
 
 | 項目 | 内容 |
@@ -601,7 +601,7 @@ vSoC の構築時に IPCR と vIRQ の読出し関数をランタイム共通の
 | 不変条件 | 不正な端点ではコピーを開始せず、メモリを部分変更しない。`len == 0`でも端点を検査する。 |
 
 ### 5.2 ホストAPIエクスポート
-<!-- traceability: {NativeAPI_Export} {Syscall_Mapping} {WIT_Interface_Spec} {VDMA} {GLOBAL_InterruptWakeup} {WASI_Implementation} {HAL_Interface} -->
+<!-- traceability: {NativeAPI_Export} {Syscall_Mapping} {WIT_Interface_Spec} {vDMA} {GLOBAL_InterruptWakeup} {WASI_Implementation} {HAL_Interface} -->
 
 WASMゲストからホストサービスを呼び出すための最小限のインターフェースを提供する。
 

@@ -5,7 +5,7 @@
 正本: [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)
 参考実装: [`vmmio_concept.py`](docs/components/tier2_runtime/concepts/vmmio_concept.py)
 
-Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE + `FB_CONF_VMMIO_TLB_ENTRIES`エントリDirect-Mapped TLB、Stage1/2/3の3段階セキュリティゲート、SHM所有権チェック、TLB無効化を検証する。システムコールとVDMAのhost-call transportは本書の対象外とし、`runtime_syscall_test_spec.md`で検証する。
+Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE + `FB_CONF_VMMIO_TLB_ENTRIES`エントリDirect-Mapped TLB、Stage1/2/3の3段階セキュリティゲート、SHM所有権チェック、TLB無効化を検証する。システムコールとvDMAのhost-call transportは本書の対象外とし、`runtime_syscall_test_spec.md`で検証する。
 
 ## 2. テストケース一覧
 <!-- traceability: {DynamicMmap} {vMMIO_Isolation} {VmmioShmDelegation} {vMMIO_TLB} {UnifiedAccessModel} -->
@@ -81,12 +81,12 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VMMIO-40 | vIRQページと静的原因源表 | `0xC000_3000`の専用ページを持つランタイムを構築 | 原因源表を読み出す | 固定表が`vector_id`、分類、`source_id`、属性を持ち、動的に追加・削除できない | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（原因付き vIRQ ディスパッチ） |
 
-### VDMA ({VDMA})
+### vDMA ({vDMA})
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VMMIO-30 | VDMA制御ページの非提供 | VDMAレジスタアドレスへアクセスする | `0xC000_2000`をvMMIO `access`する | VDMA制御ページは未登録として `TRAP_UNREGISTERED_PAGE` になる | {VDMA}, runtime_syscall_test_spec.md |
-| TEST-VMMIO-31 | VDMA転送の検証範囲 | vDMA専用host callを発行する | `fireball:host/vdma.start`の転送結果と転送先権限を確認する | 専用host callによる転送と共通vMMIO権限ゲートを検証する | {VDMA}, runtime_syscall_test_spec.md |
+| TEST-VMMIO-30 | vDMA制御ページの非提供 | vDMAレジスタアドレスへアクセスする | `0xC000_2000`をvMMIO `access`する | vDMA制御ページは未登録として `TRAP_UNREGISTERED_PAGE` になる | {vDMA}, runtime_syscall_test_spec.md |
+| TEST-VMMIO-31 | vDMA転送の検証範囲 | vDMA専用host callを発行する | `fireball:host/vdma.start`の転送結果と転送先権限を確認する | 専用host callによる転送と共通vMMIO権限ゲートを検証する | {vDMA}, runtime_syscall_test_spec.md |
 
 ### 形式検証の確認項目
 <!-- traceability: {FastAddressCheck} {vMMIO_Isolation} {MemoryBoundaryCheck} -->
@@ -141,7 +141,7 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 - ARMv8-M実機でのTLB/FlatMapサイクル数と性能目標の適用はTBD。
 
 - TEST-VMMIO-24のFC=14管理経路限定、TEST-VMMIO-26..TEST-VMMIO-27の連続仮想領域アロケータは未検証であり、参考実装の該当ケースと実装側の管理経路を別途照合する。
-- TEST-VMMIO-31のVDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。
+- TEST-VMMIO-31のvDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。
 - TEST-VMMIO-40のvIRQ静的ソース表ページは未検証である。
 - vIRQの原因と階層配送は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)（`TEST-VSOC-50`〜`TEST-VSOC-55`）が担当する。
 - vIRQ host callとFIFO順序は [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)（`TEST-SYS-30`〜`TEST-SYS-32`）および [`os_scheduler_test_spec.md`](docs/qa/tier1_core/os_scheduler_test_spec.md)（`TEST-SCHED-12`）が担当する。

@@ -116,7 +116,7 @@ Interpreter/JIT間の3論理引数契約とABIの正本は [`jit_abi.md`](docs/c
 | `0x40` | `memory.grow`| `[i32] -> [i32]` | リニアメモリ拡張 (ランタイムAPI呼出) | TBD | TBD |
 
 ### 3.4.1 選択された`0xFC`メモリ操作 ({WasmFCSubset})
-<!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} -->
+<!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
 
 命令列では`0xFC`の後にサブオペコードを符号なしLEB128で置く。`memory.copy`は宛先・元のmemory index、`memory.fill`はmemory indexを即値として持ち、いずれも単一メモリのindex `0`だけを受理する。即値の省略、非ゼロindex、または不正LEB128はロード時エラーとする。
 
@@ -235,7 +235,7 @@ signed変換の結果範囲は`[-2^(N-1), 2^(N-1)-1]`、unsigned変換の結果�
 ## 4. 形式検証・テスト仕様との対応
 
 ### 4.1 検証対象の主張と定理
-<!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {VDMA} -->
+<!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {vDMA} -->
 
 - **制御フロー境界**: `end` 命令がラベルスタックをアンダーフローさせず、分岐命令が未宣言ラベルを標的にしないこと（`end_never_underflows_label_stack`, `branch_never_targets_undeclared_label`）。
 - **Bulk Memory の非破壊性と vDMA 可視性**: `memory.copy` は範囲外時に部分変更せず、リニアメモリ同士では vDMA を使わないこと（`oob_copy_never_partially_mutates`, `linear_copy_never_uses_dma`）。vDMA 使用時は転送中および CPU 可視化前のゲスト再開を許さないこと（`guest_never_resumes_while_dma_pending`, `guest_never_resumes_before_dma_visible`）。

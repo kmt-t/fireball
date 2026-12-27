@@ -6,7 +6,7 @@
 関連正本: [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（vMMIOアドレス空間と対象アドレスの保護）、[`system_config.md`](docs/components/tier1_core/system_config.md)（アドレス定数）
 参考実装: [`syscall_concept.py`](docs/components/tier2_runtime/concepts/syscall_concept.py)
 
-`fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、ゲストに復帰する場合の戻り値は WASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／VDMA の vMMIO レジスタを使用しないことも検証する。
+`fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、ゲストに復帰する場合の戻り値は WASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／vDMA の vMMIO レジスタを使用しないことも検証する。
 
 ## 2. テストケース一覧
 <!-- traceability: {Syscall_Return_Value} {NativeAPI_Export} {Trap_Interface} {WASI_Async_Bridge} -->
@@ -34,14 +34,14 @@
 | TEST-SYS-16 | 廃止済み旧ID `0x16`の未定義NOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 旧`TRIGGER_SET_PIN`（`0x16`）は廃止済みであり、GPIOはvMMIO直接ストアとIPC（`fireball://hal/gpio/0`）の両対応とする。未定義IDとして`{UndefinedSyscallNoSys}`の規定通り`WasiErrno.NOSYS`(52)を返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), {UndefinedSyscallNoSys} |
 
 ### 専用 vDMA host call
-<!-- traceability: {VDMA} {OwnershipTransfer} -->
+<!-- traceability: {vDMA} {OwnershipTransfer} -->
 
 転送方向、全範囲検査、権限、物理alias、内部の完了方式は、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)のvDMA設計へ対応付ける。
 本節は専用importの結果契約と、各実行が通る入口を明示する。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-SYS-20 | `fireball:host/vdma.start` 成功 | `source`/`destination`が共に許可アドレス | 実guestの専用importでL/D/S/Pの全16方向へ転送する。内部memory.copyの16方向と独立に実行する | 専用importは`0`を返し、memory.copyはtrapなく完了する。guestの直後loadと実バック領域が転送値を返す。転送範囲外を保存する。既存syscall試験でVDMA制御ページの未登録も確認する | runtime_syscall.md, runtime_vmmio.md, TEST-VSOC-67 |
+| TEST-SYS-20 | `fireball:host/vdma.start` 成功 | `source`/`destination`が共に許可アドレス | 実guestの専用importでL/D/S/Pの全16方向へ転送する。内部memory.copyの16方向と独立に実行する | 専用importは`0`を返し、memory.copyはtrapなく完了する。guestの直後loadと実バック領域が転送値を返す。転送範囲外を保存する。既存syscall試験でvDMA制御ページの未登録も確認する | runtime_syscall.md, runtime_vmmio.md, TEST-VSOC-67 |
 | TEST-SYS-21 | 非所有者によるSHMのvDMA転送拒否 | 所有者Aの実SHMをマップする。TLB未充填とAのアクセス後の2条件を使う | Bの実タスクコンテキストで、guestの専用importから元と先を別々にSHMへ指定する。その後Aから同じ範囲へ転送する。既存の直接ハンドラ試験も保持する | Bの呼出しは非0のWASI errnoを返す。SHM実体、物理バック領域、ゲストRAM、所有者とマッピング範囲は不変である。Aの転送は指定byte列を書き、隣接範囲を保存する。拒否時の個別errno値は本契約で規定しない | runtime_vmmio.md {OwnershipTransfer}, TEST-VSOC-68 |
 | TEST-SYS-22 | 非同期vDMAの内部完了通知 | 専用host callの転送対象と操作が非同期完了を伴う | 転送の保留中と完了通知後の状態を確認する | 保留中はゲストへ成功復帰せず、既存COOS完了通知で再開した後に完了とCPU可視性を確認する | runtime_vsoc.md、TEST-VSOC-62 |
 

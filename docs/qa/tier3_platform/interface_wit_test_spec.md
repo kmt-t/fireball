@@ -29,11 +29,11 @@
 | TEST-WIT-11 | GPIO操作のvMMIO / IPC両対応と旧`0x16`廃止 | GPIO操作および旧ID `0x16` | vMMIO直接ストア、IPC（`fireball://hal/gpio/0`）、および`fireball_call(0x16, ...)`を実行 | GPIOはvMMIO直接ストアとIPCで操作され、廃止済みの`fireball_call(0x16, ...)`は`WasiErrno.NOSYS`(52)を返す | `runtime_syscall.md`, `hal_dispatch.md` |
 
 ### vIRQ / vDMA 専用ホストコール
-<!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {VDMA} -->
+<!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {vDMA} -->
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WIT-12 | vIRQ専用importの分離 | `fireball:host/virq` が公開されている | `register` / `unregister` を呼び出す | 汎用 `fireball_call` のIDディスパッチを経由せず、vSoCの保留表へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-30..TEST-SYS-32 |
-| TEST-WIT-13 | vDMA専用importの分離 | `fireball:host/vdma` が公開されている | `start` を呼び出す | 汎用 `fireball_call` のIDディスパッチやVDMA vMMIOレジスタを経由せず、転送要求へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-20, TEST-SYS-21 |
+| TEST-WIT-13 | vDMA専用importの分離 | `fireball:host/vdma` が公開されている | `start` を呼び出す | 汎用 `fireball_call` のIDディスパッチやvDMA vMMIOレジスタを経由せず、転送要求へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-20, TEST-SYS-21 |
 | TEST-WIT-14 | Core Wasm C ABI写像 | ホスト側のimport resolverがある | `fireball` moduleの4fieldを解決し、各引数と戻り値を照合する | 各操作が対応portへ渡る。別moduleと不明fieldは解決されない | `WIT_Interface_Spec` |
 
 ### コンソール生バイト出力経路 (`fireball://hal/stdout/0`)
@@ -53,7 +53,7 @@
 | TEST-WIT-23 | WASI親和性のあるHAL汎用操作 | `resolver` が公開されている | `stream-read/write`、`stream-flush/close`、`clock-get-now/resolution/subscribe`、`poll-check/wait/drop`の型を確認 | 購読は`u64`の待ち時間を受けて単一`u32`ハンドルを返す。check/waitは真偽値、dropは操作結果を返す | `hal_dispatch.md` |
 
 ## 3. テスト検証実績と網羅状況
-<!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} {META_RecoveryStrategy} {Syscall_Mapping} {GLOBAL_InterruptWakeup} {VDMA} -->
+<!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} {META_RecoveryStrategy} {Syscall_Mapping} {GLOBAL_InterruptWakeup} {vDMA} -->
 
 `TEST-WIT-11` では GPIO の vMMIO / IPC 両対応と旧 `0x16` の `NOSYS` 復帰を追う。`TEST-WIT-20..TEST-WIT-22` では stdout 生バイト列と stderr（`printk.write_raw`）の経路分離、および内部ログとの共存を個別に判定する。
 

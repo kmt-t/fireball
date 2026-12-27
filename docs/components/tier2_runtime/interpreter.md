@@ -369,7 +369,7 @@ sequenceDiagram
 ```
 
 #### `memory.copy`の内部vDMA委譲
-<!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} -->
+<!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
 内部の同期・非同期とCOOS待機は、[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)の転送対象別契約に従う。
 本図は、Interpreterが転送完了とCPU可視性の確認を待って次命令へ進む境界を示す。
 

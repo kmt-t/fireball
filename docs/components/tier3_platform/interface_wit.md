@@ -95,7 +95,7 @@ WASIでは割り込みベクタを直接扱わず、汎用ポーリングコマ�
 
 ### 5.1 低レベル・ホストコール・インターフェース
 <!-- traceability: {Syscall_Mapping} -->
-WASI標準には存在しない、Fireball固有の高速 host call である。実体は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) で定義される `fireball::fireball_call` である。WASM import がこの host call を直接ホストディスパッチへ接続し、SYSCTL／VDMAの vMMIO レジスタは経由しない。
+WASI標準には存在しない、Fireball固有の高速 host call である。実体は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) で定義される `fireball::fireball_call` である。WASM import がこの host call を直接ホストディスパッチへ接続し、SYSCTL／vDMAの vMMIO レジスタは経由しない。
 
 #### 5.1.1. `fireball:host/trap` の定義
 <!-- traceability: {Syscall_Mapping} {WIT_Interface_Spec} -->
@@ -106,7 +106,7 @@ C++バインディングおよび公開APIでは、名前空間 `fireball` 内�
 引数と戻り値型は [`fireball_hostcall_contract.wit`](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) の `trap.fireball-call` を正本とする。IDと引数の意味は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) を参照する。
 
 #### 5.1.2. vIRQ / vDMA 専用ホストコール
-<!-- traceability: {GLOBAL_InterruptWakeup} {VDMA} -->
+<!-- traceability: {GLOBAL_InterruptWakeup} {vDMA} -->
 
 vIRQの登録・解除とvDMA転送は、汎用 `fireball-call` のIDディスパッチへ統合しない。WITの [`fireball_hostcall_contract.wit`](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) が公開する専用importを直接呼び出す。
 
@@ -115,7 +115,7 @@ vIRQの登録・解除とvDMA転送は、汎用 `fireball-call` のIDディス�
 | `fireball:host/virq` | `register` / `unregister` | 静的vIRQノードへの登録変更を保留し、次のCOOS協調境界で反映する |
 | `fireball:host/vdma` | `start` | 転送元・転送先・転送長を指定してvDMA転送を開始する |
 
-専用ホストコールはWASM importから対応ハンドラへ同期接続するが、SYSCTL／VDMAのvMMIOレジスタや汎用 `fireball_call` のID空間は使用しない。vIRQのイベント本体はISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で配送する。
+専用ホストコールはWASM importから対応ハンドラへ同期接続するが、SYSCTL／vDMAのvMMIOレジスタや汎用 `fireball_call` のID空間は使用しない。vIRQのイベント本体はISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で配送する。
 
 FireballのC ABIアダプタをCore Wasmへ静的リンクする場合、WIT名を次のmodule／field名へ写像する。この対応は、ゲスト側アダプタとホスト側import resolverの共通契約である。
 

@@ -30,7 +30,7 @@
 | TEST-VSOC-17 | 不変条件違反の反証確認 | JIT/割り込み分離・境界復帰 | 境界検査と異常系テストを確認 | JIT実行中の割り込み不変条件と後方分岐yield境界復帰が成立する | `runtime_vsoc.md` |
 
 ### vDMAとBulk Memoryの転送契約
-<!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
+<!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
 
 本節は転送の振る舞いを検査し、専用importのABIはTEST-SYS-20..TEST-SYS-22へ対応付ける。
 転送範囲の正本は[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)である。
@@ -45,7 +45,7 @@
 | 入口 | 根拠 | 成功の観測 | 失敗の観測 | 入口固有の条件 |
 | :--- | :--- | :--- | :--- | :--- |
 | WASM `memory.copy` | `runtime_vsoc.md`の内部ゲストメモリコピーサービス、`wasm_instruction_set.md` | trapなく完了し、直後のguest loadが転送結果を読む | 開始前の不正端点はWASM memory trapとなり、全バック領域を保存する | memmove意味論を保つ。ゼロ長でも端点を検査する。リニアメモリ間はCPUで処理する |
-| 専用 `vdma.start` import | `runtime_vmmio.md`の仮想DMAとの境界、`runtime_syscall.md`の専用ホストコール | WASI errno互換の0を返し、直後のguest loadが転送結果を読む | 定義された拒否は非0を返す。guestのエラー処理分岐で結果を記録する | 3つのu32引数を専用ハンドラへ渡す。汎用trapやVDMA制御レジスタを経由しない |
+| 専用 `vdma.start` import | `runtime_vmmio.md`の仮想DMAとの境界、`runtime_syscall.md`の専用ホストコール | WASI errno互換の0を返し、直後のguest loadが転送結果を読む | 定義された拒否は非0を返す。guestのエラー処理分岐で結果を記録する | 3つのu32引数を専用ハンドラへ渡す。汎用trapやvDMA制御レジスタを経由しない |
 
 専用importのゼロ長と重複転送には、Bulk Memoryの追加保証を流用しない。
 これらの期待結果は、専用APIまたは転送対象の契約で定義された範囲に限る。
@@ -159,18 +159,18 @@ warmではS/Pの対象エントリを保持できるVPNを選び、実際のキ�
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VSOC-60 | リニアメモリ間のCPU copy | 両範囲が有効で非重複 | 大小・アラインメントの異なるcopyを実guestで実行する | CPU memmoveで全バイトが一致し、vDMA callbackを呼ばない | `{WasmFCSubset}` |
 | TEST-VSOC-61 | 重複・同一・ゼロ長copy | 有効なリニアメモリ端点 | 両方向の重複、同一範囲、ゼロ長を実行する | 独立した入力snapshotから導いた全メモリと一致し、vDMAを起動しない | `{WasmFCSubset}` |
-| TEST-VSOC-62 | DMA完了前のguest再開禁止 | 非同期転送を伴う対象と操作を選び、境界double等で完了を保留できる。別のREADYタスクを用意する | 両入口で転送後にguest進捗markerとloadを置き、保留・完了後のguestとTCBの状態を観測する | pending中は次WASM命令へ進まず、既存COOS待機へ戻る。別READYタスクが実行される。転送完了とCPU可視性の確認後に成功復帰する。pending中の転送先不変や外部応答の無条件な有限完了は要求しない | `{VDMA}`, TEST-SYS-22 |
-| TEST-VSOC-63 | 開始後失敗の成功誤認防止 | 転送対象が開始後失敗とその結果を定義する | 実対象または外部境界doubleから失敗を返し、両入口の結果と成功markerを確認する | 定義された失敗を返し、成功markerを実行しない。専用importはエラー分岐へ進める。部分転送のロールバックやタイムアウトによる停止・再利用を仮定しない | `{VDMA}` |
+| TEST-VSOC-62 | DMA完了前のguest再開禁止 | 非同期転送を伴う対象と操作を選び、境界double等で完了を保留できる。別のREADYタスクを用意する | 両入口で転送後にguest進捗markerとloadを置き、保留・完了後のguestとTCBの状態を観測する | pending中は次WASM命令へ進まず、既存COOS待機へ戻る。別READYタスクが実行される。転送完了とCPU可視性の確認後に成功復帰する。pending中の転送先不変や外部応答の無条件な有限完了は要求しない | `{vDMA}`, TEST-SYS-22 |
+| TEST-VSOC-63 | 開始後失敗の成功誤認防止 | 転送対象が開始後失敗とその結果を定義する | 実対象または外部境界doubleから失敗を返し、両入口の結果と成功markerを確認する | 定義された失敗を返し、成功markerを実行しない。専用importはエラー分岐へ進める。部分転送のロールバックやタイムアウトによる停止・再利用を仮定しない | `{vDMA}` |
 | TEST-VSOC-64 | 両端の全範囲検査と拒否時の保存 | sourceかdestinationの一方を範囲外にし、他方を有効にする | 両入口で、末尾一致・1byte越え・実容量越え・ページ越え・u32桁あふれを試す | 有効範囲だけ転送する。不正範囲は開始前に入口別の失敗を返す。全バック領域、所有者、マッピングを保存し、同じ有効領域を再利用できる | `{MemoryBoundaryCheck}`, `runtime_vmmio.md` |
-| TEST-VSOC-65 | DMA書込みのCPU可視性 | CPU側とDMA側の可視性を分離できる対象または境界double。対象が許す非重複範囲を使う | destinationの旧値をCPU側へ残し、sourceと隣接byteへCPU書込みする。デバイス完了とCPU可視化を別々に制御する。復帰後にguestからdestinationと隣接範囲を読む | DMA前のsource clean/write-backとDMA後のdestination invalidateまたは同等処理がmemory barrierで順序化される。guestは可視化前に成功復帰せず、復帰後に転送結果を読み、隣接byteを保存する。実cache命令の効果は別途確認する | `{VDMA}` |
-| TEST-VSOC-66 | engine占有による開始拒否の副作用なし | 対象driverの契約がengine占有時の開始拒否を定め、別の転送が同じengineを保持する | 両入口で新規要求を発行し、先行転送の状態も照合する | 定義された開始拒否を返す。拒否した要求の転送先を変更せず、先行転送の状態を破壊しない。解放後の有効要求は転送できる | `{VDMA}` |
-| TEST-VSOC-67 | 全端点方向での同期完了 | 読出し可能なsourceと書込み可能なdestinationを別のRAM型領域に用意する | 32構成で異なるbyte列を転送し、成功直後にguest loadと成功markerを実行する | 入口別の成功結果、guest読出し、実バック領域が独立snapshotと一致する。転送元と転送先の隣接byte、所有者、マッピングを保存する | `{VDMA}`, `{WasmFCSubset}`, TEST-SYS-20 |
+| TEST-VSOC-65 | DMA書込みのCPU可視性 | CPU側とDMA側の可視性を分離できる対象または境界double。対象が許す非重複範囲を使う | destinationの旧値をCPU側へ残し、sourceと隣接byteへCPU書込みする。デバイス完了とCPU可視化を別々に制御する。復帰後にguestからdestinationと隣接範囲を読む | DMA前のsource clean/write-backとDMA後のdestination invalidateまたは同等処理がmemory barrierで順序化される。guestは可視化前に成功復帰せず、復帰後に転送結果を読み、隣接byteを保存する。実cache命令の効果は別途確認する | `{vDMA}` |
+| TEST-VSOC-66 | engine占有による開始拒否の副作用なし | 対象driverの契約がengine占有時の開始拒否を定め、別の転送が同じengineを保持する | 両入口で新規要求を発行し、先行転送の状態も照合する | 定義された開始拒否を返す。拒否した要求の転送先を変更せず、先行転送の状態を破壊しない。解放後の有効要求は転送できる | `{vDMA}` |
+| TEST-VSOC-67 | 全端点方向での同期完了 | 読出し可能なsourceと書込み可能なdestinationを別のRAM型領域に用意する | 32構成で異なるbyte列を転送し、成功直後にguest loadと成功markerを実行する | 入口別の成功結果、guest読出し、実バック領域が独立snapshotと一致する。転送元と転送先の隣接byte、所有者、マッピングを保存する | `{vDMA}`, `{WasmFCSubset}`, TEST-SYS-20 |
 | TEST-VSOC-68 | 転送方向ごとの権限・所有権検査 | 許可されたマッピングで、読出し権限・書込み権限・所有者の一つだけを不適合にする | 両入口、source側とdestination側、TLB未充填と許可アクセス後で試す | 転送元は読出し、転送先は書込みの許可を要する。非所有者を拒否する。拒否時に全byteと所有権を保存し、許可された要求は成功する | `{OwnershipTransfer}`, `runtime_vmmio.md`, TEST-SYS-21 |
 | TEST-VSOC-69 | 仮想端点が異なる物理aliasのmemmove | 仕様が許すRAM型マッピングが同じ物理領域を指す | `memory.copy`で同一範囲・前方重複・後方重複を実行する | 仮想アドレスの大小や異なるFCに依存せず、転送前snapshotから導いた物理領域全体と一致する | `{WasmFCSubset}` |
 | TEST-VSOC-70 | ゼロ長copyの端点検査 | 有効端点、リニアメモリ末尾と末尾+1、未マップ端点を用意する | `memory.copy`の長さ0を各端点へ指定する | リニアメモリ末尾は有効である。不正な端点はゼロ長でもtrapとなる。全byteを保存し、有効時だけ後続markerを実行する | `{WasmFCSubset}`, `{MemoryBoundaryCheck}` |
 | TEST-VSOC-71 | 不適格なvMMIO端点の開始前拒否 | `memory.copy`にFC=12・予約FC・未マップのFC=13/14/15を指定する | source側とdestination側を独立に不適格にし、長さ1で実guestを実行する | WASM memory trapとなる。転送、制御レジスタ書込み、後続markerは発生せず、全バック領域を保存する | `{WasmFCSubset}`, `runtime_vsoc.md` |
 | TEST-VSOC-72 | マッピング・所有権変更後のアクセス契約 | 既存APIでDYNAMICをmap/unmapするか、SHMをrevoke・移譲できる | 許可転送、変更、旧所有者の拒否、新しい有効所有者の転送を実行する | 各操作後の実byteと所有権が独立モデルに一致する。失効した許可をTLBから再利用せず、有効なマッピングで転送を継続できる | `{OwnershipTransfer}`, `runtime_vmmio.md` |
-| TEST-VSOC-73 | 非同期完了通知の協調境界 | 非同期対象の待機先が既存COOS経路に登録済みである | 完了を固定FIFOへ投函し、協調境界の前後でguestとタスク状態を比較する | ISR投函だけではタスク状態を変更しない。既存の境界配送で対象を再開し、完了とCPU可視性の確認後に成功復帰する | `{VDMA}`, `{GLOBAL_InterruptWakeup}`, TEST-SYS-22 |
+| TEST-VSOC-73 | 非同期完了通知の協調境界 | 非同期対象の待機先が既存COOS経路に登録済みである | 完了を固定FIFOへ投函し、協調境界の前後でguestとタスク状態を比較する | ISR投函だけではタスク状態を変更しない。既存の境界配送で対象を再開し、完了とCPU可視性の確認後に成功復帰する | `{vDMA}`, `{GLOBAL_InterruptWakeup}`, TEST-SYS-22 |
 
 #### 独立oracleと探索方法
 
@@ -316,7 +316,7 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
 
 ### 旧 Python 環境の記録・vDMA転送の検証
-<!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->
+<!-- traceability: {vDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->
 
 旧環境の通常転送は guest から `System.run_guest` を通した。
 bulkの拒否は同じRuntimeEngineの既存実行境界で構造化trapを直接観測する。
@@ -354,7 +354,7 @@ aliasには3つの固定例も置く。
 関連9ファイルの回帰428件も成功した。
 
 ### 旧 Python 環境の記録・外部vDMAサービスのモックによる検証
-<!-- traceability: {VDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
+<!-- traceability: {vDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} {GLOBAL_InterruptWakeup} -->
 
 実機がないことは、外部依存の状態を制御したテストを省略する理由にならない。
 既存の同期 `VdmaTransfer` callableへ差し込み、実NativeInterpreterと実RuntimeHostCallGatewayを使う。

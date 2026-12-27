@@ -62,7 +62,7 @@ graph LR
 
 `fireball_call` は実行エンジンの import 解決からホストハンドラへ直接接続する。ホスト側で引数を SYSCTL レジスタへ複写したり、戻り値を vMMIO レジスタから読み出したりしない。
 
-`fireball_vdma_start` は `fireball:host/vdma.start(source, destination, byte_count)` として発行する。VDMA の開始要求に VDMA レジスタページを使用しない。
+`fireball_vdma_start` は `fireball:host/vdma.start(source, destination, byte_count)` として発行する。vDMA の開始要求に vDMA レジスタページを使用しない。
 
 #### 5.1.2 WASI Preview1 アダプタ設計目標
 <!-- traceability: {WASI_InMemVFS} {WASI_Implementation} -->

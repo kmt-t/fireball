@@ -5,7 +5,7 @@
 -->
 
 ## 1. コンセプト
-<!-- traceability: {OneRuntimeOneGuest} {MultiModule_Support} {vMMIO_Isolation} {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} {ResourceLifecycle} {StateConsistency} {VDMA} -->
+<!-- traceability: {OneRuntimeOneGuest} {MultiModule_Support} {vMMIO_Isolation} {META_RestrictedPhysicalAccess} {vMMIO_TrapAndEmulate} {PhysicalPassthrough} {DynamicMmap} {UnifiedAccessModel} {Fast_Path_GPIO} {META_FlatMapIndexed} {META_NoStdVector} {GLOBAL_Policy_Memory} {ResourceLifecycle} {StateConsistency} {vDMA} -->
 vMMIO（Virtual Memory-Mapped I/O）は、ホストが仲介するリソースへのアクセスを統一的に扱う層である。対象には物理レジスタ（GPIO 等）、共有メモリ、システムコール用バッファがある。
 
 各ランタイムは 32 ビットのゲスト仮想アドレスを次の 2 経路で解決する。モジュール間の呼出しで切り替えるのは Stage 1 の参照先だけである。
@@ -49,7 +49,7 @@ FlatMap 単体での探索は $O(\log N)$ である。本アーキテクチャ�
 Stage 2 は固定アドレスと操作種別・幅を検査する。Stage 3 は固定スロットの貸与または PTE の権限をアクセスごとに検査する。ゲストRAM（Stage 1）はPTEを経由せず、`FastAddressCheck`（`{FastAddressCheck}`）による境界チェックのみをゲートとする別経路である。 <!-- definition: {FastAddressCheck} --> アクセス特性に応じてセキュリティゲートを以下の3段階に階層化する。
 
 1. **Stage 1 (ゲストRAMバイパス)**: ゲスト専用RAM領域（Bit 31 == 0、FC=0..7）。`addr >= guest_ram_size` による比較ベースの単一の高速境界チェック（FastAddressCheck）を行い、境界外は即座にトラップする。
-2. **Stage 2 (静的vMMIO, FC=12)**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ）。システムコールと VDMA の host call はこのアドレス空間を経由しない。
+2. **Stage 2 (静的vMMIO, FC=12)**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ）。システムコールと vDMA の host call はこのアドレス空間を経由しない。
 3. **Stage 3 (動的vMMIO, FC=13-15)**: HAL DYNAMIC、SHM、PASSTHROUGH は全 20bit VPN をキーに同じ TLB と FlatMap を使う。登録元だけが異なる。変換とアクセス検査では FC 別の経路を持たない。
 
 Stage 3 のロード、ストア、バルク転送、vDMA は各端点を 1 仮想ページ内に収める。ページを越える単一要求は自動分割せず、全体を物理アクセス前に `OUT_OF_BOUNDS` で拒否する。複数ページのブロックにはページごとにアクセスできる。最終ページ内の物理末尾を越える部分は下記のパディング規則に従う。
@@ -128,7 +128,7 @@ graph TD
 | アドレス範囲 | MSB | FC | 割り当て用途 |
 | :--- | :--- | :--- | :--- |
 | `0x0000_0000` – `0x7FFF_FFFF` | 0 | - | ゲスト RAM（WASM線形メモリ）— Stage 1 |
-| `0xC000_0000` – `0xCFFF_FFFF` | 1 | 12 (`0xC`) | Static Devices（IPCR, vIRQ）— Stage 2。SYSCTL／VDMAのhost call transportは含まない |
+| `0xC000_0000` – `0xCFFF_FFFF` | 1 | 12 (`0xC`) | Static Devices（IPCR, vIRQ）— Stage 2。SYSCTL／vDMAのhost call transportは含まない |
 | `0xD000_0000` – `0xDFFF_FFFF` | 1 | 13 (`0xD`) | DYNAMIC — §4.5 の固定スロット貸与 |
 | `0xE000_0000` – `0xEFFF_FFFF` | 1 | 14 (`0xE`) | SHM（共有メモリ）— Stage 3。この256MBはアドレスデコード上のFC=14全域であり、ビットマップアロケータがPTEを割り当てる範囲は先頭 `FB_CONF_MAX_SHM_PAGES` 個の `FB_PAGE_SIZE` スロットである。残りはPTE未登録のまま予約され、アクセスは`TRAP_UNREGISTERED_PAGE`となる |
 | `0xF000_0000` – `0xFFFF_FFFF` | 1 | 15 (`0xF`) | PASSTHROUGH（認可済み物理領域への委譲）— Stage 3 |
@@ -342,13 +342,13 @@ FlatMap ページテーブル、ダイレクトマップ
 仕様書側に複製は置かない（二重管理を避けるため）。
 
 ### 4.2 仮想DMAとの境界
-<!-- traceability: {VDMA} -->
-VDMA は `fireball:host/vdma.start(source, destination, byte-count)` の専用host callとして実行する。VDMA の要求設定、開始、完了値は vMMIO レジスタへ書き込まない。
+<!-- traceability: {vDMA} -->
+vDMA は `fireball:host/vdma.start(source, destination, byte-count)` の専用host callとして実行する。vDMA の要求設定、開始、完了値は vMMIO レジスタへ書き込まない。
 
-転送元と転送先は、ゲストリニアメモリまたは vMMIO 管理下のマッピングを指定できる。後者のアドレス権限と所有権は `VmmioController` の共通アクセスゲートで検査するが、VDMA の制御要求自体は vMMIO のデバイスページを通らない。
+転送元と転送先は、ゲストリニアメモリまたは vMMIO 管理下のマッピングを指定できる。後者のアドレス権限と所有権は `VmmioController` の共通アクセスゲートで検査するが、vDMA の制御要求自体は vMMIO のデバイスページを通らない。
 
 ### 4.3 仮想デバイスマップ
-<!-- traceability: {VDMA} -->
+<!-- traceability: {vDMA} -->
 各領域は `FB_PAGE_SIZE` 単位で割り当てられる。`vMMIO_BASE = 0x8000_0000` 以上の領域を対象とする。
 
 | アドレス範囲 | FC | デバイス名 | 説明 |
@@ -374,8 +374,8 @@ HAL と専用 Passthrough は次の手順で既存のメモリ管理情報と PT
 メモリ側の操作関数が認可済み物理領域の基点にブロック内ページ変位とページ内オフセットを加算する。
 
 ### 4.4 Host call で扱う機能
-<!-- traceability: {Trap_Interface} {VDMA} -->
-システム制御、システムコール、WASI、IPCは `fireball:host/trap` のimport host callで実行し、vDMAは `fireball:host/vdma` の専用importで実行する。これらの要求を vMMIO の SYSCTL／VDMA レジスタへ変換する経路は存在しない。vMMIO はゲストの load/store によるデバイス・共有メモリ・passthrough アクセスだけを扱う。
+<!-- traceability: {Trap_Interface} {vDMA} -->
+システム制御、システムコール、WASI、IPCは `fireball:host/trap` のimport host callで実行し、vDMAは `fireball:host/vdma` の専用importで実行する。これらの要求を vMMIO の SYSCTL／vDMA レジスタへ変換する経路は存在しない。vMMIO はゲストの load/store によるデバイス・共有メモリ・passthrough アクセスだけを扱う。
 
 ### 4.5 HAL DYNAMICバッファマッピング (FC=13)
 <!-- traceability: {HAL_Interface} {IPC_ZeroCopy} -->
@@ -534,7 +534,7 @@ sequenceDiagram
 ```
 
 ### 4.8 ソフトウェアTLB
-<!-- traceability: {VDMA} {OwnershipTransfer} {META_ConfigurableSystem} -->
+<!-- traceability: {vDMA} {OwnershipTransfer} {META_ConfigurableSystem} -->
 Stage 3 アクセス（FC=13/14/15）では、毎回 FlatMap の二分探索を走らせる遅延を排除する。
 このため、仮想ページ番号（VPN = `raw >> 12`）に基づくマッピングを `FB_CONF_VMMIO_TLB_ENTRIES` エントリのダイレクトマップキャッシュに保持する。
 
@@ -576,7 +576,7 @@ Stage 3 アクセス（FC=13/14/15）では、毎回 FlatMap の二分探索を�
 ### 6.1 性能制約と方策
 <!-- traceability: {META_ConfigurableSystem} {vMMIO_TLB} -->
 - **目標**: MMIOアクセスのオーバーヘッドを最小化する。
-- **方策1**: vMMIOデバイス（IPCR等）をFC=12に配置し、完全な VPN の比較で直接解決できるようにする。SYSCTL／VDMAのhost callはこの経路を使用しない。
+- **方策1**: vMMIOデバイス（IPCR等）をFC=12に配置し、完全な VPN の比較で直接解決できるようにする。SYSCTL／vDMAのhost callはこの経路を使用しない。
 - **方策2**: アドレス空間を RAM Bypass（最上位ビット=0）と vMMIO領域（最上位ビット=1）に分割し、探索とデコードのホットパス探索コストを削減する。
 - **方策3**: ダイレクトマップ型 Software TLB により、FC=13,14,15 の繰り返しアクセスを完全 O(1) で超高速キャッシュ解決する。
 

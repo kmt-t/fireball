@@ -412,6 +412,11 @@ function wasiNameForSyscall(op: number): string | null {
   }
 }
 
+export function cooperativeYield(onYield?: () => void): HostCallResult {
+  onYield?.();
+  return { kind: "yield", value: ERRNO_SUCCESS };
+}
+
 export function createFireballCallDispatcher(
   deps: SyscallDispatchDeps,
   lastReceived: (IpcMessage | undefined)[] = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined),
@@ -422,10 +427,7 @@ export function createFireballCallDispatcher(
     const a1 = Number(args[2] ?? 0) >>> 0;
     const a2 = Number(args[3] ?? 0) >>> 0;
     const a3 = Number(args[4] ?? 0) >>> 0;
-    if (op === SYS_YIELD) {
-      deps.onYield?.();
-      return { kind: "yield", value: ERRNO_SUCCESS };
-    }
+    if (op === SYS_YIELD) return cooperativeYield(deps.onYield);
     if (op === SYS_HALT || op === SYS_RESET) {
       const status = deps.requestGuestExit?.(callerTaskId, op === SYS_HALT ? "halt" : "restart") ?? ERRNO_NOSYS;
       // Only rejection returns to the old instruction stream.

@@ -15,6 +15,7 @@ Reference Concept Implementation: Exhaustive WASM MVP (v1) Stack Interpreter wit
 
 import struct
 from collections.abc import Callable
+from enum import Enum, auto
 
 BACKS = ["components/tier2_runtime/interpreter.md", "specs/wasm_instruction_set.md"]
 
@@ -26,6 +27,21 @@ class WASMTrap(Exception):
 # ==============================================================================
 # 1. Independent Stack Regions & Execution Context Data Structures
 # ==============================================================================
+
+
+class Stop(Enum):
+    YIELD = auto()
+    WAIT = auto()
+
+
+class Module:
+    """Already linked functions and module-local state, without execution stacks."""
+
+    def __init__(self, memory_size: int = 0) -> None:
+        self.funcs: list[list[tuple[str, int | object]]] = []
+        self.imports: dict[int, tuple[Module, int] | str] = {}
+        self.globals = [0] * 32
+        self.memory = bytearray(memory_size)
 
 
 class CallFrame:
@@ -43,7 +59,10 @@ class CallFrame:
         frame_offset: int,
         func_idx: int,
         operand_base: int,
+        module: Module,
     ):
+        self.module = module
+        self.pc = 0
         self.frame_offset = frame_offset
         self.func_idx = func_idx
         self.operand_base = operand_base
@@ -90,10 +109,32 @@ class ExecutionContext:
         self.local_offset = parent.local_offset if parent else 0
         self.frame_base = parent.frame_top if parent else 0
         self.frame_top = self.frame_base
-        self.globals: list[int] = [0] * 32
-        self.memory: bytearray = bytearray(memory_size)
-        self.mem_pages: int = memory_size // 65536
-        self.funcs: list[list[tuple[str, int | object]]] = []
+        self.root = Module(memory_size)
+        self.stop: Stop | None = None
+
+    @property
+    def module(self) -> Module:
+        return self.current_call_frame().module if self.frame_top > self.frame_base else self.root
+
+    @property
+    def funcs(self) -> list[list[tuple[str, int | object]]]:
+        return self.module.funcs
+
+    @funcs.setter
+    def funcs(self, value: list[list[tuple[str, int | object]]]) -> None:
+        self.module.funcs = value
+
+    @property
+    def globals(self) -> list[int]:
+        return self.module.globals
+
+    @property
+    def memory(self) -> bytearray:
+        return self.module.memory
+
+    @property
+    def mem_pages(self) -> int:
+        return len(self.memory) // 65536
 
     def push(self, val: int) -> None:
         if self.sp_offset >= len(self.operand_stack):
@@ -112,7 +153,9 @@ class ExecutionContext:
             raise WASMTrap("STACK_UNDERFLOW")
         return self.operand_stack[self.sp_offset - 1]
 
-    def begin_call_frame(self, func_idx: int, args: list[int]) -> CallFrame:
+    def begin_call_frame(
+        self, func_idx: int, args: list[int], module: Module | None = None
+    ) -> CallFrame:
         """Push a descriptor and place its local values at the saved base."""
         frame_offset = self.local_offset
         if frame_offset + len(args) > len(self.local_stack):
@@ -121,6 +164,7 @@ class ExecutionContext:
             frame_offset=frame_offset,
             func_idx=func_idx,
             operand_base=self.sp_offset,
+            module=module or self.module,
         )
         if self.frame_top >= len(self.stacks.frames):
             raise WASMTrap("CALL_STACK_OVERFLOW")
@@ -166,38 +210,65 @@ class ExecutionContext:
 
 
 class WASMInterpreter:
-    def execute_function(self, ctx: ExecutionContext, func_idx: int, args: list[int]) -> int:
-        """
-        Pushes a new CallFrame and its locals into LocalStack, then executes function bytecode.
-        """
-        bytecode = ctx.funcs[func_idx]
-        operand_base = ctx.sp_offset
-        frame = ctx.begin_call_frame(func_idx, args)
-        try:
-            status = self.execute_bytecode(ctx, bytecode)
-            result = ctx.pop() if status == "RETURN" and ctx.sp_offset > operand_base else None
-            return result
-        finally:
-            ctx.sp_offset = operand_base
-            ctx.end_call_frame(frame)
+    def execute_function(
+        self, ctx: ExecutionContext, func_idx: int, args: list[int]
+    ) -> int | Stop | None:
+        if ctx.frame_top != ctx.frame_base:
+            raise WASMTrap("GUEST_ACTIVE")
+        ctx.begin_call_frame(func_idx, args)
+        return self.resume(ctx)
 
-    def execute_bytecode(
-        self, ctx: ExecutionContext, bytecode: list[tuple[str, int | object]]
-    ) -> str:
-        """
-        Direct-Threaded CPS execution loop over WASM MVP opcodes via _DISPATCH_TABLE.
-        """
-        pc = 0
-        while pc < len(bytecode):
-            op, arg = bytecode[pc]
-            handler = _DISPATCH_TABLE.get(op)
-            if handler is None:
-                raise WASMTrap(f"UNSUPPORTED_OPCODE: {op}")
-            status, next_pc = handler(ctx, arg, pc, self)
-            if status is not None:
-                return status
-            pc = next_pc if next_pc is not None else pc + 1
-        return "COMPLETED"
+    def call(self, ctx: ExecutionContext, idx: int, args: list[int]) -> None:
+        target = ctx.module.imports.get(idx, (ctx.module, idx))
+        if isinstance(target, tuple):
+            ctx.begin_call_frame(target[1], args, target[0])
+        elif target in ("sched_yield", "SYS_YIELD"):
+            ctx.push(0)
+            ctx.stop = Stop.YIELD
+        elif target == "IPC_WAIT":
+            ctx.stop = Stop.WAIT
+        else:
+            raise WASMTrap("UNKNOWN_IMPORT")
+
+    def resume(self, ctx: ExecutionContext, reply: int | None = None) -> int | Stop | None:
+        if ctx.stop is Stop.WAIT and reply is None:
+            return Stop.WAIT
+        if reply is not None and ctx.stop is not Stop.WAIT:
+            raise WASMTrap("UNEXPECTED_REPLY")
+        ctx.stop = None
+        try:
+            if reply is not None:
+                ctx.push(reply)
+            while True:
+                frame = ctx.current_call_frame()
+                code = frame.module.funcs[frame.func_idx]
+                status = None
+                if frame.pc < len(code):
+                    op, arg = code[frame.pc]
+                    handler = _DISPATCH_TABLE.get(op)
+                    if handler is None:
+                        raise WASMTrap(f"UNSUPPORTED_OPCODE: {op}")
+                    status, target = handler(ctx, arg, frame.pc, self)
+                    frame.pc = frame.pc + 1 if target is None else target
+                    if ctx.stop is not None:
+                        return ctx.stop
+                    if status is None:
+                        continue
+                value = (
+                    ctx.pop() if status == "RETURN" and ctx.sp_offset > frame.operand_base else None
+                )
+                ctx.sp_offset = frame.operand_base
+                ctx.end_call_frame(frame)
+                if ctx.frame_top == ctx.frame_base:
+                    return value
+                if value is not None:
+                    ctx.push(value)
+        except Exception:
+            while ctx.frame_top > ctx.frame_base:
+                frame = ctx.current_call_frame()
+                ctx.sp_offset = frame.operand_base
+                ctx.end_call_frame(frame)
+            raise
 
 
 # ==============================================================================
@@ -337,9 +408,7 @@ def _h_call(
         target_func_idx, num_args = int(arg), 1
     call_args = [ctx.pop() for _ in range(num_args)]
     call_args.reverse()
-    res = interp.execute_function(ctx, target_func_idx, call_args)
-    if res is not None:
-        ctx.push(res)
+    interp.call(ctx, target_func_idx, call_args)
     return (None, None)
 
 
@@ -354,9 +423,7 @@ def _h_call_indirect(
     call_args = [ctx.pop() for _ in range(num_args)]
     call_args.reverse()
     elem_idx = ctx.pop()
-    res = interp.execute_function(ctx, elem_idx, call_args)
-    if res is not None:
-        ctx.push(res)
+    interp.call(ctx, elem_idx, call_args)
     return (None, None)
 
 
@@ -665,7 +732,6 @@ def _h_memory_grow_op(
     delta = ctx.pop()
     old_pages = ctx.mem_pages
     ctx.memory.extend(bytearray(delta * 65536))
-    ctx.mem_pages += delta
     ctx.push(old_pages)
     return (None, None)
 
@@ -1643,6 +1709,50 @@ def test_globals_and_memory_grow() -> None:
     assert res == 782
 
 
+def test_module_continuation() -> None:
+    for separate in (False, True):
+        for name in ("sched_yield", "SYS_YIELD"):
+            ctx = ExecutionContext(max_call_depth=1)
+            interp = WASMInterpreter()
+            leaf = Module() if separate else ctx.root
+            ctx.root.globals[0] = 1
+            if separate:
+                ctx.root.imports[1] = (leaf, 1)
+            leaf.imports.update({2: name, 3: "IPC_WAIT"})
+            ctx.funcs = [
+                [
+                    ("i32.const", 4),
+                    ("local.get", 0),
+                    ("call", (1, 1)),
+                    ("i32.add", None),
+                    ("global.get", 0),
+                    ("i32.add", None),
+                    ("return", None),
+                ]
+            ]
+            if separate:
+                leaf.funcs = [[]]
+            leaf.funcs.append(
+                [
+                    ("local.get", 0),
+                    ("call", (2, 0)),
+                    ("i32.add", None),
+                    ("call", (3, 0)),
+                    ("i32.add", None),
+                    ("call", (2, 0)),
+                    ("i32.add", None),
+                    ("return", None),
+                ]
+            )
+            assert interp.execute_function(ctx, 0, [35]) is Stop.YIELD
+            assert ctx.frame_top == 2 and ctx.module is leaf and ctx.current_call_frame().pc == 2
+            assert interp.resume(ctx) is Stop.WAIT
+            assert interp.resume(ctx) is Stop.WAIT and ctx.current_call_frame().pc == 4
+            assert interp.resume(ctx, 2) is Stop.YIELD and ctx.current_call_frame().pc == 6
+            assert interp.resume(ctx) == 42
+            assert ctx.frame_top == ctx.sp_offset == ctx.local_offset == 0
+
+
 def test_runtime_stack_tail() -> None:
     outer = ExecutionContext(stack_capacity=2, max_call_depth=1)
     outer.push(7)
@@ -1668,6 +1778,7 @@ def test_runtime_stack_tail() -> None:
 
 
 if __name__ == "__main__":
+    test_module_continuation()
     test_runtime_stack_tail()
     test_full_wasm_recursive_factorial()
     test_call_frame_descriptor_is_separate_from_local_values()

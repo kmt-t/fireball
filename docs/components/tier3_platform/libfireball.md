@@ -75,6 +75,7 @@ graph LR
 | `fd_close` | 標準 fd は `WASI_FD_CLOSE`、その他は `WasiFileBackend.close` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 のゲスト単位の有効性を共有し、標準 fd の close はデバイスに転送しない |
 | `clock_time_get` | HAL `clock-get-now` | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.2 に従い、指定時計の現在時刻を格納する |
 | `clock_res_get` | HAL `clock-get-resolution` | 同じ時計の分解能を同じストア経路で格納する |
+| `sched_yield` | `SYS_YIELD` と共通の譲渡処理 | [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.3 に従い、ゲストタスクの実行権を返す |
 | `proc_exit` | `fireball_call(0x84, exit_code, ...)` | 終了コードの全32ビットを渡し、呼出し元には復帰しない。 |
 | `args_sizes_get`、`args_get`、`environ_sizes_get`、`environ_get` | Preview 1 直接 import | [platform_driver.md](docs/components/tier3_platform/platform_driver.md) §2.1 のゲストごとの起動データを [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.3 の形式で返す |
 | `random_get` | `fireball_call(0x85, buf, buf_len)` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の検査と貸与を直接 import 経路と共有する |

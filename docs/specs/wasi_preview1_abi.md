@@ -100,7 +100,7 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | :--- | :--- | :--- | :--- |
 | **`proc_exit`** | `(rval: exitcode_t) -> void` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `WASI_PROC_EXIT` に従い、ゲストを終了する。正常終了条件を満たさない場合はトラップする。 | 復帰しない（`noreturn`） |
 | **`random_get`** | `(buf: ptr, buf_len: size_t) -> errno_t` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 に従い、リニア RAM の指定範囲を全長充填する。長さゼロは RAM 末尾まで成功する。SHM を含む vMMIO は対象外。 | `SUCCESS` (0)<br>`FAULT` (21) |
-| **`sched_yield`** | `() -> errno_t` | カレントタスクを一時中断し、READY キュー内の同優先度タスクへ制御を譲渡（COOS `yield` 呼出）。 | `SUCCESS` (0) |
+| **`sched_yield`** | `() -> errno_t` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.2 の `SYS_YIELD` と同じ協調境界でゲストタスクを READY キュー末尾に戻す。次の実行タスクは COOS が選ぶ。 | `SUCCESS` (0) |
 | **`args_sizes_get`** / **`environ_sizes_get`** | `(count: ptr, buf_size: ptr) -> errno_t` | 件数と全終端 NUL 込みの UTF-8 バイト数をそれぞれリトルエンディアンの u32 で返す。 | `SUCCESS` (0)、`FAULT` (21) |
 | **`args_get`** / **`environ_get`** | `(table: ptr, buf: ptr) -> errno_t` | 起動引数または `KEY=VALUE` の列を構成順にコピーし、各文字列の先頭ゲストアドレスをリトルエンディアンの u32 で返す。 | `SUCCESS` (0)、`FAULT` (21) |
 

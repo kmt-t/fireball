@@ -409,6 +409,71 @@ theorem suspended_prefix {α : Type} (before : Nat → α) (used limit : Nat)
     simp [ne]
 
 end RuntimeStack
+/-! Each module activation borrows the same runtime stacks. A saved caller
+    denotes the instruction after call, including its module and live operands. -/
+namespace GuestCall
+
+structure Frame where
+  moduleId : Nat
+  pc : Nat
+  operands : List Nat
+
+inductive Stop where
+  | yielded (value : Nat)
+  | waiting
+
+-- The active module may contain several ordinary function frames.
+inductive Chain where
+  | active (leaf : Frame) (localCallers : List Frame)
+  | imported (callee : Chain) (caller : Frame) (localCallers : List Frame)
+
+structure Saved where
+  leaf : Frame
+  callers : List Frame
+  reason : Stop
+
+def flatten : Chain → Frame × List Frame
+  | .active f fs => (f, fs)
+  | .imported c f fs => ((flatten c).1, (flatten c).2 ++ f :: fs)
+
+def suspend (why : Stop) : Chain → Saved
+  | .active f fs => ⟨f, fs, why⟩
+  | .imported c f fs =>
+      let inner := suspend why c
+      { inner with callers := inner.callers ++ f :: fs }
+
+theorem same_stack (c : Chain) (why : Stop) :
+    suspend why c = ⟨(flatten c).1, (flatten c).2, why⟩ := by
+  induction c with
+  | active => rfl
+  | imported _ _ _ ih => simp [suspend, flatten, ih]
+
+def resume (s : Saved) (reply : Option Nat) : Option (Frame × List Frame) := do
+  let value ← match s.reason with
+    | .yielded result => some result
+    | .waiting => reply
+  return ({ s.leaf with operands := value :: s.leaf.operands }, s.callers)
+
+theorem resumes_leaf (c : Chain) (v : Nat) :
+    let top := (flatten c).1
+    let rest := (flatten c).2
+    resume (suspend (.yielded v) c) none =
+        some ({ top with operands := v :: top.operands }, rest) ∧
+    resume (suspend .waiting c) none = none ∧
+    resume (suspend .waiting c) (some v) =
+        resume (suspend (.yielded v) c) none := by
+  simp only [same_stack]
+  exact ⟨rfl, rfl, rfl⟩
+
+def returnTo (results : List Nat) : List Frame → Option (Frame × List Frame)
+  | [] => none
+  | f :: fs => some ({ f with operands := results ++ f.operands }, fs)
+
+theorem imported_return (callee caller : Frame) (rest : List Frame) (results : List Nat) :
+    returnTo results (flatten (.imported (.active callee []) caller rest)).2 =
+      returnTo results (flatten (.active callee (caller :: rest))).2 := by rfl
+
+end GuestCall
 
 namespace VmHeap
 

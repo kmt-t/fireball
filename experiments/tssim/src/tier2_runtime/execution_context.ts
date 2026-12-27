@@ -156,6 +156,10 @@ export class ExecutionContext {
   call_stack_base = 0;
   call_stack_pointer = 0;
   suspendedChild?: ExecutionContext;
+  moduleCaller?: ExecutionContext;
+  // A re-exported import has no local function body to fetch after resumption.
+  forwardedResults?: readonly import("./wasm/opcodes.ts").ValType[];
+  eventCorrDepth = 0;
   pendingElements?: ExecutionContext;
   readonly call_stack_limit: number;
 
@@ -234,6 +238,7 @@ export class ExecutionContext {
   resetStackPointers(): void {
     this.resumeIpc = undefined;
     this.suspendedChild = undefined;
+    this.forwardedResults = undefined;
     this.operand_stack_pointer = this.current_operand_stack_base = this.operand_stack_base;
     this.local_stack_pointer = this.current_local_base = this.local_stack_base;
     this.call_stack_pointer = this.call_stack_base;

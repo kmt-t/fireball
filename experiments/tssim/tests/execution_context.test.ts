@@ -8,7 +8,7 @@ import {
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { OP, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserves wide stack values", () => {
   const sys = createSystem({ mode: "interpreter" });
@@ -334,4 +334,150 @@ test("A suspended imported IPC call keeps its stack prefix during replacement", 
   assert.ok(!result.ok && /unreachable/i.test(result.error.message));
   assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
   assert.equal(ctx.suspendedChild, undefined);
+});
+
+const noArgsI32 = { params: [], results: [VALTYPE_I32] } as const;
+
+function yieldingChain(raw: boolean, depth: number) {
+  const sys = createSystem({ mode: "interpreter" });
+  const body = new CodeBuilder().i32Const(42 - depth);
+  for (let i = 0; i < 2; i++) {
+    if (raw) body.i32Const(1).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0);
+    body.call(0).op(OP.I32_ADD);
+  }
+  const leaf = emitWasmModule({
+    types: [noArgsI32, { params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }],
+    imports: [{ module: raw ? "fireball" : "wasi_snapshot_preview1",
+      name: raw ? "fireball_call" : "sched_yield", kind: "func", typeIndex: raw ? 1 : 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  assert.ok(sys.vsoc.load(leaf, 1, { moduleName: "m0" }).ok);
+  for (let i = 1; i <= depth; i++) {
+    const wrapper = emitWasmModule({
+      types: [noArgsI32],
+      imports: [{ module: "m" + (i - 1), name: "run", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run",
+        body: new CodeBuilder().i32Const(1).call(0).op(OP.I32_ADD).bytes }],
+    });
+    assert.ok(sys.vsoc.load(wrapper, 1, { moduleName: "m" + i }).ok);
+  }
+  return sys;
+}
+
+test("TEST-INTP-93: both yield imports hand off the whole guest at every module depth", () => {
+  for (const raw of [false, true]) for (const depth of [0, 1, 2]) {
+    const sys = yieldingChain(raw, depth);
+    const guest = sys.runGuest("guest", "run");
+    assert.ok(guest.ok);
+    const stops: number[] = [];
+    assert.ok(sys.coos.registerTask("peer", "runtime", () => {
+      assert.equal(sys.vsoc.lastOutcome?.kind, "yield");
+      let ctx = sys.vsoc.currentExecContext!;
+      for (let i = 0; i < depth; i++) {
+        assert.equal(ctx.suspendedChild?.stacks, ctx.stacks);
+        ctx = ctx.suspendedChild!;
+      }
+      assert.equal(ctx.caller_task_id, guest.value);
+      assert.equal(ctx.resumeIpc, undefined);
+      stops.push(ctx.ip);
+      return stops.length === 1 ? "yield" : "done";
+    }).ok);
+    sys.coos.runUntilIdle(20);
+    assert.equal(stops.length, 2);
+    assert.ok(stops[1]! > stops[0]!);
+    assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [42] });
+    assert.equal(sys.vsoc.currentExecContext!.suspendedChild, undefined);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-93: module calls share the caller's step budget and continue policy", () => {
+  const sys = yieldingChain(false, 2);
+  const v = sys.vsoc;
+  assert.equal(v.prepareExport("run", []), null);
+  assert.equal(v.resume(2, false, true).kind, "yield");
+  const mid = v.currentExecContext!.suspendedChild!;
+  assert.equal(mid.operand_stack_pointer, mid.operand_stack_base);
+  assert.equal(v.stepInstruction(), null);
+  assert.equal(mid.operand_stack_pointer, mid.operand_stack_base + 1);
+  assert.deepEqual(v.resume(100, true), { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
+test("TEST-INTP-93: a re-exported yield completes without fetching an absent body", () => {
+  const sys = createSystem();
+  const reexport = (module: string, name: string) => new Uint8Array([
+    ...emitWasmModule({ types: [noArgsI32], imports: [{ module, name, kind: "func", typeIndex: 0 }], functions: [] }),
+    ...encodeSection(7, [1, ...encodeString("run"), 0, 0]),
+  ]);
+  for (const [module, name] of [["wasi_snapshot_preview1", "sched_yield"], ["lib", "run"]] as const) {
+    assert.ok(sys.vsoc.load(reexport(module, name), 1, { moduleName: module === "lib" ? "app" : "lib" }).ok);
+    assert.equal(sys.vsoc.callExport("run").kind, "yield");
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [0] });
+  }
+  sys.destroy();
+});
+
+test("TEST-INTP-93: a pending IPC completion and two yields resume one imported activation", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  let sends = 0, polls = 0;
+  sys.hostCalls.register("test", "wait", () => {
+    sends++;
+    return { kind: "ipc_wait", resume: () => ++polls === 1 ? undefined : 40 };
+  }, noArgsI32);
+  const leaf = emitWasmModule({
+    types: [noArgsI32],
+    imports: [
+      { module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 },
+      { module: "test", name: "wait", kind: "func", typeIndex: 0 },
+    ],
+    functions: [{ typeIndex: 0, locals: [], exportName: "work",
+      body: new CodeBuilder().call(0).call(1).op(OP.I32_ADD).call(0).op(OP.I32_ADD).bytes }],
+  });
+  const app = emitWasmModule({
+    types: [noArgsI32],
+    imports: [{ module: "lib", name: "work", kind: "func", typeIndex: 0 }],
+    table: { funcIndices: [0] },
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(2).i32Const(0).op(OP.CALL_INDIRECT).op(0).op(0).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(sys.vsoc.load(leaf, 1, { moduleName: "lib" }).ok);
+  assert.ok(sys.vsoc.load(app, 1).ok);
+  assert.equal(sys.vsoc.callExport("run").kind, "yield");
+  assert.equal(sends, 0);
+  assert.equal(sys.vsoc.resume().kind, "yield");
+  assert.equal(sys.vsoc.resume(100, true).kind, "yield");
+  assert.equal(sys.vsoc.resume().kind, "yield");
+  assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
+  assert.deepEqual([sends, polls], [1, 2]);
+  sys.destroy();
+});
+
+test("TEST-INTP-93: two calls taking one backedge each reach one shared yield threshold", () => {
+  for (const imported of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 2 } });
+    const leaf = {
+      typeIndex: 0, locals: [VALTYPE_I32] as const, exportName: "leaf",
+      body: new CodeBuilder().loop()
+        .localGet(0).i32Const(1).op(OP.I32_ADD).localTee(0).i32Const(2).op(OP.I32_LT_U).brIf(0)
+        .end().i32Const(21).bytes,
+    };
+    const run = {
+      typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().call(0).call(0).op(OP.I32_ADD).bytes,
+    };
+    if (imported) {
+      const lib = emitWasmModule({ types: [noArgsI32], functions: [leaf] });
+      assert.ok(sys.vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+    }
+    const app = emitWasmModule({
+      types: [noArgsI32],
+      imports: imported ? [{ module: "lib", name: "leaf", kind: "func", typeIndex: 0 }] : [],
+      functions: imported ? [run] : [leaf, run],
+    });
+    assert.ok(sys.vsoc.load(app, 1).ok);
+    assert.equal(sys.vsoc.callExport("run").kind, "yield");
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
 });

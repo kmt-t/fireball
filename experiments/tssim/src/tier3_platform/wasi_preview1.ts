@@ -17,7 +17,7 @@ const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
 const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
-import { randomGet, type RandomFill, type HostCallBridge, type HostCallHandler, type HostCallResult } from "../tier2_runtime/syscall.ts";
+import { cooperativeYield, randomGet, type RandomFill, type HostCallBridge, type HostCallHandler, type HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
@@ -354,10 +354,7 @@ function registerEnvAndClockCalls(
   strings: NonNullable<WasiAdapterOptions["strings"]>,
   onYield?: () => void,
 ): void {
-  bridge.register(modName, "sched_yield", (): HostCallResult => {
-    onYield?.();
-    return { kind: "yield", value: WASI_ERRNO_SUCCESS };
-  });
+  bridge.register(modName, "sched_yield", () => cooperativeYield(onYield));
 
   // Resolve once at composition. RTC is optional, monotonic is required.
   const monotonic = hal.getInterface("fireball://hal/clock/monotonic/0");

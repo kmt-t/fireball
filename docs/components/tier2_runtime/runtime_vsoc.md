@@ -462,7 +462,7 @@ sequenceDiagram
 
 #### マルチモジュール動的リンクシーケンス
 <!-- traceability: {MultiModule_Support} -->
-複数のWASMモジュール間の依存関係を解決し、関数ポインタを接続する。
+複数のWASMモジュール間の依存関係を解決し、関数ポインタを接続する。リンク先は [interpreter.md](docs/components/tier2_runtime/interpreter.md) の呼出し列に入る。モジュールごとに COOS タスクを登録しない。最深の呼び先が返した中断理由に応じて、ゲスト単位で `CoosYield` または `IpcWait` に遷移する。
 
 ```mermaid
 sequenceDiagram

@@ -172,7 +172,7 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x00` | `RESERVED` | — | — | 予約済み |
-| `0x01` | `SYS_YIELD` | — | `0` | 現在のゲスト呼出しが未完了なら、次の安全な Runtime 境界で COOS へ制御を返す。スケジューラ再開後は保存した Interpreter 継続から実行する |
+| `0x01` | `SYS_YIELD` | — | `0` | 次の安全な Runtime 境界で COOS へ制御を返す。Preview 1 の `sched_yield` と同じ譲渡処理を使い、再割当後は [interpreter.md](docs/components/tier2_runtime/interpreter.md) の保存済み呼出し列から実行を続ける |
 | `0x02` | `SYS_HALT` | — | 拒否時のみ errno | 実行中のゲストが自身の正常終了を要求する。受理時は後続命令に戻らず、再起動しない。 |
 | `0x03` | `SYS_RESET` | — | 拒否時のみ errno | 実行中のゲストが管理側に自身の再起動を要求する。受理時は旧ゲストの実行を終了し、後続命令に戻らない。 |
 

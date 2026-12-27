@@ -10,7 +10,6 @@ Implementation Invariants & Gotchas:
   flushes TLB entry, blocking subsequent access with TRAP_UNREGISTERED_PAGE.
 """
 
-from collections.abc import Callable
 from enum import IntEnum
 from typing import TypedDict
 
@@ -55,32 +54,12 @@ class VmmioAddress:
     def fc(self) -> int:
         return (self.raw >> 28) & 0xF
 
-    def device_metadata(self) -> int:
-        # Static-device metadata: bits [27:16] (12 bits)
-        return (self.raw >> 16) & 0xFFF
-
     def vpn(self) -> int:
         # 20-bit Virtual Page Number (VPN)
         return self.raw >> 12
 
     def offset(self) -> int:
         return self.raw & 0xFFF
-
-
-class StaticDevicePTE:
-    """FC=12 (Static Device). Holds permission flags and optional handler."""
-
-    def __init__(
-        self,
-        handler: Callable[[int, int, bool], None] | None = None,
-        read: bool = True,
-        write: bool = True,
-        cacheable: bool = False,
-    ):
-        self.handler = handler
-        self.read = read
-        self.write = write
-        self.cacheable = cacheable
 
 
 class ShmVirtualAddressAllocator:
@@ -173,7 +152,52 @@ class Stage3PTE:
 
 class TLBSlot(TypedDict):
     vpn: int
-    pte: StaticDevicePTE | Stage3PTE | None
+    pte: Stage3PTE | None
+
+
+class HalBufferPool:
+    """Fixed physical stride, one virtual page per slot. Only loans change."""
+
+    def __init__(self, count: int, size: int):
+        assert 1 <= count <= 255 and 1 <= size <= 4096
+        self.size = size
+        self.storage = bytearray(count * size)
+        self.count = count
+        self.loan: tuple[int, int] | None = None
+        self.handle = 1
+
+    def lend(self, slot: int, task: int) -> int | None:
+        assert 0 <= slot < self.count and task > 0
+        if self.loan is not None:
+            return None
+        self.loan = (slot, task)
+        return self.handle
+
+    def release(self, handle: int, task: int) -> bool:
+        if self.loan is None or self.handle != handle or self.loan[1] != task:
+            return False
+        start = self.loan[0] * self.size
+        self.loan = None
+        self.handle = ((handle + 1) & 0xFFFFFFFF) or 1
+        self.storage[start : start + self.size] = bytes(self.size)
+        return True
+
+    def reclaim(self, task: int) -> None:
+        if self.loan is not None and self.loan[1] == task:
+            self.release(self.handle, task)
+
+    def access(self, addr: VmmioAddress, task: int, width: int) -> tuple[VmmioStatus, int]:
+        i = addr.vpn() - 0xD0000
+        off = addr.offset()
+        if off + width > 4096:
+            return TrapCode.OUT_OF_BOUNDS, 0
+        if self.loan is None or self.loan[0] != i:
+            return TrapCode.UNREGISTERED_PAGE, 0
+        if self.loan[1] != task:
+            return TrapCode.OWNER_MISMATCH, 0
+        if off + width > self.size:
+            return TrapCode.OUT_OF_BOUNDS, 0
+        return VmmioStatus.OK_PHYSICAL, i * self.size + off
 
 
 class VMMIOController:
@@ -182,48 +206,22 @@ class VMMIOController:
         TLB hits provide O(1) hot-path access, while TLB misses look up the FlatMap.
     """
 
-    def __init__(self, guest_ram_size: int = 8192):  # FB_CONF_GUEST_RAM_SIZE
+    def __init__(
+        self, guest_ram_size: int = 8192, hal: HalBufferPool | None = None
+    ):  # FB_CONF_GUEST_RAM_SIZE
         assert guest_ram_size > 0
         self.guest_ram_size = guest_ram_size
+        self.hal = hal or HalBufferPool(4, 256)
+        self.ipcr = bytearray(4096)
+        self.ipcr[12:16] = (8).to_bytes(4, "little")
+        self.virq = bytearray(4096)
         self.allocator = ShmVirtualAddressAllocator()
         # FlatMap PTE storage: vpn (20-bit) -> PTE
-        self.ptes: dict[int, StaticDevicePTE | Stage3PTE] = {}
+        self.ptes: dict[int, Stage3PTE] = {}
         # Direct-mapped TLB: 32 slots, keyed by a 5-bit Folding XOR Hash over 20-bit VPN.
         self.tlb: list[TLBSlot] = [TLBSlot(vpn=0xFFFF_FFFF, pte=None) for _ in range(32)]
         self.tlb_hits = 0
         self.tlb_misses = 0
-
-    # --- Static & Dynamic PTE Registration (FlatMap) ---
-    def map_dynamic_page(self, vpn: int, phys_page: int, owner_id: int, mapping_size: int) -> None:
-        """Maps one HAL-owned FC=13 page to its current guest owner."""
-        assert (vpn >> 16) == FC_DYNAMIC
-        assert owner_id > 0
-        assert 0 < mapping_size <= 4096
-        self.ptes[vpn] = Stage3PTE(
-            phys_page=phys_page, owner_id=owner_id, mapping_size=mapping_size
-        )
-        tlb_idx = self.tlb_index(vpn)
-        if self.tlb[tlb_idx]["vpn"] == vpn:
-            self.tlb[tlb_idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
-
-    def unmap_dynamic_page(self, vpn: int) -> None:
-        """Unmaps one FC=13 page and invalidates its TLB entry."""
-        assert (vpn >> 16) == FC_DYNAMIC
-        if vpn in self.ptes:
-            del self.ptes[vpn]
-        tlb_idx = self.tlb_index(vpn)
-        if self.tlb[tlb_idx]["vpn"] == vpn:
-            self.tlb[tlb_idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
-
-    def map_static_device(
-        self,
-        vpn: int,
-        handler: Callable[[int, int, bool], None] | None = None,
-        read: bool = True,
-        write: bool = True,
-    ) -> None:
-        """Registers a Stage 2 static device page (FC=12) into FlatMap."""
-        self.ptes[vpn] = StaticDevicePTE(handler=handler, read=read, write=write)
 
     def map_shm_page(
         self,
@@ -235,6 +233,7 @@ class VMMIOController:
         mapping_size: int = 4096,
     ) -> None:
         """Registers a Stage 3 SHM page (FC=14) into FlatMap."""
+        assert vpn >> 16 == FC_SHM
         assert 0 < mapping_size <= 4096
         self.ptes[vpn] = Stage3PTE(
             phys_page=phys_page,
@@ -308,7 +307,7 @@ class VMMIOController:
         temp = temp ^ (temp >> 5)
         return temp & 0x1F
 
-    def _lookup_pte(self, addr: VmmioAddress) -> StaticDevicePTE | Stage3PTE | None:
+    def _lookup_pte(self, addr: VmmioAddress) -> Stage3PTE | None:
         """Returns the PTE from TLB (O(1)) or falls back to FlatMap."""
         vpn = addr.vpn()
         tlb_idx = self.tlb_index(vpn)
@@ -333,10 +332,9 @@ class VMMIOController:
         access_size: int = 1,
     ) -> tuple[VmmioStatus, int]:
         """
-        Full dispatch: RAM bypass -> TLB/FlatMap -> permission check (always,
-        TLB hit or not) -> static-device dispatch or physical access.
-        Returns (status, physical_address). The second field is zero unless
-        the status is OK_PHYSICAL.
+        Stage 1 checks RAM, Stage 2 reads the runtime's fixed register pages,
+        and Stage 3 selects a HAL slot or translates via the TLB. The result is a register value
+        for OK_STATIC_DEVICE or a physical address (pool-relative for FC=13) for OK_PHYSICAL.
         """
         assert access_size >= 0
         addr = VmmioAddress(raw_addr)
@@ -348,33 +346,32 @@ class VMMIOController:
                     0,
                 )
             return (VmmioStatus.OK_GUEST_RAM, 0)
-        # 2. TLB / FlatMap lookup.
+        if addr.fc() == FC_STATIC_DEVICE:
+            off = addr.offset()
+            if access_size > 4096 - off:
+                return (TrapCode.OUT_OF_BOUNDS, 0)
+            match addr.vpn():
+                case 0xC0001:
+                    page = self.ipcr
+                case 0xC0003:
+                    page = self.virq
+                case _:
+                    return (TrapCode.UNREGISTERED_PAGE, 0)
+            if is_write or access_size not in (1, 4):
+                return (TrapCode.ACCESS_VIOLATION, 0)
+            if off % access_size:
+                return (TrapCode.OUT_OF_BOUNDS, 0)
+            return (
+                VmmioStatus.OK_STATIC_DEVICE,
+                int.from_bytes(page[off : off + access_size], "little"),
+            )
+        if addr.fc() == FC_DYNAMIC:
+            return self.hal.access(addr, current_task_id, access_size)
+        if addr.fc() not in (FC_SHM, FC_PASSTHROUGH):
+            return (TrapCode.UNDEFINED_FC, 0)
         pte = self._lookup_pte(addr)
         if pte is None:
-            # Check known valid FCs for proper trap classification
-            if not (
-                addr.fc() == FC_STATIC_DEVICE
-                or addr.fc() == FC_DYNAMIC
-                or addr.fc() == FC_SHM
-                or addr.fc() == FC_PASSTHROUGH
-            ):
-                return (
-                    TrapCode.UNDEFINED_FC,
-                    0,
-                )
             return (TrapCode.UNREGISTERED_PAGE, 0)
-        # 3. Permission check — runs unconditionally, TLB hit or miss.
-        if isinstance(pte, StaticDevicePTE):
-            if is_write and not pte.write:
-                return (TrapCode.ACCESS_VIOLATION, 0)
-            if not is_write and not pte.read:
-                return (TrapCode.ACCESS_VIOLATION, 0)
-            if access_size > 4096 - addr.offset():
-                return (TrapCode.OUT_OF_BOUNDS, 0)
-            if pte.handler is not None:
-                pte.handler(addr.device_metadata(), addr.offset(), is_write)
-            return (VmmioStatus.OK_STATIC_DEVICE, 0)
-        # Stage3PTE (DYNAMIC / SHM / PASSTHROUGH)
         if not pte.valid:
             return (TrapCode.ACCESS_VIOLATION, 0)
         if is_write and not pte.write:
@@ -384,12 +381,10 @@ class VMMIOController:
         if access_size > 4096 - addr.offset():
             return (TrapCode.OUT_OF_BOUNDS, 0)
 
-        if addr.fc() == FC_DYNAMIC and pte.owner_id != current_task_id:
-            return (TrapCode.OWNER_MISMATCH, 0)
         if addr.fc() == FC_SHM and pte.owner_id != FB_TASK_ID_INVALID:
             if pte.owner_id == FB_TASK_ID_FLIGHT or pte.owner_id != current_task_id:
                 return (TrapCode.OWNER_MISMATCH, 0)
-        if addr.fc() in (FC_DYNAMIC, FC_SHM) and (
+        if addr.fc() == FC_SHM and (
             addr.offset() >= pte.mapping_size or access_size > pte.mapping_size - addr.offset()
         ):
             return (TrapCode.OUT_OF_BOUNDS, 0)
@@ -434,12 +429,13 @@ def test_module_address_views() -> None:
     assert b.resolve(0, 4, 7)[1] == bytes(4)
     assert b.resolve(4, 1, 7)[0] == TrapCode.OUT_OF_BOUNDS
     assert runtime.tlb_hits == runtime.tlb_misses == 0
-    runtime.map_dynamic_page(vpn=0xD0000, phys_page=0x2000, owner_id=7, mapping_size=256)
+    handle = runtime.hal.lend(0, 7)
+    assert handle is not None
     addr = 0xD000_0040
-    assert a.resolve(addr, 4, 7) == b.resolve(addr, 4, 7) == (VmmioStatus.OK_PHYSICAL, 0x2000040)
-    assert runtime.tlb_hits == 1
+    assert a.resolve(addr, 4, 7) == b.resolve(addr, 4, 7) == (VmmioStatus.OK_PHYSICAL, 0x40)
+    assert runtime.tlb_hits == runtime.tlb_misses == 0
     assert c.resolve(addr, 4, 8)[0] == TrapCode.OWNER_MISMATCH
-    runtime.unmap_dynamic_page(0xD0000)
+    assert runtime.hal.release(handle, 7)
     assert b.resolve(addr, 4, 7)[0] == TrapCode.UNREGISTERED_PAGE
 
 
@@ -452,56 +448,58 @@ def test_ram_bypass_never_touches_page_table() -> None:
 
 def test_static_device_dispatch() -> None:
     ctrl = VMMIOController()
-    dispatched = []
-    vpn = (0xC000_0000 | (0x042 << 16)) >> 12
-    ctrl.map_static_device(
-        vpn=vpn, handler=lambda sys_id, off, w: dispatched.append((sys_id, off, w))
-    )
-    addr = 0xC042_0004
-    status, _ = ctrl.access(addr, is_write=True)
-    assert status == VmmioStatus.OK_STATIC_DEVICE
-    assert dispatched == [(0x042, 0x004, True)]
+    other = VMMIOController()
+    ctrl.virq[12] = 42
+    assert ctrl.access(0xC000100C, False, access_size=4) == (VmmioStatus.OK_STATIC_DEVICE, 8)
+    assert ctrl.access(0xC000300C, False) == (VmmioStatus.OK_STATIC_DEVICE, 42)
+    assert other.access(0xC000300C, False) == (VmmioStatus.OK_STATIC_DEVICE, 0)
+    for page in (0xC0001000, 0xC0003000):
+        assert ctrl.access(page, True)[0] == TrapCode.ACCESS_VIOLATION
+        assert ctrl.access(page, False, access_size=2)[0] == TrapCode.ACCESS_VIOLATION
+        assert ctrl.access(page + 1, False, access_size=4)[0] == TrapCode.OUT_OF_BOUNDS
+        assert ctrl.access(page + 4095, False, access_size=4)[0] == TrapCode.OUT_OF_BOUNDS
+        assert ctrl.access(page + 4095, False)[0] == VmmioStatus.OK_STATIC_DEVICE
+        assert ctrl.access(page + 65536, False)[0] == TrapCode.UNREGISTERED_PAGE
+    assert ctrl.access(0xC0002000, False)[0] == TrapCode.UNREGISTERED_PAGE
+    assert not ctrl.ptes and ctrl.tlb_misses == ctrl.tlb_hits == 0
 
 
 def test_tlb_hit_after_first_walk() -> None:
     ctrl = VMMIOController()
-    ctrl.map_static_device(vpn=0xC0001, handler=lambda sys_id, o, w: None)
-    addr = 0xC000_1000
-    status1, _ = ctrl.access(addr, is_write=False)
-    assert status1 == VmmioStatus.OK_STATIC_DEVICE
-    assert ctrl.tlb_misses == 1 and ctrl.tlb_hits == 0
-    status2, _ = ctrl.access(addr, is_write=False)
-    assert status2 == VmmioStatus.OK_STATIC_DEVICE
-    assert ctrl.tlb_hits == 1, "second access to the same page must hit the TLB"
+    ctrl.map_shm_page(vpn=0xE0001, phys_page=0x900)
+    for hits in (0, 1):
+        assert ctrl.access(0xE0001000, False)[0] == VmmioStatus.OK_PHYSICAL
+        assert ctrl.tlb_misses == 1 and ctrl.tlb_hits == hits
 
 
 def test_dynamic_mapping_is_single_guest() -> None:
     """FC=13 DYNAMIC mapping is only accessible by its current guest owner."""
     ctrl = VMMIOController()
-    ctrl.map_dynamic_page(vpn=0xD0000, phys_page=0x2000, owner_id=7, mapping_size=256)
-    status, physical = ctrl.access(0xD000_0040, is_write=True, current_task_id=7)
-    assert status == VmmioStatus.OK_PHYSICAL
-    assert physical == (0x2000 << 12) | 0x40
-    status, _ = ctrl.access(0xD000_0040, is_write=True, current_task_id=8)
-    assert status == TrapCode.OWNER_MISMATCH
-    for offset, width in ((255, 2), (256, 1), (0, 257)):
-        status, _ = ctrl.access(
-            0xD000_0000 + offset, is_write=True, current_task_id=7, access_size=width
+    pool = ctrl.hal
+    storage = pool.storage
+    handle = pool.lend(3, 7)
+    assert handle is not None and pool.lend(3, 8) is None and pool.lend(0, 7) is None
+    base = 0xD0003000
+    for width in (1, 2, 4, 8):
+        assert ctrl.access(base + 256 - width, True, 7, width) == (
+            VmmioStatus.OK_PHYSICAL,
+            1024 - width,
         )
-        assert status == TrapCode.OUT_OF_BOUNDS
-    # Read the mapped HAL slot through the current translation. Retaining
-    # a value copy must not retain access to the underlying slot.
-    slot = bytearray(256)
-    slot[64:68] = b"data"
-    status, physical = ctrl.access(0xD000_0040, is_write=False, current_task_id=7, access_size=4)
-    assert status == VmmioStatus.OK_PHYSICAL and physical is not None
-    offset = physical - (0x2000 << 12)
-    snapshot = bytes(memoryview(slot)[offset : offset + 4])
-    ctrl.unmap_dynamic_page(0xD0000)
-    slot[64:68] = b"next"
-    status, _ = ctrl.access(0xD000_0040, is_write=False, current_task_id=7, access_size=4)
-    assert status == TrapCode.UNREGISTERED_PAGE
-    assert snapshot == b"data"
+        assert ctrl.access(base + 257 - width, False, 7, width)[0] == TrapCode.OUT_OF_BOUNDS
+    assert ctrl.access(base, True, 8)[0] == TrapCode.OWNER_MISMATCH
+    assert ctrl.access(base + 4096, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
+    assert not pool.release(handle, 8)
+    status, offset = ctrl.access(base + 64, False, 7, 4)
+    assert status == VmmioStatus.OK_PHYSICAL and offset == 3 * 256 + 64
+    storage[offset : offset + 4] = b"data"
+    snapshot = bytes(storage[offset : offset + 4])
+    pool.reclaim(7)
+    assert ctrl.access(base, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
+    next_handle = pool.lend(3, 7)
+    assert next_handle is not None and not pool.release(handle, 7)
+    assert storage is pool.storage and storage[offset : offset + 4] == bytes(4)
+    assert snapshot == b"data" and pool.release(next_handle, 7)
+    assert not ctrl.ptes and ctrl.tlb_hits == ctrl.tlb_misses == 0
 
 
 def test_undefined_fc_traps() -> None:
@@ -577,27 +575,21 @@ def test_access_width_stays_inside_ram_and_shm_mappings() -> None:
 
 
 def test_tlb_index_separates_function_codes() -> None:
-    """FC=12 page 3 and FC=14 page 3 must not share a TLB slot."""
+    """Only FC=14 and FC=15 use the TLB."""
     idx = VMMIOController.tlb_index
-    a = idx(0xC0003)
     b = idx(0xE0003)
     c = idx(0xF0003)
-    assert len({a, b, c}) == 3, f"FCs collide: {a}, {b}, {c}"
+    assert b != c
 
 
 def test_interleaved_device_and_shm_keep_hitting_the_tlb() -> None:
-    """The IPCR static-device and SHM pattern must not thrash."""
+    """Stage 2 neither fills nor evicts a Stage 3 translation."""
     ctrl = VMMIOController()
-    ctrl.map_static_device(vpn=0xC0003, handler=lambda device_metadata, o, w: None)
     ctrl.map_shm_page(vpn=0xE0003, phys_page=0x900)
-    sysc = 0xC000_3000
-    shm = 0xE000_3000
     for _ in range(10):
-        ctrl.access(sysc, is_write=True)
-        ctrl.access(shm, is_write=True)
-
-    total = ctrl.tlb_hits + ctrl.tlb_misses
-    assert ctrl.tlb_hits / total >= 0.9, f"expected >=90% hit rate, got {ctrl.tlb_hits}/{total}"
+        assert ctrl.access(0xC0003000, False)[0] == VmmioStatus.OK_STATIC_DEVICE
+        assert ctrl.access(0xE0003000, True)[0] == VmmioStatus.OK_PHYSICAL
+    assert (ctrl.tlb_misses, ctrl.tlb_hits) == (1, 9)
 
 
 def test_flatmap_pte_registration_and_tlb_caching() -> None:

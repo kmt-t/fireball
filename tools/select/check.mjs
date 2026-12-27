@@ -64,24 +64,18 @@ for (const [event, field, wrong] of [
 }
 console.log(link.property + ": model ↔ Python (3 branches), 3 negative controls passed");
 
-// Frozen TS still registers two channels. Preserve its existing regression
-// checks separately. Its layout is not evidence for the one-channel contract.
-const legacy = expected.map(row => ({
-  ...row, before: ["recv", "recv"], after: ["none", "none"],
-  wakes: row.wakes.map(() => ["none", "none"]),
-}));
 const actual = await replay();
-compare(actual, legacy);
-for (const [name, field] of [["loser", "runtime.wakes"], ["late", "runtime.wakes"],
+compare(actual);
+for (const [name, field] of [["stale", "runtime.wakes"], ["late", "runtime.wakes"],
   ["exit", "terminate.after"]]) {
   const rows = await replay(name);
   if (name === "late") assert.deepEqual(rows.map(r => r.after), actual.map(r => r.after));
-  assert.throws(() => compare(rows, legacy), e => e.cause === field);
+  assert.throws(() => compare(rows), e => e.cause === field);
 }
 const incomplete = model.python.map(({ wakes, ...rest }) => rest);
 assert.throws(() => compare(incomplete), e => e.cause === "terminate.wakes");
 assert.throws(() => compare([]), /missing branch/);
-console.log("Legacy TS regression (two channels), 3 mutations and 2 missing-evidence checks passed");
+console.log("Model ↔ TS (one destination channel), 3 mutations and 2 missing-evidence checks passed");
 if (process.argv[3]) {
   compare(JSON.parse(readFileSync(process.argv[3], "utf8")));
   console.log("Supplied trace matches the select fragment (producer not attested)");

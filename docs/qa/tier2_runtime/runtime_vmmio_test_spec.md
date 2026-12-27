@@ -18,8 +18,8 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | :---: | :--- | :--- | :--- | :--- | :--- | :--- |
 | **C-01** | Guest RAM (Bit 31==0) | Read | N/A (Bypass) | 境界内 (`addr < size`) | テーブル非参照で直接アクセス成功 (`OK_GUEST_RAM`) | TEST-VMMIO-01 |
 | **C-02** | Guest RAM (Bit 31==0) | Write | N/A (Bypass) | 境界外 (`addr >= size`) | 即時トラップ (`TRAP_MEMORY_OUT_OF_BOUNDS`) | TEST-VMMIO-02 |
-| **C-03** | Static Device (FC=12) | Read / Write | Cold Miss | 有効・登録済み | FlatMap探索 → TLBリフィル → ハンドラ実行 (`OK_STATIC_DEVICE`) | TEST-VMMIO-10 |
-| **C-04** | Static Device (FC=12) | Read / Write | Hit | 有効・登録済み | TLB完全 $O(1)$ ヒット → ハンドラ実行 (`OK_STATIC_DEVICE`) | TEST-VMMIO-11 |
+| **C-03** | Static Device (FC=12) | Read / Write | N/A | 読出し専用 | VPN・幅・整列を直接検査し読出しまたはトラップ | TEST-VMMIO-10 |
+| **C-04** | SHM (FC=14) | Read | Hit | 有効マッピング | 権限検査後に物理アドレスを返す | TEST-VMMIO-11 |
 | **C-05** | Undefined FC (FC=11) | Any | N/A | 未定義領域 | 即時トラップ (`TRAP_UNDEFINED_FC`) | TEST-VMMIO-12 |
 | **C-06** | SHM (FC=14) | Read | Cold Miss | 有効マッピング | FlatMap二分探索 → TLBリフィル → 物理アクセス (`OK_PHYSICAL`) | TEST-VMMIO-20 |
 | **C-07** | SHM (FC=14) | Write | Hit | 書き込み禁止 (`write=False`) | TLBヒット時も権限チェック執行 → トラップ (`TRAP_ACCESS_VIOLATION`) | TEST-VMMIO-17 |
@@ -45,12 +45,12 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VMMIO-10 | 静的デバイス(FC=12)ページへのアクセスとハンドラ呼び出し | IPCR等をmap_static_device済み | 該当アドレスへアクセス | `OK_STATIC_DEVICE`を返し、登録ハンドラが`(device_metadata, offset, is_write)`で呼ばれる | `vmmio_concept.py` `test_static_device_dispatch` |
-| TEST-VMMIO-11 | TLBヒット（2回目以降のアクセス） | 同一ページへ2回アクセス | 2回目のアクセス | `tlb_hits`が増加し、`tlb_misses`は増えない | {META_RestrictedPhysicalAccess}, `vmmio_concept.py` `test_tlb_hit_after_first_walk` |
+| TEST-VMMIO-10 | FC=12 の直接選択 | 別々のランタイムを用意 | IPCR と vIRQ の読出し、書込み、未割当て VPN、境界と幅を検査 | 各ランタイムの値を読み、禁止操作を拒否。PTE と TLB は不変 | `vmmio_concept.py` `test_static_device_dispatch` |
+| TEST-VMMIO-11 | TLBヒット（2回目以降のアクセス） | 同一 SHM ページへ2回アクセス | 2回目のアクセス | `tlb_hits`が増加し、`tlb_misses`は増えない | {META_RestrictedPhysicalAccess}, `vmmio_concept.py` `test_tlb_hit_after_first_walk` |
 | TEST-VMMIO-12 | 未定義FCのトラップ分類 | FC=11（予約済み） | アクセス | `TRAP_UNDEFINED_FC`を返す | `vmmio_concept.py` `test_undefined_fc_traps` |
-| TEST-VMMIO-13 | 未登録ページのトラップ分類 | FC=13 DYNAMICの未登録VPN | アクセス | `TRAP_UNREGISTERED_PAGE`を返す | `vmmio_concept.py` |
-| TEST-VMMIO-14 | Folding XOR HashによるFC間の衝突回避 | FC=12/14/15の同一下位ページ番号 | `tlb_index`を比較 | 異なるTLBスロットに分散する | `vmmio_concept.py` `test_tlb_index_separates_function_codes` |
-| TEST-VMMIO-15 | 混在アクセスパターンでの高いTLBヒット率 | 静的デバイス宛先とSHM宛先を交互にアクセス | 10回繰り返す | ヒット率90%以上（スラッシングしない） | `vmmio_concept.py` `test_interleaved_device_and_shm_keep_hitting_the_tlb` |
+| TEST-VMMIO-13 | 未登録ページのトラップ分類 | FC=13 の未貸与スロット | アクセス | `TRAP_UNREGISTERED_PAGE`を返す | `vmmio_concept.py` |
+| TEST-VMMIO-14 | Folding XOR HashによるFC間の衝突回避 | FC=14/15の同一下位ページ番号 | `tlb_index`を比較 | 異なるTLBスロットに分散する | `vmmio_concept.py` `test_tlb_index_separates_function_codes` |
+| TEST-VMMIO-15 | 混在アクセスパターンでの高いTLBヒット率 | 静的デバイス宛先とSHM宛先を交互にアクセス | 10回繰り返す | 静的ページは TLB を使わず、SHM は初回ミス、続く 9 回はヒット | `vmmio_concept.py` `test_interleaved_device_and_shm_keep_hitting_the_tlb` |
 | TEST-VMMIO-16 | FlatMap登録件数と検索 | 32件のSHMページを登録 | 全件アクセス | 全件が正しく解決される。ホットな作業集合(8件)への繰り返しアクセスは100%ヒット | `vmmio_concept.py` `test_flatmap_pte_registration_and_tlb_caching` |
 | TEST-VMMIO-17 | TLBヒット時も権限チェックは必ず実施 | TLBにキャッシュ済みのPTE | 読み出し専用ページへ書き込みアクセス | TLBヒットであってもインライン権限チェックで`TRAP_ACCESS_VIOLATION`となる | {META_RestrictedPhysicalAccess}, `vmmio_concept.py` `test_permission_checks_enforced_even_on_tlb_hit` |
 | TEST-VMMIO-18 | Direct-Mapped TLB スロット衝突と置換（Eviction） | 同一ハッシュスロットに衝突する2つのVPN | Aアクセス（充填）→ Bアクセス（置換）→ 再度Aアクセス | Aの再アクセス時にミスが発生し、スロットが無条件上書きされる | `vmmio_concept.py` `test_tlb_slot_conflict_eviction` |
@@ -70,8 +70,8 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-33 | PASSTHROUGH の貸与と失効（未検証） | 許可範囲内の同一ページを A に読取り限定で貸与 | 直接アクセスと MMIO host call で A の読取り後、書込み、B による A の ID 申告、主体不明、貸与失効後、同じ ID の再利用後を試す | 最初の読取りだけ成功。TLB のヒット・ミスとも拒否時はデバイスの読書き回数が増えない | {UnifiedAccessModel} |
 | TEST-VMMIO-26 | ビット並列連続ビットマップアロケータ | 32ページの空き仮想空間 | `alloc_consecutive(k)` / `free_consecutive` | $O(1)$で連続$k$ページが確保・解放され、断片化時も正しく探索される | `vmmio_concept.py` `test_shm_virtual_address_allocator_consecutive` |
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 連続3ページをアロケート・マップ | 3ページすべてのアドレスへアクセス | 全ページが正しい物理アドレスに変換され、一括アンマップ後は全て未登録トラップとなる | `vmmio_concept.py` `test_vmmio_alloc_and_map_multipage` |
-| TEST-VMMIO-28 | アクセス幅がRAM/PTEマッピング境界を越えない | ゲストRAM末尾または実容量を持つSHM/DYNAMIC PTE | 範囲が収まる幅と1バイト越える幅でアクセスする。DYNAMICでは実guestの1/2/4/8byte load/storeも使う | 収まる範囲だけ許可し、範囲外は物理アクセス前に`OUT_OF_BOUNDS`で拒否する。拒否時の実バッファとguest RAMを保存する | `vmmio_concept.py` `test_access_width_stays_inside_ram_and_shm_mappings` |
-| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | ゲストA所有でFC=13 PTEが登録済み | ゲストAとBから同一アドレスを検査し、A が 4 バイトを複製後に写像を解除して HAL が元の値を更新する | Aのみ`OK_PHYSICAL`、Bは`OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない | `runtime_vmmio.md` |
+| TEST-VMMIO-28 | アクセス幅がRAM・貸与・PTE 境界を越えない | ゲストRAM末尾または実容量を持つSHM の PTE または HAL 固定スロット | 範囲が収まる幅と1バイト越える幅でアクセスする。DYNAMICでは実guestの1/2/4/8byte load/storeも使う | 収まる範囲だけ許可し、範囲外は物理アクセス前に`OUT_OF_BOUNDS`で拒否する。拒否時の実バッファとguest RAMを保存する | `vmmio_concept.py` `test_access_width_stays_inside_ram_and_shm_mappings` |
+| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | ゲスト A に固定スロットを貸与済み | ゲストAとBから同一アドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | Aのみ`OK_PHYSICAL`、Bは`OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。旧ハンドルでの解除は拒否し、PTE と TLB は不変 | `runtime_vmmio.md` |
 | TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
 
 ### vIRQ原因付き階層ディスパッチ
@@ -79,7 +79,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VMMIO-40 | vIRQページと静的原因源表 | `0xC000_3000`の専用ページを有効化 | 原因源表を読み出す | 固定表が`vector_id`、分類、`source_id`、属性を持ち、動的に追加・削除できない | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（原因付き vIRQ ディスパッチ） |
+| TEST-VMMIO-40 | vIRQページと静的原因源表 | `0xC000_3000`の専用ページを持つランタイムを構築 | 原因源表を読み出す | 固定表が`vector_id`、分類、`source_id`、属性を持ち、動的に追加・削除できない | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（原因付き vIRQ ディスパッチ） |
 
 ### VDMA ({VDMA})
 
@@ -108,21 +108,21 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-VMMIO-01 | Bit 31 RAM 高速バイパスのテーブル完全非参照 | `addr < 0x8000_0000` の任意のアドレス | `access(addr)` を実行 | ページテーブル走査（FlatMap walk）および TLB 検索・更新を一切行わず即座に `OK_GUEST_RAM` を返す（`tlb_hits` / `tlb_misses` が不変）。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-01 |
-| GOTCHA-VMMIO-02 | Direct-Mapped TLB の 5-bit Folding XOR Hash | 同一下位ページ番号を持つ異なる FC（FC=12 静的デバイス, FC=14 SHM, FC=15 パススルー） | 各ページの `tlb_index` を算出 | `vpn` を 20→10→5 bit と2回の XORで折りたたみ（`temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); temp & 0x1F`）ことで、異なるFCの同一下位ページを分散する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-02 |
+| GOTCHA-VMMIO-02 | Direct-Mapped TLB の 5-bit Folding XOR Hash | 同一下位ページ番号を持つ異なる FC（FC=14 SHM, FC=15 パススルー） | 各ページの `tlb_index` を算出 | `vpn` を 20→10→5 bit と2回の XORで折りたたみ（`temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); temp & 0x1F`）ことで、異なるFCの同一下位ページを分散する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-02 |
 | GOTCHA-VMMIO-03 | SHM Revoke 後の未マッピング遮断と TLB 即時破棄 | SHM ページ（FC=14）が TLB にキャッシュされた状態 | `revoke_shm(vpn)` を実行 | 対象 TLB スロットを無効化し、FlatMap から削除する。以降のアクセスは `TRAP_UNREGISTERED_PAGE` で拒絶する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-03 |
 
 ## 3. テスト検証実績と網羅状況
 
-本スイートはゲートの戻り値、返却物理アドレス、ハンドラへの引数、PTE、TLBを検査する。
+本スイートはゲートの戻り値、返却物理アドレス、静的ページの読出し値、PTE、TLBを検査する。
 実際の物理メモリ読み書きはこのコントローラの責務に含まれず、拒否時には使用可能な物理アドレスが返らないことを確認する。
 
 | ケースID | 直接観測する結果 |
 | :--- | :--- |
 | `TEST-VMMIO-01` | RAMの成功、全TLBエントリとカウンタの不変 |
 | TEST-VMMIO-02, TEST-VMMIO-03 | 非2の冪容量の末尾・超過境界、折り畳まれ得るアドレスの拒否 |
-| TEST-VMMIO-10, TEST-VMMIO-11 | cold・hit双方のハンドラ引数と結果 |
+| TEST-VMMIO-10, TEST-VMMIO-11 | 固定ページの値と TLB 不変、SHM の再読出しでのヒット |
 | TEST-VMMIO-12, TEST-VMMIO-13 | 未定義FCと未登録PTEの別トラップ |
-| TEST-VMMIO-14, TEST-VMMIO-15 | FC間のスロット分離、交互アクセスの正しい解決、18hit・2miss |
+| TEST-VMMIO-14, TEST-VMMIO-15 | FC間のスロット分離、交互アクセスの正しい解決、9hit・1miss |
 | `TEST-VMMIO-16` | 32ページすべての物理アドレス、8ページ作業集合のhit |
 | `TEST-VMMIO-17` | warmな読み出し専用PTEへの書込み拒否 |
 | `TEST-VMMIO-18` | A→B→A衝突時の各物理アドレスと再walk |
@@ -130,7 +130,7 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 | TEST-VMMIO-20..TEST-VMMIO-23 | マップ時の物理アドレス、削除後のPTE/TLB不在、旧所有者と他タスク双方の拒否 |
 | `TEST-VMMIO-25` | 物理ページ番号とページ内オフセットの保存 |
 | `TEST-VMMIO-28` | RAM、SHM実サイズ、ページ境界の幅検査。実NativeInterpreterのDYNAMIC load/storeでは末尾ちょうどの値と1byte超過の具体trapを検査する |
-| TEST-VMMIO-29, TEST-VMMIO-32 | warmなDYNAMIC/SHMの非所有者読書き拒否、PTEと所有者の保存 |
+| TEST-VMMIO-29, TEST-VMMIO-32 | DYNAMIC の貸与照合と SHM の TLB ヒット時の所有者照合 |
 
 25件成功、0件失敗、0件skipである。
 収集件数にはパラメータ化した容量、FC、アドレス、Revokeの水準を含む。
@@ -139,7 +139,6 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 ## 4. 未検証・スコープ外
 
 - ARMv8-M実機でのTLB/FlatMapサイクル数と性能目標の適用はTBD。
-- `register-hook` の完全な公開API契約。
 
 - TEST-VMMIO-24のFC=14管理経路限定、TEST-VMMIO-26..TEST-VMMIO-27の連続仮想領域アロケータは未検証であり、参考実装の該当ケースと実装側の管理経路を別途照合する。
 - TEST-VMMIO-31のVDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。

@@ -40,7 +40,9 @@ for (const receiverFirst of [false, true]) {
       return "yield" as const;
     }
     for (const step of receiverFirst ? [server, client] : [client, server]) {
-      assert.ok(coos.registerTask(step.name, step === client ? "runtime" : "hal_uart", step).ok);
+      const role = step === client ? "runtime" : "hal_uart";
+      const binding = step === client ? undefined : "fireball://hal/uart/0";
+      assert.ok(coos.registerTask(step.name, role, step, undefined, binding).ok);
     }
     coos.runUntilIdle(10);
     assert.deepEqual(log, ["send", "receive", "reply", "resume 42"]);
@@ -50,7 +52,7 @@ for (const receiverFirst of [false, true]) {
 function pending() {
   const { coos, ipc, memory, vsoc } = createSystem();
   const client = coos.registerTask("client", "runtime", () => "yield");
-  const server = coos.registerTask("server", "hal_uart", () => "yield");
+  const server = coos.registerTask("server", "hal_uart", () => "yield", undefined, "fireball://hal/uart/3");
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
   for (const ch of [3, 4]) assert.equal(ipc.registerService("fireball://hal/uart/" + ch, "hal_uart", ch), "success");
@@ -129,6 +131,8 @@ for (const delivered of [false, true]) {
     assert.ok(coos.terminateTask(b).ok);
     assert.equal(msg.cancelled, true);
     assert.equal(msg.recoveryFailed, true);
+    const returned = msg.recoveredHandles?.[0];
+    assert.ok(returned !== undefined && memory.claimShared(a, returned).ok);
     assert.equal(memory.readSharedOwner(handle), a);
     assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
     assert.equal(coos.getTaskState(a), "ready");

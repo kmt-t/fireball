@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import {
@@ -31,19 +32,74 @@ function drain(ring: RuntimeEventRing) {
 }
 
 test("vIRQ events and function indices belong to the published guest", () => {
-  const { vsoc } = createSystem();
+  const { vsoc, coos } = createSystem();
   const event = { vectorId: 257, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
   assert.ok(vsoc.load(simple).ok);
   assert.ok(vsoc.virq.register(257, 0));
-  assert.ok(vsoc.dispatchInterruptEvent(event));
+  assert.ok(coos.notifyInterrupt(event));
   assert.equal(vsoc.load(simple.slice(0, 5)).ok, false);
   assert.equal(vsoc.virq.resolveHandler(event), 0);
-  assert.deepEqual(vsoc.drainVirq(), [event]);
-  assert.ok(vsoc.dispatchInterruptEvent(event));
+  vsoc.deliverFromCoos(coos);
+  assert.deepEqual(vsoc.currentExecContext!.last_interrupt_event, event);
+  assert.ok(coos.notifyInterrupt(event));
   assert.ok(vsoc.load(simple).ok);
-  assert.deepEqual(vsoc.drainVirq(), []);
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 1);
   assert.equal(vsoc.virq.resolveHandler(event), null);
 });
+
+for (const change of ["replace", "fail", "destroy"] as const) {
+  test(`TEST-VSOC-77: one waiter, two events at guest ${change}`, () => {
+    const sys = createSystem();
+    const { coos, vsoc } = sys;
+    const binary = emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+      functions: [{ typeIndex: 0, locals: [], body: new CodeBuilder().localGet(2).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes }],
+    });
+    const notify = (causeCode: number) => coos.notifyInterrupt({
+      vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode, payload0: 0, payload1: 0,
+    });
+    assert.ok(vsoc.load(binary).ok);
+    const old = vsoc.currentExecContext!;
+    assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 0, old.mod).ok);
+    const received: number[] = [];
+    const task = coos.registerTask("wait", "runtime", () => {
+      const ev = coos.waitInterrupt(VIRQ_DEVICE_BASE);
+      if (!ev) return "blocked";
+      received.push(ev.causeCode);
+      return "done";
+    });
+    assert.ok(task.ok);
+    coos.runUntilIdle();
+    assert.ok(notify(1));
+    assert.ok(notify(2));
+    if (change === "destroy") vsoc.destroy();
+    else assert.equal(vsoc.load(change === "fail" ? binary.slice(0, 5) : binary).ok, change === "replace");
+    assert.deepEqual(received, []); // staging never runs the receiver
+    assert.equal(coos.getTaskState(task.value), change === "fail" ? "blocked_irq" : "ready");
+    assert.equal(coos.queuedInterrupts, change === "fail" ? 2 : 0);
+    assert.equal(coos.interruptDrops, change === "fail" ? 0 : 1);
+    if (change === "replace") {
+      assert.notEqual(vsoc.currentExecContext, old);
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 0, vsoc.currentExecContext!.mod).ok);
+    }
+    coos.runUntilIdle();
+    assert.deepEqual(received, [1]);
+    if (change === "fail") {
+      assert.equal(vsoc.currentExecContext, old);
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(old.globals[0], 2);
+    } else if (change === "replace") {
+      assert.equal(vsoc.deliverFromCoos(coos), 0);
+      assert.equal(vsoc.currentExecContext!.globals[0], 0);
+      assert.ok(notify(3));
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(vsoc.currentExecContext!.globals[0], 3);
+    }
+    sys.destroy();
+  });
+}
 
 const call = emitWasmModule({
   types: [{ params: [], results: [] }],

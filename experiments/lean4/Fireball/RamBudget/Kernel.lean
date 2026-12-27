@@ -11,6 +11,15 @@ def poolBytes : Nat := coosLimit + sharedBytes
 
 -- coos_system_contract.wit: interrupt-event has five u32 fields.
 def eventBytes : Nat := 5 * 4
+def eventCapacity : Nat := 16
+def fifoBytes := eventCapacity * eventBytes
+
+-- In this layout the pending word also holds the receiver flag and prefix
+-- length. Two flags plus the five-bit length (0..16) fit in the same u32.
+theorem prefix_fits (held : Nat) (h : held ≤ eventCapacity) :
+    held < 2 ^ 5 ∧ 2 + 5 ≤ 32 := by
+  unfold eventCapacity at h
+  omega
 
 -- os_scheduler.md §3: READY and wait lists share intrusive links.
 -- The deadline and a delivered interrupt live in the TCB, not in the FIFO.
@@ -37,7 +46,7 @@ def controlBytes : Nat :=
 def taskCapacity : Nat := 16
 
 def fixedFor (capacity : Nat) : Nat :=
-  capacity * tcbBytes + 16 * eventBytes + 32 * channelBytes + controlBytes
+  capacity * tcbBytes + fifoBytes + 32 * channelBytes + controlBytes
 
 def fixedBytes := fixedFor taskCapacity
 

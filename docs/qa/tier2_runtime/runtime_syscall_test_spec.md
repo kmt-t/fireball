@@ -61,18 +61,23 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-40 | `IPC_LOOKUP`成功 | URIが登録済み、有効な4バイト`handle_out_ptr`がある | `fireball_call(0x42, uri_offset, uri_len, handle_out_ptr,...)` | raw returnは`SUCCESS`で、出力領域から正の`handle_id`を読める | `IPC_HandleBased` |
 | TEST-SYS-41 | `IPC_LOOKUP`未登録URI | URI未登録 | 同上 | `NOENT`を返し、出力値やハンドル表を変更しない | runtime_syscall.md (IPC) |
-| TEST-SYS-42 | `IPC_SEND`成功 | 有効なhandle_id | 受理、受信、返信を順に実行 | 受信まで戻り値と応答出力は未確定。返信後だけ応答コードを書き、成功値を一度積んで次命令から再開する | runtime_syscall.md §4.3 |
-| TEST-SYS-43 | `IPC_SEND`宛先未登録／RBAC拒否／サイズ超過 | 未登録URIから得たhandle_id、許可されないロール、9個以上のkv_pair、または29バイト以上のゲストペイロード | 同上 | 未登録・権限拒否・KV上限超過を対応するerrnoへ変換する。29バイト以上は共有メッセージ構築前に `EMSGSIZE` を返し、所有権移譲やチャネル状態変更を起こさない | ipc_router.md, runtime_syscall.md (IPC) |
+| TEST-SYS-42 | `IPC_SEND`成功 | 有効なhandle_id | 受理、受信、返信を順に実行 | 受信まで戻り値と応答出力は未確定。返信後だけ応答 KV・コード・実バイト数を書き、成功値を一度積んで次命令から再開する | runtime_syscall.md §4.3 |
+| TEST-SYS-43 | `IPC_SEND` の拒否 | 未登録の非ゼロハンドル、許可されないロール、または KV 上限 8 組で 65 バイト以上 | 各入力で送信する | 未登録は `NOENT`、権限拒否は `PERM`、容量超過は `MSGSIZE`。応答出力と所有権と待機状態を維持する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 | TEST-SYS-44 | `IPC_RECV`成功 | 呼び出し元の担当実体に許可された送信が到達し、出力範囲が重ならない | `fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` (`handle_id`は未使用) | raw returnは`SUCCESS`で、データが`buf_offset`に、`recv_len`が出力ポインタに書かれる | runtime_syscall.md (IPC) |
 | TEST-SYS-45 | `IPC_RECV`相手未到達 | 送信側がまだ到達していない | 同上 | `fireball_call`の呼び出し元タスクのコルーチンが協調スケジューラ上でブロックし、送信側が到達するまで再開しない（EAGAINのような即時errnoは返さない。ブロックがCSPランデブーの本来の意味論であり、実装依存の妥協ではない） | 「バッファが空の場合はコルーチンがサスペンドされる」、runtime_syscall.md (IPC) |
 | TEST-SYS-46 | `IPC_RECV`出力範囲不正 | データ出力または4バイト受信長出力が現在のゲストメモリ範囲を超える | 相手を待機させずに`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け開始前に`EFAULT`を返し、タスクをブロックせず送信メッセージも消費しない | runtime_syscall.md (IPC), {PrecheckedGuestOffset} |
-| TEST-SYS-47 | `IPC_LOOKUP` RBAC拒否 | 登録URIへの送信が呼び出し元ロールで許可されない | `fireball_call(0x42, uri_offset, uri_len, handle_out_ptr,...)` | `PERM`を返す。URI未登録の`NOENT`へ誤変換しない | runtime_syscall.md (IPC), ipc_router.md |
-| TEST-SYS-48 | `IPC_RECV` RBAC拒否 | 担当サービス実体との有効な結合がないタスク | 有効なデータ出力領域、受信長出力領域を指定して `fireball_call(0x41,...)` | ブロックせず `PERM` を返し、`NOENT` へ誤変換しない | runtime_syscall.md (IPC), ipc_router.md |
-| TEST-SYS-49 | `IPC_SEND`応答コード出力範囲の事前検査 | `response_code_ptr` の4バイト範囲がゲストメモリ外 | 相手を待たせず `fireball_call(0x40,...)` | CSP送信を開始する前に `EFAULT` を返し、相手側の処理・メッセージ所有権に影響しない | runtime_syscall.md (IPC), {PrecheckedGuestOffset} |
+| TEST-SYS-47 | `IPC_LOOKUP` RBAC拒否 | 登録URIへの送信が呼び出し元ロールで許可されない | `fireball_call(0x42, uri_offset, uri_len, handle_out_ptr,...)` | `PERM` を返し、出力値とハンドル表を維持する。URI 未登録の `NOENT` へ誤変換しない | runtime_syscall.md (IPC), ipc_router.md |
+| TEST-SYS-48 | `IPC_RECV` の受信権限 | 同じロールのゲストを担当先なしと担当先ありで起動する | 有効な出力範囲とチャネル番号 3 を渡す。割当てありでは管理側が 4 を割り当てる | 未割当ては待機せず `PERM` を返し受信長を維持する。割当てありは 4 だけで待機する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
+| TEST-SYS-49 | `IPC_SEND`応答コード出力範囲の事前検査 | 最大容量または `response_ptr` の 8 バイトが範囲外、または出力同士が重なる | 相手を待たせず `fireball_call(0x40,...)` | CSP送信を開始する前に範囲外なら `EFAULT`、重なりなら `EINVAL` を返し、相手側の処理・メッセージ所有権に影響しない | runtime_syscall.md (IPC), {PrecheckedGuestOffset} |
 | TEST-SYS-50 | `IPC_RECV`出力領域重複 | 送信者が待機済みである。4バイト受信長領域がデータ領域の直前から重なる、先頭で重なる、内部で重なる、末尾1バイトで重なる4条件を使う | 重複領域で`fireball_call(0x41,...)`を試す。その後、非重複領域で受信と応答を行う | 拒否は待受け前に`INVAL`を返す。ゲストRAM、受信側の状態、応答待ちメッセージ、送信側の待機と所有権は不変である。再受信で元の内容を取得でき、応答後にだけ送信側が完了する | runtime_syscall.md (IPC) |
-| TEST-SYS-51 | `IPC_RECV`バッファ容量不足 | データ出力容量が最大ペイロード28バイト未満 | 相手を待たせず`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け前に`MSGSIZE`を返し、受信メッセージを消費しない | runtime_syscall.md (IPC) |
-| TEST-SYS-52 | `IPC_SEND`使用中・取消し | 出力に番兵を設定 | 別の取引が占有中に送信、または受信者が返信前に消滅 | 使用中なら即時にBUSY、受理後の取消しならCANCELED。どちらも応答出力は不変。復元失敗はNOTRECOVERABLEとして区別する | runtime_syscall.md §4.3、{IPCRouter} |
+| TEST-SYS-51 | `IPC_RECV`バッファ容量不足 | データ出力容量がKV 上限 8 組で 64 バイト未満 | 相手を待たせず`fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` | 待受け前に`MSGSIZE`を返し、受信メッセージを消費しない | runtime_syscall.md (IPC) |
+| TEST-SYS-52 | `IPC_SEND`使用中・取消し | 出力に番兵を設定 | 別の取引が占有中に送信、または受信者が返信前に消滅 | 使用中なら即時にBUSY、受理後の取消しならCANCELED。どちらも応答 2 語は不変。取消しでは返還済みの RESOURCE を要求時の位置で更新し、通常値は保持する。復元失敗はNOTRECOVERABLEとして区別する | runtime_syscall.md §4.3、{IPCRouter} |
 | TEST-SYS-53 | 返信前の再受信 | ゲストが要求を受信済み | 返信前に再度 `IPC_RECV` を呼ぶ | ゲストがトラップして終了し、先行要求の送信者は取消しで再開する | TEST-IPCR-29、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
+| TEST-SYS-54 | ゲスト入口関数の返信義務 | ゲストが要求を受信済み | 未返信で入口関数の `return` を実行する場合と、関数末尾に達する場合を試す。対照として内部関数から復帰後に返信し、入口関数から戻る | 未返信の入口復帰はトラップし、受信者の終了時に元の要求を取り消して送信側を再開する。他タスクが正常完了してもトラップ中のゲストへのタスク登録は拒否され、明示的な復旧後に再登録できる。返信済みなら正常完了し、同じランタイムで別の export を呼び出せる | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §4.2、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
+| TEST-SYS-55 | ゲストとホストの KV 表現 | 全構成で KV 上限 8 組 | 空から 8 組まで非連続の識別キー、異なる型、同一識別キーを含む配列を往復する | 長さは件数の 8 倍。複合キーと値が一致し、全 64 バイトを使用できる | [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts)、`test_guest_message_boundary`、`GuestIpc.frame_round_trip` |
+| TEST-SYS-56 | 配送後の破損 | 即時受信と待機再開 | 正規の送信後に未定義の型スコープを注入する | ゲストは戻り値を公開せずトラップ。受信者の終了で取引が取り消され、送信者が一度だけ再開し、チャネルとブロックを回収する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_guest_message_boundary`、`GuestIpc.cancel_preserves_output` |
+| TEST-SYS-57 | ゲストの RESOURCE と通常値 | 貸与済みの SHM と同じ値の通常キーを含む配列 | 不正な末尾、他者の貸与、重複を含む送信を試し、正常な 8 組で受信・返信する | 拒否時は先頭の貸与も保持。正常時は RESOURCE だけを移譲し、受信者に現ハンドルを渡し、返信後に送信者へ返す。送信者は追加 KV と実バイト数を取得でき、返却後のハンドルで再取得できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_ipc_resource_binding` |
+| TEST-SYS-58 | ゲストからの追加 KV 返信 | 8 枠のうち要求が 1 枠を使用 | 範囲外、端数、要求と重複するキー、権限のない貸与、8 組追加を試し、7 組で再返信する | 拒否時は要求・貸与・送信者の待機を維持。成功時は同じ本体で要求と追加分の 8 組を返し、追加資源は送信者が利用できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_guest_reply_slots` |
 
 ### WASI (`0x80`-`0xBF`)
 <!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
@@ -83,7 +88,7 @@
 | TEST-SYS-81 | `WASI_FD_READ` | stdinの読出し位置が終端で、出力領域には非0の初期値がある | `fireball_call(0x81,...)` | errno `0`を返して受信長に0を書き、データ領域とstdinの内容・位置を保存する | runtime_syscall.md (WASI) |
 | TEST-SYS-82 | `WASI_FD_CLOSE` | 開いたfdと、保存する別fdがある | `fireball_call(0x82, fd,...)`で閉じ、同じfdを再度閉じる | 初回は`0`を返して対象だけを表から除去し、再度のcloseは`BADF`を返す。別fdは不変である | runtime_syscall.md (WASI) |
 | TEST-SYS-83 | `WASI_CLOCK_TIME_GET` | 単調時計の`clock_id=1`を指定する | `fireball_call(0x83, 1, precision, time_ptr,...)` | `time_ptr`に64bitの単調非減少ナノ秒値を書き、指定範囲外を保存する。参照環境では呼出前後の単調時計値の間に入る | `hal_dispatch.md` 階層型 URI 命名規則 & WASI 0.3p IPC コマンド仕様 |
-| TEST-SYS-84 | `WASI_PROC_EXIT` | - | `fireball_call(0x84, exit_code,...)` | プロセス終了相当の状態変化（戻り値なし） | runtime_syscall.md (WASI) |
+| TEST-SYS-84 | `WASI_PROC_EXIT` | 通常実行時と未返信 IPC 保持時 | Preview 1 の直接 import と `fireball_call(0x84, exit_code, ...)` の両方で終了を要求し、直後に書込みを置く | 正常時は終了コードの全32ビットを保持し、ゲストを回収する。旧ゲストの再実行はできない。未返信時はトラップし、元の取引を取り消す。どちらも直後の書込みは実行しない。 | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 |
 | TEST-SYS-85 | `WASI_RANDOM_GET` | - | `fireball_call(0x85, buf_ptr, buf_len,...)` | `buf_ptr`に`buf_len`バイトのランダムデータが書き込まれ、`0`を返す | runtime_syscall.md (WASI) |
 
 ### 共通・エラー処理
@@ -113,9 +118,9 @@
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・TEST-SYS-52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_sync_send` はTier 1ルータを使う。値だけのゲスト送信に埋込み貸与がないため復元失敗の分岐はLeanの抽象モデルで検査する。
+TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・TEST-SYS-52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_sync_send` はTier 1ルータを使う。復元失敗時の結果は Lean の `GuestIpc.cancel_preserves_output` で検査する。
 
-TEST-SYS-42・TEST-SYS-43 の値変換は [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_values_cannot_supply_handles` で 0〜28 バイトの全長と 29 バイトの拒否を検査する。入力を変更しても符号化済みの語は変わらない。キーの型と埋込み貸与の関係は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.no_resource_loans` で検証する。
+TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) で不揃いな入力順、空配列、全 8 組、メモリ管理との結合を検査する。
 <!-- traceability: {IovecFullPrevalidation} -->
 
 呼出し後の照合対象を経路ごとに分ける。
@@ -136,6 +141,7 @@ TEST-SYS-42・TEST-SYS-43 の値変換は [syscall_concept.py](docs/components/t
 | `TEST-SYS-21` | 実SHM非所有者拒否4条件 | 専用importを実guestから呼ぶ。転送元と先、TLB未充填と充填後の全4条件で非0を返し、実SHMを含む全領域とPTEを保存する。所有者からの再転送は成功する |
 | TEST-SYS-30, TEST-SYS-31 | 登録置換・解除の各1件 | 有効表はcommit前に変化しない。指定した関数番号と未登録値をcommit後に確認する |
 | `TEST-SYS-32` | 不正登録4件・不正解除2件 | 正常な有効登録と保留登録を保存比較する。拒否後のcommitは正常な保留登録を反映する |
+| TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) と [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_errno` | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
 | TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、全メモリとstdin状態を保存する。closeは対象fdの除去と別fdの保存を直接検査する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既存参照バックエンドのentropy入力を既知16バイトに固定し、要求長・全バイト・範囲外の保存を照合する |
@@ -150,5 +156,4 @@ TEST-SYS-42・TEST-SYS-43 の値変換は [syscall_concept.py](docs/components/t
 - WASI errnoの完全な数値表（`wasi_snapshot_preview1`標準）とのすべての対応関係の網羅。
 - TEST-SYS-85は乱数バックエンドからゲストへのデータ搬送を検査する。乱数源の暗号学的品質は本テストで検証しない。
 - TEST-SYS-22は外部サービスモックと実guest・Gateway・COOSの境界で検査した。モックが持つ待機アダプタを製品の非同期driver結線の証拠にしない。実装された下位サービスの待機・通知処理も、デバイス境界をモックで置換して検査できる。
-- `IPC_LOOKUP`の未登録URIでの出力・ハンドル表不変（TEST-SYS-41）。今回の実行対象には独立したケースがない。
 - 専用vIRQの登録保留と有効表の公開は直接検査する。実割り込みとCOOS境界の配送結線は `runtime_vsoc_test_spec.md` 側の責務とする。

@@ -61,10 +61,17 @@ export type TaskState =
   | "blocked_timer"
   | "blocked_event"
   | "terminated";
-export type CoosSystemState = "operational" | "recovery" | "shutdown";
+export type CoosSystemState = "operational" | "shutdown";
+
+/** One receiver can serve a fixed group of HAL endpoints. */
+export type ServiceBinding = string | readonly string[];
+
+export function serves(binding: ServiceBinding, uri: string): boolean {
+  return typeof binding === "string" ? binding === uri : binding.includes(uri);
+}
 
 export interface CurrentTaskInfo {
-  readonly serviceUri?: string;
+  readonly serviceUri?: ServiceBinding;
   readonly id: TaskId;
   readonly role: SecurityRole;
 }

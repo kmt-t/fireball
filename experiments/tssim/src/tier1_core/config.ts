@@ -34,7 +34,6 @@ export interface SystemConfig {
   readonly maxConsecutiveHandoffs: number;
   readonly interruptQueueCapacity: number;
   readonly maxRouterServices: number;
-  readonly maxKvPairsPerMessage: number;
   readonly routerRoleMatrix: readonly RoleMatrixEdge[];
   readonly maxShmBlocks: number;
   readonly shmPoolBytes: number;
@@ -87,11 +86,8 @@ export interface SystemConfig {
   readonly maxAssertions: number;
   readonly debugPacketSize: number;
   readonly vmmioMaxPtes: number;
-  readonly vmmioMaxRegions: number;
   readonly vmmioAllowedAddrs: readonly AllowedAddressRange[];
   readonly vmmioTlbEntries: number;
-  readonly vmmioVirqBase: number;
-  readonly vmmioVirqPageSize: number;
   readonly vsocPassthroughBase: number; // physical-target layout constant (ARMv8-M)
   readonly virqCategoryCount: number;
   readonly virqMaxNodes: number;
@@ -193,6 +189,8 @@ export function runtimeArenaStride(cfg: SystemConfig): number {
 }
 
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
+  assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
+  assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
   assert.ok(Number.isInteger(cfg.maxTasks) && cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");
   assert.ok(isPowerOfTwo(cfg.vmmioTlbEntries), "FB_CONF_VMMIO_TLB_ENTRIES must be a power of 2");
   assert.ok(isPowerOfTwo(cfg.logBufferSize), "FB_CONF_LOG_BUFFER_SIZE must be a power of 2");
@@ -261,11 +259,8 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
 function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
   return {
     vmmioMaxPtes: readInt(raw, "vmmioMaxPtes", 1),
-    vmmioMaxRegions: readInt(raw, "vmmioMaxRegions", 1),
     vmmioAllowedAddrs: readAllowedAddrs(raw, "vmmioAllowedAddrs"),
     vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
-    vmmioVirqBase: readInt(raw, "vmmioVirqBase", 0),
-    vmmioVirqPageSize: readInt(raw, "vmmioVirqPageSize", 4096),
     vsocPassthroughBase: readInt(raw, "vsocPassthroughBase", 0),
     virqCategoryCount: readInt(raw, "virqCategoryCount", 1),
     virqMaxNodes: readInt(raw, "virqMaxNodes", 1),
@@ -305,7 +300,6 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     maxConsecutiveHandoffs: readInt(raw, "maxConsecutiveHandoffs", 1),
     interruptQueueCapacity: readInt(raw, "interruptQueueCapacity", 1),
     maxRouterServices: readInt(raw, "maxRouterServices", 1),
-    maxKvPairsPerMessage: readInt(raw, "maxKvPairsPerMessage", 1),
     routerRoleMatrix: readRoleMatrix(raw, "routerRoleMatrix"),
     maxShmBlocks: readInt(raw, "maxShmBlocks", 1),
     shmPoolBytes: readInt(raw, "shmPoolBytes", 0),

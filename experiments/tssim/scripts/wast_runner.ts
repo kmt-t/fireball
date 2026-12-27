@@ -453,6 +453,10 @@ function runSingleWast(
       } finally {
         if (ctx !== active) interpreter.onModuleLoaded(active);
       }
+      // Each WAST action is an independent invocation, including consecutive traps.
+      if (ctx === active && out.kind === "trap" && !target.vsoc.recover()) {
+        throw new Error(`L${cmd.line}: failed to recover after ${action.field}`);
+      }
       stats.compilations += (target.jit?.stats.compilations ?? 0) - before;
       const hitDelta = (target.jit?.stats.traceHits ?? 0) - beforeHits;
       stats.actions += 1;

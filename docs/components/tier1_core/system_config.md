@@ -87,7 +87,6 @@ graph TD
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
 | `FB_CONF_IPC_MAX_SERVICES` | 登録可能な最大サービス数 | `16` | |
-| `FB_CONF_ROUTER_MAX_KV_PAIRS` | 1メッセージが保持できるkv_pairの最大数（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)（`{TypeSafeMessaging}`）） | `8` | |
 | `FB_CONF_MAX_CONSECUTIVE_HANDOFFS` | スケジューラ復帰なしでの最大連続CSPハンドオフ回数 | `4` | [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) の連続ハンドオフ上限 |
 
 ロールの型と列挙値は [`ipc_router_contract.wit`](docs/components/tier1_interface/wit/ipc_router_contract.wit) の `types.role` を正本とする。ロール間の通信許可は [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)（名前解決パイプラインとアクセス制御フロー）の許可マトリクスを正本とする。
@@ -101,7 +100,7 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
 | `FB_CONF_HAL_MAX_DEVICES` | 管理可能な最大デバイス数 | `8` | |
-| `FB_CONF_HAL_BUFFER_SIZE` | デバイス通信用バッファの最大サイズ (Bytes) | `256` | |
+| `FB_CONF_HAL_BUFFER_SIZE` | 固定スロットのサイズ（1〜4096 バイト） | `256` | |
 | `FB_CONF_HAL_MAX_BUFFERS` | デバイス通信用バッファの最大数 | `4` | |
 
 #### 3.3.4 vSoC / vMMIO（および任意の JIT 拡張定数）
@@ -134,12 +133,9 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 | `FB_CONF_GUEST_RAM_SIZE` | vMMIO Stage 1アドレス窓の境界判定サイズ。WASMリニアメモリのページ数とは別の設定である | 対象構成で定義 | |
 | `FB_CONF_VMMIO_BASE` | vMMIO領域の開始アドレス (Bit 31 == 1) | `0x80000000` | |
 | `FB_CONF_VSOC_PASSTHROUGH_BASE` | ゲスト仮想PASSTHROUGH領域（FC=15）の開始アドレス。実デバイスへの物理対応付けは対象プラットフォームで設定する | 対象構成で定義 | |
-| `FB_CONF_VMMIO_MAX_REGIONS` | 登録可能な最大vMMIO領域数 | `8` | |
-| `FB_CONF_VMMIO_MAX_PTES` | FlatMap ページテーブルに保持可能な PTE の最大件数 | `64` | |
+| `FB_CONF_VMMIO_MAX_PTES` | FC=14,15 の FlatMap ページテーブルに保持可能な PTE の最大件数 | `64` | |
 | `FB_CONF_VMMIO_TLB_ENTRIES` | ダイレクトマップ型ソフトウェアTLBの固定エントリ数。Folding XOR indexのmaskに使うため2の冪とする | `32` | |
 | `FB_CONF_VMMIO_ALLOWED_ADDRS` | ゲストからのアクセスを許可する物理アドレス範囲 | `constexpr`構造体配列 | |
-| `FB_CONF_VMMIO_VIRQ_BASE` | 原因付き仮想割り込みディスパッチャ（vIRQ）専用ページの基底アドレス | `0xC0003000` | |
-| `FB_CONF_VMMIO_VIRQ_PAGE_SIZE` | vIRQ専用ページの固定サイズ | `4096` | |
 | `FB_CONF_VIRQ_CATEGORY_COUNT` | vIRQの固定分類ノード数（DEVICE/SYSTEM/RUNTIME/FAULT） | `4` | |
 | `FB_CONF_VIRQ_MAX_NODES` | vIRQ静的ノード数（root + `FB_CONF_VIRQ_CATEGORY_COUNT` 分類 + デバイスノード） | `1 + FB_CONF_VIRQ_CATEGORY_COUNT + FB_CONF_HAL_MAX_DEVICES` | |
 | `FB_CONF_VIRQ_MAX_SOURCES` | vIRQ静的原因源数（SYSTEM/RUNTIME/FAULT + デバイス源） | `3 + FB_CONF_HAL_MAX_DEVICES` | |

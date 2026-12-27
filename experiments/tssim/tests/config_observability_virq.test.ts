@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { TRAP_LOCAL_STACK_CAPACITY } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { DEFAULT_SYSTEM_CONFIG, loadSystemConfig, parseSystemConfig, validateSystemConfig } from "../src/tier1_core/config.ts";
@@ -275,12 +276,9 @@ test("vDMA checks both endpoints even at zero length and validates every SHM pag
   const shm = 0xe0000000;
   let transfers = 0;
   const dma = { transfer: () => { transfers += 1; return { ok: true as const, value: undefined }; } };
-  mem.registerMmio(0xc0000000, 32, {
-    readU32: () => assert.fail("unexpected MMIO read"), writeU32: () => assert.fail("unexpected MMIO write"),
-  });
   mem.mapShared(shm, 1, new Uint8Array(4096), () => 1);
   mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 2);
-  for (const [end, len] of [[shm + 8192, 0], [0xc0000000, 1], [65537, 0], [shm, 5000]] as const) {
+  for (const [end, len] of [[shm + 8192, 0], [VMMIO_IPCR_BASE, 1], [65537, 0], [shm, 5000]] as const) {
     assert.equal(mem.copyMemory(end, 0, len, dma, 1).ok, false);
     assert.equal(mem.copyMemory(0, end, len, dma, 1).ok, false);
   }
@@ -329,7 +327,15 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
 
   sys.coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
   assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 3);
+  // The only Stage 3 entry is occupied by passthrough. Neither static page needs a slot.
+  const other = createSystem({ config: { vmmioMaxPtes: 1 } });
+  assert.ok(other.vsoc.load(virqMod, 1).ok);
+  const peer = other.vsoc.currentMemory!;
+  assert.ok(peer.loadU32(0xf000_0000, 1).ok);
+  assert.deepEqual(peer.loadU32(VMMIO_IPCR_BASE + 12, 1), { ok: true, value: 8 });
+  assert.deepEqual(peer.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
   assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: 0 });
+  other.destroy();
   assert.equal(sys.vsoc.currentExecContext!.globals[0], 111);
 
   assert.deepEqual(reg(VIRQ_NODE_ROOT, 4), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
@@ -346,7 +352,19 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   const ptBuf = new Uint8Array([0x11, 0x22, 0x33, 0x44]);
   assert.ok(mem.registerPassthrough(0xf000_0000, ptBuf).ok);
   assert.deepEqual(mem.loadU32(0xf000_0000, undefined), { ok: true, value: 0x4433_2211 });
-  assert.equal(sys.vsoc.registerHook(1, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) }).ok, false);
+  // TEST-VSOC-03 / TEST-VMMIO-10
+  const before = [mem.tlbHits, mem.tlbMisses];
+  assert.ok(!("registerMmio" in mem));
+  assert.deepEqual(mem.loadU8(VMMIO_IPCR_BASE, 1), { ok: true, value: 0x52 });
+  assert.deepEqual(mem.loadU32(VMMIO_IPCR_BASE + 12, 1), { ok: true, value: 8 });
+  assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
+  assert.deepEqual(mem.storeU8(VMMIO_IPCR_BASE, 1, 1), { ok: false, error: "access_violation" });
+  assert.deepEqual(mem.loadU32(VMMIO_IPCR_BASE + 4095, 1), { ok: false, error: "oob_access" });
+  for (const addr of [0xc000_0000, 0xc000_2000, 0xc001_1000, 0xc001_3000]) {
+    assert.deepEqual(mem.loadU32(addr, 1), { ok: false, error: "unregistered_page" });
+  }
+  assert.deepEqual([mem.tlbHits, mem.tlbMisses], before);
+
   sys.destroy();
 });
 
@@ -367,7 +385,7 @@ test("RuntimeEventRing records timestamps, estimated flags, invalid handle statu
   assert.deepEqual(profCalls, [[PROF_LOG_FUNCTION_ENTER, 2, 9, 0x42]]);
 });
 
-test("validateSystemConfig checks page alignment, record size, vIRQ counts, region cap, heap pools, and maxGuestVms", () => {
+test("validateSystemConfig checks page alignment, record size, vIRQ counts, HAL slot capacity, heap pools, and maxGuestVms", () => {
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, jitCachePageSize: 3000 }));
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, logMaxRecordSize: 16 }));
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, virqMaxNodes: 99 }));
@@ -376,7 +394,6 @@ test("validateSystemConfig checks page alignment, record size, vIRQ counts, regi
 
   const sys = createSystem({
     config: {
-      vmmioMaxRegions: 1,
       vmmioAllowedAddrs: [{ base: 0xc000_0000, size: 0x100 }],
       taskHeapSizes: [512],
       kernelHeapSize: 128,
@@ -396,10 +413,8 @@ test("validateSystemConfig checks page alignment, record size, vIRQ counts, regi
   assert.ok(sys.memory.poolAlloc(128).ok);
   assert.equal(sys.memory.poolAlloc(256).ok, false);
 
-  const mem = new VmmioSpace(1, 1, 64, 32);
-  mem.setMaxRegions(1);
-  mem.registerMmio(0xc000_0000, 0x100, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) });
-  assert.throws(() => mem.registerMmio(0xc000_1000, 0x100, { readU32: () => ({ ok: true, value: 0 }), writeU32: () => ({ ok: true, value: undefined }) }));
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, halBufferSize: 4097 }));
+  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, maxHalBuffers: 256 }));
   sys.destroy();
 });
 
@@ -453,7 +468,7 @@ test("Two VM slots charge two interpreter stacks against the embedded static bud
   assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1833 }), /static bytes 21520/);
 });
 
-test("vIRQ uses only free runtime locals and preserves the interrupted guest", () => {
+test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap", () => {
   const mod = emitWasmModule({
     types: [
       { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
@@ -463,6 +478,7 @@ test("vIRQ uses only free runtime locals and preserves the interrupted guest", (
     functions: [
       { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(1).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes },
       { typeIndex: 1, locals: [], exportName: "run", body: new CodeBuilder().localGet(0).bytes },
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(9).globalSet(0).i32Const(42).call(1).bytes },
     ],
   });
   for (const localStackWords of [5, 6]) {
@@ -475,5 +491,15 @@ test("vIRQ uses only free runtime locals and preserves the interrupted guest", (
     assert.equal(vsoc.deliverFromCoos(coos), 1);
     assert.equal(vsoc.currentExecContext!.globals[0], localStackWords === 6 ? 1 : 0);
     assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+    if (localStackWords === 6) {
+      const ctx = vsoc.currentExecContext!;
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 2, ctx.mod).ok);
+      assert.equal(vsoc.prepareExport("run", [42]), null);
+      coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 2, payload0: 0, payload1: 0 });
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(ctx.globals[0], 9);
+      assert.equal(vsoc.executionTrap?.trapCode, TRAP_LOCAL_STACK_CAPACITY);
+      assert.equal(vsoc.resume(), vsoc.executionTrap);
+    }
   }
 });

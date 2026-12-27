@@ -10,7 +10,9 @@ import {
   EVENT_KIND_FUNCTION_ENTER, EVENT_KIND_FUNCTION_EXIT,
 } from "../src/tier2_runtime/observability.ts";
 import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
-import { VIRQ_DEVICE_BASE } from "../src/tier2_runtime/virq.ts";
+import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
+import { TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
+import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -22,14 +24,170 @@ const valid = emitWasmModule({
 // (module (func $s unreachable) (func (export "f")) (start $s))
 const badStart = Buffer.from("0061736d010000000104016000000303020000070501016600010801000a08020300000b02000b", "hex");
 
+test("TEST-VSOC-76: retained guest events share capacity with task IRQs without blocking their wakeup", () => {
+  const sys = createSystem({ config: { interruptQueueCapacity: 3 } });
+  const { vsoc, coos } = sys;
+  assert.ok(vsoc.load(valid).ok);
+  assert.equal(vsoc.callExport("missing").kind, "trap");
+  const notify = (vectorId: number) => coos.notifyInterrupt({ vectorId, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 });
+  assert.ok(notify(257));
+  coos.runUntilIdle(5);
+  assert.equal(coos.reschedulePending, false);
+  const seen: number[] = [];
+  assert.ok(coos.registerTask("wait", "runtime", () => {
+    const event = coos.waitInterrupt(7);
+    if (!event) return "blocked";
+    seen.push(event.vectorId);
+    return "done";
+  }).ok);
+  coos.runUntilIdle(5);
+  assert.ok(notify(7));
+  assert.ok(notify(258));
+  assert.equal(notify(259), false);
+  coos.runUntilIdle(10);
+  assert.deepEqual(seen, [7]);
+  assert.equal(coos.reschedulePending, false);
+  assert.equal(vsoc.deliverFromCoos(coos), 0);
+  assert.equal(coos.queuedInterrupts, 2);
+  assert.equal(coos.interruptDrops, 1);
+  assert.ok(notify(260)); // wrap the producer index
+  assert.ok(vsoc.recover());
+  vsoc.deliverFromCoos(coos);
+  assert.equal(vsoc.currentExecContext!.last_interrupt_event?.vectorId, 260);
+  assert.equal(vsoc.interruptDrops, 3); // no registered handler
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(seen.length + coos.interruptDrops + vsoc.interruptDrops, 5);
+  sys.destroy();
+});
+
+test("TEST-VSOC-76: capacity one cannot silently absorb a second event across rounds", () => {
+  const sys = createSystem({ config: { interruptQueueCapacity: 1 } });
+  const { vsoc, coos } = sys;
+  assert.ok(vsoc.load(valid).ok);
+  const first = { vectorId: 256, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 };
+  assert.ok(coos.notifyInterrupt(first));
+  coos.runUntilIdle(5);
+  assert.equal(coos.notifyInterrupt({ ...first, causeCode: 2 }), false);
+  assert.equal(coos.interruptDrops, 1);
+  assert.equal(coos.queuedInterrupts, 1);
+  vsoc.deliverFromCoos(coos);
+  assert.deepEqual(vsoc.currentExecContext!.last_interrupt_event, first);
+  assert.equal(vsoc.interruptDrops, 1);
+  assert.equal(coos.queuedInterrupts, 0);
+  sys.destroy();
+});
+
 for (const mode of ["interpreter", "jit", "debug"] as const) {
+  test(`TEST-VSOC-75: ${mode} stops on a handler trap and preserves the FIFO suffix`, () => {
+    const sys = createSystem({ mode });
+    const { vsoc, coos } = sys;
+    const wasm = emitWasmModule({
+      types: [
+        { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+        { params: [], results: [VALTYPE_I32] },
+      ],
+      globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+      functions: [
+        { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(1).op(OP.I32_ADD)
+          .globalSet(0).op(OP.UNREACHABLE).bytes },
+        { typeIndex: 0, locals: [], body: new CodeBuilder().globalGet(0).i32Const(10).op(OP.I32_MUL)
+          .localGet(2).op(OP.I32_ADD).globalSet(0).i32Const(VIRQ_RET_REJECT).bytes },
+        { typeIndex: 1, locals: [], exportName: "read", body: new CodeBuilder().globalGet(0).bytes },
+      ],
+    });
+    assert.ok(vsoc.load(wasm, 1).ok);
+    const ctx = vsoc.currentExecContext!;
+    assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 0, ctx.mod).ok);
+    for (const causeCode of [1, 2, 3]) {
+      coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode, payload0: 0, payload1: 0 });
+    }
+    assert.equal(vsoc.deliverFromCoos(coos), 1);
+    const trap = vsoc.executionTrap;
+    assert.ok(trap && trap.trapCode === TRAP_UNREACHABLE);
+    assert.equal(ctx.trap_code, trap.trapCode);
+    assert.equal(ctx.trap_reason, trap.reason);
+    assert.equal(vsoc.callExport("read"), trap);
+    assert.equal(vsoc.deliverFromCoos(coos), 0);
+    assert.equal(coos.queuedInterrupts, 2);
+    assert.equal(ctx.globals[0], 1);
+    assert.ok(vsoc.recover());
+    assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 1, ctx.mod).ok);
+    assert.equal(vsoc.deliverFromCoos(coos), 2);
+    assert.equal(vsoc.deliverFromCoos(coos), 0);
+    assert.deepEqual(vsoc.callExport("read"), { kind: "returned", values: [123] });
+    sys.destroy();
+  });
+
+  test(`TEST-VSOC-74: ${mode} keeps a published trap until explicit recovery`, () => {
+    const sys = createSystem({ mode });
+    const { vsoc } = sys;
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      memory: { initialPages: 1 },
+      functions: [
+        { typeIndex: 0, locals: [], exportName: "fault", body: new CodeBuilder().op(OP.UNREACHABLE).bytes },
+        { typeIndex: 0, locals: [], exportName: "write", body: new CodeBuilder().i32Const(0).i32Const(42).i32Store(0).bytes },
+      ],
+    });
+    assert.ok(vsoc.load(wasm).ok);
+    assert.ok(sys.runGuest("guest", "fault").ok);
+    sys.coos.runUntilIdle(10);
+    const trap = vsoc.lastOutcome;
+    assert.ok(trap?.kind === "trap");
+    const ctx = vsoc.currentExecContext!;
+    const memory = vsoc.currentMemory!;
+    const snapshot = () => [ctx.ip, ctx.runtime_flags, ctx.trap_code, ctx.trap_reason, ctx.operand_stack_pointer,
+      ctx.call_stack_pointer, ctx.local_stack_pointer, vsoc.lastRecoveryStrategy, vsoc.registeredModuleCount];
+    const before = snapshot();
+    const event = { vectorId: 257, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
+    assert.ok(sys.coos.notifyInterrupt(event));
+    assert.equal(vsoc.deliverFromCoos({ deliverInterrupts() { throw new Error("must defer delivery"); } }), 0);
+    if (sys.debugger && sys.debuggerStream) {
+      assert.equal(sys.debugger.stepInstruction(), trap);
+      for (const packet of ["s1234", "c1234"]) {
+        sys.debuggerStream.clearOutput();
+        sys.debuggerStream.pushInput(formatRspPacket(packet));
+        assert.ok(sys.debugger.poll());
+        assert.equal(sys.debuggerStream.getOutput(), "+" + formatRspPacket("E01"));
+      }
+    }
+    for (const candidate of [valid, badStart]) {
+      assert.equal(vsoc.prepareExport("write"), trap);
+      assert.equal(vsoc.resume(), trap);
+      assert.equal(vsoc.stepInstruction(), trap);
+      assert.equal(vsoc.callExport("write"), trap);
+      assert.equal(vsoc.callExport("missing"), trap);
+      const load = vsoc.load(candidate);
+      assert.ok(!load.ok && load.error.code === "guest_trapped");
+      assert.equal(vsoc.registerModule("alias", ctx.mod), false);
+      assert.deepEqual(sys.runGuest("guest", "write"), { ok: false, error: "guest_trapped" });
+      assert.equal(vsoc.executionState, "trapped");
+      assert.equal(vsoc.lastOutcome, trap);
+      assert.equal(vsoc.currentExecContext, ctx);
+      assert.equal(vsoc.currentMemory, memory);
+      assert.equal(memory.rawBytes()[0], 0);
+      assert.deepEqual(snapshot(), before);
+    }
+    assert.ok(vsoc.recover());
+    vsoc.deliverFromCoos(sys.coos);
+    assert.deepEqual(ctx.last_interrupt_event, event);
+    assert.equal(vsoc.callExport("write").kind, "returned");
+    assert.equal(memory.rawBytes()[0], 42);
+    assert.ok(vsoc.load(valid).ok);
+    sys.destroy();
+  });
+
   for (const bad of [badStart, valid.slice(0, 5)]) {
     test(`prepare: ${mode} rejects ${bad === badStart ? "start trap" : "truncated replacement"} and recovers`, () => {
-      const { vsoc } = createSystem({ mode });
+      const sys = createSystem({ mode });
+      const { vsoc } = sys;
       const error = bad === badStart ? WebAssembly.RuntimeError : WebAssembly.CompileError;
       assert.throws(() => new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(bad))), error);
       assert.equal(vsoc.load(bad).ok, false);
       assert.equal(vsoc.executionState, "trapped");
+      assert.equal(vsoc.executionTrap, null);
+      assert.deepEqual(sys.runGuest("guest", "f"), { ok: false, error: "guest_trapped" });
+      assert.equal(vsoc.recover(), false);
       assert.equal(vsoc.callExport("f").kind, "trap");
       assert.equal(vsoc.currentExecContext, null);
       assert.equal(vsoc.currentMemory, null);
@@ -39,20 +197,21 @@ for (const mode of ["interpreter", "jit", "debug"] as const) {
       const previous = vsoc.currentExecContext;
       const event = { vectorId: 257, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
       assert.ok(vsoc.virq.register(257, 0));
-      assert.ok(vsoc.dispatchInterruptEvent(event));
+      assert.ok(sys.coos.notifyInterrupt(event));
       assert.equal(vsoc.load(bad).ok, false);
       assert.ok(vsoc.currentExecContext === previous);
       assert.equal(vsoc.virq.resolveHandler(event), 0);
-      assert.deepEqual(vsoc.drainVirq(), [event]);
+      vsoc.deliverFromCoos(sys.coos);
+      assert.deepEqual(vsoc.currentExecContext!.last_interrupt_event, event);
       assert.deepEqual(vsoc.callExport("f"), { kind: "returned", values: [42] });
     });
   }
 }
 
 test("IPC reply: invalid suffix preserves ownership and mapping and pending status until retry", () => {
-  const { coos, ipc, memory, vsoc } = createSystem({ config: { maxKvPairsPerMessage: 2 } });
+  const { coos, ipc, memory, vsoc } = createSystem();
   const client = coos.registerTask("client", "runtime", () => "yield");
-  const server = coos.registerTask("uart", "hal_uart", () => "yield");
+  const server = coos.registerTask("uart", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
   assert.ok(vsoc.load(valid, a).ok);
@@ -88,19 +247,14 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   const extra = memory.allocateShared(b, 64);
   assert.ok(extra.ok);
   coos.runAsTask(b, () => msg.entries.push({ ...receivedEntry, keyId: 2, value: extra.value.handle }));
-  coos.runAsTask(b, () => msg.entries.push({ typeScope: 1, keyId: 3, value: 42 }));
-  assert.equal(reply(), "err_message_too_large");
+  const additions = Array.from({ length: 7 }, (_, i) => ({ typeScope: 1, keyId: 3 + i, value: 42 }));
+  assert.equal(coos.runAsTask(b, () => ipc.replyMessage(msg, 0, additions)), "err_message_too_large");
   assert.equal(memory.readSharedOwner(handle), b);
   assert.equal(memory.readSharedOwner(extra.value.handle), b);
   assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
-  coos.runAsTask(b, () => {
-    msg.entries.pop();
-    msg.entries.pop();
-    msg.entries.pop();
-    msg.entries.push(receivedEntry);
-    msg.entries.push({ ...receivedEntry, keyId: 2, value: extra.value.handle });
-  });
-  assert.equal(reply(), "success");
+  assert.equal(coos.runAsTask(b, () => msg.entries.length), 2);
+  assert.equal(coos.runAsTask(b, () => ipc.replyMessage(msg, 0, additions.slice(1))), "success");
+  assert.equal(coos.runAsTask(a, () => msg.entries.length), 8);
   assert.equal(memory.readSharedOwner(extra.value.handle), a);
   assert.equal(msg.responseCode, 0);
   assert.equal(memory.readSharedOwner(handle), a);
@@ -160,19 +314,18 @@ test("manual COOS to vSoC handoff at yield preserves queue order and WASI output
     printk.decodedLines[0],
     `[WARN] COOS: irq queue overflow dropped (vector=${rejected.vectorId}, dropped_total=1)\n`,
   );
-  assert.deepEqual(vsoc.drainVirq(), []);
+  assert.equal(coos.queuedInterrupts, 2);
   assert.equal(vsoc.callExport("run", [0]).kind, "yield");
   assert.equal(hal.getStdoutText(), "A");
   const stopped = vsoc.lastOutcome;
   assert.equal(vsoc.load(badStart).ok, false);
   assert.equal(vsoc.lastOutcome, stopped);
   assert.ok(vsoc.currentMemory === ram);
-  for (const event of coos.drainInterrupts()) assert.ok(vsoc.dispatchInterruptEvent(event));
-  const delivered = vsoc.drainVirq();
+  const delivered: typeof events = [];
+  coos.deliverInterrupts(event => { delivered.push(event); return true; });
   assert.deepEqual(delivered, events);
   assert.deepEqual(delivered.map((event) => vsoc.virq.resolveHandler(event)), [8, 7]);
-  assert.deepEqual(coos.drainInterrupts(), []);
-  assert.deepEqual(vsoc.drainVirq(), []);
+  assert.equal(coos.queuedInterrupts, 0);
   assert.deepEqual(vsoc.resume(), { kind: "returned", values: [2] });
   assert.equal(hal.getStdoutText(), "ABC");
 });

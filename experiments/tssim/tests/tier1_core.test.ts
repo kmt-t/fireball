@@ -83,6 +83,34 @@ test("CoosKernel runs cooperative tasks deterministically and bounds CSP handoff
   assert.ok(printk.decodedLines.some((line) => line.includes(`COOS: handoff limit reached (task=${receiver.value}, count=2)`)));
 });
 
+test("TEST-SCHED-17: selective FIFO removal preserves every prefix and stable suffix across wrap", () => {
+  for (let capacity = 1; capacity <= 6; capacity++) {
+    for (let head = 0; head < capacity; head++) {
+      for (let start = 0; start <= capacity; start++) {
+        for (let mask = 0; mask < 1 << (capacity - start); mask++) {
+          const ring = new RingBuffer<number>(capacity);
+          for (let i = 0; i < head; i++) { ring.push(i); ring.pop(); }
+          const items = Array.from({ length: capacity }, (_, i) => i);
+          for (const i of items) assert.ok(ring.push(i));
+          const selected = (i: number) => i >= start && !!(mask & (1 << (i - start)));
+          const visited: number[] = [];
+          const kept = ring.consumeWhere(start, i => { visited.push(i); return selected(i); });
+          assert.deepEqual(visited, items.slice(start));
+          const remaining = items.filter(i => !selected(i));
+          assert.equal(kept, remaining.length);
+          for (const i of items.filter(selected)) {
+            assert.ok(ring.push(capacity + i));
+            remaining.push(capacity + i);
+          }
+          assert.ok(ring.isFull);
+          assert.deepEqual(remaining.map(() => ring.pop()), remaining);
+          assert.ok(ring.isEmpty);
+        }
+      }
+    }
+  }
+});
+
 test("CoosKernel interrupt queue stays bounded and never mutates task states on enqueue", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, interruptQueueCapacity: 2 };
   const printk = new BufferedPrintkSink();
@@ -97,7 +125,7 @@ test("CoosKernel interrupt queue stays bounded and never mutates task states on 
   assert.equal(coos.getTaskState(t.value), "ready");
   assert.equal(printk.byteRecords.length, 1);
   assert.match(printk.decodedLines[0]!, /COOS: irq queue overflow dropped \(vector=3, dropped_total=1\)/);
-  assert.equal(coos.drainInterrupts().length, 2);
+  assert.equal(coos.queuedInterrupts, 2);
 });
 
 test("Terminated READY ids are removed before reuse at capacity", () => {
@@ -113,7 +141,7 @@ test("Terminated READY ids are removed before reuse at capacity", () => {
   assert.deepEqual(seen, ["peer", "new", "peer", "new"]);
 });
 
-test("CoosKernel prioritizes direct_switch, logs long slices, counts IRQ drops, and handles Recovery/Shutdown", () => {
+test("CoosKernel prioritizes direct_switch, logs long slices, counts IRQ drops, and handles shutdown", () => {
   const printk = new BufferedPrintkSink();
   let now = 0n;
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, interruptQueueCapacity: 1, taskSliceLogThresholdNs: 100 };
@@ -153,9 +181,6 @@ test("CoosKernel prioritizes direct_switch, logs long slices, counts IRQ drops, 
   assert.equal(coos.interruptDrops, 1);
   assert.ok(printk.decodedLines.some((line) => line.includes("COOS: irq queue overflow dropped (vector=2, dropped_total=1)")));
 
-  coos.enterRecovery();
-  assert.equal(coos.state, "recovery");
-  assert.equal(coos.completeRecovery(), true);
   assert.equal(coos.state, "operational");
   const live = coos.registerTask("live", "runtime", () => "yield");
   assert.ok(live.ok);
@@ -228,13 +253,25 @@ test("Storage containers and StaticVector enforce fixed capacities and lookups",
   assert.equal(coos.nextTimerWaitNs(), 500n);
 });
 
-test("CoosKernel catches throwing task and transitions systemState to recovery", () => {
-  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+test("TEST-COOS-17: throwing task is reclaimed once without interrupting its peers", () => {
+  const exited: number[] = [];
+  const sink = new BufferedPrintkSink();
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, sink,
+    () => 0n, undefined, id => exited.push(id));
   const bad = coos.registerTask("boom", "runtime", () => {
     throw new Error("simulated fault");
   });
   assert.ok(bad.ok);
-  assert.doesNotThrow(() => coos.runStep());
-  assert.equal(coos.state, "recovery");
+  let runs = 0;
+  const peer = coos.registerTask("peer", "runtime", () => { runs++; return "done"; });
+  assert.ok(peer.ok);
+  assert.equal(coos.runStep(), true);
+  assert.equal(coos.state, "operational");
   assert.equal(coos.getTaskState(bad.value), null);
+  assert.deepEqual(exited, [bad.value]);
+  assert.deepEqual(sink.decodedLines, [`[ERROR] COOS: unhandled task exception (task=${bad.value})\n`]);
+  assert.equal(coos.getTaskState(peer.value), "ready");
+  assert.equal(coos.runStep(), true);
+  assert.equal(runs, 1);
+  assert.deepEqual(exited, [bad.value, peer.value]);
 });

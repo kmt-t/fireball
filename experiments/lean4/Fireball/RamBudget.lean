@@ -14,6 +14,15 @@ It does not verify that mapping, stack usage, or the target linker layout.
 -/
 namespace Fireball.RamBudget
 
+open Fireball.Tier1.InterruptFIFO in
+theorem single_interrupt_fifo {E : Type} (actions : List (Action E)) :
+    let q := actions.foldl (step Kernel.eventCapacity) {}
+    q.size * Kernel.eventBytes ≤ Kernel.fifoBytes ∧ Kernel.fifoBytes = 320 ∧
+      q.held.length < 2 ^ 5 := by
+  have bound := (conservation Kernel.eventCapacity actions).1
+  exact ⟨Nat.mul_le_mul_right _ bound, by decide,
+    (Kernel.prefix_fits _ (Nat.le_trans (Nat.le_add_right _ _) bound)).1⟩
+
 def guestBytes : Nat := 1024 + 4  -- byte samples and a u32 counter
 
 def nonKernelBytes : Nat :=
@@ -52,7 +61,7 @@ theorem layout_charge (p : Layout) :
     Kernel.fixedFor (p.builtin + p.services + p.dynamic) = 448 + 80 * p.capacity := by
   have := p.fits
   simp only [Layout.dynamic, Kernel.fixedFor, Kernel.tcbBytes, Kernel.eventBytes,
-    Kernel.channelBytes, Kernel.controlBytes]
+    Kernel.fifoBytes, Kernel.eventCapacity, Kernel.channelBytes, Kernel.controlBytes]
   omega
 
 theorem layout_budget (p : Layout) (cap : p.capacity ≤ Kernel.taskCapacity)

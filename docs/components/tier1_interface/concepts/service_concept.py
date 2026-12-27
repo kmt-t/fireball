@@ -1,9 +1,8 @@
 """管理側のサービス復旧。時刻は単調時計、管理側が起動・回収を呼び出し、復帰後に状態を確定する。"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from graphlib import TopologicalSorter
 from types import MappingProxyType
 from weakref import WeakSet
 
@@ -92,16 +91,27 @@ class ServiceRecord:
 
 class ServiceManager:
     def __init__(
-        self, policies: dict[str, Policy], *, clock: Callable[[], int] = lambda: 0
+        self,
+        policies: Mapping[str, Policy] | Iterable[tuple[str, Policy]],
+        *,
+        clock: Callable[[], int] = lambda: 0,
     ) -> None:
         self._used: WeakSet[Execution] = WeakSet()
         self.clock = clock
-        graph = {uri: policy.dependencies for uri, policy in policies.items()}
-        if any(dep not in graph for deps in graph.values() for dep in deps):
-            raise ValueError("missing service dependency")
-        self.start_order = tuple(TopologicalSorter(graph).static_order())
-        self.users = {d: tuple(u for u in graph if d in graph[u]) for d in graph}
-        self.policies = MappingProxyType(policies.copy())
+        pending = list(policies.items() if isinstance(policies, Mapping) else policies)
+        placed: dict[str, Policy] = {}
+        while pending:
+            for i, (uri, policy) in enumerate(pending):
+                if all(d in placed for d in policy.dependencies):
+                    if uri in placed:
+                        raise ValueError(f"Duplicate service URI: {uri}")
+                    placed[uri] = policy
+                    pending.pop(i)
+                    break
+            else:
+                raise ValueError("Missing or cyclic service dependency")
+        self.start_order = tuple(placed)
+        self.policies = MappingProxyType(placed)
         self.services = {uri: ServiceRecord() for uri in self.start_order}
 
     def load_service(
@@ -110,7 +120,7 @@ class ServiceManager:
         if uri not in self.services:
             return LoadResult.PANIC
         r = self.services[uri]
-        assert r.state is None
+        assert r.state is None, f"Service already active: {uri}"
         if not self.dependencies_ready(uri):
             return LoadResult.RESTART
         if initialization_result == LoadResult.SUCCESS:
@@ -120,7 +130,7 @@ class ServiceManager:
 
     def start_guest(self, uri: str, now: int) -> None:
         r = self.services[uri]
-        assert r.state == ServiceState.LOADED
+        assert r.state == ServiceState.LOADED, f"Service not ready for start: {uri}"
         r.state = ServiceState.STARTING
         policy = self.policies[uri]
         try:
@@ -130,7 +140,8 @@ class ServiceManager:
                 if execution is not None and execution not in self._used:
                     self._used.add(execution)
                     r.execution = execution
-                    ready = all(execution.initialize())
+                    if not r.stop_requested:
+                        ready = all(execution.initialize())
             if ready and not r.stop_requested and policy.bind_fault is not None:
                 r.revoke_fault = issue_reporter(policy.bind_fault, lambda t: self._fault(uri, t))
         except RuntimeError:
@@ -177,6 +188,7 @@ class ServiceManager:
         delays = self.policies[uri].delays_ms
         if r.stop_requested or r.failures >= len(delays):
             r.state = None
+            self.progress_shutdown()  # Release dependencies held across the call.
             return
         r.deadline_ms = now + delays[r.failures]
         r.failures += 1
@@ -193,26 +205,37 @@ class ServiceManager:
         else:
             self._recover(uri, now)
 
-    def shutdown(self, now: int) -> None:
-        """The supervisor requests exit in reverse topological order."""
-        for uri in reversed(self.start_order):
-            self.stop(uri, now)
-
-    def stop(self, uri: str, now: int) -> None:
+    def _request_stop(self, uri: str, now: int) -> None:
         r = self.services[uri]
         self.reset_if_stable(uri, now)
         r.deadline_ms = None
         r.stop_requested = True
+
+    def shutdown(self, now: int) -> None:
+        """Cancel all restarts before any potentially deferred removal."""
+        for uri in self.start_order:
+            self._request_stop(uri, now)
+        self.progress_shutdown()
+
+    def stop(self, uri: str, now: int) -> None:
+        self._request_stop(uri, now)
         self.progress_stop(uri)
 
     def progress_stop(self, uri: str) -> None:
-        """One cooperative boundary, including removal of the published binding."""
-        r = self.services[uri]
-        if not r.stop_requested or r.state is None:
+        """Individual stop scans the declared dependencies only on demand."""
+        if not self.services[uri].stop_requested:
+            return
+        if any(
+            self.services[u].state is not None and uri in policy.dependencies
+            for u, policy in self.policies.items()
+        ):
+            return
+        self._retire(self.services[uri])
+
+    def _retire(self, r: ServiceRecord) -> None:
+        if r.state is None:
             return
         if r.state in (ServiceState.STARTING, ServiceState.FAULTED) or r.pending is not None:
-            return
-        if any(self.services[u].state is not None for u in self.users[uri]):
             return
         if r.retire_if_idle is not None and not r.retire_if_idle():
             return
@@ -224,9 +247,17 @@ class ServiceManager:
         r.state = None
 
     def progress_shutdown(self) -> None:
-        """Run on completion events. Busy services keep their normal execution phase."""
+        """Only the completed prefix of the reverse order can be skipped."""
+        if not all(r.stop_requested for r in self.services.values()):
+            # Completion of a local fault can also release an individual stop.
+            for uri in reversed(self.start_order):
+                self.progress_stop(uri)
+            return
         for uri in reversed(self.start_order):
-            self.progress_stop(uri)
+            r = self.services[uri]
+            self._retire(r)
+            if r.state is not None:
+                return
 
 
 def boot(m: ServiceManager, uri: str, now: int = 0) -> None:
@@ -268,13 +299,80 @@ def test_fixed_uri_load_and_rejection() -> None:
 
 
 def test_invalid_dependencies() -> None:
-    a = Policy((), 100, ("B",), single=Execution())
-    for policies in ({"A": a}, {"A": a, "B": Policy((), 100, ("A",), single=Execution())}):
+    """TEST-SVC-20: validate rows before converting them to a URI map."""
+    entry = Policy((), 100, factory=Execution)
+    a = Policy((), 100, ("B",), factory=Execution)
+    for rows in (
+        [("A", a)],
+        [("B", a)],
+        [("A", a), ("B", Policy((), 100, ("A",), factory=Execution))],
+        [("A", entry), ("A", entry)],
+    ):
         try:
-            ServiceManager(policies)
+            ServiceManager([("Peer", entry), *rows])
         except ValueError:
             continue
-        raise AssertionError("Missing or cyclic dependency accepted")
+        raise AssertionError("Invalid registry accepted")
+
+
+def test_hal_single_instance() -> None:
+    uart = "fireball://hal/uart/0"
+    peer = "fireball://hal/uart/1"
+    policy = Policy((), 100, factory=Execution)
+    m = ServiceManager([(uart, policy), (peer, policy)])
+    boot(m, uart)
+    old = m.services[uart].execution
+    try:
+        m.load_service(uart)
+    except AssertionError as error:
+        assert "already active" in str(error)
+    else:
+        raise AssertionError("Duplicate HAL start accepted")
+    assert m.services[uart].execution is old
+    boot(m, peer)
+    m.stop(uart, 1)
+    boot(m, uart, 2)
+    assert m.services[uart].execution is not old
+    assert m.services[peer].state == ServiceState.RUNNING
+
+
+def test_shutdown_order_and_individual_stop() -> None:
+    """TEST-SVC-17: declaration order differs from startup order."""
+    for global_stop in (True, False):
+        m = ServiceManager(
+            {
+                "Peer": Policy((), 100, single=Execution()),
+                "App": Policy((), 100, ("Core",), single=Execution()),
+                "Core": Policy((), 100, ("UART", "Timer"), single=Execution()),
+                "UART": Policy((), 100, single=Execution()),
+                "Timer": Policy((), 100, single=Execution()),
+            }
+        )
+        for uri in m.start_order:
+            boot(m, uri)
+        app = m.services["App"]
+        app.pending = 42
+        if global_stop:
+            assert m.start_order[-1] == "App"
+            m.shutdown(1)
+            assert all(
+                r.stop_requested and r.state == ServiceState.RUNNING for r in m.services.values()
+            )
+            app.pending = None
+            m.progress_shutdown()
+            assert all(r.state is None for r in m.services.values())
+        else:
+            m.stop("UART", 1)
+            m.stop("Core", 1)
+            m.stop("Peer", 1)
+            assert m.services["Peer"].state is None
+            assert m.services["UART"].state == m.services["Core"].state == ServiceState.RUNNING
+            app.pending = None
+            m.stop("App", 2)
+            m.progress_stop("Core")
+            m.progress_stop("UART")
+            assert m.services["Core"].state is m.services["UART"].state is None
+            assert m.services["Timer"].state == ServiceState.RUNNING
 
 
 def test_fault_isolation_and_targeted_restart() -> None:
@@ -337,32 +435,58 @@ def test_fault_isolation_and_targeted_restart() -> None:
 
 
 def test_shutdown_during_call() -> None:
-    for during_start in (True, False):
+    """TEST-SVC-19: caller and callback share a stack, with no scheduler step."""
+    for stage in ("factory", "initialize", "bind", "reclaim"):
         reports: list[FaultReporter] = []
 
         def shutdown() -> None:
+            expected = ServiceState.FAULTED if stage == "reclaim" else ServiceState.STARTING
+            assert r.state == expected and not r.stop_requested
             m.shutdown(1)
-            m.progress_shutdown()
-            assert r.state == (ServiceState.STARTING if during_start else ServiceState.FAULTED)
+            assert r.state == expected and r.stop_requested
+            assert uart.state == ServiceState.RUNNING and uart.stop_requested
+
+        def factory() -> Execution:
+            if stage == "factory":
+                shutdown()
+            return Execution(initialize)
+
+        def initialize() -> tuple[bool, bool]:
+            assert stage != "factory"
+            if stage == "initialize":
+                shutdown()
+            return True, True
+
+        def bind(report: FaultReporter) -> None:
+            assert stage in ("bind", "reclaim")
+            reports.append(report)
+            if stage == "bind":
+                shutdown()
 
         m = ServiceManager(
             {
+                "UART": Policy((), 100, single=Execution()),
                 "A": Policy(
                     (0,),
                     100,
-                    factory=Execution,
-                    bind_fault=lambda report: (
-                        shutdown() if during_start else reports.append(report)
-                    ),
-                    reclaim=lambda: None if during_start else shutdown(),
-                )
+                    dependencies=("UART",),
+                    factory=factory,
+                    bind_fault=bind,
+                    reclaim=lambda: shutdown() if stage == "reclaim" else None,
+                ),
             }
         )
+        boot(m, "UART")
+        uart = m.services["UART"]
         r = m.services["A"]
         assert m.load_service("A") == LoadResult.SUCCESS
         m.start_guest("A", 0)
-        if not during_start:
+        if stage == "reclaim":
             assert reports[0](1)
+        assert r.stop_requested and r.state is None and r.deadline_ms is None
+        assert uart.state is None and uart.execution is None
+        assert r.execution is None and r.revoke_fault is None
+        assert all(not report(2) for report in reports)
         m.poll("A", 2)
         assert r.state is None and r.deadline_ms is None
 
@@ -474,6 +598,8 @@ if __name__ == "__main__":
     test_registry_entries()
     test_fixed_uri_load_and_rejection()
     test_invalid_dependencies()
+    test_hal_single_instance()
+    test_shutdown_order_and_individual_stop()
     test_fault_isolation_and_targeted_restart()
     test_load_failures_return_recovery_strategy_without_starting_service()
     test_reporter_reuse()

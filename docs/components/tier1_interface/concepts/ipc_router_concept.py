@@ -13,11 +13,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Protocol
 
 from docs.components.tier1_core.concepts.flat_view_concept import FlatMapView
 
 BACKS = ["components/tier1_interface/ipc_router.md"]
 
+IPC_KV_SLOTS = 8
+IPC_KV_BYTES = IPC_KV_SLOTS * 8
 IPC_RESPONSE_PENDING = 0xFFFF_FFFF
 
 
@@ -62,23 +65,36 @@ class IPCMessage:
         self,
         entries: Sequence[tuple[int, int]] | None = None,
     ):
-        self._entries = sorted(entries or (), key=lambda e: e[0])
+        self._handles: list[int] = []
+        self._entries = [(0, 0)] * IPC_KV_SLOTS
+        self._store(entries or ())
         self._ownership = OwnershipState.SENDER_OWNS
         self._sender_id = IPC_RESPONSE_PENDING
         self._response_code = IPC_RESPONSE_PENDING
         self.reply_channel: Channel | None = None
         self.cancelled = False
+        self.recovery_failed = False
         # Before first submission the message is local to its creator.
         self._router: IPCRouter | None = None
         self._sender: tuple[int, Role, Instance | None] | None = None
         self._owner: tuple[int, Role, Instance | None] | None = None
         self._grant = object()
 
+    def _store(self, rows: Sequence[tuple[int, int]]) -> None:
+        assert len(rows) <= len(self._entries)
+        self._used = len(rows)
+        self._entries[: self._used] = sorted(rows)
+
     @property
     def ownership(self) -> OwnershipState:
         return self._ownership
 
     def _revoke(self) -> None:
+        if self._ownership != OwnershipState.IN_FLIGHT:
+            for handle in self._handles:
+                assert self._router is not None and self._router.resources is not None
+                task = self._sender_id if self._owner is None else self._owner[0]
+                self._router.resources.revoke(task, handle)
         self._ownership = OwnershipState.IN_FLIGHT
         self._owner = None
         self._grant = object()
@@ -90,15 +106,35 @@ class IPCMessage:
         self._sender_id = router.current_task_id
         self._response_code = IPC_RESPONSE_PENDING
         self.cancelled = False
+        self.recovery_failed = False
         self._revoke()
+
+    def _grant_handles(self, task: int) -> None:
+        if not self._handles:
+            return
+        assert self._router is not None and self._router.resources is not None
+        port = self._router.resources
+        granted: dict[int, int] = {}
+        for handle in self._handles:
+            renewed = port.grant(task, handle)
+            granted[handle] = renewed
+            if self.cancelled and not port.restore_mapping(task, renewed):
+                self.recovery_failed = True
+        self._handles = list(granted.values())
+        for i in range(self._used):
+            key, value = self._entries[i]
+            if key >> 24 == 0x41:
+                self._entries[i] = (key, granted[value])
 
     def _grant_receiver(self, router: IPCRouter) -> None:
         assert self._router is router and self.ownership == OwnershipState.IN_FLIGHT
+        self._grant_handles(router.current_task_id)
         self._owner = router.actor
         self._ownership = OwnershipState.RECEIVER_OWNS
 
     def _return_to_sender(self) -> None:
         assert self.ownership == OwnershipState.IN_FLIGHT
+        self._grant_handles(self._sender_id)
         self._owner = self._sender
         self._ownership = OwnershipState.SENDER_OWNS
 
@@ -135,16 +171,15 @@ class IPCMessage:
         if not 0 <= key_id < 2**24 or not 0 <= value < 2**32:
             raise ValueError("Invalid KV word")
         key = (1 << 24) | key_id
-        if len(self._entries) >= 8 or any(k == key for k, _ in self._entries):
+        if self._used >= IPC_KV_SLOTS or any(k == key for k, _ in self.entries):
             raise ValueError("No free KV entry or duplicate key")
-        self._entries.append((key, value))
-        self._entries.sort()
+        self._store([*self.entries, (key, value)])
 
     @property
     def entries(self) -> list[tuple[int, int]]:
         """Value snapshot. Copying a numeric handle grants no resource rights."""
         self._check_ownership()
-        return self._entries.copy()
+        return self._entries[: self._used]
 
     @property
     def payload(self) -> BorrowedPayload:
@@ -153,7 +188,7 @@ class IPCMessage:
 
     def __len__(self) -> int:
         self._check_ownership()
-        return len(self._entries)
+        return self._used
 
 
 class BorrowedPayload:
@@ -168,7 +203,7 @@ class BorrowedPayload:
         self._message._check_ownership()
         if self._message._grant is not self._grant:
             raise PermissionError("Expired IPC borrow")
-        return FlatMapView(self._message._entries).find(key)
+        return FlatMapView(self._message.entries).find(key)
 
 
 @dataclass(frozen=True)
@@ -185,14 +220,7 @@ class Instance:
 
 
 class Channel:
-    """
-    Bufferless synchronous CSP rendezvous ({CSPCommunication}): a
-    single in-flight slot, never a bounded queue -- so there is no "queue
-    full" state to roll back from. A real cooperative scheduler additionally
-    suspends the caller here until the counterpart arrives; this concept
-    stays a plain sequential demonstration of the rendezvous *result*, not
-    the scheduler integration (see core/scheduler.py's Channel for that).
-    """
+    """One outstanding transaction per destination, admitted by IPCRouter.send."""
 
     def __init__(self, slot: ChannelSlot):
         self._slot = slot
@@ -203,12 +231,6 @@ class Channel:
     @property
     def slot(self) -> ChannelSlot:
         return self._slot
-
-    def send(self, message: IPCMessage) -> None:
-        assert self._in_flight is None, (
-            "one waiter per channel: a second sender must wait for the first handoff"
-        )
-        self._in_flight = message
 
     def cancel(self) -> None:
         message = self._in_flight
@@ -286,6 +308,27 @@ def derive_slots(
     return tuple(ChannelSlot(next(numbers), service) for service in range(len(entries)))
 
 
+def valid_kv_batch(rows: Sequence[tuple[int, int]]) -> bool:
+    if len(rows) > IPC_KV_SLOTS or len({key for key, _ in rows}) != len(rows):
+        return False
+    for key, value in rows:
+        scope = key >> 24
+        if not 0 <= value < 2**32 or (not 0 <= scope < 0x40 and scope != 0x41):
+            return False
+        if scope & 31 > 3:
+            return False
+    return True
+
+
+class ResourcePort(Protocol):
+    """Management supplies the live handle table, separately from the KV words."""
+
+    def owns(self, task: int, handle: int) -> bool: ...
+    def revoke(self, task: int, handle: int) -> None: ...
+    def grant(self, task: int, handle: int) -> int: ...
+    def restore_mapping(self, task: int, handle: int) -> bool: ...
+
+
 class IPCRouter:
     def __init__(
         self,
@@ -295,8 +338,10 @@ class IPCRouter:
         *,
         capacity: int | None = None,
         reserved: tuple[int, ...] = (),
+        resources: ResourcePort | None = None,
     ) -> None:
         entries = tuple(registry_entries)
+        self.resources = resources
         self.slots = derive_slots(entries, capacity, reserved)
         self._registry_entries = entries
         self.registry = FlatMapView(tuple((uri, i) for i, (uri, _) in enumerate(entries)))
@@ -447,9 +492,17 @@ class IPCRouter:
         ):
             return ("ERR_INVALID_OWNERSHIP", "Sender does not own the message")
 
+        assert valid_kv_batch(message.entries), "Invalid IPC KV batch"
+        handles = [value for key, value in message.entries if key >> 29 == 2]
+        if len(set(handles)) != len(handles) or any(
+            self.resources is None or not self.resources.owns(self.current_task_id, h)
+            for h in handles
+        ):
+            return ("ERR_INVALID_OWNERSHIP", "Missing or duplicate resource loan")
+        message._handles = handles
         # The production scheduler stamps the TCB identity at the CSP send boundary.
         message._stamp_sender(self)
-        channel.send(message)
+        channel._in_flight = message
         if sender is not None:
             channel.sender = sender
             self._outgoing[sender.service] = channel
@@ -467,7 +520,9 @@ class IPCRouter:
     def receive(self) -> IPCMessage | None:
         """An unreplied request rejects another receive without registering a waiter."""
         service = self._current_binding()
-        if service is None or self._outgoing[service] is not None:
+        if service is None:
+            raise PermissionError("ERR_PERMISSION_DENIED")
+        if self._outgoing[service] is not None:
             return None
         receiver = self.current_service
         assert receiver is not None
@@ -480,7 +535,9 @@ class IPCRouter:
             channel.waiter = receiver
         return message
 
-    def reply(self, message: IPCMessage, response_code: int) -> str:
+    def reply(
+        self, message: IPCMessage, response_code: int, additions: Sequence[tuple[int, int]] = ()
+    ) -> str:
         channel = message.reply_channel
         service = self._current_binding()
         if (
@@ -495,6 +552,23 @@ class IPCRouter:
             or not 0 <= response_code < IPC_RESPONSE_PENDING
         ):
             return "ERR_INVALID_RESPONSE"
+        rows = [*message.entries, *additions]
+        if len(rows) > IPC_KV_SLOTS:
+            return "ERR_MESSAGE_TOO_LARGE"
+        if not valid_kv_batch(rows):
+            return "ERR_INVALID_RESPONSE"
+        handles = [v for k, v in rows if k >> 24 == 0x41]
+        if (
+            not set(message._handles).issubset(handles)
+            or len(set(handles)) != len(handles)
+            or any(
+                self.resources is None or not self.resources.owns(self.current_task_id, h)
+                for h in handles
+            )
+        ):
+            return "ERR_INVALID_OWNERSHIP"
+        message._store(rows)
+        message._handles = handles
         message._response_code = response_code
         message._revoke()
         self._release_sender(channel)
@@ -595,10 +669,12 @@ def test_ipcr_28_clock_routes() -> None:
     # Fake clock drivers are bound once by service, independently of channel numbers.
     clocks = {_MONOTONIC: lambda: 101, _REALTIME: lambda: 202}
     devices = tuple((i, uri) for i, (uri, role) in enumerate(_CONFIG) if role in _HAL_ROLES)
-    drivers = PlatformBindings(
+    bindings = PlatformBindings(
         devices, {**clocks, "fireball://hal/stdin/0": object(), "fireball://hal/stdout/0": object()}
-    ).drivers
-    assert router.destination(7) is None and None not in drivers
+    )
+    for number in (-1, 0, 7, 16):
+        assert bindings.driver_for_channel(number, router.destination) is None
+    seen: dict[str, int] = {}
     for sender in (Role.RUNTIME, Role.CORE_SERVICE, Role.DEBUGGER):
         for uri, other, expected in ((_MONOTONIC, _REALTIME, 101), (_REALTIME, _MONOTONIC, 202)):
             router.current_task_role = sender
@@ -617,16 +693,18 @@ def test_ipcr_28_clock_routes() -> None:
             received = router.receive()
             assert isinstance(received, IPCMessage)
             assert received is request and received.reply_channel is not None
-            service = router.destination(received.reply_channel.slot.number)
-            assert service == right
-            driver = drivers[service]
-            assert callable(driver)
+            number = received.reply_channel.slot.number
+            assert seen.setdefault(uri, number) == number
+            assert router.destination(number) == right
+            driver = bindings.driver_for_channel(number, router.destination)
+            assert driver is clocks[uri] and callable(driver)
             code = driver()
             assert isinstance(code, int)
             assert router.reply(received, code) == "COMPLETED"
             router.current_task_role = sender
             router.current_service = router._running[0] if sender == Role.CORE_SERVICE else None
             assert request.response_code == expected
+    assert seen[_REALTIME] != seen[_MONOTONIC]
 
 
 def test_service_shutdown() -> None:
@@ -849,7 +927,7 @@ def test_clock_restart() -> None:
     assert router.send(channel, fresh)[0] == "COMPLETED"
     router.current_task_role = Role.HAL_TIMER
     router.current_service = old
-    assert router.receive() is None
+    _expect_receive_denied(router)
     router.current_service = new
     assert router.receive() is fresh
     router.current_service = old
@@ -873,6 +951,43 @@ def test_registry_is_a_real_flat_map_view_not_a_dict() -> None:
     assert registry.find("fireball://nonexistent/service/0") is None
 
 
+def _expect_receive_denied(router: IPCRouter) -> None:
+    try:
+        router.receive()
+    except PermissionError as error:
+        assert error.args == ("ERR_PERMISSION_DENIED",)
+    else:
+        raise AssertionError("An unbound receive must not wait or consume a request")
+
+
+def test_receive_requires_live_binding() -> None:
+    """TEST-IPCR-30: the same role, service number and task ID grant no authority."""
+    uri = "fireball://hal/uart/0"
+    router = IPCRouter([(uri, Role.HAL_UART)])
+    channel = router._channels[0]
+    old = router._running[0]
+    assert old is not None and router.stop(old)
+    current = router.publish(uri, Role.HAL_UART, channel.slot.number)
+    router.current_task_role = Role.HAL_UART
+    for invalid in (None, old, Instance(0)):
+        router.current_service = invalid
+        _expect_receive_denied(router)
+        assert channel.waiter is None
+    router.current_service, router.current_task_role = None, Role.RUNTIME
+    request = IPCMessage()
+    assert router.send(channel, request)[0] == "COMPLETED"
+    router.current_task_role = Role.HAL_UART
+    router.current_task_id = 2
+    for invalid in (None, old, Instance(0)):
+        router.current_service = invalid
+        _expect_receive_denied(router)
+        assert request.ownership == OwnershipState.IN_FLIGHT
+        assert channel.waiter is None
+    router.current_service = current
+    assert router.receive() is request
+    assert router.reply(request, 0) == "COMPLETED"
+
+
 def test_same_role_uri_instances_use_distinct_channels() -> None:
     """URI identity selects the channel; equal roles do not collapse instances."""
     router = IPCRouter(_REGISTRY_ENTRIES, current_task_role=Role.RUNTIME)
@@ -889,7 +1004,7 @@ def test_same_role_uri_instances_use_distinct_channels() -> None:
     message = IPCMessage(entries=[(1, 17)])
     assert router.send(channel0, message)[0] == "COMPLETED"
     router.current_task_role = Role.HAL_UART
-    assert router.receive() is None
+    _expect_receive_denied(router)
     router.current_service = router._running[handle1]
     assert router.receive() is None
     assert message.ownership == OwnershipState.IN_FLIGHT
@@ -969,7 +1084,7 @@ def test_successful_zero_copy_handoff() -> None:
     from copy import copy
 
     substitute = copy(received)
-    substitute._entries = snapshot.copy()
+    substitute._entries = storage.copy()
     assert router.reply(substitute, 0) == "ERR_INVALID_RESPONSE"
     assert router.reply(received, IPC_RESPONSE_PENDING) == "ERR_INVALID_RESPONSE"
     assert ch._in_flight is msg and borrowed.find(1) == 5
@@ -1111,19 +1226,6 @@ def test_busy_preserves_both_senders() -> None:
         assert router.reply(second, 43) == "COMPLETED"
 
 
-def test_channel_rejects_internal_double_registration() -> None:
-    """Bypassing IPC admission is still an internal COOS contract violation."""
-    channel = Channel(ChannelSlot(0, 0))
-    first = IPCMessage()
-    channel.send(first)
-    try:
-        channel.send(IPCMessage())
-    except AssertionError:
-        assert channel._in_flight is first
-    else:
-        raise AssertionError("COOS accepted two waiters")
-
-
 if __name__ == "__main__":
     test_cfg_10_channel_assignment()
     test_invalid_config()
@@ -1135,9 +1237,9 @@ if __name__ == "__main__":
     test_registry_is_a_real_flat_map_view_not_a_dict()
     test_unregistered_uri_is_rejected()
     test_permission_denied()
+    test_receive_requires_live_binding()
     test_same_role_uri_instances_use_distinct_channels()
     test_successful_zero_copy_handoff()
     test_receive_selects_whichever_allowed_sender_is_ready()
     test_busy_preserves_both_senders()
-    test_channel_rejects_internal_double_registration()
     print("[PASS] All IPC Router concept tests passed successfully.")

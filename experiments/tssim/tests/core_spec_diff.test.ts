@@ -53,6 +53,7 @@ function assertAllEnginesMatch(wasm: Uint8Array, fn: string, inputs: readonly (r
       assert.equal(iOut.kind, "trap", `interp should trap on ${fn}(${args.join(",")})`);
       assert.equal(iRpn.kind, "trap", `interp-rpn should trap on ${fn}(${args.join(",")})`);
       assert.equal(jOut.kind, "trap", `JIT should trap on ${fn}(${args.join(",")})`);
+      for (const engine of [interp, interpRpn, jit]) assert.ok(engine.vsoc.recover());
     } else {
       const expected: WasmValue[] = oracleVal === undefined ? [] : [oracleVal];
       assert.equal(iOut.kind, "returned");

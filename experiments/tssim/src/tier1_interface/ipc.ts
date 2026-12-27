@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { KvStorage, KvView, unpackScope, type KvPair } from "./ipc_kv.ts";
+import { IPC_KV_BYTES, IPC_KV_SLOTS, KvStorage, KvView, unpackScope, validKvBatch, type KvPair } from "./ipc_kv.ts";
 export type { KvPair } from "./ipc_kv.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
@@ -18,6 +18,7 @@ import {
   FB_TASK_ID_FLIGHT,
   ok,
   type ChannelId,
+  type CurrentTaskInfo,
   type Result,
   type SecurityRole,
   type TaskId,
@@ -38,6 +39,7 @@ export interface IpcMessage {
   cancelled?: boolean;
   recoveryFailed?: boolean;
   readonly entries: KvView;
+  readonly recoveredHandles?: readonly (number | undefined)[];
 }
 
 /**
@@ -46,16 +48,14 @@ export interface IpcMessage {
  */
 export class SharedBlockPool {
   private readonly backing: Uint8Array;
-  private readonly blockBytes: number;
   private readonly freeSlots: number[];
   private readonly liveBlocks: (SharedBlock | undefined)[];
   private readonly slotSenders: (TaskId | undefined)[];
   private readonly canReclaim: (SharedBlock | undefined)[];
 
-  constructor(maxBlocks: number, blockBytes = 64) {
-    this.blockBytes = blockBytes;
+  constructor(maxBlocks: number) {
     const cap = Math.max(0, maxBlocks);
-    this.backing = new Uint8Array(cap * blockBytes);
+    this.backing = new Uint8Array(cap * IPC_KV_BYTES);
     this.freeSlots = [];
     this.liveBlocks = new Array<SharedBlock | undefined>(cap).fill(undefined);
     this.slotSenders = new Array<TaskId | undefined>(cap).fill(undefined);
@@ -95,8 +95,8 @@ export class SharedBlockPool {
       }
     }
     if (slot === undefined) return null;
-    const off = slot * this.blockBytes;
-    const view = this.backing.subarray(off, off + this.blockBytes);
+    const off = slot * IPC_KV_BYTES;
+    const view = this.backing.subarray(off, off + IPC_KV_BYTES);
     view.fill(0);
     const blk = new SharedBlock(view, ownerGuard, () => {
       this.canReclaim[slot!] = undefined;
@@ -169,6 +169,10 @@ class RequestMessage implements IpcMessage {
     this.handles = handles;
   }
 
+  get recoveredHandles(): readonly (number | undefined)[] | undefined {
+    return this.cancelled ? this.loans.map(loan => loan.returnedHandle) : undefined;
+  }
+
   grant(receiver: () => boolean): void {
     this.#owner = receiver;
     this.block.transferTo(receiver);
@@ -183,6 +187,16 @@ class RequestMessage implements IpcMessage {
     const oldHandle = this.handles[index]!;
     this.handles[index] = newHandle;
     this.#storage.replaceResourceHandle(oldHandle, newHandle);
+  }
+
+  writeCheckedReply(rows: readonly KvPair[]): void {
+    this.#storage.write(rows);
+  }
+
+  returnHandle(oldHandle: number, next: number): void {
+    const index = this.handles.indexOf(oldHandle);
+    if (index >= 0) this.handles[index] = next;
+    this.#storage.replaceResourceHandle(oldHandle, next);
   }
 
   get entries(): KvView {
@@ -208,8 +222,7 @@ interface ServiceRoute {
   readonly published?: (() => boolean) | undefined;
   readonly uri: string;
   readonly serviceRole: SecurityRole;
-  readonly channels: readonly ChannelId[];
-  readonly dedicated?: boolean;
+  readonly channel: ChannelId;
 }
 
 export type RbacPolicy = (senderRole: SecurityRole, targetRole: SecurityRole) => boolean;
@@ -227,11 +240,6 @@ export function createRbacPolicyFromConfig(config: SystemConfig): RbacPolicy {
   const matrix = config.routerRoleMatrix;
   if (matrix.length === 0) return DEFAULT_RBAC_POLICY;
   return (sender, target) => matrix.some((e) => e.sender === sender && e.target === target);
-}
-
-interface Edge {
-  readonly sender: SecurityRole;
-  readonly route: ServiceRoute;
 }
 
 function roleCode(role: SecurityRole | undefined): number {
@@ -252,14 +260,14 @@ export class IpcRouter {
 
   cancelUndelivered(uri: string): void {
     const route = this.findRoute(uri);
-    if (route) for (const channel of route.channels) this.taskPort.cancelUndelivered(channel);
+    if (route) this.taskPort.cancelUndelivered(route.channel);
   }
 
   hasIncomingRequest(uri: string): boolean {
     const route = this.findRoute(uri);
-    return route?.channels.some(id => this.taskPort.hasRequest(id)) ?? false;
+    return route !== undefined && this.taskPort.hasRequest(route.channel);
   }
-  private readonly edges: (Edge | undefined)[];
+  private readonly byChannel: (ServiceRoute | undefined)[];
 
   constructor(
     config: SystemConfig,
@@ -273,9 +281,9 @@ export class IpcRouter {
     this.memory = memory;
     this.rbac = rbac;
     this.printk = printk;
-    this.blockPool = new SharedBlockPool(config.maxShmBlocks, 64);
+    this.blockPool = new SharedBlockPool(config.maxShmBlocks);
     this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
-    this.edges = new Array<Edge | undefined>(config.maxChannels).fill(undefined);
+    this.byChannel = new Array<ServiceRoute | undefined>(config.maxChannels).fill(undefined);
   }
 
   get availableMessageBlocks(): number {
@@ -295,42 +303,30 @@ export class IpcRouter {
     return undefined;
   }
 
-  private planChannels(channel: ChannelId, count: number): ChannelId[] {
-    // Preserve the supplied primary channel and reserve the remaining edges
-    // before exposing the URI. Registration never reallocates a live edge.
-    const channels = [channel];
-    for (let i = this.edges.length - 1; i >= 0 && channels.length < count; i--) {
-      if (i !== channel && !this.edges[i]) channels.push(i);
-    }
-    return channels;
-  }
-
-  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, dedicated = false): IpcStatus {
-    if (!Number.isInteger(channel) || channel < 0 || channel >= this.edges.length) {
+  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
+    if (!Number.isInteger(channel) || channel < 0 || channel >= this.byChannel.length) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return "err_not_found";
     }
     const existing = this.findRoute(uri);
     if (existing) {
-      if (existing.serviceRole === serviceRole && existing.channels[0] === channel) return "success";
+      if (existing.serviceRole === serviceRole && existing.channel === channel) return "success";
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(existing.serviceRole), roleCode(serviceRole));
       return "err_permission_denied";
     }
-    if (this.edges[channel]) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(this.edges[channel]!.route.serviceRole), roleCode(serviceRole));
+    if (this.byChannel[channel]) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(this.byChannel[channel]!.serviceRole), roleCode(serviceRole));
       return "err_permission_denied";
     }
-    const senders = ROLES.filter(role => this.rbac(role, serviceRole));
-    if (!senders.length) {
+    if (!ROLES.some(role => this.rbac(role, serviceRole))) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, roleCode(serviceRole));
       return "err_permission_denied";
     }
-    const channels = this.planChannels(channel, senders.length);
-    if (this.routeCount >= this.config.maxRouterServices || channels.length !== senders.length) {
+    if (this.routeCount >= this.config.maxRouterServices) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
-    const route: ServiceRoute = { uri, serviceRole, channels, dedicated, published: this.publicationFor?.(uri) };
+    const route: ServiceRoute = { uri, serviceRole, channel, published: this.publicationFor?.(uri) };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
     if (bucket) bucket.push(route);
@@ -338,9 +334,15 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
-    channels.forEach((id, index) => { this.edges[id] = { sender: senders[index]!, route }; });
+    this.byChannel[channel] = route;
     this.routeCount++;
     return "success";
+  }
+
+  assertGuestReceiver(uri: string, role: SecurityRole): void {
+    const route = this.findRoute(uri);
+    assert.ok(route?.serviceRole === role,
+      "Guest receiver requires a matching service route");
   }
 
   lookupService(uri: string): Result<ChannelId, IpcStatus> {
@@ -358,12 +360,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
       return err("err_permission_denied");
     }
-    const channel = route.channels.find(id => this.edges[id]?.sender === caller.role);
-    if (channel === undefined) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
-      return err("err_permission_denied");
-    }
-    return ok(channel);
+    return ok(route.channel);
   }
 
   /**
@@ -388,26 +385,23 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
       return err("err_permission_denied");
     }
-    const edge = this.edges[channel];
-    if (!edge) {
+    const route = this.byChannel[channel];
+    if (!route) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return err("err_not_found");
     }
-    if (edge.sender !== caller.role || !this.rbac(caller.role, edge.route.serviceRole)) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(edge.route.serviceRole));
+    if (!this.rbac(caller.role, route.serviceRole)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
       return err("err_permission_denied");
     }
-    if (edge.route.published?.() === false) return err("err_not_found");
-    // Role-specific TS edges share one destination until reply or cancellation.
-    for (const id of edge.route.channels) {
-      if (this.taskPort.hasRequest(id)) return err("err_busy");
-    }
-    const maxSend = Math.min(8, this.config.maxKvPairsPerMessage);
-    if (entries.length > maxSend) {
-      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, entries.length, maxSend);
+    if (route.published?.() === false) return err("err_not_found");
+    if (this.taskPort.hasRequest(channel)) return err("err_busy");
+    if (entries.length > IPC_KV_SLOTS) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, entries.length, IPC_KV_SLOTS);
       return err("err_message_too_large");
     }
 
+    assert.ok(validKvBatch(entries), "Invalid IPC KV batch");
     const shmHandles = this.ownedHandles(entries, caller.id);
     if (!shmHandles) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 1, 1);
@@ -432,17 +426,18 @@ export class IpcRouter {
     return ok(msg);
   }
 
-  private collectReceivableChannels(caller: { readonly role: SecurityRole; readonly serviceUri?: string }, channel?: ChannelId): ChannelId[] {
+  private collectReceivableChannels(caller: CurrentTaskInfo, channel?: ChannelId): ChannelId[] {
+    const binding = caller.serviceUri;
+    if (binding === undefined) return [];
     const channels: ChannelId[] = [];
-    for (let id = 0; id < this.edges.length; id++) {
-      // Check all edges of this receiver before select publishes any waiter.
-      assert.ok(!this.taskPort.ownsDeliveredRequest(id), "IPC receive before reply");
-      if (channel !== undefined && channel !== id) continue;
-      const edge = this.edges[id];
-      if (!edge || edge.route.serviceRole !== caller.role) continue;
-      if (caller.serviceUri !== undefined && edge.route.uri !== caller.serviceUri) continue;
-      if (caller.serviceUri === undefined && channel === undefined && edge.route.dedicated) continue;
-      if (this.rbac(edge.sender, caller.role)) channels.push(id);
+    // Only management-bound endpoints can grant receive authority. A channel
+    // supplied by a host adapter can narrow that set, never expand it.
+    for (const uri of typeof binding === "string" ? [binding] : binding) {
+      const route = this.findRoute(uri);
+      if (!route || route.serviceRole !== caller.role) continue;
+      assert.ok(!this.taskPort.ownsDeliveredRequest(route.channel), "IPC receive before reply");
+      if (route.published?.() === false || (channel !== undefined && channel !== route.channel)) continue;
+      channels.push(route.channel);
     }
     return channels;
   }
@@ -455,7 +450,7 @@ export class IpcRouter {
     }
     const channels = this.collectReceivableChannels(caller, channel);
     if (!channels.length) {
-      const targetRole = channel === undefined ? undefined : this.edges[channel]?.route.serviceRole;
+      const targetRole = channel === undefined ? undefined : this.byChannel[channel]?.serviceRole;
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(targetRole));
       return err("err_permission_denied");
     }
@@ -487,7 +482,7 @@ export class IpcRouter {
     return ok(msg);
   }
 
-  replyMessage(message: IpcMessage, responseCode: number): IpcStatus {
+  replyMessage(message: IpcMessage, responseCode: number, additions: readonly KvPair[] = []): IpcStatus {
     const caller = this.taskPort.getCurrentTask();
     if (!caller) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
@@ -499,16 +494,20 @@ export class IpcRouter {
     const commit = this.taskPort.replyCommit(message.senderId, message);
     if (!commit) return "err_invalid_response";
     // GOTCHA-IPC-01: response entries may include resources added by the receiver.
-    if (message.entries.length > this.config.maxKvPairsPerMessage) {
-      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, message.entries.length, this.config.maxKvPairsPerMessage);
+    const count = message.entries.length + additions.length;
+    if (count > IPC_KV_SLOTS) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, count, IPC_KV_SLOTS);
       return "err_message_too_large";
     }
-    const handles = this.ownedHandles([...message.entries], caller.id);
+    const rows = [...message.entries, ...additions];
+    if (!validKvBatch(rows)) return "err_invalid_response";
+    const handles = this.ownedHandles(rows, caller.id);
     if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
         message.handles.some(h => !handles.some((rh) => (rh & 0xffff) === (h & 0xffff) && rh === h))) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 4, 3);
       return "err_invalid_ownership";
     }
+    if (additions.length) message.writeCheckedReply(rows);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
       const revoked = this.memory.revokeShared(caller.id, handle);
@@ -521,8 +520,7 @@ export class IpcRouter {
         this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 3);
         return "err_invalid_ownership";
       }
-      const idx = message.handles.indexOf(handle);
-      if (idx >= 0) message.replaceHandle(idx, granted.value.handle);
+      message.returnHandle(handle, granted.value.handle);
     }
     message.responseCode = responseCode;
     message.returnToSender();

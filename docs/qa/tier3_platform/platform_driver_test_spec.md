@@ -18,17 +18,23 @@
 | TEST-HAL-07 | RSP Rawトランスポートの選択可能性 | - | UART/RTTそれぞれで接続し、受信・送信バイト列をそのまま渡す | 双方の物理層でRaw RSPバイト列の送受信が可能で、物理ドライバはパケット解析を行わない | platform_driver.md |
 | TEST-HAL-08 | RSP Parserの責務分離 | Raw RSPバイト列を受信 | platform_driverの出力をDebugger Pluginへ渡し、物理ドライバにチェックサム・ACK/NAK・コマンド解析がないことを確認 | platform_driverはRawバイトの物理入出力と専用Sinkへの受け渡しだけを行い、RSP ParserはDebugger Plugin側にだけ存在する | platform_driver.md |
 | TEST-HAL-26 | ファイルSinkへのロガー出力分離 | `FileLogSink`を`System`へ注入し、標準出力用ドライバを起動 | システムログを1行出力してフラッシュし、ゲストの標準出力へ別のバイト列を書く | ログ行は注入したファイルSinkだけに現れ、標準出力にはゲストのバイト列だけが残る。ログ出力にロガーHALタスクの起動を要求しない | `BufferedLogging`, `HAL_Interface` |
+| TEST-HAL-27 | 正常終了時の発生源停止 | 同一コアでの投函後、または管理操作と重なる ISR の投函前 | 正常終了を要求し、マスク前後の投函を観測する | サービス終了後にマスクし、新着を拒否する。同一コアでは復帰待ちなしで停止できる。重なる場合は開始済み ISR の復帰まで待ち、最終投函を空きありと満杯で各 1 回だけ計上する | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)・[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 
 ### 形式検証の確認項目
 <!-- traceability: {ISR_Safety} {GLOBAL_InterruptWakeup} -->
 
-以下は [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に対する CTL 検証・`guards=False` 変異反証である。
+以下は [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に対する CTL 検証・`guards=False` 変異反証である。同一コアでマスク時に実行中の ISR が残らないことは、別途 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `same_core_masked` で検証する。
 
 | 形式検証ID | 検証項目 | 性質 | 期待結果 |
 | :--- | :--- | :--- | :--- |
 | FORMAL-HAL-01 | ISR によるタスク状態直接更新の禁止 | `AG(Not(bad_direct_update))`（`isr_does_not_update_task_state_directly`） | 通常モデルで成立し、変異モデルで反証される |
 | FORMAL-HAL-02 | 割り込みイベントの協調境界到達保証 | `AG(event_queued -> AF(scheduler_boundary))`（`interrupt_event_reaches_scheduler_boundary`） | 通常モデルで成立し、変異モデルで反証される |
 | FORMAL-HAL-03 | 配送不能の記録 | `delivery_loss_recorded` | FIFO 満杯と後段の引渡し拒否の各経路で記録を経る。記録を飛ばす変異を検出する。 |
+| FORMAL-HAL-04 | 保留中の後続起床 | `held_guest_allows_waiter` | ゲスト保留分を保持したまま後続の受付済み通知で待機タスクを起床する。起床を省く変異を検出する。 |
+| FORMAL-HAL-05 | TCB 保留中の終了 | `unread_exit_recorded` | 起床後、取得前に終了した場合は破棄を記録する。記録を省いてアイドルへ戻る変異を検出する。 |
+| FORMAL-HAL-06 | 置換時の待機登録消費 | `replacement_consumes_waiter_once` | 待機登録 1 件に対する 2 件の通知を TCB 保留と破棄記録に分ける。後続通知を新ゲストへ流す変異を検出する。 |
+| FORMAL-HAL-07 | 終了時の ISR 不在 | `shutdown_requires_quiescence` | 管理操作と ISR が重なる場合に、実行中の ISR を残して終了する変異を検出する。 |
+| FORMAL-HAL-08 | 全体終了の不可逆性 | `shutdown_is_terminal` | 終了後に ISR を再開する変異を検出する。 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {HalFixedBufferBounds} {UartDuplexRingIsolation} {GOTCHA-HAL-03} -->
@@ -53,6 +59,8 @@
 - 結果: 成功23件、失敗0件、skip 0件、xfail 0件。
 
 ## 4. 未検証・スコープ外
+
+- `TEST-HAL-27` は参照実装と概念モデルでの順序検証であり、実機の割り込みマスクや実行中 ISR の復帰確認は未検証。
 
 - 契約レベルの振る舞い（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照。
 - 実ハードウェア（UART/RTT/GPIO/I2C）そのものの電気的特性。

@@ -11,7 +11,7 @@ const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
 const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
 import type { HalResolver } from "../tier2_runtime/hal.ts";
-import type { HostCallBridge, HostCallResult } from "../tier2_runtime/syscall.ts";
+import type { HostCallBridge, HostCallHandler, HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
@@ -46,6 +46,7 @@ export interface WasiAdapterOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly stdinIsEof?: () => boolean;
   readonly onYield?: () => void;
+  readonly procExit?: HostCallHandler;
 }
 
 const UTF8_ENCODER = new TextEncoder();
@@ -198,7 +199,7 @@ function registerFdReadCall(
 ): void {
   bridge.register(modName, "fd_read", (args, memory, callerTaskId): HostCallResult => {
     if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
-    const mapped = hal.mapBuffer(1);
+    const mapped = hal.mapBuffer(0);
     if (!mapped.ok) return { kind: "ok", value: mapBufferErrno(mapped.error) };
     try {
       const iovsPtr = Number(args[1] ?? 0) >>> 0;
@@ -298,11 +299,6 @@ function registerEnvAndClockCalls(
   wasi: NodeWasiSession,
   onYield?: () => void,
 ): void {
-  bridge.register(modName, "proc_exit", (args): HostCallResult => ({
-    kind: "exit",
-    code: Number(args[0] ?? 0) | 0,
-  }));
-
   bridge.register(modName, "sched_yield", (): HostCallResult => {
     onYield?.();
     return { kind: "yield", value: WASI_ERRNO_SUCCESS };
@@ -394,6 +390,10 @@ export function registerWasiPreview1(
   const modName = "wasi_snapshot_preview1";
   const wasi = new NodeWasiSession(opts.args ?? [], opts.env ?? {});
   registerIoCalls(bridge, modName, hal, wasi, stderrSink, opts.stdinIsEof ?? (() => true));
+  // Both the Preview 1 import and fireball_call(0x84) terminate through the guest supervisor.
+  bridge.register(modName, "proc_exit", opts.procExit ?? (() => ({
+    kind: "trap", message: "proc_exit without a guest supervisor",
+  })));
   registerEnvAndClockCalls(bridge, modName, hal, wasi, opts.onYield);
   for (const name of UNSUPPORTED_WASI_CALLS) {
     bridge.register(modName, name, (): HostCallResult => ({ kind: "ok", value: WASI_ERRNO_NOTSUP }));

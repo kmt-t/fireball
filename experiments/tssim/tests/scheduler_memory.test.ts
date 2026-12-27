@@ -33,7 +33,8 @@ test("TEST-COOS-08/10 TEST-SCHED-12: FIFO delivery precedes idle and never runs 
   coos.runUntilIdle();
   assert.deepEqual(log, ["notify", event(2), event(1), "idle"]);
   assert.equal(coos.reschedulePending, false);
-  assert.deepEqual(coos.drainInterrupts(), []);
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 1);
 });
 
 test("TEST-SCHED-14/15: one yield per target, new tasks excluded, late FIFO survives completion", () => {
@@ -81,6 +82,64 @@ test("TEST-COOS-12: IRQ wait is removed before ID reuse and running task cannot 
   coos.runUntilIdle();
   assert.equal(coos.getTaskState(t.value), "blocked_irq");
 });
+
+test("TEST-COOS-18: admission succeeds without a waiter and the boundary accounts for the event", () => {
+  const sys = createSystem();
+  const { coos } = sys;
+  assert.ok(coos.notifyInterrupt(event(7)));
+  assert.equal(coos.queuedInterrupts, 1);
+  assert.equal(coos.interruptDrops, 0);
+  coos.runUntilIdle();
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 1);
+  sys.destroy();
+});
+
+for (const end of ["kill", "shutdown", "fault", "return", "read", "read-then-fault"] as const) {
+  test(`TEST-COOS-18: account for a ready task's pending interrupt on ${end}`, () => {
+    const sys = createSystem();
+    const { coos } = sys;
+    const received: InterruptEvent[] = [];
+    let waiting = false;
+    const task = coos.registerTask("worker", "runtime", () => {
+      if (!waiting) {
+        waiting = true;
+        coos.waitInterrupt(7);
+        return "blocked";
+      }
+      if (end === "read" || end === "read-then-fault") {
+        const irq = coos.waitInterrupt(7);
+        if (irq) received.push(irq);
+      }
+      if (end === "fault" || end === "read-then-fault") throw new Error("worker fault");
+      return "done";
+    });
+    assert.ok(task.ok);
+    coos.runUntilIdle();
+    assert.equal(coos.getTaskState(task.value), "blocked_irq");
+    assert.ok(coos.notifyInterrupt(event(7)));
+    assert.ok(coos.runStep());
+    assert.equal(coos.getTaskState(task.value), "ready");
+    assert.equal(coos.queuedInterrupts, 0);
+    assert.equal(coos.interruptDrops, 0);
+    assert.deepEqual(received, []);
+    if (end === "kill") assert.ok(coos.terminateTask(task.value).ok);
+    else if (end === "shutdown") coos.shutdown();
+    else coos.runUntilIdle();
+    assert.equal(coos.getTaskState(task.value), null);
+    assert.equal(coos.terminateTask(task.value).ok, false);
+    const read = end === "read" || end === "read-then-fault";
+    assert.deepEqual(received, read ? [event(7)] : []);
+    assert.equal(coos.interruptDrops, read ? 0 : 1);
+    if (end === "kill") {
+      assert.ok(coos.registerTask("replacement", "runtime", () => "yield", task.value).ok);
+      assert.equal(coos.runAsTask(task.value, () => coos.waitInterrupt(7)), undefined);
+      assert.equal(coos.getTaskState(task.value), "blocked_irq");
+    }
+    sys.destroy();
+    assert.equal(coos.interruptDrops, read ? 0 : 1);
+  });
+}
 
 test("TEST-COOS-16: handoff completes while pending generation stops chaining", () => {
   const { coos } = createSystem();
@@ -288,3 +347,69 @@ test("TEST-MEM-02: a refused startup loan leaves no runnable guest or occupied T
   assert.deepEqual(sys.runGuest("retry", "main"), { ok: true, value: 1 });
   sys.destroy();
 });
+
+test("TEST-COOS-19: shutdown rejects a stale notification without reopening a generation", () => {
+  const sys = createSystem();
+  const { coos, hal } = sys;
+  const stale = coos.notifyInterrupt.bind(coos);
+  assert.ok(hal.raiseInterrupt(event(7)));
+  sys.destroy();
+  const generation = coos.rescheduleGeneration;
+  assert.equal(coos.state, "shutdown");
+  assert.equal(hal.raiseInterrupt(event(8)), false);
+  assert.throws(() => stale(event(9)), /after COOS shutdown/);
+  assert.equal(coos.runStep(), false);
+  sys.destroy();
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 1);
+  assert.equal(coos.reschedulePending, false);
+  assert.equal(coos.rescheduleGeneration, generation);
+});
+
+test("TEST-HAL-27: service exit precedes masking, including destroy requested from a handler", () => {
+  const order: string[] = [];
+  const sys = createSystem({ services: [{
+    name: "worker",
+    step: worker => {
+      worker.handleRequest(1, () => {
+        sys.destroy();
+        order.push(worker.currentState ?? "absent");
+        if (sys.hal.raiseInterrupt(event(7))) order.push("accepted");
+        return { ok: true, value: 0 };
+      });
+      return "yield";
+    },
+  }] });
+  const mask = sys.hal.quiesceInterrupts.bind(sys.hal);
+  sys.hal.quiesceInterrupts = finish => {
+    order.push(sys.services[0]!.currentState ?? "absent", sys.coos.state);
+    mask(finish);
+  };
+  assert.ok(sys.coos.runStep());
+  assert.deepEqual(order, ["running", "accepted", "absent", "operational"]);
+  assert.equal(sys.coos.state, "shutdown");
+  assert.equal(sys.coos.interruptDrops, 1);
+  assert.equal(sys.hal.raiseInterrupt(event(8)), false);
+});
+
+for (const full of [false, true]) {
+  test(`TEST-HAL-27: drain an entered ISR before kernel shutdown (full=${full})`, () => {
+    const sys = createSystem({ config: { interruptQueueCapacity: 1 } });
+    const { coos, hal } = sys;
+    if (full) assert.ok(hal.raiseInterrupt(event(1)));
+    const publish = coos.notifyInterrupt.bind(coos);
+    coos.notifyInterrupt = e => {
+      // Request shutdown between ISR entry and publication.
+      sys.destroy();
+      assert.equal(coos.state, "operational");
+      assert.equal(hal.raiseInterrupt(event(3)), false);
+      return publish(e);
+    };
+    assert.equal(hal.raiseInterrupt(event(2)), !full);
+    assert.equal(coos.state, "shutdown");
+    assert.equal(coos.queuedInterrupts, 0);
+    assert.equal(coos.reschedulePending, false);
+    assert.equal(coos.interruptDrops, full ? 2 : 1);
+    assert.equal(hal.raiseInterrupt(event(4)), false);
+  });
+}

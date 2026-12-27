@@ -6,11 +6,12 @@ import { readFileSync } from "node:fs";
 
 const kernel = new URL("../../experiments/tssim/src/tier1_core/coos.ts", import.meta.url);
 const changes = {
-  loser: [["this.detachReceivers(receiver);",
-    "receiver.receiveGroup = [channel]; this.detachReceivers(receiver);"]],
+  stale: [["this.detachReceivers(receiver);", ""]],
   late: [["this.detachReceivers(receiver);", ""],
     ["this.wake(receiver);", "this.wake(receiver); this.detachReceivers(receiver);"]],
-  exit: [["this.detachReceivers(tcb);", ""]],
+  // Forget the waiter without unlinking it. Otherwise the ordinary
+  // single-channel exit cleanup would still remove the same registration.
+  exit: [["this.detachReceivers(tcb);", "tcb.waitingChannel = null;"]],
 };
 if (workerData) registerHooks({
   load(url, context, next) {

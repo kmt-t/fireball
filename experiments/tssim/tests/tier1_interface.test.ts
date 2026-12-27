@@ -10,14 +10,14 @@ import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 
 test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxKvPairsPerMessage: 2 };
+  const cfg = DEFAULT_SYSTEM_CONFIG;
   const printk = new BufferedPrintkSink(true);
   const coos = new CoosKernel(cfg, printk);
   const mem = new RuntimeMemory(cfg);
   const ipc = new IpcRouter(cfg, coos, mem, undefined, printk);
 
   const client = coos.registerTask("client", "runtime", () => "yield");
-  const server = coos.registerTask("server", "hal_uart", () => "yield");
+  const server = coos.registerTask("server", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   const unauth = coos.registerTask("gpio", "hal_gpio", () => "yield");
   assert.ok(client.ok && server.ok && unauth.ok);
 
@@ -39,8 +39,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   const tooLarge = coos.runAsTask(client.value, () =>
     ipc.sendMessage(3, [
       { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: shm.value.handle },
-      { typeScope: 1, keyId: 2, value: 0 },
-      { typeScope: 1, keyId: 3, value: 0 },
+      ...Array.from({ length: 8 }, (_, i) => ({ typeScope: 1, keyId: i + 2, value: 0 })),
     ]),
   );
   assert.deepEqual(tooLarge, { ok: false, error: "err_message_too_large" });
@@ -52,7 +51,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
   assert.ok(printk.decodedLines.some((l) => l.includes("IPC: unknown uri routing failed")));
   assert.ok(printk.decodedLines.some((l) => l.includes("IPC: rbac denied")));
-  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: message too large (kv_count=3, max=2)")));
+  assert.ok(printk.decodedLines.some((l) => l.includes("IPC: message too large (kv_count=9, max=8)")));
   assert.ok(printk.decodedLines.some((l) => l.includes("IPC: invalid ownership state (current_state=1, op=1)")));
 
   // Valid send revokes sender ownership -> receive grants server ownership -> reply returns it
@@ -191,7 +190,7 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
   });
 
   // #29: replied blocks are reclaimable (6 consecutive send/recv/reply succeed with maxShmBlocks=1)
-  const srv = coos.registerTask("srv", "hal_uart", () => "yield");
+  const srv = coos.registerTask("srv", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(srv.ok);
   const firstRecv = coos.runAsTask(srv.value, () => ipc.receiveMessage(1));
   assert.ok(firstRecv.ok);

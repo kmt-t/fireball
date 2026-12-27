@@ -26,7 +26,7 @@
 | 8 | ISR通知 | - | `SUSPENDED_CSP`/`READY` | (継続) | **INT イベント投入 → yield点でドレイン → READY 遷移** | TEST-COOS-08 |
 
 ### 2.2 テストケース詳細一覧
-<!-- traceability: {MainLoopReturnGuarantee} {RescheduleGenerationBoundary} -->
+<!-- traceability: {MainLoopReturnGuarantee} {RescheduleGenerationBoundary} {FaultTolerant} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -43,6 +43,9 @@
 | TEST-COOS-11 | ランデブー完了時の単一所有 | 送信側Aが値を保持して待機中 | 受信側Bを到着させ、ランデブー直後の両タスクを確認 | Aの値がクリアされ、Bが値を保持する | [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) |
 | TEST-COOS-12 | ブロックタスク終了時の待機登録解除 | タスクがselect受信待ち、割り込み待ち、または現在実行中 | `task_killed`を呼び、select対象チャネルと割り込みイベントを処理する | 担当チャネルの受信登録と IRQ 登録が解除され、タスクは`TERMINATED`のまま再起床しない。コルーチン参照も破棄される。未登録IDおよび終了済みタスクへの要求は`false`を返し、現在実行中のタスクはアサーションで拒否する | [`os_coos.md`](docs/components/tier1_core/os_coos.md)（タスク状態遷移図） |
 | TEST-COOS-16 | 世代保留中のCSP追加ハンドオフ停止 | `reschedule_pending=true`でCSPランデブーが成立する | `channel_send`/`channel_recv`後の所有権、遷移先の世代観測、追加連鎖を観測する | 所有権移譲と成立に必要な直接遷移は完了する。遷移先の世代観測後に追加連鎖が止まり、スケジューラへ制御が戻る | `{RescheduleGenerationBoundary}` |
+| TEST-COOS-17 | タスク障害の局所化 | タスク A と B が実行可能 | A の実行中に例外を発生させ、次のタスクをディスパッチする | A の障害が記録され、A だけの終了通知が一度発生する。COOS は稼働を維持し、B は復旧操作を待たずに実行できる | [os_coos.md](docs/components/tier1_core/os_coos.md) §4.2 |
+| TEST-COOS-18 | 割り込みの受付と取得前の回収 | 待機先なし、または TCB 格納後に READY | 宛先なしの通知、取得前の強制終了・OS 終了・障害・正常終了、取得後の正常終了・障害を比較 | FIFO に空きがあれば受付成功。宛先なしと未取得終了では各 1 件を破棄し、取得後は 0 件。再終了や ID 再利用による二重計数・再配送なし | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
+| TEST-COOS-19 | 全体終了後の通知禁止 | 割り込みを受け付けた後に全体を終了 | マスク後に信号を発生させ、保存済みの通知入口を直接呼び、終了処理を繰り返す | 新規 ISR は入らず、直接通知は契約違反。FIFO は空で再スケジュール要求は解除済み。世代も破棄数も変わらない | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
 
 ### 2.3 形式検証の確認項目
 
@@ -81,7 +84,14 @@ TEST-COOS の TS 照合範囲は次の通り。
 - 06 は切替指示まで、11 は IPC 取引（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） の所有権までを確認した。C++ の直接コルーチン切替は未検証。
 - 08、10、12、16 は TS のスケジューラ試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で 5 語の引渡し、idle 順序、IRQ 待機解除、実行中の終了拒否、世代保留時の引渡しと復帰指示を確認した。12 の選択待ち解除は選択受信試験で確認した。
 
-- 仕様書に定義した対象ケースは `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16` および `FORMAL-COOS-01..FORMAL-COOS-13` である。
+- 17 は [tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) で診断、終了通知、他タスクの実行を確認する。[coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) では他タスクの実行継続を確認する。
+
+- [coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) の `test_shared_interrupt_fifo` は保留中の後続タスク起床、容量共有、受取先の破棄と件数保存を確認する。`test_interrupt_receiver_replacement` は既存の保留分と同一ベクタの新着が混在する場合に、置換・破棄の各境界で待機登録を 1 回だけ消費することを確認する。
+- 18 は同じ概念モデルの `test_interrupt_acquisition` で TCB 保留中の終了と取得後の終了を比較する。OS 終了と ID 再利用は TS 試験で確認する。
+
+- 19 は [coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) の `test_shutdown_closes_interrupts` で TCB 保留、FIFO 保留、未分類の 3 件の回収と終了後の通知禁止を確認する。
+
+- 仕様書に定義した対象ケースは `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16..TEST-COOS-19` および `FORMAL-COOS-01..FORMAL-COOS-13` である。
 - 概念モデル（[`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py)）および形式モデル（[`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py)）で契約の前提・境界・不変条件を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外

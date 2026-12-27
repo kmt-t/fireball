@@ -7,6 +7,7 @@ import {
   PRINTK_COOS_IRQ_DROP,
   PRINTK_COOS_LONG_SLICE,
   PRINTK_COOS_TASK_CAPACITY,
+  PRINTK_COOS_TASK_FAULT,
   PRINTK_LEVEL_ERROR,
   PRINTK_LEVEL_WARN,
   type PrintkEventSink,
@@ -18,6 +19,8 @@ import {
   type ChannelId,
   type CoosSystemState,
   type CurrentTaskInfo,
+  type ServiceBinding,
+  serves,
   type InterruptEvent,
   type Result,
   type SchedulerError,
@@ -63,7 +66,7 @@ interface Tcb {
   deadlineNs?: bigint;
   waitingEventMask?: number;
   pendingEventMask: number;
-  readonly serviceUri?: string;
+  readonly serviceUri?: ServiceBinding;
   receiveGroup?: readonly ChannelId[];
   readonly id: TaskId;
   readonly name: string;
@@ -122,7 +125,10 @@ export class CoosKernel implements CurrentTaskPort {
 
   onTaskBoundary?: () => void;
   readonly #onTaskTerminated: ((id: TaskId) => void) | undefined;
-  onUnclaimedInterrupt?: (event: InterruptEvent) => void;
+  private guestRegistered = false;
+  private guestPrefix = 0;
+
+  get queuedInterrupts(): number { return this.interruptQueue.length; }
 
   constructor(
     config: SystemConfig,
@@ -182,22 +188,8 @@ export class CoosKernel implements CurrentTaskPort {
     return out;
   }
 
-  enterRecovery(taskId?: TaskId): void {
-    if (this.systemState === "shutdown") return;
-    this.systemState = "recovery";
-    if (taskId !== undefined && taskId !== this.currentTaskId) {
-      this.terminateTask(taskId);
-    }
-  }
-
-  completeRecovery(): boolean {
-    if (this.systemState !== "recovery") return false;
-    this.systemState = "operational";
-    return true;
-  }
-
   shutdown(): void {
-    this.systemState = "shutdown";
+    if (this.systemState === "shutdown") return;
     this.directSwitchTarget = null;
     for (let id = 1; id <= this.config.maxTasks; id += 1) {
       const tcb = this.tasks[id];
@@ -205,9 +197,13 @@ export class CoosKernel implements CurrentTaskPort {
       tcb.state = "terminated";
       this.terminateTask(id);
     }
-    this.drainInterrupts();
+    this.interruptDropCount += this.interruptQueue.length;
+    this.interruptQueue.clear();
+    this.guestPrefix = 0;
+    this.guestRegistered = false;
     this.pending = false;
     this.roundActive = false;
+    this.systemState = "shutdown";
   }
 
   registerTask(
@@ -215,11 +211,21 @@ export class CoosKernel implements CurrentTaskPort {
     role: SecurityRole,
     stepFn: () => TaskStepOutcome,
     placement?: TaskId | FixedTaskSlot,
-    serviceUri?: string,
+    serviceUri?: ServiceBinding,
   ): Result<TaskId, SchedulerError> {
     if (this.systemState === "shutdown") {
       this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
       return err("task_capacity_exceeded");
+    }
+    // Check before touching the free list. The TCB is the lifetime of the binding.
+    if (serviceUri !== undefined) {
+      const endpoints = typeof serviceUri === "string" ? [serviceUri] : serviceUri;
+      assert.ok(endpoints.length > 0, "Empty service binding");
+      for (const uri of endpoints) {
+        assert.ok(!this.tasks.some(t => t?.serviceUri !== undefined && serves(t.serviceUri, uri)),
+          "Service already active: " + uri);
+      }
+      if (typeof serviceUri !== "string") serviceUri = Object.freeze([...endpoints]);
     }
     if (this.taskCount >= this.config.maxTasks) {
       this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
@@ -303,6 +309,11 @@ export class CoosKernel implements CurrentTaskPort {
       tcb.waitingChannel = null;
     }
     tcb.cancelMailbox?.();
+    // Waking the task only stages the event. waitInterrupt clears it on receipt.
+    if (tcb.interrupt !== undefined) {
+      tcb.interrupt = undefined;
+      this.interruptDropCount++;
+    }
     const hadDeadline = tcb.deadlineNs !== undefined;
     tcb.deadlineNs = undefined;
     tcb.waitingEventMask = undefined;
@@ -684,23 +695,14 @@ export class CoosKernel implements CurrentTaskPort {
   private finishRound(): void {
     if (!this.roundActive || this.tasks.some(t => t && this.needsYield(t))) return;
     this.roundActive = false;
-    this.pending = !this.interruptQueue.isEmpty;
+    this.pending = this.interruptQueue.length > this.guestPrefix;
     if (this.pending) this.generation++;
   }
 
   private beginRound(): void {
     while (this.pending && !this.roundActive) {
       this.roundActive = true;
-      for (const event of this.drainInterrupts()) {
-        const task = this.tasks.find(t => t?.waitingVector === event.vectorId);
-        if (!task) {
-          this.onUnclaimedInterrupt?.(event);
-          continue;
-        }
-        task.waitingVector = undefined;
-        task.interrupt = event;
-        this.wake(task);
-      }
+      this.routeInterrupts();
       // Snapshot after wakeups. A task that becomes ready later cannot join this round.
       for (const task of this.tasks) {
         if (task?.state === "ready" && task.createdGeneration < this.generation) {
@@ -715,6 +717,9 @@ export class CoosKernel implements CurrentTaskPort {
    * ISR-safe enqueue: never mutates task states directly (interrupt_boundary_model.py).
    */
   notifyInterrupt(event: InterruptEvent): boolean {
+    // Simulator contract check only. Hardware must mask and drain ISR sources
+    // upstream, before kernel teardown, without polling COOS on the ISR path.
+    assert.equal(this.systemState, "operational", "Interrupt notification after COOS shutdown");
     const okPush = this.interruptQueue.push({ ...event });
     if (okPush && !this.pending) {
       this.pending = true;
@@ -727,14 +732,45 @@ export class CoosKernel implements CurrentTaskPort {
     return okPush;
   }
 
-  drainInterrupts(): InterruptEvent[] {
-    const drained: InterruptEvent[] = [];
-    while (true) {
-      const ev = this.interruptQueue.pop();
-      if (ev === undefined) break;
-      drained.push(ev);
+  /** Only new arrivals compete for task waiters. A classified event cannot
+   * be claimed by a waiter registered later, even during a long guest fault. */
+  private routeInterrupts(): void {
+    this.guestPrefix = this.interruptQueue.consumeWhere(this.guestPrefix, event => {
+      const task = this.tasks.find(t => t?.waitingVector === event.vectorId);
+      if (task) {
+        task.waitingVector = undefined;
+        task.interrupt = event;
+        this.wake(task);
+        return true;
+      }
+      if (this.guestRegistered) return false;
+      this.interruptDropCount++;
+      return true;
+    });
+  }
+
+  /** Classify the old snapshot before switching the guest receiver. Each
+   * waiter consumes one record; only guest-bound records remain to discard. */
+  publishInterruptReceiver(active: boolean): void {
+    if (this.guestRegistered) {
+      this.routeInterrupts();
+      this.interruptDropCount += this.guestPrefix;
+      while (this.guestPrefix > 0) {
+        this.interruptQueue.pop();
+        this.guestPrefix--;
+      }
     }
-    return drained;
+    this.guestRegistered = active;
+  }
+
+  /** The receiver pulls only at a cooperative boundary. Never dequeue the
+   * next event before the current callback has finished without a fault. */
+  deliverInterrupts(receive: (event: InterruptEvent) => boolean): void {
+    if (!this.roundActive) this.routeInterrupts();
+    while (this.guestPrefix > 0) {
+      this.guestPrefix--;
+      if (!receive(this.interruptQueue.pop()!)) break;
+    }
   }
 
   onIdle(hook: () => void): void {
@@ -770,6 +806,10 @@ export class CoosKernel implements CurrentTaskPort {
     tcb.state = "running";
     try {
       return tcb.stepFn();
+    } catch {
+      // Only the task body is inside the fault boundary. Reuse normal teardown.
+      this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_FAULT, tcb.id);
+      return "done";
     } finally {
       this.currentTaskId = null;
       const elapsed = this.sliceClock() - start;
@@ -813,17 +853,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.finishRound();
       return true;
     }
-    let outcome: TaskStepOutcome;
-    try {
-      outcome = this.runTaskSlice(tcb);
-    } catch {
-      this.enterRecovery();
-      if (this.tasks[id] === tcb) {
-        tcb.state = "terminated";
-        this.terminateTask(id);
-      }
-      return true;
-    }
+    const outcome = this.runTaskSlice(tcb);
     if (this.tasks[id] !== tcb) {
       return true;
     }

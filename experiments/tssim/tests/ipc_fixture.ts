@@ -11,7 +11,7 @@ export function fixture() {
     assert.ok(t.ok);
     return t.value;
   }
-  const runtime = task("runtime"), debuggerId = task("debugger"), server = task("core_service");
+  const runtime = task("runtime"), debuggerId = task("debugger"), server = task("core_service", uri);
   assert.equal(ipc.registerService(uri, "core_service", 3), "success");
   const lookup = (id: number, name = uri) => {
     const result = coos.runAsTask(id, () => ipc.lookupService(name));

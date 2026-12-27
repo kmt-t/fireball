@@ -47,7 +47,16 @@ def observe(event: str) -> dict[str, object]:
     after = snapshot()
     state = "ready" if receiver in router._ready else None
     router.current_service, router.current_task_role = receiver, Role.CORE_SERVICE
-    message = router.receive()
+    if event == "terminate":
+        try:
+            router.receive()
+        except PermissionError as error:
+            assert error.args == ("ERR_PERMISSION_DENIED",)
+        else:
+            raise AssertionError("Terminated receiver kept its binding")
+        message = None
+    else:
+        message = router.receive()
     delivered = (
         None if message is None else next(k for k, v in ids.items() if message.sender_id == v)
     )

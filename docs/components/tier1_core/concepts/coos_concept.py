@@ -175,15 +175,28 @@ class Channel(Generic[MsgT]):
 class TaskControlBlock:
     """TCB tracking coroutine execution and rendezvous transfer states."""
 
-    __slots__ = ("coro", "id", "last_seen_generation", "pending_val", "received_val", "state")
+    __slots__ = (
+        "coro",
+        "id",
+        "last_seen_generation",
+        "pending_irq",
+        "pending_val",
+        "received_val",
+        "state",
+    )
 
     def __init__(self, task_id: str, coro: Generator | None = None):
         self.id = task_id
         self.coro = coro
         self.state = TaskState.READY
         self.last_seen_generation = 0
+        self.pending_irq: int | None = None
         self.pending_val: object | None = None
         self.received_val: object | None = None
+
+
+class TaskFault(Exception):
+    """An isolated task fault. Kernel invariant failures must still propagate."""
 
 
 class COOSKernel:
@@ -192,9 +205,18 @@ class COOSKernel:
         self.ready_queue: list[str] = []
         self.current_task: str | None = None
         self.channels: dict[str, Channel] = {}
+        self.shutdown_complete = False
         self.interrupt_event_queue: list[int] = []  # Bounded FIFO model for IRQ IDs
         self.dropped_interrupt_events = 0
-        self.irq_waiters: dict[int, list[str]] = {}  # irq_id -> [task_ids]
+        self.irq_waiters: dict[int, str] = {}
+        self.guest_registered = False
+        self.guest_prefix = 0
+        # Ghost counters for the executable accounting invariant.
+        self.interrupt_attempts = 0
+        self.task_placements = 0
+        self.task_reads = 0
+        self.unread_drops = 0
+        self.guest_handoffs = 0
         self.max_consecutive_handoffs = max_consecutive_handoffs
         self.consecutive_handoffs = 0
         self.idle_hook_called = False
@@ -228,9 +250,10 @@ class COOSKernel:
             self.reschedule_pending
             and self.round_target_generation == self.reschedule_generation
             and not self.round_target_ids
-            and not self.interrupt_event_queue
         ):
-            self.reschedule_pending = False
+            self.reschedule_pending = len(self.interrupt_event_queue) > self.guest_prefix
+            if self.reschedule_pending:
+                self.reschedule_generation += 1
             self.round_target_generation = 0
 
     def observe_reschedule_generation(self, task_id: str | None = None) -> bool:
@@ -248,6 +271,7 @@ class COOSKernel:
         return not already_seen
 
     def register_task(self, task_id: str, coroutine: Generator) -> None:
+        assert not self.shutdown_complete
         assert task_id not in self.tasks, f"Task {task_id} already registered"
         self.tasks[task_id] = TaskControlBlock(task_id, coroutine)
         self.tasks[task_id].last_seen_generation = self.reschedule_generation
@@ -339,6 +363,8 @@ class COOSKernel:
     # --- Interrupt Handling ---
     def notify_interrupt(self, irq_id: int) -> bool:
         """{ISR_Safety}: enqueue without blocking; drop and count on FIFO full."""
+        assert not self.shutdown_complete, "Interrupt notification after COOS shutdown"
+        self.interrupt_attempts += 1
         if len(self.interrupt_event_queue) >= FB_CONF_INTERRUPT_QUEUE_SIZE:
             self.dropped_interrupt_events += 1
             return False
@@ -348,27 +374,105 @@ class COOSKernel:
             self.reschedule_pending = True
         return True
 
+    def check_interrupts(self) -> None:
+        queued = len(self.interrupt_event_queue)
+        assert 0 <= self.guest_prefix <= queued <= FB_CONF_INTERRUPT_QUEUE_SIZE
+        staged = sum(t.pending_irq is not None for t in self.tasks.values())
+        assert self.task_placements == staged + self.task_reads + self.unread_drops
+        assert self.interrupt_attempts == (
+            queued + staged + self.task_reads + self.guest_handoffs + self.dropped_interrupt_events
+        )
+
+    def publish_interrupt_receiver(self, active: bool) -> None:
+        if self.guest_registered:
+            self.drain_interrupts()
+            self.dropped_interrupt_events += self.guest_prefix
+            del self.interrupt_event_queue[: self.guest_prefix]
+            self.guest_prefix = 0
+        self.guest_registered = active
+        self.check_interrupts()
+
     def drain_interrupts(self) -> None:
-        """Called at yield point: wake up tasks waiting on received IRQs."""
-        while self.interrupt_event_queue:
-            irq_id = self.interrupt_event_queue.pop(0)
-            waiters = self.irq_waiters.pop(irq_id, [])
-            for t_id in waiters:
-                if self.tasks[t_id].state in (
-                    TaskState.BLOCKED,
-                    TaskState.SUSPENDED_CSP,
-                ):
-                    self.tasks[t_id].state = TaskState.READY
-                    self.ready_queue.append(t_id)
+        """Classify the fresh suffix once; retain guest events in the same FIFO."""
+        while self.guest_prefix < len(self.interrupt_event_queue):
+            irq_id = self.interrupt_event_queue[self.guest_prefix]
+            waiter = self.irq_waiters.pop(irq_id, None)
+            if waiter is not None and self.tasks[waiter].state == TaskState.BLOCKED:
+                assert self.tasks[waiter].pending_irq is None
+                self.tasks[waiter].pending_irq = irq_id
+                self.tasks[waiter].state = TaskState.READY
+                self.ready_queue.append(waiter)
+                self.task_placements += 1
+            elif self.guest_registered:
+                self.guest_prefix += 1
+                continue
+            else:
+                self.dropped_interrupt_events += 1
+            self.interrupt_event_queue.pop(self.guest_prefix)
+        self.check_interrupts()
+
+    def take_guest_interrupt(self, *, ready: bool) -> int | None:
+        if not ready or not self.guest_prefix:
+            return None
+        self.guest_prefix -= 1
+        self.guest_handoffs += 1
+        event = self.interrupt_event_queue.pop(0)
+        self.check_interrupts()
+        return event
 
     def wait_for_interrupt(self, irq_id: int) -> tuple[ChannelAction, str]:
         task_id = self.current_task
         assert task_id is not None
-        self.irq_waiters.setdefault(irq_id, []).append(task_id)
+        assert self.tasks[task_id].pending_irq is None
+        assert irq_id not in self.irq_waiters
+        self.irq_waiters[irq_id] = task_id
         self.tasks[task_id].state = TaskState.BLOCKED
         self._remove_round_target(task_id)
         self._complete_reschedule_if_ready()
         return (ChannelAction.BLOCK_IRQ, str(irq_id))
+
+    def take_task_interrupt(self, irq_id: int) -> int:
+        assert self.current_task is not None
+        tcb = self.tasks[self.current_task]
+        assert tcb.pending_irq == irq_id
+        tcb.pending_irq = None
+        self.task_reads += 1
+        self.check_interrupts()
+        return irq_id
+
+    def _terminate_task(self, task_id: str) -> None:
+        tcb = self.tasks[task_id]
+        if tcb.state == TaskState.TERMINATED:
+            return
+        if tcb.pending_irq is not None:
+            tcb.pending_irq = None
+            self.unread_drops += 1
+            self.dropped_interrupt_events += 1
+        vector = next((v for v, owner in self.irq_waiters.items() if owner == task_id), None)
+        if vector is not None:
+            del self.irq_waiters[vector]
+        if task_id in self.ready_queue:
+            self.ready_queue.remove(task_id)
+        tcb.state = TaskState.TERMINATED
+        self._remove_round_target(task_id)
+        self._complete_reschedule_if_ready()
+        self.check_interrupts()
+
+    def shutdown(self) -> None:
+        """Final cooperative boundary, entered after interrupt-source quiescence."""
+        if self.shutdown_complete:
+            return
+        assert self.current_task is None
+        for task_id in self.tasks:
+            self._terminate_task(task_id)
+        self.dropped_interrupt_events += len(self.interrupt_event_queue)
+        self.interrupt_event_queue.clear()
+        self.guest_prefix = 0
+        self.guest_registered = False
+        self.reschedule_pending = False
+        self.round_target_generation = 0
+        self.shutdown_complete = True
+        self.check_interrupts()
 
     # --- Main Dispatcher & Idle Loop ---
     def idle_hook(self) -> None:
@@ -378,7 +482,10 @@ class COOSKernel:
 
     def run_step(self) -> bool:
         """Executes one scheduling step. Returns False when all tasks terminated."""
-        self.drain_interrupts()
+        if self.shutdown_complete:
+            return False
+        if not self.round_target_generation:
+            self.drain_interrupts()
         self._begin_reschedule_round()
         # Check for active tasks
         active_tasks = [t for t in self.tasks.values() if t.state != TaskState.TERMINATED]
@@ -413,10 +520,8 @@ class COOSKernel:
                 self.ready_queue.insert(0, next_task)
             elif action in (ChannelAction.BLOCK, ChannelAction.BLOCK_IRQ):
                 pass  # Task already in SUSPENDED_CSP or BLOCKED state
-        except StopIteration:
-            tcb.state = TaskState.TERMINATED
-            self._remove_round_target(task_id)
-            self._complete_reschedule_if_ready()
+        except (StopIteration, TaskFault):
+            self._terminate_task(task_id)
 
         self.current_task = None
         return True
@@ -425,6 +530,30 @@ class COOSKernel:
 # ==============================================================================
 # Simulation / Verification Tests
 # ==============================================================================
+
+
+def test_task_fault_is_local() -> None:
+    kernel = COOSKernel()
+    ran: list[str] = []
+
+    def faulty() -> Generator[tuple[ChannelAction, str | None], None, None]:
+        yield ChannelAction.YIELD, None
+        raise TaskFault
+
+    def peer() -> Generator[tuple[ChannelAction, str | None], None, None]:
+        ran.append("before")
+        yield ChannelAction.YIELD, None
+        ran.append("after")
+
+    kernel.register_task("bad", faulty())
+    kernel.register_task("peer", peer())
+    for _ in range(3):
+        assert kernel.run_step()
+    assert kernel.current_task is None
+    assert kernel.tasks["bad"].state == TaskState.TERMINATED
+    assert kernel.ready_queue == ["peer"]
+    assert kernel.run_step() and ran == ["before", "after"]
+    assert not kernel.run_step()
 
 
 def test_coos_synchronous_rendezvous() -> None:
@@ -577,6 +706,7 @@ def test_coos_interrupt_wakeup() -> None:
     def irq_task() -> Generator[tuple[ChannelAction, str | None], None, None]:
         action, arg = kernel.wait_for_interrupt(16)
         yield (action, arg)
+        assert kernel.take_task_interrupt(16) == 16
         irq_received.append("IRQ_16_PROCESSED")
 
     kernel.register_task("worker", irq_task())
@@ -613,6 +743,129 @@ def test_coos_interrupt_fifo_drops_when_full() -> None:
     assert kernel.interrupt_event_queue == list(range(FB_CONF_INTERRUPT_QUEUE_SIZE))
     assert kernel.dropped_interrupt_events == 1
     assert kernel.reschedule_generation == generation
+
+
+def test_interrupt_acquisition() -> None:
+    for end in ("kill", "return", "fault", "read", "read_then_fault"):
+        kernel = COOSKernel()
+
+        def worker() -> Generator[tuple[ChannelAction, str | None], None, None]:
+            yield kernel.wait_for_interrupt(0)
+            if end in ("read", "read_then_fault"):
+                assert kernel.take_task_interrupt(0) == 0
+            if end in ("fault", "read_then_fault"):
+                raise TaskFault
+
+        kernel.register_task("worker", worker())
+        kernel.run_step()
+        assert kernel.notify_interrupt(0)
+        kernel.run_step()
+        assert kernel.tasks["worker"].pending_irq == 0
+        assert kernel.task_reads == kernel.dropped_interrupt_events == 0
+        if end == "kill":
+            kernel._terminate_task("worker")
+        else:
+            kernel.run_step()
+        kernel._terminate_task("worker")
+        assert kernel.tasks["worker"].pending_irq is None
+        assert kernel.task_reads == int(end in ("read", "read_then_fault"))
+        assert kernel.dropped_interrupt_events == kernel.unread_drops == 1 - kernel.task_reads
+        kernel.check_interrupts()
+
+
+def test_shutdown_closes_interrupts() -> None:
+    kernel = COOSKernel()
+
+    def worker() -> Generator[tuple[ChannelAction, str | None], None, None]:
+        yield kernel.wait_for_interrupt(7)
+
+    kernel.register_task("worker", worker())
+    kernel.publish_interrupt_receiver(True)
+    kernel.run_step()
+    assert kernel.notify_interrupt(7) and kernel.notify_interrupt(8)
+    kernel.run_step()
+    assert kernel.tasks["worker"].pending_irq == 7 and kernel.guest_prefix == 1
+    assert kernel.notify_interrupt(9)
+    kernel.shutdown()
+    generation = kernel.reschedule_generation
+    try:
+        kernel.notify_interrupt(10)
+    except AssertionError as error:
+        assert "after COOS shutdown" in str(error)
+    else:
+        raise AssertionError("Stale ISR accepted")
+    kernel.shutdown()
+    assert not kernel.run_step() and not kernel.reschedule_pending
+    assert kernel.reschedule_generation == generation
+    assert not kernel.interrupt_event_queue
+    assert kernel.interrupt_attempts == kernel.dropped_interrupt_events == 3
+    assert kernel.unread_drops == 1
+
+
+def test_interrupt_receiver_replacement() -> None:
+    for active in (True, False):
+        kernel = COOSKernel()
+        kernel.publish_interrupt_receiver(True)
+
+        def worker() -> Generator[tuple[ChannelAction, str | None], None, None]:
+            yield kernel.wait_for_interrupt(7)
+            assert kernel.take_task_interrupt(7) == 7
+
+        kernel.register_task("worker", worker())
+        kernel.run_step()
+        assert kernel.notify_interrupt(8)
+        kernel.run_step()  # Already classified for the old guest.
+        assert kernel.guest_prefix == 1
+        assert kernel.notify_interrupt(7)
+        assert kernel.notify_interrupt(7)
+        assert kernel.notify_interrupt(9)
+        kernel.publish_interrupt_receiver(active)
+        assert kernel.tasks["worker"].pending_irq == 7
+        assert kernel.task_placements == 1 and kernel.task_reads == 0
+        assert kernel.dropped_interrupt_events == 3
+        assert not kernel.interrupt_event_queue
+        assert kernel.take_guest_interrupt(ready=True) is None
+        kernel.run_step()
+        kernel.run_step()
+        assert kernel.task_reads == 1
+        assert kernel.notify_interrupt(7)
+        kernel.drain_interrupts()
+        assert kernel.take_guest_interrupt(ready=True) == (7 if active else None)
+        kernel.check_interrupts()
+
+
+def test_shared_interrupt_fifo() -> None:
+    kernel = COOSKernel()
+    kernel.publish_interrupt_receiver(True)
+    assert kernel.notify_interrupt(256)
+    kernel.run_step()
+    assert not kernel.reschedule_pending
+    assert kernel.take_guest_interrupt(ready=False) is None
+
+    def worker() -> Generator[tuple[ChannelAction, str | None], None, None]:
+        yield kernel.wait_for_interrupt(7)
+
+    kernel.register_task("worker", worker())
+    kernel.run_step()
+    assert kernel.notify_interrupt(7)
+    assert kernel.notify_interrupt(257)
+    kernel.run_step()
+    assert kernel.task_placements == 1
+    assert kernel.tasks["worker"].pending_irq == 7
+    assert kernel.interrupt_event_queue == [256, 257]
+    assert kernel.take_guest_interrupt(ready=True) == 256
+    assert kernel.take_guest_interrupt(ready=False) is None
+    for _ in range(FB_CONF_INTERRUPT_QUEUE_SIZE - 1):
+        assert kernel.notify_interrupt(258)
+    assert not kernel.notify_interrupt(259)
+    kernel.check_interrupts()
+    assert kernel.take_guest_interrupt(ready=True) == 257
+    kernel.publish_interrupt_receiver(False)
+    assert not kernel.interrupt_event_queue
+    assert kernel.dropped_interrupt_events == FB_CONF_INTERRUPT_QUEUE_SIZE
+    assert kernel.notify_interrupt(999)
+    kernel.drain_interrupts()
+    assert kernel.dropped_interrupt_events == FB_CONF_INTERRUPT_QUEUE_SIZE + 1
 
 
 def test_shared_block_move_semantics_across_rendezvous() -> None:
@@ -721,11 +974,16 @@ def test_shared_block_move_semantics_across_rendezvous() -> None:
 
 if __name__ == "__main__":
     test_task_layout()
+    test_task_fault_is_local()
     test_coos_synchronous_rendezvous()
     test_value_has_exactly_one_owner_across_a_rendezvous()
     test_one_waiter_per_channel_is_enforced()
     test_consecutive_handoff_limit_forces_yield()
     test_coos_interrupt_wakeup()
     test_coos_interrupt_fifo_drops_when_full()
+    test_shared_interrupt_fifo()
+    test_interrupt_receiver_replacement()
+    test_shutdown_closes_interrupts()
+    test_interrupt_acquisition()
     test_shared_block_move_semantics_across_rendezvous()
     print("[PASS] All COOS concept tests passed successfully.")

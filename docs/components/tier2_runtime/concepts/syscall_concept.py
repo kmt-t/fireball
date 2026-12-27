@@ -9,14 +9,16 @@ vmmio_concept.py.
 
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn
 
 from docs.components.tier1_interface.concepts.ipc_router_concept import (
+    IPC_KV_BYTES,
     IPC_RESPONSE_PENDING,
     Channel,
     IPCMessage,
     IPCRouter,
     Role,
+    valid_kv_batch,
 )
 
 BACKS = [
@@ -30,7 +32,27 @@ class WasiErrno:
     BUSY = 10
     CANCELED = 11
     FAULT = 21
+    INVAL = 28
+    MSGSIZE = 35
+    NOENT = 44
     NOSYS = 52
+    NOTRECOVERABLE = 56
+    PERM = 63
+
+
+IPC_ERRNO = MappingProxyType(
+    {
+        "COMPLETED": WasiErrno.SUCCESS,
+        "ERR_PERMISSION_DENIED": WasiErrno.PERM,
+        "ERR_NOT_FOUND": WasiErrno.NOENT,
+        "ERR_BUSY": WasiErrno.BUSY,
+        "ERR_MESSAGE_TOO_LARGE": WasiErrno.MSGSIZE,
+        "ERR_INVALID_OWNERSHIP": WasiErrno.INVAL,
+        "ERR_INVALID_RESPONSE": WasiErrno.INVAL,
+        "ERR_CANCELLED": WasiErrno.CANCELED,
+        "ERR_RECOVERY_FAILED": WasiErrno.NOTRECOVERABLE,
+    }
+)
 
 
 class SyscallResult(NamedTuple):
@@ -41,6 +63,14 @@ class SyscallResult(NamedTuple):
 
 class GuestExit(Exception):
     """Control transfer to the COOS exit boundary. No guest return value."""
+
+    def __init__(self, code: int) -> None:
+        self.code = code & 0xFFFF_FFFF
+        super().__init__(self.code)
+
+
+class GuestTrap(Exception):
+    """The guest violated its execution protocol."""
 
 
 class GuestSupervisor:
@@ -54,15 +84,33 @@ class GuestSupervisor:
         self.stopping = False
         self.pending: str | None = None
 
-    def request(self, action: str) -> int:
-        if action == "SYS_RESET" and not self.boot:
-            return WasiErrno.NOSYS
+    def _completion_status(self) -> int:
         if self.current is None or self.current is not self.active:
             return WasiErrno.ACCES
-        if (self.stopping and action == "SYS_RESET") or self.busy or self.pending:
+        if self.busy or self.pending:
+            return WasiErrno.BUSY
+        return WasiErrno.SUCCESS
+
+    def finish_call(self, depth: int, result: object) -> object:
+        """The caller depth comes from the runtime. Only the entry releases its task."""
+        if depth > 0:
+            return result
+        status = self._completion_status()
+        if status != WasiErrno.SUCCESS:
+            raise GuestTrap(status)
+        self.current = None
+        return result
+
+    def request(self, action: str, code: int = 0) -> int:
+        if action == "SYS_RESET" and not self.boot:
+            return WasiErrno.NOSYS
+        status = self._completion_status()
+        if status != WasiErrno.SUCCESS:
+            return status
+        if self.stopping and action == "SYS_RESET":
             return WasiErrno.BUSY
         self.pending = action
-        raise GuestExit
+        raise GuestExit(code)
 
     def exited(self, owner: object, reclaim: Callable[[], None]) -> None:
         if not self.pending or owner is not self.active:
@@ -85,7 +133,11 @@ class SyscallDispatcher:
             0x03: "SYS_RESET",
             0x10: "MMIO_READ32",
             0x40: "IPC_SEND",
+            0x41: "IPC_RECV",
+            0x42: "IPC_LOOKUP",
+            0x43: "IPC_REPLY",
             0x80: "WASI_FD_WRITE",
+            0x84: "WASI_PROC_EXIT",
         }
     )
 
@@ -94,21 +146,16 @@ class SyscallDispatcher:
         guest_memory_size: int,
         send: Callable[[int, int, int, int], int] | None = None,
         supervisor: GuestSupervisor | None = None,
+        *,
+        ipc_calls: Mapping[int, Callable[[int, int, int, int], int]] | None = None,
     ) -> None:
         self.supervisor = supervisor
-        self.send = send
+        self.ipc_calls = dict(ipc_calls or {})
+        if send is not None:
+            self.ipc_calls[0x40] = send
         if guest_memory_size <= 0:
             raise ValueError("guest_memory_size must be positive")
         self.guest_memory_size = guest_memory_size
-
-    @staticmethod
-    def encode_ipc_values(data: bytes | bytearray) -> list[tuple[int, int]]:
-        """IPC_SEND copies guest values. Only the host supplies the u32 type tag."""
-        if len(data) > 28:
-            raise ValueError("EMSGSIZE")
-        words = [len(data)]
-        words.extend(int.from_bytes(data[i : i + 4], "little") for i in range(0, len(data), 4))
-        return [((1 << 24) | i, word) for i, word in enumerate(words)]
 
     @staticmethod
     def pack_args(args: tuple[int, ...]) -> tuple[int, int, int, int, int, int]:
@@ -126,6 +173,13 @@ class SyscallDispatcher:
             and size <= self.guest_memory_size - offset
         )
 
+    def proc_exit(self, code: int) -> NoReturn:
+        if self.supervisor is None:
+            raise GuestTrap(WasiErrno.NOSYS)
+        # Acceptance transfers control with GuestExit. No errno can return to WASI.
+        status = self.supervisor.request("SYS_HALT", code)
+        raise GuestTrap(status)
+
     def dispatch(
         self,
         syscall_id: int,
@@ -136,15 +190,34 @@ class SyscallDispatcher:
         handler = self.handlers.get(syscall_id)
         if handler is None:
             return SyscallResult(WasiErrno.NOSYS, None, packed_args)
+        if handler == "WASI_PROC_EXIT":
+            self.proc_exit(packed_args[0])
         if guest_range is not None and not self.validate_guest_range(*guest_range):
             return SyscallResult(WasiErrno.FAULT, handler, packed_args)
         if handler in ("SYS_HALT", "SYS_RESET"):
             errno = self.supervisor.request(handler) if self.supervisor else WasiErrno.NOSYS
             return SyscallResult(errno, handler, packed_args)
-        if handler == "IPC_SEND":
-            if self.send is None:
+        if 0x40 <= syscall_id <= 0x43:
+            call = self.ipc_calls.get(syscall_id)
+            if call is None:
                 return SyscallResult(WasiErrno.NOSYS, handler, packed_args)
-            return SyscallResult(self.send(*packed_args[:4]), handler, packed_args)
+            if syscall_id == 0x43:
+                _, _, off, length = packed_args[:4]
+                if length > IPC_KV_BYTES:
+                    return SyscallResult(WasiErrno.MSGSIZE, handler, packed_args)
+                if length and not self.validate_guest_range(off, length):
+                    return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+            if syscall_id == 0x40:
+                _, off, length, ptr = packed_args[:4]
+                if length > IPC_KV_BYTES:
+                    return SyscallResult(WasiErrno.MSGSIZE, handler, packed_args)
+                if not self.validate_guest_range(
+                    off, IPC_KV_BYTES
+                ) or not self.validate_guest_range(ptr, 8):
+                    return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+                if off < ptr + 8 and ptr < off + IPC_KV_BYTES:
+                    return SyscallResult(WasiErrno.INVAL, handler, packed_args)
+            return SyscallResult(call(*packed_args[:4]), handler, packed_args)
         return SyscallResult(WasiErrno.SUCCESS, handler, packed_args)
 
     def fireball_call(
@@ -165,81 +238,389 @@ class SyscallDispatcher:
         )
 
 
+def lookup_handle(router: IPCRouter, uri: str, output: memoryview) -> int:
+    """The caller has validated the URI and the four-byte output range."""
+    status, channel = router.lookup(uri)
+    if channel is not None:
+        assert status == "COMPLETED"
+        output[:] = (channel.slot.number + 1).to_bytes(4, "little")
+    return IPC_ERRNO[status]
+
+
+def read_kv(data: bytes) -> list[tuple[int, int]]:
+    if len(data) % 8 or len(data) > IPC_KV_BYTES:
+        raise ValueError("Invalid KV length")
+    rows: list[tuple[int, int]] = []
+    for i in range(0, len(data), 8):
+        value = int.from_bytes(data[i : i + 4], "little")
+        key = int.from_bytes(data[i + 4 : i + 8], "little")
+        if key >> 24 == 0x41 and (not value >> 16 or not value & 0xFFFF):
+            raise ValueError("Invalid resource representation")
+        rows.append((key, value))
+    if not valid_kv_batch(rows):
+        raise ValueError("Invalid KV batch")
+    return rows
+
+
+def write_kv(entries: list[tuple[int, int]]) -> bytes:
+    return b"".join(v.to_bytes(4, "little") + k.to_bytes(4, "little") for k, v in entries)
+
+
+def receive_bound(
+    router: IPCRouter, output: memoryview | None = None
+) -> tuple[int, IPCMessage | None] | None:
+    """No result while waiting. A permission failure completes immediately."""
+    if output is not None and len(output) < IPC_KV_BYTES:
+        return WasiErrno.MSGSIZE, None
+    try:
+        message = router.receive()
+    except PermissionError as error:
+        return IPC_ERRNO[error.args[0]], None
+    if message is None:
+        return None
+    try:
+        data = write_kv(message.entries)
+        read_kv(data)
+    except (ValueError, OverflowError) as error:
+        raise GuestTrap("Invalid delivered KV") from error
+    if output is not None:
+        output[: len(data)] = data
+    return IPC_ERRNO["COMPLETED"], message
+
+
+def reply_bound(router: IPCRouter, request: IPCMessage, code: int, data: bytes = b"") -> int:
+    if len(data) > IPC_KV_BYTES:
+        return WasiErrno.MSGSIZE
+    try:
+        additions = read_kv(data)
+    except ValueError:
+        return WasiErrno.INVAL
+    return IPC_ERRNO[router.reply(request, code, additions)]
+
+
 def send_on_bound_channel(
     router: IPCRouter,
     channel: Channel,
-    data: bytes,
+    data: bytearray,
+    length: int,
     output: memoryview,
     await_completion: Callable[[], None],
 ) -> int:
     """After preflight, only the Runtime hands control to COOS."""
-    message = IPCMessage(SyscallDispatcher.encode_ipc_values(data))
-    status, _ = router.send(channel, message)
-    if status == "ERR_BUSY":
-        return WasiErrno.BUSY
-    assert status == "COMPLETED"
+    if length > IPC_KV_BYTES:
+        return WasiErrno.MSGSIZE
+    if len(data) < IPC_KV_BYTES or len(output) < 8:
+        return WasiErrno.FAULT
+    try:
+        original = read_kv(bytes(data[:length]))
+        request = IPCMessage(original)
+    except ValueError:
+        return WasiErrno.INVAL
+    status, message = router.send(channel, request)
+    if status != "COMPLETED":
+        return IPC_ERRNO[status]
+    assert isinstance(message, IPCMessage)
     await_completion()
     if message.cancelled:
-        return WasiErrno.CANCELED
+        returned = dict(message.entries)
+        for i, (key, _) in enumerate(original):
+            if key >> 24 == 0x41:
+                data[i * 8 : i * 8 + 4] = returned[key].to_bytes(4, "little")
+        return IPC_ERRNO["ERR_RECOVERY_FAILED" if message.recovery_failed else "ERR_CANCELLED"]
     assert message.response_code != IPC_RESPONSE_PENDING
-    output[:] = message.response_code.to_bytes(4, "little")
+    payload = write_kv(message.entries)
+    assert len(payload) <= IPC_KV_BYTES
+    data[: len(payload)] = payload
+    output[:4] = message.response_code.to_bytes(4, "little")
+    output[4:8] = len(payload).to_bytes(4, "little")
     return WasiErrno.SUCCESS
+
+
+def test_ipc_errno() -> None:
+    """TEST-SYS-40/41/43/47/48: compare the ABI with independent numeric values."""
+    uri = "fireball://hal/uart/0"
+    router = IPCRouter([(uri, Role.HAL_UART)], capacity=4, reserved=(0, 1, 2))
+    output = memoryview(bytearray(b"keep"))
+    raw = (uri + "X").encode()
+
+    def lookup(off: int, size: int, ptr: int, unused: int) -> int:
+        assert ptr == 32
+        return lookup_handle(router, raw[off : off + size].decode(), output)
+
+    def unexpected_wait() -> NoReturn:
+        raise AssertionError("Rejected send suspended")
+
+    def receive(handle: int, off: int, size: int, ptr: int) -> int:
+        result = receive_bound(router)
+        assert result is not None and result[1] is None
+        return result[0]
+
+    dispatcher = SyscallDispatcher(64, ipc_calls={0x41: receive, 0x42: lookup})
+    assert dispatcher.fireball_call(0x42, 0, len(uri), 32).errno == 0
+    assert int.from_bytes(output, "little") == 4
+    _, channel = router.lookup(uri)
+    assert channel is not None
+    router.current_task_role = Role.HAL_UART
+    output[:] = b"keep"
+    assert dispatcher.fireball_call(0x42, 0, len(uri), 32).errno == 63
+    assert output == b"keep"
+    assert dispatcher.fireball_call(0x42, 0, len(raw), 32).errno == 44
+    assert output == b"keep"
+    assert (
+        send_on_bound_channel(
+            router, channel, bytearray(64), 0, memoryview(bytearray(8)), unexpected_wait
+        )
+        == 63
+    )
+    assert output == b"keep" and channel._in_flight is None
+    assert dispatcher.fireball_call(0x41, 4, 0, 64, 32).errno == 63
+    assert channel.waiter is None and output == b"keep"
+    router.current_service = router._running[0]
+    assert receive_bound(router) is None and channel.waiter is router.current_service
+    assert IPC_ERRNO["ERR_MESSAGE_TOO_LARGE"] == 35
+    assert IPC_ERRNO["ERR_RECOVERY_FAILED"] == 56
+
+
+def test_guest_message_boundary() -> None:
+    """TEST-SYS-55/56: eight typed slots, no guest-specific envelope."""
+    uri = "fireball://hal/uart/0"
+    for size in range(9):
+        router = IPCRouter([(uri, Role.HAL_UART)])
+        channel = router._channels[0]
+        rows = [(0x01000000 + i * 23, 0xFFFFFFFF - i) for i in range(size)]
+        request = IPCMessage(read_kv(write_kv(rows[::-1])))
+        assert router.send(channel, request)[0] == "COMPLETED"
+        router.current_service = router._running[0]
+        router.current_task_role, router.current_task_id = Role.HAL_UART, 2
+        out = memoryview(bytearray([42] * 64))
+        assert receive_bound(router, out[:63]) == (35, None)
+        assert receive_bound(router, out) == (0, request)
+        assert out == write_kv(rows) + bytes([42] * (64 - 8 * size))
+        assert reply_bound(router, request, 7) == 0
+
+    router = IPCRouter([(uri, Role.HAL_UART)])
+    channel = router._channels[0]
+    request = IPCMessage([(0x01000009, 123)])
+    assert router.send(channel, request)[0] == "COMPLETED"
+    request._entries[0] = (0xFF000002, 0)  # Inject corruption after admission.
+    receiver = router._running[0]
+    assert receiver is not None
+    router.current_service = receiver
+    router.current_task_role, router.current_task_id = Role.HAL_UART, 2
+    out = memoryview(bytearray([42] * 64))
+    try:
+        receive_bound(router, out)
+    except GuestTrap:
+        router.receiver_failed(receiver)
+    else:
+        raise AssertionError("Corruption did not trap")
+    assert out == bytes([42] * 64)
+    assert request.cancelled and channel._in_flight is None
 
 
 def test_sync_send() -> None:
     uri = "fireball://hal/gpio/0"
-    for cancel in (True, False):
+    for action in ("proc_exit", "return", "reply"):
+        cancel = action != "reply"
         router = IPCRouter([(uri, Role.HAL_GPIO)])
         _, bound = router.lookup(uri)
         assert bound is not None
         channel: Channel = bound
-        output = memoryview(bytearray(b"keep"))
+        output = memoryview(bytearray(b"keepkeep"))
         results: list[int] = []
 
         def run_receiver() -> None:
             router.current_task_id = 3
             assert (
-                send_on_bound_channel(router, channel, b"", output, run_receiver) == WasiErrno.BUSY
+                send_on_bound_channel(router, channel, bytearray(64), 0, output, run_receiver)
+                == WasiErrno.BUSY
             )
             router.current_task_role, router.current_task_id = Role.HAL_GPIO, 2
             receiver = router._running[channel.slot.service]
             assert receiver is not None
             router.current_service = receiver
-            message = router.receive()
+            received = receive_bound(router)
+            assert received is not None and received[0] == WasiErrno.SUCCESS
+            message = received[1]
             assert isinstance(message, IPCMessage)
-            assert not results and output == b"keep"
+            assert not results and output == b"keepkeep"
+            supervisor = GuestSupervisor()
+            supervisor.active = supervisor.current = receiver
+            supervisor.busy = channel._in_flight is message
+            assert supervisor.finish_call(1, 23) == 23 and supervisor.current is receiver
             if cancel:
-                router.receiver_failed(receiver)
+                try:
+                    if action == "return":
+                        supervisor.finish_call(0, 23)
+                    else:
+                        SyscallDispatcher(16, supervisor=supervisor).fireball_call(0x84, 42)
+                except GuestTrap as trap:
+                    assert trap.args == (WasiErrno.BUSY,) and supervisor.pending is None
+                    router.receiver_failed(receiver)
+                else:
+                    raise AssertionError("guest completed before reply")
             else:
-                assert router.reply(message, 77) == "COMPLETED"
+                receiver_calls = SyscallDispatcher(
+                    16, ipc_calls={0x43: lambda _, code, _b, _c: reply_bound(router, message, code)}
+                )
+                assert receiver_calls.fireball_call(0x43, 0, IPC_RESPONSE_PENDING).errno == 28
+                assert output == b"keepkeep"
+                assert receiver_calls.fireball_call(0x43, 0, 77).errno == 0
+                supervisor.busy = channel._in_flight is message
+                assert supervisor.finish_call(0, 23) == 23
+                assert supervisor.current is None and supervisor.active is receiver
             router.current_service = None
             router.current_task_role, router.current_task_id = Role.RUNTIME, 1
 
         def send(handle: int, off: int, length: int, ptr: int) -> int:
-            assert (handle, off, length, ptr) == (1, 0, 2, 8)
-            return send_on_bound_channel(router, channel, b"hi", output, run_receiver)
+            assert (handle, off, length, ptr) == (1, 0, 8, 64)
+            return send_on_bound_channel(
+                router,
+                channel,
+                bytearray(write_kv([(0x01000007, 42)]) + bytes(56)),
+                length,
+                output,
+                run_receiver,
+            )
 
-        dispatcher = SyscallDispatcher(16, send)
-        results.append(dispatcher.fireball_call(0x40, 1, 0, 2, 8).errno)
+        dispatcher = SyscallDispatcher(72, send)
+        assert dispatcher.fireball_call(0x40, 1, 0, 8, 65).errno == WasiErrno.FAULT
+        assert dispatcher.fireball_call(0x40, 1, 0, 8, 63).errno == WasiErrno.INVAL
+        results.append(dispatcher.fireball_call(0x40, 1, 0, 8, 64).errno)
         assert results == [WasiErrno.CANCELED if cancel else WasiErrno.SUCCESS]
-        assert output == (b"keep" if cancel else (77).to_bytes(4, "little"))
+        assert output == (
+            b"keepkeep" if cancel else (77).to_bytes(4, "little") + (8).to_bytes(4, "little")
+        )
 
 
-def test_ipc_values_cannot_supply_handles() -> None:
-    for size in range(29):
-        data = bytearray([0xFF] * size)
-        entries = SyscallDispatcher.encode_ipc_values(data)
-        data.clear()
-        assert entries[0] == (1 << 24, size) and len(entries) <= 8
-        assert all(key >> 24 == 1 for key, _ in entries)
-        raw = b"".join(word.to_bytes(4, "little") for _, word in entries[1:])
-        assert raw[:size] == bytes([0xFF] * size)
-    try:
-        SyscallDispatcher.encode_ipc_values(bytes(29))
-    except ValueError as exc:
-        assert str(exc) == "EMSGSIZE"
-    else:
-        raise AssertionError("Oversize payload accepted")
+def test_guest_reply_slots() -> None:
+    """TEST-SYS-58: one shared block, rejected additions leave the request intact."""
+    router = IPCRouter([("uart", Role.HAL_UART)])
+    channel = router._channels[0]
+    request = IPCMessage([(0x01000009, 77)])
+    assert router.send(channel, request)[0] == "COMPLETED"
+    router.current_service = router._running[0]
+    router.current_task_id, router.current_task_role = 2, Role.HAL_UART
+    assert router.receive() is request
+    block = request._entries
+    assert len(block) == 8
+    raw = bytearray(64)
+
+    def reply(_handle: int, code: int, off: int, length: int) -> int:
+        return reply_bound(router, request, code, bytes(raw[off : off + length]))
+
+    calls = SyscallDispatcher(64, ipc_calls={0x43: reply})
+    assert calls.fireball_call(0x43, 0, 77, 57, 8).errno == WasiErrno.FAULT
+    rows = [(0x01000000 + i, i) for i in range(8)]
+    for extra, expected in (
+        (rows, 35),
+        (rows[:1] + request.entries, 28),
+        ([(0x41000001, 0x10001)], 28),
+    ):
+        data = write_kv(extra)
+        raw[: len(data)] = data
+        assert calls.fireball_call(0x43, 0, 77, 0, len(data)).errno == expected
+        assert (
+            request.entries == [(0x01000009, 77)] and request.response_code == IPC_RESPONSE_PENDING
+        )
+    raw[:] = write_kv(rows)
+    assert calls.fireball_call(0x43, 0, 77, 0, 56).errno == 0
+    router.current_service = None
+    router.current_task_id, router.current_task_role = 1, Role.RUNTIME
+    assert request._entries is block and request.entries == [*rows[:7], (0x01000009, 77)]
+
+
+def test_ipc_resource_binding() -> None:
+    from docs.components.tier2_runtime.concepts.runtime_memory_concept import (
+        FB_CONF_MEMORY_POOL_SIZE,
+        FB_TASK_ID_FLIGHT,
+        MemoryManager,
+    )
+
+    manager = MemoryManager()
+    manager.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    block = manager.allocate_shared(1, 16).unwrap()
+    handle = 0x10001
+    views = {handle: block}
+
+    class Loans:
+        mapping_available = True
+
+        def restore_mapping(self, task: int, h: int) -> bool:
+            assert self.owns(task, h)
+            return self.mapping_available
+
+        def owns(self, task: int, h: int) -> bool:
+            view = views.get(h)
+            return view is not None and view._is_active and view.get_owner() == task
+
+        def revoke(self, task: int, h: int) -> None:
+            manager._revoke_from_ipc(views[h], task)
+
+        def grant(self, task: int, h: int) -> int:
+            manager._grant_from_ipc(views[h], task)
+            renewed = h + 0x10000
+            views[renewed] = manager.claim(task, views.pop(h).shm_id).unwrap()
+            return renewed
+
+    loans = Loans()
+    router = IPCRouter([("uart", Role.HAL_UART)], resources=loans)
+    channel = router._channels[0]
+    out = memoryview(bytearray(b"keepkeep"))
+
+    def unexpected() -> NoReturn:
+        raise AssertionError("Invalid batch admitted")
+
+    resource = (0x41000009, handle)
+    for bad, expected in (
+        (bytes(7), 28),
+        (bytes(72), 35),
+        (bytes(16), 28),
+        (write_kv([resource, (0x4100000A, handle)]), 28),
+        (write_kv([resource, (0x4100000A, handle + 1)]), 28),
+    ):
+        assert (
+            send_on_bound_channel(
+                router, channel, bytearray(bad.ljust(64, bytes(1))), len(bad), out, unexpected
+            )
+            == expected
+        )
+        assert views[handle].get_owner() == 1 and out == b"keepkeep"
+        assert channel._in_flight is None
+
+    def respond() -> None:
+        assert manager.shm_slots[block.shm_id].owner == FB_TASK_ID_FLIGHT
+        router.current_service = router._running[0]
+        router.current_task_id, router.current_task_role = 2, Role.HAL_UART
+        result = receive_bound(router)
+        assert result is not None and result[1] is not None
+        granted = dict(result[1].entries)[0x41000009]
+        assert views[granted].get_owner() == 2
+        if cancel:
+            channel.cancel()
+        else:
+            assert reply_bound(router, result[1], 77, write_kv([(0x01000001, 123)])) == 0
+        router.current_service = None
+        router.current_task_id, router.current_task_role = 1, Role.RUNTIME
+
+    data = bytearray(write_kv([resource, (0x01000009, handle)]) + bytes(48))
+    for expected in (WasiErrno.NOTRECOVERABLE, WasiErrno.CANCELED, WasiErrno.SUCCESS):
+        cancel = expected != WasiErrno.SUCCESS
+        loans.mapping_available = expected != WasiErrno.NOTRECOVERABLE
+        old = int.from_bytes(data[:4], "little")
+        status = send_on_bound_channel(router, channel, data, 16, out, respond)
+        assert status == expected
+        rows = read_kv(bytes(data[: 16 if cancel else 24]))
+        renewed = dict(rows)[resource[0]]
+        assert old not in views and views[renewed].get_owner() == 1
+        assert dict(rows)[0x01000009] == handle
+        if cancel:
+            assert out == b"keepkeep" and rows[0][0] == resource[0]
+        else:
+            assert rows[0] == (0x01000001, 123)
+            assert int.from_bytes(out[:4], "little") == 77
+            assert int.from_bytes(out[4:], "little") == 24
+            views[renewed].release(1)
 
 
 def test_dispatch_and_argument_packing() -> None:
@@ -267,6 +648,43 @@ def test_guest_range_validation_precedes_access() -> None:
     assert valid.errno == WasiErrno.SUCCESS
     assert invalid.errno == WasiErrno.FAULT
     assert overflow.errno == WasiErrno.FAULT
+
+
+def test_proc_exit() -> None:
+    for direct in (False, True):
+        supervisor = GuestSupervisor(object)
+        dispatcher = SyscallDispatcher(64, supervisor=supervisor)
+        owner = supervisor.active
+        assert owner is not None
+
+        def invoke() -> None:
+            if direct:
+                dispatcher.proc_exit(-1)
+            else:
+                dispatcher.fireball_call(0x84, -1)
+
+        for current, busy, reason in (
+            (None, False, WasiErrno.ACCES),
+            (owner, True, WasiErrno.BUSY),
+        ):
+            supervisor.current, supervisor.busy = current, busy
+            try:
+                invoke()
+            except GuestTrap as trap:
+                assert trap.args == (reason,)
+                assert supervisor.pending is None and supervisor.active is owner
+            else:
+                raise AssertionError("proc_exit returned an errno")
+        supervisor.busy = False
+        reclaimed: list[object] = []
+        try:
+            invoke()
+        except GuestExit as result:
+            assert result.code == 0xFFFF_FFFF
+            supervisor.exited(owner, lambda: reclaimed.append(owner))
+            assert reclaimed == [owner] and supervisor.active is None
+        else:
+            raise AssertionError("proc_exit returned to guest")
 
 
 def test_guest_halt() -> None:
@@ -339,10 +757,14 @@ def test_managed_restart() -> None:
 
 
 if __name__ == "__main__":
+    test_proc_exit()
     test_guest_halt()
     test_managed_restart()
+    test_ipc_errno()
+    test_guest_message_boundary()
     test_sync_send()
-    test_ipc_values_cannot_supply_handles()
+    test_guest_reply_slots()
+    test_ipc_resource_binding()
     test_dispatch_and_argument_packing()
     test_reserved_irq_and_unknown_id_return_nosys()
     test_guest_range_validation_precedes_access()

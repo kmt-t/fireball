@@ -328,6 +328,7 @@ export class RuntimeMemory implements MemoryContract {
     const restore = this.captureSharedMapping?.(slotId);
     const revoked = this.revokeShared(ownerTask, handle);
     assert.ok(revoked.ok);
+    let returnedHandle: number | undefined;
     const recover: SharedLoan["recover"] = (senderAlive, receiver) => {
       // A freed and reallocated numeric handle is not the original allocation.
       if (!slot.active || slot.ownerTask !== (receiver ?? FB_TASK_ID_FLIGHT)) return false;
@@ -341,9 +342,10 @@ export class RuntimeMemory implements MemoryContract {
       }
       const granted = this.grantSharedInternal(ownerTask, slotId, restore !== undefined);
       assert.ok(granted.ok);
+      returnedHandle = granted.value.handle;
       return restore?.() ?? true;
     };
-    return { isCurrent: () => slot.active, recover };
+    return { isCurrent: () => slot.active, recover, get returnedHandle() { return returnedHandle; } };
   }
 
   private matchesGeneration(slot: ShmSlot, handle: number, expectedGeneration?: number): boolean {

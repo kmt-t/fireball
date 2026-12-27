@@ -82,6 +82,18 @@ def build_model(*, guards: bool = True) -> Kripke:
                 (absent, absent),
             ]
         )
+        # A stop requested inside the call is visible before its return.
+        # A failed start must still release its candidate before the provider.
+        for origin, phase, returned in (
+            (crash, "cleanup", "cleanup_returned"),
+            (due, "starting", "start_returned"),
+        ):
+            held = state(f"stop_{phase}", phase, "stop_in_call", "user_live", "provider_live")
+            done = state(f"stop_{returned}", returned, "user_live", "provider_live")
+            edges.extend([(origin, held), (held, done), (done, reclaim)])
+            if not guards:
+                lost = state(f"lost_{phase}", phase, "stop_in_call", "user_live")
+                edges.extend([(origin, lost), (lost, done)])
         if not guards:
             # Remove each boundary independently as a possible execution.
             missing = state("provider_gone", "user_live", "pending_ipc")
@@ -125,6 +137,9 @@ def properties() -> list[PropertyDescriptor]:
         ),
         "stale_notice_preserves_request": Imply(
             atom("stale_notice"), AX(And(atom("new_task"), atom("pending_ipc")))
+        ),
+        "shutdown_retains_provider": Imply(
+            atom("stop_in_call"), And(atom("provider_live"), AX(atom("provider_live")))
         ),
         "dependency_outlives_user": Imply(atom("user_live"), atom("provider_live")),
         "normal_stop_drains_ipc": Imply(Or(atom("reclaim"), absent), Not(atom("pending_ipc"))),

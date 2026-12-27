@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WasmTable } from "../src/tier2_runtime/execution_context.ts";
+import { FLAG_RETURNED, FLAG_TRAP, TRAP_HOST, WasmTable } from "../src/tier2_runtime/execution_context.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { IpcMessage } from "../src/tier1_interface/ipc.ts";
 import type { Result } from "../src/tier1_core/types.ts";
@@ -12,7 +12,9 @@ import {
   ERRNO_FAULT,
   ERRNO_INVAL,
   ERRNO_MSGSIZE,
+  ERRNO_NOENT,
   ERRNO_NOSYS,
+  ERRNO_PERM,
   ERRNO_SUCCESS,
   IPC_LOOKUP,
   IPC_RECV,
@@ -27,6 +29,7 @@ import {
   SYS_HALT,
   SYS_RESET,
   SYS_YIELD,
+  WASI_PROC_EXIT,
   WASI_RANDOM_GET,
 } from "../src/tier2_runtime/syscall.ts";
 import { LinearMemory, formatShmVmmioHandle, parseShmVmmioHandle } from "../src/tier2_runtime/vmmio.ts";
@@ -117,18 +120,11 @@ test("VmmioSpace enforces guest RAM bounds, MMIO trap-and-emulate, and SHM owner
   // OOB RAM access traps immediately
   const oob = sys.vsoc.callExport("ld", [65536]);
   assert.equal(oob.kind, "trap");
+  assert.ok(sys.vsoc.recover());
 
-  // Authorized Stage 2 static device region (FC=12, 0xC000_0000) works
-  let mmioReg = 0;
-  mem.registerMmio(0xc000_0000, 0x100, {
-    readU32: () => ({ ok: true, value: mmioReg }),
-    writeU32: (_off, v) => {
-      mmioReg = v;
-      return { ok: true, value: undefined };
-    },
-  });
-  assert.equal(sys.vsoc.callExport("st", [0xc000_0004, 0x1234]).kind, "returned");
-  assert.deepEqual(sys.vsoc.callExport("ld", [0xc000_0004]), { kind: "returned", values: [0x1234] });
+  assert.deepEqual(sys.vsoc.callExport("ld", [0xc000_100c]), { kind: "returned", values: [8] });
+  assert.equal(sys.vsoc.callExport("st", [0xc000_100c, 42]).kind, "trap");
+  assert.ok(sys.vsoc.recover());
 
   // Dynamic mmap ownership mismatch traps on Stage 3 SHM (FC=14, 0xE000_0000)
   const shm = sys.memory.allocateShared(taskB.value, 16);
@@ -216,6 +212,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
       const result = sys.vsoc.callExport("read", [-1]);
       assert.ok(result.kind === "trap");
       assert.equal(result.reason, "oob_access");
+      assert.ok(sys.vsoc.recover());
     }
     if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
     assert.ok(sys.memory.allocateShared(3, 64).ok);
@@ -240,12 +237,10 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
   assert.equal(sys.vsoc.recover(), false);
   assert.equal(sys.vsoc.callExport("boom").kind, "trap");
   assert.equal(sys.vsoc.executionState, "trapped");
-  sys.coos.enterRecovery();
   assert.equal(sys.vsoc.recover(), true);
   assert.equal(sys.vsoc.executionState, "stopped");
   assert.equal(sys.coos.state, "operational");
   assert.equal(sys.vsoc.callExport("boom").kind, "trap");
-  sys.coos.enterRecovery();
   assert.equal(sys.vsoc.reset(), false);
   assert.equal(sys.vsoc.recover(), true);
   assert.equal(sys.vsoc.executionState, "stopped");
@@ -259,25 +254,57 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
   }
 });
 
+test("TEST-SYS-40/41/43/47/49: lookup and cached send distinguish PERM from NOENT without writing", () => {
+  const sys = createSystem({ config: { maxChannels: 64 } });
+  const { coos, ipc } = sys;
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  const denied = coos.registerTask("peer", "hal_uart", () => "yield");
+  assert.ok(client.ok && denied.ok);
+  const uri = "fireball://hal/uart/0";
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), client.value).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const blocks = ipc.availableMessageBlocks;
+  const sentinel = 0x12345678;
+  function check(id: number, args: number[], errno: number, expected = sentinel) {
+    assert.ok(mem.storeU32(160, sentinel, id).ok);
+    const result = coos.runAsTask(id, () => sys.hostCalls.invoke("fireball", "fireball_call", args, mem, id));
+    assert.deepEqual(result, { ok: true, value: { kind: "ok", value: errno } });
+    assert.equal(mustOk(mem.loadU32(160, id)), expected);
+    assert.equal(coos.getTaskState(id), "ready");
+    assert.equal(ipc.availableMessageBlocks, blocks);
+    assert.equal(coos.getChannelState(3), "none");
+  }
+  function lookup(name: string): number[] {
+    const bytes = new TextEncoder().encode(name);
+    assert.ok(mem.writeSlice(64, bytes).ok);
+    return [IPC_LOOKUP, 64, bytes.length, 160];
+  }
+  check(client.value, lookup(uri), 0, 4);
+  check(denied.value, lookup(uri), 63);
+  check(denied.value, lookup(uri + "X"), 44);
+  assert.ok(mem.writeSlice(64, new Uint8Array(8)).ok);
+  check(denied.value, [IPC_SEND, 4, 64, 8, 160], ERRNO_PERM);
+  check(client.value, [IPC_SEND, 4, 64, 8, 127], ERRNO_INVAL);
+  check(client.value, [IPC_SEND, 4, 64, 8, 65532], ERRNO_FAULT);
+  check(client.value, [IPC_SEND, 4, 65528, 8, 160], ERRNO_FAULT);
+  check(client.value, [IPC_SEND, 64, 64, 8, 160], ERRNO_NOENT);
+  check(client.value, [IPC_SEND, 4, 64, 65, 160], ERRNO_MSGSIZE);
+  check(client.value, lookup(uri), 0, 4);
+  sys.destroy();
+});
+
 test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdma_start", () => {
   const wasm = emitWasmModule({ types: [], memory: { initialPages: 1, maxPages: 4 }, functions: [] });
-  const sys = createSystem({ config: { maxKvPairsPerMessage: 4 } });
+  const sys = createSystem();
   const client = sys.coos.registerTask("client", "runtime", () => "yield");
-  const server = sys.coos.registerTask("uart", "hal_uart", () => "yield");
+  const server = sys.coos.registerTask("uart", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(client.ok && server.ok);
   assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   assert.ok(sys.vsoc.load(wasm, client.value).ok);
   const mem = sys.vsoc.currentMemory!;
 
-  let reg32 = 0;
-  let reg8 = 0;
-  mem.registerMmio(0xc000_0000, 0x100, {
-    readU8: () => ({ ok: true, value: reg8 }),
-    writeU8: (_o, v) => { reg8 = v; return { ok: true, value: undefined }; },
-    readU32: () => ({ ok: true, value: reg32 }),
-    writeU32: (_o, v) => { reg32 = v; return { ok: true, value: undefined }; },
-  });
-
+  assert.ok(sys.hal.mapBuffer(0).ok);
   const fb = (args: number[], taskId = client.value) =>
     sys.hostCalls.invoke("fireball", "fireball_call", args, mem, taskId);
 
@@ -286,15 +313,15 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   assert.deepEqual(fb([0x16]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
   assert.deepEqual(fb([0xff]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
 
-  assert.deepEqual(fb([MMIO_WRITE32, 0xc000_0004, 0xdead_beef]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(fb([MMIO_READ32, 0xc000_0004, 0]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(fb([MMIO_WRITE32, 0xd000_0004, 0xdead_beef]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(fb([MMIO_READ32, 0xd000_0004, 0]), { ok: true, value: { kind: "ok", value: 0 } });
   assert.deepEqual(mem.loadU32(0, client.value), { ok: true, value: 0xdead_beef });
 
-  assert.deepEqual(fb([MMIO_WRITE8, 0xc000_0008, 0xab]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(fb([MMIO_READ8, 0xc000_0008, 4]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(fb([MMIO_WRITE8, 0xd000_0008, 0xab]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.deepEqual(fb([MMIO_READ8, 0xd000_0008, 4]), { ok: true, value: { kind: "ok", value: 0 } });
   assert.deepEqual(mem.loadU32(4, client.value), { ok: true, value: 0xab });
 
-  mem.setAllowedRanges([{ base: 0xc000_0000, size: 0x100 }, { base: 0xe000_0000, size: 0x10000 }]);
+  mem.setAllowedRanges([{ base: 0xd000_0000, size: 0x100 }, { base: 0xe000_0000, size: 0x10000 }]);
   assert.deepEqual(fb([MMIO_WRITE32, 0xc000_2000, 1]), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
 
   const shm = sys.coos.runAsTask(client.value, () => sys.memory.allocateShared(client.value, 64));
@@ -327,24 +354,24 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   const hOut = mustOk(mem.loadU32(160, client.value));
   assert.equal(hOut, 4);
 
-  assert.deepEqual(sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 13, 164])), {
+  assert.deepEqual(sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 65, 164])), {
     ok: true, value: { kind: "ok", value: ERRNO_MSGSIZE },
   });
-  mem.writeSlice(200, new Uint8Array([10, 20, 30, 40]));
-  const waiting = sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 4, 164]));
+  mem.writeSlice(200, new Uint8Array([10, 20, 30, 40, 7, 0, 0, 1]));
+  const waiting = sys.coos.runAsTask(client.value, () => fb([IPC_SEND, hOut, 200, 8, 164]));
   assert.ok(waiting.ok && waiting.value.kind === "ipc_wait");
   assert.equal(waiting.value.resume(), undefined);
-  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 12, 224], server.value)), {
+  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 64, 224], server.value)), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
   });
-  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 4, 240], server.value)), {
+  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 63, 284], server.value)), {
     ok: true, value: { kind: "ok", value: ERRNO_MSGSIZE },
   });
-  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 12, 240], server.value)), {
+  assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_RECV, 0, 220, 64, 284], server.value)), {
     ok: true, value: { kind: "ok", value: 0 },
   });
-  assert.deepEqual(mem.loadU32(240, server.value), { ok: true, value: 4 });
-  assert.deepEqual([...mustOk(mem.readSlice(220, 4))], [10, 20, 30, 40]);
+  assert.deepEqual(mem.loadU32(284, server.value), { ok: true, value: 8 });
+  assert.deepEqual([...mustOk(mem.readSlice(220, 8))], [10, 20, 30, 40, 7, 0, 0, 1]);
   assert.deepEqual(sys.coos.runAsTask(server.value, () => fb([IPC_REPLY, 0, -1], server.value)), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
   });
@@ -352,7 +379,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
     ok: true, value: { kind: "ok", value: 0 },
   });
 
-  assert.equal(waiting.value.resume(), ERRNO_SUCCESS);
+  assert.equal(sys.coos.runAsTask(client.value, waiting.value.resume), ERRNO_SUCCESS);
   assert.deepEqual(fb([SYS_HALT]), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
   assert.equal(sys.coos.state, "operational");
   sys.destroy();
@@ -391,6 +418,8 @@ test("System runs guest via COOS, keeps module registry across loads, resolves s
   sys.coos.runUntilIdle(10);
   assert.equal(sys.coos.getTaskState(tid.value), null);
   assert.equal(sys.memory.readSharedOwner(shm.value.handle), null);
+  assert.equal(sys.vsoc.destroyed, true);
+  assert.equal(sys.vsoc.registeredModuleCount, 0);
 
   sys.destroy();
   assert.ok(sys.memory.acquireJitCache().ok);
@@ -412,6 +441,7 @@ test("Interpreter logs 0x030c, 0x030e, 0x0312 traps and exposes syncInterrupts /
   assert.ok(sys.vsoc.load(noMemWasm, 1).ok);
   const noMemRes = sys.vsoc.callExport("ld");
   assert.equal(noMemRes.kind, "trap");
+  assert.ok(sys.vsoc.recover());
   sys.coos.runUntilIdle();
   assert.ok(sys.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
 
@@ -521,6 +551,7 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
   assert.ok(jitSys.vsoc.load(loop, 1).ok);
   const ipcr = jitSys.vsoc.currentMemory!.loadU32(0xc000_1000, 1);
   assert.deepEqual(ipcr, { ok: true, value: 0x4950_4352 });
+  assert.deepEqual(jitSys.vsoc.currentMemory!.loadU32(0xc000_100c, 1), { ok: true, value: 8 });
   assert.ok(jitSys.vsoc.currentMemory!.storeU32(jitSys.config.vsocPassthroughBase, 0x55aa, 1).ok);
   assert.deepEqual(jitSys.vsoc.currentMemory!.loadU32(jitSys.config.vsocPassthroughBase, 1), { ok: true, value: 0x55aa });
   const ctlTask = jitSys.coos.registerTask("ctl", "runtime", () => "yield");
@@ -560,7 +591,7 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
       exportName: "main",
       body: new CodeBuilder()
         .i32Const(SYS_YIELD).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP)
-        .i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4).i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP)
+        .i32Const(IPC_SEND).i32Const(4).i32Const(64).i32Const(8).i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP)
         .bytes,
     }],
   });
@@ -571,7 +602,7 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
     if (!r.ok) return "blocked";
     assert.equal(ipcSys.ipc.replyMessage(r.value, 77), "success");
     return "done";
-  });
+  }, undefined, "fireball://hal/uart/0");
   assert.ok(srv.ok);
   const gIpc = ipcSys.runGuest("guest_ipc", "main", []);
   assert.ok(gIpc.ok);
@@ -648,7 +679,7 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.ok(modSys.vsoc.load(mvApp, 1).ok);
   assert.deepEqual(modSys.vsoc.callExport("sum"), { kind: "returned", values: [3] });
 
-  // #1: no boot configuration preserves RAM + #27 completeRecovery after recover
+  // No boot configuration preserves RAM.
   const rstMod = emitWasmModule({
     types: [{ params: [], results: [] }],
     memory: { initialPages: 1 },
@@ -664,8 +695,7 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.equal(modSys.vsoc.currentMemory!.pageCount, 3);
   assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(0, 1), { ok: true, value: 0x99 });
   assert.deepEqual(modSys.vsoc.currentMemory!.loadU8(4, 1), { ok: true, value: 0x77 });
-  modSys.coos.enterRecovery();
-  assert.ok(modSys.runGuest("after_rec", "ok", []).ok);
+  assert.ok(modSys.runGuest("after_reset_rejection", "ok", []).ok);
   modSys.coos.runUntilIdle(10);
   assert.equal(modSys.coos.state, "operational");
 
@@ -693,9 +723,11 @@ test("Regression: fib(26) runGuest, multi-value cross-module, WASI signature che
   assert.ok(modSys.runGuest("fib26", "fib", [26]).ok);
   modSys.coos.runUntilIdle(200);
   assert.deepEqual(modSys.vsoc.lastOutcome, { kind: "returned", values: [121393] });
-  // #36: dispatchInterruptEvent updates last_interrupt_event directly + lastRecoveryStrategy populated
+  // #36: single FIFO handoff updates last_interrupt_event + lastRecoveryStrategy populated
   const ev = { vectorId: 0x0100, sourceId: 1, causeCode: 2, payload0: 3, payload1: 4 };
-  assert.ok(modSys.vsoc.dispatchInterruptEvent(ev));
+  assert.ok(modSys.coos.notifyInterrupt(ev));
+  modSys.vsoc.deliverFromCoos(modSys.coos);
+  assert.equal(modSys.vsoc.interruptDrops, 1);
   assert.deepEqual(modSys.vsoc.currentExecContext!.last_interrupt_event, ev);
   assert.equal(modSys.vsoc.lastRecoveryStrategy, "ignore");
   modSys.destroy();
@@ -802,7 +834,7 @@ test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation
         functions: [{ typeIndex: 1, locals: [], exportName: "main", body: new CodeBuilder()
           .i32Const(16).i32Const(99).i32Store(0)
           .i32Const(20).i32Const(98).i32Store(0)
-          .i32Const(20).i32Const(IPC_SEND).i32Const(4).i32Const(0).i32Const(4)
+          .i32Const(20).i32Const(IPC_SEND).i32Const(4).i32Const(64).i32Const(8)
           .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0).bytes }],
       });
       assert.ok(sys.vsoc.load(mod, 1).ok);
@@ -820,7 +852,7 @@ test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation
           deliveries++;
           if (action === "reply") assert.equal(sys.ipc.replyMessage(got.value, 77), "success");
           return "done";
-        });
+        }, undefined, "fireball://hal/uart/0");
         assert.ok(server.ok);
       }
       const guest = sys.runGuest("guest", "main", []);
@@ -848,17 +880,112 @@ test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation
   }
 });
 
-for (const repeat of [false, true]) {
-  const name = repeat ? "TEST-SYS-53: second IPC_RECV traps and cancels" : "TEST-SYS-45: IPC_RECV waits for delivery";
-  test(name, () => {
+function emitProcExit(code: CodeBuilder, route: "direct" | "forwarded"): void {
+  if (route === "direct") code.i32Const(-1).call(1);
+  else code.i32Const(WASI_PROC_EXIT).i32Const(-1).i32Const(0).i32Const(0)
+    .i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP);
+  code.i32Const(8).i32Const(42).i32Store(0);
+}
+
+const exitImports: Pick<Parameters<typeof emitWasmModule>[0], "types" | "imports"> = {
+  types: [
+    { params: Array<typeof VALTYPE_I32>(7).fill(VALTYPE_I32), results: [VALTYPE_I32] },
+    { params: [], results: [] },
+    { params: [VALTYPE_I32], results: [] },
+  ],
+  imports: [
+    { module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 },
+    { module: "wasi_snapshot_preview1", name: "proc_exit", kind: "func", typeIndex: 2 },
+  ] as const,
+};
+
+for (const route of ["direct", "forwarded"] as const) {
+  test(`TEST-SYS-84: ${route} proc_exit preserves u32 status and retires the guest`, () => {
+    const code = new CodeBuilder();
+    emitProcExit(code, route);
+    const guest = emitWasmModule({
+      ...exitImports, memory: { initialPages: 1 },
+      functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
+    });
+    for (const mode of ["interpreter", "jit", "debug"] as const) {
+      const sys = createSystem({ mode, guestBoot: { entry: "main", load: rt => rt.load(guest).ok } });
+      const old = sys.vsoc;
+      const memory = old.currentMemory!;
+      const outsider = route === "direct"
+        ? sys.hostCalls.invoke("wasi_snapshot_preview1", "proc_exit", [11], memory, 1)
+        : sys.hostCalls.invoke("fireball", "fireball_call", [WASI_PROC_EXIT, 11], memory, 1);
+      assert.equal(mustOk(outsider).kind, "trap");
+      assert.equal(old.destroyed, false);
+      sys.coos.runUntilIdle(10);
+      assert.equal(sys.vsoc, old);
+      assert.equal(old.destroyed, true);
+      assert.deepEqual(old.lastOutcome, { kind: "exit", code: 0xffff_ffff });
+      assert.equal(old.registeredModuleCount, 0);
+      assert.equal(mustOk(memory.loadU32(8, undefined)), 0);
+      assert.equal(sys.runGuest("again", "main").ok, false);
+      assert.equal(sys.coos.state, "operational");
+      sys.destroy();
+    }
+  });
+}
+
+test("TEST-SYS-48: an unbound guest cannot select a UART by role or handle", () => {
+  const code = new CodeBuilder()
+    .i32Const(16).i32Const(99).i32Store(0)
+    .i32Const(20).i32Const(IPC_RECV).i32Const(3).i32Const(32).i32Const(64)
+    .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0);
+  const guest = emitWasmModule({
+    ...exitImports,
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
+  });
+  const sys = createSystem();
+  assert.ok(sys.vsoc.load(guest).ok);
+  assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+  assert.throws(() => sys.runGuest("receiver", "main", [], "hal_uart", "fireball://hal/uart/1"),
+    /matching service route/);
+  const receiver = sys.runGuest("receiver", "main", [], "hal_uart");
+  assert.ok(receiver.ok);
+  sys.coos.runUntilIdle(5);
+  assert.equal(sys.coos.getTaskState(receiver.value), null);
+  assert.equal(sys.coos.getChannelState(3), "none");
+  assert.equal(mustOk(sys.vsoc.currentMemory!.loadU32(20, receiver.value)), ERRNO_PERM);
+  assert.equal(mustOk(sys.vsoc.currentMemory!.loadU32(16, receiver.value)), 99);
+  sys.destroy();
+
+  const uri = "fireball://hal/uart/0";
+  const bound = createSystem({ guestBoot: {
+    entry: "main", load: runtime => runtime.load(guest).ok, receiver: { uri, role: "hal_uart", channel: 4 },
+  } });
+  bound.coos.runUntilIdle(5);
+  // The same guest passes 3. Management assigned channel 4 via the URI.
+  assert.equal(bound.coos.getChannelState(3), "none");
+  assert.equal(bound.coos.getChannelState(4), "recv");
+  bound.destroy();
+});
+
+for (const action of ["reply", "repeat", "direct", "forwarded", "return", "fallthrough"] as const) {
+  const name = action === "repeat" ? "TEST-SYS-53: second IPC_RECV traps and cancels"
+    : action === "reply" ? "TEST-SYS-45: IPC_RECV waits for delivery"
+    : action === "return" || action === "fallthrough" ? `TEST-SYS-54: ${action} before reply traps and cancels`
+    : `TEST-SYS-84: ${action} proc_exit before reply traps and cancels`;
+  const modes = action === "reply" || action === "return" || action === "fallthrough"
+    ? ["interpreter", "jit", "debug"] as const : ["interpreter"] as const;
+  for (const mode of modes) test(`${name} (${mode})`, () => {
     const code = new CodeBuilder()
       .i32Const(20).i32Const(98).i32Store(0)
-      .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
+      .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(64)
       .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0);
-    if (repeat) {
-      code.i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(28)
+    if (action === "direct" || action === "forwarded") {
+      emitProcExit(code, action);
+    } else if (action === "repeat") {
+      code.i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(64)
         .i32Const(16).i32Const(0).i32Const(0).call(0).op(OP.DROP);
-    } else {
+    } else if (action === "return") {
+      code.op(OP.RETURN);
+    } else if (action === "reply") {
+      // An internal return must preserve the request for the caller.
+      code.call(4);
       // TEST-SYS-02/03: both rejections must preserve the request for IPC_REPLY.
       code.i32Const(28).i32Const(SYS_HALT).i32Const(0).i32Const(0).i32Const(0)
         .i32Const(0).i32Const(0).i32Const(0).call(0).i32Store(0);
@@ -868,43 +995,67 @@ for (const repeat of [false, true]) {
         .i32Const(0).i32Const(0).call(0).op(OP.DROP);
     }
     const guest = emitWasmModule({
-      types: [{ params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }, { params: [], results: [] }],
-      imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
+      ...exitImports,
       memory: { initialPages: 1 },
       functions: [
         { typeIndex: 1, locals: [], exportName: "boot", body: [] },
         { typeIndex: 1, locals: [], exportName: "main", body: code.bytes },
+        { typeIndex: 1, locals: [], body: new CodeBuilder().op(OP.RETURN).bytes },
       ],
     });
-    const sys = createSystem({ mode: "interpreter", guestBoot: {
+    const sys = createSystem({ mode, guestBoot: {
       entry: "boot", load: runtime => runtime.load(guest).ok,
     } });
     sys.coos.runUntilIdle(5);
     assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
-    const receiver = sys.runGuest("receiver", "main", [], "hal_uart");
+    const receiver = sys.runGuest("receiver", "main", [], "hal_uart", "fireball://hal/uart/0");
     assert.ok(receiver.ok);
-    sys.coos.runStep();
+    sys.coos.runUntilIdle(5);
     assert.equal(sys.coos.getTaskState(receiver.value), "blocked_recv");
     const ctx = sys.vsoc.currentExecContext!;
     assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [20]);
     const read = (off: number) => mustOk(sys.vsoc.currentMemory!.loadU32(off, receiver.value));
     assert.equal(read(20), 98);
-    const sender = sys.coos.registerTask("client", "runtime", () => "done");
+    let resumed = 0;
+    const sender = sys.coos.registerTask("client", "runtime", () => {
+      resumed++;
+      return "done";
+    });
     assert.ok(sender.ok);
-    const sent = sys.coos.runAsTask(sender.value, () => sys.ipc.sendMessage(3, [
-      { typeScope: 1, keyId: 0, value: 4 }, { typeScope: 1, keyId: 1, value: 123 },
-    ]));
+    const sent = sys.coos.runAsTask(sender.value, () => sys.ipc.sendMessage(3, [{ typeScope: 1, keyId: 9, value: 123 }]));
     assert.ok(sent.ok);
     sys.coos.runUntilIdle(20);
+    assert.equal(resumed, 1);
     assert.equal(read(20), ERRNO_SUCCESS);
-    assert.equal(read(16), 4);
+    assert.equal(read(16), 8);
     assert.equal(read(32), 123);
+    assert.equal(read(36), 0x01000009);
     assert.equal(ctx.resumeIpc, undefined);
     assert.equal(sys.coos.getTaskState(receiver.value), null);
-    if (repeat) {
+    if (action !== "reply") {
       const outcome = sys.vsoc.lastOutcome;
       assert.ok(outcome?.kind === "trap");
-      assert.match(outcome.reason, /IPC receive before reply/);
+      if (action === "return" || action === "fallthrough") {
+        assert.match(outcome.reason, /entry returned before IPC reply/);
+        assert.equal(outcome.trapCode, TRAP_HOST);
+        assert.equal(ctx.runtime_flags & (FLAG_RETURNED | FLAG_TRAP), FLAG_TRAP);
+        assert.equal(sys.vsoc.executionState, "trapped");
+        assert.equal(sys.coos.state, "operational");
+        assert.deepEqual(sys.runGuest("premature", "boot"), { ok: false, error: "guest_trapped" });
+        assert.equal(sys.vsoc.lastOutcome, outcome);
+        let ran = false;
+        assert.ok(sys.coos.registerTask("unrelated", "runtime", () => { ran = true; return "done"; }).ok);
+        sys.coos.runUntilIdle(5);
+        assert.equal(ran, true);
+        assert.equal(sys.vsoc.executionState, "trapped");
+        assert.equal(sys.vsoc.recover(), true);
+        assert.ok(sys.runGuest("recovered", "boot").ok);
+        sys.coos.runUntilIdle(5);
+        assert.equal(sys.vsoc.lastOutcome?.kind, "returned");
+      } else {
+        assert.match(outcome.reason, action === "repeat" ? /IPC receive before reply/ : /proc_exit while IPC/);
+      }
+      assert.equal(read(8), 0);
       assert.equal(sent.value.cancelled, true);
       assert.equal(sys.coos.getTaskState(sender.value), null);
     } else {
@@ -912,6 +1063,11 @@ for (const repeat of [false, true]) {
       assert.equal(read(24), ERRNO_BUSY);
       assert.equal(sent.value.responseCode, 77);
       assert.equal(sys.coos.state, "operational");
+      assert.equal(sys.vsoc.lastOutcome?.kind, "returned");
+      assert.ok(sys.runGuest("next", "boot").ok);
+      sys.coos.runUntilIdle(5);
+      assert.equal(sys.vsoc.currentExecContext, ctx);
+      assert.equal(sys.vsoc.lastOutcome?.kind, "returned");
     }
     sys.destroy();
   });
@@ -962,7 +1118,7 @@ test("TEST-SYS-02: halt releases only the guest while a service holds an unrelat
       }).ok;
     } },
   });
-  assert.equal(sys.ipc.registerService(uri, "hal_uart", 3, true), "success");
+  assert.equal(sys.ipc.registerService(uri, "hal_uart", 3), "success");
   const client = mustOk(sys.coos.registerTask("client", "runtime", () => "done"));
   const sent = mustOk(sys.coos.runAsTask(client, () => sys.ipc.sendMessage(3, [])));
   sys.coos.runStep();
@@ -1100,4 +1256,187 @@ test("TEST-SYS-03: shutdown rejects a request before exit and suppresses a pendi
     assert.equal(memory.bytes[4], late ? 0 : 42);
     sys.destroy();
   }
+});
+
+for (const waiting of [false, true]) {
+  test(`TEST-SYS-56: damaged request traps and releases sender, waiting=${waiting}`, () => {
+    const code = new CodeBuilder().i32Const(20).i32Const(99).i32Store(0)
+      .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(64)
+      .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0);
+    const sys = createSystem();
+    const { ipc, coos, vsoc } = sys;
+    const uri = "fireball://hal/uart/0";
+    assert.ok(vsoc.load(emitWasmModule({
+      ...exitImports, memory: { initialPages: 1 },
+      functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
+    })).ok);
+    assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+    const receiver = sys.runGuest("uart", "main", [], "hal_uart", uri);
+    assert.ok(receiver.ok);
+    if (waiting) {
+      coos.runUntilIdle(5);
+      assert.equal(coos.getTaskState(receiver.value), "blocked_recv");
+    }
+    const receive = ipc.receiveMessage.bind(ipc);
+    ipc.receiveMessage = (...args) => {
+      const got = receive(...args);
+      if (got.ok) got.value.entries.push({ typeScope: 0xff, keyId: 2, value: 0 }); // Corrupt after Grant.
+      return got;
+    };
+    let resumed = 0;
+    const sender = coos.registerTask("client", "runtime", () => { resumed++; return "done"; });
+    assert.ok(sender.ok);
+    const blocks = ipc.availableMessageBlocks;
+    const sent = coos.runAsTask(sender.value, () => ipc.sendMessage(3, [{ typeScope: 1, keyId: 1, value: 1 }]));
+    assert.ok(sent.ok);
+    coos.runUntilIdle(10);
+    const outcome = vsoc.lastOutcome;
+    assert.ok(outcome?.kind === "trap" && outcome.trapCode === TRAP_HOST);
+    assert.match(outcome.reason, /IPC receive invariant/);
+    assert.equal(mustOk(vsoc.currentMemory!.loadU32(20, receiver.value)), 99);
+    assert.equal(coos.getTaskState(receiver.value), null);
+    assert.equal(sent.value.cancelled, true);
+    assert.equal(resumed, 1);
+    assert.equal(coos.hasRequest(3), false);
+    assert.equal(ipc.availableMessageBlocks, blocks);
+    sys.destroy();
+  });
+}
+
+test("TEST-SYS-57/58: typed guest KV validates every RESOURCE before transfer and exports the granted handle", () => {
+  const sys = createSystem();
+  const { coos, memory, ipc, vsoc } = sys;
+  const uri = "fireball://hal/uart/0";
+  const a = coos.registerTask("client", "runtime", () => "yield");
+  const b = coos.registerTask("server", "hal_uart", () => "yield", undefined, uri);
+  assert.ok(a.ok && b.ok);
+  const sender = a.value, receiver = b.value;
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  assert.ok(vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), sender).ok);
+  const mem = vsoc.currentMemory!;
+  const owned = memory.allocateShared(sender, 8);
+  const foreign = memory.allocateShared(receiver, 8);
+  assert.ok(owned.ok && foreign.ok);
+  const handle = owned.value.handle;
+  const blocks = ipc.availableMessageBlocks;
+  const invoke = (id: number, args: number[]) => coos.runAsTask(id, () =>
+    sys.hostCalls.invoke("fireball", "fireball_call", args, mem, id));
+  const wire = new Uint8Array(64);
+  const view = new DataView(wire.buffer);
+  const entry = (index: number, key: number, value: number) => {
+    view.setUint32(8 * index, value, true);
+    view.setUint32(8 * index + 4, key, true);
+  };
+  function send(length: number) {
+    assert.ok(mem.writeSlice(65, wire).ok);
+    return invoke(sender, [IPC_SEND, 4, 65, length, 144]);
+  }
+  entry(0, 0x41000007, handle);
+  assert.ok(mem.storeU32(144, 99, sender).ok);
+  for (const [key, value, length] of [
+    [0x01000007, 1, 15], [0x41000007, foreign.value.handle, 16],
+    [0x41000008, handle, 16], [0x41000008, foreign.value.handle, 16],
+    [0x41000008, handle & 0xffff, 16], [0x41000008, handle + 0x10000, 16],
+    [0x42000008, handle, 16], [0xff000008, 1, 16],
+  ] as const) {
+    entry(1, key, value);
+    assert.deepEqual(send(length), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+    assert.equal(memory.readSharedOwner(handle), sender);
+    assert.equal(memory.readSharedOwner(foreign.value.handle), receiver);
+    assert.equal(ipc.availableMessageBlocks, blocks);
+    assert.equal(coos.hasRequest(3), false);
+    assert.equal(mustOk(mem.loadU32(144, sender)), 99);
+  }
+  // The same 24-bit ID and value in a different scope is a distinct scalar.
+  entry(1, 0x01000007, handle);
+  for (let i = 2; i < 8; i++) entry(i, 0x21000000 + i * 7, i);
+  const pending = send(64);
+  assert.ok(pending.ok && pending.value.kind === "ipc_wait");
+  assert.equal(memory.readSharedOwner(handle), 0xff);
+  assert.deepEqual(invoke(receiver, [IPC_RECV, 0, 201, 64, 272]),
+    { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(mustOk(mem.loadU32(272, receiver)), 64);
+  const bytes = mustOk(mem.readSlice(201, 64));
+  const received = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(received.getUint32(0, true), handle);
+  assert.equal(received.getUint32(4, true), 0x01000007);
+  for (let i = 1; i <= 6; i++) {
+    assert.equal(received.getUint32(8 * i, true), i + 1);
+    assert.equal(received.getUint32(8 * i + 4, true), 0x21000000 + (i + 1) * 7);
+  }
+  assert.equal(received.getUint32(60, true), 0x41000007);
+  const granted = received.getUint32(56, true);
+  assert.notEqual(granted, handle);
+  assert.ok(memory.claimShared(receiver, granted).ok);
+  assert.deepEqual(invoke(receiver, [IPC_REPLY, 0, 77]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(coos.runAsTask(sender, pending.value.resume), ERRNO_SUCCESS);
+  assert.equal(mustOk(mem.loadU32(144, sender)), 77);
+  assert.equal(memory.readSharedOwner(handle), sender);
+  assert.equal(mustOk(mem.loadU32(148, sender)), 64);
+  assert.equal(mustOk(mem.loadU32(65, sender)), handle);
+  const returned = mustOk(mem.loadU32(121, sender));
+  assert.ok(!memory.claimShared(sender, handle).ok && memory.claimShared(sender, returned).ok);
+
+  // An empty request still reserves all eight slots. Only the live prefix
+  // is copied back to the guest.
+  const empty = send(0);
+  assert.ok(empty.ok && empty.value.kind === "ipc_wait");
+  coos.runAsTask(receiver, () => {
+    const request = mustOk(ipc.receiveMessage());
+    request.entries.push({ typeScope: 1, keyId: 4, value: 123 });
+    assert.equal(ipc.replyMessage(request, 78), "success");
+  });
+  assert.equal(coos.runAsTask(sender, empty.value.resume), ERRNO_SUCCESS);
+  assert.equal(mustOk(mem.loadU32(148, sender)), 8);
+  assert.deepEqual(mustOk(mem.readSlice(73, 56)), wire.subarray(8));
+
+  // TEST-SYS-58: use only guest hostcalls to extend a request. A rejected
+  // attempt must not consume any slot or revoke any resource.
+  entry(0, 0x01000004, 123);
+  const waiting = send(8);
+  assert.ok(waiting.ok && waiting.value.kind === "ipc_wait");
+  const result = (value: number) => ({ ok: true, value: { kind: "ok", value } });
+  assert.deepEqual(invoke(receiver, [IPC_RECV, 0, 201, 64, 272]), result(0));
+  const reply = (off: number, len: number) => invoke(receiver, [IPC_REPLY, 0, 78, off, len]);
+  assert.deepEqual(reply(65532, 8), result(ERRNO_FAULT));
+  assert.deepEqual(reply(201, 7), result(ERRNO_INVAL));
+  assert.deepEqual(reply(201, 8), result(ERRNO_INVAL)); // duplicate request key
+  entry(0, 0x41000003, foreign.value.handle);
+  entry(1, 0x41000009, returned);
+  assert.ok(mem.writeSlice(201, wire).ok);
+  assert.deepEqual(reply(201, 16), result(ERRNO_INVAL)); // second resource belongs to sender
+  assert.equal(memory.readSharedOwner(foreign.value.handle), receiver);
+  for (let i = 1; i < 8; i++) entry(i, 0x21000000 + i, i);
+  assert.ok(mem.writeSlice(201, wire).ok);
+  assert.deepEqual(reply(201, 64), result(ERRNO_MSGSIZE));
+  assert.equal(ipc.availableMessageBlocks, blocks - 1);
+  assert.equal(coos.getTaskState(sender), "blocked_send");
+  assert.deepEqual(reply(201, 56), result(0));
+  assert.equal(coos.runAsTask(sender, waiting.value.resume), ERRNO_SUCCESS);
+  assert.equal(mustOk(mem.loadU32(148, sender)), 64);
+  assert.equal(mustOk(mem.loadU32(65, sender)), 123);
+  for (let i = 1; i <= 6; i++) assert.equal(mustOk(mem.loadU32(65 + i * 8, sender)), i);
+  const added = mustOk(mem.loadU32(121, sender));
+  assert.notEqual(added, foreign.value.handle);
+  assert.ok(memory.claimShared(sender, added).ok);
+
+  // TEST-SYS-52: restore in request order even though delivery sorts keys.
+  entry(0, 0x41000007, returned);
+  entry(1, 0x01000007, returned);
+  entry(2, 0x41000001, added);
+  const cancelled = send(24);
+  assert.ok(cancelled.ok && cancelled.value.kind === "ipc_wait");
+  coos.runAsTask(receiver, () => assert.ok(ipc.receiveMessage().ok));
+  assert.ok(coos.terminateTask(receiver).ok);
+  assert.equal(coos.runAsTask(sender, cancelled.value.resume), ERRNO_CANCELED);
+  assert.equal(mustOk(mem.loadU32(144, sender)), 78);
+  assert.equal(mustOk(mem.loadU32(148, sender)), 64);
+  assert.equal(mustOk(mem.loadU32(73, sender)), returned);
+  for (const [off, old] of [[65, returned], [81, added]] as const) {
+    const restored = mustOk(mem.loadU32(off, sender));
+    assert.equal(restored & 0xffff, old & 0xffff);
+    assert.ok(!memory.claimShared(sender, old).ok && memory.claimShared(sender, restored).ok);
+  }
+  assert.equal(ipc.availableMessageBlocks, blocks);
+  sys.destroy();
 });

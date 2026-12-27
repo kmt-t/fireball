@@ -5,7 +5,7 @@
   and call_indirect soundness.
 -/
 import Fireball.Wasm
-import Fireball.Tier1
+import Fireball.Tier1.Execution
 
 namespace Fireball.Tier2
 
@@ -192,23 +192,147 @@ theorem guestRam_never_aliases_vmmio (addr ramSize : Nat)
 
 namespace AddressSpace
 
+inductive Page where
+  | ipcr | virq
+  deriving DecidableEq
+
+def staticPage (a : Nat) : Option Page :=
+  if a / 4096 = 0xC0001 then some .ipcr
+  else if a / 4096 = 0xC0003 then some .virq
+  else none
+
+theorem static_exact (a : Nat) :
+    (staticPage a = some .ipcr ↔ 0xC0001000 ≤ a ∧ a < 0xC0002000) ∧
+    (staticPage a = some .virq ↔ 0xC0003000 ≤ a ∧ a < 0xC0004000) := by
+  unfold staticPage
+  split <;> simp <;> omega
+
+def readStatic (pages : Page → Nat → Nat) (a width : Nat) (write : Bool) : Option Nat := do
+  let page ← staticPage a
+  let off := a % 4096
+  if write || !(width == 1 || (width == 4 && off % 4 == 0)) then none
+  else
+    let word := pages page (off / 4)
+    some (if width = 1 then word / 256^(off % 4) % 256 else word)
+
+
+/-- FC=13 has a fixed physical stride and a 4 KiB virtual stride.
+Only the loan changes. The task comes from the running context. -/
+structure HalPool where
+  count : Nat
+  size : Nat
+  bounded : count ≤ 255 ∧ 0 < size ∧ size ≤ 4096
+  loan : Option (Nat × Nat)
+
+namespace HalPool
+
+def slot (a : Nat) := a / 4096 - 0xD0000
+
+def lend (p : HalPool) (i task : Nat) : Option HalPool :=
+  if i < p.count ∧ task ≠ 0 ∧ p.loan = none then
+    some { p with loan := some (i, task) }
+  else none
+
+def release (p : HalPool) : HalPool := { p with loan := none }
+
+def access (p : HalPool) (task a width : Nat) : Option Nat :=
+  let i := slot a
+  let off := a % 4096
+  if i < p.count ∧ task ≠ 0 ∧ p.loan = some (i, task) ∧ off + width ≤ p.size then
+    some (i * p.size + off)
+  else none
+
+theorem fixed_slot (p : HalPool) (i off : Nat) (valid : i < p.count) (inside : off < p.size) :
+    ∀ a : Nat, a = 0xD0000000 + i * 4096 + off →
+    a / 0x10000000 = 13 ∧ slot a = i ∧ a % 4096 = off := by
+  intro a base
+  have := p.bounded
+  unfold slot
+  omega
+
+theorem busy (p : HalPool) (i task other owner : Nat) (held : p.loan = some (other, owner)) :
+    p.lend i task = none := by simp [lend, held]
+
+theorem access_exact (p : HalPool) (task a width dest : Nat) :
+    p.access task a width = some dest ↔
+      slot a < p.count ∧ task ≠ 0 ∧ p.loan = some (slot a, task) ∧
+      a % 4096 + width ≤ p.size ∧ dest = slot a * p.size + a % 4096 := by
+  simp [access, and_assoc, eq_comm]
+
+theorem other_denied (p : HalPool) (task other i a width : Nat)
+    (held : p.loan = some (i, task)) (different : i ≠ slot a ∨ task ≠ other) :
+    p.access other a width = none := by
+  have ne : (i, task) ≠ (slot a, other) := by
+    intro eq
+    exact different.elim (fun h => h (congrArg Prod.fst eq)) (fun h => h (congrArg Prod.snd eq))
+  simp only [access, held, Option.some.injEq, ne, false_and, and_false, ↓reduceIte]
+
+theorem after_release (p : HalPool) (task a width : Nat) :
+    p.release.access task a width = none := by simp [access, release]
+
+theorem loan_access (p q : HalPool) (task a width : Nat)
+    (lent : p.lend (slot a) task = some q) (fits : a % 4096 + width ≤ p.size) :
+    q.access task a width = some (slot a * p.size + a % 4096) := by
+  unfold lend at lent
+  split at lent
+  · rename_i ready
+    cases lent
+    simp [access, ready.1, ready.2.1, fits]
+  · contradiction
+
+end HalPool
+
 /-- A backing identity is not a physical address. Imports repeat the identity.
     The runtime checks high addresses with the same task and operation. -/
 structure Runtime where
   binding : Nat → Nat
   size : Nat → Nat
   window : Nat
+  hal : HalPool
+  pages : Page → Nat → Nat
   device : Nat → Nat → Bool → Nat → Option Nat
 
 inductive Target where
   | linear (backing offset : Nat)
+  | buffer (offset : Nat)
+  | register (value : Nat)
   | mapped (destination : Nat)
 
 def resolve (r : Runtime) (m task : Nat) (write : Bool) (a width : Nat) : Option Target :=
   if a < vmmioBase then
     let b := r.binding m
     if a + width ≤ min vmmioBase (min r.window (r.size b)) then some (.linear b a) else none
+  else if a / 0x10000000 = 12 then (readStatic r.pages a width write).map Target.register
+  else if a / 0x10000000 = 13 then (r.hal.access task a width).map Target.buffer
   else (r.device task a write width).map Target.mapped
+
+theorem hal_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
+    (fc : a / 0x10000000 = 13) :
+    resolve r m task write a width = (r.hal.access task a width).map Target.buffer := by
+  have high : ¬ a < vmmioBase := by unfold vmmioBase; omega
+  simp [resolve, high, fc]
+
+theorem static_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
+    (fc : a / 0x10000000 = 12) :
+    resolve r m task write a width = (readStatic r.pages a width write).map Target.register := by
+  have high : ¬ a < vmmioBase := by unfold vmmioBase; omega
+  simp [resolve, high, fc]
+
+theorem static_read_only (r : Runtime) (m task a width : Nat)
+    (fc : a / 0x10000000 = 12) : resolve r m task true a width = none := by
+  rw [static_dispatch r m task a width true fc]
+  cases h : staticPage a <;> simp [readStatic, h]
+
+theorem static_unassigned (r : Runtime) (m task a width : Nat) (write : Bool)
+    (fc : a / 0x10000000 = 12) (missing : staticPage a = none) :
+    resolve r m task write a width = none := by
+  rw [static_dispatch r m task a width write fc]
+  simp [readStatic, missing]
+
+theorem other_runtime_unchanged (rs : Nat → Runtime) (changed other : Nat) (next : Runtime)
+    (different : other ≠ changed) (m task a width : Nat) :
+    resolve ((fun i => if i = changed then next else rs i) other) m task false a width =
+      resolve (rs other) m task false a width := by simp [different]
 
 theorem shared_vmmio (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
     (high : vmmioBase ≤ a) :
@@ -359,6 +483,158 @@ theorem failed_start_keeps_guest {Guest : Type} (previous : Option Guest)
     commitGuest previous (prepareGuest (some g) startGuest) = previous := by
   simp [prepareGuest, failed, commitGuest]
 
+/-! A published execution fault belongs to the vSoC, independently of COOS.
+    Guest captures the published context, memory and registry. Fault captures
+    the first diagnostic. A failed first load publishes neither. -/
+namespace Vsoc
+
+inductive State (Guest Fault : Type) where
+  | empty
+  | ready (guest : Guest)
+  | trapped (guest : Guest) (cause : Fault)
+  | destroyed
+
+/-- Ordinary operations exclude the supervisor's recovery and destruction.
+    All execution paths, including stepping and interrupt handlers, can
+    transform a ready guest and may themselves produce a fault. -/
+inductive Request (Guest Fault : Type) where
+  | load (candidate : Option Guest)
+  | run (execute : Guest → Guest × Option Fault)
+  | inspect
+
+variable {G F : Type}
+
+def step (state : State G F) (req : Request G F) : State G F :=
+  match req with
+  | .inspect => state
+  | .load candidate =>
+    match state with
+    | .empty => (commitGuest none candidate).elim .empty State.ready
+    | .ready g => .ready ((commitGuest (some g) candidate).getD g)
+    | _ => state
+  | .run execute =>
+    match state with
+    | .ready g =>
+      let (next, fault) := execute g
+      fault.elim (.ready next) (.trapped next)
+    | _ => state
+
+theorem trap_preserved (guest : G) (cause : F) (requests : List (Request G F)) :
+    requests.foldl step (.trapped guest cause) = .trapped guest cause := by
+  induction requests with
+  | nil => rfl
+  | cons req rest ih => cases req <;> exact ih
+
+theorem retry_initial_load (g : G) (start : G → Option G) (failed : start g = none)
+    (next : G) :
+    step (step (.empty : State G F) (.load (prepareGuest (some g) start))) (.load (some next)) =
+      .ready next := by
+  rw [show prepareGuest (some g) start = none from failed]
+  rfl
+
+def recover (clear : G → G) : State G F → State G F
+  | .trapped g _ => .ready (clear g)
+  | other => other
+
+theorem recover_then_run (g : G) (cause : F) (clear : G → G) (execute : G → G × Option F)
+    (next : G) (ok : execute (clear g) = (next, none)) :
+    step (recover clear (.trapped g cause)) (.run execute) = .ready next := by
+  simp [recover, step, ok]
+
+/-- A whole event path ends in a normal result, refusal before entry, or
+    a fault with the guest state *after* the handler's writes. -/
+inductive Delivery (G F : Type) where
+  | refused
+  | returned (guest : G)
+  | trapped (guest : G) (cause : F)
+
+variable {E : Type}
+
+def dispatch (handle : G → E → Delivery G F) :
+    State G F → List E → State G F × List E
+  | .ready g, event :: rest =>
+    match handle g event with
+    | .refused => dispatch handle (.ready g) rest
+    | .returned next => dispatch handle (.ready next) rest
+    | .trapped next cause => (.trapped next cause, rest)
+  | state, pending => (state, pending)
+
+theorem handler_trap_stops (handle : G → E → Delivery G F) (g next : G)
+    (event : E) (rest : List E) (cause : F)
+    (fault : handle g event = .trapped next cause) :
+    dispatch handle (.ready g) (event :: rest) = (.trapped next cause, rest) := by
+  simp [dispatch, fault]
+
+theorem handler_trap_preserved (handle : G → E → Delivery G F) (g next : G)
+    (event : E) (rest : List E) (cause : F) (requests : List (Request G F))
+    (fault : handle g event = .trapped next cause) :
+    let result := dispatch handle (.ready g) (event :: rest)
+    dispatch handle (requests.foldl step result.1) result.2 = (.trapped next cause, rest) := by
+  rw [handler_trap_stops handle g next event rest cause fault]
+  simp [trap_preserved, dispatch]
+
+theorem refused_before_entry (handle : G → E → Delivery G F) (g : G)
+    (event : E) (rest : List E) (refusal : handle g event = .refused) :
+    dispatch handle (.ready g) (event :: rest) = dispatch handle (.ready g) rest := by
+  simp [dispatch, refusal]
+
+open Fireball.Tier1.InterruptFIFO in
+theorem handler_trap_fifo (cap : Nat) (q : Fireball.Tier1.InterruptFIFO.State E)
+    (handle : G → E → Delivery G F) (g next : G) (event : E) (rest : List E)
+    (cause : F) (fault : handle g event = .trapped next cause) :
+    let before := { q with held := event :: rest }
+    let after := Fireball.Tier1.InterruptFIFO.step cap before (.take true)
+    dispatch handle (.ready g) before.held = (.trapped next cause, after.held) ∧
+      after.guest = q.guest + 1 ∧
+      Fireball.Tier1.InterruptFIFO.step cap after (.take false) = after := by
+  exact ⟨handler_trap_stops handle g next event rest cause fault, rfl, fault_defers cap _⟩
+
+/- Only successful replacement of an already published guest advances
+    the interrupt boundary. Candidate preparation cannot wake a waiter. -/
+open Fireball.Tier1.InterruptFIFO in
+def replaceGuest (cap : Nat) (owner : E → Option Nat) (old : G)
+    (candidate : Option G) (q : Fireball.Tier1.InterruptFIFO.State E) :=
+  (commitGuest (some old) candidate,
+    if candidate.isSome then retireReceiver cap owner q.fresh.length q else q)
+
+open Fireball.Tier1.InterruptFIFO in
+theorem replacement_isolates_interrupts (cap : Nat) (owner : E → Option Nat)
+    (old newGuest : G) (q : Fireball.Tier1.InterruptFIFO.State E) (valid : Valid cap q)
+    (handle : G → E → Delivery G F) :
+    let result := replaceGuest cap owner old (some newGuest) q
+    result.1 = some newGuest ∧ Valid cap result.2 ∧ result.2.guest = q.guest ∧
+      dispatch handle (.ready newGuest) (result.2.held ++ result.2.fresh) =
+        (.ready newGuest, []) := by
+  obtain ⟨ok, held, fresh, guest⟩ := retire_snapshot cap owner q valid
+  refine ⟨rfl, ok, guest, ?_⟩
+  simp [replaceGuest, held, fresh, dispatch]
+
+theorem failed_replacement_preserves_interrupts (cap : Nat) (owner : E → Option Nat)
+    (old : G) (q : Fireball.Tier1.InterruptFIFO.State E)
+    (candidate : Option G) (start : G → Option G) (failed : prepareGuest candidate start = none) :
+    replaceGuest cap owner old (prepareGuest candidate start) q = (some old, q) := by
+  rw [failed]
+  rfl
+
+/- After start returns, take the FIFO at publication, not at preflight. -/
+open Fireball.Tier1.Coos.Execution in
+theorem publish_after_interrupts (cap : Nat) (f : Frame (G × G) E)
+    (events : List E) (owner : E → Option Nat) (handle : G → E → Delivery G F)
+    (valid : Fireball.Tier1.InterruptFIFO.Valid cap f.irq.fifo) :
+    let atCommit := run cap f (events.map Event.interrupt)
+    let result := replaceGuest cap owner atCommit.managed.1 (some atCommit.managed.2)
+      atCommit.irq.fifo
+    result.1 = some f.managed.2 ∧ Fireball.Tier1.InterruptFIFO.Valid cap result.2 ∧
+      dispatch handle (.ready f.managed.2) (result.2.held ++ result.2.fresh) =
+        (.ready f.managed.2, []) := by
+  dsimp only
+  rw [(irq_gap cap f events).2]
+  have r := replacement_isolates_interrupts cap owner f.managed.1 f.managed.2 _
+    (irq_valid cap f events valid) handle
+  exact ⟨r.1, r.2.1, r.2.2.2⟩
+
+end Vsoc
+
 /-! SYS_HALT and SYS_RESET. Admission is for an authenticated running guest.
 Only restart requires a boot plan and permission to start again.
 The guest is a leaf. Its live IPC includes requests awaiting delivery. -/
@@ -367,18 +643,18 @@ namespace GuestRestart
 open Fireball.Tier1
 
 def admitHalt (id : Nat) (live : List Transaction) : Prop :=
-  (retire ⟨none, some .running⟩ id live []).phase = none
+  (retire ⟨none, some .running⟩ id live).phase = none
 
 theorem halt_iff (id : Nat) (live : List Transaction) :
     admitHalt id live ↔ ∀ t ∈ live, t.sender ≠ id ∧ t.receiver ≠ id := by
   unfold admitHalt
-  rw [normal_stop_drained _ _ _ _ rfl]
+  rw [normal_stop_drained _ _ _ rfl]
   simp
 
 /-- Model the guest slot separately from other live execution instances. -/
 def halt (id : Nat) (live : List Transaction) (slots : Nat → ServiceState)
     (i : Nat) : ServiceState :=
-  if i = id then retire (slots id) id live [] else slots i
+  if i = id then retire (slots id) id live else slots i
 
 theorem halt_local (id : Nat) (live : List Transaction) (slots : Nat → ServiceState)
     (running : slots id = ⟨none, some .running⟩) (accepted : admitHalt id live) :
@@ -393,6 +669,80 @@ theorem halt_local (id : Nat) (live : List Transaction) (slots : Nat → Service
   intro t ht
   obtain ⟨hs, hr⟩ := (halt_iff id live).mp accepted t ht
   exact ⟨other _ hs, other _ hr⟩
+
+/-- Only returning from the outermost export releases the COOS task.
+    A successful return keeps the runtime. None denotes a protocol trap. -/
+def finishCall {α : Type} (depth id : Nat) (live : List Transaction) (result : α) : Option α :=
+  match depth with
+  | _ + 1 => some result
+  | 0 => match (retire ⟨none, some .running⟩ id live).phase with
+    | none => some result
+    | some _ => none
+
+theorem internal_return {α : Type} (depth id : Nat) (live : List Transaction) (result : α) :
+    finishCall (depth + 1) id live result = some result := rfl
+
+theorem entry_return_iff {α : Type} (id : Nat) (live : List Transaction) (result value : α) :
+    finishCall 0 id live result = some value ↔
+      (∀ t ∈ live, t.sender ≠ id ∧ t.receiver ≠ id) ∧ result = value := by
+  rw [← halt_iff]
+  unfold finishCall admitHalt
+  cases (retire ⟨none, some .running⟩ id live).phase <;> simp
+
+theorem entry_trap_iff {α : Type} (id : Nat) (live : List Transaction) (result : α) :
+    finishCall 0 id live result = none ↔ ∃ t ∈ live, t.sender = id ∨ t.receiver = id := by
+  have rejected : finishCall 0 id live result = none ↔ ¬ admitHalt id live := by
+    unfold finishCall admitHalt
+    cases (retire ⟨none, some .running⟩ id live).phase <;> simp
+  rw [rejected, halt_iff]
+  simp
+  apply exists_congr
+  intro t
+  by_cases h : t.sender = id <;> simp [h]
+
+/-- WASI ends the whole task at any call depth and has no errno continuation. -/
+inductive ProcExitResult where
+  | exited (status : UInt32)
+  | trap
+
+def procExit (id : Nat) (live : List Transaction) (code : UInt32) : ProcExitResult :=
+  match finishCall 0 id live code with
+  | some status => .exited status
+  | none => .trap
+
+theorem proc_exit_iff (id : Nat) (live : List Transaction) (code status : UInt32) :
+    procExit id live code = .exited status ↔ admitHalt id live ∧ code = status := by
+  rw [halt_iff, ← entry_return_iff]
+  unfold procExit
+  cases finishCall 0 id live code <;> simp
+
+theorem proc_exit_trap_iff (id : Nat) (live : List Transaction) (code : UInt32) :
+    procExit id live code = .trap ↔ ∃ t ∈ live, t.sender = id ∨ t.receiver = id := by
+  rw [← entry_trap_iff id live code]
+  unfold procExit
+  cases finishCall 0 id live code <;> simp
+
+/-- An authenticated call either exits with the supplied code or traps
+    with a witness to the outstanding transaction. Neither resumes the caller. -/
+theorem proc_exit_never_returns_to_guest (id : Nat) (live : List Transaction) (code : UInt32) :
+    (procExit id live code = .exited code ∧ admitHalt id live) ∨
+    (procExit id live code = .trap ∧ ∃ t ∈ live, t.sender = id ∨ t.receiver = id) := by
+  by_cases ok : admitHalt id live
+  · exact .inl ⟨(proc_exit_iff id live code code).mpr ⟨ok, rfl⟩, ok⟩
+  · have trapped : procExit id live code = .trap := by
+      cases h : procExit id live code with
+      | trap => rfl
+      | exited status => exact (ok ((proc_exit_iff id live code status).mp h).1).elim
+    exact .inr ⟨trapped, (proc_exit_trap_iff id live code).mp trapped⟩
+
+theorem proc_exit_local (id : Nat) (live : List Transaction) (slots : Nat → ServiceState)
+    (running : slots id = ⟨none, some .running⟩) (code status : UInt32)
+    (done : procExit id live code = .exited status) :
+    status = code ∧ (halt id live slots id).phase = none ∧
+      ∀ i, i ≠ id → halt id live slots i = slots i := by
+  obtain ⟨accepted, same⟩ := (proc_exit_iff id live code status).mp done
+  obtain ⟨gone, others, _⟩ := halt_local id live slots running accepted
+  exact ⟨same.symm, gone, others⟩
 
 def admitReset (id : Nat) (live : List Transaction) (stopping : Bool) : Prop :=
   stopping = false ∧ admitHalt id live
@@ -430,31 +780,218 @@ theorem failed_boot_absent {Boot Guest : Type} (reclaim : Unit → Option Boot)
 
 end GuestRestart
 
-/-! IPC_SEND takes bytes, including bit patterns that might look like handles.
-The host builds a length word and data words. The high byte of each key
-is the functional u32 type (1). Only this byte determines the resource class. -/
+/-! The linear-memory ABI uses the shared block's little-endian KV layout.
+Only the trusted binding table resolves RESOURCE handles to loan paths. -/
 namespace GuestIpc
 
-def encode (length : Nat) (words : List Nat) : List (Nat × Nat) :=
-  (length :: words).zipIdx.map fun (value, i) => (2^24 + i, value)
+abbrev Byte := Fin 256
+abbrev U32 := Fin (2^32)
 
-def loans (kv : List (Nat × Nat)) :=
-  kv.filterMap fun (key, value) =>
-    if key / 2^29 % 8 = 2 then some value else none
+structure Pair where
+  key : U32
+  value : U32
 
-theorem no_resource_loans (length : Nat) (words : List Nat) (fits : words.length ≤ 7) :
-    loans (encode length words) = [] := by
-  apply List.eq_nil_iff_forall_not_mem.mpr
-  intro v hv
-  obtain ⟨kv, hkv, hv⟩ := List.mem_filterMap.mp hv
-  obtain ⟨⟨w, i⟩, hi, rfl⟩ := List.mem_map.mp hkv
-  have bound := List.mem_zipIdx_iff_getElem?.mp hi
-  have small : i < (length :: words).length := by
-    obtain ⟨lt, _⟩ := List.getElem?_eq_some_iff.mp bound
-    exact lt
-  simp only [List.length_cons] at small
-  have zero : (2^24 + i) / 2^29 = 0 := by omega
-  simp [zero] at hv
+def word (a b c d : Byte) : U32 :=
+  ⟨a.val + 256 * (b.val + 256 * (c.val + 256 * d.val)), by omega⟩
+
+def octet (n : Nat) : Byte := ⟨n % 256, Nat.mod_lt _ (by decide)⟩
+
+def encode : List Pair → List Byte
+  | [] => []
+  | p :: ps =>
+    let v := p.value.val
+    let k := p.key.val
+    octet v :: octet (v / 256) :: octet (v / 65536) :: octet (v / 16777216) ::
+    octet k :: octet (k / 256) :: octet (k / 65536) :: octet (k / 16777216) :: encode ps
+
+def decode : List Byte → Option (List Pair)
+  | [] => some []
+  | a :: b :: c :: d :: e :: f :: g :: h :: rest =>
+    (decode rest).map (⟨word e f g h, word a b c d⟩ :: ·)
+  | _ => none
+
+theorem word_round_trip (v : U32) :
+    word (octet v.val) (octet (v.val / 256)) (octet (v.val / 65536))
+      (octet (v.val / 16777216)) = v := by
+  apply Fin.ext
+  simp only [word, octet]
+  omega
+
+theorem encoded_size (xs : List Pair) : (encode xs).length = xs.length * 8 := by
+  induction xs <;> simp [encode, *, Nat.add_mul]
+
+theorem decode_encode (xs : List Pair) : decode (encode xs) = some xs := by
+  induction xs with
+  | nil => rfl
+  | cons p ps ih => simp [encode, decode, word_round_trip, ih]
+
+theorem frame_round_trip (xs : List Pair) (fits : xs.length ≤ 8) :
+    (encode xs).length ≤ 64 ∧ decode (encode xs) = some xs :=
+  ⟨by rw [encoded_size]; omega, decode_encode xs⟩
+
+def resource (p : Pair) : Bool := p.key.val / 2^29 == 2
+
+def wellTyped (p : Pair) : Bool :=
+  let scope := p.key.val / 2^24
+  if resource p then scope == 65 else scope < 64 && scope % 32 ≤ 3
+
+/-- A handle indexes the issuer's record. Neither the policy nor the path
+is read from the guest. The policy describes permission to transfer. -/
+abbrev Bindings := U32 → Option (Access.Policy × Access.Path)
+
+def authorized (table : Bindings) (actor : Option Nat) (p : Pair) : Bool :=
+  if resource p then
+    match table p.value with
+    | none => false
+    | some (policy, path) => Access.allows policy actor path
+  else true
+
+def accepts (table : Bindings) (actor : Option Nat) (xs : List Pair) : Bool :=
+  xs.length ≤ 8 && decide (xs.map Pair.key).Nodup &&
+    decide ((xs.filter resource).map Pair.value).Nodup &&
+    xs.all fun p => wellTyped p && authorized table actor p
+
+theorem resource_requires_loan {table actor xs p}
+    (ok : accepts table actor xs = true) (mem : p ∈ xs) (res : resource p = true) :
+    ∃ policy path, table p.value = some (policy, path) ∧
+      actor = some (Access.holder policy path) ∧ Access.valid policy path = true := by
+  have auth := (Bool.and_eq_true_iff.mp (List.all_eq_true.mp
+    (Bool.and_eq_true_iff.mp ok).2 p mem)).2
+  simp only [authorized, res, ↓reduceIte] at auth
+  cases he : table p.value with
+  | none => simp [he] at auth
+  | some pair =>
+    obtain ⟨policy, path⟩ := pair
+    simp only [he] at auth
+    exact ⟨policy, path, rfl, Access.authenticated auth, (Bool.and_eq_true_iff.mp auth).2⟩
+
+theorem scalar_not_loan (table : Bindings) (actor : Option Nat) (p : Pair)
+    (scalar : resource p = false) : authorized table actor p = true := by
+  simp [authorized, scalar]
+
+/-- Structural and authority checks complete before any Revoke. -/
+def checkedBatch (table : Bindings) (actor : Option Nat)
+    (wire : List Byte) : Option (List Pair) := do
+  let xs ← decode wire
+  if accepts table actor xs then some xs else none
+
+theorem checked_frame_iff (table : Bindings) (actor : Option Nat)
+    (xs : List Pair) :
+    checkedBatch table actor (encode xs) = some xs ↔
+      accepts table actor xs = true := by
+  simp [checkedBatch, decode_encode]
+
+theorem reject_before_transfer {S : Type} (table : Bindings) (actor : Option Nat)
+    (xs : List Pair) (p : Pair) (present : p ∈ xs)
+    (denied : authorized table actor p = false) (state : S) (transfer : List Pair → S → S) :
+    (match checkedBatch table actor (encode xs) with
+      | none => state
+      | some batch => transfer batch state) = state := by
+  have failed : accepts table actor xs = false := by
+    cases h : accepts table actor xs with
+    | false => rfl
+    | true =>
+      have pass := (Bool.and_eq_true_iff.mp (List.all_eq_true.mp
+        (Bool.and_eq_true_iff.mp h).2 p present)).2
+      simp [denied] at pass
+  simp [checkedBatch, decode_encode, failed]
+
+/-- The shared block always reserves eight words. Logical use may be smaller.
+The list is the active prefix before the flat map orders it by key. -/
+abbrev KvBlock := Fin 8 → Pair
+
+def appendReply (table : Bindings) (receiver : Option Nat)
+    (request extra : List Pair) : Option (List Pair) :=
+  if accepts table receiver (request ++ extra)
+  then some (request ++ extra) else none
+
+theorem reply_uses_free_slots {table receiver request extra rows}
+    (ok : appendReply table receiver request extra = some rows) :
+    rows = request ++ extra ∧ extra.length ≤ 8 - request.length ∧
+    (encode rows).length ≤ 64 ∧ (rows.map Pair.key).Nodup ∧
+    (rows.filter resource |>.map Pair.value).Nodup ∧
+    ∀ p ∈ rows, authorized table receiver p = true := by
+  unfold appendReply at ok
+  split at ok
+  · rename_i pass
+    cases ok
+    simp only [accepts, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at pass
+    obtain ⟨⟨⟨fits, keys⟩, loans⟩, auth⟩ := pass
+    rw [List.length_append] at fits
+    refine ⟨rfl, by omega, ?_, keys, loans, fun p h => (auth p h).2⟩
+    rw [encoded_size, List.length_append]
+    omega
+  · contradiction
+
+/-- Physical layout after ordering. The payload occupies a prefix of the
+same eight slots. Unused slots are outside the published byte count. -/
+def storePrefix (block : KvBlock) (ordered : List Pair) : KvBlock :=
+  fun i => if h : i.val < ordered.length then ordered[i.val] else block i
+
+theorem reply_fits_block {table receiver request extra rows}
+    (ok : appendReply table receiver request extra = some rows)
+    (ordered : List Pair) (order : ordered.Perm rows) (block : KvBlock) :
+    (∀ i : Fin ordered.length, ∃ slot : Fin 8, slot.val = i.val ∧
+      storePrefix block ordered slot = ordered[i.val]) ∧
+    ∀ slot : Fin 8, ordered.length ≤ slot.val → storePrefix block ordered slot = block slot := by
+  have cap := (reply_uses_free_slots ok).2.2.1
+  rw [encoded_size, ← order.length_eq] at cap
+  constructor
+  · intro i
+    refine ⟨⟨i.val, by omega⟩, rfl, ?_⟩
+    simp [storePrefix, i.isLt]
+  · intro slot unused
+    simp [storePrefix, Nat.not_lt.mpr unused]
+
+/-- No write or transfer occurs on a rejected extension. -/
+theorem reply_rejection_preserves {S : Type} (table : Bindings) (receiver : Option Nat)
+    (request extra : List Pair) (state : S) (commit : List Pair → S → S)
+    (bad : accepts table receiver (request ++ extra) = false) :
+    (match appendReply table receiver request extra with
+      | none => state
+      | some rows => commit rows state) = state := by
+  simp [appendReply, bad]
+
+/-- Grant supplies fresh handles for the reply, including receiver additions.
+On cancellation use the same operation on the original, unsorted request,
+with identity for slots that could not be returned. -/
+def refresh (grant : U32 → U32) (p : Pair) : Pair :=
+  if resource p then { p with value := grant p.value } else p
+
+theorem refresh_scalar (grant : U32 → U32) (p : Pair) (h : resource p = false) :
+    refresh grant p = p := by simp [refresh, h]
+
+/-- Publish exactly the encoded prefix. The two result words are code and byte count. -/
+def replyWire (grant : U32 → U32) (xs : List Pair) (code : U32) :=
+  let payload := encode (xs.map (refresh grant))
+  (payload, code, payload.length)
+
+theorem reply_layout (grant : U32 → U32) (xs : List Pair) (code : U32)
+     (fits : xs.length ≤ 8) :
+    let r := replyWire grant xs code
+    r.2 = (code, xs.length * 8) ∧ r.1.length ≤ 64 ∧
+    decode r.1 = some (xs.map (refresh grant)) := by
+  have bound := frame_round_trip (xs.map (refresh grant)) (by simpa using fits)
+  exact ⟨by simp [replyWire, encoded_size], bound⟩
+
+/-- For each returned resource the manager binds the new handle to the
+sender's live path. The decoded KV presents that handle to the next call. -/
+theorem reply_resource_reusable (grant : U32 → U32) (xs : List Pair) (code : U32)
+    (table : Bindings) (sender : Nat) (p : Pair) (mem : p ∈ xs) (res : resource p = true)
+    (policy : Access.Policy) (path : Access.Path)
+    (bound : table (grant p.value) = some (policy, path))
+    (owner : Access.holder policy path = sender) (live : Access.valid policy path = true) :
+    ∃ rows q, decode (replyWire grant xs code).1 = some rows ∧ q ∈ rows ∧
+      q.key = p.key ∧ q.value = grant p.value ∧ authorized table (some sender) q = true := by
+  refine ⟨_, refresh grant p, decode_encode (xs.map (refresh grant)),
+    List.mem_map.mpr ⟨p, mem, rfl⟩, ?_, ?_, ?_⟩
+  · simp [refresh, res]
+  · simp [refresh, res]
+  · have same : resource (refresh grant p) = true := by
+      simp only [refresh, res, ↓reduceIte]
+      exact res
+    have value : (refresh grant p).value = grant p.value := by simp [refresh, res]
+    simp [authorized, same, value, bound, Access.allows, owner, live]
 
 /-! One synchronous import. The stack starts just after argument removal.
 Only the channel's accepted terminal action may publish a result. -/
@@ -468,18 +1005,79 @@ structure Call where
 def publish (c : Call) (errno : Nat) (out : Nat) : Call :=
   if c.pending then ⟨false, errno :: c.stack, out⟩ else c
 
+/-- Final router errors only. A receiver with no sender still has a pending call. -/
+inductive Failure where
+  | denied | missing | busy | tooLarge | invalidOwnership | invalidResponse
+  | cancelled | recoveryFailed
+
+def errno : Failure → Nat
+  | .denied => 63
+  | .missing => 44
+  | .busy => 10
+  | .tooLarge => 35
+  | .invalidOwnership | .invalidResponse => 28
+  | .cancelled => 11
+  | .recoveryFailed => 56
+
+/-- Project one observed output word. Only success supplies a replacement. -/
+def finish (c : Call) (result : Option (Except Failure Nat)) : Call :=
+  match result with
+  | none => c
+  | some (.error e) => publish c (errno e) c.output
+  | some (.ok value) => publish c 0 value
+
+theorem failure_preserves (c : Call) (e : Failure) :
+    (finish c (some (.error e))).output = c.output ∧ errno e ≠ 0 := by
+  cases c with
+  | mk pending stack output => cases pending <;> cases e <;> simp [finish, publish, errno]
+
+theorem wait_preserves (c : Call) : finish c none = c := rfl
+
+/-- The registry supplies a published destination or none. A resolved
+destination still needs the caller's RBAC edge. Wiring maps logical channels
+to physical slots, including any reserved prefix or holes. -/
+def lookupResult (cfg : StaticConfig.Config) (wire : Nat → Nat) (role : Nat) (target : Option Nat) :
+    Except Failure Nat :=
+  match target with
+  | none => .error .missing
+  | some s =>
+    match StaticConfig.lookup cfg s role with
+    | none => .error .denied
+    | some ch => .ok (wire ch + 1)
+
+theorem lookup_denied (cfg : StaticConfig.Config) (wire : Nat → Nat) (s role out : Nat) (st : List Nat)
+    (h : (s, role) ∉ StaticConfig.routes cfg) :
+    finish ⟨true, st, out⟩ (some (lookupResult cfg wire role (some s))) =
+      ⟨false, 63 :: st, out⟩ := by
+  have rejected : StaticConfig.lookup cfg s role = none := by
+    cases he : StaticConfig.lookup cfg s role with
+    | none => rfl
+    | some ch => exact False.elim (h ((StaticConfig.lookup_exact cfg s role ch).mp he).1)
+  simp [lookupResult, rejected, finish, publish, errno]
+
+theorem lookup_missing (cfg : StaticConfig.Config) (wire : Nat → Nat) (role out : Nat) (st : List Nat) :
+    finish ⟨true, st, out⟩ (some (lookupResult cfg wire role none)) =
+      ⟨false, 44 :: st, out⟩ := rfl
+
+theorem lookup_allowed (cfg : StaticConfig.Config) (wire : Nat → Nat) (s role out : Nat) (st : List Nat)
+    (h : (s, role) ∈ StaticConfig.routes cfg) :
+    finish ⟨true, st, out⟩ (some (lookupResult cfg wire role (some s))) =
+      ⟨false, 0 :: st, wire s + 1⟩ := by
+  have found := (StaticConfig.lookup_exact cfg s role s).mpr ⟨h, rfl⟩
+  simp [lookupResult, found, finish, publish]
+
 def start (xs : Ledger) (i : Nat) (stack : List Nat) (out : Nat) : Ledger × Call :=
   let (r, ys) := step xs (.send i)
   let c : Call := ⟨true, stack, out⟩
-  (ys, match r with | .busy => publish c 10 out | _ => c)
+  (ys, match r with | .busy => finish c (some (.error .busy)) | _ => finish c none)
 
 def advance (s : Ledger × Call) (a : Action) (code : Nat) (failed : Bool) : Ledger × Call :=
   let (r, ys) := step s.1 a
   let c := s.2
   (ys, match r, a with
-    | .done, .reply _ => publish c 0 code
-    | .done, .cancel _ => publish c (if failed then 56 else 11) c.output
-    | _, _ => c)
+    | .done, .reply _ => finish c (some (.ok code))
+    | .done, .cancel _ => finish c (some (.error (if failed then .recoveryFailed else .cancelled)))
+    | _, _ => finish c none)
 
 theorem busy_preserves (x : Entry) (xs : Ledger) (i out : Nat) (st : List Nat) :
     start (x :: xs) i st out = (x :: xs, ⟨false, 10 :: st, out⟩) := by
@@ -492,17 +1090,17 @@ theorem receive_still_waits (i code out : Nat) (st : List Nat) (f : Bool) :
 theorem reply_after_receive (i code out : Nat) (st : List Nat) :
     advance (advance (start [] i st out) .receive code false) (.reply i) code false =
       ([], ⟨false, 0 :: st, code⟩) := by
-  simp [advance, start, step, publish]
+  simp [advance, start, step, finish, publish]
 
 theorem cancel_preserves_output (i code out : Nat) (p : Phase) (st : List Nat) (f : Bool) :
     advance ([(i, p)], ⟨true, st, out⟩) (.cancel i) code f =
       ([], ⟨false, (if f then 56 else 11) :: st, out⟩) := by
-  cases p <;> simp [advance, step, publish]
+  cases p <;> cases f <;> simp [advance, step, finish, publish, errno]
 
 theorem published_once (xs : Ledger) (c : Call) (h : c.pending = false)
     (a : Action) (code : Nat) (f : Bool) :
     (advance (xs, c) a code f).2 = c := by
-  cases a <;> simp [advance, publish, h] <;> split <;> simp_all
+  cases a <;> simp [advance, finish, publish, h] <;> split <;> simp_all
 
 end GuestIpc
 

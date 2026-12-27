@@ -97,7 +97,7 @@ HAL の公開境界は、WASI 0.3p の interface / stream / pollable に対応�
 
 ゲストへ公開するresource・functionのシグネチャはTier 3 Platformの[`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit)を正本とする。本書はTier 2 HALが受け取る内部操作の適用条件、URI解決、IPCコマンドへの対応を定める。WIT宣言をTier 2の内部IPC契約として扱わない。
 
-- バッファ操作では対象スロットを今回のI/O期間だけDYNAMICへマップする。競合時は `BUSY` を返し、I/O終了時にアンマップする。
+- バッファ操作では対象スロットを今回のI/O期間だけDYNAMICへマップする。別スロットを含む競合時は `BUSY` を返し、I/O終了時に貸与を終了する。IPC 経由の操作では要求の送信元 TCB と現在の貸与ハンドルを照合する。固定配置は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §4.5 に従う。
 - クロック購読で予約した一回限りのpollableは、指定時間後にreadyとなる。確認と待機はその単一ハンドルを対象とし、破棄時に固定スロットを解放する。
 - `poll-wait`はreadyになったときだけ成功応答を返す。待機中の協調実行は本書のコマンドルーティング契約に従う。
 

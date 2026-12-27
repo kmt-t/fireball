@@ -997,7 +997,7 @@ test("Regression #1: nested loop with inner yield preserves exact outer/inner re
 });
 
 test("Regression #3: JIT routes bit-31 vMMIO polling through Runtime API without trapping", () => {
-  const mmioBase = 0xc000_0000;
+  const mmioBase = 0xd000_0000;
   const mmioWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     memory: { initialPages: 1, maxPages: 1 },
@@ -1008,9 +1008,9 @@ test("Regression #3: JIT routes bit-31 vMMIO polling through Runtime API without
         exportName: "poll_mmio",
         body: new CodeBuilder()
           .loop()
+          .i32Const(mmioBase | 0).localGet(0).op(OP.I32_STORE).raw([0x02, 0x00])
           .i32Const(mmioBase | 0).op(OP.I32_LOAD).raw([0x02, 0x00])
           .localGet(1).op(OP.I32_ADD).localSet(1)
-          .i32Const((mmioBase + 4) | 0).localGet(0).op(OP.I32_STORE).raw([0x02, 0x00])
           .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0)
           .brIf(0)
           .end()
@@ -1019,37 +1019,14 @@ test("Regression #3: JIT routes bit-31 vMMIO polling through Runtime API without
       },
     ],
   });
-  const attachDev = (sys: ReturnType<typeof createSystem>): { reads: number; writes: number; lastWrote: number } => {
-    const st = { reads: 0, writes: 0, lastWrote: 0 };
-    sys.vsoc.currentMemory!.registerMmio(mmioBase, 16, {
-      readU32: (off) => {
-        if (off !== 0) return { ok: false, error: "oob_access" };
-        st.reads += 1;
-        return { ok: true, value: st.reads };
-      },
-      writeU32: (off, val) => {
-        if (off !== 4) return { ok: false, error: "oob_access" };
-        st.writes += 1;
-        st.lastWrote = val >>> 0;
-        return { ok: true, value: undefined };
-      },
-    });
-    return st;
-  };
   const interp = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 200 } });
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 200 } });
-  assert.ok(interp.vsoc.load(mmioWasm).ok);
-  assert.ok(jit.vsoc.load(mmioWasm).ok);
-  const si = attachDev(interp);
-  const sj = attachDev(jit);
-  const ri = interp.vsoc.callExport("poll_mmio", [50]);
-  const rj = jit.vsoc.callExport("poll_mmio", [50]);
-  assert.deepEqual(rj, ri);
-  assert.deepEqual(rj, { kind: "returned", values: [1275] });
-  assert.deepEqual(sj, si);
-  assert.equal(sj.reads, 50);
-  assert.equal(sj.writes, 50);
-  assert.equal(sj.lastWrote, 1);
+  for (const sys of [interp, jit]) {
+    assert.ok(sys.vsoc.load(mmioWasm, 1).ok);
+    assert.ok(sys.hal.mapBuffer(0).ok);
+    assert.deepEqual(sys.vsoc.callExport("poll_mmio", [50]), { kind: "returned", values: [1275] });
+    assert.deepEqual(sys.vsoc.currentMemory!.loadU32(mmioBase, 1), { ok: true, value: 1 });
+  }
   assert.ok(jit.jit!.stats.compilations >= 1);
 });
 
@@ -1089,6 +1066,8 @@ test("Regression #6: JIT RAM OOB and u32 wraparound match Interpreter TRAP_OOB_A
       assert.equal(tj.trapCode, TRAP_OOB_ACCESS);
       assert.equal(tj.pc, ti.pc);
     }
+    assert.ok(interp.vsoc.recover());
+    assert.ok(jit.vsoc.recover());
   }
   assert.ok(jit.jit!.stats.compilations >= 1);
 });
@@ -1230,6 +1209,7 @@ test("JIT bulk operations trap in the guest at zero pages and route SHM copies t
         const out = sys.vsoc.callExport(name, [65534]);
         assert.ok(out.kind === "trap");
         assert.equal(out.trapCode, TRAP_OOB_ACCESS);
+        assert.ok(sys.vsoc.recover());
       }
     }
     assert.ok(sys.jit!.stats.traceHits >= 4);
@@ -1313,6 +1293,7 @@ test("JIT records exit reason on EVENT_KIND_JIT_EXIT and populates trace header 
   });
   assert.ok(sys.vsoc.load(wasm).ok);
   assert.equal(sys.vsoc.callExport("trap_after_work", [2]).kind, "trap");
+  assert.ok(sys.vsoc.recover());
   const entry = sys.jit!.codeCache?.getEntryBySlot(0);
   assert.ok(entry);
   assert.equal(typeof entry.stackWords, "number");

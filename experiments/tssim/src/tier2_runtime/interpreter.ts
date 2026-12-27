@@ -927,6 +927,7 @@ export class WasmInterpreter {
           if (errno === undefined) return { kind: "yield", pc: ctx.ip };
           ctx.resumeIpc = undefined;
           this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
+          if (typeof errno === "object") return this.trap(ctx, TRAP_HOST, errno.message);
           if (type.results.length) ctx.pushI32(errno);
           return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base) : null;
         };

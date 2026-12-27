@@ -16,7 +16,7 @@ function mustOk<T, E>(res: Result<T, E>): T {
   return res.value;
 }
 
-test("Scenario: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_exit", () => {
+test("TEST-INT-11: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_exit", () => {
   const sys = createSystem({ mode: "interpreter" });
   const msgBytes = [...new TextEncoder().encode("Hi Fireball\n")];
   // Data layout: 0..11 message, 16=ptr(0), 20=len(12), 24=nwritten, 32=time_u64, 48=rand[8]
@@ -60,20 +60,26 @@ test("Scenario: WASI Preview 1 fd_write, clock_time_get, random_get, and proc_ex
           .i32Const(8)
           .call(2) // random_get
           .op(OP.DROP)
-          .i32Const(0)
-          .call(3) // proc_exit(0)
+          .i32Const(42)
+          .call(3) // proc_exit(42)
           .bytes,
       },
     ],
   });
 
   assert.ok(sys.vsoc.load(mod).ok);
-  assert.deepEqual(sys.vsoc.callExport("_start"), { kind: "exit", code: 0 });
+  const memory = sys.vsoc.currentMemory!;
+  assert.ok(sys.runGuest("wasi", "_start").ok);
+  sys.coos.runUntilIdle(10);
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "exit", code: 42 });
+  assert.equal(sys.coos.state, "operational");
+  assert.equal(sys.vsoc.destroyed, true);
   assert.equal(sys.hal.getStdoutText(), "Hi Fireball\n");
-  const nwritten = sys.vsoc.currentMemory!.loadU32(24, undefined);
+  const nwritten = memory.loadU32(24, undefined);
   assert.deepEqual(nwritten, { ok: true, value: msgBytes.length });
-  const now = sys.vsoc.currentMemory!.loadU64(32, undefined);
+  const now = memory.loadU64(32, undefined);
   assert.ok(now.ok && now.value > 0n);
+  sys.destroy();
 });
 
 test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPChecksumVerify}/{RspFragmentAssembly} via injected stream sink", () => {
@@ -403,8 +409,12 @@ test("StdioHalResolver validates fixed buffers, maps DYNAMIC FC=13, tags pollabl
   assert.ok(hal.unmapBuffer(slice.handle).ok);
   assert.equal(hal.streamWrite(1, slice, new Uint8Array(1)).ok, false);
   assert.equal(mem.loadU32(0xd000_2000, 1).ok, false);
-  assert.ok(hal.streamClose(1).ok);
   const slice2 = mustOk(hal.mapBuffer(2));
+  assert.notEqual(slice2.handle, slice.handle);
+  assert.equal(hal.unmapBuffer(slice.handle).ok, false);
+  assert.equal(hal.streamWrite(1, slice, Uint8Array.of(1)).ok, false);
+  assert.deepEqual(mem.loadU32(0xd000_2000, 1), { ok: true, value: 0 });
+  assert.ok(hal.streamClose(1).ok);
   assert.equal(hal.streamWrite(1, slice2, new Uint8Array(1)).ok, false);
   assert.ok(hal.unmapBuffer(slice2.handle).ok);
 
@@ -476,7 +486,7 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
   assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
   assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1n });
   assert.ok(sys.hal.registerIpcServices(sys.ipc, 16) >= 4);
-  assert.ok(sys.hal.registerHalTask(sys.coos).ok);
+  assert.throws(() => sys.hal.registerHalTask(sys.coos), /Service already active/);
   const reg = sys.hal.getDeviceRegistry();
   assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));
   assert.ok(reg.some((d) => d.uri === "fireball://hal/uart/0" && !d.implemented));
@@ -647,9 +657,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
 
     // #9 real-time clock + CMD_STREAM_WRITE_BUFFER + #12 deferred CMD_POLL_WAIT + #53 vsoc_control_task
     const halSys = createSystem();
-    const buf = halSys.hal.mapBuffer(0);
-    const buf1 = halSys.hal.mapBuffer(1);
-    assert.ok(buf.ok && buf1.ok);
+    let buf: { handle: number }, buf1: { handle: number; offset: number };
     const rtCh = (() => {
       const t = halSys.coos.registerTask("tmp", "runtime", () => "yield");
       assert.ok(t.ok);
@@ -684,40 +692,46 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
           assert.ok(s.ok); cur = s.value; step = 2; return "yield";
         }
         if (step === 2) {
+          buf = mustOk(halSys.hal.mapBuffer(0));
           ctlCode = cur!.responseCode;
           ctlState = cur!.entries.find(0x100_0001) ?? -1;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
             { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
-            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf.value.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf.handle },
             { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
             { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
           ]);
           assert.ok(s.ok); cur = s.value; step = 3; return "yield";
         }
         if (step === 3) {
+          assert.ok(halSys.hal.unmapBuffer(buf.handle).ok);
+          buf1 = mustOk(halSys.hal.mapBuffer(1));
           writeCode = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
             { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
-            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.value.handle },
-            { typeScope: 1, keyId: HAL_KV_ARG1, value: buf1.value.offset },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG1, value: buf1.offset },
             { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
           ]);
           assert.ok(s.ok); cur = s.value; step = 35; return "yield";
         }
         if (step === 35) {
+          assert.ok(halSys.hal.unmapBuffer(buf1.handle).ok);
+          buf1 = mustOk(halSys.hal.mapBuffer(1));
           write1Code = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
             { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_WRITE },
-            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.value.handle },
+            { typeScope: 1, keyId: HAL_KV_ARG0, value: buf1.handle },
             { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
             { typeScope: 1, keyId: HAL_KV_ARG2, value: 2 },
           ]);
           assert.ok(s.ok); cur = s.value; step = 36; return "yield";
         }
         if (step === 36) {
+          assert.ok(halSys.hal.unmapBuffer(buf1.handle).ok);
           write1RelCode = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.rt, [
@@ -760,7 +774,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
 
     // #29: COOS termination invokes ipc.reclaimTaskBlocks
     const blkSys = createSystem({ config: { maxShmBlocks: 1 } });
-    const srv = blkSys.coos.registerTask("srv", "hal_uart", () => "yield");
+    const srv = blkSys.coos.registerTask("srv", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
     const s1 = blkSys.coos.registerTask("s1", "runtime", () => "yield");
     assert.ok(srv.ok && s1.ok);
     assert.equal(blkSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
@@ -779,4 +793,36 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("TEST-VMMIO-29: FC=13 fixed loans use no PTE, check every access and end on task exit", () => {
+  const sys = createSystem({ config: { vmmioMaxPtes: 1, halBufferSize: 256 } });
+  const { coos, hal, vsoc } = sys;
+  const a = mustOk(coos.registerTask("a", "runtime", () => "yield"));
+  const b = mustOk(coos.registerTask("b", "runtime", () => "yield"));
+  assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), a).ok);
+  const mem = vsoc.currentMemory!;
+  assert.ok(mem.loadU32(0xf000_0000, a).ok);
+  const stats = [mem.tlbHits, mem.tlbMisses];
+  const base = 0xd000_3000;
+  const loan = coos.runAsTask(a, () => mustOk(hal.mapBuffer(3)));
+  assert.equal(loan.offset, 3 * 256);
+  assert.deepEqual(hal.mapBuffer(0), { ok: false, error: "retry" });
+  assert.equal(hal.mapBuffer(4).ok, false);
+  assert.ok(mem.storeU32(base+252, 42, a).ok);
+  assert.deepEqual(mem.loadU32(base+253, a), { ok: false, error: "oob_access" });
+  assert.deepEqual(mem.loadU32(base, b), { ok: false, error: "owner_mismatch" });
+  assert.equal(mem.storeU8(base, 1, undefined).ok, false);
+  assert.equal(coos.runAsTask(b, () => hal.unmapBuffer(loan.handle)).ok, false);
+  assert.ok(mem.transferVdma(0, base+252, 4, a).ok);
+  assert.equal(mustOk(mem.loadU32(0,a)), 42);
+  assert.equal(mem.transferVdma(0, base+252, 4, b).ok, false);
+  assert.equal(mem.transferVdma(base+253, 0, 4, a).ok, false);
+  assert.ok(coos.terminateTask(a).ok);
+  assert.deepEqual(mem.loadU32(base, a), { ok: false, error: "unregistered_page" });
+  assert.ok(coos.runAsTask(b, () => hal.mapBuffer(3)).ok);
+  assert.equal(mustOk(mem.loadU32(base+252, b)), 0);
+  assert.equal(mem.loadU32(base, a).ok, false);
+  assert.deepEqual([mem.tlbHits, mem.tlbMisses], stats);
+  sys.destroy();
 });

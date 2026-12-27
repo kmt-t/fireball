@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
@@ -58,6 +59,7 @@ export interface GuestBoot {
   readonly load: (runtime: VsocRuntime) => boolean;
   readonly entry: string;
   readonly args?: readonly WasmValue[];
+  readonly receiver?: { readonly uri: string; readonly role: SecurityRole; readonly channel: number };
 }
 
 export interface CreateSystemOptions {
@@ -99,7 +101,8 @@ export interface SystemHandle {
     exportName: string,
     args?: readonly WasmValue[],
     role?: SecurityRole,
-  ): Result<TaskId, SchedulerError | MemoryError>;
+    receiveUri?: string,
+  ): Result<TaskId, SchedulerError | MemoryError | "guest_trapped">;
   destroy(): void;
 }
 
@@ -175,7 +178,6 @@ function registerDedicatedHostCalls(
   registerFireballCall(hostCalls, createFireballCallDispatcher({
     bridge: hostCalls,
     ipc,
-    maxKvPairsPerMessage: config.maxKvPairsPerMessage,
     maxTasks: config.maxTasks,
     requestGuestExit,
   }, lastReceived));
@@ -230,14 +232,17 @@ interface GuestSlot {
 
 function createRunGuest(
   coos: CoosKernel,
+  ipc: IpcRouter,
   current: () => VsocRuntime,
   memory: RuntimeMemory,
   guest: GuestSlot,
 ): SystemHandle["runGuest"] {
-  return (name, exportName, args = [], role = "runtime") => {
+  return (name, exportName, args = [], role = "runtime", receiveUri) => {
     if (guest.active) return err("duplicate_task");
     const vsoc = current();
     if (vsoc.destroyed) return err("task_not_found");
+    if (vsoc.executionState === "trapped") return err("guest_trapped");
+    if (receiveUri !== undefined) ipc.assertGuestReceiver(receiveUri, role);
     let started = false;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
@@ -249,15 +254,15 @@ function createRunGuest(
         const prep = started ? null : vsoc.prepareExport(exportName, args);
         started = true;
         const outcome = prep ?? vsoc.resume(1_000_000, false, true);
-        if (outcome.kind === "trap") coos.enterRecovery();
-        else if ((outcome.kind === "returned" || outcome.kind === "exit") && coos.state === "recovery") {
-          coos.completeRecovery();
+        // Only the outer export relinquishes the COOS task and its reply obligation.
+        if (outcome.kind === "returned" && coos.currentTaskHasTransaction()) {
+          vsoc.trapUnrepliedReturn();
         }
         return outcome.kind === "yield" || outcome.kind === "pause" ? "yield" : "done";
       } finally {
         guest.executing = false;
       }
-    });
+    }, undefined, receiveUri);
     if (!reg.ok) return reg;
     id = reg.value;
     // No scheduler boundary between registration and the startup loan.
@@ -325,7 +330,7 @@ function wireHalAndControl(
   if (!stdout.ok || !timer.ok) throw new Error("Cannot bind HAL receiver tasks");
   const control = registerVsocControlTask(coos, ipc, current, slots.control);
   const registered = hal.registerIpcServices(ipc, 16);
-  if (ipc.registerService(current().controlUri, "core_service", 15, true) !== "success") {
+  if (ipc.registerService(current().controlUri, "core_service", 15) !== "success") {
     throw new Error("Cannot register vSoC control route");
   }
   for (const id of [stdout.value, timer.value, control]) {
@@ -350,11 +355,10 @@ function wireVsoc(
   requestGuestExit: RequestGuestExit,
   plan: ReturnType<typeof planTasks>,
 ): void {
-  vsoc.onMemoryChanged = (space) => hal.bindDynamicSpace(space);
-  vsoc.onRecovered = () => {
-    if (coos.state === "recovery") coos.completeRecovery();
+  vsoc.onMemoryChanged = (space) => {
+    coos.publishInterruptReceiver(space !== null);
+    hal.bindDynamicSpace(space, vsoc.currentExecContext?.caller_task_id);
   };
-  coos.onUnclaimedInterrupt = (ev) => { vsoc.dispatchInterruptEvent(ev); };
   vsoc.setVdmaHandler({
     transfer: (dst, src, len, space, caller) => space.transferVdma(dst, src, len, caller),
   });
@@ -442,12 +446,13 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   const { config, options, guest, plan, coos, logger, hal, ipc, memory, sink } = env;
   const events = createObservability(config, options, logger, () => current?.vsoc.atSafePoint ?? true);
   const boot = options.guestBoot && {
+    receiver: options.guestBoot.receiver && { ...options.guestBoot.receiver },
     load: options.guestBoot.load, entry: options.guestBoot.entry, args: options.guestBoot.args?.slice() ?? [],
   };
   let stopping = false;
   let pendingExit: GuestExitAction | undefined;
   let current: ReturnType<typeof createRuntime>;
-  const runGuest = createRunGuest(coos, () => current.vsoc, memory, guest);
+  const runGuest = createRunGuest(coos, ipc, () => current.vsoc, memory, guest);
 
   function requestGuestExit(caller: TaskId | undefined, action: GuestExitAction): number {
     if (action === "restart" && !boot) return ERRNO_NOSYS;
@@ -457,6 +462,18 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     return ERRNO_SUCCESS;
   }
 
+  registerWasiPreview1(env.hostCalls, hal, sink, {
+    args: options.wasiArgs,
+    env: options.wasiEnv,
+    stdinIsEof: () => hal.isStdinEof(),
+    procExit(args, _memory, caller) {
+      const status = requestGuestExit(caller, "halt");
+      if (status === ERRNO_BUSY) return { kind: "trap", message: "proc_exit while IPC or exit is pending" };
+      if (status !== ERRNO_SUCCESS) return { kind: "trap", message: "proc_exit outside the running guest" };
+      return { kind: "exit", code: Number(args[0] ?? 0) >>> 0 };
+    },
+  });
+
   function retireRuntime(): void {
     current.vsoc.destroy();
     const debugId = plan.debuggerSlot?.id;
@@ -464,7 +481,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   }
 
   function startGuest(runtime: VsocRuntime): boolean {
-    runtime.updateIpcrPage(serviceCount, config.maxKvPairsPerMessage);
+    runtime.updateIpcrPage(serviceCount);
     if (!boot) return true;
     if (!boot.load(runtime) || !runtime.currentExecContext || stopping) return false;
     const mod = runtime.currentExecContext.mod;
@@ -475,7 +492,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
       retireRuntime();
       return restartAfterExit();
     };
-    return runGuest("guest", boot.entry, boot.args).ok;
+    return runGuest("guest", boot.entry, boot.args, boot.receiver?.role, boot.receiver?.uri).ok;
   }
 
   function restartAfterExit(): boolean {
@@ -499,6 +516,10 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   current = createRuntime(env, events, requestGuestExit);
   cleanups.push(() => current.vsoc.destroy());
   const serviceCount = wireHalAndControl(hal, () => current.vsoc, ipc, coos, config, sink, plan);
+  if (boot?.receiver) {
+    const { uri, role, channel } = boot.receiver;
+    assert.equal(ipc.registerService(uri, role, channel), "success");
+  }
   if (!startGuest(current.vsoc)) throw new Error("Cannot boot guest");
   return {
     get current() { return current; },
@@ -543,23 +564,24 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalPollables,
       config.maxHalInterfaces,
     );
+    if (plan.receivers && options.services?.length) {
+      for (const dev of hal.getDeviceRegistry()) {
+        if (dev.implemented) assert.ok(!options.services.some(s => s.name === dev.uri),
+          "Duplicate service URI: " + dev.uri);
+      }
+    }
     const { services, taskExited, shutdownServices: stopServices } = superviseServices(options.services ?? [], coos, ipc, plan.services);
     let afterGuestExit: (() => void) | undefined;
     onExit = id => taskExited(id, () => {
       lastReceived[id] = undefined;
       const vm = guest.active?.taskId === id ? guest.active : undefined;
+      hal.reclaimTaskBuffers(id);
       memory.reclaimTaskResources(id, vm);
       if (vm) guest.active = undefined;
       ipc.reclaimTaskBlocks(id);
       if (vm) afterGuestExit?.();
-    });
+    }, shutdownServices);
     const hostCalls = new HostCallBridge(config.maxHostCalls);
-    registerWasiPreview1(hostCalls, hal, sink, {
-      args: options.wasiArgs,
-      env: options.wasiEnv,
-      stdinIsEof: () => hal.isStdinEof(),
-    });
-
     const logger = createConfiguredLogger(config, sink);
     const interruptPending = () => coos.reschedulePending;
     coos.onIdle(() => logger.flush(undefined, interruptPending));
@@ -578,16 +600,29 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     }, cleanups);
     afterGuestExit = supervisor.afterReclaim;
 
-    let destroyed = false;
-    const shutdownServices = (): boolean => {
+    let destroyRequested = false;
+    let closing = false;
+    function shutdownServices(): boolean {
+      if (closing) return true;
       supervisor.stop();
-      return stopServices();
-    };
+      if (!stopServices()) {
+        if (destroyRequested) coos.onTaskBoundary = shutdownServices;
+        return false;
+      }
+      if (destroyRequested) {
+        if (coos.getCurrentTask()) {
+          coos.onTaskBoundary = shutdownServices;
+          return true;
+        }
+        closing = true;
+        hal.quiesceInterrupts(() => runCleanups(cleanups));
+      }
+      return true;
+    }
     const destroy = (): void => {
-      if (destroyed) return;
-      destroyed = true;
-      supervisor.stop();
-      runCleanups(cleanups);
+      if (destroyRequested) return;
+      destroyRequested = true;
+      shutdownServices();
     };
 
     return {

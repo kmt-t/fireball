@@ -186,6 +186,8 @@ sequenceDiagram
 | シグネチャ | `step_instruction() -> void` |
 | 期待する結果 | 正常：一命令実行後に再び `Stopped` 状態になる。 |
 
+公開済みゲストのトラップ中は、RSP の `s` と `c` に `E01` を返す。再開アドレスの指定があっても PC を変更しない。
+
 ### 5.2 URI/IPCインターフェース
 - **コマンド入力**: 注入された`DebuggerSink`から取得した生バイト列をDebuggerプラグインがRSPとして解析する。
 - **レスポンス出力**: 解析結果を同じ`DebuggerSink`へ生バイト列として返却する。Sink実体はTCP、UART、J-Link、テスト用メモリなどから構成時に選択する。

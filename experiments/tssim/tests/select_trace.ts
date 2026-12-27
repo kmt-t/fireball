@@ -4,9 +4,9 @@ import { fixture } from "./ipc_fixture.ts";
 
 function trace(event: "runtime" | "debugger" | "terminate") {
   const { coos, ipc, server, runtime, debuggerId, lookup, receive } = fixture();
-  const channels = [lookup(runtime), lookup(debuggerId)];
-  assert.notEqual(channels[0], channels[1]);
-  const slots = () => channels.map(ch => coos.getChannelState(ch));
+  const channel = lookup(runtime);
+  assert.equal(channel, lookup(debuggerId));
+  const slots = () => [coos.getChannelState(channel)];
   assert.equal(receive().ok, false);
   assert.equal(coos.getTaskState(server), "blocked_recv");
   const before = slots();
@@ -20,7 +20,6 @@ function trace(event: "runtime" | "debugger" | "terminate") {
     assert.ok(coos.terminateTask(server).ok);
   } else {
     const sender = event === "runtime" ? runtime : debuggerId;
-    const channel = lookup(sender);
     assert.ok(coos.runAsTask(sender, () => ipc.sendMessage(channel, [])).ok);
   }
   const state = coos.getTaskState(server);

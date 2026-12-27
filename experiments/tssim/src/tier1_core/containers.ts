@@ -101,6 +101,25 @@ export class RingBuffer<T> {
     return item;
   }
 
+  /** Consumer-side stable removal over a snapshot. Never move the producer's
+   * tail or publish free slots until all survivors have reached their final slots. */
+  consumeWhere(start: number, consume: (item: T) => boolean): number {
+    const end = this.count;
+    assert.ok(start >= 0 && start <= end);
+    const slot = (offset: number) => (this.head + offset) % this.capacity;
+    let kept = start;
+    for (let read = start; read < end; read++) {
+      const item = this.items[slot(read)]!;
+      if (!consume(item)) this.items[slot(kept++)] = item;
+    }
+    const removed = end - kept;
+    if (removed > 0) {
+      for (let i = kept - 1; i >= 0; i--) this.items[slot(i + removed)] = this.items[slot(i)];
+      for (let i = 0; i < removed; i++) this.pop();
+    }
+    return kept;
+  }
+
   clear(): void {
     this.items.fill(undefined);
     this.head = 0;

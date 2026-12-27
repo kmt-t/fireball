@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 
+export const IPC_KV_SLOTS = 8;
+export const IPC_KV_BYTES = IPC_KV_SLOTS * 8;
+
 export interface KvPair {
   readonly typeScope: number;
   readonly keyId: number;
@@ -32,14 +35,14 @@ export class KvStorage {
 
   constructor(bytes: Uint8Array, count = 0) {
     this.data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    assert.ok(Number.isInteger(count) && count >= 0 && count <= 8 && count * 8 <= bytes.length);
+    assert.ok(Number.isInteger(count) && count >= 0 && count <= IPC_KV_SLOTS && count * 8 <= bytes.length);
     this.count = count;
   }
 
   get length(): number { return this.count; }
 
   write(rows: readonly KvPair[]): void {
-    assert.ok(rows.length <= 8 && rows.length * 8 <= this.data.byteLength);
+    assert.ok(rows.length <= IPC_KV_SLOTS && rows.length * 8 <= this.data.byteLength);
     const sorted = rows.map(row => ({
       key: key(row), value: unsigned(row.value, 32),
     })).sort((a, b) => a.key - b.key);
@@ -49,6 +52,10 @@ export class KvStorage {
       this.data.setUint32(i * 8 + 4, row.key, true);
     }
     this.count = sorted.length;
+  }
+
+  snapshot(): Uint8Array {
+    return new Uint8Array(this.data.buffer, this.data.byteOffset, this.count * 8).slice();
   }
 
   at(i: number): KvPair {
@@ -90,6 +97,7 @@ export class KvView {
   }
 
   get length(): number { return this.#access().length; }
+  snapshot(): Uint8Array { return this.#access().snapshot(); }
   at(index: number): KvPair { return this.#access().at(index); }
   find(k: number): number | undefined { return this.#access().find(k); }
 
@@ -107,4 +115,28 @@ export class KvView {
     this.#access().write(rows);
     return result;
   }
+}
+
+/** Check the entire batch before allocating the message block. */
+export function validKvBatch(rows: readonly KvPair[]): boolean {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (!Number.isInteger(row.typeScope) || row.typeScope < 0 || row.typeScope > 0xff ||
+        !Number.isInteger(row.keyId) || row.keyId < 0 || row.keyId > 0xffffff ||
+        !Number.isInteger(row.value) || row.value < 0 || row.value > 0xffffffff) return false;
+    const { kind, type } = unpackScope(row.typeScope);
+    if (kind > 2 || type > 3 || (kind === 2 && row.typeScope !== IPC_SCOPE_RESOURCE_U32)) return false;
+    for (let j = 0; j < i; j++) if (key(rows[j]!) === key(row)) return false;
+  }
+  return true;
+}
+
+export function readKvBatch(bytes: Uint8Array): KvPair[] | null {
+  if (bytes.length % 8 !== 0 || bytes.length > IPC_KV_BYTES) return null;
+  const view = new KvStorage(bytes, bytes.length / 8);
+  const rows = Array.from({ length: view.length }, (_, i) => view.at(i));
+  // Internal slot IDs are never guest handles.
+  if (rows.some(row => row.typeScope === IPC_SCOPE_RESOURCE_U32 &&
+      ((row.value >>> 16) === 0 || (row.value & 0xffff) === 0))) return null;
+  return validKvBatch(rows) ? rows : null;
 }

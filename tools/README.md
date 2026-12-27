@@ -126,7 +126,7 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 
 既定設定の全件 `check-doc.sh` は Fireball 側で spec-integrator の節と監査設定を読み、受信選択の定義・参照節、WIT 操作、モデル命題名、試験 ID と監査規則の接続を調べる。`guarantee_preservation` はリンクペア監査時に、保証の脱落や前提の追加を示す反例を探す。要約や抜粋で根拠が足りないときは判断を保留する。通常の検査では LLM を呼ばない。
 
-`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。受信者が一つの宛先チャネルで待つ場合を Python 概念モデルの起床入口で観測する。旧 TS の 2 チャネル構成は独立した回帰試験として残す。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
+`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。受信者が一つの宛先チャネルで待つ場合を Python 概念モデルと TS 参照実装の起床入口で観測し、同じモデルの 3 分岐と照合する。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
 
 末尾に追加の JSON ファイルを指定すると同じ基準で照合できる。配列の各要素は `event`（runtime、debugger、terminate）、`before` と `after`（宛先チャネル一件の登録状態を表す長さ 1 の配列）、`wakes`（各起床直前の同形式の配列）、`state`（ready または null）、`delivered`（送信元または null）を持つ。外部記録の生成元は認証しない。C++ の IPC 実装と生成経路がない間は製品を未検証と扱う。
 

@@ -1,10 +1,11 @@
+import assert from "node:assert/strict";
 import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
-import { err, ok, type ChannelId, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
+import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcRouter } from "../tier1_interface/ipc.ts";
 import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
-import { VMMIO_PAGE_SIZE, type MmioDeviceHandler, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
+import { HAL_DYNAMIC_BASE, VMMIO_PAGE_SIZE, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 export const HAL_CMD_QUERY_CAPS = 0x00;
 export const HAL_CMD_WRITE = 0x01;
@@ -86,25 +87,13 @@ interface HalInterfaceEntry {
   readonly handle: number;
 }
 
-const HAL_DYNAMIC_BASE = 0xd000_0000;
 const DEFAULT_MAX_POLL_WAIT_NS = 5_000_000n;
 
-function bufferMmioHandler(buf: Uint8Array): MmioDeviceHandler {
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  return {
-    readU8: (off) => (off >= 0 && off < buf.byteLength ? ok(buf[off]!) : err("oob_access")),
-    writeU8: (off, v) => {
-      if (off < 0 || off >= buf.byteLength) return err("oob_access");
-      buf[off] = v & 0xff;
-      return ok(undefined);
-    },
-    readU32: (off) => (off >= 0 && off + 4 <= buf.byteLength ? ok(dv.getUint32(off, true)) : err("oob_access")),
-    writeU32: (off, v) => {
-      if (off < 0 || off + 4 > buf.byteLength) return err("oob_access");
-      dv.setUint32(off, v >>> 0, true);
-      return ok(undefined);
-    },
-  };
+interface BufferSlot {
+  readonly guestBase: number;
+  readonly bytes: Uint8Array;
+  readonly view: DataView;
+  readonly offset: number;
 }
 
 /**
@@ -117,10 +106,10 @@ export class StdioHalResolver implements HalResolver {
   private stdinBuffer: Uint8Array = new Uint8Array(0);
   private stdinOffset = 0;
   private stdinEof = true;
-  private readonly buffers: (Uint8Array | undefined)[];
-  private readonly slotOwners: Int32Array = new Int32Array(16);
+  private readonly slots: BufferSlot[];
   private readonly bufferSize: number;
-  private readonly freeBuffers: number[] = [];
+  private guestTask?: TaskId;
+  private readonly loan: { slot?: BufferSlot; owner?: TaskId; handle: number } = { handle: 1 };
   private readonly pollables: (bigint | undefined)[];
   private readonly pollableGens: Uint32Array;
   private readonly freePollables: number[] = [];
@@ -132,20 +121,25 @@ export class StdioHalResolver implements HalResolver {
   private interfaceCount = 0;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
-  private readonly channelHandles: (number | undefined)[] = new Array<number | undefined>(64).fill(undefined);
+  private channelBase?: ChannelId;
   private readonly pendingPollWaits: {
     readonly ipc: IpcRouter;
     readonly msg: import("../tier1_interface/ipc.ts").IpcMessage;
     readonly pollHandle: number;
     readonly deadline: bigint;
   }[] = [];
-  private readonly dynamicMapped: (number | undefined)[] = new Array<number | undefined>(16).fill(undefined);
-
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
     this.bufferSize = bufferSize;
     this.maxInterfaces = maxInterfaces;
-    this.buffers = new Array<Uint8Array | undefined>(maxBuffers).fill(undefined);
-    for (let i = maxBuffers - 1; i >= 0; i -= 1) this.freeBuffers.push(i);
+    assert.ok(Number.isInteger(maxBuffers) && maxBuffers >= 1 && maxBuffers <= 255);
+    assert.ok(Number.isInteger(bufferSize) && bufferSize >= 1 && bufferSize <= VMMIO_PAGE_SIZE);
+    const pool = new ArrayBuffer(maxBuffers * bufferSize);
+    this.slots = Array.from({ length: maxBuffers }, (_, i) => ({
+      guestBase: HAL_DYNAMIC_BASE + i * VMMIO_PAGE_SIZE,
+      bytes: new Uint8Array(pool, i * bufferSize, bufferSize),
+      view: new DataView(pool, i * bufferSize, bufferSize),
+      offset: i * bufferSize,
+    }));
     this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
     this.pollableGens = new Uint32Array(maxPollables).fill(1);
     for (let i = maxPollables - 1; i >= 0; i -= 1) this.freePollables.push(i);
@@ -222,9 +216,9 @@ export class StdioHalResolver implements HalResolver {
       const ch = (baseChannel + i) as ChannelId;
       const st = ipc.registerService(dev.uri, dev.role, ch);
       if (st !== "success") throw new Error("Cannot register HAL route " + dev.uri);
-      this.channelHandles[ch] = dev.handle;
       registered += 1;
     }
+    this.channelBase = baseChannel;
     return registered;
   }
 
@@ -252,15 +246,13 @@ export class StdioHalResolver implements HalResolver {
     if (earliest !== null) this.coosKernel?.waitUntil(earliest);
   }
 
-  private executeStreamIpc(cmd: number, devHandle: number, bufHandle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
-    const idx = bufHandle - 1;
-    const buf = idx >= 0 && idx < this.buffers.length ? this.buffers[idx] : undefined;
-    const slotIndex = this.slotOwners.indexOf(bufHandle);
-    if (!buf || slotIndex < 0 || slotIndex > 15 || offset < 0 || len < 0) return err("ignore");
-    const relOffset = offset >= this.bufferSize ? offset - slotIndex * this.bufferSize : offset;
-    if (relOffset < 0 || relOffset + len > buf.byteLength) return err("ignore");
-    const slice: HalBufferSlice = { handle: bufHandle, offset: slotIndex * this.bufferSize + relOffset, len };
-    return this.dispatchStreamIo(cmd, devHandle, slice, buf.subarray(relOffset, relOffset + len));
+  private executeStreamIpc(sender: TaskId, cmd: number, devHandle: number, handle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
+    const slot = this.loan.slot;
+    if (!slot) return err("ignore");
+    const slice = { handle, offset: offset < this.bufferSize ? slot.offset + offset : offset, len };
+    const fixed = this.resolveActiveBuffer(slice, len, sender);
+    if (!fixed) return err("ignore");
+    return this.wrapNum(this.streamIo(cmd, devHandle, fixed, fixed.buf.subarray(fixed.relOffset, fixed.relOffset + len)));
   }
 
   private readIpcKv(msg: import("../tier1_interface/ipc.ts").IpcMessage, key: number, fallback: number): number {
@@ -276,19 +268,25 @@ export class StdioHalResolver implements HalResolver {
     this.coosKernel?.waitUntil(deadline);
   }
 
-  private resolveNonPollIpc(cmd: number, devHandle: number, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
+  private resolveNonPollIpc(sender: TaskId, cmd: number, devHandle: number, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
     if (cmd === HAL_CMD_CLOCK_SUBSCRIBE) {
       return this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)));
     }
     if (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ) {
-      return this.executeStreamIpc(cmd, devHandle, arg0, arg1, arg2);
+      return this.executeStreamIpc(sender, cmd, devHandle, arg0, arg1, arg2);
     }
     const target = cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? devHandle : arg0;
     return this.dispatchCommand(cmd, target);
   }
 
-  private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage, defaultHandle: number): void {
-    const devHandle = (msg.channel !== undefined ? this.channelHandles[msg.channel] : undefined) ?? defaultHandle;
+  private handleIpcCommand(ipc: IpcRouter, msg: import("../tier1_interface/ipc.ts").IpcMessage): void {
+    const device = msg.channel === undefined || this.channelBase === undefined
+      ? undefined : this.deviceRegistry[msg.channel - this.channelBase];
+    if (!device) {
+      ipc.replyMessage(msg, 28);
+      return;
+    }
+    const devHandle = device.handle;
     const cmd = this.readIpcKv(msg, HAL_KV_CMD, -1);
     const arg0 = this.readIpcKv(msg, HAL_KV_ARG0, devHandle);
     const arg1 = this.readIpcKv(msg, HAL_KV_ARG1, 0);
@@ -297,7 +295,7 @@ export class StdioHalResolver implements HalResolver {
       this.handlePollWaitIpc(ipc, msg, arg0);
       return;
     }
-    const res = this.resolveNonPollIpc(cmd, devHandle, arg0, arg1, arg2);
+    const res = this.resolveNonPollIpc(msg.senderId, cmd, devHandle, arg0, arg1, arg2);
     if (res.ok) this.replyHalValue(ipc, msg, res.value);
     else ipc.replyMessage(msg, 28);
   }
@@ -312,16 +310,18 @@ export class StdioHalResolver implements HalResolver {
     ipc?: IpcRouter,
     explicitId?: TaskId | FixedTaskSlot,
   ): Result<TaskId, string> {
-    this.coosKernel = coos;
-    const defaultHandle = role === "hal_timer" ? 3 : 1;
+    const endpoints = this.deviceRegistry.filter(dev => dev.role === role).map(dev => dev.uri);
     const step = (): "yield" | "blocked" => {
       if (ipc) {
         this.flushPendingPollWaits();
-        const recv = ipc.receiveMessage();
-        if (!recv.ok) return this.pendingPollWaits.length > 0 ? "blocked" : "blocked";
-        this.handleIpcCommand(ipc, recv.value, defaultHandle);
-        if (this.pendingPollWaits.length > 0) return "blocked";
-        return ipc.receiveMessage().ok ? "yield" : "blocked";
+        // A second endpoint may already have a sender. Never discard its request
+        // when rearming the receiver after a synchronous reply.
+        while (!this.pendingPollWaits.length) {
+          const recv = ipc.receiveMessage();
+          if (!recv.ok) break;
+          this.handleIpcCommand(ipc, recv.value);
+        }
+        return "blocked";
       }
       const msg = coos.cspSelect<{ cmd: number; handle: number; buffer?: HalBufferSlice; payload?: Uint8Array }>([0]);
       if (msg.payload) {
@@ -329,19 +329,60 @@ export class StdioHalResolver implements HalResolver {
       }
       return "yield";
     };
-    const r = coos.registerTask(name, role, step, explicitId);
+    const r = coos.registerTask(name, role, step, explicitId, endpoints);
     if (!r.ok) return err(r.error);
+    this.coosKernel = coos;
     // Composition arms the receiver once all routes have been registered.
     return ok(r.value);
+  }
+
+  // The simulator models hardware masking by detaching the source. A signal
+  // already inside the ISR retains its destination until the last return.
+  private activeIsrs = 0;
+  private afterIsrs?: () => void;
+
+  raiseInterrupt(event: InterruptEvent): boolean {
+    const receiver = this.coosKernel;
+    if (!receiver) return false;
+    this.activeIsrs++;
+    try {
+      return receiver.notifyInterrupt(event);
+    } finally {
+      if (--this.activeIsrs === 0 && this.afterIsrs) {
+        const finish = this.afterIsrs;
+        this.afterIsrs = undefined;
+        finish();
+      }
+    }
+  }
+
+  quiesceInterrupts(finish: () => void): void {
+    this.bindCoos(null);
+    if (this.activeIsrs === 0) finish();
+    else this.afterIsrs = finish;
   }
 
   bindCoos(coos: CoosKernel | null): void {
     this.coosKernel = coos;
   }
 
-  bindDynamicSpace(space: VmmioSpace | null): void {
-    if (!space?.sharesMappings(this.dynamicSpace)) this.dynamicMapped.fill(undefined);
+  bindDynamicSpace(space: VmmioSpace | null, guestTask?: TaskId): void {
+    if (this.dynamicSpace && !space?.sharesMappings(this.dynamicSpace)) {
+      this.dynamicSpace.bindHalLoan(undefined);
+      this.endLoan();
+    }
+    space?.bindHalLoan(this.loan);
     this.dynamicSpace = space;
+    this.guestTask = guestTask;
+  }
+
+  reclaimTaskBuffers(task: TaskId): void {
+    if (this.loan.owner === task) this.endLoan();
+    if (this.guestTask === task) this.guestTask = undefined;
+  }
+
+  private currentTask(): TaskId | undefined {
+    return this.coosKernel?.getCurrentTask()?.id ?? this.guestTask;
   }
 
   setStdin(data: Uint8Array, eof = true): void {
@@ -397,58 +438,56 @@ export class StdioHalResolver implements HalResolver {
   }
 
   mapBuffer(slotIndex: number): Result<HalBufferSlice, RecoveryStrategy> {
-    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 15) return err("ignore");
-    if (this.slotOwners[slotIndex] !== 0) return err("retry");
-    const slot = this.freeBuffers.pop();
-    if (slot === undefined) return err("retry");
-    const len = this.bufferSize;
-    const handle = slot + 1;
-    const buf = new Uint8Array(len);
-    this.buffers[slot] = buf;
-    this.slotOwners[slotIndex] = handle;
-    if (this.dynamicSpace) {
-      const base = (HAL_DYNAMIC_BASE | (slotIndex << 12)) >>> 0;
-      this.dynamicSpace.registerMmio(base, VMMIO_PAGE_SIZE, bufferMmioHandler(buf), { read: true, write: true });
-      this.dynamicMapped[slotIndex] = base;
-    }
-    return ok({ handle, offset: slotIndex * len, len });
+    const slot = this.slots[slotIndex];
+    if (!Number.isInteger(slotIndex) || !slot) return err("ignore");
+    if (this.loan.slot) return err("retry");
+    this.loan.owner = this.currentTask();
+    this.loan.slot = slot;
+    return ok({ handle: this.loan.handle, offset: slot.offset, len: this.bufferSize });
+  }
+
+  private endLoan(): void {
+    const slot = this.loan.slot;
+    if (!slot) return;
+    this.loan.slot = undefined;
+    this.loan.owner = undefined;
+    this.loan.handle = ((this.loan.handle + 1) >>> 0) || 1;
+    slot.bytes.fill(0);
   }
 
   unmapBuffer(handle: number): Result<void, RecoveryStrategy> {
-    const idx = handle - 1;
-    if (idx < 0 || idx >= this.buffers.length || this.buffers[idx] === undefined) {
-      return err("ignore");
-    }
-    this.buffers[idx] = undefined;
-    for (let i = 0; i < this.slotOwners.length; i += 1) {
-      if (this.slotOwners[i] !== handle) continue;
-      this.slotOwners[i] = 0;
-      const base = this.dynamicMapped[i];
-      if (base !== undefined) {
-        this.dynamicSpace?.unregisterMmio(base, VMMIO_PAGE_SIZE);
-        this.dynamicMapped[i] = undefined;
-      }
-    }
-    this.freeBuffers.push(idx);
+    if (!this.loan.slot || this.loan.handle !== handle || this.loan.owner !== this.currentTask()) return err("ignore");
+    this.endLoan();
     return ok(undefined);
   }
 
-  private resolveActiveBuffer(buffer: HalBufferSlice, length: number): { buf: Uint8Array; relOffset: number } | null {
-    const idx = buffer.handle - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= this.buffers.length) return null;
-    const buf = this.buffers[idx];
-    if (!buf || length < 0 || length > buffer.len) return null;
-    const slotIndex = this.bufferSize > 0 ? Math.floor(buffer.offset / this.bufferSize) : -1;
-    if (slotIndex < 0 || slotIndex > 15 || this.slotOwners[slotIndex] !== buffer.handle) return null;
-    const relOffset = buffer.offset - slotIndex * this.bufferSize;
-    if (relOffset < 0 || relOffset + length > buf.byteLength || relOffset + buffer.len > buf.byteLength) return null;
-    return { buf, relOffset };
+  private resolveActiveBuffer(buffer: HalBufferSlice, length: number, task: TaskId | undefined): { buf: Uint8Array; relOffset: number } | null {
+    const slot = this.loan.slot;
+    if (!slot || this.loan.handle !== buffer.handle || this.loan.owner !== task) return null;
+    const relOffset = buffer.offset - slot.offset;
+    if (!Number.isSafeInteger(relOffset) || !Number.isSafeInteger(buffer.len) || length < 0 ||
+        length > buffer.len || relOffset < 0 || relOffset + buffer.len > this.bufferSize) return null;
+    return { buf: slot.bytes, relOffset };
   }
 
   streamRead(handle: number, buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
+    const fixed = this.resolveActiveBuffer(buffer, target.byteLength, this.currentTask());
+    return fixed ? this.streamIo(HAL_CMD_READ, handle, fixed, target) : err("ignore");
+  }
+
+  streamWrite(handle: number, buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
+    const fixed = this.resolveActiveBuffer(buffer, source.byteLength, this.currentTask());
+    return fixed ? this.streamIo(HAL_CMD_WRITE, handle, fixed, source) : err("ignore");
+  }
+
+  private streamIo(cmd: number, handle: number, fixed: { buf: Uint8Array; relOffset: number }, target: Uint8Array): Result<number, RecoveryStrategy> {
+    if (cmd === HAL_CMD_WRITE) {
+      if (handle !== 1 || this.streamClosed[handle]) return err("ignore");
+      fixed.buf.set(target, fixed.relOffset);
+      this.stdoutChunks.push(fixed.buf.slice(fixed.relOffset, fixed.relOffset + target.byteLength));
+      return ok(target.byteLength);
+    }
     if (handle !== 2 || this.streamClosed[handle]) return err("ignore");
-    const fixed = this.resolveActiveBuffer(buffer, target.byteLength);
-    if (!fixed) return err("ignore");
     const avail = this.stdinBuffer.byteLength - this.stdinOffset;
     const count = Math.min(avail, target.byteLength);
     if (count > 0) {
@@ -457,15 +496,6 @@ export class StdioHalResolver implements HalResolver {
       this.stdinOffset += count;
     }
     return ok(count);
-  }
-
-  streamWrite(handle: number, buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
-    if (handle !== 1 || this.streamClosed[handle]) return err("ignore");
-    const fixed = this.resolveActiveBuffer(buffer, source.byteLength);
-    if (!fixed) return err("ignore");
-    fixed.buf.set(source, fixed.relOffset);
-    this.stdoutChunks.push(fixed.buf.slice(fixed.relOffset, fixed.relOffset + source.byteLength));
-    return ok(source.byteLength);
   }
 
   streamFlush(handle: number): Result<void, RecoveryStrategy> {

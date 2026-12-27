@@ -24,6 +24,7 @@ interface types {
     type routing-result = result<_, recovery-strategy-category>;
 
     /// HALバッファプール（vMMIO/DYNAMIC）スライス定義
+    /// handle は今回の貸与を識別する。offset は固定プール先頭からのバイト数。
     record hal-buffer-slice {
         handle: u32,
         offset: u32,
@@ -37,7 +38,7 @@ interface resolver {
 
     /// IPC 宛先 URI から通信チャネルハンドルを取得
     get-interface: func(uri: string) -> result<u32, recovery-strategy-category>;
-    /// HALが保持する固定バッファスロットを今回のI/Oだけマップ
+    /// 固定スロットを今回の I/O だけ貸与。別スロットも含めて同時貸与は一件。
     map-buffer: func(slot-index: u32) -> result<hal-buffer-slice, recovery-strategy-category>;
     /// 今回のI/Oを終了し、DYNAMIC領域のマッピングを解除
     unmap-buffer: func(handle: u32) -> operation-result;

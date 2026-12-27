@@ -553,6 +553,7 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
   }
   assert.deepEqual(rpn.vsoc.currentMemory!.loadU32(8, 1), { ok: true, value: 0x42 });
   assert.equal(rpn.vsoc.currentExecContext!.readLocalValue(2), 11);
+  assert.ok(rpn.vsoc.recover());
   rpn.coos.runUntilIdle();
   assert.ok(rpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030d));
 
@@ -571,6 +572,7 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
     const out = rpn.vsoc.callExport(fn, args);
     assert.equal(out.kind, "trap");
     if (out.kind === "trap") assert.equal(out.reason, "owner_mismatch");
+    assert.ok(rpn.vsoc.recover());
   }
   assert.deepEqual(rpn.vsoc.currentMemory!.loadU64(shmAddr, 1), { ok: true, value: 0x1122_3344_5566_7788n });
   rpn.coos.runUntilIdle();

@@ -13,7 +13,7 @@
 
 1. `fireball-call0`〜`fireball-call6` を呼び出すゲスト側バインディングを提供する。
 2. WASI Preview1 の標準出力と標準エラーを Fireball の公開 ABI へ変換する。
-3. 標準出力・標準エラー以外の WASI Preview1 操作は、構成で選択した `WasiPreview1Backend`（製品ターゲットではプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
+3. 標準出力・標準エラーと `proc_exit` 以外の WASI Preview1 操作は、構成で選択した `WasiPreview1Backend`（製品ターゲットではプラットフォーム実装、ホスト評価構成では `uvwasi` 等）へ委譲する。
 4. `fireball:host/virq` の `register` / `unregister` を発行するvIRQ登録・解除ラッパーを提供する。ただし、原因源表・親子関係・シグネチャ検証・COOS協調境界での反映はTier 2に委譲する。
 5. `fireball:host/vdma` の `start` を発行するvDMA転送ラッパーを提供する。ただし、転送先権限・所有権・完了通知はTier 2に委譲する。
 6. 物理レジスタ、IPC ロール、COOS タスク、HAL ドライバの内部構造を知らない。
@@ -73,7 +73,7 @@ graph LR
 | `fd_read` | `WasiPreview1Backend.fd_read` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
 | `fd_close` | `WasiPreview1Backend.fd_close` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
 | `clock_time_get` | `WasiPreview1Backend.clock_time_get` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
-| `proc_exit` | `fireball_call` host call の終了操作 | ゲストの終了状態を通知する |
+| `proc_exit` | `fireball_call(0x84, exit_code, ...)` | 終了コードの全32ビットを渡し、呼出し元には復帰しない。 |
 | `random_get` | `WasiPreview1Backend.random_get` | プラットフォーム実装（内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）へ委譲する |
 
 標準ストリームの`fd_write`は件数の格納先、記述子表、全 iovec の範囲を最初の出力前に検証して順に転送する散在I/O契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> ファイル記述子、クロック、乱数等のバックエンド機能は、製品ターゲットではプラットフォーム実装へ、ホスト評価構成では `uvwasi` 等のインメモリ WASI バックエンドへ委譲する（{WASI_InMemVFS}）。 <!-- definition: {WASI_InMemVFS} -->
@@ -110,7 +110,7 @@ sequenceDiagram
 
 `fd_read`、`fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の
 `fd_write` は、ゲストメモリの境界を確認したうえで選択したバックエンド（製品ではプラットフォーム実装、ホスト評価構成では `uvwasi`）へ委譲する。
-`proc_exit` だけはゲスト終了状態をランタイムへ伝える Fireball host call とする。
+ホスト評価構成で `wasi_snapshot_preview1.proc_exit` を直接インポートした場合も、[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `WASI_PROC_EXIT` と同じ終了判定を使う。
 
 #### 5.1.4 非同期操作設計目標
 

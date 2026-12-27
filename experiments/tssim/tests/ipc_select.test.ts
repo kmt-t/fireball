@@ -5,17 +5,17 @@ import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { fixture, uri } from "./ipc_fixture.ts";
 import { createSystem } from "../src/composition/create_system.ts";
+import { HAL_CMD_CLOCK_NOW, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_platform/hal_stdio.ts";
 
 const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
 
-test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge is reusable", () => {
+test("TEST-IPCR-17/18: one destination waiter is detached before wake and reusable after reply", () => {
   const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive } = fixture();
   const a = lookup(runtime), b = lookup(debuggerId);
-  assert.notEqual(a, b);
-  const state = () => [coos.getChannelState(a), coos.getChannelState(b)];
+  assert.equal(a, b);
   assert.equal(receive().ok, false);
-  assert.deepEqual(state(), ["recv", "recv"]);
+  assert.equal(coos.getChannelState(a), "recv");
   const block = memory.allocateShared(debuggerId, 64);
   assert.ok(block.ok);
   const handle = block.value.handle;
@@ -23,7 +23,7 @@ test("TEST-IPCR-17/18: winner detaches all alternatives before wake, losing edge
     { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
   ]));
   assert.ok(send.ok);
-  assert.deepEqual(state(), ["none", "none"]);
+  assert.equal(coos.getChannelState(a), "none");
   assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
   assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])), busy);
   const got = receive();
@@ -70,28 +70,29 @@ test("TEST-IPCR-17: busy destination rejects the other role until reply", () => 
   }
 });
 
-test("TEST-COOS-12: killing a blocked selector clears every edge before ID reuse", () => {
+test("TEST-COOS-12: killing a blocked selector clears the shared waiter before ID reuse", () => {
   const { coos, ipc, runtime, debuggerId, server, lookup, receive } = fixture();
   const a = lookup(runtime), b = lookup(debuggerId);
   receive();
   assert.equal(coos.getTaskState(server), "blocked_recv");
   assert.ok(coos.terminateTask(server).ok);
   assert.ok(coos.registerTask("replacement", "core_service", () => "yield", server).ok);
-  for (const ch of [a, b]) assert.equal(coos.getChannelState(ch), "none");
+  assert.equal(a, b);
+  assert.equal(coos.getChannelState(a), "none");
   assert.ok(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])).ok);
   assert.equal(coos.getChannelState(a), "send");
 });
 
-test("TEST-IPCR-05/06/15: reject cross-edge sends before revoke, HAL rows and denied columns", () => {
+test("TEST-IPCR-05/06/15: reject unauthorized cached channels before revoke, HAL rows and denied columns", () => {
   const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive, task } = fixture();
   const a = lookup(runtime);
-  const block = memory.allocateShared(debuggerId, 8);
+  const block = memory.allocateShared(server, 8);
   assert.ok(block.ok);
   const handle = block.value.handle;
-  assert.deepEqual(coos.runAsTask(debuggerId, () => ipc.sendMessage(a, [
+  assert.deepEqual(coos.runAsTask(server, () => ipc.sendMessage(a, [
     { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
   ])), denied);
-  assert.equal(memory.readSharedOwner(handle), debuggerId);
+  assert.equal(memory.readSharedOwner(handle), server);
   assert.equal(coos.getChannelState(a), "none");
   for (const id of [runtime, debuggerId]) {
     assert.deepEqual(receive(id), denied);
@@ -106,6 +107,31 @@ test("TEST-IPCR-05/06/15: reject cross-edge sends before revoke, HAL rows and de
     assert.deepEqual(coos.runAsTask(id, () => ipc.lookupService(roleUri)), denied);
     assert.deepEqual(coos.runAsTask(id, () => ipc.sendMessage(5 + i, [])), denied);
   }
+});
+
+test("TEST-IPCR-30: role alone cannot wait, take a request or inherit a retired binding", () => {
+  const { task, coos, ipc, runtime, server, lookup, receive } = fixture();
+  const channel = lookup(runtime);
+  const other = task("core_service");
+  function reject(id: number) {
+    assert.deepEqual(receive(id), denied);
+    assert.deepEqual(coos.runAsTask(id, () => ipc.receiveMessage(channel)), denied);
+    assert.equal(coos.getTaskState(id), "ready");
+  }
+  reject(other);
+  assert.equal(coos.getChannelState(channel), "none");
+  assert.ok(coos.terminateTask(server).ok);
+  const replacement = coos.registerTask("replacement", "core_service", () => "yield", server);
+  assert.ok(replacement.ok && replacement.value === server);
+  const bound = task("core_service", uri);
+  const sent = coos.runAsTask(runtime, () => ipc.sendMessage(channel, []));
+  assert.ok(sent.ok);
+  reject(other);
+  reject(replacement.value);
+  assert.equal(coos.getChannelState(channel), "send");
+  const got = receive(bound);
+  assert.ok(got.ok && got.value === sent.value);
+  assert.equal(coos.runAsTask(bound, () => ipc.replyMessage(got.value, 7)), "success");
 });
 
 test("TEST-IPCR-20: task-bound URI isolates instances of the same role", () => {
@@ -186,13 +212,20 @@ test("TEST-COOS-05: conflicting select leaves no partial registration", () => {
   assert.equal(coos.getTaskState(other), "ready");
 });
 
-test("insufficient channel capacity publishes neither the URI nor a partial edge", () => {
-  const { coos, ipc } = createSystem({ config: { maxChannels: 2 } });
-  const client = coos.registerTask("client", "runtime", () => "yield");
-  assert.ok(client.ok);
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 0), "err_message_too_large");
-  assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/uart/0")), { ok: false, error: "err_not_found" });
-  assert.equal(ipc.registerService(uri, "core_service", 0), "success");
+test("two channels cover two destinations regardless of sender count", () => {
+  const sys = createSystem({ config: { maxChannels: 2 } });
+  const { coos, ipc } = sys;
+  const uart = "fireball://hal/uart/0";
+  assert.equal(ipc.registerService(uart, "hal_uart", 0), "success");
+  assert.equal(ipc.registerService(uri, "core_service", 1), "success");
+  assert.equal(ipc.registerService("missing", "hal_uart", 1), "err_permission_denied");
+  for (const role of ["runtime", "core_service", "debugger"] as const) {
+    const client = coos.registerTask(role, role, () => "yield");
+    assert.ok(client.ok);
+    assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService(uart)), { ok: true, value: 0 });
+    assert.deepEqual(coos.runAsTask(client.value, () => ipc.lookupService("missing")), { ok: false, error: "err_not_found" });
+  }
+  sys.destroy();
 });
 
 test("TEST-IPCR-04/05/06: all 81 default policy cells match the design matrix", () => {
@@ -233,4 +266,104 @@ test("TEST-IPCR-09 / TEST-INT-80: an unmatched request survives idle until its p
   assert.equal(coos.getTaskState(runtime), "blocked_send");
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(received.value, 1)), "success");
   assert.equal(coos.getTaskState(runtime), "ready");
+});
+
+test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
+  const sys = createSystem({ config: { maxChannels: 64 } });
+  const { coos, ipc, hal } = sys;
+  const calls: number[] = [];
+  hal.clockGetNow = handle => {
+    calls.push(handle);
+    return { ok: true, value: handle === 3 ? 101n : 202n };
+  };
+  const observed = new Map<string, number>();
+  try {
+    for (const role of ["runtime", "core_service", "debugger"] as const) {
+      const task = coos.registerTask(role, role, () => "yield");
+      assert.ok(task.ok);
+      const id = task.value;
+      for (const [name, handle, value] of [["realtime", 4, 202], ["monotonic", 3, 101]] as const) {
+        const uri = "fireball://hal/clock/" + name + "/0";
+        const ch = coos.runAsTask(id, () => ipc.lookupService(uri));
+        assert.ok(ch.ok);
+        calls.length = 0;
+        const sent = coos.runAsTask(id, () => ipc.sendMessage(ch.value, [
+          { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW },
+        ]));
+        assert.ok(sent.ok);
+        for (let i = 0; i < 16 && coos.getTaskState(id) === "blocked_send"; i++) coos.runStep();
+        assert.deepEqual(calls, [handle], role + " -> " + name);
+        assert.equal(sent.value.responseCode, 0);
+        coos.runAsTask(id, () => {
+          assert.equal(sent.value.entries.find(0x100_0000 + HAL_KV_RESULT_LO), value);
+          ipc.releaseMessage(sent.value);
+        });
+        assert.equal(ch.value, observed.get(name) ?? ch.value);
+        observed.set(name, ch.value);
+      }
+      assert.ok(coos.terminateTask(id).ok);
+    }
+    assert.notEqual(observed.get("monotonic"), observed.get("realtime"));
+  } finally {
+    sys.destroy();
+  }
+});
+
+test("TEST-IPCR-28: a missing HAL binding never dispatches to a default clock", () => {
+  const sys = createSystem({ config: { maxChannels: 8 } });
+  const { coos, ipc, hal } = sys;
+  try {
+    const name = "fireball://hal/clock/realtime/0";
+    // Only the IPC route exists. Do not install the HAL reverse mapping.
+    assert.equal(ipc.registerService(name, "hal_timer", 3), "success");
+    assert.ok(hal.registerHalTask(coos, "timer", "hal_timer", ipc).ok);
+    const client = coos.registerTask("client", "runtime", () => "yield");
+    assert.ok(client.ok);
+    const id = client.value;
+    let calls = 0;
+    hal.clockGetNow = () => { calls++; return { ok: true, value: 101n }; };
+    const sent = coos.runAsTask(id, () => ipc.sendMessage(3, [
+      { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW },
+    ]));
+    assert.ok(sent.ok);
+    coos.runStep();
+    assert.equal(calls, 0);
+    assert.equal(sent.value.responseCode, 28);
+    assert.equal(coos.getTaskState(id), "ready");
+    coos.runAsTask(id, () => ipc.releaseMessage(sent.value));
+  } finally {
+    sys.destroy();
+  }
+});
+
+test("TEST-IPCR-28: two clock requests queued before dispatch both receive replies", () => {
+  const sys = createSystem();
+  const { coos, ipc, hal } = sys;
+  try {
+    const calls: number[] = [];
+    hal.clockGetNow = handle => { calls.push(handle); return { ok: true, value: BigInt(handle) }; };
+    const requests = (["realtime", "monotonic"] as const).map(name => {
+      const t = coos.registerTask(name, "runtime", () => "yield");
+      assert.ok(t.ok);
+      const id = t.value;
+      const ch = coos.runAsTask(id, () => ipc.lookupService("fireball://hal/clock/" + name + "/0"));
+      assert.ok(ch.ok);
+      const sent = coos.runAsTask(id, () => ipc.sendMessage(ch.value, [
+        { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW },
+      ]));
+      assert.ok(sent.ok);
+      return { id, msg: sent.value, expected: name === "realtime" ? 4 : 3 };
+    });
+    for (let n = 0; n < 16 && calls.length < 2; n++) coos.runStep();
+    assert.deepEqual(calls, [4, 3]);
+    for (const { id, msg, expected } of requests) {
+      assert.equal(msg.responseCode, 0);
+      coos.runAsTask(id, () => {
+        assert.equal(msg.entries.find(0x100_0000 + HAL_KV_RESULT_LO), expected);
+        ipc.releaseMessage(msg);
+      });
+    }
+  } finally {
+    sys.destroy();
+  }
 });

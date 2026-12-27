@@ -13,7 +13,7 @@ vMMIO（Virtual Memory-Mapped I/O）は、ホストが仲介するリソース�
 | Bit 31 | 参照先 | 切替時の規則 |
 | :--- | :--- | :--- |
 | 0 | 実行中の関数の定義元に束縛されたリニアメモリ | アドレス窓と実体の現在長の両方で全アクセス範囲を検査する。同じ実体を参照するモジュールは書込みと拡張を共有する。 |
-| 1 | ランタイム共通の vMMIO | PTE、TLB、デバイスフック、SHM 予約状態、許可範囲を各 1 組保持する。モジュールの切替では再生成しない。 |
+| 1 | ランタイム共通の vMMIO | Stage 3 の PTE と TLB、静的デバイスの状態、SHM 予約状態、許可範囲を各 1 組保持する。モジュールの切替では再生成しない。 |
 
 同じアドレスでも、下位側の変換先はリニアメモリの実体によって異なる。上位側の変換結果は写像、実行主体、操作、幅が同じならモジュールによらない。TLB ヒットでも権限検査を省略しない。解除は同じランタイムの全モジュールに効く。別ランタイムが同一のリニアメモリ実体をホストから提供された場合も vMMIO は独立する。vDMA の RAM 端点には転送命令を実行した関数の束縛を使い、アクセス主体には実行中のタスクを使う。
 
@@ -29,7 +29,7 @@ vDMA では両端の最終バイトまでの範囲と操作権限・所有権を
 
 WASM ゲストのリニアメモリは標準仕様に従い、`FB_CONF_WASM_PAGE_SIZE` 単位で管理する論理空間である。vMMIO Stage 1の`guest_ram_size`はシミュレータのゲストアドレス窓に対する境界判定値であり、WASMリニアメモリのページ数を表さない。リニアメモリの物理バック方式とARMv8-Mの容量対応はTBDとする。境界超過アクセスは即座にトラップする。ホスト/デバイス側のvMMIO領域は `FB_PAGE_SIZE` 単位で管理する。
 
-本アーキテクチャでは、PTE（Page Table Entry）の保存にシステム設計規約に準拠した `FB_CONF_VMMIO_MAX_PTES` 件の静的ソート済み配列と、それを引く `fireball::flat_map_view` を採用する。仮想ページ番号（VPN）から PTE へのマッピングをフラットに保持・管理する。PTE登録が `FB_CONF_VMMIO_MAX_PTES` 件を超える場合は、契約違反として `assert` で停止する。
+FC=14,15 では、PTE（Page Table Entry）の保存にシステム設計規約に準拠した `FB_CONF_VMMIO_MAX_PTES` 件の静的ソート済み配列と、それを引く `fireball::flat_map_view` を採用する。仮想ページ番号（VPN）から PTE へのマッピングをフラットに保持・管理する。PTE登録が `FB_CONF_VMMIO_MAX_PTES` 件を超える場合は、契約違反として `assert` で停止する。
 
 標準の `std::flat_map` を素のまま用いない理由: C++23 の `std::flat_map` はコンテナアダプタであり、既定の下位コンテナが `std::vector` である。そのままでは動的再確保に伴うレイテンシ揺らぎとメモリ断片化の排除原則に抵触する。本プロジェクトでは表の実体を静的配列から確保し、`fireball::flat_map_view` で引く設計とする。
 
@@ -46,13 +46,13 @@ FlatMap 単体での探索は $O(\log N)$ である。本アーキテクチャ�
    ホットパス高速化のため、一発でインデックスが決まるダイレクトマッピング（ハッシュ方式、`FB_CONF_VMMIO_TLB_ENTRIES` エントリ固定サイズ）を採用する。
    - 仮想ページ番号（`vpn = raw >> 12`）からハッシュ関数で `tlb_idx`（`0 .. FB_CONF_VMMIO_TLB_ENTRIES - 1`）を算出してTLBに直接アクセスする。エントリ数は2の冪とする。ヒット時は権限チェックを通過した後に即時実行する。
 
-vMMIO領域（Stage 2/3）のセキュリティモデルは**PTEに埋め込まれた権限フィールドがゲート**である。アクセス権限は PTE に保持され、ルックアップと権限チェックを1パスで完結させる。ゲストRAM（Stage 1）はPTEを経由せず、`FastAddressCheck`（`{FastAddressCheck}`）による境界チェックのみをゲートとする別経路である。 <!-- definition: {FastAddressCheck} --> アクセス特性に応じてセキュリティゲートを以下の3段階に階層化する。
+Stage 2 は固定アドレスと操作種別・幅を検査する。Stage 3 は固定スロットの貸与または PTE の権限をアクセスごとに検査する。ゲストRAM（Stage 1）はPTEを経由せず、`FastAddressCheck`（`{FastAddressCheck}`）による境界チェックのみをゲートとする別経路である。 <!-- definition: {FastAddressCheck} --> アクセス特性に応じてセキュリティゲートを以下の3段階に階層化する。
 
 1. **Stage 1 (ゲストRAMバイパス)**: ゲスト専用RAM領域（Bit 31 == 0、FC=0..7）。`addr >= guest_ram_size` による比較ベースの単一の高速境界チェック（FastAddressCheck）を行い、境界外は即座にトラップする。
-2. **Stage 2 (静的vMMIO, FC=12)**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ等）。システムコールと VDMA の host call はこのアドレス空間を経由しない。
-3. **Stage 3 (動的vMMIO, FC=13-15)**: HAL DYNAMIC（FC=13, `0xD000_0000`）、SHM（FC=14, `0xE000_0000`）、PASSTHROUGH（FC=15, `0xF000_0000`）領域のアクセス。TLB または FlatMap を経由して PTE を解決し、エントリの権限フィールドで可否を判定する。
+2. **Stage 2 (静的vMMIO, FC=12)**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ）。システムコールと VDMA の host call はこのアドレス空間を経由しない。
+3. **Stage 3 (動的vMMIO, FC=13-15)**: HAL DYNAMIC（FC=13, `0xD000_0000`）、SHM（FC=14, `0xE000_0000`）、PASSTHROUGH（FC=15, `0xF000_0000`）領域のアクセス。FC=13 は §4.5 の貸与を直接照合し、FC=14,15 は TLB または FlatMap を経由して PTE を解決し、エントリの権限フィールドで可否を判定する。
 
-単一のロード、ストア、バルク転送、VDMA転送が触れる範囲は、解決した1つの仮想ページとPTEのマッピング範囲内に収める。FC=14 SHMでは `mapping_size` も上限とし、開始アドレスだけが有効でも範囲末尾が上限を越える場合は `OUT_OF_BOUNDS` とする。本層はページ境界をまたぐ要求を自動分割しない。呼び出し側はページごとに別要求を行い、それぞれ独立した権限検査を受ける。
+Stage 3 の単一のロード、ストア、バルク転送、VDMA転送が触れる範囲は、解決した1つの仮想ページと貸与スロットまたは PTE の実範囲内に収める。FC=14 SHMでは `mapping_size` も上限とし、開始アドレスだけが有効でも範囲末尾が上限を越える場合は `OUT_OF_BOUNDS` とする。本層はページ境界をまたぐ要求を自動分割しない。呼び出し側はページごとに別要求を行い、それぞれ独立した権限検査を受ける。
 
 IPC経由のデータ交換は行わない — GPIOのようなsub-µs応答が必要な周辺機器はIPCレイテンシに耐えられないため、このダイレクトアクセスモデルが採用されている。
 
@@ -93,7 +93,10 @@ graph TD
     Controller -- checks addr --> Filter
     Filter -- Bit 31 == 0 --> Bypass["Linear RAM Bypass<br/>Stage 1 RAM Access"]
     Filter -- Bit 31 == 1 --> Decoder
-    Controller -- checks Cache --> TLB
+    Decoder -- "FC 12" --> Static["Fixed VPN and read checks → IPCR / vIRQ or trap"]
+    Decoder -- "FC 8..11" --> Undefined["Trap: Undefined FC"]
+    Decoder -- "FC 13" --> HAL["Fixed slot, borrower and bounds"]
+    Decoder -- "FC 14..15" --> TLB
     TLB -- TLB Hit (O(1)) --> PermGate
     TLB -- TLB Miss --> Walk[FlatMap Lookup]
     Walk -- lookup VPN --> FlatMap
@@ -115,8 +118,7 @@ graph TD
 | :--- | :--- | :--- |
 | RAM Bypass Flag | Bit 31 が 0 のときはゲストRAMアクセス（Stage 1）とし、vMMIOを高速バイパス。 | ビット[31]（1 bit） |
 | Function Code | vMMIO 領域時の機能種別（FC）。`vpn >> 16` でも抽出可能。 | ビット[31:28]（4 bits）、16種別 |
-| Device Metadata | 静的デバイス領域（FC=12）におけるデバイス／サービス識別メタデータ。host-call の syscall ID とは別の値である。 | ビット[27:16]（12 bits: `0..4095`） |
-| VPN (Virtual Page Number) | 仮想ページ番号（FC + Device Metadata + Page Index を包含）。FlatMap のキーおよび TLB のマッチタグ。 | ビット[31:12]（20 bits: `raw >> 12`） |
+| VPN (Virtual Page Number) | 仮想ページ番号。Stage 2 は全 20 bit で固定ページを選択する。FC=14,15 は FlatMap のキーおよび TLB のマッチタグ。 | ビット[31:12]（20 bits: `raw >> 12`） |
 | Offset | `FB_PAGE_SIZE` ページ内でのバイトオフセット。PTE 解決後に相対アドレスとして使用。 | ビット[11:0]（12 bits）、`FB_PAGE_SIZE` |
 
 アドレスデコード、TLB 探索、境界検査、および PTE 解決の実行可能なリファレンス実装は [`vmmio_concept.py`](docs/components/tier2_runtime/concepts/vmmio_concept.py) を正本とする。
@@ -126,7 +128,8 @@ graph TD
 | アドレス範囲 | MSB | FC | 割り当て用途 |
 | :--- | :--- | :--- | :--- |
 | `0x0000_0000` – `0x7FFF_FFFF` | 0 | - | ゲスト RAM（WASM線形メモリ）— Stage 1 |
-| `0xC000_0000` – `0xC000_FFFF` | 1 | 12 (`0xC`) | Static Devices（IPCR, vIRQ等）— Stage 2。SYSCTL／VDMAのhost call transportは含まない |
+| `0xC000_0000` – `0xCFFF_FFFF` | 1 | 12 (`0xC`) | Static Devices（IPCR, vIRQ）— Stage 2。SYSCTL／VDMAのhost call transportは含まない |
+| `0xD000_0000` – `0xDFFF_FFFF` | 1 | 13 (`0xD`) | DYNAMIC — §4.5 の固定スロット貸与 |
 | `0xE000_0000` – `0xEFFF_FFFF` | 1 | 14 (`0xE`) | SHM（共有メモリ）— Stage 3。この256MBはアドレスデコード上のFC=14全域であり、ビットマップアロケータがPTEを割り当てる範囲は先頭 `FB_CONF_MAX_SHM_PAGES` 個の `FB_PAGE_SIZE` スロットである。残りはPTE未登録のまま予約され、アクセスは`TRAP_UNREGISTERED_PAGE`となる |
 | `0xF000_0000` – `0xFFFF_FFFF` | 1 | 15 (`0xF`) | PASSTHROUGH（物理アドレス直結）— Stage 3 |
 
@@ -139,27 +142,18 @@ graph TD
 | FlatMap ページテーブル | 仮想ページ番号 (VPN) → 32bit PTE のマッピング。`FB_CONF_VMMIO_MAX_PTES` 件固定で、登録超過は契約違反として `assert` で停止する。 | `vmmio_ptes[FB_CONF_VMMIO_MAX_PTES]`（`fireball::flat_map_view<uint32_t, uint32_t>`） |
 | ソフトウェアTLB（グローバル） | 仮想ページ番号 (VPN) → PTE マッピングをダイレクトマップハッシュでキャッシュ。ホットパスを完全 O(1) に高速化する。 | `vmmio_tlb_cache[FB_CONF_VMMIO_TLB_ENTRIES]`（固定容量、ハッシュ結合） |
 
-#### 静的デバイスページテーブルエントリ
-<!-- traceability: {META_Static_Resolution} -->
-Static Devices (Stage 2) 向け。32bit PTE 自体は Device Type とパーミッションフラグを保持し、ハンドラ参照は `Device Type` を索引として静的ハンドラ表から解決する。
+#### 静的デバイスの選択
+<!-- traceability: {META_Static_Resolution} {vMMIO_TrapAndEmulate} {vMMIO_Isolation} -->
 
-```
-32-bit Static Device PTE (bit positions are absolute):
-[31:24] Reserved
-[23:20] Flags (4 bits):
-        [23] Type (FC に対応した値 — FC=12 では 0 = Static Device)
-        [22] CACHEABLE (JIT キャッシュ可能)
-        [21] WRITE_ENABLED
-        [20] READ_ENABLED
-[19:16] Device Type (4 bits) — {IPCR=1, vIRQ=3, ...}（静的ハンドラ表の索引）
-[15:0]  Reserved
-```
+FC=12 は §4.3 の IPCR と vIRQ の完全な VPN だけを直接選択する。各ページは 4096 バイトで、同じランタイム内の全モジュールがそのランタイムの状態を読む。ページ単位の登録・解除を公開せず、PTE、TLB、動的領域枠を消費しない。vIRQ の割込み先の登録はページの配置を変更しない。
 
-#### Stage 3 ページテーブルエントリ
+ページをまたぐ操作は `OUT_OF_BOUNDS`、未割当て VPN は `UNREGISTERED_PAGE` とする。割当て済みページでは u8 と整列した u32 の読出しだけを許す。未整列の u32 読出しは `OUT_OF_BOUNDS`、書込みと他の型は `ACCESS_VIOLATION` とする。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.static_exact` は両ページの範囲を、`static_dispatch`、`static_read_only`、`static_unassigned` は固定経路と拒否条件を示す。`shared_vmmio` と `other_runtime_unchanged` はモジュール間の共有とランタイムごとの独立性を扱う。
+
+#### Stage 3 ページテーブルエントリ（FC=14,15）
 <!-- traceability: {META_Static_Resolution} {OwnershipTransfer} -->
-SHM (FC=14)、DYNAMIC (FC=13) および Passthrough (FC=15) 向け。PTEにはページ保護フラグと所有タスクIDを保持する（SHMの独立メタデータは `{VmmioShmDelegation}`）。マップ済みページの所有者とスケジューラの現在タスクIDが異なる場合は`OWNER_MISMATCH`で遮断する（`{OwnerMismatchTrap}`）。 <!-- definition: {OwnerMismatchTrap} --> 未登録・Revoke済みページは`UNREGISTERED_PAGE`とする（`{UnregisteredPageTrap}`）。 <!-- definition: {UnregisteredPageTrap} --> Revokeまたは所有権変更時はPTEをアンマップしてTLBをフラッシュする。
-
-FC=13のHALドライバーはゲストとして`vmmio.access`を実行しない。HALバッファプールが現在のI/Oに対応するVPN、物理ページ、ゲスト所有者をPTEメタデータで照合した後、固定スロットの境界付きviewを渡す。ゲストからのFC=13アクセスには引き続きスケジューラの現在タスクIDを照合する。
+SHM (FC=14) および Passthrough (FC=15) 向け。PTEにはページ保護フラグと所有タスクIDを保持する（SHMの独立メタデータは `{VmmioShmDelegation}`）。マップ済みページの所有者とスケジューラの現在タスクIDが異なる場合は`OWNER_MISMATCH`で遮断する（`{OwnerMismatchTrap}`）。 <!-- definition: {OwnerMismatchTrap} --> 未登録・Revoke済みページは`UNREGISTERED_PAGE`とする（`{UnregisteredPageTrap}`）。 <!-- definition: {UnregisteredPageTrap} --> Revokeまたは所有権変更時はPTEをアンマップしてTLBをフラッシュする。
 
 ```
 32-bit Stage 3 permission PTE (mapping metadata is held beside it):
@@ -168,7 +162,7 @@ FC=13のHALドライバーはゲストとして`vmmio.access`を実行しない�
 [10]    READ (1 = 読み出し許可)
 [9]     WRITE (1 = 書き込み許可)
 [8]     EXEC (1 = 実行許可 — Passthrough で使用)
-[7:0]   OWNER_TASK_ID (SHM / DYNAMIC)
+[7:0]   OWNER_TASK_ID (SHM)
 ```
 
 **FC=14（SHM）のマッピングは、共有メモリマネージャの予約スロットイベント購読により駆動される。`FB_PAGE_SIZE` 仮想スロット番号、物理バック基点、実サイズは独立したマッピングメタデータとして保持する。`FB_PAGE_SIZE` の仮想予約は同量の物理RAM確保を意味しない。vMMIOはイベントに応じてPTE・サイズメタデータを登録または削除し、対応TLBをフラッシュする。** {VmmioShmDelegation} <!-- definition: {VmmioShmDelegation} -->
@@ -212,7 +206,12 @@ flowchart TD
     CalcRAM --> DirectAccess(["Direct O(1) Memory Access (Zero MMU Overhead)"])
 
     CheckBit31 -- "No (Bit 31 == 1)" --> ExtractVPN["Extract 20-bit VPN (raw >> 12) & Offset (raw & 0xFFF)"]
-    ExtractVPN --> FoldingXOR["GOTCHA-VMMIO-02: Hash = tlb_hash(VPN) & (FB_CONF_VMMIO_TLB_ENTRIES - 1)"]
+    ExtractVPN --> Static{"FC = 12?"}
+    Static -- Yes --> Fixed["Check full VPN, read width and alignment"]
+    Fixed --> ReadPage["Read local IPCR / vIRQ page or trap"]
+    Static -- "FC 8..11" --> InvalidFC["Trap: Undefined FC"]
+    Static -- "FC 13" --> Loan["Check slot, borrower and bounds → HAL buffer or trap"]
+    Static -- "FC 14..15" --> FoldingXOR["GOTCHA-VMMIO-02: Hash = tlb_hash(VPN) & (FB_CONF_VMMIO_TLB_ENTRIES - 1)"]
     FoldingXOR --> ProbeTLB["Probe Direct-Mapped TLB at index [Hash]"]
 
     ProbeTLB --> TLBHit{"TLB Entry.vpn == VPN?"}
@@ -286,7 +285,15 @@ sequenceDiagram
             H-->>C: data
             C-->>G: ok
         end
-    else Bit 31 == 1 (vMMIO Range)
+    else FC == 12
+        C->>C: Check fixed VPN, bounds, read width and alignment
+        C-->>G: IPCR or vIRQ value, or trap
+    else FC == 8..11
+        C-->>G: Trap (Undefined FC)
+    else FC == 13
+        C->>C: Check loan, task and slot bounds
+        C-->>G: HAL buffer access or trap
+    else FC == 14..15
         C->>C: Decode FC, VPN, Offset
         C->>T: hash_lookup(vpn)
         alt TLB Hit
@@ -305,11 +312,7 @@ sequenceDiagram
             C-->>G: Trap (Access Violation)
         end
 
-        alt FC == 12 (Static Device)
-            C->>H: dispatch_static_device(Device_Metadata, Offset, is_write)
-        else FC == 14 or FC == 15 (SHM / Passthrough)
-            C->>H: Access physical memory (Phys_addr)
-        end
+        C->>H: Access SHM or passthrough
         H-->>C: result
         C-->>G: operation-result
     end
@@ -334,9 +337,9 @@ VDMA は `fireball:host/vdma.start(source, destination, byte-count)` の専用ho
 
 | アドレス範囲 | FC | デバイス名 | 説明 |
 |:---| :--- | :--- | :--- |
-| `0xC000_1000` | `12` (`0xC`) | **IPCR** | IPCルータ連携レジスタ |
+| `0xC000_1000` | `12` (`0xC`) | **IPCR** | IPCルータ連携レジスタ。オフセット `0x0C` は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §3.3 の KV 上限を読み出す u32 で、常に 8 を返す。 |
 | `0xC000_3000` | `12` (`0xC`) | **vIRQ** | 原因付き仮想割り込みディスパッチャ専用ページ |
-| `0xD000_0000` – `0xDFFF_FFFF` | `13` (`0xD`) | **DYNAMIC** | HALが提供する固定長バッファの動的マッピング。マップ対象ゲストは1つだけ |
+| `0xD000_0000` – `0xDFFF_FFFF` | `13` (`0xD`) | **DYNAMIC** | HAL 固定スロットの貸与。プール全体で同時に一件（§4.5） |
 | `0xE000_0000` – `0xEFFF_FFFF` | `14` (`0xE`) | **SHM** | 共有メモリ。デコード上の全域は256MBだが、予約対象は先頭 `FB_CONF_MAX_SHM_PAGES × FB_PAGE_SIZE` 分のみ。各PTEの物理基点と実サイズは要求に応じる。PTE格納表全体の上限は `FB_CONF_VMMIO_MAX_PTES` 件 |
 | `0xF000_0000` – `0xFFFF_FFFF` | `15` (`0xF`) | **PASSTHROUGH** | 物理アドレス直結 |
 
@@ -349,9 +352,13 @@ PASSTHROUGH アドレス変換:
 
 ### 4.5 HAL DYNAMICバッファマッピング (FC=13)
 <!-- traceability: {HAL_Interface} {IPC_ZeroCopy} -->
-HALが用意した固定長バッファは vMMIO の DYNAMIC 領域へ、ゲストの各I/O操作の実行期間だけマップする。ゲストは `map-buffer(slot-index)` で対象スロットを選択し、操作完了後に `unmap-buffer(handle)` を呼ぶ。マッピング中のスロットがある場合は新しい要求へ `BUSY` を返し、呼び出し側が再試行する。契約違反・境界破損・不正なアンマップだけを `assert` またはトラップの対象とする。
+HAL が保持する固定長プールの貸与期間だけ、ゲストと HAL ドライバが同じスロットにアクセスする。`DYNAMIC` は貸与状態が変化することを示す。物理配置と仮想ページの対応は全 I/O を通して固定し、PTE 登録、TLB 操作、空きリスト探索を行わない。
 
-これは共有メモリの所有権移譲ではなく、HAL固定スロットの一時的なvMMIOマッピングである。マッピング中はゲストとHALドライバが同じliveバッファへアクセスする。ゲストへ生ポインタを渡さず、バッファID、固定スロットの仮想アドレス、オフセット、および長さだけをインターフェース境界へ渡す。poll-waitを導入する場合のマッピング保持期間は、非同期操作の仕様決定時に定義する。
+スロット数を N、各スロットの容量を S バイトとする。スロット i（0 ≤ i < N）の仮想基点は `0xD000_0000 + i × 4096`、物理プール内の基点は `i × S` である。ゲストアドレスから全 VPN と領域先頭 VPN の差で i を求める。ページ内オフセット o、幅 w に対し、貸与中の i と一致し、現在タスクが借り手で、`o + w ≤ S` なら `i × S + o` にアクセスできる。未貸与または別のスロットは `UNREGISTERED_PAGE`、借り手の不一致は `OWNER_MISMATCH`、ページ境界またはスロット実容量の超過は `OUT_OF_BOUNDS` とする。vDMA の端点も同じ検査を通す。
+
+貸与はプール全体で一件とする。別スロットも含め、貸与中の追加要求は `BUSY` とする。HAL は `map-buffer` 時に借り手を実行文脈から確定し、`unmap-buffer` 時に現在の貸与ハンドルと借り手を照合する。借り手の消滅またはランタイムの破棄でも貸与を終了し、内容を消去する。スロット自体は解放しない。以前の値の複製にアクセス権は伴わない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.hal_dispatch` は FC=13 を直接解決する。`HalPool.fixed_slot`、`access_exact`、`loan_access` は固定配置とアクセス条件を、`busy`、`other_denied`、`after_release` は競合・他者・解除後の拒否を示す。解除の認可とハンドルの更新は Python と TS で検査する。
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->
@@ -413,7 +420,7 @@ vIRQは、物理割り込みの原因源表と有効な登録状態を保持す�
 
 #### vIRQ ページ配置と固定スロット
 
-vIRQページは `FB_CONF_VMMIO_VIRQ_BASE` から `FB_CONF_VMMIO_VIRQ_PAGE_SIZE` を占有する。原因源表と有効登録表は読み取り専用の参照スナップショットとして公開し、登録・解除の書込みは拒否する。host callによる登録要求は保留値として扱い、現在有効な関数インデックスを実行中のゲストから途中で観測できないようにする。
+vIRQ は §4.3 の固定ページを使う。原因源表と有効登録表は読み取り専用の参照スナップショットとして公開し、登録・解除の書込みは拒否する。host callによる登録要求は保留値として扱い、現在有効な関数インデックスを実行中のゲストから途中で観測できないようにする。
 
 | オフセット | 領域 | アクセス | 内容 |
 | :--- | :--- | :--- | :--- |
@@ -505,7 +512,7 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 このため、仮想ページ番号（VPN = `raw >> 12`）に基づくマッピングを `FB_CONF_VMMIO_TLB_ENTRIES` エントリのダイレクトマップキャッシュに保持する。
 
 - **Guest RAM アクセス時の TLB 完全バイパス (`GOTCHA-VMMIO-01`)**: {GOTCHA-VMMIO-01} <!-- definition: {GOTCHA-VMMIO-01} -->
-  **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は最上位ビットが 1 の vMMIO / ペリフェラル領域にのみ適用される。
+  **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は FC=14,15 にだけ適用される。
 - **Folding XOR ハッシュによる機能コード（FC）の均等分散 ({GOTCHA-VMMIO-02})**: <!-- definition: {GOTCHA-VMMIO-02} -->
   - キー（VPN）: `raw >> 12`（20-bit）
   - HASH / インデックス計算: `temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); tlb_idx = temp & (FB_CONF_VMMIO_TLB_ENTRIES - 1)`（20→10→5 bit、2回の XOR）
@@ -523,35 +530,18 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 ### 5.1 公開API
 外部から利用可能なオブジェクト指向APIを定義する。
 
-#### フック登録 (`register-hook`)
-
-<!-- traceability: {vMMIO_TrapAndEmulate} -->
-
-本節が正本の実装。vSoC の同名APIは `harness.vmmio` 越しにここへ転送する薄いラッパーであり、`vsoc_context`/`vsoc_harness` は本APIの引数ではない。
-
-| 項目 | 内容 |
-| :--- | :--- |
-| 機能概要 | 既に定義（ROM）されている領域に対して、ホスト側のハンドラの実装アドレスを紐づける。 |
-| シグネチャ | `register-hook(hook-id: hook-category, handler-addr: mem-address) -> operation-result` |
-| 引数と役割 | `hook-id`: 対象の領域カテゴリ（FC/ページ番号等の組み合わせを識別）<br>`handler-addr`: ハンドラ関数の物理アドレス |
-| 事前条件 | `hook-id` が [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) で定義された有効なIDであること。未登録であること。 |
-| 事後条件 | フックレジストリにエントリが追加される。 |
-| 不変条件 | アドレスマップ定義自体は変更されない。 |
-| エラー時の挙動 | 無効なIDの場合はエラーを返す。二重登録は拒否する。 |
-| 期待する結果 | 正常：フックが登録され、以降のアクセスで呼び出される。 |
-
 #### アクセスディスパッチ (`dispatch-access`)
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | vSoC 実行エンジンからトラップされたメモリアクセスを高速RAMバイパス判定し、vMMIOアドレスの場合はTLB及びFlatMapでPTEを解決しつつ権限検証の上でハンドラや物理レイヤへディスパッチする。 |
+| 機能概要 | vSoC 実行エンジンからトラップされたメモリアクセスを高速RAMバイパス判定し、Stage 2 は固定ページを直接読み、FC=13 は貸与を直接検査し、FC=14,15 は TLB または FlatMap で PTE を解決して権限を検査する。 |
 | シグネチャ | `dispatch-access(addr: mem-address, buffer: list<u8>, is-write: bool) -> operation-result` |
 | 引数と役割 | `addr`: アクセス先アドレス（`raw` アドレス）<br>`buffer`: データバッファ (read時out, write時in)<br>`is-write`: 書き込みフラグ |
 | 事前条件 | リニアRAMまたは vMMIO領域（制限空間内）への正常な境界内アクセスであること。 |
 | 事後条件 | 許可アドレス：ハンドラ実行完了 / メモリアクセス完了。非許可アドレス：アクセス違反トラップ。 |
 | 不変条件 | アドレスデコードおよびルックアップの結果は決定論的である。 |
-| エラー時の挙動 | 非許可アドレス、未登録ハンドラへのアクセスはトラップを発生させる。 |
-| 期待する結果 | 正常：エントリの権限チェックを通過し、登録された物理マッピングまたはハンドラが実行され、結果がゲストに反映される。 |
+| エラー時の挙動 | 非許可アドレス、未割当てページへのアクセスはトラップを発生させる。 |
+| 期待する結果 | 正常：当該段階の権限検査を通過し、結果がゲストに反映される。 |
 | 補足 | Software TLB ヒット時は FlatMap の二分探索を省略する。 |
 
 ## 6. 制約達成の方策
@@ -559,9 +549,9 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 ### 6.1 性能制約と方策
 <!-- traceability: {META_ConfigurableSystem} {vMMIO_TLB} -->
 - **目標**: MMIOアクセスのオーバーヘッドを最小化する。
-- **方策1**: vMMIOデバイス（IPCR等）をFC=12に配置し、配列/ハッシュ参照のみで即時解決できるようにする。SYSCTL／VDMAのhost callはこの経路を使用しない。
+- **方策1**: vMMIOデバイス（IPCR等）をFC=12に配置し、完全な VPN の比較で直接解決できるようにする。SYSCTL／VDMAのhost callはこの経路を使用しない。
 - **方策2**: アドレス空間を RAM Bypass（最上位ビット=0）と vMMIO領域（最上位ビット=1）に分割し、探索とデコードのホットパス探索コストを削減する。
-- **方策3**: ダイレクトマップ型 Software TLB により、Stage 3 の繰り返しアクセスを完全 O(1) で超高速キャッシュ解決する。
+- **方策3**: ダイレクトマップ型 Software TLB により、FC=14,15 の繰り返しアクセスを完全 O(1) で超高速キャッシュ解決する。
 
 ### 6.2 メモリ制約と方策
 <!-- traceability: {META_ConfigurableSystem} {META_FlatMapIndexed} -->
@@ -571,7 +561,7 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 ### 6.3 安全性制約と方策
 <!-- traceability: {META_RestrictedPhysicalAccess} {OwnershipTransfer} -->
 - **目標**: ゲストが許可されていない物理アドレスにアクセスできないことを保証する。
-- **方策**: 権限チェックを解決された PTE フラグで行い、TLBヒット時も含めてすべてのアクセスパスで必ず実行する。TLBはページテーブル探索のスキップのみを担い、権限チェックをバイパスしない。FC=14 (SHM) の所有権は IPCルータが唯一の書き込み権限を持ち、Revoke 時に該当マッピングの TLB エントリを即時無効化する。
+- **方策**: Stage 2 では固定の読出し条件を検査する。FC=13 は貸与とスロット境界を検査する。FC=14,15 は TLB ヒット時も解決した PTE の権限を検査する。TLBはページテーブル探索のスキップのみを担い、権限チェックをバイパスしない。FC=14 (SHM) の所有権は IPCルータが唯一の書き込み権限を持ち、Revoke 時に該当マッピングの TLB エントリを即時無効化する。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -580,7 +570,7 @@ Stage 3 アクセス（FC=14/15）では、毎回 FlatMap の二分探索を走�
 
 - **RAM・幅境界と権限強制（`ram_boundary_enforcement`, `permission_check_enforcement`, `access_width_mapping_boundary_enforcement`）**: リニア RAM とマッピング幅を含めた範囲外、および読み書き権限違反のアクセスは決して通過せずトラップすること。
 - **権限剥奪時の TLB 即時無効化（`revoke_tlb_invalidation_safety`）**: 所有権変更や権限剥奪後は旧 TLB エントリを介した残存アクセスを許さず、未登録ページトラップで遮断すること。
-- **SHM および DYNAMIC 所有者隔離（`shm_owner_isolation`, `dynamic_guest_owner_isolation`）**: 非所有ゲストからの SHM（FC=14）および動的バッファ（FC=13）への不正アクセスを禁止すること。
+- **SHM および DYNAMIC 所有者隔離（`shm_owner_isolation`, `dynamic_guest_owner_isolation`）**: SHM（FC=14）は所有者だけに、HAL 固定スロット（FC=13）は貸与中の借り手だけにアクセスを許すこと。
 - **決定的な解決完了（`access_definite_resolution`）**: すべてのアクセスが成功または明確なトラップのどちらかへ有限ステップで確定し、曖昧な保留状態を残さないこと。
 - **Lean 4 事前証明対象**: Folding XOR ハッシュ分散、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 

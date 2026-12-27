@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import { err, ok, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcRouter } from "./ipc.ts";
@@ -184,6 +185,7 @@ export function superviseServices(
     id?: TaskId | undefined;
     timer?: TaskId | undefined;
     timerDue?: boolean;
+    managing?: boolean;
     failures: number;
     since: bigint;
     reason: string;
@@ -200,6 +202,7 @@ export function superviseServices(
     const step = d.createStep ? d.createStep() : d.step;
     if (typeof step !== "function" || usedSteps.has(step)) return false;
     usedSteps.add(step);
+    if (d.createStep && d.bindFaultReporter && !canStart()) return false;
     // Keep the reporter inert until registration succeeds. A failed bind cannot
     // leave a live task or a reporter that will activate on a later attempt.
     const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
@@ -227,7 +230,7 @@ export function superviseServices(
     ));
     if (index < 0) throw new Error("Missing or cyclic service dependency");
     const desc = remaining.splice(index, 1)[0]!;
-    if (slots.some(s => s.desc.name === desc.name)) throw new Error("Duplicate service URI");
+    assert.ok(!slots.some(s => s.desc.name === desc.name), "Duplicate service URI: " + desc.name);
     validateServiceStart(desc);
     slots.push({ desc, failures: 0, since: 0n, reason: "" });
   }
@@ -289,18 +292,29 @@ export function superviseServices(
     recover(i);
   }
 
-  function taskExited(id: TaskId, reclaim: () => void): void {
+  function taskExited(id: TaskId, reclaim: () => void, resumeShutdown: () => void): void {
     const i = slots.findIndex(slot => slot.id === id || slot.timer === id);
     if (i < 0) return reclaim();
     const slot = slots[i]!;
-    if (slot.timer === id) {
-      slot.timer = undefined;
-      reclaim();
-      if (slot.timerDue) recover(i, true);
-      return;
+    // A slot can have no published service or TCB while its supervisor still
+    // owns the cleanup or startup call. Nested exits restore the outer scope.
+    const outer = slot.managing ?? false;
+    const alreadyStopping = shutdown;
+    slot.managing = true;
+    try {
+      if (slot.timer === id) {
+        slot.timer = undefined;
+        reclaim();
+        if (slot.timerDue) recover(i, true);
+      } else {
+        slot.id = undefined;
+        retire(i, reclaim);
+      }
+    } finally {
+      slot.managing = outer;
     }
-    slot.id = undefined;
-    retire(i, reclaim);
+    // A host fault report can complete without another scheduler step.
+    if (!outer && !alreadyStopping && shutdown) resumeShutdown();
   }
 
   function reportFault(i: number, svc: SystemService, reason: string): boolean {
@@ -323,7 +337,11 @@ export function superviseServices(
     shutdown = true;
     for (let i = services.length - 1; i >= 0; --i) {
       const svc = services[i]!;
-      const { id, timer } = slots[i]!;
+      const { id, timer, managing } = slots[i]!;
+      if (managing) {
+        coos.onTaskBoundary = shutdownServices;
+        return false;
+      }
       if (timer !== undefined) coos.terminateTask(timer);
       const state = id === undefined ? null : coos.getTaskState(id);
       if (svc.processing || state === "running" || state === "blocked_send" || ipc.hasIncomingRequest(svc.name)) {

@@ -1,7 +1,7 @@
 import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { Result, TaskId } from "../tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage, type IpcRouter, type IpcStatus } from "../tier1_interface/ipc.ts";
-import { packScope, type KvPair } from "../tier1_interface/ipc_kv.ts";
+import { IPC_KV_BYTES, IPC_SCOPE_RESOURCE_U32, readKvBatch } from "../tier1_interface/ipc_kv.ts";
 import type { MemoryTrap, VmmioSpace } from "./vmmio.ts";
 import type { FuncType } from "./wasm/module.ts";
 
@@ -43,16 +43,17 @@ export const ERRNO_INVAL = 28;
 export const ERRNO_MSGSIZE = 35;
 export const ERRNO_NOENT = 44;
 export const ERRNO_NOSYS = 52;
+export const ERRNO_PERM = 63;
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-const KV_TYPE_U32 = packScope(0, 1);
+type IpcTrap = { readonly kind: "trap"; readonly message: string };
 
 export type HostCallResult =
   | { readonly kind: "ok"; readonly value: number }
-  | { readonly kind: "ipc_wait"; readonly resume: () => number | undefined }
+  | { readonly kind: "ipc_wait"; readonly resume: () => number | IpcTrap | undefined }
   | { readonly kind: "yield"; readonly value: number }
   | { readonly kind: "exit"; readonly code: number }
-  | { readonly kind: "trap"; readonly message: string };
+  | IpcTrap;
 
 export type HostCallHandler = (
   args: readonly (number | bigint)[],
@@ -163,7 +164,6 @@ export type RequestGuestExit = (caller: TaskId | undefined, action: GuestExitAct
 export interface SyscallDispatchDeps {
   readonly bridge: HostCallBridge;
   readonly ipc: IpcRouter;
-  readonly maxKvPairsPerMessage: number;
   readonly maxTasks: number;
   readonly onYield?: () => void;
   readonly requestGuestExit?: RequestGuestExit;
@@ -173,48 +173,22 @@ function mapTrapErrno(trap: MemoryTrap): number {
   return trap === "oob_access" || trap === "unregistered_page" ? ERRNO_FAULT : ERRNO_ACCES;
 }
 
-function mapIpcErrno(status: IpcStatus): number {
+function mapIpcErrno(status: IpcStatus | "err_cancelled" | "err_recovery_failed"): number {
   switch (status) {
     case "success": return ERRNO_SUCCESS;
     case "err_busy": return ERRNO_BUSY;
+    case "err_cancelled": return ERRNO_CANCELED;
+    case "err_recovery_failed": return ERRNO_NOTRECOVERABLE;
     case "err_not_found": return ERRNO_NOENT;
-    case "err_permission_denied": return ERRNO_ACCES;
+    case "err_permission_denied": return ERRNO_PERM;
     case "err_message_too_large": return ERRNO_MSGSIZE;
-    default: return ERRNO_INVAL;
+    case "err_invalid_ownership":
+    case "err_invalid_response": return ERRNO_INVAL;
   }
 }
 
 function rangesOverlap(aStart: number, aLen: number, bStart: number, bLen: number): boolean {
   return aStart < bStart + bLen && bStart < aStart + aLen;
-}
-
-function encodeBytesToKv(bytes: Uint8Array): KvPair[] {
-  const pairs: KvPair[] = [{ typeScope: KV_TYPE_U32, keyId: 0, value: bytes.byteLength >>> 0 }];
-  for (let off = 0, key = 1; off < bytes.byteLength; off += 4, key += 1) {
-    let word = 0;
-    for (let i = 0; i < 4 && off + i < bytes.byteLength; i += 1) {
-      word |= bytes[off + i]! << (i * 8);
-    }
-    pairs.push({ typeScope: KV_TYPE_U32, keyId: key, value: word >>> 0 });
-  }
-  return pairs;
-}
-
-function kvKey(keyId: number): number {
-  return KV_TYPE_U32 * 0x100_0000 + keyId;
-}
-
-function decodeKvToBytes(msg: IpcMessage, maxBytes: number): Uint8Array | null {
-  const len = (msg.entries.find(kvKey(0)) ?? 0) >>> 0;
-  if (len > maxBytes) return null;
-  const out = new Uint8Array(len);
-  for (let off = 0, key = 1; off < len; off += 4, key += 1) {
-    const word = (msg.entries.find(kvKey(key)) ?? 0) >>> 0;
-    for (let i = 0; i < 4 && off + i < len; i += 1) {
-      out[off + i] = (word >>> (i * 8)) & 0xff;
-    }
-  }
-  return out;
 }
 
 function mmioRead(op: number, addr: number, outPtr: number, memory: VmmioSpace, caller?: TaskId): HostCallResult {
@@ -277,24 +251,40 @@ function handleIpcSend(
   callerTaskId: TaskId | undefined,
   deps: SyscallDispatchDeps,
 ): HostCallResult {
-  const maxPayload = Math.max(0, (deps.maxKvPairsPerMessage - 1) * 4);
-  if (msgLen > maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
-  const raw = memory.readSlice(msgOff, msgLen);
-  if (!raw.ok || !memory.readSlice(respPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
+  if (msgLen > IPC_KV_BYTES) return { kind: "ok", value: ERRNO_MSGSIZE };
+  const raw = memory.readSlice(msgOff, IPC_KV_BYTES);
+  if (!raw.ok || !memory.readSlice(respPtr, 8).ok) return { kind: "ok", value: ERRNO_FAULT };
+  if (rangesOverlap(msgOff, IPC_KV_BYTES, respPtr, 8)) return { kind: "ok", value: ERRNO_INVAL };
   if (handleId === 0) return { kind: "ok", value: ERRNO_BADF };
-  const sent = deps.ipc.sendMessage(handleId - 1, encodeBytesToKv(raw.value));
+  const entries = readKvBatch(raw.value.subarray(0, msgLen));
+  if (!entries) return { kind: "ok", value: ERRNO_INVAL };
+  const sent = deps.ipc.sendMessage(handleId - 1, entries);
   if (!sent.ok) return { kind: "ok", value: mapIpcErrno(sent.error) };
   const msg = sent.value;
-  function resume(): number | undefined {
-    // Cancellation already released the block in the router.
-    if (msg.recoveryFailed) return ERRNO_NOTRECOVERABLE;
-    if (msg.cancelled) return ERRNO_CANCELED;
+  const offsets = entries.flatMap((row, i) => row.typeScope === IPC_SCOPE_RESOURCE_U32 ? [msgOff + i * 8] : []);
+  function resume(): number | IpcTrap | undefined {
+    if (msg.cancelled) {
+      // The block is gone. The loan records retain the original request order.
+      const handles = msg.recoveredHandles;
+      for (let i = 0; i < offsets.length; i++) {
+        const handle = handles?.[i];
+        if (handle !== undefined && !memory.storeU32(offsets[i]!, handle, callerTaskId).ok)
+          return { kind: "trap", message: "IPC recovery write failed" };
+      }
+      return mapIpcErrno(msg.recoveryFailed ? "err_recovery_failed" : "err_cancelled");
+    }
     if (msg.responseCode === IPC_RESPONSE_PENDING) return undefined;
-    const stored = memory.storeU32(respPtr, msg.responseCode >>> 0, callerTaskId);
+    const payload = msg.entries.snapshot();
     deps.ipc.releaseMessage(msg);
-    return stored.ok ? ERRNO_SUCCESS : ERRNO_FAULT;
+    if (payload.length > IPC_KV_BYTES || !readKvBatch(payload) ||
+        !memory.writeSlice(msgOff, payload).ok ||
+        !memory.storeU32(respPtr, msg.responseCode >>> 0, callerTaskId).ok ||
+        !memory.storeU32(respPtr + 4, payload.length, callerTaskId).ok)
+      return { kind: "trap", message: "IPC reply invariant violated" };
+    return ERRNO_SUCCESS;
   }
   const value = resume();
+  if (typeof value === "object") return value;
   if (value !== undefined) return { kind: "ok", value };
   deps.onYield?.();
   return { kind: "ipc_wait", resume };
@@ -306,15 +296,14 @@ function writeReceivedPayload(
   memory: VmmioSpace,
   callerTaskId: TaskId | undefined,
   lastReceived: (IpcMessage | undefined)[],
-): number {
-  const payload = decodeKvToBytes(msg, slot.bufLen);
-  if (!payload) return ERRNO_MSGSIZE;
-  if (!memory.writeSlice(slot.bufOff, payload).ok || !memory.storeU32(slot.lenOutPtr, payload.byteLength, callerTaskId).ok) {
-    return ERRNO_FAULT;
+): number | IpcTrap {
+  const payload = msg.entries.snapshot();
+  if (payload.length > slot.bufLen || !readKvBatch(payload) || callerTaskId === undefined || callerTaskId <= 0 || callerTaskId >= lastReceived.length ||
+      !memory.writeSlice(slot.bufOff, payload).ok || !memory.storeU32(slot.lenOutPtr, payload.byteLength, callerTaskId).ok) {
+    // COOS must retire this receiver and cancel the already delivered request.
+    return { kind: "trap", message: "IPC receive invariant violated after delivery" };
   }
-  if (callerTaskId !== undefined && callerTaskId >= 0 && callerTaskId < lastReceived.length) {
-    lastReceived[callerTaskId] = msg;
-  }
+  lastReceived[callerTaskId] = msg;
   return ERRNO_SUCCESS;
 }
 
@@ -329,17 +318,20 @@ function handleIpcRecv(
 ): HostCallResult {
   const prior = callerTaskId === undefined ? undefined : lastReceived[callerTaskId];
   if (prior && !prior.cancelled) return { kind: "trap", message: "IPC receive before reply" };
-  const maxPayload = Math.max(0, (deps.maxKvPairsPerMessage - 1) * 4);
   if (!memory.readSlice(bufOff, bufLen).ok || !memory.readSlice(lenOutPtr, 4).ok) return { kind: "ok", value: ERRNO_FAULT };
   if (rangesOverlap(bufOff, bufLen, lenOutPtr, 4)) return { kind: "ok", value: ERRNO_INVAL };
-  if (bufLen < maxPayload) return { kind: "ok", value: ERRNO_MSGSIZE };
+  if (bufLen < IPC_KV_BYTES) return { kind: "ok", value: ERRNO_MSGSIZE };
   const slot: PendingIpcRecv = { bufOff, bufLen, lenOutPtr };
-  function resume(): number | undefined {
+  function resume(): number | IpcTrap | undefined {
     const got = deps.ipc.receiveMessage();
-    if (!got.ok) return got.error === "err_not_found" ? undefined : mapIpcErrno(got.error);
+    if (!got.ok) {
+      // Only a registered receive with no sender suspends this import.
+      return got.error === "err_not_found" ? undefined : mapIpcErrno(got.error);
+    }
     return writeReceivedPayload(got.value, slot, memory, callerTaskId, lastReceived);
   }
   const value = resume();
+  if (typeof value === "object") return value;
   if (value !== undefined) return { kind: "ok", value };
   deps.onYield?.();
   return { kind: "ipc_wait", resume };
@@ -347,6 +339,9 @@ function handleIpcRecv(
 
 function handleIpcReply(
   respCode: number,
+  offset: number,
+  length: number,
+  memory: VmmioSpace,
   callerTaskId: TaskId | undefined,
   ipc: IpcRouter,
   lastReceived: (IpcMessage | undefined)[],
@@ -356,7 +351,13 @@ function handleIpcReply(
   }
   const msg = lastReceived[callerTaskId];
   if (!msg) return { kind: "ok", value: ERRNO_BADF };
-  const status = ipc.replyMessage(msg, respCode);
+  if (length > IPC_KV_BYTES) return { kind: "ok", value: ERRNO_MSGSIZE };
+  // An echo has no input pointer. Never read back the guest's request copy.
+  const raw = length === 0 ? undefined : memory.readSlice(offset, length);
+  if (raw && !raw.ok) return { kind: "ok", value: ERRNO_FAULT };
+  const additions = raw ? readKvBatch(raw.value) : [];
+  if (!additions) return { kind: "ok", value: ERRNO_INVAL };
+  const status = ipc.replyMessage(msg, respCode, additions);
   if (status === "success" || msg.cancelled) lastReceived[callerTaskId] = undefined;
   return { kind: "ok", value: mapIpcErrno(status) };
 }
@@ -375,7 +376,7 @@ function dispatchIpc(
   if (op === IPC_LOOKUP) return handleIpcLookup(a0, a1, a2, memory, callerTaskId, deps.ipc);
   if (op === IPC_SEND) return handleIpcSend(a0, a1, a2, a3, memory, callerTaskId, deps);
   if (op === IPC_RECV) return handleIpcRecv(a1, a2, a3, memory, callerTaskId, deps, lastReceived);
-  return handleIpcReply(a1, callerTaskId, deps.ipc, lastReceived);
+  return handleIpcReply(a1, a2, a3, memory, callerTaskId, deps.ipc, lastReceived);
 }
 
 function wasiNameForSyscall(op: number): string | null {
@@ -419,6 +420,9 @@ export function createFireballCallDispatcher(
     if (wasiName !== null) {
       const forwarded = args.slice(1);
       const res = deps.bridge.invoke("wasi_snapshot_preview1", wasiName, forwarded, memory, callerTaskId);
+      if (op === WASI_PROC_EXIT && (!res.ok || (res.value.kind !== "exit" && res.value.kind !== "trap"))) {
+        return { kind: "trap", message: "proc_exit did not terminate" };
+      }
       return res.ok ? res.value : { kind: "ok", value: ERRNO_NOSYS };
     }
     return { kind: "ok", value: ERRNO_NOSYS };

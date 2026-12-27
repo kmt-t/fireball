@@ -20,6 +20,7 @@ import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 export type DebuggerState = "disabled" | "stopped" | "running" | "terminated";
 
 export interface ExecutionControl {
+  readonly executionTrap: Extract<ExecOutcome, { kind: "trap" }> | null;
   readonly currentExecContext: ExecutionContext | null;
   readonly currentMemory: VmmioSpace | null;
   stepInstruction(): ExecOutcome | null;
@@ -300,6 +301,7 @@ export class Debugger implements ExecutionPlugin {
 
   stepInstruction(): ExecOutcome | null {
     if (!this.runtime) return null;
+    if (this.runtime.executionTrap) return this.runtime.executionTrap;
     this.debugState = "running";
     this.skipBreakpointOnce = true;
     const outcome = this.runtime.stepInstruction();
@@ -457,7 +459,7 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private handleStepOrContinue(step: boolean, addrHex?: string): string | null {
-    if (!this.runtime) return "E01";
+    if (!this.runtime || this.runtime.executionTrap) return "E01";
     if (addrHex !== undefined && addrHex.length > 0) {
       const target = parseStrictHexU32(addrHex);
       const ctx = this.runtime.currentExecContext;

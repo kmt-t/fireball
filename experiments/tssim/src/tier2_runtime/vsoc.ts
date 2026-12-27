@@ -1,22 +1,18 @@
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { type BumpArena, RingBuffer } from "../tier1_core/containers.ts";
+import type { BumpArena } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
+import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
-import { RuntimeStacks, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
+import { FLAG_RETURNED, FLAG_TRAP, RuntimeStacks, TRAP_CALL_STACK, TRAP_LOCAL_STACK_CAPACITY, TRAP_OPERAND_STACK_CAPACITY, TRAP_HOST, TRAP_NONE, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
 import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP, type RuntimeEventSink } from "./observability.ts";
-import { VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
+import { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
 import {
-  createReadOnlyPageHandler,
   LinearMemory,
-  VMMIO_HOOK_IPCR,
-  VMMIO_HOOK_VIRQ,
-  VMMIO_IPCR_BASE,
   VMMIO_PAGE_SIZE,
   VmmioMappings,
   VmmioSpace,
   WASM_PAGE_SIZE,
-  type MmioDeviceHandler,
   type VdmaHandler,
 } from "./vmmio.ts";
 import {
@@ -54,9 +50,13 @@ function funcTypesMatch(a: FuncType, b: FuncType): boolean {
 
 /**
  * Tier 2 VsocRuntime ({OneRuntimeOneGuest}): owns one guest instance's lifecycle,
- * linear memory/vMMIO view, active ExecutionContext, and vIRQ event queue.
+ * linear memory/vMMIO view, active ExecutionContext, and vIRQ handlers. COOS owns the sole event FIFO.
  * Wiring is performed strictly outside in composition/create_system.ts.
  */
+type VsocLoadError = Omit<WasmLoadError, "code"> & {
+  readonly code: WasmLoadError["code"] | "guest_trapped";
+};
+
 export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "trapped";
 
 export class VsocRuntime {
@@ -64,7 +64,8 @@ export class VsocRuntime {
   private readonly config: SystemConfig;
   private readonly interpreter: WasmInterpreter;
   private readonly startupEvents: RuntimeEventSink;
-  private readonly virqQueue: RingBuffer<InterruptEvent>;
+  private droppedInterrupts = 0;
+  get interruptDrops(): number { return this.droppedInterrupts; }
   readonly virq: VirqController;
   readonly instanceId: number;
   readonly controlUri: string;
@@ -83,18 +84,18 @@ export class VsocRuntime {
     metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId = 0) {
     this.config = config;
     this.stacks = new RuntimeStacks(config);
-    this.mappings = new VmmioMappings(config.vmmioMaxPtes, config.vmmioTlbEntries, config.maxShmBlocks, config.maxShmPages);
     this.interpreter = interpreter;
     this.startupEvents = startupEvents;
     this.instanceId = instanceId;
     this.controlUri = `fireball://vsoc/control/${instanceId}`;
-    this.virqQueue = new RingBuffer<InterruptEvent>(config.interruptQueueCapacity);
     this.virq = new VirqController(
       config.virqMaxNodes,
       config.maxHalInterfaces,
       config.virqCategoryCount,
       config.virqMaxSources,
     );
+    this.mappings = new VmmioMappings(config.vmmioMaxPtes, config.vmmioTlbEntries,
+      config.maxShmBlocks, config.maxShmPages, this.ipcrSnapshot, this.virq.getPageSnapshot());
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
     this.#metadata = metadata;
   }
@@ -136,7 +137,6 @@ export class VsocRuntime {
   private readonly mappings: VmmioMappings;
   private mappingsReady = false;
   onMemoryChanged?: (space: VmmioSpace | null) => void;
-  onRecovered?: () => void;
 
   setVdmaHandler(handler: VdmaHandler | null): void {
     this.mappings.vdmaHandler = handler ?? undefined;
@@ -146,6 +146,12 @@ export class VsocRuntime {
 
   get executionState(): VsocState {
     return this.state;
+  }
+
+  /** A failed first load has no published execution to recover. */
+  get executionTrap(): Extract<ExecOutcome, { kind: "trap" }> | null {
+    return this.execContext && this.state === "trapped" && this.lastExecOutcome?.kind === "trap"
+      ? this.lastExecOutcome : null;
   }
 
   get currentExecContext(): ExecutionContext | null {
@@ -164,15 +170,9 @@ export class VsocRuntime {
     return this.lastExecOutcome;
   }
 
-  registerHook(hookId: number, handler: MmioDeviceHandler, base?: number, size?: number): Result<void, string> {
-    if (!this.memory) return err("No module loaded");
-    const r = this.memory.registerHook(hookId, handler, base, size);
-    return r.ok ? ok(undefined) : err(r.error);
-  }
-
   // A name may only alias an instance already published in this runtime.
   registerModule(name: string, mod: WasmModuleView, ctx?: ExecutionContext): boolean {
-    if (!name || !this.atSafePoint || !this.#metadata) return false;
+    if (!name || !this.atSafePoint || !this.#metadata || this.executionTrap) return false;
     const index = this.moduleRegistry.findIndex((slot) => slot?.mod === mod);
     const local = this.moduleRegistry[index];
     if (!local || (ctx && (ctx.mod !== mod || ctx.stacks !== this.stacks))) return false;
@@ -223,11 +223,11 @@ export class VsocRuntime {
     return this.findRegisteredSlot(name)?.mod ?? null;
   }
 
-  updateIpcrPage(serviceCount: number, maxKvPairs: number): void {
+  updateIpcrPage(serviceCount: number): void {
     this.ipcrSnapshot[0] = 0x4950_4352; // "IPCR"
     this.ipcrSnapshot[1] = 1; // ABI version
     this.ipcrSnapshot[2] = serviceCount >>> 0;
-    this.ipcrSnapshot[3] = maxKvPairs >>> 0;
+    this.ipcrSnapshot[3] = IPC_KV_SLOTS;
     this.ipcrSnapshot[4] = this.instanceId >>> 0;
   }
 
@@ -321,21 +321,13 @@ export class VsocRuntime {
   }
 
   private initializeMappings(vmmio: VmmioSpace): void {
-    vmmio.setMaxRegions(this.config.vmmioMaxRegions);
     if (this.config.guestRamSize >= this.config.maxLinearMemoryPages * WASM_PAGE_SIZE) {
       vmmio.setGuestRamWindow(this.config.guestRamSize);
     }
     if (this.config.vmmioAllowedAddrs.length > 0) {
       vmmio.setAllowedRanges(this.config.vmmioAllowedAddrs);
     }
-    vmmio.registerHook(VMMIO_HOOK_IPCR, createReadOnlyPageHandler(() => this.ipcrSnapshot), VMMIO_IPCR_BASE, VMMIO_PAGE_SIZE);
-    vmmio.registerHook(
-      VMMIO_HOOK_VIRQ,
-      createReadOnlyPageHandler(() => this.virq.getPageSnapshot()),
-      this.config.vmmioVirqBase,
-      this.config.vmmioVirqPageSize,
-    );
-    if (this.config.vsocPassthroughBase !== 0 && this.config.vsocPassthroughBase !== this.config.vmmioVirqBase) {
+    if (this.config.vsocPassthroughBase !== 0) {
       vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking);
     }
     this.mappingsReady = true;
@@ -374,7 +366,8 @@ export class VsocRuntime {
     }
   }
 
-  load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, WasmLoadError> {
+  load(bytes: Uint8Array, callerTaskId?: TaskId, imports?: GuestImports): Result<WasmModuleView, VsocLoadError> {
+    if (this.executionTrap) return err({ code: "guest_trapped", message: "Recover the guest before loading" });
     if (!this.#metadata || !this.atSafePoint) {
       return err({ code: "invalid_wasm_binary", message: "Runtime is unavailable for loading" });
     }
@@ -476,7 +469,6 @@ export class VsocRuntime {
     this.memory = memory.value;
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
-      this.virqQueue.clear();
       this.virq.clear();
     }
     this.execContext = candidate;
@@ -487,7 +479,7 @@ export class VsocRuntime {
   }
 
   prepareExport(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
-    return this.executing(() => this.prepareExportImpl(exportName, args, rawBits));
+    return this.executionTrap ?? this.executing(() => this.prepareExportImpl(exportName, args, rawBits));
   }
 
   private prepareExportImpl(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
@@ -506,7 +498,7 @@ export class VsocRuntime {
   }
 
   resume(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
-    return this.executing(() => this.resumeImpl(maxSteps, continueOnYield, yieldOnStepLimit));
+    return this.executionTrap ?? this.executing(() => this.resumeImpl(maxSteps, continueOnYield, yieldOnStepLimit));
   }
 
   private resumeImpl(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
@@ -524,8 +516,20 @@ export class VsocRuntime {
     return outcome;
   }
 
+  /** Reject a completed entry before the scheduler releases the receiver task. */
+  trapUnrepliedReturn(): ExecOutcome {
+    const ctx = this.execContext;
+    if (!ctx || this.lastExecOutcome?.kind !== "returned") throw new Error("No completed guest entry");
+    ctx.runtime_flags &= ~FLAG_RETURNED;
+    const outcome = this.executing(() => this.interpreter.trap(ctx, TRAP_HOST, "Guest entry returned before IPC reply"));
+    this.lastExecOutcome = outcome;
+    this.lastRecoveryStrategy = "restart";
+    this.updateStateFromOutcome(outcome);
+    return outcome;
+  }
+
   stepInstruction(): ExecOutcome | null {
-    return this.executing(() => this.stepInstructionImpl());
+    return this.executionTrap ?? this.executing(() => this.stepInstructionImpl());
   }
 
   private stepInstructionImpl(): ExecOutcome | null {
@@ -549,25 +553,7 @@ export class VsocRuntime {
     return this.resume(maxSteps);
   }
 
-  dispatchInterruptEvent(event: InterruptEvent): boolean {
-    const pushed = this.virqQueue.push(event);
-    if (pushed && this.execContext) {
-      this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext, event);
-    }
-    return pushed;
-  }
-
-  drainVirq(): InterruptEvent[] {
-    const out: InterruptEvent[] = [];
-    while (true) {
-      const ev = this.virqQueue.pop();
-      if (ev === undefined) break;
-      out.push(ev);
-    }
-    return out;
-  }
-
-  private invokeVirqHandler(funcIdx: number, event: InterruptEvent): number {
+  private invokeVirqHandler(funcIdx: number, event: InterruptEvent): number | Extract<ExecOutcome, { kind: "trap" }> {
     const ctx = this.execContext;
     if (!ctx) return VIRQ_RET_REJECT;
     const cbCtx = new ExecutionContext(ctx.mod, ctx.memory, this.config, this.stacks, ctx.caller_task_id, ctx.importedFuncs, ctx.table, ctx.globals);
@@ -575,47 +561,70 @@ export class VsocRuntime {
     const runner = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
       undefined, this.interpreter.enableRpn);
     const args = [event.vectorId, event.sourceId, event.causeCode, event.payload0, event.payload1];
-    const outcome = runner.prepareCall(cbCtx, funcIdx, args) ?? runner.run(cbCtx, 100_000, true);
+    const prepared = runner.prepareCall(cbCtx, funcIdx, args);
+    // Imported callbacks can already execute during preparation. Only reject
+    // capacity failures before entering the five-word vIRQ callback.
+    if (prepared?.kind === "trap" &&
+        (prepared.trapCode === TRAP_CALL_STACK || prepared.trapCode === TRAP_LOCAL_STACK_CAPACITY ||
+         prepared.trapCode === TRAP_OPERAND_STACK_CAPACITY) &&
+        (funcIdx >= ctx.mod.importedFuncCount || cbCtx.call_stack_base > cbCtx.call_stack_limit ||
+         cbCtx.operand_stack_base + args.length > cbCtx.operand_stack_limit)) return VIRQ_RET_REJECT;
+    const outcome = prepared ?? runner.run(cbCtx, 100_000, true);
+    if (outcome.kind === "trap") return outcome;
     if (outcome.kind === "returned" && outcome.values.length > 0) {
       return Number(outcome.values[0]) >>> 0;
     }
     return VIRQ_RET_REJECT;
   }
 
-  deliverFromCoos(coos: { drainInterrupts(): InterruptEvent[] }): number {
+  deliverFromCoos(coos: { deliverInterrupts(receive: (event: InterruptEvent) => boolean): void }): number {
+    const ctx = this.execContext;
+    if (this.executionTrap || !ctx || !this.atSafePoint) return 0;
     this.virq.commitPending();
-    const queued = coos.drainInterrupts();
-    for (const ev of queued) {
-      this.virqQueue.push(ev);
-    }
-    if (!this.execContext) return 0;
-    this.interpreter.syncInterrupts(() => !this.virqQueue.isEmpty, this.execContext, queued[queued.length - 1]);
-    if (!this.atSafePoint) return 0;
-    const events = this.drainVirq();
+    this.interpreter.syncInterrupts(() => false, ctx);
     let handled = 0;
-    for (const ev of events) {
-      const chain = this.virq.nodeChainForEvent(ev);
-      for (const nodeId of chain) {
-        const funcIdx = this.virq.activeNodeHandler(nodeId);
-        if (funcIdx === null) continue;
-        const ret = this.executing(() => this.invokeVirqHandler(funcIdx, ev));
-        handled += 1;
-        if (ret === VIRQ_RET_REJECT) {
-          this.startupEvents.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: funcIdx, value: ev.vectorId });
-          break;
-        }
-        if (ret !== VIRQ_RET_PASS_THROUGH) break;
-      }
-    }
+    coos.deliverInterrupts(event => {
+      this.interpreter.syncInterrupts(() => true, ctx, event);
+      handled += this.dispatchInterruptEvent(ctx, event);
+      return !this.executionTrap;
+    });
     return handled;
   }
 
+  private dispatchInterruptEvent(ctx: ExecutionContext, event: InterruptEvent): number {
+    let invoked = 0;
+    for (const nodeId of this.virq.nodeChainForEvent(event)) {
+      const funcIdx = this.virq.activeNodeHandler(nodeId);
+      if (funcIdx === null) continue;
+      const ret = this.executing(() => this.invokeVirqHandler(funcIdx, event));
+      invoked++;
+      if (typeof ret !== "number") {
+        // The callback already logged the fault. Keep its PC in the outcome.
+        ctx.runtime_flags = FLAG_TRAP;
+        ctx.trap_code = ret.trapCode;
+        ctx.trap_reason = ret.reason;
+        this.lastExecOutcome = ret;
+        this.lastRecoveryStrategy = "restart";
+        this.updateStateFromOutcome(ret);
+        return invoked;
+      }
+      if (ret === VIRQ_RET_PASS_THROUGH) continue;
+      if (ret !== VIRQ_RET_HANDLED) {
+        this.droppedInterrupts++;
+        this.startupEvents.record({ kind: EVENT_KIND_TRAP, moduleId: 0, functionId: funcIdx, value: event.vectorId });
+      }
+      return invoked;
+    }
+    // No registered handler accepted the event, including a final pass-through.
+    this.droppedInterrupts++;
+    return invoked;
+  }
+
   recover(): boolean {
-    if (this.state !== "trapped" || !this.execContext) return false;
+    if (!this.atSafePoint || !this.executionTrap || !this.execContext) return false;
     this.clearExecContextState(this.execContext);
     this.lastExecOutcome = null;
     this.state = "stopped";
-    this.onRecovered?.();
     return true;
   }
 
@@ -645,14 +654,14 @@ export class VsocRuntime {
       this.interpreter.retireGuest(this.execContext);
       this.execContext = null;
     }
-    this.virqQueue.clear();
     this.virq.clear();
     this.moduleRegistry = [];
     this.moduleCount = 0;
     metadata.release();
     this.memory = null;
     this.onMemoryChanged?.(null);
-    this.lastExecOutcome = null;
+    // The manager can still read the scalar exit status after reclaiming the guest.
+    if (this.lastExecOutcome?.kind !== "exit") this.lastExecOutcome = null;
     this.interpreter.dispose();
     this.state = "stopped";
   }

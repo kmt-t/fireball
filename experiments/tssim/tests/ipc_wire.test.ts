@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SharedBlockPool } from "../src/tier1_interface/ipc.ts";
 import { createSystem } from "../src/composition/create_system.ts";
-import { KvStorage, packScope, unpackScope } from "../src/tier1_interface/ipc_kv.ts";
+import { readKvBatch, KvStorage, packScope, unpackScope } from "../src/tier1_interface/ipc_kv.ts";
 
 const pair = { typeScope: 0x41, keyId: 0x234567, value: 0x89abcdef };
 
@@ -49,7 +50,7 @@ test("TEST-IPCR-26: reject entire invalid batch before any write", () => {
 test("TEST-IPCR-19: in-flight denial and old borrows stay invalid after reply and task reuse", () => {
   const { coos, ipc } = createSystem();
   const from = coos.registerTask("a", "runtime", () => "yield");
-  const to = coos.registerTask("b", "core_service", () => "yield");
+  const to = coos.registerTask("b", "core_service", () => "yield", undefined, "fireball://core/service/0");
   assert.ok(from.ok && to.ok);
   const scalarPair = { typeScope: 0x01, keyId: 0x234567, value: 0x89abcdef };
   ipc.registerService("fireball://core/service/0", "core_service", 1);
@@ -76,4 +77,51 @@ test("TEST-IPCR-19: in-flight denial and old borrows stay invalid after reply an
     assert.throws(() => msg.entries);
     assert.throws(() => current.at(0));
   });
+});
+
+test("TEST-SYS-55: all eight KV slots carry typed values, including nonconsecutive keys", () => {
+  for (let count = 0; count <= 8; count++) {
+    const bytes = new Uint8Array(8 * count);
+    const rows = Array.from({ length: count }, (_, i) => ({
+      typeScope: i < 4 ? 1 : 0x21, keyId: (i % 4) * 19, value: 0xffffffff - i,
+    }));
+    new KvStorage(bytes).write([...rows].reverse());
+    assert.deepEqual(readKvBatch(bytes), rows);
+  }
+  assert.equal(readKvBatch(new Uint8Array(7)), null);
+  assert.equal(readKvBatch(new Uint8Array(16)), null);
+  assert.equal(readKvBatch(new Uint8Array(72)), null);
+});
+
+test("TEST-SYS-55: host KV contract violations precede block allocation", () => {
+  const sys = createSystem();
+  const { coos, ipc } = sys;
+  const sender = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(sender.ok);
+  assert.equal(ipc.registerService("uart", "hal_uart", 3), "success");
+  const blocks = ipc.availableMessageBlocks;
+  const row = { typeScope: 1, keyId: 5, value: 1 };
+  coos.runAsTask(sender.value, () => {
+    assert.throws(() => ipc.sendMessage(3, [row, row]), /Invalid IPC KV batch/);
+    assert.throws(() => ipc.sendMessage(3, [{ ...row, typeScope: 0xff }]), /Invalid IPC KV batch/);
+  });
+  assert.equal(ipc.availableMessageBlocks, blocks);
+  assert.equal(coos.hasRequest(3), false);
+  sys.destroy();
+});
+
+test("TEST-SYS-58: every empty IPC block reserves eight independent KV slots", () => {
+  const pool = new SharedBlockPool(2);
+  const first = pool.acquire(), second = pool.acquire();
+  assert.ok(first && second);
+  assert.equal(pool.acquire(), null);
+  assert.equal(first.accessBytes().byteLength, 64);
+  assert.equal(second.accessBytes().byteLength, 64);
+  const kv = new KvStorage(first.accessBytes());
+  assert.equal(kv.length, 0);
+  kv.write(Array.from({ length: 8 }, (_, keyId) => ({ typeScope: 1, keyId, value: 42 })));
+  assert.equal(kv.at(7).value, 42);
+  assert.deepEqual(second.accessBytes(), new Uint8Array(64));
+  first.release();
+  second.release();
 });

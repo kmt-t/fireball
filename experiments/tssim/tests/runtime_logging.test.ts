@@ -111,7 +111,7 @@ test("validatePrintfFormat, Tier 1 dictionary decoding, writeEvent, and writeBas
   for (const bad of ["%s", "%p", "%c", "%*d", "%ld", "%", "%.d", "%d %d %d %d %d"]) {
     assert.throws(() => validatePrintfFormat(bad));
   }
-  for (const id of [0x0101, 0x0102, 0x0103, 0x0104, 0x0105, 0x0201, 0x0202, 0x0203, 0x0204]) {
+  for (const id of [0x0101, 0x0102, 0x0103, 0x0104, 0x0105, 0x0106, 0x0201, 0x0202, 0x0203, 0x0204]) {
     assert.ok(LOG_FORMAT_DICT.find(id) !== undefined, `missing format for 0x${id.toString(16)}`);
   }
 

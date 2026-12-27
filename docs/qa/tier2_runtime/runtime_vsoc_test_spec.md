@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VSOC-01 | vSoCはTier3実装の内部ヘッダに依存しない | - | 依存関係と`vsoc_harness`のメンバ型を確認 | 具象依存型はハーネスのメンバ型としてコンパイル時に固定する。依存注入に仮想呼出しや実行時型探索を使わない。C ABIコールバック境界は対応するABI契約に従う | `{META_StaticDI}` |
 | TEST-VSOC-02 | Interpreter/JIT entry signature | インタープリタ実行/JIT実行の双方 | 実行入口と関数ポインタ型を確認する | Interpreter handlerとJIT trace entryはいずれも4引数`(ctx, ip*, sp*, rel*)`を使い、先頭3引数が実行状態を表す。`rel`は定数領域ポインタであり、各trace入口でそのtraceの定数領域先頭を指す。ローカル基点はctx内、値は共有スタックにある。物理配置は対象ABI定義で確定し、ARMv8-MはTBD | 「実行エンジン委譲」 |
-| TEST-VSOC-03 | `register-hook`はvMMIOへの薄い転送 | - | `register-hook`を呼ぶ | `harness.vmmio`経由で`runtime_vmmio.md`の同名APIへそのまま転送され、事前/事後条件はvmmio層が正本 | register-hook |
+| TEST-VSOC-03 | 静的デバイスの結合 | vSoC を生成しモジュールをロード | IPCR と vIRQ を読み、動的な再登録 API の有無を確認する | 固定ページから状態を読める。再登録 API はなく、TLB 統計は変化しない | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 
 ### LOOP後方分岐yieldとJITキャッシュ協調
 <!-- traceability: {JIT_BackedgeYield} -->
@@ -234,7 +234,8 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VSOC-20 | ロード失敗でError状態 | 不正なWASM | `prepare(module)` | `Loading→Error`に遷移 | `VSOC_Lifecycle` |
+| TEST-VSOC-20 | 初回ロード失敗と再試行 | 不正なWASMまたは開始関数のトラップ | タスク登録と復旧を試み、正常なWASMをロード | `Loading→Error`。実体は未公開で登録・復旧は拒否し、再ロードは成功 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-VSOC-74 | 公開後のトラップ保持 | 入口で `unreachable` を実行 | 再呼出し・再開・ステップ・追加ロード・別名登録・割り込み配送を試みた後に明示復旧 | 元の障害、PC、スタック位置、メモリ、登録数を保持。タスク登録を拒否し、配送を保留。復旧後は書込み関数が成功 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-21 | LOOP後方分岐しきい値到達でscheduler境界へ復帰 | C++ InterpreterまたはHybrid JIT実行中 | Interpreter設定の回数しきい値まで取得後方辺を実行する | しきい値到達後にC++ dispatchがyield statusを返す。JIT有効時のホットスポット記録とcompile queue処理はInterpreter拡張が境界処理として行い、RuntimeEngineは結果をSystemへ渡す | `{JIT_BackedgeYield}` |
 | TEST-VSOC-22 | LOOPしきい値到達時にC++ handlerを通ってCOOSへ戻る | 同一LOOPの後方分岐を実行するJITトレース | Interpreterの`FB_CONF_INTERPRETER_YIELD_THRESHOLD`へ`loop_jump_count`が達するまで実行する | C++ dispatcherは取得済み後方辺ごとにC++ Interpreter handlerを実行し、Interpreter設定のしきい値に達した後にyield statusを返す。RuntimeEngineは`yield_requested`をSystemへ渡し、`System.run_guest()`は`on_yield()`後にCOOSへ制御を返す。イベント配送はCOOS境界の別処理として行う | TEST-VSOC-10, ``ADR-VSOC-01`` |
 | TEST-VSOC-23 | デバッガとInterpreter拡張の同時接続拒否 | JITネイティブ実行拡張を接続したNativeInterpreter | native dispatch前にDebuggerをattachする | 接続時 `assert` で拒否され、DebuggerとJIT拡張は同じInterpreterに存在しない | `{DebuggerInterpreterComposition}` |
@@ -250,6 +251,9 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | TEST-VSOC-52 | COOS協調境界前の登録変更不可視性 | 有効登録A、保留登録B | C++のyield statusを受け取る前後に同じイベントを配送 | yield前はA、次のCOOS協調境界で変更反映後はBだけが観測され、途中状態は観測されない | `{GLOBAL_InterruptWakeup}` |
 | TEST-VSOC-53 | 原因レコードの階層伝播 | root/category/deviceに登録済み関数 | `PASS_THROUGH`を返すイベントを配送 | `root → 分類 → デバイス → ゲスト関数`の順に1回ずつ呼ばれる | `runtime_vsoc.md` `dispatch-interrupt-event` |
 | TEST-VSOC-54 | HANDLEDとREJECTの終端 | root・分類・deviceの3階層それぞれが終端結果を返す | 各階層で`HANDLED`と`REJECT`の計6組を実行する | 呼出し列とlast_pathが終端階層で止まる。HANDLEDは診断なしで終わり、REJECTはその階層の診断原因で終了する。FAULTへ再帰配送しない | `runtime_vsoc.md` `dispatch-interrupt-event` |
+| TEST-VSOC-75 | vIRQ ハンドラ障害の隔離 | 原因 1・2・3 を投入し、先頭で Global 更新後に `unreachable` | 再配送・通常実行を試み、復旧後は原因を十進で追記して `REJECT` を返す | 障害時は 1 件で停止し Global は 1。復旧後は残り 2 件だけを順に処理し 123。入口の容量不足では中断中の実行を再開でき、内部呼出しの容量不足ではトラップを保持 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)・[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
+| TEST-VSOC-76 | COOS 単一 FIFO と破棄の計数 | 容量 1 と 3、公開済みゲスト | 世代をまたいで再投入し、トラップ中の保留分の後ろにタスク宛て通知を投入 | 容量 1 では 2 件目を拒否し 1 件目を保存。容量 3 では後続タスクが起床し、保留分だけでは再スケジュールせず、受付試行 5 件をタスク 1 件・COOS 破棄 1 件・ゲスト引渡し 3 件に分解できる | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-VSOC-77 | 同一ベクタの連続通知とゲスト置換 | 待機登録 1 件に原因 1・2 を投入 | 次のスケジュール前に置換成功・準備失敗・破棄を比較し、成功時は同じ関数番号を再登録 | 成功・破棄時は原因 1 だけを TCB に格納し、原因 2 は破棄を 1 件計数する。新ゲストは置換後の原因 3 だけを受け取る。失敗時は待機登録と 2 件の順序を保ち、タスクが原因 1、旧ゲストが原因 2 を取得する | [runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) |
 | TEST-VSOC-55 | WASIポーリングとの分離 | vIRQイベントとHALポーリングハンドルが同時に存在 | 両経路を独立して処理 | vIRQ配送が`poll-check`/`poll-wait`を起動せず、ポーリングがvIRQ登録を変更しない | [`interface_wit.md`](docs/components/tier3_platform/interface_wit.md) のポーリング契約 |
 | TEST-VSOC-56 | 再スケジュール世代境界でのCOOS再開可能実行 | C++ dispatch中にCOOSの再スケジュール世代が更新され、LOOP後方分岐yieldしきい値にも達する | `System.run_guest`をCOOSタスクとして実行し、別タスクの実行後にゲストを再開する | 再スケジュール世代はhandlerごとに読まず、後方分岐しきい値でC++ dispatchが戻った後にCOOS境界で観測する。同じ実行コンテキストから再開して結果を保持し、別タスクはゲスト完了前に実行される | ``ADR-VSOC-01`` |
 | TEST-VSOC-25 | ブレークポイントヒットでDebugging状態へ | 任意の実行状態 | ブレークポイント到達 | `(any)→Debugging` | - |
@@ -292,7 +296,8 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 
 次の観測を区別して網羅状況を判定する。
 
-- `TEST-VSOC-01..TEST-VSOC-03` はハーネスの依存先とフック登録、`TEST-VSOC-30..TEST-VSOC-31` は名前解決と呼出し先への反映を追う。
+- `TEST-VSOC-01..TEST-VSOC-03` はハーネスの依存先と静的デバイスの結合、`TEST-VSOC-30..TEST-VSOC-31` は名前解決と呼出し先への反映を追う。
+- `TEST-VSOC-74` は Interpreter・RPN・JIT で確認する。デバッガ構成ではアドレス付きのステップ・続行でも PC が変わらないことを確認する。
 - `TEST-VSOC-20..TEST-VSOC-22`、`TEST-VSOC-24..TEST-VSOC-26` はロード失敗・yield・停止後の実行状態と再開経路を確認する。
 - `TEST-VSOC-11`、`TEST-VSOC-51`、`TEST-VSOC-54`、`TEST-VSOC-56` は割込みの保留、拒否、処理結果、再スケジュールの世代を照合する。
 - `TEST-VSOC-13..TEST-VSOC-17` の競合・回収に関するモデル上の判定と、`TEST-IDLE-01`、`TEST-TIER-02..TEST-TIER-03` の idle・ウォームアップ・分岐時の実行経路を別に記録する。
@@ -307,7 +312,7 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | :--- | :--- |
 | 実NativeInterpreter・既存COOS経路。offset 0〜192、長さ0〜64のHypothesisと重複・同一・非重複・ゼロ長の固定例。全65536byteと独立snapshotを比較し、vDMA呼出し0を確認する | TEST-VSOC-60、TEST-VSOC-61。実メモリ末尾、vMMIO端点、非同期対象を含まない |
 | 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
-| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、PTEとownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
+| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、貸与とownerを保存する | TEST-VSOC-64の一部。実guestの入口、転送元側の違反、拒否後の有効転送は本ケースで検査しない |
 | 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
 
 ### 旧 Python 環境の記録・vDMA転送の検証

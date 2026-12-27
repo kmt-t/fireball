@@ -79,7 +79,7 @@ vIRQの `vector_id` はホスト設定の原因源表で固定する。WASIのpo
 2. **ホストコール検知**: 実行エンジンが `fireball_call` import を解決する。
 3. **引数受け渡し**: 引数 `id` および `a0`〜`a5` を固定 host-call シグネチャでホストへ渡す。
 4. **ホストディスパッチ**　即時に完了する操作は直接処理する。待機し得る `IPC_SEND` と `IPC_RECV` は、SystemがCOOSに登録したRuntimeのゲストタスクから直接 `co_await` する。
-5. **完了と復帰**　出力処理を終え、確定したerrnoを一度だけ積む。保存済みの次命令から実行を続ける。
+5. **完了と復帰**　ゲストへ復帰する場合は出力処理を終え、確定したerrnoを一度だけ積む。保存済みの次命令から実行を続ける。
 
 <!-- traceability: {DirectHostCallBinding} {IPCRouter} {CSPCommunication} -->
 InterpreterとJITは通常関数のまま、引数を取り出した後のSP、次PC、対応する注釈カーソルと呼出しフレームを保存し、既存のRuntimeEngine境界に戻る。待機に必要なメッセージ参照と出力先はコルーチンフレームに保持する。通常のC++関数の途中に復帰する必要はない。
@@ -140,7 +140,7 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 
 #### 5.2.2 戻り値
 
-`fireball_call` は常に `u32` 型の WASI `errno_t`（`{Syscall_Return_Value}`）を返す。 <!-- definition: {Syscall_Return_Value} --> 成功時は `0`、失敗時は非0のエラーコードを返す（`{Errorcode_To_Strategy}`）。 <!-- definition: {Errorcode_To_Strategy} --> 読み出し値、ハンドル、受信長などのデータは各システムコールの出力ポインタまたはデータバッファへ書き込む。raw return をデータにも使うと、データが有効な errno と同じ数値の場合に成功と失敗を区別できないためである。エラーコードの定義は [`wasi_preview1_abi.md`](docs/specs/wasi_preview1_abi.md) を参照する。ゲスト側の `libfireball` は必要に応じてこの errno を WASI の戻り値へ変換する。
+`fireball_call` がゲストへ復帰する場合は `u32` 型の WASI `errno_t`（`{Syscall_Return_Value}`）を返す。 <!-- definition: {Syscall_Return_Value} --> 成功時は `0`、失敗時は非0のエラーコードを返す（`{Errorcode_To_Strategy}`）。 <!-- definition: {Errorcode_To_Strategy} --> 読み出し値、ハンドル、受信長などのデータは各システムコールの出力ポインタまたはデータバッファへ書き込む。raw return をデータにも使うと、データが有効な errno と同じ数値の場合に成功と失敗を区別できないためである。エラーコードの定義は [`wasi_preview1_abi.md`](docs/specs/wasi_preview1_abi.md) を参照する。ゲスト側の `libfireball` は必要に応じてこの errno を WASI の戻り値へ変換する。
 
 **未定義 Syscall ID の非パニック安全復帰 (`{UndefinedSyscallNoSys}`)**: {UndefinedSyscallNoSys} <!-- definition: {UndefinedSyscallNoSys} -->
 未定義または予約済みのシステムコール ID が呼び出された場合、ホスト側はアボートやカーネルパニックを起こさない。WASI 準拠の `WasiErrno.NOSYS`（52）を返して安全に復帰する。この動作により、新機能の有無を問い合わせるゲストランタイムや WASI libc 等の標準ライブラリはフォールバックできる。
@@ -205,19 +205,44 @@ vIRQのイベント本体は専用host callの呼出し中には配送せず、I
 CSPチャネルおよびハンドルベースのプロセス間通信。
 URIによる名前解決後の接続確立（`lookup`）によって取得した `handle_id` を用いて、以降は直接メッセージパッシングを行う。ホスト側の同期 IPC は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の同一メッセージ往復契約に従う。ゲストの入出力バッファは値の受渡しに使い、メッセージ本体の貸与をゲストに要求しない。
 
-`IPC_SEND` では長さとデータの全キーにホストが機能的な `uint32_t` の型スコープを付ける。値のビット列からリソースを解釈しない。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.no_resource_loans` により、長さと最大 7 語の入力から生成した要求に埋込み貸与はない。この入力に由来する写像復元は不要である。受信側障害による取引の取消しは引き続き起こり得る。
+**IPC の完了結果**　`IPC_LOOKUP`、`IPC_SEND`、`IPC_RECV`、`IPC_REPLY` は [ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の確定した結果を次の共通規則でゲストへ返す。IPC 層が拒否した場合、ゲストの出力領域を更新しない。引数・メモリ範囲の事前検査と MMIO のアクセス検査には各操作のエラー規則を適用する。
 
-`IPC_SEND`のゲストバッファは、長さメタデータ1ペアと4バイト単位のデータペアへ変換される。データペアに使えるのは `FB_CONF_ROUTER_MAX_KV_PAIRS - 1` 個であり、ゲストペイロード上限は `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトである。上限を超える送信はメッセージ構築前に `EMSGSIZE`（35）で拒否する。`IPC_RECV`は待受け前にデータ出力範囲と受信長出力範囲を検証し、範囲外なら `EFAULT` を返す。二つの出力範囲が重なる場合は `EINVAL`、データ出力容量が `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイト未満の場合は `EMSGSIZE` を返す。これらの失敗では送信メッセージを消費しない。受信は呼び出し元の TCB に結合されたサービス実体のチャネル一つを使うため、`handle_id` はABI対称性の引数であり、受信先の選択には使わない。
+| IPC の結果 | WASI errno |
+| :--- | :--- |
+| `success` | `SUCCESS` (0) |
+| `err-permission-denied` | `PERM` (63) |
+| `err-not-found` | `NOENT` (44) |
+| `err-busy` | `BUSY` (10) |
+| `err-message-too-large` | `MSGSIZE` (35) |
+| `err-invalid-ownership`、`err-invalid-response` | `INVAL` (28) |
+| `err-cancelled` | `CANCELED` (11) |
+| `err-recovery-failed` | `NOTRECOVERABLE` (56) |
+
+受信相手の未到達と送信受理後の返信待ちは未完了であり、errno も出力も公開しない。送信は正常返信、取消し、復元失敗のいずれかで完了する。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.failure_preserves` と `wait_preserves` は失敗時の出力語の保持と待機時の呼出し状態の保持を示す。`lookup_allowed`、`lookup_denied`、`lookup_missing` は公開済みの宛先の有無、静的な許可経路、チャネル配置から結果を導出する。
+
+**ゲストの KV 配列**　`IPC_SEND` と `IPC_RECV` は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §3 の型付き KV と同じ配置を使う。ゲストのバッファと IPC 本体の間では値を複製し、要求の受理から返信までは同じ共有ブロックを移譲する。長さは配列全体のバイト数で、空配列は 0。送受信バッファには 8 組分の 64 バイトを確保する。
+
+送信の `msg_offset` は入出力兼用とする。`msg_len` は要求の実バイト数であり、空の要求でも容量上限までの書込み領域を確保する。`response_ptr` は応答コードと応答 KV の実バイト数をこの順に格納する little-endian u32 2 語の領域とする。両領域を送信前に検査し、範囲外は `FAULT`、重なりは `INVAL` とする。容量超過は `MSGSIZE`、8 バイト未満の端数、未定義の種別・型、複合キーの重複は `INVAL` とする。入力順は任意で、共有ブロックへの格納時に複合キー順に整列する。ゲスト境界で扱う RESOURCE は現在は SHM の u32 ハンドルだけである。他の型や有効な貸与のないハンドル、同一貸与の重複は移譲前に拒否する。入力バッファの値は権限の根拠にならない。
+
+正常返信時は同じ本体から送信者への Grant 後の整列済み KV を入出力領域の先頭に書き戻し、応答 2 語を公開する。応答長より後ろは変更しない。取消しと復元失敗では応答 2 語を保持し、管理側が送信者に返還した RESOURCE の値だけを要求時の位置で更新する。返還できない資源の旧値は利用できない。待機中と受理前の拒否では両領域を保持する。事前検査済みの返信・返還の書込み失敗はトラップとする。
+
+受信前にデータと受信長の両出力範囲を検査する。範囲外は `FAULT`、重なりは `INVAL`、データ容量が上限未満なら `MSGSIZE` を返し、要求を消費しない。受信後は Grant 済みの配列と実バイト数を書き、返信では要求のコピーを読み戻さず、受信した本体に追加分だけを書き込む。即時受信と待機再開のいずれでも、配送後の構造破損や事前検査済みの書込み失敗はゲストをトラップし、COOS の受信者終了処理で取り消す。埋込み貸与の復元失敗も区別する。
+
+`IPC_REPLY` の `kv_len` は追加分だけのバイト数とする。0 なら `kv_offset` を参照せずエコーする。追加分が 64 バイト超または要求との合計が使用件数上限を超えれば `MSGSIZE`、範囲外は `FAULT`、端数・型不正・複合キー重複・貸与不正は `INVAL` とする。追加分は送信時と同じ型付き KV とし、要求との重複を含む全検査が済むまで本体・貸与・返信待ちを変更しない。受信者は失敗した追加分を修正して再返信できる。満杯なら追加なしの返信だけが可能である。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.reply_uses_free_slots` は要求と追加分の合計容量・一意性・貸与権限を、`reply_rejection_preserves` は拒否時に変更処理を実行しないことを示す。`GuestIpc.frame_round_trip` は配列の符号化サイズと往復一致、`checked_frame_iff` はバイト列での検査と KV 検査の対応を示す。`resource_requires_loan` は管理側から現在の貸与記録を得る前提で、受理された RESOURCE の権限を導出する。`reject_before_transfer` は一件でも権限がなければ移譲前の状態を保持することを示す。`reply_layout` は応答長・容量・復号結果を、`reply_resource_reusable` は Grant 後の記録が送信者の有効な貸与を示すとき、復号された RESOURCE が次の権限検査を通ることを示す。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `0x40` | `IPC_SEND` | `handle_id`, `msg_offset`, `msg_len`, `response_code_ptr` | `0` / errno | `(FB_CONF_ROUTER_MAX_KV_PAIRS - 1) × 4` バイトまでのメッセージ要求を送る。宛先の使用中は待機せず `BUSY` (10) を返す。受理後は返信または取消しの結果が確定するまでコルーチンをサスペンドする。上限超過は `EMSGSIZE`。正常返信時だけ応答コードを指定ポインタへ `u32` で書き戻す。取消しは `CANCELED` (11)、復元失敗は `NOTRECOVERABLE` (56) を返す。応答メッセージは同一オブジェクトを返す。 |
-| `0x41` | `IPC_RECV` | `handle_id`（未使用）, `buf_offset`, `buf_len`, `recv_len_out_ptr` | errno | 未返信の要求を所有中の再受信はゲストをトラップし、受信者終了時に元の取引を取り消す。通常は出力範囲を先に検証して、担当実体の入力チャネルから受信する。実体の結合が無効なら待機前に `PERM` を返す。成功時は受信データを`buf_offset`へ、受信バイト数をlittle-endian `u32`で`recv_len_out_ptr`へ書く。受信後は返信または取消しの結果が確定するまで送信側がブロックされる。範囲外なら`EFAULT`、出力領域の重なりなら`EINVAL`を返し、メッセージを消費しない。 |
-| `0x42` | `IPC_LOOKUP` | `uri_offset`, `uri_len`, `handle_out_ptr` | errno | 名前解決を行い、取得した1始まりの通信ハンドルをlittle-endian `u32`で`handle_out_ptr`へ書く。URIおよび出力範囲の検証に失敗した場合、ハンドル表を変更しない。 |
-| `0x43` | `IPC_REPLY` | `handle_id`, `response_code` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。返信の事前検査で拒否した場合は直前の受信記録を保ち、同じ要求への再返信を許す。IPCルータAPIでは受信後のKV追加も応答データになる。 |
+| `0x40` | `IPC_SEND` | `handle_id`, `msg_offset`, `msg_len`, `response_ptr` | `0` / errno | `msg_len` バイトの型付き KV 配列を送る。宛先の使用中は待機せず拒否する。受理後は返信または取消しの結果が確定するまでコルーチンをサスペンドする。上限超過は `EMSGSIZE`。正常返信時に同じ本体から応答 KV と応答 2 語を書き戻す。 |
+| `0x41` | `IPC_RECV` | `handle_id`（未使用）, `buf_offset`, `buf_len`, `recv_len_out_ptr` | errno | 未返信の要求を所有中の再受信はゲストをトラップし、受信者終了時に元の取引を取り消す。通常は出力範囲を先に検証して、担当実体の入力チャネルから受信する。実体の結合が無効なら待機前に権限拒否とする。成功時は整列済み KV 配列を`buf_offset`へ、受信バイト数をlittle-endian `u32`で`recv_len_out_ptr`へ書く。受信後は返信または取消しの結果が確定するまで送信側がブロックされる。範囲外なら`EFAULT`、出力領域の重なりなら`EINVAL`を返し、メッセージを消費しない。 |
+| `0x42` | `IPC_LOOKUP` | `uri_offset`, `uri_len`, `handle_out_ptr` | errno | 未登録・非公開の URI は `err-not-found`、公開先への送信を許可されていない場合は `err-permission-denied` とする。成功時だけ宛先チャネル番号に 1 を加えた通信ハンドルをlittle-endian `u32`で`handle_out_ptr`へ書く。URIおよび出力範囲の検証に失敗した場合、ハンドル表を変更しない。 |
+| `0x43` | `IPC_REPLY` | `handle_id`, `response_code`, `kv_offset`, `kv_len` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。返信の事前検査で拒否した場合は直前の受信記録を保ち、同じ要求への再返信を許す。追加 KV の扱いは本節のゲストの KV 配列に従う。 |
 
 #### 5.3.6 WASI (`0x80`-`0xBF`)
-<!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} -->
+<!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} {ResourceLifecycle} {ServiceSelfReboot} -->
 WASI互換レイヤー。Tier 3 の `libfireball` が `wasi-libc` 等のゲスト側呼び出しをこれらのIDに変換する。本ドキュメントはホスト側のシステムコールIDとディスパッチ仕様に限定し、高レベルのゲストバインディングは Tier 3 の `libfireball` 仕様を正本とする。
 WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_syscall.md` のABI契約に従って実施する。ホスト側ディスパッチはゲストラッパーの呼び出し順序を知らない。
 
@@ -227,8 +252,10 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 | `0x81` | `WASI_FD_READ` | `fd`, `iovs_ptr`, `iovs_len`, `nread_ptr` | errno | ファイル読み出し |
 | `0x82` | `WASI_FD_CLOSE` | `fd` | errno | ファイルクローズ |
 | `0x83` | `WASI_CLOCK_TIME_GET` | `clock_id`, `precision`, `time_ptr` | errno | 時刻取得 |
-| `0x84` | `WASI_PROC_EXIT` | `exit_code` | — | プロセス終了 |
+| `0x84` | `WASI_PROC_EXIT` | `exit_code` | 復帰なし | 指定した終了コードで自ゲストを終了する。 |
 | `0x85` | `WASI_RANDOM_GET` | `buf_ptr`, `buf_len` | errno | 乱数取得 |
+
+`WASI_PROC_EXIT` は §5.3.2 の `SYS_HALT` と同じ条件で正常終了を受理する。管理側は指定された `u32` の終了コードを保存し、同じ手順でゲストを回収する。非ゼロの終了コードも正常な終了要求として扱う。受理できない呼出しはゲストのプログラム違反としてトラップする。特に未返信の要求がある場合、受信者の終了時に既存の IPC 取消手順で送信側を再開する。どちらの結果でも errno を積まず、後続命令に戻らない。
 
 本カテゴリのIDは、Tier 3 の `libfireball` がWASI互換呼び出しから適切に発行する。ホスト側では本書のディスパッチ契約に従って処理する。
 
@@ -285,7 +312,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 <!-- traceability: {PrecheckedGuestOffset} {IovecFullPrevalidation} {CooperativeMultitasking} -->
 
 - **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
-- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。終了を確定した `SYS_HALT` と受理済みの `SYS_RESET` に継続はない。
+- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。受理済みの `SYS_HALT` と `SYS_RESET`、および `WASI_PROC_EXIT` に継続はない。
 - **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
 - **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
 

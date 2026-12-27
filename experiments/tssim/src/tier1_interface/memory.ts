@@ -51,6 +51,7 @@ export interface MemoryContract {
 }
 
 export interface SharedLoan {
+  readonly returnedHandle?: number;
   isCurrent(): boolean;
   recover(senderAlive: boolean, receiver: TaskId | null): boolean;
 }

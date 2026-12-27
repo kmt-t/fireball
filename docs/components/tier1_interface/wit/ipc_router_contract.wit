@@ -15,7 +15,7 @@ interface types {
         debugger,
     }
 
-    /// Key-Value ペア（IPC 通信の最小単位、`FB_CONF_ROUTER_MAX_KV_PAIRS` ペア）
+    /// Key-Value ペア（IPC 通信の最小単位）
     record kv-pair {
         /// 型スコープ (8-bit: 上位3ビット種別 + 下位5ビット型)
         type-scope: u8,
@@ -42,6 +42,7 @@ interface types {
     /// sender-id はゲスト入力を採用せず、COOS Scheduler の sender stamper が送信元 TCB から設定する。
     /// sender stamper と reply stamper はメッセージ本体および埋込みSHMを Revoke し、Scheduler が対象TCBで Grant/Claim する。
     /// response-code の 0xffffffff は応答待ちを表し、受信側が別の u32 値へ更新する。
+    /// entries は固定 8 枠の使用部分。要求と応答追加分を同じ共有ブロックに収める。
     record ipc-message {
         sender-id: u32,
         response-code: u32,
@@ -71,9 +72,11 @@ interface router {
     /// 要求の受信だけでは再開しない。取消し後の返信を、同じ ID を再取得したタスクへ渡さない。
     /// 取消し後に基盤は要求を再実行しない。取消しは外部副作用の巻戻しを保証しない。
     /// 受信者終了時の所有権返還と旧写像の復元結果は ipc_router.md の GOTCHA-IPC-02 に従う。
+    /// ゲストとホストは同じ型付き KV を使う。送信時に全 RESOURCE の貸与を検査してから移譲する。
     route-message: func(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>;
 
-    /// 担当するサービスの一つのチャネルで、許可された送信元から最初に受理した要求を受信する
+    /// 管理側が現在の TCB に割り当てた宛先で、最初に受理した要求を受信する。
+    /// 有効な結合がなければ待機前に err-permission-denied。ロールだけでは受信できない。
     /// 未返信の要求を所有中の再受信は契約違反。待機登録前に受信者の障害とする。
     receive-message: func() -> result<ipc-message, ipc-status>;
 

@@ -57,6 +57,7 @@ interface csp {
 
 /// COOS スケジューラ (os_scheduler) インターフェース
 /// 協調型マルチタスク実行制御・アイドル検出・割り込み通知
+/// 個々のタスクの障害・復旧中も健全なタスクのディスパッチを継続する。
 interface scheduler {
     use types.{task-id, scheduler-error, interrupt-event};
 
@@ -65,8 +66,12 @@ interface scheduler {
 
     /// 汎用割り込みイベントをISRコンテキストから固定長ロックフリーFIFOへ投函する
     /// このイベントの数値 ID はサービス障害の通知権限を付与しない。
-    /// FIFO への投函または待機先への引渡しで破棄したイベントは COOS が計数する。
-    notify-interrupt: func(event: interrupt-event);
+    /// 発生源の無効化前に開始した ISR だけが復帰前に投函できる。
+    /// 管理側は全 ISR の復帰後に COOS を終了する。終了後の呼出しは契約違反。
+    /// 待機先の有無にかかわらず FIFO への投函成功で true。ゲスト保留分も容量を消費する。
+    /// COOS は満杯時の拒否、配送先なし、TCB 保留中のタスク終了を各 1 件として計数する。
+    /// 起床後の取得で処理責任をタスクへ移す。取得前に終了した場合は再配送しない。
+    notify-interrupt: func(event: interrupt-event) -> bool;
 
     /// アイドル時フックコールバックの登録（システムアイドル時のログフラッシュ等）
     trigger-idle: func();

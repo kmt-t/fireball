@@ -231,7 +231,7 @@ sequenceDiagram
 ```
 
 ### 4.2 状態遷移図 (SysML SMD: vSoC Engine ライフサイクル)
-<!-- traceability: {JIT_BackedgeYield} {ThreadedInterpreter} -->
+<!-- traceability: {JIT_BackedgeYield} {ThreadedInterpreter} {IPCRouter} {ServiceSelfReboot} -->
 
 vSoC Engine の実行制御と JIT/Interpreter 切り替えの状態遷移を以下に示す。 {VSOC_Lifecycle} <!-- definition: {VSOC_Lifecycle} -->
 
@@ -242,7 +242,7 @@ stateDiagram-v2
     Uninitialized --> Loading: prepare(module) / allocate context
 
     Loading --> Ready: load_ok() / module linked
-    Loading --> Error: load_fail() / invalid WASM
+    Loading --> Error: initial load or start failed
 
     Ready --> Executing: run() / dispatcher selected
     Ready --> Idle: stop() / cleanup
@@ -257,12 +257,15 @@ stateDiagram-v2
     Executing --> Error: trap / invalid opcode
     RuntimeBoundary --> CoosYield: yield_requested / System returns control to COOS
     RuntimeBoundary --> Executing: continue / resume saved state
-    RuntimeBoundary --> Ready: completed call / return result to caller
+    RuntimeBoundary --> Ready: entry returned with no outstanding IPC
+    RuntimeBoundary --> Error: entry returned with outstanding IPC
     CoosYield --> Ready: COOS schedules the suspended guest task again
 
     Debugging --> Executing: resume() / continue Interpreter path
 
-    Error --> Ready: recover() / reset context
+    Error --> Loading: prepare(module) [no published guest]
+    Error --> Error: run or load [published trap]
+    Error --> Ready: recover() [published trap at safe point] / reset context
     Error --> [*]: fatal() / shutdown
 
     Idle --> [*]: destroyed
@@ -291,18 +294,35 @@ stateDiagram-v2
 | Ready → Executing | run() | 通常実行を開始 | C++ディスパッチへ状態を渡す | Executing |
 | Executing → Executing | handlerまたはtrace終了 | LOOPしきい値未到達、trap・完了なし | C++内で次PCの本体実行を拡張へ委譲する | Executing |
 | Executing → RuntimeBoundary | [count >= interpreter.yield_threshold] | 取得LOOP後方辺がInterpreter設定のしきい値に達した | C++ dispatcherがyield statusを返す | RuntimeBoundary |
-| Executing → RuntimeBoundary | call_complete() | ゲスト関数が正常終了した | RuntimeEngineが完了状態と結果をSystemへ返す | RuntimeBoundary |
+| Executing → RuntimeBoundary | call_complete() | ゲストタスクの入口関数が戻った | RuntimeEngineが呼出結果をSystemへ渡す | RuntimeBoundary |
 | Executing → RuntimeBoundary | IPC import | 待機し得る呼び出し | 次命令の実行状態を保存する | RuntimeBoundary |
 | RuntimeBoundary → IpcWait | await_suspend | 操作が未完了 | COOSに制御を渡す | IpcWait |
 | IpcWait → RuntimeBoundary | await_resume | 操作が完了し再選択された | 結果を確定し通常の復帰経路へ戻す | RuntimeBoundary |
 | RuntimeBoundary → CoosYield | [yield_requested] | RuntimeEngineがyield statusを受け取る | SystemがCOOSへ制御を返す | CoosYield |
 | RuntimeBoundary → Executing | [continue] | 継続可能な状態 | 保存した状態から同じ実行経路を再開する | Executing |
-| RuntimeBoundary → Ready | [call_complete] | ゲスト関数の呼出しが完了した | 呼出結果を呼出元へ返し、実行状態をReadyへ戻す | Ready |
+| RuntimeBoundary → Ready | [call_complete] | 当該実行主体が関わる未完了 IPC がない | 呼出結果を確定し、タスクを終了する。ランタイムを保持し、次の export 呼出しを許す | Ready |
+| RuntimeBoundary → Error | [call_complete] | 当該実行主体が関わる未完了 IPC がある | 正常な戻り値を公開せず、ゲストをトラップする | Error |
 | CoosYield → Ready | [task scheduled] | COOSが停止中のゲストタスクを再選択した | 保存済みの継続状態から実行を再開できる状態にする | Ready |
 | Executing → Debugging | breakpoint [debugger] | 構成済みdebug境界 | デバッガコマンド待ち | Debugging |
 | Debugging → Executing | resume() | 再開要求 | `Interpreter + Debugger` 構成の同じInterpreter経路で保存PCから再開 | Executing |
 | (any) → Error | trap() | ページフォルト / 不正オプコード | トラップハンドラ実行 | Error |
-| Error → Ready | recover() | リカバリ可能 | コンテキストリセット | Ready |
+| Error → Loading | prepare(module) | 初回ロード失敗で実行実体が未公開 | 新しい候補を検証する | Loading |
+| Error → Error | 実行要求・追加ロード | 公開済みの実行実体がトラップ中 | 実行実体と最初の障害原因を保持する | Error |
+| Error → Ready | recover() | 公開済みの実行実体がトラップ中かつ安全点にある | 当該ランタイムの実行コンテキストをリセットする | Ready |
+
+公開済みゲストがトラップした場合、当該 vSoC が次の制約を課す。
+
+- 入口関数の準備・呼出し、再開、単一ステップは、命令を実行せず元のトラップを返す。追加ロードは解析前に拒否し、モジュールの別名登録も拒否する。
+- vIRQ は COOS 所有の FIFO に保留する。COOS からの配送処理はイベントを取り出さず、ゲストのハンドラを起動しない。
+- 管理側はタスク枠やヒープを確保する前に新規ゲストタスク登録を拒否する。同じ実体の再利用には明示的な `recover()` を要する。初回と同じ起動手順を使える場合は管理側の `reset` で実体を再生成できる。COOS の稼働と他のタスクの完了は復旧判定に使わない。
+
+初回ロードや開始関数の失敗で実行実体が未公開の場合、タスク登録と `recover()` は拒否するが、ロードは再試行できる。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.trap_preserved` は、復旧・破棄を含まない任意の実行・ロード・観測の列で、トラップした実体と障害原因が保存されることを示す。`Vsoc.retry_initial_load` と `Vsoc.recover_then_run` は、それぞれ初回失敗後のロード成功と復旧後の実行成功の条件を示す。
+
+System は COOS にタスクの完了を通知する直前に、入口関数の明示的な `return` と関数末尾への到達を同じ条件で検査する。内部関数からの復帰ではタスクが存続するので検査せず、呼出元が返信を続けられる。未返信のまま入口関数が戻った場合はプログラム違反とする。検出時に取引を維持し、受信タスクの終了処理で [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取り消す。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.entry_return_iff` と `entry_trap_iff` はタスクの正常終了条件から、入口関数の結果を返せる条件とトラップする条件を導く。`internal_return` は内部関数の結果が IPC の有無にかかわらず呼出元へ渡ることを示す。取消しとランタイムの再利用は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-54 で確認する。
 
 **重要な設計ポイント:**
 
@@ -479,7 +499,7 @@ sequenceDiagram
 | 事前条件 | システムが初期化済みであること。 |
 | 事後条件 | `ctx->module_view` が構築され、実行可能状態になる。メモリのインポート時はローダが解決したリニアメモリ（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)）を実行環境に束縛する。各 vSoC は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の写像と権限を 1 組保持する。直接呼出しと間接呼出しのいずれも定義元のリニアメモリを使用し、復帰後は呼出し元の束縛を使う。 |
 | 不変条件 | 既存の実行コンテキストが破壊されないこと。 |
-| エラー時の挙動 | 不正なバイナリの場合はロードを中断し、エラー値を返す。 |
+| エラー時の挙動 | 候補の検証・開始に失敗した場合はエラーを返し、既存の実行実体があれば保持する。初回失敗と公開後のトラップの扱いは §4.2 に従う。 |
 | 補足 | ROM上のデータを直接参照するため、RAMへのコピーは発生しない。 |
 
 **準備中のゲストの公開（`{GOTCHA-VSOC-01}`）** <!-- definition: {GOTCHA-VSOC-01} -->
@@ -488,26 +508,28 @@ sequenceDiagram
 
 候補のメタデータとランタイム所有のグローバル値・テーブル実体は同じランタイムの専用アリーナの未使用部分に確保する。ロード開始時の確保位置を保存し、検証、インポート解決、メモリ束縛、start のいずれかで失敗した場合はその位置に戻す。成功した場合は旧モジュール分も保持し、同じ実体の `recover()` では解放しない。この操作で戻せるのはアリーナの確保位置に限る。
 
-実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧ゲストの再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。容量不足時は start の失敗として置換を拒否し、vIRQ ではハンドラの拒否として扱う。置換成功後の実行は各配列の先頭から開始する。
+実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧ゲストの再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。入口での容量不足は start の失敗として置換を拒否し、vIRQ ではハンドラの実行前に配送を拒否する。置換成功後の実行は各配列の先頭から開始する。
 
 借用テーブルへの関数参照の公開は [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の公開条件に従う。置換失敗後、提供元の `call_indirect` からも候補を呼び出せない。
 
 候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは置換の成功が確定してからである。
 
-保留中の vIRQ とハンドラの関数番号も公開済みゲストに属する。置換失敗時は両方を維持し、置換成功時に旧ゲスト分を破棄する。同じ番号でも新ゲストの関数へ配送してはならない。
+保留中の vIRQ とハンドラの関数番号も公開済みゲストに属する。置換失敗時は両方を維持し、置換成功時に旧ゲスト分を破棄する。同じ番号でも新ゲストの関数へ配送してはならない。置換確定時は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の振り分け境界を経て、新ゲストの割り込み受取先を公開する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.replacement_isolates_interrupts` は置換前のイベントで新ゲストのハンドラが起動しないこと、`Vsoc.failed_replacement_preserves_interrupts` は準備失敗時に旧実体と割り込み状態を維持することを示す。
+
+start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_coos.md) の同じ逐次実行区間で候補を確定し、公開時点の FIFO を使う。`Vsoc.publish_after_interrupts` はこの間の割り込み投函を含めて隔離性を示す。
 
 `published_iff_ready` と `failed_start_keeps_guest` は候補の選択を扱う。外部へ渡した書込みや import 先の作用を取り消す保証は含まない。実行状態の保存と登録通知は結合試験で確認する。
 
 #### ゲスト終了・再起動
 <!-- traceability: {OneRuntimeOneGuest} {ServiceSelfReboot} {ResourceLifecycle} {MultiModule_Support} {Runtime_BumpAllocator} -->
 
-[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT` と `SYS_RESET` は手順1、2を共用する。`SYS_HALT` は手順2で完了し、自動再起動しない。`SYS_RESET` のために管理側は初回と同じ起動手順を保持する。動的ロード履歴、処理中の要求、旧実体の継続は起動入力にしない。
+[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT`、`WASI_PROC_EXIT`、`SYS_RESET` は受理後の手順1、2を共用する。前二者は手順2で完了し、自動再起動しない。管理側は破棄後も終了コードを参照できる。`SYS_RESET` のために管理側は初回と同じ起動手順を保持する。動的ロード履歴、処理中の要求、旧実体の継続は起動入力にしない。
 
 1. 受理した実行を終了し、[system_service.md](docs/components/tier1_interface/system_service.md) の正常終了手順に従って COOS のタスク終了通知で貸与資源を回収する。実行中のホスト呼出しからランタイムを破棄しない。
 2. 管理側は旧ランタイムを破棄し、全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを手放す。インポート先のメモリを一律に消去しない。ホストが所有する実体の再提供は管理側の起動手順で決める。
 3. `SYS_RESET` の場合のみ、タスク枠の返却後に同じ VM 枠で新しいランタイムを生成し、起動構成に従ってロード、リンク、初期化と入口タスクの登録を行う。終了要求が優先された場合は再起動を抑止する。起動不成立なら候補を回収し、旧実体を復活させない。管理用の `reset` もゲストタスク不在の安全な境界から同じ起動手順を使う。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03 で検証する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
 
 #### ステップ実行（step）
 <!-- traceability: {META_RecoveryStrategy} -->
@@ -539,6 +561,14 @@ sequenceDiagram
 | エラー時の挙動 | 未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
 | 補足 | `fireball:host/virq` の `register` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
 
+ハンドラは通常のゲスト実行とメモリおよび Global を共有する。[os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の単一 FIFO からゲスト向けの先頭を 1 件ずつ受領する。vSoC は別のイベント FIFO を持たない。受領後の配送では次の境界を区別する。
+
+- ハンドラの入口でスタック残量が不足した場合は本体を実行せず、当該イベントの配送を拒否する。中断していた実行は再開できる。
+- ハンドラが明示的に `REJECT` を返した場合は当該イベントの配送だけを終え、次のイベントを処理できる。入口拒否、明示拒否、未登録、末端までの通過で処理先を失ったイベントは vSoC が 1 件ずつ計数する。COOS では引渡し済みなので破棄を重複計上しない。
+- ハンドラ実行中の WASM トラップは、内部呼出しのスタック不足も含めて §4.2 の公開済みゲストのトラップとする。障害原因と発生 PC を保持し、書込みを巻き戻さない。当該イベントは再送せず、下位ノードへの伝播と後続イベントの配送を直ちに中断する。同じ実体を復旧した場合、次の配送はキューに残した未処理イベントから元の順で始める。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.handler_trap_stops` は障害時の実体と未処理イベント列の保存、`Vsoc.handler_trap_preserved` は通常操作後の再配送でも両者が変わらないこと、`Vsoc.refused_before_entry` は入口拒否時に元の実体で後続配送を続けることを示す。`Vsoc.handler_trap_fifo` はトラップ発生分の 1 件だけが COOS から引渡し済みになり、後続の保留分が維持されることを示す。
+
 #### `register-virq-dispatcher`
 <!-- traceability: {META_ConfigurableSystem} -->
 | 項目 | 内容 |
@@ -551,17 +581,10 @@ sequenceDiagram
 | 不変条件 | 実行中のゲストからはCOOS協調境界前の登録変更が観測できない。親子関係と原因源表は変更できない。 |
 | エラー時の挙動 | 範囲外ノード、未登録ノード、無効関数インデックス、シグネチャ不一致は拒否する。 |
 
-#### `register-hook`
+#### 静的デバイスの結合
 <!-- traceability: {vMMIO_TrapAndEmulate} -->
-本APIは vSoC 層の公開ラッパーであり、`harness.vmmio`（vMMIOコントローラへの参照）越しに [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の同名APIへそのまま転送する。実際のレジストリ登録・不変条件・エラー処理は vmmio 層の `register-hook`（`vmmio_context` を引数に取る）が正本であり、本節はその薄いラッパーの引数のみを記述する。
 
-| 項目 | 内容 |
-| :--- | :--- |
-| 機能概要 | ゲストの特定のメモリ範囲（hook_idで識別）へのアクセスに対し、ホスト側の関数をプラガブルに登録する。`harness.vmmio` へ転送するのみ。 |
-| シグネチャ | `register-hook(hook-id: hook-category, handler-addr: mem-address) -> operation-result` |
-| 引数 | `harness`: vsoc_harness（`harness.vmmio` を通じて転送先を解決）、`hook-id`: 領域識別子, `handler-addr`: ハンドラアドレス |
-| 期待する結果 | 指定範囲へのアクセス時に登録したコールバックが実行されるようになる。 |
-| 補足 | 転送先の事前条件・事後条件・不変条件・エラー処理は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の `register-hook` を正本とする。 |
+vSoC の構築時に IPCR と vIRQ の状態をランタイム共通の vMMIO に結び付ける。ページの選択と許可操作は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的デバイスの選択に従う。
 
 #### 内部ゲストメモリコピーサービス (`memory.copy`)
 <!-- traceability: {WasmFCSubset} {VDMA} {MemoryBoundaryCheck} -->
@@ -573,7 +596,7 @@ sequenceDiagram
 | シグネチャ | `copy_guest_memory(dst: u32, src: u32, len: u32) -> result<void, wasm-trap \| runtime-error>` |
 | 事前条件 | 単一メモリindex `0`。端点は符号なし32-bitゲストアドレス、`len`はbyte数とする。 |
 | リニアメモリ端点 | Bit 31が`0`の端点をリニアメモリbyte offsetとして扱い、`offset <= mem_size && len <= mem_size - offset`を検査する。 |
-| vMMIO端点 | FC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を受け付ける。PTE、権限、所有権、ページ内範囲は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の共通アクセスゲートで検査する。FC=12および予約FCは拒否する。 |
+| vMMIO端点 | FC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を受け付ける。貸与または PTE、権限、所有権、ページ内範囲は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の共通アクセスゲートで検査する。FC=12および予約FCは拒否する。 |
 | 実行経路 | リニアメモリ端点同士はCPUでmemmoveする。いずれかの端点がvMMIOの場合はvDMAへ委譲する。転送を開始する前に両端点を検査し、成功時は完了後に戻る。 |
 | 不変条件 | 不正な端点ではコピーを開始せず、メモリを部分変更しない。`len == 0`でも端点を検査する。 |
 

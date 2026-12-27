@@ -94,6 +94,144 @@ end Tasks
 
 namespace Service
 
+/-- A placed prefix is closed under dependencies. Coverage is checked separately. -/
+structure OrderedPrefix (deps : Nat → List Nat) (order : List Nat) : Prop where
+  unique : order.Nodup
+  closed : ∀ u ∈ order, ∀ d ∈ deps u, d ∈ order ∧ d ≠ u
+  earlier : order.Pairwise (fun u later => later ∉ deps u)
+
+/-- Append one unplaced row whose dependencies are already placed. -/
+private theorem OrderedPrefix.extend {deps : Nat → List Nat} {xs : List Nat} {u : Nat}
+    (ok : OrderedPrefix deps xs) (fresh : u ∉ xs) (ready : ∀ d ∈ deps u, d ∈ xs) :
+    OrderedPrefix deps (xs ++ [u]) := by
+  constructor
+  · simp [List.nodup_append, ok.unique]
+    exact fun _ mem eq => fresh (eq ▸ mem)
+  · intro a ha d hd
+    simp only [List.mem_append, List.mem_singleton] at ha ⊢
+    rcases ha with old | rfl
+    · exact ⟨.inl (ok.closed a old d hd).1, (ok.closed a old d hd).2⟩
+    · exact ⟨.inl (ready d hd), fun h => fresh (h ▸ ready d hd)⟩
+  · refine List.pairwise_append.mpr ⟨ok.earlier, by simp, ?_⟩
+    intro a ha b hb edge
+    simp only [List.mem_singleton] at hb
+    exact fresh (hb ▸ (ok.closed a ha b edge).1)
+
+/-- The registry is independent of the proposed output. Permutation preserves
+    multiplicities, so a duplicate input cannot yield a unique output. -/
+structure StartOrder (deps : Nat → List Nat) (registry order : List Nat)
+    : Prop extends OrderedPrefix deps order where
+  complete : registry.Perm order
+
+private def place (deps : Nat → List Nat) : Nat → List Nat → List Nat → Option (List Nat)
+  | _, [], placed => some placed
+  | 0, _ :: _, _ => none
+  | fuel + 1, u :: us, placed =>
+    let pending := u :: us
+    match pending.find? (fun a => (deps a).all placed.contains) with
+    | none => none
+    | some a =>
+      if a ∈ placed then none else place deps fuel (pending.erase a) (placed ++ [a])
+
+def generate (deps : Nat → List Nat) (registry : List Nat) :=
+  place deps registry.length registry []
+
+private theorem place_sound (deps : Nat → List Nat) (fuel : Nat) (pending placed result : List Nat)
+    (ok : OrderedPrefix deps placed) (h : place deps fuel pending placed = some result) :
+    StartOrder deps (placed ++ pending) result := by
+  induction fuel generalizing pending placed with
+  | zero =>
+    cases pending with
+    | nil => simp [place] at h; subst result; exact ⟨ok, by simp⟩
+    | cons => simp [place] at h
+  | succ fuel ih =>
+    cases pending with
+    | nil => simp [place] at h; subst result; exact ⟨ok, by simp⟩
+    | cons u us =>
+      simp only [place] at h
+      split at h
+      · contradiction
+      next a found =>
+        split at h
+        · contradiction
+        next fresh =>
+          have picked := List.find?_some found
+          have ready := List.all_eq_true.mp picked
+          have step := ih _ _ (ok.extend fresh (by simpa using ready)) h
+          refine ⟨step.toOrderedPrefix, ?_⟩
+          have moved := (List.perm_cons_erase (List.mem_of_find?_eq_some found)).append_left placed
+          apply moved.trans
+          simpa only [List.append_assoc, List.singleton_append] using step.complete
+
+theorem generate_sound {deps : Nat → List Nat} {registry order : List Nat}
+    (h : generate deps registry = some order) : StartOrder deps registry order :=
+  place_sound deps registry.length registry [] order ⟨by simp, by simp, by simp⟩ h
+
+theorem reject_duplicate (deps : Nat → List Nat) (registry : List Nat) (dup : ¬registry.Nodup) :
+    generate deps registry = none := by
+  cases h : generate deps registry with
+  | none => rfl
+  | some order =>
+    have ok := generate_sound h
+    exact (dup (ok.complete.symm.nodup ok.unique)).elim
+
+theorem reject_missing (deps : Nat → List Nat) (registry : List Nat) (u d : Nat)
+    (row : u ∈ registry) (edge : d ∈ deps u) (missing : d ∉ registry) :
+    generate deps registry = none := by
+  cases h : generate deps registry with
+  | none => rfl
+  | some order =>
+    have ok := generate_sound h
+    have mem := (ok.closed u (ok.complete.mem_iff.mp row) d edge).1
+    exact (missing (ok.complete.mem_iff.mpr mem)).elim
+
+/-- Every member of a cycle needs another member first. This also covers a self-loop. -/
+theorem reject_cycle (deps : Nat → List Nat) (registry cycle : List Nat)
+    (nonempty : ∃ u ∈ registry, u ∈ cycle)
+    (loop : ∀ u ∈ cycle, ∃ d ∈ deps u, d ∈ cycle) :
+    generate deps registry = none := by
+  cases h : generate deps registry with
+  | none => rfl
+  | some order =>
+    have ok := generate_sound h
+    obtain ⟨u, row, member⟩ := nonempty
+    cases first : order.find? cycle.contains with
+    | none =>
+      have absent := List.find?_eq_none.mp first u (ok.complete.mem_iff.mp row)
+      simp [member] at absent
+    | some a =>
+      have inside := List.find?_some first
+      obtain ⟨d, edge, back⟩ := loop a (by simpa using inside)
+      obtain ⟨mem, ne⟩ := ok.closed a (List.mem_of_find?_eq_some first) d edge
+      obtain ⟨_, before, after, splitAt, absent⟩ := List.find?_eq_some_iff_append.mp first
+      have sorted := ok.earlier
+      rw [splitAt] at mem sorted
+      rcases List.mem_append.mp mem with prior | later
+      · have bad := absent d prior
+        simp [back] at bad
+      · have late := (List.mem_cons.mp later).resolve_left ne
+        exact ((List.pairwise_cons.mp (List.pairwise_append.mp sorted).2.1).1 d late edge).elim
+
+-- Core (1) must survive generation even when UART (0) is declared last.
+example : generate (fun u => if u = 1 then [0] else []) [1, 0] = some [0, 1] := by decide
+
+/-- At any position in the reverse traversal, every user of the current
+    provider belongs to the prefix already traversed. -/
+theorem StartOrder.users_before_provider {deps : Nat → List Nat} {order : List Nat}
+    {registry : List Nat} (ok : StartOrder deps registry order)
+    {done rest : List Nat} {sid u : Nat}
+    (atRow : order.reverse = done ++ sid :: rest)
+    (row : u ∈ order) (edge : sid ∈ deps u) : u ∈ done := by
+  have rev : order.reverse.Pairwise (fun a b => a ∉ deps b) :=
+    List.pairwise_reverse.mpr ok.earlier
+  have mem := List.mem_reverse.mpr row
+  rw [atRow] at rev mem
+  rcases List.mem_append.mp mem with prior | later
+  · exact prior
+  rcases List.mem_cons.mp later with same | afterRow
+  · exact False.elim ((ok.closed u row sid edge).2 same.symm)
+  exact False.elim ((List.pairwise_cons.mp (List.pairwise_append.mp rev).2.1).1 u afterRow edge)
+
 /-- Presence of the two bindings in a registry row, before validation. -/
 inductive Entry where
   | missing | single | factory | ambiguous

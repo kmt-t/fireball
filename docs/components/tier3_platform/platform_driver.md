@@ -45,7 +45,7 @@ Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベ
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。
+- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線を引けない要求はエラーで返信し、他の機器を呼び出さない。
 - **HALバッファプール（物理実体）**: デバイス通信用に使用する、HALが管理する固定長バッファプール。**vMMIOの DYNAMIC 領域へI/O操作中だけ対象スロットをマップし、安全かつ有界に管理する。バッファは共有メモリの所有権を持たず、マッピング中のゲストとHALドライバがアクセスする。**
 - **RSPパケットバッファ**: RSPパケットの送受信に使用する固定長バッファ。
 
@@ -98,6 +98,7 @@ flowchart TD
 ### 4.1 割り込み処理の物理実装
 <!-- traceability: {RSP_Transport_Selectable} {TaskPollInterruptEvent} {GLOBAL_InterruptWakeup} -->
 - **割り込み通知（event）**: 物理割り込み発生時、ISRは原因情報を固定5ワードの`interrupt-event`へ変換し、COOSの`notify_interrupt(event)`で固定長ロックフリーFIFOへ投函する。**ISRはイベント投函以外のタスク状態変更を行わない。**実際のREADY遷移は、スケジューラが協調境界でFIFOをドレインする際に行われる。この非同期境界の分離は、[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に定義されたCTL検証項目 `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary` として証明されている性質である。
+- **全体終了時の割り込み停止**: [os_coos.md](docs/components/tier1_core/os_coos.md) の終了手順で、HAL は保留中のハードウェア要求を含め、全発生源からの新たな ISR 進入をマスクする。対象 ISR と同一コアでタスクだけが管理操作を行う構成では、マスクが有効になった時点で停止が完了する。管理操作と ISR が重なり得る構成では、開始済み ISR の投函と復帰が済むまで通知先と FIFO を保持する。マスク後の新着信号は受付試行に数えない。停止操作はゲストに公開しない。
 - **割り込み配送**: COOSから渡された`interrupt-event`は、COOS協調境界でvSoCが受け取り、ゲスト配送またはドロップを行う。vIRQの分類・デバイスノード・ゲスト関数登録はvSoCとvMMIOの契約に従い、物理ドライバはゲスト関数を直接呼び出さない。
 
 #### HalBufferPool 固定スロット・境界検査手順（手順アクティビティ図）
@@ -107,11 +108,11 @@ flowchart TD
 ```mermaid
 flowchart TD
     Start(["Guest: map-buffer(slot-index)"])
-    Start --> MapSlot["Map selected slot to vMMIO DYNAMIC"]
+    Start --> MapSlot["Validate slot index"]
     MapSlot --> Busy{"Another I/O is mapped?"}
     Busy -- "Yes" --> Reject(["Return: BUSY / retry"])
-    Busy -- "No" --> Select["Select slot by buffer_id"]
-    Select --> Bounds{"offset + length <= FB_CONF_HAL_BUFFER_SIZE (256B)?"}
+    Busy -- "No" --> Select["Lend fixed slot to current task"]
+    Select --> Bounds{"Valid handle, borrower and range?"}
     Bounds -- "No" --> Trap(["{HalFixedBufferBounds} Trap: HalBufferTrap"])
     Bounds -- "Yes" --> Access["Runtime and HAL driver access the same fixed slot"]
     Access --> Unmap(["Guest: unmap-buffer(handle)"])
@@ -154,10 +155,10 @@ sequenceDiagram
 `{BufferedLogging}` の物理出力は Tier 1 `printk` 契約を実装する`PrintkSink`経由で行い、HALの`stream-write`経路を使わない。ロガーのリングバッファとHALドライバーの固定長I/Oバッファプールは別の所有領域である。
 
 **静的固定長バッファプールの境界厳格検査 ({HalFixedBufferBounds})**: <!-- definition: {HalFixedBufferBounds} -->
-`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。ゲストの`map-buffer(buffer_id)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、境界超過や不正なハンドルだけを`HalBufferTrap`で即時停止させる。
+`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。物理プールは起動時に一括確保し、I/O ごとの確保・解放を行わない。ゲストの`map-buffer(slot-index)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、境界超過や不正なハンドルだけを`HalBufferTrap`で即時停止させる。
 **設計理由と不変条件**: 固定スロットは共有メモリの所有権を持たず、HALの`acquire`/`release`も存在しない。HALドライバは専用Sinkとしてマッピング中のスロットだけを参照する。スロット境界の検査を省くと、隣接する別スロットの領域まで書込みが及ぶおそれがある。
 
-`stream-read` / `stream-write` を処理するHALドライバは、コマンドに含まれる `hal-buffer-id` を使って現在のI/Oでマップされたバッファスロットへ専用Sink経由でアクセスする。ゲスト側のマッピングは操作完了時に解除し、ドライバ側は同じ固定スロットの境界検査だけを通過して読み書きする。したがって、標準入出力のストリーミングにドライバ専用の複製バッファや生ポインタは存在しない。
+`stream-read` / `stream-write` を処理するHALドライバは、コマンドに含まれる `hal-buffer-id` を使って現在のI/Oでマップされたバッファスロットへ専用Sink経由でアクセスする。ゲスト側のマッピングは操作完了時に解除し、ドライバ側は貸与と送信者を照合し、同じ固定スロットの境界内で読み書きする。WASI Preview 1 の同期入出力は 1 枠構成でも利用できるようにスロット 0 を使う。したがって、標準入出力のストリーミングにドライバ専用の複製バッファや生ポインタは存在しない。
 
 **ロガー出力の分離**:
 Tier 3の`PrintkSink`は出力バイトを構成から注入された`FileLogSink`などの物理Sinkへ書き込む。Tier 2ロガーの`flush()`もこのprintk Sinkを使う。`FileLogSink`はHALドライバでも標準出力用ドライバのバッファでもない。
@@ -192,6 +193,9 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
+- **宛先とドライバの対応**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute` は [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の論理チャネルに HAL の先頭番号を加えて連続配置する。`resolve_iff`、`driver_for_lookup`、`outside_block` は、同じ機器一覧で登録と逆引きを行うと、解決済みの要求が指定 URI のドライバに到達し、範囲外の番号には対応がないことを示す。ドライバと実機の対応は構成入力とする。
+- **正常終了の不可逆性**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
+- **同一コアでの終了**: `same_core_publication` は ISR の入退場を [os_coos.md](docs/components/tier1_core/os_coos.md) の FIFO 更新に対応付ける。`same_core_masked` はネストを含む任意の操作列で、到達可能なマスク済み状態に実行中の ISR が残らないことを示す。
 - **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。
 - **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`{HalFixedBufferBounds}`）。
 - **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（`platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。

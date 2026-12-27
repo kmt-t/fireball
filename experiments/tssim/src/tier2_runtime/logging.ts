@@ -56,6 +56,7 @@ const RAW_LOG_FORMATS: readonly (readonly [number, string])[] = [
   [0x0103, "COOS: duplicate task id rejected (task=%d)"],
   [0x0104, "COOS: irq queue overflow dropped (vector=%d, dropped_total=%d)"],
   [0x0105, "COOS: long task slice (task=%u, duration_ns=0x%08x%08x)"],
+  [0x0106, "COOS: unhandled task exception (task=%u)"],
   [0x0201, "IPC: rbac denied (sender_role=%d, target_role=%d)"],
   [0x0202, "IPC: unknown uri routing failed (uri_handle=%d)"],
   [0x0203, "IPC: message too large (kv_count=%d, max=%d)"],

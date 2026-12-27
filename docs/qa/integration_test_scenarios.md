@@ -147,9 +147,9 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INT-10 | 分散ギャザー `fd_write` | iovec 配列2要素を構成 | `fd_write(fd=1, iovs, 2)` を実行 | 合計 23 バイトが書き込まれ、ホストトランスポートから `"HELLO-WASI [SYSTEM_OK]\n"` が得られる | `WASI_ScatteredIO` |
-| TEST-INT-11 | ゲスト `proc_exit` 停止 | 実行中 | `proc_exit(42)` を実行 | システムが `halted=True` に遷移し、`exit_code=42` が正確に記録される | `Syscall_ProcExit` |
+| TEST-INT-11 | ゲスト `proc_exit` 停止 | 実行中 | `proc_exit(42)` を実行 | ゲストを回収し、管理側で終了コード42を確認できる。COOS は稼働を続ける。 | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 |
 
-旧 Python 環境のスクリプトはPreview1を直接importするWASMをWasiHostContextへ接続する。libfireballをリンクしたゲストは実行しない。ゲスト側WASI変換の受入条件は未検証である。
+[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) は Preview 1 の直接 import で TEST-INT-11 を検査する。TEST-SYS-84 は `fireball_call` 経由でも終了を検査する。これらの試験は `libfireball` をリンクしたゲストの変換処理までは検査しない。
 
 ---
 

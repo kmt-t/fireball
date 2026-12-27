@@ -6,6 +6,7 @@ The concept models the HAL driver's interrupt notification boundary. Device
 register access and RSP framing remain separate physical-driver concerns.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final
@@ -74,6 +75,13 @@ class PlatformBindings:
         self.drivers = MappingProxyType(services)
         self.sources = MappingProxyType(sources)
 
+    def driver_for_channel(
+        self, channel: int, destination: Callable[[int], int | None]
+    ) -> object | None:
+        """Use the router's reverse mapping. Unbound channels have no default driver."""
+        service = destination(channel)
+        return None if service is None else self.drivers.get(service)
+
     def candidate(self, event: InterruptEvent) -> int | None:
         return self.sources.get((event.vector_id, event.source_id))
 
@@ -115,12 +123,55 @@ class LockFreeInterruptFifo:
         return event
 
 
+class InterruptSource:
+    """Task-side masking on the ISR core. Publication completes before task code resumes."""
+
+    def __init__(self, publish: Callable[[InterruptEvent], bool]) -> None:
+        self._publish = publish
+        self._masked = False
+
+    def notify(self, words: tuple[int, ...]) -> bool:
+        return not self._masked and self._publish(InterruptEvent.from_words(words))
+
+    def mask(self) -> None:
+        self._masked = True
+
+
+class OverlappingInterruptSource(InterruptSource):
+    """Only needed when management can mask a source during an ISR."""
+
+    def __init__(self, publish: Callable[[InterruptEvent], bool]) -> None:
+        super().__init__(publish)
+        self._active = 0
+
+    def notify(self, words: tuple[int, ...]) -> bool:
+        return self.enter() and self.finish(words)
+
+    def enter(self) -> bool:
+        if self._masked:
+            return False
+        self._active += 1
+        return True
+
+    def finish(self, words: tuple[int, ...]) -> bool:
+        assert self._active > 0
+        try:
+            return self._publish(InterruptEvent.from_words(words))
+        finally:
+            self._active -= 1
+
+    @property
+    def quiescent(self) -> bool:
+        return self._masked and self._active == 0
+
+
 class PlatformDriverConcept:
     """HAL interrupt boundary with no ISR-side task-state mutation."""
 
     def __init__(self, fifo_capacity: int = 4) -> None:
         self._fifo = LockFreeInterruptFifo(fifo_capacity)
         self._task_ready = False
+        self.source = InterruptSource(self._fifo.push)
 
     @property
     def task_ready(self) -> bool:
@@ -132,7 +183,7 @@ class PlatformDriverConcept:
 
     def isr_notify(self, words: tuple[int, ...]) -> bool:
         """Construct and enqueue an event; this method cannot set task_ready."""
-        return self._fifo.push(InterruptEvent.from_words(words))
+        return self.source.notify(words)
 
     def scheduler_drain(self) -> InterruptEvent | None:
         """Drain one event at the cooperative scheduler boundary."""
@@ -188,6 +239,28 @@ def test_fixed_fifo_rejects_overflow() -> None:
     assert driver.pending_count == 1
 
 
+def test_same_core_mask() -> None:
+    driver = PlatformDriverConcept(fifo_capacity=2)
+    words = (1, 2, 3, 4, 5)
+    assert driver.isr_notify(words)
+    driver.source.mask()
+    assert not driver.isr_notify(words)
+    assert driver.pending_count == 1 and not driver.task_ready
+
+
+def test_mask_waits_for_entered_isrs() -> None:
+    fifo = LockFreeInterruptFifo(1)
+    source = OverlappingInterruptSource(fifo.push)
+    words = (1, 2, 3, 4, 5)
+    assert source.enter() and source.enter()
+    source.mask()
+    assert not source.enter() and not source.quiescent
+    assert source.finish(words)
+    assert not source.quiescent
+    assert not source.finish(words)  # The last ISR returns even on overflow.
+    assert source.quiescent and fifo.pending_count == 1
+
+
 def test_u32_timer_elapsed_handles_wraparound() -> None:
     assert elapsed_u32(100, 140) == 40
     assert elapsed_u32(0xFFFF_FFF0, 0x0000_0010) == 32
@@ -197,5 +270,7 @@ if __name__ == "__main__":
     test_platform_bindings()
     test_isr_push_preserves_event_and_delays_ready()
     test_fixed_fifo_rejects_overflow()
+    test_same_core_mask()
+    test_mask_waits_for_entered_isrs()
     test_u32_timer_elapsed_handles_wraparound()
     print("[PASS] Platform driver interrupt boundary concept tests passed.")

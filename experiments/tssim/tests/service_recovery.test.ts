@@ -6,6 +6,29 @@ import type { IpcMessage } from "../src/tier1_interface/ipc.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
 
 const uri = "fireball://hal/uart/0";
+
+test("TEST-IPCR-30: a faulted instance cannot receive while its TCB still exists", () => {
+  let result: string | undefined;
+  const sys = createSystem({ services: [{
+    name: uri, role: "hal_uart", step: svc => {
+      svc.fail("before receive");
+      const got = sys.ipc.receiveMessage();
+      result = got.ok ? "received" : got.error;
+      return "done";
+    },
+  }] });
+  const { coos, ipc } = sys;
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(client.ok);
+  const sent = coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
+  assert.ok(sent.ok);
+  coos.runStep();
+  assert.equal(result, "err_permission_denied");
+  assert.equal(sent.value.cancelled, true);
+  sys.destroy();
+});
+
 for (const delivered of [true, false]) {
   test(`TEST-SVC-12: new instance receives only fresh requests, delivered=${delivered}`, () => {
     const writes: IpcMessage[] = [];
@@ -33,7 +56,7 @@ for (const delivered of [true, false]) {
       },
     }] });
     const { ipc, coos } = sys;
-    assert.equal(ipc.registerService(uri, "hal_uart", 3, true), "success");
+    assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
     const client = coos.registerTask("client", "runtime", () => "yield");
     assert.ok(client.ok);
     const send = () => coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
@@ -109,7 +132,7 @@ test("TEST-SVC-18: a delayed fault cannot cancel the replacement's live request 
   assert.equal("notifyServiceFault" in sys, false);
   assert.equal("onTaskTerminated" in coos, false);
   assert.equal("fail" in sys.services[0]!, false);
-  assert.equal(ipc.registerService(uri, "hal_uart", 3, true), "success");
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   coos.runStep();
   const old = reports[0]!;
   assert.equal(old("first"), true);
@@ -195,6 +218,53 @@ for (const stop of [false, true]) {
   });
 }
 
+for (const stage of ["factory", "bind", "reclaim", "destroy"] as const) {
+  test(`TEST-SVC-19: keep UART until the dependent returns from ${stage}`, () => {
+    const reports: FaultReporter[] = [];
+    const events: string[] = [];
+    function stop() {
+      assert.equal(sys.services[1]!.currentState, null);
+      if (stage === "destroy") sys.destroy();
+      else assert.equal(sys.shutdownServices(), false);
+      assert.equal(sys.services[0]!.currentState, "running");
+      assert.notEqual(sys.coos.state, "shutdown");
+      events.push("return");
+    }
+    const sys = createSystem({ services: [
+      { name: uri, role: "hal_uart", step: () => "yield" },
+      { name: "fireball://core/service/0", role: "core_service", dependencies: [uri],
+        policy: { restartDelaysMs: [0] },
+        createStep: () => {
+          if (reports.length && stage === "factory") stop();
+          return () => "yield";
+        },
+        bindFaultReporter: report => {
+          if (reports.length && stage === "bind") stop();
+          reports.push(report);
+        },
+      },
+    ] });
+    const reclaim = sys.ipc.reclaimTaskBlocks.bind(sys.ipc);
+    let first = true;
+    sys.ipc.reclaimTaskBlocks = id => {
+      if (first) {
+        first = false;
+        if (stage === "reclaim" || stage === "destroy") stop();
+        events.push("core");
+      }
+      return reclaim(id);
+    };
+    assert.ok(reports[0]!("fault"));
+    assert.deepEqual(events, stage === "factory" || stage === "bind"
+      ? ["core", "return"] : ["return", "core"]);
+    assert.equal(reports.length, stage === "bind" ? 2 : 1);
+    assert.ok(reports.every(report => !report("late")));
+    assert.ok(sys.services.every(s => s.currentState === null));
+    if (stage === "destroy") assert.equal(sys.coos.state, "shutdown");
+    sys.destroy();
+  });
+}
+
 test("TEST-SVC-20: reject the entire registry before invoking any factory", () => {
   let calls = 0;
   const step = () => "yield" as const;
@@ -208,6 +278,40 @@ test("TEST-SVC-20: reject the entire registry before invoking any factory", () =
   assert.equal(calls, 0);
 });
 
+test("TEST-SVC-20: invalid dependency graphs and HAL collisions precede factories", () => {
+  let calls = 0;
+  const createStep = () => { calls++; return () => "yield" as const; };
+  const peer = { name: "peer", createStep };
+  const uart = { name: uri, role: "hal_uart" as const, createStep };
+  const core = { name: "core", dependencies: [uri], createStep };
+  for (const services of [
+    [peer, core], [peer, { ...uart, dependencies: [uri] }],
+    [peer, core, { ...uart, dependencies: ["core"] }],
+  ]) assert.throws(() => createSystem({ services }), /Missing or cyclic/);
+  assert.throws(() => createSystem({ services: [peer, uart, uart] }), /Duplicate service URI/);
+  assert.throws(() => createSystem({ services: [peer, { ...uart, name: "fireball://hal/stdin/0" }] }),
+    /Duplicate service URI/);
+  assert.equal(calls, 0);
+  const sys = createSystem({ services: [core, uart, { ...uart, name: "fireball://hal/uart/1" }] });
+  assert.deepEqual(sys.services.map(s => s.name), [uri, "core", "fireball://hal/uart/1"]);
+  assert.equal(calls, 3);
+  sys.destroy();
+});
+
+test("TEST-SVC-20: active HAL bindings are exclusive until TCB retirement", () => {
+  const sys = createSystem();
+  const register = (name: string) => sys.coos.registerTask(name, "hal_uart", () => "yield", undefined, uri);
+  const first = register("uart");
+  assert.ok(first.ok);
+  const states = sys.coos.getTaskStates();
+  assert.throws(() => register("alias"), /Service already active/);
+  assert.throws(() => sys.hal.registerHalTask(sys.coos, "timer alias", "hal_timer"),
+    /Service already active/);
+  assert.deepEqual(sys.coos.getTaskStates(), states);
+  assert.ok(sys.coos.terminateTask(first.value).ok);
+  assert.ok(register("replacement").ok);
+  sys.destroy();
+});
 test("TEST-SVC-20: a factory returning the failed handler cannot publish it again", () => {
   const reports: FaultReporter[] = [];
   const step = () => "yield" as const;

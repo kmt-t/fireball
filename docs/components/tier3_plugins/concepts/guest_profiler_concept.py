@@ -1,5 +1,6 @@
 """GuestProfiler identities, capacity and time aggregation for one runtime log stream."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from docs.components.tier2_runtime.concepts.loader_concept import (
@@ -8,6 +9,43 @@ from docs.components.tier2_runtime.concepts.loader_concept import (
 )
 
 BACKS = ["components/tier3_plugins/guest_profiler.md"]
+
+
+@dataclass(frozen=True)
+class FanoutTime:
+    ring_tick: int
+    profile_tick: int
+    estimated: bool
+
+
+def fanout_time(
+    clock: Callable[[], int],
+    supplied: int | None = None,
+    *,
+    estimated: bool = False,
+    clock_estimated: bool = False,
+) -> FanoutTime:
+    """Both sinks consume one timestamp, retaining the source of a supplied tick."""
+    tick = clock() if supplied is None else supplied
+    return FanoutTime(
+        tick % (1 << 64), tick % (1 << 32), estimated or (supplied is None and clock_estimated)
+    )
+
+
+def test_fanout_time() -> None:
+    reads = 0
+
+    def clock() -> int:
+        nonlocal reads
+        reads += 1
+        return (1 << 32) - 2 + reads
+
+    assert fanout_time(clock) == FanoutTime(0xFFFF_FFFF, 0xFFFF_FFFF, False)
+    assert fanout_time(clock, clock_estimated=True) == FanoutTime(1 << 32, 0, True)
+    assert reads == 2
+    assert fanout_time(clock, 0, clock_estimated=True) == FanoutTime(0, 0, False)
+    assert fanout_time(clock, 7, estimated=True) == FanoutTime(7, 7, True)
+    assert reads == 2
 
 
 @dataclass(frozen=True)

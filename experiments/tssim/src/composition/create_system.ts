@@ -130,11 +130,6 @@ function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
   });
 }
 
-function selectEventSink(ring: RuntimeEventRing | null, profiler: GuestProfiler | null): RuntimeEventSink {
-  if (ring && profiler) return createMultiEventSink(ring, profiler);
-  return ring ?? profiler ?? NOOP_EVENT_SINK;
-}
-
 function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
   memory.onMapPage = (handle, _base, _owner, size) => {
     if (!vsoc.currentMemory) return; // No guest mapping for a host-only allocation.
@@ -382,7 +377,10 @@ function createObservability(
     ? new RuntimeEventRing(config.observabilityRingCapacity, 1_000_000_000, 0, isSafePoint, clock, clockIsEstimated)
     : null;
   const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, clock, config) : null;
-  return { eventRing, profiler, eventSink: selectEventSink(eventRing, profiler) };
+  const eventSink = eventRing && profiler
+    ? createMultiEventSink(eventRing, profiler, clock, clockIsEstimated)
+    : eventRing ?? profiler ?? NOOP_EVENT_SINK;
+  return { eventRing, profiler, eventSink };
 }
 
 function createConfiguredLogger(config: SystemConfig, printk: PrintkByteSink): Logger {

@@ -62,7 +62,7 @@ flowchart LR
 ### 4.2 単一シンク結線と併用時のファンアウト
 Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） により、集計対象は公開済みゲストの実行に限る。候補の start はホスト集計器に渡る前に配送対象から外れる。呼出し辺は公開済みの呼出しだけから作る。
 
-`GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。プロファイル単体構成では `EventRingSink` を生成しない。
+`GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。時刻は [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) §3.3 で確定した値を使い、ログの tick はリングの 64 ビット時刻の下位 32 ビットと一致する。プロファイル単体構成では `EventRingSink` を生成しない。
 
 ## 5. インターフェース定義
 
@@ -104,6 +104,7 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 | :--- | :--- | :--- |
 | 符号化対応 | 入退出を正しい辞書IDと3引数で記録し、tickを32ビットへ丸める。 | TEST-PROF-01, TEST-PROF-02 |
 | 関数の識別 | 定義元と関数番号を復元でき、異なる組が同じ関数や呼出辺に集計されない。 | TEST-PROF-10、TEST-PROF-11 |
+| 時刻の共有 | 併用時に同一イベントの時刻を共有し、入力時刻が有効なら時計を読まない。 | TEST-PROF-20、TEST-PROF-21 |
 | 順序保存 | 入力された関数入退出の順をログレコードでも保つ。 | TEST-PROF-03 |
 | 集計容量 | 受け取った記録の全ての集計対象キーが収まる。 | TEST-PROF-12、TEST-PROF-13 |
 | 累積時間 | 個々の区間が一周未満なら、複数周分の合計も正確に保持する。 | TEST-PROF-14、TEST-PROF-15 |
@@ -113,6 +114,8 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 | 非干渉 | プロファイルログ生成はゲスト結果・メモリ・globalを変えない。 | 統合TEST-PROF-08 |
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.round_trip` と `unique` は関数番号が F 未満なら逆変換と一意性が成立することを示す。`function_u16` は登録枠と構成の上限から ID の範囲を、`edge_u32` は両端の ID の範囲から辺の 32 ビット上限と逆変換を導く。
+
+同じ名前空間の `fanout_time` は任意の時計列と読出し位置について、入力時刻の有無に応じた読出し回数と、リング時刻の下位 32 ビットとログ時刻の一致を示す。
 
 同じ名前空間の `slots_used` と `function_slots` は、処理済みの入力から得た相異なるキーの個数を制限する。`function_insert_fits` と `edge_insert_fits` は、任意の未処理列を残した時点で新規挿入のための空きがあることを示す。各表が処理済みのキーだけを重複なく保持することを前提とする。
 

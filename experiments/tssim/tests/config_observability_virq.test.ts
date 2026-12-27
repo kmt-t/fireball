@@ -12,6 +12,8 @@ import {
   EVENT_EXPORT_NOT_AT_SAFE_POINT,
   EVENT_EXPORT_OK,
   EVENT_EXPORT_UNSUPPORTED_VERSION,
+  createMultiEventSink,
+  EVENT_FLAG_JIT,
   EVENT_FLAG_ESTIMATED,
   EVENT_FLAG_TICK_VALID,
   EVENT_HEADER_BYTES,
@@ -1029,4 +1031,67 @@ test("TEST-PROF-19: accept equal times but reject a full turn of child time", ()
   assert.deepEqual(full.functions.find(2), { calls: 2, inclusiveTicks: 4294967296n, selfTicks: 4294967296n });
   assert.equal(full.edgeCounts.size, 1);
   assert.equal(full.edgeCounts.find(65536 + 2), 2);
+});
+
+test("TEST-PROF-20: system fan-out samples once per event across tick32 wrap", () => {
+  const mod = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(7).bytes }],
+  });
+  for (const enabled of [true, false]) {
+    let reads = 0;
+    const log: number[][] = [];
+    const sys = createSystem({
+      config: { features: { enableObservability: enabled, enableProfiler: enabled, enableJit: false, enableDebugger: false } },
+      clock: () => 0xffff_fffen + BigInt(reads++),
+      logger: { logEvent: (_level, id, _fn, _call, tick) => log.push([id, tick]) },
+    });
+    assert.ok(sys.vsoc.load(mod, 1).ok);
+    assert.deepEqual(sys.vsoc.callExport("f"), { kind: "returned", values: [7] });
+    if (enabled) {
+      const ring = sys.eventRing!;
+      assert.equal(reads, ring.pendingCount);
+      const bytes = new Uint8Array(EVENT_HEADER_BYTES + ring.pendingCount * EVENT_RECORD_BYTES);
+      assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+      const view = new DataView(bytes.buffer);
+      const expected: number[][] = [];
+      for (let off = EVENT_HEADER_BYTES; off < bytes.length; off += EVENT_RECORD_BYTES) {
+        const kind = view.getUint16(off, true);
+        if (kind !== EVENT_KIND_FUNCTION_ENTER && kind !== EVENT_KIND_FUNCTION_EXIT) continue;
+        assert.equal(view.getUint16(off + 2, true) & (EVENT_FLAG_ESTIMATED | EVENT_FLAG_TICK_VALID), EVENT_FLAG_TICK_VALID);
+        expected.push([kind === EVENT_KIND_FUNCTION_ENTER ? PROF_LOG_FUNCTION_ENTER : PROF_LOG_FUNCTION_EXIT,
+          view.getUint32(off + 24, true)]);
+      }
+      assert.equal(expected.length, 2);
+      assert.deepEqual(log, expected);
+    } else {
+      assert.equal(reads, 0);
+      assert.deepEqual(log, []);
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-PROF-21: supplied zero keeps its flags and estimated samples retain JIT", () => {
+  let reads = 0;
+  const clock = () => 0x1_0000_0042n + BigInt(reads++);
+  const ring = new RuntimeEventRing(2, 1_000_000_000, 0, () => true, clock, true);
+  const ticks: number[] = [];
+  const profiler = new GuestProfiler({ logEvent: (_l, _id, _fn, _call, tick) => ticks.push(tick) }, clock);
+  const sink = createMultiEventSink(ring, profiler, clock, true);
+  const common = { moduleId: 0, functionId: 0, correlationId: 1, flags: EVENT_FLAG_JIT };
+  sink.record({ ...common, kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n });
+  assert.equal(reads, 0);
+  sink.record({ ...common, kind: EVENT_KIND_FUNCTION_EXIT });
+  assert.equal(reads, 1);
+  assert.deepEqual(ticks, [0, 0x42]);
+  const bytes = new Uint8Array(EVENT_HEADER_BYTES + 2 * EVENT_RECORD_BYTES);
+  assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+  const view = new DataView(bytes.buffer);
+  const first = EVENT_HEADER_BYTES;
+  const second = first + EVENT_RECORD_BYTES;
+  assert.equal(view.getBigUint64(first + 24, true), 0n);
+  assert.equal(view.getBigUint64(second + 24, true), 0x1_0000_0042n);
+  assert.equal(view.getUint16(first + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID);
+  assert.equal(view.getUint16(second + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED);
 });

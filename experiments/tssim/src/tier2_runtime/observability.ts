@@ -60,11 +60,19 @@ export function startupDiagnostics(ring: RuntimeEventRing | null): RuntimeEventS
 export function createMultiEventSink(
   primary: RuntimeEventSink,
   secondary: RuntimeEventSink,
+  clock: () => bigint,
+  clockIsEstimated = false,
 ): RuntimeEventSink {
   return {
     record(ev: RuntimeEventV1): void {
-      primary.record(ev);
-      secondary.record(ev);
+      // Stamp once before delivery. A supplied tick, including zero, owns its provenance.
+      const stamped = ev.timestampTicks !== undefined ? ev : {
+        ...ev,
+        timestampTicks: clock(),
+        flags: (ev.flags ?? 0) | EVENT_FLAG_TICK_VALID | (clockIsEstimated ? EVENT_FLAG_ESTIMATED : 0),
+      };
+      primary.record(stamped);
+      secondary.record(stamped);
     },
   };
 }

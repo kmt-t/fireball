@@ -475,6 +475,81 @@ theorem imported_return (callee caller : Frame) (rest : List Frame) (results : L
 
 end GuestCall
 
+/-! vIRQ nodes store only a function index in the published entry's namespace.
+    A linked import already identifies its provider. No module selector is
+    supplied by the guest or stored in the node. -/
+namespace VirqBinding
+
+structure Target where
+  owner : Nat
+  index : Nat
+  callback : Bool
+
+structure Entry where
+  moduleId : Nat
+  functions : Nat → Option Target
+
+structure Node where
+  active : Option Nat
+  pending : Option (Option Nat)
+
+-- A candidate start may call back into the previous entry before publication.
+def origin : GuestCall.Chain → Nat
+  | .active f _ => f.moduleId
+  | .imported _ caller _ => caller.moduleId
+
+def allowed (entry : Entry) (caller : Option GuestCall.Chain) : Bool :=
+  match caller with
+  | none => false
+  | some c => origin c == entry.moduleId && (GuestCall.flatten c).1.moduleId == entry.moduleId
+
+def stage (entry : Entry) (caller : Option GuestCall.Chain) (node : Node)
+    (request : Option Nat) : Nat × Node :=
+  if allowed entry caller then
+    match request with
+    | none => (0, { node with pending := some none })
+    | some i =>
+      match entry.functions i with
+      | some target => if target.callback then (0, { node with pending := some (some i) })
+                       else (28, node)
+      | none => (28, node)
+  else (2, node)
+
+def commit (node : Node) : Node :=
+  ⟨node.pending.getD node.active, none⟩
+
+def resolve (entry : Entry) (node : Node) := node.active.bind entry.functions
+
+theorem foreign_unchanged (entry : Entry) (c : GuestCall.Chain) (node : Node)
+    (request : Option Nat) (foreign : (GuestCall.flatten c).1.moduleId ≠ entry.moduleId) :
+    stage entry (some c) node request = (2, node) := by
+  simp [stage, allowed, foreign]
+
+theorem foreign_origin_unchanged (entry : Entry) (c : GuestCall.Chain) (node : Node)
+    (request : Option Nat) (other : origin c ≠ entry.moduleId) :
+    stage entry (some c) node request = (2, node) := by
+  simp [stage, allowed, other]
+
+theorem missing_unchanged (entry : Entry) (node : Node) (request : Option Nat) :
+    stage entry none node request = (2, node) := by rfl
+
+theorem linked_delivery (entry : Entry) (c : GuestCall.Chain) (node : Node)
+    (published : origin c = entry.moduleId) (i : Nat) (target : Target)
+    (own : (GuestCall.flatten c).1.moduleId = entry.moduleId)
+    (linked : entry.functions i = some target) (valid : target.callback = true) :
+    let staged := stage entry (some c) node (some i)
+    staged.1 = 0 ∧ staged.2.active = node.active ∧
+      (commit staged.2).active = some i ∧ resolve entry (commit staged.2) = some target := by
+  simp [stage, allowed, published, own, linked, valid, commit, resolve]
+
+theorem unregister (entry : Entry) (c : GuestCall.Chain) (node : Node)
+    (published : origin c = entry.moduleId) (own : (GuestCall.flatten c).1.moduleId = entry.moduleId) :
+    let staged := stage entry (some c) node none
+    staged.2.active = node.active ∧ resolve entry (commit staged.2) = none := by
+  simp [stage, allowed, published, own, commit, resolve]
+
+end VirqBinding
+
 namespace VmHeap
 
 open Fireball.StaticConfig

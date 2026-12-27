@@ -21,7 +21,7 @@ import {
   EVENT_RECORD_BYTES,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
-import { ERRNO_INVAL, ERRNO_SUCCESS } from "../src/tier2_runtime/syscall.ts";
+import { ERRNO_ACCES, ERRNO_INVAL, ERRNO_SUCCESS } from "../src/tier2_runtime/syscall.ts";
 import {
   VIRQ_DEVICE_BASE,
   VIRQ_FAULT,
@@ -312,7 +312,7 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   assert.ok(sys.vsoc.load(virqMod, 1).ok);
   const mem = sys.vsoc.currentMemory!;
 
-  const reg = (node: number, fn: number) => sys.hostCalls.invoke("fireball", "virq_register", [node, fn], mem, 1);
+  const reg = (node: number, fn: number) => sys.hostCalls.invoke("fireball", "virq_register", [node, fn], mem, 1, sys.vsoc.currentExecContext!);
   assert.deepEqual(reg(999, 0), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
   assert.deepEqual(reg(VIRQ_NODE_ROOT, 99), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
   assert.deepEqual(reg(VIRQ_NODE_ROOT, 3), { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
@@ -350,7 +350,7 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 1);
   assert.equal(sys.vsoc.currentExecContext!.globals[0], 111);
 
-  assert.deepEqual(sys.hostCalls.invoke("fireball", "virq_unregister", [VIRQ_NODE_ROOT], mem, 1), {
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "virq_unregister", [VIRQ_NODE_ROOT], mem, 1, sys.vsoc.currentExecContext!), {
     ok: true, value: { kind: "ok", value: ERRNO_SUCCESS },
   });
   sys.vsoc.deliverFromCoos(sys.coos);
@@ -491,7 +491,7 @@ test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap
   for (const localStackWords of [5, 6]) {
     const { vsoc, coos, hostCalls } = createSystem({ config: { localStackWords } });
     assert.ok(vsoc.load(mod, 1).ok);
-    assert.deepEqual(hostCalls.invoke("fireball", "virq_register", [VIRQ_NODE_ROOT, 0], vsoc.currentMemory!, 1),
+    assert.deepEqual(hostCalls.invoke("fireball", "virq_register", [VIRQ_NODE_ROOT, 0], vsoc.currentMemory!, 1, vsoc.currentExecContext!),
       { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
     assert.equal(vsoc.prepareExport("run", [42]), null);
     coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
@@ -553,5 +553,75 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
     for (const handle of handles) assert.ok(sys.memory.releaseShared(task, handle).ok);
     assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
   });
+  sys.destroy();
+});
+
+test("TEST-VSOC-50: only the entry may update vIRQ bindings, even with shared memory", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  const { vsoc, coos } = sys;
+  const types = [5, 2, 1, 0].map(n => ({ params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const }));
+  const ports = [
+    { module: "fireball", name: "virq_register", kind: "func", typeIndex: 1 },
+    { module: "fireball", name: "virq_unregister", kind: "func", typeIndex: 2 },
+  ] as const;
+  const provider = emitWasmModule({
+    types, imports: ports, memory: { initialPages: 1, exportName: "ram" },
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "irq",
+        body: new CodeBuilder().localGet(3).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes },
+      { typeIndex: 2, locals: [], exportName: "set",
+        body: new CodeBuilder().i32Const(0).localGet(0).call(0).bytes },
+      { typeIndex: 3, locals: [], exportName: "clear", body: new CodeBuilder().i32Const(0).call(1).bytes },
+    ],
+  });
+  assert.ok(vsoc.load(provider, 1, { moduleName: "B" }).ok);
+  const lib = vsoc.currentExecContext!;
+  const app = emitWasmModule({
+    types, imports: [
+      { module: "B", name: "irq", kind: "func", typeIndex: 0 },
+      { module: "B", name: "set", kind: "func", typeIndex: 2 },
+      { module: "B", name: "clear", kind: "func", typeIndex: 3 },
+      ...ports, { module: "B", name: "ram", kind: "memory", initialPages: 1 },
+    ],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(VIRQ_RET_REJECT).bytes },
+      { typeIndex: 3, locals: [], exportName: "bind", body: new CodeBuilder().i32Const(0).i32Const(0).call(3).bytes },
+      { typeIndex: 3, locals: [], exportName: "clear", body: new CodeBuilder().i32Const(0).call(4).bytes },
+      { typeIndex: 2, locals: [], exportName: "otherBind", body: new CodeBuilder().localGet(0).call(1).bytes },
+      { typeIndex: 3, locals: [], exportName: "otherClear", body: new CodeBuilder().call(2).bytes },
+    ],
+  });
+  assert.ok(vsoc.load(app, 1, { moduleName: "A" }).ok);
+  assert.equal(lib.memory, vsoc.currentMemory);
+  const result = (value: number) => ({ kind: "returned", values: [value] });
+  assert.deepEqual(vsoc.callExport("bind"), result(ERRNO_SUCCESS));
+  // 2 is the provider's own callback, 5 is a distinct valid function in the entry.
+  for (const index of [2, 5]) assert.deepEqual(vsoc.callExport("otherBind", [index]), result(ERRNO_ACCES));
+  assert.deepEqual(vsoc.callExport("otherClear"), result(ERRNO_ACCES));
+  assert.equal(vsoc.virq.activeNodeHandler(0), null);
+  coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 42, payload1: 0 });
+  assert.equal(vsoc.deliverFromCoos(coos), 1);
+  assert.equal(vsoc.virq.activeNodeHandler(0), 0);
+  assert.equal(lib.globals[0], 42);
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "virq_unregister", [0], lib.memory, 1),
+    { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
+  assert.deepEqual(vsoc.callExport("otherClear"), result(ERRNO_ACCES));
+  // An unpublished start calls the previous entry's clear() and then traps.
+  const candidate = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 8, 2, 0x60, 0, 1, VALTYPE_I32, 0x60, 0, 0,
+    2, 11, 1, 1, 65, 5, 99, 108, 101, 97, 114, 0, 0, // import A.clear
+    3, 2, 1, 1,
+    8, 1, 1,
+    10, 8, 1, 6, 0, 0x10, 0, 0x1a, 0, 0x0b, // call 0, drop, unreachable
+  ]);
+  const failed = vsoc.load(candidate, 1);
+  assert.ok(!failed.ok && /start trap:.*unreachable/i.test(failed.error.message));
+  assert.equal(vsoc.virq.commitPending(), 0);
+  assert.equal(vsoc.virq.activeNodeHandler(0), 0);
+  assert.deepEqual(vsoc.callExport("clear"), result(ERRNO_SUCCESS));
+  assert.equal(vsoc.virq.commitPending(), 1);
+  assert.equal(vsoc.virq.activeNodeHandler(0), null);
   sys.destroy();
 });

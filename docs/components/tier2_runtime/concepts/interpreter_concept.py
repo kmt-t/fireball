@@ -17,6 +17,9 @@ import struct
 from collections.abc import Callable
 from enum import Enum, auto
 
+from docs.components.tier2_runtime.concepts.indirect_call_concept import FunctionSignature
+from docs.components.tier2_runtime.concepts.syscall_concept import WasiErrno
+
 BACKS = ["components/tier2_runtime/interpreter.md", "specs/wasm_instruction_set.md"]
 
 
@@ -40,8 +43,23 @@ class Module:
     def __init__(self, memory_size: int = 0) -> None:
         self.funcs: list[list[tuple[str, int | object]]] = []
         self.imports: dict[int, tuple[Module, int] | str] = {}
+        self.signatures: tuple[FunctionSignature, ...] = ()
         self.globals = [0] * 32
         self.memory = bytearray(memory_size)
+
+
+class VirqNode:
+    """One static node. Both values are indices in the entry's function space."""
+
+    def __init__(self) -> None:
+        self.active: int | None = None
+        self.pending: int | None = None
+        self.dirty = False
+
+    def commit(self) -> None:
+        if self.dirty:
+            self.active = self.pending
+            self.dirty = False
 
 
 class CallFrame:
@@ -110,6 +128,8 @@ class ExecutionContext:
         self.frame_base = parent.frame_top if parent else 0
         self.frame_top = self.frame_base
         self.root = Module(memory_size)
+        self.published_entry: Module | None = None
+        self.virq: tuple[VirqNode, ...] = ()
         self.stop: Stop | None = None
 
     @property
@@ -135,6 +155,24 @@ class ExecutionContext:
     @property
     def mem_pages(self) -> int:
         return len(self.memory) // 65536
+
+    def stage_virq(self, node: int, index: int | None) -> int:
+        if (
+            self.frame_top == self.frame_base
+            or self.root is not self.published_entry
+            or self.module is not self.root
+        ):
+            return WasiErrno.ACCES
+        if not 0 <= node < len(self.virq):
+            return WasiErrno.INVAL
+        signatures = self.root.signatures
+        if index is not None and (
+            not 0 <= index < len(signatures) or signatures[index] != ((0x7F,) * 5, (0x7F,))
+        ):
+            return WasiErrno.INVAL
+        self.virq[node].pending = index
+        self.virq[node].dirty = True
+        return WasiErrno.SUCCESS
 
     def push(self, val: int) -> None:
         if self.sp_offset >= len(self.operand_stack):
@@ -225,6 +263,10 @@ class WASMInterpreter:
         elif target in ("sched_yield", "SYS_YIELD"):
             ctx.push(0)
             ctx.stop = Stop.YIELD
+        elif target == "virq_register":
+            ctx.push(ctx.stage_virq(args[0], args[1]))
+        elif target == "virq_unregister":
+            ctx.push(ctx.stage_virq(args[0], None))
         elif target == "IPC_WAIT":
             ctx.stop = Stop.WAIT
         else:
@@ -1709,6 +1751,61 @@ def test_globals_and_memory_grow() -> None:
     assert res == 782
 
 
+def test_virq_entry_namespace() -> None:
+    ctx = ExecutionContext()
+    interp = WASMInterpreter()
+    lib = Module()
+    lib.memory = ctx.memory
+    node = VirqNode()
+    ctx.virq = (node,)
+    ctx.published_entry = ctx.root
+    bind = [("i32.const", 0), ("i32.const", 0), ("call", (3, 2)), ("return", None)]
+    clear = [("i32.const", 0), ("call", (4, 1)), ("return", None)]
+    lib.funcs = [
+        bind,
+        clear,
+        [("local.get", 3), ("global.set", 0), ("i32.const", 0), ("return", None)],
+    ]
+    lib.imports = {3: "virq_register", 4: "virq_unregister"}
+    ctx.root.imports = {0: (lib, 2), 1: (lib, 0), 2: (lib, 1), **lib.imports}
+    ctx.root.signatures = (((0x7F,) * 5, (0x7F,)), ((), (0x7F,)))
+    ctx.funcs = [
+        [],
+        [],
+        [],
+        [],
+        [],
+        bind,
+        clear,
+        [("call", (1, 0)), ("return", None)],
+        [("call", (2, 0)), ("return", None)],
+        [("i32.const", 0), ("i32.const", 1), ("call", (3, 2)), ("return", None)],
+    ]
+    assert ctx.stage_virq(0, 0) == WasiErrno.ACCES
+    assert interp.execute_function(ctx, 5, []) == WasiErrno.SUCCESS
+    assert interp.execute_function(ctx, 7, []) == WasiErrno.ACCES
+    assert interp.execute_function(ctx, 8, []) == WasiErrno.ACCES
+    assert interp.execute_function(ctx, 9, []) == WasiErrno.INVAL
+    assert node.active is None and node.pending == 0
+    node.commit()
+    assert node.active == 0
+    interp.call(ctx, node.active, [1, 2, 3, 42, 5])
+    assert interp.resume(ctx) == 0
+    assert lib.globals[0] == 42 and ctx.root.globals[0] == 0
+    assert interp.execute_function(ctx, 8, []) == WasiErrno.ACCES
+    candidate = ExecutionContext()
+    candidate.published_entry = ctx.root
+    candidate.virq = ctx.virq
+    candidate.root.imports = {0: (ctx.root, 6)}
+    candidate.funcs = [[], [("call", (0, 0)), ("return", None)]]
+    assert interp.execute_function(candidate, 1, []) == WasiErrno.ACCES
+    assert not node.dirty
+    assert interp.execute_function(ctx, 6, []) == WasiErrno.SUCCESS
+    assert node.active == 0
+    node.commit()
+    assert node.active is None
+
+
 def test_module_continuation() -> None:
     for separate in (False, True):
         for name in ("sched_yield", "SYS_YIELD"):
@@ -1778,6 +1875,7 @@ def test_runtime_stack_tail() -> None:
 
 
 if __name__ == "__main__":
+    test_virq_entry_namespace()
     test_module_continuation()
     test_runtime_stack_tail()
     test_full_wasm_recursive_factorial()

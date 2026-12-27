@@ -242,11 +242,14 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | TEST-VSOC-24 | アタッチ中のインタープリタ専用実行 | `Interpreter + Debugger` 構成 | デバッガをアタッチして `step()` または `continue` を実行する | PCを保持したままインタープリタだけが実行され、JITの動的切替とキャッシュ操作は発生しない | `{DebuggerInterpreterComposition}` |
 
 ### vIRQ登録と原因付き階層配送
-<!-- traceability: {Asynchronous_Notification} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
+<!-- traceability: {Asynchronous_Notification} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} {MultiModule_Support} -->
+
+TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_virq_entry_namespace` と [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で検証する。入口 A と B は同一 RAM を共有し、A は B のハンドラを import する。A の番号で登録後、B からの登録・解除が `ACCES` となり保留値を保存すること、協調境界後に A の番号で B の Global に 42 を書き込むことを確認する。B が直接解除を試みた場合と、公開前の start が旧入口 A の解除関数を呼んだ場合も有効値と保留値を保存し、A からの解除だけを次の境界で反映する。
+
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VSOC-50 | 静的vIRQノードの登録 | root・4分類・デバイスの固定ノード | `fireball:host/virq.register(node_id, function_index)` を実行 | 静的ノードだけが受け付けられ、親子関係と原因源表は変更されない | `runtime_vsoc.md` `register-virq-dispatcher` |
+| TEST-VSOC-50 | 静的vIRQノードの登録 | root・4分類・デバイスの固定ノード | `fireball:host/virq.register(node_id, function_index)` を実行 | 静的ノードだけが受け付けられ、親子関係と原因源表は変更されない。入口制約は下記のモジュール間試験で確認する | `runtime_vsoc.md` `register-virq-dispatcher` |
 | TEST-VSOC-51 | WASM関数シグネチャ拒否 | 登録対象に不一致シグネチャの関数 | `fireball:host/virq.register` 経由で登録 | `(u32,u32,u32,u32,u32) -> u32` 以外は拒否され、有効登録を上書きしない | `runtime_vsoc.md` `register-virq-dispatcher` |
 | TEST-VSOC-52 | COOS協調境界前の登録変更不可視性 | 有効登録A、保留登録B | C++のyield statusを受け取る前後に同じイベントを配送 | yield前はA、次のCOOS協調境界で変更反映後はBだけが観測され、途中状態は観測されない | `{GLOBAL_InterruptWakeup}` |
 | TEST-VSOC-53 | 原因レコードの階層伝播 | root/category/deviceに登録済み関数 | `PASS_THROUGH`を返すイベントを配送 | `root → 分類 → デバイス → ゲスト関数`の順に1回ずつ呼ばれる | `runtime_vsoc.md` `dispatch-interrupt-event` |

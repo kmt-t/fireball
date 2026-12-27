@@ -937,7 +937,7 @@ export class WasmInterpreter {
         res = this.hostCalls.invoke(
           decodeRomName(ctx.mod, imp.moduleOffset, imp.moduleLength),
           decodeRomName(ctx.mod, imp.nameOffset, imp.nameLength),
-          args, ctx.memory, ctx.caller_task_id,
+          args, ctx.memory, ctx.caller_task_id, ctx,
         );
         unresolved = !res.ok;
         if (res.ok && res.value.kind !== "trap") reason = res.value.kind === "exit" ? res.value.code : 0;

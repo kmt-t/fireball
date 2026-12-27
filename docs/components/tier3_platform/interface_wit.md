@@ -112,7 +112,7 @@ vIRQの登録・解除とvDMA転送は、汎用 `fireball-call` のIDディス�
 
 | WIT interface | 操作 | 役割 |
 | :--- | :--- | :--- |
-| `fireball:host/virq` | `register` / `unregister` | 静的vIRQノードへの登録変更を保留し、次のCOOS協調境界で反映する |
+| `fireball:host/virq` | `register` / `unregister` | 入口モジュールからの変更だけを保留し、次の COOS 協調境界で反映する。呼出し元はゲスト引数に含めない |
 | `fireball:host/vdma` | `start` | 転送元・転送先・転送長を指定してvDMA転送を開始する |
 
 専用ホストコールはWASM importから対応ハンドラへ同期接続するが、SYSCTL／vDMAのvMMIOレジスタや汎用 `fireball_call` のID空間は使用しない。vIRQのイベント本体はISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で配送する。

@@ -570,16 +570,24 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.handler_trap_stops` は障害時の実体と未処理イベント列の保存、`Vsoc.handler_trap_preserved` は通常操作後の再配送でも両者が変わらないこと、`Vsoc.refused_before_entry` は入口拒否時に元の実体で後続配送を続けることを示す。`Vsoc.handler_trap_fifo` はトラップ発生分の 1 件だけが COOS から引渡し済みになり、後続の保留分が維持されることを示す。
 
 #### `register-virq-dispatcher`
-<!-- traceability: {META_ConfigurableSystem} -->
+<!-- traceability: {META_ConfigurableSystem} {MultiModule_Support} {GLOBAL_InterruptWakeup} TEST-VSOC-50 -->
+
+入口モジュールは現在公開されているゲストの実行入口を持つモジュールインスタンスである。`register` と `unregister` では、実行中の関数がこの入口に属することを Runtime の実行文脈から確認する。呼出し元不明、別モジュールのコード、公開前の start からの変更は拒否する。タスク ID や共有リニアメモリの一致から登録権限を導かない。ゲストが指定するモジュール識別子は設けない。
+
+保留表と有効表には入口モジュール内の関数番号だけを各ノード 32 ビットで保持する。入口 A が B の関数を import した場合、A で割り振られた番号を登録する。配送時は A の既存の関数束縛を使い、[interpreter.md](docs/components/tier2_runtime/interpreter.md) の通常の呼出し規則で B の実行環境に入る。vIRQ の登録表にモジュール番号や別の対応表を追加しない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqBinding.foreign_unchanged`、`foreign_origin_unchanged`、`missing_unchanged` は、実行中のモジュールまたは呼出しの起点が入口と異なる場合や呼出し元不明の場合に、保留値と有効値を保存することを示す。`linked_delivery` は検証済みの関数束縛を前提に、協調境界後に登録した番号から同じ関数が得られることを、`unregister` は解除の反映で配送先が消えることを示す。
+
+
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | `fireball:host/virq` から受けたvIRQ登録要求を検証し、次のCOOS協調境界で有効化する。ゲストからvMMIO固定スロットへ直接書き込む経路は存在しない。 |
 | シグネチャ | `register-virq-dispatcher(node-id: u32, function-index: u32) -> registration-result`<br>`unregister-virq-dispatcher(node-id: u32) -> registration-result` |
-| 引数 | `register`: `node-id` はroot・`FB_CONF_VIRQ_CATEGORY_COUNT` 分類・静的デバイスのいずれか、`function-index` はWASM関数テーブルのインデックス。`unregister`: `node-id` のみ |
+| 引数 | `register`: `node-id` はroot・`FB_CONF_VIRQ_CATEGORY_COUNT` 分類・静的デバイスのいずれか、`function-index` は入口の import 関数と定義関数を合わせた関数番号。間接呼出し用テーブルのスロット番号は使わない。`unregister`: `node-id` のみ |
 | 事前条件 | `node-id`がホスト設定の静的ノードで、関数が`(u32,u32,u32,u32,u32) -> u32`の期待シグネチャを満たすこと。 |
 | 事後条件 | 保留登録として記録され、次のCOOS協調境界で有効表へ原子的に反映される。 |
 | 不変条件 | 実行中のゲストからはCOOS協調境界前の登録変更が観測できない。親子関係と原因源表は変更できない。 |
-| エラー時の挙動 | 範囲外ノード、未登録ノード、無効関数インデックス、シグネチャ不一致は拒否する。 |
+| エラー時の挙動 | 登録・解除権限がなければ `ACCES` (2) を返す。権限確認後の範囲外ノード、未登録ノード、無効関数番号、シグネチャ不一致は `INVAL` (28) とする。拒否時は保留表と有効表を変更しない。 |
 
 #### 静的デバイスの結合
 <!-- traceability: {vMMIO_TrapAndEmulate} -->

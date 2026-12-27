@@ -2,6 +2,7 @@ import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import type { Result, TaskId } from "../tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage, type IpcRouter, type IpcStatus } from "../tier1_interface/ipc.ts";
 import { IPC_KV_BYTES, IPC_SCOPE_RESOURCE_U32, readKvBatch } from "../tier1_interface/ipc_kv.ts";
+import type { ExecutionContext } from "./execution_context.ts";
 import type { MemoryTrap, VmmioSpace } from "./vmmio.ts";
 import type { FuncType } from "./wasm/module.ts";
 
@@ -59,6 +60,8 @@ export type HostCallHandler = (
   args: readonly (number | bigint)[],
   memory: VmmioSpace,
   callerTaskId: TaskId | undefined,
+  // Interpreter metadata only. Never decoded from guest arguments.
+  caller?: ExecutionContext,
 ) => HostCallResult;
 
 /** Trusted synchronous driver. Fill exactly the loan and retain no references. */
@@ -149,13 +152,14 @@ export class HostCallBridge {
     args: readonly (number | bigint)[],
     memory: VmmioSpace,
     callerTaskId?: TaskId,
+    caller?: ExecutionContext,
   ): Result<HostCallResult, string> {
     const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         const e = bucket[i]!;
         if (e.moduleName === moduleName && e.fieldName === fieldName) {
-          return { ok: true, value: e.handler(args, memory, callerTaskId) };
+          return { ok: true, value: e.handler(args, memory, callerTaskId, caller) };
         }
       }
     }

@@ -172,13 +172,16 @@ function registerDedicatedHostCalls(
     maxTasks: config.maxTasks,
     requestGuestExit,
   }, lastReceived));
-  hostCalls.register("fireball", "virq_register", (args) => {
+  hostCalls.register("fireball", "virq_register", (args, _memory, _task, caller) => {
+    const entry = vsoc.virqEntry(caller);
+    if (!entry) return { kind: "ok", value: ERRNO_ACCES };
     const nodeId = Number(args[0] ?? -1) >>> 0;
     const funcIdx = Number(args[1] ?? -1) >>> 0;
-    const res = vsoc.virq.registerPending(nodeId, funcIdx, vsoc.currentExecContext?.mod ?? null);
+    const res = vsoc.virq.registerPending(nodeId, funcIdx, entry);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error };
   }, { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
-  hostCalls.register("fireball", "virq_unregister", (args) => {
+  hostCalls.register("fireball", "virq_unregister", (args, _memory, _task, caller) => {
+    if (!vsoc.virqEntry(caller)) return { kind: "ok", value: ERRNO_ACCES };
     const nodeId = Number(args[0] ?? -1) >>> 0;
     const res = vsoc.virq.unregisterPending(nodeId);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error };

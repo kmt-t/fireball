@@ -40,7 +40,7 @@ graph LR
 | `{Wasm32Only}` | wasm32の単一リニアメモリを対象とし、WASM Core 1.0 MVPを基礎に明示選択した `0xFC` 命令のみを追加する。Wasm64やマルチスレッド等の拡張は対象外とする。 | 高 | テスト <!-- definition: {Wasm32Only} --> |
 | `{WasmFCSubset}` | `0xFC` 命令のうち、飽和型浮動小数点→整数変換8命令と単一メモリ向け `memory.copy` / `memory.fill` のみをサポートする。変換はNaN・無限大・範囲外値をWASM規則で飽和させ、メモリ操作は全範囲を事前検証した上でWASMのmemmove意味論を保つ。 | 高 | テスト <!-- definition: {WasmFCSubset} --> |
 | `{ROMParsing}` | WASMモジュールをRAMに展開せず、ROM上のデータを直接解析・実行する（Zero Copy Loading）。 | 高 | テスト <!-- definition: {ROMParsing} --> |
-| `{MultiModule_Support}` | 複数WASMモジュールのロードと、同一ランタイム内のモジュール間の動的リンクをサポートする。関数参照と関数テーブルの共有は同一ランタイム内に限定する。モジュール間呼び出しは同一ゲストの同一 COOS タスク上で行い、通常の関数呼び出しと同じ中断・再開・復帰規則に従う。 | 中 | テスト <!-- definition: {MultiModule_Support} --> |
+| `{MultiModule_Support}` | 複数WASMモジュールのロードと、同一ランタイム内のモジュール間の動的リンクをサポートする。関数参照と関数テーブルの共有は同一ランタイム内に限定する。モジュール間呼び出しは同一ゲストの同一 COOS タスク上で行い、通常の関数呼び出しと同じ中断・再開・復帰規則に従う。vIRQ の登録と解除は入口モジュールだけに許可する。他モジュールのハンドラは入口モジュールに import して登録できる。 | 中 | テスト <!-- definition: {MultiModule_Support} --> |
 | `{OneRuntimeOneGuest}` | 1つのWASMランタイムは1つのゲストインスタンスのみを担当し、マルチインスタンス実行は独立したランタイムの並行実行とIPCによってメモリ・障害を隔離する。 | 高 | レビュー <!-- definition: {OneRuntimeOneGuest} --> |
 | `{NativeAPI_Export}` | ゲストからホストサービスを呼び出すための安全な境界を提供する。 | 高 | テスト <!-- definition: {NativeAPI_Export} --> |
 | `{vMMIO_TrapAndEmulate}` | ゲストからの仮想デバイス空間へのアクセスを捕捉し、ホスト側の処理を呼び出す。IPCR と vIRQ は固定の読出し専用ページとし、実行時のページ登録とページ大の実記憶を不要とする。HAL、SHM、Passthrough の読書きはアクセス検査後に資源の管理側へ委譲する。 | 高 | テスト <!-- definition: {vMMIO_TrapAndEmulate} --> |

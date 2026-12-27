@@ -29,9 +29,9 @@ interface trap {
 
 /// 仮想割り込みの登録・解除ホストコール
 interface virq {
-    /// 静的vIRQノードへのゲスト関数登録を保留する
+    /// 入口モジュール専用。function-index は入口の関数番号で、import した関数も指定できる。
     register: func(node-id: u32, function-index: u32) -> u32;
-    /// 静的vIRQノードの登録解除を保留する
+    /// 入口モジュール専用。次の協調境界で解除する。
     unregister: func(node-id: u32) -> u32;
 }
 

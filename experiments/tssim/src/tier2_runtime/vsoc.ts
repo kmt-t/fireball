@@ -165,6 +165,15 @@ export class VsocRuntime {
     return this.execContext;
   }
 
+  /** Check the executing module, not the task or the possibly shared RAM. */
+  virqEntry(caller: ExecutionContext | undefined): WasmModuleView | null {
+    const entry = this.execContext;
+    if (!entry || caller?.mod !== entry.mod) return null;
+    // An unpublished start may itself import a function of the previous entry.
+    while (caller.moduleCaller) caller = caller.moduleCaller;
+    return caller.mod === entry.mod ? entry.mod : null;
+  }
+
   get currentMemory(): VmmioSpace | null {
     return this.memory;
   }

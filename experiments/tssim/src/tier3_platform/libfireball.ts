@@ -29,8 +29,8 @@ export const RAW_CORE_WASM_IMPORTS: readonly RawCoreWasmImportBinding[] = [
 export function generateRawCoreWasmBindings(bridge: HostCallBridge): Readonly<Record<string, HostCallHandler>> {
   const bindings: Record<string, HostCallHandler> = {};
   for (const spec of RAW_CORE_WASM_IMPORTS) {
-    bindings[`${spec.module}.${spec.name}`] = (args, memory, callerTaskId) => {
-      const res = bridge.invoke(spec.module, spec.name, args.slice(0, spec.paramCount), memory, callerTaskId);
+    bindings[`${spec.module}.${spec.name}`] = (args, memory, callerTaskId, caller) => {
+      const res = bridge.invoke(spec.module, spec.name, args.slice(0, spec.paramCount), memory, callerTaskId, caller);
       return res.ok ? res.value : { kind: "ok", value: 52 };
     };
   }

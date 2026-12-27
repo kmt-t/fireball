@@ -55,60 +55,105 @@ theorem edge_u32 (parent child : Nat) (hp : parent < 65536) (hc : child < 65536)
 -- A mismatch counts one unmatched exit regardless of discarded stack depth.
 abbrev Call := Fin 65536 × Nat
 
+-- The log records only the low 32 bits of the clock. Times in the host
+-- summary are unbounded naturals, including across repeated clock wraps.
+def period : Nat := 4294967296
+
+def elapsed (start finish : Nat) : Nat :=
+  (finish % period + period - start % period) % period
+
+structure Frame where
+  call : Call
+  start : Nat
+  children : Nat
+
 inductive Record where
-  | enter (call : Call)
-  | leave (call : Call)
+  | enter (call : Call) (tick : Nat)
+  | leave (call : Call) (tick : Nat)
 
 inductive Update where
-  | completed (id : Fin 65536) (parent : Option (Fin 65536))
+  | completed (id : Fin 65536) (parent : Option (Fin 65536)) (ticks own : Nat)
   | unmatched
   | skip
 
 def functionKey : Update → Option (Fin 65536)
-  | .completed id _ => some id
+  | .completed id _ _ _ => some id
   | _ => none
 
 def edgeKey : Update → Option Nat
-  | .completed child (some parent) => some (pack 65536 parent.val child.val)
+  | .completed child (some parent) _ _ => some (pack 65536 parent.val child.val)
   | _ => none
 
-def step (stack : List Call) : Record → List Call × Update
-  | .enter call => (call :: stack, .skip)
-  | .leave call =>
-    if stack.head? = some call then
-      (stack.tail, .completed call.1 (stack.tail.head?.map Prod.fst))
-    else ([], .unmatched)
+def credit : List Frame → Nat → List Frame
+  | [], _ => []
+  | p :: ps, ticks => { p with children := p.children + ticks } :: ps
+
+def step (diff : Nat → Nat → Nat) (stack : List Frame) : Record → List Frame × Update
+  | .enter call tick => (⟨call, tick, 0⟩ :: stack, .skip)
+  | .leave call tick =>
+    match stack with
+    | [] => ([], .unmatched)
+    | f :: rest =>
+      let ticks := diff f.start tick
+      if f.call = call ∧ f.children ≤ ticks then
+        (credit rest ticks, .completed call.1 (rest.head?.map fun p => p.call.1)
+          ticks (ticks - f.children))
+      else ([], .unmatched)
 
 -- The trace represents committed effects, not an extra runtime buffer.
-def scan (stack : List Call) : List Record → List Update
+def scan (diff : Nat → Nat → Nat) (stack : List Frame) : List Record → List Update
   | [] => []
   | r :: rs =>
-    let (next, update) := step stack r
-    update :: scan next rs
+    let (next, update) := step diff stack r
+    update :: scan diff next rs
 
-theorem one_update_per_record (stack : List Call) (rs : List Record) :
-    (scan stack rs).length = rs.length := by
+section
+variable (diff : Nat → Nat → Nat)
+
+theorem one_update_per_record (stack : List Frame) (rs : List Record) :
+    (scan diff stack rs).length = rs.length := by
   induction rs generalizing stack with
   | nil => rfl
   | cons r rs ih => simp [scan, ih]
 
-theorem mismatch_resets (stack : List Call) (call : Call) (rs : List Record)
-    (bad : stack.head? ≠ some call) :
-    scan stack (.leave call :: rs) = .unmatched :: scan [] rs := by
-  simp [scan, step, bad]
+theorem accepted_time (f : Frame) (rest : List Frame) (call : Call) (tick : Nat)
+    (id : Fin 65536) (parent : Option (Fin 65536)) (ticks own : Nat)
+    (ok : (step diff (f :: rest) (.leave call tick)).2 = .completed id parent ticks own) :
+    own + f.children = ticks ∧ own ≤ ticks := by
+  simp only [step] at ok
+  split at ok
+  · simp at ok
+    omega
+  · contradiction
 
-theorem no_cross_edge (stack : List Call) (badExit next : Call) (rs : List Record)
-    (bad : stack.head? ≠ some badExit) :
-    scan stack (.leave badExit :: .enter next :: .leave next :: rs) =
-      .unmatched :: .skip :: .completed next.1 none :: scan [] rs := by
-  rw [mismatch_resets _ _ _ bad]
-  simp [scan, step]
+theorem mismatch_resets (stack : List Frame) (call : Call) (tick : Nat) (rs : List Record)
+    (bad : stack.head?.map Frame.call ≠ some call) :
+    scan diff stack (.leave call tick :: rs) = .unmatched :: scan diff [] rs := by
+  cases stack <;> simp_all [scan, step]
 
-theorem keep_completed_child (parent child badExit : Call) (outer : List Call)
-    (rs : List Record) (bad : parent ≠ badExit) :
-    scan (child :: parent :: outer) (.leave child :: .leave badExit :: rs) =
-      .completed child.1 (some parent.1) :: .unmatched :: scan [] rs := by
-  simp [scan, step, bad]
+theorem time_resets (f : Frame) (rest : List Frame) (tick : Nat) (rs : List Record)
+    (bad : diff f.start tick < f.children) :
+    scan diff (f :: rest) (.leave f.call tick :: rs) = .unmatched :: scan diff [] rs := by
+  simp [scan, step, Nat.not_le.mpr bad]
+
+theorem no_cross_edge (stack : List Frame) (badExit next : Call) (t a b : Nat) (rs : List Record)
+    (bad : (step diff stack (.leave badExit t)) = ([], .unmatched)) :
+    scan diff stack (.leave badExit t :: .enter next a :: .leave next b :: rs) =
+      .unmatched :: .skip :: .completed next.1 none (diff a b) (diff a b) :: scan diff [] rs := by
+  rw [scan, bad]
+  simp [scan, step, credit]
+
+theorem keep_completed_child (parent child : Frame) (badExit : Call) (outer : List Frame)
+    (t u : Nat) (rs : List Record) (ok : child.children ≤ diff child.start t)
+    (bad : parent.call ≠ badExit ∨ diff parent.start u < parent.children + diff child.start t) :
+    scan diff (child :: parent :: outer) (.leave child.call t :: .leave badExit u :: rs) =
+      .completed child.call.1 (some parent.call.1) (diff child.start t)
+        (diff child.start t - child.children) :: .unmatched :: scan diff [] rs := by
+  rcases bad with h | h
+  · simp [scan, step, ok, credit, h]
+  · simp [scan, step, ok, credit, Nat.not_le.mpr h]
+
+end
 
 -- The key list projects a FlatMap: one slot per distinct key from the
 -- processed prefix. This also covers repeated calls and incomplete logs.
@@ -126,29 +171,22 @@ theorem function_slots (processed : List Update) (keys : List (Fin 65536))
 
 -- Before each new insertion there is strictly positive room. Existing keys
 -- can still be updated when every ID is already represented.
-theorem function_insert_fits (processed rest : List Update) (id : Fin 65536) (parent : Option (Fin 65536))
+theorem function_insert_fits (processed rest : List Update) (ticks own : Nat) (id : Fin 65536) (parent : Option (Fin 65536))
     (keys : List (Fin 65536)) (distinct : keys.Nodup)
     (seen : keys ⊆ processed.filterMap functionKey) (fresh : id ∉ keys) :
-    keys.length < min (processed ++ .completed id parent :: rest).length 65536 := by
+    keys.length < min (processed ++ .completed id parent ticks own :: rest).length 65536 := by
   have ids : id :: keys ⊆ List.finRange 65536 := fun _ _ => List.mem_finRange _
   have cap := (List.nodup_cons.mpr ⟨fresh, distinct⟩).length_le_of_subset ids
   have count := slots_used functionKey processed keys distinct seen
   simp only [List.length_append, List.length_cons, List.length_finRange] at *
   omega
 
-theorem edge_insert_fits (processed rest : List Update) (parent child : Fin 65536)
+theorem edge_insert_fits (processed rest : List Update) (ticks own : Nat) (parent child : Fin 65536)
     (keys : List Nat) (distinct : keys.Nodup) (seen : keys ⊆ processed.filterMap edgeKey) :
-    keys.length < (processed ++ .completed child (some parent) :: rest).length := by
+    keys.length < (processed ++ .completed child (some parent) ticks own :: rest).length := by
   have count := slots_used edgeKey processed keys distinct seen
   simp only [List.length_append, List.length_cons]
   omega
-
--- The log records only the low 32 bits of the clock. Times in the host
--- summary are unbounded naturals, including across repeated clock wraps.
-def period : Nat := 4294967296
-
-def elapsed (start finish : Nat) : Nat :=
-  (finish % period + period - start % period) % period
 
 theorem elapsed_exact (start duration : Nat) (short : duration < period) :
     elapsed start (start + duration) = duration := by
@@ -169,19 +207,20 @@ structure Span where
 def Span.valid (s : Span) : Prop :=
   s.duration < period ∧ s.children.sum ≤ s.duration
 
--- Direct child intervals are disjoint inside the parent. Only the per-call
--- difference and child subtotal are computed in the clock's residue class.
+-- Only the elapsed clock difference wraps. Valid spans pass the exit check.
 def measure (s : Span) : Nat × Nat :=
   let ticks := elapsed s.start (s.start + s.duration)
-  (ticks, (ticks + period - s.children.sum % period) % period)
+  (ticks, ticks - s.children.sum)
 
 theorem measure_exact (s : Span) (h : s.valid) :
     measure s = (s.duration, s.duration - s.children.sum) := by
-  simp only [measure, elapsed_exact _ _ h.1, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt h.2 h.1)]
-  have inside := h.2
-  have regroup : s.duration + period - s.children.sum = s.duration - s.children.sum + period := by
-    omega
-  rw [regroup, Nat.add_mod_right, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) h.1)]
+  simp [measure, elapsed_exact _ _ h.1]
+
+theorem valid_exit (s : Span) (h : s.valid) (call : Call) (rest : List Frame) :
+    step elapsed (⟨call, s.start, s.children.sum⟩ :: rest) (.leave call (s.start + s.duration)) =
+      (credit rest s.duration, .completed call.1 (rest.head?.map fun p => p.call.1)
+        (measure s).1 (measure s).2) := by
+  simp [step, measure_exact s h, elapsed_exact _ _ h.1, h.2]
 
 def addSpan (total : Nat × Nat) (s : Span) : Nat × Nat :=
   (total.1 + (measure s).1, total.2 + (measure s).2)

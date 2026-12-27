@@ -29,14 +29,16 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 | TEST-PROF-15 | 入れ子の複数周分の累計 | 開始 tick は 0xFFFFFFF0 | 0xC0000000 tick の親が 0x40000000 tick の子を 1 回呼ぶ区間を 5 回連続させる | 親の包括時間は 5 × 0xC0000000、自己時間は 5 × 0x80000000。子は両方とも 5 × 0x40000000 | `{Debug_Integrated}` |
 | TEST-PROF-16 | 子の退出欠落 | A、B の順に進入 | ここまでの列と、続けて A を退出し C が D を呼んで両方が退出する列を集計する | 前者は両表とも空。後者は C と D および C から D への辺だけを集計し、未対応退出は 1 件 | `{Debug_Integrated}` |
 | TEST-PROF-17 | 完了した子の保持 | A が B を呼び B が退出済み | 関数 ID または呼出 ID の一方だけが A と異なる退出に続けて A の退出を記録する | B の集計と A から B への辺を保持し、A は未集計。未対応退出は 2 件 | `{Debug_Integrated}` |
+| TEST-PROF-18 | 親の時間矛盾 | 祖先の実行中に A から B を呼ぶ | A の入退出 tick を 0 と 5、B を 1 と 11 とし、A の退出後に C を呼ぶ | 未対応退出は 1 件。B の 10 tick と A から B への辺を保持し、A と祖先は未集計。C は新しい根になる | `{Debug_Integrated}` |
+| TEST-PROF-19 | 子の合計の境界 | 子は毎回半周分を消費する | 子が 1 回で親が半周の場合と、子が 2 回で親の入退出 tick が同じ場合を集計する | 前者は親の自己時間が 0 で未対応退出なし。後者は親の退出を未対応 1 件とし、子の合計 4294967296 tick と呼出辺 2 回を保持する | `{Debug_Integrated}` |
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-PROF-10 〜 TEST-PROF-17 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
+TEST-PROF-10 〜 TEST-PROF-19 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。
 
 TEST-PROF-09 は TS 結合試験（[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts)） で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-17` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-19` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
 
 ## 4. 未検証・スコープ外
 

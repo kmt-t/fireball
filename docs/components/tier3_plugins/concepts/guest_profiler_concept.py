@@ -110,17 +110,22 @@ def aggregate_profile(records: list[CallRecord]) -> ProfileReport:
         if rec.entering:
             stack.append(ActiveFrame(rec))
             continue
-        if not stack or stack[-1].entry.function_id != fn or stack[-1].entry.call_id != rec.call_id:
+        top = stack.pop() if stack else None
+        inclusive = (rec.tick32 - top.entry.tick32) % (1 << 32) if top else 0
+        if (
+            top is None
+            or top.entry.function_id != fn
+            or top.entry.call_id != rec.call_id
+            or top.child_ticks > inclusive
+        ):
             report.unmatched_exits += 1
             stack.clear()
             continue
-        top = stack.pop()
         assert fn in functions or len(functions) < function_capacity
-        inclusive = (rec.tick32 - top.entry.tick32) % (1 << 32)
         summary = functions.setdefault(fn, FunctionSummary())
         summary.calls += 1
         summary.inclusive_ticks += inclusive
-        summary.self_ticks += (inclusive - top.child_ticks) % (1 << 32)
+        summary.self_ticks += inclusive - top.child_ticks
         if stack:
             edge = (stack[-1].entry.function_id << 16) | fn
             assert edge in edges or len(edges) < edge_capacity
@@ -217,3 +222,32 @@ def test_unmatched_exit_keeps_completed_child() -> None:
         assert aggregate_profile(records) == ProfileReport(
             {2: FunctionSummary(1, 1, 1)}, {(1 << 16) | 2: 1}, 2
         )
+
+
+def test_invalid_parent_time_resets_stack() -> None:
+    records = [
+        CallRecord(True, 0, 0, 0),
+        CallRecord(True, 1, 1, 0),
+        CallRecord(True, 2, 2, 1),
+        CallRecord(False, 2, 2, 11),
+        CallRecord(False, 1, 1, 5),
+        CallRecord(True, 3, 3, 6),
+        CallRecord(False, 3, 3, 7),
+    ]
+    assert aggregate_profile(records) == ProfileReport(
+        {2: FunctionSummary(1, 10, 10), 3: FunctionSummary(1, 1, 1)}, {(1 << 16) | 2: 1}, 1
+    )
+
+
+def test_child_subtotal_boundary() -> None:
+    half = 1 << 31
+    records = [CallRecord(True, 1, 1, 0), CallRecord(True, 2, 2, 0), CallRecord(False, 2, 2, half)]
+    assert aggregate_profile([*records, CallRecord(False, 1, 1, half)]) == ProfileReport(
+        {1: FunctionSummary(1, half, 0), 2: FunctionSummary(1, half, half)}, {(1 << 16) | 2: 1}
+    )
+    records.extend(
+        [CallRecord(True, 2, 3, half), CallRecord(False, 2, 3, 0), CallRecord(False, 1, 1, 0)]
+    )
+    assert aggregate_profile(records) == ProfileReport(
+        {2: FunctionSummary(2, 1 << 32, 1 << 32)}, {(1 << 16) | 2: 2}, 1
+    )

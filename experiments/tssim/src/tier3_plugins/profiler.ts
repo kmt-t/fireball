@@ -83,8 +83,8 @@ interface ActiveFrame {
   readonly functionId: number;
   readonly callId: number;
   readonly enterTick: number;
-  // Only direct children within this single sub-period interval.
-  childTicks: number;
+  // Keep the full subtotal until the parent interval has been checked.
+  childTicks: bigint;
 }
 
 /**
@@ -108,21 +108,19 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
         functionId: rec.functionId >>> 0,
         callId: rec.callId >>> 0,
         enterTick: rec.tick32 >>> 0,
-        childTicks: 0,
+        childTicks: 0n,
       });
     } else if (rec.eventId === PROF_LOG_FUNCTION_EXIT) {
-      const top = stack[stack.length - 1];
-      if (!top || top.functionId !== (rec.functionId >>> 0) || top.callId !== (rec.callId >>> 0)) {
+      const top = stack.pop();
+      const inclusiveTicks = top ? BigInt(((rec.tick32 >>> 0) - top.enterTick) >>> 0) : 0n;
+      if (!top || top.functionId !== (rec.functionId >>> 0) ||
+          top.callId !== (rec.callId >>> 0) || top.childTicks > inclusiveTicks) {
         // No remaining frame is a reliable parent for the next entry.
         unmatchedExits += 1;
         stack.length = 0;
         continue;
       }
-      stack.pop();
-      const inclusive = ((rec.tick32 >>> 0) - top.enterTick) >>> 0;
-      const self = (inclusive - top.childTicks) >>> 0;
-      const inclusiveTicks = BigInt(inclusive);
-      const selfTicks = BigInt(self);
+      const selfTicks = inclusiveTicks - top.childTicks;
       const existing = functions.find(top.functionId);
       if (existing) {
         existing.calls += 1;
@@ -138,7 +136,7 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
         if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
           throw new Error("Profile edge count exceeded the input record count");
         }
-        parent.childTicks = (parent.childTicks + inclusive) >>> 0;
+        parent.childTicks += inclusiveTicks;
       }
     }
   }

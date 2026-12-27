@@ -987,3 +987,46 @@ test("TEST-PROF-17: a mismatched function or call ID keeps completed work only",
     assert.equal(report.edgeCounts.find(65536 + 2), 1);
   }
 });
+
+test("TEST-PROF-18: inconsistent parent time discards all open ancestors", () => {
+  const report = aggregateProfileRecords([
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 0, callId: 0, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 1, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 2, tick32: 1 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 2, tick32: 11 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: 5 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 3, callId: 3, tick32: 6 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 3, callId: 3, tick32: 7 },
+  ]);
+  assert.equal(report.unmatchedExits, 1);
+  assert.equal(report.functions.size, 2);
+  assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 10n, selfTicks: 10n });
+  assert.deepEqual(report.functions.find(3), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+  assert.equal(report.edgeCounts.size, 1);
+  assert.equal(report.edgeCounts.find(65536 + 2), 1);
+});
+
+test("TEST-PROF-19: accept equal times but reject a full turn of child time", () => {
+  const half = 0x80000000;
+  const records = [
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 1, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 2, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 2, tick32: half },
+  ];
+  const equal = aggregateProfileRecords([
+    ...records, { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: half },
+  ]);
+  assert.equal(equal.unmatchedExits, 0);
+  assert.deepEqual(equal.functions.find(1), { calls: 1, inclusiveTicks: BigInt(half), selfTicks: 0n });
+  const full = aggregateProfileRecords([
+    ...records,
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 3, tick32: half },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 3, tick32: 0 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: 0 },
+  ]);
+  assert.equal(full.unmatchedExits, 1);
+  assert.equal(full.functions.size, 1);
+  assert.deepEqual(full.functions.find(2), { calls: 2, inclusiveTicks: 4294967296n, selfTicks: 4294967296n });
+  assert.equal(full.edgeCounts.size, 1);
+  assert.equal(full.edgeCounts.find(65536 + 2), 2);
+});

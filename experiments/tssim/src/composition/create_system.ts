@@ -10,9 +10,8 @@ import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import type { MemoryError } from "../tier1_interface/memory.ts";
 import { RuntimeMemory, type RuntimeBinding, type VmBinding } from "../tier2_runtime/memory.ts";
 import {
-  createMultiEventSink,
+  createTimedEventSink,
   startupDiagnostics,
-  NOOP_EVENT_SINK,
   RuntimeEventRing,
   type RuntimeEventSink,
 } from "../tier2_runtime/observability.ts";
@@ -190,7 +189,7 @@ function registerDedicatedHostCalls(
   }, { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
 }
 
-function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, eventRing: RuntimeEventRing | null) {
+function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, ringSink: RuntimeEventSink | null) {
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;
   let dbg: Debugger | null = null;
@@ -198,7 +197,7 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
 
   if (config.features.enableJit) {
     jit = new Wasm32JitPlugin(config, {
-      events: eventRing ?? undefined,
+      events: ringSink ?? undefined,
       measureInstructions: options.measureInstructions,
       enableRpn: options.enableRpn ?? true,
       compileMode: options.jitCompileMode ?? "eager",
@@ -339,7 +338,7 @@ function wireVsoc(
   coos: CoosKernel,
   dbg: Debugger | null,
   dbgStream: InMemoryDebuggerStream | null,
-  eventRing: RuntimeEventRing | null,
+  ringSink: RuntimeEventSink | null,
   lastReceived: (IpcMessage | undefined)[],
   requestGuestExit: RequestGuestExit,
   plan: ReturnType<typeof planTasks>,
@@ -350,7 +349,7 @@ function wireVsoc(
   registerDedicatedHostCalls(hostCalls, vsoc, ipc, config, lastReceived, requestGuestExit);
   bindSharedMappings(memory, vsoc);
   if (dbg) {
-    dbg.attach(vsoc, dbgStream ?? undefined, eventRing ?? undefined);
+    dbg.attach(vsoc, dbgStream ?? undefined, ringSink ?? undefined);
     if (!plan.debuggerSlot || !dbg.registerAsTask(coos, "debugger_task", plan.debuggerSlot).ok) {
       throw new Error("Cannot bind debugger task");
     }
@@ -370,17 +369,19 @@ function createObservability(
   options: CreateSystemOptions,
   logger: Logger,
   isSafePoint: () => boolean,
-): { readonly eventRing: RuntimeEventRing | null; readonly profiler: GuestProfiler | null; readonly eventSink: RuntimeEventSink } {
+): { readonly eventRing: RuntimeEventRing | null; readonly profiler: GuestProfiler | null; readonly eventSink: RuntimeEventSink; readonly ringSink: RuntimeEventSink | null } {
   const clock = options.clock ?? (() => process.hrtime.bigint());
   const clockIsEstimated = options.clock === undefined;
   const eventRing = config.features.enableObservability
-    ? new RuntimeEventRing(config.observabilityRingCapacity, 1_000_000_000, 0, isSafePoint, clock, clockIsEstimated)
+    ? new RuntimeEventRing(config.observabilityRingCapacity, 1_000_000_000, 0, isSafePoint)
     : null;
-  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, clock, config) : null;
-  const eventSink = eventRing && profiler
-    ? createMultiEventSink(eventRing, profiler, clock, clockIsEstimated)
-    : eventRing ?? profiler ?? NOOP_EVENT_SINK;
-  return { eventRing, profiler, eventSink };
+  const profiler = config.features.enableProfiler ? new GuestProfiler(options.logger ?? logger, config) : null;
+  const eventSink = createTimedEventSink(eventRing, profiler, clock, clockIsEstimated);
+  // Candidate startup, JIT and debugger events only go to the ring.
+  const ringSink = eventRing && profiler
+    ? createTimedEventSink(eventRing, null, clock, clockIsEstimated)
+    : eventRing ? eventSink : null;
+  return { eventRing, profiler, eventSink, ringSink };
 }
 
 function createConfiguredLogger(config: SystemConfig, printk: PrintkByteSink): Logger {
@@ -410,15 +411,15 @@ function createRuntime(
   requestGuestExit: RequestGuestExit,
 ) {
   const { config, options, guest, plan, coos, hostCalls, logger, hal, ipc, memory, lastReceived } = env;
-  const { eventSink, eventRing } = events;
+  const { eventSink, ringSink } = events;
   const metadata = env.acquireMetadata();
   let candidate: VsocRuntime | undefined;
   try {
-    const plugins = createExecutionPlugin(config, options, eventRing);
+    const plugins = createExecutionPlugin(config, options, ringSink);
     const interpreter = new WasmInterpreter(
       config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, logger,
     );
-    candidate = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), metadata, guest.index,
+    candidate = new VsocRuntime(config, interpreter, startupDiagnostics(ringSink), metadata, guest.index,
       options.passthrough, () => coos.getCurrentTask()?.id ?? null);
     let strings: ReturnType<typeof captureWasiStrings> | undefined = captureWasiStrings(options.wasiArgs, options.wasiEnv);
     candidate.onMemoryChanged = space => {
@@ -428,7 +429,7 @@ function createRuntime(
       hal.bindDynamicSpace(space);
     };
     wireVsoc(candidate, hostCalls, ipc, memory, config, coos, plugins.dbg, plugins.dbgStream,
-      eventRing, lastReceived, requestGuestExit, plan);
+      ringSink, lastReceived, requestGuestExit, plan);
     guest.reclaimPlatform = id => candidate?.currentMemory?.reclaimPassthrough(id);
     const files = options.wasiFiles?.length ? openWasiFiles(options.wasiFiles) : undefined;
     return { vsoc: candidate, accessStdio: createStdioAccess(), files, strings: () => strings, ...plugins };

@@ -2274,4 +2274,39 @@ theorem published_once (xs : Ledger) (c : Call) (h : c.pending = false)
 
 end GuestIpc
 
+/-! ### Runtime event clock policy (runtime_observability.md §3.2, §4.3) -/
+
+namespace RuntimeObservability
+
+-- Only the dispatcher owns a clock. The ring encodes a delivered event.
+def stamp (clock : Nat → Nat) (reads : Nat) : Option Nat → Nat × Nat
+  | some tick => (tick, reads)
+  | none => (clock reads, reads + 1)
+
+structure Time where
+  tick : Nat
+  valid : Bool
+  estimated : Bool
+  jit : Bool
+
+def header (hz domain : Nat) : Nat × Nat :=
+  (hz, if hz = 0 then 0 else domain)
+
+def encode (hz : Nat) (source : Option Nat) (estimated jit : Bool) : Time :=
+  match hz, source with
+  | _ + 1, some tick => ⟨tick % (2^64), true, estimated, jit⟩
+  | _, _ => ⟨0, false, false, jit⟩
+
+theorem zero_frequency (domain : Nat) (source : Option Nat) (est jit : Bool) :
+    header 0 domain = (0, 0) ∧ encode 0 source est jit = ⟨0, false, false, jit⟩ := by
+  cases source <;> exact ⟨rfl, rfl⟩
+
+theorem missing_time (hz : Nat) (est jit : Bool) :
+    encode hz none est jit = ⟨0, false, false, jit⟩ := by cases hz <;> rfl
+
+theorem supplied_time (hz t : Nat) (est jit : Bool) :
+    encode (hz + 1) (some t) est jit = ⟨t % (2^64), true, est, jit⟩ := by rfl
+
+end RuntimeObservability
+
 end Fireball.Tier2

@@ -62,7 +62,7 @@ flowchart LR
 ### 4.2 単一シンク結線と併用時のファンアウト
 Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） により、集計対象は公開済みゲストの実行に限る。候補の start はホスト集計器に渡る前に配送対象から外れる。呼出し辺は公開済みの呼出しだけから作る。
 
-`GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。時刻は [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) §3.3 で確定した値を使い、ログの tick はリングの 64 ビット時刻の下位 32 ビットと一致する。プロファイル単体構成では `EventRingSink` を生成しない。
+`GuestProfiler` は `{RuntimeEventSink}` の `record(event)` を直接実装し、イベント発生順に `0x0501` / `0x0502` を `LoggerPort` へ渡す。`EventRingSink` と同時に有効な構成では、コンポジションルート（`RuntimeComposer`）が静的ファンアウトで双方の `record(event)` へ同一イベントを配送する。時刻は [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) §3.3 で確定した値を使い、ログの tick はリングの 64 ビット時刻の下位 32 ビットと一致する。プロファイル単体構成でも配送側が時刻を付け、`EventRingSink` は生成しない。プロファイラ自身は時計を持たない。時刻が欠けたイベントを直接渡された場合は、有効な 0 と区別できないためログを生成しない。
 
 ## 5. インターフェース定義
 

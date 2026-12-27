@@ -1,5 +1,6 @@
 # Runtime 観測イベント・ABI契約 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
+     concept: concepts/runtime_observability_concept.py
      implementation: experiments/tssim/src/tier2_runtime/observability.ts
      implementation: experiments/tssim/src/composition/create_system.ts
      contract-only: true
@@ -102,7 +103,9 @@ Runtime Event Sink は C++ Runtime 構成の単一型スロットとして選ぶ
 
 （関数入退出のログ変換だけを行う構成では `EventRingSink` を合成せず、Tier 3 の `GuestProfiler` を同スロットへ直接結線する。両方を併用する場合はコンパイル時の静的ファンアウトで双方の `record(event)` を順に呼ぶ。）
 
-時刻を収集するファンアウトでは、最初の配送前に時刻を確定する。有効な入力時刻は 0 も含めてそのまま使い、推定値かどうかも引き継ぐ。時刻が未設定の場合だけ時計を 1 回読み、推定時計なら `ESTIMATED` を付ける。既存の `JIT` 等のフラグを保ち、両シンクは同じ時刻を使う。配送先では再取得しない。リングは有効な時刻を `TICK_VALID` 付きで記録する。
+時刻を収集する構成では、配送側だけが時計を持つ。単独配送とファンアウトのどちらでも、入力に時刻があれば 0 を含めてそのまま使い、推定フラグを引き継ぐ。未設定の場合だけ配送前に時計を 1 回読み、推定時計なら `ESTIMATED` を付ける。両シンクは時計を持たず、時刻を補わない。候補の起動診断、JIT、デバッガからリングだけに送るイベントにも同じ配送規則を適用する。
+
+リングの周波数と時計 ID は符号なし 32 ビットで表せる値に限定する。周波数 0 は時刻なし構成とし、時計 ID は 0 とする。時刻付き配送との結線は構成時に拒否する。時刻なし構成、または時刻付き構成で入力時刻が欠けたレコードでは、時刻を 0 にして `TICK_VALID` と `ESTIMATED` を落とす。有効な時刻 0 は `TICK_VALID` を立てて区別する。いずれも `JIT` は保つ。
 
 | 保持状態 | 内容 | 更新箇所 |
 | :--- | :--- | :--- |
@@ -198,7 +201,7 @@ C++ はバッファを保持せず、ホスト側オブジェクトの生成や�
 | 8 | 2 | `header_size` | 32 |
 | 10 | 2 | `record_size` | 32 |
 | 12 | 2 | `record_kind` | 1: Runtime イベント |
-| 14 | 2 | `flags` | 時刻・overflow 等の有効状態 |
+| 14 | 2 | `flags` | `TICK_VALID` は周波数が正の構成を示す。各時刻の有効性はレコードごとに判定する。 |
 | 16 | 4 | `record_count` | 後続レコード数 |
 | 20 | 4 | `dropped_count` | Runtime イベントリングで記録できなかった件数 |
 | 24 | 4 | `clock_frequency_hz` | tick の周波数。時刻なしの場合は 0 |
@@ -291,10 +294,13 @@ Runtime の実行結果には影響させない。
 
 Runtimeイベントの意味、リング容量超過、バッチABIの境界検証は、対応するテスト仕様で検証する。独立したイベント保持順序の形式モデルは設定されていない。
 
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。リングの符号化関数は時計を引数に取らない。
+
 ### 7.1 検証対象の不変条件
 
 | 不変条件 | 検証方法 | 状態 |
 | :--- | :--- | :--- |
+| 時刻の有効性 | 入力時刻とフラグを変えてヘッダ、時刻、JIT フラグを照合する | TEST-OBS-09、TEST-OBS-10 |
 | 無効構成の除去 | 型構成と生成コードを比較し、無効構成にシンク状態とイベント発行経路がないことを確認する | 対応するC++ビルド検査 |
 | Runtime イベントの意味的一致 | 同一入力における各実行器の関数境界・終了理由・呼出相関を比較する | Runtimeイベントテスト |
 | ABI 配置一致 | C++ `sizeof`/`alignof`/`offsetof` 検査と little-endian の固定バイト列照合を行う | ABIテスト |

@@ -59,22 +59,22 @@ abbrev Call := Fin 65536 × Nat
 -- summary are unbounded naturals, including across repeated clock wraps.
 def period : Nat := 4294967296
 
--- The clock is a stream indexed by the number of reads so far.
--- A supplied timestamp (including zero) leaves the next sample untouched.
-def stamp (clock : Nat → Nat) (reads : Nat) : Option Nat → Nat × Nat
-  | some tick => (tick, reads)
-  | none => (clock reads, reads + 1)
-
-def fanout (clock : Nat → Nat) (reads : Nat) (source : Option Nat) : Nat × Nat × Nat :=
+open Fireball.Tier2.RuntimeObservability in
+def fanout (hz : Nat) (clock : Nat → Nat) (reads : Nat) (source : Option Nat)
+    (est jit : Bool) : Nat × Nat × Nat :=
   let (tick, next) := stamp clock reads source
-  (tick % (period * period), tick % period, next)
+  let ring := encode (hz + 1) (some tick) est jit
+  (ring.tick, tick % period, next)
 
-theorem fanout_time (clock : Nat → Nat) (reads : Nat) (source : Option Nat) :
-    let (ring, profile, next) := fanout clock reads source
+open Fireball.Tier2.RuntimeObservability in
+theorem fanout_time (hz : Nat) (clock : Nat → Nat) (reads : Nat) (source : Option Nat)
+    (est jit : Bool) :
+    let (ring, profile, next) := fanout hz clock reads source est jit
     profile = ring % period ∧
     ring = source.getD (clock reads) % (period * period) ∧
     next = reads + (if source.isSome then 0 else 1) := by
-  cases source <;> simp [fanout, stamp, Nat.mod_mod_of_dvd _ (Nat.dvd_mul_right period period)]
+  have width : (2:Nat)^64 = period * period := by decide
+  cases source <;> simp [fanout, stamp, supplied_time, width, Nat.mod_mod_of_dvd _ (Nat.dvd_mul_right period period)]
 
 def elapsed (start finish : Nat) : Nat :=
   (finish % period + period - start % period) % period

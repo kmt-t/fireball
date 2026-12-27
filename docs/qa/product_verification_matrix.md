@@ -39,8 +39,8 @@
 | Tier 2 Runtime | `runtime_vmmio` | `vmmio_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vsoc` | N/A（旧統合モデルを現行契約との不一致により削除） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（C++生成物モデル未実装） | `runtime_plugin_architecture_test_spec.md` | contract_only |
-| Tier 2 Runtime | `runtime_observability` | N/A（契約文書が責務と境界を定義） | N/A（内部実行イベント未統合） | `runtime_observability_test_spec.md` | contract_only |
-| Tier 3 Plugins | `guest_profiler` | `guest_profiler_concept.py` | N/A（並行・活性領域外。ID の符号化は Lean で検証） | `guest_profiler_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_observability` | `runtime_observability_concept.py` | N/A（並行・活性領域外。時刻の有効性は Lean で検証） | `runtime_observability_test_spec.md` | contract_only |
+| Tier 3 Plugins | `guest_profiler` | `guest_profiler_concept.py` | N/A（並行・活性領域外。ID の符号化・時刻の共有と集計は Lean で検証） | `guest_profiler_test_spec.md` | required |
 | Tier 3 Plugins | `jit_compiler` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 3 Plugins | `jit_runtime` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
@@ -102,6 +102,7 @@
 | concept | [loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) |
 | concept | [logging_concept.py](docs/components/tier2_runtime/concepts/logging_concept.py) |
 | concept | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) |
+| concept | [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) |
 | concept | [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) |
 | concept | [vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) |
 | concept | [host_vfs_concept.py](docs/components/tier3_platform/concepts/host_vfs_concept.py) |

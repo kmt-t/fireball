@@ -19,6 +19,10 @@
 | TEST-OBS-06 | 安全点と所有権 | 実行中／停止中 | ホスト呼出し中と復帰後に同じリングの export を要求する | 実行中は未配送分を消費せず拒否し、安全点で一括配送する。バッファを保持せず、ホットパスでホスト側を呼ばない | 正本の配送契約 |
 | TEST-OBS-07 | 無効機能の除去 | Sink有効／無効 | 同時生成・実行し、生成物とROM/RAMを比べる | 無効構成にSink、リング、時計、発行経路を含めない | 正本の構成契約 |
 | TEST-OBS-08 | JIT履歴との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 履歴更新、容量超過、無効化を実行する | JIT 履歴（`{HotspotHistory}`）の操作が `{RuntimeEventSink}` と実行経路を変えず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
+| TEST-OBS-09 | 時刻なし構成 | 周波数と時計 ID が 0 | 時刻 123、0、未設定の各イベントに時刻有効・推定・JIT を付けて記録する | ヘッダの時刻情報と全時刻が 0。各レコードのフラグは JIT のみ | `{RuntimeEventSink}` |
+| TEST-OBS-10 | 時計構成と時刻欠落 | 時刻なし構成と 144 MHz 構成 | 構成の不整合と範囲外の値を試し、144 MHz のリングに時刻 0 と未設定を直接渡す | 不正な構成は生成時に拒否する。時刻 0 のみ有効で未設定時は時刻を補わない | `{RuntimeEventSink}` |
+
+TEST-OBS-09 と TEST-OBS-10 は [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) で符号化規則を検証し、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で結線と出力バイト列を照合する。
 
 ### モジュール間の障害伝播
 

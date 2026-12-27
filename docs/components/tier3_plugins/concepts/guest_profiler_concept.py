@@ -7,6 +7,11 @@ from docs.components.tier2_runtime.concepts.loader_concept import (
     FB_CONF_MAX_FUNCTIONS,
     FB_CONF_MAX_MODULES,
 )
+from docs.components.tier2_runtime.concepts.runtime_observability_concept import (
+    ESTIMATED,
+    RingTime,
+    stamp,
+)
 
 BACKS = ["components/tier3_plugins/guest_profiler.md"]
 
@@ -26,10 +31,9 @@ def fanout_time(
     clock_estimated: bool = False,
 ) -> FanoutTime:
     """Both sinks consume one timestamp, retaining the source of a supplied tick."""
-    tick = clock() if supplied is None else supplied
-    return FanoutTime(
-        tick % (1 << 64), tick % (1 << 32), estimated or (supplied is None and clock_estimated)
-    )
+    tick, flags = stamp(clock, supplied, ESTIMATED if estimated else 0, clock_estimated)
+    ring_tick, ring_flags = RingTime(1_000_000_000).encode(tick, flags)
+    return FanoutTime(ring_tick, tick % (1 << 32), bool(ring_flags & ESTIMATED))
 
 
 def test_fanout_time() -> None:

@@ -12,7 +12,7 @@ import {
   EVENT_EXPORT_NOT_AT_SAFE_POINT,
   EVENT_EXPORT_OK,
   EVENT_EXPORT_UNSUPPORTED_VERSION,
-  createMultiEventSink,
+  createTimedEventSink,
   EVENT_FLAG_JIT,
   EVENT_FLAG_ESTIMATED,
   EVENT_FLAG_TICK_VALID,
@@ -379,8 +379,8 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
 
 test("RuntimeEventRing records timestamps, estimated flags, invalid handle status, and profiler ticks", () => {
   let tick = 100n;
-  const ring = new RuntimeEventRing(4, 1_000_000, 1, () => true, () => (tick += 5n));
-  ring.record({ kind: EVENT_KIND_TRAP, flags: EVENT_FLAG_ESTIMATED, guestPc: 8, value: 1 });
+  const ring = new RuntimeEventRing(4, 1_000_000, 1);
+  createTimedEventSink(ring, null, () => (tick += 5n)).record({ kind: EVENT_KIND_TRAP, flags: EVENT_FLAG_ESTIMATED, guestPc: 8, value: 1 });
   assert.equal(ring.exportBatchWithHandle(false, 1, new Uint8Array(64)).status, EVENT_EXPORT_INVALID_HANDLE);
   const out = new Uint8Array(64);
   assert.equal(ring.exportBatchWithHandle(true, 1, out).status, EVENT_EXPORT_OK);
@@ -389,8 +389,8 @@ test("RuntimeEventRing records timestamps, estimated flags, invalid handle statu
   assert.equal(dv.getBigUint64(32 + 24, true), 105n);
 
   const profCalls: number[][] = [];
-  const profiler = new GuestProfiler({ logEvent: (_l, id, a0, a1, a2) => profCalls.push([id, a0, a1, a2]) }, () => 0x1_0000_0042n);
-  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 2, correlationId: 9 });
+  const profiler = new GuestProfiler({ logEvent: (_l, id, a0, a1, a2) => profCalls.push([id, a0, a1, a2]) });
+  createTimedEventSink(null, profiler, () => 0x1_0000_0042n).record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 2, correlationId: 9 });
   assert.deepEqual(profCalls, [[PROF_LOG_FUNCTION_ENTER, 2, 9, 0x42]]);
 });
 
@@ -853,12 +853,12 @@ test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at confi
   const records: ProfileLogRecord[] = [];
   const profiler = new GuestProfiler({
     logEvent: (_, eventId, functionId, callId, tick32) => records.push({ eventId, functionId, callId, tick32 }),
-  }, undefined, limits);
+  }, limits);
   for (const [kind, correlationId] of [[EVENT_KIND_FUNCTION_ENTER, 1], [EVENT_KIND_FUNCTION_ENTER, 2], [EVENT_KIND_FUNCTION_EXIT, 2], [EVENT_KIND_FUNCTION_EXIT, 1]] as const) {
-    profiler.record({ kind, correlationId, moduleId: 255, functionId: 255 });
+    profiler.record({ kind, correlationId, timestampTicks: 0n, moduleId: 255, functionId: 255 });
   }
-  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0xffffffff, functionId: 0 });
-  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId: 0, functionId: 256 });
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n, moduleId: 0xffffffff, functionId: 0 });
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n, moduleId: 0, functionId: 256 });
   assert.deepEqual(records.map(r => r.functionId), [65535, 65535, 65535, 65535]);
   assert.deepEqual(decodeProfileFunction(65535, limits), { moduleId: 255, functionIndex: 255 });
   assert.throws(() => decodeProfileFunction(65536, limits), RangeError);
@@ -1075,11 +1075,13 @@ test("TEST-PROF-20: system fan-out samples once per event across tick32 wrap", (
 test("TEST-PROF-21: supplied zero keeps its flags and estimated samples retain JIT", () => {
   let reads = 0;
   const clock = () => 0x1_0000_0042n + BigInt(reads++);
-  const ring = new RuntimeEventRing(2, 1_000_000_000, 0, () => true, clock, true);
+  const ring = new RuntimeEventRing(2, 1_000_000_000, 0);
   const ticks: number[] = [];
-  const profiler = new GuestProfiler({ logEvent: (_l, _id, _fn, _call, tick) => ticks.push(tick) }, clock);
-  const sink = createMultiEventSink(ring, profiler, clock, true);
+  const profiler = new GuestProfiler({ logEvent: (_l, _id, _fn, _call, tick) => ticks.push(tick) });
+  const sink = createTimedEventSink(ring, profiler, clock, true);
   const common = { moduleId: 0, functionId: 0, correlationId: 1, flags: EVENT_FLAG_JIT };
+  profiler.record({ ...common, kind: EVENT_KIND_FUNCTION_ENTER });
+  assert.deepEqual(ticks, []);
   sink.record({ ...common, kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n });
   assert.equal(reads, 0);
   sink.record({ ...common, kind: EVENT_KIND_FUNCTION_EXIT });
@@ -1094,4 +1096,41 @@ test("TEST-PROF-21: supplied zero keeps its flags and estimated samples retain J
   assert.equal(view.getBigUint64(second + 24, true), 0x1_0000_0042n);
   assert.equal(view.getUint16(first + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID);
   assert.equal(view.getUint16(second + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED);
+});
+
+test("TEST-OBS-09: untimed FBEO ignores supplied ticks and clears only time flags", () => {
+  const ring = new RuntimeEventRing(4);
+  const flags = EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED | EVENT_FLAG_JIT;
+  for (const timestampTicks of [123n, 0n, undefined]) {
+    ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, flags, timestampTicks });
+  }
+  const out = new Uint8Array(EVENT_HEADER_BYTES + 3 * EVENT_RECORD_BYTES);
+  assert.equal(ring.exportBatch(1, out).status, EVENT_EXPORT_OK);
+  const view = new DataView(out.buffer);
+  assert.equal(view.getUint16(14, true), 0);
+  assert.equal(view.getUint32(24, true), 0);
+  assert.equal(view.getUint32(28, true), 0);
+  for (let off = EVENT_HEADER_BYTES; off < out.length; off += EVENT_RECORD_BYTES) {
+    assert.equal(view.getUint16(off + 2, true), EVENT_FLAG_JIT);
+    assert.equal(view.getBigUint64(off + 24, true), 0n);
+  }
+});
+
+test("TEST-OBS-10: reject inconsistent clocks and distinguish supplied zero from missing time", () => {
+  const clock = () => 7n;
+  assert.throws(() => new RuntimeEventRing(1, 0, 1), RangeError);
+  assert.throws(() => createTimedEventSink(new RuntimeEventRing(1), null, clock), RangeError);
+  for (const bad of [-1, 1.5, 0x1_0000_0000, NaN]) {
+    assert.throws(() => new RuntimeEventRing(1, bad), RangeError);
+    assert.throws(() => new RuntimeEventRing(1, 1, bad), RangeError);
+  }
+  const ring = new RuntimeEventRing(2, 144_000_000, 1);
+  ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n });
+  ring.record({ kind: EVENT_KIND_FUNCTION_EXIT, flags: EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED });
+  const bytes = new Uint8Array(EVENT_HEADER_BYTES + 2 * EVENT_RECORD_BYTES);
+  assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+  const view = new DataView(bytes.buffer);
+  assert.equal(view.getUint16(14, true), EVENT_FLAG_TICK_VALID);
+  assert.equal(view.getUint16(EVENT_HEADER_BYTES + 2, true), EVENT_FLAG_TICK_VALID);
+  assert.equal(view.getUint16(EVENT_HEADER_BYTES + EVENT_RECORD_BYTES + 2, true), 0);
 });

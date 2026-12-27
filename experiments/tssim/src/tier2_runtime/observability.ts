@@ -3,7 +3,7 @@
  * - Single typed `RuntimeEventSink` port carrying only coarse semantic boundary events.
  * - Concrete sinks: `RuntimeEventRing` (32-byte LE fixed ring + safe-point `FBEO` batch export),
  *   Tier 3 `GuestProfiler` (direct `0x0501`/`0x0502` log emission without a 32-byte ring),
- *   `createMultiEventSink` (static fan-out when both are enabled), or `NOOP_EVENT_SINK`.
+ *   `createTimedEventSink` (static fan-out when both are enabled), or `NOOP_EVENT_SINK`.
  */
 export const EVENT_KIND_MODULE_LOADED = 1;
 export const EVENT_KIND_FUNCTION_ENTER = 2;
@@ -52,27 +52,30 @@ export const NOOP_EVENT_SINK: RuntimeEventSink = {
 
 // start runs before the candidate has a published module ID. Never send
 // this stream to a profiler tracking the suspended guest's call stack.
-export function startupDiagnostics(ring: RuntimeEventRing | null): RuntimeEventSink {
+export function startupDiagnostics(ring: RuntimeEventSink | null): RuntimeEventSink {
   if (!ring) return NOOP_EVENT_SINK;
   return { record: ev => ring.record({ ...ev, moduleId: undefined }) };
 }
 
-export function createMultiEventSink(
-  primary: RuntimeEventSink,
-  secondary: RuntimeEventSink,
+// Single clock owner, including single-destination configurations.
+export function createTimedEventSink(
+  ring: RuntimeEventRing | null,
+  profiler: RuntimeEventSink | null,
   clock: () => bigint,
   clockIsEstimated = false,
 ): RuntimeEventSink {
+  if (!ring && !profiler) return NOOP_EVENT_SINK;
+  if (ring && !ring.timed) throw new RangeError("Timed delivery requires a timed ring");
   return {
     record(ev: RuntimeEventV1): void {
-      // Stamp once before delivery. A supplied tick, including zero, owns its provenance.
+      if (!ring && ev.kind !== EVENT_KIND_FUNCTION_ENTER && ev.kind !== EVENT_KIND_FUNCTION_EXIT) return;
       const stamped = ev.timestampTicks !== undefined ? ev : {
         ...ev,
         timestampTicks: clock(),
         flags: (ev.flags ?? 0) | EVENT_FLAG_TICK_VALID | (clockIsEstimated ? EVENT_FLAG_ESTIMATED : 0),
       };
-      primary.record(stamped);
-      secondary.record(stamped);
+      ring?.record(stamped);
+      profiler?.record(stamped);
     },
   };
 }
@@ -93,28 +96,34 @@ export class RuntimeEventRing implements RuntimeEventSink {
   private count = 0;
   droppedCount = 0;
   private readonly isSafePoint: () => boolean;
-  private readonly clock?: () => bigint;
-  private readonly clockIsEstimated: boolean;
 
   constructor(
     capacity: number,
     clockFrequencyHz = 0,
     clockDomain = 0,
     isSafePoint: () => boolean = () => true,
-    clock?: () => bigint,
-    clockIsEstimated = false,
   ) {
+    for (const value of [clockFrequencyHz, clockDomain]) {
+      if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+        throw new RangeError("Clock frequency and domain must fit u32");
+      }
+    }
+    if (clockFrequencyHz === 0 && clockDomain !== 0) {
+      throw new RangeError("An untimed ring requires clock domain zero");
+    }
     this.isSafePoint = isSafePoint;
-    this.clock = clock;
-    this.clockIsEstimated = clockIsEstimated;
     if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) {
       throw new Error("RuntimeEventRing capacity must be a power of 2");
     }
     this.capacity = capacity;
-    this.clockFrequencyHz = clockFrequencyHz >>> 0;
-    this.clockDomain = clockDomain >>> 0;
+    this.clockFrequencyHz = clockFrequencyHz;
+    this.clockDomain = clockDomain;
     this.buffer = new Uint8Array(capacity * EVENT_RECORD_BYTES);
     this.view = new DataView(this.buffer.buffer);
+  }
+
+  get timed(): boolean {
+    return this.clockFrequencyHz > 0;
   }
 
   get pendingCount(): number {
@@ -123,12 +132,11 @@ export class RuntimeEventRing implements RuntimeEventSink {
 
   private writeEventRecord(off: number, ev: RuntimeEventV1): void {
     const u32 = (v: number | undefined, fallback: number): number => (v ?? fallback) >>> 0;
-    const ticks = ev.timestampTicks ?? this.clock?.();
+    const ticks = this.timed ? ev.timestampTicks : undefined;
     const baseFlags = ev.flags ?? 0;
-    const withTick = ticks !== undefined ? (baseFlags | EVENT_FLAG_TICK_VALID) : baseFlags;
-    const flags = ticks !== undefined && this.clockIsEstimated && ev.timestampTicks === undefined
-      ? (withTick | EVENT_FLAG_ESTIMATED)
-      : withTick;
+    const flags = ticks === undefined
+      ? baseFlags & ~(EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED)
+      : baseFlags | EVENT_FLAG_TICK_VALID;
     this.view.setUint16(off + 0, ev.kind & 0xffff, true);
     this.view.setUint16(off + 2, flags & 0xffff, true);
     this.view.setUint32(off + 4, u32(ev.moduleId, 0xffff_ffff), true);
@@ -173,7 +181,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
     dv.setUint16(8, EVENT_HEADER_BYTES, true);
     dv.setUint16(10, EVENT_RECORD_BYTES, true);
     dv.setUint16(12, 1, true); // record_kind = Runtime events
-    dv.setUint16(14, (this.clockFrequencyHz > 0 ? EVENT_FLAG_TICK_VALID : 0), true);
+    dv.setUint16(14, (this.timed ? EVENT_FLAG_TICK_VALID : 0), true);
     dv.setUint32(16, this.count >>> 0, true);
     dv.setUint32(20, this.droppedCount >>> 0, true);
     dv.setUint32(24, this.clockFrequencyHz, true);

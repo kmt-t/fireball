@@ -20,15 +20,13 @@ export { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type 
 
 export class GuestProfiler implements RuntimeEventSink {
   private readonly logger: LoggerPort;
-  private readonly clock?: () => bigint;
 
   private readonly limits: ProfileLimits;
 
-  constructor(logger: LoggerPort, clock?: () => bigint, limits: ProfileLimits = DEFAULT_SYSTEM_CONFIG) {
+  constructor(logger: LoggerPort, limits: ProfileLimits = DEFAULT_SYSTEM_CONFIG) {
     validateProfileLimits(limits);
     this.limits = limits;
     this.logger = logger;
-    this.clock = clock;
   }
 
   record(ev: RuntimeEventV1): void {
@@ -38,7 +36,8 @@ export class GuestProfiler implements RuntimeEventSink {
     // Missing or unpublished identities must never alias module zero.
     if (moduleId === undefined || !Number.isInteger(moduleId) || moduleId < 0 || moduleId >= maxModules ||
         functionId === undefined || !Number.isInteger(functionId) || functionId < 0 || functionId >= maxFunctions) return;
-    const ticks = ev.timestampTicks ?? this.clock?.() ?? 0n;
+    const ticks = ev.timestampTicks;
+    if (ticks === undefined) return; // No representation for missing time in the fixed log.
     this.logger.logEvent(
       LOG_LEVEL_DEBUG,
       ev.kind === EVENT_KIND_FUNCTION_ENTER ? PROF_LOG_FUNCTION_ENTER : PROF_LOG_FUNCTION_EXIT,

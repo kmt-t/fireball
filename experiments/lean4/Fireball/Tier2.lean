@@ -29,6 +29,187 @@ theorem disjoint_no_shared_addr {a b : Region} (h : disjoint a b) (addr : Nat)
     ¬(b.base ≤ addr ∧ addr < b.limit) := by
   rcases h with h1 | h2 <;> omega
 
+/-! ### WASI scatter/gather with a live guest descriptor table -/
+namespace Iovec
+
+abbrev Ram := Nat → UInt8
+
+structure Table where
+  base : Nat
+  count : Nat
+
+def Table.stop (t : Table) := t.base + 8 * t.count
+
+structure Vec where
+  ptr : Nat
+  len : Nat
+
+def word (m : Ram) (p : Nat) :=
+  (m p).toNat + 256 * (m (p+1)).toNat + 65536 * (m (p+2)).toNat +
+    16777216 * (m (p+3)).toNat
+
+def fetch (m : Ram) (t : Table) (i : Nat) : Vec :=
+  ⟨word m (t.base + 8*i), word m (t.base + 8*i + 4)⟩
+
+def Same (t : Table) (m n : Ram) :=
+  ∀ a, t.base ≤ a → a < t.stop → m a = n a
+
+theorem same_fetch {t : Table} {m n : Ram} {i : Nat}
+    (h : Same t m n) (hi : i < t.count) : fetch m t i = fetch n t i := by
+  have hw : ∀ p, t.base ≤ p → p+4 ≤ t.stop → word m p = word n p := by
+    intro p lo up
+    unfold word
+    rw [h p lo (by omega), h (p+1) (by omega) (by omega),
+        h (p+2) (by omega) (by omega), h (p+3) (by omega) (by omega)]
+  unfold fetch
+  unfold Table.stop at hw
+  rw [hw (t.base + 8*i) (by omega) (by omega),
+      hw (t.base + 8*i + 4) (by omega) (by omega)]
+
+def requested (m : Ram) (t : Table) : Nat → Nat
+  | 0 => 0
+  | i+1 => requested m t i + (fetch m t i).len
+
+def Valid (read : Bool) (t : Table) (m : Ram) (limit out : Nat) :=
+  t.stop ≤ limit ∧ out + 4 ≤ limit ∧ requested m t t.count < 2^32 ∧
+    ∀ i, i < t.count →
+      let v := fetch m t i
+      v.ptr + v.len ≤ limit ∧
+        (read = true → v.len = 0 ∨ v.ptr + v.len ≤ t.base ∨ t.stop ≤ v.ptr)
+
+theorem overlap_rejected {t : Table} {m : Ram} {limit out i : Nat}
+    (hi : i < t.count) (hne : (fetch m t i).len ≠ 0)
+    (left : (fetch m t i).ptr < t.stop)
+    (right : t.base < (fetch m t i).ptr + (fetch m t i).len) :
+    ¬ Valid true t m limit out := by
+  intro valid
+  have sep := (valid.2.2.2 i hi).2 rfl
+  omega
+
+/-- Only the transferred prefix can change guest RAM. Zero taken models
+    skipped entries after a short read. The final count store follows this pass. -/
+def transfer (read : Bool) (m : Ram) (v : Vec) (data : Ram) (taken : Nat) : Ram :=
+  fun a => if read = true ∧ v.ptr ≤ a ∧ a < v.ptr + v.len ∧ a - v.ptr < taken
+    then data (a - v.ptr) else m a
+
+def pass (read : Bool) (t : Table) (m : Ram) (data : Nat → Ram) (taken : Nat → Nat) :
+    Nat → Ram
+  | 0 => m
+  | i+1 =>
+    let now := pass read t m data taken i
+    transfer read now (fetch now t i) (data i) (taken i)
+
+theorem table_stable {read : Bool} {t : Table} {m : Ram} {limit out k : Nat}
+    (valid : Valid read t m limit out) (data : Nat → Ram) (taken : Nat → Nat)
+    (hk : k ≤ t.count) : Same t (pass read t m data taken k) m := by
+  induction k with
+  | zero => intro a _ _; rfl
+  | succ i ih =>
+    have hi : i < t.count := hk
+    have prev := ih (by omega)
+    simp only [pass, same_fetch prev hi]
+    intro a lo up
+    unfold transfer
+    split
+    · next h =>
+        have sep := (valid.2.2.2 i hi).2 h.1
+        omega
+    · exact prev a lo up
+
+theorem second_pass_fetch {read : Bool} {t : Table} {m : Ram} {limit out i : Nat}
+    (valid : Valid read t m limit out) (data : Nat → Ram) (taken : Nat → Nat)
+    (hi : i < t.count) :
+    fetch (pass read t m data taken i) t i = fetch m t i :=
+  same_fetch (table_stable valid data taken (Nat.le_of_lt hi)) hi
+
+/-- Actual bytes per entry, including zeros for skipped entries. -/
+def transferred (taken : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | i+1 => transferred taken i + taken i
+
+theorem empty_pass (t : Table) (m : Ram) (data : Nat → Ram) (taken : Nat → Nat)
+    (k : Nat) (h : transferred taken k = 0) : pass true t m data taken k = m := by
+  induction k with
+  | zero => rfl
+  | succ i ih =>
+    rw [transferred] at h
+    have hz : taken i = 0 := by omega
+    funext a
+    simp [pass, ih (by omega), transfer, hz]
+
+def storeCount (m : Ram) (out n : Nat) : Ram :=
+  fun a => if out ≤ a ∧ a < out + 4 then UInt8.ofNat (n / 256^(a-out)) else m a
+
+/-- Preview 1 fdstat fields for the three standard streams. Only the creator grants rights. -/
+structure FdStat where
+  flags : Nat
+  baseRights : Nat
+  inheritingRights : Nat
+
+def stdioStat (fd : Fin 3) : FdStat :=
+  if fd.val = 0 then ⟨4, 2^1, 0⟩ else ⟨0, 2^6, 0⟩
+
+def setFlags (s : FdStat) (flags : Nat) : Nat × FdStat :=
+  if s.baseRights.testBit 3 then (0, {s with flags := flags}) else (76, s)
+
+/-- FD_FDSTAT_SET_FLAGS (bit 3) is absent even for an unchanged flag value. -/
+theorem stdio_fixed (fd : Fin 3) (flags : Nat) :
+    (stdioStat fd).baseRights.testBit 3 = false ∧
+    setFlags (stdioStat fd) flags = (76, stdioStat fd) ∧
+    (stdioStat fd).flags = (if fd.val = 0 then 4 else 0) ∧
+    (stdioStat fd).baseRights = (if fd.val = 0 then 2 else 64) ∧
+    (stdioStat fd).inheritingRights = 0 := by
+  unfold stdioStat
+  split <;>
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- After successful loan and prevalidation. The pass is never rolled back. -/
+def fdRead (t : Table) (m : Ram) (out : Nat) (data : Nat → Ram) (taken : Nat → Nat)
+    (eof : Bool) : Nat × Ram :=
+  if requested m t t.count = 0 then (0, storeCount m out 0)
+  else
+    let now := pass true t m data taken t.count
+    let n := transferred taken t.count
+    if n = 0 ∧ eof = false then (6, now)
+    else (0, storeCount now out n)
+
+section
+variable {t : Table} {m : Ram} {out : Nat} {data : Nat → Ram} {taken : Nat → Nat}
+    {eof : Bool}
+
+theorem zero_request (h : requested m t t.count = 0) :
+    fdRead t m out data taken eof = (0, storeCount m out 0) := by
+  simp [fdRead, h]
+
+theorem eof_success (h : transferred taken t.count = 0) :
+    fdRead t m out data taken true = (0, storeCount m out 0) := by
+  simp [fdRead, h, empty_pass t m data taken t.count h]
+
+theorem again_iff :
+    (fdRead t m out data taken eof).1 = 6 ↔
+      requested m t t.count ≠ 0 ∧ transferred taken t.count = 0 ∧ eof = false := by
+  unfold fdRead
+  split
+  · next h => simp [h]
+  · next h =>
+      simp only [h, ne_eq, not_false_eq_true, true_and]
+      split <;> simp_all
+
+theorem again_ram (h : (fdRead t m out data taken eof).1 = 6) :
+    (fdRead t m out data taken eof).2 = m := by
+  obtain ⟨req, zero, live⟩ := again_iff.mp h
+  simp [fdRead, req, zero, live, empty_pass t m data taken t.count zero]
+
+theorem retry_valid {limit : Nat} (valid : Valid true t m limit out)
+    (h : (fdRead t m out data taken eof).1 = 6) :
+    Valid true t (fdRead t m out data taken eof).2 limit out := by
+  rw [again_ram h]
+  exact valid
+
+end
+
+end Iovec
+
 namespace RuntimeStack
 
 /-- One fixed array, measured in words or descriptors. Each nested activation
@@ -354,12 +535,31 @@ def store (s : Span) (ram data : Nat → Nat) :=
 
 abbrev Bytes := Nat → Nat
 
-/-- A leaf receives only the checked span and memory, never the mapping state. -/
-structure MemoryOps where
+structure BulkOps where
   read : Span → Bytes → Bytes
   write : Span → Bytes → Bytes → Bytes
 
-def bufferOps : MemoryOps := ⟨readByte, store⟩
+/-- A scalar read returns the sampled word and the resulting device state. -/
+structure MemoryOps where
+  fixedWidth : Option Nat
+  read : Span → Nat → Bytes → Nat × Bytes
+  write : Span → Nat → Bytes → Nat → Bytes
+  bulk : Option BulkOps
+
+def littleEndian (data : Bytes) : Nat → Nat
+  | 0 => 0
+  | n + 1 => littleEndian data n + data n % 256 * 256^n
+
+def bufferOps : MemoryOps where
+  fixedWidth := none
+  read s w ram := (littleEndian (readByte s ram) w, ram)
+  write s _ ram value := store s ram (fun i => value / 256^i % 256)
+  bulk := some ⟨readByte, store⟩
+
+def scalarAllowed (ops : MemoryOps) (offset width : Nat) : Bool :=
+  [1, 2, 4, 8].contains width && match ops.fixedWidth with
+  | none => true
+  | some n => width == n && offset % n == 0
 
 structure Backing where
   base : Nat
@@ -468,37 +668,163 @@ structure Domain where
   cache : Cache
   mask : Nat
 
-def lendHal (r : Domain) (room : Bool) (task vpn base size : Nat) : Option Domain :=
-  if room ∧ (r.memory 0).isNone ∧ (r.table vpn).isNone ∧
-      vpn / 65536 = 13 ∧ 0 < task ∧ task < 255 ∧ 0 < size ∧ size ≤ 4096 ∧
-      base + size ≤ 2^32 then
+/-- Static device description. The reference profile exposes one page per device.
+    Domain.memory models live translations, not the platform's immutable description. -/
+structure Device where
+  id : Nat
+  backing : Backing
+  mayRead : Bool
+  mayWrite : Bool
+
+structure Rights where
+  read : Bool
+  write : Bool
+
+def Rights.flags (p : Rights) := 8 + (if p.read then 4 else 0) + (if p.write then 2 else 0)
+
+theorem flags_range (p : Rights) : p.flags < 16 := by
+  unfold Rights.flags
+  split <;> split <;> decide
+
+def Device.valid (d : Device) :=
+  let b := d.backing
+  (if d.id = 0 then b.firstVpn / 65536 == 13 && b.padded
+   else b.firstVpn / 65536 == 15 && !b.padded) &&
+  decide (d.id < 4096 ∧ 0 < b.size ∧ b.size ≤ 4096 ∧ b.base + b.size ≤ 2^32)
+
+/-- Only the issuer can publish this mapping. The scheduler supplies current. -/
+def lendDevice (r : Domain) (room : Bool) (d : Device) (current : Option Nat) (p : Rights) :
+    Option Domain :=
+  let task := current.getD 0
+  let vpn := d.backing.firstVpn
+  if room ∧ d.valid ∧ (r.memory d.id).isNone ∧ (r.table vpn).isNone ∧
+      0 < task ∧ task < 255 ∧ (p.read ∨ p.write) ∧
+      (p.read → d.mayRead) ∧ (p.write → d.mayWrite) then
     some { r with
-      table := fun v => if v = vpn then some (pack 0 0 14 task) else r.table v
-      memory := fun i => if i = 0 then some ⟨base, size, true, vpn, bufferOps⟩ else r.memory i
+      table := fun v => if v = vpn then some (pack d.id 0 p.flags task) else r.table v
+      memory := fun i => if i = d.id then some d.backing else r.memory i
       cache := refill r.cache r.mask vpn none }
   else none
 
-theorem busy (r : Domain) (b : Backing) (held : r.memory 0 = some b)
-    (room : Bool) (task vpn base size : Nat) :
-    lendHal r room task vpn base size = none := by simp [lendHal, held]
+def halDevice (vpn base size : Nat) : Device :=
+  ⟨0, ⟨base, size, true, vpn, bufferOps⟩, true, true⟩
 
-theorem no_room (r : Domain) (task vpn base size : Nat) :
-    lendHal r false task vpn base size = none := by simp [lendHal]
+def lendHal (r : Domain) (room : Bool) (current : Option Nat) (vpn base size : Nat) :=
+  lendDevice r room (halDevice vpn base size) current ⟨true, true⟩
+
+theorem busy (r : Domain) (d : Device) (b : Backing) (held : r.memory d.id = some b)
+    (room : Bool) (current : Option Nat) (p : Rights) :
+    lendDevice r room d current p = none := by simp [lendDevice, held]
+
+theorem no_room (r : Domain) (d : Device) (current : Option Nat) (p : Rights) :
+    lendDevice r false d current p = none := by simp [lendDevice]
+
+theorem missing_actor (r : Domain) (room : Bool) (d : Device) (p : Rights) :
+    lendDevice r room d none p = none := by simp [lendDevice]
+
+private theorem published_lookup (r : Domain) (b : Backing) (i w : Nat)
+    (id : w / 1048576 = i) (page : w / 4096 % 256 = 0) (size : 0 < b.size) :
+    lookup (fun v => if v = b.firstVpn then some w else r.table v)
+      (fun k => if k = i then some b else r.memory k)
+      (refill r.cache r.mask b.firstVpn none) r.mask b.firstVpn =
+      some ⟨b.firstVpn, w, b⟩ := by
+  simp [lookup, refill, walk, decode, id, page, size, guard]
+
+theorem device_translation (r next : Domain) (room : Bool) (task : Nat) (d : Device) (p : Rights)
+    (lent : lendDevice r room d (some task) p = some next) :
+    lookup next.table next.memory next.cache next.mask d.backing.firstVpn =
+      some ⟨d.backing.firstVpn, pack d.id 0 p.flags task, d.backing⟩ ∧
+    next.memory d.id = some d.backing ∧ 0 < task ∧ task < 255 ∧
+    (p.read → d.mayRead) ∧ (p.write → d.mayWrite) ∧
+    next.table d.backing.firstVpn = some (pack d.id 0 p.flags task) ∧ d.id < 4096 := by
+  simp only [lendDevice, Option.getD_some] at lent
+  split at lent
+  · rename_i pre
+    rcases pre with ⟨_, valid, _, _, pos, bound, _, rd, wr⟩
+    simp only [Device.valid, Bool.and_eq_true, decide_eq_true_eq] at valid
+    have packed := roundtrip d.id 0 p.flags task valid.2.1 (by decide) (flags_range p)
+      (Nat.lt_trans bound (by decide : 255 < 256))
+    cases lent
+    exact ⟨published_lookup r d.backing d.id (pack d.id 0 p.flags task)
+      packed.2.1 packed.2.2.1 valid.2.2.1, ite_eq_left rfl, pos, bound, rd, wr, ite_eq_left rfl, valid.2.1⟩
+  · contradiction
 
 theorem hal_translation (r next : Domain) (room : Bool) (task vpn base size : Nat)
-    (lent : lendHal r room task vpn base size = some next) :
+    (lent : lendHal r room (some task) vpn base size = some next) :
     lookup next.table next.memory next.cache next.mask vpn =
       some ⟨vpn, pack 0 0 14 task, ⟨base, size, true, vpn, bufferOps⟩⟩ ∧
     next.memory 0 = some ⟨base, size, true, vpn, bufferOps⟩ := by
-  unfold lendHal at lent
-  split at lent
-  · rename_i pre
-    cases lent
-    have id : pack 0 0 14 task / 1048576 = 0 := by unfold pack; omega
-    have page : pack 0 0 14 task / 4096 % 256 = 0 := by unfold pack; omega
-    have pos : 0 < size := by omega
-    simp [lookup, refill, walk, decode, id, page, pos, guard]
-  · contradiction
+  have h := device_translation r next room task (halDevice vpn base size) ⟨true, true⟩ lent
+  exact ⟨h.1, h.2.1⟩
+
+/-- Return or synchronous exit before the scheduler reuses the task slot. -/
+def endDeviceLoan (r : Domain) (d : Device) (task : Nat) : Domain :=
+  let vpn := d.backing.firstVpn
+  match r.table vpn with
+  | some w =>
+    if task ≠ 0 ∧ w % 256 = task ∧ w / 1048576 = d.id then
+      { r with table := revoke r.table vpn
+               memory := fun i => if i = d.id then none else r.memory i
+               cache := refill r.cache r.mask vpn none }
+    else r
+  | none => r
+
+theorem exit_invalidates (r : Domain) (d : Device) (task w : Nat)
+    (present : r.table d.backing.firstVpn = some w)
+    (active : task ≠ 0 ∧ w % 256 = task ∧ w / 1048576 = d.id) :
+    let next := endDeviceLoan r d task
+    next.memory d.id = none ∧
+    lookup next.table next.memory next.cache next.mask d.backing.firstVpn = none := by
+  simp [endDeviceLoan, present, active.1, active.2.1, active.2.2, after_revoke]
+
+/-- Even a cache refilled during the loan cannot authorize a reused task ID. -/
+theorem reclaim_after_lend (r live : Domain) (room : Bool) (task : Nat) (d : Device)
+    (p : Rights) (cache : Cache) (lent : lendDevice r room d (some task) p = some live) :
+    let after := endDeviceLoan { live with cache := cache } d task
+    after.memory d.id = none ∧
+    lookup after.table after.memory after.cache after.mask d.backing.firstVpn = none := by
+  obtain ⟨_, _, pos, bound, _, _, present, limit⟩ := device_translation r live room task d p lent
+  have packed := roundtrip d.id 0 p.flags task limit (by decide) (flags_range p)
+    (Nat.lt_trans bound (by decide : 255 < 256))
+  exact exit_invalidates { live with cache := cache } d task (pack d.id 0 p.flags task)
+    present ⟨Nat.ne_of_gt pos, packed.2.2.2.2, packed.2.1⟩
+
+/-- The two standard streams using HAL. Stderr goes directly to printk.
+    None denotes a violated runtime invariant, never a WASI errno.
+    The synchronous I/O body supplies its errno and may refill the cache. -/
+inductive Stdio where
+  | stdin | stdout
+
+def stdio (r : Domain) (current : Option Nat) (base size : Nat) (stream : Stdio)
+    (io : Stdio → Domain → Nat × Cache) : Option (Nat × Domain) := do
+  let task ← current
+  if (r.memory 0).isSome then return (6, r)
+  let live ← lendHal r true (some task) 0xD0000 base size
+  let (errno, cache) := io stream live
+  return (errno, endDeviceLoan { live with cache := cache } (halDevice 0xD0000 base size) task)
+
+theorem stdio_missing_actor (r : Domain) (base size : Nat) (stream : Stdio)
+    (io : Stdio → Domain → Nat × Cache) :
+    lendHal r true none 0xD0000 base size = none ∧ stdio r none base size stream io = none :=
+  ⟨missing_actor _ _ _ _, rfl⟩
+
+theorem stdio_busy (r : Domain) (task base size : Nat) (stream : Stdio)
+    (io : Stdio → Domain → Nat × Cache) (b : Backing) (held : r.memory 0 = some b) :
+    stdio r (some task) base size stream io = some (6, r) := by simp [stdio, held]
+
+theorem stdio_releases (r live : Domain) (task base size : Nat) (stream : Stdio)
+    (io : Stdio → Domain → Nat × Cache) (free : r.memory 0 = none)
+    (lent : lendHal r true (some task) 0xD0000 base size = some live) :
+    ∃ after, stdio r (some task) base size stream io = some ((io stream live).1, after) ∧
+      after.memory 0 = none ∧ lookup after.table after.memory after.cache after.mask 0xD0000 = none := by
+  let d := halDevice 0xD0000 base size
+  refine ⟨endDeviceLoan {live with cache := (io stream live).2} d task, ?_, ?_⟩
+  · simp [stdio, free, lent, d]
+  · exact reclaim_after_lend r live true task d ⟨true, true⟩ (io stream live).2 lent
+
+theorem other_exit_preserves (r : Domain) (d : Device) (task w : Nat)
+    (present : r.table d.backing.firstVpn = some w) (other : w % 256 ≠ task) :
+    endDeviceLoan r d task = r := by simp [endDeviceLoan, present, other]
 
 def permissionDivisor (write : Bool) := if write then 512 else 1024
 
@@ -514,6 +840,16 @@ def access (e : Entry) (task off width : Nat) (write : Bool) : Option Span :=
 theorem other_denied (e : Entry) (task off width : Nat) (write : Bool)
     (owned : e.word % 256 ≠ 0) (other : e.word % 256 ≠ task) :
     access e task off width write = none := by simp [access, owned, other]
+
+theorem device_other_denied (d : Device) (p : Rights) (owner task off width : Nat)
+    (valid : 0 < owner ∧ owner < 255) (other : task ≠ owner) (write : Bool) :
+    access ⟨d.backing.firstVpn, pack d.id 0 p.flags owner, d.backing⟩ task off width write = none := by
+  apply other_denied <;> simp only [pack] <;> omega
+
+theorem read_only_device (d : Device) (owner task off width : Nat) (valid : owner < 255) :
+    access ⟨d.backing.firstVpn, pack d.id 0 12 owner, d.backing⟩ task off width true = none := by
+  have bit : pack d.id 0 12 owner / 512 % 2 = 0 := by unfold pack; omega
+  simp [access, permissionDivisor, bit]
 
 theorem span_bound (e : Entry) (task off width : Nat) (write : Bool) (s : Span)
     (ok : access e task off width write = some s) :
@@ -542,28 +878,62 @@ theorem padding (e : Entry) (task off width : Nat) (write : Bool) (s : Span)
 structure Endpoint where
   ops : MemoryOps
   span : Span
+  width : Nat
 
 def translate (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
-    (write : Bool) : Option Endpoint := do
+    (write : Bool) (bulk := false) : Option Endpoint := do
   let e ← lookup t m c mask (a / 4096)
-  guard (13 ≤ a / 0x10000000 ∧ a / 0x10000000 ≤ 15)
-  let s ← access e task (a % 4096) width write
-  return ⟨e.ctx.ops, s⟩
+  if (if bulk then e.ctx.ops.bulk.isSome else scalarAllowed e.ctx.ops (e.offset + a % 4096) width) then
+    guard (13 ≤ a / 0x10000000 ∧ a / 0x10000000 ≤ 15)
+    let s ← access e task (a % 4096) width write
+    return ⟨e.ctx.ops, s, width⟩
+  else none
 
-def dispatch (ep : Option Endpoint) (ram : Bytes) (data : Option Bytes) :=
+theorem unsupported_bulk (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
+    (write : Bool) (e : Entry) (hit : lookup t m c mask (a / 4096) = some e)
+    (unsupported : e.ctx.ops.bulk = none) :
+    translate t m c mask task a width write true = none := by
+  simp [translate, hit, unsupported]
+
+def dispatch (ep : Option Endpoint) (ram : Bytes) (data : Option Nat) :=
   ep.map fun e => match data with
-    | none => e.ops.read e.span ram
-    | some bytes => e.ops.write e.span ram bytes
+    | none => e.ops.read e.span e.width ram
+    | some value => (0, e.ops.write e.span e.width ram value)
+
+/-- One example register samples the old word and clears it on read. -/
+def clearOnRead : MemoryOps :=
+  { bufferOps with fixedWidth := some 4, bulk := none
+                   read := fun s w ram => ((bufferOps.read s w ram).1, store s ram (fun _ => 0)) }
+
+theorem register_width (off width : Nat) :
+    scalarAllowed clearOnRead off width = true ↔ width = 4 ∧ off % 4 = 0 := by
+  simp [scalarAllowed, clearOnRead]
+  intro h
+  simp [h]
+
+theorem invalid_register_access (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
+    (write : Bool) (e : Entry) (hit : lookup t m c mask (a / 4096) = some e)
+    (reg : e.ctx.ops = clearOnRead) (bad : width ≠ 4 ∨ a % 4 ≠ 0) :
+    translate t m c mask task a width write = none := by
+  have denied : scalarAllowed clearOnRead (e.offset + a % 4096) width ≠ true := by
+    rw [ne_eq, register_width]
+    unfold Entry.offset
+    omega
+  simp [translate, hit, reg, denied]
+
+theorem sample_before_clear (s : Span) (ram : Bytes) :
+    dispatch (some ⟨clearOnRead, s, 4⟩) ram none =
+      some (littleEndian (readByte s ram) 4, store s ram (fun _ => 0)) := by rfl
 
 theorem cached_dispatch (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
-    (h : Coherent t m c mask) (ram : Bytes) (data : Option Bytes) :
+    (h : Coherent t m c mask) (ram : Bytes) (data : Option Nat) :
     dispatch (translate t m c mask task a width data.isSome) ram data =
     dispatch (translate t m (fun _ => none) mask task a width data.isSome) ram data := by
   have cold : Coherent t m (fun _ => none) mask := by simp [Coherent]
   simp only [translate, lookup_eq t m c mask _ h, lookup_eq t m _ mask _ cold]
 
 theorem revoked_dispatch (t : Table) (m : Memory) (c : Cache) (mask task a width : Nat)
-    (ram : Bytes) (data : Option Bytes) :
+    (ram : Bytes) (data : Option Nat) :
     dispatch (translate (revoke t (a / 4096)) m (refill c mask (a / 4096) none)
       mask task a width data.isSome) ram data = none := by
   simp [translate, after_revoke, dispatch]
@@ -571,13 +941,19 @@ theorem revoked_dispatch (t : Table) (m : Memory) (c : Cache) (mask task a width
 def vdma (dst src : Option Endpoint) (ram : Bytes) : Option Bytes := do
   let d ← dst
   let s ← src
-  return d.ops.write d.span ram (s.ops.read s.span ram)
+  let dest ← d.ops.bulk
+  let source ← s.ops.bulk
+  return dest.write d.span ram (source.read s.span ram)
 
 theorem preflight (ep : Option Endpoint) (ram : Bytes) :
     vdma none ep ram = none ∧ vdma ep none ram = none := by cases ep <;> exact ⟨rfl, rfl⟩
 
+theorem no_bulk (e other : Endpoint) (ram : Bytes) (h : e.ops.bulk = none) :
+    vdma (some e) (some other) ram = none ∧ vdma (some other) (some e) ram = none := by
+  cases hb : other.ops.bulk <;> simp [vdma, h, hb]
+
 theorem vdma_buffer (d s : Span) (ram : Bytes) (a : Nat) :
-    (vdma (some ⟨bufferOps, d⟩) (some ⟨bufferOps, s⟩) ram).map (fun r => r a) =
+    (vdma (some ⟨bufferOps, d, d.bytes⟩) (some ⟨bufferOps, s, s.bytes⟩) ram).map (fun r => r a) =
       some (if d.base ≤ a ∧ a < d.base + d.bytes then
         if a - d.base < s.bytes then ram (s.base + (a - d.base)) else 0
       else ram a) := by rfl
@@ -585,19 +961,19 @@ theorem vdma_buffer (d s : Span) (ram : Bytes) (a : Nat) :
 /-- Even an empty transfer validates the addressed bytes, without invoking a leaf. -/
 def transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src len : Nat)
     (ram : Bytes) : Option Bytes := do
-  let d ← translate t m c mask task dst (max len 1) true
-  let s ← translate t m c mask task src (max len 1) false
+  let d ← translate t m c mask task dst (max len 1) true true
+  let s ← translate t m c mask task src (max len 1) false true
   if len = 0 then some ram else vdma (some d) (some s) ram
 
 theorem empty_transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src : Nat)
     (ram : Bytes) :
     transfer t m c mask task dst src 0 ram =
-      if (translate t m c mask task dst 1 true).isSome &&
-         (translate t m c mask task src 1 false).isSome then some ram else none := by
+      if (translate t m c mask task dst 1 true true).isSome &&
+         (translate t m c mask task src 1 false true).isSome then some ram else none := by
   unfold transfer
   rw [show max 0 1 = 1 by rfl]
-  cases translate t m c mask task dst 1 true <;>
-    cases translate t m c mask task src 1 false <;> rfl
+  cases translate t m c mask task dst 1 true true <;>
+    cases translate t m c mask task src 1 false true <;> rfl
 
 theorem cached_transfer (t : Table) (m : Memory) (c : Cache) (mask task dst src len : Nat)
     (h : Coherent t m c mask) (ram : Bytes) :

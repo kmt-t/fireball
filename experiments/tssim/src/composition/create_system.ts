@@ -32,7 +32,7 @@ import {
 import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
-import { VMMIO_PAGE_SIZE } from "../tier2_runtime/vmmio.ts";
+import { VMMIO_PAGE_SIZE, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
@@ -63,6 +63,7 @@ export interface GuestBoot {
 }
 
 export interface CreateSystemOptions {
+  readonly passthrough?: PassthroughResource;
   readonly guestBoot?: GuestBoot;
   readonly mode?: RuntimeMode;
   readonly instanceId?: number;
@@ -211,6 +212,7 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
 }
 
 interface GuestSlot {
+  reclaimPlatform?: (id: TaskId) => void;
   readonly index: number;
   executing?: boolean;
   active?: VmBinding & { readonly isCurrent: () => boolean };
@@ -343,7 +345,7 @@ function wireVsoc(
 ): void {
   vsoc.onMemoryChanged = (space) => {
     coos.publishInterruptReceiver(space !== null);
-    hal.bindDynamicSpace(space, vsoc.currentExecContext?.caller_task_id);
+    hal.bindDynamicSpace(space);
   };
   vsoc.setVdmaHandler({
     transfer: (dst, src, len, space, caller) => space.transferVdma(dst, src, len, caller),
@@ -416,9 +418,11 @@ function createRuntime(
     const interpreter = new WasmInterpreter(
       config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, logger,
     );
-    candidate = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), metadata, guest.index);
+    candidate = new VsocRuntime(config, interpreter, startupDiagnostics(eventRing), metadata, guest.index,
+      options.passthrough, () => coos.getCurrentTask()?.id ?? null);
     wireVsoc(candidate, hal, hostCalls, ipc, memory, config, coos, plugins.dbg, plugins.dbgStream,
       eventRing, lastReceived, requestGuestExit, plan);
+    guest.reclaimPlatform = id => candidate?.currentMemory?.reclaimPassthrough(id);
     return { vsoc: candidate, ...plugins };
   } catch (error) {
     if (candidate) candidate.destroy();
@@ -562,6 +566,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       lastReceived[id] = undefined;
       const vm = guest.active?.taskId === id ? guest.active : undefined;
       hal.reclaimTaskBuffers(id);
+      guest.reclaimPlatform?.(id);
       memory.reclaimTaskResources(id, vm);
       if (vm) guest.active = undefined;
       ipc.reclaimTaskBlocks(id);

@@ -107,7 +107,6 @@ export class StdioHalResolver implements HalResolver {
   private stdinEof = true;
   private readonly slots: BufferSlot[];
   private readonly bufferSize: number;
-  private guestTask?: TaskId;
   private readonly loan: { slot?: BufferSlot; owner?: TaskId; handle: number } = { handle: 1 };
   private readonly pollables: (bigint | undefined)[];
   private readonly pollableGens: Uint32Array;
@@ -363,21 +362,19 @@ export class StdioHalResolver implements HalResolver {
     this.coosKernel = coos;
   }
 
-  bindDynamicSpace(space: VmmioSpace | null, guestTask?: TaskId): void {
-    if (this.dynamicSpace && !space?.sharesMappings(this.dynamicSpace)) {
+  bindDynamicSpace(space: VmmioSpace | null): void {
+    if (this.dynamicSpace !== space && !this.dynamicSpace?.sharesMappings(space)) {
       this.endLoan();
     }
     this.dynamicSpace = space;
-    this.guestTask = guestTask;
   }
 
   reclaimTaskBuffers(task: TaskId): void {
     if (this.loan.owner === task) this.endLoan();
-    if (this.guestTask === task) this.guestTask = undefined;
   }
 
   private currentTask(): TaskId | undefined {
-    return this.coosKernel?.getCurrentTask()?.id ?? this.guestTask;
+    return this.coosKernel?.getCurrentTask()?.id;
   }
 
   setStdin(data: Uint8Array, eof = true): void {
@@ -433,12 +430,13 @@ export class StdioHalResolver implements HalResolver {
   }
 
   mapBuffer(slotIndex: number): Result<HalBufferSlice, RecoveryStrategy> {
+    const owner = this.currentTask();
+    assert.ok(owner, "HAL buffer loan requires a running COOS task");
     const slot = this.slots[slotIndex];
     if (!Number.isInteger(slotIndex) || !slot) return err("ignore");
     if (this.loan.slot) return err("retry");
-    const owner = this.currentTask();
-    if (owner && this.dynamicSpace) {
-      assert.ok(this.dynamicSpace.mapHalBuffer(slot.guestBase, slot.bytes, owner), "Configured HAL mapping invariant failed");
+    if (this.dynamicSpace) {
+      assert.ok(this.dynamicSpace.mapHalBuffer(slot.guestBase, slot.bytes, () => this.currentTask() ?? null), "Configured HAL mapping invariant failed");
     }
     this.loan.owner = owner;
     this.loan.slot = slot;
@@ -448,7 +446,7 @@ export class StdioHalResolver implements HalResolver {
   private endLoan(): void {
     const slot = this.loan.slot;
     if (!slot) return;
-    if (this.loan.owner) this.dynamicSpace?.unmapHalBuffer();
+    if (this.loan.owner && this.dynamicSpace) assert.ok(this.dynamicSpace.unmapHalBuffer(this.loan.owner));
     this.loan.slot = undefined;
     this.loan.owner = undefined;
     this.loan.handle = ((this.loan.handle + 1) >>> 0) || 1;

@@ -596,8 +596,8 @@ vSoC の構築時に IPCR と vIRQ の読出し関数をランタイム共通の
 | シグネチャ | `copy_guest_memory(dst: u32, src: u32, len: u32) -> result<void, wasm-trap \| runtime-error>` |
 | 事前条件 | 単一メモリindex `0`。端点は符号なし32-bitゲストアドレス、`len`はbyte数とする。 |
 | リニアメモリ端点 | Bit 31が`0`の端点をリニアメモリbyte offsetとして扱い、`offset <= mem_size && len <= mem_size - offset`を検査する。 |
-| vMMIO端点 | FC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を受け付ける。PTE、権限、所有権、ページ内範囲は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の共通アクセスゲートで検査する。FC=12および予約FCは拒否する。 |
-| 実行経路 | リニアメモリ端点同士はCPUでmemmoveする。いずれかの端点がvMMIOの場合はvDMAへ委譲する。転送を開始する前に両端点を検査し、正の長さでは読出しと書込みを各 1 回呼ぶ。成功時は完了後に戻る。 |
+| vMMIO端点 | FC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）のうちバルク操作を提供する領域を受け付ける。PTE、権限、所有権、ページ内範囲は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) の共通アクセスゲートで検査する。FC=12および予約FCは拒否する。 |
+| 実行経路 | リニアメモリ端点同士はCPUでmemmoveする。いずれかの端点がvMMIOの場合はvDMAへ委譲する。転送を開始する前に両端点を検査し、正の長さではバルク読出しとバルク書込みを各 1 回呼ぶ。成功時は完了後に戻る。 |
 | 不変条件 | 不正な端点ではコピーを開始せず、メモリを部分変更しない。`len == 0`でも端点を検査する。 |
 
 ### 5.2 ホストAPIエクスポート

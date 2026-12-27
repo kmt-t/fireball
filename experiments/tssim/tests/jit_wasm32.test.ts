@@ -1022,10 +1022,14 @@ test("Regression #3: JIT routes bit-31 vMMIO polling through Runtime API without
   const interp = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 200 } });
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 200 } });
   for (const sys of [interp, jit]) {
-    assert.ok(sys.vsoc.load(mmioWasm, 1).ok);
-    assert.ok(sys.hal.mapBuffer(0).ok);
-    assert.deepEqual(sys.vsoc.callExport("poll_mmio", [50]), { kind: "returned", values: [1275] });
-    assert.deepEqual(sys.vsoc.currentMemory!.loadU32(mmioBase, 1), { ok: true, value: 1 });
+    const actor = sys.coos.registerTask("io", "runtime", () => "yield");
+    assert.ok(actor.ok);
+    sys.coos.runAsTask(actor.value, () => {
+      assert.ok(sys.vsoc.load(mmioWasm, actor.value).ok);
+      assert.ok(sys.hal.mapBuffer(0).ok);
+      assert.deepEqual(sys.vsoc.callExport("poll_mmio", [50]), { kind: "returned", values: [1275] });
+      assert.deepEqual(sys.vsoc.currentMemory!.loadU32(mmioBase, actor.value), { ok: true, value: 1 });
+    });
   }
   assert.ok(jit.jit!.stats.compilations >= 1);
 });

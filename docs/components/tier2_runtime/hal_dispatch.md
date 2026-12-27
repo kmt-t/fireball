@@ -32,7 +32,7 @@ HAL の URI Resolver・コマンドプロトコル・ゼロコピー転送イン
 
 ### 3.1 データ構造
 - **デバイスレジストリ（契約）**: 階層 URI からドライバインスタンスへの解決契約。物理的なデバイス情報配列の実体は Tier 3 を正本とする。
-- **HALバッファプール（契約）**: HALが保持する固定スロットを識別する不透明ハンドル（`hal-buffer-id` / `hal-buffer-slice`）と、操作期間だけマッピングする契約。各ドライバが管理するバッファの貸与時に vMMIO DYNAMIC 領域へ共通 PTE を登録し、返却時に PTE と TLB を失効させる。
+- **HALバッファプール（契約）**: HALが保持する固定スロットを識別する不透明ハンドル（`hal-buffer-id` / `hal-buffer-slice`）と、操作期間だけマッピングする契約。各ドライバが管理するバッファを [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §4.3 の共通手順で DYNAMIC 領域へ貸与する。返却またはタスク消滅時は写像を失効させた後にバッファを消去する。
 
 #### ドライバ登録と起動
 物理ドライバはHAL共通層へ受け付けるコマンドIDとコールバックを登録し、自身の `hal_task` を起動する。HAL共通層がUART等のデバイスを列挙したり、ドライバタスクを代理起動したりしない。
@@ -97,6 +97,7 @@ HAL の公開境界は、WASI 0.3p の interface / stream / pollable に対応�
 
 ゲストへ公開するresource・functionのシグネチャはTier 3 Platformの[`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit)を正本とする。本書はTier 2 HALが受け取る内部操作の適用条件、URI解決、IPCコマンドへの対応を定める。WIT宣言をTier 2の内部IPC契約として扱わない。
 
+- `map-buffer` は COOS の実行中タスクを借り手にする。実行中タスクがない呼出しはプログラムのバグとして、スロット選択と競合判定の前に assert する。モジュールのロード時や直前のゲスト実行時に記録した ID は貸与・操作・返却の根拠に使わない。タスク消滅時の回収は COOS の終了イベントが示す当該タスクを対象とする。
 - バッファ操作では対象スロットを今回のI/O期間だけDYNAMICへマップする。別スロットを含む競合時は `BUSY` を返し、I/O終了時に貸与を終了する。IPC 経由の操作では要求の送信元 TCB と現在の貸与ハンドルを照合する。固定配置は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §4.5 に従う。
 - クロック購読で予約した一回限りのpollableは、指定時間後にreadyとなる。確認と待機はその単一ハンドルを対象とし、破棄時に固定スロットを解放する。
 - `poll-wait`はreadyになったときだけ成功応答を返す。待機中の協調実行は本書のコマンドルーティング契約に従う。

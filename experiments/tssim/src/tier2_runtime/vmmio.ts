@@ -51,11 +51,18 @@ export type MemoryTrap =
 
 export const HAL_DYNAMIC_BASE = 0xd000_0000;
 
-// Shared, synchronous leaf operations. A read borrows the real prefix only.
-// The consumer must treat the missing suffix as zero and never retain the view.
-interface MemoryOps {
+// Only bulk-capable resources may lend a temporary real prefix.
+interface BulkOps {
   readonly read: (ctx: Uint8Array, offset: number, length: number) => Uint8Array;
   readonly write: (ctx: Uint8Array, offset: number, prefix: Uint8Array, length: number) => void;
+}
+
+// Trusted host leaves. Scalar values are unsigned bit patterns (bigint for 64 bits).
+export interface MemoryOps {
+  readonly fixedWidth?: 1 | 2 | 4 | 8;
+  readonly read: (ctx: Uint8Array, offset: number, width: number) => number | bigint;
+  readonly write: (ctx: Uint8Array, offset: number, width: number, value: number | bigint) => void;
+  readonly bulk?: BulkOps;
 }
 
 function writePrefix(ctx: Uint8Array, offset: number, prefix: Uint8Array, length: number) {
@@ -65,28 +72,55 @@ function writePrefix(ctx: Uint8Array, offset: number, prefix: Uint8Array, length
   if (prefix.length < dst.length) dst.fill(0, prefix.length);
 }
 
-const bufferOps: MemoryOps = Object.freeze({
+const bulkOps: BulkOps = Object.freeze({
   read(ctx: Uint8Array, offset: number, length: number) {
     return ctx.subarray(offset, offset + length);
   },
   write: writePrefix,
 });
 
-// The simulator represents the physical device aperture by a bounded byte array.
-const deviceOps: MemoryOps = Object.freeze({
-  read(ctx: Uint8Array, offset: number, length: number) {
-    assert.ok(offset + length <= ctx.length);
-    return ctx.subarray(offset, offset + length);
+const scalarOps: MemoryOps = Object.freeze({
+  read(ctx: Uint8Array, offset: number, width: number) {
+    const short = offset + width > ctx.length;
+    const v = short ? new DataView(new ArrayBuffer(width)) : new DataView(ctx.buffer, ctx.byteOffset + offset, width);
+    if (short) new Uint8Array(v.buffer).set(ctx.subarray(offset));
+    switch (width) {
+      case 1: return v.getUint8(0);
+      case 2: return v.getUint16(0, true);
+      case 4: return v.getUint32(0, true);
+      default: return v.getBigUint64(0, true);
+    }
   },
-  write(ctx: Uint8Array, offset: number, prefix: Uint8Array, length: number) {
-    assert.ok(offset + length <= ctx.length);
-    writePrefix(ctx, offset, prefix, length);
+  write(ctx: Uint8Array, offset: number, width: number, value: number | bigint) {
+    if (offset >= ctx.length) return;
+    const short = offset + width > ctx.length;
+    const v = short ? new DataView(new ArrayBuffer(width)) : new DataView(ctx.buffer, ctx.byteOffset + offset, width);
+    switch (width) {
+      case 1: v.setUint8(0, Number(value)); break;
+      case 2: v.setUint16(0, Number(value), true); break;
+      case 4: v.setUint32(0, Number(value), true); break;
+      default: v.setBigUint64(0, BigInt(value), true);
+    }
+    if (short) ctx.set(new Uint8Array(v.buffer, 0, ctx.length - offset), offset);
   },
 });
 
+export const bufferOps: MemoryOps = Object.freeze({ ...scalarOps, bulk: bulkOps });
+
 type RegisterReader = (alignedByteOffset: number) => number;
 
+export type DeviceRights = { readonly read: boolean; readonly write: boolean };
+
+/** Host configuration, never supplied by a guest. One platform region in this profile. */
+export interface PassthroughResource {
+  readonly mode: "shared" | "exclusive";
+  readonly bytes: Uint8Array;
+  readonly rights: DeviceRights;
+  readonly ops?: MemoryOps;
+}
+
 interface MemoryBinding {
+  readonly loanLimit?: number;
   readonly firstVpn: number;
   readonly bytes: Uint8Array;
   readonly ops: MemoryOps;
@@ -104,7 +138,7 @@ function blockOffset(page: Translation, addr: number): number {
 }
 
 interface Endpoint {
-  readonly ops: MemoryOps;
+  readonly ops: BulkOps;
   readonly bytes: Uint8Array;
   readonly offset: number;
 }
@@ -182,6 +216,10 @@ export function foldXorTlbIndex(vpn: number, mask: number): number {
   const u = vpn >>> 0;
   const temp = (u ^ (u >>> 10)) >>> 0;
   return (temp ^ (temp >>> 5)) & mask;
+}
+
+function deviceFlags(rights: DeviceRights): number {
+  return PTE_VALID | (rights.read ? PTE_READ : 0) | (rights.write ? PTE_WRITE : 0);
 }
 
 function packPerms(p?: PtePermissions): number {
@@ -294,13 +332,12 @@ export class VmmioSpace {
     this.mappings.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
   }
 
-  mapHalBuffer(guestBase: number, bytes: Uint8Array, task: TaskId): boolean {
-    if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE ||
-        this.mappings.memory[0] || !task) return false;
-    return this.install(0, guestBase, bytes, true, packPerms(), task);
+  mapHalBuffer(guestBase: number, bytes: Uint8Array, current: () => TaskId | null): boolean {
+    if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.mappings.memory[0]) return false;
+    return this.lendDevice(0, guestBase, bytes, bufferOps, packPerms(), packPerms(), current);
   }
 
-  unmapHalBuffer(): void { this.removeBinding(0); }
+  unmapHalBuffer(owner: TaskId): boolean { return this.endDeviceLoan(0, owner); }
 
   setGuestRamWindow(sizeBytes: number | null): void {
     this.mappings.guestRamSizeLimit = Math.min(sizeBytes ?? 0x8000_0000, 0x8000_0000);
@@ -318,41 +355,91 @@ export class VmmioSpace {
     return false;
   }
 
-  registerPassthrough(guestBase: number, backing: Uint8Array, perms?: PtePermissions): Result<void, MemoryTrap> {
-    const ubase = guestBase >>> 0;
-    const usize = backing.byteLength;
-    if ((ubase >>> 28) !== FC_PASSTHROUGH || usize === 0 || !this.isAllowedAddress(ubase, usize)) {
-      return err("access_violation");
+  private get platformId(): number { return this.mappings.maxShmHandles + 1; }
+
+  registerPassthrough(base: number, resource: PassthroughResource,
+                      current?: () => TaskId | null): Result<void, MemoryTrap> {
+    const { bytes, rights, mode, ops = scalarOps } = resource;
+    const id = this.platformId;
+    if (this.mappings.memory[id] || id >= 4096 || (base >>> 28) !== FC_PASSTHROUGH ||
+        (ops.fixedWidth && bytes.byteOffset % ops.fixedWidth !== 0) ||
+        !this.isAllowedAddress(base, bytes.length)) return err("access_violation");
+    const limit = deviceFlags(rights);
+    if (mode === "shared") {
+      return this.install(id, base, bytes, false, limit, 0, undefined, ops)
+        ? ok(undefined) : err("oob_access");
     }
-    const word = this.mappings.ptes.find(ubase >>> VMMIO_PAGE_SHIFT);
-    const id = word === undefined ? this.mappings.memory.length : word >>> 20;
-    if (word !== undefined && ((word >>> 12) & 255) !== 0) return err("access_violation");
-    return this.install(id, guestBase, backing, false, packPerms(perms), 0)
-      ? ok(undefined) : err("oob_access");
+    if (mode !== "exclusive" || !current || !this.canInstall(id, base, bytes, 0)) return err("access_violation");
+    // Keep the static binding, but publish no PTE until the platform lends it.
+    this.mappings.memory[id] = { firstVpn: base >>> 12, bytes, ops, padded: false, loanLimit: limit, readOwner: current };
+    return ok(undefined);
   }
 
-  private install(id: number, base: number, bytes: Uint8Array, padded: boolean, perms: number,
-                  owner: number, readOwner?: MemoryBinding["readOwner"]): boolean {
-    const { ptes, memory } = this.mappings;
-    const first = base >>> VMMIO_PAGE_SHIFT;
+  lendPassthrough(rights: DeviceRights): boolean {
+    const id = this.platformId;
+    const b = this.mappings.memory[id];
+    if (!b?.readOwner || b.loanLimit === undefined) return false;
+    const base = b.firstVpn * VMMIO_PAGE_SIZE;
+    return this.isAllowedAddress(base, b.bytes.length) &&
+      this.lendDevice(id, base, b.bytes, b.ops, b.loanLimit, deviceFlags(rights), b.readOwner);
+  }
+
+  returnPassthrough(): boolean {
+    const owner = this.mappings.memory[this.platformId]?.readOwner?.(this.platformId);
+    return !!owner && this.endDeviceLoan(this.platformId, owner);
+  }
+
+  reclaimPassthrough(task: TaskId): boolean {
+    return this.endDeviceLoan(this.platformId, task);
+  }
+
+  detachPassthrough(): void { this.removeBinding(this.platformId); }
+
+  private lendDevice(id: number, base: number, bytes: Uint8Array, ops: MemoryOps,
+                     limit: number, flags: number, current: NonNullable<MemoryBinding["readOwner"]>): boolean {
+    const owner = current(id);
+    if (!owner || (flags & ~limit) || !(flags & (PTE_READ | PTE_WRITE)) ||
+        this.mappings.ptes.find(base >>> 12) !== undefined) return false;
+    return this.install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
+  }
+
+  private endDeviceLoan(id: number, owner: TaskId): boolean {
+    const b = this.mappings.memory[id];
+    if (!owner || b?.loanLimit === undefined) return false;
+    const word = this.mappings.ptes.find(b.firstVpn);
+    if (word === undefined || (word >>> 20) !== id || (word & 255) !== owner) return false;
+    this.removeBinding(id, id === this.platformId);
+    return true;
+  }
+
+  private canInstall(id: number, base: number, bytes: Uint8Array, previous: number): boolean {
+    const { ptes } = this.mappings;
+    const first = base >>> 12;
     const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
-    const old = memory[id];
-    const previous = old ? Math.ceil(old.bytes.length / VMMIO_PAGE_SIZE) : 0;
     if (base !== (base >>> 0) || (base & 4095) !== 0 || id >= 4096 || count < 1 || count > 256 ||
-        !Number.isInteger(owner) || owner < 0 || owner >= 255 ||
         (first >>> 16) !== ((first + count - 1) >>> 16) ||
         ptes.size - previous + count > ptes.capacity) return false;
     for (let i = 0; i < count; i++) {
       const word = ptes.find(first + i);
       if (word !== undefined && (word >>> 20) !== id) return false;
     }
-    // On SHM restore, reserve the exact old range only after every other check.
-    if (readOwner) {
+    return true;
+  }
+
+  private install(id: number, base: number, bytes: Uint8Array, padded: boolean, perms: number,
+                  owner: number, readOwner?: MemoryBinding["readOwner"], ops: MemoryOps = bufferOps, loanLimit?: number): boolean {
+    const { ptes, memory } = this.mappings;
+    const first = base >>> VMMIO_PAGE_SHIFT;
+    const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
+    const old = memory[id];
+    const previous = old && loanLimit === undefined ? Math.ceil(old.bytes.length / VMMIO_PAGE_SIZE) : 0;
+    if (!Number.isInteger(owner) || owner < 0 || owner >= 255 || !this.canInstall(id, base, bytes, previous)) return false;
+    if (readOwner && loanLimit === undefined) {
       if (old && (first !== old.firstVpn || previous !== count)) return false;
       if (!old && !this.shmAllocator.reserve(first - 0xe0000, count)) return false;
     }
-    if (old) this.removeBinding(id);
-    memory[id] = { firstVpn: first, bytes, ops: padded ? bufferOps : deviceOps, padded, readOwner };
+    if (previous) this.removeBinding(id);
+    if (!old || previous) memory[id] = { firstVpn: first, bytes, ops, padded, readOwner, loanLimit };
     for (let i = 0; i < count; i++) {
       assert.ok(ptes.insert(first + i, packStage3Pte(id, i, perms, owner)));
       this.invalidateVpn(first + i);
@@ -360,7 +447,7 @@ export class VmmioSpace {
     return true;
   }
 
-  private removeBinding(id: number): void {
+  private removeBinding(id: number, keep = false): void {
     const binding = this.mappings.memory[id];
     if (!binding) return;
     for (let off = 0; off < binding.bytes.length; off += VMMIO_PAGE_SIZE) {
@@ -368,7 +455,7 @@ export class VmmioSpace {
       this.invalidateVpn(vpn);
       this.mappings.ptes.remove(vpn);
     }
-    this.mappings.memory[id] = undefined;
+    if (!keep) this.mappings.memory[id] = undefined;
   }
 
   allocAndMapShm(
@@ -509,6 +596,7 @@ export class VmmioSpace {
     width: number,
     isWrite: boolean,
     callerTaskId?: TaskId,
+    bulk = false,
   ): Result<Translation, MemoryTrap> {
     const uaddr = addr >>> 0;
     if (addr !== uaddr) return err("oob_access");
@@ -527,23 +615,19 @@ export class VmmioSpace {
     if (owner && (callerTaskId !== owner ||
         (page.binding.readOwner && page.binding.readOwner(page.word >>> 20) !== owner))) return err("owner_mismatch");
     if (!page.binding.padded && blockOffset(page, uaddr) + width > page.binding.bytes.length) return err("oob_access");
+    const fixed = page.binding.ops.fixedWidth;
+    if (!bulk && fixed && (fixed !== width || blockOffset(page, uaddr) % fixed !== 0)) return err("access_violation");
     return ok(page);
   }
 
-  private readScalar<T>(page: Translation, addr: number, width: number, read: (v: DataView, off: number) => T): T {
+  private readScalar(page: Translation, addr: number, width: number): number | bigint {
     const { ops, bytes } = page.binding;
-    const prefix = ops.read(bytes, blockOffset(page, addr), width);
-    if (prefix.length === width) return read(new DataView(prefix.buffer, prefix.byteOffset, width), 0);
-    const tmp = new Uint8Array(width);
-    tmp.set(prefix);
-    return read(new DataView(tmp.buffer), 0);
+    return ops.read(bytes, blockOffset(page, addr), width);
   }
 
-  private writeScalar(page: Translation, addr: number, width: number, write: (v: DataView, off: number) => void): void {
+  private writeScalar(page: Translation, addr: number, width: number, value: number | bigint): void {
     const { ops, bytes } = page.binding;
-    const tmp = new Uint8Array(width);
-    write(new DataView(tmp.buffer), 0);
-    ops.write(bytes, blockOffset(page, addr), tmp, width);
+    ops.write(bytes, blockOffset(page, addr), width, value);
   }
 
   loadU8(addr: number, callerTaskId: TaskId | undefined): Result<number, MemoryTrap> {
@@ -555,7 +639,7 @@ export class VmmioSpace {
     if ((uaddr >>> 28) === FC_STATIC_DEVICE) return this.readStatic(addr, 1);
     const res = this.resolveCheckedVmmio(addr, 1, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(this.readScalar(res.value, uaddr, 1, (v, off) => v.getUint8(off)));
+    return ok(Number(this.readScalar(res.value, uaddr, 1)));
   }
 
   storeU8(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -568,7 +652,7 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 1, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 1, (v, off) => v.setUint8(off, val & 0xff));
+    this.writeScalar(res.value, uaddr, 1, val & 0xff);
     return ok(undefined);
   }
 
@@ -580,7 +664,7 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 2, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(this.readScalar(res.value, uaddr, 2, (v, off) => v.getUint16(off, true)));
+    return ok(Number(this.readScalar(res.value, uaddr, 2)));
   }
 
   storeU16(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -593,7 +677,7 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 2, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 2, (v, off) => v.setUint16(off, val & 0xffff, true));
+    this.writeScalar(res.value, uaddr, 2, val & 0xffff);
     return ok(undefined);
   }
 
@@ -608,7 +692,7 @@ export class VmmioSpace {
     const resolved = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
-    return ok(this.readScalar(pte, uaddr, 4, (v, off) => v.getUint32(off, true)));
+    return ok(Number(this.readScalar(pte, uaddr, 4)));
   }
 
   storeU32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -621,7 +705,7 @@ export class VmmioSpace {
     const resolved = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
-    this.writeScalar(pte, uaddr, 4, (v, off) => v.setUint32(off, val >>> 0, true));
+    this.writeScalar(pte, uaddr, 4, val >>> 0);
     return ok(undefined);
   }
 
@@ -633,7 +717,7 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(this.readScalar(res.value, uaddr, 8, (v, off) => v.getBigUint64(off, true)));
+    return ok(BigInt(this.readScalar(res.value, uaddr, 8)));
   }
 
   storeU64(addr: number, val: bigint, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -646,7 +730,7 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 8, (v, off) => v.setBigUint64(off, BigInt.asUintN(64, val), true));
+    this.writeScalar(res.value, uaddr, 8, BigInt.asUintN(64, val));
     return ok(undefined);
   }
 
@@ -658,7 +742,9 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(this.readScalar(res.value, uaddr, 4, (v, off) => v.getFloat32(off, true)));
+    const bits = new DataView(new ArrayBuffer(4));
+    bits.setUint32(0, Number(this.readScalar(res.value, uaddr, 4)), true);
+    return ok(bits.getFloat32(0, true));
   }
 
   storeF32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -671,7 +757,9 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 4, (v, off) => v.setFloat32(off, val, true));
+    const bits = new DataView(new ArrayBuffer(4));
+    bits.setFloat32(0, val, true);
+    this.writeScalar(res.value, uaddr, 4, bits.getUint32(0, true));
     return ok(undefined);
   }
 
@@ -683,7 +771,9 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(this.readScalar(res.value, uaddr, 8, (v, off) => v.getFloat64(off, true)));
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setBigUint64(0, BigInt(this.readScalar(res.value, uaddr, 8)), true);
+    return ok(bits.getFloat64(0, true));
   }
 
   storeF64(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -696,7 +786,9 @@ export class VmmioSpace {
     }
     const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 8, (v, off) => v.setFloat64(off, val, true));
+    const bits = new DataView(new ArrayBuffer(8));
+    bits.setFloat64(0, val, true);
+    this.writeScalar(res.value, uaddr, 8, bits.getBigUint64(0, true));
     return ok(undefined);
   }
 
@@ -759,13 +851,14 @@ export class VmmioSpace {
     }
     if (addr < 0x8000_0000) {
       const r = this.checkRamRange(addr, len);
-      return r.ok ? ok({ ops: bufferOps, bytes: this.wasmMemory.bytes, offset: r.value }) : r;
+      return r.ok ? ok({ ops: bulkOps, bytes: this.wasmMemory.bytes, offset: r.value }) : r;
     }
     if ((addr >>> 28) === FC_STATIC_DEVICE) return err("access_violation");
-    const page = this.resolveCheckedVmmio(addr, Math.max(len, 1), write, caller);
+    const page = this.resolveCheckedVmmio(addr, Math.max(len, 1), write, caller, true);
     if (!page.ok) return page;
     const { ops, bytes } = page.value.binding;
-    return ok({ ops, bytes, offset: blockOffset(page.value, addr) });
+    if (!ops.bulk) return err("access_violation");
+    return ok({ ops: ops.bulk, bytes, offset: blockOffset(page.value, addr) });
   }
 
   transferVdma(dst: number, src: number, len: number, caller?: TaskId): Result<void, MemoryTrap> {

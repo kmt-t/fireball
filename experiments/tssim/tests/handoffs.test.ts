@@ -299,7 +299,9 @@ test("manual COOS to vSoC handoff at yield preserves queue order and WASI output
   const { coos, vsoc, hal, printk } = createSystem({
     config: { loopBackedgeYieldThreshold: 1, interruptQueueCapacity: 2 },
   });
-  assert.ok(vsoc.load(writeLoop).ok);
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  assert.ok(vsoc.load(writeLoop, actor.value).ok);
   const ram = vsoc.currentMemory!;
   ram.rawBytes().set([24, 0, 0, 0, 1, 0, 0, 0, 25, 0, 0, 0, 2, 0, 0, 0]);
   ram.rawBytes().set([65, 66, 67], 24);
@@ -315,7 +317,7 @@ test("manual COOS to vSoC handoff at yield preserves queue order and WASI output
     `[WARN] COOS: irq queue overflow dropped (vector=${rejected.vectorId}, dropped_total=1)\n`,
   );
   assert.equal(coos.queuedInterrupts, 2);
-  assert.equal(vsoc.callExport("run", [0]).kind, "yield");
+  assert.equal(coos.runAsTask(actor.value, () => vsoc.callExport("run", [0])).kind, "yield");
   assert.equal(hal.getStdoutText(), "A");
   const stopped = vsoc.lastOutcome;
   assert.equal(vsoc.load(badStart).ok, false);
@@ -326,7 +328,7 @@ test("manual COOS to vSoC handoff at yield preserves queue order and WASI output
   assert.deepEqual(delivered, events);
   assert.deepEqual(delivered.map((event) => vsoc.virq.resolveHandler(event)), [8, 7]);
   assert.equal(coos.queuedInterrupts, 0);
-  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [2] });
+  assert.deepEqual(coos.runAsTask(actor.value, () => vsoc.resume()), { kind: "returned", values: [2] });
   assert.equal(hal.getStdoutText(), "ABC");
 });
 
@@ -351,16 +353,18 @@ test("observability: failed start records a trap but publishes no module", () =>
 });
 
 test("WASI invalid first iovec leaves output and count intact and releases the only HAL buffer", () => {
-  const { vsoc, hal } = createSystem({ config: { maxHalBuffers: 1 } });
-  assert.ok(vsoc.load(writeLoop).ok);
+  const { coos, vsoc, hal } = createSystem({ config: { maxHalBuffers: 1 } });
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  assert.ok(vsoc.load(writeLoop, actor.value).ok);
   const bytes = vsoc.currentMemory!.rawBytes();
   bytes.set([255, 255, 0, 0, 2, 0, 0, 0], 8);
   bytes[16] = 99;
-  assert.deepEqual(vsoc.callExport("run", [8]), { kind: "returned", values: [99] });
+  assert.deepEqual(coos.runAsTask(actor.value, () => vsoc.callExport("run", [8])), { kind: "returned", values: [99] });
   assert.equal(hal.getStdoutText(), "");
   bytes.set([24, 0, 0, 0], 8);
   bytes.set([79, 75], 24);
-  assert.deepEqual(vsoc.callExport("run", [8]), { kind: "returned", values: [2] });
+  assert.deepEqual(coos.runAsTask(actor.value, () => vsoc.callExport("run", [8])), { kind: "returned", values: [2] });
   assert.equal(hal.getStdoutText(), "OK");
 });
 
@@ -444,4 +448,33 @@ test("TEST-PROF-09: failed replacement preserves genuine parent edges and the ex
     return logs.map(r => [r.eventId, r.functionId, r.callId]);
   }
   assert.deepEqual(trace(true), trace(false));
+});
+
+test("COOS runGuest: WASI stdin and stdout share slot zero and release it between calls", () => {
+  const sys = createSystem({ config: { maxHalBuffers: 1 } });
+  const wasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [], results: [VALTYPE_I32] },
+    ],
+    imports: [
+      { module: "wasi_snapshot_preview1", name: "fd_read", kind: "func", typeIndex: 0 },
+      { module: "wasi_snapshot_preview1", name: "fd_write", kind: "func", typeIndex: 0 },
+    ],
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 1, locals: [], exportName: "echo", body: new CodeBuilder()
+      .i32Const(0).i32Const(0).i32Const(1).i32Const(16).call(0)
+      .i32Const(1).i32Const(0).i32Const(1).i32Const(20).call(1).op(OP.I32_OR).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  const mem = sys.vsoc.currentMemory!;
+  mem.rawBytes().set([32, 0, 0, 0, 2, 0, 0, 0]);
+  sys.hal.setStdin(Uint8Array.of(79, 75));
+  const run = sys.runGuest("echo", "echo");
+  assert.ok(run.ok);
+  sys.coos.runUntilIdle(10);
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
+  assert.equal(sys.hal.getStdoutText(), "OK");
+  assert.deepEqual(mem.loadU32(0xd000_0000, run.value), { ok: false, error: "unregistered_page" });
+  sys.destroy();
 });

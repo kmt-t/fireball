@@ -1122,7 +1122,8 @@ def test_all_stage3_slots_live() -> None:
     mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
     ctrl = mm.vmmio_registry.controller
     ctrl.bind(4095, Backing(0xF0000, 0x40000000, 4096, False), 14, 0)
-    loan = ctrl.hal.lend(3, 7)
+    ctrl.current_task = lambda: 7
+    loan = ctrl.hal.lend(3)
     assert loan is not None
     blocks = [mm.allocate_shared(7, 100).unwrap() for _ in range(4)]
     assert len(ctrl.ptes) == ctrl.capacity.ptes == 6
@@ -1131,7 +1132,7 @@ def test_all_stage3_slots_live() -> None:
         va = 0xE0000000 + block.page_idx * 4096
         assert ctrl.access(va, False, 7) == (VmmioStatus.OK_PHYSICAL, block.base_address)
         block.release(7)
-    assert ctrl.hal.release(loan, 7)
+    assert ctrl.hal.release(loan)
     assert len(ctrl.ptes) == 1
 
 

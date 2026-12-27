@@ -82,6 +82,12 @@
 ### WASI (`0x80`-`0xBF`)
 <!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
 
+TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は `handoffs.test.ts`、`tier2_runtime.test.ts`、`runtime_boundaries.test.ts`、`scenarios.test.ts`、`syscall_concept.py` の `test_wasi_hal_context`、`test_wasi_stdio_stat`、`test_wasi_nonblocking_read` を使う。
+
+TEST-SYS-80 と TEST-SYS-81 では標準3ストリームそれぞれの `fd_fdstat_get` の 24 バイトを検査する。種別は文字デバイス、継承権限は 0、フラグと基本権限は標準入力で (4, 2)、標準出力・標準エラーで (0, 64) とする。`fd_fdstat_set_flags` に 0、4、0xffff を指定し、全件で `NOTCAPABLE` (76)、RAM と再取得した属性の不変を確認する。無効な fd の設定要求は `BADF` (8) とする。
+
+TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返すことを確認する。空の表と全要素長 0 の表で入力を消費せず受信長を 0 に更新すること、先頭要素だけが空なら後続要素で短い読み取りが成功することを確認する。次に受信長の格納先を後続要素のポインタに重ねる。未着時の `AGAIN` と全 RAM の不変を照合し、入力到着後に表を作り直さず同じ引数で読み取れることを両経路で確認する。
+
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-80 | `WASI_FD_WRITE` | fd=1（stdout）、iovecが1件 | `fireball_call(0x80, fd, iovs_ptr, iovs_len, nwritten_ptr,...)` | `fireball://hal/stdout/0`宛の`CMD_STREAM_WRITE_BUFFER`相当が呼ばれ、`nwritten_ptr`に書き込みバイト数が入り、`0`(errno)を返す | interface_wit.md |
@@ -143,9 +149,11 @@ TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime
 | `TEST-SYS-32` | 不正登録4件・不正解除2件 | 正常な有効登録と保留登録を保存比較する。拒否後のcommitは正常な保留登録を反映する |
 | TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) と [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_errno` | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
-| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、全メモリとstdin状態を保存する。closeは対象fdの除去と別fdの保存を直接検査する |
+| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。closeは対象fdの除去と別fdの保存を直接検査する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既存参照バックエンドのentropy入力を既知16バイトに固定し、要求長・全バイト・範囲外の保存を照合する |
 | {IovecFullPrevalidation} | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
+| {IovecFullPrevalidation} | 標準入力と記述子表の重複 | 先頭・後続要素による表の上書き、表の両端で 1 バイト重なる場合に `FAULT` (21)、RAM と件数欄の不変、再試行で未消費入力と HAL 返却を確認する |
+| {IovecFullPrevalidation} | 再走査時の許容範囲 | 表の直前・直後、表内の空範囲、表を出力元にする `fd_write` は成功する。件数欄が表内でも転送後に実転送量が入ることを確認する |
 
 結果は成功52件、失敗0件、skip 0件である。所要時間は0.33秒である。
 この結果は本書の全契約や実機動作の網羅を意味しない。vDMAのguest結線と外部サービス境界は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) で検証する。

@@ -25,7 +25,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | **C-07** | SHM (FC=14) | Write | Hit | 書き込み禁止 (`write=False`) | TLBヒット時も権限チェック執行 → トラップ (`TRAP_ACCESS_VIOLATION`) | TEST-VMMIO-17 |
 | **C-08** | SHM (FC=14) | Read / Write | Evicted (衝突追い出し) | 有効マッピング | 衝突によるTLB追い出し確認 → 再ミス → FlatMap再探索成功 | TEST-VMMIO-18 |
 | **C-09** | SHM (FC=14) | Any | Flushed (Revoke後) | アンマップ済み | TLBフラッシュ → FlatMap不在 → トラップ (`TRAP_UNREGISTERED_PAGE`) | TEST-VMMIO-22, TEST-VMMIO-23 |
-| **C-10** | Passthrough (FC=15) | Read / Write | Cold Miss / Hit | 有効マッピング | 物理アドレス直結変換 (`OK_PHYSICAL`) | TEST-VMMIO-25 |
+| **C-10** | Passthrough (FC=15) | Read / Write | Cold Miss / Hit | 有効マッピング | 許可幅で 1 回だけ操作 | TEST-VMMIO-25 |
 
 ---
 
@@ -66,12 +66,12 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-22 | Revoke時のTLB即時無効化 | SHMページがTLBに常駐 | `revoke_shm(vpn)` | 該当TLBエントリが無効化され、次回アクセスは強制的にFlatMap再walkになる | {OwnershipTransfer}, `vmmio_concept.py` `test_revoke_invalidates_tlb_and_blocks_unmapped_access` |
 | TEST-VMMIO-23 | Revoke後（in-flight中）は誰もアクセス不可 | Revoke直後 | 送信元・他タスク双方でアクセス | 両方とも`TRAP_UNREGISTERED_PAGE`（未マッピング状態） | {OwnershipTransfer}, `vmmio_concept.py` `test_revoke_invalidates_tlb_and_blocks_unmapped_access` |
 | TEST-VMMIO-24 | FC=14への書き込みはIPCルータのみ | 通常のゲストアクセス | FC=14へ直接書き込もうとする | 「FC=14エントリへの書き込みはIPCルータのみが行う」制約に反する経路が存在しないことを確認 | {OwnershipTransfer}, `vmmio_concept.py` `test_shm_unmap_isolation` |
-| TEST-VMMIO-25 | PASSTHROUGH(FC=15)の物理アドレス変換 | `map_passthrough_page`済み | アクセス | 参照先の物理基点と変位の和を返し、実範囲外を拒否 | {PhysicalPassthrough}, `vmmio_concept.py` `test_passthrough_page_access` |
-| TEST-VMMIO-33 | PASSTHROUGH の貸与と失効（未検証） | 許可範囲内の同一ページを A に読取り限定で貸与 | 直接アクセスと MMIO host call で A の読取り後、書込み、B による A の ID 申告、主体不明、貸与失効後、同じ ID の再利用後を試す | 最初の読取りだけ成功。TLB のヒット・ミスとも拒否時はデバイスの読書き回数が増えない | {UnifiedAccessModel} |
+| TEST-VMMIO-25 | PASSTHROUGH(FC=15)の変換と操作 | 物理 RAM と 32bit 専用レジスタを別々に登録 | TLB ミスとヒットで読書き、幅違い、未整列、バルクを試す | RAM は物理基点と変位の和を使う。レジスタは 7 に 2 を書いて 5、読出しは 5 を返して 0。許可操作は各 1 回。拒否時は 0 回 | {PhysicalPassthrough}, `vmmio_concept.py` `test_passthrough_page_access`、`test_register_operations`、`containers_vmmio_loader.test.ts` |
+| TEST-VMMIO-33 | PASSTHROUGH の貸与と失効 | 専用領域を A に読取り限定で貸与 | 直接アクセスと MMIO host call で A の読取り後、書込み、B による A の ID 申告、主体不明、貸与失効後、同じ ID の再利用後を試す | A の読取りだけ成功。権限拡張・重複貸与・他者返却を拒否。タスク消滅後は同じ ID でも再貸与まで拒否。拒否時はデバイスに触れず、返却時も実体を消去しない | {UnifiedAccessModel}、`tier2_runtime.test.ts`、`vmmio_concept.py` の `test_device_loan_and_reuse` |
 | TEST-VMMIO-26 | ビット並列連続ビットマップアロケータ | 32ページの空き仮想空間 | `alloc_consecutive(k)` / `free_consecutive` | $O(1)$で連続$k$ページが確保・解放され、断片化時も正しく探索される | `vmmio_concept.py` `test_shm_virtual_address_allocator_consecutive` |
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 連続3ページをアロケート・マップ | 3ページすべてのアドレスへアクセス | 全ページが正しい物理アドレスに変換され、一括アンマップ後は全て未登録トラップとなる | `vmmio_concept.py` `test_vmmio_alloc_and_map_multipage` |
 | TEST-VMMIO-28 | 実データと余白の境界 | 非整列基点の 6000B SHM と 100B HAL | 物理末尾にまたがる読み書き、余白内、ページ越え、vDMA を試す | 実データだけ更新し、余白をゼロとして読む。隣接領域は不変。重複転送は転送前の値を使い、正の長さで各関数を 1 回、検査失敗時は 0 回呼ぶ。ページ越えは操作全体を拒否 | `vmmio_concept.py` `test_memory_reference_padding`、`containers_vmmio_loader.test.ts` |
-| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | ゲスト A に固定スロットを貸与済み | ゲストAとBから同一アドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | Aのみ`OK_PHYSICAL`、Bは`OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
+| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | COOS タスク A と B を登録 | タスク外の貸与で assert を確認後、A で固定スロットを借りる。タスク外・A・B から同じアドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | A の実行中だけ `OK_PHYSICAL`。タスク外および B は A の ID を渡しても `OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
 | TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
 
 ### vIRQ原因付き階層ディスパッチ

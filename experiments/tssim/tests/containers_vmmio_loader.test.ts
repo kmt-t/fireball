@@ -12,7 +12,7 @@ import {
 } from "../src/tier1_core/containers.ts";
 import { TRAP_OWNER_MISMATCH } from "../src/tier2_runtime/execution_context.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
-import { LinearMemory, packStage3Pte, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
+import { bufferOps, LinearMemory, packStage3Pte, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import { findExportedFunc, findImport, loadWasmModule, lookupByFileOffset } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
@@ -601,44 +601,48 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
   for (const mode of ["interpreter", "jit"] as const) {
     const sys = createSystem({ mode, config: { maxLinearMemoryPages: 2 } });
     const { vsoc } = sys;
-    assert.ok(vsoc.load(provider, 7, { moduleName: "A" }).ok);
-    const a = vsoc.currentMemory!;
-    assert.ok(a.storeU32(0, 10, 1).ok);
-    a.mapShared(shm, 1, new Uint8Array([2, 0, 0, 0]), () => 7);
-    const held = sys.hal.mapBuffer(2);
-    assert.ok(held.ok);
-    assert.ok(a.storeU32(0xd000_2000, 55, 7).ok);
-    assert.ok(a.loadU32(shm, 7).ok);
-    const hits = a.tlbHits;
-    assert.ok(vsoc.load(caller, 7, { moduleName: "B" }).ok);
-    const b = vsoc.currentMemory!;
-    assert.notEqual(a.wasmMemory, b.wasmMemory);
-    assert.equal(a.shmAllocator, b.shmAllocator);
-    assert.deepEqual(b.loadU32(0xc000_100c, 7), { ok: true, value: 8 });
-    assert.deepEqual(b.loadU32(shm, 7), { ok: true, value: 2 });
-    assert.equal(a.tlbHits, hits + 1);
-    assert.deepEqual(b.loadU32(shm, 1), { ok: false, error: "owner_mismatch" });
-    assert.deepEqual(b.loadU32(0xd000_2000, 7), { ok: true, value: 55 });
-    assert.ok(b.storeU32(0, 30, 7).ok);
-    assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
-    assert.deepEqual(b.loadU32(4, 7), { ok: true, value: 0 });
-    assert.ok(vsoc.load(consumer, 7).ok);
-    const c = vsoc.currentMemory!;
-    assert.equal(c.wasmMemory, a.wasmMemory);
-    assert.deepEqual(c.loadU32(4, 7), { ok: true, value: 2 });
-    assert.equal(c.grow(1), 1);
-    assert.equal(a.pageCount, 2);
-    assert.equal(b.pageCount, 1);
-    assert.ok(c.loadU32(65536, 7).ok);
-    assert.equal(b.loadU32(65536, 7).ok, false);
-    c.setGuestRamWindow(10);
-    assert.equal(a.loadU32(7, 7).ok, false);
-    assert.equal(b.storeU32(7, 8, 7).ok, false);
-    assert.equal(b.loadU32(6, 7).ok, true);
-    c.unmapShared(1);
-    assert.deepEqual(b.loadU32(shm, 7), { ok: false, error: "unregistered_page" });
-    assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
-    assert.deepEqual(a.loadU32(0xd000_2000, 7), { ok: false, error: "unregistered_page" });
+    const actor = sys.coos.registerTask("io", "runtime", () => "yield");
+    assert.ok(actor.ok);
+    sys.coos.runAsTask(actor.value, () => {
+      assert.ok(vsoc.load(provider, actor.value, { moduleName: "A" }).ok);
+      const a = vsoc.currentMemory!;
+      assert.ok(a.storeU32(0, 10, 1).ok);
+      a.mapShared(shm, 1, new Uint8Array([2, 0, 0, 0]), () => actor.value);
+      const held = sys.hal.mapBuffer(2);
+      assert.ok(held.ok);
+      assert.ok(a.storeU32(0xd000_2000, 55, actor.value).ok);
+      assert.ok(a.loadU32(shm, actor.value).ok);
+      const hits = a.tlbHits;
+      assert.ok(vsoc.load(caller, actor.value, { moduleName: "B" }).ok);
+      const b = vsoc.currentMemory!;
+      assert.notEqual(a.wasmMemory, b.wasmMemory);
+      assert.equal(a.shmAllocator, b.shmAllocator);
+      assert.deepEqual(b.loadU32(0xc000_100c, actor.value), { ok: true, value: 8 });
+      assert.deepEqual(b.loadU32(shm, actor.value), { ok: true, value: 2 });
+      assert.equal(a.tlbHits, hits + 1);
+      assert.deepEqual(b.loadU32(shm, 255), { ok: false, error: "owner_mismatch" });
+      assert.deepEqual(b.loadU32(0xd000_2000, actor.value), { ok: true, value: 55 });
+      assert.ok(b.storeU32(0, 30, actor.value).ok);
+      assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
+      assert.deepEqual(b.loadU32(4, actor.value), { ok: true, value: 0 });
+      assert.ok(vsoc.load(consumer, actor.value).ok);
+      const c = vsoc.currentMemory!;
+      assert.equal(c.wasmMemory, a.wasmMemory);
+      assert.deepEqual(c.loadU32(4, actor.value), { ok: true, value: 2 });
+      assert.equal(c.grow(1), 1);
+      assert.equal(a.pageCount, 2);
+      assert.equal(b.pageCount, 1);
+      assert.ok(c.loadU32(65536, actor.value).ok);
+      assert.equal(b.loadU32(65536, actor.value).ok, false);
+      c.setGuestRamWindow(10);
+      assert.equal(a.loadU32(7, actor.value).ok, false);
+      assert.equal(b.storeU32(7, 8, actor.value).ok, false);
+      assert.equal(b.loadU32(6, actor.value).ok, true);
+      c.unmapShared(1);
+      assert.deepEqual(b.loadU32(shm, actor.value), { ok: false, error: "unregistered_page" });
+      assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
+      assert.deepEqual(a.loadU32(0xd000_2000, actor.value), { ok: false, error: "unregistered_page" });
+    });
     sys.destroy();
   }
 });
@@ -653,7 +657,7 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
   const hal = 0xd000_0000;
   const ram = new Uint8Array(6200).fill(0x77);
   assert.ok(mem.mapShared(shm, 1, ram.subarray(7, 6007), () => 7));
-  assert.ok(mem.mapHalBuffer(hal, ram.subarray(6011, 6111), 7));
+  assert.ok(mem.mapHalBuffer(hal, ram.subarray(6011, 6111), () => 7));
   assert.ok(mem.storeU32(shm + 5998, 0x44332211, 7).ok);
   assert.deepEqual(mem.loadU32(shm + 5998, 7), { ok: true, value: 0x2211 });
   assert.equal(ram[6007], 0x77);
@@ -664,17 +668,21 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
   assert.equal(ram[6111], 0x77);
   assert.equal(mem.loadU8(hal + 100, 8).ok, false);
   assert.equal(mem.loadU8(shm + 8192, 7).ok, false);
-  assert.ok(mem.registerPassthrough(0xf000_0000, new Uint8Array([42])).ok);
+  const region = { mode: "shared", bytes: new Uint8Array([42]), rights: { read: true, write: false } } as const;
+  assert.ok(mem.registerPassthrough(0xf000_0000, region).ok);
   assert.deepEqual(mem.loadU8(0xf000_0000, 7), { ok: true, value: 42 });
   assert.equal(mem.loadU8(0xf000_0001, 7).ok, false);
-  assert.ok(mem.registerPassthrough(0xf000_0000, new Uint8Array([43])).ok);
+  assert.equal(mem.registerPassthrough(0xf000_0000, region).ok, false);
+  mem.detachPassthrough();
+  assert.ok(mem.registerPassthrough(0xf000_0000, { ...region, bytes: new Uint8Array([43]) }).ok);
   assert.deepEqual(mem.loadU8(0xf000_0000, 7), { ok: true, value: 43 });
   assert.equal(mem.mapShared(shm, 1, new Uint8Array(8193), () => 7), false);
   assert.deepEqual(mem.loadU32(shm + 5998, 7), { ok: true, value: 0x2211 });
   mem.unmapShared(1);
   assert.equal(mem.loadU8(shm + 5998, 7).ok, false);
   assert.equal(mem.loadU8(shm, 7).ok, false);
-  mem.unmapHalBuffer();
+  assert.equal(mem.unmapHalBuffer(8), false);
+  assert.ok(mem.unmapHalBuffer(7));
   assert.equal(mem.loadU8(hal, 7).ok, false);
 });
 
@@ -690,11 +698,11 @@ test("restoring a multi-page loan reserves its range and a full table rejects HA
   mem.unmapShared(2);
   assert.ok(restore());
   assert.equal(mem.allocAndMapShm(1, 2, new Uint8Array(1), () => 8), base + 8192);
-  assert.equal(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), 7), false);
+  assert.equal(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7), false);
   assert.ok(mem.storeU8(base + 5999, 42, 7).ok);
   assert.equal(bytes[5999], 42);
   mem.unmapShared(1);
-  assert.ok(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), 7));
+  assert.ok(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7));
 });
 
 test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both endpoints first", () => {
@@ -706,6 +714,10 @@ test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both en
   const binding = mappings.memory[1]!;
   const calls: string[] = [];
   mappings.memory[1] = { ...binding, ops: {
+    bulk: {
+      read(...args) { calls.push("r"); return binding.ops.bulk!.read(...args); },
+      write(...args) { calls.push("w"); binding.ops.bulk!.write(...args); },
+    },
     read(...args) { calls.push("r"); return binding.ops.read(...args); },
     write(...args) { calls.push("w"); binding.ops.write(...args); },
   } };
@@ -722,4 +734,72 @@ test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both en
   assert.ok(mem.transferVdma(addr, addr + 4, 4, 7).ok);
   assert.deepEqual([...bytes], [3, 4, 0, 0, 3, 4]);
   assert.equal(calls.join(""), "wrrrwrw");
+});
+
+test("Passthrough register: one aligned access, no scalar fallback for bulk", () => {
+  const mem = new VmmioSpace(1, 1, 6, 32, 4);
+  const addr = 0xf000_0000;
+  const ctx = new Uint8Array(8);
+  ctx[0] = 7;
+  const calls: number[] = [];
+  const denied = { ok: false, error: "access_violation" };
+  const options = { mode: "shared", rights: { read: true, write: true } } as const;
+  assert.deepEqual(mem.registerPassthrough(addr, { ...options, bytes: ctx.subarray(1), ops: {
+    fixedWidth: 4,
+    read() { return 0; },
+    write() { assert.fail("misaligned binding installed"); },
+  } }), denied);
+  assert.ok(mem.registerPassthrough(addr, { ...options, bytes: ctx, ops: {
+    fixedWidth: 4,
+    read(bytes, off, width) {
+      calls.push(width);
+      const value = bytes[off]!;
+      bytes[off] = 0;
+      return value;
+    },
+    write(bytes, off, width, value) {
+      calls.push(-width);
+      bytes[off] = bytes[off]! & ~Number(value);
+    },
+  } }).ok);
+  assert.ok(mem.storeU32(addr, 2, 1).ok);
+  assert.equal(ctx[0], 5);
+  assert.deepEqual(mem.loadU8(addr, 1), denied);
+  assert.deepEqual(mem.storeU32(addr + 1, 1, 1), denied);
+  for (const n of [0, 4]) {
+    assert.deepEqual(mem.transferVdma(0, addr, n, 1), denied);
+    assert.deepEqual(mem.transferVdma(addr, 0, n, 1), denied);
+  }
+  assert.deepEqual(mem.loadU32(addr, 1), { ok: true, value: 5 });
+  assert.equal(ctx[0], 0);
+  assert.deepEqual(calls, [-4, 4]);
+});
+
+test("TEST-VMMIO-33: revoke both pages without touching HAL or the physical resource", () => {
+  const mem = new VmmioSpace(1, 1, 3, 32, 4);
+  const port = 0xf000_0000;
+  const bytes = new Uint8Array(6000).fill(42);
+  const rights = { read: true, write: true };
+  let task = 7;
+  const current = () => task;
+  assert.ok(mem.registerPassthrough(port, { mode: "exclusive", bytes, rights, ops: bufferOps }, current).ok);
+  assert.ok(mem.mapHalBuffer(0xd000_0000, new Uint8Array(32), current));
+  assert.ok(mem.lendPassthrough({ read: true, write: false }));
+  assert.ok(mem.loadU8(port, task).ok);
+  assert.ok(mem.transferVdma(0, port + 4096, 4, task).ok);
+  assert.equal(mem.transferVdma(port + 4096, 0, 4, task).ok, false);
+  task = 8;
+  assert.equal(mem.transferVdma(0, port + 4096, 4, 7).ok, false);
+  assert.equal(mem.reclaimPassthrough(task), false);
+  assert.ok(mem.reclaimPassthrough(7));
+  task = 7;
+  assert.ok(mem.loadU8(0xd000_0000, task).ok);
+  for (const addr of [port, port + 4096]) {
+    assert.deepEqual(mem.loadU8(addr, task), { ok: false, error: "unregistered_page" });
+  }
+  assert.ok(bytes.every(x => x === 42));
+  assert.ok(mem.lendPassthrough(rights));
+  assert.ok(mem.storeU8(port + 4096, 1, task).ok);
+  assert.ok(mem.returnPassthrough());
+  assert.equal(bytes[4096], 1);
 });

@@ -38,9 +38,10 @@ interface resolver {
 
     /// IPC 宛先 URI から通信チャネルハンドルを取得
     get-interface: func(uri: string) -> result<u32, recovery-strategy-category>;
-    /// 選択したドライババッファを今回の I/O だけ貸与。別スロットも含めて同時貸与は一件。
+    /// 選択したドライババッファを COOS の実行中タスクにだけ貸与。実行中タスクがない呼出しは規約違反。
+    /// 別スロットも含めて同時貸与は一件。
     map-buffer: func(slot-index: u32) -> result<hal-buffer-slice, recovery-strategy-category>;
-    /// 今回のI/Oを終了し、DYNAMIC領域のマッピングを解除
+    /// 借り手とハンドルを照合して返却する。タスク消滅時は COOS が ID 再利用前に回収する。
     unmap-buffer: func(handle: u32) -> operation-result;
     /// ストリームからHALバッファへ読み込む
     stream-read: func(handle: u32, buffer: hal-buffer-slice) -> operation-result;

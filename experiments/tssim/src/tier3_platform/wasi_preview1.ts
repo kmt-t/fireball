@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { WASI } from "node:wasi";
 import type { PrintkRawByteSink } from "../tier1_core/printk.ts";
 import type { FuncType } from "../tier2_runtime/wasm/module.ts";
@@ -10,7 +11,7 @@ const SIG_I32X2_I32: FuncType = { params: [VALTYPE_I32, VALTYPE_I32], results: [
 const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
 const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
-import type { HalResolver } from "../tier2_runtime/hal.ts";
+import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 import type { HostCallBridge, HostCallHandler, HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { LinearMemory, VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
@@ -28,9 +29,12 @@ const WASI_ERRNO_FAULT = 21;
 const WASI_ERRNO_INVAL = 28;
 const WASI_ERRNO_NOTSUP = 58;
 const WASI_ERRNO_SPIPE = 70;
+const WASI_ERRNO_NOTCAPABLE = 76;
 const WASI_CLOCKID_REALTIME = 0;
 const WASI_CLOCKID_MONOTONIC = 1;
 const WASI_FDFLAG_NONBLOCK = 4;
+const WASI_RIGHT_FD_READ = 1n << 1n;
+const WASI_RIGHT_FD_WRITE = 1n << 6n;
 const WASI_FILETYPE_CHARACTER_DEVICE = 2;
 
 const UNSUPPORTED_WASI_CALLS: readonly string[] = [
@@ -100,21 +104,26 @@ function runIovecs(
   iovsPtr: number,
   iovsLen: number,
   outCountPtr: number,
+  op: { kind: "fd_write" } | { kind: "fd_read"; isEof: () => boolean },
   onChunk: (slice: Uint8Array) => number | null,
 ): HostCallResult {
   const fault = { kind: "ok", value: WASI_ERRNO_FAULT } as const;
+  if (iovsLen > Math.floor(0xffffffff / 8)) return fault;
   const table = memory.readSlice(iovsPtr, iovsLen * 8);
   if (!table.ok || !memory.readSlice(outCountPtr, 4).ok) return fault;
-  // Snapshot descriptors before fd_read can overwrite an aliased table.
-  const descriptors = new DataView(table.value.slice().buffer);
+  // Both passes use the live table. Only the final count store may change it.
+  const descriptors = new DataView(table.value.buffer, table.value.byteOffset, table.value.byteLength);
+  const tableEnd = iovsPtr + descriptors.byteLength;
   let size = 0;
   for (let off = 0; off < descriptors.byteLength; off += 8) {
     const length = descriptors.getUint32(off + 4, true);
+    const ptr = descriptors.getUint32(off, true);
     size += length;
-    if (size > 0xffffffff || !memory.readSlice(descriptors.getUint32(off, true), length).ok) return fault;
+    if (size > 0xffffffff || !memory.readSlice(ptr, length).ok) return fault;
+    if (op.kind === "fd_read" && length !== 0 && ptr < tableEnd && iovsPtr < ptr + length) return fault;
   }
   let total = 0;
-  for (let off = 0; off < descriptors.byteLength; off += 8) {
+  for (let off = 0; size > 0 && off < descriptors.byteLength; off += 8) {
     const length = descriptors.getUint32(off + 4, true);
     const slice = memory.readSlice(descriptors.getUint32(off, true), length);
     if (!slice.ok) return fault;
@@ -123,26 +132,15 @@ function runIovecs(
     total += n;
     if (n < length) break;
   }
+  // nread may alias the live table. Decide AGAIN before touching it.
+  if (op.kind === "fd_read" && size > 0 && total === 0 && !op.isEof()) {
+    return { kind: "ok", value: WASI_ERRNO_AGAIN };
+  }
   return { kind: "ok", value: memory.storeU32(outCountPtr, total, callerTaskId).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
 }
 
 function mapBufferErrno(error: string): number {
   return error === "retry" ? WASI_ERRNO_AGAIN : WASI_ERRNO_FAULT;
-}
-
-function isNonblockEmpty(
-  result: HostCallResult,
-  flags: number,
-  memory: VmmioSpace,
-  outPtr: number,
-  callerTaskId: number | undefined,
-  stdinIsEof: () => boolean,
-): boolean {
-  if (result.kind !== "ok" || result.value !== WASI_ERRNO_SUCCESS || (flags & WASI_FDFLAG_NONBLOCK) === 0) {
-    return false;
-  }
-  const count = memory.loadU32(outPtr, callerTaskId);
-  return count.ok && count.value === 0 && !stdinIsEof();
 }
 
 function checkRamSpan(memory: VmmioSpace, ptr: number, len: number): boolean {
@@ -152,6 +150,17 @@ function checkRamSpan(memory: VmmioSpace, ptr: number, len: number): boolean {
 function checkListBuffers(memory: VmmioSpace, listPtr: number, bufPtr: number, sizes: ListSizes): boolean {
   if (sizes.count > 0x3fff_ffff) return false;
   return checkRamSpan(memory, listPtr, sizes.count * 4) && checkRamSpan(memory, bufPtr, sizes.bufBytes);
+}
+
+// The HAL derives the borrower exclusively from COOS. One loan covers all iovecs.
+function withStdioBuffer(hal: HalResolver, io: (buffer: HalBufferSlice) => HostCallResult): HostCallResult {
+  const mapped = hal.mapBuffer(0);
+  if (!mapped.ok) return { kind: "ok", value: mapBufferErrno(mapped.error) };
+  try {
+    return io(mapped.value);
+  } finally {
+    assert.ok(hal.unmapBuffer(mapped.value.handle).ok, "WASI lost its HAL buffer loan");
+  }
 }
 
 function registerFdWriteCall(
@@ -167,26 +176,22 @@ function registerFdWriteCall(
     const outPtr = Number(args[3] ?? 0) >>> 0;
     if (fd === 2) {
       if (!stderrSink) return { kind: "ok", value: WASI_ERRNO_BADF };
-      return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, (slice) => stderrSink.writeRaw(slice));
+      return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, { kind: "fd_write" }, (slice) => stderrSink.writeRaw(slice));
     }
     if (fd !== 1) return { kind: "ok", value: WASI_ERRNO_BADF };
-    const mapped = hal.mapBuffer(0);
-    if (!mapped.ok) return { kind: "ok", value: mapBufferErrno(mapped.error) };
-    try {
-      return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, (slice) => {
+    return withStdioBuffer(hal, buffer => {
+      return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, { kind: "fd_write" }, (slice) => {
         let written = 0;
         while (written < slice.byteLength) {
-          const chunk = slice.subarray(written, written + mapped.value.len);
-          const wrote = hal.streamWrite(1, mapped.value, chunk);
+          const chunk = slice.subarray(written, written + buffer.len);
+          const wrote = hal.streamWrite(1, buffer, chunk);
           if (!wrote.ok) return null;
           written += wrote.value;
           if (wrote.value < chunk.byteLength) break;
         }
         return written;
       });
-    } finally {
-      hal.unmapBuffer(mapped.value.handle);
-    }
+    });
   });
 }
 
@@ -195,43 +200,40 @@ function registerFdReadCall(
   modName: string,
   hal: HalResolver,
   stdinIsEof: () => boolean,
-  getStdinFlags: () => number,
 ): void {
   bridge.register(modName, "fd_read", (args, memory, callerTaskId): HostCallResult => {
     if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
-    const mapped = hal.mapBuffer(0);
-    if (!mapped.ok) return { kind: "ok", value: mapBufferErrno(mapped.error) };
-    try {
+    return withStdioBuffer(hal, buffer => {
       const iovsPtr = Number(args[1] ?? 0) >>> 0;
       const iovsLen = Number(args[2] ?? 0) >>> 0;
       const outPtr = Number(args[3] ?? 0) >>> 0;
-      const result = runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, (slice) => {
+      return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, {
+        kind: "fd_read", isEof: stdinIsEof,
+      }, (slice) => {
         let total = 0;
         while (total < slice.byteLength) {
-          const chunk = slice.subarray(total, total + mapped.value.len);
-          const read = hal.streamRead(2, mapped.value, chunk);
+          const chunk = slice.subarray(total, total + buffer.len);
+          const read = hal.streamRead(2, buffer, chunk);
           if (!read.ok) return null;
           total += read.value;
           if (read.value < chunk.byteLength) break;
         }
         return total;
       });
-      if (isNonblockEmpty(result, getStdinFlags(), memory, outPtr, callerTaskId, stdinIsEof)) {
-        return { kind: "ok", value: WASI_ERRNO_AGAIN };
-      }
-      return result;
-    } finally {
-      hal.unmapBuffer(mapped.value.handle);
-    }
+    });
   });
+}
+
+function stdioStat(fd: number) {
+  if (fd === 0) return { flags: WASI_FDFLAG_NONBLOCK, rights: WASI_RIGHT_FD_READ };
+  if (fd === 1 || fd === 2) return { flags: 0, rights: WASI_RIGHT_FD_WRITE };
+  return undefined;
 }
 
 function registerFdMetaCalls(
   bridge: HostCallBridge,
   modName: string,
   wasi: NodeWasiSession,
-  getStdinFlags: () => number,
-  setStdinFlags: (flags: number) => void,
 ): void {
   bridge.register(modName, "fd_close", (args, memory): HostCallResult => {
     const fd = Number(args[0] ?? -1) | 0;
@@ -255,12 +257,13 @@ function registerFdMetaCalls(
     const fd = Number(args[0] ?? -1) | 0;
     const statPtr = Number(args[1] ?? 0) >>> 0;
     if (!checkRamSpan(memory, statPtr, 24)) return { kind: "ok", value: WASI_ERRNO_FAULT };
-    if (fd >= 0 && fd <= 2) {
+    const stdio = stdioStat(fd);
+    if (stdio) {
       const stat = new Uint8Array(24);
       const dv = new DataView(stat.buffer);
       dv.setUint8(0, WASI_FILETYPE_CHARACTER_DEVICE);
-      dv.setUint16(2, fd === 0 ? getStdinFlags() : 0, true);
-      dv.setBigUint64(8, fd === 0 ? 0x2n : 0x40n, true);
+      dv.setUint16(2, stdio.flags, true);
+      dv.setBigUint64(8, stdio.rights, true);
       dv.setBigUint64(16, 0n, true);
       return { kind: "ok", value: memory.writeSlice(statPtr, stat).ok ? WASI_ERRNO_SUCCESS : WASI_ERRNO_FAULT };
     }
@@ -269,10 +272,9 @@ function registerFdMetaCalls(
   });
 
   bridge.register(modName, "fd_fdstat_set_flags", (args): HostCallResult => {
-    const fd = Number(args[0] ?? 0) | 0;
-    if (fd < 0 || fd > 2) return { kind: "ok", value: WASI_ERRNO_BADF };
-    if (fd === 0) setStdinFlags(Number(args[1] ?? 0) & 0xffff);
-    return { kind: "ok", value: WASI_ERRNO_SUCCESS };
+    const fd = Number(args[0] ?? -1) | 0;
+    // No standard stream grants FD_FDSTAT_SET_FLAGS, even for the current value.
+    return { kind: "ok", value: stdioStat(fd) ? WASI_ERRNO_NOTCAPABLE : WASI_ERRNO_BADF };
   });
 }
 
@@ -284,12 +286,9 @@ function registerIoCalls(
   stderrSink: PrintkRawByteSink | undefined,
   stdinIsEof: () => boolean,
 ): void {
-  let stdinFlags = 0;
-  const getStdinFlags = () => stdinFlags;
-  const setStdinFlags = (flags: number) => { stdinFlags = flags; };
   registerFdWriteCall(bridge, modName, hal, stderrSink);
-  registerFdReadCall(bridge, modName, hal, stdinIsEof, getStdinFlags);
-  registerFdMetaCalls(bridge, modName, wasi, getStdinFlags, setStdinFlags);
+  registerFdReadCall(bridge, modName, hal, stdinIsEof);
+  registerFdMetaCalls(bridge, modName, wasi);
 }
 
 function registerEnvAndClockCalls(

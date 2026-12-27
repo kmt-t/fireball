@@ -11,10 +11,12 @@ import { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqControlle
 import {
   LinearMemory,
   VMMIO_PAGE_SIZE,
+  bufferOps,
   VmmioMappings,
   VmmioSpace,
   WASM_PAGE_SIZE,
   type VdmaHandler,
+  type PassthroughResource,
 } from "./vmmio.ts";
 import {
   decodeRomName,
@@ -72,7 +74,8 @@ export class VsocRuntime {
   readonly controlUri: string;
   private moduleRegistry: (RegisteredModule | undefined)[];
   private serviceCount = 0;
-  private readonly passthroughBacking = new Uint8Array(VMMIO_PAGE_SIZE);
+  private readonly platform?: PassthroughResource;
+  private readonly currentTask?: () => TaskId | null;
   private moduleCount = 0;
   #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
   private state: VsocState = "stopped";
@@ -82,7 +85,10 @@ export class VsocRuntime {
   lastRecoveryStrategy: import("../tier1_core/types.ts").RecoveryStrategy = "ignore";
 
   constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink,
-    metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId = 0) {
+    metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId = 0,
+    platform?: PassthroughResource, currentTask?: () => TaskId | null) {
+    this.platform = platform;
+    this.currentTask = currentTask;
     this.config = config;
     this.stacks = new RuntimeStacks(config);
     this.interpreter = interpreter;
@@ -336,7 +342,11 @@ export class VsocRuntime {
       vmmio.setAllowedRanges(this.config.vmmioAllowedAddrs);
     }
     if (this.config.vsocPassthroughBase !== 0) {
-      assert.ok(vmmio.registerPassthrough(this.config.vsocPassthroughBase, this.passthroughBacking).ok,
+      const resource = this.platform ?? {
+        mode: "shared", rights: { read: true, write: true }, bytes: new Uint8Array(VMMIO_PAGE_SIZE), ops: bufferOps,
+      };
+      assert.ok(resource.bytes.length <= VMMIO_PAGE_SIZE);
+      assert.ok(vmmio.registerPassthrough(this.config.vsocPassthroughBase, resource, this.currentTask).ok,
         "Configured passthrough page could not be mapped");
     }
     this.mappingsReady = true;
@@ -667,6 +677,7 @@ export class VsocRuntime {
     this.moduleRegistry = [];
     this.moduleCount = 0;
     metadata.release();
+    this.memory?.detachPassthrough();
     this.memory = null;
     this.onMemoryChanged?.(null);
     // The manager can still read the scalar exit status after reclaiming the guest.

@@ -8,6 +8,7 @@ vmmio_concept.py.
 """
 
 from collections.abc import Callable, Mapping
+from struct import Struct
 from types import MappingProxyType
 from typing import NamedTuple, NoReturn
 
@@ -20,6 +21,7 @@ from docs.components.tier1_interface.concepts.ipc_router_concept import (
     Role,
     valid_kv_batch,
 )
+from docs.components.tier2_runtime.concepts.vmmio_concept import VMMIOController
 
 BACKS = [
     "components/tier2_runtime/runtime_syscall.md",
@@ -29,6 +31,8 @@ BACKS = [
 class WasiErrno:
     SUCCESS = 0
     ACCES = 2
+    AGAIN = 6
+    BADF = 8
     BUSY = 10
     CANCELED = 11
     FAULT = 21
@@ -38,6 +42,7 @@ class WasiErrno:
     NOSYS = 52
     NOTRECOVERABLE = 56
     PERM = 63
+    NOTCAPABLE = 76
 
 
 IPC_ERRNO = MappingProxyType(
@@ -123,6 +128,107 @@ class GuestSupervisor:
             self.active = self.boot()
 
 
+_IOVEC = Struct("<II")
+_FDSTAT = Struct("<BxH4xQQ")
+_FDFLAG_NONBLOCK = 4
+_RIGHT_FD_READ = 1 << 1
+_RIGHT_FD_WRITE = 1 << 6
+
+
+def _stdio_stat(fd: int) -> tuple[int, int] | None:
+    if fd == 0:
+        return _FDFLAG_NONBLOCK, _RIGHT_FD_READ
+    if fd in (1, 2):
+        return 0, _RIGHT_FD_WRITE
+    return None
+
+
+class WasiStdio:
+    """Preview1 standard streams and raw 0x80/0x81 share the same HAL loan."""
+
+    def __init__(self, controller: VMMIOController, ram: bytearray):
+        self.hal = controller.hal
+        self.ram = ram
+        self.stdin = bytearray()
+        self.stdin_eof = True  # No more bytes will arrive after the buffered input.
+        self.stdout = bytearray()
+        self.stderr = bytearray()
+
+    def fdstat_get(self, fd: int, out: int) -> int:
+        if not 0 <= out <= len(self.ram) - _FDSTAT.size:
+            return WasiErrno.FAULT
+        stat = _stdio_stat(fd)
+        if stat is None:
+            return WasiErrno.BADF
+        _FDSTAT.pack_into(self.ram, out, 2, *stat, 0)
+        return WasiErrno.SUCCESS
+
+    @staticmethod
+    def fdstat_set_flags(fd: int, _flags: int) -> int:
+        return WasiErrno.NOTCAPABLE if _stdio_stat(fd) is not None else WasiErrno.BADF
+
+    def call(self, op: int, fd: int, table: int, count: int, out: int) -> int:
+        if (op, fd) == (0x80, 2):
+            return self._iovecs(fd, table, count, out, None)
+        if (op, fd) not in ((0x80, 1), (0x81, 0)):
+            return WasiErrno.BADF
+        handle = self.hal.lend(0)
+        if handle is None:
+            return WasiErrno.AGAIN
+        try:
+            return self._iovecs(fd, table, count, out, self.hal.buffers[0][1])
+        finally:
+            if not self.hal.release(handle):
+                raise AssertionError("WASI lost its HAL buffer loan")
+
+    def _iovecs(self, fd: int, table: int, count: int, out: int, slot: bytearray | None) -> int:
+        ram = self.ram
+        if not (
+            0 <= out <= len(ram) - 4
+            and 0 <= table <= len(ram)
+            and 0 <= count <= (len(ram) - table) // _IOVEC.size
+        ):
+            return WasiErrno.FAULT
+        end = table + _IOVEC.size * count
+        positions = range(table, end, _IOVEC.size)
+        requested = 0
+        for pos in positions:
+            ptr, size = _IOVEC.unpack_from(ram, pos)
+            requested += size
+            if ptr + size > len(ram) or requested > 0xFFFFFFFF:
+                return WasiErrno.FAULT
+            if fd == 0 and size and ptr < end and table < ptr + size:
+                return WasiErrno.FAULT
+        total = 0
+        for pos in positions if requested else ():
+            ptr, size = _IOVEC.unpack_from(ram, pos)
+            if slot is None:
+                self.stderr.extend(memoryview(ram)[ptr : ptr + size])
+                total += size
+                continue
+            while size:
+                n = min(size, len(slot))
+                if fd == 0:
+                    n = min(n, len(self.stdin))
+                    if not n:
+                        break
+                    slot[:n] = self.stdin[:n]
+                    del self.stdin[:n]
+                    ram[ptr : ptr + n] = slot[:n]
+                else:
+                    slot[:n] = ram[ptr : ptr + n]
+                    self.stdout.extend(slot[:n])
+                ptr += n
+                size -= n
+                total += n
+            if size:  # Short read ends the entire transfer.
+                break
+        if fd == 0 and requested and total == 0 and not self.stdin_eof:
+            return WasiErrno.AGAIN
+        ram[out : out + 4] = total.to_bytes(4, "little")
+        return WasiErrno.SUCCESS
+
+
 class SyscallDispatcher:
     """Fixed-arity fireball_call dispatcher used by the concept tests."""
 
@@ -137,6 +243,7 @@ class SyscallDispatcher:
             0x42: "IPC_LOOKUP",
             0x43: "IPC_REPLY",
             0x80: "WASI_FD_WRITE",
+            0x81: "WASI_FD_READ",
             0x84: "WASI_PROC_EXIT",
         }
     )
@@ -147,8 +254,10 @@ class SyscallDispatcher:
         send: Callable[[int, int, int, int], int] | None = None,
         supervisor: GuestSupervisor | None = None,
         *,
+        stdio: WasiStdio | None = None,
         ipc_calls: Mapping[int, Callable[[int, int, int, int], int]] | None = None,
     ) -> None:
+        self.stdio = stdio
         self.supervisor = supervisor
         self.ipc_calls = dict(ipc_calls or {})
         if send is not None:
@@ -194,6 +303,9 @@ class SyscallDispatcher:
             self.proc_exit(packed_args[0])
         if guest_range is not None and not self.validate_guest_range(*guest_range):
             return SyscallResult(WasiErrno.FAULT, handler, packed_args)
+        if syscall_id in (0x80, 0x81):
+            errno = self.stdio.call(syscall_id, *packed_args[:4]) if self.stdio else WasiErrno.NOSYS
+            return SyscallResult(errno, handler, packed_args)
         if handler in ("SYS_HALT", "SYS_RESET"):
             errno = self.supervisor.request(handler) if self.supervisor else WasiErrno.NOSYS
             return SyscallResult(errno, handler, packed_args)
@@ -641,13 +753,132 @@ def test_reserved_irq_and_unknown_id_return_nosys() -> None:
 
 
 def test_guest_range_validation_precedes_access() -> None:
-    dispatcher = SyscallDispatcher(guest_memory_size=1024)
-    valid = dispatcher.fireball_call(0x80, guest_range=(100, 924))
-    invalid = dispatcher.fireball_call(0x80, guest_range=(100, 925))
-    overflow = dispatcher.fireball_call(0x80, guest_range=(0xFFFF_FFF0, 32))
+    ctrl = VMMIOController(current_task=lambda: 7)
+    io = WasiStdio(ctrl, bytearray(1024))
+    dispatcher = SyscallDispatcher(guest_memory_size=1024, stdio=io)
+    valid = dispatcher.fireball_call(0x80, 1, guest_range=(100, 924))
+    previous = ctrl.hal.handle
+    invalid = dispatcher.fireball_call(0x80, 1, guest_range=(100, 925))
+    overflow = dispatcher.fireball_call(0x80, 1, guest_range=(0xFFFF_FFF0, 32))
+    assert ctrl.hal.handle == previous and ctrl.hal.loan is None
     assert valid.errno == WasiErrno.SUCCESS
     assert invalid.errno == WasiErrno.FAULT
     assert overflow.errno == WasiErrno.FAULT
+
+
+def test_wasi_stdio_stat() -> None:
+    ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
+    ram = bytearray(128)
+    io = WasiStdio(ctrl, ram)
+    for fd, expected in [(0, (2, 4, 2, 0)), (1, (2, 0, 64, 0)), (2, (2, 0, 64, 0))]:
+        assert io.fdstat_get(fd, 105) == WasiErrno.FAULT
+        assert io.fdstat_get(fd, 104) == 0
+        assert _FDSTAT.unpack_from(ram, 104) == expected
+        for flags in (0, 4, 0xFFFF):
+            before = bytes(ram)
+            assert io.fdstat_set_flags(fd, flags) == WasiErrno.NOTCAPABLE
+            assert ram == before
+            ram[104:] = bytes(24)
+            assert io.fdstat_get(fd, 104) == 0
+            assert _FDSTAT.unpack_from(ram, 104) == expected
+    for fd in (-1, 3):
+        assert io.fdstat_set_flags(fd, 4) == WasiErrno.BADF
+
+
+def test_wasi_nonblocking_read() -> None:
+    ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
+    ram = bytearray(128)
+    io = WasiStdio(ctrl, ram)
+    io.stdin_eof = False
+    d = SyscallDispatcher(len(ram), stdio=io)
+    io.stdin.extend(b"A")
+    _IOVEC.pack_into(ram, 32, 64, 0)
+    for count in (0, 1):
+        ram[16] = 99
+        assert d.fireball_call(0x81, 0, 32, count, 16).errno == 0
+        assert ram[16:20] == bytes(4) and io.stdin == b"A"
+    _IOVEC.pack_into(ram, 40, 64, 2)
+    assert io.call(0x81, 0, 32, 2, 16) == 0
+    assert ram[64] == 65 and ram[16] == 1
+
+    # nread aliases the second destination pointer.
+    before = bytes(ram)
+    assert d.fireball_call(0x81, 0, 32, 2, 40).errno == WasiErrno.AGAIN
+    assert ram == before and ctrl.hal.loan is None and not ctrl.ptes
+    io.stdin.extend(b"BC")
+    assert d.fireball_call(0x81, 0, 32, 2, 40).errno == 0
+    assert ram[64:66] == b"BC" and ram[40:44] == (2).to_bytes(4, "little")
+    io.stdin_eof = True
+    assert io.call(0x81, 0, 32, 2, 16) == 0
+    assert ram[16:20] == bytes(4)
+
+
+def test_wasi_iovec_overlap() -> None:
+    ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
+    ram = bytearray(128)
+    io = WasiStdio(ctrl, ram)
+    io.stdin.extend(b"ab")
+    d = SyscallDispatcher(len(ram), stdio=io)
+    ram[16] = 99
+    for first, second in [
+        ((40, 1), (64, 1)),
+        ((64, 1), (31, 2)),
+        ((64, 1), (47, 2)),
+        ((64, 1), (32, 1)),
+    ]:
+        _IOVEC.pack_into(ram, 32, *first)
+        _IOVEC.pack_into(ram, 40, *second)
+        before = bytes(ram)
+        assert d.fireball_call(0x81, 0, 32, 2, 16).errno == WasiErrno.FAULT
+        assert ram == before and io.stdin == b"ab"
+        assert ctrl.hal.loan is None and not ctrl.ptes
+
+    _IOVEC.pack_into(ram, 32, 31, 1)
+    _IOVEC.pack_into(ram, 40, 48, 1)
+    assert io.call(0x81, 0, 32, 2, 40) == 0
+    assert ram[31] == 97 and ram[48] == 98 and ram[40:44] == (2).to_bytes(4, "little")
+    _IOVEC.pack_into(ram, 32, 33, 0)
+    assert io.call(0x81, 0, 32, 1, 16) == 0 and ram[16] == 0
+    _IOVEC.pack_into(ram, 32, 32, 8)
+    expected = bytes(ram[32:40])
+    assert io.call(0x80, 1, 32, 1, 32) == 0
+    assert io.stdout == expected and ram[32] == 8
+
+    io.stdin.extend(b"xyz")
+    _IOVEC.pack_into(ram, 32, 64, 2)
+    _IOVEC.pack_into(ram, 40, 65, 2)
+    assert io.call(0x81, 0, 32, 2, 16) == 0
+    assert ram[64:67] == b"xz\x00" and ram[16] == 3
+
+
+def test_wasi_hal_context() -> None:
+    actor: int | None = None
+    ctrl = VMMIOController(current_task=lambda: actor, buffers=[(0, bytearray(2))])
+    ram = bytearray(64)
+    ram[:8] = bytes([32, 0, 0, 0, 3, 0, 0, 0])
+    io = WasiStdio(ctrl, ram)
+    io.stdin.extend(b"abc")
+    d = SyscallDispatcher(len(ram), stdio=io)
+    try:
+        d.fireball_call(0x81, 0, 0, 1, 16)
+    except AssertionError as exc:
+        assert "running COOS task" in str(exc)
+    else:
+        raise AssertionError("missing actor")
+    assert not ctrl.ptes and ctrl.hal.loan is None
+    actor = 7
+    assert d.fireball_call(0x81, 0, 0, 1, 63).errno == WasiErrno.FAULT
+    assert not ctrl.ptes and io.stdin == b"abc"
+    assert io.call(0x81, 0, 0, 1, 16) == 0
+    assert not ctrl.ptes and ram[32:35] == b"abc"
+    assert d.fireball_call(0x80, 1, 0, 1, 16).errno == 0
+    assert io.stdout == b"abc" and ram[16] == 3 and not ctrl.ptes
+    assert ctrl.hal.buffers[0][1] == bytes(2)
+    held = ctrl.hal.lend(0)
+    assert held is not None
+    assert io.call(0x80, 1, 0, 1, 16) == WasiErrno.AGAIN
+    assert io.call(0x80, 2, 0, 1, 16) == 0 and io.stderr == b"abc"
+    assert ctrl.hal.release(held)
 
 
 def test_proc_exit() -> None:
@@ -757,6 +988,10 @@ def test_managed_restart() -> None:
 
 
 if __name__ == "__main__":
+    test_wasi_stdio_stat()
+    test_wasi_nonblocking_read()
+    test_wasi_iovec_overlap()
+    test_wasi_hal_context()
     test_proc_exit()
     test_guest_halt()
     test_managed_restart()

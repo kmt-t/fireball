@@ -164,7 +164,7 @@ def pack_pte(memory_id: int, page: int, flags: int, owner: int) -> int:
 
 
 @dataclass(frozen=True)
-class MemoryOps:
+class BulkOps:
     read: Callable[[memoryview, int, int], memoryview]
     write: Callable[[memoryview, int, int, memoryview], None]
 
@@ -181,7 +181,25 @@ def write_prefix(ctx: memoryview, off: int, width: int, src: memoryview) -> None
         dst[i] = 0
 
 
-BUFFER_OPS = MemoryOps(read_prefix, write_prefix)
+@dataclass(frozen=True)
+class MemoryOps:
+    read: Callable[[memoryview, int, int], int]
+    write: Callable[[memoryview, int, int, int], None]
+    bulk: BulkOps | None = None
+    fixed_width: int | None = None
+
+
+def read_scalar(ctx: memoryview, off: int, width: int) -> int:
+    return int.from_bytes(ctx[off : off + width], "little")
+
+
+def write_scalar(ctx: memoryview, off: int, width: int, value: int) -> None:
+    dst = ctx[off : off + width]
+    dst[:] = value.to_bytes(width, "little")[: len(dst)]
+
+
+SCALAR_OPS = MemoryOps(read_scalar, write_scalar)
+BUFFER_OPS = MemoryOps(read_scalar, write_scalar, BulkOps(read_prefix, write_prefix))
 
 
 @dataclass(frozen=True)
@@ -207,6 +225,13 @@ class TLBSlot(TypedDict):
     pte: Translation | None
 
 
+@dataclass(frozen=True)
+class Device:
+    backing: Backing
+    read: bool
+    write: bool
+
+
 class HalBufferPool:
     """Driver-owned buffers need no common allocation or physical stride."""
 
@@ -216,21 +241,30 @@ class HalBufferPool:
         self.loan: tuple[int, int] | None = None
         self.handle = 1
 
-    def lend(self, slot: int, task: int) -> int | None:
+    def lend(self, slot: int) -> int | None:
+        task = self.controller.current_task() if self.controller.current_task else None
+        assert task is not None, "HAL buffer loan requires a running COOS task"
         assert 0 <= slot < len(self.buffers) and 0 < task < 255
         if self.loan is not None:
             return None
         base, data = self.buffers[slot]
         assert 0 < len(data) <= 4096
-        self.controller.bind(0, Backing(0xD0000 + slot, base, len(data), True), 14, task)
+        device = Device(Backing(0xD0000 + slot, base, len(data), True), True, True)
+        if not self.controller.lend_device(0, device, task, True, True):
+            return None
         self.loan = (slot, task)
         return self.handle
 
-    def release(self, handle: int, task: int) -> bool:
+    def release(self, handle: int) -> bool:
+        task = self.controller.current_task() if self.controller.current_task else None
+        return task is not None and self._end(handle, task)
+
+    def _end(self, handle: int, task: int) -> bool:
         if self.loan is None or self.handle != handle or self.loan[1] != task:
             return False
         slot = self.loan[0]
-        self.controller.unmap_page(0xD0000 + slot)
+        if not self.controller.end_device_loan(0, task):
+            return False
         self.loan = None
         self.handle = ((handle + 1) & 0xFFFFFFFF) or 1
         data = self.buffers[slot][1]
@@ -239,7 +273,8 @@ class HalBufferPool:
 
     def reclaim(self, task: int) -> None:
         if self.loan is not None and self.loan[1] == task:
-            self.release(self.handle, task)
+            if not self._end(self.handle, task):
+                raise AssertionError("HAL loan lost before reclaim")
 
 
 class VMMIOController:
@@ -254,6 +289,8 @@ class VMMIOController:
         buffers: list[tuple[int, bytearray]] | None = None,
         *,
         capacity: Stage3Capacity = Stage3Capacity(),
+        platform: Device | None = None,
+        current_task: Callable[[], int | None] | None = None,
     ):  # FB_CONF_GUEST_RAM_SIZE
         assert guest_ram_size > 0
         self.guest_ram_size = guest_ram_size
@@ -264,6 +301,14 @@ class VMMIOController:
         self.service_count = 0
         self.instance_id = 0
         self.active = [0xFFFFFFFF] * 13
+        self.platform = platform
+        self.current_task = current_task
+        if platform is not None:
+            assert current_task is not None and platform.backing.first_vpn >> 16 == FC_PASSTHROUGH
+            assert (
+                not platform.backing.padded
+                and 0 < platform.backing.size <= 4096 * capacity.passthrough_pages
+            )
         self.capacity = capacity
         self.allocator = ShmVirtualAddressAllocator(capacity.virtual_pages)
         # FlatMap PTE storage: vpn (20-bit) -> PTE
@@ -274,6 +319,9 @@ class VMMIOController:
         self.tlb_misses = 0
 
     def bind(self, ident: int, backing: Backing, flags: int, owner: int) -> None:
+        fixed = backing.ops.fixed_width
+        if fixed is not None:
+            assert fixed in (1, 2, 4, 8) and backing.base % fixed == 0
         pages = (backing.size + 4095) // 4096
         assert 1 <= pages <= 256 and ident not in self.memory
         assert 0 <= backing.base and backing.base + backing.size <= 2**32
@@ -287,8 +335,63 @@ class VMMIOController:
         for i, word in enumerate(words):
             self.ptes[backing.first_vpn + i] = word
 
+    @property
+    def platform_id(self) -> int:
+        return self.capacity.blocks + 1
+
+    def lend_device(
+        self, ident: int, device: Device, task: int | None, read: bool, write: bool
+    ) -> bool:
+        b = device.backing
+        if ident == 0:
+            assert b.first_vpn >> 16 == FC_DYNAMIC and 0 < b.size <= 4096 and b.padded
+        else:
+            assert ident == self.platform_id and device is self.platform
+        if not task or not 0 < task < 255 or not self.current_task or self.current_task() != task:
+            return False
+        if not (read or write) or (read and not device.read) or (write and not device.write):
+            return False
+        pages = (b.size + 4095) // 4096
+        if (
+            ident in self.memory
+            or len(self.ptes) + pages > self.capacity.ptes
+            or any(b.first_vpn + i in self.ptes for i in range(pages))
+        ):
+            return False
+        self.bind(ident, b, 8 | read << 2 | write << 1, task)
+        return True
+
+    def end_device_loan(self, ident: int, owner: int) -> bool:
+        b = self.memory.get(ident)
+        if not b or not owner or b.first_vpn >> 16 not in (FC_DYNAMIC, FC_PASSTHROUGH):
+            return False
+        word = self.ptes.get(b.first_vpn)
+        if word is None or word >> 20 != ident or word & 255 != owner:
+            return False
+        for i in range((b.size + 4095) // 4096):
+            self.unmap_page(b.first_vpn + i)
+        return True
+
+    def lend_passthrough(self, read: bool, write: bool) -> bool:
+        if self.platform is None or self.current_task is None:
+            return False
+        return self.lend_device(self.platform_id, self.platform, self.current_task(), read, write)
+
+    def return_passthrough(self) -> bool:
+        owner = self.current_task() if self.current_task else None
+        return bool(owner and self.end_device_loan(self.platform_id, owner))
+
+    def task_exited(self, task: int) -> None:
+        self.hal.reclaim(task)
+        if self.platform:
+            self.end_device_loan(self.platform_id, task)
+
     def _free_id(self) -> int:
-        return next(i for i in range(1, 4096) if i not in self.memory)
+        return next(
+            i
+            for i in range(1, 4096)
+            if i not in self.memory and (self.platform is None or i != self.platform_id)
+        )
 
     def map_shm_page(
         self,
@@ -357,15 +460,20 @@ class VMMIOController:
             self.unmap_page(vpn)
         self.allocator.free_consecutive(vpage_start, num_pages)
 
-    def map_passthrough_page(
-        self, vpn: int, phys_page: int, read: bool = True, write: bool = True
+    def map_shared_passthrough_page(
+        self,
+        vpn: int,
+        phys_page: int,
+        read: bool = True,
+        write: bool = True,
+        ops: MemoryOps = SCALAR_OPS,
     ) -> None:
         """Registers a Stage 3 Passthrough page (FC=15) into FlatMap."""
-        assert vpn >> 16 == FC_PASSTHROUGH
+        assert self.platform is None and vpn >> 16 == FC_PASSTHROUGH
         self.bind(
             self._free_id(),
-            Backing(vpn, phys_page << 12, 4096, False),
-            9 | read << 2 | write << 1,
+            Backing(vpn, phys_page << 12, 4096, False, ops),
+            8 | read << 2 | write << 1,
             0,
         )
 
@@ -429,6 +537,8 @@ class VMMIOController:
         is_write: bool,
         current_task_id: int = FB_TASK_ID_INVALID,
         access_size: int = 1,
+        *,
+        bulk: bool = False,
     ) -> tuple[VmmioStatus, int]:
         """
         Stage 1 checks RAM, Stage 2 reads the runtime's fixed register pages,
@@ -474,18 +584,37 @@ class VMMIOController:
         if not pte.word & 0x800 or not pte.word & (0x200 if is_write else 0x400):
             return (TrapCode.ACCESS_VIOLATION, 0)
         owner = pte.word & 255
-        if owner and owner != current_task_id:
+        if owner and (
+            owner != current_task_id
+            or (
+                addr.fc() in (FC_DYNAMIC, FC_PASSTHROUGH)
+                and self.current_task
+                and self.current_task() != owner
+            )
+        ):
             return (TrapCode.OWNER_MISMATCH, 0)
-        if pte.offset(raw_addr) + access_size > pte.binding.size:
-            return (VmmioStatus.OK_PADDED if pte.binding.padded else TrapCode.OUT_OF_BOUNDS, 0)
+        off = pte.offset(raw_addr)
+        past = off + (max(1, access_size) if bulk else access_size) > pte.binding.size
+        if past and not pte.binding.padded:
+            return (TrapCode.OUT_OF_BOUNDS, 0)
+        ops = pte.binding.ops
+        if bulk:
+            if ops.bulk is None:
+                return (TrapCode.ACCESS_VIOLATION, 0)
+        elif access_size not in (1, 2, 4, 8) or (
+            ops.fixed_width is not None and (access_size != ops.fixed_width or off % access_size)
+        ):
+            return (TrapCode.ACCESS_VIOLATION, 0)
+        if past:
+            return (VmmioStatus.OK_PADDED, 0)
         return (VmmioStatus.OK_PHYSICAL, pte.binding.base + pte.offset(raw_addr))
 
     def endpoint(
-        self, addr: int, task: int, width: int, write: bool, ram: bytearray
+        self, addr: int, task: int, width: int, write: bool, ram: bytearray, *, bulk: bool = False
     ) -> tuple[MemoryOps, memoryview, int] | None:
         if addr >> 28 not in (13, 14, 15):
             return None
-        status, _ = self.access(addr, write, task, width)
+        status, _ = self.access(addr, write, task, width, bulk=bulk)
         if status not in (VmmioStatus.OK_PHYSICAL, VmmioStatus.OK_PADDED):
             return None
         entry = self.tlb[self.tlb_index(addr >> 12)]["pte"]
@@ -501,22 +630,23 @@ class VMMIOController:
         assert ep is not None
         ops, ctx, off = ep
         if data is None:
-            prefix = ops.read(ctx, off, width)
-        else:
-            assert len(data) == width
-            ops.write(ctx, off, width, memoryview(data))
-            prefix = memoryview(data)[: max(0, len(ctx) - off)]
-        return bytes(prefix) + bytes(width - len(prefix))
+            return ops.read(ctx, off, width).to_bytes(width, "little")
+        assert len(data) == width
+        ops.write(ctx, off, width, int.from_bytes(data, "little"))
+        # Report the submitted real prefix without reading back a device.
+        return data[: max(0, len(ctx) - off)].ljust(width, b"\0")
 
     def vdma(self, dst: int, src: int, task: int, width: int, ram: bytearray) -> bool:
-        d = self.endpoint(dst, task, width, True, ram)
+        d = self.endpoint(dst, task, width, True, ram, bulk=True)
         if d is None:
             return False
-        s = self.endpoint(src, task, width, False, ram)
+        s = self.endpoint(src, task, width, False, ram, bulk=True)
         if s is None:
             return False
         if width:
-            d[0].write(d[1], d[2], width, s[0].read(s[1], s[2], width))
+            dest, source = d[0].bulk, s[0].bulk
+            assert dest is not None and source is not None
+            dest.write(d[1], d[2], width, source.read(s[1], s[2], width))
         return True
 
 
@@ -545,7 +675,7 @@ class ModuleAddressView:
 
 
 def test_module_address_views() -> None:
-    runtime = VMMIOController()
+    runtime = VMMIOController(current_task=lambda: 7)
     a = ModuleAddressView(runtime, bytearray(8))
     b = ModuleAddressView(runtime, bytearray(4))
     c = ModuleAddressView(runtime, a.linear)
@@ -556,13 +686,13 @@ def test_module_address_views() -> None:
     assert b.resolve(0, 4, 7)[1] == bytes(4)
     assert b.resolve(4, 1, 7)[0] == TrapCode.OUT_OF_BOUNDS
     assert runtime.tlb_hits == runtime.tlb_misses == 0
-    handle = runtime.hal.lend(0, 7)
+    handle = runtime.hal.lend(0)
     assert handle is not None
     addr = 0xD000_0040
     assert a.resolve(addr, 4, 7) == b.resolve(addr, 4, 7) == (VmmioStatus.OK_PHYSICAL, 0x40)
     assert runtime.tlb_hits == runtime.tlb_misses == 1
     assert c.resolve(addr, 4, 8)[0] == TrapCode.OWNER_MISMATCH
-    assert runtime.hal.release(handle, 7)
+    assert runtime.hal.release(handle)
     assert b.resolve(addr, 4, 7)[0] == TrapCode.UNREGISTERED_PAGE
 
 
@@ -603,11 +733,12 @@ def test_tlb_hit_after_first_walk() -> None:
 
 def test_dynamic_mapping_is_single_guest() -> None:
     """FC=13 DYNAMIC mapping is only accessible by its current guest owner."""
-    ctrl = VMMIOController()
+    actor: int | None = 7
+    ctrl = VMMIOController(current_task=lambda: actor)
     pool = ctrl.hal
     physical, storage = pool.buffers[3]
-    handle = pool.lend(3, 7)
-    assert handle is not None and pool.lend(3, 8) is None and pool.lend(0, 7) is None
+    handle = pool.lend(3)
+    assert handle is not None and pool.lend(3) is None and pool.lend(0) is None
     base = 0xD0003000
     for width in (1, 2, 4, 8):
         assert ctrl.access(base + 256 - width, True, 7, width) == (
@@ -617,18 +748,25 @@ def test_dynamic_mapping_is_single_guest() -> None:
         assert ctrl.access(base + 257 - width, False, 7, width)[0] == VmmioStatus.OK_PADDED
     assert ctrl.access(base, True, 8)[0] == TrapCode.OWNER_MISMATCH
     assert ctrl.access(base + 4096, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
-    assert not pool.release(handle, 8)
+    actor = 8
+    assert not pool.release(handle)
+    actor = None
+    assert not pool.release(handle)
+    assert ctrl.access(base, False, 7)[0] == TrapCode.OWNER_MISMATCH
+    actor = 7
     status, offset = ctrl.access(base + 64, False, 7, 4)
     assert status == VmmioStatus.OK_PHYSICAL and offset == physical + 64
     offset -= physical
     storage[offset : offset + 4] = b"data"
     snapshot = bytes(storage[offset : offset + 4])
+    actor = None
     pool.reclaim(7)
     assert ctrl.access(base, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
-    next_handle = pool.lend(3, 7)
-    assert next_handle is not None and not pool.release(handle, 7)
+    actor = 7
+    next_handle = pool.lend(3)
+    assert next_handle is not None and not pool.release(handle)
     assert storage is pool.buffers[3][1] and storage[offset : offset + 4] == bytes(4)
-    assert snapshot == b"data" and pool.release(next_handle, 7)
+    assert snapshot == b"data" and pool.release(next_handle)
     assert not ctrl.ptes and ctrl.tlb_hits > 0 and ctrl.tlb_misses > 0
 
 
@@ -800,7 +938,7 @@ def test_vmmio_alloc_and_map_multipage() -> None:
 def test_passthrough_page_access() -> None:
     """TEST-VMMIO-25: PASSTHROUGH (FC=15) physical address translation."""
     ctrl = VMMIOController()
-    ctrl.map_passthrough_page(vpn=0xF0005, phys_page=0x9ABC, read=True, write=True)
+    ctrl.map_shared_passthrough_page(vpn=0xF0005, phys_page=0x9ABC, read=True, write=True)
     addr = 0xF000_5080
     status, phys_addr = ctrl.access(addr, is_write=False, current_task_id=1)
     assert status == VmmioStatus.OK_PHYSICAL
@@ -917,7 +1055,17 @@ def test_leaf_dispatch() -> None:
 
     c = VMMIOController()
     base = 0xE0000000
-    c.bind(1, Backing(base >> 12, 0, 6, True, MemoryOps(read, write)), 14, 7)
+
+    def scalar(ctx: memoryview, off: int, n: int) -> int:
+        calls.append("r")
+        return read_scalar(ctx, off, n)
+
+    c.bind(
+        1,
+        Backing(base >> 12, 0, 6, True, MemoryOps(scalar, write_scalar, BulkOps(read, write))),
+        14,
+        7,
+    )
     ram = bytearray(b"abcdef!")
     for _ in range(2):
         assert c.transfer(base, 7, 2, ram) == b"ab"
@@ -929,7 +1077,75 @@ def test_leaf_dispatch() -> None:
     assert calls == list("rrrwrw")
 
 
+def test_register_operations() -> None:
+    calls: list[int] = []
+
+    def sample(ctx: memoryview, off: int, width: int) -> int:
+        calls.append(width)
+        value = read_scalar(ctx, off, width)
+        write_scalar(ctx, off, width, 0)
+        return value
+
+    def clear(ctx: memoryview, off: int, width: int, value: int) -> None:
+        calls.append(-width)
+        write_scalar(ctx, off, width, read_scalar(ctx, off, width) & ~value)
+
+    c = VMMIOController()
+    ram = bytearray(4096)
+    ram[0] = 7
+    addr = 0xF0000000
+    c.map_shared_passthrough_page(addr >> 12, 0, ops=MemoryOps(sample, clear, fixed_width=4))
+    c.transfer(addr, 1, 4, ram, bytes([2, 0, 0, 0]))
+    assert ram[0] == 5
+    assert c.access(addr, False, 1, 1)[0] == TrapCode.ACCESS_VIOLATION
+    assert c.access(addr + 1, True, 1, 4)[0] == TrapCode.ACCESS_VIOLATION
+    for n in (0, 4):
+        assert not c.vdma(addr, addr, 1, n, ram)
+    assert c.transfer(addr, 1, 4, ram) == bytes([5, 0, 0, 0])
+    assert ram[0] == 0 and calls == [-4, 4]
+    c.unmap_page(addr >> 12)
+    c.map_shared_passthrough_page(addr >> 12, 0, ops=BUFFER_OPS)
+    ram[0] = 9
+    assert c.vdma(addr + 4, addr, 1, 4, ram) and ram[4] == 9
+
+
+def test_device_loan_and_reuse() -> None:
+    """TEST-VMMIO-33: trust the scheduler, revoke every page before ID reuse."""
+    actor: int | None = None
+    base = 0xF0000000
+    device = Device(Backing(base >> 12, 0, 6000, False), True, False)
+    ctrl = VMMIOController(
+        capacity=Stage3Capacity(passthrough_pages=2), platform=device, current_task=lambda: actor
+    )
+    ram = bytearray(6000)
+    ram[4096] = 42
+    assert not ctrl.lend_passthrough(True, False)
+    actor = 7
+    assert not ctrl.lend_passthrough(True, True)
+    assert ctrl.lend_passthrough(True, False)
+    handle = ctrl.hal.lend(0)
+    assert handle is not None
+    assert ctrl.transfer(base + 4096, 7, 1, ram) == b"*"
+    assert ctrl.access(base, True, 7)[0] == TrapCode.ACCESS_VIOLATION
+    assert ctrl.access(base, False, 7)[0] == VmmioStatus.OK_PHYSICAL
+    actor = 8
+    assert not ctrl.return_passthrough() and not ctrl.lend_passthrough(True, False)
+    for addr in (base, base + 4096, 0xD0000000):
+        assert ctrl.access(addr, False, 7)[0] == TrapCode.OWNER_MISMATCH
+    actor = None
+    ctrl.task_exited(8)
+    assert ctrl.access(base, False, 7)[0] == TrapCode.OWNER_MISMATCH
+    ctrl.task_exited(7)
+    actor = 7
+    for addr in (base, base + 4096, 0xD0000000):
+        assert ctrl.access(addr, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
+    assert ctrl.lend_passthrough(True, False) and ctrl.return_passthrough()
+    assert not ctrl.return_passthrough() and ram[4096] == 42
+
+
 if __name__ == "__main__":
+    test_device_loan_and_reuse()
+    test_register_operations()
     test_leaf_dispatch()
     test_module_address_views()
     test_ram_bypass_never_touches_page_table()

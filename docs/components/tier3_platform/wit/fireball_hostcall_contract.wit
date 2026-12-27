@@ -37,6 +37,7 @@ interface virq {
 
 /// 仮想DMA転送ホストコール
 interface vdma {
+    /// 両端のバルク対応を長さ 0 でも検査し、未対応なら転送前に拒否する。
     /// ゲストまたはvMMIO管理下の領域間で転送し、完了とCPU可視性の確認後に成功復帰する
     start: func(source: u32, destination: u32, byte-count: u32) -> u32;
 }

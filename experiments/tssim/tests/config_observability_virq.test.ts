@@ -356,8 +356,7 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   sys.vsoc.deliverFromCoos(sys.coos);
   assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + 0x100, 1), { ok: true, value: VIRQ_UNREGISTERED });
 
-  const ptBuf = new Uint8Array([0x11, 0x22, 0x33, 0x44]);
-  assert.ok(mem.registerPassthrough(0xf000_0000, ptBuf).ok);
+  assert.ok(mem.storeU32(0xf000_0000, 0x4433_2211, undefined).ok);
   assert.deepEqual(mem.loadU32(0xf000_0000, undefined), { ok: true, value: 0x4433_2211 });
   // TEST-VSOC-03 / TEST-VMMIO-10
   const before = [mem.tlbHits, mem.tlbMisses];

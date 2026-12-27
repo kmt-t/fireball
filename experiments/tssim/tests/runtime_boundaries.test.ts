@@ -185,7 +185,7 @@ test("JIT boundaries bracket real traces and preserve every yield", () => {
 for (const op of ["fd_read", "fd_write"]) {
   for (const invalid of ["count", "second iovec"]) {
     test(`WASI ${op}: reject invalid ${invalid} before any I/O, then retry`, () => {
-      const { vsoc, hostCalls, hal } = createSystem({ config: { maxHalBuffers: 1 } });
+      const { vsoc, hostCalls, hal, coos } = createSystem({ config: { maxHalBuffers: 1 } });
       assert.ok(vsoc.load(simple).ok);
       const memory = vsoc.currentMemory!;
       const bytes = memory.rawBytes();
@@ -194,8 +194,10 @@ for (const op of ["fd_read", "fd_write"]) {
       bytes.set([32,0,0,0,1,0,0,0,33,0,0,0,1,0,0,0], 0);
       bytes.set([88,89], 32);
       if (invalid !== "count") view.setUint32(8, 65536, true);
-      const invoke = (ptr: number) => hostCalls.invoke("wasi_snapshot_preview1", op,
-        [op === "fd_read" ? 0 : 1, 0, 2, ptr], memory);
+      const actor = coos.registerTask("io", "runtime", () => "yield");
+      assert.ok(actor.ok);
+      const invoke = (ptr: number) => coos.runAsTask(actor.value, () => hostCalls.invoke("wasi_snapshot_preview1", op,
+        [op === "fd_read" ? 0 : 1, 0, 2, ptr], memory, actor.value));
       assert.deepEqual(invoke(invalid === "count" ? 65535 : 16), { ok: true, value: { kind: "ok", value: 21 } });
       assert.equal(hal.getStdoutText(), "");
       assert.deepEqual([...bytes.slice(32, 34)], [88,89]);
@@ -242,14 +244,115 @@ test("TEST-OBS-02: JIT abort closes its span before trap and frame unwind", () =
   assert.equal(tail[2]!.pc, out.pc);
 });
 
-test("fd_read uses the validated descriptors even if input overwrites the iovec table", () => {
-  const { vsoc, hostCalls, hal } = createSystem();
+test("fd_read rejects table overlap before consuming input and accepts touching ranges", () => {
+  const { vsoc, hostCalls, hal, coos } = createSystem();
   assert.ok(vsoc.load(simple).ok);
   const memory = vsoc.currentMemory!;
   const bytes = memory.rawBytes();
-  bytes.set([8,0,0,0,1,0,0,0,32,0,0,0,1,0,0,0]);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  const invoke = (fd: number, count: number, out: number) => coos.runAsTask(actor.value, () =>
+    hostCalls.invoke("wasi_snapshot_preview1", fd === 0 ? "fd_read" : "fd_write",
+      [fd, 32, count, out], memory, actor.value));
+  const success = { ok: true, value: { kind: "ok", value: 0 } };
   hal.setStdin(Uint8Array.of(65, 66));
-  const result = hostCalls.invoke("wasi_snapshot_preview1", "fd_read", [0, 0, 2, 16], memory);
-  assert.deepEqual(result, { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual([bytes[8], bytes[32], bytes[65]], [65, 66, 0]);
+  bytes[16] = 99;
+  for (const words of [[40, 1, 64, 1], [64, 1, 31, 2], [64, 1, 47, 2], [64, 1, 32, 1]]) {
+    words.forEach((word, i) => view.setUint32(32 + 4 * i, word, true));
+    const before = bytes.slice();
+    assert.deepEqual(invoke(0, 2, 16), { ok: true, value: { kind: "ok", value: 21 } });
+    assert.deepEqual(bytes, before);
+  }
+  // The count may overwrite the second descriptor only after both transfers.
+  [31, 1, 48, 1].forEach((word, i) => view.setUint32(32 + 4 * i, word, true));
+  assert.deepEqual(invoke(0, 2, 40), success);
+  assert.deepEqual([bytes[31], bytes[48], view.getUint32(40, true)], [65, 66, 2]);
+  view.setUint32(32, 33, true);
+  view.setUint32(36, 0, true);
+  assert.deepEqual(invoke(0, 1, 16), success);
+  assert.equal(view.getUint32(16, true), 0);
+  view.setUint32(32, 32, true);
+  view.setUint32(36, 8, true);
+  const expected = String.fromCharCode(...bytes.subarray(32, 40));
+  assert.deepEqual(invoke(1, 1, 32), success);
+  assert.equal(hal.getStdoutText(), expected);
+  assert.equal(view.getUint32(32, true), 8);
+
+  // Destinations may overlap one another. The second read is short.
+  hal.setStdin(Uint8Array.of(88, 89, 90));
+  [64, 2, 65, 2].forEach((word, i) => view.setUint32(32 + 4 * i, word, true));
+  assert.deepEqual(invoke(0, 2, 16), success);
+  assert.deepEqual([bytes[64], bytes[65], bytes[66], view.getUint32(16, true)], [88, 90, 0, 3]);
+});
+
+test("TEST-SYS-80/81: standard stream fdstat is fixed even for same-value requests", () => {
+  const { vsoc, hostCalls, coos } = createSystem();
+  assert.ok(vsoc.load(simple).ok);
+  const memory = vsoc.currentMemory!;
+  const bytes = memory.rawBytes();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  const invoke = (module: string, name: string, args: number[]) => coos.runAsTask(actor.value,
+    () => hostCalls.invoke(module, name, args, memory, actor.value));
+  const success = { ok: true, value: { kind: "ok", value: 0 } };
+  for (const [fd, expectedFlags, rights] of [[0, 4, 2n], [1, 0, 64n], [2, 0, 64n]] as const) {
+    const checkStat = () => {
+      bytes.fill(0xff, 80, 104);
+      assert.deepEqual(invoke("wasi_snapshot_preview1", "fd_fdstat_get", [fd, 80]), success);
+      assert.equal(view.getUint8(80), 2);
+      assert.equal(view.getUint16(82, true), expectedFlags);
+      assert.equal(view.getBigUint64(88, true), rights);
+      assert.equal(view.getBigUint64(96, true), 0n);
+    };
+    checkStat();
+    for (const flags of [0, 4, 0xffff]) {
+      const before = bytes.slice();
+      assert.deepEqual(invoke("wasi_snapshot_preview1", "fd_fdstat_set_flags", [fd, flags]),
+        { ok: true, value: { kind: "ok", value: 76 } });
+      assert.deepEqual(bytes, before);
+      checkStat();
+    }
+  }
+  for (const fd of [-1, 3]) {
+    assert.deepEqual(invoke("wasi_snapshot_preview1", "fd_fdstat_set_flags", [fd, 4]),
+      { ok: true, value: { kind: "ok", value: 8 } });
+  }
+});
+
+test("TEST-SYS-81: nonblocking fd_read preserves an aliased nread on AGAIN across both entry points", () => {
+  const { vsoc, hostCalls, hal, coos } = createSystem();
+  assert.ok(vsoc.load(simple).ok);
+  const memory = vsoc.currentMemory!;
+  const bytes = memory.rawBytes();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const actor = coos.registerTask("io", "runtime", () => "yield");
+  assert.ok(actor.ok);
+  const invoke = (module: string, name: string, args: number[]) => coos.runAsTask(actor.value,
+    () => hostCalls.invoke(module, name, args, memory, actor.value));
+  const success = { ok: true, value: { kind: "ok", value: 0 } };
+  for (const raw of [false, true]) {
+    const read = (count: number, out: number) => raw
+      ? invoke("fireball", "fireball_call", [0x81, 0, 32, count, out])
+      : invoke("wasi_snapshot_preview1", "fd_read", [0, 32, count, out]);
+    [64, 0, 64, 2].forEach((word, i) => view.setUint32(32 + 4 * i, word, true));
+    hal.setStdin(Uint8Array.of(65), false);
+    for (const count of [0, 1]) {
+      view.setUint32(16, 99, true);
+      assert.deepEqual(read(count, 16), success);
+      assert.equal(view.getUint32(16, true), 0);
+    }
+    assert.deepEqual(read(2, 16), success);
+    assert.deepEqual([bytes[64], view.getUint32(16, true)], [65, 1]);
+    const before = bytes.slice();
+    assert.deepEqual(read(2, 40), { ok: true, value: { kind: "ok", value: 6 } });
+    assert.deepEqual(bytes, before);
+    hal.setStdin(Uint8Array.of(66, 67), false);
+    assert.deepEqual(read(2, 40), success);
+    assert.deepEqual([bytes[64], bytes[65], view.getUint32(40, true)], [66, 67, 2]);
+    hal.setStdin(new Uint8Array(), true);
+    assert.deepEqual(read(2, 16), success);
+    assert.equal(view.getUint32(16, true), 0);
+  }
 });

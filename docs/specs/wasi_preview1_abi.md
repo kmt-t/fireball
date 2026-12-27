@@ -63,11 +63,11 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
 | **`fd_write`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nwritten: ptr) -> errno_t` | `fd=1`: `libfireball` が `get-interface`、HALバッファ、`stream-write`へ変換する。<br>`fd=2`: Tier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` で生バイト同期出力する（辞書ロガー・HAL stdout 非経由）。<br>`fd>=3`: プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲。 | `SUCCESS` (0)<br>`AGAIN` (6: HALバッファ占有)<br>`BADF` (8: 不正なFD)<br>`FAULT` (21: メモリ境界外) |
-| **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `fd=0`: プラットフォーム実装（HAL `stream-read` 等、ホスト評価構成では `uvwasi`）へ委譲する。POSIXに準拠し、EOFは `SUCCESS` (0)・`nread=0`、非ブロッキング（`FDFLAG_NONBLOCK`）でデータ未着の場合は `AGAIN` (6) を返す。<br>`fd>=3`: プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲。 | `SUCCESS` (0: 正常読込またはEOF)<br>`AGAIN` (6: `FDFLAG_NONBLOCK`時のデータ未着・HALバッファ占有)<br>`BADF` (8)<br>`FAULT` (21) |
+| **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `fd=0`: プラットフォーム実装（HAL `stream-read` 等、ホスト評価構成では `uvwasi`）へ委譲する。HAL 貸与と全件検査の成功後、要求長の総和が 0 なら入力を消費せず `SUCCESS` (0)・`nread=0`。正の要求に対しては、1 バイト以上読めたら短い転送でも成功し、実転送量を返す。0 バイトで EOF なら `SUCCESS`・`nread=0`、EOF に達しておらず未着なら `AGAIN` (6) を返す。`AGAIN` では `nread` を含むゲスト RAM を変更しない。<br>`fd>=3`: プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲。 | `SUCCESS` (0: 正常読込またはEOF)<br>`AGAIN` (6: データ未着・HALバッファ占有)<br>`BADF` (8)<br>`FAULT` (21、Fireball の fd=0 では非空の入力先と記述子表の重複を含む) |
 | **`fd_close`** | `(fd: fd_t) -> errno_t` | `fd>=3` のチャネル／ハンドルをクローズ（ホスト評価構成では `uvwasi`）。`fd=0..2` のクローズは無視して成功。 | `SUCCESS` (0)<br>`BADF` (8) |
 | **`fd_seek`** | `(fd: fd_t, offset: int64, whence: uint8, newoffset: ptr) -> errno_t` | ストリーム型デバイスのため非サポート（POSIX準拠で `SPIPE`）。 | `SPIPE` (70: パイプ/ストリームのためシーク不可) |
-| **`fd_fdstat_get`**| `(fd: fd_t, stat: ptr) -> errno_t` | `fd=0..2` に対し `FILETYPE_CHARACTER_DEVICE` と `RIGHTS_FD_READ/WRITE` を返却。 | `SUCCESS` (0)<br>`BADF` (8) |
-| **`fd_fdstat_set_flags`**| `(fd: fd_t, flags: uint16) -> errno_t` | ノンブロッキングフラグ（`FDFLAG_NONBLOCK`）の設定。 | `SUCCESS` (0) |
+| **`fd_fdstat_get`**| `(fd: fd_t, stat: ptr) -> errno_t` | `fd=0..2` は `FILETYPE_CHARACTER_DEVICE`。Fireball は標準入力の `fs_flags` を `FDFLAG_NONBLOCK` (4)、`fs_rights_base` を `FD_READ` (2) に固定する。標準出力・標準エラーは `fs_flags=0`、`fs_rights_base=FD_WRITE` (64) に固定する。いずれも `fs_rights_inheriting=0`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21) |
+| **`fd_fdstat_set_flags`**| `(fd: fd_t, flags: uint16) -> errno_t` | `fd=0..2` には `FD_FDSTAT_SET_FLAGS` 権限を付与しない。解除・同値の再設定を含むすべての指定を `NOTCAPABLE` で拒否し、フラグ、権限、ゲスト RAM を変更しない。 | `NOTCAPABLE` (76、標準3ストリーム)<br>`BADF` (8、無効な fd) |
 
 ---
 

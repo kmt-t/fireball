@@ -29,6 +29,8 @@ import {
   SYS_HALT,
   SYS_RESET,
   SYS_YIELD,
+  WASI_FD_READ,
+  WASI_FD_WRITE,
   WASI_PROC_EXIT,
   WASI_RANDOM_GET,
 } from "../src/tier2_runtime/syscall.ts";
@@ -296,7 +298,15 @@ test("TEST-SYS-40/41/43/47/49: lookup and cached send distinguish PERM from NOEN
 
 test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdma_start", () => {
   const wasm = emitWasmModule({ types: [], memory: { initialPages: 1, maxPages: 4 }, functions: [] });
-  const sys = createSystem();
+  const reg = new Uint8Array([9, 0, 0, 0]);
+  const sys = createSystem({ passthrough: {
+    mode: "shared", bytes: reg, rights: { read: true, write: true },
+    ops: {
+      fixedWidth: 4,
+      read(ctx) { const value = ctx[0]!; ctx[0] = 0; return value; },
+      write() { assert.fail("unexpected register write"); },
+    },
+  } });
   const client = sys.coos.registerTask("client", "runtime", () => "yield");
   const server = sys.coos.registerTask("uart", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(client.ok && server.ok);
@@ -304,7 +314,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   assert.ok(sys.vsoc.load(wasm, client.value).ok);
   const mem = sys.vsoc.currentMemory!;
 
-  assert.ok(sys.hal.mapBuffer(0).ok);
+  assert.throws(() => sys.hal.mapBuffer(0), /running COOS task/);
   const fb = (args: number[], taskId = client.value) =>
     sys.hostCalls.invoke("fireball", "fireball_call", args, mem, taskId);
 
@@ -313,13 +323,46 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   assert.deepEqual(fb([0x16]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
   assert.deepEqual(fb([0xff]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
 
-  assert.deepEqual(fb([MMIO_WRITE32, 0xd000_0004, 0xdead_beef]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(fb([MMIO_READ32, 0xd000_0004, 0]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(mem.loadU32(0, client.value), { ok: true, value: 0xdead_beef });
+  sys.coos.runAsTask(client.value, () => {
+    const loan = sys.hal.mapBuffer(0);
+    assert.ok(loan.ok);
+    assert.deepEqual(fb([MMIO_WRITE32, 0xd000_0004, 0xdead_beef]), { ok: true, value: { kind: "ok", value: 0 } });
+    assert.deepEqual(fb([MMIO_READ32, 0xd000_0004, 0]), { ok: true, value: { kind: "ok", value: 0 } });
+    assert.deepEqual(mem.loadU32(0, client.value), { ok: true, value: 0xdead_beef });
 
-  assert.deepEqual(fb([MMIO_WRITE8, 0xd000_0008, 0xab]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(fb([MMIO_READ8, 0xd000_0008, 4]), { ok: true, value: { kind: "ok", value: 0 } });
-  assert.deepEqual(mem.loadU32(4, client.value), { ok: true, value: 0xab });
+    assert.deepEqual(fb([MMIO_WRITE8, 0xd000_0008, 0xab]), { ok: true, value: { kind: "ok", value: 0 } });
+    assert.deepEqual(fb([MMIO_READ8, 0xd000_0008, 4]), { ok: true, value: { kind: "ok", value: 0 } });
+    assert.deepEqual(mem.loadU32(4, client.value), { ok: true, value: 0xab });
+
+    assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
+  });
+  // A supplied ID cannot create a running task, even through the raw WASI forwarding path.
+  assert.throws(() => fb([WASI_FD_WRITE, 1, 0, 1, 16]), /running COOS task/);
+  assert.throws(() => sys.hostCalls.invoke("wasi_snapshot_preview1", "fd_read", [0, 0, 1, 16], mem, client.value),
+    /running COOS task/);
+  mem.rawBytes().set([32, 0, 0, 0, 1, 0, 0, 0]);
+  sys.hal.setStdin(Uint8Array.of(65));
+  sys.coos.runAsTask(client.value, () => {
+    for (const [op, fd] of [[WASI_FD_READ, 0], [WASI_FD_WRITE, 1]] as const) {
+      assert.deepEqual(fb([op, fd, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 0 } });
+      assert.deepEqual(mem.loadU8(0xd000_0000, client.value), { ok: false, error: "unregistered_page" });
+    }
+  });
+  assert.equal(sys.hal.getStdoutText(), "A");
+  // Reject unsupported bulk operations before sampling a read-to-clear register.
+  const port = 0xf000_0000;
+  for (const op of [MMIO_BULK_READ, MMIO_BULK_WRITE]) {
+    assert.deepEqual(fb([op, port, 0, 4]), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
+  }
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "vdma_start", [port, 0, 4], mem, client.value),
+    { ok: true, value: { kind: "ok", value: ERRNO_INVAL } });
+  assert.deepEqual(mem.copyMemory(0, port, 4, { transfer() { assert.fail("unexpected DMA handoff"); } }, client.value),
+    { ok: false, error: "access_violation" });
+  assert.deepEqual(fb([MMIO_READ32, port, 0xffff_ffff]), { ok: true, value: { kind: "ok", value: ERRNO_FAULT } });
+  assert.equal(reg[0], 9);
+  assert.deepEqual(fb([MMIO_READ32, port, 8]), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(reg[0], 0);
+  assert.deepEqual(mem.loadU32(8, client.value), { ok: true, value: 9 });
 
   mem.setAllowedRanges([{ base: 0xd000_0000, size: 0x100 }, { base: 0xe000_0000, size: 0x10000 }]);
   assert.deepEqual(fb([MMIO_WRITE32, 0xc000_2000, 1]), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
@@ -1439,4 +1482,60 @@ test("TEST-SYS-57/58: typed guest KV validates every RESOURCE before transfer an
   }
   assert.equal(ipc.availableMessageBlocks, blocks);
   sys.destroy();
+});
+
+test("TEST-VMMIO-33: exclusive device authenticates COOS, reclaims before task ID reuse", () => {
+  const readOnly = { read: true, write: false };
+  let reads = 0;
+  const bytes = new Uint8Array([42, 0, 0, 0]);
+  const sys = createSystem({ passthrough: {
+    mode: "exclusive", bytes, rights: readOnly,
+    ops: {
+      fixedWidth: 4,
+      read(ctx) { reads++; return ctx[0]!; },
+      write() { assert.fail("read-only resource"); },
+    },
+  } });
+  const task = (name: string) => sys.coos.registerTask(name, "runtime", () => "yield");
+  const a = task("borrower");
+  const b = task("other");
+  assert.ok(a.ok && b.ok);
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), a.value).ok);
+  const m = sys.vsoc.currentMemory!;
+  const port = sys.config.vsocPassthroughBase;
+  const readAsA = () => sys.hostCalls.invoke("fireball", "fireball_call", [MMIO_READ32, port, 0], m, a.value);
+  const absent = { ok: false, error: "unregistered_page" };
+  assert.deepEqual(m.loadU32(port, a.value), absent);
+  assert.equal(m.lendPassthrough(readOnly), false);
+  sys.coos.runAsTask(a.value, () => {
+    assert.equal(m.lendPassthrough({ read: true, write: true }), false);
+    assert.ok(m.lendPassthrough(readOnly));
+    assert.deepEqual(m.loadU32(port, a.value), { ok: true, value: 42 });
+    assert.deepEqual(readAsA(), { ok: true, value: { kind: "ok", value: ERRNO_SUCCESS } });
+    assert.equal(m.storeU32(port, 0, a.value).ok, false);
+    assert.equal(m.loadU32(port, undefined).ok, false);
+  });
+  assert.equal(m.loadU32(port, a.value).ok, false);
+  sys.coos.runAsTask(b.value, () => {
+    assert.equal(m.lendPassthrough(readOnly), false);
+    assert.equal(m.returnPassthrough(), false);
+    assert.equal(m.loadU32(port, a.value).ok, false);
+    assert.deepEqual(readAsA(), { ok: true, value: { kind: "ok", value: ERRNO_ACCES } });
+  });
+  assert.equal(reads, 2);
+  assert.ok(sys.coos.terminateTask(a.value).ok);
+  const next = task("replacement");
+  assert.ok(next.ok && next.value === a.value);
+  sys.coos.runAsTask(next.value, () => {
+    assert.deepEqual(m.loadU32(port, next.value), absent);
+    assert.ok(m.lendPassthrough(readOnly));
+    assert.ok(m.loadU32(port, next.value).ok);
+    assert.ok(m.returnPassthrough());
+    assert.deepEqual(m.loadU32(port, next.value), absent);
+    assert.ok(m.lendPassthrough(readOnly));
+  });
+  assert.equal(reads, 3);
+  assert.equal(bytes[0], 42);
+  sys.destroy();
+  assert.deepEqual(m.loadU32(port, a.value), absent);
 });

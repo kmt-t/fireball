@@ -136,9 +136,9 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 境界検査には、`offset > guest_memory_size or size > guest_memory_size - offset` の減算形式を使う。この式を先に評価する。違反時はメモリアクセス前に WASI `errno_t` の `EFAULT` で拒絶する。エラー値の正本は [`wasi_preview1_abi.md`](docs/specs/wasi_preview1_abi.md) とする。
 
 **WASI iovec 散在ギャザーの全要素事前検証 (`{IovecFullPrevalidation}`)**: {IovecFullPrevalidation} <!-- definition: {IovecFullPrevalidation} -->
-標準ストリームの `fd_read` と `fd_write` はゲスト RAM 上の記述子表を 2 回走査する。表の複製や件数に比例する作業領域を持たず、記述子処理の追加 RAM は O(1) とする。
+標準ストリームおよびホスト貸与ファイルの `fd_read` と `fd_write` はゲスト RAM 上の記述子表を 2 回走査する。表の複製や件数に比例する作業領域を持たず、記述子処理の追加 RAM は O(1) とする。
 
-1. **全件検査**　RAM 実長を `L` とする。表の先頭 `t ≤ L`、件数 `n ≤ (L - t) / 8`、実転送量の格納先 4 バイト、全要素の `p ≤ L` と `len ≤ L - p`、要求長の総和が u32 に収まることをラップなく検査する。標準入力では `len > 0` かつ `p < t + 8n` かつ `t < p + len` の要素が一つでもあれば拒否する。検査失敗時は `FAULT` (21) を返し、入力消費、出力、ゲスト RAM への書き込みを一切行わない。
+1. **全件検査**　RAM 実長を `L` とする。表の先頭 `t ≤ L`、件数 `n ≤ (L - t) / 8`、実転送量の格納先 4 バイト、全要素の `p ≤ L` と `len ≤ L - p`、要求長の総和が u32 に収まることをラップなく検査する。`fd_read` では `len > 0` かつ `p < t + 8n` かつ `t < p + len` の要素が一つでもあれば拒否する。検査失敗時は `FAULT` (21) を返し、入力消費、出力、ゲスト RAM への書き込みを一切行わない。
 2. **転送**　要求長の総和が 0 ならストリーム操作を省略する。それ以外は各記述子を再読し、配列順に転送する。短い転送で打ち切る場合も、実転送量は成功確定後に一度だけ格納する。従って件数欄は表と重なってよい。入力先同士の重複、表に接する範囲、表内の長さ 0 の要素、`fd_write` の出力元と表の重複も許す。
 
 有効な標準3ストリームの属性は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の `fd_fdstat_get` に従い、fd から静的に導出する。可変の属性表は持たない。標準入力は非ブロッキングに固定し、事前検査で得た要求長の総和、実転送量、EOF から `fd_read` の戻り値を確定する。未着による `AGAIN` では転送済みバイトがなく、件数欄にも書き込まないため、表と件数欄が重なっていても元の引数で再試行できる。§5.3.6 の貸与競合は全件検査より先に判定する。
@@ -254,6 +254,8 @@ WASI互換レイヤー。Tier 3 の `libfireball` が `wasi-libc` 等のゲス�
 WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_syscall.md` のABI契約に従って実施する。ホスト側ディスパッチはゲストラッパーの呼び出し順序を知らない。
 
 標準 fd の有効性はゲストごとに 3 ビットのマスクで表す。生成時は `0b111`、`fd_close` 成功時に対象 fd と同じ位置のビットだけをクリアする。Preview 1 直接 import と `fireball_call` (0x80..0x82) は全モジュールでこのマスクを共有する。モジュール追加、メモリ拡張、同一ゲストのトラップ復帰では初期化しない。ゲスト破棄時にマスクを破棄し、再起動で新しいゲストを生成する。閉じた fd の判定順序は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) に従う。
+
+仮想 fd の読み書きと close は同じ 0x80..0x82 から [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.1 のホスト評価用バックエンドに渡す。Preview 1 直接 import のシークと属性操作も同じ貸与と位置を参照する。標準 fd マスク、HAL バッファ、ホスト OS の fd は使わない。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `HostFile.minimum`、`after_close`、`seek_safe`、`denied`、`bounded`、`write_frame` は貸与なしの構成、失効後の拒否、位置と書き込み範囲、権限による制約を示す。`preserves_grant` はシーク・転送で権限と容量が変わらないことを、`split_count` は許可済みの要求を 2 分割しても、末尾を含め実転送量の合計が一括要求と等しいことを示す。
 
 TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 

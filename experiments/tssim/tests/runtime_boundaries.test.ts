@@ -396,3 +396,79 @@ test("TEST-SYS-82: close affects only the guest descriptor, before RAM or device
   for (const fd of [0, 1, 2]) assert.deepEqual(invoke("fd_fdstat_get", [fd, 48]), bad);
   sys.destroy();
 });
+
+test("TEST-INT-103: only granted file operations move a cursor or change bytes", () => {
+  const bytes = Uint8Array.of(65, 66);
+  const sys = createSystem({ wasiFiles: [{ bytes, access: "read" }, { bytes, access: "write" }] });
+  assert.ok(sys.vsoc.load(simple).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  const check = (name: string, args: (number | bigint)[], errno: number) =>
+    assert.deepEqual(sys.hostCalls.invoke(name === "fireball_call" ? "fireball" : "wasi_snapshot_preview1",
+      name, args, mem, 1), { ok: true, value: { kind: "ok", value: errno } });
+  ram.set([32,0,0,0,3,0,0,0,255,255,255,255,1,0,0,0]);
+  ram.set([88,89,90], 32);
+  ram[16] = 99;
+  const before = ram.slice();
+  check("path_open", [3,0,0,0,0,0n,0n,0,16], 58);
+  check("fd_write", [3,0,1,16], 76);
+  check("fd_read", [4,0,1,16], 76);
+  check("fd_fdstat_set_flags", [3,4], 76);
+  check("fd_read", [5,0,1,16], 8);
+  check("fd_seek", [3,-1n,0,16], 28);
+  check("fd_seek", [3,1n,2,16], 28);
+  check("fd_seek", [3,0n,3,16], 28);
+  check("fd_seek", [3,1n,0,65532], 21);
+  check("fd_write", [4,0,2,16], 21);
+  check("fd_read", [3,0,2,16], 21);
+  assert.deepEqual(ram, before);
+  assert.deepEqual([...bytes], [65,66]);
+  check("fd_fdstat_get", [3,64], 0);
+  assert.equal(ram[64], 4);
+  assert.equal(view.getBigUint64(72, true), 38n);
+  check("fireball_call", [0x80,4,0,1,16], 0);
+  assert.deepEqual([...bytes], [88,89]);
+  assert.equal(ram[16], 2);
+  check("fd_write", [4,0,1,16], 51);
+  assert.equal(ram[16], 2);
+  check("fireball_call", [0x82,4], 0);
+  check("fd_seek", [4,0n,0,16], 8);
+  ram[32] = 0;
+  check("fireball_call", [0x81,3,0,1,16], 0);
+  assert.deepEqual([ram[32], ram[33], ram[16]], [88,89,2]);
+  check("fd_read", [3,0,1,16], 0);
+  assert.equal(ram[16], 0);
+  sys.destroy();
+});
+
+test("TEST-INT-103: no implicit files, reboot renews the loan without resetting host storage", () => {
+  const empty = createSystem();
+  assert.ok(empty.vsoc.load(simple).ok);
+  for (const name of ["fd_read", "fd_write", "fd_close", "fd_seek", "fd_fdstat_get"]) {
+    assert.deepEqual(empty.hostCalls.invoke("wasi_snapshot_preview1", name, [3, 0, 0, 0], empty.vsoc.currentMemory!, 1),
+      { ok: true, value: { kind: "ok", value: 8 } });
+  }
+  empty.destroy();
+
+  const bytes = Uint8Array.of(65, 66);
+  const sys = createSystem({ wasiFiles: [{ bytes, access: "read-write" }],
+    guestBoot: { load: rt => rt.load(simple).ok, entry: "run" } });
+  sys.coos.runUntilIdle(10);
+  const invoke = (name: string, args: number[]) => sys.hostCalls.invoke("wasi_snapshot_preview1",
+    name, args, sys.vsoc.currentMemory!, 1);
+  const success = { ok: true, value: { kind: "ok", value: 0 } };
+  const ram = sys.vsoc.currentMemory!.rawBytes();
+  ram.set([32,0,0,0,1,0,0,0]);
+  ram[32] = 88;
+  assert.deepEqual(invoke("fd_write", [3,0,1,16]), success);
+  assert.deepEqual(invoke("fd_close", [3]), success);
+  assert.deepEqual(invoke("fd_read", [3,0,1,16]), { ok: true, value: { kind: "ok", value: 8 } });
+  assert.ok(sys.vsoc.reset());
+  sys.coos.runUntilIdle(10);
+  const fresh = sys.vsoc.currentMemory!.rawBytes();
+  fresh.set([32,0,0,0,2,0,0,0]);
+  assert.deepEqual(invoke("fd_read", [3,0,1,16]), success);
+  assert.deepEqual([fresh[32], fresh[33], fresh[16]], [88,66,2]);
+  sys.destroy();
+});

@@ -330,11 +330,13 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-100 | HAL GPIO 入出力とエッジ IRQ | GPIO ドライバ初期化 | ピン出力設定後値トグル | ピン状態が正しく反転し、登録された IRQ コールバックがトリガされる | `HAL_PeripheralDrivers` |
 | TEST-INT-101 | HAL I2C 仮想温度センサ読み書き | I2C バス初期化 | 0x48 のレジスタ R/W | 温度値 `0x1980` が読み出され、設定レジスタが正常に更新される | `HAL_PeripheralDrivers` |
 | TEST-INT-102 | HAL SPI 4KB EEPROM 書き込み・読み出し | SPI ドライバ初期化 | WREN $\to$ Write $\to$ Read | 指定アドレスに書き込んだバイト列が 100% 一致して読み出される | `HAL_PeripheralDrivers` |
-| TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホスト評価VFSの仮想 FD 3 (config.ini) | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる（ストリームFD `0..2` は `SPIPE (70)`） | `WASI_InMemVFS` |
+| TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホストが config.ini の固定長バイト列を読み書き可で fd 3 に貸与 | `fd_seek` 後 `fd_read`/`fd_write` | ファイルポインタが移動し、指定位置から正確に読み書きできる（ストリームFD `0..2` は `SPIPE (70)`） | `WASI_InMemVFS` |
 | TEST-INT-104 | WASI 標準ストリームバッファリング | `stdin` にデータ充填 | `fd_read(fd=0)` 実行 | ストリームバッファから指定バイト数が正しく読み込まれる | `WASI_ScatteredIO` |
 | TEST-INT-105 | WASI 乱数取得 & 高精度クロック | ゲストリニアメモリ指定 | `random_get`, `clock_time_get` | 乱数バッファが充填され、単調増加ナノ秒タイムスタンプが得られる | `WASI_InMemVFS` |
 
-旧 Python 環境のスクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。WASMゲスト、libfireball、ゲストhost call経由の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
+TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 の SET/CUR/END、複数 iovec の読み取り、上書き、末尾の短い読み取り、close を実行し、位置、受信長、ゲストとホスト双方の内容を照合する。`runtime_boundaries.test.ts` と `syscall_concept.py` では直接 import と 0x80..0x82 の状態共有、権限不足、範囲外、容量不足、貸与なし、再起動時の位置初期化と内容保存を確認する。
+
+旧 Python 環境のスクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。この旧環境では WASM ゲストとゲスト host call の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
 
 ---
 

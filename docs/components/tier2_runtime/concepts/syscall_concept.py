@@ -39,6 +39,7 @@ class WasiErrno:
     INVAL = 28
     MSGSIZE = 35
     NOENT = 44
+    NOSPC = 51
     NOSYS = 52
     NOTRECOVERABLE = 56
     PERM = 63
@@ -144,10 +145,38 @@ def _stdio_stat(fd: int) -> tuple[int, int] | None:
     return None
 
 
+class WasiFileGrant(NamedTuple):
+    data: bytearray
+    read: bool
+    write: bool
+
+
+class _OpenFile:
+    def __init__(self, grant: WasiFileGrant):
+        assert grant.read or grant.write
+        self.grant = grant
+        self.position = 0
+
+    @property
+    def rights(self) -> int:
+        g = self.grant
+        return (
+            (1 << 2)
+            | (1 << 5)
+            | (_RIGHT_FD_READ if g.read else 0)
+            | (_RIGHT_FD_WRITE if g.write else 0)
+        )
+
+
 class WasiStdio:
     """One guest view shared by Preview 1 and raw 0x80..0x82."""
 
-    def __init__(self, controller: VMMIOController, ram: bytearray):
+    def __init__(
+        self, controller: VMMIOController, ram: bytearray, files: tuple[WasiFileGrant, ...] = ()
+    ):
+        self._files: dict[int, _OpenFile] | None = (
+            {fd: _OpenFile(g) for fd, g in enumerate(files, 3)} if files else None
+        )
         self._open_mask = 0b111
         self.hal = controller.hal
         self.ram = ram
@@ -156,26 +185,52 @@ class WasiStdio:
         self.stdout = bytearray()
         self.stderr = bytearray()
 
+    def _file(self, fd: int) -> _OpenFile | None:
+        return self._files.get(fd) if self._files else None
+
     def is_open(self, fd: int) -> bool:
+        if fd >= 3:
+            return self._file(fd) is not None
         return 0 <= fd <= 2 and bool(self._open_mask & (1 << fd))
 
     def close(self, fd: int) -> int:
         if not self.is_open(fd):
             return WasiErrno.BADF
-        self._open_mask &= ~(1 << fd)
+        if fd >= 3:
+            assert self._files is not None
+            del self._files[fd]
+        else:
+            self._open_mask &= ~(1 << fd)
         return WasiErrno.SUCCESS
 
-    def seek(self, fd: int) -> int:
-        return WasiErrno.SPIPE if self.is_open(fd) else WasiErrno.BADF
+    def seek(self, fd: int, offset: int = 0, whence: int = 0, out: int = 0) -> int:
+        file = self._file(fd)
+        if file is None:
+            return WasiErrno.SPIPE if self.is_open(fd) else WasiErrno.BADF
+        if whence not in (0, 1, 2):
+            return WasiErrno.INVAL
+        size = len(file.grant.data)
+        position = (0, file.position, size)[whence] + offset
+        if not 0 <= position <= size:
+            return WasiErrno.INVAL
+        if not 0 <= out <= len(self.ram) - 8:
+            return WasiErrno.FAULT
+        self.ram[out : out + 8] = position.to_bytes(8, "little")
+        file.position = position
+        return WasiErrno.SUCCESS
 
     def fdstat_get(self, fd: int, out: int) -> int:
         if not self.is_open(fd):
             return WasiErrno.BADF
         if not 0 <= out <= len(self.ram) - _FDSTAT.size:
             return WasiErrno.FAULT
-        stat = _stdio_stat(fd)
-        assert stat is not None
-        _FDSTAT.pack_into(self.ram, out, 2, *stat, 0)
+        file = self._file(fd)
+        if file is not None:
+            _FDSTAT.pack_into(self.ram, out, 4, 0, file.rights, 0)
+        else:
+            stat = _stdio_stat(fd)
+            assert stat is not None
+            _FDSTAT.pack_into(self.ram, out, 2, *stat, 0)
         return WasiErrno.SUCCESS
 
     def fdstat_set_flags(self, fd: int, _flags: int) -> int:
@@ -184,6 +239,15 @@ class WasiStdio:
     def call(self, op: int, fd: int, table: int, count: int, out: int) -> int:
         if not self.is_open(fd):
             return WasiErrno.BADF
+        file = self._file(fd)
+        if file is not None:
+            if op not in (0x80, 0x81):
+                return WasiErrno.NOSYS
+            if not (file.grant.read if op == 0x81 else file.grant.write):
+                return WasiErrno.NOTCAPABLE
+            if file.grant.data is self.ram:
+                return WasiErrno.FAULT
+            return self._iovecs(fd, table, count, out, None, file, op == 0x81)
         if (op, fd) == (0x80, 2):
             return self._iovecs(fd, table, count, out, None)
         if (op, fd) not in ((0x80, 1), (0x81, 0)):
@@ -197,7 +261,16 @@ class WasiStdio:
             if not self.hal.release(handle):
                 raise AssertionError("WASI lost its HAL buffer loan")
 
-    def _iovecs(self, fd: int, table: int, count: int, out: int, slot: bytearray | None) -> int:
+    def _iovecs(
+        self,
+        fd: int,
+        table: int,
+        count: int,
+        out: int,
+        slot: bytearray | None,
+        file: _OpenFile | None = None,
+        file_read: bool = False,
+    ) -> int:
         ram = self.ram
         if not (
             0 <= out <= len(ram) - 4
@@ -213,11 +286,26 @@ class WasiStdio:
             requested += size
             if ptr + size > len(ram) or requested > 0xFFFFFFFF:
                 return WasiErrno.FAULT
-            if fd == 0 and size and ptr < end and table < ptr + size:
+            if (fd == 0 or file_read) and size and ptr < end and table < ptr + size:
                 return WasiErrno.FAULT
+        if file and not file_read and requested and file.position == len(file.grant.data):
+            return WasiErrno.NOSPC
         total = 0
         for pos in positions if requested else ():
             ptr, size = _IOVEC.unpack_from(ram, pos)
+            if file is not None:
+                data = memoryview(file.grant.data)
+                n = min(size, len(data) - file.position)
+                span = data[file.position : file.position + n]
+                if file_read:
+                    ram[ptr : ptr + n] = span
+                else:
+                    span[:] = memoryview(ram)[ptr : ptr + n]
+                file.position += n
+                total += n
+                if n < size:
+                    break
+                continue
             if slot is None:
                 self.stderr.extend(memoryview(ram)[ptr : ptr + size])
                 total += size
@@ -789,6 +877,53 @@ def test_guest_range_validation_precedes_access() -> None:
     assert overflow.errno == WasiErrno.FAULT
 
 
+def test_wasi_file_grants() -> None:
+    ctrl = VMMIOController(current_task=lambda: None)
+    ram = bytearray(128)
+    data = bytearray(b"key=ABCD")
+    grants = (
+        WasiFileGrant(data, True, True),
+        WasiFileGrant(data, True, False),
+        WasiFileGrant(data, False, True),
+    )
+    assert not WasiStdio(ctrl, ram).is_open(3)
+    io = WasiStdio(ctrl, ram, grants)
+    d = SyscallDispatcher(len(ram), stdio=io)
+    _IOVEC.pack_into(ram, 0, 80, 1)
+    _IOVEC.pack_into(ram, 8, 84, 1)
+    _IOVEC.pack_into(ram, 16, 88, 2)
+    _IOVEC.pack_into(ram, 24, 92, 4)
+    ram[88:90] = b"XY"
+    before = bytes(ram)
+    assert io.seek(3, -1, 0, 32) == WasiErrno.INVAL
+    assert io.seek(3, 1, 2, 32) == WasiErrno.INVAL
+    assert io.seek(3, 0, 3, 32) == WasiErrno.INVAL
+    assert io.seek(3, 1, 0, 121) == WasiErrno.FAULT
+    assert io.call(0x80, 4, 16, 1, 40) == WasiErrno.NOTCAPABLE
+    assert io.call(0x81, 5, 16, 1, 40) == WasiErrno.NOTCAPABLE
+    assert io.call(0x81, 6, 16, 1, 40) == WasiErrno.BADF
+    assert io.fdstat_set_flags(3, 4) == WasiErrno.NOTCAPABLE
+    assert ram == before and data == b"key=ABCD"
+    assert io.seek(3, 4, 1, 32) == 0
+    assert d.fireball_call(0x81, 3, 0, 2, 40).errno == 0
+    assert (ram[80], ram[84], ram[40]) == (65, 66, 2)
+    assert io.seek(3, -1, 1, 48) == 0
+    assert d.fireball_call(0x80, 3, 16, 1, 56).errno == 0
+    assert data == b"key=AXYD" and ram[56] == 2
+    assert io.seek(3, -2, 2, 64) == 0
+    assert [int.from_bytes(ram[i : i + 8], "little") for i in (32, 48, 64)] == [4, 5, 6]
+    assert io.call(0x81, 3, 24, 1, 72) == 0 and ram[92:94] == b"YD" and ram[72] == 2
+    assert io.call(0x80, 3, 16, 1, 72) == WasiErrno.NOSPC and ram[72] == 2
+    assert io.call(0x81, 3, 24, 1, 72) == 0 and ram[72] == 0
+    assert d.fireball_call(0x82, 3).errno == 0
+    assert io.close(3) == io.seek(3) == io.fdstat_get(3, 96) == WasiErrno.BADF
+    assert io.fdstat_get(4, 96) == 0 and _FDSTAT.unpack_from(ram, 96) == (4, 0, 38, 0)
+    assert io.call(0x81, 4, 24, 1, 72) == 0 and ram[92:96] == b"key="
+    fresh = WasiStdio(ctrl, ram, grants)
+    assert fresh.call(0x81, 3, 24, 1, 72) == 0 and ram[92:96] == b"key="
+    assert not ctrl.ptes and data == b"key=AXYD"
+
+
 def test_wasi_close() -> None:
     ctrl = VMMIOController(current_task=lambda: 7, buffers=[(0, bytearray(2))])
     ram = bytearray(128)
@@ -1040,6 +1175,7 @@ def test_managed_restart() -> None:
 
 
 if __name__ == "__main__":
+    test_wasi_file_grants()
     test_wasi_close()
     test_wasi_stdio_stat()
     test_wasi_nonblocking_read()

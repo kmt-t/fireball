@@ -69,14 +69,14 @@ graph LR
 | :--- | :--- | :--- |
 | `fd_write(fd=1)` | `get-interface` + 固定バッファスロット + `stream-write` | iovec を全要素検証後に標準出力へ送る |
 | `fd_write(fd=2)` | Tier 1 `printk.write_raw` | iovec を全要素検証後に生バイト同期出力する（辞書ロガー・HAL stdout 非経由） |
-| `fd_write(fd≠1,2)` | `WasiPreview1Backend.fd_write` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
-| `fd_read` | `WasiPreview1Backend.fd_read` | プラットフォーム実装に委譲する。標準入力は常時非ブロッキング。TS 参照実装は HAL の `stream-read` と EOF 通知を使い、[wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) に従ってゼロ長要求・未着・EOF を区別する |
+| 仮想 fd の `fd_read`、`fd_write`、`fd_seek`、属性操作 | ホスト評価用 WASI バックエンド | ホストがゲストに貸与したファイルに限定する |
+| `fd_read(fd=0)` | `WasiPreview1Backend.fd_read` | プラットフォーム実装に委譲する。標準入力は常時非ブロッキング。TS 参照実装は HAL の `stream-read` と EOF 通知を使い、[wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) に従ってゼロ長要求・未着・EOF を区別する |
 | `fd_close` | 標準 fd は `WASI_FD_CLOSE`、その他は `WasiPreview1Backend.fd_close` | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 のゲスト単位の有効性を共有し、標準 fd の close はデバイスに転送しない |
 | `clock_time_get` | `WasiPreview1Backend.clock_time_get` | プラットフォーム実装（ホスト評価構成では `uvwasi`）へ委譲する |
 | `proc_exit` | `fireball_call(0x84, exit_code, ...)` | 終了コードの全32ビットを渡し、呼出し元には復帰しない。 |
 | `random_get` | `WasiPreview1Backend.random_get` | プラットフォーム実装（内蔵 TRNG、ホスト評価構成では Node.js / `uvwasi` の乱数）へ委譲する |
 
-有効な標準 fd の属性照会とフラグ変更要求は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の固定権限に従い、HAL や printk への呼び出しを伴わない。標準ストリームの `fd_read` と `fd_write` は [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.1 の全件検査と再走査による散在 I/O 契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> ファイル記述子、クロック、乱数等のバックエンド機能は、製品ターゲットではプラットフォーム実装へ、ホスト評価構成では `uvwasi` 等のインメモリ WASI バックエンドへ委譲する（{WASI_InMemVFS}）。 <!-- definition: {WASI_InMemVFS} -->
+有効な標準 fd の属性照会とフラグ変更要求は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) の固定権限に従い、HAL や printk への呼び出しを伴わない。標準ストリームと仮想ファイルの `fd_read` と `fd_write` は [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.1 の全件検査と再走査による散在 I/O 契約（{WASI_ScatteredIO}）に従う。 <!-- definition: {WASI_ScatteredIO} --> ホスト評価用の仮想ファイルはゲストごとのインメモリ WASI バックエンドへ委譲する（{WASI_InMemVFS}）。 <!-- definition: {WASI_InMemVFS} -->
 
 Preview1 の errno と Fireball の戻り値の対応は `runtime_syscall.md` の契約に従う。HAL のデバイス固有コマンドや物理ドライバ型は、このライブラリの公開 API に含めない。
 
@@ -109,8 +109,7 @@ sequenceDiagram
     L-->>G: WASI errno, nwritten
 ```
 
-`fd_read`、標準 fd 以外の `fd_close`、`clock_time_get`、`random_get` および標準出力・標準エラー以外の
-`fd_write` は、ゲストメモリの境界を確認したうえで選択したバックエンド（製品ではプラットフォーム実装、ホスト評価構成では `uvwasi`）へ委譲する。
+TS のホスト評価では `createSystem` の `wasiFiles` に貸与列を指定する。各要素の `bytes` はホスト所有の `Uint8Array`、`access` は `read`、`write`、`read-write` のいずれかとする。ホストは貸与中のバイト列の長さを固定し、ゲスト RAM と共有しない。未指定なら仮想ファイル表を作らない。
 TS の標準入出力と COOS の結線は [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 に従う。
 ホスト評価構成で `wasi_snapshot_preview1.proc_exit` を直接インポートした場合も、[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `WASI_PROC_EXIT` と同じ終了判定を使う。
 

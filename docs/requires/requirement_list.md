@@ -76,7 +76,7 @@ graph LR
 | `{Fast_Path_GPIO}` | 遅延に敏感なI/O操作（GPIO等）のために、通常経路のオーバーヘッドを省いた高速パスを提供する。 | 高 | 計測 <!-- definition: {Fast_Path_GPIO} --> |
 | `{PhysicalPassthrough}` | メモリコピーを介さず、認可された物理リソースへ直接アクセスする高速パスを提供する。レジスタには資源側が認める幅と整列で 1 操作につき 1 回だけアクセスする。 | 高 | 計測 <!-- definition: {PhysicalPassthrough} --> |
 | `{Asynchronous_Notification}` | ホストからの非同期イベントおよびI/O完了をゲストへ通知する。 | 中 | テスト <!-- definition: {Asynchronous_Notification} --> |
-| `{WASI_Implementation}` | WASI標準APIをFireball上で利用可能とする。標準ストリームの記述子処理に必要な追加 RAM は要素数に依存しない。Fireball は標準ストリームの属性を固定し、標準入力には読み取り権限だけを、標準出力・標準エラーには書き込み権限だけを付与する。標準 fd の close はそのゲストの対象 fd だけを無効化し、他の fd とデバイスの寿命を保つ。標準入力は非ブロッキングとし、記述子表と重なる非空の入力先を転送前に拒否する。標準入力が `AGAIN` を返した場合、ゲスト RAM を保持し、同じ引数で再試行できるようにする。 | 高 | テスト <!-- definition: {WASI_Implementation} --> |
+| `{WASI_Implementation}` | WASI標準APIをFireball上で利用可能とする。製品の最小構成は標準 fd のみを提供する。ホスト評価構成に限り、ゲスト生成時にホストが貸与した仮想ファイルを付与権限の範囲で使用できる。散在 I/O の記述子処理に必要な追加 RAM は要素数に依存しない。Fireball は標準ストリームの属性を固定し、標準入力には読み取り権限だけを、標準出力・標準エラーには書き込み権限だけを付与する。標準 fd の close はそのゲストの対象 fd だけを無効化し、他の fd とデバイスの寿命を保つ。標準入力は非ブロッキングとし、記述子表と重なる非空の入力先を転送前に拒否する。標準入力が `AGAIN` を返した場合、ゲスト RAM を保持し、同じ引数で再試行できるようにする。 | 高 | テスト <!-- definition: {WASI_Implementation} --> |
 
 #### 3.1.4 デバッグ・運用
 

@@ -13,7 +13,7 @@ import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXI
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import { TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
-import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 const valid = emitWasmModule({
@@ -476,5 +476,46 @@ test("COOS runGuest: WASI stdin and stdout share slot zero and release it betwee
   assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
   assert.equal(sys.hal.getStdoutText(), "OK");
   assert.deepEqual(mem.loadU32(0xd000_0000, run.value), { ok: false, error: "unregistered_page" });
+  sys.destroy();
+});
+
+test("TEST-INT-103: a WASI guest seeks, reads, writes and closes host-lent config.ini", () => {
+  const config = new TextEncoder().encode("key=ABCD");
+  const sys = createSystem({ wasiFiles: [{ bytes: config, access: "read-write" }] });
+  const wasm = emitWasmModule({
+    types: [
+      { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+      { params: [], results: [VALTYPE_I32] },
+    ],
+    imports: ["fd_seek", "fd_read", "fd_write", "fd_close"].map((name, i) => ({
+      module: "wasi_snapshot_preview1", name, kind: "func" as const, typeIndex: [0, 1, 1, 2][i]!,
+    })),
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 3, locals: [], exportName: "edit", body: new CodeBuilder()
+      .i32Const(3).i64Const(4n).i32Const(0).i32Const(32).call(0)
+      .i32Const(3).i32Const(0).i32Const(2).i32Const(40).call(1).op(OP.I32_OR)
+      .i32Const(3).i64Const(-1n).i32Const(1).i32Const(48).call(0).op(OP.I32_OR)
+      .i32Const(3).i32Const(16).i32Const(1).i32Const(56).call(2).op(OP.I32_OR)
+      .i32Const(3).i64Const(-2n).i32Const(2).i32Const(64).call(0).op(OP.I32_OR)
+      .i32Const(3).i32Const(24).i32Const(1).i32Const(72).call(1).op(OP.I32_OR)
+      .i32Const(3).call(3).op(OP.I32_OR).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  const mem = sys.vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  [80, 1, 84, 1, 88, 2, 92, 4].forEach((word, i) => view.setUint32(4 * i, word, true));
+  ram.set([88, 89], 88);
+  assert.ok(sys.runGuest("edit", "edit").ok);
+  sys.coos.runUntilIdle(12);
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
+  assert.deepEqual([32, 48, 64].map(p => view.getBigUint64(p, true)), [4n, 5n, 6n]);
+  assert.deepEqual([40, 56, 72].map(p => view.getUint32(p, true)), [2, 2, 2]);
+  assert.deepEqual([ram[80], ram[84], ram[92], ram[93]], [65, 66, 89, 68]);
+  assert.equal(new TextDecoder().decode(config), "key=AXYD");
+  assert.deepEqual(sys.hostCalls.invoke("fireball", "fireball_call", [0x82, 3], mem, 1),
+    { ok: true, value: { kind: "ok", value: 8 } });
   sys.destroy();
 });

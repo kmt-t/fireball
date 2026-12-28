@@ -981,6 +981,31 @@ example : returnAtBlock ⟨1, 34, 12⟩ [3] [⟨0, 1, 34, [39]⟩] =
   return_block_cursor ⟨0, 1, 32, [39]⟩ ⟨0, 1, 34, [39]⟩ [] 2 7
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12⟩ [3] rfl rfl rfl rfl
 
+/-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
+    completion; even a void return supplies `some []`. Record the restored
+    state presented to block dispatch, before the JIT chooses an action. -/
+def returnDispatch (block : ReturnBlock) (stack : List Frame) :
+    List (Option (List Nat)) → List (Frame × Nat × List Frame)
+  | [] => []
+  | none :: polls => returnDispatch block stack polls
+  | some results :: _ => (returnAtBlock block results stack).toList
+
+theorem return_dispatch_once (block : ReturnBlock) (caller : Frame) (rest : List Frame)
+    (results : List Nat) (waits : Nat) (later : List (Option (List Nat)))
+    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc) :
+    let pending := List.replicate waits (none : Option (List Nat))
+    returnDispatch block (caller :: rest) pending = [] ∧
+    returnDispatch block (caller :: rest) (pending ++ some results :: later) =
+      [({ caller with operands := results ++ caller.operands }, block.entryRel, rest)] ∧
+    returnDispatch block [] (pending ++ some results :: later) = [] := by
+  induction waits with
+  | zero => simp [returnDispatch, returnAtBlock, returnTo, owner, head, guard]
+  | succ _ ih => simpa only [List.replicate_succ, List.cons_append, returnDispatch] using ih
+
+example : returnDispatch ⟨1, 34, 12⟩ [⟨0, 1, 34, [8]⟩] [none, none, some [34], some [99]] =
+    [(⟨0, 1, 34, [34, 8]⟩, 12, [])] :=
+  (return_dispatch_once ⟨1, 34, 12⟩ ⟨0, 1, 34, [8]⟩ [] [34] 2 [some [99]] rfl rfl).2.1
+
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/
 def argumentFrame (params : List ValType) (stack locals : List Word32) : List Word32 :=

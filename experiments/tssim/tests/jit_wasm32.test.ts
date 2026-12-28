@@ -717,6 +717,74 @@ test("TEST-INTP-97: observe loop entry once per arrival and enter a resident tra
   }
 });
 
+for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait", "trap", "exit"] as const) {
+  test(`TEST-INTP-98: dispatch the caller only after a completed ${route} call`, () => {
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode: "jit", jitCompileMode: "idle", enableRpn, config: { jitHotThreshold: 2 } });
+      const { vsoc, jit } = sys;
+      assert.ok(jit);
+      const signature = { params: [], results: [VALTYPE_I32] } as const;
+      const leaf = { typeIndex: 0, locals: [], exportName: "work", body: new CodeBuilder().i32Const(34).bytes };
+      let calls = 0, polls = 0;
+      sys.hostCalls.register("test", "work", () => {
+        calls++;
+        if (route === "trap") return { kind: "trap", message: "stop" };
+        if (route === "exit") return { kind: "exit", code: 9 };
+        if (route === "ipc_wait") return { kind: "ipc_wait", resume: () => ++polls % 2 ? undefined : 34 };
+        return { kind: route === "yield" ? "yield" : "ok", value: 34 };
+      }, signature);
+      if (route === "import") {
+        assert.ok(vsoc.load(emitWasmModule({ types: [signature], functions: [leaf] }), 1, { moduleName: "lib" }).ok);
+      }
+      const local = route === "local" || route === "indirect";
+      const body = new CodeBuilder().block(VALTYPE_I32);
+      if (route === "indirect") body.i32Const(0).callIndirect(0);
+      else body.call(0);
+      const returnOffset = body.bytes.length;
+      // Keep the returned word live below a trace with an observable local update.
+      for (let k = 0; k < 8; k++) body.localGet(0).i32Const(1).op(OP.I32_ADD).localSet(0);
+      const loaded = vsoc.load(emitWasmModule({
+        types: [signature], table: { funcIndices: [0] },
+        imports: local ? [] : [{ module: route === "import" ? "lib" : "test", name: "work", kind: "func", typeIndex: 0 }],
+        functions: [...(local ? [leaf] : []), { typeIndex: 0, locals: [VALTYPE_I32], exportName: "run",
+          body: body.end().localGet(0).op(OP.I32_ADD).bytes }],
+      }));
+      assert.ok(loaded.ok);
+      const caller = loaded.value.functions.at(-1)!;
+      const next = loaded.value.blocks[loaded.value.blocks[caller.entryBlockIndex]!.nextBlockIndex]!;
+      assert.equal(next.headPc, caller.startPc + returnOffset);
+      assert.equal(next.jitCacheReference, JIT_REF_OBSERVED);
+      for (let n = 1; n <= 3; n++) {
+        const before = jit.analyzeHistory();
+        const hits: number = jit.stats.traceHits;
+        const autoResume = route === "yield" && n === 2;
+        assert.equal(vsoc.prepareExport("run"), null);
+        let out = vsoc.resume(100, autoResume);
+        if (route === "trap" || route === "exit") {
+          assert.equal(out.kind, route);
+          assert.equal(jit.analyzeHistory(), null);
+          break;
+        }
+        const stops = route === "ipc_wait" ? 2 : route === "yield" && !autoResume ? 1 : 0;
+        for (let i = 0; i < stops; i++) {
+          assert.equal(out.kind, "yield");
+          assert.deepEqual(jit.analyzeHistory(), before);
+          assert.equal(jit.stats.traceHits, hits);
+          assert.equal(vsoc.currentExecContext!.readLocalValue(0), 0);
+          out = vsoc.resume();
+        }
+        assert.deepEqual(out, { kind: "returned", values: [42] });
+        if (!local && route !== "import") assert.equal(calls, n);
+        if (n <= 2) {
+          assert.deepEqual(jit.analyzeHistory(), { topBlockIndex: next.blockIndex, topPc: next.headPc, count: n });
+          if (n === 2) assert.equal(jit.compileIdle(), 1);
+        } else assert.equal(jit.stats.traceHits, hits + 1);
+      }
+      sys.destroy();
+    }
+  });
+}
+
 test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
   // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)
   const ifElseWasm = emitWasmModule({

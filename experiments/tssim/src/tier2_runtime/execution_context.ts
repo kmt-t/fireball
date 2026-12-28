@@ -18,6 +18,7 @@ export const FLAG_PAUSE = 1 << 1;
 export const FLAG_TRAP = 1 << 2;
 export const FLAG_EXIT = 1 << 3;
 export const FLAG_RETURNED = 1 << 4;
+export const FLAG_HOST_RETURN_PENDING = 1 << 5;
 
 export const TRAP_NONE = 0;
 export const TRAP_UNREACHABLE = 1;

@@ -6,6 +6,7 @@ import type { RecoveryStrategy } from "../tier1_core/types.ts";
 import {
   ExecutionContext,
   FLAG_EXIT,
+  FLAG_HOST_RETURN_PENDING,
   FLAG_PAUSE,
   FLAG_RETURNED,
   FLAG_TRAP,
@@ -695,6 +696,15 @@ export class WasmInterpreter {
     return this.drive(ctx, 1, false, false, true);
   }
 
+  // TEST-INTP-98: explicit yield already supplied the result, but its caller
+  // cannot enter a trace until the guest is allowed to run again.
+  private resumeHost(ctx: ExecutionContext): ExecOutcome | null {
+    if (ctx.resumeIpc) return ctx.resumeIpc();
+    if (!(ctx.runtime_flags & FLAG_HOST_RETURN_PENDING)) return null;
+    ctx.runtime_flags &= ~FLAG_HOST_RETURN_PENDING;
+    return this.dispatchReturn(ctx);
+  }
+
   // One instruction budget and one scheduling boundary for the entire guest.
   private drive(root: ExecutionContext, maxSteps: number, continueOnYield: boolean,
     yieldOnStepLimit: boolean, single: boolean): ExecOutcome | null {
@@ -703,7 +713,7 @@ export class WasmInterpreter {
     while (ctx.suspendedChild) ctx = ctx.suspendedChild;
     root.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
-    let outcome = ctx.resumeIpc?.() ?? null;
+    let outcome = this.resumeHost(ctx);
     let steps = 0;
     for (;;) {
       if (!outcome && ctx.forwardedResults && !ctx.suspendedChild) {
@@ -730,7 +740,7 @@ export class WasmInterpreter {
       if (outcome.kind === "yield") {
         if (continueOnYield && !ctx.resumeIpc) {
           ctx.runtime_flags &= ~FLAG_YIELD;
-          outcome = null;
+          outcome = this.resumeHost(ctx);
           continue;
         }
         root.runtime_flags |= FLAG_YIELD;
@@ -946,6 +956,14 @@ export class WasmInterpreter {
     return this.finishBound(ctx, child, outcome);
   }
 
+  private dispatchReturn(ctx: ExecutionContext): ExecOutcome | null {
+    // A re-export forwards results without a caller block of its own.
+    if (ctx.func_index < ctx.mod.importedFuncCount) return null;
+    const block = ctx.current_block;
+    assert.ok(block && block.funcIndex === ctx.func_index, "Missing caller block");
+    return this.dispatchBlockRef(ctx, block);
+  }
+
   private finishBound(ctx: ExecutionContext, child: ExecutionContext,
     outcome: Exclude<ExecOutcome, { kind: "yield" | "pause" }>): ExecOutcome | null {
     ctx.suspendedChild = undefined;
@@ -958,7 +976,7 @@ export class WasmInterpreter {
       this.closeFrames(ctx, outcome.code);
       return outcome;
     }
-    return null;
+    return this.dispatchReturn(ctx);
   }
 
   invokeFunction(ctx: ExecutionContext, funcIndex: number, root = false, callPc = ctx.ip,
@@ -1010,7 +1028,8 @@ export class WasmInterpreter {
           this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
           if (typeof errno === "object") return this.trap(ctx, TRAP_HOST, errno.message, undefined, 0, callPc);
           if (type.results.length) ctx.pushI32(errno);
-          return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base) : null;
+          return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base)
+            : this.dispatchReturn(ctx);
         };
         ctx.runtime_flags |= FLAG_YIELD;
         return yieldAt(ctx, YIELD_REASON.ipcWait);
@@ -1027,10 +1046,11 @@ export class WasmInterpreter {
         ctx.pushTypedValue(rt, rt === VALTYPE_I64 ? BigInt(res.value.value) : res.value.value);
       }
       if (res.value.kind === "yield") {
+        if (!root) ctx.runtime_flags |= FLAG_HOST_RETURN_PENDING;
         ctx.runtime_flags |= FLAG_YIELD;
         return yieldAt(ctx, YIELD_REASON.explicit);
       }
-      return null;
+      return this.dispatchReturn(ctx);
     }
     return this.enterFunction(ctx, funcIndex, null, false, undefined, selectorWords);
   }
@@ -1148,7 +1168,7 @@ export class WasmInterpreter {
     ctx.func_index = caller.function_view.funcIndex;
     ctx.current_code_size = caller.function_view.endPc - caller.function_view.startPc;
     restoreBlockCursor(ctx, caller.return_block);
-    return null;
+    return this.dispatchReturn(ctx);
   }
 
   trap(ctx: ExecutionContext, trapCode: TrapCode, reason: string, logId = trapLogId(trapCode), detail = 0, pc = ctx.ip): ExecOutcome {

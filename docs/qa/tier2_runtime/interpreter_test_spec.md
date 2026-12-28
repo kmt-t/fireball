@@ -59,6 +59,7 @@
 | TEST-INTP-93 | モジュール間の中断・再開と復帰 | 同一ランタイムで 0、1、2 段のモジュール境界と別の READY タスクを構成する | `SYS_YIELD` と `sched_yield` を各 2 回実行する。間接呼び出しで IPC 待ちを挟む。再エクスポートとステップ上限での中断も確認する | 各譲渡で別タスクが動き、元のタスクと共有スタックを保持して最深の呼び先から再開し、最終値 42 を返す。IPC は再送せず、再エクスポートは 0 を返す。子の命令にも同じ予算を適用する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-94 | モジュール間の引数のビット保存 | シグナリングNaNを含む `f32` と `f64` の混在引数 | 整数から再解釈して直接・間接呼び出しで渡し、呼び先で整数に再解釈する。再エクスポートの有無とRPNの有無を切り替える | 浮動小数点演算を挟まない限り、両方の整数が元のビット列と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md)、`GuestCall.argument_words` |
 | TEST-INTP-95 | 拒否した命令の状態保存 | 間接呼出しの範囲外・未初期化・型不一致・入口容量不足、コピー元または書込み先の範囲外 | 命令直前とトラップ直後に実行状態と RSP の `p0`・`p1`・`p3` を比較する | 原因と障害 PC が正しく、命令位置・注釈位置・基本ブロック・オペランド全語・ローカル・メモリが変わらない | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[interpreter.md](docs/components/tier2_runtime/interpreter.md) |
+| TEST-INTP-98 | 正常復帰時のJIT観測 | RPNの有無、直接・間接・別モジュール・ホスト呼出し、明示yield、IPC待ち、trap、終了 | 復帰先で戻り値を保持しながらローカル値を更新する。中断中と復帰後の履歴を比較し、コンパイル後に再実行する | 完了ごとに復帰先のブロック番号とPCを一度だけ記録する。常駐後はtraceを一度実行し、戻り値とローカル値の和は42になる。中断中・trap・終了では復帰先を観測・実行しない | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`GuestCall.return_dispatch_once` |
 | TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、呼出し元の生存値、呼出し先の引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化と呼出し先の引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
@@ -203,6 +204,7 @@
 | FORMAL-INTP-07 | 呼出し直後のブロックから復元したPC・注釈位置と戻り値を含むオペランド列の一致 | `Tier2.GuestCall.return_block_cursor` | `sorry` なしで証明成立 |
 | FORMAL-INTP-08 | `br_if` 偽側の継続先・PC・注釈位置の一致と条件より下の全語の保存 | `Tier2.Branch.false_fallthrough` | `sorry` なしで証明成立 |
 | FORMAL-INTP-09 | 逐次実行でループ先頭に達したときの基本ブロック参照の更新、オペランド列の保存、重複ディスパッチの防止 | `Tier2.Branch.loop_entry_once` | `sorry` なしで証明成立 |
+| FORMAL-INTP-10 | 完了までの待機、結果語を渡した後の一度限りの復帰先ディスパッチ、最上位での通知抑止 | `Tier2.GuestCall.return_dispatch_once` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

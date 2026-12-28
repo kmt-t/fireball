@@ -202,6 +202,8 @@ CallFrameには呼出しごとに変わるポインタと復帰情報だけを�
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。
 
+正常復帰では、呼出し元の実行状態と結果語がそろってから、復帰先ブロックのJIT観測・実行を一度だけ判定する。ホスト呼出しで明示的にyieldした場合は再開時、IPC待ちでは応答確定後に判定する。再エクスポートだけの中継や最上位の完了には復帰先ブロックがない。`GuestCall.return_dispatch_once` は、任意回の未完了を経ても最初の正常完了時だけ復帰先の状態をディスパッチに渡すことを示す。各経路での通知時点と常駐traceへの移行は `TEST-INTP-98` で照合する。
+
 #### 静的制御遷移メタデータ
 <!-- traceability: {CPS_3Args} {ContextPointerRegister} {PositionIndependentCode} -->
 制御の対応関係はLoaderで解決し、実行時ControlFrame配列を持たない。`if`の偽辺、`else`からの継続、各branch labelのtarget block、stack base、保持する結果word数を静的メタデータへ書く。Native Interpreterは注釈プールから読む。参照実装も同じ値をロード時静的メタデータから読む。制御ネスト上限はWASM読み込み時に検査し、実行時制御フレーム容量trapは発生しない。

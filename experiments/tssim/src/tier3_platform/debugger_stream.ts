@@ -35,9 +35,12 @@ export class InMemoryDebuggerStream implements ByteStreamSink {
   }
 
   close(pending = ""): void {
-    if (pending) this.write(pending);
-    this.closed = true;
-    this.rxQueue.length = 0;
+    try {
+      if (pending) this.write(pending);
+    } finally {
+      this.closed = true;
+      this.rxQueue.length = 0;
+    }
   }
 
   getOutput(): string {
@@ -69,10 +72,10 @@ export class StdioDebuggerStream implements ByteStreamSink {
   }
 
   close(pending = ""): void {
-    if (pending) this.write(pending);
     process.stdin.off("data", this.receive);
     if (!process.stdin.listenerCount("data")) process.stdin.pause();
     this.pending.length = 0;
+    if (pending) this.write(pending);
   }
 }
 
@@ -118,18 +121,24 @@ export class TcpDebuggerStream implements ByteStreamSink {
   }
 
   close(pending = ""): Promise<void> {
-    return new Promise((resolve) => {
-      // Queue FIN after the final RSP bytes instead of discarding buffered output.
-      this.socket?.end(pending);
-      this.socket = null;
-      this.pending.length = 0;
-      if (!this.server) {
-        resolve();
-        return;
+    const socket = this.socket;
+    const server = this.server;
+    this.socket = null;
+    this.server = null;
+    this.pending.length = 0;
+    return new Promise((resolve, reject) => {
+      // TEST-DBG-28: stop accepting connections even if the final write fails.
+      if (server) server.close(error => error ? reject(error) : resolve());
+      if (socket) {
+        socket.once("error", reject);
+        try {
+          socket.end(pending);
+        } catch (error) {
+          socket.destroy();
+          reject(error);
+        }
       }
-      const srv = this.server;
-      this.server = null;
-      srv.close(() => resolve());
+      if (!server) resolve();
     });
   }
 }

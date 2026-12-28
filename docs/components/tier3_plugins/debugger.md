@@ -122,7 +122,7 @@ sequenceDiagram
 ```
 
 ### 4.2 状態遷移図
-<!-- traceability: {ResourceLifecycle} {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->
+<!-- traceability: {ResourceLifecycle} {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} {FaultTolerant} -->
 
 入口呼出しの再開権限は一つの実行主体に限る。ゲストタスクが保持する呼出しでは、デバッガは `s` と `c` を受け付け、ゲストタスクがその要求に従って命令を実行する。タスクに属さない直接呼出しではデバッガが実行できる。ブレークポイント停止中と単一ステップ後は、再度スケジュールされても次の実行要求まで命令を進めない。`c` は協調 yield をまたいで有効であり、停止または終了したときに結果を一度返す。
 
@@ -131,6 +131,10 @@ sequenceDiagram
 セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。その呼出しが失効していたら `E01` を返す。
 
 ランタイムの正常終了時はコマンドの受付と再開を止める。送信中の応答に続けて終了応答 `Wxx` を一度だけ送る。終了コードがなければ `W00` とし、完走を既に通知していれば重ねて送らない。送信が進まない場合は未送信分を通信層の切断処理に引き渡す。旧セッションを切り離してから次の実体を起動する。
+
+終了応答の送信が失敗しても、通信層への切断要求は一度だけ行う。送信と切断の失敗は旧セッションに区別して記録する。切断が未完了でも実行資源の回収を進める。全体終了では [os_coos.md](docs/components/tier1_core/os_coos.md) §4.2 のサービス終了と割り込み停止の条件を守る。遅れて届く失敗通知は新セッションにも COOS にも作用しない。通信障害時の相手側への到達は保証しない。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugShutdown.reclaim_after_transport` は通信結果にかかわらず停止条件成立後に COOS が割り込みを回収すること、`dispose_once` と `late_failure_local` は終了の再要求と遅延失敗の影響範囲を扱う。通信層への実際の引渡しと回収順は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-28 で確認する。
 
 ```mermaid
 stateDiagram-v2

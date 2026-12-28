@@ -142,6 +142,89 @@ test("TEST-DBG-27: a second stop holds the guest and an obsolete command cannot 
   sys.destroy();
 });
 
+async function failCloseLater(): Promise<void> {
+  await Promise.resolve();
+  throw new Error("late disconnect");
+}
+
+for (const failure of ["write", "close", "both", "late"] as const) {
+  test(`TEST-DBG-28: debugger ${failure} failure cannot interrupt system shutdown`, async () => {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos, debugger: dbg } = sys;
+    assert.ok(dbg && vsoc.load(valid).ok);
+    const writeFails = failure === "write" || failure === "both";
+    const closeFails = failure === "close" || failure === "both";
+    const tails: string[] = [];
+    let writes = 0;
+    assert.ok(dbg.attach(vsoc, {
+      readChunk: () => null,
+      write(data) {
+        if (++writes === 1) return 2;
+        if (writeFails) throw new Error("disconnected during write");
+        return data.length;
+      },
+      close(pending) {
+        tails.push(pending);
+        if (closeFails) throw new Error("close failed");
+        if (failure === "late") return failCloseLater();
+      },
+    }).ok);
+    assert.ok(sys.hal.raiseInterrupt({ vectorId: 7, sourceId: 1, causeCode: 1, payload0: 0, payload1: 0 }));
+    sys.destroy();
+    sys.destroy();
+    dbg.dispose();
+    assert.equal(writes, 2);
+    assert.deepEqual(tails, [writeFails ? formatRspPacket("W00").slice(2) : ""]);
+    assert.equal(vsoc.destroyed, true);
+    assert.equal(vsoc.registeredModuleCount, 0);
+    assert.equal(dbg.state, "terminated");
+    assert.equal(coos.state, "shutdown");
+    assert.ok(coos.getTaskStates().every(state => state === "terminated"));
+    assert.equal(coos.queuedInterrupts, 0);
+    assert.equal(coos.interruptDrops, 1);
+    assert.deepEqual(dbg.shutdownFailures, { write: writeFails, close: closeFails });
+    if (failure === "late") {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.deepEqual(dbg.shutdownFailures, { write: false, close: true });
+      assert.equal(coos.state, "shutdown");
+      assert.equal(coos.interruptDrops, 1);
+    }
+  });
+}
+
+test("TEST-DBG-28: failed final writes still detach the in-memory transport", () => {
+  const sys = createSystem({ mode: "debug" });
+  const stream = sys.debuggerStream!;
+  stream.pushInput(formatRspPacket("?"));
+  stream.write = () => { throw new Error("output unavailable"); };
+  sys.destroy();
+  stream.pushInput(formatRspPacket("c"));
+  assert.equal(stream.readChunk(), null);
+  assert.deepEqual(sys.debugger!.shutdownFailures, { write: true, close: true });
+  assert.equal(sys.coos.state, "shutdown");
+});
+
+test("TEST-DBG-28: late disconnect failure belongs to the retired debugger only", async () => {
+  const sys = createSystem({ mode: "debug", guestBoot: { entry: "f", load: rt => rt.load(valid).ok } });
+  const old = sys.debugger!;
+  assert.ok(old.attach(sys.vsoc, {
+    readChunk: () => null,
+    write() { throw new Error("write failed at reset"); },
+    close: failCloseLater,
+  }).ok);
+  sys.coos.runUntilIdle(12);
+  assert.ok(sys.vsoc.reset());
+  assert.notEqual(sys.debugger, old);
+  assert.deepEqual(old.shutdownFailures, { write: true, close: false });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(old.shutdownFailures, { write: true, close: true });
+  assert.deepEqual(sys.debugger!.shutdownFailures, { write: false, close: false });
+  sys.coos.runUntilIdle(12);
+  assert.equal(sys.coos.state, "operational");
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
 test("TEST-DBG-24: a local final step still needs an RSP exit reply at shutdown", () => {
   const sys = createSystem({ mode: "debug" });
   const { vsoc, debugger: dbg, debuggerStream: stream } = sys;

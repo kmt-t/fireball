@@ -59,6 +59,7 @@ interface execution {
 /// {OneRuntimeOneGuest} 入口呼出しを保持するタスクがあれば、そのタスクだけが実行要求を処理する。
 /// 単一ステップ後は次の要求まで命令を進めない。
 /// {ResourceLifecycle} セッションはランタイム終了時に切断し、次の実体へ引き継がない。
+/// 終了応答の送信失敗や切断処理の失敗・完了待ちで実行資源の回収を中断しない。
 interface debug {
     /// ブレークポイント設定・解除。PC は現在の入口に属し、入口切替が確定すると設定は失効する。
     set-breakpoint: func(pc: u32) -> bool;

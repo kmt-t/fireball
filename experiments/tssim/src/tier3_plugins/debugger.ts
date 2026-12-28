@@ -38,6 +38,22 @@ export interface DebuggerSink {
   close?(pending: string): void | Promise<void>;
 }
 
+interface ShutdownFailures {
+  write: boolean;
+  close: boolean;
+}
+
+// TEST-DBG-28: a late failure must update only this session's diagnostics.
+// The transport takes the suffix synchronously, even if completion is deferred.
+async function closeTransport(sink: DebuggerSink, pending: string, failures: ShutdownFailures): Promise<void> {
+  try {
+    if (sink.close) await sink.close(pending);
+    else if (pending.length) failures.write = true;
+  } catch {
+    failures.close = true;
+  }
+}
+
 export function computeRspChecksum(payload: string): string {
   let sum = 0;
   for (let i = 0; i < payload.length; i += 1) {
@@ -141,6 +157,7 @@ export class Debugger implements ExecutionPlugin {
   private debugState: DebuggerState = "disabled";
   private txPending = "";
   private exitReplyQueued = false;
+  private readonly failures: ShutdownFailures = { write: false, close: false };
   private skipBreakpointOnce = false;
   private taskId: TaskId | null = null;
   private inTaskSlice = false;
@@ -162,6 +179,10 @@ export class Debugger implements ExecutionPlugin {
 
   get state(): DebuggerState {
     return this.debugState;
+  }
+
+  get shutdownFailures(): Readonly<ShutdownFailures> {
+    return this.failures;
   }
 
   attach(runtime: ExecutionControl, sink?: DebuggerSink, events?: RuntimeEventSink): Result<void, string> {
@@ -195,12 +216,18 @@ export class Debugger implements ExecutionPlugin {
     this.continuing = undefined;
     this.taskControl = undefined;
     this.debugState = "terminated";
-    while (this.txPending.length > 0) {
-      const before = this.txPending.length;
-      if (this.queueWrite("") || this.txPending.length === before) break;
+    try {
+      while (this.txPending.length > 0) {
+        const before = this.txPending.length;
+        if (this.queueWrite("") || this.txPending.length === before) break;
+      }
+    } catch {
+      // A throwing write did not acknowledge any more of the pending suffix.
+      this.failures.write = true;
     }
-    void this.sink.close?.(this.txPending);
+    const pending = this.txPending;
     this.txPending = "";
+    void closeTransport(this.sink, pending, this.failures);
   }
 
   private emitStop(reason: number): void {

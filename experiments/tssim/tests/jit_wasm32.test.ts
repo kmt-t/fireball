@@ -687,6 +687,36 @@ test("TEST-INTP-96: br_if after a compiled loop uses the block containing the ex
   }
 });
 
+test("TEST-INTP-97: observe loop entry once per arrival and enter a resident trace without a backedge", () => {
+  for (const enableRpn of [false, true]) for (const viaBranch of [false, true]) {
+    const body = new CodeBuilder();
+    if (viaBranch) body.block().i32Const(0).brIf(0);
+    else body.op(OP.NOP);
+    const offset = body.bytes.length;
+    body.loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end();
+    if (viaBranch) body.end();
+    const sys = createSystem({ mode: "jit", jitCompileMode: "idle", enableRpn, config: { jitHotThreshold: 3 } });
+    const loaded = sys.vsoc.load(emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.i32Const(42).bytes }],
+    }));
+    assert.ok(loaded.ok && sys.jit);
+    const loop = loaded.value.blocks[loaded.value.blocks[0]!.nextBlockIndex]!;
+    assert.equal(loop.headPc, loaded.value.functions[0]!.startPc + offset);
+    assert.equal(loop.jitCacheReference, JIT_REF_OBSERVED);
+    for (const n of [1, 2]) {
+      assert.deepEqual(sys.vsoc.callExport("run", [n]), { kind: "returned", values: [42] });
+      assert.deepEqual(sys.jit.analyzeHistory(), {
+        topBlockIndex: loop.blockIndex, topPc: loop.headPc, count: n === 1 ? 1 : 3,
+      });
+    }
+    assert.equal(sys.jit.compileIdle(), 1);
+    assert.deepEqual(sys.vsoc.callExport("run", [1]), { kind: "returned", values: [42] });
+    assert.equal(sys.jit.stats.traceHits, 1);
+    sys.destroy();
+  }
+});
+
 test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
   // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)
   const ifElseWasm = emitWasmModule({

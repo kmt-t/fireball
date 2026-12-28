@@ -75,6 +75,7 @@
 | TEST-INTP-25 | `if-else` 条件偽での静的else target遷移 | `if (cond=0)` でelse節あり | `if` 命令を実行する | Loaderが記録したelse targetへ移り、実行時制御フレームを生成せずEND後へ継続する | `interpreter.md` |
 | TEST-INTP-26 | `if` 内からの`br`脱出と静的stack復元 | `loop`内に`if`を配置し`br 1`で脱出 | ループ内を実行する | 静的branch edgeが`if`と`loop`を越えるtargetとstack baseを選び、後続命令が正しい結果を返す | `interpreter.md` |
 | TEST-INTP-96 | `br_if` 偽側の通常継続 | RPNの有無、複数バイトの深さ、i64結果、JIT観測対象の後続ブロック、コンパイル済みループ直後の分岐 | 分岐直後にステップ上限で停止し、再開する。真偽を交互に実行して履歴を読み、コンパイル後も実行する | 偽側は条件だけを消費し、次命令のPC・基本ブロック・注釈位置が一致する。後続ブロックの観測または常駐traceへの進入は偽側だけで各1回。ループ退出時は復帰PCを含むブロックから次の分岐を解決する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.false_fallthrough` |
+| TEST-INTP-97 | 逐次実行での `loop` 進入 | RPNの有無、算術式・`nop`・`br_if` 偽側の直後にループを置く | 単一ステップとステップ上限で入口に停止し、後方辺での停止と比較する。1回と2回の反復でJIT履歴を調べ、コンパイル後に1回反復する | `loop` 実行前にPC・基本ブロック・注釈位置が一致し、生存値を保持する。初回進入は後方辺に数えず、各進入を一度だけ観測する。後方辺がなくても常駐traceを一度実行する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.loop_entry_once` |
 
 ### i64整数演算 (interpreter_concept.py)
 <!-- traceability: {UntypedWordStack} {Wasm32Only} -->
@@ -201,6 +202,7 @@
 | FORMAL-INTP-06 | 入口容量不足の障害位置とリニアメモリ範囲外の一括操作の状態保存 | `Tier2.GuestCall.refused_call_site`、`Tier2.bulk_oob_preserves_state` | `sorry` なしで証明成立 |
 | FORMAL-INTP-07 | 呼出し直後のブロックから復元したPC・注釈位置と戻り値を含むオペランド列の一致 | `Tier2.GuestCall.return_block_cursor` | `sorry` なしで証明成立 |
 | FORMAL-INTP-08 | `br_if` 偽側の継続先・PC・注釈位置の一致と条件より下の全語の保存 | `Tier2.Branch.false_fallthrough` | `sorry` なしで証明成立 |
+| FORMAL-INTP-09 | 逐次実行でループ先頭に達したときの基本ブロック参照の更新、オペランド列の保存、重複ディスパッチの防止 | `Tier2.Branch.loop_entry_once` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

@@ -203,6 +203,50 @@ test("TEST-INTP-96: untaken br_if commits the fallthrough block before a step-li
   }
 });
 
+test("TEST-INTP-97: sequential loop entry is committed before stopping at the loop opcode", () => {
+  for (const enableRpn of [false, true]) for (const stop of ["step", "limit"]) {
+    const body = new CodeBuilder().i32Const(40).i32Const(2).op(OP.I32_ADD);
+    if (stop === "limit") body.op(OP.NOP); // no annotation bytes
+    const loopOffset = body.bytes.length;
+    const sys = createSystem({ mode: "interpreter", enableRpn, config: { loopBackedgeYieldThreshold: 1 } });
+    const v = sys.vsoc;
+    const loaded = v.load(emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.loop()
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().bytes }],
+    }));
+    assert.ok(loaded.ok);
+    assert.equal(v.prepareExport("run", [2]), null);
+    const ctx = v.currentExecContext!;
+    const loopPc = ctx.currentFuncBody.startPc + loopOffset;
+    const loop = loaded.value.blocks[ctx.current_block!.nextBlockIndex]!;
+    assert.equal(loop.headPc, loopPc);
+    for (let n = 0; n < 3 && ctx.ip < loopPc - (stop === "limit" ? 1 : 0); n++) {
+      assert.equal(v.stepInstruction(), null);
+    }
+    if (stop === "limit") {
+      const limit = v.resume(1, false, true);
+      assert.ok(limit.kind === "yield" && limit.reason === YIELD_REASON.stepLimit);
+      assert.equal(limit.pc, loopPc);
+    }
+    const checkHead = () => {
+      assert.equal(ctx.ip, loopPc);
+      assert.equal(ctx.current_block, loop);
+      assert.equal(ctx.rel, loop.entryRel);
+      assert.equal(ctx.loop_jump_count, 0);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42]);
+    };
+    checkHead();
+    assert.equal(ctx.readLocalValue(0), 2);
+    const edge = v.resume();
+    assert.ok(edge.kind === "yield" && edge.reason === YIELD_REASON.backedge);
+    checkHead();
+    assert.equal(ctx.readLocalValue(0), 1);
+    assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
 test("TEST-LOAD-33: only reachable values count toward the loader limit", () => {
   const types = [{ params: [], results: [VALTYPE_I32] }] as const;
   const emit = (body: CodeBuilder) => emitWasmModule({

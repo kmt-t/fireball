@@ -1031,6 +1031,7 @@ namespace Branch
 
 structure Block where
   headPc : Nat
+  endPc : Nat
   entryRel : Nat
   nextBlockIndex : Nat
 
@@ -1059,10 +1060,37 @@ theorem false_fallthrough {α : Type} (blocks : List Block) (taken dispatch : Cu
       some (dispatch ⟨source.nextBlockIndex, pc + width, rel + 5, live⟩) := by
   simp [brIf, current, successor, head, offset]
 
-example : brIf [⟨0, 0, 1⟩, ⟨8, 14, 2⟩] (fun _ => none) some ⟨0, 6, 9, [0, 40]⟩ =
+example : brIf [⟨0, 8, 0, 1⟩, ⟨8, 12, 14, 2⟩] (fun _ => none) some ⟨0, 6, 9, [0, 40]⟩ =
     some (some ⟨1, 8, 14, [40]⟩) :=
-  false_fallthrough [⟨0, 0, 1⟩, ⟨8, 14, 2⟩] (fun _ => none) some 0 6 9 2 [40]
-    ⟨0, 0, 1⟩ ⟨8, 14, 2⟩ rfl rfl rfl rfl
+  false_fallthrough [⟨0, 8, 0, 1⟩, ⟨8, 12, 14, 2⟩] (fun _ => none) some 0 6 9 2 [40]
+    ⟨0, 8, 0, 1⟩ ⟨8, 12, 14, 2⟩ rfl rfl rfl rfl
+
+/-- TEST-INTP-97. After a successful instruction, record the blocks passed
+    to dispatch, before any trace executes or a step limit suspends the guest. -/
+def loopEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List Nat) := do
+  let source ← blocks[s.blockIndex]?
+  if s.pc ≠ source.endPc then return (s, [])
+  let next ← blocks[source.nextBlockIndex]?
+  guard (next.headPc == s.pc && next.entryRel == s.rel)
+  return ({ s with blockIndex := source.nextBlockIndex }, [source.nextBlockIndex])
+
+/-- Sequential arrival changes only the block reference. A cursor already
+    positioned by a branch or a previous dispatch issues no second dispatch. -/
+theorem loop_entry_once (blocks : List Block) (s : Cursor) (source next : Block)
+    (current : blocks[s.blockIndex]? = some source)
+    (successor : blocks[source.nextBlockIndex]? = some next)
+    (boundary : s.pc = source.endPc) (head : next.headPc = s.pc)
+    (offset : next.entryRel = s.rel) (nonempty : next.headPc < next.endPc) :
+    let arrived := { s with blockIndex := source.nextBlockIndex }
+    loopEntry blocks s = some (arrived, [source.nextBlockIndex]) ∧
+    loopEntry blocks arrived = some (arrived, []) := by
+  have inside : s.pc ≠ next.endPc := by rw [← head]; exact Nat.ne_of_lt nonempty
+  simp [loopEntry, current, successor, ← boundary, head, offset, inside, guard]
+
+example : loopEntry [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩ =
+    some (⟨1, 1, 0, [42]⟩, [1]) :=
+  (loop_entry_once [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩
+    ⟨0, 1, 0, 1⟩ ⟨1, 9, 0, 2⟩ rfl rfl rfl rfl rfl (by decide)).1
 
 end Branch
 

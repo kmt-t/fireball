@@ -210,6 +210,8 @@ CallFrameには呼出しごとに変わるポインタと復帰情報だけを�
 
 `br_if` の偽側は現在の基本ブロックの通常継続先へ進む。条件を消費した後、次命令のPC、基本ブロック参照、注釈位置を確定してから、JITの観測・実行を判定する。JITからブロックの途中へ戻る場合は復帰PCを含むブロックを現在の参照とし、その先頭への進入としては扱わない。
 
+逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
+
 結果wordは対象stack baseへの復元時に保持する。`{StaticBranchResultPreserve}` <!-- definition: {StaticBranchResultPreserve} -->
 
 共有値領域の巻き戻しは保存位置へのSP更新で行い、要素ごとのpopを繰り返さない。`{GOTCHA-INTP-16}` <!-- definition: {GOTCHA-INTP-16} -->
@@ -540,6 +542,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 Loader が確定した block index を PC と照合し、branch edge の stack base へ復元して結果 word を保持する。loop 分岐は loop body 先頭へ移り、`if` 偽辺は静的な else または end 後の target を使う。実行時制御フレームは生成しない。実命令列や値型の意味論は `experiments/lean4/` と実行可能テストで検証する。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.false_fallthrough` は、Loaderの通常継続先が次命令とその注釈の先頭に対応する前提で、`br_if` の偽側が条件より下の全語を保ち、その継続先の状態をディスパッチへ渡すことを示す。Loaderの対応付けとJITの観測・実行は `TEST-INTP-96` で照合する。
+
+`Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で照合する。
 
 #### 7.1.3 実行境界と割り込み分離
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。

@@ -246,13 +246,10 @@ HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => {
   ctx.ip += width;
   return null;
 };
-HANDLER_TABLE[OP.LOOP] = (interp, ctx) => {
+HANDLER_TABLE[OP.LOOP] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const width = p[ctx.rel]!;
-  const bodyBlockIdx = readAnnU16(p, ctx.rel + 1);
-  if (bodyBlockIdx !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[bodyBlockIdx] ?? ctx.current_block;
-  }
+  assert.equal(ctx.current_block?.blockIndex, readAnnU16(p, ctx.rel + 1));
   ctx.rel += 3;
   ctx.ip += width;
   return null;
@@ -787,6 +784,16 @@ export class WasmInterpreter {
   }
 
   private stepFast(ctx: ExecutionContext): ExecOutcome | null {
+    const outcome = this.executeInstruction(ctx);
+    // TEST-INTP-97: a sequential LOOP split has no terminating branch handler.
+    // Explicit transfers already point inside their destination block.
+    const block = ctx.current_block;
+    if (outcome || !block || ctx.ip !== block.endPc) return outcome;
+    assert.notEqual(block.nextBlockIndex, BLOCK_INDEX_NONE);
+    return this.enterBlockIndex(ctx, block.nextBlockIndex);
+  }
+
+  private executeInstruction(ctx: ExecutionContext): ExecOutcome | null {
     const body = ctx.currentFuncBody;
     if (ctx.ip >= body.endPc) return this.trap(ctx, TRAP_UNREACHABLE, `Instruction fetch OOB at pc ${ctx.ip}`);
     const opcode = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
@@ -846,7 +853,9 @@ export class WasmInterpreter {
   enterBlockIndex(ctx: ExecutionContext, blockIdx: number): ExecOutcome | null {
     if (blockIdx === BLOCK_INDEX_NONE) return null;
     const nextBlock = ctx.current_module_blocks[blockIdx];
-    if (!nextBlock) return null;
+    assert.ok(nextBlock && nextBlock.funcIndex === ctx.func_index, "Invalid block entry");
+    assert.equal(nextBlock.headPc, ctx.ip);
+    assert.equal(nextBlock.entryRel, ctx.rel);
     ctx.current_block = nextBlock;
     return this.dispatchBlockRef(ctx, nextBlock);
   }

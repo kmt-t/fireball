@@ -81,6 +81,7 @@ export class VsocRuntime {
   private moduleCount = 0;
   #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
   private state: VsocState = "stopped";
+  private exportId: symbol | undefined;
   private memory: VmmioSpace | null = null;
   private execContext: ExecutionContext | null = null;
   private lastExecOutcome: ExecOutcome | null = null;
@@ -504,11 +505,15 @@ export class VsocRuntime {
       this.virq.clear();
     }
     this.execContext = candidate;
+    this.exportId = undefined;
     this.state = "stopped";
     this.onMemoryChanged?.(memory.value);
     this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: mod.moduleId, value: mod.functions.length });
     return ok(mod);
   }
+
+  /** TEST-VSOC-78: the same context and export can be reused between task slices. */
+  get activeExportId(): symbol | undefined { return this.exportId; }
 
   get exportBusy(): boolean {
     return !this.atSafePoint || this.state === "running" || this.state === "paused" || this.state === "breakpoint_hit";
@@ -525,6 +530,7 @@ export class VsocRuntime {
       this.state = "trapped";
       return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
     }
+    this.exportId = Symbol("export");
     const res = this.interpreter.prepareExportCall(this.execContext, exportName, args, rawBits);
     if (res) {
       this.lastExecOutcome = res;
@@ -687,6 +693,7 @@ export class VsocRuntime {
     const metadata = this.#metadata;
     this.#metadata = undefined;
     this.onRestart = undefined;
+    this.exportId = undefined;
     if (this.execContext) {
       this.interpreter.retireGuest(this.execContext);
       this.execContext = null;
@@ -708,6 +715,7 @@ export class VsocRuntime {
     switch (outcome.kind) {
       case "returned":
       case "exit":
+        this.exportId = undefined;
         this.state = "stopped";
         break;
       case "yield":
@@ -721,6 +729,7 @@ export class VsocRuntime {
         this.state = "breakpoint_hit";
         break;
       case "trap":
+        this.exportId = undefined;
         this.state = "trapped";
         break;
     }

@@ -25,6 +25,96 @@ const valid = emitWasmModule({
 // (module (func $s unreachable) (func (export "f")) (start $s))
 const badStart = Buffer.from("0061736d010000000104016000000303020000070501016600010801000a08020300000b02000b", "hex");
 
+const nextEntry = emitWasmModule({
+  types: [{ params: [], results: [VALTYPE_I32] }],
+  memory: { initialPages: 1 },
+  functions: [{ typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(7).bytes }],
+});
+
+test("TEST-VSOC-79: only a committed entry change retires module-local debug settings", () => {
+  const sys = createSystem({ mode: "debug", config: { maxAssertions: 1 } });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  const binding = { moduleName: "app" };
+  assert.ok(vsoc.load(valid, undefined, binding).ok);
+  assert.equal(vsoc.prepareExport("f"), null);
+  const pc = vsoc.currentExecContext!.ip;
+  assert.ok(dbg.addBreakpoint(pc));
+  assert.ok(dbg.addMemoryAssertion(0, 42));
+  assert.equal(vsoc.resume().kind, "pause");
+  const call = vsoc.activeExportId;
+  assert.equal(vsoc.load(badStart, undefined, binding).ok, false);
+  assert.equal(vsoc.activeExportId, call);
+  assert.equal(vsoc.resume().kind, "pause");
+  assert.equal(dbg.addMemoryAssertion(0, 7), false);
+  assert.ok(vsoc.load(nextEntry, undefined, binding).ok);
+  assert.equal(vsoc.registeredModuleCount, 2);
+  assert.equal(vsoc.prepareExport("f"), null);
+  assert.equal(vsoc.currentExecContext!.ip, pc);
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [7] });
+  assert.deepEqual(dbg.verifyMemoryAssertions(), []);
+  assert.ok(dbg.addMemoryAssertion(0, 0));
+  stream.pushInput(formatRspPacket("?"));
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+  sys.destroy();
+});
+
+test("TEST-DBG-24: a local final step still needs an RSP exit reply at shutdown", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  assert.ok(vsoc.load(valid).ok);
+  assert.equal(vsoc.prepareExport("f"), null);
+  assert.equal(dbg.stepInstruction(), null);
+  assert.deepEqual(dbg.stepInstruction(), { kind: "returned", values: [42] });
+  sys.destroy();
+  assert.equal(stream.getOutput(), formatRspPacket("W00"));
+});
+
+test("TEST-VSOC-80 / TEST-VSOC-81: reset shuts down the old session before loading the selected boot image", () => {
+  for (const image of [valid, nextEntry, badStart]) {
+    let selected: Uint8Array = valid;
+    let checkShutdown: (() => void) | undefined;
+    const sys = createSystem({ mode: "debug", config: { maxGuestVms: 1 }, guestBoot: {
+      entry: "f", load(runtime) {
+        checkShutdown?.();
+        return runtime.load(selected).ok;
+      },
+    } });
+    const { vsoc: old, debugger: dbg, debuggerStream: stream } = sys;
+    assert.ok(dbg && stream);
+    assert.equal(old.reset(), false);
+    assert.equal(stream.getOutput(), "");
+    assert.equal(old.destroyed, false);
+    sys.coos.runUntilIdle(12);
+    assert.deepEqual(old.lastOutcome, { kind: "returned", values: [42] });
+    checkShutdown = () => {
+      assert.ok(old.destroyed);
+      assert.equal(old.registeredModuleCount, 0);
+      assert.equal(dbg.state, "terminated");
+      assert.equal(stream.getOutput(), formatRspPacket("W00"));
+    };
+    selected = image;
+    assert.equal(old.reset(), image !== badStart);
+    assert.notEqual(sys.vsoc, old);
+    assert.notEqual(sys.debugger, dbg);
+    assert.notEqual(sys.debuggerStream, stream);
+    assert.equal(sys.coos.state, "operational");
+    if (image === badStart) {
+      assert.ok(sys.vsoc.destroyed);
+      assert.equal(sys.vsoc.registeredModuleCount, 0);
+      assert.equal(sys.debugger!.state, "terminated");
+    } else {
+      sys.coos.runUntilIdle(12);
+      assert.equal(sys.vsoc.registeredModuleCount, 1);
+      assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [image === valid ? 42 : 7] });
+    }
+    sys.destroy();
+    assert.equal(stream.getOutput(), formatRspPacket("W00"));
+  }
+});
+
 test("TEST-VSOC-76: retained guest events share capacity with task IRQs without blocking their wakeup", () => {
   const sys = createSystem({ config: { interruptQueueCapacity: 3 } });
   const { vsoc, coos } = sys;

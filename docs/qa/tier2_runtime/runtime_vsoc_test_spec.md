@@ -230,13 +230,16 @@ TEST-VSOC-60、TEST-VSOC-61には、現在の生成範囲外にある実メモ�
 line/branch coverageは、抜けた経路を探す診断情報として記録する。
 
 ### vSoC Engineライフサイクル
-<!-- traceability: {VSOC_Lifecycle} -->
+<!-- traceability: {VSOC_Lifecycle} {OneRuntimeOneGuest} {ResourceLifecycle} {MultiModule_Support} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-VSOC-20 | 初回ロード失敗と再試行 | 不正なWASMまたは開始関数のトラップ | タスク登録と復旧を試み、正常なWASMをロード | `Loading→Error`。実体は未公開で登録・復旧は拒否し、再ロードは成功 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-74 | 公開後のトラップ保持 | 入口で `unreachable` を実行 | 再呼出し・再開・ステップ・追加ロード・別名登録・割り込み配送を試みた後に明示復旧 | 元の障害、PC、スタック位置、メモリ、登録数を保持。タスク登録を拒否し、配送を保留。復旧後は書込み関数が成功 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-78 | 未完了の入口の保護 | 関数 f を準備後、yield、IPC 待ち、デバッガ停止、単一ステップで中断 | 同じ関数、別関数 g、未定義名、タスク起動を試し、元の呼出しを再開する。完了後に g を呼ぶ | 拒否で状態と直前の結果を保存し、IPC を再発行しない。yield 前後で拒否を挟まない場合とリングの全バイトとプロファイル列が一致する。f は 42、g は 7 を返し、独立した各 1 回で呼出辺はない | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts)・[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-VSOC-79 | 同一ゲストの入口切替 | ブレークポイントで中断した入口とメモリ検査設定 | start が失敗する追加ロード後、同名・同じ PC の別モジュールを追加 | 失敗時は継続と設定を維持。成功時は旧設定を適用せず 7 を返す。登録数は 2、接続は同じ | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-VSOC-80 | 管理側の再起動とセッションの寿命 | デバッグ実行、VM 1 枠 | タスク登録中と完了後に reset を要求し、次のロード開始時に旧実体を検査 | 拒否時は接続を維持。受理時は旧登録が空になり、旧セッションの W00 は 1 件。新しい接続を使い COOS は稼働を継続 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-VSOC-81 | 検証済みの起動入力への切替 | 管理側の起動手順が選択するモジュールを変更 | 同じ VM 枠を再利用し、正常な起動と start のトラップを比較 | 旧セッションは両方で切断済み。成功時は新入口だけを登録し、失敗時は候補も破棄して停止 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-21 | LOOP後方分岐しきい値到達でscheduler境界へ復帰 | C++ InterpreterまたはHybrid JIT実行中 | Interpreter設定の回数しきい値まで取得後方辺を実行する | しきい値到達後にC++ dispatchがyield statusを返す。JIT有効時のホットスポット記録とcompile queue処理はInterpreter拡張が境界処理として行い、RuntimeEngineは結果をSystemへ渡す | `{JIT_BackedgeYield}` |
 | TEST-VSOC-22 | LOOPしきい値到達時にC++ handlerを通ってCOOSへ戻る | 同一LOOPの後方分岐を実行するJITトレース | Interpreterの`FB_CONF_INTERPRETER_YIELD_THRESHOLD`へ`loop_jump_count`が達するまで実行する | C++ dispatcherは取得済み後方辺ごとにC++ Interpreter handlerを実行し、Interpreter設定のしきい値に達した後にyield statusを返す。RuntimeEngineは`yield_requested`をSystemへ渡し、`System.run_guest()`は`on_yield()`後にCOOSへ制御を返す。イベント配送はCOOS境界の別処理として行う | TEST-VSOC-10, ``ADR-VSOC-01`` |
 | TEST-VSOC-23 | デバッガとInterpreter拡張の同時接続拒否 | JITネイティブ実行拡張を接続したNativeInterpreter | native dispatch前にDebuggerをattachする | 接続時 `assert` で拒否され、DebuggerとJIT拡張は同じInterpreterに存在しない | `{DebuggerInterpreterComposition}` |
@@ -261,7 +264,7 @@ TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts
 | TEST-VSOC-54 | HANDLEDとREJECTの終端 | root・分類・deviceの3階層それぞれが終端結果を返す | 各階層で`HANDLED`と`REJECT`の計6組を実行する | 呼出し列とlast_pathが終端階層で止まる。HANDLEDは診断なしで終わり、REJECTはその階層の診断原因で終了する。FAULTへ再帰配送しない | `runtime_vsoc.md` `dispatch-interrupt-event` |
 | TEST-VSOC-75 | vIRQ ハンドラ障害の隔離 | 原因 1・2・3 を投入し、先頭で Global 更新後に `unreachable` | 再配送・通常実行を試み、復旧後は原因を十進で追記して `REJECT` を返す | 障害時は 1 件で停止し Global は 1。復旧後は残り 2 件だけを順に処理し 123。入口の容量不足では中断中の実行を再開でき、内部呼出しの容量不足ではトラップを保持 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)・[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | TEST-VSOC-76 | COOS 単一 FIFO と破棄の計数 | 容量 1 と 3、公開済みゲスト | 世代をまたいで再投入し、トラップ中の保留分の後ろにタスク宛て通知を投入 | 容量 1 では 2 件目を拒否し 1 件目を保存。容量 3 では後続タスクが起床し、保留分だけでは再スケジュールせず、受付試行 5 件をタスク 1 件・COOS 破棄 1 件・ゲスト引渡し 3 件に分解できる | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
-| TEST-VSOC-77 | 同一ベクタの連続通知とゲスト置換 | 待機登録 1 件に原因 1・2 を投入 | 次のスケジュール前に置換成功・準備失敗・破棄を比較し、成功時は同じ関数番号を再登録 | 成功・破棄時は原因 1 だけを TCB に格納し、原因 2 は破棄を 1 件計数する。新ゲストは置換後の原因 3 だけを受け取る。失敗時は待機登録と 2 件の順序を保ち、タスクが原因 1、旧ゲストが原因 2 を取得する | [runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) |
+| TEST-VSOC-77 | 同一ベクタの連続通知と入口切替 | 待機登録 1 件に原因 1・2 を投入 | 次のスケジュール前に入口切替成功・準備失敗・破棄を比較し、成功時は同じ関数番号を再登録 | 成功・破棄時は原因 1 だけを TCB に格納し、原因 2 は破棄を 1 件計数する。新入口は切替後の原因 3 だけを受け取る。失敗時は待機登録と 2 件の順序を保ち、タスクが原因 1、旧入口が原因 2 を取得する | [runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) |
 | TEST-VSOC-55 | WASIポーリングとの分離 | vIRQイベントとHALポーリングハンドルが同時に存在 | 両経路を独立して処理 | vIRQ配送が`poll-check`/`poll-wait`を起動せず、ポーリングがvIRQ登録を変更しない | [`interface_wit.md`](docs/components/tier3_platform/interface_wit.md) のポーリング契約 |
 | TEST-VSOC-56 | 再スケジュール世代境界でのCOOS再開可能実行 | C++ dispatch中にCOOSの再スケジュール世代が更新され、LOOP後方分岐yieldしきい値にも達する | `System.run_guest`をCOOSタスクとして実行し、別タスクの実行後にゲストを再開する | 再スケジュール世代はhandlerごとに読まず、後方分岐しきい値でC++ dispatchが戻った後にCOOS境界で観測する。同じ実行コンテキストから再開して結果を保持し、別タスクはゲスト完了前に実行される | ``ADR-VSOC-01`` |
 | TEST-VSOC-25 | ブレークポイントヒットでDebugging状態へ | 任意の実行状態 | ブレークポイント到達 | `(any)→Debugging` | - |
@@ -286,7 +289,7 @@ TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-VSOC-01 | 準備失敗時の実行対象 | 初回と、中断中の旧ゲストがいる場合を用意 | 不正バイナリ、start の trap を与え、登録通知と実行対象を調べ、正常な準備を再試行する | 失敗した候補の登録完了は 0 件。初回は呼出し・再開不可。置換時は旧ゲストだけが再開でき、既に出力したデータを再送しない。再試行の成功通知は 1 件。旧ゲストで登録した vIRQ と保留イベントは失敗後に解決・取得でき、置換成功後は両方残らない | 準備（[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)） |
+| GOTCHA-VSOC-01 | 準備失敗時の実行対象 | 初回と、中断中の旧入口がある場合を用意 | 不正バイナリ、start の trap を与え、登録通知と実行対象を調べ、正常な準備を再試行する | 失敗した候補の登録完了は 0 件。初回は呼出し・再開不可。追加時は旧入口だけが再開でき、既に出力したデータを再送しない。再試行の成功通知は 1 件。旧入口で登録した vIRQ と保留イベントは失敗後に解決・取得でき、入口切替成功後は両方残らない | 準備（[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)） |
 | {CPS_3Args} | 命令handler後のディスパッチ | handlerが分岐後のPCを確定した状態 | ディスパッチの制御遷移を確認する | ディスパッチャは同じ実行区間内で次PCのtraceまたはhandlerを実行し、命令ごとにはRuntimeEngineへ戻らない | `{JIT_BackedgeYield}`, [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) |
 | {JIT_BackedgeYield} | Interpreter設定によるLOOP後方分岐yield条件 | Interpreter単独またはHybrid JIT経路 | 分岐回数と実行状態を確認する | 実行contextのLOOP後方分岐数がInterpreter設定のしきい値に達した時だけInterpreterがyield statusをRuntimeEngineへ返す。両経路はInterpreter設定の同じ条件で復帰する | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)、``ADR-VSOC-01`` |
 | {VsocRuntime_Layout} | `execution_context` レイアウトと委譲シグネチャ | WASMスタック初期化 | コンテキスト構成と関数ポインタ型を確認する | `execution_context`はリニアメモリのホスト基点、64bit有効サイズ、ローカル基点、Interpreter注釈プール位置（`rel`）を保持し、値スタックとローカル値領域の基点・現在位置・上限はポインタで保持する（物理サイズ・オフセットはARMv8-MでTBD）。Interpreter handlerと`exec_trace`は4引数`(ctx, ip*, sp*, rel*)`で呼び出し、TOS値を重複して渡さない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`{ExecutionContext_Layout}`, `{EnvironmentPointer}`, `{VsocRuntime_Layout}` |

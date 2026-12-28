@@ -233,7 +233,7 @@ sequenceDiagram
 ### 4.2 状態遷移図 (SysML SMD: vSoC Engine ライフサイクル)
 <!-- traceability: {JIT_BackedgeYield} {ThreadedInterpreter} {IPCRouter} {ServiceSelfReboot} {OneRuntimeOneGuest} {Debug_Integrated} -->
 
-vSoC Engine の実行制御と JIT/Interpreter 切り替えの状態遷移を以下に示す。 {VSOC_Lifecycle} <!-- definition: {VSOC_Lifecycle} -->
+この図はランタイム 1 実体の生存期間を示す。再起動とゲスト置換では管理側が §5.1 の手順で旧実体を終了し、新しい実体を Uninitialized から開始する。 {VSOC_Lifecycle} <!-- definition: {VSOC_Lifecycle} -->
 
 ```mermaid
 stateDiagram-v2
@@ -312,7 +312,9 @@ stateDiagram-v2
 
 **未完了の入口呼出しの保護**
 
-入口の準備から完了まで、実行中、協調 yield、IPC 待ち、単一ステップ後、ブレークポイント停止中のいずれでも、別の入口の準備と呼出しを関数名の解決前に拒否する。同じ関数への再要求も対象とする。拒否はホストに使用中と返し、ゲストをトラップさせず、保存した呼出し列、待機操作、直前の結果を保持する。観測イベントを発行せず、相関 ID を消費しない。タスク経由の新規起動も登録前に検査する。既存の再開、vIRQ 配送、モジュール置換はそれぞれの手順に従う。
+入口の準備から完了まで、実行中、協調 yield、IPC 待ち、単一ステップ後、ブレークポイント停止中のいずれでも、別の入口の準備と呼出しを関数名の解決前に拒否する。同じ関数への再要求も対象とする。拒否はホストに使用中と返し、ゲストをトラップさせず、保存した呼出し列、待機操作、直前の結果を保持する。観測イベントを発行せず、相関 ID を消費しない。タスク経由の新規起動も登録前に検査する。既存の再開、vIRQ 配送、入口モジュールの切替はそれぞれの手順に従う。
+
+入口呼出しごとに実行を識別する。タスクやデバッガが再開できるのは自身が開始または引き受けた呼出しに限る。同じモジュール、関数、PC でも完了後の再呼出しや入口切替後の実行は別の呼出しとする。
 
 タスク登録から初回実行までの間に別の入口呼出しが始まり、まだ完了していない場合は、登録したタスクを入口の実行前に終了する。呼出し元のタスク ID を上書きせず、保留中の割り込みも取り出さない。
 
@@ -496,6 +498,18 @@ sequenceDiagram
 ### 5.1 公開API
 外部から利用可能なオブジェクト指向APIを定義する。
 
+#### 操作と資源の寿命
+<!-- traceability: {OneRuntimeOneGuest} {MultiModule_Support} {ResourceLifecycle} {ServiceSelfReboot} -->
+
+| 操作 | ランタイムと登録表 | デバッグセッション |
+| :--- | :--- | :--- |
+| 初回ロード・モジュール追加（prepare） | 成功時に 1 件追加して入口を選ぶ。同名でも既存の登録とリンクは保持する | 維持し、入口に依存する設定を更新する |
+| 障害復旧（recover） | 同じ実体の実行状態を初期化する | 維持する |
+| ゲスト終了（SYS_HALT、WASI_PROC_EXIT） | 全登録を解放し、後続を起動しない | 切断する |
+| 再起動（SYS_RESET、管理用 reset） | 旧実体を破棄し、同じ起動構成で新規生成する | 切断し、新実体で改めて接続する |
+| ゲスト置換 | 旧実体を破棄し、検証済みの別の起動構成で新規生成する | 再起動と同じ |
+| システム終了 | 後続の起動を抑止し、残る実体を破棄する | 接続中なら切断する |
+
 #### 準備（prepare）
 <!-- traceability: {GOTCHA-LOAD-02} -->
 | 項目 | 内容 |
@@ -510,34 +524,36 @@ sequenceDiagram
 | エラー時の挙動 | 候補の検証・開始に失敗した場合はエラーを返し、既存の実行実体があれば保持する。初回失敗と公開後のトラップの扱いは §4.2 に従う。 |
 | 補足 | ROM上のデータを直接参照するため、RAMへのコピーは発生しない。 |
 
-**準備中のゲストの公開（`{GOTCHA-VSOC-01}`）** <!-- definition: {GOTCHA-VSOC-01} -->
+**同一ゲスト内の入口モジュールの公開（`{GOTCHA-VSOC-01}`）** <!-- definition: {GOTCHA-VSOC-01} -->
 
-検証、メモリの束縛、必要な start の正常終了を確認してから、実行対象と登録完了通知を確定する。途中で失敗した候補は export、step、resume のいずれからも実行できない。初回の失敗では実行対象を持たず、置換の失敗では従来の実行状態、メモリの束縛、再開位置を保つ。候補の初期化に旧ゲストの作業領域やプラグインの接続を流用すると、公開前でも旧ゲストを破壊し得る。
+検証、メモリの束縛、必要な start の正常終了を確認してから、実行対象と登録完了通知を確定する。途中で失敗した候補は export、step、resume のいずれからも実行できない。初回の失敗では実行対象を持たず、入口切替の失敗では従来の実行状態、メモリの束縛、再開位置を保つ。候補の初期化に旧入口の作業領域やプラグインの接続を流用すると、公開前でも旧入口の実行を破壊し得る。
 
 候補のメタデータとランタイム所有のグローバル値・テーブル実体は同じランタイムの専用アリーナの未使用部分に確保する。ロード開始時の確保位置を保存し、検証、インポート解決、メモリ束縛、start のいずれかで失敗した場合はその位置に戻す。成功した場合は旧モジュール分も保持し、同じ実体の `recover()` では解放しない。この操作で戻せるのはアリーナの確保位置に限る。
 
-実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧ゲストの再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。入口での容量不足は start の失敗として置換を拒否し、vIRQ ではハンドラの実行前に配送を拒否する。置換成功後の実行は各配列の先頭から開始する。
+実行スタックの貸出しは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の共有規則に従う。旧入口の再開状態がある間は start と vIRQ のどちらも空き部分だけを使用する。入口での容量不足は start の失敗として入口切替を拒否し、vIRQ ではハンドラの実行前に配送を拒否する。入口切替成功後の実行は各配列の先頭から開始する。
 
-借用テーブルへの関数参照の公開は [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の公開条件に従う。置換失敗後、提供元の `call_indirect` からも候補を呼び出せない。
+借用テーブルへの関数参照の公開は [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の公開条件に従う。入口切替失敗後、提供元の `call_indirect` からも候補を呼び出せない。
 
-候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは置換の成功が確定してからである。
+候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは入口切替の成功が確定してからである。
 
-保留中の vIRQ とハンドラの関数番号も公開済みゲストに属する。置換失敗時は両方を維持し、置換成功時に旧ゲスト分を破棄する。同じ番号でも新ゲストの関数へ配送してはならない。置換確定時は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の振り分け境界を経て、新ゲストの割り込み受取先を公開する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.replacement_isolates_interrupts` は置換前のイベントで新ゲストのハンドラが起動しないこと、`Vsoc.failed_replacement_preserves_interrupts` は準備失敗時に旧実体と割り込み状態を維持することを示す。
+保留中の vIRQ とハンドラの関数番号も公開済みの入口に属する。入口切替失敗時は両方を維持し、入口切替成功時に旧入口分を破棄する。同じ番号でも新入口の関数へ配送してはならない。入口切替確定時は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の振り分け境界を経て、新入口の割り込み受取先を公開する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.replacement_isolates_interrupts` は入口切替前のイベントで新入口のハンドラが起動しないこと、`Vsoc.failed_replacement_preserves_interrupts` は準備失敗時に旧実体と割り込み状態を維持することを示す。
 
 start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_coos.md) の同じ逐次実行区間で候補を確定し、公開時点の FIFO を使う。`Vsoc.publish_after_interrupts` はこの間の割り込み投函を含めて隔離性を示す。
 
 `published_iff_ready` と `failed_start_keeps_guest` は候補の選択を扱う。外部へ渡した書込みや import 先の作用を取り消す保証は含まない。実行状態の保存と登録通知は結合試験で確認する。
 
-#### ゲスト終了・再起動
-<!-- traceability: {OneRuntimeOneGuest} {ServiceSelfReboot} {ResourceLifecycle} {MultiModule_Support} {Runtime_BumpAllocator} -->
+#### ゲストの正常終了・再起動・置換
+<!-- traceability: {OneRuntimeOneGuest} {ServiceSelfReboot} {ResourceLifecycle} {MultiModule_Support} {Runtime_BumpAllocator} {Debug_Standard_Env} -->
 
-[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT`、`WASI_PROC_EXIT`、`SYS_RESET` は受理後の手順1、2を共用する。前二者は手順2で完了し、自動再起動しない。管理側は破棄後も終了コードを参照できる。`SYS_RESET` のために管理側は初回と同じ起動手順を保持する。動的ロード履歴、処理中の要求、旧実体の継続は起動入力にしない。
+ゲスト置換は管理側が起動構成を変更する操作である。受理前に候補のバイナリ、旧登録に依存しないリンク先、入口の型と資源上限を検査する。候補の start やホスト呼出しは行わない。検証不能、資源不足、終了処理中、未完了 IPC がある場合は拒否する。管理用の reset と置換はゲストタスク不在の安全点で受理する。受理前の失敗では旧実体、継続、割り込み、デバッグセッションを維持する。
 
-1. 受理した実行を終了し、[system_service.md](docs/components/tier1_interface/system_service.md) の正常終了手順に従って COOS のタスク終了通知で貸与資源を回収する。実行中のホスト呼出しからランタイムを破棄しない。
-2. 管理側は旧ランタイムを破棄し、全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを手放す。インポート先のメモリを一律に消去しない。ホストが所有する実体の再提供は管理側の起動手順で決める。
-3. `SYS_RESET` の場合のみ、タスク枠の返却後に同じ VM 枠で新しいランタイムを生成し、起動構成に従ってロード、リンク、初期化と入口タスクの登録を行う。終了要求が優先された場合は再起動を抑止する。起動不成立なら候補を回収し、旧実体を復活させない。管理用の `reset` もゲストタスク不在の安全な境界から同じ起動手順を使う。
+受理後は [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT`、`WASI_PROC_EXIT`、`SYS_RESET` と同じ終了手順を使う。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
+1. 旧実行を終了する。ゲストタスクがあれば [system_service.md](docs/components/tier1_interface/system_service.md) の正常終了手順に従い、COOS のタスク終了通知で貸与資源を回収する。実行中のホスト呼出しからランタイムを破棄しない。
+2. 管理側は継続を失効させ、未完了フレームの観測を閉じる。実行プラグインの終了処理でデバッグセッションを切断する。全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを解放する。終了コードは破棄後も参照できる。ホスト所有のメモリは一律に消去せず、再提供は管理側が決める。終了だけならここで完了する。
+3. タスク枠返却後も起動が許可されている場合に限り、同じ VM 枠に新しいランタイムを生成する。再起動は初回と同じ起動構成、置換は検証した構成でロード、リンク、初期化、入口タスク登録を行う。動的ロード履歴、処理中の要求、旧実体の継続は引き継がない。システム終了が優先された場合や start などが失敗した場合は候補を回収し、停止状態にする。旧実体を復活させない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。`rejected_keeps_guest` と `replacement_started_iff` は置換の受理前の保存と受理後の起動条件を区別する。セッションと入口切替の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-79、TEST-VSOC-80、TEST-VSOC-81 を参照する。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
 
 #### ステップ実行（step）
 <!-- traceability: {META_RecoveryStrategy} -->

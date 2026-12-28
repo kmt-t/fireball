@@ -158,6 +158,10 @@ test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPCheck
   assert.equal(dbg.poll(), true);
   assert.equal(stream.getOutput(), `+${formatRspPacket("W00")}`);
   assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [42] });
+  sys.destroy();
+  assert.equal(stream.getOutput(), `+${formatRspPacket("W00")}`);
+  stream.pushInput(formatRspPacket("?"));
+  assert.equal(stream.readChunk(), null);
 });
 
 test("TEST-SYS-83: raw monotonic time is bracketed by host samples and writes exactly eight bytes", () => {
@@ -549,7 +553,85 @@ test("Debugger manages state transitions, emits debug_stop, carries partial writ
   sys.destroy();
 });
 
-test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debugger task/assertions, and TCP RSP", async () => {
+test("TEST-DBG-24: shutdown finishes the pending reply and disconnects the debugger once", () => {
+  const sys = createSystem({ mode: "debug" });
+  const dbg = sys.debugger!;
+  let input: string | null = formatRspPacket("?");
+  let output = "";
+  let closes = 0;
+  assert.ok(dbg.attach(sys.vsoc, {
+    readChunk() { const chunk = input; input = null; return chunk; },
+    write(data) {
+      assert.equal(closes, 0);
+      output += data.slice(0, 2);
+      return Math.min(data.length, 2);
+    },
+    close() { closes++; },
+  }).ok);
+  assert.ok(dbg.poll());
+  assert.equal(output, "+$");
+  assert.ok(sys.shutdownServices());
+  assert.equal(closes, 0);
+  sys.destroy();
+  sys.destroy();
+  dbg.dispose();
+  assert.equal(dbg.state, "terminated");
+  assert.equal(closes, 1);
+  assert.equal(output, "+" + formatRspPacket("T05thread:01;") + formatRspPacket("W00"));
+  input = formatRspPacket("?");
+  assert.equal(dbg.poll(), false);
+});
+
+test("TEST-DBG-24: shutdown hands a blocked transport the unsent suffix exactly once", () => {
+  const sys = createSystem({ mode: "debug" });
+  const tails: string[] = [];
+  let writes = 0;
+  assert.ok(sys.debugger!.attach(sys.vsoc, {
+    readChunk: () => null,
+    write: () => ++writes === 1 ? 2 : 0,
+    close: pending => { tails.push(pending); },
+  }).ok);
+  sys.destroy();
+  assert.equal(writes, 2);
+  assert.deepEqual(tails, [formatRspPacket("W00").slice(2)]);
+});
+
+test("TEST-VSOC-78 / TEST-DBG-24: a pending continue belongs to one export, the session lasts until shutdown", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes }],
+  });
+  for (const replace of [false, true]) {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos } = sys;
+    const stream = sys.debuggerStream!;
+    assert.ok(vsoc.load(wasm).ok);
+    assert.equal(vsoc.prepareExport("run"), null);
+    stream.pushInput(formatRspPacket("c"));
+    for (let i = 0; i < 10 && vsoc.lastOutcome?.kind !== "yield"; i++) coos.runStep();
+    assert.equal(vsoc.lastOutcome?.kind, "yield");
+    assert.equal(stream.getOutput(), "+");
+    if (replace) {
+      assert.ok(vsoc.load(wasm).ok);
+      const stop = vsoc.callExport("run");
+      assert.equal(stop.kind, "yield");
+      coos.runUntilIdle(10);
+      assert.equal(vsoc.lastOutcome, stop);
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("E01"));
+      stream.clearOutput();
+      stream.pushInput(formatRspPacket("?"));
+      assert.ok(sys.debugger!.poll());
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+      stream.clearOutput();
+    }
+    sys.destroy();
+    assert.equal(stream.getOutput(), (replace ? "" : "+") + formatRspPacket("W00"));
+    assert.equal(sys.debugger!.state, "terminated");
+  }
+});
+
+test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debugger task/assertions, and TCP RSP", { timeout: 10_000 }, async () => {
   const sys = createSystem({ mode: "debug", config: { maxAssertions: 2 } });
   const wasm = emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] });
   assert.ok(sys.vsoc.load(wasm, 1).ok);
@@ -589,14 +671,21 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
         if (buf.includes("#") && buf.length >= buf.indexOf("#") + 3) resolve(buf);
       });
     });
-    const tcpDbg = new Debugger(sys.config, tcp);
-    tcpDbg.attach(sys.vsoc);
+    assert.ok(dbg.attach(sys.vsoc, tcp).ok);
     client.write(formatRspPacket("?"));
     for (let i = 0; i < 40; i += 1) {
-      if (tcpDbg.poll()) break;
+      if (dbg.poll()) break;
       await new Promise((r) => setTimeout(r, 5));
     }
     assert.equal(await reply, `+${formatRspPacket("T05thread:01;")}`);
+    const end = new Promise<string>((resolve, reject) => {
+      let final = "";
+      client.on("data", d => { final += d.toString("utf8"); });
+      client.once("end", () => resolve(final));
+      client.once("error", reject);
+    });
+    sys.destroy();
+    assert.equal(await end, formatRspPacket("W00"));
   } finally {
     client.destroy();
     await tcp.close();

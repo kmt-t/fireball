@@ -14,14 +14,16 @@ export function createDebuggerTransportStub(kind: "uart" | "rtt"): never {
 export interface ByteStreamSink {
   readChunk(): string | null;
   write(data: string): void;
+  close?(pending?: string): void | Promise<void>;
 }
 
 export class InMemoryDebuggerStream implements ByteStreamSink {
   private readonly rxQueue: string[] = [];
+  private closed = false;
   readonly txChunks: string[] = [];
 
   pushInput(chunk: string): void {
-    this.rxQueue.push(chunk);
+    if (!this.closed) this.rxQueue.push(chunk);
   }
 
   readChunk(): string | null {
@@ -29,7 +31,13 @@ export class InMemoryDebuggerStream implements ByteStreamSink {
   }
 
   write(data: string): void {
-    this.txChunks.push(data);
+    if (!this.closed) this.txChunks.push(data);
+  }
+
+  close(pending = ""): void {
+    if (pending) this.write(pending);
+    this.closed = true;
+    this.rxQueue.length = 0;
   }
 
   getOutput(): string {
@@ -43,12 +51,13 @@ export class InMemoryDebuggerStream implements ByteStreamSink {
 
 export class StdioDebuggerStream implements ByteStreamSink {
   private readonly pending: string[] = [];
+  private readonly receive = (chunk: string | Buffer) => {
+    this.pending.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+  };
 
   constructor() {
     process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk: string | Buffer) => {
-      this.pending.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
-    });
+    process.stdin.on("data", this.receive);
   }
 
   readChunk(): string | null {
@@ -57,6 +66,13 @@ export class StdioDebuggerStream implements ByteStreamSink {
 
   write(data: string): void {
     process.stdout.write(data);
+  }
+
+  close(pending = ""): void {
+    if (pending) this.write(pending);
+    process.stdin.off("data", this.receive);
+    if (!process.stdin.listenerCount("data")) process.stdin.pause();
+    this.pending.length = 0;
   }
 }
 
@@ -71,10 +87,14 @@ export class TcpDebuggerStream implements ByteStreamSink {
   listen(port = 0, host = "127.0.0.1"): Promise<number> {
     return new Promise((resolve, reject) => {
       const server = net.createServer((sock) => {
+        if (this.socket || this.server !== server) {
+          sock.end();
+          return;
+        }
         this.socket = sock;
         sock.setEncoding("utf8");
         sock.on("data", (chunk: string | Buffer) => {
-          this.pending.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+          if (this.socket === sock) this.pending.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
         });
         sock.on("close", () => {
           if (this.socket === sock) this.socket = null;
@@ -97,10 +117,12 @@ export class TcpDebuggerStream implements ByteStreamSink {
     this.socket?.write(data);
   }
 
-  close(): Promise<void> {
+  close(pending = ""): Promise<void> {
     return new Promise((resolve) => {
-      this.socket?.destroy();
+      // Queue FIN after the final RSP bytes instead of discarding buffered output.
+      this.socket?.end(pending);
       this.socket = null;
+      this.pending.length = 0;
       if (!this.server) {
         resolve();
         return;

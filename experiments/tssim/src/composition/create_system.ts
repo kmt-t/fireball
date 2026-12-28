@@ -233,24 +233,31 @@ function createRunGuest(
     if (vsoc.executionState === "trapped") return err("guest_trapped");
     if (vsoc.exportBusy) return err("guest_busy");
     if (receiveUri !== undefined) ipc.assertGuestReceiver(receiveUri, role);
-    let started = false;
+    let entryId: symbol | undefined;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
-      // A direct call can start between registration and the first dispatch.
-      if (!started && vsoc.exportBusy) return "done";
+      // TEST-VSOC-78: check ownership before changing the caller or consuming interrupts.
+      // The first slice needs an idle entry, later slices need this exact call.
+      if (entryId === undefined) {
+        if (vsoc.exportBusy) return "done";
+      } else if (!vsoc.atSafePoint || vsoc.activeExportId !== entryId) {
+        return "done";
+      }
       if (!memory.hasTaskHeap()) throw new Error("Guest lost its task heap");
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
       vsoc.deliverFromCoos(coos);
       guest.executing = true;
       try {
-        const prep = started ? null : vsoc.prepareExport(exportName, args);
-        started = true;
+        const prep = entryId === undefined ? vsoc.prepareExport(exportName, args) : null;
         const outcome = prep ?? vsoc.resume(1_000_000, false, true);
         // Only the outer export relinquishes the COOS task and its reply obligation.
         if (outcome.kind === "returned" && coos.currentTaskHasTransaction()) {
           vsoc.trapUnrepliedReturn();
         }
-        return outcome.kind === "yield" || outcome.kind === "pause" ? "yield" : "done";
+        if (outcome.kind !== "yield" && outcome.kind !== "pause") return "done";
+        entryId = vsoc.activeExportId;
+        assert.ok(entryId, "Suspended guest must retain its export identity");
+        return "yield";
       } finally {
         guest.executing = false;
       }
@@ -518,7 +525,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     coos.onIdle(() => { current.jit?.compileIdle(); });
   }
   current = createRuntime(env, events, requestGuestExit);
-  cleanups.push(() => current.vsoc.destroy());
+  cleanups.push(retireRuntime);
   const serviceCount = wireHalAndControl(hal, () => current.vsoc, ipc, coos, config, sink, plan);
   if (boot?.receiver) {
     const { uri, role, channel } = boot.receiver;

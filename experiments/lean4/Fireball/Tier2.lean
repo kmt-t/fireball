@@ -1656,6 +1656,7 @@ theorem published_iff_ready {Guest : Type} (decoded : Option Guest)
       ∃ candidate, decoded = some candidate ∧ startGuest candidate = some ready := by
   cases decoded <;> simp [prepareGuest]
 
+/-- Publish an entry module within one runtime. Guest replacement uses GuestRestart. -/
 def commitGuest {Guest : Type} (previous candidate : Option Guest) : Option Guest :=
   candidate.orElse (fun _ => previous)
 
@@ -1964,6 +1965,26 @@ theorem failed_boot_absent {Boot Guest : Type} (reclaim : Unit → Option Boot)
     cases h : load b with
     | none => rfl
     | some g => exact failed b g h
+
+/-- Rejection preserves the entire old runtime. After admission, normal shutdown
+    (including debugger detach) and permission to reuse the slot gate the new boot. -/
+def replaceGuest {Boot Guest : Type} (old : Guest) (admitted : Option Boot)
+    (shutdown : Unit → Bool) (load : Boot → Option Guest) (start : Guest → Option Guest) :
+    Option Guest :=
+  match admitted with
+  | none => some old
+  | some boot => afterExit (fun _ => if shutdown () then some boot else none) load start
+
+theorem rejected_keeps_guest {Boot Guest : Type} (old : Guest)
+    (shutdown : Unit → Bool) (load : Boot → Option Guest) (start : Guest → Option Guest) :
+    replaceGuest old none shutdown load start = some old := rfl
+
+theorem replacement_started_iff {Boot Guest : Type} (old : Guest) (boot : Boot)
+    (shutdown : Unit → Bool) (load : Boot → Option Guest) (start : Guest → Option Guest)
+    (ready : Guest) :
+    replaceGuest old (some boot) shutdown load start = some ready ↔
+      shutdown () = true ∧ ∃ g, load boot = some g ∧ start g = some ready := by
+  cases h : shutdown () <;> simp [replaceGuest, afterExit, h, published_iff_ready]
 
 end GuestRestart
 

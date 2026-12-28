@@ -402,6 +402,58 @@ test("TEST-VSOC-78: first task dispatch cannot take over a direct call suspended
   sys.destroy();
 });
 
+test("TEST-VSOC-78: a task resumes its suspended export only if replacement failed", () => {
+  for (const replace of [false, true]) {
+    const sys = yieldingChain(false, 1);
+    const { vsoc, coos } = sys;
+    const task = sys.runGuest("guest", "run");
+    assert.ok(task.ok);
+    coos.runStep();
+    assert.equal(vsoc.lastOutcome?.kind, "yield");
+    const next = emitWasmModule({
+      types: [noArgsI32],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().i32Const(7).bytes }],
+    });
+    assert.equal(vsoc.load(replace ? next : candidate).ok, replace);
+    coos.runUntilIdle(20);
+    assert.equal(coos.getTaskState(task.value), null);
+    assert.doesNotMatch(sys.printk.decodedLines.join(""), /unhandled task exception/);
+    assert.equal(vsoc.executionState, "stopped");
+    if (replace) {
+      assert.equal(vsoc.lastOutcome, null);
+      assert.equal(vsoc.currentExecContext?.caller_task_id, undefined);
+      assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [7] });
+    } else {
+      assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-VSOC-78: an old task cannot resume a new call to the same export", () => {
+  const sys = yieldingChain(false, 1);
+  const { vsoc, coos } = sys;
+  const task = sys.runGuest("guest", "run");
+  assert.ok(task.ok);
+  coos.runStep();
+  assert.equal(vsoc.lastOutcome?.kind, "yield");
+  assert.deepEqual(vsoc.resume(100, true), { kind: "returned", values: [42] });
+  const stop = vsoc.callExport("run");
+  assert.equal(stop.kind, "yield");
+  const event = { vectorId: 1, sourceId: 0, causeCode: 1, payload0: 42, payload1: 0 };
+  assert.ok(coos.notifyInterrupt(event));
+  coos.runUntilIdle(20);
+  assert.equal(coos.getTaskState(task.value), null);
+  assert.doesNotMatch(sys.printk.decodedLines.join(""), /unhandled task exception/);
+  assert.equal(vsoc.lastOutcome, stop);
+  const pending: number[] = [];
+  coos.deliverInterrupts(e => { pending.push(e.payload0); return true; });
+  assert.deepEqual(pending, [42]);
+  assert.equal(vsoc.resume().kind, "yield");
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
 test("TEST-INTP-93: both yield imports hand off the whole guest at every module depth", () => {
   for (const raw of [false, true]) for (const depth of [0, 1, 2]) {
     const sys = yieldingChain(raw, depth);

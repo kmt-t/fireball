@@ -21,6 +21,8 @@ interface environment {
 
 /// vSoC 仮想実行制御インターフェース
 /// ゲスト実行制御・COOS協調境界・原因付き割り込みイベント配送
+/// {OneRuntimeOneGuest} {MultiModule_Support} 同一ゲストへの追加ロードではこの実体を保持する。
+/// 入口の継続は呼出しごとに識別する。再起動とゲスト置換では旧実体を終了してから新実体を生成する。
 interface execution {
     use fireball:core/types.{interrupt-event};
 
@@ -40,7 +42,7 @@ interface execution {
     }
 
     /// 安全点で COOS の単一 FIFO から受領した 1 件を vIRQ 階層へ渡す。
-    /// 置換境界までに受け付けたイベントは新ゲストに渡さない。準備失敗時は旧受取先を維持する。
+    /// 入口切替・破棄までに受け付けたイベントは次の入口に渡さない。準備失敗時は旧受取先を維持する。
     /// ハンドラとその呼出し先での待機可能な操作と明示的な譲渡は実行前にトラップする。
     /// 障害は発生元のモジュール・関数・PC・原因を保って伝播し、呼出し元で再発行しない。
     /// ハンドラ実行中のトラップは実体を trapped にし、未処理の後続イベントを FIFO に残す。
@@ -54,8 +56,9 @@ interface execution {
 }
 
 /// vSoC デバッガ・プロファイラ連携インターフェース
+/// {ResourceLifecycle} セッションはランタイム終了時に切断し、次の実体へ引き継がない。
 interface debug {
-    /// ブレークポイント設定・解除
+    /// ブレークポイント設定・解除。PC は現在の入口に属し、入口切替が確定すると設定は失効する。
     set-breakpoint: func(pc: u32) -> bool;
     clear-breakpoint: func(pc: u32) -> bool;
 }

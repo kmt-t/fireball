@@ -20,6 +20,8 @@ import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 export type DebuggerState = "disabled" | "stopped" | "running" | "terminated";
 
 export interface ExecutionControl {
+  readonly activeExportId: symbol | undefined;
+  readonly lastOutcome: ExecOutcome | null;
   readonly executionTrap: Extract<ExecOutcome, { kind: "trap" }> | null;
   readonly currentExecContext: ExecutionContext | null;
   readonly currentMemory: VmmioSpace | null;
@@ -30,6 +32,8 @@ export interface ExecutionControl {
 export interface DebuggerSink {
   readChunk(): string | null;
   write(data: string): void | number;
+  /** A blocked transport takes ownership of the unsent suffix at shutdown. */
+  close?(pending: string): void | Promise<void>;
 }
 
 export function computeRspChecksum(payload: string): string {
@@ -42,6 +46,11 @@ export function computeRspChecksum(payload: string): string {
 
 export function formatRspPacket(payload: string): string {
   return `$${payload}#${computeRspChecksum(payload)}`;
+}
+
+function exitReply(outcome: ExecOutcome | null): string {
+  const status = outcome?.kind === "exit" ? outcome.code : 0;
+  return `W${(status & 255).toString(16).padStart(2, "0")}`;
 }
 
 function u32ToLeHex(val: number): string {
@@ -129,10 +138,11 @@ export class Debugger implements ExecutionPlugin {
   private events?: RuntimeEventSink;
   private debugState: DebuggerState = "disabled";
   private txPending = "";
+  private exitReplyQueued = false;
   private skipBreakpointOnce = false;
   private taskId: TaskId | null = null;
   private inTaskSlice = false;
-  private continuing = false;
+  private continuing: symbol | undefined;
   private continueQuantum = 10_000;
   lastStopSignal = 5; // SIGTRAP
 
@@ -161,10 +171,29 @@ export class Debugger implements ExecutionPlugin {
     this.attach(runtime);
   }
 
+  attachModule(): void {
+    // TEST-VSOC-79: the session survives an entry change, its addresses do not.
+    if (!this.runtime?.currentExecContext) return;
+    this.breakpoints.clear();
+    this.skipBreakpointOnce = false;
+    this.assertions.length = 0;
+  }
+
   dispose(): void {
+    if (!this.runtime && this.debugState === "terminated") return;
+    // TEST-DBG-24: a local final step terminates execution without an RSP reply.
+    if (this.runtime && !this.exitReplyQueued) {
+      this.txPending += formatRspPacket(exitReply(this.runtime.lastOutcome));
+    }
     this.runtime = null;
-    this.txPending = "";
+    this.continuing = undefined;
     this.debugState = "terminated";
+    while (this.txPending.length > 0) {
+      const before = this.txPending.length;
+      if (this.queueWrite("") || this.txPending.length === before) break;
+    }
+    void this.sink.close?.(this.txPending);
+    this.txPending = "";
   }
 
   private emitStop(reason: number): void {
@@ -242,31 +271,31 @@ export class Debugger implements ExecutionPlugin {
     return res;
   }
 
-  private finishContinueOutcome(outcome: ExecOutcome | null): string {
-    this.continuing = false;
-    if (outcome?.kind === "returned") {
+  private finishExecutionCommand(outcome: ExecOutcome | null, stopReason: 1 | 3): string {
+    this.continuing = undefined;
+    if (outcome?.kind === "returned" || outcome?.kind === "exit") {
       this.debugState = "terminated";
-      return "W00";
-    }
-    if (outcome?.kind === "exit") {
-      this.debugState = "terminated";
-      return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
+      this.exitReplyQueued = true;
+      return exitReply(outcome);
     }
     this.lastStopSignal = 5;
     this.debugState = "stopped";
-    this.emitStop(1);
+    this.emitStop(stopReason);
     return "T05thread:01;";
   }
 
   private stepContinueQuantum(): void {
-    if (!this.runtime) {
-      this.continuing = false;
+    // TEST-VSOC-78: keep the session open when the suspended call is replaced.
+    if (!this.runtime || this.runtime.activeExportId !== this.continuing) {
+      this.continuing = undefined;
+      this.skipBreakpointOnce = false;
+      this.debugState = "stopped";
       this.queueWrite(formatRspPacket("E01"));
       return;
     }
     const outcome = this.runtime.resume(this.continueQuantum, false, true);
     if (outcome.kind === "yield") return;
-    this.queueWrite(formatRspPacket(this.finishContinueOutcome(outcome)));
+    this.queueWrite(formatRspPacket(this.finishExecutionCommand(outcome, 1)));
   }
 
   addBreakpoint(pc: number): boolean {
@@ -317,6 +346,7 @@ export class Debugger implements ExecutionPlugin {
    * and process at most one framed RSP packet.
    */
   poll(): boolean {
+    if (!this.runtime) return false;
     if (this.txPending.length > 0 && !this.queueWrite("")) {
       return true;
     }
@@ -461,7 +491,7 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private handleStepOrContinue(step: boolean, addrHex?: string): string | null {
-    if (!this.runtime || this.runtime.executionTrap) return "E01";
+    if (!this.runtime || this.runtime.executionTrap || !this.runtime.activeExportId) return "E01";
     if (addrHex !== undefined && addrHex.length > 0) {
       const target = parseStrictHexU32(addrHex);
       const ctx = this.runtime.currentExecContext;
@@ -471,23 +501,11 @@ export class Debugger implements ExecutionPlugin {
     this.debugState = "running";
     this.skipBreakpointOnce = true;
     if (!step && this.inTaskSlice) {
-      this.continuing = true;
+      this.continuing = this.runtime.activeExportId;
       return null;
     }
     const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(Number.POSITIVE_INFINITY, true);
-    if (!step) return this.finishContinueOutcome(outcome);
-    if (outcome?.kind === "returned") {
-      this.debugState = "terminated";
-      return "W00";
-    }
-    if (outcome?.kind === "exit") {
-      this.debugState = "terminated";
-      return `W${(outcome.code & 255).toString(16).padStart(2, "0")}`;
-    }
-    this.lastStopSignal = 5;
-    this.debugState = "stopped";
-    this.emitStop(3);
-    return "T05thread:01;";
+    return this.finishExecutionCommand(outcome, step ? 3 : 1);
   }
 
   private dispatch(payload: string): string | null {

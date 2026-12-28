@@ -363,12 +363,13 @@ interface BuildFrame {
   readonly entryWords: number;
   readonly entryWordWidths: readonly number[];
   readonly pendingExits: RawBranchEdge[];
-  elsePc: number | null;
+  elseReachable: boolean;
+  exitReachable: boolean;
   ifFalseEdge: RawBranchEdge | null;
   elseSkipEdge: RawBranchEdge | null;
 }
 
-function makeBranchEdge(target: BuildFrame): RawBranchEdge {
+function makeBranchEdge(target: BuildFrame, reachable: boolean): RawBranchEdge {
   const isLoop = target.kind === "loop";
   const edge: RawBranchEdge = {
     targetBlockIndex: isLoop ? target.loopBlockIndex : BLOCK_INDEX_NONE,
@@ -377,6 +378,7 @@ function makeBranchEdge(target: BuildFrame): RawBranchEdge {
     isFuncReturn: target.kind === "func",
   };
   if (!isLoop) {
+    target.exitReachable ||= reachable;
     target.pendingExits.push(edge);
   }
   return edge;
@@ -429,18 +431,20 @@ function analyzeFunctionBody(
       entryWords: 0,
       entryWordWidths: [],
       pendingExits: [],
-      elsePc: null,
+      elseReachable: false,
+      exitReachable: false,
       ifFalseEdge: null,
       elseSkipEdge: null,
     },
   ];
   const wordWidths: number[] = [];
+  let reachable = true;
   let stackWords = 0;
   let maxWords = 0;
   const pushW = (w: number): void => {
+    if (!reachable) return;
     wordWidths.push(w);
     stackWords += w;
-    if (stackWords > maxWords) maxWords = stackWords;
   };
   const popW = (expected?: number): number => {
     const w = wordWidths.pop() ?? expected ?? 1;
@@ -523,46 +527,34 @@ function analyzeFunctionBody(
         imm0 = bt.imm;
         const bw = bt.resultWords;
         if (opcode === OP.IF) popW(1);
-        const entryWords = stackWords - bt.paramWords;
+        const entryWords = reachable ? stackWords - bt.paramWords : 0;
         const entryWordWidths = wordWidths.slice(0, Math.max(0, wordWidths.length - bt.paramWordWidths.length));
         if (opcode === OP.IF) {
-          const falseEdge: RawBranchEdge = {
+          branchEdge = {
             targetBlockIndex: BLOCK_INDEX_NONE,
             stackBaseWords: entryWords, resultWords: bt.paramWords, isFuncReturn: false,
           };
-          branchEdge = falseEdge;
-          frames.push({
-            kind: "if", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE,
-            paramWords: bt.paramWords, resultWords: bw,
-            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
-            entryWords, entryWordWidths, pendingExits: [],
-            elsePc: null, ifFalseEdge: falseEdge, elseSkipEdge: null,
-          });
         } else if (opcode === OP.LOOP) {
           activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
           targetBlockIndex = activeBlock.blockIndex;
-          frames.push({
-            kind: "loop", pc, bodyRel: rel + 1, loopBlockIndex: activeBlock.blockIndex,
-            paramWords: bt.paramWords, resultWords: bw,
-            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
-            entryWords, entryWordWidths, pendingExits: [],
-            elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
-          });
-        } else {
-          frames.push({
-            kind: "block", pc, bodyRel: rel + 1, loopBlockIndex: BLOCK_INDEX_NONE,
-            paramWords: bt.paramWords, resultWords: bw,
-            paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
-            entryWords, entryWordWidths, pendingExits: [],
-            elsePc: null, ifFalseEdge: null, elseSkipEdge: null,
-          });
         }
+        frames.push({
+          kind: opcode === OP.IF ? "if" : opcode === OP.LOOP ? "loop" : "block",
+          pc, bodyRel: rel + 1, loopBlockIndex: targetBlockIndex,
+          paramWords: bt.paramWords, resultWords: bw,
+          paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
+          entryWords, entryWordWidths, pendingExits: [],
+          elseReachable: opcode === OP.IF && reachable, exitReachable: false,
+          ifFalseEdge: branchEdge, elseSkipEdge: null,
+        });
         break;
       }
       case OP.ELSE: {
         const top = frames[frames.length - 1];
         if (!top || top.kind !== "if") throw new WasmDecodeError(`Unexpected ELSE at code pc ${pc}`);
-        top.elsePc = pc;
+        top.exitReachable ||= reachable;
+        reachable = top.elseReachable;
+        top.elseReachable = false;
         const skipEdge: RawBranchEdge = {
           targetBlockIndex: BLOCK_INDEX_NONE,
           stackBaseWords: top.entryWords, resultWords: top.resultWords, isFuncReturn: false,
@@ -570,9 +562,11 @@ function analyzeFunctionBody(
         top.elseSkipEdge = skipEdge;
         elseEdge = skipEdge;
         closedElseFrame = top;
-        stackWords = top.entryWords + top.paramWords;
-        wordWidths.length = 0;
-        wordWidths.push(...top.entryWordWidths, ...top.paramWordWidths);
+        if (reachable) {
+          stackWords = top.entryWords + top.paramWords;
+          wordWidths.length = 0;
+          wordWidths.push(...top.entryWordWidths, ...top.paramWordWidths);
+        }
         break;
       }
       case OP.END: {
@@ -588,7 +582,9 @@ function analyzeFunctionBody(
           closedIfFrame = top;
           closedNonLoopBlock = true;
         }
-        if (top.kind !== "func") {
+        // A missing else supplies the false edge directly to end.
+        reachable ||= top.exitReachable || top.elseReachable;
+        if (reachable && top.kind !== "func") {
           stackWords = top.entryWords + top.resultWords;
           wordWidths.length = 0;
           wordWidths.push(...top.entryWordWidths, ...top.resultWordWidths);
@@ -601,7 +597,7 @@ function analyzeFunctionBody(
         if (opcode === OP.BR_IF) popW(1);
         const target = frames[frames.length - 1 - imm0];
         if (!target) throw new WasmDecodeError(`branch depth OOB (${imm0}) at code pc ${pc}`);
-        branchEdge = makeBranchEdge(target);
+        branchEdge = makeBranchEdge(target, reachable);
         break;
       }
       case OP.BR_TABLE: {
@@ -611,7 +607,7 @@ function analyzeFunctionBody(
           const depth = cursor.readU32();
           const target = frames[frames.length - 1 - depth];
           if (!target) throw new WasmDecodeError(`br_table depth OOB (${depth}) at code pc ${pc}`);
-          edges.push(makeBranchEdge(target));
+          edges.push(makeBranchEdge(target, reachable));
         }
         popW(1);
         tableEdges = edges;
@@ -737,7 +733,17 @@ function analyzeFunctionBody(
       }
     }
 
-    if (wordWidths.length > (limits?.maxValueStack ?? 64)) throw new WasmDecodeError("FB_CONF_MAX_VALUE_STACK exceeded");
+    // TEST-LOAD-33: decode dead instructions, but only count paths that can execute.
+    const terminates = opcode === OP.BR || opcode === OP.BR_TABLE || opcode === OP.RETURN || opcode === OP.UNREACHABLE;
+    if (terminates) {
+      reachable = false;
+      stackWords = 0;
+      wordWidths.length = 0;
+    }
+    if (reachable) {
+      if (wordWidths.length > (limits?.maxValueStack ?? 64)) throw new WasmDecodeError("FB_CONF_MAX_VALUE_STACK exceeded");
+      if (stackWords > maxWords) maxWords = stackWords;
+    }
     const opRecord: RawBuildOp = {
       pc,
       opcode,
@@ -753,11 +759,8 @@ function analyzeFunctionBody(
     ops.push(opRecord);
 
     const splitsHere =
-      opcode === OP.BR ||
+      terminates ||
       opcode === OP.BR_IF ||
-      opcode === OP.BR_TABLE ||
-      opcode === OP.RETURN ||
-      opcode === OP.UNREACHABLE ||
       opcode === OP.IF ||
       opcode === OP.ELSE ||
       opcode === OP.CALL ||

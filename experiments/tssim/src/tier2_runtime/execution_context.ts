@@ -234,9 +234,9 @@ export class ExecutionContext {
   }
 
   // A suspended cross-module call still owns its live stack prefix.
-  bindStackTail(parent?: ExecutionContext): void {
+  bindStackTail(parent?: ExecutionContext, argumentWords = 0): void {
     while (parent?.suspendedChild) parent = parent.suspendedChild;
-    this.operand_stack_base = parent?.operand_stack_pointer ?? 0;
+    this.operand_stack_base = parent ? parent.operand_stack_pointer - argumentWords : 0;
     this.local_stack_base = parent?.local_stack_pointer ?? 0;
     this.call_stack_base = parent ? parent.call_stack_pointer + 1 : 0;
     this.resetStackPointers();

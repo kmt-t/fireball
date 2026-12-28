@@ -786,6 +786,71 @@ theorem entry_capacity_check_sound (opBase maxWords opLimit h : Nat)
     opBase + h < opLimit := by
   omega
 
+namespace StackScan
+
+/-- T1. Control at the boundary after an instruction. The structured decoder
+    supplies the false edge at else and the incoming exits at end. A loop
+    back-edge targets its head and is not an incoming exit. -/
+inductive Flow where
+  | next
+  | stop
+  | alternate (fromIf : Bool)
+  | join (incoming : Bool)
+
+def Flow.advance (live : Bool) : Flow → Bool
+  | .next => live
+  | .stop => false
+  | .alternate fromIf => fromIf
+  | .join incoming => live || incoming
+
+abbrev Boundary := Flow × List ValType
+
+def words (ts : List ValType) : Nat := (ts.map valTypeWords).sum
+
+/-- One pass over decoded boundaries, with separate uses for value count and word height. -/
+def peak (size : List ValType → Nat) (live : Bool) (seen : Nat) : List Boundary → Nat
+  | [] => seen
+  | (flow, ts) :: rest =>
+    let active := flow.advance live
+    peak size active (if active then max seen (size ts) else seen) rest
+
+/-- Only boundaries with a control-flow predecessor impose a capacity obligation. -/
+def fits (size : List ValType → Nat) (limit : Nat) (live : Bool) : List Boundary → Prop
+  | [] => True
+  | (flow, ts) :: rest =>
+    (flow.advance live = true → size ts ≤ limit) ∧ fits size limit (flow.advance live) rest
+
+theorem peak_le_iff (size : List ValType → Nat) (limit seen : Nat) (live : Bool)
+    (trace : List Boundary) :
+    peak size live seen trace ≤ limit ↔ seen ≤ limit ∧ fits size limit live trace := by
+  induction trace generalizing live seen with
+  | nil => simp [peak, fits]
+  | cons b rest ih =>
+    obtain ⟨flow, ts⟩ := b
+    cases h : flow.advance live <;> simp [peak, fits, h, ih, Nat.max_le, and_assoc]
+
+/-- An arbitrary run of ordinary instructions after a terminator cannot change
+    the maximum or prevent a subsequent reachable join. -/
+theorem dead_run (size : List ValType → Nat) (seen : Nat) (dead : List (List ValType))
+    (rest : List Boundary) :
+    peak size false seen (dead.map (fun ts => (Flow.next, ts)) ++ rest) =
+      peak size false seen rest := by
+  induction dead with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem entry_fits_iff (base limit : Nat) (valid : base ≤ limit) (trace : List Boundary) :
+    base + peak words true 0 trace ≤ limit ↔ fits words (limit - base) true trace := by
+  have bound := peak_le_iff words (limit - base) 0 true trace
+  rw [and_iff_right (Nat.zero_le _)] at bound
+  rw [← bound]
+  omega
+
+example : peak words true 0 [(.next, [.i32]), (.stop, []), (.next, [.i32, .i64]),
+    (.join false, [.i64, .i64]), (.join true, [.i64])] = 2 := by decide
+
+end StackScan
+
 /-! ### 2. Monotonic non-overlapping `localOffsets` packing (`{LocalLayoutTable}`) -/
 
 def packOffsetsAux (cursor : Nat) : List ValType → List (Nat × Nat) × Nat
@@ -837,6 +902,28 @@ example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =
     ([(0, 1), (1, 2), (3, 1), (4, 2)], 6) := by decide
 
 namespace GuestCall
+
+/-- TEST-INTP-10. Only a successful capacity check consumes the argument suffix.
+    The live list length is the caller's SP. -/
+def admitCall (tail : VirqEntry.Tail) (body : VirqEntry.Body)
+    (stack : List Word32) (paramWords : Nat) : Bool × List Word32 :=
+  let base := stack.length - paramWords
+  let available := { tail with operands := { tail.operands with used := base } }
+  if VirqEntry.admit available body then (true, stack.take base) else (false, stack)
+
+theorem refused_call_preserves_stack (tail : VirqEntry.Tail) (body : VirqEntry.Body)
+    (live args : List Word32)
+    (short : tail.depth.limit < tail.depth.used + 1 ∨
+      tail.locals.limit < tail.locals.used + body.localWords ∨
+      tail.operands.limit < live.length + body.maxOperands) :
+    admitCall tail body (live ++ args) args.length = (false, live ++ args) := by
+  simp [admitCall, VirqEntry.admit_iff]
+  omega
+
+example : admitCall ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 5⟩⟩ ⟨3, 3⟩ [11, 0, 22, 0, 39] 1 =
+    (false, [11, 0, 22, 0, 39]) := by decide
+example : admitCall ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 5⟩⟩ ⟨3, 3⟩ [11, 0, 22, 0, 39] 1 =
+    (true, [11, 0, 22, 0]) := by decide
 
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/

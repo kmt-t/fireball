@@ -5,6 +5,7 @@ import {
   TRAP_CALL_STACK,
   TRAP_LOCAL_STACK_CAPACITY,
   TRAP_OPERAND_STACK_CAPACITY,
+  TRAP_UNREACHABLE,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -119,6 +120,116 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.equal(ctx.local_stack_pointer, 7); // outer(2) + callee(i32 + i64 + i64 = 5)
 
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
+});
+
+test("TEST-LOAD-33: only reachable values count toward the loader limit", () => {
+  const types = [{ params: [], results: [VALTYPE_I32] }] as const;
+  const emit = (body: CodeBuilder) => emitWasmModule({
+    types, functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  const full = () => {
+    const b = new CodeBuilder();
+    for (let i = 0; i < 64; i++) b.i32Const(i);
+    return b;
+  };
+  const exact = emit(full().op(OP.RETURN).i32Const(1));
+  const over = emit(full().i32Const(1).op(OP.RETURN));
+  const invalid = emit(new CodeBuilder().op(OP.UNREACHABLE).br(1));
+  assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(over)));
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(exact))).exports.run;
+  assert.ok(typeof run === "function");
+  assert.equal(run(), 63);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const loaded = sys.vsoc.load(exact);
+    assert.ok(loaded.ok);
+    assert.equal(loaded.value.functions[0]!.maxOperandWords, 64);
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [63] });
+    const overflow = sys.vsoc.load(over);
+    assert.ok(!overflow.ok && /MAX_VALUE_STACK/.test(overflow.error.message));
+    const bad = sys.vsoc.load(invalid);
+    assert.ok(!bad.ok && /branch depth OOB/.test(bad.error.message));
+    sys.destroy();
+  }
+});
+
+test("TEST-LOAD-33: dead words cannot cause a nested entry trap or mask unreachable", () => {
+  for (const enableRpn of [false, true]) for (const trap of [false, true]) {
+    const leaf = new CodeBuilder();
+    if (trap) leaf.op(OP.UNREACHABLE);
+    else leaf.i32Const(42).op(OP.RETURN);
+    leaf.i64Const(1n).i64Const(2n).op(OP.DROP).op(OP.DROP).i32Const(0);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      functions: [
+        { typeIndex: 0, locals: [], exportName: "run",
+          body: new CodeBuilder().i64Const(8n).i64Const(9n).call(1).op(OP.RETURN).bytes },
+        { typeIndex: 0, locals: [], body: leaf.bytes },
+      ],
+    });
+    const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+    assert.ok(typeof run === "function");
+    const sys = createSystem({ mode: "interpreter", enableRpn, config: { maxValueStack: 3, operandStackWords: 6 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    assert.equal(loaded.value.functions[1]!.maxOperandWords, trap ? 0 : 1);
+    const result = sys.vsoc.callExport("run");
+    if (trap) {
+      assert.throws(() => run(), WebAssembly.RuntimeError);
+      assert.ok(result.kind === "trap" && result.trapCode === TRAP_UNREACHABLE);
+    } else {
+      assert.equal(run(), 42);
+      assert.deepEqual(result, { kind: "returned", values: [42] });
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-LOAD-33: only live exits restore the stack after a structured branch", () => {
+  const wide = VALTYPE_I64;
+  const dead = new CodeBuilder().i64Const(2n).i64Const(3n).i64Const(4n).op(OP.DROP).op(OP.DROP).op(OP.DROP);
+  const cases = [
+    { name: "outer", peak: 4, body: new CodeBuilder().block(wide).block().i64Const(40n).br(1)
+      .end().raw(dead.bytes).i64Const(0n).end().i64Const(2n).op(OP.I64_ADD) },
+    { name: "table", peak: 4, body: new CodeBuilder().block(wide).block(wide).i64Const(7n).localGet(0)
+      .op(OP.BR_TABLE).u32(1).u32(0).u32(1).raw(dead.bytes).end().i64Const(35n).op(OP.I64_ADD).end() },
+    { name: "conditional", peak: 4, body: new CodeBuilder().block(wide).i64Const(7n).localGet(0)
+      .brIf(0).i64Const(35n).op(OP.I64_ADD).end() },
+    { name: "taken only", peak: 4, body: new CodeBuilder().block(wide).i64Const(7n).localGet(0)
+      .brIf(0).op(OP.RETURN).end().i64Const(35n).op(OP.I64_ADD) },
+    { name: "else", peak: 4, body: new CodeBuilder().localGet(0).if_(wide).i64Const(7n)
+      .op(OP.RETURN).else_().i64Const(35n).i64Const(7n).op(OP.I64_ADD).end() },
+    { name: "then", peak: 4, body: new CodeBuilder().localGet(0).if_(wide).i64Const(7n)
+      .else_().i64Const(2n).op(OP.RETURN).end().i64Const(35n).op(OP.I64_ADD) },
+    { name: "implicit", peak: 2, body: new CodeBuilder().localGet(0).if_().i64Const(7n).op(OP.RETURN)
+      .end().i64Const(42n) },
+    { name: "both", peak: 2, body: new CodeBuilder().localGet(0).if_().i64Const(7n).op(OP.RETURN)
+      .else_().i64Const(42n).op(OP.RETURN).end().raw(dead.bytes).i64Const(0n) },
+    { name: "dead branch", peak: 2, body: new CodeBuilder().block().i64Const(42n).op(OP.RETURN)
+      .br(0).end().raw(dead.bytes).i64Const(0n) },
+    { name: "live prefix", peak: 4, body: new CodeBuilder().i64Const(35n).block(wide).i64Const(7n)
+      .br(0).raw(dead.bytes).end().op(OP.I64_ADD) },
+    { name: "loop", peak: 2, body: new CodeBuilder().localGet(0).if_().loop().br(0).end()
+      .raw(dead.bytes).end().i64Const(42n) },
+  ];
+  for (const { name, peak, body } of cases) {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [wide] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+    assert.ok(typeof run === "function");
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode: "interpreter", enableRpn, config: { maxValueStack: 2 } });
+      const loaded = sys.vsoc.load(wasm);
+      assert.ok(loaded.ok, name);
+      assert.equal(loaded.value.functions[0]!.maxOperandWords, peak, name);
+      for (const arg of name === "loop" ? [0] : [0, 1]) {
+        assert.deepEqual(sys.vsoc.callExport("run", [arg]), { kind: "returned", values: [run(arg)] }, name);
+      }
+      sys.destroy();
+    }
+  }
 });
 
 test("Single function-entry capacity checks trap before side effects", () => {
@@ -307,6 +418,92 @@ test("TEST-INTP-94: direct and indirect guest calls preserve mixed NaN argument 
       }
     }
   }
+});
+
+test("TEST-INTP-10: rejected guest entry preserves the caller's arguments and live prefix", () => {
+  const types = [
+    { params: [VALTYPE_I32], results: [VALTYPE_I32] },
+    { params: [], results: [VALTYPE_I32] },
+  ] as const;
+  const memory = { initialPages: 1 };
+  const leaf = { typeIndex: 0, locals: [VALTYPE_I64], exportName: "f",
+    body: new CodeBuilder().i32Const(0).i32Const(99).i32Store(0)
+      .localGet(0).i32Const(1).i32Const(2).op(OP.I32_ADD).op(OP.I32_ADD).bytes } as const;
+  const lib = emitWasmModule({ types, memory, functions: [leaf] });
+  const imports = (module: string) => [{ module, name: "f", kind: "func", typeIndex: 0 }] as const;
+  const alias = new Uint8Array([
+    ...emitWasmModule({ types, imports: imports("lib"), functions: [] }),
+    ...encodeSection(7, [1, ...encodeString("f"), 0, 0]),
+  ]);
+  for (const route of ["local", "lib", "alias"]) {
+    const local = route === "local";
+    const app = emitWasmModule({
+      types, memory, imports: local ? [] : imports(route),
+      functions: [
+        ...(local ? [leaf] : []),
+        { typeIndex: 1, locals: [VALTYPE_I32], body: new CodeBuilder()
+          .i64Const(11n).i64Const(22n).i32Const(39).call(0).op(OP.RETURN).bytes },
+        { typeIndex: 1, locals: [], exportName: "run", body: new CodeBuilder().call(1).bytes },
+      ],
+    });
+    for (const failure of [null, TRAP_OPERAND_STACK_CAPACITY, TRAP_LOCAL_STACK_CAPACITY, TRAP_CALL_STACK]) {
+      const depth = route === "alias" ? 3 : 2;
+      const sys = createSystem({ mode: "interpreter", enableRpn: false, config: {
+        maxValueStack: 3, operandStackWords: failure === TRAP_OPERAND_STACK_CAPACITY ? 6 : 7,
+        localStackWords: failure === TRAP_LOCAL_STACK_CAPACITY ? 3 : 4,
+        maxCallDepth: failure === TRAP_CALL_STACK ? depth - 1 : depth,
+      } });
+      const v = sys.vsoc;
+      if (!local) assert.ok(v.load(lib, 1, { moduleName: "lib" }).ok);
+      const provider = v.currentMemory;
+      if (route === "alias") assert.ok(v.load(alias, 1, { moduleName: "alias" }).ok);
+      assert.ok(v.load(app).ok);
+      assert.equal(v.prepareExport("run"), null);
+      for (let i = 0; i < 4; i++) assert.equal(v.stepInstruction(), null);
+      const ctx = v.currentExecContext!;
+      const snapshot = () => [ctx.operand_stack_pointer, ctx.local_stack_pointer, ctx.call_stack_pointer,
+        ...ctx.operandStackWords.slice(0, 5)];
+      const before = snapshot();
+      assert.deepEqual(before, [5, 1, 1, 11, 0, 22, 0, 39]);
+      const outcome = v.resume();
+      if (failure === null) {
+        assert.deepEqual(outcome, { kind: "returned", values: [42] });
+      } else {
+        assert.ok(outcome.kind === "trap" && outcome.trapCode === failure);
+        assert.deepEqual(snapshot(), before, route);
+      }
+      const ram = local ? ctx.memory : provider;
+      assert.ok(ram);
+      assert.deepEqual(ram.loadU32(0, undefined), { ok: true, value: failure === null ? 99 : 0 });
+      sys.destroy();
+    }
+  }
+});
+
+test("A re-exported host call consumes its arguments once and keeps the caller's live prefix", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  const signature = { params: [VALTYPE_I32], results: [VALTYPE_I32] } as const;
+  const received: (number | bigint)[] = [];
+  sys.hostCalls.register("test", "work", args => {
+    received.push(...args);
+    return { kind: "ok", value: 35 };
+  }, signature);
+  const alias = new Uint8Array([
+    ...emitWasmModule({ types: [signature], functions: [],
+      imports: [{ module: "test", name: "work", kind: "func", typeIndex: 0 }] }),
+    ...encodeSection(7, [1, ...encodeString("work"), 0, 0]),
+  ]);
+  const app = emitWasmModule({
+    types: [signature, { params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "alias", name: "work", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 1, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(7).i32Const(11).call(0).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(sys.vsoc.load(alias, 1, { moduleName: "alias" }).ok);
+  assert.ok(sys.vsoc.load(app).ok);
+  assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+  assert.deepEqual(received, [11]);
+  sys.destroy();
 });
 
 test("Imported calls consume the caller's remaining locals and frame capacity", () => {

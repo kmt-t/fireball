@@ -167,11 +167,13 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
 JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定める。Loader はコードと基本ブロックの範囲・制御対象だけを保持する。
 
 #### 関数本体の検証と実行索引の構築
-<!-- traceability: {Loader_BasicBlockIndex} -->
+<!-- traceability: {Loader_BasicBlockIndex} TEST-LOAD-33 -->
 ローダはロード時に各関数の命令ストリームを検証し、実行用メタデータ（制御対応表、基本ブロック範囲、注釈プール、`drop`/`select` 幅）を確定する。ここで $B$ はローカル宣言の直後から関数末尾の `end` までの命令バイト数である。
 
 - **入力・構文検証**: 命令と即値を復号し、対応する命令形式と最大制御ネスト深さ（`FB_CONF_MAX_NESTING_DEPTH` 以下）を検証する。
-- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` / `Module_ok` 前提）に対し、命令列の 1 パス走査で最大スタック語数（`FB_CONF_MAX_VALUE_STACK` 以下）、各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。事前検証とオンデバイス検証の責務分担は §4.3 を正本とする。
+- **オペランド幅・スタック深さ追跡**: 事前型検証済み WASM 入力（`Func_ok` / `Module_ok` 前提）に対し、命令列の 1 パス走査で各値の語幅（1 語 / 2 語）、`drop`・`select` の幅、および分岐先のスタック復元語数（`entry_stack_words` / `stack_base_words` / `result_words`）を確定する。制御フロー上で到達可能な命令境界の同時値数を [system_config.md](docs/components/tier1_core/system_config.md) の `FB_CONF_MAX_VALUE_STACK` と照合し、最大語数を関数入口の容量検査に渡す。事前検証とオンデバイス検証の責務分担は §4.3 を正本とする。
+  - `return`、`unreachable`、`br`、`br_table` の直後は、別の経路が合流するまで高さに算入しない。命令と即値の復号、構造の検査は続ける。`br_if` は分岐先と次命令の両方を扱う。`else` は対応する `if` の偽側から、`end` の直後は直前からの続行または到達可能な出口から制御を受ける。`loop` 先頭への分岐は出口に数えない。
+  - [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `StackScan.peak_le_iff`、`dead_run`、`entry_fits_iff` は、復号済みの分岐情報と各境界の型列を前提に、到達不能区間を除いた最大値と上限検査の同値性を示す。
 - **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で65,535件以下の基本ブロック境界を確定する。
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 

@@ -125,6 +125,17 @@ function wordCount(types: readonly ValType[]): number {
   return types.reduce((n, t) => n + valTypeWords(t), 0);
 }
 
+// TEST-INTP-10: consume the shared suffix only after the final target accepts
+// entry. Re-exports share this base up to the first caller with a body.
+function commitModuleArguments(ctx: ExecutionContext): void {
+  let caller = ctx.moduleCaller;
+  while (caller) {
+    caller.operand_stack_pointer = ctx.operand_stack_base;
+    if (caller.func_index >= caller.mod.importedFuncCount) break;
+    caller = caller.moduleCaller;
+  }
+}
+
 function ensureOperandWords(ctx: ExecutionContext, words: number, pc: number): void {
   if (ctx.operand_stack_pointer - words < ctx.current_operand_stack_base) {
     throw new Error(`Stack underflow at pc ${pc}`);
@@ -910,7 +921,6 @@ export class WasmInterpreter {
     // TEST-INTP-94: converting guest arguments to JS numbers can quiet signaling NaNs.
     const paramWords = wordCount(type.params);
     ensureOperandWords(ctx, paramWords, ctx.ip);
-    ctx.operand_stack_pointer -= paramWords;
     const child = new ExecutionContext(
       bound.mod,
       bound.memory,
@@ -921,7 +931,7 @@ export class WasmInterpreter {
       bound.table,
       bound.globals,
     );
-    child.bindStackTail(ctx);
+    child.bindStackTail(ctx, paramWords);
     child.pendingElements = ctx.pendingElements;
     child.moduleCaller = ctx;
     child.inVirqHandler = ctx.inVirqHandler;
@@ -952,6 +962,7 @@ export class WasmInterpreter {
     if (funcIndex < ctx.mod.importedFuncCount) {
       const bound = ctx.importedFuncs[funcIndex];
       if (bound) return this.invokeBoundFunction(ctx, bound, type);
+      if (root) commitModuleArguments(ctx);
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
       for (let i = type.params.length - 1; i >= 0; i -= 1) {
         const vt = type.params[i]!;
@@ -1030,7 +1041,9 @@ export class WasmInterpreter {
     if (nextLocalPtr > ctx.local_stack_limit) return this.stackFailure(ctx, isRoot, TRAP_LOCAL_STACK_CAPACITY, "LOCAL_STACK_CAPACITY");
     if (nextOpBase + body.maxOperandWords > ctx.operand_stack_limit) return this.stackFailure(ctx, isRoot, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
 
-    if (!isRoot) {
+    if (isRoot) {
+      commitModuleArguments(ctx);
+    } else {
       ctx.call_stack[ctx.call_stack_pointer++] = {
         function_view: ctx.currentFuncBody,
         local_base: ctx.current_local_base,

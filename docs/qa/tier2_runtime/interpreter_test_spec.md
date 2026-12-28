@@ -35,7 +35,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 再帰呼び出し等でオペランド領域を溢れさせる。nativeの4型constを空き0/1/2 word境界で実行する | 概念実装は`WASMTrap("STACK_OVERFLOW")`相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、stackサイズと既存wordを保持する。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | interpreter_concept.py `ExecutionContext.push`|
+| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 同一モジュール、別モジュール、再エクスポート経由の各呼出しで、オペランド・ローカル・呼出し深さの容量ちょうどと各1不足を比べる。nativeの4型constを空き0/1/2 word境界で実行する | 概念実装は`WASMTrap("STACK_OVERFLOW")`相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、引数を含むstackサイズと既存wordを保持する。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | interpreter_concept.py `ExecutionContext.push`、`GuestCall.refused_call_preserves_stack`、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)|
 | TEST-INTP-11 | オペランド領域アンダーフロートラップ | 空のオペランド領域でpop | pop操作 | `WASMTrap("STACK_UNDERFLOW")`相当 | interpreter_concept.py `ExecutionContext.pop` |
 | TEST-INTP-12 | 再帰呼び出し（call）とローカル値領域 | `fact(n)`のような再帰関数 | `execute_function`で呼び出す | 各呼び出しごとに新しいローカル値領域の区画が割り当てられ、ローカル変数が互いに独立する | interpreter_concept.py `test_full_wasm_recursive_factorial` |
 | TEST-INTP-13 | 戻り値の受け渡し | 関数が1個の結果を返す | `return`実行後の呼び出し元スタック | 呼び出し元のスタックに正しく結果が積まれる | interpreter_concept.py `execute_function` |

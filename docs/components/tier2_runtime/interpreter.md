@@ -159,7 +159,7 @@ vIRQ の配送で関数の別名を解決するだけでは呼出し深さを消
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.same_stack` は任意段のモジュール境界を通常のフレーム列に展開しても、中断理由、最深の実行位置、呼出し元の順序が一致することを帰納的に示す。`resumes_leaf` は通常の yield と IPC 完了での結果の引渡しと未完了時の待機を、`imported_return` は同一モジュール内の復帰との一致を示す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeStack.nested_fits` は各配列で入れ子の要求量の合計が残容量以内なら全入口を通過できることとその逆を示す。`suspended_prefix` は書込み先を借用区間に限定する前提で中断中の値の保存を示す。個々の命令の書込み先はこの定理の前提である。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeStack.nested_fits` は各配列で入れ子の要求量の合計が残容量以内なら全入口を通過できることとその逆を示す。`suspended_prefix` は書込み先を借用区間に限定する前提で中断中の値の保存を示す。個々の命令の書込み先はこの定理の前提である。 `GuestCall.refused_call_preserves_stack` は、引数を除いた基点で容量を検査し、深さ・ローカル・オペランドのいずれかが不足した場合に、呼出し元の引数を含む生存語列とその長さが変わらないことを示す。
 
 **共有オペランドスタックの不変条件 (`{SharedOperandStack}`)**: <!-- definition: {SharedOperandStack} -->
 オペランドスタックをWASM値の格納先とする。`sp`はスタック頂点の次を指す。Interpreter/JIT間の遷移、Runtime API呼出し、トラップ処理は共有オペランドスタックと`execution_context`を正本にする。対象アーキテクチャ間でこの状態契約を共有する。

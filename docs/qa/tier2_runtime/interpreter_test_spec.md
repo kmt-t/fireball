@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-06 | 命令別handlerの継続ディスパッチ | WASMのi32命令列と実行コンテキスト | 直線区間、未対応の主opcode、未対応の`0xFC`副opcodeを含む命令列を実行する | 直線区間を連続実行し、yieldまたはRuntime handoff時にPCとスタック位置を保存する。未対応opcodeは`UNREACHABLE` trapで実行を中断し、PCとスタックの全wordを変更しない | `{ThreadedInterpreter}`, `interpreter.md` |
 | TEST-INTP-09 | BasicBlock単位の導出値注釈プール走査 | 複数ブロックに可変長LEB128即値と固定幅float定数を含むWASMモジュールをロード済み | 各BasicBlockの開始byte offsetと注釈bytesを確認し、NativeInterpreterで各ブロックへの制御移動を実行する | Loaderが復号値を保持せず、local frame offset・分岐先block index・呼出し先index・符号拡張済み定数などの実行用導出値を格納する。プレーンでは可変LEB128を持つ命令だけu8幅recordを持ち、固定幅命令はopcodeから進める。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、CPS 終端時のみ dispatcher に渡す。PC/即値offset表を使わない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`TEST-LOAD-58` |
-| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`を含むWASM | 境界命令を実行し、定義関数の呼出しと復帰時のBasicBlock index・注釈プール開始offsetを確認する | Loaderの注釈プールが分岐・構造制御・call戻り先のBasicBlock indexを持つ。解決後の `execution_context.current_block` と CallFrame の `return_block`からBasicBlock metadataと`rel`を直接参照し、PCとの一致をassertする。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | InterpreterContextStackless、`interpreter.md` |
+| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | Loaderの注釈プールが分岐先・構造制御先・復帰先のBasicBlock indexを持つ。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block`と同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-28 | AO-Bench全命令差分 | wasmtimeとTier 2/Tier 3を利用可能 | AO-Benchカーネルを実行 | Float32 sanity、全AO出力、Tier 2/Tier 3の528バイト出力が完全一致する | `{META_RecoveryStrategy}` |
 
 ### 2本の独立値領域と関数呼出し記述子 ({ContextPointerRegister})
@@ -198,6 +198,7 @@
 | FORMAL-INTP-04 | RPN 式評価の双模倣・`div`/`rem` trap PC 一致・プレフィックス保存 | `Wasm.rpn_program_bisim`, `Wasm.rpn_div_rem_trap_preserves_state_and_pc`, `Wasm.rpn_elem_preserves_prefix` | `sorry` なしで証明成立 |
 | FORMAL-INTP-05 | フラット `StencilOp` 低下の意味保存と `0xFC 0..7` 飽和抽象モデル | `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range` | `sorry` なしで証明成立（実 IEEE 754 / 物理機械語エンコードは公式 spec・実装テスト担当） |
 | FORMAL-INTP-06 | 入口容量不足の障害位置とリニアメモリ範囲外の一括操作の状態保存 | `Tier2.GuestCall.refused_call_site`、`Tier2.bulk_oob_preserves_state` | `sorry` なしで証明成立 |
+| FORMAL-INTP-07 | 呼出し直後のブロックから復元したPC・注釈位置と戻り値を含むオペランド列の一致 | `Tier2.GuestCall.return_block_cursor` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

@@ -122,6 +122,50 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
 });
 
+test("TEST-INTP-27: direct and indirect returns restore the cursor from the caller's block", () => {
+  for (const enableRpn of [false, true]) for (const indirect of [false, true]) {
+    const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
+    const outer = new CodeBuilder().i32Const(1).i32Const(1).op(OP.I32_ADD);
+    if (indirect) outer.i32Const(0);
+    const callOffset = outer.bytes.length;
+    if (indirect) outer.callIndirect(0);
+    else outer.call(0);
+    const returnOffset = outer.bytes.length;
+    const loaded = vsoc.load(emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      table: { funcIndices: [0] },
+      functions: [
+        { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(40).bytes },
+        { typeIndex: 0, locals: [], exportName: "outer", body: outer.op(OP.I32_ADD).bytes },
+      ],
+    }));
+    assert.ok(loaded.ok);
+    assert.equal(vsoc.prepareExport("outer", []), null);
+    const ctx = vsoc.currentExecContext!;
+    const caller = ctx.currentFuncBody;
+    assert.equal(caller.rpnStats.exprCount > 0, enableRpn);
+    const callPc = caller.startPc + callOffset;
+    for (let i = 0; i < 4 && ctx.ip < callPc; i++) assert.equal(vsoc.stepInstruction(), null);
+    assert.equal(ctx.ip, callPc);
+    const returnRel = ctx.rel + 5; // width, target/type index, return block index
+    assert.equal(vsoc.stepInstruction(), null);
+    assert.equal(ctx.call_stack_pointer, 1);
+    const frame = ctx.call_stack[0]!;
+    assert.equal("return_rel" in frame, false);
+    assert.equal(frame.return_ip, caller.startPc + returnOffset);
+    assert.ok(frame.return_block);
+    assert.equal(frame.return_block.funcIndex, caller.funcIndex);
+    assert.equal(frame.return_block.headPc, frame.return_ip);
+    assert.equal(frame.return_block.entryRel, returnRel);
+    assert.equal(vsoc.stepInstruction(), null); // i32.const
+    assert.equal(vsoc.stepInstruction(), null); // end
+    assert.equal(ctx.current_block, frame.return_block);
+    assert.equal(ctx.ip, caller.startPc + returnOffset);
+    assert.equal(ctx.rel, returnRel);
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  }
+});
+
 test("TEST-LOAD-33: only reachable values count toward the loader limit", () => {
   const types = [{ params: [], results: [VALTYPE_I32] }] as const;
   const emit = (body: CodeBuilder) => emitWasmModule({

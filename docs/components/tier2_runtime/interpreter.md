@@ -200,6 +200,8 @@ Loaderは関数の全ローカルについて、引数を先頭に含むワー�
 
 CallFrameには呼出しごとに変わるポインタと復帰情報だけを置く。コード参照・コードサイズ・制御表・ローカル表と個数・引数数・結果アリティは`function_view`にあるため複製しない。関数番号も共有function viewに一度だけ置く。`rel`はCallFrameに保持しない。制御を移すRuntime APIが遷移先のBasicBlock metadataから注釈開始offsetを選び、`rel`へ設定する。関数復帰Runtime APIも保存した`return_block`から呼出し元BasicBlock metadataを参照し、復帰先の`ip`、`current_block`、`rel`を設定する。CallFrameと32枠CallStackの物理サイズは対象ABI（ARMv8-M）で確定する（TBD）。呼出し時は呼出し先記述子を積み、引数を含むローカル値をローカル値領域の現在位置から確保する。復帰時は記述子を取り除き、保存した`return_block`から呼出し元BasicBlock metadataを直接参照して再開し、ローカル値領域を保存位置まで一括で戻す。 `{CallFrame_Layout}` <!-- definition: {CallFrame_Layout} -->
 
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。
+
 #### 静的制御遷移メタデータ
 <!-- traceability: {CPS_3Args} {ContextPointerRegister} {PositionIndependentCode} -->
 制御の対応関係はLoaderで解決し、実行時ControlFrame配列を持たない。`if`の偽辺、`else`からの継続、各branch labelのtarget block、stack base、保持する結果word数を静的メタデータへ書く。Native Interpreterは注釈プールから読む。参照実装も同じ値をロード時静的メタデータから読む。制御ネスト上限はWASM読み込み時に検査し、実行時制御フレーム容量trapは発生しない。

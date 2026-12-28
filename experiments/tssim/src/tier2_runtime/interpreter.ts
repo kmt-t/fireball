@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
@@ -125,16 +126,20 @@ function wordCount(types: readonly ValType[]): number {
   return types.reduce((n, t) => n + valTypeWords(t), 0);
 }
 
-// Both call annotations encode the width, target/type index and return block.
-// Keep the faulting cursor until the call has passed its entry checks.
-function advanceCall(ctx: ExecutionContext): void {
+// TEST-INTP-27: both call records end at a block head, even after RPN remapping.
+function callReturnBlock(ctx: ExecutionContext): BasicBlock {
   const p = ctx.currentFuncBody.annotationPool;
-  const retBlockIdx = readAnnU16(p, ctx.rel + 3);
-  ctx.ip += p[ctx.rel]!;
-  ctx.rel += 5;
-  if (retBlockIdx !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[retBlockIdx] ?? ctx.current_block;
-  }
+  const block = ctx.current_module_blocks[readAnnU16(p, ctx.rel + 3)];
+  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid call return block");
+  assert.equal(block.headPc, ctx.ip + p[ctx.rel]!);
+  assert.equal(block.entryRel, ctx.rel + 5);
+  return block;
+}
+
+function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
+  ctx.ip = block.headPc;
+  ctx.rel = block.entryRel;
+  ctx.current_block = block;
 }
 
 // TEST-INTP-10: consume the shared suffix only after the final target accepts
@@ -144,7 +149,7 @@ function commitModuleArguments(ctx: ExecutionContext): void {
   while (caller) {
     caller.operand_stack_pointer = ctx.operand_stack_base;
     if (caller.func_index >= caller.mod.importedFuncCount) {
-      advanceCall(caller);
+      restoreBlockCursor(caller, callReturnBlock(caller));
       break;
     }
     caller = caller.moduleCaller;
@@ -845,9 +850,7 @@ export class WasmInterpreter {
     if (blockIdx === BLOCK_INDEX_NONE) return this.leaveFunction(ctx);
     const blk = ctx.current_module_blocks[blockIdx];
     if (!blk) return this.trap(ctx, TRAP_UNREACHABLE, `Missing block ${blockIdx}`);
-    ctx.rel = blk.entryRel;
-    ctx.ip = blk.headPc;
-    ctx.current_block = blk;
+    restoreBlockCursor(ctx, blk);
     return this.dispatchBlockRef(ctx, blk);
   }
 
@@ -880,9 +883,7 @@ export class WasmInterpreter {
     if (targetBlockIndex === BLOCK_INDEX_NONE) return this.leaveFunction(ctx);
     const targetBlock = ctx.current_module_blocks[targetBlockIndex];
     if (!targetBlock) return this.trap(ctx, TRAP_UNREACHABLE, `Unresolved branch target ${targetBlockIndex} at pc ${sourcePc}`);
-    ctx.rel = targetBlock.entryRel;
-    ctx.ip = targetBlock.headPc;
-    ctx.current_block = targetBlock;
+    restoreBlockCursor(ctx, targetBlock);
     const isLoop = targetBlock.loopsToBlockIndex === targetBlock.blockIndex && targetBlock.headPc <= sourcePc;
     if (!isLoop) return this.dispatchBlockRef(ctx, targetBlock);
     // Commit the taken edge before the target trace can execute another iteration.
@@ -955,7 +956,7 @@ export class WasmInterpreter {
       if (bound) return this.invokeBoundFunction(ctx, bound, type, selectorWords);
       if (root) commitModuleArguments(ctx);
       else {
-        advanceCall(ctx);
+        restoreBlockCursor(ctx, callReturnBlock(ctx));
         ctx.operand_stack_pointer -= selectorWords;
       }
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
@@ -1040,14 +1041,13 @@ export class WasmInterpreter {
     if (isRoot) {
       commitModuleArguments(ctx);
     } else {
-      advanceCall(ctx);
+      const returnBlock = callReturnBlock(ctx);
       ctx.call_stack[ctx.call_stack_pointer++] = {
         function_view: ctx.currentFuncBody,
         local_base: ctx.current_local_base,
         operand_stack_base: ctx.current_operand_stack_base,
-        return_ip: ctx.ip,
-        return_rel: ctx.rel,
-        return_block: ctx.current_block,
+        return_ip: returnBlock.headPc,
+        return_block: returnBlock,
       };
     }
     ctx.localStackWords.fill(0, nextLocalBase, nextLocalPtr);
@@ -1133,9 +1133,7 @@ export class WasmInterpreter {
     ctx.operand_stack_pointer = dstStart + resultWords;
     ctx.func_index = caller.function_view.funcIndex;
     ctx.current_code_size = caller.function_view.endPc - caller.function_view.startPc;
-    ctx.ip = caller.return_ip;
-    ctx.rel = caller.return_rel;
-    ctx.current_block = caller.return_block;
+    restoreBlockCursor(ctx, caller.return_block);
     return null;
   }
 

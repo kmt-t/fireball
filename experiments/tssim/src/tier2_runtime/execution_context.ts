@@ -45,8 +45,7 @@ export interface CallFrame {
   readonly local_base: number;
   readonly operand_stack_base: number;
   readonly return_ip: number;
-  readonly return_rel: number;
-  readonly return_block: BasicBlock | null;
+  readonly return_block: BasicBlock;
 }
 
 export type ExecOutcome =

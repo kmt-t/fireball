@@ -947,6 +947,40 @@ example : localContinuation ⟨0, 1, 32, [39]⟩ [] 2
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" =
     .error ⟨0, 1, 32, 7, "capacity"⟩ := by rfl
 
+/-- Module-local metadata shared by all calls returning to this block. -/
+structure ReturnBlock where
+  functionId : Nat
+  headPc : Nat
+  entryRel : Nat
+
+def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame) :
+    Option (Frame × Nat × List Frame) := do
+  let (caller, rest) ← returnTo results stack
+  guard (block.functionId == caller.functionId && block.headPc == caller.pc)
+  return ({ caller with pc := block.headPc }, block.entryRel, rest)
+
+/-- TEST-INTP-27. Given the loader's post-call block, returning without a
+    saved annotation cursor agrees with stepping over either 5-byte record. -/
+theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width rel : Nat)
+    (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
+    (block : ReturnBlock) (results : List Nat)
+    (accepted : localContinuation caller rest width tail body code reason = .ok saved)
+    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc + width)
+    (offset : block.entryRel = rel + 5) :
+    returnAtBlock block results (saved :: rest) =
+      some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
+        rel + 5, rest) := by
+  unfold localContinuation at accepted
+  split at accepted
+  · cases accepted
+    simp [returnAtBlock, returnTo, owner, head, offset, guard]
+  · contradiction
+
+example : returnAtBlock ⟨1, 34, 12⟩ [3] [⟨0, 1, 34, [39]⟩] =
+    some (⟨0, 1, 34, [3, 39]⟩, 12, []) :=
+  return_block_cursor ⟨0, 1, 32, [39]⟩ ⟨0, 1, 34, [39]⟩ [] 2 7
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12⟩ [3] rfl rfl rfl rfl
+
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/
 def argumentFrame (params : List ValType) (stack locals : List Word32) : List Word32 :=

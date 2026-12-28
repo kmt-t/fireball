@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSystem } from "../src/composition/create_system.ts";
+import { createSystem, type SystemHandle } from "../src/composition/create_system.ts";
 import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
@@ -8,7 +8,7 @@ import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { SystemService } from "../src/tier1_interface/service.ts";
 import {
   EVENT_EXPORT_OK, EVENT_HEADER_BYTES, EVENT_RECORD_BYTES, EVENT_KIND_MODULE_LOADED, EVENT_KIND_TRAP,
-  EVENT_KIND_FUNCTION_ENTER, EVENT_KIND_FUNCTION_EXIT,
+  EVENT_KIND_DEBUG_STOP, EVENT_KIND_FUNCTION_ENTER, EVENT_KIND_FUNCTION_EXIT,
 } from "../src/tier2_runtime/observability.ts";
 import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
@@ -185,11 +185,21 @@ for (const command of ["pending c", "c", "s", "local"]) {
   });
 }
 
+function rspSender({ debugger: dbg, debuggerStream: stream }: SystemHandle) {
+  assert.ok(dbg && stream);
+  return (command: string, reply = "T05thread:01;") => {
+    stream.clearOutput();
+    stream.pushInput(formatRspPacket(command));
+    assert.ok(dbg.poll());
+    assert.equal(stream.getOutput(), "+" + formatRspPacket(reply), command);
+  };
+}
+
 for (const reason of ["backedge", "stepLimit", "explicit", "ipcWait"] as const) {
   test(`TEST-DBG-33: RSP preserves the saved PC across yield (${reason})`, () => {
     const sys = createSystem({ mode: "debug", config: { loopBackedgeYieldThreshold: 1 } });
-    const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
-    assert.ok(dbg && stream);
+    const { vsoc, debugger: dbg } = sys;
+    assert.ok(dbg);
     const host = reason === "explicit" || reason === "ipcWait";
     const signature = { params: [], results: [VALTYPE_I32] } as const;
     let calls = 0, polls = 0;
@@ -211,12 +221,7 @@ for (const reason of ["backedge", "stepLimit", "explicit", "ipcWait"] as const) 
     assert.ok(stopped.kind === "yield" && stopped.reason === YIELD_REASON[reason]);
     const ctx = vsoc.currentExecContext;
     assert.ok(ctx);
-    const send = (command: string, reply: string) => {
-      stream.clearOutput();
-      stream.pushInput(formatRspPacket(command));
-      assert.ok(dbg.poll());
-      assert.equal(stream.getOutput(), "+" + formatRspPacket(reply), command);
-    };
+    const send = rspSender(sys);
     const snapshot = () => [ctx.ip, ctx.rel, ctx.runtime_flags, ctx.operand_stack_pointer, ctx.readLocalValue(0),
       ctx.resumeIpc, vsoc.activeExportId, vsoc.executionState, dbg.state, calls, polls];
     const before = snapshot();
@@ -250,6 +255,118 @@ for (const reason of ["backedge", "stepLimit", "explicit", "ipcWait"] as const) 
     sys.destroy();
   });
 }
+
+test("TEST-DBG-34: register packets and stop events follow the innermost module and return to each caller", () => {
+  const sys = createSystem({ mode: "debug", config: {
+    features: { ...DEFAULT_SYSTEM_CONFIG.features, enableObservability: true },
+  } });
+  const { vsoc, debugger: dbg, eventRing } = sys;
+  assert.ok(dbg && eventRing);
+  const load = (name: string, from: string | null, body: CodeBuilder) => {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      imports: from ? [{ module: from, name: "f", kind: "func", typeIndex: 0 }] : [],
+      functions: [{ typeIndex: 0, locals: from ? [] : [VALTYPE_I32], exportName: "f", body: body.bytes }],
+    });
+    assert.ok(vsoc.load(wasm, 1, { moduleName: name }).ok);
+  };
+  load("leaf", null, new CodeBuilder().i32Const(2).localGet(0).op(OP.I32_ADD));
+  load("mid", "leaf", new CodeBuilder().localGet(0).call(0));
+  load("main", "mid", new CodeBuilder().localGet(0).i32Const(7).call(0).op(OP.I32_ADD));
+  assert.equal(vsoc.prepareExport("f", [10]), null);
+  assert.ok(dbg.addBreakpoint(9)); // main's return site, also the leaf's add
+  const send = rspSender(sys);
+  const registers = (...words: number[]) => {
+    const bytes = Buffer.alloc(20 * 4);
+    words.forEach((word, i) => bytes.writeUInt32LE(word, i * 4));
+    return bytes.toString("hex");
+  };
+  for (let n = 0; n < 5; n++) send("s");
+  send("p0", "05000000");
+  send("g", registers(5, 0, 0, 0, 7));
+  send("s");
+  send("p1", "01000000");
+  send("p3", "02000000");
+  send("G" + registers(5, 1, 0, 11, 20, 99, 1), "E01"); // no local2
+  send("g", registers(7, 1, 0, 2, 7));
+  send("G" + registers(7, 1, 0, 11, 20, 99), "OK");
+  send("P4=15000000", "OK");
+  send("P0=05000000", "OK");
+  send("g", registers(5, 1, 0, 11, 21, 99));
+  send("s7");
+  send("p3", "15000000");
+  send("s"); // add
+  send("s"); // return to mid
+  send("g", registers(7, 1, 0, 32, 7));
+  send("c"); // return to main's breakpoint
+  send("g", registers(9, 2, 0, 32, 10));
+  send("c", "W00");
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+  const batch = new Uint8Array(EVENT_HEADER_BYTES + eventRing.pendingCount * EVENT_RECORD_BYTES);
+  assert.equal(eventRing.exportBatch(1, batch).status, EVENT_EXPORT_OK);
+  const view = new DataView(batch.buffer);
+  const stops: number[][] = [];
+  for (let off = EVENT_HEADER_BYTES; off < batch.length; off += EVENT_RECORD_BYTES) {
+    if (view.getUint16(off, true) !== EVENT_KIND_DEBUG_STOP) continue;
+    stops.push([4, 8, 12].map(field => view.getUint32(off + field, true)));
+  }
+  assert.deepEqual(stops, [
+    [2, 1, 5], [2, 1, 7], [1, 1, 3], [1, 1, 5], [0, 0, 5],
+    [0, 0, 7], [0, 0, 9], [0, 0, 10], [1, 1, 7], [2, 1, 9],
+  ]);
+  sys.destroy();
+});
+
+test("TEST-DBG-34: a re-export uses the yielded callee's PC for addressed continue", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc } = sys;
+  const lib = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "f",
+      body: new CodeBuilder().call(0).i32Const(42).op(OP.I32_ADD).bytes }],
+  });
+  const alias = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    ...encodeSection(1, [1, 0x60, 0, 1, VALTYPE_I32]),
+    ...encodeSection(2, [1, ...encodeString("lib"), ...encodeString("f"), 0, 0]),
+    ...encodeSection(7, [1, ...encodeString("f"), 0, 0]),
+  ]);
+  assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+  assert.ok(vsoc.load(alias).ok);
+  const stopped = vsoc.callExport("f");
+  assert.ok(stopped.kind === "yield" && stopped.pc === 5);
+  const send = rspSender(sys);
+  send("p0", "05000000");
+  send("p4", "00000000");
+  send("c3", "E01");
+  send("c5", "W00");
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
+test("TEST-DBG-34: a re-exported host call has no WASM locals and cannot expose its caller's locals", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc } = sys;
+  assert.ok(vsoc.load(yieldAndReturn, 1, { moduleName: "lib" }).ok);
+  const main = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }, { params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    imports: [{ module: "lib", name: "y", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 1, locals: [], exportName: "run",
+      body: new CodeBuilder().call(0).localGet(0).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(vsoc.load(main).ok);
+  assert.equal(vsoc.callExport("run", [42]).kind, "yield");
+  const regs = "ffffffff01000000" + "00000000".repeat(18);
+  const send = rspSender(sys);
+  send("p4", "00000000");
+  send("g", regs);
+  send("P4=01000000", "E01");
+  send("G" + regs, "OK");
+  send("c", "W00");
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+  sys.destroy();
+});
 
 for (const route of ["direct", "guest", "local"]) {
   test(`TEST-DBG-31: resuming an imported function preserves the caller's breakpoint (${route})`, () => {

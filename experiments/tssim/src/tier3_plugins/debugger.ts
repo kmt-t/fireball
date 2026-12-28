@@ -3,7 +3,7 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import { MutableFlatSetStorage } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type Result, type SchedulerError, type TaskId } from "../tier1_core/types.ts";
-import type { ExecOutcome, ExecutionContext } from "../tier2_runtime/execution_context.ts";
+import { activeLeaf, type ExecOutcome, type ExecutionContext } from "../tier2_runtime/execution_context.ts";
 import { EVENT_KIND_DEBUG_STOP, type RuntimeEventSink } from "../tier2_runtime/observability.ts";
 import type { ExecutionPlugin, PluginAction } from "../tier2_runtime/plugin.ts";
 import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
@@ -231,8 +231,13 @@ export class Debugger implements ExecutionPlugin {
     void closeTransport(this.sink, pending, this.failures);
   }
 
+  private get registerContext(): ExecutionContext | null {
+    const root = this.runtime?.currentExecContext;
+    return root ? activeLeaf(root) : null;
+  }
+
   private emitStop(reason: number): void {
-    const ctx = this.runtime?.currentExecContext;
+    const ctx = this.registerContext;
     this.events?.record({
       kind: EVENT_KIND_DEBUG_STOP,
       moduleId: ctx?.fault?.moduleId ?? ctx?.mod.moduleId,
@@ -455,8 +460,7 @@ export class Debugger implements ExecutionPlugin {
     return true;
   }
 
-  private readReg(regIdx: number): number | null {
-    const ctx = this.runtime?.currentExecContext;
+  private readReg(regIdx: number, ctx = this.registerContext): number | null {
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return null;
     if (regIdx === 0) return (ctx.fault?.pc ?? ctx.ip) >>> 0;
     if (regIdx === 1) return (ctx.operand_stack_pointer - ctx.current_operand_stack_base) >>> 0;
@@ -473,8 +477,7 @@ export class Debugger implements ExecutionPlugin {
     return pc === ctx.ip || this.runtime?.lastOutcome?.kind !== "yield";
   }
 
-  private writeReg(regIdx: number, val: number): boolean {
-    const ctx = this.runtime?.currentExecContext;
+  private writeReg(regIdx: number, val: number, ctx = this.registerContext): boolean {
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
       if (!this.canWritePc(ctx, val)) return false;
@@ -498,16 +501,16 @@ export class Debugger implements ExecutionPlugin {
       ctx.operandStackWords[ctx.operand_stack_pointer - 1] = val >>> 0;
       return true;
     }
-    const localIdx = regIdx - 4;
-    const offset = ctx.currentFuncBody.localOffsets[localIdx];
+    const offset = ctx.localWordOffset(regIdx - 4);
     if (offset === undefined) return false;
     ctx.localStackWords[ctx.current_local_base + offset] = val >>> 0;
     return true;
   }
 
   private handleReadRegs(): string {
+    const ctx = this.registerContext;
     let hex = "";
-    for (let i = 0; i < 20; i += 1) hex += u32ToLeHex(this.readReg(i) ?? 0);
+    for (let i = 0; i < 20; i += 1) hex += u32ToLeHex(this.readReg(i, ctx) ?? 0);
     return hex;
   }
 
@@ -516,12 +519,12 @@ export class Debugger implements ExecutionPlugin {
     if (index === 1) return nextSp <= ctx.operand_stack_limit;
     if (index === 2) return val === 0;
     if (index === 3) return nextSp > ctx.current_operand_stack_base || val === 0;
-    if (index >= 4) return ctx.currentFuncBody.localOffsets[index - 4] !== undefined || val === 0;
+    if (index >= 4) return ctx.localWordOffset(index - 4) !== undefined || val === 0;
     return true;
   }
 
   private handleWriteRegs(data: string): string {
-    const ctx = this.runtime?.currentExecContext;
+    const ctx = this.registerContext;
     if (!ctx || data.length !== 20 * 8) return "E01";
     let nextSp = ctx.operand_stack_pointer;
     for (let i = 0; i < 20; i += 1) {
@@ -532,8 +535,8 @@ export class Debugger implements ExecutionPlugin {
     }
     for (let i = 0; i < 20; i += 1) {
       const val = leHexToU32(data.slice(i * 8, i * 8 + 8))!;
-      if (i >= 4 && ctx.currentFuncBody.localOffsets[i - 4] === undefined) continue;
-      if (!this.writeReg(i, val)) return "E01";
+      if (i >= 4 && ctx.localWordOffset(i - 4) === undefined) continue;
+      if (!this.writeReg(i, val, ctx)) return "E01";
     }
     return "OK";
   }

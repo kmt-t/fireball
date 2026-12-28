@@ -418,6 +418,7 @@ structure Frame where
   functionId : Nat
   pc : Nat
   operands : List Nat
+  locals : List Nat
 
 inductive Stop where
   | yielded (value : Nat)
@@ -943,7 +944,7 @@ theorem refused_call_site (caller : Frame) (rest : List Frame) (width : Nat)
   have failed : ¬ VirqEntry.admit tail body = true := by rw [VirqEntry.admit_iff]; omega
   simp [localContinuation, failed, one_trap, flatten, capture]
 
-example : localContinuation ⟨0, 1, 32, [39]⟩ [] 2
+example : localContinuation ⟨0, 1, 32, [39], []⟩ [] 2
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" =
     .error ⟨0, 1, 32, 7, "capacity"⟩ := by rfl
 
@@ -976,9 +977,9 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
     simp [returnAtBlock, returnTo, owner, head, offset, guard]
   · contradiction
 
-example : returnAtBlock ⟨1, 34, 12⟩ [3] [⟨0, 1, 34, [39]⟩] =
-    some (⟨0, 1, 34, [3, 39]⟩, 12, []) :=
-  return_block_cursor ⟨0, 1, 32, [39]⟩ ⟨0, 1, 34, [39]⟩ [] 2 7
+example : returnAtBlock ⟨1, 34, 12⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
+    some (⟨0, 1, 34, [3, 39], [7]⟩, 12, []) :=
+  return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 7
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12⟩ [3] rfl rfl rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
@@ -1002,9 +1003,9 @@ theorem return_dispatch_once (block : ReturnBlock) (caller : Frame) (rest : List
   | zero => simp [returnDispatch, returnAtBlock, returnTo, owner, head, guard]
   | succ _ ih => simpa only [List.replicate_succ, List.cons_append, returnDispatch] using ih
 
-example : returnDispatch ⟨1, 34, 12⟩ [⟨0, 1, 34, [8]⟩] [none, none, some [34], some [99]] =
-    [(⟨0, 1, 34, [34, 8]⟩, 12, [])] :=
-  (return_dispatch_once ⟨1, 34, 12⟩ ⟨0, 1, 34, [8]⟩ [] [34] 2 [some [99]] rfl rfl).2.1
+example : returnDispatch ⟨1, 34, 12⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
+    [(⟨0, 1, 34, [34, 8], []⟩, 12, [])] :=
+  (return_dispatch_once ⟨1, 34, 12⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl rfl).2.1
 
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/

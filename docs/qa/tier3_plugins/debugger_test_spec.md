@@ -28,7 +28,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-07 | ゲストメモリ書き込み境界外エラー | 範囲外 `addr` 指定 | `M <addr>,<len>:<hex>` 送信 | メモリは更新されず `E01` が返却される | `{MemoryBoundaryCheck}` |
 
 ### 実行制御 & ブレークポイント
-<!-- traceability: {DebuggerInterpreterComposition} {Debug_Integrated} {WasmCodeSectionPC} -->
+<!-- traceability: {DebuggerInterpreterComposition} {Debug_Integrated} {WasmCodeSectionPC} {MultiModule_Support} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -39,6 +39,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-10 | 単一命令ステップ実行 (`s`) | 停止状態 | `s` 送信 | ちょうど 1 命令だけ実行され、PC が進んだ状態で再び `T05thread:01;` で停止する | `{RSPMinimalSet}` |
 | TEST-DBG-11 | プログラム正常終了 | 終端命令実行 | `c` 送信 | プログラム終了時に `W00`（正常終了）が返却される | 状態遷移図 |
 | TEST-DBG-33 | yield 中の再開位置の保存 | 後方分岐、命令数上限、明示的な譲渡、IPC 待ちで中断 | 別の PC を `P0`、`G`、`s`、`c` で指定し、元の PC またはアドレス省略で再開 | 拒否時は `E01` を返し、レジスタ、基本ブロック、注釈位置、待機操作を維持。同一 PC でのステップ後は PC 変更も可能。ループは 0 を返し、ホスト呼出しは 1 回で結果 42 を得る | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-DBG-34 | モジュール間呼出しの停止位置 | 3 モジュールの呼出し列、WASM 関数とホスト関数の再 export | 最深の関数で個別・一括のレジスタ操作を行い、復帰先で再読出し。yield 後にアドレス付き続行とローカル操作を試す | 停止ごとにモジュール、関数、PC が一致し、呼出し元のローカル値 7、10 と復帰位置を維持。WASM では PC 3 を拒否して PC 5 から再開。ホスト関数のローカルは 0 を返し個別書込みを拒否。全経路で結果 42 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### デバッガ協調
 <!-- traceability: {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->

@@ -112,6 +112,12 @@ export class RuntimeStacks {
   }
 }
 
+// TEST-DBG-34: execution and debugger packets must select the same activation.
+export function activeLeaf(ctx: ExecutionContext): ExecutionContext {
+  while (ctx.suspendedChild) ctx = ctx.suspendedChild;
+  return ctx;
+}
+
 export class ExecutionContext {
   // High-frequency logical fields matching {ExecutionContext_Layout}
   current_local_base = 0;
@@ -236,7 +242,7 @@ export class ExecutionContext {
 
   // A suspended cross-module call still owns its live stack prefix.
   bindStackTail(parent?: ExecutionContext, argumentWords = 0): void {
-    while (parent?.suspendedChild) parent = parent.suspendedChild;
+    if (parent) parent = activeLeaf(parent);
     this.operand_stack_base = parent ? parent.operand_stack_pointer - argumentWords : 0;
     this.local_stack_base = parent?.local_stack_pointer ?? 0;
     this.call_stack_base = parent ? parent.call_stack_pointer + 1 : 0;
@@ -331,9 +337,14 @@ export class ExecutionContext {
   }
 
   // Raw untagged local word accessors (shared by Interpreter, JIT, and Debugger)
+  localWordOffset(localIndex: number): number | undefined {
+    // TEST-DBG-34: a re-exported host call can yield without a WASM body.
+    if (this.func_index < this.mod.importedFuncCount) return undefined;
+    return this.currentFuncBody.localOffsets[localIndex];
+  }
+
   readLocalWord(localIndex: number): number {
-    const body = this.currentFuncBody;
-    const off = body.localOffsets[localIndex];
+    const off = this.localWordOffset(localIndex);
     if (off === undefined) return 0;
     return this.localStackWords[this.current_local_base + off] ?? 0;
   }

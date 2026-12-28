@@ -4,6 +4,7 @@ import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import type { RecoveryStrategy } from "../tier1_core/types.ts";
 import {
+  activeLeaf,
   ExecutionContext,
   FLAG_BACKEDGE_PENDING,
   FLAG_EXIT,
@@ -75,11 +76,6 @@ function yieldAt(ctx: ExecutionContext, reason: YieldReason): ExecOutcome {
 function yieldBackedge(ctx: ExecutionContext): ExecOutcome {
   ctx.runtime_flags |= FLAG_YIELD | FLAG_BACKEDGE_PENDING;
   return yieldAt(ctx, YIELD_REASON.backedge);
-}
-
-function activeLeaf(ctx: ExecutionContext): ExecutionContext {
-  while (ctx.suspendedChild) ctx = ctx.suspendedChild;
-  return ctx;
 }
 
 /**

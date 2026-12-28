@@ -66,10 +66,14 @@ graph TD
 | `last_stop_reason` | 直近の停止要因。 | ID値 | 信号番号等 |
 
 #### 仮想レジスタセット（virtual_register_set）
-<!-- traceability: {WasmCodeSectionPC} -->
+<!-- traceability: {WasmCodeSectionPC} {MultiModule_Support} -->
 GDB等の外部クライアントに提示する WASM 仮想レジスタ番号マッピング（`0: pc`, `1: sp`, `2: fp`, `3: tos`, `4..19: local0..15`）は [`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md) を正本とする。
 
 PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode section payload相対オフセットである。命令位置は命令先頭バイトで表す。Code section payload内の関数数、body size、locals宣言を含み、Code sectionより前のファイル位置は含めない。
+
+モジュール間呼出しでは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の再開手順と同じ呼出し列をたどり、レジスタ操作と `debug_stop` のモジュール、関数、PC を決める。トラップ時は確定済みの障害情報を優先する。入口側のブレークポイントは §4.2 の規則で扱う。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.registers_at_resume` はレジスタの参照先と中断した最深のフレームの一致を、`DebugControl.register_write_preserves_callers` は検査済みの書込みによる更新がそのフレームだけに限られることを示す。[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-34 で RSP 応答と停止イベントを照合する。
 
 ## 4. 動的モデル
 

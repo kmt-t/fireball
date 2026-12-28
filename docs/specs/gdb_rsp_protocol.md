@@ -51,7 +51,11 @@ $<payload>#<checksum>
 ---
 
 ## 4. WASM 仮想レジスタ番号マッピング
-<!-- traceability: {ContextPointerRegister} {DebuggerInterpreterComposition} -->
+<!-- traceability: {ContextPointerRegister} {DebuggerInterpreterComposition} {MultiModule_Support} -->
+
+モジュール間の呼出しで停止したときは、次に実行を再開する最深の関数を `g`、`p`、`G`、`P` の対象とする。`s`、`c` のアドレスも同じ関数のモジュールで解釈する。一括書込みの検査と更新は同じフレームに対して行い、呼出し元の復帰 PC、オペランド、ローカル値を保つ。復帰後は復帰先の関数を対象とする。
+
+対象の関数に存在しないローカルは 0 として読み出す。個別書込みは拒否し、一括書込みはその欄が 0 の場合に限り読み飛ばす。再 export されたホスト関数で中断し、WASM 関数本体がない場合は全ローカルにこの規則を適用する。
 
 GDB クライアントが参照するレジスタ番号と、Fireballの実行コンテキスト値の対応：
 

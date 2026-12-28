@@ -60,6 +60,88 @@ test("TEST-VSOC-79: only a committed entry change retires module-local debug set
   sys.destroy();
 });
 
+for (const singleStep of [false, true]) {
+  test(`TEST-DBG-27: only the guest task executes RSP commands, step=${singleStep}`, () => {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos, debugger: dbg, debuggerStream: stream } = sys;
+    assert.ok(dbg && stream);
+    const type = { params: [], results: [VALTYPE_I32] } as const;
+    const calls: (number | undefined)[] = [];
+    sys.hostCalls.register("test", "one", () => {
+      calls.push(coos.getCurrentTask()?.id);
+      return { kind: "ok", value: 1 };
+    }, type);
+    const body = new CodeBuilder().i32Const(41);
+    if (singleStep) body.call(1).op(OP.DROP);
+    const wasm = emitWasmModule({
+      types: [type],
+      imports: [
+        { module: "test", name: "one", kind: "func", typeIndex: 0 },
+        { module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 },
+      ],
+      functions: [{ typeIndex: 0, locals: [], exportName: "f",
+        body: body.call(0).op(OP.I32_ADD).bytes }],
+    });
+    assert.ok(vsoc.load(wasm).ok);
+    assert.ok(dbg.addBreakpoint(3));
+    const task = sys.runGuest("guest", "f");
+    assert.ok(task.ok);
+    coos.runUntilIdle(12);
+    assert.equal(vsoc.executionState, "breakpoint_hit");
+    assert.equal(vsoc.currentExecContext?.ip, 3);
+    const entry = vsoc.activeExportId;
+    assert.ok(entry);
+    if (singleStep) {
+      stream.pushInput(formatRspPacket("s"));
+      coos.runUntilIdle(32);
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+      assert.equal(vsoc.currentExecContext?.ip, 5);
+      assert.equal(vsoc.activeExportId, entry);
+      assert.deepEqual(calls, []);
+      stream.clearOutput();
+    }
+    stream.pushInput(formatRspPacket("c"));
+    coos.runUntilIdle(32);
+    assert.equal(stream.getOutput(), "+" + formatRspPacket("W00"));
+    assert.deepEqual(calls, [task.value]);
+    assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+    assert.equal(coos.getTaskState(task.value), null);
+    sys.destroy();
+    assert.equal(stream.getOutput(), "+" + formatRspPacket("W00"));
+  });
+}
+
+test("TEST-DBG-27: a second stop holds the guest and an obsolete command cannot drive a direct call", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc, coos, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  assert.ok(vsoc.load(valid).ok);
+  assert.ok(dbg.addBreakpoint(3));
+  assert.ok(dbg.addBreakpoint(5));
+  assert.ok(sys.runGuest("guest", "f").ok);
+  coos.runUntilIdle(12);
+  stream.pushInput(formatRspPacket("c"));
+  coos.runUntilIdle(24);
+  assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+  assert.deepEqual(vsoc.lastOutcome, { kind: "pause", pc: 5, reason: "breakpoint" });
+  stream.clearOutput();
+  stream.pushInput(formatRspPacket("s"));
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "+");
+  assert.equal(vsoc.currentExecContext?.ip, 5);
+  assert.ok(vsoc.load(nextEntry).ok);
+  assert.equal(vsoc.prepareExport("f"), null);
+  coos.runUntilIdle(24);
+  assert.equal(stream.getOutput(), "+" + formatRspPacket("E01"));
+  assert.equal(vsoc.currentExecContext?.ip, 3);
+  stream.clearOutput();
+  stream.pushInput(formatRspPacket("c"));
+  coos.runUntilIdle(24);
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [7] });
+  assert.equal(stream.getOutput(), "+" + formatRspPacket("W00"));
+  sys.destroy();
+});
+
 test("TEST-DBG-24: a local final step still needs an RSP exit reply at shutdown", () => {
   const sys = createSystem({ mode: "debug" });
   const { vsoc, debugger: dbg, debuggerStream: stream } = sys;

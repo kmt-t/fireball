@@ -189,7 +189,7 @@ function registerDedicatedHostCalls(
   }, { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
 }
 
-function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, ringSink: RuntimeEventSink | null) {
+function createExecutionPlugin(config: SystemConfig, options: CreateSystemOptions, ringSink: RuntimeEventSink | null, guest: GuestSlot) {
   let plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN;
   let jit: Wasm32JitPlugin | null = null;
   let dbg: Debugger | null = null;
@@ -205,7 +205,7 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
     plugin = jit;
   } else if (config.features.enableDebugger) {
     dbgStream = new InMemoryDebuggerStream();
-    dbg = new Debugger(config, dbgStream);
+    dbg = new Debugger(config, dbgStream, undefined, () => guest.active?.entryId);
     plugin = dbg;
   }
 
@@ -216,47 +216,53 @@ interface GuestSlot {
   reclaimPlatform?: (id: TaskId) => void;
   readonly index: number;
   executing?: boolean;
-  active?: VmBinding & { readonly isCurrent: () => boolean };
+  active?: VmBinding & { readonly isCurrent: () => boolean; entryId?: symbol };
+}
+
+function ownsEntry(vsoc: VsocRuntime, entryId: symbol | undefined): boolean {
+  // TEST-VSOC-78: the first slice needs an idle entry, later slices need this exact call.
+  return entryId === undefined ? !vsoc.exportBusy : vsoc.atSafePoint && vsoc.activeExportId === entryId;
 }
 
 function createRunGuest(
   coos: CoosKernel,
   ipc: IpcRouter,
-  current: () => VsocRuntime,
+  current: () => Pick<ReturnType<typeof createRuntime>, "vsoc" | "dbg">,
   memory: RuntimeMemory,
   guest: GuestSlot,
 ): SystemHandle["runGuest"] {
   return (name, exportName, args = [], role = "runtime", receiveUri) => {
     if (guest.active) return err("duplicate_task");
-    const vsoc = current();
+    const { vsoc, dbg } = current();
     if (vsoc.destroyed) return err("task_not_found");
     if (vsoc.executionState === "trapped") return err("guest_trapped");
     if (vsoc.exportBusy) return err("guest_busy");
     if (receiveUri !== undefined) ipc.assertGuestReceiver(receiveUri, role);
-    let entryId: symbol | undefined;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
-      // TEST-VSOC-78: check ownership before changing the caller or consuming interrupts.
-      // The first slice needs an idle entry, later slices need this exact call.
-      if (entryId === undefined) {
-        if (vsoc.exportBusy) return "done";
-      } else if (!vsoc.atSafePoint || vsoc.activeExportId !== entryId) {
-        return "done";
-      }
+      const binding = guest.active;
+      assert.ok(binding && binding.taskId === id);
+      const { entryId } = binding;
+      if (!ownsEntry(vsoc, entryId)) return "done";
+      // TEST-DBG-27: a scheduling turn alone does not release a debug stop.
+      const action = dbg?.taskAction(entryId);
+      if (action === "stopped") return "yield";
       if (!memory.hasTaskHeap()) throw new Error("Guest lost its task heap");
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
       vsoc.deliverFromCoos(coos);
       guest.executing = true;
       try {
         const prep = entryId === undefined ? vsoc.prepareExport(exportName, args) : null;
-        const outcome = prep ?? vsoc.resume(1_000_000, false, true);
+        assert.ok(prep?.kind !== "busy", "Guest entry became busy during dispatch");
+        let outcome = prep ?? (action === "step" ? vsoc.stepInstruction() : vsoc.resume(1_000_000, false, true));
         // Only the outer export relinquishes the COOS task and its reply obligation.
-        if (outcome.kind === "returned" && coos.currentTaskHasTransaction()) {
-          vsoc.trapUnrepliedReturn();
+        if (outcome?.kind === "returned" && coos.currentTaskHasTransaction()) {
+          outcome = vsoc.trapUnrepliedReturn();
         }
-        if (outcome.kind !== "yield" && outcome.kind !== "pause") return "done";
-        entryId = vsoc.activeExportId;
-        assert.ok(entryId, "Suspended guest must retain its export identity");
+        binding.entryId = vsoc.activeExportId;
+        dbg?.finishTaskSlice(action, outcome);
+        if (outcome && outcome.kind !== "yield" && outcome.kind !== "pause") return "done";
+        assert.ok(binding.entryId, "Suspended guest must retain its export identity");
         return "yield";
       } finally {
         guest.executing = false;
@@ -425,7 +431,7 @@ function createRuntime(
   const metadata = env.acquireMetadata();
   let candidate: VsocRuntime | undefined;
   try {
-    const plugins = createExecutionPlugin(config, options, ringSink);
+    const plugins = createExecutionPlugin(config, options, ringSink, guest);
     const interpreter = new WasmInterpreter(
       config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, logger,
     );
@@ -461,7 +467,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   let stopping = false;
   let pendingExit: GuestExitAction | undefined;
   let current: ReturnType<typeof createRuntime>;
-  const runGuest = createRunGuest(coos, ipc, () => current.vsoc, memory, guest);
+  const runGuest = createRunGuest(coos, ipc, () => current, memory, guest);
 
   function requestGuestExit(caller: TaskId | undefined, action: GuestExitAction): number {
     if (action === "restart" && !boot) return ERRNO_NOSYS;

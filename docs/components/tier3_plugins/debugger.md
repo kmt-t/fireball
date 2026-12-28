@@ -122,7 +122,11 @@ sequenceDiagram
 ```
 
 ### 4.2 状態遷移図
-<!-- traceability: {ResourceLifecycle} {OneRuntimeOneGuest} {Debug_Standard_Env} -->
+<!-- traceability: {ResourceLifecycle} {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->
+
+入口呼出しの再開権限は一つの実行主体に限る。ゲストタスクが保持する呼出しでは、デバッガは `s` と `c` を受け付け、ゲストタスクがその要求に従って命令を実行する。タスクに属さない直接呼出しではデバッガが実行できる。ブレークポイント停止中と単一ステップ後は、再度スケジュールされても次の実行要求まで命令を進めない。`c` は協調 yield をまたいで有効であり、停止または終了したときに結果を一度返す。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.exclusive` は再開権限の一意性、`single_step` と `stopped_preserved` は任意の実行順での単一ステップと停止の維持を扱う。`task_continue` はゲストの実行前後にデバッガを動かした場合を扱う。実際の命令、タスクの識別と応答は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-27 で照合する。
 
 セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。その呼出しが失効していたら `E01` を返す。
 

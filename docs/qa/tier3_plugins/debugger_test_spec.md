@@ -40,12 +40,14 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-11 | プログラム正常終了 | 終端命令実行 | `c` 送信 | プログラム終了時に `W00`（正常終了）が返却される | 状態遷移図 |
 
 ### デバッガ協調
+<!-- traceability: {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-DBG-12 | デバッグ無効時のゼロオーバーヘッド | デバッガ未接続 | 通常構成を実行 | 通常構成はデバッガを保持せず、デバッグ分岐のない実行経路を維持する | `{DebuggerInterpreterComposition}` |
 | TEST-DBG-13 | アタッチ中のインタープリタ専用実行 | `Interpreter + Debugger` 構成でデバッガアタッチ | 実行 | アタッチ中は常にインタープリタが実行され、JITへの動的切替もハンドラテーブル切替も発生しない | `{DebuggerInterpreterComposition}` |
 | TEST-DBG-15 | メモリassertの値照合 | ゲストメモリと期待バイト値を登録済み | 実行後のメモリを検査する | 一致する条件は違反なし、不一致のアドレス・期待値・実値を違反として記録する | `{Debug_Integrated}`、[`requirement_list.md`](docs/requires/requirement_list.md) |
+| TEST-DBG-27 | 入口呼出しの再開権限 | ゲストタスクを PC 3 で停止 | `s` の後に両タスクを繰り返し実行し、`c` で再開。協調 yield とホスト呼出しも挟む | PC 5 で停止を保ち、ホスト呼出しはゲストタスクで実行される。正常終了時は結果 42 と W00 が一度だけ得られる | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### 実ソケット GDB RSP リモート接続・対話セッション
 <!-- traceability: {RSP_Transport_Selectable} -->

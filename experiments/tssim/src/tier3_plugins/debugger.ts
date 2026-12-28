@@ -18,8 +18,10 @@ import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
  * - 20 virtual 32-bit LE registers (0: pc, 1: sp, 2: fp=0, 3: tos, 4..19: local0..15).
  */
 export type DebuggerState = "disabled" | "stopped" | "running" | "terminated";
+type TaskAction = "step" | "continue" | "stopped";
 
 export interface ExecutionControl {
+  readonly atSafePoint: boolean;
   readonly activeExportId: symbol | undefined;
   readonly lastOutcome: ExecOutcome | null;
   readonly executionTrap: Extract<ExecOutcome, { kind: "trap" }> | null;
@@ -143,11 +145,15 @@ export class Debugger implements ExecutionPlugin {
   private taskId: TaskId | null = null;
   private inTaskSlice = false;
   private continuing: symbol | undefined;
+  private readonly taskEntry: () => symbol | undefined;
+  private taskControl?: { entry: symbol; action: TaskAction; reply: boolean };
   private continueQuantum = 10_000;
   lastStopSignal = 5; // SIGTRAP
 
-  constructor(config: SystemConfig, sink: DebuggerSink, events?: RuntimeEventSink) {
+  constructor(config: SystemConfig, sink: DebuggerSink, events?: RuntimeEventSink,
+    taskEntry: () => symbol | undefined = () => undefined) {
     this.config = config;
+    this.taskEntry = taskEntry;
     this.sink = sink;
     this.events = events;
     this.assembler = new RspFrameAssembler(config.debugPacketSize);
@@ -187,6 +193,7 @@ export class Debugger implements ExecutionPlugin {
     }
     this.runtime = null;
     this.continuing = undefined;
+    this.taskControl = undefined;
     this.debugState = "terminated";
     while (this.txPending.length > 0) {
       const before = this.txPending.length;
@@ -271,6 +278,28 @@ export class Debugger implements ExecutionPlugin {
     return res;
   }
 
+  // TEST-DBG-27: only the owner may drive this invocation. Keep its task
+  // identity across host calls and leave transport I/O to the debugger task.
+  taskAction(entry: symbol | undefined): TaskAction | undefined {
+    const control = this.taskControl;
+    return control && control.entry === entry ? control.action : undefined;
+  }
+
+  finishTaskSlice(action: Exclude<TaskAction, "stopped"> | undefined, outcome: ExecOutcome | null): void {
+    if (action === "continue" && outcome?.kind === "yield") return;
+    if (action === undefined && outcome?.kind !== "pause") return;
+    const entry = this.taskEntry();
+    const reply = this.taskControl?.reply;
+    this.taskControl = entry ? { entry, action: "stopped", reply: false } : undefined;
+    this.skipBreakpointOnce = false;
+    if (action === undefined) return;
+    if (reply) {
+      this.txPending += formatRspPacket(this.finishExecutionCommand(outcome, action === "step" ? 3 : 1));
+    } else {
+      this.finishLocalStep(outcome);
+    }
+  }
+
   private finishExecutionCommand(outcome: ExecOutcome | null, stopReason: 1 | 3): string {
     this.continuing = undefined;
     if (outcome?.kind === "returned" || outcome?.kind === "exit") {
@@ -280,7 +309,7 @@ export class Debugger implements ExecutionPlugin {
     }
     this.lastStopSignal = 5;
     this.debugState = "stopped";
-    this.emitStop(stopReason);
+    if (outcome?.kind !== "pause" && outcome?.kind !== "trap") this.emitStop(stopReason);
     return "T05thread:01;";
   }
 
@@ -330,15 +359,37 @@ export class Debugger implements ExecutionPlugin {
     this.emitStop(2);
   }
 
+  /** For a task-owned entry the step runs on its next turn, without an RSP reply. */
   stepInstruction(): ExecOutcome | null {
-    if (!this.runtime) return null;
+    if (!this.runtime?.atSafePoint || this.continuing) return null;
     if (this.runtime.executionTrap) return this.runtime.executionTrap;
+    const entry = this.runtime.activeExportId;
+    if (!entry || this.taskPending()) return null;
     this.debugState = "running";
     this.skipBreakpointOnce = true;
+    if (this.taskEntry() === entry) {
+      this.taskControl = { entry, action: "step", reply: false };
+      return null;
+    }
     const outcome = this.runtime.stepInstruction();
+    this.finishLocalStep(outcome);
+    return outcome;
+  }
+
+  private finishLocalStep(outcome: ExecOutcome | null): void {
     this.debugState = outcome && (outcome.kind === "returned" || outcome.kind === "exit") ? "terminated" : "stopped";
     if (this.debugState === "stopped") this.emitStop(3);
-    return outcome;
+  }
+
+  private taskPending(): boolean {
+    const control = this.taskControl;
+    if (!control || control.action === "stopped") return false;
+    if (control.entry === this.runtime?.activeExportId && control.entry === this.taskEntry()) return true;
+    this.taskControl = undefined;
+    this.skipBreakpointOnce = false;
+    this.debugState = "stopped";
+    if (control.reply) this.txPending += formatRspPacket("E01");
+    return false;
   }
 
   /**
@@ -346,7 +397,7 @@ export class Debugger implements ExecutionPlugin {
    * and process at most one framed RSP packet.
    */
   poll(): boolean {
-    if (!this.runtime) return false;
+    if (!this.runtime?.atSafePoint || this.continuing || this.taskPending()) return false;
     if (this.txPending.length > 0 && !this.queueWrite("")) {
       return true;
     }
@@ -500,6 +551,10 @@ export class Debugger implements ExecutionPlugin {
     }
     this.debugState = "running";
     this.skipBreakpointOnce = true;
+    if (this.taskEntry() === this.runtime.activeExportId) {
+      this.taskControl = { entry: this.runtime.activeExportId, action: step ? "step" : "continue", reply: true };
+      return null;
+    }
     if (!step && this.inTaskSlice) {
       this.continuing = this.runtime.activeExportId;
       return null;

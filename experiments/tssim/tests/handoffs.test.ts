@@ -383,6 +383,46 @@ test("TEST-DBG-30: shutdown takes over a blocked ACK and exit reply exactly once
   assert.deepEqual(tails, ["+$W00#b7"]);
 });
 
+for (const command of ["c", "s"]) {
+  for (const recovers of [true, false]) {
+    test(`TEST-DBG-32: first exit write throws, command=${command}, recovers=${recovers}`, () => {
+      const sys = createSystem({ mode: "debug" });
+      const { vsoc, coos, debugger: dbg } = sys;
+      assert.ok(dbg && vsoc.load(valid).ok);
+      assert.equal(vsoc.prepareExport("f"), null);
+      if (command === "s") assert.equal(dbg.stepInstruction(), null);
+      const input = [formatRspPacket(command)];
+      const tails: string[] = [];
+      const attempts: string[] = [];
+      let output = "";
+      assert.ok(dbg.attach(vsoc, {
+        readChunk: () => input.shift() ?? null,
+        write(data) {
+          if (data.includes("W00")) {
+            attempts.push(data);
+            if (attempts.length === 1 || !recovers) throw new Error("exit write failed");
+          }
+          output += data;
+        },
+        close(pending) { tails.push(pending); },
+      }).ok);
+      coos.runUntilIdle(12);
+      assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+      // Continue sends the ACK separately. A final step writes it with the exit frame.
+      const pending = command === "c" ? "$W00#b7" : "+$W00#b7";
+      assert.deepEqual(attempts, [pending]);
+      assert.equal(output, command === "c" ? "+" : "");
+      sys.destroy();
+      sys.destroy();
+      assert.deepEqual(attempts, [pending, pending]);
+      assert.deepEqual(tails, [recovers ? "" : pending]);
+      assert.equal(output + tails[0], "+$W00#b7");
+      assert.deepEqual(dbg.shutdownFailures, { write: !recovers, close: false });
+      assert.equal(coos.state, "shutdown");
+    });
+  }
+}
+
 test("TEST-DBG-24: a local final step still needs an RSP exit reply at shutdown", () => {
   const sys = createSystem({ mode: "debug" });
   const { vsoc, debugger: dbg, debuggerStream: stream } = sys;

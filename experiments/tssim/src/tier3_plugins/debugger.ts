@@ -243,10 +243,11 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private queueWrite(data: string): boolean {
-    const payload = this.txPending + data;
-    const written = this.sink.write(payload);
-    if (typeof written === "number" && written < payload.length) {
-      this.txPending = payload.slice(Math.max(0, written));
+    // TEST-DBG-32: if write throws, shutdown still owns the entire unacknowledged reply.
+    this.txPending += data;
+    const written = this.sink.write(this.txPending);
+    if (typeof written === "number" && written < this.txPending.length) {
+      this.txPending = this.txPending.slice(Math.max(0, written));
       return false;
     }
     this.txPending = "";

@@ -128,6 +128,14 @@ structure Tx where
 def write (tx : Tx) (capacity : Nat) : Tx :=
   ⟨tx.sent ++ tx.pending.take capacity, tx.pending.drop capacity⟩
 
+-- TEST-DBG-32. Queue the reply before calling the transport. An exception
+-- (none) acknowledges no bytes, including the newly queued ones.
+def queueWrite (tx : Tx) (data : List UInt8) (accepted : Option Nat) : Tx :=
+  let queued := { tx with pending := tx.pending ++ data }
+  match accepted with
+  | none => queued
+  | some n => write queued n
+
 def taskDone (terminated : Bool) (tx : Tx) : Bool :=
   terminated && tx.pending.isEmpty
 
@@ -145,6 +153,13 @@ theorem preserve_reply (tx : Tx) (turns : List Nat) :
       simp [write, List.append_assoc]
     · rw [suffix]
       simp [write, List.drop_drop]
+
+-- The empty list of retries also covers an immediate handoff to close.
+theorem retry_after_exception (tx : Tx) (data : List UInt8) (retries : List Nat) :
+    let final := retries.foldl write (queueWrite tx data none)
+    final.sent ++ final.pending = tx.sent ++ (tx.pending ++ data) ∧
+      final.pending = (tx.pending ++ data).drop retries.sum := by
+  exact preserve_reply { tx with pending := tx.pending ++ data } retries
 
 -- No assumption of eventual progress. Only the accepted prefix may be
 -- discarded, and the task can finish exactly when the entire reply fits.

@@ -52,6 +52,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-29 | 停止抑止の有効範囲 | 再 export した `sched_yield` で中断し、PC 3・5 にブレークポイントを設定 | `c` の保留中または完了後、`s` またはローカルステップの完了後に、同じモジュールの別の関数を呼ぶ | いずれも PC 3 で停止する。保留中の旧 `c` は E01 を返し、新しい `c` で PC 5 まで進んで停止する | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-DBG-30 | 完走後の部分送信 | 直接実行の `c`・`s` とゲストタスクの `c` で完走 | 送信を 1 回 2 バイトに制限し、途中で 0 バイトにしてから再開する。ACK から送信不能のまま全体終了する場合も試す | 未送信中はタスクが残り、次のコマンドを読まない。通常は全体終了前に `+$W00#b7` を一度だけ渡してタスクが終了する。送信不能時は切断処理に全量を一度だけ渡す | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-DBG-31 | 別モジュールからの復帰時の停止 | 入口の call（PC 3）と復帰先（PC 5）にブレークポイントを設定 | `s` で別モジュールの関数に入り、直接実行とゲストタスクで `c` を送る。ローカルステップ後の再開も試す | PC 5 で停止し、次の `c` で結果 42 と W00 を得る | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-DBG-32 | 終了応答の初回書込み例外 | 直接実行の `c` と最終命令の `s` で完走 | W00 を含む最初の書込みで例外を発生させ、全体終了時の再送を成功または失敗させる | `c` では終了応答だけ、`s` では ACK と終了応答を再送する。再送失敗時は同じ未送信分を切断処理に一度だけ渡し、COOS が停止する | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### 実ソケット GDB RSP リモート接続・対話セッション
 <!-- traceability: {RSP_Transport_Selectable} -->

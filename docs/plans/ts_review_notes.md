@@ -2,6 +2,27 @@
 
 バックログ（[backlog_list.md](docs/plans/backlog_list.md)） の Phase 1 で使う作業メモ。初回は `e81f7005` の親から `47cccdc7` とその作業ツリーまでの Lean 変更を手掛かりに、要求（[requirement_list.md](docs/requires/requirement_list.md)） の UnifiedAccessModel、OwnershipTransfer、IPCRouter と各層の実装を照合した。会話だけで保留した項目の網羅性は未確認。定理名はモデルで成立する性質を指す。TS の確認範囲は各項に記す。
 
+## 2026-12-28 インタープリタレビューの引き継ぎ
+
+**再開位置**　今回の指摘 1〜4 はすべて修正・検証済み。次は [backlog_list.md](docs/plans/backlog_list.md) の優先順に従い、下記 M1 の再現手順を現行の Node.js 環境で試す。M2 の旧ビューを同時に保持し、新しい貸与の初期値と返却済みビューからの書込みを別々に確認する。M1〜M3 の初回再現は今回再試験していない。
+
+| 以前からの残件 | 状態 | 再開時の確認点 |
+| --- | --- | --- |
+| M1〜M3 | TS 部品で再現済み、修正未着手 | 貸与時の初期化、旧ビューの寿命、世代巡回。ゲスト経由の到達性は未確認 |
+| M4・M5 | 実装経路の確認待ち | 写像容量の事前検査と割当て側の保証、現在タスクがない場合の権限判定 |
+| D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
+
+### 今回修正した指摘
+
+| 番号 | 最初に確認した差分と修正 | コミット | 回帰試験 |
+| --- | --- | --- | --- |
+| 1 | トラップ復旧後に古い復帰 PC から実行できた。再開と単一ステップで入口呼出しの識別子を確認する | `5855adf2` | TEST-VSOC-82（[runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)） |
+| 2 | yield 中の PC 変更でブロックと注釈位置が食い違った。異なる PC を指定する RSP パケットを更新前に拒否する | `02dbf5c4` | TEST-DBG-33（[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md)） |
+| 3 | モジュール間のステップで呼出し元の PC とローカル値が見えた。レジスタ操作と停止通知で最深の呼出し先を使う | `eb618a0a` | TEST-DBG-34（[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md)） |
+| 4 | コールバックで拡張した後も中断中の実行コンテキストが旧サイズを返した。束縛先のメモリ実体から現在長を読む | `87f245fe` | TEST-INTP-100（[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md)） |
+
+**確認範囲**　[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) のモジュール間呼出し、スタック、分岐・復帰と JIT への引渡し、および TEST-JITR-138（[jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)） のトレース計数を確認した。今回の 4 件は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean)・[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の命題と TS の実行試験を照合した。Tier 2 全体の網羅性、製品 C++、実機の検証は未完了。
+
 ## 未対応
 
 ### M1　新しい貸与に旧内容が見える
@@ -31,7 +52,7 @@ M1〜M3 は Bun でメモリ部品を直接呼び出した結果。ゲストか�
 
 | 項目 | Lean と TS の対応 | 次に確認すること |
 | --- | --- | --- |
-| M4　写像の容量不足 | Commit.Pages.insufficient_ptes（[Commit.lean](experiments/lean4/Fireball/Commit.lean)）。onMapPage（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） は連続ページ不足で戻り、mapShared（[vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts)） は旧写像を外した後、ページごとに挿入を assert する。 | vMMIO（[runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md)） の上限から不足が到達不能か確認する。到達可能なら仮想ページ不足と PTE が 1 件不足する場合を分け、写像要求の拒否時に旧写像・予約・所有権が変わらないか試す。 |
+| M4　写像の容量不足 | Commit.Pages.insufficient_ptes（[Commit.lean](experiments/lean4/Fireball/Commit.lean)）。[vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) の `install` は旧写像を外す前に `canInstall` で容量を検査する。[create_system.ts](experiments/tssim/src/composition/create_system.ts) の `onMapPage` は `allocAndMapShm` の成功を assert する。 | [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の上限と割当て済み領域の組合せから不足が到達不能か確認する。到達可能なら仮想ページ不足と PTE が 1 件不足する場合を分け、拒否時の旧写像・予約・所有権を確認する。 |
 | M5　実行主体と貸与先の確定 | Access.authenticated、non_amplification（[Access.lean](experiments/lean4/Fireball/Access.lean)）。checkOwnerAuthority（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は現在タスクがない場合も有効な申告 ID を受け付ける。 | メモリ契約（[system_memory.md](docs/components/tier1_interface/system_memory.md)） に沿ってホストの管理操作とタスク経由の操作を区別する。文脈なしの呼出し、他者 ID、未許可の再貸与が外部入口から通らないか調べる。 |
 
 ## 判断待ち
@@ -44,7 +65,7 @@ M1〜M3 は Bun でメモリ部品を直接呼び出した結果。ゲストか�
 
 ## 対応済みの範囲
 
-以下は既存の TS 試験で扱っている部分。今回の棚卸しでは再実行していない。追加の保留事項には上の区分で番号を付け、解消したら該当する試験をここに記す。
+以下は初回の棚卸しで確認した既存の TS 試験の範囲。追加の保留事項には上の区分で番号を付け、解消したら該当する試験をここに記す。
 
 | Lean の参照先 | TS の対応箇所と確認範囲 |
 | --- | --- |

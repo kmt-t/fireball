@@ -56,8 +56,10 @@ export type HostCallResult =
   | { readonly kind: "exit"; readonly code: number }
   | IpcTrap;
 
+type HostCallArgs = readonly (number | bigint)[];
+
 export type HostCallHandler = (
-  args: readonly (number | bigint)[],
+  args: HostCallArgs,
   memory: VmmioSpace,
   callerTaskId: TaskId | undefined,
   // Interpreter metadata only. Never decoded from guest arguments.
@@ -149,7 +151,7 @@ export class HostCallBridge {
   invoke(
     moduleName: string,
     fieldName: string,
-    args: readonly (number | bigint)[],
+    args: HostCallArgs,
     memory: VmmioSpace,
     callerTaskId?: TaskId,
     caller?: ExecutionContext,
@@ -404,6 +406,16 @@ function dispatchIpc(
   return handleIpcReply(a1, a2, a3, memory, callerTaskId, deps.ipc, lastReceived);
 }
 
+function dispatchGuestExit(
+  op: typeof SYS_HALT | typeof SYS_RESET,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+): HostCallResult {
+  const status = deps.requestGuestExit?.(callerTaskId, op === SYS_HALT ? "halt" : "restart") ?? ERRNO_NOSYS;
+  // Only rejection returns to the old instruction stream.
+  return status === ERRNO_SUCCESS ? { kind: "exit", code: 0 } : { kind: "ok", value: status };
+}
+
 function wasiNameForSyscall(op: number): string | null {
   switch (op) {
     case WASI_FD_WRITE: return "fd_write";
@@ -416,6 +428,23 @@ function wasiNameForSyscall(op: number): string | null {
   }
 }
 
+function dispatchWasi(
+  op: number,
+  args: HostCallArgs,
+  memory: VmmioSpace,
+  callerTaskId: TaskId | undefined,
+  deps: SyscallDispatchDeps,
+): HostCallResult {
+  const wasiName = wasiNameForSyscall(op);
+  if (wasiName === null) return { kind: "ok", value: ERRNO_NOSYS };
+  const forwarded = args.slice(1);
+  const res = deps.bridge.invoke("wasi_snapshot_preview1", wasiName, forwarded, memory, callerTaskId);
+  if (op === WASI_PROC_EXIT && (!res.ok || (res.value.kind !== "exit" && res.value.kind !== "trap"))) {
+    return { kind: "trap", message: "proc_exit did not terminate" };
+  }
+  return res.ok ? res.value : { kind: "ok", value: ERRNO_NOSYS };
+}
+
 function forbiddenVirqWait(): HostCallResult {
   return { kind: "trap", message: "vIRQ handler cannot wait or yield" };
 }
@@ -426,39 +455,30 @@ export function cooperativeYield(onYield?: () => void, caller?: ExecutionContext
   return { kind: "yield", value: ERRNO_SUCCESS };
 }
 
+function syscallWord(value: number | bigint | undefined): number {
+  return Number(value ?? 0) >>> 0;
+}
+
 export function createFireballCallDispatcher(
   deps: SyscallDispatchDeps,
   lastReceived: (IpcMessage | undefined)[] = new Array<IpcMessage | undefined>(deps.maxTasks + 1).fill(undefined),
 ): HostCallHandler {
   return (args, memory, callerTaskId, caller): HostCallResult => {
-    const op = Number(args[0] ?? 0) >>> 0;
-    const a0 = Number(args[1] ?? 0) >>> 0;
-    const a1 = Number(args[2] ?? 0) >>> 0;
-    const a2 = Number(args[3] ?? 0) >>> 0;
-    const a3 = Number(args[4] ?? 0) >>> 0;
+    const op = syscallWord(args[0]);
+    const a0 = syscallWord(args[1]);
+    const a1 = syscallWord(args[2]);
+    const a2 = syscallWord(args[3]);
+    const a3 = syscallWord(args[4]);
     if (op === SYS_YIELD) return cooperativeYield(deps.onYield, caller);
     // IPC may transfer ownership even before the first suspension.
     if (caller?.inVirqHandler && (op === IPC_SEND || op === IPC_RECV)) return forbiddenVirqWait();
-    if (op === SYS_HALT || op === SYS_RESET) {
-      const status = deps.requestGuestExit?.(callerTaskId, op === SYS_HALT ? "halt" : "restart") ?? ERRNO_NOSYS;
-      // Only rejection returns to the old instruction stream.
-      return status === ERRNO_SUCCESS ? { kind: "exit", code: 0 } : { kind: "ok", value: status };
-    }
+    if (op === SYS_HALT || op === SYS_RESET) return dispatchGuestExit(op, callerTaskId, deps);
     if (op >= MMIO_READ32 && op <= MMIO_BULK_WRITE) {
       return dispatchMmio(op, a0, a1, a2, memory, callerTaskId);
     }
     if (op >= IPC_SEND && op <= IPC_REPLY) {
       return dispatchIpc(op, a0, a1, a2, a3, memory, callerTaskId, deps, lastReceived);
     }
-    const wasiName = wasiNameForSyscall(op);
-    if (wasiName !== null) {
-      const forwarded = args.slice(1);
-      const res = deps.bridge.invoke("wasi_snapshot_preview1", wasiName, forwarded, memory, callerTaskId);
-      if (op === WASI_PROC_EXIT && (!res.ok || (res.value.kind !== "exit" && res.value.kind !== "trap"))) {
-        return { kind: "trap", message: "proc_exit did not terminate" };
-      }
-      return res.ok ? res.value : { kind: "ok", value: ERRNO_NOSYS };
-    }
-    return { kind: "ok", value: ERRNO_NOSYS };
+    return dispatchWasi(op, args, memory, callerTaskId, deps);
   };
 }

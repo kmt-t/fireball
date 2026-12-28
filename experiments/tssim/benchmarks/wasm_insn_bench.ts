@@ -32,6 +32,7 @@ interface BenchCase {
 
 function runToCompletion(sys: ReturnType<typeof createSystem>, fn: string, args: readonly number[]): ExecOutcome {
   let out = sys.vsoc.callExport(fn, [...args]);
+  assert.ok(out.kind !== "busy", "Previous invocation did not finish");
   while (out.kind === "yield") out = sys.vsoc.resume();
   return out;
 }

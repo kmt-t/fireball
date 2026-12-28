@@ -16,6 +16,7 @@ import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emi
 
 function runToDone(sys: ReturnType<typeof createSystem>, fn: string, args: readonly WasmValue[]): ExecOutcome {
   let out = sys.vsoc.callExport(fn, [...args]);
+  assert.ok(out.kind !== "busy", "Previous invocation did not finish");
   while (out.kind === "yield") out = sys.vsoc.resume();
   return out;
 }

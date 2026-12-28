@@ -1033,6 +1033,59 @@ test("TEST-PROF-19: accept equal times but reject a full turn of child time", ()
   assert.equal(full.edgeCounts.find(65536 + 2), 2);
 });
 
+test("TEST-VSOC-78: refusing a second export preserves the continuation and both observation streams", () => {
+  const mod = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "f",
+        body: new CodeBuilder().i32Const(42).call(0).op(OP.I32_ADD).bytes },
+      { typeIndex: 0, locals: [], exportName: "g", body: new CodeBuilder().i32Const(7).bytes },
+    ],
+  });
+  function run(enableObservability: boolean, attempt: boolean) {
+    let ticks = 0n;
+    const log: ProfileLogRecord[] = [];
+    const sys = createSystem({
+      config: { features: { enableObservability, enableProfiler: true, enableJit: false, enableDebugger: false } },
+      clock: () => ticks++,
+      logger: { logEvent: (_, eventId, functionId, callId, tick32) => log.push({ eventId, functionId, callId, tick32 }) },
+    });
+    const { vsoc, eventRing } = sys;
+    assert.ok(vsoc.load(mod, 1).ok);
+    assert.equal(vsoc.callExport("f").kind, "yield");
+    if (attempt) {
+      const stop = vsoc.lastOutcome;
+      const before = ticks;
+      assert.deepEqual(vsoc.callExport("g"), { kind: "busy" });
+      assert.deepEqual(vsoc.prepareExport("missing"), { kind: "busy" });
+      assert.deepEqual(sys.runGuest("second", "g"), { ok: false, error: "guest_busy" });
+      assert.equal(vsoc.lastOutcome, stop);
+      assert.equal(vsoc.executionState, "paused");
+      assert.equal(ticks, before);
+    }
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+    assert.deepEqual(vsoc.callExport("g"), { kind: "returned", values: [7] });
+    assert.deepEqual(log.map(r => [r.eventId, r.functionId, r.callId]), [
+      [PROF_LOG_FUNCTION_ENTER, 1, 1], [PROF_LOG_FUNCTION_EXIT, 1, 1],
+      [PROF_LOG_FUNCTION_ENTER, 2, 3], [PROF_LOG_FUNCTION_EXIT, 2, 3],
+    ]);
+    const report = aggregateProfileRecords(log);
+    assert.equal(report.functions.find(1)?.calls, 1);
+    assert.equal(report.functions.find(2)?.calls, 1);
+    assert.equal(report.edgeCounts.size, 0);
+    assert.equal(report.unmatchedExits, 0);
+    const bytes = new Uint8Array(EVENT_HEADER_BYTES + (eventRing?.pendingCount ?? 0) * EVENT_RECORD_BYTES);
+    if (eventRing) {
+      assert.equal(eventRing.droppedCount, 0);
+      assert.equal(eventRing.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+    }
+    sys.destroy();
+    return { bytes, log };
+  }
+  for (const ring of [false, true]) assert.deepEqual(run(ring, true), run(ring, false));
+});
+
 test("TEST-PROF-20: system fan-out samples once per event across tick32 wrap", () => {
   const mod = emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32] }],

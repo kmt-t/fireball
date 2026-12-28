@@ -61,6 +61,8 @@ type VsocLoadError = Omit<WasmLoadError, "code"> & {
 };
 
 export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "trapped";
+/** Refusal belongs to the host request, never to the guest's last outcome. */
+export type ExportOutcome = ExecOutcome | { readonly kind: "busy" };
 
 export class VsocRuntime {
   private readonly stacks: RuntimeStacks;
@@ -508,7 +510,13 @@ export class VsocRuntime {
     return ok(mod);
   }
 
-  prepareExport(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
+  get exportBusy(): boolean {
+    return !this.atSafePoint || this.state === "running" || this.state === "paused" || this.state === "breakpoint_hit";
+  }
+
+  prepareExport(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExportOutcome | null {
+    // TEST-VSOC-78: even looking up an invalid export could unwind the suspended guest.
+    if (this.exportBusy) return { kind: "busy" };
     return this.executionTrap ?? this.executing(() => this.prepareExportImpl(exportName, args, rawBits));
   }
 
@@ -577,7 +585,7 @@ export class VsocRuntime {
     return res;
   }
 
-  callExport(exportName: string, args: readonly WasmValue[] = [], maxSteps = 1_000_000): ExecOutcome {
+  callExport(exportName: string, args: readonly WasmValue[] = [], maxSteps = 1_000_000): ExportOutcome {
     const prepErr = this.prepareExport(exportName, args);
     if (prepErr) return prepErr;
     return this.resume(maxSteps);

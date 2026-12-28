@@ -24,7 +24,8 @@ interface environment {
 interface execution {
     use fireball:core/types.{interrupt-event};
 
-    /// vSoC 実行状態
+    /// vSoC 実行状態。running、paused、breakpoint-hit では未完了の入口を保持し、
+    /// 新たな入口呼出しは使用中として拒否する。拒否で状態、継続、観測履歴を変更しない。
     enum vsoc-state {
         stopped,
         running,

@@ -15,7 +15,8 @@ import { createSystem, type SystemHandle } from "../src/composition/create_syste
 import { LinearMemory } from "../src/tier2_runtime/vmmio.ts";
 import { decodeRomName, type ImmutableGlobalImport } from "../src/tier2_runtime/wasm/module.ts";
 import { VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import type { ExecOutcome, ExecutionContext, WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import type { ExecutionContext, WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import type { ExportOutcome } from "../src/tier2_runtime/vsoc.ts";
 
 type EngineMode = "interp" | "interp-rpn" | "jit";
 
@@ -442,7 +443,7 @@ function runSingleWast(
       const active = target.vsoc.currentExecContext!;
       const interpreter = target.vsoc.interpreterInstance;
       const resume = () => ctx === active ? target.vsoc.resume(10_000_000) : interpreter.run(ctx, 10_000_000);
-      let out: ExecOutcome;
+      let out: ExportOutcome;
       if (ctx !== active) interpreter.onModuleLoaded(ctx);
       try {
         const prepErr = ctx === active

@@ -231,7 +231,7 @@ sequenceDiagram
 ```
 
 ### 4.2 状態遷移図 (SysML SMD: vSoC Engine ライフサイクル)
-<!-- traceability: {JIT_BackedgeYield} {ThreadedInterpreter} {IPCRouter} {ServiceSelfReboot} -->
+<!-- traceability: {JIT_BackedgeYield} {ThreadedInterpreter} {IPCRouter} {ServiceSelfReboot} {OneRuntimeOneGuest} {Debug_Integrated} -->
 
 vSoC Engine の実行制御と JIT/Interpreter 切り替えの状態遷移を以下に示す。 {VSOC_Lifecycle} <!-- definition: {VSOC_Lifecycle} -->
 
@@ -259,7 +259,7 @@ stateDiagram-v2
     RuntimeBoundary --> Executing: continue / resume saved state
     RuntimeBoundary --> Ready: entry returned with no outstanding IPC
     RuntimeBoundary --> Error: entry returned with outstanding IPC
-    CoosYield --> Ready: COOS schedules the suspended guest task again
+    CoosYield --> Executing: COOS resumes the suspended guest task
 
     Debugging --> Executing: resume() / continue Interpreter path
 
@@ -302,13 +302,21 @@ stateDiagram-v2
 | RuntimeBoundary → Executing | [continue] | 継続可能な状態 | 保存した状態から同じ実行経路を再開する | Executing |
 | RuntimeBoundary → Ready | [call_complete] | 当該実行主体が関わる未完了 IPC がない | 呼出結果を確定し、タスクを終了する。ランタイムを保持し、次の export 呼出しを許す | Ready |
 | RuntimeBoundary → Error | [call_complete] | 当該実行主体が関わる未完了 IPC がある | 正常な戻り値を公開せず、ゲストをトラップする | Error |
-| CoosYield → Ready | [task scheduled] | COOSが停止中のゲストタスクを再選択した | 保存済みの継続状態から実行を再開できる状態にする | Ready |
+| CoosYield → Executing | [task scheduled] | COOSが停止中のゲストタスクを再選択した | 保存済みの継続状態から同じ呼出しを再開する | Executing |
 | Executing → Debugging | breakpoint [debugger] | 構成済みdebug境界 | デバッガコマンド待ち | Debugging |
 | Debugging → Executing | resume() | 再開要求 | `Interpreter + Debugger` 構成の同じInterpreter経路で保存PCから再開 | Executing |
 | (any) → Error | trap() | ページフォルト / 不正オプコード | トラップハンドラ実行 | Error |
 | Error → Loading | prepare(module) | 初回ロード失敗で実行実体が未公開 | 新しい候補を検証する | Loading |
 | Error → Error | 実行要求・追加ロード | 公開済みの実行実体がトラップ中 | 実行実体と最初の障害原因を保持する | Error |
 | Error → Ready | recover() | 公開済みの実行実体がトラップ中かつ安全点にある | 当該ランタイムの実行コンテキストをリセットする | Ready |
+
+**未完了の入口呼出しの保護**
+
+入口の準備から完了まで、実行中、協調 yield、IPC 待ち、単一ステップ後、ブレークポイント停止中のいずれでも、別の入口の準備と呼出しを関数名の解決前に拒否する。同じ関数への再要求も対象とする。拒否はホストに使用中と返し、ゲストをトラップさせず、保存した呼出し列、待機操作、直前の結果を保持する。観測イベントを発行せず、相関 ID を消費しない。タスク経由の新規起動も登録前に検査する。既存の再開、vIRQ 配送、モジュール置換はそれぞれの手順に従う。
+
+タスク登録から初回実行までの間に別の入口呼出しが始まり、まだ完了していない場合は、登録したタスクを入口の実行前に終了する。呼出し元のタスク ID を上書きせず、保留中の割り込みも取り出さない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.busy_preserves_resume` は、yield と IPC 待ちについて新規要求を何度挟んでも再開結果と観測履歴を保存することを扱う。実行状態ごとの入口判定と観測先への結線は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-78 で検査する。
 
 公開済みゲストがトラップした場合、vSoC は [interpreter.md](docs/components/tier2_runtime/interpreter.md) が確定した障害情報を保持する。vIRQ で中断した呼出し列にも同じ情報を渡す。`Vsoc.propagated_fault_preserved` はモジュール境界を経た後の保存則を `GuestCall.one_trap` と `Vsoc.trap_preserved` から導く。復旧まで次の制約を課す。
 

@@ -106,7 +106,7 @@ export interface SystemHandle {
     args?: readonly WasmValue[],
     role?: SecurityRole,
     receiveUri?: string,
-  ): Result<TaskId, SchedulerError | MemoryError | "guest_trapped">;
+  ): Result<TaskId, SchedulerError | MemoryError | "guest_trapped" | "guest_busy">;
   destroy(): void;
 }
 
@@ -231,10 +231,13 @@ function createRunGuest(
     const vsoc = current();
     if (vsoc.destroyed) return err("task_not_found");
     if (vsoc.executionState === "trapped") return err("guest_trapped");
+    if (vsoc.exportBusy) return err("guest_busy");
     if (receiveUri !== undefined) ipc.assertGuestReceiver(receiveUri, role);
     let started = false;
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
+      // A direct call can start between registration and the first dispatch.
+      if (!started && vsoc.exportBusy) return "done";
       if (!memory.hasTaskHeap()) throw new Error("Guest lost its task heap");
       if (vsoc.currentExecContext) vsoc.currentExecContext.caller_task_id = id;
       vsoc.deliverFromCoos(coos);

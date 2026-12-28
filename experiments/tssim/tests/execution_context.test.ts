@@ -338,6 +338,28 @@ test("A suspended imported IPC call keeps its stack prefix during replacement", 
 
 const noArgsI32 = { params: [], results: [VALTYPE_I32] } as const;
 
+test("TEST-VSOC-78: a prepared, breakpoint-stopped or stepped export still owns the entry", () => {
+  const sys = createSystem({ mode: "debug" });
+  const v = sys.vsoc;
+  const mod = emitWasmModule({
+    types: [noArgsI32],
+    functions: [{ typeIndex: 0, locals: [], exportName: "f", body: new CodeBuilder().i32Const(42).bytes }],
+  });
+  assert.ok(v.load(mod, 1).ok);
+  assert.equal(v.prepareExport("f"), null);
+  assert.deepEqual(v.prepareExport("f"), { kind: "busy" });
+  const pc = v.currentExecContext!.ip;
+  assert.ok(sys.debugger!.addBreakpoint(pc));
+  assert.equal(v.resume().kind, "pause");
+  assert.deepEqual(v.callExport("f", [1]), { kind: "busy" });
+  assert.equal(v.executionState, "breakpoint_hit");
+  assert.equal(v.currentExecContext!.ip, pc);
+  assert.equal(sys.debugger!.stepInstruction(), null);
+  assert.deepEqual(v.callExport("f"), { kind: "busy" });
+  assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
 function yieldingChain(raw: boolean, depth: number) {
   const sys = createSystem({ mode: "interpreter" });
   const body = new CodeBuilder().i32Const(42 - depth);
@@ -364,6 +386,22 @@ function yieldingChain(raw: boolean, depth: number) {
   return sys;
 }
 
+test("TEST-VSOC-78: first task dispatch cannot take over a direct call suspended after registration", () => {
+  const sys = yieldingChain(false, 1);
+  const task = sys.runGuest("queued", "run");
+  assert.ok(task.ok);
+  const v = sys.vsoc;
+  assert.equal(v.callExport("run").kind, "yield");
+  const caller = v.currentExecContext!.caller_task_id;
+  const stop = v.lastOutcome;
+  sys.coos.runUntilIdle(20);
+  assert.ok(!sys.coos.getTaskState(task.value));
+  assert.equal(v.lastOutcome, stop);
+  assert.equal(v.currentExecContext!.caller_task_id, caller);
+  assert.deepEqual(v.resume(100, true), { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
 test("TEST-INTP-93: both yield imports hand off the whole guest at every module depth", () => {
   for (const raw of [false, true]) for (const depth of [0, 1, 2]) {
     const sys = yieldingChain(raw, depth);
@@ -372,6 +410,7 @@ test("TEST-INTP-93: both yield imports hand off the whole guest at every module 
     const stops: number[] = [];
     assert.ok(sys.coos.registerTask("peer", "runtime", () => {
       assert.equal(sys.vsoc.lastOutcome?.kind, "yield");
+      assert.deepEqual(sys.vsoc.callExport("run"), { kind: "busy" });
       let ctx = sys.vsoc.currentExecContext!;
       for (let i = 0; i < depth; i++) {
         assert.equal(ctx.suspendedChild?.stacks, ctx.stacks);
@@ -413,6 +452,7 @@ test("TEST-INTP-93: a re-exported yield completes without fetching an absent bod
   for (const [module, name] of [["wasi_snapshot_preview1", "sched_yield"], ["lib", "run"]] as const) {
     assert.ok(sys.vsoc.load(reexport(module, name), 1, { moduleName: module === "lib" ? "app" : "lib" }).ok);
     assert.equal(sys.vsoc.callExport("run").kind, "yield");
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "busy" });
     assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [0] });
   }
   sys.destroy();
@@ -446,6 +486,8 @@ test("TEST-INTP-93: a pending IPC completion and two yields resume one imported 
   assert.equal(sys.vsoc.callExport("run").kind, "yield");
   assert.equal(sends, 0);
   assert.equal(sys.vsoc.resume().kind, "yield");
+  assert.deepEqual(sys.vsoc.callExport("run"), { kind: "busy" });
+  assert.deepEqual([sends, polls], [1, 0]);
   assert.equal(sys.vsoc.resume(100, true).kind, "yield");
   assert.equal(sys.vsoc.resume().kind, "yield");
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });

@@ -455,6 +455,23 @@ def resume (s : Saved) (reply : Option Nat) : Option (Frame × List Frame) := do
     | .waiting => reply
   return ({ s.leaf with operands := value :: s.leaf.operands }, s.callers)
 
+-- TEST-VSOC-78. The host can request any new entry, including one that
+-- would trap during lookup. Only an idle guest can run its effects.
+def requestExport {α : Type} (state : Option Saved × α)
+    (start : α → Option Saved × α) : Option Saved × α :=
+  match state.1 with
+  | none => start state.2
+  | some _ => state
+
+theorem busy_preserves_resume {α : Type} (c : Chain) (why : Stop) (history : α)
+    (requests : List (α → Option Saved × α)) (reply : Option Nat) :
+    let after := requests.foldl requestExport (some (suspend why c), history)
+    after.1.bind (fun s => resume s reply) = resume (suspend why c) reply ∧
+    after.2 = history := by
+  induction requests with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons _ _ ih => exact ih
+
 theorem resumes_leaf (c : Chain) (v : Nat) :
     let top := (flatten c).1
     let rest := (flatten c).2

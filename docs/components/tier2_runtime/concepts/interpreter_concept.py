@@ -42,6 +42,10 @@ class Stop(Enum):
     WAIT = auto()
 
 
+class EntryRefusal(Enum):
+    BUSY = auto()
+
+
 class Module:
     """Already linked functions and module-local state, without execution stacks."""
 
@@ -279,11 +283,11 @@ class WASMInterpreter:
 
     def execute_function(
         self, ctx: ExecutionContext, func_idx: int, args: list[int]
-    ) -> int | Stop | None:
+    ) -> int | Stop | EntryRefusal | None:
         if ctx.fault is not None:
             raise ctx.fault
         if ctx.frame_top != ctx.frame_base:
-            raise WASMTrap("GUEST_ACTIVE")
+            return EntryRefusal.BUSY
         ctx.begin_call_frame(func_idx, args)
         return self.resume(ctx)
 
@@ -2012,8 +2016,11 @@ def test_module_continuation() -> None:
                 ]
             )
             assert interp.execute_function(ctx, 0, [35]) is Stop.YIELD
+            # TEST-VSOC-78: refusal precedes lookup and preserves the pending operation.
+            assert interp.execute_function(ctx, 99, []) is EntryRefusal.BUSY
             assert ctx.frame_top == 2 and ctx.module is leaf and ctx.current_call_frame().pc == 2
             assert interp.resume(ctx) is Stop.WAIT
+            assert interp.execute_function(ctx, 0, [0]) is EntryRefusal.BUSY
             assert interp.resume(ctx) is Stop.WAIT and ctx.current_call_frame().pc == 4
             assert interp.resume(ctx, 2) is Stop.YIELD and ctx.current_call_frame().pc == 6
             assert interp.resume(ctx) == 42

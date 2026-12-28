@@ -587,6 +587,57 @@ theorem loop_threshold_reaches_yield (s : BackedgeState)
     (stepBackedge s true).yielded = true ∧ (stepBackedge s true).count = 0 := by
   simp [stepBackedge, h]
 
+/- TEST-INTP-99. One taken edge owns the restored cursor until dispatch.
+   Only the backedge suspension is modeled here. A poll without execution
+   budget cannot consume it. Cache references can change while suspended. -/
+namespace Backedge
+
+open Fireball.Tier2.Branch
+
+structure Landing where
+  edge : BackedgeState
+  target : Cursor
+
+def arrive (s : BackedgeState) (target : Cursor) (ref : Nat) :
+    Landing × List (Cursor × Nat) :=
+  let next := stepBackedge s true
+  (⟨next, target⟩, if next.yielded then [] else [(target, ref)])
+
+def resume (s : Landing) : List (Option Nat) → Landing × List (Cursor × Nat)
+  | [] => (s, [])
+  | none :: rest => resume s rest
+  | some ref :: rest =>
+    if s.edge.yielded then
+      let (last, events) := resume { s with edge.yielded := false } rest
+      (last, (s.target, ref) :: events)
+    else resume s rest
+
+theorem no_replay (s : Landing) (ready : s.edge.yielded = false)
+    (polls : List (Option Nat)) : resume s polls = (s, []) := by
+  induction polls with
+  | nil => rfl
+  | cons poll _ ih => cases poll <;> simp [resume, ready, ih]
+
+theorem resume_once (s : BackedgeState) (target : Cursor) (old current waits : Nat)
+    (later : List (Option Nat)) (hit : s.count + 1 ≥ s.threshold) :
+    let (stopped, events) := arrive s target old
+    let pending := List.replicate waits (none : Option Nat)
+    events = [] ∧ stopped = ⟨⟨0, s.threshold, true⟩, target⟩ ∧
+    resume stopped pending = (stopped, []) ∧
+    resume stopped (pending ++ some current :: later) =
+      (⟨⟨0, s.threshold, false⟩, target⟩, [(target, current)]) := by
+  induction waits with
+  | zero =>
+    simp [arrive, stepBackedge, hit, resume,
+      no_replay ⟨⟨0, s.threshold, false⟩, target⟩ rfl later]
+  | succ _ ih => simpa only [List.replicate_succ, List.cons_append, resume] using ih
+
+example : resume (arrive ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255).1 [none, some 0, some 1] =
+    (⟨⟨0, 1, false⟩, ⟨0, 5, 0, [42]⟩⟩, [(⟨0, 5, 0, [42]⟩, 0)]) :=
+  (resume_once ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255 0 1 [some 1] (by decide)).2.2.2
+
+end Backedge
+
 /- A finite history records each branch decision, including untaken branches.
    A yield closes a nonempty slice. Resume clears the pending yield flag.
    The history is an input here: the guest must independently produce it. -/

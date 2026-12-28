@@ -5,6 +5,7 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import type { RecoveryStrategy } from "../tier1_core/types.ts";
 import {
   ExecutionContext,
+  FLAG_BACKEDGE_PENDING,
   FLAG_EXIT,
   FLAG_HOST_RETURN_PENDING,
   FLAG_PAUSE,
@@ -67,6 +68,18 @@ export { ExecutionContext, type CallFrame, type ExecOutcome };
 // Capture the leaf before forwarding through any number of importing modules.
 function yieldAt(ctx: ExecutionContext, reason: YieldReason): ExecOutcome {
   return { kind: "yield", moduleId: ctx.mod.moduleId, pc: ctx.ip, reason };
+}
+
+// TEST-INTP-99: both engines have committed the edge. Defer only the
+// target dispatch, since its cache reference may change during suspension.
+function yieldBackedge(ctx: ExecutionContext): ExecOutcome {
+  ctx.runtime_flags |= FLAG_YIELD | FLAG_BACKEDGE_PENDING;
+  return yieldAt(ctx, YIELD_REASON.backedge);
+}
+
+function activeLeaf(ctx: ExecutionContext): ExecutionContext {
+  while (ctx.suspendedChild) ctx = ctx.suspendedChild;
+  return ctx;
 }
 
 /**
@@ -696,51 +709,61 @@ export class WasmInterpreter {
     return this.drive(ctx, 1, false, false, true);
   }
 
-  // TEST-INTP-98: explicit yield already supplied the result, but its caller
-  // cannot enter a trace until the guest is allowed to run again.
-  private resumeHost(ctx: ExecutionContext): ExecOutcome | null {
+  private resumeBoundary(ctx: ExecutionContext, canRun: boolean): ExecOutcome | null {
     if (ctx.resumeIpc) return ctx.resumeIpc();
-    if (!(ctx.runtime_flags & FLAG_HOST_RETURN_PENDING)) return null;
-    ctx.runtime_flags &= ~FLAG_HOST_RETURN_PENDING;
-    return this.dispatchReturn(ctx);
+    if (ctx.forwardedResults) {
+      const results = ctx.forwardedResults;
+      ctx.forwardedResults = undefined;
+      return this.finishRoot(ctx, results, ctx.operand_stack_pointer - ctx.operand_stack_base);
+    }
+    // TEST-INTP-98: explicit yield already supplied the result.
+    if (ctx.runtime_flags & FLAG_HOST_RETURN_PENDING) {
+      ctx.runtime_flags &= ~FLAG_HOST_RETURN_PENDING;
+      return this.dispatchReturn(ctx);
+    }
+    if (canRun && (ctx.runtime_flags & FLAG_BACKEDGE_PENDING)) {
+      const block = ctx.current_block;
+      assert.ok(block && block.headPc === ctx.ip && block.entryRel === ctx.rel);
+      // Clear before dispatch: the trace itself may yield on the next edge.
+      ctx.runtime_flags &= ~FLAG_BACKEDGE_PENDING;
+      return this.dispatchBackedge(ctx, block);
+    }
+    return null;
   }
 
   // One instruction budget and one scheduling boundary for the entire guest.
   private drive(root: ExecutionContext, maxSteps: number, continueOnYield: boolean,
     yieldOnStepLimit: boolean, single: boolean): ExecOutcome | null {
     if (root.isHalted) return this.haltedOutcome(root);
-    let ctx = root;
-    while (ctx.suspendedChild) ctx = ctx.suspendedChild;
+    let ctx = activeLeaf(root);
     root.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
     ctx.runtime_flags &= ~(FLAG_YIELD | FLAG_PAUSE);
-    let outcome = this.resumeHost(ctx);
+    let outcome: ExecOutcome | null = null;
     let steps = 0;
     for (;;) {
-      if (!outcome && ctx.forwardedResults && !ctx.suspendedChild) {
-        const results = ctx.forwardedResults;
-        ctx.forwardedResults = undefined;
-        outcome = this.finishRoot(ctx, results, ctx.operand_stack_pointer - ctx.operand_stack_base);
+      if (!outcome) {
+        outcome = this.resumeBoundary(ctx, steps < maxSteps);
+        // A resumed trace can reach another yield without an interpreter step.
+        if (outcome?.kind === "yield") steps++;
+      }
+      while (!outcome && steps < maxSteps) {
+        steps++;
+        // The attached plugin belongs to the root module's code and memory.
+        outcome = ctx === root ? this.runOneStep(ctx) : this.stepFast(ctx);
+        ctx = activeLeaf(ctx);
       }
       if (!outcome) {
-        if (steps >= maxSteps) {
-          if (single) return null;
-          if (yieldOnStepLimit) {
-            root.runtime_flags |= FLAG_YIELD;
-            return yieldAt(ctx, YIELD_REASON.stepLimit);
-          }
-          outcome = this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
-        } else {
-          steps++;
-          // The attached plugin belongs to the root module's code and memory.
-          outcome = ctx === root ? this.runOneStep(ctx) : this.stepFast(ctx);
-          while (ctx.suspendedChild) ctx = ctx.suspendedChild;
-          if (!outcome) continue;
+        if (single) return null;
+        if (yieldOnStepLimit) {
+          root.runtime_flags |= FLAG_YIELD;
+          return yieldAt(ctx, YIELD_REASON.stepLimit);
         }
+        outcome = this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
       }
       if (outcome.kind === "yield") {
         if (continueOnYield && !ctx.resumeIpc) {
           ctx.runtime_flags &= ~FLAG_YIELD;
-          outcome = this.resumeHost(ctx);
+          outcome = null;
           continue;
         }
         root.runtime_flags |= FLAG_YIELD;
@@ -825,8 +848,7 @@ export class WasmInterpreter {
     }
     if (act.kind === "yield") {
       this.applyHandled(ctx, { kind: "handled", nextPc: act.nextPc, nextRel: act.nextRel, nextBlockIndex: act.nextBlockIndex });
-      ctx.runtime_flags |= FLAG_YIELD;
-      return yieldAt(ctx, YIELD_REASON.backedge);
+      return yieldBackedge(ctx);
     }
     if (act.kind === "trap") {
       ctx.ip = act.pc;
@@ -914,9 +936,12 @@ export class WasmInterpreter {
     ctx.loop_jump_count += 1;
     if (ctx.loop_jump_count >= ctx.loop_jump_threshold) {
       ctx.loop_jump_count = 0;
-      ctx.runtime_flags |= FLAG_YIELD;
-      return yieldAt(ctx, YIELD_REASON.backedge);
+      return yieldBackedge(ctx);
     }
+    return this.dispatchBackedge(ctx, targetBlock);
+  }
+
+  private dispatchBackedge(ctx: ExecutionContext, targetBlock: BasicBlock): ExecOutcome | null {
     if (ctx.moduleCaller) return null;
     const ref = targetBlock.jitCacheReference;
     if (ref !== JIT_REF_UNOBSERVED) {
@@ -925,7 +950,7 @@ export class WasmInterpreter {
           ? this.plugin.onEnterTrace(ctx, ref)
           : this.plugin.onObserveBlock
             ? this.plugin.onObserveBlock(ctx, targetBlock)
-            : this.plugin.onLoopBackedge(ctx, targetBlockIndex, targetBlock.headPc);
+            : this.plugin.onLoopBackedge(ctx, targetBlock.blockIndex, targetBlock.headPc);
       if (act.kind !== "continue") return this.applyPluginBoundary(ctx, act);
     }
     return null;
@@ -1180,8 +1205,7 @@ export class WasmInterpreter {
 
   // A failed interrupt can also terminate an entire suspended guest chain.
   propagateTrap(ctx: ExecutionContext, fault: Extract<ExecOutcome, { kind: "trap" }>): ExecOutcome {
-    let frame = ctx;
-    while (frame.suspendedChild) frame = frame.suspendedChild;
+    let frame = activeLeaf(ctx);
     for (;;) {
       frame.runtime_flags |= FLAG_TRAP;
       frame.fault = fault;
@@ -1194,7 +1218,7 @@ export class WasmInterpreter {
   }
 
   retireGuest(ctx: ExecutionContext): void {
-    while (ctx.suspendedChild) ctx = ctx.suspendedChild;
+    ctx = activeLeaf(ctx);
     for (;;) {
       this.closeFrames(ctx, EVENT_EXIT_REPLACED);
       ctx.resumeIpc = undefined;

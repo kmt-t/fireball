@@ -7,6 +7,7 @@ import {
   TRAP_OOB_ACCESS,
   TRAP_UNREACHABLE,
   TRAP_UNSUPPORTED,
+  YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -715,6 +716,76 @@ test("TEST-INTP-97: observe loop entry once per arrival and enter a resident tra
     assert.equal(sys.jit.stats.traceHits, 1);
     sys.destroy();
   }
+});
+
+test("TEST-INTP-99: a yielded backedge is observed once, only when execution resumes", () => {
+  for (const enableRpn of [false, true]) for (const threshold of [1, 2, 3, 7]) {
+    const sys = createSystem({ mode: "jit", jitCompileMode: "idle", enableRpn,
+      config: { loopBackedgeYieldThreshold: threshold, jitHotThreshold: 10 } });
+    const loaded = sys.vsoc.load(buildSumLoopWasm());
+    assert.ok(loaded.ok && sys.jit);
+    const loop = loaded.value.blocks[0]!;
+    const ctx = sys.vsoc.currentExecContext!;
+    let out = sys.vsoc.callExport("sum", [7]);
+    for (let n = threshold; n < 7; n += threshold) {
+      assert.ok(out.kind === "yield" && out.reason === YIELD_REASON.backedge);
+      assert.equal(out.pc, loop.headPc);
+      assert.equal(ctx.current_block, loop);
+      assert.equal(ctx.rel, loop.entryRel);
+      assert.equal(ctx.loop_jump_count, 0);
+      assert.equal(ctx.readLocalValue(0), 7 - n);
+      assert.equal(ctx.readLocalValue(1), n * (15 - n) / 2);
+      assert.deepEqual(sys.jit.analyzeHistory(), { topBlockIndex: loop.blockIndex, topPc: loop.headPc, count: n });
+      out = sys.vsoc.resume();
+    }
+    assert.deepEqual(out, { kind: "returned", values: [28] });
+    assert.equal(sys.jit.analyzeHistory()?.count, 7);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-99: resume uses the newly resident loop and respects the step budget across JIT yields", () => {
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", jitCompileMode: "idle", enableRpn,
+      config: { loopBackedgeYieldThreshold: 1, jitHotThreshold: 1 } });
+    const v = sys.vsoc;
+    assert.ok(v.load(buildSumLoopWasm()).ok && sys.jit);
+    const ctx = v.currentExecContext!;
+    assert.equal(v.callExport("sum", [7]).kind, "yield");
+    assert.equal(sys.jit.compileIdle(), 1);
+    const limit = v.resume(0, false, true);
+    assert.ok(limit.kind === "yield" && limit.reason === YIELD_REASON.stepLimit);
+    assert.equal(sys.jit.stats.traceHits, 0);
+    const stop = v.resume();
+    assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
+    assert.equal(sys.jit.stats.traceHits, 1);
+    assert.equal(ctx.readLocalValue(1), 13);
+    const slice = v.resume(2, true, true);
+    assert.ok(slice.kind === "yield" && slice.reason === YIELD_REASON.stepLimit);
+    assert.equal(sys.jit.stats.traceHits, 3);
+    assert.equal(ctx.readLocalValue(1), 22);
+    assert.deepEqual(v.resume(100, true), { kind: "returned", values: [28] });
+    assert.equal(sys.jit.stats.traceHits, 6);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-99: instrumented traces execute on every resume after promotion", () => {
+  const sys = createSystem({ mode: "jit", measureInstructions: true,
+    config: { loopBackedgeYieldThreshold: 1, jitHotThreshold: 2 } });
+  assert.ok(sys.vsoc.load(buildSumLoopWasm()).ok && sys.jit);
+  const stats = sys.jit.stats;
+  let out = sys.vsoc.callExport("sum", [7]);
+  assert.equal(stats.compilations, 0);
+  for (let n = 1; n < 7; n++) {
+    assert.ok(out.kind === "yield" && out.reason === YIELD_REASON.backedge);
+    const before = stats.dynamicInstructionsTotal;
+    out = sys.vsoc.resume();
+    assert.equal(stats.compilations, 1);
+    assert.ok(stats.dynamicInstructionsTotal > before);
+  }
+  assert.deepEqual(out, { kind: "returned", values: [28] });
+  sys.destroy();
 });
 
 for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait", "trap", "exit"] as const) {

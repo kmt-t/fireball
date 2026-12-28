@@ -314,7 +314,7 @@ function checkSlices(base: number, expected: Uint8Array, threshold: number, hot:
 }
 
 for (const base of [0, 65534 - 6 * 4]) {
-  for (const threshold of [2, 3, 5, 6, 7]) {
+  for (const threshold of [1, 2, 3, 5, 6, 7]) {
     test(`Core Spec diff: store base=${base}, yield threshold=${threshold}`, () => {
       const expected = nativeSlices(base);
       const plain = checkSlices(base, expected, threshold, 0, false);

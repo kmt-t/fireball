@@ -147,7 +147,8 @@
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
 | TEST-INTP-75 | 縮小CallFrame ABIと固定順序 | 関数を1つ開始し、CallStackが空 | `_build_frame` 後にコンテキスト、CallFrame、function viewを検査する | `call_stack` がコンテキストへ接続される。48-byte CallFrameはfunction view、local base、operand stack base、復帰IP、JIT境界PC、JIT境界loop先、復帰blockだけを保持する。関数番号、コード、ローカル配置、引数数、結果アリティはすべてfunction viewから参照する。終了後はCallStack自身の深さが0へ戻る | `interpreter.md` `CallFrame_Layout` `{ExecutionContext_Layout}` |
 | TEST-INTP-76 | LOOP辺のBasicBlock index継続とyield | 同じloop headへ繰り返し戻るWASM関数 | Native Interpreterで実行し、yield前後のPC、loop count、結果とBasicBlock indexの再開契約を確認する | backedge終端で取得済み後方辺数を増やす。閾値未満では停止せず続行する。閾値に達したときだけ、loop headの`ip`、block index、`rel`を確定して境界停止する。遷移先block indexとPCの一致は、遷移先を確定する側でassertする。block PC検索cacheは使わず、しきい値到達時にyieldし、再開後に実行を完了する | `interpreter.md`「BasicBlock注釈開始位置」、`{Loader_BasicBlockIndex}` |
-| TEST-INTP-77 | LOOP後方分岐しきい値と再開 | LOOP後方辺を持つWASM関数がある | しきい値の2倍を超える後方分岐を実行し、yield後に再開する | しきい値到達ごとにyield状態を返し、再開時に回数を0へ戻す。最終的に実行が完了する | ``ADR-VSOC-01``, `runtime_vsoc.md` |
+| TEST-INTP-77 | LOOP後方分岐しきい値と再開 | LOOP後方辺を持つWASM関数がある | しきい値の2倍を超える後方分岐を実行し、yield後に再開する | しきい値到達ごとに回数を0へ戻してyield状態を返す。最終的に実行が完了する | ``ADR-VSOC-01``, `runtime_vsoc.md` |
+| TEST-INTP-99 | 後方辺での中断後のJIT観測と実行 | RPNの有無、しきい値1・2・3・7、7回反復する `loop` | 各停止時の位置、計数、ローカル値、観測履歴を調べる。別の実行では初回停止中にコンパイルし、ステップ上限を変えて再開する | 観測対象のままなら合計7回観測する。停止中は次の反復を実行せず、常駐後は残り6回でトレースを各1回実行する。自動継続でも上限で停止し、最終結果は28になる | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Backedge.resume_once` |
 
 | TEST-INTP-79 | assert無効化時のcopy/fill継続 | `NDEBUG`でビルドしたNative Interpreterとリニアメモリ | `memory.copy`と`memory.fill`の直後に結果を返す命令を実行する | 注釈カーソル更新がassert無効化でも残る。関数結果42、宛先4byteの更新、コピー元と周辺メモリの保持を確認する | `{WasmFCSubset}` |
 

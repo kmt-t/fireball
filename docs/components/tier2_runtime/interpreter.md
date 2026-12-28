@@ -550,6 +550,10 @@ Loader が確定した block index を PC と照合し、branch edge の stack b
 #### 7.1.3 実行境界と割り込み分離
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
 
+Interpreter と JIT は、取得した後方辺の回数がしきい値に達したとき、回数をゼロに戻し、遷移先の `loop` の PC・注釈位置・ブロック参照を確定して停止する。中断中にコンパイルや追い出しが起こり得るため、再開時にその時点のキャッシュ参照を読み、[jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の呼出し契約に従って一度だけディスパッチする。同じ後方辺は再計数しない。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Backedge.resume_once` は、復元済みの遷移先を保持し、実行できない間は判定を保留し、最初に実行できる時点の参照と遷移先を一度だけ渡すことを示す。実際の停止位置、観測回数、常駐トレースの実行は `TEST-INTP-99` で照合する。
+
 #### 7.1.4 間接呼出しと拒否時の状態保存
 
 未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)、`experiments/lean4/`、および実行テストで検証する。

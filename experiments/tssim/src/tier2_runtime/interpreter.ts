@@ -21,10 +21,12 @@ import {
   TRAP_OWNER_MISMATCH,
   TRAP_UNREACHABLE,
   TRAP_UNSUPPORTED,
+  YIELD_REASON,
   type CallFrame,
   type ExecOutcome,
   type TrapCode,
   type WasmValue,
+  type YieldReason,
 } from "./execution_context.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "./numeric_ops.ts";
 import {
@@ -34,7 +36,6 @@ import {
   EVENT_KIND_HOST_CALL_ENTER,
   EVENT_KIND_HOST_CALL_EXIT,
   EVENT_KIND_TRAP,
-  EVENT_KIND_YIELD,
   type RuntimeEventSink,
 } from "./observability.ts";
 import {
@@ -59,6 +60,11 @@ import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OP_ATTR_TRAP, OPCODE_ATTR_TABLE, VA
 import { evalRpnExpression, type RpnEvalHooks, type RpnMemoryContext } from "./wasm/rpn_annotations.ts";
 
 export { ExecutionContext, type CallFrame, type ExecOutcome };
+
+// Capture the leaf before forwarding through any number of importing modules.
+function yieldAt(ctx: ExecutionContext, reason: YieldReason): ExecOutcome {
+  return { kind: "yield", moduleId: ctx.mod.moduleId, pc: ctx.ip, reason };
+}
 
 /**
  * Threaded 256-slot opcode handler table ({ThreadedInterpreter}, interpreter.md,
@@ -683,7 +689,7 @@ export class WasmInterpreter {
           if (single) return null;
           if (yieldOnStepLimit) {
             root.runtime_flags |= FLAG_YIELD;
-            return { kind: "yield", pc: ctx.ip };
+            return yieldAt(ctx, YIELD_REASON.stepLimit);
           }
           outcome = this.trap(ctx, TRAP_UNREACHABLE, `Step limit exceeded (${maxSteps})`);
         } else {
@@ -773,8 +779,7 @@ export class WasmInterpreter {
     if (act.kind === "yield") {
       this.applyHandled(ctx, { kind: "handled", nextPc: act.nextPc, nextRel: act.nextRel, nextBlockIndex: act.nextBlockIndex });
       ctx.runtime_flags |= FLAG_YIELD;
-      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: ctx.mod.moduleId, guestPc: ctx.ip });
-      return { kind: "yield", pc: ctx.ip };
+      return yieldAt(ctx, YIELD_REASON.backedge);
     }
     if (act.kind === "trap") {
       ctx.ip = act.pc;
@@ -865,8 +870,7 @@ export class WasmInterpreter {
     if (ctx.loop_jump_count >= ctx.loop_jump_threshold) {
       ctx.loop_jump_count = 0;
       ctx.runtime_flags |= FLAG_YIELD;
-      this.events.record({ kind: EVENT_KIND_YIELD, moduleId: ctx.mod.moduleId, guestPc: ctx.ip });
-      return { kind: "yield", pc: ctx.ip };
+      return yieldAt(ctx, YIELD_REASON.backedge);
     }
     if (ctx.moduleCaller) return null;
     const ref = targetBlock.jitCacheReference;
@@ -973,7 +977,7 @@ export class WasmInterpreter {
         const { resume } = res.value;
         ctx.resumeIpc = () => {
           const errno = resume();
-          if (errno === undefined) return { kind: "yield", pc: ctx.ip };
+          if (errno === undefined) return yieldAt(ctx, YIELD_REASON.ipcWait);
           ctx.resumeIpc = undefined;
           this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
           if (typeof errno === "object") return this.trap(ctx, TRAP_HOST, errno.message, undefined, 0, callPc);
@@ -981,7 +985,7 @@ export class WasmInterpreter {
           return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base) : null;
         };
         ctx.runtime_flags |= FLAG_YIELD;
-        return { kind: "yield", pc: ctx.ip };
+        return yieldAt(ctx, YIELD_REASON.ipcWait);
       }
       if (res.value.kind === "trap") return this.trap(ctx, TRAP_HOST, res.value.message, undefined, 0, callPc);
       if (res.value.kind === "exit") {
@@ -996,7 +1000,7 @@ export class WasmInterpreter {
       }
       if (res.value.kind === "yield") {
         ctx.runtime_flags |= FLAG_YIELD;
-        return { kind: "yield", pc: ctx.ip };
+        return yieldAt(ctx, YIELD_REASON.explicit);
       }
       return null;
     }

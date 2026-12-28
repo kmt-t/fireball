@@ -156,6 +156,7 @@ Runtime Event Sink の有効・無効と時計方針は Runtime の型構成か�
 Runtime Event Sink の通常イベントには基本ブロックごとの通知を含めない。
 
 ### 4.2 発行契約
+<!-- traceability: {Debug_Integrated} {MultiModule_Support} -->
 
 | イベント | 必須フィールド | 発行契約 |
 | :--- | :--- | :--- |
@@ -163,8 +164,12 @@ Runtime Event Sink の通常イベントには基本ブロックごとの通知�
 | `function_enter` / `function_exit` | 関数識別子、相関 ID、PC | 正常・異常を問わず対を維持し、`value` に終了理由を設定する |
 | `jit_enter` / `jit_exit` | 関数識別子、PC、実行方式フラグ | JIT への移行・復帰の対を記録する |
 | `host_call_enter` / `host_call_exit` | ホスト関数番号、呼出相関 | ゲストとホストの境界を記録する |
-| `yield` | PC、yield 理由 | Runtime が実行制御を返す境界で発行する |
+| `yield` | 発生元モジュール、再開 PC、yield 理由 | Runtime が yield で制御を返すごとに 1 件発行する |
 | `trap` / `debug_stop` | PC、理由 | 終了・停止が確定した地点で発行する |
+
+`yield` の発生元と再開 PC は最深の呼出し先で確定し、モジュール間の伝播で変更しない。ホスト関数の再エクスポートに WASM 本体がない場合は PC に適用対象外の値を使う。実行を内部で続ける場合や、デバッガの停止だけでは発行しない。
+
+`yield` の `value` は LOOP 後方辺のしきい値到達を 0、明示的な譲渡（`SYS_YIELD`、`sched_yield`）を 1、IPC 待ちを 2 とする。TS 参照実装は命令数の上限による中断に 3 を使う。明示的な譲渡は `host_call_exit` の後に記録する。IPC 未完了で再び制御を返す場合はその都度 `yield` を記録し、ホスト呼出しの終了は完了時に一度だけ記録する。
 
 一般イベントは選択された C++ シンクに同期配送する。イベント配送は非ブロッキング、`noexcept` とし、
 ログ整形、外部 I/O、ホスト呼出しを行わない。観測シンクは Runtime を停止・再開・変更できない。
@@ -298,6 +303,8 @@ Runtime の実行結果には影響させない。
 Runtimeイベントの意味、リング容量超過、バッチABIの境界検証は、対応するテスト仕様で検証する。独立したイベント保持順序の形式モデルは設定されていない。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。リングの符号化関数は時計を引数に取らない。
+
+`RuntimeObservability.yield_at_leaf` は、制御を返すかどうかを前提に、任意段の import を経た発行列が最深のモジュール・PC・理由を持つ 1 件または空列になることを扱う。実行経路ごとの制御の返却と発行列は TEST-OBS-12 で照合する。
 
 同じ名前空間の `drop_exact` は書込み、エクスポート成功・拒否の任意の列を対象とする。成功で区切った各区間の書込み数から容量を超えた件数を合算し、その累計と上限の小さい方がカウンタに一致することを示す。`drop_monotone` と `drop_persists` は単調非減少と欠落後の非ゼロ性を示す。
 

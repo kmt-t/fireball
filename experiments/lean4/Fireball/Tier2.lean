@@ -2295,6 +2295,24 @@ end GuestIpc
 
 namespace RuntimeObservability
 
+-- TEST-OBS-12. Propagating a yield through an import does not create a
+-- second boundary. The decision to return control belongs to the runtime.
+inductive YieldReason where
+  | backedge | explicitCall | ipcWait | stepLimit
+
+def yieldEvents (returned : Bool) (why : YieldReason) :
+    GuestCall.Chain → List (Nat × Nat × YieldReason)
+  | .active leaf _ => if returned then [(leaf.moduleId, leaf.pc, why)] else []
+  | .imported child _ _ => yieldEvents returned why child
+
+theorem yield_at_leaf (c : GuestCall.Chain) (why : YieldReason) :
+    let leaf := (GuestCall.flatten c).1
+    yieldEvents true why c = [(leaf.moduleId, leaf.pc, why)] ∧
+    yieldEvents false why c = [] := by
+  induction c with
+  | active => exact ⟨rfl, rfl⟩
+  | imported _ _ _ ih => exact ih
+
 -- Only the dispatcher owns a clock. The ring encodes a delivered event.
 def stamp (clock : Nat → Nat) (reads : Nat) : Option Nat → Nat × Nat
   | some tick => (tick, reads)

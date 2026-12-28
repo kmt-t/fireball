@@ -6,7 +6,7 @@ import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
 import { ExecutionContext, WasmInterpreter, type ExecOutcome } from "./interpreter.ts";
 import { FLAG_RETURNED, RuntimeStacks, TRAP_HOST, TRAP_UNSUPPORTED, type ImportedModuleFunc, type WasmTable, type WasmValue } from "./execution_context.ts";
 import { LOG_LEVEL_ERROR } from "./logging.ts";
-import { EVENT_KIND_MODULE_LOADED, type RuntimeEventSink } from "./observability.ts";
+import { EVENT_KIND_MODULE_LOADED, EVENT_KIND_YIELD, type RuntimeEventSink } from "./observability.ts";
 import { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT, VirqController } from "./virq.ts";
 import {
   LinearMemory,
@@ -712,6 +712,10 @@ export class VsocRuntime {
         break;
       case "yield":
         this.state = "paused";
+        // TEST-OBS-12: only a yield returned to the caller transfers control.
+        this.interpreter.events.record({
+          kind: EVENT_KIND_YIELD, moduleId: outcome.moduleId, guestPc: outcome.pc, value: outcome.reason,
+        });
         break;
       case "pause":
         this.state = "breakpoint_hit";

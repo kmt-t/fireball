@@ -29,6 +29,8 @@ interface execution {
     enum vsoc-state {
         stopped,
         running,
+        /// yield で制御を返すときに、観測先へ最深のモジュール・再開 PC・理由を一度渡す。
+        /// 単一ステップ後の停止だけでは yield を通知しない。
         paused,
         breakpoint-hit,
         /// 未返信 IPC を保持したままゲストタスクの入口関数が戻った場合を含む。

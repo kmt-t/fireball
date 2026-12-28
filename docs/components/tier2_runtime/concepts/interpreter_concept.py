@@ -342,6 +342,13 @@ class WASMInterpreter:
             raise WASMTrap("UNKNOWN_IMPORT")
 
     def resume(self, ctx: ExecutionContext, reply: int | None = None) -> int | Stop | None:
+        result = self._run_until_stop(ctx, reply)
+        if isinstance(result, Stop) and self.observe:
+            leaf = ctx.current_call_frame()
+            self.observe("yield", leaf.module, leaf.func_idx, leaf.pc)
+        return result
+
+    def _run_until_stop(self, ctx: ExecutionContext, reply: int | None) -> int | Stop | None:
         if ctx.fault is not None:
             raise ctx.fault
         if ctx.stop is Stop.WAIT and reply is None:
@@ -1984,7 +1991,8 @@ def test_module_continuation() -> None:
     for separate in (False, True):
         for name in ("sched_yield", "SYS_YIELD"):
             ctx = ExecutionContext(max_call_depth=1)
-            interp = WASMInterpreter()
+            events: list[tuple[str, Module, int, int]] = []
+            interp = WASMInterpreter(lambda kind, mod, fn, pc: events.append((kind, mod, fn, pc)))
             leaf = Module() if separate else ctx.root
             ctx.root.globals[0] = 1
             if separate:
@@ -2024,6 +2032,8 @@ def test_module_continuation() -> None:
             assert interp.resume(ctx) is Stop.WAIT and ctx.current_call_frame().pc == 4
             assert interp.resume(ctx, 2) is Stop.YIELD and ctx.current_call_frame().pc == 6
             assert interp.resume(ctx) == 42
+            # TEST-OBS-12: one boundary per returned stop, including the second wait.
+            assert events == [("yield", leaf, 1, pc) for pc in (2, 4, 4, 6)]
             assert ctx.frame_top == ctx.sp_offset == ctx.local_offset == 0
 
 

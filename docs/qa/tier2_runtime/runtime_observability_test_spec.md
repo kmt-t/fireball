@@ -22,6 +22,9 @@
 | TEST-OBS-09 | 時刻なし構成 | 周波数と時計 ID が 0 | 時刻 123、0、未設定の各イベントに時刻有効・推定・JIT を付けて記録する | ヘッダの時刻情報と全時刻が 0。各レコードのフラグは JIT のみ | `{RuntimeEventSink}` |
 | TEST-OBS-10 | 時計構成と時刻欠落 | 時刻なし構成と 144 MHz 構成 | 構成の不整合と範囲外の値を試し、144 MHz のリングに時刻 0 と未設定を直接渡す | 不正な構成は生成時に拒否する。時刻 0 のみ有効で未設定時は時刻を補わない | `{RuntimeEventSink}` |
 | TEST-OBS-11 | 欠落件数の飽和 | 容量 2、累積欠落数を上限の 2 件手前に設定 | 1〜5 を順に書き、容量不足での出力拒否、成功、空出力を経て 6〜8 を書き再出力する | 4 の書込みで上限に達し、以後はヘッダと内部値が上限を保持する。成功時の列は順に [4, 5]、空、[7, 8] | `{RuntimeEventSink}` |
+| TEST-OBS-12 | 協調中断の発行境界 | 観測リング有効、上書きなし | 明示的な譲渡、ホスト関数の再エクスポート、IPC 待ち、命令数上限、Interpreter と JIT の後方辺で中断・再開する | 制御を返すごとに最深のモジュール、再開 PC、理由を持つ yield が 1 件。内部での続行では 0 件 | `{RuntimeEventSink}` |
+
+TEST-OBS-12 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) でモジュール 1 から 0 を呼び、`sched_yield` と `SYS_YIELD` でホスト呼出し終了直後の PC 5 と 19、理由、時刻をバッチから復号する。IPC 待ちでは初回と再開時の未完了を区別し、完了後にホストと関数の退出を確認する。後方辺で内部続行する場合は JIT 側の中断理由も照合する。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_module_continuation` は明示的な譲渡と IPC 待ちで最深のモジュールと再開位置を命令列の添字で検査する。
 
 TEST-OBS-09、TEST-OBS-10、TEST-OBS-11 は [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) で時刻の符号化と累積欠落数を検証し、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で結線と出力バイト列を照合する。
 

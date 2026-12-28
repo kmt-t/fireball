@@ -19,7 +19,11 @@ import {
   EVENT_HEADER_BYTES,
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
+  EVENT_KIND_HOST_CALL_ENTER,
+  EVENT_KIND_HOST_CALL_EXIT,
+  EVENT_KIND_JIT_EXIT,
   EVENT_KIND_TRAP,
+  EVENT_KIND_YIELD,
   EVENT_RECORD_BYTES,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
@@ -1031,6 +1035,110 @@ test("TEST-PROF-19: accept equal times but reject a full turn of child time", ()
   assert.deepEqual(full.functions.find(2), { calls: 2, inclusiveTicks: 4294967296n, selfTicks: 4294967296n });
   assert.equal(full.edgeCounts.size, 1);
   assert.equal(full.edgeCounts.find(65536 + 2), 2);
+});
+
+const observed = { enableObservability: true, enableProfiler: false, enableJit: false, enableDebugger: false };
+
+function drainBoundaryEvents(ring: RuntimeEventRing) {
+  assert.equal(ring.droppedCount, 0);
+  const bytes = new Uint8Array(EVENT_HEADER_BYTES + ring.pendingCount * EVENT_RECORD_BYTES);
+  assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+  const dv = new DataView(bytes.buffer);
+  const records = [];
+  for (let p = EVENT_HEADER_BYTES; p < bytes.length; p += EVENT_RECORD_BYTES) {
+    records.push({ kind: dv.getUint16(p, true), module: dv.getUint32(p + 4, true),
+      pc: dv.getUint32(p + 12, true), value: dv.getUint32(p + 20, true), tick: dv.getBigUint64(p + 24, true) });
+  }
+  return records;
+}
+
+test("TEST-OBS-12: explicit yields follow host exit once at the leaf resume PC", () => {
+  for (const wasi of [true, false]) {
+    let tick = 0n;
+    const sys = createSystem({ config: { features: observed }, clock: () => tick++ });
+    const { vsoc, eventRing } = sys;
+    assert.ok(eventRing);
+    const signature = { params: [], results: [VALTYPE_I32] } as const;
+    const body = new CodeBuilder();
+    if (!wasi) for (const arg of [SYS_YIELD, 0, 0, 0, 0, 0, 0]) body.i32Const(arg);
+    const lib = emitWasmModule({
+      types: [signature, { params: Array<typeof VALTYPE_I32>(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }],
+      imports: [{ module: wasi ? "wasi_snapshot_preview1" : "fireball", name: wasi ? "sched_yield" : "fireball_call",
+        kind: "func", typeIndex: wasi ? 0 : 1 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "f", body: body.call(0).bytes }],
+    });
+    assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+    assert.ok(vsoc.load(emitWasmModule({
+      types: [signature], imports: [{ module: "lib", name: "f", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes }],
+    }), 1).ok);
+    assert.equal(vsoc.callExport("run").kind, "yield");
+    const records = drainBoundaryEvents(eventRing);
+    assert.deepEqual(records.slice(-3).map(r => r.kind), [EVENT_KIND_HOST_CALL_ENTER, EVENT_KIND_HOST_CALL_EXIT, EVENT_KIND_YIELD]);
+    assert.deepEqual(records.filter(r => r.kind === EVENT_KIND_YIELD), [
+      { kind: 8, module: 0, pc: wasi ? 5 : 19, value: 1, tick: 6n },
+    ]);
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [0] });
+    assert.deepEqual(drainBoundaryEvents(eventRing).map(r => r.kind), [EVENT_KIND_FUNCTION_EXIT, EVENT_KIND_FUNCTION_EXIT]);
+    assert.equal(vsoc.prepareExport("run"), null);
+    assert.deepEqual(vsoc.resume(100, true), { kind: "returned", values: [0] });
+    assert.ok(!drainBoundaryEvents(eventRing).some(r => r.kind === EVENT_KIND_YIELD));
+    sys.destroy();
+  }
+});
+
+test("TEST-OBS-12: re-exported host yield, step budget and each pending IPC return are observable", () => {
+  const sys = createSystem({ config: { features: observed } });
+  const { vsoc, eventRing } = sys;
+  assert.ok(eventRing);
+  const types = [{ params: [], results: [VALTYPE_I32] } as const];
+  const reexport = new Uint8Array([
+    ...emitWasmModule({ types, imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }], functions: [] }),
+    ...encodeSection(7, [1, ...encodeString("run"), 0, 0]),
+  ]);
+  const yields = () => drainBoundaryEvents(eventRing).filter(r => r.kind === EVENT_KIND_YIELD).map(r => [r.module, r.pc, r.value]);
+  assert.ok(vsoc.load(reexport, 1).ok);
+  assert.equal(vsoc.prepareExport("run")?.kind, "yield");
+  assert.deepEqual(yields(), [[0, 0xffff_ffff, 1]]);
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [0] });
+  let polls = 0;
+  sys.hostCalls.register("test", "wait", () => ({ kind: "ipc_wait", resume: () => ++polls === 1 ? undefined : 42 }), types[0]);
+  assert.ok(vsoc.load(emitWasmModule({
+    types, imports: [{ module: "test", name: "wait", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().op(OP.NOP).call(0).bytes }],
+  }), 1).ok);
+  assert.equal(vsoc.prepareExport("run"), null);
+  assert.equal(vsoc.resume(1, false, true).kind, "yield");
+  assert.deepEqual(yields(), [[1, 4, 3]]);
+  assert.equal(vsoc.stepInstruction()?.kind, "yield");
+  assert.deepEqual(yields(), [[1, 6, 2]]);
+  assert.equal(vsoc.resume(100, true).kind, "yield");
+  assert.deepEqual(yields(), [[1, 6, 2]]);
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  assert.deepEqual(drainBoundaryEvents(eventRing).map(r => r.kind), [EVENT_KIND_HOST_CALL_EXIT, EVENT_KIND_FUNCTION_EXIT]);
+  sys.destroy();
+});
+
+test("TEST-OBS-12: internal backedges emit no yield and a returned backedge emits exactly one", () => {
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, config: { features: observed, jitHotThreshold: 1, loopBackedgeYieldThreshold: 3 } });
+    const { vsoc, eventRing } = sys;
+    assert.ok(eventRing);
+    const mod = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, exportName: "run", locals: [], body: new CodeBuilder().loop()
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(0).bytes }],
+    });
+    assert.ok(vsoc.load(mod, 1).ok);
+    assert.equal(vsoc.callExport("run", [10]).kind, "yield");
+    const first = drainBoundaryEvents(eventRing);
+    assert.deepEqual(first.filter(r => r.kind === EVENT_KIND_YIELD).map(r => [r.module, r.pc, r.value]), [[0, 3, 0]]);
+    assert.deepEqual(vsoc.resume(100, true), { kind: "returned", values: [0] });
+    const rest = drainBoundaryEvents(eventRing);
+    assert.ok(!rest.some(r => r.kind === EVENT_KIND_YIELD));
+    if (mode === "jit") assert.ok(rest.some(r => r.kind === EVENT_KIND_JIT_EXIT && r.value === 1));
+    sys.destroy();
+  }
 });
 
 test("TEST-VSOC-78: refusing a second export preserves the continuation and both observation streams", () => {

@@ -36,6 +36,10 @@ export const TRAP_HOST = 12;
 export type TrapCode = number;
 export type WasmValue = number | bigint;
 
+// FBEO yield values. Existing interpreter and JIT backedges keep value zero.
+export const YIELD_REASON = { backedge: 0, explicit: 1, ipcWait: 2, stepLimit: 3 } as const;
+export type YieldReason = typeof YIELD_REASON[keyof typeof YIELD_REASON];
+
 export interface CallFrame {
   readonly function_view: FunctionBody;
   readonly local_base: number;
@@ -47,7 +51,7 @@ export interface CallFrame {
 
 export type ExecOutcome =
   | { readonly kind: "returned"; readonly values: readonly WasmValue[] }
-  | { readonly kind: "yield"; readonly pc: number }
+  | { readonly kind: "yield"; readonly moduleId: number; readonly pc: number; readonly reason: YieldReason }
   | { readonly kind: "pause"; readonly pc: number; readonly reason: string }
   | { readonly kind: "exit"; readonly code: number }
   | { readonly kind: "trap"; readonly moduleId: number; readonly functionId: number; readonly pc: number; readonly trapCode: TrapCode; readonly reason: string };

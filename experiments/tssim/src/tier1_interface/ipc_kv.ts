@@ -9,8 +9,12 @@ export interface KvPair {
   readonly value: number;
 }
 
+function fitsUnsigned(n: number, bits: number): boolean {
+  return Number.isInteger(n) && n >= 0 && n < 2 ** bits;
+}
+
 function unsigned(n: number, bits: number): number {
-  assert.ok(Number.isInteger(n) && n >= 0 && n < 2 ** bits, "KV field out of range");
+  assert.ok(fitsUnsigned(n, bits), "KV field out of range");
   return n;
 }
 
@@ -121,9 +125,7 @@ export class KvView {
 export function validKvBatch(rows: readonly KvPair[]): boolean {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    if (!Number.isInteger(row.typeScope) || row.typeScope < 0 || row.typeScope > 0xff ||
-        !Number.isInteger(row.keyId) || row.keyId < 0 || row.keyId > 0xffffff ||
-        !Number.isInteger(row.value) || row.value < 0 || row.value > 0xffffffff) return false;
+    if (!fitsUnsigned(row.typeScope, 8) || !fitsUnsigned(row.keyId, 24) || !fitsUnsigned(row.value, 32)) return false;
     const { kind, type } = unpackScope(row.typeScope);
     if (kind > 2 || type > 3 || (kind === 2 && row.typeScope !== IPC_SCOPE_RESOURCE_U32)) return false;
     for (let j = 0; j < i; j++) if (key(rows[j]!) === key(row)) return false;

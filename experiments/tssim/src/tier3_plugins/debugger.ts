@@ -390,14 +390,19 @@ export class Debugger implements ExecutionPlugin {
     this.emitStop(2);
   }
 
+  private beginResume(entry: symbol): void {
+    this.debugState = "running";
+    // TEST-DBG-31: a suspended child runs first, outside the root's breakpoint hook.
+    this.skipBreakpointFor = this.runtime?.currentExecContext?.suspendedChild ? undefined : entry;
+  }
+
   /** For a task-owned entry the step runs on its next turn, without an RSP reply. */
   stepInstruction(): ExecOutcome | null {
     if (!this.runtime?.atSafePoint || this.continuing) return null;
     if (this.runtime.executionTrap) return this.runtime.executionTrap;
     const entry = this.runtime.activeExportId;
     if (!entry || this.taskPending()) return null;
-    this.debugState = "running";
-    this.skipBreakpointFor = entry;
+    this.beginResume(entry);
     if (this.taskEntry() === entry) {
       this.taskControl = { entry, action: "step", reply: false };
       return null;
@@ -580,9 +585,8 @@ export class Debugger implements ExecutionPlugin {
       if (target === null || !ctx) return "E01";
       ctx.syncRelFromIp(target);
     }
-    this.debugState = "running";
     const entry = this.runtime.activeExportId;
-    this.skipBreakpointFor = entry;
+    this.beginResume(entry);
     if (this.taskEntry() === entry) {
       this.taskControl = { entry, action: step ? "step" : "continue", reply: true };
       return null;

@@ -136,6 +136,8 @@ sequenceDiagram
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.stale_skip` と `skip_once` は、別の呼出しへの影響がないことと、同一呼出しでの抑止が一度に限られることを示す。ホスト呼出しからの復帰と停止位置は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-29 で確認する。
 
+別モジュールの呼出し先で再開する場合、入口モジュールの PC は既に復帰先を指している。その位置のブレークポイントは抑止しない。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.resume_at_root` は再開位置に応じた入口側の停止判定を扱う。実際の呼出しと復帰は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-31 で確認する。
+
 セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。
 
 ランタイムの正常終了時はコマンドの受付と再開を止める。送信中の応答に続けて終了応答 `Wxx` を一度だけ送る。終了コードがなければ `W00` とし、完走を既に通知していれば重ねて送らない。送信が進まない場合は未送信分を通信層の切断処理に引き渡す。旧セッションを切り離してから次の実体を起動する。

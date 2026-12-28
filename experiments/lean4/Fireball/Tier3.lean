@@ -97,6 +97,15 @@ theorem task_continue (x : σ) :
 def checkBreakpoint (active : Nat) (skip : Option Nat) (hit : Bool) : Bool × Option Nat :=
   if skip = some active then (false, none) else (hit, none)
 
+-- TEST-DBG-31. Only the root context runs the breakpoint hook. If a child
+-- resumes first, the next root instruction is the caller's return site.
+def resumeSkip (entry : Nat) (hasChild : Bool) : Option Nat :=
+  if hasChild then none else some entry
+
+theorem resume_at_root (hasChild hit : Bool) :
+    checkBreakpoint entry (resumeSkip entry hasChild) hit = (hasChild && hit, none) := by
+  cases hasChild <;> simp [resumeSkip, checkBreakpoint]
+
 theorem stale_skip (previous : Nat) (different : previous ≠ entry) (hit : Bool) :
     checkBreakpoint entry (some previous) hit = (hit, none) := by
   simp [checkBreakpoint, different]

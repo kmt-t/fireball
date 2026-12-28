@@ -103,6 +103,53 @@ for (const command of ["pending c", "c", "s", "local"]) {
   });
 }
 
+for (const route of ["direct", "guest", "local"]) {
+  test(`TEST-DBG-31: resuming an imported function preserves the caller's breakpoint (${route})`, () => {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos, debugger: dbg, debuggerStream: stream } = sys;
+    assert.ok(dbg && stream);
+    const caller = emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      imports: [{ module: "lib", name: "f", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes }],
+    });
+    assert.ok(vsoc.load(valid, 1, { moduleName: "lib" }).ok);
+    assert.ok(vsoc.load(caller, 1).ok);
+    assert.ok(dbg.addBreakpoint(3)); // call
+    assert.ok(dbg.addBreakpoint(5)); // end
+    if (route === "guest") {
+      assert.ok(sys.runGuest("guest", "run").ok);
+      coos.runUntilIdle(12);
+    } else {
+      vsoc.callExport("run");
+    }
+    assert.deepEqual(vsoc.lastOutcome, { kind: "pause", pc: 3, reason: "breakpoint" });
+    const send = (command: string) => {
+      stream.clearOutput();
+      stream.pushInput(formatRspPacket(command));
+      coos.runUntilIdle(16);
+      return stream.getOutput();
+    };
+    const stopped = "+" + formatRspPacket("T05thread:01;");
+    assert.equal(send("s"), stopped);
+    const root = vsoc.currentExecContext;
+    assert.ok(root?.suspendedChild);
+    assert.equal(root.ip, 5);
+    if (route === "local") {
+      assert.equal(dbg.stepInstruction(), null);
+      assert.ok(root.suspendedChild);
+      vsoc.resume();
+    } else {
+      assert.equal(send("c"), stopped);
+    }
+    assert.equal(root.suspendedChild, undefined);
+    assert.deepEqual(vsoc.lastOutcome, { kind: "pause", pc: 5, reason: "breakpoint" });
+    assert.equal(send("c"), "+" + formatRspPacket("W00"));
+    assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+    sys.destroy();
+  });
+}
+
 for (const singleStep of [false, true]) {
   test(`TEST-DBG-27: only the guest task executes RSP commands, step=${singleStep}`, () => {
     const sys = createSystem({ mode: "debug" });

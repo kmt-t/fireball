@@ -92,6 +92,20 @@ theorem task_continue (x : σ) :
       (dispatch instruction entry (some entry)) (.running, x) = (.running, instruction x) := by
   simp [dispatch, grant, owner]
 
+-- TEST-DBG-29. A resumed host call can return without visiting an instruction.
+-- At the next instruction boundary, decide whether to stop and consume the skip.
+def checkBreakpoint (active : Nat) (skip : Option Nat) (hit : Bool) : Bool × Option Nat :=
+  if skip = some active then (false, none) else (hit, none)
+
+theorem stale_skip (previous : Nat) (different : previous ≠ entry) (hit : Bool) :
+    checkBreakpoint entry (some previous) hit = (hit, none) := by
+  simp [checkBreakpoint, different]
+
+theorem skip_once (firstHit nextHit : Bool) :
+    let first := checkBreakpoint entry (some entry) firstHit
+    first.1 = false ∧ checkBreakpoint entry first.2 nextHit = (nextHit, none) := by
+  simp [checkBreakpoint]
+
 end DebugControl
 
 namespace GuestProfiler

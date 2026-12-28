@@ -49,6 +49,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-15 | メモリassertの値照合 | ゲストメモリと期待バイト値を登録済み | 実行後のメモリを検査する | 一致する条件は違反なし、不一致のアドレス・期待値・実値を違反として記録する | `{Debug_Integrated}`、[`requirement_list.md`](docs/requires/requirement_list.md) |
 | TEST-DBG-27 | 入口呼出しの再開権限 | ゲストタスクを PC 3 で停止 | `s` の後に両タスクを繰り返し実行し、`c` で再開。協調 yield とホスト呼出しも挟む | PC 5 で停止を保ち、ホスト呼出しはゲストタスクで実行される。正常終了時は結果 42 と W00 が一度だけ得られる | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-DBG-28 | 通信障害時の終了と回収 | デバッガ接続済み、保留割り込みあり | 部分送信後の例外、切断の例外、遅延失敗を注入し、全体終了の再要求と再起動を試す | 切断先に未送信分を一度だけ渡す。タスクと割り込みを回収し COOS が停止する。遅延失敗は旧セッションだけに記録される | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-DBG-29 | 停止抑止の有効範囲 | 再 export した `sched_yield` で中断し、PC 3・5 にブレークポイントを設定 | `c` の保留中または完了後、`s` またはローカルステップの完了後に、同じモジュールの別の関数を呼ぶ | いずれも PC 3 で停止する。保留中の旧 `c` は E01 を返し、新しい `c` で PC 5 まで進んで停止する | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### 実ソケット GDB RSP リモート接続・対話セッション
 <!-- traceability: {RSP_Transport_Selectable} -->

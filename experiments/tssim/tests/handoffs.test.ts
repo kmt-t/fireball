@@ -60,6 +60,49 @@ test("TEST-VSOC-79: only a committed entry change retires module-local debug set
   sys.destroy();
 });
 
+// (module (import "wasi_snapshot_preview1" "sched_yield" (func $y (result i32)))
+//   (export "y" (func $y)) (func (export "f") (result i32) i32.const 7))
+const yieldAndReturn = Buffer.from(
+  "0061736d010000000105016000017f02260116776173695f736e617073686f745f7072657669657731" +
+  "0b73636865645f7969656c6400000302010007090201790000016600010a0601040041070b", "hex");
+
+for (const command of ["pending c", "c", "s", "local"]) {
+  test(`TEST-DBG-29: a host return cannot skip the next invocation's breakpoint (${command})`, () => {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos, debugger: dbg, debuggerStream: stream } = sys;
+    assert.ok(dbg && stream);
+    assert.ok(vsoc.load(yieldAndReturn).ok);
+    assert.ok(dbg.addBreakpoint(3));
+    assert.ok(dbg.addBreakpoint(5));
+    assert.equal(vsoc.prepareExport("y")?.kind, "yield");
+    if (command === "local") {
+      dbg.stepInstruction();
+    } else if (command === "pending c") {
+      stream.pushInput(formatRspPacket("c"));
+      coos.runStep();
+      assert.equal(stream.getOutput(), "+");
+      vsoc.resume();
+    } else {
+      stream.pushInput(formatRspPacket(command));
+      coos.runUntilIdle(12);
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("W00"));
+    }
+    assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [0] });
+    assert.deepEqual(vsoc.callExport("f"), { kind: "pause", pc: 3, reason: "breakpoint" });
+    if (command === "pending c") {
+      coos.runUntilIdle(12);
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("E01"));
+      assert.equal(vsoc.currentExecContext?.ip, 3);
+      stream.clearOutput();
+      stream.pushInput(formatRspPacket("c"));
+      coos.runUntilIdle(12);
+      assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+      assert.deepEqual(vsoc.lastOutcome, { kind: "pause", pc: 5, reason: "breakpoint" });
+    }
+    sys.destroy();
+  });
+}
+
 for (const singleStep of [false, true]) {
   test(`TEST-DBG-27: only the guest task executes RSP commands, step=${singleStep}`, () => {
     const sys = createSystem({ mode: "debug" });

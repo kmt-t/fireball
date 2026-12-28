@@ -128,7 +128,11 @@ sequenceDiagram
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.exclusive` は再開権限の一意性、`single_step` と `stopped_preserved` は任意の実行順での単一ステップと停止の維持を扱う。`task_continue` はゲストの実行前後にデバッガを動かした場合を扱う。実際の命令、タスクの識別と応答は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-27 で照合する。
 
-セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。その呼出しが失効していたら `E01` を返す。
+`s`、`c`、ローカルステップで再開するときは、対象の入口呼出しで次の 1 命令だけブレークポイントによる停止を抑止する。命令を実行せずに呼出しが終了しても、次の呼出しでは先頭から停止を判定する。保留中の `c` が対象の失効を検出して `E01` を返す前でも同じとする。
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.stale_skip` と `skip_once` は、別の呼出しへの影響がないことと、同一呼出しでの抑止が一度に限られることを示す。ホスト呼出しからの復帰と停止位置は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-29 で確認する。
+
+セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。
 
 ランタイムの正常終了時はコマンドの受付と再開を止める。送信中の応答に続けて終了応答 `Wxx` を一度だけ送る。終了コードがなければ `W00` とし、完走を既に通知していれば重ねて送らない。送信が進まない場合は未送信分を通信層の切断処理に引き渡す。旧セッションを切り離してから次の実体を起動する。
 

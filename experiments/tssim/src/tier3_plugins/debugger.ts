@@ -158,7 +158,7 @@ export class Debugger implements ExecutionPlugin {
   private txPending = "";
   private exitReplyQueued = false;
   private readonly failures: ShutdownFailures = { write: false, close: false };
-  private skipBreakpointOnce = false;
+  private skipBreakpointFor: symbol | undefined;
   private taskId: TaskId | null = null;
   private inTaskSlice = false;
   private continuing: symbol | undefined;
@@ -202,7 +202,7 @@ export class Debugger implements ExecutionPlugin {
     // TEST-VSOC-79: the session survives an entry change, its addresses do not.
     if (!this.runtime?.currentExecContext) return;
     this.breakpoints.clear();
-    this.skipBreakpointOnce = false;
+    this.skipBreakpointFor = undefined;
     this.assertions.length = 0;
   }
 
@@ -215,6 +215,7 @@ export class Debugger implements ExecutionPlugin {
     this.runtime = null;
     this.continuing = undefined;
     this.taskControl = undefined;
+    this.skipBreakpointFor = undefined;
     this.debugState = "terminated";
     try {
       while (this.txPending.length > 0) {
@@ -318,7 +319,7 @@ export class Debugger implements ExecutionPlugin {
     const entry = this.taskEntry();
     const reply = this.taskControl?.reply;
     this.taskControl = entry ? { entry, action: "stopped", reply: false } : undefined;
-    this.skipBreakpointOnce = false;
+    this.skipBreakpointFor = undefined;
     if (action === undefined) return;
     if (reply) {
       this.txPending += formatRspPacket(this.finishExecutionCommand(outcome, action === "step" ? 3 : 1));
@@ -344,7 +345,7 @@ export class Debugger implements ExecutionPlugin {
     // TEST-VSOC-78: keep the session open when the suspended call is replaced.
     if (!this.runtime || this.runtime.activeExportId !== this.continuing) {
       this.continuing = undefined;
-      this.skipBreakpointOnce = false;
+      this.skipBreakpointFor = undefined;
       this.debugState = "stopped";
       this.queueWrite(formatRspPacket("E01"));
       return;
@@ -363,9 +364,11 @@ export class Debugger implements ExecutionPlugin {
   }
 
   beforeInstruction(ctx: ExecutionContext): PluginAction {
-    if (this.skipBreakpointOnce) {
-      this.skipBreakpointOnce = false;
-      return { kind: "continue" };
+    // TEST-DBG-29: a host return may finish the old call without visiting this hook.
+    const skip = this.skipBreakpointFor;
+    if (skip !== undefined) {
+      this.skipBreakpointFor = undefined;
+      if (skip === this.runtime?.activeExportId) return { kind: "continue" };
     }
     if (this.breakpoints.contains(ctx.ip)) {
       this.lastStopSignal = 5;
@@ -393,7 +396,7 @@ export class Debugger implements ExecutionPlugin {
     const entry = this.runtime.activeExportId;
     if (!entry || this.taskPending()) return null;
     this.debugState = "running";
-    this.skipBreakpointOnce = true;
+    this.skipBreakpointFor = entry;
     if (this.taskEntry() === entry) {
       this.taskControl = { entry, action: "step", reply: false };
       return null;
@@ -413,7 +416,7 @@ export class Debugger implements ExecutionPlugin {
     if (!control || control.action === "stopped") return false;
     if (control.entry === this.runtime?.activeExportId && control.entry === this.taskEntry()) return true;
     this.taskControl = undefined;
-    this.skipBreakpointOnce = false;
+    this.skipBreakpointFor = undefined;
     this.debugState = "stopped";
     if (control.reply) this.txPending += formatRspPacket("E01");
     return false;
@@ -577,13 +580,14 @@ export class Debugger implements ExecutionPlugin {
       ctx.syncRelFromIp(target);
     }
     this.debugState = "running";
-    this.skipBreakpointOnce = true;
-    if (this.taskEntry() === this.runtime.activeExportId) {
-      this.taskControl = { entry: this.runtime.activeExportId, action: step ? "step" : "continue", reply: true };
+    const entry = this.runtime.activeExportId;
+    this.skipBreakpointFor = entry;
+    if (this.taskEntry() === entry) {
+      this.taskControl = { entry, action: step ? "step" : "continue", reply: true };
       return null;
     }
     if (!step && this.inTaskSlice) {
-      this.continuing = this.runtime.activeExportId;
+      this.continuing = entry;
       return null;
     }
     const outcome = step ? this.runtime.stepInstruction() : this.runtime.resume(Number.POSITIVE_INFINITY, true);

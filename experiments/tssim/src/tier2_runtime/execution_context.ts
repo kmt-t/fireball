@@ -126,7 +126,8 @@ export class ExecutionContext {
   readonly current_module_functions: readonly FunctionBody[];
   readonly current_module_blocks: readonly BasicBlock[];
   linear_memory_host_base = 0;
-  linear_memory_size: number;
+  // TEST-INTP-100: a callback can grow this backing while the frame is suspended.
+  get linear_memory_size(): number { return this.memory.byteLength; }
   runtime_flags = 0;
   loop_jump_count = 0;
   loop_jump_threshold: number;
@@ -198,7 +199,6 @@ export class ExecutionContext {
     this.memory = memory;
     this.current_module_functions = mod.functions;
     this.current_module_blocks = mod.blocks;
-    this.linear_memory_size = memory.byteLength;
     this.loop_jump_threshold = config.loopBackedgeYieldThreshold;
     this.stacks = stacks;
     this.operandStackWords = stacks.operands;
@@ -463,10 +463,6 @@ export class ExecutionContext {
     );
     this.current_block = this.current_module_blocks[found.blockIdx] ?? this.current_block;
     this.rel = found.rel;
-  }
-
-  syncMemorySize(): void {
-    this.linear_memory_size = this.memory.byteLength;
   }
 
   readTypedResult(valType: number): WasmValue {

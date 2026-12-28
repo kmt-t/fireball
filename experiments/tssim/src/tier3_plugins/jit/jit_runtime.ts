@@ -454,7 +454,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     if (apiSlot === API_SLOT_POPCNT) { common.apiResI32.value = popcnt32(Number(common.apiArg0I32.value)); return 1; }
     if (apiSlot === API_SLOT_MEMORY_GROW) {
       common.apiResI32.value = ctx.memory.grow(Number(common.apiArg0I32.value) >>> 0) | 0;
-      ctx.syncMemorySize();
       return 1;
     }
     if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);

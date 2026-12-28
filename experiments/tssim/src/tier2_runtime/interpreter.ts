@@ -428,7 +428,6 @@ HANDLER_TABLE[OP.GLOBAL_SET] = (interp, ctx) => {
 HANDLER_TABLE[OP.MEMORY_SIZE] = (_interp, ctx) => { ctx.pushI32(ctx.memory.pageCount); ctx.ip += 2; return null; };
 HANDLER_TABLE[OP.MEMORY_GROW] = (_interp, ctx) => {
   ctx.pushI32(ctx.memory.grow(popI32Checked(ctx) >>> 0));
-  ctx.syncMemorySize();
   ctx.ip += 2;
   return null;
 };
@@ -661,7 +660,6 @@ export class WasmInterpreter {
     ctx.exit_code = 0;
     ctx.loop_jump_count = ctx.moduleCaller?.loop_jump_count ?? 0;
     ctx.loop_jump_threshold = ctx.moduleCaller?.loop_jump_threshold ?? this.config.loopBackedgeYieldThreshold;
-    ctx.syncMemorySize();
     if (funcIndex < ctx.mod.importedFuncCount) {
       const paramWords = wordCount(type.params);
       if (ctx.operand_stack_base + Math.max(paramWords, wordCount(type.results)) > ctx.operand_stack_limit) {

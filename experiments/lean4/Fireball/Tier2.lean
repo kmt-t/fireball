@@ -1762,12 +1762,45 @@ inductive Target where
   | register (value : Nat)
   | mapped (destination : Stage3.Endpoint)
 
+-- TEST-INTP-100. The frame keeps a binding, including across callbacks.
+-- Lengths are in bytes after conversion from WASM pages.
+def linearSize (r : Runtime) (m : Nat) : Nat := r.size (r.binding m)
+
+def growLinear (r : Runtime) (m delta limit : Nat) : Runtime :=
+  let next := linearSize r m + delta
+  if next ≤ limit then
+    { r with size := fun b => if b = r.binding m then next else r.size b }
+  else r
+
+theorem growth_visibility (r : Runtime) (m observer delta limit : Nat) :
+    linearSize (growLinear r m delta limit) observer =
+      if r.binding observer = r.binding m ∧ linearSize r m + delta ≤ limit then
+        linearSize r observer + delta
+      else linearSize r observer := by
+  by_cases fits : r.size (r.binding m) + delta ≤ limit <;>
+    by_cases same : r.binding observer = r.binding m <;> simp [growLinear, linearSize, fits, same]
+
+theorem growth_refused (r : Runtime) (m delta limit : Nat)
+    (over : limit < linearSize r m + delta) : growLinear r m delta limit = r := by
+  simp [growLinear, Nat.not_le.mpr over]
+
 def resolve (r : Runtime) (m task : Nat) (write : Bool) (a width : Nat) : Option Target :=
   if a < vmmioBase then
     let b := r.binding m
-    if a + width ≤ min vmmioBase (min r.window (r.size b)) then some (.linear b a) else none
+    if a + width ≤ min vmmioBase (min r.window (linearSize r m)) then some (.linear b a) else none
   else if a / 0x10000000 = 12 then (readStatic r.registers.word a width write).map Target.register
   else (Stage3.translate r.table r.memory r.cache r.mask task a width write).map Target.mapped
+
+theorem growth_opens_range (r : Runtime) (m observer delta limit task a width : Nat) (write : Bool)
+    (same : r.binding observer = r.binding m) (fits : linearSize r m + delta ≤ limit)
+    (low : a < vmmioBase) (window : a + width ≤ min vmmioBase r.window)
+    (outside : linearSize r m < a + width) (inside : a + width ≤ linearSize r m + delta) :
+    resolve r observer task write a width = none ∧
+    resolve (growLinear r m delta limit) observer task write a width = some (.linear (r.binding m) a) := by
+  have size : linearSize r observer = linearSize r m := by simp [linearSize, same]
+  simp only [resolve, low, ↓reduceIte, growth_visibility, same, fits, size]
+  simp [growLinear, fits, same]
+  omega
 
 theorem stage3_dispatch (r : Runtime) (m task a width : Nat) (write : Bool)
     (fc : 13 ≤ a / 0x10000000) :
@@ -1807,7 +1840,8 @@ theorem shared_vmmio (r : Runtime) (m n task : Nat) (write : Bool) (a width : Na
 theorem imported_alias (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
     (same : r.binding m = r.binding n) :
     resolve r m task write a width = resolve r n task write a width := by
-  simp [resolve, same]
+  have size : linearSize r m = linearSize r n := by simp [linearSize, same]
+  simp [resolve, same, size]
 
 theorem distinct_backings (r : Runtime) (m n task : Nat) (write : Bool) (a width : Nat)
     (low : a < vmmioBase) (ne : r.binding m ≠ r.binding n) (dest : Target)

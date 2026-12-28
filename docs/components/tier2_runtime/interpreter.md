@@ -136,7 +136,11 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 | Interpreter注釈プール位置 (`rel`) | Runtime API境界からInterpreterを再開するときの注釈カーソル | ポインタ | 物理オフセットは TBD |
 | 命令カーソル (`ip`) | アクティブ関数コード内の命令オフセット | 32bit符号なし | 物理オフセットは TBD |
 | trap (`trap_code`) | 最後に発生したtrap | 32bit符号なし | 物理オフセットは TBD |
-| リニアメモリ有効サイズ (`linear_memory_size`) | 実体メモリに対する境界検査長 | 64bit符号なし | 物理オフセットは TBD |
+| リニアメモリ有効サイズ (`linear_memory_size`) | 現在のモジュールに束縛されたリニアメモリ実体の現在長（バイト） | 64bit符号なし | 物理オフセットは TBD |
+
+中断中の呼出しも [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §1 の束縛を保つ。vIRQ ハンドラやホスト呼出しが同じ実体を拡張した場合、再開前から新しい長さを参照する。アドレス窓の上限は変えない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.growth_visibility` は実体ごとの長さの変化、`growth_refused` は上限超過時の状態保存、`growth_opens_range` は拡張でアドレス窓内の範囲が新たにアクセス可能になる条件を扱う。実行経路は [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-100 で確認する。
 
 構造体全体の物理サイズとオフセットは対象ABI（ARMv8-M）で確定する（TBD）。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。Interpreter dispatcherは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
 

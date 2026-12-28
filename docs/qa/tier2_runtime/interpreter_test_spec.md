@@ -107,7 +107,7 @@
 | TEST-RPN-10 | RPN 内 `load`/`store`（`0x40`/`0x41`/`0x44`/`0x45`）が OOB trap PC（`ip_delta`）・Bit 31 vMMIO・SHM 所有権検査（`caller_task_id`）・先行 `store` 保持および JIT 一致を守る | `local.get; load; add; store` ループ、先行 `store` の後に OOB `store` が続く式、未宣言メモリ `load`、他タスク所有 SHM への 8/32/64bit `load`/`store` | プレーン Interpreter・RPN Interpreter・JIT で同じ入力を実行する | 正常時は結果とメモリ内容が一致し、trap 時はログ ID（`0x030c`/`0x030d`/`0x030e`）・`TRAP_*`・元 PC が一致し、失敗命令はメモリを更新せず先行 `store` は保持される | `rpn_expression.md` §3.3・§4.1 |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
-<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} -->
+<!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} {vMMIO_Isolation} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -115,6 +115,7 @@
 | TEST-INTP-41 | `i64.load8_s/u`, `load16_s/u`, `load32_s/u` | 同上 | 各幅でアクセス | 符号/ゼロ拡張が幅ごとに正しい | interpreter_concept.py |
 | TEST-INTP-42 | `i64.store8/16/32` | 同上 | 各幅で書き込み | 指定幅のみ書き込まれ、他バイトは変化しない | interpreter_concept.py |
 | TEST-INTP-43 | 全幅共通の境界外トラップ | `addr + width > len(memory)` | 各load/store | `WASMTrap("OUT_OF_BOUNDS_MEMORY_ACCESS")` | interpreter_concept.py 全load/store |
+| TEST-INTP-100 | 拡張後の有効サイズ | 初期 1 ページ、上限 2 ページ。中断中の呼出し元と呼出し先で同じ実体と別実体を比較 | vIRQ で 1 ページずつ 2 回拡張し、再開前の長さ、新ページへのアクセス、再開後の `memory.size` を照合する。ホスト呼出し中と JIT ループでも検査する | 拡張結果は 1、続いて −1。同じ実体は直ちに 131072 バイトとなり新ページの 42 を読める。別実体は 65536 バイトで範囲外。失敗後も長さを保持 | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)・[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 
 ### LOOP後方分岐のyield threshold
 <!-- traceability: {JIT_BackedgeYield} -->

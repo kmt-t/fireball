@@ -9,6 +9,8 @@ import {
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
+import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
+import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -165,6 +167,77 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(ctx.rel, returnRel);
     assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
   }
+});
+
+for (const shared of [true, false]) {
+  test(`TEST-INTP-100: vIRQ growth while an imported callee is suspended, shared=${shared}`, () => {
+    const sys = createSystem({ config: { maxLinearMemoryPages: 2 } });
+    const { vsoc, coos } = sys;
+    const result = { params: [], results: [VALTYPE_I32] } as const;
+    const limits = { initialPages: 1, maxPages: 2 };
+    const lib = emitWasmModule({
+      types: [result], memory: { ...limits, exportName: "ram" },
+      imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "wait", body: new CodeBuilder()
+        .call(0).op(OP.DROP).op(OP.MEMORY_SIZE).raw([0]).bytes }],
+    });
+    const main = emitWasmModule({
+      types: [result, { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+      imports: [{ module: "lib", name: "wait", kind: "func", typeIndex: 0 },
+        ...(shared ? [{ module: "lib", name: "ram", kind: "memory" as const, ...limits }] : [])],
+      memory: shared ? undefined : limits,
+      globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+      functions: [
+        { typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0)
+          .i32Const(10).op(OP.I32_MUL).op(OP.MEMORY_SIZE).raw([0]).op(OP.I32_ADD).bytes },
+        { typeIndex: 1, locals: [], body: new CodeBuilder().i32Const(1).op(OP.MEMORY_GROW).raw([0])
+          .globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes },
+      ],
+    });
+    assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+    assert.ok(vsoc.load(main).ok);
+    const stopped = vsoc.callExport("run");
+    assert.equal(stopped.kind, "yield");
+    const root = vsoc.currentExecContext;
+    const leaf = root?.suspendedChild;
+    assert.ok(root && leaf);
+    assert.equal(root.linear_memory_size, WASM_PAGE_SIZE);
+    assert.equal(leaf.linear_memory_size, WASM_PAGE_SIZE);
+    assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 2, root.mod).ok);
+    for (const previous of [1, -1]) {
+      assert.ok(coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 }));
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(Number(root.globals[0]) | 0, previous);
+      assert.equal(vsoc.lastOutcome, stopped);
+      assert.equal(root.suspendedChild, leaf);
+      assert.equal(root.memory.pageCount, 2);
+      assert.equal(root.linear_memory_size, 2 * WASM_PAGE_SIZE);
+      assert.equal(leaf.linear_memory_size, (shared ? 2 : 1) * WASM_PAGE_SIZE);
+      assert.ok(root.memory.storeU32(WASM_PAGE_SIZE, 42, 1).ok);
+      assert.deepEqual(leaf.memory.loadU32(WASM_PAGE_SIZE, 1),
+        shared ? { ok: true, value: 42 } : { ok: false, error: "oob_access" });
+    }
+    assert.deepEqual(vsoc.resume(), { kind: "returned", values: [shared ? 22 : 12] });
+    sys.destroy();
+  });
+}
+
+test("TEST-INTP-100: a host callback observes the new byte length before it returns", () => {
+  const sys = createSystem({ config: { maxLinearMemoryPages: 2 } });
+  const signature = { params: [], results: [VALTYPE_I32] } as const;
+  sys.hostCalls.register("test", "grow", (_args, memory, _task, caller) => {
+    assert.ok(caller);
+    assert.equal(memory.grow(1), 1);
+    return { kind: "ok", value: caller.linear_memory_size };
+  }, signature);
+  const wasm = emitWasmModule({
+    types: [signature], memory: { initialPages: 1, maxPages: 2 },
+    imports: [{ module: "test", name: "grow", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [2 * WASM_PAGE_SIZE] });
+  sys.destroy();
 });
 
 test("TEST-INTP-96: untaken br_if commits the fallthrough block before a step-limit yield", () => {

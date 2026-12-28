@@ -10,6 +10,7 @@ import {
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
+import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
@@ -550,7 +551,7 @@ test("JIT fails closed on mid-trace call and compiles i64 global via typed Runti
   assert.ok(gJit.jit!.stats.apiCalls >= 1);
 });
 
-test("Runtime API handles f32/f64 globals, div_u/rem_s/rem_u, memory.grow, and 0xFC inside JIT loops", () => {
+test("TEST-INTP-100: Runtime API handles f32/f64 globals, div_u/rem_s/rem_u, memory.grow, and 0xFC inside JIT loops", () => {
   const floatGlobalWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_F64] }],
     globals: [
@@ -613,12 +614,21 @@ test("Runtime API handles f32/f64 globals, div_u/rem_s/rem_u, memory.grow, and 0
       },
     ],
   });
-  const aInterp = createSystem({ mode: "interpreter" });
-  const aJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
+  const aInterp = createSystem({ mode: "interpreter", config: { maxLinearMemoryPages: 2 } });
+  const aJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2, maxLinearMemoryPages: 2 } });
   assert.ok(aInterp.vsoc.load(arithApiWasm).ok);
   assert.ok(aJit.vsoc.load(arithApiWasm).ok);
-  assert.deepEqual(aJit.vsoc.callExport("arith_grow", [6]), aInterp.vsoc.callExport("arith_grow", [6]));
-  assert.equal(aJit.vsoc.currentMemory!.pageCount, aInterp.vsoc.currentMemory!.pageCount);
+  // The first growth succeeds. The same trace then reaches the configured limit.
+  for (const before of [1, 2]) {
+    assert.equal(aJit.vsoc.currentMemory?.pageCount, before);
+    const expected = aInterp.vsoc.callExport("arith_grow", [6]);
+    assert.equal(expected.kind, "returned");
+    assert.deepEqual(aJit.vsoc.callExport("arith_grow", [6]), expected);
+    for (const { vsoc } of [aInterp, aJit]) {
+      assert.equal(vsoc.currentMemory?.pageCount, 2);
+      assert.equal(vsoc.currentExecContext?.linear_memory_size, 2 * WASM_PAGE_SIZE);
+    }
+  }
   assert.equal(aJit.jit!.stats.compilations, 1);
   assert.ok(aJit.jit!.stats.apiCalls >= 4);
 });

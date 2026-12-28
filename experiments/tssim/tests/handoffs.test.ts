@@ -13,7 +13,7 @@ import {
 import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import {
-  TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE,
+  TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE, TRAP_UNSUPPORTED,
 } from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -711,6 +711,83 @@ for (const mode of ["interpreter", "jit", "debug"] as const) {
     assert.ok(vsoc.load(valid).ok);
     sys.destroy();
   });
+
+  for (const source of ["callee", "vIRQ"] as const) {
+    test(`TEST-VSOC-82: ${mode} cannot resume an entry lost to a ${source} trap after recovery`, () => {
+      const sys = createSystem({ mode, config: {
+        loopBackedgeYieldThreshold: 1, jitHotThreshold: 1,
+        features: { ...DEFAULT_SYSTEM_CONFIG.features, enableObservability: true },
+      } });
+      const { vsoc, coos, eventRing } = sys;
+      assert.ok(eventRing);
+      const voidSig = { params: [], results: [] };
+      const lib = emitWasmModule({
+        types: [voidSig],
+        functions: [{ typeIndex: 0, locals: [], exportName: "fail", body: new CodeBuilder().op(OP.UNREACHABLE).bytes }],
+      });
+      const wasm = emitWasmModule({
+        types: [voidSig, { params: [], results: [VALTYPE_I32] },
+          { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+        imports: [{ module: "lib", name: "fail", kind: "func", typeIndex: 0 }],
+        globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+        functions: [
+          { typeIndex: 1, locals: [], exportName: "callee", body: new CodeBuilder().call(0)
+            .i32Const(42).globalSet(0).globalGet(0).bytes },
+          { typeIndex: 1, locals: [], exportName: "vIRQ", body: new CodeBuilder().loop()
+            .globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0).globalGet(0).i32Const(2)
+            .op(OP.I32_LT_U).brIf(0).end().globalGet(0).bytes },
+          { typeIndex: 2, locals: [], body: new CodeBuilder().op(OP.UNREACHABLE).bytes },
+          { typeIndex: 1, locals: [], exportName: "read", body: new CodeBuilder().globalGet(0).bytes },
+        ],
+      });
+      assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+      assert.ok(vsoc.load(wasm).ok);
+      const ctx = vsoc.currentExecContext;
+      assert.ok(ctx);
+      const checkStopped = () => {
+        assert.equal(vsoc.executionState, "stopped");
+        assert.equal(vsoc.activeExportId, undefined);
+        const previous = vsoc.lastOutcome;
+        const snapshot = () => [ctx.ip, ctx.rel, ctx.operand_stack_pointer, ctx.runtime_flags, ctx.globals[0],
+          vsoc.lastRecoveryStrategy, eventRing.pendingCount, eventRing.droppedCount];
+        const before = snapshot();
+        for (const request of ["resume", "stepInstruction"] as const) {
+          const rejected = vsoc[request]();
+          assert.ok(rejected?.kind === "trap" && rejected.trapCode === TRAP_UNSUPPORTED);
+          assert.equal(vsoc.executionState, "stopped");
+          assert.equal(vsoc.activeExportId, undefined);
+          assert.equal(vsoc.lastOutcome, previous);
+          assert.deepEqual(snapshot(), before);
+        }
+      };
+      checkStopped();
+      const prepared = vsoc.prepareExport(source);
+      const entry = vsoc.activeExportId;
+      assert.ok(entry);
+      const outcome = prepared ?? vsoc.resume();
+      if (source === "vIRQ") {
+        assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 3, ctx.mod).ok);
+        assert.equal(outcome.kind, "yield");
+        assert.ok(coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 }));
+        assert.equal(vsoc.deliverFromCoos(coos), 1);
+      } else {
+        assert.equal(outcome.kind, "trap");
+      }
+      const trap = vsoc.executionTrap;
+      assert.ok(trap && trap.trapCode === TRAP_UNREACHABLE);
+      assert.equal(vsoc.activeExportId, undefined);
+      assert.equal(vsoc.stepInstruction(), trap);
+      assert.equal(vsoc.resume(), trap);
+      assert.ok(vsoc.recover());
+      assert.equal(vsoc.lastOutcome, null);
+      checkStopped();
+      assert.equal(vsoc.prepareExport("read"), null);
+      assert.ok(vsoc.activeExportId && vsoc.activeExportId !== entry);
+      assert.deepEqual(vsoc.resume(), { kind: "returned", values: [source === "callee" ? 0 : 1] });
+      checkStopped();
+      sys.destroy();
+    });
+  }
 
   for (const bad of [badStart, valid.slice(0, 5)]) {
     test(`prepare: ${mode} rejects ${bad === badStart ? "start trap" : "truncated replacement"} and recovers`, () => {

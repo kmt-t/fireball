@@ -2070,6 +2070,44 @@ theorem recover_then_run (g : G) (cause : F) (clear : G → G) (execute : G → 
     step (recover clear (.trapped g cause)) (.run execute) = .ready next := by
   simp [recover, step, ok]
 
+/-- TEST-VSOC-82. A published guest includes its cursor and observation history.
+    Only a suspended entry retains its invocation identity. -/
+inductive EntryResult (G F : Type) where
+  | suspended (guest : G)
+  | completed (guest : G)
+  | trapped (guest : G) (cause : F)
+
+/-- A resume or single step may run arbitrary guest effects under the active
+    identity. The cursor alone does not authorize either request. -/
+def continueEntry (state : State (Option Nat × G) F) (execute : Nat → G → EntryResult G F) :
+    State (Option Nat × G) F :=
+  step state (.run fun
+    | (none, g) => ((none, g), none)
+    | (some entry, g) =>
+      match execute entry g with
+      | .suspended next => ((some entry, next), none)
+      | .completed next => ((none, next), none)
+      | .trapped next cause => ((none, next), some cause))
+
+theorem recovery_revokes_resume (entry : Nat) (g failed : G) (cause : F)
+    (execute : Nat → G → EntryResult G F) (fault : execute entry g = .trapped failed cause)
+    (clear : G → G) (requests : List (Nat → G → EntryResult G F)) :
+    let trapped := continueEntry (.ready (some entry, g)) execute
+    let recovered := recover (Prod.map id clear) trapped
+    requests.foldl continueEntry recovered = .ready (none, clear failed) := by
+  have lost : continueEntry (.ready (some entry, g)) execute = .trapped (none, failed) cause := by
+    simp [continueEntry, step, fault]
+  simp only [lost, recover]
+  induction requests with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem suspended_entry_resumes (entry : Nat) (g paused done : G)
+    (first next : Nat → G → EntryResult G F)
+    (stop : first entry g = .suspended paused) (finish : next entry paused = .completed done) :
+    continueEntry (continueEntry (.ready (some entry, g)) first) next = .ready (none, done) := by
+  simp [continueEntry, step, stop, finish]
+
 /-- A whole event path ends in a normal result, refusal before entry, or
     a fault with the guest state *after* the handler's writes. -/
 inductive Delivery (G F : Type) where

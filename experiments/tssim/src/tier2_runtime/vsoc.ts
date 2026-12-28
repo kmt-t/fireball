@@ -64,6 +64,10 @@ export type VsocState = "stopped" | "running" | "paused" | "breakpoint_hit" | "t
 /** Refusal belongs to the host request, never to the guest's last outcome. */
 export type ExportOutcome = ExecOutcome | { readonly kind: "busy" };
 
+function unsupportedRequest(reason: string): Extract<ExecOutcome, { kind: "trap" }> {
+  return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason };
+}
+
 export class VsocRuntime {
   private readonly stacks: RuntimeStacks;
   private readonly config: SystemConfig;
@@ -528,7 +532,7 @@ export class VsocRuntime {
   private prepareExportImpl(exportName: string, args: readonly WasmValue[] = [], rawBits?: readonly WasmValue[]): ExecOutcome | null {
     if (!this.execContext) {
       this.state = "trapped";
-      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
+      return unsupportedRequest("No module loaded");
     }
     this.exportId = Symbol("export");
     const res = this.interpreter.prepareExportCall(this.execContext, exportName, args, rawBits);
@@ -541,23 +545,28 @@ export class VsocRuntime {
     return null;
   }
 
-  resume(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
-    return this.executionTrap ?? this.executing(() => this.resumeImpl(maxSteps, continueOnYield, yieldOnStepLimit));
+  private withContinuation<T extends ExecOutcome | null>(run: (ctx: ExecutionContext) => T): T | Extract<ExecOutcome, { kind: "trap" }> {
+    const fault = this.executionTrap;
+    if (fault) return fault;
+    const ctx = this.execContext;
+    if (!ctx) {
+      this.state = "trapped";
+      return unsupportedRequest("No module loaded");
+    }
+    // TEST-VSOC-82: recovery leaves a published context but no resumable entry.
+    if (this.exportId === undefined) return unsupportedRequest("No active export");
+    return this.executing(() => run(ctx));
   }
 
-  private resumeImpl(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
-    if (!this.execContext) {
-      this.state = "trapped";
-      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
-    }
-    this.state = "running";
-    const { outcome, recovery } = this.interpreter.runStepWithRecovery(
-      this.execContext, maxSteps, continueOnYield, yieldOnStepLimit,
-    );
-    this.lastRecoveryStrategy = recovery;
-    this.lastExecOutcome = outcome;
-    this.updateStateFromOutcome(outcome);
-    return outcome;
+  resume(maxSteps = 1_000_000, continueOnYield = false, yieldOnStepLimit = false): ExecOutcome {
+    return this.withContinuation(ctx => {
+      this.state = "running";
+      const { outcome, recovery } = this.interpreter.runStepWithRecovery(ctx, maxSteps, continueOnYield, yieldOnStepLimit);
+      this.lastRecoveryStrategy = recovery;
+      this.lastExecOutcome = outcome;
+      this.updateStateFromOutcome(outcome);
+      return outcome;
+    });
   }
 
   /** Reject a completed entry before the scheduler releases the receiver task. */
@@ -573,22 +582,16 @@ export class VsocRuntime {
   }
 
   stepInstruction(): ExecOutcome | null {
-    return this.executionTrap ?? this.executing(() => this.stepInstructionImpl());
-  }
-
-  private stepInstructionImpl(): ExecOutcome | null {
-    if (!this.execContext) {
-      this.state = "trapped";
-      return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason: "No module loaded" };
-    }
-    const res = this.interpreter.stepOne(this.execContext);
-    this.lastExecOutcome = res;
-    if (res) {
-      this.updateStateFromOutcome(res);
-    } else {
-      this.state = "paused";
-    }
-    return res;
+    return this.withContinuation(ctx => {
+      const res = this.interpreter.stepOne(ctx);
+      this.lastExecOutcome = res;
+      if (res) {
+        this.updateStateFromOutcome(res);
+      } else {
+        this.state = "paused";
+      }
+      return res;
+    });
   }
 
   callExport(exportName: string, args: readonly WasmValue[] = [], maxSteps = 1_000_000): ExportOutcome {

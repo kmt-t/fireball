@@ -326,9 +326,13 @@ stateDiagram-v2
 - vIRQ は COOS 所有の FIFO に保留する。COOS からの配送処理はイベントを取り出さず、ゲストのハンドラを起動しない。
 - 管理側はタスク枠やヒープを確保する前に新規ゲストタスク登録を拒否する。同じ実体の再利用には明示的な `recover()` を要する。初回と同じ起動手順を使える場合は管理側の `reset` で実体を再生成できる。COOS の稼働と他のタスクの完了は復旧判定に使わない。
 
+トラップが確定すると、割り込みで中断していた入口を含め、その呼出しの識別子は失効する。`recover()` は実体を新しい入口の準備が可能な停止状態に戻す。未完了の入口がない間は、PC が残っていても再開・単一ステップを拒否し、実行状態、直前の結果、観測履歴を保つ。TS 参照実装はホストに `TRAP_UNSUPPORTED` を返し、ゲストの障害としては記録しない。
+
 初回ロードや開始関数の失敗で実行実体が未公開の場合、タスク登録と `recover()` は拒否するが、ロードは再試行できる。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.trap_preserved` は、復旧・破棄を含まない任意の実行・ロード・観測の列で、トラップした実体と障害原因が保存されることを示す。`Vsoc.retry_initial_load` と `Vsoc.recover_then_run` は、それぞれ初回失敗後のロード成功と復旧後の実行成功の条件を示す。
+
+`Vsoc.recovery_revokes_resume` は復旧直後の再開・単一ステップの任意列が実体を変えないことを示す。`Vsoc.suspended_entry_resumes` は正常な中断では同じ識別子で再開し完了できることを示す。モジュール間呼出しと vIRQ のトラップは [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-82 で検査する。
 
 System は COOS にタスクの完了を通知する直前に、入口関数の明示的な `return` と関数末尾への到達を同じ条件で検査する。内部関数からの復帰ではタスクが存続するので検査せず、呼出元が返信を続けられる。未返信のまま入口関数が戻った場合はプログラム違反とする。検出時に取引を維持し、受信タスクの終了処理で [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取り消す。
 
@@ -563,7 +567,7 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 | シグネチャ | `step() -> result<execution-state-category, sys-recovery-strategy>` |
 | 引数 | `ctx`: vsoc_context, `harness`: vsoc_harness |
 | 期待する結果 | 正常：一定期間の実行後に制御が戻る。異常：トラップ発生。 |
-| 事前条件 | 状態が Ready であること。 |
+| 事前条件 | 入口の準備が完了し、再開可能な呼出しがあること（§4.2）。 |
 | 事後条件 | PCやレジスタ状態が更新されていること。 |
 | 不変条件 | ゲストRAMの境界外へのアクセスが発生しないこと。 |
 | エラー時の挙動 | トラップ（例外）発生時は、トラップ要因を保持してエラーを返す。 |

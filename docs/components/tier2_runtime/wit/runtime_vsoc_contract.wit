@@ -32,6 +32,8 @@ interface execution {
     /// vSoC 実行状態。running、paused、breakpoint-hit では未完了の入口を保持し、
     /// 新たな入口呼出しは使用中として拒否する。拒否で状態、継続、観測履歴を変更しない。
     enum vsoc-state {
+        /// 復旧後を含め、再開できる入口呼出しはない。新しい入口の準備まで
+        /// 再開と単一ステップを拒否し、状態と観測履歴を保持する。
         stopped,
         running,
         /// yield で制御を返すときに、観測先へ最深のモジュール・再開 PC・理由を一度渡す。

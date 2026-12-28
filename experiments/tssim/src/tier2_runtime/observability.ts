@@ -1,3 +1,5 @@
+import { assertPowerOfTwoU32 } from "../tier1_core/types.ts";
+
 /**
  * Tier 2 Runtime observability contract aligned with docs/components/tier2_runtime/runtime_observability.md:
  * - Single typed `RuntimeEventSink` port carrying only coarse semantic boundary events.
@@ -112,9 +114,7 @@ export class RuntimeEventRing implements RuntimeEventSink {
       throw new RangeError("An untimed ring requires clock domain zero");
     }
     this.isSafePoint = isSafePoint;
-    if (capacity <= 0 || (capacity & (capacity - 1)) !== 0) {
-      throw new Error("RuntimeEventRing capacity must be a power of 2");
-    }
+    assertPowerOfTwoU32(capacity, "RuntimeEventRing capacity");
     this.capacity = capacity;
     this.clockFrequencyHz = clockFrequencyHz;
     this.clockDomain = clockDomain;

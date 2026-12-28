@@ -60,8 +60,9 @@ class EventRing:
     """Keep the latest records and report losses over the entire ring lifetime."""
 
     def __init__(self, capacity: int) -> None:
-        if capacity <= 0 or capacity & (capacity - 1):
-            raise ValueError("Ring capacity must be a positive power of two")
+        # TEST-OBS-13: the occupancy limit and the wrap mask must use the same integer.
+        assert type(capacity) is int and 0 < capacity < 1 << 32
+        assert capacity.bit_count() == 1
         self.capacity = capacity
         self.pending: list[int] = []
         self.dropped = 0

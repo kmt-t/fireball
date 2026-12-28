@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { assertPowerOfTwoU32 } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -158,10 +159,6 @@ function readRoleMatrix(obj: Record<string, unknown>, key: string): RoleMatrixEd
   });
 }
 
-function isPowerOfTwo(n: number): boolean {
-  return n > 0 && (n & (n - 1)) === 0;
-}
-
 /** VM order is fixed. The usable interval excludes trailing alignment padding. */
 export function planTaskHeaps(cfg: SystemConfig) {
   const base = 0x1000_0000;
@@ -222,9 +219,9 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
   assert.ok(Number.isInteger(cfg.maxTasks) && cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");
-  assert.ok(isPowerOfTwo(cfg.vmmioTlbEntries), "FB_CONF_VMMIO_TLB_ENTRIES must be a power of 2");
-  assert.ok(isPowerOfTwo(cfg.logBufferSize), "FB_CONF_LOG_BUFFER_SIZE must be a power of 2");
-  assert.ok(isPowerOfTwo(cfg.observabilityRingCapacity), "observabilityRingCapacity must be a power of 2");
+  assertPowerOfTwoU32(cfg.vmmioTlbEntries, "FB_CONF_VMMIO_TLB_ENTRIES");
+  assertPowerOfTwoU32(cfg.logBufferSize, "FB_CONF_LOG_BUFFER_SIZE");
+  assertPowerOfTwoU32(cfg.observabilityRingCapacity, "observabilityRingCapacity");
   assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
   const vmmio = planVmmio(cfg);
   assert.ok(

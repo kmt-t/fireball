@@ -1296,6 +1296,33 @@ test("TEST-OBS-10: reject inconsistent clocks and distinguish supplied zero from
   assert.equal(view.getUint16(EVENT_HEADER_BYTES + EVENT_RECORD_BYTES + 2, true), 0);
 });
 
+test("TEST-OBS-13: assert ring capacity before bitwise coercion or allocation", () => {
+  for (const capacity of [2.5, 0.5, 1.5, 0, -1, 3, NaN, Infinity, 2 ** 32, 2 ** 32 + 2]) {
+    const config = { ...DEFAULT_SYSTEM_CONFIG, features: observed, observabilityRingCapacity: capacity };
+    assert.throws(() => validateSystemConfig(config), { code: "ERR_ASSERTION", message: /observabilityRingCapacity/ });
+    assert.throws(() => new RuntimeEventRing(capacity), { code: "ERR_ASSERTION", message: /capacity/ });
+  }
+  assert.throws(() => createSystem({ config: { features: observed, observabilityRingCapacity: 2.5 } }),
+    { code: "ERR_ASSERTION", message: /observabilityRingCapacity/ });
+});
+
+test("TEST-OBS-13: valid capacities preserve the latest records exactly once", () => {
+  for (const capacity of [1, 2, 4]) {
+    const sys = createSystem({ config: { features: observed, observabilityRingCapacity: capacity } });
+    const ring = sys.eventRing;
+    assert.ok(ring);
+    for (const value of [1, 2, 3, 4]) ring.record({ kind: EVENT_KIND_TRAP, value });
+    const bytes = new Uint8Array(EVENT_HEADER_BYTES + capacity * EVENT_RECORD_BYTES);
+    assert.deepEqual(ring.exportBatch(1, bytes), { status: EVENT_EXPORT_OK, requiredSize: bytes.length });
+    const dv = new DataView(bytes.buffer);
+    assert.equal(dv.getUint32(16, true), capacity);
+    assert.equal(dv.getUint32(20, true), 4 - capacity);
+    const values = Array.from({ length: capacity }, (_, i) => dv.getUint32(EVENT_HEADER_BYTES + i * EVENT_RECORD_BYTES + 20, true));
+    assert.deepEqual(values, [1, 2, 3, 4].slice(-capacity));
+    sys.destroy();
+  }
+});
+
 test("TEST-OBS-11: saturated FBEO losses survive export and do not freeze the ring", () => {
   const ring = new RuntimeEventRing(2);
   const write = (value: number) => ring.record({ kind: EVENT_KIND_TRAP, value });

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 /**
  * Tier 1 Core shared primitives aligned with docs/components/tier1_core/wit/coos_system_contract.wit
  * and docs/components/tier3_platform/wit/fireball_hal_contract.wit.
@@ -74,6 +76,12 @@ export interface CurrentTaskInfo {
   readonly serviceUri?: ServiceBinding;
   readonly id: TaskId;
   readonly role: SecurityRole;
+}
+
+export function assertPowerOfTwoU32(n: number, name: string): void {
+  // TEST-OBS-13: bitwise operators discard fractions and bits above u32.
+  assert.ok(Number.isInteger(n) && n > 0 && n <= 0xffff_ffff && (n & (n - 1)) === 0,
+    `${name} must be a power of 2 representable as u32`);
 }
 
 export function fnv1a32(text: string): number {

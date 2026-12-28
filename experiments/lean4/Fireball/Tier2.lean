@@ -925,6 +925,28 @@ example : admitCall ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 5⟩⟩ ⟨3, 3⟩ [11, 0, 
 example : admitCall ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 5⟩⟩ ⟨3, 3⟩ [11, 0, 22, 0, 39] 1 =
     (true, [11, 0, 22, 0]) := by decide
 
+/-- The saved continuation points past the instruction only after admission.
+    A capacity failure in the caller unwinds from the calling instruction. -/
+def localContinuation (caller : Frame) (rest : List Frame) (width : Nat)
+    (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String) :
+    Except Fault Frame :=
+  if VirqEntry.admit tail body then .ok { caller with pc := caller.pc + width }
+  else .error (unwind code reason (.active caller rest)).1
+
+theorem refused_call_site (caller : Frame) (rest : List Frame) (width : Nat)
+    (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
+    (short : tail.depth.limit < tail.depth.used + 1 ∨
+      tail.locals.limit < tail.locals.used + body.localWords ∨
+      tail.operands.limit < tail.operands.used + body.maxOperands) :
+    localContinuation caller rest width tail body code reason =
+      .error ⟨caller.moduleId, caller.functionId, caller.pc, code, reason⟩ := by
+  have failed : ¬ VirqEntry.admit tail body = true := by rw [VirqEntry.admit_iff]; omega
+  simp [localContinuation, failed, one_trap, flatten, capture]
+
+example : localContinuation ⟨0, 1, 32, [39]⟩ [] 2
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" =
+    .error ⟨0, 1, 32, 7, "capacity"⟩ := by rfl
+
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/
 def argumentFrame (params : List ValType) (stack locals : List Word32) : List Word32 :=
@@ -1768,6 +1790,64 @@ theorem callIndirect_calls_only_matching_sig (table : List (Option Nat))
                 cases h
                 exact ⟨rfl, hEq ▸ hs⟩
               · case isFalse => cases h
+
+/-- C2. Resolve the top word before consuming the selector. -/
+def indirectStep (table : List (Option Nat)) (sigs : Nat → Option FuncSig)
+    (expected : FuncSig) (s : MachineState) : CallIndirectResult × MachineState :=
+  match s.stack with
+  | [] => (.trapElement, s)
+  | idx :: rest =>
+    match resolveCallIndirect table sigs idx.toNat expected with
+    | .call f => (.call f, { s with stack := rest })
+    | .trapElement => (.trapElement, s)
+    | .trapType => (.trapType, s)
+
+theorem indirect_reject_preserves_state (table : List (Option Nat)) (sigs : Nat → Option FuncSig)
+    (expected : FuncSig) (s : MachineState) (idx : Word32) (rest : List Word32)
+    (args : s.stack = idx :: rest)
+    (reject : ∀ f, resolveCallIndirect table sigs idx.toNat expected ≠ .call f) :
+    indirectStep table sigs expected s = (resolveCallIndirect table sigs idx.toNat expected, s) := by
+  simp only [indirectStep, args]
+  cases h : resolveCallIndirect table sigs idx.toNat expected with
+  | call f => exact False.elim (reject f h)
+  | trapElement | trapType => rfl
+
+example : (indirectStep [none] (fun _ => none) ⟨[], []⟩
+    { locals := fun _ => 0, stack := [0, 17] }).2.stack = [0, 17] := by decide
+
+/-- Linear-memory copy and fill. Read all three words and validate both
+    ranges before publishing a new memory image or consuming operands. -/
+def bulkStep (copy : Bool) (pc : Nat) (s : MachineState) : MachineState :=
+  match s.stack with
+  | len :: arg :: dst :: rest =>
+    if safeInBounds dst.toNat len.toNat s.mem.length &&
+        (!copy || safeInBounds arg.toNat len.toNat s.mem.length) then
+      let data := if copy then (s.mem.drop arg.toNat).take len.toNat
+        else List.replicate len.toNat (UInt8.ofNat arg.toNat)
+      let mem := s.mem.take dst.toNat ++ data ++ s.mem.drop (dst.toNat + len.toNat)
+      { s with stack := rest, mem := mem }
+    else { s with trap := some (pc, .oobAccess) }
+  | _ => s -- Excluded by the validated three-operand instruction signature.
+
+theorem bulk_oob_preserves_state (copy : Bool) (pc : Nat) (s : MachineState)
+    (len arg dst : Word32) (rest : List Word32) (args : s.stack = len :: arg :: dst :: rest)
+    (oob : s.mem.length < dst.toNat + len.toNat ∨
+      copy = true ∧ s.mem.length < arg.toNat + len.toNat) :
+    bulkStep copy pc s = { s with trap := some (pc, .oobAccess) } := by
+  simp only [bulkStep, args]
+  split
+  · rename_i valid
+    simp [safeInBounds_iff_add_le] at valid
+    rcases oob with h | ⟨rfl, h⟩
+    · exact False.elim (Nat.not_le_of_lt h valid.1)
+    · simp at valid
+      exact False.elim (Nat.not_le_of_lt h valid.2)
+  · rfl
+
+example : (bulkStep true 13 { locals := fun _ => 0, stack := [2, 1, 0, 42], mem := [7, 8] }).stack =
+    [2, 1, 0, 42] := by decide
+example : (bulkStep false 13 { locals := fun _ => 0, stack := [2, 1, 0, 42], mem := [7, 8] }).stack =
+    [42] := by decide
 
 example :
     resolveCallIndirect [some 0, none] (fun _ => some ⟨[.i32], [.i32]⟩) 0 ⟨[.i32], [.i32]⟩ = .call 0 := by

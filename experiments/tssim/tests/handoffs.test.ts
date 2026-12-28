@@ -12,10 +12,91 @@ import {
 } from "../src/tier2_runtime/observability.ts";
 import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
-import { TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
+import {
+  TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE,
+} from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+function checkRejectedInstruction(wasm: Uint8Array, args: number[], words: number[], trapCode: number, reason: string): void {
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof run === "function");
+  if (trapCode === TRAP_LOCAL_STACK_CAPACITY) assert.equal(run(...args), 42);
+  else assert.throws(() => run(...args), WebAssembly.RuntimeError);
+
+  const sys = createSystem({ mode: "debug", config: { localStackWords: 1 } });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  assert.ok(vsoc.load(wasm).ok);
+  assert.equal(vsoc.prepareExport("run", args), null);
+  for (let i = 0; i < words.length; i++) assert.equal(vsoc.stepInstruction(), null);
+  const ctx = vsoc.currentExecContext!;
+  const registers = () => ["p0", "p1", "p3"].map(reg => {
+    stream.clearOutput();
+    stream.pushInput(formatRspPacket(reg));
+    assert.ok(dbg.poll());
+    return stream.getOutput();
+  });
+  const before = registers();
+  const { ip, rel, current_block: block } = ctx;
+  const packet = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return "+" + formatRspPacket(bytes.toString("hex"));
+  };
+  assert.deepEqual(before, [ip, words.length, words[words.length - 1]!].map(packet));
+  const locals = ctx.localStackWords.slice();
+  const memory = Uint8Array.from(ctx.memory.rawBytes());
+  assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], words);
+  const out = vsoc.stepInstruction();
+  assert.ok(out?.kind === "trap");
+  assert.equal(out.trapCode, trapCode);
+  assert.equal(out.reason, reason);
+  assert.equal(out.pc, ip);
+  assert.equal(ctx.ip, ip);
+  assert.equal(ctx.rel, rel);
+  assert.equal(ctx.current_block, block);
+  assert.deepEqual(registers(), before);
+  assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], words);
+  assert.deepEqual(ctx.localStackWords, locals);
+  assert.deepEqual(ctx.memory.rawBytes(), memory);
+  sys.destroy();
+}
+
+test("TEST-INTP-95: call_indirect rejection preserves the selector, cursor and debug registers", () => {
+  // Table[0] has the wrong signature, [1] is empty, [2] fits but needs two local words.
+  const body = new CodeBuilder().i32Const(17).localGet(0).callIndirect(0).op(OP.I32_ADD).end().bytes;
+  const leaf = new CodeBuilder().i32Const(0).i32Const(99).i32Store(0).i32Const(25).end().bytes;
+  const wasm = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    ...encodeSection(1, [2, 0x60, 0, 1, VALTYPE_I32, 0x60, 1, VALTYPE_I32, 1, VALTYPE_I32]),
+    ...encodeSection(3, [2, 0, 1]),
+    ...encodeSection(4, [1, 0x70, 0, 3]),
+    ...encodeSection(5, [1, 0, 1]),
+    ...encodeSection(7, [1, ...encodeString("run"), 0, 1]),
+    ...encodeSection(9, [2, 0, OP.I32_CONST, 0, OP.END, 1, 1, 0, OP.I32_CONST, 2, OP.END, 1, 0]),
+    ...encodeSection(10, [2, leaf.length + 3, 1, 1, VALTYPE_I64, ...leaf, body.length + 1, 0, ...body]),
+  ]);
+  checkRejectedInstruction(wasm, [0], [17, 0], TRAP_INDIRECT_TYPE, "indirect call type mismatch");
+  checkRejectedInstruction(wasm, [1], [17, 1], TRAP_INDIRECT_ELEMENT, "uninitialized element");
+  checkRejectedInstruction(wasm, [3], [17, 3], TRAP_INDIRECT_ELEMENT, "undefined element");
+  checkRejectedInstruction(wasm, [2], [17, 2], TRAP_LOCAL_STACK_CAPACITY, "LOCAL_STACK_CAPACITY");
+});
+
+test("TEST-INTP-95: invalid copy and fill endpoints preserve all operands and memory", () => {
+  for (const [copy, dst, arg] of [[true, 65535, 7], [true, 7, 65535], [false, 65535, 7]] as const) {
+    const b = new CodeBuilder().i32Const(42).i32Const(dst).i32Const(arg).i32Const(2);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      memory: { initialPages: 1 },
+      data: [{ offset: 7, bytes: [11, 22] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run",
+        body: (copy ? b.memoryCopy() : b.memoryFill()).bytes }],
+    });
+    checkRejectedInstruction(wasm, [], [42, dst, arg, 2], TRAP_OOB_ACCESS, "oob_access");
+  }
+});
 
 const valid = emitWasmModule({
   types: [{ params: [], results: [VALTYPE_I32] }],

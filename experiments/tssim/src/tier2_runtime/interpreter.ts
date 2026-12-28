@@ -125,13 +125,28 @@ function wordCount(types: readonly ValType[]): number {
   return types.reduce((n, t) => n + valTypeWords(t), 0);
 }
 
+// Both call annotations encode the width, target/type index and return block.
+// Keep the faulting cursor until the call has passed its entry checks.
+function advanceCall(ctx: ExecutionContext): void {
+  const p = ctx.currentFuncBody.annotationPool;
+  const retBlockIdx = readAnnU16(p, ctx.rel + 3);
+  ctx.ip += p[ctx.rel]!;
+  ctx.rel += 5;
+  if (retBlockIdx !== BLOCK_INDEX_NONE) {
+    ctx.current_block = ctx.current_module_blocks[retBlockIdx] ?? ctx.current_block;
+  }
+}
+
 // TEST-INTP-10: consume the shared suffix only after the final target accepts
 // entry. Re-exports share this base up to the first caller with a body.
 function commitModuleArguments(ctx: ExecutionContext): void {
   let caller = ctx.moduleCaller;
   while (caller) {
     caller.operand_stack_pointer = ctx.operand_stack_base;
-    if (caller.func_index >= caller.mod.importedFuncCount) break;
+    if (caller.func_index >= caller.mod.importedFuncCount) {
+      advanceCall(caller);
+      break;
+    }
     caller = caller.moduleCaller;
   }
 }
@@ -276,25 +291,16 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   return interp.applyBranchRecord(ctx, p, ctx.rel + 3 + clamped * 4, ctx.ip);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
-HANDLER_TABLE[OP.CALL] = (interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const funcIdx = readAnnU16(p, ctx.rel + 1);
-  const retBlockIdx = readAnnU16(p, ctx.rel + 3);
-  ctx.rel += 5;
-  ctx.ip += width;
-  if (retBlockIdx !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[retBlockIdx] ?? ctx.current_block;
-  }
-  return interp.invokeFunction(ctx, funcIdx, false, ctx.ip - width);
-};
-const invokeTableEntry = (
-  interp: WasmInterpreter,
-  ctx: ExecutionContext,
-  typeIdx: number,
-  entry: import("./execution_context.ts").ImportedModuleFunc | number,
-  width: number,
-): ExecOutcome | null => {
+HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
+  interp.invokeFunction(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
+
+HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
+  ensureOperandWords(ctx, 1, ctx.ip);
+  const elemIdx = ctx.operandStackWords[ctx.operand_stack_pointer - 1]!;
+  if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
+  const entry = ctx.tableEntry(elemIdx);
+  if (entry === null) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
+  const typeIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1);
   const expected = ctx.mod.types[typeIdx];
   const targetMod = typeof entry === "number" ? ctx.mod : entry.mod;
   const targetIdx = typeof entry === "number" ? entry : entry.funcIndex;
@@ -302,30 +308,10 @@ const invokeTableEntry = (
   if (!expected || !actual || !typesEqual(expected, actual)) {
     return interp.trap(ctx, TRAP_INDIRECT_TYPE, "indirect call type mismatch");
   }
-  const callPc = ctx.ip;
-  ctx.ip += width;
   if (typeof entry === "number" || (entry.mod === ctx.mod && entry.memory === ctx.memory && entry.globals === ctx.globals)) {
-    return interp.invokeFunction(ctx, targetIdx, false, callPc);
+    return interp.invokeFunction(ctx, targetIdx, false, ctx.ip, 1);
   }
-  return interp.invokeBoundFunction(ctx, entry, expected);
-};
-
-HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const typeIdx = readAnnU16(p, ctx.rel + 1);
-  const retBlockIdx = readAnnU16(p, ctx.rel + 3);
-  ctx.rel += 5;
-  if (retBlockIdx !== BLOCK_INDEX_NONE) {
-    ctx.current_block = ctx.current_module_blocks[retBlockIdx] ?? ctx.current_block;
-  }
-  const elemIdx = popI32Checked(ctx) >>> 0;
-  if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
-  const entry = ctx.tableEntry(elemIdx);
-  if (entry === null || entry === undefined) {
-    return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
-  }
-  return invokeTableEntry(interp, ctx, typeIdx, entry, width);
+  return interp.invokeBoundFunction(ctx, entry, expected, 1);
 };
 
 // Stack / locals / globals / consts / memory size+grow
@@ -525,18 +511,21 @@ bindStore(OP.I64_STORE16, popI64Checked, (c, a, v) => c.memory.storeU16(a, Numbe
 bindStore(OP.I64_STORE32, popI64Checked, (c, a, v) => c.memory.storeU32(a, Number(BigInt.asUintN(32, BigInt(v))), c.caller_task_id));
 
 const execFcPlain = (interp: WasmInterpreter, ctx: ExecutionContext, sub: number, width: number): ExecOutcome | null => {
-  if (sub === FC_SUBOP.MEMORY_COPY) {
-    const len = popI32Checked(ctx) >>> 0;
-    const src = popI32Checked(ctx) >>> 0;
-    const dst = popI32Checked(ctx) >>> 0;
-    const r = ctx.memory.copyMemory(dst, src, len, ctx.memory.vdmaHandler, ctx.caller_task_id);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error);
-  } else if (sub === FC_SUBOP.MEMORY_FILL) {
-    const len = popI32Checked(ctx) >>> 0;
-    const val = popI32Checked(ctx);
-    const dst = popI32Checked(ctx) >>> 0;
-    const r = ctx.memory.fillRam(dst, val, len);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), dst);
+  if (sub === FC_SUBOP.MEMORY_COPY || sub === FC_SUBOP.MEMORY_FILL) {
+    ensureOperandWords(ctx, 3, ctx.ip);
+    const base = ctx.operand_stack_pointer - 3;
+    const dst = ctx.operandStackWords[base]!;
+    const arg = ctx.operandStackWords[base + 1]!;
+    const len = ctx.operandStackWords[base + 2]!;
+    const copy = sub === FC_SUBOP.MEMORY_COPY;
+    const r = copy
+      ? ctx.memory.copyMemory(dst, arg, len, ctx.memory.vdmaHandler, ctx.caller_task_id)
+      : ctx.memory.fillRam(dst, arg, len);
+    if (!r.ok) {
+      return interp.trap(ctx, mapMemoryTrap(r.error), r.error,
+        copy ? undefined : memoryLogId(r.error), copy ? 0 : dst);
+    }
+    ctx.operand_stack_pointer = base;
   } else {
     WORD_SP_REF.sp = ctx.operand_stack_pointer;
     const rc = execFcTruncSatOnWordStack(sub, ctx.operandStackWords, WORD_SP_REF);
@@ -917,10 +906,11 @@ export class WasmInterpreter {
     return null;
   }
 
-  invokeBoundFunction(ctx: ExecutionContext, bound: import("./execution_context.ts").ImportedModuleFunc, type: FuncType): ExecOutcome | null {
+  invokeBoundFunction(ctx: ExecutionContext, bound: import("./execution_context.ts").ImportedModuleFunc,
+    type: FuncType, selectorWords: 0 | 1 = 0): ExecOutcome | null {
     // TEST-INTP-94: converting guest arguments to JS numbers can quiet signaling NaNs.
-    const paramWords = wordCount(type.params);
-    ensureOperandWords(ctx, paramWords, ctx.ip);
+    const consumedWords = wordCount(type.params) + selectorWords;
+    ensureOperandWords(ctx, consumedWords, ctx.ip);
     const child = new ExecutionContext(
       bound.mod,
       bound.memory,
@@ -931,7 +921,7 @@ export class WasmInterpreter {
       bound.table,
       bound.globals,
     );
-    child.bindStackTail(ctx, paramWords);
+    child.bindStackTail(ctx, consumedWords);
     child.pendingElements = ctx.pendingElements;
     child.moduleCaller = ctx;
     child.inVirqHandler = ctx.inVirqHandler;
@@ -956,13 +946,18 @@ export class WasmInterpreter {
     return null;
   }
 
-  invokeFunction(ctx: ExecutionContext, funcIndex: number, root = false, callPc = ctx.ip): ExecOutcome | null {
+  invokeFunction(ctx: ExecutionContext, funcIndex: number, root = false, callPc = ctx.ip,
+    selectorWords: 0 | 1 = 0): ExecOutcome | null {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
     if (funcIndex < ctx.mod.importedFuncCount) {
       const bound = ctx.importedFuncs[funcIndex];
-      if (bound) return this.invokeBoundFunction(ctx, bound, type);
+      if (bound) return this.invokeBoundFunction(ctx, bound, type, selectorWords);
       if (root) commitModuleArguments(ctx);
+      else {
+        advanceCall(ctx);
+        ctx.operand_stack_pointer -= selectorWords;
+      }
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
       for (let i = type.params.length - 1; i >= 0; i -= 1) {
         const vt = type.params[i]!;
@@ -1022,17 +1017,18 @@ export class WasmInterpreter {
       }
       return null;
     }
-    return this.enterFunction(ctx, funcIndex, null, false);
+    return this.enterFunction(ctx, funcIndex, null, false, undefined, selectorWords);
   }
 
-  private enterFunction(ctx: ExecutionContext, funcIndex: number, rootArgs: readonly WasmValue[] | null, isRoot: boolean, rawBits?: readonly WasmValue[]): ExecOutcome | null {
+  private enterFunction(ctx: ExecutionContext, funcIndex: number, rootArgs: readonly WasmValue[] | null,
+    isRoot: boolean, rawBits?: readonly WasmValue[], selectorWords: 0 | 1 = 0): ExecOutcome | null {
     const body = ctx.current_module_functions[funcIndex - ctx.mod.importedFuncCount];
     const type = getFuncType(ctx.mod, funcIndex);
     if (!body || !type) return this.trap(ctx, TRAP_UNSUPPORTED, `Missing function body for ${funcIndex}`);
     const paramWords = wordCount(type.params);
     const nextLocalBase = isRoot ? ctx.local_stack_base : ctx.local_stack_pointer;
     const nextLocalPtr = nextLocalBase + body.localSlotCount;
-    const nextOpBase = isRoot ? ctx.operand_stack_base : ctx.operand_stack_pointer - paramWords;
+    const nextOpBase = isRoot ? ctx.operand_stack_base : ctx.operand_stack_pointer - paramWords - selectorWords;
 
     if (!isRoot && ctx.call_stack_pointer >= ctx.call_stack_limit) {
       return this.trap(ctx, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
@@ -1044,6 +1040,7 @@ export class WasmInterpreter {
     if (isRoot) {
       commitModuleArguments(ctx);
     } else {
+      advanceCall(ctx);
       ctx.call_stack[ctx.call_stack_pointer++] = {
         function_view: ctx.currentFuncBody,
         local_base: ctx.current_local_base,

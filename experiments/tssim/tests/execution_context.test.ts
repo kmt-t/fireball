@@ -455,7 +455,7 @@ test("TEST-INTP-10: rejected guest entry preserves the caller's arguments and li
       } });
       const v = sys.vsoc;
       if (!local) assert.ok(v.load(lib, 1, { moduleName: "lib" }).ok);
-      const provider = v.currentMemory;
+      const provider = v.currentExecContext;
       if (route === "alias") assert.ok(v.load(alias, 1, { moduleName: "alias" }).ok);
       assert.ok(v.load(app).ok);
       assert.equal(v.prepareExport("run"), null);
@@ -465,14 +465,30 @@ test("TEST-INTP-10: rejected guest entry preserves the caller's arguments and li
         ...ctx.operandStackWords.slice(0, 5)];
       const before = snapshot();
       assert.deepEqual(before, [5, 1, 1, 11, 0, 22, 0, 39]);
+      const callPc = ctx.ip;
+      const callRel = ctx.rel;
+      const callBlock = ctx.current_block;
+      assert.equal(ctx.mod.bytes[ctx.mod.codeSectionOffset + callPc], OP.CALL);
       const outcome = v.resume();
       if (failure === null) {
         assert.deepEqual(outcome, { kind: "returned", values: [42] });
       } else {
         assert.ok(outcome.kind === "trap" && outcome.trapCode === failure);
         assert.deepEqual(snapshot(), before, route);
+        assert.equal(ctx.ip, callPc);
+        assert.equal(ctx.rel, callRel);
+        assert.equal(ctx.current_block, callBlock);
+        if (local) {
+          assert.equal(outcome.pc, callPc);
+          assert.equal(outcome.functionId, 1);
+        } else {
+          assert.ok(provider);
+          assert.equal(outcome.moduleId, provider.mod.moduleId);
+          assert.equal(outcome.functionId, 0);
+          assert.equal(outcome.pc, provider.mod.functions[0]!.startPc);
+        }
       }
-      const ram = local ? ctx.memory : provider;
+      const ram = local ? ctx.memory : provider?.memory;
       assert.ok(ram);
       assert.deepEqual(ram.loadU32(0, undefined), { ok: true, value: failure === null ? 99 : 0 });
       sys.destroy();

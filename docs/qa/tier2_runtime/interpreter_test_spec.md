@@ -35,7 +35,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 同一モジュール、別モジュール、再エクスポート経由の各呼出しで、オペランド・ローカル・呼出し深さの容量ちょうどと各1不足を比べる。nativeの4型constを空き0/1/2 word境界で実行する | 概念実装は`WASMTrap("STACK_OVERFLOW")`相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、引数を含むstackサイズと既存wordを保持する。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | interpreter_concept.py `ExecutionContext.push`、`GuestCall.refused_call_preserves_stack`、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)|
+| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 同一モジュール、別モジュール、再エクスポート経由の各呼出しで、オペランド・ローカル・呼出し深さの容量ちょうどと各1不足を比べる。nativeの4型constを空き0/1/2 word境界で実行する | 概念実装は`WASMTrap("STACK_OVERFLOW")`相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、引数を含むstackサイズと既存wordを保持する。同一モジュールでは呼出し命令、別モジュールでは拒否を検出した入口のPCが障害情報に残る。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | interpreter_concept.py `ExecutionContext.push`、`GuestCall.refused_call_preserves_stack`、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)|
 | TEST-INTP-11 | オペランド領域アンダーフロートラップ | 空のオペランド領域でpop | pop操作 | `WASMTrap("STACK_UNDERFLOW")`相当 | interpreter_concept.py `ExecutionContext.pop` |
 | TEST-INTP-12 | 再帰呼び出し（call）とローカル値領域 | `fact(n)`のような再帰関数 | `execute_function`で呼び出す | 各呼び出しごとに新しいローカル値領域の区画が割り当てられ、ローカル変数が互いに独立する | interpreter_concept.py `test_full_wasm_recursive_factorial` |
 | TEST-INTP-13 | 戻り値の受け渡し | 関数が1個の結果を返す | `return`実行後の呼び出し元スタック | 呼び出し元のスタックに正しく結果が積まれる | interpreter_concept.py `execute_function` |
@@ -58,6 +58,7 @@
 | TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticBranchResultPreserve}` |
 | TEST-INTP-93 | モジュール間の中断・再開と復帰 | 同一ランタイムで 0、1、2 段のモジュール境界と別の READY タスクを構成する | `SYS_YIELD` と `sched_yield` を各 2 回実行する。間接呼び出しで IPC 待ちを挟む。再エクスポートとステップ上限での中断も確認する | 各譲渡で別タスクが動き、元のタスクと共有スタックを保持して最深の呼び先から再開し、最終値 42 を返す。IPC は再送せず、再エクスポートは 0 を返す。子の命令にも同じ予算を適用する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-94 | モジュール間の引数のビット保存 | シグナリングNaNを含む `f32` と `f64` の混在引数 | 整数から再解釈して直接・間接呼び出しで渡し、呼び先で整数に再解釈する。再エクスポートの有無とRPNの有無を切り替える | 浮動小数点演算を挟まない限り、両方の整数が元のビット列と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md)、`GuestCall.argument_words` |
+| TEST-INTP-95 | 拒否した命令の状態保存 | 間接呼出しの範囲外・未初期化・型不一致・入口容量不足、コピー元または書込み先の範囲外 | 命令直前とトラップ直後に実行状態と RSP の `p0`・`p1`・`p3` を比較する | 原因と障害 PC が正しく、命令位置・注釈位置・基本ブロック・オペランド全語・ローカル・メモリが変わらない | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、呼出し元の生存値、呼出し先の引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化と呼出し先の引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
@@ -193,9 +194,10 @@
 | :--- | :--- | :--- | :--- |
 | FORMAL-INTP-01 | 分離メモリ領域の非重複と入口容量検査 | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound` | `sorry` なしで証明成立 |
 | FORMAL-INTP-02 | `localOffsets` の単調増加・非重複パッキング | `Tier2.packOffsetsAux_lower_bound`, `Tier2.packOffsetsAux_pairwise` | `sorry` なしで証明成立 |
-| FORMAL-INTP-03 | `call_indirect` 動的型照合の健全性 | `Tier2.callIndirect_calls_only_matching_sig` | `sorry` なしで証明成立 |
+| FORMAL-INTP-03 | `call_indirect` 動的型照合の健全性と拒否時の状態保存 | `Tier2.callIndirect_calls_only_matching_sig`、`Tier2.indirect_reject_preserves_state` | `sorry` なしで証明成立 |
 | FORMAL-INTP-04 | RPN 式評価の双模倣・`div`/`rem` trap PC 一致・プレフィックス保存 | `Wasm.rpn_program_bisim`, `Wasm.rpn_div_rem_trap_preserves_state_and_pc`, `Wasm.rpn_elem_preserves_prefix` | `sorry` なしで証明成立 |
 | FORMAL-INTP-05 | フラット `StencilOp` 低下の意味保存と `0xFC 0..7` 飽和抽象モデル | `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range` | `sorry` なしで証明成立（実 IEEE 754 / 物理機械語エンコードは公式 spec・実装テスト担当） |
+| FORMAL-INTP-06 | 入口容量不足の障害位置とリニアメモリ範囲外の一括操作の状態保存 | `Tier2.GuestCall.refused_call_site`、`Tier2.bulk_oob_preserves_state` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

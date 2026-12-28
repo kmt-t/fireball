@@ -148,7 +148,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 vIRQ の配送で関数の別名を解決するだけでは呼出し深さを消費しない。解決先の引数を含むローカル語数と最大オペランド語数を用い、5 引数を受け渡すための仮の呼出し枠やオペランド領域を別途要求しない。本体に入った後は、他モジュールの関数を呼ぶときも通常の呼出し規則に従う。新しいモジュールの先頭フレームをハンドラの入口として扱わない。
 
-<!-- traceability: {MultiModule_Support} {CooperativeMultitasking} {OneRuntimeOneGuest} TEST-INTP-93 TEST-INTP-94 -->
+<!-- traceability: {MultiModule_Support} {CooperativeMultitasking} {OneRuntimeOneGuest} TEST-INTP-93 TEST-INTP-94 TEST-INTP-95 -->
 同一ランタイムの直接呼び出しと間接呼び出しは、リンク先のモジュールが変わっても一つのゲスト呼出し列を構成する。呼出し元の次の命令位置と生存値を保存し、呼出し先のコード、メモリ、グローバル、テーブルを使う。呼出し元タスク、実行ステップの予算、LOOP 後方辺の累積回数を引き継ぐ。vIRQ ハンドラの実行中かどうかをモジュール間で引き継ぎ、[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の検査に使う。専用ホストコールには実際に import を実行した関数のモジュールを実行文脈から伝える。vIRQ の登録権限は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う。モジュール境界で実行ループを新設したり yield を消費したりしない。
 
 ゲスト関数間では、再エクスポートを経由する場合も、引数の各語をビット列のまま渡す。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.argument_words` は、各引数の語数が型に一致するとき、共有スタック末尾からローカル領域へ移した引数を配置表に従って読み出すと、元の引数ごとの語列が得られることを示す。
@@ -472,7 +472,9 @@ sequenceDiagram
 全命令列や各呼出しに対する全テーブル要素の型走査は行わない。
 既存のLoader所有シグネチャと不変テーブルを借用し、新しい型表やRAM上の複製を加えない。
 定義済み関数はC++命令意味論、importは既存のhost呼出し境界で一度だけ型を照合する。
-引数とテーブル索引をWASMの順序で評価した後に、範囲・初期化・型を検査する。
+引数とテーブル索引をWASMの順序で評価した後に、範囲・初期化・型を検査する。選択先を拒否した場合は索引を含むオペランド、ローカル、メモリ、命令位置、注釈位置を保つ。
+
+同一モジュールの `call` と `call_indirect` で呼出し元が容量不足を検出した場合は、呼出し命令の先頭を障害 PC とする。入口を受理したときだけ引数と索引を消費して復帰先を確定する。別モジュールの入口で検出した障害は、その入口で確定した発生位置を保持する。
 
 ```mermaid
 flowchart TD
@@ -536,9 +538,11 @@ Loader が確定した block index を PC と照合し、branch edge の stack b
 #### 7.1.3 実行境界と割り込み分離
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
 
-#### 7.1.4 間接呼出し `call_indirect` 健全性
+#### 7.1.4 間接呼出しと拒否時の状態保存
 
 未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)、`experiments/lean4/`、および実行テストで検証する。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `indirect_reject_preserves_state` は選択先を拒否した際の実行状態の保存を、`GuestCall.refused_call_site` は同一モジュールの入口拒否時の障害位置を示す。`bulk_oob_preserves_state` はリニアメモリの `memory.copy` と `memory.fill` が範囲外なら障害情報だけが変化することを示す。注釈位置とデバッガからの読出しは `TEST-INTP-95` で照合する。
 
 ## 8. 設計判断と参考実装
 

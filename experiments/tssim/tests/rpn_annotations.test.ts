@@ -1,3 +1,4 @@
+import { sharedSource } from "./shm_fixture.ts";
 /**
  * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..09)
  * aligned with docs/components/tier2_runtime/rpn_expression.md
@@ -560,7 +561,7 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
   // SHM owner mismatch across 8/32/64-bit load/store under task 2 vs owner task 1
   const shmAddr = 0xe000_0000;
   const backing = new Uint8Array(64);
-  rpn.vsoc.currentMemory!.mapShared(shmAddr, 1, backing, () => 1, { read: true, write: true });
+  rpn.vsoc.currentMemory!.mapShared(shmAddr, 1, sharedSource(backing, () => 1), { read: true, write: true });
   assert.ok(rpn.vsoc.currentMemory!.storeU64(shmAddr, 0x1122_3344_5566_7788n, 1).ok);
   rpn.vsoc.currentExecContext!.caller_task_id = 2;
   for (const [fn, args] of [

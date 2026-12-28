@@ -182,8 +182,7 @@ class VMMIOPTERegistry:
         )
 
     def unmap_block(self, slot: ShmSlot) -> None:
-        for i in slot.pages:
-            self.controller.unmap_page(0xE0000 + i)
+        self.controller.unbind(slot.page_idx + 1)
 
     def is_mapped(self, page_idx: int) -> bool:
         return 0xE0000 + page_idx in self.ptes
@@ -1104,6 +1103,8 @@ def test_multipage_reference_revocation() -> None:
     assert (prefix.page_idx, block.page_idx, suffix.page_idx) == (0, 1, 3)
     ctrl = mm.vmmio_registry.controller
     addr = 0xE0001000
+    ident = ctrl.ptes[addr >> 12] >> 20
+    assert ctrl.ptes[(addr >> 12) + 1] >> 20 == ident
     assert ctrl.access(addr + 5999, False, 2) == (
         VmmioStatus.OK_PHYSICAL,
         block.base_address + 5999,
@@ -1115,6 +1116,17 @@ def test_multipage_reference_revocation() -> None:
     mm._grant_from_ipc(block, 3)
     assert ctrl.access(addr + 4096, False, 2)[0] == VmmioStatus.OWNER_MISMATCH
     assert ctrl.access(addr + 4096, False, 3)[0] == VmmioStatus.OK_PHYSICAL
+    claimed = mm.claim(3, block.shm_id).unwrap()
+    assert claimed.get_address(3) == block.base_address
+    assert claimed.get_size(3) == 6000
+    for page in (0, 1):
+        assert ctrl.ptes[(addr >> 12) + page] >> 20 == ident
+    claimed.release(3)
+    assert ident not in ctrl.memory
+    for page in (0, 1):
+        assert (addr >> 12) + page not in ctrl.ptes
+    assert mm.vmmio_registry.is_mapped(prefix.page_idx)
+    assert mm.vmmio_registry.is_mapped(suffix.page_idx)
 
 
 def test_all_stage3_slots_live() -> None:

@@ -1,3 +1,4 @@
+import { sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
@@ -223,7 +224,7 @@ test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-w
 
   const mem = new VmmioSpace(1, 1, 64, 32, 8, 32);
   const backing = new Uint8Array(64);
-  const addr = mem.allocAndMapShm(1, 1, backing, () => 3, { read: true, write: true });
+  const addr = mem.allocAndMapShm(1, sharedSource(backing, () => 3), { read: true, write: true });
   assert.equal(addr, 0xe000_0000);
   assert.deepEqual(mem.storeU8(addr!, 0xab, 3), { ok: true, value: undefined });
   assert.deepEqual(mem.loadU8(addr!, 3), { ok: true, value: 0xab });
@@ -246,7 +247,7 @@ test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-w
   );
   assert.deepEqual(copyRes, { ok: true, value: undefined });
   assert.equal(vdmaCalled, true);
-  mem.unmapAndFreeShm(0, 1, 1);
+  mem.unmapShared(1);
   assert.deepEqual(mem.loadU8(addr!, 3), { ok: false, error: "unregistered_page" });
 });
 
@@ -283,15 +284,15 @@ test("vDMA checks both endpoints even at zero length and validates every SHM pag
   const shm = 0xe0000000;
   let transfers = 0;
   const dma = { transfer: () => { transfers += 1; return { ok: true as const, value: undefined }; } };
-  mem.mapShared(shm, 1, new Uint8Array(4096), () => 1);
-  mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 2);
+  mem.mapShared(shm, 1, sharedSource(new Uint8Array(4096), () => 1));
+  mem.mapShared(shm + 4096, 2, sharedSource(new Uint8Array(4096), () => 2));
   for (const [end, len] of [[shm + 8192, 0], [VMMIO_IPCR_BASE, 1], [65537, 0], [shm, 5000]] as const) {
     assert.equal(mem.copyMemory(end, 0, len, dma, 1).ok, false);
     assert.equal(mem.copyMemory(0, end, len, dma, 1).ok, false);
   }
   assert.ok(mem.copyMemory(shm, 65536, 0, dma, 1).ok);
   assert.equal(transfers, 0);
-  mem.mapShared(shm + 4096, 2, new Uint8Array(4096), () => 1);
+  mem.mapShared(shm + 4096, 2, sharedSource(new Uint8Array(4096), () => 1));
   assert.equal(mem.copyMemory(shm, 0, 5000, dma, 1).ok, false);
   assert.equal(transfers, 0);
 });

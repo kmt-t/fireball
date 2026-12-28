@@ -127,6 +127,9 @@ inductive Edit (used : List UInt32) : Layout → Layout → Prop where
       Edit used [free m] (live n b 0 :: gap (m - n))
   | pin (n b k) : Edit used [live n b k] [live n b (k + 1)]
   | unpin (n b k) : Edit used [live n b (k + 1)] [live n b k]
+  -- Authorized IPC handoff on the same physical allocation.
+  | transfer (n : Nat) (b : Binding) (k : Nat) (path : Path) :
+      Edit used [live n b k] [live n { b with path } k]
   | release (n b k) : Edit used [live n b k] [giveBack n b k]
   | drain (n s k) : Edit used [retiring n s (k + 1)] [retiring n s k]
   | last (n s) : Edit used [retiring n s 0] [free n]
@@ -252,6 +255,51 @@ theorem inside_pool {cap l x r} (h : Valid cap (l ++ x :: r)) :
   have eq := h.1
   rw [bytes_append, bytes_cons] at eq
   omega
+
+/-- No edit can split a live allocation or reassign part of its slot. -/
+theorem live_whole {u n b k after} (e : Edit u [live n b k] after) :
+    ∃ x, after = [x] ∧ width x = n + 1 ∧ (keys x = [b.slot] ∨ keys x = []) := by
+  cases e with
+  | release => cases k <;> simp [giveBack, width, keys]
+  | _ => simp [width, keys]
+
+def shmPage (x : Segment) (page : Nat) : Option (UInt32 × Nat) :=
+  match x with
+  | live n b _ => if page * 4096 < n + 1 then some (b.slot, page) else none
+  | _ => none
+
+theorem allocated_pages (l x r size b) (ok : (attempt l x r size b).1 = true) :
+    ∃ tail, (attempt l x r size b).2 = l ++ (live (size - 1) b 0 :: tail) ∧
+      ∀ page, shmPage (live (size - 1) b 0) page =
+        if page * 4096 < size then some (b.slot, page) else none := by
+  obtain ⟨m, n, rfl, rfl, _, _, effect⟩ := admission _ _ _ _ _ ok
+  exact ⟨gap (m - n) ++ r, by simp [effect], fun _ => rfl⟩
+
+/-- The real prefix of a page operation stays in the allocation. Padding
+    contributes no physical bytes, even when the operation starts in it. -/
+def realBytes (size offset length : Nat) : Nat := min length (size - offset)
+
+theorem shm_access_inside {n b k page id index}
+    (mapped : shmPage (live n b k) page = some (id, index)) (off len i : Nat)
+    (real : i < realBytes (n + 1) (index * 4096 + off) len) :
+    id = b.slot ∧ index = page ∧ i < len ∧ index * 4096 + off + i < n + 1 := by
+  unfold realBytes at real
+  simp only [shmPage] at mapped
+  split at mapped
+  · obtain ⟨rfl, rfl⟩ := Option.some.inj mapped |> Prod.mk.inj
+    refine ⟨rfl, rfl, Nat.lt_of_lt_of_le real (Nat.min_le_left _ _), ?_⟩
+    rw [Nat.add_comm _ i, ← Nat.lt_sub_iff_add_lt]
+    exact Nat.lt_of_lt_of_le real (Nat.min_le_right _ _)
+  · contradiction
+
+theorem transfer_whole (u n b k path) :
+    Edit u [live n b k] [live n { b with path } k] ∧
+    ∀ page, shmPage (live n { b with path } k) page = shmPage (live n b k) page :=
+  ⟨.transfer n b k path, fun _ => rfl⟩
+
+theorem release_whole (n b k page) :
+    width (giveBack n b k) = n + 1 ∧ shmPage (giveBack n b k) page = none := by
+  cases k <;> exact ⟨rfl, rfl⟩
 
 /-- This is exhaustive over edits at the chosen retiring segment. No pin
     may be silently dropped by a split, a merge, or a new allocation. -/

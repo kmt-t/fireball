@@ -59,7 +59,7 @@ flowchart TD
 <!-- traceability: {META_FaultIsolation} -->
 物理RAMの割当方法はプラットフォーム依存でTBDとする。FC=14仮想アドレス予約は物理バック領域の割当から独立する。`FB_PAGE_SIZE`はFC=14の仮想予約スロット幅であり、物理割当の粒度・最小量ではない。共有メモリの物理使用量は`FB_CONF_SHM_SIZE`の予算内で、要求されたサイズだけを確保する。 {PageGranularPermissionIsolation} <!-- definition: {PageGranularPermissionIsolation} --> {PageGranularPermissionIsolation}
 
-1. **独立した仮想予約**: `allocate_shared(size)`はcurrent taskを所有者として認証し、1〜`FB_CONF_SHM_SIZE`バイトを受け付ける。ブロックごとに `ceil(size / FB_PAGE_SIZE)` 個の連続仮想スロットを予約するが、この予約は物理メモリ使用量へ加算しない。同じタスクのブロックも異なる仮想スロットを使う。物理領域やブロック枠の不足は割当て拒否とする。新規写像に必要な連続仮想予約と PTE の容量は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 で事前に保証する。
+1. **独立した仮想予約**: `allocate_shared(size)`はcurrent taskを所有者として認証し、1〜`FB_CONF_SHM_SIZE`バイトを受け付ける。確保時の基点と実サイズを Grant・claim・返還で維持する。物理配置の整列余白は共有範囲に含めない。ブロックごとに `ceil(size / FB_PAGE_SIZE)` 個の連続仮想スロットを予約するが、この予約は物理メモリ使用量へ加算しない。同じタスクのブロックも異なる仮想スロットを使う。物理領域やブロック枠の不足は割当て拒否とする。新規写像に必要な連続仮想予約と PTE の容量は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 で事前に保証する。
 2. **物理バック領域の計上**: 物理プールから消費するのは要求された`size`バイトだけであり、貸与中と回収待ちの合計を`FB_CONF_SHM_SIZE`以下に保つ。既存の空き区間から要求が収まる区間を選び、使用量の総和から割当て位置を決めない。物理基点は`FB_PAGE_SIZE`境界に揃える必要はなく、空き領域へ再利用可能に配置する。
 3. **境界検査と所有権移譲**: 物理基点と実サイズはメモリ側で管理する。各ページの PTE はブロックの参照 ID とページ位置を持つ。最終ページの余白には [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) のゼロ読み出し・書き捨て規則を適用する。IPC Revoke では全ページの写像と TLB を失効させ、Grant では新所有者を確認して全ページを設定する。
 

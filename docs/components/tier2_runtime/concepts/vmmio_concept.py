@@ -368,8 +368,7 @@ class VMMIOController:
         word = self.ptes.get(b.first_vpn)
         if word is None or word >> 20 != ident or word & 255 != owner:
             return False
-        for i in range((b.size + 4095) // 4096):
-            self.unmap_page(b.first_vpn + i)
+        self.unbind(ident)
         return True
 
     def lend_passthrough(self, read: bool, write: bool) -> bool:
@@ -412,53 +411,38 @@ class VMMIOController:
             owner_id,
         )
 
-    def unmap_page(self, vpn: int) -> None:
-        word = self.ptes.pop(vpn, None)
-        if word is not None and all(w >> 20 != word >> 20 for w in self.ptes.values()):
-            del self.memory[word >> 20]
-        tlb_idx = self.tlb_index(vpn)
-        if self.tlb[tlb_idx]["vpn"] == vpn:
-            self.tlb[tlb_idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
+    def unbind(self, ident: int) -> None:
+        """Remove every PTE and cached translation of one backing."""
+        block = self.memory.pop(ident)
+        for i in range((block.size + 4095) // 4096):
+            vpn = block.first_vpn + i
+            word = self.ptes.pop(vpn)
+            assert word >> 20 == ident
+            idx = self.tlb_index(vpn)
+            if self.tlb[idx]["vpn"] == vpn:
+                self.tlb[idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
 
     def alloc_and_map_shm(
-        self,
-        num_pages: int,
-        phys_pages: list[int],
-        read: bool = True,
-        write: bool = True,
+        self, base: int, size: int, read: bool = True, write: bool = True
     ) -> int | None:
-        """
-        Allocates consecutive virtual pages and maps them to physical pages.
-        Returns the base virtual address (0xE000_xxxx) or None if allocation fails.
-        """
-        if len(phys_pages) != num_pages:
-            raise ValueError("Number of physical pages must match num_pages")
-        vpage_start = self.allocator.alloc_consecutive(num_pages)
-        if vpage_start is None:
+        """Reserve virtual pages for one contiguous allocation of exactly size bytes."""
+        pages = (size + 4095) // 4096
+        start = self.allocator.alloc_consecutive(pages)
+        if start is None:
             return None
-        if phys_pages == list(range(phys_pages[0], phys_pages[0] + num_pages)):
-            self.bind(
-                self._free_id(),
-                Backing(
-                    self.allocator.vpage_to_vpn(vpage_start),
-                    phys_pages[0] << 12,
-                    4096 * num_pages,
-                    True,
-                ),
-                8 | read << 2 | write << 1,
-                1,
-            )
-        else:
-            for i, phys in enumerate(phys_pages):
-                self.map_shm_page(self.allocator.vpage_to_vpn(vpage_start + i), phys, read, write)
-        return self.allocator.vpage_to_addr(vpage_start)
+        self.bind(
+            self._free_id(),
+            Backing(self.allocator.vpage_to_vpn(start), base, size, True),
+            8 | read << 2 | write << 1,
+            1,
+        )
+        return self.allocator.vpage_to_addr(start)
 
-    def unmap_and_free_shm(self, vpage_start: int, num_pages: int) -> None:
-        """Unmaps consecutive pages and frees them back to the bitmap allocator."""
-        for i in range(num_pages):
-            vpn = self.allocator.vpage_to_vpn(vpage_start + i)
-            self.unmap_page(vpn)
-        self.allocator.free_consecutive(vpage_start, num_pages)
+    def unmap_and_free_shm(self, ident: int) -> None:
+        block = self.memory[ident]
+        assert block.first_vpn >> 16 == FC_SHM
+        self.unbind(ident)
+        self.allocator.free_consecutive(block.first_vpn - 0xE0000, (block.size + 4095) // 4096)
 
     def map_shared_passthrough_page(
         self,
@@ -478,8 +462,9 @@ class VMMIOController:
         )
 
     def revoke_shm(self, vpn: int) -> None:
-        """IPC Router Revoke phase: unmaps the page and flushes its TLB entry."""
-        self.unmap_page(vpn)
+        """A VPN identifies the entire allocation, including its other pages."""
+        assert vpn >> 16 == FC_SHM
+        self.unbind(self.ptes[vpn] >> 20)
 
     # --- Hot path: TLB lookup + FlatMap fallback ---
     @staticmethod
@@ -787,7 +772,7 @@ def test_shm_unmap_isolation() -> None:
     status, _ = ctrl.access(addr, is_write=True, current_task_id=1)
     assert status == VmmioStatus.OK_PHYSICAL
     # Revoke (ownership transfer / unmap): page is removed from FlatMap & TLB.
-    ctrl.unmap_page(vpn=0xE0002)
+    ctrl.revoke_shm(vpn=0xE0002)
     # Subsequent access traps as unregistered page.
     status, _ = ctrl.access(addr, is_write=True, current_task_id=1)
     assert status == TrapCode.UNREGISTERED_PAGE
@@ -917,22 +902,20 @@ def test_shm_virtual_address_allocator_consecutive() -> None:
 def test_vmmio_alloc_and_map_multipage() -> None:
     """Controller allocates consecutive virtual pages and maps them to physical pages."""
     ctrl = VMMIOController(capacity=Stage3Capacity(3 * 4096, 1))
-    phys = [0x2000, 0x2001, 0x2002]
-    base_vaddr = ctrl.alloc_and_map_shm(num_pages=3, phys_pages=phys)
-    assert base_vaddr == 0xE000_0000
-    # Access across all 3 pages
+    base, size = 0x2000003, 8192 + 100
+    addr = ctrl.alloc_and_map_shm(base, size)
+    assert addr == 0xE000_0000
+    ident = ctrl.ptes[addr >> 12] >> 20
     for i in range(3):
-        vaddr = base_vaddr + (i * 4096) + 0x40
-        st, phys_addr = ctrl.access(vaddr, is_write=True, current_task_id=1)
-        assert st == VmmioStatus.OK_PHYSICAL
-        expected_phys = (phys[i] << 12) | 0x40
-        assert phys_addr == expected_phys
-
-    # Unmap and free
-    ctrl.unmap_and_free_shm(vpage_start=0, num_pages=3)
-    # Access should now trap as unregistered page
-    st, _ = ctrl.access(base_vaddr, is_write=True, current_task_id=1)
-    assert st == TrapCode.UNREGISTERED_PAGE
+        word = ctrl.ptes[(addr >> 12) + i]
+        assert word >> 20 == ident and (word >> 12) & 255 == i
+        offset = i * 4096 + 64
+        assert ctrl.access(addr + offset, True, 1) == (VmmioStatus.OK_PHYSICAL, base + offset)
+    assert ctrl.access(addr + size, False, 1)[0] == VmmioStatus.OK_PADDED
+    ctrl.unmap_and_free_shm(ident)
+    for i in range(3):
+        assert ctrl.access(addr + i * 4096, False, 1)[0] == TrapCode.UNREGISTERED_PAGE
+    assert ctrl.alloc_and_map_shm(base, size) == addr
 
 
 def test_passthrough_page_access() -> None:
@@ -1012,7 +995,7 @@ def test_memory_reference_padding() -> None:
     assert ctrl.access(addr + 2, False, 8)[0] == TrapCode.OWNER_MISMATCH
     ctrl.revoke_shm(0xE0001)
     assert ctrl.access(addr, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
-    ctrl.unmap_page(0xE0000)
+    assert ctrl.access(0xE0000000, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
     ctrl.bind(4095, Backing(0xE0000, 13, 100, True), 14, 8)
     assert ctrl.access(0xE0000000, True, 8) == (VmmioStatus.OK_PHYSICAL, 13)
 
@@ -1103,7 +1086,7 @@ def test_register_operations() -> None:
         assert not c.vdma(addr, addr, 1, n, ram)
     assert c.transfer(addr, 1, 4, ram) == bytes([5, 0, 0, 0])
     assert ram[0] == 0 and calls == [-4, 4]
-    c.unmap_page(addr >> 12)
+    c.unbind(c.ptes[addr >> 12] >> 20)
     c.map_shared_passthrough_page(addr >> 12, 0, ops=BUFFER_OPS)
     ram[0] = 9
     assert c.vdma(addr + 4, addr, 1, 4, ram) and ram[4] == 9

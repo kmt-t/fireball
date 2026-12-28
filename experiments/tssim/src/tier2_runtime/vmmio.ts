@@ -119,6 +119,12 @@ export interface PassthroughResource {
   readonly ops?: MemoryOps;
 }
 
+/** Only the allocator supplies the backing. Callers select a whole block by handle. */
+export interface SharedMappingSource {
+  getSharedBytes(handle: number): Uint8Array | null;
+  readSharedOwner(handle: number): TaskId | null;
+}
+
 interface MemoryBinding {
   readonly loanLimit?: number;
   readonly firstVpn: number;
@@ -458,25 +464,8 @@ export class VmmioSpace {
     if (!keep) this.mappings.memory[id] = undefined;
   }
 
-  allocAndMapShm(
-    numPages: number,
-    shmHandle: number,
-    bytes: Uint8Array,
-    readOwner: (handle: number) => TaskId | null,
-    perms?: PtePermissions,
-  ): number | null {
-    if (numPages !== Math.ceil(bytes.length / VMMIO_PAGE_SIZE)) return null;
-    const start = this.shmAllocator.findConsecutive(numPages);
-    if (start === null) return null;
-    const base = ShmVirtualAddressAllocator.vpageToAddr(start);
-    return this.mapShared(base, shmHandle, bytes, readOwner, perms) ? base : null;
-  }
-
-  unmapAndFreeShm(vpageStart: number, numPages: number, shmHandle: number): void {
-    const b = this.mappings.memory[shmHandle & 0xffff];
-    assert.ok(b && b.firstVpn === ShmVirtualAddressAllocator.vpageToVpn(vpageStart) &&
-      Math.ceil(b.bytes.length / VMMIO_PAGE_SIZE) === numPages);
-    this.unmapShared(shmHandle);
+  allocAndMapShm(handle: number, source: SharedMappingSource, perms?: PtePermissions): number | null {
+    return this.installShared(undefined, handle, source, perms);
   }
 
   get pageCount(): number {
@@ -528,12 +517,25 @@ export class VmmioSpace {
     return entry;
   }
 
-  mapShared(guestBase: number, shmHandle: number, bytes: Uint8Array,
-            readOwner: (handle: number) => TaskId | null, perms?: PtePermissions): boolean {
-    const id = shmHandle & 0xffff;
-    const owner = readOwner(id);
-    if (guestBase !== (guestBase >>> 0) || (guestBase >>> 28) !== FC_SHM || !owner || !id || id > this.mappings.maxShmHandles) return false;
-    return this.install(id, guestBase >>> 0, bytes, true, packPerms(perms), owner, readOwner);
+  mapShared(guestBase: number, handle: number, source: SharedMappingSource, perms?: PtePermissions): boolean {
+    return this.installShared(guestBase, handle, source, perms) !== null;
+  }
+
+  private installShared(base: number | undefined, handle: number, source: SharedMappingSource,
+                        perms?: PtePermissions): number | null {
+    const id = handle & 0xffff;
+    if (!id || id > this.mappings.maxShmHandles) return null;
+    const bytes = source.getSharedBytes(handle);
+    const owner = source.readSharedOwner(handle);
+    if (!bytes?.length || !owner) return null;
+    if (base === undefined) {
+      const start = this.shmAllocator.findConsecutive(Math.ceil(bytes.length / VMMIO_PAGE_SIZE));
+      if (start === null) return null;
+      base = ShmVirtualAddressAllocator.vpageToAddr(start);
+    }
+    if (base !== (base >>> 0) || (base >>> 28) !== FC_SHM) return null;
+    return this.install(id, base, bytes, true, packPerms(perms), owner,
+      slot => source.readSharedOwner(slot)) ? base : null;
   }
 
   captureSharedMapping(handle: number): (() => boolean) | undefined {

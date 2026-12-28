@@ -32,7 +32,7 @@ import {
 import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
-import { VMMIO_PAGE_SIZE, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
+import type { PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
@@ -130,12 +130,9 @@ function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
 }
 
 function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
-  memory.onMapPage = (handle, _base, _owner, size) => {
+  memory.onMapPage = (handle) => {
     if (!vsoc.currentMemory) return; // No guest mapping for a host-only allocation.
-    const bytes = memory.getSharedBytes(handle);
-    assert.ok(bytes && bytes.length === size);
-    const mapped = vsoc.currentMemory.allocAndMapShm(Math.ceil(size / VMMIO_PAGE_SIZE), handle,
-      bytes, (id) => memory.readSharedOwner(id));
+    const mapped = vsoc.currentMemory.allocAndMapShm(handle, memory);
     assert.notEqual(mapped, null, "Configured SHM mapping invariant failed");
   };
   const unmap = (handle: number) => vsoc.currentMemory?.unmapShared(handle);

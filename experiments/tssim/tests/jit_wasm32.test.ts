@@ -1,3 +1,4 @@
+import { sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -1476,7 +1477,7 @@ test("JIT bulk operations trap in the guest at zero pages and route SHM copies t
     assert.ok(sys.jit!.stats.traceHits >= 4);
     if (!pages) continue;
     const base = 0xe0000000;
-    sys.vsoc.currentMemory!.mapShared(base, 1, new Uint8Array(4), () => 1);
+    sys.vsoc.currentMemory!.mapShared(base, 1, sharedSource(new Uint8Array(4), () => 1));
     let transfers = 0;
     sys.vsoc.setVdmaHandler({ transfer(dst, src, len) {
       assert.deepEqual([dst, src, len], [base, 0, 4]);

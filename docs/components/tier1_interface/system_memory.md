@@ -64,7 +64,7 @@
 
 回収待ちが続く間も領域を予算に計上する。空きが不足すれば新規貸与を拒否し、既存の割当てを保つ。世代番号の省略や周回を許し、全参照の強制失効や一定時間内の回収は前提としない。IPC の所有権移譲は同じ割当ての引継ぎとして扱う。
 
-`shared-block` リソースが共有メモリ用ヒープにおける所有権の単位である。`release()` は貸与を終了する。IPC は同じ割当てを保ったまま Revoke で送信側の権限を失効させ、Grant で受信側に所有権を付与する。`claim()` は付与済みの所有ビューを取得する。アクセス可否の物理的な執行手段は Tier 2 の実装詳細（`runtime_memory.md`）を正本とし、本契約はそれを規定しない。
+`allocate-shared(size-bytes)` が確保した実サイズの全域を 1 個の `shared-block` とする。共有・移譲・返却は常にこの単位で行い、部分貸与・部分返却は扱わない。一部への読書きや転送で所有者・範囲・寿命を変更しない。一部に作用し得る参照が残る場合もブロック全体と番号を回収待ちにする。分割・合体は空き領域だけに行う。`release()` は貸与を終了する。IPC は同じ割当てを保ったまま Revoke で送信側の権限を失効させ、Grant で受信側に所有権を付与する。`claim()` は付与済みの所有ビューを取得する。アクセス可否の物理的な執行手段は Tier 2 の実装詳細（`runtime_memory.md`）を正本とし、本契約はそれを規定しない。
 
 ###### ライフサイクルフェーズ遷移表
 | ステップ | フェーズ | 実行API / イベント | 送信元(Task A) | 受信先(Task B) |
@@ -257,7 +257,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜06 で検証する。全ビューを列挙して切り離す FORMAL-MEM-03 は実現方法の一例である。
+[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。全ビューを列挙して切り離す FORMAL-MEM-03 は実現方法の一例である。
 
 実装側は、作用し得る参照を取得時から終了時まで漏れなく把握し、対応する終了を一度だけ処理すること、返却と新規参照の取得の順序を確定することを示す。モデルの参照数は証明用であり、製品に参照カウンタを要求しない。
 

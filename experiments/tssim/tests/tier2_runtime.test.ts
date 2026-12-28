@@ -131,8 +131,7 @@ test("VmmioSpace enforces guest RAM bounds, MMIO trap-and-emulate, and SHM owner
   // Dynamic mmap ownership mismatch traps on Stage 3 SHM (FC=14, 0xE000_0000)
   const shm = sys.memory.allocateShared(taskB.value, 16);
   assert.ok(shm.ok);
-  const raw = sys.memory.getSharedBytes(shm.value.handle)!;
-  mem.mapShared(0xe000_0000, shm.value.handle, raw, (h) => sys.memory.readSharedOwner(h));
+  mem.mapShared(0xe000_0000, shm.value.handle, sys.memory);
   const denied = sys.vsoc.callExport("ld", [0xe000_0000]);
   assert.deepEqual(denied.kind === "trap" ? denied.reason : "", "owner_mismatch");
 });
@@ -206,7 +205,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
     const block = sys.memory.allocateShared(1, 64);
     assert.ok(block.ok);
     const handle = block.value.handle;
-    mem.mapShared(base, handle, sys.memory.getSharedBytes(handle)!, (h) => sys.memory.readSharedOwner(h));
+    mem.mapShared(base, handle, sys.memory);
     assert.ok(mem.loadU32(base, 1).ok);
     assert.deepEqual(mem.storeU32(base, 42, undefined), { ok: false, error: "owner_mismatch" });
     assert.deepEqual(mem.storeU32(base + 2 ** 32, 42, 1), { ok: false, error: "oob_access" });

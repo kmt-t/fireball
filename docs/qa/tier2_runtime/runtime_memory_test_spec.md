@@ -26,6 +26,7 @@
 | TEST-MEM-36 | 残存参照と再貸与 | FORMAL-MEM-04〜06 の 192 B の例 | A の返却後に参照取得と再貸与を試す。完了通知を重複させ、最後の参照が外れた後で C を確保し B を解放する | A の写像は返却時に消える。重複通知で回収は進まない。C は A の跡地と番号を使い、B の解放後もアクセスできる | `test_mem_36_delayed_reuse` |
 | TEST-MEM-37 | 断片化・分割・合体 | 192 B に 64 B の領域を三つ確保 | 両端を返却して 96 B を要求する。先頭に 32 B を確保し中央を返却して 160 B を要求する | 最初の要求は既存領域・写像・容量を保ったまま拒否する。次の 160 B は先頭から 32 B の位置に確保できる | `test_mem_37_fragmentation_and_merge` |
 | TEST-MEM-38 | IPC 移譲後の回収待ち | 参照を保持して移譲し、受信者が返却する | 残りの仮想スロットを使い切り、参照の終了前後で 1 B を要求する | 物理容量が残っても回収待ちの番号は使えない。最後の参照が外れると同じ番号を利用できる | `test_mem_38_slot_pinned_across_transfer` |
+| TEST-MEM-39 | 確保単位の共有 | 1 ブロックを確保 | Revoke、Grant、claim、返却で実サイズ・物理基点・各 PTE を確認する | 全ページが同一の参照 ID を持ち、移譲後も基点と実サイズを保持する。パディングは共有範囲に含めず、返却で全ページを解除する | `test_multipage_reference_revocation`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 
 ### ARMv8-M物理メモリ保護（TBD）
 

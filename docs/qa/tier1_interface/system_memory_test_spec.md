@@ -72,6 +72,7 @@ FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03 
 | FORMAL-MEM-04 | 物理プールの直和分割 | `covers`、`inside_pool`、`disjoint`、`stable_suffix`、`invariant` | 任意の有限操作列で空き・貸与中・回収待ちの合計が容量に一致し、区間は重複せず、編集した区間より後ろの基点と使用中スロットの一意性を保つ |
 | FORMAL-MEM-05 | 返却後のアクセスと再貸与 | `checked`、`returned`、`no_reuse`、`slot_reserved`、`retiring_next` | 返却後の新規アクセスを拒否し、参照が残る間は別番号による物理領域の貸与も別領域への同じ番号の発行も拒否する |
 | FORMAL-MEM-06 | 空き容量の変化 | `allotted`、`refusal`、`immediate_recovery`、`return_pending`、`last_recovers`、`reissue_after_last` | 成功時だけ要求分を空きから引く。参照がなければ即時に、残れば最後の参照の終了時に同じ容量が戻る。候補選択と参照追跡の完全性は実装側で照合する |
+| FORMAL-MEM-07 | SHM の割当て単位 | `allocated_pages`、`shm_access_inside`、`live_whole`、`transfer_whole`、`release_whole` | 実サイズから有効なページを導き、部分参照の実バイトが割当て内に収まることを示す。貸与中の区間が分割されず、移譲で全ページの参照 ID と位置が維持され、返却で全ページが参照対象から外れることを示す。移譲の認可は前提とし、具体的な PTE は TEST-MEM-39 で照合する |
 
 192 B の例では先頭の A に 64 B、次の B に 128 B を貸与する。A の返却後に参照が 2 本、1 本と残る間は C への 64 B の貸与を拒否し、最後の 1 本が外れた後に先頭へ貸与する。B は全期間を通じて半開区間 `[64, 192)` を保持する。同じ操作列を Python 概念モデルで実行する試験は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-36 に示す。
 

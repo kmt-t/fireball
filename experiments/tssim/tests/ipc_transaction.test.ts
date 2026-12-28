@@ -62,7 +62,7 @@ function pending() {
   assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), a).ok);
   const ram = vsoc.currentMemory!;
   const base = 0xe0000000;
-  ram.mapShared(base, handle, new Uint8Array(64), (h) => memory.readSharedOwner(h));
+  ram.mapShared(base, handle, memory);
   assert.ok(ram.storeU8(base, 17, a).ok);
   const receive = (ch = 3) => coos.runAsTask(b, () => ipc.receiveMessage(ch));
   assert.equal(receive().ok, false);

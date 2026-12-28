@@ -10,6 +10,10 @@
 ## 2. テストケース一覧
 <!-- traceability: {MemoryIsolation} {System_Allocator} {Shm_Allocator} {PageGranularPermissionIsolation} -->
 
+### 新規貸与時の初期化
+
+[system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 を `test_mem_35_fresh_loan`、`test_mem_35_handoff_preserves_bytes` と [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で照合する。旧値は 0x11 と 0x55 を使う。タスクヒープと SHM の初回読取りが全域 0 で、一部を書き換えた後も他のバイトは 0 を保つことを確認する。TS では分割・合体後を含めて SHM の写像通知時点で確認し、隣接領域と IPC 移譲・取消し時の内容も照合する。
+
 ### ページ単位権限分離の物理実装
 <!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} {ResourceLifecycle} {StateConsistency} {GLOBAL_Policy_Memory} -->
 

@@ -60,4 +60,46 @@ theorem fresh_isolated (init : Fin n → Option UInt8) (x y : Fin n → UInt8)
 example : view (n := 1) (fun _ => none) ⟨fun _ => 37, fun _ => true⟩ 0 ≠
     view (n := 1) (fun _ => none) ⟨fun _ => 92, fun _ => true⟩ 0 := by decide
 
+-- Tier 2 prepares the exact physical interval before the first observation.
+-- The allocation is already admitted; addresses here are unbounded naturals.
+inductive Publication where
+  | newLoan
+  | handoff
+
+def prepare (kind : Publication) (ram : Nat → UInt8) (base size addr : Nat) : UInt8 :=
+  match kind with
+  | .newLoan => if base ≤ addr ∧ addr < base + size then 0 else ram addr
+  | .handoff => ram addr
+
+def published (kind : Publication) (ram : Nat → UInt8) (base n : Nat) : Region n :=
+  ⟨fun i => prepare kind ram base n (base + i.val), fun _ => true⟩
+
+theorem clear_exact (ram : Nat → UInt8) (base : Nat) (i : Fin n) :
+    prepare .newLoan ram base n (base + i.val) = 0 := by
+  simp [prepare, i.isLt]
+
+theorem outside_unchanged (ram : Nat → UInt8) (base size addr : Nat)
+    (outside : addr < base ∨ base + size ≤ addr) :
+    prepare .newLoan ram base size addr = ram addr := by
+  have h : ¬ (base ≤ addr ∧ addr < base + size) := by omega
+  simp [prepare, h]
+
+theorem handoff_preserves (ram : Nat → UInt8) (base size : Nat) :
+    prepare .handoff ram base size = ram := rfl
+
+-- Eager clearing implements the abstract zero initialization policy for
+-- every finite trace, including reads after partial writes.
+theorem zero_refines_fresh (ram : Nat → UInt8) (base : Nat) (old : Fin n → UInt8)
+    (ops : List (Op n)) :
+    (Gluing.run (step (fun _ => some 0)) (published .newLoan ram base n) ops).1 =
+    (Gluing.run (step (fun _ => some 0)) (fresh old) ops).1 := by
+  apply same_trace
+  intro i
+  simp [view, published, fresh, clear_exact]
+
+theorem cleared_isolated (x y : Nat → UInt8) (base : Nat) (ops : List (Op n)) :
+    (Gluing.run (step (fun _ => some 0)) (published .newLoan x base n) ops).1 =
+    (Gluing.run (step (fun _ => some 0)) (published .newLoan y base n) ops).1 := by
+  rw [zero_refines_fresh x base (fun _ => 0), zero_refines_fresh y base (fun _ => 0)]
+
 end Fireball.MemoryIsolation

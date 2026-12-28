@@ -2,17 +2,21 @@
 
 バックログ（[backlog_list.md](docs/plans/backlog_list.md)） の Phase 1 で使う作業メモ。初回は `e81f7005` の親から `47cccdc7` とその作業ツリーまでの Lean 変更を手掛かりに、要求（[requirement_list.md](docs/requires/requirement_list.md)） の UnifiedAccessModel、OwnershipTransfer、IPCRouter と各層の実装を照合した。会話だけで保留した項目の網羅性は未確認。定理名はモデルで成立する性質を指す。TS の確認範囲は各項に記す。
 
-## 2026-12-28 インタープリタレビューの引き継ぎ
+## 2026-12-29 貸与モデルの引き継ぎ
 
-**再開位置**　今回の指摘 1〜4 はすべて修正・検証済み。次は [backlog_list.md](docs/plans/backlog_list.md) の優先順に従い、下記 M1 の再現手順を現行の Node.js 環境で試す。M2 の旧ビューを同時に保持し、新しい貸与の初期値と返却済みビューからの書込みを別々に確認する。M1〜M3 の初回再現は今回再試験していない。
+**再開位置は M2**。M1 の初期化は対応済み。次は [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 と下記 M2 の完了条件を読み、[runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) の `pin`・`finish` に対応する操作の開始と終了を TS の利用経路ごとに整理する。実装方針の合意後に修正する。
+
+- **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
+- **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
+- **読み合わせの予定**　貸与モデルのレビュー後に、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md)、[jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の順で仕様をユーザーと読み合わせる。下記の修正済み指摘とは別の予定。
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| M1〜M3 | TS 部品で再現済み、修正未着手 | 貸与時の初期化、旧ビューの寿命、世代巡回。ゲスト経由の到達性は未確認 |
+| M2・M3 | TS 部品で再現済み、修正未着手 | 旧ビューの寿命、世代巡回。ゲスト経由の到達性は未確認 |
 | M4・M5 | 実装経路の確認待ち | 写像容量の事前検査と割当て側の保証、現在タスクがない場合の権限判定 |
 | D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
-### 今回修正した指摘
+## 2026-12-28 インタープリタレビューで修正した指摘
 
 | 番号 | 最初に確認した差分と修正 | コミット | 回帰試験 |
 | --- | --- | --- | --- |
@@ -25,18 +29,11 @@
 
 ## 未対応
 
-### M1　新しい貸与に旧内容が見える
-
-MemoryIsolation.fresh_isolated（[MemoryIsolation.lean](experiments/lean4/Fireball/MemoryIsolation.lean)） と ランタイムメモリの時間的隔離（[runtime_memory.md](docs/components/tier2_runtime/runtime_memory.md)） に対応する。
-
-- **TS 単体で再現**　RuntimeMemory（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） を既定構成の `shmPoolBytes = 192` で作り、`resolveCurrentTask` が返すタスク 1 に A 64 B、B 128 B を順に割り当てる。A の `getSharedBytes` の先頭に 0x11 を書き、A を返す。タスク 2 に切り替え、C 64 B を確保すると同じ基点で先頭は 0x11。旧値だけを 0x55 に変えた別実行では 0x55 になった。
-- **完了条件**　新しい貸与のビュー取得・写像公開の早い方までに旧内容を観測不能にする。TEST-MEM-35（[system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md)） を分割・合体後と障害回収後にも通す。同じデータを引き渡す IPC 移譲では内容を保存する。
-
 ### M2　残存参照がある領域と番号の再利用
 
 LoanPool.no_reuse、last_recovers（[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean)） と 共有メモリ試験（[runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md)） の TEST-MEM-36〜38 に対応する。
 
-- **TS 単体で再現**　M1 で A のビューを保持しても C を確保できた。freeShared（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は領域とスロットを同時に空きへ戻す。参照が残る状態を表す処理がない。
+- **TS 単体で再現**　返却した SHM のビューを保持しても同じ領域を再確保できた。freeShared（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は領域とスロットを同時に空きへ戻す。参照が残る状態を表す処理がない。
 - **完了条件**　返却時に新規アクセスを閉じる。まだ使える参照がある間は領域と番号を再貸与せず、最後の参照終了で一度だけ回収する。IPC 移譲を挟んだ場合と重複通知も確認する。M1 の初期化だけでは旧ビューからの書込みが残る。
 
 ### M3　世代巡回で旧ハンドルが現貸与を解放できる
@@ -46,7 +43,7 @@ Reuse.indistinguishable、old_view_closed（[LoanReuse.lean](experiments/lean4/F
 - **TS 単体で再現**　既定の RuntimeMemory（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） で現在タスクを 1 に固定する。8 B を確保して最初のハンドルを保存し、返却と再確保を 65,535 回繰り返す。新旧ともに 65537 となり、旧値での `releaseShared` が成功し、現貸与の `claimShared` が失敗した。
 - **完了条件**　同一主体・同一番号でも古い借用から現貸与を操作できないことを確認する。割当て実体を保持する IPC の TEST-MEM-34（[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts)） に加え、直接の参照・返却・再移譲を対象にする。番号だけで新旧を判定する前提を置かない。
 
-M1〜M3 は Bun でメモリ部品を直接呼び出した結果。ゲストからの到達性と実機での挙動は未確認。
+M2・M3 は Bun でメモリ部品を直接呼び出した結果。ゲストからの到達性と実機での挙動は未確認。
 
 ## 実装経路の確認待ち
 
@@ -64,6 +61,8 @@ M1〜M3 は Bun でメモリ部品を直接呼び出した結果。ゲストか�
 | D3　停止中のホストからの再入 | reentrant_stop（[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean)） と COOS の逐次実行区間（[os_coos.md](docs/components/tier1_core/os_coos.md)） を参照。destroy と runGuest（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） について、サービス処理中に破棄を要求し、停止完了前にホストが手動起動を試す経路を確認する。自動再起動の抑止とは別に呼出し契約を判断する。 |
 
 ## 対応済みの範囲
+
+**M1　新規貸与の初期化（2026-12-29）**　[MemoryIsolation.lean](experiments/lean4/Fireball/MemoryIsolation.lean) と [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-35 を照合した。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では 192 B の SHM で 64 B の再利用時に写像通知の時点から 0 を確認した。タスクヒープ、分割・合体、障害回収、IPC 移譲・取消しも確認した。初期化後の旧参照の扱いは M2 に残る。
 
 以下は初回の棚卸しで確認した既存の TS 試験の範囲。追加の保留事項には上の区分で番号を付け、解消したら該当する試験をここに記す。
 

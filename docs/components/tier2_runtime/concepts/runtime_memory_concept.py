@@ -260,6 +260,15 @@ class SharedBlock:
         assert self._slot.owner == self.owner
         return self.base_address
 
+    def read_bytes(self, caller_task_id: int) -> bytes:
+        start = self.get_address(caller_task_id) - FB_CONF_SHM_SIM_BASE
+        return bytes(self._manager._shm_bytes[start : start + self.size])
+
+    def write_bytes(self, caller_task_id: int, offset: int, data: bytes) -> None:
+        start = self.get_address(caller_task_id) - FB_CONF_SHM_SIM_BASE
+        assert 0 <= offset <= self.size - len(data)
+        self._manager._shm_bytes[start + offset : start + offset + len(data)] = data
+
     def get_size(self, caller_task_id: int) -> int:
         self.get_address(caller_task_id)
         return self.size
@@ -276,10 +285,8 @@ class SharedBlock:
         """Close access immediately. The last pin releases the reservation."""
         if self._is_active:
             self._is_active = False
-            self._manager.vmmio_registry.unmap_block(self._slot)
-            self._slot.owner = None
-            if not self._slot.pins:
-                self._manager._reclaim(self._slot)
+            if self._slot.owner == self.owner:
+                self._manager._return_shared(self._slot)
 
     def __del__(self) -> None:
         self.drop()
@@ -316,6 +323,7 @@ class MemoryManager:
     ) -> None:
         assert 0 <= shm_capacity <= FB_CONF_MAX_SHM_PAGES * FB_PAGE_SIZE
         self.shm_capacity = shm_capacity
+        self._shm_bytes = bytearray(shm_capacity)
         self.pool_base: int = 0
         self.pool_size: int = 0
         self.total_allocated_bytes: int = 0
@@ -376,6 +384,9 @@ class MemoryManager:
         """Trusted COOS termination. Late notifications cannot retire a replacement."""
         if self._bound(vm):
             self._return_heap(vm.slot)
+            for slot in tuple(self.shm_slots.values()):
+                if slot.owner == vm.task_id:
+                    self._return_shared(slot)
             self._arenas[vm.slot] = None
             self._bindings[vm.slot] = None
             if self.current_vm is vm:
@@ -414,6 +425,7 @@ class MemoryManager:
                     "ERR_POOL_EXHAUSTED", RecoveryStrategy(RecoveryAction.DEGRADE, "Pool exhausted")
                 )
             )
+        # bytearray(size) establishes the zero image before publishing the view.
         view = PartitionView(
             vm.task_id,
             self.pool_base + layout.heap_offset,
@@ -526,6 +538,10 @@ class MemoryManager:
             )
 
         assert page is not None, "configured SHM virtual capacity violated"
+        # Only new allocations pass here. IPC grant reuses the existing bytes.
+        start = base - FB_CONF_SHM_SIM_BASE
+        for i in range(start, start + size):
+            self._shm_bytes[i] = 0
         slot = ShmSlot(page, base, size, caller_task_id)
         self.vmmio_registry.map_block(slot)
         self.shm_slots[slot.shm_id] = slot
@@ -574,6 +590,13 @@ class MemoryManager:
             )
         slot.claimable = False
         return Result(value=SharedBlock(self, slot))
+
+    def _return_shared(self, slot: ShmSlot) -> None:
+        self.vmmio_registry.unmap_block(slot)
+        slot.owner = None
+        slot.claimable = False
+        if not slot.pins:
+            self._reclaim(slot)
 
     def _reclaim(self, slot: ShmSlot) -> None:
         assert slot.owner is None and not slot.pins
@@ -960,6 +983,59 @@ def _expect_exhausted(mm: MemoryManager, size: int) -> None:
     assert mm.vmmio_registry.ptes == mappings and mm.total_allocated_bytes == used
 
 
+def test_mem_35_fresh_loan() -> None:
+    for fault in (False, True):
+        for next_task in (1, 2):
+            for old in (0x11, 0x55):
+                mm = MemoryManager(shm_capacity=192, task_heap_sizes=(17,))
+                mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+                first = mm.bind_vm(0, 1, 1)
+                mm.current_vm = first
+                heap = mm.acquire_task_heap().unwrap()
+                heap.data[:] = bytes([old]) * 17
+                a = mm.allocate_shared(1, 64).unwrap()
+                peer = mm.allocate_shared(3, 128).unwrap()
+                peer.write_bytes(3, 0, b"B" * 128)
+                a.write_bytes(1, 0, bytes([old]) * 64)
+                if not fault:
+                    assert mm.release_task_heap().is_ok
+                    a.release(1)
+                mm.end_vm(first)
+                mm.current_vm = mm.bind_vm(0, next_task, 2)
+                fresh = mm.acquire_task_heap().unwrap()
+                assert fresh.base_address == heap.base_address and fresh.data == bytes(17)
+                fresh.data[1] = 42
+                assert fresh.data == bytes([0, 42]) + bytes(15)
+                c = mm.allocate_shared(next_task, 64).unwrap()
+                assert c.base_address == a.base_address and c.read_bytes(next_task) == bytes(64)
+                c.write_bytes(next_task, 1, b"*")
+                assert c.read_bytes(next_task) == bytes([0, 42]) + bytes(62)
+                c.write_bytes(next_task, 0, bytes([old]) * 64)
+                c.release(next_task)
+                left = mm.allocate_shared(next_task, 17).unwrap()
+                right = mm.allocate_shared(next_task, 47).unwrap()
+                for part in (left, right):
+                    assert part.read_bytes(next_task) == bytes(part.size)
+                    part.write_bytes(next_task, 0, bytes([old]) * part.size)
+                    part.release(next_task)
+                merged = mm.allocate_shared(next_task, 64).unwrap()
+                assert merged.base_address == a.base_address
+                assert merged.read_bytes(next_task) == bytes(64)
+                assert peer.read_bytes(3) == b"B" * 128
+
+
+def test_mem_35_handoff_preserves_bytes() -> None:
+    mm = MemoryManager()
+    mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+    block = mm.allocate_shared(1, 17).unwrap()
+    block.write_bytes(1, 0, b"A" * 17)
+    for sender, receiver in ((1, 2), (2, 1)):
+        handle = mm._revoke_from_ipc(block, sender)
+        mm._grant_from_ipc(block, receiver)
+        block = mm.claim(receiver, handle).unwrap()
+        assert block.read_bytes(receiver) == b"A" * 17
+
+
 def test_mem_36_delayed_reuse() -> None:
     """TEST-MEM-36: reproduce LoanPool.pending and preserve B across reuse of A."""
     mm = MemoryManager(shm_capacity=192)
@@ -1168,6 +1244,8 @@ if __name__ == "__main__":
     test_mem_gotcha_02_shared_block_release_owner_only()
     test_mem_10b_shared_block_vmmio_pte_flight_and_claim()
     test_mem_34_reissue_without_generation()
+    test_mem_35_fresh_loan()
+    test_mem_35_handoff_preserves_bytes()
     test_mem_36_delayed_reuse()
     test_mem_37_fragmentation_and_merge()
     test_mem_38_slot_pinned_across_transfer()

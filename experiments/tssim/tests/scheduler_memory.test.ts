@@ -413,3 +413,105 @@ for (const full of [false, true]) {
     assert.equal(hal.raiseInterrupt(event(4)), false);
   });
 }
+
+test("TEST-MEM-35: reused task partitions start at zero without disturbing a live peer", () => {
+  for (const fault of [false, true]) for (const next of [1, 3]) {
+    for (const old of [0x11, 0x55]) {
+      const first = { taskId: 1, slot: 0 };
+      const peer = { taskId: 2, slot: 1 };
+      let current = first;
+      const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [17, 33] }, () => current);
+      const loan = memory.acquireTaskHeap();
+      assert.ok(loan.ok);
+      for (let i = 0; i < 17; i++) assert.ok(memory.writeTaskHeapByte(i, old));
+      assert.equal(memory.acquireTaskHeap().ok, false);
+      assert.equal(memory.readTaskHeapByte(16), old);
+      current = peer;
+      assert.ok(memory.acquireTaskHeap().ok);
+      assert.ok(memory.writeTaskHeapByte(0, 99));
+      current = first;
+      if (fault) memory.reclaimTaskResources(1, first);
+      else assert.ok(memory.releaseTaskHeap().ok);
+      assert.equal(memory.readTaskHeapByte(0), undefined);
+      current = { slot: 0, taskId: next };
+      const fresh = memory.acquireTaskHeap();
+      assert.ok(fresh.ok);
+      assert.equal(fresh.value.baseAddress, loan.value.baseAddress);
+      for (let i = 0; i < 17; i++) assert.equal(memory.readTaskHeapByte(i), 0);
+      assert.ok(memory.writeTaskHeapByte(1, 42));
+      for (let i = 0; i < 17; i++) assert.equal(memory.readTaskHeapByte(i), i === 1 ? 42 : 0);
+      assert.equal(memory.writeTaskHeapByte(17, 1), false);
+      current = peer;
+      assert.equal(memory.readTaskHeapByte(0), 99);
+    }
+  }
+});
+
+test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and merge", () => {
+  for (const fault of [false, true]) for (const next of [1, 2]) {
+    for (const old of [0x11, 0x55]) {
+      const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 192 });
+      let actor = 1;
+      memory.resolveCurrentTask = () => actor;
+      const published: number[] = [];
+      memory.onMapPage = (id, _base, _owner, size) => {
+        published.push(size);
+        assert.deepEqual(memory.getSharedBytes(id), new Uint8Array(size));
+      };
+      function allocate(size: number) {
+        const result = memory.allocateShared(actor, size);
+        assert.ok(result.ok);
+        return result.value;
+      }
+      const a = allocate(64);
+      memory.getSharedBytes(a.handle)!.fill(old);
+      actor = 3;
+      const b = allocate(128);
+      memory.getSharedBytes(b.handle)!.fill(77);
+      actor = 1;
+      if (fault) memory.reclaimTaskResources(actor);
+      else assert.ok(memory.releaseShared(actor, a.handle).ok);
+      actor = next;
+      const c = allocate(64);
+      assert.equal(c.baseAddress, a.baseAddress);
+      const bytes = memory.getSharedBytes(c.handle)!;
+      assert.deepEqual(bytes, new Uint8Array(64));
+      bytes[1] = 42;
+      const expected = new Uint8Array(64);
+      expected[1] = 42;
+      assert.deepEqual(bytes, expected);
+      bytes.fill(old);
+      assert.ok(memory.releaseShared(actor, c.handle).ok);
+      const left = allocate(17);
+      const right = allocate(40);
+      assert.equal(left.baseAddress, a.baseAddress);
+      assert.equal(right.baseAddress, a.baseAddress + 24);
+      memory.getSharedBytes(left.handle)!.fill(old);
+      memory.getSharedBytes(right.handle)!.fill(old);
+      assert.ok(memory.releaseShared(actor, left.handle).ok);
+      assert.ok(memory.releaseShared(actor, right.handle).ok);
+      assert.equal(allocate(64).baseAddress, a.baseAddress);
+      assert.deepEqual(published, [64, 128, 64, 17, 40, 64]);
+      assert.deepEqual(memory.getSharedBytes(b.handle), new Uint8Array(128).fill(77));
+    }
+  }
+});
+
+test("TEST-MEM-35: IPC grant and cancellation preserve bytes at publication", () => {
+  const memory = new RuntimeMemory(DEFAULT_SYSTEM_CONFIG);
+  const block = memory.allocateShared(1, 17);
+  assert.ok(block.ok);
+  const expected = new Uint8Array(17).fill(0x55);
+  memory.getSharedBytes(block.value.handle)!.set(expected);
+  const owners: number[] = [];
+  memory.onMapPage = (id, _base, owner) => {
+    owners.push(owner);
+    assert.deepEqual(memory.getSharedBytes(id), expected);
+  };
+  const loan = memory.lendShared(1, block.value.handle);
+  const grant = memory.grantShared(2, block.value.handle);
+  assert.ok(grant.ok);
+  memory.getSharedBytes(grant.value.handle)![16] = expected[16] = 42;
+  assert.ok(loan.recover(true, 2));
+  assert.deepEqual(owners, [2, 1]);
+});

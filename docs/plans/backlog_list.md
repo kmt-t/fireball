@@ -7,7 +7,7 @@
 | 対象 | 作業 | 状態 |
 | :--- | :--- | :--- |
 | TypeScript 参照実装（`experiments/tssim`） | `BitView<1\|2\|4>`・`FlatMap`/`FlatSet`・3 本の ROM `RadixBinaryTreeView`・2 パス `BumpArena` 容量確保/ロールバック・`CoalescingFreeListPool`（SHM/ホストヒープ合体再利用）・2 段折りたたみ XOR vMMIO TLB・連続ビットマップアロケータ・3-Bank キャッシュ・外部 JSON 構成ローダ・`observability`/`virq`/ホスト側 `guest_profiler`・**Tier 2 ヘッダレスインライン RPN 注釈プール（`has_rpn` 廃止・非 RPN 固定長レコード・`0x00..0x3F`＋式連結継続フラグ `0x40`＋`load`/`store` `0x40`/`0x41`/`0x44`/`0x45`・128 スロット固定ディスパッチ表・全 136 演算・全定数/2 語ローカル先頭・18 種特化形・`END_TEE` `0x3F`・`5x` 予算強制・`TEST-RPN-01..10`）**・**Tier 3 注釈プール直接コンパイル `wasm32` JIT**（入れ子 `LOOP` fail-closed、vMMIO/RAM 境界/ラップアラウンドの Runtime API 保護、`memory.copy`/`fill` インライン RAM 高速経路、`i64.div/rem`・非飽和 `trunc` trap PC 復元、全 136 数値命令 JIT ループ照合、`TEST-JITC-62`）・ローダ検証（global mutability Section 2/6、memop flags `>= 0x40`、インポートテーブルの `resolveTable` / 共有 `WasmTable`）・全幅 load/store の SHM 所有権検査 | 実装済み。検証件数は対象版の CI で確認する |
-| TS 参照実装の設計追随 | [ts_review_notes.md](docs/plans/ts_review_notes.md) の M1〜M3 を優先し、M4・M5 の実装経路と D1〜D3 の扱いを確認する。 | 未完了 |
+| TS 参照実装の設計追随 | [ts_review_notes.md](docs/plans/ts_review_notes.md) の M2・M3 を優先し、M4・M5 の実装経路と D1〜D3 の扱いを確認する。 | 未完了 |
 | Core Spec 機械検査 | [`wasm_core_mvp_test_results.md`](docs/qa/wasm_core_mvp_test_results.md) の再測定を参照。旧測定は設定上書きで JIT が動作せず、3 系統一致の根拠から除外した。コンパイル回数はスイート全体の値であり、各ケースの経路は別途確認する。 | 再測定済み。失敗・スキップ・変換エラーは結果表に残す |
 | レビュープロセス・文書整理 | TypeScript レビュー規約（`.agents/skills/ts-review/`）、`docs/qa/` 索引、`runtime_observability.md` 等の旧 `Python` 記述整理、[lint.sh](tools/scripts/lint.sh) `-g ts` への `lizard` ゲート組込み、`check-doc` 0 Error 維持 | 完了 |
 

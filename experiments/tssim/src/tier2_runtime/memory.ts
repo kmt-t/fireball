@@ -139,6 +139,8 @@ export class RuntimeMemory implements MemoryContract {
   private readonly subsysPool: CoalescingFreeListPool;
   private readonly sharedPoolBudget: CoalescingFreeListPool;
   readonly #layout: ReturnType<typeof planTaskHeaps>;
+  // The configured partitions are separate from the allocator's free budget.
+  readonly #taskHeaps: Uint8Array[];
   readonly #currentVm: () => VmBinding | undefined;
   readonly #leases: (VmBinding | undefined)[];
   readonly #byTask: (VmBinding | undefined)[];
@@ -167,6 +169,7 @@ export class RuntimeMemory implements MemoryContract {
   ) {
     this.#currentRuntime = currentRuntime;
     this.#layout = planTaskHeaps(config);
+    this.#taskHeaps = this.#layout.slots.map(slot => new Uint8Array(slot.sizeBytes));
     this.#currentVm = currentVm;
     this.#leases = new Array<VmBinding | undefined>(config.maxGuestVms);
     this.#byTask = new Array<VmBinding | undefined>(config.maxTasks + 1);
@@ -239,13 +242,30 @@ export class RuntimeMemory implements MemoryContract {
     const layout = this.#layout.slots[vm.slot];
     if (!layout) return err("invalid_owner");
     if (this.#leases[vm.slot]) return err("out_of_memory");
+    this.#taskHeaps[vm.slot]!.fill(0);
     this.#leases[vm.slot] = this.#byTask[vm.taskId] = vm;
     return ok({ ...layout, ownerTask: vm.taskId });
   }
 
   hasTaskHeap(): boolean {
+    return this.#currentHeap() !== undefined;
+  }
+
+  // Resolve each byte operation in the current VM without exporting a persistent view.
+  #currentHeap(): Uint8Array | undefined {
     const vm = this.#currentVm();
-    return !!vm && this.#leases[vm.slot] === vm;
+    return vm && this.#leases[vm.slot] === vm ? this.#taskHeaps[vm.slot] : undefined;
+  }
+
+  readTaskHeapByte(offset: number): number | undefined {
+    return this.#currentHeap()?.[offset];
+  }
+
+  writeTaskHeapByte(offset: number, value: number): boolean {
+    const heap = this.#currentHeap();
+    if (!heap || !Number.isInteger(offset) || offset < 0 || offset >= heap.length) return false;
+    heap[offset] = value;
+    return true;
   }
 
   releaseTaskHeap(): Result<void, MemoryError> {
@@ -295,6 +315,9 @@ export class RuntimeMemory implements MemoryContract {
       this.freeShmSlots.push(slotIdx);
       return err("out_of_memory");
     }
+    // TEST-MEM-35: clear the admitted extent before either lookup or mapping can see it.
+    // Grant and cancellation retain the existing allocation and never pass here.
+    this.shmPool.bytes.fill(0, block.offset, block.offset + sizeBytes);
     const slotId = slotIdx + 1;
     const baseAddress = 0x2000_0000 + block.offset;
     const generation = this.bumpShmGeneration();

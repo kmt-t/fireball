@@ -78,7 +78,7 @@ export interface BasicBlock {
   loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
   loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
   loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
-  loopExitBlockIndex: number; // block opening right after loop END (if any)
+  loopExitBlockIndex: number; // block containing the instruction after loop END
   jitCacheReference: number; // u8: 0xfe unobserved, 0xff observed, 0..0xfd resident slot
 }
 
@@ -475,7 +475,7 @@ function analyzeFunctionBody(
     return blk;
   };
 
-  const pendingLoopExits: number[] = [];
+  let pendingLoopExit: BasicBlock | null = null;
   const entryBlock = openBlock(startPc, 0, 0);
   let activeBlock = entryBlock;
 
@@ -486,14 +486,6 @@ function analyzeFunctionBody(
         const prev = activeBlock;
         activeBlock = openBlock(boundaryPc, nextRel, stackWords);
         if (linkNext) prev.nextBlockIndex = activeBlock.blockIndex;
-        for (let i = pendingLoopExits.length - 1; i >= 0; i -= 1) {
-          const loopIdx = pendingLoopExits[i]!;
-          const loopBlk = moduleBlocks[loopIdx]!;
-          if (loopBlk.loopEndPc + 1 === boundaryPc) {
-            loopBlk.loopExitBlockIndex = activeBlock.blockIndex;
-            pendingLoopExits.splice(i, 1);
-          }
-        }
       }
     }
   };
@@ -516,6 +508,12 @@ function analyzeFunctionBody(
 
     if (opcode === OP.LOOP && pc > activeBlock.headPc) {
       closeAndOpenBlock(pc, rel, true, true);
+    }
+    // TEST-INTP-96: loop END does not split a block. Resolve the exit at
+    // the following instruction, after a possible adjacent LOOP split.
+    if (pendingLoopExit) {
+      pendingLoopExit.loopExitBlockIndex = activeBlock.blockIndex;
+      pendingLoopExit = null;
     }
 
     switch (opcode) {
@@ -577,7 +575,7 @@ function analyzeFunctionBody(
           const loopBlk = moduleBlocks[top.loopBlockIndex]!;
           loopBlk.loopEndPc = pc;
           loopBlk.loopExitRel = afterRel;
-          pendingLoopExits.push(top.loopBlockIndex);
+          pendingLoopExit = loopBlk;
         } else if (top.kind !== "func") {
           closedIfFrame = top;
           closedNonLoopBlock = true;

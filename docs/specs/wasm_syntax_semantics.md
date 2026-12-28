@@ -141,7 +141,7 @@ Lean 4 で証明された小ステップ簡約規則および記憶表現不変�
 | :--- | :--- | :--- |
 | S1–S4（構文復号・部分集合排他・容量上界） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) および公式 spec テスト担当 |
 | T1–T4（型付け・Progress / Preservation） | 未証明（TBD） | 将来の Lean 4 対象。事前型検証済み入力を前提とし、現時点は実行テスト担当 |
-| E1–E3（制御フロー・ラベル遷移・シミュレーション） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
+| E1–E3（制御フロー・ラベル遷移・シミュレーション） | E1・E2の一部のみLean 4で証明済み | `Tier2.Branch.false_fallthrough` は静的な通常継続先が正しい場合の `br_if` 偽側を扱う。それ以外の遷移とE3は未証明。実行試験は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
 | M1（分離記憶領域・`localOffsets` 非重複） | **Lean 4 証明済み** | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound`, `Tier2.packOffsetsAux_pairwise`（`FORMAL-INTP-01`, `FORMAL-INTP-02`） |
 | M2（`call` / `return` / `FRAME_` 復帰） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
 | C1–C2（`call_indirect` 動的型照合） | **Lean 4 証明済み（抽象モデル）** | `Tier2.callIndirect_calls_only_matching_sig`（`FORMAL-INTP-03`） |

@@ -1025,6 +1025,47 @@ example : readSlots (argumentFrame [.f32, .f64] [42, 0x7f800001, 1, 0x7ff00000] 
 
 end GuestCall
 
+/-! E1/E2, TEST-INTP-96. The taken edge and block dispatch are independent
+    continuations. The operand list is top first. -/
+namespace Branch
+
+structure Block where
+  headPc : Nat
+  entryRel : Nat
+  nextBlockIndex : Nat
+
+structure Cursor where
+  blockIndex : Nat
+  pc : Nat
+  rel : Nat
+  operands : List Nat
+
+def brIf {α : Type} (blocks : List Block) (taken dispatch : Cursor → α)
+    (s : Cursor) : Option α := do
+  let condition :: live := s.operands | none
+  if condition ≠ 0 then return taken { s with operands := live }
+  let source ← blocks[s.blockIndex]?
+  let next ← blocks[source.nextBlockIndex]?
+  return dispatch ⟨source.nextBlockIndex, next.headPc, next.entryRel, live⟩
+
+/-- With a loader-resolved sequential successor, every observer sees the
+    next instruction and all words below the condition, before dispatch. -/
+theorem false_fallthrough {α : Type} (blocks : List Block) (taken dispatch : Cursor → α)
+    (index pc rel width : Nat) (live : List Nat) (source next : Block)
+    (current : blocks[index]? = some source)
+    (successor : blocks[source.nextBlockIndex]? = some next)
+    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 5) :
+    brIf blocks taken dispatch ⟨index, pc, rel, 0 :: live⟩ =
+      some (dispatch ⟨source.nextBlockIndex, pc + width, rel + 5, live⟩) := by
+  simp [brIf, current, successor, head, offset]
+
+example : brIf [⟨0, 0, 1⟩, ⟨8, 14, 2⟩] (fun _ => none) some ⟨0, 6, 9, [0, 40]⟩ =
+    some (some ⟨1, 8, 14, [40]⟩) :=
+  false_fallthrough [⟨0, 0, 1⟩, ⟨8, 14, 2⟩] (fun _ => none) some 0 6 9 2 [40]
+    ⟨0, 0, 1⟩ ⟨8, 14, 2⟩ rfl rfl rfl rfl
+
+end Branch
+
 /-! ### 3. vMMIO Stage 1 address space separation (Bit 31) -/
 
 def vmmioBase : Nat := 0x80000000

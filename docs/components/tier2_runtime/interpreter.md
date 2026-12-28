@@ -208,6 +208,8 @@ CallFrameには呼出しごとに変わるポインタと復帰情報だけを�
 
 `br`、`br_if`、`br_table`は分岐先のstack baseまでSPを戻し、上端にある最大2結果wordを保存・復元する。LOOP分岐はloop body headへ進み、block/if分岐はmatching END直後へ進む。関数ラベルへのbranchは関数復帰を起動する。`br_if`の条件が偽ならスタック上の条件だけを消費し、分岐edgeを適用しない。`if`と`else`の遷移先もロード済みPCから決める。JIT境界では共有execution contextとWASM PCを保ち、処理済み命令を再実行しない。
 
+`br_if` の偽側は現在の基本ブロックの通常継続先へ進む。条件を消費した後、次命令のPC、基本ブロック参照、注釈位置を確定してから、JITの観測・実行を判定する。JITからブロックの途中へ戻る場合は復帰PCを含むブロックを現在の参照とし、その先頭への進入としては扱わない。
+
 結果wordは対象stack baseへの復元時に保持する。`{StaticBranchResultPreserve}` <!-- definition: {StaticBranchResultPreserve} -->
 
 共有値領域の巻き戻しは保存位置へのSP更新で行い、要素ごとのpopを繰り返さない。`{GOTCHA-INTP-16}` <!-- definition: {GOTCHA-INTP-16} -->
@@ -536,6 +538,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
 Loader が確定した block index を PC と照合し、branch edge の stack base へ復元して結果 word を保持する。loop 分岐は loop body 先頭へ移り、`if` 偽辺は静的な else または end 後の target を使う。実行時制御フレームは生成しない。実命令列や値型の意味論は `experiments/lean4/` と実行可能テストで検証する。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.false_fallthrough` は、Loaderの通常継続先が次命令とその注釈の先頭に対応する前提で、`br_if` の偽側が条件より下の全語を保ち、その継続先の状態をディスパッチへ渡すことを示す。Loaderの対応付けとJITの観測・実行は `TEST-INTP-96` で照合する。
 
 #### 7.1.3 実行境界と割り込み分離
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。

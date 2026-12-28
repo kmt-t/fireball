@@ -41,6 +41,7 @@ import {
 } from "./observability.ts";
 import {
   BLOCK_INDEX_NONE,
+  JIT_REF_OBSERVED,
   JIT_REF_UNOBSERVED,
   NOOP_EXECUTION_PLUGIN,
   type ExecutionPlugin,
@@ -126,14 +127,19 @@ function wordCount(types: readonly ValType[]): number {
   return types.reduce((n, t) => n + valTypeWords(t), 0);
 }
 
-// TEST-INTP-27: both call records end at a block head, even after RPN remapping.
-function callReturnBlock(ctx: ExecutionContext): BasicBlock {
-  const p = ctx.currentFuncBody.annotationPool;
-  const block = ctx.current_module_blocks[readAnnU16(p, ctx.rel + 3)];
-  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid call return block");
-  assert.equal(block.headPc, ctx.ip + p[ctx.rel]!);
+// TEST-INTP-27/96: call, call_indirect and br_if all end a block with a
+// five-byte annotation, even after RPN remapping.
+function sequentialBlock(ctx: ExecutionContext, blockIndex: number, width: number): BasicBlock {
+  const block = ctx.current_module_blocks[blockIndex];
+  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid sequential block");
+  assert.equal(block.headPc, ctx.ip + width);
   assert.equal(block.entryRel, ctx.rel + 5);
   return block;
+}
+
+function callReturnBlock(ctx: ExecutionContext): BasicBlock {
+  const p = ctx.currentFuncBody.annotationPool;
+  return sequentialBlock(ctx, readAnnU16(p, ctx.rel + 3), p[ctx.rel]!);
 }
 
 function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
@@ -281,12 +287,11 @@ HANDLER_TABLE[OP.BR] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const srcPc = ctx.ip;
-  if (popI32Checked(ctx) !== 0) return interp.applyBranchRecord(ctx, p, ctx.rel + 1, srcPc);
-  ctx.rel += 5;
-  ctx.ip += width;
-  return null;
+  if (popI32Checked(ctx) !== 0) return interp.applyBranchRecord(ctx, p, ctx.rel + 1, ctx.ip);
+  assert.ok(ctx.current_block);
+  const next = sequentialBlock(ctx, ctx.current_block.nextBlockIndex, p[ctx.rel]!);
+  restoreBlockCursor(ctx, next);
+  return interp.dispatchBlockRef(ctx, next);
 };
 HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
@@ -819,7 +824,7 @@ export class WasmInterpreter {
       (!prevBlock || act.nextBlockIndex !== prevBlock.blockIndex)
     ) {
       const nextBlock = ctx.current_module_blocks[act.nextBlockIndex];
-      if (nextBlock && nextBlock.jitCacheReference === 0xff && this.plugin.onObserveBlock) {
+      if (nextBlock?.headPc === act.nextPc && nextBlock.jitCacheReference === JIT_REF_OBSERVED && this.plugin.onObserveBlock) {
         const obs = this.plugin.onObserveBlock(ctx, nextBlock);
         if (obs.kind !== "continue") return this.applyPluginBoundary(ctx, obs);
       }

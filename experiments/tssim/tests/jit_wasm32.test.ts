@@ -637,6 +637,56 @@ test("JIT fails closed on local_pool_exhausted and body_too_large, and rotates 3
   assert.equal(cache.hasDanglingChain(), false);
 });
 
+test("TEST-INTP-96: only the untaken br_if observes and enters the fallthrough trace", () => {
+  const body = new CodeBuilder().block().localGet(0).brIf(0);
+  for (let i = 0; i < 8; i++) body.localGet(1).i32Const(1).op(OP.I32_ADD).localSet(1);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: body.end().localGet(1).bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", jitCompileMode: "idle", enableRpn, config: { jitHotThreshold: 3 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok && sys.jit);
+    const blocks = loaded.value.blocks;
+    const next = blocks[blocks[0]!.nextBlockIndex]!;
+    assert.equal(next.jitCacheReference, JIT_REF_OBSERVED);
+    for (let count = 1; count <= 3; count++) {
+      assert.deepEqual(sys.vsoc.callExport("run", [0]), { kind: "returned", values: [8] });
+      assert.deepEqual(sys.vsoc.callExport("run", [1]), { kind: "returned", values: [0] });
+      assert.deepEqual(sys.jit.analyzeHistory(), { topBlockIndex: next.blockIndex, topPc: next.headPc, count });
+    }
+    assert.equal(sys.jit.compileIdle(), 1);
+    const hits = sys.jit.stats.traceHits;
+    assert.deepEqual(sys.vsoc.callExport("run", [1]), { kind: "returned", values: [0] });
+    assert.equal(sys.jit.stats.traceHits, hits);
+    assert.deepEqual(sys.vsoc.callExport("run", [0]), { kind: "returned", values: [8] });
+    assert.equal(sys.jit.stats.traceHits, hits + 1);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-96: br_if after a compiled loop uses the block containing the exit PC", () => {
+  const body = new CodeBuilder().loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end();
+  const exitOffset = body.bytes.length;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: body.i32Const(40).localGet(0).brIf(0).i32Const(2).op(OP.I32_ADD).bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 1 } });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.equal(sys.vsoc.prepareExport("run", [5]), null);
+    assert.equal(sys.jit!.stats.traceHits, 1);
+    const ctx = sys.vsoc.currentExecContext!;
+    assert.equal(ctx.ip, ctx.currentFuncBody.startPc + exitOffset);
+    assert.ok(ctx.current_block && ctx.current_block.headPc < ctx.ip && ctx.ip < ctx.current_block.endPc);
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
 test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
   // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)
   const ifElseWasm = emitWasmModule({

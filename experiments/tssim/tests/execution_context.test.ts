@@ -6,6 +6,7 @@ import {
   TRAP_LOCAL_STACK_CAPACITY,
   TRAP_OPERAND_STACK_CAPACITY,
   TRAP_UNREACHABLE,
+  YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -163,6 +164,42 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(ctx.ip, caller.startPc + returnOffset);
     assert.equal(ctx.rel, returnRel);
     assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  }
+});
+
+test("TEST-INTP-96: untaken br_if commits the fallthrough block before a step-limit yield", () => {
+  const body = new CodeBuilder().block(VALTYPE_I64).i64Const(0x1_0000_0028n).localGet(0);
+  const branchOffset = body.bytes.length;
+  body.raw([OP.BR_IF, 0x80, 0]); // depth zero with a two-byte LEB
+  const nextOffset = body.bytes.length;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: body.i64Const(2n).op(OP.I64_ADD).end().bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run", [0]), null);
+    const ctx = v.currentExecContext!;
+    const start = ctx.currentFuncBody.startPc;
+    for (let i = 0; i < 3 && ctx.ip < start + branchOffset; i++) assert.equal(v.stepInstruction(), null);
+    assert.equal(ctx.ip, start + branchOffset);
+    const nextRel = ctx.rel + 5;
+    const next = ctx.current_module_blocks[ctx.current_block!.nextBlockIndex];
+    assert.ok(next);
+    const stop = v.resume(1, false, true);
+    assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.stepLimit);
+    assert.equal(stop.pc, start + nextOffset);
+    assert.equal(ctx.current_block, next);
+    assert.equal(ctx.ip, next.headPc);
+    assert.equal(ctx.rel, nextRel);
+    assert.equal(ctx.rel, next.entryRel);
+    assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40, 1]);
+    assert.deepEqual(v.resume(), { kind: "returned", values: [0x1_0000_002an] });
+    assert.deepEqual(v.callExport("run", [1]), { kind: "returned", values: [0x1_0000_0028n] });
+    sys.destroy();
   }
 });
 

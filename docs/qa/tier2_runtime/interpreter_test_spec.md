@@ -74,6 +74,7 @@
 | TEST-INTP-24 | `if`条件偽（elseなし）でのフレームリーク防止 | `if (cond=0)` で else 節なし | `if` 命令実行 | `match_offset + 1` へジャンプする際、`_Frame("if")` がスタックに残らずフレームスタックの深さが不変に保たれる | `interpreter.md` |
 | TEST-INTP-25 | `if-else` 条件偽での静的else target遷移 | `if (cond=0)` でelse節あり | `if` 命令を実行する | Loaderが記録したelse targetへ移り、実行時制御フレームを生成せずEND後へ継続する | `interpreter.md` |
 | TEST-INTP-26 | `if` 内からの`br`脱出と静的stack復元 | `loop`内に`if`を配置し`br 1`で脱出 | ループ内を実行する | 静的branch edgeが`if`と`loop`を越えるtargetとstack baseを選び、後続命令が正しい結果を返す | `interpreter.md` |
+| TEST-INTP-96 | `br_if` 偽側の通常継続 | RPNの有無、複数バイトの深さ、i64結果、JIT観測対象の後続ブロック、コンパイル済みループ直後の分岐 | 分岐直後にステップ上限で停止し、再開する。真偽を交互に実行して履歴を読み、コンパイル後も実行する | 偽側は条件だけを消費し、次命令のPC・基本ブロック・注釈位置が一致する。後続ブロックの観測または常駐traceへの進入は偽側だけで各1回。ループ退出時は復帰PCを含むブロックから次の分岐を解決する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.false_fallthrough` |
 
 ### i64整数演算 (interpreter_concept.py)
 <!-- traceability: {UntypedWordStack} {Wasm32Only} -->
@@ -199,6 +200,7 @@
 | FORMAL-INTP-05 | フラット `StencilOp` 低下の意味保存と `0xFC 0..7` 飽和抽象モデル | `Wasm.jit_compile_rpn_equiv_eval`, `Wasm.evalFcSat_total`, `Wasm.evalFcSat_nan_zero`, `Wasm.truncSatS32_in_range` | `sorry` なしで証明成立（実 IEEE 754 / 物理機械語エンコードは公式 spec・実装テスト担当） |
 | FORMAL-INTP-06 | 入口容量不足の障害位置とリニアメモリ範囲外の一括操作の状態保存 | `Tier2.GuestCall.refused_call_site`、`Tier2.bulk_oob_preserves_state` | `sorry` なしで証明成立 |
 | FORMAL-INTP-07 | 呼出し直後のブロックから復元したPC・注釈位置と戻り値を含むオペランド列の一致 | `Tier2.GuestCall.return_block_cursor` | `sorry` なしで証明成立 |
+| FORMAL-INTP-08 | `br_if` 偽側の継続先・PC・注釈位置の一致と条件より下の全語の保存 | `Tier2.Branch.false_fallthrough` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

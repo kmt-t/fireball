@@ -237,6 +237,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-135 | 前方brの積み替えは、遷移先の基点へ結果語を移し、解釈器と一致する | 結果0〜2語、基点が0または被演算子より上、目的の block が後続にある5形の関数を、40回の反復で呼ぶ | 3実行系（Tier 2、解釈器、JIT）で結果を比べ、JIT の実行を確認する | 3実行系の結果が一致し、JIT の実行数が正である。前方brのtraceは遷移先のsuccessorへ連結する | `{JIT_LazyChaining}`, `jit_runtime.md`「トレース実行時の境界整合と復帰」 |
 | TEST-JITR-136 | 後方brが閾値未満では、traceが両方の後方辺を数えてInterpreterのbr handlerを実行しない | 2回の後方辺を持つ`count(3)`。ループ先頭とbrを持つblockを常駐させ、しきい値を3にする。比較として、br traceを常駐させない実行を行う | Interpreterで実行し、yieldの有無、`loop_jump_count`、結果を確かめる。br traceの有無で、ハンドラ境界の回数とJIT実行の回数を比べる | yieldは起きない。`loop_jump_count`は2、結果は`[3]`となる。br traceを常駐させた実行は、常駐させない実行よりハンドラ境界が2回少なく、JIT実行が2回多い | `{JIT_BackedgeYield}`, `jit_runtime.md`「トレース実行時の境界整合と復帰」 |
 | TEST-JITR-137 | 後方brが閾値ちょうどでは、1辺1計数のまま遷移先でyieldする | 同じ`count(3)`。しきい値を2にする | Interpreterで実行し、yieldの有無、停止位置、yield時のループ変数、カウンタ、結果を確かめる | 1回目・2回目の後方辺をそれぞれ1回だけ数え（ハンドラへ戻して二重計数しない）、2回目の閾値到達時は`loop_jump_count = 0`として遷移先（ループ先頭）でyield停止する。yield時のループ変数は2、結果は`[3]`となる | `{JIT_BackedgeYield}`, `{GOTCHA-JITR-08}`, `jit_runtime.md`「トレース実行時の境界整合と復帰」 |
+| TEST-JITR-138 | 中断と再開をまたぐトレース実行回数 | 命令計数を有効にし、2つのループを直接連結する | 連結先で8回目の後方辺を取得して中断し、再開する。単独トレースの中断とゼロ除算も調べる | 連結実行による `traceHits` と `chainHits` の増分は停止時に (2, 1)、再開後の完了時に (3, 1)。累積値は停止時に81、完了時に91。単独の中断とトラップはそれぞれ (1, 0) | [`jit_wasm32.test.ts`](experiments/tssim/tests/jit_wasm32.test.ts)、`TraceHits.entries_exact` |
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) |
 | TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md), `jit_abi.md` |
 
@@ -258,7 +259,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 - **常駐と退役**　`TEST-JITR-08..TEST-JITR-09`、`TEST-JITR-09b`、`TEST-JITR-27..TEST-JITR-29`、`TEST-JITR-62`、`TEST-JITR-84..TEST-JITR-88` は交代前後の検索先と参照の有効性を調べる。`TEST-JITR-30..TEST-JITR-38` は後続への接続と解除、`TEST-JITR-119..TEST-JITR-123`、`TEST-JITR-125..TEST-JITR-126` は追跡対象と JIT 停止時の残存状態を確認する。
 - **実行の引渡し**　`TEST-JITR-45..TEST-JITR-61`、`TEST-JITR-68`、`TEST-JITR-74..TEST-JITR-75`、`TEST-JITR-90..TEST-JITR-92` は呼出し・分岐・復帰・trap 前後の値と次の実行位置を照合する。`TEST-JITR-63..TEST-JITR-67`、`TEST-JITR-70` は yield と診断構成を変えたときの差分を追う。
 - **生成と選択**　`TEST-JITR-93..TEST-JITR-95`、`TEST-JITR-99..TEST-JITR-101`、`TEST-JITR-116..TEST-JITR-118` は判定点と実際の実行区間を突き合わせる。`TEST-JITR-96..TEST-JITR-98`、`TEST-JITR-102..TEST-JITR-107` では命令の受理とスタックの入出力を確認する。
-- **計測**　`TEST-JITR-78..TEST-JITR-79`、`TEST-JITR-127..TEST-JITR-133`、`TEST-JITR-135..TEST-JITR-137` は退役・連結・委譲・後方分岐の前後で実行回数や再開位置を照合し、二重実行を検出する。
+- **計測**　`TEST-JITR-78..TEST-JITR-79`、`TEST-JITR-127..TEST-JITR-133`、`TEST-JITR-135..TEST-JITR-138` は退役・連結・委譲・後方分岐の前後で実行回数や再開位置を照合し、二重実行を検出する。
 
 ## 4. 未検証・スコープ外
 

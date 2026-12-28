@@ -103,7 +103,7 @@ function buildRpnFoldDropLoopWasm(): Uint8Array {
 test("wasm32 JIT matches Interpreter on scalar loop and reports static/dynamic instruction counts", () => {
   const wasm = buildSumLoopWasm();
   const interp = createSystem({ mode: "interpreter" });
-  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
+  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 64 }, measureInstructions: true });
 
   assert.ok(interp.vsoc.load(wasm).ok);
   assert.ok(jit.vsoc.load(wasm).ok);
@@ -113,23 +113,24 @@ test("wasm32 JIT matches Interpreter on scalar loop and reports static/dynamic i
     expected = interp.vsoc.resume();
   }
   let actual = jit.vsoc.callExport("sum", [100]);
-  assert.equal(actual.kind, "yield"); // {JIT_BackedgeYield} yields inside JIT loop at threshold 64!
-  while (actual.kind === "yield") {
-    actual = jit.vsoc.resume();
-  }
+  assert.ok(actual.kind === "yield" && actual.reason === YIELD_REASON.backedge);
+  const stats = jit.jit!.stats;
+  assert.equal(stats.traceHits, 1);
+  assert.equal(stats.chainHits, 0);
+  actual = jit.vsoc.resume();
   assert.deepEqual(expected, { kind: "returned", values: [5050] });
   assert.deepEqual(actual, expected);
 
-  const stats = jit.jit!.stats;
   assert.equal(stats.compilations, 1);
-  assert.equal(stats.traceHits, 1);
+  assert.equal(stats.traceHits, 2);
+  assert.equal(stats.chainHits, 0);
   assert.ok(stats.staticInstructionsTotal > 0);
   assert.ok(stats.dynamicInstructionsTotal > 0n);
   assert.ok(stats.codeBytesTotal > 0);
 
   const second = jit.vsoc.callExport("sum", [10]);
   assert.deepEqual(second, { kind: "returned", values: [55] });
-  assert.equal(jit.jit!.stats.traceHits, 2);
+  assert.equal(stats.traceHits, 3);
 });
 
 test("wasm32 JIT shares linear memory with guest and matches Interpreter side effects", () => {
@@ -229,9 +230,9 @@ test("JIT stencil compiler matches Interpreter on scalar loop with yield/resume"
   assert.ok(jit.jit!.stats.dynamicInstructionsTotal > 0n);
 });
 
-test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly on eviction", () => {
-  // loop1 accumulates sum(n..1) into local1; loop2 adds local2 = n2 iterations of +10
-  const wasm = emitWasmModule({
+function buildTwoLoopsWasm(): Uint8Array {
+  // Both loops accumulate in local 2. The second adds 10 per iteration.
+  return emitWasmModule({
     types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
     functions: [
       {
@@ -254,7 +255,32 @@ test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly 
       },
     ],
   });
+}
 
+test("TEST-JITR-138: count both linked traces before the second yields and resume as a new entry", () => {
+  const sys = createSystem({ mode: "jit", measureInstructions: true,
+    config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 8 } });
+  const v = sys.vsoc;
+  assert.ok(v.load(buildTwoLoopsWasm()).ok && sys.jit);
+  assert.deepEqual(v.callExport("two_loops", [5, 4]), { kind: "returned", values: [55] });
+  const { stats, commonCode } = sys.jit;
+  assert.ok(commonCode);
+  assert.equal(commonCode.getChainTarget(0), 1);
+  const { traceHits, chainHits } = stats;
+  const out = v.callExport("two_loops", [1, 9]);
+  assert.ok(out.kind === "yield" && out.reason === YIELD_REASON.backedge);
+  assert.equal(commonCode.lastExitSlot, 1);
+  assert.equal(v.currentExecContext!.readLocalValue(2), 81);
+  assert.equal(stats.traceHits - traceHits, 2);
+  assert.equal(stats.chainHits - chainHits, 1);
+  assert.deepEqual(v.resume(), { kind: "returned", values: [91] });
+  assert.equal(stats.traceHits - traceHits, 3);
+  assert.equal(stats.chainHits - chainHits, 1);
+  sys.destroy();
+});
+
+test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly on eviction", () => {
+  const wasm = buildTwoLoopsWasm();
   const interp = createSystem({ mode: "interpreter" });
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
   assert.ok(interp.vsoc.load(wasm).ok);
@@ -783,6 +809,8 @@ test("TEST-INTP-99: instrumented traces execute on every resume after promotion"
     out = sys.vsoc.resume();
     assert.equal(stats.compilations, 1);
     assert.ok(stats.dynamicInstructionsTotal > before);
+    assert.equal(stats.traceHits, n);
+    assert.equal(stats.chainHits, 0);
   }
   assert.deepEqual(out, { kind: "returned", values: [28] });
   sys.destroy();
@@ -1486,7 +1514,7 @@ test("First-call JIT receives raw f64 arguments before executing the entry trace
   assert.ok(sys.jit!.stats.traceHits > 0);
 });
 
-test("JIT records exit reason on EVENT_KIND_JIT_EXIT and populates trace header metadata", () => {
+for (const measureInstructions of [false, true]) test(`JIT records trap exits and trace metadata, measureInstructions=${measureInstructions}`, () => {
   const wasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     functions: [{
@@ -1509,6 +1537,7 @@ test("JIT records exit reason on EVENT_KIND_JIT_EXIT and populates trace header 
   });
   const sys = createSystem({
     mode: "jit",
+    measureInstructions,
     config: {
       jitHotThreshold: 1,
       features: { enableJit: true, enableDebugger: false, enableObservability: true, enableProfiler: false },
@@ -1544,7 +1573,11 @@ test("JIT records exit reason on EVENT_KIND_JIT_EXIT and populates trace header 
     }],
   });
   assert.ok(sys.vsoc.load(divLoop).ok);
-  assert.equal(sys.vsoc.callExport("div0", [0]).kind, "trap");
+  const { traceHits, chainHits } = sys.jit!.stats;
+  const trap = sys.vsoc.callExport("div0", [0]);
+  assert.ok(trap.kind === "trap" && trap.trapCode === TRAP_DIV_ZERO);
+  assert.equal(sys.jit!.stats.traceHits - traceHits, 1);
+  assert.equal(sys.jit!.stats.chainHits, chainHits);
   const ring = sys.eventRing!;
   const batch = new Uint8Array(32 + 32 * ring.pendingCount);
   assert.equal(ring.exportBatch(1, batch).status, 0);

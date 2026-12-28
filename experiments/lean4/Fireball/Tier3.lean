@@ -638,6 +638,58 @@ example : resume (arrive ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255).1 [none, som
 
 end Backedge
 
+/- TEST-JITR-138. One path starts at a dispatcher entry and ends when
+   control returns to the dispatcher. Resumption starts a new path. -/
+namespace TraceHits
+
+inductive Exit where
+  | normal | yielded | trapped
+
+inductive Path where
+  | stop (reason : Exit)
+  | iterate (rest : Path)
+  | chain (next : Path)
+
+/-- The wrapper increments on entry, including tail calls. An internal
+    loop branch stays inside the body and skips the wrapper. -/
+def run (hits : Nat) : Path → Nat
+  | .stop _ => hits
+  | .iterate rest => run hits rest
+  | .chain next => run (hits + 1) next
+
+def links : Path → Nat
+  | .stop _ => 0
+  | .iterate rest => links rest
+  | .chain next => links next + 1
+
+theorem run_exact (p : Path) (hits : Nat) : run hits p = hits + links p := by
+  induction p generalizing hits with
+  | stop => rfl
+  | iterate _ ih => exact ih hits
+  | chain _ ih => simp only [run, links, ih]; omega
+
+/-- Accumulate (traceHits, chainHits) for instrumented dispatcher calls. -/
+def collect : List Path → Nat × Nat
+  | [] => (0, 0)
+  | p :: rest =>
+    let hops := run 1 p
+    let (traces, chains) := collect rest
+    (traces + hops, chains + (hops - 1))
+
+theorem entries_exact (paths : List Path) :
+    let chains := (paths.map links).sum
+    collect paths = (paths.length + chains, chains) := by
+  induction paths with
+  | nil => rfl
+  | cons p rest ih =>
+    simp only [collect, run_exact, ih, List.map_cons, List.sum_cons, List.length_cons]
+    congr 1 <;> omega
+
+example : collect [.chain (.iterate (.stop .yielded)), .stop .normal] = (3, 1) :=
+  entries_exact [.chain (.iterate (.stop .yielded)), .stop .normal]
+
+end TraceHits
+
 /- A finite history records each branch decision, including untaken branches.
    A yield closes a nonempty slice. Resume clears the pending yield flag.
    The history is an input here: the guest must independently produce it. -/

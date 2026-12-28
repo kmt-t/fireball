@@ -1219,6 +1219,9 @@ function buildTraceCode(
   spillGlobalBase: number,
 ): CodeBuilder {
   const code = new CodeBuilder();
+  // TEST-JITR-138: yield and trap tail-call the exit stub before the epilogue.
+  // Count each wrapper entry, including chain targets, outside the guest loop.
+  if (includeInstrumentation) code.globalGet(layout.hopsIdx).i32Const(1).op(OP.I32_ADD).globalSet(layout.hopsIdx);
   // JS number conversion can quiet signalling NaNs. Transport floats as integer words.
   for (let i = 0; i < localCount; i += 1) {
     code.globalGet(i);
@@ -1236,7 +1239,6 @@ function buildTraceCode(
     if (cast !== null) code.op(cast);
     code.globalSet(i);
   }
-  if (includeInstrumentation) code.globalGet(layout.hopsIdx).i32Const(1).op(OP.I32_ADD).globalSet(layout.hopsIdx);
   if (twoExits) {
     code.if_();
     code.i32Const(1).globalSet(lastBranchGlobalIdx);

@@ -121,6 +121,10 @@ function typesEqual(a: FuncType, b: FuncType): boolean {
   );
 }
 
+function wordCount(types: readonly ValType[]): number {
+  return types.reduce((n, t) => n + valTypeWords(t), 0);
+}
+
 function ensureOperandWords(ctx: ExecutionContext, words: number, pc: number): void {
   if (ctx.operand_stack_pointer - words < ctx.current_operand_stack_base) {
     throw new Error(`Stack underflow at pc ${pc}`);
@@ -622,6 +626,12 @@ export class WasmInterpreter {
     if (args.length !== type.params.length || (rawBits && rawBits.length !== args.length)) {
       return this.trap(ctx, TRAP_UNSUPPORTED, `Arg count mismatch: got ${args.length}, expected ${type.params.length}`);
     }
+    return this.prepareEntry(ctx, funcIndex, type, args, rawBits);
+  }
+
+  // A null argument list denotes words already present at the shared stack base.
+  private prepareEntry(ctx: ExecutionContext, funcIndex: number, type: FuncType,
+    args: readonly WasmValue[] | null, rawBits?: readonly WasmValue[]): ExecOutcome | null {
     ctx.resetStackPointers();
     ctx.func_index = funcIndex;
     ctx.ip = ctx.mod.functions[funcIndex - ctx.mod.importedFuncCount]?.startPc ?? 0xffff_ffff;
@@ -636,12 +646,22 @@ export class WasmInterpreter {
     ctx.loop_jump_threshold = ctx.moduleCaller?.loop_jump_threshold ?? this.config.loopBackedgeYieldThreshold;
     ctx.syncMemorySize();
     if (funcIndex < ctx.mod.importedFuncCount) {
-      const width = (types: readonly ValType[]) => types.reduce((n, t) => n + valTypeWords(t), 0);
-      if (ctx.operand_stack_base + Math.max(width(type.params), width(type.results)) > ctx.operand_stack_limit) {
+      const paramWords = wordCount(type.params);
+      if (ctx.operand_stack_base + Math.max(paramWords, wordCount(type.results)) > ctx.operand_stack_limit) {
         return this.stackFailure(ctx, true, TRAP_OPERAND_STACK_CAPACITY, "OPERAND_STACK_CAPACITY");
       }
-      for (let i = 0; i < type.params.length; i += 1) {
-        ctx.pushTypedValue(type.params[i]!, args[i]!);
+      if (args === null) {
+        // A re-export forwards the same interval to the next import.
+        ctx.operand_stack_pointer += paramWords;
+      } else if (rawBits) {
+        for (let i = 0; i < type.params.length; i += 1) {
+          if (valTypeWords(type.params[i]!) === 2) ctx.pushI64(BigInt(rawBits[i]!));
+          else ctx.pushWord(Number(rawBits[i]!));
+        }
+      } else {
+        for (let i = 0; i < type.params.length; i += 1) {
+          ctx.pushTypedValue(type.params[i]!, args[i]!);
+        }
       }
       const outcome = this.invokeFunction(ctx, funcIndex, true);
       if (ctx.suspendedChild || (outcome?.kind === "yield" && !ctx.resumeIpc)) {
@@ -887,21 +907,10 @@ export class WasmInterpreter {
   }
 
   invokeBoundFunction(ctx: ExecutionContext, bound: import("./execution_context.ts").ImportedModuleFunc, type: FuncType): ExecOutcome | null {
-    const args: WasmValue[] = new Array<WasmValue>(type.params.length);
-    for (let i = type.params.length - 1; i >= 0; i -= 1) {
-      const vt = type.params[i]!;
-      ensureOperandWords(ctx, valTypeWords(vt), ctx.ip);
-      args[i] = ctx.readTypedResult(vt);
-    }
-    return this.callBoundWithArgs(ctx, bound, type, args);
-  }
-
-  private callBoundWithArgs(
-    ctx: ExecutionContext,
-    bound: import("./execution_context.ts").ImportedModuleFunc,
-    type: FuncType,
-    args: WasmValue[],
-  ): ExecOutcome | null {
+    // TEST-INTP-94: converting guest arguments to JS numbers can quiet signaling NaNs.
+    const paramWords = wordCount(type.params);
+    ensureOperandWords(ctx, paramWords, ctx.ip);
+    ctx.operand_stack_pointer -= paramWords;
     const child = new ExecutionContext(
       bound.mod,
       bound.memory,
@@ -917,7 +926,7 @@ export class WasmInterpreter {
     child.moduleCaller = ctx;
     child.inVirqHandler = ctx.inVirqHandler;
     ctx.suspendedChild = child;
-    const outcome = this.prepareCall(child, bound.funcIndex, args);
+    const outcome = this.prepareEntry(child, bound.funcIndex, type, null);
     if (!outcome || outcome.kind === "yield" || outcome.kind === "pause") return outcome;
     return this.finishBound(ctx, child, outcome);
   }
@@ -941,15 +950,13 @@ export class WasmInterpreter {
     const type = getFuncType(ctx.mod, funcIndex);
     if (!type) return this.trap(ctx, TRAP_UNSUPPORTED, `Unknown function index: ${funcIndex}`);
     if (funcIndex < ctx.mod.importedFuncCount) {
+      const bound = ctx.importedFuncs[funcIndex];
+      if (bound) return this.invokeBoundFunction(ctx, bound, type);
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
       for (let i = type.params.length - 1; i >= 0; i -= 1) {
         const vt = type.params[i]!;
         ensureOperandWords(ctx, valTypeWords(vt), ctx.ip);
         args[i] = ctx.readTypedResult(vt);
-      }
-      const bound = ctx.importedFuncs[funcIndex];
-      if (bound) {
-        return this.callBoundWithArgs(ctx, bound, type, args);
       }
       const imp = ctx.mod.funcImports[funcIndex];
       if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
@@ -1011,7 +1018,7 @@ export class WasmInterpreter {
     const body = ctx.current_module_functions[funcIndex - ctx.mod.importedFuncCount];
     const type = getFuncType(ctx.mod, funcIndex);
     if (!body || !type) return this.trap(ctx, TRAP_UNSUPPORTED, `Missing function body for ${funcIndex}`);
-    const paramWords = type.params.reduce((acc, vt) => acc + valTypeWords(vt), 0);
+    const paramWords = wordCount(type.params);
     const nextLocalBase = isRoot ? ctx.local_stack_base : ctx.local_stack_pointer;
     const nextLocalPtr = nextLocalBase + body.localSlotCount;
     const nextOpBase = isRoot ? ctx.operand_stack_base : ctx.operand_stack_pointer - paramWords;
@@ -1044,7 +1051,7 @@ export class WasmInterpreter {
         for (let i = 0; i < rootArgs.length; i += 1) ctx.writeLocalValue(i, rootArgs[i]!);
       }
     } else {
-      for (let w = 0; w < paramWords; w += 1) ctx.localStackWords[nextLocalBase + w] = ctx.operandStackWords[nextOpBase + w] ?? 0;
+      for (let w = 0; w < paramWords; w += 1) ctx.localStackWords[nextLocalBase + w] = ctx.operandStackWords[nextOpBase + w]!;
     }
     ctx.local_stack_pointer = nextLocalPtr;
     ctx.current_local_base = nextLocalBase;
@@ -1102,7 +1109,7 @@ export class WasmInterpreter {
     });
     const type = getFuncType(ctx.mod, exitingFunc);
     const results = type?.results ?? [];
-    const resultWords = results.reduce((acc, vt) => acc + valTypeWords(vt), 0);
+    const resultWords = wordCount(results);
     if (ctx.call_stack_pointer === ctx.call_stack_base) {
       return this.finishRoot(ctx, results, resultWords);
     }

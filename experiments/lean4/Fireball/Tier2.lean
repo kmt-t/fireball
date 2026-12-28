@@ -836,6 +836,52 @@ theorem packOffsetsAux_pairwise (cursor : Nat) (ts : List ValType) :
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =
     ([(0, 1), (1, 2), (3, 1), (4, 2)], 6) := by decide
 
+namespace GuestCall
+
+/-- M2. The live operand stack is in increasing address order. Copy its argument
+    suffix to the start of the new local frame without interpreting float bits. -/
+def argumentFrame (params : List ValType) (stack locals : List Word32) : List Word32 :=
+  stack.drop (stack.length - (params.map valTypeWords).sum) ++ locals
+
+def readSlots (frame : List Word32) (slots : List (Nat × Nat)) : List (List Word32) :=
+  slots.map fun (offset, width) => (frame.drop offset).take width
+
+private theorem read_packed (params : List ValType) (args : List (List Word32))
+    (frame locals : List Word32) (base : Nat)
+    (widths : args.map List.length = params.map valTypeWords)
+    (packed : frame.drop base = args.flatten ++ locals) :
+    readSlots frame (packOffsetsAux base params).1 = args := by
+  induction params generalizing args base with
+  | nil =>
+    simp at widths
+    subst args
+    rfl
+  | cons t ts ih =>
+    cases args with
+    | nil => simp at widths
+    | cons a rest =>
+      simp only [List.map_cons, List.cons.injEq] at widths
+      rw [List.flatten_cons, List.append_assoc] at packed
+      simp only [packOffsetsAux, readSlots, List.map_cons, List.cons.injEq]
+      constructor
+      · rw [packed, ← widths.1, List.take_left]
+      · apply ih rest _ widths.2
+        rw [← List.drop_drop, packed, ← widths.1, List.drop_left]
+
+/-- Each parameter recovers its original one or two words, independently of
+    the caller's live prefix and the callee's remaining local slots. -/
+theorem argument_words (params : List ValType) (args : List (List Word32))
+    (live locals : List Word32) (widths : args.map List.length = params.map valTypeWords) :
+    readSlots (argumentFrame params (live ++ args.flatten) locals)
+      (packOffsetsAux 0 params).1 = args := by
+  apply read_packed params args _ locals 0 widths
+  simp [argumentFrame, List.length_flatten, widths]
+
+example : readSlots (argumentFrame [.f32, .f64] [42, 0x7f800001, 1, 0x7ff00000] [0])
+    (packOffsetsAux 0 [.f32, .f64]).1 = [[0x7f800001], [1, 0x7ff00000]] := by decide
+
+end GuestCall
+
 /-! ### 3. vMMIO Stage 1 address space separation (Bit 31) -/
 
 def vmmioBase : Nat := 0x80000000

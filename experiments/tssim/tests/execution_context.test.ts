@@ -7,7 +7,7 @@ import {
   TRAP_OPERAND_STACK_CAPACITY,
 } from "../src/tier2_runtime/execution_context.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
-import { OP, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserves wide stack values", () => {
@@ -253,6 +253,59 @@ test("Four named modules reuse one runtime stack set", () => {
     assert.equal(ctx.localStackWords, first.localStackWords);
     assert.equal(ctx.call_stack, first.call_stack);
     assert.equal(ctx.call_stack.length, 32);
+  }
+});
+
+test("TEST-INTP-94: direct and indirect guest calls preserve mixed NaN argument words through re-exports", () => {
+  const bits = [0x7f80_0001, 0x7ff0_0000_1234_5678n] as const;
+  for (const index of [0, 1] as const) {
+    const results = [index === 0 ? VALTYPE_I32 : VALTYPE_I64] as const;
+    const types = [
+      { params: [VALTYPE_F32, VALTYPE_F64], results },
+      { params: [VALTYPE_I32, VALTYPE_I64], results },
+    ] as const;
+    const provider = emitWasmModule({
+      types,
+      functions: [{ typeIndex: 0, locals: [], exportName: "bits", body: new CodeBuilder()
+        .localGet(index).op(index === 0 ? OP.I32_REINTERPRET_F32 : OP.I64_REINTERPRET_F64).bytes }],
+    });
+    const imports = (module: string) => [{ module, name: "bits", kind: "func", typeIndex: 0 }] as const;
+    const alias = new Uint8Array([
+      ...emitWasmModule({ types, imports: imports("lib"), functions: [] }),
+      ...encodeSection(7, [1, ...encodeString("bits"), 0, 0]),
+    ]);
+    const args = () => new CodeBuilder().localGet(0).op(OP.F32_REINTERPRET_I32)
+      .localGet(1).op(OP.F64_REINTERPRET_I64);
+    for (const module of ["lib", "alias"]) {
+      const app = emitWasmModule({
+        types, imports: imports(module), table: { funcIndices: [0] },
+        functions: [
+          { typeIndex: 1, locals: [], exportName: "direct", body: args().call(0).bytes },
+          { typeIndex: 1, locals: [], exportName: "indirect", body: args().i32Const(0).callIndirect(0).bytes },
+        ],
+      });
+      const lib = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(provider))).exports;
+      const forwarded = new WebAssembly.Instance(new WebAssembly.Module(alias), { lib }).exports;
+      const oracle = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(app)), { lib, alias: forwarded });
+      for (const enableRpn of [false, true]) {
+        const sys = createSystem({ mode: "interpreter", enableRpn });
+        assert.ok(sys.vsoc.load(provider, 1, { moduleName: "lib" }).ok);
+        if (module === "alias") {
+          assert.ok(sys.vsoc.load(alias, 1, { moduleName: "alias" }).ok);
+          assert.equal(sys.vsoc.prepareExport("bits", [NaN, NaN], bits), null);
+          assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [bits[index]] });
+        }
+        assert.ok(sys.vsoc.load(app).ok);
+        for (const name of ["direct", "indirect"]) {
+          const run = oracle.exports[name];
+          assert.ok(typeof run === "function");
+          assert.equal(run(...bits), bits[index]);
+          assert.deepEqual(sys.vsoc.callExport(name, bits), { kind: "returned", values: [bits[index]] },
+            `${module}.${name} arg=${index} RPN=${enableRpn}`);
+        }
+        sys.destroy();
+      }
+    }
   }
 });
 

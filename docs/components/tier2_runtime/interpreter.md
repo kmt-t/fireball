@@ -148,8 +148,10 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 vIRQ の配送で関数の別名を解決するだけでは呼出し深さを消費しない。解決先の引数を含むローカル語数と最大オペランド語数を用い、5 引数を受け渡すための仮の呼出し枠やオペランド領域を別途要求しない。本体に入った後は、他モジュールの関数を呼ぶときも通常の呼出し規則に従う。新しいモジュールの先頭フレームをハンドラの入口として扱わない。
 
-<!-- traceability: {MultiModule_Support} {CooperativeMultitasking} {OneRuntimeOneGuest} TEST-INTP-93 -->
+<!-- traceability: {MultiModule_Support} {CooperativeMultitasking} {OneRuntimeOneGuest} TEST-INTP-93 TEST-INTP-94 -->
 同一ランタイムの直接呼び出しと間接呼び出しは、リンク先のモジュールが変わっても一つのゲスト呼出し列を構成する。呼出し元の次の命令位置と生存値を保存し、呼出し先のコード、メモリ、グローバル、テーブルを使う。呼出し元タスク、実行ステップの予算、LOOP 後方辺の累積回数を引き継ぐ。vIRQ ハンドラの実行中かどうかをモジュール間で引き継ぎ、[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の検査に使う。専用ホストコールには実際に import を実行した関数のモジュールを実行文脈から伝える。vIRQ の登録権限は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う。モジュール境界で実行ループを新設したり yield を消費したりしない。
+
+ゲスト関数間では、再エクスポートを経由する場合も、引数の各語をビット列のまま渡す。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.argument_words` は、各引数の語数が型に一致するとき、共有スタック末尾からローカル領域へ移した引数を配置表に従って読み出すと、元の引数ごとの語列が得られることを示す。
 
 協調 yield は実行中のゲスト全体を中断する。再割当後は最深の呼び先で中断した操作の次から続ける。ホスト呼び出しを再発行しない。IPC 待ちは同じ呼出し列を保持し、完了するまで後続命令を実行せず、完了結果を一度だけ渡す。関数の正常復帰で直近の呼出し元のモジュールと命令位置を復元し、結果語を渡す。再エクスポートだけの入口はその結果をそのまま返す。trap とゲスト終了時は呼出し元の後続命令を実行しない。
 

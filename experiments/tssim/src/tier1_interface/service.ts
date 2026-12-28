@@ -192,22 +192,31 @@ export function superviseServices(
   }[] = [];
   let shutdown = false;
 
+  function canStart(dependencies: readonly string[]): boolean {
+    return !shutdown && coos.state !== "shutdown" &&
+      dependencies.every(name => services.some(s => s.name === name && s.currentState === "running"));
+  }
+
+  function takeUnusedStep(d: Pick<ServiceLoadDescriptor, "step" | "createStep">): ServiceStep | undefined {
+    const step = d.createStep ? d.createStep() : d.step;
+    if (typeof step !== "function" || usedSteps.has(step)) return undefined;
+    usedSteps.add(step);
+    return step;
+  }
+
   function start(i: number): boolean {
     const slot = slots[i]!;
     const d = slot.desc;
-    const canStart = () => !shutdown && coos.state !== "shutdown" &&
-      (d.dependencies ?? []).every(name => services.some(s => s.name === name && s.currentState === "running"));
-    if (!canStart()) return false;
+    if (!canStart(d.dependencies)) return false;
     const previous = services[i];
-    const step = d.createStep ? d.createStep() : d.step;
-    if (typeof step !== "function" || usedSteps.has(step)) return false;
-    usedSteps.add(step);
-    if (d.createStep && d.bindFaultReporter && !canStart()) return false;
+    const step = takeUnusedStep(d);
+    if (!step) return false;
+    if (d.createStep && d.bindFaultReporter && !canStart(d.dependencies)) return false;
     // Keep the reporter inert until registration succeeds. A failed bind cannot
     // leave a live task or a reporter that will activate on a later attempt.
     const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
     // Factory and observer callbacks may have requested shutdown or lost a dependency.
-    if (!canStart()) return false;
+    if (!canStart(d.dependencies)) return false;
     const loaded = loadServiceFromUri(d.name, coos, d.role, step,
       id => { slot.id = id; }, previous ? previous.restarts + 1 : 0, reservations[i]);
     if (!loaded.ok) return false;
@@ -225,7 +234,7 @@ export function superviseServices(
   }
 
   while (remaining.length) {
-    const index = remaining.findIndex(d => (d.dependencies ?? []).every(
+    const index = remaining.findIndex(d => d.dependencies.every(
       name => slots.some(s => s.desc.name === name),
     ));
     if (index < 0) throw new Error("Missing or cyclic service dependency");

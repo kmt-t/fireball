@@ -38,6 +38,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-09 | ブレークポイントヒットによる実行停止 | PC=0x100 にブレークポイント設定 | `c`（継続実行）送信 | PC=0x100 到達時に実行が停止し、`T05thread:01;`（SIGTRAP）が返却される | 状態遷移図 |
 | TEST-DBG-10 | 単一命令ステップ実行 (`s`) | 停止状態 | `s` 送信 | ちょうど 1 命令だけ実行され、PC が進んだ状態で再び `T05thread:01;` で停止する | `{RSPMinimalSet}` |
 | TEST-DBG-11 | プログラム正常終了 | 終端命令実行 | `c` 送信 | プログラム終了時に `W00`（正常終了）が返却される | 状態遷移図 |
+| TEST-DBG-33 | yield 中の再開位置の保存 | 後方分岐、命令数上限、明示的な譲渡、IPC 待ちで中断 | 別の PC を `P0`、`G`、`s`、`c` で指定し、元の PC またはアドレス省略で再開 | 拒否時は `E01` を返し、レジスタ、基本ブロック、注釈位置、待機操作を維持。同一 PC でのステップ後は PC 変更も可能。ループは 0 を返し、ホスト呼出しは 1 回で結果 42 を得る | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### デバッガ協調
 <!-- traceability: {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->

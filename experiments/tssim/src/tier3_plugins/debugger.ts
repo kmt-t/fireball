@@ -468,11 +468,17 @@ export class Debugger implements ExecutionPlugin {
     return ctx.readLocalWord(regIdx - 4) >>> 0;
   }
 
+  // TEST-DBG-33: a yield owns the saved block, annotation offset and pending return.
+  private canWritePc(ctx: ExecutionContext, pc: number): boolean {
+    return pc === ctx.ip || this.runtime?.lastOutcome?.kind !== "yield";
+  }
+
   private writeReg(regIdx: number, val: number): boolean {
     const ctx = this.runtime?.currentExecContext;
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
-      ctx.syncRelFromIp(val >>> 0);
+      if (!this.canWritePc(ctx, val)) return false;
+      if (val !== ctx.ip) ctx.syncRelFromIp(val);
       return true;
     }
     if (regIdx === 1) {
@@ -506,6 +512,7 @@ export class Debugger implements ExecutionPlugin {
   }
 
   private validateWriteReg(ctx: ExecutionContext, index: number, val: number, nextSp: number): boolean {
+    if (index === 0) return this.canWritePc(ctx, val);
     if (index === 1) return nextSp <= ctx.operand_stack_limit;
     if (index === 2) return val === 0;
     if (index === 3) return nextSp > ctx.current_operand_stack_base || val === 0;
@@ -582,9 +589,7 @@ export class Debugger implements ExecutionPlugin {
     if (!this.runtime || this.runtime.executionTrap || !this.runtime.activeExportId) return "E01";
     if (addrHex !== undefined && addrHex.length > 0) {
       const target = parseStrictHexU32(addrHex);
-      const ctx = this.runtime.currentExecContext;
-      if (target === null || !ctx) return "E01";
-      ctx.syncRelFromIp(target);
+      if (target === null || !this.writeReg(0, target)) return "E01";
     }
     const entry = this.runtime.activeExportId;
     this.beginResume(entry);

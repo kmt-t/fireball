@@ -92,6 +92,25 @@ theorem task_continue (x : σ) :
       (dispatch instruction entry (some entry)) (.running, x) = (.running, instruction x) := by
   simp [dispatch, grant, owner]
 
+-- TEST-DBG-33. The rest of a packet may write registers or grant execution.
+-- Neither effect nor PC resolution runs on rejection.
+def pcRequest (yielded : Bool) (pc : σ → Nat) (relocate : σ → Nat → σ)
+    (commit : σ → σ) (s : σ) (address : Option Nat) : Bool × σ :=
+  match address with
+  | none => (true, commit s)
+  | some target =>
+    if target = pc s then (true, commit s)
+    else if yielded then (false, s)
+    else (true, commit (relocate s target))
+
+theorem yielded_pc_atomic (pc : σ → Nat) (relocate : σ → Nat → σ)
+    (commit : σ → σ) (s : σ) (target : Nat) (different : target ≠ pc s) :
+    pcRequest true pc relocate commit s (some target) = (false, s) ∧
+    pcRequest true pc relocate commit s (some (pc s)) = (true, commit s) ∧
+    pcRequest true pc relocate commit s none = (true, commit s) ∧
+    pcRequest false pc relocate commit s (some target) = (true, commit (relocate s target)) := by
+  simp [pcRequest, different]
+
 -- TEST-DBG-29. A resumed host call can return without visiting an instruction.
 -- At the next instruction boundary, decide whether to stop and consume the skip.
 def checkBreakpoint (active : Nat) (skip : Option Nat) (hit : Bool) : Bool × Option Nat :=
@@ -631,6 +650,24 @@ theorem resume_once (s : BackedgeState) (target : Cursor) (old current waits : N
     simp [arrive, stepBackedge, hit, resume,
       no_replay ⟨⟨0, s.threshold, false⟩, target⟩ rfl later]
   | succ _ ih => simpa only [List.replicate_succ, List.cons_append, resume] using ih
+
+-- Any number of debugger PC writes between arrival and dispatch leaves the
+-- original block, PC, annotation offset and operands for the first real turn.
+theorem resume_after_pc_writes (s : BackedgeState) (target : Cursor) (old current waits : Nat)
+    (later : List (Option Nat)) (hit : s.count + 1 ≥ s.threshold)
+    (relocate : Landing → Nat → Landing) (writes : List Nat) :
+    let stopped := (arrive s target old).1
+    let after := writes.foldl (fun l addr =>
+      (DebugControl.pcRequest l.edge.yielded (fun x => x.target.pc) relocate id l (some addr)).2) stopped
+    resume after (List.replicate waits none ++ some current :: later) =
+      (⟨⟨0, s.threshold, false⟩, target⟩, [(target, current)]) := by
+  have pending : (arrive s target old).1.edge.yielded = true := by
+    simp [arrive, stepBackedge, hit]
+  induction writes with
+  | nil => exact (resume_once s target old current waits later hit).2.2.2
+  | cons addr rest ih =>
+    simp only [List.foldl_cons, pending, DebugControl.pcRequest, id_eq]
+    split <;> exact ih
 
 example : resume (arrive ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255).1 [none, some 0, some 1] =
     (⟨⟨0, 1, false⟩, ⟨0, 5, 0, [42]⟩⟩, [(⟨0, 5, 0, [42]⟩, 0)]) :=

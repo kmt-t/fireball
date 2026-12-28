@@ -14,6 +14,7 @@ import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXI
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import {
   TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE, TRAP_UNSUPPORTED,
+  YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -180,6 +181,72 @@ for (const command of ["pending c", "c", "s", "local"]) {
       assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
       assert.deepEqual(vsoc.lastOutcome, { kind: "pause", pc: 5, reason: "breakpoint" });
     }
+    sys.destroy();
+  });
+}
+
+for (const reason of ["backedge", "stepLimit", "explicit", "ipcWait"] as const) {
+  test(`TEST-DBG-33: RSP preserves the saved PC across yield (${reason})`, () => {
+    const sys = createSystem({ mode: "debug", config: { loopBackedgeYieldThreshold: 1 } });
+    const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+    assert.ok(dbg && stream);
+    const host = reason === "explicit" || reason === "ipcWait";
+    const signature = { params: [], results: [VALTYPE_I32] } as const;
+    let calls = 0, polls = 0;
+    sys.hostCalls.register("test", "work", () => {
+      calls++;
+      if (reason === "ipcWait") return { kind: "ipc_wait", resume: () => { polls++; return 34; } };
+      return { kind: "yield", value: 34 };
+    }, signature);
+    const body = host ? new CodeBuilder().call(0).i32Const(8).op(OP.I32_ADD)
+      : new CodeBuilder().loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(0);
+    const wasm = emitWasmModule({
+      types: [signature, { params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      imports: [{ module: "test", name: "work", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 1, locals: [], exportName: "run", body: body.bytes }],
+    });
+    assert.ok(vsoc.load(wasm).ok);
+    assert.equal(vsoc.prepareExport("run", [2]), null);
+    const stopped = reason === "stepLimit" ? vsoc.resume(1, false, true) : vsoc.resume();
+    assert.ok(stopped.kind === "yield" && stopped.reason === YIELD_REASON[reason]);
+    const ctx = vsoc.currentExecContext;
+    assert.ok(ctx);
+    const send = (command: string, reply: string) => {
+      stream.clearOutput();
+      stream.pushInput(formatRspPacket(command));
+      assert.ok(dbg.poll());
+      assert.equal(stream.getOutput(), "+" + formatRspPacket(reply), command);
+    };
+    const snapshot = () => [ctx.ip, ctx.rel, ctx.runtime_flags, ctx.operand_stack_pointer, ctx.readLocalValue(0),
+      ctx.resumeIpc, vsoc.activeExportId, vsoc.executionState, dbg.state, calls, polls];
+    const before = snapshot();
+    const block = ctx.current_block;
+    // PC 7 is a different instruction. The bulk write also requests local0 = 99.
+    const changed = "07000000" + "00000000".repeat(3) + "63000000" + "00000000".repeat(15);
+    for (const command of ["P0=07000000", "G" + changed, "s7", "c7"]) {
+      send(command, "E01");
+      assert.equal(vsoc.lastOutcome, stopped);
+      assert.equal(ctx.current_block, block);
+      assert.deepEqual(snapshot(), before);
+    }
+    assert.equal(polls, 0);
+    assert.equal(ctx.ip, reason === "backedge" ? 3 : 5);
+    send(reason === "backedge" ? "P0=03000000" : "P0=05000000", "OK");
+    if (reason === "backedge") {
+      send("G03000000" + changed.slice(8), "OK");
+      assert.equal(ctx.readLocalValue(0), 99);
+      send("P4=01000000", "OK");
+      send("s3", "T05thread:01;");
+      assert.equal(ctx.ip, 5);
+      // An ordinary single-step stop no longer owns a pending yield.
+      send("P0=07000000", "OK");
+      send("p0", "07000000");
+      send("P0=05000000", "OK");
+    }
+    send(host ? "c5" : "c", "W00");
+    assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [host ? 42 : 0] });
+    assert.equal(calls, host ? 1 : 0);
+    assert.equal(polls, reason === "ipcWait" ? 1 : 0);
     sys.destroy();
   });
 }

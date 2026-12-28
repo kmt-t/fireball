@@ -86,6 +86,31 @@ interface ActiveFrame {
   childTicks: bigint;
 }
 
+function recordCompletedCall(
+  functions: ProfileReport["functions"],
+  edgeCounts: ProfileReport["edgeCounts"],
+  frame: ActiveFrame,
+  parent: ActiveFrame | undefined,
+  inclusiveTicks: bigint,
+): void {
+  const selfTicks = inclusiveTicks - frame.childTicks;
+  const existing = functions.find(frame.functionId);
+  if (existing) {
+    existing.calls += 1;
+    existing.inclusiveTicks += inclusiveTicks;
+    existing.selfTicks += selfTicks;
+  } else if (!functions.insert(frame.functionId, { calls: 1, inclusiveTicks, selfTicks })) {
+    throw new Error("Profile function count exceeded the derived capacity");
+  }
+  if (!parent) return;
+  // A child and its incoming edge become observable together.
+  const edgeKey = parent.functionId * 65536 + frame.functionId;
+  if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
+    throw new Error("Profile edge count exceeded the input record count");
+  }
+  parent.childTicks += inclusiveTicks;
+}
+
 /**
  * Host-side aggregator (guest_profiler.md: ログ変換と時間意味論 / ホスト集計).
  * Handles nesting, recursion, 32-bit tick wraparound, and unmatched exits without estimating.
@@ -97,8 +122,7 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
   const stack: ActiveFrame[] = [];
   let unmatchedExits = 0;
 
-  for (let i = 0; i < records.length; i += 1) {
-    const rec = records[i]!;
+  for (const rec of records) {
     if (!Number.isInteger(rec.functionId) || rec.functionId < 0 || rec.functionId > 0xffff) {
       throw new RangeError("Profile function ID exceeds u16");
     }
@@ -119,24 +143,7 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
         stack.length = 0;
         continue;
       }
-      const selfTicks = inclusiveTicks - top.childTicks;
-      const existing = functions.find(top.functionId);
-      if (existing) {
-        existing.calls += 1;
-        existing.inclusiveTicks += inclusiveTicks;
-        existing.selfTicks += selfTicks;
-      } else if (!functions.insert(top.functionId, { calls: 1, inclusiveTicks, selfTicks })) {
-        throw new Error("Profile function count exceeded the derived capacity");
-      }
-      if (stack.length > 0) {
-        const parent = stack[stack.length - 1]!;
-        // A child and its incoming edge become observable together.
-        const edgeKey = parent.functionId * 65536 + top.functionId;
-        if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
-          throw new Error("Profile edge count exceeded the input record count");
-        }
-        parent.childTicks += inclusiveTicks;
-      }
+      recordCompletedCall(functions, edgeCounts, top, stack.at(-1), inclusiveTicks);
     }
   }
 

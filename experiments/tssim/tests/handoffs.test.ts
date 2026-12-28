@@ -268,6 +268,74 @@ test("TEST-DBG-28: late disconnect failure belongs to the retired debugger only"
   sys.destroy();
 });
 
+for (const route of ["c", "s", "guest"]) {
+  test(`TEST-DBG-30: the debugger drains a partial exit reply before retiring (${route})`, () => {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc, coos, debugger: dbg } = sys;
+    assert.ok(dbg && vsoc.load(valid).ok);
+    const task = dbg.registerAsTask(coos);
+    assert.ok(task.ok);
+    if (route === "guest") {
+      assert.ok(dbg.addBreakpoint(3));
+      assert.ok(sys.runGuest("guest", "f").ok);
+      coos.runUntilIdle(12);
+      assert.equal(vsoc.executionState, "breakpoint_hit");
+    } else {
+      assert.equal(vsoc.prepareExport("f"), null);
+      if (route === "s") assert.equal(dbg.stepInstruction(), null);
+    }
+    const input = [formatRspPacket(route === "s" ? "s" : "c"), formatRspPacket("?")];
+    const tails: string[] = [];
+    let output = "";
+    let blocked = true;
+    assert.ok(dbg.attach(vsoc, {
+      readChunk: () => input.shift() ?? null,
+      write(data) {
+        if (blocked && output.length >= 2) return 0;
+        const prefix = data.slice(0, 2);
+        output += prefix;
+        return prefix.length;
+      },
+      close(pending) { tails.push(pending); },
+    }).ok);
+    coos.runUntilIdle(16);
+    assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+    assert.equal(dbg.state, "terminated");
+    assert.equal(output, route === "s" ? "+$" : "+$W");
+    assert.equal(coos.getTaskState(task.value), "ready");
+    blocked = false;
+    coos.runUntilIdle(16);
+    assert.equal(output, "+$W00#b7");
+    assert.equal(coos.getTaskState(task.value), null);
+    assert.deepEqual(input, [formatRspPacket("?")]);
+    assert.deepEqual(tails, []);
+    sys.destroy();
+    assert.equal(output, "+$W00#b7");
+    assert.deepEqual(tails, [""]);
+  });
+}
+
+test("TEST-DBG-30: shutdown takes over a blocked ACK and exit reply exactly once", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc, coos, debugger: dbg } = sys;
+  assert.ok(dbg && vsoc.load(valid).ok);
+  assert.equal(vsoc.prepareExport("f"), null);
+  const tails: string[] = [];
+  let reads = 0;
+  assert.ok(dbg.attach(vsoc, {
+    readChunk() { reads++; return formatRspPacket("c"); },
+    write: () => 0,
+    close(pending) { tails.push(pending); },
+  }).ok);
+  coos.runUntilIdle(12);
+  assert.equal(reads, 1);
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [42] });
+  assert.deepEqual(tails, []);
+  sys.destroy();
+  sys.destroy();
+  assert.deepEqual(tails, ["+$W00#b7"]);
+});
+
 test("TEST-DBG-24: a local final step still needs an RSP exit reply at shutdown", () => {
   const sys = createSystem({ mode: "debug" });
   const { vsoc, debugger: dbg, debuggerStream: stream } = sys;

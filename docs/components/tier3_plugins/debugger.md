@@ -89,7 +89,11 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
 5. **応答の協調送信**:
    - GDBServer は ACK と RSP 応答を同じ送信キューへ順に追加する。
    - ノンブロッキング送信が一部だけ進んだ場合、未送信の末尾を保持して次の協調実行へ持ち越す。部分送信を完了扱いにすると応答の末尾を失うため、1回の協調実行で送信が完了するとは仮定しない。
+   - ゲストが完走した後も、ACK と終了応答に未送信分がある間はデバッガタスクを維持する。新しいコマンドを読まず、送信が進まない場合も `yield` する。全バイトを通信層に渡した時点でタスクを終了する。途中でランタイムが終了する場合は §4.2 の切断処理に引き継ぐ。
    - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。{RspFragmentAssembly} <!-- definition: {RspFragmentAssembly} -->
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugReply.preserve_reply` は、各回の送信可能量が 0 を含む任意の列でも、送信済みの列と未送信の末尾をつなぐと元の応答になることを示す。`done_iff_drained` は通常の協調実行でタスクが終了する条件を示す。実際の応答とタスクの状態は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-30 で確認する。
+
 #### デバッガ・インタープリタ結合コンセプトコード (`concepts/debugger_concept.py`)
 デバッガとインタープリタの結合を示す概念コードである。旧来の4レジスタ表現と簡略化したパケット処理を含み、現行の20レジスタ配置やRSPチェックサムの検証証拠には使用しない。プロトコル仕様は [`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md)、テスト手順と期待値は [`debugger_test_spec.md`](docs/qa/tier3_plugins/debugger_test_spec.md) を正本とする。
 [`debugger_concept.py`](docs/components/tier3_plugins/concepts/debugger_concept.py)

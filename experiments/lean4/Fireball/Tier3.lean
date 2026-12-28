@@ -108,6 +108,45 @@ theorem skip_once (firstHit nextHit : Bool) :
 
 end DebugControl
 
+namespace DebugReply
+
+-- TEST-DBG-30. After the guest returns, the debugger owns the remaining
+-- bytes of the ACK and exit frame. A transport may accept zero bytes.
+structure Tx where
+  sent : List UInt8
+  pending : List UInt8
+
+def write (tx : Tx) (capacity : Nat) : Tx :=
+  ⟨tx.sent ++ tx.pending.take capacity, tx.pending.drop capacity⟩
+
+def taskDone (terminated : Bool) (tx : Tx) : Bool :=
+  terminated && tx.pending.isEmpty
+
+theorem preserve_reply (tx : Tx) (turns : List Nat) :
+    let final := turns.foldl write tx
+    final.sent ++ final.pending = tx.sent ++ tx.pending ∧
+      final.pending = tx.pending.drop turns.sum := by
+  induction turns generalizing tx with
+  | nil => simp
+  | cons n rest ih =>
+    obtain ⟨bytes, suffix⟩ := ih (write tx n)
+    simp only [List.foldl_cons]
+    constructor
+    · rw [bytes]
+      simp [write, List.append_assoc]
+    · rw [suffix]
+      simp [write, List.drop_drop]
+
+-- No assumption of eventual progress. Only the accepted prefix may be
+-- discarded, and the task can finish exactly when the entire reply fits.
+theorem done_iff_drained (tx : Tx) (turns : List Nat) (terminated : Bool) :
+    taskDone terminated (turns.foldl write tx) = true ↔
+      terminated = true ∧ tx.pending.length ≤ turns.sum := by
+  simp only [taskDone, Bool.and_eq_true, List.isEmpty_iff, (preserve_reply tx turns).2,
+    ← List.length_eq_zero_iff, List.length_drop, Nat.sub_eq_zero_iff_le]
+
+end DebugReply
+
 namespace GuestProfiler
 
 -- One mixed-radix encoding for a function and for the two ends of a call edge.

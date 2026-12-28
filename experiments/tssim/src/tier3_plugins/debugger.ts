@@ -290,15 +290,16 @@ export class Debugger implements ExecutionPlugin {
     const res = coos.registerTask(name, "debugger", () => {
       if (this.continuing) {
         this.stepContinueQuantum();
-        return this.debugState === "terminated" ? "done" : "yield";
+      } else {
+        this.inTaskSlice = true;
+        try {
+          this.poll();
+        } finally {
+          this.inTaskSlice = false;
+        }
       }
-      this.inTaskSlice = true;
-      try {
-        this.poll();
-      } finally {
-        this.inTaskSlice = false;
-      }
-      return this.debugState === "terminated" ? "done" : "yield";
+      // TEST-DBG-30: the debugger still owns the exit reply after the guest returns.
+      return this.debugState === "terminated" && this.txPending.length === 0 ? "done" : "yield";
     }, explicitId);
     if (res.ok) {
       this.taskId = res.value;
@@ -428,9 +429,9 @@ export class Debugger implements ExecutionPlugin {
    */
   poll(): boolean {
     if (!this.runtime?.atSafePoint || this.continuing || this.taskPending()) return false;
-    if (this.txPending.length > 0 && !this.queueWrite("")) {
-      return true;
-    }
+    const pending = this.txPending.length > 0;
+    if (pending && !this.queueWrite("")) return true;
+    if (this.debugState === "terminated") return pending;
     const chunk = this.sink.readChunk();
     if (chunk === null) return false;
     const frame = this.assembler.feed(chunk);

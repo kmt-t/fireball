@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSystem } from "../src/composition/create_system.ts";
+import { YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
+import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+function nodeRun(wasm: Uint8Array) {
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof run === "function");
+  return run;
+}
+
+test("TEST-INTP-20/TEST-INTP-21: br retains just the result, and drop/select preserve the live prefix", () => {
+  const body = new CodeBuilder().block(VALTYPE_I32).i32Const(10).i32Const(42).br(0).i32Const(99).end();
+  const afterResult = 3 + body.bytes.length;
+  body.block().i32Const(88).br(0).end().i32Const(99).op(OP.DROP)
+    .i32Const(100).i32Const(200).localGet(0).op(OP.SELECT).op(OP.I32_ADD);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  const run = nodeRun(wasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    for (const [flag, expected] of [[1, 142], [0, 242]] as const) {
+      assert.equal(run(flag), expected);
+      assert.equal(sys.vsoc.prepareExport("run", [flag]), null);
+      const ctx = sys.vsoc.currentExecContext!;
+      for (let i = 0; i < 5 && ctx.ip !== afterResult; i++) assert.equal(sys.vsoc.stepInstruction(), null);
+      assert.equal(ctx.ip, afterResult);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42]);
+      assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [expected] });
+    }
+    sys.destroy();
+  }
+});
+
+// Each block retains a different i64 prefix. The table is deliberately not
+// depth-ordered. The stray i32 creates a one-word overlap on the inner edge.
+const wide = 0x1234_5678_9abc_def0n;
+const table = new CodeBuilder().i64Const(1n).block(VALTYPE_I64)
+  .i64Const(2n).block(VALTYPE_I64).i64Const(4n).block(VALTYPE_I64)
+  .i32Const(33).i64Const(wide).localGet(0);
+const tablePc = 3 + table.bytes.length;
+table.op(OP.BR_TABLE).raw([3, 2, 0, 1, 3]);
+const innerPc = 3 + table.bytes.length + 1;
+for (let i = 0; i < 3; i++) table.end().op(OP.I64_ADD);
+const caller = new CodeBuilder().i64Const(8n).localGet(0).call(0);
+const returnPc = 3 + table.bytes.length + 1 + 2 + caller.bytes.length;
+const tableWasm = emitWasmModule({
+  types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+  functions: [
+    { typeIndex: 0, locals: [], body: table.bytes },
+    { typeIndex: 0, locals: [], exportName: "run", body: caller.op(OP.I64_ADD).bytes },
+  ],
+});
+
+test("TEST-INTP-22: br_table selects a typed edge, restores its words and returns through the caller", () => {
+  const run = nodeRun(tableWasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(tableWasm).ok);
+    for (const [idx, pc, live] of [
+      [0, innerPc + 4, [1]], [1, innerPc, [1, 2, 4]], [2, innerPc + 2, [1, 2]],
+      [3, returnPc, []], [4, returnPc, []], [-1, returnPc, []], [-2147483648, returnPc, []],
+    ] as const) {
+      assert.equal(v.prepareExport("run", [idx]), null);
+      const ctx = v.currentExecContext!;
+      for (let i = 0; i < 20 && ctx.ip !== tablePc; i++) assert.equal(v.stepInstruction(), null);
+      assert.equal(ctx.ip, tablePc);
+      const pool = ctx.currentFuncBody.annotationPool;
+      // Block 0 contains the table, block 1 starts at the first end.
+      assert.deepEqual([...pool.slice(ctx.rel, ctx.rel + 19)], [
+        6, 3, 0, 4, 0, 2, 2, 2, 0, 6, 2, 3, 0, 4, 2, 255, 255, 0, 2,
+      ]);
+      assert.equal(v.stepInstruction(), null);
+      assert.equal(ctx.func_index, live.length ? 0 : 1);
+      assert.equal(ctx.ip, pc);
+      assert.equal(ctx.current_block!.headPc, pc);
+      assert.equal(ctx.rel, ctx.current_block!.entryRel);
+      assert.equal(ctx.current_operand_stack_base, live.length ? 2 : 0);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)],
+        [8, 0, ...live.flatMap(x => [x, 0]), 0x9abc_def0, 0x1234_5678]);
+      const expected = wide + 8n + live.reduce<bigint>((sum, x) => sum + BigInt(x), 0n);
+      assert.equal(run(idx), expected);
+      assert.deepEqual(v.resume(), { kind: "returned", values: [expected] });
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-23: br 0 discards temporaries before yielding at the loop head", () => {
+  const body = new CodeBuilder().i32Const(42).block();
+  const loopPc = 3 + body.bytes.length;
+  body.loop().localGet(0).op(OP.I32_EQZ).brIf(1).i32Const(0).localSet(0)
+    .i32Const(55).br(0).end().end();
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  assert.equal(nodeRun(wasm)(1), 42);
+  const sys = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 1 } });
+  const v = sys.vsoc;
+  assert.ok(v.load(wasm).ok);
+  assert.equal(v.prepareExport("run", [1]), null);
+  const stop = v.resume();
+  assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
+  assert.equal(stop.pc, loopPc);
+  const ctx = v.currentExecContext!;
+  assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42]);
+  assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
+  sys.destroy();
+});
+
+test("TEST-INTP-23/26: br 1 reenters the loop, br 2 leaves the enclosing block", () => {
+  const body = new CodeBuilder().i32Const(40).block();
+  const loopPc = 3 + body.bytes.length;
+  body.loop().localGet(0).if_().i32Const(0).localSet(0).i32Const(33).br(1)
+    .else_().i32Const(44).br(2).end().end().end();
+  const exitPc = 3 + body.bytes.length;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.i32Const(2).op(OP.I32_ADD).bytes }],
+  });
+  const run = nodeRun(wasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn, config: { loopBackedgeYieldThreshold: 1 } });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    for (const flag of [0, 1]) {
+      assert.equal(run(flag), 42);
+      assert.equal(v.prepareExport("run", [flag]), null);
+      const ctx = v.currentExecContext!;
+      const check = (pc: number) => {
+        assert.equal(ctx.ip, pc);
+        assert.equal(ctx.current_block!.headPc, pc);
+        assert.equal(ctx.rel, ctx.current_block!.entryRel);
+        assert.equal(ctx.readLocalValue(0), 0);
+        assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40]);
+      };
+      if (flag) {
+        const stop = v.resume();
+        assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
+        assert.equal(stop.pc, loopPc);
+        check(loopPc);
+      }
+      for (let i = 0; i < 16 && ctx.ip !== exitPc; i++) assert.equal(v.stepInstruction(), null);
+      check(exitPc);
+      assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-96: a taken br_if removes the intervening word, fallthrough removes only the condition", () => {
+  const body = new CodeBuilder().i32Const(5).block(VALTYPE_I64)
+    .i32Const(33).i64Const(wide).localGet(0).brIf(0);
+  const fallthrough = 3 + body.bytes.length;
+  body.op(OP.DROP).op(OP.DROP).i64Const(7n).end();
+  const taken = 3 + body.bytes.length;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.op(OP.RETURN).bytes }],
+  });
+  const run = nodeRun(wasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    for (const flag of [0, 1, -1]) {
+      assert.equal(v.prepareExport("run", [flag]), null);
+      const ctx = v.currentExecContext!;
+      const target = flag ? taken : fallthrough;
+      for (let i = 0; i < 12 && ctx.ip !== target; i++) assert.equal(v.stepInstruction(), null);
+      assert.equal(ctx.ip, target);
+      assert.equal(ctx.current_block!.headPc, target);
+      assert.equal(ctx.rel, ctx.current_block!.entryRel);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)],
+        [5, ...(flag ? [] : [33]), 0x9abc_def0, 0x1234_5678]);
+      const expected = flag ? wide : 7n;
+      assert.equal(run(flag), expected);
+      assert.deepEqual(v.resume(), { kind: "returned", values: [expected] });
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-22: repeated exports agree with Node in interpreter and JIT configurations", () => {
+  const run = nodeRun(tableWasm);
+  for (const mode of ["interpreter", "jit"] as const) for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode, enableRpn });
+    assert.ok(sys.vsoc.load(tableWasm).ok);
+    for (let round = 0; round < 6; round++) for (const idx of [0, 1, 2, 3, 4, -1, -2147483648]) {
+      assert.deepEqual(sys.vsoc.callExport("run", [idx]), { kind: "returned", values: [run(idx)] });
+    }
+    sys.destroy();
+  }
+});

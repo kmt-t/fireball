@@ -4,6 +4,8 @@
 
 正本: [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md)
 関連: [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（インタープリタ側実装）, [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)（JIT側実装）
+分岐と値選択の検証は [branch.test.ts](experiments/tssim/tests/branch.test.ts) に置く。
+
 参考実装: [`interpreter_concept.py`](docs/components/tier2_runtime/concepts/interpreter_concept.py), [`bulk_memory_concept.py`](docs/components/tier2_runtime/concepts/bulk_memory_concept.py)
 
 インタープリタ・JIT双方が対応すべきWASM Core 1.0 MVPと、`{WasmFCSubset}`が列挙する`0xFC`部分集合の意味論を命令カテゴリごとに検証する。本書は個々のオプコードのスタック遷移・トラップ条件を横断的に一覧化する（実行エンジンごとの内部実装詳細は`interpreter_test_spec.md`/`jit_compiler_test_spec.md`を参照）。ARMv8-Mの物理命令列と実機受入れはTBDである。

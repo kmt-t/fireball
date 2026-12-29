@@ -1,5 +1,6 @@
 # Interpreter 実行系設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
+     implementation: experiments/tssim/src/tier2_runtime/interpreter.ts
      concept: concepts/interpreter_concept.py
      concept: concepts/indirect_call_concept.py
      concept: concepts/bulk_memory_concept.py
@@ -222,11 +223,17 @@ CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi
 
 #### 静的制御遷移メタデータ
 <!-- traceability: {CPS_3Args} {ContextPointerRegister} {PositionIndependentCode} -->
-制御の対応関係はLoaderで解決し、実行時ControlFrame配列を持たない。`if`の偽辺、`else`からの継続、各branch labelのtarget block、stack base、保持する結果word数を静的メタデータへ書く。Native Interpreterは注釈プールから読む。参照実装も同じ値をロード時静的メタデータから読む。制御ネスト上限はWASM読み込み時に検査し、実行時制御フレーム容量trapは発生しない。
+Loader は型検証済みの命令列を走査し、分岐位置から内側のラベルを深さ 0 として外側へ数える。各ラベルの復元基点は引数を除いた入口の高さを現在の関数のオペランド基点からの語数で表す。ネスト上限をロード時に検査し、実行時の ControlFrame 配列は持たない。各深さを次の規則で [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の分岐レコードへ解決する。
 
-`br`、`br_if`、`br_table`は分岐先のstack baseまでSPを戻し、上端にある最大2結果wordを保存・復元する。LOOP分岐はloop body headへ進み、block/if分岐はmatching END直後へ進む。関数ラベルへのbranchは関数復帰を起動する。`br_if`の条件が偽ならスタック上の条件だけを消費し、分岐edgeを適用しない。`if`と`else`の遷移先もロード済みPCから決める。JIT境界では共有execution contextとWASM PCを保ち、処理済み命令を再実行しない。
+| ラベル | 遷移先 | 保持する語 |
+| :--- | :--- | :--- |
+| `block`、`if` | 対応する `end` の直後 | 結果 |
+| `loop` | ループ先頭の基本ブロック | ループ引数（MVP では 0 語） |
+| 関数 | 復元基点を 0 として通常の関数復帰へ進む | 関数結果 |
 
-`br_if` の偽側は現在の基本ブロックの通常継続先へ進む。条件を消費した後、次命令のPC、基本ブロック参照、注釈位置を確定してから、JITの観測・実行を判定する。JITからブロックの途中へ戻る場合は復帰PCを含むブロックを現在の参照とし、その先頭への進入としては扱わない。
+- `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
+- `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字のレコード、それ以外は末尾の default を選ぶ。各枝の深さと復元基点は異なってよい。
+- 分岐時は選んだレコードの基点に従い、下記の手順で結果語を保持する。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 
 逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
 
@@ -250,9 +257,13 @@ ControlMapキャッシュを使う参照経路では4枠の固定容量とする
 
 ```mermaid
 flowchart TD
-    Start([br / br_if / br_table]) --> Test{br_ifの条件が真か}
-    Test -- 偽 --> Fallthrough[次命令へ進む]
-    Test -- 真または無条件 --> Edge[注釈済みtarget block・stack base・結果word数を取得]
+    Start([分岐命令]) --> Test{命令}
+    Test -- br_if --> Cond{条件を消費}
+    Cond -- ゼロ --> Fallthrough[通常継続先へ進む]
+    Cond -- 非ゼロ --> Edge[分岐レコードを読む]
+    Test -- br --> Edge
+    Test -- br_table --> Select[索引を消費し通常枝または default を選択]
+    Select --> Edge
     Edge --> Move{結果があり、復元先と結果列の先頭が異なるか}
     Move -- はい --> Copy[結果語だけを復元先へ移動]
     Move -- いいえ --> Restore[SPを復元先と結果語数から確定]
@@ -339,7 +350,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 関数、JIT、ホスト呼出、trapなど意味上のRuntime境界で、Tier 2 [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) のイベントをRuntime Event Sinkへ渡す。yield は発生元モジュール、再開 PC、理由を実行結果に載せ、制御を返す vSoC 境界で発行する。命令ごとのイベントは発行しない。ブレークポイントによる実行制御はDebuggerプラグインへ、コールグラフ集計と時間計算はGuest Profilerプラグインへ委譲する。
 
 #### WASM インタープリタのコンセプトコード
-実行可能な概念モデルは [`interpreter_concept.py`](docs/components/tier2_runtime/concepts/interpreter_concept.py) に分離する。本文書には実装言語のコードを埋め込まず、WASM実行契約と固定レイアウトのみを規定する。
+分岐の実行は [interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) と [branch.test.ts](experiments/tssim/tests/branch.test.ts) で検査する。呼出し・中断などの未移行例は [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) に残す。
 
 #### 選択された`0xFC`命令 ({WasmFCSubset})
 <!-- traceability: {WasmFCSubset} {MemoryBoundaryCheck} {JIT_RuntimeAPI} -->
@@ -577,9 +588,9 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
-Loader が確定した block index を PC と照合し、branch edge の stack base へ復元して結果 word を保持する。loop 分岐は loop body 先頭へ移り、`if` 偽辺は静的な else または end 後の target を使う。実行時制御フレームは生成しない。実命令列や値型の意味論は `experiments/lean4/` と実行可能テストで検証する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_selection` と `table_jump` は符号なし索引でのレコード選択をラベルの解決と復元に結び付ける。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.false_fallthrough` は、Loaderの通常継続先が次命令とその注釈の先頭に対応する前提で、`br_if` の偽側が条件より下の全語を保ち、その継続先の状態をディスパッチへ渡すことを示す。Loaderの対応付けとJITの観測・実行は `TEST-INTP-96` で照合する。
+証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96 で実際の注釈、分岐直後の状態、再開結果を照合する。
 
 `Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で照合する。
 
@@ -632,7 +643,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 #### ADR-INTERP-03: 制御状態の実行時配列を持たない静的branch edge
 
 - **ステータス**: 承認 (Approved)
-- **決定事項**: Loaderがblock終端、else継続、branch target block、stack base、結果word数を事前計算する。InterpreterとJITの実行中にControlFrame配列を持たない。`if`、`else`、`br`、`br_if`、`br_table`の実行は注釈済みedgeからstackとPCを更新する。制御深さ上限はLoaderで拒否する。
+- ネストに比例する実行時 RAM と分岐ごとのラベル探索を省くため、対応関係は Loader が一度だけ解決する。実行側は §3.3 の静的制御遷移メタデータを共有する。
 - **影響範囲**:
   - `interpreter.md`, `jit_runtime.md`, `jit_abi.md`
 
@@ -653,8 +664,4 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 
 ### 8.2 Loader-resolved branch edge
 
-制御ブロックの対応終端と分岐edgeはLoaderが一度解決する。branch recordにはtarget block index、target stack base word数、保持する結果word数を保存する。`br_table`はdefaultを含む全targetについて同じrecord形式を持つ。関数ラベルは無効block indexで表し、関数結果word数を保持する。`if`の偽辺と`else`の継続先もblock indexで記録する。
-
-Interpreterは各block/loop/ifに実行時ControlFrameを積まない。分岐時は関数の `current_operand_stack_base` と record の stack base から復元先を求め、§3.3 の規則で結果語を保持する。JIT traceは同じInterpreter annotation recordを参照し、WASM PCとblock indexの一致を検査する。`frame_depth`はJIT連結の静的 nesting metadataとして維持し、実行時制御スタックのサイズには使わない。
-
-制御ネストの上限、branch target、stack base、結果word数はLoaderの検証で保証する。WASM operand型検証済みの入力ではbranch recordが型と一致する。テストはblock/loop/if、else、`br`/`br_if`/`br_table`、結果値保持、関数return、call nesting、JIT連結、およびWASM trap suiteを確認する。`guards=False`の形式検証変異は不正target、stack base不整合、結果値消失を反証する。
+分岐規則は §3.3、検証範囲は §7.1.2、レコード配置は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) に従う。JIT は同じ注釈を参照し、WASM PC とブロック番号の一致を検査する。`frame_depth` は JIT 連結のための静的なネスト情報に限る。

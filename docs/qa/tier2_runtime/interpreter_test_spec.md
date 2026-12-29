@@ -66,18 +66,18 @@
 | TEST-INTP-103 | 非ゼロ基点への復帰 | 親モジュールがローカル 2 語とオペランド 1 語を残し、子が引数とローカルを合わせて 3 語使用する | 子の間接呼出し先で yield し、中間値 99 を捨てて i64 を返す。復帰後に再度 yield して基点を読む | import 1 件を含む関数番号 2 を保存し、定義関数表の位置 1 から復元する。復帰ブロックの入口は生存 1 語と結果 2 語。ローカル基点は 5 から 2、オペランド基点は 2 から 1 に戻り、親の最終結果は 42 | `execution_context.test.ts`、`FORMAL-INTP-13` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
-### ラベルアリティ・スタックプルーニング (`prune_stack`)
+### 分岐先の選択とスタック復元
 <!-- traceability: {StaticBranchResultPreserve} {GOTCHA-INTP-16} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-20 | `block (result i32)`から`br`で抜ける際のスタックプルーニング | `block`内で複数値をpushしてから`br 0` | ブロック終端まで実行 | ブロック開始時の高さまでロールバックしつつ、ブロックの宣言アリティ分（末尾のN個）の値だけが保持される | interpreter_concept.py `test_block_loop_and_stack_pruning`（`i32.const 10; i32.const 42; br 0`→結果42のみ残る） |
-| TEST-INTP-21 | void結果のブロックからの脱出 | `block`の結果型が空 | `br`で脱出 | ブロック開始時の高さまで完全にロールバックされる（保持する値なし） | wasm_instruction_set.md br のスタック遷移 `[] -> []` |
-| TEST-INTP-22 | br_tableでの多重ネストとプルーニング | 3階層以上ネストしたblock+br_table | 各indexで実行 | 深さに応じた正しいプルーニング＋分岐先ジャンプが行われる | interpreter_concept.py `test_br_table_and_parametric` |
-| TEST-INTP-23 | ループ背進辺でのプルーニング挙動 | `loop`から`br 0`（継続） | 実行 | ループ本体の先頭へ戻り、ループ自身のアリティに応じたプルーニングが行われる | interpreter_concept.py `br`の`is_loop`分岐 |
+| TEST-INTP-20 | 結果を持つブロック | `block (result i32)` に 10、42 を積む | `br 0` の直後で停止する | 42 だけが残る。再開後の `drop` と `select` を含む結果は条件 1 で 142、0 で 242 | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
+| TEST-INTP-21 | 結果なしのブロック | 42 を残してブロック内に 88 を積む | `br 0` で脱出する | 入口の 42 を保存し、88 を破棄する | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
+| TEST-INTP-22 | 多段の `br_table` | 3 段のブロックと関数のラベル型をすべて i64 結果とし、通常枝の深さを 2、0、1、default を 3 とする | 索引 0、1、2、3、4、−1、−2³¹ で実行 | 通常枝の復元基点は順に 2、6、4 語。範囲外では呼出し元へ復帰する。どの枝でも結果 2 語の順序と呼出し元の生存値を保つ | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
+| TEST-INTP-23 | ループの後方辺 | 42 を残し、引数なしのループ内に 55 を積む | `br 0` を取り、しきい値 1 で中断する | ループ先頭で 42 だけを保持し、再開して 42 を返す | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-24 | `if`条件偽（elseなし）でのフレームリーク防止 | `if (cond=0)` で else 節なし | `if` 命令実行 | `match_offset + 1` へジャンプする際、`_Frame("if")` がスタックに残らずフレームスタックの深さが不変に保たれる | `interpreter.md` |
 | TEST-INTP-25 | `if-else` 条件偽での静的else target遷移 | `if (cond=0)` でelse節あり | `if` 命令を実行する | Loaderが記録したelse targetへ移り、実行時制御フレームを生成せずEND後へ継続する | `interpreter.md` |
-| TEST-INTP-26 | `if` 内からの`br`脱出と静的stack復元 | `loop`内に`if`を配置し`br 1`で脱出 | ループ内を実行する | 静的branch edgeが`if`と`loop`を越えるtargetとstack baseを選び、後続命令が正しい結果を返す | `interpreter.md` |
+| TEST-INTP-26 | `if` 内からの継続と脱出 | 外側から `block → loop → if`、入口に 40 を残す | 条件 1 で `br 1` を取り、条件 0 で `br 2` を取る | 深さ 1 はループ先頭で中断し、深さ 2 は外側のブロック直後へ進む。いずれも 40 だけを保ち、最終結果は 42 | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-96 | `br_if` 偽側の通常継続 | RPNの有無、複数バイトの深さ、i64結果、JIT観測対象の後続ブロック、コンパイル済みループ直後の分岐 | 分岐直後にステップ上限で停止し、再開する。真偽を交互に実行して履歴を読み、コンパイル後も実行する | 偽側は条件だけを消費し、次命令のPC・基本ブロック・注釈位置が一致する。後続ブロックの観測または常駐traceへの進入は偽側だけで各1回。ループ退出時は復帰PCを含むブロックから次の分岐を解決する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.false_fallthrough` |
 | TEST-INTP-97 | 逐次実行での `loop` 進入 | RPNの有無、算術式・`nop`・`br_if` 偽側の直後にループを置く | 単一ステップとステップ上限で入口に停止し、後方辺での停止と比較する。1回と2回の反復でJIT履歴を調べ、コンパイル後に1回反復する | `loop` 実行前にPC・基本ブロック・注釈位置が一致し、生存値を保持する。初回進入は後方辺に数えず、各進入を一度だけ観測する。後方辺がなくても常駐traceを一度実行する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.loop_entry_once` |
 
@@ -228,7 +228,7 @@
 - **命令実行とロード済みモジュール (TEST-INTP-06, TEST-INTP-09)**: 命令別handlerの継続ディスパッチ、境界復帰、Loaderによる即値プール構築と実行時の順次消費。
 - **LOOP後方分岐のyield境界 (TEST-INTP-76)**: 共有しきい値へ達したときにyieldし、再開後に実行を完了すること。
 - **静的分岐先のstack復元 (TEST-INTP-82)**: 分岐先indexとPCを照合し、Loader注釈のstack baseへ復元して結果wordを保つこと。
-- **ラベルアリティ & プルーニング (TEST-INTP-20..TEST-INTP-23)**: ブロック脱出、ループ背進辺、多重ネスト br_table。
+- **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) に Python のブロック脱出例と多段分岐・値選択例を移行した。旧例の異なる型を混在させた分岐表は廃止した。TEST-INTP-22 は手順から算出した 19 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
 - **i64全演算 & メモリアクセス (TEST-INTP-30..TEST-INTP-43)**: 64bit算術・シフト・ビットカウント・境界外トラップ。
 - **LOOP後方分岐の協調yield (TEST-INTP-50..TEST-INTP-51)**: Interpreter設定の回数しきい値に達した時だけyield statusをRuntimeEngineへ返す。
 - **デバッグ構成 (TEST-INTP-60..TEST-INTP-62, TEST-INTP-65)**: インタープリタ専用構成、ブレークポイント停止、およびアタッチ中のJIT不使用。

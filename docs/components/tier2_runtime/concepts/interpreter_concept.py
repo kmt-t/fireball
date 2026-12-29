@@ -1,16 +1,8 @@
 """
 docs/components/tier2_runtime/concepts/interpreter_concept.py
-Reference Concept Implementation: Exhaustive WASM MVP (v1) Stack Interpreter with Static Branch Metadata
-- Complete WASM MVP opcode set matching docs/specs/wasm_instruction_set.md
-- OperandStack and LocalStack use independent value regions; CallFrame
-  descriptors retain their LocalStack and OperandStack base offsets
-- Loader-resolved branch targets and operand restore points replace runtime
-  ControlFrame storage (interpreter.md {StaticControlAnnotation})
-- Direct-Threaded __fastcall Continuation Passing Style (CPS) dispatch with a shared operand stack
-- Full stack pruning (Label Arity handling) on br / br_if / br_table
-- 64-bit integer arithmetic, memory loads/stores (8/16/32/64-bit), and type conversions
-- LOOP labels and backedge stack pruning follow WASM control-flow semantics
-- Cooperative yield thresholds are Interpreter configuration; opcode handlers only count taken loop backedges
+Remaining interpreter examples: calls, stack capacity, vIRQ, memory and numeric operations.
+Structured branches and the drop/select examples are checked with real WASM
+in experiments/tssim/tests/branch.test.ts and Fireball.Tier2.Branch.
 """
 
 import struct
@@ -251,18 +243,6 @@ class ExecutionContext:
         assert frame is not None
         return frame
 
-    def prune_stack(self, saved_sp: int, arity: int) -> None:
-        """
-        WASM Label Arity stack pruning: preserves the top `arity` operands,
-        rolls back the stack to `saved_sp`, and pushes back the preserved operands.
-        """
-        if not self.operand_base <= saved_sp <= self.sp_offset - arity:
-            raise WASMTrap("STACK_UNDERFLOW")
-        results = [self.pop() for _ in range(arity)]
-        self.sp_offset = saved_sp
-        for res in reversed(results):
-            self.push(res)
-
 
 # ==============================================================================
 # 2. WASM Interpreter Engine (CPS Dispatch)
@@ -440,20 +420,6 @@ def _h_nop(
     return (None, None)
 
 
-@_op_handler("block")
-def _h_block(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    return (None, None)
-
-
-@_op_handler("loop")
-def _h_loop(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    return (None, None)
-
-
 @_op_handler("if")
 def _h_if(
     ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
@@ -478,43 +444,6 @@ def _h_end(
     ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
 ) -> tuple[str | None, int | None]:
     return (None, None)
-
-
-def _apply_branch(
-    ctx: ExecutionContext, edge: tuple[int | None, int, int]
-) -> tuple[str | None, int | None]:
-    """Restore the loader-computed operand height and select its target."""
-    target_pc, stack_base_words, result_words = edge
-    frame = ctx.current_call_frame()
-    ctx.prune_stack(frame.operand_base + stack_base_words, result_words)
-    return ("RETURN", None) if target_pc is None else (None, target_pc)
-
-
-@_op_handler("br")
-def _h_br(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    return _apply_branch(ctx, arg)
-
-
-@_op_handler("br_if")
-def _h_br_if(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    cond = ctx.pop()
-    if cond != 0:
-        return _apply_branch(ctx, arg)
-    return (None, None)
-
-
-@_op_handler("br_table")
-def _h_br_table(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    edges = arg
-    idx = ctx.pop()
-    edge = edges[idx] if 0 <= idx < len(edges) - 1 else edges[-1]
-    return _apply_branch(ctx, edge)
 
 
 @_op_handler("return")
@@ -550,28 +479,6 @@ def _h_call_indirect(
     call_args.reverse()
     elem_idx = ctx.pop()
     interp.call(ctx, elem_idx, call_args)
-    return (None, None)
-
-
-# --- 3.2 Parametric Handlers ---
-
-
-@_op_handler("drop")
-def _h_drop(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    ctx.pop()
-    return (None, None)
-
-
-@_op_handler("select")
-def _h_select(
-    ctx: ExecutionContext, arg: int | object, pc: int, interp: WASMInterpreter
-) -> tuple[str | None, int | None]:
-    c = ctx.pop()
-    v2 = ctx.pop()
-    v1 = ctx.pop()
-    ctx.push(v1 if c != 0 else v2)
     return (None, None)
 
 
@@ -1573,30 +1480,6 @@ def test_independent_operand_and_local_stacks() -> None:
     assert ctx.local_offset == 0
 
 
-def test_block_loop_and_stack_pruning() -> None:
-    """Test block/loop nesting and label arity pruning on br/br_if."""
-    ctx = ExecutionContext()
-    interp = WASMInterpreter()
-    # Block returning i32 = 42
-    # block (result i32)
-    #   i32.const 10
-    #   i32.const 42
-    #   br 0 (prunes 10, keeps 42)
-    # end
-    pruning_bytecode = [
-        ("block", (5, 1)),  # block result i32
-        ("i32.const", 10),
-        ("i32.const", 42),
-        ("br", (6, 0, 1)),  # loader-resolved target and operand height
-        ("i32.const", 99),
-        ("end", None),
-        ("return", None),
-    ]
-    ctx.funcs = [pruning_bytecode]
-    res = interp.execute_function(ctx, func_idx=0, args=[])
-    assert res == 42
-
-
 def test_64bit_integer_arithmetic() -> None:
     """Test full 64-bit ALU operations and type conversions."""
     ctx = ExecutionContext()
@@ -1639,54 +1522,6 @@ def test_memory_load_store_all_sizes() -> None:
     ctx.funcs = [mem_bytecode]
     res = interp.execute_function(ctx, func_idx=0, args=[])
     assert res == 0xEF + 0xCDEF
-
-
-def test_br_table_and_parametric() -> None:
-    """Test br_table multi-branching and select/drop parametric opcodes."""
-    ctx = ExecutionContext()
-    interp = WASMInterpreter()
-    # block (result i32)
-    #   block
-    #     block
-    #       i32.const 1 (index 1 -> branch to depth 1 -> outer block)
-    #       br_table ([0, 1], 2)
-    #     end
-    #     i32.const 10
-    #     return
-    #   end
-    #   i32.const 42
-    #   i32.const 99
-    #   drop
-    #   i32.const 100
-    #   i32.const 200
-    #   i32.const 1
-    #   select
-    #   i32.add
-    # end
-    br_table_bytecode = [
-        ("block", (17, 1)),  # depth 2: outer block (end at 17)
-        ("block", (8, 0)),  # depth 1: middle block (end at 8)
-        ("block", (5, 0)),  # depth 0: inner block (end at 5)
-        ("i32.const", 1),  # 3: index 1
-        ("br_table", ((6, 0, 0), (9, 0, 0), (18, 0, 1))),  # 4: target depth 1 -> jumps to 8
-        ("end", None),  # 5
-        ("i32.const", 10),  # 6
-        ("return", None),  # 7
-        ("end", None),  # 8: depth 1 target -> jumps here
-        ("i32.const", 42),  # 9
-        ("i32.const", 99),  # 10
-        ("drop", None),  # 11: drops 99, keeps 42
-        ("i32.const", 100),  # 12: val1
-        ("i32.const", 200),  # 13: val2
-        ("i32.const", 1),  # 14: cond 1 -> select val1 (100)
-        ("select", None),  # 15
-        ("i32.add", None),  # 16: 42 + 100 = 142
-        ("end", None),  # 17
-        ("return", None),  # 18
-    ]
-    ctx.funcs = [br_table_bytecode]
-    res = interp.execute_function(ctx, func_idx=0, args=[])
-    assert res == 142
 
 
 def test_signed_memory_and_division_clz_popcnt() -> None:
@@ -2080,11 +1915,9 @@ if __name__ == "__main__":
     test_full_wasm_recursive_factorial()
     test_call_frame_descriptor_is_separate_from_local_values()
     test_independent_operand_and_local_stacks()
-    test_block_loop_and_stack_pruning()
-    test_br_table_and_parametric()
     test_64bit_integer_arithmetic()
     test_memory_load_store_all_sizes()
     test_signed_memory_and_division_clz_popcnt()
     test_signed_integer_division_and_remainder_edges()
     test_globals_and_memory_grow()
-    print("[PASS] All Full-Set WASM MVP Interpreter concept tests passed successfully.")
+    print("[PASS] Remaining interpreter concept tests passed.")

@@ -141,6 +141,15 @@ function wordCount(types: readonly ValType[]): number {
   return types.reduce((n, t) => n + valTypeWords(t), 0);
 }
 
+// GuestCall.compactResult: preserve low-to-high word order even when an
+// i64 result moves down by just one slot. The caller has validated the edge.
+function compactResult(ctx: ExecutionContext, base: number, words: number): void {
+  const top = ctx.operand_stack_pointer;
+  const source = top - words;
+  if (words > 0 && source !== base) ctx.operandStackWords.copyWithin(base, source, top);
+  ctx.operand_stack_pointer = base + words;
+}
+
 // TEST-INTP-27/96: call, call_indirect and br_if all end a block with a
 // five-byte annotation, even after RPN remapping.
 function sequentialBlock(ctx: ExecutionContext, blockIndex: number, width: number): BasicBlock {
@@ -914,12 +923,7 @@ export class WasmInterpreter {
     if (ctx.operand_stack_pointer - rw < ctx.current_operand_stack_base) {
       return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow at branch pc ${sourcePc}`);
     }
-    const targetSp = ctx.current_operand_stack_base + stackBaseWords;
-    if (rw > 0) {
-      const srcStart = ctx.operand_stack_pointer - rw;
-      if (targetSp !== srcStart) ctx.operandStackWords.copyWithin(targetSp, srcStart, ctx.operand_stack_pointer);
-    }
-    ctx.operand_stack_pointer = targetSp + rw;
+    compactResult(ctx, ctx.current_operand_stack_base + stackBaseWords, rw);
     if (targetBlockIndex === BLOCK_INDEX_NONE) return this.leaveFunction(ctx);
     const targetBlock = ctx.current_module_blocks[targetBlockIndex];
     if (!targetBlock) return this.trap(ctx, TRAP_UNREACHABLE, `Unresolved branch target ${targetBlockIndex} at pc ${sourcePc}`);
@@ -1157,7 +1161,6 @@ export class WasmInterpreter {
     if (ctx.call_stack_pointer === ctx.call_stack_base) {
       return this.finishRoot(ctx, results, resultWords);
     }
-    const srcStart = ctx.operand_stack_pointer - resultWords;
     const frame = ctx.call_stack[--ctx.call_stack_pointer]!;
     const functionIndex = frameFunctionIndex(frame);
     const caller = ctx.current_module_functions[functionIndex - ctx.mod.importedFuncCount]!;
@@ -1165,9 +1168,7 @@ export class WasmInterpreter {
     ctx.local_stack_pointer = ctx.current_local_base;
     ctx.current_local_base = ctx.local_stack_pointer - caller.localSlotCount;
     assert.ok(ctx.current_local_base >= ctx.local_stack_base);
-    const dstStart = ctx.current_operand_stack_base;
-    if (resultWords > 0 && dstStart !== srcStart) ctx.operandStackWords.copyWithin(dstStart, srcStart, srcStart + resultWords);
-    ctx.operand_stack_pointer = dstStart + resultWords;
+    compactResult(ctx, ctx.current_operand_stack_base, resultWords);
     // The post-call block height includes results and excludes discarded words.
     ctx.current_operand_stack_base = ctx.operand_stack_pointer - returnBlock.entryStackWords;
     assert.ok(ctx.current_operand_stack_base >= ctx.operand_stack_base);

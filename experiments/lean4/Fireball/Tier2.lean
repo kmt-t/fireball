@@ -1322,29 +1322,159 @@ structure Cursor where
   rel : Nat
   operands : List Nat
 
-def brIf {α : Type} (blocks : List Block) (taken dispatch : Cursor → α)
-    (s : Cursor) : Option α := do
-  let condition :: live := s.operands | none
-  if condition ≠ 0 then return taken { s with operands := live }
-  let source ← blocks[s.blockIndex]?
-  let next ← blocks[source.nextBlockIndex]?
-  return dispatch ⟨source.nextBlockIndex, next.headPc, next.entryRel, live⟩
+-- Labels are innermost first at load time. The base excludes parameters.
+-- Only the target, base and retained width survive in the annotation.
+inductive Label where
+  | block (after base results : Nat)
+  | loop (head base params : Nat)
+  | function (results : Nat)
 
-/-- With a loader-resolved sequential successor, every observer sees the
-    next instruction and all words below the condition, before dispatch. -/
-theorem false_fallthrough {α : Type} (blocks : List Block) (taken dispatch : Cursor → α)
+structure Edge where
+  target : Option Nat -- none encodes the reserved function-return marker
+  base : Nat
+  words : Nat
+
+def edge : Label → Edge
+  | .block after base results => ⟨some after, base, results⟩
+  | .loop head base params => ⟨some head, base, params⟩
+  | .function results => ⟨none, 0, results⟩
+
+def resolve (labels : List Label) (depth : Nat) : Option Edge :=
+  labels[depth]?.map edge
+
+theorem depth_edge (inner outer : List Label) (label : Label) :
+    resolve (inner ++ label :: outer) inner.length = some (edge label) := by
+  simp [resolve]
+
+inductive Transfer where
+  | enter (cursor : Cursor)
+  | leave (results : List Nat)
+
+def arrive (blocks : List Block) (target : Option Nat) (words : List Nat) :
+    Option Transfer := do
+  let some index := target | return .leave words
+  let next ← blocks[index]?
+  return .enter ⟨index, next.headPc, next.entryRel, words⟩
+
+-- Cursor operands are top first. compactResult uses increasing addresses.
+def br (blocks : List Block) (record : Option Edge) (operands : List Nat) :
+    Option Transfer := do
+  let e ← record
+  guard (e.base + e.words ≤ operands.length)
+  let active := (GuestCall.compactResult operands.reverse e.base e.words).1
+  arrive blocks e.target active.reverse
+
+theorem taken (blocks : List Block) (record : Option Edge) (target : Option Nat)
+    (live extra results : List Nat)
+    (selected : record = some ⟨target, live.length, results.length⟩) :
+    br blocks record (live ++ extra ++ results).reverse =
+      arrive blocks target (live ++ results).reverse := by
+  subst record
+  simp [br, GuestCall.result_words, -List.append_assoc, guard,
+    show live.length + results.length ≤ results.length + (extra.length + live.length) by omega]
+
+theorem block_entry (blocks : List Block) (index : Nat) (next : Block) (words : List Nat)
+    (resolved : blocks[index]? = some next) :
+    arrive blocks (some index) words =
+      some (.enter ⟨index, next.headPc, next.entryRel, words⟩) := by
+  simp [arrive, resolved]
+
+def brIf (blocks : List Block) (record : Option Edge) (s : Cursor) : Option Transfer := do
+  let condition :: live := s.operands | none
+  if condition ≠ 0 then br blocks record live
+  else
+    let source ← blocks[s.blockIndex]?
+    arrive blocks (some source.nextBlockIndex) live
+
+theorem true_branch (blocks : List Block) (inner outer : List Label) (label : Label)
+    (s : Cursor) (condition : Nat) (nonzero : condition ≠ 0) (live extra results : List Nat)
+    (base : (edge label).base = live.length) (width : (edge label).words = results.length) :
+    brIf blocks (resolve (inner ++ label :: outer) inner.length)
+      {s with operands := condition :: (live ++ extra ++ results).reverse} =
+      arrive blocks (edge label).target (live ++ results).reverse := by
+  simp only [brIf, nonzero, ne_eq, not_false_eq_true, ite_true]
+  apply taken
+  rw [depth_edge]
+  simp [← base, ← width]
+
+theorem false_fallthrough (blocks : List Block) (record : Option Edge)
     (index pc rel width : Nat) (live : List Nat) (source next : Block)
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
     (head : next.headPc = pc + width) (offset : next.entryRel = rel + 5) :
-    brIf blocks taken dispatch ⟨index, pc, rel, 0 :: live⟩ =
-      some (dispatch ⟨source.nextBlockIndex, pc + width, rel + 5, live⟩) := by
-  simp [brIf, current, successor, head, offset]
+    brIf blocks record ⟨index, pc, rel, 0 :: live⟩ =
+      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 5, live⟩) := by
+  simp [brIf, current, arrive, successor, head, offset]
 
-example : brIf [⟨0, 8, 0, 1⟩, ⟨8, 12, 14, 2⟩] (fun _ => none) some ⟨0, 6, 9, [0, 40]⟩ =
-    some (some ⟨1, 8, 14, [40]⟩) :=
-  false_fallthrough [⟨0, 8, 0, 1⟩, ⟨8, 12, 14, 2⟩] (fun _ => none) some 0 6 9 2 [40]
-    ⟨0, 8, 0, 1⟩ ⟨8, 12, 14, 2⟩ rfl rfl rfl rfl
+-- The last four-byte record is the default. Indexing is unsigned, including
+-- the bit patterns for negative i32 values. Only this lookup runs at dispatch.
+def slot (count : Nat) (index : BitVec 32) : Nat :=
+  if index.toNat < count then index.toNat else count
+
+def brTable (blocks : List Block) (records : List (Option Edge)) :
+    List Nat → Option Transfer
+  | [] => none
+  | raw :: operands =>
+    br blocks (records[slot (records.length - 1) (BitVec.ofNat 32 raw)]?.join) operands
+
+theorem table_selection (labels : List Label) (depths : List Nat) (fallback : Nat)
+    (index : BitVec 32) :
+    let records := (depths ++ [fallback]).map (resolve labels)
+    records[slot (records.length - 1) index]?.join =
+      resolve labels (depths[index.toNat]?.getD fallback) := by
+  dsimp only
+  simp only [List.length_map, List.length_append, List.length_singleton, Nat.add_sub_cancel,
+    List.getElem?_map, slot]
+  split
+  · next h => simp [List.getElem?_append_left h, List.getElem?_eq_getElem h]
+  · next h => simp [List.getElem?_eq_none (Nat.le_of_not_gt h)]
+
+theorem table_jump (blocks : List Block) (inner outer : List Label) (label : Label)
+    (depths : List Nat) (fallback : Nat) (index : BitVec 32)
+    (chosen : depths[index.toNat]?.getD fallback = inner.length)
+    (live extra results : List Nat)
+    (base : (edge label).base = live.length) (width : (edge label).words = results.length) :
+    brTable blocks ((depths ++ [fallback]).map (resolve (inner ++ label :: outer)))
+      (index.toNat :: (live ++ extra ++ results).reverse) =
+        arrive blocks (edge label).target (live ++ results).reverse := by
+  have round : BitVec.ofNat 32 index.toNat = index := by simp
+  simp only [brTable, round]
+  apply taken
+  rw [table_selection, chosen, depth_edge]
+  simp [← base, ← width]
+
+-- Connect the function label to the same saved caller as ordinary return.
+def resumeCaller (stack : List GuestCall.Frame) : Transfer → Option (GuestCall.Frame × List GuestCall.Frame)
+  | .leave words => GuestCall.returnTo words stack
+  | .enter _ => none
+
+theorem function_return (blocks : List Block) (inner : List Label)
+    (caller : GuestCall.Frame) (rest : List GuestCall.Frame) (extra results : List Nat) :
+    (br blocks (resolve (inner ++ [.function results.length]) inner.length)
+      (extra ++ results).reverse).bind (resumeCaller (caller :: rest)) =
+      some ({ caller with operands := results.reverse ++ caller.operands }, rest) := by
+  rw [depth_edge]
+  have h := taken blocks (some (edge (.function results.length))) none [] extra results rfl
+  simp only [List.nil_append] at h
+  rw [h]
+  rfl
+
+-- In particular a table default can select the function itself. Neither
+-- the selector nor any intermediate words survive in the saved caller.
+theorem table_default_return (blocks : List Block) (inner : List Label)
+    (caller : GuestCall.Frame) (rest : List GuestCall.Frame) (extra results depths : List Nat)
+    (index : BitVec 32) (outside : depths.length ≤ index.toNat) :
+    let labels := inner ++ [.function results.length]
+    let records := (depths ++ [inner.length]).map (resolve labels)
+    (brTable blocks records (index.toNat :: (extra ++ results).reverse)).bind
+      (resumeCaller (caller :: rest)) =
+      some ({ caller with operands := results.reverse ++ caller.operands }, rest) := by
+  have h := table_jump blocks inner [] (.function results.length) depths inner.length index
+    (by simp [List.getElem?_eq_none outside]) [] extra results rfl rfl
+  simp only [List.nil_append] at h
+  dsimp only
+  rw [h]
+  rfl
 
 /-- TEST-INTP-97. After a successful instruction, record the blocks passed
     to dispatch, before any trace executes or a step limit suspends the guest. -/

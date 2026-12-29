@@ -22,26 +22,25 @@
 
 ### 2026-12-29 デバッガ移行後の再開メモ
 
-残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の読み合わせを 2 から再開し、その後に JIT を扱う。
+残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の読み合わせを 4 から再開し、その後に JIT を扱う。
 
 Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 
-## 2026-12-29 インタープリタの読み合わせを中断
+## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　`b547eb45` までコミット済み。CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移を確認したところで中断した。下の 1 は対応済み。再開時は 2 から順に相談し、次の節は §3.3 の `interpreter_config` と命令ハンドラである。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移は下の 1〜3 まで対応済み。次は 4 を確認し、その後は §3.3 の `interpreter_config` と命令ハンドラである。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
 | 1 対応済み | 命令幅と BasicBlock 件数の表現上限 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth` と `GuestCall.block_count_iff`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の TEST-INTP-83 と TEST-LOAD-62 で境界を確認。TS で拒否種別、巻き戻し、旧ゲストの再開を検査する |
-| 2 MAJOR | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.brIf` は真側を引数に委ねる。分岐先選択と結果語の復元を合わせた証明が不足 | `GuestCall.result_words` を再利用し、成立した分岐、`br_table` の符号なし索引と default、関数ラベルへの復帰を結び付ける。Loader が与える復元位置は TS と独立に照合する |
-| 3 MAJOR | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の TEST-INTP-22 相当例は結果なしと i32 のラベルを混在させ、等価な WASM を Node が拒否。TEST-INTP-26 は `loop` 内の `if` から `br 1` で脱出すると記す | [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の 22 は全ラベルを同じ型とし、異なる復元位置を試す。26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を分け、停止 PC と結果を検査する |
+| 2 対応済み | 分岐先の選択と結果語の復元 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch` でラベルの深さから復元位置を導出し、`br_if` の両経路、`br_table` の符号なし索引と default、関数復帰を証明。Loader が与える位置は TS で検査する |
+| 3 対応済み | Python の分岐 2 例を [branch.test.ts](experiments/tssim/tests/branch.test.ts) に移行 | TEST-INTP-22 は全ラベルを i64 に揃えて復元位置を変えた。TEST-INTP-26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を区別し、停止 PC と結果を検査する |
 | 4 MINOR | 旧 PySim の ControlMap 4 枠キャッシュが §3.3、GOTCHA-INTP-19、TEST-INTP-72 の観測欄に残る。TS は分岐注釈から直接引く | キャッシュ要件を外し、既存の静的遷移先を検査する案。仕様の判断待ち |
 
-**観測範囲**　関連 26 試験が合格。3 段の i64 ラベルに異なる生存語を置き、索引 0、1、2、3、4、−1、−2³¹ で Node と比較した。TS の Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。上表の再現用追試は常設テストに未収録。
+**観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 
-### 仕様の簡約と Python 概念コードの移行候補
+### Python 概念コードの移行候補
 
-- **インタープリタ再開時**　上表の 2・3 と一緒に、分岐仕様は §3.3 に集約し、§4.1 は実行順、§7.1.2 は証明・試験との対応、ADR は設計理由に絞る。§8.2 の再掲は参照に置き換える。注釈のビット配置は注釈仕様に集約する。
 - **移行単位**　Interpreter の 3 ファイルは、分岐と中断、間接呼出し、メモリ操作・飽和変換に分ける。`bulk_memory_concept.py` には `test_*` 以外に実行例がある。共有先の [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) も確認する。
 
 ## 2026-12-29 貸与モデルの引き継ぎ

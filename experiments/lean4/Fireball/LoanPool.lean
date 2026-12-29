@@ -195,6 +195,17 @@ def attempt (l : Layout) (x : Segment) (r : Layout) (size : Nat) (b : Binding) :
     else (false, before)
   | _, _ => (false, before)
 
+/-- TEST-MEM-42. Once a free segment and an unused slot have been selected,
+    neither the start address nor the requested byte count needs alignment. -/
+theorem gap_admits_iff (l r : Layout) (m size : Nat) (b : Binding)
+    (fresh : b.slot ∉ slots (l ++ [free m] ++ r)) :
+    (attempt l (free m) r size b).1 = true ↔ 0 < size ∧ size ≤ m + 1 := by
+  cases size with
+  | zero => simp [attempt]
+  | succ n =>
+    simp only [attempt, fresh]
+    split <;> simp_all
+
 theorem refusal (l x r size b) (h : (attempt l x r size b).1 = false) :
     (attempt l x r size b).2 = l ++ [x] ++ r := by
   cases x <;> cases size <;> try rfl
@@ -329,6 +340,84 @@ theorem allotted {l x r size b} (ok : (attempt l x r size b).1 = true) :
   unfold F at spare
   simp [pins, F, spare]
   omega
+
+/-! The split primitive above accepts a chosen physical interval. OffsetAllocator
+    first compares size classes. Class membership does not imply that the sum of
+    free bytes, or even the largest hole, can satisfy every smaller request. -/
+namespace Offset
+
+/-- Three mantissa bits. Class boundaries are expressed in bytes. -/
+def quantum (n : Nat) := 2 ^ (n.log2 - 3)
+def lower (n : Nat) := n - n % quantum n
+def upper (n : Nat) := if n % quantum n = 0 then n else lower n + quantum n
+
+theorem classified_fits {size hole : Nat} (h : upper size ≤ lower hole) :
+    size ≤ hole := by
+  have rem : size % quantum size < quantum size :=
+    Nat.mod_lt _ (Nat.pow_pos (by decide))
+  unfold upper lower at h
+  split at h <;> omega
+
+/-- The free-bin index supplies a candidate. A lower bin is never probed for
+    an exact fit. The physical split charges only the original request. -/
+def tryBin (l : Layout) (m : Nat) (r : Layout) (size : Nat) (b : Binding) :
+    Bool × Layout :=
+  if upper size ≤ lower (m + 1) then attempt l (free m) r size b
+  else (false, l ++ [free m] ++ r)
+
+theorem admitted (l r : Layout) (m size : Nat) (b : Binding)
+    (fresh : b.slot ∉ slots (l ++ [free m] ++ r)) :
+    (tryBin l m r size b).1 = true ↔ 0 < size ∧ upper size ≤ lower (m + 1) := by
+  unfold tryBin
+  split
+  · rename_i hit
+    simp [gap_admits_iff l r m size b fresh, hit, classified_fits hit]
+  · rename_i miss
+    simp [miss]
+
+theorem miss_unchanged {l m r size b} (miss : (tryBin l m r size b).1 = false) :
+    (tryBin l m r size b).2 = l ++ [free m] ++ r := by
+  unfold tryBin at *
+  split at miss
+  · rename_i hit
+    rw [ite_eq_left hit]
+    exact refusal _ _ _ _ _ miss
+  · rename_i reject
+    rw [ite_eq_right reject]
+
+/-- A hit preserves the layout invariant and charges exactly size bytes.
+    Immediate return restores the original budget, including any split tail. -/
+theorem charge_return {cap l m r size b} (v : Valid cap (l ++ [free m] ++ r))
+    (ok : (tryBin l m r size b).1 = true) :
+    let after := (tryBin l m r size b).2
+    Valid cap after ∧ F after + size = F (l ++ [free m] ++ r) ∧
+      ∃ tail, after = l ++ [live (size - 1) b 0] ++ tail ∧
+        F (l ++ [giveBack (size - 1) b 0] ++ tail) = F (l ++ [free m] ++ r) := by
+  unfold tryBin at *
+  split at ok
+  · rename_i hit
+    rw [ite_eq_left hit]
+    have charge := (allotted ok).2
+    refine ⟨attempt_safe size b v, charge, ?_⟩
+    obtain ⟨tail, shape, _⟩ := allocated_pages _ _ _ _ _ ok
+    obtain ⟨_, n, _, rfl, _⟩ := admission _ _ _ _ _ ok
+    refine ⟨tail, by simpa using shape, ?_⟩
+    rw [shape] at charge
+    simpa using (immediate_recovery l tail n b).trans (by simpa using charge)
+  · contradiction
+
+theorem merge_free (l r : Layout) (m n : Nat) :
+    F (l ++ [free (m + n + 1)] ++ r) = F (l ++ [free m, free n] ++ r) := by
+  simp [F]
+  omega
+
+-- TEST-MEM-42: 47 free bytes are in the 44-byte bin, while 47 needs 48.
+theorem boundary_miss (l r : Layout) (b : Binding) :
+    lower 47 = 44 ∧ upper 47 = 48 ∧
+    tryBin l 46 r 47 b = (false, l ++ [free 46] ++ r) :=
+  ⟨by decide, by decide, ite_eq_right (by decide)⟩
+
+end Offset
 
 /-- The executable allocator, including a rejected attempt, stays in the
     same reachable state space as the split/merge and lifetime rules. -/

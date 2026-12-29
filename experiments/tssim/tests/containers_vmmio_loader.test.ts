@@ -842,6 +842,42 @@ test("TEST-LOAD-30: imported and defined functions share one index limit", () =>
   }
 });
 
+test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without sharing page padding", () => {
+  const mod = emitWasmModule({ types: [], functions: [] });
+  for (const [first, second] of [[1, 8], [20, 44], [64, 960]] as const) {
+    const capacity = first + second;
+    const sys = createSystem({ config: { shmPoolBytes: capacity } });
+    const task = sys.coos.registerTask("owner", "runtime", () => "yield");
+    assert.ok(task.ok);
+    const owner = task.value;
+    assert.ok(sys.vsoc.load(mod, owner).ok);
+    const space = sys.vsoc.currentMemory!;
+    const base = 0xe0000000;
+    sys.coos.runAsTask(owner, () => {
+      const a = sys.memory.allocateShared(owner, first);
+      const b = sys.memory.allocateShared(owner, second);
+      assert.ok(a.ok && b.ok);
+      assert.equal(b.value.baseAddress, a.value.baseAddress + first);
+      assert.equal(a.value.sizeBytes, first);
+      assert.equal(b.value.sizeBytes, second);
+      const value = 0x1122334455667788n;
+      assert.ok(space.storeU64(base + 4096, value, owner).ok);
+      assert.ok(space.storeU64(base + first - 1, 0xffffn, owner).ok);
+      assert.deepEqual(space.loadU64(base + first - 1, owner), { ok: true, value: 0xffn });
+      assert.deepEqual(sys.memory.allocateShared(owner, 1), { ok: false, error: "out_of_memory" });
+      assert.ok(sys.memory.releaseShared(owner, a.value).ok);
+      assert.deepEqual(space.loadU64(base + 4096, owner), { ok: true, value });
+      assert.ok(sys.memory.releaseShared(owner, b.value).ok);
+      const whole = sys.memory.allocateShared(owner, capacity);
+      assert.ok(whole.ok);
+      assert.equal(whole.value.baseAddress, a.value.baseAddress);
+      assert.deepEqual(space.loadU64(base + first, owner), { ok: true, value: 0n });
+      assert.ok(sys.memory.releaseShared(owner, whole.value).ok);
+    });
+    sys.destroy();
+  }
+});
+
 test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC handoff", () => {
   for (const size of [100, 4096, 4097, 8292]) {
     const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
@@ -896,7 +932,7 @@ test("TEST-MEM-40: return closes retained translations before notification and p
   const base = 0xe000_0000;
   for (const end of ["release", "exit", "cancel"] as const) {
     const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
-      shmPoolBytes: 4104, maxShmBlocks: 1, maxShmPages: 2 });
+      shmPoolBytes: 4608, maxShmBlocks: 1, maxShmPages: 2 });
     const tables = new VmmioMappings(2, 32, 1, 2);
     const space = new VmmioSpace(new LinearMemory(1, 1), tables);
     assert.equal("getSharedBytes" in memory, false);

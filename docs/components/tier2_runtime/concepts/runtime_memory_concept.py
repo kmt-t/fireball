@@ -1096,6 +1096,27 @@ def test_mem_37_fragmentation_and_merge() -> None:
     _check_shm_budget(mm, 192, 0, 0)
 
 
+def test_mem_42_exact_physical_extent() -> None:
+    """TEST-MEM-42: adjacent allocations consume exactly the requested bytes."""
+    for first, second in ((1, 8), (20, 44), (64, 960)):
+        capacity = first + second
+        mm = MemoryManager(shm_capacity=capacity)
+        mm.init_manager(0x10000, FB_CONF_MEMORY_POOL_SIZE)
+        a = mm.allocate_shared(1, first).unwrap()
+        b = mm.allocate_shared(2, second).unwrap()
+        assert b.base_address == a.base_address + first
+        _check_shm_budget(mm, 0, capacity, 0)
+        b.write_bytes(2, 0, b"B" * second)
+        _expect_exhausted(mm, 1)
+        a.release(1)
+        assert b.read_bytes(2) == b"B" * second
+        b.release(2)
+        with mm.allocate_shared(3, capacity).unwrap() as whole:
+            assert whole.base_address == a.base_address
+            assert whole.read_bytes(3) == bytes(capacity)
+        _check_shm_budget(mm, capacity, 0, 0)
+
+
 def test_mem_38_slot_pinned_across_transfer() -> None:
     """TEST-MEM-38: R reserves its page even when physical space remains."""
     mm = MemoryManager(max_shm_blocks=FB_CONF_MAX_SHM_PAGES)
@@ -1248,6 +1269,7 @@ if __name__ == "__main__":
     test_mem_35_handoff_preserves_bytes()
     test_mem_36_delayed_reuse()
     test_mem_37_fragmentation_and_merge()
+    test_mem_42_exact_physical_extent()
     test_mem_38_slot_pinned_across_transfer()
     test_mem_11_shared_block_raii_auto_deallocate()
     test_mem_12_shm_id_kv_pair_encoding()

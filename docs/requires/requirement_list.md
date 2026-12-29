@@ -96,7 +96,7 @@ graph LR
 | :--- | :--- | :--- | :--- |
 | `{Resource_Estimation_Model}` | 設計段階でROM/RAMフットプリントを見積もり、制約適合性を検証可能とする。 | 高 | 概算レポート <!-- definition: {Resource_Estimation_Model} --> |
 | `{ConsolidatedHeap}` | 物理メモリ全体から各パーティションを切り出す際、単一の物理プールとして一括管理し、メモリ効率を最大化する。 | 高 | 計測 <!-- definition: {ConsolidatedHeap} --> |
-| `{GLOBAL_StrictMemoryLimit}` | 厳格なメモリ割り当て制限を適用する（最小構成において静的合計 21KB / 物理RAM 32KB以内）。 | 高 | テスト |
+| `{GLOBAL_StrictMemoryLimit}` | 厳格なメモリ割り当て制限を適用する（最小構成において静的合計 21KB / 物理RAM 32KB以内）。共有メモリのデータ領域とその割当て管理領域を区別し、両方を予算に計上する。 | 高 | テスト |
 | `{GLOBAL_IndependentHeap}` | 各タスクおよびセキュリティドメインの専用メモリ領域を独立させ、障害波及を防ぐ。同一アドレス空間内の論理範囲を重複させず、異なる専用領域に同じ物理領域を同時に割り当てない。 | 高 | テスト |
 | `{GLOBAL_Policy_Memory}` | 所有者、解放時点、容量が決まる時点から確保方式を決定する（[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2.1）。ドメインごとにメモリ使用量を有界に保ち、動的ヒープ枯渇や断片化によるシステム停止を防ぐ。割当てを拒否した要求が利用可能容量を消費してはならない。 | 高 | プロセス監査 |
 | `{MemoryIsolation}` | ハードウェアまたは論理的な境界により、メモリ空間を隔離する。返却・障害回収後の領域を別の主体に新規貸与するとき、明示的に移譲を許可したデータを除き、新しい借り手が以前の借り手のデータを観測できないようにする。 | 高 | テスト <!-- definition: {MemoryIsolation} --> |

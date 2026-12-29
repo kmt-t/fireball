@@ -60,7 +60,8 @@ interface memory {
     /// タスク終了時にパーティションを返却する
     release-task-heap: func() -> result<_, memory-error>;
 
-    /// 実行中タスクを初期所有者として共有メモリを割り当てる
+    /// 実行中タスクを初期所有者として要求バイト数を割り当てる。
+    /// 割当て方式が選べる区間や管理枠がなければ、既存の貸与を保って out-of-memory を返す。
     allocate-shared: func(size-bytes: u32) -> result<shm-handle, memory-error>;
 
     /// IPC が実行中タスクへ付与した同じ割当てについて所有ビューを取得する。数値から貸与を生成しない。

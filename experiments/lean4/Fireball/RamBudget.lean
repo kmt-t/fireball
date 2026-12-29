@@ -60,6 +60,19 @@ theorem id_budget :
     Kernel.fixedBytes + IdBitmap.bitmapBytes Kernel.taskCapacity + 316 ≤ Kernel.coosLimit := by
   decide
 
+/-- SHM payload is already in the kernel pool. Only the offset index and its
+    per-binding node numbers occupy the static metadata reservation. -/
+def offsetBytes (k : Nat) :=
+  if k = 0 then 0 else 4 * ((8 + 32 + 256 + 14 * (2 * k + 1) + k + 3) / 4)
+
+theorem offset_budget : offsetBytes 0 = 0 ∧ offsetBytes 4 = 428 ∧
+    LoanIds.storageBytes LoanIds.defaultCapacity + offsetBytes 4 + 1608 = 2048 ∧
+    ∀ k live holes : Nat, k ≤ 32 → live ≤ k → holes ≤ live + 1 →
+      live + holes ≤ 2 * k + 1 ∧ 2 * k + 1 < 255 := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  intro k live holes _ _ _
+  omega
+
 def nonKernelBytes : Nat :=
   1024 +  -- IPC router and metadata
   halIdBytes + 1448 +  -- remainder of the 1536-byte HAL reservation
@@ -70,7 +83,8 @@ def nonKernelBytes : Nat :=
   vmmioLimit +  -- vMMIO and vIRQ
   guestBytes +
   LoanIds.storageBytes LoanIds.defaultCapacity +  -- one shared bitmap and search position
-  2036    -- remainder of the 2048-byte static metadata reservation
+  offsetBytes 4 +
+  1608    -- remainder of the 2048-byte static metadata reservation
 
 def staticBytes : Nat := Kernel.poolBytes + nonKernelBytes
 def stackBytes : Nat := 8192  -- native and interrupt stacks

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
+import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
 import { assertPowerOfTwoU32, assertTaskCapacity, type TaskId } from "./types.ts";
 
@@ -188,7 +189,7 @@ export function runtimeArenaStride(cfg: SystemConfig): number {
 
 export const DEVICE_PAGE_BYTES = 4096;
 
-function concurrentShmBlocks(cfg: Pick<SystemConfig, "maxShmBlocks" | "shmPoolBytes">): number {
+export function concurrentShmBlocks(cfg: Pick<SystemConfig, "maxShmBlocks" | "shmPoolBytes">): number {
   return Math.min(cfg.maxShmBlocks, cfg.shmPoolBytes);
 }
 
@@ -276,6 +277,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   const heaps = planTaskHeaps(cfg);
   if (cfg.profileName === "embedded-default") {
     const nonJitStaticBytes =
+      OffsetAllocator.storageBytes(concurrentShmBlocks(cfg)) +
       LoanIds.storageBytes(cfg.maxLoanIds) + IdBitmap.bytes(cfg.maxTasks) +
       IdBitmap.bytes(cfg.maxHalInterfaces) + IdBitmap.bytes(cfg.maxHalPollables) +
       // Per-slot u64 deadlines and u16 generations, rounded to word alignment.

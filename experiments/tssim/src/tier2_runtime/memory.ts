@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
-import { planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
+import { OffsetAllocator } from "../tier1_core/offset_allocator.ts";
+import { concurrentShmBlocks, planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, FB_TASK_ID_FLIGHT, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
 import type {
@@ -36,10 +37,10 @@ export interface VmBinding {
 type PageMapper = new (bytes: Uint8Array, allocation: object, owner: () => TaskId | null) => object;
 
 interface ShmSlot {
+  readonly node: number;
   readonly slotId: number;
   readonly baseAddress: number;
   readonly sizeBytes: number;
-  readonly alignedSize: number;
   ownerTask: TaskId; // FB_TASK_ID_FLIGHT (0xFF) means revoked/in-transit
   loanId: LoanId;
   active: boolean;
@@ -156,7 +157,8 @@ export class RuntimeMemory implements MemoryContract {
   readonly #runtimeArenas: (RuntimeArenaSlot | undefined)[];
   readonly #currentRuntime: () => RuntimeBinding | undefined;
   readonly #pageMapper?: PageMapper;
-  readonly #shmPool: CoalescingFreeListPool;
+  readonly #shmBytes: Uint8Array;
+  readonly #shmOffsets: OffsetAllocator | null;
   readonly #shmSlots: (ShmSlot | undefined)[];
   private readonly freeShmSlots: number[] = [];
   readonly #loanIds: LoanIds;
@@ -192,7 +194,9 @@ export class RuntimeMemory implements MemoryContract {
     this.kernelPool = new CoalescingFreeListPool(config.kernelHeapSize);
     this.subsysPool = new CoalescingFreeListPool(config.subsysHeapSize);
     this.sharedPoolBudget = new CoalescingFreeListPool(this.#layout.remainingBytes);
-    this.#shmPool = new CoalescingFreeListPool(config.shmPoolBytes);
+    this.#shmBytes = new Uint8Array(config.shmPoolBytes);
+    const blocks = concurrentShmBlocks(config);
+    this.#shmOffsets = blocks === 0 ? null : new OffsetAllocator(config.shmPoolBytes, blocks);
     this.#runtimeArenas = new Array<RuntimeArenaSlot | undefined>(config.maxGuestVms);
     this.#shmSlots = new Array<ShmSlot | undefined>(config.maxShmBlocks).fill(undefined);
     for (let i = config.maxShmBlocks - 1; i >= 0; i -= 1) {
@@ -314,31 +318,25 @@ export class RuntimeMemory implements MemoryContract {
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError> {
     if (!this.checkOwnerAuthority(ownerTask)) return err("invalid_owner");
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > this.config.shmPoolBytes) return err("out_of_bounds");
-    const slotIdx = this.freeShmSlots.pop();
-    if (slotIdx === undefined) {
-      return err("out_of_memory");
-    }
+    const slotIdx = this.freeShmSlots.at(-1);
+    if (slotIdx === undefined || !this.#shmOffsets) return err("out_of_memory");
+    // TEST-MEM-42: reject a bin miss before issuing an ID or changing the layout.
+    const node = this.#shmOffsets.find(sizeBytes);
+    if (node === null) return err("out_of_memory");
     const loanId = this.#loanIds.acquire();
-    if (loanId === null) {
-      this.freeShmSlots.push(slotIdx);
-      return err("out_of_memory");
-    }
-    const block = this.#shmPool.alloc(sizeBytes, 8);
-    if (block === null) {
-      this.#loanIds.release(loanId);
-      this.freeShmSlots.push(slotIdx);
-      return err("out_of_memory");
-    }
+    if (loanId === null) return err("out_of_memory");
+    this.freeShmSlots.pop();
+    const offset = this.#shmOffsets.reserve(node, sizeBytes);
     // TEST-MEM-35: clear the admitted extent before either lookup or mapping can see it.
     // Grant and cancellation retain the existing allocation and never pass here.
-    this.#shmPool.bytes.fill(0, block.offset, block.offset + sizeBytes);
+    this.#shmBytes.fill(0, offset, offset + sizeBytes);
     const slotId = slotIdx + 1;
-    const baseAddress = 0x2000_0000 + block.offset;
+    const baseAddress = 0x2000_0000 + offset;
     const slot: ShmSlot = {
+      node,
       slotId,
       baseAddress,
       sizeBytes,
-      alignedSize: block.alignedSize,
       ownerTask,
       loanId,
       active: true,
@@ -483,7 +481,8 @@ export class RuntimeMemory implements MemoryContract {
     slot.ownerTask = 0;
     this.onUnmapShared?.(slotId);
     this.onUnmapPage?.(slotId, slot.baseAddress);
-    this.#shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
+    assert.ok(this.#shmOffsets);
+    this.#shmOffsets.release(slot.node);
     this.#loanIds.release(slot.loanId);
     this.#shmSlots[slotId - 1] = undefined;
     this.freeShmSlots.push(slotId - 1);
@@ -552,7 +551,7 @@ export class RuntimeMemory implements MemoryContract {
     assert.ok(this.#pageMapper, "No SHM page mapper bound");
     if (!slot.mapping) {
       const offset = slot.baseAddress - 0x2000_0000;
-      const bytes = this.#shmPool.bytes.subarray(offset, offset + slot.sizeBytes);
+      const bytes = this.#shmBytes.subarray(offset, offset + slot.sizeBytes);
       const mapping: object = new this.#pageMapper(bytes, slot,
         () => slot.mapping === mapping ? slot.ownerTask : null);
       slot.mapping = mapping;

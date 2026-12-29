@@ -316,7 +316,7 @@ test("TEST-CFG-09: charge padding without lending it and reject invalid configur
 });
 
 test("TEST-MEM-01/04/05: only the live guest can use its configured instance slot", () => {
-  const sys = createSystem({ instanceId: 1, config: { maxGuestVms: 2, runtimeArenaBytes: 1728, taskHeapSizes: [1536, 512] } });
+  const sys = createSystem({ instanceId: 1, config: { maxGuestVms: 2, runtimeArenaBytes: 1512, taskHeapSizes: [1536, 512] } });
   const { coos, memory } = sys;
   const guest = sys.runGuest("guest", "main");
   assert.ok(guest.ok);
@@ -490,15 +490,15 @@ test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and
       bytes.fill(old);
       assert.ok(memory.releaseShared(actor, c).ok);
       const left = allocate(17);
-      const right = allocate(40);
+      const right = allocate(44);
       assert.equal(left.baseAddress, a.baseAddress);
-      assert.equal(right.baseAddress, a.baseAddress + 24);
+      assert.equal(right.baseAddress, a.baseAddress + 17);
       sharedBlock(memory, left.handle, left.ownerTask, left.sizeBytes).fill(old);
       sharedBlock(memory, right.handle, right.ownerTask, right.sizeBytes).fill(old);
       assert.ok(memory.releaseShared(actor, left).ok);
       assert.ok(memory.releaseShared(actor, right).ok);
       assert.equal(allocate(64).baseAddress, a.baseAddress);
-      assert.deepEqual(published, [64, 128, 64, 17, 40, 64]);
+      assert.deepEqual(published, [64, 128, 64, 17, 44, 64]);
       actor = b.ownerTask;
       assert.deepEqual(sharedBlock(memory, b.handle, actor, b.sizeBytes).read(), new Uint8Array(128).fill(77));
     }

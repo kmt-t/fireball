@@ -479,11 +479,11 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
 
 test("Two VM slots charge two PTE arrays and two interpreter stacks against the embedded static budget", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] };
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1729 }), /static bytes 21512/);
-  // Two more bitmap words consume the last eight bytes, once across both VMs.
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728, maxLoanIds: 128 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728, maxLoanIds: 129 }), /static bytes 21508/);
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1513 }), /static bytes 21508/);
+  // Three more bitmap words consume the last twelve bytes. SHM metadata is shared by both VMs.
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512, maxLoanIds: 160 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512, maxLoanIds: 161 }), /static bytes 21508/);
 });
 
 test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap", () => {

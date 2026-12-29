@@ -148,6 +148,13 @@ JITの有効・無効も個別のビルド定義では切り替えない。Inter
 
 vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較で保護する（`FastAddressCheck`）。境界外アドレスはトラップし、マスクで折り返して実行を継続しない。この判定は窓サイズが2の冪であることを要求しない。WASMリニアメモリは独立したページ数契約に従う。
 
+##### 物理 SHM のオフセット管理領域
+<!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} -->
+
+SHM の実データ容量 B とブロック上限 K から同時個数の上限 k = min(K, B) を求める。隣接する空き区間を結合すると、予約済み k 個に対して空きは最大 k + 1 個であり、管理ノードは 2k + 1 個で足りる。回収待ちと移譲中は予約済みに含める。管理領域は B と別にシステムごとに 1 回計上し、k = 0 なら用意しない。
+
+TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。ノード番号は 8 ビットで表し、255 を未使用値にする。上位ビットマップと空きノード数に計 8 B、下位ビットマップに 32 B、区分ごとの先頭番号に 256 B を使う。各ノードにはオフセットと長さを各 4 B、区分内と物理配置上の前後番号、使用状態、空き番号スタックの要素を各 1 B 計上する。さらに同時確保分のノード番号を各 1 B 計上し、合計を 4 B 境界に切り上げる。既定の k = 4 では 9 ノード、計 428 B となる。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `offset_budget` でこの配分と番号幅を確認する。
+
 ##### Stage 3 の容量導出
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} {HAL_Interface} {PhysicalPassthrough} -->
 

@@ -67,6 +67,13 @@ flowchart TD
 2. **物理バック領域の計上**: 物理プールから消費するのは要求された`size`バイトだけであり、貸与中と回収待ちの合計を`FB_CONF_SHM_SIZE`以下に保つ。既存の空き区間から要求が収まる区間を選び、使用量の総和から割当て位置を決めない。物理基点は`FB_PAGE_SIZE`境界に揃える必要はなく、空き領域へ再利用可能に配置する。
 3. **境界検査と所有権移譲**: 物理基点と実サイズはメモリ側で管理する。各ページの PTE はブロックの参照 ID とページ位置を持つ。最終ページの余白には [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) のゼロ読み出し・書き捨て規則を適用する。IPC Revoke では全ページの写像と TLB を失効させ、Grant では新所有者を確認して全ページを設定する。
 
+##### 物理 SHM のオフセット割当て
+<!-- traceability: {Shm_Allocator} {GLOBAL_StrictMemoryLimit} {DynamicMmap} -->
+
+TS 参照実装は [offset_allocator.ts](experiments/tssim/src/tier1_core/offset_allocator.ts) の `OffsetAllocator` で物理 SHM 内のオフセットを選ぶ。実データはメモリマネージャが所有し、管理領域を [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の予算に分ける。ブロックの管理枠がノード番号を保持する。IPC 移譲や取消しで物理領域を取り直さず、返却可能になってから一度だけ解放し、物理的に隣接する空き区間を結合する。FC=14 の仮想ページ予約は独立に行う。
+
+空き区間の長さは下側、要求サイズは上側のサイズ区分に分類する。2 段のビットマップから要求を満たす最小の非空区分を選び、先頭ノードを使う。下位の区分に収まる区間があっても追加探索しない。候補がなければ貸与 ID の発行、物理領域の分割、写像通知の前に拒否する。例えば残り 47 B は 44 B の区分に入り、47 B の要求は 48 B の区分から探すので、この空きだけでは成功しない。区分の丸めは探索だけに適用し、成功時は要求分だけ切り出す。探索・分割・合体は定数時間であり、データのゼロ初期化時間は別途必要となる。
+
 #### 4.1.4 共有メモリライフサイクルと権限遷移プロトコル（物理実装）
 <!-- traceability: {OwnershipTransfer} {META_FaultIsolation} -->
 [`system_memory.md`](docs/components/tier1_interface/system_memory.md) の ライフサイクルフェーズ遷移表に対応する、物理メモリマネージャ自身の動作を以下に示す。依存性逆転（DIP）の設計方針に従い、各フェーズでのページテーブル（PTE）更新・TLB フラッシュの実行は仮想化層（vMMIO コントローラ）の自律的な責務であり、本コンポーネントはライフサイクル通知の発火のみを行う。vMMIO 側の具体的な PTE/TLB 挙動は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。
@@ -155,9 +162,11 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 - `TEST-MEM-06`, `TEST-MEM-07`, `TEST-MEM-10b`
 - `TEST-MEM-14..TEST-MEM-16`
 - `TEST-MEM-33..TEST-MEM-34`
-- `TEST-MEM-36..TEST-MEM-41`
+- `TEST-MEM-36..TEST-MEM-42`
 
 [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) では [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の区間分割を、予約済み領域とその間の空き区間で表現する。先頭から要求を収容できる最初の空きを探し、仮想ページ番号は独立に選ぶ。`pin` と `finish` は旧領域に作用し得る処理の開始と終了を試験で表す。概念モデルでは参照を明示的に登録するため、製品経路での登録漏れや並行実行時の同期は別途検証する。
+
+TS と Python の参照実装は SHM の物理領域をバイト単位で分割し、返却時も同じ要求サイズを使う。タスクヒープの整列条件は SHM に適用しない。FORMAL-MEM-06 の `Offset` はサイズ区分による受理条件、拒否時の状態保存、成功・返却・合体時の容量を扱う。Python の先頭からの探索と TS のサイズ区分探索では、選択位置や確保の成否が異なり得る。TS の区分選択、非整列の物理基点での読書き、隣接ブロックの保護は TEST-MEM-42 で照合する。
 
 TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
 

@@ -60,7 +60,7 @@ graph TD
 | `FB_CONF_RUNTIME_HEAP_SIZE` | ホスト（WASMランタイム）実行専用の独立静的プールサイズ | 対象構成で定義 | |
 | `FB_CONF_KERNEL_HEAP_SIZE` | COOSカーネル（スケジューラ、CSP、TCB、共有メモリ）用静的プールサイズ | 対象構成で定義 | |
 | `FB_CONF_SUBSYS_HEAP_SIZE` | IPCルータ・HAL・ログバッファ用静的プールサイズ | 対象構成で定義 | |
-| `FB_CONF_INTERP_OPSTACK_SIZE` | オペランドスタックの総容量。最大 `2 × FB_CONF_MAX_VALUE_STACK` wordを確保する | `8 × FB_CONF_MAX_VALUE_STACK` bytes (`512`) | |
+| `FB_CONF_INTERP_OPSTACK_SIZE` | オペランドスタックの総容量。最低 `2 × FB_CONF_MAX_VALUE_STACK` 語を確保する | `8 × FB_CONF_MAX_VALUE_STACK` bytes (`512`) | |
 | `FB_CONF_INTERP_LOCALSTACK_SIZE` | ローカル値領域の総容量 | `512` bytes (`128` word × `4` bytes) | |
 | `FB_CONF_RUNTIME_BUMP_ARENA_BYTES` | 参照検証環境のランタイム所有バンプアリーナ容量。ターゲットRAM予算には算入しない | `131072` (ターゲット対象外) | |
 | `FB_CONF_MAX_GUEST_VMS` | 同時にロード可能なゲストVMの最大数 | `1` | |
@@ -70,6 +70,10 @@ graph TD
 | `FB_CONF_MEMORY_POOL_SIZE` | 管理対象の静的メモリプール総量 | 要求と対象構成で定義 | |
 
 `FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各スロットの基点は、プール先頭に先行スロットの配置幅の累積和を加えた値とする。配置幅は使用可能サイズに必要な整列余白を加えた値であり、余白を貸し出さない。対象構成はプール基点・整列条件と物理上限を与える。
+
+両スタック容量は正の 4 バイト単位で、個別に符号なし 32 ビットのバイト数に収める。TS の `operandStackWords` と `localStackWords` は各 1〜`0x3fff_ffff` 語とし、バイト換算前に検査する。`FB_CONF_MAX_VALUE_STACK` は正の整数とし、オペランド容量の半分の語数以下とする。全値が 2 語でも収まる。物理 RAM 予算は別途検査する。[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `stack_bytes_iff` と `operand_capacity` が換算と必要容量を示す。
+
+製品では幅を狭める前に構成定数を検査する。TS は JSON 読込時と直接指定の反映後に同じ [config.ts](experiments/tssim/src/tier1_core/config.ts) の構成検証を通し、両スタックと §3.3.4 の後方辺しきい値が範囲外なら資源確保前に拒否する（TEST-CFG-18）。
 
 ##### 対象ターゲット物理構成（STM32C562 / NUCLEO-C562RE・Renode）
 
@@ -129,7 +133,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |
 | `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` | |
 | `FB_CONF_JIT_CARD_SHIFT` | JITカードテーブルのビットシフト数（関数ごと、4バイト単位 = 2、JIT拡張時のみ） | `2` | |
-| `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | Interpreterが協調yieldするまでに取得するLOOP後方分岐数。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
+| `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | 協調 yield までに取る LOOP 後方辺の回数。整数 1〜`0xffff_ffff` に限る。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
 | `FB_CONF_JIT_AGING_STEP_UNITS` | 3面キャッシュのローテーション1回ごとに処理する関数更新表の非ゼロバイト数（1バイト = 8関数、JIT拡張時のみ）。0は aging を行わない構成を表す。 | `2` | |
 | `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` | 3面キャッシュのローテーション1回ごとに走査する関数更新表のバイト数の上限（値が0のバイトも数える、JIT拡張時のみ） | `8` | |
 

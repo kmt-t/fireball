@@ -273,7 +273,7 @@ flowchart TD
 
 #### インタープリタ構成（interpreter_config）
 <!-- traceability: {META_ConfigurableSystem} -->
-インタープリタの動作パラメータを定義する。
+各値は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.1、§3.3.4 で検証済みの構成から受け取る。実行中に値域を再検査しない。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -599,6 +599,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
 
 Interpreter と JIT は、取得した後方辺の回数がしきい値に達したとき、回数をゼロに戻し、遷移先の `loop` の PC・注釈位置・ブロック参照を確定して停止する。中断中にコンパイルや追い出しが起こり得るため、再開時にその時点のキャッシュ参照を読み、[jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の呼出し契約に従って一度だけディスパッチする。同じ後方辺は再計数しない。
+
+構成済みのしきい値を T、後方辺回数を C とする。初期値は 0 であり、各遷移の前後で `0 ≤ C < T` を保つ。後方辺を取ると `C + 1 ≤ T ≤ 2³² − 1` なので、リセット前の加算も 32 ビットに収まる。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment` が共通の `stepBackedge` について初期条件、保存、加算の上限と yield の成立条件を示す。
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Backedge.resume_once` は、復元済みの遷移先を保持し、実行できない間は判定を保留し、最初に実行できる時点の参照と遷移先を一度だけ渡すことを示す。実際の停止位置、観測回数、常駐トレースの実行は `TEST-INTP-99` で照合する。
 

@@ -52,6 +52,37 @@ import {
   type ProfileLogRecord,
 } from "../src/tier3_plugins/profiler.ts";
 
+test("TEST-CFG-18: JSON and direct configuration enforce interpreter widths before allocation", () => {
+  // Use the host profile to isolate representation limits from the embedded RAM budget.
+  const base = loadSystemConfig(path.resolve(import.meta.dirname, "../config/core_spec.json"));
+  for (const check of [parseSystemConfig, validateSystemConfig]) {
+    for (const threshold of [1, 0xffff_ffff]) {
+      const cfg = check({ ...base, loopBackedgeYieldThreshold: threshold,
+        localStackWords: 1, operandStackWords: 2 * base.maxValueStack });
+      assert.equal(cfg.loopBackedgeYieldThreshold, threshold);
+    }
+    const largest = check({ ...base, localStackWords: 0x3fff_ffff, operandStackWords: 0x3fff_ffff });
+    assert.equal(largest.localStackWords * 4, 0xffff_fffc);
+    assert.equal(largest.operandStackWords * 4, 0xffff_fffc);
+    for (const [key, overflow] of [
+      ["loopBackedgeYieldThreshold", 2 ** 32],
+      ["operandStackWords", 2 ** 30],
+      ["localStackWords", 2 ** 30],
+    ] as const) {
+      for (const value of [-1, 0, 8192.5, overflow]) {
+        assert.throws(() => check({ ...base, [key]: value }), new RegExp(key));
+      }
+    }
+    for (const maxValueStack of [0, 1.5]) {
+      assert.throws(() => check({ ...base, maxValueStack }), /maxValueStack/);
+    }
+    assert.throws(() => check({ ...base, operandStackWords: 2 * base.maxValueStack - 1 }), /OPSTACK_SIZE/);
+  }
+  for (const loopBackedgeYieldThreshold of [0, 2 ** 32]) {
+    assert.throws(() => createSystem({ config: { loopBackedgeYieldThreshold } }), /loopBackedgeYieldThreshold/);
+  }
+});
+
 test("External config files switch hypervisor profile and enforce invariants", () => {
   const def = loadSystemConfig();
   assert.equal(def.profileName, "embedded-default");

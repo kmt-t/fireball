@@ -115,6 +115,30 @@ test("TEST-INTP-23: br 0 discards temporaries before yielding at the loop head",
   sys.destroy();
 });
 
+test("TEST-CFG-18: the last two backedges at the u32 limit yield once and reset", () => {
+  const body = new CodeBuilder().loop().localGet(0).i32Const(1).op(OP.I32_SUB)
+    .localTee(0).brIf(0).end().localGet(0);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  const sys = createSystem({ mode: "interpreter", config: { loopBackedgeYieldThreshold: 0xffff_ffff } });
+  const v = sys.vsoc;
+  assert.ok(v.load(wasm).ok);
+  assert.equal(v.prepareExport("run", [3]), null);
+  const ctx = v.currentExecContext!;
+  assert.equal(ctx.loop_jump_count, 0);
+  assert.equal(ctx.loop_jump_threshold, 0xffff_ffff);
+  // Seed a reachable prefix instead of executing four billion backedges.
+  ctx.loop_jump_count = 0xffff_fffd;
+  const stop = v.resume();
+  assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
+  assert.equal(ctx.localStackWords[ctx.current_local_base], 1);
+  assert.equal(ctx.loop_jump_count, 0);
+  assert.deepEqual(v.resume(), { kind: "returned", values: [0] });
+  sys.destroy();
+});
+
 test("TEST-INTP-23/26: br 1 reenters the loop, br 2 leaves the enclosing block", () => {
   const body = new CodeBuilder().i32Const(40).block();
   const loopPc = 3 + body.bytes.length;

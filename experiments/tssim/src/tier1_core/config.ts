@@ -269,6 +269,24 @@ function validateLogConfig(cfg: SystemConfig): void {
   );
 }
 
+// TEST-CFG-18: validate after merging overrides, before allocating either stack.
+function validateInterpreterConfig(cfg: SystemConfig): void {
+  const threshold = cfg.loopBackedgeYieldThreshold;
+  assert.ok(Number.isInteger(threshold) && threshold > 0 && threshold <= 0xffff_ffff,
+    "loopBackedgeYieldThreshold must be a positive u32");
+  for (const key of ["operandStackWords", "localStackWords"] as const) {
+    const words = cfg[key];
+    assert.ok(Number.isInteger(words) && words > 0 && words <= 0x3fff_ffff,
+      `${key} must be a positive word count representable in u32 bytes`);
+  }
+  assert.ok(Number.isInteger(cfg.maxValueStack) && cfg.maxValueStack > 0,
+    "maxValueStack must be a positive integer");
+  assert.ok(
+    cfg.operandStackWords >= cfg.maxValueStack * 2,
+    "FB_CONF_INTERP_OPSTACK_SIZE words must be >= 2 * FB_CONF_MAX_VALUE_STACK",
+  );
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
     "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
@@ -286,10 +304,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxLoanIds) && cfg.maxLoanIds <= 0xffff &&
     cfg.maxLoanIds >= concurrentShmBlocks(cfg) + 1,
     "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
-  assert.ok(
-    cfg.operandStackWords >= cfg.maxValueStack * 2,
-    "FB_CONF_INTERP_OPSTACK_SIZE words must be >= 2 * FB_CONF_MAX_VALUE_STACK",
-  );
+  validateInterpreterConfig(cfg);
   assert.ok(
     cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",

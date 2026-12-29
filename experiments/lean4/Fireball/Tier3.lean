@@ -674,6 +674,33 @@ def stepBackedge (s : BackedgeState) (taken : Bool) : BackedgeState :=
   else if s.count + 1 ≥ s.threshold then { s with count := 0, yielded := true }
   else { s with count := s.count + 1, yielded := false }
 
+/-- TEST-CFG-18. The interpreter and JIT share this counter. -/
+def BackedgeState.valid (s : BackedgeState) : Prop :=
+  s.count < s.threshold ∧ s.threshold ≤ 0xffffffff
+
+theorem backedge_initial (t : Nat) (configured : 0 < t ∧ t ≤ 0xffffffff) :
+    BackedgeState.valid ⟨0, t, false⟩ := configured
+
+theorem backedge_step_valid (s : BackedgeState) (taken : Bool) (h : s.valid) :
+    (stepBackedge s taken).valid ∧ (stepBackedge s taken).threshold = s.threshold := by
+  rcases h with ⟨lt, bound⟩
+  cases taken
+  · exact ⟨⟨lt, bound⟩, rfl⟩
+  · by_cases hit : s.count + 1 ≥ s.threshold
+    · simp [stepBackedge, hit, BackedgeState.valid, bound, Nat.zero_lt_of_lt lt]
+    · simp [stepBackedge, hit, BackedgeState.valid, bound, Nat.lt_of_not_ge hit]
+
+/-- Even the intermediate sum before the yield/reset fits, including T = UINT32_MAX. -/
+theorem backedge_increment (s : BackedgeState) (h : s.valid) :
+    s.count + 1 ≤ 0xffffffff ∧
+    ((stepBackedge s true).yielded = true ↔ s.count + 1 = s.threshold) := by
+  rcases h with ⟨lt, bound⟩
+  constructor
+  · omega
+  · by_cases hit : s.count + 1 ≥ s.threshold
+    · simp [stepBackedge, show s.count + 1 = s.threshold by omega]
+    · simp [stepBackedge, hit, show s.count + 1 ≠ s.threshold by omega]
+
 theorem untaken_branch_does_not_count_as_backedge (s : BackedgeState) :
     stepBackedge s false = s := by
   simp [stepBackedge]

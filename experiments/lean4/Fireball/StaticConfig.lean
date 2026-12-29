@@ -379,4 +379,14 @@ example : (List.range 3).map (fun r => lookup fixture 3 r) =
     [some 3, some 3, some 3] := by decide
 example : base [1536, 512] 1 = 1536 ∧ base [1536, 512] 2 = 2048 := by decide
 
+/-- TEST-CFG-18. A word count is checked before converting to u32 bytes. -/
+theorem stack_bytes_iff (words : Nat) :
+    (0 < words ∧ words ≤ 0x3fffffff) ↔ (0 < 4 * words ∧ 4 * words ≤ 0xffffffff) := by
+  omega
+
+theorem operand_capacity (values words : Nat) (fits : words ≤ 0x3fffffff)
+    (wide : 2 * values ≤ words) :
+    8 * values ≤ 4 * words ∧ 4 * words ≤ 0xffffffff := by
+  omega
+
 end Fireball.StaticConfig

@@ -1,7 +1,8 @@
 # IPCルータ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      formal: experiments/model_checking/models/csp_handoff_model.py
-     benchmark: benchmarks/low_latency_lookup_bench.py
+     benchmark: experiments/tssim/benchmarks/low_latency_lookup_bench.ts
+     implementation: experiments/tssim/src/tier1_interface/ipc.ts
      concept: concepts/ipc_router_concept.py
      wit: wit/ipc_router_contract.wit
      test: docs/qa/tier1_interface/ipc_router_test_spec.md
@@ -393,7 +394,7 @@ stateDiagram-v2
 
 ### 4.3.1 二分探索による O(log N) 低遅延ルックアップ
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} -->
-* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。実装詳細は `ipc_router_concept.py` を参照する。整数キーの FlatMap ベンチが測るのは索引操作のみ。TS の URI 解決にはハッシュ計算とバケット内の文字列比較もあり、名前解決全体の所要時間は未測定。
+* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。[ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) は整列済み URI 表からサービス番号を求める。TS の [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) はハッシュ値で整数索引を二分探索し、候補の URI を照合する。[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の測定範囲は整数索引に限る。ハッシュ計算と同一バケット内の文字列比較を含む名前解決全体の時間は未測定。
 * **メッセージ内検索**: メッセージ引数は、キー値を昇順にソートした固定長配列として実装する。受信側でのパラメータ探索に $O(\log N)$ の二分探索を適用し、ゼロコスト抽象化を保証する。
 
 ### 4.3.2 CSP Handoff の協調復帰条件

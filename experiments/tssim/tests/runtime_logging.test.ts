@@ -17,6 +17,25 @@ import path from "node:path";
 import { BufferedPrintkSink, FilePrintkSink } from "../src/tier3_platform/printk_console.ts";
 import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
+test("TEST-LOG-11: the logger borrows the supplied sorted dictionary", () => {
+  const keys = Uint32Array.of(16, 32);
+  const arities = [1, 0];
+  const dictionary = new ReadOnlyFlatMapView(keys, arities);
+  const sink = new BufferedPrintkSink();
+  const logger = new Logger(64, sink, 1, dictionary);
+  assert.equal(logger["dictionary"], dictionary);
+  assert.equal(dictionary["keys"], keys);
+  assert.equal(dictionary["values"], arities);
+  assert.equal("insert" in dictionary, false);
+  logger.logEvent(1, 32);
+  logger.logEvent(1, 16, 100);
+  assert.equal(logger.flush(), 2);
+  assert.deepEqual(sink.byteRecords, [
+    Uint8Array.of(1, 32, 0, 0),
+    Uint8Array.of(1, 16, 0, 0, 100, 0, 0, 0),
+  ]);
+});
+
 test("TEST-LOG-01/15: encode u24 IDs and only the dictionary arguments, little endian", () => {
   const sink = new BufferedPrintkSink();
   const dictionary = new ReadOnlyFlatMapView(Uint32Array.of(1, 0xabcdef), [0, 4]);

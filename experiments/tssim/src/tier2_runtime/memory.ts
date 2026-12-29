@@ -5,7 +5,7 @@ import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { OffsetAllocator } from "../tier1_core/offset_allocator.ts";
 import { concurrentShmBlocks, planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
-import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { BumpArena, MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, FB_TASK_ID_FLIGHT, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
 import type {
   IpcMemory,
@@ -170,6 +170,7 @@ export class RuntimeMemory implements MemoryContract {
   private readonly hostAllocs: (HostAllocSlot | undefined)[];
   private readonly freeHostSlots: number[] = [];
   private readonly hostAllocIndex: MutableFlatMapStorage<number>;
+  private readonly hostAllocView: ReadOnlyFlatMapView<number>;
   private jitRegionIssued = false;
 
   onOwnerChanged?: (handle: number, base: number, previous: TaskId, next: TaskId) => void;
@@ -213,6 +214,7 @@ export class RuntimeMemory implements MemoryContract {
       this.freeHostSlots.push(i);
     }
     this.hostAllocIndex = new MutableFlatMapStorage<number>(config.maxHostAllocs);
+    this.hostAllocView = this.hostAllocIndex.view();
   }
 
   hostAlloc(sizeBytes: number): Result<number, MemoryError> {
@@ -229,7 +231,7 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   hostFree(addr: number): Result<void, MemoryError> {
-    const idx = this.hostAllocIndex.find(addr);
+    const idx = this.hostAllocView.find(addr);
     if (idx === undefined) return err("invalid_owner");
     const entry = this.hostAllocs[idx]!;
     this.hostPool.free(entry.addr, entry.alignedSize);

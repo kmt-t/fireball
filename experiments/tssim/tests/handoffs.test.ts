@@ -1189,7 +1189,7 @@ for (const ring of [false, true]) {
       const profile = aggregateProfileRecords(logs);
       assert.equal(profile.edgeCounts.size, 0, "no recursion or parent across guests");
       assert.equal(profile.unmatchedExits, 0);
-      assert.equal(profile.functions.find(0)?.calls, 1);
+      assert.equal(profile.functions.view().find(0)?.calls, 1);
       const expected = [[PROF_LOG_FUNCTION_ENTER, 0, 1], [PROF_LOG_FUNCTION_EXIT, 0, 1]];
       const publishedId = DEFAULT_SYSTEM_CONFIG.maxFunctions + 1;
       if (success) expected.push([PROF_LOG_FUNCTION_ENTER, publishedId, 2], [PROF_LOG_FUNCTION_EXIT, publishedId, 2]);
@@ -1240,7 +1240,7 @@ test("TEST-PROF-09: failed replacement preserves genuine parent edges and the ex
     assert.equal(vsoc.resume().kind, "returned");
     const report = aggregateProfileRecords(logs);
     assert.equal(report.edgeCounts.size, 1);
-    assert.equal(report.edgeCounts.find(1 << 16), 1);
+    assert.equal(report.edgeCounts.view().find(1 << 16), 1);
     assert.equal(report.unmatchedExits, 0);
     return logs.map(r => [r.eventId, r.functionId, r.callId]);
   }

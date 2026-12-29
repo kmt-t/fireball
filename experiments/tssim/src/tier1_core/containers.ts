@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 
 /**
- * Fireball static container vocabulary aligned with docs/components/tier1_core/system_containers.md
- * and docs/components/tier1_core/concepts/flat_view_concept.py:
+ * Fireball static container vocabulary aligned with docs/components/tier1_core/system_containers.md:
  * - BumpArena with transactional save() / restore() rollback ({LoaderRollbackOnFailure})
  * - RingBuffer fixed-capacity FIFO
  * - BitView (Bits in {1, 2, 4}, {PackedBitView}, non-byte-aligned slice {FlatViewNarrowing}, no search)
@@ -226,7 +225,7 @@ export function lowerBoundU32(keys: Uint32Array, lo: number, hi: number, key: nu
   let l = lo;
   let r = hi;
   while (l < r) {
-    const mid = (l + r) >>> 1;
+    const mid = l + Math.floor((r - l) / 2);
     if ((keys[mid] ?? 0) < target) l = mid + 1;
     else r = mid;
   }
@@ -238,102 +237,123 @@ export function upperBoundU32(keys: Uint32Array, lo: number, hi: number, key: nu
   let l = lo;
   let r = hi;
   while (l < r) {
-    const mid = (l + r) >>> 1;
+    const mid = l + Math.floor((r - l) / 2);
     if ((keys[mid] ?? 0) <= target) l = mid + 1;
     else r = mid;
   }
   return l;
 }
 
-/**
- * Non-owning read-only view over sorted u32 keys (no value span, {FlatSetViewIndependent}).
- * Enforces monotonic shrink on slice() / narrow() ({FlatViewNarrowing}).
- */
-export class ReadOnlyFlatSetView {
-  private readonly keys: Uint32Array;
-  private readonly first: number;
-  private readonly last: number;
-
-  constructor(keys: Uint32Array, first = 0, last = keys.length) {
-    assert.ok(0 <= first && first <= last && last <= keys.length, "Invalid FlatSetView bounds");
-    this.keys = keys;
-    this.first = first;
-    this.last = last;
-  }
-
-  get size(): number {
-    return this.last - this.first;
-  }
-
-  get empty(): boolean {
-    return this.last === this.first;
-  }
-
-  slice(first: number, last: number): ReadOnlyFlatSetView {
-    assert.ok(this.first <= first && first <= last && last <= this.last, "a view may only ever shrink");
-    return new ReadOnlyFlatSetView(this.keys, first, last);
-  }
-
-  narrow(lo: number, hi: number): ReadOnlyFlatSetView {
-    const loIdx = lowerBoundU32(this.keys, this.first, this.last, lo);
-    const hiIdx = upperBoundU32(this.keys, this.first, this.last, hi);
-    return new ReadOnlyFlatSetView(this.keys, loIdx, Math.max(loIdx, hiIdx));
-  }
-
-  contains(key: number): boolean {
-    const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, this.first, this.last, u);
-    return idx < this.last && this.keys[idx] === u;
-  }
+interface FlatShape {
+  readonly size: number;
+  readonly revision: number;
 }
 
-export class MutableFlatSetStorage {
+/** Whole borrows follow the live prefix. Subranges capture the structural revision. */
+abstract class FlatWindow {
+  protected readonly keys: Uint32Array;
+  protected readonly first: number;
+  protected readonly owner?: FlatShape;
+  private readonly end?: number;
+  private readonly revision?: number;
+
+  constructor(keys: Uint32Array, first = 0, end: number | FlatShape = keys.length, owner?: FlatShape) {
+    this.keys = keys;
+    this.first = first;
+    this.owner = typeof end === "number" ? owner : end;
+    if (typeof end === "number") {
+      this.end = end;
+      this.revision = owner?.revision;
+    }
+    const last = this.last;
+    assert.ok(Number.isInteger(first) && Number.isInteger(last) &&
+      0 <= first && first <= last && last <= keys.length, "Invalid flat view bounds");
+  }
+
+  protected get last(): number {
+    if (this.end === undefined) return this.owner!.size;
+    if (this.owner) assert.equal(this.revision, this.owner.revision, "Stale flat subview");
+    return this.end;
+  }
+
+  get size(): number { return this.last - this.first; }
+  get empty(): boolean { return this.last === this.first; }
+}
+
+abstract class MutableKeys implements FlatShape {
   readonly capacity: number;
-  private readonly keys: Uint32Array;
+  protected readonly keys: Uint32Array;
   private count = 0;
+  private version = 0;
 
   constructor(capacity: number) {
-    assert.ok(Number.isInteger(capacity) && capacity >= 0, "Invalid FlatSet capacity");
+    assert.ok(Number.isInteger(capacity) && capacity >= 0 && capacity <= 0xffffffff, "Invalid flat capacity");
     this.capacity = capacity;
     this.keys = new Uint32Array(capacity);
   }
 
-  get size(): number {
-    return this.count;
+  get size(): number { return this.count; }
+  get revision(): number { return this.version; }
+
+  protected changeSize(count: number): void {
+    this.count = count;
+    this.version++;
+    assert.ok(Number.isSafeInteger(this.version), "Flat storage revision exhausted");
+  }
+}
+
+/** {FlatSetViewIndependent}: membership needs no value array. */
+export class ReadOnlyFlatSetView extends FlatWindow {
+  slice(first: number, last: number): ReadOnlyFlatSetView {
+    assert.ok(this.first <= first && first <= last && last <= this.last, "a view may only ever shrink");
+    return new ReadOnlyFlatSetView(this.keys, first, last, this.owner);
   }
 
-  view(): ReadOnlyFlatSetView {
-    return new ReadOnlyFlatSetView(this.keys, 0, this.count);
+  narrow(lo: number, hi: number): ReadOnlyFlatSetView {
+    assert.ok((lo >>> 0) <= (hi >>> 0), "Reversed key interval");
+    const last = this.last;
+    const loIdx = lowerBoundU32(this.keys, this.first, last, lo);
+    const hiIdx = upperBoundU32(this.keys, loIdx, last, hi);
+    return new ReadOnlyFlatSetView(this.keys, loIdx, hiIdx, this.owner);
   }
 
   contains(key: number): boolean {
-    return this.view().contains(key);
+    const u = key >>> 0;
+    const last = this.last;
+    const idx = lowerBoundU32(this.keys, this.first, last, u);
+    return idx < last && this.keys[idx] === u;
+  }
+}
+
+export class MutableFlatSetStorage extends MutableKeys {
+  view(): ReadOnlyFlatSetView {
+    return new ReadOnlyFlatSetView(this.keys, 0, this);
   }
 
   insert(key: number): boolean {
     const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, 0, this.count, u);
-    if (idx < this.count && this.keys[idx] === u) return true;
-    if (this.count >= this.capacity) return false;
-    this.keys.copyWithin(idx + 1, idx, this.count);
+    const idx = lowerBoundU32(this.keys, 0, this.size, u);
+    if (idx < this.size && this.keys[idx] === u) return true;
+    if (this.size >= this.capacity) return false;
+    this.keys.copyWithin(idx + 1, idx, this.size);
     this.keys[idx] = u;
-    this.count += 1;
+    this.changeSize(this.size + 1);
     return true;
   }
 
   remove(key: number): boolean {
     const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, 0, this.count, u);
-    if (idx >= this.count || this.keys[idx] !== u) return false;
-    this.keys.copyWithin(idx, idx + 1, this.count);
-    this.count -= 1;
-    this.keys[this.count] = 0;
+    const idx = lowerBoundU32(this.keys, 0, this.size, u);
+    if (idx >= this.size || this.keys[idx] !== u) return false;
+    this.keys.copyWithin(idx, idx + 1, this.size);
+    this.changeSize(this.size - 1);
+    this.keys[this.size] = 0;
     return true;
   }
 
   clear(): void {
     this.keys.fill(0);
-    this.count = 0;
+    this.changeSize(0);
   }
 }
 
@@ -341,310 +361,317 @@ export class MutableFlatSetStorage {
  * Non-owning read-only view over sorted u32 -> V storage (system_containers.md).
  * Enforces monotonic shrink on slice() / narrow() ({FlatViewNarrowing}).
  */
-export class ReadOnlyFlatMapView<V> {
-  private readonly keys: Uint32Array;
+export class ReadOnlyFlatMapView<V> extends FlatWindow {
   private readonly values: readonly (V | undefined)[];
-  private readonly first: number;
-  private readonly last: number;
 
-  constructor(keys: Uint32Array, values: readonly (V | undefined)[], first = 0, last = keys.length) {
-    assert.ok(0 <= first && first <= last && last <= keys.length, "Invalid FlatMapView bounds");
-    this.keys = keys;
+  constructor(keys: Uint32Array, values: readonly (V | undefined)[], first = 0,
+              end: number | FlatShape = keys.length, owner?: FlatShape) {
+    super(keys, first, end, owner);
+    assert.ok(keys.length === values.length, "Mismatched flat map arrays");
     this.values = values;
-    this.first = first;
-    this.last = last;
-  }
-
-  get size(): number {
-    return this.last - this.first;
-  }
-
-  get empty(): boolean {
-    return this.last === this.first;
   }
 
   slice(first: number, last: number): ReadOnlyFlatMapView<V> {
     assert.ok(this.first <= first && first <= last && last <= this.last, "a view may only ever shrink");
-    return new ReadOnlyFlatMapView<V>(this.keys, this.values, first, last);
+    return new ReadOnlyFlatMapView<V>(this.keys, this.values, first, last, this.owner);
   }
 
   narrow(lo: number, hi: number): ReadOnlyFlatMapView<V> {
-    const loIdx = lowerBoundU32(this.keys, this.first, this.last, lo);
-    const hiIdx = upperBoundU32(this.keys, this.first, this.last, hi);
-    return new ReadOnlyFlatMapView<V>(this.keys, this.values, loIdx, Math.max(loIdx, hiIdx));
+    assert.ok((lo >>> 0) <= (hi >>> 0), "Reversed key interval");
+    const last = this.last;
+    const loIdx = lowerBoundU32(this.keys, this.first, last, lo);
+    const hiIdx = upperBoundU32(this.keys, loIdx, last, hi);
+    return new ReadOnlyFlatMapView<V>(this.keys, this.values, loIdx, hiIdx, this.owner);
   }
 
   find(key: number): V | undefined {
     const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, this.first, this.last, u);
-    return idx < this.last && this.keys[idx] === u ? this.values[idx] : undefined;
+    const last = this.last;
+    const idx = lowerBoundU32(this.keys, this.first, last, u);
+    return idx < last && this.keys[idx] === u ? this.values[idx] : undefined;
   }
 }
 
-export class MutableFlatMapStorage<V> {
-  readonly capacity: number;
-  private readonly keys: Uint32Array;
-  private readonly values: (V | undefined)[];
-  private count = 0;
+abstract class SortedMapBuffer<V> extends MutableKeys {
+  protected readonly values: (V | undefined)[];
 
   constructor(capacity: number) {
-    assert.ok(Number.isInteger(capacity) && capacity >= 0, "Invalid FlatMap capacity");
-    this.capacity = capacity;
-    this.keys = new Uint32Array(capacity);
+    super(capacity);
     this.values = new Array<V | undefined>(capacity).fill(undefined);
-  }
-
-  get size(): number {
-    return this.count;
-  }
-
-  at(index: number): { readonly key: number; readonly value: V } {
-    assert.ok(Number.isInteger(index) && index >= 0 && index < this.count, "FlatMap index out of bounds");
-    return { key: this.keys[index]!, value: this.values[index]! };
-  }
-
-  view(): ReadOnlyFlatMapView<V> {
-    return new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this.count);
-  }
-
-  find(key: number): V | undefined {
-    return this.view().find(key);
   }
 
   insert(key: number, value: V): boolean {
     const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, 0, this.count, u);
-    if (idx < this.count && this.keys[idx] === u) {
+    const idx = lowerBoundU32(this.keys, 0, this.size, u);
+    if (idx < this.size && this.keys[idx] === u) {
       this.values[idx] = value;
       return true;
     }
-    if (this.count >= this.capacity) return false;
-    this.keys.copyWithin(idx + 1, idx, this.count);
-    for (let i = this.count; i > idx; i -= 1) {
-      this.values[i] = this.values[i - 1];
-    }
+    if (this.size >= this.capacity) return false;
+    this.keys.copyWithin(idx + 1, idx, this.size);
+    this.values.copyWithin(idx + 1, idx, this.size);
     this.keys[idx] = u;
     this.values[idx] = value;
-    this.count += 1;
+    this.changeSize(this.size + 1);
     return true;
   }
 
   remove(key: number): boolean {
     const u = key >>> 0;
-    const idx = lowerBoundU32(this.keys, 0, this.count, u);
-    if (idx >= this.count || this.keys[idx] !== u) return false;
-    this.keys.copyWithin(idx, idx + 1, this.count);
-    for (let i = idx; i < this.count - 1; i += 1) {
-      this.values[i] = this.values[i + 1];
-    }
-    this.count -= 1;
-    this.keys[this.count] = 0;
-    this.values[this.count] = undefined;
+    const idx = lowerBoundU32(this.keys, 0, this.size, u);
+    if (idx >= this.size || this.keys[idx] !== u) return false;
+    this.keys.copyWithin(idx, idx + 1, this.size);
+    this.values.copyWithin(idx, idx + 1, this.size);
+    this.changeSize(this.size - 1);
+    this.keys[this.size] = 0;
+    this.values[this.size] = undefined;
     return true;
   }
 
   clear(): void {
     this.keys.fill(0);
     this.values.fill(undefined);
-    this.count = 0;
+    this.changeSize(0);
   }
 }
 
-/**
- * fireball::radix_binary_tree_view<u32, V, RadixShift> (system_containers.md, loader_concept.py):
- * O(1) scalar radixTable prefix bounds [table[p], table[p+1]) + O(log n) bounded binary search.
- */
+export class MutableFlatMapStorage<V> extends SortedMapBuffer<V> {
+  at(index: number): { readonly key: number; readonly value: V } {
+    assert.ok(Number.isInteger(index) && index >= 0 && index < this.size, "FlatMap index out of bounds");
+    return { key: this.keys[index]!, value: this.values[index]! };
+  }
+
+  view(): ReadOnlyFlatMapView<V> {
+    return new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this);
+  }
+}
+
+type KeyProjection = (key: number) => number;
+
+function identity(key: number): number { return key; }
+
+function checkShift(shift: number): void {
+  assert.ok(Number.isInteger(shift) && shift >= 0 && shift <= 31, "Invalid radixShift");
+}
+
+/** Borrow sorted projected keys and the K + 1 half-open bucket boundaries. */
 export class ReadOnlyRadixBinaryTreeView<V> {
   private readonly keys: Uint32Array;
-  private readonly values: readonly V[];
-  private readonly mapView: ReadOnlyFlatMapView<V>;
-  readonly radixTable: Uint32Array;
+  private readonly values: readonly (V | undefined)[];
+  private readonly radixTable: Uint32Array;
   readonly radixShift: number;
+  private readonly project: KeyProjection;
 
-  constructor(entries: readonly { readonly key: number; readonly value: V }[], radixShift: number) {
-    assert.ok(Number.isInteger(radixShift) && radixShift >= 0 && radixShift <= 31, "Invalid radixShift");
+  constructor(keys: Uint32Array, values: readonly (V | undefined)[], table: Uint32Array,
+              radixShift: number, project: KeyProjection = identity) {
+    checkShift(radixShift);
+    assert.ok(keys.length === values.length && table[0] === 0 && table[table.length - 1]! <= keys.length);
+    this.keys = keys;
+    this.values = values;
+    this.radixTable = table;
     this.radixShift = radixShift;
-    const sorted = [...entries].sort((a, b) => (a.key >>> 0) - (b.key >>> 0));
-    this.keys = new Uint32Array(sorted.length);
-    this.values = sorted.map((e, i) => {
-      this.keys[i] = e.key >>> 0;
-      return e.value;
-    });
-    this.mapView = new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this.keys.length);
-    if (this.keys.length === 0) {
-      this.radixTable = new Uint32Array([0]);
-      return;
-    }
-    const maxPrefix = this.keys[this.keys.length - 1]! >>> radixShift;
-    this.radixTable = new Uint32Array(maxPrefix + 2);
-    let curPrefix = 0;
-    for (let i = 0; i < this.keys.length; i += 1) {
-      const prefix = this.keys[i]! >>> radixShift;
-      while (curPrefix < prefix) {
-        curPrefix += 1;
-        this.radixTable[curPrefix] = i;
-      }
-    }
-    while (curPrefix <= maxPrefix) {
-      curPrefix += 1;
-      this.radixTable[curPrefix] = this.keys.length;
-    }
+    this.project = project;
   }
 
-  get size(): number {
-    return this.keys.length;
-  }
+  get size(): number { return this.radixTable[this.radixTable.length - 1]!; }
+  get empty(): boolean { return this.size === 0; }
+  get tableLength(): number { return this.radixTable.length; }
 
   find(key: number): V | undefined {
-    const prefix = (key >>> 0) >>> this.radixShift;
-    if (prefix + 1 >= this.radixTable.length) return undefined;
-    const first = this.radixTable[prefix]!;
-    const last = this.radixTable[prefix + 1]!;
-    if (first >= last) return undefined;
-    return this.mapView.slice(first, last).find(key);
+    return this.lookup(key);
   }
 
   findMatching(key: number, predicate: (value: V) => boolean): V | undefined {
-    const u = key >>> 0;
+    return this.lookup(key, predicate);
+  }
+
+  private lookup(key: number, predicate?: (value: V) => boolean): V | undefined {
+    const u = this.project(key >>> 0) >>> 0;
     const prefix = u >>> this.radixShift;
-    if (prefix + 1 >= this.radixTable.length) return undefined;
+    if (prefix + 1 >= this.tableLength) return undefined;
     const first = this.radixTable[prefix]!;
     const last = this.radixTable[prefix + 1]!;
-    if (first >= last) return undefined;
     let idx = lowerBoundU32(this.keys, first, last, u);
     while (idx < last && this.keys[idx] === u) {
-      const v = this.values[idx]!;
-      if (predicate(v)) return v;
-      idx += 1;
+      const value = this.values[idx]!;
+      if (!predicate || predicate(value)) return value;
+      idx++;
     }
     return undefined;
   }
 
-  /**
-   * Interval lookup for half-open [start, end) entities indexed by start offset (loader_concept.py).
-   */
+  /** An interval may start in an earlier bucket. Search all active starts. */
   findInterval(offset: number, getStart: (v: V) => number, getEnd: (v: V) => number): V | undefined {
-    if (this.keys.length === 0) return undefined;
+    assert.equal(this.project, identity, "Interval lookup requires start offsets in natural order");
     const u = offset >>> 0;
-    const idx = upperBoundU32(this.keys, 0, this.keys.length, u) - 1;
-    if (idx < 0 || idx >= this.values.length) return undefined;
+    const idx = upperBoundU32(this.keys, 0, this.size, u) - 1;
+    if (idx < 0) return undefined;
     const entity = this.values[idx]!;
     return getStart(entity) <= u && u < getEnd(entity) ? entity : undefined;
   }
 }
 
-/**
- * B-45: Immutable backing storage for ReadOnlyFlatSetView (`system_containers.md`).
- */
+function assertUnique(keys: Uint32Array): void {
+  for (let i = 1; i < keys.length; i++) assert.notEqual(keys[i - 1], keys[i], "Duplicate flat key");
+}
+
 export class ReadOnlyFlatSetStorage {
-  readonly keys: Uint32Array;
-  readonly view: ReadOnlyFlatSetView;
+  private readonly keys: Uint32Array;
 
   constructor(keys: readonly number[]) {
-    this.keys = Uint32Array.from([...keys].map((k) => k >>> 0).sort((a, b) => a - b));
-    this.view = new ReadOnlyFlatSetView(this.keys, 0, this.keys.length);
+    this.keys = Uint32Array.from(keys).sort();
+    assertUnique(this.keys);
   }
 
   get size(): number { return this.keys.length; }
-  contains(key: number): boolean { return this.view.contains(key); }
-  asView(): ReadOnlyFlatSetView { return this.view; }
+  asView(): ReadOnlyFlatSetView { return new ReadOnlyFlatSetView(this.keys); }
 }
 
-/**
- * B-46: Immutable backing storage for ReadOnlyFlatMapView (`system_containers.md`).
- */
-export class ReadOnlyFlatMapStorage<V> {
-  readonly keys: Uint32Array;
-  readonly values: readonly V[];
-  readonly view: ReadOnlyFlatMapView<V>;
+type Entry<V> = { readonly key: number; readonly value: V };
 
-  constructor(entries: readonly { readonly key: number; readonly value: V }[]) {
-    const sorted = [...entries].sort((a, b) => (a.key >>> 0) - (b.key >>> 0));
-    this.keys = Uint32Array.from(sorted, (e) => e.key >>> 0);
-    this.values = sorted.map((e) => e.value);
-    this.view = new ReadOnlyFlatMapView<V>(this.keys, this.values, 0, this.keys.length);
+abstract class SortedEntries<V> {
+  protected readonly keys: Uint32Array;
+  protected readonly values: readonly V[];
+
+  constructor(entries: readonly Entry<V>[], project: KeyProjection) {
+    const sorted = project === identity ? [...entries] :
+      entries.map(({ key, value }) => ({ key: project(key >>> 0) >>> 0, value }));
+    sorted.sort((a, b) => (a.key >>> 0) - (b.key >>> 0));
+    this.keys = Uint32Array.from(sorted, e => e.key);
+    this.values = sorted.map(e => e.value);
   }
 
   get size(): number { return this.keys.length; }
-  find(key: number): V | undefined { return this.view.find(key); }
-  asView(): ReadOnlyFlatMapView<V> { return this.view; }
 }
 
-/**
- * B-47: Immutable backing storage for ReadOnlyRadixBinaryTreeView (`system_containers.md`).
- */
-export class ReadOnlyRadixBinaryTreeStorage<V> {
-  readonly tree: ReadOnlyRadixBinaryTreeView<V>;
-
-  constructor(entries: readonly { readonly key: number; readonly value: V }[], radixShift: number) {
-    this.tree = new ReadOnlyRadixBinaryTreeView<V>(entries, radixShift);
+export class ReadOnlyFlatMapStorage<V> extends SortedEntries<V> {
+  constructor(entries: readonly Entry<V>[]) {
+    super(entries, identity);
+    assertUnique(this.keys);
   }
 
-  get size(): number { return this.tree.size; }
-  find(key: number): V | undefined { return this.tree.find(key); }
-  asView(): ReadOnlyRadixBinaryTreeView<V> { return this.tree; }
+  asView(): ReadOnlyFlatMapView<V> { return new ReadOnlyFlatMapView(this.keys, this.values); }
 }
 
-/**
- * B-48: Fixed-capacity mutable RadixBinaryTree storage (`system_containers.md`).
- */
-export class MutableRadixBinaryTreeStorage<V> {
-  readonly capacity: number;
-  readonly radixShift: number;
-  private readonly entries: MutableFlatMapStorage<V>;
-  private cached: ReadOnlyRadixBinaryTreeView<V> | null = null;
+/** Immutable indexes allow repeated hashes and derive the table extent once. */
+export class ReadOnlyRadixBinaryTreeStorage<V> extends SortedEntries<V> {
+  private readonly table: Uint32Array;
+  private readonly radixShift: number;
+  private readonly project: KeyProjection;
 
-  constructor(capacity: number, radixShift: number) {
-    assert.ok(Number.isInteger(capacity) && capacity >= 0, "Invalid capacity");
-    assert.ok(Number.isInteger(radixShift) && radixShift >= 0 && radixShift <= 31, "Invalid radixShift");
-    this.capacity = capacity;
+  constructor(entries: readonly Entry<V>[], radixShift: number, project: KeyProjection = identity) {
+    checkShift(radixShift);
+    super(entries, project);
     this.radixShift = radixShift;
-    this.entries = new MutableFlatMapStorage<V>(capacity);
-  }
-
-  get size(): number { return this.entries.size; }
-
-  insert(key: number, value: V): boolean {
-    const ok = this.entries.insert(key, value);
-    if (ok) this.cached = null;
-    return ok;
-  }
-
-  remove(key: number): boolean {
-    const ok = this.entries.remove(key);
-    if (ok) this.cached = null;
-    return ok;
-  }
-
-  private rebuild(): ReadOnlyRadixBinaryTreeView<V> {
-    if (!this.cached) {
-      const list: { key: number; value: V }[] = [];
-      for (let i = 0; i < this.entries.size; i += 1) {
-        const pair = this.entries.at(i);
-        list.push({ key: pair.key, value: pair.value });
-      }
-      this.cached = new ReadOnlyRadixBinaryTreeView<V>(list, this.radixShift);
+    this.project = project;
+    const buckets = this.size === 0 ? 0 : (this.keys[this.size - 1]! >>> radixShift) + 1;
+    this.table = new Uint32Array(buckets + 1);
+    let i = 0;
+    for (let p = 0; p < buckets; p++) {
+      while (i < this.size && (this.keys[i]! >>> radixShift) === p) i++;
+      this.table[p + 1] = i;
     }
-    return this.cached;
   }
 
-  find(key: number): V | undefined { return this.rebuild().find(key); }
-  clear(): void { this.entries.clear(); this.cached = null; }
+  asView(): ReadOnlyRadixBinaryTreeView<V> {
+    return new ReadOnlyRadixBinaryTreeView(this.keys, this.values, this.table, this.radixShift, this.project);
+  }
 }
 
-/**
- * B-49: Immutable packed bit storage (`Bits` in {1, 2, 4}, `system_containers.md`).
- */
-export class ReadOnlyBitStorage {
-  readonly view: BitView;
+/** Fixed backing. Each boundary counts keys whose projected prefix is smaller. */
+export class MutableRadixBinaryTreeStorage<V> extends SortedMapBuffer<V> {
+  readonly radixShift: number;
+  private readonly table: Uint32Array;
+  private readonly project: KeyProjection;
 
-  constructor(bytes: Uint8Array, bits: PackedBits, count?: number) {
-    this.view = new BitView(bytes.slice(), bits, 0, count);
+  constructor(capacity: number, radixShift: number, buckets: number, project: KeyProjection = identity) {
+    checkShift(radixShift);
+    assert.ok(Number.isInteger(buckets) && buckets >= 0 && buckets <= 2 ** (32 - radixShift),
+      "Invalid radix bucket count");
+    super(capacity);
+    this.radixShift = radixShift;
+    this.table = new Uint32Array(buckets + 1);
+    this.project = project;
+  }
+
+  view(): ReadOnlyRadixBinaryTreeView<V> {
+    return new ReadOnlyRadixBinaryTreeView(this.keys, this.values, this.table, this.radixShift, this.project);
+  }
+
+  private shiftAfter(prefix: number, delta: 1 | -1): void {
+    for (let b = prefix + 1; b < this.table.length; b++) this.table[b] = this.table[b]! + delta;
+  }
+
+  override insert(key: number, value: V): boolean {
+    const u = this.project(key >>> 0) >>> 0;
+    const prefix = u >>> this.radixShift;
+    if (prefix + 1 >= this.table.length) return false;
+    const before = this.size;
+    if (!super.insert(u, value)) return false;
+    if (this.size !== before) this.shiftAfter(prefix, 1);
+    return true;
+  }
+
+  override remove(key: number): boolean {
+    const u = this.project(key >>> 0) >>> 0;
+    if (!super.remove(u)) return false;
+    this.shiftAfter(u >>> this.radixShift, -1);
+    return true;
+  }
+
+  override clear(): void {
+    super.clear();
+    this.table.fill(0);
+  }
+}
+
+/** Keep the packed representation and its write capability private, even on a slice. */
+export class ReadOnlyBitView {
+  readonly #fields: BitView;
+
+  constructor(fields: BitView) { this.#fields = fields; }
+
+  size(): number { return this.#fields.size(); }
+  at(index: number): number { return this.#fields.at(index); }
+  slice(first: number, last: number): ReadOnlyBitView {
+    return new ReadOnlyBitView(this.#fields.slice(first, last));
+  }
+}
+
+export class ReadOnlyBitStorage {
+  readonly view: ReadOnlyBitView;
+
+  constructor(bytes: Uint8Array, bits: PackedBits, count = bytes.length * 8 / bits) {
+    this.view = new ReadOnlyBitView(new BitView(new Uint8Array(bytes), bits, 0, count));
   }
 
   get size(): number { return this.view.size(); }
   at(index: number): number { return this.view.at(index); }
-  asView(): BitView { return this.view; }
+  asView(): ReadOnlyBitView { return this.view; }
+}
+
+export class MutableBitStorage {
+  readonly view: BitView;
+
+  constructor(bits: PackedBits, count: number) {
+    assert.ok(bits === 1 || bits === 2 || bits === 4);
+    assert.ok(Number.isSafeInteger(count) && count >= 0);
+    this.view = new BitView(new Uint8Array(Math.ceil(count * bits / 8)), bits, 0, count);
+  }
+
+  get size(): number { return this.view.size(); }
+  put(index: number, value: number): void { this.view.put(index, value); }
+
+  fill(value: number): void {
+    const { bits, storage } = this.view;
+    const mask = (1 << bits) - 1;
+    assert.ok(Number.isInteger(value) && value >= 0 && value <= mask);
+    storage.fill(value * (255 / mask));
+    const used = (this.size * bits) % 8;
+    if (used) storage[storage.length - 1] = storage[storage.length - 1]! & ((1 << used) - 1);
+  }
+
+  clear(): void { this.view.storage.fill(0); }
 }
 
 /**

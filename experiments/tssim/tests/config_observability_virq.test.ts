@@ -146,9 +146,9 @@ test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and hos
   const report = aggregateProfileRecords(logged);
   assert.equal(report.unmatchedExits, 1);
   assert.equal(report.mayContainDroppedRecords, true);
-  assert.deepEqual(report.functions.find(1), { calls: 1, inclusiveTicks: 32n, selfTicks: 16n });
-  assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 16n, selfTicks: 16n });
-  assert.equal(report.edgeCounts.find((1 << 16) | 2), 1);
+  assert.deepEqual(report.functions.view().find(1), { calls: 1, inclusiveTicks: 32n, selfTicks: 16n });
+  assert.deepEqual(report.functions.view().find(2), { calls: 1, inclusiveTicks: 16n, selfTicks: 16n });
+  assert.equal(report.edgeCounts.view().find((1 << 16) | 2), 1);
 });
 
 test("Single EventSink slot supports profiler-only (no 32B ring) and static fan-out when both enabled", () => {
@@ -964,10 +964,10 @@ test("TEST-PROF-10: identical local indices in distinct modules form a non-recur
     assert.deepEqual(records.map(r => r.functionId), [parent, 1, 1, parent]);
     const report = aggregateProfileRecords(records);
     assert.equal(report.functions.size, 2);
-    assert.equal(report.functions.find(parent)?.calls, 1);
-    assert.equal(report.functions.find(1)?.calls, 1);
+    assert.equal(report.functions.view().find(parent)?.calls, 1);
+    assert.equal(report.functions.view().find(1)?.calls, 1);
     assert.equal(report.edgeCounts.size, 1);
-    assert.equal(report.edgeCounts.find(parent * 65536 + 1), 1);
+    assert.equal(report.edgeCounts.view().find(parent * 65536 + 1), 1);
     assert.deepEqual(decodeProfileFunction(parent, sys.config), { moduleId: 1, functionIndex: 1 });
     sys.destroy();
   }
@@ -991,7 +991,7 @@ test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at confi
   assert.deepEqual(records.map(r => r.functionId), [65535, 65535, 65535, 65535]);
   assert.deepEqual(decodeProfileFunction(65535, limits), { moduleId: 255, functionIndex: 255 });
   assert.throws(() => decodeProfileFunction(65536, limits), RangeError);
-  assert.equal(aggregateProfileRecords(records).edgeCounts.find(0xffffffff), 1);
+  assert.equal(aggregateProfileRecords(records).edgeCounts.view().find(0xffffffff), 1);
   assert.throws(() => aggregateProfileRecords([{ ...records[0]!, functionId: 65536 }]), RangeError);
 });
 
@@ -1007,7 +1007,7 @@ test("TEST-PROF-12: complete logs retain all 65 functions and 129 distinct edges
   assert.equal(flat.functions.size, 65);
   assert.equal(flat.edgeCounts.size, 0);
   for (let id = 0; id < 65; id++) {
-    assert.deepEqual(flat.functions.find(id), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+    assert.deepEqual(flat.functions.view().find(id), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
   }
 
   records.length = 0;
@@ -1023,7 +1023,7 @@ test("TEST-PROF-12: complete logs retain all 65 functions and 129 distinct edges
   assert.equal(nested.functions.size, 12);
   assert.equal(nested.edgeCounts.size, 129);
   for (let i = 0; i < 129; i++) {
-    assert.equal(nested.edgeCounts.find(Math.floor(i / 12) * 65536 + i % 12), 1);
+    assert.equal(nested.edgeCounts.view().find(Math.floor(i / 12) * 65536 + i % 12), 1);
   }
 });
 
@@ -1041,8 +1041,8 @@ test("TEST-PROF-13: empty input and a full u16 function table with repeated call
   assert.equal(report.functions.capacity, 65536);
   assert.equal(report.functions.size, 65536);
   assert.equal(report.edgeCounts.capacity, records.length);
-  assert.deepEqual(report.functions.find(0), { calls: 2, inclusiveTicks: 2n, selfTicks: 2n });
-  assert.equal(report.functions.find(65535)?.calls, 1);
+  assert.deepEqual(report.functions.view().find(0), { calls: 2, inclusiveTicks: 2n, selfTicks: 2n });
+  assert.equal(report.functions.view().find(65535)?.calls, 1);
 });
 
 test("TEST-PROF-14: two half-turn calls sum to a full clock turn", () => {
@@ -1052,7 +1052,7 @@ test("TEST-PROF-14: two half-turn calls sum to a full clock turn", () => {
     { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 1, callId: 1, tick32: 0x8000_0001 },
     { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: 1 },
   ]);
-  assert.deepEqual(report.functions.find(1), {
+  assert.deepEqual(report.functions.view().find(1), {
     calls: 2, inclusiveTicks: 0x1_0000_0000n, selfTicks: 0x1_0000_0000n,
   });
 });
@@ -1070,10 +1070,10 @@ test("TEST-PROF-15: nested calls retain distinct inclusive and self totals over 
   }
   const report = aggregateProfileRecords(rows);
   assert.equal(report.unmatchedExits, 0);
-  assert.deepEqual(report.functions.find(1), {
+  assert.deepEqual(report.functions.view().find(1), {
     calls: 5, inclusiveTicks: 5n * 0xc000_0000n, selfTicks: 5n * 0x8000_0000n,
   });
-  assert.deepEqual(report.functions.find(2), {
+  assert.deepEqual(report.functions.view().find(2), {
     calls: 5, inclusiveTicks: 5n * 0x4000_0000n, selfTicks: 5n * 0x4000_0000n,
   });
 });
@@ -1096,10 +1096,10 @@ test("TEST-PROF-16: losing a child exit cannot attach the next call to the aband
   const report = aggregateProfileRecords(records);
   assert.equal(report.unmatchedExits, 1);
   assert.equal(report.functions.size, 2);
-  assert.deepEqual(report.functions.find(3), { calls: 1, inclusiveTicks: 3n, selfTicks: 2n });
-  assert.deepEqual(report.functions.find(4), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+  assert.deepEqual(report.functions.view().find(3), { calls: 1, inclusiveTicks: 3n, selfTicks: 2n });
+  assert.deepEqual(report.functions.view().find(4), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
   assert.equal(report.edgeCounts.size, 1);
-  assert.equal(report.edgeCounts.find(3 * 65536 + 4), 1);
+  assert.equal(report.edgeCounts.view().find(3 * 65536 + 4), 1);
 });
 
 test("TEST-PROF-17: a mismatched function or call ID keeps completed work only", () => {
@@ -1113,9 +1113,9 @@ test("TEST-PROF-17: a mismatched function or call ID keeps completed work only",
     ]);
     assert.equal(report.unmatchedExits, 2);
     assert.equal(report.functions.size, 1);
-    assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+    assert.deepEqual(report.functions.view().find(2), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
     assert.equal(report.edgeCounts.size, 1);
-    assert.equal(report.edgeCounts.find(65536 + 2), 1);
+    assert.equal(report.edgeCounts.view().find(65536 + 2), 1);
   }
 });
 
@@ -1131,10 +1131,10 @@ test("TEST-PROF-18: inconsistent parent time discards all open ancestors", () =>
   ]);
   assert.equal(report.unmatchedExits, 1);
   assert.equal(report.functions.size, 2);
-  assert.deepEqual(report.functions.find(2), { calls: 1, inclusiveTicks: 10n, selfTicks: 10n });
-  assert.deepEqual(report.functions.find(3), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
+  assert.deepEqual(report.functions.view().find(2), { calls: 1, inclusiveTicks: 10n, selfTicks: 10n });
+  assert.deepEqual(report.functions.view().find(3), { calls: 1, inclusiveTicks: 1n, selfTicks: 1n });
   assert.equal(report.edgeCounts.size, 1);
-  assert.equal(report.edgeCounts.find(65536 + 2), 1);
+  assert.equal(report.edgeCounts.view().find(65536 + 2), 1);
 });
 
 test("TEST-PROF-19: accept equal times but reject a full turn of child time", () => {
@@ -1148,7 +1148,7 @@ test("TEST-PROF-19: accept equal times but reject a full turn of child time", ()
     ...records, { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 1, callId: 1, tick32: half },
   ]);
   assert.equal(equal.unmatchedExits, 0);
-  assert.deepEqual(equal.functions.find(1), { calls: 1, inclusiveTicks: BigInt(half), selfTicks: 0n });
+  assert.deepEqual(equal.functions.view().find(1), { calls: 1, inclusiveTicks: BigInt(half), selfTicks: 0n });
   const full = aggregateProfileRecords([
     ...records,
     { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 3, tick32: half },
@@ -1157,9 +1157,9 @@ test("TEST-PROF-19: accept equal times but reject a full turn of child time", ()
   ]);
   assert.equal(full.unmatchedExits, 1);
   assert.equal(full.functions.size, 1);
-  assert.deepEqual(full.functions.find(2), { calls: 2, inclusiveTicks: 4294967296n, selfTicks: 4294967296n });
+  assert.deepEqual(full.functions.view().find(2), { calls: 2, inclusiveTicks: 4294967296n, selfTicks: 4294967296n });
   assert.equal(full.edgeCounts.size, 1);
-  assert.equal(full.edgeCounts.find(65536 + 2), 2);
+  assert.equal(full.edgeCounts.view().find(65536 + 2), 2);
 });
 
 const observed = { enableObservability: true, enableProfiler: false, enableJit: false, enableDebugger: false };
@@ -1330,8 +1330,8 @@ test("TEST-VSOC-78: refusing a second export preserves the continuation and both
       [PROF_LOG_FUNCTION_ENTER, 2, 3], [PROF_LOG_FUNCTION_EXIT, 2, 3],
     ]);
     const report = aggregateProfileRecords(log);
-    assert.equal(report.functions.find(1)?.calls, 1);
-    assert.equal(report.functions.find(2)?.calls, 1);
+    assert.equal(report.functions.view().find(1)?.calls, 1);
+    assert.equal(report.functions.view().find(2)?.calls, 1);
     assert.equal(report.edgeCounts.size, 0);
     assert.equal(report.unmatchedExits, 0);
     const bytes = new Uint8Array(EVENT_HEADER_BYTES + (eventRing?.pendingCount ?? 0) * EVENT_RECORD_BYTES);

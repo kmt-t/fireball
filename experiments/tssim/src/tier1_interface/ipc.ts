@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IPC_KV_BYTES, IPC_KV_SLOTS, KvStorage, KvView, unpackScope, validKvBatch, type KvPair } from "./ipc_kv.ts";
 export type { KvPair } from "./ipc_kv.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import {
   PRINTK_IPC_INVALID_OWNERSHIP,
@@ -306,6 +306,7 @@ export class IpcRouter {
   private readonly printk?: PrintkEventSink;
   private readonly blockPool: SharedBlockPool;
   private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
+  private readonly routesView: ReadOnlyFlatMapView<ServiceRoute[]>;
   private routeCount = 0;
   // Resolve the manager binding once, when building the static route.
   publicationFor?: (uri: string) => (() => boolean) | undefined;
@@ -335,6 +336,7 @@ export class IpcRouter {
     this.printk = printk;
     this.blockPool = new SharedBlockPool(config.maxShmBlocks);
     this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
+    this.routesView = this.routeIndex.view();
     this.byChannel = new Array<ServiceRoute | undefined>(config.maxChannels).fill(undefined);
   }
 
@@ -347,7 +349,7 @@ export class IpcRouter {
   }
 
   private findRoute(uri: string): ServiceRoute | undefined {
-    const bucket = this.routeIndex.find(fnv1a32(uri));
+    const bucket = this.routesView.find(fnv1a32(uri));
     if (!bucket) return undefined;
     for (let i = 0; i < bucket.length; i += 1) {
       if (bucket[i]!.uri === uri) return bucket[i];
@@ -380,7 +382,7 @@ export class IpcRouter {
     }
     const route: ServiceRoute = { uri, serviceRole, channel, begin, published: this.publicationFor?.(uri) };
     const key = fnv1a32(uri);
-    const bucket = this.routeIndex.find(key);
+    const bucket = this.routesView.find(key);
     if (bucket) bucket.push(route);
     else if (!this.routeIndex.insert(key, [route])) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);

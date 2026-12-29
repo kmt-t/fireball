@@ -8,7 +8,8 @@
 
 - **完了**　[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md) に実行順、待機・起床、割り込み世代、登録拒否の試験を対応付け、スケジューラの Python 概念コードを撤去した。共有の並行・活性モデルは維持した。
 - **COOS 完了**　[os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) §3 に移行先とベンチマークの再現手順を記録した。Python の概念コードと測定入口は撤去した。
-- **次はコンテナ**　`flat_view_concept.py` を [low_latency_lookup_bench.py](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py)、IPC、ログの概念コードが使う。依存が解消するまで残す。
+- **コンテナ完了**　[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) §3 に TS 試験と検索ベンチの再現手順を記録した。IPC とログの Python は標準の二分探索で既存の整列済み表を引く。共有していたコンテナと旧ベンチの Python は撤去した。
+- **次は Tier 1 Interface**　Core の残りのコンポーネントには独立した Python 概念コードがない。IPC は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) を使う [select_trace.py](experiments/model_checking/select_trace.py)、[check.mjs](tools/select/check.mjs)、[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の検証経路を先に確認する。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 

@@ -10,12 +10,11 @@ and destination must be fully verified before revoking resource ownership.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Protocol
-
-from docs.components.tier1_core.concepts.flat_view_concept import FlatMapView
 
 BACKS = ["components/tier1_interface/ipc_router.md"]
 
@@ -59,7 +58,7 @@ class OwnershipState(IntEnum):
 
 class IPCMessage:
     """A message owns its sorted (key, value) entries and presents
-    them via non-owning FlatMapView (ipc_router.md {TypeSafeMessaging}) -- no free-form dict payload."""
+    them through a grant-scoped borrow (ipc_router.md {TypeSafeMessaging})."""
 
     def __init__(
         self,
@@ -203,7 +202,10 @@ class BorrowedPayload:
         self._message._check_ownership()
         if self._message._grant is not self._grant:
             raise PermissionError("Expired IPC borrow")
-        return FlatMapView(self._message.entries).find(key)
+        entries = self._message._entries
+        used = self._message._used
+        index = bisect_left(entries, key, hi=used, key=lambda row: row[0])
+        return entries[index][1] if index < used and entries[index][0] == key else None
 
 
 @dataclass(frozen=True)
@@ -344,7 +346,6 @@ class IPCRouter:
         self.resources = resources
         self.slots = derive_slots(entries, capacity, reserved)
         self._registry_entries = entries
-        self.registry = FlatMapView(tuple((uri, i) for i, (uri, _) in enumerate(entries)))
         self.current_task_role = current_task_role
         self.current_task_id = current_task_id
         self.current_service: Instance | None = None
@@ -367,7 +368,9 @@ class IPCRouter:
         return self.current_task_id, self.current_task_role, self.current_service
 
     def service_handle(self, uri: str) -> int | None:
-        return self.registry.find(uri)
+        entries = self._registry_entries
+        index = bisect_left(entries, uri, key=lambda row: row[0])
+        return index if index < len(entries) and entries[index][0] == uri else None
 
     def destination(self, number: int) -> int | None:
         if not 0 <= number < len(self._reverse):
@@ -581,8 +584,7 @@ class IPCRouter:
 # Simulation / Verification Tests
 # ==============================================================================
 
-# Stage 1 test registry: a sorted array searched via FlatMapView --
-# {LowLatencyLookup}/{META_FlatMapIndexed}'s O(log N) claim, backed for real.
+# Stage 1 service handles are indices in the sorted URI table.
 # URI -> Role is many-to-one, not 1:1: "fireball://hal/uart/0" and
 # "fireball://hal/uart/1" each keep their own dedicated handle/channel
 # so two same-type instances never collide on one channel.
@@ -938,17 +940,13 @@ def test_clock_restart() -> None:
     assert fresh.response_code == 202
 
 
-def test_registry_is_a_real_flat_map_view_not_a_dict() -> None:
-    """{LowLatencyLookup}/{META_FlatMapIndexed}: Stage 1 URI lookup must actually be the
-    sorted-array + binary-search flat_map_view, not a plain dict wearing its name."""
+def test_registry_handles_follow_uri_order() -> None:
     router = IPCRouter(_REGISTRY_ENTRIES)
-    registry = router.registry
-    assert isinstance(registry, FlatMapView), (
-        "registry must be a real FlatMapView so the O(log N) claim is backed by the actual mechanism"
-    )
-    assert not isinstance(registry, dict)
-    assert registry.find("fireball://hal/gpio/0") == 1
-    assert registry.find("fireball://nonexistent/service/0") is None
+    for handle, (uri, _) in enumerate(_REGISTRY_ENTRIES):
+        assert router.service_handle(uri) == handle
+    assert router.service_handle("fireball://hal/gpio/0") == 1
+    for missing in ("", "fireball://hal/gpio/1", "fireball://nonexistent/service/0", "z"):
+        assert router.service_handle(missing) is None
 
 
 def _expect_receive_denied(router: IPCRouter) -> None:
@@ -1234,7 +1232,7 @@ if __name__ == "__main__":
     test_shutdown_during_nested_call()
     test_clock_restart()
     test_no_replay_after_device_write()
-    test_registry_is_a_real_flat_map_view_not_a_dict()
+    test_registry_handles_follow_uri_order()
     test_unregistered_uri_is_rejected()
     test_permission_denied()
     test_receive_requires_live_binding()

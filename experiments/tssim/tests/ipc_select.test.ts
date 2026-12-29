@@ -10,6 +10,20 @@ import { HAL_CMD_CLOCK_NOW, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_pl
 const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
 
+test("TEST-IPCR-01: URI lookup preserves channel identities across sorted insertions", () => {
+  const { coos, ipc, runtime, lookup } = fixture();
+  const routes = [
+    ["fireball://hal/gpio/3", 6], ["fireball://hal/gpio/0", 5], ["fireball://hal/gpio/2", 4],
+  ] as const;
+  for (const [name, channel] of routes) {
+    assert.equal(ipc.registerService(name, "hal_gpio", channel), "success");
+  }
+  for (const [name, channel] of routes) assert.equal(lookup(runtime, name), channel);
+  assert.equal(lookup(runtime), 3);
+  assert.deepEqual(coos.runAsTask(runtime, () => ipc.lookupService("fireball://hal/gpio/1")),
+    { ok: false, error: "err_not_found" });
+});
+
 test("TEST-IPCR-17/18: one destination waiter is detached before wake and reusable after reply", () => {
   const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive } = fixture();
   const a = lookup(runtime), b = lookup(debuggerId);

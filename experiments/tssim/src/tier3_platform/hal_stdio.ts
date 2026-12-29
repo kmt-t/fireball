@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IdBitmap } from "../tier1_core/id_bitmap.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { DEFAULT_SYSTEM_CONFIG, validateHalIds, type FixedTaskSlot } from "../tier1_core/config.ts";
-import { fnv1a32, MutableFlatMapStorage, RingBuffer } from "../tier1_core/containers.ts";
+import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcMessage, IpcRouter, RequestFields } from "../tier1_interface/ipc.ts";
@@ -137,6 +137,7 @@ export class StdioHalResolver implements HalResolver {
   readonly #pollIds: IdBitmap;
   private readonly streamClosed: boolean[] = [false, false, false, false, false];
   private readonly interfaces: MutableFlatMapStorage<HalInterfaceEntry[]>;
+  private readonly interfaceView: ReadOnlyFlatMapView<HalInterfaceEntry[]>;
   private readonly deviceRegistry: HalDeviceInfo[] = [];
   readonly uartRings = new UartRingPair(64);
   readonly #deviceIds: IdBitmap;
@@ -166,6 +167,7 @@ export class StdioHalResolver implements HalResolver {
     this.pollableGens = new Uint16Array(maxPollables).fill(1);
     this.#pollIds = new IdBitmap(maxPollables);
     this.interfaces = new MutableFlatMapStorage<HalInterfaceEntry[]>(maxInterfaces);
+    this.interfaceView = this.interfaces.view();
     this.deviceRegistry.push(
       { uri: "fireball://hal/stdout/0", handle: 1, role: "hal_stdout", implemented: true },
       { uri: "fireball://hal/stdin/0", handle: 2, role: "hal_stdout", implemented: true },
@@ -460,7 +462,7 @@ export class StdioHalResolver implements HalResolver {
 
   registerInterface(uri: string, handle: DeviceHandle): void {
     const key = fnv1a32(uri);
-    const bucket = this.interfaces.find(key);
+    const bucket = this.interfaceView.find(key);
     const existing = bucket?.find(entry => entry.uri === uri);
     if (existing) {
       assert.equal(existing.handle, handle, "HAL URI already bound");
@@ -473,7 +475,7 @@ export class StdioHalResolver implements HalResolver {
   }
 
   getInterface(uri: string): Result<DeviceHandle, RecoveryStrategy> {
-    const bucket = this.interfaces.find(fnv1a32(uri));
+    const bucket = this.interfaceView.find(fnv1a32(uri));
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         if (bucket[i]!.uri === uri) return ok(bucket[i]!.handle);

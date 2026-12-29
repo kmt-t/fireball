@@ -1,6 +1,6 @@
 import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { MutableFlatSetStorage } from "../tier1_core/containers.ts";
+import { MutableFlatSetStorage, type ReadOnlyFlatSetView } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type Result, type SchedulerError, type TaskId } from "../tier1_core/types.ts";
 import { activeLeaf, type ExecOutcome, type ExecutionContext } from "../tier2_runtime/execution_context.ts";
@@ -150,6 +150,7 @@ export class Debugger implements ExecutionPlugin {
   private sink: DebuggerSink;
   private readonly assembler: RspFrameAssembler;
   private readonly breakpoints: MutableFlatSetStorage;
+  private readonly breakpointView: ReadOnlyFlatSetView;
   private readonly assertions: MemoryAssertion[] = [];
   readonly assertionViolations: AssertionViolation[] = [];
   private runtime: ExecutionControl | null = null;
@@ -175,6 +176,7 @@ export class Debugger implements ExecutionPlugin {
     this.events = events;
     this.assembler = new RspFrameAssembler(config.debugPacketSize);
     this.breakpoints = new MutableFlatSetStorage(config.maxBreakpoints);
+    this.breakpointView = this.breakpoints.view();
   }
 
   get state(): DebuggerState {
@@ -377,7 +379,7 @@ export class Debugger implements ExecutionPlugin {
       this.skipBreakpointFor = undefined;
       if (skip === this.runtime?.activeExportId) return { kind: "continue" };
     }
-    if (this.breakpoints.contains(ctx.ip)) {
+    if (this.breakpointView.contains(ctx.ip)) {
       this.lastStopSignal = 5;
       this.debugState = "stopped";
       this.emitStop(1);

@@ -61,9 +61,6 @@ class LogResult(IntEnum):
     OVERWRITTEN = 2
 
 
-from docs.components.tier1_core.concepts.flat_view_concept import FlatMapView
-
-
 def _is_one_of(value: str, options: str) -> bool:
     for index in range(len(options)):
         if value == options[index]:
@@ -104,8 +101,7 @@ def format_argument_count(fmt: str) -> int:
 
 class LogDictionary:
     """Simulates a ROM-resident static format string dictionary.
-    Storage ownership is separated: borrows entries storage and performs lookup
-    via non-owning FlatMapView.
+    Borrow the sorted storage for both arity checks and host expansion.
     """
 
     def __init__(self, storage: list[tuple[int, str]] | None = None):
@@ -115,18 +111,20 @@ class LogDictionary:
             self.storage = []
 
         self.argument_counts = bytes(format_argument_count(fmt) for _, fmt in self.storage)
-        self.payload: FlatMapView = FlatMapView(self.storage)
 
-    def argument_count(self, offset: int) -> int:
+    def _index(self, offset: int) -> int:
         index = bisect_left(self.storage, offset, key=lambda entry: entry[0])
         assert index < len(self.storage) and self.storage[index][0] == offset
-        return self.argument_counts[index]
+        return index
+
+    def argument_count(self, offset: int) -> int:
+        return self.argument_counts[self._index(offset)]
 
     def format(self, offset: int, args: tuple[int, ...]) -> str:
         """Host-side expansion only; Logger never calls this on the device path."""
-        argument_count = self.argument_count(offset)
-        fmt = self.payload.find(offset)
-        assert fmt is not None
+        index = self._index(offset)
+        argument_count = self.argument_counts[index]
+        fmt = self.storage[index][1]
         assert len(args) >= argument_count
         return fmt % args[:argument_count]
 
@@ -472,7 +470,7 @@ def test_logger_storage_ownership_separation() -> None:
 
     # Ownership assertion: LogDictionary does not own or clone storage
     assert dictionary.storage is storage
-    assert dictionary.payload.entries is storage
+    assert dictionary.format(0x20, (42,)) == "Status code: 42"
 
     transport = MockHALTransport()
     logger = Logger(transport, dictionary)

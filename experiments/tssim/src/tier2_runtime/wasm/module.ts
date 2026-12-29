@@ -1,7 +1,8 @@
 import {
   BumpArena,
   fnv1a32Bytes,
-  ReadOnlyRadixBinaryTreeView,
+  type ReadOnlyRadixBinaryTreeView,
+  ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
 import { err, FUNCTION_INDEX_NONE, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
@@ -1319,24 +1320,24 @@ export function loadWasmModule(
     const blocksOffset = arenaReserve(arena, blocks.length * ARENA_BLOCK_BYTES, 4);
     const annotationsOffset = arenaReserve(arena, totalAnnBytes, 1);
 
-    const exportIndex = new ReadOnlyRadixBinaryTreeView<ExportEntry>(
+    const exportIndex = new ReadOnlyRadixBinaryTreeStorage<ExportEntry>(
       exports.map((e) => ({ key: fnv1a32Bytes(bytes, e.nameOffset, e.nameOffset + e.nameLength), value: e })),
       28,
-    );
-    const importIndex = new ReadOnlyRadixBinaryTreeView<ImportEntry>(
+    ).asView();
+    const importIndex = new ReadOnlyRadixBinaryTreeStorage<ImportEntry>(
       imports.map((im) => ({
         key: hashImportPairBytes(bytes, im.moduleOffset, im.moduleLength, im.nameOffset, im.nameLength),
         value: im,
       })),
       28,
-    );
-    const entityOffsetIndex = new ReadOnlyRadixBinaryTreeView<DecodedEntity>(
+    ).asView();
+    const entityOffsetIndex = new ReadOnlyRadixBinaryTreeStorage<DecodedEntity>(
       entities.slice(0, entitiesLen).map((ent) => ({ key: ent.startOffset, value: ent })),
       4,
-    );
+    ).asView();
     const radixBytes =
       (exportIndex.size + importIndex.size + entityOffsetIndex.size) * ARENA_RADIX_ENTRY_BYTES +
-      (exportIndex.radixTable.length + importIndex.radixTable.length + entityOffsetIndex.radixTable.length) * ARENA_RADIX_BUCKET_BYTES;
+      (exportIndex.tableLength + importIndex.tableLength + entityOffsetIndex.tableLength) * ARENA_RADIX_BUCKET_BYTES;
     const radixOffset = arenaReserve(arena, radixBytes, 4);
     // Instance storage belongs to this same load. No charge for a provider's slots.
     const globalValuesOffset = globalsLen ? arenaReserve(arena, globalsLen * GLOBAL_VALUE_BYTES, 8) : null;

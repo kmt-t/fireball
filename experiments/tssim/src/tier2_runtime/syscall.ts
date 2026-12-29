@@ -1,4 +1,4 @@
-import { fnv1a32, MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import type { Result, TaskId } from "../tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage, type IpcRouter, type IpcStatus } from "../tier1_interface/ipc.ts";
 import { IPC_KV_BYTES, IPC_SCOPE_RESOURCE_U32, readKvBatch } from "../tier1_interface/ipc_kv.ts";
@@ -96,17 +96,19 @@ interface HostCallEntry {
 
 export class HostCallBridge {
   private readonly index: MutableFlatMapStorage<HostCallEntry[]>;
+  private readonly indexView: ReadOnlyFlatMapView<HostCallEntry[]>;
   private readonly maxHandlers: number;
   private count = 0;
 
   constructor(maxHandlers = 64) {
     this.maxHandlers = maxHandlers;
     this.index = new MutableFlatMapStorage<HostCallEntry[]>(maxHandlers);
+    this.indexView = this.index.view();
   }
 
   register(moduleName: string, fieldName: string, handler: HostCallHandler, signature?: FuncType): void {
     const key = fnv1a32(`${moduleName}\0${fieldName}`);
-    const bucket = this.index.find(key);
+    const bucket = this.indexView.find(key);
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         const e = bucket[i]!;
@@ -127,7 +129,7 @@ export class HostCallBridge {
   }
 
   getSignature(moduleName: string, fieldName: string): FuncType | undefined {
-    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    const bucket = this.indexView.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (!bucket) return undefined;
     for (let i = 0; i < bucket.length; i += 1) {
       const e = bucket[i]!;
@@ -137,7 +139,7 @@ export class HostCallBridge {
   }
 
   setSignature(moduleName: string, fieldName: string, signature: FuncType): void {
-    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    const bucket = this.indexView.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (!bucket) return;
     for (let i = 0; i < bucket.length; i += 1) {
       const e = bucket[i]!;
@@ -156,7 +158,7 @@ export class HostCallBridge {
     callerTaskId?: TaskId,
     caller?: ExecutionContext,
   ): Result<HostCallResult, string> {
-    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    const bucket = this.indexView.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
         const e = bucket[i]!;
@@ -169,7 +171,7 @@ export class HostCallBridge {
   }
 
   has(moduleName: string, fieldName: string): boolean {
-    const bucket = this.index.find(fnv1a32(`${moduleName}\0${fieldName}`));
+    const bucket = this.indexView.find(fnv1a32(`${moduleName}\0${fieldName}`));
     if (!bucket) return false;
     for (let i = 0; i < bucket.length; i += 1) {
       const e = bucket[i]!;

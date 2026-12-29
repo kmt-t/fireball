@@ -1,7 +1,7 @@
 import type { BufferDirection, HalBufferPhase } from "./hal.ts";
 import assert from "node:assert/strict";
 import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio } from "../tier1_core/config.ts";
-import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
 
 /**
@@ -339,6 +339,7 @@ export class VmmioMappings {
   readonly virq?: RegisterReader;
   vdmaHandler?: VdmaHandler;
   readonly ptes: MutableFlatMapStorage<number>;
+  readonly pteView: ReadOnlyFlatMapView<number>;
   readonly tlbVpns: Int32Array;
   readonly tlbMask: number;
   readonly maxShmHandles: number;
@@ -355,6 +356,7 @@ export class VmmioMappings {
     assert.equal(!!ipcr, !!virq);
     assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
     this.ptes = new MutableFlatMapStorage<number>(maxPtes);
+    this.pteView = this.ptes.view();
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
     this.tlbMask = tlbSize - 1;
     // ID 0 is the sole HAL loan. SHM uses its allocator slot; remaining IDs name platform resources.
@@ -422,7 +424,7 @@ export class VmmioSpace {
   #setHalPhase(binding: MemoryBinding, phase: HalBufferPhase): void {
     assert.ok(binding === this.#bindings.memory[0] && binding.loanLimit !== undefined);
     const vpn = binding.firstVpn;
-    const old = this.#mappings.ptes.find(vpn);
+    const old = this.#mappings.pteView.find(vpn);
     assert.ok(old !== undefined && (old >>> 20) === 0);
     const owner = old & 255;
     const tx = !!(binding.loanLimit & PTE_WRITE);
@@ -504,14 +506,14 @@ export class VmmioSpace {
               limit: number, flags: number, current: NonNullable<MemoryBinding["readOwner"]>): boolean {
     const owner = current(id);
     if (!owner || (flags & ~limit) || (id !== 0 && !(flags & (PTE_READ | PTE_WRITE))) ||
-        this.#mappings.ptes.find(base >>> 12) !== undefined) return false;
+        this.#mappings.pteView.find(base >>> 12) !== undefined) return false;
     return this.#install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
   }
 
   #endDeviceLoan(id: number, owner: TaskId): boolean {
     const b = this.#bindings.memory[id];
     if (!owner || b?.loanLimit === undefined) return false;
-    const word = this.#mappings.ptes.find(b.firstVpn);
+    const word = this.#mappings.pteView.find(b.firstVpn);
     if (word === undefined || (word >>> 20) !== id || (word & 255) !== owner) return false;
     this.#removeBinding(id, id === this.platformId);
     return true;
@@ -525,7 +527,7 @@ export class VmmioSpace {
         (first >>> 16) !== ((first + count - 1) >>> 16) ||
         ptes.size - previous + count > ptes.capacity) return false;
     for (let i = 0; i < count; i++) {
-      const word = ptes.find(first + i);
+      const word = this.#mappings.pteView.find(first + i);
       if (word !== undefined && (word >>> 20) !== id) return false;
     }
     return true;
@@ -605,7 +607,7 @@ export class VmmioSpace {
       return this.#bindings.tlbEntries[idx];
     }
     this.#mappings.tlbMisses += 1;
-    const word = this.#mappings.ptes.find(vpn);
+    const word = this.#mappings.pteView.find(vpn);
     if (word === undefined) return undefined;
     const binding = this.#bindings.memory[word >>> 20];
     const page = (word >>> 12) & 255;
@@ -650,7 +652,7 @@ export class VmmioSpace {
     const binding = this.#bindings.memory[id];
     if (!binding?.allocation) return undefined;
     const base = binding.firstVpn * VMMIO_PAGE_SIZE;
-    const word = this.#mappings.ptes.find(binding.firstVpn)!;
+    const word = this.#mappings.pteView.find(binding.firstVpn)!;
     const previous = { allocation: binding.allocation, owner: word & 255 };
     const flags = (word >>> 8) & 15;
     const perms = { read: !!(flags & PTE_READ), write: !!(flags & PTE_WRITE), exec: !!(flags & PTE_EXEC) };

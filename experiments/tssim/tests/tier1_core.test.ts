@@ -378,23 +378,23 @@ test("CoosKernel waitUntil wakes after deadline and waitEvent wakes on signalEve
 
 test("Storage containers and StaticVector enforce fixed capacities and lookups", () => {
   const fset = new ReadOnlyFlatSetStorage([30, 10, 20]);
-  assert.equal(fset.contains(20), true);
-  assert.equal(fset.contains(99), false);
+  assert.equal(fset.asView().contains(20), true);
+  assert.equal(fset.asView().contains(99), false);
 
   const fmap = new ReadOnlyFlatMapStorage([{ key: 5, value: "five" }, { key: 2, value: "two" }]);
-  assert.equal(fmap.find(5), "five");
-  assert.equal(fmap.find(3), undefined);
+  assert.equal(fmap.asView().find(5), "five");
+  assert.equal(fmap.asView().find(3), undefined);
 
   const rtree = new ReadOnlyRadixBinaryTreeStorage([{ key: 0x100, value: "a" }, { key: 0x200, value: "b" }], 4);
-  assert.equal(rtree.find(0x200), "b");
+  assert.equal(rtree.asView().find(0x200), "b");
 
-  const mrtree = new MutableRadixBinaryTreeStorage<string>(2, 4);
+  const mrtree = new MutableRadixBinaryTreeStorage<string>(2, 4, 1);
   assert.equal(mrtree.insert(1, "x"), true);
   assert.equal(mrtree.insert(2, "y"), true);
   assert.equal(mrtree.insert(3, "z"), false);
-  assert.equal(mrtree.find(2), "y");
+  assert.equal(mrtree.view().find(2), "y");
   assert.equal(mrtree.remove(1), true);
-  assert.equal(mrtree.find(1), undefined);
+  assert.equal(mrtree.view().find(1), undefined);
 
   const rbits = new ReadOnlyBitStorage(Uint8Array.of(0b10_01_11_00), 2, 4);
   assert.equal(rbits.size, 4);

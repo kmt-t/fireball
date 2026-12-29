@@ -167,6 +167,67 @@ theorem bitSet_get_same (b : BitVecFn) (i : Nat) (v : Bool) :
 theorem bitSet_get_other (b : BitVecFn) (i j : Nat) (v : Bool) (h : j ≠ i) :
     bitSet b i v j = b j := by simp [bitSet, h]
 
+namespace FlatSearch
+
+/-- Half-open binary search. The predicate marks the prefix to skip.
+    Running out of comparisons before convergence is observable. -/
+def boundary (skip : Nat → Bool) (first last : Nat) : Nat → Option Nat
+  | 0 => if first = last then some first else none
+  | fuel + 1 =>
+    if first = last then some first else
+    let mid := first + (last - first) / 2
+    if skip mid then boundary skip (mid + 1) last fuel
+    else boundary skip first mid fuel
+
+/-- For lower and upper bounds on a sorted view, skip is respectively
+    key[i] < query and key[i] ≤ query. No assumption outside the view. -/
+theorem boundary_exact (skip : Nat → Bool) (first last cut fuel : Nat)
+    (lo : first ≤ cut) (hi : cut ≤ last)
+    (partitioned : ∀ i, first ≤ i → i < last → (skip i = true ↔ i < cut))
+    (budget : last - first < 2 ^ fuel) :
+    boundary skip first last fuel = some cut := by
+  induction fuel generalizing first last with
+  | zero =>
+    rw [Nat.pow_zero] at budget
+    simp [boundary, show first = last by omega, show last = cut by omega]
+  | succ fuel ih =>
+    rw [Nat.pow_succ] at budget
+    rw [boundary]
+    split
+    · congr; omega
+    · let mid := first + (last - first) / 2
+      have h := partitioned mid (by unfold mid; omega) (by unfold mid; omega)
+      unfold mid at h
+      simp only [h]
+      split
+      · apply ih
+        · omega
+        · exact hi
+        · exact fun i a b => partitioned i (by omega) b
+        · omega
+      · apply ih
+        · exact lo
+        · omega
+        · exact fun i a b => partitioned i a (by omega)
+        · omega
+
+example : boundary (fun i => decide (i < 5)) 2 8 3 = some 5 := by decide
+example : boundary (fun _ => false) 2 8 2 = none := by decide
+
+/-- Entry b counts the projected prefixes strictly below b, including
+    the terminal boundary at the number of buckets. -/
+def bucketStart (prefixes : List Nat) (b : Nat) : Nat :=
+  prefixes.countP (fun p => decide (p < b))
+
+/-- Inserting prefix p advances precisely the boundaries after p.
+    Reading the equality backwards gives the deletion rule. -/
+theorem bucket_insert (left right : List Nat) (p b : Nat) :
+    bucketStart (left ++ p :: right) b =
+      bucketStart (left ++ right) b + (if p < b then 1 else 0) := by
+  by_cases h : p < b <;> simp [bucketStart, List.countP_append, h] <;> omega
+
+end FlatSearch
+
 /-! COOS task removal, after IPC cancellation has woken affected senders
     and before the supervisor may register a replacement. -/
 namespace Coos

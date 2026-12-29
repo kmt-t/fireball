@@ -1,7 +1,7 @@
 # 静的コンテナ語彙 コンポーネント設計書 {VERIFY_BENCHMARK} {VERIFY_LLM}
 <!-- evidence:
-     benchmark: ../tier1_interface/benchmarks/low_latency_lookup_bench.py
-     concept: concepts/flat_view_concept.py
+     benchmark: experiments/tssim/benchmarks/low_latency_lookup_bench.ts
+     implementation: experiments/tssim/src/tier1_core/containers.ts
      test: docs/qa/tier1_core/system_containers_test_spec.md
 -->
 
@@ -27,7 +27,7 @@
 <!-- traceability: {GLOBAL_Policy_Memory} {GLOBAL_StaticScalability} {META_NoStdVector} {OneRuntimeOneGuest} -->
 メモリ所有権とビューを厳格に分離し、要素の追加（`insert`）や削除（`remove`）等の変更操作はすべて **可変ストレージ（Mutable Storage）** の責務とする。非所有ビュー（View）は探索・走査に専念し、一切の変更操作を提供しない。また、下位互換用のエイリアスは全廃し、正規のクラス名のみを直接使用する。
 
-所有権は単一のストレージインスタンスだけが持つ。ストレージ所有側は同じ実体を指すviewをメンバとして二重保持せず、必要な処理の呼び出し時に借用する。別インスタンスが所有ストレージを検索する場合だけ、所有者から非所有viewを受け取る。view単独を所有型として扱ったり、同じ実体に複数の所有者を作ったりしてはならない。
+所有権は単一の Storage が持つ。Storage 自身は View をメンバとして重複保持しない。検索する側は Storage の生存期間内で全体 View を借用し、繰り返し検索する経路では同じ View を再利用できる。
 
 | 種類 | ReadOnly Storage | Mutable Storage | 非所有 ReadOnly View |
 | :--- | :--- | :--- | :--- |
@@ -35,7 +35,7 @@
 | **FlatMap** | `ReadOnlyFlatMapStorage<K, V>` | `MutableFlatMapStorage<K, V>` | `ReadOnlyFlatMapView<K, V>` |
 | **RadixBinaryTree** | `ReadOnlyRadixBinaryTreeStorage<V>` | `MutableRadixBinaryTreeStorage<V>` | `ReadOnlyRadixBinaryTreeView<V>` |
 
-Storage は実体を単独で所有し、生成時および変更時にキー順を維持する。RadixBinaryTree の Storage はソート済みエントリに加えて Radix Table も更新する。View は Storage の実体を借用し、`find`、`contains`、`slice`、`narrow` だけを提供する。検索メソッドを Storage に追加せず、Mutable View も定義しない。
+Storage は生成時および変更時にキー順を維持する。RadixBinaryTree の Storage は整列済みエントリに加えて Radix Table も更新する。検索・絞り込みは各 View の責務とし、Storage に検索メソッドを追加しない。
 
 `BitView`、`ReadOnlyBitStorage`、`MutableBitStorage`、`RingBuffer`、`StaticVector` はこの検索コンテナ行列の対象外であり、密な状態表または順序付き逐次コンテナとして独立に定義する。
 
@@ -44,7 +44,9 @@ Storage は実体を単独で所有し、生成時および変更時にキー順
 - **有効エントリカウンタ (`count`)**: バッファ内に格納されている有効なエントリ数を整数値で追跡する（`0 ≤ count ≤ Capacity`）。
 - **容量上限到達時の動作**: 未登録キーの `insert` 呼び出し時、`count ≥ Capacity` であればメモリ再確保を行わず即座に `false` を返却する。既存キーの更新は `count` を増加させずインプレースで上書きし `true` を返却する。
 - **インプレースシフト削除とスロットクリア**: 要素削除時はバッファ内で要素をインプレースで前方にシフトし、空いた末尾スロットは即座に初期値へクリアして `count` をデクリメントする。
-- **非所有 View への動的追従**: 借用中の View は、Mutable Storage の内部固定バッファの先頭 `count` 要素（有効スパン）をゼロコピーで直接参照するため、Storage 側の追加・削除・シフトが即座に View に反映される。記憶域の再確保を許すと、借用中のViewが更新前のバッファを指し続けるおそれがある。
+- **全体 View の追従**　可変 Storage が貸し出す全体 View は、常に固定バッファの先頭 `count` 要素を参照する。追加・削除・シフト・全消去を反映し、実体を複製しない。
+- **部分 View の失効**　可変 map / set から `slice`・`narrow` で切り出した区間は、多段の切り出しも含め、キー追加・削除の成功時と全消去時に失効する。件数が戻っても復活しない。失効後の検索、再絞り込み、件数・空判定は契約違反として assert で検出する。既存値の更新は部分 View に反映する。重複挿入、満杯拒否、不在キーの削除では失効しない。
+- **可変 Radix の上限**　エントリ容量と別にバケット数 $K$ を構築時に指定し、境界表を $K+1$ 要素で固定する。射影後の基数 $p$ が $K$ 以上なら挿入は状態を変えず `false`、検索と削除は不在とする。
 - **アロケータからのメモリ供給とライフサイクル管理 (`OneRuntimeOneGuest`)**:
   各ストレージコンテナは、外部から渡された連続メモリ領域（`std::span` またはアロケータにより切り出されたバッファスライス）を受け取ってゼロアロケーションで初期化できる。ストレージのメモリ供給とライフサイクルは、使用する層（ゲストまたはシステム基盤）に応じて以下のように直交分離される。
   - **ゲスト層（WASMモジュール内）**: 1ランタイム1ゲスト原則（`OneRuntimeOneGuest`）のもと、モジュールロード時に親ランタイムの専用バンプアロケータから各コンテナの裏打ちストレージ（RAM/XN）が順次切り出される。モジュール破棄時は個別オブジェクトの破棄走査を行わず、アリーナごと $O(1)$ で一括解放される。
@@ -61,9 +63,9 @@ C++23 標準の `std::flat_map` / `std::flat_set` はコンテナアダプタで
 
 ### 3.1 データ構造
 <!-- traceability: {META_FlatMapIndexed} {META_BinarySearch} {GLOBAL_StaticScalability} -->
-- **`flat_map_view<Key, Value>`**: **AoS（Array of Structures）構造**を採用し、昇順ソート済みのエントリ配列（`std::span<const flat_map_entry<Key, Value>>`）の非所有ビューで構成される疎マップ。キーと値のペアを単一配列で連続保持し、C++ 標準の `std::sort`（`constexpr` 対応）や `std::lower_bound` をそのまま利用できる。保持メンバは単一スパン（ポインタと長さの計 2 ワード = 1組）のみであり、レジスタ渡しに最適化されている。
+- **`flat_map_view<Key, Value>`**: **AoS（Array of Structures）構造**を採用し、昇順ソート済みのエントリ配列（`std::span<const flat_map_entry<Key, Value>>`）の非所有ビューで構成される疎マップ。キーと値のペアを単一配列で連続保持し、C++ 標準の `std::sort`（`constexpr` 対応）や `std::lower_bound` をそのまま利用できる。
 - **`flat_set_view<Key>`**: 昇順ソート済みのキー列のみを指す非所有ビュー。所属判定を行う。
-- **`radix_binary_tree_view<Key, Value, RadixShift>`**: 基数テーブル（Radix Table / $O(1)$ スカラー開始インデックス配列：サイズ $K+1$、バケット $p$ の区間は `[table[p], table[p+1]]`）とソート済みエントリ配列の局所二分探索をカプセル化した多段索引ビュー。
+- **`radix_binary_tree_view<Key, Value, RadixShift>`**: 基数テーブル（Radix Table / $O(1)$ スカラー開始インデックス配列：サイズ $K+1$、バケット $p$ の区間は `[table[p], table[p+1])`）とソート済みエントリ配列の局所二分探索をカプセル化した多段索引ビュー。
 - **`bit_view<Bits>`**: 1 要素が 1 バイト未満の密なビット詰め表を指す非所有ビュー。添字で直接読み書きする。
 
 ### 3.2 内部ブロック図
@@ -101,7 +103,7 @@ graph LR
 
 #### 疎マップビュー（flat_map_view）
 <!-- traceability: {META_BinarySearch} {META_ZeroCostAbstraction} {META_FlatMapIndexed} -->
-AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, Value) ペア配列に対する非所有ビュー。粗索引による範囲絞り込みと二分探索を合成し、$O(\log N)$ でキーを特定して対応する値を取り出す。キーと値を単一配列で連続保持するため、値の型やサイズに関わらず保持メンバは単一スパン（ポインタと長さの計2ワード）のみで済み、レジスタ渡しに最適化される。
+AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, Value) ペア配列に対する非所有ビュー。粗索引による範囲絞り込みと二分探索を合成し、$O(\log N)$ でキーを特定して対応する値を取り出す。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -112,7 +114,7 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 ソート済みキー列のみに対する非所有ビュー。値列を持たない。
 
 **型分離の設計理由と不変条件 (`{FlatSetViewIndependent}`)**: {FlatSetViewIndependent} <!-- definition: {FlatSetViewIndependent} -->
-`flat_set_view` を `flat_map_view` のダミー値付き特殊形として実装せず独立した型としているのは、不要な値列ポインタの保持によるメモリおよびレジスタ浪費を完全に防ぐためである。キー配列のポインタと長さ（計2ワード）のみで構成する。物理引数レジスタへの割当は対象ABIに従い、ARMv8-MではTBDとする。
+`flat_set_view` を `flat_map_view` のダミー値付き特殊形として実装せず独立した型としているのは、不要な値列ポインタの保持によるメモリおよびレジスタ浪費を完全に防ぐためである。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -121,7 +123,7 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 **共通の不変条件（map / set）**: キー区間の要素は狭義単調増加であり、重複キーは存在しない。この不変条件が二分探索の正当性を与える。ビューの生成元がこれを破った場合の挙動は未定義である。
 
 **共通の設計上の性質（map / set）**:
-- **ゼロコスト**: 実体はポインタと長さのみ（map も set も 1 組 = 2ワード）。所有も確保も行わず、引数レジスタへの載せ方は対象ABIに依存し、ARMv8-MではTBDとする。
+- **借用の表現**　C++ の不変な範囲は単一スパン（ポインタと長さ）で表す。可変 Storage では全体 View が現在の件数を参照し、部分 View は取得時の構造変更世代を照合する。TS はキー列と値列を分けて借用する。いずれも集合には値列を持たせない。
 - **合成可能**: 絞り込み操作は同じビュー型を返すため、粗索引による絞り込みを多段に重ねられる。
 - **添字の取り違えを型で防ぐ**: 生の開始・終了インデックス対を返す設計では、呼び出し側が誤った配列と組み合わせても検出できない。ビューは区間を 1 つの値として束ねるため、この誤りが表現できない。
 
@@ -235,6 +237,7 @@ template <class Key, class Value, std::size_t Capacity>
 struct mutable_flat_map_storage {
   std::array<flat_map_entry<Key, Value>, Capacity> entries{};
   std::size_t count{0};
+  std::size_t revision{0};  // 部分ビューの失効判定用
 
   // constexpr 標準ソート（std::sort で entries をキー昇順に並び替え）
   constexpr auto sort() noexcept -> mutable_flat_map_storage&;
@@ -257,14 +260,15 @@ struct mutable_flat_map_storage {
 <!-- traceability: {META_BinarySearch} {LowLatencyLookup} {GLOBAL_StrictMemoryLimit} {META_ZeroCostAbstraction} -->
 - **疎なキーの検索**: `FlatMapView` と `FlatSetView` は、現在のビューに含まれる昇順のキーを二分探索する。現在のビューの要素数を $n$ とすると、検索の計算量は $O(\log n)$ である。全件ビューでは $n=N$ となる。
 - **キー範囲による絞り込み**: `narrow(lo, hi)` は現在のビュー内で境界を二分探索し、該当する非所有サブビューを返す（`{FlatViewNarrowing}`）。 <!-- definition: {FlatViewNarrowing} --> 返されたビューに対する検索は、そのサブビューの要素数を $n$ として $O(\log n)$ である。再度の絞り込みは現在のビュー内で行い、除外済みの要素を復元しない。
-- **Radix検索**: `RadixBinaryTreeView` は Radix Table からキーに対応する区間を $O(1)$ で求め、その区間の要素だけを二分探索する。区間の要素数を $n$ とすると検索は $O(\log n)$ であり、$n$ は全体件数 $N$ 以下である。ハッシュ衝突候補の照合用に同キー全件を返す `find_all`（または述語付き走査）と、ROM ファイル位置等の半開区間 `[start, end)` を逆引きする `find_interval` を備える（参照: [`loader_concept.py`](docs/components/tier2_runtime/concepts/loader_concept.py)）。
+- **Radix 索引の更新**　整列・登録・削除・検索で同一のキー射影を使う。射影は対象キーを区別できる安定した変換とし、元キー順の保存は不要とする。基数は射影した符号なしキーを `RadixShift` ビット右シフトして得る。境界 `table[b]` は基数が $b$ 未満のエントリ数である。基数 $p$ の追加・削除では $b>p$ の境界のみを 1 増減する。値の更新時は境界を変えない。全消去で境界をすべて 0 にする。
+- **Radix 検索**　基数表から $O(1)$ で得た半開区間だけを二分探索する。区間の要素数を $n$ として $O(\log n)$ とし、検索中に表の再構築や整列を行わない。不変索引では同じハッシュを持つ候補を許し、一致範囲内で述語を適用する。ROM の `find_interval` は開始位置の恒等射影を使う。区間がバケットをまたぐため、開始位置列全体から検索位置以下の最後の開始位置を求め、終端を含まないことを検査する。
 - **ビット詰めアクセス**（`{PackedBitView}`） <!-- definition: {PackedBitView} --> 構築条件は `Bits ∈ {1, 2, 4}`、`origin % Bits = 0`、`origin + count * Bits ≤ 8 * storage.size()` とする。位置と要素数は非負整数とし、範囲検査では算術オーバーフローを許さない。論理添字 `i < count` の開始位置 `bit = origin + i * Bits` は幅の倍数で、幅は 8 を割り切る。従って `(bit % 8) + Bits ≤ 8` が成立し、要素は `byte = bit >> 3` の 1 バイトに収まる。`slice(first, last)` は原点を `first * Bits` 進め、要素数を `last - first` とするため、条件を保存する。
 - **AoS 標準ソートと二分探索 (Standard Sort & Binary Search)**: 自前のソート関数（連動ヒープソート等）を再実装せず、C++ 標準の `std::sort` と射影付き `std::lower_bound` を利用する。`std::sort` は C++20 の `constexpr` に対応する。
 
 - **小規模表**: 追加の索引メモリを必要としない `FlatMapView` の二分探索を用いる。データ件数だけからキャッシュライン数やキャッシュミスの有無は断定せず、Radix Table の効果とメモリコストは対象環境で測定して判断する。
 - **検索方式の選択**: 読み取り量とエントリ数が大きく、全域二分探索が広い範囲を読む表には `RadixBinaryTreeView` を使い、基数表で狭い連続範囲へ絞ってキャッシュ汚染を抑える。エントリ数が小さい表は基数表を持たず `FlatMapView` の二分探索を使う。アクセス局所性がある固定表は、キーをXOR折りたたみして選ぶダイレクトマップキャッシュを併用する。
 
-実行可能な参照実装と検証テストは [`flat_view_concept.py`](docs/components/tier1_core/concepts/flat_view_concept.py) を参照。ビット詰めの近傍非破壊性、非バイト境界での `slice`、絞り込みの単調縮小性、集合の所属判定、JIT 検索経路をテストで固定している。
+[containers.ts](experiments/tssim/src/tier1_core/containers.ts) の探索範囲、実体参照回数、借用とビット操作の検査は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) に対応付ける。
 
 ### 4.2 状態遷移図
 
@@ -316,7 +320,7 @@ sequenceDiagram
 | 事前条件 | 開始が終了以下であり、両者が現在の区間内にあること（デバッグビルドでアサート） |
 | 補足 | `bit_view` では開始添字にバイト境界の制約を課さない。ビット原点が端数を吸収する |
 | エラー時の挙動 | 区間外指定はプログラミングエラーとして扱い、リリースビルドでは未定義動作を避けるため現在の区間へクランプする |
-| 単調縮小不変条件 | **設計理由と不変条件 (`{FlatViewNarrowing}`)**: ビューのスライスおよびナローイングは親ビューの区間（`[self.first, self.last]`）を単調縮小（縮小または同等）させることのみを許可し、親の境界外（`first < self.first` または `last > self.last`）を指定した拡張は例外またはアサーション違反により厳格に遮断される。ビューが親スパンの境界を超えて拡張できると、外部メモリ領域への不正アクセス（バッファオーバーラン）を引き起こすため、ビューの縮小性を静的不変条件として強制する。 {FlatViewNarrowing} |
+| 単調縮小不変条件 | **設計理由と不変条件 (`{FlatViewNarrowing}`)**: ビューのスライスおよびナローイングは親ビューの区間（`[self.first, self.last)`）を単調縮小（縮小または同等）させることのみを許可し、親の境界外（`first < self.first` または `last > self.last`）を指定した拡張は例外またはアサーション違反により厳格に遮断される。ビューが親スパンの境界を超えて拡張できると、外部メモリ領域への不正アクセス（バッファオーバーラン）を引き起こすため、ビューの縮小性を静的不変条件として強制する。 {FlatViewNarrowing} |
 
 #### 区間内探索（find）
 <!-- traceability: {META_BinarySearch} {LowLatencyLookup} -->
@@ -351,6 +355,8 @@ sequenceDiagram
 | 期待する結果 | 単一バイトのロードとシフト・マスクで完了する |
 | 事前条件 | 添字が区間内であること。`put` の値が `Bits` に収まること（デバッグビルドでアサート） |
 | 不変条件 | 隣接要素のビットを破壊しないこと。`put` は読み出し・マスク・書き戻しを 1 バイト内で完結させる |
+
+`ReadOnlyBitStorage` は初期バイト列を所有し、部分範囲を含めて読取りだけを許す。`MutableBitStorage` は構築時に論理要素数分の記憶域を確保する。`fill` は全要素を同じ値に設定し、最終バイトの余りを 0 にする。`clear` は 0 で埋める。既存の借用ビューにも更新を反映する。
 
 ### 5.2 URI/IPCインターフェース
 
@@ -395,7 +401,9 @@ sequenceDiagram
 - **可変ストレージの順序・容量保護**: `mutable_flat_map_storage` の昇順維持、容量超過時の安全拒否、および本番 C++23 実装前の構造不変条件を保証すること。
 
 ### 7.2 検証モデルと反証可能性
-`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みの隣接非破壊、キー順序と探索結果は概念モデルと実行テストで検証する。
+`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みによる隣接ビットの保存は整数表現と照合する。
+
+[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `FlatSearch.boundary_exact` は、現在区間で判定が真から偽へ一度だけ切り替わる場合（全真・全偽を含む）、要素数が 2 の k 乗未満なら k 回以内の比較で境界を返すことを示す。下限はキーが検索値未満、上限は検索値以下の範囲を読み飛ばす。`FlatSearch.bucket_insert` は各境界をその基数未満の要素数と定義し、1件の挿入とその逆操作が変える境界を示す。キー順、基数表が渡す範囲、最後の一致比較を含む実際の参照回数は TS 試験で確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

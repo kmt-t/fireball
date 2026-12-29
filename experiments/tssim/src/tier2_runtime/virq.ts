@@ -1,4 +1,4 @@
-import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result } from "../tier1_core/types.ts";
 import { getFuncType, type WasmModuleView } from "./wasm/module.ts";
 import { VALTYPE_I32 } from "./wasm/opcodes.ts";
@@ -40,6 +40,7 @@ function isVirqCallbackSignature(mod: WasmModuleView, funcIdx: number): boolean 
 
 export class VirqController {
   private readonly handlers: MutableFlatMapStorage<number>;
+  private readonly handlerView: ReadOnlyFlatMapView<number>;
   readonly maxDevices: number;
   readonly categoryCount: number;
   readonly maxSources: number;
@@ -54,6 +55,7 @@ export class VirqController {
     maxSources = 3 + maxDevices,
   ) {
     this.handlers = new MutableFlatMapStorage<number>(maxNodes);
+    this.handlerView = this.handlers.view();
     this.maxDevices = maxDevices;
     this.categoryCount = categoryCount;
     this.maxSources = maxSources;
@@ -99,10 +101,10 @@ export class VirqController {
   }
 
   resolveHandler(event: InterruptEvent): number | null {
-    const exact = this.handlers.find(event.vectorId >>> 0);
+    const exact = this.handlerView.find(event.vectorId >>> 0);
     if (exact !== undefined) return exact;
     if (event.vectorId >= VIRQ_DEVICE_BASE && event.vectorId < VIRQ_DEVICE_BASE + 0x100) {
-      const deviceRoot = this.handlers.find(VIRQ_DEVICE_BASE);
+      const deviceRoot = this.handlerView.find(VIRQ_DEVICE_BASE);
       if (deviceRoot !== undefined) return deviceRoot;
     }
     return null;

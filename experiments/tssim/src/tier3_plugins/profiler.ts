@@ -1,6 +1,6 @@
 import { DEFAULT_SYSTEM_CONFIG, type ProfileLimits, validateProfileLimits } from "../tier1_core/config.ts";
 import { LOG_LEVEL_DEBUG, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type LoggerPort } from "../tier2_runtime/logging.ts";
-import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
+import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import {
   EVENT_KIND_FUNCTION_ENTER,
   EVENT_KIND_FUNCTION_EXIT,
@@ -86,26 +86,30 @@ interface ActiveFrame {
   childTicks: bigint;
 }
 
+interface ProfileTotals extends Pick<ProfileReport, "functions" | "edgeCounts"> {
+  readonly functionView: ReadOnlyFlatMapView<FunctionSummary>;
+  readonly edgeView: ReadOnlyFlatMapView<number>;
+}
+
 function recordCompletedCall(
-  functions: ProfileReport["functions"],
-  edgeCounts: ProfileReport["edgeCounts"],
+  totals: ProfileTotals,
   frame: ActiveFrame,
   parent: ActiveFrame | undefined,
   inclusiveTicks: bigint,
 ): void {
   const selfTicks = inclusiveTicks - frame.childTicks;
-  const existing = functions.find(frame.functionId);
+  const existing = totals.functionView.find(frame.functionId);
   if (existing) {
     existing.calls += 1;
     existing.inclusiveTicks += inclusiveTicks;
     existing.selfTicks += selfTicks;
-  } else if (!functions.insert(frame.functionId, { calls: 1, inclusiveTicks, selfTicks })) {
+  } else if (!totals.functions.insert(frame.functionId, { calls: 1, inclusiveTicks, selfTicks })) {
     throw new Error("Profile function count exceeded the derived capacity");
   }
   if (!parent) return;
   // A child and its incoming edge become observable together.
   const edgeKey = parent.functionId * 65536 + frame.functionId;
-  if (!edgeCounts.insert(edgeKey, (edgeCounts.find(edgeKey) ?? 0) + 1)) {
+  if (!totals.edgeCounts.insert(edgeKey, (totals.edgeView.find(edgeKey) ?? 0) + 1)) {
     throw new Error("Profile edge count exceeded the input record count");
   }
   parent.childTicks += inclusiveTicks;
@@ -119,6 +123,7 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
   // A matched exit contributes at most one u16 function, and at most one incoming edge.
   const functions = new MutableFlatMapStorage<FunctionSummary>(Math.min(records.length, 65536));
   const edgeCounts = new MutableFlatMapStorage<number>(records.length);
+  const totals = { functions, edgeCounts, functionView: functions.view(), edgeView: edgeCounts.view() };
   const stack: ActiveFrame[] = [];
   let unmatchedExits = 0;
 
@@ -143,7 +148,7 @@ export function aggregateProfileRecords(records: readonly ProfileLogRecord[]): P
         stack.length = 0;
         continue;
       }
-      recordCompletedCall(functions, edgeCounts, top, stack.at(-1), inclusiveTicks);
+      recordCompletedCall(totals, top, stack.at(-1), inclusiveTicks);
     }
   }
 

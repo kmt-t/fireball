@@ -9,7 +9,7 @@ import {
   fnv1a32,
   MutableFlatMapStorage,
   MutableFlatSetStorage,
-  ReadOnlyRadixBinaryTreeView,
+  ReadOnlyRadixBinaryTreeStorage,
 } from "../src/tier1_core/containers.ts";
 import { TRAP_OWNER_MISMATCH } from "../src/tier2_runtime/execution_context.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
@@ -76,7 +76,8 @@ test("FlatMap/FlatSet narrow & slice enforce monotonic shrink and O(log N) binar
   assert.equal(view.find(30), undefined);
   assert.throws(() => view.slice(0, 3));
   assert.equal(map.remove(20), true);
-  assert.equal(map.find(20), undefined);
+  assert.equal(map.view().find(20), undefined);
+  assert.throws(() => view.find(20), /Stale/);
 
   const set = new MutableFlatSetStorage(4);
   assert.equal(set.insert(0x300), true);
@@ -87,15 +88,15 @@ test("FlatMap/FlatSet narrow & slice enforce monotonic shrink and O(log N) binar
 });
 
 test("RadixBinaryTreeView supports radixShift buckets, collisions, and ROM interval lookup", () => {
-  const tree = new ReadOnlyRadixBinaryTreeView(
+  const tree = new ReadOnlyRadixBinaryTreeStorage(
     [
       { key: 10, value: { s: 10, e: 20, id: "a" } },
       { key: 40, value: { s: 40, e: 60, id: "b" } },
       { key: 40, value: { s: 40, e: 60, id: "b2" } },
     ],
     5,
-  );
-  assert.deepEqual(Array.from(tree.radixTable), [0, 1, 3]);
+  ).asView();
+  assert.deepEqual(Array.from(tree["radixTable"]), [0, 1, 3]);
   assert.equal(tree.find(10)?.id, "a");
   assert.equal(tree.findMatching(40, (v) => v.id === "b2")?.id, "b2");
   assert.equal(tree.findInterval(50, (v) => v.s, (v) => v.e)?.id, "b2");
@@ -899,7 +900,7 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
       assert.equal(mappings.ptes.size, pages);
 
       for (let i = 0; i < pages; i++) {
-        const word = mappings.ptes.find((base >>> 12) + i);
+        const word = mappings.pteView.find((base >>> 12) + i);
         assert.ok(word !== undefined);
         assert.equal(word >>> 20, id);
         assert.equal((word >>> 12) & 255, i);

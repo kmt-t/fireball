@@ -3,7 +3,7 @@
 ## 1. 目的と対象範囲
 
 正本: [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)
-参考実装: [`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)（`flat_view_concept.py`のFlatMapViewを利用）
+参考実装: [`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)
 
 URIベースのサービス検索（3段パイプライン）、デバイス種別だけを表すロールとURIインスタンスの分離、ロールベースアクセス制御、ゼロコピー要求・応答（Request Revoke→Rendezvous→Grant→Response、バッファなし同期CSPハンドオフ）、Schedulerによる送信元TCB IDの認証、および受信側のガード付き外部選択（select、一つの宛先チャネルで複数の許可送信元を待つ）を検証する。本APIはCOOSのCSPチャネルそのものであり、有界キューやDrop Handlerは存在しない。
 
@@ -28,7 +28,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-IPCR-01 | レジストリは実際にFlatMapView（O(log N)二分探索） | - | `router.registry`の型と URI からサービス番号への検索を確認 | `dict`ではなく`FlatMapView`のインスタンスである | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), `{IPCRegistry}`, `ipc_router_concept.py` `test_registry_is_a_real_flat_map_view_not_a_dict` |
+| TEST-IPCR-01 | 整列済み索引による名前解決 | 同種の複数 URI と未登録 URI を用意する | Python で全 URI のサービス番号を照合し、TS で登録順を変えてチャネルを検索する | Python は整列順の番号、TS は各宛先の登録チャネルを返す。未登録 URI は隣の宛先に一致しない | [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.3.1、`{IPCRegistry}`、`test_registry_handles_follow_uri_order`、[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)、[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の TEST-CONT-01 |
 | TEST-IPCR-02 | URI Lookup成功 | 登録済みURI（例: `fireball://hal/gpio/0`） | `router.lookup(uri)` | `(COMPLETED, channel)` オブジェクトを返す | Stage 1, Stage 2, `{IPCRouter}`, `{IPCRegistry}` |
 | TEST-IPCR-03 | URI Lookup失敗 | 未登録URI | `router.lookup(uri)` を呼ぶ | `(ERR_NOT_FOUND, None)` を返し、メッセージ所有権は送信側のまま(`SENDER_OWNS`) | Error1, `{IPCRouter}`, `{IPCRegistry}`, `ipc_router_concept.py` `test_unregistered_uri_is_rejected` |
 | TEST-IPCR-04 | ロールベースアクセス制御・許可 | `RUNTIME`→`HAL_GPIO`（許可） | `lookup(uri)` でチャネル取得後 `send(channel, msg)` | `COMPLETED`を返す | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), {RoleBasedAccessControl} |
@@ -122,7 +122,7 @@ TEST-IPCR-17 と TEST-COOS-12 の受信先行について [csp_handoff_model.py]
 
 TS では標準入出力と時計の各グループが受信タスクを共有し、別 URI の要求を異なるチャネルから取り出す。TEST-IPCR-28 はチャネルからドライバへの結線を対象とし、製品の物理ドライバごとのタスク配置と実機の時刻は未検証である。
 
-- `{LowLatencyLookup}`の実測ベンチマーク自体（[`low_latency_lookup_bench.py`](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py)が正本）。
+- `{LowLatencyLookup}` の整数索引の測定条件は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) §3 に従う。URI の名前解決全体は未計測。
 - C++実装での`fireball::flat_map_view<std::string_view, registry_entry>`のROM配置詳細。
 - 応答側先行で`reply`する同期ランデブー境界の本番C++実装検証。
 - 全操作列における二重所有不在と無期限待機の安全性。有限操作列の状態検査と形式モデルの証拠を分ける。

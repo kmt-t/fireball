@@ -47,6 +47,7 @@ import {
   JIT_REF_OBSERVED,
   JIT_REF_UNOBSERVED,
   NOOP_EXECUTION_PLUGIN,
+  type DebugAction,
   type ExecutionPlugin,
   type PluginAction,
 } from "./plugin.ts";
@@ -618,8 +619,9 @@ export class WasmInterpreter {
     this.plugin = plugin;
     this.enableRpn = enableRpn;
     this.handlers = enableRpn ? HANDLER_TABLE_RPN : HANDLER_TABLE;
-    this.runOneStep = plugin.beforeInstruction
-      ? (ctx) => this.stepDebug(ctx, plugin.beforeInstruction!.bind(plugin))
+    const before = plugin.beforeInstruction?.bind(plugin);
+    this.runOneStep = before
+      ? (ctx) => this.stepDebug(ctx, before)
       : (ctx) => this.stepFast(ctx);
   }
 
@@ -720,7 +722,7 @@ export class WasmInterpreter {
       assert.ok(block && block.headPc === ctx.ip && block.entryRel === ctx.rel);
       // Clear before dispatch: the trace itself may yield on the next edge.
       ctx.runtime_flags &= ~FLAG_BACKEDGE_PENDING;
-      return this.dispatchBackedge(ctx, block);
+      return this.dispatchBlockRef(ctx, block);
     }
     return null;
   }
@@ -797,7 +799,7 @@ export class WasmInterpreter {
     return { outcome, recovery: outcome.kind === "trap" ? "restart" : "ignore" };
   }
 
-  private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => PluginAction): ExecOutcome | null {
+  private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => DebugAction): ExecOutcome | null {
     const pluginAction = beforeFn(ctx);
     if (pluginAction.kind === "pause") {
       ctx.runtime_flags |= FLAG_PAUSE;
@@ -834,38 +836,26 @@ export class WasmInterpreter {
     }
   }
 
-  private applyPluginBoundary(ctx: ExecutionContext, act: PluginAction): ExecOutcome | null {
-    if (act.kind === "continue") return null;
-    if (act.kind === "pause") {
-      ctx.runtime_flags |= FLAG_PAUSE;
-      return { kind: "pause", pc: ctx.ip, reason: act.reason };
-    }
-    if (act.kind === "yield") {
-      this.applyHandled(ctx, { kind: "handled", nextPc: act.nextPc, nextRel: act.nextRel, nextBlockIndex: act.nextBlockIndex });
-      return yieldBackedge(ctx);
-    }
-    if (act.kind === "trap") {
-      ctx.ip = act.pc;
-      const logId = act.trapCode === TRAP_UNREACHABLE && act.reason === "unreachable" ? 0x0309 : undefined;
-      return this.trap(ctx, act.trapCode, act.reason, logId);
-    }
-    const prevBlock = ctx.current_block;
-    this.applyHandled(ctx, act);
-    if (
-      act.nextBlockIndex !== undefined &&
-      act.nextBlockIndex !== BLOCK_INDEX_NONE &&
-      (!prevBlock || act.nextBlockIndex !== prevBlock.blockIndex)
-    ) {
-      const nextBlock = ctx.current_module_blocks[act.nextBlockIndex];
-      if (nextBlock?.headPc === act.nextPc && nextBlock.jitCacheReference === JIT_REF_OBSERVED && this.plugin.onObserveBlock) {
-        const obs = this.plugin.onObserveBlock(ctx, nextBlock);
-        if (obs.kind !== "continue") return this.applyPluginBoundary(ctx, obs);
+  private applyPluginBoundary(ctx: ExecutionContext, act: Exclude<PluginAction, { kind: "block" | "continue" }>): ExecOutcome | null {
+    switch (act.kind) {
+      case "pause":
+        ctx.runtime_flags |= FLAG_PAUSE;
+        return { kind: "pause", pc: ctx.ip, reason: act.reason };
+      case "yield":
+        this.applyHandled(ctx, act);
+        return yieldBackedge(ctx);
+      case "trap": {
+        ctx.ip = act.pc;
+        const logId = act.trapCode === TRAP_UNREACHABLE && act.reason === "unreachable" ? 0x0309 : undefined;
+        return this.trap(ctx, act.trapCode, act.reason, logId);
       }
+      case "handled":
+        this.applyHandled(ctx, act);
+        return null;
     }
-    return null;
   }
 
-  private applyHandled(ctx: ExecutionContext, act: Extract<PluginAction, { readonly kind: "handled" }>): void {
+  private applyHandled(ctx: ExecutionContext, act: Extract<PluginAction, { kind: "handled" | "yield" }>): void {
     if (act.nextBlockIndex !== undefined && act.nextBlockIndex !== BLOCK_INDEX_NONE) {
       ctx.syncToBlock(act.nextBlockIndex, act.nextPc, act.nextRel);
     } else if (act.nextRel !== undefined) {
@@ -894,17 +884,24 @@ export class WasmInterpreter {
     return this.dispatchBlockRef(ctx, blk);
   }
 
+  // TS keeps the live ip/sp/rel in ctx itself. No snapshot or PC lookup
+  // between handlers. Iterate across unlinked traces without JS recursion.
   dispatchBlockRef(ctx: ExecutionContext, block: BasicBlock): ExecOutcome | null {
     if (ctx.moduleCaller) return null;
-    const ref = block.jitCacheReference;
-    if (ref === JIT_REF_UNOBSERVED) return null;
-    const act =
-      ref < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace
-        ? this.plugin.onEnterTrace(ctx, ref)
-        : this.plugin.onObserveBlock
-          ? this.plugin.onObserveBlock(ctx, block)
-          : null;
-    return act && act.kind !== "continue" ? this.applyPluginBoundary(ctx, act) : null;
+    for (;;) {
+      const ref = block.jitCacheReference;
+      if (ref === JIT_REF_UNOBSERVED) return null;
+      const act = ref === JIT_REF_OBSERVED
+        ? this.plugin.onObserveBlock?.(ctx, block)
+        : this.plugin.onEnterTrace?.(ctx, ref);
+      if (!act || act.kind === "continue") return null;
+      if (act.kind !== "block") return this.applyPluginBoundary(ctx, act);
+      // TEST-INTP-101: only a resolved block head can request a new entry.
+      const next = ctx.current_module_blocks[act.nextBlockIndex];
+      assert.ok(next && next.funcIndex === ctx.func_index && next.headPc === act.nextPc);
+      restoreBlockCursor(ctx, next);
+      block = next;
+    }
   }
 
   applyBranchRecord(ctx: ExecutionContext, p: Uint8Array, recOff: number, sourcePc: number): ExecOutcome | null {
@@ -932,22 +929,7 @@ export class WasmInterpreter {
       ctx.loop_jump_count = 0;
       return yieldBackedge(ctx);
     }
-    return this.dispatchBackedge(ctx, targetBlock);
-  }
-
-  private dispatchBackedge(ctx: ExecutionContext, targetBlock: BasicBlock): ExecOutcome | null {
-    if (ctx.moduleCaller) return null;
-    const ref = targetBlock.jitCacheReference;
-    if (ref !== JIT_REF_UNOBSERVED) {
-      const act =
-        ref < JIT_REF_UNOBSERVED && this.plugin.onEnterTrace
-          ? this.plugin.onEnterTrace(ctx, ref)
-          : this.plugin.onObserveBlock
-            ? this.plugin.onObserveBlock(ctx, targetBlock)
-            : this.plugin.onLoopBackedge(ctx, targetBlock.blockIndex, targetBlock.headPc);
-      if (act.kind !== "continue") return this.applyPluginBoundary(ctx, act);
-    }
-    return null;
+    return this.dispatchBlockRef(ctx, targetBlock);
   }
 
   invokeBoundFunction(ctx: ExecutionContext, bound: import("./execution_context.ts").ImportedModuleFunc,

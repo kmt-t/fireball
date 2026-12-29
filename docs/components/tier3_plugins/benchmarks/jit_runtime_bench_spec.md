@@ -27,9 +27,9 @@ BENCHMARK-JIT-01..BENCHMARK-JIT-02 の生成時間と BENCHMARK-JIT-03..BENCHMAR
 ### 3.1 検証対象の主張と不変条件
 計測用トレース計数の正当性は [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) および QA ハーネスの直接テストで検証する。
 
-参照実装の命令計数を有効にした場合、`traceHits` はディスパッチャからの進入と直接連結先への進入を各1回、`chainHits` は直接連結先への進入だけを数える。通常の終了処理を通らずに `yield` やトラップで抜ける場合も、実行を開始したトレースを数える。同じトレース内のループ反復では増やさない。中断後にディスパッチャから再進入した場合は `traceHits` だけが増える。
+参照実装の命令計数を有効にした場合、`traceHits` はJIT ハンドラからの進入と直接連結先への進入を各1回、`chainHits` は直接連結先への進入だけを数える。通常の終了処理を通らずに `yield` やトラップで抜ける場合も、実行を開始したトレースを数える。同じトレース内のループ反復では増やさない。中断後にJIT ハンドラから再進入した場合は `traceHits` だけが増える。
 
-[`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とディスパッチャからの進入回数から、両計数の関係を自然数上で示す。生成コードでの加算位置と中断前後の集計は `TEST-JITR-138` で照合する。
+[`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とJIT ハンドラからの進入回数から、両計数の関係を自然数上で示す。`TraceHits.unlinked_successor` は同じ後続へ JIT ハンドラ経由で進むと進入総数を保ち、直接連結が 1 回減ることを示す。中断前後の集計は直接連結ありの `TEST-JITR-138` と連結なしの `TEST-INTP-101` で照合する。
 
 - **連結先実行の漏れ防止（`missed_chain`）**: 連結された直線トレース実行時に後続トレース側の実行計数が欠落しないこと。
 - **非実行操作の計数禁止（`non_execution_counted`）**: 参照・昇格・スナップショット・フォールバック操作で実行回数を増やさないこと。

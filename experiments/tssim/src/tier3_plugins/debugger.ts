@@ -5,7 +5,7 @@ import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type Result, type SchedulerError, type TaskId } from "../tier1_core/types.ts";
 import { activeLeaf, type ExecOutcome, type ExecutionContext } from "../tier2_runtime/execution_context.ts";
 import { EVENT_KIND_DEBUG_STOP, type RuntimeEventSink } from "../tier2_runtime/observability.ts";
-import type { ExecutionPlugin, PluginAction } from "../tier2_runtime/plugin.ts";
+import type { DebugAction, ExecutionPlugin } from "../tier2_runtime/plugin.ts";
 import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 /**
@@ -370,7 +370,7 @@ export class Debugger implements ExecutionPlugin {
     return this.breakpoints.remove(pc >>> 0);
   }
 
-  beforeInstruction(ctx: ExecutionContext): PluginAction {
+  beforeInstruction(ctx: ExecutionContext): DebugAction {
     // TEST-DBG-29: a host return may finish the old call without visiting this hook.
     const skip = this.skipBreakpointFor;
     if (skip !== undefined) {
@@ -383,10 +383,6 @@ export class Debugger implements ExecutionPlugin {
       this.emitStop(1);
       return { kind: "pause", reason: "breakpoint" };
     }
-    return { kind: "continue" };
-  }
-
-  onLoopBackedge(): PluginAction {
     return { kind: "continue" };
   }
 

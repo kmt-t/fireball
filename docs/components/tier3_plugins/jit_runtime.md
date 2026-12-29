@@ -200,23 +200,25 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-    Start(["C++ dispatcherが現在PCを処理する"]) --> Lookup{"常駐JIT traceがあるか？"}
-    Lookup -- "ない" --> Handler["C++ Interpreterの命令別handlerを実行する"]
-    Lookup -- "ある" --> Entry["trace entryからtrace本体を実行する"]
+    Start(["確定したブロックの先頭に進入"]) --> Lookup{"ブロックの JIT 参照"}
+    Lookup -- "観測不要" --> Handler["命令ハンドラへ末尾継続"]
+    Lookup -- "要観測" --> Observe["観測を通知"]
+    Observe --> Handler
+    Lookup -- "常駐枠" --> Entry["JIT ハンドラが trace 共通入口を呼び出す"]
     Entry --> Execute["trace bodyとRuntime APIを実行する"]
     Execute --> Exit{"traceを通常完了したか？"}
     Exit -- "はい" --> Chain["共通コード領域のchain dispatcher"]
-    Exit -- "CPS exit / trap" --> ApiAbort["trace abortからC++ dispatcherへ戻る"]
-    ApiAbort --> Boundary["CPS状態またはRuntimeBoundaryResultを処理する"]
+    Exit -- "CPS exit / trap" --> ApiAbort["false を返す"]
+    ApiAbort --> Boundary["JIT ハンドラが記録済みの理由で run_step へ戻る"]
     Chain --> Target{"chain_target_addrが非0か？"}
     Target -- "はい" --> Rel["target headerから定数領域先頭を求める"]
     Rel --> Body["target trace bodyへtail-jumpする"]
-    Body --> Chain
+    Body --> Execute
     Target -- "いいえ" --> Return["終端dispatcherだけがmetadataをcontext.relへ渡し、body_end_ipをcontext.ipへ設定してtrueを返す"]
-    Return --> Setup["C++ dispatcherがstack・Interpreter relを更新"]
-    Setup --> Terminator{"終端opcodeの処理を続けられるか？"}
-    Terminator -- "未実行の制御終端" --> Handler
-    Terminator -- "Runtime API境界 / trap / completion" --> Boundary["RuntimeBoundaryResultを返す"]
+    Return --> Setup["JIT ハンドラがスタックと注釈位置を復元"]
+    Setup --> Terminator{"終端メタデータが示す継続先"}
+    Terminator -- "未実行の終端命令またはブロック途中" --> Handler
+    Terminator -- "新しいブロック先頭" --> Start
 ```
 
 ## 5. インターフェース定義

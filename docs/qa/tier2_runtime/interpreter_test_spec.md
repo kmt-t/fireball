@@ -15,8 +15,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-01 | ハンドラの統一プロトタイプと実行境界の終了判定 | 実装コードを確認 | 各opcodeハンドラ、CPS関数型、共有コンテキストを確認 | すべてのhandlerが`ctx`, `ip*`, `sp*`, `rel*`の同一4引数・`void`関数型を持つ。`ctx`, `ip`, `sp`が3つの実行状態引数であり、`rel`はInterpreterでは注釈プール、JIT traceではtrace定数プールのカーソルである。Runtime APIは命令の状態更新を行って`bool`を返す。`true`の場合にCPS handlerが次handlerへ末尾呼び出しし、`false`の場合は継続しない。終端理由は`ctx.runtime_flags`へ記録し、実行境界は同フィールドを読む | wasm_instruction_set.md, interpreter.md |
 | TEST-INTP-02 | 継続渡しの命令ディスパッチ | - | opcodeハンドラ表と命令ハンドラへの継続を確認 | 各ハンドラ末尾で次opcodeに対応する関数ポインタを固定長表から選び、同じ4引数で末尾呼び出しする。命令ごとに中央のopcode分岐へ戻らない | 同上 |
-| TEST-INTP-03 | Interpreter handlerとJIT traceの関数型 | JITトレース生成 | handlerとtrace entryの型・引数、および境界の状態参照を比較 | Interpreter handlerは`ctx, ip*, sp*, rel*`の順で4引数と`void`戻り値を使う。JIT trace entryは同じ4引数で`bool`を返す。`true`なら未接続chain targetに到達した終端dispatcherがmetadata pointerを一時的に`execution_context.rel`へ渡し、`body_end_ip`を`execution_context.ip`へ設定している。Interpreter dispatcherはmetadataからstackとInterpreter `rel`を更新する。`false`ならmetadataを読まずtrap、またはCPS終端（JIT trace入口を含む）を処理する。物理ABI配置は対象ABI定義で確定し、ARMv8-MはTBD | `{ContextPointerRegister}` `{CPS_3Args}` `{PositionIndependentCode}` |
-| TEST-INTP-04 | JIT trace exit後のInterpreter dispatcher継続 | JIT拡張付きInterpreterで、traceの後に未コンパイルBasicBlockと常駐traceを続ける | trace実行後、未コンパイルブロックのhandler処理と後続traceの実行を確認する | trace exit後はInterpreter dispatcherへ戻る。dispatcherが未コンパイルブロックのhandlerを実行し、後続BasicBlockでも同じdispatch内でtrace lookupと実行を続ける | `{JIT_LazyChaining}` `{JIT_RuntimeAPI}` |
+| TEST-INTP-03 | Interpreter handlerとJIT traceの関数型 | JITトレース生成 | handlerとtrace entryの型・引数、および境界の状態参照を比較 | Interpreter handlerは`ctx, ip*, sp*, rel*`の順で4引数と`void`戻り値を使う。JIT trace entryは同じ4引数で`bool`を返す。`true`なら未接続chain targetに到達した終端dispatcherがmetadata pointerを一時的に`execution_context.rel`へ渡し、`body_end_ip`を`execution_context.ip`へ設定している。JIT ハンドラはmetadataからstackとInterpreter `rel`を更新する。`false`ならmetadataを読まずtrap、またはCPS終端を処理する。物理ABI配置は対象ABI定義で確定し、ARMv8-MはTBD | `{ContextPointerRegister}` `{CPS_3Args}` `{PositionIndependentCode}` |
+| TEST-INTP-04 | トレースからの CPS 継続 | 未連結トレースの出口をブロック先頭、ブロック途中、未実行の終端命令に設定する | 復帰後のハンドラと CPS 終了回数を検査する | 先頭なら共通の進入処理を一度実行する。途中と未実行命令なら入口を再判定せず該当命令へ進む。進入や正常復帰だけでは CPS を終了せず、トレースの呼出しフレームを次の継続へ持ち越さない | `{JIT_LazyChaining}` `{JIT_RuntimeAPI}` |
 | TEST-INTP-05 | Runtime APIとCPSハンドラの責務分離 | 主opcodeと`0xFC`副opcodeの実装がある | 各C++ハンドラと対応するRuntime APIを確認し、通常継続・trap・Runtime API境界を実行する | 命令意味論と状態更新はRuntime APIにある。通常時は更新済み4引数で次handlerへ継続する。trapはその場でCPS列を中断し、Runtime API所有の処理は明示的なRuntime API境界でRuntimeへ渡す。汎用fallback経路は持たない | `{ThreadedInterpreter}`, `interpreter.md`「継続渡しハンドラの実行境界」 |
 
 ### 命令実行とロード済みモジュール
@@ -26,7 +26,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-06 | 命令別handlerの継続ディスパッチ | WASMのi32命令列と実行コンテキスト | 直線区間、未対応の主opcode、未対応の`0xFC`副opcodeを含む命令列を実行する | 直線区間を連続実行し、yieldまたはRuntime handoff時にPCとスタック位置を保存する。未対応opcodeは`UNREACHABLE` trapで実行を中断し、PCとスタックの全wordを変更しない | `{ThreadedInterpreter}`, `interpreter.md` |
-| TEST-INTP-09 | BasicBlock単位の導出値注釈プール走査 | 複数ブロックに可変長LEB128即値と固定幅float定数を含むWASMモジュールをロード済み | 各BasicBlockの開始byte offsetと注釈bytesを確認し、NativeInterpreterで各ブロックへの制御移動を実行する | Loaderが復号値を保持せず、local frame offset・分岐先block index・呼出し先index・符号拡張済み定数などの実行用導出値を格納する。プレーンでは可変LEB128を持つ命令だけu8幅recordを持ち、固定幅命令はopcodeから進める。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、CPS 終端時のみ dispatcher に渡す。PC/即値offset表を使わない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`TEST-LOAD-58` |
+| TEST-INTP-09 | BasicBlock単位の導出値注釈プール走査 | 複数ブロックに可変長LEB128即値と固定幅float定数を含むWASMモジュールをロード済み | 各BasicBlockの開始byte offsetと注釈bytesを確認し、NativeInterpreterで各ブロックへの制御移動を実行する | Loaderが復号値を保持せず、local frame offset・分岐先block index・呼出し先index・符号拡張済み定数などの実行用導出値を格納する。プレーンでは可変LEB128を持つ命令だけu8幅recordを持ち、固定幅命令はopcodeから進める。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。PC/即値offset表を使わない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`TEST-LOAD-58` |
 | TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | Loaderの注釈プールが分岐先・構造制御先・復帰先のBasicBlock indexを持つ。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block`と同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-28 | AO-Bench全命令差分 | wasmtimeとTier 2/Tier 3を利用可能 | AO-Benchカーネルを実行 | Float32 sanity、全AO出力、Tier 2/Tier 3の528バイト出力が完全一致する | `{META_RecoveryStrategy}` |
 
@@ -48,18 +48,19 @@
 | TEST-INTP-82 | 静的分岐edgeによるstack復元 | 入れ子の`block`/`loop`と条件分岐を含むWASM | 複数の`end`を越える静的後続PCへ分岐する | Loaderが記録したtarget block index、stack base、結果word数から分岐先とstackを直接復元し、実行時制御フレームを使わない | `interpreter.md` 分岐処理 |
 | TEST-INTP-78 | 間接呼出しの選択先型と副作用 | 型の混在、重複型定義、未初期化、範囲外を含む不変テーブル | 参照実装とネイティブ実装で間接呼出しを実行する。引数・結果の型、個数、ワード幅を変える | 適合する選択先だけを呼び、未選択の別型は許可する。不一致はtrapコード8となり、本体のglobal更新とhost callbackを実行しない | `interpreter.md` 関数呼出し境界、`indirect_call_concept.py` |
 | TEST-INTP-84 | 左から右の評価順 | 固定revisionの公式`left-to-right.wast` | 全95アサーションを参照実装とネイティブ実装で実行する | メモリに残る副作用と結果値が全ケースで期待値と一致し、skipは0件となる | `Wasm32Only` |
-| TEST-INTP-85 | 制御移動でCPSを出さない | JITを使わない構成で、`if`、`else`、`br`、`br_if`、`br_table`、`call`、`return`を含む関数 | Interpreterだけで実行し、各制御移動の前後でCPS終端の回数を数える | JIT入口ではない制御移動はCPSを出さず、同じhandler列で次の命令へ続く。CPS終端は、trap、完了、ホスト境界、閾値に達した後方辺と関数復帰だけである | `interpreter.md`「通常のブロック内命令」 |
+| TEST-INTP-85 | 通常の制御移動で CPS を継続する | JIT とデバッグを無効にし、LOOP 後方辺のしきい値を 1 にする | 前方への `br`、`br_if`、`br_table`、`if`、`else`、定義済み関数への `call` と `return` を実行する。続けて初めて LOOP 後方辺を取る | 後方辺を取るまでは CPS 終了と yield がともに 0 回。最初の後方辺で CPS を終了し、遷移先を保存して 1 回 yield する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §5.1「実行ステップ」 |
 | TEST-INTP-86 | デバッグ構成の一命令ごとのCPS | デバッグ構成のInterpreterで、ブロック内の連続する命令を含む関数 | `step_instruction`を繰り返す | デバッグ構成のCPSハンドラ表は、ブロック境界と一命令ごとにCPSを出す。各停止で命令が一つだけ進む | `interpreter.md`「実行ステップ」、`debugger.md`「命令ステップ実行」 |
 | TEST-INTP-87 | 単一 step で呼出し先の先頭ブロックに止まる | JITを使わない構成。関数の先頭ブロックの最初の命令が `call` で、呼出し先は `i32.const 7` を積んで返す。試験の準備で、呼出し命令の pc に保留中のブロック先頭フラグと境界を設定する（QA の試験ドライバ。公開の経路ではない） | 単一 step（`RUN_STEP`）を 1 回実行する。その後、完了まで step を繰り返す | 1 回目の step は、呼出し先の先頭命令の位置で止まり、保留中のブロック先頭フラグが立つ。CPS の終了種別は kBlockBoundary。呼出し前のオペランドスタックは変わらない。完了まで繰り返すと、結果は 12（手計算: 7 + 5）と一致する | `interpreter.md`「実行ステップ」（文言 (1)）、`debugger.md`「命令ステップ実行」（TEST-DBG-10 と同じ期待: callee 先頭で止まる） |
 | TEST-INTP-88 | trap コードは trap のときだけ残る | JITを使わない構成。(a) 整数のゼロ除算で trap する関数、(b) 7 を返す関数、(c) 呼出しを含み、保留中の先頭ブロックと境界を設定した単一 step | (a) 実行する。(b) 実行する。(c) trap コードを 99 にしてから単一 step を 1 回実行する。(a)、(b) は trap コードを 99 にしてから実行する | (a) 完了せず、trap コードは INTEGER_DIVIDE_BY_ZERO（15）になる。(b) 結果は [7] で、trap コードは 0 になる。(c) 境界で止まり、trap コードは 0 になる | `interpreter.md`「実行ステップ」、`TrapCode`（WASM の trap 定義） |
-| TEST-INTP-89 | fall-through の遷移で BasicBlock 参照 が更新される | JITを使わない構成。ブロック末尾の `end` の直後が別 BasicBlock の先頭 | `end` を実行する | `end` は別 BasicBlock への遷移として CPS を終了し、`current_block` は遷移先 BasicBlock を指す | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}` |
-| TEST-INTP-90 | 同一 BasicBlock 内の `end` は遷移せず CPS を継続する | JITを使わない構成。同じ BasicBlock 内で続く `end` | `end` を実行する | CPS を継続し、`current_block` は変わらず、次の命令へ進む | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}` |
-| TEST-INTP-91 | 関数末尾の `end` は関数復帰で CPS を終了する | JITを使わない構成。遷移先が 0xFFFF（関数末尾）の `end` を持つ関数 | 呼出し元から関数を呼ぶ | `end` は関数復帰として CPS を終了し、呼出し元へ戻る。戻り値は仕様どおり | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticControlAnnotation}`、`kInvalidBlockIndex` の規約 |
+| TEST-INTP-89 | 別の基本ブロックへ進む `end` | 通常構成で JIT を無効にし、ブロック末尾の `end` の直後に別の基本ブロックを置く | `end` から次の命令まで連続実行し、次ハンドラの入口で状態を調べる | `ip`、`current_block`、`rel` が遷移先の先頭を指す。CPS は継続し、後方辺回数は変わらず、yield しない | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §5.1「実行ステップ」 |
+| TEST-INTP-90 | 同一基本ブロック内の `end` | 通常構成で JIT を無効にし、同じ基本ブロックの中に `end` と後続命令を置く | `end` から次の命令まで連続実行する | `current_block` を保ち、`ip` と `rel` を次命令へ進める。CPS は継続し、yield しない | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §5.1「実行ステップ」 |
+| TEST-INTP-91 | 関数末尾の `end` と最上位の完了 | 通常構成で JIT を無効にする。呼出し先は 7 を返し、呼出し元は 5 を加えて終了する | 両関数の末尾を `end` とし、復帰先と CPS 終了回数を観測する | 呼出し先の `end` で結果 7 と呼出し元の継続位置を復元し、CPS を継続する。最上位の `end` で初めて CPS を終了して 12 を返す。いずれも yield しない | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §5.1「実行ステップ」 |
 | TEST-INTP-92 | fall-through の後の `br` は遷移元の stack 情報を使う | JITを使わない構成。fall-through で入った BasicBlock 内の `br` | `br` を実行する | stack は遷移元 BasicBlock の情報に従って巻き戻る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) `{StaticBranchResultPreserve}` |
 | TEST-INTP-93 | モジュール間の中断・再開と復帰 | 同一ランタイムで 0、1、2 段のモジュール境界と別の READY タスクを構成する | `SYS_YIELD` と `sched_yield` を各 2 回実行する。間接呼び出しで IPC 待ちを挟む。再エクスポートとステップ上限での中断も確認する | 各譲渡で別タスクが動き、元のタスクと共有スタックを保持して最深の呼び先から再開し、最終値 42 を返す。IPC は再送せず、再エクスポートは 0 を返す。子の命令にも同じ予算を適用する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-94 | モジュール間の引数のビット保存 | シグナリングNaNを含む `f32` と `f64` の混在引数 | 整数から再解釈して直接・間接呼び出しで渡し、呼び先で整数に再解釈する。再エクスポートの有無とRPNの有無を切り替える | 浮動小数点演算を挟まない限り、両方の整数が元のビット列と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md)、`GuestCall.argument_words` |
 | TEST-INTP-95 | 拒否した命令の状態保存 | 間接呼出しの範囲外・未初期化・型不一致・入口容量不足、コピー元または書込み先の範囲外 | 命令直前とトラップ直後に実行状態と RSP の `p0`・`p1`・`p3` を比較する | 原因と障害 PC が正しく、命令位置・注釈位置・基本ブロック・オペランド全語・ローカル・メモリが変わらない | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-98 | 正常復帰時のJIT観測 | RPNの有無、直接・間接・別モジュール・ホスト呼出し、明示yield、IPC待ち、trap、終了 | 復帰先で戻り値を保持しながらローカル値を更新する。中断中と復帰後の履歴を比較し、コンパイル後に再実行する | 完了ごとに復帰先のブロック番号とPCを一度だけ記録する。常駐後はtraceを一度実行し、戻り値とローカル値の和は42になる。中断中・trap・終了では復帰先を観測・実行しない | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`GuestCall.return_dispatch_once` |
+| TEST-INTP-101 | 直接連結できない常駐トレースへの進入 | 連続する 2 ループを常駐させ、連結上限を 0 にする。RPN 有無の両方で命令計数を有効にする | 初回進入から 2 本目の後方辺 8 回で yield し、再開する | 中断までの進入は 2 回。2 本目の PC・注釈位置・スタック位置を保持し、累計値は 81。再開後の値は 91、進入は計 3 回、直接連結は 0 回 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)・[interpreter.md](docs/components/tier2_runtime/interpreter.md) §7.1.3 |
 | TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、呼出し元の生存値、呼出し先の引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化と呼出し先の引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
@@ -122,8 +123,8 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-50 | LOOP後方分岐回数による協調yield | Interpreter構成の後方分岐しきい値が設定され、実行contextの回数が未到達 | InterpreterまたはHybrid JITでループを実行する | Interpreter dispatcherが取得したLOOP後方分岐を数え、しきい値到達時にyield statusをRuntimeEngineへ返す。命令ごとにはRuntimeEngineへ戻らない | `runtime_vsoc.md`「後方分岐とyield回数」 |
-| TEST-INTP-51 | LOOP後方分岐yieldしきい値未満で実行継続 | 実行contextの後方分岐回数がInterpreter設定のしきい値未満 | ループを実行 | C++ dispatcherはhandlerと常駐JIT traceを同一実行内で継続し、しきい値前にRuntimeEngineやCOOSへyieldしない | `runtime_vsoc.md`「後方分岐とyield回数」 |
+| TEST-INTP-50 | LOOP後方分岐回数による協調yield | Interpreter構成の後方分岐しきい値が設定され、実行contextの回数が未到達 | InterpreterまたはHybrid JITでループを実行する | 後方辺を取った側が一度だけ数え、しきい値到達時にyield statusをRuntimeEngineへ返す。命令ごとにはRuntimeEngineへ戻らない | `runtime_vsoc.md`「後方分岐とyield回数」 |
+| TEST-INTP-51 | LOOP後方分岐yieldしきい値未満で実行継続 | 実行contextの後方分岐回数がInterpreter設定のしきい値未満 | ループを実行 | 命令ハンドラと常駐トレースは同じ CPS 列で継続し、しきい値前にRuntimeEngineやCOOSへyieldしない | `runtime_vsoc.md`「後方分岐とyield回数」 |
 
 ### デバッグ構成とインタープリタ専用実行 ({DebuggerInterpreterComposition})
 <!-- traceability: {DebuggerInterpreterComposition} -->
@@ -141,7 +142,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-70 | 命令オブジェクト非生成とopcode直接フェッチ | WASM関数実行 | 実行ループのopcodeフェッチを確認 | 関数内カーソルからコードを直接読み出し、中間`Instr`オブジェクトやopcode逆引き表を使わない。Runtime・Debuggerへ渡すPCは関数開始PCと`ctx.ip`から得る | `interpreter.md` `DirectBytecodeExecution` |
-| TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu16 label countに続き4-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、CPS 終端時のみ dispatcher に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
+| TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu16 label countに続き4-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
 | TEST-INTP-83 | `br_table` の命令幅と注釈容量 | 全深さ 0、最短 LEB128、件数 n は 0、1、251、252、255、256 | プレーンと RPN の両方でロードし、受理時は通常枝（存在時）と default を実行する | 元命令幅 255 B までの最初の3件を受理し、注釈は幅 1 B、件数 2 B、分岐 4 B × (n+1)。251 件で 1,011 B。残りは幅超過で拒否する。深さの符号長が増えれば上限に達する件数も変わる | `TEST-LOAD-58` |
 | TEST-INTP-72 | 静的制御表によるブロック境界解決 | `block/loop/if` 構文の実行 | 分岐および終了時の遷移を確認 | モジュールロード時に事前計算された疎なdelimiterとbranch edge metadataを参照し、実行時制御フレームを持たず、全命令再デコードを行わない | `interpreter.md` |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
@@ -175,7 +176,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | {CPS_3Args} | Opcode属性と継続ディスパッチ | 複数処理区分のopcodeがある | 属性表、独立したハンドラ表、対応handlerへの継続を検査する | 属性表は関数ポインタを持たず、ハンドラ表から選んだhandlerへ3つの実行状態引数と、Interpreterでは注釈プール、JIT traceではtrace定数プールを指すカーソル`rel`が末尾継続で渡る | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
 | {CPS_3Args} | コンテキスト終了理由の判定とtrap伝播 | 複数の正常命令の後にtrapを起こす命令がある | 正常handlerの連鎖後にtrap命令を実行し、native実行境界の結果を確認する | Interpreter Runtime APIはtrapまたは境界停止を記録して`false`を返す。CPS handlerは`false`時に次のhandlerを呼ばず、実行境界は終了理由と具体的なtrapコードを`ctx`から取得する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
-| {OperandSpSyncBoundary} | 次PCの観測元 | 連続実行、分岐、JIT境界の操作列がある | handler後のctx.ipと次の命令位置を照合する | 次PCがctx.ipと一致し、別の戻り値フィールドから再構築されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・テスト済み |
+| {OperandSpSyncBoundary} | 実行位置の同期 | 通常命令、分岐、JIT 進入、ホスト呼出し、中断、trap を含む列 | 次ハンドラの引数と境界で公開した位置を照合し、ネイティブでは通常のブロック遷移での保存命令も検査する | 通常遷移ではブロック参照を更新し、引数で現在位置を渡す。観測先には最新の状態を渡す。中断時は再開位置、trap 時は障害命令の位置が残る | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §7.1.3。TS では物理的な書き戻しを検証しない |
 | {NonThrowingTrapContract} | 異なる原因のtrap報告 | vMMIO、call_indirect、整数変換、メモリ境界の異常入力がある | 各入力を実行し、実行境界の結果を確認する | 各原因が同じ結果形式の具体的なTrapとして報告される | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・主要経路テスト済み |
 | {VirtualCpuContextRegs} | Interpreter/JIT境界の共有記憶領域 | JITへ移行する関数がある | 境界前後のctx、sp、local_baseと値を確認する | 同一ctxと共有値領域を参照し、JIT専用のlocals/resultコピーが発生しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存JITテストで確認 |
 | {UntypedWordStack} | 値スタックのraw表現 | 複数型の値がある | 型付きpush/popとraw wordを比較する | 値が復元され、スタックの要素へ型タグが追加されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要追加網羅テスト |
@@ -237,12 +238,12 @@ Native低位ABI入口も即値を実行時にデコードしない。即値を�
 
 ### Interpreter試験の観測とケース対応
 
-参照実装のhandler表を検査した結果は、native dispatcherの方式を検証した結果として扱わない。
+参照実装のhandler表を検査した結果は、ネイティブ CPSの方式を検証した結果として扱わない。
 関数名の旧番号が異なる要求を指していた試験は、実際に観測する内容へ名称と対応を修正した。
 
 | 要求・対象 | 独立した期待値と観測 |
 | :--- | :--- |
-| TEST-INTP-01の参照handler | 論理引数の名前と順序を比較し、handler結果と実行境界が具体的な`UNREACHABLE`を報告することを確認する。native dispatcherのTEST-INTP-02の証拠へ読み替えない |
+| TEST-INTP-01の参照handler | 論理引数の名前と順序を比較し、handler結果と実行境界が具体的な`UNREACHABLE`を報告することを確認する。ネイティブ CPSのTEST-INTP-02の証拠へ読み替えない |
 | TEST-INTP-72の静的制御表 | void、i32、i64のblock終端とアリティ、および疎なlookupの固定容量cacheを比較する。Nativeのdense per-byte control mapがないことを確認する。TEST-INTP-04のJIT復帰経路へ紐付けない |
 | TEST-INTP-73の混在幅フレーム | 混在型のローカルオフセット表とWASM型、引数の生ワード数、フレームのワード数と関数結果42を比較する |
 | ラベルアリティによる広幅結果の保存 | i64、f32、f64のblockからの分岐結果42、1.5、2.5を比較する。関数呼出し記述子の分離を扱うTEST-INTP-18の証拠へ読み替えない |

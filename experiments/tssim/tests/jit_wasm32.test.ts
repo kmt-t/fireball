@@ -259,6 +259,34 @@ function buildTwoLoopsWasm(): Uint8Array {
   });
 }
 
+test("TEST-INTP-101: unlinked resident successor runs once before yielding, with no chain hit", () => {
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn, measureInstructions: true,
+      config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 8, jitMaxInboundChainsPerBank: 0 } });
+    const v = sys.vsoc;
+    assert.ok(v.load(buildTwoLoopsWasm()).ok && sys.jit);
+    assert.deepEqual(v.callExport("two_loops", [5, 4]), { kind: "returned", values: [55] });
+    const { stats, commonCode } = sys.jit;
+    assert.ok(commonCode);
+    assert.equal(stats.compilations, 2);
+    assert.equal(commonCode.getChainTarget(0), EXIT_SLOT);
+    const hits = stats.traceHits;
+    const out = v.prepareExport("two_loops", [1, 9]);
+    assert.ok(out?.kind === "yield" && out.reason === YIELD_REASON.backedge);
+    const ctx = v.currentExecContext!;
+    assert.equal(ctx.current_block?.jitCacheReference, 1);
+    assert.equal(ctx.ip, ctx.current_block?.headPc);
+    assert.equal(ctx.rel, ctx.current_block?.entryRel);
+    assert.equal(ctx.operand_stack_pointer, ctx.current_operand_stack_base);
+    assert.equal(ctx.readLocalValue(2), 81);
+    assert.equal(stats.traceHits - hits, 2);
+    assert.deepEqual(v.resume(), { kind: "returned", values: [91] });
+    assert.equal(stats.traceHits - hits, 3);
+    assert.equal(stats.chainHits, 0);
+    sys.destroy();
+  }
+});
+
 test("TEST-JITR-138: count both linked traces before the second yields and resume as a new entry", () => {
   const sys = createSystem({ mode: "jit", measureInstructions: true,
     config: { jitHotThreshold: 2, loopBackedgeYieldThreshold: 8 } });
@@ -1089,6 +1117,16 @@ test("JIT spills mixed-type args for terminal call/br_table (entry prefix consum
     assert.deepEqual(jit.vsoc.callExport("spill_call", [x]), exp);
   }
   assert.ok(jit.jit!.stats.compilations >= 1);
+
+  // TEST-INTP-04: a pending call resumes at the opcode, without re-entering its trace.
+  const hits = jit.jit!.stats.traceHits;
+  assert.equal(jit.vsoc.prepareExport("spill_call", [5]), null);
+  const pending = jit.vsoc.currentExecContext!;
+  assert.equal(jit.jit!.stats.traceHits, hits + 1);
+  assert.equal(pending.mod.bytes[pending.mod.codeSectionOffset + pending.ip], OP.CALL);
+  assert.equal(pending.operand_stack_pointer - pending.current_operand_stack_base, 6);
+  assert.equal(pending.operandStackWords[pending.current_operand_stack_base], 8);
+  assert.deepEqual(jit.vsoc.resume(), interp.vsoc.callExport("spill_call", [5]));
 
   // Terminal br_table with computed index spilled cleanly to Interpreter CPS
   const brTableWasm = emitWasmModule({

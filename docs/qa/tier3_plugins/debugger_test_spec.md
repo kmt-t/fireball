@@ -88,7 +88,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 TEST-DBG-15は実DebuggerManagerの値照合を検査する。
 
 実行制御はTier 2の`RuntimeComposer.compose_execution`がデバッグ有効構成へ結線する。
-Tier 3の`InterpreterExecutionControl`は、同じNativeInterpreterの`step`とC++ dispatcherを再開する。
+Tier 3の`InterpreterExecutionControl`は、同じ NativeInterpreter の `step` からデバッグ用の継続を再開する。
 命令位置の停止判定は構成時に選択されたC++アスペクトが行い、比較するPCはCode section payload相対である。
 デバッガの停止要求はフックの状態であり、通常Interpreterの1命令実行APIや実行時モードへ追加しない。
 通常構成の`void`アスペクトでは`if constexpr`が停止フックを除去する。

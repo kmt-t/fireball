@@ -8,11 +8,11 @@
 
 ## 1. コンセプト
 <!-- traceability: {MemoryIsolation} {META_FaultIsolation} {EnvironmentPointer} {OneRuntimeOneGuest} {Runtime_BumpAllocator} {WasmFCSubset} {vDMA} -->
-vSoC (Virtual System-on-Chip) は WASM 実行環境の統合マネージャである。Loader、Interpreter、vMMIO、Debugger を統括して実行制御を行う。JITはInterpreter dispatcherへ任意接続する実行拡張であり、vSoCの独立した実行器ではない。
+vSoC (Virtual System-on-Chip) は WASM 実行環境の統合マネージャである。Loader、Interpreter、vMMIO、Debugger を統括して実行制御を行う。JITはInterpreter へ任意接続する実行拡張であり、vSoCの独立した実行器ではない。
 各サブコンポーネントを統合する環境としての役割を担う。`execution_context` 内のリニアメモリ情報やグローバル変数テーブル（`vsoc_runtime` 領域）を介して実行環境を提供する。
 本システムは **1ランタイム1ゲストの直交分離原則** を採用する。各 vSoC インスタンスは、複数のモジュールを含み得る 1 つのゲストを担当する。
 各ランタイムは**自身専用の固定長データバンプアロケータ**を所有する。ロードした全モジュールのシステムコンテナストレージ（RAM/XN）の確保を一元管理する。モジュールはランタイムと同じ期間保持し、個別アンロードは行わない。ランタイム破棄時にアリーナ全体を $O(1)$ で一括リセットし、メモリ断片化を根絶する。
-JIT機械語キャッシュ（3-Bank）は、Tier 3のJIT拡張が専用のコード領域に構築する。Tier 2 vSoCは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) のInterpreter拡張契約に従い、Interpreter構成時に拡張を結線する。Interpreter dispatcherは記録の枠番号から接続時の表でtraceのheaderを得て、entryを呼び出して実行する。RuntimeはInterpreterをscheduler境界まで進める。JIT拡張はキャッシュ、ホットスポット、コンパイル待ち列を所有する。ARMv8-Mの物理保護方式、領域配置、同期処理はすべてTBDとする。
+JIT機械語キャッシュ（3-Bank）は、Tier 3のJIT拡張が専用のコード領域に構築する。Tier 2 vSoCは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) のInterpreter拡張契約に従い、Interpreter構成時に拡張を結線する。Interpreter の JIT ハンドラは記録の枠番号から接続時の表でtraceのheaderを得て、entryを呼び出して実行する。RuntimeはInterpreterをscheduler境界まで進める。JIT拡張はキャッシュ、ホットスポット、コンパイル待ち列を所有する。ARMv8-Mの物理保護方式、領域配置、同期処理はすべてTBDとする。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} {GLOBAL_ComponentHarness} {META_StaticDI} {OneRuntimeOneGuest} -->
@@ -129,8 +129,8 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
 
 | アルゴリズム / 機構 | 契機・条件 | 動作内容 | 目的・安全性不変条件 |
 | :--- | :--- | :--- | :--- |
-| **C++ Interpreter dispatcher** | WASM実行開始時 | Interpreter dispatcherはBasicBlockを解決し、JIT拡張が接続されていれば記録の枠番号から常駐traceのheaderを得る。得たtrace entryをdispatcher自身が呼び出す。traceがない場合はopcode handlerを実行し、いずれもyield・trap・完了などの境界まで同じdispatchで続ける | JIT拡張は候補・cache・枠表を所有し、trace bodyの呼出しと実行状態更新はInterpreter dispatcherが行う。handler-mediated遷移をchainと数えない（`{CPS_3Args}`） |
-| **LOOP後方分岐yield** | C++ branch handlerが取得済みLOOP後方辺を処理した時 | handlerが実行contextの回数を増やす。Interpreter設定のしきい値に達するまではC++ dispatcherが続行し、到達時にyield statusを返す。RuntimeEngineはstatusをSystemへ伝える | Interpreter単独とHybrid JITがInterpreter設定の同じ回数条件で協調境界へ戻る。割り込みイベントはCOOS境界で処理する {JIT_BackedgeYield} |
+| **Interpreter のブロック進入** | 初回進入とブロック先頭への遷移時 | [interpreter.md](docs/components/tier2_runtime/interpreter.md) の実行ステップに従い、確定済みのブロック参照から次のハンドラへ継続する | JIT 拡張は候補・キャッシュ・枠表を所有する。JIT ハンドラ経由の進入を chain に数えない（`{CPS_3Args}`） |
+| **LOOP 後方分岐 yield** | Interpreter または JIT が LOOP 後方辺を取った時 | 実行した側が共通の回数を更新する。しきい値到達時は遷移先を保存して `run_step` から yield を返す | RuntimeEngine は結果を System へ伝える。両経路の協調境界は同じ条件で決まる {JIT_BackedgeYield} |
 | **trace chain** | 互換な直線後続traceがキャッシュ常駐時 | trace末尾が共通コード領域のchain dispatcherへ進み、dispatcherがheaderのtarget bodyへtail-jumpする | 遷移前にWASM意味論上の共有状態を確定し、LOOP後方辺のyieldしきい値を守る |
 | **デバッガとInterpreter拡張の接続排他** | Interpreter構成時 | デバッガ付きInterpreterへのネイティブ実行拡張の接続を`assert`で拒否する | 同一InterpreterでDebuggerとJITを同時に実行しない |
 | **1ランタイム1ゲスト・専用アリーナ** | ランタイム生成時および破棄時 | データと実行可能コード用の領域を別のアロケータで管理し、ランタイム破棄時に所有する領域を一括返却する | 領域の寿命と所有権をランタイム単位で分離する。ARMv8-Mの物理配置と保護方式はTBD |
@@ -142,8 +142,8 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
   一方、JIT コンパイラは実行可能コード領域から専用アロケータを用いて機械語トレースを確保する。ARMv8-Mの物理配置と保護方式（MPU / W^X 等）はTBDである。
   ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時にJIT キャッシュを無効化（3-Bank Flush）し、データバンプアロケータとJITコードアロケータのアリーナを $O(1)$ で一括リセットして返還する。
   個別の `free()` や複雑なデストラクタ走査は一切行わない。これにより動的メモリ断片化や他モジュールからのダングリング参照を原理的に根絶する。
-- **C++実行dispatcherと3論理引数契約 (`{CPS_3Args}`)**:
-  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter dispatcherは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ handler後に実行拡張が次の本体を選ぶ遷移はchainではない。
+- **CPS 継続と3論理引数契約 (`{CPS_3Args}`)**:
+  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
 #### ランタイム生成と破棄のライフサイクル（責務シーケンス図）
 <!-- traceability: {OneRuntimeOneGuest} {Runtime_BumpAllocator} {META_FaultIsolation} -->
 COOS Scheduler、vSoC Engine、Platform MemoryManager、WASM Loader、WASM Module 間の生成・ストレージ確保と、$O(1)$ 一括解放手順を示す。
@@ -187,7 +187,7 @@ sequenceDiagram
     vSoC-->>Sched: Teardown Complete (Zero Fragmentation)
 ```
 
-#### C++実行dispatcherとLOOP後方分岐yield（責務シーケンス図）
+#### CPS 継続とLOOP後方分岐yield（責務シーケンス図）
 <!-- traceability: {CPS_3Args} {JIT_BackedgeYield} {ThreadedInterpreter} -->
 COOS Scheduler、System、RuntimeEngine、C++ Interpreter handlerおよびJIT trace間の継続を示す。
 
@@ -197,30 +197,22 @@ sequenceDiagram
     participant V as vSoC
     participant R as RuntimeEngine
     participant I as NativeInterpreter
-    participant C as C++ディスパッチャ
-    participant H as C++ Interpreter handler
-    participant J as JIT枠表
-    participant T as 常駐JIT trace body
+    participant H as Interpreter / JIT ハンドラ
 
     S->>V: run_guest()
     V->>R: run()
-    R->>I: step_native_boundary()
-    I->>C: run_dispatch()
-    loop until yield, trap, or completion
-        alt JIT trace is resident
-            C->>J: read header at the slot offset of the block record
-            J-->>C: trace header
-            C->>T: call trace entry
-            T-->>C: shared execution state at trace exit
-        else no resident JIT trace
-            C->>H: dispatch matching opcode handler
-            H-->>C: updated context and next PC
+    R->>I: run_step(ctx)
+    I->>H: 初回進入または再開
+    loop 実行境界まで
+        H->>H: 命令またはトレースを実行
+        opt LOOP 後方辺を取った場合
+            H->>H: 遷移先を確定し、共通の回数を更新
         end
-        opt taken LOOP backedge
-            H->>H: increment loop_jump_count
+        opt しきい値未満かつ継続可能
+            H->>H: 次のハンドラへ末尾継続
         end
     end
-    C-->>I: boundary status and execution state
+    H-->>I: 実行境界の状態と理由
     I-->>R: boundary result
     R-->>V: yield_requested / result
     alt yield requested
@@ -244,7 +236,7 @@ stateDiagram-v2
     Loading --> Ready: load_ok() / module linked
     Loading --> Error: initial load or start failed
 
-    Ready --> Executing: run() / dispatcher selected
+    Ready --> Executing: run_step()
     Ready --> Idle: stop() / cleanup
 
     Executing --> Executing: handler or resident trace advances next PC
@@ -293,7 +285,7 @@ stateDiagram-v2
 | Loading → Ready | load_ok() | モジュール有効 | リンク完了、コンテキスト初期化 | Ready |
 | Ready → Executing | run() | 通常実行を開始 | C++ディスパッチへ状態を渡す | Executing |
 | Executing → Executing | handlerまたはtrace終了 | LOOPしきい値未到達、trap・完了なし | C++内で次PCの本体実行を拡張へ委譲する | Executing |
-| Executing → RuntimeBoundary | [count >= interpreter.yield_threshold] | 取得LOOP後方辺がInterpreter設定のしきい値に達した | C++ dispatcherがyield statusを返す | RuntimeBoundary |
+| Executing → RuntimeBoundary | [count >= interpreter.yield_threshold] | 取得LOOP後方辺がInterpreter設定のしきい値に達した | `run_step` が yield statusを返す | RuntimeBoundary |
 | Executing → RuntimeBoundary | call_complete() | ゲストタスクの入口関数が戻った | RuntimeEngineが呼出結果をSystemへ渡す | RuntimeBoundary |
 | Executing → RuntimeBoundary | IPC import | 待機し得る呼び出し | 次命令の実行状態を保存する | RuntimeBoundary |
 | RuntimeBoundary → IpcWait | await_suspend | 操作が未完了 | COOSに制御を渡す | IpcWait |
@@ -350,11 +342,11 @@ InterpreterとJITは取得後方辺を共通contextへ記録する。各実行�
 
 制御命令の各実行経路は同じWASM意味論を保つ。JIT生成コードとJIT Runtime APIでも制御命令を処理できる。取得したLOOP後方辺は共通contextで数える。協調yield回数しきい値はInterpreter構成で指定する。
 
-Interpreter設定のしきい値に達するまでは、dispatcherまたはJIT chainが後続の実行を続ける。後方分岐chainでも取得済みLOOP後方辺を数える。しきい値へ達すると、実行経路はyield statusを返す。
+Interpreter設定のしきい値に達するまでは、CPS ハンドラまたは JIT chainが後続の実行を続ける。後方分岐chainでも取得済みLOOP後方辺を数える。しきい値へ達すると、実行経路はyield statusを返す。
 
 制御はRuntimeEngineとSystemを経てCOOSへ戻る。Interpreter単独経路も同じしきい値を使う。
 
-handler後に実行拡張が次の本体を選ぶ遷移はchainではない。chainはtrace末尾から共通コード領域のchain dispatcherへ進む経路を指す。
+基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。chainはtrace末尾から共通コード領域のchain dispatcherへ進む経路を指す。
 
 chain dispatcherはtrace headerのresident target bodyへtail-jumpする。dispatcherはopcode別handlerや分岐条件を持たない。
 
@@ -376,7 +368,7 @@ ARMv8-Mのchain構成、命令列、header、枠表の方式、保護方式、�
 
 JITキャッシュの状態、検索、バンク回転、昇格、および破棄は `jit_runtime` を正本とする。対象ABIの物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。
 
-Interpreter dispatcherは接続済みネイティブ実行拡張を呼び出す。RuntimeEngineはInterpreterをscheduler境界まで進める。vSoCは境界結果に従ってyieldを行い、キャッシュの内部状態や回転契機を扱わない。ARMv8-Mの物理容量と配置はTBDである。
+Interpreter は接続済みネイティブ実行拡張を呼び出す。RuntimeEngineはInterpreterをscheduler境界まで進める。vSoCは境界結果に従ってyieldを行い、キャッシュの内部状態や回転契機を扱わない。ARMv8-Mの物理容量と配置はTBDである。
 
 #### Debugger と JIT の構成排他
 <!-- traceability: {Debug_Integrated} -->
@@ -398,37 +390,22 @@ Interpreter dispatcherは接続済みネイティブ実行拡張を呼び出す�
 <!-- traceability: {Interpreter_LazyJITSwitch} -->
 ```mermaid
 sequenceDiagram
-    participant S as Scheduler
-    participant V as vSoC
-    participant R as RuntimeEngine
     participant N as NativeInterpreter
-    participant D as C++ディスパッチャ
-    participant H as C++ Interpreter handler
-    participant J as 実行拡張
+    participant H as CPS ハンドラ
+    participant J as JIT ハンドラ
+    participant T as trace 共通入口
 
-    S->>V: run_guest()
-    V->>R: run()
-    R->>N: step_native_boundary()
-    N->>D: run_dispatch()
-    loop until yield, trap, or completion
-        alt execution extension executes body
-            D->>J: execute body at current PC
-            J-->>D: updated shared execution state
-        else PC uses Interpreter
-            D->>H: call opcode-specific handler
-            H-->>D: updated context and next PC
-            opt taken LOOP backedge
-                H->>H: increment shared loop counter
-            end
-        end
-        Note over D: Continue inside C++ until the shared threshold is reached
+    N->>H: 保存済みの継続を起動
+    H->>H: 遷移先のブロック先頭で枠番号を取得
+    H->>J: 末尾継続
+    J->>T: 共有状態を同期して呼出し
+    alt 未連結の出口
+        T-->>J: true と終端メタデータ
+        J->>H: 末尾継続で未実行命令または次のブロックへ
+    else yield または trap
+        T-->>J: false と記録済みの終了理由
+        J-->>N: 状態を保存して復帰
     end
-    D-->>N: YIELD status and shared execution state
-    N-->>R: boundary result
-    R-->>V: yield_requested
-    V-->>S: co_yield to COOS
-
-    Note over N: JIT trace header read and hotspot processing run inside the Interpreter extension
 ```
 
 #### WASM `memory.copy`の端点別実行
@@ -699,7 +676,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 ## 7. 形式検証・テスト仕様との対応
 
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は TS の COOS からの再開と外部出力を照合する。製品 C++ の dispatcher および共通 chain dispatcher の実経路は未検証である。
+[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は TS の COOS からの再開と外部出力を照合する。製品 C++ の CPS ハンドラおよび共通 chain dispatcher の実経路は未検証である。
 この証拠からARMv8-Mの実機適合性を推定しない。
 
 ### 7.1 検証対象の不変条件

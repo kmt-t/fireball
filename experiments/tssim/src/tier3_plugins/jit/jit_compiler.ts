@@ -381,6 +381,7 @@ export interface CompiledTrace {
   readonly exitPc: number;
   readonly exitRel: number;
   readonly exitBlockIndex: number;
+  readonly exitAtHead: boolean;
   readonly takenPc: number;
   readonly takenRel: number;
   readonly takenBlockIndex: number;
@@ -1374,6 +1375,8 @@ function buildTraceArtifact(
   return ok({
     kind: meta.kind, exitKind: meta.exitKind, blockIndex: meta.blockIndex,
     loopPc: meta.loopPc, endPc: meta.endPc, exitPc: meta.exitPc, exitRel: meta.exitRel, exitBlockIndex: meta.exitBlockIndex,
+    // A loop END may leave the cursor inside a block, even after a direct chain.
+    exitAtHead: meta.exitKind !== 2 && mod.blocks[meta.exitBlockIndex]?.headPc === meta.exitPc,
     takenPc: meta.takenPc, takenRel: meta.takenRel, takenBlockIndex: meta.takenBlockIndex,
     pendingPc: meta.pendingPc, pendingRel: meta.pendingRel, pendingBlockIndex: meta.pendingBlockIndex,
     funcIndex: meta.funcIndex, localTypes, mappedLocals, apiRecords: plainRes.value.apiRecords,

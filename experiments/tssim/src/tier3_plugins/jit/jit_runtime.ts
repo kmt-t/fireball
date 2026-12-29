@@ -623,16 +623,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return compiledSlot < JIT_REF_UNOBSERVED ? this.runTrace(ctx, compiledSlot) : { kind: "continue" };
   }
 
-  onLoopBackedge(ctx: ExecutionContext, loopBlockIndex: number, loopPc: number): PluginAction {
-    const block = ctx.current_module_blocks[loopBlockIndex];
-    if (!block) return { kind: "continue" };
-    const ref = block.jitCacheReference;
-    if (ref < JIT_REF_UNOBSERVED) return this.runTrace(ctx, ref);
-    if (ref === JIT_REF_OBSERVED) return this.onObserveBlock(ctx, block);
-    void loopPc;
-    return { kind: "continue" };
-  }
-
   onTrap(): void {
     // no-op
   }
@@ -741,12 +731,10 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       };
     }
     if (lastTrace.exitKind === 3 && this.common?.lastBranchTaken) {
-      return {
-        kind: "handled",
-        nextPc: lastTrace.takenPc,
-        nextRel: lastTrace.takenRel,
-        nextBlockIndex: lastTrace.takenBlockIndex,
-      };
+      return { kind: "block", nextPc: lastTrace.takenPc, nextBlockIndex: lastTrace.takenBlockIndex };
+    }
+    if (lastTrace.exitAtHead) {
+      return { kind: "block", nextPc: lastTrace.exitPc, nextBlockIndex: lastTrace.exitBlockIndex };
     }
     return {
       kind: "handled",

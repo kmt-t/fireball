@@ -17,6 +17,9 @@ export const BLOCK_INDEX_NONE = 0xffff;
 
 export type PluginAction =
   | { readonly kind: "continue" }
+  // An unlinked exit to a new head needs the same selection as a branch.
+  // "handled" resumes inside a block, including an unexecuted terminator.
+  | { readonly kind: "block"; readonly nextBlockIndex: number; readonly nextPc: number }
   | { readonly kind: "pause"; readonly reason: string }
   | {
       readonly kind: "yield";
@@ -37,20 +40,18 @@ export type PluginAction =
       readonly nextBlockIndex?: number;
     };
 
+export type DebugAction = Extract<PluginAction, { kind: "continue" | "pause" | "handled" }>;
+
 export interface ExecutionPlugin {
   attachModule?(mod: WasmModuleView, memory: WebAssembly.Memory): void;
-  beforeInstruction?(ctx: ExecutionContext): PluginAction;
+  beforeInstruction?(ctx: ExecutionContext): DebugAction;
   onEnterTrace?(ctx: ExecutionContext, slot: number): PluginAction;
   onObserveBlock?(ctx: ExecutionContext, block: BasicBlock): PluginAction;
-  onLoopBackedge(ctx: ExecutionContext, loopBlockIndex: number, loopPc: number): PluginAction;
   onTrap(ctx: ExecutionContext, trapCode: TrapCode, reason: string): void;
   dispose?(): void;
 }
 
 export const NOOP_EXECUTION_PLUGIN: ExecutionPlugin = {
-  onLoopBackedge(): PluginAction {
-    return { kind: "continue" };
-  },
   onTrap(): void {
     // no-op
   },

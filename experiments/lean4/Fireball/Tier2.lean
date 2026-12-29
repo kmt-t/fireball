@@ -1120,6 +1120,109 @@ example : loopEntry [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩ =
 
 end Branch
 
+/- TEST-INTP-101, OperandSpSyncBoundary. A handler passes a live cursor.
+   Only a resolved head consults the block reference. Pending terminators
+   and interior exits resume the opcode at the supplied cursor. -/
+namespace Continuation
+
+open Branch
+
+inductive Destination where
+  | opcode
+  | head (ref : UInt8)
+  | boundary
+
+inductive Action where
+  | interpret
+  | observe
+  | trace (slot : UInt8)
+  | publish
+
+def select : Destination → Action
+  | .opcode => .interpret
+  | .head ref =>
+    if ref == 0xfe then .interpret
+    else if ref == 0xff then .observe
+    else .trace ref
+  | .boundary => .publish
+
+-- The shared stack holds the words. Its depth models sp relative to the base.
+structure Saved where
+  ip : Nat
+  sp : Nat
+  rel : Nat
+
+def save (c : Cursor) : Saved := ⟨c.pc, c.operands.length, c.rel⟩
+
+-- Control transfers compute the next cursor from live arguments only.
+abbrev Transfer := Cursor → Cursor × Destination
+abbrev Event := Action × Nat × Saved
+
+def synchronize (eager : Bool) (old : Saved) (next : Cursor) : Action → Saved
+  | .interpret => if eager then save next else old
+  | _ => save next
+
+def step (eager : Bool) (saved : Saved) (next : Cursor) (dest : Destination) :
+    Saved × List Event :=
+  let action := select dest
+  let snapshot := synchronize eager saved next action
+  let events := match action with
+    | .interpret => []
+    | _ => [(action, next.blockIndex, snapshot)]
+  (snapshot, events)
+
+def run (eager : Bool) (live : Cursor) (saved : Saved) :
+    List Transfer → Cursor × Saved × List Event
+  | [] => (live, save live, [])
+  | move :: rest =>
+    let (next, dest) := move live
+    let (sync, events) := step eager saved next dest
+    let (last, finalState, later) := run eager next sync rest
+    (last, finalState, events ++ later)
+
+/-- For any finite path, observers and the final boundary see the same
+    state as with a write after every transfer, even with stale saved fields. -/
+theorem deferred_sync (moves : List Transfer) (live : Cursor) (old fresh : Saved) :
+    run false live old moves = run true live fresh moves := by
+  induction moves generalizing live old fresh with
+  | nil => rfl
+  | cons move rest ih =>
+    simp only [run]
+    cases move live with
+    | mk next dest =>
+      rw [ih next _ (step true fresh next dest).1]
+      cases hs : select dest <;> simp [step, synchronize, hs]
+
+/-- No second block selection or snapshot for a pending opcode or an
+    unobserved head. An observed head publishes the destination exactly once. -/
+theorem local_continuation (old : Saved) (next : Cursor) :
+    step false old next .opcode = (old, []) ∧
+    step false old next (.head 0xfe) = (old, []) ∧
+    step false old next (.head 0xff) =
+      (save next, [(.observe, next.blockIndex, save next)]) := by
+  exact ⟨rfl, rfl, rfl⟩
+
+-- The compiler classifies the resolved exit. A pending instruction
+-- always takes priority, even if it is at the head of its block.
+def traceExit (pending : Bool) (block : Block) (next : Cursor) (ref : UInt8) : Destination :=
+  if pending || next.pc != block.headPc then .opcode else .head ref
+
+theorem interior_exit (old : Saved) (block : Block) (next : Cursor) (ref : UInt8)
+    (pending : Bool) (inside : pending = true ∨ next.pc ≠ block.headPc) :
+    step false old next (traceExit pending block next ref) = (old, []) := by
+  rcases inside with h | h <;> simp [traceExit, h, step, synchronize, select]
+
+/-- A resident successor is entered once, even without a chain link. -/
+theorem resident_entry (old : Saved) (block : Block) (next : Cursor) (slot : UInt8)
+    (atHead : next.pc = block.headPc) (resident : slot < 0xfe) :
+    step false old next (traceExit false block next slot) =
+      (save next, [(.trace slot, next.blockIndex, save next)]) := by
+  have hfe : slot ≠ 0xfe := by intro h; subst slot; revert resident; decide
+  have hff : slot ≠ 0xff := by intro h; subst slot; revert resident; decide
+  simp [traceExit, atHead, step, synchronize, select, hfe, hff]
+
+end Continuation
+
 /-! ### 3. vMMIO Stage 1 address space separation (Bit 31) -/
 
 def vmmioBase : Nat := 0x80000000

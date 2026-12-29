@@ -703,8 +703,8 @@ example : resume (arrive ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255).1 [none, som
 
 end Backedge
 
-/- TEST-JITR-138. One path starts at a dispatcher entry and ends when
-   control returns to the dispatcher. Resumption starts a new path. -/
+/- TEST-JITR-138. One path starts when the JIT handler calls a trace and
+   ends when that call returns. Resumption starts a new path. -/
 namespace TraceHits
 
 inductive Exit where
@@ -733,7 +733,7 @@ theorem run_exact (p : Path) (hits : Nat) : run hits p = hits + links p := by
   | iterate _ ih => exact ih hits
   | chain _ ih => simp only [run, links, ih]; omega
 
-/-- Accumulate (traceHits, chainHits) for instrumented dispatcher calls. -/
+/-- Accumulate (traceHits, chainHits) for instrumented JIT handler calls. -/
 def collect : List Path → Nat × Nat
   | [] => (0, 0)
   | p :: rest =>
@@ -752,6 +752,16 @@ theorem entries_exact (paths : List Path) :
 
 example : collect [.chain (.iterate (.stop .yielded)), .stop .normal] = (3, 1) :=
   entries_exact [.chain (.iterate (.stop .yielded)), .stop .normal]
+
+/-- TEST-INTP-101. Visiting the same successor via the block entry
+    preserves total entries and removes exactly one direct link, even
+    when that successor yields or traps. -/
+theorem unlinked_successor (next : Path) (later : List Path) :
+    let linked := collect (.chain next :: later)
+    let unlinked := collect (.stop .normal :: next :: later)
+    linked = (unlinked.1, unlinked.2 + 1) := by
+  simp only [entries_exact, List.map_cons, List.sum_cons, List.length_cons, links]
+  congr 1 <;> omega
 
 end TraceHits
 

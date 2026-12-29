@@ -967,7 +967,56 @@ structure ReturnBlock where
   functionId : Nat
   headPc : Nat
   entryRel : Nat
+  entryStackWords : Nat
 
+structure FunctionView where
+  functionId : Nat
+  localSlotCount : Nat
+
+/-- TEST-INTP-75. Low half: caller's module function index (including imports).
+    High half: return block index. Both reserve 0xffff. -/
+abbrev CallFrame := Word32
+
+def packFrame (fn block : Nat) : Option CallFrame :=
+  if fn < 65535 ∧ block < 65535 then some (BitVec.ofNat 32 (fn + 65536 * block))
+  else none
+
+def frameFunction (frame : CallFrame) : Nat := frame.toNat % 65536
+def frameBlock (frame : CallFrame) : Nat := frame.toNat / 65536
+
+theorem frame_roundtrip (fn block : Nat) (f : fn < 65535) (b : block < 65535) :
+    (packFrame fn block).map (fun w => (frameFunction w, frameBlock w)) =
+      some (fn, block) := by
+  simp [packFrame, f, b, frameFunction, frameBlock, BitVec.toNat_ofNat]
+  omega
+
+def resolveFrame (imports : Nat) (functions : Array FunctionView) (blocks : Array ReturnBlock)
+    (frame : CallFrame) : Option (FunctionView × ReturnBlock) := do
+  let fn := frameFunction frame
+  guard (imports ≤ fn)
+  let view ← functions[fn - imports]?
+  let block ← blocks[frameBlock frame]?
+  return (view, block)
+
+/-- Each index directly addresses its own module table. Only the function
+    table omits the import prefix. -/
+theorem resolve_packed_frame (imports fn index : Nat) (functions : Array FunctionView)
+    (blocks : Array ReturnBlock) (view : FunctionView) (block : ReturnBlock)
+    (f : fn < 65535) (b : index < 65535) (defined : imports ≤ fn)
+    (caller : functions[fn - imports]? = some view) (target : blocks[index]? = some block) :
+    (packFrame fn index).bind (resolveFrame imports functions blocks) = some (view, block) := by
+  have h := frame_roundtrip fn index f b
+  cases hpack : packFrame fn index with
+  | none => simp [hpack] at h
+  | some frame =>
+    simp [hpack] at h
+    simp [resolveFrame, h.1, h.2, defined, guard, caller, target]
+
+example : packFrame 65534 65534 = some 0xfffefffe := by decide
+example : packFrame 65535 0 = none ∧ packFrame 0 65535 = none := by decide
+
+/-- The logical continuation supplies the expected PC for comparison.
+    The concrete CallFrame obtains that PC solely from its return block. -/
 def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame) :
     Option (Frame × Nat × List Frame) := do
   let (caller, rest) ← returnTo results stack
@@ -991,10 +1040,10 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
     simp [returnAtBlock, returnTo, owner, head, offset, guard]
   · contradiction
 
-example : returnAtBlock ⟨1, 34, 12⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
+example : returnAtBlock ⟨1, 34, 12, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
     some (⟨0, 1, 34, [3, 39], [7]⟩, 12, []) :=
   return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 7
-    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12⟩ [3] rfl rfl rfl rfl
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12, 2⟩ [3] rfl rfl rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
     completion; even a void return supplies `some []`. Record the restored
@@ -1017,9 +1066,9 @@ theorem return_dispatch_once (block : ReturnBlock) (caller : Frame) (rest : List
   | zero => simp [returnDispatch, returnAtBlock, returnTo, owner, head, guard]
   | succ _ ih => simpa only [List.replicate_succ, List.cons_append, returnDispatch] using ih
 
-example : returnDispatch ⟨1, 34, 12⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
+example : returnDispatch ⟨1, 34, 12, 2⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
     [(⟨0, 1, 34, [34, 8], []⟩, 12, [])] :=
-  (return_dispatch_once ⟨1, 34, 12⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl rfl).2.1
+  (return_dispatch_once ⟨1, 34, 12, 2⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl rfl).2.1
 
 /-- TEST-INTP-102. The active words are in increasing address order.
     Return the new active interval and the number of words relocated.
@@ -1045,6 +1094,26 @@ theorem compact_return (caller : Frame) (rest : List Frame) (extra results : Lis
   have h := result_words caller.operands.reverse extra results.reverse
   simp only [List.length_reverse] at h
   simp [h, returnTo, -List.append_assoc]
+
+/-- The callee's first local is the caller's local end. The operand SP
+    includes the results, but no discarded intermediate words. -/
+def restoreBases (view : FunctionView) (block : ReturnBlock) (localEnd sp : Nat) : Option (Nat × Nat) :=
+  if view.localSlotCount ≤ localEnd ∧ block.entryStackWords ≤ sp then
+    some (localEnd - view.localSlotCount, sp - block.entryStackWords)
+  else none
+
+/-- TEST-INTP-103. For arbitrary stack prefixes (including a suspended
+    parent module), both bases follow from the resolved metadata. -/
+theorem restore_caller_bases (view : FunctionView) (block : ReturnBlock) (localBase operandBase : Nat)
+    (locals live extra results : List Word32)
+    (packed : view.localSlotCount = locals.length)
+    (height : block.entryStackWords = live.length + results.length) :
+    let active := (compactResult (live ++ extra ++ results) live.length results.length).1
+    restoreBases view block (localBase + locals.length) (operandBase + active.length) =
+      some (localBase, operandBase) := by
+  simp [result_words, -List.append_assoc, restoreBases, packed, height]
+
+example : restoreBases ⟨1, 3⟩ ⟨1, 34, 12, 3⟩ 7 5 = some (4, 2) := by rfl
 
 example : compactResult ([5, 99, 7, 42] : List Word32) 1 2 = ([5, 7, 42], 2) := by decide
 example : compactResult ([5, 7] : List Word32) 1 1 = ([5, 7], 0) := by decide

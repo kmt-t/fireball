@@ -477,13 +477,23 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
   fixed.destroy();
 });
 
+test("TEST-LOAD-30: function index 0xffff stays reserved even with profiling off", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, features: { ...DEFAULT_SYSTEM_CONFIG.features, enableProfiler: false } };
+  validateSystemConfig({ ...cfg, maxFunctions: 65535 });
+  for (const maxFunctions of [0, 1.5, 65536]) {
+    assert.throws(() => validateSystemConfig({ ...cfg, maxFunctions }), /FB_CONF_MAX_FUNCTIONS/);
+  }
+});
+
 test("Two VM slots charge two PTE arrays and two interpreter stacks against the embedded static budget", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] };
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1513 }), /static bytes 21508/);
-  // Three more bitmap words consume the last twelve bytes. SHM metadata is shared by both VMs.
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512, maxLoanIds: 160 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1512, maxLoanIds: 161 }), /static bytes 21508/);
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512], runtimeArenaBytes: 2792 };
+  validateSystemConfig(cfg);
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 2793 }), /static bytes 21516/);
+  // Each extra level needs a packed word and a correlation ID per VM.
+  assert.throws(() => validateSystemConfig({ ...cfg, maxCallDepth: 33 }), /static bytes 21516/);
+  // One more bitmap word consumes the last four bytes. SHM metadata is shared by both VMs.
+  validateSystemConfig({ ...cfg, maxLoanIds: 96 });
+  assert.throws(() => validateSystemConfig({ ...cfg, maxLoanIds: 97 }), /static bytes 21508/);
 });
 
 test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap", () => {
@@ -1166,6 +1176,32 @@ function drainBoundaryEvents(ring: RuntimeEventRing) {
   }
   return records;
 }
+
+test("TEST-INTP-75: trap and guest retirement close the caller at the post-call PC", () => {
+  for (const trap of [true, false]) {
+    const sys = createSystem({ config: { features: observed } });
+    const { vsoc, eventRing } = sys;
+    assert.ok(eventRing);
+    const call = new CodeBuilder().call(1);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [
+        { typeIndex: 0, locals: [], exportName: "run", body: call.bytes },
+        { typeIndex: 0, locals: [], body: [OP.UNREACHABLE] },
+      ],
+    });
+    assert.ok(vsoc.load(wasm).ok);
+    assert.equal(vsoc.prepareExport("run"), null);
+    const returnPc = vsoc.currentExecContext!.ip + call.bytes.length;
+    assert.equal(vsoc.stepInstruction(), null);
+    const leafPc = vsoc.currentExecContext!.ip;
+    if (trap) assert.equal(vsoc.stepInstruction()?.kind, "trap");
+    else assert.ok(vsoc.load(wasm).ok);
+    const exits = drainBoundaryEvents(eventRing).filter(r => r.kind === EVENT_KIND_FUNCTION_EXIT);
+    assert.deepEqual(exits.map(r => r.pc), [leafPc, returnPc]);
+    sys.destroy();
+  }
+});
 
 test("TEST-OBS-12: explicit yields follow host exit once at the leaf resume PC", () => {
   for (const wasi of [true, false]) {

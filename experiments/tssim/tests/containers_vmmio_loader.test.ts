@@ -839,7 +839,8 @@ test("TEST-LOAD-30: imported and defined functions share one index limit", () =>
   for (const [imports, functions] of [[[imp, imp], []], [[imp], [fn]], [[], [fn, fn]]] as const) {
     const bytes = emitWasmModule({ types, imports, functions });
     assert.ok(loadWasmModule(bytes, undefined, { maxFunctions: 2 }).ok);
-    const overflow = loadWasmModule(bytes, undefined, { maxFunctions: 1 });
+    // The function count must be rejected before even the arena header is reserved.
+    const overflow = loadWasmModule(bytes, new BumpArena(8), { maxFunctions: 1 });
     assert.ok(!overflow.ok && /FB_CONF_MAX_FUNCTIONS/.test(overflow.error.message));
   }
 });

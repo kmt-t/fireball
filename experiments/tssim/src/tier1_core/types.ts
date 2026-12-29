@@ -11,6 +11,7 @@ export type RuntimeId = number;
 
 export const FB_TASK_ID_INVALID = 0;
 export const FB_TASK_ID_FLIGHT = 0xff;
+export const FUNCTION_INDEX_NONE = 0xffff;
 
 export function assertTaskCapacity(limit: number): void {
   assert.ok(Number.isInteger(limit) && limit > FB_TASK_ID_INVALID && limit < FB_TASK_ID_FLIGHT,

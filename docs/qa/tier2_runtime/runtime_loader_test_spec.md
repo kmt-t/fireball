@@ -54,7 +54,7 @@ Element/Data初期化定義を個別配列へ展開せず、パース時検証�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-LOAD-30 | 関数数上限 | import 関数のみ、定義関数のみ、両者の混在 | 合計を `FB_CONF_MAX_FUNCTIONS` と上限 + 1 にして prepare | 上限まで受理し、超過時は登録枠を消費せず拒否 | runtime_loader.md (Resource Constraints) |
+| TEST-LOAD-30 | 関数数上限 | import 関数のみ、定義関数のみ、両者の混在 | 合計を `FB_CONF_MAX_FUNCTIONS` と上限 + 1 にして prepare。プロファイラ無効時も設定の上限を確認する | 設定は 65,535 件まで。合計が設定値を超えたらメタデータ確保前に拒否し、登録枠を消費しない | runtime_loader.md (Resource Constraints) |
 | TEST-LOAD-31 | エクスポート件数はアリーナ容量で決定 | 64件を超えるエクスポートを持ち、メタデータがランタイムアリーナ内に収まる | prepare | 成功し、全エクスポートを検索できる。固定件数上限はない | runtime_loader.md (Resource Constraints) |
 | TEST-LOAD-32 | LEB128の5/10バイトガード | 6バイト以上のu32 LEB128、11バイト以上のu64 LEB128 | パース | 即座にパースエラー（無限ループしない） | loader_concept.py `read_leb128_u32/u64` |
 | TEST-LOAD-33 | 到達可能な経路の最大値数と最大語数 | 上限ちょうどの関数と、呼出し元の生存値を残す関数 | `return`、`unreachable`、無条件分岐の後に命令を追加し、条件分岐、外側への分岐、ループ後方辺で合流点を変える | 到達不能区間では最大高と入口判定が変わらない。到達可能な経路の上限超過と到達不能区間の不正な分岐先は拒否する。合流後の結果は元の値幅を保つ | [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md)、`StackScan.entry_fits_iff` |

@@ -13,6 +13,9 @@ import {
   FLAG_RETURNED,
   FLAG_TRAP,
   FLAG_YIELD,
+  frameFunctionIndex,
+  frameReturnBlockIndex,
+  packCallFrame,
   TRAP_CALL_STACK,
   TRAP_DIV_ZERO,
   TRAP_HOST,
@@ -1077,13 +1080,9 @@ export class WasmInterpreter {
       commitModuleArguments(ctx);
     } else {
       const returnBlock = callReturnBlock(ctx);
-      ctx.call_stack[ctx.call_stack_pointer++] = {
-        function_view: ctx.currentFuncBody,
-        local_base: ctx.current_local_base,
-        operand_stack_base: ctx.current_operand_stack_base,
-        return_ip: returnBlock.headPc,
-        return_block: returnBlock,
-      };
+      assert.equal(returnBlock.entryStackWords, nextOpBase - ctx.current_operand_stack_base + wordCount(type.results));
+      const frame = packCallFrame(ctx.func_index, returnBlock.blockIndex);
+      ctx.call_stack[ctx.call_stack_pointer++] = frame;
     }
     ctx.localStackWords.fill(0, nextLocalBase, nextLocalPtr);
     if (isRoot && rootArgs) {
@@ -1159,16 +1158,22 @@ export class WasmInterpreter {
       return this.finishRoot(ctx, results, resultWords);
     }
     const srcStart = ctx.operand_stack_pointer - resultWords;
-    const caller = ctx.call_stack[--ctx.call_stack_pointer]!;
+    const frame = ctx.call_stack[--ctx.call_stack_pointer]!;
+    const functionIndex = frameFunctionIndex(frame);
+    const caller = ctx.current_module_functions[functionIndex - ctx.mod.importedFuncCount]!;
+    const returnBlock = ctx.current_module_blocks[frameReturnBlockIndex(frame)]!;
     ctx.local_stack_pointer = ctx.current_local_base;
-    ctx.current_local_base = caller.local_base;
+    ctx.current_local_base = ctx.local_stack_pointer - caller.localSlotCount;
+    assert.ok(ctx.current_local_base >= ctx.local_stack_base);
     const dstStart = ctx.current_operand_stack_base;
-    ctx.current_operand_stack_base = caller.operand_stack_base;
     if (resultWords > 0 && dstStart !== srcStart) ctx.operandStackWords.copyWithin(dstStart, srcStart, srcStart + resultWords);
     ctx.operand_stack_pointer = dstStart + resultWords;
-    ctx.func_index = caller.function_view.funcIndex;
-    ctx.current_code_size = caller.function_view.endPc - caller.function_view.startPc;
-    restoreBlockCursor(ctx, caller.return_block);
+    // The post-call block height includes results and excludes discarded words.
+    ctx.current_operand_stack_base = ctx.operand_stack_pointer - returnBlock.entryStackWords;
+    assert.ok(ctx.current_operand_stack_base >= ctx.operand_stack_base);
+    ctx.func_index = functionIndex;
+    ctx.current_code_size = caller.endPc - caller.startPc;
+    restoreBlockCursor(ctx, returnBlock);
     return this.dispatchReturn(ctx);
   }
 
@@ -1213,11 +1218,11 @@ export class WasmInterpreter {
     const activeDepth = ctx.eventCorrDepth;
     while (ctx.eventCorrDepth > 0) {
       const depth = --ctx.eventCorrDepth;
-      const frame = depth + 1 < activeDepth ? ctx.call_stack[ctx.call_stack_base + depth] : undefined;
+      const frame = depth + 1 < activeDepth ? ctx.call_stack[ctx.call_stack_base + depth]! : undefined;
       this.events.record({
         kind: EVENT_KIND_FUNCTION_EXIT, moduleId: ctx.mod.moduleId,
-        functionId: frame?.function_view.funcIndex ?? ctx.func_index,
-        guestPc: frame?.return_ip ?? ctx.ip,
+        functionId: frame === undefined ? ctx.func_index : frameFunctionIndex(frame),
+        guestPc: frame === undefined ? ctx.ip : ctx.current_module_blocks[frameReturnBlockIndex(frame)]!.headPc,
         correlationId: ctx.stacks.correlations[ctx.call_stack_base + depth]!, value: reason,
       });
     }

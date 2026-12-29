@@ -36,9 +36,9 @@ ROM 上の索引構築（ModuleView）も担当する。
 - **`entity_offset_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: ファイル内のバイト位置（開始オフセット）をキーとしてデコード済みエンティティへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
 - **`import_storage` / `export_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: シンボル名（インポート名・エクスポート名）のハッシュ値をキーとして各エントリへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
 - **`module.blocks`（`{Loader_BasicBlockIndex}`）**: <!-- definition: {Loader_BasicBlockIndex} -->
-  - **基本ブロック分割規則**: `br`・`br_if`・`br_table`・`return`・`block`/`if` の `end` で分割する。`call`・`call_indirect` は復帰継続位置から次ブロックを始め、`if`・`else` の各本体も命令の次から始める。`loop` の `end`、および `0xFC` プレフィックス命令では分割しない。
+  - **基本ブロック分割規則**: `br`・`br_if`・`br_table`・`return`・`block`/`if` の `end` で分割する。`call`・`call_indirect` は復帰継続位置から次ブロックを始める。復帰先の `entry_stack_words` は呼出し元のオペランド基点から数え、引数と間接呼出しのテーブル添字を消費した後の生存語数に、結果語数を加えた値とする。`if`・`else` の各本体も命令の次から始める。`loop` の `end`、および `0xFC` プレフィックス命令では分割しない。
   - **メタデータと可変参照**: 各ブロックは `head_pc`、`head_code`、`interpreter_rel`、`next_block_index`、`loops_to_block_index`、`entry_stack_words`（u16）を不変メタデータとして持つ（32bit 構成で 24 バイト目安、物理配置は対象ABIで確定）。`jit_cache_reference`（8bit）のみ可変ヒントとして保持し、Loader は `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED` で初期化する（値定義は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）。
-  - **ブロック遷移**　Native 実行は注釈の遷移先番号から BasicBlock を解決し、PC の一致を確認して `current_block` に参照を保持する。復帰用の `return_block` を含む配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) に従う。PC 検索表や JIT 用 Radix 表は持たない。tssim では各ブロックの `blockIndex` が `module.blocks` 内の位置を表す。
+  - **ブロック遷移**　Native 実行は注釈の遷移先番号から BasicBlock を解決し、PC の一致を確認して `current_block` に参照を保持する。復帰用の `return_block_index` を含む配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) に従う。PC 検索表や JIT 用 Radix 表は持たない。tssim では各ブロックの `blockIndex` が `module.blocks` 内の位置を表す。
 
 命令幅・スタック効果復号の opcode 対応表は読み取り専用の固定表とする。WASM 原本コード・型・名前は借用参照とし、ローカル配置と定数はメタデータアリーナへ確保して実行時状態と分離する。 <!-- traceability: {ROMParsing} {META_BumpAllocator} -->
 
@@ -239,7 +239,7 @@ flowchart TD
 | 項目 | 定数名 | 既定値 | 根拠 |
 | :--- | :--- | :--- | :--- |
 | 最大モジュール数 | `FB_CONF_MAX_MODULES` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 単一アプリ + (`FB_CONF_MAX_MODULES - 1`) ライブラリ |
-| モジュール内の import 関数と定義関数の合計上限 | `FB_CONF_MAX_FUNCTIONS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 典型的な組み込みWASMアプリ |
+| モジュール内の import 関数と定義関数の合計上限（Pass 1 の集計後、メタデータ確保前に検査） | `FB_CONF_MAX_FUNCTIONS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の `function_index_t` の予約値を関数番号に割り当てない |
 | 最大グローバル数/モジュール | `FB_CONF_MAX_GLOBALS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | グローバルアクセサ配列 |
 | 最大インポート数/モジュール | `FB_CONF_MAX_IMPORTS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | インポート解決テーブル |
 | エクスポート数/モジュール | 個別上限なし | 規定しない | 第1パスで実数を数え、第2パスで同数の `StaticVector` を確保する。受理数は全モジュールが共有するランタイムアリーナ容量で決まる |

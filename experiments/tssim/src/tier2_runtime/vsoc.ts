@@ -484,13 +484,8 @@ export class VsocRuntime {
       candidate.bindStackTail(this.state === "stopped" ? undefined : this.execContext ?? undefined);
       const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
         undefined, this.interpreter.enableRpn);
-      try {
-        startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
-          ?? starter.run(candidate, 1_000_000, true);
-      } finally {
-        // Discard references into unpublished metadata, including frames left by traps.
-        this.stacks.frames.fill(undefined, candidate.call_stack_base);
-      }
+      startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
+        ?? starter.run(candidate, 1_000_000, true);
       if (startOutcome.kind !== "returned") {
         if (!this.execContext) this.lastExecOutcome = startOutcome;
         return err({

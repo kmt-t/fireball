@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { assertPowerOfTwoU32, assertTaskCapacity, type TaskId } from "./types.ts";
+import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -231,6 +231,8 @@ export function validateHalIds(maxInterfaces: number, maxPollables: number): voi
 }
 
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
+  assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
+    "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
   if (cfg.features.enableProfiler) validateProfileLimits(cfg);
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
@@ -284,7 +286,9 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
       cfg.maxHalPollables * 8 + Math.ceil(cfg.maxHalPollables / 2) * 4 +
       cfg.maxGuestVms * (
         cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
-        vmmio.pteBytes + 160 + cfg.maxCallDepth * 48 + 8
+        vmmio.pteBytes + 160 +
+        cfg.maxCallDepth * 4 + 8 + // two u16 indices per CallFrame and fixed stack overhead
+        (cfg.maxCallDepth + 1) * 4 // separate correlation IDs, including the root
       ) +
       cfg.maxHalBuffers * cfg.halBufferSize +
       cfg.hostHeapBytes +

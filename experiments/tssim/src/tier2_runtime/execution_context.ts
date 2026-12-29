@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import type { TaskId } from "../tier1_core/types.ts";
+import { FUNCTION_INDEX_NONE, type TaskId } from "../tier1_core/types.ts";
+import { BLOCK_INDEX_NONE } from "./plugin.ts";
 import type { VmmioSpace } from "./vmmio.ts";
 import { resolveBlockAndRelForPc } from "./wasm/annotation_codec.ts";
 import { forEachElement, type BasicBlock, type FunctionBody, type WasmModuleView } from "./wasm/module.ts";
@@ -10,7 +12,7 @@ import { forEachElement, type BasicBlock, type FunctionBody, type WasmModuleView
  *
  * - Contiguous untagged 32-bit word operand stack (i32/f32 = 1 word, i64/f64 = 2 words).
  * - Contiguous untagged 32-bit word local stack indexed by `body.localOffsets[i]`.
- * - Fixed-capacity CallFrame array holding only per-call dynamic offsets and return links.
+ * - One word per CallFrame, indexing the module's function and block tables independently.
  * - Shared between Tier 2 Interpreter, Tier 3 JIT plugin, and Tier 3 Debugger.
  */
 export const FLAG_YIELD = 1 << 0;
@@ -42,12 +44,20 @@ export type WasmValue = number | bigint;
 export const YIELD_REASON = { backedge: 0, explicit: 1, ipcWait: 2, stepLimit: 3 } as const;
 export type YieldReason = typeof YIELD_REASON[keyof typeof YIELD_REASON];
 
-export interface CallFrame {
-  readonly function_view: FunctionBody;
-  readonly local_base: number;
-  readonly operand_stack_base: number;
-  readonly return_ip: number;
-  readonly return_block: BasicBlock;
+export type CallFrame = number;
+
+export function packCallFrame(functionIndex: number, returnBlockIndex: number): CallFrame {
+  assert.ok(Number.isInteger(functionIndex) && functionIndex >= 0 && functionIndex < FUNCTION_INDEX_NONE);
+  assert.ok(Number.isInteger(returnBlockIndex) && returnBlockIndex >= 0 && returnBlockIndex < BLOCK_INDEX_NONE);
+  return ((returnBlockIndex << 16) | functionIndex) >>> 0;
+}
+
+export function frameFunctionIndex(frame: CallFrame): number {
+  return frame & 0xffff;
+}
+
+export function frameReturnBlockIndex(frame: CallFrame): number {
+  return frame >>> 16;
 }
 
 export type ExecOutcome =
@@ -101,13 +111,13 @@ export class RuntimeStacks {
   readonly runtimeIdentity = Symbol("runtime");
   readonly operands: Uint32Array;
   readonly locals: Uint32Array;
-  readonly frames: (CallFrame | undefined)[];
+  readonly frames: Uint32Array;
   readonly correlations: Uint32Array;
 
   constructor(config: SystemConfig) {
     this.operands = new Uint32Array(config.operandStackWords);
     this.locals = new Uint32Array(config.localStackWords);
-    this.frames = new Array<CallFrame | undefined>(config.maxCallDepth).fill(undefined);
+    this.frames = new Uint32Array(config.maxCallDepth);
     this.correlations = new Uint32Array(config.maxCallDepth + 1);
   }
 }
@@ -165,7 +175,7 @@ export class ExecutionContext {
 
   // Fixed-capacity call descriptor stack ({CallFrame_Layout})
   readonly stacks: RuntimeStacks;
-  readonly call_stack: (CallFrame | undefined)[];
+  readonly call_stack: Uint32Array;
   call_stack_base = 0;
   call_stack_pointer = 0;
   suspendedChild?: ExecutionContext;

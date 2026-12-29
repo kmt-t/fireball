@@ -42,10 +42,10 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`Interpreter`**: WASM命令の実行、コンテキスト管理、外部環境との連携をカプセル化した主要クラスである。
 - **`execution_context`**: 仮想CPUレジスタ、コードビュー、CallStackビュー、現在のローカルフレーム基点、現在のオペランドスタック基点、現在のモジュール関数表・BasicBlock表、Interpreter注釈プールカーソル、現在のBasicBlockポインタ、スタックの基点・現在位置・上限、LOOP後方辺のyield状態、リニアメモリビューを保持する構造体である（物理サイズは対象ABIで確定、ARMv8-MはTBD）。
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
-- **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `local_base + local_offsets[local_index]` から得る。
-- **関数実行記述子領域**: 関数ごとの実行メタデータを保持する独立した固定容量領域である。各記述子は`ローカル値領域`内のフレーム開始位置を保持し、`ローカル値領域`にはローカル値だけを置く。
+- **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
+- **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
 - **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table`はu16 label countとdefault込みの4-byte record列を持つ。
-- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlockポインタを持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
+- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
 ### 3.2 内部ブロック図
@@ -64,8 +64,8 @@ graph TD
     end
 
     subgraph Call_Frame_Memory["関数呼出し記述子Stack: 固定容量メタデータ領域"]
-        Frame0["caller descriptor<br/>ローカル値領域開始位置を保持"]
-        Frame1["callee descriptor<br/>ローカル値領域開始位置を保持"]
+        Frame0["外側の呼出し元の継続"]
+        Frame1["直近の呼出し元の継続<br/>function_index / return_block_index"]
     end
 
     Engine[Interpreter Engine] -- execution_context --> Ctx
@@ -136,10 +136,10 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 | オペランドスタック上限 (`operand_stack_limit`) | オペランドスタックの終端 | ポインタ | 物理オフセットは TBD |
 | ローカル値領域位置 (`local_stack_pointer`) | 次の空きwordを指すローカル値領域位置 | ポインタ | 物理オフセットは TBD |
 | ローカル値領域上限 (`local_stack_limit`) | ローカル値領域の終端 | ポインタ | 物理オフセットは TBD |
-| CallFrame基点 (`call_frame_base`) | CallFrame配列の基点 | ポインタ | 物理オフセットは TBD |
-| オペランドスタック基点 (`operand_stack_base`) | オペランドスタック配列の先頭 | ポインタ | 物理オフセットは TBD |
+| CallFrame基点 (`call_frame_base`) | このコンテキストが使う CallFrame 区間の先頭 | ポインタ | 物理オフセットは TBD |
+| オペランドスタック基点 (`operand_stack_base`) | このコンテキストが使うオペランド区間の先頭 | ポインタ | 物理オフセットは TBD |
 | オペランドスタック位置 (`operand_stack_pointer`) | 次の空きwordを指すオペランドスタック位置 | ポインタ | 物理オフセットは TBD |
-| ローカル値領域基点 (`local_stack_base`) | ローカル値配列の先頭 | ポインタ | 物理オフセットは TBD |
+| ローカル値領域基点 (`local_stack_base`) | このコンテキストが使うローカル区間の先頭 | ポインタ | 物理オフセットは TBD |
 | Interpreter注釈プール位置 (`rel`) | Runtime API境界からInterpreterを再開するときの注釈カーソル | ポインタ | 物理オフセットは TBD |
 | 命令カーソル (`ip`) | アクティブ関数コード内の命令オフセット | 32bit符号なし | 物理オフセットは TBD |
 | trap (`trap_code`) | 最後に発生したtrap | 32bit符号なし | 物理オフセットは TBD |
@@ -184,12 +184,10 @@ PCはモジュール内の座標であり、異なるモジュール間では同
 
 #### 関数呼出し記述子
 <!-- traceability: {PositionIndependentCode} {ContextPointerRegister} {MemoryBoundaryCheck} {EnvironmentPointer} {CPS_3Args} -->
-関数実行記述子は、実行時メタデータである。
-function view、ローカル・オペランド基点、復帰位置、境界停止PCを結び付ける。関数番号は共有function viewから取得する。
-`ローカル値領域`のフレーム開始位置は32-bit wordポインタで保持する。
-記述子はCallStackへ固定容量で積む。関数メタデータは記述子の生成時に一度取得して紐付け、命令実行中にコードや制御表を再検索しない（{CallFrameMetadataCache}）。 <!-- definition: {CallFrameMetadataCache} --> ローカル値は現在の空き位置から確保し、記述子に保存した開始位置から参照する。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{UntypedWordLocalRegion}）。 <!-- definition: {UntypedWordLocalRegion} -->
+同一コンテキスト内のゲスト関数呼出しでは、入口検査に成功してから呼出し元の継続を CallStack に積む。関数メタデータはモジュール内の関数表で共有し、命令実行中にコードや制御表を再検索しない（{CallFrameMetadataCache}）。 <!-- definition: {CallFrameMetadataCache} -->
+呼出し先のローカル値は現在の空き位置から確保し、実行中の両基点は `execution_context` に置く。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{UntypedWordLocalRegion}）。 <!-- definition: {UntypedWordLocalRegion} -->
 
-`local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。トレース末尾の未実行の呼出しは、トレースから戻った JIT ハンドラが同じ呼出しハンドラへ末尾継続して処理する。呼出し先復帰時は保存した復帰BasicBlock (`return_block`) から呼出し元の metadataと`rel`を取得し、共通の進入処理から呼出し元を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、ホスト呼び出しの完了（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）後に呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
+`local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。トレース末尾の未実行の呼出しは、トレースから戻った JIT ハンドラが同じ呼出しハンドラへ末尾継続して処理する。復帰時は保存した 2 番号から関数のメタデータと復帰先の BasicBlock を取得し、共通の進入処理から呼出し元を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、ホスト呼び出しの完了（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）後に呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
 
 値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{UntypedWordStack}）。 <!-- definition: {UntypedWordStack} -->
 
@@ -201,17 +199,24 @@ Loaderは関数の全ローカルについて、引数を先頭に含むワー�
 
 | 項目名 | 機能と役割 | 型分類 | 備考 |
 | :--- | :--- | :--- | :--- |
-| 関数実行view (`function_view`) | コード、ローカル配置、型、引数・結果情報をまとめた不変メタデータ | 非所有ポインタ | 関数ロード時のviewを共有 |
-| ローカル値領域基点 (`local_base`) | 当該関数のローカル値の先頭 | ポインタ | 固定長ローカル配列内の非所有位置 |
-| オペランドスタック基点 (`operand_stack_base`) | 当該関数のbranch stack base | ポインタ | 物理オフセットは TBD |
-| 復帰PC (`return_ip`) | 呼出し元で再開する関数内オフセット | 32bit符号なし | 物理オフセットは TBD |
-| JIT境界の次PC (`boundary_next_pc`) | 現在のJIT境界に対応する静的後続PC | 32bit符号なし | dispatch中のみ有効 |
-| JIT境界のloop先 (`boundary_loops_to`) | 現在のJIT境界に対応するloop後方PC | 32bit符号なし | dispatch中のみ有効 |
-| 復帰BasicBlock (`return_block`) | 呼出し元で再開するBasicBlockへのポインタ | 非所有ポインタ | 物理オフセットは TBD |
+| 呼出し元の関数番号 (`function_index`) | import 関数を含むモジュール内の番号 | `function_index_t` | 下位 16bit |
+| 復帰BasicBlock番号 (`return_block_index`) | 呼出し直後の BasicBlock のモジュール内番号 | `block_index_t` | 上位 16bit |
 
-CallFrameには呼出しごとに変わるポインタと復帰情報だけを置く。コード参照・コードサイズ・制御表・ローカル表と個数・引数数・結果アリティは`function_view`にあるため複製しない。関数番号も共有function viewに一度だけ置く。`rel`はCallFrameに保持しない。制御を移すRuntime APIが遷移先のBasicBlock metadataから注釈開始offsetを選び、`rel`へ設定する。関数復帰Runtime APIも保存した`return_block`から呼出し元BasicBlock metadataを参照し、復帰先の`ip`、`current_block`、`rel`を設定する。CallFrameと32枠CallStackの物理サイズは対象ABI（ARMv8-M）で確定する（TBD）。呼出し時は呼出し先記述子を積み、引数を含むローカル値をローカル値領域の現在位置から確保する。復帰時は記述子を取り除き、保存した`return_block`から呼出し元BasicBlock metadataを直接参照して再開し、ローカル値領域を保存位置まで一括で戻す。 `{CallFrame_Layout}` <!-- definition: {CallFrame_Layout} -->
+CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) に従う。呼出し元の実行中の関数番号と、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の呼出し注釈にある復帰先番号を使う。使用中の区間はスタックの深さで判定する。1 枠は 4 バイト、32 枠の配列は 128 バイトである。TS の静的 RAM 見積もりでは配列の管理分 8 バイトと、ルートを含む観測用の相関 ID 配列（深さ上限 + 1 個の u32）を別に計上する。 `{CallFrame_Layout}` <!-- definition: {CallFrame_Layout} -->
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。
+同一コンテキスト内での復帰では、1 語を取り出し、2 つの表を独立に引く。定義関数だけを並べた `current_module_functions` には `function_index` から import 関数数を引いた位置でアクセスする。`current_module_blocks` には `return_block_index` で直接アクセスする。
+
+得られた関数とブロックを使い、次の順に呼出し元を復元する。計算単位は 32bit ワードである。
+
+1. 呼出し先の `current_local_base` までローカル領域の現在位置を戻す。この位置から呼出し元の関数の `local_slot_count` を引くと、呼出し元のローカル基点になる。
+2. 呼出し先のオペランド基点から結果語を残し、不要な中間値を除いた後の SP を確定する。この SP から復帰ブロックの `entry_stack_words` を引くと、呼出し元のオペランド基点になる。入口語数は [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の分割規則に従う。
+3. 保存した関数番号と関数のコードサイズを設定し、復帰ブロックから `current_block`、`ip`、`rel` を復元する。トラップやゲスト置換で観測を閉じる場合も、待機中の呼出し元の関数番号は下位 16bit から、PC は復帰ブロックの先頭から得る。
+
+コンテキストの最上位で復帰するときは、そのコンテキストの CallStack の基点で止める。モジュール間呼出しや vIRQ で中断中の親の領域から記述子を取り出さない。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.frame_roundtrip` は、有効な 2 番号を 1 語に格納して元に戻せることを示す。`GuestCall.resolve_packed_frame` は、定義関数と復帰先が各表の所定の位置にあれば、格納した語から両方を取得できることを示す。
+
+`GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
 
 正常復帰では、呼出し元の実行状態と結果語がそろってから、復帰先ブロックのJIT観測・実行を一度だけ判定する。ホスト呼出しで明示的にyieldした場合は再開時、IPC待ちでは応答確定後に判定する。再エクスポートだけの中継や最上位の完了には復帰先ブロックがない。`GuestCall.return_dispatch_once` は、任意回の未完了を経ても最初の正常完了時だけ復帰先の状態をディスパッチに渡すことを示す。各経路での通知時点と常駐traceへの移行は `TEST-INTP-98` で照合する。
 
@@ -321,7 +326,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 - **関数復帰の番兵**:
   - JITの `return` の扱いは`jit_runtime`の関数終了の文を正本とする。
   - JITは専用RETURN sentinelを生成しない。
-  - インタープリタの return ハンドラが呼ぶRuntime APIが callee の `関数呼出し記述子` をポップする。
+  - 同一コンテキスト内の復帰では、return ハンドラが呼ぶ Runtime API が呼出し元の記述子をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
 - **Hotspot検知と JIT 候補ビットマップ（`JIT_CandidateBitmap`）**:
   - JIT 拡張有効時は、判定点で現在のブロック参照から得るブロック番号と開始 PC を JIT 拡張の観測入口へ通知し、候補マスク外のブロックは追跡を省略する。
@@ -459,7 +464,7 @@ sequenceDiagram
 | :--- | :--- |
 | 基本ブロック内の `end` | 現在のブロックを保ち、次命令へ継続する。 |
 | 別の基本ブロックへ進む `end`、通常の分岐、定義済み関数への呼出し | 遷移先の状態を確定する。共通の進入処理へ進む。呼出し専用の終了種別は設けない。 |
-| `end`、`return`、関数ラベルへの分岐による復帰 | 結果を保持し、呼出し元の `return_block` を復元する。呼出しの次のブロックへ進入する。最上位の復帰は実行完了とする。 |
+| `end`、`return`、関数ラベルへの分岐による復帰 | 結果を保持し、呼出し元の関数と復帰ブロックを復元して次命令へ進む。最上位の復帰は実行完了とする。 |
 | JIT トレースへの進入 | JIT ハンドラへ末尾継続する。進入自体は CPS 終了理由に含めない。 |
 | LOOP 後方辺のしきい値到達 | 遷移先を確定し、JIT 進入の判定を再開時まで保留する。CPS を終了し、協調 yield を返す。 |
 | 明示的な yield、ホスト境界、trap、実行完了 | CPS を終了し、各理由に従って処理する。ホスト呼出しだけでタスクを切り替えない。 |
@@ -496,7 +501,7 @@ sequenceDiagram
 - **スタックレス実行（`{InterpreterContextStackless}`）**: <!-- definition: {InterpreterContextStackless} --> C++ CPS ハンドラは `ctx, ip, sp, rel` の 4 引数で末尾継続するため、WASM 命令ごとに C++ コールスタックを消費しない。
 - **制御境界と `call` / `call_indirect`**:
   - 遷移先確定後の継続判定は「実行ステップ」に従う。`kCallBoundary` は使わない。
-  - 定義済みゲスト関数の `call` / `call_indirect` は CallFrame と遷移先メタデータを設定してそのまま呼出し先の入口から継続し、復帰時は `return_block` から呼出し元の次命令を再開する。
+  - 同一コンテキスト内の定義済みゲスト関数の `call` / `call_indirect` は CallFrame と遷移先メタデータを設定してそのまま呼出し先の入口から継続し、復帰時は保存した 2 番号から呼出し元の次命令を再開する。
   - 対象命令: 制御・スタック（`block`, `loop`, `if`, `br`, `br_if`, `drop`, `select`, `return`）、ローカル変数（`local.get/set/tee`）、数値演算（`i32`/`i64`/`f32`/`f64`）。
 
 `call_indirect`は実行時に選択した関数だけを期待シグネチャと照合する。
@@ -640,7 +645,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
   オペランドスタックを独立した固定容量バッファ（`オペランドスタック`）へ分離する。コールチェーン全体を1本の連続スタックとして貫く。
 - **根拠とトレードオフ**:
   1. **戻り値の移動を必要な場合に限る**: 通常の関数末尾では結果がすでに復元先にある。明示的な `return` などで中間値が残る場合は §3.3 の復元規則を適用する。
-  2. **コールフレーム構造の縮小**: オフセット計算が静的になり、フレーム構造体を縮小できる。
+  2. **コールフレーム構造の縮小**: 復帰時に 2 つの配列のアドレス計算を行い、記述子を 1 語に収める。関数と復帰ブロックを独立に引けるため、片方の読出し結果を待って他方の位置を求める必要がない。
   3. **独立した境界検査**: 2本の値スタックが独立してオーバーフローを検知する。
   4. **メモリ予算のトレードオフ**: バッファが分かれるため個別の容量設計を要するが、安全性を優先する。
 - **影響範囲**:

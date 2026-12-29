@@ -113,7 +113,7 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
     cfg.maxGuestVms * planVmmio(cfg).pteBytes +
     cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
     cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
-    cfg.maxGuestVms * (cfg.maxCallDepth * 48 + 8) + // call_stack
+    cfg.maxGuestVms * (128 + 8 + 132) + // 32 one-word frames, stack overhead, 33 correlation IDs
     cfg.maxHalBuffers * cfg.halBufferSize +
     cfg.hostHeapBytes +
     cfg.memoryPoolSize + // includes padded VM partitions, SHM and free pool

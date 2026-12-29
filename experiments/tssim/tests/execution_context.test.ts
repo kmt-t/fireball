@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import {
+  frameFunctionIndex,
+  frameReturnBlockIndex,
+  packCallFrame,
   TRAP_CALL_STACK,
   TRAP_LOCAL_STACK_CAPACITY,
   TRAP_OPERAND_STACK_CAPACITY,
@@ -65,6 +68,18 @@ test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserv
   assert.deepEqual(rFalse, { kind: "returned", values: [big + 7n] });
 });
 
+test("TEST-INTP-75: one word preserves both unsigned indices and rejects reserved or truncated inputs", () => {
+  for (const [fn, block, word] of [[0, 0, 0], [0x1234, 0xabcd, 0xabcd1234], [0xfffe, 0xfffe, 0xfffefffe]] as const) {
+    assert.equal(packCallFrame(fn, block), word);
+    assert.equal(frameFunctionIndex(word), fn);
+    assert.equal(frameReturnBlockIndex(word), block);
+  }
+  for (const invalid of [-1, 0.5, 0xffff, 0x10000, NaN]) {
+    assert.throws(() => packCallFrame(invalid, 0), assert.AssertionError);
+    assert.throws(() => packCallFrame(0, invalid), assert.AssertionError);
+  }
+});
+
 test("ExecutionContext shares contiguous Uint32Array stacks across nested calls with no CallFrame locals array", () => {
   const sys = createSystem({ mode: "interpreter" });
   const mod = emitWasmModule({
@@ -117,8 +132,9 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   }
   assert.equal(ctx.call_stack_pointer, 1);
   const frame = ctx.call_stack[0]!;
-  assert.equal("locals" in frame, false);
-  assert.equal(frame.local_base, 0);
+  assert.ok(ctx.call_stack instanceof Uint32Array);
+  assert.equal(ctx.call_stack.byteLength, 128);
+  assert.equal(frameFunctionIndex(frame), 0);
   assert.equal(ctx.current_local_base, 2); // outer had 2 i32 locals
   assert.equal(ctx.local_stack_pointer, 7); // outer(2) + callee(i32 + i64 + i64 = 5)
 
@@ -154,19 +170,60 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.call_stack_pointer, 1);
     const frame = ctx.call_stack[0]!;
-    assert.equal("return_rel" in frame, false);
-    assert.equal(frame.return_ip, caller.startPc + returnOffset);
-    assert.ok(frame.return_block);
-    assert.equal(frame.return_block.funcIndex, caller.funcIndex);
-    assert.equal(frame.return_block.headPc, frame.return_ip);
-    assert.equal(frame.return_block.entryRel, returnRel);
+    assert.equal(frameFunctionIndex(frame), caller.funcIndex);
+    const returnBlock = ctx.current_module_blocks[frameReturnBlockIndex(frame)];
+    assert.ok(returnBlock);
+    assert.equal(returnBlock.funcIndex, caller.funcIndex);
+    assert.equal(returnBlock.headPc, caller.startPc + returnOffset);
+    assert.equal(returnBlock.entryStackWords, 2);
+    assert.equal(returnBlock.entryRel, returnRel);
     assert.equal(vsoc.stepInstruction(), null); // i32.const
     assert.equal(vsoc.stepInstruction(), null); // end
-    assert.equal(ctx.current_block, frame.return_block);
+    assert.equal(ctx.current_block, returnBlock);
     assert.equal(ctx.ip, caller.startPc + returnOffset);
     assert.equal(ctx.rel, returnRel);
     assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
   }
+});
+
+test("TEST-INTP-103: early return restores both bases above a suspended module's live words", () => {
+  const sys = createSystem({ mode: "interpreter" });
+  const { vsoc } = sys;
+  const result = { params: [], results: [VALTYPE_I32] } as const;
+  const signature = { params: [VALTYPE_I32], results: [VALTYPE_I32] } as const;
+  const lib = emitWasmModule({
+    types: [result, signature, { params: [VALTYPE_I64], results: [VALTYPE_I64] }],
+    imports: [{ module: "wasi_snapshot_preview1", name: "sched_yield", kind: "func", typeIndex: 0 }],
+    table: { funcIndices: [1] },
+    functions: [
+      { typeIndex: 2, locals: [], body: new CodeBuilder().call(0).op(OP.DROP)
+        .i32Const(99).localGet(0).op(OP.RETURN).bytes },
+      { typeIndex: 1, locals: [VALTYPE_I64], exportName: "add", body: new CodeBuilder()
+        .i32Const(5).i64Const(7n).i32Const(0).callIndirect(2).call(0).op(OP.DROP)
+        .op(OP.I32_WRAP_I64).op(OP.I32_ADD).localGet(0).op(OP.I32_ADD).bytes },
+    ],
+  });
+  const main = emitWasmModule({
+    types: [result, signature],
+    imports: [{ module: "lib", name: "add", kind: "func", typeIndex: 1 }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I64], exportName: "run", body: new CodeBuilder()
+      .i32Const(10).i32Const(20).call(0).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+  assert.ok(vsoc.load(main).ok);
+  assert.equal(vsoc.callExport("run").kind, "yield");
+  const ctx = vsoc.currentExecContext!.suspendedChild!;
+  assert.equal(ctx.current_local_base, 5); // main's two words, add's parameter and two local words
+  assert.equal(ctx.current_operand_stack_base, 2);
+  const frame = ctx.call_stack[ctx.call_stack_base]!;
+  assert.equal(frameFunctionIndex(frame), 2); // module index includes the imported sched_yield
+  assert.equal(ctx.current_module_blocks[frameReturnBlockIndex(frame)]!.entryStackWords, 3);
+  assert.equal(vsoc.resume().kind, "yield");
+  assert.equal(ctx.func_index, 2);
+  assert.equal(ctx.current_local_base, 2);
+  assert.equal(ctx.current_operand_stack_base, 1);
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  sys.destroy();
 });
 
 for (const shared of [true, false]) {

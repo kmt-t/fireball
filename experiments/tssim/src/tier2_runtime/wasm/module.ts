@@ -3,7 +3,7 @@ import {
   fnv1a32Bytes,
   ReadOnlyRadixBinaryTreeView,
 } from "../../tier1_core/containers.ts";
-import { err, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
+import { err, FUNCTION_INDEX_NONE, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
@@ -882,6 +882,10 @@ export function loadWasmModule(
 
     // Pass 1: validate section headers/order/bounds and collect exact fixed capacities.
     const counts = scanModulePass1(bytes);
+    const maxFunctions = Math.min(limits?.maxFunctions ?? FUNCTION_INDEX_NONE, FUNCTION_INDEX_NONE);
+    if (counts.funcImportCount + counts.funcCount > maxFunctions) {
+      throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${maxFunctions})`);
+    }
     const tables = counts.importedTables + counts.definedTables;
     if (limits?.maxTables !== undefined && tables > limits.maxTables) {
       throw new WasmDecodeError(`Table count ${tables} exceeds maxTables (${limits.maxTables})`);
@@ -1278,9 +1282,6 @@ export function loadWasmModule(
     }
     if (limits?.maxGlobals !== undefined && globalsLen > limits.maxGlobals) {
       throw new WasmDecodeError(`Global count ${globalsLen} exceeds FB_CONF_MAX_GLOBALS (${limits.maxGlobals})`);
-    }
-    if (limits?.maxFunctions !== undefined && importedFuncCount + functionsLen > limits.maxFunctions) {
-      throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${limits.maxFunctions})`);
     }
     if (
       limits?.maxLinearMemoryPages !== undefined &&

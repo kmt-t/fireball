@@ -1,21 +1,14 @@
 # 製品仕様・証拠マトリクス
 
-この文書は、コンポーネント設計、コンセプト、形式モデル、テスト仕様の仕様上の対応を管理する。各行は「何を検証するか」、各列は「どの仕様成果物が根拠か」を示す。
+## 1. 目的
 
-判定は次の順序で行う。
-
-1. コンポーネント設計書を母集合とし、コンセプト、形式モデル、テスト仕様の対応を列挙する。
-2. 責務上不要な成果物だけを `N/A` とする。`N/A` には理由を付け、単なる未作成の省略には使わない。
-3. 各成果物の所有Tierと文書間リンクを対応させる。
-4. ツールは母集合、件数、ファイル実在性を実データから検査する。期待値をテスト仕様へ重複記述しない。
-
-既定設定で全件の文書検査を実行すると、Fireball 側で各設計書の証拠宣言と本表の対応、一覧の重複・欠落を調べる。実行テストの登録や意味上の十分性は対象外とする。
+コンポーネント設計書を母集合とし、各設計書の証拠宣言と実在する成果物を対応付ける。正本の分担と Python 概念コードの移行条件は [document_structure.md](docs/architecture/document_structure.md) §5 に従う。
 
 ## 2. 成果物連鎖マトリクス
 
-`N/A` は責務上不要な仕様成果物に限る。共通のコンセプト、形式モデル、テスト仕様が複数コンポーネントを覆う場合は、それぞれの行から同じ成果物を参照する。
+`required` と `contract_only` は設計書の責務を区別する。各列には `concept`、`formal`、`test` の宣言を順に示す。並行・活性モデルの欄が `N/A` でも、Lean の証明状況は設計書 §7 とテスト仕様の該当箇所で確認する。
 
-| Tier | コンポーネント | コンセプト | 形式モデル | テスト仕様 | 判定 |
+| Tier | コンポーネント | 既存の Python 概念コード | 並行・活性モデル | テスト仕様 | 責務 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Tier 1 Core | `os_coos` | `coos_concept.py` | `coos_channel_model.py` | `os_coos_test_spec.md` | required |
 | Tier 1 Core | `os_scheduler` | `scheduler_concept.py` | `coos_channel_model.py` | `os_scheduler_test_spec.md` | required |
@@ -37,20 +30,18 @@
 | Tier 2 Runtime | `runtime_memory` | `runtime_memory_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_syscall` | `syscall_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_syscall_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vmmio` | `vmmio_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
-| Tier 2 Runtime | `runtime_vsoc` | N/A（旧統合モデルを現行契約との不一致により削除） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
-| Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（C++生成物モデル未実装） | `runtime_plugin_architecture_test_spec.md` | contract_only |
+| Tier 2 Runtime | `runtime_vsoc` | N/A（vSoC の遷移は Lean と TS の境界試験で照合） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（並行・活性領域外。C++ 生成物は未検証） | `runtime_plugin_architecture_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_observability` | `runtime_observability_concept.py` | N/A（並行・活性領域外。時刻の有効性は Lean で検証） | `runtime_observability_test_spec.md` | contract_only |
 | Tier 3 Plugins | `guest_profiler` | `guest_profiler_concept.py` | N/A（並行・活性領域外。ID の符号化・時刻の共有と集計は Lean で検証） | `guest_profiler_test_spec.md` | required |
-| Tier 3 Plugins | `jit_compiler` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
-| Tier 3 Plugins | `jit_runtime` | N/A (reference implementation tests cover the logical path; ARMv8-M is TBD) | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
+| Tier 3 Plugins | `jit_compiler` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
+| Tier 3 Plugins | `jit_runtime` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
 | Tier 3 Platform | `platform_driver` | `platform_driver_concept.py`, `host_vfs_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
 
-本表は製品仕様上の成果物連鎖を管理する。実行可能なテストスイートの在庫や実行結果は本表の対象外とする。
-
 ### 2.1 成果物インベントリ
 
-設計書の集合と、各設計書が宣言したコンセプト・形式モデル・テスト仕様の集合を以下の一覧と照合する。同じ成果物を共有する場合、一覧には一度だけ載せる。
+複数の設計書で共有する成果物も一覧には一度だけ載せる。
 
 #### コンポーネント設計書
 
@@ -85,7 +76,7 @@
 | Tier 3 Platform | [libfireball.md](docs/components/tier3_platform/libfireball.md) |
 | Tier 3 Platform | [platform_driver.md](docs/components/tier3_platform/platform_driver.md) |
 
-#### コンセプト、形式モデル、テスト仕様
+#### Python 概念コード、並行・活性モデル、テスト仕様
 
 | 種別 | パス |
 | :--- | :--- |
@@ -139,12 +130,10 @@
 
 ## 3. 適用範囲
 
-本表の母集合は製品コンポーネント設計書、独立コンセプトコード、形式モデル、テスト仕様書である。テスト仕様書は設計正本から期待結果を導出し、実装の現在値から期待結果を逆算しない。
-
-N/A は責務上その仕様成果物が不要である場合だけに使い、理由を行内に記す。実行結果は、製品仕様成果物の不足を埋める証拠として数えない。
+文書検査は宣言、各行のファイル名、インベントリと実在パスの一致を調べる。期待結果の独立性、証明の十分性、実行経路の到達、製品適合性は個別に確認する。
 
 ## 4. 更新規則
 
-- コンポーネント、コンセプト、形式モデル、テスト仕様の追加・削除は、対応する行と成果物インベントリを同じ変更で更新する。
-- 形式モデルが不要な契約は、理由を明記し、対応するテスト仕様を記載する。
+- 成果物を追加・削除したら、利用する全設計書の証拠宣言、該当行、インベントリを同じ変更で更新する。
+- Python 概念コードを外した行は `N/A` の理由に代替証拠の所在を示し、テスト仕様のケースから根拠と実行試験を追跡できるようにする。責務上対象外の欄はその理由を示す。未移行や未検証を理由に検証義務を省略しない。
 - 因子組合せを使う別の検証体系は、所有する実行環境の資料で因子、水準、実行登録を管理する。

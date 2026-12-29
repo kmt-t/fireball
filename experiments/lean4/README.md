@@ -2,6 +2,8 @@
 
 Mathlib 非依存・`sorry` 禁止・標準公理のみで管理する Lean 4 ワークスペース。
 
+[正本の分担](../../docs/architecture/document_structure.md#51-検証タグとエビデンスの対応表) に従い、設計書 §7 から該当する定義と定理を参照する。例えば `GuestCall.restore_caller_bases` は復帰先の入口語数が正しいと仮定する。Loader の算出値と実行時の値の一致は [TEST-INTP-103](../../docs/qa/tier2_runtime/interpreter_test_spec.md) で照合する。
+
 ## 構成
 
 - [Fireball/StaticConfig.lean](Fireball/StaticConfig.lean) は固定区間の配置と、ロールの送信許可、宛先インスタンスごとの論理チャネルの一意性と逆引きを検証する。

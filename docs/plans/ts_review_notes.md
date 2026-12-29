@@ -22,17 +22,17 @@
 
 ### 2026-12-29 デバッガ移行後の再開メモ
 
-残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の読み合わせを 1 から再開し、その後に JIT を扱う。
+残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の読み合わせを 2 から再開し、その後に JIT を扱う。
 
 Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 
-**再開点**　`b547eb45` までコミット済み。CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移を確認したところで中断した。下の 4 件はすべて未修正。再開時は 1 から順に相談し、次の節は §3.3 の `interpreter_config` と命令ハンドラである。
+**再開点**　`b547eb45` までコミット済み。CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移を確認したところで中断した。下の 1 は対応済み。再開時は 2 から順に相談し、次の節は §3.3 の `interpreter_config` と命令ハンドラである。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
-| 1 MAJOR | 有効な WASM の `br_table` が 255 B なら受理、256 B なら `invalid_wasm_binary`。BasicBlock も 65,535 件は受理、65,536 件で同じ分類。後者のエラー文は最大番号 65,534 を件数として表示する | [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の幅制限と TEST-LOAD-62 に沿い、[annotation_codec.ts](experiments/tssim/src/tier2_runtime/wasm/annotation_codec.ts) と [module.ts](experiments/tssim/src/tier2_runtime/wasm/module.ts) で表現限界を区別する。TEST-INTP-83 はエラー種別、アリーナ巻き戻し、旧ゲスト再開まで確認する |
+| 1 対応済み | 命令幅と BasicBlock 件数の表現上限 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth` と `GuestCall.block_count_iff`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の TEST-INTP-83 と TEST-LOAD-62 で境界を確認。TS で拒否種別、巻き戻し、旧ゲストの再開を検査する |
 | 2 MAJOR | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.brIf` は真側を引数に委ねる。分岐先選択と結果語の復元を合わせた証明が不足 | `GuestCall.result_words` を再利用し、成立した分岐、`br_table` の符号なし索引と default、関数ラベルへの復帰を結び付ける。Loader が与える復元位置は TS と独立に照合する |
 | 3 MAJOR | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の TEST-INTP-22 相当例は結果なしと i32 のラベルを混在させ、等価な WASM を Node が拒否。TEST-INTP-26 は `loop` 内の `if` から `br 1` で脱出すると記す | [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の 22 は全ラベルを同じ型とし、異なる復元位置を試す。26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を分け、停止 PC と結果を検査する |
 | 4 MINOR | 旧 PySim の ControlMap 4 枠キャッシュが §3.3、GOTCHA-INTP-19、TEST-INTP-72 の観測欄に残る。TS は分岐注釈から直接引く | キャッシュ要件を外し、既存の静的遷移先を検査する案。仕様の判断待ち |

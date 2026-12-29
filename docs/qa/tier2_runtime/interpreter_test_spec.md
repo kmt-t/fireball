@@ -145,7 +145,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-70 | 命令オブジェクト非生成とopcode直接フェッチ | WASM関数実行 | 実行ループのopcodeフェッチを確認 | 関数内カーソルからコードを直接読み出し、中間`Instr`オブジェクトやopcode逆引き表を使わない。Runtime・Debuggerへ渡すPCは関数開始PCと`ctx.ip`から得る | `interpreter.md` `DirectBytecodeExecution` |
 | TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu16 label countに続き4-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
-| TEST-INTP-83 | `br_table` の命令幅と注釈容量 | 全深さ 0、最短 LEB128、件数 n は 0、1、251、252、255、256 | プレーンと RPN の両方でロードし、受理時は通常枝（存在時）と default を実行する | 元命令幅 255 B までの最初の3件を受理し、注釈は幅 1 B、件数 2 B、分岐 4 B × (n+1)。251 件で 1,011 B。残りは幅超過で拒否する。深さの符号長が増えれば上限に達する件数も変わる | `TEST-LOAD-58` |
+| TEST-INTP-83 | `br_table` の元命令幅と注釈容量 | 全深さ 0、通常枝 0、1、251、252、255、256 件。251 件では default の深さ 0 を `00` と `80 00` の両方で符号化する | プレーンと RPN でロードし、受理時は通常枝（存在時）と default を実行する | 最短符号の最初の 3 件を受理し、注釈は 3 + 4 × (件数 + 1) バイト。251 件で元命令 255 バイト、注釈 1,011 バイト。default だけを延ばした場合を含め、256 バイト以上を `unsupported_feature` で拒否する | `TEST-LOAD-58` |
 | TEST-INTP-72 | 静的制御表によるブロック境界解決 | `block/loop/if` 構文の実行 | 分岐および終了時の遷移を確認 | モジュールロード時に事前計算された疎なdelimiterとbranch edge metadataを参照し、実行時制御フレームを持たず、全命令再デコードを行わない | `interpreter.md` |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
@@ -220,6 +220,7 @@
 境界ごとの照合対象は次のとおり。
 
 - `TEST-INTP-15`、`TEST-INTP-19`、`TEST-INTP-24..TEST-INTP-27` は関数入口と分岐先で値領域と復帰位置を照合し、`TEST-INTP-28` は AO-Bench の命令列全体で差分を追う。
+- TEST-INTP-83 は [rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) で Node の WASM 検証器が受理した各入力を使う。幅超過時は [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) の TEST-LOAD-62 と同じ再開検査を行う。対照例として関数ラベルだけがある 252 件の表で default の深さを 1 にすると、復号中に `invalid_wasm_binary` となる。
 - `TEST-INTP-70..TEST-INTP-71`、`TEST-INTP-81`、`TEST-INTP-83` は命令表現・索引・注釈容量を検査する。`TEST-INTP-77` は再開位置、`TEST-INTP-79` は assert 無効構成でのコピー結果を確認する。
 - `TEST-INTP-84..TEST-INTP-88` は評価順、継続の発行、単歩停止位置、trap コードをそれぞれ観測する。
 

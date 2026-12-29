@@ -1,5 +1,5 @@
 import { BLOCK_INDEX_NONE } from "../plugin.ts";
-import { ByteCursor, WasmDecodeError } from "./leb128.ts";
+import { ByteCursor, WasmDecodeError, WasmRepresentationError } from "./leb128.ts";
 import { NUMERIC_STACK_EFFECT, OP, VALTYPE_F64, VALTYPE_I64, type ValType } from "./opcodes.ts";
 import {
   encodeStandaloneRpnOp,
@@ -177,7 +177,6 @@ function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly V
 }
 
 function writePlainOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly ValType[], localOffsets: Uint16Array): void {
-  if (op.width > 255) throw new WasmDecodeError(`Instruction width ${op.width} exceeds u8 limit`);
   if (writePlainControlOp(w, op) || writePlainValueOp(w, op, localTypes, localOffsets)) return;
   if (op.opcode === OP.PREFIX_FC) { w.u8(op.width); w.u8(op.imm0); return; }
   if (op.opcode >= OP.I32_LOAD && op.opcode <= OP.I64_STORE32) { w.u8(op.width); w.u32(op.imm1); return; }
@@ -204,7 +203,7 @@ function emitOneAnnotation(
   stats: RpnBuildStats,
 ): { readonly consumed: number; readonly termPos: number; readonly isHeaderlessRpn: boolean } {
   const op = rawOps[oi]!;
-  if (op.width > 255) throw new WasmDecodeError(`Instruction width ${op.width} exceeds u8 limit`);
+  if (op.width > 255) throw new WasmRepresentationError(`Instruction width ${op.width} exceeds u8 limit`);
   if (!enableRpn) {
     writePlainOp(w, op, localTypes, localOffsets);
     return { consumed: 1, termPos: -1, isHeaderlessRpn: false };

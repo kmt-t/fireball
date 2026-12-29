@@ -96,9 +96,11 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | TEST-LOAD-59 | assert無効時の不正バイナリtrap | 不正ヘッダ、短い整数・float即値、短いmemory index、未対応subopcode、型スタック違反 | アサート無効構成（`-O`相当）から`parse`を実行する | `InvalidWasm`を送出し、`INVALID_WASM_BINARY`を保持する | `{LoaderRollbackOnFailure}` |
 | TEST-LOAD-60 | 内部契約違反の原因維持 | Loader内部で領域を確保した後に契約assertが失敗する | `parse`の内部手続きから`AssertionError`を送出する | 同じ例外を伝播し、trapへ変換せずwatermarkを復元する | `{LoaderRollbackOnFailure}` |
 | TEST-LOAD-61 | 型検証表の不変性 | opcode対応表の構築完了 | 対応表の上書きを試み、その後でWASMを解析する | 書き換えを拒否し、解析に使うhandlerを維持する | `{ROMParsing}` |
-| TEST-LOAD-62 | u16 BasicBlock index上限とNative PC索引の非保持 | 65,536件のBasicBlockを生成するWASM、および複数blockを持つ通常WASM | overflow入力をparseし、通常入力のブロック番号とNative ModuleExecutionViewのlayoutを確認する | 65,535件を超えるblock数を`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。通常入力ではブロック番号に予約値`0xffff`を使わない。Native ModuleExecutionViewはPC index entry・radix表を保持せず、実行中のBasicBlock indexと注釈済み遷移先を使う | `{Loader_BasicBlockIndex}` |
+| TEST-LOAD-62 | u16 BasicBlock index上限とNative PC索引の非保持 | 2 関数の合計で 65,535 件と 65,536 件の BasicBlock を生成する WASM | 両境界の番号とエラー種別を照合する。製品では Native ModuleExecutionView の配置も調べる | 65,535件を超えるblock数を`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。通常入力ではブロック番号に予約値`0xffff`を使わない。Native ModuleExecutionViewはPC index entry・radix表を保持せず、実行中のBasicBlock indexと注釈済み遷移先を使う | `{Loader_BasicBlockIndex}` |
 
 ## 3. テスト検証実績と網羅状況
+
+TEST-LOAD-62 は [rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) で検査する。Node が受理する 2 関数のうち、第 1 関数に連続した `return` を置き、第 2 関数の入口で上限に達する。65,535 件はアリーナなしで全番号の連続性を確認する。これは最小構成での収容保証を含まない。65,536 件では [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-83 と共通の試験で、確保済み 7 バイトへの巻き戻し、`unsupported_feature` と `ignore`、登録数と中断位置の保存、旧ゲストの再開結果 42、次のロード開始位置を照合する。
 
 [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §7.2 の証明と [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) の検査を組み合わせる。従来の Python の 5 試験を次のように引き継ぐ。
 

@@ -1091,6 +1091,20 @@ theorem frame_roundtrip (fn block : Nat) (f : fn < 65535) (b : block < 65535) :
   simp [packFrame, f, b, frameFunction, frameBlock, BitVec.toNat_ofNat]
   omega
 
+-- TEST-LOAD-62. The count is one past the last index. The reserved
+-- sentinel cannot be stored as a return site in any accepted module.
+theorem block_count_iff (count fn : Nat) (f : fn < 65535) :
+    count ≤ 65535 ↔ ∀ i, i < count →
+      (packFrame fn i).map (fun w => (frameFunction w, frameBlock w)) = some (fn, i) := by
+  constructor
+  · intro bound i hi
+    exact frame_roundtrip fn i f (by omega)
+  · intro all
+    apply Nat.le_of_not_gt
+    intro excess
+    have bad := all 65535 (by omega)
+    simp [packFrame] at bad
+
 def resolveFrame (imports : Nat) (functions : Array FunctionView) (blocks : Array ReturnBlock)
     (frame : CallFrame) : Option (FunctionView × ReturnBlock) := do
   let fn := frameFunction frame
@@ -1266,6 +1280,34 @@ end GuestCall
 
 /-! E1/E2, TEST-INTP-96. The taken edge and block dispatch are independent
     continuations. The operand list is top first. -/
+namespace AnnotationWidth
+
+-- TEST-INTP-83. The u8 carries source bytes, not annotation bytes.
+def encode (width : Nat) : Option (BitVec 8) :=
+  if width ≤ 255 then some (BitVec.ofNat 8 width) else none
+
+theorem roundtrip (width : Nat) :
+    (encode width).map BitVec.toNat = some width ↔ width ≤ 255 := by
+  unfold encode
+  split <;> simp [BitVec.toNat_ofNat] <;> omega
+
+-- countBytes is the encoded vector length. depths includes the default.
+-- A u32 LEB128 count ≥ 128 needs at least two bytes. Each label consumes
+-- at least one. Longer encodings may reduce the admissible count.
+theorem table_bound (n countBytes depths : Nat)
+    (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
+    (fits : encode (1 + countBytes + depths) ≠ none) :
+    n ≤ 251 ∧ 3 + 4 * (n + 1) ≤ 1011 := by
+  unfold encode at fits
+  split at fits <;> simp at fits <;> omega
+
+theorem two_byte_count (n : Nat) :
+    encode (1 + 2 + (n + 1)) ≠ none ↔ n ≤ 251 := by
+  unfold encode
+  split <;> simp <;> omega
+
+end AnnotationWidth
+
 namespace Branch
 
 structure Block where

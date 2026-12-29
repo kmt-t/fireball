@@ -11,6 +11,11 @@ export class WasmDecodeError extends Error {
   }
 }
 
+/** A decoded value cannot fit the runtime's fixed representation. */
+export class WasmRepresentationError extends WasmDecodeError {
+  override name = "WasmRepresentationError";
+}
+
 export class ByteCursor {
   readonly bytes: Uint8Array;
   readonly end: number;

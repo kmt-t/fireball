@@ -126,7 +126,7 @@ graph TD
 
 ### 6.3 安全性・決定性制約と方策
 <!-- traceability: {StaticControlAnnotation} -->
-- `instruction_width` は `u8` 上限（255 バイト）を超過する入力をロード時に拒否する。
+- `instruction_width` は opcode から即値末尾までの元命令幅を表す。プレーンと RPN のいずれでも、255 バイトを超えると [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の表現上限による拒否を適用する。`br_table` では件数の LEB128 と default を含む全ラベルの符号長を数える。注釈レコード自体の長さには §6.2 のプール予算を適用する。
 - RPN 式内の trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`）発生時は、先頭からのバイト差分 `ip_delta`（`u8`）から元 PC を復元し、終端 `local.set` や後続命令の副作用を抑止する。
 
 ## 7. 形式検証・テスト仕様との対応
@@ -139,7 +139,7 @@ graph TD
 - RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ### 7.2 形式仕様と検証モデル
-命令幅・分岐先・スタック復元境界の不変条件は `experiments/lean4/` および実行テストで検証する。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 1,011 バイトと導く。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。

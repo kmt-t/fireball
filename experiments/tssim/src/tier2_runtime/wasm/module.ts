@@ -9,7 +9,7 @@ import { err, FUNCTION_INDEX_NONE, ok, type RecoveryStrategy, type Result } from
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
-import { ByteCursor, WasmDecodeError } from "./leb128.ts";
+import { ByteCursor, WasmDecodeError, WasmRepresentationError } from "./leb128.ts";
 import {
   BLOCKTYPE_EMPTY,
   FC_SUBOP,
@@ -470,7 +470,7 @@ function analyzeFunctionBody(
   const openBlock = (headPc: number, entryRel: number, entryStackWords: number): BasicBlock => {
     const idx = moduleBlocks.length;
     if (idx >= BLOCK_INDEX_NONE) {
-      throw new WasmDecodeError("Module exceeded 65,534 BasicBlocks");
+      throw new WasmRepresentationError("Module exceeded 65,535 BasicBlocks");
     }
     const blk: BasicBlock = {
       blockIndex: idx,
@@ -1430,6 +1430,9 @@ export function loadWasmModule(
     const msg = e.message;
     const offMatch = /(?:offset|at)\s+(\d+)/i.exec(msg);
     const offset = e.offset ?? (offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0));
+    if (e instanceof WasmRepresentationError) {
+      return err({ code: "unsupported_feature", message: msg, offset, recovery: "ignore" });
+    }
     return err({ code: "invalid_wasm_binary", message: msg, offset, recovery: "restart" });
   }
 }

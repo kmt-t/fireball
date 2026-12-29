@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW } from "../src/tier2_runtime/execution_context.ts";
+import { BumpArena } from "../src/tier1_core/containers.ts";
+import { loadWasmModule } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
@@ -356,31 +358,105 @@ test("TEST-RPN-09: END_TEE (0x3F) handles 1w/2w local.tee as a single expression
   assert.equal(r3.rpn.vsoc.currentExecContext!.readLocalValue(2), 88);
 });
 
+function checkRejectedReplacement(wasm: Uint8Array, enableRpn: boolean, message: RegExp): void {
+  const arena = new BumpArena(4096);
+  arena.alloc(7);
+  const rejected = loadWasmModule(wasm, arena, { enableRpn });
+  assert.ok(!rejected.ok && rejected.error.code === "unsupported_feature");
+  assert.equal(arena.used, 7);
+  const sys = createSystem({ mode: "interpreter", enableRpn });
+  const { vsoc } = sys;
+  const good = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "old", body: new CodeBuilder().i32Const(42).bytes }],
+  });
+  const first = vsoc.load(good);
+  assert.ok(first.ok && first.value.arenaLayout);
+  assert.equal(vsoc.prepareExport("old"), null);
+  assert.equal(vsoc.stepInstruction(), null);
+  const ctx = vsoc.currentExecContext!;
+  const pc = ctx.ip;
+  const entry = vsoc.activeExportId;
+  assert.ok(entry);
+  const failed = vsoc.load(wasm);
+  assert.ok(!failed.ok);
+  assert.equal(failed.error.code, "unsupported_feature");
+  assert.equal(failed.error.recovery, "ignore");
+  assert.match(failed.error.message, message);
+  assert.equal(vsoc.registeredModuleCount, 1);
+  assert.equal(vsoc.currentExecContext, ctx);
+  assert.equal(vsoc.activeExportId, entry);
+  assert.equal(ctx.ip, pc);
+  assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+  const next = vsoc.load(good);
+  assert.ok(next.ok && next.value.arenaLayout);
+  assert.equal(next.value.arenaLayout.headerOffset, Math.ceil(first.value.arenaLayout.totalBytes / 8) * 8);
+  sys.destroy();
+}
+
 test("TEST-INTP-83: br_table source width and annotation storage have separate bounds", () => {
   for (const enableRpn of [false, true]) {
-    for (const n of [0, 1, 251, 252, 255, 256]) {
+    for (const [n, padded] of [[0, false], [1, false], [251, false], [251, true],
+      [252, false], [255, false], [256, false]] as const) {
       const count = n < 128 ? [n] : [(n & 127) | 128, n >> 7];
-      const table = [OP.BR_TABLE, ...count, ...Array<number>(n + 1).fill(0)];
+      const fallback = padded ? [0x80, 0] : [0]; // same depth, one more byte
+      const table = [OP.BR_TABLE, ...count, ...Array<number>(n).fill(0), ...fallback];
       const wasm = emitWasmModule({
         types: [{ params: [VALTYPE_I32], results: [] }],
         functions: [{ typeIndex: 0, locals: [], exportName: "run",
           body: [OP.BLOCK, 0x40, OP.LOCAL_GET, 0, ...table, OP.END] }],
       });
       assert.doesNotThrow(() => new WebAssembly.Module(wasm));
-      const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
-      const loaded = vsoc.load(wasm);
-      if (n > 251) {
-        assert.ok(!loaded.ok);
-        assert.match(loaded.error.message, /Instruction width .* exceeds u8 limit/);
+      if (table.length > 255) {
+        checkRejectedReplacement(wasm, enableRpn, new RegExp(`Instruction width ${table.length} exceeds u8 limit`));
         continue;
       }
+      const sys = createSystem({ mode: "interpreter", enableRpn });
+      const loaded = sys.vsoc.load(wasm);
       assert.ok(loaded.ok);
       const pool = loaded.value.functions[0]!.annotationPool;
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
       assert.deepEqual([...pool.slice(start, start + 3)], [table.length, n, 0]);
       assert.equal(pool.length - start - 4, 3 + 4 * (n + 1)); // two end records
-      for (const index of [0, n]) assert.equal(vsoc.callExport("run", [index]).kind, "returned");
+      for (const index of [0, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
+      sys.destroy();
     }
+  }
+});
+
+test("TEST-INTP-83: an invalid default depth fails decoding before width admission", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], body: [
+      OP.I32_CONST, 0, OP.BR_TABLE, 0xfc, 1, ...Array<number>(252).fill(0), 1,
+    ] }],
+  });
+  assert.throws(() => new WebAssembly.Module(wasm), WebAssembly.CompileError);
+  const loaded = loadWasmModule(wasm);
+  assert.ok(!loaded.ok);
+  assert.equal(loaded.error.code, "invalid_wasm_binary");
+  assert.equal(loaded.error.recovery, "restart");
+  assert.match(loaded.error.message, /br_table depth OOB/);
+});
+
+test("TEST-LOAD-62: the reserved block index bounds the whole module across functions", () => {
+  for (const count of [65535, 65536]) {
+    // Each return splits the block. Both functions also have a final end.
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [count - 2, 0].map(n => ({ typeIndex: 0, locals: [], body: Array<number>(n).fill(OP.RETURN) })),
+    });
+    assert.doesNotThrow(() => new WebAssembly.Module(wasm));
+    if (count === 65536) {
+      checkRejectedReplacement(wasm, false, /exceeded 65,535 BasicBlocks/);
+      continue;
+    }
+    // Isolate index representability from the embedded arena budget.
+    const loaded = loadWasmModule(wasm);
+    assert.ok(loaded.ok);
+    assert.equal(loaded.value.blocks.length, count);
+    assert.ok(loaded.value.blocks.every((block, index) => block.blockIndex === index));
+    assert.equal(loaded.value.blocks.at(-1)!.funcIndex, 1);
   }
 });
 

@@ -23,7 +23,7 @@ import {
   type SecurityRole,
   type TaskId,
 } from "../tier1_core/types.ts";
-import type { MemoryContract, SharedLoan } from "./memory.ts";
+import type { IpcMemory, SharedLoan } from "./memory.ts";
 
 /**
  * Tier 1 Interface IPC Router
@@ -144,14 +144,39 @@ export class SharedBlock {
   }
 }
 
-// The scheduler holds this object until reply or cancellation. Keep the
-// original grant list independent of the mutable response entries.
+// The same message crosses the host boundary and returns on reply. Only
+// this module can reach its block, transfer records and lifecycle methods.
+let stateOf: (message: RequestMessage) => RequestState;
+
 class RequestMessage implements IpcMessage {
   readonly senderId: TaskId;
   readonly channel: ChannelId;
   responseCode = IPC_RESPONSE_PENDING;
   cancelled?: boolean;
   recoveryFailed?: boolean;
+  readonly #state: RequestState;
+
+  static {
+    stateOf = message => message.#state;
+  }
+
+  constructor(senderId: TaskId, channel: ChannelId, state: RequestState) {
+    this.senderId = senderId;
+    this.channel = channel;
+    this.#state = state;
+  }
+
+  get recoveredHandles(): readonly (number | undefined)[] | undefined {
+    return this.cancelled ? this.#state.loans.map(loan => loan.returnedHandle) : undefined;
+  }
+
+  get entries(): KvView {
+    return this.#state.entries;
+  }
+}
+
+class RequestState {
+  readonly message: RequestMessage;
   readonly handles: number[];
   loans: readonly SharedLoan[] = [];
   #finish?: (success: boolean) => void;
@@ -161,23 +186,18 @@ class RequestMessage implements IpcMessage {
   #owner?: () => boolean;
 
   constructor(senderId: TaskId, channel: ChannelId, entries: readonly KvPair[], handles: number[], sender: () => boolean, block: SharedBlock) {
-    this.senderId = senderId;
-    this.channel = channel;
+    this.message = new RequestMessage(senderId, channel, this);
+    this.handles = handles;
     this.#sender = sender;
     this.block = block;
     this.#storage = new KvStorage(this.block.bytes);
     this.#storage.write(entries);
-    this.handles = handles;
-  }
-
-  get recoveredHandles(): readonly (number | undefined)[] | undefined {
-    return this.cancelled ? this.loans.map(loan => loan.returnedHandle) : undefined;
   }
 
   admit(begin: BeginRequest): void {
     let active = true;
     try {
-      this.#finish = begin(this, new KvView(() => {
+      this.#finish = begin(this.message, new KvView(() => {
         assert.ok(active, "Expired IPC admission");
         return this.#storage;
       }));
@@ -193,7 +213,7 @@ class RequestMessage implements IpcMessage {
   }
 
   cancel(): void {
-    this.cancelled = true;
+    this.message.cancelled = true;
     this.#finishRequest(false);
   }
 
@@ -204,7 +224,7 @@ class RequestMessage implements IpcMessage {
 
   returnToSender(responseCode: number): void {
     this.#finishRequest(responseCode === 0);
-    this.responseCode = responseCode;
+    this.message.responseCode = responseCode;
     this.#owner = this.#sender;
     this.block.transferTo(this.#sender);
   }
@@ -227,9 +247,9 @@ class RequestMessage implements IpcMessage {
 
   get entries(): KvView {
     const owner = this.#owner;
-    assert.ok(owner && owner() && !this.cancelled, "No IPC ownership");
+    assert.ok(owner && owner() && !this.message.cancelled, "No IPC ownership");
     return new KvView(() => {
-      assert.ok(!this.cancelled && this.#owner === owner && owner(), "Expired IPC borrow");
+      assert.ok(!this.message.cancelled && this.#owner === owner && owner(), "Expired IPC borrow");
       return this.#storage;
     });
   }
@@ -281,7 +301,7 @@ function roleCode(role: SecurityRole | undefined): number {
 export class IpcRouter {
   private readonly config: SystemConfig;
   private readonly taskPort: CurrentTaskPort;
-  private readonly memory: MemoryContract;
+  readonly #memory: IpcMemory;
   private readonly rbac: RbacPolicy;
   private readonly printk?: PrintkEventSink;
   private readonly blockPool: SharedBlockPool;
@@ -304,13 +324,13 @@ export class IpcRouter {
   constructor(
     config: SystemConfig,
     taskPort: CurrentTaskPort,
-    memory: MemoryContract,
+    memory: IpcMemory,
     rbac: RbacPolicy = createRbacPolicyFromConfig(config),
     printk?: PrintkEventSink,
   ) {
     this.config = config;
     this.taskPort = taskPort;
-    this.memory = memory;
+    this.#memory = memory;
     this.rbac = rbac;
     this.printk = printk;
     this.blockPool = new SharedBlockPool(config.maxShmBlocks);
@@ -404,10 +424,10 @@ export class IpcRouter {
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
       const packedId = handle >>> 16;
-      const liveId = this.memory.readSharedLoanId(handle);
+      const liveId = this.#memory.readSharedLoanId(handle);
       // A bare internal slot and its packed selector refer to one allocation.
       if (handles.findIndex(h => (h & 0xffff) === (handle & 0xffff)) !== i) return null;
-      if (this.memory.readSharedOwner(handle) !== owner) return null;
+      if (this.#memory.readSharedOwner(handle) !== owner) return null;
       if (packedId !== 0 && liveId !== packedId) return null;
     }
     return handles;
@@ -446,16 +466,18 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, 1, this.config.maxShmBlocks);
       return err("err_message_too_large");
     }
-    const msg = new RequestMessage(caller.id, channel, entries, shmHandles, this.taskPort.currentOwner(), block);
+    const state = new RequestState(caller.id, channel, entries, shmHandles, this.taskPort.currentOwner(), block);
+    const msg = state.message;
     this.taskPort.cspRequest(channel, msg, () => {
-      if (route.begin) msg.admit(route.begin);
-      msg.loans = shmHandles.map((handle) => this.memory.sendSharedIpc(caller.id, handle));
+      if (route.begin) state.admit(route.begin);
+      const loans = shmHandles.map(handle => this.#memory.sendSharedIpc(handle));
+      state.loans = loans;
       return (senderAlive, receiver) => {
-        msg.cancel();
-        for (const { recover } of msg.loans) {
+        state.cancel();
+        for (const { recover } of loans) {
           if (!recover(senderAlive, receiver)) msg.recoveryFailed = true;
         }
-        msg.block.release();
+        block.release();
       };
     });
     return ok(msg);
@@ -491,29 +513,30 @@ export class IpcRouter {
     }
     const delivered = this.taskPort.cspSelect<IpcMessage>(channels);
     if (delivered.action === "block" && !delivered.payload) return err("err_not_found");
-    return this.grantRequest(caller.id, delivered.payload);
+    return this.#grantRequest(delivered.payload);
   }
 
-  private grantRequest(receiver: TaskId, payload: IpcMessage | undefined): Result<IpcMessage, IpcStatus> {
+  #grantRequest(payload: IpcMessage | undefined): Result<IpcMessage, IpcStatus> {
     if (!payload) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, 0);
       return err("err_not_found");
     }
     const msg = payload;
-    if (!(msg instanceof RequestMessage) || msg.loans.some(loan => !loan.isCurrent()) ||
-        msg.handles.some(h => this.memory.readSharedOwner(h) !== FB_TASK_ID_FLIGHT)) {
+    if (!(msg instanceof RequestMessage) || !this.taskPort.ownsDeliveredRequest(msg.channel, msg)) {
+      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 2);
+      return err("err_invalid_ownership");
+    }
+    const state = stateOf(msg);
+    const { handles, loans } = state;
+    if (loans.some(loan => !loan.isCurrent()) ||
+        handles.some(h => this.#memory.readSharedOwner(h) !== FB_TASK_ID_FLIGHT)) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 2, 2);
       return err("err_invalid_ownership");
     }
-    for (let i = 0; i < msg.handles.length; i += 1) {
-      const granted = msg.loans[i]!.grant(receiver);
-      if (!granted.ok) {
-        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 2);
-        return err("err_invalid_ownership");
-      }
-      msg.replaceHandle(i, granted.value);
+    for (let i = 0; i < handles.length; i += 1) {
+      state.replaceHandle(i, loans[i]!.grant());
     }
-    msg.grant(this.taskPort.currentOwner());
+    state.grant(this.taskPort.currentOwner());
     return ok(msg);
   }
 
@@ -526,8 +549,12 @@ export class IpcRouter {
     if (responseCode === IPC_RESPONSE_PENDING) {
       return "err_invalid_response";
     }
-    const commit = this.taskPort.replyCommit(message.senderId, message);
-    if (!commit) return "err_invalid_response";
+    if (!(message instanceof RequestMessage)) return "err_invalid_response";
+    // COOS verifies both TCB identities and this exact request. Use the
+    // same sender for every grant, including resources added in the reply.
+    const reply = this.taskPort.replyCommit(message.channel, message);
+    if (!reply || reply.senderId !== message.senderId) return "err_invalid_response";
+    const state = stateOf(message);
     // GOTCHA-IPC-01: response entries may include resources added by the receiver.
     const count = message.entries.length + additions.length;
     if (count > IPC_KV_SLOTS) {
@@ -537,27 +564,27 @@ export class IpcRouter {
     const rows = [...message.entries, ...additions];
     if (!validKvBatch(rows)) return "err_invalid_response";
     const handles = this.ownedHandles(rows, caller.id);
-    if (!handles || !(message instanceof RequestMessage) || message.loans.some(loan => !loan.isCurrent()) ||
-        message.handles.some(h => !handles.some((rh) => (rh & 0xffff) === (h & 0xffff) && rh === h))) {
+    if (!handles || state.loans.some(loan => !loan.isCurrent()) ||
+        state.handles.some(h => !handles.some((rh) => (rh & 0xffff) === (h & 0xffff) && rh === h))) {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 4, 3);
       return "err_invalid_ownership";
     }
-    if (additions.length) message.writeCheckedReply(rows);
+    if (additions.length) state.writeCheckedReply(rows);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
-      const returned = this.memory.replySharedIpc(caller.id, handle, message.senderId);
-      message.returnHandle(handle, returned);
+      const returned = this.#memory.replySharedIpc(handle, reply.senderId);
+      state.returnHandle(handle, returned);
     }
-    message.returnToSender(responseCode);
-    this.blockPool.markReclaimable(message.block);
-    commit();
+    state.returnToSender(responseCode);
+    this.blockPool.markReclaimable(state.block);
+    reply.commit();
     return "success";
   }
 
   /** Release the static SharedBlock backing a completed IPC message back to the pool. */
   releaseMessage(message: IpcMessage): void {
     if (message instanceof RequestMessage) {
-      message.block.release();
+      stateOf(message).block.release();
     }
   }
 

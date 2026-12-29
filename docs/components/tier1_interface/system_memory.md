@@ -261,7 +261,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。FORMAL-MEM-03 は旧ビューの切離しを扱う。FORMAL-MEM-09 では、現在の所有ビューと参照の同一性を照合して旧ビューを切離し済みとして扱う。発行のたびに異なる参照を使うことは実装側の前提である。
 
-FORMAL-MEM-10 は §4.1.1 の実行主体と所有者の一致を検証する。現在タスクの取得はスケジューラを信頼し、TS の配線を TEST-MEM-43 で照合する。IPC の移譲先の選定と取消しはこの命題の対象外である。
+FORMAL-MEM-10 は §4.1.1 の実行主体と所有者の一致を検証する。現在タスクの取得はスケジューラを信頼し、TS の配線を TEST-MEM-43 で照合する。IPC の移譲先の選定と取消しは [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) の FORMAL-IPCR-14 で検証する。
 
 実装側は、作用し得る参照を取得時から終了時まで漏れなく把握し、対応する終了を一度だけ処理すること、返却と新規参照の取得の順序を確定することを示す。モデルの参照数は証明用であり、製品に参照カウンタを要求しない。
 

@@ -1,4 +1,4 @@
-import { registerShmTasks, sharedBlock } from "./shm_fixture.ts";
+import { registerShmTasks, sharedBlock, shmRoute } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FLAG_RETURNED, FLAG_TRAP, TRAP_HOST, WasmTable, YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
@@ -1557,10 +1557,10 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
         .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().bytes }],
   });
   for (const mode of ["interpreter", "jit"] as const) {
-    const { coos, vsoc, memory, jit } = createSystem({ mode, config: { loopBackedgeYieldThreshold: 2, jitHotThreshold: 1 } });
+    const { coos, ipc, vsoc, memory, jit } = createSystem({ mode, config: { loopBackedgeYieldThreshold: 2, jitHotThreshold: 1 } });
     assert.ok(vsoc.load(wasm, 1).ok);
     const space = vsoc.currentMemory!;
-    registerShmTasks(coos, 2);
+    const { send } = shmRoute(coos, ipc);
     const block = coos.runAsTask(1, () => memory.allocateShared(4));
     assert.ok(block.ok);
     const { handle } = block.value;
@@ -1576,10 +1576,9 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
     }
     assert.equal(out.kind, "returned");
     if (mode === "jit") assert.ok(jit && jit.stats.traceHits > 0);
-    const loan = coos.runAsTask(1, () => memory.lendShared(block.value));
-    assert.ok(loan.ok);
+    const request = send(handle);
     assert.deepEqual(space.loadU32(base, 1), { ok: false, error: "unregistered_page" });
-    assert.ok(loan.value.grant(2).ok);
+    request.receive();
     assert.deepEqual(space.loadU32(base, 2), { ok: true, value: 1 });
     assert.deepEqual(space.storeU32(base, 9, 1), { ok: false, error: "owner_mismatch" });
   }

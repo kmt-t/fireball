@@ -37,12 +37,6 @@ export interface MemoryContract {
   allocateShared(sizeBytes: number): Result<ShmHandle, MemoryError>;
   claimShared(handle: number): Result<ShmHandle, MemoryError>;
   releaseShared(view: ShmHandle): Result<void, MemoryError>;
-  lendShared(view: ShmHandle): Result<SharedLoan, MemoryError>;
-
-  /** Router only. A checked wire selector names a current grant, including
-   * one that the receiver forwards without taking an owning wrapper. */
-  sendSharedIpc(ownerTask: TaskId, handle: number): SharedLoan;
-  replySharedIpc(ownerTask: TaskId, handle: number, sender: TaskId): number;
   readSharedOwner(handle: number): TaskId | null;
   readSharedLoanId(handle: number): LoanId | null;
 
@@ -55,9 +49,15 @@ export interface MemoryContract {
   releaseJitCache?(): void;
 }
 
+/** Bound once by composition. Only the router receives this port. */
+export interface IpcMemory extends Pick<MemoryContract, "readSharedOwner" | "readSharedLoanId"> {
+  sendSharedIpc(handle: number): SharedLoan;
+  replySharedIpc(handle: number, sender: TaskId): number;
+}
+
 export interface SharedLoan {
   readonly returnedHandle?: number;
   isCurrent(): boolean;
-  grant(receiver: TaskId): Result<number, MemoryError>;
+  grant(): number;
   recover(senderAlive: boolean, receiver: TaskId | null): boolean;
 }

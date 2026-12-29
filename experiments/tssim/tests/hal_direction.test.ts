@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { Result } from "../src/tier1_core/types.ts";
-import { IPC_RESPONSE_PENDING, IpcRouter, type IpcMessage } from "../src/tier1_interface/ipc.ts";
+import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ipc.ts";
+import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { HAL_DYNAMIC_BASE as base } from "../src/tier2_runtime/vmmio.ts";
 import {
   HAL_CMD_READ, HAL_CMD_WRITE, HAL_KV_ARG0, HAL_KV_ARG1, HAL_KV_ARG2, HAL_KV_CMD, HAL_KV_RESULT_LO,
@@ -121,7 +122,7 @@ test("TEST-HAL-28: RX is read-only after data, closes on the next request and st
 test("TEST-HAL-28: cancellation before delivery restores TX and withdraws a previous RX publication", () => {
   const { sys, hal, coos, run, read, write, pending } = fixture();
   // Separate channels with no waiting receiver exercise the queued send path.
-  const ipc = new IpcRouter(sys.config, coos, sys.memory);
+  const { ipc } = RuntimeMemory.withIpc(sys.config, coos);
   hal.registerIpcServices(ipc, 5);
   const tx = run(() => value(hal.mapBuffer(0, "tx")));
   const output = run(() => pending(HAL_CMD_WRITE, tx.handle, ipc));

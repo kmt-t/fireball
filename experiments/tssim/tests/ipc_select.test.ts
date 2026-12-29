@@ -180,27 +180,27 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
   assert.ok(coos.runAsTask(peer, () => ipc.sendMessage(edge, [])).ok);
 });
 
-test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by the former owner", () => {
-  const { coos, memory, runtime, server } = fixture();
+test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by a different task", () => {
+  const { coos, ipc, memory, runtime, server, debuggerId, receive } = fixture();
   const invalid = { ok: false, error: "invalid_owner" };
   assert.deepEqual(coos.runAsTask(runtime, () => memory.claimShared(0)), invalid);
   const block = coos.runAsTask(runtime, () => memory.allocateShared(32));
   assert.ok(block.ok);
   const h = block.value.handle;
-  const loan = coos.runAsTask(runtime, () => memory.lendShared(block.value));
-  assert.ok(loan.ok);
-  for (const id of [runtime, server]) assert.deepEqual(coos.runAsTask(id, () => memory.claimShared(h)), invalid);
-  assert.deepEqual(loan.value.grant(0), invalid);
+  const sent = coos.runAsTask(runtime, () => ipc.sendMessage(3, [
+    { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: h },
+  ]));
+  assert.ok(sent.ok);
+  for (const id of [debuggerId, server]) assert.deepEqual(coos.runAsTask(id, () => memory.claimShared(h)), invalid);
   assert.deepEqual(memory.releaseShared(block.value), invalid);
-  assert.deepEqual(memory.lendShared(block.value), invalid);
   assert.deepEqual(memory.allocateShared(32), invalid);
-  const granted = loan.value.grant(server);
-  assert.ok(granted.ok);
-  assert.deepEqual(coos.runAsTask(runtime, () => memory.claimShared(h)), invalid);
+  const got = receive();
+  assert.ok(got.ok);
+  const granted = coos.runAsTask(server, () => got.value.entries.at(0).value);
   assert.deepEqual(coos.runAsTask(server, () => memory.claimShared(h)), invalid);
-  const claimed = coos.runAsTask(server, () => memory.claimShared(granted.value));
+  const claimed = coos.runAsTask(server, () => memory.claimShared(granted));
   assert.ok(claimed.ok && coos.runAsTask(server, () => memory.releaseShared(claimed.value)).ok);
-  assert.deepEqual(coos.runAsTask(server, () => memory.claimShared(granted.value)), invalid);
+  assert.deepEqual(coos.runAsTask(server, () => memory.claimShared(granted)), invalid);
 });
 
 test("TEST-COOS-05: conflicting select leaves no partial registration", () => {

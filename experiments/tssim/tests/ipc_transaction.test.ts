@@ -83,6 +83,42 @@ test("a different channel with the same role cannot consume a pending request", 
   assert.notEqual(reply(msg), "success");
 });
 
+test("TEST-IPCR-31: only the selected request can grant SHM, even when another channel carries the same message", () => {
+  const { coos, ipc, memory, handle, msg, receive, reply, b } = pending();
+  for (const name of ["lendShared", "sendSharedIpc", "replySharedIpc"]) assert.equal(name in memory, false);
+  for (const name of ["loans", "grant", "cancel", "handles"]) assert.equal(name in msg, false);
+  const other = coos.registerTask("other", "hal_uart", () => "yield", undefined, "fireball://hal/uart/4");
+  assert.ok(other.ok);
+  const relay = coos.registerTask("relay", "runtime", () => "yield");
+  assert.ok(relay.ok);
+  coos.runAsTask(relay.value, () => coos.cspSend(4, msg));
+  assert.deepEqual(coos.runAsTask(other.value, () => ipc.receiveMessage(4)),
+    { ok: false, error: "err_invalid_ownership" });
+  assert.equal(memory.readSharedOwner(handle), FB_TASK_ID_FLIGHT);
+  assert.ok(receive().ok);
+  assert.equal(memory.readSharedOwner(handle), b);
+  assert.equal(coos.runAsTask(other.value, () => ipc.replyMessage(msg, 0)), "err_invalid_response");
+  assert.equal(memory.readSharedOwner(handle), b);
+  assert.equal(reply(msg), "success");
+  assert.equal(memory.readSharedOwner(handle), msg.senderId);
+});
+
+for (const delivered of [false, true]) {
+  test(`TEST-IPCR-31: a replacement receiver cannot inherit an old transfer, delivered=${delivered}`, () => {
+    const { coos, ipc, memory, a, b, handle, receive, msg } = pending();
+    if (delivered) assert.ok(receive().ok);
+    assert.ok(coos.terminateTask(b).ok);
+    assert.ok(coos.registerTask("replacement", "hal_uart", () => "yield", b, "fireball://hal/uart/3").ok);
+    const returned = msg.recoveredHandles?.[0];
+    assert.ok(msg.cancelled && returned !== undefined);
+    assert.equal(coos.runAsTask(b, () => ipc.replyMessage(msg, 0)), "err_invalid_response");
+    assert.deepEqual(coos.runAsTask(b, () => memory.claimShared(returned)), { ok: false, error: "invalid_owner" });
+    assert.equal(memory.readSharedOwner(handle), a);
+    assert.ok(coos.runAsTask(a, () => memory.claimShared(returned)).ok);
+    assert.deepEqual(receive(), { ok: false, error: "err_not_found" });
+  });
+}
+
 for (const delivered of [false, true]) {
   test(`TEST-MEM-10c/33: receiver termination restores the live sender's access, delivered=${delivered}`, () => {
     const { coos, memory, a, b, ram, base, handle, receive, msg } = pending();
@@ -185,7 +221,6 @@ test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after 
     assert.equal(memory.claimShared(saved).ok, false);
     assert.equal(memory.sharedMapping(original.value), null);
     assert.equal(memory.releaseShared(original.value).ok, false);
-    assert.equal(memory.lendShared(original.value).ok, false);
     assert.ok(memory.sharedMapping(view));
     return view;
   });

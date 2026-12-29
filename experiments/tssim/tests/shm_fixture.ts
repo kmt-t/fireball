@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import type { CoosKernel } from "../src/tier1_core/coos.ts";
+import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
+import type { IpcRouter } from "../src/tier1_interface/ipc.ts";
+import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
+import { CoosKernel } from "../src/tier1_core/coos.ts";
 import type { SystemConfig } from "../src/tier1_core/config.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { SharedMapping, type SharedMappingSource, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
@@ -10,6 +13,47 @@ export function registerShmTasks(coos: CoosKernel, count: number): void {
     const task = coos.registerTask("shm-" + id, "runtime", () => "yield");
     assert.ok(task.ok && task.value === id);
   }
+}
+
+/** The request, reply and cancellation all go through the scheduler. */
+export function shmRoute(coos: CoosKernel, ipc: IpcRouter) {
+  const uri = "fireball://hal/uart/3";
+  const sender = coos.registerTask("client", "runtime", () => "yield");
+  const receiver = coos.registerTask("server", "hal_uart", () => "yield", undefined, uri);
+  assert.ok(sender.ok && receiver.ok);
+  const a = sender.value, b = receiver.value;
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  function send(handle: number) {
+    const sent = coos.runAsTask(a, () => ipc.sendMessage(3, [
+      { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
+    ]));
+    assert.ok(sent.ok);
+    const msg = sent.value;
+    return {
+      msg,
+      receive: () => coos.runAsTask(b, () => {
+        const got = ipc.receiveMessage(3);
+        assert.ok(got.ok && got.value === msg);
+        return msg.entries.at(0).value;
+      }),
+      reply: () => {
+        assert.equal(coos.runAsTask(b, () => ipc.replyMessage(msg, 0)), "success");
+        const returned = coos.runAsTask(a, () => msg.entries.at(0).value);
+        ipc.releaseMessage(msg);
+        return returned;
+      },
+    };
+  }
+  return { a, b, send };
+}
+
+export function mappedRoute(config: SystemConfig) {
+  const coos = new CoosKernel(config, new BufferedPrintkSink());
+  const { memory, ipc } = RuntimeMemory.withIpc(config, coos, { pageMapper: SharedMapping });
+  const route = shmRoute(coos, ipc);
+  assert.equal(route.a, 1);
+  assert.equal(route.b, 2);
+  return { memory, coos, ipc, ...route };
 }
 
 export function mappedMemory(config: SystemConfig, currentTask: () => number | null = () => 1): RuntimeMemory {

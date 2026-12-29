@@ -41,13 +41,18 @@ export interface CurrentTaskPort {
   currentOwner(): () => boolean;
   hasRequest(channel: ChannelId): boolean;
   cancelUndelivered(channel: ChannelId): void;
-  ownsDeliveredRequest(channel: ChannelId): boolean;
+  ownsDeliveredRequest(channel: ChannelId, payload?: unknown): boolean;
   getChannelState(channel: ChannelId): WaitDirection;
   cspSend<T>(channel: ChannelId, payload: T, cancel?: () => void): ChannelAction;
   cspRequest(channel: ChannelId, payload: unknown, begin: () => CancelRequest): void;
-  replyCommit(senderId: TaskId, payload: unknown): (() => void) | null;
+  replyCommit(channel: ChannelId, payload: unknown): ReplyCommit | null;
   cspSelect<T>(channels: readonly ChannelId[]): { readonly action: ChannelAction; readonly payload: T | undefined };
   cspRecv<T>(channel: ChannelId): { readonly action: ChannelAction; readonly payload: T | undefined };
+}
+
+interface ReplyCommit {
+  readonly senderId: TaskId;
+  commit(): void;
 }
 
 export type TaskStepOutcome = "yield" | "blocked" | "done";
@@ -391,9 +396,10 @@ export class CoosKernel implements CurrentTaskPort {
     return this.channels[channel]?.request !== undefined;
   }
 
-  ownsDeliveredRequest(channel: ChannelId): boolean {
+  ownsDeliveredRequest(channel: ChannelId, payload?: unknown): boolean {
     const req = this.channels[channel]?.request;
-    return req?.delivered === true && req.receiver === this.tasks[this.currentTaskId ?? 0];
+    return req?.delivered === true && req.receiver === this.tasks[this.currentTaskId ?? 0] &&
+      (payload === undefined || req.payload === payload);
   }
 
   getChannelState(channel: ChannelId): WaitDirection {
@@ -446,16 +452,18 @@ export class CoosKernel implements CurrentTaskPort {
     sender.waitingChannel = channel;
   }
 
-  replyCommit(senderId: TaskId, payload: unknown): (() => void) | null {
-    const sender = this.tasks[senderId];
-    const slot = sender && sender.waitingChannel !== null ? this.channels[sender.waitingChannel] : undefined;
+  replyCommit(channel: ChannelId, payload: unknown): ReplyCommit | null {
+    const slot = this.channels[channel];
     const req = slot?.request;
-    if (!slot || !req || req.sender !== sender || req.payload !== payload || !req.delivered ||
-        req.receiver !== this.tasks[this.currentTaskId ?? 0]) return null;
-    return () => {
-      assert.equal(slot.request, req);
-      slot.request = undefined;
-      this.wake(req.sender);
+    if (!slot || !req || req.payload !== payload || !this.ownsDeliveredRequest(channel) ||
+        req.sender.waitingChannel !== channel || this.tasks[req.sender.id] !== req.sender) return null;
+    return {
+      senderId: req.sender.id,
+      commit: () => {
+        assert.equal(slot.request, req);
+        slot.request = undefined;
+        this.wake(req.sender);
+      },
     };
   }
 

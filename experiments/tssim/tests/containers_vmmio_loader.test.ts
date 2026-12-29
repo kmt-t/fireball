@@ -1,4 +1,4 @@
-import { mappedMemory, registerShmTasks, sharedSource } from "./shm_fixture.ts";
+import { mappedMemory, mappedRoute, registerShmTasks, sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -882,15 +882,14 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
 
 test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC handoff", () => {
   for (const size of [100, 4096, 4097, 8292]) {
-    let actor = 1;
-    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 }, () => actor);
+    const { coos, memory, send } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
     const mappings = new VmmioMappings(4, 32, 1, 4);
     const space = new VmmioSpace(new LinearMemory(1, 1), mappings);
     const base = 0xe0000000;
     const pages = Math.ceil(size / 4096);
     memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
     memory.onUnmapShared = id => space.unmapShared(id);
-    const block = memory.allocateShared(size);
+    const block = coos.runAsTask(1, () => memory.allocateShared(size));
     assert.ok(block.ok);
     assert.equal(block.value.sizeBytes, size);
     const { handle, baseAddress } = block.value;
@@ -908,13 +907,10 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     }
     checkMapping(1);
     assert.ok(space.storeU8(base + size - 1, 42, 1).ok);
-    const loan = memory.lendShared(block.value);
-    assert.ok(loan.ok);
+    const request = send(handle);
     assert.equal(mappings.ptes.size, 0);
-    const grant = loan.value.grant(2);
-    assert.ok(grant.ok);
-    actor = 2;
-    const claimed = memory.claimShared(grant.value);
+    const grant = request.receive();
+    const claimed = coos.runAsTask(2, () => memory.claimShared(grant));
     assert.ok(claimed.ok);
     assert.equal(claimed.value.baseAddress, baseAddress);
     assert.equal(claimed.value.sizeBytes, size);
@@ -924,7 +920,7 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
       assert.ok(space.storeU8(base + size, 17, 2).ok);
       assert.deepEqual(space.loadU8(base + size, 2), { ok: true, value: 0 });
     }
-    assert.ok(memory.releaseShared(claimed.value).ok);
+    assert.ok(coos.runAsTask(2, () => memory.releaseShared(claimed.value)).ok);
     assert.equal(mappings.ptes.size, 0);
     assert.equal(memory.sharedMapping(id), null);
     assert.equal(space.allocAndMapShm(1, sharedSource(new Uint8Array(4 * 4096), () => 2)), base);
@@ -935,7 +931,7 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
 test("TEST-MEM-40: return closes retained translations before notification and permits immediate reuse", () => {
   const base = 0xe000_0000;
   for (const end of ["release", "exit", "cancel"] as const) {
-    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
+    const { coos, memory, send } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
       shmPoolBytes: 4608, maxShmBlocks: 1, maxShmPages: 2 });
     const tables = new VmmioMappings(2, 32, 1, 2);
     const space = new VmmioSpace(new LinearMemory(1, 1), tables);
@@ -945,7 +941,7 @@ test("TEST-MEM-40: return closes retained translations before notification and p
     const stale = new VmmioSpace(1, 1);
     memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
     memory.onUnmapShared = id => space.unmapShared(id);
-    const first = memory.allocateShared(4097);
+    const first = coos.runAsTask(1, () => memory.allocateShared(4097));
     assert.ok(first.ok);
     const { handle, baseAddress } = first.value;
     const old = memory.sharedMapping(handle);
@@ -965,14 +961,15 @@ test("TEST-MEM-40: return closes retained translations before notification and p
       assert.equal(stale.storeU8(base + 4096, 9, 1).ok, false);
       assert.equal(tables.ptes.size, 0);
     };
-    if (end === "release") assert.ok(memory.releaseShared(first.value).ok);
+    if (end === "release") assert.ok(coos.runAsTask(1, () => memory.releaseShared(first.value)).ok);
     if (end === "exit") memory.reclaimTaskResources(1);
     if (end === "cancel") {
-      const loan = memory.lendShared(first.value);
-      assert.ok(loan.ok && loan.value.recover(false, null));
+      const request = send(handle);
+      assert.ok(coos.terminateTask(1).ok && request.msg.cancelled);
+      assert.ok(coos.registerTask("replacement", "runtime", () => "yield", 1).ok);
     }
     assert.equal(notices, 1);
-    const next = memory.allocateShared(4097);
+    const next = coos.runAsTask(1, () => memory.allocateShared(4097));
     assert.ok(next.ok);
     assert.equal(next.value.baseAddress, baseAddress);
     assert.equal(next.value.handle & 0xffff, handle & 0xffff);
@@ -992,11 +989,11 @@ test("TEST-MEM-40: return closes retained translations before notification and p
 });
 
 test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to the same owner", () => {
-  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
+  const { coos, memory, send } = mappedRoute(DEFAULT_SYSTEM_CONFIG);
   const space = new VmmioSpace(1, 1);
   const stale = new VmmioSpace(1, 1);
   const base = 0xe000_1000;
-  const first = memory.allocateShared(8);
+  const first = coos.runAsTask(1, () => memory.allocateShared(8));
   assert.ok(first.ok);
   const { handle } = first.value;
   assert.ok(space.mapShared(base, handle, memory, { read: true, write: false }));
@@ -1007,11 +1004,10 @@ test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to t
     return restore && (() => restore(memory));
   };
   memory.onUnmapShared = id => space.unmapShared(id);
-  const loan = memory.lendShared(first.value);
-  assert.ok(loan.ok);
+  const request = send(handle);
   assert.equal(stale.loadU8(base, 1).ok, false);
-  assert.ok(loan.value.grant(2).ok);
-  assert.ok(loan.value.recover(true, 2));
+  request.receive();
+  assert.ok(coos.terminateTask(2).ok && request.msg.cancelled);
   assert.equal(stale.storeU8(base, 0, 1).ok, false);
   assert.equal(stale.loadU8(base, 1).ok, false);
   assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 42 });

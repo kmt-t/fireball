@@ -292,11 +292,11 @@ with no yield between admission and committing the accepted send.
 Identifiers denote transaction instances, not reusable task numbers. -/
 namespace IpcChannel
 
-inductive Phase where | waiting | delivered
+inductive Phase where | waiting | delivered deriving DecidableEq
 abbrev Entry := Nat × Phase
 abbrev Ledger := List Entry
 inductive Action where | send (i : Nat) | receive | reply (i : Nat) | cancel (i : Nat)
-inductive Result where | accept | busy | done | reject | fault
+inductive Result where | accept | busy | done | reject | fault deriving DecidableEq
 
 def step (xs : Ledger) (a : Action) : Result × Ledger :=
   match a, xs with
@@ -372,6 +372,100 @@ theorem stale_receiver_preserves (c : StaticConfig.Config) (owner : Nat → Opti
 theorem unassigned_preserves (c : StaticConfig.Config) (owner : Nat → Option Nat)
     (task ch : Nat) (xs : Ledger) :
     receiveBound c owner ⟨task, none⟩ ch xs = (.reject, xs) := rfl
+
+/-- A transfer is identified by its request instance and allocation. Task
+    numbers here denote TCB lifetimes. The scheduler selects the recipient. -/
+structure Transfer where
+  request : Nat
+  loan : ShmLoan
+
+def deliverShm (c : StaticConfig.Config) (owner : Nat → Option Nat)
+    (t : Receiver) (ch : Nat) (xs : Ledger) (tx : Transfer) (region : ShmRegion) :
+    Ledger × ShmRegion :=
+  let result := receiveBound c owner t ch xs
+  if xs = [(tx.request, .waiting)] ∧ result.1 = .done ∧ region.inFlight then
+    (result.2, ⟨t.task, false⟩)
+  else (xs, region)
+
+theorem grant_waiting {c : StaticConfig.Config} {s role ch : Nat}
+    (lookup : StaticConfig.lookup c s role = some ch) (owner : Nat → Option Nat)
+    (t : Receiver) (tx : Transfer) (region : ShmRegion) (flight : region.inFlight = true)
+    (assigned : t.assigned = some s) (live : owner s = some t.task) :
+    deliverShm c owner t ch [(tx.request, .waiting)] tx region =
+      ([(tx.request, .delivered)], ⟨t.task, false⟩) := by
+  have delivered := (receive_waiting_iff lookup owner t tx.request).mpr ⟨assigned, live⟩
+  simp [deliverShm, delivered, flight]
+
+theorem grant_bound {c owner t ch xs tx region}
+    (flight : region.inFlight = true)
+    (ok : (deliverShm c owner t ch xs tx region).2.inFlight = false) :
+    xs = [(tx.request, .waiting)] ∧
+    (deliverShm c owner t ch xs tx region).2.owner = t.task ∧
+    ∃ s, t.assigned = some s ∧ owner s = some t.task ∧
+      StaticConfig.destination c ch = some s := by
+  unfold deliverShm at ok ⊢
+  dsimp only at ok ⊢
+  split
+  · rename_i h
+    exact ⟨h.1, rfl, receive_requires_binding h.2.1⟩
+  · rename_i denied
+    rw [ite_eq_right denied] at ok
+    exact absurd ok (by simp [flight])
+
+theorem stale_grant_preserves (c : StaticConfig.Config) (owner : Nat → Option Nat)
+    (t : Receiver) (ch : Nat) (xs : Ledger) (tx : Transfer) (region : ShmRegion)
+    (stale : xs ≠ [(tx.request, .waiting)] ∨
+      ∀ s, t.assigned = some s → owner s ≠ some t.task) :
+    deliverShm c owner t ch xs tx region = (xs, region) := by
+  unfold deliverShm
+  dsimp only
+  split
+  · rename_i h
+    obtain ⟨s, assigned, live, _⟩ := receive_requires_binding h.2.1
+    exact False.elim ((stale.resolve_left (fun ne => ne h.1)) s assigned live)
+  · rfl
+
+/-- The slot supplies its current transfer, the action names the request
+    being completed. COOS supplies the authenticated receiver on reply and
+    the recorded recipient (none before delivery) on cancellation. -/
+def matchesRecipient (receiver : Option Nat) (region : ShmRegion) : Bool :=
+  if region.inFlight then receiver.isNone else receiver == some region.owner
+
+def finishShm (xs : Ledger) (tx : Transfer) (action : Action) (alive : Bool)
+    (receiver : Option Nat) (region : ShmRegion) : Option ShmRegion :=
+  match action with
+  | .reply i =>
+    if i = tx.request ∧ (step xs action).1 = .done ∧ alive ∧
+        receiver = some region.owner ∧ !region.inFlight then
+      some ⟨tx.loan.sender, false⟩
+    else some region
+  | .cancel i =>
+    if i = tx.request ∧ (step xs action).1 = .done ∧ matchesRecipient receiver region then
+      cancelLoan tx.loan alive (fun _ => some region) tx.loan.allocation
+    else some region
+  | _ => some region
+
+theorem reply_to_sender (tx : Transfer) (receiver : Nat) (region : ShmRegion)
+    (owns : region.owner = receiver) (live : region.inFlight = false) :
+    finishShm [(tx.request, .delivered)] tx (.reply tx.request) true (some receiver) region =
+      some ⟨tx.loan.sender, false⟩ := by
+  simp [finishShm, step, owns, live]
+
+theorem stale_finish_preserves (xs : Ledger) (tx : Transfer) (i : Nat) (alive receiver region) (other : i ≠ tx.request) :
+    finishShm xs tx (.reply i) alive receiver region = some region ∧
+    finishShm xs tx (.cancel i) alive receiver region = some region := by
+  simp [finishShm, other]
+
+theorem wrong_receiver_preserves (xs : Ledger) (tx : Transfer) (alive : Bool)
+    (receiver : Option Nat) (region : ShmRegion) (other : receiver ≠ some region.owner) :
+    finishShm xs tx (.reply tx.request) alive receiver region = some region := by
+  simp [finishShm, other]
+
+theorem cancel_bound (tx : Transfer) (phase alive receiver region)
+    (matched : matchesRecipient receiver region = true) :
+    finishShm [(tx.request, phase)] tx (.cancel tx.request) alive receiver region =
+      if alive then some ⟨tx.loan.sender, false⟩ else none := by
+  simp [finishShm, step, cancelLoan, matched]
 
 def run (xs : Ledger) (es : List Action) := es.foldl (fun s e => (step s e).2) xs
 

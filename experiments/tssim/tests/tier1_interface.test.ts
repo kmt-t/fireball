@@ -3,7 +3,7 @@ import test from "node:test";
 import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { CoosKernel } from "../src/tier1_core/coos.ts";
-import { createRbacPolicyFromConfig, IpcRouter, ServiceFacade, SharedBlock } from "../src/tier1_interface/ipc.ts";
+import { createRbacPolicyFromConfig, type IpcRouter, ServiceFacade, SharedBlock } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { loadService, SystemService } from "../src/tier1_interface/service.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
@@ -13,8 +13,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   const cfg = DEFAULT_SYSTEM_CONFIG;
   const printk = new BufferedPrintkSink(true);
   const coos = new CoosKernel(cfg, printk);
-  const mem = new RuntimeMemory(cfg, () => coos.getCurrentTask()?.id ?? null);
-  const ipc = new IpcRouter(cfg, coos, mem, undefined, printk);
+  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos, { printk });
 
   const client = coos.registerTask("client", "runtime", () => "yield");
   const server = coos.registerTask("server", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
@@ -110,7 +109,7 @@ test("SystemService isolates faults and discards failed request on restart", () 
 
 test("IpcRouter matches service URIs by exact string without format enforcement", () => {
   const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
-  const ipc = new IpcRouter(DEFAULT_SYSTEM_CONFIG, coos, new RuntimeMemory(DEFAULT_SYSTEM_CONFIG));
+  const ipc = RuntimeMemory.withIpc(DEFAULT_SYSTEM_CONFIG, coos).ipc;
   assert.equal(ipc.registerService("custom-uri", "hal_uart", 3), "success");
   assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 4), "success");
   const task = coos.registerTask("cli", "runtime", () => "yield");
@@ -151,7 +150,7 @@ test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RB
   assert.equal(policy("runtime", "hal_gpio"), false);
 
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
-  const facade = new ServiceFacade(new IpcRouter(cfg, coos, new RuntimeMemory(cfg)));
+  const facade = new ServiceFacade(RuntimeMemory.withIpc(cfg, coos).ipc);
   assert.equal(facade.register("fireball://hal/uart/0", "hal_uart", 1), "success");
   const c = coos.registerTask("c", "runtime", () => "yield");
   assert.ok(c.ok);
@@ -161,8 +160,7 @@ test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RB
 test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", async () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: 1 };
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
-  const mem = new RuntimeMemory(cfg, () => coos.getCurrentTask()?.id ?? null);
-  const ipc = new IpcRouter(cfg, coos, mem);
+  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos);
   assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 1), "success");
   const a = coos.registerTask("a", "runtime", () => "yield");
   const b = coos.registerTask("b", "runtime", () => "yield");

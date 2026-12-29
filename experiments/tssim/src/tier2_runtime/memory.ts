@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import type { CurrentTaskPort } from "../tier1_core/coos.ts";
+import type { PrintkEventSink } from "../tier1_core/printk.ts";
+import { IpcRouter } from "../tier1_interface/ipc.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { OffsetAllocator } from "../tier1_core/offset_allocator.ts";
 import { concurrentShmBlocks, planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
 import { BumpArena, MutableFlatMapStorage } from "../tier1_core/containers.ts";
 import { err, FB_TASK_ID_FLIGHT, ok, type Result, type RuntimeId, type TaskId } from "../tier1_core/types.ts";
 import type {
+  IpcMemory,
   JitCacheRegionHandle,
   MemoryContract,
   MemoryError,
@@ -372,25 +376,36 @@ export class RuntimeMemory implements MemoryContract {
     return slot.view === view ? slot : undefined;
   }
 
-  lendShared(view: ShmHandle): Result<SharedLoan, MemoryError> {
-    const slot = this.#ownedView(view);
-    return slot ? ok(this.#lend(slot)) : err("invalid_owner");
+  /** Bind the router and SHM to one scheduler. Only the router retains the
+   * transfer port, even when the host constructs the pair directly. */
+  static withIpc(config: SystemConfig, tasks: CurrentTaskPort, options: {
+    currentVm?: () => VmBinding | undefined;
+    currentRuntime?: () => RuntimeBinding | undefined;
+    pageMapper?: PageMapper;
+    loanIds?: LoanIds;
+    printk?: PrintkEventSink;
+  } = {}): { memory: RuntimeMemory; ipc: IpcRouter } {
+    const memory = new RuntimeMemory(config, () => tasks.getCurrentTask()?.id ?? null,
+      options.currentVm, options.currentRuntime, options.pageMapper, options.loanIds);
+    const ipcMemory: IpcMemory = {
+      readSharedOwner: handle => memory.readSharedOwner(handle),
+      readSharedLoanId: handle => memory.readSharedLoanId(handle),
+      sendSharedIpc: handle => memory.#lend(memory.#ipcSlot(handle)),
+      replySharedIpc: (handle, sender) => memory.#replySharedIpc(handle, sender),
+    };
+    return { memory, ipc: new IpcRouter(config, tasks, ipcMemory, undefined, options.printk) };
   }
 
-  #ipcSlot(ownerTask: TaskId, handle: number): ShmSlot {
+  #ipcSlot(handle: number): ShmSlot {
     const slot = this.#getShmSlot(handle);
     // IpcRouter has admitted the entire batch before the first revoke.
-    assert.ok(this.#currentTask() === ownerTask && slot?.active && slot.ownerTask === ownerTask);
+    assert.ok(slot?.active && slot.ownerTask === this.#currentTask());
     assert.ok(this.matchesLoanId(slot, handle));
     return slot;
   }
 
-  sendSharedIpc(ownerTask: TaskId, handle: number): SharedLoan {
-    return this.#lend(this.#ipcSlot(ownerTask, handle));
-  }
-
-  replySharedIpc(ownerTask: TaskId, handle: number, sender: TaskId): number {
-    const slot = this.#ipcSlot(ownerTask, handle);
+  #replySharedIpc(handle: number, sender: TaskId): number {
+    const slot = this.#ipcSlot(handle);
     assert.ok(this.validTaskId(sender));
     this.#revoke(slot);
     return this.#grant(slot, sender, false);
@@ -406,11 +421,12 @@ export class RuntimeMemory implements MemoryContract {
     const loan: SharedLoan = {
       isCurrent: () => slot.transfer === loan,
       get returnedHandle() { return returnedHandle; },
-      grant: receiver => {
-        if (!loan.isCurrent() || slot.ownerTask !== FB_TASK_ID_FLIGHT || !this.validTaskId(receiver)) {
-          return err("invalid_owner");
-        }
-        return ok(this.#grant(slot, receiver, false));
+      grant: () => {
+        const receiver = this.#currentTask();
+        // Admission checked the whole batch and the delivered request before
+        // the first Grant. The cooperative commit cannot change recipients.
+        assert.ok(receiver !== null && loan.isCurrent() && slot.ownerTask === FB_TASK_ID_FLIGHT);
+        return this.#grant(slot, receiver, false);
       },
       recover: (senderAlive, receiver) => {
         if (!loan.isCurrent() || slot.ownerTask !== (receiver ?? FB_TASK_ID_FLIGHT)) return false;

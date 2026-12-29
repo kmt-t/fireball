@@ -170,7 +170,7 @@ TS と Python の参照実装は SHM の物理領域をバイト単位で分割�
 
 TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
 
-TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) では、割当てごとに現在の所有ビューと IPC 移譲を照合する参照を各一つまで保持する。確保時と `claimShared` 成功時に新しい不変オブジェクトを発行する。所有者が確定していてビューが未発行なら Grant 後の初回取得が可能である。直接の参照・返却・再移譲では COOS の現在タスクと台帳の所有者の一致、発行したオブジェクトとの同一性を調べる。Revoke と返却では通知前にその参照を外す。履歴や参照カウンタは持たない。
+TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) では、割当てごとに現在の所有ビューと IPC 移譲を照合する参照を各一つまで保持する。確保時と `claimShared` 成功時に新しい不変オブジェクトを発行する。所有者が確定していてビューが未発行なら Grant 後の初回取得が可能である。所有ビューの参照・返却では COOS の現在タスクと台帳の所有者の一致、発行したオブジェクトとの同一性を調べる。移譲操作は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §7.2 のルータだけに渡し、Grant 先は同じ COOS の現在タスクから得る。Revoke と返却では通知前にその参照を外す。履歴や参照カウンタは持たない。
 
 TS の SHM ハンドルは下位 16 bit にブロック枠、上位 16 bit に貸与 ID を持ち、最上位ビットが立つ場合も符号なし 32 bit 値として扱う。旧ビューの照合に世代カウンタは使わない。IPC の数値は現在の貸与を選ぶ。ルータが全件の検査を終えてから移譲するため、所有ビューを明示取得しないゲストも応答できる。配送と取消しは受理時の移譲に結び付け、同じ割当てを再移譲しても以前の要求から操作させない。FORMAL-MEM-09 の前提と数値の周回は TEST-MEM-34 で確認する。
 

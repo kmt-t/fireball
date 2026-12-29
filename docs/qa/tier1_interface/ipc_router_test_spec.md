@@ -58,6 +58,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-28 | 同一ロールの異なる宛先への往復 | 同じ HAL ロールで monotonic と realtime を別 URI として構成し、各時計に異なる既知の応答値を設定 | RUNTIME、CORE_SERVICE、DEBUGGER の各許可ロールから両 URI へ送信し、宛先実体と応答値を照合する。停止・再開と送信ロール間でのチャネルの共有を確認する | どの許可ロールも指定した時計だけを呼ぶ。停止中は新規要求を拒否し、旧要求は後継へ配送しない。逆引き欠落時は他の時計を呼ばない | {IPCRegistry} {RoleBasedAccessControl} |
 | TEST-IPCR-29 | 返信前の再受信 | 受信者が先行要求を所有中 | 同じ受信者が再度受信する | 受信者の契約違反を検出する。待機登録も要求の差し替えも行わず、受信者の終了時に元の取引を取り消す。送信者は取消しを観測し、後続の送信を受理できる | `test_busy_preserves_both_senders`、`IpcChannel.receive_before_reply_faults` |
 | TEST-IPCR-30 | 受信権限の寿命 | 同じロールで担当先のあるタスクと未割当てタスクを用意する | 空の時と送信待ちの時に未割当てで受信する。終了した実体の ID を再利用し、同じチャネルを指定して再試行する | 未割当てと旧実体は待機せず権限拒否。待機登録と先行要求を変更せず、現在の担当実体だけが元の要求を受け取り返信できる | `test_receive_requires_live_binding`、[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) |
+| TEST-IPCR-31 | SHM の移譲先と取引の一致 | SHM を含む要求を受信待ちの担当タスクへ送る | 同じ要求を別チャネルの通常の CSP 通信で渡す。元の担当タスクを受信前後の各時点で終了し、同じ ID と担当先で再登録する | 別チャネルでは Grant せず、元の取引でだけ受信・返信できる。終了時は送信者に返還し、後任は旧要求に返信できず返還された SHM も取得できない | [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) |
 
 ### 形式検証の確認項目
 <!-- traceability: {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} {EliminateDataRace} {IPCRouter} {ResourceLifecycle} {StateConsistency} -->
@@ -79,6 +80,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | FORMAL-IPCR-11 | 正常返信の実体と排他性 | `IpcMessage.preserve_identity`、`exclusive`、`in_flight_inaccessible`、`reject_substitute`、`round_trip`、`snapshot_after_reply`、`reply_returns_same_message` | 元の割当てを送信者に返す。別割当てへの差し替えは、二重所有を生じない場合でも反証できる |
 | FORMAL-IPCR-12 | 宛先から HAL への結線 | [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.resolve_iff`、`driver_for_lookup`、`outside_block` | 許可された送信元は同じ URI から同じ物理チャネルを取得し、逆引きは当該 URI のドライバと一致する。範囲外ではドライバを選ばない |
 | FORMAL-IPCR-13 | 担当先と稼働実体の結合 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_requires_binding`、`receive_for_lookup`、`receive_waiting_iff`、`unassigned_preserves`、`stale_receiver_preserves` | 許可された送信者の宛先に要求が一件待つ場合、担当先と現在の受信実体がともに一致するときに限り配送する。未割当てや失効時は取引を維持する |
+| FORMAL-IPCR-14 | SHM の移譲先と取引の一致 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.grant_waiting`、`grant_bound`、`stale_grant_preserves`、`reply_to_sender`、`wrong_receiver_preserves`、`stale_finish_preserves`、`cancel_bound` | 現在の要求を担当する生存実体にだけ Grant する。別の取引や受信者の返信では所有者を変えない。正常返信は記録した送信者へ戻し、取消しは送信者の生存に従って返還または回収する |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} {GOTCHA-IPC-01} {GOTCHA-IPC-02} -->
@@ -103,7 +105,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | 01、09、16 | 概念モデルまたは設計とコードの照合対象。TS のハッシュ索引は ROM 上の URI 順配置の証拠にはならない |
 | 13、19、26、27 | TS の KV 試験（[`ipc_wire.test.ts`](experiments/tssim/tests/ipc_wire.test.ts)） で型のビット境界、配送中の拒否、返信と ID 再利用後の失効、入力全件の事前検査、既知のリトルエンディアン列と隣接バイトを確認。送受信はメッセージ内の固定長領域を共有し、共有ブロック上の wire 試験は同じ読み書き処理を単独で実行する。C++ の実体配置と読出し回数は未検証 |
 
-- 仕様書に定義した対象ケースは `TEST-IPCR-01..TEST-IPCR-30` である。
+- 仕様書に定義した対象ケースは `TEST-IPCR-01..TEST-IPCR-31` である。
 - 概念モデル（[`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py)）および形式モデル（[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py)）でランデブーと所有権遷移の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
 - 要求と応答の双方に同期ランデブーを適用する契約のうち、応答側先行時の送信側サスペンド経路はランデブー成立境界の直接検証対象として追跡する。直接借用における 8要素探索の上限は KV 読出し 5回以下とし、新しい所有者による再借用と `IN_FLIGHT` 中のアクセス拒否を合格条件とする。
 

@@ -4,7 +4,7 @@ import { planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, 
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
-import { IpcRouter } from "../tier1_interface/ipc.ts";
+import type { IpcRouter } from "../tier1_interface/ipc.ts";
 import { superviseServices, type ServiceLoadDescriptor, type ServiceStatus } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
@@ -571,10 +571,14 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
     const loanIds = new LoanIds(config.maxLoanIds);
-    const memory = new RuntimeMemory(config, () => coos.getCurrentTask()?.id ?? null,
-      () => guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping, loanIds);
+    const { memory, ipc } = RuntimeMemory.withIpc(config, coos, {
+      currentVm: () => guest.active?.isCurrent() ? guest.active : undefined,
+      currentRuntime: () => starting,
+      pageMapper: SharedMapping,
+      loanIds,
+      printk: sink,
+    });
     const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
-    const ipc = new IpcRouter(config, coos, memory, undefined, sink);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,
       config.halBufferSize,

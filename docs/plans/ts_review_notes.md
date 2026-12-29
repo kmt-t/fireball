@@ -4,7 +4,7 @@
 
 ## 2026-12-29 貸与モデルの引き継ぎ
 
-**再開位置は M5 の②**。M1〜M4 の SHM 同期構成と M5 の①は対応済み。
+**M1〜M5 の SHM 同期構成は対応済み**。次は下記の仕様の読み合わせを予定している。
 
 - **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
 - **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
@@ -12,7 +12,6 @@
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| M5 | ①対応済み、②未対応 | IPC 移譲先の確定 |
 | D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
@@ -40,11 +39,10 @@
 2. `43a51ac4` で満杯時の 1 ページ探索を修正した。[ShmBitmap.lean](experiments/lean4/Fireball/ShmBitmap.lean) と TEST-VMMIO-26 で予約の保存を確認した。
 3. [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) の物理 SHM に [offset_allocator.ts](experiments/tssim/src/tier1_core/offset_allocator.ts) の `OffsetAllocator` を導入した。サイズ区分による拒否を許し、成功時は要求分だけを消費する。[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の FORMAL-MEM-06 と TEST-MEM-42 で拒否時の状態保存、分割・返却・合体を確認した。
 
-## 実装経路の確認待ち
+## M5　実行主体と移譲先の確定に対応済み
 
-| 項目 | Lean と TS の対応 | 次に確認すること |
-| --- | --- | --- |
-| M5　実行主体と移譲先の確定 | ① [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) のタスク操作は COOS の現在タスクを使い、主体不明時に拒否する。FORMAL-MEM-10 と TEST-MEM-43 で照合した。 | ② 直接の `SharedLoan.grant` は終了済みタスクの番号も受け付ける。通常の IPC 経路で [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) が確定した受信者に移譲を限定し、取消しと返信を取引に結び付ける。 |
+1. `fe57f39c` で [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) のタスク操作から申告 ID を外し、COOS の現在タスクがなければ拒否する。FORMAL-MEM-10 と TEST-MEM-43 で照合した。
+2. SHM の移譲と取消しを [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) 内に限定した。FORMAL-IPCR-14 と TEST-IPCR-31 で取引、受信実体、返信・取消し先を照合した。
 
 ## 判断待ち
 

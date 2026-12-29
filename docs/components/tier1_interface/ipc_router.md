@@ -606,6 +606,7 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 - **Safety**:
   - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcMessage` は割当て実体を生存期間を区別するキーで表し、正常往復でキーと両実行主体を維持する。受理時の認証とキーの一意性を前提とする。実機上のコピー回数はこの証明の対象外。
   - `reply_returns_same_message` は正常返信に別実体を渡す変異を、二重所有の検査とは独立に検出する。
+  - FORMAL-IPCR-14 は、COOS が記録した取引とタスクの実体を前提に、要求の配送から SHM の Grant、返信、取消しまでの移譲先を検証する。TS では [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) が配送された要求と現在タスクの組を COOS に照合してから一括で Grant する。タスクに渡すメッセージから移譲・取消し操作を分離し、TEST-IPCR-31 で別チャネルへの配送とタスク ID 再利用を照合する。
   - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.safe` と `accepted_only_when_idle` は各宛先の未完了取引数を高々 1 件に保つ。`shared_busy` は同一宛先への許可済み送信がロールをまたいで競合することを示す。`select_first` は最初の受理後に任意件数の送信が続いても、次の受信が先行要求を取得することを示す。`busy_preserves` は拒否時に渡された資源状態を保存する。取引の実体識別、協調実行中の確保区間と実際の刻印・写像更新との対応は実装で確認する。
   - 単一待機者制約（1 チャネルにつき送信待機・受信待機のいずれか高々 1 つ、キュー化されない）
 - **Liveness**: CSPチャネル単独では相手タスク到達の公平性・有界応答時間を保証しないため、本モデルは無条件livenessを主張しない。

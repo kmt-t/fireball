@@ -1,74 +1,114 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { PrintkByteSink, PrintkEventSink, PrintkRawByteSink } from "../tier1_core/printk.ts";
-import { decodeLogRecord, LOG_ARITY } from "../tier2_runtime/logging.ts";
+import {
+  decodeLogRecord, LOG_DICTIONARY, LOG_INVALID_ID, LOG_LEVEL_ERROR, storeLogScalars, validLogHeader,
+} from "../tier2_runtime/logging.ts";
 
 const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const UTF8_DECODER = new TextDecoder("utf-8");
+const UTF8_ENCODER = new TextEncoder();
 
-function encodePrintkEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): Uint8Array {
-  const arity = LOG_ARITY.find(eventId);
-  const args = [a0, a1, a2, a3];
-  const len = arity !== undefined ? 4 + arity * 4 : 4;
-  const buf = new Uint8Array(len);
-  const dv = new DataView(buf.buffer);
-  dv.setUint32(0, ((eventId & 0xffffff) << 8) | (level & 0xff), true);
-  if (arity !== undefined) {
-    for (let i = 0; i < arity; i += 1) dv.setUint32(4 + i * 4, args[i]! >>> 0, true);
-  }
-  return buf;
+function encodeGroup(input: Uint8Array, i: number, output: Uint8Array, pos: number): void {
+  const triple = (input[i]! << 16) | ((input[i + 1] ?? 0) << 8) | (input[i + 2] ?? 0);
+  output[pos] = B64_ALPHABET.charCodeAt(triple >>> 18);
+  output[pos + 1] = B64_ALPHABET.charCodeAt((triple >>> 12) & 63);
+  output[pos + 2] = i + 1 < input.length ? B64_ALPHABET.charCodeAt((triple >>> 6) & 63) : 61;
+  output[pos + 3] = i + 2 < input.length ? B64_ALPHABET.charCodeAt(triple & 63) : 61;
 }
 
-/**
- * Tier 3 Platform in-memory PrintkSink (captures dictionary records, raw stderr, Base64, and decoded text).
- */
-export class BufferedPrintkSink implements PrintkEventSink, PrintkByteSink, PrintkRawByteSink {
+/** Events and Base64 borrow the same scratch space until synchronous return. */
+export abstract class PrintkOutput implements PrintkEventSink, PrintkByteSink, PrintkRawByteSink {
+  private readonly scratch: Uint8Array;
+  readonly #chunks: readonly Uint8Array[];
+  private readonly lf: Uint8Array;
+  private readonly word: DataView;
+  private readonly dictionary: typeof LOG_DICTIONARY;
+
+  constructor(recordSize = 20, dictionary = LOG_DICTIONARY) {
+    assert.ok(Number.isInteger(recordSize) && recordSize >= 12 && recordSize <= 1024 && recordSize % 4 === 0);
+    this.scratch = new Uint8Array(recordSize);
+    this.#chunks = Array.from({ length: recordSize / 4 }, (_, i) => this.scratch.subarray(0, 4 * (i + 1)));
+    this.lf = this.scratch.subarray(0, 1);
+    this.word = new DataView(this.scratch.buffer);
+    this.dictionary = dictionary;
+  }
+
+  abstract writeRaw(bytes: Uint8Array): number;
+
+  private output(bytes: Uint8Array): number {
+    try {
+      return this.writeRaw(bytes);
+    } catch {
+      return 0;
+    }
+  }
+
+  protected decode(bytes: Uint8Array): string {
+    return decodeLogRecord(bytes, this.dictionary.messages, this.dictionary.arities);
+  }
+
+  protected writeRecord(bytes: Uint8Array, _event: boolean): number {
+    const text = UTF8_ENCODER.encode(this.decode(bytes));
+    return this.output(text) === text.length ? bytes.length : 0;
+  }
+
+  writeBytes(bytes: Uint8Array): number {
+    return this.writeRecord(bytes, false);
+  }
+
+  writeEvent(level: number, eventId: number, a = 0, b = 0, c = 0, d = 0): number {
+    let n = validLogHeader(level, eventId) ? this.dictionary.arities.find(eventId) : undefined;
+    if (n === undefined || n > 4 || 4 + 4 * n > this.scratch.length) {
+      a = Number.isInteger(eventId) ? eventId >>> 0 : 0xffffffff;
+      b = Number.isInteger(level) ? level >>> 0 : 0xffffffff;
+      level = LOG_LEVEL_ERROR;
+      eventId = LOG_INVALID_ID;
+      n = 2;
+    }
+    this.word.setUint32(0, (eventId << 8) | level, true);
+    storeLogScalars(this.word, 0, n, a, b, c, d);
+    return this.writeRecord(this.#chunks[n]!, true);
+  }
+
+  writeBase64(data: Uint8Array): number {
+    let written = 0, pos = 0;
+    for (let i = 0; i < data.length; i += 3) {
+      encodeGroup(data, i, this.scratch, pos);
+      pos += 4;
+      if (pos === this.scratch.length || i + 3 >= data.length) {
+        const accepted = this.output(this.#chunks[pos / 4 - 1]!);
+        written += accepted;
+        if (accepted !== pos) return written;
+        pos = 0;
+      }
+    }
+    this.scratch[0] = 10;
+    return written + this.output(this.lf);
+  }
+}
+
+/** Capture copies for inspection. Decoded log text stays separate from guest stderr. */
+export class BufferedPrintkSink extends PrintkOutput {
   readonly byteRecords: Uint8Array[] = [];
   readonly rawChunks: Uint8Array[] = [];
   readonly decodedLines: string[] = [];
   private readonly decodeOnWrite: boolean;
 
-  constructor(decodeOnWrite = false) {
+  constructor(decodeOnWrite = false, recordSize = 20, dictionary = LOG_DICTIONARY) {
+    super(recordSize, dictionary);
     this.decodeOnWrite = decodeOnWrite;
   }
 
-  writeBytes(bytes: Uint8Array): number {
+  protected override writeRecord(bytes: Uint8Array, event: boolean): number {
     this.byteRecords.push(bytes.slice());
-    if (this.decodeOnWrite) this.decodedLines.push(decodeLogRecord(bytes));
+    if (this.decodeOnWrite || event) this.decodedLines.push(this.decode(bytes));
     return bytes.length;
   }
 
   writeRaw(bytes: Uint8Array): number {
     this.rawChunks.push(bytes.slice());
     return bytes.length;
-  }
-
-  writeEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): number {
-    const buf = encodePrintkEvent(level, eventId, a0, a1, a2, a3);
-    this.byteRecords.push(buf);
-    this.decodedLines.push(decodeLogRecord(buf));
-    return buf.byteLength;
-  }
-
-  writeBase64(data: Uint8Array): number {
-    const out: number[] = [];
-    for (let i = 0; i < data.byteLength; i += 3) {
-      const b0 = data[i]!;
-      const has1 = i + 1 < data.byteLength;
-      const has2 = i + 2 < data.byteLength;
-      const b1 = has1 ? data[i + 1]! : 0;
-      const b2 = has2 ? data[i + 2]! : 0;
-      const triple = (b0 << 16) | (b1 << 8) | b2;
-      out.push(
-        B64_ALPHABET.charCodeAt((triple >>> 18) & 0x3f),
-        B64_ALPHABET.charCodeAt((triple >>> 12) & 0x3f),
-        has1 ? B64_ALPHABET.charCodeAt((triple >>> 6) & 0x3f) : 0x3d,
-        has2 ? B64_ALPHABET.charCodeAt(triple & 0x3f) : 0x3d,
-      );
-    }
-    out.push(0x0a);
-    const encoded = new Uint8Array(out);
-    this.rawChunks.push(encoded);
-    return encoded.byteLength;
   }
 
   getRawText(): string {
@@ -89,29 +129,24 @@ export class BufferedPrintkSink implements PrintkEventSink, PrintkByteSink, Prin
   }
 }
 
-/**
- * B-15: Injectable file-backed PrintkSink (`platform_driver.md`).
- */
-export class FilePrintkSink implements PrintkEventSink, PrintkByteSink, PrintkRawByteSink {
+export class FilePrintkSink extends PrintkOutput {
   private readonly filePath: string;
 
-  constructor(filePath: string) {
+  constructor(filePath: string, recordSize = 20) {
+    super(recordSize);
     this.filePath = filePath;
   }
 
-  writeBytes(bytes: Uint8Array): number {
-    fs.appendFileSync(this.filePath, decodeLogRecord(bytes), "utf8");
-    return bytes.byteLength;
-  }
-
   writeRaw(bytes: Uint8Array): number {
-    fs.appendFileSync(this.filePath, bytes);
-    return bytes.byteLength;
-  }
-
-  writeEvent(level: number, eventId: number, a0 = 0, a1 = 0, a2 = 0, a3 = 0): number {
-    const buf = encodePrintkEvent(level, eventId, a0, a1, a2, a3);
-    fs.appendFileSync(this.filePath, decodeLogRecord(buf), "utf8");
-    return buf.byteLength;
+    try {
+      const fd = fs.openSync(this.filePath, "a");
+      try {
+        return fs.writeSync(fd, bytes);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return 0;
+    }
   }
 }

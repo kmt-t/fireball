@@ -3,6 +3,7 @@ import Fireball.LoanReuse
 import Fireball.HalIds
 import Fireball.LoanIds
 import Fireball.LoanPool
+import Fireball.Logging
 import Fireball.PackedBitView
 import Fireball.StaticConfig
 import Fireball.Commit

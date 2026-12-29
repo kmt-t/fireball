@@ -1,12 +1,12 @@
 # ロギング コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: docs/components/tier2_runtime/concepts/logging_concept.py
+     implementation: experiments/tssim/src/tier2_runtime/logging.ts
      test: docs/qa/tier2_runtime/runtime_logging_test_spec.md
 -->
 
 ## 1. コンセプト
 <!-- traceability: {BufferedLogging} {GLOBAL_IdleDetection} -->
-ロギングコンポーネントは、Tier 2 RuntimeとTier 3プラグインの状態を固定辞書オフセットとスカラー引数で記録し、固定長リングバッファへ格納する。COOSの **Idle Hook** は低負荷時にバッファをTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の出力契約へ転送する。Tier 1のCOOSとIPCは本ロガーを利用せず、OS診断を同じprintk契約へ直接出力する。ゲスト標準出力は本コンポーネントの対象外である。自己完結した参照実装は [`logging_concept.py`](docs/components/tier2_runtime/concepts/logging_concept.py) を参照。
+ロギングコンポーネントは、Tier 2 RuntimeとTier 3プラグインの状態を固定辞書オフセットとスカラー引数で記録し、固定長リングバッファへ格納する。COOSの **Idle Hook** は低負荷時にバッファをTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の出力契約へ転送する。Tier 1のCOOSとIPCは本ロガーを利用せず、OS診断を同じprintk契約へ直接出力する。ゲスト標準出力は本コンポーネントの対象外である。記録と復号の参照実装は [logging.ts](experiments/tssim/src/tier2_runtime/logging.ts)、同期出力は [printk_console.ts](experiments/tssim/src/tier3_platform/printk_console.ts) にある。
 
 **適用範囲外**: 本コンポーネントが扱うのはビルド時に辞書登録された固定フォーマットの内部状態ログのみである。ゲストの `wasi:cli/stdout`（`print`）はHALコンソール経路（`fireball://hal/stdout/0`）、`wasi:cli/stderr`（`eprint` / `fd=2`）はTier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` による生バイト同期出力経路で扱い、いずれも本辞書ロガーを経由しない。
 
@@ -80,8 +80,8 @@ ROM上に固定配置されたフォーマット文字列配列の非所有ア�
   リングバッファが満杯の場合、古いログを破棄して新しいログを書き込む。システムの稼働継続を優先する。
   **設計理由と不変条件**: ログバッファ満杯時に呼び出し元をブロックしたり、動的に再確保したりしてはならない。高負荷時や異常フォールト時に、ログ処理がシステム全体のデッドロックやメモリ枯渇を招くためである。満杯時は最も古いエントリを非ブロッキングで上書きし、ドロップカウンタを増やす。直近の診断情報を残し、システムの稼働を継続する。
 - **トラップ発生箇所での診断情報捕捉 (`GOTCHA-LOG-04`)**: {GOTCHA-LOG-04} <!-- definition: {GOTCHA-LOG-04} -->
-  インタープリタは、トラップによって呼出しフレームを解体する直前に `unified_pc` とトラップ原因コードを確定し、ロガーへ引き渡す。
-  **設計理由と不変条件**: フレーム解体後は現在のモジュールと命令PCを復元できない。解体前にPCを捕捉しなければ、診断ログに発生位置を記録できない。イベント ID をトラップ原因コードから機械的に算出する（4.2.1）。これにより、ログ辞書エントリの登録漏れも防ぐ。
+  インタープリタは、トラップによって呼出しフレームを解体する直前に `unified_pc` と発生条件に対応する診断 ID を確定し、ロガーへ引き渡す。
+  **設計理由と不変条件**: フレーム解体後は現在のモジュールと命令PCを復元できない。解体前にPCを捕捉しなければ、診断ログに発生位置を記録できない。診断 ID と書式は §4.2.1 の表と照合する。
 
 ### 4.2 辞書構造
 <!-- traceability: {BufferedLogging} -->
@@ -100,7 +100,8 @@ ROM上に固定配置されたフォーマット文字列配列の非所有ア�
 
 デバイス上のロガーはフォーマット文字列を走査・展開しない。`printk` へ送る1レコードは `4 + 4n` バイトであり、最大長は `FB_CONF_LOG_MAX_RECORD_SIZE` である。先頭に `level:u8` と `dict_offset:u24 little-endian` を格納し、辞書IDに対応する引数数 $n$ 個の `u32 little-endian` を順に続ける。引数数やレコード長のフィールドは送信しない。リングバッファの各スロットと送信作業領域は `FB_CONF_LOG_MAX_ARGUMENTS` 個の引数を収める固定容量を維持する。
 
-ロガーとprintkは同一ビルドの辞書IDと引数数を共有する。
+ロガーとprintkは同一ビルドの辞書IDと引数数を共有する。TS の標準構成では、最長の辞書項目に必要な 3 個から、引数数の 1 バイト表で表現できる 255 個までを設定できる。バッファには最大長のレコードが少なくとも 1 件収まることを構成時に検査する。通常のスカラー呼出しでは最大 4 語を渡し、より長い引数列には呼出し中だけ借用する `Uint32Array` を使う。
+
 復号、未知ID・不正レベル・欠損入力の扱い、物理出力、戻り値はTier 1の[`printk.md`](docs/components/tier1_core/printk.md)を正本とする。
 送信側で未登録IDまたは不正レベルを検出した場合はシステムを停止させず、リングバッファへ投入せずに `printk` の `0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を同期出力して処理を継続する。
 出力先の受理量によらず、ロガーは試行したエントリを取り出す。符号化長に満たない書込みは1件の欠落として既存の累積`dropped`へ加算する。停止、再送、ロールバックは行わない。
@@ -134,7 +135,7 @@ Tier 1診断イベントの辞書エントリと引数数も、構成時に共�
 | `0x0311` | インタープリタ | `ERROR` | `TRAP: invalid float-to-integer conversion (pc=0x%08X)` | `unified_pc`, 0, 0, 0 | NaN・範囲外浮動小数点数の整数変換 (`trunc`) |
 | `0x0312` | WASM検証 | `ERROR` | `TRAP: invalid WASM binary (pc=0x%08X)` | 入力内位置、未知なら`0xFFFFFFFF`, 0, 0, 0 | 不正バイナリの拒否コードに対応する診断辞書項目 |
 
-`0x03xx` 帯はWASM検証とインタープリタ実行時のトラップ専用である。イベント ID は、トラップ原因コード（`interpreter.md` の `trap_code`）に `0x0300` を加算した値とする（`GOTCHA-LOG-04`）。トラップ原因コードとログ辞書エントリは機械的に1対1で対応する。原因コードを追加しても、ログ辞書エントリの登録漏れは生じない。ログ辞書への項目追加だけではログ送信の副作用を追加しない。
+`0x03xx` 帯は WASM 検証とインタープリタ実行時の診断に使う。診断 ID、書式、引数と発生条件は上表を正本とする。同じ内部トラップ分類でも発生条件によって診断を区別できる。内部の `trap_code` と診断 ID の数値対応は要求しない。予約枠は辞書へ登録しない。辞書への登録だけでログ送信を追加しない。
 
 `unified_pc` はCode section payload先頭からトラップ命令先頭までの32ビットオフセットである。関数インデックスは符号化しないため、PC値だけではモジュールを特定しない。ログレコードはmodule IDを含まないため、複数モジュールを含む診断では、出力側が別途Runtimeまたはモジュール文脈を保持する必要がある。
 
@@ -216,7 +217,7 @@ sequenceDiagram
 | 機能概要 | 発生したイベントを、レベルと辞書オフセット形式で記録する。 |
 | シグネチャ | `log_event(level: log-level, offset: dictionary-offset, args: scalar-argument-view<FB_CONF_LOG_MAX_ARGUMENTS>) -> log-result` |
 | 引数 | `level`: ログレベル重要度<br>`offset`: 辞書オフセット（24bit）<br>`args`: ログパラメータとなる最大 `FB_CONF_LOG_MAX_ARGUMENTS` 個のスカラー引数ビュー |
-| 戻り値 | `log-result`（概念実装では `SUCCESS`、レベル除外時は `FILTERED`、満杯時に上書きした場合は `OVERWRITTEN`。未登録ID・不正レベル時は停止せず `0x0401` を出力して投入を見送り、`FILTERED` 扱いとする） |
+| 戻り値 | `log-result`（通常は `SUCCESS`、レベル除外時は `FILTERED`、満杯時に上書きした場合は `OVERWRITTEN`。未登録ID・不正レベル時は停止せず `0x0401` を出力して投入を見送り、`FILTERED` 扱いとする） |
 | 期待する結果 | 正常：ログ情報がリングバッファにキューイングされる。 |
 
 #### バッファリング出力 (`flush`)
@@ -259,7 +260,11 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 - **非ブロッキング記録・有限フラッシュ・割り込み優先（`non_blocking_log_event`, `idle_hook_eventual_flush`, `interrupt_preempts_flush_promptly`）**: `log_event` は待機せず返り、アイドル時に必ずフラッシュが進行し、割り込み保留時は次バッチ前に速やかに譲ること。
 
 ### 7.2 検証モデルと反証可能性
-上記 7 性質のうち辞書境界復号・レコード長整合・短書込み破棄計数・Base64 分割出力の構造契約は、本番 C23/C++23 コード実装前に Lean 4 で検証する。具体的なバイト列は TEST-LOG-15, TEST-LOG-16 で検査する。
+[Logging.lean](experiments/lean4/Fireball/Logging.lean) は共有辞書と同期書込みの受理量を前提として次の性質を示す。
+
+- `header_roundtrip`、`dictionary_sized_record_boundary`、`slot_contains_record` はヘッダの分解、既知の ID から求める転送長と固定スロット内の上限を扱う。`printk_decodes_before_physical_output` は完全な 1 レコードと不正入力の分岐を扱う。
+- `overwrite_oldest`、`short_writes_discard_and_count_loss`、`batch_resume` は最古の 1 件の置換、短書込み時の 1 件破棄と欠落計数、バッチ中断時の残りの順序を扱う。
+- `base64_bounded_chunks_without_intermediate_padding` と `stop_after_short` は途中のチャンクが 3 入力バイトの整数倍となる条件と、短書込み後に再送しない場合の受理量を扱う。文字ごとの符号化、復号書式と物理出力の結果は TEST-LOG-15..TEST-LOG-18 で検査する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
@@ -267,7 +272,7 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 ### 7.4 既知の制限・対象外
 ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
 
-形式モデルのフラッシュと割り込み経路は、同期書込み完了後の協調復帰を抽象化する。書込み途中の中断や実時間応答上限を検証しない。概念コードの`MockHALTransport`にあるDMA・busyの記述は、Tier 1 `printk`の同期出力境界へ未追従である。現行の出力経路は本書の同期書込み契約に従い、検証観点は[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md)に置く。
+同期書込みが戻ることと、スケジューラがアイドルフックを呼ぶことは進行の前提である。書込み途中の中断、実時間応答の上限、アイドル状態への到達は証明の対象外とする。
 
 ## 8. 設計判断と参考実装
 

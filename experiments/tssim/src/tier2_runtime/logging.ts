@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import {
   PRINTK_LEVEL_DEBUG,
@@ -18,7 +19,7 @@ export const PROF_LOG_FUNCTION_ENTER = 0x0501;
 export const PROF_LOG_FUNCTION_EXIT = 0x0502;
 
 const LEVEL_NAMES = ["DEBUG", "INFO", "WARN", "ERROR", "FATAL"] as const;
-const SPEC_RE = /%([-+0 #]*)(\d*)(\.(\d+))?([diouxX%])/;
+const SPEC_RE = /%%|%([-+0 #]*)(\d*)(?:\.(\d+))?([diouxX])/g;
 
 export interface LoggerPort {
   logEvent(level: number, dictId: number, arg0: number, arg1: number, arg2: number): void;
@@ -31,18 +32,12 @@ export interface LoggerPort {
 export function validatePrintfFormat(format: string, maxArgs = 4): number {
   let args = 0;
   let i = 0;
-  while (i < format.length) {
-    if (format[i] !== "%") {
-      i += 1;
-      continue;
-    }
-    const m = SPEC_RE.exec(format.slice(i));
-    if (!m || m.index !== 0) {
-      throw new Error(`Invalid printk format specifier at offset ${i}: ${format}`);
-    }
-    if (m[5] !== "%") args += 1;
-    i += m[0].length;
+  for (const match of format.matchAll(SPEC_RE)) {
+    if (format.slice(i, match.index).includes("%")) throw new Error("Invalid printk format specifier");
+    if (match[4]) args++;
+    i = match.index + match[0].length;
   }
+  if (format.includes("%", i)) throw new Error("Invalid printk format specifier");
   if (args > maxArgs) {
     throw new Error(`Format argument count ${args} exceeds max ${maxArgs}: ${format}`);
   }
@@ -86,33 +81,58 @@ const RAW_LOG_FORMATS: readonly (readonly [number, string])[] = [
   [PROF_LOG_FUNCTION_EXIT, "PROFILE: exit function=%d call=%d tick=%d"],
 ];
 
-export const LOG_FORMAT_DICT = new ReadOnlyFlatMapView<string>(
-  Uint32Array.from(RAW_LOG_FORMATS, (e) => e[0]),
-  RAW_LOG_FORMATS.map((e) => e[1]),
-);
-
-export const LOG_ARITY = new ReadOnlyFlatMapView<number>(
-  Uint32Array.from(RAW_LOG_FORMATS, (e) => e[0]),
-  RAW_LOG_FORMATS.map((e) => validatePrintfFormat(e[1])),
-);
-
-function formatNumericArg(raw: number, conv: string, width: number, flags: string): string {
-  let body: string;
-  if (conv === "d" || conv === "i") body = String(raw | 0);
-  else if (conv === "o") body = (raw >>> 0).toString(8);
-  else if (conv === "x") body = (raw >>> 0).toString(16);
-  else if (conv === "X") body = (raw >>> 0).toString(16).toUpperCase();
-  else body = String(raw >>> 0);
-  const pad = flags.includes("0") ? "0" : " ";
-  return width > body.length ? body.padStart(width, pad) : body;
+/** The two borrowed views share a single ID index. Only arities are derived. */
+export function buildLogDictionary(keys: Uint32Array, formats: readonly string[], maxArgs = 4) {
+  assert.ok(Number.isInteger(maxArgs) && maxArgs >= 0 && maxArgs <= 255);
+  const messages = new ReadOnlyFlatMapView(keys, formats);
+  const counts = formats.map((format, i) => {
+    assert.ok(keys[i]! <= 0xffffff && (i === 0 || keys[i - 1]! < keys[i]!), "Expected sorted unique u24 IDs");
+    return validatePrintfFormat(format, maxArgs);
+  });
+  return { messages, arities: new ReadOnlyFlatMapView(keys, counts) };
 }
 
-function renderFormat(format: string, args: readonly number[]): string {
-  let argIdx = 0;
-  return format.replace(/%([-+0 #]*)(\d*)(?:\.(\d+))?([diouxX%])/g, (_m, flags: string, w: string, _p: string, conv: string) => {
-    if (conv === "%") return "%";
-    const width = w ? Number.parseInt(w, 10) : 0;
-    return formatNumericArg(args[argIdx++] ?? 0, conv, width, flags);
+export const LOG_DICTIONARY = buildLogDictionary(
+  Uint32Array.from(RAW_LOG_FORMATS, e => e[0]), RAW_LOG_FORMATS.map(e => e[1]),
+);
+export const { messages: LOG_FORMAT_DICT, arities: LOG_ARITY } = LOG_DICTIONARY;
+
+function numericPrefix(value: number, conv: string, flags: string): string {
+  if (conv === "d" || conv === "i") {
+    if (value < 0) return "-";
+    if (flags.includes("+")) return "+";
+    if (flags.includes(" ")) return " ";
+  }
+  return value && flags.includes("#") && (conv === "x" || conv === "X") ? "0" + conv : "";
+}
+
+function numericRadix(conv: string): number {
+  if (conv === "o") return 8;
+  return conv === "x" || conv === "X" ? 16 : 10;
+}
+
+function formatNumericArg(raw: number, conv: string, flags: string, width: number, precision?: string): string {
+  const value = conv === "d" || conv === "i" ? raw | 0 : raw;
+  const radix = numericRadix(conv);
+  const prefix = numericPrefix(value, conv, flags);
+  let body = Math.abs(value).toString(radix);
+  if (conv === "X") body = body.toUpperCase();
+  if (precision !== undefined) {
+    if (value === 0 && Number(precision) === 0) body = "";
+    body = body.padStart(Number(precision), "0");
+  }
+  if (conv === "o" && flags.includes("#") && !body.startsWith("0")) body = "0" + body;
+  if (flags.includes("-")) return (prefix + body).padEnd(width);
+  if (precision === undefined && flags.includes("0")) return prefix + body.padStart(width - prefix.length, "0");
+  return (prefix + body).padStart(width);
+}
+
+function renderFormat(format: string, view: DataView): string {
+  let offset = 0;
+  return format.replace(SPEC_RE, (spec, flags: string, w: string, p: string | undefined, conv: string) => {
+    if (spec === "%%") return "%";
+    offset += 4;
+    return formatNumericArg(view.getUint32(offset, true), conv, flags, Number(w), p);
   });
 }
 
@@ -124,7 +144,11 @@ function formatInvalid(id: number, level: number): string {
  * Decode one printk wire record (`level:u8`, `id:u24 LE`, `arg[0..arity-1]:u32 LE`)
  * into `[LEVEL] message\n`, emitting `0x0401` text on unknown ID, bad level, or truncation.
  */
-export function decodeLogRecord(bytes: Uint8Array, dict: ReadOnlyFlatMapView<string> = LOG_FORMAT_DICT): string {
+export function decodeLogRecord(
+  bytes: Uint8Array,
+  dict: ReadOnlyFlatMapView<string> = LOG_FORMAT_DICT,
+  arities = dict === LOG_FORMAT_DICT ? LOG_ARITY : undefined,
+): string {
   if (bytes.byteLength < 4) return formatInvalid(0xffffff, -1);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const header = dv.getUint32(0, true);
@@ -132,12 +156,32 @@ export function decodeLogRecord(bytes: Uint8Array, dict: ReadOnlyFlatMapView<str
   const id = header >>> 8;
   const fmt = dict.find(id);
   const levelName = LEVEL_NAMES[level];
-  if (!fmt || !levelName) return formatInvalid(id, level);
-  const arity = validatePrintfFormat(fmt);
-  if (bytes.byteLength < 4 + arity * 4) return formatInvalid(id, level);
-  const args: number[] = new Array<number>(arity);
-  for (let i = 0; i < arity; i += 1) args[i] = dv.getUint32(4 + i * 4, true);
-  return `[${levelName}] ${renderFormat(fmt, args)}\n`;
+  if (fmt === undefined || !levelName) return formatInvalid(id, level);
+  const arity = arities ? arities.find(id) : validatePrintfFormat(fmt, 255);
+  if (arity === undefined || bytes.length !== 4 + arity * 4) return formatInvalid(id, level);
+  return `[${levelName}] ${renderFormat(fmt, dv)}\n`;
+}
+
+export function validLogHeader(level: number, id: number): boolean {
+  return Number.isInteger(level) && level >= LOG_LEVEL_DEBUG && level <= LOG_LEVEL_FATAL &&
+    Number.isInteger(id) && id >= 0 && id <= 0xffffff;
+}
+
+function assertScalar(arg: number): void {
+  assert.ok(Number.isInteger(arg) && arg >= 0 && arg <= 0xffff_ffff, "Expected u32 log argument");
+}
+
+/** Validate before touching a possibly live slot in a full ring. */
+export function storeLogScalars(view: DataView, pos: number, n: number, a: number, b: number, c: number, d: number) {
+  assert.ok(n <= 4, "Use a borrowed u32 view for longer records");
+  assertScalar(a);
+  assertScalar(b);
+  assertScalar(c);
+  assertScalar(d);
+  if (n >= 1) view.setUint32(pos + 4, a, true);
+  if (n >= 2) view.setUint32(pos + 8, b, true);
+  if (n >= 3) view.setUint32(pos + 12, c, true);
+  if (n >= 4) view.setUint32(pos + 16, d, true);
 }
 
 export type LogResult = "success" | "overwritten" | "filtered";
@@ -148,7 +192,7 @@ export class Logger implements LoggerPort {
   private readonly ring: DataView;
   private readonly slotBytes: number;
   private readonly maxArgs: number;
-  private readonly wire: Uint8Array;
+  private readonly wire: DataView;
   private readonly recordViews: Uint8Array[];
   private head = 0;
   private count = 0;
@@ -168,11 +212,15 @@ export class Logger implements LoggerPort {
   ) {
     this.maxArgs = maxArgs;
     this.maxDictEntries = maxDictEntries;
-    this.slotBytes = Math.max(4 + 4 * maxArgs, maxRecordSize);
+    // The shared diagnostic 0x0401 itself needs two arguments.
+    assert.ok(Number.isInteger(maxArgs) && maxArgs >= 2 && maxArgs <= 255);
+    assert.equal(maxRecordSize, 4 + 4 * maxArgs);
+    assert.ok(Number.isSafeInteger(maxDictEntries) && maxDictEntries > 0);
+    this.slotBytes = maxRecordSize;
     if (!Number.isSafeInteger(bytes) || bytes < this.slotBytes) throw new RangeError("Log buffer cannot hold one record");
     if (dictionary.size > maxDictEntries) throw new RangeError(`Log dictionary size ${dictionary.size} exceeds ${maxDictEntries}`);
-    this.wire = new Uint8Array(this.slotBytes);
-    this.recordViews = Array.from({ length: maxArgs + 1 }, (_, i) => this.wire.subarray(0, 4 + 4 * i));
+    this.wire = new DataView(new ArrayBuffer(this.slotBytes));
+    this.recordViews = Array.from({ length: maxArgs + 1 }, (_, i) => new Uint8Array(this.wire.buffer, 0, 4 + 4 * i));
     this.capacity = Math.floor(bytes / this.slotBytes);
     this.ring = new DataView(new ArrayBuffer(this.capacity * this.slotBytes));
     this.sink = sink;
@@ -184,32 +232,47 @@ export class Logger implements LoggerPort {
   get size(): number { return this.count; }
 
   private emitInvalidLog(id: number, level: number): void {
-    const view = new DataView(this.wire.buffer, this.wire.byteOffset, 12);
+    const view = this.wire;
     view.setUint32(0, (LOG_INVALID_ID << 8) | LOG_LEVEL_ERROR, true);
     view.setUint32(4, Number.isInteger(id) ? id >>> 0 : 0xffffffff, true);
     view.setInt32(8, Number.isInteger(level) ? level | 0 : -1, true);
-    this.sink.writeBytes(this.recordViews[2]!);
+    this.send(this.recordViews[2]!);
   }
 
-  private isValidEvent(level: number, id: number): boolean {
-    if (!Number.isInteger(level) || level < LOG_LEVEL_DEBUG || level > LOG_LEVEL_FATAL) return false;
-    if (!Number.isInteger(id) || id < 0 || id > 0xffffff) return false;
+  private send(record: Uint8Array): void {
+    try {
+      if (this.sink.writeBytes(record) !== record.length) this.losses++;
+    } catch {
+      // A failed diagnostic must not unwind the guest or idle processing.
+      this.losses++;
+    }
+  }
+
+  private eventArity(level: number, id: number): number | undefined {
+    if (!validLogHeader(level, id)) return undefined;
     const n = this.dictionary.find(id);
-    return n !== undefined && Number.isInteger(n) && n >= 0 && n <= this.maxArgs;
+    return n !== undefined && Number.isInteger(n) && n >= 0 && n <= this.maxArgs ? n : undefined;
   }
 
-  logEvent(level: number, id: number, a = 0, b = 0, c = 0, d = 0): LogResult {
-    if (!this.isValidEvent(level, id)) {
+  // Keep scalar producers allocation-free. Larger configured records borrow the caller's words.
+  logEvent(level: number, id: number, words: Uint32Array): LogResult;
+  logEvent(level: number, id: number, a?: number, b?: number, c?: number, d?: number): LogResult;
+  logEvent(level: number, id: number, a: number | Uint32Array = 0, b = 0, c = 0, d = 0): LogResult {
+    const n = this.eventArity(level, id);
+    if (n === undefined) {
       this.emitInvalidLog(id, level);
       return "filtered";
     }
     if (level < this.minLevel) return "filtered";
     const pos = ((this.head + this.count) % this.capacity) * this.slotBytes;
+    // Validate before touching the oldest record in a full ring.
+    if (a instanceof Uint32Array) {
+      assert.ok(a.length >= n && a.length <= this.maxArgs);
+      for (let i = 0; i < n; i++) this.ring.setUint32(pos + 4 + i * 4, a[i]!, true);
+    } else {
+      storeLogScalars(this.ring, pos, n, a, b, c, d);
+    }
     this.ring.setUint32(pos, (id << 8) | level, true);
-    this.ring.setUint32(pos + 4, a, true);
-    this.ring.setUint32(pos + 8, b, true);
-    this.ring.setUint32(pos + 12, c, true);
-    this.ring.setUint32(pos + 16, d, true);
     if (this.count === this.capacity) {
       this.head = (this.head + 1) % this.capacity;
       this.losses++;
@@ -229,7 +292,7 @@ export class Logger implements LoggerPort {
       for (let i = 0; i < record.length; i++) record[i] = this.ring.getUint8(pos + i);
       this.head = (this.head + 1) % this.capacity;
       this.count--;
-      if (this.sink.writeBytes(record) !== record.length) this.losses++;
+      this.send(record);
       sent++;
       if (sent % batchSize === 0 && interruptPending?.()) break;
     }

@@ -436,8 +436,13 @@ function createRuntime(
   let candidate: VsocRuntime | undefined;
   try {
     const plugins = createExecutionPlugin(config, options, ringSink, guest);
+    // A failed effective address can exceed u32. Narrow only the diagnostic
+    // word, after the interpreter has checked the full address.
+    const trapLog: LoggerPort = {
+      logEvent(level, id, pc, detail, extra) { logger.logEvent(level, id, pc, detail >>> 0, extra); },
+    };
     const interpreter = new WasmInterpreter(
-      config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, logger,
+      config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, trapLog,
     );
     candidate = new VsocRuntime(config, interpreter, startupDiagnostics(ringSink), metadata, guest.index,
       memory, env.passthrough, () => coos.getCurrentTask()?.id ?? null);
@@ -578,7 +583,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const config = Object.freeze(buildSystemConfig(options));
     const passthrough = configuredPassthrough(config.vsocPassthroughBase, options.passthrough);
     const tasks = planTasks(config, options.services?.length ?? 0);
-    const printk = new BufferedPrintkSink(true);
+    const printk = new BufferedPrintkSink(true, config.logMaxRecordSize);
     const sink: FullPrintkSink = options.printkSink ?? printk;
     // COOS alone emits synchronous exit events. The hook is private after composition.
     let onExit: ((id: TaskId) => void) | undefined;

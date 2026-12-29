@@ -258,6 +258,17 @@ export function planIpcChannels(capacity: number, count: number, reserved: reado
   return channels;
 }
 
+function validateLogConfig(cfg: SystemConfig): void {
+  // The shared dictionary includes the three-word task duration event.
+  assert.ok(Number.isInteger(cfg.logMaxArguments) && cfg.logMaxArguments >= 3 && cfg.logMaxArguments <= 255,
+    "FB_CONF_LOG_MAX_ARGUMENTS must cover the built-in dictionary and fit in one byte");
+  assert.ok(cfg.logBufferSize >= cfg.logMaxRecordSize, "FB_CONF_LOG_BUFFER_SIZE must hold one record");
+  assert.ok(
+    cfg.logMaxRecordSize === 4 + 4 * cfg.logMaxArguments,
+    "FB_CONF_LOG_MAX_RECORD_SIZE must equal 4 + 4 * FB_CONF_LOG_MAX_ARGUMENTS",
+  );
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
     "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
@@ -267,6 +278,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assertTaskCapacity(cfg.maxTasks);
   assertPowerOfTwoU32(cfg.vmmioTlbEntries, "FB_CONF_VMMIO_TLB_ENTRIES");
   assertPowerOfTwoU32(cfg.logBufferSize, "FB_CONF_LOG_BUFFER_SIZE");
+  validateLogConfig(cfg);
   assertPowerOfTwoU32(cfg.observabilityRingCapacity, "observabilityRingCapacity");
   assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
   const vmmio = planVmmio(cfg);
@@ -285,10 +297,6 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(
     cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
     "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
-  );
-  assert.ok(
-    cfg.logMaxRecordSize === 4 + 4 * cfg.logMaxArguments,
-    "FB_CONF_LOG_MAX_RECORD_SIZE must equal 4 + 4 * FB_CONF_LOG_MAX_ARGUMENTS",
   );
   assert.ok(
     cfg.virqMaxNodes === 1 + cfg.virqCategoryCount + cfg.maxHalInterfaces,

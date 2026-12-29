@@ -203,7 +203,7 @@ export class BitSet {
 }
 
 /**
- * FNV-1a 32-bit hash over UTF-8 bytes ({GOTCHA-LOAD-01}, loader_concept.py).
+ * FNV-1a 32-bit hash over UTF-8 bytes ({GOTCHA-LOAD-01}, runtime_loader.md).
  */
 const UTF8_ENCODER = new TextEncoder();
 
@@ -500,14 +500,18 @@ export class ReadOnlyRadixBinaryTreeView<V> {
     return undefined;
   }
 
-  /** An interval may start in an earlier bucket. Search all active starts. */
+  /** Test the last start <= offset. The predecessor can span empty buckets. */
   findInterval(offset: number, getStart: (v: V) => number, getEnd: (v: V) => number): V | undefined {
     assert.equal(this.project, identity, "Interval lookup requires start offsets in natural order");
-    const u = offset >>> 0;
-    const idx = upperBoundU32(this.keys, 0, this.size, u) - 1;
+    if (!Number.isInteger(offset) || offset < 0 || offset > 0xffff_ffff) return undefined;
+    const prefix = offset >>> this.radixShift;
+    // The terminal boundary equals size, including for an empty view.
+    const first = this.radixTable[prefix] ?? this.size;
+    const last = this.radixTable[prefix + 1] ?? this.size;
+    const idx = upperBoundU32(this.keys, first, last, offset) - 1;
     if (idx < 0) return undefined;
     const entity = this.values[idx]!;
-    return getStart(entity) <= u && u < getEnd(entity) ? entity : undefined;
+    return getStart(entity) <= offset && offset < getEnd(entity) ? entity : undefined;
   }
 }
 

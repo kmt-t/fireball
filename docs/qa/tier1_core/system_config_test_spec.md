@@ -39,7 +39,7 @@ TEST-CFG-13 は TS の自動写像と静的予算検査、TEST-CFG-14 は TS の
 
 - TEST-CFG-09 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で両方の取得順、4 回の再起動後の隣接領域とアリーナの保持、空き枠への代替拒否、タスク ID 再利用、8 バイト整列、1 バイト不足と整列後の 32 bit 超過を確認する。
 - TEST-CFG-04・TEST-CFG-10 は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) で既定許可表の 81 セル、5 宛先 × 9 ロール、予約の異なる 2 構成での 14 通りの許可と 5 本の物理番号、容量不足・予約衝突・送信元のない宛先の拒否を検査する。実際の時計の呼出し先と返信値を既定配置と予約付き配置で比較し、[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) でゲスト受信番号と組込み宛先の競合を検査する。
-- TEST-CFG-11 は同ルータで URI 重複、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) で固定関数 import の型不一致と提供側差し替えを検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
+- TEST-CFG-11 は同ルータで URI 重複、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) で固定関数 import の公開前の型検査と提供側差し替え後の再解決を検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
 - TEST-CFG-12 は [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts) で 1〜16 枠の各容量について、IPC とデバッガの有無から生じる組込み枠数（0、1、3、4）とサービス数を組み合わせ、固定予約、残り全枠の動的取得、1 枠超過時の拒否を検査する。任意の組込み枠数に対する算術上の分割は `Tasks.unique`、`Tasks.covers`、`Tasks.runtime_fits` で扱う。
 
 設定の検証では、領域総和とアドレス窓（`TEST-CFG-01`、`TEST-CFG-03`）、通信権限と予約 ID（`TEST-CFG-04..TEST-CFG-05`）、参照実装の構成値とその参照元（`TEST-CFG-06..TEST-CFG-08`）を区別する。

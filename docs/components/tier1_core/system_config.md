@@ -248,7 +248,7 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
-| `FB_CONF_MAX_MODULES` | Runtime のモジュール登録枠数。プロファイラ有効時は両上限を正整数とし、構成時に `FB_CONF_MAX_MODULES × FB_CONF_MAX_FUNCTIONS ≤ 65536` を検査する | `4` | [`loader_concept.py`](docs/components/tier2_runtime/concepts/loader_concept.py) の現行値 |
+| `FB_CONF_MAX_MODULES` | Runtime のモジュール登録枠数。プロファイラ有効時は両上限を正整数とし、構成時に `FB_CONF_MAX_MODULES × FB_CONF_MAX_FUNCTIONS ≤ 65536` を検査する | `4` | [default.json](experiments/tssim/config/default.json) の `maxModules` |
 | `FB_CONF_MAX_FUNCTIONS` | 1 モジュールの関数番号空間の上限。import 関数数と定義関数数の合計に適用する。設定範囲は 1〜65,535 件とする | `256` | |
 | `FB_CONF_MAX_TYPES` | 1モジュールに定義できる最大型数 | `256` | |
 | `FB_CONF_MAX_IMPORTS` | 1モジュールに定義できる最大インポート数 | `32` | |

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import {
   BumpArena,
   fnv1a32Bytes,
@@ -137,6 +138,7 @@ export interface WasmModuleView {
   readonly tableSize: number;
   readonly tableMax: number | null;
   readonly hasMemory: boolean;
+  readonly exportsMemory: boolean;
   readonly memoryLimits: MemoryLimits | null;
   readonly globals: readonly GlobalDef[];
   readonly exports: readonly ExportEntry[];
@@ -258,6 +260,7 @@ interface ModuleCounts {
   funcImportCount: number;
   funcCount: number;
   globalCount: number;
+  definedGlobals: number;
   exportCount: number;
   dataSegmentCount: number;
   dataCount: number | null;
@@ -287,8 +290,16 @@ function writeHeaderRecord(arena: BumpArena | undefined, headerOffset: number, c
   dv.setUint16(14, counts.dataSegmentCount, true);
 }
 
-function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
+// Every element of these vectors consumes at least one byte. Never size
+// metadata from a count that cannot fit even in the remaining section.
+function readVectorCount(sec: ByteCursor): number {
   const n = sec.readU32();
+  if (n > sec.remaining) throw new WasmDecodeError("Vector count exceeds section", sec.offset);
+  return n;
+}
+
+function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
+  const n = readVectorCount(sec);
   counts.importCount = n;
   for (let i = 0; i < n; i += 1) {
     readRomNameSpan(sec);
@@ -314,6 +325,7 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     funcImportCount: 0,
     funcCount: 0,
     globalCount: 0,
+    definedGlobals: 0,
     exportCount: 0,
     dataSegmentCount: 0,
     dataCount: null,
@@ -338,14 +350,16 @@ function scanModulePass1(bytes: Uint8Array): ModuleCounts {
     if (end > bytes.byteLength) throw new WasmDecodeError(`Section ${id} overflows binary`, headerStart);
     counts.sections.push({ id, headerStart, start, end });
     const sec = new ByteCursor(bytes, start, end);
-    if (id === 1) counts.typeCount = sec.readU32();
+    if (id === 1) counts.typeCount = readVectorCount(sec);
     else if (id === 2) countImportSection(sec, counts);
-    else if (id === 3) counts.funcCount = sec.readU32();
-    else if (id === 4) counts.definedTables = sec.readU32();
-    else if (id === 5) counts.memoryCount += sec.readU32();
-    else if (id === 6) counts.globalCount += sec.readU32();
-    else if (id === 7) counts.exportCount = sec.readU32();
-    else if (id === 11) counts.dataSegmentCount = sec.readU32();
+    else if (id === 3) counts.funcCount = readVectorCount(sec);
+    else if (id === 4) counts.definedTables = readVectorCount(sec);
+    else if (id === 5) counts.memoryCount += readVectorCount(sec);
+    else if (id === 6) {
+      counts.definedGlobals = readVectorCount(sec);
+      counts.globalCount += counts.definedGlobals;
+    } else if (id === 7) counts.exportCount = readVectorCount(sec);
+    else if (id === 11) counts.dataSegmentCount = readVectorCount(sec);
     else if (id === 12) counts.dataCount = sec.readU32();
     root.offset = end;
   }
@@ -804,7 +818,7 @@ function readRomNameSpan(cursor: ByteCursor): { offset: number; length: number }
   const len = cursor.readU32();
   const start = cursor.offset;
   const raw = cursor.readBytes(len);
-  UTF8_VALIDATOR.decode(raw);
+  if (!isUtf8(raw)) throw new WasmDecodeError("Invalid UTF-8 name", start);
   return { offset: start, length: len };
 }
 
@@ -816,10 +830,13 @@ function romSpanEqualsBytes(bytes: Uint8Array, offset: number, length: number, t
   return true;
 }
 
-function hashImportPairBytes(bytes: Uint8Array, mOff: number, mLen: number, fOff: number, fLen: number): number {
+function hashImportPairBytes(
+  module: Uint8Array, mOff: number, mLen: number,
+  field: Uint8Array, fOff: number, fLen: number,
+): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < mLen; i += 1) {
-    h ^= bytes[mOff + i]!;
+    h ^= module[mOff + i]!;
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   h ^= 0x3a;
@@ -827,7 +844,7 @@ function hashImportPairBytes(bytes: Uint8Array, mOff: number, mLen: number, fOff
   h ^= 0x3a;
   h = Math.imul(h, 0x01000193) >>> 0;
   for (let i = 0; i < fLen; i += 1) {
-    h ^= bytes[fOff + i]!;
+    h ^= field[fOff + i]!;
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h >>> 0;
@@ -905,7 +922,7 @@ export function loadWasmModule(
     const globalsOffset = arenaReserve(arena, counts.globalCount * ARENA_GLOBAL_BYTES, 4);
     const exportsOffset = arenaReserve(arena, counts.exportCount * ARENA_EXPORT_BYTES, 4);
     const functionsOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_BYTES, 4);
-    const entityCap = counts.sections.length + counts.funcCount + counts.dataSegmentCount;
+    const entityCap = counts.sections.length + counts.funcCount + counts.definedGlobals + counts.dataSegmentCount;
     const entitiesOffset = arenaReserve(arena, entityCap * ARENA_ENTITY_BYTES, 4);
     writeHeaderRecord(arena, headerOffset, counts);
 
@@ -923,6 +940,7 @@ export function loadWasmModule(
     let globalsLen = 0;
     const exports = new Array<ExportEntry>(counts.exportCount);
     let exportsLen = 0;
+    let exportsMemory = false;
     const entities = new Array<DecodedEntity>(entityCap);
     let entitiesLen = 0;
     let tableSize = 0;
@@ -957,16 +975,16 @@ export function loadWasmModule(
 
       switch (sectionId) {
         case 0:
-          sec.readName();
+          readRomNameSpan(sec);
           break;
         case 1: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
             if (sec.readU8() !== 0x60) throw new WasmDecodeError("Unsupported type form");
-            const pCount = sec.readU32();
+            const pCount = readVectorCount(sec);
             const params = new Array<ValType>(pCount);
             for (let p = 0; p < pCount; p += 1) params[p] = readValType(sec);
-            const rCount = sec.readU32();
+            const rCount = readVectorCount(sec);
             const results = new Array<ValType>(rCount);
             for (let r = 0; r < rCount; r += 1) results[r] = readValType(sec);
             types[typesLen++] = { params, results };
@@ -1101,7 +1119,9 @@ export function loadWasmModule(
             const mutByte = sec.readU8();
             if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
             const mutable = mutByte === 1;
+            const startOffset = sec.offset;
             const initValue = readConstExpr(sec, globals.slice(0, globalsLen));
+            entities[entitiesLen++] = { kind: "GLOBAL", startOffset, endOffset: sec.offset, index: globalsLen };
             globals[globalsLen++] = { valType, mutable, initValue };
           }
           break;
@@ -1113,6 +1133,7 @@ export function loadWasmModule(
             const kb = sec.readU8();
             const index = sec.readU32();
             if (kb === 1 && (tables !== 1 || index !== 0)) throw new WasmDecodeError("Unknown table export");
+            if (kb === 2) exportsMemory = true;
             exports[exportsLen++] = {
               nameOffset: nameSpan.offset,
               nameLength: nameSpan.length,
@@ -1326,7 +1347,7 @@ export function loadWasmModule(
     ).asView();
     const importIndex = new ReadOnlyRadixBinaryTreeStorage<ImportEntry>(
       imports.map((im) => ({
-        key: hashImportPairBytes(bytes, im.moduleOffset, im.moduleLength, im.nameOffset, im.nameLength),
+        key: hashImportPairBytes(bytes, im.moduleOffset, im.moduleLength, bytes, im.nameOffset, im.nameLength),
         value: im,
       })),
       28,
@@ -1389,6 +1410,7 @@ export function loadWasmModule(
       tableSize,
       tableMax,
       hasMemory,
+      exportsMemory,
       memoryLimits,
       globals,
       exports,
@@ -1404,10 +1426,10 @@ export function loadWasmModule(
     });
   } catch (e) {
     if (arena) arena.restore(watermark);
-    const msg = e instanceof Error ? e.message : String(e);
+    if (!(e instanceof WasmDecodeError)) throw e;
+    const msg = e.message;
     const offMatch = /(?:offset|at)\s+(\d+)/i.exec(msg);
-    const errOffset = e instanceof WasmDecodeError && e.offset !== undefined ? e.offset : undefined;
-    const offset = errOffset ?? (offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0));
+    const offset = e.offset ?? (offMatch ? Number.parseInt(offMatch[1]!, 10) : (activeCursor?.offset ?? 0));
     return err({ code: "invalid_wasm_binary", message: msg, offset, recovery: "restart" });
   }
 }
@@ -1445,34 +1467,24 @@ export function decodeRomName(mod: WasmModuleView, offset: number, length: numbe
   return UTF8_VALIDATOR.decode(mod.bytes.subarray(offset, offset + length));
 }
 
-export function findExportedFunc(mod: WasmModuleView, name: string): number | null {
+export function findExport(mod: WasmModuleView, name: string, kind: ExportEntry["kind"]): ExportEntry | null {
   const target = UTF8_ENCODER.encode(name);
   const key = fnv1a32Bytes(target);
-  const exp = mod.exportIndex.findMatching(
+  return mod.exportIndex.findMatching(
     key,
-    (e) => e.kind === "func" && romSpanEqualsBytes(mod.bytes, e.nameOffset, e.nameLength, target),
-  );
-  return exp ? exp.index : null;
+    (e) => e.kind === kind && romSpanEqualsBytes(mod.bytes, e.nameOffset, e.nameLength, target),
+  ) ?? null;
+}
+
+export function findExportedFunc(mod: WasmModuleView, name: string): number | null {
+  return findExport(mod, name, "func")?.index ?? null;
 }
 
 export function findImport(mod: WasmModuleView, moduleName: string, fieldName: string): ImportEntry | null {
   const modBytes = UTF8_ENCODER.encode(moduleName);
   const fldBytes = UTF8_ENCODER.encode(fieldName);
-  let h = 0x811c9dc5;
-  for (let i = 0; i < modBytes.byteLength; i += 1) {
-    h ^= modBytes[i]!;
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  h ^= 0x3a;
-  h = Math.imul(h, 0x01000193) >>> 0;
-  h ^= 0x3a;
-  h = Math.imul(h, 0x01000193) >>> 0;
-  for (let i = 0; i < fldBytes.byteLength; i += 1) {
-    h ^= fldBytes[i]!;
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
   const found = mod.importIndex.findMatching(
-    h >>> 0,
+    hashImportPairBytes(modBytes, 0, modBytes.length, fldBytes, 0, fldBytes.length),
     (im) =>
       romSpanEqualsBytes(mod.bytes, im.moduleOffset, im.moduleLength, modBytes) &&
       romSpanEqualsBytes(mod.bytes, im.nameOffset, im.nameLength, fldBytes),

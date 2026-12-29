@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSystem } from "../src/composition/create_system.ts";
+import { BumpArena, fnv1a32, ReadOnlyRadixBinaryTreeStorage } from "../src/tier1_core/containers.ts";
+import type { ImportedModuleFunc } from "../src/tier2_runtime/execution_context.ts";
+import { ByteCursor, WasmDecodeError } from "../src/tier2_runtime/wasm/leb128.ts";
+import {
+  decodeRomName, findExportedFunc, findImport, getFunction, getFuncType, getGlobal, getSection,
+  loadWasmModule, lookupByFileOffset, type ParseEvent,
+} from "../src/tier2_runtime/wasm/module.ts";
+import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+const header = "0061736d01000000";
+const signature = { params: [], results: [VALTYPE_I32] } as const;
+const constant = (exportName: string, value: number) =>
+  ({ typeIndex: 0, locals: [], exportName, body: new CodeBuilder().i32Const(value).bytes });
+
+test("TEST-LOAD-01..07/52/53: malformed input restores a nonempty arena before reuse", () => {
+  const arena = new BumpArena(2048);
+  const first = loadWasmModule(Buffer.from(header, "hex"), arena);
+  assert.ok(first.ok);
+  const used = arena.used;
+  const prefix = arena.bytes.slice(0, used);
+  const cases = [
+    ["7f454c4601000000", /magic/],
+    ["0061736d02000000", /version/],
+    [header + "0102ff", /overflows/],
+    [header + "030100010100", /order/],
+    [header + "010100010100", /duplicated/],
+    [header + "01040160000003020101", /function type/],
+    [header + "0503010002", /initial pages/],
+    [header + "000102010100", /bounds/],
+    [header + "000201ff", /UTF-8/],
+    [header + "0105ffffffff0f", /Vector count/],
+    [header + "010180", /EOF/],
+  ] as const;
+  for (const [hex, reason] of cases) {
+    const result = loadWasmModule(Buffer.from(hex, "hex"), arena, { maxLinearMemoryPages: 1 });
+    assert.ok(!result.ok, hex);
+    assert.equal(result.error.code, "invalid_wasm_binary");
+    assert.match(result.error.message, reason);
+    assert.equal(arena.used, used);
+    assert.deepEqual(arena.bytes.subarray(0, used), prefix);
+  }
+  const next = loadWasmModule(Buffer.from(header + "0001000101000001000503010001", "hex"), arena, { maxLinearMemoryPages: 1 });
+  assert.ok(next.ok);
+  assert.equal(next.value.arenaLayout?.headerOffset, Math.ceil(used / 8) * 8);
+});
+
+test("TEST-LOAD-60: a parser callback assertion restores the cursor and escapes unchanged", () => {
+  const arena = new BumpArena(1024);
+  arena.alloc(7);
+  const failure = new assert.AssertionError({ message: "internal contract" });
+  assert.throws(() => loadWasmModule(Buffer.from(header + "010100", "hex"), arena, {
+    onParseEvent() { assert.ok(arena.used > 7); throw failure; },
+  }), e => e === failure);
+  assert.equal(arena.used, 7);
+});
+
+test("TEST-LOAD-32/53: LEB128 stops at the width limit or the section boundary", () => {
+  for (const [read, width] of [["readU32", 5], ["readI64", 10]] as const) {
+    const bytes = new Uint8Array(width + 1).fill(0x80);
+    bytes[width] = 0;
+    const tooLong = new ByteCursor(bytes);
+    assert.throws(() => tooLong[read](), WasmDecodeError);
+    assert.equal(tooLong.offset, width);
+    bytes[width - 1] = 0;
+    const short = new ByteCursor(bytes, 0, width - 1);
+    assert.throws(() => short[read](), WasmDecodeError);
+    assert.equal(short.offset, width - 1);
+    assert.equal(new ByteCursor(bytes)[read](), width === 5 ? 0 : 0n);
+  }
+});
+
+test("TEST-LOAD-40..44: ROM spans, imported indices and cross-bucket data", () => {
+  // Import a function and a global before the definitions. The i32.const
+  // immediate is itself 0x0b, so scanning to the first END byte is incorrect.
+  const types = "0105016000017f";
+  const imports = "020e02016d01660000016d0167037f00";
+  const beforeGlobal = header + types + imports + "0302010005030100010606017f01";
+  const beforeBody = beforeGlobal + "410b0b0a060104";
+  const beforeData = beforeBody + "00410c0b0b4601";
+  const bytes = Buffer.from(beforeData + "0041000b40" + "ab".repeat(64), "hex");
+  const events: ParseEvent[] = [];
+  const loaded = loadWasmModule(bytes, new BumpArena(4096), {
+    importedGlobals: [{ module: "m", name: "g", valType: VALTYPE_I32, value: 7 }],
+    onParseEvent: e => events.push(e),
+  });
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  const at = (pos: number) => lookupByFileOffset(mod, pos);
+  assert.equal(mod.bytes, bytes);
+  assert.equal(mod.entityOffsetIndex.size, 10);
+  assert.equal(events.length, 10);
+  assert.deepEqual(at(8), { kind: "SECTION", index: 1, startOffset: 8, endOffset: 15 });
+  const spans = [
+    { kind: "GLOBAL", index: 1, startOffset: beforeGlobal.length / 2, endOffset: beforeGlobal.length / 2 + 3 },
+    { kind: "FUNCTION", index: 1, startOffset: beforeBody.length / 2, endOffset: beforeBody.length / 2 + 4 },
+    { kind: "DATA", index: 0, startOffset: beforeData.length / 2, endOffset: bytes.length },
+  ];
+  assert.deepEqual(events.filter(e => e.kind !== "SECTION"), spans);
+  for (const span of spans) {
+    for (let pos = span.startOffset; pos < span.endOffset; pos++) assert.deepEqual(at(pos), span);
+    assert.notEqual(at(span.endOffset)?.kind, span.kind);
+  }
+  assert.equal(getGlobal(mod, 0)?.initValue, 7);
+  assert.deepEqual(getGlobal(mod, 1), { valType: VALTYPE_I32, mutable: true, initValue: 11 });
+  assert.equal(getFunction(mod, 0), null);
+  assert.equal(getFunction(mod, 1)?.typeIndex, 0);
+  assert.deepEqual(getFuncType(mod, 1), signature);
+  assert.equal(getSection(mod, 10)?.buffer, bytes.buffer);
+  assert.equal(Buffer.from(getSection(mod, 10)!).toString("hex"), "010400410c0b");
+  for (const invalid of [-1, 0, 7, 8.5, NaN, Infinity, bytes.length, 0xffff_ffff, 2 ** 32 + 8, 8 - 2 ** 32]) {
+    assert.equal(at(invalid), null);
+  }
+});
+
+test("TEST-LOAD-41: the last eligible start can precede a bucket or its terminal boundary", () => {
+  const ranges = [{ start: 3, end: 52 }, { start: 57, end: 90 }];
+  const view = new ReadOnlyRadixBinaryTreeStorage(ranges.map(value => ({ key: value.start, value })), 4).asView();
+  for (let offset = 0; offset <= 96; offset++) {
+    assert.equal(view.findInterval(offset, r => r.start, r => r.end),
+      ranges.find(r => r.start <= offset && offset < r.end));
+  }
+});
+
+test("TEST-LOAD-12: permuting export declarations preserves function identities", () => {
+  const names = ["zeta", "alpha", "beta"];
+  // Two names alias function 0. Only the export order changes between images.
+  const entries = names.map((name, i) => [...encodeString(name), 0, i % 2]);
+  for (const order of [[0, 1, 2], [1, 2, 0], [2, 1, 0]]) {
+    const bytes = Uint8Array.from([
+      ...Buffer.from(header + "0105016000017f0303020000", "hex"),
+      ...encodeSection(7, [3, ...order.flatMap(i => entries[i]!)]),
+      ...Buffer.from("0a0b02040041010b040041020b", "hex"),
+    ]);
+    const result = loadWasmModule(bytes);
+    assert.ok(result.ok);
+    const mod = result.value;
+    assert.deepEqual(names.map(name => findExportedFunc(mod, name)), [0, 1, 0]);
+  }
+});
+
+test("TEST-LOAD-11/13/31/46/47/54: equal-hash exports use the original ROM bytes", () => {
+  const [a, b] = ["ufbwjn", "rsksbm"];
+  assert.equal(fnv1a32(a), fnv1a32(b));
+  const names = [a, b, "α", ...Array.from({ length: 65 }, (_, i) => "func" + i)];
+  const bytes = emitWasmModule({ types: [signature], functions: names.map(constant) });
+  const loaded = loadWasmModule(bytes, new BumpArena(16384));
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  assert.equal(mod.exports.length, names.length);
+  for (const [i, name] of names.entries()) {
+    const entry = mod.exports[i]!;
+    assert.equal("name" in entry, false);
+    assert.equal(decodeRomName(mod, entry.nameOffset, entry.nameLength), name);
+    assert.equal(findExportedFunc(mod, name), i);
+  }
+  for (const missing of ["", "other", "func"]) assert.equal(findExportedFunc(mod, missing), null);
+  const single = loadWasmModule(emitWasmModule({ types: [signature], functions: [constant(a, 1)] }));
+  assert.ok(single.ok);
+  assert.equal(findExportedFunc(single.value, b), null);
+});
+
+test("TEST-LOAD-45: matching an import requires both ROM spans, even with identical joined names", () => {
+  const port = (module: string, name: string) => ({ module, name, kind: "func" as const, typeIndex: 0 });
+  const imports = [port("a::b", "c"), port("a", "b::c"), ...Array.from({ length: 128 }, (_, i) => port("lib", "f" + i))];
+  const loaded = loadWasmModule(emitWasmModule({ types: [signature], imports, functions: [] }));
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  for (const [i, imp] of imports.entries()) {
+    assert.equal(findImport(mod, imp.module, imp.name), mod.imports[i]);
+  }
+  assert.equal(findImport(mod, "lib", "f128"), null);
+  const single = loadWasmModule(emitWasmModule({ types: [signature], imports: imports.slice(0, 1), functions: [] }));
+  assert.ok(single.ok);
+  assert.equal(findImport(single.value, "a", "b::c"), null);
+});
+
+test("TEST-CFG-11 / TEST-LOAD-20..24: preflight cannot freeze a previous provider", () => {
+  const sys = createSystem({ config: { maxModules: 4 } });
+  const { vsoc } = sys;
+  const a = "ufbwjn", b = "rsksbm";
+  const lib = (names: string[], base: number) => emitWasmModule({
+    types: [signature], functions: names.map((name, i) => constant(name, base + i)),
+  });
+  const ports = [a, b].map(name => ({ module: "lib", name, kind: "func" as const, typeIndex: 0 }));
+  const app = emitWasmModule({
+    types: [signature], imports: ports,
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().call(0).call(1).op(OP.I32_SUB).bytes }],
+  });
+  const prepared = loadWasmModule(app);
+  assert.ok(prepared.ok);
+  const preflight = () => vsoc.resolveImports(prepared.value);
+  assert.equal(preflight().ok, false);
+  assert.equal(vsoc.registeredModuleCount, 0);
+  assert.equal(vsoc.load(app, 1, { moduleName: "app" }).ok, false);
+
+  const provider = { moduleName: "lib" };
+  const first = vsoc.load(lib([a, b], 1), 1, provider);
+  assert.ok(first.ok);
+  assert.ok(preflight().ok);
+  assert.equal(vsoc.registeredModuleCount, 1);
+  assert.equal(vsoc.findRegisteredModule("app"), null);
+  assert.equal(vsoc.currentExecContext!.mod, first.value);
+
+  // A successful first binding must not leak when the second name is absent.
+  const partial = vsoc.load(lib([a], 10), 1, provider);
+  assert.ok(partial.ok);
+  const bindings = new Array<ImportedModuleFunc | undefined>(2).fill(undefined);
+  assert.equal(vsoc.resolveImports(prepared.value, undefined, bindings).ok, false);
+  assert.deepEqual(bindings, [undefined, undefined]);
+  const missing = vsoc.load(app, 1, { moduleName: "app" });
+  assert.ok(!missing.ok && missing.error.message.includes("lib." + b));
+  assert.equal(vsoc.registeredModuleCount, 2);
+  assert.equal(vsoc.findRegisteredModule("app"), null);
+  assert.deepEqual(vsoc.callExport(a), { kind: "returned", values: [10] });
+
+  const current = vsoc.load(lib([b, a], 20), 1, provider);
+  assert.ok(current.ok);
+  assert.ok(preflight().ok);
+  const linked = vsoc.load(app, 1, { moduleName: "app" });
+  assert.ok(linked.ok);
+  assert.equal(linked.value.moduleId, 3);
+  assert.equal(vsoc.currentExecContext!.importedFuncs[0]?.mod, current.value);
+  assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [1] });
+  const full = vsoc.load(lib([a, b], 30), 1, provider);
+  assert.ok(!full.ok && /module limit/.test(full.error.message));
+  assert.equal(vsoc.findRegisteredModule("lib"), current.value);
+  assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [1] });
+  sys.destroy();
+});
+
+test("TEST-CFG-11 / TEST-LOAD-14/23: preflight and publication reject mismatched function types", () => {
+  const sys = createSystem();
+  const { vsoc } = sys;
+  const sig = { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] } as const;
+  const provider = emitWasmModule({
+    types: [sig],
+    functions: [{ typeIndex: 0, exportName: "add", locals: [],
+      body: new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).bytes }],
+  });
+  const first = vsoc.load(provider, 1, { moduleName: "math" });
+  assert.ok(first.ok);
+  const mod = first.value;
+  const fn = getFunction(mod, 0)!;
+  assert.deepEqual(getFuncType(mod, 0), sig);
+  const code = getSection(mod, 10)!;
+  assert.deepEqual([...code.subarray(fn.startPc, fn.endPc)], [0x20, 0, 0x20, 1, 0x6a, 0x0b]);
+  for (const want of [
+    { ...sig, params: [VALTYPE_I64, VALTYPE_I32] },
+    { ...sig, params: [VALTYPE_I32] },
+    { ...sig, results: [VALTYPE_I64] },
+    { ...sig, results: [] },
+  ] as const) {
+    const bytes = emitWasmModule({ types: [want], functions: [],
+      imports: [{ module: "math", name: "add", kind: "func", typeIndex: 0 }] });
+    const candidate = loadWasmModule(bytes);
+    assert.ok(candidate.ok);
+    const plan = vsoc.resolveImports(candidate.value);
+    assert.ok(!plan.ok && /signature mismatch/.test(plan.error));
+    const rejected = vsoc.load(bytes, 1, { moduleName: "app" });
+    assert.ok(!rejected.ok && /signature mismatch/.test(rejected.error.message));
+    assert.equal(vsoc.registeredModuleCount, 1);
+    assert.equal(vsoc.findRegisteredModule("app"), null);
+    assert.deepEqual(vsoc.callExport("add", [3, 5]), { kind: "returned", values: [8] });
+  }
+  sys.destroy();
+});
+
+test("TEST-LOAD-30: rejected function counts consume no registration slot", () => {
+  const sys = createSystem({ config: { maxFunctions: 1 } });
+  const { vsoc } = sys;
+  const types = [signature];
+  const provider = vsoc.load(emitWasmModule({ types, functions: [constant("f", 4)] }), 1, { moduleName: "B" });
+  assert.ok(provider.ok);
+  assert.equal(provider.value.moduleId, 0);
+  const imp = { module: "B", name: "f", kind: "func", typeIndex: 0 } as const;
+  for (const bytes of [
+    emitWasmModule({ types, imports: [imp, imp], functions: [] }),
+    emitWasmModule({ types, imports: [imp], functions: [constant("g", 1)] }),
+  ]) {
+    const failed = vsoc.load(bytes);
+    assert.ok(!failed.ok && /FB_CONF_MAX_FUNCTIONS/.test(failed.error.message));
+    assert.equal(vsoc.registeredModuleCount, 1);
+    assert.deepEqual(vsoc.callExport("f"), { kind: "returned", values: [4] });
+  }
+  const exact = vsoc.load(emitWasmModule({ types, imports: [imp], functions: [] }));
+  assert.ok(exact.ok);
+  assert.equal(exact.value.moduleId, 1);
+  sys.destroy();
+});

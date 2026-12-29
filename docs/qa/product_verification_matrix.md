@@ -25,7 +25,7 @@
 | Tier 2 Runtime | `interpreter` | `interpreter_concept.py`, `indirect_call_concept.py`, `bulk_memory_concept.py` | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 2 Runtime | `interpreter_annotations` | N/A（共有注釈レイアウト契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `runtime_loader_test_spec.md` | contract_only |
 | Tier 2 Runtime | `rpn_expression` | N/A（RPN 式注釈契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md` | contract_only |
-| Tier 2 Runtime | `runtime_loader` | `loader_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_loader` | N/A（ROM 索引・リンクと公開を TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_logging` | N/A（辞書・リング・同期出力を TS で検査） | N/A（並行・活性領域外；Lean 4 と結合試験で検証） | `runtime_logging_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_memory` | N/A（貸与と再利用を Lean 4 と TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_syscall` | N/A（ホスト呼出しを TS で検査） | N/A（並行・活性領域外；Lean 4 と結合試験で検証） | `runtime_syscall_test_spec.md` | required |
@@ -84,7 +84,6 @@
 | concept | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) |
 | concept | [indirect_call_concept.py](docs/components/tier2_runtime/concepts/indirect_call_concept.py) |
 | concept | [bulk_memory_concept.py](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) |
-| concept | [loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) |
 | concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |

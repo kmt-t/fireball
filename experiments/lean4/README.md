@@ -10,6 +10,7 @@ Mathlib 非依存・`sorry` 禁止・標準公理のみで管理する Lean 4 �
 - [Fireball/Access.lean](Fireball/Access.lean) は資源の貸与における実行主体の一致、権限の非増幅、失効の伝播を扱う。
 - [Fireball/LoanPool.lean](Fireball/LoanPool.lean) は [LoanReuse.lean](Fireball/LoanReuse.lean) の貸与と物理区間の分割を結び付け、残存参照による再貸与の抑止、容量保存、非重複を証明する。
 - [Fireball/Commit.lean](Fireball/Commit.lean) は[設計原則 §2.8](../../.agents/rules/code-design-principles.md) に沿って、拒否時の状態保存と受理後の更新の合成を示す。仮想ページと PTE の容量を同時に検査する例を含む。
+- [Fireball/Loader.lean](Fireball/Loader.lean) はファイル位置の逆引き、同一ハッシュ候補の照合、提供側差し替えと関数リンク失敗時の状態保存を扱う。
 - [Fireball/Logging.lean](Fireball/Logging.lean) は辞書レコードの境界、リング上書き、バッチ再開、短書込みと Base64 分割を扱う。
 - [Fireball/MemoryIsolation.lean](Fireball/MemoryIsolation.lean) は新規貸与後の読書きで旧データの違いを観測できない条件を示す。
 - [Fireball/PerformanceBudget.lean](Fireball/PerformanceBudget.lean) は[非 AOT の性能要求](../../docs/requires/requirement_list.md)について、操作単価の大小関係から追加コストの予算を導き、RPN を含む局所目標を合成する。比較対象の下界と局所目標の達成は別途確認する。

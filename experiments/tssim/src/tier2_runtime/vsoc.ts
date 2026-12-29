@@ -21,7 +21,9 @@ import {
 } from "./vmmio.ts";
 import {
   decodeRomName,
+  findExport,
   forEachDataSegment,
+  getFuncType,
   loadWasmModule,
   type FuncType,
   type ImmutableGlobalImport,
@@ -221,17 +223,15 @@ export class VsocRuntime {
   private memoryBinding(module: string, name: string, imports?: GuestImports): VmmioSpace | LinearMemory | undefined {
     const supplied = imports?.memories?.findLast((m) => m.module === module && m.name === name)?.memory;
     const source = this.findRegisteredSlot(module);
-    if (!source || !source.mod.exports.some((e) => e.kind === "memory")) return supplied;
-    const exported = source.mod.hasMemory && source.mod.exports.some((e) => e.kind === "memory" && e.index === 0 &&
-      decodeRomName(source.mod, e.nameOffset, e.nameLength) === name);
+    if (!source?.mod.exportsMemory) return supplied;
+    const exported = source.mod.hasMemory && findExport(source.mod, name, "memory")?.index === 0;
     const local = source.instance.memory;
     return exported && (!supplied || supplied === local.wasmMemory) ? local : undefined;
   }
 
   private exportedTable(module: string, name: string, imports?: GuestImports): WasmTable | null {
     const source = this.findRegisteredSlot(module);
-    if (!source || !source.mod.exports.some((e) => e.kind === "table" && e.index === 0 &&
-        decodeRomName(source.mod, e.nameOffset, e.nameLength) === name)) return null;
+    if (!source || findExport(source.mod, name, "table")?.index !== 0) return null;
     const table = source.instance.table;
     const supplied = imports?.tables?.findLast((t) => t.module === module && t.name === name);
     return supplied && supplied.table !== table ? null : table;
@@ -268,13 +268,6 @@ export class VsocRuntime {
     return this.moduleCount;
   }
 
-  private getExportFuncType(target: WasmModuleView, funcIndex: number): FuncType | undefined {
-    const typeIdx = funcIndex < target.importedFuncCount
-      ? target.funcImports[funcIndex]?.typeIndex
-      : target.funcTypeIndices[funcIndex - target.importedFuncCount];
-    return typeIdx !== undefined ? target.types[typeIdx] : undefined;
-  }
-
   private resolveFuncImport(
     mod: WasmModuleView,
     imp: WasmModuleView["imports"][number],
@@ -294,9 +287,9 @@ export class VsocRuntime {
     const slot = this.findRegisteredSlot(modName);
     if (!slot) return err(`Unresolved import: ${modName}.${fldName}`);
     const target = slot.mod;
-    const exp = target.exports.find((e) => e.kind === "func" && decodeRomName(target, e.nameOffset, e.nameLength) === fldName);
+    const exp = findExport(target, fldName, "func");
     if (!exp || !wantType) return err(`Unresolved import: ${modName}.${fldName}`);
-    const gotType = this.getExportFuncType(target, exp.index);
+    const gotType = getFuncType(target, exp.index);
     if (!gotType || !funcTypesMatch(wantType, gotType)) {
       return err(`Import signature mismatch: ${modName}.${fldName}`);
     }
@@ -338,6 +331,8 @@ export class VsocRuntime {
       : err(`Unresolved table import: ${modName}.${fldName}`);
   }
 
+  // Without an output array this is the read-only fixed-configuration check.
+  // Loading resolves again against the latest published provider of each name.
   resolveImports(
     mod: WasmModuleView,
     imports?: GuestImports,
@@ -348,7 +343,10 @@ export class VsocRuntime {
       const imp = mod.imports[i]!;
       const res = this.resolveSingleImport(mod, imp, imports, importedFuncs, imp.kind === "func" ? funcIdx : undefined);
       if (imp.kind === "func") funcIdx += 1;
-      if (!res.ok) return res;
+      if (!res.ok) {
+        importedFuncs?.fill(undefined);
+        return res;
+      }
     }
     return ok(undefined);
   }

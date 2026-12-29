@@ -139,7 +139,7 @@ Lean 4 で証明された小ステップ簡約規則および記憶表現不変�
 
 | 主張ID | 現在の状態 | 正本・検証担当 |
 | :--- | :--- | :--- |
-| S1–S4（構文復号・部分集合排他・容量上界） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) および公式 spec テスト担当 |
+| S1–S4（構文復号・部分集合排他・容量上界） | S3 の命令番号の検査を Lean 4 で証明 | [Loader.lean](experiments/lean4/Fireball/Loader.lean) の `Opcode.accept_iff`、`body_iff` は復号済みの各命令と列全体について受理と対応命令集合への所属の同値性を示す。`fc_annotation` は受理した副命令番号の 1 バイト化が値を保ち、飽和変換が全域で定義されるか一括メモリ操作のいずれかであることを示す。バイト列の復号、拡張のセクション検査、実装のハンドラ表との一致は証明範囲外。実行試験は [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) を参照 |
 | T1–T4（型付け・Progress / Preservation） | 未証明（TBD） | 将来の Lean 4 対象。事前型検証済み入力を前提とし、現時点は実行テスト担当 |
 | E1–E3（制御フロー・ラベル遷移・シミュレーション） | E1・E2の一部のみLean 4で証明済み | 静的な通常継続先が正しい場合の `br_if` 偽側を `Tier2.Branch.false_fallthrough`、逐次実行でのループ進入を `Tier2.Branch.loop_entry_once` が扱う。それ以外の遷移とE3は未証明。実行試験は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
 | M1（分離記憶領域・`localOffsets` 非重複） | **Lean 4 証明済み** | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound`, `Tier2.packOffsetsAux_pairwise`（`FORMAL-INTP-01`, `FORMAL-INTP-02`） |

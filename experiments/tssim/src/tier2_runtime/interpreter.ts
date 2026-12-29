@@ -250,8 +250,8 @@ const execNumericPlain = (interp: WasmInterpreter, ctx: ExecutionContext, opcode
   return null;
 };
 
-const handleUnsupported: OpcodeHandler = (interp, ctx, opcode) =>
-  interp.trap(ctx, TRAP_UNSUPPORTED, `Unsupported opcode: 0x${opcode.toString(16)} at pc ${ctx.ip}`);
+const handleUnsupported: OpcodeHandler = (_interp, ctx, opcode) =>
+  assert.fail(`No handler for validated opcode 0x${opcode.toString(16)} at pc ${ctx.ip}`);
 
 const HANDLER_TABLE: OpcodeHandler[] = new Array<OpcodeHandler>(256).fill(handleUnsupported);
 
@@ -557,9 +557,8 @@ const execFcPlain = (interp: WasmInterpreter, ctx: ExecutionContext, sub: number
     ctx.operand_stack_pointer = base;
   } else {
     WORD_SP_REF.sp = ctx.operand_stack_pointer;
-    const rc = execFcTruncSatOnWordStack(sub, ctx.operandStackWords, WORD_SP_REF);
+    execFcTruncSatOnWordStack(sub, ctx.operandStackWords, WORD_SP_REF);
     ctx.operand_stack_pointer = WORD_SP_REF.sp;
-    if (rc !== 0) return interp.trap(ctx, TRAP_UNSUPPORTED, `Unsupported 0xFC sub-opcode: ${sub}`);
   }
   ctx.rel += 2;
   ctx.ip += width;
@@ -844,6 +843,7 @@ export class WasmInterpreter {
     try {
       return this.handlers[opcode]!(this, ctx, opcode);
     } catch (e) {
+      if (e instanceof assert.AssertionError) throw e;
       return this.trap(ctx, TRAP_HOST, e instanceof Error ? e.message : String(e));
     }
   }

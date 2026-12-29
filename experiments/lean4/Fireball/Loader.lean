@@ -1,4 +1,5 @@
 import Fireball.Tier1
+import Fireball.Wasm
 
 /-! File offsets, symbol lookup and guest function linking.
     The ROM is immutable for the lifetime of a loaded module. -/
@@ -120,5 +121,43 @@ theorem rejected_import (registry : List Provider) (before after : List Request)
     | nil => simp [link, bad]
     | cons x xs ih => cases h : resolve registry x <;> simp [link, h, ih]
   exact ⟨failed, Metadata.failed_restores _ _ _ (.inr (by simp [failed]))⟩
+
+/- TEST-LOAD-59 / TEST-WASM-60. The input is an instruction tag after
+   decoding the full unsigned LEB, before storing the annotation byte.
+   Include every instruction, even after a terminating control transfer. -/
+namespace Opcode
+
+inductive Tag where
+  | main (op : Nat)
+  | fc (sub : Nat)
+
+def accept : Tag → Bool
+  | .main n => decide (n ≤ 5 ∨ 11 ≤ n ∧ n ≤ 17 ∨ 26 ≤ n ∧ n ≤ 27 ∨
+      32 ≤ n ∧ n ≤ 36 ∨ 40 ≤ n ∧ n ≤ 196)
+  | .fc n => decide (n ≤ 3 ∨ 4 ≤ n ∧ n ≤ 7 ∨ n = 10 ∨ n = 11)
+
+/-- Execution families in the instruction matrix. A bare prefix is not a handler. -/
+def executable : Tag → Prop
+  | .main n => n = 0 ∨ n = 1 ∨ (2 ≤ n ∧ n ≤ 5) ∨ (0x0b ≤ n ∧ n ≤ 0x11) ∨
+      n = 0x1a ∨ n = 0x1b ∨ (0x20 ≤ n ∧ n ≤ 0x24) ∨
+      (0x28 ≤ n ∧ n ≤ 0x40) ∨ (0x41 ≤ n ∧ n ≤ 0x44) ∨
+      (0x45 ≤ n ∧ n ≤ 0xbf) ∨ (0xc0 ≤ n ∧ n ≤ 0xc4)
+  | .fc n => n < 8 ∨ n = 10 ∨ n = 11
+
+theorem accept_iff (op : Tag) : accept op = true ↔ executable op := by
+  cases op <;> simp only [accept, executable, decide_eq_true_eq] <;> omega
+
+theorem body_iff (ops : List Tag) :
+    ops.all accept = true ↔ ∀ op ∈ ops, executable op := by
+  simp only [List.all_eq_true, accept_iff]
+
+theorem fc_annotation (n : Nat) (ok : accept (.fc n) = true) :
+    n % 256 = n ∧ ((∀ x, ∃ r, Wasm.evalFcSat n x = some r) ∨ n = 10 ∨ n = 11) := by
+  have allowed := (accept_iff _).mp ok
+  change n < 8 ∨ n = 10 ∨ n = 11 at allowed
+  refine ⟨Nat.mod_eq_of_lt (by omega), ?_⟩
+  exact allowed.imp_left fun h x => Wasm.evalFcSat_total n x h
+
+end Opcode
 
 end Fireball.Loader

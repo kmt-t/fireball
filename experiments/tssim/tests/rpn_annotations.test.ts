@@ -7,8 +7,10 @@ import { registerShmTasks } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { BumpArena } from "../src/tier1_core/containers.ts";
+import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../src/tier2_runtime/numeric_ops.ts";
+import { encodeU32Leb128 } from "../src/tier2_runtime/wasm/leb128.ts";
 import { loadWasmModule } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
@@ -358,11 +360,79 @@ test("TEST-RPN-09: END_TEE (0x3F) handles 1w/2w local.tee as a single expression
   assert.equal(r3.rpn.vsoc.currentExecContext!.readLocalValue(2), 88);
 });
 
-function checkRejectedReplacement(wasm: Uint8Array, enableRpn: boolean, message: RegExp): void {
+function opcodeModule(body: number[]): Uint8Array {
+  return emitWasmModule({
+    types: [{ params: [], results: [] }], memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body }],
+  });
+}
+
+test("TEST-LOAD-59/TEST-WASM-60: reject unsupported tags before narrowing, including dead code", () => {
+  for (const enableRpn of [false, true]) {
+    const arena = new BumpArena(4096);
+    arena.alloc(7);
+    const reject = (body: number[], reason: RegExp) => {
+      const result = loadWasmModule(opcodeModule(body), arena, { enableRpn });
+      assert.ok(!result.ok && result.error.code === "invalid_wasm_binary");
+      assert.match(result.error.message, reason);
+      assert.equal(arena.used, 7);
+    };
+    for (let op = 0; op < 256; ++op) {
+      if (op <= 5 || (op >= 11 && op <= 17) || op === 26 || op === 27 ||
+          (op >= 32 && op <= 36) || (op >= 40 && op <= 196) || op === 252) continue;
+      reject([op], /Illegal opcode/);
+    }
+    for (const sub of [8, 9, 12, 127, 255, 256, 266, 267, 0xffff_ffff]) {
+      reject([OP.UNREACHABLE, OP.PREFIX_FC, ...encodeU32Leb128(sub)], new RegExp(`Illegal 0xFC sub-opcode: ${sub}$`));
+    }
+    reject([OP.PREFIX_FC, 128, 128, 128, 128, 16], /LEB128 overflow/);
+    checkRejectedReplacement(opcodeModule([0xff]), enableRpn, /Illegal opcode/, "invalid_wasm_binary");
+    checkRejectedReplacement(opcodeModule([0xfc, 9, 0]), enableRpn, /Illegal 0xFC sub-opcode: 9/, "invalid_wasm_binary");
+  }
+});
+
+test("TEST-INTP-06: an absent internal numeric handler is an assertion, not a guest trap", () => {
+  const stack = Uint32Array.of(42);
+  const cursor = { sp: 1 };
+  assert.throws(() => execFcTruncSatOnWordStack(9, stack, cursor), assert.AssertionError);
+  assert.throws(() => execNumericOnWordStack(0xff, stack, cursor), assert.AssertionError);
+  assert.equal(cursor.sp, 1);
+  assert.equal(stack[0], 42);
+});
+
+test("TEST-WASM-60/TEST-INTP-06: execute all ten FC operations and distinguish a real unreachable", () => {
+  for (const enableRpn of [false, true]) {
+    const body = new CodeBuilder();
+    for (let sub = 0; sub < 8; ++sub) {
+      if (sub & 2) body.f64Const(1);
+      else body.f32Const(1);
+      body.op(OP.PREFIX_FC).op(sub).op(OP.DROP);
+    }
+    body.i32Const(0).i32Const(1).i32Const(1).memoryFill();
+    body.i32Const(1).i32Const(0).i32Const(1).memoryCopy();
+    const trapOffset = body.bytes.length;
+    const wasm = opcodeModule(body.op(OP.UNREACHABLE).bytes);
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run"), null);
+    const pc = v.currentExecContext!.ip + trapOffset;
+    const result = v.resume();
+    assert.ok(result.kind === "trap");
+    assert.equal(result.trapCode, TRAP_UNREACHABLE);
+    assert.equal(result.pc, pc);
+    sys.destroy();
+  }
+});
+
+function checkRejectedReplacement(
+  wasm: Uint8Array, enableRpn: boolean, message: RegExp,
+  code: "invalid_wasm_binary" | "unsupported_feature" = "unsupported_feature",
+): void {
   const arena = new BumpArena(4096);
   arena.alloc(7);
   const rejected = loadWasmModule(wasm, arena, { enableRpn });
-  assert.ok(!rejected.ok && rejected.error.code === "unsupported_feature");
+  assert.ok(!rejected.ok && rejected.error.code === code);
   assert.equal(arena.used, 7);
   const sys = createSystem({ mode: "interpreter", enableRpn });
   const { vsoc } = sys;
@@ -380,8 +450,8 @@ function checkRejectedReplacement(wasm: Uint8Array, enableRpn: boolean, message:
   assert.ok(entry);
   const failed = vsoc.load(wasm);
   assert.ok(!failed.ok);
-  assert.equal(failed.error.code, "unsupported_feature");
-  assert.equal(failed.error.recovery, "ignore");
+  assert.equal(failed.error.code, code);
+  assert.equal(failed.error.recovery, code === "unsupported_feature" ? "ignore" : "restart");
   assert.match(failed.error.message, message);
   assert.equal(vsoc.registeredModuleCount, 1);
   assert.equal(vsoc.currentExecContext, ctx);

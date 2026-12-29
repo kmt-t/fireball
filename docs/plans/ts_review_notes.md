@@ -22,13 +22,13 @@
 
 ### 2026-12-29 デバッガ移行後の再開メモ
 
-残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の命令ハンドラから再開し、その後に JIT を扱う。
+残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の命令ハンドラの引数と継続から再開し、その後に JIT を扱う。
 
 Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜5 まで対応済み。次は §3.3 の命令ハンドラである。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜6 まで対応済み。次は §3.3 の命令ハンドラの引数と継続を確認する。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 3 対応済み | Python の分岐 2 例を [branch.test.ts](experiments/tssim/tests/branch.test.ts) に移行 | TEST-INTP-22 は全ラベルを i64 に揃えて復元位置を変えた。TEST-INTP-26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を区別し、停止 PC と結果を検査する |
 | 4 対応済み | 旧 PySim の ControlMap キャッシュを廃止 | TEST-INTP-72 は命令別注釈が指す基本ブロックと実行時の PC・注釈位置を照合する |
 | 5 対応済み | `interpreter_config` の表現範囲 | TEST-CFG-18 でスタック容量と後方辺しきい値の構成検証、最大しきい値での yield と再開を確認する |
+| 6 対応済み | 未対応命令の拒否責任 | TEST-LOAD-59 と TEST-WASM-60 で Loader の拒否を確認し、TEST-INTP-06 で正規の `unreachable` と内部不変条件違反を区別する |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

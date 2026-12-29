@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { err, ok, type Result } from "../tier1_core/types.ts";
 import type { WasmValue } from "./execution_context.ts";
 import { FC_SUBOP, OP, VALTYPE_I64 } from "./wasm/opcodes.ts";
@@ -393,7 +394,7 @@ export function execNumericOpcode(opcode: number, pop: () => WasmValue): Result<
   return fn ? fn(pop) : null;
 }
 
-export function execFcTruncSat(sub: number, pop: () => WasmValue): WasmValue | null {
+export function execFcTruncSat(sub: number, pop: () => WasmValue): WasmValue {
   switch (sub) {
     case FC_SUBOP.I32_TRUNC_SAT_F32_S: return truncSatI32S(f32BitsToNum(asU32(pop())));
     case FC_SUBOP.I32_TRUNC_SAT_F32_U: return truncSatI32U(f32BitsToNum(asU32(pop()))) | 0;
@@ -403,13 +404,13 @@ export function execFcTruncSat(sub: number, pop: () => WasmValue): WasmValue | n
     case FC_SUBOP.I64_TRUNC_SAT_F32_U: return truncSatI64U(f32BitsToNum(asU32(pop())));
     case FC_SUBOP.I64_TRUNC_SAT_F64_S: return truncSatI64S(f64BitsToNum(asI64(pop())));
     case FC_SUBOP.I64_TRUNC_SAT_F64_U: return truncSatI64U(f64BitsToNum(asI64(pop())));
-    default: return null;
+    default: assert.fail(`No saturation handler for validated 0xFC sub-opcode ${sub}`);
   }
 }
 
 /**
  * Zero-allocation word-stack numeric evaluator (returns 0=ok, 1=div_zero, 2=int_overflow,
- * 3=invalid_conversion, -1=unsupported). Used by both plain interpreter and inline RPN 0x36.
+ * 3=invalid_conversion). Used by both plain interpreter and inline RPN 0x36.
  */
 interface WordStackRef {
   stack: Uint32Array;
@@ -487,7 +488,7 @@ export function execNumericOnWordStack(opcode: number, stack: Uint32Array, spRef
     if (fast === 0) return 0;
   }
   const fn = NUMERIC_OPS[opcode];
-  if (!fn) return -1;
+  if (!fn) assert.fail(`No numeric handler for validated opcode 0x${opcode.toString(16)}`);
   ZERO_ALLOC_REF.stack = stack;
   ZERO_ALLOC_REF.sp = spRef.sp;
   const pop = popW2Flag(opcode) ? popI64Word : popI32Word;
@@ -507,13 +508,12 @@ export function execNumericOnWordStack(opcode: number, stack: Uint32Array, spRef
   return 0;
 }
 
-export function execFcTruncSatOnWordStack(sub: number, stack: Uint32Array, spRef: { sp: number }): number {
+export function execFcTruncSatOnWordStack(sub: number, stack: Uint32Array, spRef: { sp: number }): void {
   ZERO_ALLOC_REF.stack = stack;
   ZERO_ALLOC_REF.sp = spRef.sp;
   const pop = (sub & 2) !== 0 ? popI64Word : popI32Word;
   const val = execFcTruncSat(sub, pop);
   spRef.sp = ZERO_ALLOC_REF.sp;
-  if (val === null) return -1;
   if (sub >= 4) {
     ZERO_ALLOC_REF.sp = spRef.sp;
     pushI64Word(typeof val === "bigint" ? val : BigInt(val | 0));
@@ -521,5 +521,4 @@ export function execFcTruncSatOnWordStack(sub: number, stack: Uint32Array, spRef
   } else {
     stack[spRef.sp++] = (typeof val === "bigint" ? Number(val) : val) >>> 0;
   }
-  return 0;
 }

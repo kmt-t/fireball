@@ -707,10 +707,13 @@ function analyzeFunctionBody(
         } else if (imm0 === FC_SUBOP.MEMORY_FILL) {
           if (cursor.readU8() !== 0) throw new WasmDecodeError("memory.fill requires memory 0");
           popW(1); popW(1); popW(1);
-        } else if (imm0 >= 0 && imm0 <= 3) {
+        } else if (imm0 <= FC_SUBOP.I32_TRUNC_SAT_F64_U) {
           popW(); pushW(1);
-        } else if (imm0 >= 4 && imm0 <= 7) {
+        } else if (imm0 <= FC_SUBOP.I64_TRUNC_SAT_F64_U) {
           popW(); pushW(2);
+        } else {
+          // TEST-WASM-60: reject the full u32 before annotation encoding narrows it.
+          throw new WasmDecodeError(`Illegal 0xFC sub-opcode: ${imm0}`);
         }
         break;
       }

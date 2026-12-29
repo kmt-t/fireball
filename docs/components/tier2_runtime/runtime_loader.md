@@ -261,6 +261,8 @@ flowchart TD
 | V5 | インポート/エクスポート型整合 | 型インデックスがTypeセクション範囲内 | reject |
 | V6 | 初期リニアメモリページ数 | 初期ページ数が`FB_CONF_MAX_WASM_PAGES`以下であること（ターゲット物理容量・配置は[`system_config.md`](docs/components/tier1_core/system_config.md)で定める） | reject |
 
+**命令集合の検査**　到達不能な区間を含む全関数本体について、復号した主命令と `0xFC` 副命令を [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) と照合する。副命令は符号なし LEB128 の 32 ビット値で判定し、受理後に限り注釈の 1 バイトに格納する。対象外の命令は注釈化や実行に進めず、不正な命令として §4.1 の既存の拒否・巻き戻し手順を適用する。正規の `unreachable` は受理する。
+
 **事前検証へ委譲する項目（オンデバイスでは検査しない・保証外）**:
 
 - 完全な静的型推論（`Module_ok` / `Func_ok`）
@@ -432,6 +434,9 @@ sequenceDiagram
 - **部分集合復号と事前型検証入力に対する幅・深さ整合性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、および事前型検証済み入力に対する幅・深さ抽出の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（静的型付けと型健全性の導出に必要な定理）を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
 
 ### 7.2 検証モデルと反証可能性
+
+[Loader.lean](experiments/lean4/Fireball/Loader.lean) の `Opcode.body_iff` と `Opcode.fc_annotation` は、復号済みの命令列の受理条件と副命令番号の保存を扱う。対象範囲は [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の主張 S3 に従い、復号から拒否時の状態復元までは TEST-LOAD-59 と TEST-WASM-60 で照合する。
+
 未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
 
 [Loader.lean](experiments/lean4/Fireball/Loader.lean) の `interval_cut` と `predecessor` は、開始位置が整列し基数表が正しい範囲を与えるとき、対象バケットでの二分探索が全体と同じ上限位置を返し、その直前が最後の候補になることを示す。`exact_candidate` は完全一致する候補をすべて含み順序を保つ絞り込みが、全件から最初の一致を選ぶ結果を変えないことを示す。ハッシュの一意性は仮定しない。

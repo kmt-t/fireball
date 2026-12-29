@@ -86,7 +86,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-WASM-60 | `0xFC`サブオペコードのデコード | サブオペコード0〜12および不正LEB128 | モジュールをロード | 0〜7、10、11のみ受理。8、9、12以上および不正LEB128はロード時に拒否 | `{WasmFCSubset}` |
+| TEST-WASM-60 | `0xFC` 副命令の復号 | RPN 有効・無効 | 0〜12、127、255、下位バイトが対応番号になる 256・266・267、u32 最大値、不正 LEB128 をロードする | 0〜7、10、11 のみを受理する。到達不能な区間でも未対応番号と不正な符号化をロード時に拒否する | `{WasmFCSubset}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-WASM-61 | 飽和変換のNaN・無限大 | f32/f64のNaN、`+∞`、`-∞` | 8変換命令を実行 | NaNは0、正の無限大は整数上限、負の無限大はsigned下限またはunsigned 0。変換trapなし | `{WasmFCSubset}` |
 | TEST-WASM-62 | 飽和変換のsigned境界 | i32/i64 signed変換先の下限・上限および隣接値 | f32/f64から実行 | 0方向への切り捨て後にsigned範囲へ収まり、範囲外値は下限/上限へ飽和 | `{WasmFCSubset}` |
 | TEST-WASM-63 | 飽和変換のunsigned境界 | i32/i64 unsigned変換先、負の小数を含む | f32/f64から実行 | 負の値は0方向切捨て後に0、上限超過はunsigned最大値へ飽和 | `{WasmFCSubset}` |

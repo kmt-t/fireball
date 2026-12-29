@@ -912,6 +912,20 @@ def admitCall (tail : VirqEntry.Tail) (body : VirqEntry.Body)
   let available := { tail with operands := { tail.operands with used := base } }
   if VirqEntry.admit available body then (true, stack.take base) else (false, stack)
 
+/-- TEST-INTP-80. Given space for the frame and locals, testing the loader's
+    peak once at the prospective base covers exactly the reachable boundaries.
+    The argument suffix is still present when admission is decided. -/
+theorem entry_peak_iff (tail : VirqEntry.Tail) (locals : Nat)
+    (live args : List Word32) (trace : List StackScan.Boundary)
+    (depthOK : tail.depth.used + 1 ≤ tail.depth.limit)
+    (localsOK : tail.locals.used + locals ≤ tail.locals.limit)
+    (valid : live.length ≤ tail.operands.limit) :
+    admitCall tail ⟨locals, StackScan.peak StackScan.words true 0 trace⟩
+        (live ++ args) args.length = (true, live) ↔
+      StackScan.fits StackScan.words (tail.operands.limit - live.length) true trace := by
+  rw [← StackScan.entry_fits_iff _ _ valid]
+  simp [admitCall, VirqEntry.admit_iff, depthOK, localsOK]
+
 theorem refused_call_preserves_stack (tail : VirqEntry.Tail) (body : VirqEntry.Body)
     (live args : List Word32)
     (short : tail.depth.limit < tail.depth.used + 1 ∨
@@ -1006,6 +1020,35 @@ theorem return_dispatch_once (block : ReturnBlock) (caller : Frame) (rest : List
 example : returnDispatch ⟨1, 34, 12⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
     [(⟨0, 1, 34, [34, 8], []⟩, 12, [])] :=
   (return_dispatch_once ⟨1, 34, 12⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl rfl).2.1
+
+/-- TEST-INTP-102. The active words are in increasing address order.
+    Return the new active interval and the number of words relocated.
+    Read the suffix from the original stack even when the ranges overlap. -/
+def compactResult {α : Type} (stack : List α) (base count : Nat) : List α × Nat :=
+  let src := stack.length - count
+  if count = 0 then (stack.take base, 0)
+  else if src = base then (stack, 0)
+  else (stack.take base ++ stack.drop src, count)
+
+theorem result_words {α : Type} (live extra results : List α) :
+    compactResult (live ++ extra ++ results) live.length results.length =
+      (live ++ results, if extra.isEmpty then 0 else results.length) := by
+  cases extra <;> cases results <;> simp [compactResult, -List.append_assoc]
+  simp
+
+/-- The physical stack after compaction agrees with the top-first guest
+    continuation. The caller's live words and the result order are preserved. -/
+theorem compact_return (caller : Frame) (rest : List Frame) (extra results : List Nat) :
+    let stack := caller.operands.reverse ++ extra ++ results.reverse
+    let active := (compactResult stack caller.operands.length results.length).1
+    returnTo results (caller :: rest) = some ({ caller with operands := active.reverse }, rest) := by
+  have h := result_words caller.operands.reverse extra results.reverse
+  simp only [List.length_reverse] at h
+  simp [h, returnTo, -List.append_assoc]
+
+example : compactResult ([5, 99, 7, 42] : List Word32) 1 2 = ([5, 7, 42], 2) := by decide
+example : compactResult ([5, 7] : List Word32) 1 1 = ([5, 7], 0) := by decide
+example : compactResult ([5, 99] : List Word32) 1 0 = ([5], 0) := by decide
 
 /-- M2. The live operand stack is in increasing address order. Copy its argument
     suffix to the start of the new local frame without interpreting float bits. -/

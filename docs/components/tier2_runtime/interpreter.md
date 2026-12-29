@@ -22,7 +22,13 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 
 ## 2. アーキテクチャ分類
 
-Loaderの型解析は関数ごとの最大オペランド高を32bit語単位で記録する。`i64`と`f64`は2語として数える。関数入口は引数をローカルへ移した後のSPに最大高を加え、容量を一度検査する。失敗時は`OPERAND_STACK_CAPACITY`を返し、本体の副作用を実行しない。資源不足時は、従来先に到達したWASM実行時trapより容量trapを優先する。容量が足りる場合のWASM trapの種類と順序は維持する。参照実装（`experiments/tssim`）も同じ入口検査を行う。命令ごとの上限検査と関数途中のJIT trace入口の容量検査は行わず、検証済みスタック遷移を内部契約とする。制御フレーム容量検査は設けない。
+<!-- traceability: {GLOBAL_StrictMemoryLimit} {MultiModule_Support} TEST-INTP-80 -->
+定義済み関数の入口で、[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) が求めた到達可能な命令境界の最大オペランド高を、共有スタックの残容量と一度だけ比較する。単位は 32 ビット語で、`i64` と `f64` は各 2 語を占める。呼出し元の生存値の直後を呼出し先の基点とする。引数と `call_indirect` の選択索引は基点の計算から除き、入口検査に成功してから消費する。
+
+最大高が残容量と等しければ実行できる。超える場合は本体の副作用や本体内の trap に先立って `OPERAND_STACK_CAPACITY` を検出する。入口拒否時の状態保存と vIRQ の扱いは §3.3 に従う。容量が足りる場合は WASM の trap の種類と順序を保つ。
+
+検証済みのスタック遷移を前提とし、通常の push、基本ブロックへの進入、関数途中の JIT トレースへの進入では容量を再検査しない。呼出し先の関数に入るたびに、その関数の最大高を使う。実行時の制御フレーム容量検査は設けない。
+
 <!-- traceability: {META_3TierSeparation} -->
 本コンポーネントは **Tier 2 Runtime** に属する。WASM バイトコードの逐次実行とRuntimeの実行境界を担当する。Tier 3 JIT拡張は選択可能なプラグインとして接続し、固定長トレース記述子を介して共有実行コンテキスト上で協調する。
 
@@ -70,7 +76,7 @@ graph TD
     Loc0 -- "下から上へ成長" --> Loc1
     Frame0 -- "下から上へ成長" --> Frame1
 ```
-2本の値領域は互いに独立した固定容量バッファであり、それぞれ自身の容量に対してオーバーフローを検知する。関数実行記述子領域は値領域とは別に容量を検査する。`オペランドスタック`は関数呼び出しを跨いで連続するため、戻り値を呼出元へコピーする必要がない。呼出先の戻り値は共有`オペランドスタック`に残り、関数復帰処理が記述子を破棄して呼出元の実行を再開する。
+オペランド、ローカル、関数呼出し記述子の各領域は独立した固定容量バッファであり、入口でそれぞれの残容量を検査する。ゲスト関数間では同じオペランドスタックを共有し、呼出し元の生存値の直後に結果語を残す。復帰時の移動条件は §3.3 に従う。
 
 ### 3.3 主要なクラス・構造体・配列・定数
 <!-- traceability: TEST-INTP-92 -->
@@ -219,7 +225,12 @@ CallFrameには呼出しごとに変わるポインタと復帰情報だけを�
 
 逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
 
-結果wordは対象stack baseへの復元時に保持する。`{StaticBranchResultPreserve}` <!-- definition: {StaticBranchResultPreserve} -->
+結果語はスタック頂点から復元先の基点へ、語順とビット列を保って引き継ぐ。分岐では注釈の指す位置、ゲスト関数から呼出し元への復帰では呼出し先のオペランド基点を復元先とする（{StaticBranchResultPreserve}）。 <!-- definition: {StaticBranchResultPreserve} -->
+<!-- traceability: {SharedOperandStack} TEST-INTP-102 -->
+
+- 結果がない場合、または結果列の先頭が復元先と一致する場合は、語を移動しない。
+- 復元先と結果列の間に不要な中間値がある場合は、結果語だけを復元先へ詰める。移動元と移動先が重なる場合も、移動前の結果列を保持する。
+- 復元先より下の生存値を保ち、`sp` を復元先に結果語数を加えた位置に設定する。関数ラベルへの分岐で復元済みなら、復帰処理で再度移動しない。
 
 共有値領域の巻き戻しは保存位置へのSP更新で行い、要素ごとのpopを繰り返さない。`{GOTCHA-INTP-16}` <!-- definition: {GOTCHA-INTP-16} -->
 
@@ -237,10 +248,11 @@ flowchart TD
     Start([br / br_if / br_table]) --> Test{br_ifの条件が真か}
     Test -- 偽 --> Fallthrough[次命令へ進む]
     Test -- 真または無条件 --> Edge[注釈済みtarget block・stack base・結果word数を取得]
-    Edge --> Save[stack頂点の結果wordを退避]
-    Save --> Restore[SPをtarget stack baseへ戻す]
-    Restore --> Copy[結果wordを復元]
-    Copy --> Target{targetは関数復帰か}
+    Edge --> Move{結果があり、復元先と結果列の先頭が異なるか}
+    Move -- はい --> Copy[結果語だけを復元先へ移動]
+    Move -- いいえ --> Restore[SPを復元先と結果語数から確定]
+    Copy --> Restore
+    Restore --> Target{targetは関数復帰か}
     Target -- はい --> Return[関数復帰]
     Target -- いいえ --> Dispatch[target BasicBlockからdispatch]
 ```
@@ -302,7 +314,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 深さ相対の分岐命令は、Loader注釈に記録したtarget block index、stack base word数、結果word数を読む。
   - Runtime APIは注釈値からoperand stackを復元し、対象BasicBlockへ遷移する。実行時に制御frameを探さない（`{JitTerminalBranchEdge}`）。
 - **スタック Pruning (Label Arity対応)**:
-  - `br` 命令等の実行時、ジャンプ先の復帰情報に記録された結果個数に基づき、スタック上のオペランドを残してスタック長を保存済みスタック長まで巻き戻す。
+  - `br` 命令等の実行時、§3.3 のスタック復元規則に従って分岐先の基点と結果語数から `sp` を確定する。
 - **JIT実行構成**:
   - TypeScript 参照実装は実行中の位置を `ExecutionContext` に直接保持する。ハンドラの反復と未連結トレース間の反復で末尾継続を表し、ネイティブのレジスタ退避回数はモデル化しない。
   - `NativeInterpreter.call()` は JIT の有無にかかわらず同じ実行ステップを使う。RuntimeEngine は実行境界まで Interpreter を進める。JIT キャッシュの管理は Tier 3 が担う。
@@ -511,7 +523,7 @@ flowchart TD
     E -->|はい| F[選択した関数を呼ぶ]
 ```
 
-import/host呼出し、グローバル、リニアメモリの各命令で外部状態を扱う場合は、共有状態を同期してInterpreter/RuntimeEngine境界へ委譲する。制御移動を終える命令の遷移先はRuntime APIが確定する。基本ブロック進入処理はその状態を使用し、到達PCを比較して次のBasicBlockを選び直さない。`stack_limit` はオペランドスタックの終端を指し、push操作は次の空き位置がその上限を越えないことをポインタ比較で確認する。
+import/host呼出し、グローバル、リニアメモリの各命令で外部状態を扱う場合は、共有状態を同期してInterpreter/RuntimeEngine境界へ委譲する。制御移動を終える命令の遷移先はRuntime APIが確定する。基本ブロック進入処理はその状態を使用し、到達PCを比較して次のBasicBlockを選び直さない。オペランドスタックの容量検査は §2 に従う。
 
 ### 5.2 URI/IPCインターフェース
 <!-- traceability: {META_RecoveryStrategy} -->
@@ -542,7 +554,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 ### 6.3 安全性制約と方策
 <!-- traceability: {META_FaultIsolation} {MemoryBoundaryCheck} {NonThrowingTrapContract} -->
 - **目標**: ゲストの暴走を確実に隔離する。
-- **方策**: `sp_boundary` と `memory_size` による境界チェックを実施する。不正な引数、未初期化状態、無効なフレーム、範囲外の内部状態、ホストAPI引数、設定、所有権、実装環境の前提の違反は、回復せず `assert` で停止する（{AssertTrapSeparation}）。`assert` で停止した契約違反は、WASM の trap として報告しない。 <!-- definition: {AssertTrapSeparation} --> COOS協調境界での `interrupt-event` 保留処理により安全な割り込み処理を行う。
+- **方策**: スタックは関数入口で残容量を検査し、リニアメモリはアクセス時に有効範囲を検査する。不正な引数、未初期化状態、無効なフレーム、範囲外の内部状態、ホストAPI引数、設定、所有権、実装環境の前提の違反は、回復せず `assert` で停止する（{AssertTrapSeparation}）。`assert` で停止した契約違反は、WASM の trap として報告しない。 <!-- definition: {AssertTrapSeparation} --> COOS協調境界での `interrupt-event` 保留処理により安全な割り込み処理を行う。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -552,7 +564,11 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.1 スタック領域・命令幅・関数復帰の不変条件
 
-オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。分岐 edge による stack 復元および関数復帰時の結果保持を保証し、`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
+オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.entry_peak_iff` は、呼出し深さとローカル容量が足りるとき、引数を除いた基点での入口検査と、到達可能な全命令境界で語数が残容量に収まる条件との同値性を示す。復号済みの制御フローと型列を前提とし、Loader の算出値と拒否時の副作用は `TEST-LOAD-33` と `TEST-INTP-80` で照合する。
+
+`GuestCall.result_words` は生存値・不要な中間値・結果語の順に並ぶスタックについて、復元後の語列と移動語数を示す。`GuestCall.compact_return` は復元した語列が呼出し元の論理スタックと一致することを示す。実際の復帰経路と移動の有無は `TEST-INTP-102` で照合する。
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
@@ -623,7 +639,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 - **決定事項**:
   オペランドスタックを独立した固定容量バッファ（`オペランドスタック`）へ分離する。コールチェーン全体を1本の連続スタックとして貫く。
 - **根拠とトレードオフ**:
-  1. **戻り値コピーの完全排除**: 呼び出し先の頂点は呼び出し元の頂点の直後に位置する。関数復帰時、結果値はすでに呼び出し元が継続すべき位置に存在する。
+  1. **戻り値の移動を必要な場合に限る**: 通常の関数末尾では結果がすでに復元先にある。明示的な `return` などで中間値が残る場合は §3.3 の復元規則を適用する。
   2. **コールフレーム構造の縮小**: オフセット計算が静的になり、フレーム構造体を縮小できる。
   3. **独立した境界検査**: 2本の値スタックが独立してオーバーフローを検知する。
   4. **メモリ予算のトレードオフ**: バッファが分かれるため個別の容量設計を要するが、安全性を優先する。
@@ -634,6 +650,6 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 
 制御ブロックの対応終端と分岐edgeはLoaderが一度解決する。branch recordにはtarget block index、target stack base word数、保持する結果word数を保存する。`br_table`はdefaultを含む全targetについて同じrecord形式を持つ。関数ラベルは無効block indexで表し、関数結果word数を保持する。`if`の偽辺と`else`の継続先もblock indexで記録する。
 
-Interpreterは各block/loop/ifに実行時ControlFrameを積まない。分岐時はstack頂点の結果wordを最大2語退避し、CallFrameの`operand_stack_base`とrecordのstack baseから復元先を求め、残余stackを一度に切り詰める。JIT traceは同じInterpreter annotation recordを参照し、WASM PCとblock indexの一致を検査する。`frame_depth`はJIT連結の静的 nesting metadataとして維持し、実行時制御スタックのサイズには使わない。
+Interpreterは各block/loop/ifに実行時ControlFrameを積まない。分岐時は関数の `current_operand_stack_base` と record の stack base から復元先を求め、§3.3 の規則で結果語を保持する。JIT traceは同じInterpreter annotation recordを参照し、WASM PCとblock indexの一致を検査する。`frame_depth`はJIT連結の静的 nesting metadataとして維持し、実行時制御スタックのサイズには使わない。
 
 制御ネストの上限、branch target、stack base、結果word数はLoaderの検証で保証する。WASM operand型検証済みの入力ではbranch recordが型と一致する。テストはblock/loop/if、else、`br`/`br_if`/`br_table`、結果値保持、関数return、call nesting、JIT連結、およびWASM trap suiteを確認する。`guards=False`の形式検証変異は不正target、stack base不整合、結果値消失を反証する。

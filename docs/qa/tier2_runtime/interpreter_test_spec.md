@@ -61,7 +61,8 @@
 | TEST-INTP-95 | 拒否した命令の状態保存 | 間接呼出しの範囲外・未初期化・型不一致・入口容量不足、コピー元または書込み先の範囲外 | 命令直前とトラップ直後に実行状態と RSP の `p0`・`p1`・`p3` を比較する | 原因と障害 PC が正しく、命令位置・注釈位置・基本ブロック・オペランド全語・ローカル・メモリが変わらない | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[interpreter.md](docs/components/tier2_runtime/interpreter.md) |
 | TEST-INTP-98 | 正常復帰時のJIT観測 | RPNの有無、直接・間接・別モジュール・ホスト呼出し、明示yield、IPC待ち、trap、終了 | 復帰先で戻り値を保持しながらローカル値を更新する。中断中と復帰後の履歴を比較し、コンパイル後に再実行する | 完了ごとに復帰先のブロック番号とPCを一度だけ記録する。常駐後はtraceを一度実行し、戻り値とローカル値の和は42になる。中断中・trap・終了では復帰先を観測・実行しない | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`GuestCall.return_dispatch_once` |
 | TEST-INTP-101 | 直接連結できない常駐トレースへの進入 | 連続する 2 ループを常駐させ、連結上限を 0 にする。RPN 有無の両方で命令計数を有効にする | 初回進入から 2 本目の後方辺 8 回で yield し、再開する | 中断までの進入は 2 回。2 本目の PC・注釈位置・スタック位置を保持し、累計値は 81。再開後の値は 91、進入は計 3 回、直接連結は 0 回 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)・[interpreter.md](docs/components/tier2_runtime/interpreter.md) §7.1.3 |
-| TEST-INTP-80 | 関数入口のオペランド容量検査 | 最大値数をi64で渡す入口とネストした呼出し、混在幅の最大高、呼出し元の生存値、呼出し先の引数、先行trapとglobal更新を持つ関数 | 参照実装とネイティブ実装で最大値数のトップレベル引数・ネスト呼出し、および十分な容量と不足する容量を実行する | `FB_CONF_MAX_VALUE_STACK` 個のi64引数は各2 wordで格納される。トップレベル引数の符号化と呼出し先の引数の転送は最大2 × `FB_CONF_MAX_VALUE_STACK` wordに収まる。入口SPは引数を除いて一度検査し、不足時は本体の副作用と先行WASM trapより容量trapを優先する。十分な容量では本体を実行し、先行するglobal更新と元のWASM trapを観測する。trap後の副作用を実行しない | `interpreter.md`、`experiments/lean4/` |
+| TEST-INTP-80 | 定義済み関数の入口での容量検査 | 呼出し深さとローカル容量を確保する。最大個数の i64 引数、混在幅の値、呼出し元の生存値を用意する | 直接・間接呼出しで最大高と残容量が等しい場合と 1 語不足する場合を比較する。先行する global 更新や trap、到達不能区間も含める。通常の push と関数途中の JIT 進入に再検査がないことを確認する | `FB_CONF_MAX_VALUE_STACK` 個の i64 引数は各 2 語を使う。引数と選択索引を除いた基点で一度検査する。残容量が足りれば元の副作用と trap の順序を保つ。不足時は引数・索引・生存値を保持し、本体の実行前に容量 trap となる | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §2、`TEST-LOAD-33`、`FORMAL-INTP-11` |
+| TEST-INTP-102 | 復帰時の結果語の移動 | 呼出し元に 5 を残し、呼出し先で結果の下に不要な 99 を置く場合と置かない場合を用意する | 関数末尾の `end`、明示的な `return`、関数ラベルへの `br` で、復帰前後の有効な語列、SP、移動した語数を照合する。結果なしと 1 語・2 語の結果を含める | 通常の末尾では移動しない。結果なしの早期復帰は 5 だけを残し、移動は 0 語。`[5, 99, 7]` は 1 語移動して `[5, 7]` になる。移動範囲が重なる `[5, 99, 7, 42]` は 2 語移動して `[5, 7, 42]` になる。分岐で復元済みなら二度移動しない | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、`FORMAL-INTP-12` |
 | TEST-INTP-81 | 意味別整数型とBasicBlock index ABI | 16bit BasicBlock indexを持つロード済みmodule | ABI構造体の型と論理契約を検査し、tssimとネイティブの注釈済みindex遷移を確認する | `wasm_pc_t`と`code_ip_t`はu32、block/local indexはu16、8bit word/depth/widthは上限内である。遷移先のブロックと実行状態は同じBasicBlock番号・PCを示す。Native ModuleExecutionViewにPC検索配列を持たない | `integer_types.hxx`, `interpreter_abi.hxx` |
 
 ### ラベルアリティ・スタックプルーニング (`prune_stack`)
@@ -208,6 +209,8 @@
 | FORMAL-INTP-08 | `br_if` 偽側の継続先・PC・注釈位置の一致と条件より下の全語の保存 | `Tier2.Branch.false_fallthrough` | `sorry` なしで証明成立 |
 | FORMAL-INTP-09 | 逐次実行でループ先頭に達したときの基本ブロック参照の更新、オペランド列の保存、重複ディスパッチの防止 | `Tier2.Branch.loop_entry_once` | `sorry` なしで証明成立 |
 | FORMAL-INTP-10 | 完了までの待機、結果語を渡した後の一度限りの復帰先ディスパッチ、最上位での通知抑止 | `Tier2.GuestCall.return_dispatch_once` | `sorry` なしで証明成立 |
+| FORMAL-INTP-11 | 引数を除いた基点での入口検査と到達可能な全境界での容量条件の同値性、拒否時の語列保存 | `Tier2.GuestCall.entry_peak_iff`、`Tier2.GuestCall.refused_call_preserves_stack` | `sorry` なしで証明成立 |
+| FORMAL-INTP-12 | 生存値と結果語の順序、移動語数、論理的な関数復帰との一致 | `Tier2.GuestCall.result_words`、`Tier2.GuestCall.compact_return` | `sorry` なしで証明成立 |
 
 ## 3. テスト検証実績と網羅状況
 

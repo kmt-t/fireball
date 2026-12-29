@@ -187,19 +187,20 @@ test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by 
   const block = memory.allocateShared(runtime, 32);
   assert.ok(block.ok);
   const h = block.value.handle;
-  assert.ok(memory.revokeShared(runtime, h).ok);
+  const loan = memory.lendShared(runtime, block.value);
+  assert.ok(loan.ok);
   for (const id of [0, runtime, server]) assert.deepEqual(memory.claimShared(id, h), invalid);
-  assert.deepEqual(memory.grantShared(0, h), invalid);
-  assert.deepEqual(memory.releaseShared(0, h), invalid);
-  assert.deepEqual(memory.revokeShared(0, h), invalid);
+  assert.deepEqual(loan.value.grant(0), invalid);
+  assert.deepEqual(memory.releaseShared(0, block.value), invalid);
+  assert.deepEqual(memory.lendShared(0, block.value), invalid);
   assert.deepEqual(memory.allocateShared(0, 32), invalid);
-  const granted = memory.grantShared(server, h);
+  const granted = loan.value.grant(server);
   assert.ok(granted.ok);
   assert.deepEqual(memory.claimShared(runtime, h), invalid);
   assert.deepEqual(memory.claimShared(server, h), invalid);
-  assert.ok(memory.claimShared(server, granted.value.handle).ok);
-  assert.ok(memory.releaseShared(server, granted.value.handle).ok);
-  assert.deepEqual(memory.claimShared(server, granted.value.handle), invalid);
+  const claimed = memory.claimShared(server, granted.value);
+  assert.ok(claimed.ok && memory.releaseShared(server, claimed.value).ok);
+  assert.deepEqual(memory.claimShared(server, granted.value), invalid);
 });
 
 test("TEST-COOS-05: conflicting select leaves no partial registration", () => {

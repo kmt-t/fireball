@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { assertPowerOfTwoU32 } from "./types.ts";
+import { IdBitmap } from "./id_bitmap.ts";
+import { LoanIds } from "./loan_ids.ts";
+import { assertPowerOfTwoU32, assertTaskCapacity, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -37,6 +39,7 @@ export interface SystemConfig {
   readonly maxRouterServices: number;
   readonly routerRoleMatrix: readonly RoleMatrixEdge[];
   readonly maxShmBlocks: number;
+  readonly maxLoanIds: number;
   readonly shmPoolBytes: number;
   readonly maxShmPages: number;
   readonly runtimeArenaBytes: number;
@@ -185,6 +188,10 @@ export function runtimeArenaStride(cfg: SystemConfig): number {
 
 export const DEVICE_PAGE_BYTES = 4096;
 
+function concurrentShmBlocks(cfg: Pick<SystemConfig, "maxShmBlocks" | "shmPoolBytes">): number {
+  return Math.min(cfg.maxShmBlocks, cfg.shmPoolBytes);
+}
+
 /** Fireball.Tier2.AddressSpace.Stage3.Capacity: no RAM charge for unmapped gaps. */
 export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks" | "maxShmPages" | "vsocPassthroughBase">) {
   const { shmPoolBytes: bytes, maxShmBlocks: blocks, maxShmPages, vsocPassthroughBase: base } = cfg;
@@ -194,7 +201,7 @@ export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks
   const passthroughPages = Number(base !== 0); // TS platform exposes one optional page.
   assert.ok(Number.isInteger(blocks) && blocks >= 0 && blocks + 1 + passthroughPages <= 4096,
     "Stage 3 memory IDs exhausted");
-  const k = Math.min(blocks, bytes);
+  const k = concurrentShmBlocks(cfg);
   const shmPages = k === 0 ? 0 : k + Math.floor((bytes - k) / DEVICE_PAGE_BYTES);
   // With at most k-1 old blocks there are at most k gaps. A failed request
   // for n pages would leave at most n-1 pages in each of those gaps.
@@ -214,16 +221,28 @@ export function validateProfileLimits({ maxModules, maxFunctions }: ProfileLimit
     "Profiler requires positive FB_CONF_MAX_MODULES × FB_CONF_MAX_FUNCTIONS <= 65536");
 }
 
+export function validateHalIds(maxInterfaces: number, maxPollables: number): void {
+  // This resolver wires stdout, stdin and two clocks.
+  assert.ok(Number.isInteger(maxInterfaces) && maxInterfaces >= 4 && maxInterfaces <= 255,
+    "FB_CONF_HAL_MAX_DEVICES must be 4..255 for stdio");
+  assert.ok(Number.isInteger(maxPollables) && maxPollables >= 1 && maxPollables <= 0xffff,
+    "FB_CONF_HAL_MAX_POLLABLES must be 1..65535");
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   if (cfg.features.enableProfiler) validateProfileLimits(cfg);
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
-  assert.ok(Number.isInteger(cfg.maxTasks) && cfg.maxTasks >= 1 && cfg.maxTasks <= 254, "FB_CONF_MAX_TASKS must be 1..254");
+  assertTaskCapacity(cfg.maxTasks);
   assertPowerOfTwoU32(cfg.vmmioTlbEntries, "FB_CONF_VMMIO_TLB_ENTRIES");
   assertPowerOfTwoU32(cfg.logBufferSize, "FB_CONF_LOG_BUFFER_SIZE");
   assertPowerOfTwoU32(cfg.observabilityRingCapacity, "observabilityRingCapacity");
   assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
   const vmmio = planVmmio(cfg);
+  validateHalIds(cfg.maxHalInterfaces, cfg.maxHalPollables);
+  assert.ok(Number.isInteger(cfg.maxLoanIds) && cfg.maxLoanIds <= 0xffff &&
+    cfg.maxLoanIds >= concurrentShmBlocks(cfg) + 1,
+    "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
   assert.ok(
     cfg.operandStackWords >= cfg.maxValueStack * 2,
     "FB_CONF_INTERP_OPSTACK_SIZE words must be >= 2 * FB_CONF_MAX_VALUE_STACK",
@@ -257,6 +276,10 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   const heaps = planTaskHeaps(cfg);
   if (cfg.profileName === "embedded-default") {
     const nonJitStaticBytes =
+      LoanIds.storageBytes(cfg.maxLoanIds) + IdBitmap.bytes(cfg.maxTasks) +
+      IdBitmap.bytes(cfg.maxHalInterfaces) + IdBitmap.bytes(cfg.maxHalPollables) +
+      // Per-slot u64 deadlines and u16 generations, rounded to word alignment.
+      cfg.maxHalPollables * 8 + Math.ceil(cfg.maxHalPollables / 2) * 4 +
       cfg.maxGuestVms * (
         cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
         vmmio.pteBytes + 160 + cfg.maxCallDepth * 48 + 8
@@ -330,6 +353,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     maxRouterServices: readInt(raw, "maxRouterServices", 1),
     routerRoleMatrix: readRoleMatrix(raw, "routerRoleMatrix"),
     maxShmBlocks: readInt(raw, "maxShmBlocks", 1),
+    maxLoanIds: readInt(raw, "maxLoanIds", 1),
     shmPoolBytes: readInt(raw, "shmPoolBytes", 0),
     maxShmPages: readInt(raw, "maxShmPages", 1),
     runtimeArenaBytes: readInt(raw, "runtimeArenaBytes", 64),
@@ -392,7 +416,7 @@ export function loadSystemConfig(configPath?: string): SystemConfig {
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig();
 
 /** The plan owns each reservation. A numeric ID alone cannot claim one. */
-export interface FixedTaskSlot { readonly id: number }
+export interface FixedTaskSlot { readonly id: TaskId }
 
 export function planTasks(config: SystemConfig, serviceCount: number) {
   if (!Number.isSafeInteger(serviceCount) || serviceCount < 0) throw new RangeError("Invalid service count");

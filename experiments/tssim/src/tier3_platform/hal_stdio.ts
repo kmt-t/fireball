@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import type { FixedTaskSlot } from "../tier1_core/config.ts";
+import { IdBitmap } from "../tier1_core/id_bitmap.ts";
+import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
+import { DEFAULT_SYSTEM_CONFIG, validateHalIds, type FixedTaskSlot } from "../tier1_core/config.ts";
 import { fnv1a32, MutableFlatMapStorage, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcMessage, IpcRouter, RequestFields } from "../tier1_interface/ipc.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
-import type { BufferDirection, HalBufferPhase, HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
+import type { BufferDirection, DeviceHandle, HalBufferPhase, HalBufferSlice, HalResolver, PollableHandle } from "../tier2_runtime/hal.ts";
 import { HAL_DYNAMIC_BASE, VMMIO_PAGE_SIZE, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
 const HAL_CLOCK_MONOTONIC = 3;
@@ -46,7 +48,7 @@ const SUPPORTED_HAL_CMDS: readonly number[] = [
 
 export interface HalDeviceInfo {
   readonly uri: string;
-  readonly handle: number;
+  readonly handle: DeviceHandle;
   readonly role: SecurityRole;
   readonly implemented: boolean;
 }
@@ -88,12 +90,19 @@ const UNIMPLEMENTED_HAL_URIS: readonly { readonly uri: string; readonly role: Se
 
 interface HalInterfaceEntry {
   readonly uri: string;
-  readonly handle: number;
+  readonly handle: DeviceHandle;
 }
 
 const DEFAULT_MAX_POLL_WAIT_NS = 5_000_000n;
 
+type PollableId = number;
+
+interface Subscription {
+  readonly deadline: bigint;
+}
+
 interface BufferLoan {
+  readonly id: LoanId;
   readonly slot: BufferSlot;
   readonly owner: TaskId;
   readonly direction: BufferDirection;
@@ -122,28 +131,30 @@ export class StdioHalResolver implements HalResolver {
   private readonly slots: BufferSlot[];
   private readonly bufferSize: number;
   #loan?: BufferLoan;
-  #handle = 1;
-  private readonly pollables: (bigint | undefined)[];
-  private readonly pollableGens: Uint32Array;
-  private readonly freePollables: number[] = [];
+  readonly #loanIds: LoanIds;
+  private readonly pollables: (Subscription | undefined)[];
+  private readonly pollableGens: Uint16Array;
+  readonly #pollIds: IdBitmap;
   private readonly streamClosed: boolean[] = [false, false, false, false, false];
   private readonly interfaces: MutableFlatMapStorage<HalInterfaceEntry[]>;
   private readonly deviceRegistry: HalDeviceInfo[] = [];
   readonly uartRings = new UartRingPair(64);
-  private readonly maxInterfaces: number;
-  private interfaceCount = 0;
+  readonly #deviceIds: IdBitmap;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
   private channelBase?: ChannelId;
   private readonly pendingPollWaits: {
     readonly ipc: IpcRouter;
     readonly msg: IpcMessage;
-    readonly pollHandle: number;
-    readonly deadline: bigint;
+    readonly slot: number;
+    readonly subscription: Subscription;
   }[] = [];
-  constructor(maxBuffers = 4, bufferSize = 256, maxPollables = 8, maxInterfaces = 8) {
+  constructor(maxBuffers = 4, bufferSize = 256, maxPollables = DEFAULT_SYSTEM_CONFIG.maxHalPollables,
+              maxInterfaces = DEFAULT_SYSTEM_CONFIG.maxHalInterfaces, loanIds = new LoanIds(DEFAULT_SYSTEM_CONFIG.maxLoanIds)) {
+    validateHalIds(maxInterfaces, maxPollables);
+    this.#loanIds = loanIds;
     this.bufferSize = bufferSize;
-    this.maxInterfaces = maxInterfaces;
+    this.#deviceIds = new IdBitmap(maxInterfaces);
     assert.ok(Number.isInteger(maxBuffers) && maxBuffers >= 1 && maxBuffers <= 255);
     assert.ok(Number.isInteger(bufferSize) && bufferSize >= 1 && bufferSize <= VMMIO_PAGE_SIZE);
     this.slots = Array.from({ length: maxBuffers }, (_, i) => ({
@@ -151,20 +162,20 @@ export class StdioHalResolver implements HalResolver {
       bytes: new Uint8Array(bufferSize),
       offset: i * bufferSize,
     }));
-    this.pollables = new Array<bigint | undefined>(maxPollables).fill(undefined);
-    this.pollableGens = new Uint32Array(maxPollables).fill(1);
-    for (let i = maxPollables - 1; i >= 0; i -= 1) this.freePollables.push(i);
+    this.pollables = new Array<Subscription | undefined>(maxPollables).fill(undefined);
+    this.pollableGens = new Uint16Array(maxPollables).fill(1);
+    this.#pollIds = new IdBitmap(maxPollables);
     this.interfaces = new MutableFlatMapStorage<HalInterfaceEntry[]>(maxInterfaces);
-    this.registerInterface("fireball://hal/stdout/0", 1);
-    this.registerInterface("fireball://hal/stdin/0", 2);
-    this.registerInterface("fireball://hal/clock/monotonic/0", HAL_CLOCK_MONOTONIC);
-    this.registerInterface("fireball://hal/clock/realtime/0", HAL_CLOCK_REALTIME);
     this.deviceRegistry.push(
       { uri: "fireball://hal/stdout/0", handle: 1, role: "hal_stdout", implemented: true },
       { uri: "fireball://hal/stdin/0", handle: 2, role: "hal_stdout", implemented: true },
       { uri: "fireball://hal/clock/monotonic/0", handle: HAL_CLOCK_MONOTONIC, role: "hal_timer", implemented: true },
       { uri: "fireball://hal/clock/realtime/0", handle: HAL_CLOCK_REALTIME, role: "hal_timer", implemented: true },
     );
+    for (const dev of this.deviceRegistry) {
+      Object.freeze(dev);
+      this.registerInterface(dev.uri, dev.handle);
+    }
   }
 
   /**
@@ -244,15 +255,17 @@ export class StdioHalResolver implements HalResolver {
     let earliest: bigint | null = null;
     for (let i = this.pendingPollWaits.length - 1; i >= 0; i -= 1) {
       const pw = this.pendingPollWaits[i]!;
-      const chk = this.pollCheck(pw.pollHandle);
-      if (!chk.ok) {
+      // A wrapped generation may name a different subscription in this slot.
+      if (pw.msg.cancelled) {
+        this.pendingPollWaits.splice(i, 1);
+      } else if (this.pollables[pw.slot] !== pw.subscription) {
         this.pendingPollWaits.splice(i, 1);
         pw.ipc.replyMessage(pw.msg, 28);
-      } else if (chk.value) {
+      } else if (process.hrtime.bigint() >= pw.subscription.deadline) {
         this.pendingPollWaits.splice(i, 1);
         this.replyHalValue(pw.ipc, pw.msg, 1n);
-      } else if (earliest === null || pw.deadline < earliest) {
-        earliest = pw.deadline;
+      } else if (earliest === null || pw.subscription.deadline < earliest) {
+        earliest = pw.subscription.deadline;
       }
     }
     if (earliest !== null) this.coosKernel?.waitUntil(earliest);
@@ -263,7 +276,7 @@ export class StdioHalResolver implements HalResolver {
     return { handle, offset: offset < this.bufferSize ? start + offset : offset, len };
   }
 
-  private beginStreamIpc(device: number, msg: IpcMessage, entries: RequestFields): ((ok: boolean) => void) | undefined {
+  private beginStreamIpc(device: DeviceHandle, msg: IpcMessage, entries: RequestFields): ((ok: boolean) => void) | undefined {
     const cmd = this.readIpcKv(entries, HAL_KV_CMD, -1);
     if (cmd !== HAL_CMD_WRITE && cmd !== HAL_CMD_READ) return;
     // A transfer must be able to return both result words before touching the slot.
@@ -286,7 +299,7 @@ export class StdioHalResolver implements HalResolver {
     };
   }
 
-  private executeStreamIpc(msg: IpcMessage, cmd: number, devHandle: number, handle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
+  private executeStreamIpc(msg: IpcMessage, cmd: number, devHandle: DeviceHandle, handle: number, offset: number, len: number): Result<bigint, RecoveryStrategy> {
     const loan = this.#loan;
     if (!loan || loan.request !== msg) return err("ignore");
     const buffer = this.ipcSlice(handle, offset, len);
@@ -300,16 +313,17 @@ export class StdioHalResolver implements HalResolver {
     return entries.find(key + 0x100_0000) ?? entries.find(key) ?? fallback;
   }
 
-  private handlePollWaitIpc(ipc: IpcRouter, msg: IpcMessage, pollHandle: number): void {
+  private handlePollWaitIpc(ipc: IpcRouter, msg: IpcMessage, pollHandle: PollableHandle): void {
     const slot = this.resolvePollableSlot(pollHandle);
     if (slot === null) { ipc.replyMessage(msg, 28); return; }
-    const deadline = this.pollables[slot]!;
+    const subscription = this.pollables[slot]!;
+    const { deadline } = subscription;
     if (process.hrtime.bigint() >= deadline) { this.replyHalValue(ipc, msg, 1n); return; }
-    this.pendingPollWaits.push({ ipc, msg, pollHandle, deadline });
+    this.pendingPollWaits.push({ ipc, msg, slot, subscription });
     this.coosKernel?.waitUntil(deadline);
   }
 
-  private resolveNonPollIpc(msg: IpcMessage, cmd: number, devHandle: number, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
+  private resolveNonPollIpc(msg: IpcMessage, cmd: number, devHandle: DeviceHandle, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
     if (cmd === HAL_CMD_CLOCK_SUBSCRIBE) {
       return this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)));
     }
@@ -444,28 +458,21 @@ export class StdioHalResolver implements HalResolver {
     return new TextDecoder("utf-8").decode(merged);
   }
 
-  registerInterface(uri: string, handle: number): void {
+  registerInterface(uri: string, handle: DeviceHandle): void {
     const key = fnv1a32(uri);
     const bucket = this.interfaces.find(key);
-    if (bucket) {
-      for (let i = 0; i < bucket.length; i += 1) {
-        if (bucket[i]!.uri === uri) {
-          bucket[i] = { uri, handle };
-          return;
-        }
-      }
-      if (this.interfaceCount >= this.maxInterfaces) throw new Error("StdioHalResolver interface capacity exceeded");
-      bucket.push({ uri, handle });
-      this.interfaceCount += 1;
+    const existing = bucket?.find(entry => entry.uri === uri);
+    if (existing) {
+      assert.equal(existing.handle, handle, "HAL URI already bound");
       return;
     }
-    if (this.interfaceCount >= this.maxInterfaces || !this.interfaces.insert(key, [{ uri, handle }])) {
-      throw new Error("StdioHalResolver interface capacity exceeded");
-    }
-    this.interfaceCount += 1;
+    assert.ok(this.#deviceIds.reserve(handle), "HAL device handle already bound");
+    // The map has as many entries as valid IDs. Hash collisions share a bucket.
+    if (bucket) bucket.push({ uri, handle });
+    else assert.ok(this.interfaces.insert(key, [{ uri, handle }]));
   }
 
-  getInterface(uri: string): Result<number, RecoveryStrategy> {
+  getInterface(uri: string): Result<DeviceHandle, RecoveryStrategy> {
     const bucket = this.interfaces.find(fnv1a32(uri));
     if (bucket) {
       for (let i = 0; i < bucket.length; i += 1) {
@@ -481,10 +488,15 @@ export class StdioHalResolver implements HalResolver {
     const slot = this.slots[slotIndex];
     if (!Number.isInteger(slotIndex) || !slot || (direction !== "tx" && direction !== "rx")) return err("ignore");
     if (this.#loan) return err("retry");
+    const id = this.#loanIds.acquire();
+    if (id === null) return err("retry");
     const update = this.dynamicSpace?.mapHalBuffer(slot.guestBase, slot.bytes, () => this.currentTask() ?? null, direction);
-    assert.ok(update !== false, "Configured HAL mapping invariant failed");
-    this.#loan = { owner, slot, direction, update, phase: direction === "tx" ? "preparing" : "empty", received: false };
-    return ok({ handle: this.#handle, offset: slot.offset, len: this.bufferSize });
+    if (update === false) {
+      this.#loanIds.release(id);
+      assert.fail("Configured HAL mapping invariant failed");
+    }
+    this.#loan = { id, owner, slot, direction, update, phase: direction === "tx" ? "preparing" : "empty", received: false };
+    return ok({ handle: id, offset: slot.offset, len: this.bufferSize });
   }
 
   private setPhase(loan: BufferLoan, phase: HalBufferPhase): void {
@@ -503,22 +515,22 @@ export class StdioHalResolver implements HalResolver {
     if (!loan) return;
     if (this.dynamicSpace) assert.ok(this.dynamicSpace.unmapHalBuffer(loan.owner));
     this.#loan = undefined;
-    this.#handle = ((this.#handle + 1) >>> 0) || 1;
     loan.slot.bytes.fill(0);
+    this.#loanIds.release(loan.id);
   }
 
   unmapBuffer(handle: number): Result<void, RecoveryStrategy> {
     const loan = this.#loan;
-    if (!loan || this.#handle !== handle || loan.owner !== this.currentTask()) return err("ignore");
+    if (!loan || loan.id !== handle || loan.owner !== this.currentTask()) return err("ignore");
     if (loan.phase === "busy") return err("retry");
     this.endLoan();
     return ok(undefined);
   }
 
-  private checkStream(cmd: number, device: number, buffer: HalBufferSlice, length: number,
+  private checkStream(cmd: number, device: DeviceHandle, buffer: HalBufferSlice, length: number,
                       sender: TaskId | undefined, request?: IpcMessage): BufferLoan | null {
     const loan = this.#loan;
-    if (!loan || this.#handle !== buffer.handle || loan.owner !== sender) return null;
+    if (!loan || loan.id !== buffer.handle || loan.owner !== sender) return null;
     if (loan.request !== request || (loan.phase === "busy") !== !!request) return null;
     const tx = loan.direction === "tx";
     if (cmd !== (tx ? HAL_CMD_WRITE : HAL_CMD_READ) || device !== (tx ? 1 : 2) || this.streamClosed[device]) return null;
@@ -531,12 +543,12 @@ export class StdioHalResolver implements HalResolver {
       length <= buffer.len && start >= 0 && start + buffer.len <= this.bufferSize;
   }
 
-  streamRead(handle: number, buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
+  streamRead(handle: DeviceHandle, buffer: HalBufferSlice, target: Uint8Array): Result<number, RecoveryStrategy> {
     const loan = this.checkStream(HAL_CMD_READ, handle, buffer, target.byteLength, this.currentTask());
     return loan ? this.streamIo(loan, buffer, target) : err("ignore");
   }
 
-  streamWrite(handle: number, buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
+  streamWrite(handle: DeviceHandle, buffer: HalBufferSlice, source: Uint8Array): Result<number, RecoveryStrategy> {
     const loan = this.checkStream(HAL_CMD_WRITE, handle, buffer, source.byteLength, this.currentTask());
     return loan ? this.streamIo(loan, buffer, source) : err("ignore");
   }
@@ -572,54 +584,55 @@ export class StdioHalResolver implements HalResolver {
     return count;
   }
 
-  streamFlush(handle: number): Result<void, RecoveryStrategy> {
-    return handle >= 1 && handle <= 2 && !this.streamClosed[handle] ? ok(undefined) : err("ignore");
+  streamFlush(handle: DeviceHandle): Result<void, RecoveryStrategy> {
+    return (handle === 1 || handle === 2) && !this.streamClosed[handle] ? ok(undefined) : err("ignore");
   }
 
-  streamClose(handle: number): Result<void, RecoveryStrategy> {
-    if (handle < 1 || handle >= this.streamClosed.length) return err("ignore");
+  streamClose(handle: DeviceHandle): Result<void, RecoveryStrategy> {
+    if (handle !== 1 && handle !== 2) return err("ignore");
     this.streamClosed[handle] = true;
     return ok(undefined);
   }
 
-  clockGetNow(handle: number): Result<bigint, RecoveryStrategy> {
+  clockGetNow(handle: DeviceHandle): Result<bigint, RecoveryStrategy> {
     if (handle === HAL_CLOCK_REALTIME) return ok(BigInt(Date.now()) * 1_000_000n);
     if (handle === HAL_CLOCK_MONOTONIC) return ok(process.hrtime.bigint());
     return err("ignore");
   }
 
-  clockGetResolution(handle: number): Result<bigint, RecoveryStrategy> {
+  clockGetResolution(handle: DeviceHandle): Result<bigint, RecoveryStrategy> {
     if (handle === HAL_CLOCK_REALTIME) return ok(1_000_000n); // Date.now() ticks in ms.
     if (handle === HAL_CLOCK_MONOTONIC) return ok(1n);
     return err("ignore");
   }
 
-  clockSubscribe(nanos: bigint): Result<number, RecoveryStrategy> {
-    const slot = this.freePollables.pop();
-    if (slot === undefined) return err("ignore");
-    this.pollables[slot] = process.hrtime.bigint() + nanos;
-    const gen = this.pollableGens[slot]! & 0xffff;
-    return ok(((gen << 8) | (slot + 1)) >>> 0);
+  clockSubscribe(nanos: bigint): Result<PollableHandle, RecoveryStrategy> {
+    const deadline = process.hrtime.bigint() + nanos;
+    const id: PollableId | null = this.#pollIds.acquire();
+    if (id === null) return err("ignore");
+    const slot = id - 1;
+    this.pollables[slot] = { deadline };
+    return ok(this.pollableGens[slot]! * 0x10000 + id);
   }
 
-  private resolvePollableSlot(handle: number): number | null {
-    const slot = (handle & 0xff) - 1;
-    const gen = (handle >>> 8) & 0xffff;
-    if (slot < 0 || slot >= this.pollables.length || gen === 0) return null;
-    if (this.pollables[slot] === undefined || (this.pollableGens[slot]! & 0xffff) !== gen) return null;
+  private resolvePollableSlot(handle: PollableHandle): number | null {
+    if (!Number.isInteger(handle) || handle <= 0 || handle > 0xffff_ffff) return null;
+    const slot = (handle & 0xffff) - 1;
+    const gen = handle >>> 16;
+    if (this.pollables[slot] === undefined || this.pollableGens[slot] !== gen) return null;
     return slot;
   }
 
-  pollCheck(handle: number): Result<boolean, RecoveryStrategy> {
+  pollCheck(handle: PollableHandle): Result<boolean, RecoveryStrategy> {
     const slot = this.resolvePollableSlot(handle);
     if (slot === null) return err("ignore");
-    return ok(process.hrtime.bigint() >= this.pollables[slot]!);
+    return ok(process.hrtime.bigint() >= this.pollables[slot]!.deadline);
   }
 
-  pollWait(handle: number, maxWaitNs: bigint = DEFAULT_MAX_POLL_WAIT_NS): Result<boolean, RecoveryStrategy> {
+  pollWait(handle: PollableHandle, maxWaitNs: bigint = DEFAULT_MAX_POLL_WAIT_NS): Result<boolean, RecoveryStrategy> {
     const slot = this.resolvePollableSlot(handle);
     if (slot === null) return err("ignore");
-    const deadline = this.pollables[slot]!;
+    const deadline = this.pollables[slot]!.deadline;
     if (process.hrtime.bigint() >= deadline) return ok(true);
     if (this.coosKernel?.getCurrentTask() && this.coosKernel.waitUntil(deadline)) {
       return ok(false);
@@ -632,13 +645,13 @@ export class StdioHalResolver implements HalResolver {
     return ok(process.hrtime.bigint() >= deadline);
   }
 
-  pollDrop(handle: number): Result<void, RecoveryStrategy> {
+  pollDrop(handle: PollableHandle): Result<void, RecoveryStrategy> {
     const slot = this.resolvePollableSlot(handle);
     if (slot === null) return err("ignore");
     this.pollables[slot] = undefined;
     const nextGen = (this.pollableGens[slot]! + 1) & 0xffff;
     this.pollableGens[slot] = nextGen === 0 ? 1 : nextGen;
-    this.freePollables.push(slot);
+    this.#pollIds.release(slot + 1);
     return ok(undefined);
   }
 }

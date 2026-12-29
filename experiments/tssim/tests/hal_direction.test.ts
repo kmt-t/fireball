@@ -147,7 +147,7 @@ test("TEST-HAL-28: cancellation before delivery restores TX and withdraws a prev
   sys.destroy();
 });
 
-test("TEST-HAL-28: exiting with a pending request revokes the mapping before task ID reuse", () => {
+test("TEST-HAL-28: exiting with a pending request revokes the mapping before task and loan ID reuse", () => {
   const { sys, hal, coos, owner, run, read, write, pending } = fixture();
   const tx = run(() => value(hal.mapBuffer(0, "tx")));
   const msg = run(() => {
@@ -160,8 +160,14 @@ test("TEST-HAL-28: exiting with a pending request revokes the mapping before tas
   assert.equal(replacement, owner);
   const rx = run(() => {
     assert.equal(read().ok, false);
+    // Reuse both numbers before the HAL task can observe the cancelled send.
+    for (let i = 1; i < sys.config.maxLoanIds; i++) {
+      const tmp = value(hal.mapBuffer(0, "tx"));
+      value(hal.unmapBuffer(tmp.handle));
+    }
     return value(hal.mapBuffer(0, "rx"));
   });
+  assert.equal(rx.handle, tx.handle);
   assert.ok(coos.runStep());
   run(() => {
     assert.equal(read().ok, false);

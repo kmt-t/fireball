@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { FixedTaskSlot, SystemConfig } from "./config.ts";
+import { IdBitmap } from "./id_bitmap.ts";
 import { RingBuffer } from "./containers.ts";
 import {
   PRINTK_COOS_DUPLICATE_TASK,
@@ -13,6 +14,7 @@ import {
   type PrintkEventSink,
 } from "./printk.ts";
 import {
+  assertTaskCapacity,
   err,
   ok,
   type ChannelAction,
@@ -108,7 +110,7 @@ export class CoosKernel implements CurrentTaskPort {
   private readonly tasks: (Tcb | undefined)[];
   private taskCount = 0;
   readonly #fixed: readonly FixedTaskSlot[];
-  private readonly freeIds: number[];
+  readonly #taskIds: IdBitmap;
   private readonly readyQueue: RingBuffer<TaskId>;
   private readonly channels: ChannelSlot[];
   private readonly interruptQueue: RingBuffer<InterruptEvent>;
@@ -138,6 +140,7 @@ export class CoosKernel implements CurrentTaskPort {
     onTaskTerminated?: (id: TaskId) => void,
     fixed: readonly FixedTaskSlot[] = [],
   ) {
+    assertTaskCapacity(config.maxTasks);
     this.config = config;
     this.printk = printk;
     this.sliceClock = sliceClock;
@@ -148,10 +151,9 @@ export class CoosKernel implements CurrentTaskPort {
     this.tasks = new Array<Tcb | undefined>(config.maxTasks + 1).fill(undefined);
     assert.ok(fixed.length <= config.maxTasks && fixed.every((slot, i) => slot.id === config.maxTasks - i));
     this.#fixed = fixed.slice();
-    this.freeIds = [];
-    for (let id = config.maxTasks - fixed.length; id >= 1; id -= 1) {
-      this.freeIds.push(id);
-    }
+    // Fixed reservations persist across service exits and recovery timers.
+    this.#taskIds = new IdBitmap(config.maxTasks);
+    for (const slot of fixed) this.#taskIds.reserve(slot.id);
     this.channels = Array.from({ length: config.maxChannels }, () => ({
       arrival: 0,
       waiter: null,
@@ -217,7 +219,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
       return err("task_capacity_exceeded");
     }
-    // Check before touching the free list. The TCB is the lifetime of the binding.
+    // Check before reserving an ID. The TCB is the lifetime of the binding.
     if (serviceUri !== undefined) {
       const endpoints = typeof serviceUri === "string" ? [serviceUri] : serviceUri;
       assert.ok(endpoints.length > 0, "Empty service binding");
@@ -243,16 +245,11 @@ export class CoosKernel implements CurrentTaskPort {
         this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_DUPLICATE_TASK, explicitId);
         return err("duplicate_task");
       }
-      if (!reservation) {
-        // An explicitly selected dynamic ID must also leave the free list.
-        const index = this.freeIds.indexOf(explicitId);
-        if (index < 0) return err("duplicate_task");
-        this.freeIds.splice(index, 1);
-      }
+      if (!reservation && !this.#taskIds.reserve(explicitId)) return err("duplicate_task");
       id = explicitId;
     } else {
-      const next = this.freeIds.pop();
-      if (next === undefined) {
+      const next = this.#taskIds.acquire();
+      if (next === null) {
         this.printk.writeEvent(PRINTK_LEVEL_ERROR, PRINTK_COOS_TASK_CAPACITY, this.config.maxTasks, this.taskCount + 1);
         return err("task_capacity_exceeded");
       }
@@ -291,7 +288,7 @@ export class CoosKernel implements CurrentTaskPort {
       return err("task_not_found");
     }
     assert.notEqual(tcb.state, "running", "Cannot kill running task");
-    // A numeric id may be reused as soon as this TCB is removed.
+    // A dynamic ID stays reserved until the exit hook finishes reclamation.
     for (const slot of this.channels) {
       const req = slot.request;
       if (req && (req.sender === tcb || req.receiver === tcb)) this.cancelRequest(slot, req, tcb);
@@ -332,7 +329,7 @@ export class CoosKernel implements CurrentTaskPort {
       this.currentTaskId = null;
     }
     this.#onTaskTerminated?.(id);
-    if (id <= this.config.maxTasks - this.#fixed.length) this.freeIds.push(id);
+    if (id <= this.config.maxTasks - this.#fixed.length) this.#taskIds.release(id);
     return ok(undefined);
   }
 

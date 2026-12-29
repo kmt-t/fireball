@@ -403,10 +403,12 @@ export class IpcRouter {
     const handles = entries.filter((e) => unpackScope(e.typeScope).kind === 2).map((e) => e.value);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
-      const packedGen = handle >>> 16;
-      const liveGen = this.memory.readSharedGeneration(handle);
-      if (handles.indexOf(handle) !== i || this.memory.readSharedOwner(handle) !== owner) return null;
-      if (packedGen !== 0 && (liveGen === null || (liveGen & 0xffff) !== packedGen)) return null;
+      const packedId = handle >>> 16;
+      const liveId = this.memory.readSharedLoanId(handle);
+      // A bare internal slot and its packed selector refer to one allocation.
+      if (handles.findIndex(h => (h & 0xffff) === (handle & 0xffff)) !== i) return null;
+      if (this.memory.readSharedOwner(handle) !== owner) return null;
+      if (packedId !== 0 && liveId !== packedId) return null;
     }
     return handles;
   }
@@ -447,7 +449,7 @@ export class IpcRouter {
     const msg = new RequestMessage(caller.id, channel, entries, shmHandles, this.taskPort.currentOwner(), block);
     this.taskPort.cspRequest(channel, msg, () => {
       if (route.begin) msg.admit(route.begin);
-      msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
+      msg.loans = shmHandles.map((handle) => this.memory.sendSharedIpc(caller.id, handle));
       return (senderAlive, receiver) => {
         msg.cancel();
         for (const { recover } of msg.loans) {
@@ -504,12 +506,12 @@ export class IpcRouter {
       return err("err_invalid_ownership");
     }
     for (let i = 0; i < msg.handles.length; i += 1) {
-      const granted = this.memory.grantShared(receiver, msg.handles[i]!);
+      const granted = msg.loans[i]!.grant(receiver);
       if (!granted.ok) {
         this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 2);
         return err("err_invalid_ownership");
       }
-      msg.replaceHandle(i, granted.value.handle);
+      msg.replaceHandle(i, granted.value);
     }
     msg.grant(this.taskPort.currentOwner());
     return ok(msg);
@@ -543,17 +545,8 @@ export class IpcRouter {
     if (additions.length) message.writeCheckedReply(rows);
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i]!;
-      const revoked = this.memory.revokeShared(caller.id, handle);
-      if (!revoked.ok) {
-        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 5, 3);
-        return "err_invalid_ownership";
-      }
-      const granted = this.memory.grantShared(message.senderId, handle);
-      if (!granted.ok) {
-        this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_INVALID_OWNERSHIP, 3, 3);
-        return "err_invalid_ownership";
-      }
-      message.returnHandle(handle, granted.value.handle);
+      const returned = this.memory.replySharedIpc(caller.id, handle, message.senderId);
+      message.returnHandle(handle, returned);
     }
     message.returnToSender(responseCode);
     this.blockPool.markReclaimable(message.block);

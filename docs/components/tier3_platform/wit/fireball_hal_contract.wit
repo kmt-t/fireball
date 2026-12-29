@@ -30,7 +30,7 @@ interface types {
     }
 
     /// HALバッファプール（vMMIO/DYNAMIC）スライス定義
-    /// handle は今回の貸与を識別する。offset は論理スロット列の先頭からのバイト数。物理配置はドライバが管理する。
+    /// handle は今回の貸与 ID を u16 から u32 にゼロ拡張した値。返却後に再利用できる。offset は論理スロット列の先頭からのバイト数。物理配置はドライバが管理する。
     record hal-buffer-slice {
         handle: u32,
         offset: u32,
@@ -42,7 +42,7 @@ interface types {
 interface resolver {
     use types.{buffer-direction, hal-buffer-slice, operation-result, recovery-strategy-category};
 
-    /// IPC 宛先 URI から通信チャネルハンドルを取得
+    /// IPC 宛先 URI から通信チャネルハンドルを取得。登録中の対応は一意。
     get-interface: func(uri: string) -> result<u32, recovery-strategy-category>;
     /// 選択したドライババッファを COOS の実行中タスクにだけ貸与。実行中タスクがない呼出しは規約違反。
     /// 別スロットも含めて同時貸与は一件。
@@ -61,11 +61,11 @@ interface resolver {
     clock-get-now: func(handle: u32) -> result<u64, recovery-strategy-category>;
     /// クロック分解能を取得する
     clock-get-resolution: func(handle: u32) -> result<u64, recovery-strategy-category>;
-    /// 指定時間後にreadyとなる一回限りのpollableを予約する
+    /// 指定時間後にreadyとなる一回限りのpollableを予約する。生存中の購読は異なるハンドルを持つ。
     clock-subscribe: func(nanos: u64) -> result<u32, recovery-strategy-category>;
     /// 操作完了または入力準備の状態を確認する
     poll-check: func(handle: u32) -> result<bool, recovery-strategy-category>;
-    /// 準備完了まで待機する
+    /// 受理した購読の準備完了まで待機する。破棄後に別の購読で完了させない。
     poll-wait: func(handle: u32) -> result<bool, recovery-strategy-category>;
     /// pollableを破棄して固定スロットを解放する
     poll-drop: func(handle: u32) -> operation-result;

@@ -161,7 +161,11 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 
 TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
 
-TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) は写像の有効性を発行ごとの同一性で判定する。返却時は通知より先に旧写像を失効させ、同期的な写像解除の完了後に領域と番号を解放する。アクセス完了後に物理領域へ作用できる一時参照が残らないことが即時回収の前提となる。遅延操作を含む一般構成には [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の回収待ち条件を適用する。
+TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) では、割当てごとに現在の所有ビューと IPC 移譲を照合する参照を各一つまで保持する。確保時と `claimShared` 成功時に新しい不変オブジェクトを発行する。所有者が確定していてビューが未発行なら Grant 後の初回取得が可能である。直接の参照・返却・再移譲では発行したオブジェクトとの同一性を調べる。Revoke と返却では通知前にその参照を外す。履歴や参照カウンタは持たない。
+
+TS の SHM ハンドルは下位 16 bit にブロック枠、上位 16 bit に貸与 ID を持ち、最上位ビットが立つ場合も符号なし 32 bit 値として扱う。旧ビューの照合に世代カウンタは使わない。IPC の数値は現在の貸与を選ぶ。ルータが全件の検査を終えてから移譲するため、所有ビューを明示取得しないゲストも応答できる。配送と取消しは受理時の移譲に結び付け、同じ割当てを再移譲しても以前の要求から操作させない。FORMAL-MEM-09 の前提と数値の周回は TEST-MEM-34 で確認する。
+
+TS は写像の有効性を発行ごとの同一性で判定する。返却時は通知より先に旧写像を失効させ、同期的な写像解除の完了後に領域と番号を解放する。アクセス完了後に物理領域へ作用できる一時参照が残らないことが即時回収の前提となる。遅延操作を含む一般構成には [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の回収待ち条件を適用する。
 
 検証手順と期待結果は[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)に記載する。同書では、本書で定義する実装上の注意点を検証する。
 

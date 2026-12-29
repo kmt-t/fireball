@@ -46,6 +46,10 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
 
   const entry = { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: shm.value.handle };
+  assert.deepEqual(coos.runAsTask(client.value, () =>
+    ipc.sendMessage(3, [entry, { ...entry, keyId: 2, value: entry.value & 0xffff }])),
+    { ok: false, error: "err_invalid_ownership" });
+  assert.equal(mem.readSharedOwner(entry.value), client.value);
   assert.deepEqual(coos.runAsTask(client.value, () => ipc.sendMessage(3, [entry, { ...entry, keyId: 2 }])),
     { ok: false, error: "err_invalid_ownership" });
   assert.equal(mem.readSharedOwner(shm.value.handle), client.value);
@@ -171,7 +175,7 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
     ok: false,
     error: "invalid_owner",
   });
-  assert.deepEqual(coos.runAsTask(b.value, () => mem.releaseShared(a.value, shm.value.handle)), {
+  assert.deepEqual(coos.runAsTask(b.value, () => mem.releaseShared(a.value, shm.value)), {
     ok: false,
     error: "invalid_owner",
   });

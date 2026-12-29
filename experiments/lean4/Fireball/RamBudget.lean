@@ -1,4 +1,5 @@
 import Fireball.StaticConfig
+import Fireball.LoanIds
 import Fireball.Tier2
 import Fireball.RamBudget.Kernel
 
@@ -51,16 +52,25 @@ theorem ops_budget :
   intro rest
   omega
 
+-- Bitmaps, deadlines and generation fields in the reference configuration.
+def halIdBytes := IdBitmap.bitmapBytes 8 + IdBitmap.bitmapBytes 8 + 8 * (8 + 2)
+
+theorem id_budget :
+    halIdBytes = 88 ∧ IdBitmap.bitmapBytes Kernel.taskCapacity = 4 ∧
+    Kernel.fixedBytes + IdBitmap.bitmapBytes Kernel.taskCapacity + 316 ≤ Kernel.coosLimit := by
+  decide
+
 def nonKernelBytes : Nat :=
   1024 +  -- IPC router and metadata
-  1536 +  -- HAL and device buffers
+  halIdBytes + 1448 +  -- remainder of the 1536-byte HAL reservation
   1024 +  -- logging and diagnostics
   6144 +  -- runtime and loader arena
    512 +  -- interpreter operand stack
    512 +  -- interpreter local stack
   vmmioLimit +  -- vMMIO and vIRQ
   guestBytes +
-  2048    -- other static metadata
+  LoanIds.storageBytes LoanIds.defaultCapacity +  -- one shared bitmap and search position
+  2036    -- remainder of the 2048-byte static metadata reservation
 
 def staticBytes : Nat := Kernel.poolBytes + nonKernelBytes
 def stackBytes : Nat := 8192  -- native and interrupt stacks

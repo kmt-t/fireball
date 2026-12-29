@@ -100,7 +100,8 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 <!-- traceability: {META_ConfigurableSystem} -->
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
-| `FB_CONF_HAL_MAX_DEVICES` | 管理可能な最大デバイス数 | `8` | |
+| `FB_CONF_HAL_MAX_DEVICES` | デバイスハンドルの最大登録件数。TS の `maxHalInterfaces` | `8` | 1〜255、構成に含まれる全デバイスを収容する |
+| `FB_CONF_HAL_MAX_POLLABLES` | 同時購読数。TS の `maxHalPollables` | `8` | 1〜65535、静的予算内 |
 | `FB_CONF_HAL_BUFFER_SIZE` | 固定スロットのサイズ（1〜4096 バイト） | `256` | |
 | `FB_CONF_HAL_MAX_BUFFERS` | デバイス通信用バッファの最大数 | `4` | |
 
@@ -174,7 +175,7 @@ vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較�
 | `FB_CONF_DEBUG_MAX_ASSERTIONS` | デバッガが保持するassertion記録の最大数 | `64` | |
 | `FB_CONF_DEBUG_PACKET_SIZE` | RSPパケットバッファサイズ | `256` | |
 
-#### 3.3.6 タスクID型・予約値
+#### 3.3.6 タスクID型・予約値と識別子の管理
 <!-- traceability: {GLOBAL_StaticScalability} -->
 | マクロ名 | 説明 | 値 | 備考 |
 | :--- | :--- | :--- | :--- |
@@ -182,6 +183,35 @@ vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較�
 | `FB_TASK_ID_INVALID` | 未割り当て・無効を示す予約値 | `0` | 初期値。「誰も所有していない」を表す |
 | `FB_TASK_ID_FLIGHT` | 所有権移譲中を示す予約値 (FLIGHT_SENTINEL) | `0xFF` | IPCルータ移譲中にセット |
 | `FB_CONF_MAX_TASKS` | 同時実行可能な最大タスク数 | `16` | `≤ 254`（`FB_TASK_ID_FLIGHT` との衝突防止） |
+
+##### 識別子の管理範囲
+<!-- traceability: {ResourceLifecycle} {UnifiedAccessModel} {GLOBAL_StaticScalability} {GLOBAL_StrictMemoryLimit} {META_ConfigurableSystem} -->
+
+タスク ID、デバイスハンドル、購読枠、貸与 ID の使用状況は、それぞれ独立に管理する。同じ数値を異なる種類に使える。製品では各型別名の表現範囲と予約値を `static_assert` で構成上限と照合する。TS では構成検証時に整数性と範囲を検査する。WIT の表現幅から管理件数を導出しない。
+
+[id_bitmap.ts](experiments/tssim/src/tier1_core/id_bitmap.ts) は上限 N ごとに `4 × ceil(N / 32)` B を使う。番号 i をビット位置 i − 1 に対応付け、0 と末尾の余剰ビットを発行対象から除外する。指定番号の予約と空きの自動割当ては同じ使用状況を参照する。競合時と枯渇時には既存の予約を変えない。範囲外の指定や未使用番号の返却は内部契約違反とする。
+
+- タスクは `FB_CONF_MAX_TASKS` の上位側に固定枠を予約する。動的タスクはこの範囲を取得できない。動的 ID はタスクの終了処理で資源を回収してから返却する。
+- デバイスは `DeviceHandle`（`uint16_t`）で識別し、§3.3.3 の最大登録件数までを使う。TS の標準入出力構成では入出力と時計の 4 件が必要になる。未実装の表示用項目は 0 とし、予約に含めない。
+- 購読枠は `PollableId`（`uint16_t`）で識別する。TS の `PollableHandle`（`uint32_t`）は上位 16 bit に 0 以外の世代、下位 16 bit に購読枠番号を置く。購読数を P とすると、ビットマップに加え、期限の配列に `8 × P` B、世代の配列に 4 B 境界で整列した `2 × P` B を計上する。
+
+##### 貸与 ID の共通プール
+<!-- traceability: {ResourceLifecycle} {GLOBAL_StaticScalability} {GLOBAL_StrictMemoryLimit} {META_ConfigurableSystem} -->
+
+システムごとに一つの発行器を配置し、SHM と HAL バッファで共有する。同時に有効な貸与に異なる ID を割り当てる。ID は再利用できる。実行主体・所有ビュー・未完了の取引は各管理側が照合する。
+
+| 型・設定 | 意味 | 既定値 |
+| :--- | :--- | :--- |
+| `LoanId` | 貸与 ID の型別名。0 は無効 | `uint16_t` |
+| `FB_CONF_MAX_LOAN_IDS` | 同時に予約できる貸与 ID の個数 N。TS の設定名は `maxLoanIds` | 64 |
+
+有効な ID は 1〜N とする。§3.3.4 の SHM 同時ブロック数の上限 k に HAL の同時貸与 1 件を加え、`k + 1 ≤ N ≤ 65535` を満たす整数を設定する。IPC で移譲中のブロックは同じ予約に含める。製品では型の表現範囲と必要数を `static_assert` で検査し、TS では構成検証時に不正な値を拒否する。静的メモリ予算の制約も適用する。
+
+[loan_ids.ts](experiments/tssim/src/tier1_core/loan_ids.ts) は直前の発行位置の次から循環順に空きを選ぶ。
+
+発行、返却、付替えはそれぞれ COOS の逐次実行区間で行う。ISR から操作しない。管理側が旧貸与の失効と回収条件の成立を確認してからビットを落とす。受理済み移譲の付替えでは返却と再発行の間に再入や yield を挟まない。空きがなくても直前の ID が候補になる。
+
+貸与 ID の静的予算はビットマップに探索位置 2 B を加えて 4 B 境界に整列し、システム当たり一度だけ計上する。既定構成ではビットマップ 8 B、管理領域全体で 12 B となる。
 
 #### 3.3.7 割り込みイベントFIFO
 <!-- traceability: {GLOBAL_InterruptWakeup} -->
@@ -257,6 +287,10 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 本コンポーネントは静的設定の正本であり、実行時アルゴリズムを持たない。
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
+[IdBitmap.lean](experiments/lean4/Fireball/IdBitmap.lean) は構成容量を引数に、番号の範囲とビット位置、必要語数、探索の網羅性、他の予約の保存、指定番号の重複拒否、タスクの固定枠と動的枠の分離を示す。[HalIds.lean](experiments/lean4/Fireball/HalIds.lean) はデバイス登録時の一意性の保存と購読ハンドルの復元、破棄時の世代変更、再発行後に別の購読で待機を完了させない条件を扱う。各管理側との接続を TEST-CFG-16 で確認する。
+
+[LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean) は枯渇時も貸与 ID の付替えが成立することを扱う。構成が有効で予約数が k + 1 未満なら空きがあることを示す。TS の SHM ハンドルについては、符号なし 32 bit の範囲に収まり貸与 ID とブロック枠を復元できることも示す。論理ビット列と実際のワード探索の対応は TEST-CFG-15 で確認する。
+
 [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 と TEST-CFG-10 で生成結果を照合し、TEST-CFG-11 で異常構成を個別に拒否できることを確認する。
 
 ### 7.1 形式検証との対応

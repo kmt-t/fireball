@@ -107,6 +107,8 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   assert.equal(cfg.jitNumBuffers * cfg.jitBankEntryCapacity, 72); // FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY
 
   const nonJitStaticBytes =
+    Math.ceil(cfg.maxLoanIds / 32) * 4 + 4 + // shared bitmap and aligned scan position
+    3 * 4 + 8 * (8 + 2) + // default task/device/poll bitmaps and eight timer slots
     cfg.maxGuestVms * planVmmio(cfg).pteBytes +
     cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
     cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)

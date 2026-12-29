@@ -62,7 +62,7 @@ Python 概念モデルの `test_cfg_09_fixed_vm_layout` で両方の取得順を
 ### 形式検証の確認項目
 <!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} {ResourceLifecycle} -->
 
-FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean)、04〜08 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) で検証する。
+FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03、09 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean)、04〜08 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) で検証する。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
@@ -74,6 +74,7 @@ FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03 
 | FORMAL-MEM-06 | 空き容量の変化 | `allotted`、`refusal`、`immediate_recovery`、`return_pending`、`last_recovers`、`reissue_after_last` | 成功時だけ要求分を空きから引く。参照がなければ即時に、残れば最後の参照の終了時に同じ容量が戻る。候補選択と参照追跡の完全性は実装側で照合する |
 | FORMAL-MEM-07 | SHM の割当て単位 | `allocated_pages`、`shm_access_inside`、`live_whole`、`transfer_whole`、`release_whole` | 実サイズから有効なページを導き、部分参照の実バイトが割当て内に収まることを示す。貸与中の区間が分割されず、移譲で全ページの参照 ID と位置が維持され、返却で全ページが参照対象から外れることを示す。移譲の認可は前提とし、具体的な PTE は TEST-MEM-39 で照合する |
 | FORMAL-MEM-08 | 同期構成の即時回収 | `Sync.history_invariant`、`Sync.no_pending`、`Sync.immediate_return`、`Sync.yield_preserves`、`Sync.interval_budget` | 操作終了時に一時参照を残さない遷移列では回収待ち容量は常に 0 となり、返却時にその割当ての全域が空く。yield は貸与を保持する。切替と再入のない区間への適用条件は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-40、41 で照合する |
+| FORMAL-MEM-09 | 所有ビューの取得と失効 | `claim_requires_grant`、`claim_once`、`stale_view_denied`、`stale_release_preserves`、`stale_transfer_preserves`、`round_trip_invalidates_origin` | Grant 後に許可された主体だけが一度取得できる。発行参照が異なると旧ビューによる参照・返却・移譲を拒否し状態を保つ。同じ主体と番号へ戻る往復で新ビューから返却できる |
 
 192 B の例では先頭の A に 64 B、次の B に 128 B を貸与する。A の返却後に参照が 2 本、1 本と残る間は C への 64 B の貸与を拒否し、最後の 1 本が外れた後に先頭へ貸与する。B は全期間を通じて半開区間 `[64, 192)` を保持する。同じ操作列を Python 概念モデルで実行する試験は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-36 に示す。
 

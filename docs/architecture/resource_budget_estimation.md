@@ -25,6 +25,8 @@
 | JIT領域（拡張時のみ） | 管理状態、profile情報、trace cache、共通コード、コンパイル一時領域、実行領域をそれぞれ一度計上 |
 | OS・driver領域 | TCB、IPC、共有heap、driver、logger、debugger、native stack、interrupt stackの構成別容量 |
 
+タスク、デバイス、購読、貸与の識別子の管理領域は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の値をシステムごとに 1 回計上する。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の単一ゲスト例ではタスクの予約表をカーネルの追加領域、デバイスと購読の管理領域を HAL 枠、貸与 ID を静的メタデータ枠に含める。
+
 vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はランタイムごとに 1 組を計上する。PTE 配列は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の導出値を使う。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `pte_budget` と `with_vmmio` は単一ゲストの仮配分 2048 バイトの内数として PTE 配列を扱う。32bit 参照を仮定した `ops_budget` の例では PTE 48、TLB 32 枠 × 12（VPN、PTE 語、管理情報への参照）、vIRQ 13 ノードの有効値・保留値と変更ビット 106、サービス数 4、予約ビットマップ 4 で計 546 バイト。IPCR と vIRQ のページ複製は持たず、共有操作関数表は ROM とする。管理情報、関数表への参照、制御状態、整列余白等が残り 1502 バイトに収まることは実装での確認が必要である。Stage 1 の物理領域は同時に生存するリニアメモリ実体ごとに集計し、同一実体への import や再 export では重複計上しない。モジュールごとの束縛情報は別に計上する。
 
 全体RAMは、同時に生存する各所有領域の合計と共有領域から求める。WASMの論理linear memoryと、その内容を置く物理領域の容量を分ける。ROM上の入力を直接参照する場合は解析metadataだけをRAMに計上し、書込み可能領域や初期化後の実体は設計された配置先へ計上する。

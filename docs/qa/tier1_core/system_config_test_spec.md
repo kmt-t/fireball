@@ -25,6 +25,8 @@
 | TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
 | TEST-CFG-13 | Stage 3 の構成容量 | SHM 1024B・4 枠、HAL 同時 1 件、Passthrough 1 ページ | 100B の SHM 4 件と HAL を同時に貸与し、全ページを読む。旧 PTE 上限指定も試す | 6 件 48B。全写像が利用可能で、上限の直接指定は拒否 | `config_observability_virq.test.ts` |
 | TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | `vmmio_concept.py` の `test_stage3_capacity` |
+| TEST-CFG-15 | システム単位の貸与 ID | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の構成 | 構成の下限、整数性、型の上限、予算を検査する。語境界とその前後の容量で満杯と単一の空きを試し、複数の空きは逐次探索と比較する。SHM と HAL の同時使用、移譲、取消し、終了、枯渇時の付替え、最大 ID の IPC 格納を試す | 不正な構成を拒否する。容量に応じた語数を計上し、有効範囲内で重複なく発行する。満杯時は既存予約を保ち、失効後に番号を再利用できる。SHM ハンドルは符号なしで往復する | [LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean)、[loan_ids.test.ts](experiments/tssim/tests/loan_ids.test.ts) |
+| TEST-CFG-16 | タスク・デバイス・購読の番号予約 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の各上限 | タスクの指定予約と自動割当て、終了中の再入、固定枠の再起動、URI と番号の重複、購読枠の枯渇と世代周回を試す | 予約済みの番号を重複発行しない。登録拒否で対応が変わらない。256 件を超える購読を区別し、世代周回後も以前の待機を新しい購読で完了させない | [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[HalIds.lean](experiments/lean4/Fireball/HalIds.lean)、[IdBitmap.lean](experiments/lean4/Fireball/IdBitmap.lean) |
 
 ## 3. テスト検証実績と網羅状況
 

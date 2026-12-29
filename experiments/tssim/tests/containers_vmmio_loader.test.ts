@@ -270,7 +270,7 @@ test("Regression #4: RuntimeMemory reclaims and coalesces freed SHM and host hea
   for (let i = 0; i < 40; i += 1) {
     const s = mem.allocateShared(1, 64);
     assert.ok(s.ok, `SHM alloc ${i} failed`);
-    assert.ok(mem.releaseShared(1, s.value.handle).ok);
+    assert.ok(mem.releaseShared(1, s.value).ok);
   }
   for (let i = 0; i < 100; i += 1) {
     const h = mem.hostAlloc(64);
@@ -282,9 +282,9 @@ test("Regression #4: RuntimeMemory reclaims and coalesces freed SHM and host hea
   const b = mem.allocateShared(1, 512);
   const c = mem.allocateShared(1, 256);
   assert.ok(a.ok && b.ok && c.ok);
-  assert.ok(mem.releaseShared(1, a.value.handle).ok);
-  assert.ok(mem.releaseShared(1, c.value.handle).ok);
-  assert.ok(mem.releaseShared(1, b.value.handle).ok);
+  assert.ok(mem.releaseShared(1, a.value).ok);
+  assert.ok(mem.releaseShared(1, c.value).ok);
+  assert.ok(mem.releaseShared(1, b.value).ok);
   const full = mem.allocateShared(1, DEFAULT_SYSTEM_CONFIG.shmPoolBytes);
   assert.ok(full.ok, "coalesced full-pool allocation must succeed");
 });
@@ -851,11 +851,12 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     }
     checkMapping(1);
     assert.ok(space.storeU8(base + size - 1, 42, 1).ok);
-    memory.lendShared(1, handle);
+    const loan = memory.lendShared(1, block.value);
+    assert.ok(loan.ok);
     assert.equal(mappings.ptes.size, 0);
-    const grant = memory.grantShared(2, handle);
+    const grant = loan.value.grant(2);
     assert.ok(grant.ok);
-    const claimed = memory.claimShared(2, grant.value.handle);
+    const claimed = memory.claimShared(2, grant.value);
     assert.ok(claimed.ok);
     assert.equal(claimed.value.baseAddress, baseAddress);
     assert.equal(claimed.value.sizeBytes, size);
@@ -865,7 +866,7 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
       assert.ok(space.storeU8(base + size, 17, 2).ok);
       assert.deepEqual(space.loadU8(base + size, 2), { ok: true, value: 0 });
     }
-    assert.ok(memory.releaseShared(2, claimed.value.handle).ok);
+    assert.ok(memory.releaseShared(2, claimed.value).ok);
     assert.equal(mappings.ptes.size, 0);
     assert.equal(memory.sharedMapping(id), null);
     assert.equal(space.shmAllocator.findConsecutive(4), 0);
@@ -905,9 +906,12 @@ test("TEST-MEM-40: return closes retained translations before notification and p
       assert.equal(stale.storeU8(base + 4096, 9, 1).ok, false);
       assert.equal(tables.ptes.size, 0);
     };
-    if (end === "release") assert.ok(memory.releaseShared(1, handle).ok);
+    if (end === "release") assert.ok(memory.releaseShared(1, first.value).ok);
     if (end === "exit") memory.reclaimTaskResources(1);
-    if (end === "cancel") assert.ok(memory.lendShared(1, handle).recover(false, null));
+    if (end === "cancel") {
+      const loan = memory.lendShared(1, first.value);
+      assert.ok(loan.ok && loan.value.recover(false, null));
+    }
     assert.equal(notices, 1);
     const next = memory.allocateShared(1, 4097);
     assert.ok(next.ok);
@@ -944,10 +948,11 @@ test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to t
     return restore && (() => restore(memory));
   };
   memory.onUnmapShared = id => space.unmapShared(id);
-  const loan = memory.lendShared(1, handle);
+  const loan = memory.lendShared(1, first.value);
+  assert.ok(loan.ok);
   assert.equal(stale.loadU8(base, 1).ok, false);
-  assert.ok(memory.grantShared(2, handle).ok);
-  assert.ok(loan.recover(true, 2));
+  assert.ok(loan.value.grant(2).ok);
+  assert.ok(loan.value.recover(true, 2));
   assert.equal(stale.storeU8(base, 0, 1).ok, false);
   assert.equal(stale.loadU8(base, 1).ok, false);
   assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 42 });
@@ -983,7 +988,7 @@ test("TEST-MEM-40: a driver cannot carry an SHM transfer across return, even on 
   assert.deepEqual([...target], [1, 2, 3, 4]);
   fail = true;
   assert.throws(() => space.transferVdma(port, base, 4, 1), /device failure/);
-  assert.ok(memory.releaseShared(1, a.value.handle).ok);
+  assert.ok(memory.releaseShared(1, a.value).ok);
   assert.ok(memory.allocateShared(1, 4).ok);
   assert.ok(space.storeU32(base, 0x55555555, 1).ok);
   assert.equal(deferred.length, 2);
@@ -1002,9 +1007,9 @@ test("TEST-MEM-40: a reentrant driver cannot finish a transfer on a replacement 
     memory.onUnmapShared = id => space.unmapShared(id);
     const block = memory.allocateShared(1, 4);
     assert.ok(block.ok);
-    const { handle } = block.value;
+    const view = block.value;
     const replace = () => {
-      assert.ok(memory.releaseShared(1, handle).ok);
+      assert.ok(memory.releaseShared(1, view).ok);
       assert.ok(memory.allocateShared(1, 4).ok);
       assert.ok(space.storeU32(base, 42, 1).ok);
     };

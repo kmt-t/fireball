@@ -65,7 +65,7 @@ Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベ
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線を引けない要求はエラーで返信し、他の機器を呼び出さない。
+- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。登録中の URI とハンドルは [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) §3.1 の対応を保つ。TS の標準入出力構成では同じ登録情報から URI 索引と受信時の宛先を決める。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線を引けない要求はエラーで返信し、他の機器を呼び出さない。
 - **HALバッファプール（物理実体）**: 各ドライバが独立に保持する固定長バッファを論理スロット番号で選択する。**vMMIOの DYNAMIC 領域へI/O操作中だけ対象スロットをマップし、安全かつ有界に管理する。バッファは共有メモリの所有権を持たず、マッピング中のゲストとHALドライバがアクセスする。**
 - **RSPパケットバッファ**: RSPパケットの送受信に使用する固定長バッファ。
 
@@ -107,7 +107,7 @@ flowchart TD
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| 最大登録デバイス数 | システムが同時に管理可能なデバイスの総数。ビルド時定数 `FB_CONF_HAL_MAX_DEVICES` で設定する | エントリ数 | 1-255 (許容範囲) |
+| 最大登録デバイス数 | システムが同時に管理可能なデバイスの総数。ビルド時定数 `FB_CONF_HAL_MAX_DEVICES` で設定する | エントリ数 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.3 に従う |
 | 最大バッファ数 | 通信に使用する内部バッファの予約数。ビルド時定数 `FB_CONF_HAL_MAX_BUFFERS` で設定する | エントリ数 | 1-255 (許容範囲) |
 | `buffer_size` | 単一バッファに割り当てられる固定バイト数。ビルド時定数 `FB_CONF_HAL_BUFFER_SIZE` で設定する | バイト数 | - |
 

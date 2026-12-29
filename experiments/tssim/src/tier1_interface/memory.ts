@@ -1,3 +1,4 @@
+import type { LoanId } from "../tier1_core/loan_ids.ts";
 import type { Result, RuntimeId, TaskId } from "../tier1_core/types.ts";
 
 /**
@@ -12,12 +13,14 @@ export interface PartitionSlice {
   readonly ownerTask: TaskId;
 }
 
+/** TEST-MEM-34: only the issued object can act as an owning view. Its
+ * numeric fields may be copied into a WIT record or IPC without ownership. */
 export interface ShmHandle {
   readonly handle: number;
   readonly baseAddress: number;
   readonly sizeBytes: number;
   readonly ownerTask: TaskId;
-  readonly generation: number;
+  readonly loanId: LoanId;
 }
 
 /** The slot number is diagnostic. Only the issued reference authorizes access. */
@@ -32,14 +35,16 @@ export interface MemoryContract {
   releaseTaskHeap(): Result<void, MemoryError>;
 
   allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError>;
-  /** Begin an exclusive handoff and retain the recovery action for this allocation. */
-  lendShared(ownerTask: TaskId, handle: number): SharedLoan;
-  revokeShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError>;
-  grantShared(newOwnerTask: TaskId, handle: number): Result<ShmHandle, MemoryError>;
-  claimShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<ShmHandle, MemoryError>;
-  releaseShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError>;
+  claimShared(ownerTask: TaskId, handle: number, expectedLoanId?: LoanId): Result<ShmHandle, MemoryError>;
+  releaseShared(ownerTask: TaskId, view: ShmHandle): Result<void, MemoryError>;
+  lendShared(ownerTask: TaskId, view: ShmHandle): Result<SharedLoan, MemoryError>;
+
+  /** Router only. A checked wire selector names a current grant, including
+   * one that the receiver forwards without taking an owning wrapper. */
+  sendSharedIpc(ownerTask: TaskId, handle: number): SharedLoan;
+  replySharedIpc(ownerTask: TaskId, handle: number, sender: TaskId): number;
   readSharedOwner(handle: number): TaskId | null;
-  readSharedGeneration(handle: number): number | null;
+  readSharedLoanId(handle: number): LoanId | null;
 
   acquireRuntimeArena(runtime: RuntimeId): Result<RuntimeArenaHandle, MemoryError>;
   bumpAlloc(arena: RuntimeArenaHandle, sizeBytes: number): Result<number, MemoryError>;
@@ -53,5 +58,6 @@ export interface MemoryContract {
 export interface SharedLoan {
   readonly returnedHandle?: number;
   isCurrent(): boolean;
+  grant(receiver: TaskId): Result<number, MemoryError>;
   recover(senderAlive: boolean, receiver: TaskId | null): boolean;
 }

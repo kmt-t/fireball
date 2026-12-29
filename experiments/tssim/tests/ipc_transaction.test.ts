@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
@@ -153,7 +154,8 @@ test("reusing a handle cannot substitute a different allocation for the original
   const { coos, receive, reply, msg, memory, handle, a, b } = pending();
   assert.ok(receive().ok);
   const grantedHandle = coos.runAsTask(b, () => msg.entries.at(0).value);
-  assert.ok(memory.releaseShared(b, grantedHandle).ok);
+  const view = memory.claimShared(b, grantedHandle);
+  assert.ok(view.ok && memory.releaseShared(b, view.value).ok);
   const other = memory.allocateShared(b, 64);
   assert.ok(other.ok && (other.value.handle & 0xffff) === (handle & 0xffff) && other.value.handle !== handle);
   assert.equal(reply(msg), "err_invalid_ownership");
@@ -161,23 +163,33 @@ test("reusing a handle cannot substitute a different allocation for the original
   assert.equal(memory.readSharedOwner(handle), b);
 });
 
-test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after SHM generation wrap", () => {
+test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after SHM loan ID reuse", () => {
   const { coos, receive, reply, msg, memory, a, b } = pending();
   assert.ok(receive().ok);
   const saved = coos.runAsTask(b, () => msg.entries.at(0).value);
-  coos.runAsTask(b, () => {
-    let handle = saved;
-    for (let n = 0; n < 0xffff; ++n) {
-      assert.ok(memory.releaseShared(b, handle).ok);
+  const fresh = coos.runAsTask(b, () => {
+    const original = memory.claimShared(b, saved);
+    assert.ok(original.ok);
+    let view = original.value;
+    for (let n = 0; n < DEFAULT_SYSTEM_CONFIG.maxLoanIds; ++n) {
+      assert.ok(memory.releaseShared(b, view).ok);
       const next = memory.allocateShared(b, 64);
       assert.ok(next.ok);
-      handle = next.value.handle;
+      view = next.value;
     }
-    assert.equal(handle, saved);
-    assert.ok(memory.claimShared(b, handle).ok);
+    assert.equal(view.handle, saved);
+    assert.deepEqual(view, original.value);
+    assert.notEqual(view, original.value);
+    assert.equal(memory.claimShared(b, saved).ok, false);
+    assert.equal(memory.sharedMapping(original.value), null);
+    assert.equal(memory.releaseShared(b, original.value).ok, false);
+    assert.equal(memory.lendShared(b, original.value).ok, false);
+    assert.ok(memory.sharedMapping(view));
+    return view;
   });
   assert.equal(reply(msg), "err_invalid_ownership");
   assert.equal(memory.readSharedOwner(saved), b);
   assert.ok(coos.terminateTask(a).ok);
   assert.equal(memory.readSharedOwner(saved), b);
+  assert.ok(coos.runAsTask(b, () => memory.releaseShared(b, fresh)).ok);
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { LoanIds } from "../tier1_core/loan_ids.ts";
 import { planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
@@ -546,7 +547,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
       if (!action) return;
       pendingExit = undefined;
       retireRuntime();
-      // The exit hook runs before COOS returns the old task slot to its free list.
+      // The exit hook runs before COOS releases the old dynamic ID.
       if (action === "restart" && !stopping && coos.state !== "shutdown") coos.onTaskBoundary = restartAfterExit;
     },
   };
@@ -567,8 +568,9 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const guest: GuestSlot = { index: instanceId };
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
+    const loanIds = new LoanIds(config.maxLoanIds);
     const memory = new RuntimeMemory(config, () =>
-      guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping);
+      guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping, loanIds);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
     const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);
@@ -577,6 +579,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.halBufferSize,
       config.maxHalPollables,
       config.maxHalInterfaces,
+      loanIds,
     );
     if (plan.receivers && options.services?.length) {
       for (const dev of hal.getDeviceRegistry()) {

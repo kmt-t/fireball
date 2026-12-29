@@ -218,7 +218,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
     }
     if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
     assert.ok(sys.memory.allocateShared(3, 64).ok);
-    assert.ok(sys.memory.releaseShared(1, handle).ok);
+    assert.ok(sys.memory.releaseShared(1, block.value).ok);
     assert.deepEqual(mem.loadU32(base, 1), { ok: false, error: "unregistered_page" });
     const moved = sys.memory.allocateShared(1, 128);
     assert.ok(moved.ok && (moved.value.handle & 0xffff) === (handle & 0xffff) && moved.value.handle !== handle);
@@ -1574,10 +1574,52 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
     }
     assert.equal(out.kind, "returned");
     if (mode === "jit") assert.ok(jit && jit.stats.traceHits > 0);
-    memory.lendShared(1, handle);
+    const loan = memory.lendShared(1, block.value);
+    assert.ok(loan.ok);
     assert.deepEqual(space.loadU32(base, 1), { ok: false, error: "unregistered_page" });
-    assert.ok(memory.grantShared(2, handle).ok);
+    assert.ok(loan.value.grant(2).ok);
     assert.deepEqual(space.loadU32(base, 2), { ok: true, value: 1 });
     assert.deepEqual(space.storeU32(base, 9, 1), { ok: false, error: "owner_mismatch" });
   }
+});
+
+test("TEST-MEM-34: guest IPC selects the current loan with an equal saved u32 after wrap", () => {
+  const sys = createSystem();
+  const { coos, memory, ipc, vsoc } = sys;
+  const uri = "fireball://hal/uart/0";
+  const a = mustOk(coos.registerTask("client", "runtime", () => "yield"));
+  const b = mustOk(coos.registerTask("server", "hal_uart", () => "yield", undefined, uri));
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  mustOk(vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), a));
+  const mem = vsoc.currentMemory!;
+  const invoke = (id: number, args: number[]) => coos.runAsTask(id, () =>
+    mustOk(sys.hostCalls.invoke("fireball", "fireball_call", args, mem, id)));
+  const fresh = coos.runAsTask(a, () => {
+    let view = mustOk(memory.allocateShared(a, 8));
+    mustOk(mem.storeU32(64, view.handle, a));
+    mustOk(mem.storeU32(68, 0x41000007, a));
+    for (let i = 0; i < sys.config.maxLoanIds; i++) {
+      mustOk(memory.releaseShared(a, view));
+      view = mustOk(memory.allocateShared(a, 8));
+    }
+    assert.equal(mustOk(mem.loadU32(64, a)), view.handle);
+    mustOk(mem.storeU8(0xe0000000, 61, a));
+    return view;
+  });
+  const pending = invoke(a, [IPC_SEND, 4, 64, 8, 144]);
+  assert.ok(pending.kind === "ipc_wait");
+  assert.equal(memory.sharedMapping(fresh), null);
+  assert.deepEqual(invoke(b, [IPC_RECV, 0, 201, 64, 272]), { kind: "ok", value: 0 });
+  assert.equal(mustOk(mem.loadU8(0xe0000000, b)), 61);
+  // No host wrapper is claimed on behalf of the guest before its reply.
+  assert.deepEqual(invoke(b, [IPC_REPLY, 0, 77]), { kind: "ok", value: 0 });
+  assert.equal(coos.runAsTask(a, pending.resume), ERRNO_SUCCESS);
+  coos.runAsTask(a, () => {
+    assert.equal(mustOk(mem.loadU32(144, a)), 77);
+    const returned = mustOk(memory.claimShared(a, mustOk(mem.loadU32(64, a))));
+    assert.equal(memory.releaseShared(a, fresh).ok, false);
+    assert.equal(mustOk(mem.loadU8(0xe0000000, a)), 61);
+    mustOk(memory.releaseShared(a, returned));
+  });
+  sys.destroy();
 });

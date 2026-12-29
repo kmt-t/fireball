@@ -58,6 +58,8 @@
 #### 4.1.2 共有メモリライフサイクルと所有権遷移（契約レベル）
 <!-- traceability: {OwnershipTransfer} {META_FaultIsolation} {ResourceLifecycle} {UnifiedAccessModel} -->
 
+**貸与 ID**。SHM の確保から回収まで、[system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の共通プールで 1 件を予約する。枯渇時は空き容量不足として扱う。IPC の Revoke で旧ビューを失効させ、配送待ちも予約を保持する。Grant または取消しによる返還の際に ID を付け替える。割当ての同一性は保つ。
+
 **番号の再利用**。同じ主体に同じ番号を再発行しても、旧貸与に由来する操作を新しい割当てに引き継がせない。番号は現在の実行文脈に許可された対象を選ぶ。保存された数値と再発行した数値が等しい場合、値の由来は判定できない。新しい貸与が同じ操作を許す場合に限り、その数値を現在の権限で使える。
 
 **返却と再利用**。返却時に旧貸与による新たなアクセスと参照の取得を禁止する。進行中の操作や遅延処理がなお物理領域に作用し得る場合は、その領域とスロットを回収待ちにする。最後の参照が外れた時点で空きに戻す。残存参照がなければ返却と同時に再利用できる。単に保存された数値や、既に作用できない旧ビューは残存参照に数えない。
@@ -177,7 +179,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | :--- | :--- |
 | 機能概要 | 実行中タスクへ付与済みの共有メモリの所有ビューを取得する。 |
 | シグネチャ | `claim(handle: address) -> result<shm-handle, memory-error>` |
-| 引数 | `handle`: 共有メモリハンドル値（`system_memory_contract.wit` の `shm-handle.handle` と同一の `(page_idx << 8) \| slot_idx` 形式。慣用的に `shm-id` とも呼ぶ） |
+| 引数 | `handle`: 共有メモリハンドル値（`system_memory_contract.wit` の `shm-handle.handle` と同一の不透明な選択値。慣用的に `shm-id` とも呼ぶ） |
 | 戻り値 | 成功時は `shm-handle`（C++ 実装は `shared_block` ラッパーとして返す） |
 | 事前条件 | IPC が同じ割当てを実行中タスクへ Grant 済みであること。数値だけから新たな Grant や二つ目の所有ラッパーを生成しない |
 
@@ -257,7 +259,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。全ビューを列挙して切り離す FORMAL-MEM-03 は実現方法の一例である。
+[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。FORMAL-MEM-03 は旧ビューの切離しを扱う。FORMAL-MEM-09 では、現在の所有ビューと参照の同一性を照合して旧ビューを切離し済みとして扱う。発行のたびに異なる参照を使うことは実装側の前提である。
 
 実装側は、作用し得る参照を取得時から終了時まで漏れなく把握し、対応する終了を一度だけ処理すること、返却と新規参照の取得の順序を確定することを示す。モデルの参照数は証明用であり、製品に参照カウンタを要求しない。
 

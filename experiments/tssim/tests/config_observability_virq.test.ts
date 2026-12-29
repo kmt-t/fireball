@@ -479,8 +479,11 @@ test("createSystem passes clock to RuntimeEventRing/GuestProfiler and marks esti
 
 test("Two VM slots charge two PTE arrays and two interpreter stacks against the embedded static budget", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] };
-  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1784 });
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1785 }), /static bytes 21520/);
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1729 }), /static bytes 21512/);
+  // Two more bitmap words consume the last eight bytes, once across both VMs.
+  validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728, maxLoanIds: 128 });
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 1728, maxLoanIds: 129 }), /static bytes 21508/);
 });
 
 test("TEST-VSOC-75: vIRQ distinguishes entry refusal from a nested capacity trap", () => {
@@ -611,18 +614,18 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
     assert.equal(sys.memory.allocateShared(task, 0).ok, false);
     const loan = sys.hal.mapBuffer(0, "tx");
     assert.ok(loan.ok);
-    const handles: number[] = [];
+    const views: import("../src/tier1_interface/memory.ts").ShmHandle[] = [];
     for (let i = 0; i < 4; ++i) {
       const block = sys.memory.allocateShared(task, 100);
       assert.ok(block.ok);
-      handles.push(block.value.handle);
+      views.push(block.value);
       assert.ok(mem.storeU8(0xe0000000 + i * 4096, i + 1, task).ok);
       assert.deepEqual(mem.loadU8(0xe0000000 + i * 4096, task), { ok: true, value: i + 1 });
     }
     assert.equal(sys.memory.allocateShared(task, 1).ok, false);
     assert.ok(mem.loadU8(0xf0000000, task).ok);
     assert.ok(mem.loadU8(0xd0000000, task).ok);
-    for (const handle of handles) assert.ok(sys.memory.releaseShared(task, handle).ok);
+    for (const view of views) assert.ok(sys.memory.releaseShared(task, view).ok);
     assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
   });
   sys.destroy();

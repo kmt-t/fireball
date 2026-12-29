@@ -13,6 +13,7 @@
   "maxRouterServices": 16,
   "routerRoleMatrix": [],
   "maxShmBlocks": 4,
+  "maxLoanIds": 64,
   "shmPoolBytes": 1024,
   "maxShmPages": 32,
   "runtimeArenaBytes": 262144,

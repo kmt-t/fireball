@@ -43,8 +43,39 @@ test("TEST-MEM-42: empty pool, disabled slots and unrepresentable exact capacity
   assert.equal(OffsetAllocator.storageBytes(0), 0);
   assert.equal(OffsetAllocator.storageBytes(4), 428);
   assert.equal(OffsetAllocator.storageBytes(32), 1240);
-  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2,
-    taskHeapSizes: [1536, 512], runtimeArenaBytes: 1728 }), /static bytes 21924/);
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, maxShmBlocks: 4,
+    taskHeapSizes: [1536, 512], runtimeArenaBytes: 2792 };
+  validateSystemConfig(cfg);
+  // The fifth block adds 28 shared bytes and an 8-byte PTE per VM.
+  assert.throws(() => validateSystemConfig({ ...cfg, maxShmBlocks: 5 }), /static bytes 21544/);
+});
+
+test("TEST-MEM-37: disjoint holes cannot satisfy a single request until the middle is returned", () => {
+  const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 192 });
+  const take = (size: number) => {
+    const result = memory.allocateShared(size);
+    assert.ok(result.ok);
+    return result.value;
+  };
+  const a = take(64), b = take(64), c = take(64);
+  const middle = sharedBlock(memory, b.handle, 1, 64);
+  middle.fill(0x5a);
+  // Equal-sized holes share a bin. Return the low address last.
+  assert.ok(memory.releaseShared(c).ok);
+  assert.ok(memory.releaseShared(a).ok);
+  assert.deepEqual(memory.allocateShared(96), { ok: false, error: "out_of_memory" });
+  assert.deepEqual(middle.read(), new Uint8Array(64).fill(0x5a));
+  const d = take(32);
+  assert.equal(d.baseAddress, a.baseAddress);
+  assert.ok(memory.releaseShared(b).ok);
+  const merged = take(160);
+  assert.equal(merged.baseAddress, d.baseAddress + 32);
+  assert.deepEqual(sharedBlock(memory, merged.handle, 1, 160).read(), new Uint8Array(160));
+  assert.ok(memory.releaseShared(merged).ok);
+  assert.ok(memory.releaseShared(d).ok);
+  const whole = take(192);
+  assert.equal(whole.baseAddress, a.baseAddress);
+  assert.ok(memory.releaseShared(whole).ok);
 });
 
 test("TEST-MEM-42: choose the smallest eligible size class before a lower address", () => {

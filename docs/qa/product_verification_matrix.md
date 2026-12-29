@@ -27,9 +27,9 @@
 | Tier 2 Runtime | `rpn_expression` | N/A（RPN 式注釈契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_loader` | `loader_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_logging` | `logging_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_logging_test_spec.md` | required |
-| Tier 2 Runtime | `runtime_memory` | `runtime_memory_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_memory` | N/A（貸与と再利用を Lean 4 と TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_syscall` | N/A（ホスト呼出しを TS で検査） | N/A（並行・活性領域外；Lean 4 と結合試験で検証） | `runtime_syscall_test_spec.md` | required |
-| Tier 2 Runtime | `runtime_vmmio` | `vmmio_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_vmmio` | N/A（アドレス変換を Lean 4 と TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vsoc` | N/A（vSoC の遷移は Lean と TS の境界試験で照合） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（並行・活性領域外。C++ 生成物は未検証） | `runtime_plugin_architecture_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_observability` | `runtime_observability_concept.py` | N/A（並行・活性領域外。時刻の有効性は Lean で検証） | `runtime_observability_test_spec.md` | contract_only |
@@ -87,9 +87,7 @@
 | concept | [bulk_memory_concept.py](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) |
 | concept | [loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) |
 | concept | [logging_concept.py](docs/components/tier2_runtime/concepts/logging_concept.py) |
-| concept | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) |
 | concept | [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) |
-| concept | [vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) |
 | concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |

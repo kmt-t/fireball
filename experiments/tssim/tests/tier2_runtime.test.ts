@@ -35,7 +35,7 @@ import {
   WASI_PROC_EXIT,
   WASI_RANDOM_GET,
 } from "../src/tier2_runtime/syscall.ts";
-import { LinearMemory, formatShmVmmioHandle, parseShmVmmioHandle } from "../src/tier2_runtime/vmmio.ts";
+import { LinearMemory } from "../src/tier2_runtime/vmmio.ts";
 import { getFunction, getGlobal, getSection, loadWasmModule, type ParseEvent } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { createFireballCallWrappers, generateRawCoreWasmBindings } from "../src/tier3_platform/libfireball.ts";
@@ -380,7 +380,6 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
     { ok: true, value: { kind: "ok", value: 0 } },
   );
   assert.deepEqual(sharedBlock(sys.memory, shm.value.handle, client.value, 8).read().subarray(2, 8), new Uint8Array([1, 2, 3, 4, 5, 6]));
-  assert.deepEqual(parseShmVmmioHandle(formatShmVmmioHandle(5, 3)), { vpageIdx: 5, slotIdx: 3 });
   assert.deepEqual(sys.hostCalls.invoke("fireball", "vdma_start", [0xc000_0000, 0, 4], mem, client.value), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
   });

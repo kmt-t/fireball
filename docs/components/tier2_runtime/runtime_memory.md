@@ -1,7 +1,7 @@
 # メモリマネージャ 実装（system_allocator / shm_allocator） コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
      test: docs/qa/tier2_runtime/runtime_memory_test_spec.md
-     concept: concepts/runtime_memory_concept.py
+     implementation: experiments/tssim/src/tier2_runtime/memory.ts
 -->
 
 本コンポーネントは、Tier 1 Interface の抽象契約 [`system_memory.md`](docs/components/tier1_interface/system_memory.md)（`co_mem` インターフェース、パーティション貸与ポリシー、独立ヒープ不変条件）の物理実装である。契約と実装の記述に食い違いがあれば `system_memory.md` を正とする（`{META_ContractImplSplit}` 契約/実装分割パターン）。
@@ -164,9 +164,9 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 - `TEST-MEM-33..TEST-MEM-34`
 - `TEST-MEM-36..TEST-MEM-43`
 
-[runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) では [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の区間分割を、予約済み領域とその間の空き区間で表現する。先頭から要求を収容できる最初の空きを探し、仮想ページ番号は独立に選ぶ。`pin` と `finish` は旧領域に作用し得る処理の開始と終了を試験で表す。概念モデルでは参照を明示的に登録するため、製品経路での登録漏れや並行実行時の同期は別途検証する。
+[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `finish_once` は、同一貸与で個別に識別された処理の完了を 1 回だけ反映する。`transfer_pending` は、移譲後に受信側が返却しても旧領域に作用できる処理が残る間は番号を再利用できないことを示す。実装での処理の登録漏れや並行実行時の同期は別途検証する。
 
-TS と Python の参照実装は SHM の物理領域をバイト単位で分割し、返却時も同じ要求サイズを使う。タスクヒープの整列条件は SHM に適用しない。FORMAL-MEM-06 の `Offset` はサイズ区分による受理条件、拒否時の状態保存、成功・返却・合体時の容量を扱う。Python の先頭からの探索と TS のサイズ区分探索では、選択位置や確保の成否が異なり得る。TS の区分選択、非整列の物理基点での読書き、隣接ブロックの保護は TEST-MEM-42 で照合する。
+TS の参照実装は SHM の物理領域をバイト単位で分割し、返却時も同じ要求サイズを使う。タスクヒープの整列条件は SHM に適用しない。FORMAL-MEM-06 の `Offset` はサイズ区分による受理条件、拒否時の状態保存、成功・返却・合体時の容量を扱う。TS の区分選択、非整列の物理基点での読書き、隣接ブロックの保護は TEST-MEM-42 で照合する。
 
 TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
 

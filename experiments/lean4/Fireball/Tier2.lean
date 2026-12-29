@@ -811,6 +811,30 @@ example : (region [1536, 512] ⟨1, by decide⟩).base = 1536 ∧
 
 end VmHeap
 
+/- TEST-MEM-01b. A single typed pool slot belongs to the task that acquired it.
+   The payload type stays local to the implementation, outside WIT. -/
+namespace TypedSlot
+
+structure Ref (α : Type) where
+  owner : Nat
+  value : α
+
+def acquire (owner : Nat) (value : α) : Option (Ref α) → Option (Ref α)
+  | none => some ⟨owner, value⟩
+  | some _ => none
+
+def release (caller : Nat) (slot : Ref α) : Option (Ref α) :=
+  if caller = slot.owner then none else some slot
+
+theorem exclusive (owner other : Nat) (diff : other ≠ owner) (value next : α) :
+    let slot : Ref α := ⟨owner, value⟩
+    acquire owner value none = some slot ∧
+    acquire other next (some slot) = none ∧
+    release other slot = some slot ∧ release owner slot = none := by
+  simp [acquire, release, diff]
+
+end TypedSlot
+
 /-- Single entry-point capacity check guarantees every push within `maxWords` stays in range. -/
 theorem entry_capacity_check_sound (opBase maxWords opLimit h : Nat)
     (hEntry : opBase + maxWords ≤ opLimit)
@@ -1380,6 +1404,17 @@ theorem guestRam_never_aliases_vmmio (addr ramSize : Nat)
 
 namespace AddressSpace
 
+-- TEST-MEM-06 checks the placement condition, independently of the host allocator.
+def guestPageBase (addr : Nat) : Option Nat :=
+  if addr % 65536 = 0 then some (addr / 65536) else none
+
+theorem guest_page_exact (addr page : Nat) :
+    guestPageBase addr = some page ↔ addr = page * 65536 := by
+  unfold guestPageBase
+  split <;> simp <;> omega
+
+example : guestPageBase 0x10000 = some 1 ∧ guestPageBase 0x11000 = none := by decide
+
 inductive Page where
   | ipcr | virq
   deriving DecidableEq
@@ -1652,6 +1687,20 @@ theorem refill_coherent (t : Table) (m : Memory) (c : Cache) (mask v : Nat)
           exact original
         · contradiction
   · exact h u e hit tag
+
+-- A conflicting refill evicts the old translation even when both pages are live.
+theorem collision_walk (t : Table) (m : Memory) (c : Cache) (mask a b : Nat) (e : Entry)
+    (aliasIndex : index a mask = index b mask) (distinct : a ≠ b) (tag : e.vpn = b) :
+    lookup t m (refill c mask b (some e)) mask a = walk t m a := by
+  simp [lookup, refill, aliasIndex, tag, Ne.symm distinct]
+
+theorem lookup_after_refills (t : Table) (m : Memory) (mask v : Nat) (pages : List Nat)
+    (c : Cache) (h : Coherent t m c mask) :
+    lookup t m (pages.foldl (fun acc u => refill acc mask u (walk t m u)) c) mask v =
+      walk t m v := by
+  induction pages generalizing c with
+  | nil => exact lookup_eq t m c mask v h
+  | cons u rest ih => exact ih _ (refill_coherent t m c mask u h)
 
 def revoke (t : Table) (v : Nat) : Table := fun u => if u = v then none else t u
 

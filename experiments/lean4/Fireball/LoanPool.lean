@@ -355,6 +355,35 @@ theorem slot_reserved (l x r size) (b : Binding) (s : UInt32) (k n : Nat)
   right
   exact List.mem_flatMap.mpr ⟨retiring n s k, pending, by simp [keys, same]⟩
 
+/-- TEST-MEM-36. Outstanding operations have distinct identities within a loan.
+    Completion of one such operation refines exactly one drain or last edit.
+    Replaying its notification leaves the other outstanding uses unchanged. -/
+theorem finish_once (used : List UInt32) (n : Nat) (b : Binding) (uses : List Nat)
+    (distinct : uses.Nodup) (id : Nat) (active : id ∈ uses) :
+    Edit used [giveBack n b uses.length] [giveBack n b (uses.erase id).length] ∧
+    (uses.erase id).erase id = uses.erase id := by
+  refine ⟨?_, List.erase_of_not_mem distinct.not_mem_erase⟩
+  rw [List.length_erase_of_mem active]
+  have positive := List.length_pos_of_mem active
+  match h : uses.length with
+  | 0 => omega
+  | 1 => exact .last n b.slot
+  | k + 2 => exact .drain n b.slot k
+
+/-- TEST-MEM-38. Even with enough room elsewhere, a transfer followed by
+    return reserves the slot until its final use completes. -/
+theorem transfer_pending (n m : Nat) (b : Binding) (path : Path) :
+    let next := { b with path }
+    let pending := giveBack n next 1
+    Edit [b.slot] [live n b 1] [live n next 1] ∧
+    Edit [b.slot] [live n next 1] [pending] ∧
+    attempt [pending] (free m) [] 1 b = (false, [pending, free m]) ∧
+    Edit [b.slot] [pending] [free n] ∧
+    attempt [] (free n) [free m] (n+1) b = (true, [live n b 0, free m]) := by
+  refine ⟨.transfer .., .release .., ?_, .last .., ?_⟩
+  · exact slot_reserved _ _ _ _ b b.slot 0 n (by simp [giveBack]) rfl
+  · simp [attempt, slots, keys, gap]
+
 theorem free_unpinned {x} (available : keys x = []) : pins x = 0 := by
   cases x <;> simp [keys, pins] at *
 

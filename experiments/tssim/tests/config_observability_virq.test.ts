@@ -603,7 +603,9 @@ test("Stage 3 capacity is derived before startup, including worst-case virtual g
   assert.throws(() => validateSystemConfig({ ...cfg, maxShmPages: 3 }), /contiguous/);
   assert.equal(planVmmio({ ...cfg, vsocPassthroughBase: 0 }).ptes, 5);
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 0 }).shmPages, 0);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 0, vsocPassthroughBase: 0 }).ptes, 1);
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 2 }).shmPages, 2);
+  assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4097, maxShmBlocks: 1 }).shmPages, 2);
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4099 }).shmPages, 4);
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4100 }).shmPages, 5);
   const large = { ...cfg, shmPoolBytes: 4100, maxShmPages: 8 };

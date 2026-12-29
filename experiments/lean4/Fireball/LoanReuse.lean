@@ -150,6 +150,15 @@ theorem consume_without_task (op : Operation) (s : Ownership ι) (ref : ι)
   unfold consume
   cases projectView ref s <;> simp [useView, allows]
 
+/-- TEST-MEM-11. Dropping the authorized wrapper consumes the issuance once.
+    The native destructor must invoke this transition at scope exit. -/
+theorem drop_once (b : Binding) (live : ι) (p : Policy) (current : Option Nat)
+    (allowed : allows p current b.path = true) :
+    let first := consume .release (.owned b live) live p current b.slot
+    first = (true, .free) ∧
+    consume .release first.2 live p current b.slot = (false, .free) := by
+  simp [consume, projectView, useView, allowed]
+
 theorem stale_release_preserves (b : Binding) {old live : ι} (different : old ≠ live)
     (p : Policy) (current : Option Nat) (selector : UInt32) :
     consume .release (.owned b live) old p current selector = (false, .owned b live) := by

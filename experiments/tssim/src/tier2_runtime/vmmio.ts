@@ -5,7 +5,7 @@ import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/c
 import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
 
 /**
- * Tier 2 vMMIO & guest linear memory translation aligned with runtime_vmmio.md & vmmio_concept.py:
+ * Tier 2 vMMIO & guest linear memory translation aligned with runtime_vmmio.md:
  * - Stage 1 (Bit 31 == 0): O(1) comparison-based FastAddressCheck bypass (never touches TLB/FlatMap).
  * - Stage 3 (FC=13/14/15): 2-stage folding XOR direct-mapped TLB
  *   (`t = v ^ (v >>> 10); (t ^ (t >>> 5)) & mask`, O(1)) backed by a sorted fixed-capacity
@@ -33,14 +33,6 @@ export const PTE_VALID = 1 << 3;
 export interface MmioAddressRange {
   readonly base: number;
   readonly size: number;
-}
-
-export function formatShmVmmioHandle(vpageIdx: number, slotIdx: number): number {
-  return (((vpageIdx & 0xff) << 8) | (slotIdx & 0xff)) >>> 0;
-}
-
-export function parseShmVmmioHandle(handle: number): { readonly vpageIdx: number; readonly slotIdx: number } {
-  return { vpageIdx: (handle >>> 8) & 0xff, slotIdx: handle & 0xff };
 }
 
 export type MemoryTrap =
@@ -214,7 +206,7 @@ export interface PtePermissions {
 }
 
 /**
- * Bit-Parallel Consecutive Bitmap Allocator for FC=14 SHM virtual pages (vmmio_concept.py).
+ * Bit-Parallel Consecutive Bitmap Allocator for FC=14 SHM virtual pages.
  */
 export class ShmVirtualAddressAllocator {
   static readonly BASE_ADDR = 0xe000_0000;

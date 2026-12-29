@@ -3,7 +3,7 @@
 ## 1. 目的と対象範囲
 
 正本: [`system_memory.md`](docs/components/tier1_interface/system_memory.md)
-参考実装: [`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)（実装は Tier 2 側にあるが、本書は契約（`co_mem`）レベルの振る舞いのみを検証する）
+参照実装は [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)。本書は `co_mem` の公開契約を扱う。
 
 パーティション貸与ポリシー、型付きスロット貸与、共有ブロックのRAII所有権契約、および公開APIの最小面を検証する。物理メモリ保護方式とARMv8-Mでの実装はTBDとし、Tier 2の実装仕様が確定した後に受け入れ条件を定める。
 
@@ -57,7 +57,7 @@
 対象領域はゼロ初期化し、総貸与量を増やさない。
 製品既定のVMスロット数は変更しない。
 
-Python 概念モデルの `test_cfg_09_fixed_vm_layout` で両方の取得順を試し、先行枠を4回再起動しても後続枠の内容とアリーナ使用位置が変わらないことを確認した。TS 参照実装では共通幅 1024 B のとき初回から二領域が重なるため、修正と再検証が必要である。
+[system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 で後続枠の全バイトとアリーナ使用位置を検査する。
 
 ### 形式検証の確認項目
 <!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} {ResourceLifecycle} {UnifiedAccessModel} -->
@@ -77,7 +77,7 @@ FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03�
 | FORMAL-MEM-09 | 所有ビューの取得と失効 | `claim_requires_grant`、`claim_once`、`stale_view_denied`、`stale_release_preserves`、`stale_transfer_preserves`、`round_trip_invalidates_origin` | Grant 後に許可された主体だけが一度取得できる。発行参照が異なると旧ビューによる参照・返却・移譲を拒否し状態を保つ。同じ主体と番号へ戻る往復で新ビューから返却できる |
 | FORMAL-MEM-10 | SHM タスク操作の実行主体 | `allocate_authenticated`、`allocate_refusal`、`claim_authenticated`、`claim_without_task`、`consume_authenticated`、`consume_without_task` | 初期所有者は確保時の現在タスクに一致する。取得・返却・移譲の成功には現在タスクと権限保持者の一致が必要である。主体不明時は確保・取得・返却・移譲を拒否し、領域と所有状態を保つ |
 
-192 B の例では先頭の A に 64 B、次の B に 128 B を貸与する。A の返却後に参照が 2 本、1 本と残る間は C への 64 B の貸与を拒否し、最後の 1 本が外れた後に先頭へ貸与する。B は全期間を通じて半開区間 `[64, 192)` を保持する。同じ操作列を Python 概念モデルで実行する試験は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-36 に示す。
+192 B の例では先頭の A に 64 B、次の B に 128 B を貸与する。A の返却後に参照が 2 本、1 本と残る間は C への 64 B の貸与を拒否し、最後の 1 本が外れた後に先頭へ貸与する。B は全期間を通じて半開区間 `[64, 192)` を保持する。一般構成の証明と同期構成の実行試験の対応は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-36 に示す。
 
 ### 移譲中の所有者検査
 <!-- traceability: {GOTCHA-MEM-01} -->
@@ -92,17 +92,15 @@ TEST-MEM の証拠を実行層ごとに区別する。
 
 - 08、10 は 選択受信試験（[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts)） で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
 - 10c は IPC 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で受信者終了時の返還、送信者終了時の回収と ID 再利用を照合。10d は 通知列の試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
-- 26〜30 は同じ TS 試験で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
-- 01〜05（01b 含む）、09、11〜13 は概念モデルで扱う。これらの TS 専用試験と 31・32 の C++ 境界・領域配置は今回の対象外。
-
-- 仕様書に定義した対象ケースは `TEST-MEM-01..TEST-MEM-13`、`TEST-MEM-26..TEST-MEM-32` である。
-- 概念モデル（[`runtime_memory_concept.py`](docs/components/tier2_runtime/concepts/runtime_memory_concept.py)）により `shared-block` 所有権移動と `PageMappingCallbacks` の基本契約を確認している。本番 C23/C++23 実装での実行検証は未実施とする。
-- `TEST-MEM-26..TEST-MEM-30` は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で検査する。ネイティブ実装の検証は別途行う。
+- TEST-MEM-26..TEST-MEM-30 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
+- 01〜05、08、13 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で VM 結合、貸与の成否、TCB 回収、総量の境界と旧 API の不在を検査する。01b は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `TypedSlot.exclusive` で型付きスロットの重複貸与と非所有者による返却を拒否する。
+- 09 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の 6 ページ同時使用試験で HAL 貸与中にも SHM 全枠を確保できることを確認する。貸与終了は [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の TEST-VMMIO-29 で扱う。
+- 11 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の `drop_once` と `stale_release_preserves` で有効な所有ビューの破棄を 1 回だけ反映する。[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `immediate_recovery` と `return_pending` が返却後の再利用条件を扱う。
+- 12 は [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts) のバイト列と [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で受信したリソースの型スコープを照合する。
 
 ## 4. 未検証・スコープ外
 
-- TEST-MEM-01・02・04・05 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で VM 結合のない取得・返却の拒否と、貸与失敗時のゲスト未実行、TCB 回収、再起動後の所有者を確認する。
-- `TEST-MEM-05` のうち、Python 概念モデルでは別 VM からの返却要求に対する `invalid-owner` と元の貸与の維持を確認した。本番実装での同境界と型付き `acquire-slot` / `release-slot` は未検証範囲として追跡し、`TEST-MEM-08` や `TEST-MEM-10d` の確認をもって完了とみなさない。
+- TEST-MEM-01b・TEST-MEM-05 の C++ テンプレート、TEST-MEM-11・TEST-MEM-31 のデストラクタの自動呼出しと move-only 制約、TEST-MEM-32 のネイティブ領域配置は未検証である。
 - 共有メモリのソフトウェア所有権・vMMIO通知（TEST-MEM-14..TEST-MEM-16）は [`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md) を参照する。ARMv8-Mの物理メモリ保護と実機受け入れ条件はTBDである。
 - vMMIO PTE / TLB の具体的な物理挙動（マッピング登録・アンマップ・再マッピング）は本書のスコープ外であり、`runtime_memory_test_spec.md` を正本とする（本契約はvMMIO等の内部シンボル・アドレス体系を一切参照しないため）。
 

@@ -38,7 +38,7 @@ ADC/PWMの具体的なID・設定項目とGPIOの数値表現はQAローカル�
 | TEST-HAL-23 | ADC/PWM設定とIPCビューの寿命 | QAコマンドprofileを使う | 設定前操作を拒否する。設定後に元の引数配列を書き換え、PWM出力を設定する | 設定前はassertする。保存した設定は元配列の変更を受けない。ADCはストリーム、PWMはコマンドとして登録する | `hal_dispatch.md` |
 | TEST-HAL-24 | 制御可能なTimer・待機・pollable容量 | u64の試験時刻と16個の購読スロットがある | 期限直前・期限到達、別READYタスクによる時計進行、満杯、drop、再利用を試す | 全64bit時刻を返す。未完了HALタスクがBLOCKED_TIMERとなり、別タスクが時計を進められる。満杯時に既存購読を壊さず、古い世代を拒否する | `hal_dispatch.md` |
 | TEST-HAL-25 | Clangゲストから各デバイスへの層横断 | SDKとQA専用importアダプタがある | CソースをClangでコンパイルし、9種類を個別に実行する | 実NativeInterpreter、URI/RBAC、CSP、COOS、HALタスクを経由する。実行主体、設定、全byte、u64結果、範囲外byte、unmapが一致する | `hal_dispatch.md` |
-| TEST-HAL-28 | 方向付き貸与と確定 | 一枠を TX と RX に順に貸与し、TLB にアクセス結果を残す | 逆方向、yield、受理後の配送待ち、正常応答、取消し、空の入力、応答用 KV の空き不足、処理中の終了とタスク ID 再利用後の再貸与を試す | TX の書込みと読戻しは準備中だけ成功する。RX は正の受信後だけ読め、書込みは禁止する。処理中は vDMA も拒否する。別タスクに権限を渡さない | [hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts)、[vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) |
+| TEST-HAL-28 | 方向付き貸与と確定 | 一枠を TX と RX に順に貸与し、TLB にアクセス結果を残す | 逆方向、yield、受理後の配送待ち、正常応答、取消し、空の入力、応答用 KV の空き不足、処理中の終了とタスク ID 再利用後の再貸与を試す | TX の書込みと読戻しは準備中だけ成功する。RX は正の受信後だけ読め、書込みは禁止する。処理中は vDMA も拒否する。別タスクに権限を渡さない | [hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) |
 
 ### スタブ構成の境界
 <!-- traceability: {HAL_Interface} {IPCRouter} {IPC_ZeroCopy} {TypeSafeMessaging} -->

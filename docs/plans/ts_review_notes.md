@@ -12,7 +12,9 @@
 - **IPC 完了**　[ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) §3 に移行先と受信選択の検査範囲を記録した。IPC の Python 概念コードを撤去し、[check.mjs](tools/select/check.mjs) で CTL モデルと TS を直接照合する。システムコールは IPC に依存した 5 試験を移行し、WASI、割り込み中の待機拒否などは Tier 2 で扱う。
 - **サービス管理完了**　[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) §3 に管理操作、起動・停止時の競合、モデル検査と試験の対応を記録した。設定試験の参照も移し、Tier 1 Interface の Python 概念コードを撤去した。
 - **Tier 2 システムコール完了**　[runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) §3 に検証先と再現手順を記録した。ホスト VFS とドライバの WASI 試験も TS に移し、割り込みの Python は維持した。インタープリタは依存解消だけを行った。
-- **次の候補は vMMIO**　[vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) の利用先と、アドレス変換・貸与の試験を照合する。
+- **Tier 2 vMMIO 完了**　[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) §3 に移行先を記録した。初期所有者と移譲を Tier 1 に合わせ、旧ハンドル変換を撤去した。[vmmio_bench_spec.md](docs/components/tier2_runtime/benchmarks/vmmio_bench_spec.md) §3 に 6 項目の測定手順を記載した。
+- **Tier 2 Runtime Memory 完了**　[runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) §3 と [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) §3 に回収待ちの証明と同期経路の検査を分けて記録した。両コンポーネントの Python 各 26 試験を照合して撤去した。Loader は維持した。
+- **次の候補は Tier 2 ログ**　[logging_concept.py](docs/components/tier2_runtime/concepts/logging_concept.py) の利用先と、ログの登録・検索・出力の試験を照合する。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 

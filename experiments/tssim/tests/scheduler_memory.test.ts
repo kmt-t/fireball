@@ -310,6 +310,32 @@ test("RuntimeMemory enforces SHM flight sentinel, loan ID replacement, owner che
   assert.equal(coos.runAsTask(c.value, () => memory.acquireTaskHeap()).ok, false);
 });
 
+test("TEST-MEM-03: two VM partitions exhaust the exact pool without lending SHM", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512],
+    shmPoolBytes: 0, memoryPoolSize: 2048 };
+  assert.throws(() => planTaskHeaps({ ...cfg, memoryPoolSize: 2047 }), /exceed memoryPoolSize/);
+  assert.equal(planTaskHeaps(cfg).remainingBytes, 0);
+  let current = { slot: 1, taskId: 1 };
+  const memory = new RuntimeMemory(cfg, () => current.taskId, () => current);
+  const b = memory.acquireTaskHeap();
+  current = { slot: 0, taskId: 2 };
+  const a = memory.acquireTaskHeap();
+  assert.ok(a.ok && b.ok);
+  assert.equal(a.value.sizeBytes + b.value.sizeBytes, cfg.memoryPoolSize);
+  assert.deepEqual(memory.allocateShared(1), { ok: false, error: "out_of_bounds" });
+});
+
+test("TEST-MEM-08/13: claim rejects unknown and retired handles without legacy ownership APIs", () => {
+  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
+  for (const name of ["query", "checkOwnership", "check_ownership"]) assert.equal(name in memory, false);
+  const invalid = { ok: false, error: "invalid_owner" };
+  assert.deepEqual(memory.claimShared(0xffff_ffff), invalid);
+  const block = memory.allocateShared(64);
+  assert.ok(block.ok);
+  assert.ok(memory.releaseShared(block.value).ok);
+  assert.deepEqual(memory.claimShared(block.value.handle), invalid);
+});
+
 test("TEST-CFG-09: VM order fixes heap locations, including after TCB reuse", () => {
   const sizes = [1536, 512];
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: sizes };
@@ -343,6 +369,37 @@ test("TEST-CFG-09: VM order fixes heap locations, including after TCB reuse", ()
   assert.ok(memory.releaseTaskHeap().ok);
   check({ ...a }, 0, 1536);
   check({ ...b }, 1536, 512);
+});
+
+test("TEST-CFG-09: four restarts preserve every peer byte and its arena cursor in either startup order", () => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const slots = [{ slot: 0, taskId: 5, runtime: 50 }, { slot: 1, taskId: 2, runtime: 20 }];
+    let current = slots[0]!;
+    const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512] },
+      undefined, () => current, () => current);
+    for (const i of order) {
+      current = slots[i]!;
+      assert.ok(memory.acquireTaskHeap().ok);
+    }
+    current = slots[1]!;
+    const arena = memory.acquireRuntimeArena(20);
+    assert.ok(arena.ok);
+    const start = memory.bumpAlloc(arena.value, 12);
+    assert.ok(start.ok);
+    for (let i = 0; i < 512; i++) assert.ok(memory.writeTaskHeapByte(i, 66));
+    current = slots[0]!;
+    for (let generation = 0; generation < 4; generation++) {
+      assert.ok(memory.writeTaskHeapByte(1535, 42));
+      memory.reclaimTaskResources(current.taskId, current);
+      current = { ...current };
+      const replacement = memory.acquireTaskHeap();
+      assert.ok(replacement.ok && replacement.value.sizeBytes === 1536);
+      assert.equal(memory.readTaskHeapByte(1535), 0);
+    }
+    current = slots[1]!;
+    for (let i = 0; i < 512; i++) assert.equal(memory.readTaskHeapByte(i), 66);
+    assert.deepEqual(memory.bumpAlloc(arena.value, 1), { ok: true, value: start.value + 16 });
+  }
 });
 
 test("TEST-CFG-09: charge padding without lending it and reject invalid configurations", () => {

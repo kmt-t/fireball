@@ -24,20 +24,20 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 | TEST-CFG-11 | 固定構成の検査 | 正常な構成から一箇所ずつ変更 | URI 重複、依存循環、ドライバ欠落、割込み源競合、固定 import の型不一致、整列後の表現幅超過を導入する | 該当する構成だけが公開前に拒否される。動的なハンドラ再登録は実行時の検証を通す | [system_config.md](docs/components/tier1_core/system_config.md) §3.1 |
 | TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
 | TEST-CFG-13 | Stage 3 の構成容量 | SHM 1024B・4 枠、HAL 同時 1 件、Passthrough 1 ページ | 100B の SHM 4 件と HAL を同時に貸与し、全ページを読む。旧 PTE 上限指定も試す | 6 件 48B。全写像が利用可能で、上限の直接指定は拒否 | `config_observability_virq.test.ts` |
-| TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | `vmmio_concept.py` の `test_stage3_capacity` |
+| TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | [vmmio.test.ts](experiments/tssim/tests/vmmio.test.ts)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | TEST-CFG-15 | システム単位の貸与 ID | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の構成 | 構成の下限、整数性、型の上限、予算を検査する。語境界とその前後の容量で満杯と単一の空きを試し、複数の空きは逐次探索と比較する。SHM と HAL の同時使用、移譲、取消し、終了、枯渇時の付替え、最大 ID の IPC 格納を試す | 不正な構成を拒否する。容量に応じた語数を計上し、有効範囲内で重複なく発行する。満杯時は既存予約を保ち、失効後に番号を再利用できる。SHM ハンドルは符号なしで往復する | [LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean)、[loan_ids.test.ts](experiments/tssim/tests/loan_ids.test.ts) |
 | TEST-CFG-16 | タスク・デバイス・購読の番号予約 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の各上限 | タスクの指定予約と自動割当て、終了中の再入、固定枠の再起動、URI と番号の重複、購読枠の枯渇と世代周回を試す | 予約済みの番号を重複発行しない。登録拒否で対応が変わらない。256 件を超える購読を区別し、世代周回後も以前の待機を新しい購読で完了させない | [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[HalIds.lean](experiments/lean4/Fireball/HalIds.lean)、[IdBitmap.lean](experiments/lean4/Fireball/IdBitmap.lean) |
 | TEST-CFG-17 | Stage 3 の容量保証の保存 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の TS 構成 | Passthrough の無効時と専用時に、構成後の登録変更と外部の SHM 写像を試す。HAL と SHM 全枠を同時に使い、専用領域を再貸与する。単体では PTE と仮想ページを別々に 1 件不足させる | 可変長や範囲外の資源を構成時に拒否する。構成済みの領域だけを使用でき、不足時には旧写像、予約、所有者を保つ | [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-CFG-13 は TS の自動写像と静的予算検査、TEST-CFG-14 は Python の断片化例と TS の構成拒否で確認する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Capacity.table_fits` と `Capacity.contiguous` が両試験の一般条件を扱う。
+TEST-CFG-13 は TS の自動写像と静的予算検査、TEST-CFG-14 は TS の断片化例と構成拒否で確認する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Capacity.table_fits` と `Capacity.contiguous` が両試験の一般条件を扱う。
 
 [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネル、検査済み物理番号表の逆引き、TEST-CFG-12 の TCB の分割を扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
 
-Python 概念モデルでは構成の生成時点と実行時点を分け、次の範囲を確認した。
+構成の生成時点と実行時点を分け、次の範囲を確認した。
 
-- TEST-CFG-09 は [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) で配置順、容量境界、再起動と整列後の 32 bit 超過を検査する。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では逆順取得、空き枠への代替拒否、タスク ID 再利用、8 バイト整列と 1 バイト不足を確認する。
+- TEST-CFG-09 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で両方の取得順、4 回の再起動後の隣接領域とアリーナの保持、空き枠への代替拒否、タスク ID 再利用、8 バイト整列、1 バイト不足と整列後の 32 bit 超過を確認する。
 - TEST-CFG-04・TEST-CFG-10 は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) で既定許可表の 81 セル、5 宛先 × 9 ロール、予約の異なる 2 構成での 14 通りの許可と 5 本の物理番号、容量不足・予約衝突・送信元のない宛先の拒否を検査する。実際の時計の呼出し先と返信値を既定配置と予約付き配置で比較し、[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) でゲスト受信番号と組込み宛先の競合を検査する。
 - TEST-CFG-11 は同ルータで URI 重複、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) で固定関数 import の型不一致と提供側差し替えを検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
 - TEST-CFG-12 は [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts) で 1〜16 枠の各容量について、IPC とデバッガの有無から生じる組込み枠数（0、1、3、4）とサービス数を組み合わせ、固定予約、残り全枠の動的取得、1 枠超過時の拒否を検査する。任意の組込み枠数に対する算術上の分割は `Tasks.unique`、`Tasks.covers`、`Tasks.runtime_fits` で扱う。

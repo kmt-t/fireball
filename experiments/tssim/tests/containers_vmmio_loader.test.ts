@@ -882,8 +882,8 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
   }
 });
 
-test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC handoff", () => {
-  for (const size of [100, 4096, 4097, 8292]) {
+test("TEST-MEM-07/10b/12/39 and TEST-VMMIO-24: one allocation retains its extent and PTE identity across IPC handoff", () => {
+  for (const size of [100, 512, 4096, 4097, 8292]) {
     const { coos, memory, send } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
     const mappings = new VmmioMappings(4, 32, 1, 4);
     const space = new VmmioSpace(new LinearMemory(1, 1), mappings);
@@ -911,7 +911,15 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     assert.ok(space.storeU8(base + size - 1, 42, 1).ok);
     const request = send(handle);
     assert.equal(mappings.ptes.size, 0);
+    assert.ok(mappings.tlbVpns.every(tag => tag === -1));
+    for (const owner of [1, 2]) {
+      assert.deepEqual(space.loadU8(base + size - 1, owner), { ok: false, error: "unregistered_page" });
+    }
     const grant = request.receive();
+    assert.equal(coos.runAsTask(2, () => request.msg.entries.at(0).typeScope), 0x41);
+    assert.equal(grant & 0xffff, id);
+    checkMapping(2);
+    assert.deepEqual(space.loadU8(base + size - 1, 1), { ok: false, error: "owner_mismatch" });
     const claimed = coos.runAsTask(2, () => memory.claimShared(grant));
     assert.ok(claimed.ok);
     assert.equal(claimed.value.baseAddress, baseAddress);
@@ -928,6 +936,84 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     assert.equal(space.allocAndMapShm(1, sharedSource(new Uint8Array(4 * 4096), () => 2)), base);
     space.unmapShared(1);
   }
+});
+
+test("TEST-MEM-14..16/39 and TEST-VMMIO-24: only the middle loan changes hands", () => {
+  const { coos, memory, send, a, b } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
+    shmPoolBytes: 8192, maxShmBlocks: 3, maxShmPages: 8 });
+  const tables = new VmmioMappings(4, 8, 3, 8);
+  const space = new VmmioSpace(new LinearMemory(1, 1), tables);
+  memory.onMapPage = id => assert.ok(space.allocAndMapShm(id, memory) !== null);
+  memory.onUnmapShared = id => space.unmapShared(id);
+  function take(task: number, size: number) {
+    const result = coos.runAsTask(task, () => memory.allocateShared(size));
+    assert.ok(result.ok);
+    return result.value;
+  }
+  const left = take(b, 100), mid = take(a, 6000), right = take(b, 100);
+  assert.equal(mid.baseAddress, left.baseAddress + 100);
+  assert.equal(right.baseAddress, mid.baseAddress + 6000);
+  const base = 0xe000_1000;
+  const id = mid.handle & 0xffff;
+  assert.ok(space.storeU8(base - 4096, 11, b).ok);
+  assert.ok(space.storeU8(base + 8192, 22, b).ok);
+  assert.ok(space.storeU8(base + 5999, 42, a).ok);
+  assert.deepEqual(space.loadU8(base + 6000, a), { ok: true, value: 0 });
+  const wrong = { ok: false, error: "owner_mismatch" };
+  assert.deepEqual(space.storeU8(base + 5999, 0, b), wrong);
+  const pages = [base, base + 4096];
+  for (const addr of pages) {
+    assert.ok(space.loadU8(addr, a).ok);
+    assert.equal(tables.pteView.find(addr >>> 12)! >>> 20, id);
+  }
+  const request = send(mid.handle);
+  const absent = { ok: false, error: "unregistered_page" };
+  for (const addr of pages) {
+    assert.deepEqual(space.loadU8(addr, a), absent);
+    assert.deepEqual(space.storeU8(addr, 1, b), absent);
+  }
+  const grant = request.receive();
+  for (const addr of pages) {
+    assert.equal(tables.pteView.find(addr >>> 12)! >>> 20, id);
+    assert.deepEqual(space.storeU8(addr, 1, a), wrong);
+    assert.ok(space.loadU8(addr, b).ok);
+  }
+  const view = coos.runAsTask(b, () => memory.claimShared(grant));
+  assert.ok(view.ok);
+  assert.equal(view.value.baseAddress, mid.baseAddress);
+  assert.deepEqual(space.loadU8(base + 5999, b), { ok: true, value: 42 });
+  assert.ok(coos.runAsTask(b, () => memory.releaseShared(view.value)).ok);
+  assert.equal(tables.ptes.size, 2);
+  for (const addr of pages) {
+    assert.equal(tables.pteView.find(addr >>> 12), undefined);
+    assert.deepEqual(space.loadU8(addr, a), absent);
+    assert.deepEqual(space.storeU8(addr, 1, b), absent);
+  }
+  assert.deepEqual(space.loadU8(base - 4096, b), { ok: true, value: 11 });
+  assert.deepEqual(space.loadU8(base + 8192, b), { ok: true, value: 22 });
+});
+
+test("TEST-MEM-36: synchronous reuse of A preserves B, and returning B preserves its new neighbour", () => {
+  const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 192, maxShmBlocks: 2 });
+  const space = new VmmioSpace(1, 1);
+  const base = 0xe000_0000;
+  memory.onMapPage = id => assert.ok(space.allocAndMapShm(id, memory) !== null);
+  memory.onUnmapShared = id => space.unmapShared(id);
+  const a = memory.allocateShared(64), b = memory.allocateShared(128);
+  assert.ok(a.ok && b.ok);
+  assert.equal(b.value.baseAddress, a.value.baseAddress + 64);
+  assert.ok(space.storeU8(base + 4096, 42, 1).ok);
+  assert.ok(memory.releaseShared(a.value).ok);
+  assert.deepEqual(space.loadU8(base, 1), { ok: false, error: "unregistered_page" });
+  const c = memory.allocateShared(64);
+  assert.ok(c.ok);
+  assert.equal(c.value.baseAddress, a.value.baseAddress);
+  assert.equal(c.value.handle & 0xffff, a.value.handle & 0xffff);
+  assert.ok(space.storeU8(base, 17, 1).ok);
+  assert.deepEqual(space.loadU8(base + 4096, 1), { ok: true, value: 42 });
+  assert.ok(memory.releaseShared(b.value).ok);
+  assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 17 });
+  assert.ok(memory.releaseShared(c.value).ok);
 });
 
 test("TEST-MEM-40: return closes retained translations before notification and permits immediate reuse", () => {

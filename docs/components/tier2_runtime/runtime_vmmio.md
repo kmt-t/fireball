@@ -1,6 +1,7 @@
-# vMMIO コンポーネント設計書 {VERIFY_LLM}
+# vMMIO コンポーネント設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
-     concept: concepts/vmmio_concept.py
+     implementation: experiments/tssim/src/tier2_runtime/vmmio.ts
+     benchmark: experiments/tssim/benchmarks/vmmio/translation.ts
      test: docs/qa/tier2_runtime/runtime_vmmio_test_spec.md
 -->
 
@@ -121,7 +122,7 @@ graph TD
 | VPN (Virtual Page Number) | 仮想ページ番号。Stage 2 は全 20 bit で固定ページを選択する。FC=13,14,15 は FlatMap のキーおよび TLB のマッチタグ。 | ビット[31:12]（20 bits: `raw >> 12`） |
 | Offset | `FB_PAGE_SIZE` ページ内でのバイトオフセット。PTE 解決後に相対アドレスとして使用。 | ビット[11:0]（12 bits）、`FB_PAGE_SIZE` |
 
-アドレスデコード、TLB 探索、境界検査、および PTE 解決の実行可能なリファレンス実装は [`vmmio_concept.py`](docs/components/tier2_runtime/concepts/vmmio_concept.py) を正本とする。
+アドレスデコード、TLB 探索、境界検査と PTE 解決は [vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) で実行する。
 
 **アドレス分解の対応関係**
 
@@ -338,13 +339,6 @@ sequenceDiagram
     end
 ```
 
-#### vMMIO フルセット・コンセプトコード
-
-FlatMap ページテーブル、ダイレクトマップ
-ソフトウェアTLB、および PTE 権限・所有権検査を含む実行可能なリファレンス実装は
-[`vmmio_concept.py`](docs/components/tier2_runtime/concepts/vmmio_concept.py) を正本とする。
-仕様書側に複製は置かない（二重管理を避けるため）。
-
 ### 4.2 仮想DMAとの境界
 <!-- traceability: {vDMA} -->
 vDMA は `fireball:host/vdma.start(source, destination, byte-count)` の専用host callとして実行する。vDMA の要求設定、開始、完了値は vMMIO レジスタへ書き込まない。
@@ -397,10 +391,11 @@ FC=13 では [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) �
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->
-SHM へのアクセスは **IPCルータ経由でのみ許可される**。ゲストは IPCルータからハンドルを受け取ることによってのみ FC=14 アドレス空間にアクセスできる。SHM の所有権状態は IPCルータが一元管理し（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) 準拠）、vMMIO はその状態を執行するのみ。
+[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.1 に従い、メモリマネージャが確保時の実行タスクを初期所有者として台帳に記録する。IPC ルータは移譲を仲介する。vMMIO は管理側からの通知で写像を更新し、各アクセスで現在の所有者と権限を照合する。ゲストの通常の書込みで変更できるのは書込みを許可されたデータだけである。
 
-- **SHMハンドル**: `(page_idx << 8) | slot_idx` の識別値。`page_idx`は4KB仮想予約スロット番号であり、物理アドレスや物理ページ番号ではない。
-- **アクセスアドレス**: ブロック内のバイト位置 x に対し `0xE000_0000 + page_idx × 4096 + x`。page_idx は先頭予約番号で、最終ページまで共通の変換とパディング規則を適用する。
+[system_memory_contract.wit](docs/components/tier1_interface/wit/system_memory_contract.wit) の `shm-handle.handle` は現在の貸与を選ぶ不透明な `u32` である。仮想ページ番号は写像時に別途予約する。TS 内の番号表現は [runtime_memory.md](docs/components/tier2_runtime/runtime_memory.md) §7.2 に従う。
+
+ブロック内のバイト位置 x のアドレスは `0xE000_0000 + page_idx × 4096 + x`。page_idx は先頭予約番号で、最終ページまで共通の変換とパディング規則を適用する。
 
 ```mermaid
 graph LR
@@ -426,7 +421,7 @@ sequenceDiagram
 
     Sender->>Router: send(channel, shared_block)
     Router->>Scheduler: channel_send(msg)
-    Scheduler->>Memory: Revoke / ownerをIN_FLIGHTへ変更
+    Router->>Memory: 送信確約時に Revoke
     Memory->>VMMIO: on_owner_changed(..., IN_FLIGHT)
     VMMIO->>VMMIO: 旧PTEを解除し、該当TLBを無効化
     alt 受信タスクが待機中
@@ -436,14 +431,14 @@ sequenceDiagram
         Receiver->>Scheduler: receive()で待機
         Scheduler->>Receiver: ハンドオフ
     end
-    Scheduler->>Memory: Grant(shm-id, Receiver)
+    Router->>Memory: 受信者を確認して Grant(shm-id, Receiver)
     Memory->>VMMIO: on_map_page(..., receiver)
     VMMIO-->>Receiver: 受信側アドレス空間へマッピング
     Receiver->>Memory: claim(shm-id) で付与済みビューを取得
 ```
 
 1. **Alloc (`allocate-shared`)**: メモリマネージャは要求サイズ分の物理領域を確保する。対応する連続仮想ページごとに同じメモリ参照 ID、ブロック内ページ番号、権限、借り手を PTE に登録する。
-2. **IPC Revoke**: 送信確約時にスケジューラが送信タスクの権限を無効化する。vMMIO から PTE をアンマップ（削除）し、TLB の該当エントリを即時フラッシュする。この時点で送信タスクからの旧アドレスアクセスは即座に `TRAP_UNREGISTERED_PAGE`（未登録ページフォルト）となり安全に遮断される。
+2. **IPC Revoke**: 送信確約時に IPC ルータがメモリマネージャを通じて送信タスクの権限を無効化する。vMMIO から PTE をアンマップ（削除）し、TLB の該当エントリを即時フラッシュする。この時点で送信タスクからの旧アドレスアクセスは即座に `TRAP_UNREGISTERED_PAGE`（未登録ページフォルト）となり安全に遮断される。
 3. **Rendezvous**: IPCルータが 宛先インスタンス専用の CSP チャネル上でハンドルを含むメッセージのバッファなし同期ハンドオフを試みる。受信タスクが既に待機していれば即座に、まだ到達していなければ送信タスクが協調スケジューラ上でブロックする。キューが存在しないため、キュー満杯による差し戻しは発生しない。
 4. **IPC Grant**: 所有権変更時に Tier 1 の `PageMappingCallbacks.on_owner_changed` を受け、vMMIO は旧 PTE と TLB エントリを無効化する。ランデブー成立後、Grant に伴う `on_map_page` で受信側の PTE を設定する。受信タスクは `claim(shm-id)` で付与済みの所有ビューを取得する。
 5. **IPC 取消し**: [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 で生存送信者に返還する場合だけ、旧アドレスの予約・PTE・アクセス権を復元する。競合時は既存の写像を保ち、復元失敗を通知する。回収する場合は旧写像を無効のままにする。
@@ -596,7 +591,7 @@ Stage 3 アクセス（FC=13/14/15）では、毎回 FlatMap の二分探索を�
 ### 6.3 安全性制約と方策
 <!-- traceability: {META_RestrictedPhysicalAccess} {OwnershipTransfer} -->
 - **目標**: ゲストが許可されていない物理アドレスにアクセスできないことを保証する。
-- **方策**: Stage 2 では固定の読出し条件を検査する。FC=13,14,15 は TLB ヒット時も解決した PTE の権限を検査する。TLB は変換結果を保持し、権限チェックをバイパスしない。FC=14 (SHM) の所有権は IPCルータが唯一の書き込み権限を持ち、Revoke 時に該当マッピングの TLB エントリを即時無効化する。
+- **方策**: Stage 2 では固定の読出し条件を検査する。FC=13,14,15 は TLB ヒット時も解決した PTE の権限を検査する。TLB は変換結果を保持し、権限チェックをバイパスしない。FC=14 は §4.6 の貸与に従い、Revoke 時に該当する全ページの TLB エントリを即時無効化する。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -613,7 +608,7 @@ Stage 3 アクセス（FC=13/14/15）では、毎回 FlatMap の二分探索を�
 上記 7 性質および Folding XOR ハッシュ分散・PTE 所有者遷移の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
+対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。測定条件は [vmmio_bench_spec.md](docs/components/tier2_runtime/benchmarks/vmmio_bench_spec.md) に示す。
 
 ### 7.4 既知の制限・対象外
 ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。

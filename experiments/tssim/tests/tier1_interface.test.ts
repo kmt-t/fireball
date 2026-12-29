@@ -13,7 +13,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   const cfg = DEFAULT_SYSTEM_CONFIG;
   const printk = new BufferedPrintkSink(true);
   const coos = new CoosKernel(cfg, printk);
-  const mem = new RuntimeMemory(cfg);
+  const mem = new RuntimeMemory(cfg, () => coos.getCurrentTask()?.id ?? null);
   const ipc = new IpcRouter(cfg, coos, mem, undefined, printk);
 
   const client = coos.registerTask("client", "runtime", () => "yield");
@@ -32,7 +32,7 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
     { ok: false, error: "err_permission_denied" },
   );
 
-  const shm = mem.allocateShared(client.value, 64);
+  const shm = coos.runAsTask(client.value, () => mem.allocateShared(64));
   assert.ok(shm.ok);
 
   // Oversized message rejected in preflight WITHOUT revoking SHM ownership
@@ -161,21 +161,20 @@ test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RB
 test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", async () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: 1 };
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
-  const mem = new RuntimeMemory(cfg);
-  mem.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
+  const mem = new RuntimeMemory(cfg, () => coos.getCurrentTask()?.id ?? null);
   const ipc = new IpcRouter(cfg, coos, mem);
   assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 1), "success");
   const a = coos.registerTask("a", "runtime", () => "yield");
   const b = coos.registerTask("b", "runtime", () => "yield");
   assert.ok(a.ok && b.ok);
 
-  const shm = coos.runAsTask(a.value, () => mem.allocateShared(a.value, 32));
+  const shm = coos.runAsTask(a.value, () => mem.allocateShared(32));
   assert.ok(shm.ok);
-  assert.deepEqual(coos.runAsTask(b.value, () => mem.claimShared(a.value, shm.value.handle)), {
+  assert.deepEqual(coos.runAsTask(b.value, () => mem.claimShared(shm.value.handle)), {
     ok: false,
     error: "invalid_owner",
   });
-  assert.deepEqual(coos.runAsTask(b.value, () => mem.releaseShared(a.value, shm.value)), {
+  assert.deepEqual(coos.runAsTask(b.value, () => mem.releaseShared(shm.value)), {
     ok: false,
     error: "invalid_owner",
   });

@@ -86,6 +86,20 @@ theorem claim_requires_grant {s next : Ownership ι} {p current selector fresh}
   cases s <;> simp [claim] at ok
   exact ⟨_, rfl, ok.1, ok.2.symm⟩
 
+theorem claim_authenticated {s next : Ownership ι} {p current selector fresh}
+    (ok : claim p current selector fresh s = some next) :
+    ∃ b, s = .granted b ∧ current = some (holder p b.path) := by
+  obtain ⟨b, eq, h, _⟩ := claim_requires_grant ok
+  exact ⟨b, eq, authenticated (Bool.and_eq_true_iff.mp h).2⟩
+
+theorem claim_without_task (s : Ownership ι) (p : Policy) (selector : UInt32) (fresh : ι) :
+    claim p none selector fresh s = none := by
+  cases h : claim p none selector fresh s with
+  | none => rfl
+  | some next =>
+    obtain ⟨_, _, impossible⟩ := claim_authenticated h
+    contradiction
+
 theorem claim_once {s next : Ownership ι} {p current selector fresh}
     (ok : claim p current selector fresh s = some next)
     (q : Policy) (actor : Option Nat) (id : UInt32) (other : ι) :
@@ -114,6 +128,27 @@ def consume (op : Operation) (s : Ownership ι) (ref : ι)
   if useView p current selector (projectView ref s) then
     (true, match op with | .release => .free | .transfer => .flight)
   else (false, s)
+
+theorem consume_authenticated {op s} {ref : ι} {p current selector}
+    (ok : (consume op s ref p current selector).1 = true) :
+    ∃ b, s = .owned b ref ∧ current = some (holder p b.path) := by
+  cases s with
+  | owned b live =>
+    by_cases eq : ref = live
+    · subst live
+      simp [consume, projectView, useView] at ok
+      split at ok
+      · rename_i allowed
+        exact ⟨b, rfl, authenticated allowed.2⟩
+      · contradiction
+    · simp [consume, projectView, eq, useView] at ok
+  | _ => simp [consume, projectView, useView] at ok
+
+theorem consume_without_task (op : Operation) (s : Ownership ι) (ref : ι)
+    (p : Policy) (selector : UInt32) :
+    consume op s ref p none selector = (false, s) := by
+  unfold consume
+  cases projectView ref s <;> simp [useView, allows]
 
 theorem stale_release_preserves (b : Binding) {old live : ι} (different : old ≠ live)
     (p : Policy) (current : Option Nat) (selector : UInt32) :

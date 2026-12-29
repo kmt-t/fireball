@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import type { CoosKernel } from "../src/tier1_core/coos.ts";
 import type { SystemConfig } from "../src/tier1_core/config.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { SharedMapping, type SharedMappingSource, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 
-export function mappedMemory(config: SystemConfig): RuntimeMemory {
-  return new RuntimeMemory(config, undefined, undefined, SharedMapping);
+/** Register the task numbers used by standalone guest memory fixtures. */
+export function registerShmTasks(coos: CoosKernel, count: number): void {
+  for (let id = 1; id <= count; id++) {
+    const task = coos.registerTask("shm-" + id, "runtime", () => "yield");
+    assert.ok(task.ok && task.value === id);
+  }
+}
+
+export function mappedMemory(config: SystemConfig, currentTask: () => number | null = () => 1): RuntimeMemory {
+  return new RuntimeMemory(config, currentTask, undefined, undefined, SharedMapping);
 }
 
 /** One complete allocation for isolated vMMIO tests without a RuntimeMemory. */

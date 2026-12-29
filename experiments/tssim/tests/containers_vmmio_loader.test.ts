@@ -1,4 +1,4 @@
-import { mappedMemory, sharedSource } from "./shm_fixture.ts";
+import { mappedMemory, registerShmTasks, sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -255,7 +255,8 @@ test("Regression #2: 8/16/64-bit interpreter loads and stores enforce SHM owner 
   });
   const sys = createSystem({ mode: "interpreter" });
   assert.ok(sys.vsoc.load(wasm).ok);
-  assert.ok(sys.memory.allocateShared(1, 64).ok);
+  registerShmTasks(sys.coos, 1);
+  assert.ok(sys.coos.runAsTask(1, () => sys.memory.allocateShared(64)).ok);
   assert.ok(sys.vsoc.currentMemory!.storeU8(shmAddr, 0x5a, 1).ok);
   sys.vsoc.currentExecContext!.caller_task_id = 2;
   for (const [name, args] of [
@@ -280,12 +281,12 @@ test("Regression #2: 8/16/64-bit interpreter loads and stores enforce SHM owner 
 });
 
 test("Regression #4: RuntimeMemory reclaims and coalesces freed SHM and host heap slices", () => {
-  const mem = new RuntimeMemory(DEFAULT_SYSTEM_CONFIG);
+  const mem = new RuntimeMemory(DEFAULT_SYSTEM_CONFIG, () => 1);
   // Repeatedly alloc & free 64B beyond shmPoolBytes/64 (16) and hostHeapBytes/64 (64)
   for (let i = 0; i < 40; i += 1) {
-    const s = mem.allocateShared(1, 64);
+    const s = mem.allocateShared(64);
     assert.ok(s.ok, `SHM alloc ${i} failed`);
-    assert.ok(mem.releaseShared(1, s.value).ok);
+    assert.ok(mem.releaseShared(s.value).ok);
   }
   for (let i = 0; i < 100; i += 1) {
     const h = mem.hostAlloc(64);
@@ -293,14 +294,14 @@ test("Regression #4: RuntimeMemory reclaims and coalesces freed SHM and host hea
     assert.ok(mem.hostFree(h.value).ok);
   }
   // Out-of-order neighbor coalescing across full shmPoolBytes (1024B)
-  const a = mem.allocateShared(1, 256);
-  const b = mem.allocateShared(1, 512);
-  const c = mem.allocateShared(1, 256);
+  const a = mem.allocateShared(256);
+  const b = mem.allocateShared(512);
+  const c = mem.allocateShared(256);
   assert.ok(a.ok && b.ok && c.ok);
-  assert.ok(mem.releaseShared(1, a.value).ok);
-  assert.ok(mem.releaseShared(1, c.value).ok);
-  assert.ok(mem.releaseShared(1, b.value).ok);
-  const full = mem.allocateShared(1, DEFAULT_SYSTEM_CONFIG.shmPoolBytes);
+  assert.ok(mem.releaseShared(a.value).ok);
+  assert.ok(mem.releaseShared(c.value).ok);
+  assert.ok(mem.releaseShared(b.value).ok);
+  const full = mem.allocateShared(DEFAULT_SYSTEM_CONFIG.shmPoolBytes);
   assert.ok(full.ok, "coalesced full-pool allocation must succeed");
 });
 
@@ -435,7 +436,8 @@ test("TEST-LOAD-16: re-export uses the grown memory without sharing vMMIO mappin
   });
   assert.ok(source.vsoc.load(provider).ok);
   const original = source.vsoc.currentMemory!;
-  assert.ok(source.memory.allocateShared(1, 4).ok);
+  registerShmTasks(source.coos, 1);
+  assert.ok(source.coos.runAsTask(1, () => source.memory.allocateShared(4)).ok);
   assert.ok(original.loadU32(0xe0000000, 1).ok);
   const imports = { memories: [{ module: "env", name: "ram", memory: original.wasmMemory }] };
   const consumer = emitWasmModule({
@@ -624,7 +626,7 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       assert.ok(vsoc.load(provider, actor.value, { moduleName: "A" }).ok);
       const a = vsoc.currentMemory!;
       assert.ok(a.storeU32(0, 10, 1).ok);
-      const block = sys.memory.allocateShared(actor.value, 4);
+      const block = sys.memory.allocateShared(4);
       assert.ok(block.ok);
       assert.ok(a.storeU32(shm, 2, actor.value).ok);
       const held = sys.hal.mapBuffer(2, "tx");
@@ -657,7 +659,7 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       assert.equal(a.loadU32(7, actor.value).ok, false);
       assert.equal(b.storeU32(7, 8, actor.value).ok, false);
       assert.equal(b.loadU32(6, actor.value).ok, true);
-      assert.ok(sys.memory.releaseShared(actor.value, block.value).ok);
+      assert.ok(sys.memory.releaseShared(block.value).ok);
       assert.deepEqual(b.loadU32(shm, actor.value), { ok: false, error: "unregistered_page" });
       assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
       assert.deepEqual(a.loadU32(0xd000_2000, actor.value), { ok: false, error: "unregistered_page" });
@@ -854,8 +856,8 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
     const space = sys.vsoc.currentMemory!;
     const base = 0xe0000000;
     sys.coos.runAsTask(owner, () => {
-      const a = sys.memory.allocateShared(owner, first);
-      const b = sys.memory.allocateShared(owner, second);
+      const a = sys.memory.allocateShared(first);
+      const b = sys.memory.allocateShared(second);
       assert.ok(a.ok && b.ok);
       assert.equal(b.value.baseAddress, a.value.baseAddress + first);
       assert.equal(a.value.sizeBytes, first);
@@ -864,15 +866,15 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
       assert.ok(space.storeU64(base + 4096, value, owner).ok);
       assert.ok(space.storeU64(base + first - 1, 0xffffn, owner).ok);
       assert.deepEqual(space.loadU64(base + first - 1, owner), { ok: true, value: 0xffn });
-      assert.deepEqual(sys.memory.allocateShared(owner, 1), { ok: false, error: "out_of_memory" });
-      assert.ok(sys.memory.releaseShared(owner, a.value).ok);
+      assert.deepEqual(sys.memory.allocateShared(1), { ok: false, error: "out_of_memory" });
+      assert.ok(sys.memory.releaseShared(a.value).ok);
       assert.deepEqual(space.loadU64(base + 4096, owner), { ok: true, value });
-      assert.ok(sys.memory.releaseShared(owner, b.value).ok);
-      const whole = sys.memory.allocateShared(owner, capacity);
+      assert.ok(sys.memory.releaseShared(b.value).ok);
+      const whole = sys.memory.allocateShared(capacity);
       assert.ok(whole.ok);
       assert.equal(whole.value.baseAddress, a.value.baseAddress);
       assert.deepEqual(space.loadU64(base + first, owner), { ok: true, value: 0n });
-      assert.ok(sys.memory.releaseShared(owner, whole.value).ok);
+      assert.ok(sys.memory.releaseShared(whole.value).ok);
     });
     sys.destroy();
   }
@@ -880,14 +882,15 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
 
 test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC handoff", () => {
   for (const size of [100, 4096, 4097, 8292]) {
-    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
+    let actor = 1;
+    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 }, () => actor);
     const mappings = new VmmioMappings(4, 32, 1, 4);
     const space = new VmmioSpace(new LinearMemory(1, 1), mappings);
     const base = 0xe0000000;
     const pages = Math.ceil(size / 4096);
     memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
     memory.onUnmapShared = id => space.unmapShared(id);
-    const block = memory.allocateShared(1, size);
+    const block = memory.allocateShared(size);
     assert.ok(block.ok);
     assert.equal(block.value.sizeBytes, size);
     const { handle, baseAddress } = block.value;
@@ -905,12 +908,13 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     }
     checkMapping(1);
     assert.ok(space.storeU8(base + size - 1, 42, 1).ok);
-    const loan = memory.lendShared(1, block.value);
+    const loan = memory.lendShared(block.value);
     assert.ok(loan.ok);
     assert.equal(mappings.ptes.size, 0);
     const grant = loan.value.grant(2);
     assert.ok(grant.ok);
-    const claimed = memory.claimShared(2, grant.value);
+    actor = 2;
+    const claimed = memory.claimShared(grant.value);
     assert.ok(claimed.ok);
     assert.equal(claimed.value.baseAddress, baseAddress);
     assert.equal(claimed.value.sizeBytes, size);
@@ -920,7 +924,7 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
       assert.ok(space.storeU8(base + size, 17, 2).ok);
       assert.deepEqual(space.loadU8(base + size, 2), { ok: true, value: 0 });
     }
-    assert.ok(memory.releaseShared(2, claimed.value).ok);
+    assert.ok(memory.releaseShared(claimed.value).ok);
     assert.equal(mappings.ptes.size, 0);
     assert.equal(memory.sharedMapping(id), null);
     assert.equal(space.allocAndMapShm(1, sharedSource(new Uint8Array(4 * 4096), () => 2)), base);
@@ -941,7 +945,7 @@ test("TEST-MEM-40: return closes retained translations before notification and p
     const stale = new VmmioSpace(1, 1);
     memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
     memory.onUnmapShared = id => space.unmapShared(id);
-    const first = memory.allocateShared(1, 4097);
+    const first = memory.allocateShared(4097);
     assert.ok(first.ok);
     const { handle, baseAddress } = first.value;
     const old = memory.sharedMapping(handle);
@@ -957,18 +961,18 @@ test("TEST-MEM-40: return closes retained translations before notification and p
       notices++;
       assert.equal(memory.readSharedOwner(id), null);
       assert.equal(memory.sharedMapping(id), null);
-      assert.equal(memory.claimShared(1, handle).ok, false);
+      assert.equal(memory.claimShared(handle).ok, false);
       assert.equal(stale.storeU8(base + 4096, 9, 1).ok, false);
       assert.equal(tables.ptes.size, 0);
     };
-    if (end === "release") assert.ok(memory.releaseShared(1, first.value).ok);
+    if (end === "release") assert.ok(memory.releaseShared(first.value).ok);
     if (end === "exit") memory.reclaimTaskResources(1);
     if (end === "cancel") {
-      const loan = memory.lendShared(1, first.value);
+      const loan = memory.lendShared(first.value);
       assert.ok(loan.ok && loan.value.recover(false, null));
     }
     assert.equal(notices, 1);
-    const next = memory.allocateShared(1, 4097);
+    const next = memory.allocateShared(4097);
     assert.ok(next.ok);
     assert.equal(next.value.baseAddress, baseAddress);
     assert.equal(next.value.handle & 0xffff, handle & 0xffff);
@@ -992,7 +996,7 @@ test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to t
   const space = new VmmioSpace(1, 1);
   const stale = new VmmioSpace(1, 1);
   const base = 0xe000_1000;
-  const first = memory.allocateShared(1, 8);
+  const first = memory.allocateShared(8);
   assert.ok(first.ok);
   const { handle } = first.value;
   assert.ok(space.mapShared(base, handle, memory, { read: true, write: false }));
@@ -1003,7 +1007,7 @@ test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to t
     return restore && (() => restore(memory));
   };
   memory.onUnmapShared = id => space.unmapShared(id);
-  const loan = memory.lendShared(1, first.value);
+  const loan = memory.lendShared(first.value);
   assert.ok(loan.ok);
   assert.equal(stale.loadU8(base, 1).ok, false);
   assert.ok(loan.value.grant(2).ok);
@@ -1036,15 +1040,15 @@ test("TEST-MEM-40: a driver cannot carry an SHM transfer across return, even on 
   }).ok);
   memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
   memory.onUnmapShared = id => space.unmapShared(id);
-  const a = memory.allocateShared(1, 4);
+  const a = memory.allocateShared(4);
   assert.ok(a.ok);
   assert.ok(space.storeU32(base, 0x04030201, 1).ok);
   assert.ok(space.transferVdma(port, base, 4, 1).ok);
   assert.deepEqual([...target], [1, 2, 3, 4]);
   fail = true;
   assert.throws(() => space.transferVdma(port, base, 4, 1), /device failure/);
-  assert.ok(memory.releaseShared(1, a.value).ok);
-  assert.ok(memory.allocateShared(1, 4).ok);
+  assert.ok(memory.releaseShared(a.value).ok);
+  assert.ok(memory.allocateShared(4).ok);
   assert.ok(space.storeU32(base, 0x55555555, 1).ok);
   assert.equal(deferred.length, 2);
   for (const apply of deferred) assert.throws(apply, /already completed/);
@@ -1060,12 +1064,12 @@ test("TEST-MEM-40: a reentrant driver cannot finish a transfer on a replacement 
     const device = new Uint8Array(4).fill(17);
     memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
     memory.onUnmapShared = id => space.unmapShared(id);
-    const block = memory.allocateShared(1, 4);
+    const block = memory.allocateShared(4);
     assert.ok(block.ok);
     const view = block.value;
     const replace = () => {
-      assert.ok(memory.releaseShared(1, view).ok);
-      assert.ok(memory.allocateShared(1, 4).ok);
+      assert.ok(memory.releaseShared(view).ok);
+      assert.ok(memory.allocateShared(4).ok);
       assert.ok(space.storeU32(base, 42, 1).ok);
     };
     assert.ok(space.registerPassthrough(port, {

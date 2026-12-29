@@ -57,7 +57,7 @@ function pending() {
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
   for (const ch of [3, 4]) assert.equal(ipc.registerService("fireball://hal/uart/" + ch, "hal_uart", ch), "success");
-  const block = memory.allocateShared(a, 64);
+  const block = coos.runAsTask(a, () => memory.allocateShared(64));
   assert.ok(block.ok);
   const handle = block.value.handle;
   assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), a).ok);
@@ -124,18 +124,20 @@ for (const delivered of [false, true]) {
   test(`TEST-MEM-33: cancellation preserves a new mapping at the original address and reports incomplete recovery, delivered=${delivered}`, () => {
     const { coos, memory, a, b, handle, ram, base, msg, receive } = pending();
     // Reuse the vacant address before Grant can reserve it for the receiver.
-    const other = memory.allocateShared(a, 64);
+    const peer = coos.registerTask("peer", "runtime", () => "yield");
+    assert.ok(peer.ok);
+    const other = coos.runAsTask(peer.value, () => memory.allocateShared(64));
     assert.ok(other.ok);
-    assert.ok(ram.storeU8(base, 42, a).ok);
+    assert.ok(ram.storeU8(base, 42, peer.value).ok);
     if (delivered) assert.ok(receive().ok);
-    assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
+    assert.deepEqual(ram.loadU8(base, peer.value), { ok: true, value: 42 });
     assert.ok(coos.terminateTask(b).ok);
     assert.equal(msg.cancelled, true);
     assert.equal(msg.recoveryFailed, true);
     const returned = msg.recoveredHandles?.[0];
-    assert.ok(returned !== undefined && memory.claimShared(a, returned).ok);
+    assert.ok(returned !== undefined && coos.runAsTask(a, () => memory.claimShared(returned)).ok);
     assert.equal(memory.readSharedOwner(handle), a);
-    assert.deepEqual(ram.loadU8(base, a), { ok: true, value: 42 });
+    assert.deepEqual(ram.loadU8(base, peer.value), { ok: true, value: 42 });
     assert.equal(coos.getTaskState(a), "ready");
   });
 }
@@ -154,9 +156,9 @@ test("reusing a handle cannot substitute a different allocation for the original
   const { coos, receive, reply, msg, memory, handle, a, b } = pending();
   assert.ok(receive().ok);
   const grantedHandle = coos.runAsTask(b, () => msg.entries.at(0).value);
-  const view = memory.claimShared(b, grantedHandle);
-  assert.ok(view.ok && memory.releaseShared(b, view.value).ok);
-  const other = memory.allocateShared(b, 64);
+  const view = coos.runAsTask(b, () => memory.claimShared(grantedHandle));
+  assert.ok(view.ok && coos.runAsTask(b, () => memory.releaseShared(view.value)).ok);
+  const other = coos.runAsTask(b, () => memory.allocateShared(64));
   assert.ok(other.ok && (other.value.handle & 0xffff) === (handle & 0xffff) && other.value.handle !== handle);
   assert.equal(reply(msg), "err_invalid_ownership");
   assert.ok(coos.terminateTask(a).ok);
@@ -168,22 +170,22 @@ test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after 
   assert.ok(receive().ok);
   const saved = coos.runAsTask(b, () => msg.entries.at(0).value);
   const fresh = coos.runAsTask(b, () => {
-    const original = memory.claimShared(b, saved);
+    const original = memory.claimShared(saved);
     assert.ok(original.ok);
     let view = original.value;
     for (let n = 0; n < DEFAULT_SYSTEM_CONFIG.maxLoanIds; ++n) {
-      assert.ok(memory.releaseShared(b, view).ok);
-      const next = memory.allocateShared(b, 64);
+      assert.ok(memory.releaseShared(view).ok);
+      const next = memory.allocateShared(64);
       assert.ok(next.ok);
       view = next.value;
     }
     assert.equal(view.handle, saved);
     assert.deepEqual(view, original.value);
     assert.notEqual(view, original.value);
-    assert.equal(memory.claimShared(b, saved).ok, false);
+    assert.equal(memory.claimShared(saved).ok, false);
     assert.equal(memory.sharedMapping(original.value), null);
-    assert.equal(memory.releaseShared(b, original.value).ok, false);
-    assert.equal(memory.lendShared(b, original.value).ok, false);
+    assert.equal(memory.releaseShared(original.value).ok, false);
+    assert.equal(memory.lendShared(original.value).ok, false);
     assert.ok(memory.sharedMapping(view));
     return view;
   });
@@ -191,5 +193,5 @@ test("TEST-MEM-34: an old IPC request cannot transfer a replacement block after 
   assert.equal(memory.readSharedOwner(saved), b);
   assert.ok(coos.terminateTask(a).ok);
   assert.equal(memory.readSharedOwner(saved), b);
-  assert.ok(coos.runAsTask(b, () => memory.releaseShared(b, fresh)).ok);
+  assert.ok(coos.runAsTask(b, () => memory.releaseShared(fresh)).ok);
 });

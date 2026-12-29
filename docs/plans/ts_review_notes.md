@@ -4,7 +4,7 @@
 
 ## 2026-12-29 貸与モデルの引き継ぎ
 
-**再開位置は M5**。M1〜M4 の SHM 同期構成は対応済み。
+**再開位置は M5 の②**。M1〜M4 の SHM 同期構成と M5 の①は対応済み。
 
 - **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
 - **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
@@ -12,7 +12,7 @@
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| M5 | 実装経路の確認待ち | 現在タスクがない場合の権限判定 |
+| M5 | ①対応済み、②未対応 | IPC 移譲先の確定 |
 | D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
@@ -32,7 +32,7 @@
 
 ## M3　所有ビューの一回取得と失効に対応済み
 
-[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 は再発行後の数値を現在の権限で使うことを許す。保存した数値で返却できたという当初の観測だけでは旧権限の復活を示せない。TS の所有ビューと IPC 移譲の照合は [runtime_memory.md](docs/components/tier2_runtime/runtime_memory.md) §7.2、証明は FORMAL-MEM-09、同一番号での回帰試験は TEST-MEM-34 を参照。現在タスクのない管理操作とタスク経由の操作の区別は M5 に残す。
+[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 は再発行後の数値を現在の権限で使うことを許す。保存した数値で返却できたという当初の観測だけでは旧権限の復活を示せない。TS の所有ビューと IPC 移譲の照合は [runtime_memory.md](docs/components/tier2_runtime/runtime_memory.md) §7.2、証明は FORMAL-MEM-09、同一番号での回帰試験は TEST-MEM-34 を参照。現在タスクのない管理操作とタスク経由の操作の区別は M5 の①で扱った。
 
 ## M4　写像容量と物理 SHM の割当てに対応済み
 
@@ -44,7 +44,7 @@
 
 | 項目 | Lean と TS の対応 | 次に確認すること |
 | --- | --- | --- |
-| M5　実行主体と貸与先の確定 | Access.authenticated、non_amplification（[Access.lean](experiments/lean4/Fireball/Access.lean)）。checkOwnerAuthority（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は現在タスクがない場合も有効な申告 ID を受け付ける。 | メモリ契約（[system_memory.md](docs/components/tier1_interface/system_memory.md)） に沿ってホストの管理操作とタスク経由の操作を区別する。文脈なしの呼出し、他者 ID、未許可の再貸与が外部入口から通らないか調べる。 |
+| M5　実行主体と移譲先の確定 | ① [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) のタスク操作は COOS の現在タスクを使い、主体不明時に拒否する。FORMAL-MEM-10 と TEST-MEM-43 で照合した。 | ② 直接の `SharedLoan.grant` は終了済みタスクの番号も受け付ける。通常の IPC 経路で [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) が確定した受信者に移譲を限定し、取消しと返信を取引に結び付ける。 |
 
 ## 判断待ち
 

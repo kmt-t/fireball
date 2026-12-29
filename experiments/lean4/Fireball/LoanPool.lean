@@ -218,6 +218,33 @@ theorem admission (l x r size b) (h : (attempt l x r size b).1 = true) :
   cases x <;> cases size <;> simp [attempt] at h ⊢
   split at h <;> simp_all
 
+/-- The task entry point issues a root binding. Its initial owner comes
+    exclusively from the scheduler. No candidate is consumed without a task. -/
+def allocateShared (current : Option Nat) (l : Layout) (x : Segment) (r : Layout)
+    (size : Nat) (slot : UInt32) : Option Nat × Layout :=
+  match current with
+  | none => (none, l ++ [x] ++ r)
+  | some task =>
+    let result := attempt l x r size ⟨slot, []⟩
+    (if result.1 then some task else none, result.2)
+
+theorem allocate_authenticated (current l x r size slot owner) :
+    (allocateShared current l x r size slot).1 = some owner ↔
+      current = some owner ∧ (attempt l x r size ⟨slot, []⟩).1 = true := by
+  cases current with
+  | none => simp [allocateShared]
+  | some task =>
+    cases h : (attempt l x r size ⟨slot, []⟩).1 <;> simp [allocateShared, h]
+
+theorem allocate_refusal {current l x r size slot}
+    (denied : (allocateShared current l x r size slot).1 = none) :
+    (allocateShared current l x r size slot).2 = l ++ [x] ++ r := by
+  cases current with
+  | none => rfl
+  | some task =>
+    apply refusal
+    simpa [allocateShared] using denied
+
 theorem attempt_safe {cap l x r} (size b) (v : Valid cap (l ++ [x] ++ r)) :
     Valid cap (attempt l x r size b).2 := by
   cases h : (attempt l x r size b).1 with

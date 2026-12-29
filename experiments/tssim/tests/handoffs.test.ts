@@ -1013,8 +1013,8 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   assert.ok(vsoc.load(valid, a).ok);
   const ram = vsoc.currentMemory!;
   assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
-  const block = memory.allocateShared(a, 64);
-  const other = memory.allocateShared(a, 64);
+  const block = coos.runAsTask(a, () => memory.allocateShared(64));
+  const other = coos.runAsTask(a, () => memory.allocateShared(64));
   assert.ok(block.ok && other.ok);
   const handle = block.value.handle;
   const base = 0xe0000000;
@@ -1040,7 +1040,7 @@ test("IPC reply: invalid suffix preserves ownership and mapping and pending stat
   assert.equal(reply(), "err_invalid_ownership");
   assert.equal(memory.readSharedOwner(handle), b);
   coos.runAsTask(b, () => msg.entries.pop());
-  const extra = memory.allocateShared(b, 64);
+  const extra = coos.runAsTask(b, () => memory.allocateShared(64));
   assert.ok(extra.ok);
   coos.runAsTask(b, () => msg.entries.push({ ...receivedEntry, keyId: 2, value: extra.value.handle }));
   const additions = Array.from({ length: 7 }, (_, i) => ({ typeScope: 1, keyId: 3 + i, value: 42 }));

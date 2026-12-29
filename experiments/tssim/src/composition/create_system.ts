@@ -571,9 +571,8 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
     const loanIds = new LoanIds(config.maxLoanIds);
-    const memory = new RuntimeMemory(config, () =>
-      guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping, loanIds);
-    memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
+    const memory = new RuntimeMemory(config, () => coos.getCurrentTask()?.id ?? null,
+      () => guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping, loanIds);
     const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);
     const hal = new StdioHalResolver(

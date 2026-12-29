@@ -9,7 +9,7 @@ test("TEST-MEM-42: a size-class miss preserves the live mapping, slot and next l
   const published: number[] = [];
   memory.onMapPage = (_, base) => published.push(base);
   const take = (size: number) => {
-    const block = memory.allocateShared(1, size);
+    const block = memory.allocateShared(size);
     assert.ok(block.ok);
     return block.value;
   };
@@ -17,7 +17,7 @@ test("TEST-MEM-42: a size-class miss preserves the live mapping, slot and next l
   const data = sharedBlock(memory, first.handle, 1, 17);
   data.fill(0x55);
   // The 47-byte remainder is in bin 44. A 47-byte request starts at bin 48.
-  assert.deepEqual(memory.allocateShared(1, 47), { ok: false, error: "out_of_memory" });
+  assert.deepEqual(memory.allocateShared(47), { ok: false, error: "out_of_memory" });
   assert.deepEqual(published, [first.baseAddress]);
   assert.deepEqual(data.read(), new Uint8Array(17).fill(0x55));
   const second = take(44);
@@ -26,11 +26,11 @@ test("TEST-MEM-42: a size-class miss preserves the live mapping, slot and next l
   assert.equal(second.handle & 0xffff, 2);
   const last = take(3);
   assert.equal(last.baseAddress, first.baseAddress + 61);
-  for (const view of [first, last, second]) assert.ok(memory.releaseShared(1, view).ok);
+  for (const view of [first, last, second]) assert.ok(memory.releaseShared(view).ok);
   const whole = take(64);
   assert.equal(whole.baseAddress, first.baseAddress);
   assert.deepEqual(sharedBlock(memory, whole.handle, 1, 64).read(), new Uint8Array(64));
-  assert.ok(memory.releaseShared(1, whole).ok);
+  assert.ok(memory.releaseShared(whole).ok);
 });
 
 test("TEST-MEM-42: empty pool, disabled slots and unrepresentable exact capacity", () => {
@@ -38,7 +38,7 @@ test("TEST-MEM-42: empty pool, disabled slots and unrepresentable exact capacity
     [0, 4, 1, "out_of_bounds"], [64, 0, 1, "out_of_memory"], [4104, 1, 4097, "out_of_memory"],
   ] as const) {
     const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 8192, shmPoolBytes, maxShmBlocks });
-    assert.deepEqual(memory.allocateShared(1, size), { ok: false, error });
+    assert.deepEqual(memory.allocateShared(size), { ok: false, error });
   }
   assert.equal(OffsetAllocator.storageBytes(0), 0);
   assert.equal(OffsetAllocator.storageBytes(4), 428);

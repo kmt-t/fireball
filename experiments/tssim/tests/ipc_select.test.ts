@@ -16,7 +16,7 @@ test("TEST-IPCR-17/18: one destination waiter is detached before wake and reusab
   assert.equal(a, b);
   assert.equal(receive().ok, false);
   assert.equal(coos.getChannelState(a), "recv");
-  const block = memory.allocateShared(debuggerId, 64);
+  const block = coos.runAsTask(debuggerId, () => memory.allocateShared(64));
   assert.ok(block.ok);
   const handle = block.value.handle;
   const send = coos.runAsTask(debuggerId, () => ipc.sendMessage(b, [
@@ -29,14 +29,14 @@ test("TEST-IPCR-17/18: one destination waiter is detached before wake and reusab
   const got = receive();
   assert.ok(got.ok);
   assert.equal(got.value, send.value);
-  assert.equal(memory.claimShared(server, handle).ok, false);
+  assert.equal(coos.runAsTask(server, () => memory.claimShared(handle)).ok, false);
   const grantedHandle = coos.runAsTask(server, () => got.value.entries.at(0).value);
-  assert.ok(memory.claimShared(server, grantedHandle).ok);
+  assert.ok(coos.runAsTask(server, () => memory.claimShared(grantedHandle)).ok);
   assert.deepEqual(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])), busy);
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 7)), "success");
   assert.ok(coos.runAsTask(runtime, () => ipc.sendMessage(a, [])).ok);
   assert.equal(memory.readSharedOwner(handle), debuggerId);
-  assert.equal(memory.claimShared(server, handle).ok, false);
+  assert.equal(coos.runAsTask(server, () => memory.claimShared(handle)).ok, false);
 });
 
 test("TEST-IPCR-29: receive before reply faults before registering any waiter", () => {
@@ -86,7 +86,7 @@ test("TEST-COOS-12: killing a blocked selector clears the shared waiter before I
 test("TEST-IPCR-05/06/15: reject unauthorized cached channels before revoke, HAL rows and denied columns", () => {
   const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive, task } = fixture();
   const a = lookup(runtime);
-  const block = memory.allocateShared(server, 8);
+  const block = coos.runAsTask(server, () => memory.allocateShared(8));
   assert.ok(block.ok);
   const handle = block.value.handle;
   assert.deepEqual(coos.runAsTask(server, () => ipc.sendMessage(a, [
@@ -159,7 +159,7 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
     { ok: false, error: "err_message_too_large" });
   const sent = coos.runAsTask(runtime, () => ipc.sendMessage(edge, kv.slice(0, 7)));
   assert.ok(sent.ok);
-  const block = memory.allocateShared(peer, 8);
+  const block = coos.runAsTask(peer, () => memory.allocateShared(8));
   assert.ok(block.ok);
   const handle = block.value.handle;
   assert.deepEqual(coos.runAsTask(peer, () => ipc.sendMessage(edge, [
@@ -181,26 +181,26 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
 });
 
 test("TEST-MEM-08/10: a grant cannot be claimed in flight, after release, or by the former owner", () => {
-  const { memory, runtime, server } = fixture();
+  const { coos, memory, runtime, server } = fixture();
   const invalid = { ok: false, error: "invalid_owner" };
-  assert.deepEqual(memory.claimShared(runtime, 0), invalid);
-  const block = memory.allocateShared(runtime, 32);
+  assert.deepEqual(coos.runAsTask(runtime, () => memory.claimShared(0)), invalid);
+  const block = coos.runAsTask(runtime, () => memory.allocateShared(32));
   assert.ok(block.ok);
   const h = block.value.handle;
-  const loan = memory.lendShared(runtime, block.value);
+  const loan = coos.runAsTask(runtime, () => memory.lendShared(block.value));
   assert.ok(loan.ok);
-  for (const id of [0, runtime, server]) assert.deepEqual(memory.claimShared(id, h), invalid);
+  for (const id of [runtime, server]) assert.deepEqual(coos.runAsTask(id, () => memory.claimShared(h)), invalid);
   assert.deepEqual(loan.value.grant(0), invalid);
-  assert.deepEqual(memory.releaseShared(0, block.value), invalid);
-  assert.deepEqual(memory.lendShared(0, block.value), invalid);
-  assert.deepEqual(memory.allocateShared(0, 32), invalid);
+  assert.deepEqual(memory.releaseShared(block.value), invalid);
+  assert.deepEqual(memory.lendShared(block.value), invalid);
+  assert.deepEqual(memory.allocateShared(32), invalid);
   const granted = loan.value.grant(server);
   assert.ok(granted.ok);
-  assert.deepEqual(memory.claimShared(runtime, h), invalid);
-  assert.deepEqual(memory.claimShared(server, h), invalid);
-  const claimed = memory.claimShared(server, granted.value);
-  assert.ok(claimed.ok && memory.releaseShared(server, claimed.value).ok);
-  assert.deepEqual(memory.claimShared(server, granted.value), invalid);
+  assert.deepEqual(coos.runAsTask(runtime, () => memory.claimShared(h)), invalid);
+  assert.deepEqual(coos.runAsTask(server, () => memory.claimShared(h)), invalid);
+  const claimed = coos.runAsTask(server, () => memory.claimShared(granted.value));
+  assert.ok(claimed.ok && coos.runAsTask(server, () => memory.releaseShared(claimed.value)).ok);
+  assert.deepEqual(coos.runAsTask(server, () => memory.claimShared(granted.value)), invalid);
 });
 
 test("TEST-COOS-05: conflicting select leaves no partial registration", () => {

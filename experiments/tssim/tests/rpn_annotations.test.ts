@@ -1,3 +1,4 @@
+import { registerShmTasks } from "./shm_fixture.ts";
 /**
  * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..09)
  * aligned with docs/components/tier2_runtime/rpn_expression.md
@@ -559,7 +560,8 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
 
   // SHM owner mismatch across 8/32/64-bit load/store under task 2 vs owner task 1
   const shmAddr = 0xe000_0000;
-  assert.ok(rpn.memory.allocateShared(1, 64).ok);
+  registerShmTasks(rpn.coos, 1);
+  assert.ok(rpn.coos.runAsTask(1, () => rpn.memory.allocateShared(64)).ok);
   assert.ok(rpn.vsoc.currentMemory!.storeU64(shmAddr, 0x1122_3344_5566_7788n, 1).ok);
   rpn.vsoc.currentExecContext!.caller_task_id = 2;
   for (const [fn, args] of [
@@ -574,11 +576,12 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
     assert.ok(rpn.vsoc.recover());
   }
   assert.deepEqual(rpn.vsoc.currentMemory!.loadU64(shmAddr, 1), { ok: true, value: 0x1122_3344_5566_7788n });
-  rpn.coos.runUntilIdle();
-  assert.ok(rpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030c));
   // Owner task 1 succeeds via RPN load/store on Bit-31 vMMIO/SHM
   rpn.vsoc.currentExecContext!.caller_task_id = 1;
   assert.deepEqual(rpn.vsoc.callExport("ld_u64", [shmAddr | 0]), { kind: "returned", values: [0x1122_3344_5566_7788n] });
+  assert.ok(rpn.coos.terminateTask(1).ok);
+  rpn.coos.runUntilIdle();
+  assert.ok(rpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030c));
   // Undeclared memory load -> 0x030e matching plain Interpreter
   const noMem = emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32] }],

@@ -15,7 +15,7 @@
 [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 を `test_mem_35_fresh_loan`、`test_mem_35_handoff_preserves_bytes` と [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で照合する。旧値は 0x11 と 0x55 を使う。タスクヒープと SHM の初回読取りが全域 0 で、一部を書き換えた後も他のバイトは 0 を保つことを確認する。TS では分割・合体後を含めて SHM の写像通知時点で確認し、隣接領域と IPC 移譲・取消し時の内容も照合する。
 
 ### ページ単位権限分離の物理実装
-<!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} {ResourceLifecycle} {StateConsistency} {GLOBAL_Policy_Memory} -->
+<!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} {ResourceLifecycle} {StateConsistency} {GLOBAL_Policy_Memory} {UnifiedAccessModel} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -34,6 +34,7 @@
 | TEST-MEM-40 | 同期操作の終了と旧写像の失効 | 2 ページの割当てで別の変換表にも旧写像を保持する | 返却、タスク終了、返還先のない取消し後に同一所有者・同一番号で再確保する。IPC の返還、転送先の例外、ドライバからの再入による再確保も試す | 解除通知時には旧写像が無効である。再確保後の旧写像と旧復元処理は作用しない。返還では元の権限と内容を保つ。転送関数は再使用できない。再入で貸与が変わると転送前に assert し、新しい領域とデバイスの値を保つ | [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 | TEST-MEM-41 | yield と所有権移譲の区別 | TS のインタープリタと JIT で SHM へ反復書込みする | ループの自動 yield ごとに両タスクのアクセス可否を調べ、完了後に明示的に移譲する | 中断時も所有者だけが途中の値を読める。Revoke で写像が消え、Grant 後は受信者が最終値を読み送信者の書込みは拒否される | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 | TEST-MEM-42 | SHM の要求バイト数と物理消費量 | 9、64、1024 バイトのプールに空き枠を確保 | それぞれ 1＋8、20＋44、64＋960 バイトに分け、さらに 1 バイトを要求する。TS では先行ブロックの末尾から余白にまたがる書込みを試す。両方を返却して全域を再確保する | 後続ブロックは先行ブロックの直後から始まる。追加要求は拒否され、後続ブロックの値は変わらない。再確保した領域は元の基点から始まり、旧値を読めない | `test_mem_42_exact_physical_extent`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts)、FORMAL-MEM-06 |
+| TEST-MEM-43 | SHM の実行主体 | 1 枠のプールと 2 タスクを用意する | 主体なしで確保を試し、A が全域を確保する。主体なしと B で参照・移譲・返却を試す。B への Grant 後に主体なしと A で取得を試す | 拒否後も初回確保の枠と貸与 ID、A の写像、B の取得権がそれぞれ保たれる。B は取得して返却できる | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
 
 TEST-MEM-42 の TS 固有の探索条件は [offset_allocator.test.ts](experiments/tssim/tests/offset_allocator.test.ts) で確認する。64 B から 17 B を確保し、47 B の要求を拒否した後、44 B と 3 B を確保する。既存の内容・写像通知・次の貸与 ID・枠番号を確認し、両側の空きと合体して全域を再利用する。断片化した配置ではバイト単位の使用表から空き区間を列挙し、選ばれた位置が最小の適合区分に属するか照合する。
 

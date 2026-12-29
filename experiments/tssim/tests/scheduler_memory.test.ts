@@ -1,4 +1,4 @@
-import { mappedMemory, sharedBlock } from "./shm_fixture.ts";
+import { mappedMemory, registerShmTasks, sharedBlock } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -157,7 +157,7 @@ test("TEST-COOS-16: handoff completes while pending generation stops chaining", 
 test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after release", () => {
   let binding: RuntimeBinding = { slot: 0, runtime: 1 };
   const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [512, 512] },
-    undefined, () => binding);
+    undefined, undefined, () => binding);
   assert.equal(memory.acquireRuntimeArena(2).ok, false);
   const first = memory.acquireRuntimeArena(1);
   assert.ok(first.ok);
@@ -188,7 +188,7 @@ test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after 
 });
 
 test("TEST-MEM-10d: ownership and mapping notifications follow successful transitions only", () => {
-  const { memory } = createSystem();
+  const { coos, memory } = createSystem();
   const changes: number[][] = [];
   memory.onOwnerChanged = (h, base, old, owner) => {
     assert.equal(memory.readSharedOwner(h), owner);
@@ -196,26 +196,62 @@ test("TEST-MEM-10d: ownership and mapping notifications follow successful transi
   };
   memory.onMapPage = (h, base, owner, size) => changes.push([h, base, owner, size]);
   memory.onUnmapPage = (h, base) => changes.push([h, base]);
-  const block = memory.allocateShared(1, 8);
+  registerShmTasks(coos, 2);
+  const block = coos.runAsTask(1, () => memory.allocateShared(8));
   assert.ok(block.ok);
   const h = block.value.handle;
-  assert.equal(memory.lendShared(2, block.value).ok, false);
-  const loan = memory.lendShared(1, block.value);
+  assert.equal(coos.runAsTask(2, () => memory.lendShared(block.value)).ok, false);
+  const loan = coos.runAsTask(1, () => memory.lendShared(block.value));
   assert.ok(loan.ok);
   const g2 = loan.value.grant(2);
   assert.ok(g2.ok);
-  assert.equal(memory.claimShared(2, h).ok, false);
-  assert.ok(memory.claimShared(2, g2.value).ok);
+  assert.equal(coos.runAsTask(2, () => memory.claimShared(h)).ok, false);
+  assert.ok(coos.runAsTask(2, () => memory.claimShared(g2.value)).ok);
   assert.ok(loan.value.recover(true, 2));
-  assert.equal(memory.releaseShared(1, block.value).ok, false);
+  assert.equal(coos.runAsTask(1, () => memory.releaseShared(block.value)).ok, false);
   const restoredHandle = ((memory.readSharedLoanId(h)! & 0xffff) << 16) | (h & 0xffff);
-  const restored = memory.claimShared(1, restoredHandle);
-  assert.ok(restored.ok && memory.releaseShared(1, restored.value).ok);
+  const restored = coos.runAsTask(1, () => memory.claimShared(restoredHandle));
+  assert.ok(restored.ok && coos.runAsTask(1, () => memory.releaseShared(restored.value)).ok);
   const p = block.value.baseAddress;
   const slotId = h & 0xffff;
   assert.deepEqual(changes, [
     [slotId,p,1,8], [slotId,p,1,255], [slotId,p,255,2], [slotId,p,2,8], [slotId,p,2,255], [slotId,p,255,1], [slotId,p,1,8], [slotId,p],
   ]);
+});
+
+test("TEST-MEM-43: SHM task operations require the current owner and preserve rejected grants", () => {
+  const invalid = { ok: false, error: "invalid_owner" };
+  assert.deepEqual(new RuntimeMemory(DEFAULT_SYSTEM_CONFIG).allocateShared(8), invalid);
+  const { coos, memory } = createSystem({ config: { maxShmBlocks: 1, shmPoolBytes: 8 } });
+  const a = coos.registerTask("owner", "runtime", () => "yield");
+  const b = coos.registerTask("peer", "runtime", () => "yield");
+  assert.ok(a.ok && b.ok);
+  assert.deepEqual(memory.allocateShared(8), invalid);
+  const block = coos.runAsTask(a.value, () => memory.allocateShared(8));
+  assert.ok(block.ok);
+  const view = block.value;
+  assert.equal(view.ownerTask, a.value);
+  assert.equal(view.loanId, 1);
+  const mapping = coos.runAsTask(a.value, () => memory.sharedMapping(view));
+  assert.ok(mapping);
+  function denied() {
+    assert.equal(memory.sharedMapping(view), null);
+    assert.deepEqual(memory.lendShared(view), invalid);
+    assert.deepEqual(memory.releaseShared(view), invalid);
+  }
+  denied();
+  coos.runAsTask(b.value, denied);
+  assert.equal(memory.readSharedOwner(view.handle), a.value);
+  assert.equal(coos.runAsTask(a.value, () => memory.sharedMapping(view)), mapping);
+  const loan = coos.runAsTask(a.value, () => memory.lendShared(view));
+  assert.ok(loan.ok);
+  const granted = loan.value.grant(b.value);
+  assert.ok(granted.ok);
+  assert.deepEqual(memory.claimShared(granted.value), invalid);
+  assert.deepEqual(coos.runAsTask(a.value, () => memory.claimShared(granted.value)), invalid);
+  const received = coos.runAsTask(b.value, () => memory.claimShared(granted.value));
+  assert.ok(received.ok && received.value.ownerTask === b.value);
+  assert.ok(coos.runAsTask(b.value, () => memory.releaseShared(received.value)).ok);
 });
 
 test("RuntimeMemory enforces SHM flight sentinel, loan ID replacement, owner checks, and exit reclaim", () => {
@@ -224,40 +260,34 @@ test("RuntimeMemory enforces SHM flight sentinel, loan ID replacement, owner che
   const b = coos.registerTask("b", "runtime", () => "yield");
   assert.ok(a.ok && b.ok);
 
-  assert.deepEqual(coos.runAsTask(a.value, () => memory.allocateShared(b.value, 32)), {
-    ok: false,
-    error: "invalid_owner",
-  });
   assert.deepEqual(coos.runAsTask(a.value, () => memory.acquireTaskHeap()), {
     ok: false,
     error: "invalid_owner",
   });
 
-  const alloc = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
+  const alloc = coos.runAsTask(a.value, () => memory.allocateShared(32));
   assert.ok(alloc.ok);
   const h = alloc.value.handle;
   const g0 = alloc.value.loanId;
-  const loan = memory.lendShared(a.value, alloc.value);
+  const loan = coos.runAsTask(a.value, () => memory.lendShared(alloc.value));
   assert.ok(loan.ok);
   assert.equal(memory.readSharedOwner(h), FB_TASK_ID_FLIGHT);
   assert.equal(memory.sharedMapping(h), null);
   const granted = loan.value.grant(b.value);
   assert.ok(granted.ok);
   assert.notEqual(memory.readSharedLoanId(granted.value), g0);
-  assert.deepEqual(memory.claimShared(b.value, h, g0), { ok: false, error: "invalid_owner" });
-  assert.deepEqual(memory.claimShared(b.value, h), { ok: false, error: "invalid_owner" });
-  const received = memory.claimShared(b.value, granted.value, granted.value >>> 16);
+  assert.deepEqual(coos.runAsTask(b.value, () => memory.claimShared(h)), { ok: false, error: "invalid_owner" });
+  const received = coos.runAsTask(b.value, () => memory.claimShared(granted.value));
   assert.ok(received.ok);
-  const returning = memory.lendShared(b.value, received.value);
+  const returning = coos.runAsTask(b.value, () => memory.lendShared(received.value));
   assert.ok(returning.ok);
   const back = returning.value.grant(a.value);
   assert.ok(back.ok);
-  assert.deepEqual(memory.claimShared(a.value, h), { ok: false, error: "invalid_owner" });
-  assert.deepEqual(memory.claimShared(a.value, h, g0), { ok: false, error: "invalid_owner" });
-  const returned = memory.claimShared(a.value, back.value, back.value >>> 16);
-  assert.ok(returned.ok && memory.releaseShared(a.value, returned.value).ok);
+  assert.deepEqual(coos.runAsTask(a.value, () => memory.claimShared(h)), { ok: false, error: "invalid_owner" });
+  const returned = coos.runAsTask(a.value, () => memory.claimShared(back.value));
+  assert.ok(returned.ok && coos.runAsTask(a.value, () => memory.releaseShared(returned.value)).ok);
 
-  const shm = coos.runAsTask(a.value, () => memory.allocateShared(a.value, 32));
+  const shm = coos.runAsTask(a.value, () => memory.allocateShared(32));
   assert.ok(shm.ok);
   assert.ok(coos.terminateTask(a.value).ok);
   assert.equal(memory.readSharedOwner(shm.value.handle), null);
@@ -270,7 +300,7 @@ test("TEST-CFG-09: VM order fixes heap locations, including after TCB reuse", ()
   const sizes = [1536, 512];
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: sizes };
   let current: VmBinding | undefined;
-  const memory = new RuntimeMemory(cfg, () => current);
+  const memory = new RuntimeMemory(cfg, undefined, () => current);
   sizes[0] = 1; // Mutation of the input cannot move a configured partition.
   const a = { slot: 0, taskId: 2 };
   const b = { slot: 1, taskId: 1 };
@@ -427,7 +457,7 @@ test("TEST-MEM-35: reused task partitions start at zero without disturbing a liv
       const first = { taskId: 1, slot: 0 };
       const peer = { taskId: 2, slot: 1 };
       let current = first;
-      const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [17, 33] }, () => current);
+      const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [17, 33] }, undefined, () => current);
       const loan = memory.acquireTaskHeap();
       assert.ok(loan.ok);
       for (let i = 0; i < 17; i++) assert.ok(memory.writeTaskHeapByte(i, old));
@@ -457,16 +487,15 @@ test("TEST-MEM-35: reused task partitions start at zero without disturbing a liv
 test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and merge", () => {
   for (const fault of [false, true]) for (const next of [1, 2]) {
     for (const old of [0x11, 0x55]) {
-      const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 192 });
       let actor = 1;
-      memory.resolveCurrentTask = () => actor;
+      const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, shmPoolBytes: 192 }, () => actor);
       const published: number[] = [];
       memory.onMapPage = (id, _base, _owner, size) => {
         published.push(size);
         assert.deepEqual(sharedBlock(memory, id, actor, size).read(), new Uint8Array(size));
       };
       function allocate(size: number) {
-        const result = memory.allocateShared(actor, size);
+        const result = memory.allocateShared(size);
         assert.ok(result.ok);
         return result.value;
       }
@@ -477,7 +506,7 @@ test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and
       sharedBlock(memory, b.handle, b.ownerTask, b.sizeBytes).fill(77);
       actor = 1;
       if (fault) memory.reclaimTaskResources(actor);
-      else assert.ok(memory.releaseShared(actor, a).ok);
+      else assert.ok(memory.releaseShared(a).ok);
       actor = next;
       const c = allocate(64);
       assert.equal(c.baseAddress, a.baseAddress);
@@ -488,15 +517,15 @@ test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and
       expected[1] = 42;
       assert.deepEqual(bytes.read(), expected);
       bytes.fill(old);
-      assert.ok(memory.releaseShared(actor, c).ok);
+      assert.ok(memory.releaseShared(c).ok);
       const left = allocate(17);
       const right = allocate(44);
       assert.equal(left.baseAddress, a.baseAddress);
       assert.equal(right.baseAddress, a.baseAddress + 17);
       sharedBlock(memory, left.handle, left.ownerTask, left.sizeBytes).fill(old);
       sharedBlock(memory, right.handle, right.ownerTask, right.sizeBytes).fill(old);
-      assert.ok(memory.releaseShared(actor, left).ok);
-      assert.ok(memory.releaseShared(actor, right).ok);
+      assert.ok(memory.releaseShared(left).ok);
+      assert.ok(memory.releaseShared(right).ok);
       assert.equal(allocate(64).baseAddress, a.baseAddress);
       assert.deepEqual(published, [64, 128, 64, 17, 44, 64]);
       actor = b.ownerTask;
@@ -507,7 +536,7 @@ test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and
 
 test("TEST-MEM-35: IPC grant and cancellation preserve bytes at publication", () => {
   const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
-  const block = memory.allocateShared(1, 17);
+  const block = memory.allocateShared(17);
   assert.ok(block.ok);
   const expected = new Uint8Array(17).fill(0x55);
   sharedBlock(memory, block.value.handle, 1, 17).fill(0x55);
@@ -516,7 +545,7 @@ test("TEST-MEM-35: IPC grant and cancellation preserve bytes at publication", ()
     owners.push(owner);
     assert.deepEqual(sharedBlock(memory, id, owner, expected.length).read(), expected);
   };
-  const loan = memory.lendShared(1, block.value);
+  const loan = memory.lendShared(block.value);
   assert.ok(loan.ok);
   const grant = loan.value.grant(2);
   assert.ok(grant.ok);
@@ -527,45 +556,44 @@ test("TEST-MEM-35: IPC grant and cancellation preserve bytes at publication", ()
 });
 
 test("TEST-MEM-34: each grant permits one claim and only the issued view can release or transfer", () => {
-  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
   let actor = 1;
-  memory.resolveCurrentTask = () => actor;
-  const block = memory.allocateShared(actor, 8);
+  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG, () => actor);
+  const block = memory.allocateShared(8);
   assert.ok(block.ok);
   const original = block.value;
   const invalid = { ok: false, error: "invalid_owner" };
-  assert.deepEqual(memory.claimShared(actor, original.handle), invalid);
+  assert.deepEqual(memory.claimShared(original.handle), invalid);
   assert.equal(memory.sharedMapping({ ...original }), null);
-  assert.deepEqual(memory.releaseShared(actor, { ...original }), invalid);
-  assert.deepEqual(memory.lendShared(actor, { ...original }), invalid);
+  assert.deepEqual(memory.releaseShared({ ...original }), invalid);
+  assert.deepEqual(memory.lendShared({ ...original }), invalid);
   const mapping = memory.sharedMapping(original);
   assert.ok(mapping);
   memory.onUnmapShared = () => {
     assert.equal(memory.sharedMapping(original), null);
-    assert.deepEqual(memory.releaseShared(1, original), invalid);
-    assert.deepEqual(memory.lendShared(1, original), invalid);
+    assert.deepEqual(memory.releaseShared(original), invalid);
+    assert.deepEqual(memory.lendShared(original), invalid);
   };
-  const first = memory.lendShared(actor, original);
+  const first = memory.lendShared(original);
   assert.ok(first.ok);
-  assert.deepEqual(memory.claimShared(actor, original.handle), invalid);
+  assert.deepEqual(memory.claimShared(original.handle), invalid);
   const sent = first.value.grant(2);
   assert.ok(sent.ok);
   assert.deepEqual(first.value.grant(2), invalid);
-  assert.deepEqual(memory.claimShared(1, sent.value), invalid);
+  assert.deepEqual(memory.claimShared(sent.value), invalid);
   actor = 2;
-  assert.deepEqual(memory.claimShared(2, sent.value & 0xffff), invalid);
-  const peer = memory.claimShared(2, sent.value);
+  assert.deepEqual(memory.claimShared(sent.value & 0xffff), invalid);
+  const peer = memory.claimShared(sent.value);
   assert.ok(peer.ok);
-  assert.deepEqual(memory.claimShared(2, sent.value), invalid);
+  assert.deepEqual(memory.claimShared(sent.value), invalid);
   assert.ok(first.value.recover(true, 2));
   const restored = first.value.returnedHandle;
   assert.ok(restored !== undefined);
   actor = 1;
-  const current = memory.claimShared(actor, restored);
+  const current = memory.claimShared(restored);
   assert.ok(current.ok);
   assert.notEqual(memory.sharedMapping(current.value), mapping);
-  assert.deepEqual(memory.claimShared(actor, restored), invalid);
-  const next = memory.lendShared(actor, current.value);
+  assert.deepEqual(memory.claimShared(restored), invalid);
+  const next = memory.lendShared(current.value);
   assert.ok(next.ok);
   assert.deepEqual(first.value.grant(2), invalid);
   assert.equal(first.value.recover(false, null), false);
@@ -573,17 +601,16 @@ test("TEST-MEM-34: each grant permits one claim and only the issued view can rel
   assert.ok(granted.ok);
   actor = 2;
   assert.equal(first.value.recover(false, 2), false);
-  assert.deepEqual(memory.releaseShared(2, peer.value), invalid);
-  const last = memory.claimShared(actor, granted.value);
-  assert.ok(last.ok && memory.releaseShared(actor, last.value).ok);
+  assert.deepEqual(memory.releaseShared(peer.value), invalid);
+  const last = memory.claimShared(granted.value);
+  assert.ok(last.ok && memory.releaseShared(last.value).ok);
   assert.equal(next.value.isCurrent(), false);
 });
 
 test("TEST-MEM-34: A to B to A preserves the allocation but never reopens an earlier issuance", () => {
-  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
   let actor = 1;
-  memory.resolveCurrentTask = () => actor;
-  const first = memory.allocateShared(actor, 8);
+  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG, () => actor);
+  const first = memory.allocateShared(8);
   assert.ok(first.ok);
   const old = first.value;
   const bytes = sharedBlock(memory, old.handle, actor, 8);
@@ -591,25 +618,25 @@ test("TEST-MEM-34: A to B to A preserves the allocation but never reopens an ear
   const oldMapping = memory.sharedMapping(old);
   let view = old;
   for (let i = 0; i < 2 * DEFAULT_SYSTEM_CONFIG.maxLoanIds; i++) {
-    const loan = memory.lendShared(actor, view);
+    const loan = memory.lendShared(view);
     assert.ok(loan.ok);
     actor = 3 - actor;
     const granted = loan.value.grant(actor);
     assert.ok(granted.ok);
     // At wrap the saved selector is valid for the new grant.
     const selector = i === 2 * DEFAULT_SYSTEM_CONFIG.maxLoanIds - 1 ? old.handle : granted.value;
-    const claimed = memory.claimShared(actor, selector);
+    const claimed = memory.claimShared(selector);
     assert.ok(claimed.ok);
     view = claimed.value;
   }
   assert.deepEqual(view, old);
   assert.notEqual(view, old);
   assert.equal(memory.sharedMapping(old), null);
-  assert.equal(memory.releaseShared(actor, old).ok, false);
-  assert.equal(memory.lendShared(actor, old).ok, false);
-  assert.equal(memory.claimShared(actor, old.handle).ok, false);
+  assert.equal(memory.releaseShared(old).ok, false);
+  assert.equal(memory.lendShared(old).ok, false);
+  assert.equal(memory.claimShared(old.handle).ok, false);
   const current = memory.sharedMapping(view);
   assert.ok(current && current !== oldMapping);
   assert.deepEqual(sharedBlock(memory, view.handle, actor, 8).read(), new Uint8Array(8).fill(73));
-  assert.ok(memory.releaseShared(actor, view).ok);
+  assert.ok(memory.releaseShared(view).ok);
 });

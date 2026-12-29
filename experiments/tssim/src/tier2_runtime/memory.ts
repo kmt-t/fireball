@@ -151,6 +151,7 @@ export class RuntimeMemory implements MemoryContract {
   readonly #layout: ReturnType<typeof planTaskHeaps>;
   // The configured partitions are separate from the allocator's free budget.
   readonly #taskHeaps: Uint8Array[];
+  readonly #resolveTask: () => TaskId | null;
   readonly #currentVm: () => VmBinding | undefined;
   readonly #leases: (VmBinding | undefined)[];
   readonly #byTask: (VmBinding | undefined)[];
@@ -167,7 +168,6 @@ export class RuntimeMemory implements MemoryContract {
   private readonly hostAllocIndex: MutableFlatMapStorage<number>;
   private jitRegionIssued = false;
 
-  resolveCurrentTask?: () => TaskId | null;
   onOwnerChanged?: (handle: number, base: number, previous: TaskId, next: TaskId) => void;
   onMapPage?: (handle: number, base: number, owner: TaskId, size: number) => void;
   onUnmapPage?: (handle: number, base: number) => void;
@@ -176,6 +176,7 @@ export class RuntimeMemory implements MemoryContract {
 
   constructor(
     config: SystemConfig,
+    resolveTask: () => TaskId | null = () => null,
     currentVm: () => VmBinding | undefined = () => undefined,
     currentRuntime: () => RuntimeBinding | undefined = () => undefined,
     pageMapper?: PageMapper,
@@ -186,6 +187,7 @@ export class RuntimeMemory implements MemoryContract {
     this.#currentRuntime = currentRuntime;
     this.#layout = planTaskHeaps(config);
     this.#taskHeaps = this.#layout.slots.map(slot => new Uint8Array(slot.sizeBytes));
+    this.#resolveTask = resolveTask;
     this.#currentVm = currentVm;
     this.#leases = new Array<VmBinding | undefined>(config.maxGuestVms);
     this.#byTask = new Array<VmBinding | undefined>(config.maxTasks + 1);
@@ -233,10 +235,9 @@ export class RuntimeMemory implements MemoryContract {
     return ok(undefined);
   }
 
-  private checkOwnerAuthority(ownerTask: TaskId): boolean {
-    if (!this.validTaskId(ownerTask)) return false;
-    const active = this.resolveCurrentTask?.() ?? null;
-    return active === null || active === ownerTask;
+  #currentTask(): TaskId | null {
+    const task = this.#resolveTask();
+    return task !== null && this.validTaskId(task) ? task : null;
   }
 
   kernelAlloc(sizeBytes: number): Result<number, MemoryError> {
@@ -315,8 +316,9 @@ export class RuntimeMemory implements MemoryContract {
     return Number.isInteger(id) && id > 0 && id <= this.config.maxTasks && id !== FB_TASK_ID_FLIGHT;
   }
 
-  allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError> {
-    if (!this.checkOwnerAuthority(ownerTask)) return err("invalid_owner");
+  allocateShared(sizeBytes: number): Result<ShmHandle, MemoryError> {
+    const ownerTask = this.#currentTask();
+    if (ownerTask === null) return err("invalid_owner");
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > this.config.shmPoolBytes) return err("out_of_bounds");
     const slotIdx = this.freeShmSlots.at(-1);
     if (slotIdx === undefined || !this.#shmOffsets) return err("out_of_memory");
@@ -364,21 +366,21 @@ export class RuntimeMemory implements MemoryContract {
     return view;
   }
 
-  #ownedView(ownerTask: TaskId, view: ShmHandle): ShmSlot | undefined {
+  #ownedView(view: ShmHandle): ShmSlot | undefined {
     const slot = this.#getShmSlot(view.handle);
-    if (!this.checkOwnerAuthority(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask) return;
+    if (!slot?.active || slot.ownerTask !== this.#currentTask()) return;
     return slot.view === view ? slot : undefined;
   }
 
-  lendShared(ownerTask: TaskId, view: ShmHandle): Result<SharedLoan, MemoryError> {
-    const slot = this.#ownedView(ownerTask, view);
+  lendShared(view: ShmHandle): Result<SharedLoan, MemoryError> {
+    const slot = this.#ownedView(view);
     return slot ? ok(this.#lend(slot)) : err("invalid_owner");
   }
 
   #ipcSlot(ownerTask: TaskId, handle: number): ShmSlot {
     const slot = this.#getShmSlot(handle);
     // IpcRouter has admitted the entire batch before the first revoke.
-    assert.ok(this.checkOwnerAuthority(ownerTask) && slot?.active && slot.ownerTask === ownerTask);
+    assert.ok(this.#currentTask() === ownerTask && slot?.active && slot.ownerTask === ownerTask);
     assert.ok(this.matchesLoanId(slot, handle));
     return slot;
   }
@@ -452,18 +454,17 @@ export class RuntimeMemory implements MemoryContract {
     return handle;
   }
 
-  claimShared(ownerTask: TaskId, handle: number, expectedLoanId?: LoanId): Result<ShmHandle, MemoryError> {
+  claimShared(handle: number): Result<ShmHandle, MemoryError> {
     const slot = this.#getShmSlot(handle);
-    if (!this.checkOwnerAuthority(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask ||
-        slot.view || handle !== packShmHandle(slot.slotId, slot.loanId) ||
-        (expectedLoanId !== undefined && expectedLoanId !== slot.loanId)) {
+    if (!slot?.active || slot.ownerTask !== this.#currentTask() ||
+        slot.view || handle !== packShmHandle(slot.slotId, slot.loanId)) {
       return err("invalid_owner");
     }
     return ok(this.#issueView(slot));
   }
 
-  releaseShared(ownerTask: TaskId, view: ShmHandle): Result<void, MemoryError> {
-    const slot = this.#ownedView(ownerTask, view);
+  releaseShared(view: ShmHandle): Result<void, MemoryError> {
+    const slot = this.#ownedView(view);
     if (!slot) return err("invalid_owner");
     this.freeShared(slot);
     return ok(undefined);
@@ -545,7 +546,7 @@ export class RuntimeMemory implements MemoryContract {
    * slot cannot revive a previously cached translation (TEST-MEM-40). */
   sharedMapping(source: number | ShmHandle): object | null {
     // The trusted mapper selects by slot. A retained wrapper must match its issuance.
-    const slot = typeof source === "number" ? this.#getShmSlot(source) : this.#ownedView(source.ownerTask, source);
+    const slot = typeof source === "number" ? this.#getShmSlot(source) : this.#ownedView(source);
     if (!slot?.active || slot.ownerTask === FB_TASK_ID_FLIGHT) return null;
     if (typeof source === "number" && !this.matchesLoanId(slot, source)) return null;
     assert.ok(this.#pageMapper, "No SHM page mapper bound");

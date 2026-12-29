@@ -34,10 +34,10 @@ export interface MemoryContract {
   acquireTaskHeap(): Result<PartitionSlice, MemoryError>;
   releaseTaskHeap(): Result<void, MemoryError>;
 
-  allocateShared(ownerTask: TaskId, sizeBytes: number): Result<ShmHandle, MemoryError>;
-  claimShared(ownerTask: TaskId, handle: number, expectedLoanId?: LoanId): Result<ShmHandle, MemoryError>;
-  releaseShared(ownerTask: TaskId, view: ShmHandle): Result<void, MemoryError>;
-  lendShared(ownerTask: TaskId, view: ShmHandle): Result<SharedLoan, MemoryError>;
+  allocateShared(sizeBytes: number): Result<ShmHandle, MemoryError>;
+  claimShared(handle: number): Result<ShmHandle, MemoryError>;
+  releaseShared(view: ShmHandle): Result<void, MemoryError>;
+  lendShared(view: ShmHandle): Result<SharedLoan, MemoryError>;
 
   /** Router only. A checked wire selector names a current grant, including
    * one that the receiver forwards without taking an owning wrapper. */

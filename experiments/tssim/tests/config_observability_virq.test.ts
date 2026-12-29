@@ -611,21 +611,21 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
   assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), task).ok);
   const mem = sys.vsoc.currentMemory!;
   sys.coos.runAsTask(task, () => {
-    assert.equal(sys.memory.allocateShared(task, 0).ok, false);
+    assert.equal(sys.memory.allocateShared(0).ok, false);
     const loan = sys.hal.mapBuffer(0, "tx");
     assert.ok(loan.ok);
     const views: import("../src/tier1_interface/memory.ts").ShmHandle[] = [];
     for (let i = 0; i < 4; ++i) {
-      const block = sys.memory.allocateShared(task, 100);
+      const block = sys.memory.allocateShared(100);
       assert.ok(block.ok);
       views.push(block.value);
       assert.ok(mem.storeU8(0xe0000000 + i * 4096, i + 1, task).ok);
       assert.deepEqual(mem.loadU8(0xe0000000 + i * 4096, task), { ok: true, value: i + 1 });
     }
-    assert.equal(sys.memory.allocateShared(task, 1).ok, false);
+    assert.equal(sys.memory.allocateShared(1).ok, false);
     assert.ok(mem.loadU8(0xf0000000, task).ok);
     assert.ok(mem.loadU8(0xd0000000, task).ok);
-    for (const view of views) assert.ok(sys.memory.releaseShared(task, view).ok);
+    for (const view of views) assert.ok(sys.memory.releaseShared(view).ok);
     assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
   });
   sys.destroy();
@@ -700,7 +700,7 @@ test("TEST-CFG-17: only configured resources can occupy Stage 3 across module lo
       const tx = sys.hal.mapBuffer(0, "tx");
       assert.ok(tx.ok);
       const blocks = Array.from({ length: 4 }, (_, i) => {
-        const block = sys.memory.allocateShared(task, 64);
+        const block = sys.memory.allocateShared(64);
         assert.ok(block.ok);
         assert.ok(a.storeU8(base + 4096 * i, i, task).ok);
         return block.value;
@@ -715,7 +715,7 @@ test("TEST-CFG-17: only configured resources can occupy Stage 3 across module lo
       }
       for (const [i, block] of blocks.entries()) {
         assert.deepEqual(b.loadU8(base + 4096 * i, task), { ok: true, value: i });
-        assert.ok(sys.memory.releaseShared(task, block).ok);
+        assert.ok(sys.memory.releaseShared(block).ok);
       }
       assert.ok(sys.hal.unmapBuffer(tx.value.handle).ok);
     });

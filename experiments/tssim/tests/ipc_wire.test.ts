@@ -1,3 +1,4 @@
+import { registerShmTasks } from "./shm_fixture.ts";
 import { VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -17,8 +18,9 @@ test("TEST-IPCR-13/27: independent wire vectors on an unaligned shared slice", (
   }
   assert.throws(() => packScope(8, 0));
   assert.throws(() => packScope(1, 32));
-  const { memory } = createSystem();
-  const block = memory.allocateShared(1, 10);
+  const { coos, memory } = createSystem();
+  registerShmTasks(coos, 1);
+  const block = coos.runAsTask(1, () => memory.allocateShared(10));
   assert.ok(block.ok);
   const space = new VmmioSpace(1, 1);
   const base = space.allocAndMapShm(block.value.handle, memory);

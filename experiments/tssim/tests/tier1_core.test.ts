@@ -39,27 +39,101 @@ test("BumpArena, RingBuffer, and BitSet enforce bounded capacities", () => {
   assert.equal(bits.get(33), false);
 });
 
-test("CoosKernel runs cooperative tasks deterministically and bounds CSP handoffs", () => {
+test("TEST-SCHED-01/05: two FIFO rounds precede both final dispatches", () => {
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, maxTasks: 2 }, new BufferedPrintkSink());
+  const order: string[] = [];
+  for (const name of ["A", "B"]) {
+    let runs = 0;
+    assert.ok(coos.registerTask(name, "runtime", () => {
+      runs += 1;
+      order.push(name + runs);
+      return runs <= 2 ? "yield" : "done";
+    }).ok);
+  }
+  assert.equal(coos.runUntilIdle(4), 4);
+  assert.deepEqual(order, ["A1", "B1", "A2", "B2"]);
+  assert.deepEqual(coos.getTaskStates(), ["ready", "ready"]);
+  assert.equal(coos.runUntilIdle(3), 2);
+  assert.deepEqual(order.slice(4), ["A3", "B3"]);
+  assert.deepEqual(coos.getTaskStates(), ["terminated", "terminated"]);
+});
+
+test("TEST-SCHED-04/06: only a matching event requeues the worker behind ready peers", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const log: string[] = [];
+  coos.onIdle(() => log.push("idle"));
+  const worker = coos.registerTask("worker", "runtime", () => {
+    const event = coos.waitEvent(4);
+    log.push(event === undefined ? "wait" : "resume " + event);
+    return event === undefined ? "blocked" : "done";
+  });
+  assert.ok(worker.ok);
+  assert.ok(coos.runStep());
+  assert.equal(coos.getTaskState(worker.value), "blocked_event");
+  assert.ok(coos.signalEvent(worker.value, 2));
+  assert.equal(coos.runStep(), false);
+  assert.deepEqual(log, ["wait", "idle"]);
+  assert.ok(coos.registerTask("peer", "runtime", () => { log.push("peer"); return "done"; }).ok);
+  assert.ok(coos.signalEvent(worker.value, 4));
+  assert.equal(coos.getTaskState(worker.value), "ready");
+  assert.equal(coos.runUntilIdle(3), 2);
+  assert.deepEqual(log, ["wait", "idle", "peer", "resume 4", "idle"]);
+  assert.equal(coos.getTaskState(worker.value), null);
+});
+
+test("TEST-SCHED-09/10: duplicate and capacity failures preserve both FIFO entries", () => {
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, maxTasks: 2 }, new BufferedPrintkSink());
+  const order: string[] = [];
+  const add = (name: string, id?: number) => coos.registerTask(name, "runtime", () => {
+    order.push(name);
+    return "done";
+  }, id);
+  assert.ok(add("A", 2).ok);
+  assert.deepEqual(add("duplicate", 2), { ok: false, error: "duplicate_task" });
+  assert.ok(add("B").ok);
+  assert.deepEqual(add("overflow"), { ok: false, error: "task_capacity_exceeded" });
+  assert.equal(coos.runUntilIdle(3), 2);
+  assert.deepEqual(order, ["A", "B"]);
+});
+
+test("TEST-SCHED-18: ready peer runs before idle and the timer resumes only at expiry", () => {
+  let now = 0n;
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink(), () => now);
+  const log: [string, bigint][] = [];
+  coos.onIdle(() => log.push(["idle", now]));
+  let started = false;
+  const timer = coos.registerTask("timer", "runtime", () => {
+    if (started) {
+      log.push(["resume", now]);
+      return "done";
+    }
+    started = true;
+    log.push(["wait", now]);
+    return coos.waitUntil(5n) ? "blocked" : "done";
+  });
+  assert.ok(timer.ok);
+  let yielded = false;
+  assert.ok(coos.registerTask("peer", "runtime", () => {
+    if (yielded) return "done";
+    yielded = true;
+    log.push(["peer", now]);
+    return "yield";
+  }).ok);
+  assert.equal(coos.runUntilIdle(4), 3);
+  assert.deepEqual(log, [["wait", 0n], ["peer", 0n], ["idle", 0n]]);
+  now = 4n;
+  assert.equal(coos.runStep(), false);
+  assert.equal(coos.getTaskState(timer.value), "blocked_timer");
+  now = 5n;
+  assert.ok(coos.runStep());
+  assert.deepEqual(log.slice(3), [["idle", 4n], ["resume", 5n]]);
+  assert.equal(coos.getTaskState(timer.value), null);
+});
+
+test("CoosKernel bounds CSP handoffs", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxConsecutiveHandoffs: 2 };
   const printk = new BufferedPrintkSink();
   const coos = new CoosKernel(cfg, printk);
-
-  const order: string[] = [];
-  let t1Runs = 0;
-  let t2Runs = 0;
-  const t1 = coos.registerTask("t1", "runtime", () => {
-    order.push("t1");
-    t1Runs += 1;
-    return t1Runs < 2 ? "yield" : "done";
-  });
-  const t2 = coos.registerTask("t2", "runtime", () => {
-    order.push("t2");
-    t2Runs += 1;
-    return t2Runs < 2 ? "yield" : "done";
-  });
-  assert.ok(t1.ok && t2.ok);
-  coos.runUntilIdle(10);
-  assert.deepEqual(order, ["t1", "t2", "t1", "t2"]);
 
   // CSP rendezvous + max consecutive handoff yield
   const sender = coos.registerTask("sender", "runtime", () => "yield");

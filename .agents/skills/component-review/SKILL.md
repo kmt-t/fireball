@@ -11,7 +11,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
 
 1. 自然言語仕様（Markdown: 目的・境界・ADR・制約・主張と導出に必要な定理）
 2. 形式仕様（WIT・Lean 4 形式仕様/定理・4 領域の `pyModelChecking` モデル）
-3. 証明と参照オラクル（Lean 4 証明・コンセプトコード・凍結済み参照実装）
+3. 証明と独立した期待値の根拠（仕様からの導出・計算可能な定義・独立処理系など）
 4. テスト仕様とテスト（および最小プロダクション実装との接続）
 
 ## 対象
@@ -26,7 +26,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
    node .agents/skills/component-review/scripts/collect_chain.ts <component_name> --json
    ```
 
-   出力された specification、formal（`.lean` / `*_model.py`）、concept、test_spec、WIT、`contract_only`、欠落証跡を実ファイルと照合する。
+   `formal` は宣言されたモデル、`concept` は利用中の Python 概念コードである。`lean` と `execution_tests` は設計書・試験仕様から直接リンクされた Lean ファイルと TS 試験の候補を示す。各候補の定理名・仮定・試験の観測点を実ファイルで確認する。空欄やリンクだけで検証の要否や成否を判定しない。`missing_evidences` と WIT の適用範囲も確認する。
 
 2. **正本と形式を確認する**: 仕様書には [`docs/components/FORMAT.md`](../../../docs/components/FORMAT.md)、テスト仕様書には [`docs/qa/FORMAT.md`](../../../docs/qa/FORMAT.md) を適用する。設計意図とFORMATが食い違う場合は、どちらが古いかを根拠から判定する。
 
@@ -46,7 +46,7 @@ description: コンポーネント仕様の追加・見直しで必要性と既�
 - 厳密な型・AST・操作的意味論・状態遷移が WIT または形式仕様（Lean 4 / 対象 4 領域 `pyModelChecking`）を正本として重複なく分離されている。
 - Lean 4 証明は `sorry`/独自公理がなく標準公理のみであり、仮定が充足可能で、巨大証明の放置がない。
 - 並行・活性モデル検査（スケジューラ・IPC・割り込み境界・障害隔離の 4 領域）では `guards=False` 変異で保護条件の破壊が検出される。
-- 既存のコンセプトコード（設計資料・参照オラクル）が形式仕様と整合し、`typing.Any` がない。
+- [文書階層の正本](../../../docs/architecture/document_structure.md) §5.1 に沿って、期待値が検査対象から独立している。Python 概念コードを残す場合は形式仕様との整合と型安全性、外す場合は反例を含む代替試験と共有先の移行を確認した。
 - テストが境界・状態遷移・GOTCHA を実際の状態や副作用で検証する。
 - evidence、`BACKS`、WIT、テスト仕様、親FORMAT、層間参照が結線している。
 - 契約のみのコンポーネントでは `contract-only: true` を確認し、実装層は実装側コンポーネントで監査する。形式仕様・テスト・WIT の証拠は引き続き確認する。

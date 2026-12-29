@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-/**
- * コンポーネント名または仕様書パスから、4層エビデンスチェーン
- * （仕様書 → 形式検証 → コンセプトコード → 単体テスト / WIT）
- * の構成ファイルを自動収集・存在確認するヘルパースクリプト。
- */
+/** Collect declared evidence and direct links to proofs and executable tests. */
 import { parseEvidence, resolveEvidence } from "../../../../tools/spec-integrator/src/evidence_paths.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +21,8 @@ interface ChainArtifacts {
   readonly tier: string;
   readonly specification: string;
   readonly formal: string[];
+  readonly lean: string[];
+  readonly execution_tests: string[];
   readonly concept: string[];
   readonly test_spec: string[];
   readonly wit: string[];
@@ -133,6 +131,24 @@ function groupImplementations(files: readonly string[]): NonNullable<ChainArtifa
   return { reference, production, other };
 }
 
+// Direct links are review leads. A link alone says nothing about coverage.
+function linkedChecks(repoRoot: string, documents: readonly string[], missing: string[]) {
+  const lean: string[] = [];
+  const tests: string[] = [];
+  for (const doc of documents) {
+    const content = fs.readFileSync(doc, "utf8");
+    for (const match of content.matchAll(/\]\(([^\s)#]+\.(?:lean|test\.ts))(?:#[^)]*)?\)/g)) {
+      const ref = match[1]!;
+      if (/^[a-z]+:/i.test(ref)) continue;
+      const file = resolveEvidence(ref, path.dirname(doc), path.join(repoRoot, "docs"), repoRoot);
+      if (!file) missing.push(toPosixRel(repoRoot, doc) + ": " + ref);
+      else if (file.endsWith(".lean")) lean.push(file);
+      else tests.push(file);
+    }
+  }
+  return { lean: toRelSorted(repoRoot, lean), execution_tests: toRelSorted(repoRoot, tests) };
+}
+
 function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
   const specFile = resolveSpecFile(repoRoot, target);
   const tierDir = path.dirname(specFile);
@@ -162,32 +178,7 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
     }
   }
 
-  if (formalFiles.length === 0) {
-    formalFiles.push(
-      ...listDirectFiles(
-        path.join(repoRoot, "experiments", "model_checking", "models"),
-        (n) => n.includes(componentName) && n.endsWith(".py"),
-      ),
-    );
-  }
-  if (conceptFiles.length === 0 && !contractOnly) {
-    conceptFiles.push(
-      ...listDirectFiles(
-        path.join(tierDir, "concepts"),
-        (n) => n.includes(componentName) && n.endsWith(".py"),
-      ),
-    );
-  }
-
-  const qaTierDir = path.join(repoRoot, "docs", "qa", tierName);
-  if (!evidences.test) testSpecFiles.push(
-    ...listDirectFiles(qaTierDir, (n) => n.includes(componentName) && n.endsWith("_test_spec.md")),
-  );
-  if (testSpecFiles.length === 0) {
-    testSpecFiles.push(
-      ...listDirectFiles(qaTierDir, (n) => n.includes(componentName) && n.endsWith(".md")),
-    );
-  }
+  const checks = linkedChecks(repoRoot, [specFile, ...testSpecFiles], missingEvidences);
 
   if (witFiles.length === 0) {
     const witDir = path.join(tierDir, "wit");
@@ -223,6 +214,7 @@ function findComponentFiles(repoRoot: string, target: string): ChainArtifacts {
     tier: tierName,
     specification: toPosixRel(repoRoot, specFile),
     formal: toRelSorted(repoRoot, formalFiles),
+    ...checks,
     concept: toRelSorted(repoRoot, conceptFiles),
     test_spec: toRelSorted(repoRoot, testSpecFiles),
     wit: toRelSorted(repoRoot, witFiles),
@@ -263,12 +255,14 @@ function main(argv: readonly string[]): number {
 
   console.log(`=== Component Verification Chain: ${data.component} (${data.tier}) ===`);
   console.log(`  [1. Specification] : ${data.specification}`);
-  console.log(`  [2. Formal Model]  : ${data.formal.length > 0 ? data.formal.join(", ") : "(None)"}`);
-  console.log(`  [3. Concept Code]  : ${data.concept.length > 0 ? data.concept.join(", ") : "(None)"}`);
+  console.log(`  [Declared model]   : ${data.formal.length > 0 ? data.formal.join(", ") : "(None)"}`);
+  console.log(`  [Python concept]   : ${data.concept.length > 0 ? data.concept.join(", ") : "(None)"}`);
+  console.log(`  [Linked Lean]      : ${data.lean.join(", ") || "(None)"}`);
+  console.log(`  [Linked TS tests]  : ${data.execution_tests.join(", ") || "(None)"}`);
   if (data.contract_only) {
-    console.log("  [Contract Only]    : true (concept implementation is maintained by the implementation component)");
+    console.log("  [Contract Only]    : true");
   }
-  console.log(`  [4. Test Spec]     : ${data.test_spec.length > 0 ? data.test_spec.join(", ") : "(None)"}`);
+  console.log(`  [Test spec]        : ${data.test_spec.length > 0 ? data.test_spec.join(", ") : "(None)"}`);
   if (data.wit.length > 0) {
     console.log(`  [Wit Interface]    : ${data.wit.join(", ")}`);
   }

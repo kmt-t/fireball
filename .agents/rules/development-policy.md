@@ -65,7 +65,7 @@ Fireball の開発方針と作業順序を定める。
   - 複数の実行経路や中断・再開を持つ処理では、[層によるプログラミング](code-design-principles.md) に従い、各経路の契約と受け渡しの契約を分ける。[合成実行の検証手順](../../tools/README.md#合成実行の検証手順) に沿って比較条件を決め、Step 4 で実際に通った経路と観測結果を照合する。
   - テスト仕様書で正常系・異常系・境界値・直交表・GOTCHA の検証条件を定義する。
   - 実験は [tssim](../../experiments/tssim/README.md) でアルゴリズムと wasm32 命令数を評価する。製品適合の証明には使わない。実験コードと新規の検証ツール・スクリプトには [TypeScript 規約](coding-standards-ts.md) を適用する。
-  - Python の用途はモデル検査と補助ツールに限り、[Python 規約](coding-standards-python.md) を適用する。既存の `concepts/*_concept.py` は設計資料として扱う。
+  - Python の用途はモデル検査と補助ツールに限り、[Python 規約](coding-standards-python.md) を適用する。既存の `concepts/*_concept.py` は設計資料として扱う。期待値の独立性を確認し、[正本の分担と移行条件](../../docs/architecture/document_structure.md#51-検証タグとエビデンスの対応表) を満たしたものから外す。Python の概念コードを各部品に必須としない。
 
 ### Step 2: Gotchas Feedback (勘所の抽出とテスト還元)
 

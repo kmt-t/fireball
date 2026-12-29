@@ -2,7 +2,8 @@
 <!-- evidence:
      formal: experiments/model_checking/models/coos_channel_model.py
      benchmark: benchmarks/direct_context_switch_bench.py
-     concept: concepts/scheduler_concept.py
+     wit: docs/components/tier1_core/wit/coos_system_contract.wit
+     implementation: experiments/tssim/src/tier1_core/coos.ts
      test: docs/qa/tier1_core/os_scheduler_test_spec.md
 -->
 
@@ -90,7 +91,6 @@ flowchart TD
     - 保留分は後から登録された待機タスクに渡さない。ゲストが停止していても後続の受付済みタスク宛て通知を処理する。満杯時には宛先を問わず新着を拒否し、タスク専用の予約枠は設けない。消費側は残すレコードの相対順を保ち、占有区間内で詰め直してから読み出し位置を進める。ISR の書込み位置を変更しない。
     - ゲストの受取先には安全点で先頭から 1 件ずつ渡す。受領不能の間は保留し、その件数だけで新しい世代を開始しない。OS 終了時は [os_coos.md](docs/components/tier1_core/os_coos.md) の全体終了手順に従い、開始済み ISR の最終投函まで含めて残件を回収する。
     - 入口モジュールの切替確定時とゲストの破棄時も、割り込みの振り分け境界とする。旧受取先のまま、その境界までに受け付けた未分類分を通常と同じ手順で処理する。TCB に 1 件格納した時点でその待機登録を消費する。振り分け中にタスク本体を実行しないため、同じ登録で 2 件目を受け取ることはない。既存の保留分を含む旧受取先向けの残件を破棄して計数した後に受取先を切り替える。入口切替やゲスト置換の受理前に失敗した場合はこの処理を行わず、待機登録・イベント・順序を維持する。
-    - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `InterruptFIFO.retire_snapshot` は、境界で対象とした FIFO が空になり、件数保存則を満たし、ゲスト引渡し数が増えないことを示す。`InterruptFIFO.same_waiter_once` は同じ待機先に対する 2 件が TCB 格納 1 件と破棄 1 件に分かれることを示す。
     - タスクがディスパッチまたは許可された直接ハンドオフで実行を開始したとき、`task_context.last_seen_generation`が現在世代と異なる場合は現在世代へ更新し、直ちに協調的な`YIELD`へ遷移する。タスクごとの更新は一世代につき一回だけ行う。
     - `round_target_mask`に含まれる全タスクが現在世代を観測した時点で一巡を完了する。完了時に新しい割り込み要求が保留されている場合は、要求を消去せず次の世代の一巡へ移行する。要求を解除する場合は、対象世代と現在世代が一致し、かつFIFOの未分類分が空であることを原子的に確認する。
     - BLOCKEDまたは終了したタスクは現在の対象から除外し、新規生成タスクは次の世代から対象とする。タスクが協調境界へ到達しない場合、この機構だけでは強制プリエンプションを行わない。
@@ -137,10 +137,6 @@ flowchart TD
     Pending -- "Yes" --> Boundary
     Pending -- "No" --> Normal(["Return to normal cooperative round-robin"])
 ```
-
-#### スケジューラの概念コード
-<!-- traceability: {CooperativeMultitasking} -->
-実行可能な参考モデルは [`scheduler_concept.py`](docs/components/tier1_core/concepts/scheduler_concept.py) を参照する。タスク状態、READY列の操作、および協調実行の検証は同ファイルに置く。侵入型TCB列の設計判断は本書に従う。
 
 ### 4.2 状態遷移図 (SysML SMD: Scheduler 視点)
 <!-- traceability: {GLOBAL_IdleDetection} {GLOBAL_PeriodicTask} {GLOBAL_InterruptWakeup} -->
@@ -331,7 +327,11 @@ stateDiagram-v2
 - **タイマ期限起床と READY 先行（`timer_resume_requires_expiry`, `timed_wait_eventually_resumes`, `ready_peer_runs_while_another_task_waits_for_time`）**: 時刻待機タスクは期限経過後にのみ実行再開し、待機中でも READY タスクを停止させないこと。
 
 ### 7.2 検証モデルと反証可能性
-スケジューラと通信の並行・活性領域では、[coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで上記 CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床、起床の欠落、別の READY タスクの飢餓等）で全性質が反証されることを検証する。
+
+- [Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `Coos.Execution.same_actor` は、実行権の移譲を含まない区間で実行主体が変わらないことを示す。`irq_gap` は割り込み通知だけの区間でタスクの管理状態も保存されることを示す。通知の FIFO への反映と、協調境界での世代観測を区別する。
+- [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `InterruptFIFO.retire_snapshot` は、有効な FIFO の未分類分を境界で処理すると、保留分と未分類分が空になり、件数保存則とゲスト引渡し数が保たれることを示す。`InterruptFIFO.same_waiter_once` は同じ待機先を持つ 2 件だけの例で、TCB 格納 1 件と破棄 1 件に分かれることを示す。
+
+スケジューラと通信の並行・活性領域では、[coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで §7.1 の CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床、起床の欠落、別の READY タスクの飢餓等）で各性質の違反状態への到達を確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

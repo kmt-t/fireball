@@ -39,6 +39,26 @@ test("TEST-COOS-08/10 TEST-SCHED-12: FIFO delivery precedes idle and never runs 
   assert.equal(coos.interruptDrops, 1);
 });
 
+test("TEST-SCHED-14: a burst clears after both observations and resumes at the FIFO head", () => {
+  const { coos } = createSystem();
+  const log: string[] = [];
+  const a = coos.registerTask("A", "runtime", () => { log.push("A"); return "done"; });
+  const b = coos.registerTask("B", "runtime", () => { log.push("B"); return "done"; });
+  assert.ok(a.ok && b.ok);
+  assert.ok(coos.notifyInterrupt(event(9)));
+  assert.ok(coos.notifyInterrupt(event(8)));
+  assert.equal(coos.rescheduleGeneration, 1);
+  assert.ok(coos.runStep());
+  assert.equal(coos.reschedulePending, true);
+  assert.ok(coos.runStep());
+  assert.deepEqual(log, []);
+  assert.equal(coos.lastSeenGeneration(a.value), 1);
+  assert.equal(coos.lastSeenGeneration(b.value), 1);
+  assert.equal(coos.reschedulePending, false);
+  assert.ok(coos.runStep());
+  assert.deepEqual(log, ["A"]);
+});
+
 test("TEST-SCHED-14/15: one yield per target, new tasks excluded, late FIFO survives completion", () => {
   const { coos } = createSystem();
   const log: string[] = [];

@@ -11,7 +11,7 @@
 | Tier | コンポーネント | 既存の Python 概念コード | 並行・活性モデル | テスト仕様 | 責務 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Tier 1 Core | `os_coos` | `coos_concept.py` | `coos_channel_model.py` | `os_coos_test_spec.md` | required |
-| Tier 1 Core | `os_scheduler` | `scheduler_concept.py` | `coos_channel_model.py` | `os_scheduler_test_spec.md` | required |
+| Tier 1 Core | `os_scheduler` | N/A（協調境界と実行順を TS で検査） | `coos_channel_model.py` | `os_scheduler_test_spec.md` | required |
 | Tier 1 Core | `system_config` | N/A（静的設定の正本） | N/A（並行・活性領域外；設定検査と Lean 4 で検証） | `system_config_test_spec.md` | required |
 | Tier 1 Core | [`printk.md`](docs/components/tier1_core/printk.md) | N/A（診断出力契約） | N/A（診断出力の契約はテスト仕様で定義） | [`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md) | contract_only |
 | Tier 1 Core | `system_containers` | `flat_view_concept.py` | N/A（コンテナ不変条件を直接検証） | `system_containers_test_spec.md` | required |
@@ -82,7 +82,6 @@
 | :--- | :--- |
 | concept | [coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) |
 | concept | [flat_view_concept.py](docs/components/tier1_core/concepts/flat_view_concept.py) |
-| concept | [scheduler_concept.py](docs/components/tier1_core/concepts/scheduler_concept.py) |
 | concept | [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) |
 | concept | [service_concept.py](docs/components/tier1_interface/concepts/service_concept.py) |
 | concept | [debugger_concept.py](docs/components/tier3_plugins/concepts/debugger_concept.py) |

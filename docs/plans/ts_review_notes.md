@@ -2,6 +2,14 @@
 
 バックログ（[backlog_list.md](docs/plans/backlog_list.md)） の Phase 1 で使う作業メモ。初回は `e81f7005` の親から `47cccdc7` とその作業ツリーまでの Lean 変更を手掛かりに、要求（[requirement_list.md](docs/requires/requirement_list.md)） の UnifiedAccessModel、OwnershipTransfer、IPCRouter と各層の実装を照合した。会話だけで保留した項目の網羅性は未確認。定理名はモデルで成立する性質を指す。TS の確認範囲は各項に記す。
 
+## 2026-12-29 Tier 1 からの検証資料の整理
+
+[document_structure.md](docs/architecture/document_structure.md) §5.1 に従い、Tier 1 Core、Tier 1 Interface、Tier 2、Tier 3 の順に進める。インタープリタと JIT は後回しにする。
+
+- **完了**　[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md) に実行順、待機・起床、割り込み世代、登録拒否の試験を対応付け、スケジューラの Python 概念コードを撤去した。共有の並行・活性モデルは維持した。
+- **次は COOS**　[direct_context_switch_bench.py](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py) が `coos_concept.py` を直接使う。試験の移行に加えて、ベンチマークの測定対象と再現手順を確認する。
+- **コンテナは共有先あり**　`flat_view_concept.py` を [low_latency_lookup_bench.py](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py)、IPC、ログの概念コードが使う。依存が解消するまで残す。
+
 ## 2026-12-29 インタープリタの読み合わせを中断
 
 **再開点**　`b547eb45` までコミット済み。CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移を確認したところで中断した。下の 4 件はすべて未修正。再開時は 1 から順に相談し、次の節は §3.3 の `interpreter_config` と命令ハンドラである。
@@ -17,9 +25,7 @@
 
 ### 仕様の簡約と Python 概念コードの移行候補
 
-移行の判断は [document_structure.md](docs/architecture/document_structure.md) §5.1 に従う。既存の 18 ファイルは残している。個別の代替証拠の網羅性は未確認。
-
-- **最初の候補**　上表の 2・3 と一緒に、分岐仕様は §3.3 に集約し、§4.1 は実行順、§7.1.2 は証明・試験との対応、ADR は設計理由に絞る。§8.2 の再掲は参照に置き換える。注釈のビット配置は注釈仕様に集約する。
+- **インタープリタ再開時**　上表の 2・3 と一緒に、分岐仕様は §3.3 に集約し、§4.1 は実行順、§7.1.2 は証明・試験との対応、ADR は設計理由に絞る。§8.2 の再掲は参照に置き換える。注釈のビット配置は注釈仕様に集約する。
 - **移行単位**　Interpreter の 3 ファイルは、分岐と中断、間接呼出し、メモリ操作・飽和変換に分ける。`bulk_memory_concept.py` には `test_*` 以外に実行例がある。共有先の [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) も確認する。
 - **IPC は別途確認**　[select_trace.py](experiments/model_checking/select_trace.py) が `ipc_router_concept.py` を直接 import する。[check.mjs](tools/select/check.mjs) で終了・ランタイム・デバッガの 3 分岐を照合している。Python 側を外す前に、起床前の登録解除と誤った観測の検出をモデルと TS の間で維持する。4 領域の検査モデルは残す。C++ の受信選択は実行証跡なし。
 

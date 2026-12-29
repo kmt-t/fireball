@@ -1,3 +1,4 @@
+import type { BufferDirection, HalBufferPhase } from "./hal.ts";
 import assert from "node:assert/strict";
 import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio } from "../tier1_core/config.ts";
 import { MutableFlatMapStorage } from "../tier1_core/containers.ts";
@@ -383,9 +384,32 @@ export class VmmioSpace {
     this.mappings.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
   }
 
-  mapHalBuffer(guestBase: number, bytes: Uint8Array, current: () => TaskId | null): boolean {
+  mapHalBuffer(guestBase: number, bytes: Uint8Array, current: () => TaskId | null,
+               direction: BufferDirection): false | ((phase: HalBufferPhase) => void) {
     if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.#bindings.memory[0]) return false;
-    return this.lendDevice(0, guestBase, bytes, bufferOps, packPerms(), packPerms(), current);
+    if (direction !== "tx" && direction !== "rx") return false;
+    const limit = direction === "tx" ? packPerms() : PTE_VALID | PTE_READ;
+    if (!this.lendDevice(0, guestBase, bytes, bufferOps, limit, direction === "tx" ? limit : PTE_VALID, current)) return false;
+    const binding = this.#bindings.memory[0];
+    assert.ok(binding);
+    return phase => this.#setHalPhase(binding, phase);
+  }
+
+  // TEST-HAL-28: keep the reservation and the borrower while closing access.
+  // Only the issuer holds this callback. A re-loan always has a new binding.
+  #setHalPhase(binding: MemoryBinding, phase: HalBufferPhase): void {
+    assert.ok(binding === this.#bindings.memory[0] && binding.loanLimit !== undefined);
+    const vpn = binding.firstVpn;
+    const old = this.mappings.ptes.find(vpn);
+    assert.ok(old !== undefined && (old >>> 20) === 0);
+    const owner = old & 255;
+    const tx = !!(binding.loanLimit & PTE_WRITE);
+    assert.ok(phase === "busy" || (tx ? phase === "preparing" : phase === "empty" || phase === "readable"));
+    const flags = phase === "preparing" ? packPerms() : phase === "readable" ? PTE_VALID | PTE_READ : PTE_VALID;
+    const next = packStage3Pte(0, 0, flags, owner);
+    if (next === old) return;
+    assert.ok(this.mappings.ptes.insert(vpn, next));
+    this.invalidateVpn(vpn);
   }
 
   unmapHalBuffer(owner: TaskId): boolean { return this.endDeviceLoan(0, owner); }
@@ -449,7 +473,7 @@ export class VmmioSpace {
   private lendDevice(id: number, base: number, bytes: Uint8Array, ops: MemoryOps,
                      limit: number, flags: number, current: NonNullable<MemoryBinding["readOwner"]>): boolean {
     const owner = current(id);
-    if (!owner || (flags & ~limit) || !(flags & (PTE_READ | PTE_WRITE)) ||
+    if (!owner || (flags & ~limit) || (id !== 0 && !(flags & (PTE_READ | PTE_WRITE))) ||
         this.mappings.ptes.find(base >>> 12) !== undefined) return false;
     return this.#install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
   }

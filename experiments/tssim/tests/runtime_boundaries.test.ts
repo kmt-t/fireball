@@ -371,7 +371,7 @@ test("TEST-SYS-82: close affects only the guest descriptor, before RAM or device
   const ok = { ok: true, value: { kind: "ok", value: 0 } };
   const bad = { ok: true, value: { kind: "ok", value: 8 } };
   hal.setStdin(Uint8Array.of(65));
-  const held = coos.runAsTask(actor.value, () => hal.mapBuffer(0));
+  const held = coos.runAsTask(actor.value, () => hal.mapBuffer(0, "tx"));
   assert.ok(held.ok);
   const bytes = vsoc.currentMemory!.rawBytes();
   bytes.set([32, 0, 0, 0, 1, 0, 0, 0]);

@@ -314,7 +314,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   assert.ok(sys.vsoc.load(wasm, client.value).ok);
   const mem = sys.vsoc.currentMemory!;
 
-  assert.throws(() => sys.hal.mapBuffer(0), /running COOS task/);
+  assert.throws(() => sys.hal.mapBuffer(0, "tx"), /running COOS task/);
   const fb = (args: number[], taskId = client.value) =>
     sys.hostCalls.invoke("fireball", "fireball_call", args, mem, taskId);
 
@@ -324,7 +324,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   assert.deepEqual(fb([0xff]), { ok: true, value: { kind: "ok", value: ERRNO_NOSYS } });
 
   sys.coos.runAsTask(client.value, () => {
-    const loan = sys.hal.mapBuffer(0);
+    const loan = sys.hal.mapBuffer(0, "tx");
     assert.ok(loan.ok);
     assert.deepEqual(fb([MMIO_WRITE32, 0xd000_0004, 0xdead_beef]), { ok: true, value: { kind: "ok", value: 0 } });
     assert.deepEqual(fb([MMIO_READ32, 0xd000_0004, 0]), { ok: true, value: { kind: "ok", value: 0 } });

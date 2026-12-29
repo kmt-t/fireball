@@ -72,7 +72,7 @@ graph LR
 | `{URIAbstraction}` | コンポーネント間の依存関係をURI文字列で疎結合に識別する（命名規約は「スキーマ://ドメイン/サービス/ID」を推奨し、解決は完全一致比較とする）。 | 高 | レビュー <!-- definition: {URIAbstraction} --> |
 | `{RoleBasedAccessControl}` | URIとロールに基づく静的なアクセス制御を実施する。 | 高 | テスト <!-- definition: {RoleBasedAccessControl} --> |
 | `{OwnershipTransfer}` | メッセージパッシング時にデータの所有権を論理的に移動し、二重所有と不要なコピーを防ぐ。移譲拒否時は元の所有権を保ち、移譲先が処理中に消滅した場合は元の所有者へ返還し、返還先も消滅していれば回収する。 | 高 | テスト <!-- definition: {OwnershipTransfer} --> |
-| `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。各 HAL ドライバが自身のバッファを管理し、I/O 期間中だけ選択したバッファを認可済みの借り手へ貸与する。WASI 経由を含め、借り手は COOS の実行中タスクから確定する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |
+| `{HAL_Interface}` | 物理デバイス操作を抽象化し、IPC経由で利用できる標準インターフェースを提供する。各 HAL ドライバが自身のバッファを管理し、I/O 期間中だけ選択したバッファを認可済みの借り手へ送受信の方向を指定して貸与する。送信データは借り手だけが書き、送信要求で確定する。受信データはドライバだけが書き、受信完了後に借り手へ公開する。yield でデータの確定や貸与の変更を行わない。WASI 経由を含め、借り手は COOS の実行中タスクから確定する。 | 高 | レビュー <!-- definition: {HAL_Interface} --> |
 | `{Fast_Path_GPIO}` | 遅延に敏感なI/O操作（GPIO等）のために、通常経路のオーバーヘッドを省いた高速パスを提供する。 | 高 | 計測 <!-- definition: {Fast_Path_GPIO} --> |
 | `{PhysicalPassthrough}` | メモリコピーを介さず、認可された物理リソースへ直接アクセスする高速パスを提供する。レジスタには資源側が認める幅と整列で 1 操作につき 1 回だけアクセスする。 | 高 | 計測 <!-- definition: {PhysicalPassthrough} --> |
 | `{Asynchronous_Notification}` | ホストからの非同期イベントおよびI/O完了をゲストへ通知する。 | 中 | テスト <!-- definition: {Asynchronous_Notification} --> |

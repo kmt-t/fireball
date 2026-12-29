@@ -154,6 +154,7 @@ class RequestMessage implements IpcMessage {
   recoveryFailed?: boolean;
   readonly handles: number[];
   loans: readonly SharedLoan[] = [];
+  #finish?: (success: boolean) => void;
   readonly block: SharedBlock;
   readonly #storage: KvStorage;
   readonly #sender: () => boolean;
@@ -173,12 +174,37 @@ class RequestMessage implements IpcMessage {
     return this.cancelled ? this.loans.map(loan => loan.returnedHandle) : undefined;
   }
 
+  admit(begin: BeginRequest): void {
+    let active = true;
+    try {
+      this.#finish = begin(this, new KvView(() => {
+        assert.ok(active, "Expired IPC admission");
+        return this.#storage;
+      }));
+    } finally {
+      active = false;
+    }
+  }
+
+  #finishRequest(success: boolean): void {
+    const finish = this.#finish;
+    this.#finish = undefined;
+    finish?.(success);
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    this.#finishRequest(false);
+  }
+
   grant(receiver: () => boolean): void {
     this.#owner = receiver;
     this.block.transferTo(receiver);
   }
 
-  returnToSender(): void {
+  returnToSender(responseCode: number): void {
+    this.#finishRequest(responseCode === 0);
+    this.responseCode = responseCode;
     this.#owner = this.#sender;
     this.block.transferTo(this.#sender);
   }
@@ -218,7 +244,13 @@ export type IpcStatus =
   | "err_invalid_ownership"
   | "err_invalid_response";
 
+// A service may guard its own resources from admission through reply or
+// cancellation. The router never interprets device commands (TEST-HAL-28).
+export type RequestFields = Pick<KvView, "find" | "length">;
+type BeginRequest = (request: IpcMessage, entries: RequestFields) => ((success: boolean) => void) | undefined;
+
 interface ServiceRoute {
+  readonly begin?: BeginRequest;
   readonly published?: (() => boolean) | undefined;
   readonly uri: string;
   readonly serviceRole: SecurityRole;
@@ -303,7 +335,7 @@ export class IpcRouter {
     return undefined;
   }
 
-  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId): IpcStatus {
+  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, begin?: BeginRequest): IpcStatus {
     if (!Number.isInteger(channel) || channel < 0 || channel >= this.byChannel.length) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return "err_not_found";
@@ -326,7 +358,7 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
       return "err_message_too_large";
     }
-    const route: ServiceRoute = { uri, serviceRole, channel, published: this.publicationFor?.(uri) };
+    const route: ServiceRoute = { uri, serviceRole, channel, begin, published: this.publicationFor?.(uri) };
     const key = fnv1a32(uri);
     const bucket = this.routeIndex.find(key);
     if (bucket) bucket.push(route);
@@ -414,9 +446,10 @@ export class IpcRouter {
     }
     const msg = new RequestMessage(caller.id, channel, entries, shmHandles, this.taskPort.currentOwner(), block);
     this.taskPort.cspRequest(channel, msg, () => {
+      if (route.begin) msg.admit(route.begin);
       msg.loans = shmHandles.map((handle) => this.memory.lendShared(caller.id, handle));
       return (senderAlive, receiver) => {
-        msg.cancelled = true;
+        msg.cancel();
         for (const { recover } of msg.loans) {
           if (!recover(senderAlive, receiver)) msg.recoveryFailed = true;
         }
@@ -522,8 +555,7 @@ export class IpcRouter {
       }
       message.returnHandle(handle, granted.value.handle);
     }
-    message.responseCode = responseCode;
-    message.returnToSender();
+    message.returnToSender(responseCode);
     this.blockPool.markReclaimable(message.block);
     commit();
     return "success";

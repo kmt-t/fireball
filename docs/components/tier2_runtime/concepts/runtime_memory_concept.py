@@ -1211,7 +1211,7 @@ def test_all_stage3_slots_live() -> None:
     ctrl = mm.vmmio_registry.controller
     ctrl.bind(4095, Backing(0xF0000, 0x40000000, 4096, False), 14, 0)
     ctrl.current_task = lambda: 7
-    loan = ctrl.hal.lend(3)
+    loan = ctrl.hal.lend(3, "tx")
     assert loan is not None
     blocks = [mm.allocate_shared(7, 100).unwrap() for _ in range(4)]
     assert len(ctrl.ptes) == ctrl.capacity.ptes == 6

@@ -16,7 +16,7 @@ const SIG_I32X2_I32: FuncType = { params: [VALTYPE_I32, VALTYPE_I32], results: [
 const SIG_EXIT: FuncType = { params: [VALTYPE_I32], results: [] };
 const SIG_YIELD: FuncType = { params: [], results: [VALTYPE_I32] };
 const SIG_CLOCK_TIME: FuncType = { params: [VALTYPE_I32, VALTYPE_I64, VALTYPE_I32], results: [VALTYPE_I32] };
-import type { HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
+import type { BufferDirection, HalBufferSlice, HalResolver } from "../tier2_runtime/hal.ts";
 import { cooperativeYield, randomGet, type RandomFill, type HostCallBridge, type HostCallHandler, type HostCallResult } from "../tier2_runtime/syscall.ts";
 import type { VmmioSpace } from "../tier2_runtime/vmmio.ts";
 
@@ -189,8 +189,8 @@ function checkRamSpan(memory: VmmioSpace, ptr: number, len: number): boolean {
 }
 
 // The HAL derives the borrower exclusively from COOS. One loan covers all iovecs.
-function withStdioBuffer(hal: HalResolver, io: (buffer: HalBufferSlice) => HostCallResult): HostCallResult {
-  const mapped = hal.mapBuffer(0);
+function withStdioBuffer(hal: HalResolver, direction: BufferDirection, io: (buffer: HalBufferSlice) => HostCallResult): HostCallResult {
+  const mapped = hal.mapBuffer(0, direction);
   if (!mapped.ok) return { kind: "ok", value: mapBufferErrno(mapped.error) };
   try {
     return io(mapped.value);
@@ -214,7 +214,7 @@ function registerFdWriteCall(
       return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, { kind: "fd_write" }, (slice) => stderrSink.writeRaw(slice));
     }
     if (fd !== 1) return { kind: "ok", value: WASI_ERRNO_BADF };
-    return withStdioBuffer(hal, buffer => {
+    return withStdioBuffer(hal, "tx", buffer => {
       return runIovecs(memory, callerTaskId, iovsPtr, iovsLen, outPtr, { kind: "fd_write" }, (slice) => {
         let written = 0;
         while (written < slice.byteLength) {
@@ -237,7 +237,7 @@ function registerFdReadCall(
 ): void {
   registerFd("fd_read", (args, memory, callerTaskId): HostCallResult => {
     if ((Number(args[0] ?? 0) | 0) !== 0) return { kind: "ok", value: WASI_ERRNO_BADF };
-    return withStdioBuffer(hal, buffer => {
+    return withStdioBuffer(hal, "rx", buffer => {
       const iovsPtr = Number(args[1] ?? 0) >>> 0;
       const iovsLen = Number(args[2] ?? 0) >>> 0;
       const outPtr = Number(args[3] ?? 0) >>> 0;

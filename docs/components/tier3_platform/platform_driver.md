@@ -127,14 +127,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start(["Guest: map-buffer(slot-index)"])
-    Start --> MapSlot["Validate slot index"]
+    Start(["Guest: map-buffer(slot-index, direction)"])
+    Start --> MapSlot["Validate slot index and direction"]
     MapSlot --> Busy{"Another I/O is mapped?"}
     Busy -- "Yes" --> Reject(["Return: BUSY / retry"])
     Busy -- "No" --> Select["Map driver buffer with a Stage 3 PTE"]
     Select --> Bounds{"Valid handle, borrower and range?"}
     Bounds -- "No" --> Trap(["{HalFixedBufferBounds} Trap: HalBufferTrap"])
-    Bounds -- "Yes" --> Access["Runtime and HAL driver access the same fixed slot"]
+    Bounds -- "Yes" --> Access["Apply direction and phase permissions to the fixed slot"]
     Access --> Unmap(["Guest: unmap-buffer(handle)"])
 ```
 
@@ -175,7 +175,7 @@ sequenceDiagram
 `{BufferedLogging}` の物理出力は Tier 1 `printk` 契約を実装する`PrintkSink`経由で行い、HALの`stream-write`経路を使わない。ロガーのリングバッファとHALドライバーの固定長I/Oバッファプールは別の所有領域である。
 
 **静的固定長バッファプールの境界厳格検査 ({HalFixedBufferBounds})**: <!-- definition: {HalFixedBufferBounds} -->
-`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。各ドライバが自身のバッファを起動時に確保し、I/O ごとの確保・解放を行わない。ゲストの`map-buffer(slot-index)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、ストリームの実サイズ超過や不正なハンドルを`HalBufferTrap`で即時停止させる。
+`HalBufferPool` は、`FB_CONF_HAL_MAX_BUFFERS` 個の固定サイズスロットを保持する。スロット容量は `FB_CONF_HAL_BUFFER_SIZE` である。各ドライバが自身のバッファを起動時に確保し、I/O ごとの確保・解放を行わない。ゲストの`map-buffer(slot-index, direction)`が選択した1スロットだけをvMMIO DYNAMICへマップし、I/O完了時の`unmap-buffer(handle)`で解除する。マッピング競合は`BUSY`を返し、ストリームの実サイズ超過や不正なハンドルを`HalBufferTrap`で即時停止させる。
 **設計理由と不変条件**: 固定スロットは共有メモリの所有権を持たず、HALの`acquire`/`release`も存在しない。HALドライバは専用Sinkとしてマッピング中のスロットだけを参照する。スロット境界の検査を省くと、隣接する別スロットの領域まで書込みが及ぶおそれがある。
 
 `stream-read` / `stream-write` を処理するHALドライバは、コマンドに含まれる `hal-buffer-id` を使って現在のI/Oでマップされたバッファスロットへ専用Sink経由でアクセスする。ゲスト側のマッピングは操作完了時に解除し、ドライバ側は貸与と送信者を照合し、同じ固定スロットの境界内で読み書きする。WASI Preview 1 の同期入出力は 1 枠構成でも利用できるようにスロット 0 を使う。したがって、標準入出力のストリーミングにドライバ専用の複製バッファや生ポインタは存在しない。

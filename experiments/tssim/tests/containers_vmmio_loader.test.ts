@@ -609,7 +609,7 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       const a = vsoc.currentMemory!;
       assert.ok(a.storeU32(0, 10, 1).ok);
       a.mapShared(shm, 1, sharedSource(new Uint8Array([2, 0, 0, 0]), () => actor.value));
-      const held = sys.hal.mapBuffer(2);
+      const held = sys.hal.mapBuffer(2, "tx");
       assert.ok(held.ok);
       assert.ok(a.storeU32(0xd000_2000, 55, actor.value).ok);
       assert.ok(a.loadU32(shm, actor.value).ok);
@@ -658,7 +658,7 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
   const hal = 0xd000_0000;
   const ram = new Uint8Array(6200).fill(0x77);
   assert.ok(mem.mapShared(shm, 1, sharedSource(ram.subarray(7, 6007), () => 7)));
-  assert.ok(mem.mapHalBuffer(hal, ram.subarray(6011, 6111), () => 7));
+  assert.ok(mem.mapHalBuffer(hal, ram.subarray(6011, 6111), () => 7, "tx"));
   assert.ok(mem.storeU32(shm + 5998, 0x44332211, 7).ok);
   assert.deepEqual(mem.loadU32(shm + 5998, 7), { ok: true, value: 0x2211 });
   assert.equal(ram[6007], 0x77);
@@ -700,11 +700,11 @@ test("restoring a multi-page loan reserves its range and a full table rejects HA
   mem.unmapShared(2);
   assert.ok(restore(source));
   assert.equal(mem.allocAndMapShm(2, sharedSource(new Uint8Array(1), () => 8)), base + 8192);
-  assert.equal(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7), false);
+  assert.equal(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7, "tx"), false);
   assert.ok(mem.storeU8(base + 5999, 42, 7).ok);
   assert.equal(bytes[5999], 42);
   mem.unmapShared(1);
-  assert.ok(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7));
+  assert.ok(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7, "tx"));
 });
 
 test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both endpoints first", () => {
@@ -791,7 +791,7 @@ test("TEST-VMMIO-33: revoke both pages without touching HAL or the physical reso
   let task = 7;
   const current = () => task;
   assert.ok(mem.registerPassthrough(port, { mode: "exclusive", bytes, rights, ops: bufferOps }, current).ok);
-  assert.ok(mem.mapHalBuffer(0xd000_0000, new Uint8Array(32), current));
+  assert.ok(mem.mapHalBuffer(0xd000_0000, new Uint8Array(32), current, "tx"));
   assert.ok(mem.lendPassthrough({ read: true, write: false }));
   assert.ok(mem.loadU8(port, task).ok);
   assert.ok(mem.transferVdma(0, port + 4096, 4, task).ok);

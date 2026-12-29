@@ -261,7 +261,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 
 転送準備では権限と引数を検査し、位置と内容を変更しない。§5.2.1 の全件検査に成功した場合だけ、検査済みの各範囲を同期的に渡す。ドライバは範囲を保持せず、要求長以内の実転送量を返す。短い転送で打ち切り、1 バイト以上転送した場合はその量で成功とする。失敗時は実転送量 0 で現在位置を保持し、件数欄を書き込まない。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `TransferContract` と `transfer_error_preserves_position` がこの位置更新の契約と帰結を定める。
 
-TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
+TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。方向は標準入力が `rx`、標準出力が `tx` となる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は Python と TS で検査する。
 

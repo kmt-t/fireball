@@ -609,7 +609,7 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
   const mem = sys.vsoc.currentMemory!;
   sys.coos.runAsTask(task, () => {
     assert.equal(sys.memory.allocateShared(task, 0).ok, false);
-    const loan = sys.hal.mapBuffer(0);
+    const loan = sys.hal.mapBuffer(0, "tx");
     assert.ok(loan.ok);
     const handles: number[] = [];
     for (let i = 0; i < 4; ++i) {

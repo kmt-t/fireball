@@ -23,6 +23,12 @@ interface types {
     /// IPCルーティング結果型
     type routing-result = result<_, recovery-strategy-category>;
 
+    /// ゲストから見た方向。貸与中の変更はできない。
+    enum buffer-direction {
+        tx,
+        rx,
+    }
+
     /// HALバッファプール（vMMIO/DYNAMIC）スライス定義
     /// handle は今回の貸与を識別する。offset は論理スロット列の先頭からのバイト数。物理配置はドライバが管理する。
     record hal-buffer-slice {
@@ -34,19 +40,19 @@ interface types {
 
 /// WASI 0.3p / IPC 動的インターフェース取得・HALバッファ解決（URI Resolver）
 interface resolver {
-    use types.{hal-buffer-slice, operation-result, recovery-strategy-category};
+    use types.{buffer-direction, hal-buffer-slice, operation-result, recovery-strategy-category};
 
     /// IPC 宛先 URI から通信チャネルハンドルを取得
     get-interface: func(uri: string) -> result<u32, recovery-strategy-category>;
     /// 選択したドライババッファを COOS の実行中タスクにだけ貸与。実行中タスクがない呼出しは規約違反。
     /// 別スロットも含めて同時貸与は一件。
-    map-buffer: func(slot-index: u32) -> result<hal-buffer-slice, recovery-strategy-category>;
+    map-buffer: func(slot-index: u32, direction: buffer-direction) -> result<hal-buffer-slice, recovery-strategy-category>;
     /// 借り手とハンドルを照合して返却する。タスク消滅時は COOS が ID 再利用前に回収する。
     unmap-buffer: func(handle: u32) -> operation-result;
-    /// ストリームからHALバッファへ読み込む
-    stream-read: func(handle: u32, buffer: hal-buffer-slice) -> operation-result;
-    /// HALバッファからストリームへ書き込む
-    stream-write: func(handle: u32, buffer: hal-buffer-slice) -> operation-result;
+    /// rx 専用。受信バイト数を返す。正のときだけ読出しを許可する。
+    stream-read: func(handle: u32, buffer: hal-buffer-slice) -> result<u32, recovery-strategy-category>;
+    /// tx 専用。要求の受理から応答まで送信内容を固定し、送信バイト数を返す。
+    stream-write: func(handle: u32, buffer: hal-buffer-slice) -> result<u32, recovery-strategy-category>;
     /// ストリームの保留データを送出する
     stream-flush: func(handle: u32) -> operation-result;
     /// ストリームハンドルを閉じる

@@ -120,6 +120,7 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} {OwnershipTransfer} {IPC_ZeroCopy} {ResourceLifecycle} {StateConsistency} {IPCRouter} {IPC_Resource_Isolation} -->
 - **サービス検索**: `fireball::flat_map_view` を用いて、URI文字列からサービス番号を $O(\log N)$ で取得する（`{LowLatencyLookup}`）。 <!-- definition: {LowLatencyLookup} -->
 - **メッセージ内検索**: メッセージ本体をソート済み配列とし `fireball::flat_map_view` で引くことで、受信側でのパラメータ検索を高速化する。
+- サービス固有の貸与を伴う要求では、登録したサービスが送信受理時と応答確定時または取消し時に権限を更新する。後者は送信者を起床する前に一度だけ行う。ルータはサービス固有のコマンドを解釈しない。
 - **要求・応答を伴う所有権移譲 (Zero-Copy CSP Handoff)**:
     1. **Request Revoke**: URI 検索・RBAC 判定・サイズ制限チェックを通過して宛先チャネルを確保した後に実行する。送信側タスクの権限を無効化し、リソースを `IN_FLIGHT` 状態にする。Scheduler は現在実行中の送信元 TCB の `task_id` を `sender_id` へ設定する。
     2. **Request Rendezvous / Grant**: 送信側は専用 CSP チャネル 1 本上でバッファなし同期ハンドオフを行う。受信側が担当実体のチャネルを待ち受け、到達した要求を `RECEIVER_OWNS` で取得する。受信側が未到達の場合は送信側を協調スケジューラ上でブロックする。

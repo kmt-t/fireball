@@ -71,7 +71,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-26 | ビット並列連続ビットマップアロケータ | 32ページの空き仮想空間 | `alloc_consecutive(k)` / `free_consecutive` | $O(1)$で連続$k$ページが確保・解放され、断片化時も正しく探索される | `vmmio_concept.py` `test_shm_virtual_address_allocator_consecutive` |
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 非整列の物理基点から 8292 バイトを 1 回で確保 | 3 ページの PTE、実範囲、末尾余白、解除後の再予約を調べる | 参照 ID は 1 個、ページ番号は 0、1、2。最終ページの実範囲は 100 バイト。解除後は全ページが未登録となり同じ範囲を再予約できる | `vmmio_concept.py` `test_vmmio_alloc_and_map_multipage` |
 | TEST-VMMIO-28 | 実データと余白の境界 | 非整列基点の 6000B SHM と 100B HAL | 物理末尾にまたがる読み書き、余白内、ページ越え、vDMA を試す | 実データだけ更新し、余白をゼロとして読む。隣接領域は不変。重複転送は転送前の値を使い、正の長さで各関数を 1 回、検査失敗時は 0 回呼ぶ。ページ越えは操作全体を拒否 | `vmmio_concept.py` `test_memory_reference_padding`、`containers_vmmio_loader.test.ts` |
-| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | COOS タスク A と B を登録 | タスク外の貸与で assert を確認後、A で固定スロットを借りる。タスク外・A・B から同じアドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | A の実行中だけ `OK_PHYSICAL`。タスク外および B は A の ID を渡しても `OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
+| TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | COOS タスク A と B を登録 | タスク外の貸与で assert を確認後、A で固定スロットを TX 方向に借りる。タスク外・A・B から同じアドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | A の実行中だけ `OK_PHYSICAL`。タスク外および B は A の ID を渡しても `OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
 | TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
 
 ### vIRQ原因付き階層ディスパッチ

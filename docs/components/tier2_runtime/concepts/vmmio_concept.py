@@ -13,7 +13,7 @@ Implementation Invariants & Gotchas:
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 BACKS = [
     "components/tier2_runtime/runtime_vmmio.md",
@@ -232,37 +232,78 @@ class Device:
     write: bool
 
 
+BufferDirection = Literal["tx", "rx"]
+
+
+@dataclass
+class HalLoan:
+    slot: int
+    owner: int
+    direction: BufferDirection
+    busy: bool = False
+
+
 class HalBufferPool:
     """Driver-owned buffers need no common allocation or physical stride."""
 
     def __init__(self, controller: "VMMIOController", buffers: list[tuple[int, bytearray]]):
         self.controller = controller
         self.buffers = buffers
-        self.loan: tuple[int, int] | None = None
+        self.loan: HalLoan | None = None
         self.handle = 1
 
-    def lend(self, slot: int) -> int | None:
+    def lend(self, slot: int, direction: BufferDirection) -> int | None:
         task = self.controller.current_task() if self.controller.current_task else None
         assert task is not None, "HAL buffer loan requires a running COOS task"
         assert 0 <= slot < len(self.buffers) and 0 < task < 255
-        if self.loan is not None:
+        if self.loan is not None or direction not in ("tx", "rx"):
             return None
         base, data = self.buffers[slot]
         assert 0 < len(data) <= 4096
-        device = Device(Backing(0xD0000 + slot, base, len(data), True), True, True)
-        if not self.controller.lend_device(0, device, task, True, True):
+        tx = direction == "tx"
+        device = Device(Backing(0xD0000 + slot, base, len(data), True), True, tx)
+        if not self.controller.lend_device(0, device, task, tx, tx):
             return None
-        self.loan = (slot, task)
+        self.loan = HalLoan(slot, task, direction)
         return self.handle
 
+    def _permissions(self, loan: HalLoan, flags: int) -> None:
+        vpn = self.controller.memory[0].first_vpn
+        word = pack_pte(0, 0, flags, loan.owner)
+        if self.controller.ptes[vpn] != word:
+            self.controller.ptes[vpn] = word
+            self.controller.invalidate_vpn(vpn)
+
+    def begin(self, handle: int, direction: BufferDirection) -> bool:
+        task = self.controller.current_task() if self.controller.current_task else None
+        loan = self.loan
+        if not loan or loan.owner != task or handle != self.handle:
+            return False
+        if loan.busy or loan.direction != direction:
+            return False
+        loan.busy = True
+        self._permissions(loan, 8)
+        return True
+
+    def finish(self, handle: int, count: int) -> bool:
+        """Only a successful RX with data publishes reads. Cancellation passes zero."""
+        loan = self.loan
+        if not loan or not loan.busy or handle != self.handle:
+            return False
+        loan.busy = False
+        self._permissions(loan, 14 if loan.direction == "tx" else 12 if count > 0 else 8)
+        return True
+
     def release(self, handle: int) -> bool:
+        if self.loan is None or self.loan.busy:
+            return False
         task = self.controller.current_task() if self.controller.current_task else None
         return task is not None and self._end(handle, task)
 
     def _end(self, handle: int, task: int) -> bool:
-        if self.loan is None or self.handle != handle or self.loan[1] != task:
+        if self.loan is None or self.handle != handle or self.loan.owner != task:
             return False
-        slot = self.loan[0]
+        slot = self.loan.slot
         if not self.controller.end_device_loan(0, task):
             return False
         self.loan = None
@@ -272,7 +313,7 @@ class HalBufferPool:
         return True
 
     def reclaim(self, task: int) -> None:
-        if self.loan is not None and self.loan[1] == task:
+        if self.loan is not None and self.loan.owner == task:
             if not self._end(self.handle, task):
                 raise AssertionError("HAL loan lost before reclaim")
 
@@ -349,7 +390,9 @@ class VMMIOController:
             assert ident == self.platform_id and device is self.platform
         if not task or not 0 < task < 255 or not self.current_task or self.current_task() != task:
             return False
-        if not (read or write) or (read and not device.read) or (write and not device.write):
+        if ident != 0 and not (read or write):
+            return False
+        if (read and not device.read) or (write and not device.write):
             return False
         pages = (b.size + 4095) // 4096
         if (
@@ -418,9 +461,12 @@ class VMMIOController:
             vpn = block.first_vpn + i
             word = self.ptes.pop(vpn)
             assert word >> 20 == ident
-            idx = self.tlb_index(vpn)
-            if self.tlb[idx]["vpn"] == vpn:
-                self.tlb[idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
+            self.invalidate_vpn(vpn)
+
+    def invalidate_vpn(self, vpn: int) -> None:
+        idx = self.tlb_index(vpn)
+        if self.tlb[idx]["vpn"] == vpn:
+            self.tlb[idx] = TLBSlot(vpn=0xFFFF_FFFF, pte=None)
 
     def alloc_and_map_shm(
         self, base: int, size: int, read: bool = True, write: bool = True
@@ -671,7 +717,7 @@ def test_module_address_views() -> None:
     assert b.resolve(0, 4, 7)[1] == bytes(4)
     assert b.resolve(4, 1, 7)[0] == TrapCode.OUT_OF_BOUNDS
     assert runtime.tlb_hits == runtime.tlb_misses == 0
-    handle = runtime.hal.lend(0)
+    handle = runtime.hal.lend(0, "tx")
     assert handle is not None
     addr = 0xD000_0040
     assert a.resolve(addr, 4, 7) == b.resolve(addr, 4, 7) == (VmmioStatus.OK_PHYSICAL, 0x40)
@@ -722,8 +768,8 @@ def test_dynamic_mapping_is_single_guest() -> None:
     ctrl = VMMIOController(current_task=lambda: actor)
     pool = ctrl.hal
     physical, storage = pool.buffers[3]
-    handle = pool.lend(3)
-    assert handle is not None and pool.lend(3) is None and pool.lend(0) is None
+    handle = pool.lend(3, "tx")
+    assert handle is not None and pool.lend(3, "tx") is None and pool.lend(0, "tx") is None
     base = 0xD0003000
     for width in (1, 2, 4, 8):
         assert ctrl.access(base + 256 - width, True, 7, width) == (
@@ -748,7 +794,7 @@ def test_dynamic_mapping_is_single_guest() -> None:
     pool.reclaim(7)
     assert ctrl.access(base, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
     actor = 7
-    next_handle = pool.lend(3)
+    next_handle = pool.lend(3, "tx")
     assert next_handle is not None and not pool.release(handle)
     assert storage is pool.buffers[3][1] and storage[offset : offset + 4] == bytes(4)
     assert snapshot == b"data" and pool.release(next_handle)
@@ -1106,7 +1152,7 @@ def test_device_loan_and_reuse() -> None:
     actor = 7
     assert not ctrl.lend_passthrough(True, True)
     assert ctrl.lend_passthrough(True, False)
-    handle = ctrl.hal.lend(0)
+    handle = ctrl.hal.lend(0, "tx")
     assert handle is not None
     assert ctrl.transfer(base + 4096, 7, 1, ram) == b"*"
     assert ctrl.access(base, True, 7)[0] == TrapCode.ACCESS_VIOLATION
@@ -1126,7 +1172,42 @@ def test_device_loan_and_reuse() -> None:
     assert not ctrl.return_passthrough() and ram[4096] == 42
 
 
+def test_hal_direction() -> None:
+    """TEST-HAL-28: change cached rights only at explicit operation boundaries."""
+    actor = 7
+    ctrl = VMMIOController(current_task=lambda: actor)
+    pool = ctrl.hal
+    base = 0xD0000000
+    denied = TrapCode.ACCESS_VIOLATION
+    tx = pool.lend(0, "tx")
+    assert tx and not pool.begin(tx, "rx")
+    assert ctrl.access(base, True, 7)[0] == VmmioStatus.OK_PHYSICAL
+    actor = 8
+    assert not pool.begin(tx, "tx")
+    actor = 7
+    assert ctrl.access(base, True, 7)[0] == VmmioStatus.OK_PHYSICAL
+    assert pool.begin(tx, "tx") and not pool.release(tx)
+    assert ctrl.access(base, True, 7)[0] == denied
+    assert ctrl.access(base, False, 7)[0] == denied
+    assert pool.finish(tx, 0) and ctrl.access(base, True, 7)[0] == VmmioStatus.OK_PHYSICAL
+    assert pool.release(tx)
+    rx = pool.lend(0, "rx")
+    assert rx and not pool.begin(rx, "tx")
+    assert ctrl.access(base, False, 7)[0] == denied
+    assert pool.begin(rx, "rx") and not pool.begin(rx, "rx")
+    assert pool.finish(rx, 1)
+    assert ctrl.access(base, False, 7)[0] == VmmioStatus.OK_PHYSICAL
+    assert ctrl.access(base, True, 7)[0] == denied
+    assert pool.begin(rx, "rx") and ctrl.access(base, False, 7)[0] == denied
+    assert pool.finish(rx, 0) and ctrl.access(base, False, 7)[0] == denied
+    assert pool.begin(rx, "rx")
+    pool.reclaim(7)
+    assert not pool.finish(rx, 1)
+    assert ctrl.access(base, False, 7)[0] == TrapCode.UNREGISTERED_PAGE
+
+
 if __name__ == "__main__":
+    test_hal_direction()
     test_device_loan_and_reuse()
     test_register_operations()
     test_leaf_dispatch()

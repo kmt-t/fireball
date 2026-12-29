@@ -20,7 +20,7 @@ HAL (Hardware Abstraction Layer) は、COOS 上で稼働するサービスタス
 
 利用者は有効な写像とアクセス権の範囲でバッファの値を複製できる。複製した値は写像解除後も利用でき、元のスロットへの直接参照は解除時に失効する。DYNAMIC 領域は、各 I/O 操作の実行期間だけ対象スロットをマップする。競合時は `BUSY` を返す。
 
-`hal-buffer-slice` は共有メモリの所有権トークンではなく、HALが管理する固定スロットの有効なハンドルである。ゲストはI/O開始時に`map-buffer`で対象スロットをDYNAMIC領域へマップし、I/O完了時に`unmap-buffer`で解除する。別ゲストまたは別操作がマッピング中なら`BUSY`（WASI Preview 1では`EAGAIN`）を返す。HALドライバはマッピング中のスロットを専用Sink経由で参照する。ドライバとの転送は常にハンドル、オフセット、長さで指定し、ドライバへ生ポインタや独立したストリーム用データバッファを渡さない。
+`hal-buffer-slice` は共有メモリの所有権トークンではなく、HALが管理する固定スロットの有効なハンドルである。ゲストはI/O開始時に`map-buffer(slot-index, direction)`で対象スロットをDYNAMIC領域へマップし、I/O完了時に`unmap-buffer`で解除する。別ゲストまたは別操作がマッピング中なら`BUSY`（WASI Preview 1では`EAGAIN`）を返す。HALドライバはマッピング中のスロットを専用Sink経由で参照する。ドライバとの転送は常にハンドル、オフセット、長さで指定し、ドライバへ生ポインタや独立したストリーム用データバッファを渡さない。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} {IPCRouter} {URIAbstraction} {META_StaticDI} -->
@@ -94,6 +94,22 @@ HAL全体の制限値を定義する。物理値は Tier 3 で確定される。
 <!-- traceability: {HAL_Interface} {IPC_ZeroCopy} {WIT_Interface_Spec} {Asynchronous_Notification} {CooperativeMultitasking} -->
 
 HAL の公開境界は、WASI 0.3p の interface / stream / pollable に対応しやすい汎用操作で構成する（`{WASI_Async_Bridge}`）。 <!-- definition: {WASI_Async_Bridge} --> ゲスト側の Preview1 API への変換は Tier 3 のゲストアダプタが担当し、HAL はその変換後の契約だけを受け取る。
+
+#### HAL バッファの方向と確定
+<!-- traceability: {HAL_Interface} {UnifiedAccessModel} {ResourceLifecycle} {COOS_Deterministic} -->
+
+方向はゲストから見た送受信を表す。固定スロットの管理者は常にドライバとする。借り手は貸与中に方向を変えられない。自動・明示 yield は状態を変えない。ハンドル、借り手、範囲、方向と操作の対応を転送前に検査する。拒否時には既存の状態と内容を保つ。
+
+| 方向 | 貸与直後 | 要求受理から応答まで | 正常応答後 |
+| --- | --- | --- | --- |
+| `tx` | 借り手が書込みと読戻しを行える | `stream-write` で確定し、ドライバだけが読み出す | 借り手が次の送信を準備できる |
+| `rx` | 借り手の読書き禁止 | `stream-read` で直前の公開を閉じ、ドライバだけが書く | 受信量が正なら借り手に読出しだけを許す。0 バイトなら未公開に戻る |
+
+成功時の戻り値は実際に転送したバイト数とする。RX の読出し許可はスロットのページ単位で切り替える。呼出し側は指定したオフセットから戻り値分だけを今回の受信データとして扱う。
+
+IPC では [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の送信受理と同じ逐次実行区間で借り手のアクセスを止める。応答または取消し時は送信者の復帰前に制限を更新する。失敗・取消し後は TX を準備可能、RX を未公開とする。処理中は借り手による返却も拒否する。終了時の回収は進行中の貸与も失効させる。同期呼出しでは同じ状態遷移を呼出し内で完了する。方向を変えるときは一度返却する。単一貸与の標準ストリームが対象で、同時に二枠を使うバス転送は対象外とする。
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.hal_direction_fixed` と `hal_begin_closed` は方向と処理中の権限、`hal_rx_publication` は受信結果の公開条件、`hal_yield_preserves` は yield による貸与状態の保存を示す。送受信と中断をまたぐ実際の経路は [hal_dispatch_test_spec.md](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の TEST-HAL-28 で確認する。
 
 ゲストへ公開するresource・functionのシグネチャはTier 3 Platformの[`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit)を正本とする。本書はTier 2 HALが受け取る内部操作の適用条件、URI解決、IPCコマンドへの対応を定める。WIT宣言をTier 2の内部IPC契約として扱わない。
 

@@ -101,7 +101,7 @@ sequenceDiagram
     L->>R: get-interface("fireball://hal/stdout/0")
     R-->>L: interface handle
     L->>L: validate all iovec ranges
-    L->>B: select fixed buffer slot
+    L->>B: map-buffer(0, tx)
     B-->>L: hal-buffer-slice
     L->>B: copy guest bytes into slice
     L->>H: stream-write(handle, slice)

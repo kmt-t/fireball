@@ -267,14 +267,33 @@ class WasiStdio:
             return self._iovecs(fd, table, count, out, None)
         if (op, fd) not in ((0x80, 1), (0x81, 0)):
             return WasiErrno.BADF
-        handle = self.hal.lend(0)
+        handle = self.hal.lend(0, "rx" if fd == 0 else "tx")
         if handle is None:
             return WasiErrno.AGAIN
         try:
-            return self._iovecs(fd, table, count, out, self.hal.buffers[0][1])
+            return self._iovecs(fd, table, count, out, handle)
         finally:
             if not self.hal.release(handle):
                 raise AssertionError("WASI lost its HAL buffer loan")
+
+    def _stdio_chunk(self, handle: int, fd: int, ptr: int, size: int) -> int:
+        slot = self.hal.buffers[0][1]
+        n = min(size, len(slot))
+        if fd == 1:
+            slot[:n] = self.ram[ptr : ptr + n]
+        if not self.hal.begin(handle, "rx" if fd == 0 else "tx"):
+            raise AssertionError("WASI failed to start HAL transfer")
+        if fd == 0:
+            n = min(n, len(self.stdin))
+            slot[:n] = self.stdin[:n]
+            del self.stdin[:n]
+        else:
+            self.stdout.extend(slot[:n])
+        if not self.hal.finish(handle, n):
+            raise AssertionError("WASI lost its HAL transfer")
+        if fd == 0:
+            self.ram[ptr : ptr + n] = slot[:n]
+        return n
 
     def _iovecs(
         self,
@@ -282,7 +301,7 @@ class WasiStdio:
         table: int,
         count: int,
         out: int,
-        slot: bytearray | None,
+        handle: int | None,
         transfer: FileTransfer | None = None,
         file_read: bool = False,
     ) -> int:
@@ -316,22 +335,14 @@ class WasiStdio:
                 if n < size:
                     break
                 continue
-            if slot is None:
+            if handle is None:
                 self.stderr.extend(memoryview(ram)[ptr : ptr + size])
                 total += size
                 continue
             while size:
-                n = min(size, len(slot))
-                if fd == 0:
-                    n = min(n, len(self.stdin))
-                    if not n:
-                        break
-                    slot[:n] = self.stdin[:n]
-                    del self.stdin[:n]
-                    ram[ptr : ptr + n] = slot[:n]
-                else:
-                    slot[:n] = ram[ptr : ptr + n]
-                    self.stdout.extend(slot[:n])
+                n = self._stdio_chunk(handle, fd, ptr, size)
+                if not n:
+                    break
                 ptr += n
                 size -= n
                 total += n
@@ -964,7 +975,7 @@ def test_wasi_close() -> None:
     d = SyscallDispatcher(len(ram), stdio=io)
     WASI_IOVEC.pack_into(ram, 32, 64, 1)
     io.stdin.extend(b"A")
-    held = ctrl.hal.lend(0)
+    held = ctrl.hal.lend(0, "tx")
     assert held is not None
     before = bytes(ram)
     for fd in range(3):
@@ -1094,7 +1105,7 @@ def test_wasi_hal_context() -> None:
     assert d.fireball_call(0x80, 1, 0, 1, 16).errno == 0
     assert io.stdout == b"abc" and ram[16] == 3 and not ctrl.ptes
     assert ctrl.hal.buffers[0][1] == bytes(2)
-    held = ctrl.hal.lend(0)
+    held = ctrl.hal.lend(0, "tx")
     assert held is not None
     assert io.call(0x80, 1, 0, 1, 16) == WasiErrno.AGAIN
     assert io.call(0x80, 2, 0, 1, 16) == 0 and io.stderr == b"abc"

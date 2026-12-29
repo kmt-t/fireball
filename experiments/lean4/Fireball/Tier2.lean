@@ -1459,7 +1459,7 @@ def lendDevice (r : Domain) (room : Bool) (d : Device) (current : Option Nat) (p
   let task := current.getD 0
   let vpn := d.backing.firstVpn
   if room ∧ d.valid ∧ (r.memory d.id).isNone ∧ (r.table vpn).isNone ∧
-      0 < task ∧ task < 255 ∧ (p.read ∨ p.write) ∧
+      0 < task ∧ task < 255 ∧ (p.read ∨ p.write ∨ d.id = 0) ∧
       (p.read → d.mayRead) ∧ (p.write → d.mayWrite) then
     some { r with
       table := fun v => if v = vpn then some (pack d.id 0 p.flags task) else r.table v
@@ -1467,11 +1467,62 @@ def lendDevice (r : Domain) (room : Bool) (d : Device) (current : Option Nat) (p
       cache := refill r.cache r.mask vpn none }
   else none
 
-def halDevice (vpn base size : Nat) : Device :=
-  ⟨0, ⟨base, size, true, vpn, bufferOps⟩, true, true⟩
+/-- TEST-HAL-28. Directions are fixed at map time. Only a successful,
+    nonempty RX completion publishes data to the borrower. -/
+inductive HalDirection where
+  | tx | rx
 
-def lendHal (r : Domain) (room : Bool) (current : Option Nat) (vpn base size : Nat) :=
-  lendDevice r room (halDevice vpn base size) current ⟨true, true⟩
+inductive HalPhase where
+  | preparing | empty | readable | busy (direction : HalDirection)
+
+def HalDirection.initial : HalDirection → HalPhase
+  | .tx => .preparing
+  | .rx => .empty
+
+def halDevice (vpn base size : Nat) (d : HalDirection) : Device :=
+  ⟨0, ⟨base, size, true, vpn, bufferOps⟩, true, d.initial matches .preparing⟩
+
+def HalPhase.rights : HalPhase → Rights
+  | .preparing => ⟨true, true⟩
+  | .readable => ⟨true, false⟩
+  | .empty | .busy _ => ⟨false, false⟩
+
+def HalPhase.begin : HalPhase → HalDirection → Option HalPhase
+  | .preparing, .tx => some (.busy .tx)
+  | .empty, .rx | .readable, .rx => some (.busy .rx)
+  | _, _ => none
+
+def HalPhase.finish (ok : Bool) (count : Nat) : HalPhase → Option HalPhase
+  | .busy .tx => some .preparing
+  | .busy .rx => some (if ok ∧ 0 < count then .readable else .empty)
+  | _ => none
+
+theorem hal_direction_fixed (d : HalDirection) (ok : Bool) (count : Nat) :
+    d.initial.begin d = some (.busy d) ∧
+    d.initial.begin (match d with | .tx => .rx | .rx => .tx) = none ∧
+    (HalPhase.busy d).begin d = none ∧
+    (HalPhase.busy d).finish ok count = some (if d matches .rx then
+      if ok ∧ 0 < count then .readable else .empty else .preparing) := by
+  cases d <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem hal_begin_closed (p : HalPhase) (d : HalDirection) :
+    (p.begin d = some (.busy d) ↔
+      (p = .preparing ∧ d = .tx) ∨ ((p = .empty ∨ p = .readable) ∧ d = .rx)) ∧
+    (HalPhase.busy d).rights = ⟨false, false⟩ ∧
+    (HalPhase.busy d).begin .tx = none ∧ (HalPhase.busy d).begin .rx = none := by
+  cases p <;> cases d <;> simp [HalPhase.begin, HalPhase.rights]
+
+theorem hal_rx_publication (ok : Bool) (count : Nat) :
+    (HalPhase.busy .rx).finish ok count = some .readable ↔ ok ∧ 0 < count := by
+  simp [HalPhase.finish, Nat.pos_iff_ne_zero]
+
+theorem hal_yield_preserves {E : Type} (limit next : Nat)
+    (f : Tier1.Coos.Execution.Frame (Domain × HalPhase) E) :
+    (Tier1.Coos.Execution.step limit f (.transfer .yieldTask next)).managed = f.managed := rfl
+
+def lendHal (r : Domain) (room : Bool) (current : Option Nat) (vpn base size : Nat)
+    (direction : HalDirection) :=
+  lendDevice r room (halDevice vpn base size direction) current direction.initial.rights
 
 theorem busy (r : Domain) (d : Device) (b : Backing) (held : r.memory d.id = some b)
     (room : Bool) (current : Option Nat) (p : Rights) :
@@ -1511,12 +1562,28 @@ theorem device_translation (r next : Domain) (room : Bool) (task : Nat) (d : Dev
   · contradiction
 
 theorem hal_translation (r next : Domain) (room : Bool) (task vpn base size : Nat)
-    (lent : lendHal r room (some task) vpn base size = some next) :
+    (d : HalDirection) (lent : lendHal r room (some task) vpn base size d = some next) :
     lookup next.table next.memory next.cache next.mask vpn =
-      some ⟨vpn, pack 0 0 14 task, ⟨base, size, true, vpn, bufferOps⟩⟩ ∧
+      some ⟨vpn, pack 0 0 d.initial.rights.flags task, ⟨base, size, true, vpn, bufferOps⟩⟩ ∧
     next.memory 0 = some ⟨base, size, true, vpn, bufferOps⟩ := by
-  have h := device_translation r next room task (halDevice vpn base size) ⟨true, true⟩ lent
+  have h := device_translation r next room task (halDevice vpn base size d) d.initial.rights lent
   exact ⟨h.1, h.2.1⟩
+
+/-- A phase change replaces only the access bits and drops the old cached
+    translation. The caller has checked the active borrower and handle. -/
+def setHalPhase (r : Domain) (vpn task : Nat) (phase : HalPhase) : Domain :=
+  { r with
+    table := fun v => if v = vpn then some (pack 0 0 phase.rights.flags task) else r.table v
+    cache := refill r.cache r.mask vpn none }
+
+theorem hal_phase_lookup (r : Domain) (b : Backing) (task : Nat) (p : HalPhase)
+    (bound : task < 255) (present : r.memory 0 = some b) (size : 0 < b.size) :
+    let next := setHalPhase r b.firstVpn task p
+    lookup next.table next.memory next.cache next.mask b.firstVpn =
+      some ⟨b.firstVpn, pack 0 0 p.rights.flags task, b⟩ := by
+  have packed := roundtrip 0 0 p.rights.flags task (by decide) (by decide)
+    (flags_range p.rights) (Nat.lt_trans bound (by decide : 255 < 256))
+  simp [setHalPhase, lookup, refill, walk, decode, packed.2.1, packed.2.2.1, present, size, guard]
 
 /-- Return or synchronous exit before the scheduler reuses the task slot. -/
 def endDeviceLoan (r : Domain) (d : Device) (task : Nat) : Domain :=
@@ -1556,17 +1623,21 @@ theorem reclaim_after_lend (r live : Domain) (room : Bool) (task : Nat) (d : Dev
 inductive Stdio where
   | stdin | stdout
 
+def Stdio.direction : Stdio → HalDirection
+  | .stdin => .rx
+  | .stdout => .tx
+
 def stdio (r : Domain) (current : Option Nat) (base size : Nat) (stream : Stdio)
     (io : Stdio → Domain → Nat × Cache) : Option (Nat × Domain) := do
   let task ← current
   if (r.memory 0).isSome then return (6, r)
-  let live ← lendHal r true (some task) 0xD0000 base size
+  let live ← lendHal r true (some task) 0xD0000 base size stream.direction
   let (errno, cache) := io stream live
-  return (errno, endDeviceLoan { live with cache := cache } (halDevice 0xD0000 base size) task)
+  return (errno, endDeviceLoan { live with cache := cache } (halDevice 0xD0000 base size stream.direction) task)
 
 theorem stdio_missing_actor (r : Domain) (base size : Nat) (stream : Stdio)
     (io : Stdio → Domain → Nat × Cache) :
-    lendHal r true none 0xD0000 base size = none ∧ stdio r none base size stream io = none :=
+    lendHal r true none 0xD0000 base size stream.direction = none ∧ stdio r none base size stream io = none :=
   ⟨missing_actor _ _ _ _, rfl⟩
 
 theorem stdio_busy (r : Domain) (task base size : Nat) (stream : Stdio)
@@ -1575,13 +1646,13 @@ theorem stdio_busy (r : Domain) (task base size : Nat) (stream : Stdio)
 
 theorem stdio_releases (r live : Domain) (task base size : Nat) (stream : Stdio)
     (io : Stdio → Domain → Nat × Cache) (free : r.memory 0 = none)
-    (lent : lendHal r true (some task) 0xD0000 base size = some live) :
+    (lent : lendHal r true (some task) 0xD0000 base size stream.direction = some live) :
     ∃ after, stdio r (some task) base size stream io = some ((io stream live).1, after) ∧
       after.memory 0 = none ∧ lookup after.table after.memory after.cache after.mask 0xD0000 = none := by
-  let d := halDevice 0xD0000 base size
+  let d := halDevice 0xD0000 base size stream.direction
   refine ⟨endDeviceLoan {live with cache := (io stream live).2} d task, ?_, ?_⟩
   · simp [stdio, free, lent, d]
-  · exact reclaim_after_lend r live true task d ⟨true, true⟩ (io stream live).2 lent
+  · exact reclaim_after_lend r live true task d stream.direction.initial.rights (io stream live).2 lent
 
 theorem other_exit_preserves (r : Domain) (d : Device) (task w : Nat)
     (present : r.table d.backing.firstVpn = some w) (other : w % 256 ≠ task) :
@@ -1611,6 +1682,14 @@ theorem read_only_device (d : Device) (owner task off width : Nat) (valid : owne
     access ⟨d.backing.firstVpn, pack d.id 0 12 owner, d.backing⟩ task off width true = none := by
   have bit : pack d.id 0 12 owner / 512 % 2 = 0 := by unfold pack; omega
   simp [access, permissionDivisor, bit]
+
+theorem hal_phase_access (b : Backing) (task off width : Nat) (p : HalPhase) (write : Bool)
+    (valid : task < 255) (padded : b.padded = true) (inside : off + width ≤ 4096) :
+    (access ⟨b.firstVpn, pack 0 0 p.rights.flags task, b⟩ task off width write).isSome =
+      (if write then p.rights.write else p.rights.read) := by
+  cases p <;> cases write <;>
+    simp [access, HalPhase.rights, Rights.flags, pack, permissionDivisor, Entry.padded, padded, inside] <;>
+    omega
 
 theorem span_bound (e : Entry) (task off width : Nat) (write : Bool) (s : Span)
     (ok : access e task off width write = some s) :

@@ -367,7 +367,7 @@ vDMA は `fireball:host/vdma.start(source, destination, byte-count)` の専用ho
 
 HAL と専用 Passthrough は次の手順で既存のメモリ管理情報と PTE を使う。貸与専用の台帳や世代番号は追加しない。
 
-1. 資源の生成者が実行文脈から借り手を特定する。主体不明時は貸与を成立させない。HAL の呼出し規約違反は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) に従い assert する。権限上限を超える要求、空の権限、同じ資源への重複貸与は既存の写像を変えずに拒否する。HAL はプール全体で一件、専用 Passthrough は資源ごとに一件までとし、別資源の同時貸与を許す。
+1. 資源の生成者が実行文脈から借り手を特定する。主体不明時は貸与を成立させない。HAL の呼出し規約違反は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) に従い assert する。権限上限を超える要求、専用 Passthrough の空の権限、同じ資源への重複貸与は既存の写像を変えずに拒否する。HAL はプール全体で一件、専用 Passthrough は資源ごとに一件までとし、別資源の同時貸与を許す。
 2. 全ページの範囲と空きを事前に検査し、借り手と許可操作を共通 PTE に設定する。実行中のタスク、ランタイムが渡した主体、PTE の借り手が一致する場合に限り、許可操作を実行する。直接アクセス、MMIO host call、バルク転送のすべてに適用する。
 3. 返却は借り手を照合する。COOS はタスク消滅イベントで、そのタスクへの貸与だけを ID 再利用前に回収する。返却・回収では対象の全 VPN の TLB と PTE を失効させる。Passthrough の物理資源は消去せず、次回の貸与にも同じ静的定義を使う。ランタイム破棄時は共用を含む全写像を解除する。
 
@@ -383,11 +383,13 @@ HAL と専用 Passthrough は次の手順で既存のメモリ管理情報と PT
 <!-- traceability: {HAL_Interface} {IPC_ZeroCopy} -->
 HAL ドライバが独自に確保したバッファを I/O 期間中だけ貸与する。スロット i のゲスト仮想基点は `0xD000_0000 + i × 4096` とする。物理基点はドライバの実体から取得し、スロット番号からは導出しない。
 
-`map-buffer` はCOOS の実行中タスクから借り手を確定し、ドライバのバッファを参照する共通 PTE を登録する。貸与は HAL 全体で一件とし、別スロットへの追加要求も `BUSY` とする。元のバッファ実サイズを超えるストリーム操作は拒否する。
+`map-buffer(slot-index, direction)` はCOOS の実行中タスクから借り手を確定し、ドライバのバッファを参照する共通 PTE を登録する。貸与は HAL 全体で一件とし、別スロットへの追加要求も `BUSY` とする。元のバッファ実サイズを超えるストリーム操作は拒否する。
+
+FC=13 では [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の方向と確定状態に従って PTE の読書き権限を更新し、対象 VPN の TLB を失効させる。未公開の RX と転送中は、予約と借り手を維持したまま読書きビットを両方落とす。余白と vDMA も同じ検査を通る。
 
 `unmap-buffer` は貸与ハンドルと借り手を照合する。返却、借り手の消滅、ランタイム破棄の際は PTE と TLB を失効させてからドライバのバッファを消去する。複製した値にアクセス権は伴わない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.stage3_dispatch` と `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding` は共通経路、符号化、キャッシュ整合、失効、権限と物理範囲を扱う。`cached_dispatch` と `revoked_dispatch` は関数適用までのキャッシュ整合と失効を、`preflight` と `vdma_buffer` は両端の検査と転送前の値による更新を示す。`register_width`、`invalid_register_access`、`sample_before_clear` は 32bit 読出しで値が消えるレジスタの幅・整列と読出し前の値を扱う。`unsupported_bulk` と `no_bulk` は未対応端点の拒否を示す。任意のドライバ関数の実装や物理バスの取引回数は証明対象外である。参照構成の 1 ページの貸与について、`device_translation` と `hal_translation` は生成者の許可範囲と貸与後の変換、`missing_actor` と `busy` は主体不明と重複の拒否、`device_other_denied` と `read_only_device` は別主体と書込みの拒否、`exit_invalidates`、`reclaim_after_lend` と `other_exit_preserves` は一致する貸与だけの回収を示す。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.stage3_dispatch` と `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding` は共通経路、符号化、キャッシュ整合、失効、権限と物理範囲を扱う。`cached_dispatch` と `revoked_dispatch` は関数適用までのキャッシュ整合と失効を、`preflight` と `vdma_buffer` は両端の検査と転送前の値による更新を示す。`register_width`、`invalid_register_access`、`sample_before_clear` は 32bit 読出しで値が消えるレジスタの幅・整列と読出し前の値を扱う。`unsupported_bulk` と `no_bulk` は未対応端点の拒否を示す。任意のドライバ関数の実装や物理バスの取引回数は証明対象外である。参照構成の 1 ページの貸与について、`device_translation` と `hal_translation` は生成者の許可範囲と貸与後の変換、`hal_phase_lookup` と `hal_phase_access` は HAL 状態変更後のキャッシュとアクセス権、`missing_actor` と `busy` は主体不明と重複の拒否、`device_other_denied` と `read_only_device` は別主体と書込みの拒否、`exit_invalidates`、`reclaim_after_lend` と `other_exit_preserves` は一致する貸与だけの回収を示す。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->

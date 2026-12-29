@@ -320,7 +320,7 @@ test("WASI stderr routes to printk.writeRaw and errno/clock follow POSIX", () =>
   sys.hal.setStdin(new Uint8Array(0), true);
   assert.deepEqual(call("fd_read", [0, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 0 } });
 
-  const held = sys.coos.runAsTask(actor.value, () => sys.hal.mapBuffer(0));
+  const held = sys.coos.runAsTask(actor.value, () => sys.hal.mapBuffer(0, "tx"));
   assert.ok(held.ok);
   assert.deepEqual(call("fd_write", [1, 0, 1, 16]), { ok: true, value: { kind: "ok", value: 6 } });
   assert.ok(sys.coos.runAsTask(actor.value, () => sys.hal.unmapBuffer(held.value.handle)).ok);
@@ -462,8 +462,8 @@ test("StdioHalResolver validates fixed buffers, maps DYNAMIC FC=13, tags pollabl
   const actor = sys.coos.registerTask("io", "runtime", () => "yield");
   assert.ok(actor.ok);
   sys.coos.runAsTask(actor.value, () => {
-    const slice = mustOk(hal.mapBuffer(2));
-    assert.deepEqual(hal.mapBuffer(2), { ok: false, error: "retry" });
+    const slice = mustOk(hal.mapBuffer(2, "tx"));
+    assert.deepEqual(hal.mapBuffer(2, "tx"), { ok: false, error: "retry" });
     // DYNAMIC FC=13 page mapped while held
     assert.deepEqual(mem.storeU32(0xd000_2000, 0x55aa_1234, actor.value), { ok: true, value: undefined });
     assert.deepEqual(mem.loadU32(0xd000_2000, actor.value), { ok: true, value: 0x55aa_1234 });
@@ -480,15 +480,18 @@ test("StdioHalResolver validates fixed buffers, maps DYNAMIC FC=13, tags pollabl
     assert.deepEqual(mem.loadU32(0xd000_2004, actor.value), { ok: true, value: 0x0000_4241 });
     hal.setStdin(new Uint8Array([0x58, 0x59]), true);
     const readBuf = new Uint8Array(2);
-    assert.deepEqual(hal.streamRead(2, midSlice, readBuf), { ok: true, value: 2 });
-    assert.deepEqual([...readBuf], [0x58, 0x59]);
-    assert.deepEqual(mem.loadU32(0xd000_2000, actor.value), { ok: true, value: 0x55aa_1234 });
-    assert.deepEqual(mem.loadU32(0xd000_2004, actor.value), { ok: true, value: 0x0000_5958 });
+    assert.equal(hal.streamRead(2, midSlice, readBuf).ok, false);
     assert.equal(hal.streamWrite(1, { handle: slice.handle, offset: slice.offset + slice.len - 2, len: 4 }, new Uint8Array(2)).ok, false);
     assert.ok(hal.unmapBuffer(slice.handle).ok);
     assert.equal(hal.streamWrite(1, slice, new Uint8Array(1)).ok, false);
     assert.equal(mem.loadU32(0xd000_2000, actor.value).ok, false);
-    const slice2 = mustOk(hal.mapBuffer(2));
+    const rx = mustOk(hal.mapBuffer(2, "rx"));
+    assert.deepEqual(hal.streamRead(2, { ...midSlice, handle: rx.handle }, readBuf), { ok: true, value: 2 });
+    assert.deepEqual([...readBuf], [0x58, 0x59]);
+    assert.deepEqual(mem.loadU32(0xd000_2000, actor.value), { ok: true, value: 0 });
+    assert.deepEqual(mem.loadU32(0xd000_2004, actor.value), { ok: true, value: 0x0000_5958 });
+    assert.ok(hal.unmapBuffer(rx.handle).ok);
+    const slice2 = mustOk(hal.mapBuffer(2, "tx"));
     assert.notEqual(slice2.handle, slice.handle);
     assert.equal(hal.unmapBuffer(slice.handle).ok, false);
     assert.equal(hal.streamWrite(1, slice, Uint8Array.of(1)).ok, false);
@@ -856,7 +859,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
           assert.ok(s.ok); cur = s.value; step = 2; return "yield";
         }
         if (step === 2) {
-          buf = mustOk(halSys.hal.mapBuffer(0));
+          buf = mustOk(halSys.hal.mapBuffer(0, "tx"));
           ctlCode = cur!.responseCode;
           ctlState = cur!.entries.find(0x100_0001) ?? -1;
           halSys.ipc.releaseMessage(cur!);
@@ -870,7 +873,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
         }
         if (step === 3) {
           assert.ok(halSys.hal.unmapBuffer(buf.handle).ok);
-          buf1 = mustOk(halSys.hal.mapBuffer(1));
+          buf1 = mustOk(halSys.hal.mapBuffer(1, "tx"));
           writeCode = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
@@ -883,7 +886,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
         }
         if (step === 35) {
           assert.ok(halSys.hal.unmapBuffer(buf1.handle).ok);
-          buf1 = mustOk(halSys.hal.mapBuffer(1));
+          buf1 = mustOk(halSys.hal.mapBuffer(1, "tx"));
           write1Code = cur!.responseCode;
           halSys.ipc.releaseMessage(cur!);
           const s = halSys.ipc.sendMessage(rtCh.out, [
@@ -969,11 +972,11 @@ test("TEST-VMMIO-29: FC=13 driver loans use a shared PTE and TLB, check every ac
   assert.ok(mem.loadU32(0xf000_0000, a).ok);
   const stats = [mem.tlbHits, mem.tlbMisses];
   const base = 0xd000_3000;
-  const loan = coos.runAsTask(a, () => mustOk(hal.mapBuffer(3)));
+  const loan = coos.runAsTask(a, () => mustOk(hal.mapBuffer(3, "tx")));
   assert.equal(loan.offset, 3 * 256);
-  assert.deepEqual(coos.runAsTask(b, () => hal.mapBuffer(0)), { ok: false, error: "retry" });
-  assert.equal(coos.runAsTask(a, () => hal.mapBuffer(4)).ok, false);
-  assert.throws(() => hal.mapBuffer(0), /running COOS task/);
+  assert.deepEqual(coos.runAsTask(b, () => hal.mapBuffer(0, "tx")), { ok: false, error: "retry" });
+  assert.equal(coos.runAsTask(a, () => hal.mapBuffer(4, "tx")).ok, false);
+  assert.throws(() => hal.mapBuffer(0, "tx"), /running COOS task/);
   assert.equal(mem.loadU32(base, a).ok, false);
   assert.equal(hal.unmapBuffer(loan.handle).ok, false);
   coos.runAsTask(a, () => {
@@ -993,7 +996,7 @@ test("TEST-VMMIO-29: FC=13 driver loans use a shared PTE and TLB, check every ac
   });
   assert.ok(coos.terminateTask(a).ok);
   assert.deepEqual(mem.loadU32(base, a), { ok: false, error: "unregistered_page" });
-  assert.ok(coos.runAsTask(b, () => hal.mapBuffer(3)).ok);
+  assert.ok(coos.runAsTask(b, () => hal.mapBuffer(3, "tx")).ok);
   assert.equal(mem.loadU32(base + 252, b).ok, false);
   assert.equal(coos.runAsTask(b, () => mustOk(mem.loadU32(base + 252, b))), 0);
   assert.equal(mem.loadU32(base, a).ok, false);

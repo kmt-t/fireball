@@ -68,7 +68,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-24 | FC=14への書き込みはIPCルータのみ | 通常のゲストアクセス | FC=14へ直接書き込もうとする | 「FC=14エントリへの書き込みはIPCルータのみが行う」制約に反する経路が存在しないことを確認 | {OwnershipTransfer}, `vmmio_concept.py` `test_shm_unmap_isolation` |
 | TEST-VMMIO-25 | PASSTHROUGH(FC=15)の変換と操作 | 物理 RAM と 32bit 専用レジスタを別々に登録 | TLB ミスとヒットで読書き、幅違い、未整列、バルクを試す | RAM は物理基点と変位の和を使う。レジスタは 7 に 2 を書いて 5、読出しは 5 を返して 0。許可操作は各 1 回。拒否時は 0 回 | {PhysicalPassthrough}, `vmmio_concept.py` `test_passthrough_page_access`、`test_register_operations`、`containers_vmmio_loader.test.ts` |
 | TEST-VMMIO-33 | PASSTHROUGH の貸与と失効 | 専用領域を A に読取り限定で貸与 | 直接アクセスと MMIO host call で A の読取り後、書込み、B による A の ID 申告、主体不明、貸与失効後、同じ ID の再利用後を試す | A の読取りだけ成功。権限拡張・重複貸与・他者返却を拒否。タスク消滅後は同じ ID でも再貸与まで拒否。拒否時はデバイスに触れず、返却時も実体を消去しない | {UnifiedAccessModel}、`tier2_runtime.test.ts`、`vmmio_concept.py` の `test_device_loan_and_reuse` |
-| TEST-VMMIO-26 | ビット並列連続ビットマップアロケータ | 32ページの空き仮想空間 | `alloc_consecutive(k)` / `free_consecutive` | $O(1)$で連続$k$ページが確保・解放され、断片化時も正しく探索される | `vmmio_concept.py` `test_shm_virtual_address_allocator_consecutive` |
+| TEST-VMMIO-26 | 連続仮想ページの探索 | 1〜32 ページの各容量 | 断片化した空きから連続予約する。満杯で 1 ページを要求し、各位置を 1 ページずつ解放して再予約する | 最初の連続空きを選ぶ。満杯では候補なしを返し、予約を変更しない。解放した位置を再利用できる | `vmmio_concept.py` の `test_shm_virtual_address_allocator_consecutive`、`test_shm_full_bitmap`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 非整列の物理基点から 8292 バイトを 1 回で確保 | 3 ページの PTE、実範囲、末尾余白、解除後の再予約を調べる | 参照 ID は 1 個、ページ番号は 0、1、2。最終ページの実範囲は 100 バイト。解除後は全ページが未登録となり同じ範囲を再予約できる | `vmmio_concept.py` `test_vmmio_alloc_and_map_multipage` |
 | TEST-VMMIO-28 | 実データと余白の境界 | 非整列基点の 6000B SHM と 100B HAL | 物理末尾にまたがる読み書き、余白内、ページ越え、vDMA を試す | 実データだけ更新し、余白をゼロとして読む。隣接領域は不変。重複転送は転送前の値を使い、正の長さで各関数を 1 回、検査失敗時は 0 回呼ぶ。ページ越えは操作全体を拒否 | `vmmio_concept.py` `test_memory_reference_padding`、`containers_vmmio_loader.test.ts` |
 | TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | COOS タスク A と B を登録 | タスク外の貸与で assert を確認後、A で固定スロットを TX 方向に借りる。タスク外・A・B から同じアドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | A の実行中だけ `OK_PHYSICAL`。タスク外および B は A の ID を渡しても `OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
@@ -129,10 +129,11 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 | TEST-VMMIO-19, TEST-VMMIO-30 | 廃止doorbellの未登録トラップ |
 | TEST-VMMIO-20..TEST-VMMIO-23 | マップ時の物理アドレス、削除後のPTE/TLB不在、旧所有者と他タスク双方の拒否 |
 | `TEST-VMMIO-25` | 参照 ID から解決した物理基点とページ内オフセットの加算 |
+| `TEST-VMMIO-26` | TS と Python の満杯時の失敗、先頭・末尾を含む全位置の再予約、全域の再確保 |
 | `TEST-VMMIO-28` | 旧試験は実容量超過の拒否を期待していた。パディングの根拠には用いない |
 | TEST-VMMIO-29, TEST-VMMIO-32 | DYNAMIC の貸与照合と SHM の TLB ヒット時の所有者照合 |
 
-25件成功、0件失敗、0件skipである。
+従来のゲート試験は25件成功、0件失敗、0件skipである。
 収集件数にはパラメータ化した容量、FC、アドレス、Revokeの水準を含む。
 隔離環境で境界外RAMアドレスを容量マスクで折り畳む変異を作り、TEST-VMMIO-03の4水準が失敗することも確認した。
 
@@ -140,7 +141,7 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 
 - ARMv8-M実機でのTLB/FlatMapサイクル数と性能目標の適用はTBD。
 
-- TEST-VMMIO-24のFC=14管理経路限定、TEST-VMMIO-26..TEST-VMMIO-27の連続仮想領域アロケータは未検証であり、参考実装の該当ケースと実装側の管理経路を別途照合する。
+- TEST-VMMIO-24のFC=14管理経路限定、TEST-VMMIO-27のマルチページ写像の管理経路は未検証であり、参考実装の該当ケースと実装側の管理経路を別途照合する。
 - TEST-VMMIO-31のvDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。
 - TEST-VMMIO-40のvIRQ静的ソース表ページは未検証である。
 - vIRQの原因と階層配送は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)（`TEST-VSOC-50`〜`TEST-VSOC-55`）が担当する。

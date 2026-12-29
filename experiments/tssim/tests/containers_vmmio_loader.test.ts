@@ -201,6 +201,22 @@ test("VmmioSpace 2-stage folding XOR TLB separates FCs, checks perms on hit, and
   assert.equal(fnv1a32("main") >>> 0, fnv1a32("main"));
 });
 
+test("TEST-VMMIO-26: a full bitmap has no one-page candidate and preserves all reservations", () => {
+  for (let pages = 1; pages <= 32; pages++) {
+    const alloc = new ShmVirtualAddressAllocator(pages);
+    assert.equal(alloc.allocConsecutive(pages), 0);
+    for (let i = pages - 1; i >= 0; i--) {
+      assert.equal(alloc.findConsecutive(1), null);
+      assert.equal(alloc.allocConsecutive(1), null);
+      alloc.freeConsecutive(i, 1);
+      assert.equal(alloc.findConsecutive(1), i);
+      assert.equal(alloc.allocConsecutive(1), i);
+    }
+    alloc.freeConsecutive(0, pages);
+    assert.equal(alloc.allocConsecutive(pages), 0);
+  }
+});
+
 test("ThreeBankCodeCache uses 2-bit cards, agingSweepStep(2,8), and binary-search sorted slots", () => {
   const cache = new ThreeBankCodeCache(1024, 128);
   cache.markExecuted(0);

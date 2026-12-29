@@ -119,7 +119,8 @@ class ShmVirtualAddressAllocator:
         Returns the starting vpage_idx (0..31), or None if no contiguous run of length k exists.
         Runs in O(1) time without looping over pages.
         """
-        if k <= 0 or k > self.num_vpages:
+        # TEST-VMMIO-26: a one-page search skips the shift loop.
+        if k <= 0 or k > self.num_vpages or self.free_bitmap == 0:
             return None
         # Bit-parallel shift & AND: candidate bit i is 1 iff bits i..i+k-1 are all 1
         candidates = self.free_bitmap
@@ -945,6 +946,20 @@ def test_shm_virtual_address_allocator_consecutive() -> None:
     assert alloc.vpage_to_vpn(12) == 0xE000C
 
 
+def test_shm_full_bitmap() -> None:
+    """TEST-VMMIO-26: failure keeps reservations, including bit 31, intact."""
+    for pages in range(1, 33):
+        alloc = ShmVirtualAddressAllocator(pages)
+        assert alloc.alloc_consecutive(pages) == 0
+        for i in reversed(range(pages)):
+            assert alloc.alloc_consecutive(1) is None
+            assert alloc.free_bitmap == 0
+            alloc.free_consecutive(i, 1)
+            assert alloc.alloc_consecutive(1) == i
+        alloc.free_consecutive(0, pages)
+        assert alloc.alloc_consecutive(pages) == 0
+
+
 def test_vmmio_alloc_and_map_multipage() -> None:
     """Controller allocates consecutive virtual pages and maps them to physical pages."""
     ctrl = VMMIOController(capacity=Stage3Capacity(3 * 4096, 1))
@@ -1226,6 +1241,7 @@ if __name__ == "__main__":
     test_interleaved_device_and_shm_keep_hitting_the_tlb()
     test_flatmap_pte_registration_and_tlb_caching()
     test_shm_virtual_address_allocator_consecutive()
+    test_shm_full_bitmap()
     test_vmmio_alloc_and_map_multipage()
     test_passthrough_page_access()
     test_permission_checks_enforced_even_on_tlb_hit()

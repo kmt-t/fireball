@@ -4,7 +4,7 @@
 
 ## 2026-12-29 貸与モデルの引き継ぎ
 
-**再開位置は M4 の 2 番**。M1〜M3 の SHM 同期構成と M4 の 1 番は対応済み。
+**再開位置は M4 の 3 番**。M1〜M3 の SHM 同期構成と M4 の 1・2 番は対応済み。
 
 - **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
 - **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
@@ -12,7 +12,7 @@
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| M4・M5 | M4 の 2 番から継続 | 満杯時の探索、SHM の物理サイズの丸め、現在タスクがない場合の権限判定 |
+| M4・M5 | M4 の 3 番から継続 | SHM の物理サイズの丸め、現在タスクがない場合の権限判定 |
 | D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
@@ -38,7 +38,7 @@
 
 | 項目 | Lean と TS の対応 | 次に確認すること |
 | --- | --- | --- |
-| M4　写像の容量不足 | 1 番は [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) と TEST-CFG-17 で確認。[vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) で構成後の追加登録と予約表の直接変更を防ぎ、[create_system.ts](experiments/tssim/src/composition/create_system.ts) の `onMapPage` の assert を維持した。 | 2 番は満杯時の 1 ページ探索（TS の `-1` と Python の負のシフト）。3 番は物理 SHM の 8 バイト丸めと要求サイズの関係。 |
+| M4　写像の容量不足 | 1 番（`fa2f3dc3`）は [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) と TEST-CFG-17 で確認。[vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) で構成後の追加登録と予約表の直接変更を防ぎ、[create_system.ts](experiments/tssim/src/composition/create_system.ts) の `onMapPage` の assert を維持した。2 番は [ShmBitmap.lean](experiments/lean4/Fireball/ShmBitmap.lean) と TEST-VMMIO-26 で満杯時の 1 ページ探索と予約の保存を確認した。 | 3 番は物理 SHM の 8 バイト丸めと要求サイズの関係。 |
 | M5　実行主体と貸与先の確定 | Access.authenticated、non_amplification（[Access.lean](experiments/lean4/Fireball/Access.lean)）。checkOwnerAuthority（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は現在タスクがない場合も有効な申告 ID を受け付ける。 | メモリ契約（[system_memory.md](docs/components/tier1_interface/system_memory.md)） に沿ってホストの管理操作とタスク経由の操作を区別する。文脈なしの呼出し、他者 ID、未許可の再貸与が外部入口から通らないか調べる。 |
 
 ## 判断待ち

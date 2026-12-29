@@ -178,6 +178,8 @@ HAL と SHM は最終ページ内の残りをゼロパディングとする。�
 <!-- traceability: {META_Static_Resolution} -->
 SHM は先頭 `FB_CONF_MAX_SHM_PAGES` ページのうち、1 ブロックに `ceil(size / 4096)` 個の連続した仮想ページを予約する。構成時に結び付けたメモリ管理側から割当て全体の実体を取得し、実サイズから予約ページ数を導く。予約表はランタイムの写像処理だけが更新し、外部からの独立した予約を許さない。全ページが同一の参照 ID を持ち、ブロック内ページ番号で位置を区別する。所有権移譲で参照 ID と実サイズを維持し、Revoke・返却時には対象ブロックの全ページと対応する TLB エントリを解除する。ビットマップで予約を管理し、物理 SHM 容量には要求バイト数だけを計上する。
 
+新規予約では要求ページ数の連続空きのうち先頭番号が最小のものを選ぶ。空きがなければ探索は候補なしを返し、既存の予約を維持する。1 ページ要求では空きビットマップ自体が候補集合となるため、満杯のときはビット位置の計算に進まない。[ShmBitmap.lean](experiments/lean4/Fireball/ShmBitmap.lean) の `no_run`、`first_run` が探索の成否と位置を、`full_one`、`reserve_one` が 1 ページ要求の予約状態を扱う。
+
 #### FlatMap ページテーブル定義
 <!-- traceability: {META_FlatMapIndexed} {vMMIO_Isolation} -->
 システム全体の共通ポリシーに準拠し、PTE の保存には `fireball::flat_map_view<uint32_t, uint32_t>`（キー: VPN = `raw >> 12`、値: 32bit PTE）を採用する。

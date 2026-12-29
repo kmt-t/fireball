@@ -228,7 +228,8 @@ export class ShmVirtualAddressAllocator {
   }
 
   findConsecutive(k: number): number | null {
-    if (k <= 0 || k > this.numVpages) return null;
+    // TEST-VMMIO-26: a one-page search skips the shift loop.
+    if (k <= 0 || k > this.numVpages || this.freeBitmap === 0) return null;
     let candidates = this.freeBitmap >>> 0;
     for (let shift = 1; shift < k; shift += 1) {
       candidates = (candidates & (this.freeBitmap >>> shift)) >>> 0;

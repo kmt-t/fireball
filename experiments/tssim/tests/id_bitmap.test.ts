@@ -30,6 +30,36 @@ test("TEST-CFG-16: explicit reservation and automatic allocation share one bitma
   assert.equal(new IdBitmap(1).acquire(), 1);
 });
 
+test("TEST-CFG-12: every supported partition of 1..16 TCBs leaves exactly the runtime slots", () => {
+  for (let maxTasks = 1; maxTasks <= 16; maxTasks++) {
+    for (const maxChannels of [1, 32]) {
+      for (const enableDebugger of [false, true]) {
+        const features = { ...DEFAULT_SYSTEM_CONFIG.features, enableDebugger };
+        const cfg = { ...DEFAULT_SYSTEM_CONFIG, features, maxTasks, maxChannels };
+        const builtin = (maxChannels === 32 ? 3 : 0) + Number(enableDebugger);
+        for (let services = 0; services <= maxTasks; services++) {
+          const free = maxTasks - builtin - services;
+          if (free < 0) {
+            assert.throws(() => planTasks(cfg, services), /exceed maxTasks/);
+            break;
+          }
+          const plan = planTasks(cfg, services);
+          const ids = Array.from({ length: maxTasks }, (_, i) => maxTasks - i);
+          assert.deepEqual(plan.fixed.map(s => s.id), ids.slice(0, builtin + services));
+          assert.deepEqual(plan.services.map(s => s.id), ids.slice(builtin, builtin + services));
+          assert.equal(plan.debuggerSlot?.id, enableDebugger ? free + services + 1 : undefined);
+          assert.deepEqual(plan.receivers && Object.values(plan.receivers).map(s => s.id),
+            maxChannels === 32 ? ids.slice(0, 3) : undefined);
+          const kernel = new CoosKernel(cfg, new BufferedPrintkSink(), undefined, undefined, undefined, plan.fixed);
+          const add = () => kernel.registerTask("vm", "runtime", () => "yield");
+          for (let i = 1; i <= free; i++) assert.equal(value(add()), i);
+          assert.deepEqual(add(), { ok: false, error: "task_capacity_exceeded" });
+        }
+      }
+    }
+  }
+});
+
 test("TEST-CFG-16: fixed reservations outlive tasks and dynamic slots stay busy through cleanup", () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxTasks: 35 };
   const { fixed } = planTasks(cfg, 0);

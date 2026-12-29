@@ -1,8 +1,8 @@
 # 協調型OS COOS コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      formal: experiments/model_checking/models/coos_channel_model.py
-     benchmark: docs/components/tier1_core/benchmarks/direct_context_switch_bench.py
-     concept: docs/components/tier1_core/concepts/coos_concept.py
+     benchmark: experiments/tssim/benchmarks/direct_context_switch_bench.ts
+     implementation: experiments/tssim/src/tier1_core/coos.ts
      wit: docs/components/tier1_core/wit/coos_system_contract.wit
      test: docs/qa/tier1_core/os_coos_test_spec.md
 -->
@@ -90,7 +90,8 @@ graph TD
 チャネルを通じたCSPメッセージ通信の基本的な制御ロジックを以下に示す。
 直接コンテキストスイッチ（CSP Handoff）は、呼び出しスタックの再帰的な蓄積を防ぐ。C++20 コルーチンの**対称遷移（Symmetric Transfer）**を採用し、`await_suspend` から `coroutine_handle` を返す。これにより、スタック深度を定数 $O(1)$ に保つ。
 
-連続直接ハンドオフ回数は `FB_CONF_MAX_CONSECUTIVE_HANDOFFS` で制限する。上限到達後は直接遷移せず、スケジューラのメインループへ制御を戻す。
+<!-- traceability: {CSPCommunication} {CSP_Handoff} {MainLoopReturnGuarantee} -->
+連続直接ハンドオフの回数と復帰手順は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) §4.1 に従う。下図は通常の CSP の両到着順を示す。同期 IPC の要求元は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の応答または取消しまで待機する。
 
 形式検証するのは、この制御復帰とモデル内の既存 READY タスクのディスパッチである。全タスクの公平性や有界な実時間応答は保証しない。
 
@@ -171,10 +172,6 @@ flowchart TD
     RetISR -.-> YieldPoint
 ```
 
-#### CSP送受信とスケジューラ復帰の参照実装
-<!-- traceability: {CSPCommunication} {CSP_Handoff} {MainLoopReturnGuarantee} -->
-CSP送受信のコンセプトコードは [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。連続ハンドオフ上限とスケジューラへの復帰手順は [`os_scheduler.md`](docs/components/tier1_core/os_scheduler.md) を正本とする。
-
 ## 4. 動的モデル
 
 ### 4.1 アルゴリズム
@@ -188,15 +185,13 @@ COOS はタスクを強制的に切り替えない。yield、ブロック、直�
 
 | アルゴリズム / 機構 | 契機・条件 | 動作内容 | 目的・安全性不変条件 | 関連キーワード |
 | :--- | :--- | :--- | :--- | :--- |
-| **CSP Handoff** | `send`/`recv` 時に相手タスクが待機中 | スケジューラをバイパスして即座に相手タスクへ直接対称遷移 | ディスパッチオーバーヘッドの極小化 | |
-| **直接コンテキストスイッチ (Direct Context Switch)** | コルーチンの対称遷移 | コールスタックを消費せず相手タスクのコルーチンハンドルへ直接ジャンプ | 2KB極小スタックでのスタックオーバーフロー完全防止 | |
+| **CSP Handoff** | 通常のランデブーで直接遷移が許される | 待機相手を READY 列に挿入せず次の実行先にする | ディスパッチオーバーヘッドの極小化 | {CSP_Handoff} |
+| **直接コンテキストスイッチ (Direct Context Switch)** | コルーチンの対称遷移 | コールスタックを消費せず相手タスクのコルーチンハンドルへ直接ジャンプ | 2KB のスタックで遷移の反復によるスタック消費の累積を防ぐ | {DirectContextSwitch} |
 | **割り込みウェイクアップ (Interrupt Wakeup)** | 外部イベント発生 | ISRは固定長ロックフリーFIFOへ汎用`interrupt-event`を投函し、保留中でなければ再スケジュール要求世代を進める。スケジューラが協調境界でドレインして待機タスクをREADY化し、対象タスクが世代を観測するまで要求を保持する | ISRクリティカルセクション極小化・mutex／スピンロック不使用（`{ISR_Safety}`） | {ISR_Safety} |
 | **Idle Detection** | 全タスクがBLOCKEDかつイベントキュー空 | 登録済み `idle_hook` コールバック群を専用Idleタスクとして呼び出す（呼び出し先の内部状態・トリガー条件には関与しない） | CPU省電力化および低優先度保守タスクの安全実行 | |
 | **Memory Management** | タスク生成時 | コンパイル時固定プールから独立したメモリパーティションを切り出して貸与 | タスク間ヒープ干渉の物理排除 | |
 
-- **CSP Handoff (直接スイッチ)**: `send`/`recv` 時に相手タスクが既に待機状態であった場合、スケジューラを介さず即座に相手タスクへ実行権を移譲する。
-- **直接コンテキストスイッチ (Direct Context Switch)**: コルーチンの対称遷移（Symmetric Transfer）により、コールスタックを消費せずに相手タスクのコルーチンハンドルへ直接ジャンプする。OSスケジューラのキュー処理オーバーヘッドを完全にバイパスし、極小スタック（2KB）環境下でもスタックオーバーフローを起こさない決定論的 $O(1)$ スイッチを実現する。実測は [`direct_context_switch_bench.py`](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py) を参照。
-  - **割り込みウェイクアップ (Interrupt Wakeup)**: 外部イベントの発生時に、ISR は `notify_interrupt(interrupt-event)` を呼び出す。この関数は固定長ロックフリー FIFO へ原因レコードを投函する。
+- **割り込みウェイクアップ (Interrupt Wakeup)**: 外部イベントの発生時に、ISR は `notify_interrupt(interrupt-event)` を呼び出す。この関数は固定長ロックフリー FIFO へ原因レコードを投函する。
     **実装の勘所と設計理由 (`{ISR_Safety}`)**: ISR コンテキストでは、タスク状態や優先度キューを直接変更しない。ISR で mutex やスピンロックを取得すると、割り込み無効化区間が延びる。これにより、最高優先度割り込みの応答レイテンシが劣化する。
     ISR は COOS 所有の固定長 FIFO に 5 ワードの原因レコードを投函する。満杯なら新着を拒否し、既存レコードと世代を変えずに破棄数を増やし、Tier 1 [printk.md](docs/components/tier1_core/printk.md) に記録する。投函成功はゲスト処理の完了を意味しない。
     COOS は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の協調境界で新着分を振り分ける。待機タスクの有無は受付条件に含めない。投函後にタスクにもゲストにも配送先がなければ、受付成功を維持したまま通常の破棄として計数する。COOS は vIRQ 階層を評価しない。
@@ -212,11 +207,6 @@ COOS はタスクを強制的に切り替えない。yield、ブロック、直�
 
 - **Idle Detection**: 全ての実行中タスクがブロック状態にあり、かつイベントキューが空（割り込みや外部イベントによる起床待ちのみ）の場合にアイドル状態と判定する。この条件が成立した時のみ、登録済みの `idle_hook` コールバック群をREADYリング外の専用Idleタスクとして呼び出す。個々のコールバック（ログフラッシュ等）が実際にいつ・何を処理するかはコールバック側の内部実装事項であり、COOS はそれを規定・関知しない（登録・起動機構のみを提供する）。ログフラッシュの具体的なトリガー条件は `runtime_logging` を正本とする。
 - **Memory Management**: タスク生成時に独立したメモリパーティションを割り当てる。
-
-##### コンセプトコード参照 (Reference Concept Implementation)
-<!-- traceability: {CSPCommunication} {CooperativeMultitasking} -->
-
-実行可能なコンセプトコードとその検証範囲は [`coos_concept.py`](docs/components/tier1_core/concepts/coos_concept.py) を参照する。COOS固有の条件と不変条件は本書で定義する。
 
 ### 4.2 状態遷移図 (SMD: COOS システムレベル)
 <!-- traceability: {CSP_Handoff} {DirectContextSwitch} {GLOBAL_IdleDetection} {GLOBAL_StrictMemoryLimit} {GLOBAL_IndependentHeap} {META_RecoveryStrategy} {FaultTolerant} {ResourceLifecycle} -->
@@ -388,6 +378,8 @@ COOSは固定容量のタスク・チャネル資源を使い、実行時の動�
 COOS チャネルとスケジューラの並行・活性領域は [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) をモデル検査の正本とする。通常モデルと `guards=False` 変異の双方を実行し、各性質が保護条件の無効化で反証されることを確認する。
 
 [Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `same_actor` はタスク切替のない区間で実行主体が変わらないことを示す。`reentrant_stop` は同じタスクのまま終了要求が変わる反例を示す。§4.1 の再入なしの前提を加えると `project_interval` により管理状態の更新と割り込み投函を分けて評価できる。`irq_gap` は投函だけを挟むときの管理状態の不変性を、`irq_valid` は投函後の FIFO の不変条件を示す。
+
+[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `Coos.streak_mod` と `Coos.handoff_order` は、初期回数 0 から割り込みや別のスケジューラ復帰を挟まずに通常のランデブーを続ける場合を扱う。上限を L とすると n 回成立後の連続回数は n mod (L + 1) である。次の成立で直接遷移する場合は READY 列を保存し、上限に達していれば先行タスクを先頭に残して相手を末尾に置く。モデル検査は復帰後の進行を扱う。実際の選択順は [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-06、TEST-COOS-07 で照合する。
 
 ### 7.2 直交表: CSP通信と状態遷移
 <!-- traceability: {CSP_Handoff} {GLOBAL_InterruptWakeup} -->

@@ -1,7 +1,7 @@
 # COOS スケジューラ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      formal: experiments/model_checking/models/coos_channel_model.py
-     benchmark: benchmarks/direct_context_switch_bench.py
+     benchmark: experiments/tssim/benchmarks/direct_context_switch_bench.ts
      wit: docs/components/tier1_core/wit/coos_system_contract.wit
      implementation: experiments/tssim/src/tier1_core/coos.ts
      test: docs/qa/tier1_core/os_scheduler_test_spec.md
@@ -9,7 +9,7 @@
 
 ## 1. コンセプト
 <!-- traceability: {CooperativeMultitasking} {GLOBAL_UseCpp23Library} {GLOBAL_UseCpp20Coroutine} {COOS_Deterministic} {CSPCommunication} {LowOverheadSwitch} -->
-COOSスケジューラは、協調型OS COOS（[`os_coos.md`](docs/components/tier1_core/os_coos.md)）におけるタスクディスパッチとREADYキューの制御を司る実行制御モジュールである。タスクの実行、一時停止(yield)、および割り込みによる再開を管理し、極小リソース環境での決定論的な実行を提供する（`{COOS_Scheduling_Refine}`）。 <!-- definition: {COOS_Scheduling_Refine} --> タスク間のCSPチャネル通信に伴うサスペンド・再開制御と連動し、コンテキストスイッチには C++20 コルーチンの**対称遷移（Symmetric Transfer）**（`{DirectContextSwitch}`）を採用する。 <!-- definition: {DirectContextSwitch} --> 全汎用レジスタのメモリスタック退避・復帰を排除してフレームポインタとPCのみの交換に最小化することで、数サイクルでの極低オーバーヘッドなタスク遷移を達成する。
+COOSスケジューラは、協調型OS COOS（[`os_coos.md`](docs/components/tier1_core/os_coos.md)）におけるタスクディスパッチとREADYキューの制御を司る実行制御モジュールである。タスクの実行、一時停止(yield)、および割り込みによる再開を管理し、極小リソース環境での決定論的な実行を提供する（`{COOS_Scheduling_Refine}`）。 <!-- definition: {COOS_Scheduling_Refine} --> タスク間のCSPチャネル通信に伴うサスペンド・再開制御と連動し、コンテキストスイッチには C++20 コルーチンの**対称遷移（Symmetric Transfer）**（`{DirectContextSwitch}`）を採用する。 <!-- definition: {DirectContextSwitch} --> 全汎用レジスタのメモリスタック退避・復帰を排除してフレームポインタとPCのみの交換に最小化することで、タスク遷移のオーバーヘッドを抑える。
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
@@ -77,7 +77,7 @@ flowchart TD
 - **連続直接ハンドオフ上限とメインループ復帰 (`{MainLoopReturnGuarantee}`)**:
     - CSP通信のランデブー成立時、呼び出し元と呼び出し先は C++20 コルーチンの対称遷移（Symmetric Transfer）によりスケジューラをバイパスして直接遷移を行う（`{CSP_Handoff}`）。 <!-- definition: {CSP_Handoff} -->
     - **背景**: 直接ハンドオフを無制限に許可すると、タスク間のピンポン通信がスケジューラへの復帰を遅らせ続ける可能性がある。
-    - **動作**: スケジューラは連続直接遷移カウンタ（`consecutive_handoffs`）を保持する。上限（ビルド時定数 `FB_CONF_MAX_CONSECUTIVE_HANDOFFS`）到達後のランデブーでは、直接遷移を行わず相手タスクを READY キュー末尾へ投入する。その後 `YIELD` を返し、スケジューラのメイン巡回ループへ制御を戻す。
+    - **動作**: スケジューラは連続直接遷移カウンタ（`consecutive_handoffs`）を保持する。上限 `FB_CONF_MAX_CONSECUTIVE_HANDOFFS` 回まで直接遷移を許す。次のランデブーでは相手タスクを READY キュー末尾へ投入し、`YIELD` を返す。通常のスケジューラ選択に戻ると連続回数は 0 になる。
     - **保証範囲**: この上限は連続直接ハンドオフ回数と、上限到達後にスケジューラへ制御が戻ることを制限する。協調型スケジューラは実行中タスクを強制プリエンプトしないため、全タスクの公平性や有界な実時間応答は保証しない。
     - **検証範囲**: 形式検証モデル [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) は、モデル内のスケジューラ復帰と他の READY タスクのディスパッチを検証する。 `{MainLoopReturnGuarantee}`
 - **時刻待機**: `wait_until(deadline_ns)`を呼んだタスクを`BLOCKED_TIMER`へ移す。READYタスクを先に実行し、READYキューが空の場合はアイドルフックを実行してから単調時計の次回期限または外部イベント確認時点まで待つ。待機中も `FB_CONF_TIMER_IDLE_POLL_SLICE_NS` 以下の間隔で割り込みFIFOを確認する。期限到達後は期限待ちタスクをREADYキュー末尾へ戻す。
@@ -102,7 +102,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     Start(["CSP Rendezvous Established"]) --> Req["Request Symmetric Transfer to Peer Task"]
-    Req --> CheckCount{"consecutive_handoffs < MAX_CONSECUTIVE_HANDOFFS (4)?"}
+    Req --> CheckCount{"consecutive_handoffs < FB_CONF_MAX_CONSECUTIVE_HANDOFFS?"}
 
     CheckCount -- "Yes (Within Limit)" --> Inc["consecutive_handoffs++"]
     Inc --> SymTransfer["Return CoroutineHandle of Peer Task (Symmetric Transfer)"]
@@ -239,7 +239,7 @@ stateDiagram-v2
 
 ##### 実行譲渡（yield）
 <!-- traceability: {LowOverheadSwitch} -->
-現在実行中のタスクを中断し、次のタスクへコンテキストを切り替える。C++20 コルーチンの対称遷移（Symmetric Transfer）により、全汎用レジスタ退避を伴わず数サイクルで高速遷移する。
+現在実行中のタスクを中断し、次のタスクへコンテキストを切り替える。C++20 コルーチンの対称遷移（Symmetric Transfer）により、全汎用レジスタ退避の負担を抑える。
 
 | 項目 | 内容 |
 | :--- | :--- |

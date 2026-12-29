@@ -7,8 +7,8 @@
 [document_structure.md](docs/architecture/document_structure.md) §5.1 に従い、Tier 1 Core、Tier 1 Interface、Tier 2、Tier 3 の順に進める。インタープリタと JIT は後回しにする。
 
 - **完了**　[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md) に実行順、待機・起床、割り込み世代、登録拒否の試験を対応付け、スケジューラの Python 概念コードを撤去した。共有の並行・活性モデルは維持した。
-- **次は COOS**　[direct_context_switch_bench.py](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py) が `coos_concept.py` を直接使う。試験の移行に加えて、ベンチマークの測定対象と再現手順を確認する。
-- **コンテナは共有先あり**　`flat_view_concept.py` を [low_latency_lookup_bench.py](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py)、IPC、ログの概念コードが使う。依存が解消するまで残す。
+- **COOS 完了**　[os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) §3 に移行先とベンチマークの再現手順を記録した。Python の概念コードと測定入口は撤去した。
+- **次はコンテナ**　`flat_view_concept.py` を [low_latency_lookup_bench.py](docs/components/tier1_interface/benchmarks/low_latency_lookup_bench.py)、IPC、ログの概念コードが使う。依存が解消するまで残す。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 

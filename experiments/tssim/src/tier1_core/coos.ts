@@ -81,6 +81,8 @@ interface Tcb {
   readonly stepFn: () => TaskStepOutcome;
   state: TaskState;
   waitingChannel: ChannelId | null;
+  pendingValue?: unknown;
+  cancelSend?: () => void;
   mailbox: unknown;
   mailboxChannel: ChannelId | null;
   cancelMailbox?: () => void;
@@ -90,7 +92,7 @@ type CancelRequest = (senderAlive: boolean, grantedTo: TaskId | null) => void;
 
 interface Request {
   readonly sender: Tcb;
-  readonly payload: unknown;
+  replyIdentity?: unknown;
   readonly cancel: CancelRequest;
   receiver?: Tcb;
   delivered: boolean;
@@ -101,8 +103,6 @@ interface ChannelSlot {
   request?: Request;
   waiter: TaskId | null;
   direction: WaitDirection;
-  payload: unknown;
-  cancel?: () => void;
 }
 
 /**
@@ -163,7 +163,6 @@ export class CoosKernel implements CurrentTaskPort {
       arrival: 0,
       waiter: null,
       direction: "none" as const,
-      payload: undefined,
     }));
   }
 
@@ -302,11 +301,11 @@ export class CoosKernel implements CurrentTaskPort {
     if (tcb.waitingChannel !== null) {
       const slot = this.channels[tcb.waitingChannel];
       if (slot && slot.waiter === id) {
-        slot.cancel?.();
-        slot.cancel = undefined;
+        tcb.cancelSend?.();
+        tcb.cancelSend = undefined;
         slot.waiter = null;
         slot.direction = "none";
-        slot.payload = undefined;
+        tcb.pendingValue = undefined;
       }
       tcb.waitingChannel = null;
     }
@@ -367,6 +366,8 @@ export class CoosKernel implements CurrentTaskPort {
         tcb.deadlineNs === undefined && tcb.waitingEventMask === undefined,
       "A blocked task cannot run",
     );
+    // A host-driven slice can consume the reserved dispatch before runStep.
+    if (this.directSwitchTarget === id) this.queueReservedTarget();
     const prev = this.currentTaskId;
     const prevState = tcb.state;
     this.currentTaskId = id;
@@ -399,7 +400,7 @@ export class CoosKernel implements CurrentTaskPort {
   ownsDeliveredRequest(channel: ChannelId, payload?: unknown): boolean {
     const req = this.channels[channel]?.request;
     return req?.delivered === true && req.receiver === this.tasks[this.currentTaskId ?? 0] &&
-      (payload === undefined || req.payload === payload);
+      (payload === undefined || req.replyIdentity === payload);
   }
 
   getChannelState(channel: ChannelId): WaitDirection {
@@ -408,9 +409,13 @@ export class CoosKernel implements CurrentTaskPort {
     return slot.direction;
   }
 
-  private wake(tcb: Tcb): void {
+  private wake(tcb: Tcb, direct = false): void {
     tcb.waitingChannel = null;
     tcb.state = "ready";
+    if (direct) {
+      this.directSwitchTarget = tcb.id;
+      return;
+    }
     const pushed = this.readyQueue.push(tcb.id);
     assert.ok(pushed, "READY queue overflow");
   }
@@ -423,8 +428,7 @@ export class CoosKernel implements CurrentTaskPort {
     assert.ok(slot.direction === "send" && slot.waiter === req.sender.id);
     slot.direction = "none";
     slot.waiter = null;
-    slot.payload = undefined;
-    slot.cancel = undefined;
+    req.sender.pendingValue = undefined;
     this.cancelRequest(slot, req);
   }
 
@@ -446,8 +450,8 @@ export class CoosKernel implements CurrentTaskPort {
     assert.ok(sender && sender.waitingChannel === null);
     assert.ok(slot && !slot.request && slot.direction !== "send", "Outstanding request on channel");
     // All admission checks must precede the first Revoke.
-    slot.request = { sender, payload, cancel: begin(), delivered: false };
-    this.cspSend(channel, payload);
+    slot.request = { sender, cancel: begin(), delivered: false };
+    this.send(sender, channel, slot, payload);
     sender.state = "blocked_send";
     sender.waitingChannel = channel;
   }
@@ -455,7 +459,7 @@ export class CoosKernel implements CurrentTaskPort {
   replyCommit(channel: ChannelId, payload: unknown): ReplyCommit | null {
     const slot = this.channels[channel];
     const req = slot?.request;
-    if (!slot || !req || req.payload !== payload || !this.ownsDeliveredRequest(channel) ||
+    if (!slot || !req || req.replyIdentity !== payload || !this.ownsDeliveredRequest(channel) ||
         req.sender.waitingChannel !== channel || this.tasks[req.sender.id] !== req.sender) return null;
     return {
       senderId: req.sender.id,
@@ -471,12 +475,15 @@ export class CoosKernel implements CurrentTaskPort {
     const senderId = this.currentTaskId;
     assert.ok(senderId !== null, "cspSend requires an active task");
     const sender = this.tasks[senderId];
-    assert.ok(sender !== undefined, "Active sender missing from task table");
+    assert.ok(sender && sender.waitingChannel === null, "cspSend requires a non-waiting sender");
     const slot = this.channels[channel];
     assert.ok(slot !== undefined, `Channel out of bounds: ${channel}`);
 
-    assert.ok(!slot.request || (slot.request.sender === sender && slot.request.payload === payload &&
-      !slot.request.receiver), "Channel awaiting reply");
+    assert.ok(!slot.request, "Channel awaiting reply");
+    return this.send(sender, channel, slot, payload, cancel);
+  }
+
+  private send(sender: Tcb, channel: ChannelId, slot: ChannelSlot, payload: unknown, cancel?: () => void): ChannelAction {
     if (slot.direction === "recv" && slot.waiter !== null) {
       const receiver = this.tasks[slot.waiter];
       assert.ok(receiver !== undefined, "Waiting receiver missing");
@@ -486,27 +493,15 @@ export class CoosKernel implements CurrentTaskPort {
       receiver.cancelMailbox = cancel;
       receiver.mailbox = payload;
       receiver.mailboxChannel = channel;
-      this.wake(receiver);
-
-      if (this.observeHandoff(receiver)) return "yield_to_scheduler";
-      // GOTCHA-COOS: bound consecutive CSP handoffs so READY peers are not starved.
-      this.consecutiveHandoffs += 1;
-      if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
-        this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_HANDOFF_LIMIT, receiver.id, this.consecutiveHandoffs);
-        this.consecutiveHandoffs = 0;
-        this.directSwitchTarget = null;
-        return "yield_to_scheduler";
-      }
-      this.directSwitchTarget = receiver.id;
-      return "direct_switch";
+      return this.handoff(receiver);
     }
 
     assert.ok(slot.direction === "none", `Channel ${channel} already has a waiting sender`);
     slot.arrival = ++this.arrival;
-    slot.waiter = senderId;
+    slot.waiter = sender.id;
     slot.direction = "send";
-    slot.cancel = cancel;
-    slot.payload = payload;
+    sender.cancelSend = cancel;
+    sender.pendingValue = payload;
     sender.state = "blocked_send";
     sender.waitingChannel = channel;
     return "block";
@@ -534,7 +529,10 @@ export class CoosKernel implements CurrentTaskPort {
     if (receiver.mailboxChannel !== null) {
       if (!channels.includes(receiver.mailboxChannel)) return { action: "direct_switch", payload: undefined };
       const request = this.channels[receiver.mailboxChannel]!.request;
-      if (request) request.delivered = true;
+      if (request) {
+        request.delivered = true;
+        request.replyIdentity = receiver.mailbox;
+      }
       const delivered = receiver.mailbox as T;
       receiver.cancelMailbox = undefined;
       receiver.mailbox = undefined;
@@ -572,27 +570,46 @@ export class CoosKernel implements CurrentTaskPort {
     assert.ok(slot.waiter !== null);
     const sender = this.tasks[slot.waiter];
     assert.ok(sender !== undefined, "Waiting sender missing");
-    const delivered = slot.payload as T;
-    slot.cancel = undefined;
+    const delivered = sender.pendingValue as T;
+    sender.pendingValue = undefined;
+    sender.cancelSend = undefined;
     slot.waiter = null;
     slot.direction = "none";
-    slot.payload = undefined;
 
     if (slot.request) {
+      // Synchronous IPC retains the sender until reply or cancellation.
       slot.request.receiver = receiver;
       slot.request.delivered = true;
-    } else {
-      this.wake(sender);
+      slot.request.replyIdentity = delivered;
+      const action = this.observeHandoff(receiver) ? "yield_to_scheduler" : "direct_switch";
+      return { action, payload: delivered };
     }
+    return { action: this.handoff(sender), payload: delivered };
+  }
 
-    if (this.observeHandoff(receiver)) return { action: "yield_to_scheduler", payload: delivered };
-    this.consecutiveHandoffs += 1;
-    if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
-      this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_HANDOFF_LIMIT, receiver.id, this.consecutiveHandoffs);
-      this.consecutiveHandoffs = 0;
-      return { action: "yield_to_scheduler", payload: delivered };
+  // Multiple host-driven operations can complete before the next dispatch.
+  private queueReservedTarget(): void {
+    const id = this.directSwitchTarget;
+    if (id === null) return;
+    this.directSwitchTarget = null;
+    assert.ok(this.readyQueue.push(id), "READY queue overflow");
+  }
+
+  private handoff(target: Tcb): ChannelAction {
+    this.queueReservedTarget();
+    if (this.observeHandoff(target)) {
+      this.wake(target);
+      return "yield_to_scheduler";
     }
-    return { action: "direct_switch", payload: delivered };
+    if (this.consecutiveHandoffs >= this.config.maxConsecutiveHandoffs) {
+      this.printk.writeEvent(PRINTK_LEVEL_WARN, PRINTK_COOS_HANDOFF_LIMIT, target.id, this.consecutiveHandoffs);
+      this.consecutiveHandoffs = 0;
+      this.wake(target);
+      return "yield_to_scheduler";
+    }
+    this.consecutiveHandoffs += 1;
+    this.wake(target, true);
+    return "direct_switch";
   }
 
   private generation = 0;
@@ -794,10 +811,10 @@ export class CoosKernel implements CurrentTaskPort {
       this.directSwitchTarget = null;
       const tcb = this.tasks[target];
       if (tcb && tcb.state === "ready") {
-        this.removeReady(target);
         return target;
       }
     }
+    this.consecutiveHandoffs = 0;
     while (!this.readyQueue.isEmpty) {
       const id = this.readyQueue.pop();
       if (id !== undefined && this.tasks[id]?.state === "ready") return id;
@@ -847,7 +864,6 @@ export class CoosKernel implements CurrentTaskPort {
     this.beginRound();
     const id = this.pickNextTaskId();
     if (id === undefined) {
-      this.consecutiveHandoffs = 0;
       this.triggerIdle();
       return false;
     }

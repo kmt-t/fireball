@@ -8,7 +8,8 @@ const kernel = new URL("../../experiments/tssim/src/tier1_core/coos.ts", import.
 const changes = {
   stale: [["this.detachReceivers(receiver);", ""]],
   late: [["this.detachReceivers(receiver);", ""],
-    ["this.wake(receiver);", "this.wake(receiver); this.detachReceivers(receiver);"]],
+    ["return this.handoff(receiver);",
+      "const action = this.handoff(receiver); this.detachReceivers(receiver); return action;"]],
   // Forget the waiter without unlinking it. Otherwise the ordinary
   // single-channel exit cleanup would still remove the same registration.
   exit: [["this.detachReceivers(tcb);", "tcb.waitingChannel = null;"]],

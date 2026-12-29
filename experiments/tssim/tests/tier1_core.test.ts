@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runHandoffs } from "../benchmarks/direct_context_switch_bench.ts";
 import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import {
   BitSet,
@@ -130,31 +131,117 @@ test("TEST-SCHED-18: ready peer runs before idle and the timer resumes only at e
   assert.equal(coos.getTaskState(timer.value), null);
 });
 
-test("CoosKernel bounds CSP handoffs", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxConsecutiveHandoffs: 2 };
-  const printk = new BufferedPrintkSink();
-  const coos = new CoosKernel(cfg, printk);
+test("TEST-COOS-03/04/06/07: dispatch two direct targets, then a FIFO peer, and repeat", () => {
+  const { actions, peerAt } = runHandoffs(7, 2);
+  assert.deepEqual(actions, [
+    "direct_switch", "direct_switch", "yield_to_scheduler",
+    "direct_switch", "direct_switch", "yield_to_scheduler", "direct_switch",
+  ]);
+  assert.deepEqual(peerAt, [3, 6]);
+});
 
-  // CSP rendezvous + max consecutive handoff yield
-  const sender = coos.registerTask("sender", "runtime", () => "yield");
-  const receiver = coos.registerTask("receiver", "core_service", () => "yield");
+test("TEST-COOS-01/02/06/11: a waiting sender resumes ahead of a ready peer exactly once", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const messages = [{ value: 42 }, { value: 100 }];
+  const received: unknown[] = [];
+  const order: string[] = [];
+  let sent = 0;
+  const sender = coos.registerTask("sender", "runtime", () => {
+    order.push("sender");
+    if (sent === messages.length) return "done";
+    return coos.cspSend(1, messages[sent++]) === "block" ? "blocked" : "done";
+  });
+  const receiver = coos.registerTask("receiver", "runtime", () => {
+    order.push("receiver");
+    received.push(coos.cspRecv(1).payload);
+    return received.length === messages.length ? "done" : "yield";
+  });
   assert.ok(sender.ok && receiver.ok);
+  assert.ok(coos.registerTask("peer", "runtime", () => { order.push("peer"); return "done"; }).ok);
+  assert.ok(coos.runStep());
+  assert.equal(coos.getTaskState(sender.value), "blocked_send");
+  assert.equal(coos.getChannelState(1), "send");
+  // Check storage as well as delivery. Equal outputs alone cannot exclude a channel buffer.
+  assert.equal(coos["tasks"][sender.value]!.pendingValue, messages[0]);
+  assert.equal("payload" in coos["channels"][1]!, false);
+  assert.ok(coos.runStep());
+  assert.equal(coos["tasks"][sender.value]!.pendingValue, undefined);
+  assert.equal(coos.getChannelState(1), "none");
+  assert.equal(coos["readyQueue"].length, 2); // peer and receiver only
+  assert.equal(coos.runUntilIdle(5), 4);
+  assert.deepEqual(order, ["sender", "receiver", "sender", "peer", "receiver", "sender"]);
+  assert.equal(received[0], messages[0]);
+  assert.equal(received[1], messages[1]);
+  assert.equal(coos.getTaskState(sender.value), null);
+  assert.equal(coos.getTaskState(receiver.value), null);
+});
 
-  const recv1 = coos.runAsTask(receiver.value, () => coos.cspRecv<string>(1));
-  assert.equal(recv1.action, "block");
-  assert.equal(coos.getChannelState(1), "recv");
+test("TEST-COOS-06/07: a FIFO dispatch starts a fresh allowance for a direct receiver", () => {
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, maxConsecutiveHandoffs: 1 }, new BufferedPrintkSink());
+  const order: number[] = [];
+  const receiver = coos.registerTask("receiver", "runtime", () => {
+    const msg = coos.cspRecv<number>(1);
+    if (msg.action === "block") return "blocked";
+    order.push(msg.payload!);
+    return "yield";
+  });
+  const sender = coos.registerTask("sender", "runtime", () => {
+    order.push(0);
+    return "yield";
+  });
+  assert.ok(receiver.ok && sender.ok);
+  for (const value of [1, 2]) {
+    assert.equal(coos.runAsTask(receiver.value, () => coos.cspRecv(1)).action, "block");
+    assert.equal(coos.runAsTask(sender.value, () => coos.cspSend(1, value)), "direct_switch");
+    assert.equal(coos["readyQueue"].length, 1);
+    assert.ok(coos.runStep());
+    assert.ok(coos.runStep());
+  }
+  assert.deepEqual(order, [1, 0, 2, 0]);
+});
 
-  const send1 = coos.runAsTask(sender.value, () => coos.cspSend(1, "hello"));
-  assert.equal(send1, "direct_switch");
+test("TEST-COOS-07: mixed arrival orders share the same limit and reset after yield", () => {
+  const printk = new BufferedPrintkSink();
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, maxConsecutiveHandoffs: 1 }, printk);
+  const order: string[] = [];
+  const a = coos.registerTask("a", "runtime", () => { order.push("a"); return "yield"; });
+  const b = coos.registerTask("b", "runtime", () => { order.push("b"); return "yield"; });
+  assert.ok(a.ok && b.ok);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(coos.runAsTask(b.value, () => coos.cspRecv(1)).action, "block");
+    assert.equal(coos.runAsTask(a.value, () => coos.cspSend(1, i)), "direct_switch");
+    assert.equal(coos.runAsTask(b.value, () => coos.cspRecv(1)).payload, i);
+    assert.equal(coos.runAsTask(a.value, () => coos.cspSend(1, i)), "block");
+    assert.deepEqual(coos.runAsTask(b.value, () => coos.cspRecv(1)), { action: "yield_to_scheduler", payload: i });
+    assert.ok(coos.runStep());
+  }
+  assert.deepEqual(order, ["b", "b"]);
+  assert.equal(printk.decodedLines.filter(line =>
+    line.includes(`COOS: handoff limit reached (task=${a.value}, count=1)`)).length, 2);
+});
 
-  const delivered1 = coos.runAsTask(receiver.value, () => coos.cspRecv<string>(1));
-  assert.equal(delivered1.payload, "hello");
-
-  // Second handoff hits maxConsecutiveHandoffs=2 -> yield_to_scheduler
-  coos.runAsTask(receiver.value, () => coos.cspRecv<string>(1));
-  const send2 = coos.runAsTask(sender.value, () => coos.cspSend(1, "world"));
-  assert.equal(send2, "yield_to_scheduler");
-  assert.ok(printk.decodedLines.some((line) => line.includes(`COOS: handoff limit reached (task=${receiver.value}, count=2)`)));
+test("TEST-COOS-11/12: cancelling a waiting send or an unread handoff runs cleanup once", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const a = coos.registerTask("a", "runtime", () => "done");
+  const b = coos.registerTask("b", "runtime", () => "done");
+  assert.ok(a.ok && b.ok);
+  let cancelled = 0;
+  const cancel = () => { cancelled++; };
+  coos.runAsTask(a.value, () => {
+    assert.equal(coos.cspSend(1, 42, cancel), "block");
+    assert.throws(() => coos.cspSend(2, 100), /non-waiting/);
+  });
+  assert.ok(coos.terminateTask(a.value).ok);
+  assert.equal(cancelled, 1);
+  assert.equal(coos.getChannelState(1), "none");
+  assert.equal(coos.runAsTask(b.value, () => coos.cspRecv(1)).action, "block");
+  const replacement = coos.registerTask("replacement", "runtime", () => "done", a.value);
+  assert.ok(replacement.ok);
+  assert.equal(coos.runAsTask(a.value, () => coos.cspSend(1, 100, cancel)), "direct_switch");
+  assert.ok(coos.terminateTask(b.value).ok);
+  assert.equal(cancelled, 2);
+  assert.equal(coos.runUntilIdle(3), 1);
+  assert.equal(cancelled, 2);
 });
 
 test("TEST-SCHED-17: selective FIFO removal preserves every prefix and stable suffix across wrap", () => {

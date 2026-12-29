@@ -3,7 +3,7 @@
 ## 1. 目的と対象範囲
 
 正本: [`system_config.md`](docs/components/tier1_core/system_config.md)
-参考実装: なし（本コンポーネントは静的定数の定義のみで、実行時ロジックを持たない）
+TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_core/config.ts) を参照する。
 
 初期シミュレーション構成の定数（`FB_CONF_*`）と、その内部整合性を検証する。これらの値からARMv8-Mの物理容量や実機適合性を判断しない。
 
@@ -22,7 +22,7 @@
 | TEST-CFG-09 | VM 区間の導出 | 配置幅 1536 B、512 B、先頭 0、余白なし | 配置順を固定して起動順と再起動順を変える | 区間は `[0,1536)` と `[1536,2048)`。幅の総和は 2048 B。容量 2047 B なら構成を拒否する | `within`、`end_offset`、`separate` |
 | TEST-CFG-10 | IPC の必要数と宛先 | HAL 4 宛先に各 3 ロール、制御 1 宛先に 2 ロールを許可 | 送信許可と宛先別チャネルを独立に数え、予約番号を変えて正引き・逆引きを検査 | 14 通りの許可関係で 5 本。利用可能 4 本、予約衝突、許可送信元の欠落を拒否。同一宛先なら同一番号、異なる宛先なら別番号 | `count`、`exact_edges`、`unique_edges`、`channel_count`、`same_channel_iff`、`round_trip`、`denied` |
 | TEST-CFG-11 | 固定構成の検査 | 正常な構成から一箇所ずつ変更 | URI 重複、依存循環、ドライバ欠落、割込み源競合、固定 import の型不一致、整列後の表現幅超過を導入する | 該当する構成だけが公開前に拒否される。動的なハンドラ再登録は実行時の検証を通す | [system_config.md](docs/components/tier1_core/system_config.md) §3.1 |
-| TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
+| TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
 | TEST-CFG-13 | Stage 3 の構成容量 | SHM 1024B・4 枠、HAL 同時 1 件、Passthrough 1 ページ | 100B の SHM 4 件と HAL を同時に貸与し、全ページを読む。旧 PTE 上限指定も試す | 6 件 48B。全写像が利用可能で、上限の直接指定は拒否 | `config_observability_virq.test.ts` |
 | TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | `vmmio_concept.py` の `test_stage3_capacity` |
 | TEST-CFG-15 | システム単位の貸与 ID | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の構成 | 構成の下限、整数性、型の上限、予算を検査する。語境界とその前後の容量で満杯と単一の空きを試し、複数の空きは逐次探索と比較する。SHM と HAL の同時使用、移譲、取消し、終了、枯渇時の付替え、最大 ID の IPC 格納を試す | 不正な構成を拒否する。容量に応じた語数を計上し、有効範囲内で重複なく発行する。満杯時は既存予約を保ち、失効後に番号を再利用できる。SHM ハンドルは符号なしで往復する | [LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean)、[loan_ids.test.ts](experiments/tssim/tests/loan_ids.test.ts) |
@@ -40,7 +40,7 @@ Python 概念モデルでは構成の生成時点と実行時点を分け、次�
 - TEST-CFG-09 は [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) で配置順、容量境界、再起動と整列後の 32 bit 超過を検査する。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では逆順取得、空き枠への代替拒否、タスク ID 再利用、8 バイト整列と 1 バイト不足を確認する。
 - TEST-CFG-10 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) で 5 宛先 × 9 ロールを照合する。予約番号を変えた 2 構成で 14 通りの許可関係と 5 本の物理番号を確認し、容量不足と予約衝突を拒否する。
 - TEST-CFG-11 は同ルータで URI 重複、[service_concept.py](docs/components/tier1_interface/concepts/service_concept.py) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) で固定関数 import の型不一致と提供側差し替えを検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
-- TEST-CFG-12 は [coos_concept.py](docs/components/tier1_core/concepts/coos_concept.py) で 1〜16 枠の全分割と動的要求が 1 枠超過する場合を検査する。
+- TEST-CFG-12 は [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts) で 1〜16 枠の各容量について、IPC とデバッガの有無から生じる組込み枠数（0、1、3、4）とサービス数を組み合わせ、固定予約、残り全枠の動的取得、1 枠超過時の拒否を検査する。任意の組込み枠数に対する算術上の分割は `Tasks.unique`、`Tasks.covers`、`Tasks.runtime_fits` で扱う。
 
 設定の検証では、領域総和とアドレス窓（`TEST-CFG-01`、`TEST-CFG-03`）、通信権限と予約 ID（`TEST-CFG-04..TEST-CFG-05`）、参照実装の構成値とその参照元（`TEST-CFG-06..TEST-CFG-08`）を区別する。
 

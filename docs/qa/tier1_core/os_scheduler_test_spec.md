@@ -55,7 +55,7 @@ TS 参照実装は [coos.ts](experiments/tssim/src/tier1_core/coos.ts) である
 ## 4. 未検証・スコープ外
 
 - CSP Handoffによる直接コンテキストスイッチ（[`os_coos_test_spec.md`](docs/qa/tier1_core/os_coos_test_spec.md)側の責務）。
-- C++実装の対称遷移（Symmetric Transfer）自体の性能特性（[`direct_context_switch_bench.py`](docs/components/tier1_core/benchmarks/direct_context_switch_bench.py)が正本）。
+- C++ の対称遷移のレイテンシとスタック使用量は未計測。TS で測定した範囲は [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) §3 に記す。
 
 - 割り込み待機者検索は`drain_interrupts`のO(T)走査である。正本のO(1)要求はREADYキューpush/popに適用する。対象だけの起床を検索O(1)の証拠へ転用しない。待機者検索の応答時間は未計測である。
 - TEST-SCHED-13の操作時間とTEST-SCHED-17の並行実行時のロックフリー性は、上記の逐次機能検査では未検証である。C++実装の構造監査と並行実行の証拠が必要である。

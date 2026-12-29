@@ -12,9 +12,9 @@ function trace(event: "runtime" | "debugger" | "terminate") {
   const before = slots();
   const wakes: string[][] = [];
   const wake = coos["wake"].bind(coos);
-  coos["wake"] = task => {
+  coos["wake"] = (task, direct) => {
     if (task.id === server) wakes.push(slots());
-    wake(task);
+    wake(task, direct);
   };
   if (event === "terminate") {
     assert.ok(coos.terminateTask(server).ok);

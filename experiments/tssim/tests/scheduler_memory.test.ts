@@ -1,9 +1,12 @@
 import { mappedMemory, mappedRoute, sharedBlock, shmRoute } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CoosKernel } from "../src/tier1_core/coos.ts";
+import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import { DEFAULT_SYSTEM_CONFIG, planTaskHeaps } from "../src/tier1_core/config.ts";
 import { RuntimeMemory, type RuntimeBinding, type VmBinding } from "../src/tier2_runtime/memory.ts";
+import { VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { FB_TASK_ID_FLIGHT, type InterruptEvent } from "../src/tier1_core/types.ts";
 
@@ -396,6 +399,95 @@ test("TEST-MEM-02: a refused startup loan leaves no runnable guest or occupied T
   sys.destroy();
 });
 
+function waitingKernel() {
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, interruptQueueCapacity: 4 }, new BufferedPrintkSink());
+  coos.publishInterruptReceiver(true);
+  const received: InterruptEvent[] = [];
+  const worker = coos.registerTask("worker", "runtime", () => {
+    const irq = coos.waitInterrupt(7);
+    if (!irq) return "blocked";
+    received.push(irq);
+    return "done";
+  });
+  assert.ok(worker.ok);
+  assert.ok(coos.runStep());
+  assert.equal(coos.getTaskState(worker.value), "blocked_irq");
+  return { coos, received, id: worker.value };
+}
+
+test("TEST-COOS-08/09: held and new events share FIFO capacity without blocking a task", () => {
+  const { coos, received, id } = waitingKernel();
+  const guest: InterruptEvent[] = [];
+  const takeOne = () => coos.deliverInterrupts(e => { guest.push(e); return false; });
+  assert.ok(coos.notifyInterrupt(event(256)));
+  assert.equal(coos.runStep(), false);
+  assert.equal(coos.reschedulePending, false);
+  assert.ok(coos.notifyInterrupt(event(7)));
+  assert.ok(coos.notifyInterrupt(event(257)));
+  assert.ok(coos.runStep());
+  assert.equal(coos.getTaskState(id), "ready");
+  assert.equal(coos.queuedInterrupts, 2);
+  takeOne();
+  assert.deepEqual(guest, [event(256)]);
+  for (const v of [258, 259, 260]) assert.ok(coos.notifyInterrupt(event(v)));
+  const generation = coos.rescheduleGeneration;
+  assert.equal(coos.notifyInterrupt(event(261)), false);
+  assert.equal(coos.rescheduleGeneration, generation);
+  assert.equal(coos.interruptDrops, 1);
+  takeOne();
+  assert.deepEqual(guest, [event(256), event(257)]);
+  coos.publishInterruptReceiver(false);
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 4);
+  assert.ok(coos.notifyInterrupt(event(999)));
+  coos.runUntilIdle(5);
+  assert.deepEqual(received, [event(7)]);
+  assert.equal(coos.interruptDrops + guest.length + received.length, 8);
+});
+
+for (const active of [false, true]) {
+  test(`TEST-COOS-08/18: retire the old IRQ snapshot once, replacement=${active}`, () => {
+    const { coos, received, id } = waitingKernel();
+    assert.ok(coos.notifyInterrupt(event(8)));
+    assert.equal(coos.runStep(), false);
+    const first = { ...event(7), payload0: 71 };
+    assert.ok(coos.notifyInterrupt(first));
+    assert.ok(coos.notifyInterrupt({ ...event(7), payload0: 72 }));
+    assert.ok(coos.notifyInterrupt(event(9)));
+    coos.publishInterruptReceiver(active);
+    assert.equal(coos.getTaskState(id), "ready");
+    assert.deepEqual(received, []);
+    assert.equal(coos.queuedInterrupts, 0);
+    assert.equal(coos.interruptDrops, 3);
+    coos.runUntilIdle(4);
+    assert.deepEqual(received, [first]);
+    assert.ok(coos.notifyInterrupt(event(7)));
+    const guest: InterruptEvent[] = [];
+    coos.deliverInterrupts(e => { guest.push(e); return true; });
+    assert.deepEqual(guest, active ? [event(7)] : []);
+    assert.equal(coos.interruptDrops + guest.length + received.length, 5);
+  });
+}
+
+test("TEST-COOS-19: shutdown accounts for one staged, one held and one fresh interrupt", () => {
+  const { coos, received, id } = waitingKernel();
+  for (const v of [7, 8]) assert.ok(coos.notifyInterrupt(event(v)));
+  assert.ok(coos.runStep());
+  assert.equal(coos.getTaskState(id), "ready");
+  assert.equal(coos.queuedInterrupts, 1);
+  assert.ok(coos.notifyInterrupt(event(9)));
+  const generation = coos.rescheduleGeneration;
+  coos.shutdown();
+  assert.throws(() => coos.notifyInterrupt(event(10)), /after COOS shutdown/);
+  coos.shutdown();
+  assert.equal(coos.runStep(), false);
+  assert.equal(coos.queuedInterrupts, 0);
+  assert.equal(coos.interruptDrops, 3);
+  assert.equal(coos.rescheduleGeneration, generation);
+  assert.equal(coos.reschedulePending, false);
+  assert.deepEqual(received, []);
+});
+
 test("TEST-COOS-19: shutdown rejects a stale notification without reopening a generation", () => {
   const sys = createSystem();
   const { coos, hal } = sys;
@@ -544,6 +636,42 @@ test("TEST-MEM-35: SHM is zero at first mapping after return, reclaim, split and
     }
   }
 });
+
+for (const receiverFirst of [false, true]) {
+  test(`TEST-MEM-10 / TEST-COOS-11: move the same allocation, receiver first=${receiverFirst}`, () => {
+    const { coos, ipc, memory, a, b, send } = mappedRoute(DEFAULT_SYSTEM_CONFIG);
+    const block = coos.runAsTask(a, () => memory.allocateShared(64));
+    assert.ok(block.ok);
+    const bytes = sharedBlock(memory, block.value.handle, a, 64);
+    bytes.fill(42);
+    bytes.write(63, 100);
+    const before = bytes.read();
+    const mapping = new VmmioSpace(1, 1);
+    const base = 0xe000_0000;
+    assert.ok(mapping.mapShared(base, block.value.handle, memory));
+    assert.deepEqual(mapping.loadU8(base, a), { ok: true, value: 42 });
+    function checkRevoked() {
+      assert.equal(mapping.loadU8(base, a).ok, false);
+      assert.equal(mapping.storeU8(base, 1, a).ok, false);
+    }
+    if (receiverFirst) {
+      assert.equal(coos.runAsTask(b, () => ipc.receiveMessage(3)).ok, false);
+      assert.equal(coos.getTaskState(b), "blocked_recv");
+    }
+    const request = send(block.value.handle);
+    assert.equal(coos.getTaskState(a), "blocked_send");
+    checkRevoked();
+    const grant = request.receive();
+    assert.equal(coos.getTaskState(a), "blocked_send");
+    const view = coos.runAsTask(b, () => memory.claimShared(grant));
+    assert.ok(view.ok);
+    assert.equal(view.value.baseAddress, block.value.baseAddress);
+    checkRevoked();
+    assert.deepEqual(sharedBlock(memory, grant, b, 64).read(), before);
+    request.reply();
+    assert.equal(coos.getTaskState(a), "ready");
+  });
+}
 
 test("TEST-MEM-35: IPC grant and cancellation preserve bytes at publication", () => {
   const { coos, memory, send } = mappedRoute(DEFAULT_SYSTEM_CONFIG);

@@ -617,7 +617,7 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
       assert.ok(block.ok);
       handles.push(block.value.handle);
       assert.ok(mem.storeU8(0xe0000000 + i * 4096, i + 1, task).ok);
-      assert.equal(sys.memory.getSharedBytes(block.value.handle)![0], i + 1);
+      assert.deepEqual(mem.loadU8(0xe0000000 + i * 4096, task), { ok: true, value: i + 1 });
     }
     assert.equal(sys.memory.allocateShared(task, 1).ok, false);
     assert.ok(mem.loadU8(0xf0000000, task).ok);

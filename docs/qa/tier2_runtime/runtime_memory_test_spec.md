@@ -31,6 +31,8 @@
 | TEST-MEM-37 | 断片化・分割・合体 | 192 B に 64 B の領域を三つ確保 | 両端を返却して 96 B を要求する。先頭に 32 B を確保し中央を返却して 160 B を要求する | 最初の要求は既存領域・写像・容量を保ったまま拒否する。次の 160 B は先頭から 32 B の位置に確保できる | `test_mem_37_fragmentation_and_merge` |
 | TEST-MEM-38 | IPC 移譲後の回収待ち | 参照を保持して移譲し、受信者が返却する | 残りの仮想スロットを使い切り、参照の終了前後で 1 B を要求する | 物理容量が残っても回収待ちの番号は使えない。最後の参照が外れると同じ番号を利用できる | `test_mem_38_slot_pinned_across_transfer` |
 | TEST-MEM-39 | 確保単位の共有 | 1 ブロックを確保 | Revoke、Grant、claim、返却で実サイズ・物理基点・各 PTE を確認する | 全ページが同一の参照 ID を持ち、移譲後も基点と実サイズを保持する。パディングは共有範囲に含めず、返却で全ページを解除する | `test_multipage_reference_revocation`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
+| TEST-MEM-40 | 同期操作の終了と旧写像の失効 | 2 ページの割当てで別の変換表にも旧写像を保持する | 返却、タスク終了、返還先のない取消し後に同一所有者・同一番号で再確保する。IPC の返還、転送先の例外、ドライバからの再入による再確保も試す | 解除通知時には旧写像が無効である。再確保後の旧写像と旧復元処理は作用しない。返還では元の権限と内容を保つ。転送関数は再使用できない。再入で貸与が変わると転送前に assert し、新しい領域とデバイスの値を保つ | [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
+| TEST-MEM-41 | yield と所有権移譲の区別 | TS のインタープリタと JIT で SHM へ反復書込みする | ループの自動 yield ごとに両タスクのアクセス可否を調べ、完了後に明示的に移譲する | 中断時も所有者だけが途中の値を読める。Revoke で写像が消え、Grant 後は受信者が最終値を読み送信者の書込みは拒否される | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 
 ### ARMv8-M物理メモリ保護（TBD）
 

@@ -4,7 +4,7 @@
 
 ## 2026-12-29 貸与モデルの引き継ぎ
 
-**再開位置は M2**。M1 の初期化は対応済み。次は [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 と下記 M2 の完了条件を読み、[runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) の `pin`・`finish` に対応する操作の開始と終了を TS の利用経路ごとに整理する。実装方針の合意後に修正する。
+**再開位置は M3**。M1 と M2 の SHM 同期構成は対応済み。M3 では保存された番号と発行時の所有ビューを区別し、[system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 に照らして返却と再移譲を確認する。
 
 - **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
 - **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
@@ -12,7 +12,7 @@
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| M2・M3 | TS 部品で再現済み、修正未着手 | 旧ビューの寿命、世代巡回。ゲスト経由の到達性は未確認 |
+| M3 | TS 部品で再現済み、修正未着手 | 世代巡回。ゲスト経由の到達性は未確認 |
 | M4・M5 | 実装経路の確認待ち | 写像容量の事前検査と割当て側の保証、現在タスクがない場合の権限判定 |
 | D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
@@ -27,14 +27,11 @@
 
 **確認範囲**　[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) のモジュール間呼出し、スタック、分岐・復帰と JIT への引渡し、および TEST-JITR-138（[jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)） のトレース計数を確認した。今回の 4 件は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean)・[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の命題と TS の実行試験を照合した。Tier 2 全体の網羅性、製品 C++、実機の検証は未完了。
 
+## M2　SHM 同期構成で対応済み
+
+同じタスクが yield せず返却・再確保しても、保持した生ビューから新しい割当ての値を読めた。TS では生ビューを公開せず、失効した写像が同一所有者への再発行で復活しないようにした。参照カウンタは使わない。同期構成の前提は [runtime_memory.md](docs/components/tier2_runtime/runtime_memory.md) §7.2、検証範囲は [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-40、41 を参照。HAL バッファの権限設計は対象外。
+
 ## 未対応
-
-### M2　残存参照がある領域と番号の再利用
-
-LoanPool.no_reuse、last_recovers（[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean)） と 共有メモリ試験（[runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md)） の TEST-MEM-36〜38 に対応する。
-
-- **TS 単体で再現**　返却した SHM のビューを保持しても同じ領域を再確保できた。freeShared（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） は領域とスロットを同時に空きへ戻す。参照が残る状態を表す処理がない。
-- **完了条件**　返却時に新規アクセスを閉じる。まだ使える参照がある間は領域と番号を再貸与せず、最後の参照終了で一度だけ回収する。IPC 移譲を挟んだ場合と重複通知も確認する。M1 の初期化だけでは旧ビューからの書込みが残る。
 
 ### M3　世代巡回で旧ハンドルが現貸与を解放できる
 
@@ -43,7 +40,7 @@ Reuse.indistinguishable、old_view_closed（[LoanReuse.lean](experiments/lean4/F
 - **TS 単体で再現**　既定の RuntimeMemory（[memory.ts](experiments/tssim/src/tier2_runtime/memory.ts)） で現在タスクを 1 に固定する。8 B を確保して最初のハンドルを保存し、返却と再確保を 65,535 回繰り返す。新旧ともに 65537 となり、旧値での `releaseShared` が成功し、現貸与の `claimShared` が失敗した。
 - **完了条件**　同一主体・同一番号でも古い借用から現貸与を操作できないことを確認する。割当て実体を保持する IPC の TEST-MEM-34（[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts)） に加え、直接の参照・返却・再移譲を対象にする。番号だけで新旧を判定する前提を置かない。
 
-M2・M3 は Bun でメモリ部品を直接呼び出した結果。ゲストからの到達性と実機での挙動は未確認。
+M3 は Bun でメモリ部品を直接呼び出した結果。ゲストからの到達性と実機での挙動は未確認。
 
 ## 実装経路の確認待ち
 

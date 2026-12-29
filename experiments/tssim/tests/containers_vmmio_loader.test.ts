@@ -1,4 +1,4 @@
-import { sharedSource } from "./shm_fixture.ts";
+import { mappedMemory, sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -13,7 +13,7 @@ import {
 } from "../src/tier1_core/containers.ts";
 import { TRAP_OWNER_MISMATCH } from "../src/tier2_runtime/execution_context.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
-import { bufferOps, LinearMemory, packStage3Pte, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
+import { bufferOps, type MemoryOps, LinearMemory, packStage3Pte, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import { findExportedFunc, findImport, loadWasmModule, lookupByFileOffset } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
@@ -690,14 +690,15 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
 test("restoring a multi-page loan reserves its range and a full table rejects HAL without mutation", () => {
   const mem = new VmmioSpace(1, 1, 3, 32);
   const bytes = new Uint8Array(6000);
-  const base = mem.allocAndMapShm(1, sharedSource(bytes, () => 7))!;
+  const source = sharedSource(bytes, () => 7);
+  const base = mem.allocAndMapShm(1, source)!;
   assert.equal(base, 0xe0000000);
   const restore = mem.captureSharedMapping(1)!;
   mem.unmapShared(1);
   assert.equal(mem.allocAndMapShm(2, sharedSource(new Uint8Array(1), () => 8)), base);
-  assert.equal(restore(), false);
+  assert.equal(restore(source), false);
   mem.unmapShared(2);
-  assert.ok(restore());
+  assert.ok(restore(source));
   assert.equal(mem.allocAndMapShm(2, sharedSource(new Uint8Array(1), () => 8)), base + 8192);
   assert.equal(mem.mapHalBuffer(0xd0000000, new Uint8Array(1), () => 7), false);
   assert.ok(mem.storeU8(base + 5999, 42, 7).ok);
@@ -709,19 +710,22 @@ test("restoring a multi-page loan reserves its range and a full table rejects HA
 test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both endpoints first", () => {
   const mappings = new VmmioMappings(6, 32, 4, 32);
   const mem = new VmmioSpace(new LinearMemory(1, 1), mappings);
-  const addr = 0xe000_0000;
+  const addr = 0xf000_0000;
   const bytes = new Uint8Array(6);
-  assert.ok(mem.mapShared(addr, 1, sharedSource(bytes, () => 7)));
-  const binding = mappings.memory[1]!;
   const calls: string[] = [];
-  mappings.memory[1] = { ...binding, ops: {
+  const ops = {
+    ...bufferOps,
     bulk: {
-      read(...args) { calls.push("r"); return binding.ops.bulk!.read(...args); },
-      write(...args) { calls.push("w"); binding.ops.bulk!.write(...args); },
+      read(...args) { calls.push("r"); return bufferOps.bulk!.read(...args); },
+      write(...args) { calls.push("w"); bufferOps.bulk!.write(...args); },
     },
-    read(...args) { calls.push("r"); return binding.ops.read(...args); },
-    write(...args) { calls.push("w"); binding.ops.write(...args); },
-  } };
+    read(...args) { calls.push("r"); return bufferOps.read(...args); },
+    write(...args) { calls.push("w"); bufferOps.write(...args); },
+  } satisfies MemoryOps;
+  assert.ok(mem.registerPassthrough(addr, {
+    mode: "exclusive", bytes, ops, rights: { read: true, write: true },
+  }, () => 7).ok);
+  assert.ok(mem.lendPassthrough({ read: true, write: true }));
   assert.ok(mem.storeU32(addr, 0x04030201, 7).ok);
   for (let i = 0; i < 2; i++) assert.deepEqual(mem.loadU32(addr, 7), { ok: true, value: 0x04030201 });
   assert.equal(mem.tlbHits, 2);
@@ -732,9 +736,12 @@ test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both en
   assert.deepEqual(calls, ["w", "r", "r"]);
   assert.ok(mem.transferVdma(addr + 2, addr, 4, 7).ok);
   assert.deepEqual([...bytes], [1, 2, 1, 2, 3, 4]);
-  assert.ok(mem.transferVdma(addr, addr + 4, 4, 7).ok);
+  // SHM allows a padded read. Passthrough requires an exact in-range span.
+  const shm = 0xe000_0000;
+  assert.ok(mem.mapShared(shm, 1, sharedSource(bytes, () => 7)));
+  assert.ok(mem.transferVdma(addr, shm + 4, 4, 7).ok);
   assert.deepEqual([...bytes], [3, 4, 0, 0, 3, 4]);
-  assert.equal(calls.join(""), "wrrrwrw");
+  assert.equal(calls.join(""), "wrrrww");
 });
 
 test("Passthrough register: one aligned access, no scalar fallback for bulk", () => {
@@ -819,7 +826,7 @@ test("TEST-LOAD-30: imported and defined functions share one index limit", () =>
 
 test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC handoff", () => {
   for (const size of [100, 4096, 4097, 8292]) {
-    const memory = new RuntimeMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
+    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
     const mappings = new VmmioMappings(4, 32, 1, 4);
     const space = new VmmioSpace(new LinearMemory(1, 1), mappings);
     const base = 0xe0000000;
@@ -828,11 +835,12 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     memory.onUnmapShared = id => space.unmapShared(id);
     const block = memory.allocateShared(1, size);
     assert.ok(block.ok);
+    assert.equal(block.value.sizeBytes, size);
     const { handle, baseAddress } = block.value;
     const id = handle & 0xffff;
     function checkMapping(owner: number): void {
       assert.equal(mappings.ptes.size, pages);
-      assert.equal(mappings.memory[id]?.bytes.length, size);
+
       for (let i = 0; i < pages; i++) {
         const word = mappings.ptes.find((base >>> 12) + i);
         assert.ok(word !== undefined);
@@ -859,7 +867,157 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     }
     assert.ok(memory.releaseShared(2, claimed.value.handle).ok);
     assert.equal(mappings.ptes.size, 0);
-    assert.equal(mappings.memory[id], undefined);
+    assert.equal(memory.sharedMapping(id), null);
     assert.equal(space.shmAllocator.findConsecutive(4), 0);
+  }
+});
+
+test("TEST-MEM-40: return closes retained translations before notification and permits immediate reuse", () => {
+  const base = 0xe000_0000;
+  for (const end of ["release", "exit", "cancel"] as const) {
+    const memory = mappedMemory({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
+      shmPoolBytes: 4104, maxShmBlocks: 1, maxShmPages: 2 });
+    const tables = new VmmioMappings(2, 32, 1, 2);
+    const space = new VmmioSpace(new LinearMemory(1, 1), tables);
+    assert.equal("getSharedBytes" in memory, false);
+    assert.equal("memory" in tables || "tlbEntries" in tables, false);
+    // Keep a second translation domain, including a TLB hit, outside the unmap callback.
+    const stale = new VmmioSpace(1, 1);
+    memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
+    memory.onUnmapShared = id => space.unmapShared(id);
+    const first = memory.allocateShared(1, 4097);
+    assert.ok(first.ok);
+    const { handle, baseAddress } = first.value;
+    const old = memory.sharedMapping(handle);
+    assert.ok(old);
+    const restore = space.captureSharedMapping(handle);
+    assert.ok(restore);
+    assert.ok(stale.mapShared(base, handle, memory));
+    assert.ok(stale.storeU8(base + 4096, 42, 1).ok);
+    assert.deepEqual(stale.loadU8(base + 4096, 1), { ok: true, value: 42 });
+    assert.equal(stale.tlbHits, 1);
+    let notices = 0;
+    memory.onUnmapPage = id => {
+      notices++;
+      assert.equal(memory.readSharedOwner(id), null);
+      assert.equal(memory.sharedMapping(id), null);
+      assert.equal(memory.claimShared(1, handle).ok, false);
+      assert.equal(stale.storeU8(base + 4096, 9, 1).ok, false);
+      assert.equal(tables.ptes.size, 0);
+    };
+    if (end === "release") assert.ok(memory.releaseShared(1, handle).ok);
+    if (end === "exit") memory.reclaimTaskResources(1);
+    if (end === "cancel") assert.ok(memory.lendShared(1, handle).recover(false, null));
+    assert.equal(notices, 1);
+    const next = memory.allocateShared(1, 4097);
+    assert.ok(next.ok);
+    assert.equal(next.value.baseAddress, baseAddress);
+    assert.equal(next.value.handle & 0xffff, handle & 0xffff);
+    assert.deepEqual(space.loadU8(base + 4096, 1), { ok: true, value: 0 });
+    assert.ok(space.storeU8(base + 4096, 56, 1).ok);
+    assert.equal(stale.loadU8(base + 4096, 1).ok, false);
+    assert.equal(stale.storeU8(base, 9, 1).ok, false);
+    assert.equal(stale.transferVdma(0, base + 4096, 1, 1).ok, false);
+    assert.equal(stale.transferVdma(base, 0, 1, 1).ok, false);
+    assert.equal(stale.mapShared(base, handle, { sharedMapping: () => old }), false);
+    assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 0 });
+    assert.deepEqual(space.loadU8(base + 4096, 1), { ok: true, value: 56 });
+    space.unmapShared(next.value.handle);
+    assert.equal(restore(memory), false);
+    assert.equal(tables.ptes.size, 0);
+  }
+});
+
+test("TEST-MEM-40: IPC cancellation restores permissions with a fresh grant to the same owner", () => {
+  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
+  const space = new VmmioSpace(1, 1);
+  const stale = new VmmioSpace(1, 1);
+  const base = 0xe000_1000;
+  const first = memory.allocateShared(1, 8);
+  assert.ok(first.ok);
+  const { handle } = first.value;
+  assert.ok(space.mapShared(base, handle, memory, { read: true, write: false }));
+  assert.ok(stale.mapShared(base, handle, memory));
+  assert.ok(stale.storeU8(base, 42, 1).ok);
+  memory.captureSharedMapping = id => {
+    const restore = space.captureSharedMapping(id);
+    return restore && (() => restore(memory));
+  };
+  memory.onUnmapShared = id => space.unmapShared(id);
+  const loan = memory.lendShared(1, handle);
+  assert.equal(stale.loadU8(base, 1).ok, false);
+  assert.ok(memory.grantShared(2, handle).ok);
+  assert.ok(loan.recover(true, 2));
+  assert.equal(stale.storeU8(base, 0, 1).ok, false);
+  assert.equal(stale.loadU8(base, 1).ok, false);
+  assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 42 });
+  assert.deepEqual(space.storeU8(base, 0, 1), { ok: false, error: "access_violation" });
+});
+
+test("TEST-MEM-40: a driver cannot carry an SHM transfer across return, even on exception", () => {
+  const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
+  const space = new VmmioSpace(1, 1);
+  const base = 0xe000_0000;
+  const port = 0xf000_0000;
+  const target = new Uint8Array(4);
+  const deferred: (() => void)[] = [];
+  let fail = false;
+  assert.ok(space.registerPassthrough(port, {
+    mode: "shared", bytes: target, rights: { read: false, write: true },
+    ops: { ...bufferOps, bulk: {
+      read: bufferOps.bulk!.read,
+      write(ctx, off, copy, len) {
+        const apply = () => copy(ctx.subarray(off, off + len));
+        deferred.push(apply);
+        if (fail) throw new Error("device failure");
+        apply();
+      },
+    } },
+  }).ok);
+  memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
+  memory.onUnmapShared = id => space.unmapShared(id);
+  const a = memory.allocateShared(1, 4);
+  assert.ok(a.ok);
+  assert.ok(space.storeU32(base, 0x04030201, 1).ok);
+  assert.ok(space.transferVdma(port, base, 4, 1).ok);
+  assert.deepEqual([...target], [1, 2, 3, 4]);
+  fail = true;
+  assert.throws(() => space.transferVdma(port, base, 4, 1), /device failure/);
+  assert.ok(memory.releaseShared(1, a.value.handle).ok);
+  assert.ok(memory.allocateShared(1, 4).ok);
+  assert.ok(space.storeU32(base, 0x55555555, 1).ok);
+  assert.equal(deferred.length, 2);
+  for (const apply of deferred) assert.throws(apply, /already completed/);
+  assert.deepEqual([...target], [1, 2, 3, 4]);
+});
+
+test("TEST-MEM-40: a reentrant driver cannot finish a transfer on a replacement SHM grant", () => {
+  for (const readDevice of [true, false]) {
+    const memory = mappedMemory(DEFAULT_SYSTEM_CONFIG);
+    const space = new VmmioSpace(1, 1);
+    const base = 0xe000_0000;
+    const port = 0xf000_0000;
+    const device = new Uint8Array(4).fill(17);
+    memory.onMapPage = id => assert.equal(space.allocAndMapShm(id, memory), base);
+    memory.onUnmapShared = id => space.unmapShared(id);
+    const block = memory.allocateShared(1, 4);
+    assert.ok(block.ok);
+    const { handle } = block.value;
+    const replace = () => {
+      assert.ok(memory.releaseShared(1, handle).ok);
+      assert.ok(memory.allocateShared(1, 4).ok);
+      assert.ok(space.storeU32(base, 42, 1).ok);
+    };
+    assert.ok(space.registerPassthrough(port, {
+      mode: "shared", bytes: device, rights: { read: true, write: true },
+      ops: { ...bufferOps, bulk: {
+        read(ctx) { replace(); return ctx; },
+        write(ctx, _offset, copy) { replace(); copy(ctx); },
+      } },
+    }).ok);
+    const [dst, src] = readDevice ? [base, port] as const : [port, base] as const;
+    assert.throws(() => space.transferVdma(dst, src, 4, 1), /SHM grant changed/);
+    assert.deepEqual(space.loadU32(base, 1), { ok: true, value: 42 });
+    assert.deepEqual([...device], [17, 17, 17, 17]);
   }
 });

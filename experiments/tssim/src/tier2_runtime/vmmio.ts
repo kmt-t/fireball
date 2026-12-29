@@ -51,10 +51,12 @@ export type MemoryTrap =
 
 export const HAL_DYNAMIC_BASE = 0xd000_0000;
 
-// Only bulk-capable resources may lend a temporary real prefix.
+// A driver may consume a prefix synchronously. Its backing never crosses the
+// write callback boundary, even for an unaligned SHM source (TEST-MEM-40).
+type CopyPrefix = (destination: Uint8Array) => void;
 interface BulkOps {
   readonly read: (ctx: Uint8Array, offset: number, length: number) => Uint8Array;
-  readonly write: (ctx: Uint8Array, offset: number, prefix: Uint8Array, length: number) => void;
+  readonly write: (ctx: Uint8Array, offset: number, copy: CopyPrefix, length: number) => void;
 }
 
 // Trusted host leaves. Scalar values are unsigned bit patterns (bigint for 64 bits).
@@ -65,10 +67,9 @@ export interface MemoryOps {
   readonly bulk?: BulkOps;
 }
 
-function writePrefix(ctx: Uint8Array, offset: number, prefix: Uint8Array, length: number) {
-  const dst = ctx.subarray(offset, offset + length);
-  // TypedArray.set copies overlapping views as memmove before zeroing the tail.
-  dst.set(prefix.subarray(0, dst.length));
+function writePrefix(dst: Uint8Array, prefix: Uint8Array) {
+  // memmove before zeroing the tail. A destination override must not receive the view.
+  Uint8Array.prototype.set.call(dst, prefix.subarray(0, dst.length));
   if (prefix.length < dst.length) dst.fill(0, prefix.length);
 }
 
@@ -76,7 +77,9 @@ const bulkOps: BulkOps = Object.freeze({
   read(ctx: Uint8Array, offset: number, length: number) {
     return ctx.subarray(offset, offset + length);
   },
-  write: writePrefix,
+  write(ctx: Uint8Array, offset: number, copy: CopyPrefix, length: number) {
+    copy(ctx.subarray(offset, offset + length));
+  },
 });
 
 const scalarOps: MemoryOps = Object.freeze({
@@ -119,13 +122,33 @@ export interface PassthroughResource {
   readonly ops?: MemoryOps;
 }
 
-/** Only the allocator supplies the backing. Callers select a whole block by handle. */
+/** Opaque to the caller. Only this module can bind the physical bytes to a PTE. */
+interface SharedBacking {
+  readonly bytes: Uint8Array;
+  readonly allocation: object;
+  readonly readOwner: () => TaskId | null;
+}
+
+let backingOf: (mapping: SharedMapping) => SharedBacking;
+
+export class SharedMapping {
+  readonly #backing: SharedBacking;
+
+  constructor(bytes: Uint8Array, allocation: object, readOwner: () => TaskId | null) {
+    this.#backing = { bytes, allocation, readOwner };
+  }
+
+  static {
+    backingOf = mapping => mapping.#backing;
+  }
+}
+
 export interface SharedMappingSource {
-  getSharedBytes(handle: number): Uint8Array | null;
-  readSharedOwner(handle: number): TaskId | null;
+  sharedMapping(handle: number): object | null;
 }
 
 interface MemoryBinding {
+  readonly allocation?: object;
   readonly loanLimit?: number;
   readonly firstVpn: number;
   readonly bytes: Uint8Array;
@@ -145,8 +168,14 @@ function blockOffset(page: Translation, addr: number): number {
 
 interface Endpoint {
   readonly ops: BulkOps;
+  readonly shared?: Translation;
   readonly bytes: Uint8Array;
   readonly offset: number;
+}
+
+function checkSharedEndpoint(endpoint: Endpoint, caller?: TaskId): void {
+  const page = endpoint.shared;
+  if (page) assert.equal(page.binding.readOwner!(page.word >>> 20), caller, "SHM grant changed during bulk transfer");
 }
 
 export function packStage3Pte(id: number, page: number, perms: number, owner: number): number {
@@ -266,16 +295,28 @@ export class LinearMemory extends WebAssembly.Memory {
   }
 }
 
+// TEST-MEM-40: a retained table entry would bypass the owner check after reuse.
+interface BindingTables {
+  readonly memory: (MemoryBinding | undefined)[];
+  readonly tlbEntries: (Translation | undefined)[];
+}
+
+let bindingsOf: (mappings: VmmioMappings) => BindingTables;
+
 /** One translation and device domain for the lifetime of the vSoC. */
 export class VmmioMappings {
+  readonly #bindings: BindingTables;
+
+  static {
+    bindingsOf = mappings => mappings.#bindings;
+  }
+
   readonly ipcr?: RegisterReader;
   readonly virq?: RegisterReader;
   vdmaHandler?: VdmaHandler;
   readonly ptes: MutableFlatMapStorage<number>;
   readonly tlbVpns: Int32Array;
-  readonly tlbEntries: (Translation | undefined)[];
   readonly tlbMask: number;
-  readonly memory: (MemoryBinding | undefined)[];
   readonly maxShmHandles: number;
   allowedRanges: readonly MmioAddressRange[] | null = null;
   guestRamSizeLimit = 0x8000_0000;
@@ -292,12 +333,14 @@ export class VmmioMappings {
     assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
     this.ptes = new MutableFlatMapStorage<number>(maxPtes);
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
-    this.tlbEntries = new Array<Translation | undefined>(tlbSize).fill(undefined);
     this.tlbMask = tlbSize - 1;
     // ID 0 is the sole HAL loan. SHM uses its allocator slot; remaining IDs name platform resources.
     assert.ok(Number.isInteger(maxShmHandles) && maxShmHandles >= 0 && maxShmHandles < 4096);
     this.maxShmHandles = maxShmHandles;
-    this.memory = new Array<MemoryBinding | undefined>(maxShmHandles + 1).fill(undefined);
+    this.#bindings = {
+      memory: new Array<MemoryBinding | undefined>(maxShmHandles + 1).fill(undefined),
+      tlbEntries: new Array<Translation | undefined>(tlbSize).fill(undefined),
+    };
     this.shmAllocator = new ShmVirtualAddressAllocator(maxShmPages);
   }
 
@@ -306,6 +349,7 @@ export class VmmioMappings {
 /** A module binding selects only the Stage 1 backing. */
 export class VmmioSpace {
   private readonly mappings: VmmioMappings;
+  readonly #bindings: BindingTables;
   private readonly _wasmMemory: LinearMemory;
 
   constructor(memory: LinearMemory, mappings: VmmioMappings);
@@ -322,6 +366,7 @@ export class VmmioSpace {
         ? new LinearMemory(Math.max(0, Math.min(initialPages, limit)), limit) : initialPages;
       this.mappings = new VmmioMappings(maxPtes, tlbSize, maxShmHandles, maxShmPages);
     }
+    this.#bindings = bindingsOf(this.mappings);
   }
 
   get wasmMemory(): LinearMemory { return this._wasmMemory; }
@@ -339,7 +384,7 @@ export class VmmioSpace {
   }
 
   mapHalBuffer(guestBase: number, bytes: Uint8Array, current: () => TaskId | null): boolean {
-    if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.mappings.memory[0]) return false;
+    if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.#bindings.memory[0]) return false;
     return this.lendDevice(0, guestBase, bytes, bufferOps, packPerms(), packPerms(), current);
   }
 
@@ -367,23 +412,23 @@ export class VmmioSpace {
                       current?: () => TaskId | null): Result<void, MemoryTrap> {
     const { bytes, rights, mode, ops = scalarOps } = resource;
     const id = this.platformId;
-    if (this.mappings.memory[id] || id >= 4096 || (base >>> 28) !== FC_PASSTHROUGH ||
+    if (this.#bindings.memory[id] || id >= 4096 || (base >>> 28) !== FC_PASSTHROUGH ||
         (ops.fixedWidth && bytes.byteOffset % ops.fixedWidth !== 0) ||
         !this.isAllowedAddress(base, bytes.length)) return err("access_violation");
     const limit = deviceFlags(rights);
     if (mode === "shared") {
-      return this.install(id, base, bytes, false, limit, 0, undefined, ops)
+      return this.#install(id, base, bytes, false, limit, 0, undefined, ops)
         ? ok(undefined) : err("oob_access");
     }
-    if (mode !== "exclusive" || !current || !this.canInstall(id, base, bytes, 0)) return err("access_violation");
+    if (mode !== "exclusive" || !current || !this.#canInstall(id, base, bytes, 0)) return err("access_violation");
     // Keep the static binding, but publish no PTE until the platform lends it.
-    this.mappings.memory[id] = { firstVpn: base >>> 12, bytes, ops, padded: false, loanLimit: limit, readOwner: current };
+    this.#bindings.memory[id] = { firstVpn: base >>> 12, bytes, ops, padded: false, loanLimit: limit, readOwner: current };
     return ok(undefined);
   }
 
   lendPassthrough(rights: DeviceRights): boolean {
     const id = this.platformId;
-    const b = this.mappings.memory[id];
+    const b = this.#bindings.memory[id];
     if (!b?.readOwner || b.loanLimit === undefined) return false;
     const base = b.firstVpn * VMMIO_PAGE_SIZE;
     return this.isAllowedAddress(base, b.bytes.length) &&
@@ -391,7 +436,7 @@ export class VmmioSpace {
   }
 
   returnPassthrough(): boolean {
-    const owner = this.mappings.memory[this.platformId]?.readOwner?.(this.platformId);
+    const owner = this.#bindings.memory[this.platformId]?.readOwner?.(this.platformId);
     return !!owner && this.endDeviceLoan(this.platformId, owner);
   }
 
@@ -406,11 +451,11 @@ export class VmmioSpace {
     const owner = current(id);
     if (!owner || (flags & ~limit) || !(flags & (PTE_READ | PTE_WRITE)) ||
         this.mappings.ptes.find(base >>> 12) !== undefined) return false;
-    return this.install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
+    return this.#install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
   }
 
   private endDeviceLoan(id: number, owner: TaskId): boolean {
-    const b = this.mappings.memory[id];
+    const b = this.#bindings.memory[id];
     if (!owner || b?.loanLimit === undefined) return false;
     const word = this.mappings.ptes.find(b.firstVpn);
     if (word === undefined || (word >>> 20) !== id || (word & 255) !== owner) return false;
@@ -418,7 +463,7 @@ export class VmmioSpace {
     return true;
   }
 
-  private canInstall(id: number, base: number, bytes: Uint8Array, previous: number): boolean {
+  #canInstall(id: number, base: number, bytes: Uint8Array, previous: number): boolean {
     const { ptes } = this.mappings;
     const first = base >>> 12;
     const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
@@ -432,20 +477,22 @@ export class VmmioSpace {
     return true;
   }
 
-  private install(id: number, base: number, bytes: Uint8Array, padded: boolean, perms: number,
-                  owner: number, readOwner?: MemoryBinding["readOwner"], ops: MemoryOps = bufferOps, loanLimit?: number): boolean {
-    const { ptes, memory } = this.mappings;
+  #install(id: number, base: number, bytes: Uint8Array, padded: boolean, perms: number,
+                  owner: number, readOwner?: MemoryBinding["readOwner"], ops: MemoryOps = bufferOps,
+                  loanLimit?: number, allocation?: object): boolean {
+    const { ptes } = this.mappings;
+    const { memory } = this.#bindings;
     const first = base >>> VMMIO_PAGE_SHIFT;
     const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
     const old = memory[id];
     const previous = old && loanLimit === undefined ? Math.ceil(old.bytes.length / VMMIO_PAGE_SIZE) : 0;
-    if (!Number.isInteger(owner) || owner < 0 || owner >= 255 || !this.canInstall(id, base, bytes, previous)) return false;
+    if (!Number.isInteger(owner) || owner < 0 || owner >= 255 || !this.#canInstall(id, base, bytes, previous)) return false;
     if (readOwner && loanLimit === undefined) {
       if (old && (first !== old.firstVpn || previous !== count)) return false;
       if (!old && !this.shmAllocator.reserve(first - 0xe0000, count)) return false;
     }
     if (previous) this.removeBinding(id);
-    if (!old || previous) memory[id] = { firstVpn: first, bytes, ops, padded, readOwner, loanLimit };
+    if (!old || previous) memory[id] = { firstVpn: first, bytes, ops, padded, readOwner, loanLimit, allocation };
     for (let i = 0; i < count; i++) {
       assert.ok(ptes.insert(first + i, packStage3Pte(id, i, perms, owner)));
       this.invalidateVpn(first + i);
@@ -454,18 +501,18 @@ export class VmmioSpace {
   }
 
   private removeBinding(id: number, keep = false): void {
-    const binding = this.mappings.memory[id];
+    const binding = this.#bindings.memory[id];
     if (!binding) return;
     for (let off = 0; off < binding.bytes.length; off += VMMIO_PAGE_SIZE) {
       const vpn = binding.firstVpn + off / VMMIO_PAGE_SIZE;
       this.invalidateVpn(vpn);
       this.mappings.ptes.remove(vpn);
     }
-    if (!keep) this.mappings.memory[id] = undefined;
+    if (!keep) this.#bindings.memory[id] = undefined;
   }
 
   allocAndMapShm(handle: number, source: SharedMappingSource, perms?: PtePermissions): number | null {
-    return this.installShared(undefined, handle, source, perms);
+    return this.#installShared(undefined, handle, source, perms);
   }
 
   get pageCount(): number {
@@ -493,66 +540,73 @@ export class VmmioSpace {
     const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
     if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
       this.mappings.tlbVpns[idx] = -1;
-      this.mappings.tlbEntries[idx] = undefined;
+      this.#bindings.tlbEntries[idx] = undefined;
     }
   }
 
-  private lookupPte(vpn: number): Translation | undefined {
+  #lookupPte(vpn: number): Translation | undefined {
     const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
     if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
       this.mappings.tlbHits += 1;
-      return this.mappings.tlbEntries[idx];
+      return this.#bindings.tlbEntries[idx];
     }
     this.mappings.tlbMisses += 1;
     const word = this.mappings.ptes.find(vpn);
     if (word === undefined) return undefined;
-    const binding = this.mappings.memory[word >>> 20];
+    const binding = this.#bindings.memory[word >>> 20];
     const page = (word >>> 12) & 255;
     const offset = page * VMMIO_PAGE_SIZE;
     if (!binding || binding.firstVpn + page !== vpn || offset >= binding.bytes.length) return undefined;
     // Cache the binding itself (operations and context), never the current data.
     const entry = { word, binding };
     this.mappings.tlbVpns[idx] = vpn;
-    this.mappings.tlbEntries[idx] = entry;
+    this.#bindings.tlbEntries[idx] = entry;
     return entry;
   }
 
   mapShared(guestBase: number, handle: number, source: SharedMappingSource, perms?: PtePermissions): boolean {
-    return this.installShared(guestBase, handle, source, perms) !== null;
+    return this.#installShared(guestBase, handle, source, perms) !== null;
   }
 
-  private installShared(base: number | undefined, handle: number, source: SharedMappingSource,
-                        perms?: PtePermissions): number | null {
+  #installShared(base: number | undefined, handle: number, source: SharedMappingSource,
+                 perms?: PtePermissions, previous?: { allocation: object; owner: number }): number | null {
     const id = handle & 0xffff;
     if (!id || id > this.mappings.maxShmHandles) return null;
-    const bytes = source.getSharedBytes(handle);
-    const owner = source.readSharedOwner(handle);
-    if (!bytes?.length || !owner) return null;
+    const mapping = source.sharedMapping(handle);
+    if (!mapping) return null;
+    assert.ok(mapping instanceof SharedMapping);
+    const { bytes, allocation, readOwner } = backingOf(mapping);
+    const owner = readOwner();
+    if (!bytes.length || !owner) return null;
+    if (previous && (allocation !== previous.allocation || owner !== previous.owner || this.#bindings.memory[id])) return null;
     if (base === undefined) {
       const start = this.shmAllocator.findConsecutive(Math.ceil(bytes.length / VMMIO_PAGE_SIZE));
       if (start === null) return null;
       base = ShmVirtualAddressAllocator.vpageToAddr(start);
     }
     if (base !== (base >>> 0) || (base >>> 28) !== FC_SHM) return null;
-    return this.install(id, base, bytes, true, packPerms(perms), owner,
-      slot => source.readSharedOwner(slot)) ? base : null;
+    return this.#install(id, base, bytes, true, packPerms(perms), owner, readOwner,
+      bufferOps, undefined, allocation) ? base : null;
   }
 
-  captureSharedMapping(handle: number): (() => boolean) | undefined {
+  captureSharedMapping(handle: number): ((source: SharedMappingSource) => boolean) | undefined {
     const id = handle & 0xffff;
     if (!id || id > this.mappings.maxShmHandles) return undefined;
-    const binding = this.mappings.memory[id];
-    if (!binding?.readOwner) return undefined;
+    const binding = this.#bindings.memory[id];
+    if (!binding?.allocation) return undefined;
+    const base = binding.firstVpn * VMMIO_PAGE_SIZE;
     const word = this.mappings.ptes.find(binding.firstVpn)!;
-    return () => !this.mappings.memory[id] && binding.readOwner!(id) === (word & 255) &&
-      this.install(id, binding.firstVpn * VMMIO_PAGE_SIZE, binding.bytes, true,
-        (word >>> 8) & 15, word & 255, binding.readOwner);
+    const previous = { allocation: binding.allocation, owner: word & 255 };
+    const flags = (word >>> 8) & 15;
+    const perms = { read: !!(flags & PTE_READ), write: !!(flags & PTE_WRITE), exec: !!(flags & PTE_EXEC) };
+    // TEST-MEM-33: reacquire the current issuance only after the sender gets ownership back.
+    return source => this.#installShared(base, id, source, perms, previous) !== null;
   }
 
   unmapShared(shmHandle: number): void {
     const id = shmHandle & 0xffff;
     if (!id || id > this.mappings.maxShmHandles) return;
-    const b = this.mappings.memory[id];
+    const b = this.#bindings.memory[id];
     if (!b) return;
     this.removeBinding(id);
     this.shmAllocator.freeConsecutive(b.firstVpn - 0xe0000, Math.ceil(b.bytes.length / VMMIO_PAGE_SIZE));
@@ -593,7 +647,7 @@ export class VmmioSpace {
     return ok(width === 4 ? word : (word >>> ((offset & 3) * 8)) & 0xff);
   }
 
-  private resolveCheckedVmmio(
+  #resolveCheckedVmmio(
     addr: number,
     width: number,
     isWrite: boolean,
@@ -609,7 +663,7 @@ export class VmmioSpace {
     if (vpn !== endVpn) return err("oob_access");
     // Only loadU8 and loadU32 can read a static page.
     if (fc === FC_STATIC_DEVICE) return err(this.staticPage(uaddr) ? "access_violation" : "unregistered_page");
-    const page = this.lookupPte(vpn);
+    const page = this.#lookupPte(vpn);
     if (!page) return err("unregistered_page");
     const owner = page.word & 255;
     const perms = (page.word >>> 8) & 15;
@@ -622,12 +676,12 @@ export class VmmioSpace {
     return ok(page);
   }
 
-  private readScalar(page: Translation, addr: number, width: number): number | bigint {
+  #readScalar(page: Translation, addr: number, width: number): number | bigint {
     const { ops, bytes } = page.binding;
     return ops.read(bytes, blockOffset(page, addr), width);
   }
 
-  private writeScalar(page: Translation, addr: number, width: number, value: number | bigint): void {
+  #writeScalar(page: Translation, addr: number, width: number, value: number | bigint): void {
     const { ops, bytes } = page.binding;
     ops.write(bytes, blockOffset(page, addr), width, value);
   }
@@ -639,9 +693,9 @@ export class VmmioSpace {
       return r.ok ? ok(this.wasmMemory.bytes[r.value]!) : r;
     }
     if ((uaddr >>> 28) === FC_STATIC_DEVICE) return this.readStatic(addr, 1);
-    const res = this.resolveCheckedVmmio(addr, 1, false, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 1, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(Number(this.readScalar(res.value, uaddr, 1)));
+    return ok(Number(this.#readScalar(res.value, uaddr, 1)));
   }
 
   storeU8(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -652,9 +706,9 @@ export class VmmioSpace {
       this.wasmMemory.bytes[r.value] = val & 0xff;
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(addr, 1, true, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 1, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 1, val & 0xff);
+    this.#writeScalar(res.value, uaddr, 1, val & 0xff);
     return ok(undefined);
   }
 
@@ -664,9 +718,9 @@ export class VmmioSpace {
       const r = this.checkRamRange(addr, 2);
       return r.ok ? ok(this.wasmMemory.view.getUint16(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(addr, 2, false, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 2, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(Number(this.readScalar(res.value, uaddr, 2)));
+    return ok(Number(this.#readScalar(res.value, uaddr, 2)));
   }
 
   storeU16(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -677,9 +731,9 @@ export class VmmioSpace {
       this.wasmMemory.view.setUint16(r.value, val & 0xffff, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(addr, 2, true, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 2, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 2, val & 0xffff);
+    this.#writeScalar(res.value, uaddr, 2, val & 0xffff);
     return ok(undefined);
   }
 
@@ -691,10 +745,10 @@ export class VmmioSpace {
       return ok(this.wasmMemory.view.getUint32(uaddr, true));
     }
     if ((uaddr >>> 28) === FC_STATIC_DEVICE) return this.readStatic(addr, 4);
-    const resolved = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
+    const resolved = this.#resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
-    return ok(Number(this.readScalar(pte, uaddr, 4)));
+    return ok(Number(this.#readScalar(pte, uaddr, 4)));
   }
 
   storeU32(addr: number, val: number, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -704,10 +758,10 @@ export class VmmioSpace {
       this.wasmMemory.view.setUint32(uaddr, val >>> 0, true);
       return ok(undefined);
     }
-    const resolved = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
+    const resolved = this.#resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!resolved.ok) return resolved;
     const pte = resolved.value;
-    this.writeScalar(pte, uaddr, 4, val >>> 0);
+    this.#writeScalar(pte, uaddr, 4, val >>> 0);
     return ok(undefined);
   }
 
@@ -717,9 +771,9 @@ export class VmmioSpace {
       const r = this.checkRamRange(addr, 8);
       return r.ok ? ok(this.wasmMemory.view.getBigUint64(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
-    return ok(BigInt(this.readScalar(res.value, uaddr, 8)));
+    return ok(BigInt(this.#readScalar(res.value, uaddr, 8)));
   }
 
   storeU64(addr: number, val: bigint, callerTaskId: TaskId | undefined): Result<void, MemoryTrap> {
@@ -730,9 +784,9 @@ export class VmmioSpace {
       this.wasmMemory.view.setBigUint64(r.value, BigInt.asUintN(64, val), true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
-    this.writeScalar(res.value, uaddr, 8, BigInt.asUintN(64, val));
+    this.#writeScalar(res.value, uaddr, 8, BigInt.asUintN(64, val));
     return ok(undefined);
   }
 
@@ -742,10 +796,10 @@ export class VmmioSpace {
       const r = this.checkRamRange(addr, 4);
       return r.ok ? ok(this.wasmMemory.view.getFloat32(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(addr, 4, false, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 4, false, callerTaskId);
     if (!res.ok) return res;
     const bits = new DataView(new ArrayBuffer(4));
-    bits.setUint32(0, Number(this.readScalar(res.value, uaddr, 4)), true);
+    bits.setUint32(0, Number(this.#readScalar(res.value, uaddr, 4)), true);
     return ok(bits.getFloat32(0, true));
   }
 
@@ -757,11 +811,11 @@ export class VmmioSpace {
       this.wasmMemory.view.setFloat32(r.value, val, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(addr, 4, true, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 4, true, callerTaskId);
     if (!res.ok) return res;
     const bits = new DataView(new ArrayBuffer(4));
     bits.setFloat32(0, val, true);
-    this.writeScalar(res.value, uaddr, 4, bits.getUint32(0, true));
+    this.#writeScalar(res.value, uaddr, 4, bits.getUint32(0, true));
     return ok(undefined);
   }
 
@@ -771,10 +825,10 @@ export class VmmioSpace {
       const r = this.checkRamRange(addr, 8);
       return r.ok ? ok(this.wasmMemory.view.getFloat64(r.value, true)) : r;
     }
-    const res = this.resolveCheckedVmmio(addr, 8, false, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 8, false, callerTaskId);
     if (!res.ok) return res;
     const bits = new DataView(new ArrayBuffer(8));
-    bits.setBigUint64(0, BigInt(this.readScalar(res.value, uaddr, 8)), true);
+    bits.setBigUint64(0, BigInt(this.#readScalar(res.value, uaddr, 8)), true);
     return ok(bits.getFloat64(0, true));
   }
 
@@ -786,11 +840,11 @@ export class VmmioSpace {
       this.wasmMemory.view.setFloat64(r.value, val, true);
       return ok(undefined);
     }
-    const res = this.resolveCheckedVmmio(addr, 8, true, callerTaskId);
+    const res = this.#resolveCheckedVmmio(addr, 8, true, callerTaskId);
     if (!res.ok) return res;
     const bits = new DataView(new ArrayBuffer(8));
     bits.setFloat64(0, val, true);
-    this.writeScalar(res.value, uaddr, 8, bits.getBigUint64(0, true));
+    this.#writeScalar(res.value, uaddr, 8, bits.getBigUint64(0, true));
     return ok(undefined);
   }
 
@@ -843,11 +897,11 @@ export class VmmioSpace {
   }
 
   private checkCopyEndpoint(addr: number, len: number, write: boolean, caller?: TaskId): Result<void, MemoryTrap> {
-    const end = this.resolveEndpoint(addr, len, write, caller);
+    const end = this.#resolveEndpoint(addr, len, write, caller);
     return end.ok ? ok(undefined) : end;
   }
 
-  private resolveEndpoint(addr: number, len: number, write: boolean, caller?: TaskId): Result<Endpoint, MemoryTrap> {
+  #resolveEndpoint(addr: number, len: number, write: boolean, caller?: TaskId): Result<Endpoint, MemoryTrap> {
     if (!Number.isSafeInteger(addr) || !Number.isSafeInteger(len) || len < 0 || addr + len > 0x1_0000_0000) {
       return err("oob_access");
     }
@@ -856,23 +910,41 @@ export class VmmioSpace {
       return r.ok ? ok({ ops: bulkOps, bytes: this.wasmMemory.bytes, offset: r.value }) : r;
     }
     if ((addr >>> 28) === FC_STATIC_DEVICE) return err("access_violation");
-    const page = this.resolveCheckedVmmio(addr, Math.max(len, 1), write, caller, true);
+    const page = this.#resolveCheckedVmmio(addr, Math.max(len, 1), write, caller, true);
     if (!page.ok) return page;
-    const { ops, bytes } = page.value.binding;
+    const { ops, bytes, allocation } = page.value.binding;
     if (!ops.bulk) return err("access_violation");
-    return ok({ ops: ops.bulk, bytes, offset: blockOffset(page.value, addr) });
+    return ok({ ops: ops.bulk, bytes, offset: blockOffset(page.value, addr), shared: allocation ? page.value : undefined });
   }
 
   transferVdma(dst: number, src: number, len: number, caller?: TaskId): Result<void, MemoryTrap> {
     if (dst < 0x8000_0000 && src < 0x8000_0000) return this.copyWithinRam(dst, src, len);
-    const d = this.resolveEndpoint(dst, len, true, caller);
+    const d = this.#resolveEndpoint(dst, len, true, caller);
     if (!d.ok) return d;
-    const s = this.resolveEndpoint(src, len, false, caller);
+    const s = this.#resolveEndpoint(src, len, false, caller);
     if (!s.ok) return s;
     if (len === 0) return ok(undefined);
-    const prefix = s.value.ops.read(s.value.bytes, s.value.offset, len);
-    d.value.ops.write(d.value.bytes, d.value.offset, prefix, len);
+    this.#copyEndpoints(d.value, s.value, len, caller);
     return ok(undefined);
+  }
+
+  #copyEndpoints(dst: Endpoint, src: Endpoint, len: number, caller?: TaskId): void {
+    let prefix: Uint8Array | undefined = src.ops.read(src.bytes, src.offset, len);
+    // The built-in buffer leaves cannot reenter. Check a custom driver's
+    // synchronous contract before touching SHM after a call into that driver.
+    if (src.ops !== bulkOps) checkSharedEndpoint(dst, caller);
+    try {
+      dst.ops.write(dst.bytes, dst.offset, target => {
+        assert.ok(prefix, "Bulk copy already completed");
+        if (dst.ops !== bulkOps) checkSharedEndpoint(src, caller);
+        const bytes = prefix;
+        prefix = undefined;
+        writePrefix(target, bytes);
+      }, len);
+      assert.ok(prefix === undefined, "Bulk write must complete synchronously");
+    } finally {
+      prefix = undefined;
+    }
   }
 
   fillRam(dst: number, val: number, len: number): Result<void, MemoryTrap> {

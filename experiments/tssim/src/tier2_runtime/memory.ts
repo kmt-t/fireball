@@ -30,6 +30,10 @@ export interface VmBinding {
   readonly taskId: TaskId;
 }
 
+/** Composition binds the trusted page mapper once. Its opaque result can be
+ * cached by callers, but never gives them a physical view. */
+type PageMapper = new (bytes: Uint8Array, allocation: object, owner: () => TaskId | null) => object;
+
 interface ShmSlot {
   readonly slotId: number;
   readonly baseAddress: number;
@@ -38,6 +42,7 @@ interface ShmSlot {
   ownerTask: TaskId; // FB_TASK_ID_FLIGHT (0xFF) means revoked/in-transit
   generation: number;
   active: boolean;
+  mapping?: object;
 }
 
 interface HostAllocSlot {
@@ -146,8 +151,9 @@ export class RuntimeMemory implements MemoryContract {
   readonly #byTask: (VmBinding | undefined)[];
   readonly #runtimeArenas: (RuntimeArenaSlot | undefined)[];
   readonly #currentRuntime: () => RuntimeBinding | undefined;
-  private readonly shmPool: CoalescingFreeListPool;
-  private readonly shmSlots: (ShmSlot | undefined)[];
+  readonly #pageMapper?: PageMapper;
+  readonly #shmPool: CoalescingFreeListPool;
+  readonly #shmSlots: (ShmSlot | undefined)[];
   private readonly freeShmSlots: number[] = [];
   private nextShmGeneration = 1;
   private readonly hostAllocs: (HostAllocSlot | undefined)[];
@@ -166,7 +172,9 @@ export class RuntimeMemory implements MemoryContract {
     config: SystemConfig,
     currentVm: () => VmBinding | undefined = () => undefined,
     currentRuntime: () => RuntimeBinding | undefined = () => undefined,
+    pageMapper?: PageMapper,
   ) {
+    this.#pageMapper = pageMapper;
     this.#currentRuntime = currentRuntime;
     this.#layout = planTaskHeaps(config);
     this.#taskHeaps = this.#layout.slots.map(slot => new Uint8Array(slot.sizeBytes));
@@ -178,9 +186,9 @@ export class RuntimeMemory implements MemoryContract {
     this.kernelPool = new CoalescingFreeListPool(config.kernelHeapSize);
     this.subsysPool = new CoalescingFreeListPool(config.subsysHeapSize);
     this.sharedPoolBudget = new CoalescingFreeListPool(this.#layout.remainingBytes);
-    this.shmPool = new CoalescingFreeListPool(config.shmPoolBytes);
+    this.#shmPool = new CoalescingFreeListPool(config.shmPoolBytes);
     this.#runtimeArenas = new Array<RuntimeArenaSlot | undefined>(config.maxGuestVms);
-    this.shmSlots = new Array<ShmSlot | undefined>(config.maxShmBlocks).fill(undefined);
+    this.#shmSlots = new Array<ShmSlot | undefined>(config.maxShmBlocks).fill(undefined);
     for (let i = config.maxShmBlocks - 1; i >= 0; i -= 1) {
       this.freeShmSlots.push(i);
     }
@@ -281,16 +289,16 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   reclaimTaskResources(taskId: TaskId, vm?: VmBinding): void {
-    for (const slot of this.shmSlots) {
+    for (const slot of this.#shmSlots) {
       if (slot?.active && slot.ownerTask === taskId) this.freeShared(slot);
     }
     if (vm?.taskId === taskId) this.#returnHeap(vm);
   }
 
-  private getShmSlot(handle: number): ShmSlot | undefined {
+  #getShmSlot(handle: number): ShmSlot | undefined {
     const idx = shmSlotId(handle) - 1;
-    if (idx < 0 || idx >= this.shmSlots.length) return undefined;
-    return this.shmSlots[idx];
+    if (idx < 0 || idx >= this.#shmSlots.length) return undefined;
+    return this.#shmSlots[idx];
   }
 
   private bumpShmGeneration(): number {
@@ -310,19 +318,19 @@ export class RuntimeMemory implements MemoryContract {
     if (slotIdx === undefined) {
       return err("out_of_memory");
     }
-    const block = this.shmPool.alloc(sizeBytes, 8);
+    const block = this.#shmPool.alloc(sizeBytes, 8);
     if (block === null) {
       this.freeShmSlots.push(slotIdx);
       return err("out_of_memory");
     }
     // TEST-MEM-35: clear the admitted extent before either lookup or mapping can see it.
     // Grant and cancellation retain the existing allocation and never pass here.
-    this.shmPool.bytes.fill(0, block.offset, block.offset + sizeBytes);
+    this.#shmPool.bytes.fill(0, block.offset, block.offset + sizeBytes);
     const slotId = slotIdx + 1;
     const baseAddress = 0x2000_0000 + block.offset;
     const generation = this.bumpShmGeneration();
     const handle = packShmHandle(slotId, generation);
-    this.shmSlots[slotIdx] = {
+    this.#shmSlots[slotIdx] = {
       slotId,
       baseAddress,
       sizeBytes,
@@ -336,17 +344,17 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   readSharedOwner(handle: number): TaskId | null {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     return slot && slot.active ? slot.ownerTask : null;
   }
 
   readSharedGeneration(handle: number): number | null {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     return slot && slot.active ? slot.generation : null;
   }
 
   lendShared(ownerTask: TaskId, handle: number): SharedLoan {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     assert.ok(slot?.active && slot.ownerTask === ownerTask);
     const slotId = slot.slotId;
     const restore = this.captureSharedMapping?.(slotId);
@@ -379,11 +387,12 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   revokeShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError> {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     if (!this.checkOwnerAuthority(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask ||
         !this.matchesGeneration(slot, handle, expectedGeneration)) {
       return err("invalid_owner");
     }
+    slot.mapping = undefined;
     slot.ownerTask = FB_TASK_ID_FLIGHT;
     slot.generation = this.bumpShmGeneration();
     this.onUnmapShared?.(slot.slotId);
@@ -396,7 +405,7 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   private grantSharedInternal(newOwnerTask: TaskId, handle: number, skipAutoMap: boolean): Result<ShmHandle, MemoryError> {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     if (!this.validTaskId(newOwnerTask) || !slot?.active || slot.ownerTask !== FB_TASK_ID_FLIGHT) {
       return err("invalid_owner");
     }
@@ -415,7 +424,7 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   claimShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<ShmHandle, MemoryError> {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     if (!this.checkOwnerAuthority(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask ||
         !this.matchesGeneration(slot, handle, expectedGeneration)) {
       return err("invalid_owner");
@@ -430,7 +439,7 @@ export class RuntimeMemory implements MemoryContract {
   }
 
   releaseShared(ownerTask: TaskId, handle: number, expectedGeneration?: number): Result<void, MemoryError> {
-    const slot = this.getShmSlot(handle);
+    const slot = this.#getShmSlot(handle);
     if (!this.checkOwnerAuthority(ownerTask) || !slot?.active || slot.ownerTask !== ownerTask ||
         !this.matchesGeneration(slot, handle, expectedGeneration)) {
       return err("invalid_owner");
@@ -441,12 +450,16 @@ export class RuntimeMemory implements MemoryContract {
 
   private freeShared(slot: ShmSlot): void {
     const slotId = slot.slotId;
+    assert.ok(slot.active && this.#shmSlots[slotId - 1] === slot);
+    // TEST-MEM-40: close every old translation before notifying observers. The
+    // slot and bytes stay reserved until synchronous invalidation has finished.
+    slot.active = false;
+    slot.mapping = undefined;
+    slot.ownerTask = 0;
     this.onUnmapShared?.(slotId);
     this.onUnmapPage?.(slotId, slot.baseAddress);
-    this.shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
-    slot.active = false;
-    slot.ownerTask = 0;
-    this.shmSlots[slotId - 1] = undefined;
+    this.#shmPool.free(slot.baseAddress - 0x2000_0000, slot.alignedSize);
+    this.#shmSlots[slotId - 1] = undefined;
     this.freeShmSlots.push(slotId - 1);
   }
 
@@ -503,14 +516,19 @@ export class RuntimeMemory implements MemoryContract {
     this.jitRegionIssued = false;
   }
 
-  /** Expose raw bytes backing a shared memory slice (used by vMMIO dynamic mmap). */
-  getSharedBytes(handle: number, expectedGeneration?: number): Uint8Array | null {
-    const slot = this.getShmSlot(handle);
-    if (!slot || !slot.active || slot.ownerTask === FB_TASK_ID_FLIGHT ||
-        !this.matchesGeneration(slot, handle, expectedGeneration)) {
-      return null;
+  /** A mapping is tied to one grant. Reissuing the same owner and numeric
+   * slot cannot revive a previously cached translation (TEST-MEM-40). */
+  sharedMapping(handle: number): object | null {
+    const slot = this.#getShmSlot(handle);
+    if (!slot?.active || slot.ownerTask === FB_TASK_ID_FLIGHT || !this.matchesGeneration(slot, handle)) return null;
+    assert.ok(this.#pageMapper, "No SHM page mapper bound");
+    if (!slot.mapping) {
+      const offset = slot.baseAddress - 0x2000_0000;
+      const bytes = this.#shmPool.bytes.subarray(offset, offset + slot.sizeBytes);
+      const mapping: object = new this.#pageMapper(bytes, slot,
+        () => slot.mapping === mapping ? slot.ownerTask : null);
+      slot.mapping = mapping;
     }
-    const offset = slot.baseAddress - 0x2000_0000;
-    return this.shmPool.bytes.subarray(offset, offset + slot.sizeBytes);
+    return slot.mapping;
   }
 }

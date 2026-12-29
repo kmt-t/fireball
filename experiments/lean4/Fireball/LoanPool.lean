@@ -1,4 +1,5 @@
 import Fireball.LoanReuse
+import Fireball.Tier1.Execution
 
 /-! A physical layout, in address order. Lengths are encoded as predecessor
     naturals so empty segments cannot be represented. Reference counts model
@@ -339,6 +340,90 @@ theorem Reachable.allocate {cap l x r} (h : Reachable cap (l ++ [x] ++ r)) (size
     obtain ⟨m, n, rfl, rfl, room, fresh, effect⟩ := admission _ _ _ _ _ ok
     rw [effect]
     exact .step h (.lend m n b room fresh)
+
+/-! ### Synchronous SHM
+
+The general pool also models work that survives a call. Here each step is
+observed *after* the operation: a temporary use has finished, so no pin edit
+is published. Yield itself changes the actor only. Whether every concrete
+memory operation is synchronous and non-reentrant is a separate obligation. -/
+namespace Sync
+open Fireball.Tier1.Coos.Execution
+
+def closed (xs : Layout) := ∀ x ∈ xs, pins x = 0
+
+/-- Exclude exactly the pin-increasing edit at an operation boundary. -/
+def completes (a b : Layout) : Prop :=
+  ∀ n v k, a = [live n v k] → b ≠ [live n v (k + 1)]
+
+private theorem gapClosed (m : Nat) : closed (gap m) := by
+  cases m <;> simp [closed, gap, pins]
+
+private theorem editClosed {u a b} (e : Edit u a b) (sync : completes a b)
+    (h : closed a) : closed b := by
+  cases e with
+  | pin n v k => exact (sync n v k rfl rfl).elim
+  | lend m n v _ _ =>
+    intro x hx
+    rcases List.mem_cons.mp hx with hx | hx
+    · subst x; rfl
+    · exact gapClosed _ _ hx
+  | release n v k =>
+    have hz : k = 0 := h (live n v k) (by simp)
+    subst k
+    simp [closed, giveBack, pins]
+  | _ => simp [closed, pins] at h ⊢ <;> simp_all
+
+inductive History (cap : Nat) : Layout → Prop where
+  | start : History cap (gap cap)
+  | step {l a b r} : History cap (l ++ a ++ r) →
+      Edit (slots (l ++ a ++ r)) a b → completes a b → History cap (l ++ b ++ r)
+
+theorem history_invariant {cap xs} (h : History cap xs) :
+    Reachable cap xs ∧ closed xs := by
+  induction h with
+  | start => exact ⟨.start, gapClosed _⟩
+  | @step l a b r _ e sync ih =>
+    refine ⟨.step ih.1 e, ?_⟩
+    have mid := editClosed e sync (fun x hx => ih.2 x (by simp [hx]))
+    intro x hx
+    simp only [List.mem_append] at hx
+    rcases hx with (left|body)|right
+    · exact ih.2 x (by simp [left])
+    · exact mid x body
+    · exact ih.2 x (by simp [right])
+
+theorem no_pending {cap xs} (history : History cap xs) : R xs = 0 := by
+  have h := (history_invariant history).2
+  clear history
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    have tail := ih (fun y hy => h y (by simp [hy]))
+    cases x <;> simp [pins, R] at hx tail ⊢ <;> simp_all
+
+theorem immediate_return {cap : Nat} {l r : Layout} {n k : Nat} {b : Binding}
+    (history : History cap (l ++ [live n b k] ++ r)) :
+    giveBack n b k = free n ∧
+    F (l ++ [giveBack n b k] ++ r) = F (l ++ [live n b k] ++ r) + (n + 1) := by
+  have hz : k = 0 := (history_invariant history).2 (live n b k) (by simp)
+  subst k
+  exact ⟨rfl, immediate_recovery l r n b⟩
+
+theorem yield_preserves {E : Type} (limit next : Nat) (f : Frame Layout E) :
+    (step limit f (.transfer .yieldTask next)).managed = f.managed := rfl
+
+theorem interval_budget {E : Type} (limit cap : Nat) (f : Frame Layout E) (t : List (Event Layout E))
+    (cooperative : ∀ e ∈ t, switches e = false) (noCallback : ∀ e ∈ t, reenters e = false)
+    (legal : History cap (sequential f.actor f.managed t)) :
+    R (run limit f t).managed = 0 ∧ F (run limit f t).managed + L (run limit f t).managed = cap := by
+  rw [project_interval limit f t cooperative noCallback]
+  have p := (invariant (history_invariant legal).1).2.1
+  rw [no_pending legal, Nat.add_zero] at p
+  exact ⟨no_pending legal, p⟩
+
+end Sync
 
 section Example
 

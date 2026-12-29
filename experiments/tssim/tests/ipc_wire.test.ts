@@ -1,3 +1,4 @@
+import { VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SharedBlockPool } from "../src/tier1_interface/ipc.ts";
@@ -19,10 +20,16 @@ test("TEST-IPCR-13/27: independent wire vectors on an unaligned shared slice", (
   const { memory } = createSystem();
   const block = memory.allocateShared(1, 10);
   assert.ok(block.ok);
-  const bytes = memory.getSharedBytes(block.value.handle)!;
+  const space = new VmmioSpace(1, 1);
+  const base = space.allocAndMapShm(block.value.handle, memory);
+  assert.ok(base !== null);
+  const bytes = space.rawBytes().subarray(0, 10);
   bytes.fill(0xaa);
   const wire = [0xef,0xcd,0xab,0x89,0x67,0x45,0x23,0x41];
   new KvStorage(bytes.subarray(1,9)).write([pair]);
+  assert.ok(space.transferVdma(base, 0, 10, 1).ok);
+  bytes.fill(0);
+  assert.ok(space.transferVdma(0, base, 10, 1).ok);
   assert.deepEqual([...bytes], [0xaa,...wire,0xaa]);
   const input = Uint8Array.from(wire);
   assert.deepEqual(new KvStorage(input, 1).at(0), pair);

@@ -1,6 +1,7 @@
+import { sharedBlock } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FLAG_RETURNED, FLAG_TRAP, TRAP_HOST, WasmTable } from "../src/tier2_runtime/execution_context.ts";
+import { FLAG_RETURNED, FLAG_TRAP, TRAP_HOST, WasmTable, YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { IpcMessage } from "../src/tier1_interface/ipc.ts";
 import type { Result } from "../src/tier1_core/types.ts";
@@ -223,7 +224,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
     assert.ok(moved.ok && (moved.value.handle & 0xffff) === (handle & 0xffff) && moved.value.handle !== handle);
     const other = sys.memory.allocateShared(2, 64);
     assert.ok(other.ok);
-    sys.memory.getSharedBytes(other.value.handle)!.fill(0xab);
+    sharedBlock(sys.memory, other.value.handle, 2, 64).fill(0xab);
     assert.deepEqual(mem.loadU32(base, 1), { ok: true, value: 0 });
   }
 });
@@ -377,7 +378,7 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
     sys.hostCalls.invoke("fireball", "vdma_start", [shmAddr, shmAddr + 2, 6], mem, client.value),
     { ok: true, value: { kind: "ok", value: 0 } },
   );
-  assert.deepEqual(sys.memory.getSharedBytes(shm.value.handle)?.subarray(2, 8), new Uint8Array([1, 2, 3, 4, 5, 6]));
+  assert.deepEqual(sharedBlock(sys.memory, shm.value.handle, client.value, 8).read().subarray(2, 8), new Uint8Array([1, 2, 3, 4, 5, 6]));
   assert.deepEqual(parseShmVmmioHandle(formatShmVmmioHandle(5, 3)), { vpageIdx: 5, slotIdx: 3 });
   assert.deepEqual(sys.hostCalls.invoke("fireball", "vdma_start", [0xc000_0000, 0, 4], mem, client.value), {
     ok: true, value: { kind: "ok", value: ERRNO_INVAL },
@@ -1542,4 +1543,41 @@ test("TEST-VMMIO-33: exclusive device authenticates COOS, reclaims before task I
   assert.equal(bytes[0], 42);
   sys.destroy();
   assert.deepEqual(m.loadU32(port, a.value), absent);
+});
+
+test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until explicit handoff", () => {
+  const base = 0xe000_0000;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [] }],
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], exportName: "produce",
+      body: new CodeBuilder().loop()
+        .i32Const(base | 0).localGet(0).i32Store()
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().bytes }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const { vsoc, memory, jit } = createSystem({ mode, config: { loopBackedgeYieldThreshold: 2, jitHotThreshold: 1 } });
+    assert.ok(vsoc.load(wasm, 1).ok);
+    const space = vsoc.currentMemory!;
+    const block = memory.allocateShared(1, 4);
+    assert.ok(block.ok);
+    const { handle } = block.value;
+    const initial = memory.sharedMapping(handle);
+    assert.ok(initial);
+    let out = vsoc.callExport("produce", [7]);
+    for (const value of [6, 4, 2]) {
+      assert.ok(out.kind === "yield" && out.reason === YIELD_REASON.backedge);
+      assert.equal(memory.sharedMapping(handle), initial);
+      assert.deepEqual(space.loadU32(base, 1), { ok: true, value });
+      assert.deepEqual(space.loadU32(base, 2), { ok: false, error: "owner_mismatch" });
+      out = vsoc.resume();
+    }
+    assert.equal(out.kind, "returned");
+    if (mode === "jit") assert.ok(jit && jit.stats.traceHits > 0);
+    memory.lendShared(1, handle);
+    assert.deepEqual(space.loadU32(base, 1), { ok: false, error: "unregistered_page" });
+    assert.ok(memory.grantShared(2, handle).ok);
+    assert.deepEqual(space.loadU32(base, 2), { ok: true, value: 1 });
+    assert.deepEqual(space.storeU32(base, 9, 1), { ok: false, error: "owner_mismatch" });
+  }
 });

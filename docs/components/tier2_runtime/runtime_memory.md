@@ -155,9 +155,13 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 - `TEST-MEM-06`, `TEST-MEM-07`, `TEST-MEM-10b`
 - `TEST-MEM-14..TEST-MEM-16`
 - `TEST-MEM-33..TEST-MEM-34`
-- `TEST-MEM-36..TEST-MEM-38`
+- `TEST-MEM-36..TEST-MEM-41`
 
 [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) では [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の区間分割を、予約済み領域とその間の空き区間で表現する。先頭から要求を収容できる最初の空きを探し、仮想ページ番号は独立に選ぶ。`pin` と `finish` は旧領域に作用し得る処理の開始と終了を試験で表す。概念モデルでは参照を明示的に登録するため、製品経路での登録漏れや並行実行時の同期は別途検証する。
+
+TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
+
+TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) は写像の有効性を発行ごとの同一性で判定する。返却時は通知より先に旧写像を失効させ、同期的な写像解除の完了後に領域と番号を解放する。アクセス完了後に物理領域へ作用できる一時参照が残らないことが即時回収の前提となる。遅延操作を含む一般構成には [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の回収待ち条件を適用する。
 
 検証手順と期待結果は[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)に記載する。同書では、本書で定義する実装上の注意点を検証する。
 

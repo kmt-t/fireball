@@ -32,7 +32,7 @@ import {
 import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
-import type { PassthroughResource } from "../tier2_runtime/vmmio.ts";
+import { SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
@@ -144,7 +144,7 @@ function bindSharedMappings(memory: RuntimeMemory, vsoc: VsocRuntime): void {
     const slotId = handle & 0xffff;
     const space = vsoc.currentMemory;
     const restore = space?.captureSharedMapping(slotId);
-    if (space && restore) return () => space.sharesMappings(vsoc.currentMemory) && restore();
+    if (space && restore) return () => space.sharesMappings(vsoc.currentMemory) && restore(memory);
   };
   memory.onUnmapShared = unmap;
 }
@@ -568,7 +568,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
     const memory = new RuntimeMemory(config, () =>
-      guest.active?.isCurrent() ? guest.active : undefined, () => starting);
+      guest.active?.isCurrent() ? guest.active : undefined, () => starting, SharedMapping);
     memory.resolveCurrentTask = () => coos.getCurrentTask()?.id ?? null;
     const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const ipc = new IpcRouter(config, coos, memory, undefined, sink);

@@ -27,6 +27,7 @@
 | TEST-CFG-14 | 連続予約と断片化 | SHM 4100B・4 枠 | 仮想予約 7 と 8 を比較し、1、3、5 番を占有した状態で 2 ページの空きを探す | 7 は構成拒否。8 なら 6 番から連続確保でき、SHM 用 PTE は 5 件で足りる | `vmmio_concept.py` の `test_stage3_capacity` |
 | TEST-CFG-15 | システム単位の貸与 ID | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の構成 | 構成の下限、整数性、型の上限、予算を検査する。語境界とその前後の容量で満杯と単一の空きを試し、複数の空きは逐次探索と比較する。SHM と HAL の同時使用、移譲、取消し、終了、枯渇時の付替え、最大 ID の IPC 格納を試す | 不正な構成を拒否する。容量に応じた語数を計上し、有効範囲内で重複なく発行する。満杯時は既存予約を保ち、失効後に番号を再利用できる。SHM ハンドルは符号なしで往復する | [LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean)、[loan_ids.test.ts](experiments/tssim/tests/loan_ids.test.ts) |
 | TEST-CFG-16 | タスク・デバイス・購読の番号予約 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.6 の各上限 | タスクの指定予約と自動割当て、終了中の再入、固定枠の再起動、URI と番号の重複、購読枠の枯渇と世代周回を試す | 予約済みの番号を重複発行しない。登録拒否で対応が変わらない。256 件を超える購読を区別し、世代周回後も以前の待機を新しい購読で完了させない | [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[HalIds.lean](experiments/lean4/Fireball/HalIds.lean)、[IdBitmap.lean](experiments/lean4/Fireball/IdBitmap.lean) |
+| TEST-CFG-17 | Stage 3 の容量保証の保存 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の TS 構成 | Passthrough の無効時と専用時に、構成後の登録変更と外部の SHM 写像を試す。HAL と SHM 全枠を同時に使い、専用領域を再貸与する。単体では PTE と仮想ページを別々に 1 件不足させる | 可変長や範囲外の資源を構成時に拒否する。構成済みの領域だけを使用でき、不足時には旧写像、予約、所有者を保つ | [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 
 ## 3. テスト検証実績と網羅状況
 

@@ -6,6 +6,7 @@ import Fireball.LoanPool
 import Fireball.PackedBitView
 import Fireball.StaticConfig
 import Fireball.Commit
+import Fireball.MappingCapacity
 import Fireball.Gluing
 import Fireball.MemoryIsolation
 import Fireball.PerformanceBudget

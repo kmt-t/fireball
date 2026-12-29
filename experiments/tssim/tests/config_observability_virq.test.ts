@@ -41,7 +41,7 @@ import {
   VIRQ_UNREGISTERED,
   VirqController,
 } from "../src/tier2_runtime/virq.ts";
-import { VMMIO_IPCR_BASE, VMMIO_VIRQ_BASE, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
+import { LinearMemory, VMMIO_IPCR_BASE, VMMIO_VIRQ_BASE, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import {
   aggregateProfileRecords,
   decodeProfileFunction,
@@ -629,6 +629,117 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
     assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
   });
   sys.destroy();
+});
+
+test("TEST-CFG-17: composition rejects variable or unbudgeted platform storage", () => {
+  const options = { mode: "exclusive" as const, rights: { read: true, write: true } };
+  const config = { vsocPassthroughBase: 0 };
+  assert.throws(() => createSystem({ config, passthrough: { ...options, bytes: new Uint8Array(1) } }), /passthrough/);
+  // ES2023 types omit the optional maxByteLength constructor parameter.
+  for (const bytes of [
+    new Uint8Array(0), new Uint8Array(4097),
+    new Uint8Array(Reflect.construct(ArrayBuffer, [4096, { maxByteLength: 8192 }])),
+    new Uint8Array(Reflect.construct(SharedArrayBuffer, [4096, { maxByteLength: 8192 }])),
+  ]) {
+    assert.throws(() => createSystem({ passthrough: { ...options, bytes } }), /passthrough/);
+  }
+});
+
+test("TEST-CFG-17: the shared platform binding lasts until runtime destruction", () => {
+  const port = 0xf0000000;
+  const bytes = new Uint8Array([3]);
+  const ops = { read: (ctx: Uint8Array) => ctx[0]!, write: () => assert.fail("read-only") };
+  const device = { mode: "shared" as const, bytes, ops, rights: { read: true, write: false } };
+  const sys = createSystem({ passthrough: device });
+  ops.read = () => 99;
+  device.rights.write = true;
+  assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [] })).ok);
+  const space = sys.vsoc.currentMemory!;
+  assert.deepEqual(space.loadU8(port, 1), { ok: true, value: 3 });
+  space.detachPassthrough();
+  assert.equal(space.storeU8(port, 1, 1).ok, false);
+  bytes[0] = 4;
+  assert.deepEqual(space.loadU8(port, 1), { ok: true, value: 4 });
+  sys.destroy();
+  assert.deepEqual(space.loadU8(port, 1), { ok: false, error: "unregistered_page" });
+  assert.equal(space.registerPassthrough(port, device).ok, false);
+});
+
+test("TEST-CFG-17: only configured resources can occupy Stage 3 across module loads", () => {
+  const port = 0xf0000000;
+  const base = 0xe0000000;
+  const mod = emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } });
+  for (const enabled of [false, true]) {
+    const bytes = new Uint8Array([7]);
+    const rights = { read: true, write: false };
+    const device = { bytes, rights, mode: "exclusive" as const };
+    const config = { maxShmPages: 4, vsocPassthroughBase: enabled ? port : 0 };
+    const sys = createSystem({ config, passthrough: enabled ? device : undefined });
+    device.bytes = new Uint8Array(8192);
+    rights.write = true;
+    const owner = sys.coos.registerTask("owner", "runtime", () => "yield");
+    assert.ok(owner.ok);
+    const task = owner.value;
+    assert.ok(sys.vsoc.load(mod, task).ok);
+    const a = sys.vsoc.currentMemory!;
+    assert.ok(sys.vsoc.load(mod, task).ok);
+    const b = sys.vsoc.currentMemory!;
+    assert.ok(a.sharesMappings(b));
+    assert.equal("shmAllocator" in a, false);
+    assert.equal("shmAllocator" in new VmmioMappings(), false);
+    const foreign = sharedSource(new Uint8Array(4096), () => task);
+    assert.equal(a.allocAndMapShm(1, foreign), null);
+    assert.equal(b.mapShared(base, 1, foreign), false);
+    a.detachPassthrough();
+    assert.deepEqual(b.registerPassthrough(port, { mode: "shared", bytes, rights }),
+      { ok: false, error: "access_violation" });
+    sys.coos.runAsTask(task, () => {
+      assert.equal(a.lendPassthrough(rights), false);
+      const read = { read: true, write: false };
+      assert.equal(b.lendPassthrough(read), enabled);
+      const tx = sys.hal.mapBuffer(0, "tx");
+      assert.ok(tx.ok);
+      const blocks = Array.from({ length: 4 }, (_, i) => {
+        const block = sys.memory.allocateShared(task, 64);
+        assert.ok(block.ok);
+        assert.ok(a.storeU8(base + 4096 * i, i, task).ok);
+        return block.value;
+      });
+      if (enabled) {
+        assert.deepEqual(a.loadU8(port, task), { ok: true, value: 7 });
+        assert.ok(b.returnPassthrough());
+        bytes[0] = 42;
+        assert.ok(a.lendPassthrough(read));
+        assert.deepEqual(b.loadU8(port, task), { ok: true, value: 42 });
+        assert.ok(b.returnPassthrough());
+      }
+      for (const [i, block] of blocks.entries()) {
+        assert.deepEqual(b.loadU8(base + 4096 * i, task), { ok: true, value: i });
+        assert.ok(sys.memory.releaseShared(task, block).ok);
+      }
+      assert.ok(sys.hal.unmapBuffer(tx.value.handle).ok);
+    });
+    sys.destroy();
+  }
+});
+
+test("TEST-CFG-17: one missing PTE or virtual page preserves the old mapping and reservations", () => {
+  for (const [entries, pages] of [[2, 3], [3, 2]] as const) {
+    const domain = new VmmioMappings(entries, 4, 2, pages);
+    const space = new VmmioSpace(new LinearMemory(1, 1), domain);
+    const base = 0xe0000000;
+    const small = sharedSource(new Uint8Array([42]), () => 1);
+    const large = sharedSource(new Uint8Array(4097), () => 2);
+    assert.equal(space.allocAndMapShm(1, small), base);
+    assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 42 });
+    assert.equal(space.allocAndMapShm(2, large), null);
+    assert.equal(domain.ptes.size, 1);
+    assert.deepEqual(space.loadU8(base, 1), { ok: true, value: 42 });
+    assert.deepEqual(space.loadU8(base, 2), { ok: false, error: "owner_mismatch" });
+    space.unmapShared(1);
+    assert.equal(space.allocAndMapShm(2, large), base);
+    assert.ok(space.storeU8(base + 4096, 8, 2).ok);
+  }
 });
 
 test("TEST-VSOC-50: only the entry may update vIRQ bindings, even with shared memory", () => {

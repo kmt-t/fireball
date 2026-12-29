@@ -239,9 +239,8 @@ test("Regression #2: 8/16/64-bit interpreter loads and stores enforce SHM owner 
   });
   const sys = createSystem({ mode: "interpreter" });
   assert.ok(sys.vsoc.load(wasm).ok);
-  const backing = new Uint8Array(64);
-  backing.fill(0x5a);
-  sys.vsoc.currentMemory!.mapShared(shmAddr, 1, sharedSource(backing, () => 1), { read: true, write: true });
+  assert.ok(sys.memory.allocateShared(1, 64).ok);
+  assert.ok(sys.vsoc.currentMemory!.storeU8(shmAddr, 0x5a, 1).ok);
   sys.vsoc.currentExecContext!.caller_task_id = 2;
   for (const [name, args] of [
     ["ld8u", [shmAddr | 0]],
@@ -256,7 +255,7 @@ test("Regression #2: 8/16/64-bit interpreter loads and stores enforce SHM owner 
     if (out.kind === "trap") assert.equal(out.trapCode, TRAP_OWNER_MISMATCH, `${name} must return TRAP_OWNER_MISMATCH`);
     assert.ok(sys.vsoc.recover());
   }
-  assert.equal(backing[0], 0x5a);
+  assert.deepEqual(sys.vsoc.currentMemory!.loadU8(shmAddr, 1), { ok: true, value: 0x5a });
   // Owner task 1 succeeds
   sys.vsoc.currentExecContext!.caller_task_id = 1;
   assert.deepEqual(sys.vsoc.callExport("ld8u", [shmAddr | 0]), { kind: "returned", values: [0x5a] });
@@ -420,7 +419,8 @@ test("TEST-LOAD-16: re-export uses the grown memory without sharing vMMIO mappin
   });
   assert.ok(source.vsoc.load(provider).ok);
   const original = source.vsoc.currentMemory!;
-  original.mapShared(0xe0000000, 1, sharedSource(new Uint8Array(4), () => 1));
+  assert.ok(source.memory.allocateShared(1, 4).ok);
+  assert.ok(original.loadU32(0xe0000000, 1).ok);
   const imports = { memories: [{ module: "env", name: "ram", memory: original.wasmMemory }] };
   const consumer = emitWasmModule({
     types: [], functions: [],
@@ -608,7 +608,9 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       assert.ok(vsoc.load(provider, actor.value, { moduleName: "A" }).ok);
       const a = vsoc.currentMemory!;
       assert.ok(a.storeU32(0, 10, 1).ok);
-      a.mapShared(shm, 1, sharedSource(new Uint8Array([2, 0, 0, 0]), () => actor.value));
+      const block = sys.memory.allocateShared(actor.value, 4);
+      assert.ok(block.ok);
+      assert.ok(a.storeU32(shm, 2, actor.value).ok);
       const held = sys.hal.mapBuffer(2, "tx");
       assert.ok(held.ok);
       assert.ok(a.storeU32(0xd000_2000, 55, actor.value).ok);
@@ -617,7 +619,7 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       assert.ok(vsoc.load(caller, actor.value, { moduleName: "B" }).ok);
       const b = vsoc.currentMemory!;
       assert.notEqual(a.wasmMemory, b.wasmMemory);
-      assert.equal(a.shmAllocator, b.shmAllocator);
+      assert.ok(a.sharesMappings(b));
       assert.deepEqual(b.loadU32(0xc000_100c, actor.value), { ok: true, value: 8 });
       assert.deepEqual(b.loadU32(shm, actor.value), { ok: true, value: 2 });
       assert.equal(a.tlbHits, hits + 1);
@@ -639,7 +641,7 @@ test("One runtime shares vMMIO across A/B/C while calls and vDMA select the boun
       assert.equal(a.loadU32(7, actor.value).ok, false);
       assert.equal(b.storeU32(7, 8, actor.value).ok, false);
       assert.equal(b.loadU32(6, actor.value).ok, true);
-      c.unmapShared(1);
+      assert.ok(sys.memory.releaseShared(actor.value, block.value).ok);
       assert.deepEqual(b.loadU32(shm, actor.value), { ok: false, error: "unregistered_page" });
       assert.ok(sys.hal.unmapBuffer(held.value.handle).ok);
       assert.deepEqual(a.loadU32(0xd000_2000, actor.value), { ok: false, error: "unregistered_page" });
@@ -869,7 +871,8 @@ test("TEST-MEM-39: one allocation retains its extent and PTE identity across IPC
     assert.ok(memory.releaseShared(2, claimed.value).ok);
     assert.equal(mappings.ptes.size, 0);
     assert.equal(memory.sharedMapping(id), null);
-    assert.equal(space.shmAllocator.findConsecutive(4), 0);
+    assert.equal(space.allocAndMapShm(1, sharedSource(new Uint8Array(4 * 4096), () => 2)), base);
+    space.unmapShared(1);
   }
 });
 

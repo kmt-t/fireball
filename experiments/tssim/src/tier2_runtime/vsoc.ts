@@ -17,6 +17,7 @@ import {
   WASM_PAGE_SIZE,
   type VdmaHandler,
   type PassthroughResource,
+  type SharedMappingSource,
 } from "./vmmio.ts";
 import {
   decodeRomName,
@@ -80,7 +81,7 @@ export class VsocRuntime {
   readonly controlUri: string;
   private moduleRegistry: (RegisteredModule | undefined)[];
   private serviceCount = 0;
-  private readonly platform?: PassthroughResource;
+  readonly #platform?: PassthroughResource;
   private readonly currentTask?: () => TaskId | null;
   private moduleCount = 0;
   #metadata: { readonly arena: BumpArena; readonly release: () => void } | undefined;
@@ -92,9 +93,9 @@ export class VsocRuntime {
   lastRecoveryStrategy: import("../tier1_core/types.ts").RecoveryStrategy = "ignore";
 
   constructor(config: SystemConfig, interpreter: WasmInterpreter, startupEvents: RuntimeEventSink,
-    metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId = 0,
-    platform?: PassthroughResource, currentTask?: () => TaskId | null) {
-    this.platform = platform;
+    metadata: { readonly arena: BumpArena; readonly release: () => void }, instanceId: number,
+    source: SharedMappingSource, platform?: PassthroughResource, currentTask?: () => TaskId | null) {
+    this.#platform = platform;
     this.currentTask = currentTask;
     this.config = config;
     this.stacks = new RuntimeStacks(config);
@@ -108,8 +109,8 @@ export class VsocRuntime {
       config.virqCategoryCount,
       config.virqMaxSources,
     );
-    this.mappings = new VmmioMappings(planVmmio(config).ptes, config.vmmioTlbEntries,
-      config.maxShmBlocks, config.maxShmPages, offset => this.readIpcr(offset), offset => this.virq.readRegister(offset));
+    this.#mappings = new VmmioMappings(planVmmio(config).ptes, config.vmmioTlbEntries,
+      config.maxShmBlocks, config.maxShmPages, offset => this.readIpcr(offset), offset => this.virq.readRegister(offset), source);
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
     this.#metadata = metadata;
   }
@@ -148,12 +149,12 @@ export class VsocRuntime {
     return ok(this.state);
   }
 
-  private readonly mappings: VmmioMappings;
+  readonly #mappings: VmmioMappings;
   private mappingsReady = false;
   onMemoryChanged?: (space: VmmioSpace | null) => void;
 
   setVdmaHandler(handler: VdmaHandler | null): void {
-    this.mappings.vdmaHandler = handler ?? undefined;
+    this.#mappings.vdmaHandler = handler ?? undefined;
   }
 
   get destroyed(): boolean { return !this.#metadata; }
@@ -360,11 +361,11 @@ export class VsocRuntime {
       vmmio.setAllowedRanges(this.config.vmmioAllowedAddrs);
     }
     if (this.config.vsocPassthroughBase !== 0) {
-      const resource = this.platform ?? {
+      const resource = this.#platform ?? {
         mode: "shared", rights: { read: true, write: true }, bytes: new Uint8Array(VMMIO_PAGE_SIZE), ops: bufferOps,
       };
       assert.ok(resource.bytes.length <= VMMIO_PAGE_SIZE);
-      assert.ok(vmmio.registerPassthrough(this.config.vsocPassthroughBase, resource, this.currentTask).ok,
+      assert.ok(vmmio.registerPassthrough(this.config.vsocPassthroughBase, resource, this.currentTask, this.#mappings).ok,
         "Configured passthrough page could not be mapped");
     }
     this.mappingsReady = true;
@@ -376,7 +377,7 @@ export class VsocRuntime {
     const backing = supplied ?? new LinearMemory(
       mod.memoryLimits?.initialPages ?? 1, Math.min(declaredMax ?? limit, limit), declaredMax,
     );
-    const vmmio = backing instanceof VmmioSpace ? backing : new VmmioSpace(backing, this.mappings);
+    const vmmio = backing instanceof VmmioSpace ? backing : new VmmioSpace(backing, this.#mappings);
     if (!this.mappingsReady) this.initializeMappings(vmmio);
     let segError: number | null = null;
     const copied = forEachDataSegment(mod, (offset, data) => {
@@ -705,7 +706,7 @@ export class VsocRuntime {
     this.moduleRegistry = [];
     this.moduleCount = 0;
     metadata.release();
-    this.memory?.detachPassthrough();
+    this.memory?.detachPassthrough(this.#mappings);
     this.memory = null;
     this.onMemoryChanged?.(null);
     // The manager can still read the scalar exit status after reclaiming the guest.

@@ -33,7 +33,7 @@ import {
 import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
-import { SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
+import { configuredPassthrough, SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
@@ -412,6 +412,7 @@ function createConfiguredLogger(config: SystemConfig, printk: PrintkByteSink): L
 
 interface GuestEnvironment extends Pick<SystemHandle, "config" | "coos" | "memory" | "ipc" | "hal" | "hostCalls" | "logger"> {
   readonly options: CreateSystemOptions;
+  readonly passthrough?: PassthroughResource;
   readonly guest: GuestSlot;
   readonly plan: ReturnType<typeof planTasks>;
   readonly sink: FullPrintkSink;
@@ -434,7 +435,7 @@ function createRuntime(
       config, hostCalls, eventSink, plugins.plugin, plugins.dbg ? false : options.enableRpn ?? true, logger,
     );
     candidate = new VsocRuntime(config, interpreter, startupDiagnostics(ringSink), metadata, guest.index,
-      options.passthrough, () => coos.getCurrentTask()?.id ?? null);
+      memory, env.passthrough, () => coos.getCurrentTask()?.id ?? null);
     let strings: ReturnType<typeof captureWasiStrings> | undefined = captureWasiStrings(options.wasiArgs, options.wasiEnv);
     candidate.onMemoryChanged = space => {
       // Only destruction publishes null. Module reloads keep the guest snapshot.
@@ -556,7 +557,8 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const cleanups: (() => void)[] = [];
   try {
-    const config = buildSystemConfig(options);
+    const config = Object.freeze(buildSystemConfig(options));
+    const passthrough = configuredPassthrough(config.vsocPassthroughBase, options.passthrough);
     const plan = planTasks(config, options.services?.length ?? 0);
     const printk = new BufferedPrintkSink(true);
     const sink: FullPrintkSink = options.printkSink ?? printk;
@@ -604,7 +606,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const interruptPending = () => coos.reschedulePending;
     coos.onIdle(() => logger.flush(undefined, interruptPending));
     const supervisor = superviseGuest({
-      config, options, guest, plan, coos, logger, hal, ipc, memory, sink, hostCalls, lastReceived,
+      config, options, passthrough, guest, plan, coos, logger, hal, ipc, memory, sink, hostCalls, lastReceived,
       acquireMetadata() {
         starting = { slot: instanceId, runtime: instanceId + 1 };
         try {

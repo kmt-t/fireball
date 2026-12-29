@@ -1,4 +1,3 @@
-import { sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import net from "node:net";
@@ -190,8 +189,7 @@ test("TEST-INT-105: both WASI clock queries use the same HAL handle for RAM and 
   assert.ok(sys.vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), 2).ok);
   const mem = sys.vsoc.currentMemory!;
   const base = 0xe0000000;
-  const shm = new Uint8Array(8);
-  mem.mapShared(base, 1, sharedSource(shm, () => 2));
+  assert.ok(sys.memory.allocateShared(2, 8).ok);
   const call = (name: string, args: (number | bigint)[], task = 2) =>
     sys.hostCalls.invoke("wasi_snapshot_preview1", name, args, mem, task);
   const status = (value: number) => ({ ok: true, value: { kind: "ok", value } });
@@ -238,10 +236,15 @@ test("WASI clock output uses the guest task identity for SHM", () => {
   });
   for (const caller of [undefined, 1, 2]) {
     assert.ok(sys.vsoc.load(wasm, caller).ok);
-    const data = new Uint8Array(8);
-    sys.vsoc.currentMemory!.mapShared(base, 1, sharedSource(data, () => 2));
+    const block = sys.memory.allocateShared(2, 8);
+    assert.ok(block.ok);
+    const mem = sys.vsoc.currentMemory!;
+    assert.ok(mem.storeU64(base, 0n, 2).ok);
     assert.deepEqual(sys.vsoc.callExport("clock"), { kind: "returned", values: [caller === 2 ? 0 : 21] });
-    assert.equal(data.some((v) => v !== 0), caller === 2);
+    const data = mem.loadU64(base, 2);
+    assert.ok(data.ok);
+    assert.equal(data.value !== 0n, caller === 2);
+    assert.ok(sys.memory.releaseShared(2, block.value).ok);
   }
 });
 

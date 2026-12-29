@@ -161,7 +161,7 @@ vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較�
 
 仮想予約の断片化は別に扱う。k が正なら `FB_CONF_MAX_SHM_PAGES ≥ U + (k − 1) × (ceil(B / S) − 1)` を十分条件とする。新規要求が q ページなら既存の連続ブロックは最大 k − 1 個で空き区間は最大 k 個。どこにも入らないとすれば各空き区間は q − 1 ページ以下だが、上式なら既存割当てを除いても `k × (q − 1) + 1` ページ以上が空く。未写像の空きには PTE を割り当てない。k = 0 なら SHM の連続予約は不要である。参照実装のビットマップは 1〜32 ページを扱う。必要な連続予約容量、メモリ参照 ID、ブロック内ページ番号が表現できない構成は起動前に拒否する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。[MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) の `preserved` と `table_after_step` は、同じ構成の下で SHM の写像・解除とデバイスの貸与・返却が容量上限を保つことを示す。`map_ready` は物理容量と枠数に収まる正の新規要求について、連続空きの存在と [Commit.lean](experiments/lean4/Fireball/Commit.lean) の `Pages.ready` を導く。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
 
 #### 3.3.5 ロギング・デバッガ
 <!-- traceability: {BufferedLogging} {Debug_Integrated} -->

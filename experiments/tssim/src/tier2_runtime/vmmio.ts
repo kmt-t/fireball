@@ -123,6 +123,25 @@ export interface PassthroughResource {
   readonly ops?: MemoryOps;
 }
 
+function fixedExtent(bytes: Uint8Array): boolean {
+  const buffer = bytes.buffer;
+  return bytes.length > 0 && !("resizable" in buffer && buffer.resizable) &&
+    !("growable" in buffer && buffer.growable);
+}
+
+/** Capture the configured window once, retaining the device bytes across guest restarts. */
+export function configuredPassthrough(base: number, resource?: PassthroughResource): PassthroughResource | undefined {
+  if (!resource) return undefined;
+  const { bytes, mode, rights, ops } = resource;
+  assert.ok(base !== 0 && fixedExtent(bytes) && bytes.length <= VMMIO_PAGE_SIZE,
+    "Configured passthrough requires one enabled, fixed-size page");
+  const table = ops && {
+    fixedWidth: ops.fixedWidth, read: ops.read, write: ops.write,
+    bulk: ops.bulk && { read: ops.bulk.read, write: ops.bulk.write },
+  };
+  return { bytes, mode, rights: { read: rights.read, write: rights.write }, ops: table };
+}
+
 /** Opaque to the caller. Only this module can bind the physical bytes to a PTE. */
 interface SharedBacking {
   readonly bytes: Uint8Array;
@@ -152,6 +171,7 @@ interface MemoryBinding {
   readonly allocation?: object;
   readonly loanLimit?: number;
   readonly firstVpn: number;
+  readonly pageCount: number;
   readonly bytes: Uint8Array;
   readonly ops: MemoryOps;
   readonly padded: boolean;
@@ -298,6 +318,8 @@ export class LinearMemory extends WebAssembly.Memory {
 
 // TEST-MEM-40: a retained table entry would bypass the owner check after reuse.
 interface BindingTables {
+  readonly shmAllocator: ShmVirtualAddressAllocator;
+  readonly source?: SharedMappingSource;
   readonly memory: (MemoryBinding | undefined)[];
   readonly tlbEntries: (Translation | undefined)[];
 }
@@ -321,13 +343,12 @@ export class VmmioMappings {
   readonly maxShmHandles: number;
   allowedRanges: readonly MmioAddressRange[] | null = null;
   guestRamSizeLimit = 0x8000_0000;
-  readonly shmAllocator: ShmVirtualAddressAllocator;
   tlbHits = 0;
   tlbMisses = 0;
 
   constructor(maxPtes = planVmmio(DEFAULT_SYSTEM_CONFIG).ptes, tlbSize = DEFAULT_SYSTEM_CONFIG.vmmioTlbEntries,
     maxShmHandles = DEFAULT_SYSTEM_CONFIG.maxShmBlocks, maxShmPages = DEFAULT_SYSTEM_CONFIG.maxShmPages,
-    ipcr?: RegisterReader, virq?: RegisterReader) {
+    ipcr?: RegisterReader, virq?: RegisterReader, source?: SharedMappingSource) {
     this.ipcr = ipcr;
     this.virq = virq;
     assert.equal(!!ipcr, !!virq);
@@ -339,17 +360,18 @@ export class VmmioMappings {
     assert.ok(Number.isInteger(maxShmHandles) && maxShmHandles >= 0 && maxShmHandles < 4096);
     this.maxShmHandles = maxShmHandles;
     this.#bindings = {
+      source,
+      shmAllocator: new ShmVirtualAddressAllocator(maxShmPages),
       memory: new Array<MemoryBinding | undefined>(maxShmHandles + 1).fill(undefined),
       tlbEntries: new Array<Translation | undefined>(tlbSize).fill(undefined),
     };
-    this.shmAllocator = new ShmVirtualAddressAllocator(maxShmPages);
   }
 
 }
 
 /** A module binding selects only the Stage 1 backing. */
 export class VmmioSpace {
-  private readonly mappings: VmmioMappings;
+  readonly #mappings: VmmioMappings;
   readonly #bindings: BindingTables;
   private readonly _wasmMemory: LinearMemory;
 
@@ -361,35 +383,34 @@ export class VmmioSpace {
     if (typeof limit !== "number") {
       assert.ok(initialPages instanceof LinearMemory);
       this._wasmMemory = initialPages;
-      this.mappings = limit;
+      this.#mappings = limit;
     } else {
       this._wasmMemory = typeof initialPages === "number"
         ? new LinearMemory(Math.max(0, Math.min(initialPages, limit)), limit) : initialPages;
-      this.mappings = new VmmioMappings(maxPtes, tlbSize, maxShmHandles, maxShmPages);
+      this.#mappings = new VmmioMappings(maxPtes, tlbSize, maxShmHandles, maxShmPages);
     }
-    this.#bindings = bindingsOf(this.mappings);
+    this.#bindings = bindingsOf(this.#mappings);
   }
 
   get wasmMemory(): LinearMemory { return this._wasmMemory; }
-  get shmAllocator(): ShmVirtualAddressAllocator { return this.mappings.shmAllocator; }
-  get tlbHits(): number { return this.mappings.tlbHits; }
-  get tlbMisses(): number { return this.mappings.tlbMisses; }
-  get vdmaHandler(): VdmaHandler | undefined { return this.mappings.vdmaHandler; }
+  get tlbHits(): number { return this.#mappings.tlbHits; }
+  get tlbMisses(): number { return this.#mappings.tlbMisses; }
+  get vdmaHandler(): VdmaHandler | undefined { return this.#mappings.vdmaHandler; }
 
   sharesMappings(other: VmmioSpace | null): boolean {
-    return this.mappings === other?.mappings;
+    return other !== null && this.#mappings === other.#mappings;
   }
 
   setAllowedRanges(ranges: readonly MmioAddressRange[] | null): void {
-    this.mappings.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
+    this.#mappings.allowedRanges = ranges ? ranges.map((r) => ({ base: r.base >>> 0, size: r.size >>> 0 })) : null;
   }
 
   mapHalBuffer(guestBase: number, bytes: Uint8Array, current: () => TaskId | null,
                direction: BufferDirection): false | ((phase: HalBufferPhase) => void) {
-    if ((guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.#bindings.memory[0]) return false;
+    if (!fixedExtent(bytes) || (guestBase >>> 28) !== FC_DYNAMIC || bytes.length > VMMIO_PAGE_SIZE || this.#bindings.memory[0]) return false;
     if (direction !== "tx" && direction !== "rx") return false;
     const limit = direction === "tx" ? packPerms() : PTE_VALID | PTE_READ;
-    if (!this.lendDevice(0, guestBase, bytes, bufferOps, limit, direction === "tx" ? limit : PTE_VALID, current)) return false;
+    if (!this.#lendDevice(0, guestBase, bytes, bufferOps, limit, direction === "tx" ? limit : PTE_VALID, current)) return false;
     const binding = this.#bindings.memory[0];
     assert.ok(binding);
     return phase => this.#setHalPhase(binding, phase);
@@ -400,7 +421,7 @@ export class VmmioSpace {
   #setHalPhase(binding: MemoryBinding, phase: HalBufferPhase): void {
     assert.ok(binding === this.#bindings.memory[0] && binding.loanLimit !== undefined);
     const vpn = binding.firstVpn;
-    const old = this.mappings.ptes.find(vpn);
+    const old = this.#mappings.ptes.find(vpn);
     assert.ok(old !== undefined && (old >>> 20) === 0);
     const owner = old & 255;
     const tx = !!(binding.loanLimit & PTE_WRITE);
@@ -408,35 +429,37 @@ export class VmmioSpace {
     const flags = phase === "preparing" ? packPerms() : phase === "readable" ? PTE_VALID | PTE_READ : PTE_VALID;
     const next = packStage3Pte(0, 0, flags, owner);
     if (next === old) return;
-    assert.ok(this.mappings.ptes.insert(vpn, next));
+    assert.ok(this.#mappings.ptes.insert(vpn, next));
     this.invalidateVpn(vpn);
   }
 
-  unmapHalBuffer(owner: TaskId): boolean { return this.endDeviceLoan(0, owner); }
+  unmapHalBuffer(owner: TaskId): boolean { return this.#endDeviceLoan(0, owner); }
 
   setGuestRamWindow(sizeBytes: number | null): void {
-    this.mappings.guestRamSizeLimit = Math.min(sizeBytes ?? 0x8000_0000, 0x8000_0000);
+    this.#mappings.guestRamSizeLimit = Math.min(sizeBytes ?? 0x8000_0000, 0x8000_0000);
   }
 
   isAllowedAddress(addr: number, size: number): boolean {
-    if (this.mappings.allowedRanges === null) return true;
+    if (this.#mappings.allowedRanges === null) return true;
     if (!Number.isSafeInteger(addr) || !Number.isSafeInteger(size) || addr < 0 || size < 0) return false;
     const end = addr + size;
     if (end > 0x1_0000_0000) return false;
-    for (let i = 0; i < this.mappings.allowedRanges.length; i += 1) {
-      const r = this.mappings.allowedRanges[i]!;
+    for (let i = 0; i < this.#mappings.allowedRanges.length; i += 1) {
+      const r = this.#mappings.allowedRanges[i]!;
       if (addr >= r.base && end <= r.base + r.size) return true;
     }
     return false;
   }
 
-  private get platformId(): number { return this.mappings.maxShmHandles + 1; }
+  private get platformId(): number { return this.#mappings.maxShmHandles + 1; }
 
+  // Only the runtime holds the configured domain. Standalone spaces allow explicit registration.
   registerPassthrough(base: number, resource: PassthroughResource,
-                      current?: () => TaskId | null): Result<void, MemoryTrap> {
+                      current?: () => TaskId | null, domain?: VmmioMappings): Result<void, MemoryTrap> {
+    if (this.#bindings.source && domain !== this.#mappings) return err("access_violation");
     const { bytes, rights, mode, ops = scalarOps } = resource;
     const id = this.platformId;
-    if (this.#bindings.memory[id] || id >= 4096 || (base >>> 28) !== FC_PASSTHROUGH ||
+    if (!fixedExtent(bytes) || this.#bindings.memory[id] || id >= 4096 || (base >>> 28) !== FC_PASSTHROUGH ||
         (ops.fixedWidth && bytes.byteOffset % ops.fixedWidth !== 0) ||
         !this.isAllowedAddress(base, bytes.length)) return err("access_violation");
     const limit = deviceFlags(rights);
@@ -446,7 +469,10 @@ export class VmmioSpace {
     }
     if (mode !== "exclusive" || !current || !this.#canInstall(id, base, bytes, 0)) return err("access_violation");
     // Keep the static binding, but publish no PTE until the platform lends it.
-    this.#bindings.memory[id] = { firstVpn: base >>> 12, bytes, ops, padded: false, loanLimit: limit, readOwner: current };
+    this.#bindings.memory[id] = {
+      firstVpn: base >>> 12, pageCount: Math.ceil(bytes.length / VMMIO_PAGE_SIZE),
+      bytes, ops, padded: false, loanLimit: limit, readOwner: current,
+    };
     return ok(undefined);
   }
 
@@ -456,39 +482,42 @@ export class VmmioSpace {
     if (!b?.readOwner || b.loanLimit === undefined) return false;
     const base = b.firstVpn * VMMIO_PAGE_SIZE;
     return this.isAllowedAddress(base, b.bytes.length) &&
-      this.lendDevice(id, base, b.bytes, b.ops, b.loanLimit, deviceFlags(rights), b.readOwner);
+      this.#lendDevice(id, base, b.bytes, b.ops, b.loanLimit, deviceFlags(rights), b.readOwner);
   }
 
   returnPassthrough(): boolean {
     const owner = this.#bindings.memory[this.platformId]?.readOwner?.(this.platformId);
-    return !!owner && this.endDeviceLoan(this.platformId, owner);
+    return !!owner && this.#endDeviceLoan(this.platformId, owner);
   }
 
   reclaimPassthrough(task: TaskId): boolean {
-    return this.endDeviceLoan(this.platformId, task);
+    return this.#endDeviceLoan(this.platformId, task);
   }
 
-  detachPassthrough(): void { this.removeBinding(this.platformId); }
+  detachPassthrough(domain?: VmmioMappings): void {
+    if (this.#bindings.source && domain !== this.#mappings) return;
+    this.#removeBinding(this.platformId);
+  }
 
-  private lendDevice(id: number, base: number, bytes: Uint8Array, ops: MemoryOps,
-                     limit: number, flags: number, current: NonNullable<MemoryBinding["readOwner"]>): boolean {
+  #lendDevice(id: number, base: number, bytes: Uint8Array, ops: MemoryOps,
+              limit: number, flags: number, current: NonNullable<MemoryBinding["readOwner"]>): boolean {
     const owner = current(id);
     if (!owner || (flags & ~limit) || (id !== 0 && !(flags & (PTE_READ | PTE_WRITE))) ||
-        this.mappings.ptes.find(base >>> 12) !== undefined) return false;
+        this.#mappings.ptes.find(base >>> 12) !== undefined) return false;
     return this.#install(id, base, bytes, id === 0, flags, owner, current, ops, limit);
   }
 
-  private endDeviceLoan(id: number, owner: TaskId): boolean {
+  #endDeviceLoan(id: number, owner: TaskId): boolean {
     const b = this.#bindings.memory[id];
     if (!owner || b?.loanLimit === undefined) return false;
-    const word = this.mappings.ptes.find(b.firstVpn);
+    const word = this.#mappings.ptes.find(b.firstVpn);
     if (word === undefined || (word >>> 20) !== id || (word & 255) !== owner) return false;
-    this.removeBinding(id, id === this.platformId);
+    this.#removeBinding(id, id === this.platformId);
     return true;
   }
 
   #canInstall(id: number, base: number, bytes: Uint8Array, previous: number): boolean {
-    const { ptes } = this.mappings;
+    const { ptes } = this.#mappings;
     const first = base >>> 12;
     const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
     if (base !== (base >>> 0) || (base & 4095) !== 0 || id >= 4096 || count < 1 || count > 256 ||
@@ -502,21 +531,21 @@ export class VmmioSpace {
   }
 
   #install(id: number, base: number, bytes: Uint8Array, padded: boolean, perms: number,
-                  owner: number, readOwner?: MemoryBinding["readOwner"], ops: MemoryOps = bufferOps,
-                  loanLimit?: number, allocation?: object): boolean {
-    const { ptes } = this.mappings;
+           owner: number, readOwner?: MemoryBinding["readOwner"], ops: MemoryOps = bufferOps,
+           loanLimit?: number, allocation?: object): boolean {
+    const { ptes } = this.#mappings;
     const { memory } = this.#bindings;
     const first = base >>> VMMIO_PAGE_SHIFT;
     const count = Math.ceil(bytes.length / VMMIO_PAGE_SIZE);
     const old = memory[id];
-    const previous = old && loanLimit === undefined ? Math.ceil(old.bytes.length / VMMIO_PAGE_SIZE) : 0;
+    const previous = old && loanLimit === undefined ? old.pageCount : 0;
     if (!Number.isInteger(owner) || owner < 0 || owner >= 255 || !this.#canInstall(id, base, bytes, previous)) return false;
     if (readOwner && loanLimit === undefined) {
       if (old && (first !== old.firstVpn || previous !== count)) return false;
-      if (!old && !this.shmAllocator.reserve(first - 0xe0000, count)) return false;
+      if (!old && !this.#bindings.shmAllocator.reserve(first - 0xe0000, count)) return false;
     }
-    if (previous) this.removeBinding(id);
-    if (!old || previous) memory[id] = { firstVpn: first, bytes, ops, padded, readOwner, loanLimit, allocation };
+    if (previous) this.#removeBinding(id);
+    if (!old || previous) memory[id] = { firstVpn: first, pageCount: count, bytes, ops, padded, readOwner, loanLimit, allocation };
     for (let i = 0; i < count; i++) {
       assert.ok(ptes.insert(first + i, packStage3Pte(id, i, perms, owner)));
       this.invalidateVpn(first + i);
@@ -524,13 +553,13 @@ export class VmmioSpace {
     return true;
   }
 
-  private removeBinding(id: number, keep = false): void {
+  #removeBinding(id: number, keep = false): void {
     const binding = this.#bindings.memory[id];
     if (!binding) return;
-    for (let off = 0; off < binding.bytes.length; off += VMMIO_PAGE_SIZE) {
-      const vpn = binding.firstVpn + off / VMMIO_PAGE_SIZE;
+    for (let page = 0; page < binding.pageCount; page++) {
+      const vpn = binding.firstVpn + page;
       this.invalidateVpn(vpn);
-      this.mappings.ptes.remove(vpn);
+      this.#mappings.ptes.remove(vpn);
     }
     if (!keep) this.#bindings.memory[id] = undefined;
   }
@@ -561,21 +590,21 @@ export class VmmioSpace {
   }
 
   private invalidateVpn(vpn: number): void {
-    const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
-    if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
-      this.mappings.tlbVpns[idx] = -1;
+    const idx = foldXorTlbIndex(vpn, this.#mappings.tlbMask);
+    if (this.#mappings.tlbVpns[idx] === (vpn | 0)) {
+      this.#mappings.tlbVpns[idx] = -1;
       this.#bindings.tlbEntries[idx] = undefined;
     }
   }
 
   #lookupPte(vpn: number): Translation | undefined {
-    const idx = foldXorTlbIndex(vpn, this.mappings.tlbMask);
-    if (this.mappings.tlbVpns[idx] === (vpn | 0)) {
-      this.mappings.tlbHits += 1;
+    const idx = foldXorTlbIndex(vpn, this.#mappings.tlbMask);
+    if (this.#mappings.tlbVpns[idx] === (vpn | 0)) {
+      this.#mappings.tlbHits += 1;
       return this.#bindings.tlbEntries[idx];
     }
-    this.mappings.tlbMisses += 1;
-    const word = this.mappings.ptes.find(vpn);
+    this.#mappings.tlbMisses += 1;
+    const word = this.#mappings.ptes.find(vpn);
     if (word === undefined) return undefined;
     const binding = this.#bindings.memory[word >>> 20];
     const page = (word >>> 12) & 255;
@@ -583,7 +612,7 @@ export class VmmioSpace {
     if (!binding || binding.firstVpn + page !== vpn || offset >= binding.bytes.length) return undefined;
     // Cache the binding itself (operations and context), never the current data.
     const entry = { word, binding };
-    this.mappings.tlbVpns[idx] = vpn;
+    this.#mappings.tlbVpns[idx] = vpn;
     this.#bindings.tlbEntries[idx] = entry;
     return entry;
   }
@@ -595,16 +624,17 @@ export class VmmioSpace {
   #installShared(base: number | undefined, handle: number, source: SharedMappingSource,
                  perms?: PtePermissions, previous?: { allocation: object; owner: number }): number | null {
     const id = handle & 0xffff;
-    if (!id || id > this.mappings.maxShmHandles) return null;
+    if (!id || id > this.#mappings.maxShmHandles) return null;
+    if (this.#bindings.source && source !== this.#bindings.source) return null;
     const mapping = source.sharedMapping(handle);
     if (!mapping) return null;
     assert.ok(mapping instanceof SharedMapping);
     const { bytes, allocation, readOwner } = backingOf(mapping);
     const owner = readOwner();
-    if (!bytes.length || !owner) return null;
+    if (!fixedExtent(bytes) || !owner) return null;
     if (previous && (allocation !== previous.allocation || owner !== previous.owner || this.#bindings.memory[id])) return null;
     if (base === undefined) {
-      const start = this.shmAllocator.findConsecutive(Math.ceil(bytes.length / VMMIO_PAGE_SIZE));
+      const start = this.#bindings.shmAllocator.findConsecutive(Math.ceil(bytes.length / VMMIO_PAGE_SIZE));
       if (start === null) return null;
       base = ShmVirtualAddressAllocator.vpageToAddr(start);
     }
@@ -615,11 +645,11 @@ export class VmmioSpace {
 
   captureSharedMapping(handle: number): ((source: SharedMappingSource) => boolean) | undefined {
     const id = handle & 0xffff;
-    if (!id || id > this.mappings.maxShmHandles) return undefined;
+    if (!id || id > this.#mappings.maxShmHandles) return undefined;
     const binding = this.#bindings.memory[id];
     if (!binding?.allocation) return undefined;
     const base = binding.firstVpn * VMMIO_PAGE_SIZE;
-    const word = this.mappings.ptes.find(binding.firstVpn)!;
+    const word = this.#mappings.ptes.find(binding.firstVpn)!;
     const previous = { allocation: binding.allocation, owner: word & 255 };
     const flags = (word >>> 8) & 15;
     const perms = { read: !!(flags & PTE_READ), write: !!(flags & PTE_WRITE), exec: !!(flags & PTE_EXEC) };
@@ -629,15 +659,15 @@ export class VmmioSpace {
 
   unmapShared(shmHandle: number): void {
     const id = shmHandle & 0xffff;
-    if (!id || id > this.mappings.maxShmHandles) return;
+    if (!id || id > this.#mappings.maxShmHandles) return;
     const b = this.#bindings.memory[id];
     if (!b) return;
-    this.removeBinding(id);
-    this.shmAllocator.freeConsecutive(b.firstVpn - 0xe0000, Math.ceil(b.bytes.length / VMMIO_PAGE_SIZE));
+    this.#removeBinding(id);
+    this.#bindings.shmAllocator.freeConsecutive(b.firstVpn - 0xe0000, b.pageCount);
   }
 
   private get ramLimit(): number {
-    return Math.min(this.mappings.guestRamSizeLimit, this.wasmMemory.bytes.byteLength);
+    return Math.min(this.#mappings.guestRamSizeLimit, this.wasmMemory.bytes.byteLength);
   }
 
   private checkRamRange(addr: number, length: number): Result<number, MemoryTrap> {
@@ -654,8 +684,8 @@ export class VmmioSpace {
   // Stage 2 selects only the two complete VPNs. No handler table, PTE or TLB.
   private staticPage(addr: number): RegisterReader | undefined {
     switch (addr >>> VMMIO_PAGE_SHIFT) {
-      case VMMIO_IPCR_BASE >>> VMMIO_PAGE_SHIFT: return this.mappings.ipcr;
-      case VMMIO_VIRQ_BASE >>> VMMIO_PAGE_SHIFT: return this.mappings.virq;
+      case VMMIO_IPCR_BASE >>> VMMIO_PAGE_SHIFT: return this.#mappings.ipcr;
+      case VMMIO_VIRQ_BASE >>> VMMIO_PAGE_SHIFT: return this.#mappings.virq;
       default: return undefined;
     }
   }

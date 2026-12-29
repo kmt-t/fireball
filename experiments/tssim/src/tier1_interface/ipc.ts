@@ -358,7 +358,8 @@ export class IpcRouter {
   }
 
   registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, begin?: BeginRequest): IpcStatus {
-    if (!Number.isInteger(channel) || channel < 0 || channel >= this.byChannel.length) {
+    if (!Number.isInteger(channel) || channel < 0 || channel >= this.byChannel.length ||
+        this.config.reservedChannels.includes(channel)) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return "err_not_found";
     }

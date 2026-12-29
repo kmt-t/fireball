@@ -651,7 +651,7 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
   assert.equal(sys.hal.uartRings.tx.pop(), 0x41);
   assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
   assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1n });
-  assert.ok(sys.hal.registerIpcServices(sys.ipc, 16) >= 4);
+  assert.ok(sys.hal.registerIpcServices(sys.ipc, [16, 17, 18, 19]) >= 4);
   assert.throws(() => sys.hal.registerHalTask(sys.coos), /Service already active/);
   const reg = sys.hal.getDeviceRegistry();
   assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));

@@ -14,13 +14,13 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-CFG-01 | メモリパーティション総和の一致 | 既定値 | 各`FB_CONF_*_HEAP_SIZE`等を合計 | `KERNEL(4096)+RUNTIME(2048)+SUBSYS(3072)+JIT_CACHE(8192)+INTERP_STACK(2048)+sum(TASK_HEAP_SIZES)(4096, 要素数=MAX_GUEST_VMS(1)) == MEMORY_POOL_SIZE(23552)` | static_assert |
 | TEST-CFG-03 | Stage 1アドレス窓サイズの一致・配列長 | 既定値 | 比較 | `FB_CONF_GUEST_RAM_SIZE == FB_CONF_TASK_HEAP_SIZES[0]`（共に4096）、`FB_CONF_TASK_HEAP_SIZES.size() == FB_CONF_MAX_GUEST_VMS`。この窓サイズはWASMページ数設定から独立する | static_assert |
-| TEST-CFG-04 | ロール間通信許可マトリクスの形状 | - | `FB_CONF_ROUTER_ROLE_MATRIX`を確認 | 9x9の`bool`表で、`ipc_router_concept.py`のrole_matrixと一致する（RUNTIME→CORE_SERVICE/HAL_*(6ロール)=true、RUNTIME→DEBUGGER=false等） | - |
+| TEST-CFG-04 | ロール間通信許可マトリクスの形状 | - | `FB_CONF_ROUTER_ROLE_MATRIX`を確認 | 9x9の`bool`表で、[ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.1.1 の許可表と一致する（RUNTIME→CORE_SERVICE/HAL_*(6ロール)=true、RUNTIME→DEBUGGER=false等） | - |
 | TEST-CFG-05 | タスクID予約値の非衝突 | - | `FB_CONF_MAX_TASKS`(16) ≤ 254であることを確認 | `FB_TASK_ID_FLIGHT`(0xFF=255)と衝突しない | - |
 | TEST-CFG-06 | 参照シミュレーションのJIT領域区画 | cache=8192, page=4096, common=2048, bank=2048, buffers=3 | 総量と各区画の境界を照合 | シミュレーション領域は `8192 = 2*4096 = 2048 + 3*2048`。共通コード・Active・Warm・Oldestは重複せず連続し、共通コードはエビクション対象外。ARMv8-Mの物理領域には適用しない | `system_config.md`, `runtime_vsoc.md` |
 | TEST-CFG-07 | リトライ回数・待機時間の単一情報源 | 複数コンポーネントがリトライを実装 | `FB_CONF_RETRY_BACKOFF_MS`(10ms)と`FB_CONF_RETRY_MAX_ATTEMPTS`(3回)の参照元を確認 | すべてのコンポーネントが`system_config.md`で定義された2値を参照し、独自の待機時間・回数を定義していない | [`system_config.md`](docs/components/tier1_core/system_config.md)（`{META_RecoveryStrategy}`） |
 | TEST-CFG-08 | シミュレーション上のゲスト仮想アドレス領域 | - | RAM base (0x0)、vMMIO base (0x8000_0000)、PASSTHROUGH base (0xF000_0000)を確認 | RAMとvMMIOのBit31区分、およびFC=15の仮想PASSTHROUGH窓が一致する。物理デバイスへの対応付けとARMv8-MのアドレスはTBD | - |
 | TEST-CFG-09 | VM 区間の導出 | 配置幅 1536 B、512 B、先頭 0、余白なし | 配置順を固定して起動順と再起動順を変える | 区間は `[0,1536)` と `[1536,2048)`。幅の総和は 2048 B。容量 2047 B なら構成を拒否する | `within`、`end_offset`、`separate` |
-| TEST-CFG-10 | IPC の必要数と宛先 | HAL 4 宛先に各 3 ロール、制御 1 宛先に 2 ロールを許可 | 送信許可と宛先別チャネルを独立に数え、予約番号を変えて正引き・逆引きを検査 | 14 通りの許可関係で 5 本。利用可能 4 本、予約衝突、許可送信元の欠落を拒否。同一宛先なら同一番号、異なる宛先なら別番号 | `count`、`exact_edges`、`unique_edges`、`channel_count`、`same_channel_iff`、`round_trip`、`denied` |
+| TEST-CFG-10 | IPC の必要数と宛先 | HAL 4 宛先に各 3 ロール、制御 1 宛先に 2 ロールを許可 | 送信許可と宛先別チャネルを独立に数え、予約番号を変えて正引き・逆引きを検査 | 14 通りの許可関係で 5 本。利用可能 4 本、予約衝突、許可送信元の欠落を拒否。同一宛先なら同一番号、異なる宛先なら別番号 | `count`、`exact_edges`、`unique_edges`、`channel_count`、`same_channel_iff`、`physical_round_trip`、`round_trip`、`denied` |
 | TEST-CFG-11 | 固定構成の検査 | 正常な構成から一箇所ずつ変更 | URI 重複、依存循環、ドライバ欠落、割込み源競合、固定 import の型不一致、整列後の表現幅超過を導入する | 該当する構成だけが公開前に拒否される。動的なハンドラ再登録は実行時の検証を通す | [system_config.md](docs/components/tier1_core/system_config.md) §3.1 |
 | TEST-CFG-12 | TCB の配置と予算 | 5 枠、HAL 2、vSoC 制御 1、サービス 2。サービスの一方が制御要求を送る | 他方の障害前、待機中、復旧後に状態を問い合わせる。容量超過、予約枠の横取りも試す | 3 回とも返信し、待機と復旧に同じ ID を使う。過大構成は生成手続きの実行前に拒否し、予約枠を動的割当に渡さない | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、[id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts)、[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` |
 | TEST-CFG-13 | Stage 3 の構成容量 | SHM 1024B・4 枠、HAL 同時 1 件、Passthrough 1 ページ | 100B の SHM 4 件と HAL を同時に貸与し、全ページを読む。旧 PTE 上限指定も試す | 6 件 48B。全写像が利用可能で、上限の直接指定は拒否 | `config_observability_virq.test.ts` |
@@ -33,12 +33,12 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 
 TEST-CFG-13 は TS の自動写像と静的予算検査、TEST-CFG-14 は Python の断片化例と TS の構成拒否で確認する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Capacity.table_fits` と `Capacity.contiguous` が両試験の一般条件を扱う。
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネル、TEST-CFG-12 の TCB の分割を扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
+[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は TEST-CFG-09 の配置算術と TEST-CFG-10 の許可関係と論理チャネル、検査済み物理番号表の逆引き、TEST-CFG-12 の TCB の分割を扱う。参照実装の生成表、実際の起動と再起動、物理番号への割当て、異常構成のビルド拒否はこの証明の範囲外である。
 
 Python 概念モデルでは構成の生成時点と実行時点を分け、次の範囲を確認した。
 
 - TEST-CFG-09 は [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) で配置順、容量境界、再起動と整列後の 32 bit 超過を検査する。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では逆順取得、空き枠への代替拒否、タスク ID 再利用、8 バイト整列と 1 バイト不足を確認する。
-- TEST-CFG-10 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) で 5 宛先 × 9 ロールを照合する。予約番号を変えた 2 構成で 14 通りの許可関係と 5 本の物理番号を確認し、容量不足と予約衝突を拒否する。
+- TEST-CFG-04・TEST-CFG-10 は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) で既定許可表の 81 セル、5 宛先 × 9 ロール、予約の異なる 2 構成での 14 通りの許可と 5 本の物理番号、容量不足・予約衝突・送信元のない宛先の拒否を検査する。実際の時計の呼出し先と返信値を既定配置と予約付き配置で比較し、[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) でゲスト受信番号と組込み宛先の競合を検査する。
 - TEST-CFG-11 は同ルータで URI 重複、[service_concept.py](docs/components/tier1_interface/concepts/service_concept.py) で依存先欠落と循環、[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) で未結線と割込み源の競合、[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) で固定関数 import の型不一致と提供側差し替えを検査する。割込みは配送候補の特定までを扱い、ゲストハンドラの再登録は未検証である。
 - TEST-CFG-12 は [id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts) で 1〜16 枠の各容量について、IPC とデバッガの有無から生じる組込み枠数（0、1、3、4）とサービス数を組み合わせ、固定予約、残り全枠の動的取得、1 枠超過時の拒否を検査する。任意の組込み枠数に対する算術上の分割は `Tasks.unique`、`Tasks.covers`、`Tasks.runtime_fits` で扱う。
 

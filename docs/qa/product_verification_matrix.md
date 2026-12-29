@@ -16,7 +16,7 @@
 | Tier 1 Core | [`printk.md`](docs/components/tier1_core/printk.md) | N/A（診断出力契約） | N/A（診断出力の契約はテスト仕様で定義） | [`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md) | contract_only |
 | Tier 1 Core | `system_containers` | N/A（Lean・TS の試験とベンチマークへ移行） | N/A（コンテナ不変条件を直接検証） | `system_containers_test_spec.md` | required |
 | Tier 3 Platform | `interface_wit` | N/A（WIT 契約） | N/A（WIT の構文・契約検証） | `interface_wit_test_spec.md` | contract_only |
-| Tier 1 Interface | `ipc_router` | `ipc_router_concept.py` | `csp_handoff_model.py` | `ipc_router_test_spec.md` | required |
+| Tier 1 Interface | `ipc_router` | N/A（CTL モデルの分岐と TS の観測を直接照合） | `csp_handoff_model.py` | `ipc_router_test_spec.md` | required |
 | Tier 1 Interface | `system_memory` | N/A（所有権契約） | N/A（並行・活性領域外；所有権契約と Lean 4 で検証） | `system_memory_test_spec.md` | contract_only |
 | Tier 1 Interface | `system_service` | `service_concept.py` | `service_fault_isolation_model.py` | `system_service_test_spec.md` | required |
 | Tier 3 Plugins | `debugger` | `debugger_concept.py` | N/A（RSP の境界テストで直接検証） | `debugger_test_spec.md` | required |
@@ -80,7 +80,6 @@
 
 | 種別 | パス |
 | :--- | :--- |
-| concept | [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) |
 | concept | [service_concept.py](docs/components/tier1_interface/concepts/service_concept.py) |
 | concept | [debugger_concept.py](docs/components/tier3_plugins/concepts/debugger_concept.py) |
 | concept | [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) |

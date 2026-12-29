@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import type { FaultReporter } from "../src/tier1_interface/service.ts";
+import { planTasks } from "../src/tier1_core/config.ts";
+import { loadServiceFromUri, type FaultReporter } from "../src/tier1_interface/service.ts";
 import type { IpcMessage } from "../src/tier1_interface/ipc.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
 
@@ -385,5 +386,85 @@ test("TEST-CFG-12: capacity includes debug and a vacant service slot stays reser
   assert.ok(coos.terminateTask(1).ok);
   assert.deepEqual(coos.registerTask("guest", "runtime", run), { ok: true, value: 1 });
   assert.equal(coos.registerTask("overflow", "runtime", run).ok, false);
+  sys.destroy();
+});
+
+for (const delivered of [false, true]) {
+  for (const fault of [false, true]) {
+    test(`TEST-SVC-16: shutdown holds a synchronous request, delivered=${delivered}, fault=${fault}`, () => {
+      const reports: FaultReporter[] = [];
+      const sys = createSystem({ services: [
+        { name: uri, role: "hal_uart", createStep: () => () => "yield",
+          policy: { restartDelaysMs: [0] }, bindFaultReporter: report => reports.push(report) },
+        { name: "fireball://core/a/0", role: "core_service", dependencies: [uri],
+          step: () => "yield", bindFaultReporter: report => reports.push(report) },
+      ] });
+      const { coos, ipc } = sys;
+      const slots = planTasks(sys.config, 2).services;
+      const dst = slots[0]!.id, src = slots[1]!.id;
+      const client = coos.registerTask("peer", "runtime", () => "yield");
+      assert.ok(client.ok);
+      assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+      const cached = coos.runAsTask(client.value, () => ipc.lookupService(uri));
+      assert.ok(cached.ok);
+      const retry = () => coos.runAsTask(client.value, () => ipc.sendMessage(cached.value, []));
+      const sent = coos.runAsTask(src, () => ipc.sendMessage(3, []));
+      assert.ok(sent.ok);
+      const receive = () => coos.runAsTask(dst, () => ipc.receiveMessage());
+      if (delivered) assert.deepEqual(receive(), sent);
+      assert.equal(sys.shutdownServices(), false);
+      assert.deepEqual(sys.services.map(s => s.currentState), ["running", "running"]);
+      assert.throws(() => reports[1]!("forced"), /panic: forced exit of a blocked service sender/);
+      assert.deepEqual(retry(), { ok: false, error: "err_busy" });
+      if (fault) {
+        assert.equal(reports[0]!("device failure"), true);
+        assert.equal(sent.value.cancelled, true);
+        assert.equal(sent.value.responseCode, IPC_RESPONSE_PENDING);
+      } else {
+        if (!delivered) assert.deepEqual(receive(), sent);
+        assert.equal(coos.runAsTask(dst, () => ipc.replyMessage(sent.value, 202)), "success");
+        assert.equal(sent.value.responseCode, 202);
+        assert.notEqual(sent.value.cancelled, true);
+      }
+      assert.equal(coos.getTaskState(src), "ready");
+      assert.equal(sys.shutdownServices(), true);
+      assert.deepEqual(retry(), { ok: false, error: "err_not_found" });
+      assert.equal(coos.hasRequest(3), false);
+      assert.deepEqual(sys.services.map(s => s.currentState), [null, null]);
+      assert.equal(reports.length, 2);
+      sys.destroy();
+    });
+  }
+}
+
+test("TEST-SVC-16: an explicit service load after normal exit reuses the cached channel", () => {
+  const sys = createSystem();
+  const { ipc, coos } = sys;
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(client.ok);
+  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
+  const cached = coos.runAsTask(client.value, () => ipc.lookupService(uri));
+  assert.ok(cached.ok);
+  const send = () => coos.runAsTask(client.value, () => ipc.sendMessage(cached.value, []));
+  const handled: IpcMessage[] = [];
+  for (const code of [77, 202]) {
+    const service = loadServiceFromUri(uri, coos, "hal_uart", () => {
+      const incoming = ipc.receiveMessage();
+      if (!incoming.ok) return "blocked";
+      handled.push(incoming.value);
+      assert.equal(ipc.replyMessage(incoming.value, code), "success");
+      return "done";
+    });
+    assert.ok(service.ok);
+    const sent = send();
+    assert.ok(sent.ok);
+    coos.runUntilIdle(6);
+    assert.equal(service.value.currentState, null);
+    assert.equal(handled.at(-1), sent.value);
+    assert.equal(sent.value.responseCode, code);
+    coos.runAsTask(client.value, () => ipc.releaseMessage(sent.value));
+  }
+  assert.equal(handled.length, 2);
+  assert.notEqual(handled[0], handled[1]);
   sys.destroy();
 });

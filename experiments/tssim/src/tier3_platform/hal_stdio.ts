@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IdBitmap } from "../tier1_core/id_bitmap.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { DEFAULT_SYSTEM_CONFIG, validateHalIds, type FixedTaskSlot } from "../tier1_core/config.ts";
-import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
+import { fnv1a32, MutableFlatMapStorage, ReadOnlyFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcMessage, IpcRouter, RequestFields } from "../tier1_interface/ipc.ts";
@@ -143,7 +143,7 @@ export class StdioHalResolver implements HalResolver {
   readonly #deviceIds: IdBitmap;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
-  private channelBase?: ChannelId;
+  private devicesByChannel?: ReadOnlyFlatMapView<DeviceHandle>;
   private readonly pendingPollWaits: {
     readonly ipc: IpcRouter;
     readonly msg: IpcMessage;
@@ -230,21 +230,19 @@ export class StdioHalResolver implements HalResolver {
     return r.ok ? ok(0n) : r;
   }
 
-  /**
-   * Register implemented HAL endpoints with IpcRouter.
-   */
-  registerIpcServices(ipc: IpcRouter, baseChannel = 0): number {
-    let registered = 0;
-    for (let i = 0; i < this.deviceRegistry.length; i += 1) {
-      const dev = this.deviceRegistry[i]!;
-      const ch = (baseChannel + i) as ChannelId;
-      const st = ipc.registerService(dev.uri, dev.role, ch, (msg, entries) =>
+  /** The control endpoint and any reserved channels are outside this list. */
+  registerIpcServices(ipc: IpcRouter, channels: readonly ChannelId[]): number {
+    assert.equal(channels.length, this.deviceRegistry.length);
+    const index = new ReadOnlyFlatMapStorage(this.deviceRegistry.map((dev, i) => ({
+      key: channels[i]!, value: dev.handle,
+    })));
+    for (const [i, dev] of this.deviceRegistry.entries()) {
+      const st = ipc.registerService(dev.uri, dev.role, channels[i]!, (msg, entries) =>
         this.beginStreamIpc(dev.handle, msg, entries));
       if (st !== "success") throw new Error("Cannot register HAL route " + dev.uri);
-      registered += 1;
     }
-    this.channelBase = baseChannel;
-    return registered;
+    this.devicesByChannel = index.asView();
+    return channels.length;
   }
 
   private replyHalValue(ipc: IpcRouter, msg: IpcMessage, value: bigint): void {
@@ -337,13 +335,11 @@ export class StdioHalResolver implements HalResolver {
   }
 
   private handleIpcCommand(ipc: IpcRouter, msg: IpcMessage): void {
-    const device = msg.channel === undefined || this.channelBase === undefined
-      ? undefined : this.deviceRegistry[msg.channel - this.channelBase];
-    if (!device) {
+    const devHandle = msg.channel === undefined ? undefined : this.devicesByChannel?.find(msg.channel);
+    if (devHandle === undefined) {
       ipc.replyMessage(msg, 28);
       return;
     }
-    const devHandle = device.handle;
     const entries = msg.entries;
     const cmd = this.readIpcKv(entries, HAL_KV_CMD, -1);
     const arg0 = this.readIpcKv(entries, HAL_KV_ARG0, devHandle);

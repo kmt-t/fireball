@@ -74,10 +74,10 @@
 | TEST-SYS-52 | `IPC_SEND`使用中・取消し | 出力に番兵を設定 | 別の取引が占有中に送信、または受信者が返信前に消滅 | 使用中なら即時にBUSY、受理後の取消しならCANCELED。どちらも応答 2 語は不変。取消しでは返還済みの RESOURCE を要求時の位置で更新し、通常値は保持する。復元失敗はNOTRECOVERABLEとして区別する | runtime_syscall.md §4.3、{IPCRouter} |
 | TEST-SYS-53 | 返信前の再受信 | ゲストが要求を受信済み | 返信前に再度 `IPC_RECV` を呼ぶ | ゲストがトラップして終了し、先行要求の送信者は取消しで再開する | TEST-IPCR-29、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 | TEST-SYS-54 | ゲスト入口関数の返信義務 | ゲストが要求を受信済み | 未返信で入口関数の `return` を実行する場合と、関数末尾に達する場合を試す。対照として内部関数から復帰後に返信し、入口関数から戻る | 未返信の入口復帰はトラップし、受信者の終了時に元の要求を取り消して送信側を再開する。他タスクが正常完了してもトラップ中のゲストへのタスク登録は拒否され、明示的な復旧後に再登録できる。返信済みなら正常完了し、同じランタイムで別の export を呼び出せる | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §4.2、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
-| TEST-SYS-55 | ゲストとホストの KV 表現 | 全構成で KV 上限 8 組 | 空から 8 組まで非連続の識別キー、異なる型、同一識別キーを含む配列を往復する | 長さは件数の 8 倍。複合キーと値が一致し、全 64 バイトを使用できる | [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts)、`test_guest_message_boundary`、`GuestIpc.frame_round_trip` |
-| TEST-SYS-56 | 配送後の破損 | 即時受信と待機再開 | 正規の送信後に未定義の型スコープを注入する | ゲストは戻り値を公開せずトラップ。受信者の終了で取引が取り消され、送信者が一度だけ再開し、チャネルとブロックを回収する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_guest_message_boundary`、`GuestIpc.cancel_preserves_output` |
-| TEST-SYS-57 | ゲストの RESOURCE と通常値 | 貸与済みの SHM と同じ値の通常キーを含む配列 | 不正な末尾、他者の貸与、重複を含む送信を試し、正常な 8 組で受信・返信する | 拒否時は先頭の貸与も保持。正常時は RESOURCE だけを移譲し、受信者に現ハンドルを渡し、返信後に送信者へ返す。送信者は追加 KV と実バイト数を取得でき、返却後のハンドルで再取得できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_ipc_resource_binding` |
-| TEST-SYS-58 | ゲストからの追加 KV 返信 | 8 枠のうち要求が 1 枠を使用 | 範囲外、端数、要求と重複するキー、権限のない貸与、8 組追加を試し、7 組で再返信する | 拒否時は要求・貸与・送信者の待機を維持。成功時は同じ本体で要求と追加分の 8 組を返し、追加資源は送信者が利用できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`test_guest_reply_slots` |
+| TEST-SYS-55 | ゲストとホストの KV 表現 | 全構成で KV 上限 8 組 | 空から 8 組まで非連続の識別キー、異なる型、同一識別キーを含む配列を往復する | 長さは件数の 8 倍。複合キーと値が一致し、全 64 バイトを使用できる | [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts)、[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts)、`GuestIpc.frame_round_trip` |
+| TEST-SYS-56 | 配送後の破損 | 即時受信と待機再開 | 正規の送信後に未定義の型スコープを注入する | ゲストは戻り値を公開せずトラップ。受信者の終了で取引が取り消され、送信者が一度だけ再開し、チャネルとブロックを回収する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、`GuestIpc.cancel_preserves_output` |
+| TEST-SYS-57 | ゲストの RESOURCE と通常値 | 貸与済みの SHM と同じ値の通常キーを含む配列 | 不正な末尾、他者の貸与、重複を含む送信を試し、正常な 8 組で受信・返信する | 拒否時は先頭の貸与も保持。正常時は RESOURCE だけを移譲し、受信者に現ハンドルを渡し、返信後に送信者へ返す。送信者は追加 KV と実バイト数を取得でき、返却後のハンドルで再取得できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) |
+| TEST-SYS-58 | ゲストからの追加 KV 返信 | 8 枠のうち要求が 1 枠を使用 | 範囲外、端数、要求と重複するキー、権限のない貸与、8 組追加を試し、7 組で再返信する | 拒否時は要求・貸与・送信者の待機を維持。成功時は同じ本体で要求と追加分の 8 組を返し、追加資源は送信者が利用できる | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 
 ### WASI (`0x80`-`0xBF`)
 <!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
@@ -124,9 +124,9 @@ TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返す�
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・TEST-SYS-52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_sync_send` はTier 1ルータを使う。復元失敗時の結果は Lean の `GuestIpc.cancel_preserves_output` で検査する。
+TEST-SYS-45 は受信前に待機したゲストが配送後に長さと値を取得し、同じ要求に返信するまでを検査する。TEST-SYS-42・TEST-SYS-52 は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で待機中のスタックとゲストが保存したerrno、応答出力を観測する。[ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) で復元先が使用中の場合に errno 56、更新された貸与番号、通常値と応答出力の保存を確認する。復元失敗時の結果は Lean の `GuestIpc.cancel_preserves_output` で検査する。
 
-TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) で不揃いな入力順、空配列、全 8 組、メモリ管理との結合を検査する。
+TEST-SYS-55・TEST-SYS-57 は [ipc_guest.test.ts](experiments/tssim/tests/ipc_guest.test.ts) で 0〜8 組の逆順入力、63 バイトでの拒否と 64 バイトでの再試行、未使用領域の保存を検査する。貸与の正常な往復と追加返信は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で確認する。
 <!-- traceability: {IovecFullPrevalidation} -->
 
 呼出し後の照合対象を経路ごとに分ける。
@@ -147,7 +147,7 @@ TEST-SYS-55・TEST-SYS-57 は [syscall_concept.py](docs/components/tier2_runtime
 | `TEST-SYS-21` | 実SHM非所有者拒否4条件 | 専用importを実guestから呼ぶ。転送元と先、TLB未充填と充填後の全4条件で非0を返し、実SHMを含む全領域とPTEを保存する。所有者からの再転送は成功する |
 | TEST-SYS-30, TEST-SYS-31 | 登録置換・解除の各1件 | 有効表はcommit前に変化しない。指定した関数番号と未登録値をcommit後に確認する |
 | `TEST-SYS-32` | 不正登録4件・不正解除2件 | 正常な有効登録と保留登録を保存比較する。拒否後のcommitは正常な保留登録を反映する |
-| TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) と [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) の `test_ipc_errno` | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
+| TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
 | TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。`runtime_boundaries.test.ts` と `syscall_concept.py` の `test_wasi_close` で、閉じた標準 fd の入出力、属性取得・設定、seek が `BADF` となり RAM・入出力・貸与が不変であることを検査する。モジュール追加でも無効状態が続き、`tier2_runtime.test.ts` でゲスト再起動後に再び close できることを確認する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既知の 16 バイトを供給するドライバを注入し、直接 import と `0x85` で貸与元・要求長・全バイト・範囲外の保存を照合する。RAM 末尾の空要求、末尾超過、32 ビット加算が巡回する範囲、SHM では供給を呼ばず RAM を保存する。途中失敗はトラップを確認する |

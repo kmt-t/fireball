@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { LoanIds } from "../tier1_core/loan_ids.ts";
-import { planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
+import { planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
@@ -126,6 +126,7 @@ function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
   return validateSystemConfig({
     ...baseConfig,
     ...options.config,
+    reservedChannels: Object.freeze([...(options.config?.reservedChannels ?? baseConfig.reservedChannels)]),
     features: mergedFeatures,
   });
 }
@@ -320,7 +321,7 @@ function wireHalAndControl(
   coos: CoosKernel,
   config: SystemConfig,
   sink: FullPrintkSink,
-  plan: ReturnType<typeof planTasks>,
+  plan: GuestEnvironment["plan"],
 ): number {
   hal.bindCoos(coos);
   const slots = plan.receivers;
@@ -332,8 +333,8 @@ function wireHalAndControl(
   const timer = hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, slots.timer);
   if (!stdout.ok || !timer.ok) throw new Error("Cannot bind HAL receiver tasks");
   const control = registerVsocControlTask(coos, ipc, current, slots.control);
-  const registered = hal.registerIpcServices(ipc, 16);
-  if (ipc.registerService(current().controlUri, "core_service", 15) !== "success") {
+  const registered = hal.registerIpcServices(ipc, plan.channels.slice(1));
+  if (ipc.registerService(current().controlUri, "core_service", plan.channels[0]!) !== "success") {
     throw new Error("Cannot register vSoC control route");
   }
   for (const id of [stdout.value, timer.value, control]) {
@@ -414,7 +415,7 @@ interface GuestEnvironment extends Pick<SystemHandle, "config" | "coos" | "memor
   readonly options: CreateSystemOptions;
   readonly passthrough?: PassthroughResource;
   readonly guest: GuestSlot;
-  readonly plan: ReturnType<typeof planTasks>;
+  readonly plan: ReturnType<typeof planTasks> & { readonly channels: readonly number[] };
   readonly sink: FullPrintkSink;
   readonly lastReceived: (IpcMessage | undefined)[];
   readonly acquireMetadata: () => ReturnType<RuntimeMemory["metadataLoan"]>;
@@ -554,17 +555,30 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   };
 }
 
+function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: StdioHalResolver, enabled: boolean) {
+  const receiver = options.guestBoot?.receiver;
+  const reserved = receiver ? [...config.reservedChannels, receiver.channel] : config.reservedChannels;
+  const devices = enabled ? hal.getDeviceRegistry().filter(dev => dev.implemented) : [];
+  for (const dev of devices) {
+    assert.ok(dev.uri !== receiver?.uri && !options.services?.some(s => s.name === dev.uri),
+      "Duplicate service URI: " + dev.uri);
+  }
+  const count = enabled ? 1 + devices.length : 0;
+  assert.ok(count + Number(!!receiver) <= config.maxRouterServices, "Insufficient IPC routes");
+  return planIpcChannels(config.maxChannels, count, reserved, enabled ? 15 : 0);
+}
+
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   const cleanups: (() => void)[] = [];
   try {
     const config = Object.freeze(buildSystemConfig(options));
     const passthrough = configuredPassthrough(config.vsocPassthroughBase, options.passthrough);
-    const plan = planTasks(config, options.services?.length ?? 0);
+    const tasks = planTasks(config, options.services?.length ?? 0);
     const printk = new BufferedPrintkSink(true);
     const sink: FullPrintkSink = options.printkSink ?? printk;
     // COOS alone emits synchronous exit events. The hook is private after composition.
     let onExit: ((id: TaskId) => void) | undefined;
-    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id), plan.fixed);
+    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id), tasks.fixed);
     cleanups.push(() => coos.shutdown());
     const instanceId = resolveInstanceId(options, config);
     const guest: GuestSlot = { index: instanceId };
@@ -586,12 +600,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalInterfaces,
       loanIds,
     );
-    if (plan.receivers && options.services?.length) {
-      for (const dev of hal.getDeviceRegistry()) {
-        if (dev.implemented) assert.ok(!options.services.some(s => s.name === dev.uri),
-          "Duplicate service URI: " + dev.uri);
-      }
-    }
+    const plan = { ...tasks, channels: planRoutes(config, options, hal, !!tasks.receivers) };
     const { services, taskExited, shutdownServices: stopServices } = superviseServices(options.services ?? [], coos, ipc, plan.services);
     let afterGuestExit: (() => void) | undefined;
     onExit = id => taskExited(id, () => {

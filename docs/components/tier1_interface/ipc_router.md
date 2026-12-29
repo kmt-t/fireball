@@ -3,7 +3,6 @@
      formal: experiments/model_checking/models/csp_handoff_model.py
      benchmark: experiments/tssim/benchmarks/low_latency_lookup_bench.ts
      implementation: experiments/tssim/src/tier1_interface/ipc.ts
-     concept: concepts/ipc_router_concept.py
      wit: wit/ipc_router_contract.wit
      test: docs/qa/tier1_interface/ipc_router_test_spec.md
 -->
@@ -198,9 +197,9 @@ sequenceDiagram
     end
 ```
 
-#### IPCルータの概念コード
+#### IPC ルータの検証範囲
 <!-- traceability: {IPC_ZeroCopy} {URIAbstraction} {RoleBasedAccessControl} {OwnershipTransfer} -->
-実行可能な参考モデルは [`ipc_router_concept.py`](docs/components/tier1_interface/concepts/ipc_router_concept.py) を参照する。名前解決、Roleとインスタンスの分離、および要求・応答の参考実装は同ファイルに置く。CSPランデブーと所有権移譲は本書の通信契約に従う。
+[ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) は URI とロールの照合、チャネルの逆引き、送受信時の権限移譲を実行する。受信登録の解除順序は [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) §3 の手順で検査する。
 
 所有権移譲プロトコルの二重所有不在は、[`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) により変異検査付き形式モデルとして検証される。相手が到達しない待機は継続できるため、無条件の有限解決性は保証しない。トポロジの非循環チャネル依存規律は設計レビューで確認する。機械的な閉路検査や、非循環だけを根拠とする応答完了の保証は行わない。
 
@@ -394,7 +393,7 @@ stateDiagram-v2
 
 ### 4.3.1 二分探索による O(log N) 低遅延ルックアップ
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} -->
-* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。[ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) は整列済み URI 表からサービス番号を求める。TS の [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) はハッシュ値で整数索引を二分探索し、候補の URI を照合する。[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の測定範囲は整数索引に限る。ハッシュ計算と同一バケット内の文字列比較を含む名前解決全体の時間は未測定。
+* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。TS の [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) はハッシュ値で整数索引を二分探索し、候補の URI を照合する。[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の測定範囲は整数索引に限る。ハッシュ計算と同一バケット内の文字列比較を含む名前解決全体の時間は未測定。
 * **メッセージ内検索**: メッセージ引数は、キー値を昇順にソートした固定長配列として実装する。受信側でのパラメータ探索に $O(\log N)$ の二分探索を適用し、ゼロコスト抽象化を保証する。
 
 ### 4.3.2 CSP Handoff の協調復帰条件

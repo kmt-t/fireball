@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { planIpcChannels } from "../src/tier1_core/config.ts";
 import { FB_TASK_ID_FLIGHT } from "../src/tier1_core/types.ts";
 import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
@@ -10,7 +11,7 @@ import { HAL_CMD_CLOCK_NOW, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_pl
 const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
 
-test("TEST-IPCR-01: URI lookup preserves channel identities across sorted insertions", () => {
+test("TEST-IPCR-01/03: URI lookup preserves channel identities across sorted insertions", () => {
   const { coos, ipc, runtime, lookup } = fixture();
   const routes = [
     ["fireball://hal/gpio/3", 6], ["fireball://hal/gpio/0", 5], ["fireball://hal/gpio/2", 4],
@@ -164,7 +165,7 @@ test("TEST-IPCR-20: task-bound URI isolates instances of the same role", () => {
   assert.equal(coos.getChannelState(a), "recv");
 });
 
-test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve the live request", () => {
+test("TEST-IPCR-07/08/10/14/21/22/24: failed admission and pending replies preserve the live request", () => {
   const { task, coos, ipc, runtime, server, receive, lookup, memory } = fixture();
   const edge = lookup(runtime);
   const peer = task("runtime");
@@ -173,6 +174,11 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
     { ok: false, error: "err_message_too_large" });
   const sent = coos.runAsTask(runtime, () => ipc.sendMessage(edge, kv.slice(0, 7)));
   assert.ok(sent.ok);
+  const live = () => ipc["blockPool"]["liveBlocks"].filter(block => block !== undefined);
+  const [body] = live();
+  assert.ok(body && live().length === 1);
+  assert.equal(sent.value.senderId, runtime);
+  assert.deepEqual(body.bytes.subarray(0, 8), Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1));
   const block = coos.runAsTask(peer, () => memory.allocateShared(8));
   assert.ok(block.ok);
   const handle = block.value.handle;
@@ -190,6 +196,8 @@ test("TEST-IPCR-08/10/14/22/24: failed admission and pending replies preserve th
   coos.runAsTask(server, () => got.value.entries.push(kv[7]!));
   assert.equal(coos.runAsTask(server, () => ipc.replyMessage(got.value, 1)), "success");
   assert.equal(sent.value.responseCode, 1);
+  assert.equal(live()[0], body);
+  assert.deepEqual(body.bytes.subarray(56), Uint8Array.of(7, 0, 0, 0, 7, 0, 0, 1));
   assert.deepEqual(coos.runAsTask(runtime, () => [...sent.value.entries]), kv.slice(0, 8));
   assert.ok(coos.runAsTask(peer, () => ipc.sendMessage(edge, [])).ok);
 });
@@ -243,16 +251,32 @@ test("two channels cover two destinations regardless of sender count", () => {
   sys.destroy();
 });
 
-test("TEST-IPCR-04/05/06: all 81 default policy cells match the design matrix", () => {
+test("TEST-CFG-04 / TEST-IPCR-04/05/06: all 81 default policy cells match the design matrix", () => {
   const roles = ["runtime", "core_service", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer",
     "hal_i2c", "hal_spi", "debugger"] as const;
   const rows = ["011111110", "001111110", "000000000", "000000000", "000000000", "000000000",
     "000000000", "000000000", "011111110"];
+  const targets = ["core_service", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer", "hal_i2c",
+    "hal_spi", "hal_uart"] as const;
+  const sys = createSystem({ config: { maxChannels: 8 } });
+  const { ipc, coos } = sys;
+  for (const [channel, target] of targets.entries()) {
+    assert.equal(ipc.registerService("service/" + channel, target, channel), "success");
+  }
   for (const [i, from] of roles.entries()) {
     for (const [j, to] of roles.entries()) {
       assert.equal(DEFAULT_RBAC_POLICY(from, to), rows[i]![j] === "1", from + " -> " + to);
     }
+    const caller = coos.registerTask(from, from, () => "yield");
+    assert.ok(caller.ok);
+    for (const [channel, target] of targets.entries()) {
+      const allowed = rows[i]![roles.indexOf(target)] === "1";
+      const result: ReturnType<typeof ipc.lookupService> = coos.runAsTask(caller.value, () => ipc.lookupService("service/" + channel));
+      assert.deepEqual(result, allowed ? { ok: true, value: channel } : denied);
+    }
+    assert.ok(coos.terminateTask(caller.value).ok);
   }
+  sys.destroy();
 });
 
 test("TEST-COOS-01/02/05: a second sender cannot overwrite a suspended sender", () => {
@@ -283,8 +307,8 @@ test("TEST-IPCR-09 / TEST-INT-80: an unmatched request survives idle until its p
   assert.equal(coos.getTaskState(runtime), "ready");
 });
 
-test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
-  const sys = createSystem({ config: { maxChannels: 64 } });
+function checkClockRoutes(reservedChannels: number[], expected: readonly number[]) {
+  const sys = createSystem({ config: { maxChannels: 64, reservedChannels } });
   const { coos, ipc, hal } = sys;
   const calls: number[] = [];
   hal.clockGetNow = handle => {
@@ -301,6 +325,7 @@ test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
         const uri = "fireball://hal/clock/" + name + "/0";
         const ch = coos.runAsTask(id, () => ipc.lookupService(uri));
         assert.ok(ch.ok);
+        assert.equal(ch.value, expected[handle - 3]);
         calls.length = 0;
         const sent = coos.runAsTask(id, () => ipc.sendMessage(ch.value, [
           { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW },
@@ -322,6 +347,11 @@ test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
   } finally {
     sys.destroy();
   }
+}
+
+test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
+  checkClockRoutes([], [18, 19]);
+  checkClockRoutes([15, 18, 20], [22, 19]);
 });
 
 test("TEST-IPCR-28: a missing HAL binding never dispatches to a default clock", () => {
@@ -381,4 +411,86 @@ test("TEST-IPCR-28: two clock requests queued before dispatch both receive repli
   } finally {
     sys.destroy();
   }
+});
+
+test("TEST-CFG-10 / TEST-IPCR-02/04/16: 14 permissions share five distinct physical channels", () => {
+  const roles = ["runtime", "core_service", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer",
+    "hal_i2c", "hal_spi", "debugger"] as const;
+  const targets = ["core_service", "hal_stdout", "hal_stdout", "hal_timer", "hal_timer"] as const;
+  for (const [reserved, expected] of [[[0, 6], [5, 1, 2, 3, 4]], [[2, 4], [0, 1, 5, 3, 6]]] as const) {
+    const sys = createSystem({ config: { maxChannels: 7, reservedChannels: reserved } });
+    const { ipc, coos } = sys;
+    const channels = planIpcChannels(7, targets.length, reserved);
+    assert.deepEqual(channels, expected);
+    for (const [i, target] of targets.entries()) {
+      assert.equal(ipc.registerService("endpoint/" + i, target, channels[i]!), "success");
+    }
+    const blocks = ipc.availableMessageBlocks;
+    let permissions = 0;
+    for (const role of roles) {
+      const task = coos.registerTask(role, role, () => "yield");
+      assert.ok(task.ok);
+      coos.runAsTask(task.value, () => {
+        for (const [i, target] of targets.entries()) {
+          const allowed = role === "runtime" || role === "debugger" ||
+            (role === "core_service" && target !== "core_service");
+          const channel = expected[i]!;
+          assert.deepEqual(ipc.lookupService("endpoint/" + i), allowed ? { ok: true, value: channel } : denied);
+          if (allowed) permissions++;
+          else assert.deepEqual(ipc.sendMessage(channel, []), denied);
+        }
+        for (const id of [-1, ...reserved, 7]) {
+          assert.deepEqual(ipc.sendMessage(id, []), { ok: false, error: "err_not_found" });
+        }
+      });
+      assert.ok(coos.terminateTask(task.value).ok);
+    }
+    assert.equal(permissions, 14);
+    assert.equal(ipc.availableMessageBlocks, blocks);
+    assert.equal(ipc.registerService("reserved", "hal_timer", reserved[0]), "err_not_found");
+    assert.equal(ipc.registerService("endpoint/0", "hal_timer", expected[1]), "err_permission_denied");
+    assert.equal(ipc.registerService("collision", "hal_timer", expected[0]), "err_permission_denied");
+    sys.destroy();
+  }
+});
+
+test("TEST-CFG-10/11: reject overcommit, reservation conflicts and destinations without a sender", () => {
+  assert.throws(() => planIpcChannels(6, 5, [0, 5]), /Insufficient/);
+  for (const reservedChannels of [[7, 7], [32], [-1], [1.5], Array.from({ length: 28 }, (_, i) => i)]) {
+    assert.throws(() => createSystem({ config: { maxChannels: 32, reservedChannels } }), /reservation|Insufficient/);
+  }
+  const sys = createSystem({ config: { maxChannels: 2 } });
+  assert.equal(sys.ipc.registerService("denied", "debugger", 0), "err_permission_denied");
+  assert.equal(sys.ipc.registerService("allowed", "hal_timer", 0), "success");
+  sys.destroy();
+});
+
+test("TEST-IPCR-08/10: cancellation releases the destination after repeated contention", () => {
+  const { coos, ipc, runtime, debuggerId, server, lookup, receive, task } = fixture();
+  const channel = lookup(runtime);
+  const send = (id: number, value: number) => coos.runAsTask(id, () =>
+    ipc.sendMessage(channel, [{ typeScope: 1, keyId: 1, value }]));
+  const first = send(runtime, 11);
+  assert.ok(first.ok);
+  const available = ipc.availableMessageBlocks;
+  for (const delivered of [false, true]) {
+    if (delivered) assert.deepEqual(receive(), first);
+    for (let i = 0; i < 2; i++) assert.deepEqual(send(debuggerId, 22), busy);
+    assert.equal(ipc.availableMessageBlocks, available);
+    assert.equal(coos.getTaskState(debuggerId), "ready");
+    assert.equal(coos.getTaskState(runtime), "blocked_send");
+  }
+  assert.ok(coos.terminateTask(server).ok);
+  assert.equal(first.value.cancelled, true);
+  assert.equal(coos.getTaskState(runtime), "ready");
+  const replacement = task("core_service", uri);
+  const second = send(debuggerId, 22);
+  assert.ok(second.ok);
+  const received = receive(replacement);
+  assert.ok(received.ok && received.value === second.value);
+  coos.runAsTask(replacement, () => {
+    assert.equal(received.value.entries.at(0).value, 22);
+    assert.equal(ipc.replyMessage(received.value, 202), "success");
+  });
+  assert.equal(second.value.responseCode, 202);
 });

@@ -2,7 +2,7 @@ import Std
 
 /-! Derived tables for a fixed configuration. Sizes include any required
     padding. Service indices distinguish instances even within one role.
-    Channel numbers below are dense logical indices before platform reservations. -/
+    Logical indices are dense. The physical table excludes platform reservations. -/
 namespace Fireball.StaticConfig
 
 def base (sizes : List Nat) (i : Nat) := (sizes.take i).sum
@@ -346,9 +346,33 @@ theorem same_channel_iff {c : Config} {s t a b i j : Nat}
     i = j ↔ s = t := by
   rw [← ((lookup_exact c s a i).mp ha).2, ← ((lookup_exact c t b j).mp hb).2]
 
+/-- TEST-CFG-10: physical IDs need not be contiguous. Validate the emitted
+    table independently of the allocator's choice of preferred numbers. -/
+def validChannels (c : Config) (capacity : Nat) (reserved slots : List Nat) : Prop :=
+  slots.length = c.services ∧ slots.Nodup ∧
+    ∀ p ∈ slots, p < capacity ∧ p ∉ reserved
+
+theorem physical_round_trip {c : Config} {capacity s r ch : Nat} {reserved slots : List Nat}
+    (valid : validChannels c capacity reserved slots) (allowed : lookup c s r = some ch) :
+    ∃ p, slots[ch]? = some p ∧ p < capacity ∧ p ∉ reserved ∧ slots.idxOf p = s := by
+  obtain ⟨length, distinct, usable⟩ := valid
+  obtain ⟨edge, rfl⟩ := (lookup_exact c s r ch).mp allowed
+  have bound : s < slots.length := by
+    rw [length]
+    exact ((exact_edges c s r).mp edge).1
+  have hp := usable slots[s] (List.getElem_mem bound)
+  exact ⟨slots[s], List.getElem?_eq_getElem bound, hp.1, hp.2, distinct.idxOf_getElem s bound⟩
+
 -- Local fixture: stdout, stdin, monotonic, realtime, control.
 -- Roles in this projection: runtime, core service, debugger.
 private def fixture : Config := ⟨5, 3, fun s r => !(s == 4 && r == 1)⟩
+
+example : validChannels fixture 7 [2, 4] [0, 1, 5, 3, 6] := by
+  unfold validChannels
+  decide
+example : ¬ validChannels fixture 7 [2, 4] [0, 1, 2, 3, 6] := by
+  unfold validChannels
+  decide
 
 example : (routes fixture).length = 14 ∧ (channels fixture).length = 5 := by decide
 example : (List.range 3).map (fun r => lookup fixture 3 r) =

@@ -96,6 +96,8 @@ graph TD
 
 IPC で公開する各宛先インスタンスに一つの論理チャネルを割り当てる。必要数は公開する宛先の数に等しい。同じ種別でも異なる宛先には別番号を割り当てる。送信許可表から宛先ごとに送信可能なロールを求め、空なら構成を拒否する。許可関係の件数はチャネル数に加算しない。論理番号を予約と他用途を除いた物理番号へ単射で対応付け、利用可能数の不足、重複、配列範囲外を拒否する。
 
+TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChannels`（既定は空）とゲスト受信側の指定番号を除いて組込み宛先を配置する。[create_system.ts](experiments/tssim/src/composition/create_system.ts) は従来どおり 32 チャネル以上で組込み IPC を有効にする。制御は 15、標準出力・標準入力・単調時計・実時間時計は順に 16〜19 を優先する。競合した宛先だけを 20 から循環して空き番号へ移す。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は割り当てた番号から対応するデバイスを逆引きする。
+
 #### 3.3.3 HAL
 <!-- traceability: {META_ConfigurableSystem} -->
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
@@ -306,7 +308,7 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 この仮配分に含まれない VM 専用ヒープを別途確保する場合は、各配置幅の総和を一度だけ加える。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `additional_heaps_fit_iff` は他の配分を固定し、TCB 数と追加ヒープ量が同時に満たすべき上限を導出する。
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。自然数上の証明であり、整列幅の算出、実機の整数幅、URI の一意性、実際の許可表と物理番号への変換は対象構成で照合する。
+[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。`physical_round_trip` は、宛先数と同じ長さで重複がなく、全要素が範囲内かつ未予約の割当表について、許可された論理番号から物理番号を引き、元の宛先に戻れることを示す。実際の表の生成、URI の一意性、整列幅と実機の整数幅は対象構成で照合する。
 
 実行時変更禁止および定義済みリソース予算への適合性は、静的設定契約として [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) および Lean 4 の固定容量モデルで検証する（対象構成が TBD の数値予算は確定後に静的検査で確認する）。
 

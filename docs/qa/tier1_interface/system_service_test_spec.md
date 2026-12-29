@@ -27,8 +27,8 @@
 | TEST-SVC-13 | 再起動期限と上限 | 再起動待ち時間を1件設定 | 重複通知、期限直前と到達時、旧世代の通知、無障害期間内の再障害を順に与える | 期限前には起動せず、重複・旧通知は無効。再障害時は当該サービスだけを停止し、正常サービスの処理は継続する | `{ServiceSelfReboot}` |
 | TEST-SVC-14 | 無障害期間と正常停止 | 1度再起動済み | 稼働開始から設定期間ちょうどで障害を起こす。再起動待機中に明示停止し、期限を越える | 初回の待ち時間が適用され、明示停止後に再起動しない。通常稼働中からの正常停止も同様 | `{ServiceSelfReboot}` |
 | TEST-SVC-15 | 起動失敗 | 依存先停止、タスク確保失敗、初期化失敗を個別に与える | 公開状態と残存資源を観測する | 稼働を公開しない。回収後にポリシーを進め、上限到達時は局所停止する | `{ServiceSelfReboot}` |
-| TEST-SVC-16 | 正常停止と同期 IPC | A が B に送信し、受信前後で双方を明示停止 | 取得済みチャネルへの再送、強制終了、正常返信、B の障害による取消しを検査 | 競合送信は BUSY、受付解除後は未登録扱い。強制終了は panic。既存要求の解決前は停止を確定せず、解決後は自動再起動しない。明示起動後の同じチャネルは利用できる | `test_service_shutdown`、`{ServiceSelfReboot}` |
-| TEST-SVC-17 | 下位サービス呼び出しと終了要求の競合 | Runtime が上位サービスに要求を送信済み | 配送前に全体終了を要求し、上位から下位へ送信して返信を処理する。別試行で無関係なサービスの個別停止と比較する | 下位への送信が成立し、元の送信者に応答が返る。全体終了では未完了行を越えず、個別停止では依存先を保持して無関係なサービスを停止できる。古いチャネルへの送信は所有権移譲前に失敗する | `test_shutdown_order_and_individual_stop`、`test_shutdown_during_nested_call`、[tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) |
+| TEST-SVC-16 | 正常停止と同期 IPC | A が B に送信し、受信前後で双方を明示停止 | 取得済みチャネルへの再送、強制終了、正常返信、B の障害による取消しを検査 | 競合送信は BUSY、受付解除後は未登録扱い。強制終了は panic。既存要求の解決前は停止を確定せず、解決後は自動再起動しない。明示起動後の同じチャネルは利用できる | [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)、`{ServiceSelfReboot}` |
+| TEST-SVC-17 | 下位サービス呼び出しと終了要求の競合 | Runtime が上位サービスに要求を送信済み | 配送前に全体終了を要求し、上位から下位へ送信して返信を処理する。別試行で無関係なサービスの個別停止と比較する | 下位への送信が成立し、元の送信者に応答が返る。全体終了では未完了行を越えず、個別停止では依存先を保持して無関係なサービスを停止できる。古いチャネルへの送信は所有権移譲前に失敗する | `test_shutdown_order_and_individual_stop`、[tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) |
 | TEST-SVC-18 | 障害通知権限の失効 | 同一 URI で再起動しタスク ID を再利用する | 新実体が別要求を所有中に旧通知を繰り返し、その後に新通知を2回配送する | 旧通知は実体、先行取引、障害回数を保持する。新通知だけが一度受理されて取引を取り消す。正常終了後と起動不成立の通知も無効 | `test_reporter_reuse`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
 | TEST-SVC-19 | 管理処理の復帰順序 | 時刻1で障害、12で回収復帰、待ち時間10 | 回収・起動中に再判定する。別試行で UART に依存する利用側の生成・初期化・障害通知登録・回収から同期的に終了を要求する。回収から全体破棄も要求する | 期限は22。起動復帰まで未公開。終了要求時は呼出し中に UART を維持し、利用側の回収完了後に次のタスク実行を待たずに終了する。再公開・再起動予約・通知権限の残存がない | `test_fault_isolation_and_targeted_restart`、`test_shutdown_during_call`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
 | TEST-SVC-20 | 実行実体の生成条件 | 初回専用、生成手続き、両方、指定なしと、空列、即時、遅延再起動を組み合わせる | 正常行の後に不正な行を置く。再起動時に旧実体を返す | 不正な構成では先頭の生成手続きも呼ばない。初回専用は空列だけで成立し、使用済み実体は再公開しない | `test_registry_entries`、[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) |
@@ -64,9 +64,9 @@
 
 概念モデル（[`service_concept.py`](docs/components/tier1_interface/concepts/service_concept.py)）および形式モデル（[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)）で、ロード失敗時リカバリー戦略、障害隔離、対象サービス再起動の基本遷移を検査している。実ランタイムへの統合検証は本番実装で実施する。
 
-TEST-SVC-12 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) の `test_no_replay_after_device_write` と [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で検査する。受信前の障害では旧要求の書き込みは0回、書き込み後・返信前の障害では1回となる。取消し、旧要求の正常応答不在、新規要求への正常応答を別々に確認する。TEST-SVC-13 は TS で再起動期限、上限、終了時のタイマー解除も確認する。
+TEST-SVC-12 は [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で検査する。受信前の障害では旧要求の書き込みは0回、書き込み後・返信前の障害では1回となる。取消し、旧要求の正常応答不在、新規要求への正常応答を別々に確認する。TEST-SVC-13 は TS で再起動期限、上限、終了時のタイマー解除も確認する。
 
-TEST-SVC-16・17 は [ipc_router_concept.py](docs/components/tier1_interface/concepts/ipc_router_concept.py) で管理側と IPC を接続した。モデル検査では停止待ちの自己遷移を許し、未完了取引を保持したまま回収する変異を反証する。
+TEST-SVC-16 は [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で受信前後と正常返信・障害取消しを組み合わせ、強制終了の拒否、競合、受付解除までを確認する。同じ IPC ルータでの正常終了後の明示再起動は `loadServiceFromUri` で別に検査し、取得済みチャネルに新しい要求だけが届くことを確認する。TEST-SVC-17 は [tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) で依存先への送信と逆順停止を検査する。モデル検査では停止待ちの自己遷移を許し、未完了取引を保持したまま回収する変異を反証する。
 
 ## 4. 未検証・スコープ外
 

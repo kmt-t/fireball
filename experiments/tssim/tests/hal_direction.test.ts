@@ -123,7 +123,7 @@ test("TEST-HAL-28: cancellation before delivery restores TX and withdraws a prev
   const { sys, hal, coos, run, read, write, pending } = fixture();
   // Separate channels with no waiting receiver exercise the queued send path.
   const { ipc } = RuntimeMemory.withIpc(sys.config, coos);
-  hal.registerIpcServices(ipc, 5);
+  hal.registerIpcServices(ipc, [5, 6, 7, 8]);
   const tx = run(() => value(hal.mapBuffer(0, "tx")));
   const output = run(() => pending(HAL_CMD_WRITE, tx.handle, ipc));
   ipc.cancelUndelivered(stdout);

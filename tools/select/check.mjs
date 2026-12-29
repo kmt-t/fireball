@@ -28,6 +28,7 @@ const expected = events.map((event, index) => {
   const branches = model.branches.filter(labels => labels.includes("winner_" + index));
   assert.equal(branches.length, 1, event);
   const [labels] = branches;
+  assert.deepEqual(labels.filter(label => label.startsWith("winner_")), ["winner_" + index]);
   assert.ok(labels.includes("detached") && !labels.includes("registered"));
   const ready = labels.includes("ready");
   assert.equal(ready, index !== 0);
@@ -37,10 +38,10 @@ const expected = events.map((event, index) => {
     state: ready ? "ready" : null, delivered: ready ? event : null };
 });
 
-function compare(rows, expectedRows = expected) {
+function compare(rows) {
   assert.ok(Array.isArray(rows), "expected an array of observations");
-  assert.equal(rows.length, expectedRows.length, "missing branch");
-  for (const want of expectedRows) {
+  assert.equal(rows.length, expected.length, "missing branch");
+  for (const want of expected) {
     const row = rows.find(item => item.event === want.event);
     assert.ok(row, "missing " + want.event);
     for (const field of Object.keys(want)) {
@@ -53,29 +54,26 @@ function compare(rows, expectedRows = expected) {
   }
 }
 
-compare(model.python);
+const actual = await replay();
+compare(actual);
 for (const [event, field, wrong] of [
   ["runtime", "before", ["recv", "recv"]],
   ["debugger", "wakes", [["recv"]]],
   ["terminate", "after", ["recv"]],
 ]) {
-  const changed = model.python.map(row => row.event === event ? { ...row, [field]: wrong } : row);
+  const changed = actual.map(row => row.event === event ? { ...row, [field]: wrong } : row);
   assert.throws(() => compare(changed), e => e.cause === event + "." + field);
 }
-console.log(link.property + ": model ↔ Python (3 branches), 3 negative controls passed");
-
-const actual = await replay();
-compare(actual);
 for (const [name, field] of [["stale", "runtime.wakes"], ["late", "runtime.wakes"],
   ["exit", "terminate.after"]]) {
   const rows = await replay(name);
   if (name === "late") assert.deepEqual(rows.map(r => r.after), actual.map(r => r.after));
   assert.throws(() => compare(rows), e => e.cause === field);
 }
-const incomplete = model.python.map(({ wakes, ...rest }) => rest);
+const incomplete = actual.map(({ wakes, ...rest }) => rest);
 assert.throws(() => compare(incomplete), e => e.cause === "terminate.wakes");
 assert.throws(() => compare([]), /missing branch/);
-console.log("Model ↔ TS (one destination channel), 3 mutations and 2 missing-evidence checks passed");
+console.log(link.property + ": model ↔ TS (3 branches), 3 negative controls, 3 mutations and 2 missing-evidence checks passed");
 if (process.argv[3]) {
   compare(JSON.parse(readFileSync(process.argv[3], "utf8")));
   console.log("Supplied trace matches the select fragment (producer not attested)");

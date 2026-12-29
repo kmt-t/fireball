@@ -35,6 +35,7 @@ export interface SystemConfig {
   readonly features: FeatureFlags;
   readonly maxTasks: number;
   readonly maxChannels: number;
+  readonly reservedChannels: readonly number[];
   readonly maxConsecutiveHandoffs: number;
   readonly interruptQueueCapacity: number;
   readonly maxRouterServices: number;
@@ -230,6 +231,33 @@ export function validateHalIds(maxInterfaces: number, maxPollables: number): voi
     "FB_CONF_HAL_MAX_POLLABLES must be 1..65535");
 }
 
+/** TEST-CFG-10: logical destinations are independent of the number of allowed senders.
+ * Keep free preferred slots, then fill holes from the remaining channels in cyclic order. */
+export function planIpcChannels(capacity: number, count: number, reserved: readonly number[], first = 0): number[] {
+  assert.ok(Number.isSafeInteger(capacity) && capacity > 0, "Invalid channel capacity");
+  assert.ok(Number.isSafeInteger(count) && count >= 0 && count <= capacity - reserved.length,
+    "Insufficient IPC channels");
+  assert.ok(Number.isInteger(first) && first >= 0 && first < capacity, "Invalid channel base");
+  const taken = new Uint8Array(capacity);
+  for (const id of reserved) {
+    assert.ok(Number.isInteger(id) && id >= 0 && id < capacity && !taken[id], "Invalid channel reservation");
+    taken[id] = 1;
+  }
+  const channels = new Array<number>(count);
+  let next = (first + count) % capacity;
+  for (let i = 0; i < count; ++i) {
+    const preferred = (first + i) % capacity;
+    if (!taken[preferred]) channels[i] = preferred;
+    else {
+      while (taken[next]) next = (next + 1) % capacity;
+      channels[i] = next;
+      next = (next + 1) % capacity;
+    }
+    taken[channels[i]!] = 1;
+  }
+  return channels;
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
     "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
@@ -354,6 +382,7 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     },
     maxTasks: readInt(raw, "maxTasks", 1),
     maxChannels: readInt(raw, "maxChannels", 1),
+    reservedChannels: readIntArray(raw, "reservedChannels", []),
     maxConsecutiveHandoffs: readInt(raw, "maxConsecutiveHandoffs", 1),
     interruptQueueCapacity: readInt(raw, "interruptQueueCapacity", 1),
     maxRouterServices: readInt(raw, "maxRouterServices", 1),

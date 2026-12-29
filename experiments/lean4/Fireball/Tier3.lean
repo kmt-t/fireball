@@ -265,17 +265,19 @@ def period : Nat := 4294967296
 
 open Fireball.Tier2.RuntimeObservability in
 def fanout (hz : Nat) (clock : Nat → Nat) (reads : Nat) (source : Option Nat)
-    (est jit : Bool) : Nat × Nat × Nat :=
+    (est jit clockEstimated : Bool) : Time × Nat × Nat :=
   let (tick, next) := stamp clock reads source
-  let ring := encode (hz + 1) (some tick) est jit
-  (ring.tick, tick % period, next)
+  let estimated := est || (source.isNone && clockEstimated)
+  (encode (hz + 1) (some tick) estimated jit, tick % period, next)
 
 open Fireball.Tier2.RuntimeObservability in
 theorem fanout_time (hz : Nat) (clock : Nat → Nat) (reads : Nat) (source : Option Nat)
-    (est jit : Bool) :
-    let (ring, profile, next) := fanout hz clock reads source est jit
-    profile = ring % period ∧
-    ring = source.getD (clock reads) % (period * period) ∧
+    (est jit clockEstimated : Bool) :
+    let (ring, profile, next) := fanout hz clock reads source est jit clockEstimated
+    profile = ring.tick % period ∧
+    ring.tick = source.getD (clock reads) % (period * period) ∧
+    ring.valid = true ∧ ring.jit = jit ∧
+    ring.estimated = (if source.isSome then est else est || clockEstimated) ∧
     next = reads + (if source.isSome then 0 else 1) := by
   have width : (2:Nat)^64 = period * period := by decide
   cases source <;> simp [fanout, stamp, supplied_time, width, Nat.mod_mod_of_dvd _ (Nat.dvd_mul_right period period)]

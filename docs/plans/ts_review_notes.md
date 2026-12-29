@@ -15,7 +15,8 @@
 - **Tier 2 vMMIO 完了**　[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) §3 に移行先を記録した。初期所有者と移譲を Tier 1 に合わせ、旧ハンドル変換を撤去した。[vmmio_bench_spec.md](docs/components/tier2_runtime/benchmarks/vmmio_bench_spec.md) §3 に 6 項目の測定手順を記載した。
 - **Tier 2 Runtime Memory 完了**　[runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) §3 と [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) §3 に回収待ちの証明と同期経路の検査を分けて記録した。両コンポーネントの Python 各 26 試験を照合して撤去した。Loader は維持した。
 - **Tier 2 ログ完了**　[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md) §3 に Python 9 試験の移行先と共有 printk の出力検査を記録し、概念コードを撤去した。診断 ID の正本は [runtime_logging.md](docs/components/tier2_runtime/runtime_logging.md) §4.2.1 の表とした。インタープリタ本体は維持し、直接呼出しと別関数経由のトラップで照合した。
-- **次の候補は Tier 2 観測**　[runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) の時計、イベントリングの欠落計数と共有先を照合する。
+- **Tier 2 観測と共有先のゲストプロファイラ完了**　[runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 と [guest_profiler_test_spec.md](docs/qa/tier3_plugins/guest_profiler_test_spec.md) §3 に 観測 3 試験とプロファイラ 8 試験の移行先を記録し、両方の概念コードを撤去した。リングの予約ビットを 0 にし、Interpreter・JIT は結合試験までとした。
+- **次の候補は Tier 2 Loader**　[loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) の試験と依存を照合する。ゲストプロファイラから設定定数を参照する依存は解消した。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 

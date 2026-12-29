@@ -32,8 +32,8 @@
 | Tier 2 Runtime | `runtime_vmmio` | N/A（アドレス変換を Lean 4 と TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vsoc` | N/A（vSoC の遷移は Lean と TS の境界試験で照合） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（並行・活性領域外。C++ 生成物は未検証） | `runtime_plugin_architecture_test_spec.md` | contract_only |
-| Tier 2 Runtime | `runtime_observability` | `runtime_observability_concept.py` | N/A（並行・活性領域外。時刻の有効性は Lean で検証） | `runtime_observability_test_spec.md` | contract_only |
-| Tier 3 Plugins | `guest_profiler` | `guest_profiler_concept.py` | N/A（並行・活性領域外。ID の符号化・時刻の共有と集計は Lean で検証） | `guest_profiler_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_observability` | N/A（配送と出力バイト列を TS で検査） | N/A（並行・活性領域外。時刻・保持順・累積欠落数は Lean で検証） | `runtime_observability_test_spec.md` | contract_only |
+| Tier 3 Plugins | `guest_profiler` | N/A（ログ変換とホスト集計を TS で検査） | N/A（並行・活性領域外。ID の符号化・時刻の共有と集計は Lean で検証） | `guest_profiler_test_spec.md` | required |
 | Tier 3 Plugins | `jit_compiler` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 3 Plugins | `jit_runtime` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
@@ -81,12 +81,10 @@
 | 種別 | パス |
 | :--- | :--- |
 | concept | [debugger_concept.py](docs/components/tier3_plugins/concepts/debugger_concept.py) |
-| concept | [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) |
 | concept | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) |
 | concept | [indirect_call_concept.py](docs/components/tier2_runtime/concepts/indirect_call_concept.py) |
 | concept | [bulk_memory_concept.py](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) |
 | concept | [loader_concept.py](docs/components/tier2_runtime/concepts/loader_concept.py) |
-| concept | [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) |
 | concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |

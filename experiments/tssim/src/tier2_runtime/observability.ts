@@ -135,10 +135,10 @@ export class RuntimeEventRing implements RuntimeEventSink {
     const ticks = this.timed ? ev.timestampTicks : undefined;
     const baseFlags = ev.flags ?? 0;
     const flags = ticks === undefined
-      ? baseFlags & ~(EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED)
-      : baseFlags | EVENT_FLAG_TICK_VALID;
+      ? baseFlags & EVENT_FLAG_JIT
+      : (baseFlags & (EVENT_FLAG_JIT | EVENT_FLAG_ESTIMATED)) | EVENT_FLAG_TICK_VALID;
     this.view.setUint16(off + 0, ev.kind & 0xffff, true);
-    this.view.setUint16(off + 2, flags & 0xffff, true);
+    this.view.setUint16(off + 2, flags, true);
     this.view.setUint32(off + 4, u32(ev.moduleId, 0xffff_ffff), true);
     this.view.setUint32(off + 8, u32(ev.functionId, 0xffff_ffff), true);
     this.view.setUint32(off + 12, u32(ev.guestPc, 0xffff_ffff), true);

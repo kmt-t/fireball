@@ -23,6 +23,7 @@ import {
   EVENT_KIND_HOST_CALL_ENTER,
   EVENT_KIND_HOST_CALL_EXIT,
   EVENT_KIND_JIT_EXIT,
+  EVENT_KIND_MODULE_LOADED,
   EVENT_KIND_TRAP,
   EVENT_KIND_YIELD,
   EVENT_RECORD_BYTES,
@@ -120,6 +121,23 @@ test("RuntimeEventRing writes 32-byte LE records, overwrites oldest, and exports
   assert.equal(dv.getUint32(24, true), 144_000_000);
   assert.equal(dv.getUint16(32, true), EVENT_KIND_FUNCTION_EXIT);
   assert.equal(dv.getUint16(64, true), EVENT_KIND_TRAP);
+});
+
+test("TEST-OBS-04: export a complete little-endian batch into a borrowed slice", () => {
+  const ring = new RuntimeEventRing(1, 0x01020304, 0x05060708);
+  ring.record({ kind: EVENT_KIND_FUNCTION_EXIT, flags: EVENT_FLAG_JIT, moduleId: 1, functionId: 2,
+    guestPc: 0x03040506, correlationId: 0x0708090a, value: 0x0b0c0d0e, timestampTicks: 0x1011121314151617n });
+  const buffer = new Uint8Array(66).fill(0xa5);
+  assert.deepEqual(ring.exportBatch(1, buffer.subarray(1, 65)), { status: EVENT_EXPORT_OK, requiredSize: 64 });
+  ring.record({ kind: EVENT_KIND_TRAP });
+  assert.deepEqual(buffer, Uint8Array.of(
+    0xa5,
+    0x46, 0x42, 0x45, 0x4f, 1, 0, 0, 0, 32, 0, 32, 0, 1, 0, 1, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 4, 3, 2, 1, 8, 7, 6, 5,
+    3, 0, 5, 0, 1, 0, 0, 0, 2, 0, 0, 0, 6, 5, 4, 3,
+    10, 9, 8, 7, 14, 13, 12, 11, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x10,
+    0xa5,
+  ));
 });
 
 test("GuestProfiler implements RuntimeEventSink directly (0x0501/0x0502) and host aggregator handles wraparound & unmatched exits", () => {
@@ -975,6 +993,27 @@ test("TEST-PROF-10: identical local indices in distinct modules form a non-recur
   }
 });
 
+test("TEST-PROF-11: every configured pair survives logging and decoding", () => {
+  for (const limits of [DEFAULT_SYSTEM_CONFIG, { maxModules: 3, maxFunctions: 7 }, { maxModules: 256, maxFunctions: 256 }]) {
+    let loggedId = -1;
+    let count = 0;
+    const profiler = new GuestProfiler({
+      logEvent: (_level, _event, id) => {
+        loggedId = id;
+        count++;
+      },
+    }, limits);
+    for (let moduleId = 0; moduleId < limits.maxModules; moduleId++) {
+      for (let functionId = 0; functionId < limits.maxFunctions; functionId++) {
+        profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, moduleId, functionId, timestampTicks: 0n });
+        assert.equal(loggedId, count - 1);
+        assert.deepEqual(decodeProfileFunction(loggedId, limits), { moduleId, functionIndex: functionId });
+      }
+    }
+    assert.equal(count, limits.maxModules * limits.maxFunctions);
+  }
+});
+
 test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at configuration", () => {
   const limits = { maxModules: 256, maxFunctions: 256 };
   const config = { ...DEFAULT_SYSTEM_CONFIG, ...limits, features: { ...DEFAULT_SYSTEM_CONFIG.features, enableProfiler: true } };
@@ -989,6 +1028,7 @@ test("TEST-PROF-11: all u16 IDs and u32 edges fit, larger profiles fail at confi
     profiler.record({ kind, correlationId, timestampTicks: 0n, moduleId: 255, functionId: 255 });
   }
   profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n, moduleId: 0xffffffff, functionId: 0 });
+  profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n, moduleId: 256, functionId: 0 });
   profiler.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks: 0n, moduleId: 0, functionId: 256 });
   assert.deepEqual(records.map(r => r.functionId), [65535, 65535, 65535, 65535]);
   assert.deepEqual(decodeProfileFunction(65535, limits), { moduleId: 255, functionIndex: 255 });
@@ -1024,6 +1064,9 @@ test("TEST-PROF-12: complete logs retain all 65 functions and 129 distinct edges
   assert.equal(nested.unmatchedExits, 0);
   assert.equal(nested.functions.size, 12);
   assert.equal(nested.edgeCounts.size, 129);
+  let calls = 0;
+  for (let id = 0; id < 12; id++) calls += nested.functions.view().find(id)!.calls;
+  assert.equal(calls, 258);
   for (let i = 0; i < 129; i++) {
     assert.equal(nested.edgeCounts.view().find(Math.floor(i / 12) * 65536 + i % 12), 1);
   }
@@ -1410,23 +1453,37 @@ test("TEST-PROF-21: supplied zero keeps its flags and estimated samples retain J
   assert.equal(view.getBigUint64(second + 24, true), 0x1_0000_0042n);
   assert.equal(view.getUint16(first + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID);
   assert.equal(view.getUint16(second + 2, true), EVENT_FLAG_JIT | EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED);
+
+  const exactClock = createTimedEventSink(ring, profiler, clock);
+  exactClock.record({ ...common, kind: EVENT_KIND_FUNCTION_ENTER, flags: EVENT_FLAG_ESTIMATED, timestampTicks: 7n });
+  assert.equal(reads, 1);
+  assert.deepEqual(ticks, [0, 0x42, 7]);
+  assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+  assert.equal(view.getUint16(first + 2, true), EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED);
+  assert.equal(view.getBigUint64(first + 24, true), 7n);
 });
 
-test("TEST-OBS-09: untimed FBEO ignores supplied ticks and clears only time flags", () => {
-  const ring = new RuntimeEventRing(4);
-  const flags = EVENT_FLAG_TICK_VALID | EVENT_FLAG_ESTIMATED | EVENT_FLAG_JIT;
-  for (const timestampTicks of [123n, 0n, undefined]) {
-    ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, flags, timestampTicks });
-  }
-  const out = new Uint8Array(EVENT_HEADER_BYTES + 3 * EVENT_RECORD_BYTES);
-  assert.equal(ring.exportBatch(1, out).status, EVENT_EXPORT_OK);
-  const view = new DataView(out.buffer);
-  assert.equal(view.getUint16(14, true), 0);
-  assert.equal(view.getUint32(24, true), 0);
-  assert.equal(view.getUint32(28, true), 0);
-  for (let off = EVENT_HEADER_BYTES; off < out.length; off += EVENT_RECORD_BYTES) {
-    assert.equal(view.getUint16(off + 2, true), EVENT_FLAG_JIT);
-    assert.equal(view.getBigUint64(off + 24, true), 0n);
+test("TEST-OBS-09/10: encode all time and JIT flags, clearing reserved bits", () => {
+  for (const hz of [0, 144_000_000]) {
+    const ring = new RuntimeEventRing(16, hz, hz ? 1 : 0);
+    for (const timestampTicks of [undefined, 0n, 123n, (1n << 64n) + 7n]) {
+      for (let flags = 0; flags < 16; flags++) {
+        ring.record({ kind: EVENT_KIND_FUNCTION_ENTER, timestampTicks,
+          flags: flags < 8 ? flags : flags | 0xfff8 });
+      }
+      const bytes = new Uint8Array(EVENT_HEADER_BYTES + 16 * EVENT_RECORD_BYTES);
+      assert.equal(ring.exportBatch(1, bytes).status, EVENT_EXPORT_OK);
+      const view = new DataView(bytes.buffer);
+      assert.equal(view.getUint16(14, true), hz ? EVENT_FLAG_TICK_VALID : 0);
+      assert.equal(view.getUint32(24, true), hz);
+      assert.equal(view.getUint32(28, true), hz ? 1 : 0);
+      const valid = hz > 0 && timestampTicks !== undefined;
+      for (let i = 0; i < 16; i++) {
+        const off = EVENT_HEADER_BYTES + i * EVENT_RECORD_BYTES;
+        assert.equal(view.getUint16(off + 2, true), valid ? (i % 8) | 1 : i & 4);
+        assert.equal(view.getBigUint64(off + 24, true), valid ? timestampTicks % (1n << 64n) : 0n);
+      }
+    }
   }
 });
 
@@ -1511,3 +1568,128 @@ test("TEST-OBS-11: saturated FBEO losses survive export and do not freeze the ri
   write(8);
   drain([7, 8]);
 });
+
+test("TEST-OBS-03/05/11: rejected batches preserve the newest records across repeated drains", () => {
+  const max = 0xffff_ffff;
+  for (const capacity of [1, 2, 4]) {
+    for (const prior of [0, max - 2, max - 1, max]) {
+      const ring = new RuntimeEventRing(capacity);
+      ring.droppedCount = prior;
+      let lost = prior;
+      let sequence = 0;
+      for (const count of [capacity, capacity + 1, 3 * capacity + 1, 0, capacity + 2]) {
+        const events = Array.from({ length: count }, () => ++sequence);
+        for (const value of events) ring.record({ kind: EVENT_KIND_TRAP, value });
+        const expected = events.slice(-capacity);
+        lost += count - expected.length;
+        const requiredSize = EVENT_HEADER_BYTES + expected.length * EVENT_RECORD_BYTES;
+        const batch = new Uint8Array(requiredSize).fill(0xa5);
+        assert.deepEqual(ring.exportBatchWithHandle(false, 1, batch), { status: EVENT_EXPORT_INVALID_HANDLE, requiredSize: 0 });
+        assert.deepEqual(ring.exportBatch(2, batch), { status: EVENT_EXPORT_UNSUPPORTED_VERSION, requiredSize: 0 });
+        assert.deepEqual(ring.exportBatch(1, batch.subarray(1)), { status: EVENT_EXPORT_BUFFER_TOO_SMALL, requiredSize });
+        assert.ok(batch.every(byte => byte === 0xa5));
+        assert.equal(ring.pendingCount, expected.length);
+        assert.deepEqual(ring.exportBatch(1, batch), { status: EVENT_EXPORT_OK, requiredSize });
+        const view = new DataView(batch.buffer);
+        assert.equal(view.getUint32(16, true), expected.length);
+        assert.equal(view.getUint32(20, true), Math.min(max, lost));
+        assert.deepEqual(expected.map((_, i) => view.getUint32(EVENT_HEADER_BYTES + i * EVENT_RECORD_BYTES + 20, true)), expected);
+        assert.equal(ring.pendingCount, 0);
+      }
+    }
+  }
+});
+
+test("TEST-OBS-06: a host call cannot consume the running guest's events", () => {
+  const sys = createSystem({ mode: "interpreter", config: { features: observed } });
+  const { eventRing, vsoc } = sys;
+  assert.ok(eventRing);
+  const signature = { params: [], results: [VALTYPE_I32] } as const;
+  const bytes = new Uint8Array(256).fill(0xa5);
+  sys.hostCalls.register("test", "probe", () => {
+    assert.deepEqual(eventRing.exportBatch(1, bytes), { status: EVENT_EXPORT_NOT_AT_SAFE_POINT, requiredSize: 0 });
+    assert.ok(bytes.every(byte => byte === 0xa5));
+    return { kind: "ok", value: 42 };
+  }, signature);
+  const wasm = emitWasmModule({
+    types: [signature], imports: [{ module: "test", name: "probe", kind: "func", typeIndex: 0 }],
+    functions: [{ typeIndex: 0, exportName: "run", locals: [], body: new CodeBuilder().call(0).bytes }],
+  });
+  assert.ok(vsoc.load(wasm).ok);
+  assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
+  assert.deepEqual(drainBoundaryEvents(eventRing).map(e => e.kind), [
+    EVENT_KIND_MODULE_LOADED, EVENT_KIND_FUNCTION_ENTER, EVENT_KIND_HOST_CALL_ENTER,
+    EVENT_KIND_HOST_CALL_EXIT, EVENT_KIND_FUNCTION_EXIT,
+  ]);
+  assert.equal(eventRing.pendingCount, 0);
+  sys.destroy();
+});
+
+test("TEST-PROF-04: recursive calls count both spans and exclude child time once", () => {
+  const report = aggregateProfileRecords([
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 1, tick32: 2 },
+    { eventId: PROF_LOG_FUNCTION_ENTER, functionId: 2, callId: 2, tick32: 5 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 2, tick32: 9 },
+    { eventId: PROF_LOG_FUNCTION_EXIT, functionId: 2, callId: 1, tick32: 12 },
+  ]);
+  assert.deepEqual(report.functions.view().find(2), { calls: 2, inclusiveTicks: 14n, selfTicks: 10n });
+  assert.equal(report.edgeCounts.view().find(2 * 65536 + 2), 1);
+  assert.equal(report.unmatchedExits, 0);
+});
+
+for (const mode of ["interpreter", "jit"] as const) {
+  test(`TEST-OBS-08 / TEST-PROF-08: ring overflow and log capture preserve ${mode} execution`, () => {
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      memory: { initialPages: 1 },
+      globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+      functions: [{ typeIndex: 0, exportName: "run", locals: [], body: new CodeBuilder().loop()
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end()
+        .globalGet(0).i32Const(1).op(OP.I32_ADD).globalSet(0)
+        .i32Const(0).globalGet(0).i32Store().localGet(0).bytes }],
+    });
+    let hits: number | undefined;
+    for (const enableObservability of [false, true]) {
+      for (const enableProfiler of [false, true]) {
+        let reads = 0;
+        const sys = createSystem({
+          mode, clock: () => { reads++; return 17n; },
+          config: { features: { ...observed, enableObservability, enableProfiler },
+            jitHotThreshold: 1, loopBackedgeYieldThreshold: 100, observabilityRingCapacity: 1 },
+        });
+        assert.ok(sys.vsoc.load(wasm).ok);
+        for (let i = 0; i < 2; i++) {
+          assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [0] });
+          assert.equal(sys.vsoc.currentExecContext!.globals[0], i + 1);
+          assert.deepEqual(sys.vsoc.currentMemory!.loadU32(0, 1), { ok: true, value: i + 1 });
+        }
+        assert.equal(!!sys.eventRing, enableObservability);
+        if (sys.eventRing) {
+          assert.equal(sys.eventRing.pendingCount, 1);
+          assert.ok(sys.eventRing.droppedCount >= 4);
+          assert.equal(reads, sys.eventRing.droppedCount + 1);
+        } else {
+          assert.equal(reads, enableProfiler ? 4 : 0);
+        }
+        if (mode === "jit") {
+          assert.ok(sys.jit && sys.jit.stats.traceHits > 0);
+          hits ??= sys.jit.stats.traceHits;
+          assert.equal(sys.jit.stats.traceHits, hits);
+        }
+        sys.logger.flush();
+        const logs = sys.printk.byteRecords.map(bytes => {
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+          assert.equal(bytes.length, 16);
+          return { eventId: view.getUint32(0, true) >>> 8, functionId: view.getUint32(4, true),
+            callId: view.getUint32(8, true), tick32: view.getUint32(12, true) };
+        });
+        assert.deepEqual(logs.map(r => r.eventId), enableProfiler ? [0x0501, 0x0502, 0x0501, 0x0502] : []);
+        assert.ok(logs.every(r => r.tick32 === 17));
+        const report = aggregateProfileRecords(logs);
+        assert.equal(report.unmatchedExits, 0);
+        assert.deepEqual(report.functions.view().find(0), enableProfiler ? { calls: 2, inclusiveTicks: 0n, selfTicks: 0n } : undefined);
+        sys.destroy();
+      }
+    }
+  });
+}

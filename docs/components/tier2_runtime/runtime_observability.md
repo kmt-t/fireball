@@ -1,6 +1,5 @@
 # Runtime 観測イベント・ABI契約 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: concepts/runtime_observability_concept.py
      implementation: experiments/tssim/src/tier2_runtime/observability.ts
      implementation: experiments/tssim/src/composition/create_system.ts
      contract-only: true
@@ -44,7 +43,7 @@ ABI を定める。集計ポリシーおよび表示は上位の観測プラグ�
 
 | 層 | 責務 | データ形式 | 実行時の制約 |
 | :--- | :--- | :--- | :--- |
-| C++ Runtime Event Sink | 境界イベントを選択した観測先に渡す | EventRingSink の固定長リング、Profiler の集計状態、または両方 | C++ 内で処理し、ホスト側を呼ばない |
+| C++ Runtime Event Sink | 境界イベントを選択した観測先に渡す | EventRingSink の固定長リング、Profiler が書く固定辞書ログ、または両方 | C++ 内で処理し、ホスト側を呼ばない |
 | C++/ホスト転送 ABI | Runtime イベント履歴を出力する | Versioned little-endian batch | 停止点で呼び出し、バッファを保持しない |
 | ホストイベント API | バッチを消費側向けホスト値へ変換する | 列挙型、値オブジェクト、インタフェース | C++ レコード配置を直接公開しない |
 
@@ -258,7 +257,7 @@ Runtime の実行結果には影響させない。
 | 機能概要 | C++ Runtime から意味上の境界イベントを受け取り、構成された観測先で処理する |
 | 引数 | 32 バイト固定幅の `RuntimeEventV1` への const 参照 |
 | 事前条件 | Runtime 構成にシンクが静的に含まれ、イベント値が種別契約を満たす |
-| 期待する結果 | EventRingSink は記録、Profiler は直接集計し、併用時は両方を更新する |
+| 期待する結果 | EventRingSink は履歴を記録し、Profiler は関数入退出を固定辞書ログに変換する。併用時は両方へ配送し、集計はホストで行う |
 | 事後条件 | Runtime の実行状態を変えず、レコード参照を保持しない |
 | エラー時の挙動 | シンクは例外を送出しない。EventRingSink のリング満杯時は最古レコードを上書きして欠落カウンタへ反映する |
 
@@ -300,11 +299,13 @@ Runtime の実行結果には影響させない。
 
 ## 7. 形式検証・テスト仕様との対応
 
-Runtimeイベントの意味、リング容量超過、バッチABIの境界検証は、対応するテスト仕様で検証する。独立したイベント保持順序の形式モデルは設定されていない。
+イベントの発行とバッチ出力は [runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 に従って [observability.ts](experiments/tssim/src/tier2_runtime/observability.ts) と [create_system.ts](experiments/tssim/src/composition/create_system.ts) で照合する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。リングの符号化関数は時計を引数に取らない。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。`encoded_flags` は予約ビットが 0、JIT ビットが入力と一致し、時刻が無効なら下位 2 ビットが 0 になることを示す。リングの符号化関数は時計を引数に取らない。
 
 `RuntimeObservability.yield_at_leaf` は、制御を返すかどうかを前提に、任意段の import を経た発行列が最深のモジュール・PC・理由を持つ 1 件または空列になることを扱う。実行経路ごとの制御の返却と発行列は TEST-OBS-12 で照合する。
+
+`retain_latest` は正の容量 N に対し、出力成功後の履歴の末尾 N 件から書込みを続けると、満杯時に先頭を除く操作の反復で更新後の末尾 N 件が発行順に残ることを示す。履歴が N 件未満なら全件が残る。実際の添字の折返しと出力拒否時のバイト列は TEST-OBS-03 〜 TEST-OBS-06 で確認する。
 
 同じ名前空間の `drop_exact` は書込み、エクスポート成功・拒否の任意の列を対象とする。成功で区切った各区間の書込み数から容量を超えた件数を合算し、その累計と上限の小さい方がカウンタに一致することを示す。`drop_monotone` と `drop_persists` は単調非減少と欠落後の非ゼロ性を示す。
 

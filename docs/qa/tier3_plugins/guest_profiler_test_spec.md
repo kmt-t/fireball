@@ -36,14 +36,22 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 
 ## 3. テスト検証実績と網羅状況
 
-TEST-PROF-10 〜 TEST-PROF-21 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) と [guest_profiler_concept.py](docs/components/tier3_plugins/concepts/guest_profiler_concept.py) で検証する。時刻の共有については、構成の結線とリングのフラグを TS で検証する。
+[guest_profiler.md](docs/components/tier3_plugins/guest_profiler.md) §7 に [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の命題を示す。従来の Python の 8 試験に対応する [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の検査は次のとおりである。
 
-TEST-PROF-09 は TS 結合試験（[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts)） で実際の構成ルート、ログ変換とホスト集計器を通して照合する。
+| 試験対象 | 対応するケース | 照合内容 |
+| :--- | :--- | :--- |
+| 時計の共有 | TEST-PROF-20、TEST-PROF-21 | 32 ビット境界、指定した 0 と推定時刻、時計の読出し数、リングとログの時刻を照合する。 |
+| 関数 ID | TEST-PROF-10、TEST-PROF-11 | 既定構成、3 × 7、256 × 256 の全組を実際にログへ変換して復号し、上限と範囲外、呼出辺を確認する。 |
+| 集計容量 | TEST-PROF-12、TEST-PROF-13 | 空入力、65 関数、129 辺、全 16 ビット ID と再呼出しを集計する。 |
+| 複数周の累計 | TEST-PROF-14、TEST-PROF-15 | 半周 2 回と入れ子 5 回の包括時間・自己時間を照合する。 |
+| 退出欠落と ID 不一致の 2 試験 | TEST-PROF-16、TEST-PROF-17 | 未完了の列の破棄、確定した子と辺の保持、次の根の分離を検査する。 |
+| 親の時間矛盾と子の合計境界の 2 試験 | TEST-PROF-18、TEST-PROF-19 | 親と子の時間が等しい場合と子の合計が親を超える場合を区別する。 |
 
-仕様上定義した対象ケースは `TEST-PROF-01` 〜 `TEST-PROF-21` である。辞書ID・引数数・tick符号化および入退出順序の参照実装確認は実施対象であり、本番 C23/C++23 実装での実行検証は未実施とする。
+同じ TS 試験で TEST-PROF-01 〜 TEST-PROF-07 の直接配送、再帰、入れ子、未対応退出と周回を検査する。TEST-PROF-08 は固定時計で Interpreter と JIT を各 2 回実行し、組込みロガーが出力したバイト列を復号して集計する。TEST-PROF-09 は [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) で候補の起動と旧実行の再開・終了を照合する。共有する実行手順は [runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 に示す。
 
 ## 4. 未検証・スコープ外
 
+- 本番 C23/C++23 実装での実行検証は未実施とする。
 - デバッグ出力バスは記録の到達を保証しない。集計は欠落した区間を含む可能性を明記し、欠落を推定しない。
 - tick差分は一周未満の呼出区間だけ正確である（例: 1 GHz 仮想時計の構成では一周は約4.295秒、STM32C562 の 144 MHz 相当カウンタでは約29.826秒）。
 - 固定時計やホスト上のシミュレーションtickは実機の実行時間や性能を示さない。

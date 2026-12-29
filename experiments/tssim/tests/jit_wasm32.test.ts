@@ -10,6 +10,10 @@ import {
   TRAP_UNSUPPORTED,
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
+import {
+  EVENT_EXPORT_OK, EVENT_HEADER_BYTES, EVENT_RECORD_BYTES, EVENT_FLAG_JIT,
+  EVENT_KIND_FUNCTION_EXIT, EVENT_KIND_JIT_EXIT, EVENT_KIND_TRAP,
+} from "../src/tier2_runtime/observability.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -1629,14 +1633,18 @@ for (const measureInstructions of [false, true]) test(`JIT records trap exits an
   assert.equal(sys.jit!.stats.traceHits - traceHits, 1);
   assert.equal(sys.jit!.stats.chainHits, chainHits);
   const ring = sys.eventRing!;
-  const batch = new Uint8Array(32 + 32 * ring.pendingCount);
-  assert.equal(ring.exportBatch(1, batch).status, 0);
+  const batch = new Uint8Array(EVENT_HEADER_BYTES + EVENT_RECORD_BYTES * ring.pendingCount);
+  assert.equal(ring.exportBatch(1, batch).status, EVENT_EXPORT_OK);
   const dv = new DataView(batch.buffer);
-  let sawNonZeroJitExit = false;
-  for (let off = 32; off < batch.byteLength; off += 32) {
-    if (dv.getUint16(off, true) === 5 && dv.getUint32(off + 20, true) !== 0) sawNonZeroJitExit = true;
+  // TEST-OBS-02: only the second trap is guaranteed to occur inside a trace.
+  const first = batch.byteLength - 3 * EVENT_RECORD_BYTES;
+  assert.equal(dv.getUint16(first + 2, true) & EVENT_FLAG_JIT, EVENT_FLAG_JIT);
+  for (const [i, kind] of [EVENT_KIND_JIT_EXIT, EVENT_KIND_TRAP, EVENT_KIND_FUNCTION_EXIT].entries()) {
+    const off = first + i * EVENT_RECORD_BYTES;
+    assert.equal(dv.getUint16(off, true), kind);
+    assert.equal(dv.getUint32(off + 12, true), trap.pc);
+    assert.equal(dv.getUint32(off + 20, true), TRAP_DIV_ZERO);
   }
-  assert.equal(sawNonZeroJitExit, true);
   sys.destroy();
 });
 

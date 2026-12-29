@@ -1,6 +1,5 @@
 # ゲストプロファイラプラグイン設計書
 <!-- evidence:
-     concept: docs/components/tier3_plugins/concepts/guest_profiler_concept.py
      implementation: experiments/tssim/src/tier3_plugins/profiler.ts
      test: docs/qa/tier3_plugins/guest_profiler_test_spec.md
 -->
@@ -115,7 +114,7 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.round_trip` と `unique` は関数番号が F 未満なら逆変換と一意性が成立することを示す。`function_u16` は登録枠と構成の上限から ID の範囲を、`edge_u32` は両端の ID の範囲から辺の 32 ビット上限と逆変換を導く。
 
-同じ名前空間の `fanout_time` は任意の時計列と読出し位置について、入力時刻の有無に応じた読出し回数と、リング時刻の下位 32 ビットとログ時刻の一致を示す。
+同じ名前空間の `fanout_time` は任意の時計列と読出し位置について、入力時刻の有無に応じた読出し回数と、リング時刻の下位 32 ビットとログ時刻の一致を示す。JIT フラグと入力の推定フラグを保持し、推定時計に由来するフラグはその時計を読んだ場合だけ追加する。
 
 同じ名前空間の `slots_used` と `function_slots` は、処理済みの入力から得た相異なるキーの個数を制限する。`function_insert_fits` と `edge_insert_fits` は、任意の未処理列を残した時点で新規挿入のための空きがあることを示す。各表が処理済みのキーだけを重複なく保持することを前提とする。
 

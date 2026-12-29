@@ -3210,6 +3210,40 @@ theorem missing_time (hz : Nat) (est jit : Bool) :
 theorem supplied_time (hz t : Nat) (est jit : Bool) :
     encode (hz + 1) (some t) est jit = ⟨t % (2^64), true, est, jit⟩ := by rfl
 
+-- Only the three defined bits reach an FBEO record. In particular JIT
+-- survives a missing timestamp but the estimated bit cannot stand alone.
+def Time.flags (t : Time) : Nat :=
+  t.valid.toNat + 2 * t.estimated.toNat + 4 * t.jit.toNat
+
+theorem encoded_flags (hz : Nat) (source : Option Nat) (est jit : Bool) :
+    let t := encode hz source est jit
+    t.flags < 8 ∧ t.flags / 4 = jit.toNat ∧
+    (t.valid = false → t.flags % 4 = 0) := by
+  cases hz <;> cases source <;> cases est <;> cases jit <;> simp [encode, Time.flags]
+
+-- Model the logical FIFO between successful exports, independently of
+-- the physical slot indices and of the saturating loss counter.
+def retain {α : Type} (capacity : Nat) (pending : List α) (event : α) : List α :=
+  (if pending.length = capacity then pending.tail else pending) ++ [event]
+
+theorem retain_latest {α : Type} (capacity : Nat) (positive : 0 < capacity)
+    (history writes : List α) :
+    writes.foldl (retain capacity) (history.drop (history.length - capacity)) =
+      (history ++ writes).drop ((history ++ writes).length - capacity) := by
+  induction writes generalizing history with
+  | nil => simp
+  | cons event rest ih =>
+    have step : retain capacity (history.drop (history.length - capacity)) event =
+        (history ++ [event]).drop ((history ++ [event]).length - capacity) := by
+      simp only [retain, List.length_drop, List.length_append, List.length_singleton]
+      rw [List.drop_append_of_le_length (by omega)]
+      split
+      · rw [List.tail_drop, show history.length - capacity + 1 =
+          history.length + 1 - capacity by omega]
+      · rw [show history.length + 1 - capacity = history.length - capacity by omega]
+    rw [List.foldl_cons, step, ih]
+    simp
+
 -- Occupancy and lifetime losses. A successful export drains all pending
 -- records, while a rejected export leaves the entire state unchanged.
 inductive RingOp where

@@ -1,4 +1,4 @@
-"""FORMAL-SVC-01..10: one failure episode with a healthy peer.
+"""Service startup, individual stops and one failure episode with a healthy peer.
 
 Both services can be the subject. The finite policy samples immediate stop
 and one delayed restart followed by stop on initialization failure. Delivery,
@@ -35,6 +35,7 @@ def build_model(*, guards: bool = True) -> Kripke:
         decide = state("decide")
         wait = state("waiting")
         due = state("due")
+        loaded = state("loaded")
         start = state("starting")
         failed = state("init_failed")
         ready = state("ready", "new_task", "initialized")
@@ -69,7 +70,10 @@ def build_model(*, guards: bool = True) -> Kripke:
                 (decide, wait),
                 (decide, absent),
                 (wait, due),
-                (due, start),
+                (due, loaded),
+                (loaded, start),
+                (loaded, absent),  # unload before startup
+                (due, absent),  # failed reload
                 (start, started),
                 (started, ready),
                 (started, failed),
@@ -82,11 +86,35 @@ def build_model(*, guards: bool = True) -> Kripke:
                 (absent, absent),
             ]
         )
+        # Stop a provider and an unrelated idle service in the same pass.
+        # The current user may still need the provider for an unbounded time.
+        local = state("local_stop", "user_live", "provider_live", "unrelated_live")
+        held_user = state("held_user", "user_live", "provider_live", "provider_stopping")
+        edges.extend(
+            [
+                ("running", local),
+                (local, held_user),
+                (held_user, held_user),
+                (held_user, reclaim),
+            ]
+        )
+        if not guards:
+            blocked = state("unrelated_blocked", "user_live", "provider_live", "unrelated_live")
+            extra = state("new_user", "user_live", "provider_live")
+            edges.extend(
+                [
+                    (local, blocked),
+                    (blocked, held_user),
+                    (held_user, extra),
+                    (extra, held_user),
+                    (loaded, ready),
+                ]
+            )
         # A stop requested inside the call is visible before its return.
         # A failed start must still release its candidate before the provider.
         for origin, phase, returned in (
             (crash, "cleanup", "cleanup_returned"),
-            (due, "starting", "start_returned"),
+            (loaded, "starting", "start_returned"),
         ):
             held = state(f"stop_{phase}", phase, "stop_in_call", "user_live", "provider_live")
             done = state(f"stop_{returned}", returned, "user_live", "provider_live")
@@ -140,6 +168,15 @@ def properties() -> list[PropertyDescriptor]:
         ),
         "shutdown_retains_provider": Imply(
             atom("stop_in_call"), And(atom("provider_live"), AX(atom("provider_live")))
+        ),
+        "load_requires_start_before_publication": Imply(
+            atom("loaded"), AX(Or(atom("starting"), absent))
+        ),
+        "individual_stop_releases_unrelated": Imply(
+            atom("local_stop"), AX(And(atom("provider_live"), Not(atom("unrelated_live"))))
+        ),
+        "stopping_provider_refuses_new_user": Imply(
+            atom("provider_stopping"), AX(Not(atom("new_user")))
         ),
         "dependency_outlives_user": Imply(atom("user_live"), atom("provider_live")),
         "normal_stop_drains_ipc": Imply(Or(atom("reclaim"), absent), Not(atom("pending_ipc"))),

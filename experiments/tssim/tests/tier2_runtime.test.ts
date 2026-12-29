@@ -1624,3 +1624,36 @@ test("TEST-MEM-34: guest IPC selects the current loan with an equal saved u32 af
   });
   sys.destroy();
 });
+
+test("TEST-SYS-03/TEST-SVC-17: a pending individual stop survives guest restart", () => {
+  let boots = 0;
+  const sys = createSystem({
+    services: [
+      { name: "provider", step: () => "yield" },
+      { name: "user", dependencies: ["provider"], step: () => {
+        if (boots < 2) return "yield";
+        const got = sys.ipc.receiveMessage();
+        if (!got.ok) return "blocked";
+        sys.ipc.replyMessage(got.value, 77);
+        return "yield";
+      } },
+    ],
+    guestBoot: { entry: "main", load(runtime) {
+      ++boots;
+      return runtime.load(guestExitModule(boots === 1 ? SYS_RESET : undefined), undefined, {
+        memories: [{ module: "A", name: "ram", memory: new LinearMemory(1, 1) }],
+      }).ok;
+    } },
+  });
+  assert.equal(sys.ipc.registerService("user", "core_service", 3), "success");
+  const client = mustOk(sys.coos.registerTask("client", "runtime", () => "yield"));
+  const sent = mustOk(sys.coos.runAsTask(client, () => sys.ipc.sendMessage(3, [])));
+  assert.equal(sys.stopService("provider"), false);
+  assert.equal(sys.stopService("user"), false);
+  sys.coos.runUntilIdle(20);
+  assert.equal(boots, 2);
+  assert.equal(sent.responseCode, 77);
+  assert.equal(sys.servicePhase("provider"), null);
+  assert.equal(sys.servicePhase("user"), null);
+  sys.destroy();
+});

@@ -5,7 +5,7 @@ import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcRouter } from "../tier1_interface/ipc.ts";
-import { superviseServices, type ServiceLoadDescriptor, type ServiceStatus } from "../tier1_interface/service.ts";
+import { superviseServices, type ServiceLoadDescriptor, type ServiceLoadResult, type ServicePhase, type ServiceStatus } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import type { MemoryError } from "../tier1_interface/memory.ts";
@@ -100,6 +100,10 @@ export interface SystemHandle {
   readonly jit: Wasm32JitPlugin | null;
   readonly debugger: Debugger | null;
   readonly debuggerStream: InMemoryDebuggerStream | null;
+  servicePhase(uri: string): ServicePhase | null;
+  loadService(uri: string): ServiceLoadResult;
+  startService(uri: string): boolean;
+  stopService(uri: string): boolean;
   shutdownServices(): boolean;
   runGuest(
     name: string,
@@ -513,7 +517,6 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   }
 
   function restartAfterExit(): boolean {
-    if (coos.onTaskBoundary === restartAfterExit) coos.onTaskBoundary = undefined;
     if (stopping || coos.state === "shutdown") return false;
     current = createRuntime(env, events, requestGuestExit);
     let started = false;
@@ -544,13 +547,14 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     eventRing: events.eventRing,
     profiler: events.profiler,
     stop() { stopping = true; },
+    restartAfterExit,
     afterReclaim() {
       const action = pendingExit;
       if (!action) return;
       pendingExit = undefined;
       retireRuntime();
       // The exit hook runs before COOS releases the old dynamic ID.
-      if (action === "restart" && !stopping && coos.state !== "shutdown") coos.onTaskBoundary = restartAfterExit;
+      return action === "restart" && !stopping && coos.state !== "shutdown";
     },
   };
 }
@@ -601,9 +605,9 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       loanIds,
     );
     const plan = { ...tasks, channels: planRoutes(config, options, hal, !!tasks.receivers) };
-    const { services, taskExited, shutdownServices: stopServices } = superviseServices(options.services ?? [], coos, ipc, plan.services);
+    const manager = superviseServices(options.services ?? [], coos, ipc, plan.services, resumeStops);
     let afterGuestExit: (() => void) | undefined;
-    onExit = id => taskExited(id, () => {
+    onExit = id => manager.taskExited(id, () => {
       lastReceived[id] = undefined;
       const vm = guest.active?.taskId === id ? guest.active : undefined;
       hal.reclaimTaskBuffers(id);
@@ -612,7 +616,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       if (vm) guest.active = undefined;
       ipc.reclaimTaskBlocks(id);
       if (vm) afterGuestExit?.();
-    }, shutdownServices);
+    });
     const hostCalls = new HostCallBridge(config.maxHostCalls);
     const logger = createConfiguredLogger(config, sink);
     const interruptPending = () => coos.reschedulePending;
@@ -630,26 +634,43 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
         }
       },
     }, cleanups);
-    afterGuestExit = supervisor.afterReclaim;
-
+    let restartPending = false;
+    let stopsPending = false;
     let destroyRequested = false;
     let closing = false;
-    function shutdownServices(): boolean {
-      if (closing) return true;
-      supervisor.stop();
-      if (!stopServices()) {
-        if (destroyRequested) coos.onTaskBoundary = shutdownServices;
-        return false;
+    afterGuestExit = () => {
+      if (supervisor.afterReclaim()) {
+        restartPending = true;
+        coos.onTaskBoundary = resumeBoundary;
       }
-      if (destroyRequested) {
-        if (coos.getCurrentTask()) {
-          coos.onTaskBoundary = shutdownServices;
-          return true;
-        }
+    };
+
+    // A guest restart and a deferred service stop can share the same boundary.
+    function resumeBoundary(): void {
+      coos.onTaskBoundary = undefined;
+      if (restartPending) {
+        restartPending = false;
+        supervisor.restartAfterExit();
+      }
+      if (stopsPending) resumeStops();
+    }
+
+    function resumeStops(): boolean {
+      if (closing) return true;
+      const result = manager.progressStops();
+      stopsPending = result === "busy" || (destroyRequested && !!coos.getCurrentTask());
+      if (stopsPending) coos.onTaskBoundary = resumeBoundary;
+      else if (destroyRequested) {
         closing = true;
         hal.quiesceInterrupts(() => runCleanups(cleanups));
       }
-      return true;
+      return result === "complete";
+    }
+
+    function shutdownServices(): boolean {
+      supervisor.stop();
+      manager.requestShutdown();
+      return resumeStops();
     }
     const destroy = (): void => {
       if (destroyRequested) return;
@@ -665,7 +686,11 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       memory,
       ipc,
       hal,
-      services,
+      services: manager.services,
+      servicePhase: manager.servicePhase,
+      loadService: manager.loadService,
+      startService: manager.startService,
+      stopService: manager.stopService,
       hostCalls,
       eventRing: supervisor.eventRing,
       profiler: supervisor.profiler,

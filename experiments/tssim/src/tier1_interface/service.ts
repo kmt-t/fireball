@@ -5,6 +5,8 @@ import type { IpcRouter } from "./ipc.ts";
 import type { CoosKernel, TaskStepOutcome } from "../tier1_core/coos.ts";
 
 export type ServiceState = "running" | "faulted";
+export type ServiceLoadResult = "success" | "retry" | "restart" | "panic";
+export type ServicePhase = ServiceState | "loaded" | "starting" | "recovery_wait";
 export type ServiceError = "not_running" | "faulted" | "already_running";
 export type ServiceStep = (svc: SystemService) => TaskStepOutcome;
 
@@ -19,6 +21,8 @@ export type FaultReporter = (reason: string) => boolean;
 export type ServiceStatus = Readonly<Pick<SystemService, "name" | "currentState" | "restarts">>;
 
 interface ServiceDefinition {
+  readonly autoStart?: boolean;
+  readonly prepare?: () => ServiceLoadResult;
   readonly bindFaultReporter?: (report: FaultReporter) => void;
   readonly name: string;
   readonly dependencies?: readonly string[];
@@ -160,79 +164,31 @@ function validateServiceStart(desc: Pick<ServiceLoadDescriptor, "step" | "create
       (!Number.isSafeInteger(policy.resetAfterMs) || policy.resetAfterMs <= 0)) throw new Error("Invalid reset interval");
 }
 
-export function superviseServices(
-  descriptors: readonly ServiceLoadDescriptor[],
-  coos: CoosKernel,
-  ipc: IpcRouter,
-  reservations: readonly FixedTaskSlot[],
-) {
+interface ServiceSlot {
+  readonly desc: ServiceDefinition & Pick<ServiceLoadDescriptor, "step" | "createStep">;
+  readonly index: number;
+  readonly reservation: FixedTaskSlot;
+  service?: SystemService;
+  pending: Exclude<ServicePhase, "running"> | null;
+  revoke?: () => void;
+  id?: TaskId;
+  timer?: TaskId;
+  timerDue?: boolean;
+  managing: boolean;
+  stopping: boolean;
+  starts: number;
+  failures: number;
+  since: bigint;
+  reason: string;
+}
+
+function serviceSlots(descriptors: readonly ServiceLoadDescriptor[], reservations: readonly FixedTaskSlot[]) {
   if (reservations.length !== descriptors.length) throw new Error("Missing service task reservations");
-  // Snapshot the configuration before any factory or observer can run.
   const remaining = descriptors.map(d => ({
     ...d, dependencies: [...(d.dependencies ?? [])],
-    policy: {
-      restartDelaysMs: [...(d.policy?.restartDelaysMs ?? [])],
-      resetAfterMs: d.policy?.resetAfterMs,
-      onEventRestart: d.policy?.onEventRestart,
-    },
+    policy: d.policy && { ...d.policy, restartDelaysMs: [...(d.policy.restartDelaysMs ?? [])] },
   }));
-  const usedSteps = new WeakSet<ServiceStep>();
-  const services: SystemService[] = [];
-  const statuses: ServiceStatus[] = [];
-  const slots: {
-    desc: typeof remaining[number];
-    revoke?: (() => void) | undefined;
-    id?: TaskId | undefined;
-    timer?: TaskId | undefined;
-    timerDue?: boolean;
-    managing?: boolean;
-    failures: number;
-    since: bigint;
-    reason: string;
-  }[] = [];
-  let shutdown = false;
-
-  function canStart(dependencies: readonly string[]): boolean {
-    return !shutdown && coos.state !== "shutdown" &&
-      dependencies.every(name => services.some(s => s.name === name && s.currentState === "running"));
-  }
-
-  function takeUnusedStep(d: Pick<ServiceLoadDescriptor, "step" | "createStep">): ServiceStep | undefined {
-    const step = d.createStep ? d.createStep() : d.step;
-    if (typeof step !== "function" || usedSteps.has(step)) return undefined;
-    usedSteps.add(step);
-    return step;
-  }
-
-  function start(i: number): boolean {
-    const slot = slots[i]!;
-    const d = slot.desc;
-    if (!canStart(d.dependencies)) return false;
-    const previous = services[i];
-    const step = takeUnusedStep(d);
-    if (!step) return false;
-    if (d.createStep && d.bindFaultReporter && !canStart(d.dependencies)) return false;
-    // Keep the reporter inert until registration succeeds. A failed bind cannot
-    // leave a live task or a reporter that will activate on a later attempt.
-    const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
-    // Factory and observer callbacks may have requested shutdown or lost a dependency.
-    if (!canStart(d.dependencies)) return false;
-    const loaded = loadServiceFromUri(d.name, coos, d.role, step,
-      id => { slot.id = id; }, previous ? previous.restarts + 1 : 0, reservations[i]);
-    if (!loaded.ok) return false;
-    const svc = loaded.value;
-    services[i] = svc;
-    statuses[i] = Object.freeze({
-      name: svc.name,
-      get currentState() { return svc.currentState; },
-      get restarts() { return svc.restarts; },
-    });
-    slot.revoke = loan?.revoke;
-    loan?.activate(reason => reportFault(i, svc, reason));
-    slot.since = coos.nowNs();
-    return true;
-  }
-
+  const slots: ServiceSlot[] = [];
   while (remaining.length) {
     const index = remaining.findIndex(d => d.dependencies.every(
       name => slots.some(s => s.desc.name === name),
@@ -241,128 +197,295 @@ export function superviseServices(
     const desc = remaining.splice(index, 1)[0]!;
     assert.ok(!slots.some(s => s.desc.name === desc.name), "Duplicate service URI: " + desc.name);
     validateServiceStart(desc);
-    slots.push({ desc, failures: 0, since: 0n, reason: "" });
+    slots.push({
+      desc, index: slots.length, reservation: reservations[slots.length]!,
+      pending: null, managing: false, stopping: false, starts: 0, failures: 0, since: 0n, reason: "",
+    });
   }
-  for (let i = 0; i < slots.length; ++i) {
-    if (!start(i)) throw new Error("Service task registration failed");
-  }
-  ipc.publicationFor = uri => {
-    const i = services.findIndex(s => s.name === uri);
-    return i < 0 ? undefined : () => services[i]!.currentState === "running";
-  };
+  return slots;
+}
 
-  // Consume restart delays only after IPC cancellation and resource reclamation.
-  function recover(i: number, due = false): void {
-    const slot = slots[i]!;
+function phase(slot: ServiceSlot): ServicePhase | null {
+  return slot.service?.currentState ?? slot.pending;
+}
+
+function live(slot: ServiceSlot): boolean {
+  return slot.managing || slot.id !== undefined || phase(slot) !== null;
+}
+
+export function superviseServices(
+  descriptors: readonly ServiceLoadDescriptor[],
+  coos: CoosKernel,
+  ipc: IpcRouter,
+  reservations: readonly FixedTaskSlot[],
+  resumeStops: () => void,
+) {
+  const slots = serviceSlots(descriptors, reservations);
+  const usedSteps = new WeakSet<ServiceStep>();
+  const services: ServiceStatus[] = slots.map(({ desc }) =>
+    Object.freeze({ name: desc.name, currentState: null, restarts: 0 }));
+  let shutdown = false;
+  let draining = false;
+  let pendingStops = false;
+  let rescan = false;
+
+  function find(uri: string) {
+    return slots.find(s => s.desc.name === uri);
+  }
+
+  function canStart(slot: ServiceSlot): boolean {
+    if (shutdown || slot.stopping || coos.state === "shutdown") return false;
+    return (slot.desc.dependencies ?? []).every(name => {
+      const dependency = find(name)!;
+      return !dependency.stopping && phase(dependency) === "running";
+    });
+  }
+
+  // A synchronous callback may request a stop while there is no TCB or timer.
+  // Keep this user live until the outermost supervisor call has returned.
+  function manage<T>(slot: ServiceSlot, action: () => T): T {
+    const outer = slot.managing;
+    const wasShuttingDown = shutdown;
+    slot.managing = true;
+    try {
+      return action();
+    } finally {
+      slot.managing = outer;
+      if (!outer && !wasShuttingDown && pendingStops && !draining) resumeStops();
+    }
+  }
+
+  function prepare(slot: ServiceSlot): ServiceLoadResult {
+    if (!canStart(slot)) return "restart";
+    let result: ServiceLoadResult;
+    try {
+      result = slot.desc.prepare ? slot.desc.prepare() : "success";
+    } catch (error) {
+      if (error instanceof assert.AssertionError) throw error;
+      return "restart";
+    }
+    if (result !== "success") {
+      assert.ok(result === "retry" || result === "restart" || result === "panic", "Invalid service load result");
+      return result;
+    }
+    if (slot.desc.prepare && !canStart(slot)) return "restart";
+    slot.pending = "loaded";
+    return "success";
+  }
+
+  function activate(slot: ServiceSlot): boolean {
+    const d = slot.desc;
+    if (!canStart(slot)) return false;
+    const step = d.createStep ? d.createStep() : d.step;
+    if (typeof step !== "function" || usedSteps.has(step)) return false;
+    usedSteps.add(step);
+    if (d.createStep && !canStart(slot)) return false;
+    const loan = d.bindFaultReporter ? issueReporter(d.bindFaultReporter) : undefined;
+    if (loan && !canStart(slot)) return false;
+    const loaded = loadServiceFromUri(d.name, coos, d.role, step,
+      id => { slot.id = id; }, slot.starts, slot.reservation);
+    if (!loaded.ok) return false;
+    const svc = loaded.value;
+    slot.starts++;
+    slot.service = svc;
+    services[slot.index] = Object.freeze({
+      name: svc.name,
+      get currentState() { return svc.currentState; },
+      get restarts() { return svc.restarts; },
+    });
+    slot.revoke = loan?.revoke;
+    loan?.activate(reason => reportFault(slot, svc, reason));
+    slot.since = coos.nowNs();
+    return true;
+  }
+
+  function start(slot: ServiceSlot): boolean {
+    assert.equal(slot.pending, "loaded", "Service not ready for start");
+    slot.pending = "starting";
+    try {
+      return activate(slot);
+    } catch (error) {
+      if (error instanceof assert.AssertionError || slot.id !== undefined) throw error;
+      return false; // Factory or observer initialization failed before registration.
+    } finally {
+      slot.pending = null;
+    }
+  }
+
+  function waitForRecovery(slot: ServiceSlot, delay: number): void {
+    const deadline = coos.nowNs() + BigInt(delay) * 1_000_000n;
+    slot.timerDue = false;
+    const timer = coos.registerTask("recovery:" + slot.desc.name, "core_service", () => {
+      if (coos.waitUntil(deadline)) return "blocked";
+      slot.timerDue = true;
+      return "done";
+    }, slot.reservation);
+    if (!timer.ok) throw new Error("Recovery task lost its reserved slot");
+    slot.timer = timer.value;
+    slot.pending = "recovery_wait";
+  }
+
+  // Each failed attempt consumes its own delay. Zeroes never recurse.
+  function recover(slot: ServiceSlot, due = false): void {
     const { name, policy } = slot.desc;
-    while (!shutdown && coos.state !== "shutdown") {
+    while (!slot.stopping && !shutdown && coos.state !== "shutdown") {
       if (!due) {
         const delay = policy?.restartDelaysMs?.[slot.failures];
         if (delay === undefined) return;
         slot.failures++;
-        if (delay > 0) {
-          const deadline = coos.nowNs() + BigInt(delay) * 1_000_000n;
-          slot.timerDue = false;
-          const timer = coos.registerTask("recovery:" + name, "core_service", () => {
-            if (coos.waitUntil(deadline)) return "blocked";
-            slot.timerDue = true;
-            return "done";
-          }, reservations[i]);
-          if (!timer.ok) throw new Error("Recovery task lost its reserved slot");
-          slot.timer = timer.value;
-          return;
-        }
+        if (delay > 0) return waitForRecovery(slot, delay);
       }
       due = false;
-      try {
-        if (!start(i)) continue;
-      } catch {
-        continue; // Initialization failed before publication. Consume the next delay.
-      }
+      const result = prepare(slot);
+      if (result === "panic") return;
+      if (result !== "success" || !start(slot)) continue;
       policy?.onEventRestart?.(name, slot.reason);
       return;
     }
   }
 
-  function retire(i: number, reclaim: () => void): void {
-    const slot = slots[i]!;
-    const svc = services[i]!;
+  function retire(slot: ServiceSlot, reclaim: () => void): void {
+    const svc = slot.service!;
+    slot.id = undefined;
     slot.revoke?.();
     slot.revoke = undefined;
     const reason = svc.failure;
     const endedAt = coos.nowNs();
+    slot.pending = reason === null ? null : "faulted";
     svc.unpublish();
+    slot.service = undefined;
     ipc.cancelUndelivered(svc.name);
     reclaim();
+    slot.pending = null;
     if (reason === null) return;
     slot.reason = reason;
     const reset = slot.desc.policy?.resetAfterMs;
     if (reset !== undefined && endedAt - slot.since >= BigInt(reset) * 1_000_000n) slot.failures = 0;
-    recover(i);
+    recover(slot);
   }
 
-  function taskExited(id: TaskId, reclaim: () => void, resumeShutdown: () => void): void {
-    const i = slots.findIndex(slot => slot.id === id || slot.timer === id);
-    if (i < 0) return reclaim();
-    const slot = slots[i]!;
-    // A slot can have no published service or TCB while its supervisor still
-    // owns the cleanup or startup call. Nested exits restore the outer scope.
-    const outer = slot.managing ?? false;
-    const alreadyStopping = shutdown;
-    slot.managing = true;
-    try {
-      if (slot.timer === id) {
-        slot.timer = undefined;
-        reclaim();
-        if (slot.timerDue) recover(i, true);
-      } else {
-        slot.id = undefined;
-        retire(i, reclaim);
-      }
-    } finally {
-      slot.managing = outer;
-    }
-    // A host fault report can complete without another scheduler step.
-    if (!outer && !alreadyStopping && shutdown) resumeShutdown();
+  function taskExited(id: TaskId, reclaim: () => void): void {
+    const slot = slots.find(s => s.id === id || s.timer === id);
+    if (!slot) return reclaim();
+    manage(slot, () => {
+      if (slot.timer !== id) return retire(slot, reclaim);
+      slot.timer = undefined;
+      slot.pending = null;
+      reclaim();
+      if (slot.timerDue) recover(slot, true);
+    });
   }
 
-  function reportFault(i: number, svc: SystemService, reason: string): boolean {
-    if (coos.state === "shutdown" || services[i] !== svc || svc.currentState !== "running") return false;
-    const slot = slots[i]!;
-    if (slot.id !== undefined && coos.getTaskState(slot.id) === "blocked_send") {
-      throw new Error("panic: forced exit of a blocked service sender");
-    }
+  function reportFault(slot: ServiceSlot, svc: SystemService, reason: string): boolean {
+    if (coos.state === "shutdown" || slot.service !== svc || svc.currentState !== "running") return false;
+    const id = slot.id;
+    assert.ok(id !== undefined);
+    const state = coos.getTaskState(id);
+    if (state === "blocked_send") throw new Error("panic: forced exit of a blocked service sender");
     slot.revoke?.();
     svc.fail(reason);
-    if (slot.id !== undefined) {
-      if (coos.getTaskState(slot.id) !== "running") coos.terminateTask(slot.id);
-    } else {
-      retire(i, () => {});
-    }
+    if (state !== "running") coos.terminateTask(id);
     return true;
   }
 
-  function shutdownServices(): boolean {
-    shutdown = true;
-    for (let i = services.length - 1; i >= 0; --i) {
-      const svc = services[i]!;
-      const { id, timer, managing } = slots[i]!;
-      if (managing) {
-        coos.onTaskBoundary = shutdownServices;
-        return false;
-      }
-      if (timer !== undefined) coos.terminateTask(timer);
-      const state = id === undefined ? null : coos.getTaskState(id);
-      if (svc.processing || state === "running" || state === "blocked_send" || ipc.hasIncomingRequest(svc.name)) {
-        coos.onTaskBoundary = shutdownServices;
-        return false;
-      }
-      slots[i]!.revoke?.();
-      svc.unpublish();
-      if (id !== undefined) coos.terminateTask(id);
+  function tryStop(slot: ServiceSlot): boolean {
+    if (slot.managing) return false;
+    if (slot.timer !== undefined) coos.terminateTask(slot.timer);
+    if (slot.id !== undefined) {
+      const state = coos.getTaskState(slot.id);
+      if (slot.service?.processing || state === "running" || state === "blocked_send" ||
+          ipc.hasIncomingRequest(slot.desc.name)) return false;
+      coos.terminateTask(slot.id);
     }
-    coos.onTaskBoundary = undefined;
+    slot.pending = null;
     return true;
   }
-  return { services: statuses, taskExited, shutdownServices };
+
+  function hasUser(slot: ServiceSlot): boolean {
+    return slots.some(user => user.desc.dependencies?.includes(slot.desc.name) && live(user));
+  }
+
+  function progressStops(): "complete" | "held" | "busy" {
+    if (draining) {
+      rescan = true; // A reclaim callback requested another stop.
+      return "busy";
+    }
+    draining = true;
+    try {
+      let busy: boolean;
+      do {
+        rescan = pendingStops = busy = false;
+        for (let i = slots.length - 1; i >= 0 && !rescan; --i) {
+          const slot = slots[i]!;
+          if (!slot.stopping || !live(slot)) continue;
+          // User exit calls manage(). No need to poll the graph on every step.
+          if (!shutdown && hasUser(slot)) {
+            pendingStops = true;
+          } else if (!tryStop(slot)) {
+            pendingStops = busy = true;
+            if (shutdown) break;
+          }
+        }
+      } while (rescan);
+      if (busy) return "busy";
+      return pendingStops ? "held" : "complete";
+    } finally {
+      draining = false;
+    }
+  }
+
+  function stopService(uri: string): boolean {
+    const slot = find(uri);
+    assert.ok(slot, "Unknown service URI");
+    slot.stopping = true;
+    pendingStops = true;
+    resumeStops();
+    return !live(slot);
+  }
+
+  function requestShutdown(): void {
+    shutdown = true;
+    for (const slot of slots) slot.stopping = true;
+    pendingStops = true;
+  }
+
+  function loadService(uri: string): ServiceLoadResult {
+    const slot = find(uri);
+    if (!slot) return "panic";
+    assert.ok(!live(slot), "Service already active: " + uri);
+    if (shutdown) return "restart";
+    slot.stopping = false;
+    return manage(slot, () => prepare(slot));
+  }
+
+  function startService(uri: string): boolean {
+    const slot = find(uri);
+    assert.ok(slot && !slot.managing && slot.pending === "loaded", "Service not ready for start: " + uri);
+    return manage(slot, () => {
+      if (!start(slot)) {
+        slot.reason = "startup failed";
+        recover(slot);
+      }
+      return phase(slot) === "running";
+    });
+  }
+
+  ipc.publicationFor = uri => {
+    const slot = find(uri);
+    return slot && (() => phase(slot) === "running");
+  };
+  for (const slot of slots) {
+    if (slot.desc.autoStart === false) continue;
+    const result = loadService(slot.desc.name);
+    if (result === "success") startService(slot.desc.name);
+    else if (result !== "panic") manage(slot, () => {
+      slot.reason = "load failed";
+      recover(slot);
+    });
+  }
+  function servicePhase(uri: string): ServicePhase | null {
+    const slot = find(uri);
+    return slot ? phase(slot) : null;
+  }
+  return { services, taskExited, progressStops, requestShutdown, loadService, startService, stopService, servicePhase };
 }

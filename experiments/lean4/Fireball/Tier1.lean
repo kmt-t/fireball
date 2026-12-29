@@ -746,6 +746,7 @@ end IpcMessage
 /-! ### 5. SystemService fault isolation (no replay of failed request & peer isolation) -/
 
 inductive ServicePhase where
+  | loaded
   | waiting (deadline : Nat)
   | starting
   | running
@@ -866,6 +867,68 @@ theorem start_publication (startCall : ServiceCall (Bool × Bool × Bool)) (n : 
   | some result =>
     obtain ⟨d, t, i⟩ := result
     simp [superviseStart, h, running_requires_ready]
+
+inductive ServiceLoadResult where
+  | success | retry | restart | panic
+  deriving DecidableEq, Repr
+
+/-- Preparation never grants IPC access, even with a stale pending slot. -/
+def loadPhase (result : ServiceLoadResult) : Option ServicePhase :=
+  if result = .success then some .loaded else none
+
+theorem load_unpublished (tbl : ServiceTable) (sid req : Nat) (result : ServiceLoadResult)
+    (loaded : (tbl sid).phase = loadPhase result) :
+    dispatchAt tbl sid = none ∧ enqueueReq tbl sid req = tbl := by
+  constructor
+  · cases result <;> simp [dispatchAt, loaded, loadPhase]
+  · funext s
+    by_cases same : s = sid
+    · subst s
+      cases result <;> simp [enqueueReq, loaded, loadPhase]
+    · simp [enqueueReq, same]
+
+/-- A provider can still be serving an existing user while closed to new users. -/
+def canStartService (tbl : ServiceTable) (stopping : Nat → Bool) (sid : Nat)
+    (deps : List Nat) : Bool :=
+  !stopping sid && deps.all fun d => (tbl d).phase == some .running && !stopping d
+
+theorem stopping_provider_blocks_start (tbl : ServiceTable) (stopping : Nat → Bool)
+    (sid d : Nat) (deps : List Nat) (edge : d ∈ deps) (stop : stopping d = true) :
+    canStartService tbl stopping sid deps = false := by
+  cases h : canStartService tbl stopping sid deps with
+  | false => rfl
+  | true =>
+    simp only [canStartService, Bool.and_eq_true, List.all_eq_true] at h
+    have dep := h.2 d edge
+    simp [stop] at dep
+
+/-- Eligibility is checked both before invoking startup and upon return.
+    A suspended call retains the candidate until it returns. -/
+def startPrepared (result : ServiceLoadResult) (before after : Bool)
+    (startup : ServiceCall (Bool × Bool × Bool)) (n : Nat) : Option ServicePhase :=
+  if loadPhase result = some .loaded ∧ before then
+    match startup.observe n with
+    | none => some .starting
+    | some (deps, task, init) => if after then some (finishStart deps task init) else none
+  else none
+
+theorem prepared_running_iff (result : ServiceLoadResult) (before after : Bool)
+    (startup : ServiceCall (Bool × Bool × Bool)) (n : Nat) :
+    startPrepared result before after startup n = some .running ↔
+      result = .success ∧ before = true ∧ after = true ∧
+        startup.observe n = some (true, true, true) := by
+  cases h : startup.observe n with
+  | none => simp [startPrepared, h]
+  | some triple =>
+    obtain ⟨d, t, i⟩ := triple
+    simp [startPrepared, h, loadPhase, running_requires_ready, and_assoc]
+
+theorem provider_stop_prevents_publication (tbl : ServiceTable) (stopping : Nat → Bool)
+    (sid d : Nat) (deps : List Nat) (edge : d ∈ deps) (stop : stopping d = true)
+    (startup : ServiceCall (Bool × Bool × Bool)) (n : Nat) :
+    startPrepared .success true (canStartService tbl stopping sid deps) startup n ≠
+      some .running := by
+  simp [prepared_running_iff, stopping_provider_blocks_start tbl stopping sid d deps edge stop]
 
 theorem restartAt_discards_failed_request (tbl : ServiceTable) (sid now : Nat)
     (delays : List Nat) :

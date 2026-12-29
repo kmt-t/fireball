@@ -653,7 +653,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 | **Interpreter** | インタープリタ実行の委譲とホットスポット履歴の取得 | `interpreter`, 履歴バッファ |
 | **JIT Compiler** | トレース単位のコンパイル要求とJITコードキャッシュ管理 | `jit_compiler`, `JIT Code Cache` |
 | **Wasm Loader** | モジュールロードと `module_view` の管理 | `loader`, `module_view` |
-| **Debugger** | デバッグコマンドの処理と実行状態の同期 | `debugger`, `debug_command_queue` |
+| **Debugger** | デバッグコマンドの処理と実行状態の同期 | `debugger`, `execution_context` |
 
 ## 6. 制約達成の方策
 

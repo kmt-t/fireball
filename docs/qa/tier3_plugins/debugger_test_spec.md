@@ -32,7 +32,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-DBG-08 | ソフトウェアブレークポイント追加・削除 (`Z0`/`z0`) | デバッガアタッチ状態 | `Z0,0x100,0` / `z0,0x100,0` 送信 | ブレークポイント集合への追加・削除が行われ `OK` が返却される | 「ブレークポイントリスト」 `{RSPMinimalSet}` |
+| TEST-DBG-08 | ソフトウェアブレークポイント追加・削除 (`Z0`/`z0`) | デバッガアタッチ状態 | `Z0,100,0` / `z0,100,0` 送信 | ブレークポイント集合への追加・削除が行われ `OK` が返却される | 「ブレークポイントリスト」 `{RSPMinimalSet}` |
 | TEST-DBG-08b | ブレークポイント固定容量超過 | ブレークポイント表が満杯 | 追加の`Z0`を送る | `E01`を返し、既存項目を維持して新規項目を追加しない | `debugger.md` |
 | TEST-DBG-08c | PCの32bit幅の超過 | PC=0、7、0xffffffffを登録済み | `Z0,100000000,0`と`z0,100000000,0`を送る | 両方とも`E01`を返し、PCと既存配列を変更しない | `gdb_rsp_protocol.md` |
 | TEST-DBG-09 | ブレークポイントヒットによる実行停止 | PC=0x100 にブレークポイント設定 | `c`（継続実行）送信 | PC=0x100 到達時に実行が停止し、`T05thread:01;`（SIGTRAP）が返却される | 状態遷移図 |
@@ -67,7 +67,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-23 | ソケット経由のブレークポイント停止とステップ | セッション接続中 | `Z0` 設定後 `c` / `s` 送信 | 指定 PC で正確にトラップ停止し、単歩ステップ実行で 1 命令進む | [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
 | TEST-DBG-24 | プログラム完走通知とソケット正常切断 | 完走、継続待ち、応答の部分送信中 | ランタイムを終了し、二重破棄と送信停止も試す | 応答の後に終了パケット `Wxx` が 1 件だけ続く。送信停止時は未送信分を 1 回だけ通信層へ渡す。旧接続は切断される | [`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md), [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
 | TEST-DBG-25 | デバッガSinkの静的差し替え | `DebuggerSink`互換のテスト用物理Sinkを構成 | TCPを使わず同じRSPバイト列をSinkへ入出力する | GDBServerはRSP解析を維持したまま物理Sinkだけを差し替えられ、デバッガの状態制御と応答が同一になる | `RSP_Transport_Selectable`, [`debugger.md`](docs/components/tier3_plugins/debugger.md) |
-| TEST-DBG-26 | チェックサム不一致パケットの破棄 | デバッグセッション接続中 | 不正なチェックサム付き`M`パケットと正しい`?`を順に送る | 不正パケットへ`-`を返し、メモリを変更せず、後続の正しいパケットを処理する | `{RSPChecksumVerify}`, `gdb_rsp_protocol.md` |
+| TEST-DBG-26 | チェックサム不一致パケットの破棄 | デバッグセッション接続中 | 不正な 16 進表記の `M` または総和が異なる `Z0` に正常な `?` を連結する。チェックサム途中での分割も試す | 不正な先頭には `-` だけを返し、メモリとブレークポイントを保存する。追加受信なしで次の受付時に `?` に応答する | `{RSPChecksumVerify}`, `gdb_rsp_protocol.md` |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {DebuggerInterpreterComposition} {RSPChecksumVerify} {WasmCodeSectionPC} {RspFragmentAssembly} -->
@@ -82,10 +82,27 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {DebuggerInterpreterComposition} -->
 
+### Python の 3 試験の移行先
+
+[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) は実際の WASM をロードし、[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) に従って `T05thread:01;`、20 レジスタと Code section payload 相対 PC を検査する。旧例の命令添字、4 レジスタ、`S05` は期待値から外した。
+
+- TEST-DBG-01・TEST-DBG-02・TEST-DBG-10 は `41 2a 41 08 6a 0b` を PC 3 から実行する。各 `s` の後に PC 5、7、8 とスタック [42]、[42, 8]、[50] を照合し、`c` で結果 50 と `W00` を確認する。
+- TEST-DBG-08・TEST-DBG-09・TEST-DBG-26 は `Z0,3,1` の総和 0x146 に対して末尾 45 を拒否し、46 を受理する。登録枠 1 件で 5 から 1 を加算するループの PC 10 に停止し、再開後も同じ位置で停止する。最上位の値 5、9 と更新前のローカル変数を照合し、解除後の結果 15 を検査する。
+- TEST-DBG-11 は 10 からのカウントダウンを `c` で完走し、結果 0 と `W00` を確認する。旧例が観測したのはループの終了だけである。関数別の回数・時間・呼出辺は [guest_profiler_test_spec.md](docs/qa/tier3_plugins/guest_profiler_test_spec.md) の TEST-PROF-08・TEST-PROF-10 で検証する。
+
+移行した 3 試験とフレーム受信の回帰試験はリポジトリ直下で次を実行する。
+
+```bash
+node --test --test-isolation=none experiments/tssim/tests/handoffs.test.ts
+(cd experiments/lean4 && lake build Fireball.Tier3)
+```
+
+### 既存の検証範囲
+
 `TEST-DBG-01..TEST-DBG-03`、`TEST-DBG-03b`、`TEST-DBG-03c` は停止応答とレジスタ、`TEST-DBG-04..TEST-DBG-07` はメモリ境界、`TEST-DBG-08`、`TEST-DBG-08b` は登録と容量超過を扱う。`TEST-DBG-25..TEST-DBG-26` は Sink の選択と不正パケット破棄を区別して確認する。
 
 パケット解析、仮想レジスタ、メモリの読書き、固定容量ブレークポイント、チェックサム拒否、注入Sink、実TCP接続を検査する。
-TEST-DBG-15は実DebuggerManagerの値照合を検査する。
+TEST-DBG-15 は [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) でメモリの期待値と実値を照合する。
 
 実行制御はTier 2の`RuntimeComposer.compose_execution`がデバッグ有効構成へ結線する。
 Tier 3の`InterpreterExecutionControl`は、同じ NativeInterpreter の `step` からデバッグ用の継続を再開する。

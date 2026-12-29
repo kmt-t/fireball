@@ -104,7 +104,8 @@ export class RspFrameAssembler {
     this.maxBytes = maxBytes;
   }
 
-  feed(chunk: string): { readonly kind: "valid"; readonly payload: string } | { readonly kind: "bad_checksum" } | null {
+  /** Without new bytes, consume a complete frame already held in the buffer. */
+  feed(chunk = ""): { readonly kind: "valid"; readonly payload: string } | { readonly kind: "bad_checksum" } | null {
     this.buffer += chunk;
     if (this.buffer.length > this.maxBytes * 2) {
       this.buffer = "";
@@ -441,10 +442,14 @@ export class Debugger implements ExecutionPlugin {
     const pending = this.txPending.length > 0;
     if (pending && !this.queueWrite("")) return true;
     if (this.debugState === "terminated") return pending;
-    const chunk = this.sink.readChunk();
-    if (chunk === null) return false;
-    const frame = this.assembler.feed(chunk);
-    if (frame === null) return false;
+    // A single transport read may have completed more than one frame.
+    let frame = this.assembler.feed();
+    if (frame === null) {
+      const chunk = this.sink.readChunk();
+      if (chunk === null) return false;
+      frame = this.assembler.feed(chunk);
+      if (frame === null) return false;
+    }
     if (frame.kind === "bad_checksum") {
       this.queueWrite("-");
       return true;

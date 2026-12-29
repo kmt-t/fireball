@@ -1,6 +1,6 @@
 # Debugger プラグイン設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: concepts/debugger_concept.py
+     implementation: experiments/tssim/src/tier3_plugins/debugger.ts
      test: docs/qa/tier3_plugins/debugger_test_spec.md
 -->
 
@@ -59,7 +59,6 @@ graph TD
 | :--- | :--- | :--- | :--- |
 | 実行コンテキスト | 操作対象となるWASM実行状態への参照（プライベートメンバ）。 | 構造体への参照 | `execution_context` (非所有) |
 | デバッガSink | RSPバイト列の送受信を担う、Tier 3 platformから注入された物理Sinkへの参照。 | 構造体への参照 | `DebuggerSink` (非所有) |
-| `cmd_queue` | HALから供給されるコマンドキュー。 | 構造体への参照 | `debug_command_queue` |
 | デバッグ状態 | デバッガの現在の動作モード（実行中、中断中など）。 | 列挙型 | `debug_state` |
 | ブレークポイントリスト | 設定されているブレークポイントのアドレス一覧。昇順ソート済みの固定長配列（`FB_CONF_DEBUG_MAX_BREAKPOINTS` 件）として保持し、実行時の判定は `fireball::flat_set_view<address>` の `contains()` で行う。 | 固定長配列 + 集合ビュー | `FlatViewNarrowing` |
 | RSPパケットバッファ | フレーミングされた 1 パケットの ASCII ペイロード | 固定長配列 | `FB_CONF_DEBUG_PACKET_SIZE` |
@@ -95,15 +94,13 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
    - 通信層へ書き込む前に応答をキューに入れ、受理が確認できた分だけ取り除く。初回の書込みが例外で終わった場合も、終了処理はキューに残ったバイト列を再送し、進まなければ切断処理に渡す。
    - ノンブロッキング送信が一部だけ進んだ場合、未送信の末尾を保持して次の協調実行へ持ち越す。部分送信を完了扱いにすると応答の末尾を失うため、1回の協調実行で送信が完了するとは仮定しない。
    - ゲストが完走した後も、ACK と終了応答に未送信分がある間はデバッガタスクを維持する。新しいコマンドを読まず、送信が進まない場合も `yield` する。全バイトを通信層に渡した時点でタスクを終了する。途中でランタイムが終了する場合は §4.2 の切断処理に引き継ぐ。
-   - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。{RspFragmentAssembly} <!-- definition: {RspFragmentAssembly} -->
+   - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。TS の `poll` はコマンドを受け付けられるとき、受信済みの先頭フレームを追加の読取りに先立って処理する。1 回に取り出すのは最大 1 件であり、チェックサム不一致でも後続のバイト列を保持する。{RspFragmentAssembly} <!-- definition: {RspFragmentAssembly} -->
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugReply.preserve_reply` は、各回の送信可能量が 0 を含む任意の列でも、送信済みの列と未送信の末尾をつなぐと元の応答になることを示す。`done_iff_drained` は通常の協調実行でタスクが終了する条件を示す。実際の応答とタスクの状態は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-30 で確認する。
 
 `DebugReply.retry_after_exception` は、例外後に何回再送しても、新たに追加した応答を含むバイト列が送信済み分と未送信分に保たれることを示す。TEST-DBG-32 では ACK を別に送る場合と終了応答にまとめる場合の両方で、再送内容と切断処理への引渡しを確認する。
 
-#### デバッガ・インタープリタ結合コンセプトコード (`concepts/debugger_concept.py`)
-デバッガとインタープリタの結合を示す概念コードである。旧来の4レジスタ表現と簡略化したパケット処理を含み、現行の20レジスタ配置やRSPチェックサムの検証証拠には使用しない。プロトコル仕様は [`gdb_rsp_protocol.md`](docs/specs/gdb_rsp_protocol.md)、テスト手順と期待値は [`debugger_test_spec.md`](docs/qa/tier3_plugins/debugger_test_spec.md) を正本とする。
-[`debugger_concept.py`](docs/components/tier3_plugins/concepts/debugger_concept.py)
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugRequest.checksum_spec` は逐次加算の結果がペイロードのバイト総和を 256 で割った余りに一致することを示す。`acceptance` と `rejected_then_valid` は分離済みのフレーム列を対象とし、不正な先頭フレームではコマンド対象の状態を変えず、次の受付時に後続の正常なコマンドだけを実行することを示す。バイト列の分割、16 進数の検査と応答は TEST-DBG-26 で確認する。
 
 #### GDB メモリ書き換え（責務シーケンス図）
 <!-- traceability: {MemoryBoundaryCheck} {RSPChecksumVerify} -->
@@ -118,7 +115,9 @@ sequenceDiagram
     participant RAM as Guest RAM / Flash
 
     Host->>Sink: '$M<addr>,<len>:<data>#<chksum>'
-    Sink->>Dbg: 完全なRawパケット
+    Dbg->>Sink: 受信データを取得
+    Sink-->>Dbg: バイト列
+    Dbg->>Dbg: フレームを組み立てる
     Note over Dbg: {RSPChecksumVerify}: 2桁チェックサムを検証
     alt Checksum Mismatch
         Dbg-->>Sink: '-' (NAK: request retransmission)
@@ -171,16 +170,20 @@ stateDiagram-v2
 #### デバッグコマンド処理シーケンス
 ```mermaid
 sequenceDiagram
-    participant HAL as HAL (RSP Parser)
-    participant Q as Command Queue
+    participant Sink as Raw Debugger Sink
     participant Ctrl as Debugger
     participant vSoC as execution_context
 
-    HAL->>Q: Push(g)
-    Ctrl->>Q: Pop()
-    Ctrl->>vSoC: Get Registers
-    vSoC-->>Ctrl: Reg Data
-    Ctrl->>HAL: Send Response (via IPC/Callback)
+    Ctrl->>Sink: 受信データを取得
+    Sink-->>Ctrl: バイト列
+    Ctrl->>Ctrl: フレームを組み立てて照合
+    alt g の照合成功
+        Ctrl->>vSoC: 停止中のレジスタを読む
+        vSoC-->>Ctrl: レジスタ値
+        Ctrl->>Sink: ACK とレジスタ応答
+    else チェックサム不一致
+        Ctrl->>Sink: NAK
+    end
 ```
 
 ## 5. インターフェース定義
@@ -254,4 +257,4 @@ GDB RSP、ブレークポイント、インタープリタ専用デバッグ構�
 
 ## 8. 設計判断と参考実装
 
-デバッグ実行を `Interpreter + Debugger` に静的限定し、`Debugger + JIT` は構成時に拒否する。デバッガはJITキャッシュを所有せず、メモリ書き換え時のキャッシュ無効化も担当しない。概念コードの構成例は [`debugger_concept.py`](docs/components/tier3_plugins/concepts/debugger_concept.py) を参照する。現行RSPの検証観点は [`debugger_test_spec.md`](docs/qa/tier3_plugins/debugger_test_spec.md) に置く。
+デバッグ実行を `Interpreter + Debugger` に静的限定し、`Debugger + JIT` は構成時に拒否する。デバッガはJITキャッシュを所有せず、メモリ書き換え時のキャッシュ無効化も担当しない。TS の [debugger.ts](experiments/tssim/src/tier3_plugins/debugger.ts) は [debugger_stream.ts](experiments/tssim/src/tier3_platform/debugger_stream.ts) から受信したバイト列を解析し、同一の実行状態で停止と再開を扱う。現行RSPの検証観点は [`debugger_test_spec.md`](docs/qa/tier3_plugins/debugger_test_spec.md) に置く。

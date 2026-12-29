@@ -195,6 +195,105 @@ function rspSender({ debugger: dbg, debuggerStream: stream }: SystemHandle) {
   };
 }
 
+function registers(...words: number[]): string {
+  const bytes = Buffer.alloc(20 * 4);
+  words.forEach((word, i) => bytes.writeUInt32LE(word, i * 4));
+  return bytes.toString("hex");
+}
+
+test("TEST-DBG-01/02/10: each step exposes the next Code payload PC and operand stack", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "sum",
+      body: new CodeBuilder().i32Const(42).i32Const(8).op(OP.I32_ADD).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("sum"), null);
+  const send = rspSender(sys);
+  send("?");
+  // Count, body size and local declaration count precede 41 2a 41 08 6a 0b.
+  send("g", registers(3));
+  for (const [pc, stack] of [[5, [42]], [7, [42, 8]], [8, [50]]] as const) {
+    send("s");
+    send("g", registers(pc, stack.length, 0, stack.at(-1)!));
+    const ctx = sys.vsoc.currentExecContext!;
+    assert.deepEqual([...ctx.operandStackWords.slice(ctx.current_operand_stack_base, ctx.operand_stack_pointer)], stack);
+  }
+  send("c", "W00");
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [50] });
+  sys.destroy();
+});
+
+test("TEST-DBG-26: reject a malformed write and drain queued frames one per poll", () => {
+  const sys = createSystem({ mode: "debug" });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } })).ok);
+  const bytes = vsoc.currentMemory!.rawBytes();
+  bytes[0] = 42;
+  stream.pushInput("$M0,1:ff#x");
+  assert.equal(dbg.poll(), false);
+  assert.equal(stream.getOutput(), "");
+  stream.pushInput("0$?#3F$Z0,3,1#46");
+  for (const expected of ["-", "+" + formatRspPacket("T05thread:01;"), "+$OK#9a"]) {
+    stream.clearOutput();
+    assert.ok(dbg.poll());
+    assert.equal(stream.getOutput(), expected);
+    assert.equal(bytes[0], 42);
+  }
+  assert.equal(dbg.poll(), false);
+  assert.ok(dbg.removeBreakpoint(3));
+  sys.destroy();
+});
+
+test("TEST-DBG-08/09/11/26: a rejected Z0 leaves the slot free and a loop can hit the same PC twice", () => {
+  const sys = createSystem({ mode: "debug", config: { maxBreakpoints: 1 } });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "sum", body: new CodeBuilder()
+      .loop().localGet(0).localGet(1).op(OP.I32_ADD).localSet(1)
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(1).bytes }],
+  });
+  assert.ok(vsoc.load(wasm).ok);
+  assert.equal(vsoc.prepareExport("sum", [5, 0]), null);
+  // Z0,3,1 sums to 0x146. The following query needs no further transport input.
+  stream.pushInput("$Z0,3,1#45$?#3f");
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "-");
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "-+" + formatRspPacket("T05thread:01;"));
+  assert.equal(dbg.poll(), false);
+  const send = rspSender(sys);
+  send("g", registers(3, 0, 0, 0, 5));
+  // 3 bytes of header, loop (2), two local.get (4), add (1).
+  send("Z0,a,1", "OK");
+  send("c");
+  send("g", registers(10, 1, 0, 5, 5, 0));
+  send("c");
+  send("g", registers(10, 1, 0, 9, 4, 5));
+  send("z0,a,1", "OK");
+  send("c", "W00");
+  assert.deepEqual(vsoc.lastOutcome, { kind: "returned", values: [15] });
+  sys.destroy();
+});
+
+test("TEST-DBG-11: continue completes all ten countdown iterations", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "countdown", body: new CodeBuilder()
+      .loop().localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(0).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("countdown", [10]), null);
+  rspSender(sys)("c", "W00");
+  assert.deepEqual(sys.vsoc.lastOutcome, { kind: "returned", values: [0] });
+  sys.destroy();
+});
+
 for (const reason of ["backedge", "stepLimit", "explicit", "ipcWait"] as const) {
   test(`TEST-DBG-33: RSP preserves the saved PC across yield (${reason})`, () => {
     const sys = createSystem({ mode: "debug", config: { loopBackedgeYieldThreshold: 1 } });
@@ -276,11 +375,6 @@ test("TEST-DBG-34: register packets and stop events follow the innermost module 
   assert.equal(vsoc.prepareExport("f", [10]), null);
   assert.ok(dbg.addBreakpoint(9)); // main's return site, also the leaf's add
   const send = rspSender(sys);
-  const registers = (...words: number[]) => {
-    const bytes = Buffer.alloc(20 * 4);
-    words.forEach((word, i) => bytes.writeUInt32LE(word, i * 4));
-    return bytes.toString("hex");
-  };
   for (let n = 0; n < 5; n++) send("s");
   send("p0", "05000000");
   send("g", registers(5, 0, 0, 0, 7));

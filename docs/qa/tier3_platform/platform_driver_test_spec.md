@@ -3,7 +3,7 @@
 ## 1. 目的と対象範囲
 
 正本: [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md)
-参考実装: [`platform_driver_concept.py`](docs/components/tier3_platform/concepts/platform_driver_concept.py)
+参考実装: [hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts)
 
 物理割り込みのイベント投函経路、GPIO vMMIOストアの唯一の高速パス、HALバッファプール(vMMIO/DYNAMIC)への操作期間マッピング、RSPのRawバイトトランスポートを検証する。RSP Parser、チェックサム、ACK/NAK、およびデバッグコマンド解釈はTier 3 debuggerの責務である。契約レベルの振る舞い（IPCルータ経由アクセス、hal-buffer-id契約等）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の責務とする。
 
@@ -20,13 +20,13 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-HAL-03 | 割り込みイベント投函経路: ISRは状態を直接変更しない | 物理割り込み発生 | [`platform_driver_concept.py`](docs/components/tier3_platform/concepts/platform_driver_concept.py)で5ワードの`interrupt-event`を`notify_interrupt(event)`相当で固定長SPSCロックフリーFIFOへ投函し、[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py)を通常モデルと`guards=False`で実行する | 原因レコードがFIFOへ順序を保って投函されるのみで、タスク状態はスケジューラの協調境界までREADYへ遷移しない。満杯時は既存イベントを上書きせず拒否する。通常モデルでは2つの性質が成立し、変異モデルでは両方が反証される | 「割り込み通知（event）」、`platform_driver_concept.py`、`interrupt_boundary_model.py` |
+| TEST-HAL-03 | 割り込みイベント投函経路: ISRは状態を直接変更しない | 物理割り込み発生 | TS の `raiseInterrupt` で5ワードの`interrupt-event`を`notify_interrupt(event)`相当で固定長SPSCロックフリーFIFOへ投函し、[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py)を通常モデルと`guards=False`で実行する | 原因レコードがFIFOへ順序を保って投函されるのみで、タスク状態はスケジューラの協調境界までREADYへ遷移しない。満杯時は既存イベントを上書きせず拒否する。通常モデルでは FORMAL-HAL-01 と FORMAL-HAL-02 が成立し、変異モデルでは両方が反証される | 「割り込み通知（event）」、[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)、`interrupt_boundary_model.py` |
 | TEST-HAL-05 | GPIO vMMIOストアの唯一の高速パス | GPIOへの書き込み要求 | `Fast_Path_GPIO`のvMMIOストアを実行し、`fireball_call`やIPC経由の代替経路がないことを確認 | GPIO高速書き込みはvMMIOストアだけで完結する。GPIO設定・制御を別の`fireball_call`高速経路として実装しない | `Fast_Path_GPIO`, runtime_syscall.md |
 | TEST-HAL-06 | HAL固定バッファプール(vMMIO/DYNAMIC)物理マッピングと境界検査 | - | I/O開始時に選択したスロットを`map-buffer(slot-index, direction)`で借り、操作完了後に`unmap-buffer`する。同時に別スロットのマップを要求し、256バイトを超えるスライスも要求する | 選択したスロットだけがFC=13 DYNAMIC領域へマップされ、I/O終了後にアンマップされる。競合するマップ要求は`BUSY`を返し、上限超過スライスや不正ハンドルだけがassert対象となる（`{HalFixedBufferBounds}`） | 「固定スロット」, runtime_vmmio.md |
 | TEST-HAL-07 | RSP Rawトランスポートの選択可能性 | - | UART/RTTそれぞれで接続し、受信・送信バイト列をそのまま渡す | 双方の物理層でRaw RSPバイト列の送受信が可能で、物理ドライバはパケット解析を行わない | platform_driver.md |
 | TEST-HAL-08 | RSP Parserの責務分離 | Raw RSPバイト列を受信 | platform_driverの出力をDebugger Pluginへ渡し、物理ドライバにチェックサム・ACK/NAK・コマンド解析がないことを確認 | platform_driverはRawバイトの物理入出力と専用Sinkへの受け渡しだけを行い、RSP ParserはDebugger Plugin側にだけ存在する | platform_driver.md |
 | TEST-HAL-26 | ファイルSinkへのロガー出力分離 | `FileLogSink`を`System`へ注入し、標準出力用ドライバを起動 | システムログを1行出力してフラッシュし、ゲストの標準出力へ別のバイト列を書く | ログ行は注入したファイルSinkだけに現れ、標準出力にはゲストのバイト列だけが残る。ログ出力にロガーHALタスクの起動を要求しない | `BufferedLogging`, `HAL_Interface` |
-| TEST-HAL-27 | 正常終了時の発生源停止 | 同一コアでの投函後、または管理操作と重なる ISR の投函前 | 正常終了を要求し、マスク前後の投函を観測する | サービス終了後にマスクし、新着を拒否する。同一コアでは復帰待ちなしで停止できる。重なる場合は開始済み ISR の復帰まで待ち、最終投函を空きありと満杯で各 1 回だけ計上する | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)・[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
+| TEST-HAL-27 | 正常終了時の発生源停止 | 同一コアでの投函後、または管理操作と重なる ISR の投函前 | 正常終了を要求し、マスク前後の投函を観測する | サービス終了後にマスクし、新着を拒否する。同一コアでは復帰待ちなしで停止できる。重なる場合は開始済み ISR の復帰まで待ち、最終投函を空きありと満杯で各 1 回だけ計上する | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
 
 ### 形式検証の確認項目
 <!-- traceability: {ISR_Safety} {GLOBAL_InterruptWakeup} -->
@@ -51,11 +51,22 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | {HalFixedBufferBounds} | `HalBufferPool` のマップ境界厳格検査（隣接汚染防止） | 固定サイズバッファプール（各バッファ 256 バイト） | `map-buffer`またはI/O範囲で256バイトを超えるスライス（例: 512バイト）を要求 | 即座にassert違反で拒絶される。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
 | {UartDuplexRingIsolation} | UART パイプトランスポートの双方向独立性とノンブロッキング | UART トランスポート初期化 | 送信側が連続書き込み、受信側が非同期読み出し | 送信と受信が互いに干渉せず、EOF やバッファ満杯時にも安全にエラーまたはブロックなしで制御が返る。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
-| GOTCHA-HAL-03 | 32bitタイマーの差分計算安全性（ラップアラウンド耐性） | 32bitカウンタ値の開始・終了サンプルがある | `platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound` を実行し、通常区間と `0xFFFFFFF0 -> 0x00000010` の折り返し区間を確認する | 通常区間は40 tick、折り返し区間は32 tickを返す。測定区間が1周期以上の場合は単一カウンタ値から復元できない。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md), `platform_driver_concept.py` |
+| GOTCHA-HAL-03 | 32bitタイマーの差分計算安全性（ラップアラウンド耐性） | 32bitカウンタ値の開始・終了サンプルがある | `timerDeltaU32` を実行し、通常区間と `0xFFFFFFF0 -> 0x00000010` の折り返し区間を確認する | 通常区間は40 tick、折り返し区間は32 tickを返す。測定区間が1周期以上の場合は単一カウンタ値から復元できない。 | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md)、[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
 
 ## 3. テスト検証実績と網羅状況
 
-- 仕様書に定義された各テストケース（物理実装レベルの不変条件・境界条件・エラー処理）の検証手順と期待結果を定義。
+### Python の 6 試験の移行先
+
+- 結線は [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-11、原因源の逆引きと配送は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の TEST-VMMIO-40 と TEST-VSOC-53 で検査する。旧例の任意のベクタと URI の対応は、標準構成が定めるデバイス番号と URI の対応に置き換えた。
+- [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) の TEST-HAL-03 は 5 語の保存と協調境界までの起床保留、容量 1 での上書き拒否を検査する。TEST-HAL-27 は同一コアの即時マスクと、二重に進入した ISR のうち最後の投函が満杯でも両方の復帰後に一度だけ停止することを検査する。GOTCHA-HAL-03 は通常区間と折り返しを照合する。
+
+リポジトリ直下で次を実行する。
+
+```bash
+node --test --test-isolation=none experiments/tssim/tests/config_observability_virq.test.ts experiments/tssim/tests/scheduler_memory.test.ts
+.venv/bin/python -m experiments.model_checking.runner
+(cd experiments/lean4 && lake build Fireball.Tier3)
+```
 
 ### 固定スロットとstdoutの観測
 <!-- traceability: {HalFixedBufferBounds} -->
@@ -68,7 +79,7 @@
 
 ## 4. 未検証・スコープ外
 
-- `TEST-HAL-27` は参照実装と概念モデルでの順序検証であり、実機の割り込みマスクや実行中 ISR の復帰確認は未検証。
+- `TEST-HAL-27` は TS 参照実装と Lean・割り込み境界モデルでの順序検証であり、実機の割り込みマスクや実行中 ISR の復帰確認は未検証。
 
 - 契約レベルの振る舞い（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照。
 - 実ハードウェア（UART/RTT/GPIO/I2C）そのものの電気的特性。

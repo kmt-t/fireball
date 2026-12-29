@@ -560,10 +560,10 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 | シグネチャ | `dispatch-interrupt-event(ctx: 可変参照, event: interrupt-event) -> dispatch-result` |
 | 引数 | `ctx`: vsoc_context, `event`: `vector_id`、`source_id`、`cause_code`、`payload0`、`payload1`の固定5ワード |
 | 期待する結果 | `root → 分類 → デバイス → ゲスト関数`の順に、登録済みノードが必要な場合だけ`call_indirect`で呼び出される。 |
-| 事前条件 | `event`の`vector_id`が静的原因源表に登録され、COOS協調境界にあること。 |
+| 事前条件 | COOS 協調境界でゲスト宛てのイベントを受領していること。 |
 | 事後条件 | `HANDLED`なら配送を終了し、`PASS_THROUGH`だけが子ノードへ進み、`REJECT`は診断記録後に終了する。 |
 | 不変条件 | ISRからゲスト関数を直接呼び出さず、REJECTを原因とする再帰的なFAULT配送を行わない。 |
-| エラー時の挙動 | 未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
+| エラー時の挙動 | [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的原因源表に `(vector_id, source_id)` がなければ root を含めて一切呼び出さず、vSoC が破棄を 1 件記録する。未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
 | 補足 | `fireball:host/virq` の `register` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
 
 <!-- traceability: {GLOBAL_InterruptWakeup} {MultiModule_Support} TEST-VSOC-75 -->

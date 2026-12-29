@@ -3,7 +3,7 @@
      formal: experiments/model_checking/models/interrupt_boundary_model.py
      implementation: experiments/tssim/src/tier3_platform/host_vfs.ts
      implementation: experiments/tssim/src/tier3_platform/wasi_preview1.ts
-     concept: docs/components/tier3_platform/concepts/platform_driver_concept.py
+     implementation: experiments/tssim/src/tier3_platform/hal_stdio.ts
      test: docs/qa/tier3_platform/platform_driver_test_spec.md
 -->
 
@@ -118,6 +118,7 @@ flowchart TD
 
 ### 4.1 割り込み処理の物理実装
 <!-- traceability: {RSP_Transport_Selectable} {TaskPollInterruptEvent} {GLOBAL_InterruptWakeup} -->
+- **発生源の構成**　[system_config.md](docs/components/tier1_core/system_config.md) §3.1 に従い、公開前に選択した各 URI が担当ドライバのハンドルに解決できることと、デバイス源の範囲・一意性を検査する。TS の標準入出力構成ではハンドル `h` にデバイス番号 `h - 1` を割り当てる。[runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的原因源表から対応が決まるため、割り込み用の逆引き表を RAM に持たない。ゲスト関数の登録はこの検査に含めない。
 - **割り込み通知（event）**: 物理割り込み発生時、ISRは原因情報を固定5ワードの`interrupt-event`へ変換し、COOSの`notify_interrupt(event)`で固定長ロックフリーFIFOへ投函する。**ISRはイベント投函以外のタスク状態変更を行わない。**実際のREADY遷移は、スケジューラが協調境界でFIFOをドレインする際に行われる。この非同期境界の分離は、[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に定義されたCTL検証項目 `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary` として証明されている性質である。
 - **全体終了時の割り込み停止**: [os_coos.md](docs/components/tier1_core/os_coos.md) の終了手順で、HAL は保留中のハードウェア要求を含め、全発生源からの新たな ISR 進入をマスクする。対象 ISR と同一コアでタスクだけが管理操作を行う構成では、マスクが有効になった時点で停止が完了する。管理操作と ISR が重なり得る構成では、開始済み ISR の投函と復帰が済むまで通知先と FIFO を保持する。マスク後の新着信号は受付試行に数えない。停止操作はゲストに公開しない。
 - **割り込み配送**: COOSから渡された`interrupt-event`は、COOS協調境界でvSoCが受け取り、ゲスト配送またはドロップを行う。vIRQの分類・デバイスノード・ゲスト関数登録はvSoCとvMMIOの契約に従い、物理ドライバはゲスト関数を直接呼び出さない。
@@ -193,7 +194,7 @@ UART デバイスドライバにおける送信リングバッファと受信リ
 **単調増加タイマーの差分計算安全性 ({GOTCHA-HAL-03})**: <!-- definition: {GOTCHA-HAL-03} -->
 32ビットハードウェアカウンタ（SysTick / タイマー）の経過時間は、32ビット符号なし差分減算（`elapsed = (t2 - t1) & 0xFFFFFFFF`）で求める。絶対時刻（`t2 > t1`）を比較してはならない。
 
-測定区間がカウンタの全周期より短ければ、32ビットカウンタが `0xFFFFFFFF` から `0x00000000` へ折り返しても、モジュロ差分は正しい経過tick数を示す。複数周期をまたいだ経過時間は単一の32ビット値から復元できないため、この計算だけで判定してはならない。概念コード `platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound` が通常区間と折り返し区間を検証する。
+測定区間がカウンタの全周期より短ければ、32ビットカウンタが `0xFFFFFFFF` から `0x00000000` へ折り返しても、モジュロ差分は正しい経過tick数を示す。複数周期をまたいだ経過時間は単一の32ビット値から復元できないため、この計算だけで判定してはならない。
 
 ### 5.2 RSP 物理トランスポート仕様
 <!-- traceability: {RSP_Transport_Selectable} -->
@@ -214,12 +215,13 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
+- **原因源と結線**　[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.bound_source` と `unique_source` は、選択した URI の結線、ハンドルの範囲と重複排除を仮定し、各ドライバに対応する配送候補と、同じデバイス源を二つの登録が占めないことを示す。構成検査の実行例は TEST-CFG-11 に置く。
 - **宛先とドライバの対応**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute` は [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の論理チャネルに HAL の先頭番号を加えて連続配置する。`resolve_iff`、`driver_for_lookup`、`outside_block` は、同じ機器一覧で登録と逆引きを行うと、解決済みの要求が指定 URI のドライバに到達し、範囲外の番号には対応がないことを示す。ドライバと実機の対応は構成入力とする。
 - **正常終了の不可逆性**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
 - **同一コアでの終了**: `same_core_publication` は ISR の入退場を [os_coos.md](docs/components/tier1_core/os_coos.md) の FIFO 更新に対応付ける。`same_core_masked` はネストを含む任意の操作列で、到達可能なマスク済み状態に実行中の ISR が残らないことを示す。
 - **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。
 - **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`{HalFixedBufferBounds}`）。
-- **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（`platform_driver_concept.py` の `test_u32_timer_elapsed_handles_wraparound`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
+- **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.elapsed_exact`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
 
 ### 7.2 テスト仕様書との連携
 本コンポーネントの物理実装テストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08, TEST-HAL-26）の検証手順・期待結果は、[`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を正本とする。本書で定義する実装上の注意点に対応する検証も同書を参照する。HAL契約レベルのテストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照する。TEST-HAL-26 は物理HALドライバの起動ではなく、ホスト側ファイルSinkの直接注入と標準出力分離を確認する。

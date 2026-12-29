@@ -36,7 +36,8 @@ import type { IpcMessage } from "../tier1_interface/ipc.ts";
 import { configuredPassthrough, SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
-import { StdioHalResolver } from "../tier3_platform/hal_stdio.ts";
+import { VIRQ_DEVICE_BASE, virqSourceRow } from "../tier2_runtime/virq.ts";
+import { StdioHalResolver, type HalDeviceInfo } from "../tier3_platform/hal_stdio.ts";
 import { registerFireballCall } from "../tier3_platform/libfireball.ts";
 import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
 import { openWasiFiles, type WasiFileGrant } from "../tier3_platform/host_vfs.ts";
@@ -564,10 +565,26 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   };
 }
 
+/** The stdio profile numbers device sources from zero, HAL handles from one.
+ * Validate the selected routes against the actual URI index before publication. */
+export function validatePlatformBindings(
+  devices: readonly HalDeviceInfo[], hal: Pick<StdioHalResolver, "getInterface">, capacity: number,
+): void {
+  for (const [i, device] of devices.entries()) {
+    const source = device.handle - 1;
+    assert.ok(virqSourceRow(capacity, VIRQ_DEVICE_BASE + source, source) !== undefined, "Invalid IRQ source");
+    assert.ok(!devices.some((other, j) => j < i && other.handle === device.handle), "Duplicate IRQ source");
+    const driver = hal.getInterface(device.uri);
+    assert.ok(device.implemented && driver.ok && driver.value === device.handle, "Unbound HAL driver: " + device.uri);
+  }
+}
+
 function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: StdioHalResolver, enabled: boolean) {
   const receiver = options.guestBoot?.receiver;
   const reserved = receiver ? [...config.reservedChannels, receiver.channel] : config.reservedChannels;
-  const devices = enabled ? hal.getDeviceRegistry().filter(dev => dev.implemented) : [];
+  const selected = hal.getDeviceRegistry().filter(dev => dev.implemented);
+  validatePlatformBindings(selected, hal, config.maxHalInterfaces);
+  const devices = enabled ? selected : [];
   for (const dev of devices) {
     assert.ok(dev.uri !== receiver?.uri && !options.services?.some(s => s.name === dev.uri),
       "Duplicate service URI: " + dev.uri);

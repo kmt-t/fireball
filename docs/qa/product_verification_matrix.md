@@ -37,7 +37,7 @@
 | Tier 3 Plugins | `jit_compiler` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 3 Plugins | `jit_runtime` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
-| Tier 3 Platform | `platform_driver` | `platform_driver_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
+| Tier 3 Platform | `platform_driver` | N/A（Lean・TS と割り込み境界モデルへ移行） | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
 
 ### 2.1 成果物インベントリ
 
@@ -84,7 +84,6 @@
 | concept | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) |
 | concept | [indirect_call_concept.py](docs/components/tier2_runtime/concepts/indirect_call_concept.py) |
 | concept | [bulk_memory_concept.py](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) |
-| concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |
 | formal | [service_fault_isolation_model.py](experiments/model_checking/models/service_fault_isolation_model.py) |

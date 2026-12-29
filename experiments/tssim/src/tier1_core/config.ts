@@ -298,6 +298,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
     "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
   );
+  assert.equal(cfg.virqCategoryCount, 4, "FB_CONF_VIRQ_CATEGORY_COUNT must be 4");
   assert.ok(
     cfg.virqMaxNodes === 1 + cfg.virqCategoryCount + cfg.maxHalInterfaces,
     "FB_CONF_VIRQ_MAX_NODES must equal 1 + virqCategoryCount + maxHalInterfaces",

@@ -1,6 +1,7 @@
 import { mappedMemory, mappedRoute, sharedBlock, shmRoute } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { timerDeltaU32 } from "../src/tier3_platform/hal_stdio.ts";
 import { CoosKernel } from "../src/tier1_core/coos.ts";
 import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 import { createSystem } from "../src/composition/create_system.ts";
@@ -561,6 +562,58 @@ test("TEST-COOS-19: shutdown rejects a stale notification without reopening a ge
   assert.equal(coos.interruptDrops, 1);
   assert.equal(coos.reschedulePending, false);
   assert.equal(coos.rescheduleGeneration, generation);
+});
+
+test("GOTCHA-HAL-03: elapsed ticks for intervals shorter than one period", () => {
+  assert.equal(timerDeltaU32(100, 140), 40);
+  assert.equal(timerDeltaU32(0xffff_fff0, 0x10), 32);
+});
+
+test("TEST-HAL-03/27: mask preserves a queued record and rejects new ISR entry", () => {
+  const sys = createSystem({ config: { interruptQueueCapacity: 1 } });
+  const { coos, hal } = sys;
+  const seen: InterruptEvent[] = [];
+  const task = coos.registerTask("wait", "runtime", () => {
+    const irq = coos.waitInterrupt(1);
+    if (!irq) return "blocked";
+    seen.push(irq);
+    return "done";
+  });
+  assert.ok(task.ok);
+  coos.runUntilIdle();
+  assert.ok(hal.raiseInterrupt(event(1)));
+  assert.equal(hal.raiseInterrupt(event(2)), false);
+  let stopped = false;
+  hal.quiesceInterrupts(() => { stopped = true; });
+  assert.ok(stopped);
+  assert.equal(hal.raiseInterrupt(event(3)), false);
+  assert.equal(coos.queuedInterrupts, 1);
+  assert.equal(coos.getTaskState(task.value), "blocked_irq");
+  coos.runUntilIdle();
+  assert.deepEqual(seen, [event(1)]);
+  sys.destroy();
+});
+
+test("TEST-HAL-27: masking waits for both nested ISRs even when the outer push fails", () => {
+  const sys = createSystem({ config: { interruptQueueCapacity: 1 } });
+  const { coos, hal } = sys;
+  const publish = coos.notifyInterrupt.bind(coos);
+  let stopped = 0;
+  coos.notifyInterrupt = e => {
+    if (e.vectorId === 1) {
+      assert.ok(hal.raiseInterrupt(event(2)));
+    } else {
+      hal.quiesceInterrupts(() => { stopped++; });
+      assert.equal(hal.raiseInterrupt(event(3)), false);
+    }
+    assert.equal(stopped, 0);
+    return publish(e);
+  };
+  assert.equal(hal.raiseInterrupt(event(1)), false);
+  assert.equal(stopped, 1);
+  assert.equal(coos.queuedInterrupts, 1);
+  assert.equal(coos.interruptDrops, 1);
+  sys.destroy();
 });
 
 test("TEST-HAL-27: service exit precedes masking, including destroy requested from a handler", () => {

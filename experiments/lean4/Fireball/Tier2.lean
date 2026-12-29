@@ -704,6 +704,52 @@ theorem trap_after_entry (t : Tail) (body : Target → Body)
 
 end VirqEntry
 
+namespace VirqSource
+
+-- FC=12 rows 0..2 are SYSTEM, RUNTIME, FAULT. Device n occupies row 3+n.
+def key (row : Nat) : Nat × Nat :=
+  if row < 3 then ((row + 1) * 4096, 0) else (256 + (row - 3), row - 3)
+
+def chain (row : Nat) : List Nat :=
+  if row < 3 then [0, 2 + row] else [0, 1, 5 + (row - 3)]
+
+def lookup (devices vector source : Nat) : Option Nat :=
+  if source < devices ∧ vector = 256 + source then some (3 + source)
+  else if source = 0 ∧ vector = 4096 then some 0
+  else if source = 0 ∧ vector = 8192 then some 1
+  else if source = 0 ∧ vector = 12288 then some 2
+  else none
+
+theorem lookup_iff (d v s r : Nat) :
+    lookup d v s = some r ↔ r < 3 + d ∧ key r = (v, s) := by
+  unfold lookup key
+  repeat' split
+  all_goals simp <;> omega
+
+theorem unique_row (d a b : Nat) (ha : a < 3 + d) (hb : b < 3 + d)
+    (same : key a = key b) : a = b := by
+  have x := (lookup_iff d (key b).1 (key b).2 a).mpr ⟨ha, same⟩
+  have y := (lookup_iff d (key b).1 (key b).2 b).mpr ⟨hb, rfl⟩
+  exact Option.some.inj (x.symm.trans y)
+
+def dispatch (d v s : Nat) : List Nat :=
+  ((lookup d v s).map chain).getD []
+
+theorem unregistered (d v s : Nat) (absent : ∀ r, r < 3 + d → key r ≠ (v, s)) :
+    dispatch d v s = [] := by
+  unfold dispatch
+  cases h : lookup d v s with
+  | none => rfl
+  | some r =>
+    obtain ⟨bound, eq⟩ := (lookup_iff d v s r).mp h
+    exact (absent r bound eq).elim
+
+theorem device_chain (d n : Nat) (bound : n < d) :
+    dispatch d (256 + n) n = [0, 1, 5 + n] := by
+  simp [dispatch, lookup, bound, chain]
+
+end VirqSource
+
 namespace VirqDispatch
 
 inductive Operation where

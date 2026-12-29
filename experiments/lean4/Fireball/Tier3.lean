@@ -1036,6 +1036,31 @@ def dispatch (w : Wiring) (channel : Nat) : Option Nat := do
     let uri ← w.uris[service]?
     w.driver uri
 
+-- In the stdio profile a one-based HAL handle h selects device h-1.
+-- Check each selected URI against the independent driver index at composition.
+def irqBindings (w : Wiring) (devices : Nat) (rows : List (String × Nat)) : Prop :=
+  (rows.map Prod.snd).Nodup ∧
+  ∀ uri h, (uri, h) ∈ rows →
+    uri ∈ w.uris ∧ w.driver uri = some h ∧ 0 < h ∧ h ≤ devices
+
+theorem bound_source {w : Wiring} {d h : Nat} {rows : List (String × Nat)} {uri : String}
+    (valid : irqBindings w d rows) (selected : (uri, h) ∈ rows) :
+    w.driver uri = some h ∧
+    Tier2.VirqSource.dispatch d (256 + (h - 1)) (h - 1) = [0, 1, 5 + (h - 1)] := by
+  obtain ⟨_, wired, positive, bound⟩ := valid.2 uri h selected
+  exact ⟨wired, Tier2.VirqSource.device_chain _ _ (by omega)⟩
+
+theorem unique_source {w : Wiring} {d : Nat} {rows : List (String × Nat)}
+    (valid : irqBindings w d rows) {i j : Nat} (hi : i < rows.length) (hj : j < rows.length)
+    (same : rows[i].2 - 1 = rows[j].2 - 1) : i = j := by
+  have pos (k : Nat) (hk : k < rows.length) : 0 < rows[k].2 :=
+    (valid.2 _ _ (List.getElem_mem hk)).2.2.1
+  have pi := pos i hi
+  have pj := pos j hj
+  apply valid.1.eq_of_getElem_eq (by simpa using hi) (by simpa using hj)
+  simp only [List.getElem_map]
+  omega
+
 /-- Authorization controls admission, never the selected channel. -/
 theorem resolve_iff (w : Wiring) (uri : String) (sender ch : Nat) :
     resolve w uri sender = some ch ↔

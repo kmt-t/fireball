@@ -2,7 +2,7 @@ import { sharedSource } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { createSystem } from "../src/composition/create_system.ts";
+import { createSystem, validatePlatformBindings } from "../src/composition/create_system.ts";
 import { TRAP_HOST, TRAP_LOCAL_STACK_CAPACITY, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
@@ -222,17 +222,59 @@ test("Single EventSink slot supports profiler-only (no 32B ring) and static fan-
   assert.equal(both.eventRing.pendingCount, 3); // module_loaded + enter + exit
 });
 
+test("TEST-CFG-11: reject unbound HAL devices and conflicting source assignments before publication", () => {
+  const sys = createSystem();
+  const devices = sys.hal.getDeviceRegistry().filter(d => d.implemented);
+  const [first, second] = devices;
+  assert.ok(first && second);
+  const check = (rows: typeof devices) => validatePlatformBindings(rows, sys.hal, 8);
+  check(devices);
+  const stdin = sys.hal.getInterface("fireball://hal/stdin/0");
+  assert.deepEqual(stdin, { ok: true, value: 2 });
+  assert.deepEqual(sys.vsoc.virq.nodeChainForEvent({
+    vectorId: 257, sourceId: 1, causeCode: 3, payload0: 4, payload1: 5,
+  }), [0, 1, 6]);
+  assert.throws(() => check([first, { ...second, uri: "missing" }]), /Unbound/);
+  assert.throws(() => validatePlatformBindings(devices, {
+    getInterface: uri => uri === second.uri ? { ok: false, error: "ignore" } : sys.hal.getInterface(uri),
+  }, 8), /Unbound/);
+  assert.throws(() => check([first, { ...second, handle: first.handle }]), /Duplicate IRQ/);
+  assert.throws(() => check([{ ...first, handle: 9 }]), /Invalid IRQ/);
+  assert.throws(() => check([{ ...first, handle: second.handle }]), /Unbound/);
+  sys.destroy();
+});
+
+test("TEST-VMMIO-40: fixed source rows agree with the exact eligible node chains", () => {
+  const ctl = new VirqController(13);
+  for (let i = 0; i < 11; i++) {
+    const vectorId = i < 3 ? (i + 1) * 4096 : 256 + i - 3;
+    const sourceId = i < 3 ? 0 : i - 3;
+    assert.deepEqual([0, 4, 8, 12].map(off => ctl.readRegister(16 * i + off)),
+      [vectorId, i < 3 ? 2 + i : 1, sourceId, 1]);
+    for (let source = 0; source <= 8; source++) {
+      const event = { vectorId, sourceId: source, causeCode: 9, payload0: 3, payload1: 4 };
+      const nodes = i < 3 ? [0, 2 + i] : [0, 1, 5 + sourceId];
+      assert.deepEqual(ctl.nodeChainForEvent(event), source === sourceId ? nodes : []);
+    }
+  }
+  assert.equal(ctl.readRegister(11 * 16), 0);
+  for (const [vectorId, sourceId] of [[264, 8], [257, 0], [256.5, 0.5], [2 ** 32 + 256, 0]] as const) {
+    assert.deepEqual(ctl.nodeChainForEvent({ vectorId, sourceId, causeCode: 0, payload0: 0, payload1: 0 }), []);
+  }
+});
+
 test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-width Stage 3 + vDMA", () => {
   const virq = new VirqController(13);
   assert.equal(virq.register(VIRQ_DEVICE_BASE, 5), true);
   assert.equal(virq.register(VIRQ_DEVICE_BASE + 2, 7), true);
   assert.equal(virq.register(VIRQ_FAULT, 9), true);
+  assert.equal(virq.resolveHandler({ vectorId: 258, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }), null);
   assert.equal(
-    virq.resolveHandler({ vectorId: VIRQ_DEVICE_BASE + 2, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }),
+    virq.resolveHandler({ vectorId: VIRQ_DEVICE_BASE + 2, sourceId: 2, causeCode: 0, payload0: 0, payload1: 0 }),
     7,
   );
   assert.equal(
-    virq.resolveHandler({ vectorId: VIRQ_DEVICE_BASE + 5, sourceId: 0, causeCode: 0, payload0: 0, payload1: 0 }),
+    virq.resolveHandler({ vectorId: VIRQ_DEVICE_BASE + 5, sourceId: 5, causeCode: 0, payload0: 0, payload1: 0 }),
     5,
   );
   assert.equal(
@@ -353,8 +395,15 @@ test("VirqController validates registrations, commits at COOS boundaries, dispat
   assert.equal(mem.storeU32(VMMIO_IPCR_BASE, 0, 1).ok, false);
   assert.equal(mem.loadU32(VMMIO_IPCR_BASE, 1).ok, true);
 
-  sys.coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 });
+  // TEST-VSOC-53: even the root must not see a mismatched pair.
+  assert.ok(sys.hal.raiseInterrupt({ vectorId: 256, sourceId: 1, causeCode: 1, payload0: 2, payload1: 3 }));
+  assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 0);
+  assert.equal(sys.vsoc.currentExecContext!.globals[0], 0);
+  assert.equal(sys.vsoc.interruptDrops, 1);
+  assert.equal(sys.coos.interruptDrops, 0);
+  assert.ok(sys.hal.raiseInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 0, payload1: 0 }));
   assert.equal(sys.vsoc.deliverFromCoos(sys.coos), 3);
+  assert.equal(sys.vsoc.interruptDrops, 1);
   for (const [off, value] of [[0, 0x1000], [0xa0, VIRQ_DEVICE_BASE + 7], [0x114, 0], [0xffc, 0]] as const) {
     assert.deepEqual(mem.loadU32(VMMIO_VIRQ_BASE + off, 1), { ok: true, value });
   }
@@ -420,6 +469,9 @@ test("RuntimeEventRing records timestamps, estimated flags, invalid handle statu
 test("validateSystemConfig checks page alignment, record size, vIRQ counts, HAL slot capacity, heap pools, and maxGuestVms", () => {
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, jitCachePageSize: 3000 }));
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, logMaxRecordSize: 16 }));
+  assert.throws(() => validateSystemConfig({
+    ...DEFAULT_SYSTEM_CONFIG, virqCategoryCount: 3, virqMaxNodes: DEFAULT_SYSTEM_CONFIG.virqMaxNodes - 1,
+  }), /VIRQ_CATEGORY_COUNT/);
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, virqMaxNodes: 99 }));
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, virqMaxSources: 99 }));
   assert.throws(() => createSystem({ instanceId: 1 }));

@@ -15,7 +15,21 @@ export const VIRQ_SYSTEM = 0x1000;
 export const VIRQ_RUNTIME = 0x2000;
 export const VIRQ_FAULT = 0x3000;
 
-const fixedVectors = [VIRQ_SYSTEM, VIRQ_RUNTIME, VIRQ_FAULT] as const;
+const fixedVectors: readonly number[] = [VIRQ_SYSTEM, VIRQ_RUNTIME, VIRQ_FAULT];
+
+function sourceVector(row: number): number {
+  return fixedVectors[row] ?? VIRQ_DEVICE_BASE + row - fixedVectors.length;
+}
+
+/** Inverse of the FC=12 source rows. Never coerce a malformed pair into a valid key. */
+export function virqSourceRow(devices: number, vector: number, source: number): number | undefined {
+  if (!Number.isInteger(source) || source < 0) return undefined;
+  const deviceRow = fixedVectors.length + source;
+  if (source < devices && vector === sourceVector(deviceRow)) return deviceRow;
+  if (source !== 0) return undefined;
+  const row = fixedVectors.indexOf(vector);
+  return row < 0 ? undefined : row;
+}
 
 export const VIRQ_NODE_ROOT = 0;
 export const VIRQ_NODE_DEVICE = 1;
@@ -52,7 +66,7 @@ export class VirqController {
     maxNodes: number,
     maxDevices = Math.max(0, maxNodes - VIRQ_NODE_DEV_BASE),
     categoryCount = 4,
-    maxSources = 3 + maxDevices,
+    maxSources = fixedVectors.length + maxDevices,
   ) {
     this.handlers = new MutableFlatMapStorage<number>(maxNodes);
     this.handlerView = this.handlers.view();
@@ -69,11 +83,11 @@ export class VirqController {
   readRegister(offset: number): number {
     if (offset < 0x100) {
       const source = offset >>> 4;
-      if (source >= this.maxSources || source >= 3 + this.maxDevices) return 0;
+      if (source >= this.maxSources || source >= fixedVectors.length + this.maxDevices) return 0;
       switch (offset & 15) {
-        case 0: return source < 3 ? fixedVectors[source]! : VIRQ_DEVICE_BASE + source - 3;
-        case 4: return source < 3 ? VIRQ_NODE_SYSTEM + source : VIRQ_NODE_DEVICE;
-        case 8: return source < 3 ? 0 : source - 3;
+        case 0: return sourceVector(source);
+        case 4: return source < fixedVectors.length ? VIRQ_NODE_SYSTEM + source : VIRQ_NODE_DEVICE;
+        case 8: return source < fixedVectors.length ? 0 : source - fixedVectors.length;
         case 12: return 1;
       }
     }
@@ -101,6 +115,7 @@ export class VirqController {
   }
 
   resolveHandler(event: InterruptEvent): number | null {
+    if (virqSourceRow(this.maxDevices, event.vectorId, event.sourceId) === undefined) return null;
     const exact = this.handlerView.find(event.vectorId >>> 0);
     if (exact !== undefined) return exact;
     if (event.vectorId >= VIRQ_DEVICE_BASE && event.vectorId < VIRQ_DEVICE_BASE + 0x100) {
@@ -151,13 +166,9 @@ export class VirqController {
   }
 
   nodeChainForEvent(event: InterruptEvent): readonly number[] {
-    const vec = event.vectorId >>> 0;
-    if (vec >= VIRQ_DEVICE_BASE && vec < VIRQ_DEVICE_BASE + this.maxDevices) {
-      return [VIRQ_NODE_ROOT, VIRQ_NODE_DEVICE, VIRQ_NODE_DEV_BASE + (vec - VIRQ_DEVICE_BASE)];
-    }
-    if (vec === VIRQ_SYSTEM) return [VIRQ_NODE_ROOT, VIRQ_NODE_SYSTEM];
-    if (vec === VIRQ_RUNTIME) return [VIRQ_NODE_ROOT, VIRQ_NODE_RUNTIME];
-    if (vec === VIRQ_FAULT) return [VIRQ_NODE_ROOT, VIRQ_NODE_FAULT];
-    return [];
+    const row = virqSourceRow(this.maxDevices, event.vectorId, event.sourceId);
+    if (row === undefined) return [];
+    if (row < fixedVectors.length) return [VIRQ_NODE_ROOT, VIRQ_NODE_SYSTEM + row];
+    return [VIRQ_NODE_ROOT, VIRQ_NODE_DEVICE, VIRQ_NODE_DEV_BASE + row - fixedVectors.length];
   }
 }

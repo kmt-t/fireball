@@ -144,7 +144,7 @@ TEST-VMMIO-24 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の 
 - ARMv8-M実機でのTLB/FlatMapサイクル数と性能目標の適用はTBD。
 
 - TEST-VMMIO-31のvDMA host callは [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の担当である。
-- TEST-VMMIO-40のvIRQ静的ソース表ページは未検証である。
+- TEST-VMMIO-40 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で標準構成の全 11 行の 4 語を仕様値と照合し、各ベクタに対して発生源 0〜8 の配送候補を検査する。ページ経由の読出しと書込み拒否は TEST-VMMIO-10 で検査する。
 - vIRQの原因と階層配送は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)（`TEST-VSOC-50`〜`TEST-VSOC-55`）が担当する。
 - vIRQ host callとFIFO順序は [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)（`TEST-SYS-30`〜`TEST-SYS-32`）および [`os_scheduler_test_spec.md`](docs/qa/tier1_core/os_scheduler_test_spec.md)（`TEST-SCHED-12`）が担当する。
 - TEST-VMMIO-01のTLB/PTE状態不変は観測済みである。状態変更を伴わない隠れたテーブル読み出しの完全非参照、および各検索の計算量は、この機能検査だけでは証明しない。

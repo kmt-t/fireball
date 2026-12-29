@@ -17,11 +17,11 @@
 - **Tier 2 ログ完了**　[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md) §3 に Python 9 試験の移行先と共有 printk の出力検査を記録し、概念コードを撤去した。診断 ID の正本は [runtime_logging.md](docs/components/tier2_runtime/runtime_logging.md) §4.2.1 の表とした。インタープリタ本体は維持し、直接呼出しと別関数経由のトラップで照合した。
 - **Tier 2 観測と共有先のゲストプロファイラ完了**　[runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 と [guest_profiler_test_spec.md](docs/qa/tier3_plugins/guest_profiler_test_spec.md) §3 に 観測 3 試験とプロファイラ 8 試験の移行先を記録し、両方の概念コードを撤去した。リングの予約ビットを 0 にし、Interpreter・JIT は結合試験までとした。
 - **Tier 2 Loader 完了**　[runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) §3 に Python の 5 試験と共有先 TEST-CFG-11 の移行先を記録し、概念コードを撤去した。逆引きと名前の一致、差し替え後の再解決、失敗時の確保位置を検査する。Tier 2 に残る Python はインタープリタ関連の 3 ファイルである。
-- **次の候補は Tier 3 プラットフォームドライバ**　[platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) と割り込み境界モデル、設定検査との共有を照合する。
+- **Tier 3 プラットフォームドライバ完了**　[platform_driver_test_spec.md](docs/qa/tier3_platform/platform_driver_test_spec.md) §3 に 6 試験の移行先を記録した。静的な結線の検査と vIRQ の原因源照合を TS と Lean に反映し、割り込み境界のモデル検査は維持した。
 
-### 2026-12-29 Loader 移行後の再開メモ
+### 2026-12-29 プラットフォームドライバ移行後の再開メモ
 
-観測管理は `879028a3`、その次の Loader 移行までで中断した。次回は Tier 3 のドライバの変更履歴、割り込みの配送先、TEST-CFG-11 の未結線・割り込み源競合を確認する。割り込み境界のモデル検査は維持する。インタープリタと JIT は引き続き後回しにし、下節の 4 件から再開する。
+次は Tier 3 の [debugger_concept.py](docs/components/tier3_plugins/concepts/debugger_concept.py) と依存先を確認する。インタープリタと JIT は引き続き後回しにし、下節の 4 件から再開する。
 
 Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 

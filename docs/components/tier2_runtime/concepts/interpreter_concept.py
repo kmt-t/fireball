@@ -18,9 +18,16 @@ from collections.abc import Callable
 from enum import Enum, auto
 
 from docs.components.tier2_runtime.concepts.indirect_call_concept import FunctionSignature
-from docs.components.tier2_runtime.concepts.syscall_concept import WasiErrno, may_suspend
 
 BACKS = ["components/tier2_runtime/interpreter.md", "specs/wasm_instruction_set.md"]
+
+
+class WasiErrno:
+    """Preview 1 results used by the vIRQ binding operations."""
+
+    SUCCESS = 0
+    ACCES = 2
+    INVAL = 28
 
 
 class WASMTrap(Exception):
@@ -327,9 +334,9 @@ class WASMInterpreter:
         target = ctx.module.imports.get(idx, (ctx.module, idx))
         if isinstance(target, tuple):
             ctx.begin_call_frame(target[1], args, target[0])
-        elif ctx.in_virq_handler and may_suspend(target):
-            raise WASMTrap("VIRQ_WAIT")
         elif target in ("sched_yield", "SYS_YIELD"):
+            if ctx.in_virq_handler:
+                raise WASMTrap("VIRQ_WAIT")
             ctx.push(0)
             ctx.stop = Stop.YIELD
         elif target == "virq_register":
@@ -337,6 +344,8 @@ class WASMInterpreter:
         elif target == "virq_unregister":
             ctx.push(ctx.stage_virq(args[0], None))
         elif target in ("IPC_SEND", "IPC_RECV"):
+            if ctx.in_virq_handler:
+                raise WASMTrap("VIRQ_WAIT")
             ctx.stop = Stop.WAIT
         else:
             raise WASMTrap("UNKNOWN_IMPORT")

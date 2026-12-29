@@ -1,6 +1,6 @@
 # システムコール仕様 コンポーネント設計書 {VERIFY_LLM}
 <!-- evidence:
-     concept: concepts/syscall_concept.py
+     implementation: experiments/tssim/src/tier2_runtime/syscall.ts
      test: docs/qa/tier2_runtime/runtime_syscall_test_spec.md
 -->
 
@@ -263,7 +263,7 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 
 TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。方向は標準入力が `rx`、標準出力が `tx` となる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は Python と TS で検査する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は TS の結合試験で検査する。
 
 `0x85` と Preview 1 の `random_get` は同一の処理を使う。引数を符号なし 32 ビットとして解釈し、現在のゲストのリニア RAM 長を L として `ptr ≤ L` かつ `len ≤ L − ptr` を検査する。範囲外は RAM を変更せず `FAULT`、有効な長さゼロは `SUCCESS` とし、いずれも乱数源を呼ばない。有効な非空範囲だけを構成時に注入された乱数源に一度貸与する。乱数源は貸与範囲だけを同期的に全長充填し、復帰後に参照を保持しない。途中失敗はゲストをトラップさせ、書込み済み部分の巻き戻しは保証しない。既存の RAM ビューを使うので、搬送の追加 RAM は O(1)、各バイトの供給が定数時間なら全体は O(len) となる。
 
@@ -340,6 +340,10 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 - **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。`Iovec.StdioGuest` の `boot_active`、`close_result`、`close_active`、`close_again`、`close_stat` は標準 fd の初期有効性、デバイス保存、対象だけの無効化、再 close の拒否、他の fd の属性保存を示す。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
 
 ### 7.2 検証モデルと反証可能性
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.exit_accepted_iff` は §5.3.2 の受理条件を未完了取引の判定に結び付ける。`reset_without_boot` と `exit_not_current` は拒否理由の優先順、`exit_rejected_preserves` と `exit_once` は保留中の要求の保存と二重受理の禁止を示す。現在の実行実体の認証と取引台帳の完全性を前提とする。
+
+`Iovec.preflight_iff` は表と各範囲を減算で検査する手順と `Iovec.Valid` の同値性を示す。`Iovec.invalid_preserves` は貸与成立後の検査失敗時に転送を呼ばず、RAM と入出力状態を保って `FAULT` を返すことを示す。貸与の返却は §5.3.6 の検証対象とする。
+
 上記 4 性質および減算境界・無副作用 `EFAULT` の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携

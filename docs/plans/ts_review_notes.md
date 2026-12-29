@@ -11,7 +11,8 @@
 - **コンテナ完了**　[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) §3 に TS 試験と検索ベンチの再現手順を記録した。IPC とログの Python は標準の二分探索で既存の整列済み表を引く。共有していたコンテナと旧ベンチの Python は撤去した。
 - **IPC 完了**　[ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) §3 に移行先と受信選択の検査範囲を記録した。IPC の Python 概念コードを撤去し、[check.mjs](tools/select/check.mjs) で CTL モデルと TS を直接照合する。システムコールは IPC に依存した 5 試験を移行し、WASI、割り込み中の待機拒否などは Tier 2 で扱う。
 - **サービス管理完了**　[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) §3 に管理操作、起動・停止時の競合、モデル検査と試験の対応を記録した。設定試験の参照も移し、Tier 1 Interface の Python 概念コードを撤去した。
-- **次は Tier 2 Runtime**　IPC 依存分を移行済みの [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) から残る試験と共有先を確認する。
+- **Tier 2 システムコール完了**　[runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) §3 に検証先と再現手順を記録した。ホスト VFS とドライバの WASI 試験も TS に移し、割り込みの Python は維持した。インタープリタは依存解消だけを行った。
+- **次の候補は vMMIO**　[vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) の利用先と、アドレス変換・貸与の試験を照合する。
 
 ## 2026-12-29 インタープリタの読み合わせを中断
 

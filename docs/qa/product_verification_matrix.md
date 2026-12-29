@@ -28,7 +28,7 @@
 | Tier 2 Runtime | `runtime_loader` | `loader_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_logging` | `logging_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_logging_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_memory` | `runtime_memory_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_memory_test_spec.md` | required |
-| Tier 2 Runtime | `runtime_syscall` | `syscall_concept.py` | N/A（並行・活性領域外；テスト仕様で検証） | `runtime_syscall_test_spec.md` | required |
+| Tier 2 Runtime | `runtime_syscall` | N/A（ホスト呼出しを TS で検査） | N/A（並行・活性領域外；Lean 4 と結合試験で検証） | `runtime_syscall_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vmmio` | `vmmio_concept.py` | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vmmio_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_vsoc` | N/A（vSoC の遷移は Lean と TS の境界試験で照合） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_vsoc_test_spec.md` | required |
 | Tier 2 Runtime | `runtime_plugin_architecture` | N/A（契約文書が責務と境界を定義） | N/A（並行・活性領域外。C++ 生成物は未検証） | `runtime_plugin_architecture_test_spec.md` | contract_only |
@@ -37,7 +37,7 @@
 | Tier 3 Plugins | `jit_compiler` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 3 Plugins | `jit_runtime` | N/A（論理経路は TS で照合。ARMv8-M は未検証） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `jit_runtime_test_spec.md` | required |
 | Tier 3 Platform | `libfireball` | N/A（ゲスト側ABI契約を定義する） | N/A（raw Core Wasm ABIを実guestで検査） | `libfireball_test_spec.md` | contract_only |
-| Tier 3 Platform | `platform_driver` | `platform_driver_concept.py`, `host_vfs_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
+| Tier 3 Platform | `platform_driver` | `platform_driver_concept.py` | `interrupt_boundary_model.py` | `platform_driver_test_spec.md` | required |
 
 ### 2.1 成果物インベントリ
 
@@ -89,9 +89,7 @@
 | concept | [logging_concept.py](docs/components/tier2_runtime/concepts/logging_concept.py) |
 | concept | [runtime_memory_concept.py](docs/components/tier2_runtime/concepts/runtime_memory_concept.py) |
 | concept | [runtime_observability_concept.py](docs/components/tier2_runtime/concepts/runtime_observability_concept.py) |
-| concept | [syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) |
 | concept | [vmmio_concept.py](docs/components/tier2_runtime/concepts/vmmio_concept.py) |
-| concept | [host_vfs_concept.py](docs/components/tier3_platform/concepts/host_vfs_concept.py) |
 | concept | [platform_driver_concept.py](docs/components/tier3_platform/concepts/platform_driver_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |

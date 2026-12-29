@@ -77,6 +77,37 @@ def Valid (read : Bool) (t : Table) (m : Ram) (limit out : Nat) :=
       v.ptr + v.len ≤ limit ∧
         (read = true → v.len = 0 ∨ v.ptr + v.len ≤ t.base ∨ t.stop ≤ v.ptr)
 
+/-- TEST-SYS-92. Check the descriptor table before fetching any vector.
+    The transfer count may alias the table because it is stored last. -/
+def preflight (read : Bool) (t : Table) (m : Ram) (limit out : Nat) : Bool :=
+  decide (t.base ≤ limit ∧ t.count ≤ (limit - t.base) / 8) &&
+    safeInBounds out 4 limit &&
+    (List.range t.count).all (fun i =>
+      let v := fetch m t i
+      safeInBounds v.ptr v.len limit &&
+        decide (read = true → v.len = 0 ∨ v.ptr + v.len ≤ t.base ∨ t.stop ≤ v.ptr)) &&
+    decide (requested m t t.count < 2^32)
+
+theorem preflight_iff (read : Bool) (t : Table) (m : Ram) (limit out : Nat) :
+    preflight read t m limit out = true ↔ Valid read t m limit out := by
+  have table : t.base ≤ limit ∧ t.count ≤ (limit - t.base) / 8 ↔ t.stop ≤ limit := by
+    unfold Table.stop
+    omega
+  simp only [preflight, Valid, Bool.and_eq_true, decide_eq_true_eq, table,
+    safeInBounds_iff_add_le, List.all_eq_true, List.mem_range]
+  exact ⟨fun ⟨⟨⟨a, b⟩, d⟩, c⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨⟨⟨a, b⟩, d⟩, c⟩⟩
+
+/-- After obtaining the loan, only the transfer may consume stream data,
+    change the file cursor, or write RAM. The caller returns the loan. -/
+def checkedIo {σ : Type} (read : Bool) (t : Table) (m : Ram) (limit out : Nat)
+    (io : Ram → σ → Nat × Ram × σ) (s : σ) : Nat × Ram × σ :=
+  if preflight read t m limit out then io m s else (21, m, s)
+
+theorem invalid_preserves {σ : Type} (read : Bool) (t : Table) (m : Ram) (limit out : Nat)
+    (io : Ram → σ → Nat × Ram × σ) (s : σ) (bad : ¬ Valid read t m limit out) :
+    checkedIo read t m limit out io s = (21, m, s) := by
+  simp [checkedIo, preflight_iff, bad]
+
 theorem overlap_rejected {t : Table} {m : Ram} {limit out i : Nat}
     (hi : i < t.count) (hne : (fetch m t i).len ≠ 0)
     (left : (fetch m t i).ptr < t.stop)
@@ -2647,6 +2678,65 @@ theorem admitted_iff (id : Nat) (live : List Transaction) (stopping : Bool) :
     admitReset id live stopping ↔ stopping = false ∧
       ∀ t ∈ live, t.sender ≠ id ∧ t.receiver ≠ id := by
   rw [admitReset, halt_iff]
+
+inductive ExitAction where
+  | halt | reset
+  deriving DecidableEq
+
+inductive ExitDecision where
+  | accepted | nosys | acces | busy
+  deriving DecidableEq
+
+/-- TEST-SYS-02/03. The supervisor authenticates the current execution,
+    not just its task number. Only acceptance installs an exit request. -/
+def requestExit (action : ExitAction) (boot current stopping : Bool)
+    (pending : Option ExitAction) (id : Nat) (live : List Transaction) :
+    ExitDecision × Option ExitAction :=
+  if action = .reset ∧ boot = false then (.nosys, pending)
+  else if !current then (.acces, pending)
+  else if pending.isSome ∨ (action = .reset ∧ stopping) then (.busy, pending)
+  else if (retire ⟨none, some .running⟩ id live).phase = none then
+    (.accepted, some action)
+  else (.busy, pending)
+
+theorem exit_accepted_iff (action : ExitAction) (boot current stopping : Bool)
+    (pending : Option ExitAction) (id : Nat) (live : List Transaction) :
+    (requestExit action boot current stopping pending id live).1 = .accepted ↔
+      current = true ∧ pending = none ∧
+        match action with
+        | .halt => admitHalt id live
+        | .reset => boot = true ∧ admitReset id live stopping := by
+  cases action <;> cases pending <;> cases current <;> cases boot <;> cases stopping <;>
+    simp [requestExit, admitReset, admitHalt, apply_ite Prod.fst]
+
+theorem exit_rejected_preserves (action : ExitAction) (boot current stopping : Bool)
+    (pending : Option ExitAction) (id : Nat) (live : List Transaction)
+    (rejected : (requestExit action boot current stopping pending id live).1 ≠ .accepted) :
+    (requestExit action boot current stopping pending id live).2 = pending := by
+  unfold requestExit at *
+  grind
+
+theorem exit_once (first next : ExitAction) (boot stopping : Bool)
+    (id : Nat) (live : List Transaction) (later : List Transaction)
+    (accepted : (requestExit first boot true stopping none id live).1 = .accepted) :
+    let pending := (requestExit first boot true stopping none id live).2
+    requestExit next true true stopping pending id later = (.busy, some first) := by
+  have recorded : (requestExit first boot true stopping none id live).2 = some first := by
+    unfold requestExit at *
+    grind
+  dsimp only
+  rw [recorded]
+  simp [requestExit]
+
+theorem exit_not_current (action : ExitAction) (stopping : Bool)
+    (pending : Option ExitAction) (id : Nat) (live : List Transaction) :
+    requestExit action true false stopping pending id live = (.acces, pending) := by
+  simp [requestExit]
+
+theorem reset_without_boot (current stopping : Bool) (pending : Option ExitAction)
+    (id : Nat) (live : List Transaction) :
+    requestExit .reset false current stopping pending id live = (.nosys, pending) := by
+  simp [requestExit]
 
 /-- An accepted exit has no continuation. Reclamation is the only transition
     handing a boot input to the supervisor. It can observe a late shutdown. -/

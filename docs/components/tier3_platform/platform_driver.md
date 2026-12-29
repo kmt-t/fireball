@@ -1,7 +1,8 @@
 # プラットフォーム物理ドライバ コンポーネント設計書 {VERIFY_FORMAL} {VERIFY_LLM}
 <!-- evidence:
      formal: experiments/model_checking/models/interrupt_boundary_model.py
-     concept: docs/components/tier3_platform/concepts/host_vfs_concept.py
+     implementation: experiments/tssim/src/tier3_platform/host_vfs.ts
+     implementation: experiments/tssim/src/tier3_platform/wasi_preview1.ts
      concept: docs/components/tier3_platform/concepts/platform_driver_concept.py
      test: docs/qa/tier3_platform/platform_driver_test_spec.md
 -->

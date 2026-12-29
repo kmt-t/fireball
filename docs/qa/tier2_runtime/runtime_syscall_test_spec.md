@@ -4,7 +4,7 @@
 
 正本: [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)
 関連正本: [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)（vMMIOアドレス空間と対象アドレスの保護）、[`system_config.md`](docs/components/tier1_core/system_config.md)（アドレス定数）
-参考実装: [`syscall_concept.py`](docs/components/tier2_runtime/concepts/syscall_concept.py)
+参照実装: [`syscall.ts`](experiments/tssim/src/tier2_runtime/syscall.ts)
 
 `fireball_call(id, arg0..arg5) -> u32` の host-call ID 空間（System/vMMIO Generic/IPC/WASI）と、ゲストに復帰する場合の戻り値は WASI `errno_t`、データは出力ポインタまたはデータ領域で渡すABI規約を検証する。vIRQ/vDMAは専用host callとして別契約で検証する。host call の搬送に SYSCTL／vDMA の vMMIO レジスタを使用しないことも検証する。
 
@@ -82,7 +82,7 @@
 ### WASI (`0x80`-`0xBF`)
 <!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
 
-TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は `handoffs.test.ts`、`tier2_runtime.test.ts`、`runtime_boundaries.test.ts`、`scenarios.test.ts`、`syscall_concept.py` の `test_wasi_hal_context`、`test_wasi_stdio_stat`、`test_wasi_nonblocking_read` を使う。
+TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、[runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts)、[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) を使う。
 
 TEST-SYS-80 と TEST-SYS-81 では有効な標準3ストリームそれぞれの `fd_fdstat_get` の 24 バイトを検査する。種別は文字デバイス、継承権限は 0、フラグと基本権限は標準入力で (4, 2)、標準出力・標準エラーで (0, 64) とする。`fd_fdstat_set_flags` に 0、4、0xffff を指定し、全件で `NOTCAPABLE` (76)、RAM と再取得した属性の不変を確認する。無効な fd の設定要求は `BADF` (8) とする。
 
@@ -102,9 +102,9 @@ TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返す�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-SYS-90 | 未定義ID | 予約済み範囲・未割当ID | `fireball_call(未定義ID,...)` | 定義されたエラーコード（WASI `errno_t`準拠、実装は`ENOSYS`相当）を返す | `syscall_concept.py` `test_reserved_irq_and_unknown_id_return_nosys` |
+| TEST-SYS-90 | 未定義ID | 予約済み範囲・未割当ID | `fireball_call(未定義ID,...)` | 定義されたエラーコード（WASI `errno_t`準拠、実装は`ENOSYS`相当）を返す | [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) |
 | TEST-SYS-91 | ゲストに復帰する場合の戻り値は WASI `errno_t`準拠 | 任意の失敗ケース | 各失敗パスの戻り値を確認 | プロジェクト独自の非標準エラーコードを使わない | 「WASIの`errno_t`に準拠」 |
-| TEST-SYS-92 | `fb_offset_t`のゲスト境界チェック | offset引数がゲストメモリ範囲外 | 該当syscallを呼ぶ | 即座に境界外エラーを返す（加算オーバーフローを起こさない減算形式で判定） | `syscall_concept.py` `test_guest_range_validation_precedes_access` |
+| TEST-SYS-92 | `fb_offset_t`のゲスト境界チェック | offset引数がゲストメモリ範囲外 | 該当syscallを呼ぶ | 即座に境界外エラーを返す（加算オーバーフローを起こさない減算形式で判定） | [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) |
 | TEST-SYS-93 | raw returnにデータ値を混在させない | MMIO/IPC成功データがWASI errnoの有効値と一致する | `fireball_call`を呼び出し、戻り値と出力領域を確認する | raw returnは`SUCCESS`、データ値は指定出力領域から取得する | runtime_syscall.md |
 | TEST-SYS-94 | MMIOアクセス幅がSHMのマッピング範囲を越えない | `mapping_size=4`のSHMページと、開始アドレスが範囲内の32bit操作 | 先頭の32bit操作と1バイト進めた32bit書き込みを行う | 先頭は指定バイト列を書き、後者は`FAULT`となる。マッピング外のsentinelを含む全物理バック領域を保存する | `runtime_syscall.md` |
 
@@ -131,7 +131,7 @@ TEST-SYS-55・TEST-SYS-57 は [ipc_guest.test.ts](experiments/tssim/tests/ipc_gu
 
 呼出し後の照合対象を経路ごとに分ける。
 
-- `TEST-SYS-02`、`TEST-SYS-03` は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) でゲスト単独の終了、再生成と起動失敗、[syscall_concept.py](docs/components/tier2_runtime/concepts/syscall_concept.py) で受理条件と終了要求の優先を検査する。
+- `TEST-SYS-02`、`TEST-SYS-03` は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で未返信時の拒否、ゲスト単独の終了、再生成、起動失敗と回収中の終了要求を検査する。[syscall.test.ts](experiments/tssim/tests/syscall.test.ts) では vIRQ からの両要求が `ACCES` になり、同じハンドラ内で IPC の名前解決が成功することを確認する。二重受理の禁止は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.exit_once` で検査する。
 - `TEST-SYS-01` は実行状態、`TEST-SYS-15..TEST-SYS-16` はデバイスへの転送と設定、`TEST-SYS-80`、`TEST-SYS-84` は出力と終了状態を追う。
 - `TEST-SYS-40`、`TEST-SYS-42..TEST-SYS-44` では名前解決から配送までを追う。`TEST-SYS-46..TEST-SYS-49`、`TEST-SYS-51` では権限、出力範囲、容量ごとに応答とキューの変化を照合する。
 - `TEST-SYS-90..TEST-SYS-92` は未知の番号、エラー表現、ゲストオフセットの共通境界を検査する。
@@ -149,14 +149,21 @@ TEST-SYS-55・TEST-SYS-57 は [ipc_guest.test.ts](experiments/tssim/tests/ipc_gu
 | `TEST-SYS-32` | 不正登録4件・不正解除2件 | 正常な有効登録と保留登録を保存比較する。拒否後のcommitは正常な保留登録を反映する |
 | TEST-SYS-40、TEST-SYS-41、TEST-SYS-43、TEST-SYS-47 | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) | チャネル 3 の成功値は 4。権限拒否 63 と未登録 44 を区別し、出力の番兵を保持する。TS では拒否後に同じ URI を再解決し、同一ハンドル、空きブロック数、待機なしを確認する。 |
 | `TEST-SYS-50` | 出力領域の重複4件 | 拒否後のメモリとタスク状態を保存比較する。再受信内容は送信元の固定ペイロードから導く |
-| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。`runtime_boundaries.test.ts` と `syscall_concept.py` の `test_wasi_close` で、閉じた標準 fd の入出力、属性取得・設定、seek が `BADF` となり RAM・入出力・貸与が不変であることを検査する。モジュール追加でも無効状態が続き、`tier2_runtime.test.ts` でゲスト再起動後に再び close できることを確認する |
+| TEST-SYS-81, TEST-SYS-82 | EOFとclose | EOFは非0の受信長を0へ更新し、受信長以外のメモリとstdin状態を保存する。[runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) で、閉じた標準 fd の入出力、属性取得・設定、seek が `BADF` となり RAM・入出力・貸与が不変であることを検査する。モジュール追加でも無効状態が続き、`tier2_runtime.test.ts` でゲスト再起動後に再び close できることを確認する |
 | TEST-SYS-83, TEST-SYS-85 | 単調時計と乱数データの搬送 | 単調時計は呼出前後の参照値で64bit値を囲む。乱数は既知の 16 バイトを供給するドライバを注入し、直接 import と `0x85` で貸与元・要求長・全バイト・範囲外の保存を照合する。RAM 末尾の空要求、末尾超過、32 ビット加算が巡回する範囲、SHM では供給を呼ばず RAM を保存する。途中失敗はトラップを確認する |
 | {IovecFullPrevalidation} | 後半iovecの境界違反 | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md)、実stdout HALを結線する。拒否後に全メモリ、出力なし、HAL処理件数0を照合する |
 | {IovecFullPrevalidation} | 標準入力と記述子表の重複 | 先頭・後続要素による表の上書き、表の両端で 1 バイト重なる場合に `FAULT` (21)、RAM と件数欄の不変、再試行で未消費入力と HAL 返却を確認する |
 | {IovecFullPrevalidation} | 再走査時の許容範囲 | 表の直前・直後、表内の空範囲、表を出力元にする `fd_write` は成功する。件数欄が表内でも転送後に実転送量が入ることを確認する |
 
-結果は成功52件、失敗0件、skip 0件である。所要時間は0.33秒である。
-この結果は本書の全契約や実機動作の網羅を意味しない。vDMAのguest結線と外部サービス境界は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) で検証する。
+TEST-SYS-90 と TEST-SYS-92 は [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) で検査する。WASM の 7 語の import から転送される 6 引数は、後半をゼロにした場合と全引数が異なる場合を記録用のハンドラで照合する。予約番号では `NOSYS` と RAM の保存を確認する。標準出力には実際の HAL 貸与を使い、RAM 末尾ちょうど、1 バイト超過、32 ビット加算が巡回する範囲を比較する。範囲違反後の貸与返却と、競合時に `AGAIN` が優先されることを確認する。
+
+リポジトリ直下で次の回帰試験を実行する。追加の結合試験は [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) のうち、名前に WASI、TEST-INT-11、TEST-INT-105、TEST-SYS-83 を含むものを対象とする。
+
+```sh
+node --test --test-isolation=none experiments/tssim/tests/{syscall,runtime_boundaries,tier2_runtime,ipc_guest,ipc_wire,config_observability_virq,handoffs}.test.ts
+```
+
+vDMAのguest結線と外部サービス境界は [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) で検証する。
 
 ## 4. 未検証・スコープ外
 

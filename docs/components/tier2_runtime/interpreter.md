@@ -152,7 +152,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 構造体全体の物理サイズとオフセットは対象ABI（ARMv8-M）で確定する（TBD）。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。次のハンドラは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
 
-参照実装（`experiments/tssim`）もロード時に確定したdelimiter、ELSE継続先、分岐先とstack復元値を単一の `annotationPool` に保持し、`rel` で読み進める。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
+参照実装（`experiments/tssim`）はロード時に確定した制御命令の遷移先とスタック復元値を単一の `annotationPool` に保持する。実行時は `rel` が指す注釈から遷移先のブロック番号を読み、基本ブロック表を直接引く。ネイティブ実装は同じ導出値をInterpreter注釈プールに保持する。制御命令は実行時に制御フレームを積まず、branch時は対象stack baseへSPを戻して結果wordを復元する。
 
 ランタイムはオペランド、ローカル、CallFrame の固定長配列を各 1 本所有する。登録モジュールにはメモリ、グローバル、テーブル、インポート束縛を保持し、実行スタックを保持しない。値領域の所要バイト数はランタイム数 × 4 ×（オペランド語数 + ローカル語数）であり、CallFrame は別に計上する。
 
@@ -249,8 +249,6 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 `if`の偽辺は静的なelseまたはend後のtargetへ移り、実行時制御フレームを生成しない。`{StaticIfFalseEdge}` <!-- definition: {StaticIfFalseEdge} -->
 
 JIT終端命令も命令ごとの注釈済みbranch edgeを使う。ブロック全体の継続先で上書きしない。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
-
-ControlMapキャッシュを使う参照経路では4枠の固定容量とする。PCを16、8、4、2bitずつ右シフトした値とのXORで縮約し、下位2bitを枠番号にする。各枠は元のPCを照合し、衝突時は静的表から再取得する。`{GOTCHA-INTP-19}` <!-- definition: {GOTCHA-INTP-19} -->
 
 #### 静的branch edgeによるスタック復元
 <!-- traceability: {SharedOperandStack} {StaticBranchResultPreserve} {StaticIfFalseEdge} {JitTerminalBranchEdge} {CallFrame_Layout} -->

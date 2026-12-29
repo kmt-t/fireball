@@ -22,20 +22,20 @@
 
 ### 2026-12-29 デバッガ移行後の再開メモ
 
-残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の読み合わせを 4 から再開し、その後に JIT を扱う。
+残る Python 概念コードはインタープリタ関連の 3 ファイル。次は下節の `interpreter_config` から再開し、その後に JIT を扱う。
 
 Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移は下の 1〜3 まで対応済み。次は 4 を確認し、その後は §3.3 の `interpreter_config` と命令ハンドラである。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の静的制御遷移は下の 1〜4 まで対応済み。次は §3.3 の `interpreter_config` と命令ハンドラである。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
 | 1 対応済み | 命令幅と BasicBlock 件数の表現上限 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth` と `GuestCall.block_count_iff`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の TEST-INTP-83 と TEST-LOAD-62 で境界を確認。TS で拒否種別、巻き戻し、旧ゲストの再開を検査する |
 | 2 対応済み | 分岐先の選択と結果語の復元 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch` でラベルの深さから復元位置を導出し、`br_if` の両経路、`br_table` の符号なし索引と default、関数復帰を証明。Loader が与える位置は TS で検査する |
 | 3 対応済み | Python の分岐 2 例を [branch.test.ts](experiments/tssim/tests/branch.test.ts) に移行 | TEST-INTP-22 は全ラベルを i64 に揃えて復元位置を変えた。TEST-INTP-26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を区別し、停止 PC と結果を検査する |
-| 4 MINOR | 旧 PySim の ControlMap 4 枠キャッシュが §3.3、GOTCHA-INTP-19、TEST-INTP-72 の観測欄に残る。TS は分岐注釈から直接引く | キャッシュ要件を外し、既存の静的遷移先を検査する案。仕様の判断待ち |
+| 4 対応済み | 旧 PySim の ControlMap キャッシュを廃止 | TEST-INTP-72 は命令別注釈が指す基本ブロックと実行時の PC・注釈位置を照合する |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

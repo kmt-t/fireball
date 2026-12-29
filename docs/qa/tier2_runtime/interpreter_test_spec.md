@@ -146,7 +146,7 @@
 | TEST-INTP-70 | 命令オブジェクト非生成とopcode直接フェッチ | WASM関数実行 | 実行ループのopcodeフェッチを確認 | 関数内カーソルからコードを直接読み出し、中間`Instr`オブジェクトやopcode逆引き表を使わない。Runtime・Debuggerへ渡すPCは関数開始PCと`ctx.ip`から得る | `interpreter.md` `DirectBytecodeExecution` |
 | TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu16 label countに続き4-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
 | TEST-INTP-83 | `br_table` の元命令幅と注釈容量 | 全深さ 0、通常枝 0、1、251、252、255、256 件。251 件では default の深さ 0 を `00` と `80 00` の両方で符号化する | プレーンと RPN でロードし、受理時は通常枝（存在時）と default を実行する | 最短符号の最初の 3 件を受理し、注釈は 3 + 4 × (件数 + 1) バイト。251 件で元命令 255 バイト、注釈 1,011 バイト。default だけを延ばした場合を含め、256 バイト以上を `unsupported_feature` で拒否する | `TEST-LOAD-58` |
-| TEST-INTP-72 | 静的制御表によるブロック境界解決 | `block/loop/if` 構文の実行 | 分岐および終了時の遷移を確認 | モジュールロード時に事前計算された疎なdelimiterとbranch edge metadataを参照し、実行時制御フレームを持たず、全命令再デコードを行わない | `interpreter.md` |
+| TEST-INTP-72 | 注釈による静的遷移先の解決 | `block`、`loop`、`if` を含む関数をロードする | 分岐と通常のブロック終了で遷移先の命令を実行する前に停止する | 注釈のブロック番号が期待する基本ブロックを指し、現在のブロック、PC、`rel` がその入口と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
 | TEST-INTP-75 | CallFrame の構成と復帰 PC | 同一コンテキスト内で定義関数を呼び出す | 呼出し先の入口で記述子を調べ、正常復帰、トラップ、ゲスト置換を試す | 32 枠の配列は 128 バイト。関数番号 0x1234、復帰ブロック番号 0xABCD は 0xABCD1234 になる。両番号とも 0 と 0xFFFE は往復でき、0xFFFF、桁あふれ、負数、小数は拒否する。正常復帰では深さが元に戻り、異常終了や置換で閉じる呼出し元の終了イベントには復帰ブロックの先頭 PC が入る | `execution_context.test.ts`、`config_observability_virq.test.ts` |
@@ -170,7 +170,7 @@
 | {JitTerminalBranchEdge} | JIT終端命令の分岐と静的edge復元 | 入れ子のloop/ifを持つ関数で、内側の分岐条件ブロックがコンパイル済み | JIT実行後、条件分岐を複数回通過する | 終端命令PCから命令handlerを呼び、Runtime APIが残余条件を一度だけ消費し、注釈済みbranch edgeから分岐先とstackを復元する。Interpreter単独実行と同じ結果になる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`{InterpreterContextStackless}`, `{JIT_RuntimeAPI}` |
 
 ### 継続状態と資源境界の検証
-<!-- traceability: {CPS_3Args} {OperandSpSyncBoundary} {NonThrowingTrapContract} {VirtualCpuContextRegs} {UntypedWordStack} {UntypedWordLocalRegion} {CallFrameMetadataCache} {RawWordLocalCopy} {GOTCHA-INTP-16} {AssertTrapSeparation} {ExplicitResourceInjection} {GOTCHA-INTP-19} {GOTCHA-INTP-20} {DirectHostCallBinding} {LocalLayoutTable} -->
+<!-- traceability: {CPS_3Args} {OperandSpSyncBoundary} {NonThrowingTrapContract} {VirtualCpuContextRegs} {UntypedWordStack} {UntypedWordLocalRegion} {CallFrameMetadataCache} {RawWordLocalCopy} {GOTCHA-INTP-16} {AssertTrapSeparation} {ExplicitResourceInjection} {GOTCHA-INTP-20} {DirectHostCallBinding} {LocalLayoutTable} -->
 
 各行はコンポーネント仕様書のGOTCHAを参照する検証項目である。確認状況は既存の記録を保持する。
 
@@ -188,7 +188,6 @@
 | GOTCHA-INTP-16 | 分岐・復帰時の一括巻き戻し | 保存高さの異なる制御ブロックがある | 分岐・復帰後の高さと値、巻き戻し操作を確認する | 保存位置とarityに一致し、要素ごとのpopループが実行されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・gotchaテスト済み |
 | {AssertTrapSeparation} | 内部事前条件違反の停止 | 未初期化状態、無効frame、範囲外位置がある | 各不正状態で対象APIを呼ぶ | 当該事前条件のassertで停止し、後続命令を実行しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・要不足箇所監査 |
 | {ExplicitResourceInjection} | 注入資源による通常経路の実行 | memory、host function、vMMIOを呼び出し側から注入済み | 製品の実行APIから対象命令を実行する | 注入した資源へアクセスし、JIT専用・テスト専用の初期化を要求しない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要実装境界監査 |
-| GOTCHA-INTP-19 | ControlMapキャッシュの容量と衝突 | 異なるキーが同じ縮約スロットへ対応する | 挿入・検索・挿入失敗を検査する | 4エントリを超えず、正本の2bit縮約式と一致する。衝突してもキーを誤認せず、挿入失敗はassertで検出する | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 実装済み・既存テスト済み |
 | GOTCHA-INTP-20 | テスト用起動処理の配置監査 | 製品Interpreterとテストコードがある | 製品側APIとテストの起動処理を確認する | テストはstart/stepで状態を構成し、専用起動・検査APIが製品側へ追加されていない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)。確認状況: 方針反映・要配置監査 |
 | {DirectHostCallBinding} | fireball_callのhost import経路 | WASMがfireball:host/trapのfireball_callを呼ぶ | IDと6引数を渡し、呼出し先・戻り値・vMMIO副作用を観測する | ホストハンドラが指定引数を受け、戻り値がWASMへ返る。SYSCTL doorbellとsyscall vectorへのアクセスがない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | {LocalLayoutTable} | Loaderのローカルoffsetと型幅 | i32/f32/i64/f64を混在する関数がある | ロード済みoffset、WASM型、localアクセス、占有word数、戻り値を照合する | offset表は連続配置規則と一致する。幅はWASM型から導出し、各localの値と隣接境界が保たれる | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
@@ -251,7 +250,7 @@ Native低位ABI入口も即値を実行時にデコードしない。即値を�
 | 要求・対象 | 独立した期待値と観測 |
 | :--- | :--- |
 | TEST-INTP-01の参照handler | 論理引数の名前と順序を比較し、handler結果と実行境界が具体的な`UNREACHABLE`を報告することを確認する。ネイティブ CPSのTEST-INTP-02の証拠へ読み替えない |
-| TEST-INTP-72の静的制御表 | void、i32、i64のblock終端とアリティ、および疎なlookupの固定容量cacheを比較する。Nativeのdense per-byte control mapがないことを確認する。TEST-INTP-04のJIT復帰経路へ紐付けない |
+| TEST-INTP-72 の静的遷移先 | 入力 WASM の命令配置からループ先頭、条件の各遷移先、対応する `end` の直後を求める。結果なし・i32・i64 の各例で遷移先と結果語数を照合する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) で分岐、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) で逐次ループ進入を確認する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.block_entry` は解決済みの番号を前提に入口の PC と注釈位置を示す。実行時の制御フレーム、命令列の再走査、バイトごとの制御表が不要なことは実装ごとにコードで確認する |
 | TEST-INTP-73の混在幅フレーム | 混在型のローカルオフセット表とWASM型、引数の生ワード数、フレームのワード数と関数結果42を比較する |
 | ラベルアリティによる広幅結果の保存 | i64、f32、f64のblockからの分岐結果42、1.5、2.5を比較する。関数呼出し記述子の分離を扱うTEST-INTP-18の証拠へ読み替えない |
 | TEST-INTP-18, TEST-INTP-75の記述子とlocal領域 | TS では 1 語の両番号、参照先の同一性と基点を照合する。Native の物理サイズと配置は対象 ABI のビルドで確認する |

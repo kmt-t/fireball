@@ -1506,8 +1506,8 @@ test("TEST-DBG-35: check edited PC and SP before consuming drop/select in root a
   }
 });
 
-test("TEST-DBG-36: global.set checks the edited SP before changing either word", () => {
-  const sys = createSystem({ mode: "debug" });
+for (const maxGlobals of [4096, 4097]) test(`TEST-DBG-36: global.set checks edited SP (limit ${maxGlobals})`, () => {
+  const sys = createSystem({ mode: "debug", config: { maxGlobals } });
   const wasm = emitWasmModule({
     types: [{ params: [], results: [] }],
     globals: [{ valType: VALTYPE_I64, mutable: true, initValue: 7n }],
@@ -1522,6 +1522,7 @@ test("TEST-DBG-36: global.set checks the edited SP before changing either word",
   send("P1=01000000", "OK");
   const ctx = sys.vsoc.currentExecContext!;
   const { ip, rel, operand_stack_pointer: sp } = ctx;
+  assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel)], maxGlobals === 4096 ? [0xa0, 0] : [0xa0, 0, 0]);
   const words = ctx.operandStackWords.slice();
   const out = sys.vsoc.stepInstruction();
   assert.ok(out?.kind === "trap");

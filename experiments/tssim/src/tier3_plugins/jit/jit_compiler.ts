@@ -2,7 +2,9 @@ import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/w
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
   DIRECT_BRANCH_BYTES,
-  localWordOffset,
+  isLocalAccess,
+  slotIndex,
+  type SlotLayout,
   isHeaderlessRpnOpcode,
   readAnnU16,
   stepAnnotationCursor,
@@ -886,6 +888,7 @@ function rpnStartOffsetForOp(enableRpn: boolean, opcode: number, pool: Uint8Arra
 }
 
 interface ScanCursorCtx {
+  readonly slots: SlotLayout;
   readonly codeBytes: Uint8Array;
   readonly pool: Uint8Array;
   readonly wordToLocal: Int16Array;
@@ -936,7 +939,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   // Reject calls and br_table before the common scanner, which requires its block end.
   if (!isDirectOrApiOpcode(opcode)) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
   const blockEnd = opcode === OP.IF ? afterBlockType(sc.codeBytes, ip + 1) : null;
-  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, blockEnd);
+  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, blockEnd, sc.slots);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
   const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.blockKinds, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
   if (errCode !== null) return { nextIp: ip, nextRel: rel, error: errCode };
@@ -944,6 +947,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
 }
 
 function scanTraceFromAnnotations(
+  slots: SlotLayout,
   codeBytes: Uint8Array,
   body: FunctionBody,
   startRelHint: number,
@@ -963,7 +967,7 @@ function scanTraceFromAnnotations(
   let pending = 0;
   const flush = (): void => { if (instrument) emitRawCounterFlush(builder, layout, pending); pending = 0; };
   const sc: ScanCursorCtx = {
-    codeBytes, pool, wordToLocal: buildWordToLocal(body), blockKinds: [], globalTypes,
+    slots, codeBytes, pool, wordToLocal: buildWordToLocal(body), blockKinds: [], globalTypes,
     readers: makeCodeReaders(codeBytes, endPc), builder, layout, flush,
     countInsn: () => { staticCount += 1; pending += 1; }, rpnStats, endPc, enableRpn,
   };
@@ -1417,7 +1421,7 @@ function buildTraceArtifact(
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
 
   const scan = (layout: GlobalLayout, inst: boolean): Result<TraceScanResult, CompileError> =>
-    scanTraceFromAnnotations(codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc, globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn);
+    scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc, globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn);
 
   const plainLayout = makeGlobalLayout(slotId, localTypes, false);
   const plainRes = scan(plainLayout, false);
@@ -1855,14 +1859,15 @@ function applyRpnPoolToTypeStack(
   return false;
 }
 
-function readPlainImm0(pool: Uint8Array, opcode: number, rel: number): number {
-  if (opcode === OP.LOCAL_GET || opcode === OP.LOCAL_SET || opcode === OP.LOCAL_TEE) return localWordOffset(pool[rel]!, pool[rel + 1]!);
-  if (opcode === OP.GLOBAL_GET || opcode === OP.GLOBAL_SET) return readAnnU16(pool, rel + 1);
+function readPlainImm0(slots: SlotLayout, pool: Uint8Array, opcode: number, rel: number): number {
+  if (isLocalAccess(opcode)) return slotIndex(pool, rel, slots.local);
+  if (opcode === OP.GLOBAL_GET || opcode === OP.GLOBAL_SET) return slotIndex(pool, rel, slots.global);
   if (opcode === OP.PREFIX_FC) return pool[rel + 1]!;
   return 0;
 }
 
 function applyPlainPoolOpType(
+  slots: SlotLayout,
   body: FunctionBody,
   pool: Uint8Array,
   opcode: number,
@@ -1872,8 +1877,8 @@ function applyPlainPoolOpType(
   getWordToLocal: () => Int16Array,
 ): boolean {
   if (isStraightLineDisallowed(opcode)) return false;
-  let imm0 = readPlainImm0(pool, opcode, rel);
-  if (opcode === OP.LOCAL_GET || opcode === OP.LOCAL_SET || opcode === OP.LOCAL_TEE) {
+  let imm0 = readPlainImm0(slots, pool, opcode, rel);
+  if (isLocalAccess(opcode)) {
     const li = getWordToLocal()[imm0];
     if (li === undefined || li < 0) return false;
     imm0 = li;
@@ -1925,7 +1930,7 @@ export function planBasicBlockTrace(
   while (ip < block.endPc && rel <= pool.byteLength) {
     const opcode = codeBytes[ip]!;
     if (isEntryHeaderOp(emittedCount, opcode, allowLoopPrefix)) {
-      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc);
+      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc, mod.slots);
       bodyStartPc = step.nextIp; bodyEndPc = step.nextIp; ip = step.nextIp; rel = step.nextRel;
       continue;
     }
@@ -1938,8 +1943,8 @@ export function planBasicBlockTrace(
       const info = peekRpnExprInfo(pool, rpnStart);
       bodyEndPc = ip + info.codeBytes - 1; ip += info.codeBytes; rel = info.nextRel;
     } else {
-      if (!applyPlainPoolOpType(body, pool, opcode, rel, globalTypes, typeStack, getWordToLocal)) return null;
-      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc);
+      if (!applyPlainPoolOpType(mod.slots, body, pool, opcode, rel, globalTypes, typeStack, getWordToLocal)) return null;
+      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc, mod.slots);
       bodyEndPc = step.nextIp - 1; ip = step.nextIp; rel = step.nextRel;
     }
     stackWords = typeStack.reduce((acc, vt) => acc + valTypeWords(vt), 0);
@@ -1965,7 +1970,7 @@ export function compileBasicBlockTrace(
   let startIp = block.headPc;
   let startRel = block.entryRel;
   while (startIp < plan.bodyStartPc) {
-    const step = stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, startIp, startRel, enableRpn, block.endPc);
+    const step = stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, startIp, startRel, enableRpn, block.endPc, mod.slots);
     startIp = step.nextIp;
     startRel = step.nextRel;
   }

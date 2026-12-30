@@ -148,7 +148,7 @@ flowchart TD
 - `0xFC 0..7` の飽和型浮動小数点→整数変換 **全 8 種**（符号 `0x37`）。
 - 1 語/2 語幅の `local.set` / `local.tee`（式の終端となる場合に限る）。
 
-純粋な転送（演算命令を 1 つも含まない `local.get` / `*.const` / `local.set` 単独）は統計上の RPN 式件数には含めない。ただし RPN 有効時は `has_rpn` 分岐を無くすため、単独の `local.get` / `*.const` / 数値命令を `[PUSH_* / OP, END_STACK, width]` の 1 要素 RPN として格納し、`local.set` / `local.tee` は[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の固定 2 B 注釈として実行する。
+純粋な転送（演算命令を 1 つも含まない `local.get` / `*.const` / `local.set` 単独）は統計上の RPN 式件数には含めない。ただし RPN 有効時は `has_rpn` 分岐を無くすため、単独の `local.get` / `*.const` / 数値命令を `[PUSH_* / OP, END_STACK, width]` の 1 要素 RPN として格納し、`local.set` / `local.tee` は[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の構成ごとに長さを固定した注釈として実行する。
 
 #### 被演算子供給元と保留規則
 

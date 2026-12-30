@@ -47,7 +47,13 @@ test("TEST-LOAD-65: bound parameters and declared locals before packing either a
     assert.equal(fn.localOffsets[1023], 2046);
     if (!enableRpn) assert.deepEqual([...fn.annotationPool.slice(0, 2)], [0xdf, 0xfe]);
     assert.ok(!loadWasmModule(boundary, undefined, { ...limits, maxLocals: 959 }).ok);
-    assert.ok(!loadWasmModule(emit(0), undefined, { ...limits, maxLocals: 961 }).ok);
+    const extended = loadWasmModule(emit(64, 8128), undefined, { ...limits, maxLocals: 8128 });
+    assert.ok(extended.ok);
+    const last = extended.value.functions[0]!;
+    assert.equal(last.localSlotCount, 16384);
+    assert.equal(last.localOffsets[8191], 16382);
+    if (!enableRpn) assert.deepEqual([...last.annotationPool.slice(0, 3)], [0xd8, 0xfe, 0x3f]);
+    assert.ok(!loadWasmModule(emit(0), undefined, { ...limits, maxLocals: 8129 }).ok);
   }
 });
 

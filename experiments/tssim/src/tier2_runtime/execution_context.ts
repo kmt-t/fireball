@@ -464,6 +464,7 @@ export class ExecutionContext {
       body.endPc,
       body.entryBlockIndex,
       body.enableRpn,
+      this.mod.slots,
     );
     if (!found) return false;
     this.ip = pc;

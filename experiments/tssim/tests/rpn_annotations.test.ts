@@ -494,7 +494,7 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       const ip = mod.functions[0]!.startPc + 4; // block + local.get
       const block = mod.blocks[mod.functions[0]!.entryBlockIndex]!;
       assert.equal(block.endPc, ip + table.length);
-      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn, block.endPc),
+      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn, block.endPc, mod.slots),
         { nextIp: ip + table.length, nextRel: start + bytes, isRpn: false });
       assert.equal(sys.vsoc.prepareExport("run", [0]), null);
       const ctx = sys.vsoc.currentExecContext!;

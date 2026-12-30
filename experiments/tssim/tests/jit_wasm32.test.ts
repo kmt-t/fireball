@@ -1910,7 +1910,7 @@ test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createS
   qSys.destroy();
 });
 
-test("TEST-INTP-110: global 256 survives annotation encoding and JIT API lowering", () => {
+test("TEST-INTP-110/TEST-JITC-75: global 256 survives annotation encoding and JIT API lowering", () => {
   const wasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     globals: Array.from({ length: 257 }, (_, i) => ({ valType: VALTYPE_I32, mutable: true, initValue: i })),
@@ -1921,13 +1921,17 @@ test("TEST-INTP-110: global 256 survives annotation encoding and JIT API lowerin
   const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
   assert.ok(typeof run === "function");
   const expected = run(10);
-  for (const mode of ["interpreter", "jit"] as const) {
-    for (const enableRpn of [false, true]) {
+  for (const maxGlobals of [4096, 4097]) for (const maxLocals of [960, 961]) {
+    for (const mode of ["interpreter", "jit"] as const) for (const enableRpn of [false, true]) {
       const sys = createSystem({ mode, enableRpn, configPath: new URL("../config/core_spec.json", import.meta.url).pathname,
-        config: { jitHotThreshold: 2 } });
+        config: { jitHotThreshold: 2, maxGlobals, maxLocals, maxFunctionArguments: 64 } });
       const loaded = sys.vsoc.load(wasm);
       assert.ok(loaded.ok);
-      assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(1, 4)], [3, 0, 1]);
+      const { slots } = loaded.value;
+      const global = maxGlobals === 4096 ? [0x31, 0] : [0x30, 0, 1];
+      assert.equal(slots.local.bytes, maxLocals === 960 ? 2 : 3);
+      assert.equal(slots.global.bytes, global.length);
+      assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(1, 1 + global.length)], global);
       assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [expected] });
       assert.equal(sys.vsoc.currentExecContext!.globals[0], 0);
       if (mode === "jit") assert.ok(sys.jit!.stats.apiCalls > 0);

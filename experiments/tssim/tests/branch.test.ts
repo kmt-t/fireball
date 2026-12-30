@@ -73,7 +73,7 @@ test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else 
         assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + 2)],
           [2, 0]);
         assert.deepEqual(stepAnnotationCursor(loaded.value.bytes, loaded.value.codeSectionOffset, ctx.currentFuncBody.annotationPool,
-          ctx.ip, rel, enableRpn, ctx.current_block!.endPc),
+          ctx.ip, rel, enableRpn, ctx.current_block!.endPc, loaded.value.slots),
           { nextIp: ctx.ip + 1 + bt.length, nextRel: rel + 2, isRpn: false });
         assert.equal(v.stepInstruction(), null);
         assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
@@ -400,7 +400,7 @@ test("TEST-INTP-111: direct branches encode three bytes regardless of depth LEB 
         assert.equal(ctx.ip, ip);
         const rel = ctx.rel;
         assert.deepEqual([...pool.slice(rel, rel + 3)], [255, 255, 2]);
-        assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, rel, enableRpn, block.endPc),
+        assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, rel, enableRpn, block.endPc, mod.slots),
           { nextIp: end, nextRel: rel + 3, isRpn: false });
         if (op === OP.BR_IF && !flag) {
           assert.equal(sys.vsoc.stepInstruction(), null);

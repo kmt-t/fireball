@@ -87,6 +87,8 @@ export function isHeaderlessRpnOpcode(opcode: number): boolean {
 }
 
 class FlatWriter {
+  readonly slots: SlotLayout;
+  constructor(slots: SlotLayout) { this.slots = slots; }
   private readonly buf: number[] = [];
   get length(): number { return this.buf.length; }
   u8(v: number): void { this.buf.push(v & 0xff); }
@@ -121,19 +123,61 @@ function writeTarget(w: FlatWriter, edge: RawBranchEdge): void {
   w.u16(edge.isFuncReturn ? BLOCK_INDEX_NONE : edge.targetBlockIndex);
 }
 
-// Plain local: 1 | wide | code length (3) | high offset (3), then low offset.
-// The marker separates local.get from MAC tags even with RPN disabled.
-function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean, width: number): void {
-  w.u8(0x80 | (isW2 ? 0x40 : 0) | (width << 3) | (wordOff >>> 8));
-  w.u8(wordOff & 0xff);
+// Select once per configuration, independently of the actual module contents.
+// The first byte always holds the code width and wide flag. Short records use
+// its spare bits for the high index; long records put the high byte after low.
+interface SlotFormat {
+  readonly bytes: 2 | 3;
+  readonly highAt: 0 | 2;
+  readonly highMask: number;
+  readonly write: (w: FlatWriter, header: number, index: number) => void;
 }
 
-export function localWordOffset(header: number, low: number): number {
-  return ((header & 7) << 8) | low;
+export interface SlotLayout {
+  readonly local: SlotFormat;
+  readonly global: SlotFormat;
+}
+
+const longSlot: SlotFormat = {
+  bytes: 3, highAt: 2, highMask: 0xff,
+  write(w, header, index) { w.u8(header); w.u16(index); },
+};
+
+function shortSlot(bits: number): SlotFormat {
+  return {
+    bytes: 2, highAt: 0, highMask: (1 << bits) - 1,
+    write(w, header, index) { w.u8(header | (index >>> 8)); w.u8(index); },
+  };
+}
+
+// Three width bits, one wide flag, and a marker only for locals (MAC).
+const shortGlobal = shortSlot(8 - 3 - 1);
+const shortLocal = shortSlot(8 - 3 - 1 - 1);
+const layouts: readonly SlotLayout[] = [
+  { local: shortLocal, global: shortGlobal }, { local: longSlot, global: shortGlobal },
+  { local: shortLocal, global: longSlot }, { local: longSlot, global: longSlot },
+];
+
+export function slotLayout(maxLocals: number, maxArgs: number, maxGlobals: number): SlotLayout {
+  const local = 2 * (maxLocals + maxArgs) > (shortLocal.highMask + 1) * 256;
+  const global = maxGlobals > (shortGlobal.highMask + 1) * 256;
+  return layouts[Number(local) + 2 * Number(global)]!;
+}
+
+export function isLocalAccess(op: number): boolean {
+  return op === OP.LOCAL_GET || op === OP.LOCAL_SET || op === OP.LOCAL_TEE;
+}
+
+export function slotIndex(pool: Uint8Array, rel: number, format: SlotFormat): number {
+  return ((pool[rel + format.highAt]! & format.highMask) << 8) | pool[rel + 1]!;
 }
 
 export function localCodeWidth(header: number): number {
   return (header >>> 3) & 7;
+}
+
+export function globalCodeWidth(header: number): number {
+  return (header >>> 4) & 7;
 }
 
 const ZERO_ANN_MASK: Uint8Array = (() => {
@@ -182,12 +226,16 @@ function writePlainControlOp(w: FlatWriter, op: RawBuildOp): boolean {
 
 function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly ValType[], localOffsets: Uint16Array): boolean {
   if (op.opcode === OP.DROP || op.opcode === OP.SELECT) { w.u8(op.imm0); return true; }
-  if (op.opcode === OP.LOCAL_GET || op.opcode === OP.LOCAL_SET || op.opcode === OP.LOCAL_TEE) {
+  if (isLocalAccess(op.opcode)) {
     const vt = localTypes[op.imm0]!;
-    writePackedLocalSlot(w, localOffsets[op.imm0]!, vt === VALTYPE_I64 || vt === VALTYPE_F64, op.width);
+    const wide = vt === VALTYPE_I64 || vt === VALTYPE_F64;
+    w.slots.local.write(w, 0x80 | (wide ? 0x40 : 0) | (op.width << 3), localOffsets[op.imm0]!);
     return true;
   }
-  if (op.opcode === OP.GLOBAL_GET || op.opcode === OP.GLOBAL_SET) { w.u8(op.width); w.u16(op.imm0); return true; }
+  if (op.opcode === OP.GLOBAL_GET || op.opcode === OP.GLOBAL_SET) {
+    w.slots.global.write(w, (op.imm1 === 2 ? 0x80 : 0) | (op.width << 4), op.imm0);
+    return true;
+  }
   if (op.opcode === OP.I32_CONST) { w.u8(op.width); w.u32(op.imm0 | 0); return true; }
   if (op.opcode === OP.I64_CONST) { w.u8(op.width); w.u64(op.immBig); return true; }
   return false;
@@ -330,9 +378,10 @@ export function encodeFunctionAnnotations(
   maxValueStack: number,
   enableRpn: boolean,
   maxPoolBytes: number,
+  slots: SlotLayout,
   mode: FloatMode = "strict",
 ): EncodedFunctionAnnotations {
-  const w = new FlatWriter();
+  const w = new FlatWriter(slots);
   const blockHeads: number[] = [];
   for (let bi = funcBlockStart; bi < blocks.length; bi += 1) blockHeads.push(blocks[bi]!.headPc);
   const remap = new Int32Array(rawOps.length + 1);
@@ -384,7 +433,6 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
-  PLAIN_FIXED_REL[OP.GLOBAL_GET] = PLAIN_FIXED_REL[OP.GLOBAL_SET] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
   PLAIN_FIXED_REL[OP.I64_CONST] = 9;
@@ -410,6 +458,7 @@ export function stepAnnotationCursor(
   rel: number,
   enableRpn: boolean,
   blockEndPc: number | null,
+  slots: SlotLayout,
 ): { readonly nextIp: number; readonly nextRel: number; readonly isRpn: boolean } {
   const op = codeBytes[codeOff + ip]!;
   if ((enableRpn && HEADERLESS_RPN_MASK[op] === 1) || (op === OP.LOCAL_GET && isMac(pool[rel]!))) {
@@ -420,8 +469,11 @@ export function stepAnnotationCursor(
     const info = peekRpnExprInfo(pool, rel + 2);
     return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
   }
-  if (op === OP.LOCAL_GET || op === OP.LOCAL_SET || op === OP.LOCAL_TEE) {
-    return { nextIp: ip + localCodeWidth(pool[rel]!), nextRel: rel + 2, isRpn: false };
+  if (isLocalAccess(op)) {
+    return { nextIp: ip + localCodeWidth(pool[rel]!), nextRel: rel + slots.local.bytes, isRpn: false };
+  }
+  if (op === OP.GLOBAL_GET || op === OP.GLOBAL_SET) {
+    return { nextIp: ip + globalCodeWidth(pool[rel]!), nextRel: rel + slots.global.bytes, isRpn: false };
   }
   const fixedRel = PLAIN_FIXED_REL[op]!;
   if (fixedRel >= 0) {
@@ -459,6 +511,7 @@ export function resolveBlockAndRelForPc(
   funcEndPc: number,
   startBlockIdx: number,
   enableRpn: boolean,
+  slots: SlotLayout,
 ): { readonly blockIdx: number; readonly rel: number } | null {
   if (targetPc < funcStartPc || targetPc >= funcEndPc) return null;
   let chosen = startBlockIdx;
@@ -471,7 +524,7 @@ export function resolveBlockAndRelForPc(
   let ip = blocks[chosen]!.headPc;
   let rel = blocks[chosen]!.entryRel;
   while (ip < targetPc && rel <= pool.byteLength) {
-    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn, blocks[chosen]!.endPc);
+    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn, blocks[chosen]!.endPc, slots);
     if (next.nextIp <= ip) break;
     ip = next.nextIp;
     rel = next.nextRel;

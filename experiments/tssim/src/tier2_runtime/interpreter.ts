@@ -59,7 +59,8 @@ import type { HostCallBridge } from "./syscall.ts";
 import type { MemoryTrap } from "./vmmio.ts";
 import {
   localCodeWidth,
-  localWordOffset,
+  slotIndex,
+  globalCodeWidth,
   readAnnI32,
   readAnnI64,
   readAnnU16,
@@ -361,9 +362,10 @@ const pushLocalWords = (ctx: ExecutionContext, wordOff: number, isW2: boolean): 
 const handleLocalGetPlain: OpcodeHandler = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const header = p[ctx.rel]!;
-  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  const format = ctx.mod.slots.local;
+  const offset = slotIndex(p, ctx.rel, format);
   pushLocalWords(ctx, offset, (header & 0x40) !== 0);
-  ctx.rel += 2;
+  ctx.rel += format.bytes;
   ctx.ip += localCodeWidth(header);
   return null;
 };
@@ -372,7 +374,8 @@ HANDLER_TABLE[OP.LOCAL_GET] = handleLocalGetPlain;
 HANDLER_TABLE[OP.LOCAL_SET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const header = p[ctx.rel]!;
-  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  const format = ctx.mod.slots.local;
+  const offset = slotIndex(p, ctx.rel, format);
   const isW2 = (header & 0x40) !== 0;
   const words = isW2 ? 2 : 1;
   ensureOperandWords(ctx, words, ctx.ip);
@@ -380,14 +383,15 @@ HANDLER_TABLE[OP.LOCAL_SET] = (_interp, ctx) => {
   const base = ctx.current_local_base + offset;
   ctx.localStackWords[base] = ctx.operandStackWords[ctx.operand_stack_pointer] ?? 0;
   if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[ctx.operand_stack_pointer + 1] ?? 0;
-  ctx.rel += 2;
+  ctx.rel += format.bytes;
   ctx.ip += localCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.LOCAL_TEE] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const header = p[ctx.rel]!;
-  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  const format = ctx.mod.slots.local;
+  const offset = slotIndex(p, ctx.rel, format);
   const isW2 = (header & 0x40) !== 0;
   const words = isW2 ? 2 : 1;
   ensureOperandWords(ctx, words, ctx.ip);
@@ -395,29 +399,30 @@ HANDLER_TABLE[OP.LOCAL_TEE] = (_interp, ctx) => {
   const base = ctx.current_local_base + offset;
   ctx.localStackWords[base] = ctx.operandStackWords[src] ?? 0;
   if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[src + 1] ?? 0;
-  ctx.rel += 2;
+  ctx.rel += format.bytes;
   ctx.ip += localCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.GLOBAL_GET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const idx = readAnnU16(p, ctx.rel + 1);
+  const header = p[ctx.rel]!;
+  const format = ctx.mod.slots.global;
+  const idx = slotIndex(p, ctx.rel, format);
   const v = ctx.globals[idx]!;
   if (typeof v === "bigint") ctx.pushI64(v);
   else ctx.pushWord(v);
-  ctx.rel += 3;
-  ctx.ip += width;
+  ctx.rel += format.bytes;
+  ctx.ip += globalCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.GLOBAL_SET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const idx = readAnnU16(p, ctx.rel + 1);
-  const def = ctx.mod.globals[idx]!;
-  ctx.globals[idx] = valTypeWords(def.valType) === 2 ? ctx.popI64() : ctx.popWord();
-  ctx.rel += 3;
-  ctx.ip += width;
+  const header = p[ctx.rel]!;
+  const format = ctx.mod.slots.global;
+  const idx = slotIndex(p, ctx.rel, format);
+  ctx.globals[idx] = (header & 0x80) !== 0 ? ctx.popI64() : ctx.popWord();
+  ctx.rel += format.bytes;
+  ctx.ip += globalCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.MEMORY_SIZE] = (_interp, ctx) => { ctx.pushI32(ctx.memory.pageCount); ctx.ip += 2; return null; };
@@ -820,8 +825,7 @@ export class WasmInterpreter {
     const op = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
     let required: number;
     if (op === OP.GLOBAL_SET) {
-      const idx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1);
-      required = valTypeWords(ctx.mod.globals[idx]!.valType);
+      required = (ctx.currentFuncBody.annotationPool[ctx.rel]! & 0x80) !== 0 ? 2 : 1;
     } else if (op === OP.DROP || op === OP.SELECT) {
       const width = ctx.currentFuncBody.annotationPool[ctx.rel]!;
       required = op === OP.DROP ? width : 2 * width + 1;

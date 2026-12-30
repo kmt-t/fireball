@@ -32,7 +32,7 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 
 `drop` と `select` は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の 1 バイト注釈から値幅 w（1 または 2 語）を読み、通常構成ではスタック不足を再検査しない。`drop` は SP を w 語下げる。`select` は最上位の条件語がゼロなら第 2 候補の先頭語を第 1 候補の位置へコピーし、w が 2 のときだけ次の語もコピーする。非ゼロならコピーしない。どちらも SP を w + 1 語下げる。
 
-デバッグ構成では PC や SP の変更後も実行できるため、各命令の実行直前に現在のフレーム基点からの残存語数を確認する。`drop` は w 語、`select` は 2w + 1 語に満たなければ PC・注釈位置・SP・オペランドを変更せずトラップする。`global.set` も定義の語幅に満たなければ、同じ状態とグローバル値を保持してトラップする。この検査はデバッグフックを呼ばない子モジュールにも適用する。
+デバッグ構成では PC や SP の変更後も実行できるため、各命令の実行直前に現在のフレーム基点からの残存語数を確認する。`drop` は w 語、`select` は 2w + 1 語に満たなければ PC・注釈位置・SP・オペランドを変更せずトラップする。`global.set` も注釈の値幅フラグから得た語数に満たなければ、同じ状態とグローバル値を保持してトラップする。この検査はデバッグフックを呼ばない子モジュールにも適用する。
 
 <!-- traceability: {META_3TierSeparation} -->
 本コンポーネントは **Tier 2 Runtime** に属する。WASM バイトコードの逐次実行とRuntimeの実行境界を担当する。Tier 3 JIT拡張は選択可能なプラグインとして接続し、固定長トレース記述子を介して共有実行コンテキスト上で協調する。
@@ -194,7 +194,7 @@ PCはモジュール内の座標であり、異なるモジュール間では同
 
 `local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。トレース末尾の未実行の呼出しは、トレースから戻った JIT ハンドラが同じ呼出しハンドラへ末尾継続して処理する。復帰時は保存した 2 番号から関数のメタデータと復帰先の BasicBlock を取得し、共通の進入処理から呼出し元を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、ホスト呼び出しの完了（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）後に呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
 
-`global.get` と `global.set` は Loader が解決した番号で当該モジュールの値配列を直接参照する。実行時に番号と可変性を再検査しない。通常の `global.set` は定義の型に従い 1 語または 2 語を取り出し、入力不足を再検査しない。
+`global.get` と `global.set` は Loader が解決した番号で当該モジュールの値配列を直接参照する。実行時に番号と可変性を再検査しない。通常の `global.set` は注釈の値幅フラグに従い 1 語または 2 語を取り出し、入力不足を再検査しない。
 
 値スタックは型タグを持たない32ビットワード列とし、型は各命令の操作側で解釈する（{UntypedWordStack}）。 <!-- definition: {UntypedWordStack} -->
 
@@ -610,7 +610,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 `GlobalSlot.count_fits` は import と定義の合計件数がヘッダに収まることを示す。`resolved` は構成上限と参照解決の成功から注釈番号と元の番号の一致、範囲内の参照、書込み時の可変性を導く。`initial_value` は値配列の初期化が同じ番号を保つことを示す。`set_height` は型付き入力について `StackOp.drop_height` を再利用する（FORMAL-INTP-26）。
 
-`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、全ローカルの開始位置が 11 ビットで表せることを導く。2 語値の後半も範囲内にある。`Tier2.frame_local_record` はその配置と 1〜5 B の番号の符号長から、非融合の 2 B 注釈が元命令幅・値幅フラグ・語位置を保存し、積和タグの範囲外にあることを示す。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
+`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、各ローカルの開始位置が構成上の最大語数未満であることを導く。2 語値の後半も範囲内にある。`Tier2.frame_local_record` はその配置と 1〜5 B の番号の符号長から、構成で選んだ非融合の注釈が元命令幅・値幅フラグ・語位置を保存し、積和タグの範囲外にあることを示す。`Tier2.SlotRecord.minimal` は 2 B と 3 B のうち必要件数を表せる短い方を選ぶことを示し、`roundtrip` は両形式での復元を示す。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
 
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 

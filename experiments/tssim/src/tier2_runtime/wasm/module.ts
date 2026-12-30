@@ -7,7 +7,7 @@ import {
 } from "../../tier1_core/containers.ts";
 import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
-import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
+import { encodeFunctionAnnotations, slotLayout, type SlotLayout, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
 import { ByteCursor, WasmDecodeError, WasmRepresentationError } from "./leb128.ts";
 import {
@@ -123,6 +123,7 @@ export interface ModuleArenaLayout {
 }
 
 export interface WasmModuleView {
+  readonly slots: SlotLayout;
   // First publication slot in this runtime. Aliases retain the original ID.
   moduleId: number;
   readonly bytes: Uint8Array;
@@ -694,11 +695,12 @@ function analyzeFunctionBody(
         break;
       case OP.GLOBAL_GET:
       case OP.GLOBAL_SET: {
-        // Resolve the original u32 before emitting the u16 annotation.
+        // Resolve the original u32 before packing the configured annotation.
         imm0 = cursor.readU32();
         const slot = globals[imm0];
         if (!slot) throw new WasmDecodeError("Global index out of range", pc);
         const width = valTypeWords(slot.valType);
+        imm1 = width;
         if (opcode === OP.GLOBAL_GET) {
           pushW(width);
         } else {
@@ -975,6 +977,7 @@ export function loadWasmModule(
     const typesOffset = arenaReserve(arena, counts.typeCount * ARENA_FUNC_TYPE_BYTES, 4);
     const importsOffset = arenaReserve(arena, counts.importCount * ARENA_IMPORT_BYTES, 4);
     const funcTypeIndicesOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_TYPE_IDX_BYTES, 2);
+    const slots = slotLayout(maxLocals, maxArgs, maxGlobals);
     const globalsOffset = arenaReserve(arena, counts.globalCount * ARENA_GLOBAL_BYTES, 4);
     const exportsOffset = arenaReserve(arena, counts.exportCount * ARENA_EXPORT_BYTES, 4);
     const functionsOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_BYTES, 4);
@@ -1296,6 +1299,7 @@ export function loadWasmModule(
               limits?.maxValueStack ?? 64,
               limits?.enableRpn !== false,
               poolLimit,
+              slots,
               floatMode,
             );
             functions[functionsLen++] = {
@@ -1468,6 +1472,7 @@ export function loadWasmModule(
       exportsMemory,
       memoryLimits,
       globals,
+      slots,
       exports,
       exportIndex,
       importIndex,

@@ -996,6 +996,50 @@ theorem select_result (live a b : List Word32) (cond : Word32) (t : ValType)
 
 end StackOp
 
+namespace SlotRecord
+
+/-- The capacity is exclusive, including at powers of two. The local marker
+    takes one of the four bits available after the width and wide flag. -/
+def radix (isLocal : Bool) : Nat := 2 ^ (8 - 3 - 1 - isLocal.toNat)
+
+def compact (isLocal : Bool) (capacity : Nat) : Bool :=
+  decide (capacity ≤ radix isLocal * 256)
+
+def length (isLocal : Bool) (capacity : Nat) : Nat :=
+  if compact isLocal capacity then 2 else 3
+
+theorem minimal (isLocal : Bool) (capacity : Nat) (valid : capacity ≤ 65536) :
+    let n := length isLocal capacity
+    capacity ≤ (if n = 2 then radix isLocal * 256 else 65536) ∧
+      (n = 3 → ∃ idx < capacity, radix isLocal * 256 ≤ idx) := by
+  by_cases h : capacity ≤ radix isLocal * 256
+  · simp [length, compact, h]
+  · refine ⟨?_, fun _ => ⟨radix isLocal * 256, by omega, Nat.le_refl _⟩⟩
+    simpa [length, compact, h] using valid
+
+def encode (isLocal : Bool) (capacity idx width : Nat) (wide : Bool) : List UInt8 :=
+  let base := (if isLocal then 128 else 0) + radix isLocal * ((if wide then 8 else 0) + width)
+  if compact isLocal capacity then [UInt8.ofNat (base + idx / 256), UInt8.ofNat idx]
+  else [UInt8.ofNat base, UInt8.ofNat idx, UInt8.ofNat (idx / 256)]
+
+def correct (isLocal : Bool) (capacity idx width : Nat) (wide : Bool) : Prop :=
+  let bytes := encode isLocal capacity idx width wide
+  let tag := bytes[0]!.toNat
+  let high := if compact isLocal capacity then tag % radix isLocal else bytes[2]!.toNat
+  bytes.length = length isLocal capacity ∧ (isLocal = true → 0x57 < tag) ∧
+    ((tag / radix isLocal) / 8 % 2 = 1 ↔ wide = true) ∧
+    tag / radix isLocal % 8 = width ∧ high * 256 + bytes[1]!.toNat = idx
+
+theorem roundtrip (isLocal : Bool) (capacity idx width : Nat) (wide : Bool)
+    (valid : capacity ≤ 65536) (inside : idx < capacity)
+    (short : 2 ≤ width) (long : width ≤ 6) :
+    correct isLocal capacity idx width wide := by
+  by_cases h : capacity ≤ radix isLocal * 256 <;>
+    simp [correct, encode, length, compact, h] <;>
+    cases isLocal <;> cases wide <;> simp [radix] at * <;> omega
+
+end SlotRecord
+
 namespace GlobalSlot
 
 /-- The Loader concatenates imports and definitions in index order.
@@ -1020,20 +1064,20 @@ def resolve (slots : List Slot) (idx : Nat) (write : Bool) : Option Slot := do
 theorem resolved (slots : List Slot) (idx : Nat) (write : Bool) (slot : Slot)
     (limit : Nat) (cfg : limit ≤ 65535) (count : slots.length ≤ limit)
     (ok : resolve slots idx write = some slot) :
-    let decoded := (BitVec.ofNat 16 idx).toNat
-    decoded = idx ∧ decoded < slots.length ∧ slots[decoded]? = some slot ∧
-      (write = true → slot.writable = true) := by
+    idx < slots.length ∧ slots[idx]? = some slot ∧ (write = true → slot.writable = true) ∧
+      ∀ leb : Nat, 1 ≤ leb → leb ≤ 5 →
+        SlotRecord.correct false limit idx (1 + leb) (decide (valTypeWords slot.ty = 2)) := by
   unfold resolve at ok
   cases found : slots[idx]? with
   | none => simp [found] at ok
   | some defn =>
     have inside := (List.getElem?_eq_some_iff.mp found).choose
-    have exactIdx : (BitVec.ofNat 16 idx).toNat = idx := by
-      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
-      omega
-    simp only [exactIdx, inside, found, Option.some.injEq, true_and]
-    cases write <;> cases hw : defn.writable <;> simp [found, hw] at ok ⊢ <;>
-      subst slot <;> simp_all
+    have legal : defn = slot ∧ (write = true → slot.writable = true) := by
+      cases write <;> cases hw : defn.writable <;> simp [found, hw] at ok ⊢ <;>
+        subst slot <;> simp_all
+    refine ⟨inside, congrArg some legal.1, legal.2, ?_⟩
+    intro leb lo hi
+    apply SlotRecord.roundtrip <;> omega
 
 /-- A module instance starts with one value for every resolved slot. -/
 theorem initial_value {α : Type} (slots : List Slot) (init : Slot → α)
@@ -1116,10 +1160,10 @@ theorem packOffsetsAux_extent (cursor : Nat) (ts : List ValType) :
 /-- TEST-CFG-18, TEST-LOAD-65. The configuration bounds the whole frame,
     including the second word of the last wide local, before narrowing. -/
 theorem packed_local_fits (args locals : List ValType) (maxArgs maxLocals : Nat)
-    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 11)
     (params : args.length ≤ maxArgs) (decls : locals.length ≤ maxLocals) :
     let layout := packOffsetsAux 0 (args ++ locals)
-    layout.2 ≤ 2 ^ 11 ∧ ∀ r ∈ layout.1, r.1 < 2 ^ 11 ∧ r.1 + r.2 ≤ 2 ^ 11 := by
+    let capacity := 2 * (maxLocals + maxArgs)
+    layout.2 ≤ capacity ∧ ∀ r ∈ layout.1, r.1 < capacity ∧ r.1 + r.2 ≤ capacity := by
   obtain ⟨bound, slots⟩ := packOffsetsAux_extent 0 (args ++ locals)
   rw [List.length_append] at bound
   refine ⟨by omega, ?_⟩
@@ -1127,32 +1171,14 @@ theorem packed_local_fits (args locals : List ValType) (maxArgs maxLocals : Nat)
   obtain ⟨pos, last⟩ := slots r hr
   omega
 
-/-- Plain local annotation. Byte 0 carries a non-MAC marker, the wide flag,
-    instruction length and high three offset bits. Byte 1 carries the low eight. -/
-def localRecord (off width : Nat) (wide : Bool) : UInt8 × UInt8 :=
-  (UInt8.ofNat (128 + (if wide then 64 else 0) + 8 * width + off / 256), UInt8.ofNat off)
-
-theorem local_record_roundtrip (off width : Nat) (wide : Bool)
-    (fits : off < 2 ^ 11) (short : 2 ≤ width) (long : width ≤ 6) :
-    let record := localRecord off width wide
-    let tag := record.1.toNat
-    128 ≤ tag ∧ (tag / 64 % 2 = 1 ↔ wide = true) ∧ tag / 8 % 8 = width ∧
-      tag % 8 * 256 + record.2.toNat = off := by
-  cases wide <;> simp [localRecord, UInt8.toNat_ofNat'] <;> omega
-
 theorem frame_local_record (args locals : List ValType) (maxArgs maxLocals : Nat)
-    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 11)
+    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 14)
     (params : args.length ≤ maxArgs) (decls : locals.length ≤ maxLocals)
     (r : Nat × Nat) (slot : r ∈ (packOffsetsAux 0 (args ++ locals)).1)
     (leb : Nat) (size : 1 ≤ leb ∧ leb ≤ 5) :
-    let record := localRecord r.1 (1 + leb) (decide (r.2 = 2))
-    let tag := record.1.toNat
-    0x57 < tag ∧ (tag / 64 % 2 = 1 ↔ r.2 = 2) ∧ tag / 8 % 8 = 1 + leb ∧
-      tag % 8 * 256 + record.2.toNat = r.1 := by
-  have fits := (packed_local_fits args locals maxArgs maxLocals cfg params decls).2 r slot
-  obtain ⟨high, flag, width, off⟩ := local_record_roundtrip r.1 (1 + leb)
-    (decide (r.2 = 2)) fits.1 (by omega) (by omega)
-  exact ⟨Nat.lt_of_lt_of_le (by decide : 0x57 < 128) high, by simpa using flag, width, off⟩
+    SlotRecord.correct true (2 * (maxLocals + maxArgs)) r.1 (1 + leb) (decide (r.2 = 2)) := by
+  have fits := (packed_local_fits args locals maxArgs maxLocals params decls).2 r slot
+  exact SlotRecord.roundtrip _ _ _ _ _ (by omega) fits.1 (by omega) (by omega)
 
 /-- Non-vacuity witness: `[i32, i64, f32, f64]` packs tightly into 6 words (`[0, 1, 3, 4]`). -/
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =

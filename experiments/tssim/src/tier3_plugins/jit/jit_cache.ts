@@ -33,7 +33,8 @@ export const API_SLOT_MEM_LOAD = 10;
 export const API_SLOT_MEM_STORE = 11;
 export const API_SLOT_NUMERIC_TRAP = 12;
 export const API_SLOT_BULK_MEMORY = 13;
-export const RUNTIME_API_SLOTS = 14;
+export const API_SLOT_FMA = 14;
+export const RUNTIME_API_SLOTS = 15;
 
 export const POOL_I32_CAP = 8;
 export const POOL_I64_CAP = 4;

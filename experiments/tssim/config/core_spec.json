@@ -1,5 +1,6 @@
 {
   "profileName": "core-spec-host",
+  "floatMode": "strict",
   "features": {
     "enableJit": false,
     "enableDebugger": false,

@@ -79,6 +79,9 @@ flowchart TD
 | メモリストア非終端（`0x36..0x3E`） | `0x41` | WASM opcode（u8）、実効 `mem_offset`（u32 LE）、`ip_delta`（u8）。未使用枠（`PUSH_I32\|0x40`）を再利用 |
 | メモリストア終端（`0x36..0x3E`） | `0x44` | WASM opcode（u8）、実効 `mem_offset`（u32 LE）、`ip_delta`（u8）、`code_bytes`（u8）。未使用枠（`BINOP+0\|0x40`）を再利用 |
 | メモリストア終端・継続 | `0x45` | `0x44` と同じレイアウトで、同一基本ブロック内の後続インライン RPN へ直接遷移する。未使用枠（`BINOP+1\|0x40`）を再利用 |
+| i32 積和 | `0x46..0x47` | a・b・c のフレーム語オフセット（各 u16 LE）、元の 6 命令の合計長 `code_bytes`（u8） |
+| 分離丸め積和 | f32 `0x48..0x4B`、f64 `0x4C..0x4F` | i32 積和と同じ。bit 1 が 1 なら加算の左辺が c |
+| 単一丸め積和 | f32 `0x50..0x53`、f64 `0x54..0x57` | 分離丸め積和と同じ |
 
 `PUSH_I64`（`0x39`）は終端にならないため、128 スロットのうち継続用に使われない `0x79` を短縮形式に割り当てる。評価時は符号を直接ディスパッチする。注釈走査と JIT は継続ビットを除く前に拡張符号を識別する。単独・融合とも復号済みの値で形式を選び、元の符号付き LEB128 の長さを `code_bytes` に反映する。
 
@@ -111,6 +114,11 @@ flowchart TD
 <!-- traceability: {DirectBytecodeExecution} -->
 
 Loader は、基本ブロック内のすべての演算式（RPN 式）を確定し、式先頭の注釈位置（現在の `rel` カーソル）へ直接インライン符号化する（`{RPN_ExpressionEvaluation}`）。 <!-- definition: {RPN_ExpressionEvaluation} -->
+
+**局所積和**　[wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) §4.5 の 2 形を i32・f32・f64 について通常式の最長一致より先に確定し、直前の式はその手前で打ち切る。内部に別の入口がある場合や書込み先が加数と異なる場合は対象外とする。RPN 無効時は FAST の浮動小数点だけを対象とする。i32 は下位 32 ビットを保持し、加算順を共有する。全入力を読んでから c だけを更新するため、a・b・c は同じローカルでもよい。VM 値スタックは変更しない。
+
+1 要素で終端する 8 B の式とし、元の長さは最大 4 × 6 + 2 = 26 B。128 スロット表の非終端二項演算の未使用枠を使い、通常の継続ビットを除く前に識別する。偶数符号で終了し、奇数符号は RPN 有効時だけ同じブロックの後続式へ継続する。走査と実行は `ip` に `code_bytes`、`rel` に 8 を加える。
+
 式は、1 語/2 語幅の `local.get`、`i32.const` / `i64.const` / `f32.const` / `f64.const`、または直前の演算が式外の VM スタック頂に結果を残している場合の数値命令（`0x45..0xC4` / `0xFC 0..7`）で始まる。`has_rpn` フラグや `rpn_ext` オフセットは持たず、これらの命令ハンドラは無条件に現在位置 `rel`（`0xFC` は固定 2B 直後）のインライン RPN 要素列を実行する。覆われた途中・終端命令の注釈レコードは省略し、ROM 上の元バイトコードは書き換えない。
 
 ```mermaid
@@ -203,6 +211,8 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の主張と定理
+
+- **積和**　[Wasm.lean](experiments/lean4/Fireball/Wasm.lean) の `Wasm.Mac` はモード選択、符号の復号、長さ、i32 と STRICT の元命令列との等価性、FAST を含む書込み範囲を扱う。FAST の単一丸めは独立した演算として扱い、具体的な丸めは TEST-RPN-12 で確認する。
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
 - **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子のプログラム順遅延評価、18 種の特化形、汎用数値命令（`0x36`）、飽和変換（`0x37`）、2 語ローカル/定数（`0x38..0x3E`、`0x79`）、`END_TEE`（`0x3F`）、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の `div`/`rem`/`trunc` トラップ発生時は式先頭からのバイト差分 `ip_delta` により元の WASM PC を一意に特定でき、後続命令や終端 `local.set`/`local.tee` を実行しないこと。
@@ -215,7 +225,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Wasm.lean](experiments/lean4/Fireball/Wasm.lean) で本番 C23/C++23 コードの実装に先立って証明する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..11` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
+対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..12` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
 `{Wasm32Only}` および `{WasmFCSubset}` の全 136 演算命令（`0x45..0xC4`・`0xFC 0..7`）、メモリ `load`/`store`（`0x28..0x3E`）、および全定数・ローカル先頭式を本仕様のインライン RPN 符号化対象とする。上位実行系プラグインも演算・メモリ部分は元バイトコードを再復号せず、本仕様のインライン要素列（`0x00..0x3F`・18 種特化形・`0x79`・`0x40`/`0x41`/`0x44`/`0x45`）を直接コンパイル対象とする（コンパイル規則は各実行系プラグイン設計書を正本とする）。状態・バルクメモリ境界命令（`global.get/set`、`memory.copy/fill/size/grow`）は RPN 要素ではなく固定長の通常命令注釈として扱う。

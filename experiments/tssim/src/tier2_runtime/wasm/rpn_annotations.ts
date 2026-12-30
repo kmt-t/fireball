@@ -1,3 +1,4 @@
+import { bindMac, I32_MAC, isMac, MAC_LAST } from "./mac.ts";
 import type { TaskId } from "../../tier1_core/types.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../numeric_ops.ts";
 import type { MemoryTrap, VmmioSpace } from "../vmmio.ts";
@@ -644,6 +645,7 @@ function scanElemStats(pool: readonly number[]): { readonly specs: number[]; rea
   for (let cur = 0; cur < pool.length; ) {
     const rawCode = pool[cur++]!;
     elems += 1;
+    if (isMac(rawCode)) { cur += 7; continue; }
     if (isRpnRawMemCode(rawCode)) {
       cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
       continue;
@@ -868,6 +870,7 @@ export function matchBestRpnExpr(
   localOffsets: Uint16Array,
   blockHeads: readonly number[],
   maxValueStack: number,
+  barriers?: Uint8Array,
 ): RpnExprMatch | null {
   const headOp = ops[headRel]!;
   if (
@@ -886,7 +889,7 @@ export function matchBestRpnExpr(
   const headCursor = { i: 0 };
   let best: BestMatch | null = null;
   for (let rel = headRel; rel < ops.length && rel - headRel < RPN_MAX_COVERED && st.elemCount < RPN_MAX_ELEMENTS; rel += 1) {
-    if (rel > headRel && isBlockBoundary(ops[rel]!.pc, blockHeads, headCursor)) break;
+    if (rel > headRel && (barriers?.[rel] || isBlockBoundary(ops[rel]!.pc, blockHeads, headCursor))) break;
     const step = advanceScanOp(ops, rel, headRel, localTypes, localOffsets, st, maxValueStack);
     if (step.best) best = step.best;
     if (step.stop) break;
@@ -957,6 +960,7 @@ export function findLastRpnTermPos(bytes: readonly number[]): number {
   while (cur < bytes.length) {
     termPos = cur;
     const rawCode = bytes[cur++]!;
+    if (isMac(rawCode)) { cur += 7; continue; }
     if (isRpnRawMemCode(rawCode)) {
       cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
       continue;
@@ -984,6 +988,12 @@ export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly 
   let totalCodeBytes = 0;
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
+    if (isMac(rawCode)) {
+      totalCodeBytes += pool[cur + 6]!;
+      cur += 7;
+      if (!(rawCode & 1)) return { codeBytes: totalCodeBytes, nextRel: cur };
+      continue;
+    }
     if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP) { cur += 6; continue; }
     if (rawCode === RPN_STORE_END) return { codeBytes: totalCodeBytes + pool[cur + 6]!, nextRel: cur + 7 };
     if (rawCode === RPN_STORE_END_CONT) { totalCodeBytes += pool[cur + 6]!; cur += 7; continue; }
@@ -1243,9 +1253,9 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   t[RPN_FC_SAT_OP] = (rt) => {
     execFcTruncSatOnWordStack(rt.pool[rt.cur++]!, rt.stack, rt);
   };
-  const bindCont = (code: number): void => {
+  const bindCont = (code: number, chained = code | RPN_CONT_FLAG): void => {
     const base = t[code]!;
-    t[code | RPN_CONT_FLAG] = (rt) => {
+    t[chained] = (rt) => {
       base(rt);
       if (rt.trap === 0) {
         rt.totalCodeBytes += rt.codeBytes;
@@ -1260,6 +1270,18 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   }
   for (const spec of RPN_SPEC_FORMS) {
     if (spec.dst === "L" || spec.dst === "VM") bindCont(spec.code);
+  }
+  for (let code = I32_MAC; code <= MAC_LAST; code += 2) {
+    const mac = bindMac(code);
+    t[code] = (rt) => {
+      const { pool, cur, localBase } = rt;
+      mac(rt.locals, localBase + readRpnU16(pool, cur), localBase + readRpnU16(pool, cur + 2),
+        localBase + readRpnU16(pool, cur + 4));
+      rt.codeBytes = pool[cur + 6]!;
+      rt.cur += 7;
+      rt.done = true;
+    };
+    bindCont(code, code + 1);
   }
   t[RPN_LOAD_OP] = execRpnLoad;
   t[RPN_STORE_OP] = (rt) => execRpnStore(rt, false);

@@ -109,6 +109,7 @@
 | TEST-RPN-09 | `END_TEE`（`0x3F`）が 1 語/2 語の `local.tee` を単一 RPN 式として終端し、trap 時は書込みを抑止する | 1 語 `i32` / 2 語 `i64` の `local.tee` を含む式と、`div_s` ゼロ除算 trap 後に `local.tee` が続く式 | 同じ入力で、RPN 経路と参照経路を実行する | `local.tee` が単一式として終端され（結果が局所へ書かれつつスタック頂に残り）、trap 時は対象局所が未変更である | REQ-097 D（RPN 式注釈）の設計 |
 | TEST-RPN-10 | RPN 内 `load`/`store`（`0x40`/`0x41`/`0x44`/`0x45`）が OOB trap PC（`ip_delta`）・Bit 31 vMMIO・SHM 所有権検査（`caller_task_id`）・先行 `store` 保持および JIT 一致を守る | `local.get; load; add; store` ループ、先行 `store` の後に OOB `store` が続く式、未宣言メモリ `load`、他タスク所有 SHM への 8/32/64bit `load`/`store` | プレーン Interpreter・RPN Interpreter・JIT で同じ入力を実行する | 正常時は結果とメモリ内容が一致し、trap 時はログ ID（`0x030c`/`0x030d`/`0x030e`）・`TRAP_*`・元 PC が一致し、失敗命令はメモリを更新せず先行 `store` は保持される | `rpn_expression.md` §3.3・§4.1 |
 | TEST-RPN-11 | i64 定数の短縮形式 | 符号付き 8 ビット全値、範囲外の −129・128、10 バイトに延長した −1、定数 0 を 12 個積んで `br 0` で復帰する関数 | 両語、元命令幅、注釈位置を照合する。短縮・通常形式の混在ループを JIT で実行し Node と比較する | 単独注釈は短縮 4 B、通常 11 B。27 B の関数は注釈 52 B で受理され、連結後の PC 増分は 24、注釈位置は 48。JIT で 2 式 12 要素を計数し、10 周の結果は 1270 | FORMAL-INTP-27、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
+| TEST-RPN-12 | 局所積和 | i32 桁あふれ、f32・f64 の (1+d)(1−d)−1、非正規化数、無限大、26 B の命令列、同一ローカル、異なる書込み先 | 両加算順、RPN 有無、Interpreter と JIT で比較。d は順に 2⁻¹³、2⁻²⁷ | STRICT は標準 WASM と同じ 0、FAST は −d²。書込み先が異なる場合は融合しない。生存値を保持し、∞ × 0 + 1 の NaN ビット列が JIT トレースでも一致する | FORMAL-INTP-28、[mac.test.ts](experiments/tssim/tests/mac.test.ts) |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
 <!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} {vMMIO_Isolation} -->
@@ -234,6 +235,7 @@
 | FORMAL-INTP-25 | 型付きスタック末尾の消費 | `Tier2.StackOp.drop_height`、`select_height`、`select_result` | 末尾の型列から必要語数と更新後の高さを導き、1 語・2 語の選択結果と生存語を保存する |
 | FORMAL-INTP-26 | モジュール内グローバルの参照 | `Tier2.GlobalSlot.count_fits`、`resolved`、`initial_value`、`set_height` | 件数・番号の表現、解決した参照先と初期値の対応、書込み可否、型付き入力の消費語数を示す |
 | FORMAL-INTP-27 | i64 短縮即値と単独注釈の上界 | `Wasm.RpnI64.roundtrip`、`standalone_bound`、`push_words`、`jit_words` | 符号拡張と 2 語の配置、語単位の JIT モデルとの一致、符号付き LEB128 の長さから単独注釈の 5 倍上限を示す |
+| FORMAL-INTP-28 | 積和 | `Wasm.Mac.float_policy`、`dispatch`、`code_bytes`、`strict_equiv`、`i32_equiv`、`footprint` | 構成と符号、長さ、元の 6 命令との等価性（i32・STRICT）、単一丸め演算を含む更新範囲を示す |
 
 ## 3. テスト検証実績と網羅状況
 

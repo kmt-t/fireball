@@ -175,6 +175,8 @@ Interpreter/JIT間の3論理引数契約とABIの正本は [`jit_abi.md`](docs/c
 ---
 
 ### 3.6 64ビット整数・浮動小数点命令のRuntime API
+
+浮動小数点の受理範囲と積和の丸めは [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) §4.5 に従う。積和は既存命令列から生成し、ゲスト用 opcode は増やさない。
 <!-- traceability: {JIT_RuntimeAPI} {ThreadedInterpreter} -->
 
 インタープリタとJITは命令ごとのRuntime APIを使ってWASM演算意味論を実行する。API内部の命令選択やcompiler runtimeへの依存は対象ABIの実装詳細とする。JIT traceからAPI tableに登録されていない関数アドレスへ直接遷移する契約は設けない。ARMv8-Mでの64-bit整数・浮動小数点命令のlowering、FPU構成、compiler runtime依存はTBDである。

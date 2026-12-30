@@ -1,3 +1,4 @@
+import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
   isHeaderlessRpnOpcode,
@@ -55,6 +56,7 @@ import {
 import {
   API_SLOT_BACKEDGE,
   API_SLOT_BULK_MEMORY,
+  API_SLOT_FMA,
   API_SLOT_DIV_S,
   API_SLOT_DIV_U,
   API_SLOT_GLOBAL_GET,
@@ -637,6 +639,7 @@ function emitRpnGenericOrFc(
     const stencil = WASM32_STENCILS[wasmOp];
     if (stencil && stencil.patchKind === "none") builder.emitStencil(stencil);
     else builder.emitBytes([wasmOp]);
+    canonicalizeSum(builder, layout, wasmOp);
   }
   return cur + (traps ? 2 : 1);
 }
@@ -702,6 +705,63 @@ function emitRpnMemElem(
   return { nextCur: cur + 6, done: false, cont: false, termBytes: 0 };
 }
 
+// The interpreter canonicalizes arithmetic NaNs. WASM engines can instead
+// keep a payload or the sign of an invalid product. Make the observed sum
+// identical even when a plain trace lowers the two instructions separately.
+function canonicalizeSum(builder: TraceBuilder, layout: GlobalLayout, opcode: number): void {
+  if (opcode !== OP.F32_ADD && opcode !== OP.F64_ADD) return;
+  const wide = opcode === OP.F64_ADD;
+  const tmp = builder.allocMemScratch(wide ? 4 : 3, wide ? VALTYPE_F64 : VALTYPE_F32, layout.localCount);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_TEE]!, tmp);
+  builder.emitBytes(wide ? [OP.F64_CONST, 0, 0, 0, 0, 0, 0, 0xf8, 0x7f] : [OP.F32_CONST, 0, 0, 0xc0, 0x7f]);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, tmp);
+  builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, tmp);
+  builder.emitBytes([wide ? OP.F64_EQ : OP.F32_EQ, OP.SELECT]);
+}
+
+// Scalar WASM has no fused operation. Reuse the API result globals as
+// input until all three values have been read, then replace the result.
+function emitFma(builder: TraceBuilder, layout: GlobalLayout, pc: number, type: ValType,
+  a: number, b: number, c: number): void {
+  const get = (idx: number) => builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, idx);
+  const put = (idx: number) => builder.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, idx);
+  const cast = toBitsOpcode(type)!;
+  if (type === VALTYPE_F64) {
+    get(a); builder.emitBytes([cast]); put(layout.apiArg0I64Idx);
+    get(b); builder.emitBytes([cast]); put(layout.apiResI64Idx);
+    get(c); builder.emitBytes([cast, OP.I32_WRAP_I64]); put(layout.apiArg0Idx);
+    get(c); builder.emitBytes([cast, OP.I64_CONST, 32, OP.I64_SHR_U, OP.I32_WRAP_I64]); put(layout.apiArg1Idx);
+  } else {
+    get(a); builder.emitBytes([cast]); put(layout.apiArg0Idx);
+    get(b); builder.emitBytes([cast]); put(layout.apiArg1Idx);
+    get(c); builder.emitBytes([cast]); put(layout.apiResIdx);
+  }
+  builder.emitRuntimeApiCall(layout, API_SLOT_FMA, pc, type, true, 0, transportType(type));
+  builder.emitBytes([fromBitsOpcode(type)!]);
+}
+
+function emitMac(builder: TraceBuilder, layout: GlobalLayout, pc: number, pool: Uint8Array,
+  cur: number, code: number, wordToLocal: Int16Array): void {
+  const a = wordToLocal[readRpnU16(pool, cur)]!;
+  const b = wordToLocal[readRpnU16(pool, cur + 2)]!;
+  const c = wordToLocal[readRpnU16(pool, cur + 4)]!;
+  const type = macType(code);
+  if (code >= F32_FMA) {
+    emitFma(builder, layout, pc, type, a, b, c);
+  } else {
+    const get = (idx: number) => builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, idx);
+    const first = accumulatorFirst(code);
+    if (first) get(c);
+    get(a); get(b);
+    builder.emitBytes([type === VALTYPE_I32 ? OP.I32_MUL : type === VALTYPE_F32 ? OP.F32_MUL : OP.F64_MUL]);
+    if (!first) get(c);
+    const add = type === VALTYPE_I32 ? OP.I32_ADD : type === VALTYPE_F32 ? OP.F32_ADD : OP.F64_ADD;
+    builder.emitBytes([add]);
+    canonicalizeSum(builder, layout, add);
+  }
+  builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, c);
+}
+
 function emitRpnExprFromPool(
   builder: TraceBuilder,
   pool: Uint8Array,
@@ -730,6 +790,17 @@ function emitRpnExprFromPool(
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
     elems += 1;
+    if (isMac(rawCode)) {
+      if (rawCode >= F32_FMA) flush();
+      emitMac(builder, layout, curHeadPc, pool, cur, rawCode, wordToLocal);
+      if (builder.overflowed) return -1;
+      for (let i = 0; i < 6; i++) countInsn();
+      hasArith = true;
+      finishSeg(pool[cur + 6]!);
+      cur += 7;
+      if (!(rawCode & 1)) break;
+      continue;
+    }
     if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
       const m = emitRpnMemElem(builder, pool, cur, rawCode, curHeadPc, layout, flush, countInsn);
       cur = m.nextCur;
@@ -830,6 +901,7 @@ function resolveApiGlobal(
 }
 
 function rpnStartOffsetForOp(enableRpn: boolean, opcode: number, pool: Uint8Array, rel: number): number {
+  if (opcode === OP.LOCAL_GET && isMac(pool[rel]!)) return rel;
   if (!enableRpn || rel >= pool.byteLength) return -1;
   if (isHeaderlessRpnOpcode(opcode)) return rel;
   if (opcode === OP.PREFIX_FC && pool[rel + 1]! <= 7) return rel + 2;
@@ -1148,6 +1220,7 @@ function emitOneRawOp(
   const stencil = WASM32_STENCILS[opcode];
   if (stencil && stencil.patchKind === "none") builder.emitStencil(stencil);
   else builder.emitBytes(codeBytes.subarray(pc, nextPc));
+  canonicalizeSum(builder, layout, opcode);
   return null;
 }
 
@@ -1768,6 +1841,11 @@ function applyRpnPoolToTypeStack(
   let cur = startOffset;
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
+    if (isMac(rawCode)) {
+      cur += 7; // local-to-local, no change to the type stack
+      if (!(rawCode & 1)) return true;
+      continue;
+    }
     if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
       const m = applyRpnMemType(pool, cur, rawCode, typeStack);
       if (!m) return false;

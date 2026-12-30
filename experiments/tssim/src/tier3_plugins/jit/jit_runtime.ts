@@ -1,3 +1,4 @@
+import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
 import type { SystemConfig } from "../../tier1_core/config.ts";
 import { BitSet, RingBuffer } from "../../tier1_core/containers.ts";
@@ -12,7 +13,7 @@ import {
   type ExecutionContext,
   type TrapCode,
 } from "../../tier2_runtime/execution_context.ts";
-import { execNumericOnWordStack } from "../../tier2_runtime/numeric_ops.ts";
+import { execNumericOnWordStack, f32BitsToNum, f32NumToBits, f64BitsToNum, f64NumToBits } from "../../tier2_runtime/numeric_ops.ts";
 import type { Result, TaskId } from "../../tier1_core/types.ts";
 import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
@@ -28,6 +29,7 @@ import { FC_SUBOP, isBlockTerminatorOpcode, OP, skipImmediate, VALTYPE_F64, VALT
 import {
   API_SLOT_BACKEDGE,
   API_SLOT_BULK_MEMORY,
+  API_SLOT_FMA,
   API_SLOT_DIV_S,
   API_SLOT_DIV_U,
   API_SLOT_GLOBAL_GET,
@@ -435,6 +437,21 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return this.trapFromApi(trap, result.error, pc);
   }
 
+  private apiFma(common: CommonCodeRegion, type: number): number {
+    const lo = Number(common.apiArg0I32.value) >>> 0;
+    const hi = Number(common.apiArg1I32.value) >>> 0;
+    if (type === VALTYPE_F64) {
+      const a = f64BitsToNum(BigInt(common.apiArg0I64.value));
+      const b = f64BitsToNum(BigInt(common.apiResI64.value));
+      const c = f64BitsToNum(BigInt(lo) | (BigInt(hi) << 32n));
+      common.apiResI64.value = BigInt.asIntN(64, f64NumToBits(fusedMac(a, b, c, true)));
+    } else {
+      const c = f32BitsToNum(Number(common.apiResI32.value));
+      common.apiResI32.value = f32NumToBits(fusedMac(f32BitsToNum(lo), f32BitsToNum(hi), c, false));
+    }
+    return 1;
+  }
+
   private handleRuntimeApi(apiSlot: number, packedRec: number): number {
     const ctx = this.activeCtx!;
     const common = this.common!;
@@ -452,6 +469,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       return 1;
     }
     if (apiSlot === API_SLOT_BACKEDGE) return this.apiBackedge(ctx, trace);
+    if (apiSlot === API_SLOT_FMA) return this.apiFma(common, rec.imm);
     if (apiSlot === API_SLOT_NUMERIC_TRAP) return this.apiNumericTrap(common, rec.imm, rec.sourceIp);
     return this.dispatchMemoryApi(ctx, common, apiSlot, rec);
   }

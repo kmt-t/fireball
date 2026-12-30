@@ -1,5 +1,6 @@
 {
   "profileName": "embedded-default",
+  "floatMode": "strict",
   "features": {
     "enableJit": false,
     "enableDebugger": false,

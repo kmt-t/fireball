@@ -220,6 +220,9 @@ sequenceDiagram
 
 #### 命令ステップ実行 (`step_instruction`)
 
+FAST の浮動小数点積和は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.4 の実行単位で 1 ステップとする。先頭で停止でき、内部の PC では停止しない。元の各命令で停止するには STRICT を選ぶ。
+
+
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 現在の停止位置からちょうど一命令だけをゲストに進ませる。デバッグ構成のCPSハンドラ表が一命令ごとにCPSを出すことで実現する（[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) の実行ステップ）。 |

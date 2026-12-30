@@ -462,6 +462,7 @@ export class VsocRuntime {
       maxLinearMemoryPages: this.config.maxLinearMemoryPages,
       maxValueStack: this.config.maxValueStack,
       annotationPoolBytesPerBodyByte: this.config.annotationPoolBytesPerBodyByte,
+      floatMode: this.config.floatMode,
       enableRpn: this.interpreter.enableRpn,
     });
     if (!loaded.ok) {

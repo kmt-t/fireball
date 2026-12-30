@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, localLimitsFit, type TaskId } from "./types.ts";
+import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -32,6 +32,7 @@ export interface RoleMatrixEdge {
 
 export interface SystemConfig {
   readonly profileName: string;
+  readonly floatMode: FloatMode;
   readonly features: FeatureFlags;
   readonly maxTasks: number;
   readonly maxChannels: number;
@@ -271,6 +272,7 @@ function validateLogConfig(cfg: SystemConfig): void {
 
 // TEST-CFG-18: validate after merging overrides, before allocating either stack.
 function validateInterpreterConfig(cfg: SystemConfig): void {
+  assert.ok(isFloatMode(cfg.floatMode), "Invalid floatMode");
   assert.ok(globalLimitFits(cfg.maxGlobals), "maxGlobals must be an integer in 0..65535");
   assert.ok(localLimitsFit(cfg.maxLocals, cfg.maxFunctionArguments),
     "maxLocals and maxFunctionArguments must be nonnegative integers totaling at most 8192");
@@ -399,7 +401,10 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
   assert.ok(!("vmmioMaxPtes" in raw), "vmmioMaxPtes is derived, remove the override");
   const featRaw = raw["features"];
   assert.ok(isRecord(featRaw), "SystemConfig missing 'features' object");
+  const floatMode = raw.floatMode === undefined ? "strict" : raw.floatMode;
+  assert.ok(isFloatMode(floatMode), "Invalid floatMode");
   const cfg: SystemConfig = {
+    floatMode,
     profileName: readStr(raw, "profileName"),
     features: {
       enableJit: readBool(featRaw, "enableJit"),

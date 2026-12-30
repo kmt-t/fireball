@@ -66,6 +66,7 @@ graph TD
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
 | `local.get` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: `u16 packed_slot` | `has_rpn`・形式分岐なし |
+| `local.get`（局所積和の先頭） | なし | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 8 B。FAST 浮動小数点積和はプレーン時も同じ | 通常幅 2〜6 と区別できる |
 | `local.set` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
 | `local.tee` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |

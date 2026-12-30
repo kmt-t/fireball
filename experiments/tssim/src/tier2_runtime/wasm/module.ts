@@ -5,7 +5,7 @@ import {
   type ReadOnlyRadixBinaryTreeView,
   ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
-import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, globalLimitFits, localLimitsFit, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
+import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
@@ -171,14 +171,32 @@ export function valTypeWords(vt: number): number {
   return vt === VALTYPE_I64 || vt === VALTYPE_F64 ? 2 : 1;
 }
 
-function readValType(cursor: ByteCursor): ValType {
+function checkFloatType(type: ValType, mode: FloatMode): void {
+  if (mode === "disabled" && (type === VALTYPE_F32 || type === VALTYPE_F64)) {
+    throw new WasmRepresentationError("Floating-point types disabled");
+  }
+}
+
+function checkIntegerOpcode(op: number): void {
+  if (op === OP.F32_LOAD || op === OP.F64_LOAD || op === OP.F32_STORE || op === OP.F64_STORE ||
+      op === OP.F32_CONST || op === OP.F64_CONST || (op >= OP.F32_EQ && op <= OP.F64_GE) ||
+      (op >= OP.F32_ABS && op <= OP.F64_COPYSIGN) ||
+      (op >= OP.I32_TRUNC_F32_S && op <= OP.I32_TRUNC_F64_U) ||
+      (op >= OP.I64_TRUNC_F32_S && op <= OP.F64_REINTERPRET_I64)) {
+    throw new WasmRepresentationError("Floating-point instruction disabled");
+  }
+}
+
+function readValType(cursor: ByteCursor, mode: FloatMode = "strict"): ValType {
   const b = cursor.readU8();
   if (!isValType(b)) throw new WasmDecodeError(`Invalid value type: 0x${b.toString(16)}`);
+  checkFloatType(b, mode);
   return b;
 }
 
-function readConstExpr(cursor: ByteCursor, globals: readonly GlobalDef[]): number | bigint {
+function readConstExpr(cursor: ByteCursor, globals: readonly GlobalDef[], mode: FloatMode = "strict"): number | bigint {
   const op = cursor.readU8();
+  if (mode === "disabled") checkIntegerOpcode(op);
   let val: number | bigint;
   switch (op) {
     case OP.I32_CONST: val = cursor.readI32() >>> 0; break;
@@ -202,12 +220,14 @@ function readConstExpr(cursor: ByteCursor, globals: readonly GlobalDef[]): numbe
 function readBlockType(
   cursor: ByteCursor,
   types: readonly FuncType[],
+  mode: FloatMode,
 ): { imm: number; paramWords: number; resultWords: number; paramWordWidths: number[]; resultWordWidths: number[] } {
   const s = cursor.readS33();
   if (s === -64) return { imm: BLOCKTYPE_EMPTY, paramWords: 0, resultWords: 0, paramWordWidths: [], resultWordWidths: [] };
   if (s < 0) {
     const bt = s + 128;
     if (!isValType(bt)) throw new WasmDecodeError(`Invalid block type: ${s}`);
+    checkFloatType(bt, mode);
     const w = valTypeWords(bt);
     return { imm: bt, paramWords: 0, resultWords: w, paramWordWidths: [], resultWordWidths: [w] };
   }
@@ -522,11 +542,13 @@ function analyzeFunctionBody(
     }
   };
 
+  const mode = limits?.floatMode ?? "strict";
   const cursor = new ByteCursor(codeSlice, startPc, endPc);
   while (cursor.offset < endPc) {
     const pc = cursor.offset;
     const rel = ops.length;
     const opcode = cursor.readU8();
+    if (mode === "disabled") checkIntegerOpcode(opcode);
     let imm0 = 0;
     let imm1 = 0;
     let immBig = 0n;
@@ -551,7 +573,7 @@ function analyzeFunctionBody(
       case OP.LOOP:
       case OP.IF: {
         if (frames.length > (limits?.maxNestingDepth ?? 32)) throw new WasmDecodeError("FB_CONF_MAX_NESTING_DEPTH exceeded");
-        const bt = readBlockType(cursor, types);
+        const bt = readBlockType(cursor, types, mode);
         imm0 = bt.imm;
         const bw = bt.resultWords;
         if (opcode === OP.IF) popW(1);
@@ -719,6 +741,9 @@ function analyzeFunctionBody(
         break;
       case OP.PREFIX_FC: {
         imm0 = cursor.readU32();
+        if (mode === "disabled" && imm0 <= FC_SUBOP.I64_TRUNC_SAT_F64_U) {
+          throw new WasmRepresentationError("Floating-point saturation disabled");
+        }
         if (imm0 === FC_SUBOP.MEMORY_COPY) {
           if (cursor.readU8() !== 0 || cursor.readU8() !== 0) throw new WasmDecodeError("memory.copy requires memory 0");
           popW(1); popW(1); popW(1);
@@ -872,6 +897,7 @@ export interface ImmutableGlobalImport {
 }
 
 export interface LoaderLimits {
+  readonly floatMode?: FloatMode;
   readonly importedGlobals?: readonly ImmutableGlobalImport[];
   readonly resolveMemory?: (module: string, name: string, limits: MemoryLimits) => number | null;
   readonly resolveTable?: (module: string, name: string, limits: MemoryLimits) => number | null;
@@ -912,6 +938,8 @@ export function loadWasmModule(
       throw new WasmDecodeError("Invalid WASM magic or version");
     }
 
+    const floatMode = limits?.floatMode === undefined ? "strict" : limits.floatMode;
+    if (!isFloatMode(floatMode)) throw new WasmDecodeError("Invalid floatMode");
     // Direct Loader callers can bypass SystemConfig.
     const maxLocals = limits?.maxLocals ?? 256;
     const maxArgs = limits?.maxFunctionArguments ?? 64;
@@ -1010,10 +1038,10 @@ export function loadWasmModule(
             const pCount = readVectorCount(sec);
             if (pCount > maxArgs) throw new WasmDecodeError("FB_CONF_MAX_FUNCTION_ARGUMENTS exceeded");
             const params = new Array<ValType>(pCount);
-            for (let p = 0; p < pCount; p += 1) params[p] = readValType(sec);
+            for (let p = 0; p < pCount; p += 1) params[p] = readValType(sec, floatMode);
             const rCount = readVectorCount(sec);
             const results = new Array<ValType>(rCount);
-            for (let r = 0; r < rCount; r += 1) results[r] = readValType(sec);
+            for (let r = 0; r < rCount; r += 1) results[r] = readValType(sec, floatMode);
             types[typesLen++] = { params, results };
           }
           break;
@@ -1081,7 +1109,7 @@ export function loadWasmModule(
                 kind: "memory",
               };
             } else if (kind === 3) {
-              const valType = readValType(sec);
+              const valType = readValType(sec, floatMode);
               const mutByte = sec.readU8();
               if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
               const binding = limits?.importedGlobals?.find((g) =>
@@ -1142,12 +1170,12 @@ export function loadWasmModule(
         case 6: {
           const count = sec.readU32();
           for (let i = 0; i < count; i += 1) {
-            const valType = readValType(sec);
+            const valType = readValType(sec, floatMode);
             const mutByte = sec.readU8();
             if (mutByte !== 0 && mutByte !== 1) throw new WasmDecodeError("malformed mutability");
             const mutable = mutByte === 1;
             const startOffset = sec.offset;
-            const initValue = readConstExpr(sec, globals.slice(0, globalsLen));
+            const initValue = readConstExpr(sec, globals.slice(0, globalsLen), floatMode);
             entities[entitiesLen++] = { kind: "GLOBAL", startOffset, endOffset: sec.offset, index: globalsLen };
             globals[globalsLen++] = { valType, mutable, initValue };
           }
@@ -1184,7 +1212,7 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const flags = sec.readU32();
             if (flags !== 0) throw new WasmDecodeError(`Unsupported element segment mode: ${flags}`);
-            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen))) >>> 0;
+            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen), floatMode)) >>> 0;
             const n = sec.readU32();
             if (offset + n > tableSize) throw new WasmDecodeError("Element segment exceeds table bounds");
             for (let j = 0; j < n; j += 1) {
@@ -1219,7 +1247,7 @@ export function loadWasmModule(
             const declaredLocals: ValType[] = [];
             for (let d = 0; d < declCount; d += 1) {
               const lc = sec.readU32();
-              const vt = readValType(sec);
+              const vt = readValType(sec, floatMode);
               if (lc > maxLocals - declaredLocals.length) {
                 throw new WasmDecodeError("FB_CONF_MAX_LOCALS exceeded");
               }
@@ -1266,6 +1294,7 @@ export function loadWasmModule(
               limits?.maxValueStack ?? 64,
               limits?.enableRpn !== false,
               poolLimit,
+              floatMode,
             );
             functions[functionsLen++] = {
               funcIndex: importedFuncCount + i,
@@ -1301,7 +1330,7 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             const segStart = sec.offset;
             if (sec.readU32() !== 0) throw new WasmDecodeError("Unsupported data segment mode");
-            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen))) >>> 0;
+            const offset = Number(readConstExpr(sec, globals.slice(0, globalsLen), floatMode)) >>> 0;
             const dataLen = sec.readU32();
             // GOTCHA-LOAD-02: validate every range before any host-visible write.
             if (importedMemoryBytes !== undefined && offset + dataLen > importedMemoryBytes) {

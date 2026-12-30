@@ -1193,6 +1193,85 @@ theorem jit_compile_rpn_equiv_eval (headPc : Nat) (st : MachineState) (elems : L
   rw [stencilToInstr_equiv, compileRpnToStencils_lower]
   exact (rpn_program_bisim headPc st elems hwf).symm
 
+namespace Mac
+
+/-- FORMAL-INTP-28. Only a matched local accumulator is considered here. -/
+inductive Mode where | strict | fast | disabled
+  deriving DecidableEq
+inductive Kind where | i32 | f32 | f64
+  deriving DecidableEq
+inductive Plan where | reject | plain | emit (code : Nat)
+  deriving DecidableEq
+
+def selectPlan (m : Mode) (k : Kind) (rpn first : Bool) : Plan :=
+  match k, m with
+  | .i32, _ => if rpn then .emit 0x46 else .plain
+  | _, .disabled => .reject
+  | _, _ =>
+    if rpn = false ∧ m = .strict then .plain
+    else .emit ((match k with | .f64 => 0x4c | _ => 0x48) +
+      (if first then 2 else 0) + (match m with | .fast => 8 | _ => 0))
+
+theorem float_policy (k : Kind) (h : k ≠ .i32) (rpn first : Bool) :
+    selectPlan .disabled k rpn first = .reject ∧
+    selectPlan .strict k false first = .plain ∧
+    selectPlan .fast k rpn first = selectPlan .fast k true first := by
+  cases k <;> cases first <;> cases rpn <;> first | contradiction | decide
+
+/-- The continuation bit changes neither precision, operand order nor rounding. -/
+theorem dispatch (m : Mode) (k : Kind) (rpn first chain : Bool) :
+    match selectPlan m k rpn first with
+    | .emit code =>
+      let raw := code + chain.toNat
+      0x46 ≤ raw ∧ raw ≤ 0x57 ∧ raw < 128 ∧ raw % 2 = chain.toNat ∧
+      (raw < 0x48 ↔ k = .i32) ∧ (raw ≥ 0x50 ↔ m = .fast ∧ k ≠ .i32) ∧
+      (k ≠ .i32 → (raw / 2 % 2 = first.toNat ∧ (raw / 4 % 2 = 1 ↔ k = .f64)))
+    | _ => True := by
+  cases m <;> cases k <;> cases rpn <;> cases first <;> cases chain <;> simp [selectPlan] <;> decide
+
+theorem code_bytes (a b c d : Nat) (ha : a ≤ 6) (hb : b ≤ 6) (hc : c ≤ 6) (hd : d ≤ 6) :
+    a + b + c + d + 2 ≤ 26 ∧ a + b + c + d + 2 < 256 := by omega
+
+variable {α : Type}
+
+def binary (op : α → α → α) : List α → List α
+  | y :: x :: s => op x y :: s
+  | s => s
+
+def store (l : Nat → α) (c : Nat) : List α → (Nat → α) × List α
+  | v :: s => (fun i => if i = c then v else l i, s)
+  | [] => (l, [])
+
+def original (mul add : α → α → α) (first : Bool) (l : Nat → α) (a b c : Nat) (s : List α) :=
+  store l c (binary add (if first then binary mul (l b :: l a :: l c :: s)
+    else l c :: binary mul (l b :: l a :: s)))
+
+def run (op : α → α → α → α) (l : Nat → α) (a b c : Nat) (s : List α) :=
+  (fun i => if i = c then op (l a) (l b) (l c) else l i, s)
+
+/-- mul and add each include their own rounding. No commutativity or distinct locals required. -/
+theorem strict_equiv (mul add : α → α → α) (first : Bool) (l : Nat → α) (a b c : Nat) (s : List α) :
+    original mul add first l a b c s =
+      run (fun x y z => if first then add z (mul x y) else add (mul x y) z) l a b c s := by
+  cases first <;> rfl
+
+theorem i32_equiv (first : Bool) (l : Nat → Word32) (a b c : Nat) (s : List Word32) :
+    original (· * ·) (· + ·) first l a b c s = run (fun x y z => x * y + z) l a b c s := by
+  rw [strict_equiv]
+  cases first
+  · rfl
+  · simp only [ite_true, BitVec.add_comm]
+
+/-- A single-rounding primitive has the same frame footprint, not necessarily the same value. -/
+theorem footprint (fma : α → α → α → α) (l : Nat → α) (a b c : Nat) (s : List α) :
+    let out := run fma l a b c s
+    out.2 = s ∧ out.1 c = fma (l a) (l b) (l c) ∧ ∀ i, i ≠ c → out.1 i = l i := by
+  simp [run]
+  intro i h
+  simp [h]
+
+end Mac
+
 namespace RpnI64
 
 /-- TEST-RPN-11. The short operand is one signed byte, independent of

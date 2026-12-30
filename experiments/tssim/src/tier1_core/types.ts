@@ -5,6 +5,12 @@ import assert from "node:assert/strict";
  * and docs/components/tier3_platform/wit/fireball_hal_contract.wit.
  */
 
+export type FloatMode = "strict" | "fast" | "disabled";
+
+export function isFloatMode(value: unknown): value is FloatMode {
+  return value === "strict" || value === "fast" || value === "disabled";
+}
+
 export type TaskId = number;
 export type ChannelId = number;
 export type RuntimeId = number;

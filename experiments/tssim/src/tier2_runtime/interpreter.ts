@@ -1,3 +1,4 @@
+import { isMac } from "./wasm/mac.ts";
 import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
@@ -88,7 +89,7 @@ function yieldBackedge(ctx: ExecutionContext): ExecOutcome {
  * - Dispatches opcode directly from ROM (`mod.bytes[codeSectionOffset + ip]`).
  * - Reads derived metadata from ONE flat 8-bit `annotationPool` via the live
  *   byte cursor `ctx.rel` (zero `AnnotatedOp[]`, zero `rpnOffset`, zero separate `rpnPool`).
- * - Zero heap allocation on numeric ops / inline RPN (`execNumericOnWordStack`).
+ * - Numeric ops use the word stack. The TS FAST reference uses BigInt temporaries for exact rounding.
  */
 // TEST-INTP-01: ctx holds the live ip, operand_stack_pointer and rel.
 // null continues with the updated state. An outcome ends this handler chain.
@@ -567,6 +568,11 @@ HANDLER_TABLE[OP.PREFIX_FC] = (interp, ctx) => {
 const runInlineRpnAtCursor: OpcodeHandler = (interp, ctx) =>
   runInlineRpn(interp, ctx, ctx.currentFuncBody.annotationPool, ctx.rel, ctx.operand_stack_pointer);
 
+// Share all plain handlers except local.get, including in the debugger.
+const FAST_PLAIN = Object.create(HANDLER_TABLE) as OpcodeHandler[];
+FAST_PLAIN[OP.LOCAL_GET] = (interp, ctx, op) => isMac(ctx.currentFuncBody.annotationPool[ctx.rel]!)
+  ? runInlineRpnAtCursor(interp, ctx, op) : handleLocalGetPlain(interp, ctx, op);
+
 const HANDLER_TABLE_RPN: readonly OpcodeHandler[] = (() => {
   const copy = HANDLER_TABLE.slice();
   copy[OP.LOCAL_GET] = runInlineRpnAtCursor;
@@ -621,7 +627,8 @@ export class WasmInterpreter {
     this.events = events;
     this.plugin = plugin;
     this.enableRpn = enableRpn;
-    this.handlers = enableRpn ? HANDLER_TABLE_RPN : HANDLER_TABLE;
+    this.handlers = enableRpn ? HANDLER_TABLE_RPN :
+      config.floatMode === "fast" ? FAST_PLAIN : HANDLER_TABLE;
     const before = plugin.beforeInstruction?.bind(plugin);
     this.runOneStep = before
       ? (ctx, root) => ctx === root ? this.stepDebug(ctx, before) : this.stepEditedStack(ctx)

@@ -315,6 +315,8 @@ WASM オプコードごとのスタック遷移およびハンドラ実装マト
 
 ### 3.4 Interpreter注釈プールとRPN式注釈
 
+浮動小数点モードは Loader が注釈に反映し、命令ごとの設定照合を不要とする。[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の FAST 浮動小数点積和はプレーン実行でも単一の実行単位とする。この構成だけ `local.get` のハンドラが先頭バイトで通常幅と積和を識別する。
+
 Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN式注釈（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 **注釈位置の不変条件**　Interpreter の命令入口で、`ip` と `rel` は同じ関数の同じ実行単位を指す。`ip` は元の命令列、`rel` はその関数の注釈プールを基準にする。ネイティブでは第 4 引数のポインタ、TS ではプール先頭からのバイト位置で表す。

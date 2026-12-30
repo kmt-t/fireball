@@ -45,7 +45,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。branch recordはu16 target block index、u8 stack base word数、u8保持結果word数を持つ。`br_table` は通常枝数に続けて default を含む分岐レコードを持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。分岐レコードは遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数に続けて default を含む分岐レコードを持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -233,11 +233,11 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 - `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
 - `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字のレコード、それ以外は末尾の default を選ぶ。各枝の深さと復元基点は異なってよい。
-- 分岐時は選んだレコードの基点に従い、下記の手順で結果語を保持する。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
+- 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 
 逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
 
-結果語はスタック頂点から復元先の基点へ、語順とビット列を保って引き継ぐ。分岐では注釈の指す位置、ゲスト関数から呼出し元への復帰では呼出し先のオペランド基点を復元先とする（{StaticBranchResultPreserve}）。 <!-- definition: {StaticBranchResultPreserve} -->
+結果語はスタック頂点から復元先の基点へ、語順とビット列を保って引き継ぐ。分岐では現在の関数のオペランド基点に上記の語数を加えた位置、ゲスト関数から呼出し元への復帰では呼出し先のオペランド基点を復元先とする（{StaticBranchResultPreserve}）。 <!-- definition: {StaticBranchResultPreserve} -->
 <!-- traceability: {SharedOperandStack} TEST-INTP-102 -->
 
 - 結果がない場合、または結果列の先頭が復元先と一致する場合は、語を移動しない。
@@ -332,8 +332,8 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 各命令のRuntime APIはスタックボトム相対でオペランドとスタック長を更新する。正常時はRuntime APIが更新状態を継続へ渡し、終端時は実行理由をコンテキストへ記録して戻る。
   - JITは演算を直接生成するか、opcodeに対応するRuntime API stencilへlowerする。Runtime API内の数値演算loweringは対象ABIに従い、ARMv8-MのFPU構成と物理ABIはTBDとする。
 - **分岐Runtime APIの処理**:
-  - 深さ相対の分岐命令は、Loader注釈に記録したtarget block index、stack base word数、結果word数を読む。
-  - Runtime APIは注釈値からoperand stackを復元し、対象BasicBlockへ遷移する。実行時に制御frameを探さない（`{JitTerminalBranchEdge}`）。
+  - 深さ相対の分岐命令は、Loader注釈に記録したtarget block indexと結果word数を読む。
+  - Runtime APIは§3.3 の規則でoperand stackを復元し、対象BasicBlockへ遷移する。実行時に制御frameを探さない（`{JitTerminalBranchEdge}`）。
 - **スタック Pruning (Label Arity対応)**:
   - `br` 命令等の実行時、§3.3 のスタック復元規則に従って分岐先の基点と結果語数から `sp` を確定する。
 - **JIT実行構成**:
@@ -593,9 +593,9 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_selection` と `table_jump` は符号なし索引でのレコード選択をラベルの解決と復元に結び付ける。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_selection` と `table_jump` は符号なし索引でのレコード選択をラベルの解決と復元に結び付ける。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
 
-証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96 で実際の注釈、分岐直後の状態、再開結果を照合する。
+証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96、TEST-INTP-105 で実際の注釈、分岐直後の状態、再開結果を照合する。
 
 `Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で照合する。
 

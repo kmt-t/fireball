@@ -144,9 +144,10 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-70 | 命令オブジェクト非生成とopcode直接フェッチ | WASM関数実行 | 実行ループのopcodeフェッチを確認 | 関数内カーソルからコードを直接読み出し、中間`Instr`オブジェクトやopcode逆引き表を使わない。Runtime・Debuggerへ渡すPCは関数開始PCと`ctx.ip`から得る | `interpreter.md` `DirectBytecodeExecution` |
-| TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは4-byte branch record（u16 target block index、u8 stack_base_words、u8 result_words）、`br_table`はu8 label countに続き4-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
-| TEST-INTP-83 | `br_table` の元命令幅と注釈容量 | 深さはすべて 0。通常枝は 0、1、127、128、251、252、255、256 件。251 件では default を `00` と `80 00` の両方で符号化する | プレーンと RPN でロードし、先頭 2 バイト、プール長、走査後の PC と注釈位置を照合する。通常枝の先頭と末尾（存在時）、default を実行する | 最短符号で 251 件まで受理する。件数の LEB128 が 2 バイトでも注釈は元命令幅と件数が各 1 バイトで、全長は 2 + 4 × (件数 + 1) バイト。251 件で元命令 255 バイト、注釈 1,010 バイト。default だけを延ばした場合を含め、元命令幅 256 バイト以上を `unsupported_feature` で拒否する | TEST-LOAD-58、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.table_layout` |
-| TEST-INTP-104 | 逐次消費と後方辺の復元 | `i32.const 42` の後にループを置く。入口位置はプレーンで 5、RPN で 4 | `loop`、`nop`、`local.get 0`、`i32.const 0`、`local.set 0`、`br_if 0` を 2 周する | 入口からの注釈位置の差は `loop` 後と `nop` 後が 3、2 値の読出し後が 11、書込み後が 14。成立時は 0 に戻り、不成立時は 19 へ進む。最終結果は 42 | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、FORMAL-INTP-16 |
+| TEST-INTP-71 | BasicBlock単位の導出値注釈プール走査と遷移先`rel`確定 | 複数ブロックにLEB128即値と固定幅float定数を持ち、呼出し後に即値命令を実行する関数 | Loader生成後のブロック別開始byte offsetと注釈bytesを確認し、NativeInterpreterで命令と呼出し復帰を実行する | LEB128の復号値を保持せず、実行用の導出値を格納する。プレーンでは可変長即値を持つ命令だけu8幅recordを使い、固定幅命令はopcodeから進む。branchは3-byte branch record（u16 target block index、u8 result_words）、`br_table`はu8 label countに続き3-byte branch record列を使う。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。命令ごとのPC/注釈offset表を持たない | `interpreter.md`「Interpreter注釈プール」、TEST-LOAD-58 |
+| TEST-INTP-83 | `br_table` の元命令幅と注釈容量 | 深さはすべて 0。通常枝は 0、1、127、128、251、252、255、256 件。251 件では default を `00` と `80 00` の両方で符号化する | プレーンと RPN でロードし、先頭 2 バイト、プール長、走査後の PC と注釈位置を照合する。通常枝の先頭と末尾（存在時）、default を実行する | 最短符号で 251 件まで受理する。件数の LEB128 が 2 バイトでも注釈は元命令幅と件数が各 1 バイトで、全長は 2 + 3 × (件数 + 1) バイト。251 件で元命令 255 バイト、注釈 758 バイト。default だけを延ばした場合を含め、元命令幅 256 バイト以上を `unsupported_feature` で拒否する | TEST-LOAD-58、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.table_layout` |
+| TEST-INTP-104 | 逐次消費と後方辺の復元 | `i32.const 42` の後にループを置く。入口位置はプレーンで 5、RPN で 4 | `loop`、`nop`、`local.get 0`、`i32.const 0`、`local.set 0`、`br_if 0` を 2 周する | 入口からの注釈位置の差は `loop` 後と `nop` 後が 3、2 値の読出し後が 11、書込み後が 14。成立時は 0 に戻り、不成立時は 18 へ進む。最終結果は 42 | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、FORMAL-INTP-16 |
+| TEST-INTP-105 | 255 語と 256 語の復元基点 | `core_spec.json` で生存値 128 個の上に結果なしのブロックまたは中間値 1 語と i64 結果を持つブロックを置く | プレーンと RPN で `br 0` 直後の入口高さと全語を照合し、復帰まで再開する | 両基点で生存値を保存する。結果ありでは中間値のみを除き、i64 の両語を順に残す。入口高さは基点に 0 または 2 を加えた値になる | [branch.test.ts](experiments/tssim/tests/branch.test.ts)、FORMAL-INTP-17 |
 | TEST-INTP-72 | 注釈による静的遷移先の解決 | `block`、`loop`、`if` を含む関数をロードする | 分岐と通常のブロック終了で遷移先の命令を実行する前に停止する | 注釈のブロック番号が期待する基本ブロックを指し、現在のブロック、PC、`rel` がその入口と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
@@ -216,6 +217,7 @@
 | FORMAL-INTP-14 | 有効な関数番号と復帰ブロック番号を 1 語に格納し、import を含むモジュールでも元の関数とブロックを取得できる | `Tier2.GuestCall.frame_roundtrip`、`Tier2.GuestCall.resolve_packed_frame` | `sorry` なしで証明成立 |
 | FORMAL-INTP-15 | 通常継続の状態引渡し、停止理由と位置の一度限りの公開、停止後の命令列に対する結果の不変性 | `Tier2.Continuation.pass_live`、`stop_once`、`stop_suffix`、`deferred_sync` | 遷移列のモデルで証明成立。物理 ABI とスタック消費は対象外 |
 | FORMAL-INTP-16 | 同一ブロック内の注釈消費とループ入口への復元 | `Tier2.AnnotationCursor.consumed`、`sequential`、`backedge` | 与えられた注釈列と解決済みブロック表について証明成立 |
+| FORMAL-INTP-17 | 分岐先の入口高さからの基点復元 | `Tier2.Branch.restore_base`、`taken` | `resolvedHeight` の下でラベルの基点を復元し、生存語列と結果語列を保存する |
 
 ## 3. テスト検証実績と網羅状況
 
@@ -230,7 +232,7 @@
 - **命令実行とロード済みモジュール (TEST-INTP-06, TEST-INTP-09)**: 命令別handlerの継続ディスパッチ、境界復帰、Loaderによる即値プール構築と実行時の順次消費。
 - **LOOP後方分岐のyield境界 (TEST-INTP-76)**: 共有しきい値へ達したときにyieldし、再開後に実行を完了すること。
 - **静的分岐先のstack復元 (TEST-INTP-82)**: 分岐先indexとPCを照合し、Loader注釈のstack baseへ復元して結果wordを保つこと。
-- **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) に Python のブロック脱出例と多段分岐・値選択例を移行した。旧例の異なる型を混在させた分岐表は廃止した。TEST-INTP-22 は手順から算出した 18 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
+- **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) に Python のブロック脱出例と多段分岐・値選択例を移行した。旧例の異なる型を混在させた分岐表は廃止した。TEST-INTP-22 は手順から算出した 14 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
 - **i64全演算 & メモリアクセス (TEST-INTP-30..TEST-INTP-43)**: 64bit算術・シフト・ビットカウント・境界外トラップ。
 - **LOOP後方分岐の協調yield (TEST-INTP-50..TEST-INTP-51)**: Interpreter設定の回数しきい値に達した時だけyield statusをRuntimeEngineへ返す。
 - **デバッグ構成 (TEST-INTP-60..TEST-INTP-62, TEST-INTP-65)**: インタープリタ専用構成、ブレークポイント停止、およびアタッチ中のJIT不使用。

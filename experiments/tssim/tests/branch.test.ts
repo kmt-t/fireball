@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import path from "node:path";
 import { createSystem } from "../src/composition/create_system.ts";
 import { YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -73,8 +74,8 @@ test("TEST-INTP-22: br_table selects a typed edge, restores its words and return
       assert.equal(ctx.ip, tablePc);
       const pool = ctx.currentFuncBody.annotationPool;
       // Block 0 contains the table, block 1 starts at the first end.
-      assert.deepEqual([...pool.slice(ctx.rel, ctx.rel + 18)], [
-        6, 3, 4, 0, 2, 2, 2, 0, 6, 2, 3, 0, 4, 2, 255, 255, 0, 2,
+      assert.deepEqual([...pool.slice(ctx.rel, ctx.rel + 14)], [
+        6, 3, 4, 0, 2, 2, 0, 2, 3, 0, 2, 255, 255, 2,
       ]);
       assert.equal(v.stepInstruction(), null);
       assert.equal(ctx.func_index, live.length ? 0 : 1);
@@ -221,5 +222,44 @@ test("TEST-INTP-22: repeated exports agree with Node in interpreter and JIT conf
       assert.deepEqual(sys.vsoc.callExport("run", [idx]), { kind: "returned", values: [run(idx)] });
     }
     sys.destroy();
+  }
+});
+
+test("TEST-INTP-105: br restores a live prefix of 255 or 256 words from the target block", () => {
+  for (const base of [255, 256]) for (const hasResult of [false, true]) {
+    const body = new CodeBuilder();
+    for (let i = 0; i < 127; i++) body.i64Const(1n);
+    if (base === 255) body.i32Const(7);
+    else body.i64Const(7n);
+    if (hasResult) body.block(VALTYPE_I64).i32Const(99).i64Const(wide);
+    else body.block();
+    const branch = body.bytes.length;
+    body.br(0).end();
+    if (hasResult) body.op(OP.DROP);
+    for (let i = 0; i < 128; i++) body.op(OP.DROP);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    assert.equal(nodeRun(wasm)(), undefined);
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode: "interpreter", enableRpn,
+        configPath: path.resolve(import.meta.dirname, "../config/core_spec.json") });
+      const v = sys.vsoc;
+      assert.ok(v.load(wasm).ok);
+      assert.equal(v.prepareExport("run"), null);
+      const ctx = v.currentExecContext!;
+      const pc = ctx.ip + branch;
+      for (let i = 0; i < 132 && ctx.ip < pc; i++) assert.equal(v.stepInstruction(), null);
+      assert.equal(ctx.ip, pc);
+      assert.equal(v.stepInstruction(), null);
+      const expected = [...Array.from({ length: 127 }, () => [1, 0]).flat(), 7];
+      if (base === 256) expected.push(0);
+      if (hasResult) expected.push(0x9abc_def0, 0x1234_5678);
+      assert.equal(ctx.current_block!.entryStackWords, expected.length);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], expected);
+      assert.deepEqual(v.resume(), { kind: "returned", values: [] });
+      sys.destroy();
+    }
   }
 });

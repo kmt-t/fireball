@@ -248,7 +248,7 @@ sequenceDiagram
 
 ### 7.4 既知の制限・未検証範囲
 
-- 直線後続、前方/後方 `br`、および関数内 `if`/`br_if`（`result_words == 0`）をネイティブ chain 対象とし、対象外の分岐は Interpreter CPS へ戻す。
+- 直線後続と関数内の分岐をネイティブ chain の候補とする。`br` / `br_if` の直接接続には、保持語数が 0、条件消費後のスタック増減が 0、遷移元と分岐先の入口高さが同じという条件をすべて要する。ループ後方辺と条件を満たさない分岐は Interpreter CPS へ戻す。
 - chain 更新時の body 数・スタック要件は根から終端まで辿って求め、`FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 以下であることを `assert` する。
 - 関連検証: 直線 chain・計測（`TEST-JITR-35`, `TEST-JITR-76`, `TEST-JITR-77`）、制御境界・後方辺 yield（`TEST-JITR-63`, `TEST-JITR-67`, `TEST-JITR-69`, `TEST-JITR-73`）。
 

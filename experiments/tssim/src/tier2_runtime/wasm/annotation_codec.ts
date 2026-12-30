@@ -27,7 +27,6 @@ import {
  */
 export interface RawBranchEdge {
   targetBlockIndex: number;
-  readonly stackBaseWords: number;
   readonly resultWords: number;
   readonly isFuncReturn: boolean;
 }
@@ -115,11 +114,10 @@ class FlatWriter {
 }
 
 function writeBranchRec(w: FlatWriter, edge: RawBranchEdge): void {
-  if (edge.stackBaseWords > 255 || edge.resultWords > 255) {
-    throw new WasmDecodeError("Branch record stack/result words exceed u8 limit");
+  if (edge.resultWords > 255) {
+    throw new WasmDecodeError("Branch record result words exceed u8 limit");
   }
   w.u16(edge.isFuncReturn ? BLOCK_INDEX_NONE : edge.targetBlockIndex);
-  w.u8(edge.stackBaseWords);
   w.u8(edge.resultWords);
 }
 
@@ -322,7 +320,8 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = 1;
   PLAIN_FIXED_REL[OP.LOOP] = 3;
-  for (const op of [OP.IF, OP.CALL, OP.CALL_INDIRECT, OP.BR, OP.BR_IF]) PLAIN_FIXED_REL[op] = 5;
+  PLAIN_FIXED_REL[OP.BR] = PLAIN_FIXED_REL[OP.BR_IF] = 4;
+  for (const op of [OP.IF, OP.CALL, OP.CALL_INDIRECT]) PLAIN_FIXED_REL[op] = 5;
   for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
@@ -356,7 +355,7 @@ export function stepAnnotationCursor(
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
   if (op === OP.BR_TABLE) {
-    return { nextIp: ip + pool[rel]!, nextRel: rel + 2 + (pool[rel + 1]! + 1) * 4, isRpn: false };
+    return { nextIp: ip + pool[rel]!, nextRel: rel + 2 + (pool[rel + 1]! + 1) * 3, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };
 }

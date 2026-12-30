@@ -488,7 +488,7 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       const pool = loaded.value.functions[0]!.annotationPool;
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
       assert.deepEqual([...pool.slice(start, start + 2)], [table.length, n]);
-      const bytes = 2 + 4 * (n + 1);
+      const bytes = 2 + 3 * (n + 1);
       assert.equal(pool.length - start - 4, bytes); // two end records
       const mod = loaded.value;
       const ip = mod.functions[0]!.startPc + 4; // block + local.get

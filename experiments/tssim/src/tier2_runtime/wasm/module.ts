@@ -388,7 +388,6 @@ function makeBranchEdge(target: BuildFrame, reachable: boolean): RawBranchEdge {
   const isLoop = target.kind === "loop";
   const edge: RawBranchEdge = {
     targetBlockIndex: isLoop ? target.loopBlockIndex : BLOCK_INDEX_NONE,
-    stackBaseWords: target.entryWords,
     resultWords: isLoop ? target.paramWords : target.resultWords,
     isFuncReturn: target.kind === "func",
   };
@@ -545,7 +544,7 @@ function analyzeFunctionBody(
         if (opcode === OP.IF) {
           branchEdge = {
             targetBlockIndex: BLOCK_INDEX_NONE,
-            stackBaseWords: entryWords, resultWords: bt.paramWords, isFuncReturn: false,
+            resultWords: bt.paramWords, isFuncReturn: false,
           };
         } else if (opcode === OP.LOOP) {
           activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
@@ -570,7 +569,7 @@ function analyzeFunctionBody(
         top.elseReachable = false;
         const skipEdge: RawBranchEdge = {
           targetBlockIndex: BLOCK_INDEX_NONE,
-          stackBaseWords: top.entryWords, resultWords: top.resultWords, isFuncReturn: false,
+          resultWords: top.resultWords, isFuncReturn: false,
         };
         top.elseSkipEdge = skipEdge;
         elseEdge = skipEdge;

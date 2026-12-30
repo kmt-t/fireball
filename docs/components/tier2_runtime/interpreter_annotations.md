@@ -74,8 +74,8 @@ graph TD
 | `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I64, END_STACK, width]`）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（`0x40` / `0x41` / `0x44` / `0x45`、詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
-| `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 stack_base_words`, `u8 result_words` | 固定 5B（関数ラベルは `0xFFFF`） |
-| `br_table` | `instruction_width` | `u8 label_count`、`(label_count + 1) × 4バイト branch record` | 件数は通常枝のみ。先頭レコードは `rel + 2`、末尾は default |
+| `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 result_words` | 固定 4B（関数ラベルは `0xFFFF`） |
+| `br_table` | `instruction_width` | `u8 label_count`、`(label_count + 1) × 3バイト branch record` | 件数は通常枝のみ。第 i レコードは `rel + 2 + 3 × i`（0 起算）、末尾は default |
 | `call` | `instruction_width` | `u16 function_index`, `u16 return_block_index` | 固定 5B |
 | `call_indirect` | `instruction_width` | `u16 type_index`, `u16 return_block_index` | 固定 5B |
 | `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode`（固定 2B） | RPN 有効かつ `subopcode <= 7` が式先頭のとき直後（`rel + 2`）からインライン RPN 要素列。`memory.copy`/`fill`（10/11）は通常実行 |
@@ -135,11 +135,11 @@ graph TD
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
 - **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
-- **静的制御遷移の整合性**: ローダ解決済み分岐レコードの `target_block_index`、`stack_base_words`、および `result_words` は公式 WASM のラベル巻き戻し結果と一致すること。
+- **静的制御遷移の整合性**: ローダ解決済み分岐レコードの `target_block_index` と `result_words` から [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 に従って復元した語列と遷移先は公式 WASM のラベル巻き戻し結果と一致すること。
 - RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ### 7.2 形式仕様と検証モデル
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 1,010 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した 4 バイトが default を含む注釈内に収まることを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 758 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した 3 バイトが default を含む注釈内に収まることを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
 
 同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
 

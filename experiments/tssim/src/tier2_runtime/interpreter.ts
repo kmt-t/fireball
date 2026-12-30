@@ -154,19 +154,18 @@ function compactResult(ctx: ExecutionContext, base: number, words: number): void
   ctx.operand_stack_pointer = base + words;
 }
 
-// TEST-INTP-27/96: call, call_indirect and br_if all end a block with a
-// five-byte annotation, even after RPN remapping.
-function sequentialBlock(ctx: ExecutionContext, blockIndex: number, width: number): BasicBlock {
+// TEST-INTP-27/96: br_if consumes four bytes, calls consume five.
+function sequentialBlock(ctx: ExecutionContext, blockIndex: number, width: number, recordBytes: 4 | 5): BasicBlock {
   const block = ctx.current_module_blocks[blockIndex];
   assert.ok(block && block.funcIndex === ctx.func_index, "Invalid sequential block");
   assert.equal(block.headPc, ctx.ip + width);
-  assert.equal(block.entryRel, ctx.rel + 5);
+  assert.equal(block.entryRel, ctx.rel + recordBytes);
   return block;
 }
 
 function callReturnBlock(ctx: ExecutionContext): BasicBlock {
   const p = ctx.currentFuncBody.annotationPool;
-  return sequentialBlock(ctx, readAnnU16(p, ctx.rel + 3), p[ctx.rel]!);
+  return sequentialBlock(ctx, readAnnU16(p, ctx.rel + 3), p[ctx.rel]!, 5);
 }
 
 function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
@@ -313,7 +312,7 @@ HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   if (popI32Checked(ctx) !== 0) return interp.applyBranchRecord(ctx, p, ctx.rel + 1, ctx.ip);
   assert.ok(ctx.current_block);
-  const next = sequentialBlock(ctx, ctx.current_block.nextBlockIndex, p[ctx.rel]!);
+  const next = sequentialBlock(ctx, ctx.current_block.nextBlockIndex, p[ctx.rel]!, 4);
   restoreBlockCursor(ctx, next);
   return interp.dispatchBlockRef(ctx, next);
 };
@@ -322,7 +321,7 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const labelCount = p[ctx.rel + 1]!;
   const rawIdx = popI32Checked(ctx) >>> 0;
   const clamped = rawIdx < labelCount ? rawIdx : labelCount;
-  return interp.applyBranchRecord(ctx, p, ctx.rel + 2 + clamped * 4, ctx.ip);
+  return interp.applyBranchRecord(ctx, p, ctx.rel + 2 + clamped * 3, ctx.ip);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
@@ -923,15 +922,17 @@ export class WasmInterpreter {
 
   applyBranchRecord(ctx: ExecutionContext, p: Uint8Array, recOff: number, sourcePc: number): ExecOutcome | null {
     const targetBlockIndex = readAnnU16(p, recOff);
-    const stackBaseWords = p[recOff + 2]!;
-    const rw = p[recOff + 3]!;
-    if (ctx.operand_stack_pointer - rw < ctx.current_operand_stack_base) {
+    const rw = p[recOff + 2]!;
+    const targetBlock = targetBlockIndex === BLOCK_INDEX_NONE ? null : ctx.current_module_blocks[targetBlockIndex];
+    if (targetBlock === undefined) return this.trap(ctx, TRAP_UNREACHABLE, `Unresolved branch target ${targetBlockIndex} at pc ${sourcePc}`);
+    // Function exits retain only their results. A block's entry includes them.
+    const height = targetBlock === null ? rw : targetBlock.entryStackWords;
+    const top = ctx.current_operand_stack_base + height;
+    if (height < rw || top > ctx.operand_stack_pointer) {
       return this.trap(ctx, TRAP_UNREACHABLE, `Stack underflow at branch pc ${sourcePc}`);
     }
-    compactResult(ctx, ctx.current_operand_stack_base + stackBaseWords, rw);
-    if (targetBlockIndex === BLOCK_INDEX_NONE) return this.leaveFunction(ctx);
-    const targetBlock = ctx.current_module_blocks[targetBlockIndex];
-    if (!targetBlock) return this.trap(ctx, TRAP_UNREACHABLE, `Unresolved branch target ${targetBlockIndex} at pc ${sourcePc}`);
+    compactResult(ctx, top - rw, rw);
+    if (targetBlock === null) return this.leaveFunction(ctx);
     restoreBlockCursor(ctx, targetBlock);
     const isLoop = targetBlock.loopsToBlockIndex === targetBlock.blockIndex && targetBlock.headPc <= sourcePc;
     if (!isLoop) return this.dispatchBlockRef(ctx, targetBlock);

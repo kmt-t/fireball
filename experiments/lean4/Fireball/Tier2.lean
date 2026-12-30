@@ -1297,7 +1297,7 @@ theorem roundtrip (width : Nat) :
 theorem table_bound (n countBytes depths : Nat)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : encode (1 + countBytes + depths) ≠ none) :
-    n ≤ 251 ∧ 2 + 4 * (n + 1) ≤ 1010 := by
+    n ≤ 251 ∧ 2 + 3 * (n + 1) ≤ 758 := by
   unfold encode at fits
   split at fits <;> simp at fits <;> omega
 
@@ -1315,6 +1315,7 @@ structure Block where
   endPc : Nat
   entryRel : Nat
   nextBlockIndex : Nat
+  entryWords : Nat
 
 structure Cursor where
   blockIndex : Nat
@@ -1323,7 +1324,7 @@ structure Cursor where
   operands : List Nat
 
 -- Labels are innermost first at load time. The base excludes parameters.
--- Only the target, base and retained width survive in the annotation.
+-- Only the target and retained width survive in the annotation.
 inductive Label where
   | block (after base results : Nat)
   | loop (head base params : Nat)
@@ -1331,13 +1332,16 @@ inductive Label where
 
 structure Edge where
   target : Option Nat -- none encodes the reserved function-return marker
-  base : Nat
   words : Nat
 
+def Label.base : Label → Nat
+  | .block _ base _ | .loop _ base _ => base
+  | .function _ => 0
+
 def edge : Label → Edge
-  | .block after base results => ⟨some after, base, results⟩
-  | .loop head base params => ⟨some head, base, params⟩
-  | .function results => ⟨none, 0, results⟩
+  | .block after _ results => ⟨some after, results⟩
+  | .loop head _ params => ⟨some head, params⟩
+  | .function results => ⟨none, results⟩
 
 def resolve (labels : List Label) (depth : Nat) : Option Edge :=
   labels[depth]?.map edge
@@ -1356,21 +1360,41 @@ def arrive (blocks : List Block) (target : Option Nat) (words : List Nat) :
   let next ← blocks[index]?
   return .enter ⟨index, next.headPc, next.entryRel, words⟩
 
+-- A function exit has no target block. Only its results survive.
+def height (blocks : List Block) (e : Edge) : Option Nat :=
+  match e.target with
+  | none => some e.words
+  | some i => blocks[i]?.map Block.entryWords
+
+-- The loader computes the target height from the label's live prefix
+-- and the result width (loop parameters on a backedge).
+def resolvedHeight (blocks : List Block) (label : Label) : Prop :=
+  height blocks (edge label) = some (label.base + (edge label).words)
+
+theorem restore_base (blocks : List Block) (label : Label)
+    (resolved : resolvedHeight blocks label) :
+    (height blocks (edge label)).map (fun h => h - (edge label).words) = some label.base := by
+  unfold resolvedHeight at resolved
+  simp [resolved]
+
 -- Cursor operands are top first. compactResult uses increasing addresses.
 def br (blocks : List Block) (record : Option Edge) (operands : List Nat) :
     Option Transfer := do
   let e ← record
-  guard (e.base + e.words ≤ operands.length)
-  let active := (GuestCall.compactResult operands.reverse e.base e.words).1
+  let h ← height blocks e
+  guard (e.words ≤ h ∧ h ≤ operands.length)
+  let active := (GuestCall.compactResult operands.reverse (h - e.words) e.words).1
   arrive blocks e.target active.reverse
 
-theorem taken (blocks : List Block) (record : Option Edge) (target : Option Nat)
-    (live extra results : List Nat)
-    (selected : record = some ⟨target, live.length, results.length⟩) :
+theorem taken (blocks : List Block) (record : Option Edge) (label : Label)
+    (live extra results : List Nat) (selected : record = some (edge label))
+    (base : label.base = live.length) (width : (edge label).words = results.length)
+    (resolved : resolvedHeight blocks label) :
     br blocks record (live ++ extra ++ results).reverse =
-      arrive blocks target (live ++ results).reverse := by
+      arrive blocks (edge label).target (live ++ results).reverse := by
+  unfold resolvedHeight at resolved
   subst record
-  simp [br, GuestCall.result_words, -List.append_assoc, guard,
+  simp [br, resolved, base, width, GuestCall.result_words, -List.append_assoc, guard,
     show live.length + results.length ≤ results.length + (extra.length + live.length) by omega]
 
 theorem block_entry (blocks : List Block) (index : Nat) (next : Block) (words : List Nat)
@@ -1388,39 +1412,38 @@ def brIf (blocks : List Block) (record : Option Edge) (s : Cursor) : Option Tran
 
 theorem true_branch (blocks : List Block) (inner outer : List Label) (label : Label)
     (s : Cursor) (condition : Nat) (nonzero : condition ≠ 0) (live extra results : List Nat)
-    (base : (edge label).base = live.length) (width : (edge label).words = results.length) :
+    (base : label.base = live.length) (width : (edge label).words = results.length)
+    (resolved : resolvedHeight blocks label) :
     brIf blocks (resolve (inner ++ label :: outer) inner.length)
       {s with operands := condition :: (live ++ extra ++ results).reverse} =
       arrive blocks (edge label).target (live ++ results).reverse := by
   simp only [brIf, nonzero, ne_eq, not_false_eq_true, ite_true]
-  apply taken
-  rw [depth_edge]
-  simp [← base, ← width]
+  exact taken blocks _ label live extra results (depth_edge inner outer label) base width resolved
 
 theorem false_fallthrough (blocks : List Block) (record : Option Edge)
     (index pc rel width : Nat) (live : List Nat) (source next : Block)
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
-    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 5) :
+    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 4) :
     brIf blocks record ⟨index, pc, rel, 0 :: live⟩ =
-      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 5, live⟩) := by
+      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 4, live⟩) := by
   simp [brIf, current, arrive, successor, head, offset]
 
--- The last four-byte record is the default. Indexing is unsigned, including
+-- The last three-byte record is the default. Indexing is unsigned, including
 -- the bit patterns for negative i32 values. Only this lookup runs at dispatch.
 def slot (count : Nat) (index : BitVec 32) : Nat :=
   if index.toNat < count then index.toNat else count
 
 /-- TEST-INTP-83. Source-width admission suffices to narrow the number
-    of non-default arms. The selected four-byte record, including the
+    of non-default arms. The selected three-byte record, including the
     default for out-of-range indices, fits the new two-byte header layout. -/
 theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : AnnotationWidth.encode (1 + countBytes + depths) ≠ none) :
     let count := (BitVec.ofNat 8 n).toNat
     count = n ∧ slot count index = slot n index ∧
-    2 + 4 * slot count index + 4 ≤ 2 + 4 * (n + 1) ∧
-    2 + 4 * (n + 1) ≤ 1010 := by
+    2 + 3 * slot count index + 3 ≤ 2 + 3 * (n + 1) ∧
+    2 + 3 * (n + 1) ≤ 758 := by
   obtain ⟨bound, size⟩ := AnnotationWidth.table_bound n countBytes depths large labels fits
   have exactCount : (BitVec.ofNat 8 n).toNat = n := by
     rw [BitVec.toNat_ofNat]
@@ -1453,15 +1476,15 @@ theorem table_jump (blocks : List Block) (inner outer : List Label) (label : Lab
     (depths : List Nat) (fallback : Nat) (index : BitVec 32)
     (chosen : depths[index.toNat]?.getD fallback = inner.length)
     (live extra results : List Nat)
-    (base : (edge label).base = live.length) (width : (edge label).words = results.length) :
+    (base : label.base = live.length) (width : (edge label).words = results.length)
+    (resolved : resolvedHeight blocks label) :
     brTable blocks ((depths ++ [fallback]).map (resolve (inner ++ label :: outer)))
       (index.toNat :: (live ++ extra ++ results).reverse) =
         arrive blocks (edge label).target (live ++ results).reverse := by
   have round : BitVec.ofNat 32 index.toNat = index := by simp
   simp only [brTable, round]
-  apply taken
+  apply taken blocks _ label live extra results _ base width resolved
   rw [table_selection, chosen, depth_edge]
-  simp [← base, ← width]
 
 -- Connect the function label to the same saved caller as ordinary return.
 def resumeCaller (stack : List GuestCall.Frame) : Transfer → Option (GuestCall.Frame × List GuestCall.Frame)
@@ -1474,7 +1497,8 @@ theorem function_return (blocks : List Block) (inner : List Label)
       (extra ++ results).reverse).bind (resumeCaller (caller :: rest)) =
       some ({ caller with operands := results.reverse ++ caller.operands }, rest) := by
   rw [depth_edge]
-  have h := taken blocks (some (edge (.function results.length))) none [] extra results rfl
+  have h := taken blocks (some (edge (.function results.length))) (.function results.length)
+    [] extra results rfl rfl rfl (by simp [resolvedHeight, height, edge, Label.base])
   simp only [List.nil_append] at h
   rw [h]
   rfl
@@ -1490,7 +1514,7 @@ theorem table_default_return (blocks : List Block) (inner : List Label)
       (resumeCaller (caller :: rest)) =
       some ({ caller with operands := results.reverse ++ caller.operands }, rest) := by
   have h := table_jump blocks inner [] (.function results.length) depths inner.length index
-    (by simp [List.getElem?_eq_none outside]) [] extra results rfl rfl
+    (by simp [List.getElem?_eq_none outside]) [] extra results rfl rfl (by simp [resolvedHeight, height, edge, Label.base])
   simp only [List.nil_append] at h
   dsimp only
   rw [h]
@@ -1518,10 +1542,10 @@ theorem loop_entry_once (blocks : List Block) (s : Cursor) (source next : Block)
   have inside : s.pc ≠ next.endPc := by rw [← head]; exact Nat.ne_of_lt nonempty
   simp [loopEntry, current, successor, ← boundary, head, offset, inside, guard]
 
-example : loopEntry [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩ =
+example : loopEntry [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]⟩ =
     some (⟨1, 1, 0, [42]⟩, [1]) :=
-  (loop_entry_once [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩
-    ⟨0, 1, 0, 1⟩ ⟨1, 9, 0, 2⟩ rfl rfl rfl rfl rfl (by decide)).1
+  (loop_entry_once [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]⟩
+    ⟨0, 1, 0, 1, 1⟩ ⟨1, 9, 0, 2, 1⟩ rfl rfl rfl rfl rfl (by decide)).1
 
 end Branch
 
@@ -1558,7 +1582,7 @@ theorem sequential (start limit : Nat) (done more : Records)
     the entire consumed offset. A strict decrease needs nonempty annotations. -/
 theorem backedge (blocks : List Block) (index : Nat) (target : Block)
     (pc : Nat) (live extra : List Nat) (done : Records)
-    (resolved : blocks[index]? = some target) :
+    (resolved : blocks[index]? = some target) (entry : target.entryWords = live.length) :
     let pos := advance target.entryRel done
     brIf blocks (resolve [.loop index live.length 0] 0)
         ⟨index, pc, pos, 1 :: (live ++ extra).reverse⟩ =
@@ -1566,6 +1590,7 @@ theorem backedge (blocks : List Block) (index : Nat) (target : Block)
     (target.entryRel < pos ↔ 0 < done.flatten.length) := by
   have taken := true_branch blocks [] [] (.loop index live.length 0)
     ⟨index, pc, advance target.entryRel done, []⟩ 1 (by decide) live extra [] rfl rfl
+    (by simp [resolvedHeight, height, edge, Label.base, resolved, entry])
   simp only [List.nil_append, List.length_nil, List.append_nil, edge] at taken
   refine ⟨taken.trans (block_entry blocks index target live.reverse resolved), ?_⟩
   simp [consumed]

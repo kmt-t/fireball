@@ -1571,11 +1571,10 @@ function tryBrExit(
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): BasicBlockPlan | null {
   const targetIdx = readAnnU16(pool, rel + 1);
-  const stackBaseWords = pool[rel + 3]!;
-  const resultWords = pool[rel + 4]!;
+  const resultWords = pool[rel + 3]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
-  if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && stackBaseWords === block.entryStackWords) {
+  if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
     return makeStraightExit(bodyStartPc, bodyEndPc, targetBlk.headPc, targetBlk.entryRel, targetIdx);
   }
   return null;
@@ -1586,12 +1585,11 @@ function tryBrIfExit(
   typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): BasicBlockPlan | null {
   const targetIdx = readAnnU16(pool, rel + 1);
-  const stackBaseWords = pool[rel + 3]!;
-  const resultWords = pool[rel + 4]!;
+  const resultWords = pool[rel + 3]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const fallBlock = mod.blocks[block.nextBlockIndex];
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
-  if (stackWords === 1 && targetBlk && fallBlock && !isLoop && resultWords === 0 && stackBaseWords === block.entryStackWords) {
+  if (stackWords === 1 && targetBlk && fallBlock && !isLoop && resultWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
     return {
       exitKind: 3, bodyStartPc, bodyEndPc,
       exitPc: fallBlock.headPc, exitRel: fallBlock.entryRel, exitBlockIndex: block.nextBlockIndex,

@@ -87,7 +87,7 @@ flowchart TD
 
 `0xFC` プレフィックス命令の対応サブオペコード集合は [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) に従う（`{WasmFCSubset}`）。
 
-型スタックの解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。RPN 有効時の飽和変換は `rel` から式を読み、終端が示す元命令列長と式直後の注釈位置へ進む。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
+型スタックの解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。飽和変換が連結列の先頭でも途中でも、型スタックを引き継いで各式の継続フラグをたどる。コード生成では完了した式の `code_bytes` を一度ずつ式先頭 PC に加え、後続式のトラップ位置をその式の先頭から計算する。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
 
 #### ABI 規約と境界チェック
 <!-- traceability: {JIT_LazyChaining} {JIT_RegisterMapping} {ContextPointerRegister} {EnvironmentPointer} {PositionIndependentCode} -->

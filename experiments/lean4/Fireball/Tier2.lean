@@ -1327,6 +1327,55 @@ theorem standalone (sub width : UInt8) (ip rel : Nat) (rest : List UInt8) :
       step false reader ip rel (width :: sub :: rest) = (ip + width.toNat, rel + 2) := by
   simp [step]
 
+/-- A completed expression contributes its original code length, its
+    annotation length, and the stack pointer at its terminator. -/
+structure Segment where
+  code : Nat
+  bytes : Nat
+  sp : Nat
+
+/-- Outer dispatch commits both cursors and the stack after each expression. -/
+def separate : List Segment → Nat → Nat → Nat → Nat × Nat × Nat
+  | [], ip, rel, sp => (ip, rel, sp)
+  | s :: ss, ip, rel, _ => separate ss (ip + s.code) (rel + s.bytes) s.sp
+
+/-- Inline continuation advances the pool reader and rollback point immediately,
+    deferring the PC update until exit or trap. -/
+def linked : List Segment → Nat → Nat → Nat → Nat × Nat × Nat
+  | [], total, rel, rollback => (total, rel, rollback)
+  | s :: ss, total, rel, _ => linked ss (total + s.code) (rel + s.bytes) s.sp
+
+theorem linked_cursors (ss : List Segment) (ip total rel sp : Nat) :
+    let r := linked ss total rel sp
+    (ip + r.1, r.2) = separate ss (ip + total) rel sp := by
+  induction ss generalizing total rel sp with
+  | nil => rfl
+  | cons s ss ih => simp only [linked, separate, Nat.add_assoc]; exact ih _ _ _
+
+/-- A saturation element can follow any completed prefix. A trap in the next
+    expression uses its own displacement and the last completed stack pointer. -/
+theorem saturation_trap (before : List Segment) (fc : Segment) (ip rel sp delta : Nat) :
+    let r := linked (before ++ [fc]) 0 rel sp
+    let earlier := separate before ip rel sp
+    (ip + (r.1 + delta), r.2) =
+      (earlier.1 + fc.code + delta, earlier.2.1 + fc.bytes, fc.sp) := by
+  have append (xs : List Segment) (pc cursor top : Nat) :
+      separate (xs ++ [fc]) pc cursor top =
+      let prev := separate xs pc cursor top
+      (prev.1 + fc.code, prev.2.1 + fc.bytes, fc.sp) := by
+    induction xs generalizing pc cursor top with
+    | nil => rfl
+    | cons x xs ih => exact ih _ _ _
+  have h := linked_cursors (before ++ [fc]) ip 0 rel sp
+  simp only [Nat.add_zero, append, Prod.mk.injEq] at h
+  simp only [← Nat.add_assoc, h.1, h.2]
+
+/-- The continuation bit changes neither the six-bit terminator nor its width. -/
+theorem continuation_bit (tag : Nat) (valid : tag < 64) (barrier : Bool) :
+    let marked := if barrier then tag else tag + 64
+    marked % 64 = tag ∧ (marked / 64 = 1 ↔ barrier = false) := by
+  cases barrier <;> simp <;> omega
+
 end FcHead
 
 namespace GuestCall

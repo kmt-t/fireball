@@ -314,26 +314,14 @@ function emitOneAnnotation(
     writePlainOp(w, op, localTypes, localOffsets);
     return { consumed: 1, termPos: -1 };
   }
-  const isFcSat = op.opcode === OP.PREFIX_FC && op.imm0 >= 0 && op.imm0 <= 7;
   const match = matchBestRpnExpr(rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, barriers);
-  if (isFcSat) {
-    // Keep FC heads isolated from continuation chains on both sides.
-    const bytes = match ? match.bytes : encodeStandaloneRpnOp(op, localTypes, localOffsets);
+  if (match || HEADERLESS_RPN_MASK[op.opcode] === 1 ||
+      (op.opcode === OP.PREFIX_FC && isNumericOrSatOp(op.opcode, op.imm0))) {
+    const startPos = w.length;
+    const bytes = match?.bytes ?? encodeStandaloneRpnOp(op, localTypes, localOffsets);
     w.bytes(bytes);
     if (match) recordRpnStats(stats, match);
-    return { consumed: match ? match.covered : 1, termPos: -1 };
-  }
-  if (match) {
-    const startPos = w.length;
-    w.bytes(match.bytes);
-    recordRpnStats(stats, match);
-    return { consumed: match.covered, termPos: startPos + findLastRpnTermPos(match.bytes) };
-  }
-  if (HEADERLESS_RPN_MASK[op.opcode] === 1) {
-    const startPos = w.length;
-    const bytes = encodeStandaloneRpnOp(op, localTypes, localOffsets);
-    w.bytes(bytes);
-    return { consumed: 1, termPos: startPos + findLastRpnTermPos(bytes) };
+    return { consumed: match?.covered ?? 1, termPos: startPos + findLastRpnTermPos(bytes) };
   }
   writePlainOp(w, op, localTypes, localOffsets);
   return { consumed: 1, termPos: -1 };

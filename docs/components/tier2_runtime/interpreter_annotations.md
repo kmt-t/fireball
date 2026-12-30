@@ -87,7 +87,7 @@ graph TD
 | `else` / `end` / `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |
 
 <!-- traceability: {WasmFCSubset} -->
-`{WasmFCSubset}` の範囲では、`0xFC` の後に続く副命令番号の u32 LEB は 1〜5 B。単一メモリの予約バイトを加えると `memory.copy` の元命令幅は 4〜8 B、`memory.fill` は 3〜7 B となる。したがって RPN 有効時は `pool[rel] == 0x37` だけで飽和変換の式先頭を識別できる。単独の飽和変換は `[0x37, sub, 0x03, width]` の 4 B。融合時も式の前に幅や副命令番号を重ねて記録しない。
+`{WasmFCSubset}` の範囲では、`0xFC` の後に続く副命令番号の u32 LEB は 1〜5 B。単一メモリの予約バイトを加えると `memory.copy` の元命令幅は 4〜8 B、`memory.fill` は 3〜7 B となる。したがって RPN 有効時は `pool[rel] == 0x37` だけで飽和変換の式先頭を識別できる。単独の飽和変換は `[0x37, sub, 0x03, width]` の 4 B。融合時も式の前に幅や副命令番号を重ねて記録しない。連結時は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) の継続フラグに従い、各式の `code_bytes` を合計し、最後の式の直後を次の注釈位置とする。
 
 ## 4. 動的モデル
 

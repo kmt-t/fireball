@@ -1055,3 +1055,72 @@ test("TEST-RPN-14/TEST-JITC-70: mixed load and nonterminal store widths in a sin
     sys.destroy();
   }
 });
+
+test("TEST-RPN-16/TEST-JITC-77: chain through an FC head and trap after its committed store", () => {
+  const body = new CodeBuilder().loop().globalGet(0);
+  const head = body.bytes.length;
+  body.localGet(1).i32Const(7).op(OP.I32_ADD).localSet(3)
+    .op(OP.PREFIX_FC).raw([128, 128, 128, 128, 0]).localSet(2).localGet(2).localGet(1);
+  const div = body.bytes.length;
+  body.op(OP.I32_DIV_S).localSet(3).localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0);
+  const branch = body.bytes.length;
+  body.brIf(0).end().localGet(3);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    globals: [{ valType: VALTYPE_F32, mutable: true, initValue: 42.75 }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32, VALTYPE_I32], exportName: "run", body: body.bytes }],
+  });
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof run === "function");
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, enableRpn: true, config: { jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const f = loaded.value.functions[0]!;
+    const pool = f.annotationPool;
+    // Skip the loop and global.get. Both the preceding special form and END_L8 continue.
+    const rel = 1 + loaded.value.slots.global.bytes;
+    assert.equal(pool[rel], 0x31 | 0x40);
+    assert.deepEqual([...pool.slice(rel + 10, rel + 15)], [0x37, 0, 0x35 | 0x40, 2, 8]);
+    assert.deepEqual(peekRpnExprInfo(pool, rel), { codeBytes: branch - head, nextRel: rel + 10 + 5 + 9 + 10 });
+    assert.deepEqual(sys.vsoc.callExport("run", [10, 1]), { kind: "returned", values: [run(10, 1)] });
+    const hits = sys.jit?.stats.traceHits ?? 0;
+    const trap = sys.vsoc.callExport("run", [10, 0]);
+    assert.ok(trap.kind === "trap");
+    assert.equal(trap.pc, f.startPc + div);
+    assert.equal(trap.trapCode, TRAP_DIV_ZERO);
+    const ctx = sys.vsoc.currentExecContext!;
+    assert.equal(ctx.operand_stack_pointer, 0);
+    assert.equal(ctx.readLocalValue(2), 42);
+    assert.equal(ctx.readLocalValue(3), 7);
+    if (mode === "jit") {
+      assert.ok(hits > 0 && sys.jit!.stats.traceHits > hits);
+      assert.equal(sys.jit!.stats.rpnExprsCompiled, 4);
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-RPN-16: a block end still separates FC from the next expression", () => {
+  for (const boundary of [false, true]) {
+    const body = new CodeBuilder();
+    if (boundary) body.block();
+    body.globalGet(0).op(OP.PREFIX_FC).raw([0]).localSet(0);
+    if (boundary) body.end();
+    body.localGet(0);
+    const sys = createSystem({ mode: "interpreter", enableRpn: true });
+    const loaded = sys.vsoc.load(emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      globals: [{ valType: VALTYPE_F32, mutable: true, initValue: 42.75 }],
+      functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: body.bytes }],
+    }));
+    assert.ok(loaded.ok);
+    const rel = Number(boundary) + loaded.value.slots.global.bytes;
+    const pool = loaded.value.functions[0]!.annotationPool;
+    assert.deepEqual([...pool.slice(rel, rel + 5)], [0x37, 0, boundary ? 0x35 : 0x75, 0, 4]);
+    assert.deepEqual(peekRpnExprInfo(pool, rel), boundary
+      ? { codeBytes: 4, nextRel: rel + 5 } : { codeBytes: 6, nextRel: rel + 9 });
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});

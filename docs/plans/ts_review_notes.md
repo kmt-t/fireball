@@ -71,6 +71,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 35 対応済み | RPN 有効時の `0xFC` 飽和変換ヘッダを廃止。JIT と PC 復元の先頭判定を共通化 | FORMAL-INTP-38、TEST-RPN-15、TEST-JITC-76。飽和変換が式先頭のとき 2 B 削減 |
 | 36 対応済み | 飽和変換で始まる式も同じ基本ブロック内で前後の式と連結 | FORMAL-INTP-39、TEST-RPN-16、TEST-JITC-77。既存の継続ビットと JIT 走査を利用 |
 | 37 対応済み | 基本ブロックを語数で解析し、注釈を再走査してコードを生成。型列は WASM バックエンドで退避時に導出 | TEST-JITC-78、TEST-JITC-79。Tier2.StackEffect と Tier3.TraceAnalysis で合成則と出口の範囲を検証 |
+| 38 対応済み | 操作・本体・再配置・プールの上界を生成形式ごとに集計。既存の 64 枠は操作件数に適用 | Tier3.TraceResources、TEST-JITC-80、TEST-JITC-81。Native 個別上界はステンシル確定後に照合 |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

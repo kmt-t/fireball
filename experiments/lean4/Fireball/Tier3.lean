@@ -50,6 +50,76 @@ theorem pending_words (ops : List (Nat × Nat)) (entry limit : Int)
 
 end TraceAnalysis
 
+namespace TraceResources
+
+/-- Peak stack height is governed separately by TraceAnalysis. These four
+    resources are additive over the selected lowering, including both arms. -/
+structure Cost where
+  ops : Nat
+  bytes : Nat
+  reloc : Nat
+  pool : Nat
+  deriving DecidableEq
+
+def zero : Cost := ⟨0, 0, 0, 0⟩
+
+def add (x y : Cost) : Cost :=
+  ⟨x.ops + y.ops, x.bytes + y.bytes, x.reloc + y.reloc, x.pool + y.pool⟩
+
+def within (x y : Cost) : Prop :=
+  x.ops ≤ y.ops ∧ x.bytes ≤ y.bytes ∧ x.reloc ≤ y.reloc ∧ x.pool ≤ y.pool
+
+def total (cost : α → Cost) : List α → Cost
+  | [] => zero
+  | op :: rest => add (cost op) (total cost rest)
+
+theorem regroup (cost : α → Cost) (xs ys : List α) :
+    total cost (xs ++ ys) = add (total cost xs) (total cost ys) := by
+  induction xs with
+  | nil => simp [total, add, zero]
+  | cons x xs ih => simp [total, ih, add, Nat.add_assoc]
+
+theorem add_mono {a b c d : Cost} (ab : within a b) (cd : within c d) :
+    within (add a c) (add b d) := by
+  unfold within at *
+  simp only [add]
+  omega
+
+/-- A backend must establish its own per-variant bound, including implicit
+    operations, patch lengths and auxiliary records. -/
+theorem sum_bound (actual bound : α → Cost) (law : ∀ op, within (actual op) (bound op))
+    (ops : List α) : within (total actual ops) (total bound ops) := by
+  induction ops with
+  | nil => simp [within, total, zero]
+  | cons x xs ih => exact add_mono (law x) ih
+
+structure Limits where
+  ops : Nat
+  combined : Nat
+  reloc : Nat
+  pool : Nat
+
+def fits (c : Cost) (l : Limits) : Prop :=
+  c.ops ≤ l.ops ∧ c.bytes + c.pool ≤ l.combined ∧ c.reloc ≤ l.reloc ∧ c.pool ≤ l.pool
+
+/-- Non-negative costs let us reserve fixed overhead before the first
+    operation. Every accepted prefix fits, including the final one. -/
+theorem prefix_fits (actual bound : α → Cost) (law : ∀ op, within (actual op) (bound op))
+    (fixed : Cost) (xs ys : List α) (l : Limits)
+    (accepted : fits (add fixed (total bound (xs ++ ys))) l) :
+    fits (add fixed (total actual xs)) l := by
+  rw [regroup] at accepted
+  have h := sum_bound actual bound law xs
+  unfold within at h
+  simp only [fits, add] at accepted ⊢
+  omega
+
+/-- Check remaining space before adding in a bounded accumulator. -/
+theorem remaining (used inc cap : Nat) (ok : used ≤ cap) :
+    inc ≤ cap - used ↔ used + inc ≤ cap := by omega
+
+end TraceResources
+
 
 namespace DebugControl
 

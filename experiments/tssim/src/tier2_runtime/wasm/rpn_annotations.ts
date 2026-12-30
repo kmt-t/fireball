@@ -1028,12 +1028,14 @@ function appendTransfer(s: WordSummary, code: number, arg: number): void {
 /**
  * Return `code_bytes` (`u8`) and byte cursor right after the inline RPN expression starting at `startRel`.
  */
-export function peekRpnExprInfo(pool: Uint8Array, startRel: number, effect?: WordSummary): { readonly codeBytes: number; readonly nextRel: number } {
+export function peekRpnExprInfo(pool: Uint8Array, startRel: number, effect?: WordSummary,
+  visit?: (raw: number, arg: number) => void): { readonly codeBytes: number; readonly nextRel: number } {
   let cur = startRel;
   let totalCodeBytes = 0;
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
     if (effect) appendRpnEffect(effect, rawCode, pool[cur]!);
+    visit?.(rawCode, pool[cur]!);
     if (isMac(rawCode)) {
       totalCodeBytes += pool[cur + 6]!;
       cur += 7;

@@ -43,7 +43,7 @@
 | `frame_depth_t` | `uint8_t` | 制御構造の入れ子上限 `FB_CONF_MAX_NESTING_DEPTH` |
 | `instruction_width_t` | `uint8_t` | 命令符号化幅（255 バイト超はロード時拒否） |
 | `jit_stack_words_t` | `uint8_t` | トレース使用スタックワード数 |
-| `jit_body_count_t` | `uint8_t` | JIT trace 命令上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` |
+| `jit_body_count_t` | `uint8_t` | JIT trace 操作枠の上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`。容量判定後の件数を格納する |
 | `card_index_t` | `uint32_t` | JIT カード番号 |
 
 Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索引を持たない。

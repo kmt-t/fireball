@@ -126,15 +126,25 @@ JIT トレースとインタープリタが共有オペランド領域上で相�
 #### 容量上限とコンパイル失敗要因
 <!-- traceability: {META_ZeroCostAbstraction} {Runtime_BumpAllocator} -->
 
-- **トレース上限**: 1 トレースの上限は `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` 命令、body＋定数プール合計 `FB_CONF_JIT_MAX_BODY_BYTES` バイト、共有スタック深さ `2 × FB_CONF_MAX_VALUE_STACK` ワードとする。
+**資源上界の導出**　バックエンドは構成とステンシルが確定した時点で、各 opcode と生成形式に対する非負の上界 `C = (I, B, R, P)` を求める。`I` は操作用作業枠の件数、`B` は本体バイト数、`R` は未解決の再配置記録件数、`P` は定数プールのバイト数とする。命令の実行回数や外側の走査回数はこの判定に使わない。
+
+`C_trace = C_fixed + Σ C_i` を成分ごとに計算する。入口・出口のうち固定領域を使う部分とアラインメントの余白を含める。即値長や書き戻すローカル数に依存する項は、最大符号長または確定済みの長さで評価する。両分岐を出力する場合は両方を足し、ループ本体は生成する回数だけ足す。未実行終端は本体に含めない。共有スタックの最大高は §3.3 のスタック効果から独立に計算する。
+
+- **操作枠**　既存の設定名 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` を維持し、値を `K` とする。連結列の全要素を走査し、各特化形に含まれる操作をその生成形式に応じて加算する。`nop` と単なる `END_STACK` の追加費用は 0。融合形式の上界が元命令の和以下であることを使う場合、その大小関係の証明が必要である。
+- **Native**　各ステンシルの本体長、パッチによる最大増分、分岐記録数、定数レコード長をビルド時のカタログから導出する。操作領域の終端用 1 件を別枠とし、`I ≤ K`、`R ≤ 8K + 1`、`B + P ≤ FB_CONF_JIT_MAX_BODY_BYTES` と個別のプール容量をすべて満たすこと。有限幅の加算では残量と加算項を先に比較し、表現可能な範囲でのみ加算する。
+- **TS 参照実装**　[trace_resources.ts](experiments/tssim/src/tier3_plugins/jit/trace_resources.ts) は通常命令と RPN の特化形の上界を初期化時に作る。特化形では暗黙のローカル取得・即値・演算・書込みを含め、積和には最大 6 操作を計上する。構造命令は生成するものを 1 件ずつ数える。即値を直接埋め込むため `R = 0`。Runtime API ごとに 4 B のレコードを加算し、`P ≤ 64` と本体との合計上限を併せて確認する。異常出口のローカル同期費は関数のローカル型から一度求め、各 API の本体上界に加算する。WASM モジュールの外枠はトレース本体の外に置く。
+- **計測版**　TS の計測コードは未計上の操作がある場合だけ出力する。したがってカウンタ更新回数は `I` 以下である。通常版の集計結果に更新コードの上界を加算して個別に判定する。計測版だけが超過する場合は通常版を利用できる。
+- **判定時点**　出力バッファへの書込み前に上界を検査する。超過時は既存のコンパイル不成立経路を使う。保守的な上界では実サイズが収まる候補も除外され得る。受理後の実消費が上界を超えた場合は内部不変条件違反である。
 - **blob 配置**: `jit_trace_header` → trace body → 境界メタデータ（アラインメント調整含む）→ 定数プールの順に配置する。
 - **一時作業領域**　スタック効果は走査中の 3 値に集約する。解析と命令変換の間に命令列を保存せず、元の注釈を再走査する。既存の操作用固定領域（`FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件）と再配置記録（`8 × FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件）の上限は維持する。
 - **失敗要因（表外は `assert` 対象）**:
 
 | 要因 | 条件 | 制約対象 | 根拠 |
 | :--- | :--- | :--- | :--- |
-| **命令数上限** | trace 内の命令数が `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`（64）を超える | 走査用固定作業領域 | `jit_internal.hxx` |
-| **本体バイト上限** | body と定数プールの合計が `FB_CONF_JIT_MAX_BODY_BYTES`（1536）を超える | 出力バッファ容量 | `system_config.md` |
+| **操作枠上限** | `I > K` | 操作用固定作業領域 | [system_config.md](docs/components/tier1_core/system_config.md) |
+| **再配置上限** | `R` がバックエンドの記録領域を超える | 再配置記録 | 本節の資源上界 |
+| **プール上限** | `P` が独立したプール領域を超える | 定数レコード | 本節の資源上界 |
+| **本体バイト上限** | 本体と定数プールの合計上界 `B + P` が `FB_CONF_JIT_MAX_BODY_BYTES`（1536）を超える | 出力バッファ容量 | `system_config.md` |
 
 - 到達不能ブロックは観測されずキューに入らない（`TEST-JITR-106`）。命令が 0 件のブロックもキューに入らず、コンパイラ入口は命令 1 件以上（呼出し終端を除く）を `assert` する（`TEST-JITR-103`）。
 
@@ -147,7 +157,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 <!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
 1. **命令列の解釈とトレース解析**　既存の `ip`・`rel` から命令と RPN 要素を読み、語数と出口を導出する。連結列は終端ごとに `code_bytes` を累積し、次の注釈位置も同じ走査で求める。
-2. **命令変換**　確定した本体区間を先頭の PC・注釈位置から再走査する。RPN は融合したまま、通常命令は命令別または Runtime API ステンシルに変換する。各終端で元命令長を加算し、範囲外の出力を公開しない。計測版を生成する場合も同じ解析結果を使う。
+2. **命令変換**　ターゲットの生成形式を選び、§3.3 の資源上界を合計する。容量内の本体区間を先頭の PC・注釈位置から再走査する。RPN は融合したまま、通常命令は命令別または Runtime API ステンシルに変換する。各終端で元命令長を加算し、範囲外の出力を公開しない。計測版を生成する場合も同じ解析結果を使う。
 3. **リンクと再配置**　出力と定数プールを配置し、局所分岐、成功スロット、共通 abort 出口を解決する。完成したトレースだけを Runtime に渡す。論理的な責務の境界は物理パス数を規定しない。
 4. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
 5. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
@@ -157,7 +167,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 ```mermaid
 flowchart TD
     Start(["HOT trace request"]) --> Scan["Trace compiler scans WASM trace"]
-    Scan --> Supported{"Within instruction & byte limits?"}
+    Scan --> Supported{"Do all resource bounds fit?"}
     Supported -- "No" --> Fallback["Exclude candidate and release trackable bit"]
     Supported -- "Yes" --> Emit["Emit trace header, body, and constant pool"]
     Emit --> Link["Resolve relocations and exits"]
@@ -264,6 +274,8 @@ sequenceDiagram
 - **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter、注釈 `rpnPool` の直接評価・JIT コンパイル経路（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査・`div`/`rem` trap PC 復元と終端 `local.set` 未実行の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。
 
 ### 7.2 検証基盤との連携
+
+[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `TraceResources.regroup` は分割位置によらず総和が一致することを示す。`sum_bound` と `prefix_fits` は各生成形式の実消費が個別上界以下という前提から、固定費と任意の生成途中までの消費が容量内であることを示す。`remaining` は残量による検査との同値性を示す。個別上界の妥当性はバックエンドごとの検証事項であり、TS では TEST-JITC-80・TEST-JITC-81 と生成時の照合、Native では TEST-JITC-09 で扱う。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Tier2.StackEffect` は `effect_identity`、`effect_assoc`、`effect_required`、`effect_delta`、`effect_peak` と `trace_stack_bound` で逐次操作と合成則の対応を示す。`rpn_effect_preserved` はローカル間の加算例、`trace_exit_preserved` は未実行終端との合成を扱う。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Tier3.TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` は命令列の分割、局所的な融合条件の前後への合成、出口語数の範囲を示す。個別の命令符号から効果への対応と WASM 固有の型転送は TEST-JITC-78・TEST-JITC-79 で照合する。これらの定理は全ステンシルの値や副作用の等価性までは扱わない。
 

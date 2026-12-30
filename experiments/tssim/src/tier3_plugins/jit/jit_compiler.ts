@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { API_RECORD_BYTES, MAX_API_RECORDS_PER_TRACE, MAX_COMPILE_POOL_BYTES, TraceBudget, wasmCosts } from "./trace_resources.ts";
 import { appendWordOp, WordSummary, type StackEffect } from "../../tier2_runtime/wasm/stack_effect.ts";
 import { WasmSpill } from "./wasm_spill.ts";
 import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
@@ -98,8 +100,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   (`rpn_expression.md` §3.3/§4.1/§7.4 Plan B, no `has_rpn` flag), advancing `rel` monotonically
  *   and skipping `u8 code_bytes` of raw bytecode (zero `AnnotatedOp[]`, zero `rpnOffset`).
  */
-export const MAX_COMPILE_POOL_BYTES = 64;
-export const MAX_API_RECORDS_PER_TRACE = 16;
+export { MAX_API_RECORDS_PER_TRACE, MAX_COMPILE_POOL_BYTES };
 
 export interface ApiRecord {
   readonly slot: number;
@@ -182,6 +183,8 @@ export function runtimeApiSlot(opcode: number): number | null {
   const slot = RUNTIME_API_SLOT_TABLE[opcode] ?? -1;
   return slot >= 0 ? slot : null;
 }
+
+const COSTS = wasmCosts(WASM32_STENCILS, RUNTIME_API_STENCIL.bytes.length, runtimeApiSlot);
 
 interface GlobalLayout {
   readonly slotId: number;
@@ -332,7 +335,7 @@ export class TraceBuilder {
     valType: ValType = VALTYPE_I32,
     aux?: number,
   ): boolean {
-    if (this.poolLen + 4 > this.pool.byteLength || this.apiRecords.length >= MAX_API_RECORDS_PER_TRACE) {
+    if (this.poolLen + API_RECORD_BYTES > this.pool.byteLength || this.apiRecords.length >= MAX_API_RECORDS_PER_TRACE) {
       this.overflowed = true;
       return false;
     }
@@ -342,7 +345,7 @@ export class TraceBuilder {
     this.pool[this.poolLen + 1] = sourceIp & 0xff;
     this.pool[this.poolLen + 2] = (sourceIp >>> 8) & 0xff;
     this.pool[this.poolLen + 3] = imm & 0xff;
-    this.poolLen += 4;
+    this.poolLen += API_RECORD_BYTES;
     this.usesRuntimeApi = true;
     if (valType !== VALTYPE_I32) this.usesWideGlobals = true;
     const gSlots = typedApiGlobalsFor(layout, valType);
@@ -882,13 +885,38 @@ function resolveApiGlobal(
   return gType !== undefined ? { imm, gType } : null;
 }
 
+// A trace supports at most one active loop. Depth and its loop level
+// suffice to distinguish forward branches from backedges in both passes.
+class TraceNesting {
+  private level = 0;
+  private loop = -1;
+
+  advance(op: number): boolean {
+    if (op === OP.LOOP) {
+      if (this.loop >= 0) return false;
+      this.loop = this.level++;
+    } else if (op === OP.IF || op === OP.BLOCK) {
+      this.level++;
+    } else if (op === OP.END && this.level > 0) {
+      this.level--;
+      if (this.level === this.loop) this.loop = -1;
+    }
+    return true;
+  }
+
+  backedge(depth: number): boolean | null {
+    if (depth >= this.level) return null;
+    return this.level - 1 - depth === this.loop;
+  }
+}
+
 interface ScanCursorCtx {
   readonly spill?: WasmSpill;
   readonly slots: SlotLayout;
   readonly codeBytes: Uint8Array;
   readonly pool: Uint8Array;
   readonly wordToLocal: Int16Array;
-  readonly blockKinds: number[];
+  readonly nesting: TraceNesting;
   readonly globalTypes: readonly ValType[];
   readonly readers: CodeReaders;
   readonly builder: TraceBuilder;
@@ -901,12 +929,13 @@ interface ScanCursorCtx {
 }
 
 function scanRawBranch(sc: ScanCursorCtx, ip: number, rel: number, opcode: number) {
-  const { readers, blockKinds, builder, layout } = sc;
+  const { readers, nesting, builder, layout } = sc;
   const { value: depth, next } = readers.readU32(ip + 1);
-  if (depth >= blockKinds.length) return { nextIp: ip, nextRel: rel, error: "escaping_branch" as const };
+  const backedge = nesting.backedge(depth);
+  assert.notEqual(backedge, null);
   sc.countInsn();
   sc.flush();
-  if (blockKinds[blockKinds.length - 1 - depth] === OP.LOOP) {
+  if (backedge) {
     emitRawLoopBranch(builder, layout, opcode, ip, depth);
   } else {
     builder.emitBytes(sc.codeBytes.subarray(ip, next));
@@ -934,9 +963,55 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): ScanStep {
   const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, blockEnd, sc.slots);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
   sc.spill?.plain(opcode, rel);
-  const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.blockKinds, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
+  assert.ok(sc.nesting.advance(opcode));
+  const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
   if (errCode !== null) return { nextIp: ip, nextRel: rel, error: errCode };
   return sc.builder.overflowed ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: step.nextIp, nextRel: step.nextRel, error: null };
+}
+
+// The same annotation cursor drives both modes. No body buffer, spill types or
+// operation list is allocated for candidates rejected by the resource bound.
+function boundTrace(mod: WasmModuleView, body: FunctionBody, meta: TraceSpecMeta,
+  code: Uint8Array, enableRpn: boolean): Result<TraceBudget, CompileError> {
+  const budget = new TraceBudget(COSTS, body.localTypes);
+  const pool = body.annotationPool;
+  const readers = makeCodeReaders(code, meta.endPc);
+  const nesting = new TraceNesting();
+  let ip = meta.startPc, rel = meta.startRelHint;
+  while (ip <= meta.endPc) {
+    const op = code[ip]!;
+    if (isRpnHead(enableRpn, op, pool, rel)) {
+      const info = peekRpnExprInfo(pool, rel, undefined, budget.element);
+      if (!info.codeBytes || ip + info.codeBytes - 1 > meta.endPc) return err("unsupported_opcode");
+      ip += info.codeBytes;
+      rel = info.nextRel;
+    } else if (op === OP.BR || op === OP.BR_IF) {
+      const { value: depth, next } = readers.readU32(ip + 1);
+      const backedge = nesting.backedge(depth);
+      if (backedge === null) return err("escaping_branch");
+      budget.branch(backedge, next - ip);
+      ip = next;
+      rel += DIRECT_BRANCH_BYTES;
+    } else {
+      if (!isDirectOrApiOpcode(op)) return err("unsupported_opcode");
+      const end = op === OP.IF ? afterBlockType(code, ip + 1) : null;
+      const step = stepAnnotationCursor(code, 0, pool, ip, rel, enableRpn, end, mod.slots);
+      budget.plain(op, step.nextIp - ip, pool[rel + 1]!);
+      if (!nesting.advance(op)) return err("unsupported_opcode");
+      ip = step.nextIp;
+      rel = step.nextRel;
+    }
+  }
+  return ok(budget);
+}
+
+function preflight(mod: WasmModuleView, body: FunctionBody, meta: TraceSpecMeta,
+  code: Uint8Array, enableRpn: boolean, maxOperations: number): Result<TraceBudget, CompileError> {
+  const result = boundTrace(mod, body, meta, code, enableRpn);
+  if (!result.ok) return result;
+  if (result.value.operations > maxOperations) return err("trace_too_large");
+  if (result.value.poolBytes > MAX_COMPILE_POOL_BYTES) return err("body_too_large");
+  return result;
 }
 
 function scanTraceFromAnnotations(
@@ -947,7 +1022,7 @@ function scanTraceFromAnnotations(
   startPc: number,
   endPc: number,
   globalTypes: readonly ValType[],
-  maxInstructions: number,
+  budget: TraceBudget,
   maxBodyBytes: number,
   layout: GlobalLayout,
   instrument: boolean,
@@ -955,7 +1030,9 @@ function scanTraceFromAnnotations(
   spillTypes?: ValType[],
 ): Result<TraceScanResult, CompileError> {
   const pool = body.annotationPool;
-  const builder = new TraceBuilder(maxBodyBytes);
+  const reserved = budget.bytes(instrument);
+  if (reserved + budget.poolBytes > maxBodyBytes) return err("body_too_large");
+  const builder = new TraceBuilder(reserved);
   const rpnStats: RpnEmitCounters = { exprs: 0, elems: 0, skippedBytes: 0 };
   let staticCount = 0;
   let pending = 0;
@@ -963,21 +1040,21 @@ function scanTraceFromAnnotations(
   const wordToLocal = buildWordToLocal(body);
   const sc: ScanCursorCtx = {
     spill: spillTypes && new WasmSpill(spillTypes, slots, body, wordToLocal, globalTypes),
-    slots, codeBytes, pool, wordToLocal, blockKinds: [], globalTypes,
+    slots, codeBytes, pool, wordToLocal, nesting: new TraceNesting(), globalTypes,
     readers: makeCodeReaders(codeBytes, endPc), builder, layout, flush,
     countInsn: () => { staticCount += 1; pending += 1; }, rpnStats, endPc, enableRpn,
   };
   let ip = startPc;
   let rel = startRelHint;
-  let scannedOps = 0;
   while (ip <= endPc && rel <= pool.byteLength) {
-    if ((scannedOps += 1) > maxInstructions) return err("trace_too_large");
     const step = stepScanOne(sc, ip, rel);
+    assert.ok(!builder.overflowed, "emission exceeded precomputed trace bound");
     if (step.error !== null) return err(step.error);
     ip = step.nextIp; rel = step.nextRel;
   }
   flush();
-  if (builder.overflowed) return err("body_too_large");
+  assert.ok(!builder.overflowed && builder.bodyLength <= reserved);
+  assert.ok(staticCount <= budget.operations && builder.apiRecords.length * API_RECORD_BYTES <= budget.poolBytes);
   return ok({
     body: builder.bodyBytes(), extraLocalTypes: builder.extraLocalTypes, apiRecords: builder.apiRecords,
     usesMemory: builder.usesMemory, usesRuntimeApi: builder.usesRuntimeApi, usesWideGlobals: builder.usesWideGlobals,
@@ -1180,7 +1257,6 @@ function emitOneRawOp(
   pc: number,
   nextPc: number,
   opcode: number,
-  blockKinds: number[],
   globalTypes: readonly ValType[],
   readers: CodeReaders,
   layout: GlobalLayout,
@@ -1189,13 +1265,11 @@ function emitOneRawOp(
 ): CompileError | null {
   if (opcode === OP.NOP) return null;
   if (opcode === OP.BLOCK || opcode === OP.LOOP || opcode === OP.IF) {
-    if (opcode === OP.LOOP && blockKinds.includes(OP.LOOP)) return "unsupported_opcode";
     if (opcode === OP.IF) countInsn();
-    flush(); builder.emitBytes(codeBytes.subarray(pc, nextPc)); blockKinds.push(opcode); return null;
+    flush(); builder.emitBytes(codeBytes.subarray(pc, nextPc)); return null;
   }
   if (opcode === OP.ELSE || opcode === OP.END) {
     flush(); builder.emitBytes(codeBytes.subarray(pc, nextPc));
-    if (opcode === OP.END) blockKinds.pop();
     return null;
   }
   countInsn();
@@ -1429,9 +1503,12 @@ function buildTraceArtifact(
   const twoExits = meta.exitKind === 3;
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
 
+  const measured = preflight(mod, body, meta, codeBytes, enableRpn, maxTraceInstructions);
+  if (!measured.ok) return measured;
+  const budget = measured.value;
   const scan = (layout: GlobalLayout, inst: boolean, spill?: ValType[]): Result<TraceScanResult, CompileError> =>
     scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc,
-      globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn, spill);
+      globalTypes, budget, maxBodyBytes, layout, inst, enableRpn, spill);
   const plainLayout = makeGlobalLayout(slotId, localTypes, false);
   const plainRes = emitWasmBody(meta, plainLayout, scan);
   if (!plainRes.ok) return plainRes;

@@ -28,7 +28,7 @@ import {
   MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
-import { compileLoopTrace, instantiateCommonBoundTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { compileBasicBlockTrace, compileLoopTrace, instantiateCommonBoundTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -2113,5 +2113,97 @@ test("TEST-JITC-78: a fused local add preserves the exit and needs no shared tem
     assert.equal(plan.pendingPc, f.startPc + 7);
     assert.deepEqual(plan.effect, { required: 0, delta: 0, peak: enableRpn ? 0 : 2 });
     sys.destroy();
+  }
+});
+
+function resourceCandidate(body: CodeBuilder, enableRpn: boolean, locals: number) {
+  const sys = createSystem({ mode: "jit", enableRpn });
+  const loaded = sys.vsoc.load(emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: Array(locals).fill(VALTYPE_I32),
+      exportName: "run", body: body.op(OP.RETURN).bytes }],
+  }));
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  return {
+    compile: (operations: number, bytes = 1536) => compileBasicBlockTrace(
+      mod, mod.blocks[0]!, 0, operations, 1, sys.jit!.commonCode!,
+      { enableRpn, maxBodyBytes: bytes, withInstrumentation: true }),
+    destroy: () => sys.destroy(),
+  };
+}
+
+test("TEST-JITC-80: count expanded operations across a chain, not scanner invocations", () => {
+  for (const enableRpn of [false, true]) for (const count of [64, 65]) {
+    const b = new CodeBuilder();
+    for (let i = 0; i < 15; ++i) b.localGet(0).i32Const(1).op(OP.I32_ADD).localSet(0);
+    b.localGet(0);
+    for (let i = 61; i < count; ++i) b.op(OP.I32_EQZ);
+    const candidate = resourceCandidate(b, enableRpn, 1);
+    const trace = candidate.compile(count);
+    assert.ok(trace.ok);
+    assert.equal(trace.value.staticInstructions, count);
+    assert.equal(trace.value.bodyBytes, 15 * 7 + 2 + count - 61);
+    assert.deepEqual(candidate.compile(count - 1), { ok: false, error: "trace_too_large" });
+    candidate.destroy();
+  }
+});
+
+test("TEST-JITC-81: charge API pool and local sync, and budget the counter variant separately", () => {
+  for (const enableRpn of [false, true]) {
+    const b = new CodeBuilder().i32Const(1);
+    for (let i = 0; i < 16; i++) b.op(OP.I32_POPCNT);
+    const full = resourceCandidate(b, enableRpn, 0);
+    const trace = full.compile(64);
+    assert.ok(trace.ok && trace.value.instrumentedModule);
+    assert.equal(trace.value.apiRecords.length, 16);
+    const tooMany = resourceCandidate(new CodeBuilder().i32Const(1).raw(Array(17).fill(OP.I32_POPCNT)), enableRpn, 0);
+    assert.deepEqual(tooMany.compile(64, 4096), { ok: false, error: "body_too_large" });
+    tooMany.destroy();
+    full.destroy();
+  }
+
+  // A single constant is copied verbatim in plain mode. Exact fit leaves no
+  // room for instrumentation. No extra pool reservation for a direct stencil.
+  const plain = resourceCandidate(new CodeBuilder().i32Const(1), false, 0);
+  const exact = plain.compile(1, 2);
+  assert.ok(exact.ok);
+  assert.equal(exact.value.instrumentedModule, null);
+  assert.equal(exact.value.bodyBytes, 2);
+  assert.deepEqual(plain.compile(1, 1), { ok: false, error: "body_too_large" });
+  plain.destroy();
+
+  // Find the first admitted combined size without consulting the cost table.
+  const threshold = (n: number) => {
+    const item = resourceCandidate(new CodeBuilder().i32Const(1).op(OP.I32_POPCNT), false, n);
+    let lo = 0, hi = 512;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (item.compile(2, mid).ok) hi = mid;
+      else lo = mid;
+    }
+    const accepted = item.compile(2, hi);
+    assert.ok(accepted.ok && accepted.value.bodyBytes + 4 <= hi);
+    assert.deepEqual(item.compile(2, lo), { ok: false, error: "body_too_large" });
+    item.destroy();
+    return hi;
+  };
+  // 2 B constant + (6 B argument/result + 6 B packed index + 5 B call
+  // + 3 B guard + 18 B abort + 1 B cast) + 4 B pool record.
+  assert.equal(threshold(0), 45);
+  assert.equal(threshold(3), 45 + 3 * 4);
+});
+
+test("TEST-JITC-80: nop and END_STACK are free, but one MAC reserves its full expansion", () => {
+  for (const enableRpn of [false, true]) {
+    const b = new CodeBuilder().raw(Array(70).fill(OP.NOP))
+      .localGet(0).localGet(0).op(OP.I32_MUL).localGet(0).op(OP.I32_ADD).localSet(0).localGet(0);
+    const candidate = resourceCandidate(b, enableRpn, 1);
+    assert.deepEqual(candidate.compile(6), { ok: false, error: "trace_too_large" });
+    const trace = candidate.compile(7);
+    assert.ok(trace.ok);
+    assert.equal(trace.value.staticInstructions, 7);
+    assert.equal(trace.value.bodyBytes, 12);
+    candidate.destroy();
   }
 });

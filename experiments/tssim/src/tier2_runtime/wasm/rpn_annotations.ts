@@ -1,3 +1,4 @@
+import { appendWordOp, loadWords, saturationWords, storeValWords, type WordSummary } from "./stack_effect.ts";
 import { bindMac, I32_MAC, isMac, MAC_LAST } from "./mac.ts";
 import type { ExecutionContext } from "../execution_context.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../numeric_ops.ts";
@@ -173,16 +174,13 @@ export function isNumericOrSatOp(opcode: number, imm0: number): boolean {
   return NUMERIC_STACK_EFFECT[opcode] !== 0xff;
 }
 
-function numericArity(opcode: number): 1 | 2 {
+export function numericArity(opcode: number): 1 | 2 {
   return UNARY_NUMERIC_MASK[opcode] === 1 ? 1 : 2;
 }
 
 function numericOpEffect(opcode: number, imm0: number): { readonly args: 1 | 2; readonly argWords: 1 | 2; readonly pushWords: 1 | 2 } {
-  if (opcode === OP.PREFIX_FC) {
-    return { args: 1, argWords: (imm0 & 2) !== 0 ? 2 : 1, pushWords: imm0 >= 4 ? 2 : 1 };
-  }
-  const eff = NUMERIC_STACK_EFFECT[opcode]!;
-  const args = numericArity(opcode);
+  const eff = opcode === OP.PREFIX_FC ? saturationWords(imm0) : NUMERIC_STACK_EFFECT[opcode]!;
+  const args = opcode === OP.PREFIX_FC ? 1 : numericArity(opcode);
   const popWords = eff >>> 4;
   return { args, argWords: (popWords / args) as 1 | 2, pushWords: (eff & 0xf) as 1 | 2 };
 }
@@ -540,13 +538,8 @@ function tryEmitLocalSetSpec(
 }
 
 function loadResultInfo(opcode: number): { readonly words: 1 | 2; readonly isI32: boolean } {
-  const isWide = opcode === OP.I64_LOAD || opcode === OP.F64_LOAD || (opcode >= OP.I64_LOAD8_S && opcode <= OP.I64_LOAD32_U);
   const isI32 = opcode === OP.I32_LOAD || (opcode >= OP.I32_LOAD8_S && opcode <= OP.I32_LOAD16_U);
-  return { words: isWide ? 2 : 1, isI32 };
-}
-
-function storeValWords(opcode: number): 1 | 2 {
-  return opcode === OP.I64_STORE || opcode === OP.F64_STORE || (opcode >= OP.I64_STORE8 && opcode <= OP.I64_STORE32) ? 2 : 1;
+  return { words: loadWords(opcode), isI32 };
 }
 
 function writeMem(w: ByteWriter, op: RpnOpDescriptor, ipDelta: number, tag: number): void {
@@ -1004,14 +997,43 @@ export function findLastRpnTermPos(bytes: readonly number[]): number {
   return termPos;
 }
 
+// Account for the lowered shared-stack operations. Embedded operands and
+// local destinations of special forms never occupy shared stack words.
+function appendRpnEffect(s: WordSummary, raw: number, arg: number): void {
+  if (isMac(raw)) return;
+  if (isRpnRawMemCode(raw)) { appendWordOp(s, arg); return; }
+  const code = rpnElementCode(raw);
+  if (code === RPN_NUMERIC_OP) appendWordOp(s, arg);
+  else if (code === RPN_FC_SAT_OP) appendWordOp(s, OP.PREFIX_FC, arg);
+  else if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
+    const form = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
+    s.op(Number(form.lhs === "T") + Number(form.rhs === "T"), Number(form.dst !== "L"));
+  } else if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) {
+    s.op(code < RPN_UNOP_BASE ? 2 : 1, 1);
+  } else appendTransfer(s, code, arg);
+}
+
+function appendTransfer(s: WordSummary, code: number, arg: number): void {
+  switch (code) {
+    case RPN_END_STACK: return;
+    case RPN_END_TEE: s.op(1 + (arg & 1), 1 + (arg & 1)); return;
+    case RPN_END_L8: case RPN_END_L16: s.op(1, 0); return;
+    case RPN_END_W2_L8: case RPN_END_W2_L16: s.op(2, 0); return;
+    case RPN_PUSH_W2_L8: case RPN_PUSH_W2_L16:
+    case RPN_PUSH_I64: case RPN_PUSH_I64_S8: case RPN_PUSH_F64: s.op(0, 2); return;
+    default: s.op(0, 1);
+  }
+}
+
 /**
  * Return `code_bytes` (`u8`) and byte cursor right after the inline RPN expression starting at `startRel`.
  */
-export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly codeBytes: number; readonly nextRel: number } {
+export function peekRpnExprInfo(pool: Uint8Array, startRel: number, effect?: WordSummary): { readonly codeBytes: number; readonly nextRel: number } {
   let cur = startRel;
   let totalCodeBytes = 0;
   while (cur < pool.byteLength) {
     const rawCode = pool[cur++]!;
+    if (effect) appendRpnEffect(effect, rawCode, pool[cur]!);
     if (isMac(rawCode)) {
       totalCodeBytes += pool[cur + 6]!;
       cur += 7;

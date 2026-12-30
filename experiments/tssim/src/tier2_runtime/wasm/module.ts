@@ -1,3 +1,4 @@
+import { loadWords, saturationWords } from "./stack_effect.ts";
 import { isUtf8 } from "node:buffer";
 import {
   BumpArena,
@@ -754,10 +755,8 @@ function analyzeFunctionBody(
         } else if (imm0 === FC_SUBOP.MEMORY_FILL) {
           if (cursor.readU8() !== 0) throw new WasmDecodeError("memory.fill requires memory 0");
           popW(1); popW(1); popW(1);
-        } else if (imm0 <= FC_SUBOP.I32_TRUNC_SAT_F64_U) {
-          popW(); pushW(1);
         } else if (imm0 <= FC_SUBOP.I64_TRUNC_SAT_F64_U) {
-          popW(); pushW(2);
+          popW(); pushW(saturationWords(imm0) & 15);
         } else {
           // TEST-WASM-60: reject the full u32 before annotation encoding narrows it.
           throw new WasmDecodeError(`Illegal 0xFC sub-opcode: ${imm0}`);
@@ -773,11 +772,7 @@ function analyzeFunctionBody(
             popW(); popW(1);
           } else {
             popW(1);
-            const isWideLoad =
-              opcode === OP.I64_LOAD ||
-              opcode === OP.F64_LOAD ||
-              (opcode >= OP.I64_LOAD8_S && opcode <= OP.I64_LOAD32_U);
-            pushW(isWideLoad ? 2 : 1);
+            pushW(loadWords(opcode));
           }
         } else {
           const eff = NUMERIC_STACK_EFFECT[opcode]!;

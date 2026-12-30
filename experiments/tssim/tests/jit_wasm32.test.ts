@@ -16,6 +16,7 @@ import {
 } from "../src/tier2_runtime/observability.ts";
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
+import { WordSummary } from "../src/tier2_runtime/wasm/stack_effect.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CARD_COMPILED,
@@ -1187,7 +1188,7 @@ test("TEST-INTP-83: a loop trace cannot supply the block end for a terminal br_t
   }
 });
 
-test("JIT spills mixed-type args for terminal call/br_table (entry prefix consumption delegated to Interpreter)", () => {
+test("TEST-JITC-79: JIT spills mixed-type args for terminal call/br_table (entry prefix consumption delegated to Interpreter)", () => {
   // Helper callee: (i32, i64, f32, f64) -> i32
   // Caller block computes mixed args and invokes `call 0` (exitKind=2 with spillWordCount=6),
   // then a post-call block leaves callee return on stack (entryStackWords=1) while computing a local update.
@@ -1228,7 +1229,16 @@ test("JIT spills mixed-type args for terminal call/br_table (entry prefix consum
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
   assert.ok(interp.vsoc.load(argSpillWasm).ok);
   assert.ok(interpRpn.vsoc.load(argSpillWasm).ok);
-  assert.ok(jit.vsoc.load(argSpillWasm).ok);
+  const loaded = jit.vsoc.load(argSpillWasm);
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  const caller = mod.functions[1]!;
+  const plan = planBasicBlockTrace(mod, mod.blocks[caller.entryBlockIndex]!, true);
+  assert.ok(plan && plan.exitKind === 2);
+  assert.equal("spillTypes" in plan, false);
+  assert.deepEqual(plan.effect, { required: 0, delta: 6, peak: 6 });
+  assert.equal(plan.spillWordCount, 6);
+  assert.equal(planBasicBlockTrace(mod, mod.blocks[mod.blocks[caller.entryBlockIndex]!.nextBlockIndex]!, true), null);
   for (const x of [1, 2, 3, 4]) {
     const exp = interp.vsoc.callExport("spill_call", [x]);
     assert.deepEqual(interpRpn.vsoc.callExport("spill_call", [x]), exp);
@@ -1251,7 +1261,8 @@ test("JIT spills mixed-type args for terminal call/br_table (entry prefix consum
   assert.ok(pending.rel > pending.current_block!.entryRel);
   assert.deepEqual(interpRpn.vsoc.resume(), interp.vsoc.callExport("spill_call", [5]));
   assert.equal(pending.operand_stack_pointer - pending.current_operand_stack_base, 6);
-  assert.equal(pending.operandStackWords[pending.current_operand_stack_base], 8);
+  assert.deepEqual([...pending.operandStackWords.slice(pending.current_operand_stack_base, pending.operand_stack_pointer)],
+    [8, 100, 0, 0x7fa00001, 2, 0x7ff00000]);
   assert.deepEqual(jit.vsoc.resume(), interp.vsoc.callExport("spill_call", [5]));
 
   // Terminal br_table with computed index spilled cleanly to Interpreter CPS
@@ -1983,7 +1994,7 @@ test("TEST-JITC-74: plan high word offsets and execute padded locals within the 
     assert.deepEqual([...mod.functions[0]!.annotationPool.slice(0, 2)], [index === 2 ? 0xb0 : 0xb1, 4]);
     const plan = planBasicBlockTrace(mod, mod.blocks[0]!, false);
     assert.ok(plan);
-    assert.deepEqual(plan.spillTypes, [VALTYPE_I32]);
+    assert.deepEqual(plan.effect, { required: 0, delta: 1, peak: 2 });
     assert.equal(plan.exitRel, 8 * (2 + 5 + 2) + 2 + 5);
     for (let i = 0; i < 6; i++) assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
     // 130 i64 locals exceed the fixed common-code pool. The interpreter takes over.
@@ -2059,4 +2070,48 @@ test("TEST-JITC-76: compile a fused FC head after global.get at the annotation c
   assert.ok(sys.jit!.stats.traceHits > 0);
   assert.equal(sys.jit!.stats.rpnExprsCompiled, 2);
   sys.destroy();
+});
+
+test("TEST-JITC-78: composed word bounds match a direct pop-then-push simulation", () => {
+  const ops = [[0, 0], [0, 2], [1, 0], [1, 1], [2, 1], [4, 2], [5, 2]] as const;
+  for (const a of ops) for (const b of ops) for (const c of ops) {
+    const path = [a, b, c];
+    let height = 0, low = 0, high = 0;
+    for (const [pop, push] of path) {
+      height -= pop;
+      low = Math.min(low, height);
+      height += push;
+      high = Math.max(high, height);
+    }
+    for (let split = 0; split <= path.length; split++) {
+      const left = new WordSummary(), right = new WordSummary();
+      for (const [pop, push] of path.slice(0, split)) left.op(pop, push);
+      for (const [pop, push] of path.slice(split)) right.op(pop, push);
+      left.append(right.required, right.delta, right.peak);
+      assert.deepEqual([left.required, left.delta, left.peak], [Math.abs(low), height, high]);
+    }
+  }
+});
+
+test("TEST-JITC-78: a fused local add preserves the exit and needs no shared temporaries", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: new CodeBuilder()
+      .localGet(0).i32Const(1).op(OP.I32_ADD).localSet(0).op(OP.RETURN).bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const mod = loaded.value;
+    const f = mod.functions[0]!;
+    assert.equal(f.maxOperandWords, 2);
+    // Planning uses only width annotations, even for a local access.
+    Object.defineProperty(f, "localTypes", { get() { assert.fail("typed backend reached during planning"); } });
+    const plan = planBasicBlockTrace(mod, mod.blocks[f.entryBlockIndex]!, enableRpn);
+    assert.ok(plan && plan.exitKind === 2);
+    assert.equal(plan.pendingPc, f.startPc + 7);
+    assert.deepEqual(plan.effect, { required: 0, delta: 0, peak: enableRpn ? 0 : 2 });
+    sys.destroy();
+  }
 });

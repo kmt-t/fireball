@@ -14,9 +14,9 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 - **ビルド時ステンシル生成（`{JIT_AssemblyStencilCodegen}`）**: <!-- definition: {JIT_AssemblyStencilCodegen} --> ターゲット命令セットの操作・共通 trace 入口・共通 chain dispatcher を PIC アセンブリで定義し、ビルド時に機械語バイト列と symbol・分岐メタデータを配列へ抽出する。
 - **実行時トレース合成（注釈 RPN 直接コンパイル）**: コンパイラはすべての演算部分（`0x45..0xC4`・`0xFC 0..7` の全 136 命令、全定数・ローカル先頭）およびメモリ `load`/`store`（`0x28..0x3E`、符号は RPN 設計書 §3.3 に従う）について元 WASM バイトコードを再復号せず、Tier 2 Loader が構築した単一フラット注釈プール（`interpreter_annotation_pool`、[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)）の `rel` にヘッダレスでインライン配置された RPN 要素列（[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)、`0x00..0x3F`、`0x79`、式連結継続フラグ `bit 6 = 0x40`、積和およびメモリの 3 形式）を直接読み、操作ステンシルへ変換して終端の `u8 code_bytes` 分だけ元バイトコード範囲を進める（`has_rpn` フラグなし、途中・終端命令の個別注釈は省略済み）。非 RPN 命令（制御・`global.get/set`・`local.set/tee`・`memory.copy/fill/size/grow`）のみ固定長注釈から命令別ステンシルまたは Runtime API ステンシルへ lower し、成功接続スロットを連結して flat な trace body を生成する。`tssim` では `memory.copy` / `memory.fill` も両端点がリニアメモリ（Bit 31 == 0）内に収まる場合に限りインライン高速経路で処理し、境界外・vMMIO・SHM 端点のみ Runtime API へフォールバックする。
 - **局所積和**　[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 1 要素を元の 6 命令として数え、スタック型列を保存する。i32 は下位 32 ビット、STRICT は積と和の分離丸めを保つ。FAST は単一丸めを保証する積和命令または Runtime API に下げる。TS では融合の有無によらず f32・f64 の加算結果が NaN なら Interpreter と同じ正規 NaN に揃える。
-- **浮動小数点定数**　[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の差分を現在の式先頭に加え、ROM からビット列を直接取得する。TS は opcode を含む 5 B または 9 B を生成コードに転記する。注釈の走査と型スタック解析はともに opcode に続く 1 B だけを消費する。
+- **浮動小数点定数**　[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の差分を現在の式先頭に加え、ROM からビット列を直接取得する。TS は opcode を含む 5 B または 9 B を生成コードに転記する。共通解析と命令変換はともに opcode に続く 1 B だけを消費する。
 - **メモリオフセット**　型追跡とコード生成は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の要素長と終端規則を共有する。復元した符号なし値を範囲検査・インライン命令・Runtime API に渡す。`ip_delta` はオフセットの直後にあり、ゼロ専用では WASM opcode の次にある。
-- **即値・ローカル・定数プール**: 非融合のローカル命令とグローバル命令の走査には [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の `packed_slot` を使う。走査時は元命令幅だけ PC を、対象ごとに構成で決めたレコード長だけ注釈位置を進める。基本ブロックの型解析では語位置からローカル番号を引き、グローバルは復元した番号で型を引く。数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
+- **即値・ローカル・定数プール**: 非融合のローカル命令とグローバル命令の走査には [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の `packed_slot` を使う。走査時は元命令幅だけ PC を、対象ごとに構成で決めたレコード長だけ注釈位置を進める。基本ブロックの解析では注釈の幅ビットを使い、型表を引かない。数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
 - **Tier 2 境界の維持**: WASM 値は共有オペランドスタックに保持し、直接ステンシルを持たない有効 opcode は Runtime API ステンシルへ lower する。不正命令は Loader が拒否し、Tier 2 に JIT 専用 API を追加しない。
 - **対象アーキテクチャ**: 本書はターゲット非依存の論理契約を定める。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理命令列・ABI・保護方式・資源予算はすべて TBD とする。
 
@@ -87,7 +87,23 @@ flowchart TD
 
 `0xFC` プレフィックス命令の対応サブオペコード集合は [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) に従う（`{WasmFCSubset}`）。
 
-型スタックの解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。飽和変換が連結列の先頭でも途中でも、型スタックを引き継いで各式の継続フラグをたどる。コード生成では完了した式の `code_bytes` を一度ずつ式先頭 PC に加え、後続式のトラップ位置をその式の先頭から計算する。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
+スタック効果の解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。飽和変換が連結列の先頭でも途中でも、それぞれの走査で各式の継続フラグをたどる。コード生成では完了した式の `code_bytes` を一度ずつ式先頭 PC に加え、後続式のトラップ位置をその式の先頭から計算する。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
+
+#### トレースの解析契約
+
+候補選択は JIT Runtime が担当する。入力は事前型検証済みであり、[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) が確定した命令境界・注釈・分岐先・語幅とフレーム上限を引き継ぐ。JIT は WASM 型整合性を再検証しない。実行時のアドレス境界、数値トラップ、間接呼出し等の動的な検査は維持する。
+
+基本ブロックの解析結果は次の情報からなる。これはコンパイラ内部の一時的な契約であり、公開 ABI や常駐するトレースヘッダを拡張しない。
+
+| 項目 | 内容 |
+| :--- | :--- |
+| 本体区間 | 実行する先頭の PC と注釈位置、末尾命令の最終バイト位置。入口で読み飛ばした構造命令は含めない |
+| スタック効果 | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.5 の `R, D, H`。分岐条件の消費や未実行終端を含める前の量 |
+| 出口 | 直線・静的分岐、条件分岐の両辺、または Interpreter に委譲する命令の PC・注釈位置・所属ブロック |
+
+入口の値を保存する基本ブロックでは `R = 0` と `entry_stack_words + H ≤ maxOperandWords` を用いる。入口値を必要とする場合は Interpreter に委譲できる。入口高と最大高はいずれも関数のオペランド基点から測る。直線出口では増減 0、条件だけを消費する 2 出口では条件消費前の増減 1 を確認する。未実行終端の入力は共有スタック上に残し、入口から増えた `D` 語を引き継ぐ。ループ全体は既存の構造化制御とループ型から出口を定め、反復回数に比例して語数を足さない。
+
+**TS の WASM バックエンド**は未実行終端で値の退避が必要なときだけ、コード生成中に残存値の型列を追跡する。語位置からローカル型を、番号からグローバル型を取得し、生成する一時ローカルの宣言とビット列の転送に使用する。総語数は解析済みの `D` と照合する。退避先の容量制限はこのバックエンドで適用する。ループ結果型はブロック型から直接取得する。Native は共有スタックを介して値を渡し、共通の解析結果には型列を持たない。
 
 #### ABI 規約と境界チェック
 <!-- traceability: {JIT_LazyChaining} {JIT_RegisterMapping} {ContextPointerRegister} {EnvironmentPointer} {PositionIndependentCode} -->
@@ -112,7 +128,7 @@ JIT トレースとインタープリタが共有オペランド領域上で相�
 
 - **トレース上限**: 1 トレースの上限は `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` 命令、body＋定数プール合計 `FB_CONF_JIT_MAX_BODY_BYTES` バイト、共有スタック深さ `2 × FB_CONF_MAX_VALUE_STACK` ワードとする。
 - **blob 配置**: `jit_trace_header` → trace body → 境界メタデータ（アラインメント調整含む）→ 定数プールの順に配置する。
-- **一時作業領域**: C++ フロントエンドは固定長配列（操作用 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件、再配置記録用 `8 × FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件）を用いる。
+- **一時作業領域**　スタック効果は走査中の 3 値に集約する。解析と命令変換の間に命令列を保存せず、元の注釈を再走査する。既存の操作用固定領域（`FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件）と再配置記録（`8 × FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS + 1` 件）の上限は維持する。
 - **失敗要因（表外は `assert` 対象）**:
 
 | 要因 | 条件 | 制約対象 | 根拠 |
@@ -130,9 +146,11 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 ### 4.1 アルゴリズム
 <!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
-1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した単一フラット注釈プール（RPN 覆い済み命令の個別注釈は省略済み）・WASM コード・メタデータを `ip`/`rel` で単調走査する。RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）では `has_rpn` 判定なしで `rel`のインライン RPN 要素列を直接ステンシルへ変換し（元バイトコード範囲は `u8 code_bytes` で一括スキップ）、非 RPN 命令のみ固定長注釈から操作ステンシル（または Runtime API ステンシル）へ lower して固定出力バッファへ連結する。
-2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
-3. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
+1. **命令列の解釈とトレース解析**　既存の `ip`・`rel` から命令と RPN 要素を読み、語数と出口を導出する。連結列は終端ごとに `code_bytes` を累積し、次の注釈位置も同じ走査で求める。
+2. **命令変換**　確定した本体区間を先頭の PC・注釈位置から再走査する。RPN は融合したまま、通常命令は命令別または Runtime API ステンシルに変換する。各終端で元命令長を加算し、範囲外の出力を公開しない。計測版を生成する場合も同じ解析結果を使う。
+3. **リンクと再配置**　出力と定数プールを配置し、局所分岐、成功スロット、共通 abort 出口を解決する。完成したトレースだけを Runtime に渡す。論理的な責務の境界は物理パス数を規定しない。
+4. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
+5. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
 
 キャッシュ検索・ホットスポット検出・3面ローテーションの詳細は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。
 
@@ -142,7 +160,8 @@ flowchart TD
     Scan --> Supported{"Within instruction & byte limits?"}
     Supported -- "No" --> Fallback["Exclude candidate and release trackable bit"]
     Supported -- "Yes" --> Emit["Emit trace header, body, and constant pool"]
-    Emit --> Register["Runtime registers body and resolves chain targets"]
+    Emit --> Link["Resolve relocations and exits"]
+    Link --> Register["Runtime registers body and resolves chain targets"]
     Register --> Protect["Commit code to executable buffer"]
     Protect --> Ready(["Trace ready for JIT handler"])
 ```
@@ -245,6 +264,9 @@ sequenceDiagram
 - **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter、注釈 `rpnPool` の直接評価・JIT コンパイル経路（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査・`div`/`rem` trap PC 復元と終端 `local.set` 未実行の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。
 
 ### 7.2 検証基盤との連携
+
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Tier2.StackEffect` は `effect_identity`、`effect_assoc`、`effect_required`、`effect_delta`、`effect_peak` と `trace_stack_bound` で逐次操作と合成則の対応を示す。`rpn_effect_preserved` はローカル間の加算例、`trace_exit_preserved` は未実行終端との合成を扱う。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Tier3.TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` は命令列の分割、局所的な融合条件の前後への合成、出口語数の範囲を示す。個別の命令符号から効果への対応と WASM 固有の型転送は TEST-JITC-78・TEST-JITC-79 で照合する。これらの定理は全ステンシルの値や副作用の等価性までは扱わない。
+
 命令境界・W^X 契約・キャッシュ整合性の検証は `experiments/lean4/` の事前証明と実行テストで実施する。
 
 ### 7.3 テスト仕様書との連携

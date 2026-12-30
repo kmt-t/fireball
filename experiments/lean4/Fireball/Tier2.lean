@@ -1283,6 +1283,100 @@ theorem call_prefix (count limit idx : Nat) (rest : List UInt8)
 
 end StaticDispatch
 
+namespace StackEffect
+
+/-- Word counts along a single normal path, relative to its entry SP. -/
+structure Effect where
+  required : Int
+  delta : Int
+  peak : Int
+  deriving DecidableEq
+
+def empty : Effect := ⟨0, 0, 0⟩
+def op (p q : Nat) : Effect := ⟨p, (q : Int) - p, max 0 ((q : Int) - p)⟩
+def seq (a b : Effect) : Effect :=
+  ⟨max a.required (b.required - a.delta), a.delta + b.delta,
+   max a.peak (a.delta + b.peak)⟩
+
+def Valid (a : Effect) : Prop :=
+  0 ≤ a.required ∧ 0 ≤ a.peak ∧ 0 ≤ a.required + a.delta ∧ a.delta ≤ a.peak
+
+theorem op_valid (p q : Nat) : Valid (op p q) := by
+  unfold Valid op
+  simp only
+  omega
+
+theorem seq_valid {a b : Effect} (ha : Valid a) (hb : Valid b) : Valid (seq a b) := by
+  unfold Valid at *
+  simp only [seq]
+  omega
+
+theorem effect_identity (a : Effect) (h : Valid a) :
+    seq empty a = a ∧ seq a empty = a := by
+  cases a
+  simp [Valid, seq, empty] at *
+  omega
+
+theorem effect_assoc (a b c : Effect) :
+    seq (seq a b) c = seq a (seq b c) := by
+  simp [seq]
+  omega
+
+theorem effect_required (a b : Effect) (s : Int) :
+    (seq a b).required ≤ s ↔ a.required ≤ s ∧ b.required ≤ s + a.delta := by
+  simp [seq]; omega
+
+theorem effect_delta (a b : Effect) (s : Int) :
+    s + (seq a b).delta = s + a.delta + b.delta := by
+  simp [seq, Int.add_assoc]
+
+theorem effect_peak (a b : Effect) (s m : Int) :
+    s + (seq a b).peak ≤ m ↔ s + a.peak ≤ m ∧ s + a.delta + b.peak ≤ m := by
+  simp [seq]; omega
+
+def summarize : List (Nat × Nat) → Effect
+  | [] => empty
+  | (p,q) :: rest => seq (op p q) (summarize rest)
+
+theorem summary_valid (ops : List (Nat × Nat)) : Valid (summarize ops) := by
+  induction ops with
+  | nil => simp [Valid, summarize, empty]
+  | cons pq rest ih => exact seq_valid (op_valid pq.1 pq.2) ih
+
+/-- Independent sequential semantics: pop before push, including the empty path. -/
+def safe : List (Nat × Nat) → Int → Int → Prop
+  | [], s, m => 0 ≤ s ∧ s ≤ m
+  | (p,q) :: rest, s, m => p ≤ s ∧ s ≤ m ∧ safe rest (s - p + q) m
+
+theorem trace_stack_bound (ops : List (Nat × Nat)) (s m : Int) :
+    safe ops s m ↔ (summarize ops).required ≤ s ∧ s + (summarize ops).peak ≤ m := by
+  induction ops generalizing s with
+  | nil => simp [safe, summarize, empty]
+  | cons pq rest ih =>
+    obtain ⟨p,q⟩ := pq
+    rw [safe, summarize, effect_required, effect_peak, ih]
+    have hp := (summary_valid rest).2.1
+    simp only [op]
+    omega
+
+/-- A fused local/local i32 add with a local destination needs no shared
+    temporaries. Its entry and exit agree and its peak can only decrease. -/
+theorem rpn_effect_preserved :
+    let src := summarize [(0,1), (0,1), (2,1), (1,0)]
+    src.required = empty.required ∧ src.delta = empty.delta ∧
+      src.peak = 2 ∧ empty.peak ≤ src.peak := by decide
+
+/-- A pending terminator acts on exactly the SP left by the trace body. -/
+theorem trace_exit_preserved (body term : Effect) (s m : Int) (k : Int → α) :
+    ((seq body term).required ≤ s ∧ s + (seq body term).peak ≤ m ↔
+      (body.required ≤ s ∧ s + body.peak ≤ m) ∧
+      (term.required ≤ s + body.delta ∧ s + body.delta + term.peak ≤ m)) ∧
+    k (s + (seq body term).delta) = k (s + body.delta + term.delta) := by
+  rw [effect_required, effect_peak, effect_delta]
+  exact ⟨by omega, rfl⟩
+
+end StackEffect
+
 namespace FcHead
 
 /-- The pool argument starts at rel. An RPN reader receives the entire

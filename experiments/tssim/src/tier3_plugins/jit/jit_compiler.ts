@@ -1,9 +1,10 @@
+import { appendWordOp, WordSummary, type StackEffect } from "../../tier2_runtime/wasm/stack_effect.ts";
+import { WasmSpill } from "./wasm_spill.ts";
 import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
   DIRECT_BRANCH_BYTES,
   isLocalAccess,
-  slotIndex,
   type SlotLayout,
   isRpnHead,
   readAnnU16,
@@ -781,20 +782,23 @@ function isRpnArithmetic(code: number): boolean {
   return (code >= RPN_BINOP_BASE && code < RPN_PUSH_L8) || code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP;
 }
 
-function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: number): number {
+type ScanStep = { readonly nextIp: number; readonly nextRel: number; readonly error: CompileError | null };
+
+function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: number): ScanStep {
   const { builder, pool, wordToLocal, layout, flush, countInsn, rpnStats } = sc;
   let cur = startOffset;
   let elems = 0;
   let hasArith = false;
-  while (cur < pool.byteLength) {
+  let error: CompileError | null = "unsupported_opcode";
+  while (cur < pool.byteLength && !builder.overflowed) {
     const rawCode = pool[cur++]!;
+    sc.spill?.rpn(rawCode, cur);
     elems += 1;
     let cont: boolean;
     let termBytes: number;
     if (isMac(rawCode)) {
       if (rawCode >= F32_FMA) flush();
       emitMac(builder, layout, headPc, pool, cur, rawCode, wordToLocal);
-      if (builder.overflowed) return -1;
       for (let i = 0; i < 6; i++) countInsn();
       hasArith = true;
       termBytes = pool[cur + 6]!;
@@ -802,7 +806,6 @@ function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: num
       cont = (rawCode & 1) !== 0;
     } else if (isRpnRawMemCode(rawCode)) {
       const m = emitRpnMemElem(builder, pool, cur, rawCode, headPc, layout, flush, countInsn);
-      if (builder.overflowed) return -1;
       cur = m.nextCur;
       if (!m.done) continue;
       termBytes = m.termBytes;
@@ -811,7 +814,6 @@ function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: num
       const code = rpnElementCode(rawCode);
       if (isRpnArithmetic(code)) hasArith = true;
       const step = emitRpnValue(sc, cur, code, headPc);
-      if (builder.overflowed) return -1;
       cur = step.nextCur;
       if (!step.done) continue;
       termBytes = step.termBytes;
@@ -823,12 +825,13 @@ function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: num
       rpnStats.elems += elems;
       rpnStats.skippedBytes += termBytes;
     }
-    if (!cont) break;
+    headPc += termBytes;
+    if (termBytes === 0 || headPc - 1 > sc.endPc) break;
+    if (!cont) { error = null; break; }
     elems = 0;
     hasArith = false;
-    headPc += termBytes;
   }
-  return cur;
+  return { nextIp: headPc, nextRel: cur, error: builder.overflowed ? "body_too_large" : error };
 }
 
 interface CodeReaders {
@@ -880,6 +883,7 @@ function resolveApiGlobal(
 }
 
 interface ScanCursorCtx {
+  readonly spill?: WasmSpill;
   readonly slots: SlotLayout;
   readonly codeBytes: Uint8Array;
   readonly pool: Uint8Array;
@@ -917,13 +921,10 @@ function afterBlockType(code: Uint8Array, pos: number): number {
   return pos + 1;
 }
 
-function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nextIp: number; readonly nextRel: number; readonly error: CompileError | null } {
+function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): ScanStep {
   const opcode = sc.codeBytes[ip]!;
   if (isRpnHead(sc.enableRpn, opcode, sc.pool, rel)) {
-    const info = peekRpnExprInfo(sc.pool, rel);
-    if (info.codeBytes < 1 || ip + info.codeBytes - 1 > sc.endPc) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
-    const nextRel = emitRpnExprFromPool(sc, rel, ip);
-    return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
+    return emitRpnExprFromPool(sc, rel, ip);
   }
   // A trace can span blocks. Only the depth reader knows the next PC here.
   if (opcode === OP.BR || opcode === OP.BR_IF) return scanRawBranch(sc, ip, rel, opcode);
@@ -932,6 +933,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   const blockEnd = opcode === OP.IF ? afterBlockType(sc.codeBytes, ip + 1) : null;
   const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, blockEnd, sc.slots);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
+  sc.spill?.plain(opcode, rel);
   const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.blockKinds, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
   if (errCode !== null) return { nextIp: ip, nextRel: rel, error: errCode };
   return sc.builder.overflowed ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: step.nextIp, nextRel: step.nextRel, error: null };
@@ -950,6 +952,7 @@ function scanTraceFromAnnotations(
   layout: GlobalLayout,
   instrument: boolean,
   enableRpn: boolean,
+  spillTypes?: ValType[],
 ): Result<TraceScanResult, CompileError> {
   const pool = body.annotationPool;
   const builder = new TraceBuilder(maxBodyBytes);
@@ -957,8 +960,10 @@ function scanTraceFromAnnotations(
   let staticCount = 0;
   let pending = 0;
   const flush = (): void => { if (instrument) emitRawCounterFlush(builder, layout, pending); pending = 0; };
+  const wordToLocal = buildWordToLocal(body);
   const sc: ScanCursorCtx = {
-    slots, codeBytes, pool, wordToLocal: buildWordToLocal(body), blockKinds: [], globalTypes,
+    spill: spillTypes && new WasmSpill(spillTypes, slots, body, wordToLocal, globalTypes),
+    slots, codeBytes, pool, wordToLocal, blockKinds: [], globalTypes,
     readers: makeCodeReaders(codeBytes, endPc), builder, layout, flush,
     countInsn: () => { staticCount += 1; pending += 1; }, rpnStats, endPc, enableRpn,
   };
@@ -1391,6 +1396,19 @@ interface TraceSpecMeta {
   readonly spillWordCount: number;
 }
 
+function emitWasmBody(meta: TraceSpecMeta, layout: GlobalLayout,
+  scan: (layout: GlobalLayout, instrument: boolean, spill?: ValType[]) => Result<TraceScanResult, CompileError>,
+): Result<TraceScanResult & { spillTypes: readonly ValType[] }, CompileError> {
+  const pending = meta.kind === "block" && meta.spillWordCount > 0 ? [] as ValType[] : undefined;
+  const result = scan(layout, false, pending);
+  if (!result.ok) return result;
+  const spillTypes = pending ?? meta.spillTypes;
+  if (spillTypes.reduce((n, vt) => n + valTypeWords(vt), 0) !== meta.spillWordCount) {
+    throw new Error("Wasm spill width disagrees with trace plan");
+  }
+  return ok({ ...result.value, spillTypes });
+}
+
 function buildTraceArtifact(
   mod: WasmModuleView,
   meta: TraceSpecMeta,
@@ -1411,16 +1429,17 @@ function buildTraceArtifact(
   const twoExits = meta.exitKind === 3;
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
 
-  const scan = (layout: GlobalLayout, inst: boolean): Result<TraceScanResult, CompileError> =>
-    scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc, globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn);
-
+  const scan = (layout: GlobalLayout, inst: boolean, spill?: ValType[]): Result<TraceScanResult, CompileError> =>
+    scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc,
+      globalTypes, maxTraceInstructions, maxBodyBytes, layout, inst, enableRpn, spill);
   const plainLayout = makeGlobalLayout(slotId, localTypes, false);
-  const plainRes = scan(plainLayout, false);
+  const plainRes = emitWasmBody(meta, plainLayout, scan);
   if (!plainRes.ok) return plainRes;
+  const { spillTypes } = plainRes.value;
   const plainBytes = emitTraceBinary(
     plainLayout, mappedLocals, plainRes.value.extraLocalTypes, plainRes.value.body,
     plainRes.value.usesMemory, plainRes.value.usesRuntimeApi, plainRes.value.usesWideGlobals,
-    maxMemoryPages, false, twoExits, meta.spillTypes,
+    maxMemoryPages, false, twoExits, spillTypes,
   );
   const module = compileModule(plainBytes);
   if (!module) return err("wasm_compile_failed");
@@ -1434,7 +1453,7 @@ function buildTraceArtifact(
       const instBin = emitTraceBinary(
         instLayout, mappedLocals, instRes.value.extraLocalTypes, instRes.value.body,
         instRes.value.usesMemory, instRes.value.usesRuntimeApi, instRes.value.usesWideGlobals,
-        maxMemoryPages, true, twoExits, meta.spillTypes,
+        maxMemoryPages, true, twoExits, spillTypes,
       );
       instrumentedModule = compileModule(instBin);
       if (instrumentedModule) instrumentedBytes = instBin.byteLength;
@@ -1492,124 +1511,19 @@ export interface BasicBlockPlan {
   readonly pendingPc: number;
   readonly pendingRel: number;
   readonly pendingBlockIndex: number;
-  readonly spillTypes: readonly ValType[];
+  readonly effect: StackEffect;
+  readonly bodyStartRel: number;
   readonly spillWordCount: number;
-}
-
-function applyVarStackOp(
-  opcode: number,
-  imm0: number,
-  localTypes: readonly ValType[],
-  globalTypes: readonly ValType[],
-  typeStack: ValType[],
-): boolean | null {
-  if (opcode === OP.LOCAL_GET || opcode === OP.GLOBAL_GET) {
-    const vt = opcode === OP.LOCAL_GET ? localTypes[imm0] : globalTypes[imm0];
-    if (vt === undefined) return false;
-    typeStack.push(vt);
-    return true;
-  }
-  if (opcode === OP.LOCAL_SET || opcode === OP.GLOBAL_SET) {
-    const vt = opcode === OP.LOCAL_SET ? localTypes[imm0] : globalTypes[imm0];
-    if (vt === undefined || typeStack.length < 1) return false;
-    typeStack.pop();
-    return true;
-  }
-  if (opcode === OP.LOCAL_TEE) return localTypes[imm0] !== undefined && typeStack.length >= 1;
-  return null;
-}
-
-function applyOpToTypeStack(
-  opcode: number,
-  imm0: number,
-  localTypes: readonly ValType[],
-  globalTypes: readonly ValType[],
-  typeStack: ValType[],
-): boolean {
-  if (opcode === OP.NOP) return true;
-  const varRes = applyVarStackOp(opcode, imm0, localTypes, globalTypes, typeStack);
-  if (varRes !== null) return varRes;
-  if (opcode === OP.DROP) return typeStack.pop() !== undefined;
-  if (opcode === OP.SELECT) {
-    if (typeStack.length < 3) return false;
-    typeStack.pop(); typeStack.pop(); return true;
-  }
-  const eff = opSimpleTypeEffect(opcode, imm0);
-  if (!eff || typeStack.length < eff.pop) return false;
-  for (let i = 0; i < eff.pop; i += 1) typeStack.pop();
-  if (eff.push !== null) typeStack.push(eff.push);
-  return true;
-}
-
-const SIMPLE_TYPE_EFFECTS: Readonly<Record<number, readonly [number, ValType | null]>> = (() => {
-  const m: Record<number, readonly [number, ValType | null]> = {
-    [OP.I32_CONST]: [0, VALTYPE_I32],
-    [OP.F32_CONST]: [0, VALTYPE_F32],
-    [OP.I64_CONST]: [0, VALTYPE_I64],
-    [OP.F64_CONST]: [0, VALTYPE_F64],
-    [OP.MEMORY_SIZE]: [0, VALTYPE_I32],
-    [OP.MEMORY_GROW]: [1, VALTYPE_I32],
-    [OP.I32_EQZ]: [1, VALTYPE_I32],
-    [OP.I32_CLZ]: [1, VALTYPE_I32],
-    [OP.I32_CTZ]: [1, VALTYPE_I32],
-    [OP.I32_POPCNT]: [1, VALTYPE_I32],
-    [OP.I32_WRAP_I64]: [1, VALTYPE_I32],
-    [OP.F32_DEMOTE_F64]: [1, VALTYPE_F32],
-    [OP.I64_EXTEND_I32_S]: [1, VALTYPE_I64],
-    [OP.I64_EXTEND_I32_U]: [1, VALTYPE_I64],
-    [OP.F64_PROMOTE_F32]: [1, VALTYPE_F64],
-    [OP.F32_CONVERT_I32_S]: [1, VALTYPE_F32],
-    [OP.F32_CONVERT_I32_U]: [1, VALTYPE_F32],
-    [OP.F64_CONVERT_I32_S]: [1, VALTYPE_F64],
-    [OP.F64_CONVERT_I32_U]: [1, VALTYPE_F64],
-    [OP.I32_LOAD]: [1, VALTYPE_I32],
-    [OP.I64_LOAD]: [1, VALTYPE_I64],
-    [OP.F32_LOAD]: [1, VALTYPE_F32],
-    [OP.F64_LOAD]: [1, VALTYPE_F64],
-  };
-  for (let op = OP.I32_LOAD8_S; op <= OP.I32_LOAD16_U; op += 1) m[op] = [1, VALTYPE_I32];
-  for (let op = OP.I64_LOAD8_S; op <= OP.I64_LOAD32_U; op += 1) m[op] = [1, VALTYPE_I64];
-  for (let op = OP.I32_STORE; op <= OP.I64_STORE32; op += 1) m[op] = [2, null];
-  for (let op = OP.I32_EQ; op <= OP.F64_GE; op += 1) m[op] = [2, VALTYPE_I32];
-  m[OP.I64_EQZ] = [1, VALTYPE_I32];
-  for (let op = OP.I32_ADD; op <= OP.I32_ROTR; op += 1) m[op] = [2, VALTYPE_I32];
-  for (let op = OP.I64_ADD; op <= OP.I64_SHR_U; op += 1) m[op] = [2, VALTYPE_I64];
-  for (let op = OP.F32_ADD; op <= OP.F32_DIV; op += 1) m[op] = [2, VALTYPE_F32];
-  for (let op = OP.F64_ADD; op <= OP.F64_DIV; op += 1) m[op] = [2, VALTYPE_F64];
-  return m;
-})();
-
-function opSimpleTypeEffect(opcode: number, imm0: number): { readonly pop: number; readonly push: ValType | null } | null {
-  if (opcode === OP.PREFIX_FC) {
-    if (imm0 === 10 || imm0 === 11) return { pop: 3, push: null };
-    if (imm0 >= 0 && imm0 <= 3) return { pop: 1, push: VALTYPE_I32 };
-    if (imm0 >= 4 && imm0 <= 7) return { pop: 1, push: VALTYPE_I64 };
-    return null;
-  }
-  const entry = SIMPLE_TYPE_EFFECTS[opcode];
-  return entry ? { pop: entry[0], push: entry[1] } : null;
 }
 
 function isTerminalCpsOpcode(opcode: number): boolean {
   return opcode === OP.CALL || opcode === OP.CALL_INDIRECT || opcode === OP.RETURN || opcode === OP.BR_TABLE;
 }
 
-function isStraightLineDisallowed(opcode: number): boolean {
-  return (
-    !isDirectOrApiOpcode(opcode) ||
-    opcode === OP.BLOCK ||
-    opcode === OP.LOOP ||
-    opcode === OP.IF ||
-    opcode === OP.ELSE ||
-    opcode === OP.END ||
-    opcode === OP.BR ||
-    opcode === OP.BR_IF
-  );
-}
+type ExitPlan = Omit<BasicBlockPlan, "effect" | "bodyStartRel">;
+const NO_SPILL = { spillWordCount: 0 };
 
-const NO_SPILL = { spillTypes: [] as readonly ValType[], spillWordCount: 0 };
-
-function makeStraightExit(bodyStartPc: number, bodyEndPc: number, exitPc: number, exitRel: number, exitBlockIndex: number): BasicBlockPlan {
+function makeStraightExit(bodyStartPc: number, bodyEndPc: number, exitPc: number, exitRel: number, exitBlockIndex: number): ExitPlan {
   return {
     exitKind: 0, bodyStartPc, bodyEndPc, exitPc, exitRel, exitBlockIndex,
     takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
@@ -1621,23 +1535,22 @@ function makePendingExit(
   block: BasicBlock,
   ip: number,
   rel: number,
-  typeStack: readonly ValType[],
   stackWords: number,
   bodyStartPc: number,
   bodyEndPc: number,
-): BasicBlockPlan {
+): ExitPlan {
   return {
     exitKind: 2, bodyStartPc, bodyEndPc, exitPc: ip, exitRel: rel, exitBlockIndex: block.blockIndex,
     takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
     pendingPc: ip, pendingRel: rel, pendingBlockIndex: block.blockIndex,
-    spillTypes: typeStack, spillWordCount: stackWords,
+    spillWordCount: stackWords,
   };
 }
 
 function tryBrExit(
   mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
-): BasicBlockPlan | null {
+): ExitPlan | null {
   const targetIdx = readAnnU16(pool, rel);
   const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
@@ -1650,8 +1563,8 @@ function tryBrExit(
 
 function tryBrIfExit(
   mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
-  typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
-): BasicBlockPlan | null {
+  stackWords: number, bodyStartPc: number, bodyEndPc: number,
+): ExitPlan | null {
   const targetIdx = readAnnU16(pool, rel);
   const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
@@ -1665,15 +1578,15 @@ function tryBrIfExit(
       pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
     };
   }
-  return stackWords <= MAX_SPILL_WORDS ? makePendingExit(block, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc) : null;
+  return makePendingExit(block, ip, rel, stackWords, bodyStartPc, bodyEndPc);
 }
 
 function tryBranchOrIfExit(
   mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, opcode: number, ip: number, rel: number,
-  typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
-): BasicBlockPlan | null {
+  stackWords: number, bodyStartPc: number, bodyEndPc: number,
+): ExitPlan | null {
   if (opcode === OP.BR) return tryBrExit(mod, block, pool, ip, rel, stackWords, bodyStartPc, bodyEndPc);
-  if (opcode === OP.BR_IF) return tryBrIfExit(mod, block, pool, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
+  if (opcode === OP.BR_IF) return tryBrIfExit(mod, block, pool, ip, rel, stackWords, bodyStartPc, bodyEndPc);
   if (opcode === OP.IF && stackWords === 1) {
     const thenIdx = block.nextBlockIndex;
     const elseIdx = readAnnU16(pool, rel);
@@ -1697,20 +1610,14 @@ function tryPlanTerminator(
   opcode: number,
   ip: number,
   rel: number,
-  typeStack: readonly ValType[],
   stackWords: number,
   bodyStartPc: number,
   bodyEndPc: number,
-): BasicBlockPlan | null {
-  const brPlan = tryBranchOrIfExit(mod, block, pool, opcode, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
+): ExitPlan | null {
+  const brPlan = tryBranchOrIfExit(mod, block, pool, opcode, ip, rel, stackWords, bodyStartPc, bodyEndPc);
   if (brPlan) return brPlan;
-  if ((isTerminalCpsOpcode(opcode) || opcode === OP.LOOP) && stackWords <= MAX_SPILL_WORDS) {
-    return {
-      exitKind: 2, bodyStartPc, bodyEndPc, exitPc: ip, exitRel: rel, exitBlockIndex: block.blockIndex,
-      takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
-      pendingPc: ip, pendingRel: rel, pendingBlockIndex: block.blockIndex,
-      spillTypes: typeStack, spillWordCount: stackWords,
-    };
+  if (isTerminalCpsOpcode(opcode) || opcode === OP.LOOP) {
+    return makePendingExit(block, ip, rel, stackWords, bodyStartPc, bodyEndPc);
   }
   return null;
 }
@@ -1719,7 +1626,7 @@ function tryPlanTerminator(
  * Analyze whether a non-loop BasicBlock is eligible for JIT compilation:
  * - Supports `entryStackWords >= 0` whenever the block preserves its entry prefix (`relative stack >= 0`).
  * - Supports terminal `call`/`call_indirect`/`return`/`br_table` CPS handoffs (`exitKind = 2`),
- *   spilling newly produced operand stack values (`<= MAX_SPILL_WORDS`) via exact-bit `i32` globals.
+ *   leaving the terminator and its inputs to the interpreter.
  * - Supports 2-exit `if`/`br_if` (`exitKind = 3`, `result_words == 0`).
  */
 function finalizeStraightBlockPlan(
@@ -1729,152 +1636,17 @@ function finalizeStraightBlockPlan(
   stackWords: number,
   bodyStartPc: number,
   bodyEndPc: number,
-): BasicBlockPlan | null {
+): ExitPlan | null {
   if (emittedCount === 0 || stackWords !== 0 || block.nextBlockIndex === 0xffff) return null;
   const nextBlock = mod.blocks[block.nextBlockIndex];
   return nextBlock ? makeStraightExit(bodyStartPc, bodyEndPc, nextBlock.headPc, nextBlock.entryRel, block.nextBlockIndex) : null;
 }
 
-function applyRpnPushType(
-  pool: Uint8Array,
-  cur: number,
-  code: number,
-  wordToLocal: Int16Array,
-  localTypes: readonly ValType[],
-  typeStack: ValType[],
-): number | null {
-  if (code === RPN_PUSH_L8 || code === RPN_PUSH_W2_L8) {
-    typeStack.push(localTypes[wordToLocal[pool[cur]!]!]!);
-    return cur + 1;
-  }
-  if (code === RPN_PUSH_L16 || code === RPN_PUSH_W2_L16) {
-    typeStack.push(localTypes[wordToLocal[readRpnU16(pool, cur)]!]!);
-    return cur + 2;
-  }
-  if (code === RPN_PUSH_I8) { typeStack.push(VALTYPE_I32); return cur + 1; }
-  if (code === RPN_PUSH_I32) { typeStack.push(VALTYPE_I32); return cur + 4; }
-  if (code === RPN_PUSH_F32) { typeStack.push(VALTYPE_F32); return cur + 1; }
-  if (code === RPN_PUSH_I64_S8) { typeStack.push(VALTYPE_I64); return cur + 1; }
-  if (code === RPN_PUSH_I64) { typeStack.push(VALTYPE_I64); return cur + 8; }
-  if (code === RPN_PUSH_F64) { typeStack.push(VALTYPE_F64); return cur + 1; }
-  return null;
-}
-
-function stepRpnTypeSpec(pool: Uint8Array, cur: number, code: number, typeStack: ValType[]): { readonly nextCur: number; readonly done: boolean } {
-  const spec = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
-  if (spec.rhs === "T") typeStack.pop();
-  if (spec.lhs === "T") typeStack.pop();
-  const c = cur + (spec.lhs === "L" ? 2 : spec.lhs === "I" ? 4 : 0) + (spec.rhs === "L" ? 2 : spec.rhs === "I" ? 4 : 0);
-  if (spec.dst === "L") return { nextCur: c + 3, done: true };
-  typeStack.push(VALTYPE_I32);
-  return { nextCur: spec.dst === "VM" ? c + 1 : c, done: spec.dst === "VM" };
-}
-
-function applyRpnNumericType(pool: Uint8Array, cur: number, code: number, typeStack: ValType[]): number | null {
-  const opOrSub = pool[cur]!;
-  const eff = code === RPN_FC_SAT_OP ? opSimpleTypeEffect(OP.PREFIX_FC, opOrSub) : opSimpleTypeEffect(opOrSub, 0);
-  if (!eff || typeStack.length < eff.pop) return null;
-  for (let i = 0; i < eff.pop; i += 1) typeStack.pop();
-  if (eff.push !== null) typeStack.push(eff.push);
-  return cur + (code === RPN_NUMERIC_OP && isTrappingNumericOp(opOrSub) ? 2 : 1);
-}
-
-function applyRpnI32OpType(cur: number, code: number, typeStack: ValType[]): { readonly nextCur: number; readonly done: boolean } | null {
-  const isBinop = code >= RPN_BINOP_BASE && code < RPN_UNOP_BASE;
-  const need = isBinop ? 2 : 1;
-  if (typeStack.length < need) return null;
-  for (let i = 0; i < need; i += 1) typeStack.pop();
-  typeStack.push(VALTYPE_I32);
-  const k = code - RPN_BINOP_BASE;
-  return { nextCur: cur + (isBinop && k >= 3 && k <= 6 ? 1 : 0), done: false };
-}
-
-function applyRpnNonPushType(pool: Uint8Array, cur: number, code: number, typeStack: ValType[]): { readonly nextCur: number; readonly done: boolean } | null {
-  if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) return stepRpnTypeSpec(pool, cur, code, typeStack);
-  if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) return applyRpnI32OpType(cur, code, typeStack);
-  if (code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
-    const nextCur = applyRpnNumericType(pool, cur, code, typeStack);
-    return nextCur === null ? null : { nextCur, done: false };
-  }
-  if (code === RPN_END_TEE) return typeStack.length >= 1 ? { nextCur: cur + 4, done: true } : null;
-  if (code === RPN_END_STACK) return { nextCur: cur + 1, done: true };
-  const isByte = code === RPN_END_L8 || code === RPN_END_W2_L8;
-  return typeStack.pop() !== undefined ? { nextCur: cur + (isByte ? 2 : 3), done: true } : null;
-}
-
-function applyRpnMemType(
-  pool: Uint8Array,
-  cur: number,
-  rawCode: number,
-  typeStack: ValType[],
-): { readonly nextCur: number; readonly done: boolean; readonly cont: boolean } | null {
-  const eff = opSimpleTypeEffect(pool[cur]!, 0);
-  if (!eff || typeStack.length < eff.pop) return null;
-  for (let i = 0; i < eff.pop; i += 1) typeStack.pop();
-  if (eff.push !== null) typeStack.push(eff.push);
-  const done = isRpnStoreEnd(rawCode);
-  return { nextCur: cur + rpnMemTailBytes(rawCode), done, cont: done && (rawCode & 1) !== 0 };
-}
-
-function applyRpnPoolToTypeStack(
-  pool: Uint8Array,
-  startOffset: number,
-  wordToLocal: Int16Array,
-  localTypes: readonly ValType[],
-  typeStack: ValType[],
-): boolean {
-  let cur = startOffset;
-  while (cur < pool.byteLength) {
-    const rawCode = pool[cur++]!;
-    if (isMac(rawCode)) {
-      cur += 7; // local-to-local, no change to the type stack
-      if (!(rawCode & 1)) return true;
-      continue;
-    }
-    if (isRpnRawMemCode(rawCode)) {
-      const m = applyRpnMemType(pool, cur, rawCode, typeStack);
-      if (!m) return false;
-      if (m.done && !m.cont) return true;
-      cur = m.nextCur;
-      continue;
-    }
-    const cont = (rawCode & RPN_CONT_FLAG) !== 0;
-    const code = rpnElementCode(rawCode);
-    const pushed = applyRpnPushType(pool, cur, code, wordToLocal, localTypes, typeStack);
-    if (pushed !== null) { cur = pushed; continue; }
-    const step = applyRpnNonPushType(pool, cur, code, typeStack);
-    if (!step) return false;
-    if (step.done && !cont) return true;
-    cur = step.nextCur;
-  }
-  return false;
-}
-
-function readPlainImm0(slots: SlotLayout, pool: Uint8Array, opcode: number, rel: number): number {
-  if (isLocalAccess(opcode)) return slotIndex(pool, rel, slots.local);
-  if (opcode === OP.GLOBAL_GET || opcode === OP.GLOBAL_SET) return slotIndex(pool, rel, slots.global);
-  if (opcode === OP.PREFIX_FC) return pool[rel + 1]!;
-  return 0;
-}
-
-function applyPlainPoolOpType(
-  slots: SlotLayout,
-  body: FunctionBody,
-  pool: Uint8Array,
-  opcode: number,
-  rel: number,
-  globalTypes: readonly ValType[],
-  typeStack: ValType[],
-  getWordToLocal: () => Int16Array,
-): boolean {
-  if (isStraightLineDisallowed(opcode)) return false;
-  let imm0 = readPlainImm0(slots, pool, opcode, rel);
-  if (isLocalAccess(opcode)) {
-    const li = getWordToLocal()[imm0];
-    if (li === undefined || li < 0) return false;
-    imm0 = li;
-  }
-  return applyOpToTypeStack(opcode, imm0, body.localTypes, globalTypes, typeStack);
+function plainOperand(op: number, pool: Uint8Array, rel: number): number {
+  if (op === OP.PREFIX_FC) return pool[rel + 1]!;
+  if (op === OP.DROP || op === OP.SELECT) return pool[rel]!;
+  if (op === OP.GLOBAL_GET || op === OP.GLOBAL_SET) return 1 + (pool[rel]! >>> 7);
+  return isLocalAccess(op) ? 1 + ((pool[rel]! >>> 6) & 1) : 0;
 }
 
 /**
@@ -1896,6 +1668,11 @@ function closesBasicBlock(opcode: number, ip: number, block: BasicBlock): boolea
   return ip + 1 === block.endPc && (opcode === OP.ELSE || opcode === OP.END);
 }
 
+// Current trace policy preserves every word inherited at entry.
+function fitsFrame(effect: StackEffect, block: BasicBlock, body: FunctionBody): boolean {
+  return effect.required === 0 && block.entryStackWords + effect.peak <= body.maxOperandWords;
+}
+
 export function planBasicBlockTrace(
   mod: WasmModuleView,
   block: BasicBlock,
@@ -1907,11 +1684,11 @@ export function planBasicBlockTrace(
   if (!body) return null;
   const pool = body.annotationPool;
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
-  const globalTypes = mod.globals.map((g) => g.valType);
-  const typeStack: ValType[] = [];
-  let wordToLocal: Int16Array | null = null;
-  const getWordToLocal = (): Int16Array => (wordToLocal ??= buildWordToLocal(body));
-  let stackWords = 0;
+  const effect = new WordSummary();
+  let bodyStartRel = block.entryRel;
+  const finish = (exit: ExitPlan): BasicBlockPlan => ({
+    ...exit, bodyStartRel, effect: { required: effect.required, delta: effect.delta, peak: effect.peak },
+  });
   let emittedCount = 0;
   let ip = block.headPc;
   let rel = block.entryRel;
@@ -1922,25 +1699,27 @@ export function planBasicBlockTrace(
     const opcode = codeBytes[ip]!;
     if (isEntryHeaderOp(emittedCount, opcode, allowLoopPrefix)) {
       const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc, mod.slots);
+      bodyStartRel = step.nextRel;
       bodyStartPc = step.nextIp; bodyEndPc = step.nextIp; ip = step.nextIp; rel = step.nextRel;
       continue;
     }
     if (closesBasicBlock(opcode, ip, block)) break;
-    const exitPlan = emittedCount > 0 ? tryPlanTerminator(mod, block, pool, opcode, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc) : null;
-    if (exitPlan) return exitPlan;
+    const exit = emittedCount > 0 ? tryPlanTerminator(mod, block, pool, opcode, ip, rel, effect.delta, bodyStartPc, bodyEndPc) : null;
+    if (exit) return finish(exit);
     if (isRpnHead(enableRpn, opcode, pool, rel)) {
-      if (!applyRpnPoolToTypeStack(pool, rel, getWordToLocal(), body.localTypes, typeStack)) return null;
-      const info = peekRpnExprInfo(pool, rel);
-      bodyEndPc = ip + info.codeBytes - 1; ip += info.codeBytes; rel = info.nextRel;
+      const info = peekRpnExprInfo(pool, rel, effect);
+      ip += info.codeBytes; rel = info.nextRel;
     } else {
-      if (!applyPlainPoolOpType(mod.slots, body, pool, opcode, rel, globalTypes, typeStack, getWordToLocal)) return null;
+      if (!appendWordOp(effect, opcode, plainOperand(opcode, pool, rel))) return null;
       const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc, mod.slots);
-      bodyEndPc = step.nextIp - 1; ip = step.nextIp; rel = step.nextRel;
+      ip = step.nextIp; rel = step.nextRel;
     }
-    stackWords = typeStack.reduce((acc, vt) => acc + valTypeWords(vt), 0);
+    if (!fitsFrame(effect, block, body)) return null;
+    bodyEndPc = ip - 1;
     emittedCount += 1;
   }
-  return finalizeStraightBlockPlan(mod, block, emittedCount, stackWords, bodyStartPc, bodyEndPc);
+  const exit = finalizeStraightBlockPlan(mod, block, emittedCount, effect.delta, bodyStartPc, bodyEndPc);
+  return exit === null ? null : finish(exit);
 }
 
 export function compileBasicBlockTrace(
@@ -1956,21 +1735,14 @@ export function compileBasicBlockTrace(
   const enableRpn = options.enableRpn ?? true;
   const plan = planBasicBlockTrace(mod, block, enableRpn, allowLoopPrefix);
   if (!plan) return err("unsupported_opcode");
-  const pool = mod.functions[block.funcIndex - mod.importedFuncCount]!.annotationPool;
-  let startIp = block.headPc;
-  let startRel = block.entryRel;
-  while (startIp < plan.bodyStartPc) {
-    const step = stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, startIp, startRel, enableRpn, block.endPc, mod.slots);
-    startIp = step.nextIp;
-    startRel = step.nextRel;
-  }
+  if (plan.spillWordCount > MAX_SPILL_WORDS) return err("unsupported_opcode");
   return buildTraceArtifact(mod, {
     kind: "block", exitKind: plan.exitKind, blockIndex: block.blockIndex, funcIndex: block.funcIndex,
-    startRelHint: startRel, startPc: plan.bodyStartPc, endPc: plan.bodyEndPc, loopPc: block.headPc,
+    startRelHint: plan.bodyStartRel, startPc: plan.bodyStartPc, endPc: plan.bodyEndPc, loopPc: block.headPc,
     exitPc: plan.exitPc, exitRel: plan.exitRel, exitBlockIndex: plan.exitBlockIndex,
     takenPc: plan.takenPc, takenRel: plan.takenRel, takenBlockIndex: plan.takenBlockIndex,
     pendingPc: plan.pendingPc, pendingRel: plan.pendingRel, pendingBlockIndex: plan.pendingBlockIndex,
-    spillTypes: plan.spillTypes, spillWordCount: plan.spillWordCount,
+    spillTypes: [], spillWordCount: plan.spillWordCount,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
 

@@ -953,6 +953,49 @@ example : peak words true 0 [(.next, [.i32]), (.stop, []), (.next, [.i32, .i64])
 
 end StackScan
 
+namespace StackOp
+
+open StackScan
+
+/-- TEST-INTP-109. Types are ordered from the frame base to the top. -/
+theorem drop_height (live : List ValType) (t : ValType) :
+    let sp := words (live ++ [t])
+    valTypeWords t ≤ sp ∧ sp - valTypeWords t = words live := by
+  simp [words]
+
+theorem select_height (live : List ValType) (t : ValType) :
+    let sp := words (live ++ [t, t, .i32])
+    let w := valTypeWords t
+    2 * w + 1 ≤ sp ∧ sp - 1 - w = words (live ++ [t]) ∧
+      sp - 1 - w - w = words live := by
+  simp only [words, List.map_append, List.map_cons, List.map_nil, List.sum_append,
+    List.sum_cons, List.sum_nil]
+  have one : valTypeWords .i32 = 1 := rfl
+  omega
+
+/-- The false path copies the second raw value over the first. The
+    nonzero path only changes SP. The suffix past SP is unobservable. -/
+def selectWords (live a b : List Word32) (cond : Word32) (w : Nat) : List Word32 :=
+  (live ++ (if cond = 0 then b.take (if w = 2 then 2 else 1) else a) ++ b ++ [cond]).take (live.length + w)
+
+theorem select_result (live a b : List Word32) (cond : Word32) (t : ValType)
+    (ha : a.length = valTypeWords t) (hb : b.length = valTypeWords t) :
+    selectWords live a b cond (valTypeWords t) =
+      live ++ (if cond = 0 then b else a) := by
+  have width : (if valTypeWords t = 2 then 2 else 1) = valTypeWords t := by
+    cases t <;> decide
+  have short : b.take (valTypeWords t) = b := List.take_of_length_le (Nat.le_of_eq hb)
+  unfold selectWords
+  rw [width, short, List.append_assoc (live ++ _) b]
+  have keep (v : List Word32) (h : v.length = valTypeWords t) :
+      (live ++ v ++ (b ++ [cond])).take (live.length + valTypeWords t) = live ++ v := by
+    rw [← h, ← List.length_append, List.take_left]
+  split
+  · exact keep b hb
+  · exact keep a ha
+
+end StackOp
+
 /-! ### 2. Monotonic non-overlapping `localOffsets` packing (`{LocalLayoutTable}`) -/
 
 def packOffsetsAux (cursor : Nat) : List ValType → List (Nat × Nat) × Nat

@@ -1466,3 +1466,42 @@ test("TEST-INT-103: WASI positioned I/O leaves the sequential cursor unchanged",
   assert.equal(new TextDecoder().decode(bytes), "key=AABC");
   sys.destroy();
 });
+
+test("TEST-DBG-35: check edited PC and SP before consuming drop/select in root and child", () => {
+  for (const edit of ["P0", "P1", "G"] as const) {
+    const sys = createSystem({ mode: "debug" });
+    const { vsoc } = sys;
+    const types = [{ params: [], results: [] }];
+    const body = new CodeBuilder().i64Const(11n);
+    if (edit !== "P0") body.i64Const(22n).i32Const(0).op(OP.SELECT);
+    body.op(OP.DROP);
+    const wasm = emitWasmModule({ types, functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }] });
+    assert.ok(vsoc.load(wasm, 1, { moduleName: "leaf" }).ok);
+    if (edit === "G") {
+      const main = emitWasmModule({ types, imports: [{ module: "leaf", name: "run", kind: "func", typeIndex: 0 }],
+        functions: [{ typeIndex: 0, locals: [], exportName: "run",
+          body: new CodeBuilder().i32Const(42).call(0).op(OP.DROP).bytes }] });
+      assert.ok(vsoc.load(main, 1, { moduleName: "main" }).ok);
+    }
+    assert.equal(vsoc.prepareExport("run"), null);
+    const send = rspSender(sys);
+    send("?");
+    const root = vsoc.currentExecContext!;
+    if (edit === "G") { send("s"); send("s"); }
+    const ctx = edit === "G" ? root.suspendedChild! : root;
+    assert.ok(ctx);
+    if (edit === "P0") send("P0=05000000", "OK");
+    else {
+      for (let i = 0; i < 3; i++) send("s");
+      send(edit === "P1" ? "P1=04000000" : "G" + registers(ctx.ip, 4, 0, 9), "OK");
+    }
+    const { ip, rel, operand_stack_pointer: sp } = ctx;
+    const words = ctx.operandStackWords.slice();
+    const out = vsoc.stepInstruction();
+    assert.ok(out?.kind === "trap");
+    assert.equal(out.reason, `Stack underflow at pc ${ip}`);
+    assert.deepEqual([ctx.ip, ctx.rel, ctx.operand_stack_pointer], [ip, rel, sp]);
+    assert.deepEqual(ctx.operandStackWords, words);
+    sys.destroy();
+  }
+});

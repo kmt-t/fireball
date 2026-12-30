@@ -343,22 +343,21 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
 
 // Stack / locals / globals / consts / memory size+grow
 HANDLER_TABLE[OP.DROP] = (_interp, ctx) => {
-  const words = ctx.currentFuncBody.annotationPool[ctx.rel++]!;
-  ensureOperandWords(ctx, words, ctx.ip);
-  ctx.operand_stack_pointer -= words;
+  ctx.operand_stack_pointer -= ctx.currentFuncBody.annotationPool[ctx.rel++]!;
   ctx.ip += 1;
   return null;
 };
 HANDLER_TABLE[OP.SELECT] = (_interp, ctx) => {
-  const c = popI32Checked(ctx);
   const w = ctx.currentFuncBody.annotationPool[ctx.rel++]!;
-  ensureOperandWords(ctx, w * 2, ctx.ip);
-  const sp2 = ctx.operand_stack_pointer - w;
-  const sp1 = sp2 - w;
-  if (c === 0) {
-    for (let i = 0; i < w; i += 1) ctx.operandStackWords[sp1 + i] = ctx.operandStackWords[sp2 + i] ?? 0;
+  const stack = ctx.operandStackWords;
+  const condition = ctx.operand_stack_pointer - 1;
+  const second = condition - w;
+  if (stack[condition] === 0) {
+    const first = second - w;
+    stack[first] = stack[second]!;
+    if (w === 2) stack[first + 1] = stack[second + 1]!;
   }
-  ctx.operand_stack_pointer = sp2;
+  ctx.operand_stack_pointer = second;
   ctx.ip += 1;
   return null;
 };
@@ -601,7 +600,7 @@ export class WasmInterpreter {
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
   private readonly handlers: readonly OpcodeHandler[];
-  private readonly runOneStep: (ctx: ExecutionContext) => HandlerResult;
+  private readonly runOneStep: (ctx: ExecutionContext, root: ExecutionContext) => HandlerResult;
   private sequence = { next: 0 };
 
   // Share the published stream and correlation IDs, without attaching the
@@ -629,7 +628,7 @@ export class WasmInterpreter {
     this.handlers = enableRpn ? HANDLER_TABLE_RPN : HANDLER_TABLE;
     const before = plugin.beforeInstruction?.bind(plugin);
     this.runOneStep = before
-      ? (ctx) => this.stepDebug(ctx, before)
+      ? (ctx, root) => ctx === root ? this.stepDebug(ctx, before) : this.stepEditedStack(ctx)
       : (ctx) => this.stepFast(ctx);
   }
 
@@ -752,8 +751,7 @@ export class WasmInterpreter {
       }
       while (!outcome && steps < maxSteps) {
         steps++;
-        // The attached plugin belongs to the root module's code and memory.
-        outcome = ctx === root ? this.runOneStep(ctx) : this.stepFast(ctx);
+        outcome = this.runOneStep(ctx, root);
         ctx = activeLeaf(ctx);
       }
       // Commit a deferred loop entry before exposing a step/limit stop.
@@ -820,6 +818,20 @@ export class WasmInterpreter {
     if (pluginAction.kind === "handled") {
       this.applyHandled(ctx, pluginAction);
       return null;
+    }
+    return this.stepEditedStack(ctx);
+  }
+
+  // RSP can edit the active leaf's PC or SP, even when the root's breakpoint
+  // hook does not apply. Check before consuming the annotation or condition.
+  private stepEditedStack(ctx: ExecutionContext): HandlerResult {
+    const op = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
+    if (op === OP.DROP || op === OP.SELECT) {
+      const width = ctx.currentFuncBody.annotationPool[ctx.rel]!;
+      const required = op === OP.DROP ? width : 2 * width + 1;
+      if (ctx.operand_stack_pointer - ctx.current_operand_stack_base < required) {
+        return this.trap(ctx, TRAP_HOST, `Stack underflow at pc ${ctx.ip}`);
+      }
     }
     return this.stepFast(ctx);
   }

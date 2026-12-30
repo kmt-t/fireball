@@ -346,3 +346,21 @@ test("TEST-INTP-105: br restores a live prefix of 255 or 256 words from the targ
     }
   }
 });
+
+test("TEST-INTP-109: wide select copies both raw words and drop preserves the prefix", () => {
+  const body = new CodeBuilder().i64Const(7n).i64Const(0x1122334455667788n).i64Const(0x6677889911223344n)
+    .localGet(0).op(OP.SELECT).i64Const(99n).op(OP.DROP).op(OP.I64_ADD);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  const run = nodeRun(wasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    for (const flag of [0, 1, -1]) {
+      assert.deepEqual(sys.vsoc.callExport("run", [flag]), { kind: "returned", values: [run(flag)] });
+    }
+    sys.destroy();
+  }
+});

@@ -290,6 +290,18 @@ function writeHeaderRecord(arena: BumpArena | undefined, headerOffset: number, c
   dv.setUint16(14, counts.dataSegmentCount, true);
 }
 
+// Only reachable instructions have a concrete typed suffix. The offline
+// validator owns type equality (e.g. i32 vs f32); here we track word widths.
+function stackOperandWidth(op: number, widths: readonly number[], base: number): number {
+  const n = widths.length;
+  const select = op === OP.SELECT;
+  if (n - base < (select ? 3 : 1)) throw new WasmDecodeError("Missing drop/select operand");
+  if (select && (widths[n - 1] !== 1 || widths[n - 2] !== widths[n - 3])) {
+    throw new WasmDecodeError("Invalid select operand widths");
+  }
+  return widths[n - (select ? 2 : 1)]!;
+}
+
 function readLocalIndex(cursor: ByteCursor, count: number): number {
   const index = cursor.readU32();
   if (index >= count) throw new WasmDecodeError("Local index out of range");
@@ -689,16 +701,11 @@ function analyzeFunctionBody(
         pushW(2);
         break;
       case OP.DROP:
-        imm0 = popW(1);
+      case OP.SELECT:
+        imm0 = reachable ? stackOperandWidth(opcode, wordWidths, frames[frames.length - 1]!.entryWordWidths.length) : 1;
+        if (opcode === OP.SELECT) popW(1); // condition
+        popW(imm0); // select retains one candidate of the same width
         break;
-      case OP.SELECT: {
-        popW(1);
-        const w = popW(1);
-        popW(w);
-        pushW(w);
-        imm0 = w;
-        break;
-      }
       case OP.PREFIX_FC: {
         imm0 = cursor.readU32();
         if (imm0 === FC_SUBOP.MEMORY_COPY) {

@@ -151,6 +151,7 @@
 | TEST-INTP-106 | 注釈のない `end` | 空関数、`block` 内の `loop`、後続ブロックのある直線部、ループ後に 42 を書く関数 | プレーンと RPN で連続する 3 個の `end` を単一ステップ実行し、JIT の出口計画と反復実行結果を確認する | 空関数のプールは 0 バイト。入れ子ではプールが `[2, 2]` で、ループ末尾とブロック末尾で注釈位置は 2 のまま。後者だけが後続へ遷移する。関数末尾は復帰する。JIT はブロック途中から後続へ飛ばず 42 を返す | FORMAL-INTP-20、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-INTP-107 | 注釈のない `else` の合流先 | 入れ子の真側で 42 を積む。内側の偽側は `unreachable`、外側の偽側は 17 を積む | プレーンと RPN で両方の `else` を単一ステップ実行する。別の関数で JIT の真側の出口と両経路の反復実行を確認する | 内側から外側の `else` へ注釈位置を保って移り、外側から関数末尾へ 17 の注釈分だけ進む。両方で 42 を保つ。偽側に入ると外側では 17 を返し、内側ではトラップする。JIT の出口番号・PC・注釈位置は合流先と一致する | FORMAL-INTP-21、[branch.test.ts](experiments/tssim/tests/branch.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-INTP-108 | 通常実行の終端参照と外部 PC | プレーンと RPN で 0、1、1000 個の `nop` と関数末尾の `end` を用意する | 入口確定後の終端参照を計数する。別途 `P0`、`G`、`s`、`c` で関数外や即値内を指定する | 基本ブロック終端の参照は 0 回、関数終端は末尾で 1 回。不正な指定は状態を保って `E01` を返す。空の注釈列でも末尾の `end` を指定できる | FORMAL-INTP-23、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-INTP-109 | 2 語の選択と破棄 | 上下の語が異なる i64 候補と生存値 7 | プレーン・RPN で条件 0、1、−1 を実行し、別の i64 を破棄して 7 を加算する | 両語と生存値が保たれ、Node の WASM 実行結果と一致する | FORMAL-INTP-25、[branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-72 | 注釈による静的遷移先の解決 | `block`、`loop`、`if` を含む関数をロードする | 分岐と通常のブロック終了で遷移先の命令を実行する前に停止する | 注釈のブロック番号が期待する基本ブロックを指し、現在のブロック、PC、`rel` がその入口と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
@@ -228,6 +229,7 @@
 | FORMAL-INTP-22 | 分岐表の共通保持語数と遷移先番号列 | `Tier2.Branch.table_shared_width`、`table_layout`、`table_cursor`、`table_jump`、`table_default_return` | 共通の保持語数が 8 ビットに収まるとき、通常枝と default の選択結果を保存する。元命令幅の制限から注釈の上限と選択位置を導き、正しく分割されたブロックについて走査後の PC と注釈位置を示す |
 | FORMAL-INTP-23 | 逐次取得位置とブロック内部の継続 | `Tier2.Branch.fetch_before_end`、`fetch_after_unit`、`fetch_final_end`、`interior_no_dispatch` | 末尾の `end` に先行する復号単位の幅列から取得位置の上界を導き、ブロック内部では進入処理が状態を変えないことを示す |
 | FORMAL-INTP-24 | 引数を含むフレーム内位置 | `Tier2.packOffsetsAux_extent`、`Tier2.packed_local_fits` | 構成条件と Loader の個数検査から、語位置と各値の占有範囲が 14 ビットの位置で表せることを導く。TEST-CFG-18、TEST-LOAD-65 で境界を確認する |
+| FORMAL-INTP-25 | 型付きスタック末尾の消費 | `Tier2.StackOp.drop_height`、`select_height`、`select_result` | 末尾の型列から必要語数と更新後の高さを導き、1 語・2 語の選択結果と生存語を保存する |
 
 ## 3. テスト検証実績と網羅状況
 

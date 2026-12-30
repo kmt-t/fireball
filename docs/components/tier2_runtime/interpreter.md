@@ -30,6 +30,10 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 
 検証済みのスタック遷移を前提とし、通常の push、基本ブロックへの進入、関数途中の JIT トレースへの進入では容量を再検査しない。呼出し先の関数に入るたびに、その関数の最大高を使う。実行時の制御フレーム容量検査は設けない。
 
+`drop` と `select` は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の 1 バイト注釈から値幅 w（1 または 2 語）を読み、通常構成ではスタック不足を再検査しない。`drop` は SP を w 語下げる。`select` は最上位の条件語がゼロなら第 2 候補の先頭語を第 1 候補の位置へコピーし、w が 2 のときだけ次の語もコピーする。非ゼロならコピーしない。どちらも SP を w + 1 語下げる。
+
+デバッグ構成では PC や SP の変更後も実行できるため、各命令の実行直前に現在のフレーム基点からの残存語数を確認する。`drop` は w 語、`select` は 2w + 1 語に満たなければ PC・注釈位置・SP・オペランドを変更せずトラップする。この検査は両命令に限定し、デバッグフックを呼ばない子モジュールにも適用する。
+
 <!-- traceability: {META_3TierSeparation} -->
 本コンポーネントは **Tier 2 Runtime** に属する。WASM バイトコードの逐次実行とRuntimeの実行境界を担当する。Tier 3 JIT拡張は選択可能なプラグインとして接続し、固定長トレース記述子を介して共有実行コンテキスト上で協調する。
 
@@ -592,6 +596,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 本コンポーネントの小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。境界値と実行状態遷移の具体値は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および概念モデルで検証する。主な検証対象は次のとおりである。
 
 #### 7.1.1 スタック領域・命令幅・関数復帰の不変条件
+
+`StackOp.drop_height` と `StackOp.select_height` は `StackScan.words` を使い、型付きの末尾列 `[t]` または `[t, t, i32]` から必要語数と実行後の高さを導く。`StackOp.select_result` は、両候補が型 t の語幅を持つとき、選択結果のビット列と下位の生存語列が保たれることを示す。型列を復号する処理の正しさはこの証明の前提である（FORMAL-INTP-25）。
 
 `Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、全ローカルの開始位置が 14 ビットで表せることを導く。2 語値の後半も範囲内にある。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
 

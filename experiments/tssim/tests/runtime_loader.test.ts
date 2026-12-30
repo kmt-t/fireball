@@ -348,3 +348,23 @@ test("TEST-LOAD-30: rejected function counts consume no registration slot", () =
   assert.equal(exact.value.moduleId, 1);
   sys.destroy();
 });
+
+test("TEST-LOAD-66: drop and select require concrete operands only on reachable paths", () => {
+  const emit = (body: number[]) => emitWasmModule({
+    types: [{ params: [], results: [] }], functions: [{ typeIndex: 0, locals: [], body }],
+  });
+  const i = [OP.I32_CONST, 0], wide = [OP.I64_CONST, 0];
+  for (const enableRpn of [false, true]) {
+    for (const body of [
+      [OP.DROP], [...i, OP.BLOCK, 0x40, OP.DROP, OP.END], [...i, ...i, OP.SELECT],
+      [...i, ...wide, ...i, OP.SELECT], [...i, ...i, ...wide, OP.SELECT],
+    ]) {
+      const rejected = loadWasmModule(emit(body), undefined, { enableRpn });
+      assert.ok(!rejected.ok);
+      assert.match(rejected.error.message, /Missing drop\/select operand|Invalid select operand widths/);
+    }
+    const dead = emit([OP.UNREACHABLE, OP.SELECT, OP.DROP]);
+    assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(dead)));
+    assert.ok(loadWasmModule(dead, undefined, { enableRpn }).ok);
+  }
+});

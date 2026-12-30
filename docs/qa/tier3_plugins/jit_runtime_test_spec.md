@@ -113,7 +113,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-34 | targetがOldestへ移った後の既存chain維持 | Warmのtargetにsourceがchain済み | rotateとOldest lookupの前後でheaderを確認し、新sourceを挿入する | 既存target addressは維持する。新sourceはOldestへchainしない。target破棄前に既存リンクを解除する | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
 | TEST-JITR-35 | target eviction後のchain無効化 | 直線後続または分岐先のtarget traceがpurgeされる | rotate後にsource headerを確認する | `chain_target_addr`を0にし、次のchain dispatcher実行は呼出し元へ戻る。対象外分岐（関数脱出・`result_words != 0`・`br_table`）からのchainは作成しない | `{JIT_LazyChaining}`, `jit_runtime.md`「被チェイン逆引きテーブル」 |
 | TEST-JITR-36 | WarmからOldestへ移動したresident target | target traceがWarmからOldestへ移動する | rotate直後のsource headerを確認する | targetがWarmからOldestへ移っても既存chainを維持する。Oldestだけに存在する後続へ新たにリンクしない。targetがpurgeされた時に既存chainを解除する | `{JIT_OldestExecuteOnly}`, `{JIT_LazyChaining}` |
-| TEST-JITR-37 | bank purgeとchain unlinkの処理量 | bank内n trace、被chain元k件 | cache rotateを確認する | 破棄bankの全n entryを処理し、被chain元を索引から取り出して更新する。参照実装の上限付き処理量は`O(n + k log n)`である | `jit_runtime.md`「世代交代ローテーション」 |
+| TEST-JITR-37 | bank purgeとchain unlinkの処理量 | bank内n trace、被chain元k件 | cache rotateを確認する | 被チェイン k 件を解除し、退役元の 2n 出口を調べる。他面向け r 件の解除は各面の上限 K に対し最大 rK 回の比較で済む | `jit_runtime.md`「世代交代ローテーション」 |
 
 現行handler経路に対するTEST-JITR-33のIFと内側loopの回帰試験は、対象の制御終端直前のtraceだけを配置する。TEST-JITR-44の終了block回帰試験も同じ構成を使う。対象PCのコンパイル成功、単独常駐、Native実行件数と意味結果を確認する。他のtraceが実行されたことだけで対象の到達を代用しない。hotnessからの自動生成は別の試験で扱う。
 
@@ -241,6 +241,9 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-139 | 単一 trace の配置限界 | 外部 API レコード 1 件の通常版 | モジュール長に 4 B を加えた容量とその 1 B 下で生成 | 前者のみ成功し、後者は登録前に拒否 | `{JIT_MultiBuffer_Cache}`、`TraceResources.placement_bound` |
 | TEST-JITR-140 | 各面の独立した容量制約 | 2048 B、24 枠 | 空面に 2049 B を試し、64 B を 25 件、1984 B、1 B の順に挿入 | 超過は無変更。25 件目で切替、ちょうど満杯までは同一面、次の 1 B で再切替 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.place_valid` |
 | TEST-JITR-141 | 全枠使用時の番号予告 | 3 面、各 1・2・24 枠 | PC 降順で繰り返し登録し、満杯で予告後に超過入力を挟む | 退役は成功時のみ。予告番号と登録番号が一致し、全体件数は各面の上限の 3 倍以内。各 25 枠は構成拒否 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.totals` |
+| TEST-JITR-142 | 両出口の共通上限 | 1 面 1 枠の逆引き表 | 同じ接続の再登録、同一面と満杯の別面への変更、自己参照の退役 | 同一面は枠を再利用し、別面の満杯時は旧接続を維持。自己参照は一度だけ解除 | `Inbound.register_valid`、`Inbound.full_rejects` |
+| TEST-JITR-143 | 接続元の先行退役 | 面内循環と他面向け両出口 | 退役後のスロット再利用と次の面の退役を実行 | 末尾交換後も生存する出口を保持し、対象の出口だけを各 1 回解除 | `Inbound.swap_delete`、`Inbound.retire_consistent` |
+| TEST-JITR-144 | 出口符号化と上限 | 72 枠、1 面 32 出口 | スロット 71 までの両出口を登録、33 件目を試し、別面へ 1 件移動 | 33 件目は拒否、移動後に空きを再利用。退役で 32 出口だけを解除し、上限 256 の構成は拒否 | `Inbound.roundtrip`、`Inbound.retire_exact` |
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) |
 | TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md), `jit_abi.md` |
 

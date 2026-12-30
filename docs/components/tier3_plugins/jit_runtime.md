@@ -58,7 +58,8 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **容量の合成**　各面がバイト容量と記述枠数を守れば、全体の上限はそれぞれ面数と各上限の積になる。共通コードは別途 1 回だけ計上する。全体件数の再判定は不要。TS の 3 面構成では全体の記述枠数が共通ディスパッチャの 72 枠を超える構成を初期化時に拒否する。
 - **生成時のスロット番号**　TS は再利用枠、未使用枠の順に次の番号を参照する。全枠使用中なら各面も満杯なので、Oldest の退役で最後に解放する番号を予告できる（`BankCapacity.saturated`）。生成から登録まで他の登録・退役を挟まない。生成失敗時はバンクと枠を変更しない。成功時は予告した番号を確保し、必要な退役が完了してから新しい trace を公開する。
 - **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。既定構成では HOT 到達時に即時コンパイルしてキューを空にし、遅延コンパイル（`idle`）構成を選択した場合のみ idle hook および満杯時に処理する。後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
-- **被チェイン逆引きテーブル**: 後続 PC のハッシュ（`FB_CONF_JIT_INBOUND_BUCKET_COUNT` バケット）から連結元を辿り、退役時にリンクを局所解除する。
+- **被チェイン逆引きテーブル**　接続先の各面に `u8` の件数と固定長配列を置く。1 件は bit 7 が出口（0 は通常、1 は分岐）、bit 6..0 が接続元スロット。全常駐枠数は 128 以下とし、各面の上限 `K = FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` は両出口で共有する。同じ接続元から同じ接続先への 2 出口も各 1 件を使う。
+- **登録と変更**　各出口は未接続か、接続先の面にちょうど 1 件登録される。同一接続は何も変更しない。Oldest への新規連結は禁止する。同じ面内の接続先変更は登録を維持する。別の面への変更では先に空きを調べ、満杯なら元の接続を保つ。未接続のままなら既存の Interpreter 復帰経路を使う。空きがあれば旧登録を解除して新しい面の末尾に追加する。新規追加は定数時間、個別解除は最大 K 件を探索し、末尾要素で穴を埋めて件数を減らす。
 - **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
 - **実行履歴バッファ（`{HotspotHistory}`, `{HistoryBuffer}`）**: <!-- definition: {HotspotHistory} --> <!-- definition: {HistoryBuffer} --> `(block_index, unified_pc)` の 8 バイトレコードを保持する固定容量リング（容量 `JIT_HISTORY_CAPACITY`）。既定の即時コンパイル構成では記録オーバーヘッドを避けるため使用せず、遅延コンパイル（`idle`）構成を選んだ場合のみ Interpreter 実行境界で記録・分析する（JIT trace/chain 実行中は記録しない。Tier 2 `{RuntimeEventSink}` や Tier 3 `GuestProfiler` とは別機構）。
 
@@ -80,7 +81,7 @@ flowchart TD
 | バンク別エントリ配列 | 各バンクの `head_pc` 昇順エントリを保持する | 固定長ソート配列 | 各バンク最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件 |
 | カードマーキング表 | カードごとの 2-bit 状態表 | 密ビュー | `fireball::bit_view<2>` |
 | カード更新表 | `EXECUTED` 遷移済みカードの dirty ビット表 | 密ビュー | `fireball::bit_view<1>` |
-| 被チェイン逆引きテーブル | 後続 PC ハッシュから連結元を引く | 固定長バケット＋連結配列 | `FB_CONF_JIT_INBOUND_BUCKET_COUNT + FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` byte |
+| 被チェイン逆引きテーブル | 接続先の面から接続元と出口を引く | 面ごとに件数 1 B と固定長配列 | `FB_CONF_JIT_NUM_BUFFERS × (1 + K)` B、既定で 99 B |
 | 履歴バッファ | 観測済み基本ブロックの履歴リング | 固定容量リング | `(block_index, unified_pc)` の 8B レコード |
 
 ## 4. 動的モデル
@@ -156,6 +157,8 @@ flowchart TD
 #### 3面世代交代ローテーションと被チェイン局所アンリンク（責務シーケンス図）
 <!-- traceability: {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} {JIT_CardAgingSweep} -->
 
+Oldest の有効な k 件を順に読み、対応する出口を未接続に戻して件数を 0 にする。自己参照と面内循環もここで解除される。次に退役する n 件の trace のうち、他面に向く残りの出口をその面の配列から個別解除してから元の枠を再利用する。逆引き処理は k 件の読出しと 2n 出口の確認に加え、他面向け r 件（r ≤ 2n）について最大 rK 回のキー比較を行う。全バンク参照索引の削除とエイジングの費用は別に数える。
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -170,6 +173,7 @@ sequenceDiagram
     loop Registered source still targets purge bank
         Mgr->>Source: Clear chain_next_pc and patch target to zero
     end
+    Mgr->>Inbound: Reset count and remove retiring exits from surviving banks
     Mgr->>Bank: Retire traces and clear old Oldest
     Mgr->>Mgr: Shift roles with block references rebuilt
     Note over Mgr: Oldest becomes Active, Active becomes Warm, Warm becomes Oldest
@@ -245,6 +249,7 @@ flowchart TD
 ### 7.1 検証対象の不変条件
 <!-- traceability: {AgingExecutedCardsOnly} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
+- **被チェインの整合性**　出口の符号化が可逆であり、登録後も重複がなく上限以内であること。満杯で新規登録を拒否し、末尾交換で残りのキーを保持し、退役後も順方向の接続と逆引きが一致すること（`Inbound.roundtrip`, `Inbound.register_valid`, `Inbound.full_rejects`, `Inbound.swap_delete`, `Inbound.retire_consistent`）。
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制とエイジング安全**: 抽象 W^X 不変性、空キャッシュ復帰、ダングリングチェイン不在、失敗ブロックの再試行除外、追い出し後の再コンパイル可能性を保つこと（`w_xor_x_safety_proof`, `cache_liveness`, `no_dangling_chain`, `compiled_requires_hot_transit`, `compile_failure_excludes_block_from_retries`, `eviction_always_recompilable`）。エイジングが `HOT`/`COMPILED` を落とさず、`EXECUTED` カードが有限回で老化または昇格すること（`aging_never_drops_compiled`, `aging_never_drops_hot`, `executed_card_eventually_ages_or_promotes`）。
 - **ホットスポット履歴の分離・境界解析・寿命**: 新規先頭判定、メモリ補助継続や制御専用区間・JIT 単独実行での非記録、Event Sink からの履歴独立、境界での未解析履歴処理、上書き近似通知、無効時無割当および破棄時解放を保証すること（`new_block_head_requires_judgment_entry`, `memory_helper_continuation_does_not_lookup_or_record_again`, `control_only_intervals_do_not_lookup_or_record`, `jit_only_execution_does_not_record_or_analyze_hotspots`, `hotspot_history_is_independent_from_runtime_event_sink`, `pending_interpreter_history_is_analyzed_at_boundary`, `overwritten_history_is_reported_as_approximate`, `disabled_jit_extension_has_no_history_storage`, `runtime_destruction_releases_history_storage`）。

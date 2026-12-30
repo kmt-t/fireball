@@ -646,6 +646,78 @@ theorem executed_card_decays_to_unexecuted : decayCard .executed = .unexecuted :
 
 /-! ### 2. 3-bank cache roles, Oldest execute-only, and dangling-chain elimination -/
 
+namespace Inbound
+
+abbrev Key := Fin 128 × Bool
+
+def pack (k : Key) : Fin 256 :=
+  ⟨k.1.val + (if k.2 then 128 else 0), by split <;> omega⟩
+
+def unpack (b : Fin 256) : Key :=
+  (⟨b.val % 128, by omega⟩, decide (128 ≤ b.val))
+
+theorem roundtrip (k : Key) : unpack (pack k) = k := by
+  rcases k with ⟨s, a⟩
+  cases a <;> apply Prod.ext <;> simp [pack, unpack, Fin.ext_iff] <;> omega
+
+def bytes (banks limit : Nat) := banks * (1 + limit)
+
+example : bytes 3 32 = 99 := rfl
+
+/-- The occupied prefix models one destination bank, shared by both exits. -/
+def register (limit : Nat) (xs : List Key) (k : Key) : Option (List Key) :=
+  if k ∈ xs then some xs
+  else if xs.length < limit then some (xs ++ [k]) else none
+
+theorem register_valid {limit : Nat} {xs ys : List Key} {k : Key}
+    (small : limit < 256) (bounded : xs.length ≤ limit) (unique : xs.Nodup)
+    (ok : register limit xs k = some ys) :
+    ys.Nodup ∧ ys.length ≤ limit ∧ ys.length < 256 ∧ k ∈ ys := by
+  unfold register at ok
+  split at ok
+  · cases ok
+    exact ⟨unique, bounded, by omega, by assumption⟩
+  · rename_i fresh
+    split at ok
+    · cases ok
+      simp [List.nodup_append, unique, fresh] <;> grind
+    · contradiction
+
+theorem full_rejects {limit : Nat} {xs : List Key} {k : Key}
+    (full : xs.length = limit) (fresh : k ∉ xs) :
+    register limit xs k = none := by simp [register, fresh, full]
+
+/-- Removing a non-final key fills its hole with the last key. The remaining
+    keys are a permutation of the prefix with just the removed key deleted. -/
+theorem swap_delete (left mid : List Key) (last : Key) :
+    (left ++ last :: mid).Perm (left ++ mid ++ [last]) := by
+  rw [List.append_assoc]
+  exact List.Perm.append_left left (List.perm_append_comm (l₁ := [last]) (l₂ := mid))
+
+/-- At retirement the destination bank is cleared wholesale. In other banks
+    only exits whose source was retired are removed. Order is immaterial. -/
+def retire (dead dst : Nat) (owner : Fin 128 → Nat) (xs : List Key) : List Key :=
+  if dst = dead then [] else xs.filter (fun k => owner k.1 != dead)
+
+theorem retire_exact (dead dst : Nat) (owner : Fin 128 → Nat) (xs : List Key) (k : Key) :
+    k ∈ retire dead dst owner xs ↔ k ∈ xs ∧ owner k.1 ≠ dead ∧ dst ≠ dead := by
+  by_cases h : dst = dead <;> simp [retire, h]
+
+/-- Forward links and the reverse table agree even when both endpoints retire. -/
+def surviving (dead : Nat) (owner : Fin 128 → Nat) (target : Key → Option Nat)
+    (k : Key) : Option Nat :=
+  if owner k.1 = dead ∨ target k = some dead then none else target k
+
+theorem retire_consistent (dead dst : Nat) (owner : Fin 128 → Nat)
+    (target : Key → Option Nat) (xs : List Key)
+    (consistent : ∀ k, k ∈ xs ↔ target k = some dst) (k : Key) :
+    k ∈ retire dead dst owner xs ↔ surviving dead owner target k = some dst := by
+  rw [retire_exact, consistent]
+  unfold surviving
+  split <;> grind
+
+end Inbound
+
 inductive BankRole where
   | active | warm | oldest
 deriving DecidableEq, Repr

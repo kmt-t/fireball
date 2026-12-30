@@ -1,4 +1,4 @@
-import { JIT_DISPATCH_SLOTS, jitSlotCapacity } from "../../tier1_core/types.ts";
+import { JIT_DISPATCH_SLOTS, jitInboundBytes, jitSlotCapacity } from "../../tier1_core/types.ts";
 import { BitSet, BitView } from "../../tier1_core/containers.ts";
 import { encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
@@ -12,7 +12,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
  * - ThreeBankCodeCache (ZERO Map/Set): 3 rotating banks (Active/Warm/Oldest),
  *   headPc-sorted bank arrays + total index, 2-bit card table + dirty bitmap aging
- *   ({AgingExecutedCardsOnly}), Oldest execute-only ({JIT_OldestExecuteOnly}), Int8Array intrusive
+ *   ({AgingExecutedCardsOnly}), Oldest execute-only ({JIT_OldestExecuteOnly}), per-bank Uint8Array
  *   inbound reverse index ({GOTCHA-JITR-03}), and Uint16Array LIFO compile queue.
  */
 export const JIT_CARD_SHIFT = 2; // FB_CONF_JIT_CARD_SHIFT = 2 (4-byte cards)
@@ -83,7 +83,11 @@ export interface TraceHeaderMeta {
   readonly frameDepth?: number;
 }
 
+const ALT_EXIT = 0x80;
+
 interface CacheBank {
+  // Count at index 0, then (alternate exit bit | source slot) in 1..count.
+  readonly inbound: Uint8Array;
   role: BankRole;
   usedBytes: number;
   readonly capacityBytes: number;
@@ -337,12 +341,6 @@ export class ThreeBankCodeCache {
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
   private readonly allSortedSlots: Uint8Array;
   private residentCountValue = 0;
-  private readonly inboundBuckets: Int8Array;
-  private readonly inboundTargetOf: Int8Array;
-  private readonly inboundNext: Int8Array;
-  private readonly altInboundBuckets: Int8Array;
-  private readonly altInboundTargetOf: Int8Array;
-  private readonly altInboundNext: Int8Array;
   private readonly compileQueue: Uint16Array;
   private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
@@ -357,7 +355,6 @@ export class ThreeBankCodeCache {
   private readonly agingStepScanBytes: number;
   readonly numBuffers: number;
   readonly bankEntryCapacity: number;
-  readonly maxInboundChainsPerBank: number;
   private agingCursor = 0;
   private nextFreshSlot = 0;
   readonly stats: CacheStats = { rotations: 0, evictions: 0, unlinkedChains: 0, agingDecays: 0, rejectedOldestChains: 0 };
@@ -366,7 +363,6 @@ export class ThreeBankCodeCache {
     bankCapacityBytes: number,
     codeByteLength: number,
     hooks: CacheHooks = {},
-    inboundBucketCount = 64,
     compileQueueCapacity = MAX_RESIDENT_SLOTS,
     agingStepUnits = 2,
     agingStepScanBytes = 8,
@@ -379,25 +375,16 @@ export class ThreeBankCodeCache {
     this.agingStepScanBytes = agingStepScanBytes;
     this.numBuffers = numBuffers;
     this.bankEntryCapacity = bankEntryCapacity;
-    this.maxInboundChainsPerBank = maxInboundChainsPerBank;
+    const inboundBytes = jitInboundBytes(maxInboundChainsPerBank);
     this.banks = Array.from({ length: numBuffers }, (_v, idx) => ({
       role: (idx === 0 ? "active" : idx === 1 ? "warm" : "oldest") as BankRole,
+      inbound: new Uint8Array(inboundBytes),
       usedBytes: 0,
       capacityBytes: bankCapacityBytes,
       entries: [],
     }));
     this.allSortedSlots = new Uint8Array(slotCap);
-    this.inboundTargetOf = new Int8Array(slotCap);
-    this.inboundNext = new Int8Array(slotCap);
-    this.altInboundTargetOf = new Int8Array(slotCap);
-    this.altInboundNext = new Int8Array(slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
-    this.inboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
-    this.inboundTargetOf.fill(-1);
-    this.inboundNext.fill(-1);
-    this.altInboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
-    this.altInboundTargetOf.fill(-1);
-    this.altInboundNext.fill(-1);
     this.compileQueue = new Uint16Array(compileQueueCapacity);
     this.cardCount = Math.max(1, Math.ceil(Math.max(1, codeByteLength) / (1 << JIT_CARD_SHIFT)));
     this.cards = new BitView(new Uint8Array(Math.ceil(this.cardCount / 4)), 2, 0, this.cardCount);
@@ -407,10 +394,6 @@ export class ThreeBankCodeCache {
 
   get residentCount(): number {
     return this.residentCountValue;
-  }
-
-  private bucketFor(targetSlot: number): number {
-    return targetSlot % this.inboundBuckets.length;
   }
 
   // No eviction during compilation. A full table implies every bank is full.
@@ -458,30 +441,6 @@ export class ThreeBankCodeCache {
         return;
       }
       idx += 1;
-    }
-  }
-
-  private removeInboundNodeFrom(
-    buckets: Int8Array,
-    targetOf: Int8Array,
-    nextArr: Int8Array,
-    srcSlot: number,
-    targetSlot: number,
-  ): void {
-    const b = this.bucketFor(targetSlot);
-    let prev = -1;
-    let cur = buckets[b]!;
-    while (cur !== -1) {
-      if (cur === srcSlot) {
-        const next = nextArr[cur]!;
-        if (prev === -1) buckets[b] = next;
-        else nextArr[prev] = next;
-        nextArr[cur] = -1;
-        targetOf[cur] = -1;
-        return;
-      }
-      prev = cur;
-      cur = nextArr[cur]!;
     }
   }
 
@@ -589,121 +548,93 @@ export class ThreeBankCodeCache {
     return entry;
   }
 
-  private countBankInbound(bankIndex: number): number {
-    let n = 0;
-    for (let s = 0; s < this.entriesBySlot.length; s += 1) {
-      const target = this.inboundTargetOf[s]!;
-      if (target >= 0 && this.entriesBySlot[target]?.bankIndex === bankIndex) n += 1;
+  private removeInbound(target: number, key: number): void {
+    const table = this.banks[this.entriesBySlot[target]!.bankIndex]!.inbound;
+    const count = table[0]!;
+    for (let i = 1; i <= count; i++) {
+      if (table[i] !== key) continue;
+      table[i] = table[count]!;
+      table[0] = count - 1;
+      return;
     }
-    return n;
+    throw new Error("missing JIT inbound exit");
   }
 
   linkChain(srcSlot: number, targetSlot: number): boolean {
-    const src = this.getEntryBySlot(srcSlot);
-    const dst = this.getEntryBySlot(targetSlot);
-    if (!src || !dst) return false;
-    if (this.banks[dst.bankIndex]?.role === "oldest") {
-      this.stats.rejectedOldestChains += 1;
-      return false;
-    }
-    if (this.countBankInbound(dst.bankIndex) >= this.maxInboundChainsPerBank) return false;
-    if (src.chainTargetSlot === targetSlot) return true;
-    if (src.chainTargetSlot !== null) {
-      const oldTarget = src.chainTargetSlot;
-      this.removeInboundNodeFrom(this.inboundBuckets, this.inboundTargetOf, this.inboundNext, srcSlot, oldTarget);
-      this.hooks.onUnlink?.(srcSlot, oldTarget);
-    }
-    src.chainTargetSlot = targetSlot;
-    src.chainWords = Math.max(src.stackWords, dst.chainWords);
-    src.chainBodyCount = Math.min(255, 1 + dst.chainBodyCount);
-    const b = this.bucketFor(targetSlot);
-    this.inboundTargetOf[srcSlot] = targetSlot;
-    this.inboundNext[srcSlot] = this.inboundBuckets[b]!;
-    this.inboundBuckets[b] = srcSlot;
-    this.hooks.onLink?.(srcSlot, targetSlot);
-    return true;
+    return this.linkExit(srcSlot, targetSlot, false);
   }
 
   linkAltChain(srcSlot: number, targetSlot: number): boolean {
+    return this.linkExit(srcSlot, targetSlot, true);
+  }
+
+  private linkExit(srcSlot: number, targetSlot: number, alt: boolean): boolean {
     const src = this.getEntryBySlot(srcSlot);
     const dst = this.getEntryBySlot(targetSlot);
     if (!src || !dst) return false;
-    if (this.banks[dst.bankIndex]?.role === "oldest") {
+    const old = alt ? src.altChainTargetSlot : src.chainTargetSlot;
+    if (old === targetSlot) return true;
+    const bank = this.banks[dst.bankIndex]!;
+    if (bank.role === "oldest") {
       this.stats.rejectedOldestChains += 1;
       return false;
     }
-    if (src.altChainTargetSlot === targetSlot) return true;
-    if (src.altChainTargetSlot !== null) {
-      const oldTarget = src.altChainTargetSlot;
-      this.removeInboundNodeFrom(this.altInboundBuckets, this.altInboundTargetOf, this.altInboundNext, srcSlot, oldTarget);
-      this.hooks.onAltUnlink?.(srcSlot, oldTarget);
+    // Retargeting within a bank keeps the same (source, exit) registration.
+    if (old === null || this.entriesBySlot[old]!.bankIndex !== dst.bankIndex) {
+      const table = bank.inbound;
+      const next = table[0]! + 1;
+      if (next >= table.length) return false;
+      const key = srcSlot | (alt ? ALT_EXIT : 0);
+      if (old !== null) this.removeInbound(old, key);
+      table[next] = key;
+      table[0] = next;
     }
-    src.altChainTargetSlot = targetSlot;
-    const b = this.bucketFor(targetSlot);
-    this.altInboundTargetOf[srcSlot] = targetSlot;
-    this.altInboundNext[srcSlot] = this.altInboundBuckets[b]!;
-    this.altInboundBuckets[b] = srcSlot;
-    this.hooks.onAltLink?.(srcSlot, targetSlot);
+    if (old !== null) this.clearExit(src, alt);
+    if (alt) {
+      src.altChainTargetSlot = targetSlot;
+      this.hooks.onAltLink?.(srcSlot, targetSlot);
+    } else {
+      src.chainTargetSlot = targetSlot;
+      src.chainWords = Math.max(src.stackWords, dst.chainWords);
+      src.chainBodyCount = Math.min(255, 1 + dst.chainBodyCount);
+      this.hooks.onLink?.(srcSlot, targetSlot);
+    }
     return true;
+  }
+
+  private clearExit(src: CachedTraceEntry, alt: boolean): void {
+    if (alt) {
+      const target = src.altChainTargetSlot!;
+      src.altChainTargetSlot = null;
+      this.hooks.onAltUnlink?.(src.slotId, target);
+    } else {
+      const target = src.chainTargetSlot!;
+      src.chainTargetSlot = null;
+      src.chainWords = src.stackWords;
+      src.chainBodyCount = 1;
+      this.hooks.onUnlink?.(src.slotId, target);
+    }
   }
 
   rotateAndEvictOldest(): CachedTraceEntry[] {
     const oldest = this.banks[this.oldestBankIdx]!;
     const evicted: CachedTraceEntry[] = [];
+    // Clear incoming edges first, including self-links and all intra-bank cycles.
+    const table = oldest.inbound;
+    for (let i = 1; i <= table[0]!; i++) {
+      const key = table[i]!;
+      this.clearExit(this.entriesBySlot[key & 0x7f]!, (key & ALT_EXIT) !== 0);
+      this.stats.unlinkedChains += 1;
+    }
+    table[0] = 0;
     for (const victim of oldest.entries) {
-      const b = this.bucketFor(victim.slotId);
-      let prev = -1;
-      let cur = this.inboundBuckets[b]!;
-      while (cur !== -1) {
-        const next = this.inboundNext[cur]!;
-        if (this.inboundTargetOf[cur] === victim.slotId) {
-          if (prev === -1) this.inboundBuckets[b] = next;
-          else this.inboundNext[prev] = next;
-          this.inboundNext[cur] = -1;
-          this.inboundTargetOf[cur] = -1;
-          const src = this.entriesBySlot[cur];
-          if (src && src.chainTargetSlot === victim.slotId) {
-            src.chainTargetSlot = null;
-            this.stats.unlinkedChains += 1;
-            this.hooks.onUnlink?.(cur, victim.slotId);
-          }
-        } else {
-          prev = cur;
-        }
-        cur = next;
-      }
       if (victim.chainTargetSlot !== null) {
-        const outTarget = victim.chainTargetSlot;
-        this.removeInboundNodeFrom(this.inboundBuckets, this.inboundTargetOf, this.inboundNext, victim.slotId, outTarget);
-        victim.chainTargetSlot = null;
-        this.hooks.onUnlink?.(victim.slotId, outTarget);
-      }
-      // Unlink alt (taken-branch) inbound links targeting victim
-      let aprev = -1;
-      let acur = this.altInboundBuckets[b]!;
-      while (acur !== -1) {
-        const anext = this.altInboundNext[acur]!;
-        if (this.altInboundTargetOf[acur] === victim.slotId) {
-          if (aprev === -1) this.altInboundBuckets[b] = anext;
-          else this.altInboundNext[aprev] = anext;
-          this.altInboundNext[acur] = -1;
-          this.altInboundTargetOf[acur] = -1;
-          const src = this.entriesBySlot[acur];
-          if (src && src.altChainTargetSlot === victim.slotId) {
-            src.altChainTargetSlot = null;
-            this.stats.unlinkedChains += 1;
-            this.hooks.onAltUnlink?.(acur, victim.slotId);
-          }
-        } else {
-          aprev = acur;
-        }
-        acur = anext;
+        this.removeInbound(victim.chainTargetSlot, victim.slotId);
+        this.clearExit(victim, false);
       }
       if (victim.altChainTargetSlot !== null) {
-        const outAlt = victim.altChainTargetSlot;
-        this.removeInboundNodeFrom(this.altInboundBuckets, this.altInboundTargetOf, this.altInboundNext, victim.slotId, outAlt);
-        victim.altChainTargetSlot = null;
-        this.hooks.onAltUnlink?.(victim.slotId, outAlt);
+        this.removeInbound(victim.altChainTargetSlot, victim.slotId | ALT_EXIT);
+        this.clearExit(victim, true);
       }
       this.removeSortedAll(victim.slotId, victim.headPc);
       this.entriesBySlot[victim.slotId] = undefined;

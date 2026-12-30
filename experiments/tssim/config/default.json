@@ -76,7 +76,6 @@
   "jitNumBuffers": 3,
   "jitBankEntryCapacity": 24,
   "jitMaxInboundChainsPerBank": 32,
-  "jitInboundBuckets": 64,
   "jitHistoryCapacity": 64,
   "jitMaxBodyBytes": 1536,
   "jitCardShift": 2,

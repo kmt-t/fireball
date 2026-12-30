@@ -76,7 +76,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-JITC-40 | 生成コードの位置独立性 (PIC) | 同一トレースバイナリを別のバッファ/オフセットにコピー | 実行 | 再コンパイルや外部シンボルrelocationなしで完全に同一の結果を出力する。生成objectの外部relocationはcompose時に除去する接続slotだけを指す | `{PositionIndependentCode}` |
 | TEST-JITC-41 | ゲストメモリ境界チェックと副作用抑止 | メモリアクセス命令を含むトレース | 境界内外のアクセスを実行 | 範囲外アクセスはメモリ副作用前に検出され、WASM trapとなる。ARMv8-Mの命令列とアドレス検査方式はTBD | MemoryBoundaryCheck, FastAddressCheck |
-| TEST-JITC-42 | キャッシュ溢れの3面ローテーション処理 | キャッシュ容量超過 | コンパイル試行 | Oldestバンクを破棄して再利用し、被チェイン元の解除を行う。解除対象の探索に加えて破棄バンク全体の消去を行うため、処理量は`O(k + n)`である | 「Cache Capacity Check」 |
+| TEST-JITC-42 | キャッシュ溢れの3面ローテーション処理 | キャッシュ容量超過 | コンパイル試行 | Oldestバンクを破棄して再利用し、被チェイン元の解除を行う。逆引き処理の上限は TEST-JITR-37 に従う | 「Cache Capacity Check」 |
 | TEST-JITC-43 | ホスト呼出しへの終端処理 | 0〜6 引数の import／host call で終わるトレース | 終端メタデータと呼出し回数を確認し、Interpreter 単独時の結果と比較する | 未実行の呼出し位置と引数を保持して JIT ハンドラに戻り、対応する Tier 2 CPS ハンドラで一度だけ呼び出す。関数の絶対アドレスを埋め込まない | [interpreter.md](docs/components/tier2_runtime/interpreter.md), `TEST-INTP-05` |
 | TEST-JITC-44 | 境界委譲後のコンテキスト保持 | 複雑命令またはimport／host call | 境界復帰後に実行を継続 | 共有実行コンテキスト、共有オペランド領域、ローカル値領域を正本として状態が保持され、JIT専用戻り値バッファや専用オペランド領域が生成されない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITC-45 | 複数型Runtime APIのワード配置 | `i64/f32/f64` 定数と算術命令 | JITトレースを実行 | `i64/f64` は2ワード、`f32` は1ワードで演算結果が共有オペランド領域へ保存される | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
@@ -121,7 +121,7 @@
 - **TEST-JITC-10 (entry signatureと定数cursor)**: Interpreterの`(ctx, ip*, sp*)`とJITの`(ctx, ip*, sp*, rel*)`の関数型を照合する。WASM数値即値とlocal offsetはnative codeへ埋め込み、`rel`はRuntime API argument recordを読むときだけ進める。pool先頭のtrace単位4-byte referenceを`ctx.rel` anchorに保持し、chain先ではanchorからrecord cursorを再初期化する。終端recordのannotation offsetで関数のInterpreter注釈を再参照する。
 - **TEST-JITC-20..TEST-JITC-22 (物理ヘッダ)**: `jit_trace_header`は実行に必要なtrace targetとmetadataを保持する。header直後からassembly trace entryとoperation stencilを配置し、alignment後の末尾に定数領域を置く。追加のentry adapterは置かない（物理サイズ・オフセットはARMv8-MでTBD）。
 - **TEST-JITC-40 (PIC 位置独立性)**: トレースバイナリを別のメモリ領域・オフセットへコピーして再コンパイルなしで直接実行し、完全同一の演算結果を返すことを実証済み。
-- **TEST-JITC-42 (3面キャッシュ代謝 & 有界アンリンク)**: 3面マルチバッファキャッシュのローテーション、破棄バンク全体の消去、および被チェイン逆引きテーブルに基づく `O(n + k log n)` 処理を実証済み。
+- **TEST-JITC-42 (3面キャッシュ代謝 & 有界アンリンク)**: 3面マルチバッファキャッシュのローテーション、破棄バンク全体の消去、および接続元・接続先の退役時の解除を TEST-JITR-142〜TEST-JITR-144 で検証する。
 
 ## 4. 未検証・スコープ外
 

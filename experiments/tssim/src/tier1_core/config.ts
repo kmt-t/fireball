@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -104,7 +104,6 @@ export interface SystemConfig {
   readonly jitNumBuffers: number;
   readonly jitBankEntryCapacity: number;
   readonly jitMaxInboundChainsPerBank: number;
-  readonly jitInboundBuckets: number;
   readonly jitHistoryCapacity: number;
   readonly jitMaxBodyBytes: number;
   readonly jitCardShift: number;
@@ -312,6 +311,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
   validateInterpreterConfig(cfg);
   jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
+  jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
   assert.ok(
     cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",
@@ -363,8 +363,8 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
       cfg.maxBreakpoints * 4;
     const jitExtBytes =
       cfg.jitCacheBytes +
-      cfg.jitInboundBuckets +
-      cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 3 +
+      cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank) +
+      cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 2 +
       cfg.jitHistoryCapacity * 8;
     assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
     assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
@@ -387,7 +387,6 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
     jitNumBuffers: readInt(raw, "jitNumBuffers", 1),
     jitBankEntryCapacity: readInt(raw, "jitBankEntryCapacity", 1),
     jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
-    jitInboundBuckets: readInt(raw, "jitInboundBuckets", 1),
     jitHistoryCapacity: readInt(raw, "jitHistoryCapacity", 1),
     jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
     jitCardShift: readInt(raw, "jitCardShift", 0),

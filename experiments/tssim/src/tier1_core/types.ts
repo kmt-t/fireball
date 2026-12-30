@@ -133,3 +133,8 @@ export function jitSlotCapacity(banks: number, entries: number): number {
     "JIT bank entries must fit the dispatcher");
   return slots;
 }
+
+export function jitInboundBytes(limit: number): number {
+  assert.ok(Number.isInteger(limit) && limit >= 0 && limit <= 255, "JIT inbound count must fit u8");
+  return 1 + limit;
+}

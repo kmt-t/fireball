@@ -521,7 +521,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onAltLink: (src, dst) => this.common?.setAltChainTarget(src, dst),
         onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
-      this.config.jitInboundBuckets,
       this.slotTraces.length,
       this.config.jitAgingStepUnits,
       this.config.jitAgingStepScanBytes,

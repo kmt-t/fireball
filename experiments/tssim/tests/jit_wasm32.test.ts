@@ -1859,10 +1859,11 @@ test("JIT supports history analysis, idle compilation, non-loop br chaining, val
   assert.ok(brIfSys.jit!.stats.compilations >= 1);
   brIfSys.destroy();
 
-  const boundedCache = new ThreeBankCodeCache(2048, 256, {}, 64, 72, 2, 8, 3, 24, 0);
+  const boundedCache = new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 0);
   const e0 = boundedCache.insert(0, 4, 16);
   const e1 = boundedCache.insert(8, 12, 16);
   assert.equal(boundedCache.linkChain(e0.slotId, e1.slotId), false);
+  assert.equal(boundedCache.linkAltChain(e0.slotId, e1.slotId), false);
 });
 
 test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createSystem supports idle compileMode", () => {
@@ -2243,7 +2244,7 @@ test("TEST-JITR-140: bank count and byte limits rotate independently", () => {
 
 test("TEST-JITR-141: preview at saturation preserves residents until successful placement", () => {
   for (const limit of [1, 2, 24]) {
-    const cache = new ThreeBankCodeCache(2048, 4096, {}, 64, 3 * limit, 2, 8, 3, limit);
+    const cache = new ThreeBankCodeCache(2048, 4096, {}, 3 * limit, 2, 8, 3, limit);
     for (let i = 0; i < 9 * limit; i++) {
       const slot = cache.peekNextSlot();
       assert.ok(slot >= 0 && slot < 3 * limit);
@@ -2260,5 +2261,75 @@ test("TEST-JITR-141: preview at saturation preserves residents until successful 
       assert.equal(cache.residentCount, Math.min(Math.floor(i / limit), 2) * limit + i % limit + 1);
     }
   }
-  assert.throws(() => new ThreeBankCodeCache(2048, 4096, {}, 64, 72, 2, 8, 3, 25));
+  assert.throws(() => new ThreeBankCodeCache(2048, 4096, {}, 72, 2, 8, 3, 25));
+});
+
+test("TEST-JITR-142: both exits share a bank limit and failed retarget preserves the old edge", () => {
+  const cache = new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 1);
+  const a = cache.insert(0, null, 16);
+  const b = cache.insert(4, null, 16);
+  cache.rotateAndEvictOldest();
+  const src = cache.insert(8, null, 16);
+  assert.ok(cache.linkChain(src.slotId, a.slotId));
+  assert.ok(cache.linkChain(src.slotId, a.slotId));
+  assert.ok(cache.linkChain(src.slotId, b.slotId));
+  assert.equal(cache.linkAltChain(src.slotId, a.slotId), false);
+  assert.ok(cache.linkAltChain(src.slotId, src.slotId));
+  assert.equal(cache.linkChain(src.slotId, src.slotId), false);
+  assert.equal(src.chainTargetSlot, b.slotId);
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  assert.equal(src.chainTargetSlot, null);
+  assert.equal(src.altChainTargetSlot, src.slotId);
+  assert.equal(cache.stats.unlinkedChains, 1);
+  cache.rotateAndEvictOldest();
+  assert.equal(cache.stats.unlinkedChains, 2);
+});
+
+test("TEST-JITR-143: source eviction swaps the tail and preserves surviving exits across slot reuse", () => {
+  const cleared: string[] = [];
+  const cache = new ThreeBankCodeCache(2048, 256, {
+    onUnlink: (src, dst) => cleared.push(`${src}->${dst}`),
+    onAltUnlink: (src, dst) => cleared.push(`${src}~>${dst}`),
+  }, 72, 2, 8, 3, 24, 3);
+  const a = cache.insert(0, null, 16);
+  const b = cache.insert(4, null, 16);
+  assert.ok(cache.linkChain(a.slotId, b.slotId));
+  assert.ok(cache.linkAltChain(b.slotId, a.slotId));
+  cache.rotateAndEvictOldest();
+  const dst = cache.insert(8, null, 16);
+  assert.ok(cache.linkAltChain(a.slotId, dst.slotId));
+  assert.ok(cache.linkChain(b.slotId, dst.slotId));
+  cache.rotateAndEvictOldest();
+  const src = cache.insert(12, null, 16);
+  assert.ok(cache.linkAltChain(src.slotId, dst.slotId));
+  cache.rotateAndEvictOldest();
+  assert.deepEqual(cleared.sort(), ["0->1", "0~>2", "1->2", "1~>0"]);
+  const reuse = cache.insert(16, null, 16);
+  assert.equal(reuse.slotId, b.slotId);
+  assert.ok(cache.linkChain(reuse.slotId, src.slotId));
+  cache.rotateAndEvictOldest();
+  assert.equal(src.altChainTargetSlot, null);
+  assert.equal(reuse.chainTargetSlot, src.slotId);
+  assert.equal(cleared.at(-1), "3~>2");
+  assert.equal(cleared.length, 5);
+  assert.equal(cache.hasDanglingChain(), false);
+});
+
+test("TEST-JITR-144: 32 packed exits per bank, including the highest alternate source", () => {
+  const cache = new ThreeBankCodeCache(2048, 4096);
+  const entries = Array.from({ length: 72 }, (_, i) => cache.insert(i * 4, null, 16));
+  for (let i = 56; i <= 71; ++i) {
+    assert.ok(cache.linkChain(i, 24));
+    assert.ok(cache.linkAltChain(i, 24));
+  }
+  assert.equal(cache.linkAltChain(55, 24), false);
+  assert.ok(cache.linkAltChain(71, 48));
+  assert.ok(cache.linkAltChain(55, 24));
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  assert.equal(cache.stats.unlinkedChains, 32);
+  assert.equal(entries[71]!.chainTargetSlot, null);
+  assert.equal(entries[71]!.altChainTargetSlot, 48);
+  assert.throws(() => new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 256));
 });

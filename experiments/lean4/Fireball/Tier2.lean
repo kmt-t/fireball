@@ -1191,6 +1191,29 @@ example : localContinuation ⟨0, 1, 32, [39], []⟩ [] 2
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨6, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" =
     .error ⟨0, 1, 32, 7, "capacity"⟩ := by rfl
 
+/-- Loader checks physical fallthrough once, after assigning annotation offsets. -/
+def checkSuccessor (endPc rel bytes headPc entryRel : Nat) : Bool :=
+  decide (headPc = endPc ∧ entryRel = rel + bytes)
+
+theorem checked_cursor {endPc rel bytes headPc entryRel : Nat}
+    (h : checkSuccessor endPc rel bytes headPc entryRel = true) :
+    headPc = endPc ∧ entryRel = rel + bytes :=
+  of_decide_eq_true h
+
+/-- Both calls encode just the function or type index in little endian. -/
+def callBytes (index : Nat) : List UInt8 :=
+  [UInt8.ofNat index, UInt8.ofNat (index / 256)]
+
+def readCall : List UInt8 → Option Nat
+  | [lo, hi] => some (lo.toNat + 256 * hi.toNat)
+  | _ => none
+
+theorem call_roundtrip (index : Nat) (fits : index < 65536) :
+    (callBytes index).length = 2 ∧ readCall (callBytes index) = some index := by
+  refine ⟨rfl, ?_⟩
+  simp [readCall, callBytes, UInt8.toNat_ofNat']
+  omega
+
 /-- Module-local metadata shared by all calls returning to this block. -/
 structure ReturnBlock where
   functionId : Nat
@@ -1267,16 +1290,17 @@ def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame
   return ({ caller with pc := block.headPc }, block.entryRel, rest)
 
 /-- TEST-INTP-27. Given the loader's post-call block, returning without a
-    saved annotation cursor agrees with stepping over either 3-byte record. -/
+    saved annotation cursor agrees with stepping over either 2-byte record. -/
 theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width rel : Nat)
     (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
     (block : ReturnBlock) (results : List Nat)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
-    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc + width)
-    (offset : block.entryRel = rel + 3) :
+    (owner : block.functionId = caller.functionId) (checked :
+      checkSuccessor (caller.pc + width) rel 2 block.headPc block.entryRel = true) :
     returnAtBlock block results (saved :: rest) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
-        rel + 3, rest) := by
+        rel + 2, rest) := by
+  obtain ⟨head, offset⟩ := checked_cursor checked
   unfold localContinuation at accepted
   split at accepted
   · cases accepted
@@ -1285,8 +1309,8 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
 
 example : returnAtBlock ⟨1, 34, 10, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
     some (⟨0, 1, 34, [3, 39], [7]⟩, 10, []) :=
-  return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 7
-    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 10, 2⟩ [3] rfl rfl rfl rfl
+  return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 8
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 10, 2⟩ [3] rfl rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
     completion; even a void return supplies `some []`. Record the restored
@@ -1583,9 +1607,10 @@ theorem false_fallthrough (blocks : List Block) (record : Option Edge)
     (index pc rel : Nat) (live : List Nat) (source next : Block)
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
-    (head : next.headPc = source.endPc) (offset : next.entryRel = rel + 3) :
+    (checked : GuestCall.checkSuccessor source.endPc rel 3 next.headPc next.entryRel = true) :
     brIf blocks record ⟨index, pc, rel, 0 :: live⟩ =
       some (.enter ⟨source.nextBlockIndex, source.endPc, rel + 3, live⟩) := by
+  obtain ⟨head, offset⟩ := GuestCall.checked_cursor checked
   simp [brIf, current, arrive, successor, head, offset]
 
 -- TEST-INTP-24/25. The loader resolves the false edge at else or end.
@@ -1601,9 +1626,12 @@ theorem if_true_successor (blocks : List Block) (falseIndex index pc rel width c
     (live : List Nat) (source next : Block) (nonzero : condition ≠ 0)
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
-    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 3) :
+    (terminal : source.endPc = pc + width)
+    (checked : GuestCall.checkSuccessor source.endPc rel 3 next.headPc next.entryRel = true) :
     ifStep blocks falseIndex ⟨index, pc, rel, condition :: live⟩ =
       some (.enter ⟨source.nextBlockIndex, pc + width, rel + 3, live⟩) := by
+  obtain ⟨head, offset⟩ := GuestCall.checked_cursor checked
+  rw [terminal] at head
   simp [ifStep, nonzero, current, arrive, successor, head, offset]
 
 theorem if_false_target (blocks : List Block) (afterElse : Option Nat) (afterEnd index pc rel : Nat)
@@ -1868,7 +1896,7 @@ end Branch
 namespace GuestCall
 
 /-- TEST-INTP-27. Both call forms take the continuation from the source
-    block. Resolve the saved word and resume after the three annotation bytes. -/
+    block. Resolve the saved word and resume after the two annotation bytes. -/
 theorem return_via_successor (source : Branch.Block) (imports : Nat)
     (functions : Array FunctionView) (blocks : Array ReturnBlock)
     (view : FunctionView) (block : ReturnBlock)
@@ -1880,16 +1908,16 @@ theorem return_via_successor (source : Branch.Block) (imports : Nat)
     (fn : functions[caller.functionId - imports]? = some view)
     (successor : blocks[source.nextBlockIndex]? = some block)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
-    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc + width)
-    (offset : block.entryRel = rel + 3) :
+    (owner : block.functionId = caller.functionId) (terminal : source.endPc = caller.pc + width)
+    (checked : checkSuccessor source.endPc rel 2 block.headPc block.entryRel = true) :
     ((packFrame caller.functionId source.nextBlockIndex).bind
       (resolveFrame imports functions blocks)).bind
       (fun pair => returnAtBlock pair.2 results (saved :: rest)) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
-        rel + 3, rest) := by
+        rel + 2, rest) := by
   rw [resolve_packed_frame imports _ _ functions blocks view block f b defined fn successor]
   exact return_block_cursor caller saved rest width rel tail body code reason
-    block results accepted owner head offset
+    block results accepted owner (terminal ▸ checked)
 
 end GuestCall
 

@@ -859,6 +859,36 @@ test("TEST-INTP-99: instrumented traces execute on every resume after promotion"
   sys.destroy();
 });
 
+test("TEST-JITC-72: hand off padded calls at the original PC and two-byte record", () => {
+  for (const enableRpn of [false, true]) for (const indirect of [false, true]) {
+    const { vsoc, jit } = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
+    const body = new CodeBuilder();
+    for (let k = 0; k < 8; k++) body.localGet(0).i32Const(1).op(OP.I32_ADD).localSet(0);
+    if (indirect) body.i32Const(0);
+    const offset = body.bytes.length;
+    body.op(indirect ? OP.CALL_INDIRECT : OP.CALL).raw([128, 128, 128, 128, 0]);
+    if (indirect) body.raw([0]);
+    const loaded = vsoc.load(emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }], table: { funcIndices: [0] },
+      functions: [
+        { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(34).bytes },
+        { typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: body.localGet(0).op(OP.I32_ADD).bytes },
+      ],
+    }));
+    assert.ok(loaded.ok && jit);
+    const mod = loaded.value;
+    const caller = mod.functions[1]!;
+    const source = mod.blocks[caller.entryBlockIndex]!;
+    const next = mod.blocks[source.nextBlockIndex]!;
+    const plan = planBasicBlockTrace(mod, source, enableRpn);
+    assert.ok(plan);
+    assert.deepEqual([plan.exitKind, plan.pendingPc, plan.pendingRel, plan.pendingBlockIndex],
+      [2, caller.startPc + offset, next.entryRel - 2, source.blockIndex]);
+    for (let i = 0; i < 6; i++) assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
+    assert.ok(jit.stats.traceHits > 0);
+  }
+});
+
 for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait", "trap", "exit"] as const) {
   test(`TEST-INTP-98: dispatch the caller only after a completed ${route} call`, () => {
     for (const enableRpn of [false, true]) {
@@ -880,8 +910,8 @@ for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait",
       }
       const local = route === "local" || route === "indirect";
       const body = new CodeBuilder().block(VALTYPE_I32);
-      if (route === "indirect") body.i32Const(0).callIndirect(0);
-      else body.call(0);
+      if (route === "indirect") body.i32Const(0).op(OP.CALL_INDIRECT).raw([128, 128, 128, 128, 0, 0]);
+      else body.op(OP.CALL).raw([128, 128, 128, 128, 0]);
       const returnOffset = body.bytes.length;
       // Keep the returned word live below a trace with an observable local update.
       for (let k = 0; k < 8; k++) body.localGet(0).i32Const(1).op(OP.I32_ADD).localSet(0);

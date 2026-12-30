@@ -49,7 +49,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br`・`br_if`・`br_table` は元命令幅を省く。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br`・`br_if`・`br_table`・`call`・`call_indirect` は元命令幅を省く。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -223,7 +223,7 @@ CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.frame_roundtrip` は、有効な 2 番号を 1 語に格納して元に戻せることを示す。`GuestCall.resolve_packed_frame` は、定義関数と復帰先が各表の所定の位置にあれば、格納した語から両方を取得できることを示す。
 
-`GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。`GuestCall.return_via_successor` は、呼出し元の通常継続先を CallFrame に詰め、復帰時に引き直して同じ結果を得ることを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
+`GuestCall.return_block_cursor` は、Loader の `GuestCall.checkSuccessor` が復帰ブロックを受理したとき、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。`GuestCall.return_via_successor` は、呼出し元の通常継続先を CallFrame に詰め、復帰時に引き直して同じ結果を得ることを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
 
 正常復帰では、呼出し元の実行状態と結果語がそろってから、復帰先ブロックのJIT観測・実行を一度だけ判定する。ホスト呼出しで明示的にyieldした場合は再開時、IPC待ちでは応答確定後に判定する。再エクスポートだけの中継や最上位の完了には復帰先ブロックがない。`GuestCall.return_dispatch_once` は、任意回の未完了を経ても最初の正常完了時だけ復帰先の状態をディスパッチに渡すことを示す。各経路での通知時点と常駐traceへの移行は `TEST-INTP-98` で照合する。
 
@@ -238,7 +238,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 | 関数 | 復元基点を 0 として通常の関数復帰へ進む | 関数結果 |
 
 - `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
-- `br_if` 不成立、`if` 真側、`call`・`call_indirect` の復帰先はすべて直後のブロックである。`sequentialBlock` は現在のブロックの終端と後続の入口 PC が等しく、後続の注釈位置が `rel + 3` であることを確認する。命令幅の読出しとレコード長引数は不要である。
+- `br_if` 不成立、`if` 真側、`call`・`call_indirect` の復帰先はすべて直後のブロックである。Loader（[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md)）が後続の入口を検査済みなので、実行時は `next_block_index` から入口 PC と注釈位置を取得する。
 - `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字の遷移先番号、それ以外は末尾の default を選ぶ。選んだ番号とヘッダの保持語数で通常の分岐と同じ復元処理を行う。各枝の深さと復元基点は異なってよい。
 - 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 

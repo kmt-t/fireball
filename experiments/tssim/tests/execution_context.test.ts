@@ -15,6 +15,7 @@ import {
 import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
+import { encodeFunctionAnnotations, stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -279,14 +280,29 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
   }
 });
 
+test("TEST-INTP-27: Loader checks physical successors after annotation remapping", () => {
+  for (const opcode of [OP.CALL, OP.CALL_INDIRECT, OP.IF, OP.BR_IF]) {
+    const op = { pc: 0, width: 3, opcode, imm0: 0x1234, imm1: 0, immBig: 0n,
+      branchEdge: { targetBlockIndex: 1, resultWords: 0, isFuncReturn: false }, tableEdges: null };
+    const source = { headPc: 0, endPc: 3, nextBlockIndex: 1, entryRel: 0, loopEndPc: 0, loopExitRel: 0 };
+    const encode = (headPc: number, entryRel: number) => encodeFunctionAnnotations(
+      [op, { ...op, opcode: OP.END, pc: 3, width: 1 }], 4, [], new Uint16Array(),
+      [{ ...source }, { ...source, headPc, endPc: 4, entryRel }], 0, 8, false, 32);
+    const { pool } = encode(3, 1);
+    if (opcode === OP.CALL || opcode === OP.CALL_INDIRECT) assert.deepEqual([...pool], [0x34, 0x12]);
+    assert.throws(() => encode(4, 1), /Invalid physical successor/);
+    assert.throws(() => encode(3, 0), /Invalid successor annotation offset/);
+  }
+});
+
 test("TEST-INTP-27: direct and indirect returns restore the cursor from the caller's block", () => {
   for (const enableRpn of [false, true]) for (const indirect of [false, true]) {
     const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
     const outer = new CodeBuilder().i32Const(1).i32Const(1).op(OP.I32_ADD);
     if (indirect) outer.i32Const(0);
     const callOffset = outer.bytes.length;
-    if (indirect) outer.callIndirect(1);
-    else outer.call(0);
+    outer.op(indirect ? OP.CALL_INDIRECT : OP.CALL).raw([indirect ? 129 : 128, 128, 128, 128, 0]);
+    if (indirect) outer.raw([0]);
     const returnOffset = outer.bytes.length;
     const loaded = vsoc.load(emitWasmModule({
       types: [{ params: [], results: [] }, { params: [], results: [VALTYPE_I32] }],
@@ -305,9 +321,13 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     for (let i = 0; i < 4 && ctx.ip < callPc; i++) assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.ip, callPc);
     const nextIndex = ctx.current_block!.nextBlockIndex;
-    const returnRel = ctx.rel + 3;
+    const returnRel = ctx.rel + 2;
     assert.deepEqual([...caller.annotationPool.slice(ctx.rel, returnRel)],
-      [returnOffset - callOffset, indirect ? 1 : 0, 0]);
+      [indirect ? 1 : 0, 0]);
+    const mod = loaded.value;
+    assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, caller.annotationPool,
+      callPc, ctx.rel, enableRpn, ctx.current_block!.endPc),
+      { nextIp: caller.startPc + returnOffset, nextRel: returnRel, isRpn: false });
     assert.equal(ctx.current_module_blocks[nextIndex]!.entryRel, returnRel);
     assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.call_stack_pointer, 1);

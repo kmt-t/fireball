@@ -925,7 +925,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   }
   // A trace can span blocks. Only the depth reader knows the next PC here.
   if (opcode === OP.BR || opcode === OP.BR_IF) return scanRawBranch(sc, ip, rel, opcode);
-  // Reject br_table before the common scanner, which requires its block end.
+  // Reject calls and br_table before the common scanner, which requires its block end.
   if (!isDirectOrApiOpcode(opcode)) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
   const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, null);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;

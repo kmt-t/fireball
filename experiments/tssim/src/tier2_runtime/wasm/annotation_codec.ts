@@ -40,6 +40,7 @@ export interface RawBuildOp extends RpnOpDescriptor {
 }
 
 export interface EncodedBlockRef {
+  readonly nextBlockIndex: number;
   readonly endPc: number;
   readonly headPc: number;
   entryRel: number;
@@ -133,6 +134,7 @@ const ZERO_ANN_MASK: Uint8Array = (() => {
   return t;
 })();
 
+const CALL_BYTES = 2; // u16 function or type index
 export const DIRECT_BRANCH_BYTES = 3; // u16 target + u8 retained words
 
 function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
@@ -156,7 +158,7 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
     return true;
   }
   if (op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT) {
-    w.u8(op.width); w.u16(op.imm0); return true;
+    w.u16(op.imm0); return true;
   }
   return false;
 }
@@ -290,6 +292,22 @@ function reserveMacs(rawOps: readonly RawBuildOp[], localTypes: readonly ValType
   }
 }
 
+// Check physical successors while the Loader still has source widths and the RPN remap.
+// ELSE links past the matching END and is deliberately not a fallthrough.
+function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Int32Array): void {
+  for (let oi = 0; oi < ops.length; oi++) {
+    const op = ops[oi]!;
+    const call = op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT;
+    if (!call && op.opcode !== OP.IF && op.opcode !== OP.BR_IF) continue;
+    while (bi < blocks.length && blocks[bi]!.endPc <= op.pc) bi++;
+    const source = blocks[bi];
+    assert.ok(source && source.headPc <= op.pc && source.endPc === op.pc + op.width, "Invalid terminal instruction");
+    const next = blocks[source.nextBlockIndex];
+    assert.ok(next && source.nextBlockIndex === bi + 1 && next.headPc === source.endPc, "Invalid physical successor");
+    assert.equal(next.entryRel, remap[oi]! + (call ? CALL_BYTES : 3), "Invalid successor annotation offset");
+  }
+}
+
 /**
  * Encode one function's instructions into a single flat 8-bit annotation stream,
  * omitting every covered RPN middle/end instruction and patching block byte cursors.
@@ -336,6 +354,7 @@ export function encodeFunctionAnnotations(
     blk.entryRel = remap[blk.entryRel]!;
     if (blk.loopEndPc > 0 || blk.loopExitRel > 0) blk.loopExitRel = remap[blk.loopExitRel]!;
   }
+  checkSuccessors(rawOps, blocks, funcBlockStart, remap);
   const pool = w.finish();
   if (pool.byteLength > maxPoolBytes) {
     throw new WasmDecodeError(
@@ -358,16 +377,23 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
   PLAIN_FIXED_REL[OP.IF] = 3;
-  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET, OP.CALL, OP.CALL_INDIRECT]) PLAIN_FIXED_REL[op] = 3;
+  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
   PLAIN_FIXED_REL[OP.I64_CONST] = 9;
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) PLAIN_FIXED_REL[op] = 5;
 })();
 
+function terminalBytes(op: number, pool: Uint8Array, rel: number): number {
+  if (op === OP.CALL || op === OP.CALL_INDIRECT) return CALL_BYTES;
+  if (op === OP.BR || op === OP.BR_IF) return DIRECT_BRANCH_BYTES;
+  if (op === OP.BR_TABLE) return 2 + (pool[rel]! + 1) * 2;
+  return 0;
+}
+
 /**
  * Scan one instruction or inline RPN expression in source order. Only a
- * scanner excluding br, br_if and br_table may omit the exclusive block end.
+ * scanner excluding branches and calls may omit the exclusive block end.
  */
 export function stepAnnotationCursor(
   codeBytes: Uint8Array,
@@ -392,9 +418,9 @@ export function stepAnnotationCursor(
     const ipStep = PLAIN_FIXED_IP[op]!;
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
-  if (op === OP.BR || op === OP.BR_IF || op === OP.BR_TABLE) {
-    assert.ok(blockEndPc !== null && blockEndPc > ip, "branch requires its block end");
-    const bytes = op === OP.BR_TABLE ? 2 + (pool[rel]! + 1) * 2 : DIRECT_BRANCH_BYTES;
+  const bytes = terminalBytes(op, pool, rel);
+  if (bytes) {
+    assert.ok(blockEndPc !== null && blockEndPc > ip, "branch or call requires its block end");
     return { nextIp: blockEndPc, nextRel: rel + bytes, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };

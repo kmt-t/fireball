@@ -162,14 +162,6 @@ function successorBlock(ctx: ExecutionContext): BasicBlock {
   return block;
 }
 
-// Only a physical fallthrough can check the successor against the source cursor.
-function sequentialBlock(ctx: ExecutionContext): BasicBlock {
-  const block = successorBlock(ctx);
-  assert.equal(block.headPc, ctx.current_block!.endPc);
-  assert.equal(block.entryRel, ctx.rel + 3);
-  return block;
-}
-
 function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
   ctx.ip = block.headPc;
   ctx.rel = block.entryRel;
@@ -183,7 +175,7 @@ function commitModuleArguments(ctx: ExecutionContext): void {
   while (caller) {
     caller.operand_stack_pointer = ctx.operand_stack_base;
     if (caller.func_index >= caller.mod.importedFuncCount) {
-      restoreBlockCursor(caller, sequentialBlock(caller));
+      restoreBlockCursor(caller, successorBlock(caller));
       break;
     }
     caller = caller.moduleCaller;
@@ -281,7 +273,7 @@ HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   if (popI32Checked(ctx) === 0) {
     return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
   }
-  const next = sequentialBlock(ctx);
+  const next = successorBlock(ctx);
   restoreBlockCursor(ctx, next);
   return interp.dispatchBlockRef(ctx, next);
 };
@@ -302,7 +294,7 @@ HANDLER_TABLE[OP.BR] = (interp, ctx) => {
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   if (popI32Checked(ctx) !== 0) return interp.applyBranch(ctx, readAnnU16(p, ctx.rel), p[ctx.rel + 2]!);
-  const next = sequentialBlock(ctx);
+  const next = successorBlock(ctx);
   restoreBlockCursor(ctx, next);
   return interp.dispatchBlockRef(ctx, next);
 };
@@ -315,7 +307,7 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
-  interp.invokeFunction(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
+  interp.invokeFunction(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
 
 HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   ensureOperandWords(ctx, 1, ctx.ip);
@@ -323,7 +315,7 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
   const entry = ctx.tableEntry(elemIdx);
   if (entry === null) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
-  const typeIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1);
+  const typeIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel);
   const expected = ctx.mod.types[typeIdx];
   const targetMod = typeof entry === "number" ? ctx.mod : entry.mod;
   const targetIdx = typeof entry === "number" ? entry : entry.funcIndex;
@@ -1006,7 +998,7 @@ export class WasmInterpreter {
       if (bound) return this.invokeBoundFunction(ctx, bound, type, selectorWords);
       if (root) commitModuleArguments(ctx);
       else {
-        restoreBlockCursor(ctx, sequentialBlock(ctx));
+        restoreBlockCursor(ctx, successorBlock(ctx));
         ctx.operand_stack_pointer -= selectorWords;
       }
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
@@ -1093,7 +1085,7 @@ export class WasmInterpreter {
     if (isRoot) {
       commitModuleArguments(ctx);
     } else {
-      const returnBlock = sequentialBlock(ctx);
+      const returnBlock = successorBlock(ctx);
       assert.equal(returnBlock.entryStackWords, nextOpBase - ctx.current_operand_stack_base + wordCount(type.results));
       const frame = packCallFrame(ctx.func_index, returnBlock.blockIndex);
       ctx.call_stack[ctx.call_stack_pointer++] = frame;

@@ -59,7 +59,9 @@ import type { HostCallBridge } from "./syscall.ts";
 import type { MemoryTrap } from "./vmmio.ts";
 import {
   localCodeWidth,
-  slotIndex,
+  readSlotIndex,
+  slotLayout,
+  type SlotLayout,
   globalCodeWidth,
   readAnnI32,
   readAnnI64,
@@ -309,16 +311,21 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 2 + clamped * 2), p[ctx.rel + 1]!);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
-HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
-  interp.invokeFunction(ctx, ctx.mod.slots.call.read(ctx.currentFuncBody.annotationPool, ctx.rel));
+function bindCalls(table: OpcodeHandler[], slots: SlotLayout): void {
+  table[OP.CALL] = slots.call.bytes === 1
+    ? (interp, ctx) => interp.invokeFunction(ctx, ctx.currentFuncBody.annotationPool[ctx.rel]!)
+    : (interp, ctx) => interp.invokeFunction(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
+  table[OP.CALL_INDIRECT] = slots.indirect.bytes === 1
+    ? (interp, ctx) => invokeIndirect(interp, ctx, ctx.currentFuncBody.annotationPool[ctx.rel]!)
+    : (interp, ctx) => invokeIndirect(interp, ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
+}
 
-HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
+function invokeIndirect(interp: WasmInterpreter, ctx: ExecutionContext, typeIdx: number): HandlerResult {
   ensureOperandWords(ctx, 1, ctx.ip);
   const elemIdx = ctx.operandStackWords[ctx.operand_stack_pointer - 1]!;
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
   const entry = ctx.tableEntry(elemIdx);
   if (entry === null) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
-  const typeIdx = ctx.mod.slots.indirect.read(ctx.currentFuncBody.annotationPool, ctx.rel);
   const expected = ctx.mod.types[typeIdx];
   const targetMod = typeof entry === "number" ? ctx.mod : entry.mod;
   const targetIdx = typeof entry === "number" ? entry : entry.funcIndex;
@@ -330,7 +337,7 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
     return interp.invokeFunction(ctx, targetIdx, false, ctx.ip, 1);
   }
   return interp.invokeBoundFunction(ctx, entry, expected, 1);
-};
+}
 
 // Stack / locals / globals / consts / memory size+grow
 HANDLER_TABLE[OP.DROP] = (_interp, ctx) => {
@@ -359,72 +366,80 @@ const pushLocalWords = (ctx: ExecutionContext, wordOff: number, isW2: boolean): 
   if (isW2) ctx.operandStackWords[ctx.operand_stack_pointer++] = ctx.localStackWords[base + 1] ?? 0;
 };
 
-const handleLocalGetPlain: OpcodeHandler = (_interp, ctx) => {
+function getLocal(ctx: ExecutionContext, bytes: number, highAt: number, highMask: number): HandlerResult {
   const p = ctx.currentFuncBody.annotationPool;
   const header = p[ctx.rel]!;
-  const format = ctx.mod.slots.local;
-  const offset = slotIndex(p, ctx.rel, format);
+  const offset = readSlotIndex(p, ctx.rel, highAt, highMask);
   pushLocalWords(ctx, offset, (header & 0x40) !== 0);
-  ctx.rel += format.bytes;
+  ctx.rel += bytes;
   ctx.ip += localCodeWidth(header);
   return null;
-};
-HANDLER_TABLE[OP.LOCAL_GET] = handleLocalGetPlain;
+}
 
-HANDLER_TABLE[OP.LOCAL_SET] = (_interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const header = p[ctx.rel]!;
-  const format = ctx.mod.slots.local;
-  const offset = slotIndex(p, ctx.rel, format);
-  const isW2 = (header & 0x40) !== 0;
-  const words = isW2 ? 2 : 1;
-  ensureOperandWords(ctx, words, ctx.ip);
-  ctx.operand_stack_pointer -= words;
-  const base = ctx.current_local_base + offset;
-  ctx.localStackWords[base] = ctx.operandStackWords[ctx.operand_stack_pointer] ?? 0;
-  if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[ctx.operand_stack_pointer + 1] ?? 0;
-  ctx.rel += format.bytes;
-  ctx.ip += localCodeWidth(header);
-  return null;
-};
-HANDLER_TABLE[OP.LOCAL_TEE] = (_interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const header = p[ctx.rel]!;
-  const format = ctx.mod.slots.local;
-  const offset = slotIndex(p, ctx.rel, format);
-  const isW2 = (header & 0x40) !== 0;
-  const words = isW2 ? 2 : 1;
-  ensureOperandWords(ctx, words, ctx.ip);
-  const src = ctx.operand_stack_pointer - words;
-  const base = ctx.current_local_base + offset;
-  ctx.localStackWords[base] = ctx.operandStackWords[src] ?? 0;
-  if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[src + 1] ?? 0;
-  ctx.rel += format.bytes;
-  ctx.ip += localCodeWidth(header);
-  return null;
-};
-HANDLER_TABLE[OP.GLOBAL_GET] = (_interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const header = p[ctx.rel]!;
-  const format = ctx.mod.slots.global;
-  const idx = slotIndex(p, ctx.rel, format);
-  const v = ctx.globals[idx]!;
-  if (typeof v === "bigint") ctx.pushI64(v);
-  else ctx.pushWord(v);
-  ctx.rel += format.bytes;
-  ctx.ip += globalCodeWidth(header);
-  return null;
-};
-HANDLER_TABLE[OP.GLOBAL_SET] = (_interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const header = p[ctx.rel]!;
-  const format = ctx.mod.slots.global;
-  const idx = slotIndex(p, ctx.rel, format);
-  ctx.globals[idx] = (header & 0x80) !== 0 ? ctx.popI64() : ctx.popWord();
-  ctx.rel += format.bytes;
-  ctx.ip += globalCodeWidth(header);
-  return null;
-};
+function bindLocals(table: OpcodeHandler[], slots: SlotLayout, fast: boolean, enableRpn: boolean): void {
+  const { bytes, highAt, highMask } = slots.local;
+  if (enableRpn) table[OP.LOCAL_GET] = runInlineRpnAtCursor;
+  else table[OP.LOCAL_GET] = fast
+    ? (interp, ctx, op) => isMac(ctx.currentFuncBody.annotationPool[ctx.rel]!)
+      ? runInlineRpnAtCursor(interp, ctx, op) : getLocal(ctx, bytes, highAt, highMask)
+    : (_interp, ctx) => getLocal(ctx, bytes, highAt, highMask);
+
+  table[OP.LOCAL_SET] = (_interp, ctx) => {
+    const p = ctx.currentFuncBody.annotationPool;
+    const header = p[ctx.rel]!;
+    const offset = readSlotIndex(p, ctx.rel, highAt, highMask);
+    const isW2 = (header & 0x40) !== 0;
+    const words = isW2 ? 2 : 1;
+    ensureOperandWords(ctx, words, ctx.ip);
+    ctx.operand_stack_pointer -= words;
+    const base = ctx.current_local_base + offset;
+    ctx.localStackWords[base] = ctx.operandStackWords[ctx.operand_stack_pointer] ?? 0;
+    if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[ctx.operand_stack_pointer + 1] ?? 0;
+    ctx.rel += bytes;
+    ctx.ip += localCodeWidth(header);
+    return null;
+  };
+  table[OP.LOCAL_TEE] = (_interp, ctx) => {
+    const p = ctx.currentFuncBody.annotationPool;
+    const header = p[ctx.rel]!;
+    const offset = readSlotIndex(p, ctx.rel, highAt, highMask);
+    const isW2 = (header & 0x40) !== 0;
+    const words = isW2 ? 2 : 1;
+    ensureOperandWords(ctx, words, ctx.ip);
+    const src = ctx.operand_stack_pointer - words;
+    const base = ctx.current_local_base + offset;
+    ctx.localStackWords[base] = ctx.operandStackWords[src] ?? 0;
+    if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[src + 1] ?? 0;
+    ctx.rel += bytes;
+    ctx.ip += localCodeWidth(header);
+    return null;
+  };
+}
+
+function bindGlobals(table: OpcodeHandler[], slots: SlotLayout): void {
+  const { bytes, highAt, highMask } = slots.global;
+  table[OP.GLOBAL_GET] = (_interp, ctx) => {
+    const p = ctx.currentFuncBody.annotationPool;
+    const header = p[ctx.rel]!;
+    const idx = readSlotIndex(p, ctx.rel, highAt, highMask);
+    const v = ctx.globals[idx]!;
+    if (typeof v === "bigint") ctx.pushI64(v);
+    else ctx.pushWord(v);
+    ctx.rel += bytes;
+    ctx.ip += globalCodeWidth(header);
+    return null;
+  };
+  table[OP.GLOBAL_SET] = (_interp, ctx) => {
+    const p = ctx.currentFuncBody.annotationPool;
+    const header = p[ctx.rel]!;
+    const idx = readSlotIndex(p, ctx.rel, highAt, highMask);
+    ctx.globals[idx] = (header & 0x80) !== 0 ? ctx.popI64() : ctx.popWord();
+    ctx.rel += bytes;
+    ctx.ip += globalCodeWidth(header);
+    return null;
+  };
+}
+
 HANDLER_TABLE[OP.MEMORY_SIZE] = (_interp, ctx) => { ctx.pushI32(ctx.memory.pageCount); ctx.ip += 2; return null; };
 HANDLER_TABLE[OP.MEMORY_GROW] = (_interp, ctx) => {
   ctx.pushI32(ctx.memory.grow(popI32Checked(ctx) >>> 0));
@@ -562,14 +577,11 @@ HANDLER_TABLE[OP.PREFIX_FC] = (interp, ctx) => {
 const runInlineRpnAtCursor: OpcodeHandler = (interp, ctx) =>
   runInlineRpn(interp, ctx, ctx.currentFuncBody.annotationPool, ctx.rel, ctx.operand_stack_pointer);
 
-// Share all plain handlers except local.get, including in the debugger.
-const FAST_PLAIN = Object.create(HANDLER_TABLE) as OpcodeHandler[];
-FAST_PLAIN[OP.LOCAL_GET] = (interp, ctx, op) => isMac(ctx.currentFuncBody.annotationPool[ctx.rel]!)
-  ? runInlineRpnAtCursor(interp, ctx, op) : handleLocalGetPlain(interp, ctx, op);
+// One flat table per runtime. Only the selected handlers are installed.
+// The shared template is immutable after opcode registration.
+Object.freeze(HANDLER_TABLE);
 
-const HANDLER_TABLE_RPN: readonly OpcodeHandler[] = (() => {
-  const copy = HANDLER_TABLE.slice();
-  copy[OP.LOCAL_GET] = runInlineRpnAtCursor;
+function bindRpn(copy: OpcodeHandler[]): void {
   copy[OP.I32_CONST] = runInlineRpnAtCursor;
   copy[OP.I64_CONST] = runInlineRpnAtCursor;
   copy[OP.F32_CONST] = runInlineRpnAtCursor;
@@ -584,8 +596,18 @@ const HANDLER_TABLE_RPN: readonly OpcodeHandler[] = (() => {
   for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
     if (NUMERIC_STACK_EFFECT[op] !== 0xff) copy[op] = runInlineRpnAtCursor;
   }
-  return copy;
-})();
+}
+
+function bindHandlers(config: SystemConfig, enableRpn: boolean): readonly OpcodeHandler[] {
+  const slots = slotLayout(config.maxLocals, config.maxFunctionArguments, config.maxGlobals,
+    config.maxFunctions, config.maxTypes);
+  const table = HANDLER_TABLE.slice();
+  bindCalls(table, slots);
+  bindLocals(table, slots, config.floatMode === "fast", enableRpn);
+  bindGlobals(table, slots);
+  if (enableRpn) bindRpn(table);
+  return Object.freeze(table);
+}
 
 export class WasmInterpreter {
   readonly config: SystemConfig;
@@ -602,7 +624,7 @@ export class WasmInterpreter {
   // Share the published stream and correlation IDs, without attaching the
   // interrupted module's JIT or debugger to the callback.
   callbackRunner(): WasmInterpreter {
-    const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn, this.logger);
+    const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn, this.logger, this);
     runner.sequence = this.sequence;
     return runner;
   }
@@ -614,6 +636,7 @@ export class WasmInterpreter {
     plugin: ExecutionPlugin = NOOP_EXECUTION_PLUGIN,
     enableRpn = true,
     logger?: LoggerPort,
+    shareFrom?: WasmInterpreter,
   ) {
     this.logger = logger;
     this.config = config;
@@ -621,8 +644,12 @@ export class WasmInterpreter {
     this.events = events;
     this.plugin = plugin;
     this.enableRpn = enableRpn;
-    this.handlers = enableRpn ? HANDLER_TABLE_RPN :
-      config.floatMode === "fast" ? FAST_PLAIN : HANDLER_TABLE;
+    if (shareFrom) {
+      assert.ok(shareFrom.config === config && shareFrom.enableRpn === enableRpn);
+      this.handlers = shareFrom.handlers;
+    } else {
+      this.handlers = bindHandlers(config, enableRpn);
+    }
     const before = plugin.beforeInstruction?.bind(plugin);
     this.runOneStep = before
       ? (ctx, root) => ctx === root ? this.stepDebug(ctx, before) : this.stepEditedStack(ctx)

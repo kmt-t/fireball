@@ -482,7 +482,7 @@ export class VsocRuntime {
     if (mod.startFuncIndex !== null) {
       candidate.bindStackTail(this.state === "stopped" ? undefined : this.execContext ?? undefined);
       const starter = new WasmInterpreter(this.config, this.interpreter.hostCalls, this.startupEvents,
-        undefined, this.interpreter.enableRpn);
+        undefined, this.interpreter.enableRpn, undefined, this.interpreter);
       startOutcome = starter.prepareCall(candidate, mod.startFuncIndex, [])
         ?? starter.run(candidate, 1_000_000, true);
       if (startOutcome.kind !== "returned") {

@@ -14,7 +14,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-01 | 継続時の状態引渡しと最初の停止 | 共有するグローバル値を 42、0、99 に初期化する | 42 を第 2 スロットへ転記し、`unreachable`、99 の転記、次の `unreachable` を置く。RPN 有無で単一ステップと連続実行を比較する | 最初の障害 PC と `UNREACHABLE` が結果とコンテキストで一致し、第 2 スロットには 42 が残る。各命令の位置は §3 で照合する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、FORMAL-INTP-15 |
-| TEST-INTP-02 | ネイティブの継続渡し | 製品 C++ ビルド | 固定長表の全ハンドラ型、生成コードと短い列・長い列のスタック最大使用量を照合する。Runtime API の両戻り値で後続呼出しを追う | `true` なら更新済みの 4 引数を末尾呼出しで渡し、命令数に応じてネイティブスタックが増えない。`false` なら後続を呼ばず、記録済みの理由を実行境界が読む | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、§4.1 |
+| TEST-INTP-02 | ネイティブの継続渡し | 製品 C++ ビルド | 対象 7 命令の生成コードに形式の再選択や読出し関数への間接呼出しがないことを確認する。固定長表の全ハンドラ型、生成コードと短い列・長い列のスタック最大使用量を照合する。Runtime API の両戻り値で後続呼出しを追う | `true` なら更新済みの 4 引数を末尾呼出しで渡し、命令数に応じてネイティブスタックが増えない。`false` なら後続を呼ばず、記録済みの理由を実行境界が読む | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、§4.1 |
 | TEST-INTP-03 | Interpreter handlerとJIT traceの関数型 | JITトレース生成 | handlerとtrace entryの型・引数、および境界の状態参照を比較 | Interpreter handlerは`ctx, ip*, sp*, rel*`の順で4引数と`void`戻り値を使う。JIT trace entryは同じ4引数で`bool`を返す。`true`なら未接続chain targetに到達した終端dispatcherがmetadata pointerを一時的に`execution_context.rel`へ渡し、`body_end_ip`を`execution_context.ip`へ設定している。JIT ハンドラはmetadataからstackとInterpreter `rel`を更新する。`false`ならmetadataを読まずtrap、またはCPS終端を処理する。物理ABI配置は対象ABI定義で確定し、ARMv8-MはTBD | `{ContextPointerRegister}` `{CPS_3Args}` `{PositionIndependentCode}` |
 | TEST-INTP-04 | トレースからの CPS 継続 | 未連結トレースの出口をブロック先頭、ブロック途中、未実行の終端命令に設定する | 復帰後のハンドラと CPS 終了回数を検査する。TS では [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) で未実行の `call` の PC と注釈位置を RPN 有効の逐次実行と比較する | 先頭なら共通の進入処理を一度実行する。途中と未実行命令なら入口を再判定せず該当命令へ進む。進入や正常復帰だけでは CPS を終了せず、トレースの呼出しフレームを次の継続へ持ち越さない | `{JIT_LazyChaining}` `{JIT_RuntimeAPI}` |
 | TEST-INTP-05 | Runtime APIとCPSハンドラの責務分離 | 主opcodeと`0xFC`副opcodeの実装がある | 各C++ハンドラと対応するRuntime APIを確認し、通常継続・trap・Runtime API境界を実行する | 命令意味論と状態更新はRuntime APIにある。通常時は更新済み4引数で次handlerへ継続する。trapはその場でCPS列を中断し、Runtime API所有の処理は明示的なRuntime API境界でRuntimeへ渡す。汎用fallback経路は持たない | `{ThreadedInterpreter}`, `interpreter.md`「継続渡しハンドラの実行境界」 |
@@ -161,6 +161,7 @@
 | TEST-INTP-112 | 非融合ローカル命令の構成別配置 | ホスト試験構成で先頭に i64 を 1023 個置き、最後の i32 または i64 を 5 B の番号で参照する | 引数上限を 0、宣言上限を 1024・1025 として `local.tee`、`local.set`、`local.get` を単一ステップ実行し、PC 指定から復元する | 位置 2046 の 2 語値は `[0xf7, 0xfe]` と `[0xf0, 0xfe, 7]`、1 語値は先頭の bit 6 が 0。PC は 6、注釈位置はそれぞれ 2・3 ずつ進み、値が保存される | FORMAL-INTP-34、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-113 | グローバル番号の境界 | 上限 4096・4097 の最終 i64 を 5 B の番号で書いて読む | プレーン実行と PC 指定からの復元を検査する | 注釈は `[0xef, 255]` と `[0xe0, 0, 16]`。値が往復し、番号 0 は不変 | FORMAL-INTP-26・FORMAL-INTP-35、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-114 | 呼出し番号 255 と 256 | 関数数上限または型数上限を 256・257 にして最後の番号を直接・間接呼出しに使用 | 注釈列、PC 指定による位置復元、復帰値を確認する | 注釈は `[255]` と `[0, 1]`。呼出しの直後で注釈位置はそれぞれ 1・2 進み、結果は Node と同じ 42 | FORMAL-INTP-36、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-115 | 構成別の専用ハンドラ | ローカル・グローバル・関数・型の注釈幅全 16 通り、RPN 有無 | ロード後の形式情報の読出しを検出し、7 命令を含む関数を実行する | 形式情報を再参照せず 42 を返す。凍結した 256 スロット表をコールバックも共有する | FORMAL-INTP-37、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-72 | 注釈による静的遷移先の解決 | `block`、`loop`、`if` を含む関数をロードする | 分岐と通常のブロック終了で遷移先の命令を実行する前に停止する | 注釈のブロック番号が期待する基本ブロックを指し、現在のブロック、PC、`rel` がその入口と一致する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) |
 | TEST-INTP-73 | ローカルoffsetと型からの幅導出 | i32/f32/i64/f64が混在する関数とローカルなしの関数 | ロード後の各ローカルoffset、保持WASM型、`local_slot_count_cache`を確認し、読み書きする | 幅1または2 wordを保持済みWASM型から導出する。offsetが先行ローカルの型幅の合計に一致し、個別のsize表なしで値と隣接境界を保持する | {LocalLayoutTable} |
 | TEST-INTP-74 | wide localを含む再帰関数のローカル領域境界 | 16個のi32値を持つ関数と、さらにf64を1個持つ関数 | 8フレーム分の再帰を実行する | i32のみの版は128ワードに収まり成功する。f64を含む版は1フレームあたり18ワードとなり、8フレームで128ワードを超えて容量超過で停止する | {LocalLayoutTable} |
@@ -250,6 +251,7 @@
 | FORMAL-INTP-34 | ローカル注釈の復元と積和タグの分離 | `Tier2.SlotRecord.roundtrip`、`Tier2.frame_local_record` | 構成と引数・宣言数が上限内で番号の符号長が 1〜5 B なら、先頭が 0x57 を超え、元命令幅・2 語フラグ・語位置が復元できる |
 | FORMAL-INTP-35 | 構成による注釈長の選択 | `Tier2.SlotRecord.minimal`、`roundtrip`、`Tier2.GlobalSlot.resolved` | 許容上限で必要件数を表現でき、3 B を選ぶ場合は 2 B で表せない番号が構成範囲に存在する。解決したグローバルの番号・命令幅・値幅を復元できる |
 | FORMAL-INTP-36 | 件数の表現と呼出し番号の最短形式 | `Tier2.AnnotationIndex.count_fits`、`call_minimal`、`call_roundtrip` | 受理した件数は u16 に収まる。2 B を選ぶ場合は構成範囲に u8 で表せない番号が存在する。事前検証済みの番号は選択した長さで往復する |
+| FORMAL-INTP-37 | 選択済みハンドラの注釈読出し | `Tier2.StaticDispatch.slot_prefix`、`call_prefix` | 任意の後続列を付けても通常のスロット参照は番号・命令幅・値幅フラグ・次の注釈位置を復元し、呼出しは検証済みの番号を復元する |
 
 ## 3. テスト検証実績と網羅状況
 

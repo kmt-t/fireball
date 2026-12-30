@@ -1391,3 +1391,37 @@ test("TEST-INTP-114: call indices 255 and 256 survive encoding, cursor recovery 
     sys.destroy();
   }
 });
+
+test("TEST-INTP-115: seven bound handlers run without reading the module layout", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    table: { funcIndices: [0] },
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(14).bytes },
+      { typeIndex: 0, locals: [VALTYPE_I32], exportName: "run",
+        body: new CodeBuilder().call(0).localTee(0).globalSet(0).globalGet(0).localSet(0)
+          .localGet(0).i32Const(0).op(OP.CALL_INDIRECT).raw([0, 0]).op(OP.I32_ADD)
+          .globalGet(0).op(OP.I32_ADD).bytes },
+    ],
+  });
+  for (const enableRpn of [false, true]) for (let mask = 0; mask < 16; mask++) {
+    const sys = createSystem({ mode: "interpreter", enableRpn, config: {
+      profileName: "test-host", maxFunctionArguments: 0, maxLocals: mask & 1 ? 1025 : 1024,
+      maxGlobals: mask & 2 ? 4097 : 4096, maxFunctions: mask & 4 ? 257 : 256,
+      maxTypes: mask & 8 ? 257 : 256, floatMode: mask & 4 ? "fast" : "strict",
+    } });
+    const runner = sys.vsoc["interpreter"];
+    const table = runner["handlers"];
+    assert.equal(table.length, 256);
+    assert.ok(Object.isFrozen(table));
+    assert.equal(runner.callbackRunner()["handlers"], table);
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    Object.defineProperty(loaded.value, "slots", {
+      get() { assert.fail("dispatch consulted module layout"); },
+    });
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});

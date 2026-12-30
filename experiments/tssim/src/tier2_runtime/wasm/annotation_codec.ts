@@ -136,7 +136,6 @@ interface SlotFormat {
 interface CallFormat {
   readonly bytes: 1 | 2;
   readonly write: (w: FlatWriter, index: number) => void;
-  readonly read: (pool: Uint8Array, rel: number) => number;
 }
 
 export interface SlotLayout {
@@ -162,8 +161,8 @@ function shortSlot(bits: number): SlotFormat {
 const shortGlobal = shortSlot(8 - 3 - 1);
 const shortLocal = shortSlot(8 - 3 - 1 - 1);
 // No sentinel in either call record: index 255 is a valid byte.
-const byteIndex: CallFormat = { bytes: 1, write: (w, i) => w.u8(i), read: (p, rel) => p[rel]! };
-const wordIndex: CallFormat = { bytes: 2, write: (w, i) => w.u16(i), read: readAnnU16 };
+const byteIndex: CallFormat = { bytes: 1, write: (w, i) => w.u8(i) };
+const wordIndex: CallFormat = { bytes: 2, write: (w, i) => w.u16(i) };
 
 function callFormat(limit: number): CallFormat {
   return limit <= 2 ** 8 ? byteIndex : wordIndex;
@@ -184,7 +183,11 @@ export function isLocalAccess(op: number): boolean {
 }
 
 export function slotIndex(pool: Uint8Array, rel: number, format: SlotFormat): number {
-  return ((pool[rel + format.highAt]! & format.highMask) << 8) | pool[rel + 1]!;
+  return readSlotIndex(pool, rel, format.highAt, format.highMask);
+}
+
+export function readSlotIndex(pool: Uint8Array, rel: number, highAt: number, highMask: number): number {
+  return ((pool[rel + highAt]! & highMask) << 8) | pool[rel + 1]!;
 }
 
 export function localCodeWidth(header: number): number {

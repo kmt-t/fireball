@@ -1240,6 +1240,49 @@ theorem call_roundtrip (count limit index : Nat) (cfg : limit < 2 ^ 16)
 
 end AnnotationIndex
 
+namespace StaticDispatch
+
+/-- The slot entry captures only constants. The final component is the
+    successor annotation cursor. Value movement is handled by the opcode. -/
+def slotEntry (scale highAt modulus size : Nat) (pool : List UInt8) (rel : Nat) :
+    Nat × Nat × Bool × Nat :=
+  let tag := pool[0]!.toNat
+  (pool[highAt]!.toNat % modulus * 256 + pool[1]!.toNat, tag / scale % 8,
+    decide (tag / scale / 8 % 2 = 1), rel + size)
+
+def bindSlot (isLocal : Bool) (capacity : Nat) :
+    List UInt8 → Nat → Nat × Nat × Bool × Nat :=
+  let scale := SlotRecord.radix isLocal
+  if SlotRecord.compact isLocal capacity then slotEntry scale 0 scale 2
+  else slotEntry scale 2 256 3
+
+/-- TEST-INTP-115. Local get/set/tee and global get/set read precisely
+    the encoded prefix, independently of all subsequent annotations. -/
+theorem slot_prefix (isLocal : Bool) (capacity idx width rel : Nat) (wide : Bool)
+    (rest : List UInt8) (valid : capacity ≤ 65536) (inside : idx < capacity)
+    (short : 2 ≤ width) (long : width ≤ 6) :
+    let record := SlotRecord.encode isLocal capacity idx width wide
+    bindSlot isLocal capacity (record ++ rest) rel = (idx, width, wide, rel + record.length) := by
+  have h := SlotRecord.roundtrip isLocal capacity idx width wide valid inside short long
+  cases small : SlotRecord.compact isLocal capacity <;>
+    simp [SlotRecord.correct, SlotRecord.encode, SlotRecord.length, small, bindSlot, slotEntry] at h ⊢ <;>
+    rcases h with ⟨_, flag, len, off⟩ <;> simp [len, off, flag]
+
+def bindCall (limit : Nat) : List UInt8 → Nat :=
+  if limit ≤ 2 ^ 8 then fun p => p[0]!.toNat
+  else fun p => p[0]!.toNat + 256 * p[1]!.toNat
+
+/-- Direct and indirect entries are bound independently to their own limit. -/
+theorem call_prefix (count limit idx : Nat) (rest : List UInt8)
+    (cfg : limit < 2 ^ 16) (accepted : count ≤ limit) (valid : idx < count) :
+    bindCall limit (AnnotationIndex.callBytes limit idx ++ rest) = idx := by
+  have h := (AnnotationIndex.call_roundtrip count limit idx cfg accepted valid).2
+  by_cases small : limit ≤ 2 ^ 8 <;>
+    simpa [bindCall, AnnotationIndex.callBytes, AnnotationIndex.readCall, small,
+      AnnotationIndex.encode, AnnotationIndex.decode] using h
+
+end StaticDispatch
+
 namespace GuestCall
 
 /-- TEST-INTP-10. Only a successful capacity check consumes the argument suffix.

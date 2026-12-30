@@ -41,6 +41,10 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 
 静的なopcodeハンドラ表と命令属性表は読み取り専用とする。Nativeの表は`constexpr`で構築する。参照実装も同じ固定長256スロットのハンドラ表を用い、可変の構築用領域を保持しない。ポインタ表のホスト上の再配置と、対象機での物理ROM配置は別に確認する。 <!-- traceability: {GLOBAL_Policy_Memory} {DirectBytecodeExecution} -->
 
+構成確定時に [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の形式を使い、`local.get/set/tee` と `global.get/set` には注釈長・上位部の位置・マスクを定数として束縛する。`call` と `call_indirect` はそれぞれ独立に u8 版か u16 版を選ぶ。Native は専用ハンドラを `constexpr` 表に直接登録し、CPS の 4 引数を維持する。構成の組合せごとに表を並べず、命令ごとの形式参照と読出し関数への間接呼出しを省く。値幅と元命令幅は引き続き注釈から得る。
+
+TS はランタイム生成時に選択済みの表を凍結し、起動処理・通常実行・コールバックで共有する。`local.get` は RPN 有効時にインライン RPN へ直接進む。RPN 無効かつ FAST の場合だけ積和タグを調べ、非融合時は構成で選んだ通常の読出しを使う。
+
 ## 3. 静的モデル
 
 ### 3.1 データ構造
@@ -611,6 +615,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 `GlobalSlot.count_fits` は import と定義の合計件数がヘッダに収まることを示す。`resolved` は構成上限と参照解決の成功から注釈番号と元の番号の一致、範囲内の参照、書込み時の可変性を導く。`initial_value` は値配列の初期化が同じ番号を保つことを示す。`set_height` は型付き入力について `StackOp.drop_height` を再利用する（FORMAL-INTP-26）。
 
 `Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、各ローカルの開始位置が構成上の最大語数未満であることを導く。2 語値の後半も範囲内にある。`Tier2.frame_local_record` はその配置と 1〜5 B の番号の符号長から、構成で選んだ非融合の注釈が元命令幅・値幅フラグ・語位置を保存し、積和タグの範囲外にあることを示す。`Tier2.SlotRecord.minimal` は 2 B と 3 B のうち必要件数を表せる短い方を選ぶことを示し、`roundtrip` は両形式での復元を示す。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
+
+`Tier2.StaticDispatch.slot_prefix` と `call_prefix` は選択済みの読出しを符号化に接続する。後続の注釈列が任意でも、通常のローカル・グローバル参照で番号・元命令幅・値幅フラグと次の `rel` が復元され、呼出しでは関数番号または型番号が復元される。表への登録と実行経路は TEST-INTP-115 で照合する。
 
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 

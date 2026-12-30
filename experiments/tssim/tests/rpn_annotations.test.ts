@@ -1,6 +1,6 @@
 import { registerShmTasks } from "./shm_fixture.ts";
 /**
- * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..09)
+ * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..11)
  * aligned with docs/components/tier2_runtime/rpn_expression.md
  * and docs/qa/tier2_runtime/interpreter_test_spec.md.
  */
@@ -14,7 +14,7 @@ import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec
 import { encodeU32Leb128 } from "../src/tier2_runtime/wasm/leb128.ts";
 import { loadWasmModule } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
+import { evalRpnExpression, peekRpnExprInfo, RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function runPair(wasm: Uint8Array, fn: string, args: readonly (number | bigint)[], config?: { maxValueStack?: number; operandStackWords?: number }) {
@@ -796,4 +796,50 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
   assert.ok(nmRpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
 
   plain.destroy(); rpn.destroy(); jit.destroy(); nmPlain.destroy(); nmRpn.destroy();
+});
+
+test("TEST-RPN-11: signed i64 byte operands preserve both words and the original PC width", () => {
+  const stack = new Uint32Array(3);
+  stack[0] = 42;
+  for (let x = -128; x <= 127; x++) {
+    const pool = Uint8Array.of(0x79, x, 0x03, 2);
+    const result = evalRpnExpression(pool, 0, stack, 0, stack, 1, 1);
+    assert.deepEqual([result.sp, result.codeBytes, result.nextRel], [3, 2, 4]);
+    assert.deepEqual([...stack], [42, x >>> 0, x < 0 ? 0xffff_ffff : 0]);
+  }
+  // The same -1 can occupy ten signed LEB bytes. Keep that original span.
+  const padded = emitWasmModule({ types: [{ params: [], results: [VALTYPE_I64] }],
+    functions: [{ typeIndex: 0, locals: [], body: [OP.I64_CONST, ...Array(9).fill(0xff), 0x7f] }] });
+  const loaded = loadWasmModule(padded);
+  assert.ok(loaded.ok);
+  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [0x79, 0xff, 3, 11]);
+  for (const x of [-129n, -128n, -65n, -64n, -1n, 0n, 63n, 64n, 127n, 128n, 0x1_0000_0001n]) {
+    const body = new CodeBuilder().i64Const(x).bytes;
+    const wasm = emitWasmModule({ types: [{ params: [], results: [VALTYPE_I64] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body }] });
+    const { mod, out, plain, rpn } = runPair(wasm, "run", []);
+    const pool = mod.functions[0]!.annotationPool;
+    if (x >= -128n && x <= 127n) assert.deepEqual([...pool], [0x79, Number(x) & 255, 3, body.length]);
+    else assert.deepEqual([pool[0], pool.length], [0x39, 11]);
+    assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: body.length, nextRel: pool.length });
+    assert.deepEqual(out, { kind: "returned", values: [x] });
+    plain.destroy();
+    rpn.destroy();
+  }
+});
+
+test("TEST-RPN-11: twelve i64 zeros and br 0 fit the default fivefold annotation budget", () => {
+  const code = new CodeBuilder();
+  for (let i = 0; i < 12; i++) code.i64Const(0n);
+  const wasm = emitWasmModule({ types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: code.br(0).bytes }] });
+  assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(wasm)));
+  const { mod, out, plain, rpn } = runPair(wasm, "run", []);
+  const fn = mod.functions[0]!;
+  assert.equal(fn.endPc - fn.startPc, 27);
+  assert.equal(fn.annotationPool.length, 52);
+  assert.deepEqual(peekRpnExprInfo(fn.annotationPool, 0), { codeBytes: 24, nextRel: 48 });
+  assert.deepEqual(out, { kind: "returned", values: [] });
+  plain.destroy();
+  rpn.destroy();
 });

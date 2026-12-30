@@ -1905,3 +1905,23 @@ test("TEST-INTP-110: global 256 survives annotation encoding and JIT API lowerin
     }
   }
 });
+
+test("TEST-RPN-11: JIT lowers short and full i64 operands in one loop", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I64], exportName: "sum", body: new CodeBuilder()
+      .loop().localGet(1).i64Const(-128n).op(OP.I64_ADD).i64Const(127n).op(OP.I64_ADD)
+      .i64Const(128n).op(OP.I64_ADD).localSet(1)
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(1).bytes }],
+  });
+  const sum = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.sum;
+  assert.ok(typeof sum === "function");
+  const sys = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 2 } });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [sum(10)] });
+  assert.ok(sys.jit!.stats.traceHits > 0);
+  // Eight elements for the i64 accumulation, four for the loop counter.
+  assert.equal(sys.jit!.stats.rpnExprsCompiled, 2);
+  assert.equal(sys.jit!.stats.rpnElemsCompiled, 12);
+  sys.destroy();
+});

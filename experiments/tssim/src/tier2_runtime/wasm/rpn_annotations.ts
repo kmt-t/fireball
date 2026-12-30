@@ -14,7 +14,7 @@ import {
 /**
  * Shared inline RPN expression annotation encoder & evaluator
  * strictly aligned with docs/components/tier2_runtime/rpn_expression.md
- * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..09):
+ * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..11):
  * - Covers ALL 136 arithmetic/comparison/conversion/saturating-truncation ops
  *   (`0x45..0xC4` + `0xFC 0..7`) with zero head-type or dispatch-reduction exclusions.
  * - Supports 1-word/2-word `local.get`, `i32`/`i64`/`f32`/`f64.const`, and stack-fed
@@ -51,6 +51,14 @@ export const RPN_LOAD_OP = 0x40; // u8 wasm_op (0x28..0x35), u32 mem_offset, u8 
 export const RPN_STORE_OP = 0x41; // u8 wasm_op (0x36..0x3E), u32 mem_offset, u8 ip_delta
 export const RPN_STORE_END = 0x44; // u8 wasm_op (0x36..0x3E), u32 mem_offset, u8 ip_delta, u8 code_bytes
 export const RPN_STORE_END_CONT = 0x45; // same as RPN_STORE_END, continues directly into next inline RPN
+
+// PUSH_I64 is never a terminal, so its continuation slot is free.
+export const RPN_PUSH_I64_S8 = 0x79;
+
+// Memory elements are handled by their raw codes before this step.
+export function rpnElementCode(rawCode: number): number {
+  return rawCode === RPN_PUSH_I64_S8 ? rawCode : rawCode & 0x3f;
+}
 
 export function isRpnLoadOpcode(opcode: number): boolean {
   return opcode >= OP.I32_LOAD && opcode <= OP.I64_LOAD32_U;
@@ -310,6 +318,16 @@ interface RpnOperand {
   readonly bigValue: bigint;
 }
 
+function writeI64Operand(w: ByteWriter, value: bigint): void {
+  if (value >= -128n && value <= 127n) {
+    w.u8(RPN_PUSH_I64_S8);
+    w.i8(Number(value));
+  } else {
+    w.u8(RPN_PUSH_I64);
+    w.u64(value);
+  }
+}
+
 function writePushOperand(w: ByteWriter, opnd: RpnOperand): void {
   if (opnd.kind === "L") {
     if (opnd.words === 2) {
@@ -322,7 +340,7 @@ function writePushOperand(w: ByteWriter, opnd: RpnOperand): void {
   if (opnd.kind === "I") {
     if (opnd.isF32) { w.u8(RPN_PUSH_F32); w.i32(opnd.value); }
     else if (opnd.isF64) { w.u8(RPN_PUSH_F64); w.u64(opnd.bigValue); }
-    else if (opnd.words === 2) { w.u8(RPN_PUSH_I64); w.u64(opnd.bigValue); }
+    else if (opnd.words === 2) writeI64Operand(w, opnd.bigValue);
     else if (opnd.value >= -128 && opnd.value <= 127) { w.u8(RPN_PUSH_I8); w.i8(opnd.value); }
     else { w.u8(RPN_PUSH_I32); w.i32(opnd.value); }
   }
@@ -608,6 +626,7 @@ const FIXED_ELEM_SKIP: Readonly<Record<number, number>> = {
   [RPN_PUSH_W2_L8]: 1,
   [RPN_PUSH_W2_L16]: 2,
   [RPN_PUSH_I64]: 8,
+  [RPN_PUSH_I64_S8]: 1,
   [RPN_PUSH_F32]: 4,
   [RPN_PUSH_F64]: 8,
   [RPN_FC_SAT_OP]: 1,
@@ -629,7 +648,7 @@ function scanElemStats(pool: readonly number[]): { readonly specs: number[]; rea
       cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
       continue;
     }
-    const code = rawCode & 0x3f;
+    const code = rpnElementCode(rawCode);
     const fixed = FIXED_ELEM_SKIP[code];
     if (fixed !== undefined) { cur += fixed; continue; }
     if (code === RPN_NUMERIC_OP) {
@@ -942,7 +961,7 @@ export function findLastRpnTermPos(bytes: readonly number[]): number {
       cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
       continue;
     }
-    const code = rawCode & 0x3f;
+    const code = rpnElementCode(rawCode);
     const fixed = FIXED_ELEM_SKIP[code];
     if (fixed !== undefined) { cur += fixed; continue; }
     if (code === RPN_NUMERIC_OP) {
@@ -969,7 +988,7 @@ export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly 
     if (rawCode === RPN_STORE_END) return { codeBytes: totalCodeBytes + pool[cur + 6]!, nextRel: cur + 7 };
     if (rawCode === RPN_STORE_END_CONT) { totalCodeBytes += pool[cur + 6]!; cur += 7; continue; }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
-    const code = rawCode & 0x3f;
+    const code = rpnElementCode(rawCode);
     const endInfo = peekEndCodeBytes(pool, code, cur);
     if (endInfo !== null) {
       totalCodeBytes += endInfo.codeBytes;
@@ -1179,6 +1198,12 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   t[RPN_PUSH_I8] = (rt) => { rt.stack[rt.sp++] = readRpnI8(rt.pool, rt.cur++) >>> 0; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_F32] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.cur += 4; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_I64] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur + 4) >>> 0; rt.cur += 8; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_I64_S8] = (rt) => {
+    const value = readRpnI8(rt.pool, rt.cur++);
+    rt.stack[rt.sp++] = value >>> 0;
+    rt.stack[rt.sp++] = (value >> 31) >>> 0;
+    rt.hooks?.onStackPush?.();
+  };
   t[RPN_PUSH_F64] = t[RPN_PUSH_I64]!;
   t[RPN_PUSH_W2_L8] = (rt) => { const off = rt.localBase + rt.pool[rt.cur++]!; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_W2_L16] = (rt) => { const off = rt.localBase + readRpnU16(rt.pool, rt.cur); rt.cur += 2; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
@@ -1254,7 +1279,7 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
 const EVAL_RESULT: RpnEvalState = { trap: 0, trapMemErr: null, trapAddr: 0, nextRel: 0, codeBytes: 0, ipDelta: 0, sp: 0 };
 
 /**
- * Execute one inline RPN expression directly from the monotonic annotation pool (`kLabels[64]` mirror).
+ * Execute one inline RPN expression directly from the monotonic annotation pool (`kLabels[128]` mirror).
  * Zero heap allocation; advances `nextRel` strictly forward; on trap rewinds `sp` to `rollbackSp`.
  */
 export function evalRpnExpression(

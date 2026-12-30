@@ -20,6 +20,7 @@ import {
   readRpnI8,
   readRpnU16,
   readRpnU64,
+  rpnElementCode,
   RPN_BINOP_BASE,
   RPN_BINOP_OPCODES,
   RPN_CONT_FLAG,
@@ -36,6 +37,7 @@ import {
   RPN_PUSH_F64,
   RPN_PUSH_I32,
   RPN_PUSH_I64,
+  RPN_PUSH_I64_S8,
   RPN_PUSH_I8,
   RPN_PUSH_L16,
   RPN_PUSH_L8,
@@ -526,6 +528,11 @@ function emitRpnLocalOrConst(
     countInsn();
     return cur + 4;
   }
+  if (code === RPN_PUSH_I64_S8) {
+    builder.emitPatchedI64(WASM32_STENCILS[OP.I64_CONST]!, BigInt(readRpnI8(pool, cur)));
+    countInsn();
+    return cur + 1;
+  }
   if (code === RPN_PUSH_I64) {
     builder.emitPatchedI64(WASM32_STENCILS[OP.I64_CONST]!, readRpnU64(pool, cur));
     countInsn();
@@ -734,8 +741,7 @@ function emitRpnExprFromPool(
       continue;
     }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
-    const code = rawCode & 0x3f;
-    elems += 1;
+    const code = rpnElementCode(rawCode);
     if ((code >= RPN_BINOP_BASE && code < RPN_PUSH_L8) || code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
       hasArith = true;
     }
@@ -1688,6 +1694,7 @@ function applyRpnPushType(
   if (code === RPN_PUSH_I8) { typeStack.push(VALTYPE_I32); return cur + 1; }
   if (code === RPN_PUSH_I32) { typeStack.push(VALTYPE_I32); return cur + 4; }
   if (code === RPN_PUSH_F32) { typeStack.push(VALTYPE_F32); return cur + 4; }
+  if (code === RPN_PUSH_I64_S8) { typeStack.push(VALTYPE_I64); return cur + 1; }
   if (code === RPN_PUSH_I64) { typeStack.push(VALTYPE_I64); return cur + 8; }
   if (code === RPN_PUSH_F64) { typeStack.push(VALTYPE_F64); return cur + 8; }
   return null;
@@ -1769,7 +1776,7 @@ function applyRpnPoolToTypeStack(
       continue;
     }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
-    const code = rawCode & 0x3f;
+    const code = rpnElementCode(rawCode);
     const pushed = applyRpnPushType(pool, cur, code, wordToLocal, localTypes, typeStack);
     if (pushed !== null) { cur = pushed; continue; }
     const step = applyRpnNonPushType(pool, cur, code, typeStack);

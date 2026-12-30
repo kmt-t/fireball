@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は`global.get`・`global.set` の注釈（課題 21）まで対応済み。ラウンド1は残りの命令別注釈レコード、RPN、JIT の順で読み合わせ、Python 概念コードの移行を完了する。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は整数定数の注釈（課題 22）まで対応済み。ラウンド1は残りの命令別注釈レコード、RPN、JIT の順で読み合わせ、Python 概念コードの移行を完了する。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -55,6 +55,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 19 対応済み | 引数と宣言ローカルの上限から 14 ビットの語位置を保証 | FORMAL-INTP-24、TEST-CFG-18、TEST-LOAD-65 で構成条件、個数・参照検査と最終語を確認する |
 | 20 対応済み | `drop`・`select` の通常時の不足検査を省き、デバッグ構成では子も検査 | FORMAL-INTP-25、TEST-INTP-109、TEST-LOAD-66、TEST-DBG-35 で型付き入力、選択結果と編集後の停止を確認する |
 | 21 対応済み | グローバル合計件数を確保前に検査し、参照先と可変性を注釈生成前に解決 | FORMAL-INTP-26、TEST-CFG-18、TEST-LOAD-67、TEST-INTP-110、TEST-DBG-36 で表現範囲、実行と編集後の停止を確認する |
+| 22 対応済み | RPN に `PUSH_I64_S8` を追加 | FORMAL-INTP-27 と TEST-RPN-11 で符号拡張、式連結、JIT を確認。27 B の関数の注釈は 136 B から 52 B に縮小 |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

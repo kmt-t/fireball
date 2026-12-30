@@ -65,13 +65,13 @@ graph TD
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
-| `local.get` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（`0x00..0x3F`、単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: `u16 packed_slot` | `has_rpn`・形式分岐なし |
+| `local.get` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: `u16 packed_slot` | `has_rpn`・形式分岐なし |
 | `local.set` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
 | `local.tee` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `instruction_width` | `u16 global_index` | 固定 3B |
 | `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | プレーン時は固定 5B（`has_rpn`・幅タグなし） |
-| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I64, END_STACK, width]`）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
+| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（`0x40` / `0x41` / `0x44` / `0x45`、詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
 | `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 result_words` | 固定 4B（関数ラベルは `0xFFFF`） |

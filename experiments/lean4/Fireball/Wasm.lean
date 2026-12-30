@@ -1193,6 +1193,61 @@ theorem jit_compile_rpn_equiv_eval (headPc : Nat) (st : MachineState) (elems : L
   rw [stencilToInstr_equiv, compileRpnToStencils_lower]
   exact (rpn_program_bisim headPc st elems hwf).symm
 
+namespace RpnI64
+
+/-- TEST-RPN-11. The short operand is one signed byte, independent of
+    the original (possibly padded) signed LEB encoding. -/
+def short (x : Int) : Prop := -128 ≤ x ∧ x ≤ 127
+instance (x : Int) : Decidable (short x) := by unfold short; infer_instance
+
+def decode (b : BitVec 8) : Int :=
+  if b.toNat < 128 then b.toNat else (b.toNat : Int) - 256
+
+theorem roundtrip (x : Int) (h : short x) :
+    decode (BitVec.ofInt 8 x) = x := by
+  unfold short at h
+  simp only [decode, BitVec.toNat_ofInt]
+  split <;> omega
+
+/-- A single signed LEB byte contains seven payload bits. For longer
+    immediates the full record already fits the fivefold allowance. -/
+def standaloneBytes (x : Int) : Nat := 1 + (if short x then 1 else 8) + 2
+
+theorem standalone_bound (x : Int) (n : Nat) (positive : 1 ≤ n)
+    (single : n = 1 → ∃ b : Fin 128,
+      x = if b.val < 64 then (b.val : Int) else (b.val : Int) - 128) :
+    standaloneBytes x ≤ 5 * (1 + n) := by
+  unfold standaloneBytes
+  by_cases one : n = 1
+  · obtain ⟨b, hb⟩ := single one
+    have fits : short x := by unfold short; split at hb <;> omega
+    rw [ite_eq_left fits]
+    omega
+  · split <;> omega
+
+/-- A single i64 push projected onto the existing word-level semantics.
+    Low word is pushed first. The high word is the sign mask. -/
+def project (byte : BitVec 8) : List RpnElem :=
+  [.pushI (BitVec.ofInt 32 (decode byte)),
+   .pushI (if decode byte < 0 then 0xffffffff else 0), .endStack]
+
+theorem push_words (pc : Nat) (st : MachineState) (ok : st.trap = none)
+    (x : Int) (h : short x) :
+    evalRpnProgram pc st (project (BitVec.ofInt 8 x)) =
+      some { st with stack := BitVec.ofInt 32 (x / 2^32) :: BitVec.ofInt 32 x :: st.stack } := by
+  have high : x / 2^32 = if x < 0 then -1 else 0 := by
+    unfold short at h
+    split <;> omega
+  simp only [project, roundtrip x h, evalRpnProgram, stepRpnElem, ok, high]
+  split <;> rfl
+
+theorem jit_words (pc : Nat) (st : MachineState) (b : BitVec 8) :
+    execStencils st (compileRpnToStencils pc (project b)) = evalRpnProgram pc st (project b) := by
+  apply jit_compile_rpn_equiv_eval
+  simp [project, programWellFormed, elemWellFormed]
+
+end RpnI64
+
 /-- `endStack` produces zero stencils in the flat JIT stream. -/
 theorem compile_endStack_emits_zero (headPc : Nat) :
     compileRpnElemToStencils headPc .endStack = [] := rfl

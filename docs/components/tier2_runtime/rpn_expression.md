@@ -21,7 +21,7 @@
 | 項目 | 内容 |
 | :--- | :--- |
 | Tier | Tier 2 Runtime |
-| 役割 | 契約（RPN 式注釈の 6bit 要素符号・特化形・評価規則正本） |
+| 役割 | 契約（RPN 式注釈の要素符号・特化形・評価規則正本） |
 | 依存先 | [`system_config.md`](docs/components/tier1_core/system_config.md)（注釈容量倍率・値スタック上限）、[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)（`interpreter_annotation_pool`） |
 | 被依存側 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)（構築）、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（実行）、上位実行系プラグイン（参照・直接コンパイル） |
 | 正本 | 本書、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)、[`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) |
@@ -31,7 +31,7 @@
 ### 3.1 データ構造
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} -->
 
-- **インライン RPN 要素列**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / `0x45..0xC4`、および `0xFC 0..7`）の注釈位置（現在の `rel` バイト位置、`0xFC` のみ固定 2B `[u8 width, u8 sub]` 直後）に直接配置する、連続した 6bit 要素符号列（`0x00..0x3F`）と即値・`code_bytes`（`u8`）・`ip_delta`（`u8`）フィールド。
+- **インライン RPN 要素列**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / `0x45..0xC4`、および `0xFC 0..7`）の注釈位置（現在の `rel` バイト位置、`0xFC` のみ固定 2B `[u8 width, u8 sub]` 直後）に直接配置する、連続した要素符号列（基本符号と拡張符号）と即値・`code_bytes`（`u8`）・`ip_delta`（`u8`）フィールド。
 - **ヘッダレス・オフセットレス接続と途中注釈の省略**: `has_rpn` フラグ、先頭形式タグ（`ANN_*`）、末尾別領域、`rpn_ext` オフセット、終端 `contDelta` を一切持たない。先頭命令ハンドラは上記の開始位置から RPN 要素列を実行するため、単独の `local.get` / `*.const` / 数値命令は 1 要素の `[PUSH_* / OP, END_STACK, width]` として符号化され、18 種の特化形（`0x21..0x32`）は先頭要素 0 でそのまま利用できる。覆われた途中・終端命令の個別注釈レコードは省略し、同じブロック内で逐次継続するときは終端要素を読み終えた `rel` が次の命令の注釈先頭になり、元 WASM バイトコード側（`ip`）は終端の `u8 code_bytes` を 1 回加算してまとめてスキップする。
 
 ### 3.2 内部ブロック図
@@ -40,7 +40,7 @@
 flowchart TD
     ROM["Flash/ROM 上の元 WASM コード (直接参照)"]
     Pool["interpreter_annotation_pool (現在位置 rel)"]
-    RPN["インライン RPN 要素列 (0x00..0x3F・途中注釈省略)"]
+    RPN["インライン RPN 要素列 (基本符号と拡張符号・途中注釈省略)"]
 
     Pool -->|"rel 直読 (has_rpn なし)"| RPN
     RPN -->|終端 u8 code_bytes で一括スキップ| ROM
@@ -50,7 +50,7 @@ flowchart TD
 ### 3.3 RPN 式要素符号と特化形
 <!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} -->
 
-#### RPN 式要素符号（6bit `0x00..0x3F`）
+#### RPN 式要素符号（基本符号 `0x00..0x3F` と拡張符号）
 
 | 要素 | 符号 | 内容 |
 | :--- | :--- | :--- |
@@ -67,7 +67,8 @@ flowchart TD
 | 汎用数値命令 | `0x36` | WASM opcode（u8、`0x45..0xC4`）。trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`）だけ式の先頭からのバイト差分 `ip_delta`（u8）を続ける |
 | `0xFC` 飽和変換 | `0x37` | サブオペコード（u8、`0..7`、trap なし） |
 | 2 語局所の押し込み（16bit） | `0x38` | 2 語局所のフレーム語オフセット（u16） |
-| i64 即値の押し込み | `0x39` | i64 の値（8 バイト LE） |
+| i64 即値の押し込み | `0x39` | 符号付き 8 ビットに収まらない i64 の値（8 バイト LE） |
+| `PUSH_I64_S8` | `0x79` | i64 の値が −128〜127 の場合に使用。符号付き 1 バイトを 64 ビットに符号拡張し、下位語、上位語の順で積む |
 | f32 即値の押し込み | `0x3A` | IEEE 754 raw 32bit ビット列（4 バイト LE） |
 | f64 即値の押し込み | `0x3B` | IEEE 754 raw 64bit ビット列（8 バイト LE） |
 | 2 語 END（16bit） | `0x3C` | 2 語局所の語オフセット（u16）、元コードバイト長 `code_bytes`（u8） |
@@ -78,6 +79,8 @@ flowchart TD
 | メモリストア非終端（`0x36..0x3E`） | `0x41` | WASM opcode（u8）、実効 `mem_offset`（u32 LE）、`ip_delta`（u8）。未使用枠（`PUSH_I32\|0x40`）を再利用 |
 | メモリストア終端（`0x36..0x3E`） | `0x44` | WASM opcode（u8）、実効 `mem_offset`（u32 LE）、`ip_delta`（u8）、`code_bytes`（u8）。未使用枠（`BINOP+0\|0x40`）を再利用 |
 | メモリストア終端・継続 | `0x45` | `0x44` と同じレイアウトで、同一基本ブロック内の後続インライン RPN へ直接遷移する。未使用枠（`BINOP+1\|0x40`）を再利用 |
+
+`PUSH_I64`（`0x39`）は終端にならないため、128 スロットのうち継続用に使われない `0x79` を短縮形式に割り当てる。評価時は符号を直接ディスパッチする。注釈走査と JIT は継続ビットを除く前に拡張符号を識別する。単独・融合とも復号済みの値で形式を選び、元の符号付き LEB128 の長さを `code_bytes` に反映する。
 
 #### 特化形 18 形（演算・左・右・書き先）
 
@@ -202,17 +205,20 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 ### 7.1 検証対象の主張と定理
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
-- **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子のプログラム順遅延評価、18 種の特化形、汎用数値命令（`0x36`）、飽和変換（`0x37`）、2 語ローカル/定数（`0x38..0x3E`）、`END_TEE`（`0x3F`）、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の `div`/`rem`/`trunc` トラップ発生時は式先頭からのバイト差分 `ip_delta` により元の WASM PC を一意に特定でき、後続命令や終端 `local.set`/`local.tee` を実行しないこと。
+- **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子のプログラム順遅延評価、18 種の特化形、汎用数値命令（`0x36`）、飽和変換（`0x37`）、2 語ローカル/定数（`0x38..0x3E`、`0x79`）、`END_TEE`（`0x3F`）、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の `div`/`rem`/`trunc` トラップ発生時は式先頭からのバイト差分 `ip_delta` により元の WASM PC を一意に特定でき、後続命令や終端 `local.set`/`local.tee` を実行しないこと。
 - **プレフィックス非干渉**: 式より下に存在する VM 値スタック要素が式の評価前後で不変であること。
 
 ### 7.2 形式仕様と検証モデル
+
+[Wasm.lean](experiments/lean4/Fireball/Wasm.lean) の `RpnI64.roundtrip` は短縮形式の符号拡張を、`push_words` と `jit_words` は既存の語単位のモデルに射影したときの積み順と JIT との一致を示す。`standalone_bound` は単独の `i64.const` について、注釈が元命令幅の 5 倍以内に収まることを示す。即値が 1 バイトなら値は −64〜63 であり、終端と元命令幅を含む注釈は 4 バイトになる。即値が 2 バイト以上なら元命令は 3 バイト以上あり、通常形式でも注釈は 11 バイトで収まる。関数全体の容量は引き続き Loader で検査する。
+
 RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Wasm.lean](experiments/lean4/Fireball/Wasm.lean) で本番 C23/C++23 コードの実装に先立って証明する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..10` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
+対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..11` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-`{Wasm32Only}` および `{WasmFCSubset}` の全 136 演算命令（`0x45..0xC4`・`0xFC 0..7`）、メモリ `load`/`store`（`0x28..0x3E`）、および全定数・ローカル先頭式を本仕様のインライン RPN 符号化対象とする。上位実行系プラグインも演算・メモリ部分は元バイトコードを再復号せず、本仕様のインライン要素列（`0x00..0x3F`・18 種特化形・`0x40`/`0x41`/`0x44`/`0x45`）を直接コンパイル対象とする（コンパイル規則は各実行系プラグイン設計書を正本とする）。状態・バルクメモリ境界命令（`global.get/set`、`memory.copy/fill/size/grow`）は RPN 要素ではなく固定長の通常命令注釈として扱う。
+`{Wasm32Only}` および `{WasmFCSubset}` の全 136 演算命令（`0x45..0xC4`・`0xFC 0..7`）、メモリ `load`/`store`（`0x28..0x3E`）、および全定数・ローカル先頭式を本仕様のインライン RPN 符号化対象とする。上位実行系プラグインも演算・メモリ部分は元バイトコードを再復号せず、本仕様のインライン要素列（`0x00..0x3F`・18 種特化形・`0x79`・`0x40`/`0x41`/`0x44`/`0x45`）を直接コンパイル対象とする（コンパイル規則は各実行系プラグイン設計書を正本とする）。状態・バルクメモリ境界命令（`global.get/set`、`memory.copy/fill/size/grow`）は RPN 要素ではなく固定長の通常命令注釈として扱う。
 
 ## 8. 設計判断と参考実装
 

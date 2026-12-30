@@ -16,7 +16,7 @@ import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { bufferOps, type MemoryOps, LinearMemory, packStage3Pte, foldXorTlbIndex, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace } from "../src/tier2_runtime/vmmio.ts";
 import { findExportedFunc, findImport, loadWasmModule, lookupByFileOffset } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
+import { CardLayout, ThreeBankCodeCache } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 test("BitView rejects invalid widths, origins and extents before access", () => {
@@ -219,7 +219,7 @@ test("TEST-VMMIO-26: a full bitmap has no one-page candidate and preserves all r
 });
 
 test("ThreeBankCodeCache uses 2-bit cards, agingSweepStep(2,8), and binary-search sorted slots", () => {
-  const cache = new ThreeBankCodeCache(1024, 128);
+  const cache = new ThreeBankCodeCache(1024, new CardLayout(128, 2));
   cache.markExecuted(0);
   cache.markExecuted(4);
   cache.markExecuted(8);

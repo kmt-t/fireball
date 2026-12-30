@@ -26,6 +26,7 @@ import {
   CommonCodeRegion,
   EXIT_SLOT,
   MAX_RESIDENT_SLOTS,
+  CardLayout,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
 import { compileBasicBlockTrace, compileLoopTrace, instantiateCommonBoundTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
@@ -177,7 +178,7 @@ test("JIT compiles redundant arithmetic loop via stencil path and matches Interp
 });
 
 test("ThreeBankCodeCache enforces Oldest execute-only, unlink-on-eviction, LIFO queue, and aging safety", () => {
-  const cache = new ThreeBankCodeCache(100, 256);
+  const cache = new ThreeBankCodeCache(100, new CardLayout(256, 2));
 
   // Duplicate HOT suppression ({GOTCHA-JITR-01}) and LIFO order ({JIT_ReverseCompilationOrder})
   assert.equal(cache.enqueueHot(0), true);
@@ -410,7 +411,7 @@ test("Wasm32JitPlugin lowers global.get via Runtime API and excludes escaping-br
   assert.equal(loopBlock.jitCacheReference, JIT_REF_UNOBSERVED);
 
   // Bounded descriptor slot reuse (descriptor_slots_never_overflow)
-  const cache = new ThreeBankCodeCache(160, 4096);
+  const cache = new ThreeBankCodeCache(160, new CardLayout(4096, 2));
   for (let i = 0; i < 300; i += 1) {
     const entry = cache.insert(i * 16, null, 40);
     assert.ok(entry.slotId >= 0 && entry.slotId < MAX_RESIDENT_SLOTS);
@@ -709,7 +710,7 @@ test("JIT fails closed on local_pool_exhausted and body_too_large, and rotates 3
   tiny.destroy();
 
   // Automatic rotation when active bank byte capacity fills up
-  const cache = new ThreeBankCodeCache(100, 512);
+  const cache = new ThreeBankCodeCache(100, new CardLayout(512, 2));
   cache.insert(0, null, 60);
   cache.insert(16, null, 60); // overflows active bank (120 > 100) -> rotates
   cache.insert(32, null, 60);
@@ -1859,7 +1860,7 @@ test("JIT supports history analysis, idle compilation, non-loop br chaining, val
   assert.ok(brIfSys.jit!.stats.compilations >= 1);
   brIfSys.destroy();
 
-  const boundedCache = new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 0);
+  const boundedCache = new ThreeBankCodeCache(2048, new CardLayout(256, 2), {}, 72, 2, 8, 3, 24, 0);
   const e0 = boundedCache.insert(0, 4, 16);
   const e1 = boundedCache.insert(8, 12, 16);
   assert.equal(boundedCache.linkChain(e0.slotId, e1.slotId), false);
@@ -2231,7 +2232,7 @@ test("TEST-JITR-139: bank placement includes the envelope and the external API p
 });
 
 test("TEST-JITR-140: bank count and byte limits rotate independently", () => {
-  const cache = new ThreeBankCodeCache(2048, 4096);
+  const cache = new ThreeBankCodeCache(2048, new CardLayout(4096, 2));
   assert.throws(() => cache.insert(0, null, 2049), RangeError);
   assert.equal(cache.residentCount, 0);
   for (let i = 0; i < 25; i++) {
@@ -2244,7 +2245,7 @@ test("TEST-JITR-140: bank count and byte limits rotate independently", () => {
 
 test("TEST-JITR-141: preview at saturation preserves residents until successful placement", () => {
   for (const limit of [1, 2, 24]) {
-    const cache = new ThreeBankCodeCache(2048, 4096, {}, 3 * limit, 2, 8, 3, limit);
+    const cache = new ThreeBankCodeCache(2048, new CardLayout(4096, 2), {}, 3 * limit, 2, 8, 3, limit);
     for (let i = 0; i < 9 * limit; i++) {
       const slot = cache.peekNextSlot();
       assert.ok(slot >= 0 && slot < 3 * limit);
@@ -2261,11 +2262,11 @@ test("TEST-JITR-141: preview at saturation preserves residents until successful 
       assert.equal(cache.residentCount, Math.min(Math.floor(i / limit), 2) * limit + i % limit + 1);
     }
   }
-  assert.throws(() => new ThreeBankCodeCache(2048, 4096, {}, 72, 2, 8, 3, 25));
+  assert.throws(() => new ThreeBankCodeCache(2048, new CardLayout(4096, 2), {}, 72, 2, 8, 3, 25));
 });
 
 test("TEST-JITR-142: both exits share a bank limit and failed retarget preserves the old edge", () => {
-  const cache = new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 1);
+  const cache = new ThreeBankCodeCache(2048, new CardLayout(256, 2), {}, 72, 2, 8, 3, 24, 1);
   const a = cache.insert(0, null, 16);
   const b = cache.insert(4, null, 16);
   cache.rotateAndEvictOldest();
@@ -2288,7 +2289,7 @@ test("TEST-JITR-142: both exits share a bank limit and failed retarget preserves
 
 test("TEST-JITR-143: source eviction swaps the tail and preserves surviving exits across slot reuse", () => {
   const cleared: string[] = [];
-  const cache = new ThreeBankCodeCache(2048, 256, {
+  const cache = new ThreeBankCodeCache(2048, new CardLayout(256, 2), {
     onUnlink: (src, dst) => cleared.push(`${src}->${dst}`),
     onAltUnlink: (src, dst) => cleared.push(`${src}~>${dst}`),
   }, 72, 2, 8, 3, 24, 3);
@@ -2317,7 +2318,7 @@ test("TEST-JITR-143: source eviction swaps the tail and preserves surviving exit
 });
 
 test("TEST-JITR-144: 32 packed exits per bank, including the highest alternate source", () => {
-  const cache = new ThreeBankCodeCache(2048, 4096);
+  const cache = new ThreeBankCodeCache(2048, new CardLayout(4096, 2));
   const entries = Array.from({ length: 72 }, (_, i) => cache.insert(i * 4, null, 16));
   for (let i = 56; i <= 71; ++i) {
     assert.ok(cache.linkChain(i, 24));
@@ -2331,5 +2332,77 @@ test("TEST-JITR-144: 32 packed exits per bank, including the highest alternate s
   assert.equal(cache.stats.unlinkedChains, 32);
   assert.equal(entries[71]!.chainTargetSlot, null);
   assert.equal(entries[71]!.altChainTargetSlot, 48);
-  assert.throws(() => new ThreeBankCodeCache(2048, 256, {}, 72, 2, 8, 3, 24, 256));
+  assert.throws(() => new ThreeBankCodeCache(2048, new CardLayout(256, 2), {}, 72, 2, 8, 3, 24, 256));
+});
+
+test("TEST-JITR-145: minimal section-wide card and byte counts, including empty and u32 extremes", () => {
+  for (const [shift, width] of [[0, 1], [1, 2], [2, 4], [3, 8], [5, 32]] as const) {
+    for (let length = 0; length <= 273; length++) {
+      const layout = new CardLayout(length, shift);
+      let n = 0;
+      for (let start = 0; start < length; start += width) {
+        assert.equal(layout.index(start), n);
+        assert.equal(layout.index(Math.min(start + width, length) - 1), n++);
+      }
+      assert.equal(layout.count, n);
+      assert.equal(layout.totalBytes, n + ((n + 3) >> 2) + 2 * ((n + 7) >> 3));
+    }
+  }
+  const empty = new ThreeBankCodeCache(2048, new CardLayout(0, 2));
+  empty.agingSweepStep();
+  empty.rotateAndEvictOldest();
+  assert.equal(empty.enqueueHot(0), false);
+  const wide = new CardLayout(0xffff_ffff, 31);
+  assert.equal(wide.count, 2);
+  assert.equal(wide.index(0x7fff_ffff), 0);
+  assert.equal(wide.index(0x8000_0000), 1);
+  assert.equal(new CardLayout(0xffff_ffff, 0).count, 0xffff_ffff);
+  for (const shift of [-1, 1.5, 32]) {
+    assert.throws(() => createSystem({ mode: "jit", config: { jitCardShift: shift } }), /card shift/);
+  }
+});
+
+test("TEST-JITR-146: configured boundaries govern promotion, aging and eviction", () => {
+  for (const jitCardShift of [0, 1, 2, 3, 31]) {
+    const sys = createSystem({ mode: "jit", config: { jitCardShift, jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(buildSumLoopWasm());
+    assert.ok(loaded.ok && sys.jit?.codeCache);
+    const cache = sys.jit.codeCache;
+    const width = 2 ** jitCardShift;
+    assert.equal(cache.layout.count, Math.ceil(loaded.value.codeSectionSize / width));
+    const pc = loaded.value.blocks[0]!.headPc;
+    const first = pc - pc % width;
+    cache.markExecuted(pc);
+    assert.equal(cache.getCardState(first), CARD_EXECUTED);
+    assert.equal(cache.getCardState(first + width), CARD_UNEXECUTED);
+    cache.agingSweepStep();
+    assert.equal(cache.getCardState(first), CARD_UNEXECUTED);
+    assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+    assert.equal(cache.getCardState(first), CARD_COMPILED);
+    for (let i = 0; i < 3; ++i) cache.rotateAndEvictOldest();
+    assert.equal(cache.getCardState(first), CARD_UNEXECUTED);
+    assert.deepEqual(sys.vsoc.callExport("sum", [1]), { kind: "returned", values: [1] });
+    assert.equal(cache.getCardState(first), CARD_EXECUTED);
+    sys.destroy();
+  }
+});
+
+test("TEST-JITR-147: HOT requests use the selected card width, including a partial tail", () => {
+  for (const shift of [1, 2, 3]) {
+    const cache = new ThreeBankCodeCache(2048, new CardLayout(9, shift));
+    assert.deepEqual([0, 2, 4, 8].map(pc => cache.enqueueHot(pc)),
+      [true, shift === 1, shift !== 3, true]);
+  }
+});
+
+test("TEST-JITR-14: failure suppression follows the configured width across two loops", () => {
+  for (const jitCardShift of [0, 3, 31]) {
+    const sys = createSystem({ mode: "jit", config: { jitCardShift, jitHotThreshold: 2, jitMaxBodyBytes: 1 } });
+    assert.ok(sys.vsoc.load(buildTwoLoopsWasm()).ok && sys.jit);
+    for (let run = 0; run < 2; run++) {
+      assert.deepEqual(sys.vsoc.callExport("two_loops", [5, 4]), { kind: "returned", values: [55] });
+      assert.equal(sys.jit.stats.compileFailures, jitCardShift === 31 ? 1 : 2);
+    }
+    sys.destroy();
+  }
 });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { assertJitCardShift, jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -312,6 +312,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   validateInterpreterConfig(cfg);
   jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
+  assertJitCardShift(cfg.jitCardShift);
   assert.ok(
     cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",

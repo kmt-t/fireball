@@ -1,4 +1,4 @@
-import { JIT_DISPATCH_SLOTS, jitInboundBytes, jitSlotCapacity } from "../../tier1_core/types.ts";
+import { assertJitCardShift, JIT_DISPATCH_SLOTS, jitInboundBytes, jitSlotCapacity } from "../../tier1_core/types.ts";
 import { BitSet, BitView } from "../../tier1_core/containers.ts";
 import { encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
@@ -15,7 +15,32 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   ({AgingExecutedCardsOnly}), Oldest execute-only ({JIT_OldestExecuteOnly}), per-bank Uint8Array
  *   inbound reverse index ({GOTCHA-JITR-03}), and Uint16Array LIFO compile queue.
  */
-export const JIT_CARD_SHIFT = 2; // FB_CONF_JIT_CARD_SHIFT = 2 (4-byte cards)
+export class CardLayout {
+  readonly shift: number;
+  readonly count: number;
+
+  constructor(codeBytes: number, shift: number) {
+    assertJitCardShift(shift);
+    if (!Number.isInteger(codeBytes) || codeBytes < 0 || codeBytes > 0xffff_ffff) {
+      throw new RangeError("JIT Code section length must fit u32");
+    }
+    this.shift = shift;
+    this.count = Math.ceil(codeBytes / 2 ** shift);
+  }
+
+  index(pc: number): number {
+    return pc >>> this.shift;
+  }
+
+  get stateBytes(): number {
+    return Math.ceil(this.count / 4);
+  }
+
+  get totalBytes(): number {
+    return this.count + this.stateBytes + 2 * Math.ceil(this.count / 8);
+  }
+}
+
 export const MAX_RESIDENT_SLOTS = JIT_DISPATCH_SLOTS; // FB_CONF_JIT_NUM_BUFFERS (3) * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (24)
 export const EXIT_SLOT = MAX_RESIDENT_SLOTS; // 72: dedicated exit_stub slot
 export const TRACE_TABLE_SIZE = MAX_RESIDENT_SLOTS + 1;
@@ -345,7 +370,7 @@ export class ThreeBankCodeCache {
   private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
   private readonly cards: BitView; // 2-bit packed card marking table (4 cards / byte, system_containers.md)
-  private readonly cardCount: number;
+  readonly layout: CardLayout;
   private readonly dirtyBitmap: BitSet;
   private readonly hooks: CacheHooks;
   private activeBankIdx = 0;
@@ -361,7 +386,7 @@ export class ThreeBankCodeCache {
 
   constructor(
     bankCapacityBytes: number,
-    codeByteLength: number,
+    layout: CardLayout,
     hooks: CacheHooks = {},
     compileQueueCapacity = MAX_RESIDENT_SLOTS,
     agingStepUnits = 2,
@@ -386,9 +411,9 @@ export class ThreeBankCodeCache {
     this.allSortedSlots = new Uint8Array(slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
     this.compileQueue = new Uint16Array(compileQueueCapacity);
-    this.cardCount = Math.max(1, Math.ceil(Math.max(1, codeByteLength) / (1 << JIT_CARD_SHIFT)));
-    this.cards = new BitView(new Uint8Array(Math.ceil(this.cardCount / 4)), 2, 0, this.cardCount);
-    this.dirtyBitmap = new BitSet(this.cardCount);
+    this.layout = layout;
+    this.cards = new BitView(new Uint8Array(layout.stateBytes), 2, 0, layout.count);
+    this.dirtyBitmap = new BitSet(layout.count);
     this.hooks = hooks;
   }
 
@@ -445,17 +470,17 @@ export class ThreeBankCodeCache {
   }
 
   getCardState(pc: number): CardState {
-    const card = pc >>> JIT_CARD_SHIFT;
-    return (card < this.cardCount ? this.cards.at(card) : 0) as CardState;
+    const card = this.layout.index(pc);
+    return (card < this.layout.count ? this.cards.at(card) : 0) as CardState;
   }
 
-  markExecuted(pc: number): void {
-    const card = pc >>> JIT_CARD_SHIFT;
-    if (card >= this.cardCount) return;
-    if (this.cards.at(card) === CARD_UNEXECUTED) {
+  markExecuted(pc: number): number {
+    const card = this.layout.index(pc);
+    if (card < this.layout.count && this.cards.at(card) === CARD_UNEXECUTED) {
       this.cards.put(card, CARD_EXECUTED);
       this.dirtyBitmap.set(card, true);
     }
+    return card;
   }
 
   get isCompileQueueFull(): boolean {
@@ -463,8 +488,8 @@ export class ThreeBankCodeCache {
   }
 
   enqueueHot(pc: number, payload: number = pc): boolean {
-    const card = pc >>> JIT_CARD_SHIFT;
-    if (card >= this.cardCount) return false;
+    const card = this.layout.index(pc);
+    if (card >= this.layout.count) return false;
     const state = this.cards.at(card);
     if (state === CARD_COMPILED || state === CARD_HOT) return false;
     if (this.compileQueueLen >= this.compileQueue.length) return false;
@@ -543,8 +568,8 @@ export class ThreeBankCodeCache {
     targetBank.usedBytes += codeBytes;
     this.entriesBySlot[slotId] = entry;
     this.insertSortedAll(slotId, headPc);
-    const card = headPc >>> JIT_CARD_SHIFT;
-    if (card < this.cardCount) this.cards.put(card, CARD_COMPILED);
+    const card = this.layout.index(headPc);
+    if (card < this.layout.count) this.cards.put(card, CARD_COMPILED);
     return entry;
   }
 
@@ -639,8 +664,8 @@ export class ThreeBankCodeCache {
       this.removeSortedAll(victim.slotId, victim.headPc);
       this.entriesBySlot[victim.slotId] = undefined;
       this.freeSlots.push(victim.slotId);
-      const card = victim.headPc >>> JIT_CARD_SHIFT;
-      if (card < this.cardCount && this.cards.at(card) === CARD_COMPILED) this.cards.put(card, CARD_UNEXECUTED);
+      const card = this.layout.index(victim.headPc);
+      if (card < this.layout.count && this.cards.at(card) === CARD_COMPILED) this.cards.put(card, CARD_UNEXECUTED);
       this.stats.evictions += 1;
       evicted.push(victim);
       this.hooks.onEvict?.(victim);
@@ -661,10 +686,11 @@ export class ThreeBankCodeCache {
 
   // system_config.md: FB_CONF_JIT_AGING_STEP_UNITS, FB_CONF_JIT_AGING_STEP_SCAN_BYTES
   agingSweepStep(maxUnits = this.agingStepUnits, maxScanBytes = this.agingStepScanBytes): void {
+    if (this.layout.count === 0) return;
     let units = 0;
-    const maxCards = Math.min(this.cardCount, maxScanBytes * 8);
+    const maxCards = Math.min(this.layout.count, maxScanBytes * 8);
     for (let scanned = 0; scanned < maxCards && units < maxUnits; scanned += 1) {
-      const card = (this.agingCursor + scanned) % this.cardCount;
+      const card = (this.agingCursor + scanned) % this.layout.count;
       if (!this.dirtyBitmap.get(card)) continue;
       this.dirtyBitmap.set(card, false);
       if (this.cards.at(card) === CARD_EXECUTED) {
@@ -673,7 +699,7 @@ export class ThreeBankCodeCache {
       }
       units += 1;
     }
-    this.agingCursor = (this.agingCursor + maxCards) % this.cardCount;
+    this.agingCursor = (this.agingCursor + maxCards) % this.layout.count;
   }
 
   hasDanglingChain(): boolean {

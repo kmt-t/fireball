@@ -631,6 +631,56 @@ end GuestProfiler
 
 /-! ### 1. 2-bit Card aging safety -/
 
+namespace CardLayout
+
+/-- Number of nonempty groups; no sentinel group at an exact boundary. -/
+def groups (n width : Nat) := (n + width - 1) / width
+
+theorem minimal {width : Nat} (pos : 0 < width) (n k : Nat) :
+    groups n width ≤ k ↔ n ≤ k * width := by
+  rw [groups, ← Nat.lt_succ_iff, Nat.div_lt_iff_lt_mul pos, Nat.succ_mul]
+  omega
+
+def count (len shift : Nat) := groups len (2 ^ shift)
+def index (pc shift : Nat) := pc >>> shift
+
+theorem index_valid {pc len : Nat} (valid : pc < len) (shift : Nat) :
+    index pc shift < count len shift := by
+  have pos : 0 < 2 ^ shift := Nat.pow_pos (by decide)
+  have covers := (minimal pos len (count len shift)).mp (Nat.le_refl _)
+  rw [index, Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul pos]
+  exact Nat.lt_of_lt_of_le valid covers
+
+/-- Any two tables using a common card width and containing the PC in their
+    respective half-open intervals must select the same card. -/
+theorem unique_index (pc shift i : Nat)
+    (lo : i * 2 ^ shift ≤ pc) (hi : pc < (i + 1) * 2 ^ shift) :
+    i = index pc shift := by
+  have pos : 0 < 2 ^ shift := Nat.pow_pos (by decide)
+  rw [index, Nat.shiftRight_eq_div_pow]
+  have upper := (Nat.div_lt_iff_lt_mul pos).mpr hi
+  have lower : ¬ pc / 2 ^ shift < i := fun h => Nat.not_lt.mpr lo ((Nat.div_lt_iff_lt_mul pos).mp h)
+  omega
+
+/-- u8 hit counts, 2-bit states, dirty bits, and one reused candidate/failure mask. -/
+def bytes (n : Nat) := n + groups n 4 + 2 * groups n 8
+
+theorem bytes_cover (n : Nat) :
+    n ≤ groups n 4 * 4 ∧ n ≤ groups n 8 * 8 := by
+  exact ⟨(minimal (by decide) n _).mp (Nat.le_refl _),
+         (minimal (by decide) n _).mp (Nat.le_refl _)⟩
+
+theorem bytes_minimal (n state dirty mask : Nat)
+    (hs : n ≤ state * 4) (hd : n ≤ dirty * 8) (hm : n ≤ mask * 8) :
+    bytes n ≤ n + state + dirty + mask := by
+  have a := (minimal (width := 4) (by decide) n state).mpr hs
+  have b := (minimal (width := 8) (by decide) n dirty).mpr hd
+  have c := (minimal (width := 8) (by decide) n mask).mpr hm
+  unfold bytes
+  omega
+
+end CardLayout
+
 inductive CardState where
   | unexecuted | executed | hot | compiled
 deriving DecidableEq, Repr

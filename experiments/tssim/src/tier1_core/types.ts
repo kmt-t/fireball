@@ -138,3 +138,7 @@ export function jitInboundBytes(limit: number): number {
   assert.ok(Number.isInteger(limit) && limit >= 0 && limit <= 255, "JIT inbound count must fit u8");
   return 1 + limit;
 }
+
+export function assertJitCardShift(shift: number): void {
+  assert.ok(Number.isInteger(shift) && shift >= 0 && shift < 32, "JIT card shift must be in 0..31");
+}

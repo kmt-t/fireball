@@ -131,7 +131,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` | |
 | `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |
 | `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` | |
-| `FB_CONF_JIT_CARD_SHIFT` | JITカードテーブルのビットシフト数（関数ごと、4バイト単位 = 2、JIT拡張時のみ） | `2` | |
+| `FB_CONF_JIT_CARD_SHIFT` | Code セクション全体で共通のカード位置シフト数（u32 PC に対し 0〜31、既定は 4 B 単位、JIT 拡張時のみ） | `2` | |
 | `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | 協調 yield までに取る LOOP 後方辺の回数。整数 1〜`0xffff_ffff` に限る。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
 | `FB_CONF_JIT_AGING_STEP_UNITS` | 3面キャッシュのローテーション1回ごとに処理する関数更新表の非ゼロバイト数（1バイト = 8関数、JIT拡張時のみ）。0は aging を行わない構成を表す。 | `2` | |
 | `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` | 3面キャッシュのローテーション1回ごとに走査する関数更新表のバイト数の上限（値が0のバイトも数える、JIT拡張時のみ） | `8` | |

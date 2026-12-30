@@ -46,12 +46,14 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 <!-- traceability: {WasmCodeSectionPC} -->
 
 - **WASM プログラムカウンタ (`UnifiedPC` / `wasm_pc_t`)**: モジュール内 Code section payload 相対オフセット（命令先頭バイト）。モジュール横断キーは `(module_id, pc)` とする。
-- **カードマーキング表**: コード領域を `1 << FB_CONF_JIT_CARD_SHIFT` バイト単位のカードに分割し、2 bit 状態を保持する。
+- **カード位置と容量**　Code セクション先頭からの相対 PC を使う。長さを L バイト、`FB_CONF_JIT_CARD_SHIFT` を S、幅を W = 2^S バイトとする。全関数で共通のカード番号は `pc >> S`（符号なし）、枚数は N = ⌈L / W⌉。末尾に端数があるときだけ最後の 1 枚を加える。Native は S を構成時に固定し、L が正なら `1 + ((L - 1) >> S)` で加算の桁あふれを避ける。L = 0 では N = 0 とし、エイジングも行わない。
+- **カードマーキング表**　候補選択、観測、昇格、コンパイル、失敗抑止、退役で同じ番号と枚数を使う。各カードの状態は 2 bit で保持する。
   - `0: UNEXECUTED`（未実行）
   - `1: EXECUTED`（実行済み）
   - `2: HOT`（コンパイル要求中）
   - `3: COMPILED`（コンパイル済み・常駐 trace 対応あり）
 - **コンパイル対象可否マスク（`{TrackableBlockMask}`）**: <!-- definition: {TrackableBlockMask} --> コード領域全体に対するカード単位の 1 bit マスク。通常命令を含み後続ブロックを持ち、命令別利得スコア閾値（`S_threshold = 9`、`{JIT_CandidateBitmap}`）を満たすブロックを候補とし、コンパイル失敗時は該当カードを解除する。trackable 変化・trace 設置/破棄時は、ブロックの `jit_cache_reference` を [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の契約値に同期する。
+- **カード管理領域**　各配列の端数を個別にバイトへ切り上げる。TS では取付時に候補判定を各 BasicBlock に反映してから、候補マスクをゼロクリアし、失敗したカードを 1 とするマスクに再利用する。カウンタ、状態表、更新表、マスクの合計は `N + ⌈N/4⌉ + 2 × ⌈N/8⌉` B。モジュール長で決まる配列本体の費用であり、固定長のカーソルやコードキャッシュは別途計上する。
 - **カード更新表とエイジングカーソル**: `UNEXECUTED` から `EXECUTED` への遷移時に該当カードの dirty bit を立てる 1 bit 表（`fireball::bit_view<1>`）と、巡回位置を保持するカーソル。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。ARMv8-M の物理配置と先頭領域サイズは TBD とする。
@@ -79,8 +81,10 @@ flowchart TD
 | BasicBlock の JIT キャッシュ参照 | 常駐エントリの枠番号を保持し、PC 再検索を省く | Loader BasicBlock 内 `u8` | 常駐枠番号または未常駐マーク（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本） |
 | 全バンク参照索引 | `head_pc` 順の常駐エントリ位置を保持する | 固定長配列 | 最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件 |
 | バンク別エントリ配列 | 各バンクの `head_pc` 昇順エントリを保持する | 固定長ソート配列 | 各バンク最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件 |
-| カードマーキング表 | カードごとの 2-bit 状態表 | 密ビュー | `fireball::bit_view<2>` |
-| カード更新表 | `EXECUTED` 遷移済みカードの dirty ビット表 | 密ビュー | `fireball::bit_view<1>` |
+| カードマーキング表 | カードごとの 2-bit 状態表 | `fireball::bit_view<2>` | ⌈N/4⌉ B |
+| 観測カウンタ | HOT 判定 | 飽和 u8 配列 | N B |
+| 対象可否マスク | 候補判定と失敗抑止 | 1 bit 配列 | ⌈N/8⌉ B |
+| カード更新表 | `EXECUTED` 遷移済みカードの dirty ビット表 | `fireball::bit_view<1>` | ⌈N/8⌉ B |
 | 被チェイン逆引きテーブル | 接続先の面から接続元と出口を引く | 面ごとに件数 1 B と固定長配列 | `FB_CONF_JIT_NUM_BUFFERS × (1 + K)` B、既定で 99 B |
 | 履歴バッファ | 観測済み基本ブロックの履歴リング | 固定容量リング | `(block_index, unified_pc)` の 8B レコード |
 
@@ -249,6 +253,7 @@ flowchart TD
 ### 7.1 検証対象の不変条件
 <!-- traceability: {AgingExecutedCardsOnly} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
+- **カードの範囲と容量**　有効 PC を含むカード番号の一意性と範囲内性、全域を覆う最小枚数、各密配列を収容する最小合計バイト数を示す（`CardLayout.unique_index`, `CardLayout.index_valid`, `CardLayout.minimal`, `CardLayout.bytes_cover`, `CardLayout.bytes_minimal`）。
 - **被チェインの整合性**　出口の符号化が可逆であり、登録後も重複がなく上限以内であること。満杯で新規登録を拒否し、末尾交換で残りのキーを保持し、退役後も順方向の接続と逆引きが一致すること（`Inbound.roundtrip`, `Inbound.register_valid`, `Inbound.full_rejects`, `Inbound.swap_delete`, `Inbound.retire_consistent`）。
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制とエイジング安全**: 抽象 W^X 不変性、空キャッシュ復帰、ダングリングチェイン不在、失敗ブロックの再試行除外、追い出し後の再コンパイル可能性を保つこと（`w_xor_x_safety_proof`, `cache_liveness`, `no_dangling_chain`, `compiled_requires_hot_transit`, `compile_failure_excludes_block_from_retries`, `eviction_always_recompilable`）。エイジングが `HOT`/`COMPILED` を落とさず、`EXECUTED` カードが有限回で老化または昇格すること（`aging_never_drops_compiled`, `aging_never_drops_hot`, `executed_card_eventually_ages_or_promotes`）。

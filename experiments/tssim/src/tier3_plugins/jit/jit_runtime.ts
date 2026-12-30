@@ -45,7 +45,7 @@ import {
   API_SLOT_UNREACHABLE,
   CommonCodeRegion,
   EXIT_SLOT,
-  JIT_CARD_SHIFT,
+  CardLayout,
   ThreeBankCodeCache,
   type CachedTraceEntry,
 } from "./jit_cache.ts";
@@ -166,7 +166,7 @@ function isBlockTerminator(opcode: number): boolean {
   return isBlockTerminatorOpcode(opcode);
 }
 
-function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, bitmap: BitSet): void {
+function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, layout: CardLayout, bitmap: BitSet): void {
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
   const readU32At = (pos: number): { value: number; next: number } => {
     const c = new ByteCursor(codeBytes, pos, body.endPc);
@@ -185,7 +185,7 @@ function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, bitmap:
   let blockHead = pc;
   let blockScore = 0;
   const flush = (endPc: number): void => {
-    const card = blockHead >>> JIT_CARD_SHIFT;
+    const card = layout.index(blockHead);
     if (endPc - blockHead >= 2 && blockScore >= JIT_SCORE_THRESHOLD && card < bitmap.size) {
       bitmap.set(card, true);
     }
@@ -203,10 +203,9 @@ function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, bitmap:
   if (pc > blockHead) flush(pc);
 }
 
-export function buildModuleCandidateBitmap(mod: WasmModuleView): BitSet {
-  const cardCount = Math.max(1, Math.ceil(Math.max(1, mod.codeSectionSize) / (1 << JIT_CARD_SHIFT)));
-  const bitmap = new BitSet(cardCount);
-  for (const fn of mod.functions) markFunctionCandidates(mod, fn, bitmap);
+function buildModuleCandidateBitmap(mod: WasmModuleView, layout: CardLayout): BitSet {
+  const bitmap = new BitSet(layout.count);
+  for (const fn of mod.functions) markFunctionCandidates(mod, fn, layout, bitmap);
   return bitmap;
 }
 
@@ -267,7 +266,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private common: CommonCodeRegion | null = null;
   private cache: ThreeBankCodeCache | null = null;
   private hotCounts: Uint8Array = new Uint8Array(0);
-  private failedMask: BitSet = new BitSet(1);
+  private failedMask: BitSet = new BitSet(0);
   readonly stats: JitStats = {
     compilations: 0,
     compileFailures: 0,
@@ -491,7 +490,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.slotTraces[victim.slotId] = undefined;
     this.common?.clearSlot(victim.slotId);
     if (trace) {
-      const card = trace.loopPc >>> this.config.jitCardShift;
+      const card = this.cache!.layout.index(trace.loopPc);
       this.hotCounts[card] = 0;
       const block = mod.blocks[trace.blockIndex];
       if (block) block.jitCacheReference = JIT_REF_OBSERVED;
@@ -503,17 +502,16 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.guestMemory = memory;
     this.slotTraces.fill(undefined);
     this.history.clear();
-    const candidateBitmap = buildModuleCandidateBitmap(mod);
-    const cardCount = Math.max(1, (mod.codeSectionSize >>> this.config.jitCardShift) + 1);
-    this.hotCounts = new Uint8Array(cardCount);
-    this.failedMask = new BitSet(cardCount);
+    const layout = new CardLayout(mod.codeSectionSize, this.config.jitCardShift);
+    const candidateBitmap = buildModuleCandidateBitmap(mod, layout);
+    this.hotCounts = new Uint8Array(layout.count);
     this.common = new CommonCodeRegion({
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
     });
     this.cache = new ThreeBankCodeCache(
       this.config.jitBankSize,
-      mod.codeSectionSize,
+      layout,
       {
         onEvict: (victim) => this.handleEvict(mod, victim),
         onLink: (src, dst) => this.common?.setChainTarget(src, dst),
@@ -530,7 +528,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     );
     for (const block of mod.blocks) {
       if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block, this.enableRpn) === null) continue;
-      const card = block.headPc >>> JIT_CARD_SHIFT;
+      const card = layout.index(block.headPc);
       if (card < candidateBitmap.size && candidateBitmap.get(card)) {
         block.jitCacheReference = JIT_REF_OBSERVED;
       } else {
@@ -538,6 +536,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         this.stats.skippedLowScoreBlocks += 1;
       }
     }
+    // Candidate decisions now live in BasicBlock. Reuse the mask for failures.
+    candidateBitmap.clear();
+    this.failedMask = candidateBitmap;
   }
 
   private linkOutbound(trace: CompiledTrace, entry: CachedTraceEntry, mod: WasmModuleView): void {
@@ -617,12 +618,11 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
 
   onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
     const cache = this.cache!;
-    cache.markExecuted(block.headPc);
+    const card = cache.markExecuted(block.headPc);
     if (this.compileMode === "idle") {
       this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
     }
-    const card = block.headPc >>> this.config.jitCardShift;
-    if (card < this.failedMask.size && this.failedMask.get(card)) return { kind: "continue" };
+    if (card >= this.failedMask.size || this.failedMask.get(card)) return { kind: "continue" };
     const nextCount = Math.min(255, (this.hotCounts[card] ?? 0) + 1);
     this.hotCounts[card] = nextCount;
     if (nextCount < this.config.jitHotThreshold) return { kind: "continue" };
@@ -651,7 +651,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       if (targetBlockIdx === undefined) break;
       const block = mod.blocks[targetBlockIdx];
       if (!block) continue;
-      const card = block.headPc >>> this.config.jitCardShift;
+      const card = cache.layout.index(block.headPc);
       if (card < this.failedMask.size && this.failedMask.get(card)) continue;
       if (block.jitCacheReference < JIT_REF_UNOBSERVED) continue;
 

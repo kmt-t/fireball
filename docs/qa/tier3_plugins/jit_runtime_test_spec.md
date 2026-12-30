@@ -244,6 +244,9 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-142 | 両出口の共通上限 | 1 面 1 枠の逆引き表 | 同じ接続の再登録、同一面と満杯の別面への変更、自己参照の退役 | 同一面は枠を再利用し、別面の満杯時は旧接続を維持。自己参照は一度だけ解除 | `Inbound.register_valid`、`Inbound.full_rejects` |
 | TEST-JITR-143 | 接続元の先行退役 | 面内循環と他面向け両出口 | 退役後のスロット再利用と次の面の退役を実行 | 末尾交換後も生存する出口を保持し、対象の出口だけを各 1 回解除 | `Inbound.swap_delete`、`Inbound.retire_consistent` |
 | TEST-JITR-144 | 出口符号化と上限 | 72 枠、1 面 32 出口 | スロット 71 までの両出口を登録、33 件目を試し、別面へ 1 件移動 | 33 件目は拒否、移動後に空きを再利用。退役で 32 出口だけを解除し、上限 256 の構成は拒否 | `Inbound.roundtrip`、`Inbound.retire_exact` |
+| TEST-JITR-145 | カード枚数と管理領域 | 幅 1・2・4・8・32 B、長さ 0〜273 B | 区間ごとに両端の PC と枚数、表ごとに切り上げた容量を照合する。空領域と u32 の境界、無効シフトも試す | 空領域は 0 枚、整除時に余分なカードなし。シフト 31 は有効で、負数・小数・32 は構成拒否 | `CardLayout.minimal`、`CardLayout.bytes_minimal` |
+| TEST-JITR-146 | 全表での番号共有 | シフト 0・1・2・3・31 | 同一ループを観測、減衰、コンパイル、退役、再観測する | カード先頭から各状態が読める。退役後の初回は EXECUTED となり、再昇格しない | `CardLayout.unique_index`、`CardLayout.index_valid` |
+| TEST-JITR-147 | HOT の重複抑止 | 長さ 9 B、シフト 1・2・3 | PC 0・2・4・8 を順に要求 | 順に 4・3・2 件が受理され、端数の最終カードも使える | TEST-JITR-01、TEST-JITR-71 |
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) |
 | TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md), `jit_abi.md` |
 

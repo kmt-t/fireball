@@ -440,6 +440,7 @@ export class ExecutionContext {
   syncToBlock(blockIndex: number, pc: number, rel?: number): void {
     const block = this.current_module_blocks[blockIndex];
     assert.ok(block && block.funcIndex === this.func_index);
+    assert.ok(block.headPc <= pc && pc < block.endPc);
     // Only an entry can omit the offset. A pending opcode keeps its own rel.
     if (rel === undefined) assert.equal(pc, block.headPc);
     this.current_block = block;
@@ -451,9 +452,8 @@ export class ExecutionContext {
    * Debug-only fallback for arbitrary PC writes (GDB RSP `P0=<pc>`).
    * Walks monotonically from the containing BasicBlock's `entryRel` with zero Map indices.
    */
-  syncRelFromIp(pc: number): void {
+  syncRelFromIp(pc: number): boolean {
     const body = this.currentFuncBody;
-    this.ip = pc;
     const found = resolveBlockAndRelForPc(
       this.mod.bytes,
       this.mod.codeSectionOffset,
@@ -465,8 +465,11 @@ export class ExecutionContext {
       body.entryBlockIndex,
       body.enableRpn,
     );
-    this.current_block = this.current_module_blocks[found.blockIdx] ?? this.current_block;
+    if (!found) return false;
+    this.ip = pc;
+    this.current_block = this.current_module_blocks[found.blockIdx]!;
     this.rel = found.rel;
+    return true;
   }
 
   readTypedResult(valType: number): WasmValue {

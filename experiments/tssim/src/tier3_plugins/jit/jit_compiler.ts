@@ -855,8 +855,10 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
     const nextRel = emitRpnExprFromPool(sc.builder, sc.pool, rpnStart, ip, sc.wordToLocal, sc.layout, sc.flush, sc.countInsn, sc.rpnStats);
     return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
   }
-  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn);
+  // A trace can span several blocks. Reject br_table before scanning:
+  // the trace's inclusive end is not the instruction's block boundary.
   if (!isDirectOrApiOpcode(opcode)) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
+  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, null);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
   const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.blockKinds, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
   if (errCode !== null) return { nextIp: ip, nextRel: rel, error: errCode };
@@ -1848,7 +1850,7 @@ export function planBasicBlockTrace(
   while (ip < block.endPc && rel <= pool.byteLength) {
     const opcode = codeBytes[ip]!;
     if (isEntryHeaderOp(emittedCount, opcode, allowLoopPrefix)) {
-      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn);
+      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc);
       bodyStartPc = step.nextIp; bodyEndPc = step.nextIp; ip = step.nextIp; rel = step.nextRel;
       continue;
     }
@@ -1862,7 +1864,7 @@ export function planBasicBlockTrace(
       bodyEndPc = ip + info.codeBytes - 1; ip += info.codeBytes; rel = info.nextRel;
     } else {
       if (!applyPlainPoolOpType(body, pool, opcode, rel, globalTypes, typeStack, getWordToLocal)) return null;
-      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn);
+      const step = stepAnnotationCursor(codeBytes, 0, pool, ip, rel, enableRpn, block.endPc);
       bodyEndPc = step.nextIp - 1; ip = step.nextIp; rel = step.nextRel;
     }
     stackWords = typeStack.reduce((acc, vt) => acc + valTypeWords(vt), 0);
@@ -1888,7 +1890,7 @@ export function compileBasicBlockTrace(
   let startIp = block.headPc;
   let startRel = block.entryRel;
   while (startIp < plan.bodyStartPc) {
-    const step = stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, startIp, startRel, enableRpn);
+    const step = stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, startIp, startRel, enableRpn, block.endPc);
     startIp = step.nextIp;
     startRel = step.nextRel;
   }

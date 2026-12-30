@@ -484,8 +484,7 @@ export class Debugger implements ExecutionPlugin {
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
       if (!this.canWritePc(ctx, val)) return false;
-      if (val !== ctx.ip) ctx.syncRelFromIp(val);
-      return true;
+      return val === ctx.ip || ctx.syncRelFromIp(val);
     }
     if (regIdx === 1) {
       const nextSp = ctx.current_operand_stack_base + (val >>> 0);

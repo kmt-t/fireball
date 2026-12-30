@@ -467,7 +467,7 @@ function checkRejectedReplacement(
 
 test("TEST-INTP-83: br_table source width and annotation storage have separate bounds", () => {
   for (const enableRpn of [false, true]) {
-    for (const [n, padded] of [[0, false], [1, false], [127, false], [128, false], [251, false], [251, true],
+    for (const [n, padded] of [[0, false], [0, true], [1, false], [127, false], [128, false], [251, false], [251, true],
       [252, false], [255, false], [256, false]] as const) {
       const count = n < 128 ? [n] : [(n & 127) | 128, n >> 7];
       const fallback = padded ? [0x80, 0] : [0]; // same depth, one more byte
@@ -487,13 +487,23 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       assert.ok(loaded.ok);
       const pool = loaded.value.functions[0]!.annotationPool;
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
-      assert.deepEqual([...pool.slice(start, start + 3)], [table.length, n, 0]);
-      const bytes = 3 + 2 * (n + 1);
+      assert.deepEqual([...pool.slice(start, start + 2)], [n, 0]);
+      const bytes = 2 + 2 * (n + 1);
       assert.equal(pool.length - start, bytes); // both end opcodes consume zero bytes
       const mod = loaded.value;
       const ip = mod.functions[0]!.startPc + 4; // block + local.get
-      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn),
+      const block = mod.blocks[mod.functions[0]!.entryBlockIndex]!;
+      assert.equal(block.endPc, ip + table.length);
+      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn, block.endPc),
         { nextIp: ip + table.length, nextRel: start + bytes, isRpn: false });
+      assert.equal(sys.vsoc.prepareExport("run", [0]), null);
+      const ctx = sys.vsoc.currentExecContext!;
+      ctx.syncRelFromIp(ip);
+      assert.equal(ctx.rel, start);
+      ctx.syncRelFromIp(block.endPc);
+      assert.equal(ctx.rel, start + bytes);
+      assert.equal(ctx.current_block!.headPc, block.endPc);
+      assert.equal(sys.vsoc.resume().kind, "returned");
       for (const index of [0, n - 1, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
       sys.destroy();
     }
@@ -512,7 +522,7 @@ test("TEST-INTP-83: a default-only table carries the function result width", () 
     const sys = createSystem({ mode: "interpreter", enableRpn });
     const loaded = sys.vsoc.load(wasm);
     assert.ok(loaded.ok);
-    assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(-5)], [3, 0, 1, 255, 255]);
+    assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(-4)], [0, 1, 255, 255]);
     assert.deepEqual(sys.vsoc.callExport("run", []), { kind: "returned", values: [42] });
     sys.destroy();
   }

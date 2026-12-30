@@ -140,6 +140,8 @@ sequenceDiagram
 
 ゲストの yield 中は、保存した PC、基本ブロック、注釈位置と未処理の復帰操作を一体として保持する。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) §3 の PC 指定を、レジスタ更新や停止抑止、実行権限の付与に先立って検査する。`DebugControl.yielded_pc_atomic` は拒否時の状態保存と同じ PC での受理を、`Backedge.resume_after_pc_writes` は任意回の PC 書込み要求を挟んでも元のループ先頭を一度だけディスパッチすることを示す。各パケットの応答と再開結果は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-33 で照合する。
 
+PC を変更するときは、現在の関数の範囲と命令境界を共通の注釈走査で検査し、解決に成功してから PC・基本ブロック・注釈位置をまとめて更新する。拒否時の状態保存は TEST-INTP-108 で照合する。
+
 `s`、`c`、ローカルステップで再開するときは、対象の入口呼出しで次の 1 命令だけブレークポイントによる停止を抑止する。命令を実行せずに呼出しが終了しても、次の呼出しでは先頭から停止を判定する。保留中の `c` が対象の失効を検出して `E01` を返す前でも同じとする。
 
 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.stale_skip` と `skip_once` は、別の呼出しへの影響がないことと、同一呼出しでの抑止が一度に限られることを示す。ホスト呼出しからの復帰と停止位置は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-29 で確認する。

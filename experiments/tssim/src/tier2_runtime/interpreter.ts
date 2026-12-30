@@ -268,13 +268,19 @@ for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
 // Sequential handlers consume annotation bytes. Transfers restore the target cursor.
 HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHABLE, "unreachable", 0x0309);
 HANDLER_TABLE[OP.NOP] = (_interp, ctx) => { ctx.ip += 1; return null; };
-HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => {
+const consumeHeader: OpcodeHandler = (_interp, ctx) => {
   const width = ctx.currentFuncBody.annotationPool[ctx.rel++]!;
   ctx.ip += width;
   return null;
 };
-// Loop entry is committed before dispatch, including on a taken backedge.
-HANDLER_TABLE[OP.LOOP] = HANDLER_TABLE[OP.BLOCK]!;
+HANDLER_TABLE[OP.BLOCK] = consumeHeader;
+HANDLER_TABLE[OP.LOOP] = (interp, ctx, opcode) => {
+  // A branch, function entry or stop may already have dispatched this head.
+  const pc = ctx.ip;
+  const outcome = interp.commitSequentialEntry(ctx);
+  if (outcome || ctx.ip !== pc) return outcome; // A resident trace ran.
+  return consumeHeader(interp, ctx, opcode);
+};
 HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   if (popI32Checked(ctx) === 0) {
     return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
@@ -291,7 +297,7 @@ HANDLER_TABLE[OP.ELSE] = (interp, ctx) => {
 HANDLER_TABLE[OP.END] = (interp, ctx) => {
   if (ctx.ip === ctx.currentFuncBody.endPc - 1) return interp.leaveFunction(ctx);
   ctx.ip += 1;
-  return null;
+  return interp.commitSequentialEntry(ctx);
 };
 HANDLER_TABLE[OP.BR] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
@@ -306,10 +312,10 @@ HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const labelCount = p[ctx.rel + 1]!;
+  const labelCount = p[ctx.rel]!;
   const rawIdx = popI32Checked(ctx) >>> 0;
   const clamped = rawIdx < labelCount ? rawIdx : labelCount;
-  return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 3 + clamped * 2), p[ctx.rel + 2]!);
+  return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 2 + clamped * 2), p[ctx.rel + 1]!);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
@@ -750,6 +756,8 @@ export class WasmInterpreter {
         outcome = ctx === root ? this.runOneStep(ctx) : this.stepFast(ctx);
         ctx = activeLeaf(ctx);
       }
+      // Commit a deferred loop entry before exposing a step/limit stop.
+      if (!outcome) outcome = this.commitSequentialEntry(ctx);
       if (!outcome) {
         if (single) return null;
         if (yieldOnStepLimit) {
@@ -802,6 +810,8 @@ export class WasmInterpreter {
   }
 
   private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => DebugAction): HandlerResult {
+    const entry = this.commitSequentialEntry(ctx);
+    if (entry) return entry;
     const pluginAction = beforeFn(ctx);
     if (pluginAction.kind === "pause") {
       ctx.runtime_flags |= FLAG_PAUSE;
@@ -814,20 +824,19 @@ export class WasmInterpreter {
     return this.stepFast(ctx);
   }
 
-  private stepFast(ctx: ExecutionContext): HandlerResult {
-    const outcome = this.executeInstruction(ctx);
-    if (outcome !== null) return outcome;
-    // TEST-INTP-97/106: sequential LOOP entry and END share this boundary check.
-    // Explicit transfers already point inside their destination block.
+  // The only implicit splits are a loop head and the end of a block/if.
+  // At an explicit transfer the cursor is already inside its destination.
+  commitSequentialEntry(ctx: ExecutionContext): HandlerResult {
     const block = ctx.current_block;
     if (!block || ctx.ip !== block.endPc) return null;
-    assert.notEqual(block.nextBlockIndex, BLOCK_INDEX_NONE);
-    return this.enterBlockIndex(ctx, block.nextBlockIndex);
+    const next = successorBlock(ctx);
+    assert.equal(next.headPc, ctx.ip);
+    assert.equal(next.entryRel, ctx.rel);
+    ctx.current_block = next;
+    return this.dispatchBlockRef(ctx, next);
   }
 
-  private executeInstruction(ctx: ExecutionContext): HandlerResult {
-    const body = ctx.currentFuncBody;
-    if (ctx.ip >= body.endPc) return this.trap(ctx, TRAP_UNREACHABLE, `Instruction fetch OOB at pc ${ctx.ip}`);
+  private stepFast(ctx: ExecutionContext): HandlerResult {
     const opcode = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
     if (((OPCODE_ATTR_TABLE[opcode] ?? 0) & OP_ATTR_TRAP) === 0) {
       return this.handlers[opcode]!(this, ctx, opcode);
@@ -863,21 +872,13 @@ export class WasmInterpreter {
     if (act.nextBlockIndex !== undefined && act.nextBlockIndex !== BLOCK_INDEX_NONE) {
       ctx.syncToBlock(act.nextBlockIndex, act.nextPc, act.nextRel);
     } else if (act.nextRel !== undefined) {
+      const block = ctx.current_block;
+      assert.ok(block && block.headPc <= act.nextPc && act.nextPc < block.endPc);
       ctx.ip = act.nextPc;
       ctx.rel = act.nextRel;
     } else {
-      ctx.syncRelFromIp(act.nextPc);
+      assert.ok(ctx.syncRelFromIp(act.nextPc));
     }
-  }
-
-  enterBlockIndex(ctx: ExecutionContext, blockIdx: number): ExecOutcome | null {
-    if (blockIdx === BLOCK_INDEX_NONE) return null;
-    const nextBlock = ctx.current_module_blocks[blockIdx];
-    assert.ok(nextBlock && nextBlock.funcIndex === ctx.func_index, "Invalid block entry");
-    assert.equal(nextBlock.headPc, ctx.ip);
-    assert.equal(nextBlock.entryRel, ctx.rel);
-    ctx.current_block = nextBlock;
-    return this.dispatchBlockRef(ctx, nextBlock);
   }
 
   jumpToBlockIndex(ctx: ExecutionContext, blockIdx: number): ExecOutcome | null {

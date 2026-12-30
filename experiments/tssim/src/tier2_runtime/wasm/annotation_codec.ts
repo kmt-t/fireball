@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { BLOCK_INDEX_NONE } from "../plugin.ts";
 import { ByteCursor, WasmDecodeError, WasmRepresentationError } from "./leb128.ts";
 import { NUMERIC_STACK_EFFECT, OP, VALTYPE_F64, VALTYPE_I64, type ValType } from "./opcodes.ts";
@@ -18,7 +19,7 @@ import {
 
 /**
  * Single flat 8-bit little-endian annotation stream codec (Plan B):
- * - Plain layouts are fixed except for the br_table vector (u8 width, u8 count, u8 result words, then count + 1 u16 targets).
+ * - Plain layouts are fixed except for the br_table vector (u8 count, u8 result words, then count + 1 u16 targets).
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
@@ -38,6 +39,7 @@ export interface RawBuildOp extends RpnOpDescriptor {
 }
 
 export interface EncodedBlockRef {
+  readonly endPc: number;
   readonly headPc: number;
   entryRel: number;
   loopEndPc: number;
@@ -146,7 +148,6 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
     // The source width is already checked. At most 251 non-default arms fit.
     const count = edges.length - 1;
     const words = edges[count]!.resultWords; // default is present even for count zero
-    w.u8(op.width);
     w.u8(count);
     writeResultWords(w, words);
     for (const edge of edges) {
@@ -335,7 +336,8 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
 })();
 
 /**
- * Advance `(ip, rel)` forward across one fixed-layout plain instruction OR one headerless inline RPN.
+ * Scan one instruction or inline RPN expression in source order. Only a
+ * scanner excluding br_table may pass null for the exclusive block end.
  */
 export function stepAnnotationCursor(
   codeBytes: Uint8Array,
@@ -344,6 +346,7 @@ export function stepAnnotationCursor(
   ip: number,
   rel: number,
   enableRpn: boolean,
+  blockEndPc: number | null,
 ): { readonly nextIp: number; readonly nextRel: number; readonly isRpn: boolean } {
   const op = codeBytes[codeOff + ip]!;
   if (enableRpn && HEADERLESS_RPN_MASK[op] === 1) {
@@ -360,7 +363,8 @@ export function stepAnnotationCursor(
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
   if (op === OP.BR_TABLE) {
-    return { nextIp: ip + pool[rel]!, nextRel: rel + 3 + (pool[rel + 1]! + 1) * 2, isRpn: false };
+    assert.ok(blockEndPc !== null && blockEndPc > ip, "br_table requires its block end");
+    return { nextIp: blockEndPc, nextRel: rel + 2 + (pool[rel]! + 1) * 2, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };
 }
@@ -388,7 +392,8 @@ export function resolveBlockAndRelForPc(
   funcEndPc: number,
   startBlockIdx: number,
   enableRpn: boolean,
-): { readonly blockIdx: number; readonly rel: number } {
+): { readonly blockIdx: number; readonly rel: number } | null {
+  if (targetPc < funcStartPc || targetPc >= funcEndPc) return null;
   let chosen = startBlockIdx;
   for (let i = startBlockIdx; i < blocks.length; i += 1) {
     const blk = blocks[i]!;
@@ -398,13 +403,13 @@ export function resolveBlockAndRelForPc(
   }
   let ip = blocks[chosen]!.headPc;
   let rel = blocks[chosen]!.entryRel;
-  while (ip < targetPc && rel < pool.byteLength) {
-    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn);
+  while (ip < targetPc && rel <= pool.byteLength) {
+    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn, blocks[chosen]!.endPc);
     if (next.nextIp <= ip) break;
     ip = next.nextIp;
     rel = next.nextRel;
   }
-  return { blockIdx: chosen, rel };
+  return ip === targetPc ? { blockIdx: chosen, rel } : null;
 }
 
 export function isEligibleRpnOpcode(op: number, imm0: number): boolean {

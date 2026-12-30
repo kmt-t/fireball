@@ -201,6 +201,28 @@ function registers(...words: number[]): string {
   return bytes.toString("hex");
 }
 
+test("TEST-INTP-108: debug PC writes must land on an instruction in the current body", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(42).op(OP.DROP).op(OP.NOP).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("run"), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  const send = rspSender(sys);
+  send("?");
+  const saved = [ctx.ip, ctx.rel, ctx.current_block];
+  for (const command of ["P0=04000000", "P0=02000000", "s8", "c8", "G" + registers(4)]) {
+    send(command, "E01");
+    assert.deepEqual([ctx.ip, ctx.rel, ctx.current_block], saved);
+  }
+  send("P0=07000000", "OK"); // final end after a zero-annotation nop
+  send("c", "W00");
+  sys.destroy();
+});
+
 test("TEST-DBG-01/02/10: each step exposes the next Code payload PC and operand stack", () => {
   const sys = createSystem({ mode: "debug" });
   const wasm = emitWasmModule({

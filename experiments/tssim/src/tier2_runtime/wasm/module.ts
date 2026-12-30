@@ -577,6 +577,9 @@ function analyzeFunctionBody(
       case OP.END: {
         const top = frames.pop();
         if (!top) throw new WasmDecodeError(`Unexpected END at code pc ${pc}`);
+        if (top.kind === "func" && cursor.offset !== endPc) {
+          throw new WasmDecodeError("Trailing bytes after function end", pc);
+        }
         const afterRel = rel + 1;
         if (top.kind === "loop") {
           const loopBlk = moduleBlocks[top.loopBlockIndex]!;
@@ -658,11 +661,10 @@ function analyzeFunctionBody(
         popW(valTypeWords(globals[imm0]?.valType ?? 0x7f));
         break;
       case OP.MEMORY_SIZE:
-        imm0 = cursor.readU32();
-        pushW(1);
-        break;
       case OP.MEMORY_GROW:
-        imm0 = cursor.readU32();
+        // The single-memory handlers advance by exactly two bytes.
+        if (cursor.readU8() !== 0) throw new WasmDecodeError("Expected zero memory immediate", pc);
+        if (opcode === OP.MEMORY_SIZE) pushW(1);
         break;
       case OP.I32_CONST:
         imm0 = cursor.readI32();

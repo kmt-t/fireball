@@ -45,7 +45,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は元命令幅を省き、通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -235,13 +235,13 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 - `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字の遷移先番号、それ以外は末尾の default を選ぶ。選んだ番号とヘッダの保持語数で通常の分岐と同じ復元処理を行う。各枝の深さと復元基点は異なってよい。
 - 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 
-`block` と `loop` は共通のハンドラで注釈から元命令幅を読み、PC をその幅だけ、注釈位置を 1 バイト進める。ハンドラは現在のブロック参照とオペランド列を維持する。
+`block` と `loop` は注釈の消費処理を共有する。元命令幅だけ PC を、1 バイトだけ注釈位置を進め、ブロック参照とオペランド列を維持する。`block` では入口を判定しない。
 
-`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、通常の逐次実行と同じ境界判定を行う。現在の基本ブロックの終端に達したときだけ `next_block_index` へ移る。ブロック内の `loop` 末尾では直後の命令を実行する。
+`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、その場で基本ブロックの終端を判定する。現在の基本ブロックの終端に達したときだけ `next_block_index` へ移る。ブロック内の `loop` 末尾では直後の命令を実行する。
 
 `else` は真側の末尾で実行する。現在のブロックの `next_block_index` から対応する `end` 直後のブロックを引き、オペランド列を保ったまま PC・注釈位置・ブロック参照をその入口に切り替える。逐次進入時の PC・注釈位置の加算は行わない。偽側の注釈が空なら、PC が飛んでも注釈位置は変わらない。
 
-逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
+逐次実行で `loop` 入口に達した場合、PC と注釈位置が次のブロックを指したまま、ブロック参照の更新を `loop` の注釈消費直前まで遅らせる。単一ステップ終了、命令数上限、デバッグフックが先に来れば、その時点で状態を公開する前に確定する。PC が現在のブロックの終端に一致するときだけ、通常継続先の先頭 PC と注釈位置の一致を確認して参照を更新し、JIT の観測・実行を一度行う。JIT が停止または別の PC へ移った場合は元の注釈を消費しない。関数入口や分岐で進入済みの場合は重複して処理しない。逐次進入は後方辺に数えない。
 
 結果語はスタック頂点から復元先の基点へ、語順とビット列を保って引き継ぐ。分岐では現在の関数のオペランド基点に上記の語数を加えた位置、ゲスト関数から呼出し元への復帰では呼出し先のオペランド基点を復元先とする（{StaticBranchResultPreserve}）。 <!-- definition: {StaticBranchResultPreserve} -->
 <!-- traceability: {SharedOperandStack} TEST-INTP-102 -->
@@ -480,6 +480,8 @@ sequenceDiagram
 <!-- traceability: {META_RecoveryStrategy} {COOS_Deterministic} {JIT_BackedgeYield} {StaticControlAnnotation} -->
 通常構成の `run_step` は初回の入口または中断時の継続を起動し、CPS が終了したときに実行結果を返す。各命令のハンドラが次の処理へ直接継続する。
 
+通常構成では命令取得ごとの関数終端検査と命令完了ごとの基本ブロック終端検査を行わない。Loader が確定した命令列を変更せず、各ハンドラは復号済みの単位（RPN では融合列）をちょうど消費する。関数末尾の `end` は復帰するため、その次を取得しない。逐次実行の境界は §3.3 の `loop` と `end` で扱う。明示的な遷移は解決済み入口を使う。JIT からの途中復帰では指定ブロック内に PC があることを確認し、デバッガからの PC 変更では現在の関数内で命令境界と注釈位置を解決する。
+
 関数入口、分岐、逐次到達、関数復帰、未連結トレースからの到達には共通の基本ブロック進入処理を使う。遷移元が確定したブロックの先頭で JIT 参照を一度判定する。ブロック途中からの再開や JIT 内の直接チェインではこの判定を行わない。
 
 | 場面 | 通常構成での処理 |
@@ -607,9 +609,11 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 `Branch.else_successor` は、Loader が対応する `end` 直後の空でないブロックを通常継続先に設定したとき、`else` の実行とそのブロックへの直接遷移で PC・注釈位置・オペランド列が一致し、直後の境界検査で再進入しないことを示す。TEST-INTP-107 で入れ子の対応と JIT の出口を照合する。
 
-`Branch.endStep` は通常の境界判定 `sequentialEntry` を使う。`end_inside` は基本ブロック内で PC だけが進むこと、`end_boundary` は正しく解決された通常継続先への直接遷移と逐次実行の一致、`end_function` は関数復帰処理への引渡しを示す。TEST-INTP-106 で空の注釈プール、連続する `end` と JIT の出口を照合する。
+`Branch.endStep` は逐次進入の判定 `sequentialEntry` を使う。`end_inside` は基本ブロック内で PC だけが進むこと、`end_boundary` は正しく解決された通常継続先への直接遷移と逐次実行の一致、`end_function` は関数復帰処理への引渡しを示す。TEST-INTP-106 で空の注釈プール、連続する `end` と JIT の出口を照合する。
 
-`Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で、共通ハンドラの注釈消費と後方辺での復元は `TEST-INTP-104` で照合する。
+`Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で、共通処理での注釈消費と後方辺での復元は `TEST-INTP-104` で照合する。
+
+`Branch.fetch_before_end`、`fetch_after_unit`、`fetch_final_end` は、復号済みの幅列と末尾 1 バイトの `end` を前提に、任意の接頭列の消費後も取得位置が関数終端未満で、全幅の消費後には末尾の `end` を指すことを示す。`interior_no_dispatch` はブロック内部で進入処理を省けることを示す。バイナリの受理条件は TEST-LOAD-64、終端参照回数とデバッガの PC 検査は TEST-INTP-108 で照合する。
 
 #### 7.1.3 実行境界と割り込み分離
 <!-- traceability: {OperandSpSyncBoundary} {Interpreter_LazyJITSwitch} -->

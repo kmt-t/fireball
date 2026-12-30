@@ -1297,7 +1297,7 @@ theorem roundtrip (width : Nat) :
 theorem table_bound (n countBytes depths : Nat)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : encode (1 + countBytes + depths) ≠ none) :
-    n ≤ 251 ∧ 3 + 2 * (n + 1) ≤ 507 := by
+    n ≤ 251 ∧ 2 + 2 * (n + 1) ≤ 506 := by
   unfold encode at fits
   split at fits <;> simp at fits <;> omega
 
@@ -1461,14 +1461,14 @@ def slot (count : Nat) (index : BitVec 32) : Nat :=
 
 /-- TEST-INTP-83. Source-width admission suffices to narrow the number
     of non-default arms. The selected two-byte target, including the
-    default for out-of-range indices, fits the three-byte header layout. -/
+    default for out-of-range indices, fits the two-byte header layout. -/
 theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : AnnotationWidth.encode (1 + countBytes + depths) ≠ none) :
     let count := (BitVec.ofNat 8 n).toNat
     count = n ∧ slot count index = slot n index ∧
-    3 + 2 * slot count index + 2 ≤ 3 + 2 * (n + 1) ∧
-    3 + 2 * (n + 1) ≤ 507 := by
+    2 + 2 * slot count index + 2 ≤ 2 + 2 * (n + 1) ∧
+    2 + 2 * (n + 1) ≤ 506 := by
   obtain ⟨bound, size⟩ := AnnotationWidth.table_bound n countBytes depths large labels fits
   have exactCount : (BitVec.ofNat 8 n).toNat = n := by
     rw [BitVec.toNat_ofNat]
@@ -1478,6 +1478,26 @@ theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
   refine ⟨rfl, rfl, ?_, size⟩
   unfold slot
   split <;> omega
+
+/-- A linear scan skips the complete terminal instruction, not its chosen target.
+    The table stores only the count and result width before the targets. -/
+def scanTable (source : Block) (rel : Nat) (count : BitVec 8) : Nat × Nat :=
+  (source.endPc, rel + 2 + 2 * (count.toNat + 1))
+
+/-- TEST-INTP-83. The loader splits at the end of the decoded instruction,
+    including any non-minimal LEBs. No encoded source width is read at scan time. -/
+theorem table_cursor (source : Block) (pc rel n countBytes depths : Nat)
+    (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
+    (fits : AnnotationWidth.encode (1 + countBytes + depths) ≠ none)
+    (terminal : source.endPc = pc + (1 + countBytes + depths)) :
+    scanTable source rel (BitVec.ofNat 8 n) =
+      (pc + (1 + countBytes + depths), rel + (2 + 2 * (n + 1))) ∧
+    pc < source.endPc ∧ source.endPc ≤ pc + 255 := by
+  have count := (table_layout n countBytes depths 0 large labels fits).1
+  unfold scanTable
+  rw [count]
+  unfold AnnotationWidth.encode at fits
+  split at fits <;> simp at fits <;> simp only [Prod.mk.injEq] <;> omega
 
 -- Only the target survives per arm. The outer Option distinguishes an
 -- unresolved depth from a resolved function return (some none).
@@ -1578,7 +1598,28 @@ theorem table_default_return (blocks : List Block) (inner : List Label)
   rw [h]
   rfl
 
-/-- TEST-INTP-97. After a successful instruction, record the blocks passed
+/-- TEST-INTP-108. A loader-accepted decoded body consists of execution
+    units followed by the one-byte function end. A fused unit counts once.
+    Before fetching, the prefix consists of complete units only. -/
+def fetchPc (start : Nat) (done : List Nat) := start + done.sum
+
+def bodyLimit (start : Nat) (units : List Nat) := start + units.sum + 1
+
+theorem fetch_before_end (start : Nat) (done suffix : List Nat) :
+    fetchPc start done < bodyLimit start (done ++ suffix) := by
+  simp [fetchPc, bodyLimit, List.sum_append, Nat.add_assoc]
+
+/-- Advancing a decoded unit preserves the fetch bound including when
+    the only remaining instruction is the final end. -/
+theorem fetch_after_unit (start width : Nat) (done suffix : List Nat) :
+    fetchPc start done + width = fetchPc start (done ++ [width]) ∧
+    fetchPc start done + width < bodyLimit start (done ++ width :: suffix) := by
+  simp [fetchPc, bodyLimit, List.sum_append, Nat.add_assoc]
+
+theorem fetch_final_end (start : Nat) (units : List Nat) :
+    fetchPc start units + 1 = bodyLimit start units := rfl
+
+/-- TEST-INTP-97. At a loop, end or observation boundary, record the blocks passed
     to dispatch, before any trace executes or a step limit suspends the guest. -/
 def sequentialEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List Nat) := do
   let source ← blocks[s.blockIndex]?
@@ -1586,6 +1627,13 @@ def sequentialEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List 
   let next ← blocks[source.nextBlockIndex]?
   guard (next.headPc == s.pc && next.entryRel == s.rel)
   return ({ s with blockIndex := source.nextBlockIndex }, [source.nextBlockIndex])
+
+/-- Omitting the boundary check on an interior instruction leaves the
+    same state and dispatch history. Only a loop can split a straight run. -/
+theorem interior_no_dispatch (blocks : List Block) (s : Cursor) (source : Block)
+    (current : blocks[s.blockIndex]? = some source) (inside : s.pc < source.endPc) :
+    sequentialEntry blocks s = some (s, []) := by
+  simp [sequentialEntry, current, Nat.ne_of_lt inside]
 
 /-- Sequential arrival changes only the block reference. A cursor already
     positioned by a branch or a previous dispatch issues no second dispatch. -/

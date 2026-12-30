@@ -480,6 +480,30 @@ test("TEST-INTP-96: untaken br_if commits the fallthrough block before a step-li
   }
 });
 
+test("TEST-INTP-108: straight-line execution never polls the block or function end", () => {
+  for (const enableRpn of [false, true]) for (const count of [0, 1, 1000]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    const body = Array<number>(count).fill(OP.NOP);
+    assert.ok(v.load(emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body }],
+    })).ok);
+    assert.equal(v.prepareExport("run"), null);
+    const ctx = v.currentExecContext!;
+    const block = ctx.current_block!;
+    const fn = ctx.currentFuncBody;
+    const blockEnd = block.endPc, functionEnd = fn.endPc;
+    let blocks = 0, functions = 0;
+    Object.defineProperty(block, "endPc", { get: () => { blocks++; return blockEnd; } });
+    Object.defineProperty(fn, "endPc", { get: () => { functions++; return functionEnd; } });
+    assert.deepEqual(v.resume(), { kind: "returned", values: [] });
+    assert.equal(blocks, 0);
+    assert.equal(functions, 1); // only the final end handler
+    sys.destroy();
+  }
+});
+
 test("TEST-INTP-97: sequential loop entry is committed before stopping at the loop opcode", () => {
   for (const enableRpn of [false, true]) for (const stop of ["step", "limit"]) {
     const body = new CodeBuilder().i32Const(40).i32Const(2).op(OP.I32_ADD);

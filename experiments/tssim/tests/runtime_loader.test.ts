@@ -16,6 +16,28 @@ const signature = { params: [], results: [VALTYPE_I32] } as const;
 const constant = (exportName: string, value: number) =>
   ({ typeIndex: 0, locals: [], exportName, body: new CodeBuilder().i32Const(value).bytes });
 
+test("TEST-LOAD-64: fetch relies on the final function end and fixed memory instruction widths", () => {
+  const emit = (body: number[]) => emitWasmModule({
+    types: [{ params: [], results: [] }], memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], body }],
+  });
+  const trailing = emit([OP.END]);
+  trailing[trailing.length - 1] = OP.NOP; // balanced frames, but the function has already ended
+  const missing = emit([]);
+  missing[missing.length - 1] = OP.NOP;
+  const invalid = [trailing, missing];
+  for (const op of [OP.MEMORY_SIZE, OP.MEMORY_GROW]) {
+    const args = op === OP.MEMORY_GROW ? [OP.I32_CONST, 0] : [];
+    assert.ok(loadWasmModule(emit([...args, op, 0, OP.DROP])).ok);
+    for (const immediate of [[1], [0x80, 0]]) invalid.push(emit([...args, op, ...immediate, OP.DROP]));
+  }
+  for (const wasm of invalid) {
+    const loaded = loadWasmModule(wasm);
+    assert.ok(!loaded.ok);
+    assert.equal(loaded.error.code, "invalid_wasm_binary");
+  }
+});
+
 test("TEST-LOAD-01..07/52/53: malformed input restores a nonempty arena before reuse", () => {
   const arena = new BumpArena(2048);
   const first = loadWasmModule(Buffer.from(header, "hex"), arena);

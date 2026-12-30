@@ -1124,6 +1124,36 @@ test("JIT separates bodyBytes from module bytes on identical-local ops", () => {
   assert.ok(jit.jit!.stats.bodyBytesTotal < jit.jit!.stats.codeBytesTotal);
 });
 
+test("TEST-INTP-83: a loop trace cannot supply the block end for a terminal br_table", () => {
+  const body = new CodeBuilder().loop().block().localGet(0);
+  const offset = body.bytes.length;
+  body.op(OP.BR_TABLE).raw([0, 0x80, 0]).end().op(OP.NOP).end().i32Const(42);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const mod = loaded.value;
+    const block = mod.blocks[mod.functions[0]!.entryBlockIndex]!;
+    assert.ok(block.endPc < block.loopEndPc);
+    const trace = compileLoopTrace(mod, block, 0, 64, 1, sys.jit!.commonCode!, { enableRpn });
+    assert.ok(!trace.ok);
+    assert.equal(trace.error, "unsupported_opcode");
+    const plan = planBasicBlockTrace(mod, block, enableRpn, true);
+    assert.ok(plan);
+    assert.equal(plan.exitKind, 2);
+    assert.equal(plan.pendingPc, block.headPc + offset);
+    assert.equal(plan.pendingRel, 2 + (enableRpn ? 4 : 3));
+    for (const x of [0, -1, 1, 2]) {
+      assert.deepEqual(sys.vsoc.callExport("run", [x]), { kind: "returned", values: [42] });
+    }
+    sys.destroy();
+  }
+});
+
 test("JIT spills mixed-type args for terminal call/br_table (entry prefix consumption delegated to Interpreter)", () => {
   // Helper callee: (i32, i64, f32, f64) -> i32
   // Caller block computes mixed args and invokes `call 0` (exitKind=2 with spillWordCount=6),

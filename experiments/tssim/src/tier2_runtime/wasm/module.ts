@@ -82,7 +82,7 @@ export interface BasicBlock {
   loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
   loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
   loopExitBlockIndex: number; // block containing the instruction after loop END
-  jitCacheReference: number; // u8: 0xfe unobserved, 0xff observed, 0..0xfd resident slot
+  jitCacheReference: number; // u8: slot, countdown, disabled or queued (plugin.ts)
 }
 
 export interface FunctionBody {

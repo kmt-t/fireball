@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は整数定数の注釈（課題 22）と局所積和（課題 23）まで対応済み。浮動小数点定数の ROM 参照（課題 24）も対応済み。メモリオフセットの 3 形式（課題 25）まで対応済み。`br` / `br_if` の注釈（課題 26）も対応済み。次は `call` / `call_indirect` の注釈から再開する。ラウンド1は残りの命令別注釈レコード、RPN、JIT の順で読み合わせ、Python 概念コードの移行を完了する。
+**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。次は課題 45 の履歴リングと遅延コンパイル。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -72,8 +72,28 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 36 対応済み | 飽和変換で始まる式も同じ基本ブロック内で前後の式と連結 | FORMAL-INTP-39、TEST-RPN-16、TEST-JITC-77。既存の継続ビットと JIT 走査を利用 |
 | 37 対応済み | 基本ブロックを語数で解析し、注釈を再走査してコードを生成。型列は WASM バックエンドで退避時に導出 | TEST-JITC-78、TEST-JITC-79。Tier2.StackEffect と Tier3.TraceAnalysis で合成則と出口の範囲を検証 |
 | 38 対応済み | 操作・本体・再配置・プールの上界を生成形式ごとに集計。既存の 64 枠は操作件数に適用 | Tier3.TraceResources、TEST-JITC-80、TEST-JITC-81。Native 個別上界はステンシル確定後に照合 |
+| 39 対応済み | 1 面の配置バイト数と記述枠数からキャッシュ全体の容量を導出。生成失敗時は退役しない | `b42ca3d9`、`TraceResources.placement_bound`、`BankCapacity`、TEST-JITR-139〜TEST-JITR-141 |
+| 40 対応済み | 被チェイン逆引きを接続先の面ごとの固定長配列に変更。両出口で上限を共有し、既定で計 99 B | `89768487`、`Inbound`、TEST-JITR-142〜TEST-JITR-144 |
+| 41 対応済み | Code セクション内のカード番号と最小枚数を共通化し、候補マスクを失敗抑止に再利用 | `a75655d0`、`CardLayout`、TEST-JITR-145〜TEST-JITR-147、TEST-JITR-14。関連 TS 試験 203 件合格 |
 
-**観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
+**以前の分岐試験の観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
+
+### 課題 42〜44 対応済み（2026-12-31）
+
+課題 41 のカード表と減衰処理を廃止した。適格性、昇格までの残り回数、要求中、常駐、失敗時の観測抑止を既存の 1 バイトに収める。履歴分析からの重複登録も廃止した。[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`BlockRef`、TEST-JITR-145〜TEST-JITR-147 を参照する。旧エイジング専用の 5 試験は対象機構とともに廃止した。
+
+### ラウンド1の残課題
+
+以下は読み合わせの予定。課題 45 以降の修正方針は各レビューで決める。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
+
+| 番号 | 対象 | 確認点 |
+| --- | --- | --- |
+| 45 | 履歴と遅延コンパイル | 常時計数との重複、履歴を消費する時点、分析用メモリを確認する |
+| 46 | 失敗と再試行 | 候補除外、退役、明示的な破棄、再観測の遷移を照合する |
+| 47 | チェインと Interpreter 復帰 | 両出口、途中復帰、中断と再開で PC・注釈位置・スタックと計数が一致するかを確認する |
+| 48 | 資源上界の合成 | 常駐量と作業領域の寿命を区別し、JIT 全体の RAM と処理量を構成値から導出する |
+
+課題 48 の後に下記の D1〜D3 を現行の実装で再判定し、Python の残り 3 ファイルの移行を終えてラウンド2に入る案とする。重複定理、不要な仮定、上位の主張に接続しない定理も分類対象とする。ベンチマークと Core Spec の再確認は [backlog_list.md](docs/plans/backlog_list.md) の検証作業として区別する。Native のステンシル寸法、製品 ABI と実機性能は製品実装時に確認する。
 
 ### Python 概念コードの移行候補
 

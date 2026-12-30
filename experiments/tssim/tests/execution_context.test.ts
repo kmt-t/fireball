@@ -12,7 +12,7 @@ import {
   TRAP_UNREACHABLE,
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
-import { JIT_REF_OBSERVED, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
+import { JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { encodeFunctionAnnotations, slotLayout, stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
@@ -748,7 +748,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
   assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0, undefined), { ok: true, value: 0 });
 });
 
-test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff (attach) -> slot -> 0xff on eviction", () => {
+test("BasicBlock.jitCacheReference transitions 0xfe -> 73 (attach) -> slot -> 73 on eviction", () => {
   const wasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     functions: [
@@ -777,23 +777,23 @@ test("BasicBlock.jitCacheReference transitions 0xfe -> 0xff (attach) -> slot -> 
     JIT_REF_UNOBSERVED,
   );
 
-  // With JIT plugin attached, attachModule syncs candidate loop blocks to 0xff (OBSERVED)
+  // With JIT plugin attached, attachModule sets the countdown to 72 + 2 - 1
   const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
   const entryBlock = loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!;
-  assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
+  assert.equal(entryBlock.jitCacheReference, 73);
 
   // First call compiles to resident slot < 0xfe
   assert.deepEqual(sys.vsoc.callExport("sum", [3]), { kind: "returned", values: [6] });
-  assert.ok(entryBlock.jitCacheReference < JIT_REF_UNOBSERVED);
+  assert.ok(entryBlock.jitCacheReference < 72);
 
-  // Rotating 3 times evicts the bank holding our trace and immediately resets to 0xff (OBSERVED)
+  // Rotating 3 times evicts the bank holding our trace and restores its initial countdown
   const cache = sys.jit!.codeCache!;
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
-  assert.equal(entryBlock.jitCacheReference, JIT_REF_OBSERVED);
+  assert.equal(entryBlock.jitCacheReference, 73);
 });
 
 test("Four named modules reuse one runtime stack set", () => {

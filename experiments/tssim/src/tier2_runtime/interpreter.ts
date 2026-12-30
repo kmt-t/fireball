@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import type { RecoveryStrategy } from "../tier1_core/types.ts";
+import { jitSlotCapacity, type RecoveryStrategy } from "../tier1_core/types.ts";
 import {
   activeLeaf,
   ExecutionContext,
@@ -49,7 +49,6 @@ import {
 } from "./observability.ts";
 import {
   BLOCK_INDEX_NONE,
-  JIT_REF_OBSERVED,
   JIT_REF_UNOBSERVED,
   NOOP_EXECUTION_PLUGIN,
   type DebugAction,
@@ -611,6 +610,7 @@ function bindHandlers(config: SystemConfig, enableRpn: boolean): readonly Opcode
 }
 
 export class WasmInterpreter {
+  private readonly jitSlots: number;
   readonly config: SystemConfig;
   readonly hostCalls: HostCallBridge;
   readonly events: RuntimeEventSink;
@@ -641,6 +641,7 @@ export class WasmInterpreter {
   ) {
     this.logger = logger;
     this.config = config;
+    this.jitSlots = jitSlotCapacity(config.jitNumBuffers, config.jitBankEntryCapacity);
     this.hostCalls = hostCalls;
     this.events = events;
     this.plugin = plugin;
@@ -937,10 +938,10 @@ export class WasmInterpreter {
     if (ctx.moduleCaller) return null;
     for (;;) {
       const ref = block.jitCacheReference;
-      if (ref === JIT_REF_UNOBSERVED) return null;
-      const act = ref === JIT_REF_OBSERVED
-        ? this.plugin.onObserveBlock?.(ctx, block)
-        : this.plugin.onEnterTrace?.(ctx, ref);
+      if (ref >= JIT_REF_UNOBSERVED) return null;
+      const act = ref < this.jitSlots
+        ? this.plugin.onEnterTrace?.(ctx, ref)
+        : this.plugin.onObserveBlock?.(ctx, block);
       if (!act || act.kind === "continue") return null;
       if (act.kind !== "block") return this.applyPluginBoundary(ctx, act);
       // TEST-INTP-101: only a resolved block head can request a new entry.

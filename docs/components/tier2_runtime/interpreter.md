@@ -382,10 +382,10 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - JITは専用RETURN sentinelを生成しない。
   - 同一コンテキスト内の復帰では、return ハンドラが呼ぶ Runtime API が呼出し元の記述子をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
-- **Hotspot検知と JIT 候補ビットマップ（`JIT_CandidateBitmap`）**:
-  - JIT 拡張有効時は、判定点で現在のブロック参照から得るブロック番号と開始 PC を JIT 拡張の観測入口へ通知し、候補マスク外のブロックは追跡を省略する。
-  - 履歴の記録・分析・コンパイル要求は Tier 3 JIT 拡張内部（yield / Runtime API / trap / 完了境界）で完結し、JIT trace/chain 実行中は記録しない。
-  - Interpreter や vSoC は JIT キャッシュ・候補マスク・キューを直接参照しない。
+- **基本ブロック単位の JIT 昇格**
+  - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の 1 バイト参照を読む。計数中だけ観測入口を呼び、要求中と観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
+  - 履歴とコンパイル要求は Tier 3 が所有する。trace 内部は観測しない。
+  - Interpreter や vSoC は JIT キャッシュ・キューを直接参照しない。
 - **LOOP 後方辺による協調 yield（ADR-INTERP-01、02）**:
   - Interpreter と JIT は同じ実行コンテキストの後方辺回数を更新する。しきい値到達時の停止位置と再開手順は §7.1.3 に従う。
   - 明示的な yield、ホスト境界、trap、トップレベルの完了は、しきい値に達する前でも処理する。`run_step` が返した終了理由を RuntimeEngine が System に伝える。

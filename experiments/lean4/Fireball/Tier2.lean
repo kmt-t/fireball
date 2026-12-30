@@ -2379,12 +2379,12 @@ inductive Action where
   | trace (slot : UInt8)
   | publish (reason : Exit)
 
-def select : Destination → Action
+def select (slots : Nat) : Destination → Action
   | .opcode => .interpret
   | .head ref =>
-    if ref == 0xfe then .interpret
-    else if ref == 0xff then .observe
-    else .trace ref
+    if ref.toNat ≥ 254 then .interpret
+    else if ref.toNat < slots then .trace ref
+    else .observe
   | .boundary reason => .publish reason
 
 -- The shared stack holds the words. Its depth models sp relative to the base.
@@ -2403,31 +2403,31 @@ def synchronize (eager : Bool) (old : Saved) (next : Cursor) : Action → Saved
   | .interpret => if eager then save next else old
   | _ => save next
 
-def step (eager : Bool) (saved : Saved) (next : Cursor) (dest : Destination) :
+def step (slots : Nat) (eager : Bool) (saved : Saved) (next : Cursor) (dest : Destination) :
     Saved × List Event :=
-  let action := select dest
+  let action := select slots dest
   let snapshot := synchronize eager saved next action
   let events := match action with
     | .interpret => []
     | _ => [(action, next.blockIndex, snapshot)]
   (snapshot, events)
 
-def run (eager : Bool) (live : Cursor) (saved : Saved) :
+def run (slots : Nat) (eager : Bool) (live : Cursor) (saved : Saved) :
     List Transfer → Cursor × Saved × List Event
   | [] => (live, save live, [])
   | move :: rest =>
     let (next, dest) := move live
-    let (sync, events) := step eager saved next dest
+    let (sync, events) := step slots eager saved next dest
     match dest with
     | .boundary _ => (next, sync, events)
     | _ =>
-      let (last, finalState, later) := run eager next sync rest
+      let (last, finalState, later) := run slots eager next sync rest
       (last, finalState, events ++ later)
 
 /-- For any finite path, observers and the final boundary see the same
     state as with a write after every transfer, even with stale saved fields. -/
-theorem deferred_sync (moves : List Transfer) (live : Cursor) (old fresh : Saved) :
-    run false live old moves = run true live fresh moves := by
+theorem deferred_sync (slots : Nat) (moves : List Transfer) (live : Cursor) (old fresh : Saved) :
+    run slots false live old moves = run slots true live fresh moves := by
   induction moves generalizing live old fresh with
   | nil => rfl
   | cons move rest ih =>
@@ -2438,37 +2438,37 @@ theorem deferred_sync (moves : List Transfer) (live : Cursor) (old fresh : Saved
       | boundary reason => simp [step, synchronize, select]
       | opcode => exact ih next old (save next)
       | head ref =>
-        rw [ih next _ (step true fresh next (.head ref)).1]
-        cases hs : select (.head ref) <;> simp [step, synchronize, hs]
+        rw [ih next _ (step slots true fresh next (.head ref)).1]
+        cases hs : select slots (.head ref) <;> simp [step, synchronize, hs]
 
 /-- TEST-INTP-01. A continuing handler passes the entire live cursor to
     its successor even when the saved ip/sp/rel are stale. -/
-theorem pass_live (move : Transfer) (live next : Cursor) (old : Saved)
+theorem pass_live (slots : Nat) (move : Transfer) (live next : Cursor) (old : Saved)
     (rest : List Transfer) (go : move live = (next, .opcode)) :
-    run false live old (move :: rest) = run false next old rest := by
+    run slots false live old (move :: rest) = run slots false next old rest := by
   simp [run, go, step, select, synchronize]
 
 /-- A stop publishes exactly the supplied position and reason, once. -/
-theorem stop_once (eager : Bool) (move : Transfer) (live next : Cursor)
+theorem stop_once (slots : Nat) (eager : Bool) (move : Transfer) (live next : Cursor)
     (old : Saved) (reason : Exit) (rest : List Transfer)
     (stop : move live = (next, .boundary reason)) :
-    run eager live old (move :: rest) =
+    run slots eager live old (move :: rest) =
       (next, save next, [(.publish reason, next.blockIndex, save next)]) := by
   simp [run, stop, step, select, synchronize]
 
 /-- Prefix effects remain visible. No suffix of the same chain can
     overwrite the first exit, even if an earlier handler already stopped. -/
-theorem stop_suffix (eager : Bool) (live : Cursor) (old : Saved)
+theorem stop_suffix (slots : Nat) (eager : Bool) (live : Cursor) (old : Saved)
     (before suffix : List Transfer) (stop : Transfer)
     (ends : ∀ c, ∃ reason, (stop c).2 = .boundary reason) :
-    run eager live old (before ++ stop :: suffix) =
-      run eager live old (before ++ [stop]) := by
+    run slots eager live old (before ++ stop :: suffix) =
+      run slots eager live old (before ++ [stop]) := by
   induction before generalizing live old with
   | nil =>
     obtain ⟨reason, h⟩ := ends live
     have hit : stop live = ((stop live).1, .boundary reason) := by rw [← h]
-    exact (stop_once eager stop live _ old reason suffix hit).trans
-      (stop_once eager stop live _ old reason [] hit).symm
+    exact (stop_once slots eager stop live _ old reason suffix hit).trans
+      (stop_once slots eager stop live _ old reason [] hit).symm
   | cons move before ih =>
     simp only [List.cons_append, run]
     cases move live with
@@ -2476,31 +2476,33 @@ theorem stop_suffix (eager : Bool) (live : Cursor) (old : Saved)
 
 /-- No second block selection or snapshot for a pending opcode or an
     unobserved head. An observed head publishes the destination exactly once. -/
-theorem local_continuation (old : Saved) (next : Cursor) :
-    step false old next .opcode = (old, []) ∧
-    step false old next (.head 0xfe) = (old, []) ∧
-    step false old next (.head 0xff) =
+theorem local_continuation (slots : Nat) (ref : UInt8)
+    (counting : slots ≤ ref.toNat) (active : ref.toNat < 254) (old : Saved) (next : Cursor) :
+    step slots false old next .opcode = (old, []) ∧
+    step slots false old next (.head 0xfe) = (old, []) ∧
+    step slots false old next (.head 0xff) = (old, []) ∧
+    step slots false old next (.head ref) =
       (save next, [(.observe, next.blockIndex, save next)]) := by
-  exact ⟨rfl, rfl, rfl⟩
+  refine ⟨rfl, rfl, rfl, ?_⟩
+  simp [step, select, synchronize, Nat.not_le.mpr active, Nat.not_lt.mpr counting]
 
 -- The compiler classifies the resolved exit. A pending instruction
 -- always takes priority, even if it is at the head of its block.
 def traceExit (pending : Bool) (block : Block) (next : Cursor) (ref : UInt8) : Destination :=
   if pending || next.pc != block.headPc then .opcode else .head ref
 
-theorem interior_exit (old : Saved) (block : Block) (next : Cursor) (ref : UInt8)
+theorem interior_exit (slots : Nat) (old : Saved) (block : Block) (next : Cursor) (ref : UInt8)
     (pending : Bool) (inside : pending = true ∨ next.pc ≠ block.headPc) :
-    step false old next (traceExit pending block next ref) = (old, []) := by
+    step slots false old next (traceExit pending block next ref) = (old, []) := by
   rcases inside with h | h <;> simp [traceExit, h, step, synchronize, select]
 
 /-- A resident successor is entered once, even without a chain link. -/
-theorem resident_entry (old : Saved) (block : Block) (next : Cursor) (slot : UInt8)
-    (atHead : next.pc = block.headPc) (resident : slot < 0xfe) :
-    step false old next (traceExit false block next slot) =
+theorem resident_entry (slots : Nat) (old : Saved) (block : Block) (next : Cursor) (slot : UInt8)
+    (atHead : next.pc = block.headPc) (cap : slots ≤ 254) (resident : slot.toNat < slots) :
+    step slots false old next (traceExit false block next slot) =
       (save next, [(.trace slot, next.blockIndex, save next)]) := by
-  have hfe : slot ≠ 0xfe := by intro h; subst slot; revert resident; decide
-  have hff : slot ≠ 0xff := by intro h; subst slot; revert resident; decide
-  simp [traceExit, atHead, step, synchronize, select, hfe, hff]
+  have active : slot.toNat < 254 := Nat.lt_of_lt_of_le resident cap
+  simp [traceExit, atHead, step, synchronize, select, Nat.not_le.mpr active, resident]
 
 end Continuation
 

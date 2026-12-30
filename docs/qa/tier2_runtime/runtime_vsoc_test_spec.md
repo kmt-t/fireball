@@ -300,8 +300,8 @@ TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-IDLE-01 | scheduler idle時のJIT候補一括コンパイル | 3関数を登録し、最初の2つをHOTにしてコンパイル待ちへ積む | yield後にSystem schedulerをidleまで実行する | 待ち列が空になり、先に登録した2 traceがLIFO順でコンパイルされ、両カードが`COMPILED`となりtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
-| TEST-TIER-02 | Interpreter warm-up後のJIT trace実行 | 反復するfactorial loopを含むWASM関数 | 関数を実行し、結果、Interpreter/JIT実行数、loopカードとtrace常駐を確認する | 結果は120、Interpreter stepは3以上、JIT invocationは2となり、loopカードは`COMPILED`でtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
+| TEST-IDLE-01 | scheduler idle時のJIT候補一括コンパイル | 3関数を登録し、最初の2つをHOTにしてコンパイル待ちへ積む | yield後にSystem schedulerをidleまで実行する | 待ち列が空になり、先に登録した2 traceがLIFO順でコンパイルされ、両ブロックの参照が常駐番号となりtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
+| TEST-TIER-02 | Interpreter warm-up後のJIT trace実行 | 反復するfactorial loopを含むWASM関数 | 関数を実行し、結果、Interpreter/JIT実行数、ループ入口の参照とtrace常駐を確認する | 結果は120、Interpreter stepは3以上、JIT invocationは2となり、ループ入口の参照は常駐番号でtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
 | TEST-TIER-03 | 前方brの連結と分岐trace間のInterpreter CPS遷移 | 入れ子blockと複数のbranchを持つ関数、事前に常駐させたtrace | Interpreterから関数を実行し、chain有無、結果、JIT invocation、Interpreter stepを確認する | 前方brを持つsource traceは常駐のsuccessorへchainされ、結果は160、JIT invocationは2以上、Interpreter stepは0となる | `runtime_vsoc.md`・`jit_runtime.md` |
 
 ## 3. テスト検証実績と網羅状況
@@ -411,7 +411,7 @@ clean、barrier、invalidateの手順は外部サービスモックの入力条�
 | `TEST-VSOC-52` | 実host callによる登録・解除の保留、割り込み待機、scheduler配送、System.dispatch_current_interruptでの反映を照合する |
 | `TEST-VSOC-53` | root/category/deviceの順序に加え、固定5ワードの原因レコードを各段で照合する |
 | `TEST-VSOC-55` | 実HAL TimerのpollableとWASI03p poll、実native dispatcherを使う。poll時の登録表・guestメモリ保存と、vIRQ時のHAL処理件数保存を照合する |
-| JITのidle結線 | Systemのscheduler idleからLIFO compile順、キュー空、カードとcache登録を照合する。コンパイラだけは既知結果を返す境界doubleとする |
+| JITのidle結線 | Systemのscheduler idleからLIFO compile順、キュー空、ブロック参照とcache登録を照合する。コンパイラだけは既知結果を返す境界doubleとする |
 | `TEST-LOG-06` | 実idle hookによる全ログ出力とリング空を照合する |
 | Interpreter/JIT・COOS・Loggingの結合 | 実WASMの全12回の値通知、初期再スケジュールとLOOPしきい値での全handoff、実JIT到達、cache登録、idle後の全6ログを照合する |
 

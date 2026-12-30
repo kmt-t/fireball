@@ -78,9 +78,6 @@
   "jitMaxInboundChainsPerBank": 32,
   "jitHistoryCapacity": 64,
   "jitMaxBodyBytes": 1536,
-  "jitCardShift": 2,
-  "jitAgingStepUnits": 2,
-  "jitAgingStepScanBytes": 8,
   "jitHotThreshold": 2,
   "maxTraceInstructions": 64
 }

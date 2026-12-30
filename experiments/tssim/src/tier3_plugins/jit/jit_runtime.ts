@@ -2,7 +2,7 @@ import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
 import type { SystemConfig } from "../../tier1_core/config.ts";
-import { BitSet, RingBuffer } from "../../tier1_core/containers.ts";
+import { RingBuffer } from "../../tier1_core/containers.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -19,14 +19,14 @@ import type { Result, TaskId } from "../../tier1_core/types.ts";
 import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
   BLOCK_INDEX_NONE,
-  JIT_REF_OBSERVED,
+  JIT_REF_QUEUED,
   JIT_REF_UNOBSERVED,
   type ExecutionPlugin,
   type PluginAction,
 } from "../../tier2_runtime/plugin.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
-import type { BasicBlock, FunctionBody, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
-import { FC_SUBOP, isBlockTerminatorOpcode, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
+import type { BasicBlock, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
+import { FC_SUBOP, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
   API_SLOT_BULK_MEMORY,
@@ -45,7 +45,6 @@ import {
   API_SLOT_UNREACHABLE,
   CommonCodeRegion,
   EXIT_SLOT,
-  CardLayout,
   ThreeBankCodeCache,
   type CachedTraceEntry,
 } from "./jit_cache.ts";
@@ -59,7 +58,7 @@ import {
 
 /**
  * Tier 3 JIT runtime manager aligned with jit_runtime.md & jit_abi.md §4-5:
- * - Static benefit scoring + module-wide candidate bitmap (`{JIT_StaticBenefitScoring}`).
+ * - Static benefit scoring per BasicBlock (`{JIT_StaticBenefitScoring}`).
  * - `attachModule` initializes CommonCodeRegion and wires the single shared Runtime API
  *   dispatcher returning `1` (continue) or `0` (abort straight to `EXIT_SLOT`).
  * - Handles `TRAP_UNREACHABLE`, `TRAP_DIV_ZERO`, `TRAP_INT_OVERFLOW`, `global.get/set` (i32/i64/f32/f64),
@@ -162,51 +161,28 @@ const JIT_MEM_STORERS: (JitMemStorerFn | undefined)[] = (() => {
   return t;
 })();
 
-function isBlockTerminator(opcode: number): boolean {
-  return isBlockTerminatorOpcode(opcode);
-}
-
-function markFunctionCandidates(mod: WasmModuleView, body: FunctionBody, layout: CardLayout, bitmap: BitSet): void {
-  const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
+function eligible(codeBytes: Uint8Array, block: BasicBlock): boolean {
+  if (block.endPc - block.headPc < 2) return false;
   const readU32At = (pos: number): { value: number; next: number } => {
-    const c = new ByteCursor(codeBytes, pos, body.endPc);
+    const c = new ByteCursor(codeBytes, pos, block.endPc);
     return { value: c.readU32(), next: c.offset };
   };
   const readI32At = (pos: number): { value: number; next: number } => {
-    const c = new ByteCursor(codeBytes, pos, body.endPc);
+    const c = new ByteCursor(codeBytes, pos, block.endPc);
     return { value: c.readI32(), next: c.offset };
   };
   const readI64At = (pos: number): { value: bigint; next: number } => {
-    const c = new ByteCursor(codeBytes, pos, body.endPc);
+    const c = new ByteCursor(codeBytes, pos, block.endPc);
     return { value: c.readI64(), next: c.offset };
   };
 
-  let pc = body.startPc;
-  let blockHead = pc;
-  let blockScore = 0;
-  const flush = (endPc: number): void => {
-    const card = layout.index(blockHead);
-    if (endPc - blockHead >= 2 && blockScore >= JIT_SCORE_THRESHOLD && card < bitmap.size) {
-      bitmap.set(card, true);
-    }
-    blockHead = endPc;
-    blockScore = 0;
-  };
-  while (pc < body.endPc) {
+  let score = 0;
+  for (let pc = block.headPc; pc < block.endPc;) {
     const opcode = codeBytes[pc]!;
-    const nextPc = skipImmediate(codeBytes, pc + 1, opcode, readU32At, readI32At, readI64At);
-    if (opcode === OP.LOOP && pc > blockHead) flush(pc);
-    blockScore += opcodeBenefitScore(opcode);
-    pc = nextPc;
-    if (isBlockTerminator(opcode)) flush(pc);
+    score += opcodeBenefitScore(opcode);
+    pc = skipImmediate(codeBytes, pc + 1, opcode, readU32At, readI32At, readI64At);
   }
-  if (pc > blockHead) flush(pc);
-}
-
-function buildModuleCandidateBitmap(mod: WasmModuleView, layout: CardLayout): BitSet {
-  const bitmap = new BitSet(layout.count);
-  for (const fn of mod.functions) markFunctionCandidates(mod, fn, layout, bitmap);
-  return bitmap;
+  return score >= JIT_SCORE_THRESHOLD;
 }
 
 export interface JitStats {
@@ -265,8 +241,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private pendingAbort: PendingAbort = null;
   private common: CommonCodeRegion | null = null;
   private cache: ThreeBankCodeCache | null = null;
-  private hotCounts: Uint8Array = new Uint8Array(0);
-  private failedMask: BitSet = new BitSet(0);
+  private readonly initialRef: number;
   readonly stats: JitStats = {
     compilations: 0,
     compileFailures: 0,
@@ -287,6 +262,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   constructor(config: SystemConfig, options: JitPluginOptions = {}) {
     this.config = config;
     this.slotTraces = new Array<CompiledTrace | undefined>(jitSlotCapacity(config.jitNumBuffers, config.jitBankEntryCapacity)).fill(undefined);
+    this.initialRef = this.slotTraces.length + config.jitHotThreshold - 1;
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
     this.compileMode = options.compileMode ?? "eager";
@@ -490,10 +466,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.slotTraces[victim.slotId] = undefined;
     this.common?.clearSlot(victim.slotId);
     if (trace) {
-      const card = this.cache!.layout.index(trace.loopPc);
-      this.hotCounts[card] = 0;
       const block = mod.blocks[trace.blockIndex];
-      if (block) block.jitCacheReference = JIT_REF_OBSERVED;
+      if (block) block.jitCacheReference = this.initialRef;
     }
   }
 
@@ -502,16 +476,12 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.guestMemory = memory;
     this.slotTraces.fill(undefined);
     this.history.clear();
-    const layout = new CardLayout(mod.codeSectionSize, this.config.jitCardShift);
-    const candidateBitmap = buildModuleCandidateBitmap(mod, layout);
-    this.hotCounts = new Uint8Array(layout.count);
     this.common = new CommonCodeRegion({
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
     });
     this.cache = new ThreeBankCodeCache(
       this.config.jitBankSize,
-      layout,
       {
         onEvict: (victim) => this.handleEvict(mod, victim),
         onLink: (src, dst) => this.common?.setChainTarget(src, dst),
@@ -520,25 +490,21 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
       this.slotTraces.length,
-      this.config.jitAgingStepUnits,
-      this.config.jitAgingStepScanBytes,
       this.config.jitNumBuffers,
       this.config.jitBankEntryCapacity,
       this.config.jitMaxInboundChainsPerBank,
     );
+    const code = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
     for (const block of mod.blocks) {
-      if (block.loopEndPc === 0 && planBasicBlockTrace(mod, block, this.enableRpn) === null) continue;
-      const card = layout.index(block.headPc);
-      if (card < candidateBitmap.size && candidateBitmap.get(card)) {
-        block.jitCacheReference = JIT_REF_OBSERVED;
-      } else {
-        block.jitCacheReference = JIT_REF_UNOBSERVED;
+      block.jitCacheReference = JIT_REF_UNOBSERVED;
+      if (!eligible(code, block)) {
         this.stats.skippedLowScoreBlocks += 1;
+        continue;
+      }
+      if (block.loopEndPc !== 0 || planBasicBlockTrace(mod, block, this.enableRpn) !== null) {
+        block.jitCacheReference = this.initialRef;
       }
     }
-    // Candidate decisions now live in BasicBlock. Reuse the mask for failures.
-    candidateBitmap.clear();
-    this.failedMask = candidateBitmap;
   }
 
   private linkOutbound(trace: CompiledTrace, entry: CachedTraceEntry, mod: WasmModuleView): void {
@@ -576,7 +542,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   }
 
   /**
-   * B-36: Analyze execution history ring using fixed-capacity counters (zero Map/Set).
+   * Analyze observation history without submitting compile requests.
    */
   analyzeHistory(): HistoryAnalysis | null {
     const mod = this.mod;
@@ -593,7 +559,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const next = counts[ev.blockIndex]! + 1;
       counts[ev.blockIndex] = next;
       const blk = mod.blocks[ev.blockIndex];
-      if (blk && blk.jitCacheReference === JIT_REF_OBSERVED && next > topCount) {
+      if (blk && blk.jitCacheReference >= this.slotTraces.length && blk.jitCacheReference !== JIT_REF_UNOBSERVED && next > topCount) {
         topCount = next;
         topBlockIndex = ev.blockIndex;
         topPc = ev.pc;
@@ -608,32 +574,26 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   compileIdle(): number {
     if (!this.cache || !this.mod) return 0;
     const before = this.stats.compilations;
-    const analysis = this.analyzeHistory();
-    if (analysis && analysis.count >= this.config.jitHotThreshold) {
-      this.cache.enqueueHot(analysis.topPc, analysis.topBlockIndex);
-    }
     this.drainCompileQueue();
     return this.stats.compilations - before;
   }
 
   onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
     const cache = this.cache!;
-    const card = cache.markExecuted(block.headPc);
     if (this.compileMode === "idle") {
       this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
     }
-    if (card >= this.failedMask.size || this.failedMask.get(card)) return { kind: "continue" };
-    const nextCount = Math.min(255, (this.hotCounts[card] ?? 0) + 1);
-    this.hotCounts[card] = nextCount;
-    if (nextCount < this.config.jitHotThreshold) return { kind: "continue" };
-    if (!cache.enqueueHot(block.headPc, block.blockIndex) && cache.isCompileQueueFull) {
-      this.drainCompileQueue();
-      cache.enqueueHot(block.headPc, block.blockIndex);
+    if (block.jitCacheReference > this.slotTraces.length) {
+      block.jitCacheReference -= 1;
+      return { kind: "continue" };
     }
+    if (cache.isCompileQueueFull) this.drainCompileQueue();
+    cache.enqueueHot(block.blockIndex);
+    block.jitCacheReference = JIT_REF_QUEUED;
     if (this.compileMode === "idle") return { kind: "continue" };
     this.drainCompileQueue();
-    const compiledSlot = block.jitCacheReference;
-    return compiledSlot < JIT_REF_UNOBSERVED ? this.runTrace(ctx, compiledSlot) : { kind: "continue" };
+    const compiledSlot: number = block.jitCacheReference;
+    return compiledSlot < this.slotTraces.length ? this.runTrace(ctx, compiledSlot) : { kind: "continue" };
   }
 
   onTrap(): void {
@@ -651,9 +611,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       if (targetBlockIdx === undefined) break;
       const block = mod.blocks[targetBlockIdx];
       if (!block) continue;
-      const card = cache.layout.index(block.headPc);
-      if (card < this.failedMask.size && this.failedMask.get(card)) continue;
-      if (block.jitCacheReference < JIT_REF_UNOBSERVED) continue;
+      if (block.jitCacheReference !== JIT_REF_QUEUED) continue;
 
       const slotId = cache.peekNextSlot();
       const opts = {
@@ -672,7 +630,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
       }
       if (!compiled.ok) {
-        if (card < this.failedMask.size) this.failedMask.set(card, true);
         block.jitCacheReference = JIT_REF_UNOBSERVED;
         this.stats.compileFailures += 1;
         continue;
@@ -681,7 +638,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const trace = compiled.value;
       const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
       if (!runFn) {
-        if (card < this.failedMask.size) this.failedMask.set(card, true);
         block.jitCacheReference = JIT_REF_UNOBSERVED;
         this.stats.compileFailures += 1;
         continue;
@@ -774,8 +730,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     }
     this.slotTraces.fill(undefined);
     this.history.clear();
-    this.hotCounts = new Uint8Array(0);
-    this.failedMask = new BitSet(0);
     this.cache = null;
     this.common = null;
     this.activeCtx = null;

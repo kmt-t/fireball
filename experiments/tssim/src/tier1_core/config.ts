@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { assertJitCardShift, jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -106,9 +106,6 @@ export interface SystemConfig {
   readonly jitMaxInboundChainsPerBank: number;
   readonly jitHistoryCapacity: number;
   readonly jitMaxBodyBytes: number;
-  readonly jitCardShift: number;
-  readonly jitAgingStepUnits: number;
-  readonly jitAgingStepScanBytes: number;
   readonly jitHotThreshold: number;
   readonly maxTraceInstructions: number;
 }
@@ -292,6 +289,21 @@ function validateInterpreterConfig(cfg: SystemConfig): void {
   );
 }
 
+function validateJitConfig(cfg: SystemConfig): void {
+  const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
+  assert.ok(Number.isInteger(cfg.jitHotThreshold) && cfg.jitHotThreshold >= 1 &&
+    slots + cfg.jitHotThreshold + 2 <= 256, "JIT slots + hot threshold + 2 must fit u8 states");
+  jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
+  assert.ok(
+    cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
+    "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",
+  );
+  assert.ok(
+    cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
+    "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
+  );
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
     "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
@@ -310,17 +322,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     cfg.maxLoanIds >= concurrentShmBlocks(cfg) + 1,
     "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
   validateInterpreterConfig(cfg);
-  jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
-  jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
-  assertJitCardShift(cfg.jitCardShift);
-  assert.ok(
-    cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
-    "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",
-  );
-  assert.ok(
-    cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
-    "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
-  );
+  validateJitConfig(cfg);
   assert.equal(cfg.virqCategoryCount, 4, "FB_CONF_VIRQ_CATEGORY_COUNT must be 4");
   assert.ok(
     cfg.virqMaxNodes === 1 + cfg.virqCategoryCount + cfg.maxHalInterfaces,
@@ -390,9 +392,6 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
     jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
     jitHistoryCapacity: readInt(raw, "jitHistoryCapacity", 1),
     jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
-    jitCardShift: readInt(raw, "jitCardShift", 0),
-    jitAgingStepUnits: readInt(raw, "jitAgingStepUnits", 0),
-    jitAgingStepScanBytes: readInt(raw, "jitAgingStepScanBytes", 1),
     jitHotThreshold: readInt(raw, "jitHotThreshold", 1),
     maxTraceInstructions: readInt(raw, "maxTraceInstructions", 1),
   };

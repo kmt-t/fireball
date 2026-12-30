@@ -3,7 +3,7 @@ import Fireball.Tier2
 
 /-
   Fireball.Tier3: Mathlib-independent Lean 4 formal invariants for Tier 3
-  JIT 3-bank code cache, aging safety, Oldest execute-only chaining,
+  JIT 3-bank code cache, per-block promotion, Oldest execute-only chaining,
   abstract W^X exclusion, and cooperative backedge yield contract.
 
   Corresponds to:
@@ -629,70 +629,102 @@ theorem totals_exact (spans : List Span) (valid : ∀ s ∈ spans, s.valid)
 
 end GuestProfiler
 
-/-! ### 1. 2-bit Card aging safety -/
+/-! ### 1. Per-block JIT reference byte (jit_abi.md) -/
+namespace BlockRef
 
-namespace CardLayout
+def fits (slots threshold : Nat) : Prop :=
+  0 < threshold ∧ slots + threshold + 2 ≤ 256
 
-/-- Number of nonempty groups; no sentinel group at an exact boundary. -/
-def groups (n width : Nat) := (n + width - 1) / width
+inductive State (slots threshold : Nat) where
+  | resident (slot : Fin slots)
+  | counting (remainingMinusOne : Fin threshold)
+  | disabled
+  | queued
 
-theorem minimal {width : Nat} (pos : 0 < width) (n k : Nat) :
-    groups n width ≤ k ↔ n ≤ k * width := by
-  rw [groups, ← Nat.lt_succ_iff, Nat.div_lt_iff_lt_mul pos, Nat.succ_mul]
-  omega
+variable {s t : Nat}
 
-def count (len shift : Nat) := groups len (2 ^ shift)
-def index (pc shift : Nat) := pc >>> shift
+def encode : State s t → Nat
+  | .resident slot => slot.val
+  | .counting n => s + n.val
+  | .disabled => 254
+  | .queued => 255
 
-theorem index_valid {pc len : Nat} (valid : pc < len) (shift : Nat) :
-    index pc shift < count len shift := by
-  have pos : 0 < 2 ^ shift := Nat.pow_pos (by decide)
-  have covers := (minimal pos len (count len shift)).mp (Nat.le_refl _)
-  rw [index, Nat.shiftRight_eq_div_pow, Nat.div_lt_iff_lt_mul pos]
-  exact Nat.lt_of_lt_of_le valid covers
+theorem fits_byte (h : fits s t) (x : State s t) : encode x < 256 := by
+  unfold fits at h
+  cases x <;> simp [encode] <;> omega
 
-/-- Any two tables using a common card width and containing the PC in their
-    respective half-open intervals must select the same card. -/
-theorem unique_index (pc shift i : Nat)
-    (lo : i * 2 ^ shift ≤ pc) (hi : pc < (i + 1) * 2 ^ shift) :
-    i = index pc shift := by
-  have pos : 0 < 2 ^ shift := Nat.pow_pos (by decide)
-  rw [index, Nat.shiftRight_eq_div_pow]
-  have upper := (Nat.div_lt_iff_lt_mul pos).mpr hi
-  have lower : ¬ pc / 2 ^ shift < i := fun h => Nat.not_lt.mpr lo ((Nat.div_lt_iff_lt_mul pos).mp h)
-  omega
+open Fireball.Tier2.Continuation in
+theorem dispatch (h : fits s t) (x : State s t) :
+    select s (.head (UInt8.ofNat (encode x))) =
+      match x with
+      | .resident slot => Action.trace (UInt8.ofNat slot.val)
+      | .counting _ => Action.observe
+      | .disabled | .queued => Action.interpret := by
+  have lim := fits_byte h x
+  have exactByte : (UInt8.ofNat (encode x)).toNat = encode x := by
+    simp [Nat.mod_eq_of_lt lim]
+  simp only [select, exactByte]
+  unfold fits at h
+  cases x with
+  | resident slot =>
+    have active : ¬ slot.val ≥ 254 := by omega
+    simp [encode, active, slot.isLt]
+  | counting n =>
+    have active : ¬ s + n.val ≥ 254 := by omega
+    have noSlot : ¬ s + n.val < s := by omega
+    simp [encode, active, noSlot]
+  | disabled => rfl
+  | queued => rfl
 
-/-- u8 hit counts, 2-bit states, dirty bits, and one reused candidate/failure mask. -/
-def bytes (n : Nat) := n + groups n 4 + 2 * groups n 8
+theorem distinct (h : fits s t) (x y : State s t) (eq : encode x = encode y) : x = y := by
+  unfold fits at h
+  cases x <;> cases y <;> simp [encode, Fin.ext_iff] at eq ⊢ <;> omega
 
-theorem bytes_cover (n : Nat) :
-    n ≤ groups n 4 * 4 ∧ n ≤ groups n 8 * 8 := by
-  exact ⟨(minimal (by decide) n _).mp (Nat.le_refl _),
-         (minimal (by decide) n _).mp (Nat.le_refl _)⟩
+def initial (slots threshold : Nat) := slots + threshold - 1
 
-theorem bytes_minimal (n state dirty mask : Nat)
-    (hs : n ≤ state * 4) (hd : n ≤ dirty * 8) (hm : n ≤ mask * 8) :
-    bytes n ≤ n + state + dirty + mask := by
-  have a := (minimal (width := 4) (by decide) n state).mpr hs
-  have b := (minimal (width := 8) (by decide) n dirty).mpr hd
-  have c := (minimal (width := 8) (by decide) n mask).mpr hm
-  unfold bytes
-  omega
+theorem representable (positive : 0 < t) :
+    initial s t < 254 ↔ fits s t := by unfold initial fits; omega
 
-end CardLayout
+/-- Only countdown bytes are observed. A queue drain, not another visit,
+    publishes the compiled slot or disables the block. -/
+def visit (slots ref : Nat) : Nat :=
+  if ref < slots ∨ 254 ≤ ref then ref else if ref = slots then 255 else ref - 1
 
-inductive CardState where
-  | unexecuted | executed | hot | compiled
-deriving DecidableEq, Repr
+def visits (slots start : Nat) : Nat → Nat
+  | 0 => start
+  | n + 1 => visit slots (visits slots start n)
 
-/-- Aging step decays only `executed` cards (`{AgingExecutedCardsOnly}`). -/
-def decayCard : CardState → CardState
-  | .executed => .unexecuted
-  | other     => other
+theorem before_threshold (h : fits s t) (n : Nat) (lt : n < t) :
+    visits s (initial s t) n = s + t - 1 - n := by
+  unfold fits at h
+  induction n with
+  | zero => simp [visits, initial]
+  | succ n ih =>
+    rw [visits, ih (by omega)]
+    unfold visit
+    split <;> first | omega | split <;> omega
 
-theorem aging_never_drops_hot : decayCard .hot = .hot := rfl
-theorem aging_never_drops_compiled : decayCard .compiled = .compiled := rfl
-theorem executed_card_decays_to_unexecuted : decayCard .executed = .unexecuted := rfl
+theorem at_threshold (h : fits s t) : visits s (initial s t) t = 255 := by
+  have pos := h.1
+  have cap := h.2
+  obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt pos)
+  rw [visits, before_threshold h n (by omega)]
+  unfold visit
+  split <;> first | omega | split <;> omega
+
+theorem pending_once (s : Nat) : visit s 255 = 255 := by simp [visit]
+theorem failure_stays_disabled (s : Nat) : visit s 254 = 254 := by simp [visit]
+theorem resident_stable (slot : Fin s) : visit s slot.val = slot.val := by
+  simp [visit, slot.isLt]
+
+/-- Only the selected BasicBlock is written, including on eviction. -/
+def write (refs : Nat → Nat) (block value i : Nat) :=
+  if i = block then value else refs i
+
+theorem independent (refs : Nat → Nat) (block other value : Nat) (ne : other ≠ block) :
+    write refs block value other = refs other := by simp [write, ne]
+
+end BlockRef
 
 /-! ### 2. 3-bank cache roles, Oldest execute-only, and dangling-chain elimination -/
 

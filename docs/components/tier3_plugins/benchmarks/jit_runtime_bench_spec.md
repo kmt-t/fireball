@@ -17,7 +17,7 @@ BENCHMARK-JIT-01..BENCHMARK-JIT-02 の生成時間と BENCHMARK-JIT-03..BENCHMAR
 | :--- | :--- | :--- | :--- | :--- |
 | **BENCHMARK-JIT-01** | assembly stencilからのnative trace構成 | traces/sec, µs/trace, bytes | 適格traceのサイズとコンパイル遅延を記録する | {JIT_AssemblyStencilCodegen} |
 | **BENCHMARK-JIT-02** | trace長別コンパイル時間 | ns/WASM opcode, µs/trace | trace長とコンパイル時間の関係を記録する。固定patch時間は仮定しない | |
-| **BENCHMARK-JIT-03** | ホットスポット状態判定とtrace検索 | ns/check, M ops/sec, ns/lookup | カード判定とtrace検索の遅延を記録する | `jit_runtime.md` |
+| **BENCHMARK-JIT-03** | ホットスポット状態判定とtrace検索 | ns/check, M ops/sec, ns/lookup | 基本ブロックの参照値判定とtrace検索の遅延を記録する | `jit_runtime.md` |
 | **BENCHMARK-JIT-04** | 製品経路のBasicBlock参照とtrace検索 | ns/lookup, M ops/sec | Loader metadataに基づくBasicBlock参照を測定する | `jit_runtime.md` |
 | **BENCHMARK-JIT-05** | 同一WASM入力のInterpreter/JIT実行性能 | ms/call, host cycles/WASM instruction | 3実行経路の結果が一致し、実行時間を個別に記録する | `{ThreadedInterpreter}`, `jit_compiler.md`, `jit_runtime.md` |
 | **BENCHMARK-JIT-06** | 共通コード領域のRuntime API table呼出し | ns/API call, M calls/sec, side effect count | opcode対応API tableから呼び出し、正常継続時に後続JIT operationへ進む | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), {JIT_RuntimeAPI}, {PositionIndependentCode} |

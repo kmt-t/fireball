@@ -69,7 +69,7 @@ flowchart TD
 #### コンパイル単位とインタープリタ協調方針
 <!-- traceability: {JIT_RuntimeAPI} {PositionIndependentCode} {JIT_BackedgeYield} -->
 
-- **基本ブロック／トレース単位**: 関数やモジュールの一括事前コンパイルは行わず、カードマーキングで HOT に達した基本ブロックのみをコンパイルする。
+- **基本ブロック／トレース単位**: 関数やモジュールの一括事前コンパイルは行わず、累積進入回数が閾値に達した基本ブロックのみをコンパイルする。
 - **4引数実行 ABI**: Interpreter と JIT trace entry の 4 引数（`ctx`, `ip*`, `sp*`, `rel*`）およびレジスタ規約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。
 - **命令の lower 経路**:
 
@@ -238,7 +238,7 @@ sequenceDiagram
 | **事後条件** | 対象 ABI に従うコードと境界同期情報を返す。 |
 | **エラー時の挙動** | WASM 検証違反は Loader、ABI 不整合は構成時に検出する。 |
 
-キャッシュ管理・カード状態・コンパイル待ち列は JIT 拡張が所有し、C++ コンパイラへ管理 API は公開しない。
+キャッシュ管理・基本ブロックの昇格状態・コンパイル待ち列は JIT 拡張が所有し、C++ コンパイラへ管理 API は公開しない。
 
 ### 5.2 URI/IPCインターフェース
 <!-- traceability: {META_ConfigurableSystem} -->

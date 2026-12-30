@@ -16,12 +16,12 @@
 | `ReadOnlyFlatMapView` | 「キー `K` に対応する値は何か」 | 絞り込み + **二分探索** $O(\log n)$ | vMMIO PTE表、IPCサービスレジストリ |
 | `ReadOnlyFlatSetView` | 「キー `K` は含まれるか」 | 絞り込み + **二分探索** $O(\log n)$ | ブレークポイントPC集合、vMMIO許可アドレス範囲 |
 | `ReadOnlyRadixBinaryTreeView` | 「キー `K` に対応する値は何か（基数＋二分探索）」 | **Radix Table** ($O(1)$) + **有界二分探索** $O(\log n)$ | WASMローダのファイル位置・シンボル索引 |
-| `fireball::bit_view<Bits>` | 「添字 `i` の状態は何か」 | 添字による**直接参照** $O(1)$ | JITカードマーキング表、権限ニブル、フラグ列 |
+| `fireball::bit_view<Bits>` | 「添字 `i` の状態は何か」 | 添字による**直接参照** $O(1)$ | 権限ニブル、フラグ列 |
 
 **なぜ 4 つに分けるか**:
 - **map と set を分ける**: 集合は値列を持たない。`Value` を `void` や擬似型で埋めた map として表現すると、存在しない値列に対する参照を型が持ち続けることになる。集合の問いは「含まれるか」であって「何が入っているか」ではないため、返すものも真偽であり値ではない。
 - **純粋 flat_map と Radix Binary Tree を分ける**: `radix_binary_tree_view` は基数プレフィックスによる $O(1)$ 粗索引境界テーブル（Radix Table）と、境界内に有界化されたソート済みキー列の二分探索を統合した複合ビューである。手動の `slice().find()` を都度組み合わせる代わりに、型として不変条件（$O(1)$ 境界解決 + $O(\log n)$ 局所探索）をカプセル化する。
-- **探索する型と探索しない型を分ける**: `bit_view` は、疎なキー空間の探索構造ではない。密な添字空間を扱うビット詰め表である。キー列を持たない `flat_map_view` の特殊形として表すことは技術的には可能である。しかし、「`flat_*_view` は二分探索する」という期待を裏切る。カードマーキング表を探索対象と誤解させるおそれもある。**カードマーキングは探索しない。添字がそのまま問いである。**
+- **探索する型と探索しない型を分ける**: `bit_view` は、疎なキー空間の探索構造ではない。密な添字空間を扱うビット詰め表である。キー列を持たない `flat_map_view` の特殊形として表すことは技術的には可能である。しかし、「`flat_*_view` は二分探索する」という期待を裏切る。密な状態表を探索対象と誤解させるおそれもある。
 
 ### 非所有ビューと実体ストレージの体系化マトリクス (Storage & View Matrix)
 <!-- traceability: {GLOBAL_Policy_Memory} {GLOBAL_StaticScalability} {META_NoStdVector} {OneRuntimeOneGuest} -->
@@ -57,7 +57,7 @@ C++23 標準の `std::flat_map` / `std::flat_set` はコンテナアダプタで
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
-本コンポーネントは **Tier 1 (主要システムコンポーネント: Primary Component)** に属する。実行時の振る舞いも状態も持たないヘッダオンリーの型語彙（Vocabulary）であり、各 Tier（Tier 2 の vMMIO、Tier 3 の JIT エントリ検索・カードマーキング等）は本書で定義された非所有ビュー型（`flat_map_view`, `flat_set_view`, `radix_binary_tree_view`, `bit_view`）を利用して具象データを操作する。JITエントリ集合は少数の疎キーであるため`flat_map_view`を使い、Radix索引はローダ等の大規模索引に限る。本書は下位 Tier の具象データ構造や内部ヘッダには一切依存せず、純粋な型語彙の提供に専念する。
+本コンポーネントは **Tier 1 (主要システムコンポーネント: Primary Component)** に属する。実行時の振る舞いも状態も持たないヘッダオンリーの型語彙（Vocabulary）であり、各 Tier（Tier 2 の vMMIO、Tier 3 の JIT エントリ検索等）は本書で定義された非所有ビュー型（`flat_map_view`, `flat_set_view`, `radix_binary_tree_view`, `bit_view`）を利用して具象データを操作する。JITエントリ集合は少数の疎キーであるため`flat_map_view`を使い、Radix索引はローダ等の大規模索引に限る。本書は下位 Tier の具象データ構造や内部ヘッダには一切依存せず、純粋な型語彙の提供に専念する。
 
 ## 3. 静的モデル
 
@@ -144,7 +144,7 @@ AoS（Array of Structures）構造に基づく、昇順ソート済みの (Key, 
 | `Bits` | 1バイトあたり要素数 | 本プロジェクトでの用途 |
 | ---: | ---: | :--- |
 | 1 | 8 | 真偽フラグ列 |
-| 2 | 4 | **カードマーキング表**（`UNEXECUTED` / `EXECUTED` / `HOT` / `COMPILED`） |
+| 2 | 4 | 4 状態の密な列 |
 | 4 | 2 | vMMIO PTE の権限ニブル |
 
 **設計上の制約**:
@@ -368,7 +368,6 @@ sequenceDiagram
 | 利用コンポーネント | 型 | 用途 | 絞り込みに用いる粗索引 |
 | :--- | :--- | :--- | :--- |
 | JIT エントリ索引 (`jit_runtime_entry`) | ソート済み固定容量配列 | WASM PC からネイティブコードへの変換 | Radixなし。少数エントリの二分探索 $O(\log n)$ |
-| JIT カードマーキング (`jit_runtime_hotspot`) | `bit_view<2>` | 関数ごと 4バイト単位カードの 2-bit 実行状態 | なし ($O(1)$ 直接添字アクセス: `func_code_offset >> 2`) |
 | vMMIO PTE表 (`runtime_vmmio`) | `flat_map_view` | 仮想ページ番号 (VPN) から PTE への変換 | ファンクションコード (FC) による Tier 区分 |
 | vMMIO 許可アドレス (`system_config_details`) | `flat_set_view` | 物理アドレスが許可範囲に属するかの判定 | なし（`FB_CONF_VMMIO_ALLOWED_ADDRS` で有界） |
 | IPCルータ (`ipc_router`) | `flat_map_view` | サービスURI からチャネルIDへの解決 | URI スキーマ・ドメインの前方一致 |

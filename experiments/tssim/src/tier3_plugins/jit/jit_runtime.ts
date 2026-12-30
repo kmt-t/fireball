@@ -246,7 +246,7 @@ interface HistoryEntry {
 type PendingAbort =
   | null
   | { readonly kind: "trap"; readonly trapCode: TrapCode; readonly reason: string; readonly pc: number }
-  | { readonly kind: "yield"; readonly nextPc: number; readonly nextRel: number; readonly nextBlockIndex: number };
+  | { readonly kind: "yield"; readonly nextPc: number; readonly nextBlockIndex: number };
 
 type TraceRunner = (ctx: ExecutionContext, slot: number) => PluginAction;
 
@@ -418,11 +418,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       return 1;
     }
     ctx.loop_jump_count = 0;
-    const loopBlock = ctx.current_module_blocks[trace.blockIndex];
     this.pendingAbort = {
       kind: "yield",
       nextPc: trace.loopPc,
-      nextRel: loopBlock ? loopBlock.entryRel : 0,
       nextBlockIndex: trace.blockIndex,
     };
     return 0;
@@ -697,17 +695,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const abort = this.pendingAbort;
     this.pendingAbort = null;
     this.activeCtx = null;
-    if (abort !== null) {
-      if (abort.kind === "trap") {
-        return { kind: "trap", trapCode: abort.trapCode, reason: abort.reason, pc: abort.pc };
-      }
-      return {
-        kind: "yield",
-        nextPc: abort.nextPc,
-        nextRel: abort.nextRel,
-        nextBlockIndex: abort.nextBlockIndex,
-      };
-    }
+    // A backedge always resumes at a head. Tier 2 resolves its entryRel once.
+    if (abort !== null) return abort;
     if (lastTrace.spillWordCount > 0) {
       if (ctx.operand_stack_pointer + lastTrace.spillWordCount > ctx.operand_stack_limit) {
         return {

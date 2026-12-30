@@ -265,7 +265,7 @@ for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
   }
 }
 
-// Control flow (zero controlStack; reads inline byte annotations monotonically)
+// Sequential handlers consume annotation bytes. Transfers restore the target cursor.
 HANDLER_TABLE[OP.UNREACHABLE] = (interp, ctx) => interp.trap(ctx, TRAP_UNREACHABLE, "unreachable", 0x0309);
 HANDLER_TABLE[OP.NOP] = (_interp, ctx) => { ctx.ip += 1; return null; };
 HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => {
@@ -1112,10 +1112,8 @@ export class WasmInterpreter {
     ctx.current_operand_stack_base = nextOpBase;
     ctx.func_index = funcIndex;
     ctx.current_code_size = body.endPc - body.startPc;
-    ctx.rel = 0;
-    ctx.ip = body.startPc;
-    const entryBlock = ctx.current_module_blocks[body.entryBlockIndex] ?? null;
-    ctx.current_block = entryBlock;
+    const entryBlock = ctx.current_module_blocks[body.entryBlockIndex]!;
+    restoreBlockCursor(ctx, entryBlock);
     const corr = (this.sequence.next + 1) >>> 0;
     this.sequence.next = corr;
     ctx.stacks.correlations[ctx.call_stack_base + ctx.eventCorrDepth++] = corr;
@@ -1126,7 +1124,7 @@ export class WasmInterpreter {
       guestPc: body.startPc,
       correlationId: corr,
     });
-    return entryBlock ? this.dispatchBlockRef(ctx, entryBlock) : null;
+    return this.dispatchBlockRef(ctx, entryBlock);
   }
 
   private finishRoot(ctx: ExecutionContext, results: readonly ValType[], resultWords: number): ExecOutcome {

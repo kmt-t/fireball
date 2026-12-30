@@ -1505,6 +1505,53 @@ example : loopEntry [⟨0, 1, 0, 1⟩, ⟨1, 9, 0, 2⟩] ⟨0, 1, 0, [42]⟩ =
 
 end Branch
 
+/- TEST-INTP-104. Each item contains the annotation bytes consumed by a
+   sequential dispatch, including the empty list and fused RPN records.
+   Addresses are offsets within one function, never WASM instruction widths. -/
+namespace AnnotationCursor
+
+open Branch
+
+abbrev Records := List (List UInt8)
+
+def advance (start : Nat) (records : Records) : Nat :=
+  records.foldl (fun pos bytes => pos + bytes.length) start
+
+theorem consumed (start : Nat) (records : Records) :
+    advance start records = start + records.flatten.length := by
+  induction records generalizing start with
+  | nil => simp [advance]
+  | cons bytes rest ih =>
+    change advance (start + bytes.length) rest = _
+    rw [ih]
+    simp [Nat.add_assoc]
+
+theorem sequential (start limit : Nat) (done more : Records)
+    (fits : start + (done ++ more).flatten.length ≤ limit) :
+    advance start done ≤ advance start (done ++ more) ∧
+    advance start (done ++ more) ≤ limit ∧
+    (advance start done = advance start (done ++ more) ↔ more.flatten.length = 0) := by
+  simp only [consumed, List.flatten_append, List.length_append] at *
+  omega
+
+/-- When a taken edge returns to this block, resolving the target discards
+    the entire consumed offset. A strict decrease needs nonempty annotations. -/
+theorem backedge (blocks : List Block) (index : Nat) (target : Block)
+    (pc : Nat) (live extra : List Nat) (done : Records)
+    (resolved : blocks[index]? = some target) :
+    let pos := advance target.entryRel done
+    brIf blocks (resolve [.loop index live.length 0] 0)
+        ⟨index, pc, pos, 1 :: (live ++ extra).reverse⟩ =
+      some (.enter ⟨index, target.headPc, target.entryRel, live.reverse⟩) ∧
+    (target.entryRel < pos ↔ 0 < done.flatten.length) := by
+  have taken := true_branch blocks [] [] (.loop index live.length 0)
+    ⟨index, pc, advance target.entryRel done, []⟩ 1 (by decide) live extra [] rfl rfl
+  simp only [List.nil_append, List.length_nil, List.append_nil, edge] at taken
+  refine ⟨taken.trans (block_entry blocks index target live.reverse resolved), ?_⟩
+  simp [consumed]
+
+end AnnotationCursor
+
 /- TEST-INTP-101, OperandSpSyncBoundary. A handler passes a live cursor.
    Only a resolved head consults the block reference. Pending terminators
    and interior exits resume the opcode at the supplied cursor. -/

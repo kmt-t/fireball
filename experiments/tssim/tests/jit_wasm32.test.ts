@@ -1128,6 +1128,14 @@ test("JIT spills mixed-type args for terminal call/br_table (entry prefix consum
   const pending = jit.vsoc.currentExecContext!;
   assert.equal(jit.jit!.stats.traceHits, hits + 1);
   assert.equal(pending.mod.bytes[pending.mod.codeSectionOffset + pending.ip], OP.CALL);
+  // Compare the pending opcode against the interpreter's sequential cursor.
+  assert.equal(interpRpn.vsoc.prepareExport("spill_call", [5]), null);
+  const ref = interpRpn.vsoc.currentExecContext!;
+  for (let i = 0; i < 6 && ref.ip < pending.ip; ++i) assert.equal(interpRpn.vsoc.stepInstruction(), null);
+  assert.equal(ref.ip, pending.ip);
+  assert.equal(pending.rel, ref.rel);
+  assert.ok(pending.rel > pending.current_block!.entryRel);
+  assert.deepEqual(interpRpn.vsoc.resume(), interp.vsoc.callExport("spill_call", [5]));
   assert.equal(pending.operand_stack_pointer - pending.current_operand_stack_base, 6);
   assert.equal(pending.operandStackWords[pending.current_operand_stack_base], 8);
   assert.deepEqual(jit.vsoc.resume(), interp.vsoc.callExport("spill_call", [5]));

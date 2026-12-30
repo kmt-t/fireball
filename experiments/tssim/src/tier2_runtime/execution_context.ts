@@ -143,7 +143,7 @@ export class ExecutionContext {
   loop_jump_threshold: number;
   current_code_size = 0;
   ip = 0; // Code section payload-relative PC ({WasmCodeSectionPC})
-  rel = 0; // Cursor into active function's pre-decoded `ops` annotation pool
+  rel = 0; // Byte offset in the active function's annotationPool
   fault: Extract<ExecOutcome, { kind: "trap" }> | null = null;
   get trap_code(): TrapCode { return this.fault?.trapCode ?? TRAP_NONE; }
   get trap_reason(): string { return this.fault?.reason ?? ""; }
@@ -438,19 +438,13 @@ export class ExecutionContext {
    * (no PC->block or PC->rel maps per jit_abi.md §3 and interpreter_annotations.md §3.1).
    */
   syncToBlock(blockIndex: number, pc: number, rel?: number): void {
-    if (blockIndex >= 0 && blockIndex < this.current_module_blocks.length) {
-      const block = this.current_module_blocks[blockIndex];
-      if (block) {
-        this.current_block = block;
-        this.ip = pc;
-        this.rel = rel ?? block.entryRel;
-        return;
-      }
-    }
+    const block = this.current_module_blocks[blockIndex];
+    assert.ok(block && block.funcIndex === this.func_index);
+    // Only an entry can omit the offset. A pending opcode keeps its own rel.
+    if (rel === undefined) assert.equal(pc, block.headPc);
+    this.current_block = block;
     this.ip = pc;
-    if (rel !== undefined) {
-      this.rel = rel;
-    }
+    this.rel = rel ?? block.entryRel;
   }
 
   /**

@@ -179,6 +179,45 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
 });
 
+test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a taken edge", () => {
+  const body = new CodeBuilder().i32Const(42).loop().op(OP.NOP)
+    .localGet(0).i32Const(0).localSet(0).brIf(0).end();
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run", [1]), null);
+    const ctx = v.currentExecContext!;
+    const head = ctx.ip + 2;
+    const entry = enableRpn ? 4 : 5; // PUSH_I8 + END_STACK vs width + i32
+    const step = (pc: number, rel: number) => {
+      assert.equal(v.stepInstruction(), null);
+      assert.deepEqual([ctx.ip, ctx.rel], [head + pc, entry + rel]);
+    };
+    step(0, 0);
+    const loop = ctx.current_block!;
+    assert.equal(loop.entryRel, entry);
+    assert.throws(() => ctx.syncToBlock(loop.blockIndex, head + 2), assert.AssertionError);
+    for (const taken of [true, false]) {
+      step(2, 3); // loop
+      step(3, 3); // nop has no annotation
+      if (!enableRpn) step(5, 6); // local.get
+      step(7, 11); // two chained 4B expressions or 3B + 5B
+      step(9, 14); // local.set
+      if (taken) {
+        step(0, 0);
+        assert.equal(ctx.current_block, loop);
+      } else step(11, 19); // br_if falls through its 5B record
+    }
+    assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
 test("TEST-INTP-27: direct and indirect returns restore the cursor from the caller's block", () => {
   for (const enableRpn of [false, true]) for (const indirect of [false, true]) {
     const { vsoc } = createSystem({ mode: "interpreter", enableRpn });
@@ -207,6 +246,9 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     const returnRel = ctx.rel + 5; // width, target/type index, return block index
     assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.call_stack_pointer, 1);
+    assert.notEqual(ctx.currentFuncBody.annotationPool, caller.annotationPool);
+    assert.equal(ctx.rel, 0);
+    assert.equal(ctx.current_block!.entryRel, ctx.rel);
     const frame = ctx.call_stack[0]!;
     assert.equal(frameFunctionIndex(frame), caller.funcIndex);
     const returnBlock = ctx.current_module_blocks[frameReturnBlockIndex(frame)];
@@ -217,6 +259,7 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(returnBlock.entryRel, returnRel);
     assert.equal(vsoc.stepInstruction(), null); // i32.const
     assert.equal(vsoc.stepInstruction(), null); // end
+    assert.equal(ctx.currentFuncBody.annotationPool, caller.annotationPool);
     assert.equal(ctx.current_block, returnBlock);
     assert.equal(ctx.ip, caller.startPc + returnOffset);
     assert.equal(ctx.rel, returnRel);

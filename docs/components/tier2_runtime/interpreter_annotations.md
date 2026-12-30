@@ -9,7 +9,7 @@
 ## 1. コンセプト
 <!-- traceability: {DirectBytecodeExecution} {StaticControlAnnotation} {ROMParsing} -->
 
-本書は、Tier 2 Loader がロード時に構築し、Tier 2 Interpreter および任意の実行系プラグインが共通で参照する **Interpreter 注釈プール（`interpreter_annotation_pool`）** のコンテナおよび命令別注釈レコードレイアウトの正本である。注釈プールは関数単位の単一フラット 8bit バイト列であり、`execution_context.rel` はこの配列上を単調増加するバイトカーソルである。式先頭の注釈直後へインライン配置する RPN 式プログラム（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
+本書は、Tier 2 Loader がロード時に構築し、Tier 2 Interpreter および任意の実行系プラグインが共通で参照する **Interpreter 注釈プール（`interpreter_annotation_pool`）** のコンテナおよび命令別注釈レコードレイアウトの正本である。注釈位置の進行と復元は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.4 に従う。インライン配置する RPN 式プログラム（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ネイティブ経路では、Loader がロード時に WASM コードから実行時導出値を抽出し、関数単位の非アライン・リトルエンディアン 8bit バイト列として注釈プールへ格納する。WASM バイトコード自体は Flash/ROM 上の元コードをそのまま直接参照し（`{DirectBytecodeExecution}`）、最適化のために RAM 上へバイトコードの書き換えコピーを生成しない。
 
@@ -31,9 +31,9 @@
 ### 3.1 データ構造
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} -->
 
-- **注釈プール (`interpreter_annotation_pool`)**: 関数単位でランタイム所有のデータアリーナに配置する、単一の非アライン・リトルエンディアン 8bit バイト列。別配列やオフセット表を持たず、`execution_context.rel` がバイト位置として単調増加する。容量上限は関数本体バイト長 $B$ に対し `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト（ロード時に強制検証）。
+- **注釈プール (`interpreter_annotation_pool`)**: 関数単位でランタイム所有のデータアリーナに配置する、単一の非アライン・リトルエンディアン 8bit バイト列。命令ごとの別配列やオフセット表は持たない。容量上限は関数本体バイト長 $B$ に対し `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト（ロード時に強制検証）。
 - **BasicBlock 注釈開始カーソル (`interpreter_rel`)**: 各基本ブロック metadata が保持する注釈プール先頭バイト位置。命令ごとの PC→注釈 offset 変換表は保持しない。
-- **インライン RPN 式プログラム（`has_rpn` 廃止）**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / `0x45..0xC4`、および `0xFC` のサブオペコード `0..7`）では `has_rpn` フラグや先頭ヘッダを持たず、現在の `rel` バイト位置から直接 6bit RPN 要素符号列（単独命令なら `[PUSH_*, END_STACK, width]` 等の 1 要素 RPN）を開始する。覆われた途中・終端命令の個別注釈レコードは省略し、終端要素の `u8 code_bytes` で元 WASM バイトコード（`ip`）をまとめて進める（符号・評価規則の正本は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）。
+- **インライン RPN 式プログラム**　式の先頭命令に対応する注釈位置から要素列を読む。`0xFC 0..7` が先頭の場合は §3.3 の固定 2 バイトを先に消費する。覆われた命令の個別レコードは省略する。[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) の `code_bytes` は元の WASM 命令列の長さを表す。
 
 ### 3.2 内部ブロック図
 
@@ -45,7 +45,7 @@ graph TD
     RPN["インライン RPN 要素列（途中の個別注釈を省略）"]
 
     BB -->|先頭カーソル| Pool
-    Pool -->|"rel がそのまま RPN 先頭 (has_rpn なし)"| RPN
+    Pool -->|"RPN 先頭は rel、0xFC 先頭式は rel + 2"| RPN
     RPN -->|code_bytes でまとめてスキップ| ROM
     Pool -.->|プレーン時の浮動小数点定数| ROM
 ```
@@ -59,7 +59,7 @@ graph TD
 | 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令は opcode 定数で代替 |
 | 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | プレーン時は ROM から直接読み、RPN 符号化時は定数のビット列を要素に含める |
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
-| RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）の `rel` に直接インライン配置。`has_rpn` なし、覆われた命令の個別注釈は省略（詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)） |
+| RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | 式先頭にインライン配置し、`has_rpn` を持たない。対象命令は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う |
 
 #### 命令別注釈レコード形式（形式分岐 `if` なし、RPN のみ例外・`br_table` は default を含む `label_count + 1` 件の固定幅要素列）
 
@@ -78,7 +78,7 @@ graph TD
 | `br_table` | `instruction_width` | `u16 label_count`, `(label_count + 1) × 4バイト branch record` | default を末尾に含む |
 | `call` | `instruction_width` | `u16 function_index`, `u16 return_block_index` | 固定 5B |
 | `call_indirect` | `instruction_width` | `u16 type_index`, `u16 return_block_index` | 固定 5B |
-| `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode`（固定 2B） | `subopcode <= 7` のとき直後（`rel + 2`）からインライン RPN 要素列。`memory.copy`/`fill`（10/11）は通常実行 |
+| `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode`（固定 2B） | RPN 有効かつ `subopcode <= 7` が式先頭のとき直後（`rel + 2`）からインライン RPN 要素列。`memory.copy`/`fill`（10/11）は通常実行 |
 | 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x36, op, (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | `has_rpn` 廃止 |
 | `block` | `instruction_width` | なし | 固定 1B |
 | `loop` | `instruction_width` | `u16 body_block_index` | 固定 3B |
@@ -92,7 +92,7 @@ graph TD
 ### 4.1 アルゴリズム
 <!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} -->
 
-基本ブロック内演算式を現在の注釈カーソル位置（`rel`）へインライン配置し、覆われた命令の個別注釈を省略して評価する規則（`{RPN_ExpressionEvaluation}`）は、単一正本である [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を参照する。本書は、非 RPN 命令が完全固定長であり、RPN 開始可能命令では `has_rpn` フラグを持たずそのままインライン RPN を開始する契約だけを定める。
+逐次実行で消費する注釈量は §3.3 の各レコードの実長から求める。`br_table` は default を含む全レコードを配置する。RPN 式の終端と連結は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う。
 
 ### 4.2 状態遷移図
 
@@ -140,6 +140,8 @@ graph TD
 
 ### 7.2 形式仕様と検証モデル
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 1,011 バイトと導く。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
+
+同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。

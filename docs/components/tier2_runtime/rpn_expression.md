@@ -32,7 +32,7 @@
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} -->
 
 - **インライン RPN 要素列**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / `0x45..0xC4`、および `0xFC 0..7`）の注釈位置（現在の `rel` バイト位置、`0xFC` のみ固定 2B `[u8 width, u8 sub]` 直後）に直接配置する、連続した 6bit 要素符号列（`0x00..0x3F`）と即値・`code_bytes`（`u8`）・`ip_delta`（`u8`）フィールド。
-- **ヘッダレス・オフセットレス接続と途中注釈の省略**: `has_rpn` フラグ、先頭形式タグ（`ANN_*`）、末尾別領域、`rpn_ext` オフセット、終端 `contDelta` を一切持たない。先頭命令ハンドラは無条件に `rel` の RPN 要素列を実行するため、単独の `local.get` / `*.const` / 数値命令は 1 要素の `[PUSH_* / OP, END_STACK, width]` として符号化され、18 種の特化形（`0x21..0x32`）は先頭要素 0 でそのまま利用できる。覆われた途中・終端命令の個別注釈レコードは省略し、終端要素を読み終えた `rel` がそのまま次の命令の注釈先頭になり、元 WASM バイトコード側（`ip`）は終端の `u8 code_bytes` を 1 回加算してまとめてスキップする。
+- **ヘッダレス・オフセットレス接続と途中注釈の省略**: `has_rpn` フラグ、先頭形式タグ（`ANN_*`）、末尾別領域、`rpn_ext` オフセット、終端 `contDelta` を一切持たない。先頭命令ハンドラは上記の開始位置から RPN 要素列を実行するため、単独の `local.get` / `*.const` / 数値命令は 1 要素の `[PUSH_* / OP, END_STACK, width]` として符号化され、18 種の特化形（`0x21..0x32`）は先頭要素 0 でそのまま利用できる。覆われた途中・終端命令の個別注釈レコードは省略し、同じブロック内で逐次継続するときは終端要素を読み終えた `rel` が次の命令の注釈先頭になり、元 WASM バイトコード側（`ip`）は終端の `u8 code_bytes` を 1 回加算してまとめてスキップする。
 
 ### 3.2 内部ブロック図
 
@@ -189,7 +189,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 ### 6.2 メモリ制約と方策
 <!-- traceability: {DirectBytecodeExecution} {ROMParsing} -->
-- `rpnPool` 要素は式先頭位置 `rel` にヘッダレスで直接インライン配置し、`has_rpn` フラグ・先頭形式タグ・覆われた命令の個別注釈・`rpn_ext`・`contDelta` を排除することで、親ランタイムの容量倍率上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` 内に高密度に収める。
+- RPN 要素は §3 の開始位置にヘッダレスで直接インライン配置し、`has_rpn` フラグ・先頭形式タグ・覆われた命令の個別注釈・`rpn_ext`・`contDelta` を排除することで、親ランタイムの容量倍率上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` 内に高密度に収める。
 - 実行時の評価状態は固定作業領域を再利用し、式評価ごとの動的メモリ確保を行わない。
 
 ### 6.3 安全性・決定性制約と方策

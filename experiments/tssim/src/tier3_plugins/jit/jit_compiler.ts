@@ -914,6 +914,13 @@ function scanRawBranch(sc: ScanCursorCtx, ip: number, rel: number, opcode: numbe
   return { nextIp: next, nextRel: rel + DIRECT_BRANCH_BYTES, error: builder.overflowed ? "body_too_large" as const : null };
 }
 
+// The Loader validated the signed block type. Only its encoded extent is needed
+// to copy an IF inside a multi-block trace, whose end is not the IF block end.
+function afterBlockType(code: Uint8Array, pos: number): number {
+  while (code[pos]! & 0x80) pos++;
+  return pos + 1;
+}
+
 function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nextIp: number; readonly nextRel: number; readonly error: CompileError | null } {
   const opcode = sc.codeBytes[ip]!;
   const rpnStart = rpnStartOffsetForOp(sc.enableRpn, opcode, sc.pool, rel);
@@ -927,7 +934,8 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   if (opcode === OP.BR || opcode === OP.BR_IF) return scanRawBranch(sc, ip, rel, opcode);
   // Reject calls and br_table before the common scanner, which requires its block end.
   if (!isDirectOrApiOpcode(opcode)) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
-  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, null);
+  const blockEnd = opcode === OP.IF ? afterBlockType(sc.codeBytes, ip + 1) : null;
+  const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, blockEnd);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
   const errCode = emitOneRawOp(sc.builder, sc.codeBytes, ip, step.nextIp, opcode, sc.blockKinds, sc.globalTypes, sc.readers, sc.layout, sc.flush, sc.countInsn);
   if (errCode !== null) return { nextIp: ip, nextRel: rel, error: errCode };
@@ -1672,7 +1680,7 @@ function tryBranchOrIfExit(
   if (opcode === OP.BR_IF) return tryBrIfExit(mod, block, pool, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
   if (opcode === OP.IF && stackWords === 1) {
     const thenIdx = block.nextBlockIndex;
-    const elseIdx = readAnnU16(pool, rel + 1);
+    const elseIdx = readAnnU16(pool, rel);
     const thenBlock = mod.blocks[thenIdx];
     const elseBlock = mod.blocks[elseIdx];
     if (!thenBlock || !elseBlock) return null;

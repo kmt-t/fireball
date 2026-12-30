@@ -134,7 +134,7 @@ const ZERO_ANN_MASK: Uint8Array = (() => {
   return t;
 })();
 
-const CALL_BYTES = 2; // u16 function or type index
+const INDEX_BYTES = 2; // u16 false block, function or type index
 export const DIRECT_BRANCH_BYTES = 3; // u16 target + u8 retained words
 
 function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
@@ -166,7 +166,7 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
 function writePlainControlOp(w: FlatWriter, op: RawBuildOp): boolean {
   if (ZERO_ANN_MASK[op.opcode] === 1) return true;
   if (op.opcode === OP.BLOCK || op.opcode === OP.LOOP) { w.u8(op.width); return true; }
-  if (op.opcode === OP.IF) { w.u8(op.width); w.u16(op.branchEdge!.targetBlockIndex); return true; }
+  if (op.opcode === OP.IF) { w.u16(op.branchEdge!.targetBlockIndex); return true; }
   return writePlainBranchOrCall(w, op);
 }
 
@@ -297,14 +297,13 @@ function reserveMacs(rawOps: readonly RawBuildOp[], localTypes: readonly ValType
 function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Int32Array): void {
   for (let oi = 0; oi < ops.length; oi++) {
     const op = ops[oi]!;
-    const call = op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT;
-    if (!call && op.opcode !== OP.IF && op.opcode !== OP.BR_IF) continue;
+    if (op.opcode !== OP.IF && op.opcode !== OP.CALL && op.opcode !== OP.CALL_INDIRECT && op.opcode !== OP.BR_IF) continue;
     while (bi < blocks.length && blocks[bi]!.endPc <= op.pc) bi++;
     const source = blocks[bi];
     assert.ok(source && source.headPc <= op.pc && source.endPc === op.pc + op.width, "Invalid terminal instruction");
     const next = blocks[source.nextBlockIndex];
     assert.ok(next && source.nextBlockIndex === bi + 1 && next.headPc === source.endPc, "Invalid physical successor");
-    assert.equal(next.entryRel, remap[oi]! + (call ? CALL_BYTES : 3), "Invalid successor annotation offset");
+    assert.equal(next.entryRel, remap[oi]! + (op.opcode === OP.BR_IF ? DIRECT_BRANCH_BYTES : INDEX_BYTES), "Invalid successor annotation offset");
   }
 }
 
@@ -376,7 +375,6 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
-  PLAIN_FIXED_REL[OP.IF] = 3;
   for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
@@ -385,7 +383,7 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
 })();
 
 function terminalBytes(op: number, pool: Uint8Array, rel: number): number {
-  if (op === OP.CALL || op === OP.CALL_INDIRECT) return CALL_BYTES;
+  if (op === OP.IF || op === OP.CALL || op === OP.CALL_INDIRECT) return INDEX_BYTES;
   if (op === OP.BR || op === OP.BR_IF) return DIRECT_BRANCH_BYTES;
   if (op === OP.BR_TABLE) return 2 + (pool[rel]! + 1) * 2;
   return 0;
@@ -393,7 +391,7 @@ function terminalBytes(op: number, pool: Uint8Array, rel: number): number {
 
 /**
  * Scan one instruction or inline RPN expression in source order. Only a
- * scanner excluding branches and calls may omit the exclusive block end.
+ * scanner excluding if, branches and calls may omit the exclusive block end.
  */
 export function stepAnnotationCursor(
   codeBytes: Uint8Array,
@@ -420,7 +418,7 @@ export function stepAnnotationCursor(
   }
   const bytes = terminalBytes(op, pool, rel);
   if (bytes) {
-    assert.ok(blockEndPc !== null && blockEndPc > ip, "branch or call requires its block end");
+    assert.ok(blockEndPc !== null && blockEndPc > ip, "if, branch or call requires its block end");
     return { nextIp: blockEndPc, nextRel: rel + bytes, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };

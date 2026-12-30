@@ -1131,6 +1131,24 @@ theorem packed_local_fits (args locals : List ValType) (maxArgs maxLocals : Nat)
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =
     ([(0, 1), (1, 2), (3, 1), (4, 2)], 6) := by decide
 
+namespace AnnotationIndex
+
+/-- Calls and if encode a single index in little endian. -/
+def encode (index : Nat) : List UInt8 :=
+  [UInt8.ofNat index, UInt8.ofNat (index / 256)]
+
+def decode : List UInt8 → Option Nat
+  | [lo, hi] => some (lo.toNat + 256 * hi.toNat)
+  | _ => none
+
+theorem roundtrip (index : Nat) (fits : index < 65536) :
+    (encode index).length = 2 ∧ decode (encode index) = some index := by
+  refine ⟨rfl, ?_⟩
+  simp [decode, encode, UInt8.toNat_ofNat']
+  omega
+
+end AnnotationIndex
+
 namespace GuestCall
 
 /-- TEST-INTP-10. Only a successful capacity check consumes the argument suffix.
@@ -1199,20 +1217,6 @@ theorem checked_cursor {endPc rel bytes headPc entryRel : Nat}
     (h : checkSuccessor endPc rel bytes headPc entryRel = true) :
     headPc = endPc ∧ entryRel = rel + bytes :=
   of_decide_eq_true h
-
-/-- Both calls encode just the function or type index in little endian. -/
-def callBytes (index : Nat) : List UInt8 :=
-  [UInt8.ofNat index, UInt8.ofNat (index / 256)]
-
-def readCall : List UInt8 → Option Nat
-  | [lo, hi] => some (lo.toNat + 256 * hi.toNat)
-  | _ => none
-
-theorem call_roundtrip (index : Nat) (fits : index < 65536) :
-    (callBytes index).length = 2 ∧ readCall (callBytes index) = some index := by
-  refine ⟨rfl, ?_⟩
-  simp [readCall, callBytes, UInt8.toNat_ofNat']
-  omega
 
 /-- Module-local metadata shared by all calls returning to this block. -/
 structure ReturnBlock where
@@ -1613,8 +1617,35 @@ theorem false_fallthrough (blocks : List Block) (record : Option Edge)
   obtain ⟨head, offset⟩ := GuestCall.checked_cursor checked
   simp [brIf, current, arrive, successor, head, offset]
 
+/-- Multi-block JIT scan of a Loader-validated block type, starting after opcode. -/
+def skipBlockType : List UInt8 → Nat
+  | [] => 0
+  | b :: bs => if b.toNat < 128 then 1 else 1 + skipBlockType bs
+
+theorem skip_block_type (cont : List UInt8) (last : UInt8) (tail : List UInt8)
+    (more : ∀ b ∈ cont, 128 ≤ b.toNat) (stop : last.toNat < 128) :
+    skipBlockType (cont ++ last :: tail) = cont.length + 1 := by
+  induction cont with
+  | nil => simp [skipBlockType, stop]
+  | cons b bs ih =>
+    have h := more b (by simp)
+    have rest := ih (fun x hx => more x (by simp [hx]))
+    simp [skipBlockType, Nat.not_lt.mpr h, rest, Nat.add_comm]
+
+/-- TEST-JITC-73. The JIT reaches the block end even with a padded signed LEB.
+    The two-byte annotation preserves the false edge independently of this width. -/
+theorem if_cursor (source : Block) (pc rel target : Nat) (fits : target < 65536)
+    (cont : List UInt8) (last : UInt8) (tail : List UInt8)
+    (more : ∀ b ∈ cont, 128 ≤ b.toNat) (stop : last.toNat < 128)
+    (terminal : source.endPc = pc + 1 + (cont.length + 1)) :
+    let bytes := AnnotationIndex.encode target
+    (pc + 1 + skipBlockType (cont ++ last :: tail), rel + bytes.length) =
+      (source.endPc, rel + 2) ∧ AnnotationIndex.decode bytes = some target := by
+  obtain ⟨size, decoded⟩ := AnnotationIndex.roundtrip target fits
+  simp [skip_block_type cont last tail more stop, terminal, size, decoded, and_self]
+
 -- TEST-INTP-24/25. The loader resolves the false edge at else or end.
--- Only this index is stored alongside the original instruction width.
+-- Only this index is stored.
 def ifStep (blocks : List Block) (falseIndex : Nat) (s : Cursor) : Option Transfer := do
   let condition :: live := s.operands | none
   if condition = 0 then arrive blocks (some falseIndex) live
@@ -1627,9 +1658,9 @@ theorem if_true_successor (blocks : List Block) (falseIndex index pc rel width c
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
     (terminal : source.endPc = pc + width)
-    (checked : GuestCall.checkSuccessor source.endPc rel 3 next.headPc next.entryRel = true) :
+    (checked : GuestCall.checkSuccessor source.endPc rel 2 next.headPc next.entryRel = true) :
     ifStep blocks falseIndex ⟨index, pc, rel, condition :: live⟩ =
-      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 3, live⟩) := by
+      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 2, live⟩) := by
   obtain ⟨head, offset⟩ := GuestCall.checked_cursor checked
   rw [terminal] at head
   simp [ifStep, nonzero, current, arrive, successor, head, offset]

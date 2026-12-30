@@ -4,6 +4,7 @@ import path from "node:path";
 import { createSystem } from "../src/composition/create_system.ts";
 import { YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
 import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
+import { ByteCursor } from "../src/tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -40,17 +41,17 @@ test("TEST-INTP-20/TEST-INTP-21: br retains just the result, and drop/select pre
 });
 
 test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else block", () => {
-  for (const hasElse of [false, true]) {
+  for (const hasElse of [false, true]) for (const bt of [[0x40], [129, 128, 128, 128, 0]]) {
     const body = new CodeBuilder().i32Const(40).localGet(0);
     const ifOffset = body.bytes.length;
-    body.if_().op(OP.NOP);
+    body.op(OP.IF).raw(bt).op(OP.NOP);
     if (hasElse) body.else_();
     else body.end();
     const falseOffset = body.bytes.length;
     if (hasElse) body.i32Const(3).localSet(0).end();
     body.localGet(0).op(OP.I32_ADD);
     const wasm = emitWasmModule({
-      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }, { params: [], results: [] }],
       functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
     });
     const run = nodeRun(wasm);
@@ -69,13 +70,16 @@ test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else 
         const next = ctx.current_block!.nextBlockIndex;
         // The function contains the source, the then arm, then the false destination.
         assert.equal(next, 1);
-        assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + 3)],
-          [2, 2, 0]);
+        assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + 2)],
+          [2, 0]);
+        assert.deepEqual(stepAnnotationCursor(loaded.value.bytes, loaded.value.codeSectionOffset, ctx.currentFuncBody.annotationPool,
+          ctx.ip, rel, enableRpn, ctx.current_block!.endPc),
+          { nextIp: ctx.ip + 1 + bt.length, nextRel: rel + 2, isRpn: false });
         assert.equal(v.stepInstruction(), null);
         assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
-        assert.equal(ctx.ip, start + (flag ? ifOffset + 2 : falseOffset));
+        assert.equal(ctx.ip, start + (flag ? ifOffset + 1 + bt.length : falseOffset));
         // nop, else and end consume no bytes on either path.
-        assert.equal(ctx.rel, rel + 3);
+        assert.equal(ctx.rel, rel + 2);
         assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40]);
         assert.deepEqual(v.resume(), { kind: "returned", values: [run(flag)] });
       }
@@ -427,6 +431,43 @@ test("TEST-JITC-71: padded forward br and backward br_if share a multi-block tra
     assert.ok(sys.vsoc.load(wasm).ok);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
     assert.ok(sys.jit!.stats.traceHits > 0);
+    sys.destroy();
+  }
+});
+
+test("TEST-LOAD-69: five-byte s33 block types retain all 33 bits", () => {
+  for (const [last, low, expected] of [
+    [0x7f, 0x40, -64], [0x70, 0, -(2 ** 32)], [0x08, 0, 2 ** 31], [0x0f, 0x7f, 2 ** 32 - 1],
+  ] as const) {
+    const fill = low === 0 ? 0x80 : 0xff;
+    const cursor = new ByteCursor(Uint8Array.of(0x80 | low, fill, fill, fill, last, OP.END));
+    assert.equal(cursor.readS33(), expected);
+    assert.equal(cursor.readU8(), OP.END);
+  }
+  for (const last of [0x10, 0x6f, 0x80]) {
+    assert.throws(() => new ByteCursor(Uint8Array.of(128, 128, 128, 128, last)).readS33(), /s33 LEB128 overflow/);
+  }
+});
+
+test("TEST-JITC-73: multi-block trace skips the signed block type of if", () => {
+  const code = new CodeBuilder().loop()
+    .localGet(0).i32Const(1).op(OP.I32_AND)
+    .op(OP.IF).raw([0xc0, 0xff, 0xff, 0xff, 0x7f])
+    .localGet(1).i32Const(1).op(OP.I32_ADD).localSet(1)
+    .else_().localGet(1).i32Const(3).op(OP.I32_ADD).localSet(1).end()
+    .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0)
+    .end().localGet(1);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: code.bytes }],
+  });
+  assert.equal(nodeRun(wasm)(10), 20);
+  for (const enableRpn of [true, false]) {
+    const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
+    assert.equal(sys.jit!.stats.compilations, 1);
+    assert.equal(sys.jit!.stats.traceHits, 1);
     sys.destroy();
   }
 });

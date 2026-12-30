@@ -102,13 +102,14 @@ export class ByteCursor {
           throw new WasmDecodeError("s33 LEB128 overflow");
         }
       }
-      result |= (byte & 0x7f) * (2 ** shift);
+      // Keep all 35 encoded bits until sign extension. Bitwise OR narrows to i32.
+      result += (byte & 0x7f) * (2 ** shift);
       shift += 7;
       if ((byte & 0x80) === 0) {
         if (shift < 33 && (byte & 0x40) !== 0) {
           return result - (2 ** shift);
         }
-        if (i === 4 && (byte & 0x08) !== 0) {
+        if (i === 4 && (byte & 0x10) !== 0) {
           return result - (2 ** 35);
         }
         return result;

@@ -271,7 +271,7 @@ HANDLER_TABLE[OP.LOOP] = (interp, ctx, opcode) => {
 };
 HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   if (popI32Checked(ctx) === 0) {
-    return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
+    return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
   }
   const next = successorBlock(ctx);
   restoreBlockCursor(ctx, next);

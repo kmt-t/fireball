@@ -10,6 +10,7 @@ import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { BumpArena } from "../src/tier1_core/containers.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../src/tier2_runtime/numeric_ops.ts";
+import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
 import { encodeU32Leb128 } from "../src/tier2_runtime/wasm/leb128.ts";
 import { loadWasmModule } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -466,7 +467,7 @@ function checkRejectedReplacement(
 
 test("TEST-INTP-83: br_table source width and annotation storage have separate bounds", () => {
   for (const enableRpn of [false, true]) {
-    for (const [n, padded] of [[0, false], [1, false], [251, false], [251, true],
+    for (const [n, padded] of [[0, false], [1, false], [127, false], [128, false], [251, false], [251, true],
       [252, false], [255, false], [256, false]] as const) {
       const count = n < 128 ? [n] : [(n & 127) | 128, n >> 7];
       const fallback = padded ? [0x80, 0] : [0]; // same depth, one more byte
@@ -486,9 +487,14 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       assert.ok(loaded.ok);
       const pool = loaded.value.functions[0]!.annotationPool;
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
-      assert.deepEqual([...pool.slice(start, start + 3)], [table.length, n, 0]);
-      assert.equal(pool.length - start - 4, 3 + 4 * (n + 1)); // two end records
-      for (const index of [0, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
+      assert.deepEqual([...pool.slice(start, start + 2)], [table.length, n]);
+      const bytes = 2 + 4 * (n + 1);
+      assert.equal(pool.length - start - 4, bytes); // two end records
+      const mod = loaded.value;
+      const ip = mod.functions[0]!.startPc + 4; // block + local.get
+      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn),
+        { nextIp: ip + table.length, nextRel: start + bytes, isRpn: false });
+      for (const index of [0, n - 1, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
       sys.destroy();
     }
   }

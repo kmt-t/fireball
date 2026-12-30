@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は 8 まで確認し、次は命令別注釈レコードを扱う。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は 9 まで確認し、次は残りの命令別注釈レコードを扱う。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
@@ -40,6 +40,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 6 対応済み | 未対応命令の拒否責任 | TEST-LOAD-59 と TEST-WASM-60 で Loader の拒否を確認し、TEST-INTP-06 で正規の `unreachable` と内部不変条件違反を区別する |
 | 7 対応済み | 4 引数の継続契約と検証範囲 | FORMAL-INTP-15 と TEST-INTP-01 は状態引渡しと最初の停止を扱う。TEST-INTP-02 と TEST-INTP-03 の製品 ABI と末尾呼出しは未検証 |
 | 8 対応済み | 注釈位置の進行と復元 | FORMAL-INTP-16 と TEST-INTP-104 で逐次消費と後方辺を分け、関数切替えと JIT 途中復帰を TEST-INTP-27 と TEST-INTP-04 で確認する |
+| 9 対応済み | `br_table` の通常枝数を 1 バイトに縮小 | `Branch.table_layout` と TEST-INTP-83 で、元命令幅から導かれる件数、選択位置と注釈長を確認する |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

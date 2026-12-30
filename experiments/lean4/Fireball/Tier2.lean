@@ -1297,7 +1297,7 @@ theorem roundtrip (width : Nat) :
 theorem table_bound (n countBytes depths : Nat)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : encode (1 + countBytes + depths) ≠ none) :
-    n ≤ 251 ∧ 3 + 4 * (n + 1) ≤ 1011 := by
+    n ≤ 251 ∧ 2 + 4 * (n + 1) ≤ 1010 := by
   unfold encode at fits
   split at fits <;> simp at fits <;> omega
 
@@ -1410,6 +1410,26 @@ theorem false_fallthrough (blocks : List Block) (record : Option Edge)
 -- the bit patterns for negative i32 values. Only this lookup runs at dispatch.
 def slot (count : Nat) (index : BitVec 32) : Nat :=
   if index.toNat < count then index.toNat else count
+
+/-- TEST-INTP-83. Source-width admission suffices to narrow the number
+    of non-default arms. The selected four-byte record, including the
+    default for out-of-range indices, fits the new two-byte header layout. -/
+theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
+    (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
+    (fits : AnnotationWidth.encode (1 + countBytes + depths) ≠ none) :
+    let count := (BitVec.ofNat 8 n).toNat
+    count = n ∧ slot count index = slot n index ∧
+    2 + 4 * slot count index + 4 ≤ 2 + 4 * (n + 1) ∧
+    2 + 4 * (n + 1) ≤ 1010 := by
+  obtain ⟨bound, size⟩ := AnnotationWidth.table_bound n countBytes depths large labels fits
+  have exactCount : (BitVec.ofNat 8 n).toNat = n := by
+    rw [BitVec.toNat_ofNat]
+    omega
+  dsimp only
+  rw [exactCount]
+  refine ⟨rfl, rfl, ?_, size⟩
+  unfold slot
+  split <;> omega
 
 def brTable (blocks : List Block) (records : List (Option Edge)) :
     List Nat → Option Transfer

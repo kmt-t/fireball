@@ -18,7 +18,7 @@ import {
 
 /**
  * Single flat 8-bit little-endian annotation stream codec (Plan B):
- * - Every non-RPN Wasm opcode has ONE fixed-length record layout (zero format `if`s).
+ * - Plain layouts are fixed except for the br_table vector (u8 width, u8 count, then count + 1 records).
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
@@ -142,7 +142,8 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
   }
   if (op.opcode === OP.BR_TABLE) {
     const edges = op.tableEdges!;
-    w.u8(op.width); w.u16(edges.length - 1);
+    // The source width is already checked. At most 251 non-default arms fit.
+    w.u8(op.width); w.u8(edges.length - 1);
     for (const e of edges) writeBranchRec(w, e);
     return true;
   }
@@ -355,7 +356,7 @@ export function stepAnnotationCursor(
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
   if (op === OP.BR_TABLE) {
-    return { nextIp: ip + pool[rel]!, nextRel: rel + 3 + (readAnnU16(pool, rel + 1) + 1) * 4, isRpn: false };
+    return { nextIp: ip + pool[rel]!, nextRel: rel + 2 + (pool[rel + 1]! + 1) * 4, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };
 }

@@ -319,10 +319,10 @@ HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const labelCount = readAnnU16(p, ctx.rel + 1);
+  const labelCount = p[ctx.rel + 1]!;
   const rawIdx = popI32Checked(ctx) >>> 0;
   const clamped = rawIdx < labelCount ? rawIdx : labelCount;
-  return interp.applyBranchRecord(ctx, p, ctx.rel + 3 + clamped * 4, ctx.ip);
+  return interp.applyBranchRecord(ctx, p, ctx.rel + 2 + clamped * 4, ctx.ip);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>

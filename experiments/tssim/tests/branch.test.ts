@@ -157,8 +157,8 @@ test("TEST-INTP-22: br_table selects a typed edge, restores its words and return
       assert.equal(ctx.ip, tablePc);
       const pool = ctx.currentFuncBody.annotationPool;
       // Block 0 contains the table, block 1 starts at the first end.
-      assert.deepEqual([...pool.slice(ctx.rel, ctx.rel + 14)], [
-        6, 3, 4, 0, 2, 2, 0, 2, 3, 0, 2, 255, 255, 2,
+      assert.deepEqual([...pool.slice(ctx.rel, ctx.rel + 11)], [
+        6, 3, 2, 4, 0, 2, 0, 3, 0, 255, 255,
       ]);
       assert.equal(v.stepInstruction(), null);
       assert.equal(ctx.func_index, live.length ? 0 : 1);

@@ -18,7 +18,7 @@ import {
 
 /**
  * Single flat 8-bit little-endian annotation stream codec (Plan B):
- * - Plain layouts are fixed except for the br_table vector (u8 width, u8 count, then count + 1 records).
+ * - Plain layouts are fixed except for the br_table vector (u8 width, u8 count, u8 result words, then count + 1 u16 targets).
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
@@ -111,12 +111,13 @@ class FlatWriter {
   finish(): Uint8Array { return new Uint8Array(this.buf); }
 }
 
-function writeBranchRec(w: FlatWriter, edge: RawBranchEdge): void {
-  if (edge.resultWords > 255) {
-    throw new WasmDecodeError("Branch record result words exceed u8 limit");
-  }
+function writeResultWords(w: FlatWriter, words: number): void {
+  if (words > 255) throw new WasmDecodeError("Branch record result words exceed u8 limit");
+  w.u8(words);
+}
+
+function writeTarget(w: FlatWriter, edge: RawBranchEdge): void {
   w.u16(edge.isFuncReturn ? BLOCK_INDEX_NONE : edge.targetBlockIndex);
-  w.u8(edge.resultWords);
 }
 
 function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean): void {
@@ -134,13 +135,24 @@ const ZERO_ANN_MASK: Uint8Array = (() => {
 
 function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
   if (op.opcode === OP.BR || op.opcode === OP.BR_IF) {
-    w.u8(op.width); writeBranchRec(w, op.branchEdge!); return true;
+    const edge = op.branchEdge!;
+    w.u8(op.width);
+    writeTarget(w, edge);
+    writeResultWords(w, edge.resultWords);
+    return true;
   }
   if (op.opcode === OP.BR_TABLE) {
     const edges = op.tableEdges!;
     // The source width is already checked. At most 251 non-default arms fit.
-    w.u8(op.width); w.u8(edges.length - 1);
-    for (const e of edges) writeBranchRec(w, e);
+    const count = edges.length - 1;
+    const words = edges[count]!.resultWords; // default is present even for count zero
+    w.u8(op.width);
+    w.u8(count);
+    writeResultWords(w, words);
+    for (const edge of edges) {
+      if (edge.resultWords !== words) throw new WasmDecodeError("br_table result width mismatch");
+      writeTarget(w, edge);
+    }
     return true;
   }
   if (op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT) {
@@ -348,7 +360,7 @@ export function stepAnnotationCursor(
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
   if (op === OP.BR_TABLE) {
-    return { nextIp: ip + pool[rel]!, nextRel: rel + 2 + (pool[rel + 1]! + 1) * 3, isRpn: false };
+    return { nextIp: ip + pool[rel]!, nextRel: rel + 3 + (pool[rel + 1]! + 1) * 2, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };
 }

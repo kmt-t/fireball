@@ -45,7 +45,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。分岐レコードは遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数に続けて default を含む分岐レコードを持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -232,7 +232,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 | 関数 | 復元基点を 0 として通常の関数復帰へ進む | 関数結果 |
 
 - `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
-- `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字のレコード、それ以外は末尾の default を選ぶ。各枝の深さと復元基点は異なってよい。
+- `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字の遷移先番号、それ以外は末尾の default を選ぶ。選んだ番号とヘッダの保持語数で通常の分岐と同じ復元処理を行う。各枝の深さと復元基点は異なってよい。
 - 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 
 `block` と `loop` は共通のハンドラで注釈から元命令幅を読み、PC をその幅だけ、注釈位置を 1 バイト進める。ハンドラは現在のブロック参照とオペランド列を維持する。
@@ -264,7 +264,7 @@ flowchart TD
     Start([分岐命令]) --> Test{命令}
     Test -- br_if --> Cond{条件を消費}
     Cond -- ゼロ --> Fallthrough[通常継続先へ進む]
-    Cond -- 非ゼロ --> Edge[分岐レコードを読む]
+    Cond -- 非ゼロ --> Edge[遷移先番号と保持語数を取得]
     Test -- br --> Edge
     Test -- br_table --> Select[索引を消費し通常枝または default を選択]
     Select --> Edge
@@ -599,7 +599,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_selection` と `table_jump` は符号なし索引でのレコード選択をラベルの解決と復元に結び付ける。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_shared_width` は全枝の保持語数が共通で 8 ビットに収まるとき、任意の索引で選んだ番号とヘッダの保持語数から元の分岐情報が復元できることを示す。`table_selection` と `table_jump` はこの復元を符号なし索引による選択からラベルの解決とスタック復元までつなぐ。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
 
 `Branch.if_true_successor` は真側の PC と注釈位置が命令と注釈の直後に一致することを示す。`Branch.if_false_target` は解決済みの偽側で `else` の有無に応じた入口への遷移を示す。どちらも条件以外の語を保存する。TEST-INTP-24・TEST-INTP-25 で実際の符号化と照合する。
 

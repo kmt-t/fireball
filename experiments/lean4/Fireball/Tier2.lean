@@ -1297,7 +1297,7 @@ theorem roundtrip (width : Nat) :
 theorem table_bound (n countBytes depths : Nat)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : encode (1 + countBytes + depths) ≠ none) :
-    n ≤ 251 ∧ 2 + 3 * (n + 1) ≤ 758 := by
+    n ≤ 251 ∧ 3 + 2 * (n + 1) ≤ 507 := by
   unfold encode at fits
   split at fits <;> simp at fits <;> omega
 
@@ -1454,21 +1454,21 @@ theorem if_false_target (blocks : List Block) (afterElse : Option Nat) (afterEnd
       some (.enter ⟨afterElse.getD afterEnd, target.headPc, target.entryRel, live⟩) := by
   simp [ifStep, arrive, resolved]
 
--- The last three-byte record is the default. Indexing is unsigned, including
+-- The last two-byte target is the default. Indexing is unsigned, including
 -- the bit patterns for negative i32 values. Only this lookup runs at dispatch.
 def slot (count : Nat) (index : BitVec 32) : Nat :=
   if index.toNat < count then index.toNat else count
 
 /-- TEST-INTP-83. Source-width admission suffices to narrow the number
-    of non-default arms. The selected three-byte record, including the
-    default for out-of-range indices, fits the new two-byte header layout. -/
+    of non-default arms. The selected two-byte target, including the
+    default for out-of-range indices, fits the three-byte header layout. -/
 theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
     (large : 128 ≤ n → 2 ≤ countBytes) (labels : n + 1 ≤ depths)
     (fits : AnnotationWidth.encode (1 + countBytes + depths) ≠ none) :
     let count := (BitVec.ofNat 8 n).toNat
     count = n ∧ slot count index = slot n index ∧
-    2 + 3 * slot count index + 3 ≤ 2 + 3 * (n + 1) ∧
-    2 + 3 * (n + 1) ≤ 758 := by
+    3 + 2 * slot count index + 2 ≤ 3 + 2 * (n + 1) ∧
+    3 + 2 * (n + 1) ≤ 507 := by
   obtain ⟨bound, size⟩ := AnnotationWidth.table_bound n countBytes depths large labels fits
   have exactCount : (BitVec.ofNat 8 n).toNat = n := by
     rw [BitVec.toNat_ofNat]
@@ -1479,11 +1479,40 @@ theorem table_layout (n countBytes depths : Nat) (index : BitVec 32)
   unfold slot
   split <;> omega
 
-def brTable (blocks : List Block) (records : List (Option Edge)) :
+-- Only the target survives per arm. The outer Option distinguishes an
+-- unresolved depth from a resolved function return (some none).
+def tableTargets (records : List (Option Edge)) : List (Option (Option Nat)) :=
+  records.map (fun e => e.map Edge.target)
+
+def tableRead (targets : List (Option (Option Nat))) (words : BitVec 8)
+    (index : BitVec 32) : Option Edge :=
+  (targets[slot (targets.length - 1) index]?.join).map (fun t => ⟨t, words.toNat⟩)
+
+/-- A common width checked against every arm (including default) lets us
+    reconstruct the original edge from a target and one header byte. -/
+theorem table_shared_width (records : List (Option Edge)) (words : Nat)
+    (fits : words ≤ 255) (uniform : ∀ e : Edge, some e ∈ records → e.words = words)
+    (index : BitVec 32) :
+    tableRead (tableTargets records) (BitVec.ofNat 8 words) index =
+      records[slot (records.length - 1) index]?.join := by
+  have exactWidth : (BitVec.ofNat 8 words).toNat = words := by
+    rw [BitVec.toNat_ofNat]
+    omega
+  simp only [tableRead, tableTargets, List.length_map, List.getElem?_map, exactWidth]
+  cases h : records[slot (records.length - 1) index]? with
+  | none => rfl
+  | some opt =>
+    cases opt with
+    | none => rfl
+    | some e =>
+      have eq := uniform e (List.mem_of_getElem? h)
+      rw [← eq]
+      rfl
+
+def brTable (blocks : List Block) (targets : List (Option (Option Nat))) (words : BitVec 8) :
     List Nat → Option Transfer
   | [] => none
-  | raw :: operands =>
-    br blocks (records[slot (records.length - 1) (BitVec.ofNat 32 raw)]?.join) operands
+  | raw :: operands => br blocks (tableRead targets words (BitVec.ofNat 32 raw)) operands
 
 theorem table_selection (labels : List Label) (depths : List Nat) (fallback : Nat)
     (index : BitVec 32) :
@@ -1502,14 +1531,16 @@ theorem table_jump (blocks : List Block) (inner outer : List Label) (label : Lab
     (chosen : depths[index.toNat]?.getD fallback = inner.length)
     (live extra results : List Nat)
     (base : label.base = live.length) (width : (edge label).words = results.length)
-    (resolved : resolvedHeight blocks label) :
-    brTable blocks ((depths ++ [fallback]).map (resolve (inner ++ label :: outer)))
-      (index.toNat :: (live ++ extra ++ results).reverse) =
+    (resolved : resolvedHeight blocks label) (fits : results.length ≤ 255)
+    (uniform : ∀ e : Edge, some e ∈ (depths ++ [fallback]).map
+      (resolve (inner ++ label :: outer)) → e.words = results.length) :
+    brTable blocks (tableTargets ((depths ++ [fallback]).map (resolve (inner ++ label :: outer))))
+      (BitVec.ofNat 8 results.length) (index.toNat :: (live ++ extra ++ results).reverse) =
         arrive blocks (edge label).target (live ++ results).reverse := by
   have round : BitVec.ofNat 32 index.toNat = index := by simp
   simp only [brTable, round]
   apply taken blocks _ label live extra results _ base width resolved
-  rw [table_selection, chosen, depth_edge]
+  rw [table_shared_width _ _ fits uniform, table_selection, chosen, depth_edge]
 
 -- Connect the function label to the same saved caller as ordinary return.
 def resumeCaller (stack : List GuestCall.Frame) : Transfer → Option (GuestCall.Frame × List GuestCall.Frame)
@@ -1532,14 +1563,16 @@ theorem function_return (blocks : List Block) (inner : List Label)
 -- the selector nor any intermediate words survive in the saved caller.
 theorem table_default_return (blocks : List Block) (inner : List Label)
     (caller : GuestCall.Frame) (rest : List GuestCall.Frame) (extra results depths : List Nat)
-    (index : BitVec 32) (outside : depths.length ≤ index.toNat) :
+    (index : BitVec 32) (outside : depths.length ≤ index.toNat) (fits : results.length ≤ 255)
+    (uniform : ∀ e : Edge, some e ∈ (depths ++ [inner.length]).map
+      (resolve (inner ++ [.function results.length])) → e.words = results.length) :
     let labels := inner ++ [.function results.length]
     let records := (depths ++ [inner.length]).map (resolve labels)
-    (brTable blocks records (index.toNat :: (extra ++ results).reverse)).bind
+    (brTable blocks (tableTargets records) (BitVec.ofNat 8 results.length) (index.toNat :: (extra ++ results).reverse)).bind
       (resumeCaller (caller :: rest)) =
       some ({ caller with operands := results.reverse ++ caller.operands }, rest) := by
   have h := table_jump blocks inner [] (.function results.length) depths inner.length index
-    (by simp [List.getElem?_eq_none outside]) [] extra results rfl rfl (by simp [resolvedHeight, height, edge, Label.base])
+    (by simp [List.getElem?_eq_none outside]) [] extra results rfl rfl (by simp [resolvedHeight, height, edge, Label.base]) fits uniform
   simp only [List.nil_append] at h
   dsimp only
   rw [h]

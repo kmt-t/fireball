@@ -487,8 +487,8 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       assert.ok(loaded.ok);
       const pool = loaded.value.functions[0]!.annotationPool;
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
-      assert.deepEqual([...pool.slice(start, start + 2)], [table.length, n]);
-      const bytes = 2 + 3 * (n + 1);
+      assert.deepEqual([...pool.slice(start, start + 3)], [table.length, n, 0]);
+      const bytes = 3 + 2 * (n + 1);
       assert.equal(pool.length - start, bytes); // both end opcodes consume zero bytes
       const mod = loaded.value;
       const ip = mod.functions[0]!.startPc + 4; // block + local.get
@@ -497,6 +497,41 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       for (const index of [0, n - 1, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
       sys.destroy();
     }
+  }
+});
+
+test("TEST-INTP-83: a default-only table carries the function result width", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: [
+      OP.I32_CONST, 42, OP.I32_CONST, 0, OP.BR_TABLE, 0, 0,
+    ] }],
+  });
+  assert.doesNotThrow(() => new WebAssembly.Module(wasm));
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(-5)], [3, 0, 1, 255, 255]);
+    assert.deepEqual(sys.vsoc.callExport("run", []), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-83: loader rejects a different result width on either side of the table", () => {
+  for (const depth of [0, 1]) {
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [{ typeIndex: 0, locals: [], body: [
+        OP.BLOCK, VALTYPE_I32, OP.I32_CONST, 42, OP.I32_CONST, 0,
+        OP.BR_TABLE, 1, depth, 1 - depth, OP.END, OP.DROP,
+      ] }],
+    });
+    assert.throws(() => new WebAssembly.Module(wasm), WebAssembly.CompileError);
+    const loaded = loadWasmModule(wasm);
+    assert.ok(!loaded.ok);
+    assert.equal(loaded.error.code, "invalid_wasm_binary");
+    assert.match(loaded.error.message, /br_table result width mismatch/);
   }
 });
 

@@ -295,12 +295,11 @@ HANDLER_TABLE[OP.END] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.BR] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const srcPc = ctx.ip;
-  return interp.applyBranchRecord(ctx, p, ctx.rel + 1, srcPc);
+  return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 1), p[ctx.rel + 3]!);
 };
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  if (popI32Checked(ctx) !== 0) return interp.applyBranchRecord(ctx, p, ctx.rel + 1, ctx.ip);
+  if (popI32Checked(ctx) !== 0) return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 1), p[ctx.rel + 3]!);
   const next = sequentialBlock(ctx, 4);
   restoreBlockCursor(ctx, next);
   return interp.dispatchBlockRef(ctx, next);
@@ -310,7 +309,7 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const labelCount = p[ctx.rel + 1]!;
   const rawIdx = popI32Checked(ctx) >>> 0;
   const clamped = rawIdx < labelCount ? rawIdx : labelCount;
-  return interp.applyBranchRecord(ctx, p, ctx.rel + 2 + clamped * 3, ctx.ip);
+  return interp.applyBranch(ctx, readAnnU16(p, ctx.rel + 3 + clamped * 2), p[ctx.rel + 2]!);
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
@@ -909,9 +908,8 @@ export class WasmInterpreter {
     }
   }
 
-  applyBranchRecord(ctx: ExecutionContext, p: Uint8Array, recOff: number, sourcePc: number): ExecOutcome | null {
-    const targetBlockIndex = readAnnU16(p, recOff);
-    const rw = p[recOff + 2]!;
+  applyBranch(ctx: ExecutionContext, targetBlockIndex: number, rw: number): ExecOutcome | null {
+    const sourcePc = ctx.ip;
     const targetBlock = targetBlockIndex === BLOCK_INDEX_NONE ? null : ctx.current_module_blocks[targetBlockIndex];
     if (targetBlock === undefined) return this.trap(ctx, TRAP_UNREACHABLE, `Unresolved branch target ${targetBlockIndex} at pc ${sourcePc}`);
     // Function exits retain only their results. A block's entry includes them.

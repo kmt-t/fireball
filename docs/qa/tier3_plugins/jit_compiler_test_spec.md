@@ -24,6 +24,7 @@
 | TEST-JITC-65 | 短距離オフセットのローカルを命令エンコーダでtrace化 | コンパクトオフセット範囲の局所を含み、i32/i64/f32/f64ローカルを読み書きするtrace | Loaderが前計算した型とオフセット表を入力し、index 0〜15の生成body、全raw wordの状態、JIT Runtime API tableのopcode slotを確認する | `local.get` / `local.set` / `local.tee` はoperation・WASM型に対応するstencilへlowerし、命令エンコーダがlocal indexをcompact word offsetへ解決してnative instructionへ直接書き込む。offset別stencil variant、実行時`rel`読出し、local Runtime APIを使わない。JIT Runtime API tableのopcode `0x20`〜`0x22`は未登録である。共有スタックとローカル領域のword順序・副作用がInterpreter意味論と一致する | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITC-66 | 局所数 17・32・33・256 のtraceと長距離オフセットのencode | 関数の局所数が17・32・33・256で、短距離オフセット範囲を超える局所を読み書きするtrace | 各局所数で、最後の局所を読み書きするtraceをcompileする。差分試験で、多数の局所を含むループを基準実装と比較する | ターゲット命令エンコーダが短距離・長距離のオフセットを直接encodeし、全局所操作をtraceへコンパイルする。局所の数の上限は256（`FB_CONF_MAX_LOCALS`）とし、局所のために`rel`を進めず、Runtime APIも呼ばない（ARMv8-Mの即値幅とエンコード規則はTBD） | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
 | TEST-JITC-68 | trace exitの次BasicBlock index | Loaderが作成した次ブロックmetadataを持つtrace（`end` の境界条件と `else` の合流先は [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-106、TEST-INTP-107） | traceを生成し、境界メタデータrecordの`block_index`と`next_block`・`body_end_ip`を確認する | `block_index`はLoaderの`next_block_index`と一致し、`body_end_ip`はそのBasicBlockの先頭と一致する。u16の`block_index`/`source_block_index`とu8の`frame_depth`/`interpreter_terminator_pending`を保持する（物理サイズはTBD） | [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) |
+| TEST-JITC-69 | 連結した式の浮動小数点定数 | f32・f64 のシグナリング NaN、負のゼロ、差分 2 の加算 | ループを 10 周してトレース実行を確認する。ループ後に整数へ再解釈し元のバイト列および Node と比較する | RPN 有無で全ビットが一致する。カウンタ更新後の式で 1.25 を 10 回足して 12.5 を得る | [rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-JITC-04 | Runtime API操作後もJIT traceを継続 | `i32.clz`など直接演算stencilを持たないopcodeと後続の通常演算 | traceを生成し、JIT実行回数と最終値を確認する | Runtime API tableの対応APIをJIT trace内で呼び出し、正常継続時は後続operationも同じtraceで実行する。API呼出しをInterpreterへのフォールバックとして扱わない | `{JIT_RuntimeAPI}` |
 | TEST-JITC-06 | インタープリタ⇔JIT境界での共有スタック状態 | JITトレースから脱出 | 脱出時のスタックとコンテキストを確認 | 命令の後も生存するWASM値は共有オペランド領域に保持し、trace終端の`ip`と`stack_pointer`が実行位置・スタック位置に一致する。 | `{CPS_3Args}`, `TraceBoundaryInvariant` |
 | TEST-JITC-07 | Runtime APIによる整数除算・剰余とWASM trap | 後続の通常演算を持つi32除算・剰余trace | 対象構成向けにコンパイルして実行し、除算結果、ゼロ除算・符号付きoverflow時のtrapと後続命令実行有無を確認する | 除算・剰余は共通Runtime API tableから対応APIを呼ぶ。通常結果では後続JIT operationへ進み、trap条件では`trap_code`を記録してtraceを終了する。trace entryは`trap_code`の非0と CPS 終了状態を読んで`false`を返す | `{JIT_RuntimeAPI}`, [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
@@ -100,7 +101,7 @@
 
 生成物と実行時の観測を分ける。
 
-- `TEST-JITC-23`、`TEST-JITC-30` はヘッダとオフセット表現、`TEST-JITC-63..TEST-JITC-66`、`TEST-JITC-68` は即値・ローカル参照・出口の生成結果を調べる。
+- `TEST-JITC-23`、`TEST-JITC-30` はヘッダとオフセット表現、`TEST-JITC-63..TEST-JITC-66`、`TEST-JITC-68`、`TEST-JITC-69` は即値・ローカル参照・出口の生成結果を調べる。
 - `TEST-JITC-12..TEST-JITC-13`、`TEST-JITC-50`、`TEST-JITC-59..TEST-JITC-61` は入口と出口で共有スタックの値順とローカル位置を照合する。
 - `TEST-JITC-41`、`TEST-JITC-43..TEST-JITC-45` は境界検査と委譲前後の副作用、`TEST-JITC-54`、`TEST-JITC-57` は共通コードからの遷移先を追う。
 

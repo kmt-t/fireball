@@ -1272,6 +1272,44 @@ theorem footprint (fma : α → α → α → α) (l : Nat → α) (a b c : Nat)
 
 end Mac
 
+namespace RpnFloat
+
+/-- FORMAL-INTP-29. PCs are relative to the code section. The displacement
+    is reset at every expression boundary, including a chained terminator. -/
+def delta (head pc : Nat) : UInt8 := UInt8.ofNat (pc - head)
+
+theorem fits (head pc width len : Nat)
+    (hstart : head ≤ pc) (hend : pc + 1 + width ≤ head + len) (hsize : len ≤ 255) :
+    pc - head ≤ 254 - width ∧ head + (delta head pc).toNat = pc := by
+  have h : pc - head < 256 := by omega
+  simp only [delta, UInt8.toNat_ofNat', Nat.mod_eq_of_lt h]
+  omega
+
+/-- A byte slice models arbitrary bits, including signalling NaNs and negative zero. -/
+def slice (rom : Nat → UInt8) (start n : Nat) : List UInt8 :=
+  (List.range n).map (fun i => rom (start + i))
+
+theorem chained_read (rom : Nat → UInt8) (base ip prior pc width len limit : Nat)
+    (hstart : ip + prior ≤ pc)
+    (hend : pc + 1 + width ≤ ip + prior + len) (hsize : len ≤ 255)
+    (hrom : base + ip + prior + len ≤ limit) :
+    let d := delta (ip + prior) pc
+    let addr := base + ip + prior + d.toNat + 1
+    addr + width ≤ limit ∧
+    slice rom addr width = slice rom (base + pc + 1) width ∧
+    slice (fun i => rom (base + i)) (ip + prior + d.toNat) (width + 1) =
+      rom (base + pc) :: slice rom addr width := by
+  have h := (fits _ _ _ _ hstart hend hsize).2
+  dsimp only
+  rw [h, show base + ip + prior + (delta (ip + prior) pc).toNat + 1 = base + pc + 1 by omega]
+  refine ⟨by omega, rfl, ?_⟩
+  simp only [slice, List.range_succ_eq_map, List.map_cons, List.map_map,
+    Nat.add_zero, Nat.add_assoc]
+  congr 1
+  exact List.map_congr_left (fun i _ => congrArg rom (by omega))
+
+end RpnFloat
+
 namespace RpnI64
 
 /-- TEST-RPN-11. The short operand is one signed byte, independent of

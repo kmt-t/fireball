@@ -1,7 +1,7 @@
 import { bindMac, I32_MAC, isMac, MAC_LAST } from "./mac.ts";
-import type { TaskId } from "../../tier1_core/types.ts";
+import type { ExecutionContext } from "../execution_context.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../numeric_ops.ts";
-import type { MemoryTrap, VmmioSpace } from "../vmmio.ts";
+import type { MemoryTrap } from "../vmmio.ts";
 import {
   NUMERIC_STACK_EFFECT,
   OP,
@@ -15,7 +15,7 @@ import {
 /**
  * Shared inline RPN expression annotation encoder & evaluator
  * strictly aligned with docs/components/tier2_runtime/rpn_expression.md
- * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..11):
+ * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..13):
  * - Covers ALL 136 arithmetic/comparison/conversion/saturating-truncation ops
  *   (`0x45..0xC4` + `0xFC 0..7`) with zero head-type or dispatch-reduction exclusions.
  * - Supports 1-word/2-word `local.get`, `i32`/`i64`/`f32`/`f64.const`, and stack-fed
@@ -40,8 +40,8 @@ export const RPN_NUMERIC_OP = 0x36; // u8 wasm_opcode (+ u8 ip_delta if trapping
 export const RPN_FC_SAT_OP = 0x37; // u8 subop (0..7)
 export const RPN_PUSH_W2_L16 = 0x38; // u16 wordOff (i64/f64 local)
 export const RPN_PUSH_I64 = 0x39; // u64 LE
-export const RPN_PUSH_F32 = 0x3a; // u32 LE raw IEEE-754 bits
-export const RPN_PUSH_F64 = 0x3b; // u64 LE raw IEEE-754 bits
+export const RPN_PUSH_F32 = 0x3a; // u8 opcode displacement from this expression head
+export const RPN_PUSH_F64 = 0x3b; // u8 opcode displacement from this expression head
 export const RPN_END_W2_L16 = 0x3c; // u16 dstWord, u8 code_bytes
 export const RPN_PUSH_W2_L8 = 0x3d; // u8 wordOff (0..255)
 export const RPN_END_W2_L8 = 0x3e; // u8 dstWord, u8 code_bytes
@@ -268,11 +268,7 @@ const UNOP_FUNCS: readonly ((a: number) => number)[] = [
 
 export type RpnTrapKind = "div_zero" | "int_overflow" | "invalid_conversion" | "oob_access" | "owner_mismatch" | "no_memory";
 
-export interface RpnMemoryContext {
-  memory: VmmioSpace | null;
-  hasMemory: boolean;
-  callerTaskId: TaskId | undefined;
-}
+type RpnMemoryContext = Pick<ExecutionContext, "memory" | "mod" | "ip" | "caller_task_id">;
 
 export interface RpnEvalHooks {
   onDispatch?: () => void;
@@ -315,7 +311,7 @@ interface RpnOperand {
   readonly isI32: boolean;
   readonly isF32: boolean;
   readonly isF64: boolean;
-  readonly value: number;
+  readonly value: number; // local word offset, i32 immediate, or float opcode displacement
   readonly bigValue: bigint;
 }
 
@@ -339,8 +335,8 @@ function writePushOperand(w: ByteWriter, opnd: RpnOperand): void {
     return;
   }
   if (opnd.kind === "I") {
-    if (opnd.isF32) { w.u8(RPN_PUSH_F32); w.i32(opnd.value); }
-    else if (opnd.isF64) { w.u8(RPN_PUSH_F64); w.u64(opnd.bigValue); }
+    if (opnd.isF32) { w.u8(RPN_PUSH_F32); w.u8(opnd.value); }
+    else if (opnd.isF64) { w.u8(RPN_PUSH_F64); w.u8(opnd.value); }
     else if (opnd.words === 2) writeI64Operand(w, opnd.bigValue);
     else if (opnd.value >= -128 && opnd.value <= 127) { w.u8(RPN_PUSH_I8); w.i8(opnd.value); }
     else { w.u8(RPN_PUSH_I32); w.i32(opnd.value); }
@@ -403,7 +399,7 @@ function tempOperand(words: 1 | 2, isI32: boolean): RpnOperand {
   return { kind: "T", words, isI32, isF32: false, isF64: false, value: 0, bigValue: 0n };
 }
 
-function makePushOperand(op: RpnOpDescriptor, localTypes: readonly ValType[], localOffsets: Uint16Array): RpnOperand | null {
+function makePushOperand(op: RpnOpDescriptor, headPc: number, localTypes: readonly ValType[], localOffsets: Uint16Array): RpnOperand | null {
   if (op.opcode === OP.LOCAL_GET) {
     const vt = localTypes[op.imm0];
     if (vt === undefined) return null;
@@ -411,9 +407,9 @@ function makePushOperand(op: RpnOpDescriptor, localTypes: readonly ValType[], lo
     return { kind: "L", words: isW2 ? 2 : 1, isI32: vt === VALTYPE_I32, isF32: vt === VALTYPE_F32, isF64: vt === VALTYPE_F64, value: localOffsets[op.imm0]!, bigValue: 0n };
   }
   if (op.opcode === OP.I32_CONST) return { kind: "I", words: 1, isI32: true, isF32: false, isF64: false, value: op.imm0 | 0, bigValue: 0n };
-  if (op.opcode === OP.F32_CONST) return { kind: "I", words: 1, isI32: false, isF32: true, isF64: false, value: op.imm0 | 0, bigValue: 0n };
+  if (op.opcode === OP.F32_CONST) return { kind: "I", words: 1, isI32: false, isF32: true, isF64: false, value: op.pc - headPc, bigValue: 0n };
   if (op.opcode === OP.I64_CONST) return { kind: "I", words: 2, isI32: false, isF32: false, isF64: false, value: 0, bigValue: op.immBig };
-  if (op.opcode === OP.F64_CONST) return { kind: "I", words: 2, isI32: false, isF32: false, isF64: true, value: 0, bigValue: op.immBig };
+  if (op.opcode === OP.F64_CONST) return { kind: "I", words: 2, isI32: false, isF32: false, isF64: true, value: op.pc - headPc, bigValue: 0n };
   return null;
 }
 
@@ -628,8 +624,8 @@ const FIXED_ELEM_SKIP: Readonly<Record<number, number>> = {
   [RPN_PUSH_W2_L16]: 2,
   [RPN_PUSH_I64]: 8,
   [RPN_PUSH_I64_S8]: 1,
-  [RPN_PUSH_F32]: 4,
-  [RPN_PUSH_F64]: 8,
+  [RPN_PUSH_F32]: 1,
+  [RPN_PUSH_F64]: 1,
   [RPN_FC_SAT_OP]: 1,
   [RPN_END_L8]: 2,
   [RPN_END_L16]: 3,
@@ -795,7 +791,7 @@ function advanceScanOp(
   const covered = rel - headRel + 1;
   const codeBytes = op.pc + op.width - ops[headRel]!.pc;
   if (codeBytes > RPN_MAX_CODE_BYTES) return { stop: true, best: null };
-  const pushed = makePushOperand(op, localTypes, localOffsets);
+  const pushed = makePushOperand(op, ops[headRel]!.pc, localTypes, localOffsets);
   if (pushed !== null) {
     st.stack.push(pushed);
     return { stop: false, best: null };
@@ -831,7 +827,7 @@ export function encodeStandaloneRpnOp(
   localOffsets: Uint16Array,
 ): number[] {
   const w = new ByteWriter();
-  const pushOpnd = makePushOperand(op, localTypes, localOffsets);
+  const pushOpnd = makePushOperand(op, op.pc, localTypes, localOffsets);
   if (pushOpnd !== null) {
     writePushOperand(w, pushOpnd);
   } else if (isRpnLoadOpcode(op.opcode)) {
@@ -874,7 +870,7 @@ export function matchBestRpnExpr(
 ): RpnExprMatch | null {
   const headOp = ops[headRel]!;
   if (
-    makePushOperand(headOp, localTypes, localOffsets) === null &&
+    makePushOperand(headOp, headOp.pc, localTypes, localOffsets) === null &&
     !isNumericOrSatOp(headOp.opcode, headOp.imm0) &&
     !isRpnMemOpcode(headOp.opcode)
   ) {
@@ -1066,10 +1062,10 @@ function execRpnLoad(rt: RpnRunState): void {
   const addr = (rt.stack[--rt.sp]! >>> 0) + offset;
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
-  if (!mc || !mc.memory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if ((addr & 0x8000_0000) === 0 && !mc.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if ((addr & 0x8000_0000) === 0 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
   const m = mc.memory;
-  const tid = mc.callerTaskId;
+  const tid = mc.caller_task_id;
   const r =
     wasmOp === OP.I64_LOAD || wasmOp === OP.F64_LOAD ? m.loadU64(addr, tid) :
     wasmOp === OP.I32_LOAD8_S || wasmOp === OP.I32_LOAD8_U || wasmOp === OP.I64_LOAD8_S || wasmOp === OP.I64_LOAD8_U ? m.loadU8(addr, tid) :
@@ -1120,10 +1116,10 @@ function execRpnStore(rt: RpnRunState, isEnd: boolean): void {
   const addr = (rt.stack[--rt.sp]! >>> 0) + offset;
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
-  if (!mc || !mc.memory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if ((addr & 0x8000_0000) === 0 && !mc.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if ((addr & 0x8000_0000) === 0 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
   const m = mc.memory;
-  const tid = mc.callerTaskId;
+  const tid = mc.caller_task_id;
   const r =
     wasmOp === OP.I64_STORE || wasmOp === OP.F64_STORE ? m.storeU64(addr, valBig, tid) :
     wasmOp === OP.I32_STORE8 ? m.storeU8(addr, valNum | 0, tid) :
@@ -1198,6 +1194,12 @@ function makeBinopHandler(k: number): RpnElementHandler {
   };
 }
 
+// ctx.ip stays at the chain head until evaluation returns. Each displacement
+// is relative to the current segment, not the whole chain.
+function floatPayloadOffset(rt: RpnRunState, ctx: RpnMemoryContext): number {
+  return ctx.mod.codeSectionOffset + ctx.ip + rt.totalCodeBytes + rt.pool[rt.cur++]! + 1;
+}
+
 const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   const t = new Array<RpnElementHandler>(128).fill((rt) => {
     throw new Error(`Invalid RPN element code at offset ${rt.cur - 1}`);
@@ -1206,7 +1208,19 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
   t[RPN_PUSH_L8] = (rt) => { rt.stack[rt.sp++] = rt.locals[rt.localBase + rt.pool[rt.cur++]!]! >>> 0; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_I32] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.cur += 4; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_I8] = (rt) => { rt.stack[rt.sp++] = readRpnI8(rt.pool, rt.cur++) >>> 0; rt.hooks?.onStackPush?.(); };
-  t[RPN_PUSH_F32] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.cur += 4; rt.hooks?.onStackPush?.(); };
+  t[RPN_PUSH_F32] = (rt) => {
+    const ctx = rt.mem!;
+    const p = floatPayloadOffset(rt, ctx);
+    rt.stack[rt.sp++] = readRpnI32(ctx.mod.bytes, p);
+    rt.hooks?.onStackPush?.();
+  };
+  t[RPN_PUSH_F64] = (rt) => {
+    const ctx = rt.mem!;
+    const p = floatPayloadOffset(rt, ctx);
+    rt.stack[rt.sp++] = readRpnI32(ctx.mod.bytes, p);
+    rt.stack[rt.sp++] = readRpnI32(ctx.mod.bytes, p + 4);
+    rt.hooks?.onStackPush?.();
+  };
   t[RPN_PUSH_I64] = (rt) => { rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur) >>> 0; rt.stack[rt.sp++] = readRpnI32(rt.pool, rt.cur + 4) >>> 0; rt.cur += 8; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_I64_S8] = (rt) => {
     const value = readRpnI8(rt.pool, rt.cur++);
@@ -1214,7 +1228,6 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
     rt.stack[rt.sp++] = (value >> 31) >>> 0;
     rt.hooks?.onStackPush?.();
   };
-  t[RPN_PUSH_F64] = t[RPN_PUSH_I64]!;
   t[RPN_PUSH_W2_L8] = (rt) => { const off = rt.localBase + rt.pool[rt.cur++]!; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
   t[RPN_PUSH_W2_L16] = (rt) => { const off = rt.localBase + readRpnU16(rt.pool, rt.cur); rt.cur += 2; rt.stack[rt.sp++] = rt.locals[off]! >>> 0; rt.stack[rt.sp++] = rt.locals[off + 1]! >>> 0; rt.hooks?.onStackPush?.(); };
   t[RPN_END_L8] = (rt) => { const p = rt.pool; const c = rt.cur; rt.locals[rt.localBase + p[c]!] = rt.stack[--rt.sp]! >>> 0; rt.hooks?.onStackPop?.(); rt.codeBytes = p[c + 1]!; rt.cur = c + 2; rt.done = true; };
@@ -1336,6 +1349,7 @@ export function evalRpnExpression(
     hooks?.onDispatch?.();
     RPN_HANDLERS[pool[rt.cur++]!]!(rt);
   }
+  rt.mem = undefined;
   EVAL_RESULT.trap = rt.trap;
   EVAL_RESULT.trapMemErr = rt.trapMemErr;
   EVAL_RESULT.trapAddr = rt.trapAddr;

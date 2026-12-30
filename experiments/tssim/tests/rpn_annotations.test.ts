@@ -1,6 +1,6 @@
 import { registerShmTasks } from "./shm_fixture.ts";
 /**
- * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..11)
+ * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..13)
  * aligned with docs/components/tier2_runtime/rpn_expression.md
  * and docs/qa/tier2_runtime/interpreter_test_spec.md.
  */
@@ -584,8 +584,8 @@ test("TEST-LOAD-62: the reserved block index bounds the whole module across func
 test("TEST-RPN-08: standalone transfers encode values without counting arithmetic expressions", () => {
   for (const [type, body, bytes, arg] of [
     [VALTYPE_I32, [OP.LOCAL_GET, 0], 4, 7],
-    [VALTYPE_F32, [OP.F32_CONST, 0, 0, 160, 63], 7, 1.25],
-    [VALTYPE_F64, [OP.F64_CONST, 0, 0, 0, 0, 0, 0, 4, 64], 11, 2.5],
+    [VALTYPE_F32, [OP.F32_CONST, 0, 0, 160, 63], 4, 1.25],
+    [VALTYPE_F64, [OP.F64_CONST, 0, 0, 0, 0, 0, 0, 4, 64], 4, 2.5],
   ] as const) {
     const wasm = emitWasmModule({
       types: [{ params: [VALTYPE_I32], results: [type] }],
@@ -597,6 +597,9 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
       assert.ok(loaded.ok);
       const fn = loaded.value.functions[0]!;
       assert.equal(fn.annotationPool.length, enableRpn ? bytes : type === VALTYPE_I32 ? 3 : 0);
+      if (enableRpn && type !== VALTYPE_I32) {
+        assert.deepEqual([...fn.annotationPool], [type === VALTYPE_F32 ? 0x3a : 0x3b, 0, 3, body.length]);
+      }
       assert.equal(fn.rpnStats.exprCount, 0);
       const output = vsoc.callExport("run", [7]);
       assert.equal(output.kind, "returned");
@@ -842,4 +845,95 @@ test("TEST-RPN-11: twelve i64 zeros and br 0 fit the default fivefold annotation
   assert.deepEqual(out, { kind: "returned", values: [] });
   plain.destroy();
   rpn.destroy();
+});
+
+test("TEST-RPN-13: the last f64.add fits at byte 255 and the next displacement resets", () => {
+  const code = new CodeBuilder().raw([OP.LOCAL_GET, 128, 128, 128, 0]);
+  for (let i = 0; i < 26; i++) code.f64Const(i + 1).op(OP.F64_ADD);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_F64], results: [VALTYPE_F64] }],
+    functions: [{ typeIndex: 0, locals: [], body: code.bytes, exportName: "run" }],
+  });
+  const sys = createSystem({ enableRpn: true });
+  const loaded = sys.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  const pool = loaded.value.functions[0]!.annotationPool;
+  assert.deepEqual([...pool.slice(-12)], [
+    0x3b, 245, 0x36, OP.F64_ADD, 0x43, 255,
+    0x3b, 0, 0x36, OP.F64_ADD, 0x03, 10,
+  ]);
+  assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: 265, nextRel: pool.length });
+  assert.deepEqual(sys.vsoc.callExport("run", [5]), { kind: "returned", values: [356] });
+  sys.destroy();
+});
+
+test("TEST-RPN-13/TEST-JITC-69: ROM constants preserve signalling NaNs and signed zeros across chained JIT expressions", () => {
+  for (const [wide, payload] of [
+    [false, [0x45, 0x23, 0x81, 0x7f]], [false, [0, 0, 0, 128]],
+    [true, [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xf1, 0x7f]],
+    [true, [0, 0, 0, 0, 0, 0, 0, 128]],
+  ] as const) {
+    const type = wide ? VALTYPE_I64 : VALTYPE_I32;
+    const code = new CodeBuilder().loop()
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localSet(0)
+      .raw([wide ? OP.F64_CONST : OP.F32_CONST, ...payload])
+      .localSet(1).localGet(0).brIf(0).end()
+      .localGet(1).op(wide ? OP.I64_REINTERPRET_F64 : OP.I32_REINTERPRET_F32);
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [type] }],
+      functions: [{ typeIndex: 0, locals: [wide ? VALTYPE_F64 : VALTYPE_F32], body: code.bytes, exportName: "run" }],
+    });
+    const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+    assert.ok(typeof run === "function");
+    const bits = new DataView(Uint8Array.from(payload).buffer);
+    const expected = wide ? bits.getBigInt64(0, true) : bits.getInt32(0, true);
+    assert.equal(run(10), expected);
+    for (const mode of ["interpreter", "jit"] as const) for (const enableRpn of [true, false]) {
+      const sys = createSystem({ mode, enableRpn, config: { jitHotThreshold: 2 } });
+      assert.ok(sys.vsoc.load(wasm).ok);
+      assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [expected] });
+      if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0, JSON.stringify({wide, enableRpn}));
+      sys.destroy();
+    }
+  }
+});
+
+test("TEST-RPN-13: truncated float payloads cannot borrow bytes from the next function", () => {
+  for (const op of [OP.F32_CONST, OP.F64_CONST]) {
+    const width = op === OP.F32_CONST ? 4 : 8;
+    // The emitter appends end, leaving one byte missing even if read as payload.
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }],
+      functions: [{ typeIndex: 0, locals: [], body: [op, ...new Array<number>(width - 2).fill(0)] },
+        { typeIndex: 0, locals: [], body: [OP.NOP] }],
+    });
+    const sys = createSystem();
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(!loaded.ok && loaded.error.code === "invalid_wasm_binary");
+    sys.destroy();
+  }
+});
+
+test("TEST-RPN-13/TEST-JITC-69: JIT applies the delta to the current expression after a chained counter update", () => {
+  for (const type of [VALTYPE_F32, VALTYPE_F64] as const) {
+    const code = new CodeBuilder().loop()
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localSet(0).localGet(1);
+    if (type === VALTYPE_F32) code.f32Const(1.25).op(OP.F32_ADD);
+    else code.f64Const(1.25).op(OP.F64_ADD);
+    code.localSet(1).localGet(0).brIf(0).end().localGet(1);
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [type] }],
+      functions: [{ typeIndex: 0, locals: [type], body: code.bytes, exportName: "run" }],
+    });
+    const sys = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const pool = loaded.value.functions[0]!.annotationPool;
+    const pos = pool.indexOf(type === VALTYPE_F32 ? 0x3a : 0x3b);
+    assert.ok(pos > 0);
+    assert.equal(pool[pos + 1], 2);
+    assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [12.5] });
+    assert.ok(sys.jit!.stats.traceHits > 0);
+    sys.destroy();
+  }
 });

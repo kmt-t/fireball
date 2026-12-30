@@ -726,11 +726,13 @@ function analyzeFunctionBody(
         pushW(2);
         break;
       case OP.F32_CONST:
-        imm0 = cursor.readF32Bits();
+        if (cursor.remaining < 4) throw new WasmDecodeError("Truncated f32.const", pc);
+        cursor.offset += 4;
         pushW(1);
         break;
       case OP.F64_CONST:
-        immBig = cursor.readF64Bits();
+        if (cursor.remaining < 8) throw new WasmDecodeError("Truncated f64.const", pc);
+        cursor.offset += 8;
         pushW(2);
         break;
       case OP.DROP:

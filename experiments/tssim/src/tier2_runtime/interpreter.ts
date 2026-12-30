@@ -67,7 +67,7 @@ import {
 } from "./wasm/annotation_codec.ts";
 import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type BasicBlock, type FuncType } from "./wasm/module.ts";
 import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OP_ATTR_TRAP, OPCODE_ATTR_TABLE, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
-import { evalRpnExpression, type RpnEvalHooks, type RpnMemoryContext } from "./wasm/rpn_annotations.ts";
+import { evalRpnExpression, type RpnEvalHooks } from "./wasm/rpn_annotations.ts";
 
 export { ExecutionContext, type CallFrame, type ExecOutcome };
 
@@ -205,8 +205,6 @@ const popI64Checked = (ctx: ExecutionContext): bigint => {
   return ctx.popI64();
 };
 
-const RPN_MEM_CTX: RpnMemoryContext = { memory: null, hasMemory: false, callerTaskId: undefined };
-
 const runInlineRpn = (
   interp: WasmInterpreter,
   ctx: ExecutionContext,
@@ -215,9 +213,6 @@ const runInlineRpn = (
   rollbackSp: number,
 ): ExecOutcome | null => {
   const headIp = ctx.ip;
-  RPN_MEM_CTX.memory = ctx.memory;
-  RPN_MEM_CTX.hasMemory = ctx.mod.hasMemory;
-  RPN_MEM_CTX.callerTaskId = ctx.caller_task_id;
   const res = evalRpnExpression(
     pool,
     startRel,
@@ -227,7 +222,7 @@ const runInlineRpn = (
     ctx.operand_stack_pointer,
     rollbackSp,
     interp.rpnHooks,
-    RPN_MEM_CTX,
+    ctx,
   );
   ctx.operand_stack_pointer = res.sp;
   if (res.trap !== 0) {

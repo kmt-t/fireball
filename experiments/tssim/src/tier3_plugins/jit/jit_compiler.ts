@@ -21,6 +21,7 @@ import {
   readRpnI8,
   readRpnU16,
   readRpnU64,
+  isRpnRawMemCode,
   rpnElementCode,
   RPN_BINOP_BASE,
   RPN_BINOP_OPCODES,
@@ -32,7 +33,6 @@ import {
   RPN_END_W2_L16,
   RPN_END_W2_L8,
   RPN_FC_SAT_OP,
-  RPN_LOAD_OP,
   RPN_NUMERIC_OP,
   RPN_PUSH_F32,
   RPN_PUSH_F64,
@@ -48,7 +48,6 @@ import {
   RPN_SPEC_FORMS,
   RPN_STORE_END,
   RPN_STORE_END_CONT,
-  RPN_STORE_OP,
   RPN_UNOP_BASE,
   RPN_UNOP_OPCODES,
   type RpnOperandKind,
@@ -502,14 +501,8 @@ function emitRpnSpecOperand(
   return pos;
 }
 
-function emitRpnLocalOrConst(
-  builder: TraceBuilder,
-  pool: Uint8Array,
-  cur: number,
-  code: number,
-  wordToLocal: Int16Array,
-  countInsn: () => void,
-): number | null {
+function emitRpnLocalOrConst(sc: ScanCursorCtx, cur: number, code: number, headPc: number): number | null {
+  const { builder, pool, wordToLocal, countInsn } = sc;
   if (code === RPN_PUSH_L8 || code === RPN_PUSH_W2_L8) {
     builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, wordToLocal[pool[cur]!]!);
     countInsn();
@@ -540,28 +533,19 @@ function emitRpnLocalOrConst(
     countInsn();
     return cur + 8;
   }
-  if (code === RPN_PUSH_F32) {
-    builder.emitBytes([OP.F32_CONST, pool[cur]!, pool[cur + 1]!, pool[cur + 2]!, pool[cur + 3]!]);
+  if (code === RPN_PUSH_F32 || code === RPN_PUSH_F64) {
+    // Copy the validated opcode and payload without converting through JS numbers.
+    const pc = headPc + pool[cur]!;
+    builder.emitBytes(sc.codeBytes.subarray(pc, pc + (code === RPN_PUSH_F32 ? 5 : 9)));
     countInsn();
-    return cur + 4;
-  }
-  if (code === RPN_PUSH_F64) {
-    builder.emitBytes([OP.F64_CONST, ...pool.subarray(cur, cur + 8)]);
-    countInsn();
-    return cur + 8;
+    return cur + 1;
   }
   return null;
 }
 
-function emitRpnPushOrEnd(
-  builder: TraceBuilder,
-  pool: Uint8Array,
-  cur: number,
-  code: number,
-  wordToLocal: Int16Array,
-  countInsn: () => void,
-): { readonly nextCur: number; readonly termBytes: number; readonly done: boolean } {
-  const pushed = emitRpnLocalOrConst(builder, pool, cur, code, wordToLocal, countInsn);
+function emitRpnPushOrEnd(sc: ScanCursorCtx, cur: number, code: number, headPc: number): { readonly nextCur: number; readonly termBytes: number; readonly done: boolean } {
+  const { builder, pool, wordToLocal, countInsn } = sc;
+  const pushed = emitRpnLocalOrConst(sc, cur, code, headPc);
   if (pushed !== null) return { nextCur: pushed, termBytes: 0, done: false };
   if (code === RPN_END_TEE) {
     const dstWord = readRpnU16(pool, cur + 1);
@@ -762,94 +746,84 @@ function emitMac(builder: TraceBuilder, layout: GlobalLayout, pc: number, pool: 
   builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, c);
 }
 
-function emitRpnExprFromPool(
-  builder: TraceBuilder,
-  pool: Uint8Array,
-  startOffset: number,
-  headPc: number,
-  wordToLocal: Int16Array,
-  layout: GlobalLayout,
-  flush: () => void,
-  countInsn: () => void,
-  rpnStats: RpnEmitCounters,
-): number {
+function emitRpnValue(sc: ScanCursorCtx, cur: number, code: number, headPc: number) {
+  const { builder, pool, wordToLocal, layout, flush, countInsn } = sc;
+  if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
+    const spec = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
+    cur = emitRpnSpecOperand(builder, pool, cur, spec.lhs, wordToLocal, countInsn);
+    cur = emitRpnSpecOperand(builder, pool, cur, spec.rhs, wordToLocal, countInsn);
+    builder.emitStencil(WASM32_STENCILS[RPN_BINOP_OPCODES[spec.binopK]!]!);
+    countInsn();
+    if (spec.dst === "L") {
+      builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, wordToLocal[readRpnU16(pool, cur)]!);
+      countInsn();
+      cur += 2;
+    }
+    if (spec.dst === "L" || spec.dst === "VM") {
+      return { nextCur: cur + 1, termBytes: pool[cur]!, done: true };
+    }
+  } else if (code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
+    cur = emitRpnGenericOrFc(builder, pool, cur, code, headPc, layout, flush, countInsn);
+  } else if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) {
+    cur = emitRpnArithElem(builder, pool, cur, code, headPc, layout, flush, countInsn);
+  } else {
+    return emitRpnPushOrEnd(sc, cur, code, headPc);
+  }
+  return { nextCur: cur, termBytes: 0, done: false };
+}
+
+function isRpnArithmetic(code: number): boolean {
+  return (code >= RPN_BINOP_BASE && code < RPN_PUSH_L8) || code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP;
+}
+
+function emitRpnExprFromPool(sc: ScanCursorCtx, startOffset: number, headPc: number): number {
+  const { builder, pool, wordToLocal, layout, flush, countInsn, rpnStats } = sc;
   let cur = startOffset;
-  let curHeadPc = headPc;
   let elems = 0;
   let hasArith = false;
-  const finishSeg = (termBytes: number): void => {
+  while (cur < pool.byteLength) {
+    const rawCode = pool[cur++]!;
+    elems += 1;
+    let cont: boolean;
+    let termBytes: number;
+    if (isMac(rawCode)) {
+      if (rawCode >= F32_FMA) flush();
+      emitMac(builder, layout, headPc, pool, cur, rawCode, wordToLocal);
+      if (builder.overflowed) return -1;
+      for (let i = 0; i < 6; i++) countInsn();
+      hasArith = true;
+      termBytes = pool[cur + 6]!;
+      cur += 7;
+      cont = (rawCode & 1) !== 0;
+    } else if (isRpnRawMemCode(rawCode)) {
+      const m = emitRpnMemElem(builder, pool, cur, rawCode, headPc, layout, flush, countInsn);
+      if (builder.overflowed) return -1;
+      cur = m.nextCur;
+      if (!m.done) continue;
+      termBytes = m.termBytes;
+      cont = m.cont;
+    } else {
+      const code = rpnElementCode(rawCode);
+      if (isRpnArithmetic(code)) hasArith = true;
+      const step = emitRpnValue(sc, cur, code, headPc);
+      if (builder.overflowed) return -1;
+      cur = step.nextCur;
+      if (!step.done) continue;
+      termBytes = step.termBytes;
+      cont = (rawCode & RPN_CONT_FLAG) !== 0;
+    }
+    // Every terminator advances the ROM base for the next segment exactly once.
     if (hasArith) {
       rpnStats.exprs += 1;
       rpnStats.elems += elems;
       rpnStats.skippedBytes += termBytes;
     }
+    if (!cont) break;
     elems = 0;
     hasArith = false;
-    curHeadPc += termBytes;
-  };
-  while (cur < pool.byteLength) {
-    const rawCode = pool[cur++]!;
-    elems += 1;
-    if (isMac(rawCode)) {
-      if (rawCode >= F32_FMA) flush();
-      emitMac(builder, layout, curHeadPc, pool, cur, rawCode, wordToLocal);
-      if (builder.overflowed) return -1;
-      for (let i = 0; i < 6; i++) countInsn();
-      hasArith = true;
-      finishSeg(pool[cur + 6]!);
-      cur += 7;
-      if (!(rawCode & 1)) break;
-      continue;
-    }
-    if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
-      const m = emitRpnMemElem(builder, pool, cur, rawCode, curHeadPc, layout, flush, countInsn);
-      cur = m.nextCur;
-      if (builder.overflowed) return -1;
-      if (m.done) {
-        finishSeg(m.termBytes);
-        if (!m.cont) break;
-      }
-      continue;
-    }
-    const cont = (rawCode & RPN_CONT_FLAG) !== 0;
-    const code = rpnElementCode(rawCode);
-    if ((code >= RPN_BINOP_BASE && code < RPN_PUSH_L8) || code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
-      hasArith = true;
-    }
-    if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
-      const spec = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
-      cur = emitRpnSpecOperand(builder, pool, cur, spec.lhs, wordToLocal, countInsn);
-      cur = emitRpnSpecOperand(builder, pool, cur, spec.rhs, wordToLocal, countInsn);
-      builder.emitStencil(WASM32_STENCILS[RPN_BINOP_OPCODES[spec.binopK]!]!);
-      countInsn();
-      if (spec.dst === "L") {
-        builder.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_SET]!, wordToLocal[readRpnU16(pool, cur)]!);
-        countInsn();
-        const termBytes = pool[cur + 2]!;
-        cur += 3;
-        finishSeg(termBytes);
-        if (!cont) break;
-      } else if (spec.dst === "VM") {
-        const termBytes = pool[cur]!;
-        cur += 1;
-        finishSeg(termBytes);
-        if (!cont) break;
-      }
-    } else if (code === RPN_NUMERIC_OP || code === RPN_FC_SAT_OP) {
-      cur = emitRpnGenericOrFc(builder, pool, cur, code, curHeadPc, layout, flush, countInsn);
-    } else if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) {
-      cur = emitRpnArithElem(builder, pool, cur, code, curHeadPc, layout, flush, countInsn);
-    } else {
-      const step = emitRpnPushOrEnd(builder, pool, cur, code, wordToLocal, countInsn);
-      cur = step.nextCur;
-      if (step.done) {
-        finishSeg(step.termBytes);
-        if (!cont) break;
-      }
-    }
-    if (builder.overflowed) return -1;
+    headPc += termBytes;
   }
-  return builder.overflowed ? -1 : cur;
+  return cur;
 }
 
 interface CodeReaders {
@@ -930,7 +904,7 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
   if (rpnStart >= 0) {
     const info = peekRpnExprInfo(sc.pool, rpnStart);
     if (info.codeBytes < 1 || ip + info.codeBytes - 1 > sc.endPc) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
-    const nextRel = emitRpnExprFromPool(sc.builder, sc.pool, rpnStart, ip, sc.wordToLocal, sc.layout, sc.flush, sc.countInsn, sc.rpnStats);
+    const nextRel = emitRpnExprFromPool(sc, rpnStart, ip);
     return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
   }
   // A trace can span several blocks. Reject br_table before scanning:
@@ -1766,10 +1740,10 @@ function applyRpnPushType(
   }
   if (code === RPN_PUSH_I8) { typeStack.push(VALTYPE_I32); return cur + 1; }
   if (code === RPN_PUSH_I32) { typeStack.push(VALTYPE_I32); return cur + 4; }
-  if (code === RPN_PUSH_F32) { typeStack.push(VALTYPE_F32); return cur + 4; }
+  if (code === RPN_PUSH_F32) { typeStack.push(VALTYPE_F32); return cur + 1; }
   if (code === RPN_PUSH_I64_S8) { typeStack.push(VALTYPE_I64); return cur + 1; }
   if (code === RPN_PUSH_I64) { typeStack.push(VALTYPE_I64); return cur + 8; }
-  if (code === RPN_PUSH_F64) { typeStack.push(VALTYPE_F64); return cur + 8; }
+  if (code === RPN_PUSH_F64) { typeStack.push(VALTYPE_F64); return cur + 1; }
   return null;
 }
 
@@ -1846,7 +1820,7 @@ function applyRpnPoolToTypeStack(
       if (!(rawCode & 1)) return true;
       continue;
     }
-    if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
+    if (isRpnRawMemCode(rawCode)) {
       const m = applyRpnMemType(pool, cur, rawCode, typeStack);
       if (!m) return false;
       if (m.done && !m.cont) return true;

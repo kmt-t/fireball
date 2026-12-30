@@ -49,7 +49,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`オペランドスタック`**: WASM のオペランド値のみを保持する固定容量スタックである。コールチェーン全体を貫く1本の連続バッファとして動作する。呼び出しを跨いでもスタックは連続して配置される。
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
-- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は元命令幅を省き、通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
+- **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`br`・`br_if`・`br_table` は元命令幅を省く。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
 - **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
@@ -238,6 +238,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 | 関数 | 復元基点を 0 として通常の関数復帰へ進む | 関数結果 |
 
 - `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
+- `br_if` 不成立、`if` 真側、`call`・`call_indirect` の復帰先はすべて直後のブロックである。`sequentialBlock` は現在のブロックの終端と後続の入口 PC が等しく、後続の注釈位置が `rel + 3` であることを確認する。命令幅の読出しとレコード長引数は不要である。
 - `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字の遷移先番号、それ以外は末尾の default を選ぶ。選んだ番号とヘッダの保持語数で通常の分岐と同じ復元処理を行う。各枝の深さと復元基点は異なってよい。
 - 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
 
@@ -338,7 +339,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 <!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {JitTerminalBranchEdge} {RawWordLocalCopy} -->
 - **Threaded Dispatch with Continuation Passing Style**（`{ThreadedInterpreter}`）: <!-- definition: {ThreadedInterpreter} -->
   - ネイティブ実装では opcode で固定長関数ポインタ表を引き、`[[clang::musttail]]` で `ctx, ip*, sp*, rel*` を次ハンドラへ渡して末尾継続する（C++ コールスタックを増やさない）。
-  - 可変幅命令は注釈プールの `instruction_width` で `ip` を進め、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
+  - 逐次実行で元命令幅を必要とする可変幅命令は注釈プールの `instruction_width` で `ip` を進め、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
   - 関数終端（`end`, `return`, 関数外分岐）は Runtime API で確定し、通常命令のディスパッチごとに終端判定しない。
   - 実行拡張の有無は入口時点で確定し、ホットパス内で拡張有無の条件分岐を行わない。
 - **JIT コードとの呼び出し規約整合（`{Interpreter_LazyJITSwitch}`）**: <!-- definition: {Interpreter_LazyJITSwitch} -->

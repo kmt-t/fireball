@@ -1548,13 +1548,44 @@ theorem true_branch (blocks : List Block) (inner outer : List Label) (label : La
   simp only [brIf, nonzero, ne_eq, not_false_eq_true, ite_true]
   exact taken blocks _ label live extra results (depth_edge inner outer label) base width resolved
 
+/-- FORMAL-INTP-31. A direct branch stores only its little-endian target
+    (65535 means function return) and retained word count. -/
+def directBytes (e : Edge) : List UInt8 :=
+  let target := e.target.getD 65535
+  [UInt8.ofNat target, UInt8.ofNat (target / 256), UInt8.ofNat e.words]
+
+def readDirect : List UInt8 → Option Edge
+  | [lo, hi, count] =>
+    let n := lo.toNat + 256 * hi.toNat
+    some ⟨if n = 65535 then none else some n, count.toNat⟩
+  | _ => none
+
+theorem direct_roundtrip (e : Edge) (target : ∀ i, e.target = some i → i < 65535)
+    (words : e.words < 256) :
+    (directBytes e).length = 3 ∧ readDirect (directBytes e) = some e := by
+  refine ⟨rfl, ?_⟩
+  rcases e with ⟨_ | i, w⟩
+  · simp [directBytes, readDirect, UInt8.toNat_ofNat', Nat.mod_eq_of_lt (show w < 256 from words)]
+  · have hi := target i rfl
+    have h : i % 256 + 256 * (i / 256 % 256) = i := by omega
+    have hw : w < 256 := words
+    simp [directBytes, readDirect, UInt8.toNat_ofNat', Nat.mod_eq_of_lt hw, h, Nat.ne_of_lt hi]
+
+/-- A block scan uses the exclusive end. A multi-block JIT scan uses the
+    cursor returned by the depth reader, also for padded LEBs. -/
+theorem direct_cursor (source : Block) (pc rel depthBytes : Nat) (e : Edge)
+    (terminal : source.endPc = pc + 1 + depthBytes) :
+    (source.endPc, rel + (directBytes e).length) = (pc + 1 + depthBytes, rel + 3) := by
+  rw [terminal]
+  rfl
+
 theorem false_fallthrough (blocks : List Block) (record : Option Edge)
-    (index pc rel width : Nat) (live : List Nat) (source next : Block)
+    (index pc rel : Nat) (live : List Nat) (source next : Block)
     (current : blocks[index]? = some source)
     (successor : blocks[source.nextBlockIndex]? = some next)
-    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 4) :
+    (head : next.headPc = source.endPc) (offset : next.entryRel = rel + 3) :
     brIf blocks record ⟨index, pc, rel, 0 :: live⟩ =
-      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 4, live⟩) := by
+      some (.enter ⟨source.nextBlockIndex, source.endPc, rel + 3, live⟩) := by
   simp [brIf, current, arrive, successor, head, offset]
 
 -- TEST-INTP-24/25. The loader resolves the false edge at else or end.

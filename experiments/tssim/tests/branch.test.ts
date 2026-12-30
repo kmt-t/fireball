@@ -3,6 +3,7 @@ import test from "node:test";
 import path from "node:path";
 import { createSystem } from "../src/composition/create_system.ts";
 import { YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
+import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -361,6 +362,71 @@ test("TEST-INTP-109: wide select copies both raw words and drop preserves the pr
     for (const flag of [0, 1, -1]) {
       assert.deepEqual(sys.vsoc.callExport("run", [flag]), { kind: "returned", values: [run(flag)] });
     }
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-111: direct branches encode three bytes regardless of depth LEB length", () => {
+  for (const op of [OP.BR, OP.BR_IF]) for (const depth of [[0], [128, 128, 128, 128, 0]]) {
+    const body = new CodeBuilder().i64Const(42n);
+    if (op === OP.BR_IF) body.localGet(0);
+    const branch = body.bytes.length;
+    body.op(op).raw(depth);
+    if (op === OP.BR_IF) body.i64Const(1n).op(OP.I64_ADD);
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const native = nodeRun(wasm);
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode: "interpreter", enableRpn });
+      const loaded = sys.vsoc.load(wasm);
+      assert.ok(loaded.ok);
+      const mod = loaded.value;
+      const fn = mod.functions[0]!;
+      const ip = fn.startPc + branch;
+      const end = ip + 1 + depth.length;
+      const pool = fn.annotationPool;
+      const block = mod.blocks[0]!;
+      assert.equal(block.endPc, end);
+      for (const flag of [0, 1]) {
+        assert.equal(sys.vsoc.prepareExport("run", [flag]), null);
+        const ctx = sys.vsoc.currentExecContext!;
+        for (let i = 0; i < 2 && ctx.ip !== ip; i++) assert.equal(sys.vsoc.stepInstruction(), null);
+        assert.equal(ctx.ip, ip);
+        const rel = ctx.rel;
+        assert.deepEqual([...pool.slice(rel, rel + 3)], [255, 255, 2]);
+        assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, rel, enableRpn, block.endPc),
+          { nextIp: end, nextRel: rel + 3, isRpn: false });
+        if (op === OP.BR_IF && !flag) {
+          assert.equal(sys.vsoc.stepInstruction(), null);
+          assert.deepEqual([ctx.ip, ctx.rel], [end, rel + 3]);
+        }
+        assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [native(flag)] });
+      }
+      sys.destroy();
+    }
+  }
+});
+
+test("TEST-JITC-71: padded forward br and backward br_if share a multi-block trace", () => {
+  const zero = [128, 128, 128, 128, 0];
+  const code = new CodeBuilder().loop().block()
+    .localGet(1).i32Const(2).op(OP.I32_ADD).localSet(1)
+    .op(OP.BR).raw(zero).i32Const(99).localSet(1).end()
+    .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).op(OP.BR_IF).raw(zero)
+    .end().localGet(1);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: code.bytes }],
+  });
+  const native = nodeRun(wasm);
+  assert.equal(native(10), 20);
+  for (const enableRpn of [true, false]) {
+    const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
+    assert.ok(sys.jit!.stats.traceHits > 0);
     sys.destroy();
   }
 });

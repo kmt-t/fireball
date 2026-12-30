@@ -56,7 +56,7 @@ graph TD
 | 項目 | 機能と役割 | 制約・型・配置 |
 | :--- | :--- | :--- |
 | BasicBlock 先頭位置 | 制御遷移時に `execution_context.rel` へ設定する開始位置 | `interpreter_rel`、命令別変換表なし |
-| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令は opcode 定数、`br_table` は所属ブロックの終端を使用 |
+| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令は opcode 定数、`br`・`br_if`・`br_table` のブロック内走査は所属ブロックの終端を使用 |
 | 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | どちらも ROM を直接参照する。RPN の差分の基準は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う |
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
 | RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | 式先頭にインライン配置し、`has_rpn` を持たない。対象命令は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う |
@@ -75,7 +75,7 @@ graph TD
 | `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（オフセットはゼロ専用・u8・u32。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
-| `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 result_words` | 固定 4B（関数ラベルは `0xFFFF`） |
+| `br` / `br_if` | なし | `u16 target_block_index`, `u8 result_words` | 固定 3B（関数ラベルは `0xFFFF`） |
 | `br_table` | `label_count` | `u8 result_words`, `u16 target_block_index[label_count + 1]` | 件数は通常枝のみ。第 i 番号は `rel + 2 + 2 × i`（0 起算）、末尾は default。関数ラベルは `0xFFFF` |
 | `call` | `instruction_width` | `u16 function_index` | 固定 3B。復帰先は呼出し元ブロックの `next_block_index` |
 | `call_indirect` | `instruction_width` | `u16 type_index` | 固定 3B。復帰先は呼出し元ブロックの `next_block_index` |
@@ -90,7 +90,7 @@ graph TD
 ### 4.1 アルゴリズム
 <!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} -->
 
-逐次実行で消費する注釈量は §3.3 の各レコードの実長から求める。`br_table` の共通カーソル走査では、次の PC は所属基本ブロックの終端（最終命令の直後）、次の注釈位置は `rel + 2 + 2 × (label_count + 1)` とする。件数から元命令の符号長は推定しない。実行時は選んだ遷移先の入口を使う。RPN 式の終端と連結は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う。
+逐次実行で消費する注釈量は §3.3 の各レコードの実長から求める。`br`・`br_if`・`br_table` の共通カーソル走査では、次の PC は所属基本ブロックの終端（最終命令の直後）とする。次の注釈位置は `br`・`br_if` で `rel + 3`、`br_table` で `rel + 2 + 2 × (label_count + 1)` となる。遷移先番号や件数から元命令幅を推定しない。実行時は選んだ遷移先の入口を使う。RPN 式の終端と連結は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う。
 
 ### 4.2 状態遷移図
 
@@ -138,6 +138,8 @@ graph TD
 
 ### 7.2 形式仕様と検証モデル
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 506 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した遷移先番号の 2 バイトが default を含む注釈内に収まることを示す。`Branch.table_cursor` は Loader が元命令の直後をブロック終端に設定した場合に、共通カーソルの次の PC が元命令幅だけ進み、注釈位置が表の全長だけ進むことを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
+
+`Branch.direct_roundtrip` は関数復帰を含む遷移先と保持語数の 3 バイトでの往復を示す。`Branch.direct_cursor` は Loader が深さの復号直後でブロックを区切るとき、終端による走査と深さの復号で得る次の PC・注釈位置が一致することを示す。
 
 同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。`header_step` は `block` と `loop` が命令幅だけ PC を進め、注釈列から先頭の 1 バイトだけを消費することを示す。`loop_header_reentry` はこの 1 バイトにより、同じループに戻ると注釈位置が必ず小さくなり、再び同じ幅を読み出して進めることを示す。`else` と `end` の消費列は空であり、関数全体で注釈が不要な場合はプール長も 0 になる。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
 

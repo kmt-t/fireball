@@ -840,7 +840,7 @@ test("TEST-RPN-11: twelve i64 zeros and br 0 fit the default fivefold annotation
   const { mod, out, plain, rpn } = runPair(wasm, "run", []);
   const fn = mod.functions[0]!;
   assert.equal(fn.endPc - fn.startPc, 27);
-  assert.equal(fn.annotationPool.length, 52);
+  assert.equal(fn.annotationPool.length, 51);
   assert.deepEqual(peekRpnExprInfo(fn.annotationPool, 0), { codeBytes: 24, nextRel: 48 });
   assert.deepEqual(out, { kind: "returned", values: [] });
   plain.destroy();

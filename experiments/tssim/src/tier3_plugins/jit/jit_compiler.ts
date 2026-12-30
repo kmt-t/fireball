@@ -1,6 +1,7 @@
 import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
+  DIRECT_BRANCH_BYTES,
   isHeaderlessRpnOpcode,
   readAnnU16,
   stepAnnotationCursor,
@@ -899,6 +900,20 @@ interface ScanCursorCtx {
   readonly enableRpn: boolean;
 }
 
+function scanRawBranch(sc: ScanCursorCtx, ip: number, rel: number, opcode: number) {
+  const { readers, blockKinds, builder, layout } = sc;
+  const { value: depth, next } = readers.readU32(ip + 1);
+  if (depth >= blockKinds.length) return { nextIp: ip, nextRel: rel, error: "escaping_branch" as const };
+  sc.countInsn();
+  sc.flush();
+  if (blockKinds[blockKinds.length - 1 - depth] === OP.LOOP) {
+    emitRawLoopBranch(builder, layout, opcode, ip, depth);
+  } else {
+    builder.emitBytes(sc.codeBytes.subarray(ip, next));
+  }
+  return { nextIp: next, nextRel: rel + DIRECT_BRANCH_BYTES, error: builder.overflowed ? "body_too_large" as const : null };
+}
+
 function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nextIp: number; readonly nextRel: number; readonly error: CompileError | null } {
   const opcode = sc.codeBytes[ip]!;
   const rpnStart = rpnStartOffsetForOp(sc.enableRpn, opcode, sc.pool, rel);
@@ -908,8 +923,9 @@ function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nex
     const nextRel = emitRpnExprFromPool(sc, rpnStart, ip);
     return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
   }
-  // A trace can span several blocks. Reject br_table before scanning:
-  // the trace's inclusive end is not the instruction's block boundary.
+  // A trace can span blocks. Only the depth reader knows the next PC here.
+  if (opcode === OP.BR || opcode === OP.BR_IF) return scanRawBranch(sc, ip, rel, opcode);
+  // Reject br_table before the common scanner, which requires its block end.
   if (!isDirectOrApiOpcode(opcode)) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
   const step = stepAnnotationCursor(sc.codeBytes, 0, sc.pool, ip, rel, sc.enableRpn, null);
   if ((opcode >= OP.I32_LOAD && opcode <= OP.MEMORY_GROW) || opcode === OP.PREFIX_FC) sc.builder.usesMemory = true;
@@ -1171,14 +1187,6 @@ function emitOneRawOp(
   if (opcode === OP.ELSE || opcode === OP.END) {
     flush(); builder.emitBytes(codeBytes.subarray(pc, nextPc));
     if (opcode === OP.END) blockKinds.pop();
-    return null;
-  }
-  if (opcode === OP.BR || opcode === OP.BR_IF) {
-    const target = readers.readU32(pc + 1).value;
-    if (target >= blockKinds.length) return "escaping_branch";
-    countInsn(); flush();
-    if (blockKinds[blockKinds.length - 1 - target] === OP.LOOP) emitRawLoopBranch(builder, layout, opcode, pc, target);
-    else builder.emitBytes(codeBytes.subarray(pc, nextPc));
     return null;
   }
   countInsn();
@@ -1626,8 +1634,8 @@ function tryBrExit(
   mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): BasicBlockPlan | null {
-  const targetIdx = readAnnU16(pool, rel + 1);
-  const resultWords = pool[rel + 3]!;
+  const targetIdx = readAnnU16(pool, rel);
+  const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
   if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
@@ -1640,8 +1648,8 @@ function tryBrIfExit(
   mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
   typeStack: readonly ValType[], stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): BasicBlockPlan | null {
-  const targetIdx = readAnnU16(pool, rel + 1);
-  const resultWords = pool[rel + 3]!;
+  const targetIdx = readAnnU16(pool, rel);
+  const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const fallBlock = mod.blocks[block.nextBlockIndex];
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;

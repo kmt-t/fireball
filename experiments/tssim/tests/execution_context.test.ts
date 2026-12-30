@@ -272,7 +272,7 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
       if (taken) {
         step(0, 0);
         assert.equal(ctx.current_block, loop);
-      } else step(11, 16); // br_if falls through its 4B record
+      } else step(11, 15); // br_if falls through its 3B record
     }
     assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
     sys.destroy();
@@ -463,7 +463,7 @@ test("TEST-INTP-96: untaken br_if commits the fallthrough block before a step-li
     const start = ctx.currentFuncBody.startPc;
     for (let i = 0; i < 3 && ctx.ip < start + branchOffset; i++) assert.equal(v.stepInstruction(), null);
     assert.equal(ctx.ip, start + branchOffset);
-    const nextRel = ctx.rel + 4;
+    const nextRel = ctx.rel + 3;
     const next = ctx.current_module_blocks[ctx.current_block!.nextBlockIndex];
     assert.ok(next);
     const stop = v.resume(1, false, true);

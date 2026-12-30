@@ -133,10 +133,11 @@ const ZERO_ANN_MASK: Uint8Array = (() => {
   return t;
 })();
 
+export const DIRECT_BRANCH_BYTES = 3; // u16 target + u8 retained words
+
 function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
   if (op.opcode === OP.BR || op.opcode === OP.BR_IF) {
     const edge = op.branchEdge!;
-    w.u8(op.width);
     writeTarget(w, edge);
     writeResultWords(w, edge.resultWords);
     return true;
@@ -356,7 +357,6 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
-  PLAIN_FIXED_REL[OP.BR] = PLAIN_FIXED_REL[OP.BR_IF] = 4;
   PLAIN_FIXED_REL[OP.IF] = 3;
   for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET, OP.CALL, OP.CALL_INDIRECT]) PLAIN_FIXED_REL[op] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
@@ -367,7 +367,7 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
 
 /**
  * Scan one instruction or inline RPN expression in source order. Only a
- * scanner excluding br_table may pass null for the exclusive block end.
+ * scanner excluding br, br_if and br_table may omit the exclusive block end.
  */
 export function stepAnnotationCursor(
   codeBytes: Uint8Array,
@@ -392,9 +392,10 @@ export function stepAnnotationCursor(
     const ipStep = PLAIN_FIXED_IP[op]!;
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
-  if (op === OP.BR_TABLE) {
-    assert.ok(blockEndPc !== null && blockEndPc > ip, "br_table requires its block end");
-    return { nextIp: blockEndPc, nextRel: rel + 2 + (pool[rel]! + 1) * 2, isRpn: false };
+  if (op === OP.BR || op === OP.BR_IF || op === OP.BR_TABLE) {
+    assert.ok(blockEndPc !== null && blockEndPc > ip, "branch requires its block end");
+    const bytes = op === OP.BR_TABLE ? 2 + (pool[rel]! + 1) * 2 : DIRECT_BRANCH_BYTES;
+    return { nextIp: blockEndPc, nextRel: rel + bytes, isRpn: false };
   }
   return { nextIp: ip + 1, nextRel: rel, isRpn: false };
 }

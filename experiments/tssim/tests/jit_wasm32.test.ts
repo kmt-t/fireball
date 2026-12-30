@@ -1879,3 +1879,29 @@ test("D-07 & #24: JIT benefit table scores 64-bit/float mem ops at 3 and createS
   assert.ok(qSys.jit!.stats.compilations > beforeIdle);
   qSys.destroy();
 });
+
+test("TEST-INTP-110: global 256 survives annotation encoding and JIT API lowering", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    globals: Array.from({ length: 257 }, (_, i) => ({ valType: VALTYPE_I32, mutable: true, initValue: i })),
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder()
+      .loop().globalGet(256).i32Const(1).op(OP.I32_ADD).globalSet(256)
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().globalGet(256).bytes }],
+  });
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof run === "function");
+  const expected = run(10);
+  for (const mode of ["interpreter", "jit"] as const) {
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode, enableRpn, configPath: new URL("../config/core_spec.json", import.meta.url).pathname,
+        config: { jitHotThreshold: 2 } });
+      const loaded = sys.vsoc.load(wasm);
+      assert.ok(loaded.ok);
+      assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(1, 4)], [3, 0, 1]);
+      assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [expected] });
+      assert.equal(sys.vsoc.currentExecContext!.globals[0], 0);
+      if (mode === "jit") assert.ok(sys.jit!.stats.apiCalls > 0);
+      sys.destroy();
+    }
+  }
+});

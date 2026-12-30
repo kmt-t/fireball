@@ -13,6 +13,12 @@ export const FB_TASK_ID_INVALID = 0;
 export const FB_TASK_ID_FLIGHT = 0xff;
 export const FUNCTION_INDEX_NONE = 0xffff;
 
+// The module header stores the count itself in u16.
+export const GLOBAL_COUNT_MAX = 0xffff;
+export function globalLimitFits(limit: number): boolean {
+  return Number.isInteger(limit) && limit >= 0 && limit <= GLOBAL_COUNT_MAX;
+}
+
 // TEST-CFG-18, TEST-LOAD-65: two words per value, 14 bits per frame offset.
 export function localLimitsFit(maxLocals: number, maxFunctionArguments: number): boolean {
   return Number.isInteger(maxLocals) && maxLocals >= 0 &&

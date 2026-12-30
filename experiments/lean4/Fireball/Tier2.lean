@@ -996,6 +996,59 @@ theorem select_result (live a b : List Word32) (cond : Word32) (t : ValType)
 
 end StackOp
 
+namespace GlobalSlot
+
+/-- The Loader concatenates imports and definitions in index order.
+    The header carries a count, not the largest index. -/
+theorem count_fits (imports defs limit : Nat) (cfg : limit ≤ 65535)
+    (accepted : imports + defs ≤ limit) :
+    (BitVec.ofNat 16 (imports + defs)).toNat = imports + defs := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
+  omega
+
+structure Slot where
+  ty : ValType
+  writable : Bool
+
+/-- Resolve the full immediate before narrowing it to the annotation. -/
+def resolve (slots : List Slot) (idx : Nat) (write : Bool) : Option Slot := do
+  let slot ← slots[idx]?
+  if !write || slot.writable then some slot else none
+
+/-- TEST-LOAD-67. The interpreter's annotation and the JIT's original
+    immediate select the same slot. The instance has one value per slot. -/
+theorem resolved (slots : List Slot) (idx : Nat) (write : Bool) (slot : Slot)
+    (limit : Nat) (cfg : limit ≤ 65535) (count : slots.length ≤ limit)
+    (ok : resolve slots idx write = some slot) :
+    let decoded := (BitVec.ofNat 16 idx).toNat
+    decoded = idx ∧ decoded < slots.length ∧ slots[decoded]? = some slot ∧
+      (write = true → slot.writable = true) := by
+  unfold resolve at ok
+  cases found : slots[idx]? with
+  | none => simp [found] at ok
+  | some defn =>
+    have inside := (List.getElem?_eq_some_iff.mp found).choose
+    have exactIdx : (BitVec.ofNat 16 idx).toNat = idx := by
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
+      omega
+    simp only [exactIdx, inside, found, Option.some.injEq, true_and]
+    cases write <;> cases hw : defn.writable <;> simp [found, hw] at ok ⊢ <;>
+      subst slot <;> simp_all
+
+/-- A module instance starts with one value for every resolved slot. -/
+theorem initial_value {α : Type} (slots : List Slot) (init : Slot → α)
+    (idx : Nat) (slot : Slot) (found : slots[idx]? = some slot) :
+    (slots.map init)[idx]? = some (init slot) := by
+  simp [List.getElem?_map, found]
+
+/-- TEST-INTP-110. A typed set consumes exactly the resolved value. -/
+theorem set_height (live : List ValType) (slot : Slot) :
+    let sp := StackScan.words (live ++ [slot.ty])
+    valTypeWords slot.ty ≤ sp ∧ sp - valTypeWords slot.ty = StackScan.words live :=
+  StackOp.drop_height live slot.ty
+
+end GlobalSlot
+
 /-! ### 2. Monotonic non-overlapping `localOffsets` packing (`{LocalLayoutTable}`) -/
 
 def packOffsetsAux (cursor : Nat) : List ValType → List (Nat × Nat) × Nat

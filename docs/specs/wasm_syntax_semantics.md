@@ -53,7 +53,7 @@ WebAssembly バイナリ文法と抽象構文の正本は、wasm-1.0 の [`1-syn
 ### 3.1 検証対象の主張（型付け・健全性）
 
 1. **主張 T1（スタック幅・深さ確定と型整合前提）**: 型規則 `Instr_ok` / `Instrs_ok` を満たす入力において、すべての命令境界および分岐先のオペランドスタック高さと各値語幅（1 語または 2 語）は一意に確定する。オンデバイスローダは語幅・深さ追跡により `entry_stack_words`、`result_words`、および容量上限（`FB_CONF_MAX_VALUE_STACK` / `FB_CONF_MAX_NESTING_DEPTH`）を確定・検査する。
-2. **主張 T2（モジュール索引閉包と定数式制約）**: 型索引、関数索引、ローカル・グローバル索引、要素・データ定義の参照先はすべて定義域内にある。グローバルやデータオフセットの初期化式は `Expr_ok_const`（`const` と `global.get` のみ）に従う。WASM Core 1.0 仕様上ありえない範囲外の命令索引・不変グローバルへの `global.set` は事前型検証（`Module_ok` / `Func_ok`）の前提に含め、ターゲット上の軽量ローダおよび実行ホットパスでは再検査しない。
+2. **主張 T2（モジュール索引閉包と定数式制約）**: 型索引、関数索引、ローカル・グローバル索引、要素・データ定義の参照先はすべて定義域内にある。グローバルやデータオフセットの初期化式は `Expr_ok_const`（`const` と `global.get` のみ）に従う。事前型検証（`Module_ok` / `Func_ok`）で索引の範囲と書込み可否を保証する。さらに [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の注釈生成時にローカル・グローバルの参照先を解決し、範囲外の番号と不変グローバルへの `global.set` を拒否する。実行時にこの解決を繰り返さない。
 3. **主張 T3（型健全性: Progress と Preservation）**: 健全性述語 `Config_ok` を満たす実行構成は、最終値列または `TRAP` に到達しているか、必ず次の実行状態へ 1 ステップ簡約できる（Progress）。簡約後の状態も結果型を保ち、ストアは単調拡張関係 `Extend_store` を満たす（Preservation）。
 4. **主張 T4（未検証実行の禁止と拒否時ロールバック）**: ローダ軽量検証（構造・部分集合・容量・注釈構築）を通過していないモジュールはいかなる実行状態にも入らない。検証失敗時は、バンプアロケータとランタイム状態をロード開始前の基準位置へ完全に巻き戻し、部分確保を残さない。
 
@@ -142,6 +142,7 @@ Lean 4 で証明された小ステップ簡約規則および記憶表現不変�
 | S1–S4（構文復号・部分集合排他・容量上界） | S3 の命令番号の検査を Lean 4 で証明 | [Loader.lean](experiments/lean4/Fireball/Loader.lean) の `Opcode.accept_iff`、`body_iff` は復号済みの各命令と列全体について受理と対応命令集合への所属の同値性を示す。`fc_annotation` は受理した副命令番号の 1 バイト化が値を保ち、飽和変換が全域で定義されるか一括メモリ操作のいずれかであることを示す。バイト列の復号、拡張のセクション検査、実装のハンドラ表との一致は証明範囲外。実行試験は [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) を参照 |
 | T1–T4（型付け・Progress / Preservation） | 未証明（TBD） | 将来の Lean 4 対象。事前型検証済み入力を前提とし、現時点は実行テスト担当 |
 | T1 のうち型付き入力に対する `drop`・`select` の必要語数と結果 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `StackOp` | 型列と値幅が与えられた場合の局所的な性質。型検証器と Loader の幅抽出全体の証明は含まない |
+| T2 のうちグローバル番号の保存と書込み可否 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GlobalSlot` | 件数制約と解決成功を前提に、16 ビット化の前後で同じスロットを選ぶことを示す |
 | E1–E3（制御フロー・ラベル遷移・シミュレーション） | E1・E2の一部のみLean 4で証明済み | 解決済み入口高さを前提に `Tier2.Branch.restore_base` と `taken` が復元基点と分岐後の語列を扱う。`table_shared_width` と `table_jump` は全枝で共通の保持語数が 8 ビットに収まるときの分岐表を扱う。解決済みの `if` の両経路を `Tier2.Branch.if_true_successor` と `if_false_target` が扱う。解決済みの `else` から合流先への遷移を `Tier2.Branch.else_successor` が扱う。`end` のブロック内逐次実行、解決済みの境界遷移、関数復帰処理への引渡しを `Tier2.Branch.end_inside`、`end_boundary`、`end_function` が扱う。静的な通常継続先が正しい場合の `br_if` 偽側を `Tier2.Branch.false_fallthrough`、逐次実行でのループ進入を `Tier2.Branch.loop_entry_once` が扱う。バイト列からの解決と E3 は未証明。実行試験は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |
 | M1（分離記憶領域・`localOffsets` 非重複） | **Lean 4 証明済み** | `Tier2.disjoint_no_shared_addr`, `Tier2.entry_capacity_check_sound`, `Tier2.packOffsetsAux_pairwise`（`FORMAL-INTP-01`, `FORMAL-INTP-02`） |
 | M2（`call` / `return` / `FRAME_` 復帰） | 未証明（TBD） | 将来の Lean 4 対象。現時点は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 担当 |

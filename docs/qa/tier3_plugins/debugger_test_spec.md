@@ -41,6 +41,7 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 | TEST-DBG-33 | yield 中の再開位置の保存 | 後方分岐、命令数上限、明示的な譲渡、IPC 待ちで中断 | 別の PC を `P0`、`G`、`s`、`c` で指定し、元の PC またはアドレス省略で再開 | 拒否時は `E01` を返し、レジスタ、基本ブロック、注釈位置、待機操作を維持。同一 PC でのステップ後は PC 変更も可能。ループは 0 を返し、ホスト呼出しは 1 回で結果 42 を得る | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-DBG-34 | モジュール間呼出しの停止位置 | 3 モジュールの呼出し列、WASM 関数とホスト関数の再 export | 最深の関数で個別・一括のレジスタ操作を行い、復帰先で再読出し。yield 後にアドレス付き続行とローカル操作を試す | 停止ごとにモジュール、関数、PC が一致し、呼出し元のローカル値 7、10 と復帰位置を維持。WASM では PC 3 を拒否して PC 5 から再開。ホスト関数のローカルは 0 を返し個別書込みを拒否。全経路で結果 42 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-DBG-35 | PC・SP 編集後の入力不足 | ルートと子モジュールの 2 語値 | `P0` で破棄命令へ移動し、別の実行で `P1` と子の `G` により選択直前の SP を 4 語に縮める | 実行前にトラップし、変更後の PC・SP・注釈位置とオペランドを保つ | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
+| TEST-DBG-36 | SP 編集後のグローバル書込み | 可変 i64 の初期値 7 | `global.set` の直前に `P1` で SP を 1 語に縮める | 書込み前にトラップし、PC・SP・注釈位置、オペランドと初期値 7 を保つ | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 
 ### デバッガ協調
 <!-- traceability: {OneRuntimeOneGuest} {Debug_Standard_Env} {DebuggerInterpreterComposition} -->

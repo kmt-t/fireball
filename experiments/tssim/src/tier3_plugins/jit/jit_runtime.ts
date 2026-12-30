@@ -381,18 +381,15 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return 1;
   }
 
-  private apiGlobalGet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
-    const def = ctx.mod.globals[idx];
-    const val = ctx.globals[idx];
-    if (!def || val === undefined) return this.trapFromApi(TRAP_UNREACHABLE, `global.get OOB: ${idx}`, pc);
+  private apiGlobalGet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number): number {
+    const val = ctx.globals[idx]!;
     if (typeof val === "bigint") common.apiResI64.value = val;
     else common.apiResI32.value = val;
     return 1;
   }
 
-  private apiGlobalSet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number, pc: number): number {
-    const def = ctx.mod.globals[idx];
-    if (!def || idx >= ctx.globals.length) return this.trapFromApi(TRAP_UNREACHABLE, `global.set OOB: ${idx}`, pc);
+  private apiGlobalSet(ctx: ExecutionContext, common: CommonCodeRegion, idx: number): number {
+    const def = ctx.mod.globals[idx]!;
     ctx.globals[idx] = def.valType === VALTYPE_I64 || def.valType === VALTYPE_F64
       ? BigInt(common.apiArg0I64.value) : Number(common.apiArg0I32.value) >>> 0;
     return 1;
@@ -446,8 +443,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.stats.apiCalls += 1;
 
     if (apiSlot === API_SLOT_UNREACHABLE) return this.trapFromApi(TRAP_UNREACHABLE, "unreachable", rec.sourceIp);
-    if (apiSlot === API_SLOT_GLOBAL_GET) return this.apiGlobalGet(ctx, common, rec.imm, rec.sourceIp);
-    if (apiSlot === API_SLOT_GLOBAL_SET) return this.apiGlobalSet(ctx, common, rec.imm, rec.sourceIp);
+    if (apiSlot === API_SLOT_GLOBAL_GET) return this.apiGlobalGet(ctx, common, rec.imm);
+    if (apiSlot === API_SLOT_GLOBAL_SET) return this.apiGlobalSet(ctx, common, rec.imm);
     if (apiSlot >= API_SLOT_DIV_S && apiSlot <= API_SLOT_REM_U) return this.apiDivRem(common, apiSlot, rec.sourceIp);
     if (apiSlot === API_SLOT_POPCNT) { common.apiResI32.value = popcnt32(Number(common.apiArg0I32.value)); return 1; }
     if (apiSlot === API_SLOT_MEMORY_GROW) {

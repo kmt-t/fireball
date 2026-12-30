@@ -195,6 +195,7 @@ stateDiagram-v2
 - **後方辺の計数と制御移譲（`{GOTCHA-JITR-08}`）** <!-- definition: {GOTCHA-JITR-08} --> 取得した後方辺は、遷移先の命令を実行する前に一度だけ計数し、閾値に達したら遷移先で停止する。JIT 昇格や常駐 trace への移譲が先に起きると、復帰せずに処理した辺が計数から抜け、次の反復の書込みが yield より先に見える。計数を別の経路へ引き渡す場合も、同じ辺を双方で数えない。
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
 - **関数復帰（`{JitReturnViaRuntimeApi}`）**: <!-- definition: {JitReturnViaRuntimeApi} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
+- `global.get`・`global.set` の Runtime API は、Loader が解決した命令の元の番号をトレースの API レコードから取り出し、実行中のモジュールの値配列を直接参照する。番号の範囲と書込み可否を毎回検査しない。インタープリタの 16 ビット注釈との一致を TEST-INTP-110 で照合する。
 - **エイジング分離（`{AgingExecutedCardsOnly}`）**: <!-- definition: {AgingExecutedCardsOnly} --> エイジングは `EXECUTED` カードのみを対象とし、`HOT` と `COMPILED` は変更しない。
 - **スタック入口契約**: 関数入口で Loader が記録した最大オペランド高を検査し、関数途中の trace 入口では再検査しない（`experiments/lean4/` および実行テストで検証）。
 

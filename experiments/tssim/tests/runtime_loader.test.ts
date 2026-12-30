@@ -368,3 +368,51 @@ test("TEST-LOAD-66: drop and select require concrete operands only on reachable 
     assert.ok(loadWasmModule(dead, undefined, { enableRpn }).ok);
   }
 });
+
+test("TEST-LOAD-67: count imports and definitions before reserving metadata", () => {
+  const bytes = Buffer.from(header + "020801016d0167037f000606017f0141000b", "hex");
+  const importedGlobals = [{ module: "m", name: "g", valType: VALTYPE_I32, value: 7 }] as const;
+  for (const size of [8, 4096]) {
+    const arena = new BumpArena(size);
+    const rejected = loadWasmModule(bytes, arena, { maxGlobals: 1, importedGlobals });
+    assert.ok(!rejected.ok);
+    assert.match(rejected.error.message, /Global count 2 exceeds FB_CONF_MAX_GLOBALS/);
+    assert.equal(arena.used, 0);
+  }
+  const exact = loadWasmModule(bytes, new BumpArena(4096), { maxGlobals: 2, importedGlobals });
+  assert.ok(exact.ok);
+  assert.deepEqual(exact.value.globals.map(g => g.mutable), [false, true]);
+  for (const maxGlobals of [-1, 0.5, 65536]) {
+    assert.ok(!loadWasmModule(Buffer.from(header, "hex"), undefined, { maxGlobals }).ok);
+  }
+  assert.ok(loadWasmModule(Buffer.from(header, "hex"), undefined, { maxGlobals: 0 }).ok);
+});
+
+test("TEST-LOAD-67: resolve global access before narrowing, even in dead code", () => {
+  const emit = (body: CodeBuilder, mutable = true) => emitWasmModule({
+    types: [{ params: [], results: [] }],
+    globals: [{ valType: VALTYPE_I64, mutable, initValue: 0n }],
+    functions: [{ typeIndex: 0, locals: [], body: body.bytes }],
+  });
+  const invalid = [
+    emit(new CodeBuilder().globalGet(65536).op(OP.DROP)),
+    emit(new CodeBuilder().i64Const(1n).globalSet(65536)),
+    emit(new CodeBuilder().op(OP.UNREACHABLE).globalGet(1)),
+    emit(new CodeBuilder().op(OP.UNREACHABLE).globalSet(0), false),
+    emit(new CodeBuilder().i64Const(1n).globalSet(0), false),
+    emit(new CodeBuilder().globalSet(0)),
+    emit(new CodeBuilder().i32Const(1).globalSet(0)),
+    emit(new CodeBuilder().i64Const(1n).block().globalSet(0).end()),
+  ];
+  for (const enableRpn of [false, true]) {
+    for (const bytes of invalid) {
+      const arena = new BumpArena(4096);
+      const result = loadWasmModule(bytes, arena, { enableRpn });
+      assert.ok(!result.ok);
+      assert.match(result.error.message, /Global index|immutable global|global.set operand/);
+      assert.equal(arena.used, 0);
+    }
+    const dead = emit(new CodeBuilder().op(OP.UNREACHABLE).globalSet(0));
+    assert.ok(loadWasmModule(dead, undefined, { enableRpn }).ok);
+  }
+});

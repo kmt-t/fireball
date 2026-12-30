@@ -67,6 +67,10 @@ test("TEST-CFG-18: JSON and direct configuration enforce interpreter widths befo
     for (const [maxLocals, maxFunctionArguments] of [[8129, 64], [8128, 65], [-1, 1], [1, -1], [0.5, 1], [1, 0.5]] as const) {
       assert.throws(() => check({ ...base, maxLocals, maxFunctionArguments }), /maxLocals|maxFunctionArguments/);
     }
+    for (const maxGlobals of [0, 65535]) check({ ...base, maxGlobals });
+    for (const maxGlobals of [-1, 0.5, 65536]) {
+      assert.throws(() => check({ ...base, maxGlobals }), /maxGlobals/);
+    }
     const largest = check({ ...base, localStackWords: 0x3fff_ffff, operandStackWords: 0x3fff_ffff });
     assert.equal(largest.localStackWords * 4, 0xffff_fffc);
     assert.equal(largest.operandStackWords * 4, 0xffff_fffc);

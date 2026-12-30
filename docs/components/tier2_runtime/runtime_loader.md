@@ -247,7 +247,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | 最大モジュール数 | `FB_CONF_MAX_MODULES` | [`system_config.md`](docs/components/tier1_core/system_config.md) | 単一アプリ + (`FB_CONF_MAX_MODULES - 1`) ライブラリ |
 | モジュール内の import 関数と定義関数の合計上限（Pass 1 の集計後、メタデータ確保前に検査） | `FB_CONF_MAX_FUNCTIONS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の `function_index_t` の予約値を関数番号に割り当てない |
-| 最大グローバル数/モジュール | `FB_CONF_MAX_GLOBALS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | グローバルアクセサ配列 |
+| モジュール内の import と定義のグローバル合計数（Pass 1 の集計後、ヘッダとメタデータの確保前に検査） | `FB_CONF_MAX_GLOBALS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | グローバルアクセサ配列 |
 | 最大インポート数/モジュール | `FB_CONF_MAX_IMPORTS` | [`system_config.md`](docs/components/tier1_core/system_config.md) | インポート解決テーブル |
 | エクスポート数/モジュール | 個別上限なし | 規定しない | 第1パスで実数を数え、第2パスで同数の `StaticVector` を確保する。受理数は全モジュールが共有するランタイムアリーナ容量で決まる |
 
@@ -266,11 +266,12 @@ flowchart TD
 
 **命令集合の検査**　到達不能な区間を含む全関数本体について、復号した主命令と `0xFC` 副命令を [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) と照合する。副命令は符号なし LEB128 の 32 ビット値で判定し、受理後に限り注釈の 1 バイトに格納する。対象外の命令は注釈化や実行に進めず、不正な命令として §4.1 の既存の拒否・巻き戻し手順を適用する。正規の `unreachable` は受理する。
 
+**グローバルの解決**　import を定義より先に並べ、同じ順序でインスタンスの値を初期化する。関数本体の `global.get` と `global.set` は到達不能区間も含めて、元の u32 番号で参照先を解決してから 16 ビット注釈に記録する。未定義の番号と不変グローバルへの書込みを拒否する。到達可能な `global.set` では現在の制御フレーム内に入力値があり、その語幅が定義に一致することも確認する（TEST-LOAD-67）。同じ語幅の型の区別は事前型検証に委ねる。
+
 **事前検証へ委譲する項目（オンデバイスでは検査しない・保証外）**:
 
 - 完全な静的型推論（`Module_ok` / `Func_ok`）
-- 範囲外の `local` / `global` / `call` / `call_indirect` 索引
-- 不変グローバルへの `global.set`
+- 範囲外の `call` / `call_indirect` 索引
 
 上記を満たさない未検証入力に対する動作は保証しない。オンデバイスローダおよび実行ホットパスではこれらを再検査しない。
 

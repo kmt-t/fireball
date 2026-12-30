@@ -1505,3 +1505,29 @@ test("TEST-DBG-35: check edited PC and SP before consuming drop/select in root a
     sys.destroy();
   }
 });
+
+test("TEST-DBG-36: global.set checks the edited SP before changing either word", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    globals: [{ valType: VALTYPE_I64, mutable: true, initValue: 7n }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i64Const(0x1122334455667788n).globalSet(0).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("run"), null);
+  const send = rspSender(sys);
+  send("?");
+  send("s");
+  send("P1=01000000", "OK");
+  const ctx = sys.vsoc.currentExecContext!;
+  const { ip, rel, operand_stack_pointer: sp } = ctx;
+  const words = ctx.operandStackWords.slice();
+  const out = sys.vsoc.stepInstruction();
+  assert.ok(out?.kind === "trap");
+  assert.equal(out.reason, `Stack underflow at pc ${ip}`);
+  assert.deepEqual([ctx.ip, ctx.rel, ctx.operand_stack_pointer], [ip, rel, sp]);
+  assert.deepEqual(ctx.operandStackWords, words);
+  assert.deepEqual(ctx.globals, [7n]);
+  sys.destroy();
+});

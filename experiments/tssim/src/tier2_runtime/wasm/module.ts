@@ -5,7 +5,7 @@ import {
   type ReadOnlyRadixBinaryTreeView,
   ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
-import { err, FUNCTION_INDEX_NONE, localLimitsFit, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
+import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, globalLimitFits, localLimitsFit, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
@@ -671,13 +671,24 @@ function analyzeFunctionBody(
         imm0 = readLocalIndex(cursor, localTypes.length);
         break;
       case OP.GLOBAL_GET:
+      case OP.GLOBAL_SET: {
+        // Resolve the original u32 before emitting the u16 annotation.
         imm0 = cursor.readU32();
-        pushW(valTypeWords(globals[imm0]?.valType ?? 0x7f));
+        const slot = globals[imm0];
+        if (!slot) throw new WasmDecodeError("Global index out of range", pc);
+        const width = valTypeWords(slot.valType);
+        if (opcode === OP.GLOBAL_GET) {
+          pushW(width);
+        } else {
+          if (!slot.mutable) throw new WasmDecodeError("Cannot set immutable global", pc);
+          if (reachable && (wordWidths.length <= frames[frames.length - 1]!.entryWordWidths.length ||
+              wordWidths[wordWidths.length - 1] !== width)) {
+            throw new WasmDecodeError("Invalid global.set operand width", pc);
+          }
+          popW(width);
+        }
         break;
-      case OP.GLOBAL_SET:
-        imm0 = cursor.readU32();
-        popW(valTypeWords(globals[imm0]?.valType ?? 0x7f));
-        break;
+      }
       case OP.MEMORY_SIZE:
       case OP.MEMORY_GROW:
         // The single-memory handlers advance by exactly two bytes.
@@ -913,6 +924,11 @@ export function loadWasmModule(
     const maxFunctions = Math.min(limits?.maxFunctions ?? FUNCTION_INDEX_NONE, FUNCTION_INDEX_NONE);
     if (counts.funcImportCount + counts.funcCount > maxFunctions) {
       throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${maxFunctions})`);
+    }
+    const maxGlobals = limits?.maxGlobals ?? GLOBAL_COUNT_MAX;
+    if (!globalLimitFits(maxGlobals)) throw new WasmDecodeError("Invalid FB_CONF_MAX_GLOBALS");
+    if (counts.globalCount > maxGlobals) {
+      throw new WasmDecodeError(`Global count ${counts.globalCount} exceeds FB_CONF_MAX_GLOBALS (${maxGlobals})`);
     }
     const tables = counts.importedTables + counts.definedTables;
     if (limits?.maxTables !== undefined && tables > limits.maxTables) {
@@ -1312,9 +1328,6 @@ export function loadWasmModule(
     }
     if (limits?.maxImports !== undefined && importsLen > limits.maxImports) {
       throw new WasmDecodeError(`Import count ${importsLen} exceeds FB_CONF_MAX_IMPORTS (${limits.maxImports})`);
-    }
-    if (limits?.maxGlobals !== undefined && globalsLen > limits.maxGlobals) {
-      throw new WasmDecodeError(`Global count ${globalsLen} exceeds FB_CONF_MAX_GLOBALS (${limits.maxGlobals})`);
     }
     if (
       limits?.maxLinearMemoryPages !== undefined &&

@@ -409,26 +409,22 @@ HANDLER_TABLE[OP.LOCAL_TEE] = (_interp, ctx) => {
   ctx.ip += width;
   return null;
 };
-HANDLER_TABLE[OP.GLOBAL_GET] = (interp, ctx) => {
+HANDLER_TABLE[OP.GLOBAL_GET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const width = p[ctx.rel]!;
   const idx = readAnnU16(p, ctx.rel + 1);
-  const def = ctx.mod.globals[idx];
-  const v = ctx.globals[idx];
-  if (!def || v === undefined) return interp.trap(ctx, TRAP_UNREACHABLE, `global.get OOB: ${idx}`);
+  const v = ctx.globals[idx]!;
   if (typeof v === "bigint") ctx.pushI64(v);
   else ctx.pushWord(v);
   ctx.rel += 3;
   ctx.ip += width;
   return null;
 };
-HANDLER_TABLE[OP.GLOBAL_SET] = (interp, ctx) => {
+HANDLER_TABLE[OP.GLOBAL_SET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   const width = p[ctx.rel]!;
   const idx = readAnnU16(p, ctx.rel + 1);
-  const def = ctx.mod.globals[idx];
-  if (!def || idx >= ctx.globals.length) return interp.trap(ctx, TRAP_UNREACHABLE, `global.set OOB: ${idx}`);
-  ensureOperandWords(ctx, valTypeWords(def.valType), ctx.ip);
+  const def = ctx.mod.globals[idx]!;
   ctx.globals[idx] = valTypeWords(def.valType) === 2 ? ctx.popI64() : ctx.popWord();
   ctx.rel += 3;
   ctx.ip += width;
@@ -826,12 +822,18 @@ export class WasmInterpreter {
   // hook does not apply. Check before consuming the annotation or condition.
   private stepEditedStack(ctx: ExecutionContext): HandlerResult {
     const op = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;
-    if (op === OP.DROP || op === OP.SELECT) {
+    let required: number;
+    if (op === OP.GLOBAL_SET) {
+      const idx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1);
+      required = valTypeWords(ctx.mod.globals[idx]!.valType);
+    } else if (op === OP.DROP || op === OP.SELECT) {
       const width = ctx.currentFuncBody.annotationPool[ctx.rel]!;
-      const required = op === OP.DROP ? width : 2 * width + 1;
-      if (ctx.operand_stack_pointer - ctx.current_operand_stack_base < required) {
-        return this.trap(ctx, TRAP_HOST, `Stack underflow at pc ${ctx.ip}`);
-      }
+      required = op === OP.DROP ? width : 2 * width + 1;
+    } else {
+      return this.stepFast(ctx);
+    }
+    if (ctx.operand_stack_pointer - ctx.current_operand_stack_base < required) {
+      return this.trap(ctx, TRAP_HOST, `Stack underflow at pc ${ctx.ip}`);
     }
     return this.stepFast(ctx);
   }

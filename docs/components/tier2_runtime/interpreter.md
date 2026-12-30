@@ -46,7 +46,7 @@ Native実装では、命令意味論と固定スタック操作を担うRuntime 
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
 - **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。分岐レコードは遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数に続けて default を含む分岐レコードを持つ。
-- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、通常継続およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
+- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
 ### 3.2 内部ブロック図
@@ -237,7 +237,9 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 `block` と `loop` は共通のハンドラで注釈から元命令幅を読み、PC をその幅だけ、注釈位置を 1 バイト進める。ハンドラは現在のブロック参照とオペランド列を維持する。
 
-`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、通常の逐次実行と同じ境界判定を行う。現在の基本ブロックの終端に達したときだけ `next_block_index` へ移る。ブロック内の `loop` 末尾では直後の命令を実行する。`else` は対応する `end` の直後へ飛ぶため、注釈の継続先番号を使う。
+`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、通常の逐次実行と同じ境界判定を行う。現在の基本ブロックの終端に達したときだけ `next_block_index` へ移る。ブロック内の `loop` 末尾では直後の命令を実行する。
+
+`else` は真側の末尾で実行する。現在のブロックの `next_block_index` から対応する `end` 直後のブロックを引き、オペランド列を保ったまま PC・注釈位置・ブロック参照をその入口に切り替える。逐次進入時の PC・注釈位置の加算は行わない。偽側の注釈が空なら、PC が飛んでも注釈位置は変わらない。
 
 逐次実行で `loop` 入口に達した場合は、直前の命令が完了した時点で通常継続先の基本ブロックへ移り、停止や次命令の実行に先立ってPC・注釈位置との一致を確認する。JITの観測・実行の判定は進入ごとに一度だけ行う。関数入口や分岐ですでに移ったブロックに `loop` 命令で再進入せず、逐次実行による進入は後方辺に数えない。
 
@@ -252,7 +254,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 `if` は条件 1 語を消費し、その下の全語を保つ。非ゼロなら現在のブロックの `next_block_index` で直後のブロックへ進む。ゼロなら注釈の `else_block_index` で `else` 直後へ、`else` がなければ対応する `end` 直後へ移る。どちらも実行時制御フレームを生成しない。`{StaticIfFalseEdge}` <!-- definition: {StaticIfFalseEdge} -->
 
-JIT も `if` の真側と `br_if` の偽側には通常継続先を使い、それ以外の分岐先は各命令の注釈から取得する。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
+JIT も `if` の真側、`br_if` の偽側、`else` の合流先には通常継続先を使う。`if` の偽側と成立した明示的な分岐の遷移先は各命令の注釈から取得する。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
 
 #### 静的branch edgeによるスタック復元
 <!-- traceability: {SharedOperandStack} {StaticBranchResultPreserve} {StaticIfFalseEdge} {JitTerminalBranchEdge} {CallFrame_Layout} -->
@@ -602,6 +604,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 `Branch.if_true_successor` は真側の PC と注釈位置が命令と注釈の直後に一致することを示す。`Branch.if_false_target` は解決済みの偽側で `else` の有無に応じた入口への遷移を示す。どちらも条件以外の語を保存する。TEST-INTP-24・TEST-INTP-25 で実際の符号化と照合する。
 
 証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96、TEST-INTP-105 で実際の注釈、分岐直後の状態、再開結果を照合する。
+
+`Branch.else_successor` は、Loader が対応する `end` 直後の空でないブロックを通常継続先に設定したとき、`else` の実行とそのブロックへの直接遷移で PC・注釈位置・オペランド列が一致し、直後の境界検査で再進入しないことを示す。TEST-INTP-107 で入れ子の対応と JIT の出口を照合する。
 
 `Branch.endStep` は通常の境界判定 `sequentialEntry` を使う。`end_inside` は基本ブロック内で PC だけが進むこと、`end_boundary` は正しく解決された通常継続先への直接遷移と逐次実行の一致、`end_function` は関数復帰処理への引渡しを示す。TEST-INTP-106 で空の注釈プール、連続する `end` と JIT の出口を照合する。
 

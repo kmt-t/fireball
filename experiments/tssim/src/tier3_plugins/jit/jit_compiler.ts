@@ -1644,10 +1644,7 @@ function tryPlanTerminator(
       spillTypes: typeStack, spillWordCount: stackWords,
     };
   }
-  if (opcode !== OP.ELSE || stackWords !== 0) return null;
-  const nextIdx = readAnnU16(pool, rel);
-  const next = mod.blocks[nextIdx];
-  return next ? makeStraightExit(bodyStartPc, bodyEndPc, next.headPc, next.entryRel, nextIdx) : null;
+  return null;
 }
 
 /**
@@ -1820,6 +1817,12 @@ function isEntryHeaderOp(emittedCount: number, opcode: number, allowLoopPrefix: 
   return emittedCount === 0 && (opcode === OP.BLOCK || (allowLoopPrefix && opcode === OP.LOOP));
 }
 
+// ELSE links past the false arm. Function END has no successor, and
+// an interior loop END must not skip the remaining body.
+function closesBasicBlock(opcode: number, ip: number, block: BasicBlock): boolean {
+  return ip + 1 === block.endPc && (opcode === OP.ELSE || opcode === OP.END);
+}
+
 export function planBasicBlockTrace(
   mod: WasmModuleView,
   block: BasicBlock,
@@ -1849,9 +1852,7 @@ export function planBasicBlockTrace(
       bodyStartPc = step.nextIp; bodyEndPc = step.nextIp; ip = step.nextIp; rel = step.nextRel;
       continue;
     }
-    // Only a block-final END can use the straight successor. Function END
-    // has none, and an interior loop END must not skip the remaining body.
-    if (opcode === OP.END && ip + 1 === block.endPc) break;
+    if (closesBasicBlock(opcode, ip, block)) break;
     const exitPlan = emittedCount > 0 ? tryPlanTerminator(mod, block, pool, opcode, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc) : null;
     if (exitPlan) return exitPlan;
     const rpnStart = rpnStartOffsetForOp(enableRpn, opcode, pool, rel);

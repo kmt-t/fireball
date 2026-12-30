@@ -965,7 +965,7 @@ test("TEST-INTP-106: only block-final end with a successor can chain", () => {
   }
 });
 
-test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
+test("TEST-INTP-107: non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
   // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)
   const ifElseWasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
@@ -989,9 +989,22 @@ test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off t
   const interp = createSystem({ mode: "interpreter" });
   const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
   assert.ok(interp.vsoc.load(ifElseWasm).ok);
-  assert.ok(jit.vsoc.load(ifElseWasm).ok);
+  const loaded = jit.vsoc.load(ifElseWasm);
+  assert.ok(loaded.ok);
+  // Blocks in source order: condition, true arm, false arm, join.
+  const mod = loaded.value;
+  const thenBlock = mod.blocks[1]!;
+  const join = mod.blocks[3]!;
+  assert.equal(thenBlock.nextBlockIndex, join.blockIndex);
+  const plan = planBasicBlockTrace(mod, thenBlock, true);
+  assert.ok(plan);
+  assert.equal(plan.exitKind, 0);
+  assert.deepEqual([plan.exitBlockIndex, plan.exitPc, plan.exitRel],
+    [join.blockIndex, join.headPc, join.entryRel]);
   for (const x of [1, 10, 2, 12, 3, 20, 4, 30]) {
-    assert.deepEqual(jit.vsoc.callExport("branch_fn", [x]), interp.vsoc.callExport("branch_fn", [x]));
+    const expected = { kind: "returned", values: [x + (x > 5 ? 100 : 20)] };
+    assert.deepEqual(interp.vsoc.callExport("branch_fn", [x]), expected);
+    assert.deepEqual(jit.vsoc.callExport("branch_fn", [x]), expected);
   }
   const cache = jit.jit!.codeCache!;
   const common = jit.jit!.commonCode!;

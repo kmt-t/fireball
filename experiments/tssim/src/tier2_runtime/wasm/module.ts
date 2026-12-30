@@ -76,7 +76,7 @@ export interface BasicBlock {
   endPc: number; // exclusive
   entryRel: number; // byte offset in FunctionBody.annotationPool
   readonly entryStackWords: number;
-  nextBlockIndex: number; // BLOCK_INDEX_NONE if none
+  nextBlockIndex: number; // Logical successor (after matching end for else), or BLOCK_INDEX_NONE
   loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
   loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
   loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
@@ -381,7 +381,7 @@ interface BuildFrame {
   elseReachable: boolean;
   exitReachable: boolean;
   ifFalseEdge: RawBranchEdge | null;
-  elseSkipEdge: RawBranchEdge | null;
+  elseSource: BasicBlock | null;
 }
 
 function makeBranchEdge(target: BuildFrame, reachable: boolean): RawBranchEdge {
@@ -448,7 +448,7 @@ function analyzeFunctionBody(
       elseReachable: false,
       exitReachable: false,
       ifFalseEdge: null,
-      elseSkipEdge: null,
+      elseSource: null,
     },
   ];
   const wordWidths: number[] = [];
@@ -513,7 +513,6 @@ function analyzeFunctionBody(
     let imm1 = 0;
     let immBig = 0n;
     let branchEdge: RawBranchEdge | null = null;
-    let elseEdge: RawBranchEdge | null = null;
     let tableEdges: RawBranchEdge[] | null = null;
     let closedIfFrame: BuildFrame | null = null;
     let closedNonLoopBlock = false;
@@ -555,7 +554,7 @@ function analyzeFunctionBody(
           paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
           entryWords, entryWordWidths, pendingExits: [],
           elseReachable: opcode === OP.IF && reachable, exitReachable: false,
-          ifFalseEdge: branchEdge, elseSkipEdge: null,
+          ifFalseEdge: branchEdge, elseSource: null,
         });
         break;
       }
@@ -565,12 +564,8 @@ function analyzeFunctionBody(
         top.exitReachable ||= reachable;
         reachable = top.elseReachable;
         top.elseReachable = false;
-        const skipEdge: RawBranchEdge = {
-          targetBlockIndex: BLOCK_INDEX_NONE,
-          resultWords: top.resultWords, isFuncReturn: false,
-        };
-        top.elseSkipEdge = skipEdge;
-        elseEdge = skipEdge;
+        // The false arm starts at the split. Link the true arm only at its matching end.
+        top.elseSource = activeBlock;
         closedElseFrame = top;
         if (reachable) {
           stackWords = top.entryWords + top.paramWords;
@@ -765,7 +760,6 @@ function analyzeFunctionBody(
       imm1,
       immBig,
       branchEdge,
-      elseEdge,
       tableEdges,
     };
     ops.push(opRecord);
@@ -796,9 +790,7 @@ function analyzeFunctionBody(
         if (closedIfFrame.ifFalseEdge && closedIfFrame.ifFalseEdge.targetBlockIndex === BLOCK_INDEX_NONE) {
           closedIfFrame.ifFalseEdge.targetBlockIndex = nextBlockIdx;
         }
-        if (closedIfFrame.elseSkipEdge) {
-          closedIfFrame.elseSkipEdge.targetBlockIndex = nextBlockIdx;
-        }
+        if (closedIfFrame.elseSource) closedIfFrame.elseSource.nextBlockIndex = nextBlockIdx;
       }
     }
   }

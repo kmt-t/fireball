@@ -73,13 +73,51 @@ test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else 
         assert.equal(v.stepInstruction(), null);
         assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
         assert.equal(ctx.ip, start + (flag ? ifOffset + 2 : falseOffset));
-        // Only an explicit else adds a record between the two destinations.
-        assert.equal(ctx.rel, rel + 3 + (!flag && hasElse ? 2 : 0));
+        // nop, else and end consume no bytes on either path.
+        assert.equal(ctx.rel, rel + 3);
         assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40]);
         assert.deepEqual(v.resume(), { kind: "returned", values: [run(flag)] });
       }
       sys.destroy();
     }
+  }
+});
+
+test("TEST-INTP-107: nested else jumps preserve results even when the skipped arm uses no bytes", () => {
+  const body = new CodeBuilder().localGet(0).if_(VALTYPE_I32)
+    .localGet(1).if_(VALTYPE_I32).i32Const(42);
+  const inner = body.bytes.length;
+  body.else_().op(OP.UNREACHABLE).end();
+  const outer = body.bytes.length;
+  body.else_().i32Const(17).end();
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  const run = nodeRun(wasm);
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run", [1, 1]), null);
+    const ctx = v.currentExecContext!;
+    const start = ctx.ip;
+    for (let i = 0; i < 5; i++) assert.equal(v.stepInstruction(), null);
+    assert.equal(ctx.ip, start + inner);
+    const rel = ctx.rel;
+    for (const [pc, delta] of [[outer, 0], [body.bytes.length, enableRpn ? 4 : 5]] as const) {
+      const next = ctx.current_block!.nextBlockIndex;
+      assert.equal(v.stepInstruction(), null);
+      assert.equal(ctx.ip, start + pc);
+      assert.equal(ctx.current_block!.blockIndex, next);
+      assert.equal(ctx.rel, rel + delta);
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42]);
+    }
+    assert.equal(ctx.rel, ctx.currentFuncBody.annotationPool.length);
+    assert.deepEqual(v.resume(), { kind: "returned", values: [run(1, 1)] });
+    assert.deepEqual(v.callExport("run", [0, 1]), { kind: "returned", values: [run(0, 1)] });
+    assert.equal(v.callExport("run", [1, 0]).kind, "trap");
+    sys.destroy();
   }
 });
 

@@ -1602,6 +1602,27 @@ theorem end_boundary (blocks : List Block) (funcEnd : Nat) (s : Cursor) (source 
   simp [endStep, sequentialEntry, current, successor, head, offset, boundary,
     Nat.ne_of_lt within, guard]
 
+/-- TEST-INTP-107. An else terminator uses its logical successor, even
+    when the false arm consumes no annotations. It never steps into that arm. -/
+def elseStep (blocks : List Block) (s : Cursor) : Option Transfer := do
+  let source ← blocks[s.blockIndex]?
+  arrive blocks (some source.nextBlockIndex) s.operands
+
+/-- The loader links the block ending in else to the block after end.
+    The interpreter and a direct JIT exit agree on the whole live cursor.
+    No relation between the source and destination pool offsets is needed. -/
+theorem else_successor (blocks : List Block) (s : Cursor) (source target : Block)
+    (endPc : Nat) (current : blocks[s.blockIndex]? = some source)
+    (successor : blocks[source.nextBlockIndex]? = some target)
+    (matched : target.headPc = endPc + 1) (later : s.pc < endPc)
+    (nonempty : target.headPc < target.endPc) :
+    let dest : Cursor := ⟨source.nextBlockIndex, endPc + 1, target.entryRel, s.operands⟩
+    elseStep blocks s = some (.enter dest) ∧
+    arrive blocks (some source.nextBlockIndex) s.operands = some (.enter dest) ∧
+    s.pc + 1 < dest.pc ∧ sequentialEntry blocks dest = some (dest, []) := by
+  have inside : endPc + 1 ≠ target.endPc := by omega
+  simp [elseStep, current, arrive, successor, matched, sequentialEntry, inside, later]
+
 end Branch
 
 namespace GuestCall

@@ -154,11 +154,16 @@ function compactResult(ctx: ExecutionContext, base: number, words: number): void
   ctx.operand_stack_pointer = base + words;
 }
 
-// TEST-INTP-24/25/27/96: true if, calls and untaken br_if share the source block's successor.
-function sequentialBlock(ctx: ExecutionContext, recordBytes: 3 | 4): BasicBlock {
+function successorBlock(ctx: ExecutionContext): BasicBlock {
   assert.ok(ctx.current_block);
   const block = ctx.current_module_blocks[ctx.current_block.nextBlockIndex];
-  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid sequential block");
+  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid block successor");
+  return block;
+}
+
+// Only a physical fallthrough can check the successor against the source cursor.
+function sequentialBlock(ctx: ExecutionContext, recordBytes: 3 | 4): BasicBlock {
+  const block = successorBlock(ctx);
   assert.equal(block.headPc, ctx.ip + ctx.currentFuncBody.annotationPool[ctx.rel]!);
   assert.equal(block.entryRel, ctx.rel + recordBytes);
   return block;
@@ -279,8 +284,9 @@ HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   return interp.dispatchBlockRef(ctx, next);
 };
 HANDLER_TABLE[OP.ELSE] = (interp, ctx) => {
-  const contIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel);
-  return interp.jumpToBlockIndex(ctx, contIdx);
+  const next = successorBlock(ctx);
+  restoreBlockCursor(ctx, next);
+  return interp.dispatchBlockRef(ctx, next);
 };
 HANDLER_TABLE[OP.END] = (interp, ctx) => {
   if (ctx.ip === ctx.currentFuncBody.endPc - 1) return interp.leaveFunction(ctx);

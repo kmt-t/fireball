@@ -34,7 +34,6 @@ export interface RawBranchEdge {
 export interface RawBuildOp extends RpnOpDescriptor {
   readonly imm1: number;
   readonly branchEdge: RawBranchEdge | null;
-  readonly elseEdge: RawBranchEdge | null;
   readonly tableEdges: readonly RawBranchEdge[] | null;
 }
 
@@ -127,7 +126,7 @@ function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean): vo
 
 const ZERO_ANN_MASK: Uint8Array = (() => {
   const t = new Uint8Array(256);
-  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN, OP.END, OP.MEMORY_SIZE, OP.MEMORY_GROW, OP.F32_CONST, OP.F64_CONST]) {
+  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN, OP.ELSE, OP.END, OP.MEMORY_SIZE, OP.MEMORY_GROW, OP.F32_CONST, OP.F64_CONST]) {
     t[op] = 1;
   }
   return t;
@@ -154,7 +153,6 @@ function writePlainControlOp(w: FlatWriter, op: RawBuildOp): boolean {
   if (ZERO_ANN_MASK[op.opcode] === 1) return true;
   if (op.opcode === OP.BLOCK || op.opcode === OP.LOOP) { w.u8(op.width); return true; }
   if (op.opcode === OP.IF) { w.u8(op.width); w.u16(op.branchEdge!.targetBlockIndex); return true; }
-  if (op.opcode === OP.ELSE) { w.u16(op.elseEdge!.targetBlockIndex); return true; }
   return writePlainBranchOrCall(w, op);
 }
 
@@ -306,13 +304,12 @@ export function encodeFunctionAnnotations(
 const PLAIN_FIXED_IP = new Uint8Array(256);
 const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
 (() => {
-  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN, OP.END]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 0; }
+  for (const op of [OP.NOP, OP.UNREACHABLE, OP.RETURN, OP.ELSE, OP.END]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 0; }
   for (const op of [OP.MEMORY_SIZE, OP.MEMORY_GROW]) { PLAIN_FIXED_IP[op] = 2; PLAIN_FIXED_REL[op] = 0; }
   for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {
     if (NUMERIC_STACK_EFFECT[op] !== 0xff) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 0; }
   }
   for (const op of [OP.DROP, OP.SELECT]) { PLAIN_FIXED_IP[op] = 1; PLAIN_FIXED_REL[op] = 1; }
-  PLAIN_FIXED_IP[OP.ELSE] = 1; PLAIN_FIXED_REL[OP.ELSE] = 2;
   PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;

@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は 14 まで確認し、次は残りの命令別注釈レコードを扱う。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は 15 まで確認し、次は残りの命令別注釈レコードを扱う。
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 12 対応済み | `if` の真側に通常継続先を使用 | FORMAL-INTP-19 と TEST-INTP-24・TEST-INTP-25 で両経路の遷移と条件消費を確認する |
 | 13 対応済み | `loop` の注釈からブロック番号を削除し、`block` と処理を共通化 | FORMAL-INTP-16、TEST-INTP-97、TEST-INTP-104 で入口の確定、注釈消費と再進入を確認する |
 | 14 対応済み | `end` 注釈を廃止し、逐次実行の境界判定を使用 | FORMAL-INTP-20 と TEST-INTP-106 でブロック内・境界・関数末尾と JIT の出口を確認する |
+| 15 対応済み | `else` 注釈を廃止し、真側の通常継続先を合流先に設定 | FORMAL-INTP-21 と TEST-INTP-107 で入れ子の合流と JIT の出口を確認する |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

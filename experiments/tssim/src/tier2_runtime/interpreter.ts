@@ -83,14 +83,18 @@ function yieldBackedge(ctx: ExecutionContext): ExecOutcome {
 }
 
 /**
- * Threaded 256-slot opcode handler table ({ThreadedInterpreter}, interpreter.md,
+ * TS reference: 256-slot opcode handler table ({ThreadedInterpreter}, interpreter.md,
  * interpreter_annotations.md, rpn_expression.md Plan B):
  * - Dispatches opcode directly from ROM (`mod.bytes[codeSectionOffset + ip]`).
- * - Reads derived metadata from ONE flat 8-bit `annotationPool` via strictly monotonic
+ * - Reads derived metadata from ONE flat 8-bit `annotationPool` via the live
  *   byte cursor `ctx.rel` (zero `AnnotatedOp[]`, zero `rpnOffset`, zero separate `rpnPool`).
  * - Zero heap allocation on numeric ops / inline RPN (`execNumericOnWordStack`).
  */
-type OpcodeHandler = (interp: WasmInterpreter, ctx: ExecutionContext, opcode: number) => ExecOutcome | null;
+// TEST-INTP-01: ctx holds the live ip, operand_stack_pointer and rel.
+// null continues with the updated state. An outcome ends this handler chain.
+// The native four-argument ABI and tail calls are verified separately.
+type HandlerResult = ExecOutcome | null;
+type OpcodeHandler = (interp: WasmInterpreter, ctx: ExecutionContext, opcode: number) => HandlerResult;
 
 const WORD_SP_REF = { sp: 0 };
 
@@ -604,7 +608,7 @@ export class WasmInterpreter {
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
   private readonly handlers: readonly OpcodeHandler[];
-  private readonly runOneStep: (ctx: ExecutionContext) => ExecOutcome | null;
+  private readonly runOneStep: (ctx: ExecutionContext) => HandlerResult;
   private sequence = { next: 0 };
 
   // Share the published stream and correlation IDs, without attaching the
@@ -810,7 +814,7 @@ export class WasmInterpreter {
     return { outcome, recovery: outcome.kind === "trap" ? "restart" : "ignore" };
   }
 
-  private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => DebugAction): ExecOutcome | null {
+  private stepDebug(ctx: ExecutionContext, beforeFn: (ctx: ExecutionContext) => DebugAction): HandlerResult {
     const pluginAction = beforeFn(ctx);
     if (pluginAction.kind === "pause") {
       ctx.runtime_flags |= FLAG_PAUSE;
@@ -823,17 +827,18 @@ export class WasmInterpreter {
     return this.stepFast(ctx);
   }
 
-  private stepFast(ctx: ExecutionContext): ExecOutcome | null {
+  private stepFast(ctx: ExecutionContext): HandlerResult {
     const outcome = this.executeInstruction(ctx);
+    if (outcome !== null) return outcome;
     // TEST-INTP-97: a sequential LOOP split has no terminating branch handler.
     // Explicit transfers already point inside their destination block.
     const block = ctx.current_block;
-    if (outcome || !block || ctx.ip !== block.endPc) return outcome;
+    if (!block || ctx.ip !== block.endPc) return null;
     assert.notEqual(block.nextBlockIndex, BLOCK_INDEX_NONE);
     return this.enterBlockIndex(ctx, block.nextBlockIndex);
   }
 
-  private executeInstruction(ctx: ExecutionContext): ExecOutcome | null {
+  private executeInstruction(ctx: ExecutionContext): HandlerResult {
     const body = ctx.currentFuncBody;
     if (ctx.ip >= body.endPc) return this.trap(ctx, TRAP_UNREACHABLE, `Instruction fetch OOB at pc ${ctx.ip}`);
     const opcode = ctx.mod.bytes[ctx.mod.codeSectionOffset + ctx.ip]!;

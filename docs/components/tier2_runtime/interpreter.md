@@ -85,7 +85,7 @@ graph TD
 #### インタープリタ（Interpreter）クラス
 依存関係（vSoC環境等）と実行状態、命令属性情報をカプセル化する。
 
-TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出状態生成・実行完了・トラップ確定を行う。C++インタープリタは `NativeInterpreter.call()` で単独実行できる。JIT実行ではInterpreter構成時にネイティブ実行拡張を接続し、同じ `NativeInterpreter.call()` から同じ CPS 経路を使う。RuntimeEngineにJIT選択や実行APIを持たせない。
+TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出状態生成・実行完了・トラップ確定を行う。C++ インタープリタは `NativeInterpreter.call()` で単独実行できる設計とする。JIT実行ではInterpreter構成時にネイティブ実行拡張を接続し、同じ `NativeInterpreter.call()` から同じ CPS 経路を使う。RuntimeEngineにJIT選択や実行APIを持たせない。
 
 実行に必要な `memory`、host function、vMMIO 等の外部資源は呼び出し側が明示的に注入し、インタープリタがJIT専用の初期化経路を持たない（{ExplicitResourceInjection}）。 <!-- definition: {ExplicitResourceInjection} --> テスト専用の起動・検査APIを製品側へ追加せず、テストは製品の実行境界を通じて状態を構成する（{GOTCHA-INTP-20}）。 <!-- definition: {GOTCHA-INTP-20} -->
 
@@ -284,19 +284,17 @@ flowchart TD
 #### オプコードハンドラ / トレース実行（opcode_handler / exec_trace）
 <!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {EnvironmentPointer} {JIT_RegisterMapping} {CPS_3Args} -->
 
-- **4引数契約と表構造（`{CPS_3Args}`）**:
-  - Interpreter ハンドラと JIT トレースはともに `ctx`, `ip*`, `sp*`, `rel*` の 4 引数を受け取る（物理レジスタは対象 ABI 正本）。
-  - Tier 2 は独立した固定長の opcode ハンドラ表（Interpreter 用 CPS ハンドラのみ）と opcode 属性表を所有し、Tier 3 の JIT Runtime API 表とは分離する。
-- **CPS 継続と Runtime API**:
-  - 各命令の意味論は Runtime API が担当し、`true`（通常継続）または `false`（trap、実行完了、yield、ホスト境界、デバッグ停止を `ctx.runtime_flags` へ記録済み）を返す。
-  - Interpreter CPS ハンドラ（`void` 戻り値）は `[[clang::musttail]]` で次ハンドラへ末尾継続し、`false` 時は後続ハンドラを呼ばず `run_step` へ戻る。
-  - JIT trace entry（`bool` 戻り値）は未接続 chain 終端時のみ `ctx.rel` へ境界メタデータ、`ctx.ip` へ `body_end_ip` を設定して `true` を返し、trap/CPS exit 時は `false` を返す。
-- **トラップ契約（`{NonThrowingTrapContract}`）**: <!-- definition: {NonThrowingTrapContract} --> 実行中の WASM トラップは例外を送出せず、トラップコードと終了理由を `ctx` に記録して戻る。実行器は全アクティブフレームを破棄し、同期 API は正常値と混同せず明示的にトラップを返す（検証条件: [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md#継続状態と資源境界の検証)）。
+**ネイティブの呼出規約**　[jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の `{CPS_3Args}` に従い、Interpreter ハンドラと JIT トレース入口は `ctx`、`ip`、`sp`、`rel` の順で 4 引数を受け取る。Tier 2 の opcode ハンドラ表と属性表は独立した固定長の表とし、Tier 3 の JIT Runtime API 表と分離する。
 
-| 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
-| :--- | :--- | :--- | :--- |
-| 実行シグネチャ | Interpreter handlerの継続渡し関数型 | 関数ポインタ | `void (execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel)`。先頭3引数は実行状態、`rel`はInterpreterでは注釈プール、JIT traceではtrace定数プールを指す。JIT trace entryは同じ4引数で`bool`を返し、正常完了時はchain終端metadataを一時的に`execution_context.rel`へ渡す。正常完了位置`body_end_ip`を`execution_context.ip`へ設定するのは終端dispatcherだけであり、Runtime API stencilはtrap位置をAPI呼出し前に記録できる。Runtime APIも別契約で`bool`を返し、`false`は後続実行を止める。物理呼出し規約は対象ABIで定義する |
-| レジスタ割り当て | 対象ABIの引数レジスタマッピング | 対象ABI依存 | 物理レジスタ配置は対象ABIで定義する（ARMv8-MはTBD） |
+| 呼出し先 | 戻り値と継続 |
+| :--- | :--- |
+| Runtime API | 命令の状態更新後、通常継続なら `true` を返す。trap、完了、yield、ホスト境界、デバッグ停止は理由を `ctx.runtime_flags` に記録して `false` を返す |
+| Interpreter ハンドラ | `void (execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel)`。Runtime API が `true` なら更新後の位置を次のハンドラへ末尾呼出しで渡す。`false` なら後続を呼ばず `run_step` に戻る |
+| JIT トレース入口 | `bool` を返す。正常復帰時は未接続チェイン終端のディスパッチャだけが `ctx.rel` に境界メタデータ、`ctx.ip` に `body_end_ip` を設定する。Runtime API stencil は呼出し前に障害位置を記録できる。復帰後の処理は §4.1 に従う |
+
+**TS 参照実装**　[interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) のハンドラは `interp`、`ctx`、`opcode` を受け取る。`ip`、`operand_stack_pointer`、`rel` は `ctx` に保持する。`null` は更新した状態での継続を表す。`ExecOutcome` を得たらその命令列を終了し、逐次進入処理や後続ハンドラを実行せずに結果を実行ループへ返す。再開は別の継続として扱う。
+
+- **トラップ契約（`{NonThrowingTrapContract}`）**: <!-- definition: {NonThrowingTrapContract} --> 実行中の WASM トラップは例外を送出せず、トラップコードと終了理由を `ctx` に記録して戻る。実行器は全アクティブフレームを破棄し、同期 API は正常値と混同せず明示的にトラップを返す（検証条件: [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md#継続状態と資源境界の検証)）。
 
 WASM オプコードごとのスタック遷移およびハンドラ実装マトリクスは `{ThreadedInterpreter}` を参照する。
 
@@ -312,7 +310,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 ### 4.1 アルゴリズム
 <!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {JitTerminalBranchEdge} {RawWordLocalCopy} -->
 - **Threaded Dispatch with Continuation Passing Style**（`{ThreadedInterpreter}`）: <!-- definition: {ThreadedInterpreter} -->
-  - opcode で固定長関数ポインタ表を引き、`[[clang::musttail]]` で `ctx, ip*, sp*, rel*` を次ハンドラへ渡して末尾継続する（C++ コールスタックを増やさない）。
+  - ネイティブ実装では opcode で固定長関数ポインタ表を引き、`[[clang::musttail]]` で `ctx, ip*, sp*, rel*` を次ハンドラへ渡して末尾継続する（C++ コールスタックを増やさない）。
   - 可変幅命令は注釈プールの `instruction_width` で `ip` を進め、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
   - 関数終端（`end`, `return`, 関数外分岐）は Runtime API で確定し、通常命令のディスパッチごとに終端判定しない。
   - 実行拡張の有無は入口時点で確定し、ホットパス内で拡張有無の条件分岐を行わない。
@@ -594,6 +592,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.3 実行境界と割り込み分離
 <!-- traceability: {OperandSpSyncBoundary} {Interpreter_LazyJITSwitch} -->
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Continuation.run` は同じ実行コンテキスト内の有限の遷移列を扱う。`pass_live` は通常継続で更新後の PC、オペランド列、注釈位置、ブロック番号が次の遷移に渡ることを示す。`stop_once` は停止時に位置と理由を一度だけ公開すること、`stop_suffix` は必ず停止する命令の後に任意の遷移列を追加しても結果と観測列が変わらないことを示す。各命令が選ぶ遷移先と停止理由は証明への入力である。
+
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Continuation.deferred_sync` は、遷移先をハンドラ引数から決める有限の実行列で、必要な境界だけで同期しても毎回同期した場合と観測列・最終状態が一致することを示す。`local_continuation` は通常継続と観測の同期条件を示す。`interior_exit` と `resident_entry` は、未実行の終端命令とブロック途中では入口を再判定せず、未連結の常駐先の先頭では一度進入することを示す。未連結の後続への進入は `TEST-INTP-101` で照合する。
 
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。

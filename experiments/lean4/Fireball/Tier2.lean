@@ -1512,16 +1512,24 @@ namespace Continuation
 
 open Branch
 
+-- The reason is carried by the context at the end of a dispatch chain.
+inductive Exit where
+  | trap (code : Nat)
+  | completed
+  | yielded
+  | host
+  | paused
+
 inductive Destination where
   | opcode
   | head (ref : UInt8)
-  | boundary
+  | boundary (reason : Exit)
 
 inductive Action where
   | interpret
   | observe
   | trace (slot : UInt8)
-  | publish
+  | publish (reason : Exit)
 
 def select : Destination → Action
   | .opcode => .interpret
@@ -1529,7 +1537,7 @@ def select : Destination → Action
     if ref == 0xfe then .interpret
     else if ref == 0xff then .observe
     else .trace ref
-  | .boundary => .publish
+  | .boundary reason => .publish reason
 
 -- The shared stack holds the words. Its depth models sp relative to the base.
 structure Saved where
@@ -1562,8 +1570,11 @@ def run (eager : Bool) (live : Cursor) (saved : Saved) :
   | move :: rest =>
     let (next, dest) := move live
     let (sync, events) := step eager saved next dest
-    let (last, finalState, later) := run eager next sync rest
-    (last, finalState, events ++ later)
+    match dest with
+    | .boundary _ => (next, sync, events)
+    | _ =>
+      let (last, finalState, later) := run eager next sync rest
+      (last, finalState, events ++ later)
 
 /-- For any finite path, observers and the final boundary see the same
     state as with a write after every transfer, even with stale saved fields. -/
@@ -1575,8 +1586,45 @@ theorem deferred_sync (moves : List Transfer) (live : Cursor) (old fresh : Saved
     simp only [run]
     cases move live with
     | mk next dest =>
-      rw [ih next _ (step true fresh next dest).1]
-      cases hs : select dest <;> simp [step, synchronize, hs]
+      cases dest with
+      | boundary reason => simp [step, synchronize, select]
+      | opcode => exact ih next old (save next)
+      | head ref =>
+        rw [ih next _ (step true fresh next (.head ref)).1]
+        cases hs : select (.head ref) <;> simp [step, synchronize, hs]
+
+/-- TEST-INTP-01. A continuing handler passes the entire live cursor to
+    its successor even when the saved ip/sp/rel are stale. -/
+theorem pass_live (move : Transfer) (live next : Cursor) (old : Saved)
+    (rest : List Transfer) (go : move live = (next, .opcode)) :
+    run false live old (move :: rest) = run false next old rest := by
+  simp [run, go, step, select, synchronize]
+
+/-- A stop publishes exactly the supplied position and reason, once. -/
+theorem stop_once (eager : Bool) (move : Transfer) (live next : Cursor)
+    (old : Saved) (reason : Exit) (rest : List Transfer)
+    (stop : move live = (next, .boundary reason)) :
+    run eager live old (move :: rest) =
+      (next, save next, [(.publish reason, next.blockIndex, save next)]) := by
+  simp [run, stop, step, select, synchronize]
+
+/-- Prefix effects remain visible. No suffix of the same chain can
+    overwrite the first exit, even if an earlier handler already stopped. -/
+theorem stop_suffix (eager : Bool) (live : Cursor) (old : Saved)
+    (before suffix : List Transfer) (stop : Transfer)
+    (ends : ∀ c, ∃ reason, (stop c).2 = .boundary reason) :
+    run eager live old (before ++ stop :: suffix) =
+      run eager live old (before ++ [stop]) := by
+  induction before generalizing live old with
+  | nil =>
+    obtain ⟨reason, h⟩ := ends live
+    have hit : stop live = ((stop live).1, .boundary reason) := by rw [← h]
+    exact (stop_once eager stop live _ old reason suffix hit).trans
+      (stop_once eager stop live _ old reason [] hit).symm
+  | cons move before ih =>
+    simp only [List.cons_append, run]
+    cases move live with
+    | mk next dest => cases dest <;> simp only [ih]
 
 /-- No second block selection or snapshot for a pending opcode or an
     unobserved head. An observed head publishes the destination exactly once. -/

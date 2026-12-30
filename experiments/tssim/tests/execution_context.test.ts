@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import {
+  FLAG_TRAP,
   frameFunctionIndex,
   frameReturnBlockIndex,
   packCallFrame,
@@ -16,6 +17,43 @@ import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+test("TEST-INTP-01: live cursor reaches the next handler and the first trap stops the chain", () => {
+  const body = new CodeBuilder().globalGet(0).globalSet(1).op(OP.UNREACHABLE)
+    .globalGet(2).globalSet(1).op(OP.UNREACHABLE);
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    globals: [42, 0, 99].map(initValue => ({ valType: VALTYPE_I32, mutable: true, initValue })),
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  for (const enableRpn of [false, true]) for (const stepped of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run"), null);
+    const ctx = v.currentExecContext!;
+    const { ip, rel, operand_stack_pointer: sp } = ctx;
+    // Each global access occupies two code bytes and three annotation bytes.
+    if (stepped) {
+      assert.equal(v.stepInstruction(), null);
+      assert.equal(v.currentExecContext, ctx);
+      assert.deepEqual([ctx.ip, ctx.operand_stack_pointer, ctx.rel], [ip + 2, sp + 1, rel + 3]);
+      assert.equal(ctx.operandStackWords[sp], 42);
+      assert.equal(ctx.globals[1], 0);
+      assert.equal(v.stepInstruction(), null);
+      assert.deepEqual([ctx.ip, ctx.operand_stack_pointer, ctx.rel], [ip + 4, sp, rel + 6]);
+      assert.equal(ctx.globals[1], 42);
+    }
+    const result = v.resume();
+    assert.ok(result.kind === "trap");
+    assert.equal(result.trapCode, TRAP_UNREACHABLE);
+    assert.equal(result.pc, ip + 4);
+    assert.equal(ctx.runtime_flags & FLAG_TRAP, FLAG_TRAP);
+    assert.deepEqual(ctx.fault, result);
+    assert.equal(ctx.globals[1], 42);
+    sys.destroy();
+  }
+});
 
 test("ExecutionContext packs mixed 32/64-bit locals via localOffsets and preserves wide stack values", () => {
   const sys = createSystem({ mode: "interpreter" });

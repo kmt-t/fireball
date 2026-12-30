@@ -179,6 +179,33 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
 });
 
+test("TEST-INTP-104: loop and block each consume one byte regardless of blocktype width", () => {
+  // Type index 0 is padded to two LEB bytes. The nested block uses the empty type.
+  const body = new CodeBuilder().op(OP.LOOP).raw([0x80, 0]).block().op(OP.NOP).end().end();
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(wasm)));
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    assert.ok(v.load(wasm).ok);
+    assert.equal(v.prepareExport("run"), null);
+    const ctx = v.currentExecContext!;
+    const head = ctx.ip;
+    const loop = ctx.current_block;
+    assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(0, 2)], [3, 2]);
+    for (const [pc, rel] of [[3, 1], [5, 2]] as const) {
+      assert.equal(v.stepInstruction(), null);
+      assert.deepEqual([ctx.ip - head, ctx.rel], [pc, rel]);
+      assert.equal(ctx.current_block, loop);
+    }
+    assert.deepEqual(v.resume(), { kind: "returned", values: [] });
+    sys.destroy();
+  }
+});
+
 test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a taken edge", () => {
   const body = new CodeBuilder().i32Const(42).loop().op(OP.NOP)
     .localGet(0).i32Const(0).localSet(0).brIf(0).end();
@@ -203,15 +230,16 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
     assert.equal(loop.entryRel, entry);
     assert.throws(() => ctx.syncToBlock(loop.blockIndex, head + 2), assert.AssertionError);
     for (const taken of [true, false]) {
-      step(2, 3); // loop
-      step(3, 3); // nop has no annotation
-      if (!enableRpn) step(5, 6); // local.get
-      step(7, 11); // two chained 4B expressions or 3B + 5B
-      step(9, 14); // local.set
+      step(2, 1); // loop
+      assert.equal(ctx.current_block, loop);
+      step(3, 1); // nop has no annotation
+      if (!enableRpn) step(5, 4); // local.get
+      step(7, 9); // two chained 4B expressions or 3B + 5B
+      step(9, 12); // local.set
       if (taken) {
         step(0, 0);
         assert.equal(ctx.current_block, loop);
-      } else step(11, 18); // br_if falls through its 4B record
+      } else step(11, 16); // br_if falls through its 4B record
     }
     assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
     sys.destroy();

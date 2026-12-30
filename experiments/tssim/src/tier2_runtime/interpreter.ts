@@ -268,14 +268,8 @@ HANDLER_TABLE[OP.BLOCK] = (_interp, ctx) => {
   ctx.ip += width;
   return null;
 };
-HANDLER_TABLE[OP.LOOP] = (_interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  assert.equal(ctx.current_block?.blockIndex, readAnnU16(p, ctx.rel + 1));
-  ctx.rel += 3;
-  ctx.ip += width;
-  return null;
-};
+// Loop entry is committed before dispatch, including on a taken backedge.
+HANDLER_TABLE[OP.LOOP] = HANDLER_TABLE[OP.BLOCK]!;
 HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   if (popI32Checked(ctx) === 0) {
     return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));

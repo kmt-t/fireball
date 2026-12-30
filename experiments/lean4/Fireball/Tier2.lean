@@ -1648,6 +1648,36 @@ theorem backedge (blocks : List Block) (index : Nat) (target : Block)
   refine ⟨taken.trans (block_entry blocks index target live.reverse resolved), ?_⟩
   simp [consumed]
 
+/-- TEST-INTP-104. Both block and loop consume just the instruction width.
+    Entry dispatch has already selected the block before the handler runs. -/
+def header (s : Cursor) (pool : List UInt8) : Option (Cursor × List UInt8) := do
+  let width :: rest := pool | none
+  return ({ s with pc := s.pc + width.toNat, rel := s.rel + 1 }, rest)
+
+theorem header_step (index pc rel : Nat) (live : List Nat) (width : UInt8) (rest : List UInt8) :
+    header ⟨index, pc, rel, live⟩ (width :: rest) =
+      some (⟨index, pc + width.toNat, rel + 1, live⟩, rest) := by rfl
+
+/-- A taken backedge restores the same header. The single width byte makes
+    the rewind strict even when all following instructions use no bytes. -/
+theorem loop_header_reentry (blocks : List Block) (index : Nat) (target : Block)
+    (pc : Nat) (live extra : List Nat) (width : UInt8) (done : Records) (rest : List UInt8)
+    (resolved : blocks[index]? = some target) (entry : target.entryWords = live.length) :
+    let pos := advance (target.entryRel + 1) done
+    let jump := brIf blocks (resolve [.loop index live.length 0] 0)
+      ⟨index, pc, pos, 1 :: (live ++ extra).reverse⟩
+    target.entryRel < pos ∧
+      (jump.bind fun t => match t with
+        | .enter s => header s (width :: rest)
+        | .leave _ => none) =
+        some (⟨index, target.headPc + width.toNat, target.entryRel + 1, live.reverse⟩, rest) := by
+  have h := backedge blocks index target pc live extra ([width] :: done) resolved entry
+  change _ ∧ (target.entryRel < advance (target.entryRel + 1) done ↔ _) at h
+  refine ⟨h.2.mpr (by simp), ?_⟩
+  rw [show advance (target.entryRel + 1) done = advance target.entryRel ([width] :: done) from rfl,
+    h.1]
+  exact header_step _ _ _ _ _ _
+
 end AnnotationCursor
 
 /- TEST-INTP-101, OperandSpSyncBoundary. A handler passes a live cursor.

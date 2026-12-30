@@ -512,7 +512,6 @@ function analyzeFunctionBody(
     let imm0 = 0;
     let imm1 = 0;
     let immBig = 0n;
-    let targetBlockIndex = BLOCK_INDEX_NONE;
     let branchEdge: RawBranchEdge | null = null;
     let elseEdge: RawBranchEdge | null = null;
     let tableEdges: RawBranchEdge[] | null = null;
@@ -548,11 +547,10 @@ function analyzeFunctionBody(
           };
         } else if (opcode === OP.LOOP) {
           activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
-          targetBlockIndex = activeBlock.blockIndex;
         }
         frames.push({
           kind: opcode === OP.IF ? "if" : opcode === OP.LOOP ? "loop" : "block",
-          pc, bodyRel: rel + 1, loopBlockIndex: targetBlockIndex,
+          pc, bodyRel: rel + 1, loopBlockIndex: opcode === OP.LOOP ? activeBlock.blockIndex : BLOCK_INDEX_NONE,
           paramWords: bt.paramWords, resultWords: bw,
           paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
           entryWords, entryWordWidths, pendingExits: [],
@@ -766,7 +764,7 @@ function analyzeFunctionBody(
       imm0,
       imm1,
       immBig,
-      targetBlockIndex,
+      targetBlockIndex: BLOCK_INDEX_NONE,
       branchEdge,
       elseEdge,
       tableEdges,

@@ -1991,3 +1991,72 @@ test("TEST-JITC-74: plan high word offsets and execute padded locals within the 
     sys.destroy();
   }
 });
+
+test("TEST-RPN-15: FC saturation starts at rel, bulk memory keeps width and subopcode", () => {
+  for (const enableRpn of [false, true]) for (let sub = 0; sub < 8; sub++) {
+    const wide = sub >= 4;
+    const body = new CodeBuilder();
+    if (sub & 2) body.f64Const(42.75);
+    else body.f32Const(42.75);
+    body.op(OP.NOP);
+    const offset = body.bytes.length;
+    const leb = sub & 1 ? [sub | 128, 128, 128, 128, 0] : [sub];
+    body.op(OP.PREFIX_FC).raw(leb).op(OP.NOP);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [wide ? VALTYPE_I64 : VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.equal(sys.vsoc.prepareExport("run"), null);
+    const ctx = sys.vsoc.currentExecContext!;
+    const start = ctx.ip;
+    assert.ok(ctx.syncRelFromIp(start + offset));
+    const rel = ctx.rel;
+    const width = 1 + leb.length;
+    const expected = enableRpn ? [0x37, sub, 3, width] : [width, sub];
+    assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel)], expected);
+    assert.ok(ctx.syncRelFromIp(start + offset + width));
+    assert.equal(ctx.rel, rel + expected.length);
+    assert.ok(ctx.syncRelFromIp(start));
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [wide ? 42n : 42] });
+    sys.destroy();
+  }
+  for (const sub of [10, 11]) {
+    const body = new CodeBuilder().i32Const(0).i32Const(0).i32Const(0);
+    body.op(OP.PREFIX_FC).raw([sub | 128, 128, 128, 128, 0, 0]);
+    if (sub === 10) body.op(0);
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [] }], memory: { initialPages: 1, maxPages: 1 },
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const sys = createSystem({ mode: "interpreter", enableRpn: true });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    assert.deepEqual([...loaded.value.functions[0]!.annotationPool.slice(-2)], [sub === 10 ? 8 : 7, sub]);
+    assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [] });
+    sys.destroy();
+  }
+});
+
+test("TEST-JITC-76: compile a fused FC head after global.get at the annotation cursor", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    globals: [{ valType: VALTYPE_F32, mutable: true, initValue: 41.75 }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: new CodeBuilder()
+      .loop().globalGet(0).op(OP.PREFIX_FC).raw([128, 128, 128, 128, 0])
+      .i32Const(1).op(OP.I32_ADD).localSet(1)
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(1).bytes }],
+  });
+  const run = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof run === "function");
+  const sys = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 2 } });
+  const loaded = sys.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  const pool = loaded.value.functions[0]!.annotationPool;
+  assert.deepEqual([...pool.slice(3, 5)], [0x37, 0]);
+  assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [run(10)] });
+  assert.ok(sys.jit!.stats.traceHits > 0);
+  assert.equal(sys.jit!.stats.rpnExprsCompiled, 2);
+  sys.destroy();
+});

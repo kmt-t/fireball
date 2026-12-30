@@ -11,6 +11,7 @@ import {
   matchBestRpnExpr,
   peekRpnExprInfo,
   RPN_CONT_FLAG,
+  RPN_FC_SAT_OP,
   RPN_SPEC_FORMS,
   isRpnStoreEnd,
   type RpnBuildStats,
@@ -24,7 +25,7 @@ import {
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
- * - `0xFC` keeps fixed 2B `[u8 width, u8 sub]` (sub `<= 7` enters inline RPN at `rel + 2`).
+ * - RPN saturation starts at rel with 0x37. Bulk memory retains [width, sub].
  * - Enforces `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE * bodyBytes` at load time.
  */
 export interface RawBranchEdge {
@@ -81,9 +82,11 @@ const HEADERLESS_RPN_MASK: Uint8Array = (() => {
   return t;
 })();
 
-/** Return true if `opcode` always enters inline RPN directly at `ctx.rel` (no `has_rpn` flag). */
-export function isHeaderlessRpnOpcode(opcode: number): boolean {
-  return HEADERLESS_RPN_MASK[opcode] === 1;
+/** Shared by cursor recovery, JIT planning and code generation. */
+export function isRpnHead(enableRpn: boolean, opcode: number, pool: Uint8Array, rel: number): boolean {
+  if (enableRpn) return HEADERLESS_RPN_MASK[opcode] === 1 ||
+    (opcode === OP.PREFIX_FC && pool[rel] === RPN_FC_SAT_OP);
+  return opcode === OP.LOCAL_GET && isMac(pool[rel]!);
 }
 
 class FlatWriter {
@@ -288,7 +291,7 @@ function emitMac(w: FlatWriter, ops: readonly RawBuildOp[], i: number, code: num
   stats.exprCount++;
   stats.endLocalCount++;
   stats.skippedInsns += 5;
-  return { consumed: 6, termPos, isHeaderlessRpn: true };
+  return { consumed: 6, termPos };
 }
 
 function emitOneAnnotation(
@@ -302,39 +305,38 @@ function emitOneAnnotation(
   enableRpn: boolean,
   stats: RpnBuildStats,
   barriers: Uint8Array,
-): { readonly consumed: number; readonly termPos: number; readonly isHeaderlessRpn: boolean } {
+): { readonly consumed: number; readonly termPos: number } {
   const op = rawOps[oi]!;
   if (op.width > 255) throw new WasmRepresentationError(`Instruction width ${op.width} exceeds u8 limit`);
   const mac = barriers[oi]! & ~1;
   if (mac) return emitMac(w, rawOps, oi, mac, localOffsets, stats);
   if (!enableRpn) {
     writePlainOp(w, op, localTypes, localOffsets);
-    return { consumed: 1, termPos: -1, isHeaderlessRpn: false };
+    return { consumed: 1, termPos: -1 };
   }
   const isFcSat = op.opcode === OP.PREFIX_FC && op.imm0 >= 0 && op.imm0 <= 7;
   const match = matchBestRpnExpr(rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, barriers);
   if (isFcSat) {
-    w.u8(op.width);
-    w.u8(op.imm0);
+    // Keep FC heads isolated from continuation chains on both sides.
     const bytes = match ? match.bytes : encodeStandaloneRpnOp(op, localTypes, localOffsets);
     w.bytes(bytes);
     if (match) recordRpnStats(stats, match);
-    return { consumed: match ? match.covered : 1, termPos: -1, isHeaderlessRpn: false };
+    return { consumed: match ? match.covered : 1, termPos: -1 };
   }
   if (match) {
     const startPos = w.length;
     w.bytes(match.bytes);
     recordRpnStats(stats, match);
-    return { consumed: match.covered, termPos: startPos + findLastRpnTermPos(match.bytes), isHeaderlessRpn: true };
+    return { consumed: match.covered, termPos: startPos + findLastRpnTermPos(match.bytes) };
   }
   if (HEADERLESS_RPN_MASK[op.opcode] === 1) {
     const startPos = w.length;
     const bytes = encodeStandaloneRpnOp(op, localTypes, localOffsets);
     w.bytes(bytes);
-    return { consumed: 1, termPos: startPos + findLastRpnTermPos(bytes), isHeaderlessRpn: true };
+    return { consumed: 1, termPos: startPos + findLastRpnTermPos(bytes) };
   }
   writePlainOp(w, op, localTypes, localOffsets);
-  return { consumed: 1, termPos: -1, isHeaderlessRpn: false };
+  return { consumed: 1, termPos: -1 };
 }
 
 function buildChainBarrierFlags(
@@ -424,7 +426,7 @@ export function encodeFunctionAnnotations(
   for (let oi = 0; oi < rawOps.length; ) {
     const bytePos = w.length;
     const emitted = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats, barriers);
-    if (enableRpn && emitted.isHeaderlessRpn && prevTermPos >= 0 && !(barriers[oi]! & 1)) {
+    if (enableRpn && emitted.termPos >= 0 && prevTermPos >= 0 && !(barriers[oi]! & 1)) {
       const tag = w.byteAt(prevTermPos);
       w.orByteAt(prevTermPos, isRpnStoreEnd(tag) || isMac(tag) ? 1 : RPN_CONT_FLAG);
     }
@@ -488,12 +490,8 @@ export function stepAnnotationCursor(
   slots: SlotLayout,
 ): { readonly nextIp: number; readonly nextRel: number; readonly isRpn: boolean } {
   const op = codeBytes[codeOff + ip]!;
-  if ((enableRpn && HEADERLESS_RPN_MASK[op] === 1) || (op === OP.LOCAL_GET && isMac(pool[rel]!))) {
+  if (isRpnHead(enableRpn, op, pool, rel)) {
     const info = peekRpnExprInfo(pool, rel);
-    return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
-  }
-  if (enableRpn && op === OP.PREFIX_FC && pool[rel + 1]! <= 7) {
-    const info = peekRpnExprInfo(pool, rel + 2);
     return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
   }
   if (isLocalAccess(op)) {

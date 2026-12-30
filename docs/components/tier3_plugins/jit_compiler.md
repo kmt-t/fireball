@@ -79,13 +79,15 @@ flowchart TD
 | **条件分岐**（`if`, `br_if`） | 関数内の `if` と保持語数 0 の `br_if` は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の規則で両出口を解決する。末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。 |
 | **関数呼出し**（`call`, `call_indirect`） | 呼出し命令を未実行の終端として記録する。呼出し前のオペランドを共有スタックへ戻す。 | chain せず、JIT ハンドラへの復帰後に Tier 2 の呼出しハンドラへ末尾継続する。トレースに関数の絶対アドレスを埋め込まない。 |
-| **RPN 注釈式区間**（`local.get` / `*.const` / `0x28..0x3E` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列（`0x00..0x3F`＋`0x79`＋継続フラグ `0x40`＋積和＋メモリの 3 形式）を直接ステンシルへ lower する。`PUSH_I64_S8` は型追跡とコード生成の両方で即値を 1 バイト消費し、符号拡張した i64 定数を生成する。`load`/`store` は既存 `emitMemoryAccessAtOffset` を通じてラップアラウンド安全な境界検査と vMMIO/SHM Runtime API 経路を共有する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。通常終端は bit 6、終端ストアと積和は bit 0 で後続式への継続を判定する。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`・メモリ `load`/`store`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |
+| **RPN 注釈式区間**（`local.get` / `*.const` / `0x28..0x3E` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`のインライン RPN 要素列（`0x00..0x3F`＋`0x79`＋継続フラグ `0x40`＋積和＋メモリの 3 形式）を直接ステンシルへ lower する。`PUSH_I64_S8` は型追跡とコード生成の両方で即値を 1 バイト消費し、符号拡張した i64 定数を生成する。`load`/`store` は既存 `emitMemoryAccessAtOffset` を通じてラップアラウンド安全な境界検査と vMMIO/SHM Runtime API 経路を共有する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。通常終端は bit 6、終端ストアと積和は bit 0 で後続式への継続を判定する。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`・メモリ `load`/`store`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |
 | **直接ステンシル対象命令**（非 RPN 固定長注釈命令） | 型・操作別の PIC ステンシルを選択・連結する。 | 成功接続スロットを後続ステンシルで置換し fall-through する。 |
 | **ローカル操作**（`local.get/set/tee`） | Loader 確定のワードオフセットを命令へ直接書き込む。 | offset 別 variant や Runtime API を設けず、対象命令エンコーダがコンパクトな即値オフセットで埋め込む（`i64`/`f64` は 2 ワード、物理エンコード幅は ARMv8-M で TBD）。 |
 | **`nop`** | 何も出力しない。 | スタック・ローカル・命令数を増やさず次命令へ進む。 |
 | **その他の有効 opcode** | `runtime_api` ステンシルと定数プールレコードへ lower する。 | 通常継続なら次のステンシルへ進み、trap または境界 exit なら共通 abort 出口へ分岐する。 |
 
 `0xFC` プレフィックス命令の対応サブオペコード集合は [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) に従う（`{WasmFCSubset}`）。
+
+型スタックの解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。RPN 有効時の飽和変換は `rel` から式を読み、終端が示す元命令列長と式直後の注釈位置へ進む。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
 
 #### ABI 規約と境界チェック
 <!-- traceability: {JIT_LazyChaining} {JIT_RegisterMapping} {ContextPointerRegister} {EnvironmentPointer} {PositionIndependentCode} -->
@@ -128,7 +130,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 ### 4.1 アルゴリズム
 <!-- traceability: {JIT_RuntimeAPI} {JIT_MultiBuffer_Cache} {JIT_LazyChaining} -->
 
-1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した単一フラット注釈プール（RPN 覆い済み命令の個別注釈は省略済み）・WASM コード・メタデータを `ip`/`rel` で単調走査する。RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）では `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列を直接ステンシルへ変換し（元バイトコード範囲は `u8 code_bytes` で一括スキップ）、非 RPN 命令のみ固定長注釈から操作ステンシル（または Runtime API ステンシル）へ lower して固定出力バッファへ連結する。
+1. **トレース解析とコード生成**: Tier 3 JIT 拡張が渡した単一フラット注釈プール（RPN 覆い済み命令の個別注釈は省略済み）・WASM コード・メタデータを `ip`/`rel` で単調走査する。RPN 対象命令（`local.get` / `*.const` / `0x45..0xC4` / `0xFC 0..7`）では `has_rpn` 判定なしで `rel`のインライン RPN 要素列を直接ステンシルへ変換し（元バイトコード範囲は `u8 code_bytes` で一括スキップ）、非 RPN 命令のみ固定長注釈から操作ステンシル（または Runtime API ステンシル）へ lower して固定出力バッファへ連結する。
 2. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
 3. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
 

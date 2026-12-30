@@ -33,7 +33,7 @@
 
 - **注釈プール (`interpreter_annotation_pool`)**: 関数単位でランタイム所有のデータアリーナに配置する、単一の非アライン・リトルエンディアン 8bit バイト列。命令ごとの別配列やオフセット表は持たない。容量上限は関数本体バイト長 $B$ に対し `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト（ロード時に強制検証）。
 - **BasicBlock 注釈開始カーソル (`interpreter_rel`)**: 各基本ブロック metadata が保持する注釈プール先頭バイト位置。命令ごとの PC→注釈 offset 変換表は保持しない。
-- **インライン RPN 式プログラム**　式の先頭命令に対応する注釈位置から要素列を読む。`0xFC 0..7` が先頭の場合は §3.3 の固定 2 バイトを先に消費する。覆われた命令の個別レコードは省略する。[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) の `code_bytes` は元の WASM 命令列の長さを表す。
+- **インライン RPN 式プログラム**　式の先頭命令に対応する注釈位置から要素列を読む。飽和変換が先頭の場合も `rel` から直接読む。覆われた命令の個別レコードは省略する。[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) の `code_bytes` は元の WASM 命令列の長さを表す。
 
 ### 3.2 内部ブロック図
 
@@ -45,7 +45,7 @@ graph TD
     RPN["インライン RPN 要素列（途中の個別注釈を省略）"]
 
     BB -->|先頭カーソル| Pool
-    Pool -->|"RPN 先頭は rel、0xFC 先頭式は rel + 2"| RPN
+    Pool -->|"RPN 先頭は rel"| RPN
     RPN -->|code_bytes でまとめてスキップ| ROM
     Pool -.->|浮動小数点定数| ROM
 ```
@@ -79,11 +79,15 @@ graph TD
 | `br_table` | `label_count` | `u8 result_words`, `u16 target_block_index[label_count + 1]` | 件数は通常枝のみ。第 i 番号は `rel + 2 + 2 × i`（0 起算）、末尾は default。関数ラベルは `0xFFFF` |
 | `call` | なし | `function_index` | 関数数上限から決めた 1 B または 2 B。復帰先は呼出し元ブロックの `next_block_index` |
 | `call_indirect` | なし | `type_index` | 型数上限から決めた 1 B または 2 B。復帰先は呼出し元ブロックの `next_block_index` |
-| `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode`（固定 2B） | RPN 有効かつ `subopcode <= 7` が式先頭のとき直後（`rel + 2`）からインライン RPN 要素列。`memory.copy`/`fill`（10/11）は通常実行 |
+| `0xFC` 飽和変換（RPN 有効、式先頭） | `0x37` | `u8 subopcode`（0〜7）と後続の式要素 | 先頭 2 B は RPN 要素そのもの。終端の `code_bytes` で元の PC を進める |
+| `0xFC` 通常命令 | `instruction_width` | `u8 subopcode` | RPN 無効時の飽和変換と、両モードの `memory.copy`/`memory.fill`（10/11）は固定 2 B |
 | 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x36, op, (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | `has_rpn` 廃止 |
 | `block` / `loop` | `instruction_width` | なし | 固定 1B |
 | `if` | なし | `u16 else_block_index` | 固定 2B。真側は `next_block_index`、偽側は `else` 直後（省略時は `end` 直後）のブロック |
 | `else` / `end` / `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |
+
+<!-- traceability: {WasmFCSubset} -->
+`{WasmFCSubset}` の範囲では、`0xFC` の後に続く副命令番号の u32 LEB は 1〜5 B。単一メモリの予約バイトを加えると `memory.copy` の元命令幅は 4〜8 B、`memory.fill` は 3〜7 B となる。したがって RPN 有効時は `pool[rel] == 0x37` だけで飽和変換の式先頭を識別できる。単独の飽和変換は `[0x37, sub, 0x03, width]` の 4 B。融合時も式の前に幅や副命令番号を重ねて記録しない。
 
 ## 4. 動的モデル
 

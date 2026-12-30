@@ -1283,6 +1283,52 @@ theorem call_prefix (count limit idx : Nat) (rest : List UInt8)
 
 end StaticDispatch
 
+namespace FcHead
+
+/-- The pool argument starts at rel. An RPN reader receives the entire
+    expression including its first element, with no cursor adjustment. -/
+def step (rpn : Bool) (readExpr : List UInt8 → Nat × Nat)
+    (ip rel : Nat) (pool : List UInt8) : Nat × Nat :=
+  let delta := if rpn && pool[0]! == 0x37 then readExpr pool else (pool[0]!.toNat, 2)
+  (ip + delta.1, rel + delta.2)
+
+/-- One opcode, a u32 LEB and one (fill) or two (copy) reserved bytes. -/
+theorem bulk (rpn copy : Bool) (leb ip rel : Nat) (rest : List UInt8)
+    (readExpr : List UInt8 → Nat × Nat) (lo : 1 ≤ leb) (hi : leb ≤ 5) :
+    let width := 1 + leb + if copy then 2 else 1
+    let sub : UInt8 := if copy then 10 else 11
+    width ≤ 8 ∧ (UInt8.ofNat width) ≠ 0x37 ∧
+      step rpn readExpr ip rel (UInt8.ofNat width :: sub :: rest) = (ip + width, rel + 2) := by
+  intro width sub
+  have small : width ≤ 8 := by unfold width; split <;> omega
+  have exactWidth : (UInt8.ofNat width).toNat = width := by
+    simp [Nat.mod_eq_of_lt (show width < 256 by omega)]
+  have ne : UInt8.ofNat width ≠ 0x37 := by
+    intro h
+    rw [h] at exactWidth
+    change 55 = width at exactWidth
+    omega
+  exact ⟨small, ne, by simp [step, ne, exactWidth]⟩
+
+/-- The same prefix selects the ordinary expression reader for standalone
+    and fused conversions. The suffix may contain any subsequent records. -/
+theorem saturation (width sub : UInt8) (tail rest : List UInt8) (ip rel : Nat)
+    (readExpr : List UInt8 → Nat × Nat) :
+    let expr : List UInt8 := 0x37 :: sub :: tail
+    let delta := readExpr (expr ++ rest)
+    step true readExpr ip rel (expr ++ rest) = (ip + delta.1, rel + delta.2) ∧
+      (expr ++ rest).length + 2 = (width :: sub :: expr ++ rest).length := by
+  simp [step]
+
+/-- TEST-RPN-15. A single conversion ends in END_STACK and its original width. -/
+theorem standalone (sub width : UInt8) (ip rel : Nat) (rest : List UInt8) :
+    let reader := fun p : List UInt8 => (p[3]!.toNat, 4)
+    step true reader ip rel (0x37 :: sub :: 3 :: width :: rest) = (ip + width.toNat, rel + 4) ∧
+      step false reader ip rel (width :: sub :: rest) = (ip + width.toNat, rel + 2) := by
+  simp [step]
+
+end FcHead
+
 namespace GuestCall
 
 /-- TEST-INTP-10. Only a successful capacity check consumes the argument suffix.

@@ -1,3 +1,4 @@
+import { RPN_FC_SAT_OP } from "./wasm/rpn_annotations.ts";
 import { isMac } from "./wasm/mac.ts";
 import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
@@ -588,9 +589,9 @@ function bindRpn(copy: OpcodeHandler[]): void {
   copy[OP.F64_CONST] = runInlineRpnAtCursor;
   copy[OP.PREFIX_FC] = (interp, ctx) => {
     const p = ctx.currentFuncBody.annotationPool;
-    const sub = p[ctx.rel + 1]!;
-    if (sub <= 7) return runInlineRpn(interp, ctx, p, ctx.rel + 2, ctx.operand_stack_pointer);
-    return execFcPlain(interp, ctx, sub, p[ctx.rel]!);
+    const first = p[ctx.rel]!;
+    if (first === RPN_FC_SAT_OP) return runInlineRpn(interp, ctx, p, ctx.rel, ctx.operand_stack_pointer);
+    return execFcPlain(interp, ctx, p[ctx.rel + 1]!, first);
   };
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) copy[op] = runInlineRpnAtCursor;
   for (let op = OP.I32_EQZ; op <= OP.I64_EXTEND32_S; op += 1) {

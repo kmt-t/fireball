@@ -5,7 +5,7 @@ import {
   isLocalAccess,
   slotIndex,
   type SlotLayout,
-  isHeaderlessRpnOpcode,
+  isRpnHead,
   readAnnU16,
   stepAnnotationCursor,
 } from "../../tier2_runtime/wasm/annotation_codec.ts";
@@ -879,14 +879,6 @@ function resolveApiGlobal(
   return gType !== undefined ? { imm, gType } : null;
 }
 
-function rpnStartOffsetForOp(enableRpn: boolean, opcode: number, pool: Uint8Array, rel: number): number {
-  if (opcode === OP.LOCAL_GET && isMac(pool[rel]!)) return rel;
-  if (!enableRpn || rel >= pool.byteLength) return -1;
-  if (isHeaderlessRpnOpcode(opcode)) return rel;
-  if (opcode === OP.PREFIX_FC && pool[rel + 1]! <= 7) return rel + 2;
-  return -1;
-}
-
 interface ScanCursorCtx {
   readonly slots: SlotLayout;
   readonly codeBytes: Uint8Array;
@@ -927,11 +919,10 @@ function afterBlockType(code: Uint8Array, pos: number): number {
 
 function stepScanOne(sc: ScanCursorCtx, ip: number, rel: number): { readonly nextIp: number; readonly nextRel: number; readonly error: CompileError | null } {
   const opcode = sc.codeBytes[ip]!;
-  const rpnStart = rpnStartOffsetForOp(sc.enableRpn, opcode, sc.pool, rel);
-  if (rpnStart >= 0) {
-    const info = peekRpnExprInfo(sc.pool, rpnStart);
+  if (isRpnHead(sc.enableRpn, opcode, sc.pool, rel)) {
+    const info = peekRpnExprInfo(sc.pool, rel);
     if (info.codeBytes < 1 || ip + info.codeBytes - 1 > sc.endPc) return { nextIp: ip, nextRel: rel, error: "unsupported_opcode" };
-    const nextRel = emitRpnExprFromPool(sc, rpnStart, ip);
+    const nextRel = emitRpnExprFromPool(sc, rel, ip);
     return nextRel < 0 ? { nextIp: ip, nextRel: rel, error: "body_too_large" } : { nextIp: ip + info.codeBytes, nextRel, error: null };
   }
   // A trace can span blocks. Only the depth reader knows the next PC here.
@@ -1937,10 +1928,9 @@ export function planBasicBlockTrace(
     if (closesBasicBlock(opcode, ip, block)) break;
     const exitPlan = emittedCount > 0 ? tryPlanTerminator(mod, block, pool, opcode, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc) : null;
     if (exitPlan) return exitPlan;
-    const rpnStart = rpnStartOffsetForOp(enableRpn, opcode, pool, rel);
-    if (rpnStart >= 0) {
-      if (!applyRpnPoolToTypeStack(pool, rpnStart, getWordToLocal(), body.localTypes, typeStack)) return null;
-      const info = peekRpnExprInfo(pool, rpnStart);
+    if (isRpnHead(enableRpn, opcode, pool, rel)) {
+      if (!applyRpnPoolToTypeStack(pool, rel, getWordToLocal(), body.localTypes, typeStack)) return null;
+      const info = peekRpnExprInfo(pool, rel);
       bodyEndPc = ip + info.codeBytes - 1; ip += info.codeBytes; rel = info.nextRel;
     } else {
       if (!applyPlainPoolOpType(mod.slots, body, pool, opcode, rel, globalTypes, typeStack, getWordToLocal)) return null;

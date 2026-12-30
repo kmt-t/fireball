@@ -112,6 +112,7 @@
 | TEST-RPN-12 | 局所積和 | i32 桁あふれ、f32・f64 の (1+d)(1−d)−1、非正規化数、無限大、26 B の命令列、同一ローカル、異なる書込み先 | 両加算順、RPN 有無、Interpreter と JIT で比較。d は順に 2⁻¹³、2⁻²⁷ | STRICT は標準 WASM と同じ 0、FAST は −d²。書込み先が異なる場合は融合しない。生存値を保持し、∞ × 0 + 1 の NaN ビット列が JIT トレースでも一致する | FORMAL-INTP-28、[mac.test.ts](experiments/tssim/tests/mac.test.ts) |
 | TEST-RPN-13 | 浮動小数点定数の ROM 参照 | f32・f64 単独、255 B の式と後続式、末尾が欠けた関数 | 注釈、連結後の PC、結果を照合する | 単独は両方 4 B。f64 の差分が 245 から 0 に戻り、265 B 進む。欠損は次の関数があっても拒否する | FORMAL-INTP-29、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-RPN-14 | メモリオフセットの短縮 | 0・1・255・256・u32 最大値、5 B に延長した 0 | 4 種の符号と注釈全体、元命令長、次の注釈位置、実効アドレスと書込み結果を比較する | フィールドは順に 0・1・1・4・4 B。延長した 0 も省略する。最大値と基底 1 の和は番地 0 に折り返さず、元のストア位置でトラップする | FORMAL-INTP-30、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
+| TEST-RPN-15 | 飽和変換の式先頭 | 8 種の単独変換、1・5 B の副命令番号、最大幅の copy と fill | 注釈列、前後の PC から復元した注釈位置、実行結果を照合する | RPN 有効時は 4 B、無効時は 2 B。メモリ操作は幅 8・7 から始まる 2 B | FORMAL-INTP-38、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
 <!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} {vMMIO_Isolation} -->
@@ -252,6 +253,7 @@
 | FORMAL-INTP-35 | 構成による注釈長の選択 | `Tier2.SlotRecord.minimal`、`roundtrip`、`Tier2.GlobalSlot.resolved` | 許容上限で必要件数を表現でき、3 B を選ぶ場合は 2 B で表せない番号が構成範囲に存在する。解決したグローバルの番号・命令幅・値幅を復元できる |
 | FORMAL-INTP-36 | 件数の表現と呼出し番号の最短形式 | `Tier2.AnnotationIndex.count_fits`、`call_minimal`、`call_roundtrip` | 受理した件数は u16 に収まる。2 B を選ぶ場合は構成範囲に u8 で表せない番号が存在する。事前検証済みの番号は選択した長さで往復する |
 | FORMAL-INTP-37 | 選択済みハンドラの注釈読出し | `Tier2.StaticDispatch.slot_prefix`、`call_prefix` | 任意の後続列を付けても通常のスロット参照は番号・命令幅・値幅フラグ・次の注釈位置を復元し、呼出しは検証済みの番号を復元する |
+| FORMAL-INTP-38 | 飽和変換とメモリ操作の識別 | `Tier2.FcHead.bulk`、`saturation`、`standalone` | メモリ操作の命令幅は 8 以下で `0x37` と異なる。式の読出しに先頭要素をそのまま渡し、単独変換では元命令幅だけ PC が進む |
 
 ## 3. テスト検証実績と網羅状況
 

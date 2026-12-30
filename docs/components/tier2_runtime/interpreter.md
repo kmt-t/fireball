@@ -381,6 +381,8 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 分岐の実行は [interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) と [branch.test.ts](experiments/tssim/tests/branch.test.ts) で検査する。呼出し・中断などの未移行例は [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) に残す。
 
 #### 選択された`0xFC`命令 ({WasmFCSubset})
+
+RPN 有効時は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の先頭バイトで飽和変換を識別し、現在の `rel` から式を実行する。通常経路は従来の 2 B を読む。`Tier2.FcHead.bulk` はメモリ操作との非衝突を、`saturation` は式の読出し開始位置と 2 B の削減を、`standalone` は両モードの単独変換後の PC と注釈位置を示す。
 <!-- traceability: {WasmFCSubset} {MemoryBoundaryCheck} {JIT_RuntimeAPI} -->
 [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 が命令集合を検査する。Interpreter は注釈から受理済みの副命令番号を読み、通常実行と RPN 評価で同じ対応範囲を使う。未対応命令への到達には `{AssertTrapSeparation}` を適用する。正規の `unreachable` は実行時にその命令の PC でゲストトラップを起こす。飽和型数値変換は本書ではなく [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) の規則に従う。JITは同じ変換を直接生成しない場合、JIT Runtime API tableから対応APIを呼び、通常継続なら同じtrace内の後続operationを実行する。
 

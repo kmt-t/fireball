@@ -68,6 +68,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 32 対応済み | 関数数と型数の構成上限から呼出し注釈長を独立に導出し、型数を確保前に検査 | FORMAL-INTP-36、TEST-LOAD-70、TEST-INTP-114、TEST-JITC-72。既定構成では直接・間接とも 1 B |
 | 33 現状維持 | ブロック番号はモジュール内の絶対番号 u16 を維持 | 相対番号からの基点加算を避ける |
 | 34 対応済み | 構成確定時にローカル・グローバル・呼出しの専用ハンドラを選択 | FORMAL-INTP-37、TEST-INTP-115。起動・通常実行・コールバックで同じ表を共有 |
+| 35 対応済み | RPN 有効時の `0xFC` 飽和変換ヘッダを廃止。JIT と PC 復元の先頭判定を共通化 | FORMAL-INTP-38、TEST-RPN-15、TEST-JITC-76。飽和変換が式先頭のとき 2 B 削減 |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

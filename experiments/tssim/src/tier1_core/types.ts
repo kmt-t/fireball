@@ -20,6 +20,11 @@ export const FB_TASK_ID_FLIGHT = 0xff;
 export const FUNCTION_INDEX_NONE = 0xffff;
 
 // The module header stores the count itself in u16.
+export const TYPE_COUNT_MAX = 0xffff;
+export function typeLimitFits(limit: number): boolean {
+  return Number.isInteger(limit) && limit >= 1 && limit <= TYPE_COUNT_MAX;
+}
+
 export const GLOBAL_COUNT_MAX = 0xffff;
 export function globalLimitFits(limit: number): boolean {
   return Number.isInteger(limit) && limit >= 0 && limit <= GLOBAL_COUNT_MAX;

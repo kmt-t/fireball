@@ -3,7 +3,7 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { BumpArena, fnv1a32, ReadOnlyRadixBinaryTreeStorage } from "../src/tier1_core/containers.ts";
 import type { ImportedModuleFunc } from "../src/tier2_runtime/execution_context.ts";
-import { ByteCursor, WasmDecodeError } from "../src/tier2_runtime/wasm/leb128.ts";
+import { ByteCursor, encodeU32Leb128, WasmDecodeError } from "../src/tier2_runtime/wasm/leb128.ts";
 import {
   decodeRomName, findExportedFunc, findImport, getFunction, getFuncType, getGlobal, getSection,
   loadWasmModule, lookupByFileOffset, type ParseEvent,
@@ -421,4 +421,27 @@ test("TEST-LOAD-67: resolve global access before narrowing, even in dead code", 
     const dead = emit(new CodeBuilder().op(OP.UNREACHABLE).globalSet(0));
     assert.ok(loadWasmModule(dead, undefined, { enableRpn }).ok);
   }
+});
+
+test("TEST-LOAD-70: type count must fit the header and configured limit before arena allocation", () => {
+  const bytes = emitWasmModule({ types: Array(257).fill(signature), functions: [] });
+  for (const maxTypes of [0, 1.5, 256, 65536]) {
+    const arena = new BumpArena(8);
+    const result = loadWasmModule(bytes, arena, { maxTypes });
+    assert.ok(!result.ok);
+    assert.match(result.error.message, maxTypes === 256 ? /Type count 257 exceeds FB_CONF_MAX_TYPES/ : /Invalid FB_CONF_MAX_TYPES/);
+    assert.equal(arena.used, 0);
+  }
+  assert.ok(loadWasmModule(bytes, undefined, { maxTypes: 257 }).ok);
+  // A complete vector of empty function types, one beyond the header capacity.
+  const count = 65536;
+  const size = count * 3 + encodeU32Leb128(count).length;
+  const excess = Buffer.concat([Buffer.from(header, "hex"),
+    Buffer.from([1, ...encodeU32Leb128(size), ...encodeU32Leb128(count)]),
+    Buffer.alloc(count * 3, Buffer.from([0x60, 0, 0]))]);
+  const arena = new BumpArena(8);
+  const rejected = loadWasmModule(excess, arena);
+  assert.ok(!rejected.ok);
+  assert.match(rejected.error.message, /Type count 65536 exceeds FB_CONF_MAX_TYPES/);
+  assert.equal(arena.used, 0);
 });

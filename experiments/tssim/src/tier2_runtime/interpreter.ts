@@ -310,7 +310,7 @@ HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.RETURN] = (interp, ctx) => interp.leaveFunction(ctx);
 HANDLER_TABLE[OP.CALL] = (interp, ctx) =>
-  interp.invokeFunction(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
+  interp.invokeFunction(ctx, ctx.mod.slots.call.read(ctx.currentFuncBody.annotationPool, ctx.rel));
 
 HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   ensureOperandWords(ctx, 1, ctx.ip);
@@ -318,7 +318,7 @@ HANDLER_TABLE[OP.CALL_INDIRECT] = (interp, ctx) => {
   if (elemIdx >= ctx.table.length) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "undefined element", 0x0306, elemIdx);
   const entry = ctx.tableEntry(elemIdx);
   if (entry === null) return interp.trap(ctx, TRAP_INDIRECT_ELEMENT, "uninitialized element", 0x0307, elemIdx);
-  const typeIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel);
+  const typeIdx = ctx.mod.slots.indirect.read(ctx.currentFuncBody.annotationPool, ctx.rel);
   const expected = ctx.mod.types[typeIdx];
   const targetMod = typeof entry === "number" ? ctx.mod : entry.mod;
   const targetIdx = typeof entry === "number" ? entry : entry.funcIndex;

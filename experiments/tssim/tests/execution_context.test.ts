@@ -287,7 +287,7 @@ test("TEST-INTP-27: Loader checks physical successors after annotation remapping
     const source = { headPc: 0, endPc: 3, nextBlockIndex: 1, entryRel: 0, loopEndPc: 0, loopExitRel: 0 };
     const encode = (headPc: number, entryRel: number) => encodeFunctionAnnotations(
       [op, { ...op, opcode: OP.END, pc: 3, width: 1 }], 4, [], new Uint16Array(),
-      [{ ...source }, { ...source, headPc, endPc: 4, entryRel }], 0, 8, false, 32, slotLayout(0, 0, 0));
+      [{ ...source }, { ...source, headPc, endPc: 4, entryRel }], 0, 8, false, 32, slotLayout(0, 0, 0, 65535, 65535));
     const { pool } = encode(3, 1);
     if (opcode === OP.CALL || opcode === OP.CALL_INDIRECT) assert.deepEqual([...pool], [0x34, 0x12]);
     assert.throws(() => encode(4, 1), /Invalid physical successor/);
@@ -321,9 +321,9 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     for (let i = 0; i < 4 && ctx.ip < callPc; i++) assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.ip, callPc);
     const nextIndex = ctx.current_block!.nextBlockIndex;
-    const returnRel = ctx.rel + 2;
+    const returnRel = ctx.rel + 1;
     assert.deepEqual([...caller.annotationPool.slice(ctx.rel, returnRel)],
-      [indirect ? 1 : 0, 0]);
+      [indirect ? 1 : 0]);
     const mod = loaded.value;
     assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, caller.annotationPool,
       callPc, ctx.rel, enableRpn, ctx.current_block!.endPc, loaded.value.slots),
@@ -1348,6 +1348,46 @@ test("TEST-INTP-113: padded global indices cross 4096 without truncating wide va
     assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [value] });
     assert.equal(ctx.globals[0], 0n);
     assert.equal(ctx.globals[index], value);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-114: call indices 255 and 256 survive encoding, cursor recovery and dispatch", () => {
+  for (const index of [255, 256]) for (const indirect of [false, true]) {
+    const value = { params: [], results: [VALTYPE_I32] } as const;
+    const body = new CodeBuilder();
+    if (indirect) body.i32Const(0);
+    const offset = body.bytes.length;
+    if (indirect) body.callIndirect(index);
+    else body.call(index);
+    const after = body.bytes.length;
+    const caller = { typeIndex: 0, locals: [], exportName: "run", body: body.i32Const(2).op(OP.I32_ADD).bytes };
+    const leaf = { typeIndex: indirect ? index : 0, locals: [], body: new CodeBuilder().i32Const(40).bytes };
+    const other = { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(0).bytes };
+    const wasm = emitWasmModule({
+      types: indirect ? [value, ...Array(index - 1).fill({ params: [], results: [] }), value] : [value],
+      table: { funcIndices: [1] },
+      functions: indirect ? [caller, leaf] : [caller, ...Array(index - 1).fill(other), leaf],
+    });
+    const native = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+    assert.ok(typeof native === "function");
+    assert.equal(native(), 42);
+    const sys = createSystem({ mode: "interpreter", enableRpn: false,
+      config: { profileName: "test-host", runtimeArenaBytes: 262144,
+        maxFunctions: indirect ? 2 : index + 1, maxTypes: indirect ? index + 1 : 1 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    assert.equal(sys.vsoc.prepareExport("run"), null);
+    const ctx = sys.vsoc.currentExecContext!;
+    const start = ctx.ip;
+    const record = index === 255 ? [255] : [0, 1];
+    assert.ok(ctx.syncRelFromIp(start + offset));
+    const rel = ctx.rel;
+    assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + record.length)], record);
+    assert.ok(ctx.syncRelFromIp(start + after));
+    assert.equal(ctx.rel, rel + record.length);
+    assert.ok(ctx.syncRelFromIp(start));
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
     sys.destroy();
   }
 });

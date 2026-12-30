@@ -255,7 +255,7 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 | `FB_CONF_FLOAT_MODE` | 構成全体で固定する。`FB_FLOAT_STRICT`、`FB_FLOAT_FAST`、`FB_FLOAT_DISABLED` は順に JSON の `floatMode` の `strict`、`fast`、`disabled` に対応する。省略時は既定値、未知の値は構成エラー | `FB_FLOAT_STRICT` | [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) §4.5 |
 | `FB_CONF_MAX_MODULES` | Runtime のモジュール登録枠数。プロファイラ有効時は両上限を正整数とし、構成時に `FB_CONF_MAX_MODULES × FB_CONF_MAX_FUNCTIONS ≤ 65536` を検査する | `4` | [default.json](experiments/tssim/config/default.json) の `maxModules` |
 | `FB_CONF_MAX_FUNCTIONS` | 1 モジュールの関数番号空間の上限。import 関数数と定義関数数の合計に適用する。設定範囲は 1〜65,535 件とする | `256` | |
-| `FB_CONF_MAX_TYPES` | 1モジュールに定義できる最大型数 | `256` | |
+| `FB_CONF_MAX_TYPES` | 1 モジュールに定義できる最大型数 | `256` | モジュールヘッダに件数を 16 ビットで記録するため、構成時に 1〜65535 の整数に限定する |
 | `FB_CONF_MAX_IMPORTS` | 1モジュールに定義できる最大インポート数 | `32` | |
 | `FB_CONF_MAX_GLOBALS` | 1 モジュールの import と定義を合わせた最大グローバル数 | `32` | モジュールヘッダに件数を 16 ビットで記録するため、構成時に 0〜65535 の整数に限定する |
 | `FB_CONF_MAX_TABLES` | 1モジュールに定義・インポートできる最大テーブル数 | `16` | |

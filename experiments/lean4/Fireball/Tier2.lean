@@ -1186,7 +1186,7 @@ example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =
 
 namespace AnnotationIndex
 
-/-- Calls and if encode a single index in little endian. -/
+/-- The if target and long call records use a little-endian index. -/
 def encode (index : Nat) : List UInt8 :=
   [UInt8.ofNat index, UInt8.ofNat (index / 256)]
 
@@ -1199,6 +1199,44 @@ theorem roundtrip (index : Nat) (fits : index < 65536) :
   refine ⟨rfl, ?_⟩
   simp [decode, encode, UInt8.toNat_ofNat']
   omega
+
+/-- Direct calls use the combined function limit; indirect calls use the type limit.
+    Neither record needs a sentinel. The module header stores counts, not indices. -/
+def callSize (limit : Nat) : Nat := if limit ≤ 2 ^ 8 then 1 else 2
+
+def callBytes (limit index : Nat) : List UInt8 :=
+  if limit ≤ 2 ^ 8 then [UInt8.ofNat index] else encode index
+
+def readCall (limit : Nat) (bytes : List UInt8) : Option Nat :=
+  if limit ≤ 2 ^ 8 then
+    match bytes with
+    | [lo] => some lo.toNat
+    | _ => none
+  else decode bytes
+
+theorem count_fits (count limit : Nat) (cfg : limit < 2 ^ 16) (accepted : count ≤ limit) :
+    (BitVec.ofNat 16 count).toNat = count := by
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt]
+  omega
+
+theorem call_minimal (limit : Nat) (cfg : limit < 2 ^ 16) :
+    limit ≤ 2 ^ (8 * callSize limit) ∧
+    (callSize limit = 2 → ∃ i < limit, (UInt8.ofNat i).toNat ≠ i) := by
+  by_cases h : limit ≤ 2 ^ 8
+  · simp [callSize, h]
+  · refine ⟨?_, fun _ => ⟨256, by omega, by decide⟩⟩
+    simp [callSize, h]
+    omega
+
+/-- The source index is valid by prior Wasm validation, including index 255. -/
+theorem call_roundtrip (count limit index : Nat) (cfg : limit < 2 ^ 16)
+    (accepted : count ≤ limit) (valid : index < count) :
+    (callBytes limit index).length = callSize limit ∧
+      readCall limit (callBytes limit index) = some index := by
+  by_cases h : limit ≤ 2 ^ 8
+  · simp [callBytes, callSize, readCall, h, UInt8.toNat_ofNat']
+    omega
+  · simpa [callBytes, callSize, readCall, h] using roundtrip index (by omega)
 
 end AnnotationIndex
 
@@ -1347,16 +1385,16 @@ def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame
   return ({ caller with pc := block.headPc }, block.entryRel, rest)
 
 /-- TEST-INTP-27. Given the loader's post-call block, returning without a
-    saved annotation cursor agrees with stepping over either 2-byte record. -/
-theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width rel : Nat)
+    saved annotation cursor agrees with stepping over the configured call record. -/
+theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width rel limit : Nat)
     (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
     (block : ReturnBlock) (results : List Nat)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
     (owner : block.functionId = caller.functionId) (checked :
-      checkSuccessor (caller.pc + width) rel 2 block.headPc block.entryRel = true) :
+      checkSuccessor (caller.pc + width) rel (AnnotationIndex.callSize limit) block.headPc block.entryRel = true) :
     returnAtBlock block results (saved :: rest) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
-        rel + 2, rest) := by
+        rel + AnnotationIndex.callSize limit, rest) := by
   obtain ⟨head, offset⟩ := checked_cursor checked
   unfold localContinuation at accepted
   split at accepted
@@ -1366,7 +1404,7 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
 
 example : returnAtBlock ⟨1, 34, 10, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
     some (⟨0, 1, 34, [3, 39], [7]⟩, 10, []) :=
-  return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 8
+  return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 9 256
     ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 10, 2⟩ [3] rfl rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
@@ -1980,11 +2018,11 @@ end Branch
 namespace GuestCall
 
 /-- TEST-INTP-27. Both call forms take the continuation from the source
-    block. Resolve the saved word and resume after the two annotation bytes. -/
+    block. Resolve the saved word and resume after the configured call record. -/
 theorem return_via_successor (source : Branch.Block) (imports : Nat)
     (functions : Array FunctionView) (blocks : Array ReturnBlock)
     (view : FunctionView) (block : ReturnBlock)
-    (caller saved : Frame) (rest : List Frame) (width rel : Nat)
+    (caller saved : Frame) (rest : List Frame) (width rel limit : Nat)
     (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
     (results : List Nat)
     (f : caller.functionId < 65535) (b : source.nextBlockIndex < 65535)
@@ -1993,14 +2031,14 @@ theorem return_via_successor (source : Branch.Block) (imports : Nat)
     (successor : blocks[source.nextBlockIndex]? = some block)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
     (owner : block.functionId = caller.functionId) (terminal : source.endPc = caller.pc + width)
-    (checked : checkSuccessor source.endPc rel 2 block.headPc block.entryRel = true) :
+    (checked : checkSuccessor source.endPc rel (AnnotationIndex.callSize limit) block.headPc block.entryRel = true) :
     ((packFrame caller.functionId source.nextBlockIndex).bind
       (resolveFrame imports functions blocks)).bind
       (fun pair => returnAtBlock pair.2 results (saved :: rest)) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
-        rel + 2, rest) := by
+        rel + AnnotationIndex.callSize limit, rest) := by
   rw [resolve_packed_frame imports _ _ functions blocks view block f b defined fn successor]
-  exact return_block_cursor caller saved rest width rel tail body code reason
+  exact return_block_cursor caller saved rest width rel limit tail body code reason
     block results accepted owner (terminal ▸ checked)
 
 end GuestCall

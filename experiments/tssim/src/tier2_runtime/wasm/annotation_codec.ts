@@ -133,7 +133,15 @@ interface SlotFormat {
   readonly write: (w: FlatWriter, header: number, index: number) => void;
 }
 
+interface CallFormat {
+  readonly bytes: 1 | 2;
+  readonly write: (w: FlatWriter, index: number) => void;
+  readonly read: (pool: Uint8Array, rel: number) => number;
+}
+
 export interface SlotLayout {
+  readonly call: CallFormat;
+  readonly indirect: CallFormat;
   readonly local: SlotFormat;
   readonly global: SlotFormat;
 }
@@ -153,15 +161,22 @@ function shortSlot(bits: number): SlotFormat {
 // Three width bits, one wide flag, and a marker only for locals (MAC).
 const shortGlobal = shortSlot(8 - 3 - 1);
 const shortLocal = shortSlot(8 - 3 - 1 - 1);
-const layouts: readonly SlotLayout[] = [
-  { local: shortLocal, global: shortGlobal }, { local: longSlot, global: shortGlobal },
-  { local: shortLocal, global: longSlot }, { local: longSlot, global: longSlot },
-];
+// No sentinel in either call record: index 255 is a valid byte.
+const byteIndex: CallFormat = { bytes: 1, write: (w, i) => w.u8(i), read: (p, rel) => p[rel]! };
+const wordIndex: CallFormat = { bytes: 2, write: (w, i) => w.u16(i), read: readAnnU16 };
 
-export function slotLayout(maxLocals: number, maxArgs: number, maxGlobals: number): SlotLayout {
-  const local = 2 * (maxLocals + maxArgs) > (shortLocal.highMask + 1) * 256;
-  const global = maxGlobals > (shortGlobal.highMask + 1) * 256;
-  return layouts[Number(local) + 2 * Number(global)]!;
+function callFormat(limit: number): CallFormat {
+  return limit <= 2 ** 8 ? byteIndex : wordIndex;
+}
+
+export function slotLayout(maxLocals: number, maxArgs: number, maxGlobals: number,
+  maxFunctions: number, maxTypes: number): SlotLayout {
+  return {
+    local: 2 * (maxLocals + maxArgs) <= (shortLocal.highMask + 1) * 256 ? shortLocal : longSlot,
+    global: maxGlobals <= (shortGlobal.highMask + 1) * 256 ? shortGlobal : longSlot,
+    call: callFormat(maxFunctions),
+    indirect: callFormat(maxTypes),
+  };
 }
 
 export function isLocalAccess(op: number): boolean {
@@ -188,7 +203,7 @@ const ZERO_ANN_MASK: Uint8Array = (() => {
   return t;
 })();
 
-const INDEX_BYTES = 2; // u16 false block, function or type index
+const IF_BYTES = 2; // u16 false block
 export const DIRECT_BRANCH_BYTES = 3; // u16 target + u8 retained words
 
 function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
@@ -212,7 +227,8 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
     return true;
   }
   if (op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT) {
-    w.u16(op.imm0); return true;
+    const format = op.opcode === OP.CALL ? w.slots.call : w.slots.indirect;
+    format.write(w, op.imm0); return true;
   }
   return false;
 }
@@ -349,18 +365,27 @@ function reserveMacs(rawOps: readonly RawBuildOp[], localTypes: readonly ValType
   }
 }
 
+function fallthroughBytes(op: number, slots: SlotLayout): number {
+  if (op === OP.CALL) return slots.call.bytes;
+  if (op === OP.CALL_INDIRECT) return slots.indirect.bytes;
+  if (op === OP.IF) return IF_BYTES;
+  if (op === OP.BR_IF) return DIRECT_BRANCH_BYTES;
+  return 0;
+}
+
 // Check physical successors while the Loader still has source widths and the RPN remap.
 // ELSE links past the matching END and is deliberately not a fallthrough.
-function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Int32Array): void {
+function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Int32Array, slots: SlotLayout): void {
   for (let oi = 0; oi < ops.length; oi++) {
     const op = ops[oi]!;
-    if (op.opcode !== OP.IF && op.opcode !== OP.CALL && op.opcode !== OP.CALL_INDIRECT && op.opcode !== OP.BR_IF) continue;
+    const bytes = fallthroughBytes(op.opcode, slots);
+    if (!bytes) continue;
     while (bi < blocks.length && blocks[bi]!.endPc <= op.pc) bi++;
     const source = blocks[bi];
     assert.ok(source && source.headPc <= op.pc && source.endPc === op.pc + op.width, "Invalid terminal instruction");
     const next = blocks[source.nextBlockIndex];
     assert.ok(next && source.nextBlockIndex === bi + 1 && next.headPc === source.endPc, "Invalid physical successor");
-    assert.equal(next.entryRel, remap[oi]! + (op.opcode === OP.BR_IF ? DIRECT_BRANCH_BYTES : INDEX_BYTES), "Invalid successor annotation offset");
+    assert.equal(next.entryRel, remap[oi]! + bytes, "Invalid successor annotation offset");
   }
 }
 
@@ -411,7 +436,7 @@ export function encodeFunctionAnnotations(
     blk.entryRel = remap[blk.entryRel]!;
     if (blk.loopEndPc > 0 || blk.loopExitRel > 0) blk.loopExitRel = remap[blk.loopExitRel]!;
   }
-  checkSuccessors(rawOps, blocks, funcBlockStart, remap);
+  checkSuccessors(rawOps, blocks, funcBlockStart, remap, slots);
   const pool = w.finish();
   if (pool.byteLength > maxPoolBytes) {
     throw new WasmDecodeError(
@@ -439,11 +464,10 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) PLAIN_FIXED_REL[op] = 5;
 })();
 
-function terminalBytes(op: number, pool: Uint8Array, rel: number): number {
-  if (op === OP.IF || op === OP.CALL || op === OP.CALL_INDIRECT) return INDEX_BYTES;
-  if (op === OP.BR || op === OP.BR_IF) return DIRECT_BRANCH_BYTES;
+function terminalBytes(op: number, pool: Uint8Array, rel: number, slots: SlotLayout): number {
+  if (op === OP.BR) return DIRECT_BRANCH_BYTES;
   if (op === OP.BR_TABLE) return 2 + (pool[rel]! + 1) * 2;
-  return 0;
+  return fallthroughBytes(op, slots);
 }
 
 /**
@@ -480,7 +504,7 @@ export function stepAnnotationCursor(
     const ipStep = PLAIN_FIXED_IP[op]!;
     return { nextIp: ip + (ipStep > 0 ? ipStep : pool[rel]!), nextRel: rel + fixedRel, isRpn: false };
   }
-  const bytes = terminalBytes(op, pool, rel);
+  const bytes = terminalBytes(op, pool, rel, slots);
   if (bytes) {
     assert.ok(blockEndPc !== null && blockEndPc > ip, "if, branch or call requires its block end");
     return { nextIp: blockEndPc, nextRel: rel + bytes, isRpn: false };

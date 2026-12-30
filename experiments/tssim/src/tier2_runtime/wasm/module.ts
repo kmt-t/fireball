@@ -5,7 +5,7 @@ import {
   type ReadOnlyRadixBinaryTreeView,
   ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
-import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
+import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, TYPE_COUNT_MAX, typeLimitFits, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, slotLayout, type SlotLayout, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
@@ -957,6 +957,11 @@ export function loadWasmModule(
     if (counts.funcImportCount + counts.funcCount > maxFunctions) {
       throw new WasmDecodeError(`Function count exceeds FB_CONF_MAX_FUNCTIONS (${maxFunctions})`);
     }
+    const maxTypes = limits?.maxTypes ?? TYPE_COUNT_MAX;
+    if (!typeLimitFits(maxTypes)) throw new WasmDecodeError("Invalid FB_CONF_MAX_TYPES");
+    if (counts.typeCount > maxTypes) {
+      throw new WasmDecodeError(`Type count ${counts.typeCount} exceeds FB_CONF_MAX_TYPES (${maxTypes})`);
+    }
     const maxGlobals = limits?.maxGlobals ?? GLOBAL_COUNT_MAX;
     if (!globalLimitFits(maxGlobals)) throw new WasmDecodeError("Invalid FB_CONF_MAX_GLOBALS");
     if (counts.globalCount > maxGlobals) {
@@ -977,7 +982,7 @@ export function loadWasmModule(
     const typesOffset = arenaReserve(arena, counts.typeCount * ARENA_FUNC_TYPE_BYTES, 4);
     const importsOffset = arenaReserve(arena, counts.importCount * ARENA_IMPORT_BYTES, 4);
     const funcTypeIndicesOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_TYPE_IDX_BYTES, 2);
-    const slots = slotLayout(maxLocals, maxArgs, maxGlobals);
+    const slots = slotLayout(maxLocals, maxArgs, maxGlobals, maxFunctions, maxTypes);
     const globalsOffset = arenaReserve(arena, counts.globalCount * ARENA_GLOBAL_BYTES, 4);
     const exportsOffset = arenaReserve(arena, counts.exportCount * ARENA_EXPORT_BYTES, 4);
     const functionsOffset = arenaReserve(arena, counts.funcCount * ARENA_FUNC_BYTES, 4);
@@ -1357,9 +1362,6 @@ export function loadWasmModule(
 
     if (funcTypesLen !== functionsLen) {
       throw new WasmDecodeError(`Code count ${functionsLen} != function count ${funcTypesLen}`);
-    }
-    if (limits?.maxTypes !== undefined && typesLen > limits.maxTypes) {
-      throw new WasmDecodeError(`Type count ${typesLen} exceeds FB_CONF_MAX_TYPES (${limits.maxTypes})`);
     }
     if (limits?.maxImports !== undefined && importsLen > limits.maxImports) {
       throw new WasmDecodeError(`Import count ${importsLen} exceeds FB_CONF_MAX_IMPORTS (${limits.maxImports})`);

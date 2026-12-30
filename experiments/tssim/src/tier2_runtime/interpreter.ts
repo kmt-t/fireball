@@ -154,18 +154,14 @@ function compactResult(ctx: ExecutionContext, base: number, words: number): void
   ctx.operand_stack_pointer = base + words;
 }
 
-// TEST-INTP-27/96: br_if consumes four bytes, calls consume five.
-function sequentialBlock(ctx: ExecutionContext, blockIndex: number, width: number, recordBytes: 4 | 5): BasicBlock {
-  const block = ctx.current_module_blocks[blockIndex];
+// TEST-INTP-27/96: calls and untaken br_if share the source block's successor.
+function sequentialBlock(ctx: ExecutionContext, recordBytes: 3 | 4): BasicBlock {
+  assert.ok(ctx.current_block);
+  const block = ctx.current_module_blocks[ctx.current_block.nextBlockIndex];
   assert.ok(block && block.funcIndex === ctx.func_index, "Invalid sequential block");
-  assert.equal(block.headPc, ctx.ip + width);
+  assert.equal(block.headPc, ctx.ip + ctx.currentFuncBody.annotationPool[ctx.rel]!);
   assert.equal(block.entryRel, ctx.rel + recordBytes);
   return block;
-}
-
-function callReturnBlock(ctx: ExecutionContext): BasicBlock {
-  const p = ctx.currentFuncBody.annotationPool;
-  return sequentialBlock(ctx, readAnnU16(p, ctx.rel + 3), p[ctx.rel]!, 5);
 }
 
 function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
@@ -181,7 +177,7 @@ function commitModuleArguments(ctx: ExecutionContext): void {
   while (caller) {
     caller.operand_stack_pointer = ctx.operand_stack_base;
     if (caller.func_index >= caller.mod.importedFuncCount) {
-      restoreBlockCursor(caller, callReturnBlock(caller));
+      restoreBlockCursor(caller, sequentialBlock(caller, 3));
       break;
     }
     caller = caller.moduleCaller;
@@ -311,8 +307,7 @@ HANDLER_TABLE[OP.BR] = (interp, ctx) => {
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   if (popI32Checked(ctx) !== 0) return interp.applyBranchRecord(ctx, p, ctx.rel + 1, ctx.ip);
-  assert.ok(ctx.current_block);
-  const next = sequentialBlock(ctx, ctx.current_block.nextBlockIndex, p[ctx.rel]!, 4);
+  const next = sequentialBlock(ctx, 4);
   restoreBlockCursor(ctx, next);
   return interp.dispatchBlockRef(ctx, next);
 };
@@ -1002,7 +997,7 @@ export class WasmInterpreter {
       if (bound) return this.invokeBoundFunction(ctx, bound, type, selectorWords);
       if (root) commitModuleArguments(ctx);
       else {
-        restoreBlockCursor(ctx, callReturnBlock(ctx));
+        restoreBlockCursor(ctx, sequentialBlock(ctx, 3));
         ctx.operand_stack_pointer -= selectorWords;
       }
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
@@ -1089,7 +1084,7 @@ export class WasmInterpreter {
     if (isRoot) {
       commitModuleArguments(ctx);
     } else {
-      const returnBlock = callReturnBlock(ctx);
+      const returnBlock = sequentialBlock(ctx, 3);
       assert.equal(returnBlock.entryStackWords, nextOpBase - ctx.current_operand_stack_base + wordCount(type.results));
       const frame = packCallFrame(ctx.func_index, returnBlock.blockIndex);
       ctx.call_stack[ctx.call_stack_pointer++] = frame;

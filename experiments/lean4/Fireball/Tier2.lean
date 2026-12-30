@@ -1139,26 +1139,26 @@ def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame
   return ({ caller with pc := block.headPc }, block.entryRel, rest)
 
 /-- TEST-INTP-27. Given the loader's post-call block, returning without a
-    saved annotation cursor agrees with stepping over either 5-byte record. -/
+    saved annotation cursor agrees with stepping over either 3-byte record. -/
 theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width rel : Nat)
     (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
     (block : ReturnBlock) (results : List Nat)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
     (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc + width)
-    (offset : block.entryRel = rel + 5) :
+    (offset : block.entryRel = rel + 3) :
     returnAtBlock block results (saved :: rest) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
-        rel + 5, rest) := by
+        rel + 3, rest) := by
   unfold localContinuation at accepted
   split at accepted
   · cases accepted
     simp [returnAtBlock, returnTo, owner, head, offset, guard]
   · contradiction
 
-example : returnAtBlock ⟨1, 34, 12, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
-    some (⟨0, 1, 34, [3, 39], [7]⟩, 12, []) :=
+example : returnAtBlock ⟨1, 34, 10, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
+    some (⟨0, 1, 34, [3, 39], [7]⟩, 10, []) :=
   return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 7
-    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 12, 2⟩ [3] rfl rfl rfl rfl
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 10, 2⟩ [3] rfl rfl rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
     completion; even a void return supplies `some []`. Record the restored
@@ -1548,6 +1548,34 @@ example : loopEntry [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]�
     ⟨0, 1, 0, 1, 1⟩ ⟨1, 9, 0, 2, 1⟩ rfl rfl rfl rfl rfl (by decide)).1
 
 end Branch
+
+namespace GuestCall
+
+/-- TEST-INTP-27. Both call forms take the continuation from the source
+    block. Resolve the saved word and resume after the three annotation bytes. -/
+theorem return_via_successor (source : Branch.Block) (imports : Nat)
+    (functions : Array FunctionView) (blocks : Array ReturnBlock)
+    (view : FunctionView) (block : ReturnBlock)
+    (caller saved : Frame) (rest : List Frame) (width rel : Nat)
+    (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
+    (results : List Nat)
+    (f : caller.functionId < 65535) (b : source.nextBlockIndex < 65535)
+    (defined : imports ≤ caller.functionId)
+    (fn : functions[caller.functionId - imports]? = some view)
+    (successor : blocks[source.nextBlockIndex]? = some block)
+    (accepted : localContinuation caller rest width tail body code reason = .ok saved)
+    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc + width)
+    (offset : block.entryRel = rel + 3) :
+    ((packFrame caller.functionId source.nextBlockIndex).bind
+      (resolveFrame imports functions blocks)).bind
+      (fun pair => returnAtBlock pair.2 results (saved :: rest)) =
+      some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
+        rel + 3, rest) := by
+  rw [resolve_packed_frame imports _ _ functions blocks view block f b defined fn successor]
+  exact return_block_cursor caller saved rest width rel tail body code reason
+    block results accepted owner head offset
+
+end GuestCall
 
 /- TEST-INTP-104. Each item contains the annotation bytes consumed by a
    sequential dispatch, including the empty list and fused RPN records.

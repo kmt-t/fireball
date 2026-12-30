@@ -146,7 +146,7 @@ function writePlainBranchOrCall(w: FlatWriter, op: RawBuildOp): boolean {
     return true;
   }
   if (op.opcode === OP.CALL || op.opcode === OP.CALL_INDIRECT) {
-    w.u8(op.width); w.u16(op.imm0); w.u16(op.targetBlockIndex); return true;
+    w.u8(op.width); w.u16(op.imm0); return true;
   }
   return false;
 }
@@ -321,8 +321,8 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_REL[OP.BLOCK] = 1;
   PLAIN_FIXED_REL[OP.LOOP] = 3;
   PLAIN_FIXED_REL[OP.BR] = PLAIN_FIXED_REL[OP.BR_IF] = 4;
-  for (const op of [OP.IF, OP.CALL, OP.CALL_INDIRECT]) PLAIN_FIXED_REL[op] = 5;
-  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
+  PLAIN_FIXED_REL[OP.IF] = 5;
+  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET, OP.CALL, OP.CALL_INDIRECT]) PLAIN_FIXED_REL[op] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
   PLAIN_FIXED_REL[OP.I64_CONST] = 9;

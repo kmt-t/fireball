@@ -76,8 +76,8 @@ graph TD
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（`0x40` / `0x41` / `0x44` / `0x45`、詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
 | `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 result_words` | 固定 4B（関数ラベルは `0xFFFF`） |
 | `br_table` | `instruction_width` | `u8 label_count`、`(label_count + 1) × 3バイト branch record` | 件数は通常枝のみ。第 i レコードは `rel + 2 + 3 × i`（0 起算）、末尾は default |
-| `call` | `instruction_width` | `u16 function_index`, `u16 return_block_index` | 固定 5B |
-| `call_indirect` | `instruction_width` | `u16 type_index`, `u16 return_block_index` | 固定 5B |
+| `call` | `instruction_width` | `u16 function_index` | 固定 3B。復帰先は呼出し元ブロックの `next_block_index` |
+| `call_indirect` | `instruction_width` | `u16 type_index` | 固定 3B。復帰先は呼出し元ブロックの `next_block_index` |
 | `0xFC` 接頭辞命令 | `instruction_width` | `u8 subopcode`（固定 2B） | RPN 有効かつ `subopcode <= 7` が式先頭のとき直後（`rel + 2`）からインライン RPN 要素列。`memory.copy`/`fill`（10/11）は通常実行 |
 | 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x36, op, (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | `has_rpn` 廃止 |
 | `block` | `instruction_width` | なし | 固定 1B |

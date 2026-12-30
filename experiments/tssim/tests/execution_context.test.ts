@@ -224,15 +224,15 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     const outer = new CodeBuilder().i32Const(1).i32Const(1).op(OP.I32_ADD);
     if (indirect) outer.i32Const(0);
     const callOffset = outer.bytes.length;
-    if (indirect) outer.callIndirect(0);
+    if (indirect) outer.callIndirect(1);
     else outer.call(0);
     const returnOffset = outer.bytes.length;
     const loaded = vsoc.load(emitWasmModule({
-      types: [{ params: [], results: [VALTYPE_I32] }],
+      types: [{ params: [], results: [] }, { params: [], results: [VALTYPE_I32] }],
       table: { funcIndices: [0] },
       functions: [
-        { typeIndex: 0, locals: [], body: new CodeBuilder().i32Const(40).bytes },
-        { typeIndex: 0, locals: [], exportName: "outer", body: outer.op(OP.I32_ADD).bytes },
+        { typeIndex: 1, locals: [], body: new CodeBuilder().i32Const(40).bytes },
+        { typeIndex: 1, locals: [], exportName: "outer", body: outer.op(OP.I32_ADD).bytes },
       ],
     }));
     assert.ok(loaded.ok);
@@ -243,7 +243,11 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     const callPc = caller.startPc + callOffset;
     for (let i = 0; i < 4 && ctx.ip < callPc; i++) assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.ip, callPc);
-    const returnRel = ctx.rel + 5; // width, target/type index, return block index
+    const nextIndex = ctx.current_block!.nextBlockIndex;
+    const returnRel = ctx.rel + 3;
+    assert.deepEqual([...caller.annotationPool.slice(ctx.rel, returnRel)],
+      [returnOffset - callOffset, indirect ? 1 : 0, 0]);
+    assert.equal(ctx.current_module_blocks[nextIndex]!.entryRel, returnRel);
     assert.equal(vsoc.stepInstruction(), null);
     assert.equal(ctx.call_stack_pointer, 1);
     assert.notEqual(ctx.currentFuncBody.annotationPool, caller.annotationPool);
@@ -251,7 +255,8 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(ctx.current_block!.entryRel, ctx.rel);
     const frame = ctx.call_stack[0]!;
     assert.equal(frameFunctionIndex(frame), caller.funcIndex);
-    const returnBlock = ctx.current_module_blocks[frameReturnBlockIndex(frame)];
+    assert.equal(frameReturnBlockIndex(frame), nextIndex);
+    const returnBlock = ctx.current_module_blocks[nextIndex];
     assert.ok(returnBlock);
     assert.equal(returnBlock.funcIndex, caller.funcIndex);
     assert.equal(returnBlock.headPc, caller.startPc + returnOffset);

@@ -791,7 +791,7 @@ function analyzeFunctionBody(
         closedNonLoopBlock;
       closeAndOpenBlock(cursor.offset, ops.length, cursor.offset < endPc, linkNext);
       const nextBlockIdx = cursor.offset < endPc ? activeBlock.blockIndex : BLOCK_INDEX_NONE;
-      if (opcode === OP.IF || opcode === OP.CALL || opcode === OP.CALL_INDIRECT || closedNonLoopBlock) {
+      if (opcode === OP.IF || closedNonLoopBlock) {
         opRecord.targetBlockIndex = nextBlockIdx;
       }
       if (closedElseFrame && closedElseFrame.ifFalseEdge) {

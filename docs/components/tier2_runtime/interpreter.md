@@ -203,7 +203,7 @@ Loaderは関数の全ローカルについて、引数を先頭に含むワー�
 | 呼出し元の関数番号 (`function_index`) | import 関数を含むモジュール内の番号 | `function_index_t` | 下位 16bit |
 | 復帰BasicBlock番号 (`return_block_index`) | 呼出し直後の BasicBlock のモジュール内番号 | `block_index_t` | 上位 16bit |
 
-CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) に従う。呼出し元の実行中の関数番号と、[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の呼出し注釈にある復帰先番号を使う。使用中の区間はスタックの深さで判定する。1 枠は 4 バイト、32 枠の配列は 128 バイトである。TS の静的 RAM 見積もりでは配列の管理分 8 バイトと、ルートを含む観測用の相関 ID 配列（深さ上限 + 1 個の u32）を別に計上する。 `{CallFrame_Layout}` <!-- definition: {CallFrame_Layout} -->
+CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) に従う。呼出し先へ切り替える前に、呼出し元の実行中の関数番号と `current_block.next_block_index` を保存する。[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) の呼出し注釈は直接呼出しでは関数番号、間接呼出しでは型番号を命令幅に続けて持つ。使用中の区間はスタックの深さで判定する。1 枠は 4 バイト、32 枠の配列は 128 バイトである。TS の静的 RAM 見積もりでは配列の管理分 8 バイトと、ルートを含む観測用の相関 ID 配列（深さ上限 + 1 個の u32）を別に計上する。 `{CallFrame_Layout}` <!-- definition: {CallFrame_Layout} -->
 
 同一コンテキスト内での復帰では、1 語を取り出し、2 つの表を独立に引く。定義関数だけを並べた `current_module_functions` には `function_index` から import 関数数を引いた位置でアクセスする。`current_module_blocks` には `return_block_index` で直接アクセスする。
 
@@ -217,7 +217,7 @@ CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.frame_roundtrip` は、有効な 2 番号を 1 語に格納して元に戻せることを示す。`GuestCall.resolve_packed_frame` は、定義関数と復帰先が各表の所定の位置にあれば、格納した語から両方を取得できることを示す。
 
-`GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
+`GuestCall.return_block_cursor` は、Loaderが呼出し元の次命令とその注釈開始位置を復帰ブロックの先頭に対応付ける前提で、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。`GuestCall.return_via_successor` は、呼出し元の通常継続先を CallFrame に詰め、復帰時に引き直して同じ結果を得ることを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
 
 正常復帰では、呼出し元の実行状態と結果語がそろってから、復帰先ブロックのJIT観測・実行を一度だけ判定する。ホスト呼出しで明示的にyieldした場合は再開時、IPC待ちでは応答確定後に判定する。再エクスポートだけの中継や最上位の完了には復帰先ブロックがない。`GuestCall.return_dispatch_once` は、任意回の未完了を経ても最初の正常完了時だけ復帰先の状態をディスパッチに渡すことを示す。各経路での通知時点と常駐traceへの移行は `TEST-INTP-98` で照合する。
 

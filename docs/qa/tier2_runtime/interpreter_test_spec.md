@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-06 | 命令別ハンドラの継続と停止 | ロード済みの直線命令列 | yield または Runtime 引渡しでの保存状態を確認する。別の列では対応する全 `0xFC` 命令の後に `unreachable` を実行する | 通常境界では PC とスタック位置を保存する。`unreachable` はその命令の PC で `UNREACHABLE` を報告する。内部数値ハンドラに直接渡した未対応番号は assert で停止する。入力の拒否は TEST-LOAD-59 で扱う | `{ThreadedInterpreter}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-INTP-09 | BasicBlock単位の導出値注釈プール走査 | 複数ブロックに可変長LEB128即値と固定幅float定数を含むWASMモジュールをロード済み | 各BasicBlockの開始byte offsetと注釈bytesを確認し、NativeInterpreterで各ブロックへの制御移動を実行する | Loaderが復号値を保持せず、local frame offset・分岐先block index・呼出し先index・符号拡張済み定数などの実行用導出値を格納する。プレーンでは可変LEB128を持つ命令だけu8幅recordを持ち、固定幅命令はopcodeから進める。プレーンの固定幅 float は元コードから読み、RPN では要素内のビット列を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。PC/即値offset表を使わない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`TEST-LOAD-58` |
-| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | Loaderの注釈プールが分岐先・構造制御先・復帰先のBasicBlock indexを持つ。呼出し先の注釈プールは位置 0 から始まる。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block_index`で引いたブロックと同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | 呼出し注釈は命令幅 1 バイトと関数番号または型番号 2 バイトで構成する。呼出し元の `next_block_index` は注釈位置が 3 バイト先のブロックを指し、CallFrame の復帰先番号と一致する。呼出し先の注釈プールは位置 0 から始まる。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block_index`で引いたブロックと同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | FORMAL-INTP-18、InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-28 | AO-Bench全命令差分 | wasmtimeとTier 2/Tier 3を利用可能 | AO-Benchカーネルを実行 | Float32 sanity、全AO出力、Tier 2/Tier 3の528バイト出力が完全一致する | `{META_RecoveryStrategy}` |
 
 ### 2本の独立値領域と関数呼出し記述子 ({ContextPointerRegister})
@@ -218,6 +218,7 @@
 | FORMAL-INTP-15 | 通常継続の状態引渡し、停止理由と位置の一度限りの公開、停止後の命令列に対する結果の不変性 | `Tier2.Continuation.pass_live`、`stop_once`、`stop_suffix`、`deferred_sync` | 遷移列のモデルで証明成立。物理 ABI とスタック消費は対象外 |
 | FORMAL-INTP-16 | 同一ブロック内の注釈消費とループ入口への復元 | `Tier2.AnnotationCursor.consumed`、`sequential`、`backedge` | 与えられた注釈列と解決済みブロック表について証明成立 |
 | FORMAL-INTP-17 | 分岐先の入口高さからの基点復元 | `Tier2.Branch.restore_base`、`taken` | `resolvedHeight` の下でラベルの基点を復元し、生存語列と結果語列を保存する |
+| FORMAL-INTP-18 | 呼出し元の通常継続先を保存し、直接・間接呼出しから復帰する | `Tier2.GuestCall.return_block_cursor`、`return_via_successor` | Loader が正しく解決した後続ブロックと有効な番号を前提に、復帰後の PC・注釈位置・結果語列が逐次実行と一致する |
 
 ## 3. テスト検証実績と網羅状況
 

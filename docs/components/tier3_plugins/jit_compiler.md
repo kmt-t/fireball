@@ -16,7 +16,7 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 - **局所積和**　[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 1 要素を元の 6 命令として数え、スタック型列を保存する。i32 は下位 32 ビット、STRICT は積と和の分離丸めを保つ。FAST は単一丸めを保証する積和命令または Runtime API に下げる。TS では融合の有無によらず f32・f64 の加算結果が NaN なら Interpreter と同じ正規 NaN に揃える。
 - **浮動小数点定数**　[rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の差分を現在の式先頭に加え、ROM からビット列を直接取得する。TS は opcode を含む 5 B または 9 B を生成コードに転記する。注釈の走査と型スタック解析はともに opcode に続く 1 B だけを消費する。
 - **メモリオフセット**　型追跡とコード生成は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の要素長と終端規則を共有する。復元した符号なし値を範囲検査・インライン命令・Runtime API に渡す。`ip_delta` はオフセットの直後にあり、ゼロ専用では WASM opcode の次にある。
-- **即値・ローカル・定数プール**: 数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
+- **即値・ローカル・定数プール**: 非融合のローカル命令の走査には [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の `packed_slot` を使う。走査時は元命令幅だけ PC を、2 B だけ注釈位置を進める。基本ブロックの型解析では 11 ビットの語位置からローカル番号を引く。数値即値とローカル変数のフレームオフセットは命令列へ直接埋め込む。trace 末尾の定数領域には header 相対参照と Runtime API レコード（実行後 Interpreter 注釈オフセットを含む）だけを置く。
 - **Tier 2 境界の維持**: WASM 値は共有オペランドスタックに保持し、直接ステンシルを持たない有効 opcode は Runtime API ステンシルへ lower する。不正命令は Loader が拒否し、Tier 2 に JIT 専用 API を追加しない。
 - **対象アーキテクチャ**: 本書はターゲット非依存の論理契約を定める。Arm Cortex-M33（STM32C562 / ARMv8-M）の物理命令列・ABI・保護方式・資源予算はすべて TBD とする。
 

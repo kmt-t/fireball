@@ -28,9 +28,9 @@ test("TEST-LOAD-65: bound parameters and declared locals before packing either a
   assert.match(excess.error.message, /FB_CONF_MAX_FUNCTION_ARGUMENTS/);
   assert.ok(loadWasmModule(emit(65), undefined, { maxFunctionArguments: 65 }).ok);
   assert.ok(!loadWasmModule(emit(1), undefined, { maxFunctionArguments: 0 }).ok);
-  const boundary = emit(64, 8128);
+  const boundary = emit(64, 960);
   for (const enableRpn of [false, true]) {
-    const limits = { maxLocals: 8128, maxFunctionArguments: 64, enableRpn };
+    const limits = { maxLocals: 960, maxFunctionArguments: 64, enableRpn };
     for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE]) {
       const body = op === OP.LOCAL_GET ? [op, 1] : [OP.I32_CONST, 0, op, 1];
       if (op !== OP.LOCAL_SET) body.push(OP.DROP);
@@ -43,11 +43,11 @@ test("TEST-LOAD-65: bound parameters and declared locals before packing either a
     const loaded = loadWasmModule(boundary, undefined, limits);
     assert.ok(loaded.ok);
     const fn = loaded.value.functions[0]!;
-    assert.equal(fn.localSlotCount, 16384);
-    assert.equal(fn.localOffsets[8191], 16382);
-    if (!enableRpn) assert.deepEqual([...fn.annotationPool.slice(0, 3)], [3, 0xfe, 0xbf]);
-    assert.ok(!loadWasmModule(boundary, undefined, { ...limits, maxLocals: 8127 }).ok);
-    assert.ok(!loadWasmModule(emit(0), undefined, { ...limits, maxLocals: 8129 }).ok);
+    assert.equal(fn.localSlotCount, 2048);
+    assert.equal(fn.localOffsets[1023], 2046);
+    if (!enableRpn) assert.deepEqual([...fn.annotationPool.slice(0, 2)], [0xdf, 0xfe]);
+    assert.ok(!loadWasmModule(boundary, undefined, { ...limits, maxLocals: 959 }).ok);
+    assert.ok(!loadWasmModule(emit(0), undefined, { ...limits, maxLocals: 961 }).ok);
   }
 });
 

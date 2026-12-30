@@ -25,11 +25,11 @@ export function globalLimitFits(limit: number): boolean {
   return Number.isInteger(limit) && limit >= 0 && limit <= GLOBAL_COUNT_MAX;
 }
 
-// TEST-CFG-18, TEST-LOAD-65: two words per value, 14 bits per frame offset.
+// TEST-CFG-18, TEST-LOAD-65: two words per value, 11 bits per frame offset.
 export function localLimitsFit(maxLocals: number, maxFunctionArguments: number): boolean {
   return Number.isInteger(maxLocals) && maxLocals >= 0 &&
     Number.isInteger(maxFunctionArguments) && maxFunctionArguments >= 0 &&
-    2 * (maxLocals + maxFunctionArguments) <= 2 ** 14;
+    2 * (maxLocals + maxFunctionArguments) <= 2 ** 11;
 }
 
 export function assertTaskCapacity(limit: number): void {

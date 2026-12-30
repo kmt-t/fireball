@@ -1116,16 +1116,43 @@ theorem packOffsetsAux_extent (cursor : Nat) (ts : List ValType) :
 /-- TEST-CFG-18, TEST-LOAD-65. The configuration bounds the whole frame,
     including the second word of the last wide local, before narrowing. -/
 theorem packed_local_fits (args locals : List ValType) (maxArgs maxLocals : Nat)
-    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 14)
+    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 11)
     (params : args.length ≤ maxArgs) (decls : locals.length ≤ maxLocals) :
     let layout := packOffsetsAux 0 (args ++ locals)
-    layout.2 ≤ 2 ^ 14 ∧ ∀ r ∈ layout.1, r.1 < 2 ^ 14 ∧ r.1 + r.2 ≤ 2 ^ 14 := by
+    layout.2 ≤ 2 ^ 11 ∧ ∀ r ∈ layout.1, r.1 < 2 ^ 11 ∧ r.1 + r.2 ≤ 2 ^ 11 := by
   obtain ⟨bound, slots⟩ := packOffsetsAux_extent 0 (args ++ locals)
   rw [List.length_append] at bound
   refine ⟨by omega, ?_⟩
   intro r hr
   obtain ⟨pos, last⟩ := slots r hr
   omega
+
+/-- Plain local annotation. Byte 0 carries a non-MAC marker, the wide flag,
+    instruction length and high three offset bits. Byte 1 carries the low eight. -/
+def localRecord (off width : Nat) (wide : Bool) : UInt8 × UInt8 :=
+  (UInt8.ofNat (128 + (if wide then 64 else 0) + 8 * width + off / 256), UInt8.ofNat off)
+
+theorem local_record_roundtrip (off width : Nat) (wide : Bool)
+    (fits : off < 2 ^ 11) (short : 2 ≤ width) (long : width ≤ 6) :
+    let record := localRecord off width wide
+    let tag := record.1.toNat
+    128 ≤ tag ∧ (tag / 64 % 2 = 1 ↔ wide = true) ∧ tag / 8 % 8 = width ∧
+      tag % 8 * 256 + record.2.toNat = off := by
+  cases wide <;> simp [localRecord, UInt8.toNat_ofNat'] <;> omega
+
+theorem frame_local_record (args locals : List ValType) (maxArgs maxLocals : Nat)
+    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 11)
+    (params : args.length ≤ maxArgs) (decls : locals.length ≤ maxLocals)
+    (r : Nat × Nat) (slot : r ∈ (packOffsetsAux 0 (args ++ locals)).1)
+    (leb : Nat) (size : 1 ≤ leb ∧ leb ≤ 5) :
+    let record := localRecord r.1 (1 + leb) (decide (r.2 = 2))
+    let tag := record.1.toNat
+    0x57 < tag ∧ (tag / 64 % 2 = 1 ↔ r.2 = 2) ∧ tag / 8 % 8 = 1 + leb ∧
+      tag % 8 * 256 + record.2.toNat = r.1 := by
+  have fits := (packed_local_fits args locals maxArgs maxLocals cfg params decls).2 r slot
+  obtain ⟨high, flag, width, off⟩ := local_record_roundtrip r.1 (1 + leb)
+    (decide (r.2 = 2)) fits.1 (by omega) (by omega)
+  exact ⟨Nat.lt_of_lt_of_le (by decide : 0x57 < 128) high, by simpa using flag, width, off⟩
 
 /-- Non-vacuity witness: `[i32, i64, f32, f64]` packs tightly into 6 words (`[0, 1, 3, 4]`). -/
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =

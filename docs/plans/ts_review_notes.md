@@ -52,7 +52,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 16 対応済み | `br_table` の保持語数をヘッダに集約 | FORMAL-INTP-22、TEST-INTP-22、TEST-INTP-83 で選択結果と注釈容量を確認する |
 | 17 対応済み | `br_table` の元命令幅を省き、走査時に所属ブロックの終端を使用 | `Branch.table_cursor` と TEST-INTP-83 で可変長符号、PC と注釈位置、JIT からの引渡しを確認する |
 | 18 対応済み | 通常の命令取得と完了時の終端比較を省き、逐次進入を `loop`、`end` と状態公開時に確定 | FORMAL-INTP-23、TEST-LOAD-64、TEST-INTP-97、TEST-INTP-108 で取得範囲、停止位置と参照回数を確認する |
-| 19 対応済み | 引数と宣言ローカルの上限から 14 ビットの語位置を保証 | FORMAL-INTP-24、TEST-CFG-18、TEST-LOAD-65 で構成条件、個数・参照検査と最終語を確認する |
+| 19 対応済み | 引数と宣言ローカルの上限から語位置の表現範囲を保証（課題 30 で 11 ビット化） | FORMAL-INTP-24、TEST-CFG-18、TEST-LOAD-65 で構成条件、個数・参照検査と最終語を確認する |
 | 20 対応済み | `drop`・`select` の通常時の不足検査を省き、デバッグ構成では子も検査 | FORMAL-INTP-25、TEST-INTP-109、TEST-LOAD-66、TEST-DBG-35 で型付き入力、選択結果と編集後の停止を確認する |
 | 21 対応済み | グローバル合計件数を確保前に検査し、参照先と可変性を注釈生成前に解決 | FORMAL-INTP-26、TEST-CFG-18、TEST-LOAD-67、TEST-INTP-110、TEST-DBG-36 で表現範囲、実行と編集後の停止を確認する |
 | 22 対応済み | RPN に `PUSH_I64_S8` を追加 | FORMAL-INTP-27 と TEST-RPN-11 で符号拡張、式連結、JIT を確認。27 B の関数の注釈は 136 B から 52 B に縮小 |
@@ -62,6 +62,8 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 26 対応済み | `br` / `br_if` の命令幅と `sequentialBlock` の長さ引数を削除 | FORMAL-INTP-31、TEST-INTP-111、TEST-JITC-71。課題 22 の例は分岐が 1 B 縮まり注釈 51 B |
 | 27 対応済み | `call` / `call_indirect` の命令幅を削除し、後続の入口 PC と注釈位置の検査を Loader に移す | FORMAL-INTP-32、TEST-INTP-27、TEST-JITC-72。呼出しごとに 1 B 削減 |
 | 28 対応済み | `if` の命令幅を削除し、複数ブロックの JIT 走査でブロック型の終端を読む | FORMAL-INTP-33、TEST-INTP-24・TEST-INTP-25、TEST-LOAD-69、TEST-JITC-73。`if` ごとに 1 B 削減 |
+| 29 現状維持 | `block` / `loop` は元命令幅 1 B を保持 | ループ再進入時のブロック型の再走査を避ける |
+| 30 対応済み | 非融合ローカル命令を固定 2 B に統一 | FORMAL-INTP-24・FORMAL-INTP-34、TEST-CFG-18、TEST-LOAD-65、TEST-INTP-112、TEST-JITC-74。各命令で 1 B 削減 |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

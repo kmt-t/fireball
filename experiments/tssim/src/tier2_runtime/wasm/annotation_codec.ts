@@ -121,9 +121,19 @@ function writeTarget(w: FlatWriter, edge: RawBranchEdge): void {
   w.u16(edge.isFuncReturn ? BLOCK_INDEX_NONE : edge.targetBlockIndex);
 }
 
-function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean): void {
-  // Loader validates the frame limits and the referenced index before annotation.
-  w.u16(wordOff | (isW2 ? 0x8000 : 0));
+// Plain local: 1 | wide | code length (3) | high offset (3), then low offset.
+// The marker separates local.get from MAC tags even with RPN disabled.
+function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean, width: number): void {
+  w.u8(0x80 | (isW2 ? 0x40 : 0) | (width << 3) | (wordOff >>> 8));
+  w.u8(wordOff & 0xff);
+}
+
+export function localWordOffset(header: number, low: number): number {
+  return ((header & 7) << 8) | low;
+}
+
+export function localCodeWidth(header: number): number {
+  return (header >>> 3) & 7;
 }
 
 const ZERO_ANN_MASK: Uint8Array = (() => {
@@ -174,8 +184,7 @@ function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly V
   if (op.opcode === OP.DROP || op.opcode === OP.SELECT) { w.u8(op.imm0); return true; }
   if (op.opcode === OP.LOCAL_GET || op.opcode === OP.LOCAL_SET || op.opcode === OP.LOCAL_TEE) {
     const vt = localTypes[op.imm0]!;
-    w.u8(op.width);
-    writePackedLocalSlot(w, localOffsets[op.imm0]!, vt === VALTYPE_I64 || vt === VALTYPE_F64);
+    writePackedLocalSlot(w, localOffsets[op.imm0]!, vt === VALTYPE_I64 || vt === VALTYPE_F64, op.width);
     return true;
   }
   if (op.opcode === OP.GLOBAL_GET || op.opcode === OP.GLOBAL_SET) { w.u8(op.width); w.u16(op.imm0); return true; }
@@ -375,7 +384,7 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F32_CONST] = 5; PLAIN_FIXED_REL[OP.F32_CONST] = 0;
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
-  for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE, OP.GLOBAL_GET, OP.GLOBAL_SET]) PLAIN_FIXED_REL[op] = 3;
+  PLAIN_FIXED_REL[OP.GLOBAL_GET] = PLAIN_FIXED_REL[OP.GLOBAL_SET] = 3;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
   PLAIN_FIXED_REL[OP.I32_CONST] = 5;
   PLAIN_FIXED_REL[OP.I64_CONST] = 9;
@@ -410,6 +419,9 @@ export function stepAnnotationCursor(
   if (enableRpn && op === OP.PREFIX_FC && pool[rel + 1]! <= 7) {
     const info = peekRpnExprInfo(pool, rel + 2);
     return { nextIp: ip + info.codeBytes, nextRel: info.nextRel, isRpn: true };
+  }
+  if (op === OP.LOCAL_GET || op === OP.LOCAL_SET || op === OP.LOCAL_TEE) {
+    return { nextIp: ip + localCodeWidth(pool[rel]!), nextRel: rel + 2, isRpn: false };
   }
   const fixedRel = PLAIN_FIXED_REL[op]!;
   if (fixedRel >= 0) {

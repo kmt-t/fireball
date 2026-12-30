@@ -61,10 +61,10 @@ test("TEST-CFG-18: JSON and direct configuration enforce interpreter widths befo
         localStackWords: 1, operandStackWords: 2 * base.maxValueStack });
       assert.equal(cfg.loopBackedgeYieldThreshold, threshold);
     }
-    for (const [maxLocals, maxFunctionArguments] of [[0, 0], [8128, 64], [0, 8192], [8192, 0]] as const) {
+    for (const [maxLocals, maxFunctionArguments] of [[0, 0], [960, 64], [0, 1024], [1024, 0]] as const) {
       check({ ...base, maxLocals, maxFunctionArguments });
     }
-    for (const [maxLocals, maxFunctionArguments] of [[8129, 64], [8128, 65], [-1, 1], [1, -1], [0.5, 1], [1, 0.5]] as const) {
+    for (const [maxLocals, maxFunctionArguments] of [[961, 64], [960, 65], [-1, 1], [1, -1], [0.5, 1], [1, 0.5]] as const) {
       assert.throws(() => check({ ...base, maxLocals, maxFunctionArguments }), /maxLocals|maxFunctionArguments/);
     }
     for (const maxGlobals of [0, 65535]) check({ ...base, maxGlobals });

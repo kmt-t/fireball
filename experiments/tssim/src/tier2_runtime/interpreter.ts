@@ -58,6 +58,8 @@ import {
 import type { HostCallBridge } from "./syscall.ts";
 import type { MemoryTrap } from "./vmmio.ts";
 import {
+  localCodeWidth,
+  localWordOffset,
   readAnnI32,
   readAnnI64,
   readAnnU16,
@@ -358,43 +360,43 @@ const pushLocalWords = (ctx: ExecutionContext, wordOff: number, isW2: boolean): 
 
 const handleLocalGetPlain: OpcodeHandler = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const packed = readAnnU16(p, ctx.rel + 1);
-  pushLocalWords(ctx, packed & 0x3fff, (packed & 0x8000) !== 0);
-  ctx.rel += 3;
-  ctx.ip += width;
+  const header = p[ctx.rel]!;
+  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  pushLocalWords(ctx, offset, (header & 0x40) !== 0);
+  ctx.rel += 2;
+  ctx.ip += localCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.LOCAL_GET] = handleLocalGetPlain;
 
 HANDLER_TABLE[OP.LOCAL_SET] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const packed = readAnnU16(p, ctx.rel + 1);
-  const isW2 = (packed & 0x8000) !== 0;
+  const header = p[ctx.rel]!;
+  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  const isW2 = (header & 0x40) !== 0;
   const words = isW2 ? 2 : 1;
   ensureOperandWords(ctx, words, ctx.ip);
   ctx.operand_stack_pointer -= words;
-  const base = ctx.current_local_base + (packed & 0x3fff);
+  const base = ctx.current_local_base + offset;
   ctx.localStackWords[base] = ctx.operandStackWords[ctx.operand_stack_pointer] ?? 0;
   if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[ctx.operand_stack_pointer + 1] ?? 0;
-  ctx.rel += 3;
-  ctx.ip += width;
+  ctx.rel += 2;
+  ctx.ip += localCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.LOCAL_TEE] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const packed = readAnnU16(p, ctx.rel + 1);
-  const isW2 = (packed & 0x8000) !== 0;
+  const header = p[ctx.rel]!;
+  const offset = localWordOffset(header, p[ctx.rel + 1]!);
+  const isW2 = (header & 0x40) !== 0;
   const words = isW2 ? 2 : 1;
   ensureOperandWords(ctx, words, ctx.ip);
   const src = ctx.operand_stack_pointer - words;
-  const base = ctx.current_local_base + (packed & 0x3fff);
+  const base = ctx.current_local_base + offset;
   ctx.localStackWords[base] = ctx.operandStackWords[src] ?? 0;
   if (isW2) ctx.localStackWords[base + 1] = ctx.operandStackWords[src + 1] ?? 0;
-  ctx.rel += 3;
-  ctx.ip += width;
+  ctx.rel += 2;
+  ctx.ip += localCodeWidth(header);
   return null;
 };
 HANDLER_TABLE[OP.GLOBAL_GET] = (_interp, ctx) => {

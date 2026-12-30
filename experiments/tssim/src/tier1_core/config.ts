@@ -275,7 +275,7 @@ function validateInterpreterConfig(cfg: SystemConfig): void {
   assert.ok(isFloatMode(cfg.floatMode), "Invalid floatMode");
   assert.ok(globalLimitFits(cfg.maxGlobals), "maxGlobals must be an integer in 0..65535");
   assert.ok(localLimitsFit(cfg.maxLocals, cfg.maxFunctionArguments),
-    "maxLocals and maxFunctionArguments must be nonnegative integers totaling at most 8192");
+    "maxLocals and maxFunctionArguments must be nonnegative integers totaling at most 1024");
   const threshold = cfg.loopBackedgeYieldThreshold;
   assert.ok(Number.isInteger(threshold) && threshold > 0 && threshold <= 0xffff_ffff,
     "loopBackedgeYieldThreshold must be a positive u32");

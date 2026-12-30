@@ -610,7 +610,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 `GlobalSlot.count_fits` は import と定義の合計件数がヘッダに収まることを示す。`resolved` は構成上限と参照解決の成功から注釈番号と元の番号の一致、範囲内の参照、書込み時の可変性を導く。`initial_value` は値配列の初期化が同じ番号を保つことを示す。`set_height` は型付き入力について `StackOp.drop_height` を再利用する（FORMAL-INTP-26）。
 
-`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、全ローカルの開始位置が 14 ビットで表せることを導く。2 語値の後半も範囲内にある。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
+`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、全ローカルの開始位置が 11 ビットで表せることを導く。2 語値の後半も範囲内にある。`Tier2.frame_local_record` はその配置と 1〜5 B の番号の符号長から、非融合の 2 B 注釈が元命令幅・値幅フラグ・語位置を保存し、積和タグの範囲外にあることを示す。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
 
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 

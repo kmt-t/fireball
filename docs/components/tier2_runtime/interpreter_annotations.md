@@ -56,7 +56,7 @@ graph TD
 | 項目 | 機能と役割 | 制約・型・配置 |
 | :--- | :--- | :--- |
 | BasicBlock 先頭位置 | 制御遷移時に `execution_context.rel` へ設定する開始位置 | `interpreter_rel`、命令別変換表なし |
-| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。固定幅命令は opcode 定数、`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` のブロック内走査は所属ブロックの終端を使用 |
+| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。非融合のローカル命令は `packed_slot` 内の 3 ビット、固定幅命令は opcode 定数、`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` のブロック内走査は所属ブロックの終端を使用 |
 | 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | どちらも ROM を直接参照する。RPN の差分の基準は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う |
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
 | RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | 式先頭にインライン配置し、`has_rpn` を持たない。対象命令は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う |
@@ -65,10 +65,10 @@ graph TD
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
-| `local.get` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: `u16 packed_slot` | `has_rpn`・形式分岐なし |
-| `local.get`（局所積和の先頭） | なし | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 8 B。FAST 浮動小数点積和はプレーン時も同じ | 通常幅 2〜6 と区別できる |
-| `local.set` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
-| `local.tee` | `instruction_width` | `u16 packed_slot`（`bit 0..13`: `frame_word_offset`、`bit 15`: `width_is_2`） | 固定 3B |
+| `local.get` | なし（RPN 有効時）／`packed_slot` 先頭（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: 語位置の下位 8 ビット | `has_rpn`・形式分岐なし |
+| `local.get`（局所積和の先頭） | なし | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 8 B。FAST 浮動小数点積和はプレーン時も同じ | 先頭が `0x46..0x57` で非融合の `packed_slot` と区別できる |
+| `local.set` | `packed_slot` 先頭 | 語位置の下位 8 ビット | 非融合時は固定 2B |
+| `local.tee` | `packed_slot` 先頭 | 語位置の下位 8 ビット | 非融合時は固定 2B |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `instruction_width` | `u16 global_index` | 固定 3B |
 | `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | プレーン時は固定 5B（`has_rpn`・幅タグなし） |
@@ -89,6 +89,8 @@ graph TD
 
 ### 4.1 アルゴリズム
 <!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} -->
+
+非融合の `local.get`・`local.set`・`local.tee` は共通の `packed_slot`（固定 2 B）を使用する。先頭バイトは bit 7 を 1 に固定し、bit 6 を 2 語値のとき 1、1 語値のとき 0 とする。bit 5..3 は opcode を含む元命令幅（2〜6 B）、bit 2..0 はフレーム内語位置の上位 3 ビットである。第 2 バイトに語位置の下位 8 ビットを置く。位置の上限は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 に従う。先頭の固定ビットで積和タグとの重複を避ける。
 
 逐次実行で消費する注釈量は §3.3 の各レコードの実長から求める。`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` の共通カーソル走査では、次の PC は所属基本ブロックの終端（最終命令の直後）とする。次の注釈位置は `if`・`call`・`call_indirect` で `rel + 2`、`br`・`br_if` で `rel + 3`、`br_table` で `rel + 2 + 2 × (label_count + 1)` となる。遷移先番号や件数から元命令幅を推定しない。実行時は選んだ遷移先の入口を使う。RPN 式の終端と連結は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う。
 

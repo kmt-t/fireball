@@ -486,7 +486,7 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       const loaded = sys.vsoc.load(wasm);
       assert.ok(loaded.ok);
       const pool = loaded.value.functions[0]!.annotationPool;
-      const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
+      const start = 1 + (enableRpn ? 4 : 2); // block + standalone local.get
       assert.deepEqual([...pool.slice(start, start + 2)], [n, 0]);
       const bytes = 2 + 2 * (n + 1);
       assert.equal(pool.length - start, bytes); // both end opcodes consume zero bytes
@@ -596,7 +596,7 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
       const loaded = vsoc.load(wasm);
       assert.ok(loaded.ok);
       const fn = loaded.value.functions[0]!;
-      assert.equal(fn.annotationPool.length, enableRpn ? bytes : type === VALTYPE_I32 ? 3 : 0);
+      assert.equal(fn.annotationPool.length, enableRpn ? bytes : type === VALTYPE_I32 ? 2 : 0);
       if (enableRpn && type !== VALTYPE_I32) {
         assert.deepEqual([...fn.annotationPool], [type === VALTYPE_F32 ? 0x3a : 0x3b, 0, 3, body.length]);
       }

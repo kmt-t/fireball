@@ -267,13 +267,13 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
       step(2, 1); // loop
       assert.equal(ctx.current_block, loop);
       step(3, 1); // nop has no annotation
-      if (!enableRpn) step(5, 4); // local.get
-      step(7, 9); // two chained 4B expressions or 3B + 5B
-      step(9, 12); // local.set
+      if (!enableRpn) step(5, 3); // local.get
+      step(7, enableRpn ? 9 : 8); // two chained 4B expressions or 2B + 5B
+      step(9, enableRpn ? 11 : 10); // local.set
       if (taken) {
         step(0, 0);
         assert.equal(ctx.current_block, loop);
-      } else step(11, 15); // br_if falls through its 3B record
+      } else step(11, enableRpn ? 14 : 13); // br_if falls through its 3B record
     }
     assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
     sys.destroy();
@@ -1284,6 +1284,40 @@ test("TEST-INTP-93: two calls taking one backedge each reach one shared yield th
     assert.ok(sys.vsoc.load(app, 1).ok);
     assert.equal(sys.vsoc.callExport("run").kind, "yield");
     assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-112: two-byte local records preserve wide words, padded indices and debugger cursors", () => {
+  const value = 0x12345678_abcdef01n;
+  for (const type of [VALTYPE_I32, VALTYPE_I64] as const) {
+    const wide = type === VALTYPE_I64;
+    const body = new CodeBuilder();
+    if (wide) body.i64Const(value);
+    else body.i32Const(42);
+    const first = body.bytes.length;
+    for (const op of [OP.LOCAL_TEE, OP.LOCAL_SET, OP.LOCAL_GET]) body.op(op).raw([255, 135, 128, 128, 0]);
+    const sys = createSystem({ mode: "interpreter", enableRpn: false,
+      config: { profileName: "test-host", runtimeArenaBytes: 32768, maxFunctionArguments: 0, maxLocals: 1024, localStackWords: 2048 } });
+    const loaded = sys.vsoc.load(emitWasmModule({
+      types: [{ params: [], results: [type] }],
+      functions: [{ typeIndex: 0, locals: [...Array(1023).fill(VALTYPE_I64), type], exportName: "run", body: body.bytes }],
+    }));
+    assert.ok(loaded.ok);
+    assert.equal(sys.vsoc.prepareExport("run"), null);
+    const ctx = sys.vsoc.currentExecContext!;
+    const start = ctx.ip + first;
+    const rel = wide ? 9 : 5;
+    const pair = [wide ? 0xf7 : 0xb7, 0xfe];
+    assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel)], [...pair, ...pair, ...pair]);
+    ctx.syncRelFromIp(start + 12);
+    assert.equal(ctx.rel, rel + 4);
+    ctx.syncRelFromIp(start - first);
+    for (let i = 0; i < 4; i++) {
+      assert.equal(sys.vsoc.stepInstruction(), null);
+      assert.deepEqual([ctx.ip, ctx.rel], [start + 6 * i, rel + 2 * i]);
+    }
+    assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [wide ? value : 42] });
     sys.destroy();
   }
 });

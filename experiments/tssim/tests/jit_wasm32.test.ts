@@ -1176,7 +1176,7 @@ test("TEST-INTP-83: a loop trace cannot supply the block end for a terminal br_t
     assert.ok(plan);
     assert.equal(plan.exitKind, 2);
     assert.equal(plan.pendingPc, block.headPc + offset);
-    assert.equal(plan.pendingRel, 2 + (enableRpn ? 4 : 3));
+    assert.equal(plan.pendingRel, 2 + (enableRpn ? 4 : 2));
     for (const x of [0, -1, 1, 2]) {
       assert.deepEqual(sys.vsoc.callExport("run", [x]), { kind: "returned", values: [42] });
     }
@@ -1954,4 +1954,33 @@ test("TEST-RPN-11: JIT lowers short and full i64 operands in one loop", () => {
   assert.equal(sys.jit!.stats.rpnExprsCompiled, 2);
   assert.equal(sys.jit!.stats.rpnElemsCompiled, 12);
   sys.destroy();
+});
+
+test("TEST-JITC-74: plan high word offsets and execute padded locals within the JIT pool", () => {
+  for (const index of [2, 130]) {
+    const body = new CodeBuilder();
+    for (let i = 0; i < 8; i++) {
+      body.op(OP.LOCAL_GET).raw([130, index === 2 ? 128 : 129, 128, 128, 0])
+        .i32Const(5).op(OP.I32_ADD).localSet(index);
+    }
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [...Array(index).fill(VALTYPE_I64), VALTYPE_I32],
+        exportName: "run", body: body.localGet(index).i32Const(2).op(OP.I32_ADD).op(OP.RETURN).bytes }],
+    });
+    const sys = createSystem({ mode: "jit", enableRpn: false,
+      config: { profileName: "test-host", localStackWords: 300, jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const mod = loaded.value;
+    assert.deepEqual([...mod.functions[0]!.annotationPool.slice(0, 2)], [index === 2 ? 0xb0 : 0xb1, 4]);
+    const plan = planBasicBlockTrace(mod, mod.blocks[0]!, false);
+    assert.ok(plan);
+    assert.deepEqual(plan.spillTypes, [VALTYPE_I32]);
+    assert.equal(plan.exitRel, 8 * (2 + 5 + 2) + 2 + 5);
+    for (let i = 0; i < 6; i++) assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+    // 130 i64 locals exceed the fixed common-code pool. The interpreter takes over.
+    assert.equal(sys.jit!.stats.traceHits > 0, index === 2);
+    sys.destroy();
+  }
 });

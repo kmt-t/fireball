@@ -2,6 +2,7 @@ import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/w
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
   DIRECT_BRANCH_BYTES,
+  localWordOffset,
   isHeaderlessRpnOpcode,
   readAnnU16,
   stepAnnotationCursor,
@@ -1855,7 +1856,7 @@ function applyRpnPoolToTypeStack(
 }
 
 function readPlainImm0(pool: Uint8Array, opcode: number, rel: number): number {
-  if (opcode === OP.LOCAL_GET || opcode === OP.LOCAL_SET || opcode === OP.LOCAL_TEE) return readAnnU16(pool, rel + 1) & 0x3fff;
+  if (opcode === OP.LOCAL_GET || opcode === OP.LOCAL_SET || opcode === OP.LOCAL_TEE) return localWordOffset(pool[rel]!, pool[rel + 1]!);
   if (opcode === OP.GLOBAL_GET || opcode === OP.GLOBAL_SET) return readAnnU16(pool, rel + 1);
   if (opcode === OP.PREFIX_FC) return pool[rel + 1]!;
   return 0;

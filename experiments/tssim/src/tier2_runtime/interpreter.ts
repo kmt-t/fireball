@@ -154,7 +154,7 @@ function compactResult(ctx: ExecutionContext, base: number, words: number): void
   ctx.operand_stack_pointer = base + words;
 }
 
-// TEST-INTP-27/96: calls and untaken br_if share the source block's successor.
+// TEST-INTP-24/25/27/96: true if, calls and untaken br_if share the source block's successor.
 function sequentialBlock(ctx: ExecutionContext, recordBytes: 3 | 4): BasicBlock {
   assert.ok(ctx.current_block);
   const block = ctx.current_module_blocks[ctx.current_block.nextBlockIndex];
@@ -277,16 +277,12 @@ HANDLER_TABLE[OP.LOOP] = (_interp, ctx) => {
   return null;
 };
 HANDLER_TABLE[OP.IF] = (interp, ctx) => {
-  const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  const thenIdx = readAnnU16(p, ctx.rel + 1);
-  const elseIdx = readAnnU16(p, ctx.rel + 3);
-  if (popI32Checked(ctx) !== 0) {
-    ctx.rel += 5;
-    ctx.ip += width;
-    return interp.enterBlockIndex(ctx, thenIdx);
+  if (popI32Checked(ctx) === 0) {
+    return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel + 1));
   }
-  return interp.jumpToBlockIndex(ctx, elseIdx);
+  const next = sequentialBlock(ctx, 3);
+  restoreBlockCursor(ctx, next);
+  return interp.dispatchBlockRef(ctx, next);
 };
 HANDLER_TABLE[OP.ELSE] = (interp, ctx) => {
   const contIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel);

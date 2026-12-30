@@ -1607,8 +1607,8 @@ function tryBranchOrIfExit(
   if (opcode === OP.BR) return tryBrExit(mod, block, pool, ip, rel, stackWords, bodyStartPc, bodyEndPc);
   if (opcode === OP.BR_IF) return tryBrIfExit(mod, block, pool, ip, rel, typeStack, stackWords, bodyStartPc, bodyEndPc);
   if (opcode === OP.IF && stackWords === 1) {
-    const thenIdx = readAnnU16(pool, rel + 1);
-    const elseIdx = readAnnU16(pool, rel + 3);
+    const thenIdx = block.nextBlockIndex;
+    const elseIdx = readAnnU16(pool, rel + 1);
     const thenBlock = mod.blocks[thenIdx];
     const elseBlock = mod.blocks[elseIdx];
     if (!thenBlock || !elseBlock) return null;

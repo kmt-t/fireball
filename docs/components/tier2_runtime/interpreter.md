@@ -246,9 +246,9 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 共有値領域の巻き戻しは保存位置へのSP更新で行い、要素ごとのpopを繰り返さない。`{GOTCHA-INTP-16}` <!-- definition: {GOTCHA-INTP-16} -->
 
-`if`の偽辺は静的なelseまたはend後のtargetへ移り、実行時制御フレームを生成しない。`{StaticIfFalseEdge}` <!-- definition: {StaticIfFalseEdge} -->
+`if` は条件 1 語を消費し、その下の全語を保つ。非ゼロなら現在のブロックの `next_block_index` で直後のブロックへ進む。ゼロなら注釈の `else_block_index` で `else` 直後へ、`else` がなければ対応する `end` 直後へ移る。どちらも実行時制御フレームを生成しない。`{StaticIfFalseEdge}` <!-- definition: {StaticIfFalseEdge} -->
 
-JIT終端命令も命令ごとの注釈済みbranch edgeを使う。ブロック全体の継続先で上書きしない。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
+JIT も `if` の真側と `br_if` の偽側には通常継続先を使い、それ以外の分岐先は各命令の注釈から取得する。`{JitTerminalBranchEdge}` <!-- definition: {JitTerminalBranchEdge} -->
 
 #### 静的branch edgeによるスタック復元
 <!-- traceability: {SharedOperandStack} {StaticBranchResultPreserve} {StaticIfFalseEdge} {JitTerminalBranchEdge} {CallFrame_Layout} -->
@@ -594,6 +594,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_selection` と `table_jump` は符号なし索引でのレコード選択をラベルの解決と復元に結び付ける。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
+
+`Branch.if_true_successor` は真側の PC と注釈位置が命令と注釈の直後に一致することを示す。`Branch.if_false_target` は解決済みの偽側で `else` の有無に応じた入口への遷移を示す。どちらも条件以外の語を保存する。TEST-INTP-24・TEST-INTP-25 で実際の符号化と照合する。
 
 証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96、TEST-INTP-105 で実際の注釈、分岐直後の状態、再開結果を照合する。
 

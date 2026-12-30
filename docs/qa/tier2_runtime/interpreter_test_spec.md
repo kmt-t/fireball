@@ -41,7 +41,7 @@
 | TEST-INTP-13 | 戻り値の受け渡し | 関数が1個の結果を返す | `return`実行後の呼び出し元スタック | 呼び出し元のスタックに正しく結果が積まれる | interpreter_concept.py `execute_function` |
 | TEST-INTP-14 | オペランド領域とローカル値領域の容量独立性 | オペランド領域の残容量が1、ローカル値領域に空きがある | 既存のオペランド値を保持したまま引数付き関数を呼び出す | ローカル値領域へ引数を積め、関数結果と呼び出し元オペランド領域の値が正しく保持される | `interpreter_concept.py` `test_independent_operand_and_local_stacks`、`experiments/lean4/` |
 | TEST-INTP-15 | 3本の値領域・関数呼出し記述子分離・関数復帰結果の検証 | 独立スタック構成 | 実行境界でスタック分離と関数復帰後の値保持を検査する | 値領域独立性、関数呼出し記述子とローカル値の分離、関数結果保持が成立する | `interpreter.md`、`experiments/lean4/` |
-| TEST-INTP-19 | 分岐時制御frame復元の検証 | `block`/`loop`/`if`を含むWASM関数 | 静的分岐と`if`偽辺の遷移を実行し制御状態を照合する | loop対象frameの維持、block対象frameの除去、オペランド高さ・分岐結果の保持、elseなし偽`if`のframe不在が成立する | `interpreter.md`、`experiments/lean4/` |
+| TEST-INTP-19 | 静的制御遷移 | `block`・`loop`・`if` を含む関数 | ループへの後方辺、外側のブロックへの脱出、条件分岐の到達先を照合する | 各入口で PC・注釈位置・生存語列が一致する | TEST-INTP-23、TEST-INTP-24、TEST-INTP-25、TEST-INTP-26 |
 | TEST-INTP-16 | ネストした呼出し先の戻り値と関数呼出し記述子の復帰 | 呼出し元が呼出し先を呼び、呼出し先がi32/i64/f32/f64を返す | 呼出し先の`return`処理を実行 | 戻り値は共有オペランド領域へ残り、呼出し先の関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費して呼出し元へ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntimeEngineを実行 | sentinelはInterpreterのreturn handlerだけが生成し、RuntimeEngineが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | 引数付きの関数を呼び出す | 呼出し先の入口と復帰後の両方でコンテキストとスタックを調べる | ローカル値領域には値だけが入り、`current_local_base` が実行中のフレーム先頭を指す。復帰時に呼出し元の記述子を取り除き、呼出し先のローカル基点まで `local_stack_pointer` を戻す | `execution_context.test.ts` |
@@ -75,8 +75,8 @@
 | TEST-INTP-21 | 結果なしのブロック | 42 を残してブロック内に 88 を積む | `br 0` で脱出する | 入口の 42 を保存し、88 を破棄する | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-22 | 多段の `br_table` | 3 段のブロックと関数のラベル型をすべて i64 結果とし、通常枝の深さを 2、0、1、default を 3 とする | 索引 0、1、2、3、4、−1、−2³¹ で実行 | 通常枝の復元基点は順に 2、6、4 語。範囲外では呼出し元へ復帰する。どの枝でも結果 2 語の順序と呼出し元の生存値を保つ | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-23 | ループの後方辺 | 42 を残し、引数なしのループ内に 55 を積む | `br 0` を取り、しきい値 1 で中断する | ループ先頭で 42 だけを保持し、再開して 42 を返す | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
-| TEST-INTP-24 | `if`条件偽（elseなし）でのフレームリーク防止 | `if (cond=0)` で else 節なし | `if` 命令実行 | `match_offset + 1` へジャンプする際、`_Frame("if")` がスタックに残らずフレームスタックの深さが不変に保たれる | `interpreter.md` |
-| TEST-INTP-25 | `if-else` 条件偽での静的else target遷移 | `if (cond=0)` でelse節あり | `if` 命令を実行する | Loaderが記録したelse targetへ移り、実行時制御フレームを生成せずEND後へ継続する | `interpreter.md` |
+| TEST-INTP-24 | `else` なしの `if` | 生存値 40 と条件 0 または −1 を積み、真側に `nop` を置く | プレーンと RPN で注釈と分岐直後の状態を確認し、復帰結果を Node と比較する | 注釈は元命令幅 2 と偽側番号 2 を表す 3 バイト。偽なら `end` 直後へ進み、注釈位置は 5 増える。真なら通常継続先の `nop` へ進み、注釈位置は 3 増える。両経路で 40 だけが残る | FORMAL-INTP-19、[branch.test.ts](experiments/tssim/tests/branch.test.ts) |
+| TEST-INTP-25 | `else` ありの `if` | TEST-INTP-24 の真側に続けて `else` を置き、偽側で引数を 3 に更新する | 同じ条件で PC・ブロック番号・注釈位置・生存語列と復帰結果を照合する | 偽なら `else` 直後へ進み 43 を返す。真なら通常継続先へ進み偽側を飛ばして 39 を返す | FORMAL-INTP-19、[branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-26 | `if` 内からの継続と脱出 | 外側から `block → loop → if`、入口に 40 を残す | 条件 1 で `br 1` を取り、条件 0 で `br 2` を取る | 深さ 1 はループ先頭で中断し、深さ 2 は外側のブロック直後へ進む。いずれも 40 だけを保ち、最終結果は 42 | [branch.test.ts](experiments/tssim/tests/branch.test.ts) |
 | TEST-INTP-96 | `br_if` 偽側の通常継続 | RPNの有無、複数バイトの深さ、i64結果、JIT観測対象の後続ブロック、コンパイル済みループ直後の分岐 | 分岐直後にステップ上限で停止し、再開する。真偽を交互に実行して履歴を読み、コンパイル後も実行する | 偽側は条件だけを消費し、次命令のPC・基本ブロック・注釈位置が一致する。後続ブロックの観測または常駐traceへの進入は偽側だけで各1回。ループ退出時は復帰PCを含むブロックから次の分岐を解決する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.false_fallthrough` |
 | TEST-INTP-97 | 逐次実行での `loop` 進入 | RPNの有無、算術式・`nop`・`br_if` 偽側の直後にループを置く | 単一ステップとステップ上限で入口に停止し、後方辺での停止と比較する。1回と2回の反復でJIT履歴を調べ、コンパイル後に1回反復する | `loop` 実行前にPC・基本ブロック・注釈位置が一致し、生存値を保持する。初回進入は後方辺に数えず、各進入を一度だけ観測する。後方辺がなくても常駐traceを一度実行する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.loop_entry_once` |
@@ -219,6 +219,7 @@
 | FORMAL-INTP-16 | 同一ブロック内の注釈消費とループ入口への復元 | `Tier2.AnnotationCursor.consumed`、`sequential`、`backedge` | 与えられた注釈列と解決済みブロック表について証明成立 |
 | FORMAL-INTP-17 | 分岐先の入口高さからの基点復元 | `Tier2.Branch.restore_base`、`taken` | `resolvedHeight` の下でラベルの基点を復元し、生存語列と結果語列を保存する |
 | FORMAL-INTP-18 | 呼出し元の通常継続先を保存し、直接・間接呼出しから復帰する | `Tier2.GuestCall.return_block_cursor`、`return_via_successor` | Loader が正しく解決した後続ブロックと有効な番号を前提に、復帰後の PC・注釈位置・結果語列が逐次実行と一致する |
+| FORMAL-INTP-19 | `if` の条件消費と両経路の入口 | `Tier2.Branch.if_true_successor`、`if_false_target` | 正しく解決したブロック表と偽側番号を前提に、真側の逐次進入と偽側の静的遷移で条件より下の語列を保存する |
 
 ## 3. テスト検証実績と網羅状況
 

@@ -82,7 +82,7 @@ graph TD
 | 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x36, op, (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | `has_rpn` 廃止 |
 | `block` | `instruction_width` | なし | 固定 1B |
 | `loop` | `instruction_width` | `u16 body_block_index` | 固定 3B |
-| `if` | `instruction_width` | `u16 then_block_index`, `u16 else_block_index` | 固定 5B（`else` 無しは `end` 直後のブロック） |
+| `if` | `instruction_width` | `u16 else_block_index` | 固定 3B。真側は `next_block_index`、偽側は `else` 直後（省略時は `end` 直後）のブロック |
 | `else` | なし | `u16 continuation_block_index` | 固定 2B（対応する `end` 直後のブロック） |
 | `end` | なし | `u16 continuation_block_index` | 固定 2B（関数末尾は `0xFFFF`） |
 | `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |

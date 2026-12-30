@@ -73,7 +73,7 @@ flowchart TD
 | 命令分類 | lower 方針 | 継続・終了動作 |
 | :--- | :--- | :--- |
 | **構文デリミタ**（`block`, `loop`, `else`, `end`） | 機械語を生成しない（0 バイト）。 | Loader の静的メタデータで解決する。 |
-| **条件分岐**（`if`, `br_if`） | 関数内 `if`・`br_if`（`result_words == 0`）は末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
+| **条件分岐**（`if`, `br_if`） | 関数内の `if` と保持語数 0 の `br_if` は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の規則で両出口を解決する。末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。 |
 | **関数呼出し**（`call`, `call_indirect`） | 呼出し命令を未実行の終端として記録する。呼出し前のオペランドを共有スタックへ戻す。 | chain せず、JIT ハンドラへの復帰後に Tier 2 の呼出しハンドラへ末尾継続する。トレースに関数の絶対アドレスを埋め込まない。 |
 | **RPN 注釈式区間**（`local.get` / `*.const` / `0x28..0x3E` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`（`0xFC` のみ固定 2B 直後）のインライン RPN 要素列（`0x00..0x3F`＋継続フラグ `0x40`＋メモリ `0x40`/`0x41`/`0x44`/`0x45`）を直接ステンシルへ lower する。`load`/`store` は既存 `emitMemoryAccessAtOffset` を通じてラップアラウンド安全な境界検査と vMMIO/SHM Runtime API 経路を共有する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。継続フラグ `0x40` 付き終端および `0x45` では後続式へ連続して lower する。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`・メモリ `load`/`store`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |

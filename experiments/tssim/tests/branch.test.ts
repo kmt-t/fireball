@@ -38,6 +38,51 @@ test("TEST-INTP-20/TEST-INTP-21: br retains just the result, and drop/select pre
   }
 });
 
+test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else block", () => {
+  for (const hasElse of [false, true]) {
+    const body = new CodeBuilder().i32Const(40).localGet(0);
+    const ifOffset = body.bytes.length;
+    body.if_().op(OP.NOP);
+    if (hasElse) body.else_();
+    else body.end();
+    const falseOffset = body.bytes.length;
+    if (hasElse) body.i32Const(3).localSet(0).end();
+    body.localGet(0).op(OP.I32_ADD);
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const run = nodeRun(wasm);
+    for (const enableRpn of [false, true]) {
+      const sys = createSystem({ mode: "interpreter", enableRpn });
+      const v = sys.vsoc;
+      const loaded = v.load(wasm);
+      assert.ok(loaded.ok);
+      for (const flag of [0, -1]) {
+        assert.equal(v.prepareExport("run", [flag]), null);
+        const ctx = v.currentExecContext!;
+        const start = ctx.currentFuncBody.startPc;
+        for (let i = 0; i < 2 && ctx.ip < start + ifOffset; i++) assert.equal(v.stepInstruction(), null);
+        assert.equal(ctx.ip, start + ifOffset);
+        const rel = ctx.rel;
+        const next = ctx.current_block!.nextBlockIndex;
+        // The function contains the source, the then arm, then the false destination.
+        assert.equal(next, 1);
+        assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + 3)],
+          [2, 2, 0]);
+        assert.equal(v.stepInstruction(), null);
+        assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
+        assert.equal(ctx.ip, start + (flag ? ifOffset + 2 : falseOffset));
+        // nop consumes no annotation bytes; else and end each consume two.
+        assert.equal(ctx.rel, rel + (flag ? 3 : 5));
+        assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40]);
+        assert.deepEqual(v.resume(), { kind: "returned", values: [run(flag)] });
+      }
+      sys.destroy();
+    }
+  }
+});
+
 // Each block retains a different i64 prefix. The table is deliberately not
 // depth-ordered. The stray i32 creates a one-word overlap on the inner edge.
 const wide = 0x1234_5678_9abc_def0n;

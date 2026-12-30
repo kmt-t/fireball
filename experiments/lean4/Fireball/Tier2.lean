@@ -1429,6 +1429,31 @@ theorem false_fallthrough (blocks : List Block) (record : Option Edge)
       some (.enter ⟨source.nextBlockIndex, pc + width, rel + 4, live⟩) := by
   simp [brIf, current, arrive, successor, head, offset]
 
+-- TEST-INTP-24/25. The loader resolves the false edge at else or end.
+-- Only this index is stored alongside the original instruction width.
+def ifStep (blocks : List Block) (falseIndex : Nat) (s : Cursor) : Option Transfer := do
+  let condition :: live := s.operands | none
+  if condition = 0 then arrive blocks (some falseIndex) live
+  else
+    let source ← blocks[s.blockIndex]?
+    arrive blocks (some source.nextBlockIndex) live
+
+theorem if_true_successor (blocks : List Block) (falseIndex index pc rel width condition : Nat)
+    (live : List Nat) (source next : Block) (nonzero : condition ≠ 0)
+    (current : blocks[index]? = some source)
+    (successor : blocks[source.nextBlockIndex]? = some next)
+    (head : next.headPc = pc + width) (offset : next.entryRel = rel + 3) :
+    ifStep blocks falseIndex ⟨index, pc, rel, condition :: live⟩ =
+      some (.enter ⟨source.nextBlockIndex, pc + width, rel + 3, live⟩) := by
+  simp [ifStep, nonzero, current, arrive, successor, head, offset]
+
+theorem if_false_target (blocks : List Block) (afterElse : Option Nat) (afterEnd index pc rel : Nat)
+    (live : List Nat) (target : Block)
+    (resolved : blocks[afterElse.getD afterEnd]? = some target) :
+    ifStep blocks (afterElse.getD afterEnd) ⟨index, pc, rel, 0 :: live⟩ =
+      some (.enter ⟨afterElse.getD afterEnd, target.headPc, target.entryRel, live⟩) := by
+  simp [ifStep, arrive, resolved]
+
 -- The last three-byte record is the default. Indexing is unsigned, including
 -- the bit patterns for negative i32 values. Only this lookup runs at dispatch.
 def slot (count : Nat) (index : BitVec 32) : Nat :=

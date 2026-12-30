@@ -74,15 +74,14 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 | `chain_words` | `uint8_t` | chain 全体が必要とする最大スタックワード数 |
 | `chain_body_count` | `uint8_t` | root から終端までに含む trace body 数 |
 | `frame_depth` | `uint8_t` | ブロック開始位置の制御フレーム深さ |
-| `exit_kind` | `uint8_t` | trace 終了種別（`0`: normal、`1`: call_cps、`2`: terminator_pending、`3`: branch） |
 | `block_index` | `block_index_t` | Loader の `block_index_t`（`0xFFFF` は無効） |
 | `const_rel_offset` | 符号なし相対オフセット | ヘッダ先頭から trace 定数領域先頭までの相対オフセット |
 
 #### 境界メタデータと Runtime API 記録
 
-- **境界メタデータ（物理サイズは TBD、branch 時は 2 出口分）**: trace 末尾と定数プールの間に `fb_native_jit_trace_exit`（`next_block`・`interpreter_rel` 等を含む）を配置する。詳細は `jit_compiler` を正本とする。
+- **共通出口**　trace 末尾と定数プールの間に単一出口、または条件分岐の 2 出口を置く。`head(block_index)` は次の基本ブロック番号だけを持つ。`opcode(block_index, ip, rel)` は命令を含むブロック番号、次に実行する命令の PC と Interpreter 注釈位置を持つ。両形式のブロック番号は `block_index_t` とする。2 出口は通常側と分岐成立側の `head` に限る。ヘッダに出口種別を重複保持しない。物理配置は対象 ABI で確定する（TBD）。
 - **Runtime API 記録形式**: `u8 slot`, `u8 即値個数`, `u8 即値幅和`, `u32 code_ip_t`, `即値列`, `u32 再開位置`（注釈プールオフセット）の順に並ぶ。終端 API 記録では先頭即値に命令の注釈開始位置、末尾に実行後の再開位置を置く。
-- **チェイン時の制御受け渡し**: 共通 chain dispatcher は連結先の `const_rel_offset` から `rel` を初期化して tail-jump する。未接続時は境界メタデータポインタを `execution_context.rel` に、再開 IP を `execution_context.ip` に設定して `true` で戻る。
+- **チェイン時の制御受け渡し**　接続済みの `head` では target の `const_rel_offset` から定数領域を求め、そこに `rel` を合わせて tail-jump する。通常復帰時は終端 dispatcher だけが選択した出口のポインタを `execution_context.rel` に一時設定して `true` を返す。JIT ハンドラはスタックを復元し、`head` では BasicBlock の先頭 PC と入口注釈位置、`opcode` では出口の PC と注釈位置を使う。
 
 ## 4. 動的モデル
 
@@ -107,7 +106,7 @@ S は構成された常駐枠数、T は [`system_config.md`](docs/components/ti
 ### 委譲シグネチャ
 
 - **JIT trace entry**: `bool (execution_context*, const uint8_t*, uint32_t*, const uint8_t*) noexcept`
-  - `true`: 通常完了（未接続 chain 終端時は `execution_context` に境界メタデータと `body_end_ip` を設定済み）。
+  - `true`: 通常完了（終端 dispatcher が選択した出口を引き渡した状態）。
   - `false`: trap または CPS exit（終了理由は `execution_context` へ記録済み）。
 - **Runtime API**: `bool` を返し、`true` なら後続 JIT operation へ継続し、`false` なら abort slot へ分岐する（`{JIT_RuntimeAPI}`）。 <!-- definition: {JIT_RuntimeAPI} --> Interpreter と JIT の opcode/API テーブルは独立させる。
 
@@ -121,7 +120,7 @@ ABI は標準レイアウト、固定サイズ、固定オフセットを維持�
 <!-- traceability: {CPS_3Args} {JIT_RuntimeAPI} -->
 
 - **退役サイクルへの残留リンク禁止（`retired_cycle_target_has_no_resident_inbound_link`）**: ローテーション等で退役するトレースを標的とする常駐チェインリンクを残さないこと。
-- **4 引数と終端戻り値契約**: JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を共有し、通常完了（`true`）時は境界メタデータと `body_end_ip` を、trap または協調譲歩（`false`）時は終了理由を `execution_context` へ設定すること。Runtime API の `false` 復帰時は後続 JIT 命令へ進まず中断スロットへ分岐すること。
+- **4 引数と終端戻り値契約**: JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を共有し、通常完了（`true`）時は選択した共通出口を、trap または協調譲歩（`false`）時は終了理由を `execution_context` へ設定すること。Runtime API の `false` 復帰時は後続 JIT 命令へ進まず中断スロットへ分岐すること。
 - **ABI レイアウトと事前証明**: 構造体配置、固定サイズ・オフセット契約、および WASM 境界値保存は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連携し、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証と反証可能性

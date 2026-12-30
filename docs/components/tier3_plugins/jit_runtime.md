@@ -54,7 +54,7 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **同期コンパイル**　閾値に達した入口でその基本ブロックだけをコンパイルする。先行または後続の trace が既に常駐していれば、接続条件を満たす出口を新規登録時に接続する。
 - **被チェイン逆引きテーブル**　接続先の各面に `u8` の件数と固定長配列を置く。1 件は bit 7 が出口（0 は通常、1 は分岐）、bit 6..0 が接続元スロット。全常駐枠数は 128 以下とし、各面の上限 `K = FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` は両出口で共有する。同じ接続元から同じ接続先への 2 出口も各 1 件を使う。
 - **登録と変更**　各出口は未接続か、接続先の面にちょうど 1 件登録される。同一接続は何も変更しない。Oldest への新規連結は禁止する。同じ面内の接続先変更は登録を維持する。別の面への変更では先に空きを調べ、満杯なら元の接続を保つ。未接続のままなら既存の Interpreter 復帰経路を使う。空きがあれば旧登録を解除して新しい面の末尾に追加する。新規追加は定数時間、個別解除は最大 K 件を探索し、末尾要素で穴を埋めて件数を減らす。
-- **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
+- **chain メタデータ（`{JIT_LazyChaining}`）**　<!-- definition: {JIT_LazyChaining} --> [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の共通出口のうち `head` だけを接続候補とする。接続先は同じ関数の指定ブロックに対応する常駐 trace とする。共有スタックへの書き戻しが残る出口は未接続とし、復元後に継続する。
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -167,7 +167,7 @@ stateDiagram-v2
 ### 4.3 トレース実行時の境界整合と復帰
 <!-- traceability: {JIT_RuntimeAPI} {DirectBytecodeExecution} {JIT_OldestExecuteOnly} -->
 
-- **分岐と後方辺の扱い（`{TraceTwoExitBranchChain}`）**: <!-- definition: {TraceTwoExitBranchChain} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `next_block` へ直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。復帰後に実行済み命令を再実行しない。
+- **分岐と後方辺の扱い（`{TraceTwoExitBranchChain}`）**: <!-- definition: {TraceTwoExitBranchChain} --> 関数内 `if` と `br_if`（`result_words == 0`）は trace 末尾で分岐判定し 2 出口の `head` を選択し、接続済みなら直接チェインする（関数脱出や `result_words != 0` の `br_if` は未実行終端として Interpreter CPS ハンドラへ渡す）。`br` は trace 内で実行・チェインし、後方 `br` は `loop_jump_count` 閾値（`FB_CONF_INTERPRETER_YIELD_THRESHOLD`）到達時に `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。復帰後に実行済み命令を再実行しない。
 - **後方辺の計数と制御移譲（`{GOTCHA-JITR-08}`）** <!-- definition: {GOTCHA-JITR-08} --> 取得した後方辺は、遷移先の命令を実行する前に一度だけ計数し、閾値に達したら遷移先で停止する。JIT 昇格や常駐 trace への移譲が先に起きると、復帰せずに処理した辺が計数から抜け、次の反復の書込みが yield より先に見える。計数を別の経路へ引き渡す場合も、同じ辺を双方で数えない。
 - **短小ブロック判定（`{GOTCHA-JITR-07}`）**: <!-- definition: {GOTCHA-JITR-07} --> ブロックの足切り判定は後続アドレスとの差分ではなく、自身の命令バイト数（`byte_span`）で行う（後方分岐ブロックの負差分による誤除外を防ぐ）。
 - **関数復帰（`{JitReturnViaRuntimeApi}`）**: <!-- definition: {JitReturnViaRuntimeApi} --> JIT trace は native の `return` を生成せず、Interpreter と同じ Runtime API で関数復帰を実行する。
@@ -190,11 +190,11 @@ flowchart TD
     Target -- "はい" --> Rel["target headerから定数領域先頭を求める"]
     Rel --> Body["target trace bodyへtail-jumpする"]
     Body --> Execute
-    Target -- "いいえ" --> Return["終端dispatcherだけがmetadataをcontext.relへ渡し、body_end_ipをcontext.ipへ設定してtrueを返す"]
+    Target -- "いいえ" --> Return["終端 dispatcher が選択した出口を context.rel に渡して true を返す"]
     Return --> Setup["JIT ハンドラがスタックと注釈位置を復元"]
     Setup --> Terminator{"終端メタデータが示す継続先"}
-    Terminator -- "未実行の終端命令またはブロック途中" --> Handler
-    Terminator -- "新しいブロック先頭" --> Start
+    Terminator -- "opcode" --> Handler
+    Terminator -- "head" --> Start
 ```
 
 ## 5. インターフェース定義
@@ -219,6 +219,7 @@ flowchart TD
 
 - **昇格状態の表現と遷移**　`BlockRef.representable`、`fits_byte`、`distinct` で 1 B の表現範囲と非重複、`BlockRef.dispatch` で Tier 2 の入口選択との一致、`before_threshold`、`at_threshold` で T 回目の結果確定、`threshold_dispatch` で成功時の trace 進入と失敗時の解釈実行、`no_retry`、`failure_stays_disabled`、`resident_stable`、`independent` で再観測と他ブロックへの影響の抑止を確認する。
 - **被チェインの整合性**　出口の符号化が可逆であり、登録後も重複がなく上限以内であること。満杯で新規登録を拒否し、末尾交換で残りのキーを保持し、退役後も順方向の接続と逆引きが一致すること（`Inbound.roundtrip`, `Inbound.register_valid`, `Inbound.full_rejects`, `Inbound.swap_delete`, `Inbound.retire_consistent`）。
+- **継続先の一致**　`TraceExit.linked_unlinked` は選択した `head` と接続先の常駐枠が相互に対応し、スタック書き戻しが済んだ条件で、直接チェインと未接続時の再判定が同じ trace・ブロック・論理 PC・Interpreter 注釈位置・オペランド列・後方辺計数に至ることを示す。Native 実行中の定数領域ポインタはこの注釈位置と区別する。`TraceExit.opcode_once` は未実行命令への復帰先と復元後の語列を示す。接続経路だけが chain hit を計上する（TEST-JITR-150）。
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制**　書込みと実行の排他、空キャッシュ復帰、退役先への残留リンクの排除、配置上界超過後の観測不要状態の維持（`BlockRef.placement_rejected`）と、常駐後に退役した入口の再昇格を確認する。
 - **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。

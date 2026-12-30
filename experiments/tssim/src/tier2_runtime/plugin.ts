@@ -17,7 +17,7 @@ export type PluginAction =
   | { readonly kind: "continue" }
   // An unlinked exit to a new head needs the same selection as a branch.
   // "handled" resumes inside a block, including an unexecuted terminator.
-  | { readonly kind: "block"; readonly nextBlockIndex: number; readonly nextPc: number }
+  | { readonly kind: "block"; readonly nextBlockIndex: number }
   | { readonly kind: "pause"; readonly reason: string }
   | {
       readonly kind: "yield";

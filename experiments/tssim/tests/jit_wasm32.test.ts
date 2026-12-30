@@ -269,6 +269,81 @@ test("TEST-INTP-101: unlinked resident successor runs once before yielding, with
   }
 });
 
+test("TEST-JITC-68: adjacent loop exits use a head followed by an interior opcode", () => {
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn });
+    const loaded = sys.vsoc.load(buildTwoLoopsWasm());
+    assert.ok(loaded.ok && sys.jit?.commonCode);
+    const common = sys.jit.commonCode;
+    const mod = loaded.value;
+    const loops = mod.blocks.filter(b => b.loopEndPc !== 0);
+    const exits = loops.map((loop, slot) => {
+      const trace = compileLoopTrace(mod, loop, slot, 64, 1, common, { enableRpn });
+      assert.ok(trace.ok);
+      return trace.value.exits;
+    });
+    const second = loops[1]!;
+    assert.equal(loops[0]!.loopEndPc + 1, second.headPc);
+    const pc = second.loopEndPc + 1;
+    const inside = mod.blocks.find(b => b.headPc < pc && pc < b.endPc);
+    assert.ok(inside);
+    assert.deepEqual(exits, [
+      { primary: { kind: "head", blockIndex: second.blockIndex } },
+      { primary: { kind: "opcode", blockIndex: inside.blockIndex, pc, rel: second.loopExitRel } },
+    ]);
+    sys.destroy();
+  }
+});
+
+test("TEST-JITR-150: linked and unlinked conditional exits resume at the same cursor", () => {
+  // Keep a live stack word below the condition and both loops.
+  const body = new CodeBuilder().i32Const(42).block().end().localGet(0).i32Const(5).op(OP.I32_GT_S).if_();
+  const arm = (inc: number) => body.loop()
+    .localGet(2).i32Const(inc).op(OP.I32_ADD).localSet(2)
+    .localGet(1).i32Const(1).op(OP.I32_SUB).localTee(1).brIf(0).end();
+  arm(3).else_();
+  arm(7).end().localGet(2).op(OP.I32_ADD);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "go", body: body.bytes }],
+  });
+  const run = (enableRpn: boolean, linked: boolean) => {
+    const sys = createSystem({ mode: "jit", enableRpn, measureInstructions: true,
+      config: { jitMaxInboundChainsPerBank: linked ? 32 : 0, jitHotThreshold: 1, loopBackedgeYieldThreshold: 2 } });
+    const v = sys.vsoc;
+    const loaded = v.load(wasm);
+    assert.ok(loaded.ok && sys.jit);
+    const { stats } = sys.jit;
+    const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+    const snapshots = [];
+    for (const warmup of [true, false]) for (const arg of [0, 7]) {
+      const target = loops[arg > 5 ? 0 : 1]!;
+      const inc = arg > 5 ? 3 : 7;
+      const { chainHits, traceHits } = stats;
+      const stop = v.callExport("go", [arg, 3]);
+      assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
+      const ctx = v.currentExecContext!;
+      const snapshot = {
+        block: ctx.current_block?.blockIndex, pc: ctx.ip, rel: ctx.rel, backedges: ctx.loop_jump_count,
+        operands: Array.from(ctx.operandStackWords.subarray(ctx.current_operand_stack_base, ctx.operand_stack_pointer)),
+        remaining: ctx.readLocalValue(1), sum: ctx.readLocalValue(2),
+      };
+      assert.deepEqual(snapshot, { block: target.blockIndex, pc: target.headPc, rel: target.entryRel,
+        backedges: 0, operands: [42], remaining: 1, sum: 2 * inc });
+      if (!warmup) {
+        assert.equal(stats.chainHits - chainHits, linked ? 1 : 0);
+        assert.equal(stats.traceHits - traceHits, 2);
+        snapshots.push(snapshot);
+      }
+      assert.deepEqual(v.resume(), { kind: "returned", values: [42 + 3 * inc] });
+      assert.equal(stats.traceHits - traceHits, 3);
+    }
+    sys.destroy();
+    return snapshots;
+  };
+  for (const enableRpn of [false, true]) assert.deepEqual(run(enableRpn, true), run(enableRpn, false));
+});
+
 test("TEST-JITR-12 / TEST-JITR-13: adjacent loops link in either promotion order without idle", () => {
   for (const first of [0, 1]) {
     const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
@@ -895,8 +970,8 @@ test("TEST-JITC-72: hand off padded calls at the original PC and configured reco
       const plan = planBasicBlockTrace(mod, source, enableRpn);
       assert.ok(plan);
       const bytes = (indirect ? maxTypes : maxFunctions) === 256 ? 1 : 2;
-      assert.deepEqual([plan.exitKind, plan.pendingPc, plan.pendingRel, plan.pendingBlockIndex],
-        [2, caller.startPc + offset, next.entryRel - bytes, source.blockIndex]);
+      assert.deepEqual(plan.exits, { primary: { kind: "opcode", blockIndex: source.blockIndex,
+        pc: caller.startPc + offset, rel: next.entryRel - bytes } });
       for (let i = 0; i < 6; i++) assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
       assert.ok(jit.stats.traceHits > 0);
     }
@@ -990,10 +1065,8 @@ test("TEST-INTP-106: only block-final end with a successor can chain", () => {
     const entry = (i: number) => mod.blocks[mod.functions[i]!.entryBlockIndex]!;
     const plan = planBasicBlockTrace(mod, entry(0), enableRpn);
     assert.ok(plan);
-    assert.equal(plan.exitKind, 0);
-    assert.equal(plan.exitBlockIndex, entry(0).nextBlockIndex);
-    assert.equal(plan.exitPc, entry(0).endPc);
-    assert.equal(plan.exitRel, mod.blocks[plan.exitBlockIndex]!.entryRel);
+    assert.deepEqual(plan.exits, { primary: { kind: "head", blockIndex: entry(0).nextBlockIndex } });
+    assert.equal(mod.blocks[plan.exits.primary.blockIndex]!.headPc, entry(0).endPc);
     // A later loop gives this block a successor, but skipping to it would lose the store of 42.
     assert.ok(mod.blocks[entry(1).nextBlockIndex]);
     assert.equal(planBasicBlockTrace(mod, entry(1), enableRpn, true), null);
@@ -1040,9 +1113,7 @@ test("TEST-INTP-107: non-loop basic blocks chain 2-exit if/else and br_if traces
   assert.equal(thenBlock.nextBlockIndex, join.blockIndex);
   const plan = planBasicBlockTrace(mod, thenBlock, true);
   assert.ok(plan);
-  assert.equal(plan.exitKind, 0);
-  assert.deepEqual([plan.exitBlockIndex, plan.exitPc, plan.exitRel],
-    [join.blockIndex, join.headPc, join.entryRel]);
+  assert.deepEqual(plan.exits, { primary: { kind: "head", blockIndex: join.blockIndex } });
   for (const x of [1, 10, 2, 12, 3, 20, 4, 30]) {
     const expected = { kind: "returned", values: [x + (x > 5 ? 100 : 20)] };
     assert.deepEqual(interp.vsoc.callExport("branch_fn", [x]), expected);
@@ -1186,9 +1257,9 @@ test("TEST-INTP-83: a loop trace cannot supply the block end for a terminal br_t
     assert.equal(trace.error, "unsupported_opcode");
     const plan = planBasicBlockTrace(mod, block, enableRpn, true);
     assert.ok(plan);
-    assert.equal(plan.exitKind, 2);
-    assert.equal(plan.pendingPc, block.headPc + offset);
-    assert.equal(plan.pendingRel, 2 + (enableRpn ? 4 : 2));
+    assert.ok(plan.exits.primary.kind === "opcode");
+    assert.equal(plan.exits.primary.pc, block.headPc + offset);
+    assert.equal(plan.exits.primary.rel, 2 + (enableRpn ? 4 : 2));
     for (const x of [0, -1, 1, 2]) {
       assert.deepEqual(sys.vsoc.callExport("run", [x]), { kind: "returned", values: [42] });
     }
@@ -1242,7 +1313,7 @@ test("TEST-JITC-79: JIT spills mixed-type args for terminal call/br_table (entry
   const mod = loaded.value;
   const caller = mod.functions[1]!;
   const plan = planBasicBlockTrace(mod, mod.blocks[caller.entryBlockIndex]!, true);
-  assert.ok(plan && plan.exitKind === 2);
+  assert.ok(plan && plan.exits.primary.kind === "opcode");
   assert.equal("spillTypes" in plan, false);
   assert.deepEqual(plan.effect, { required: 0, delta: 6, peak: 6 });
   assert.equal(plan.spillWordCount, 6);
@@ -1916,7 +1987,8 @@ test("TEST-JITC-74: plan high word offsets and execute padded locals within the 
     const plan = planBasicBlockTrace(mod, mod.blocks[0]!, false);
     assert.ok(plan);
     assert.deepEqual(plan.effect, { required: 0, delta: 1, peak: 2 });
-    assert.equal(plan.exitRel, 8 * (2 + 5 + 2) + 2 + 5);
+    assert.ok(plan.exits.primary.kind === "opcode");
+    assert.equal(plan.exits.primary.rel, 8 * (2 + 5 + 2) + 2 + 5);
     for (let i = 0; i < 6; i++) assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
     // 130 i64 locals exceed the fixed common-code pool. The interpreter takes over.
     assert.equal(sys.jit!.stats.traceHits > 0, index === 2);
@@ -2030,8 +2102,8 @@ test("TEST-JITC-78: a fused local add preserves the exit and needs no shared tem
     // Planning uses only width annotations, even for a local access.
     Object.defineProperty(f, "localTypes", { get() { assert.fail("typed backend reached during planning"); } });
     const plan = planBasicBlockTrace(mod, mod.blocks[f.entryBlockIndex]!, enableRpn);
-    assert.ok(plan && plan.exitKind === 2);
-    assert.equal(plan.pendingPc, f.startPc + 7);
+    assert.ok(plan && plan.exits.primary.kind === "opcode");
+    assert.equal(plan.exits.primary.pc, f.startPc + 7);
     assert.deepEqual(plan.effect, { required: 0, delta: 0, peak: enableRpn ? 0 : 2 });
     sys.destroy();
   }
@@ -2184,7 +2256,7 @@ test("TEST-JITR-148: both exits and both nested length prefixes grow at the boun
   const low = compile(0, 2048);
   const high = compile(71, 2048);
   assert.ok(low.ok && high.ok);
-  assert.equal(low.value.exitKind, 3);
+  assert.ok(low.value.exits.taken);
   assert.equal(low.value.apiRecords.length, 2);
   // Two packed indices grow by 2 B each, four slot writes by 1 B each,
   // and the function and Code section lengths each need one more byte.

@@ -387,24 +387,33 @@ export class TraceBuilder {
   }
 }
 
-export type TraceExitKind = 0 | 2 | 3; // 0: normal, 2: terminator_pending, 3: 2-exit branch
+export type HeadExit = { readonly kind: "head"; readonly blockIndex: number };
+type OpcodeExit = { readonly kind: "opcode"; readonly blockIndex: number; readonly pc: number; readonly rel: number };
+export type TraceExit = HeadExit | OpcodeExit;
+
+// Only a pair of block heads can be a conditional chain.
+type TraceExits =
+  | { readonly primary: TraceExit; readonly taken?: never }
+  | { readonly primary: HeadExit; readonly taken: HeadExit };
+
+function head(blockIndex: number): HeadExit {
+  return { kind: "head", blockIndex };
+}
+
+function loopExits(mod: WasmModuleView, block: BasicBlock): TraceExits {
+  const blockIndex = block.loopExitBlockIndex;
+  const pc = block.loopEndPc + 1;
+  return mod.blocks[blockIndex]?.headPc === pc
+    ? { primary: head(blockIndex) }
+    : { primary: { kind: "opcode", blockIndex, pc, rel: block.loopExitRel } };
+}
 
 export interface CompiledTrace {
   readonly kind: "loop" | "block";
-  readonly exitKind: TraceExitKind;
+  readonly exits: TraceExits;
   readonly blockIndex: number;
   readonly loopPc: number; // entry headPc (for loops and basic blocks)
   readonly endPc: number;
-  readonly exitPc: number;
-  readonly exitRel: number;
-  readonly exitBlockIndex: number;
-  readonly exitAtHead: boolean;
-  readonly takenPc: number;
-  readonly takenRel: number;
-  readonly takenBlockIndex: number;
-  readonly pendingPc: number;
-  readonly pendingRel: number;
-  readonly pendingBlockIndex: number;
   readonly funcIndex: number;
   readonly localTypes: readonly ValType[];
   readonly mappedLocals: readonly MappedLocalGlobal[];
@@ -1458,22 +1467,13 @@ export interface CompileTraceOptions {
 
 interface TraceSpecMeta {
   readonly kind: "loop" | "block";
-  readonly exitKind: TraceExitKind;
+  readonly exits: TraceExits;
   readonly blockIndex: number;
   readonly funcIndex: number;
   readonly startRelHint: number;
   readonly startPc: number;
   readonly endPc: number;
   readonly loopPc: number;
-  readonly exitPc: number;
-  readonly exitRel: number;
-  readonly exitBlockIndex: number;
-  readonly takenPc: number;
-  readonly takenRel: number;
-  readonly takenBlockIndex: number;
-  readonly pendingPc: number;
-  readonly pendingRel: number;
-  readonly pendingBlockIndex: number;
   readonly spillTypes: readonly ValType[];
   readonly spillWordCount: number;
 }
@@ -1541,7 +1541,7 @@ function buildTraceArtifact(
   if (!mappedLocals) return err("local_pool_exhausted");
   const maxBodyBytes = options.maxBodyBytes ?? 1536;
   const enableRpn = options.enableRpn ?? true;
-  const twoExits = meta.exitKind === 3;
+  const twoExits = meta.exits.taken !== undefined;
   const codeBytes = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
 
   const measured = preflight(mod, body, meta, codeBytes, enableRpn, maxTraceInstructions);
@@ -1579,12 +1579,8 @@ function buildTraceArtifact(
     }
   }
   return ok({
-    kind: meta.kind, exitKind: meta.exitKind, blockIndex: meta.blockIndex,
-    loopPc: meta.loopPc, endPc: meta.endPc, exitPc: meta.exitPc, exitRel: meta.exitRel, exitBlockIndex: meta.exitBlockIndex,
-    // A loop END may leave the cursor inside a block, even after a direct chain.
-    exitAtHead: meta.exitKind !== 2 && mod.blocks[meta.exitBlockIndex]?.headPc === meta.exitPc,
-    takenPc: meta.takenPc, takenRel: meta.takenRel, takenBlockIndex: meta.takenBlockIndex,
-    pendingPc: meta.pendingPc, pendingRel: meta.pendingRel, pendingBlockIndex: meta.pendingBlockIndex,
+    kind: meta.kind, exits: meta.exits, blockIndex: meta.blockIndex,
+    loopPc: meta.loopPc, endPc: meta.endPc,
     funcIndex: meta.funcIndex, localTypes, mappedLocals, apiRecords: plainRes.value.apiRecords,
     usesMemory: plainRes.value.usesMemory, usesRuntimeApi: plainRes.value.usesRuntimeApi, usesWideGlobals: plainRes.value.usesWideGlobals,
     spillWordCount: meta.spillWordCount, staticInstructions: plainRes.value.staticInstructions,
@@ -1608,28 +1604,16 @@ export function compileLoopTrace(
   if (blockType !== 0x40 && !isValType(blockType)) return err("unsupported_opcode");
   const spillTypes: ValType[] = blockType === 0x40 ? [] : [blockType];
   return buildTraceArtifact(mod, {
-    kind: "loop", exitKind: 0, blockIndex: block.blockIndex, funcIndex: block.funcIndex,
+    kind: "loop", exits: loopExits(mod, block), blockIndex: block.blockIndex, funcIndex: block.funcIndex,
     startRelHint: block.entryRel, startPc: block.headPc, endPc: block.loopEndPc, loopPc: block.headPc,
-    exitPc: block.loopEndPc + 1, exitRel: block.loopExitRel, exitBlockIndex: block.loopExitBlockIndex,
-    takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
-    pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff,
     spillTypes, spillWordCount: spillTypes.length ? valTypeWords(spillTypes[0]!) : 0,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
 
 export interface BasicBlockPlan {
-  readonly exitKind: TraceExitKind;
+  readonly exits: TraceExits;
   readonly bodyStartPc: number;
   readonly bodyEndPc: number;
-  readonly exitPc: number;
-  readonly exitRel: number;
-  readonly exitBlockIndex: number;
-  readonly takenPc: number;
-  readonly takenRel: number;
-  readonly takenBlockIndex: number;
-  readonly pendingPc: number;
-  readonly pendingRel: number;
-  readonly pendingBlockIndex: number;
   readonly effect: StackEffect;
   readonly bodyStartRel: number;
   readonly spillWordCount: number;
@@ -1642,12 +1626,8 @@ function isTerminalCpsOpcode(opcode: number): boolean {
 type ExitPlan = Omit<BasicBlockPlan, "effect" | "bodyStartRel">;
 const NO_SPILL = { spillWordCount: 0 };
 
-function makeStraightExit(bodyStartPc: number, bodyEndPc: number, exitPc: number, exitRel: number, exitBlockIndex: number): ExitPlan {
-  return {
-    exitKind: 0, bodyStartPc, bodyEndPc, exitPc, exitRel, exitBlockIndex,
-    takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
-    pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
-  };
+function makeStraightExit(bodyStartPc: number, bodyEndPc: number, blockIndex: number): ExitPlan {
+  return { bodyStartPc, bodyEndPc, exits: { primary: head(blockIndex) }, ...NO_SPILL };
 }
 
 function makePendingExit(
@@ -1659,9 +1639,8 @@ function makePendingExit(
   bodyEndPc: number,
 ): ExitPlan {
   return {
-    exitKind: 2, bodyStartPc, bodyEndPc, exitPc: ip, exitRel: rel, exitBlockIndex: block.blockIndex,
-    takenPc: 0, takenRel: 0, takenBlockIndex: 0xffff,
-    pendingPc: ip, pendingRel: rel, pendingBlockIndex: block.blockIndex,
+    bodyStartPc, bodyEndPc,
+    exits: { primary: { kind: "opcode", blockIndex: block.blockIndex, pc: ip, rel } },
     spillWordCount: stackWords,
   };
 }
@@ -1675,7 +1654,7 @@ function tryBrExit(
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
   if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
-    return makeStraightExit(bodyStartPc, bodyEndPc, targetBlk.headPc, targetBlk.entryRel, targetIdx);
+    return makeStraightExit(bodyStartPc, bodyEndPc, targetIdx);
   }
   return null;
 }
@@ -1691,10 +1670,8 @@ function tryBrIfExit(
   const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
   if (stackWords === 1 && targetBlk && fallBlock && !isLoop && resultWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
     return {
-      exitKind: 3, bodyStartPc, bodyEndPc,
-      exitPc: fallBlock.headPc, exitRel: fallBlock.entryRel, exitBlockIndex: block.nextBlockIndex,
-      takenPc: targetBlk.headPc, takenRel: targetBlk.entryRel, takenBlockIndex: targetIdx,
-      pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
+      bodyStartPc, bodyEndPc,
+      exits: { primary: head(block.nextBlockIndex), taken: head(targetIdx) }, ...NO_SPILL,
     };
   }
   return makePendingExit(block, ip, rel, stackWords, bodyStartPc, bodyEndPc);
@@ -1713,10 +1690,8 @@ function tryBranchOrIfExit(
     const elseBlock = mod.blocks[elseIdx];
     if (!thenBlock || !elseBlock) return null;
     return {
-      exitKind: 3, bodyStartPc, bodyEndPc,
-      exitPc: elseBlock.headPc, exitRel: elseBlock.entryRel, exitBlockIndex: elseIdx,
-      takenPc: thenBlock.headPc, takenRel: thenBlock.entryRel, takenBlockIndex: thenIdx,
-      pendingPc: 0, pendingRel: 0, pendingBlockIndex: 0xffff, ...NO_SPILL,
+      bodyStartPc, bodyEndPc,
+      exits: { primary: head(elseIdx), taken: head(thenIdx) }, ...NO_SPILL,
     };
   }
   return null;
@@ -1744,9 +1719,9 @@ function tryPlanTerminator(
 /**
  * Analyze whether a non-loop BasicBlock is eligible for JIT compilation:
  * - Supports `entryStackWords >= 0` whenever the block preserves its entry prefix (`relative stack >= 0`).
- * - Supports terminal `call`/`call_indirect`/`return`/`br_table` CPS handoffs (`exitKind = 2`),
+ * - Supports terminal `call`/`call_indirect`/`return`/`br_table` CPS handoffs at the original opcode,
  *   leaving the terminator and its inputs to the interpreter.
- * - Supports 2-exit `if`/`br_if` (`exitKind = 3`, `result_words == 0`).
+ * - Supports 2-exit `if`/`br_if` (`result_words == 0`).
  */
 function finalizeStraightBlockPlan(
   mod: WasmModuleView,
@@ -1758,7 +1733,7 @@ function finalizeStraightBlockPlan(
 ): ExitPlan | null {
   if (emittedCount === 0 || stackWords !== 0 || block.nextBlockIndex === 0xffff) return null;
   const nextBlock = mod.blocks[block.nextBlockIndex];
-  return nextBlock ? makeStraightExit(bodyStartPc, bodyEndPc, nextBlock.headPc, nextBlock.entryRel, block.nextBlockIndex) : null;
+  return nextBlock ? makeStraightExit(bodyStartPc, bodyEndPc, block.nextBlockIndex) : null;
 }
 
 function plainOperand(op: number, pool: Uint8Array, rel: number): number {
@@ -1856,11 +1831,8 @@ export function compileBasicBlockTrace(
   if (!plan) return err("unsupported_opcode");
   if (plan.spillWordCount > MAX_SPILL_WORDS) return err("unsupported_opcode");
   return buildTraceArtifact(mod, {
-    kind: "block", exitKind: plan.exitKind, blockIndex: block.blockIndex, funcIndex: block.funcIndex,
+    kind: "block", exits: plan.exits, blockIndex: block.blockIndex, funcIndex: block.funcIndex,
     startRelHint: plan.bodyStartRel, startPc: plan.bodyStartPc, endPc: plan.bodyEndPc, loopPc: block.headPc,
-    exitPc: plan.exitPc, exitRel: plan.exitRel, exitBlockIndex: plan.exitBlockIndex,
-    takenPc: plan.takenPc, takenRel: plan.takenRel, takenBlockIndex: plan.takenBlockIndex,
-    pendingPc: plan.pendingPc, pendingRel: plan.pendingRel, pendingBlockIndex: plan.pendingBlockIndex,
     spillTypes: [], spillWordCount: plan.spillWordCount,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
@@ -1894,7 +1866,7 @@ export function instantiateCommonBoundTrace(
     envImports.g_dyn_insn = commonCode.dynCounterGlobal;
     envImports.g_chain_hops = commonCode.chainHopsGlobal;
   }
-  if (trace.exitKind === 3) {
+  if (trace.exits.taken !== undefined) {
     envImports.last_branch = commonCode.lastBranchGlobal;
     envImports.taken_slot = commonCode.getAltChainTargetGlobal(slotId);
   }

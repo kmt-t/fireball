@@ -52,6 +52,7 @@ import {
   instantiateCommonBoundTrace,
   planBasicBlockTrace,
   type CompiledTrace,
+  type HeadExit,
 } from "./jit_compiler.ts";
 
 /**
@@ -487,33 +488,29 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     }
   }
 
-  private linkOutbound(trace: CompiledTrace, entry: CachedTraceEntry, mod: WasmModuleView): void {
-    if (trace.exitKind === 2 || trace.spillWordCount > 0) return;
-    const next = mod.blocks[trace.exitBlockIndex];
-    if (next?.funcIndex === trace.funcIndex && this.slotTraces[next.jitCacheReference]?.loopPc === trace.exitPc) {
-      this.cache!.linkChain(entry.slotId, next.jitCacheReference);
-    }
-    if (trace.exitKind !== 3) return;
-    const taken = mod.blocks[trace.takenBlockIndex];
-    if (taken?.funcIndex === trace.funcIndex && this.slotTraces[taken.jitCacheReference]?.loopPc === trace.takenPc) {
-      this.cache!.linkAltChain(entry.slotId, taken.jitCacheReference);
-    }
-  }
-
   private tryLinkTraceNeighbors(mod: WasmModuleView, trace: CompiledTrace, entry: CachedTraceEntry): void {
     const cache = this.cache!;
-    this.linkOutbound(trace, entry, mod);
-    // Inbound links from already-resident traces
+    const { primary, taken } = trace.exits;
+    if (primary.kind === "head" && trace.spillWordCount === 0) {
+      const link = (exit: HeadExit, alt: boolean) => {
+        const target = mod.blocks[exit.blockIndex]!;
+        const slot = target.jitCacheReference;
+        if (target.funcIndex !== trace.funcIndex || this.slotTraces[slot]?.blockIndex !== exit.blockIndex) return;
+        if (alt) cache.linkAltChain(entry.slotId, slot);
+        else cache.linkChain(entry.slotId, slot);
+      };
+      link(primary, false);
+      if (taken) link(taken, true);
+    }
     cache.forEachResident((candidate) => {
       if (candidate.slotId === entry.slotId) return;
-      const prevTrace = this.slotTraces[candidate.slotId];
-      if (!prevTrace || prevTrace.funcIndex !== trace.funcIndex || prevTrace.exitKind === 2 || prevTrace.spillWordCount > 0) return;
-      if (prevTrace.exitBlockIndex === trace.blockIndex && prevTrace.exitPc === trace.loopPc) {
+      const prev = this.slotTraces[candidate.slotId]!;
+      if (prev.funcIndex !== trace.funcIndex || prev.spillWordCount !== 0) return;
+      const exits = prev.exits;
+      if (exits.primary.kind === "head" && exits.primary.blockIndex === trace.blockIndex) {
         cache.linkChain(candidate.slotId, entry.slotId);
       }
-      if (prevTrace.exitKind === 3 && prevTrace.takenBlockIndex === trace.blockIndex && prevTrace.takenPc === trace.loopPc) {
-        cache.linkAltChain(candidate.slotId, entry.slotId);
-      }
+      if (exits.taken?.blockIndex === trace.blockIndex) cache.linkAltChain(candidate.slotId, entry.slotId);
     });
   }
 
@@ -590,13 +587,15 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.activeCtx = null;
     // A backedge always resumes at a head. Tier 2 resolves its entryRel once.
     if (abort !== null) return abort;
+    const { primary, taken } = lastTrace.exits;
+    const exit = taken && this.common!.lastBranchTaken ? taken : primary;
     if (lastTrace.spillWordCount > 0) {
       if (ctx.operand_stack_pointer + lastTrace.spillWordCount > ctx.operand_stack_limit) {
         return {
           kind: "trap",
           trapCode: TRAP_OPERAND_STACK_CAPACITY,
           reason: "operand stack overflow on JIT spill",
-          pc: lastTrace.pendingPc,
+          pc: exit.kind === "opcode" ? exit.pc : ctx.current_module_blocks[exit.blockIndex]!.headPc,
         };
       }
       const common = this.common!;
@@ -604,26 +603,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         ctx.pushWord(Number(common.getSpillGlobal(w).value) >>> 0);
       }
     }
-    if (lastTrace.exitKind === 2) {
-      return {
-        kind: "handled",
-        nextPc: lastTrace.pendingPc,
-        nextRel: lastTrace.pendingRel,
-        nextBlockIndex: lastTrace.pendingBlockIndex,
-      };
-    }
-    if (lastTrace.exitKind === 3 && this.common?.lastBranchTaken) {
-      return { kind: "block", nextPc: lastTrace.takenPc, nextBlockIndex: lastTrace.takenBlockIndex };
-    }
-    if (lastTrace.exitAtHead) {
-      return { kind: "block", nextPc: lastTrace.exitPc, nextBlockIndex: lastTrace.exitBlockIndex };
-    }
-    return {
-      kind: "handled",
-      nextPc: lastTrace.exitPc,
-      nextRel: lastTrace.exitRel,
-      nextBlockIndex: lastTrace.exitBlockIndex,
-    };
+    return exit.kind === "head"
+      ? { kind: "block", nextBlockIndex: exit.blockIndex }
+      : { kind: "handled", nextBlockIndex: exit.blockIndex, nextPc: exit.pc, nextRel: exit.rel };
   }
 
   private executeTrace(ctx: ExecutionContext, startSlot: number, common: CommonCodeRegion): CompiledTrace {

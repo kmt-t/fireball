@@ -1194,6 +1194,66 @@ example : resume (arrive ⟨0, 1, false⟩ ⟨0, 5, 0, [42]⟩ 255).1 [none, som
 
 end Backedge
 
+namespace TraceExit
+
+open Fireball.Tier2.Branch Fireball.Tier2.Continuation
+
+inductive Exit where
+  | head (block : Nat)
+  | opcode (block pc rel : Nat)
+
+/-- Conditional exits have two heads. An opcode cannot be a chain target. -/
+inductive Routes where
+  | single (exit : Exit)
+  | branch (fallthrough taken : Nat)
+
+def choose (taken : Bool) : Routes → Exit
+  | .single e => e
+  | .branch a b => .head (if taken then b else a)
+
+structure Entry where
+  cursor : Cursor
+  action : Action
+  backedges : Nat
+
+/-- Logical interpreter coordinates, not the native constant-pool pointer. -/
+def unlinked (blocks : Nat → Block) (refs : Nat → UInt8) (slots : Nat)
+    (words : List Nat) (count : Nat) : Exit → Entry
+  | .opcode b pc rel => ⟨⟨b, pc, rel, words⟩, select slots .opcode, count⟩
+  | .head b =>
+    let target := blocks b
+    let next : Cursor := ⟨b, target.headPc, target.entryRel, words⟩
+    ⟨next, select slots (traceExit false target next (refs b)), count⟩
+
+/-- Direct dispatch uses the source block of the resident target trace. -/
+def linked (blocks : Nat → Block) (owner : Nat → Nat) (slot : Nat)
+    (words : List Nat) (count : Nat) : Entry :=
+  let b := owner slot
+  ⟨⟨b, (blocks b).headPc, (blocks b).entryRel, words⟩, .trace (UInt8.ofNat slot), count⟩
+
+/-- The link is live, points to the selected head, and has no outstanding
+    spill. Both paths consume the same already-accounted edge. -/
+theorem linked_unlinked (blocks : Nat → Block) (refs : Nat → UInt8) (owner : Nat → Nat)
+    (slots : Nat) (slot : Fin slots) (routes : Routes) (taken : Bool)
+    (words : List Nat) (count : Nat) (cap : slots ≤ 254)
+    (target : choose taken routes = .head (owner slot.val))
+    (live : refs (owner slot.val) = UInt8.ofNat slot.val) :
+    linked blocks owner slot.val words count =
+      unlinked blocks refs slots words count (choose taken routes) := by
+  have fits : slot.val < 256 := by omega
+  have active : slot.val < 254 := by omega
+  rw [target]
+  simp [linked, unlinked, traceExit, select, live, Nat.mod_eq_of_lt fits,
+    Nat.not_le.mpr active, slot.isLt]
+
+theorem opcode_once (blocks : Nat → Block) (refs : Nat → UInt8) (slots b pc rel count : Nat)
+    (prefixWords spill : List Nat) (taken : Bool) :
+    unlinked blocks refs slots (prefixWords ++ spill) count
+        (choose taken (.single (.opcode b pc rel))) =
+      ⟨⟨b, pc, rel, prefixWords ++ spill⟩, .interpret, count⟩ := rfl
+
+end TraceExit
+
 /- TEST-JITR-138. One path starts when the JIT handler calls a trace and
    ends when that call returns. Resumption starts a new path. -/
 namespace TraceHits

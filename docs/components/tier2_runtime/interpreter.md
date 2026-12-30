@@ -307,7 +307,7 @@ flowchart TD
 | :--- | :--- |
 | Runtime API | 命令の状態更新後、通常継続なら `true` を返す。trap、完了、yield、ホスト境界、デバッグ停止は理由を `ctx.runtime_flags` に記録して `false` を返す |
 | Interpreter ハンドラ | `void (execution_context*, const uint8_t* ip, uint32_t* sp, const uint8_t* rel)`。Runtime API が `true` なら更新後の位置を次のハンドラへ末尾呼出しで渡す。`false` なら後続を呼ばず `run_step` に戻る |
-| JIT トレース入口 | `bool` を返す。正常復帰時は未接続チェイン終端のディスパッチャだけが `ctx.rel` に境界メタデータ、`ctx.ip` に `body_end_ip` を設定する。Runtime API stencil は呼出し前に障害位置を記録できる。復帰後の処理は §4.1 に従う |
+| JIT トレース入口 | `bool` を返す。正常復帰時は終端 dispatcher が `ctx.rel` に選択した共通出口のポインタを一時設定する。Runtime API stencil は呼出し前に障害位置を記録できる。復帰後の処理は §4.1 に従う |
 
 **TS 参照実装**　[interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) のハンドラは `interp`、`ctx`、`opcode` を受け取る。`ip`、`operand_stack_pointer`、`rel` は `ctx` に保持する。`null` は更新した状態での継続を表す。`ExecOutcome` を得たらその命令列を終了し、逐次進入処理や後続ハンドラを実行せずに結果を実行ループへ返す。再開は別の継続として扱う。
 
@@ -364,7 +364,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 - **JIT コードとの呼び出し規約整合（`{Interpreter_LazyJITSwitch}`）**: <!-- definition: {Interpreter_LazyJITSwitch} -->
   - 基本ブロック進入処理は [jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の呼出し契約に従って観測、通常実行、常駐トレースへの進入を選ぶ。常駐時は同じ 4 引数の JIT 専用 CPS ハンドラへ末尾継続する。
   - JIT ハンドラは接続時の表と枠番号からヘッダを得て、`rel` を定数プール用に切り替え、共通入口を通常呼出しする。直接チェイン専用入口は使わない。
-  - `true` で戻ったら終端メタデータからスタックと Interpreter の注釈位置を復元する。未実行の終端命令やブロック途中なら該当命令へ、新しいブロックの先頭なら共通の進入処理へ末尾継続する。トレースの呼出しは次の継続へ移る前に完了する。
+  - `true` で戻ったらスタックを復元して選択した共通出口を読む。`opcode` は PC が先頭と一致しても該当命令へ、`head` はブロック番号から先頭 PC と入口注釈位置を得て共通の進入処理へ末尾継続する。トレースの呼出しは次の継続へ移る前に完了する。
   - `false` で戻ったら終端メタデータを読まず、記録済みの終了理由を保って `run_step` へ戻る。
 - **WASM命令とRuntime APIの連携 (`JIT_RuntimeAPI`)**:
   - 各命令のRuntime APIはスタックボトム相対でオペランドとスタック長を更新する。正常時はRuntime APIが更新状態を継続へ渡し、終端時は実行理由をコンテキストへ記録して戻る。

@@ -42,7 +42,7 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 | **操作ステンシル** | 算術、ローカル操作、Runtime API 呼出しをターゲット別 PIC アセンブリで定義する。 | ビルド時に raw binary と再配置メタデータへ変換する（ARMv8-M 物理定義は TBD）。 |
 | **共通コード領域** | 共通 trace 入口と共通 chain dispatcher、および Runtime API 関数テーブルへの借用ポインタを配置する。 | サイズとオフセットは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) と [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。 |
 | **JIT トレースヘッダ (`jit_trace_header`)** | 各常駐 trace 先頭に置く固定長ヘッダ。物理サイズと body 開始位置は対象構成で確定する（TBD）。 | 論理フィールドは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする。 |
-| **境界メタデータ (`jit_trace_boundary_metadata`)** | 未接続 chain 終端から Interpreter へ復帰する際に渡す構造体。物理サイズは TBD。 | `next_block`、終了命令位置、`interpreter_rel_bytes`、`block_index`（u16）、`source_block_index`（u16）、`frame_depth`（u8）、`interpreter_terminator_pending`（u8）を保持する。 |
+| **境界メタデータ** | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の共通出口を計画時に確定し、通常復帰とチェイン接続に共用する。 | 直線後続は `head`、未実行の終端命令は位置にかかわらず `opcode`。ループの `end` 直後は Loader が特定した包含ブロックの先頭に一致するときだけ `head` とし、途中なら `opcode` にする。 |
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -76,7 +76,7 @@ flowchart TD
 | 命令分類 | lower 方針 | 継続・終了動作 |
 | :--- | :--- | :--- |
 | **構文デリミタ**（`block`, `loop`, `else`, `end`） | 機械語を生成しない（0 バイト）。 | Loader の静的メタデータで解決する。 |
-| **条件分岐**（`if`, `br_if`） | 関数内の `if` と保持語数 0 の `br_if` は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の規則で両出口を解決する。末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口時は `exit_kind = 3`（branch）として共通 chain dispatcher で直接 chain し、対象外時は `exit_kind = 2`（terminator_pending）で Interpreter CPS ハンドラへ委譲する。 |
+| **条件分岐**（`if`, `br_if`） | 関数内の `if` と保持語数 0 の `br_if` は [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 の規則で両出口を解決する。末尾で条件判定し、2 出口（`taken`/`fallthrough`）のメタデータを生成する。対象外は直前で終了する。 | 2 出口はともに `head` として接続可能とし、対象外の分岐を未実行で渡す場合は `opcode` で Interpreter CPS ハンドラへ委譲する。 |
 | **無条件分岐**（`br`） | trace 内で静的スタック移しを行う。 | 前方 `br` は遷移先へ chain し、後方 `br` は `loop_jump_count` 閾値未満なら chain、到達時は `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止する（同じ辺をハンドラ側で再計数しない）。 |
 | **関数呼出し**（`call`, `call_indirect`） | 呼出し命令を未実行の終端として記録する。呼出し前のオペランドを共有スタックへ戻す。 | chain せず、JIT ハンドラへの復帰後に Tier 2 の呼出しハンドラへ末尾継続する。トレースに関数の絶対アドレスを埋め込まない。 |
 | **RPN 注釈式区間**（`local.get` / `*.const` / `0x28..0x3E` / `0x45..0xC4` / `0xFC 0..7`） | `has_rpn` 判定なしで `rel`のインライン RPN 要素列（`0x00..0x3F`＋`0x79`＋継続フラグ `0x40`＋積和＋メモリの 3 形式）を直接ステンシルへ lower する。`PUSH_I64_S8` は型追跡とコード生成の両方で即値を 1 バイト消費し、符号拡張した i64 定数を生成する。`load`/`store` は既存 `emitMemoryAccessAtOffset` を通じてラップアラウンド安全な境界検査と vMMIO/SHM Runtime API 経路を共有する。 | 注釈カーソル `rel` をそのまま次項目へ進め、元バイトコード範囲は終端の `u8 code_bytes` で一括スキップする。通常終端は bit 6、終端ストアと積和は bit 0 で後続式への継続を判定する。trap 対象命令（`i32`/`i64` の `div`/`rem`・非飽和 `trunc`・メモリ `load`/`store`）は `u8 ip_delta`（先頭相対バイト差分）から元 PC を復元して Runtime API ステンシル（または対象 trap 経路）へ lower し、trap 時は終端 `local.set`/`local.tee` を実行せず abort 出口へ分岐する。 |
@@ -164,7 +164,7 @@ ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域
 2. **命令変換**　ターゲットの生成形式を選び、§3.3 の資源上界を合計する。容量内の本体区間を先頭の PC・注釈位置から再走査する。RPN は融合したまま、通常命令は命令別または Runtime API ステンシルに変換する。各終端で元命令長を加算し、範囲外の出力を公開しない。計測版を生成する場合も同じ解析結果を使う。
 3. **リンクと再配置**　出力と定数プールを配置し、局所分岐、成功スロット、共通 abort 出口を解決する。完成したトレースだけを Runtime に渡す。論理的な責務の境界は物理パス数を規定しない。
 4. **キャッシュ配置と実行可能化**: `jit_runtime` がヘッダ・body・境界メタデータ・定数プールをコードキャッシュへ配置し、命令キャッシュを同期する。物理的なメモリ保護方式（MPU / W^X 等）は対象構成で確定する（TBD）。
-5. **トレース・チェイニング**: 直線後続の trace が常駐する場合、共通 chain dispatcher が target ヘッダの `const_rel_offset` から `rel` を初期化し、target body へ tail-jumpする（prologue を重複実行しない）。未接続時は境界メタデータと `body_end_ip` を設定して `true` で Interpreter へ戻る。
+5. **トレース・チェイニング**　選択した出口が接続済みなら共通 dispatcher が target の定数領域を設定し、prologue を重複実行せず body に tail-jump する。未接続なら [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の共通出口を引き渡して `true` で戻る。
 
 キャッシュ検索・ホットスポット検出・3面ローテーションの詳細は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) を正本とする。
 
@@ -193,9 +193,9 @@ stateDiagram-v2
     [*] --> Lookup
     Lookup --> Trace: resident trace
     Lookup --> Handler: no resident trace
-    Trace --> Chain: eligible straight-line successor
-    Chain --> Trace: resident target body
-    Chain --> Handler: unlinked, pending opcode or interior
+    Trace --> Chain: select exit
+    Chain --> Trace: linked head
+    Chain --> Handler: opcode
     Chain --> Lookup: unlinked, new block head
     Trace --> Boundary: Runtime API exit, trap, completion
     Handler --> Handler: next opcode
@@ -302,6 +302,6 @@ sequenceDiagram
 ### 8.1 境界値返却とオフセット表現
 <!-- traceability: {JIT_LazyChaining} -->
 
-- **Trace 境界の値返却 (`{TraceExitBoolContract}`)**: <!-- definition: {TraceExitBoolContract} --> WASM 値は共有オペランドスタックに残し、trace entry の `bool` 戻り値は完了種別の通知にのみ用いる。`true` 時は終端 dispatcher が境界メタデータと `body_end_ip` を設定し、`false` 時は `execution_context` の trap/CPS exit 状態に従って Interpreter dispatcher が処理する。
+- **Trace 境界の値返却 (`{TraceExitBoolContract}`)**: <!-- definition: {TraceExitBoolContract} --> WASM 値は共有オペランドスタックに残し、trace entry の `bool` 戻り値は完了種別の通知にのみ用いる。`true` 時は終端 dispatcher が選択した共通出口を引き渡し、`false` 時は `execution_context` の trap/CPS exit 状態に従って Interpreter dispatcher が処理する。
 - **バイト単位オフセット管理**: 生成コードは可変長であるため、キャッシュ内位置は一定アラインメントのシフト圧縮ではなくバイト単位オフセットで保持する（64KB 超の拡張や ARMv8-M の配置方式は TBD）。
 - **同期コンパイル**　呼出し時点と再計数の条件は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) に従う。

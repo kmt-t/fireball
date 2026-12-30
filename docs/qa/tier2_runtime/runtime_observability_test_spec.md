@@ -4,7 +4,7 @@
 
 正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)
 
-イベント記録、転送ABI、安全点配送を対象とする。JIT履歴は対象外とする。
+イベント記録、転送ABI、安全点配送を対象とする。JIT昇格は対象外とする。
 
 ## 2. テストケース一覧
 <!-- traceability: {RuntimeEventSink} {TaskSliceDurationLog} -->
@@ -18,7 +18,7 @@
 | TEST-OBS-05 | export拒否 | 未読イベントあり | 容量不足、未対応major、不正ハンドルを指定する | 状態と必要サイズを返し、読出位置を保存する | 正本のexport契約 |
 | TEST-OBS-06 | 安全点と所有権 | 実行中／停止中 | ホスト呼出し中と復帰後に同じリングの export を要求する | 実行中は未配送分を消費せず拒否し、安全点で一括配送する。バッファを保持せず、ホットパスでホスト側を呼ばない | 正本の配送契約 |
 | TEST-OBS-07 | 無効機能の除去 | Sink有効／無効 | 同時生成・実行し、生成物とROM/RAMを比べる | 無効構成にSink、リング、時計、発行経路を含めない | 正本の構成契約 |
-| TEST-OBS-08 | JIT履歴との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 履歴更新、容量超過、無効化を実行する | JIT 履歴（`{HotspotHistory}`）の操作が `{RuntimeEventSink}` と実行経路を変えず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
+| TEST-OBS-08 | JIT昇格との独立性と単一シンク選択 | Sink（`void` / `EventRingSink` / `GuestProfiler` / 併用）と JIT 拡張の全有効組合せ | 閾値到達、常駐、退役を実行する | 昇格によって `{RuntimeEventSink}` の選択が変わらず、プロファイル単体構成では `EventRingSink` を生成しない | 正本の独立性 |
 | TEST-OBS-09 | 時刻なし構成 | 周波数と時計 ID が 0 | 時刻 123、0、未設定、64 ビットを超える値で、定義済みの 3 ビットの全組合せと予約ビットの有無を試す | ヘッダの時刻情報と全時刻が 0。各レコードは入力の JIT ビットだけを保持する | `{RuntimeEventSink}` |
 | TEST-OBS-10 | 時計構成と時刻欠落 | 時刻なし構成と 144 MHz 構成 | 構成の不整合と範囲外の値を試し、144 MHz のリングに TEST-OBS-09 と同じ入力を直接渡す | 不正な構成は生成時に拒否する。時刻 0 も有効で下位 64 ビットを出力し、未設定時は時刻を補わない。予約ビットは常に 0 | `{RuntimeEventSink}` |
 | TEST-OBS-11 | 欠落件数の飽和 | 容量 2、累積欠落数を上限の 2 件手前に設定 | 1〜5 を順に書き、容量不足での出力拒否、成功、空出力を経て 6〜8 を書き再出力する | 4 の書込みで上限に達し、以後はヘッダと内部値が上限を保持する。成功時の列は順に [4, 5]、空、[7, 8] | `{RuntimeEventSink}` |
@@ -77,4 +77,4 @@ Sinkの有効・無効で戻り値、trap、yield、ゲスト状態を変えな�
 - TEST-OBS-01 の C++ の整列と配置、TEST-OBS-07 の生成コードと ROM/RAM は TS・Lean の検証範囲外とする。
 - 製品の公開 call 境界の構成試験では、内部命令の実行イベントや実行中の export 拒否を判定しない。
 - 構成選択は [`runtime_plugin_architecture_test_spec.md`](docs/qa/tier2_runtime/runtime_plugin_architecture_test_spec.md) を参照する。
-- Profiler集計、JIT履歴、外部ログ形式は各コンポーネントのテスト仕様を参照する。
+- Profiler集計、JIT昇格、外部ログ形式は各コンポーネントのテスト仕様を参照する。

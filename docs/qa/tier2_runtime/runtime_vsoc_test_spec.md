@@ -241,7 +241,7 @@ line/branch coverageは、抜けた経路を探す診断情報として記録す
 | TEST-VSOC-80 | 管理側の再起動とセッションの寿命 | デバッグ実行、VM 1 枠 | タスク登録中と完了後に reset を要求し、次のロード開始時に旧実体を検査 | 拒否時は接続を維持。受理時は旧登録が空になり、旧セッションの W00 は 1 件。新しい接続を使い COOS は稼働を継続 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-81 | 検証済みの起動入力への切替 | 管理側の起動手順が選択するモジュールを変更 | 同じ VM 枠を再利用し、正常な起動と start のトラップを比較 | 旧セッションは両方で切断済み。成功時は新入口だけを登録し、失敗時は候補も破棄して停止 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-VSOC-82 | 復旧後の継続失効 | 別モジュールの呼出し先、または yield 中に配送した vIRQ のハンドラでトラップ | Interpreter・JIT・デバッガ構成でロード直後、復旧前後、正常終了後に再開と単一ステップを要求する | トラップ中は元の障害を返す。停止中は PC、スタック位置、直前の結果、観測件数を保つ。復旧後の新しい入口でグローバル値を読み、それぞれ 0、1 を返す | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
-| TEST-VSOC-21 | LOOP後方分岐しきい値到達でscheduler境界へ復帰 | C++ InterpreterまたはHybrid JIT実行中 | Interpreter設定の回数しきい値まで取得後方辺を実行する | しきい値到達後にC++ dispatchがyield statusを返す。JIT有効時のホットスポット記録とcompile queue処理はInterpreter拡張が境界処理として行い、RuntimeEngineは結果をSystemへ渡す | `{JIT_BackedgeYield}` |
+| TEST-VSOC-21 | LOOP後方分岐しきい値到達でscheduler境界へ復帰 | C++ InterpreterまたはHybrid JIT実行中 | Interpreter設定の回数しきい値まで取得後方辺を実行する | しきい値到達後にC++ dispatchがyield statusを返す。中断中に昇格処理は行わず、RuntimeEngineは結果をSystemへ渡す | `{JIT_BackedgeYield}` |
 | TEST-VSOC-22 | LOOPしきい値到達時にCOOSへ戻る | 同一LOOPの後方分岐を実行するJITトレース | Interpreterの`FB_CONF_INTERPRETER_YIELD_THRESHOLD`へ`loop_jump_count`が達するまで実行する | 後方辺を取った側が共通の回数を一度だけ更新する。しきい値に達した時点で遷移先を保存し、`run_step` が yield を返す。RuntimeEngineは`yield_requested`をSystemへ渡し、`System.run_guest()`は`on_yield()`後にCOOSへ制御を返す。イベント配送はCOOS境界の別処理として行う | TEST-VSOC-10, ``ADR-VSOC-01`` |
 | TEST-VSOC-23 | デバッガとInterpreter拡張の同時接続拒否 | JITネイティブ実行拡張を接続したNativeInterpreter | native dispatch前にDebuggerをattachする | 接続時 `assert` で拒否され、DebuggerとJIT拡張は同じInterpreterに存在しない | `{DebuggerInterpreterComposition}` |
 | TEST-VSOC-24 | アタッチ中のインタープリタ専用実行 | `Interpreter + Debugger` 構成 | デバッガをアタッチして `step()` または `continue` を実行する | PCを保持したままインタープリタだけが実行され、JITの動的切替とキャッシュ操作は発生しない | `{DebuggerInterpreterComposition}` |
@@ -295,12 +295,12 @@ TEST-VSOC-50 は [interpreter_concept.py](docs/components/tier2_runtime/concepts
 | {JIT_BackedgeYield} | Interpreter設定によるLOOP後方分岐yield条件 | Interpreter単独またはHybrid JIT経路 | 分岐回数と実行状態を確認する | 実行contextのLOOP後方分岐数がInterpreter設定のしきい値に達した時だけInterpreterがyield statusをRuntimeEngineへ返す。両経路はInterpreter設定の同じ条件で復帰する | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)、``ADR-VSOC-01`` |
 | {VsocRuntime_Layout} | `execution_context` レイアウトと委譲シグネチャ | WASMスタック初期化 | コンテキスト構成と関数ポインタ型を確認する | `execution_context`はリニアメモリのホスト基点、64bit有効サイズ、ローカル基点、Interpreter注釈プール位置（`rel`）を保持し、値スタックとローカル値領域の基点・現在位置・上限はポインタで保持する（物理サイズ・オフセットはARMv8-MでTBD）。Interpreter handlerと`exec_trace`は4引数`(ctx, ip*, sp*, rel*)`で呼び出し、TOS値を重複して渡さない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`{ExecutionContext_Layout}`, `{EnvironmentPointer}`, `{VsocRuntime_Layout}` |
 
-### idle hookとJIT統合動作
-<!-- traceability: {GLOBAL_IdleDetection} {JIT_ReverseCompilationOrder} {JIT_BackedgeYield} -->
+### JIT 昇格と scheduler の独立性
+<!-- traceability: {GLOBAL_IdleDetection} {JIT_BackedgeYield} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-IDLE-01 | scheduler idle時のJIT候補一括コンパイル | 3関数を登録し、最初の2つをHOTにしてコンパイル待ちへ積む | yield後にSystem schedulerをidleまで実行する | 待ち列が空になり、先に登録した2 traceがLIFO順でコンパイルされ、両ブロックの参照が常駐番号となりtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
+| TEST-IDLE-01 | idle と昇格の独立性 | T 回目の直前まで計数する | scheduler の idle hook を実行してから同じ入口に再進入する | idle では参照値が変わらず、再進入で同期コンパイルして実行する | `runtime_vsoc.md`・`jit_runtime.md` |
 | TEST-TIER-02 | Interpreter warm-up後のJIT trace実行 | 反復するfactorial loopを含むWASM関数 | 関数を実行し、結果、Interpreter/JIT実行数、ループ入口の参照とtrace常駐を確認する | 結果は120、Interpreter stepは3以上、JIT invocationは2となり、ループ入口の参照は常駐番号でtraceが常駐する | `runtime_vsoc.md`・`jit_runtime.md` |
 | TEST-TIER-03 | 前方brの連結と分岐trace間のInterpreter CPS遷移 | 入れ子blockと複数のbranchを持つ関数、事前に常駐させたtrace | Interpreterから関数を実行し、chain有無、結果、JIT invocation、Interpreter stepを確認する | 前方brを持つsource traceは常駐のsuccessorへchainされ、結果は160、JIT invocationは2以上、Interpreter stepは0となる | `runtime_vsoc.md`・`jit_runtime.md` |
 
@@ -411,7 +411,7 @@ clean、barrier、invalidateの手順は外部サービスモックの入力条�
 | `TEST-VSOC-52` | 実host callによる登録・解除の保留、割り込み待機、scheduler配送、System.dispatch_current_interruptでの反映を照合する |
 | `TEST-VSOC-53` | root/category/deviceの順序に加え、固定5ワードの原因レコードを各段で照合する |
 | `TEST-VSOC-55` | 実HAL TimerのpollableとWASI03p poll、実native dispatcherを使う。poll時の登録表・guestメモリ保存と、vIRQ時のHAL処理件数保存を照合する |
-| JITのidle結線 | Systemのscheduler idleからLIFO compile順、キュー空、ブロック参照とcache登録を照合する。コンパイラだけは既知結果を返す境界doubleとする |
+| JITの昇格 | idle 前後の計数値と、閾値到達時の常駐番号・trace 実行を照合する |
 | `TEST-LOG-06` | 実idle hookによる全ログ出力とリング空を照合する |
 | Interpreter/JIT・COOS・Loggingの結合 | 実WASMの全12回の値通知、初期再スケジュールとLOOPしきい値での全handoff、実JIT到達、cache登録、idle後の全6ログを照合する |
 

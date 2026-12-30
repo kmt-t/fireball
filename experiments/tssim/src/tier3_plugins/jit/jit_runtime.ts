@@ -2,7 +2,6 @@ import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
 import type { SystemConfig } from "../../tier1_core/config.ts";
-import { RingBuffer } from "../../tier1_core/containers.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -19,7 +18,6 @@ import type { Result, TaskId } from "../../tier1_core/types.ts";
 import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
   BLOCK_INDEX_NONE,
-  JIT_REF_QUEUED,
   JIT_REF_UNOBSERVED,
   type ExecutionPlugin,
   type PluginAction,
@@ -206,18 +204,6 @@ export interface JitPluginOptions {
   readonly events?: RuntimeEventSink;
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
-  readonly compileMode?: "eager" | "idle";
-}
-
-export interface HistoryAnalysis {
-  readonly topBlockIndex: number;
-  readonly topPc: number;
-  readonly count: number;
-}
-
-interface HistoryEntry {
-  readonly blockIndex: number;
-  readonly pc: number;
 }
 
 type PendingAbort =
@@ -231,10 +217,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private readonly config: SystemConfig;
   private readonly measureInstructions: boolean;
   private readonly enableRpn: boolean;
-  private readonly compileMode: "eager" | "idle";
   private readonly runTrace: TraceRunner;
   private readonly slotTraces: (CompiledTrace | undefined)[];
-  private readonly history: RingBuffer<HistoryEntry>;
   private mod: WasmModuleView | null = null;
   private guestMemory: WebAssembly.Memory | null = null;
   private activeCtx: ExecutionContext | null = null;
@@ -265,8 +249,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.initialRef = this.slotTraces.length + config.jitHotThreshold - 1;
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
-    this.compileMode = options.compileMode ?? "eager";
-    this.history = new RingBuffer<HistoryEntry>(config.jitHistoryCapacity);
     const runner: TraceRunner = this.measureInstructions
       ? (ctx, slot) => this.runInstrumented(ctx, slot)
       : (ctx, slot) => this.runPlain(ctx, slot);
@@ -475,7 +457,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.mod = mod;
     this.guestMemory = memory;
     this.slotTraces.fill(undefined);
-    this.history.clear();
     this.common = new CommonCodeRegion({
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
@@ -489,7 +470,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onAltLink: (src, dst) => this.common?.setAltChainTarget(src, dst),
         onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
-      this.slotTraces.length,
       this.config.jitNumBuffers,
       this.config.jitBankEntryCapacity,
       this.config.jitMaxInboundChainsPerBank,
@@ -541,126 +521,72 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return this.runTrace(ctx, slot);
   }
 
-  /**
-   * Analyze observation history without submitting compile requests.
-   */
-  analyzeHistory(): HistoryAnalysis | null {
-    const mod = this.mod;
-    if (!mod || this.history.isEmpty) return null;
-    const blockCount = Math.max(1, mod.blocks.length);
-    const counts = new Uint16Array(blockCount);
-    let topBlockIndex = -1;
-    let topPc = 0;
-    let topCount = 0;
-    for (let n = this.history.length; n > 0; n -= 1) {
-      const ev = this.history.pop()!;
-      this.history.push(ev);
-      if (ev.blockIndex < 0 || ev.blockIndex >= blockCount) continue;
-      const next = counts[ev.blockIndex]! + 1;
-      counts[ev.blockIndex] = next;
-      const blk = mod.blocks[ev.blockIndex];
-      if (blk && blk.jitCacheReference >= this.slotTraces.length && blk.jitCacheReference !== JIT_REF_UNOBSERVED && next > topCount) {
-        topCount = next;
-        topBlockIndex = ev.blockIndex;
-        topPc = ev.pc;
-      }
-    }
-    return topBlockIndex >= 0 ? { topBlockIndex, topPc, count: topCount } : null;
-  }
-
-  /**
-   * B-37: Compile hot candidates during COOS idle hook.
-   */
-  compileIdle(): number {
-    if (!this.cache || !this.mod) return 0;
-    const before = this.stats.compilations;
-    this.drainCompileQueue();
-    return this.stats.compilations - before;
-  }
-
   onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
-    const cache = this.cache!;
-    if (this.compileMode === "idle") {
-      this.history.push({ blockIndex: block.blockIndex, pc: block.headPc });
-    }
     if (block.jitCacheReference > this.slotTraces.length) {
       block.jitCacheReference -= 1;
       return { kind: "continue" };
     }
-    if (cache.isCompileQueueFull) this.drainCompileQueue();
-    cache.enqueueHot(block.blockIndex);
-    block.jitCacheReference = JIT_REF_QUEUED;
-    if (this.compileMode === "idle") return { kind: "continue" };
-    this.drainCompileQueue();
-    const compiledSlot: number = block.jitCacheReference;
-    return compiledSlot < this.slotTraces.length ? this.runTrace(ctx, compiledSlot) : { kind: "continue" };
+    const slot = this.compileBlock(block);
+    return slot === undefined ? { kind: "continue" } : this.runTrace(ctx, slot);
   }
 
   onTrap(): void {
     // no-op
   }
 
-  private drainCompileQueue(): void {
+  private compileBlock(block: BasicBlock): number | undefined {
     const cache = this.cache!;
     const common = this.common!;
     const mod = this.mod!;
     const mem = this.guestMemory!;
-
-    while (true) {
-      const targetBlockIdx = cache.popCompileRequest();
-      if (targetBlockIdx === undefined) break;
-      const block = mod.blocks[targetBlockIdx];
-      if (!block) continue;
-      if (block.jitCacheReference !== JIT_REF_QUEUED) continue;
-
-      const slotId = cache.peekNextSlot();
-      const opts = {
-        withInstrumentation: this.measureInstructions,
-        maxBodyBytes: this.config.jitMaxBodyBytes,
-        bankBytes: this.config.jitBankSize,
-        enableRpn: this.enableRpn,
-      };
-      let compiled =
-        block.loopEndPc > 0
-          ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
-          : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
-      // B-39/B-40/B-41: If whole-loop compilation fails (call/br_table/nested loop),
-      // compile the loop header's straight prefix up to the boundary.
-      if (!compiled.ok && block.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
-        compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
-      }
-      if (!compiled.ok) {
-        block.jitCacheReference = JIT_REF_UNOBSERVED;
-        this.stats.compileFailures += 1;
-        continue;
-      }
-
-      const trace = compiled.value;
-      const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
-      if (!runFn) {
-        block.jitCacheReference = JIT_REF_UNOBSERVED;
-        this.stats.compileFailures += 1;
-        continue;
-      }
-
-      const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
-        stackWords: trace.spillWordCount,
-        frameDepth: block.entryStackWords,
-      });
-      this.slotTraces[entry.slotId] = trace;
-      block.jitCacheReference = entry.slotId;
-      common.registerSlot(entry.slotId, runFn);
-      this.tryLinkTraceNeighbors(mod, trace, entry);
-
-      this.stats.compilations += 1;
-      this.stats.staticInstructionsTotal += trace.staticInstructions;
-      this.stats.bodyBytesTotal += trace.bodyBytes;
-      this.stats.codeBytesTotal += trace.codeBytes;
-      this.stats.staticApiOpsTotal += trace.apiRecords.length;
-      this.stats.rpnExprsCompiled += trace.rpnExprCount;
-      this.stats.rpnElemsCompiled += trace.rpnElemCount;
-      this.stats.rpnSkippedBytes += trace.rpnSkippedBytes;
+    const slotId = cache.peekNextSlot();
+    const opts = {
+      withInstrumentation: this.measureInstructions,
+      maxBodyBytes: this.config.jitMaxBodyBytes,
+      bankBytes: this.config.jitBankSize,
+      enableRpn: this.enableRpn,
+    };
+    let compiled =
+      block.loopEndPc > 0
+        ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
+        : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
+    // B-39/B-40/B-41: If whole-loop compilation fails (call/br_table/nested loop),
+    // compile the loop header's straight prefix up to the boundary.
+    if (!compiled.ok && block.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
+      compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
     }
+    if (!compiled.ok) {
+      block.jitCacheReference = JIT_REF_UNOBSERVED;
+      this.stats.compileFailures += 1;
+      return undefined;
+    }
+
+    const trace = compiled.value;
+    const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
+    if (!runFn) {
+      block.jitCacheReference = JIT_REF_UNOBSERVED;
+      this.stats.compileFailures += 1;
+      return undefined;
+    }
+
+    const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
+      stackWords: trace.spillWordCount,
+      frameDepth: block.entryStackWords,
+    });
+    this.slotTraces[entry.slotId] = trace;
+    block.jitCacheReference = entry.slotId;
+    common.registerSlot(entry.slotId, runFn);
+    this.tryLinkTraceNeighbors(mod, trace, entry);
+
+    this.stats.compilations += 1;
+    this.stats.staticInstructionsTotal += trace.staticInstructions;
+    this.stats.bodyBytesTotal += trace.bodyBytes;
+    this.stats.codeBytesTotal += trace.codeBytes;
+    this.stats.staticApiOpsTotal += trace.apiRecords.length;
+    this.stats.rpnExprsCompiled += trace.rpnExprCount;
+    this.stats.rpnElemsCompiled += trace.rpnElemCount;
+    this.stats.rpnSkippedBytes += trace.rpnSkippedBytes;
+    return entry.slotId;
   }
 
   private finishExecution(ctx: ExecutionContext, lastTrace: CompiledTrace): PluginAction {
@@ -729,7 +655,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       }
     }
     this.slotTraces.fill(undefined);
-    this.history.clear();
     this.cache = null;
     this.common = null;
     this.activeCtx = null;

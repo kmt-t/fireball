@@ -383,9 +383,9 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 同一コンテキスト内の復帰では、return ハンドラが呼ぶ Runtime API が呼出し元の記述子をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
 - **基本ブロック単位の JIT 昇格**
-  - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の 1 バイト参照を読む。計数中だけ観測入口を呼び、要求中と観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
-  - 履歴とコンパイル要求は Tier 3 が所有する。trace 内部は観測しない。
-  - Interpreter や vSoC は JIT キャッシュ・キューを直接参照しない。
+  - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の 1 バイト参照を読む。計数中だけ観測入口を呼び、観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
+  - Tier 3 が計数し、閾値到達時に同期コンパイルする。trace 内部は観測しない。
+  - Interpreter や vSoC は JIT キャッシュを直接参照しない。
 - **LOOP 後方辺による協調 yield（ADR-INTERP-01、02）**:
   - Interpreter と JIT は同じ実行コンテキストの後方辺回数を更新する。しきい値到達時の停止位置と再開手順は §7.1.3 に従う。
   - 明示的な yield、ホスト境界、trap、トップレベルの完了は、しきい値に達する前でも処理する。`run_step` が返した終了理由を RuntimeEngine が System に伝える。
@@ -597,7 +597,7 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 | コンポーネント | 連携内容 | 参照データ構造 |
 | :--- | :--- | :--- |
 | **WASM Loader** | WASMバイナリの索引情報（関数、命令、即値）の提供 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md#モジュールビューmodule_view) |
-| **JIT Compiler** | ホットスポット情報の共有と実行エンジンの切り替え | `execution_context`, 履歴バッファ |
+| **JIT Compiler** | ホットスポット情報の共有と実行エンジンの切り替え | `execution_context`, `jit_cache_reference` |
 | **Debugger** | インタープリタ実行境界でのブレークポイント判定と実行状態の可視化 | `execution_context` |
 | **vSoC** | 実行制御（step）と協調型マルチタスク（yield）の管理 | `execution_context` |
 | **vSoC** | 選択`0xFC`メモリ命令の境界検査と`memory.copy`同期実行サービス | `memory.copy` / `memory.fill` |
@@ -688,7 +688,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 - **コンテキスト**:
   COOS の協調境界を決める。Interpreter 自身はコルーチンにせず、命令ハンドラと JIT が共通の後方辺回数を使う。
 - **決定事項**:
-  取得されたLOOP後方分岐では、実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。Interpreter は設定したしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。RuntimeEngineはしきい値を保持せず、返されたstatusをSystemへ渡す。接続中のTier 3 JIT拡張はその実行境界で履歴とcache方針を処理し、Systemは協調境界で`co_yield`を発行する。各handler後にvSoC境界へ戻ってcacheを再判定してはならない。
+  取得されたLOOP後方分岐では、実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。Interpreter は設定したしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。RuntimeEngineはしきい値を保持せず、返されたstatusをSystemへ渡す。Systemは協調境界で`co_yield`を発行する。各handler後にvSoC境界へ戻ってcacheを再判定してはならない。
 
 #### ADR-INTERP-02: 再スケジュール世代の観測境界
 

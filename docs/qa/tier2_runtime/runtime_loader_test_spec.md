@@ -154,7 +154,7 @@ lake build Fireball.Loader Fireball.Tier2
 
 - 物理ROM配置・`std::span<const uint8_t>`のメモリレイアウト詳細。
 - `experiments/lean4/` で扱う構文復号・検証規則の形式証明そのもの。
-- `TEST-LOAD-49`..`TEST-LOAD-50`のJIT候補判定と非候補touch/履歴バイパスは、[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) で検証する。
+- `TEST-LOAD-49`..`TEST-LOAD-50`のJIT候補判定と非候補の観測バイパスは、[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) で検証する。
 - 名前・ファイル位置検索の計算量、物理ROMのコピー回数、全WASM命令の完全検証は、上記の局所機能検査では証明しない。
 
 可変LEB128命令の幅は255 byte以下に限る。256 byte以上は`ERR_WASM_UNSUPPORTED_FEATURE`で拒否し、確保領域を巻き戻す。固定幅命令はopcodeから長さを求め、`br_table`はlabel countとtarget列から長さを求める。型解析は関数ごとの最大オペランド高を記録し、i64/f64を2語として数える。 <!-- traceability: {DirectBytecodeExecution} -->

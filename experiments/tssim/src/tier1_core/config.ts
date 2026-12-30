@@ -104,7 +104,6 @@ export interface SystemConfig {
   readonly jitNumBuffers: number;
   readonly jitBankEntryCapacity: number;
   readonly jitMaxInboundChainsPerBank: number;
-  readonly jitHistoryCapacity: number;
   readonly jitMaxBodyBytes: number;
   readonly jitHotThreshold: number;
   readonly maxTraceInstructions: number;
@@ -366,9 +365,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
       cfg.maxBreakpoints * 4;
     const jitExtBytes =
       cfg.jitCacheBytes +
-      cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank) +
-      cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 2 +
-      cfg.jitHistoryCapacity * 8;
+      cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
     assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
     assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
   }
@@ -390,7 +387,6 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
     jitNumBuffers: readInt(raw, "jitNumBuffers", 1),
     jitBankEntryCapacity: readInt(raw, "jitBankEntryCapacity", 1),
     jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
-    jitHistoryCapacity: readInt(raw, "jitHistoryCapacity", 1),
     jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
     jitHotThreshold: readInt(raw, "jitHotThreshold", 1),
     maxTraceInstructions: readInt(raw, "maxTraceInstructions", 1),

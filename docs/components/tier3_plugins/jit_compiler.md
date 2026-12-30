@@ -29,7 +29,7 @@ JIT Compiler は、Tier 2 Interpreter の任意拡張として WASM 命令列を
 <!-- traceability: {JIT_MultiBuffer_Cache} -->
 
 - **[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md)**: C++ のトレース構築と、ビルド済み機械語ステンシルの連結を担当する。
-- **[jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)**: 実行履歴監視、ホットスポット判定、キャッシュ管理・ローテーションを担当する。
+- **[jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)**: ホットスポット判定、キャッシュ管理・ローテーションを担当する。
 
 ## 3. 静的モデル
 
@@ -147,7 +147,7 @@ JIT トレースとインタープリタが共有オペランド領域上で相�
 | **プール上限** | `P` が独立したプール領域を超える | 定数レコード | 本節の資源上界 |
 | **本体バイト上限** | 本体と定数プールの合計上界 `B + P` が `FB_CONF_JIT_MAX_BODY_BYTES`（1536）を超える | 出力バッファ容量 | `system_config.md` |
 
-- 到達不能ブロックは観測されずキューに入らない（`TEST-JITR-106`）。命令が 0 件のブロックもキューに入らず、コンパイラ入口は命令 1 件以上（呼出し終端を除く）を `assert` する（`TEST-JITR-103`）。
+- 到達不能ブロックは観測されずコンパイルされない（`TEST-JITR-106`）。命令が 0 件のブロックも対象から除き、コンパイラ入口は命令 1 件以上（呼出し終端を除く）を `assert` する（`TEST-JITR-103`）。
 
 #### ARMv8-M の物理仕様（TBD）
 ARMv8-M 向け命令ステンシル、ABI、Trace header、共通コード領域と chain dispatcher、メモリ保護方式はすべて TBD とし、未確定項目は [`jit_stencil_catalog.md`](docs/specs/jit_stencil_catalog.md) に集約する。
@@ -178,7 +178,7 @@ flowchart TD
 ```
 
 ### 4.2 状態遷移図
-<!-- traceability: {JIT_LazyChaining} {JIT_ReverseCompilationOrder} {GLOBAL_PeriodicTask} {GLOBAL_IdleDetection} -->
+<!-- traceability: {JIT_LazyChaining} -->
 ```mermaid
 stateDiagram-v2
     state "Block record check and resident slot read" as Lookup
@@ -238,7 +238,7 @@ sequenceDiagram
 | **事後条件** | 対象 ABI に従うコードと境界同期情報を返す。 |
 | **エラー時の挙動** | WASM 検証違反は Loader、ABI 不整合は構成時に検出する。 |
 
-キャッシュ管理・基本ブロックの昇格状態・コンパイル待ち列は JIT 拡張が所有し、C++ コンパイラへ管理 API は公開しない。
+キャッシュ管理・基本ブロックの昇格状態は JIT 拡張が所有し、C++ コンパイラへ管理 API は公開しない。
 
 ### 5.2 URI/IPCインターフェース
 <!-- traceability: {META_ConfigurableSystem} -->
@@ -301,4 +301,4 @@ sequenceDiagram
 
 - **Trace 境界の値返却 (`{TraceExitBoolContract}`)**: <!-- definition: {TraceExitBoolContract} --> WASM 値は共有オペランドスタックに残し、trace entry の `bool` 戻り値は完了種別の通知にのみ用いる。`true` 時は終端 dispatcher が境界メタデータと `body_end_ip` を設定し、`false` 時は `execution_context` の trap/CPS exit 状態に従って Interpreter dispatcher が処理する。
 - **バイト単位オフセット管理**: 生成コードは可変長であるため、キャッシュ内位置は一定アラインメントのシフト圧縮ではなくバイト単位オフセットで保持する（64KB 超の拡張や ARMv8-M の配置方式は TBD）。
-- **重複要求の抑止**: 同一 PC のコンパイル要求は固定キューへ二重登録しない。キュー管理・置換・回復方策は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) に従う。
+- **同期コンパイル**　呼出し時点と再計数の条件は [`jit_runtime.md`](docs/components/tier3_plugins/jit_runtime.md) に従う。

@@ -36,8 +36,8 @@ System と Runtime の責務は次のように分離する。
 - **静的 weave**: `runtime_composer` が有効なアスペクトだけを `runtime_harness` へ合成する。無効なアスペクトの状態、フック、WIT 境界、翻訳単位は合成結果に含めない。
 - **`runtime_context`**: 一ゲストに専有される可変状態である。実行コンテキスト、メモリ境界、トラップ、停止理由、観測統計の所有権を保持する。
 - **`execution_strategy`**: WASM命令を実行する必須のTier 2 Interpreterである。
-- **`interpreter_execution_plugin`**: Interpreter構成時に任意接続する汎用ネイティブ実行拡張の契約である。Tier 3 JITはこの契約を実装し、ホットスポット履歴、コードキャッシュ、トレース検索、コンパイル待ち列、コンパイラを所有する。トレースentryの呼出しと実行状態の更新はInterpreter の JIT ハンドラが行う。
-- **`runtime_event_sink`**: 意味上の Runtime 境界イベントを配送する単一の型付きポートである（正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）。具象シンクとして停止点バッチ用 `EventRingSink`、関数入退出ログ変換用の `GuestProfiler`（Tier 3）、または両者の静的ファンアウトを選べる。ホットスポット履歴は受けない。
+- **`interpreter_execution_plugin`**: Interpreter構成時に任意接続する汎用ネイティブ実行拡張の契約である。Tier 3 JITはこの契約を実装し、昇格状態、コードキャッシュ、トレース検索、コンパイラを所有する。トレースentryの呼出しと実行状態の更新はInterpreter の JIT ハンドラが行う。
+- **`runtime_event_sink`**: 意味上の Runtime 境界イベントを配送する単一の型付きポートである（正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）。具象シンクとして停止点バッチ用 `EventRingSink`、関数入退出ログ変換用の `GuestProfiler`（Tier 3）、または両者の静的ファンアウトを選べる。昇格状態は受けない。
 - **`debugger_plugin`**: 停止、再開、ブレークポイント、レジスタ・メモリ観測を担当する契約である。実行状態を変更できる唯一の補助プラグインとする。
 - **`profiler_plugin`**: `runtime_event_sink` の具象実装として関数入退出を固定辞書ログへ変換する Tier 3 プラグインである。デバイス上でコールグラフや時間統計を集計せず、実行状態を変更しない（集計器はホスト専用）。
 - **`wasi_plugin`**: ゲストの WASI 呼出をホスト契約へ変換する契約である。WASI ABI の具体的な実装方式は Tier 3 が選択する。
@@ -107,6 +107,9 @@ sequenceDiagram
         R->>O: module_loadedを記録
     end
     R->>E: 次のscheduler境界まで進める
+    opt JIT 拡張有効かつ計数中の基本ブロック
+        E->>J: 進入を計数し、閾値到達時に同期コンパイル
+    end
     E-->>R: yield、trap、完了
     opt 観測有効
         R->>O: Runtimeイベントを記録
@@ -117,15 +120,12 @@ sequenceDiagram
             O->>P: 境界イベントを直接集計
         end
     end
-    opt JIT 拡張有効かつ履歴あり
-        E->>J: 終了境界で拡張内部の履歴を分析
-    end
 ```
 
 ### 4.2 実行境界の進行
 Interpreterは呼出し状態を作り、CPS ハンドラを完了、trap、またはyield境界まで進める。接続済みのネイティブ実行拡張はブロック進入処理から利用する。
 
-RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystemへ返す。JITの候補判定、trace検索、compile queue処理はInterpreter拡張の責務である。trace entryの呼出しとbody実行はInterpreter の JIT ハンドラの責務である。
+RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystemへ返す。JITの候補判定、trace検索、同期コンパイルはInterpreter拡張の責務である。trace entryの呼出しとbody実行はInterpreter の JIT ハンドラの責務である。
 
 ### 4.3 プラグインの置換規則
 - 置換単位はスロット単位とする。一つの Tier 3 実装が別スロットの内部状態を兼務してはならない。
@@ -133,9 +133,9 @@ RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystem�
 - C++ の `RuntimeComposer` は静的 DI で選択済みの具体型をテンプレートまたは生成済みハーネスへ結線する。実行ホットパスに構成判定を置かず、選択条件は `if constexpr` で特殊化する。
 - JIT 有効時はInterpreter構成に単一のネイティブ実行拡張を結線する。キャッシュ検索方針とコンパイラ選択はTier 3拡張内部に置き、RuntimeへJIT管理スロットを追加しない。
 - 無効なアスペクトに対応する `constexpr` 条件は偽でなければならない。このとき、イベントペイロード計算、フック呼出し、Null 判定、状態領域を翻訳単位へ生成してはならない。
-- JIT拡張はInterpreterから見た単一プラグイン境界とする。コンパイラはその内部実装であり、別スロットやC++ Runtime操作APIを増やさない。trace未常駐またはコンパイル対象外のBasicBlockは、対応する命令ハンドラへ末尾継続する。JIT無効構成には代替Nullオブジェクトを置かない。
+- JIT拡張はInterpreterから見た単一プラグイン境界とする。コンパイラはその内部実装であり、別スロットやC++ Runtime操作APIを増やさない。入口での判定と同期コンパイルを経ても trace がない BasicBlock は、対応する命令ハンドラへ末尾継続する。JIT無効構成には代替Nullオブジェクトを置かない。
 - `EventRingSink` は C++ Runtime 内で固定長レコードを記録し、C++ 実行中にホスト callback を呼び出さない。ホスト Adapter は停止点でバッチを変換して診断ツール等へ渡す。`GuestProfiler` 単独構成は `EventRingSink` を経由せず `LoggerPort` へ直接書く。
-- Runtime Event Sinkは意味上のイベントだけを記録し、基本ブロック履歴を受けない。JIT履歴はTier 3 JIT拡張が内部状態として所有する。
+- Runtime Event Sinkは意味上のイベントだけを記録する。Tier 3 JIT拡張が基本ブロックの昇格を管理する。
 - Profiler から Runtime の実行メソッドを呼び出してはならない。
 - Debugger の停止・再開・メモリ書込みは `ExecutionControl` 契約を使う。Profiler の観測契約へ書込み操作を追加してはならない。
 - WASI のホスト呼出は `HostCallBoundary` を通す。製品ターゲットのWASI実装はこの境界の下位プラットフォーム実装を選択し、uvwasiはホスト上の評価構成だけで使用する。Runtimeはuvwasiを直接参照しない。

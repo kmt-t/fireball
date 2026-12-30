@@ -639,7 +639,6 @@ inductive State (slots threshold : Nat) where
   | resident (slot : Fin slots)
   | counting (remainingMinusOne : Fin threshold)
   | disabled
-  | queued
 
 variable {s t : Nat}
 
@@ -647,7 +646,6 @@ def encode : State s t → Nat
   | .resident slot => slot.val
   | .counting n => s + n.val
   | .disabled => 254
-  | .queued => 255
 
 theorem fits_byte (h : fits s t) (x : State s t) : encode x < 256 := by
   unfold fits at h
@@ -659,7 +657,7 @@ theorem dispatch (h : fits s t) (x : State s t) :
       match x with
       | .resident slot => Action.trace (UInt8.ofNat slot.val)
       | .counting _ => Action.observe
-      | .disabled | .queued => Action.interpret := by
+      | .disabled => Action.interpret := by
   have lim := fits_byte h x
   have exactByte : (UInt8.ofNat (encode x)).toNat = encode x := by
     simp [Nat.mod_eq_of_lt lim]
@@ -674,7 +672,6 @@ theorem dispatch (h : fits s t) (x : State s t) :
     have noSlot : ¬ s + n.val < s := by omega
     simp [encode, active, noSlot]
   | disabled => rfl
-  | queued => rfl
 
 theorem distinct (h : fits s t) (x y : State s t) (eq : encode x = encode y) : x = y := by
   unfold fits at h
@@ -685,17 +682,23 @@ def initial (slots threshold : Nat) := slots + threshold - 1
 theorem representable (positive : 0 < t) :
     initial s t < 254 ↔ fits s t := by unfold initial fits; omega
 
-/-- Only countdown bytes are observed. A queue drain, not another visit,
-    publishes the compiled slot or disables the block. -/
-def visit (slots ref : Nat) : Nat :=
-  if ref < slots ∨ 254 ≤ ref then ref else if ref = slots then 255 else ref - 1
+/-- The compiler returns a resident slot or fails synchronously. -/
+def publish (result : Option (Fin s)) : Nat :=
+  match result with
+  | some slot => slot.val
+  | none => 254
 
-def visits (slots start : Nat) : Nat → Nat
+def visit (result : Option (Fin s)) (ref : Nat) : Nat :=
+  if ref < s ∨ 254 ≤ ref then ref else if ref = s then publish result else ref - 1
+
+def visits (result : Option (Fin s)) (start : Nat) : Nat → Nat
   | 0 => start
-  | n + 1 => visit slots (visits slots start n)
+  | n + 1 => visit result (visits result start n)
+
+variable (result : Option (Fin s))
 
 theorem before_threshold (h : fits s t) (n : Nat) (lt : n < t) :
-    visits s (initial s t) n = s + t - 1 - n := by
+    visits result (initial s t) n = s + t - 1 - n := by
   unfold fits at h
   induction n with
   | zero => simp [visits, initial]
@@ -704,18 +707,34 @@ theorem before_threshold (h : fits s t) (n : Nat) (lt : n < t) :
     unfold visit
     split <;> first | omega | split <;> omega
 
-theorem at_threshold (h : fits s t) : visits s (initial s t) t = 255 := by
+theorem at_threshold (h : fits s t) : visits result (initial s t) t = publish result := by
   have pos := h.1
   have cap := h.2
   obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt pos)
-  rw [visits, before_threshold h n (by omega)]
+  rw [visits, before_threshold result h n (by omega)]
   unfold visit
   split <;> first | omega | split <;> omega
 
-theorem pending_once (s : Nat) : visit s 255 = 255 := by simp [visit]
-theorem failure_stays_disabled (s : Nat) : visit s 254 = 254 := by simp [visit]
-theorem resident_stable (slot : Fin s) : visit s slot.val = slot.val := by
+open Fireball.Tier2.Continuation in
+theorem threshold_dispatch (h : fits s t) :
+    select s (.head (UInt8.ofNat (visits result (initial s t) t))) =
+      match result with
+      | some slot => Action.trace (UInt8.ofNat slot.val)
+      | none => Action.interpret := by
+  rw [at_threshold result h]
+  cases result with
+  | some slot => exact dispatch h (.resident slot)
+  | none => exact dispatch h .disabled
+
+theorem failure_stays_disabled : visit result 254 = 254 := by simp [visit]
+theorem resident_stable (slot : Fin s) : visit result slot.val = slot.val := by
   simp [visit, slot.isLt]
+
+theorem no_retry (next : Option (Fin s)) :
+    visit next (publish result) = publish result := by
+  cases result with
+  | some slot => exact resident_stable next slot
+  | none => exact failure_stays_disabled next
 
 /-- Only the selected BasicBlock is written, including on eviction. -/
 def write (refs : Nat → Nat) (block value i : Nat) :=

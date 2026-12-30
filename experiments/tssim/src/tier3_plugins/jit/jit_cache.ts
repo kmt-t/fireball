@@ -11,7 +11,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
  * - ThreeBankCodeCache (ZERO Map/Set): 3 rotating banks (Active/Warm/Oldest),
  *   headPc-sorted bank arrays + total index, Oldest execute-only ({JIT_OldestExecuteOnly}),
- *   per-bank inbound arrays ({GOTCHA-JITR-03}), and Uint16Array LIFO compile queue.
+ *   per-bank inbound arrays ({GOTCHA-JITR-03}).
  */
 export const MAX_RESIDENT_SLOTS = JIT_DISPATCH_SLOTS; // FB_CONF_JIT_NUM_BUFFERS (3) * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (24)
 export const EXIT_SLOT = MAX_RESIDENT_SLOTS; // 72: dedicated exit_stub slot
@@ -331,8 +331,6 @@ export class ThreeBankCodeCache {
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
   private readonly allSortedSlots: Uint8Array;
   private residentCountValue = 0;
-  private readonly compileQueue: Uint16Array;
-  private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
   private readonly hooks: CacheHooks;
   private activeBankIdx = 0;
@@ -346,7 +344,6 @@ export class ThreeBankCodeCache {
   constructor(
     bankCapacityBytes: number,
     hooks: CacheHooks = {},
-    compileQueueCapacity = MAX_RESIDENT_SLOTS,
     numBuffers = 3,
     bankEntryCapacity = 24,
     maxInboundChainsPerBank = 32,
@@ -364,7 +361,6 @@ export class ThreeBankCodeCache {
     }));
     this.allSortedSlots = new Uint8Array(slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
-    this.compileQueue = new Uint16Array(compileQueueCapacity);
     this.hooks = hooks;
   }
 
@@ -418,21 +414,6 @@ export class ThreeBankCodeCache {
       }
       idx += 1;
     }
-  }
-
-  get isCompileQueueFull(): boolean {
-    return this.compileQueueLen >= this.compileQueue.length;
-  }
-
-  enqueueHot(blockIndex: number): void {
-    if (this.isCompileQueueFull) throw new Error("JIT queue must be drained before enqueue");
-    this.compileQueue[this.compileQueueLen++] = blockIndex;
-  }
-
-  popCompileRequest(): number | undefined {
-    if (this.compileQueueLen === 0) return undefined;
-    this.compileQueueLen -= 1;
-    return this.compileQueue[this.compileQueueLen];
   }
 
   getEntryByPc(pc: number): CachedTraceEntry | undefined {

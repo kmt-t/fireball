@@ -130,8 +130,6 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   assert.equal(cfg.jitNumBuffers * (1 + cfg.jitMaxInboundChainsPerBank), 99);
   const jitExtBytes =
     cfg.jitCacheBytes +
-    cfg.jitNumBuffers * (1 + cfg.jitMaxInboundChainsPerBank) +
-    cfg.jitNumBuffers * cfg.jitBankEntryCapacity * 2 +
-    cfg.jitHistoryCapacity * 8;
+    cfg.jitNumBuffers * (1 + cfg.jitMaxInboundChainsPerBank);
   assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
 });

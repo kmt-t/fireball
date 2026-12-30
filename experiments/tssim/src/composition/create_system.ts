@@ -75,7 +75,6 @@ export interface CreateSystemOptions {
   readonly logger?: LoggerPort;
   readonly printkSink?: FullPrintkSink;
   readonly clock?: () => bigint;
-  readonly jitCompileMode?: "eager" | "idle";
   readonly services?: readonly ServiceLoadDescriptor[];
   readonly measureInstructions?: boolean;
   readonly enableRpn?: boolean;
@@ -204,7 +203,6 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
       events: ringSink ?? undefined,
       measureInstructions: options.measureInstructions,
       enableRpn: options.enableRpn ?? true,
-      compileMode: options.jitCompileMode ?? "eager",
     });
     plugin = jit;
   } else if (config.features.enableDebugger) {
@@ -537,7 +535,6 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   if (config.features.enableJit) {
     const jitRegion = memory.acquireJitCache();
     if (jitRegion.ok) cleanups.push(() => memory.releaseJitCache());
-    coos.onIdle(() => { current.jit?.compileIdle(); });
   }
   current = createRuntime(env, events, requestGuestExit);
   cleanups.push(retireRuntime);

@@ -95,9 +95,8 @@ Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロ�
 | `0 ≤ ref < S` | 常駐スロット番号 | `code_base + trace_offsets[ref]` の trace を実行する |
 | `S ≤ ref < S + T` | 昇格まで残り `ref − S + 1` 回 | 観測入口を呼ぶ。判定点 1 回につき 1 回だけ計数する |
 | `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED`（`0xFE`） | trace なし（観測不要・既定値） | JIT 拡張を呼ばず Interpreter を継続する |
-| `FB_NATIVE_JIT_QUEUED`（`0xFF`） | コンパイル要求中 | JIT 拡張を呼ばず Interpreter を継続する |
 
-S は構成された常駐枠数、T は [`system_config.md`](docs/components/tier1_core/system_config.md) の `FB_CONF_JIT_HOT_THRESHOLD`。S + T + 2 ≤ 256 を構成時に保証する。`S + T` から `0xFD` までの未使用値は生成しない。Native の S は構成定数とする。Loader は `0xFE` で初期化し、Tier 3 が適格なブロックだけを `S + T − 1` に設定する。TS の既定構成では S = 72、T = 2 で、初期値は 73。
+S は構成された常駐枠数、T は [`system_config.md`](docs/components/tier1_core/system_config.md) の `FB_CONF_JIT_HOT_THRESHOLD`。観測不要の `0xFE` と未使用の `0xFF` を除き、S + T + 2 ≤ 256 を構成時に保証する。`S + T` から `0xFD` までの未使用値は生成しない。Native の S は構成定数とする。Loader は `0xFE` で初期化し、Tier 3 が適格なブロックだけを `S + T − 1` に設定する。TS の既定構成では S = 72、T = 2 で、初期値は 73。
 
 - **Provider 接続契約**: `trace_entry_address`、`code_base`、`trace_offsets` は接続時に一度だけ設定し、実行中に変更しない。観測コールバックの戻り値（`0` または `1`）および境界処理コールバックの戻り値（`1`）に違反した場合は、呼出し直後で即座に `assert` 停止する。
 - **状態とレイアウトの非重複**: `execution_context`・CallFrame・CallStack・値スタックの配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする。境界を跨ぐデータ参照には標準レイアウト構造体のみを用い、`std::vector` や仮想関数・例外を含めない（`{META_NoStdVector}`）。

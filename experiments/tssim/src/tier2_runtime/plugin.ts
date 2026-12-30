@@ -6,12 +6,11 @@ import type { BasicBlock, WasmModuleView } from "./wasm/module.ts";
  * - Loader initializes BasicBlock.jitCacheReference to 0xFE (UNOBSERVED).
  * - `attachModule` runs ONCE at load time (never in hot dispatch).
  * - At block transitions, Interpreter reads the 1-byte `jitCacheReference` directly:
- *     [0,S) resident slot, [S,S+T) countdown, 0xFE disabled, 0xFF queued.
- *     S = configured slots, T = hot threshold. Disabled and queued skip the plugin.
+ *     [0,S) resident slot, [S,S+T) countdown, 0xFE disabled.
+ *     S = configured slots, T = hot threshold. Disabled blocks skip the plugin.
  * - `beforeInstruction` is optional and installed ONLY in debug composition.
  */
 export const JIT_REF_UNOBSERVED = 0xfe;
-export const JIT_REF_QUEUED = 0xff;
 export const BLOCK_INDEX_NONE = 0xffff;
 
 export type PluginAction =

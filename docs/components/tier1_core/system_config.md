@@ -113,7 +113,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 
 #### 3.3.4 vSoC / vMMIO（および任意の JIT 拡張定数）
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {vMMIO_Isolation} {META_ConfigurableSystem} {META_RestrictedPhysicalAccess} {META_FlatMapIndexed} {GLOBAL_StaticScalability} -->
-非 JIT コア構成では vSoC / vMMIO および `FB_CONF_INTERPRETER_YIELD_THRESHOLD` のみを使用し、`FB_CONF_JIT_*` は Tier 3 JIT プラグインを結線する拡張構成でのみ参照する。
+非 JIT コア構成では vSoC / vMMIO および `FB_CONF_INTERPRETER_YIELD_THRESHOLD` のみを使用し、`FB_CONF_JIT_*` は Tier 3 JIT プラグインを結線する拡張構成でのみ参照する。参照実装は実行モードを反映してから構成を検査する。非 JIT では JIT 固有値の省略を許し、検査と予約を行わない。JIT 有効時は全項目を要求する。`embedded-default` では [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 に従い、コア静的予約または物理 RAM の既知分が上限を超えれば構成を拒否する。構成の受理だけでは実機への適合は確定しない。
 
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |

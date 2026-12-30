@@ -41,6 +41,7 @@ export type PluginAction =
 export type DebugAction = Extract<PluginAction, { kind: "continue" | "pause" | "handled" }>;
 
 export interface ExecutionPlugin {
+  readonly jitSlots?: number;
   attachModule?(mod: WasmModuleView, memory: WebAssembly.Memory): void;
   beforeInstruction?(ctx: ExecutionContext): DebugAction;
   onEnterTrace?(ctx: ExecutionContext, slot: number): PluginAction;

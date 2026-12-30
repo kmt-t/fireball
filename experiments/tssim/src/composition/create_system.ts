@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { LoanIds } from "../tier1_core/loan_ids.ts";
-import { planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, validateSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
+import { planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
@@ -116,22 +116,23 @@ export interface SystemHandle {
 }
 
 function buildSystemConfig(options: CreateSystemOptions): SystemConfig {
-  const baseConfig = loadSystemConfig(options.configPath);
-  const features = options.config?.features ?? baseConfig.features;
-  const modeOverride = options.mode;
-  const mergedFeatures =
-    modeOverride === undefined
-      ? features
-      : {
-          ...features,
-          enableJit: modeOverride === "jit",
-          enableDebugger: modeOverride === "debug",
-        };
-  return validateSystemConfig({
-    ...baseConfig,
-    ...options.config,
-    reservedChannels: Object.freeze([...(options.config?.reservedChannels ?? baseConfig.reservedChannels)]),
-    features: mergedFeatures,
+  return loadSystemConfig(options.configPath, baseConfig => {
+    const features = options.config?.features ?? baseConfig.features;
+    const modeOverride = options.mode;
+    const mergedFeatures =
+      modeOverride === undefined
+        ? features
+        : {
+            ...features,
+            enableJit: modeOverride === "jit",
+            enableDebugger: modeOverride === "debug",
+          };
+    return {
+      ...baseConfig,
+      ...options.config,
+      reservedChannels: Object.freeze([...(options.config?.reservedChannels ?? baseConfig.reservedChannels)]),
+      features: mergedFeatures,
+    };
   });
 }
 

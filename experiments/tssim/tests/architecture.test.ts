@@ -94,8 +94,8 @@ test("Fixed-capacity discipline: zero Map/Set in tssim src/", () => {
   assert.deepEqual(hits, [], `Dynamic Map/Set forbidden per fixed-capacity specs:\n${hits.join("\n")}`);
 });
 
-test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static / 32KB RAM limits", async () => {
-  const { DEFAULT_SYSTEM_CONFIG: cfg, planVmmio } = await import("../src/tier1_core/config.ts");
+test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak", async () => {
+  const { DEFAULT_SYSTEM_CONFIG: cfg, planVmmio, estimateRam } = await import("../src/tier1_core/config.ts");
   assert.equal(cfg.operandStackWords * 4, 512); // FB_CONF_INTERP_OPSTACK_SIZE
   assert.equal(cfg.localStackWords * 4, 512); // FB_CONF_INTERP_LOCALSTACK_SIZE
   assert.equal(cfg.maxCallDepth, 32); // FB_CONF_MAX_NESTING_DEPTH
@@ -104,7 +104,6 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
   assert.equal(cfg.maxBreakpoints, 8); // FB_CONF_DEBUG_MAX_BREAKPOINTS
   assert.equal(cfg.jitCacheBytes, 8192); // FB_CONF_JIT_CACHE_SIZE
   assert.equal(cfg.jitCommonCodeBytes, 2048); // FB_CONF_JIT_COMMON_CODE_SIZE
-  assert.equal(cfg.jitNumBuffers * cfg.jitBankEntryCapacity, 72); // FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY
 
   const nonJitStaticBytes =
     428 + // SHM offsets, nine nodes and four binding indices (RamBudget.offset_budget)
@@ -127,9 +126,34 @@ test("Strict memory budget: DEFAULT_SYSTEM_CONFIG honors FB_CONF_* 21KB static /
     cfg.maxBreakpoints * 4;
   assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
 
-  assert.equal(cfg.jitNumBuffers * (1 + cfg.jitMaxInboundChainsPerBank), 99);
-  const jitExtBytes =
-    cfg.jitCacheBytes +
-    cfg.jitNumBuffers * (1 + cfg.jitMaxInboundChainsPerBank);
-  assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
+  const core = estimateRam(cfg);
+  assert.equal(core.staticBytes, nonJitStaticBytes);
+  assert.equal(estimateRam({ ...cfg, logBufferSize: 1024 }).staticBytes, nonJitStaticBytes + 512);
+  assert.equal(core.accountedBytes, 18512);
+  assert.equal(core.jit, undefined);
+  assert.equal(core.status, "incomplete");
+  assert.equal(estimateRam(cfg, { coreExtraBytes: 14256 }).status, "within");
+
+  const active = { ...cfg, features: { ...cfg.features, enableJit: true } };
+  const partial = estimateRam(active);
+  assert.equal(partial.jit?.slots, 72);
+  assert.equal(partial.jit?.inboundBytes, 99);
+  assert.equal(partial.accountedBytes, 26803);
+  assert.equal(partial.remainingBytes, 5965);
+  assert.equal(partial.status, "incomplete");
+  // Synthetic dimensions exercise the inequality independently of the target ABI.
+  const jit = { descriptorBytes: 8, indexBytes: 1, managementBytes: 100, workspaceBytes: 1024 };
+  assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14256 }).status, "within");
+  assert.equal(estimateRam(active, { jit }).status, "incomplete");
+  assert.equal(estimateRam(active, { coreExtraBytes: 5966 }).status, "over");
+  const exact = estimateRam(active, { jit, coreExtraBytes: 4193 });
+  assert.equal(exact.jit?.residentBytes, 9039);
+  assert.equal(exact.remainingBytes, 0);
+  assert.equal(exact.status, "within");
+  const over = estimateRam(active, { jit, coreExtraBytes: 4194 });
+  assert.equal(over.remainingBytes, -1);
+  assert.equal(over.status, "over");
+  for (const descriptorBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => estimateRam(active, { jit: { ...jit, descriptorBytes } }), /RAM dimensions/);
+  }
 });

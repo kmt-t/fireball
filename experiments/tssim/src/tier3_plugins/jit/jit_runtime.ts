@@ -1,7 +1,7 @@
 import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
-import type { SystemConfig } from "../../tier1_core/config.ts";
+import { requireJitConfig, type JitSystemConfig, type SystemConfig } from "../../tier1_core/config.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -215,7 +215,8 @@ type PendingAbort =
 type TraceRunner = (ctx: ExecutionContext, slot: number) => PluginAction;
 
 export class Wasm32JitPlugin implements ExecutionPlugin {
-  private readonly config: SystemConfig;
+  private readonly config: JitSystemConfig;
+  get jitSlots(): number { return this.slotTraces.length; }
   private readonly measureInstructions: boolean;
   private readonly enableRpn: boolean;
   private readonly runTrace: TraceRunner;
@@ -245,9 +246,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   };
 
   constructor(config: SystemConfig, options: JitPluginOptions = {}) {
-    this.config = config;
-    this.slotTraces = new Array<CompiledTrace | undefined>(jitSlotCapacity(config.jitNumBuffers, config.jitBankEntryCapacity)).fill(undefined);
-    this.initialRef = this.slotTraces.length + config.jitHotThreshold - 1;
+    this.config = requireJitConfig(config);
+    this.slotTraces = new Array<CompiledTrace | undefined>(jitSlotCapacity(this.config.jitNumBuffers, this.config.jitBankEntryCapacity)).fill(undefined);
+    this.initialRef = this.slotTraces.length + this.config.jitHotThreshold - 1;
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
     const runner: TraceRunner = this.measureInstructions

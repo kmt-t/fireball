@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。次は課題 48 の資源上界の合成。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
+**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。課題 48-A で RAM 予算式を合成した。次は課題 48-B の作業領域。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -84,14 +84,17 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ### ラウンド1の残課題
 
-以下は読み合わせの予定。課題 48 以降の修正方針は各レビューで決める。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
+以下は読み合わせの予定。課題 48-B 以降の修正方針は各レビューで決める。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
 
 | 番号 | 対象 | 確認点 |
 | --- | --- | --- |
 | 45 | 同期コンパイル（対応済み） | 履歴リング、待ち列、JIT 用 idle hook、要求中状態を廃止。T 回目の進入で成功時は常駐して実行、失敗時は観測不要とする。既定の固定領域を 656 B 削減 |
 | 46 | 失敗と再試行（対応済み） | 全枠共通の配置上界で採否を決め、実配置量で面を消費する。失敗は再試行せず、常駐後に退役した入口だけ再計数する |
 | 47 | チェインと Interpreter 復帰（対応済み） | head と opcode に統合。両分岐の接続・未接続で継続先と再開状態の一致を照合した |
-| 48 | 資源上界の合成 | 常駐量と作業領域の寿命を区別し、JIT 全体の RAM と処理量を構成値から導出する |
+| 48-A | RAM 予算式（対応済み） | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5、[Jit.lean](experiments/lean4/Fireball/RamBudget/Jit.lean)、TEST-CFG-20・TEST-CFG-21。非 JIT と JIT を分離し、未確定分の残額条件を導出 |
+| 48-B | 作業領域 | コンパイル各段階の同時生存量と再利用条件から W を導出する |
+| 48-C | 処理量 | 構成値から JIT 全体の処理量上界を合成する |
+| 48-D | 具体配分 | 32 KiB に収まる構成例と成立条件を確認する |
 
 課題 48 の後に下記の D1〜D3 を現行の実装で再判定し、Python の残り 3 ファイルの移行を終えてラウンド2に入る案とする。重複定理、不要な仮定、上位の主張に接続しない定理も分類対象とする。ベンチマークと Core Spec の再確認は [backlog_list.md](docs/plans/backlog_list.md) の検証作業として区別する。Native のステンシル寸法、製品 ABI と実機性能は製品実装時に確認する。
 

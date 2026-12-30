@@ -69,6 +69,18 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 ## 5. JITコンパイル時のRAM（拡張構成のみ）
 
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {JIT_AssemblyStencilCodegen} {JIT_RuntimeAPI} -->
+非 JIT コアの静的予約を A、そこに含まれない物理 RAM を X とする。X は §4 のスタック、整列余白、その他の専有領域などの未計上分を含む。最小構成では A ≤ 21,504 B を独立に確認する。単一ランタイムの物理 RAM 上界 P は選択した構成から導く。
+
+- 非 JIT では `P = A + X`。JIT の寸法は不要。
+- JIT 有効時は `P = A + X + C + B × (1 + K) + S × (D + I) + M + W`。
+- [system_config.md](docs/components/tier1_core/system_config.md) の面数 B、面あたりの記述枠数 E、被チェイン上限 K から `S = B × E` を得る。C は共通コードと B 面の合計。配置済みのヘッダ・本体・定数は C に含む。被チェイン表は面ごとに件数 1 B と送信元 K B を予約する。
+- D と I は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子と全バンク索引の各 1 枠のバイト数。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。
+- W は同時に必要なコンパイル作業領域と追加スタックの上界。独立に予約する領域は合計し、同じ記憶域を再利用できるときだけ各段階の同時生存量の最大を採る。
+
+[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。既知分は 26,803 B であり、32 KiB に収まる条件は `X + 72 × (D + I) + M + W ≤ 5,965 B` となる。
+
+[Jit.lean](experiments/lean4/Fireball/RamBudget/Jit.lean) の `resident_bound` は面ごとの容量から常駐上界を導き、`residual` は既知分の上限検査を含む残額条件との同値を示す。別の仮配分例 [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) ではスタック込みのコアだけで 28,164 B を使う。同じ C と被チェイン表を加えると最低 36,455 B となり、32 KiB を少なくとも 3,687 B 超える。この結果は当該配分に限る。
+
 コンパイル時のpeak RAMには、生成code、decode staging、operation view、定数record、stack model、再配置情報、および呼出し階層のstack frameを含める。compile中に同時に生存する領域をcall graphとlifetimeから特定し、別段階の一時領域を同時使用として誤算しない。
 
 出力容量、decode対象の上限、定数record数、論理stack深さはJIT componentの正本で定める。生成codeとcompiler staging領域は所有者と寿命を分け、同一storageを複数回計上しない。コンパイル中に別のassemblerやlinkerを起動する構成では、その実行環境の追加RAMも別途評価する。

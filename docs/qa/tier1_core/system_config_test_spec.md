@@ -12,7 +12,7 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-CFG-01 | メモリパーティション総和の一致 | 既定値 | 各`FB_CONF_*_HEAP_SIZE`等を合計 | `KERNEL(4096)+RUNTIME(2048)+SUBSYS(3072)+JIT_CACHE(8192)+INTERP_STACK(2048)+sum(TASK_HEAP_SIZES)(4096, 要素数=MAX_GUEST_VMS(1)) == MEMORY_POOL_SIZE(23552)` | static_assert |
+| TEST-CFG-01 | メモリプールの分割 | 8 B 整列の端数を含むタスク領域と SHM | planTaskHeaps の残量を確認 | 整列済みタスク領域の総量 + SHM + 残量 = memoryPoolSize。1 B 不足で拒否。JIT はプール外 | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
 | TEST-CFG-03 | Stage 1アドレス窓サイズの一致・配列長 | 既定値 | 比較 | `FB_CONF_GUEST_RAM_SIZE == FB_CONF_TASK_HEAP_SIZES[0]`（共に4096）、`FB_CONF_TASK_HEAP_SIZES.size() == FB_CONF_MAX_GUEST_VMS`。この窓サイズはWASMページ数設定から独立する | static_assert |
 | TEST-CFG-04 | ロール間通信許可マトリクスの形状 | - | `FB_CONF_ROUTER_ROLE_MATRIX`を確認 | 9x9の`bool`表で、[ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.1.1 の許可表と一致する（RUNTIME→CORE_SERVICE/HAL_*(6ロール)=true、RUNTIME→DEBUGGER=false等） | - |
 | TEST-CFG-05 | タスクID予約値の非衝突 | - | `FB_CONF_MAX_TASKS`(16) ≤ 254であることを確認 | `FB_TASK_ID_FLIGHT`(0xFF=255)と衝突しない | - |
@@ -30,6 +30,8 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 | TEST-CFG-17 | Stage 3 の容量保証の保存 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の TS 構成 | Passthrough の無効時と専用時に、構成後の登録変更と外部の SHM 写像を試す。HAL と SHM 全枠を同時に使い、専用領域を再貸与する。単体では PTE と仮想ページを別々に 1 件不足させる | 可変長や範囲外の資源を構成時に拒否する。構成済みの領域だけを使用でき、不足時には旧写像、予約、所有者を保つ | [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | TEST-CFG-18 | インタープリタ構成の値域 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.1、§3.3.4、§3.3.9 | 型数上限の 1、256、257、65535 を受理し、0、負数、小数、65536 を拒否する。グローバル数上限の 0、65535、65536、負数、小数を検査する。引数数と宣言ローカル数の上限の和が 0、8192、8193 の場合と各上限の負数・小数を確認する。ホスト構成の JSON と直接指定で最小値、最大値、負数、ゼロ、小数、上限超過、オペランド容量の 1 語不足を検査する。最大しきい値 T で C を T−2 に設定し、後方辺を 2 回取る | 範囲内の容量は割当て前の検証を通り、不正値は拒否される。2 回目で一度だけ yield して C は 0 に戻り、再開して完了する | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts)、[branch.test.ts](experiments/tssim/tests/branch.test.ts)、[interpreter.md](docs/components/tier2_runtime/interpreter.md) §7.1.3 |
 | TEST-CFG-19 | 浮動小数点モード | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 | 既定値と未知のモードを読み込む | 既定は strict、未知の値は構成エラー | [mac.test.ts](experiments/tssim/tests/mac.test.ts) |
+| TEST-CFG-20 | JIT 設定の選択 | JIT 項目の省略、不正な枠数、16 KiB のキャッシュ | 非 JIT と JIT で同じ設定を検査 | 非 JIT は受理。JIT は欠落、不正値または既知分超過で拒否 | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
+| TEST-CFG-21 | 静的予約と物理 RAM の合成 | 既定値と仮の ABI 寸法 | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の既知分と残額を照合 | 寸法不足は未判定、全項目指定で上限ちょうどは適合、1 B 超過は不適合。非 JIT は JIT 寸法に依存しない | [architecture.test.ts](experiments/tssim/tests/architecture.test.ts) |
 
 ## 3. テスト検証実績と網羅状況
 

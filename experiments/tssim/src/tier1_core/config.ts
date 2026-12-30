@@ -30,7 +30,15 @@ export interface RoleMatrixEdge {
   readonly target: string;
 }
 
-export interface SystemConfig {
+const JIT_FIELDS = [
+  "jitCacheBytes", "jitCommonCodeBytes", "jitBankSize", "jitCachePageSize", "jitNumBuffers",
+  "jitBankEntryCapacity", "jitMaxInboundChainsPerBank", "jitMaxBodyBytes", "jitHotThreshold", "maxTraceInstructions",
+] as const;
+
+type JitSettings = Readonly<Record<typeof JIT_FIELDS[number], number>>;
+export type JitSystemConfig = SystemConfig & JitSettings;
+
+export interface SystemConfig extends Partial<JitSettings> {
   readonly profileName: string;
   readonly floatMode: FloatMode;
   readonly features: FeatureFlags;
@@ -97,16 +105,6 @@ export interface SystemConfig {
   readonly virqCategoryCount: number;
   readonly virqMaxNodes: number;
   readonly virqMaxSources: number;
-  readonly jitCacheBytes: number;
-  readonly jitCommonCodeBytes: number;
-  readonly jitBankSize: number;
-  readonly jitCachePageSize: number;
-  readonly jitNumBuffers: number;
-  readonly jitBankEntryCapacity: number;
-  readonly jitMaxInboundChainsPerBank: number;
-  readonly jitMaxBodyBytes: number;
-  readonly jitHotThreshold: number;
-  readonly maxTraceInstructions: number;
 }
 
 export const DEFAULT_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/default.json");
@@ -288,7 +286,17 @@ function validateInterpreterConfig(cfg: SystemConfig): void {
   );
 }
 
-function validateJitConfig(cfg: SystemConfig): void {
+function hasJitSettings(cfg: SystemConfig): cfg is JitSystemConfig {
+  return JIT_FIELDS.every(key => cfg[key] !== undefined);
+}
+
+export function requireJitConfig(cfg: SystemConfig): JitSystemConfig {
+  assert.ok(cfg.features.enableJit && hasJitSettings(cfg), "Missing active JIT configuration");
+  for (const key of JIT_FIELDS) {
+    if (key === "jitHotThreshold") continue;
+    assert.ok(Number.isSafeInteger(cfg[key]) && cfg[key] >= 0, `Invalid JIT setting: ${key}`);
+  }
+  assert.ok(cfg.jitMaxBodyBytes > 0 && cfg.maxTraceInstructions > 0, "Invalid JIT compiler capacity");
   const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   assert.ok(Number.isInteger(cfg.jitHotThreshold) && cfg.jitHotThreshold >= 1 &&
     slots + cfg.jitHotThreshold + 2 <= 256, "JIT slots + hot threshold + 2 must fit u8 states");
@@ -301,6 +309,7 @@ function validateJitConfig(cfg: SystemConfig): void {
     cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
     "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
   );
+  return cfg;
 }
 
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
@@ -315,13 +324,11 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   validateLogConfig(cfg);
   assertPowerOfTwoU32(cfg.observabilityRingCapacity, "observabilityRingCapacity");
   assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
-  const vmmio = planVmmio(cfg);
   validateHalIds(cfg.maxHalInterfaces, cfg.maxHalPollables);
   assert.ok(Number.isInteger(cfg.maxLoanIds) && cfg.maxLoanIds <= 0xffff &&
     cfg.maxLoanIds >= concurrentShmBlocks(cfg) + 1,
     "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
   validateInterpreterConfig(cfg);
-  validateJitConfig(cfg);
   assert.equal(cfg.virqCategoryCount, 4, "FB_CONF_VIRQ_CATEGORY_COUNT must be 4");
   assert.ok(
     cfg.virqMaxNodes === 1 + cfg.virqCategoryCount + cfg.maxHalInterfaces,
@@ -337,42 +344,91 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   );
   assert.ok(Number.isSafeInteger(cfg.runtimeArenaBytes) && cfg.runtimeArenaBytes >= 64 &&
     cfg.maxGuestVms * runtimeArenaStride(cfg) <= 0xffff_ffff, "Invalid runtime arena capacity");
-  const heaps = planTaskHeaps(cfg);
+  const budget = estimateRam(cfg);
   if (cfg.profileName === "embedded-default") {
-    const nonJitStaticBytes =
-      OffsetAllocator.storageBytes(concurrentShmBlocks(cfg)) +
-      LoanIds.storageBytes(cfg.maxLoanIds) + IdBitmap.bytes(cfg.maxTasks) +
-      IdBitmap.bytes(cfg.maxHalInterfaces) + IdBitmap.bytes(cfg.maxHalPollables) +
-      // Per-slot u64 deadlines and u16 generations, rounded to word alignment.
-      cfg.maxHalPollables * 8 + Math.ceil(cfg.maxHalPollables / 2) * 4 +
-      cfg.maxGuestVms * (
-        cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
-        vmmio.pteBytes + 160 +
-        cfg.maxCallDepth * 4 + 8 + // two u16 indices per CallFrame and fixed stack overhead
-        (cfg.maxCallDepth + 1) * 4 // separate correlation IDs, including the root
-      ) +
-      cfg.maxHalBuffers * cfg.halBufferSize +
-      cfg.hostHeapBytes +
-      heaps.reservedBytes + heaps.remainingBytes +
-      cfg.maxGuestVms * runtimeArenaStride(cfg) +
-      cfg.shmPoolBytes +
-      cfg.interruptQueueCapacity * 20 +
-      cfg.maxTasks * 80 + // RamBudget.Kernel.tcbBytes, Cortex-M33 candidate
-      cfg.maxRouterServices * 16 +
-      cfg.maxChannels * 16 +
-      512 +
-      cfg.debugPacketSize +
-      cfg.maxBreakpoints * 4;
-    const jitExtBytes =
-      cfg.jitCacheBytes +
-      cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
-    assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
-    assert.ok(nonJitStaticBytes + jitExtBytes <= 32_768, `Total with JIT ${nonJitStaticBytes + jitExtBytes} > 32,768`);
+    assert.ok(budget.staticBytes <= STATIC_LIMIT, `Non-JIT core static bytes ${budget.staticBytes} > 21,504`);
+    assert.ok(budget.accountedBytes <= RAM_LIMIT, `RAM subtotal ${budget.accountedBytes} > 32,768`);
   }
   return cfg;
 }
 
+const STATIC_LIMIT = 21 * 1024;
+const RAM_LIMIT = 32 * 1024;
+
+function coreStaticBytes(cfg: SystemConfig): number {
+  const vmmio = planVmmio(cfg);
+  planTaskHeaps(cfg);
+  return OffsetAllocator.storageBytes(concurrentShmBlocks(cfg)) +
+    LoanIds.storageBytes(cfg.maxLoanIds) + IdBitmap.bytes(cfg.maxTasks) +
+    IdBitmap.bytes(cfg.maxHalInterfaces) + IdBitmap.bytes(cfg.maxHalPollables) +
+    // Per-slot u64 deadlines and u16 generations, rounded to word alignment.
+    cfg.maxHalPollables * 8 + Math.ceil(cfg.maxHalPollables / 2) * 4 +
+    cfg.maxGuestVms * (
+      cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
+      vmmio.pteBytes + 160 +
+      cfg.maxCallDepth * 4 + 8 + // two u16 indices per CallFrame and fixed stack overhead
+      (cfg.maxCallDepth + 1) * 4 // separate correlation IDs, including the root
+    ) +
+    cfg.maxHalBuffers * cfg.halBufferSize +
+    cfg.hostHeapBytes +
+    cfg.memoryPoolSize + // padded task heaps, SHM and remaining pool
+    cfg.maxGuestVms * runtimeArenaStride(cfg) +
+    cfg.interruptQueueCapacity * 20 +
+    cfg.maxTasks * 80 + // RamBudget.Kernel.tcbBytes, Cortex-M33 candidate
+    cfg.maxRouterServices * 16 +
+    cfg.maxChannels * 16 +
+    cfg.logBufferSize +
+    cfg.debugPacketSize +
+    cfg.maxBreakpoints * 4;
+}
+
+export interface RamDimensions {
+  // Disjoint physical reservations absent from the simulator's static subtotal.
+  readonly coreExtraBytes?: number;
+  readonly jit?: {
+    readonly descriptorBytes: number;
+    readonly indexBytes: number;
+    readonly managementBytes: number;
+    readonly workspaceBytes: number;
+  };
+}
+
+function checkedBytes(n: number): number {
+  assert.ok(Number.isSafeInteger(n) && n >= 0, "RAM dimensions must be nonnegative safe integers");
+  return n;
+}
+
+function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
+  const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
+  const inboundBytes = cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
+  const knownBytes = checkedBytes(cfg.jitCacheBytes + inboundBytes);
+  if (!dims) return { slots, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: undefined };
+  const tables = slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
+  const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
+  return { slots, inboundBytes, knownBytes, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
+}
+
+/** Evaluate the reference profile. Missing ABI dimensions leave a residual
+ * budget, never a claim of physical fit. A negative balance is a shortfall. */
+export function estimateRam(cfg: SystemConfig, dims: RamDimensions = {}) {
+  const staticBytes = checkedBytes(coreStaticBytes(cfg));
+  const coreBytes = staticBytes + checkedBytes(dims.coreExtraBytes ?? 0);
+  const jit = cfg.features.enableJit ? jitReservation(requireJitConfig(cfg), dims.jit) : undefined;
+  const accountedBytes = checkedBytes(coreBytes + (jit?.residentBytes ?? jit?.knownBytes ?? 0)
+    + (jit?.workspaceBytes ?? 0));
+  const complete = dims.coreExtraBytes !== undefined && (!jit || jit.residentBytes !== undefined);
+  const status = staticBytes > STATIC_LIMIT || accountedBytes > RAM_LIMIT ? "over"
+    : complete ? "within" : "incomplete";
+  return { staticBytes, jit, accountedBytes, remainingBytes: RAM_LIMIT - accountedBytes, status } as const;
+}
+
 function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
+  // Preserve optional inputs for a later mode override. Validate only the selected composition.
+  const jit: Partial<Record<typeof JIT_FIELDS[number], number>> = {};
+  for (const key of JIT_FIELDS) {
+    const value = raw[key];
+    if (typeof value === "number") jit[key] = value;
+  }
   return {
     vmmioAllowedAddrs: readAllowedAddrs(raw, "vmmioAllowedAddrs"),
     vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
@@ -380,20 +436,11 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
     virqCategoryCount: readInt(raw, "virqCategoryCount", 1),
     virqMaxNodes: readInt(raw, "virqMaxNodes", 1),
     virqMaxSources: readInt(raw, "virqMaxSources", 1),
-    jitCacheBytes: readInt(raw, "jitCacheBytes", 0),
-    jitCommonCodeBytes: readInt(raw, "jitCommonCodeBytes", 0),
-    jitBankSize: readInt(raw, "jitBankSize", 0),
-    jitCachePageSize: readInt(raw, "jitCachePageSize", 1),
-    jitNumBuffers: readInt(raw, "jitNumBuffers", 1),
-    jitBankEntryCapacity: readInt(raw, "jitBankEntryCapacity", 1),
-    jitMaxInboundChainsPerBank: readInt(raw, "jitMaxInboundChainsPerBank", 0),
-    jitMaxBodyBytes: readInt(raw, "jitMaxBodyBytes", 1),
-    jitHotThreshold: readInt(raw, "jitHotThreshold", 1),
-    maxTraceInstructions: readInt(raw, "maxTraceInstructions", 1),
+    ...jit,
   };
 }
 
-export function parseSystemConfig(raw: unknown): SystemConfig {
+function decodeSystemConfig(raw: unknown): SystemConfig {
   assert.ok(isRecord(raw), "SystemConfig JSON root must be an object");
   assert.ok(!("vmmioMaxPtes" in raw), "vmmioMaxPtes is derived, remove the override");
   const featRaw = raw["features"];
@@ -468,13 +515,18 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
     debugPacketSize: readInt(raw, "debugPacketSize", 16),
     ...parseJitAndVmmioConfig(raw),
   };
-  return validateSystemConfig(cfg);
+  return cfg;
 }
 
-export function loadSystemConfig(configPath?: string): SystemConfig {
+export function parseSystemConfig(raw: unknown): SystemConfig {
+  return validateSystemConfig(decodeSystemConfig(raw));
+}
+
+export function loadSystemConfig(configPath?: string, compose?: (base: SystemConfig) => SystemConfig): SystemConfig {
   const target = configPath ?? process.env["FIREBALL_CONFIG"] ?? DEFAULT_CONFIG_PATH;
   const parsed: unknown = JSON.parse(fs.readFileSync(target, "utf8"));
-  return parseSystemConfig(parsed);
+  const base = decodeSystemConfig(parsed);
+  return validateSystemConfig(compose ? compose(base) : base);
 }
 
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig();

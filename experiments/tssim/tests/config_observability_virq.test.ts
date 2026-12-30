@@ -512,7 +512,6 @@ test("RuntimeEventRing records timestamps, estimated flags, invalid handle statu
 });
 
 test("validateSystemConfig checks page alignment, record size, vIRQ counts, HAL slot capacity, heap pools, and maxGuestVms", () => {
-  assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, jitCachePageSize: 3000 }));
   assert.throws(() => validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, logMaxRecordSize: 16 }));
   assert.throws(() => validateSystemConfig({
     ...DEFAULT_SYSTEM_CONFIG, virqCategoryCount: 3, virqMaxNodes: DEFAULT_SYSTEM_CONFIG.virqMaxNodes - 1,
@@ -1790,3 +1789,19 @@ for (const mode of ["interpreter", "jit"] as const) {
     }
   });
 }
+
+test("TEST-CFG-20: Only the selected JIT composition requires settings and reserves the cache", () => {
+  const cfg = DEFAULT_SYSTEM_CONFIG;
+  const features = { ...cfg.features, enableJit: true };
+  const raw = Object.fromEntries(Object.entries(cfg).filter(([key]) =>
+    !key.startsWith("jit") && key !== "maxTraceInstructions"));
+  assert.equal(parseSystemConfig(raw).jitNumBuffers, undefined);
+  assert.throws(() => parseSystemConfig({ ...raw, features }), /Missing active JIT/);
+  const config = { jitCachePageSize: 3000, jitBankEntryCapacity: 0 };
+  createSystem({ mode: "interpreter", config });
+  assert.throws(() => createSystem({ mode: "jit", config }));
+  assert.throws(() => validateSystemConfig({ ...cfg, features, jitCachePageSize: 3000 }), /multiple/);
+  const larger = { ...cfg, jitCacheBytes: 16384, jitCommonCodeBytes: 4096, jitBankSize: 4096 };
+  validateSystemConfig(larger);
+  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 34995/);
+});

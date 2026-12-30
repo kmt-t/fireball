@@ -15,6 +15,7 @@ import Fireball.MemoryIsolation
 import Fireball.PerformanceBudget
 import Fireball.PerformanceBudget.RpnLoop
 import Fireball.RamBudget
+import Fireball.RamBudget.Jit
 import Fireball.RomBudget
 import Fireball.Wasm
 import Fireball.Tier1

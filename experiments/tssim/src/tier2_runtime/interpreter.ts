@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { jitSlotCapacity, type RecoveryStrategy } from "../tier1_core/types.ts";
+import { type RecoveryStrategy } from "../tier1_core/types.ts";
 import {
   activeLeaf,
   ExecutionContext,
@@ -641,7 +641,7 @@ export class WasmInterpreter {
   ) {
     this.logger = logger;
     this.config = config;
-    this.jitSlots = jitSlotCapacity(config.jitNumBuffers, config.jitBankEntryCapacity);
+    this.jitSlots = plugin.jitSlots ?? 0;
     this.hostCalls = hostCalls;
     this.events = events;
     this.plugin = plugin;

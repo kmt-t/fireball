@@ -12,8 +12,7 @@ import {
   peekRpnExprInfo,
   RPN_CONT_FLAG,
   RPN_SPEC_FORMS,
-  RPN_STORE_END,
-  RPN_STORE_END_CONT,
+  isRpnStoreEnd,
   type RpnBuildStats,
   type RpnExprMatch,
   type RpnOpDescriptor,
@@ -102,9 +101,6 @@ class FlatWriter {
   }
   bytes(arr: readonly number[]): void {
     for (let i = 0; i < arr.length; i += 1) this.buf.push(arr[i]! & 0xff);
-  }
-  setByteAt(pos: number, val: number): void {
-    this.buf[pos] = val & 0xff;
   }
   byteAt(pos: number): number {
     return this.buf[pos]!;
@@ -325,9 +321,8 @@ export function encodeFunctionAnnotations(
     const bytePos = w.length;
     const emitted = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats, barriers);
     if (enableRpn && emitted.isHeaderlessRpn && prevTermPos >= 0 && !(barriers[oi]! & 1)) {
-      if (w.byteAt(prevTermPos) === RPN_STORE_END) w.setByteAt(prevTermPos, RPN_STORE_END_CONT);
-      else if (isMac(w.byteAt(prevTermPos))) w.orByteAt(prevTermPos, 1);
-      else w.orByteAt(prevTermPos, RPN_CONT_FLAG);
+      const tag = w.byteAt(prevTermPos);
+      w.orByteAt(prevTermPos, isRpnStoreEnd(tag) || isMac(tag) ? 1 : RPN_CONT_FLAG);
     }
     prevTermPos = emitted.termPos;
     for (let k = 0; k < emitted.consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;

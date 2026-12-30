@@ -46,8 +46,9 @@ import {
   RPN_PUSH_W2_L8,
   RPN_SPEC_BASE,
   RPN_SPEC_FORMS,
-  RPN_STORE_END,
-  RPN_STORE_END_CONT,
+  isRpnStoreEnd,
+  rpnMemTailBytes,
+  rpnOffsetBytes,
   RPN_UNOP_BASE,
   RPN_UNOP_OPCODES,
   type RpnOperandKind,
@@ -672,21 +673,21 @@ function emitRpnMemElem(
   countInsn: () => void,
 ): { readonly nextCur: number; readonly done: boolean; readonly cont: boolean; readonly termBytes: number } {
   const wasmOp = pool[cur]!;
-  const offset = (pool[cur + 1]! | (pool[cur + 2]! << 8) | (pool[cur + 3]! << 16) | (pool[cur + 4]! << 24)) >>> 0;
-  const ipDelta = pool[cur + 5]!;
+  const width = rpnOffsetBytes(rawCode);
+  const offset = width === 0 ? 0 : width === 1 ? pool[cur + 1]! : readRpnI32(pool, cur + 1) >>> 0;
+  const ipDelta = pool[cur + 1 + width]!;
+  const nextCur = cur + rpnMemTailBytes(rawCode);
   const meta = MEM_OP_META[wasmOp];
   if (!meta) {
     builder.overflowed = true;
-    return { nextCur: cur + 6, done: true, cont: false, termBytes: 0 };
+    return { nextCur, done: true, cont: false, termBytes: 0 };
   }
   builder.usesMemory = true;
   flush();
   countInsn();
   emitMemoryAccessAtOffset(builder, curHeadPc + ipDelta, wasmOp, offset, layout, meta, [wasmOp, 0x00, ...encodeU32Leb128(offset)]);
-  if (rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
-    return { nextCur: cur + 7, done: true, cont: rawCode === RPN_STORE_END_CONT, termBytes: pool[cur + 6]! };
-  }
-  return { nextCur: cur + 6, done: false, cont: false, termBytes: 0 };
+  const done = isRpnStoreEnd(rawCode);
+  return { nextCur, done, cont: done && (rawCode & 1) !== 0, termBytes: done ? pool[nextCur - 1]! : 0 };
 }
 
 // The interpreter canonicalizes arithmetic NaNs. WASM engines can instead
@@ -1799,10 +1800,8 @@ function applyRpnMemType(
   if (!eff || typeStack.length < eff.pop) return null;
   for (let i = 0; i < eff.pop; i += 1) typeStack.pop();
   if (eff.push !== null) typeStack.push(eff.push);
-  if (rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT) {
-    return { nextCur: cur + 7, done: true, cont: rawCode === RPN_STORE_END_CONT };
-  }
-  return { nextCur: cur + 6, done: false, cont: false };
+  const done = isRpnStoreEnd(rawCode);
+  return { nextCur: cur + rpnMemTailBytes(rawCode), done, cont: done && (rawCode & 1) !== 0 };
 }
 
 function applyRpnPoolToTypeStack(

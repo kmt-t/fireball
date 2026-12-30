@@ -15,7 +15,7 @@ import {
 /**
  * Shared inline RPN expression annotation encoder & evaluator
  * strictly aligned with docs/components/tier2_runtime/rpn_expression.md
- * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..13):
+ * ({RPN_ExpressionEvaluation}, REQ-097 D, TEST-RPN-01..14):
  * - Covers ALL 136 arithmetic/comparison/conversion/saturating-truncation ops
  *   (`0x45..0xC4` + `0xFC 0..7`) with zero head-type or dispatch-reduction exclusions.
  * - Supports 1-word/2-word `local.get`, `i32`/`i64`/`f32`/`f64.const`, and stack-fed
@@ -53,6 +53,11 @@ export const RPN_STORE_OP = 0x41; // u8 wasm_op (0x36..0x3E), u32 mem_offset, u8
 export const RPN_STORE_END = 0x44; // u8 wasm_op (0x36..0x3E), u32 mem_offset, u8 ip_delta, u8 code_bytes
 export const RPN_STORE_END_CONT = 0x45; // same as RPN_STORE_END, continues directly into next inline RPN
 
+// Short forms use four consecutive slots: load, store, end, chained end.
+// 0x42 and 0x43 remain the ordinary chained local/stack terminators.
+export const RPN_LOAD_ZERO = 0x58;
+export const RPN_LOAD_U8 = 0x5c;
+
 // PUSH_I64 is never a terminal, so its continuation slot is free.
 export const RPN_PUSH_I64_S8 = 0x79;
 
@@ -74,7 +79,27 @@ export function isRpnMemOpcode(opcode: number): boolean {
 }
 
 export function isRpnRawMemCode(rawCode: number): boolean {
-  return rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP || rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT;
+  return rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP ||
+    rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ||
+    (rawCode >= RPN_LOAD_ZERO && rawCode < RPN_LOAD_U8 + 4);
+}
+
+export function isRpnStoreEnd(code: number): boolean {
+  const end = code & ~1;
+  return end === RPN_STORE_END || end === RPN_LOAD_ZERO + 2 || end === RPN_LOAD_U8 + 2;
+}
+
+type OffsetBytes = 0 | 1 | 4;
+
+// Only for raw memory codes. Cursor points at the WASM opcode after the tag.
+export function rpnOffsetBytes(code: number): OffsetBytes {
+  if (code >= RPN_LOAD_U8) return 1;
+  if (code >= RPN_LOAD_ZERO) return 0;
+  return 4;
+}
+
+export function rpnMemTailBytes(code: number): number {
+  return 2 + rpnOffsetBytes(code) + Number(isRpnStoreEnd(code));
 }
 
 export const RPN_MAX_ELEMENTS = 64;
@@ -524,15 +549,27 @@ function storeValWords(opcode: number): 1 | 2 {
   return opcode === OP.I64_STORE || opcode === OP.F64_STORE || (opcode >= OP.I64_STORE8 && opcode <= OP.I64_STORE32) ? 2 : 1;
 }
 
+function writeMem(w: ByteWriter, op: RpnOpDescriptor, ipDelta: number, tag: number): void {
+  const offset = op.imm1 ?? 0;
+  if (offset <= 255) {
+    const base = offset === 0 ? RPN_LOAD_ZERO : RPN_LOAD_U8;
+    w.u8(base + (tag === RPN_STORE_END ? 2 : tag - RPN_LOAD_OP));
+    w.u8(op.opcode);
+    if (offset !== 0) w.u8(offset);
+  } else {
+    w.u8(tag);
+    w.u8(op.opcode);
+    w.i32(offset);
+  }
+  w.u8(ipDelta);
+}
+
 function emitMemLoadElem(st: CandidateState, op: RpnOpDescriptor, ipDelta: number): void {
   const addr = st.stack.pop() ?? tempOperand(1, true);
   flushPendingPrefix(st, st.stack.length);
   pushOneIfPending(st, addr);
   st.lastSpecCode = -1;
-  st.writer.u8(RPN_LOAD_OP);
-  st.writer.u8(op.opcode);
-  st.writer.i32((op.imm1 ?? 0) >>> 0);
-  st.writer.u8(ipDelta);
+  writeMem(st.writer, op, ipDelta, RPN_LOAD_OP);
   st.elemCount += 1;
   const info = loadResultInfo(op.opcode);
   st.tempDepth = Math.max(0, st.tempDepth - 1) + info.words;
@@ -550,10 +587,7 @@ function emitMemStoreElem(st: CandidateState, op: RpnOpDescriptor, ipDelta: numb
   pushOneIfPending(st, val);
   st.lastSpecCode = -1;
   const isEnd = st.stack.length === 0;
-  st.writer.u8(isEnd ? RPN_STORE_END : RPN_STORE_OP);
-  st.writer.u8(op.opcode);
-  st.writer.i32((op.imm1 ?? 0) >>> 0);
-  st.writer.u8(ipDelta);
+  writeMem(st.writer, op, ipDelta, isEnd ? RPN_STORE_END : RPN_STORE_OP);
   if (isEnd) st.writer.u8(codeBytes);
   st.elemCount += 1;
   st.tempDepth = Math.max(0, st.tempDepth - 1 - vw);
@@ -643,7 +677,7 @@ function scanElemStats(pool: readonly number[]): { readonly specs: number[]; rea
     elems += 1;
     if (isMac(rawCode)) { cur += 7; continue; }
     if (isRpnRawMemCode(rawCode)) {
-      cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
+      cur += rpnMemTailBytes(rawCode);
       continue;
     }
     const code = rpnElementCode(rawCode);
@@ -831,15 +865,9 @@ export function encodeStandaloneRpnOp(
   if (pushOpnd !== null) {
     writePushOperand(w, pushOpnd);
   } else if (isRpnLoadOpcode(op.opcode)) {
-    w.u8(RPN_LOAD_OP);
-    w.u8(op.opcode);
-    w.i32((op.imm1 ?? 0) >>> 0);
-    w.u8(0);
+    writeMem(w, op, 0, RPN_LOAD_OP);
   } else if (isRpnStoreOpcode(op.opcode)) {
-    w.u8(RPN_STORE_END);
-    w.u8(op.opcode);
-    w.i32((op.imm1 ?? 0) >>> 0);
-    w.u8(0);
+    writeMem(w, op, 0, RPN_STORE_END);
     w.u8(op.width);
     return w.snapshot();
   } else if (op.opcode === OP.PREFIX_FC) {
@@ -958,7 +986,7 @@ export function findLastRpnTermPos(bytes: readonly number[]): number {
     const rawCode = bytes[cur++]!;
     if (isMac(rawCode)) { cur += 7; continue; }
     if (isRpnRawMemCode(rawCode)) {
-      cur += rawCode === RPN_STORE_END || rawCode === RPN_STORE_END_CONT ? 7 : 6;
+      cur += rpnMemTailBytes(rawCode);
       continue;
     }
     const code = rpnElementCode(rawCode);
@@ -990,9 +1018,14 @@ export function peekRpnExprInfo(pool: Uint8Array, startRel: number): { readonly 
       if (!(rawCode & 1)) return { codeBytes: totalCodeBytes, nextRel: cur };
       continue;
     }
-    if (rawCode === RPN_LOAD_OP || rawCode === RPN_STORE_OP) { cur += 6; continue; }
-    if (rawCode === RPN_STORE_END) return { codeBytes: totalCodeBytes + pool[cur + 6]!, nextRel: cur + 7 };
-    if (rawCode === RPN_STORE_END_CONT) { totalCodeBytes += pool[cur + 6]!; cur += 7; continue; }
+    if (isRpnRawMemCode(rawCode)) {
+      cur += rpnMemTailBytes(rawCode);
+      if (isRpnStoreEnd(rawCode)) {
+        totalCodeBytes += pool[cur - 1]!;
+        if (!(rawCode & 1)) return { codeBytes: totalCodeBytes, nextRel: cur };
+      }
+      continue;
+    }
     const cont = (rawCode & RPN_CONT_FLAG) !== 0;
     const code = rpnElementCode(rawCode);
     const endInfo = peekEndCodeBytes(pool, code, cur);
@@ -1052,14 +1085,14 @@ function failRpnMem(rt: RpnRunState, trapNum: number, errKind: MemoryTrap, addr:
   rt.done = true;
 }
 
-function execRpnLoad(rt: RpnRunState): void {
-  const p = rt.pool;
-  const c = rt.cur;
-  const wasmOp = p[c]!;
-  const offset = readRpnI32(p, c + 1) >>> 0;
-  const ipDelta = p[c + 5]!;
-  rt.cur = c + 6;
-  const addr = (rt.stack[--rt.sp]! >>> 0) + offset;
+// Select once at dispatch table construction. Only the two nonzero forms
+// advance over an offset. Keep the full sum for the memory bounds check.
+type MemAddress = (rt: RpnRunState, base: number) => number;
+
+function execRpnLoad(rt: RpnRunState, address: MemAddress): void {
+  const wasmOp = rt.pool[rt.cur++]!;
+  const addr = address(rt, rt.stack[--rt.sp]!);
+  const ipDelta = rt.pool[rt.cur++]!;
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
   if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
@@ -1095,14 +1128,8 @@ function pushRpnLoadedValue(rt: RpnRunState, wasmOp: number, raw: number | bigin
   rt.hooks?.onStackPush?.();
 }
 
-function execRpnStore(rt: RpnRunState, isEnd: boolean): void {
-  const p = rt.pool;
-  const c = rt.cur;
-  const wasmOp = p[c]!;
-  const offset = readRpnI32(p, c + 1) >>> 0;
-  const ipDelta = p[c + 5]!;
-  const codeBytes = isEnd ? p[c + 6]! : 0;
-  rt.cur = c + (isEnd ? 7 : 6);
+function execRpnStore(rt: RpnRunState, address: MemAddress, isEnd: boolean): void {
+  const wasmOp = rt.pool[rt.cur++]!;
   const vw = storeValWords(wasmOp);
   let valNum = 0;
   let valBig = 0n;
@@ -1113,7 +1140,9 @@ function execRpnStore(rt: RpnRunState, isEnd: boolean): void {
   } else {
     valNum = rt.stack[--rt.sp]! >>> 0;
   }
-  const addr = (rt.stack[--rt.sp]! >>> 0) + offset;
+  const addr = address(rt, rt.stack[--rt.sp]!);
+  const ipDelta = rt.pool[rt.cur++]!;
+  const codeBytes = isEnd ? rt.pool[rt.cur++]! : 0;
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
   if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
@@ -1296,18 +1325,19 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
     };
     bindCont(code, code + 1);
   }
-  t[RPN_LOAD_OP] = execRpnLoad;
-  t[RPN_STORE_OP] = (rt) => execRpnStore(rt, false);
-  t[RPN_STORE_END] = (rt) => execRpnStore(rt, true);
-  t[RPN_STORE_END_CONT] = (rt) => {
-    execRpnStore(rt, true);
-    if (rt.trap === 0) {
-      rt.totalCodeBytes += rt.codeBytes;
-      rt.rollbackSp = rt.sp;
-      rt.codeBytes = 0;
-      rt.done = false;
-    }
+  const bindMem = (load: number, end: number, address: MemAddress): void => {
+    t[load] = (rt) => execRpnLoad(rt, address);
+    t[load + 1] = (rt) => execRpnStore(rt, address, false);
+    t[end] = (rt) => execRpnStore(rt, address, true);
+    bindCont(end, end + 1);
   };
+  bindMem(RPN_LOAD_ZERO, RPN_LOAD_ZERO + 2, (_rt, base) => base);
+  bindMem(RPN_LOAD_U8, RPN_LOAD_U8 + 2, (rt, base) => base + rt.pool[rt.cur++]!);
+  bindMem(RPN_LOAD_OP, RPN_STORE_END, (rt, base) => {
+    const offset = readRpnI32(rt.pool, rt.cur) >>> 0;
+    rt.cur += 4;
+    return base + offset;
+  });
   return t;
 })();
 

@@ -1,13 +1,13 @@
 import { registerShmTasks } from "./shm_fixture.ts";
 /**
- * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..13)
+ * Tier 2 inline RPN expression annotation conformance suite (TEST-RPN-01..14)
  * aligned with docs/components/tier2_runtime/rpn_expression.md
  * and docs/qa/tier2_runtime/interpreter_test_spec.md.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_OOB_ACCESS, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
 import { BumpArena } from "../src/tier1_core/containers.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../src/tier2_runtime/numeric_ops.ts";
 import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
@@ -670,7 +670,7 @@ test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed
   jit.destroy();
 });
 
-test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC, prior store, vMMIO, SHM owner, and JIT parity", () => {
+test("TEST-RPN-10: inline RPN load/store preserves trap PC, prior store, vMMIO, SHM owner, and JIT parity", () => {
   const memMod = emitWasmModule({
     types: [
       { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
@@ -737,8 +737,8 @@ test("TEST-RPN-10: inline RPN load/store (0x40/0x41/0x44/0x45) preserves trap PC
   const jit = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 1 } });
   assert.ok(plain.vsoc.load(memMod, 1).ok && rpn.vsoc.load(memMod, 1).ok && jit.vsoc.load(memMod, 1).ok);
   const pool = rpn.vsoc.currentExecContext!.mod.functions[0]!.annotationPool;
-  assert.ok(pool.includes(0x40), "expected RPN_LOAD_OP (0x40)");
-  assert.ok(pool.includes(0x44) || pool.includes(0x45), "expected RPN_STORE_END (0x44/0x45)");
+  assert.ok(pool.includes(0x5c), "expected u8 load");
+  assert.ok(pool.includes(0x5f), "expected chained u8 store");
 
   assert.deepEqual(rpn.vsoc.callExport("inc_loop", [16, 5]), plain.vsoc.callExport("inc_loop", [16, 5]));
   assert.deepEqual(jit.vsoc.callExport("inc_loop", [16, 5]), { kind: "returned", values: [5] });
@@ -934,6 +934,124 @@ test("TEST-RPN-13/TEST-JITC-69: JIT applies the delta to the current expression 
     assert.equal(pool[pos + 1], 2);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [12.5] });
     assert.ok(sys.jit!.stats.traceHits > 0);
+    sys.destroy();
+  }
+});
+
+test("TEST-RPN-14: byte-exact offset formats for nonterminal, chained and final stores", () => {
+  // Independent annotation bytes, including the full-width little-endian payload.
+  for (const [offset, bytes, load, store, end, width] of [
+    [0, [], 0x58, 0x59, 0x5a, 3],
+    [1, [1], 0x5c, 0x5d, 0x5e, 3],
+    [255, [255], 0x5c, 0x5d, 0x5e, 4],
+    [256, [0, 1, 0, 0], 0x40, 0x41, 0x44, 4],
+    [0xffffffff, [255, 255, 255, 255], 0x40, 0x41, 0x44, 7],
+  ] as const) {
+    const sys = createSystem({ enableRpn: true });
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
+        { params: [VALTYPE_I32, VALTYPE_I32], results: [] }],
+      memory: { initialPages: 1 },
+      functions: [
+        { exportName: "live", typeIndex: 0, locals: [], body: new CodeBuilder()
+          .localGet(0).localGet(0).localGet(1).i32Store(offset).i32Load(offset).bytes },
+        { exportName: "chain", typeIndex: 0, locals: [], body: new CodeBuilder()
+          .localGet(0).localGet(1).i32Store(offset).localGet(0).i32Load(offset).bytes },
+        { exportName: "last", typeIndex: 1, locals: [], body: new CodeBuilder()
+          .localGet(0).localGet(1).i32Store(offset).bytes },
+      ],
+    });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const [live, chain, last] = loaded.value.functions.map(f => f.annotationPool);
+    const inputs = [0x33, 0, 0x33, 1];
+    assert.deepEqual([...live!], [0x33, 0, ...inputs, store, OP.I32_STORE, ...bytes, 6,
+      load, OP.I32_LOAD, ...bytes, 6 + width, 3, 6 + 2 * width]);
+    assert.deepEqual([...chain!], [...inputs, end + 1, OP.I32_STORE, ...bytes, 4, 4 + width,
+      0x33, 0, load, OP.I32_LOAD, ...bytes, 2, 3, 2 + width]);
+    assert.deepEqual([...last!], [...inputs, end, OP.I32_STORE, ...bytes, 4, 4 + width]);
+    for (const pool of [live!, chain!]) {
+      assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: 6 + 2 * width, nextRel: pool.length });
+    }
+    if (offset === 0xffffffff) {
+      const out = sys.vsoc.callExport("live", [1, 77]);
+      assert.ok(out.kind === "trap");
+      assert.equal(out.trapCode, TRAP_OOB_ACCESS);
+      assert.equal(out.pc, loaded.value.functions[0]!.startPc + 6);
+      assert.deepEqual(sys.vsoc.currentMemory!.loadU32(0, 1), { ok: true, value: 0 });
+    } else {
+      for (const name of ["live", "chain", "last"]) {
+        const value = name === "live" ? 77 : name === "chain" ? 88 : 99;
+        assert.deepEqual(sys.vsoc.callExport(name, [16, value]), { kind: "returned", values: name === "last" ? [] : [value] });
+        assert.deepEqual(sys.vsoc.currentMemory!.loadU32(16 + offset, 1), { ok: true, value });
+      }
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-RPN-14: padded zero offset uses zero tag but retains source length", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }], memory: { initialPages: 1 },
+    functions: [{ exportName: "read", typeIndex: 0, locals: [],
+      body: [OP.LOCAL_GET, 0, OP.I32_LOAD, 2, 128, 128, 128, 128, 0] }],
+  });
+  const sys = createSystem({ enableRpn: true });
+  const loaded = sys.vsoc.load(wasm);
+  assert.ok(loaded.ok);
+  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [0x33, 0, 0x58, OP.I32_LOAD, 2, 3, 9]);
+  assert.deepEqual(sys.vsoc.callExport("read", [0]), { kind: "returned", values: [0] });
+  sys.destroy();
+});
+
+test("TEST-RPN-14/TEST-JITC-70: mixed memory forms preserve the committed store and exact trap PC", () => {
+  for (const offset of [0, 1, 255, 256]) {
+    const code = new CodeBuilder().loop()
+      .i32Const(16).localGet(0).i32Store(1)
+      .localGet(1).i32Const(16).i32Load(1);
+    const trapDelta = code.bytes.length;
+    code.i32Store(offset).localGet(1).i32Const(4).op(OP.I32_ADD).localSet(1)
+      .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end();
+    const wasm = emitWasmModule({
+      types: [{ params: [VALTYPE_I32, VALTYPE_I32], results: [] }], memory: { initialPages: 1 },
+      functions: [{ exportName: "write", typeIndex: 0, locals: [], body: code.bytes }],
+    });
+    for (const mode of ["interpreter", "jit"] as const) {
+      const sys = createSystem({ mode, enableRpn: true, config: { jitHotThreshold: 2 } });
+      const loaded = sys.vsoc.load(wasm);
+      assert.ok(loaded.ok);
+      const out = sys.vsoc.callExport("write", [10, 65536 - offset - 9 * 4]);
+      assert.ok(out.kind === "trap");
+      assert.equal(out.trapCode, TRAP_OOB_ACCESS);
+      assert.equal(out.pc, loaded.value.functions[0]!.startPc + trapDelta);
+      assert.deepEqual(sys.vsoc.currentMemory!.loadU32(17, 1), { ok: true, value: 1 });
+      assert.deepEqual(sys.vsoc.currentMemory!.loadU32(65532, 1), { ok: true, value: 2 });
+      if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0);
+      sys.destroy();
+    }
+  }
+});
+
+test("TEST-RPN-14/TEST-JITC-70: mixed load and nonterminal store widths in a single trace", () => {
+  const code = new CodeBuilder().loop();
+  for (const offset of [0, 255, 256]) {
+    // Base of next load remains live across the store.
+    code.i32Const(32).i32Const(32).localGet(1).i32Const(1).op(OP.I32_ADD)
+      .i32Store(offset).i32Load(offset).localSet(1);
+  }
+  code.localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(1);
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }], memory: { initialPages: 1 },
+    functions: [{ exportName: "run", typeIndex: 0, locals: [VALTYPE_I32], body: code.bytes }],
+  });
+  const native = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run;
+  assert.ok(typeof native === "function");
+  assert.equal(native(10), 30);
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, enableRpn: true, config: { jitHotThreshold: 2 } });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [30] });
+    if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0);
     sys.destroy();
   }
 });

@@ -1272,6 +1272,94 @@ theorem footprint (fma : α → α → α → α) (l : Nat → α) (a b c : Nat)
 
 end Mac
 
+namespace RpnMemOffset
+
+/-- FORMAL-INTP-30. The offset belongs to the instruction, not the address. -/
+inductive Form where | zero | short | full
+  deriving DecidableEq
+inductive Role where | load | store | stop | chain
+  deriving DecidableEq
+
+def form (n : Nat) : Form :=
+  if n = 0 then .zero else if n < 256 then .short else .full
+
+def tag (f : Form) (r : Role) : Nat :=
+  let k := match r with | .load => 0 | .store => 1 | .stop => 2 | .chain => 3
+  match f with
+  | .zero => 0x58 + k
+  | .short => 0x5c + k
+  | .full => 0x40 + k + (if k < 2 then 0 else 2)
+
+def width : Form → Nat
+  | .zero => 0 | .short => 1 | .full => 4
+
+def terminal (c : Nat) : Bool := c / 2 == 0x22 || c / 2 == 0x2d || c / 2 == 0x2f
+
+theorem layout (f : Form) (r : Role) :
+    let c := tag f r
+    (c = 0x40 ∨ c = 0x41 ∨ c = 0x44 ∨ c = 0x45 ∨ (0x58 ≤ c ∧ c ≤ 0x5f)) ∧
+    c < 128 ∧ (if c < 0x58 then 4 else if c < 0x5c then 0 else 1) = width f ∧
+    (terminal c = true ↔ r = .stop ∨ r = .chain) ∧
+    (terminal c = true ∧ c % 2 = 1 ↔ r = .chain) ∧
+    tag f .stop + 1 = tag f .chain := by
+  cases f <;> cases r <;> decide
+
+def bytes (n : Nat) : List UInt8 :=
+  match form n with
+  | .zero => []
+  | .short => [UInt8.ofNat n]
+  | .full => [UInt8.ofNat n, UInt8.ofNat (n / 256), UInt8.ofNat (n / 65536),
+      UInt8.ofNat (n / 16777216)]
+
+def readLE : List UInt8 → Nat
+  | [] => 0
+  | b :: bs => b.toNat + 256 * readLE bs
+
+theorem roundtrip (n : Nat) (h : n < 2^32) :
+    (bytes n).length = width (form n) ∧ readLE (bytes n) = n := by
+  by_cases hz : n = 0
+  · subst n; decide
+  by_cases hs : n < 256 <;> simp [bytes, form, hz, hs, width, readLE, UInt8.toNat_ofNat'] <;> omega
+
+/-- No truncation after addition, even for an address outside the 32-bit space. -/
+theorem effective (base : Word32) (n : Nat) (h : n < 2^32) :
+    base.toNat + readLE (bytes n) = base.toNat + n := by rw [(roundtrip n h).2]
+
+def elem (r : Role) (n d : Nat) : RpnElem :=
+  match r with
+  | .load => .loadOp n d
+  | .store => .storeOp n d
+  | .stop | .chain => .storeEnd n d
+
+theorem execution (head n d : Nat) (r : Role) (st : MachineState) (h : n < 2^32) :
+    stepRpnElem head st (elem r (readLE (bytes n)) d) = stepRpnElem head st (elem r n d) ∧
+    compileRpnElemToStencils head (elem r (readLE (bytes n)) d) =
+      [if r = .load then .emitMemLoad (head + d) n else .emitMemStore (head + d) n] := by
+  rw [(roundtrip n h).2]
+  cases r <;> simp [elem, compileRpnElemToStencils]
+
+theorem store_trap (head n d dst : Nat) (h : n < 2^32)
+    (st : MachineState) (v p : Word32) (s : List Word32) (tk : TrapKind)
+    (ht : st.trap = none) (hs : st.stack = v :: p :: s)
+    (fail : memStoreByte { st with stack := s } (p.toNat + n) v = .error tk) :
+    evalRpnProgram head st [.storeOp (readLE (bytes n)) d, .endL dst] =
+      some { st with trap := some (head + d, tk) } := by
+  rw [(roundtrip n h).2]
+  exact rpn_store_trap_no_mutation_and_exact_pc head n d dst st v p s tk ht hs fail
+
+theorem prior_store (head a b da db : Nat) (ha : a < 2^32) (hb : b < 2^32)
+    (st st1 : MachineState) (x p y q : Word32) (s t : List Word32) (tk : TrapKind)
+    (ht : st.trap = none) (ht1 : st1.trap = none)
+    (hs : st.stack = x :: p :: s) (hs1 : st1.stack = y :: q :: t)
+    (ok : memStoreByte { st with stack := s } (p.toNat + a) x = .ok st1)
+    (fail : memStoreByte { st1 with stack := t } (q.toNat + b) y = .error tk) :
+    evalRpnProgram head st [.storeOp (readLE (bytes a)) da, .storeOp (readLE (bytes b)) db] =
+      some { st1 with trap := some (head + db, tk) } := by
+  rw [(roundtrip a ha).2, (roundtrip b hb).2]
+  exact rpn_prior_store_kept_on_later_trap head a da b db st st1 x p y q s t tk ht ht1 hs hs1 ok fail
+
+end RpnMemOffset
+
 namespace RpnFloat
 
 /-- FORMAL-INTP-29. PCs are relative to the code section. The displacement

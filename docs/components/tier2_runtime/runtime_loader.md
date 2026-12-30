@@ -270,6 +270,8 @@ flowchart TD
 
 関数本体の `f32.const` と `f64.const` は命令の末尾まで関数内に収まることを確認して次へ進む。定数値は注釈に複製しない。RPN の位置情報は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う。この規則はグローバル等の初期化式には適用しない。
 
+`memarg` のオフセットは u32 の復号後に [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従って RPN 形式を選ぶ。プレーン実行用の幅と u32 の固定長注釈は維持する。
+
 **グローバルの解決**　import を定義より先に並べ、同じ順序でインスタンスの値を初期化する。関数本体の `global.get` と `global.set` は到達不能区間も含めて、元の u32 番号で参照先を解決してから 16 ビット注釈に記録する。未定義の番号と不変グローバルへの書込みを拒否する。到達可能な `global.set` では現在の制御フレーム内に入力値があり、その語幅が定義に一致することも確認する（TEST-LOAD-67）。同じ語幅の型の区別は事前型検証に委ねる。
 
 **事前検証へ委譲する項目（オンデバイスでは検査しない・保証外）**:

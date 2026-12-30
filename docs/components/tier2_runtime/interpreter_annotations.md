@@ -74,7 +74,7 @@ graph TD
 | `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | プレーン時は固定 5B（`has_rpn`・幅タグなし） |
 | `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
-| メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（`0x40` / `0x41` / `0x44` / `0x45`、詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
+| メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（オフセットはゼロ専用・u8・u32。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
 | `br` / `br_if` | `instruction_width` | `u16 target_block_index`, `u8 result_words` | 固定 4B（関数ラベルは `0xFFFF`） |
 | `br_table` | `label_count` | `u8 result_words`, `u16 target_block_index[label_count + 1]` | 件数は通常枝のみ。第 i 番号は `rel + 2 + 2 × i`（0 起算）、末尾は default。関数ラベルは `0xFFFF` |
 | `call` | `instruction_width` | `u16 function_index` | 固定 3B。復帰先は呼出し元ブロックの `next_block_index` |

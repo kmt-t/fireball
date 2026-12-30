@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は整数定数の注釈（課題 22）と局所積和（課題 23）まで対応済み。浮動小数点定数の ROM 参照（課題 24）も対応済み。次はメモリ命令の注釈から再開する。ラウンド1は残りの命令別注釈レコード、RPN、JIT の順で読み合わせ、Python 概念コードの移行を完了する。
+**再開点**　CPS の継続処理（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、関数番号と復帰ブロック番号を各 16bit とする CallFrame（`b547eb45`）まで完了。[interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 は下の 1〜7 まで対応済み。§3.4 は整数定数の注釈（課題 22）と局所積和（課題 23）まで対応済み。浮動小数点定数の ROM 参照（課題 24）も対応済み。メモリオフセットの 3 形式（課題 25）まで対応済み。次は `br` / `br_if` の注釈から再開する。ラウンド1は残りの命令別注釈レコード、RPN、JIT の順で読み合わせ、Python 概念コードの移行を完了する。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -58,6 +58,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 22 対応済み | RPN に `PUSH_I64_S8` を追加 | FORMAL-INTP-27 と TEST-RPN-11 で符号拡張、式連結、JIT を確認。27 B の関数の注釈は 136 B から 52 B に縮小 |
 | 23 対応済み | 3 モード構成と局所積和 | FORMAL-INTP-28、TEST-RPN-12 で 8 B の積和と実行系ごとの丸めを確認 |
 | 24 対応済み | 浮動小数点定数を ROM から読む | FORMAL-INTP-29、TEST-RPN-13、TEST-JITC-69。RPN 単独注釈は f32・f64 ともに 4 B |
+| 25 対応済み | RPN メモリオフセットをゼロ専用・u8・u32 に分ける | FORMAL-INTP-30、TEST-RPN-14、TEST-JITC-70。オフセット 0 で 4 B、1〜255 で 3 B 削減 |
 
 **観測範囲**　関連 TS 試験 222 件が合格。常設の分岐試験で索引 0、1、2、3、4、−1、−2³¹ を Node と比較した。Interpreter / JIT 設定と RPN 有無の 4 構成で各 6 周、計 168 回の結果が一致した。JIT の個々の命令への到達は未確認。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) は移行した 2 例と専用処理を除き、残る 14 例を維持した。
 

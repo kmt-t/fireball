@@ -107,10 +107,11 @@
 | TEST-RPN-07 | 特化形の各形が、その被演算子と書き先で要素として出力され、参照経路と一致する | 特化形ごとの一式（局所、即値、一時値の組と書き先） | 要素の並びを読み、同じ入力で、ネイティブ経路と参照経路を実行する | 特化形の要素が出力され（書き先 VM の形を含む）、両経路の結果が一致する | REQ-097 D（RPN 式注釈）の設計 |
 | TEST-RPN-08 | ディスパッチ数が覆う命令数以上の演算式（定数演算・単項演算・2 語 `i64`/`f64`/`f32`・変換・`0xFC 0..7` 飽和変換を含む）も漏れなく RPN 化され、参照経路と一致する | `i32.const` 先頭式、`local.get; i32.eqz`、`i64`/`f32`/`f64` 演算、`0xFC 0..7` 飽和変換、変換/再解釈命令、および演算を含まない単純転送 | 式の検出を行い、同じ入力で両経路を実行する | 全演算命令が `annotationPool` 内の RPN 要素（`0x04..0x3F`）へ変換され、単独の `local.get` も符号化されるが `exprCount` は 0。両経路の結果が一致する | REQ-097 D（RPN 式注釈）の設計 |
 | TEST-RPN-09 | `END_TEE`（`0x3F`）が 1 語/2 語の `local.tee` を単一 RPN 式として終端し、trap 時は書込みを抑止する | 1 語 `i32` / 2 語 `i64` の `local.tee` を含む式と、`div_s` ゼロ除算 trap 後に `local.tee` が続く式 | 同じ入力で、RPN 経路と参照経路を実行する | `local.tee` が単一式として終端され（結果が局所へ書かれつつスタック頂に残り）、trap 時は対象局所が未変更である | REQ-097 D（RPN 式注釈）の設計 |
-| TEST-RPN-10 | RPN 内 `load`/`store`（`0x40`/`0x41`/`0x44`/`0x45`）が OOB trap PC（`ip_delta`）・Bit 31 vMMIO・SHM 所有権検査（`caller_task_id`）・先行 `store` 保持および JIT 一致を守る | `local.get; load; add; store` ループ、先行 `store` の後に OOB `store` が続く式、未宣言メモリ `load`、他タスク所有 SHM への 8/32/64bit `load`/`store` | プレーン Interpreter・RPN Interpreter・JIT で同じ入力を実行する | 正常時は結果とメモリ内容が一致し、trap 時はログ ID（`0x030c`/`0x030d`/`0x030e`）・`TRAP_*`・元 PC が一致し、失敗命令はメモリを更新せず先行 `store` は保持される | `rpn_expression.md` §3.3・§4.1 |
+| TEST-RPN-10 | RPN 内 `load`/`store`（メモリオフセット 3 形式）が OOB trap PC（`ip_delta`）・Bit 31 vMMIO・SHM 所有権検査（`caller_task_id`）・先行 `store` 保持および JIT 一致を守る | `local.get; load; add; store` ループ、先行 `store` の後に OOB `store` が続く式、未宣言メモリ `load`、他タスク所有 SHM への 8/32/64bit `load`/`store` | プレーン Interpreter・RPN Interpreter・JIT で同じ入力を実行する | 正常時は結果とメモリ内容が一致し、trap 時はログ ID（`0x030c`/`0x030d`/`0x030e`）・`TRAP_*`・元 PC が一致し、失敗命令はメモリを更新せず先行 `store` は保持される | `rpn_expression.md` §3.3・§4.1 |
 | TEST-RPN-11 | i64 定数の短縮形式 | 符号付き 8 ビット全値、範囲外の −129・128、10 バイトに延長した −1、定数 0 を 12 個積んで `br 0` で復帰する関数 | 両語、元命令幅、注釈位置を照合する。短縮・通常形式の混在ループを JIT で実行し Node と比較する | 単独注釈は短縮 4 B、通常 11 B。27 B の関数は注釈 52 B で受理され、連結後の PC 増分は 24、注釈位置は 48。JIT で 2 式 12 要素を計数し、10 周の結果は 1270 | FORMAL-INTP-27、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-RPN-12 | 局所積和 | i32 桁あふれ、f32・f64 の (1+d)(1−d)−1、非正規化数、無限大、26 B の命令列、同一ローカル、異なる書込み先 | 両加算順、RPN 有無、Interpreter と JIT で比較。d は順に 2⁻¹³、2⁻²⁷ | STRICT は標準 WASM と同じ 0、FAST は −d²。書込み先が異なる場合は融合しない。生存値を保持し、∞ × 0 + 1 の NaN ビット列が JIT トレースでも一致する | FORMAL-INTP-28、[mac.test.ts](experiments/tssim/tests/mac.test.ts) |
 | TEST-RPN-13 | 浮動小数点定数の ROM 参照 | f32・f64 単独、255 B の式と後続式、末尾が欠けた関数 | 注釈、連結後の PC、結果を照合する | 単独は両方 4 B。f64 の差分が 245 から 0 に戻り、265 B 進む。欠損は次の関数があっても拒否する | FORMAL-INTP-29、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
+| TEST-RPN-14 | メモリオフセットの短縮 | 0・1・255・256・u32 最大値、5 B に延長した 0 | 4 種の符号と注釈全体、元命令長、次の注釈位置、実効アドレスと書込み結果を比較する | フィールドは順に 0・1・1・4・4 B。延長した 0 も省略する。最大値と基底 1 の和は番地 0 に折り返さず、元のストア位置でトラップする | FORMAL-INTP-30、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 
 ### メモリアクセス全幅 ({MemoryBoundaryCheck})
 <!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} {vMMIO_Isolation} -->
@@ -238,6 +239,7 @@
 | FORMAL-INTP-27 | i64 短縮即値と単独注釈の上界 | `Wasm.RpnI64.roundtrip`、`standalone_bound`、`push_words`、`jit_words` | 符号拡張と 2 語の配置、語単位の JIT モデルとの一致、符号付き LEB128 の長さから単独注釈の 5 倍上限を示す |
 | FORMAL-INTP-28 | 積和 | `Wasm.Mac.float_policy`、`dispatch`、`code_bytes`、`strict_equiv`、`i32_equiv`、`footprint` | 構成と符号、長さ、元の 6 命令との等価性（i32・STRICT）、単一丸め演算を含む更新範囲を示す |
 | FORMAL-INTP-29 | 浮動小数点定数の位置と内容 | `Wasm.RpnFloat.fits`、`chained_read` | 式内差分の u8 往復、任意の連結長での読出し範囲、元のペイロードと JIT が転記する命令の対応を示す |
+| FORMAL-INTP-30 | メモリオフセット | `Wasm.RpnMemOffset.layout`、`roundtrip`、`effective`、`execution`、`store_trap`、`prior_store` | 全 u32 の LE 復号と幅、符号と継続、実効アドレスの保持、抽象メモリ操作と JIT 生成、失敗位置と先行書込みの保存を示す |
 
 ## 3. テスト検証実績と網羅状況
 

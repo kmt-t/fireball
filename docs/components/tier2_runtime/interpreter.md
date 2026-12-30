@@ -319,6 +319,8 @@ WASM オプコードごとのスタック遷移およびハンドラ実装マト
 
 `f32.const` と `f64.const` は実行中のモジュールの ROM から読む。プレーン実行では現在の PC を使い、RPN では [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の式内差分を使う。
 
+RPN メモリ命令は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 の符号で幅別ハンドラに直接分岐する。ゼロ専用は基底をそのまま使う。他の 2 形式は符号なしの基底とオフセットの和を 32 ビットに切り詰めずに渡す。メモリ境界・アクセス権の検査とトラップ位置の復元は全形式で共通とする。
+
 Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN式注釈（`{RPN_ExpressionEvaluation}`）の要素符号・評価規則は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 **注釈位置の不変条件**　Interpreter の命令入口で、`ip` と `rel` は同じ関数の同じ実行単位を指す。`ip` は元の命令列、`rel` はその関数の注釈プールを基準にする。ネイティブでは第 4 引数のポインタ、TS ではプール先頭からのバイト位置で表す。

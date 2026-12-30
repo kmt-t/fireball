@@ -227,6 +227,7 @@
 | FORMAL-INTP-21 | `else` から合流先への直接遷移 | `Tier2.Branch.else_successor` | 正しく解決した通常継続先を前提に、注釈位置の増減に依存せず全語を保って合流し、境界検査による再進入がない |
 | FORMAL-INTP-22 | 分岐表の共通保持語数と遷移先番号列 | `Tier2.Branch.table_shared_width`、`table_layout`、`table_cursor`、`table_jump`、`table_default_return` | 共通の保持語数が 8 ビットに収まるとき、通常枝と default の選択結果を保存する。元命令幅の制限から注釈の上限と選択位置を導き、正しく分割されたブロックについて走査後の PC と注釈位置を示す |
 | FORMAL-INTP-23 | 逐次取得位置とブロック内部の継続 | `Tier2.Branch.fetch_before_end`、`fetch_after_unit`、`fetch_final_end`、`interior_no_dispatch` | 末尾の `end` に先行する復号単位の幅列から取得位置の上界を導き、ブロック内部では進入処理が状態を変えないことを示す |
+| FORMAL-INTP-24 | 引数を含むフレーム内位置 | `Tier2.packOffsetsAux_extent`、`Tier2.packed_local_fits` | 構成条件と Loader の個数検査から、語位置と各値の占有範囲が 14 ビットの位置で表せることを導く。TEST-CFG-18、TEST-LOAD-65 で境界を確認する |
 
 ## 3. テスト検証実績と網羅状況
 

@@ -5,7 +5,7 @@ import {
   type ReadOnlyRadixBinaryTreeView,
   ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
-import { err, FUNCTION_INDEX_NONE, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
+import { err, FUNCTION_INDEX_NONE, localLimitsFit, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
 import { encodeFunctionAnnotations, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
@@ -288,6 +288,12 @@ function writeHeaderRecord(arena: BumpArena | undefined, headerOffset: number, c
   dv.setUint16(10, counts.globalCount, true);
   dv.setUint16(12, counts.exportCount, true);
   dv.setUint16(14, counts.dataSegmentCount, true);
+}
+
+function readLocalIndex(cursor: ByteCursor, count: number): number {
+  const index = cursor.readU32();
+  if (index >= count) throw new WasmDecodeError("Local index out of range");
+  return index;
 }
 
 // Every element of these vectors consumes at least one byte. Never size
@@ -642,15 +648,15 @@ function analyzeFunctionBody(
         break;
       }
       case OP.LOCAL_GET:
-        imm0 = cursor.readU32();
-        pushW(valTypeWords(localTypes[imm0] ?? 0x7f));
+        imm0 = readLocalIndex(cursor, localTypes.length);
+        pushW(valTypeWords(localTypes[imm0]!));
         break;
       case OP.LOCAL_SET:
-        imm0 = cursor.readU32();
-        popW(valTypeWords(localTypes[imm0] ?? 0x7f));
+        imm0 = readLocalIndex(cursor, localTypes.length);
+        popW(valTypeWords(localTypes[imm0]!));
         break;
       case OP.LOCAL_TEE:
-        imm0 = cursor.readU32();
+        imm0 = readLocalIndex(cursor, localTypes.length);
         break;
       case OP.GLOBAL_GET:
         imm0 = cursor.readU32();
@@ -888,6 +894,13 @@ export function loadWasmModule(
       throw new WasmDecodeError("Invalid WASM magic or version");
     }
 
+    // Direct Loader callers can bypass SystemConfig.
+    const maxLocals = limits?.maxLocals ?? 256;
+    const maxArgs = limits?.maxFunctionArguments ?? 64;
+    if (!localLimitsFit(maxLocals, maxArgs)) {
+      throw new WasmDecodeError("Invalid FB_CONF_MAX_LOCALS / FB_CONF_MAX_FUNCTION_ARGUMENTS");
+    }
+
     // Pass 1: validate section headers/order/bounds and collect exact fixed capacities.
     const counts = scanModulePass1(bytes);
     const maxFunctions = Math.min(limits?.maxFunctions ?? FUNCTION_INDEX_NONE, FUNCTION_INDEX_NONE);
@@ -972,6 +985,7 @@ export function loadWasmModule(
           for (let i = 0; i < count; i += 1) {
             if (sec.readU8() !== 0x60) throw new WasmDecodeError("Unsupported type form");
             const pCount = readVectorCount(sec);
+            if (pCount > maxArgs) throw new WasmDecodeError("FB_CONF_MAX_FUNCTION_ARGUMENTS exceeded");
             const params = new Array<ValType>(pCount);
             for (let p = 0; p < pCount; p += 1) params[p] = readValType(sec);
             const rCount = readVectorCount(sec);
@@ -1183,7 +1197,7 @@ export function loadWasmModule(
             for (let d = 0; d < declCount; d += 1) {
               const lc = sec.readU32();
               const vt = readValType(sec);
-              if (lc > (limits?.maxLocals ?? 256) - declaredLocals.length) {
+              if (lc > maxLocals - declaredLocals.length) {
                 throw new WasmDecodeError("FB_CONF_MAX_LOCALS exceeded");
               }
               for (let k = 0; k < lc; k += 1) declaredLocals.push(vt);

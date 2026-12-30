@@ -16,6 +16,41 @@ const signature = { params: [], results: [VALTYPE_I32] } as const;
 const constant = (exportName: string, value: number) =>
   ({ typeIndex: 0, locals: [], exportName, body: new CodeBuilder().i32Const(value).bytes });
 
+test("TEST-LOAD-65: bound parameters and declared locals before packing either annotation format", () => {
+  const emit = (args: number, locals = 0) => emitWasmModule({
+    types: [{ params: Array(args).fill(VALTYPE_I64), results: [] }],
+    functions: [{ typeIndex: 0, locals: Array(locals).fill(VALTYPE_I64),
+      body: locals ? [...new CodeBuilder().localGet(args + locals - 1).bytes, OP.DROP] : [] }],
+  });
+  assert.ok(loadWasmModule(emit(64)).ok);
+  const excess = loadWasmModule(emit(65));
+  assert.ok(!excess.ok);
+  assert.match(excess.error.message, /FB_CONF_MAX_FUNCTION_ARGUMENTS/);
+  assert.ok(loadWasmModule(emit(65), undefined, { maxFunctionArguments: 65 }).ok);
+  assert.ok(!loadWasmModule(emit(1), undefined, { maxFunctionArguments: 0 }).ok);
+  const boundary = emit(64, 8128);
+  for (const enableRpn of [false, true]) {
+    const limits = { maxLocals: 8128, maxFunctionArguments: 64, enableRpn };
+    for (const op of [OP.LOCAL_GET, OP.LOCAL_SET, OP.LOCAL_TEE]) {
+      const body = op === OP.LOCAL_GET ? [op, 1] : [OP.I32_CONST, 0, op, 1];
+      if (op !== OP.LOCAL_SET) body.push(OP.DROP);
+      const bad = emitWasmModule({ types: [{ params: [VALTYPE_I32], results: [] }],
+        functions: [{ typeIndex: 0, locals: [], body }] });
+      const rejected = loadWasmModule(bad, undefined, limits);
+      assert.ok(!rejected.ok);
+      assert.match(rejected.error.message, /Local index out of range/);
+    }
+    const loaded = loadWasmModule(boundary, undefined, limits);
+    assert.ok(loaded.ok);
+    const fn = loaded.value.functions[0]!;
+    assert.equal(fn.localSlotCount, 16384);
+    assert.equal(fn.localOffsets[8191], 16382);
+    if (!enableRpn) assert.deepEqual([...fn.annotationPool.slice(0, 3)], [3, 0xfe, 0xbf]);
+    assert.ok(!loadWasmModule(boundary, undefined, { ...limits, maxLocals: 8127 }).ok);
+    assert.ok(!loadWasmModule(emit(0), undefined, { ...limits, maxLocals: 8129 }).ok);
+  }
+});
+
 test("TEST-LOAD-64: fetch relies on the final function end and fixed memory instruction widths", () => {
   const emit = (body: number[]) => emitWasmModule({
     types: [{ params: [], results: [] }], memory: { initialPages: 1 },

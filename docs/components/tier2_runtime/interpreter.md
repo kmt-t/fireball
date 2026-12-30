@@ -593,6 +593,8 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.1 スタック領域・命令幅・関数復帰の不変条件
 
+`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、全ローカルの開始位置が 14 ビットで表せることを導く。2 語値の後半も範囲内にある。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
+
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.entry_peak_iff` は、呼出し深さとローカル容量が足りるとき、引数を除いた基点での入口検査と、到達可能な全命令境界で語数が残容量に収まる条件との同値性を示す。復号済みの制御フローと型列を前提とし、Loader の算出値と拒否時の副作用は `TEST-LOAD-33` と `TEST-INTP-80` で照合する。

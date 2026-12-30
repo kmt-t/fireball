@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, type TaskId } from "./types.ts";
+import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, localLimitsFit, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -271,6 +271,8 @@ function validateLogConfig(cfg: SystemConfig): void {
 
 // TEST-CFG-18: validate after merging overrides, before allocating either stack.
 function validateInterpreterConfig(cfg: SystemConfig): void {
+  assert.ok(localLimitsFit(cfg.maxLocals, cfg.maxFunctionArguments),
+    "maxLocals and maxFunctionArguments must be nonnegative integers totaling at most 8192");
   const threshold = cfg.loopBackedgeYieldThreshold;
   assert.ok(Number.isInteger(threshold) && threshold > 0 && threshold <= 0xffff_ffff,
     "loopBackedgeYieldThreshold must be a positive u32");

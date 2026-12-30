@@ -123,8 +123,8 @@ function writeTarget(w: FlatWriter, edge: RawBranchEdge): void {
 }
 
 function writePackedLocalSlot(w: FlatWriter, wordOff: number, isW2: boolean): void {
-  if (wordOff > 0x3fff) throw new WasmDecodeError(`Local word offset ${wordOff} exceeds 14-bit limit`);
-  w.u16((wordOff & 0x3fff) | (isW2 ? 0x8000 : 0));
+  // Loader validates the frame limits and the referenced index before annotation.
+  w.u16(wordOff | (isW2 ? 0x8000 : 0));
 }
 
 const ZERO_ANN_MASK: Uint8Array = (() => {

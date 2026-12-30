@@ -267,7 +267,11 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 | `FB_CONF_MAX_NESTING_DEPTH` | WASM制御構造およびInterpreter呼出しの最大入れ子深さ | `32` | |
 | `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE` | 関数本体長に対するInterpreter注釈プールの最大バイト倍率 | `5` | |
 
-関数引数の受理上限を定め、ローカル数と合わせてフレーム配置と型列容量を見積もる。
+引数数と宣言ローカル数の上限はそれぞれ非負整数とし、資源確保前に次の条件を検査する（TEST-CFG-18）。
+
+`2 × (FB_CONF_MAX_LOCALS + FB_CONF_MAX_FUNCTION_ARGUMENTS) ≤ 2^14`
+
+1 値は最大 2 ワードを占める。既定構成では 2 × (256 + 64) = 640 ワードとなる。この条件により、フレーム内の各ワード位置を 14 ビットで表せる。実際のローカルスタック残容量は関数入口で別に検査する。
 
 #### 3.3.10 スケジューラ
 <!-- traceability: {META_ConfigurableSystem} {TaskSliceDurationLog} -->

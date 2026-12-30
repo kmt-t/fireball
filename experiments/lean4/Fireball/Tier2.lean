@@ -999,6 +999,38 @@ theorem packOffsetsAux_pairwise (cursor : Nat) (ts : List ValType) :
     simp only [packOffsetsAux, List.pairwise_cons]
     exact ⟨packOffsetsAux_head_disjoint_from_tail cursor t rest, ih _⟩
 
+/-- Every local occupies a nonempty interval inside the packed frame. -/
+theorem packOffsetsAux_extent (cursor : Nat) (ts : List ValType) :
+    (packOffsetsAux cursor ts).2 ≤ cursor + 2 * ts.length ∧
+    ∀ r ∈ (packOffsetsAux cursor ts).1,
+      1 ≤ r.2 ∧ r.1 + r.2 ≤ (packOffsetsAux cursor ts).2 := by
+  induction ts generalizing cursor with
+  | nil => simp [packOffsetsAux]
+  | cons t rest ih =>
+    obtain ⟨bound, slots⟩ := ih (cursor + valTypeWords t)
+    obtain ⟨pos, width⟩ := valTypeWords_pos t
+    simp only [packOffsetsAux, List.length_cons]
+    refine ⟨by omega, ?_⟩
+    intro r hr
+    rcases List.mem_cons.mp hr with h | h
+    · subst r
+      exact ⟨pos, packOffsetsAux_end_le_final cursor t rest⟩
+    · exact slots r h
+
+/-- TEST-CFG-18, TEST-LOAD-65. The configuration bounds the whole frame,
+    including the second word of the last wide local, before narrowing. -/
+theorem packed_local_fits (args locals : List ValType) (maxArgs maxLocals : Nat)
+    (cfg : 2 * (maxLocals + maxArgs) ≤ 2 ^ 14)
+    (params : args.length ≤ maxArgs) (decls : locals.length ≤ maxLocals) :
+    let layout := packOffsetsAux 0 (args ++ locals)
+    layout.2 ≤ 2 ^ 14 ∧ ∀ r ∈ layout.1, r.1 < 2 ^ 14 ∧ r.1 + r.2 ≤ 2 ^ 14 := by
+  obtain ⟨bound, slots⟩ := packOffsetsAux_extent 0 (args ++ locals)
+  rw [List.length_append] at bound
+  refine ⟨by omega, ?_⟩
+  intro r hr
+  obtain ⟨pos, last⟩ := slots r hr
+  omega
+
 /-- Non-vacuity witness: `[i32, i64, f32, f64]` packs tightly into 6 words (`[0, 1, 3, 4]`). -/
 example : packOffsetsAux 0 [.i32, .i64, .f32, .f64] =
     ([(0, 1), (1, 2), (3, 1), (4, 2)], 6) := by decide

@@ -13,6 +13,13 @@ export const FB_TASK_ID_INVALID = 0;
 export const FB_TASK_ID_FLIGHT = 0xff;
 export const FUNCTION_INDEX_NONE = 0xffff;
 
+// TEST-CFG-18, TEST-LOAD-65: two words per value, 14 bits per frame offset.
+export function localLimitsFit(maxLocals: number, maxFunctionArguments: number): boolean {
+  return Number.isInteger(maxLocals) && maxLocals >= 0 &&
+    Number.isInteger(maxFunctionArguments) && maxFunctionArguments >= 0 &&
+    2 * (maxLocals + maxFunctionArguments) <= 2 ** 14;
+}
+
 export function assertTaskCapacity(limit: number): void {
   assert.ok(Number.isInteger(limit) && limit > FB_TASK_ID_INVALID && limit < FB_TASK_ID_FLIGHT,
     "FB_CONF_MAX_TASKS must be 1..254");

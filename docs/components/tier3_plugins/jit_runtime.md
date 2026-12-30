@@ -55,6 +55,8 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **カード更新表とエイジングカーソル**: `UNEXECUTED` から `EXECUTED` への遷移時に該当カードの dirty bit を立てる 1 bit 表（`fireball::bit_view<1>`）と、巡回位置を保持するカーソル。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。ARMv8-M の物理配置と先頭領域サイズは TBD とする。
+- **容量の合成**　各面がバイト容量と記述枠数を守れば、全体の上限はそれぞれ面数と各上限の積になる。共通コードは別途 1 回だけ計上する。全体件数の再判定は不要。TS の 3 面構成では全体の記述枠数が共通ディスパッチャの 72 枠を超える構成を初期化時に拒否する。
+- **生成時のスロット番号**　TS は再利用枠、未使用枠の順に次の番号を参照する。全枠使用中なら各面も満杯なので、Oldest の退役で最後に解放する番号を予告できる（`BankCapacity.saturated`）。生成から登録まで他の登録・退役を挟まない。生成失敗時はバンクと枠を変更しない。成功時は予告した番号を確保し、必要な退役が完了してから新しい trace を公開する。
 - **オンデマンドコンパイルキュー（`{JIT_ReverseCompilationOrder}`）**: <!-- definition: {JIT_ReverseCompilationOrder} --> `HOT` 到達ブロックを保持する固定容量 LIFO キュー。既定構成では HOT 到達時に即時コンパイルしてキューを空にし、遅延コンパイル（`idle`）構成を選択した場合のみ idle hook および満杯時に処理する。後続ブロックから先に常駐させて直線 chain を張る。 `{GLOBAL_Policy_Memory}`
 - **被チェイン逆引きテーブル**: 後続 PC のハッシュ（`FB_CONF_JIT_INBOUND_BUCKET_COUNT` バケット）から連結元を辿り、退役時にリンクを局所解除する。
 - **chain メタデータ（`{JIT_LazyChaining}`）**: <!-- definition: {JIT_LazyChaining} --> 直線後続・前方/後方 `br`・関数内 `if`/`br_if`（2 出口）の `next_block` ポインタと `trace_offsets` 経由の解決を管理する。
@@ -111,7 +113,7 @@ flowchart TD
 1. **参照と検索抑止 ($O(1)$)**: Interpreter は `current_block` から `jit_cache_reference` を読み、常駐参照がある場合だけ trace を実行する。参照がなければ JIT 検索を呼ばない。
 2. **観測と昇格**: `FB_NATIVE_JIT_NO_TRACE_OBSERVED` のブロックだけ観測入口を呼び、通常命令を含むブロックの履歴を記録する。実行頻度が閾値に達したカードは `HOT` として待ち列へ積み、コンパイル・挿入成功で `COMPILED` へ遷移する（失敗時は Trackable Mask を解除、eviction/flush 時は `UNEXECUTED` へ戻す）。
 3. **二重コンパイル抑止（`{GOTCHA-JITR-01}`）**: <!-- definition: {GOTCHA-JITR-01} --> 待ち列処理時にカードが既に `COMPILED` なら再コンパイルせずスキップする。
-4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> Active 満杯時は Oldest を退役させる。退役前に逆引き表で被チェイン元のリンクを解除し、全ブロックの `jit_cache_reference` を更新・無効化して誤参照を防ぐ。
+4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) の配置サイズが 1 面の容量を超える候補は退役処理の前に除外する。1 面のバイト容量を `C`、記述枠数を `N > 0`、配置サイズを `L` とする。`L ≤ C − usedBytes` かつ `entryCount < N` なら Active に追加する。片方でも満たさなければ Oldest を退役させ、空になった面を Active にして 1 件を置く。退役前に逆引き表で被チェイン元のリンクを解除し、全ブロックの `jit_cache_reference` を更新・無効化して誤参照を防ぐ。
 5. **Oldest のその場実行（`{JIT_OldestExecuteOnly}`）**: Oldest の常駐 trace はコピーや再配置をせずそのまま実行する。Warm からの既存 chain は維持し、Oldest への新規 chain 登録は禁止する。
 6. **エイジングスイープ（`{JIT_CardAgingSweep}`）**: <!-- definition: {JIT_CardAgingSweep} --> ローテーション 1 回につき 1 ステップ実行し、Card Update Bitmap のカーソルから最大 `FB_CONF_JIT_AGING_STEP_SCAN_BYTES` バイト（非ゼロ処理上限 `FB_CONF_JIT_AGING_STEP_UNITS`）を走査して、`EXECUTED` カードだけを `UNEXECUTED` へ減衰させる（`HOT` / `COMPILED` は不変）。
 
@@ -163,7 +165,7 @@ sequenceDiagram
     participant Source as Preceding JIT Traces
     participant Bank as Cache Banks
 
-    Active->>Mgr: Allocation exceeds bank capacity
+    Active->>Mgr: Trace fits one bank but exceeds remaining bytes or entries
     Mgr->>Inbound: Read registered sources of old Oldest
     loop Registered source still targets purge bank
         Mgr->>Source: Clear chain_next_pc and patch target to zero
@@ -243,7 +245,7 @@ flowchart TD
 ### 7.1 検証対象の不変条件
 <!-- traceability: {AgingExecutedCardsOnly} {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
-- **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。記述子スロットを溢れさせず、索引参照時は後続 PC を厳密照合すること（`descriptor_slots_never_overflow`, `indexed_trace_lookup_checks_the_exact_successor_pc`）。
+- **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制とエイジング安全**: 抽象 W^X 不変性、空キャッシュ復帰、ダングリングチェイン不在、失敗ブロックの再試行除外、追い出し後の再コンパイル可能性を保つこと（`w_xor_x_safety_proof`, `cache_liveness`, `no_dangling_chain`, `compiled_requires_hot_transit`, `compile_failure_excludes_block_from_retries`, `eviction_always_recompilable`）。エイジングが `HOT`/`COMPILED` を落とさず、`EXECUTED` カードが有限回で老化または昇格すること（`aging_never_drops_compiled`, `aging_never_drops_hot`, `executed_card_eventually_ages_or_promotes`）。
 - **ホットスポット履歴の分離・境界解析・寿命**: 新規先頭判定、メモリ補助継続や制御専用区間・JIT 単独実行での非記録、Event Sink からの履歴独立、境界での未解析履歴処理、上書き近似通知、無効時無割当および破棄時解放を保証すること（`new_block_head_requires_judgment_entry`, `memory_helper_continuation_does_not_lookup_or_record_again`, `control_only_intervals_do_not_lookup_or_record`, `jit_only_execution_does_not_record_or_analyze_hotspots`, `hotspot_history_is_independent_from_runtime_event_sink`, `pending_interpreter_history_is_analyzed_at_boundary`, `overwritten_history_is_reported_as_approximate`, `disabled_jit_extension_has_no_history_storage`, `runtime_destruction_releases_history_storage`）。
 - **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。

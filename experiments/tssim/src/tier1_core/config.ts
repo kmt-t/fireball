@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -311,6 +311,7 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
     cfg.maxLoanIds >= concurrentShmBlocks(cfg) + 1,
     "FB_CONF_MAX_LOAN_IDS must cover all SHM blocks and one HAL loan within 1..65535");
   validateInterpreterConfig(cfg);
+  jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   assert.ok(
     cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",

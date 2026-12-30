@@ -122,3 +122,14 @@ export function fnv1a32(text: string): number {
   }
   return hash >>> 0;
 }
+
+// The TS dispatcher reserves one extra table entry for the exit stub.
+export const JIT_DISPATCH_SLOTS = 3 * 24;
+
+export function jitSlotCapacity(banks: number, entries: number): number {
+  assert.equal(banks, 3, "TS JIT requires Active, Warm and Oldest");
+  const slots = banks * entries;
+  assert.ok(Number.isInteger(entries) && entries > 0 && slots <= JIT_DISPATCH_SLOTS,
+    "JIT bank entries must fit the dispatcher");
+  return slots;
+}

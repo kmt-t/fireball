@@ -1,3 +1,4 @@
+import { JIT_DISPATCH_SLOTS, jitSlotCapacity } from "../../tier1_core/types.ts";
 import { BitSet, BitView } from "../../tier1_core/containers.ts";
 import { encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
@@ -15,7 +16,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   inbound reverse index ({GOTCHA-JITR-03}), and Uint16Array LIFO compile queue.
  */
 export const JIT_CARD_SHIFT = 2; // FB_CONF_JIT_CARD_SHIFT = 2 (4-byte cards)
-export const MAX_RESIDENT_SLOTS = 72; // FB_CONF_JIT_NUM_BUFFERS (3) * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (24)
+export const MAX_RESIDENT_SLOTS = JIT_DISPATCH_SLOTS; // FB_CONF_JIT_NUM_BUFFERS (3) * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (24)
 export const EXIT_SLOT = MAX_RESIDENT_SLOTS; // 72: dedicated exit_stub slot
 export const TRACE_TABLE_SIZE = MAX_RESIDENT_SLOTS + 1;
 
@@ -334,14 +335,14 @@ export class CommonCodeRegion {
 export class ThreeBankCodeCache {
   private readonly banks: CacheBank[];
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
-  private readonly allSortedSlots = new Uint8Array(MAX_RESIDENT_SLOTS);
+  private readonly allSortedSlots: Uint8Array;
   private residentCountValue = 0;
   private readonly inboundBuckets: Int8Array;
-  private readonly inboundTargetOf = new Int8Array(MAX_RESIDENT_SLOTS);
-  private readonly inboundNext = new Int8Array(MAX_RESIDENT_SLOTS);
+  private readonly inboundTargetOf: Int8Array;
+  private readonly inboundNext: Int8Array;
   private readonly altInboundBuckets: Int8Array;
-  private readonly altInboundTargetOf = new Int8Array(MAX_RESIDENT_SLOTS);
-  private readonly altInboundNext = new Int8Array(MAX_RESIDENT_SLOTS);
+  private readonly altInboundTargetOf: Int8Array;
+  private readonly altInboundNext: Int8Array;
   private readonly compileQueue: Uint16Array;
   private compileQueueLen = 0;
   private readonly freeSlots: number[] = [];
@@ -373,6 +374,7 @@ export class ThreeBankCodeCache {
     bankEntryCapacity = 24,
     maxInboundChainsPerBank = 32,
   ) {
+    const slotCap = jitSlotCapacity(numBuffers, bankEntryCapacity);
     this.agingStepUnits = agingStepUnits;
     this.agingStepScanBytes = agingStepScanBytes;
     this.numBuffers = numBuffers;
@@ -384,7 +386,11 @@ export class ThreeBankCodeCache {
       capacityBytes: bankCapacityBytes,
       entries: [],
     }));
-    const slotCap = Math.min(MAX_RESIDENT_SLOTS, numBuffers * bankEntryCapacity);
+    this.allSortedSlots = new Uint8Array(slotCap);
+    this.inboundTargetOf = new Int8Array(slotCap);
+    this.inboundNext = new Int8Array(slotCap);
+    this.altInboundTargetOf = new Int8Array(slotCap);
+    this.altInboundNext = new Int8Array(slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
     this.inboundBuckets = new Int8Array(inboundBucketCount).fill(-1);
     this.inboundTargetOf.fill(-1);
@@ -407,26 +413,11 @@ export class ThreeBankCodeCache {
     return targetSlot % this.inboundBuckets.length;
   }
 
+  // No eviction during compilation. A full table implies every bank is full.
   peekNextSlot(): number {
-    if (this.freeSlots.length > 0) return this.freeSlots[this.freeSlots.length - 1]!;
-    if (this.nextFreshSlot < MAX_RESIDENT_SLOTS) return this.nextFreshSlot;
-    for (let i = 0; i < 3 && this.freeSlots.length === 0; i += 1) this.rotateAndEvictOldest();
-    if (this.freeSlots.length === 0) throw new Error("JIT descriptor slot table exhausted");
-    return this.freeSlots[this.freeSlots.length - 1]!;
-  }
-
-  private allocateSlot(): number {
-    const recycled = this.freeSlots.pop();
-    if (recycled !== undefined) return recycled;
-    if (this.nextFreshSlot < MAX_RESIDENT_SLOTS) {
-      const slot = this.nextFreshSlot;
-      this.nextFreshSlot += 1;
-      return slot;
-    }
-    for (let i = 0; i < 3 && this.freeSlots.length === 0; i += 1) this.rotateAndEvictOldest();
-    const reclaimed = this.freeSlots.pop();
-    if (reclaimed === undefined) throw new Error("JIT descriptor slot table exhausted");
-    return reclaimed;
+    if (this.freeSlots.length) return this.freeSlots.at(-1)!;
+    if (this.nextFreshSlot < this.entriesBySlot.length) return this.nextFreshSlot;
+    return this.banks[this.oldestBankIdx]!.entries.at(-1)!.slotId;
   }
 
   private lowerBoundAll(headPc: number): number {
@@ -544,7 +535,7 @@ export class ThreeBankCodeCache {
   }
 
   getEntryBySlot(slotId: number): CachedTraceEntry | undefined {
-    if (slotId < 0 || slotId >= MAX_RESIDENT_SLOTS) return undefined;
+    if (slotId < 0 || slotId >= this.entriesBySlot.length) return undefined;
     return this.entriesBySlot[slotId];
   }
 
@@ -556,12 +547,21 @@ export class ThreeBankCodeCache {
   }
 
   insert(headPc: number, successorPc: number | null, codeBytes: number, header?: TraceHeaderMeta): CachedTraceEntry {
-    // The compiler has embedded peekNextSlot() in the trace and its API records.
-    const slotId = this.allocateSlot();
     const active = this.banks[this.activeBankIdx]!;
-    if ((active.usedBytes + codeBytes > active.capacityBytes && active.entries.length > 0) || this.residentCountValue >= MAX_RESIDENT_SLOTS) {
+    if (!Number.isSafeInteger(codeBytes) || codeBytes < 0 || codeBytes > active.capacityBytes) {
+      throw new RangeError("trace exceeds JIT bank capacity");
+    }
+    // Consume an existing slot before rotation can change the free-list head.
+    let slotId = this.freeSlots.pop();
+    if (slotId === undefined && this.nextFreshSlot < this.entriesBySlot.length) {
+      slotId = this.nextFreshSlot++;
+    }
+    if (active.entries.length >= this.bankEntryCapacity || codeBytes > active.capacityBytes - active.usedBytes) {
       this.rotateAndEvictOldest();
     }
+    // At saturation rotation pushed Oldest in PC order, last victim first to reuse.
+    slotId ??= this.freeSlots.pop();
+    if (slotId === undefined) throw new Error("JIT descriptor invariant");
     const bankIndex = this.activeBankIdx;
     const targetBank = this.banks[bankIndex]!;
     const stackWords = header?.stackWords ?? 0;

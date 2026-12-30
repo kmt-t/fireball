@@ -698,6 +698,16 @@ test("JIT fails closed on local_pool_exhausted and body_too_large, and rotates 3
   assert.deepEqual(smallBodyJit.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
   assert.equal(smallBodyJit.jit!.stats.compileFailures, 1);
 
+  // TEST-JITR-139: a valid body can still exceed one bank after packaging.
+  const tiny = createSystem({ mode: "jit", config: {
+    jitHotThreshold: 2, jitCommonCodeBytes: 8192 - 3 * 32, jitBankSize: 32,
+  } });
+  assert.ok(tiny.vsoc.load(buildSumLoopWasm()).ok);
+  assert.deepEqual(tiny.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+  assert.equal(tiny.jit!.stats.compileFailures, 1);
+  assert.equal(tiny.jit!.stats.compilations, 0);
+  tiny.destroy();
+
   // Automatic rotation when active bank byte capacity fills up
   const cache = new ThreeBankCodeCache(100, 512);
   cache.insert(0, null, 60);
@@ -2126,9 +2136,9 @@ function resourceCandidate(body: CodeBuilder, enableRpn: boolean, locals: number
   assert.ok(loaded.ok);
   const mod = loaded.value;
   return {
-    compile: (operations: number, bytes = 1536) => compileBasicBlockTrace(
+    compile: (operations: number, bytes = 1536, bankBytes = 2048) => compileBasicBlockTrace(
       mod, mod.blocks[0]!, 0, operations, 1, sys.jit!.commonCode!,
-      { enableRpn, maxBodyBytes: bytes, withInstrumentation: true }),
+      { enableRpn, maxBodyBytes: bytes, bankBytes, withInstrumentation: true }),
     destroy: () => sys.destroy(),
   };
 }
@@ -2206,4 +2216,49 @@ test("TEST-JITC-80: nop and END_STACK are free, but one MAC reserves its full ex
     assert.equal(trace.value.bodyBytes, 12);
     candidate.destroy();
   }
+});
+
+test("TEST-JITR-139: bank placement includes the envelope and the external API pool", () => {
+  const item = resourceCandidate(new CodeBuilder().i32Const(1).op(OP.I32_POPCNT), false, 0);
+  const trace = item.compile(2);
+  assert.ok(trace.ok);
+  const bytes = trace.value.codeBytes + 4;
+  assert.equal(trace.value.placementBytes, bytes);
+  assert.ok(item.compile(2, 1536, bytes).ok);
+  assert.deepEqual(item.compile(2, 1536, bytes - 1), { ok: false, error: "bank_too_small" });
+  item.destroy();
+});
+
+test("TEST-JITR-140: bank count and byte limits rotate independently", () => {
+  const cache = new ThreeBankCodeCache(2048, 4096);
+  assert.throws(() => cache.insert(0, null, 2049), RangeError);
+  assert.equal(cache.residentCount, 0);
+  for (let i = 0; i < 25; i++) {
+    const entry = cache.insert(i * 16, null, 64);
+    assert.equal(entry.bankIndex, i < 24 ? 0 : 2);
+  }
+  assert.equal(cache.insert(400, null, 1984).bankIndex, 2);
+  assert.equal(cache.insert(416, null, 1).bankIndex, 1);
+});
+
+test("TEST-JITR-141: preview at saturation preserves residents until successful placement", () => {
+  for (const limit of [1, 2, 24]) {
+    const cache = new ThreeBankCodeCache(2048, 4096, {}, 64, 3 * limit, 2, 8, 3, limit);
+    for (let i = 0; i < 9 * limit; i++) {
+      const slot = cache.peekNextSlot();
+      assert.ok(slot >= 0 && slot < 3 * limit);
+      if (i % limit === 0 && i >= 3 * limit) {
+        const victim = cache.getEntryBySlot(slot);
+        assert.ok(victim);
+        assert.throws(() => cache.insert(0, null, 2049), RangeError);
+        assert.equal(cache.getEntryBySlot(slot), victim);
+        assert.equal(cache.residentCount, 3 * limit);
+      }
+      const entry = cache.insert((9 * limit - i) * 4, null, 64);
+      assert.equal(entry.slotId, slot);
+      assert.equal(cache.getEntryBySlot(slot), entry);
+      assert.equal(cache.residentCount, Math.min(Math.floor(i / limit), 2) * limit + i % limit + 1);
+    }
+  }
+  assert.throws(() => new ThreeBankCodeCache(2048, 4096, {}, 64, 72, 2, 8, 3, 25));
 });

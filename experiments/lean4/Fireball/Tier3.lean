@@ -118,6 +118,19 @@ theorem prefix_fits (actual bound : α → Cost) (law : ∀ op, within (actual o
 theorem remaining (used inc cap : Nat) (ok : used ≤ cap) :
     inc ≤ cap - used ↔ used + inc ≤ cap := by omega
 
+/-- Envelope, boundary metadata and padding are disjoint from the body and pool. -/
+def placement (c : Cost) (header boundary padding : Nat) : Nat :=
+  header + c.bytes + c.pool + boundary + padding
+
+theorem placement_bound (actual bound : α → Cost) (law : ∀ op, within (actual op) (bound op))
+    (fixed : Cost) (xs : List α) (header boundary padding cap : Nat)
+    (ok : placement (add fixed (total bound xs)) header boundary padding ≤ cap) :
+    placement (add fixed (total actual xs)) header boundary padding ≤ cap := by
+  have h := sum_bound actual bound law xs
+  unfold within at h
+  simp only [placement, add] at ok ⊢
+  omega
+
 end TraceResources
 
 
@@ -690,7 +703,57 @@ theorem no_dangling_chain_after_rotate (entries : List TraceEntry) :
         exact ⟨_, ⟨dst, hDstMem, rfl⟩, rfl⟩
       · case isFalse => cases hTgt
 
-/-- Fixed-capacity descriptor pool modeling bounded trace entry registration. -/
+namespace BankCapacity
+
+structure Usage where
+  bytes : Nat
+  count : Nat
+
+def valid (b : Usage) (size slots : Nat) : Prop :=
+  b.bytes ≤ size ∧ b.count ≤ slots
+
+/-- The returned usage is for Active after optional rotation into an empty bank. -/
+def place (b : Usage) (size slots n : Nat) : Option Usage :=
+  if n > size then none
+  else if b.count < slots ∧ n ≤ size - b.bytes then some ⟨b.bytes + n, b.count + 1⟩
+  else some ⟨n, 1⟩
+
+theorem place_valid (b : Usage) (size slots n : Nat) (ok : valid b size slots)
+    (positive : 0 < slots) :
+    (n > size ∧ place b size slots n = none) ∨
+    ∃ next, place b size slots n = some next ∧ valid next size slots := by
+  unfold place
+  split
+  · exact Or.inl ⟨by assumption, rfl⟩
+  · right
+    unfold valid at ok
+    split <;> refine ⟨_, rfl, ?_⟩ <;> simp only [valid] <;> omega
+
+theorem totals (banks : List Usage) (size slots : Nat)
+    (ok : ∀ b ∈ banks, valid b size slots) :
+    (banks.map Usage.bytes).sum ≤ banks.length * size ∧
+    (banks.map Usage.count).sum ≤ banks.length * slots := by
+  induction banks with
+  | nil => simp
+  | cons b bs ih =>
+    have head := ok b (by simp)
+    have tail := ih (fun x hx => ok x (by simp [hx]))
+    unfold valid at head
+    simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.succ_mul]
+    omega
+
+/-- A saturated table guarantees rotation and an Oldest victim for the preview. -/
+theorem saturated (active warm oldest : Usage) (size slots : Nat)
+    (ha : valid active size slots) (hw : valid warm size slots)
+    (ho : valid oldest size slots) (positive : 0 < slots)
+    (full : active.count + warm.count + oldest.count = 3 * slots) :
+    active.count = slots ∧ warm.count = slots ∧ oldest.count = slots ∧ 0 < oldest.count := by
+  unfold valid at ha hw ho
+  omega
+
+end BankCapacity
+
+/-- Local descriptor array of one bank, before the rotation policy is applied. -/
 structure DescriptorPool where
   cap     : Nat
   entries : List TraceEntry

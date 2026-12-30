@@ -414,6 +414,7 @@ export interface CompiledTrace {
   readonly rpnSkippedBytes: number;
   readonly bodyBytes: number;
   readonly codeBytes: number;
+  readonly placementBytes: number;
   readonly instrumentedBytes: number | null;
   readonly module: WebAssembly.Module;
   readonly instrumentedModule: WebAssembly.Module | null;
@@ -424,6 +425,7 @@ export type CompileError =
   | "unsupported_opcode"
   | "escaping_branch"
   | "trace_too_large"
+  | "bank_too_small"
   | "body_too_large"
   | "local_pool_exhausted"
   | "wasm_compile_failed";
@@ -1445,6 +1447,7 @@ function compileModule(bytes: Uint8Array): WebAssembly.Module | null {
 export interface CompileTraceOptions {
   readonly withInstrumentation?: boolean;
   readonly maxBodyBytes?: number;
+  readonly bankBytes?: number;
   readonly enableRpn?: boolean;
 }
 
@@ -1483,6 +1486,15 @@ function emitWasmBody(meta: TraceSpecMeta, layout: GlobalLayout,
   return ok({ ...result.value, spillTypes });
 }
 
+function compileResidentModule(bytes: Uint8Array, records: number, bankBytes = 2048):
+  Result<{ module: WebAssembly.Module; placementBytes: number }, CompileError> {
+  // The module includes the Wasm envelope. API records live outside it.
+  const placementBytes = bytes.byteLength + records * API_RECORD_BYTES;
+  if (placementBytes > bankBytes) return err("bank_too_small");
+  const module = compileModule(bytes);
+  return module ? ok({ module, placementBytes }) : err("wasm_compile_failed");
+}
+
 function buildTraceArtifact(
   mod: WasmModuleView,
   meta: TraceSpecMeta,
@@ -1518,8 +1530,9 @@ function buildTraceArtifact(
     plainRes.value.usesMemory, plainRes.value.usesRuntimeApi, plainRes.value.usesWideGlobals,
     maxMemoryPages, false, twoExits, spillTypes,
   );
-  const module = compileModule(plainBytes);
-  if (!module) return err("wasm_compile_failed");
+  const resident = compileResidentModule(plainBytes, plainRes.value.apiRecords.length, options.bankBytes);
+  if (!resident.ok) return resident;
+  const { module, placementBytes } = resident.value;
 
   let instrumentedModule: WebAssembly.Module | null = null;
   let instrumentedBytes: number | null = null;
@@ -1547,7 +1560,7 @@ function buildTraceArtifact(
     usesMemory: plainRes.value.usesMemory, usesRuntimeApi: plainRes.value.usesRuntimeApi, usesWideGlobals: plainRes.value.usesWideGlobals,
     spillWordCount: meta.spillWordCount, staticInstructions: plainRes.value.staticInstructions,
     rpnExprCount: plainRes.value.rpnExprCount, rpnElemCount: plainRes.value.rpnElemCount, rpnSkippedBytes: plainRes.value.rpnSkippedBytes,
-    bodyBytes: plainRes.value.body.byteLength, codeBytes: plainBytes.byteLength, instrumentedBytes,
+    bodyBytes: plainRes.value.body.byteLength, codeBytes: plainBytes.byteLength, placementBytes, instrumentedBytes,
     module, instrumentedModule,
   });
 }

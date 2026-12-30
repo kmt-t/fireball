@@ -1,3 +1,4 @@
+import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
 import type { SystemConfig } from "../../tier1_core/config.ts";
@@ -45,7 +46,6 @@ import {
   CommonCodeRegion,
   EXIT_SLOT,
   JIT_CARD_SHIFT,
-  MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
   type CachedTraceEntry,
 } from "./jit_cache.ts";
@@ -258,7 +258,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private readonly enableRpn: boolean;
   private readonly compileMode: "eager" | "idle";
   private readonly runTrace: TraceRunner;
-  private readonly slotTraces: (CompiledTrace | undefined)[] = new Array<CompiledTrace | undefined>(MAX_RESIDENT_SLOTS).fill(undefined);
+  private readonly slotTraces: (CompiledTrace | undefined)[];
   private readonly history: RingBuffer<HistoryEntry>;
   private mod: WasmModuleView | null = null;
   private guestMemory: WebAssembly.Memory | null = null;
@@ -287,6 +287,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
 
   constructor(config: SystemConfig, options: JitPluginOptions = {}) {
     this.config = config;
+    this.slotTraces = new Array<CompiledTrace | undefined>(jitSlotCapacity(config.jitNumBuffers, config.jitBankEntryCapacity)).fill(undefined);
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
     this.compileMode = options.compileMode ?? "eager";
@@ -521,7 +522,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
       },
       this.config.jitInboundBuckets,
-      Math.min(MAX_RESIDENT_SLOTS, this.config.jitNumBuffers * this.config.jitBankEntryCapacity),
+      this.slotTraces.length,
       this.config.jitAgingStepUnits,
       this.config.jitAgingStepScanBytes,
       this.config.jitNumBuffers,
@@ -659,6 +660,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const opts = {
         withInstrumentation: this.measureInstructions,
         maxBodyBytes: this.config.jitMaxBodyBytes,
+        bankBytes: this.config.jitBankSize,
         enableRpn: this.enableRpn,
       };
       let compiled =
@@ -686,7 +688,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
         continue;
       }
 
-      const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.codeBytes, {
+      const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
         stackWords: trace.spillWordCount,
         frameDepth: block.entryStackWords,
       });

@@ -544,6 +544,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       withInstrumentation: this.measureInstructions,
       maxBodyBytes: this.config.jitMaxBodyBytes,
       bankBytes: this.config.jitBankSize,
+      slotCount: this.slotTraces.length,
       enableRpn: this.enableRpn,
     };
     let compiled =
@@ -563,12 +564,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
 
     const trace = compiled.value;
     const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
-    if (!runFn) {
-      block.jitCacheReference = JIT_REF_UNOBSERVED;
-      this.stats.compileFailures += 1;
-      return undefined;
-    }
-
     const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
       stackWords: trace.spillWordCount,
       frameDepth: block.entryStackWords,

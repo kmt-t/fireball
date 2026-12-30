@@ -105,7 +105,7 @@ flowchart TD
 1. **参照と検索抑止 ($O(1)$)**: Interpreter は `current_block` から `jit_cache_reference` を読み、常駐参照がある場合だけ trace を実行する。参照がなければ JIT 検索を呼ばない。
 2. **観測と昇格**　計数中の参照値が S より大きければ 1 減らして解釈実行する。S なら今回が T 回目なので、その場でコンパイルする。成功時は常駐登録を完了して同じ進入で trace を実行する。失敗時は同じ入口から解釈実行する。
 3. **二重コンパイル抑止（`{GOTCHA-JITR-01}`）**　<!-- definition: {GOTCHA-JITR-01} --> 成功時は常駐番号、失敗時は観測不要をそのブロックに書く。退役時は退役した常駐ブロックだけを初期値に戻す。時間経過や他の面の退役では計数を減衰させない。JIT 切断時は全参照を Loader の既定値に戻す。
-4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) の配置サイズが 1 面の容量を超える候補は退役処理の前に除外する。1 面のバイト容量を `C`、記述枠数を `N > 0`、配置サイズを `L` とする。`L ≤ C − usedBytes` かつ `entryCount < N` なら Active に追加する。片方でも満たさなければ Oldest を退役させ、空になった面を Active にして 1 件を置く。退役前に逆引き表で被チェイン元のリンクを解除し、退役するブロックの `jit_cache_reference` を初期値に更新して誤参照を防ぐ。
+4. **3 面ローテーションと局所アンリンク（`{GOTCHA-JITR-03}`, `{GOTCHA-JITR-05}`）**: <!-- definition: {GOTCHA-JITR-03} --> <!-- definition: {GOTCHA-JITR-05} --> [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md) の全枠共通の配置上界が 1 面の容量を超える候補は退役処理の前に除外する。1 面のバイト容量を `C`、記述枠数を `N > 0`、選択した枠での実配置量を `L` とする。`L ≤ C − usedBytes` かつ `entryCount < N` なら Active に追加する。片方でも満たさなければ Oldest を退役させ、空になった面を Active にして 1 件を置く。退役前に逆引き表で被チェイン元のリンクを解除し、退役するブロックの `jit_cache_reference` を初期値に更新して誤参照を防ぐ。
 5. **Oldest のその場実行（`{JIT_OldestExecuteOnly}`）**: Oldest の常駐 trace はコピーや再配置をせずそのまま実行する。Warm からの既存 chain は維持し、Oldest への新規 chain 登録は禁止する。
 
 #### BasicBlock index による直接解決フロー
@@ -220,7 +220,7 @@ flowchart TD
 - **昇格状態の表現と遷移**　`BlockRef.representable`、`fits_byte`、`distinct` で 1 B の表現範囲と非重複、`BlockRef.dispatch` で Tier 2 の入口選択との一致、`before_threshold`、`at_threshold` で T 回目の結果確定、`threshold_dispatch` で成功時の trace 進入と失敗時の解釈実行、`no_retry`、`failure_stays_disabled`、`resident_stable`、`independent` で再観測と他ブロックへの影響の抑止を確認する。
 - **被チェインの整合性**　出口の符号化が可逆であり、登録後も重複がなく上限以内であること。満杯で新規登録を拒否し、末尾交換で残りのキーを保持し、退役後も順方向の接続と逆引きが一致すること（`Inbound.roundtrip`, `Inbound.register_valid`, `Inbound.full_rejects`, `Inbound.swap_delete`, `Inbound.retire_consistent`）。
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
-- **W^X・活性・再試行抑制**　書込みと実行の排他、空キャッシュ復帰、退役先への残留リンクの排除、失敗後の再試行抑止と退役後の再昇格を確認する。
+- **W^X・活性・再試行抑制**　書込みと実行の排他、空キャッシュ復帰、退役先への残留リンクの排除、配置上界超過後の観測不要状態の維持（`BlockRef.placement_rejected`）と、常駐後に退役した入口の再昇格を確認する。
 - **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。
 - **中断と再開による分割**。同じ有限の分岐判定列を与えたとき、yield ごとに分割した区間を順に連結すると元の列に戻る（`yieldSlices_restore`, `yield_threshold_preserves_history`）。未停止で計数が閾値未満の状態から始めると、各 yield で消費した閾値の総和と終了時の残数の和は、初期計数と取得した後方辺数の和に等しい（`accountedEdges_exact`）。実行経路が同じ判定列を生成し、所定の位置で停止することは別途検査する。
 
@@ -238,5 +238,5 @@ flowchart TD
 
 ### 8.2 コンパイル採否とキャッシュ代謝
 
-- **方針**: 3 面ローテーションと Oldest のその場実行を基本とし、スラッシング抑止や再試行回復の具体的ヒューリスティックは Tier 3 内部に閉じ込める。
-- **不変条件**: 採否・回復用の内部状態を Tier 2 Runtime や Guest Profiler へ露出せず、失敗・却下ブロックの無限再コンパイルを防止する。
+- **採否の寿命**　同じモジュールと構成を接続している間、候補外とコンパイル不成立の入口は観測不要のままとし、再試行しない。全枠共通の配置判定は枠の空きや実行順に依存しない。退役で計数を再開するのは実際に常駐していた入口だけとする。
+- **明示的な破棄**　JIT の切断（TS の `flush`）では常駐情報を破棄し、全入口の観測を停止する。再ロードによる新規接続では候補判定から開始する。

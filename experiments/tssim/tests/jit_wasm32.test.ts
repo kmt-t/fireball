@@ -24,7 +24,7 @@ import {
   MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
-import { compileBasicBlockTrace, compileLoopTrace, instantiateCommonBoundTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { compileBasicBlockTrace, compileLoopTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -2047,8 +2047,8 @@ function resourceCandidate(body: CodeBuilder, enableRpn: boolean, locals: number
   assert.ok(loaded.ok);
   const mod = loaded.value;
   return {
-    compile: (operations: number, bytes = 1536, bankBytes = 2048) => compileBasicBlockTrace(
-      mod, mod.blocks[0]!, 0, operations, 1, sys.jit!.commonCode!,
+    compile: (operations: number, bytes = 1536, bankBytes = 2048, slot = 0) => compileBasicBlockTrace(
+      mod, mod.blocks[0]!, slot, operations, 1, sys.jit!.commonCode!,
       { enableRpn, maxBodyBytes: bytes, bankBytes, withInstrumentation: true }),
     destroy: () => sys.destroy(),
   };
@@ -2129,15 +2129,110 @@ test("TEST-JITC-80: nop and END_STACK are free, but one MAC reserves its full ex
   }
 });
 
-test("TEST-JITR-139: bank placement includes the envelope and the external API pool", () => {
+test("TEST-JITR-139: placement includes the envelope and API pool at the widest slot", () => {
   const item = resourceCandidate(new CodeBuilder().i32Const(1).op(OP.I32_POPCNT), false, 0);
   const trace = item.compile(2);
-  assert.ok(trace.ok);
-  const bytes = trace.value.codeBytes + 4;
-  assert.equal(trace.value.placementBytes, bytes);
+  const widest = item.compile(2, 1536, 2048, MAX_RESIDENT_SLOTS - 1);
+  assert.ok(trace.ok && widest.ok);
+  const bytes = widest.value.codeBytes + 4;
+  assert.equal(trace.value.placementBytes, trace.value.codeBytes + 4);
+  assert.ok(trace.value.placementBytes < bytes);
   assert.ok(item.compile(2, 1536, bytes).ok);
   assert.deepEqual(item.compile(2, 1536, bytes - 1), { ok: false, error: "bank_too_small" });
   item.destroy();
+});
+
+test("TEST-JITR-148: admission matches the maximum emitted size over the configured slots", () => {
+  const sys = createSystem({ mode: "jit" });
+  const loaded = sys.vsoc.load(buildSumLoopWasm());
+  assert.ok(loaded.ok && sys.jit?.commonCode);
+  const common = sys.jit.commonCode;
+  const mod = loaded.value;
+  for (const slotCount of [3, 33, 63, 66, 72]) {
+    const compile = (slot: number, bankBytes: number) =>
+      compileLoopTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { slotCount, bankBytes });
+    const sizes = Array.from({ length: slotCount }, (_, slot) => {
+      const trace = compile(slot, 2048);
+      assert.ok(trace.ok);
+      return trace.value.codeBytes + 4 * trace.value.apiRecords.length;
+    });
+    const bound = Math.max(...sizes);
+    for (const [slot, size] of sizes.entries()) {
+      const accepted = compile(slot, bound);
+      assert.ok(accepted.ok);
+      assert.equal(accepted.value.placementBytes, size);
+      assert.deepEqual(compile(slot, bound - 1), { ok: false, error: "bank_too_small" });
+    }
+  }
+  sys.destroy();
+});
+
+test("TEST-JITR-148: both exits and both nested length prefixes grow at the boundary", () => {
+  const body = new CodeBuilder().localGet(0).op(OP.I32_POPCNT).op(OP.I32_POPCNT);
+  for (let i = 0; i < 6; i++) body.i32Const(1).op(OP.I32_ADD);
+  const sys = createSystem({ mode: "jit", enableRpn: false });
+  const loaded = sys.vsoc.load(emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "branch", body: body.if_()
+      .i32Const(1).localSet(0).else_().i32Const(2).localSet(0).end().localGet(0).bytes }],
+  }));
+  assert.ok(loaded.ok && sys.jit?.commonCode);
+  const common = sys.jit.commonCode;
+  const mod = loaded.value;
+  const compile = (slot: number, bankBytes: number) =>
+    compileBasicBlockTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { enableRpn: false, bankBytes });
+  const low = compile(0, 2048);
+  const high = compile(71, 2048);
+  assert.ok(low.ok && high.ok);
+  assert.equal(low.value.exitKind, 3);
+  assert.equal(low.value.apiRecords.length, 2);
+  // Two packed indices grow by 2 B each, four slot writes by 1 B each,
+  // and the function and Code section lengths each need one more byte.
+  const cap = high.value.codeBytes + 8;
+  assert.equal(cap - low.value.placementBytes, 10);
+  assert.deepEqual(compile(0, cap - 1), { ok: false, error: "bank_too_small" });
+  assert.ok(compile(0, cap).ok);
+  sys.destroy();
+});
+
+test("TEST-JITR-149: rejection survives rotation and either call order, eviction permits promotion", () => {
+  const body = new CodeBuilder().loop()
+    .localGet(1).localGet(0).op(OP.I32_ADD).localSet(1)
+    .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(1).bytes;
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: ["a", "b"].map(exportName => ({ typeIndex: 0, locals: [VALTYPE_I32], exportName, body })),
+  });
+  for (const order of [["a", "b"], ["b", "a"]]) {
+    // The same loop occupies 266 B at slot 0, 267 B at slot 2 and 270 B at slot 71.
+    for (const [bank, entries, fits] of [[266, 24, false], [267, 1, true], [269, 24, false], [270, 24, true]] as const) {
+      const sys = createSystem({ mode: "jit", config: { jitBankSize: bank, jitBankEntryCapacity: entries,
+        jitCacheBytes: 4096, jitCommonCodeBytes: 4096 - 3 * bank } });
+      const loaded = sys.vsoc.load(wasm);
+      assert.ok(loaded.ok && sys.jit?.codeCache);
+      const { stats, codeCache } = sys.jit;
+      const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+      const run = () => {
+        for (const name of order) {
+          assert.deepEqual(sys.vsoc.callExport(name, [5]), { kind: "returned", values: [15] });
+        }
+      };
+      run();
+      assert.equal(stats.compilations, fits ? 2 : 0);
+      assert.equal(codeCache.stats.rotations, fits ? 1 : 0);
+      for (let i = 0; i < 3; i++) codeCache.rotateAndEvictOldest();
+      assert.deepEqual(loops.map(b => b.jitCacheReference), Array(2).fill(fits ? 3 * entries + 1 : JIT_REF_UNOBSERVED));
+      run();
+      assert.equal(stats.compilations, fits ? 4 : 0);
+      assert.equal(stats.compileFailures, fits ? 0 : 2);
+      sys.jit.flush();
+      assert.deepEqual(loops.map(b => b.jitCacheReference), [JIT_REF_UNOBSERVED, JIT_REF_UNOBSERVED]);
+      run();
+      assert.equal(stats.compilations, fits ? 4 : 0);
+      assert.equal(stats.compileFailures, fits ? 0 : 2);
+      sys.destroy();
+    }
+  }
 });
 
 test("TEST-JITR-140: bank count and byte limits rotate independently", () => {

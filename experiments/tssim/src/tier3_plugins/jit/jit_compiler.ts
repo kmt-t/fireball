@@ -77,6 +77,7 @@ import {
   API_SLOT_REM_U,
   API_SLOT_UNREACHABLE,
   EXIT_SLOT,
+  MAX_RESIDENT_SLOTS,
   MAX_SPILL_WORDS,
   RUNTIME_API_SLOTS,
   TRACE_TABLE_SIZE,
@@ -358,9 +359,17 @@ export class TraceBuilder {
       if (!this.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_SET]!, gSlots.arg0Idx)) return false;
     }
 
+    if (!this.emitApiDispatch(layout, apiSlot, recIdx)) return false;
+    if (hasResult) {
+      if (!this.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, gSlots.resIdx)) return false;
+    }
+    return true;
+  }
+
+  private emitApiDispatch(layout: GlobalLayout, apiSlot: number, recIdx: number): boolean {
     // Invoke env.api[apiSlot](packedRec). None of the 10 loop-safe APIs read/mutate locals,
     // so sync locals to shared globals ONLY inside the abort branch (0 -> EXIT_SLOT).
-    const packedRec = ((layout.slotId & 0xff) << 8) | (recIdx & 0xff);
+    const packedRec = packedRecord(layout.slotId, recIdx);
     if (!this.emitPatchedI32(WASM32_STENCILS[OP.I32_CONST]!, packedRec)) return false;
     const callStencil = new Uint8Array(RUNTIME_API_STENCIL.bytes);
     callStencil[RUNTIME_API_STENCIL.patchOffset] = apiSlot & 0xff;
@@ -374,11 +383,7 @@ export class TraceBuilder {
       .i32Const(EXIT_SLOT)
       .op(0x13).raw([0x00, 0x00]) // return_call_indirect EXIT_SLOT
       .end();
-    if (!this.emitBytes(abortTail.bytes)) return false;
-    if (hasResult) {
-      if (!this.emitPatchedU32(WASM32_STENCILS[OP.GLOBAL_GET]!, gSlots.resIdx)) return false;
-    }
-    return true;
+    return this.emitBytes(abortTail.bytes);
   }
 }
 
@@ -421,14 +426,12 @@ export interface CompiledTrace {
 }
 
 export type CompileError =
-  | "missing_loop_target"
   | "unsupported_opcode"
   | "escaping_branch"
   | "trace_too_large"
   | "bank_too_small"
   | "body_too_large"
-  | "local_pool_exhausted"
-  | "wasm_compile_failed";
+  | "local_pool_exhausted";
 
 const DIRECT_OR_API_MASK: Uint8Array = (() => {
   const t = new Uint8Array(256);
@@ -1402,6 +1405,11 @@ function buildTraceCode(
   return code;
 }
 
+interface TraceBinary {
+  readonly bytes: Uint8Array;
+  readonly functionBytes: number;
+}
+
 function emitTraceBinary(
   layout: GlobalLayout,
   mappedLocals: readonly MappedLocalGlobal[],
@@ -1414,7 +1422,7 @@ function emitTraceBinary(
   includeInstrumentation: boolean,
   twoExits = false,
   spillTypes: readonly ValType[] = [],
-): Uint8Array {
+): TraceBinary {
   const typeSec = usesRuntimeApi
     ? encodeSection(1, [2, 0x60, 0, 0, 0x60, 1, VALTYPE_I32, 1, VALTYPE_I32])
     : encodeSection(1, [1, 0x60, 0, 0]);
@@ -1431,23 +1439,20 @@ function emitTraceBinary(
   const localDecls = allLocals.map((vt) => [...encodeU32Leb128(1), vt]);
   const fnPayload = [...encodeU32Leb128(localDecls.length), ...localDecls.flat(), ...code.bytes];
   const codeSec = encodeSection(10, [1, ...encodeU32Leb128(fnPayload.length), ...fnPayload]);
-  return new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...importSec, ...funcSec, ...exportSec, ...codeSec]);
+  const bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...typeSec, ...importSec, ...funcSec, ...exportSec, ...codeSec]);
+  return { bytes, functionBytes: fnPayload.length };
 }
 
-function compileModule(bytes: Uint8Array): WebAssembly.Module | null {
-  try {
-    const owned = new Uint8Array(bytes.byteLength);
-    owned.set(bytes);
-    return new WebAssembly.Module(owned);
-  } catch {
-    return null;
-  }
+function compileModule(bytes: Uint8Array): WebAssembly.Module {
+  // Invalid generated Wasm is an invariant violation, not a rejected candidate.
+  return new WebAssembly.Module(new Uint8Array(bytes));
 }
 
 export interface CompileTraceOptions {
   readonly withInstrumentation?: boolean;
   readonly maxBodyBytes?: number;
   readonly bankBytes?: number;
+  readonly slotCount?: number;
   readonly enableRpn?: boolean;
 }
 
@@ -1486,13 +1491,37 @@ function emitWasmBody(meta: TraceSpecMeta, layout: GlobalLayout,
   return ok({ ...result.value, spillTypes });
 }
 
-function compileResidentModule(bytes: Uint8Array, records: number, bankBytes = 2048):
+function packedRecord(slot: number, index: number): number {
+  return (slot << 8) | index;
+}
+
+// Each API call encodes its record and writes last_slot on abort.
+// Each normal exit writes last_slot once. All these signed immediates are nonnegative.
+function slotBytes(slot: number, records: number, exits: number): number {
+  let bytes = (records + exits) * encodeI32Leb128(slot).length;
+  for (let i = 0; i < records; i++) bytes += encodeI32Leb128(packedRecord(slot, i)).length;
+  return bytes;
+}
+
+function codeSectionBytes(fnBytes: number): number {
+  const payload = 1 + encodeU32Leb128(fnBytes).length + fnBytes;
+  return 1 + encodeU32Leb128(payload).length + payload;
+}
+
+function compileResidentModule(binary: TraceBinary, records: number, layout: GlobalLayout,
+  twoExits: boolean, options: CompileTraceOptions):
   Result<{ module: WebAssembly.Module; placementBytes: number }, CompileError> {
-  // The module includes the Wasm envelope. API records live outside it.
-  const placementBytes = bytes.byteLength + records * API_RECORD_BYTES;
-  if (placementBytes > bankBytes) return err("bank_too_small");
-  const module = compileModule(bytes);
-  return module ? ok({ module, placementBytes }) : err("wasm_compile_failed");
+  const slots = options.slotCount ?? MAX_RESIDENT_SLOTS;
+  const slot = layout.slotId;
+  assert.ok(0 <= slot && slot < slots && slots <= MAX_RESIDENT_SLOTS);
+  const exits = twoExits ? 2 : 1;
+  const fixed = binary.functionBytes - slotBytes(slot, records, exits);
+  const maxFn = fixed + slotBytes(slots - 1, records, exits);
+  // Recompute both nested length prefixes, without emitting a second module.
+  const placementBytes = binary.bytes.byteLength + records * API_RECORD_BYTES;
+  const bound = placementBytes - codeSectionBytes(binary.functionBytes) + codeSectionBytes(maxFn);
+  if (bound > (options.bankBytes ?? 2048)) return err("bank_too_small");
+  return ok({ module: compileModule(binary.bytes), placementBytes });
 }
 
 function buildTraceArtifact(
@@ -1505,7 +1534,7 @@ function buildTraceArtifact(
   options: CompileTraceOptions,
 ): Result<CompiledTrace, CompileError> {
   const body = mod.functions[meta.funcIndex - mod.importedFuncCount];
-  if (!body) return err("missing_loop_target");
+  assert.ok(body, "trace must have a validated function body");
   const localTypes: ValType[] = [...body.localTypes];
   const globalTypes: ValType[] = mod.globals.map((g) => g.valType);
   const mappedLocals = commonCode.mapLocals(localTypes);
@@ -1525,12 +1554,12 @@ function buildTraceArtifact(
   const plainRes = emitWasmBody(meta, plainLayout, scan);
   if (!plainRes.ok) return plainRes;
   const { spillTypes } = plainRes.value;
-  const plainBytes = emitTraceBinary(
+  const plainBinary = emitTraceBinary(
     plainLayout, mappedLocals, plainRes.value.extraLocalTypes, plainRes.value.body,
     plainRes.value.usesMemory, plainRes.value.usesRuntimeApi, plainRes.value.usesWideGlobals,
     maxMemoryPages, false, twoExits, spillTypes,
   );
-  const resident = compileResidentModule(plainBytes, plainRes.value.apiRecords.length, options.bankBytes);
+  const resident = compileResidentModule(plainBinary, plainRes.value.apiRecords.length, plainLayout, twoExits, options);
   if (!resident.ok) return resident;
   const { module, placementBytes } = resident.value;
 
@@ -1545,8 +1574,8 @@ function buildTraceArtifact(
         instRes.value.usesMemory, instRes.value.usesRuntimeApi, instRes.value.usesWideGlobals,
         maxMemoryPages, true, twoExits, spillTypes,
       );
-      instrumentedModule = compileModule(instBin);
-      if (instrumentedModule) instrumentedBytes = instBin.byteLength;
+      instrumentedModule = compileModule(instBin.bytes);
+      instrumentedBytes = instBin.bytes.byteLength;
     }
   }
   return ok({
@@ -1560,7 +1589,7 @@ function buildTraceArtifact(
     usesMemory: plainRes.value.usesMemory, usesRuntimeApi: plainRes.value.usesRuntimeApi, usesWideGlobals: plainRes.value.usesWideGlobals,
     spillWordCount: meta.spillWordCount, staticInstructions: plainRes.value.staticInstructions,
     rpnExprCount: plainRes.value.rpnExprCount, rpnElemCount: plainRes.value.rpnElemCount, rpnSkippedBytes: plainRes.value.rpnSkippedBytes,
-    bodyBytes: plainRes.value.body.byteLength, codeBytes: plainBytes.byteLength, placementBytes, instrumentedBytes,
+    bodyBytes: plainRes.value.body.byteLength, codeBytes: plainBinary.bytes.byteLength, placementBytes, instrumentedBytes,
     module, instrumentedModule,
   });
 }
@@ -1574,7 +1603,7 @@ export function compileLoopTrace(
   commonCode: CommonCodeRegion,
   options: CompileTraceOptions = {},
 ): Result<CompiledTrace, CompileError> {
-  if (block.loopEndPc === 0 || !getFuncType(mod, block.funcIndex)) return err("missing_loop_target");
+  assert.ok(block.loopEndPc !== 0 && getFuncType(mod, block.funcIndex), "expected a validated loop");
   const blockType = mod.bytes[mod.codeSectionOffset + block.headPc + 1]!;
   if (blockType !== 0x40 && !isValType(blockType)) return err("unsupported_opcode");
   const spillTypes: ValType[] = blockType === 0x40 ? [] : [blockType];
@@ -1842,7 +1871,7 @@ export function instantiateCommonBoundTrace(
   guestMemory: WebAssembly.Memory,
   commonCode: CommonCodeRegion,
   useInstrumented: boolean,
-): Function | null {
+): Function {
   const mod = useInstrumented && trace.instrumentedModule !== null ? trace.instrumentedModule : trace.module;
   const envImports: Record<string, WebAssembly.Memory | WebAssembly.Global | Function | WebAssembly.Table | number | bigint> = {
     tbl: commonCode.traceTable,
@@ -1874,5 +1903,6 @@ export function instantiateCommonBoundTrace(
   }
   const instance = new WebAssembly.Instance(mod, { env: envImports });
   const runFn = instance.exports.run;
-  return typeof runFn === "function" ? runFn : null;
+  assert.ok(typeof runFn === "function", "generated trace must export run");
+  return runFn;
 }

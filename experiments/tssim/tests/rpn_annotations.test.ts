@@ -489,7 +489,7 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       const start = 1 + (enableRpn ? 4 : 3); // block + standalone local.get
       assert.deepEqual([...pool.slice(start, start + 2)], [table.length, n]);
       const bytes = 2 + 3 * (n + 1);
-      assert.equal(pool.length - start - 4, bytes); // two end records
+      assert.equal(pool.length - start, bytes); // both end opcodes consume zero bytes
       const mod = loaded.value;
       const ip = mod.functions[0]!.startPc + 4; // block + local.get
       assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn),
@@ -551,7 +551,7 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
       const loaded = vsoc.load(wasm);
       assert.ok(loaded.ok);
       const fn = loaded.value.functions[0]!;
-      assert.equal(fn.annotationPool.length - 2, enableRpn ? bytes : type === VALTYPE_I32 ? 3 : 0);
+      assert.equal(fn.annotationPool.length, enableRpn ? bytes : type === VALTYPE_I32 ? 3 : 0);
       assert.equal(fn.rpnStats.exprCount, 0);
       const output = vsoc.callExport("run", [7]);
       assert.equal(output.kind, "returned");

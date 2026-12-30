@@ -179,6 +179,39 @@ test("ExecutionContext shares contiguous Uint32Array stacks across nested calls 
   assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [30] });
 });
 
+test("TEST-INTP-106: consecutive ends advance only PC and an empty function has no pool", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "empty", body: [] },
+      { typeIndex: 0, locals: [], exportName: "nested",
+        body: new CodeBuilder().block().loop().end().end().bytes },
+    ],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    const v = sys.vsoc;
+    const loaded = v.load(wasm);
+    assert.ok(loaded.ok);
+    assert.equal(loaded.value.functions[0]!.annotationPool.length, 0);
+    assert.deepEqual(v.callExport("empty", []), { kind: "returned", values: [] });
+    assert.equal(v.prepareExport("nested"), null);
+    const ctx = v.currentExecContext!;
+    assert.deepEqual([...ctx.currentFuncBody.annotationPool], [2, 2]);
+    const start = ctx.ip;
+    assert.equal(v.stepInstruction(), null); // block
+    assert.equal(v.stepInstruction(), null); // loop
+    const loop = ctx.current_block!;
+    for (const offset of [4, 5, 6]) {
+      assert.deepEqual([ctx.ip - start, ctx.rel], [offset, 2]);
+      assert.equal(ctx.current_block!.blockIndex, offset === 6 ? loop.nextBlockIndex : loop.blockIndex);
+      if (offset < 6) assert.equal(v.stepInstruction(), null);
+    }
+    assert.deepEqual(v.stepInstruction(), { kind: "returned", values: [] });
+    sys.destroy();
+  }
+});
+
 test("TEST-INTP-104: loop and block each consume one byte regardless of blocktype width", () => {
   // Type index 0 is padded to two LEB bytes. The nested block uses the empty type.
   const body = new CodeBuilder().op(OP.LOOP).raw([0x80, 0]).block().op(OP.NOP).end().end();

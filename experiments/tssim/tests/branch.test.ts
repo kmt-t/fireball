@@ -73,8 +73,8 @@ test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else 
         assert.equal(v.stepInstruction(), null);
         assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
         assert.equal(ctx.ip, start + (flag ? ifOffset + 2 : falseOffset));
-        // nop consumes no annotation bytes; else and end each consume two.
-        assert.equal(ctx.rel, rel + (flag ? 3 : 5));
+        // Only an explicit else adds a record between the two destinations.
+        assert.equal(ctx.rel, rel + 3 + (!flag && hasElse ? 2 : 0));
         assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [40]);
         assert.deepEqual(v.resume(), { kind: "returned", values: [run(flag)] });
       }

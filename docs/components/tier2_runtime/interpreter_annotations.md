@@ -83,8 +83,7 @@ graph TD
 | `block` / `loop` | `instruction_width` | なし | 固定 1B |
 | `if` | `instruction_width` | `u16 else_block_index` | 固定 3B。真側は `next_block_index`、偽側は `else` 直後（省略時は `end` 直後）のブロック |
 | `else` | なし | `u16 continuation_block_index` | 固定 2B（対応する `end` 直後のブロック） |
-| `end` | なし | `u16 continuation_block_index` | 固定 2B（関数末尾は `0xFFFF`） |
-| `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |
+| `end` / `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |
 
 ## 4. 動的モデル
 
@@ -140,7 +139,7 @@ graph TD
 ### 7.2 形式仕様と検証モデル
 [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 758 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した 3 バイトが default を含む注釈内に収まることを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
 
-同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。`header_step` は `block` と `loop` が命令幅だけ PC を進め、注釈列から先頭の 1 バイトだけを消費することを示す。`loop_header_reentry` はこの 1 バイトにより、同じループに戻ると注釈位置が必ず小さくなり、再び同じ幅を読み出して進めることを示す。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
+同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。`header_step` は `block` と `loop` が命令幅だけ PC を進め、注釈列から先頭の 1 バイトだけを消費することを示す。`loop_header_reentry` はこの 1 バイトにより、同じループに戻ると注釈位置が必ず小さくなり、再び同じ幅を読み出して進めることを示す。`end` の消費列は空であり、関数全体で注釈が不要な場合はプール長も 0 になる。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。

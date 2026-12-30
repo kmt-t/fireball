@@ -284,10 +284,8 @@ HANDLER_TABLE[OP.ELSE] = (interp, ctx) => {
 };
 HANDLER_TABLE[OP.END] = (interp, ctx) => {
   if (ctx.ip === ctx.currentFuncBody.endPc - 1) return interp.leaveFunction(ctx);
-  const contIdx = readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel);
-  ctx.rel += 2;
   ctx.ip += 1;
-  return interp.enterBlockIndex(ctx, contIdx);
+  return null;
 };
 HANDLER_TABLE[OP.BR] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
@@ -814,7 +812,7 @@ export class WasmInterpreter {
   private stepFast(ctx: ExecutionContext): HandlerResult {
     const outcome = this.executeInstruction(ctx);
     if (outcome !== null) return outcome;
-    // TEST-INTP-97: a sequential LOOP split has no terminating branch handler.
+    // TEST-INTP-97/106: sequential LOOP entry and END share this boundary check.
     // Explicit transfers already point inside their destination block.
     const block = ctx.current_block;
     if (!block || ctx.ip !== block.endPc) return null;

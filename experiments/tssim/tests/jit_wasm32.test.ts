@@ -27,7 +27,7 @@ import {
   MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
-import { compileLoopTrace, instantiateCommonBoundTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { compileLoopTrace, instantiateCommonBoundTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -926,6 +926,44 @@ for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait",
     }
   });
 }
+
+test("TEST-INTP-106: only block-final end with a successor can chain", () => {
+  const make = () => new CodeBuilder().i32Const(7).localSet(0);
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }, { params: [], results: [] }],
+    functions: [
+      { typeIndex: 0, locals: [VALTYPE_I32], exportName: "boundary",
+        body: new CodeBuilder().block().raw(make().bytes).end().localGet(0).bytes },
+      { typeIndex: 0, locals: [VALTYPE_I32], exportName: "inside",
+        body: new CodeBuilder().loop().raw(make().bytes).end().i32Const(42).localSet(0)
+          .loop().op(OP.NOP).end().localGet(0).bytes },
+      { typeIndex: 1, locals: [VALTYPE_I32], exportName: "last", body: make().bytes },
+    ],
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
+    const loaded = sys.vsoc.load(wasm);
+    assert.ok(loaded.ok);
+    const mod = loaded.value;
+    const entry = (i: number) => mod.blocks[mod.functions[i]!.entryBlockIndex]!;
+    const plan = planBasicBlockTrace(mod, entry(0), enableRpn);
+    assert.ok(plan);
+    assert.equal(plan.exitKind, 0);
+    assert.equal(plan.exitBlockIndex, entry(0).nextBlockIndex);
+    assert.equal(plan.exitPc, entry(0).endPc);
+    assert.equal(plan.exitRel, mod.blocks[plan.exitBlockIndex]!.entryRel);
+    // A later loop gives this block a successor, but skipping to it would lose the store of 42.
+    assert.ok(mod.blocks[entry(1).nextBlockIndex]);
+    assert.equal(planBasicBlockTrace(mod, entry(1), enableRpn, true), null);
+    assert.equal(planBasicBlockTrace(mod, entry(2), enableRpn), null);
+    for (let n = 0; n < 4; n++) {
+      assert.deepEqual(sys.vsoc.callExport("boundary", []), { kind: "returned", values: [7] });
+      assert.deepEqual(sys.vsoc.callExport("inside", []), { kind: "returned", values: [42] });
+      assert.deepEqual(sys.vsoc.callExport("last", []), { kind: "returned", values: [] });
+    }
+    sys.destroy();
+  }
+});
 
 test("Non-loop basic blocks chain 2-exit if/else and br_if traces and hand off terminal void call", () => {
   // 2-exit if/else inside a driver function (repeated calls promote entry, then, and else blocks)

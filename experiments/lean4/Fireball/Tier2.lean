@@ -1547,7 +1547,7 @@ theorem table_default_return (blocks : List Block) (inner : List Label)
 
 /-- TEST-INTP-97. After a successful instruction, record the blocks passed
     to dispatch, before any trace executes or a step limit suspends the guest. -/
-def loopEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List Nat) := do
+def sequentialEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List Nat) := do
   let source ← blocks[s.blockIndex]?
   if s.pc ≠ source.endPc then return (s, [])
   let next ← blocks[source.nextBlockIndex]?
@@ -1562,15 +1562,45 @@ theorem loop_entry_once (blocks : List Block) (s : Cursor) (source next : Block)
     (boundary : s.pc = source.endPc) (head : next.headPc = s.pc)
     (offset : next.entryRel = s.rel) (nonempty : next.headPc < next.endPc) :
     let arrived := { s with blockIndex := source.nextBlockIndex }
-    loopEntry blocks s = some (arrived, [source.nextBlockIndex]) ∧
-    loopEntry blocks arrived = some (arrived, []) := by
+    sequentialEntry blocks s = some (arrived, [source.nextBlockIndex]) ∧
+    sequentialEntry blocks arrived = some (arrived, []) := by
   have inside : s.pc ≠ next.endPc := by rw [← head]; exact Nat.ne_of_lt nonempty
-  simp [loopEntry, current, successor, ← boundary, head, offset, inside, guard]
+  simp [sequentialEntry, current, successor, ← boundary, head, offset, inside, guard]
 
-example : loopEntry [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]⟩ =
+example : sequentialEntry [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]⟩ =
     some (⟨1, 1, 0, [42]⟩, [1]) :=
   (loop_entry_once [⟨0, 1, 0, 1, 1⟩, ⟨1, 9, 0, 2, 1⟩] ⟨0, 1, 0, [42]⟩
     ⟨0, 1, 0, 1, 1⟩ ⟨1, 9, 0, 2, 1⟩ rfl rfl rfl rfl rfl (by decide)).1
+
+/-- TEST-INTP-106. Function end hands the live stack to the return path.
+    Other ends advance only the PC, then use the usual block boundary check. -/
+def endStep (blocks : List Block) (funcEnd : Nat) (s : Cursor) : Option Transfer := do
+  if s.pc + 1 = funcEnd then return .leave s.operands
+  let (next, _) ← sequentialEntry blocks { s with pc := s.pc + 1 }
+  return .enter next
+
+theorem end_function (blocks : List Block) (s : Cursor) :
+    endStep blocks (s.pc + 1) s = some (.leave s.operands) := by
+  simp [endStep]
+
+theorem end_inside (blocks : List Block) (funcEnd : Nat) (s : Cursor) (source : Block)
+    (current : blocks[s.blockIndex]? = some source) (inside : s.pc + 1 < source.endPc)
+    (within : source.endPc ≤ funcEnd) :
+    endStep blocks funcEnd s = some (.enter { s with pc := s.pc + 1 }) := by
+  simp [endStep, sequentialEntry, current, Nat.ne_of_lt inside,
+    Nat.ne_of_lt (Nat.lt_of_lt_of_le inside within)]
+
+/-- A direct JIT exit to the resolved successor agrees with the interpreter
+    when the end opcode closes the current block, but not the function. -/
+theorem end_boundary (blocks : List Block) (funcEnd : Nat) (s : Cursor) (source next : Block)
+    (current : blocks[s.blockIndex]? = some source) (boundary : s.pc + 1 = source.endPc)
+    (within : source.endPc < funcEnd)
+    (successor : blocks[source.nextBlockIndex]? = some next)
+    (head : next.headPc = s.pc + 1) (offset : next.entryRel = s.rel) :
+    endStep blocks funcEnd s = arrive blocks (some source.nextBlockIndex) s.operands := by
+  rw [block_entry blocks _ next _ successor]
+  simp [endStep, sequentialEntry, current, successor, head, offset, boundary,
+    Nat.ne_of_lt within, guard]
 
 end Branch
 

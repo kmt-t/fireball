@@ -764,7 +764,6 @@ function analyzeFunctionBody(
       imm0,
       imm1,
       immBig,
-      targetBlockIndex: BLOCK_INDEX_NONE,
       branchEdge,
       elseEdge,
       tableEdges,
@@ -789,9 +788,6 @@ function analyzeFunctionBody(
         closedNonLoopBlock;
       closeAndOpenBlock(cursor.offset, ops.length, cursor.offset < endPc, linkNext);
       const nextBlockIdx = cursor.offset < endPc ? activeBlock.blockIndex : BLOCK_INDEX_NONE;
-      if (closedNonLoopBlock) {
-        opRecord.targetBlockIndex = nextBlockIdx;
-      }
       if (closedElseFrame && closedElseFrame.ifFalseEdge) {
         closedElseFrame.ifFalseEdge.targetBlockIndex = nextBlockIdx;
       }

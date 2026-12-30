@@ -402,7 +402,8 @@ function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
   const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   const inboundBytes = cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
   const knownBytes = checkedBytes(cfg.jitCacheBytes + inboundBytes);
-  if (!dims) return { slots, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: undefined };
+  if (!dims) return { slots, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
+  assert.ok(dims.workspaceBytes >= cfg.jitMaxBodyBytes, "Workspace must cover the combined output");
   const tables = slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
   const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
   return { slots, inboundBytes, knownBytes, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };

@@ -138,19 +138,24 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
   const partial = estimateRam(active);
   assert.equal(partial.jit?.slots, 72);
   assert.equal(partial.jit?.inboundBytes, 99);
-  assert.equal(partial.accountedBytes, 26803);
-  assert.equal(partial.remainingBytes, 5965);
+  assert.equal(partial.accountedBytes, 28339);
+  assert.equal(partial.remainingBytes, 4429);
   assert.equal(partial.status, "incomplete");
   // Synthetic dimensions exercise the inequality independently of the target ABI.
-  const jit = { descriptorBytes: 8, indexBytes: 1, managementBytes: 100, workspaceBytes: 1024 };
+  const { wasmWorkspace } = await import("../src/tier3_plugins/jit/jit_compiler.ts");
+  const { requireJitConfig } = await import("../src/tier1_core/config.ts");
+  const jit = { descriptorBytes: 8, indexBytes: 1, managementBytes: 100,
+    ...wasmWorkspace(requireJitConfig(active), 128, 256) };
+  assert.equal(jit.workspaceBytes, 1920);
+  assert.throws(() => estimateRam(active, { jit: { ...jit, workspaceBytes: 1535 } }), /combined output/);
   assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14256 }).status, "within");
   assert.equal(estimateRam(active, { jit }).status, "incomplete");
-  assert.equal(estimateRam(active, { coreExtraBytes: 5966 }).status, "over");
-  const exact = estimateRam(active, { jit, coreExtraBytes: 4193 });
+  assert.equal(estimateRam(active, { coreExtraBytes: 4430 }).status, "over");
+  const exact = estimateRam(active, { jit, coreExtraBytes: 3297 });
   assert.equal(exact.jit?.residentBytes, 9039);
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
-  const over = estimateRam(active, { jit, coreExtraBytes: 4194 });
+  const over = estimateRam(active, { jit, coreExtraBytes: 3298 });
   assert.equal(over.remainingBytes, -1);
   assert.equal(over.status, "over");
   for (const descriptorBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {

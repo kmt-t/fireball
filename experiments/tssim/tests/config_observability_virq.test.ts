@@ -1803,5 +1803,5 @@ test("TEST-CFG-20: Only the selected JIT composition requires settings and reser
   assert.throws(() => validateSystemConfig({ ...cfg, features, jitCachePageSize: 3000 }), /multiple/);
   const larger = { ...cfg, jitCacheBytes: 16384, jitCommonCodeBytes: 4096, jitBankSize: 4096 };
   validateSystemConfig(larger);
-  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 34995/);
+  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36531/);
 });

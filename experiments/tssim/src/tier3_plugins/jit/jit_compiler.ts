@@ -186,6 +186,7 @@ export function runtimeApiSlot(opcode: number): number | null {
 }
 
 const COSTS = wasmCosts(WASM32_STENCILS, RUNTIME_API_STENCIL.bytes.length, runtimeApiSlot);
+export const wasmWorkspace = COSTS.workspace;
 
 interface GlobalLayout {
   readonly slotId: number;
@@ -248,7 +249,7 @@ function typedApiGlobalsFor(layout: GlobalLayout, vt: ValType): { readonly arg0I
 export class TraceBuilder {
   private readonly body: Uint8Array;
   private bodyLen = 0;
-  private readonly pool = new Uint8Array(MAX_COMPILE_POOL_BYTES);
+  private readonly pool: Uint8Array;
   private poolLen = 0;
   readonly apiRecords: ApiRecord[] = [];
   private readonly extraLocals: ValType[] = [];
@@ -272,8 +273,11 @@ export class TraceBuilder {
     return localCount + slotPos;
   }
 
-  constructor(maxBodyBytes: number) {
-    this.body = new Uint8Array(maxBodyBytes);
+  constructor(output: Uint8Array, bodyBytes: number, poolBytes: number) {
+    assert.ok(bodyBytes >= 0 && poolBytes >= 0 && poolBytes <= MAX_COMPILE_POOL_BYTES &&
+      bodyBytes + poolBytes <= output.byteLength);
+    this.body = output.subarray(0, bodyBytes);
+    this.pool = output.subarray(bodyBytes, bodyBytes + poolBytes);
   }
 
   get bodyLength(): number {
@@ -1037,7 +1041,7 @@ function scanTraceFromAnnotations(
   endPc: number,
   globalTypes: readonly ValType[],
   budget: TraceBudget,
-  maxBodyBytes: number,
+  output: Uint8Array,
   layout: GlobalLayout,
   instrument: boolean,
   enableRpn: boolean,
@@ -1045,8 +1049,8 @@ function scanTraceFromAnnotations(
 ): Result<TraceScanResult, CompileError> {
   const pool = body.annotationPool;
   const reserved = budget.bytes(instrument);
-  if (reserved + budget.poolBytes > maxBodyBytes) return err("body_too_large");
-  const builder = new TraceBuilder(reserved);
+  if (reserved + budget.poolBytes > output.byteLength) return err("body_too_large");
+  const builder = new TraceBuilder(output, reserved, budget.poolBytes);
   const rpnStats: RpnEmitCounters = { exprs: 0, elems: 0, skippedBytes: 0 };
   let staticCount = 0;
   let pending = 0;
@@ -1547,9 +1551,14 @@ function buildTraceArtifact(
   const measured = preflight(mod, body, meta, codeBytes, enableRpn, maxTraceInstructions);
   if (!measured.ok) return measured;
   const budget = measured.value;
+  const plainBytes = budget.bytes(false) + budget.poolBytes;
+  if (plainBytes > maxBodyBytes) return err("body_too_large");
+  // The plain module has consumed the output before the optional second pass.
+  const measuredBytes = budget.bytes(true) + budget.poolBytes;
+  const output = new Uint8Array(options.withInstrumentation && measuredBytes <= maxBodyBytes ? measuredBytes : plainBytes);
   const scan = (layout: GlobalLayout, inst: boolean, spill?: ValType[]): Result<TraceScanResult, CompileError> =>
     scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc,
-      globalTypes, budget, maxBodyBytes, layout, inst, enableRpn, spill);
+      globalTypes, budget, output, layout, inst, enableRpn, spill);
   const plainLayout = makeGlobalLayout(slotId, localTypes, false);
   const plainRes = emitWasmBody(meta, plainLayout, scan);
   if (!plainRes.ok) return plainRes;

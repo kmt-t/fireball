@@ -77,7 +77,9 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 - D と I は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子と全バンク索引の各 1 枠のバイト数。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。
 - W は同時に必要なコンパイル作業領域と追加スタックの上界。独立に予約する領域は合計し、同じ記憶域を再利用できるときだけ各段階の同時生存量の最大を採る。
 
-[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。既知分は 26,803 B であり、32 KiB に収まる条件は `X + 72 × (D + I) + M + W ≤ 5,965 B` となる。
+[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,803 B であり、32 KiB に収まる条件は `X + 72 × (D + I) + M + W ≤ 5,965 B` となる。
+
+[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の W を代入する。TS の参照構成では再配置記録は 0 件で、共用出力 1,536 B を一度加えると既知分は 28,339 B。補助領域 U と追加スタック T を含む残額条件は `X + 72 × (D + I) + M + U + T ≤ 4,429 B` となる。[Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean) の `reference_budget` がこの条件を示す。Native の記録数と寸法は対象カタログ確定後に評価する。
 
 [Jit.lean](experiments/lean4/Fireball/RamBudget/Jit.lean) の `resident_bound` は面ごとの容量から常駐上界を導き、`residual` は既知分の上限検査を含む残額条件との同値を示す。別の仮配分例 [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) ではスタック込みのコアだけで 28,164 B を使う。同じ C と被チェイン表を加えると最低 36,455 B となり、32 KiB を少なくとも 3,687 B 超える。この結果は当該配分に限る。
 

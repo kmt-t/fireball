@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { F32_FMA, I32_MAC, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
@@ -17,6 +18,35 @@ export interface ResourceBound {
   readonly bodyBytes: number;
   readonly relocations: number;
   readonly poolBytes: number;
+}
+
+type RelocationCost = Pick<ResourceBound, "operations" | "relocations">;
+
+function quantity(n: number): bigint {
+  assert.ok(Number.isSafeInteger(n) && n >= 0, "Invalid workspace dimension");
+  return BigInt(n);
+}
+
+/** Configuration-time calculation. Scale before dividing so that a fused
+ * lowering pays for all of its operations. Fixed exits occur once per trace. */
+export function compilerWorkspace(
+  cfg: { maxTraceInstructions: number; jitMaxBodyBytes: number },
+  forms: Iterable<RelocationCost>, fixed: number, stride: number, aux: number, stack: number,
+) {
+  const k = quantity(cfg.maxTraceInstructions);
+  let variable = 0n;
+  for (const form of forms) {
+    const ops = quantity(form.operations);
+    const records = quantity(form.relocations);
+    assert.ok(ops > 0n || records === 0n, "Zero-cost form requires deferred relocation");
+    const bound = ops === 0n ? 0n : k * records / ops;
+    if (bound > variable) variable = bound;
+  }
+  const capacity = quantity(fixed) + variable;
+  assert.ok(capacity === 0n || stride > 0, "Missing relocation record size");
+  const bytes = quantity(cfg.jitMaxBodyBytes) + capacity * quantity(stride) + quantity(aux) + quantity(stack);
+  assert.ok(bytes <= BigInt(Number.MAX_SAFE_INTEGER), "Workspace overflow");
+  return { relocationCapacity: Number(capacity), workspaceBytes: Number(bytes) };
 }
 
 // Wasm patches immediates in place as it streams: no deferred relocation records.
@@ -67,8 +97,12 @@ export function wasmCosts(stencils: readonly ({ bytes: Uint8Array } | null)[], a
   const mac = cost(4 * indexed + 2, 6);
   const floatMac = cost(mac.bodyBytes + canonicalSum(false), 6);
   const doubleMac = cost(mac.bodyBytes + canonicalSum(true), 6);
-  return { table, spec, fma, mac, floatMac, doubleMac,
+  const variants = { fma, mac, floatMac, doubleMac,
     bulk: cost(api + bulk, 1, true), backedge: cost(api + 6 + 3, 1, true) };
+  const workspace = (cfg: { maxTraceInstructions: number; jitMaxBodyBytes: number }, aux: number, stack: number) =>
+    compilerWorkspace(cfg, [...table, ...spec, ...Object.values(variants),
+      none, slot, literal, wideLiteral, f32, f64, saturation], 0, 0, aux, stack);
+  return { table, spec, ...variants, workspace };
 }
 
 type Catalog = ReturnType<typeof wasmCosts>;

@@ -550,7 +550,7 @@ test("Runtime API abort contract traps div-by-zero and unreachable with exact tr
 
 test("Stencil TraceBuilder enforces body limit and routes i32.popcnt through common runtimeApiTable", () => {
   // TraceBuilder rejects output exceeding fixed FB_CONF_JIT_MAX_BODY_BYTES budget
-  const tiny = new TraceBuilder(2);
+  const tiny = new TraceBuilder(new Uint8Array(2), 2, 0);
   assert.equal(tiny.emitStencil(WASM32_STENCILS[OP.I32_ADD]!), true);
   assert.equal(tiny.emitPatchedU32(WASM32_STENCILS[OP.LOCAL_GET]!, 1), false);
   assert.equal(tiny.overflowed, true);
@@ -2510,4 +2510,31 @@ test("TEST-JITR-05: idle cannot reset or advance the countdown", () => {
   assert.equal(sys.jit.stats.compilations, 1);
   assert.equal(sys.jit.stats.traceHits, 1);
   sys.destroy();
+});
+
+test("TEST-JITC-82: stencil relocation capacity covers mixed streams and fixed exits", async () => {
+  const { compilerWorkspace } = await import("../src/tier3_plugins/jit/trace_resources.ts");
+  const { wasmWorkspace } = await import("../src/tier3_plugins/jit/jit_compiler.ts");
+  const cfg = { maxTraceInstructions: 64, jitMaxBodyBytes: 1536 };
+  assert.deepEqual(wasmWorkspace(cfg, 0, 0), { relocationCapacity: 0, workspaceBytes: 1536 });
+  const forms = [{ operations: 0, relocations: 0 }, { operations: 1, relocations: 1 },
+    { operations: 3, relocations: 5 }];
+  const bound = compilerWorkspace(cfg, forms, 2, 4, 32, 64);
+  assert.deepEqual(bound, { relocationCapacity: 108, workspaceBytes: 2064 });
+  for (let fused = 0; fused <= 21; fused++) {
+    const singles = 64 - 3 * fused;
+    assert.ok(2 + 5 * fused + singles <= bound.relocationCapacity);
+  }
+  assert.throws(() => compilerWorkspace(cfg, [{ operations: 0, relocations: 1 }], 0, 4, 0, 0), /Zero-cost/);
+  assert.throws(() => compilerWorkspace(cfg, forms, 0, 0, 0, 0), /record size/);
+  assert.throws(() => compilerWorkspace(cfg, forms, 0, Number.MAX_SAFE_INTEGER, 0, 0), /overflow/);
+});
+
+test("TEST-JITC-83: the body cannot consume the shared output's pool partition", () => {
+  const output = new Uint8Array(6).fill(255);
+  const builder = new TraceBuilder(output, 2, 4);
+  assert.ok(builder.emitBytes([1, 2]));
+  assert.equal(builder.emitBytes([3]), false);
+  assert.deepEqual([...output], [1, 2, 255, 255, 255, 255]);
+  assert.throws(() => new TraceBuilder(output, 3, 4));
 });

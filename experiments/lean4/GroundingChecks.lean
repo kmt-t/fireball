@@ -17,11 +17,11 @@ theorem differentInterval :
 
 open Tier2.GuestIpc in
 theorem unboundReply :
-    let p : Pair := ⟨1073741824, 1⟩
+    let p : Pair := ⟨1090519040, 1⟩
     let grant : U32 → U32 := fun _ => 2
-    decode (replyWire grant [p] 0).1 = some [refresh grant p] ∧
+    wellTyped p = true ∧ decode (replyWire grant [p] 0).1 = some [refresh grant p] ∧
     authorized (fun _ => none) (some 0) (refresh grant p) = false := by
-  exact ⟨decode_encode _, rfl⟩
+  exact ⟨rfl, decode_encode _, rfl⟩
 
 open Tier2.GuestRestart in
 theorem separateRegistration :

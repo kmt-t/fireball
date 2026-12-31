@@ -123,7 +123,7 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
 | アルゴリズム / 機構 | 契機・条件 | 動作内容 | 目的・安全性不変条件 |
 | :--- | :--- | :--- | :--- |
 | **Interpreter のブロック進入** | 初回進入とブロック先頭への遷移時 | [interpreter.md](docs/components/tier2_runtime/interpreter.md) の実行ステップに従い、確定済みのブロック参照から次のハンドラへ継続する | JIT 拡張は候補・キャッシュ・枠表を所有する。JIT ハンドラ経由の進入を chain に数えない（`{CPS_3Args}`） |
-| **LOOP 後方分岐 yield** | Interpreter または JIT が LOOP 後方辺を取った時 | 実行した側が共通の回数を更新する。しきい値到達時は遷移先を保存して `run_step` から yield を返す | RuntimeEngine は結果を System へ伝える。両経路の協調境界は同じ条件で決まる {JIT_BackedgeYield} |
+| **LOOP 後方分岐 yield** | Interpreter または JIT が LOOP 後方辺を取った時 | 実行した側が共通の回数を更新する。しきい値到達時は遷移先を保存して `run_step` から yield を返す | Runtime は結果を System へ伝える。両経路の協調境界は同じ条件で決まる {JIT_BackedgeYield} |
 | **trace chain** | 互換な直線後続traceがキャッシュ常駐時 | trace末尾が共通コード領域のchain dispatcherへ進み、dispatcherがheaderのtarget bodyへtail-jumpする | 遷移前にWASM意味論上の共有状態を確定し、LOOP後方辺のyieldしきい値を守る |
 | **デバッガとInterpreter拡張の接続排他** | Interpreter構成時 | デバッガ付きInterpreterへのネイティブ実行拡張の接続を`assert`で拒否する | 同一InterpreterでDebuggerとJITを同時に実行しない |
 | **1ランタイム1ゲスト・専用アリーナ** | ランタイム生成時および破棄時 | データ用アリーナを `vsoc_context` の `bump_allocator` で管理し、ランタイム破棄時に所有領域を一括返却する（JIT コードキャッシュ領域の取得・解放は JIT 拡張側の責務） | 領域の寿命と所有権をランタイム単位で分離する。ARMv8-Mの物理配置と保護方式はTBD |
@@ -135,7 +135,7 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
   ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時は `vsoc_context` がデータ用 `bump_allocator` のアリーナを $O(1)$ で一括リセットして返還し、接続された `ExecutionPlugin`（JIT 有効時）が自身の終了処理で 3-Bank キャッシュの無効化とコードキャッシュ解放を行う。
   個別の `free()` や複雑なデストラクタ走査は一切行わない。これにより動的メモリ断片化や他モジュールからのダングリング参照を原理的に根絶する。
 - **CPS 継続と3論理引数契約 (`{CPS_3Args}`)**:
-  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達した後はC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
+  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeへstatusを返し、Interpreterが所有するしきい値に達した後はC++側に留まる（命令ごとにRuntimeへ戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。Runtime へは実行境界で結果を返す。
 #### ランタイム生成と破棄のライフサイクル（責務シーケンス図）
 <!-- traceability: {OneRuntimeOneGuest} {Runtime_BumpAllocator} {META_FaultIsolation} -->
 COOS Scheduler、vSoC Engine、Platform MemoryManager、WASM Loader、WASM Module 間の生成・ストレージ確保と、$O(1)$ 一括解放手順を示す（JIT 有効時は `jit_runtime` プラグインが独立して `acquire-jit-cache` と 3-Bank 解放を行う）。
@@ -172,18 +172,16 @@ sequenceDiagram
 
 #### CPS 継続とLOOP後方分岐yield（責務シーケンス図）
 <!-- traceability: {CPS_3Args} {JIT_BackedgeYield} {ThreadedInterpreter} -->
-COOS Scheduler、System、RuntimeEngine、C++ Interpreter handlerおよびJIT trace間の継続を示す。
+COOS Scheduler、System、Runtime（vSoC）、`ExecutionStrategy`（C++ Interpreter handler / JIT trace）間の継続を示す。
 
 ```mermaid
 sequenceDiagram
     participant S as Scheduler
-    participant V as vSoC
-    participant R as RuntimeEngine
-    participant I as NativeInterpreter
+    participant R as Runtime (vSoC)
+    participant I as ExecutionStrategy (Interpreter)
     participant H as Interpreter / JIT ハンドラ
 
-    S->>V: run_guest()
-    V->>R: run()
+    S->>R: dispatch guest task
     R->>I: run_step(ctx)
     I->>H: 初回進入または再開
     loop 実行境界まで
@@ -196,12 +194,11 @@ sequenceDiagram
         end
     end
     H-->>I: 実行境界の状態と理由
-    I-->>R: boundary result
-    R-->>V: yield_requested / result
+    I-->>R: boundary result / yield_requested
     alt yield requested
-        V-->>S: return to COOS
+        R-->>S: return to COOS
     else continue
-        V->>R: resume from saved execution state
+        R->>I: resume from saved execution state
     end
 ```
 
@@ -252,11 +249,11 @@ stateDiagram-v2
 | :--- | :--- | :--- |
 | **Uninitialized** | 初期化前 | - |
 | **Loading** | WASM モジュール読み込み・リンク中 | パーサ実行、セクション検証 |
-| **Ready** | 実行準備完了 | `RuntimeEngine.run()`でC++ディスパッチへ入る |
-| **Executing** | C++ Interpreter handlerと常駐JIT traceの実行 | 次PCで実行拡張またはInterpreter handlerをC++内から呼ぶ。取得したLOOP後方辺だけを数え、handlerごとにはRuntimeEngineへ戻らない |
-| **RuntimeBoundary** | IPC import、yieldまたはゲスト呼出完了時のRuntimeEngine境界 | statusと共有実行状態をSystemへ返す |
+| **Ready** | 実行準備完了 | `Runtime` の開始でC++ディスパッチへ入る |
+| **Executing** | C++ Interpreter handlerと常駐JIT traceの実行 | 次PCで実行拡張またはInterpreter handlerをC++内から呼ぶ。取得したLOOP後方辺だけを数え、handlerごとにはRuntime境界へ戻らない |
+| **RuntimeBoundary** | IPC import、yieldまたはゲスト呼出完了時のRuntime境界 | statusと共有実行状態をSystemへ返す |
 | **IpcWait** | IPC操作の完了を待つゲストタスク | 同期ホスト呼び出し（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）の継続を保持する |
-| **CoosYield** | SystemがRuntimeEngineのYield要求を受けた状態 | COOSへ制御を返し、割り込みイベントや再スケジュール要求を処理可能にする |
+| **CoosYield** | SystemがRuntimeのYield要求を受けた状態 | COOSへ制御を返し、割り込みイベントや再スケジュール要求を処理可能にする |
 | **Debugging** | デバッガによる停止中 | メモリ検査、変数書き換え。JITキャッシュは管理しない |
 | **Error** | エラー発生（復帰可能） | トラップハンドラ実行、状態リセット |
 | **Idle** | 停止・待機状態 | スケジューラに制御戻す |
@@ -271,11 +268,11 @@ stateDiagram-v2
 | Ready → Executing | run() | 通常実行を開始 | C++ディスパッチへ状態を渡す | Executing |
 | Executing → Executing | handlerまたはtrace終了 | LOOPしきい値未到達、trap・完了なし | C++内で次PCの本体実行を拡張へ委譲する | Executing |
 | Executing → RuntimeBoundary | [count >= interpreter.yield_threshold] | 取得LOOP後方辺がInterpreter設定のしきい値に達した | `run_step` が yield statusを返す | RuntimeBoundary |
-| Executing → RuntimeBoundary | call_complete() | ゲストタスクの入口関数が戻った | RuntimeEngineが呼出結果をSystemへ渡す | RuntimeBoundary |
+| Executing → RuntimeBoundary | call_complete() | ゲストタスクの入口関数が戻った | Runtimeが呼出結果をSystemへ渡す | RuntimeBoundary |
 | Executing → RuntimeBoundary | IPC import | 待機し得る呼び出し | 次命令の実行状態を保存する | RuntimeBoundary |
 | RuntimeBoundary → IpcWait | await_suspend | 操作が未完了 | COOSに制御を渡す | IpcWait |
 | IpcWait → RuntimeBoundary | await_resume | 操作が完了し再選択された | 結果を確定し通常の復帰経路へ戻す | RuntimeBoundary |
-| RuntimeBoundary → CoosYield | [yield_requested] | RuntimeEngineがyield statusを受け取る | SystemがCOOSへ制御を返す | CoosYield |
+| RuntimeBoundary → CoosYield | [yield_requested] | Runtimeがyield statusを受け取る | SystemがCOOSへ制御を返す | CoosYield |
 | RuntimeBoundary → Executing | [continue] | 継続可能な状態 | 保存した状態から同じ実行経路を再開する | Executing |
 | RuntimeBoundary → Ready | [call_complete] | 当該実行主体が関わる未完了 IPC がない | 呼出結果を確定し、タスクを終了する。ランタイムを保持し、次の export 呼出しを許す | Ready |
 | RuntimeBoundary → Error | [call_complete] | 当該実行主体が関わる未完了 IPC がある | 正常な戻り値を公開せず、ゲストをトラップする | Error |
@@ -320,7 +317,7 @@ System は COOS にタスクの完了を通知する直前に、入口関数の�
 #### ADR-VSOC-01: LOOP後方分岐yield
 <!-- traceability: {JIT_BackedgeYield} -->
 
-InterpreterとJITは取得後方辺を共通contextへ記録する。各実行経路はInterpreterが所有するしきい値到達まで処理する。到達時だけRuntimeEngineへstatusを返し、SystemがCOOSへの協調yieldを行う。
+InterpreterとJITは取得後方辺を共通contextへ記録する。各実行経路はInterpreterが所有するしきい値到達まで処理する。到達時だけRuntimeへstatusを返し、SystemがCOOSへの協調yieldを行う。
 
 ### 4.2.1 LOOP後方分岐とJIT chain
 <!-- traceability: {JIT_BackedgeYield} -->
@@ -329,7 +326,7 @@ InterpreterとJITは取得後方辺を共通contextへ記録する。各実行�
 
 Interpreter設定のしきい値に達するまでは、CPS ハンドラまたは JIT chainが後続の実行を続ける。後方分岐chainでも取得済みLOOP後方辺を数える。しきい値へ達すると、実行経路はyield statusを返す。
 
-制御はRuntimeEngineとSystemを経てCOOSへ戻る。Interpreter単独経路も同じしきい値を使う。
+制御はRuntimeとSystemを経てCOOSへ戻る。Interpreter単独経路も同じしきい値を使う。
 
 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。chainはtrace末尾から共通コード領域のchain dispatcherへ進む経路を指す。
 
@@ -353,7 +350,7 @@ ARMv8-Mのchain構成、命令列、header、枠表の方式、保護方式、�
 
 JITキャッシュの状態、検索、バンク回転、昇格、および破棄は `jit_runtime` を正本とする。対象ABIの物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を参照する。
 
-Interpreter は接続済みネイティブ実行拡張を呼び出す。RuntimeEngineはInterpreterをscheduler境界まで進める。vSoCは境界結果に従ってyieldを行い、キャッシュの内部状態や回転契機を扱わない。ARMv8-Mの物理容量と配置はTBDである。
+Interpreter は接続済みネイティブ実行拡張を呼び出す。RuntimeはInterpreterをscheduler境界まで進める。vSoCは境界結果に従ってyieldを行い、キャッシュの内部状態や回転契機を扱わない。ARMv8-Mの物理容量と配置はTBDである。
 
 #### Debugger と JIT の構成排他
 <!-- traceability: {Debug_Integrated} -->

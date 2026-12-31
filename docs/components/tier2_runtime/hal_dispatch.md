@@ -53,9 +53,9 @@ flowchart TD
     Select -->|CSP Rendezvous| HT1["hal_task #1<br/>Role.HAL_UART + URI instance"]
     Select -->|CSP Rendezvous| HT2["hal_task #2<br/>Role.HAL_GPIO"]
     Select -->|CSP Rendezvous| HT3["hal_task #N<br/>Role.HAL_*"]
-    HT1 -->|command dispatch, no IPC| D1[Tier3: platform_driver.md<br/>UART Driver]
-    HT2 -->|command dispatch, no IPC| D2[Tier3: platform_driver.md<br/>GPIO Driver]
-    HT3 -->|command dispatch, no IPC| D3[Tier3: platform_driver.md<br/>他物理ドライバ]
+    HT1 -->|command dispatch, no IPC| D1[Platform Driver Port<br/>UART Driver]
+    HT2 -->|command dispatch, no IPC| D2[Platform Driver Port<br/>GPIO Driver]
+    HT3 -->|command dispatch, no IPC| D3[Platform Driver Port<br/>他物理ドライバ]
 ```
 
 ### 3.3 主要なクラス・構造体・配列・定数

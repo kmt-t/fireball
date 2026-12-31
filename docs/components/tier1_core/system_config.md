@@ -162,10 +162,10 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_JIT_COMMON_CODE_SIZE` | 相対ジャンプ等の非エビクション共通コード領域（JIT拡張時のみ） | `2048` | |
 | `FB_CONF_JIT_BANK_SIZE` | 各エビクション対象バンクのサイズ（JIT拡張時のみ） | `2048` | |
 | `FB_CONF_JIT_CACHE_SIZE` | 連続JIT領域（JIT拡張時のみ） | `8192` | |
-| `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数（JIT拡張時のみ） | `3` | `jit_runtime.md` |
+| `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数（JIT拡張時のみ） | `3` | JIT実行拡張が参照 |
 | `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数（JIT拡張時のみ） | `24` | |
 | `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数（JIT拡張時のみ） | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`) | |
-| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 1 面の被チェイン上限（通常・分岐出口の合計、0〜65,535、0 は連結無効、JIT拡張時のみ） | `32` | `jit_runtime.md` |
+| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 1 面の被チェイン上限（通常・分岐出口の合計、0〜65,535、0 は連結無効、JIT拡張時のみ） | `32` | JIT実行拡張が参照 |
 | `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 trace の生成操作数の上限（JIT 拡張時のみ）。生成形式ごとの操作件数上界の総和に適用する | `64` | |
 | `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` | |
 | `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |

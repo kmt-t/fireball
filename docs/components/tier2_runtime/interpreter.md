@@ -52,7 +52,7 @@ TS はランタイム生成時に選択済みの表を凍結し、起動処理�
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
 - **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` は元命令幅を省く。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
 - **BasicBlock注釈開始位置**　[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の共通表から入口 PC と注釈開始位置を対で取得する。TS は実行コンテキストの `current_block_index` から現在のブロックを直接参照する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
-- **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
+- **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、上位Runtimeは変更・上書きしない。
 
 ### 3.2 内部ブロック図
 ```mermaid
@@ -90,7 +90,7 @@ graph TD
 #### インタープリタ（Interpreter）クラス
 依存関係（vSoC環境等）と実行状態、命令属性情報をカプセル化する。
 
-TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出状態生成・実行完了・トラップ確定を行う。C++ インタープリタは `NativeInterpreter.call()` で単独実行できる設計とする。JIT実行ではInterpreter構成時にネイティブ実行拡張を接続し、同じ `NativeInterpreter.call()` から同じ CPS 経路を使う。RuntimeEngineにJIT選択や実行APIを持たせない。
+TypeScript参照実装（`experiments/tssim`）は `WasmInterpreter` で呼出状態生成・実行完了・トラップ確定を行う。C++ インタープリタは `NativeInterpreter.call()` で単独実行できる設計とする。JIT実行ではInterpreter構成時にネイティブ実行拡張を接続し、同じ `NativeInterpreter.call()` から同じ CPS 経路を使う。上位RuntimeにJIT選択や実行APIを持たせない。
 
 実行に必要な `memory`、host function、vMMIO 等の外部資源は呼び出し側が明示的に注入し、インタープリタがJIT専用の初期化経路を持たない（{ExplicitResourceInjection}）。 <!-- definition: {ExplicitResourceInjection} --> テスト専用の起動・検査APIを製品側へ追加せず、テストは製品の実行境界を通じて状態を構成する（{GOTCHA-INTP-20}）。 <!-- definition: {GOTCHA-INTP-20} -->
 
@@ -193,7 +193,7 @@ PCはモジュール内の座標であり、異なるモジュール間では同
 同一コンテキスト内のゲスト関数呼出しでは、入口検査に成功してから呼出し元の継続を CallStack に積む。関数メタデータはモジュール内の関数表で共有し、命令実行中にコードや制御表を再検索しない（{CallFrameMetadataCache}）。 <!-- definition: {CallFrameMetadataCache} -->
 呼出し先のローカル値は現在の空き位置から確保し、実行中の両基点は `execution_context` に置く。`オペランドスタック`と`ローカル値領域`は型情報を持たない32ビットワード列であり、記述子、戻りPC、型情報を格納しない。各ローカルの開始オフセットとワード数はLoaderが関数単位で前計算し、値は必要なワード数だけ連続配置する。値の有効ワードは関数シグネチャに従う。i32/f32は1ワード、i64/f64は2ワードを占有する（{UntypedWordLocalRegion}）。 <!-- definition: {UntypedWordLocalRegion} -->
 
-`local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。トレース末尾の未実行の呼出しは、トレースから戻った JIT ハンドラが同じ呼出しハンドラへ末尾継続して処理する。復帰時は保存した 2 番号から関数のメタデータと復帰先の BasicBlock を取得し、共通の進入処理から呼出し元を再開する。import・host callは既存のInterpreter/RuntimeEngine境界へ戻り、ホスト呼び出しの完了（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）後に呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了をRuntimeEngineへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
+`local.get`, `local.set`, `local.tee` は型を解釈しない。非融合命令ではロード時に解決した `packed_slot` からフレーム内の語位置と幅を得る。必要な 1 または 2 ワードをオペランドスタックとの間で生コピーする（{RawWordLocalCopy}）。 <!-- definition: {RawWordLocalCopy} --> 型付き演算や ABI 境界の読み書きのみが、既知の型に応じて値を解釈する。オペランドスタックはコール境界を跨いで連続する。`call`と`call_indirect`はC++命令ハンドラから呼ぶRuntime APIが呼出し先の選択、frame設定、型検査を行う。通常構成では定義済みゲスト関数の入口を確定し、そのまま CPS 列を継続する。トレース末尾の未実行の呼出しは、トレースから戻った JIT ハンドラが同じ呼出しハンドラへ末尾継続して処理する。復帰時は保存した 2 番号から関数のメタデータと復帰先の BasicBlock を取得し、共通の進入処理から呼出し元を再開する。import・host callは既存のInterpreter/Runtime境界へ戻り、ホスト呼び出しの完了（[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md#43-トラップ状態プロトコル)）後に呼出し元を再開する。関数復帰はC++命令ハンドラから呼ぶRuntime APIが処理し、最上位の完了を上位Runtimeへ返す。Fireball host import の `fireball_call` も実行エンジンからホストハンドラへ直接接続し、SYSCTL/vMMIO syscall vectorを経由しない（{DirectHostCallBinding}）。 <!-- definition: {DirectHostCallBinding} -->
 
 `global.get` と `global.set` は Loader が解決した番号で当該モジュールの値配列を直接参照する。実行時に番号と可変性を再検査しない。通常の `global.set` は注釈の値幅フラグに従い 1 語または 2 語を取り出し、入力不足を再検査しない。
 
@@ -373,21 +373,21 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - `br` 命令等の実行時、§3.3 のスタック復元規則に従って分岐先の基点と結果語数から `sp` を確定する。
 - **JIT実行構成**:
   - TypeScript 参照実装は実行中の位置を `ExecutionContext` に直接保持する。ハンドラの反復と未連結トレース間の反復で末尾継続を表し、ネイティブのレジスタ退避回数はモデル化しない。
-  - `NativeInterpreter.call()` は JIT の有無にかかわらず同じ実行ステップを使う。RuntimeEngine は実行境界まで Interpreter を進める。JIT キャッシュの管理は Tier 3 が担う。
+  - `NativeInterpreter.call()` は JIT の有無にかかわらず同じ実行ステップを使う。上位 Runtime は実行境界まで Interpreter を進める。JIT キャッシュの管理は Tier 3 が担う。
 - **関数復帰の番兵**:
   - JITの `return` の扱いは`jit_runtime`の関数終了の文を正本とする。
   - JITは専用RETURN sentinelを生成しない。
   - 同一コンテキスト内の復帰では、return ハンドラが呼ぶ Runtime API が呼出し元の記述子をポップする。
-  - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
+  - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、上位 Runtime が実行完了を判定する。
 - **基本ブロック単位の JIT 昇格**
   - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の構成時に幅を確定した参照を読む。計数中だけ観測入口を呼び、観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
   - Tier 3 が計数し、閾値到達時に同期コンパイルする。trace 内部は観測しない。
   - Interpreter や vSoC は JIT キャッシュを直接参照しない。
 - **LOOP 後方辺による協調 yield（ADR-INTERP-01、02）**:
   - Interpreter と JIT は同じ実行コンテキストの後方辺回数を更新する。しきい値到達時の停止位置と再開手順は §7.1.3 に従う。
-  - 明示的な yield、ホスト境界、trap、トップレベルの完了は、しきい値に達する前でも処理する。`run_step` が返した終了理由を RuntimeEngine が System に伝える。
+  - 明示的な yield、ホスト境界、trap、トップレベルの完了は、しきい値に達する前でも処理する。`run_step` が返した終了理由を上位 Runtime が System に伝える。
 - **VM観測フック**:
-  - 関数、JIT、ホスト呼出、trapなど意味上のRuntime境界で、Tier 2 [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) のイベントをRuntime Event Sinkへ渡す。yield は発生元モジュール、再開 PC、理由を実行結果に載せ、制御を返す vSoC 境界で発行する。命令ごとのイベントは発行しない。ブレークポイントによる実行制御はDebuggerプラグインへ、コールグラフ集計と時間計算はGuest Profilerプラグインへ委譲する。
+  - 関数、JIT、ホスト呼出、trapなど意味上のRuntime境界で、Tier 2 [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) のイベントをRuntime Event Sinkへ渡す。yield は発生元モジュール、再開 PC、理由を実行結果に載せ、制御を返す境界で発行する。命令ごとのイベントは発行しない。ブレークポイントによる実行制御はDebuggerプラグインへ、コールグラフ集計と時間計算はGuest Profilerプラグインへ委譲する。
 
 #### WASM インタープリタのコンセプトコード
 分岐の実行は [interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) と [branch.test.ts](experiments/tssim/tests/branch.test.ts) で検査する。呼出しと中断は [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) と [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で検査する。
@@ -583,11 +583,11 @@ flowchart TD
     E -->|はい| F[選択した関数を呼ぶ]
 ```
 
-import/host呼出し、グローバル、リニアメモリの各命令で外部状態を扱う場合は、共有状態を同期してInterpreter/RuntimeEngine境界へ委譲する。制御移動を終える命令の遷移先はRuntime APIが確定する。基本ブロック進入処理はその状態を使用し、到達PCを比較して次のBasicBlockを選び直さない。オペランドスタックの容量検査は §2 に従う。
+import/host呼出し、グローバル、リニアメモリの各命令で外部状態を扱う場合は、共有状態を同期してInterpreter/Runtime境界へ委譲する。制御移動を終える命令の遷移先はRuntime APIが確定する。基本ブロック進入処理はその状態を使用し、到達PCを比較して次のBasicBlockを選び直さない。オペランドスタックの容量検査は §2 に従う。
 
 ### 5.2 URI/IPCインターフェース
 <!-- traceability: {META_RecoveryStrategy} -->
-本コンポーネントは vSoC の内部ライブラリとして利用され、直接のIPCインターフェースは持たない。
+本コンポーネントは上位層の Runtime が要求する `ExecutionStrategy` コンセプトを満たす実行コアであり、直接のIPCインターフェースは持たない。
 
 ### 5.3 関連コンポーネントとの連携
 <!-- traceability: {META_RecoveryStrategy} {ExplicitResourceInjection} {ConceptHarnessDI} {GOTCHA-INTP-20} {DirectHostCallBinding} -->
@@ -687,7 +687,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 - **コンテキスト**:
   COOS の協調境界を決める。Interpreter 自身はコルーチンにせず、命令ハンドラと JIT が共通の後方辺回数を使う。
 - **決定事項**:
-  取得されたLOOP後方分岐では、実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。Interpreter は設定したしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。RuntimeEngineはしきい値を保持せず、返されたstatusをSystemへ渡す。Systemは協調境界で`co_yield`を発行する。各handler後にvSoC境界へ戻ってcacheを再判定してはならない。
+  取得されたLOOP後方分岐では、実行した経路が共通contextの回数を更新する。JIT生成コードと後方分岐chainにも同じ計数とyield条件を適用する。Interpreter は設定したしきい値まで常駐JIT traceまたはC++ handlerを継続実行し、到達時にyield statusを返す。上位 Runtime はしきい値を保持せず、返されたstatusをSystemへ渡す。Systemは協調境界で`co_yield`を発行する。各handler後に上位 Runtime 境界へ戻ってcacheを再判定してはならない。
 
 #### ADR-INTERP-02: 再スケジュール世代の観測境界
 
@@ -695,23 +695,23 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 - **決定事項**:
   インタープリタとJIT handlerはCOOSの再スケジュール世代を命令ごとに参照しない。Systemは`run_step`がyield statusを返した後の協調境界で現在世代とタスクの最終観測世代を比較し、未観測なら記録して`co_yield`を発行する。
 - **責務境界**:
-  InterpreterはWASM命令、LOOP後方分岐しきい値、および CPS 継続を所有する。`run_step`はしきい値到達時にRuntimeEngineへstatusを返す。RuntimeEngineはしきい値を決めず、世代の管理、READYキューの一巡判定、および割り込みイベントの配送はCOOSとSystemの責務とする。
+  InterpreterはWASM命令、LOOP後方分岐しきい値、および CPS 継続を所有する。`run_step`はしきい値到達時に上位 Runtime へstatusを返す。上位 Runtime はしきい値を決めず、世代の管理、READYキューの一巡判定、および割り込みイベントの配送はCOOSとSystemの責務とする。
 - **保証範囲**:
   この方式は取得後方辺しきい値に応じた協調yieldを保証する。LOOP後方辺へ到達しない命令列の強制プリエンプションや、割り込みからの実時間応答上限は保証しない。
 - **根拠とトレードオフ**:
-  1. **ディスパッチ性能の維持**: C++ handlerが呼ぶRuntime APIはopcode固有の状態更新だけを行い、vSoCへの復帰・イベント走査を挟まない。
+  1. **ディスパッチ性能の維持**: C++ handlerが呼ぶRuntime APIはopcode固有の状態更新だけを行い、上位 Runtime への復帰・イベント走査を挟まない。
   2. **レジスタ・スタック整合性の保証**: C++ handlerとJIT traceの境界で共有実行コンテキストと2本の独立値領域を同期する。
-  3. **有界な協調間隔**: 取得後方分岐回数のしきい値で`run_step`がRuntimeEngineへ戻る。これは時間ベースのプリエンプションや実時間応答上限を保証しない。
-  4. **責務の分離**: Runtime APIは命令意味論と取得済み後方辺回数を担当し、CPS ハンドラは実行継続を、`run_step` は入口と結果の受渡しを担当する。JIT cacheはTier 3 JIT拡張、COOS schedulingはRuntimeEngineとSystemが担う。
+  3. **有界な協調間隔**: 取得後方分岐回数のしきい値で`run_step`が上位 Runtime へ戻る。これは時間ベースのプリエンプションや実時間応答上限を保証しない。
+  4. **責務の分離**: Runtime APIは命令意味論と取得済み後方辺回数を担当し、CPS ハンドラは実行継続を、`run_step` は入口と結果の受渡しを担当する。JIT cacheはTier 3 JIT拡張、COOS schedulingはRuntimeとSystemが担う。
 - **影響範囲**:
-  - `interpreter.md`, `runtime_vsoc.md`, `os_coos.md`, `jit_compiler.md`
+  - `interpreter.md`, `runtime_vsoc.md`, `os_coos.md`, `jit_abi.md`, `runtime_plugin_architecture.md` (`ExecutionPlugin` 適合先)
 
 #### ADR-INTERP-03: 制御状態の実行時配列を持たない静的branch edge
 
 - **ステータス**: 承認 (Approved)
 - ネストに比例する実行時 RAM と分岐ごとのラベル探索を省くため、対応関係は Loader が一度だけ解決する。実行側は §3.3 の静的制御遷移メタデータを共有する。
 - **影響範囲**:
-  - `interpreter.md`, `jit_runtime.md`, `jit_abi.md`
+  - `interpreter.md`, `runtime_loader.md`, `jit_abi.md`, `interpreter_annotations.md` (`ExecutionPlugin` 適合先)
 
 #### ADR-INTERP-04: オペランドスタックを ローカル値領域 から分離
 

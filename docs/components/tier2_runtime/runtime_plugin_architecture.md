@@ -38,7 +38,8 @@ System と Runtime の責務は次のように分離する。
 - **`execution_strategy` (`ExecutionStrategy` コンセプト)**: 上位層（vSoC / Runtime）が WASM 実行に対して要求するコンセプト契約であり、Tier 2 Interpreter がこれを満たす。Interpreter 自身も外部具象（vSoC、JIT、デバッガ、ドライバ等）へ直接依存せず、必要な任意拡張（`ExecutionPlugin`）・観測（`RuntimeEventSink`）・メモリ／vMMIO・HostCall・同期線形メモリ一括コピー・`ModuleView` を C++ コンセプトおよび読み取り専用契約として要求する。
 - **`interpreter_execution_plugin` (`ExecutionPlugin` コンセプト)**: Interpreter 構成時に任意接続する汎用ネイティブ実行／デバッグ拡張のコンセプト契約である。Tier 3 JIT はこのコンセプトを満たし、昇格状態、コードキャッシュ（`acquire-jit-cache` を通じた 3-Bank 管理）、トレース検索、コンパイラを所有する。トレース entry の呼出しと実行状態の更新は Interpreter の JIT ハンドラが行う。
 - **`runtime_event_sink` (`RuntimeEventSink` コンセプト)**: 意味上の Runtime 境界イベントを配送する単一の型付きポートである（正本: [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）。具象シンクとして停止点バッチ用 `EventRingSink`、関数入退出ログ変換用の `GuestProfiler`（Tier 3）、または両者の静的ファンアウトを選べる。昇格状態は受けない。
-- **`execution_control` / `debugger_plugin`**: 停止、再開、ブレークポイント、レジスタ・メモリ観測を担当するコンセプト契約である。Debugger は `ExecutionControl` ポートを通じて実行状態へアクセスする唯一の補助プラグインとし、実行状態を変更できる権限もこの契約へ限定する。
+- **`execution_control` / `debugger_plugin`**: 停止、再開、ブレークポイント、レジスタ・メモリ観測を担当するコンセプト契約束である。Debugger は `ExecutionControl` ポートを通じて実行状態へアクセスする唯一の補助プラグインとし、実行状態を変更できる権限もこの契約へ限定する。
+- **`debugger_sink` (`DebuggerSink` コンセプト)**: デバッグ構成において物理バイト列（TCP / UART / RTT / メモリ）の送受信を担う狭小ストリームポートである。Tier 3 プラットフォームがこれを実装し、`RuntimeComposer` が Debugger プラグインへ注入することで、Tier 3 のデバッガと物理ドライバ間の直接結合を排除する。
 - **`profiler_plugin`**: `runtime_event_sink` の具象実装として関数入退出を固定辞書ログへ変換する Tier 3 プラグインである。デバイス上でコールグラフや時間統計を集計せず、実行状態を変更しない（集計器はホスト専用）。
 - **`wasi_plugin`**: ゲストの WASI 呼出をホスト契約へ変換する契約である。WASI ABI の具体的な実装方式は Tier 3 が選択する。
 
@@ -63,7 +64,7 @@ graph TD
 | :--- | :--- | :--- | :--- |
 | Execution (`ExecutionStrategy`) | 共通 `call` / `step` / `resume` と完了状態遷移のコンセプト | Tier 2 Interpreter（`NativeInterpreter`）が満たす | 許可しない。必ず実行戦略コンセプトを満たす型を結線する |
 | Interpreter native / debug extension (`ExecutionPlugin`) | Interpreter のブロック進入判定・命令前フック・トレース入口・トラップ通知のコンセプト | JIT 有効時は Tier 3 JIT（昇格状態・コードキャッシュ・検索・コンパイラを所有）、デバッグ時は Tier 3 Debugger フックが満たす | Interpreter 構成時に `void` 相当として拡張コードを含めない |
-| Debugger / Control (`ExecutionControl`) | 停止、再開、観測、書込みの制御ポート契約 | Runtime / Interpreter が `ExecutionControl` ポートを提供し、Tier 3 Debugger がプロトコルと停止制御を担う | デバッグ要求を無効化する |
+| Debugger / Control (`ExecutionControl` + `DebuggerSink`) | 停止、再開、観測、書込みの制御ポート契約と物理バイトストリームポート | Runtime / Interpreter が `ExecutionControl` ポートを提供し、Tier 3 Platform が `DebuggerSink` を実装、Tier 3 Debugger がプロトコルと停止制御を担う | デバッグ要求を無効化する |
 | EventSink (`RuntimeEventSink`) | 意味上の Runtime 境界イベント配送コンセプト（`{RuntimeEventSink}`） | 停止点バッチ用 `EventRingSink`、ログ変換用 `GuestProfiler`（集計はホスト専用）、または静的ファンアウト `MultiSink` | フック、イベント生成、リング、時計、呼出しを合成しない |
 | WASI / HostCall (`HostCallPort`) | ゲスト呼出とホスト結果の変換コンセプト | Preview 1、Component Model、Syscall / HAL ポート実装 | WASI import を未対応として返す |
 
@@ -124,7 +125,7 @@ sequenceDiagram
 ### 4.2 実行境界の進行
 Interpreterは呼出し状態を作り、CPS ハンドラを完了、trap、またはyield境界まで進める。接続済みのネイティブ実行拡張はブロック進入処理から利用する。
 
-RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystemへ返す。JITの候補判定、trace検索、同期コンパイルはInterpreter拡張の責務である。trace entryの呼出しとbody実行はInterpreter の JIT ハンドラの責務である。
+RuntimeはInterpreterを一度進め、scheduler境界の結果をSystemへ返す。JITの候補判定、trace検索、同期コンパイルはInterpreter拡張の責務である。trace entryの呼出しとbody実行はInterpreter の JIT ハンドラの責務である。
 
 ### 4.3 プラグインの置換規則
 - 置換単位はスロット単位とする。一つの Tier 3 実装が別スロットの内部状態を兼務してはならない。
@@ -153,7 +154,7 @@ RuntimeEngineはInterpreterを一度進め、scheduler境界の結果をSystem�
 ### 5.2 実行呼出
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | RuntimeEngineがInterpreterを次のscheduler境界まで進める。ネイティブ実行拡張はブロック進入処理から利用する。 |
+| 機能概要 | RuntimeがInterpreterを次のscheduler境界まで進める。ネイティブ実行拡張はブロック進入処理から利用する。 |
 | 引数と役割 | ゲスト関数識別子、引数領域、実行コンテキスト、実行予算を受け取る。 |
 | 期待する結果 | 成功、ゲストトラップ、デバッガ停止、資源不足を区別した完了結果を返す。 |
 | 事前条件 | Runtime がロード済みで、呼出フレーム容量が確保されている。 |

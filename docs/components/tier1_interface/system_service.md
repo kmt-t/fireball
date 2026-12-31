@@ -27,15 +27,15 @@
 ```mermaid
 flowchart TD
     subgraph WasmLayer["WASM 実行層（サービス）"]
-        Guest[WASM Guest] --> IPCService[Isolated IPC Service]
-        Guest --> Lib[libfireball guest adapter]
+        Guest[WASM Guest Service] --> IPCService[Isolated IPC Service]
+        Guest --> GuestHostIF[Host Interface Client]
     end
     subgraph NativeLayer["ネイティブ常駐層（サブシステム）"]
         Logging[Logging Subsystem]
         HAL[HAL Subsystem]
     end
     IPCService --> Logging
-    Lib --> HAL
+    GuestHostIF --> HAL
 ```
 
 ### 3.3 主要なクラス・構造体・配列・定数
@@ -112,30 +112,27 @@ stateDiagram-v2
 
 ### 4.3 内部シーケンス
 <!-- traceability: {META_FaultIsolation} {IPCRouter} -->
-#### WASI呼び出しシーケンス
+#### サービスからホスト公開 IF への仲介シーケンス
 ```mermaid
 sequenceDiagram
-    participant G as WASM Guest
-    participant L as libfireball
+    participant G as WASM Guest Service
     participant R as IPC Router
-    participant H as HAL
+    participant S as Target Subsystem
 
-    G->>L: WASI Call (e.g., fd_write)
-    L->>R: get-interface("fireball://hal/uart/0")
-    R-->>L: interface handle
-    L->>H: stream-write(handle, buffer)
-    H-->>L: operation result
-    L-->>G: WASI result
+    G->>R: get-interface(URI)
+    R-->>G: interface handle
+    G->>S: service request (mapped buffer / KV)
+    S-->>G: operation result
 ```
 
-ゲスト WASM タスク、`libfireball`、HAL のメモリ空間は、メモリパーティションによって相互に保護される。`libfireball` がゲストメモリ上のデータを公開 IF へ渡す場合、ホストがメモリ境界を検証する。対象には `fd_write` が書き込むバッファなどがある。IPC ルータ（`IPCRouter`）が所有権移譲ベースのゼロコピー通信を仲介し、データを安全に HAL へ渡す。
+ゲスト WASM タスク、サービス、対象サブシステムのメモリ空間は、メモリパーティションによって相互に保護される。ゲストがメモリ上のデータを公開 IF へ渡す場合、ホストがメモリ境界を検証する。IPC ルータ（`IPCRouter`）が所有権移譲ベースのゼロコピー通信を仲介し、データを安全に対象タスクへ渡す。
 
-### 4.4 WASI API と HAL IF の境界
+### 4.4 ゲストランタイム IF との責務境界
 <!-- traceability: {META_FaultIsolation} {IPCRouter} -->
 
-ゲスト側の WASI API を Fireball の公開 IF へ変換する責務は、Tier 3のゲストアダプタに属する。本コンポーネントはサービスのロード、障害隔離、再起動、およびサービスが利用する境界の説明に限定し、Preview1 の関数シグネチャ、iovec 走査、HAL コマンド生成を記述しない。
+ゲスト側の標準ライブラリ ABI を Fireball の公開 IF へ変換する責務は、上位プラットフォームのアダプタ層に属する。本コンポーネントはサービスのロード、障害隔離、再起動、およびサービスが利用する境界の説明に限定し、ゲスト側ライブラリの関数シグネチャや個別 I/O コマンド変換を記述しない。
 
-`libfireball` は `get-interface`、固定バッファスロット、`stream-write` 等の Tier 2 HAL IF を呼び出す。サービスの実行状態、COOS のスケジューリング、HAL タスクの待機状態は、それぞれの正本仕様に従う。
+公開サービスは `get-interface` や固定スロット借用等のホスト公開契約を呼び出す。サービスの実行状態、COOS のスケジューリング、HAL タスクの待機状態は、それぞれの正本仕様に従う。
 
 ## 5. インターフェース定義
 

@@ -57,7 +57,7 @@ TS のホスト評価では `createSystem` の `wasiFiles` に貸与列を指定
 
 [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean) の `HostFile.minimum`、`after_close`、`seek_safe`、`denied`、`bounded`、`write_frame` は貸与なしの構成、失効後の拒否、位置と書き込み範囲、権限による制約を示す。`preserves_grant` はシーク・転送で権限と容量が変わらないことを、`split_count` は許可済みの要求を 2 分割しても、末尾を含め実転送量の合計が一括要求と等しいことを示す。`tell_seek_cur` は現在位置の照会と CUR の 0 シークの整合、`positioned_range` は実転送量の上限、`cursor_free_dispatch` は照会・位置指定操作で貸与表全体が保存されることを示す。 Integration の [HostFile.lean](experiments/lean4/Fireball/Tier3/Integration/HostFile.lean) にある `HostFile.refines_transfer` は両転送が [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の契約を満たすことを示す。
 
-Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、`DebuggerSink`契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。
+Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md) が定める `DebuggerSink` コンセプト契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。
 
 #### 対象ターゲット前提（STM32C562 / NUCLEO-C562RE・Renode）
 

@@ -37,8 +37,8 @@ flowchart TD
     Impl --> ShmAlloc[shm_allocator: 固定長アリーナ]
     SysAlloc --> KernelPool["Kernel Pool / Heap"]
     ShmAlloc --> SharedRegion["Shared Memory Pool"]
-    Impl -.->|確保ロジックは委譲| RuntimeArena["runtime_loader.md: bump allocator"]
-    Impl -.->|確保ロジックは委譲| JitCache["jit_runtime.md: 3-Bank JIT cache"]
+    Impl -.->|確保ロジックは委譲| RuntimeArena["ModuleLoader Arena: bump allocator"]
+    Impl -.->|確保ロジックは委譲| JitCache["ExecutionPlugin JIT cache (3-Bank)"]
 ```
 
 ## 4. 動的モデル

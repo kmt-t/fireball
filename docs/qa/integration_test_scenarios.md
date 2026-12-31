@@ -36,7 +36,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | Tier 1 Interface | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) | URI、RBAC、CSP所有権の成功と拒否 | 9 | 障害時の回収と状態不変性の全条件 |
 | Tier 1 Interface | [`system_service.md`](docs/components/tier1_interface/system_service.md) | サービス状態遷移のassertなし | 未検証 | load_service、start_guest、障害隔離、イベント起因の自己再起動 |
 | Tier 1 Interface | [`system_memory.md`](docs/components/tier1_interface/system_memory.md) | IPC用領域とHAL固定バッファの利用 | 9, 11, 12 | パーティション隔離と資源回収の独立検査 |
-| Tier 2 Runtime | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) | System資源の接続とRuntimeEngine呼出し | 1, 4, 5, 6, 8 | vSoC協調境界、割り込み配送、ゲストの開始と終了 |
+| Tier 2 Runtime | [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) | System資源の接続とRuntime実行境界 | 1, 4, 5, 6, 8 | vSoC協調境界、割り込み配送、ゲストの開始と終了 |
 | Tier 2 Runtime | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) | WASM読込、data配置、elem経由のcall_indirect | 1, 3, 8 | リンク失敗と境界拒否の独立検査 |
 | Tier 2 Runtime | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) | RAM、デバイス、SHM、TLBと拒否ステータス | 10 | ハッシュ衝突と拒否時の物理副作用不在 |
 | Tier 2 Runtime | [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) | memory.grow後のページ読み書き | 1 | MPU領域保護と拒否時の状態保持 |
@@ -86,7 +86,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `RingBuffer_Overwrite` | `system_containers.md`, `runtime_logging.md` | 満杯時の最古エントリ自動上書き | `TEST-INT-82` | 未検証。Scenario 9は2件をflushし、容量超過を発生させない |
 | `BasicBlock_JitReference` | `system_containers.md`, `jit_runtime.md` | 基本ブロックの計数・常駐への遷移 | `TEST-INT-30`, `TEST-INT-31` | 一部。Activeトレースの存在を検査する。各ブロックの状態と遷移順序を検査しない |
 | `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
-| `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 現行 TS の観測範囲はシナリオ 6 に示す |
+| `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 現行 TS の観測範囲はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
 | `BufferedLogging` | `runtime_logging.md` | リングバッファから構成で選んだ出力先へ配送する | `TEST-INT-82`, `TEST-LOG-06` | 一部。手動 flush と idle 経由の printk 到達を区別する。物理出力は構成別に、既知の辞書と引数から求めた UTF-8 列を idle 後に選択ポートの受信端で順序・件数まで照合する |
 | `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。TS は libc の 3 要素 writev、空要素、別タスク占有と再試行を確認。HAL 分割境界と実 IPC 経路は未確認。製品ゲストadapterと多要素fd_readは未検証 |
@@ -210,7 +210,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 - **WAT シナリオ**:
   - プロデューサ・タスク（メモリへ 100 件のデータ書き込み）
   - コンシューマ・タスク（メモリから 100 件のデータを読み込み合計 50,500 を算出）
-  - 中断と再開はランタイム（vSoC / COOS）の責務である。現行正本は[interpreter.md](docs/components/tier2_runtime/interpreter.md)と[runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md)のC++ dispatcherの継続実行、LOOP後方分岐しきい値を使用する。しきい値に達したdispatcherがRuntimeEngineへ戻り、vSoCがco_yieldを発行する。
+  - 中断と再開はランタイム（vSoC / COOS）の責務である。現行正本は[interpreter.md](docs/components/tier2_runtime/interpreter.md)と[runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md)のC++ dispatcherの継続実行、LOOP後方分岐しきい値を使用する。しきい値に達したdispatcherがRuntimeへ戻り、vSoCがco_yieldを発行する。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -449,7 +449,7 @@ GPIO/I2C/SPIとIRQの製品ドライバはこの試験の対象外であり、�
 
 TS では [`scenarios.test.ts`](experiments/tssim/tests/scenarios.test.ts) と [`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) の各アサーションを観測単位とする。記録には日付・環境・対象版・コマンドと実際の観測範囲を残す。
 
-- **差分検査の実装範囲**: Scenario 4と5が純粋InterpreterとNativeInterpreter + RuntimeEngineの戻り値を比較する。全シナリオの差分実行やメモリ全バイト比較は実装されていない。JITトレースの存在は検査するが、JIT実行到達は独立に検査しない。
+- **差分検査の実装範囲**: Scenario 4と5が純粋InterpreterとNativeInterpreter（Runtime経由）の戻り値を比較する。全シナリオの差分実行やメモリ全バイト比較は実装されていない。JITトレースの存在は検査するが、JIT実行到達は独立に検査しない。
 - **HALとWASIの実装範囲**: Scenario 2はホストPreview1互換層経由のWASM出力を検査する。Scenario 11と12はドライバ、参照バックエンド、ホスト互換層を直接呼び出す。ゲスト側libfireball adapterを含む完全な経路は未実装である。
 - **結合受入の未達と未検証**: サービス障害隔離と自己再起動、GPIO/I2C/SPI、JITバンク遷移が残る。RTMの「一部」「未検証」と別スイートの既知失敗を追跡する。
 

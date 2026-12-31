@@ -367,11 +367,11 @@ sequenceDiagram
 
 | 利用コンポーネント | 型 | 用途 | 絞り込みに用いる粗索引 |
 | :--- | :--- | :--- | :--- |
-| JIT エントリ索引 (`jit_runtime_entry`) | ソート済み固定容量配列 | WASM PC からネイティブコードへの変換 | Radixなし。少数エントリの二分探索 $O(\log n)$ |
+| JIT エントリ索引（JIT 実行拡張） | ソート済み固定容量配列 | WASM PC からネイティブコードへの変換 | Radixなし。少数エントリの二分探索 $O(\log n)$ |
 | vMMIO PTE表 (`runtime_vmmio`) | `flat_map_view` | 仮想ページ番号 (VPN) から PTE への変換 | ファンクションコード (FC) による Tier 区分 |
 | vMMIO 許可アドレス (`system_config_details`) | `flat_set_view` | 物理アドレスが許可範囲に属するかの判定 | なし（`FB_CONF_VMMIO_ALLOWED_ADDRS` で有界） |
 | IPCルータ (`ipc_router`) | `flat_map_view` | サービスURI からチャネルIDへの解決 | URI スキーマ・ドメインの前方一致 |
-| デバッガ (`debugger`) | `flat_set_view` | 実行中PCがブレークポイントかの判定 | なし（件数が `FB_CONF_DEBUG_MAX_BREAKPOINTS` で有界） |
+| ブレークポイント集合（デバッグ実行拡張） | `flat_set_view` | 実行中PCがブレークポイントかの判定 | なし（件数が `FB_CONF_DEBUG_MAX_BREAKPOINTS` で有界） |
 
 ## 6. 制約達成の方策
 

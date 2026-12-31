@@ -12,7 +12,7 @@ RSP パケットの送受信待ちでは、COOS スケジューラへ `yield` �
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
-本コンポーネントは **Tier 3 (プラグイン・リーフコンポーネント: Plugin Leaf Component)** に属し、Tier 2 の `ExecutionPlugin` フックと `ExecutionControl` 契約を通じて実行状態制御、ブレークポイント管理、および COOS 協調タスクとして稼働する GDB RSP 通信・コマンドディスパッチを担当する（`{RSPMinimalSet}`）。 <!-- definition: {RSPMinimalSet} --> RSPの物理バイト転送は、Tier 3 platform が提供する注入可能な `DebuggerSink`へ委譲する。具象的なプロトコル仕様は [gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) を正本とする。
+本コンポーネントは **Tier 3 (プラグイン・リーフコンポーネント: Plugin Leaf Component)** に属し、Tier 2（[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md)）が定める `ExecutionPlugin` フック・`ExecutionControl` ポート・`DebuggerSink` コンセプトを通じて、デバッグ状態制御、ブレークポイント管理、および COOS 協調タスクとして稼働する GDB RSP 通信・コマンドディスパッチを担当する（`{RSPMinimalSet}`）。 <!-- definition: {RSPMinimalSet} --> 具象的なプロトコル仕様は [gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) を正本とする。
 
 ## 3. 静的モデル
 
@@ -36,9 +36,9 @@ graph TD
         RspParser[GDB Command Parser / Response Serializer]
     end
 
-    subgraph External
-        ECtx[execution_context]
-        Sink[DebuggerSink]
+    subgraph Ports_And_External
+        EC["ExecutionControl Port (execution_context / vMMIO)"]
+        Sink["DebuggerSink Concept (Platform Stream)"]
     end
 
     Sched -- dispatches --> GdbTask
@@ -47,7 +47,7 @@ graph TD
     GdbTask -- drives --> Engine
     Engine -- uses --> RspParser
     Engine -- reads/writes RSP bytes --> Sink
-    Engine -- holds reference --> ECtx
+    Engine -- inspects/steps via --> EC
     Engine -- manages --> BP[breakpoint flat_set_view]
 ```
 
@@ -55,12 +55,12 @@ graph TD
 
 #### デバッガ（Debugger）クラス
 <!-- traceability: {FlatViewNarrowing} {META_NoStdVector} -->
-依存関係（実行コンテキスト、`DebuggerSink`）と内部状態（ブレークポイント、現在状態）をカプセル化する。
+依存ポート（`ExecutionControl`、`DebuggerSink` コンセプト）と内部状態（ブレークポイント、現在状態）をカプセル化する。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| 実行コンテキスト | 操作対象となるWASM実行状態への参照（プライベートメンバ）。 | 構造体への参照 | `execution_context` (非所有) |
-| デバッガSink | RSPバイト列の送受信を担う、Tier 3 platformから注入された物理Sinkへの参照。 | 構造体への参照 | `DebuggerSink` (非所有) |
+| 実行制御ポート | 操作対象の停止状態・`execution_context`・vMMIO 空間・単歩再開を提供するポート参照。 | コンセプト参照 | `ExecutionControl` (非所有) |
+| デバッガSink | RSPバイト列の送受信を担う、注入された物理ストリームポート参照。 | コンセプト参照 | `DebuggerSink` (非所有) |
 | デバッグ状態 | デバッガの現在の動作モード（実行中、中断中など）。 | 列挙型 | `debug_state` |
 | ブレークポイントリスト | 設定されているブレークポイントのアドレス一覧。昇順ソート済みの固定長配列（`FB_CONF_DEBUG_MAX_BREAKPOINTS` 件）として保持し、実行時の判定は `fireball::flat_set_view<address>` の `contains()` で行う。 | 固定長配列 + 集合ビュー | `FlatViewNarrowing` |
 | RSPパケットバッファ | フレーミングされた 1 パケットの ASCII ペイロード | 固定長配列 | `FB_CONF_DEBUG_PACKET_SIZE` |
@@ -176,16 +176,16 @@ stateDiagram-v2
 #### デバッグコマンド処理シーケンス
 ```mermaid
 sequenceDiagram
-    participant Sink as Raw Debugger Sink
+    participant Sink as DebuggerSink
     participant Ctrl as Debugger
-    participant vSoC as execution_context
+    participant EC as ExecutionControl
 
     Ctrl->>Sink: 受信データを取得
     Sink-->>Ctrl: バイト列
     Ctrl->>Ctrl: フレームを組み立てて照合
     alt g の照合成功
-        Ctrl->>vSoC: 停止中のレジスタを読む
-        vSoC-->>Ctrl: レジスタ値
+        Ctrl->>EC: 停止中の仮想レジスタを読む
+        EC-->>Ctrl: レジスタ値
         Ctrl->>Sink: ACK とレジスタ応答
     else チェックサム不一致
         Ctrl->>Sink: NAK
@@ -204,8 +204,8 @@ sequenceDiagram
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 実行中のWASMエンジンに対してデバッグ機能を有効化し、初期停止状態（Stopped）へ移行させる。 |
-| シグネチャ | `attach(exec_ctx: 可変参照, transport: 構造体への参照) -> 結果型` |
-| 引数 | `exec_ctx`: 操作対象コンテキスト<br>`transport`: 注入された`DebuggerSink` |
+| シグネチャ | `attach(ctrl: ExecutionControl参照, transport: DebuggerSink参照) -> 結果型` |
+| 引数 | `ctrl`: 実行制御ポート（`ExecutionControl` コンセプト）<br>`transport`: 注入されたストリームポート（`DebuggerSink` コンセプト） |
 | 戻り値 | 結果型 |
 | 期待する結果 | 正常：デバッガがコンテキストを掌握し、GDB等のツールによる操作が可能になる。 |
 

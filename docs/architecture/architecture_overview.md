@@ -68,24 +68,41 @@ flowchart LR
 
   scheduler --> coos
   scheduler --> printk
+  scheduler --> config
   coos --> printk
+  coos --> config
+  coos --> containers
   ipc --> printk
-  driver --> printk
   ipc --> coos
   ipc --> memory_contract
+  ipc --> config
+  ipc --> containers
   service --> ipc
+  service --> coos
+  service --> config
+  memory_contract --> config
   memory --> memory_contract
   memory --> config
+  memory --> containers
+  memory --> printk
+  memory --> coos
+  memory --> ipc
   loader --> containers
   loader --> memory
   loader --> annotations
   loader --> rpn
+  loader --> plugin_contract
   rpn --> annotations
   vmmio --> memory
   vmmio --> config
+  vmmio --> containers
+  vmmio --> hal
   hal --> ipc
   syscall --> hal
   syscall --> vmmio
+  syscall --> ipc
+  syscall --> coos
+  syscall --> containers
   logging --> coos
   logging --> containers
   logging --> printk
@@ -110,18 +127,41 @@ flowchart LR
   jit_runtime --> plugin_contract
   jit_runtime --> observability
   jit_runtime --> jit_compiler
+  jit_runtime --> jit_abi
+  jit_runtime --> memory
+  jit_runtime --> loader
+  jit_runtime --> config
+  jit_runtime --> vmmio
+  jit_runtime --> annotations
   jit_compiler --> annotations
   jit_compiler --> rpn
   jit_compiler --> jit_abi
-  jit_runtime --> jit_abi
-  jit_runtime --> memory
+  jit_compiler --> loader
+  jit_compiler --> plugin_contract
   debugger --> plugin_contract
   debugger --> observability
+  debugger --> vmmio
+  debugger --> coos
+  debugger --> config
+  debugger --> containers
   profiler --> observability
+  profiler --> logging
+  profiler --> config
+  profiler --> containers
   driver --> hal
+  driver --> printk
+  driver --> plugin_contract
+  driver --> coos
+  driver --> ipc
+  driver --> vmmio
+  driver --> config
+  driver --> containers
   libfireball --> syscall
   libfireball --> hal
   libfireball --> wit
+  libfireball --> vmmio
+  libfireball --> printk
+  libfireball --> loader
 ```
 
 ## 3. コンポーネント一覧

@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INTP-06 | 命令別ハンドラの継続と停止 | ロード済みの直線命令列 | yield または Runtime 引渡しでの保存状態を確認する。別の列では対応する全 `0xFC` 命令の後に `unreachable` を実行する | 通常境界では PC とスタック位置を保存する。`unreachable` はその命令の PC で `UNREACHABLE` を報告する。内部数値ハンドラに直接渡した未対応番号は assert で停止する。入力の拒否は TEST-LOAD-59 で扱う | `{ThreadedInterpreter}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-INTP-09 | BasicBlock単位の導出値注釈プール走査 | 複数ブロックに可変長LEB128即値と固定幅float定数を含むWASMモジュールをロード済み | 各BasicBlockの開始byte offsetと注釈bytesを確認し、NativeInterpreterで各ブロックへの制御移動を実行する | Loaderが復号値を保持せず、local frame offset・分岐先block index・呼出し先index・定数などの実行用導出値を格納する。プレーンの可変幅命令は注釈形式に応じて幅を復元し、固定幅命令はopcodeから進める。固定幅 float は両構成で ROM から読み、RPN では式内差分を使う。制御移動を終える命令が遷移先の`ip`、ブロック参照、`rel`を確定し、次の継続に渡す。PC/即値offset表を使わない | [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、`TEST-LOAD-58` |
-| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | 既定構成では番号の LEB128 を 5 バイトに延長しても呼出し注釈は関数番号または型番号の 1 バイトだけである。共通走査で得た PC と注釈位置は復帰先の入口に一致する。呼出し元の `next_block_index` は注釈位置が 1 バイト先のブロックを指し、CallFrame の復帰先番号と一致する。呼出し先の注釈プールは位置 0 から始まる。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block_index`で引いたブロックと同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntimeEngineへ復帰しない | FORMAL-INTP-18、InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-27 | ジャンプ・分岐・関数入口境界 | `br`、`br_if`、`br_table`、`call`、`call_indirect`を含むWASM | 境界命令を実行し、RPNの有無を切り替えて定義関数の呼出しと復帰時のBasicBlock・PC・注釈位置を確認する | 既定構成では番号の LEB128 を 5 バイトに延長しても呼出し注釈は関数番号または型番号の 1 バイトだけである。共通走査で得た PC と注釈位置は復帰先の入口に一致する。呼出し元の `next_block_index` は注釈位置が 1 バイト先のブロックを指し、CallFrame の復帰先番号と一致する。呼出し先の注釈プールは位置 0 から始まる。CallFrameは`rel`を保持せず、復帰時の`current_block`は保存した`return_block_index`で引いたブロックと同一で、PCと注釈位置は呼出し命令とその注釈の直後に一致する。ゲスト分岐・関数呼出しからRuntime境界へ復帰しない | FORMAL-INTP-18、InterpreterContextStackless、[interpreter.md](docs/components/tier2_runtime/interpreter.md)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-28 | AO-Bench全命令差分 | wasmtimeとTier 2/Tier 3を利用可能 | AO-Benchカーネルを実行 | Float32 sanity、全AO出力、Tier 2/Tier 3の528バイト出力が完全一致する | `{META_RecoveryStrategy}` |
 
 ### 2本の独立値領域と関数呼出し記述子 ({ContextPointerRegister})
@@ -43,7 +43,7 @@
 | TEST-INTP-15 | 3本の値領域・関数呼出し記述子分離・関数復帰結果の検証 | 独立スタック構成 | 実行境界でスタック分離と関数復帰後の値保持を検査する | 値領域独立性、関数呼出し記述子とローカル値の分離、関数結果保持が成立する | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-19 | 静的制御遷移 | `block`・`loop`・`if` を含む関数 | ループへの後方辺、外側のブロックへの脱出、条件分岐の到達先を照合する | 各入口で PC・注釈位置・生存語列が一致する | TEST-INTP-23、TEST-INTP-24、TEST-INTP-25、TEST-INTP-26 |
 | TEST-INTP-16 | ネストした呼出し先の戻り値と関数呼出し記述子の復帰 | 呼出し元が呼出し先を呼び、呼出し先がi32/i64/f32/f64を返す | 呼出し先の`return`処理を実行 | 戻り値は共有オペランド領域へ残り、呼出し先の関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費して呼出し元へ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
-| TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntimeEngineを実行 | sentinelはInterpreterのreturn handlerだけが生成し、RuntimeEngineが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
+| TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntime境界を実行 | sentinelはInterpreterのreturn handlerだけが生成し、Runtimeが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | 引数付きの関数を呼び出す | 呼出し先の入口と復帰後の両方でコンテキストとスタックを調べる | ローカル値領域には値だけが入り、`current_local_base` が実行中のフレーム先頭を指す。復帰時に呼出し元の記述子を取り除き、呼出し先のローカル基点まで `local_stack_pointer` を戻す | `execution_context.test.ts` |
 | TEST-INTP-82 | 静的分岐edgeによるstack復元 | 入れ子の`block`/`loop`と条件分岐を含むWASM | 複数の`end`を越える静的後続PCへ分岐する | Loaderが記録したtarget block index、stack base、結果word数から分岐先とstackを直接復元し、実行時制御フレームを使わない | `interpreter.md` 分岐処理 |
 | TEST-INTP-78 | 間接呼出しの選択先型と副作用 | 型の混在、重複型定義、未初期化、範囲外を含む不変テーブル | 参照実装とネイティブ実装で間接呼出しを実行する。引数・結果の型、個数、ワード幅を変える | 適合する選択先だけを呼び、未選択の別型は許可する。選択先の型不一致は間接呼出し型不一致のトラップとなり、本体の Global 更新と host callback を実行しない。未初期化・範囲外の要素やローカル領域不足と区別する | `interpreter.md` 関数呼出し境界、[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
@@ -132,8 +132,8 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-50 | LOOP後方分岐回数による協調yield | Interpreter構成の後方分岐しきい値が設定され、実行contextの回数が未到達 | InterpreterまたはHybrid JITでループを実行する | 後方辺を取った側が一度だけ数え、しきい値到達時にyield statusをRuntimeEngineへ返す。命令ごとにはRuntimeEngineへ戻らない | `runtime_vsoc.md`「後方分岐とyield回数」 |
-| TEST-INTP-51 | LOOP後方分岐yieldしきい値未満で実行継続 | 実行contextの後方分岐回数がInterpreter設定のしきい値未満 | ループを実行 | 命令ハンドラと常駐トレースは同じ CPS 列で継続し、しきい値前にRuntimeEngineやCOOSへyieldしない | `runtime_vsoc.md`「後方分岐とyield回数」 |
+| TEST-INTP-50 | LOOP後方分岐回数による協調yield | Interpreter構成の後方分岐しきい値が設定され、実行contextの回数が未到達 | InterpreterまたはHybrid JITでループを実行する | 後方辺を取った側が一度だけ数え、しきい値到達時にyield statusをRuntimeへ返す。命令ごとにはRuntimeへ戻らない | `runtime_vsoc.md`「後方分岐とyield回数」 |
+| TEST-INTP-51 | LOOP後方分岐yieldしきい値未満で実行継続 | 実行contextの後方分岐回数がInterpreter設定のしきい値未満 | ループを実行 | 命令ハンドラと常駐トレースは同じ CPS 列で継続し、しきい値前にRuntimeやCOOSへyieldしない | `runtime_vsoc.md`「後方分岐とyield回数」 |
 
 ### デバッグ構成とインタープリタ専用実行 ({DebuggerInterpreterComposition})
 <!-- traceability: {DebuggerInterpreterComposition} -->
@@ -274,7 +274,7 @@
 - **静的分岐先のstack復元 (TEST-INTP-82)**: 分岐先indexとPCを照合し、Loader注釈のstack baseへ復元して結果wordを保つこと。
 - **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) でブロック脱出例と多段分岐・値選択例を検査する。TEST-INTP-22 は手順から算出した 10 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
 - **i64全演算 & メモリアクセス (TEST-INTP-30..TEST-INTP-43)**: 64bit算術・シフト・ビットカウント・境界外トラップ。
-- **LOOP後方分岐の協調yield (TEST-INTP-50..TEST-INTP-51)**: Interpreter設定の回数しきい値に達した時だけyield statusをRuntimeEngineへ返す。
+- **LOOP後方分岐の協調yield (TEST-INTP-50..TEST-INTP-51)**: Interpreter設定の回数しきい値に達した時だけyield statusをRuntimeへ返す。
 - **デバッグ構成 (TEST-INTP-60..TEST-INTP-62, TEST-INTP-65)**: インタープリタ専用構成、ブレークポイント停止、およびアタッチ中のJIT不使用。
 
 ### native constの容量境界と原因の識別

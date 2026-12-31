@@ -44,6 +44,10 @@ cd experiments/lean4 && lake build
 
 ## ラウンド2の定理一覧
 
+[張り合わせレビュー](integration-review.md) に Tier 間の定理の判定基準と接続条件の検算をまとめた。[integration-review.tsv](integration-review.tsv) の判定と理由を一覧に反映し、越境定理との過不足・重複を生成時に検査する。
+
+[観測と導出経路](observations.md) に、要求・比較試験からの逆引き、共有する観測、閉路と並行経路の抽出方法をまとめた。
+
 [Inventory.lean](Inventory.lean) が公開入口を読み、[inventory.mjs](inventory.mjs) が [roles.tsv](roles.tsv) と照合する。Lean のツールチェーンと Node.js 24 を使い、リポジトリのルートから Bash で実行する。
 
 ```bash

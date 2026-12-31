@@ -30,6 +30,15 @@ function crossingNotes() {
       notes.set(name, { dependency, evidence });
     }
   }
+  const categories = ["張り合わせ成立", "接続条件不足", "内部構造依存", "重複・系", "独立保証"];
+  for (const line of read("integration-review.tsv").trimEnd().split(/\r?\n/).slice(1)) {
+    const [key, assessment, reason, ...extra] = line.split("\t");
+    const note = notes.get("Fireball." + key);
+    assert(note && !note.assessment && categories.includes(assessment) && reason?.trim() && !extra.length,
+      "invalid integration review " + line);
+    Object.assign(note, { assessment, reason });
+  }
+  for (const [name, note] of notes) assert(note.assessment, "missing integration review " + name);
   return notes;
 }
 
@@ -117,7 +126,7 @@ function assemble(records) {
     const crossing = targets.map(t => "T" + from + "→T" + t).join(" ");
     assert.equal(notes.has(row.name), Boolean(crossing), "check crossing " + row.name);
     if (crossing) assert.equal(tags.get(row.name).scope, "層間合成", row.name);
-    Object.assign(row, { crossing, dependency: "", evidence: "" }, notes.get(row.name));
+    Object.assign(row, { crossing, dependency: "", evidence: "", assessment: "", reason: "" }, notes.get(row.name));
     notes.delete(row.name);
     named.set(row.id, { ...row, file, private: row.id !== row.name, ...tags.get(row.name), users: [] });
     tags.delete(row.name);
@@ -148,7 +157,7 @@ const { rows, examples, excluded } = assemble(records);
 mkdirSync(out, { recursive: true });
 const save = (file, text) => writeFileSync(join(out, file), text);
 save("inventory.json", JSON.stringify({ rows, examples, excluded }, null, 2) + "\n");
-const columns = ["role", "scope", "crossing", "dependency", "evidence", "requirement", "name", "private", "file", "line", "type", "depends", "users", "mentions", "axioms"];
+const columns = ["role", "scope", "crossing", "dependency", "evidence", "requirement", "name", "private", "file", "line", "type", "depends", "users", "mentions", "axioms", "assessment", "reason"];
 const field = x => '"' + (Array.isArray(x) ? x.join(" ") : String(x)).replaceAll('"', '""') + '"';
 save("inventory.csv", [columns.join(","), ...rows.map(row => columns.map(k => field(row[k])).join(","))].join("\r\n") + "\r\n");
 console.table(roles.map(role => {

@@ -13,7 +13,7 @@ const data = [{ module: "Fireball" }, { module: first.module }, first,
   { ...first, id: "Fireball.Tier3.b", name: "Fireball.Tier3.b", line: 2, proof: ["auto"] },
   { ...first, id: "Fireball.Tier3.inv", name: "Fireball.Tier3.inv", line: 4, projection: true }];
 
-function run(t, records, roles = tags, notes = "") {
+function run(t, records, roles = tags, notes = "", review = "") {
   const root = mkdtempSync(join(tmpdir(), "fireball-inventory-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const cwd = join(root, "experiments/lean4");
@@ -27,6 +27,7 @@ function run(t, records, roles = tags, notes = "") {
     copyFileSync(new URL(file, import.meta.url), join(cwd, file));
   }
   writeFileSync(join(cwd, "crossings.tsv"), "namespace\ttheorems\tdependency\tevidence\n" + notes);
+  writeFileSync(join(cwd, "integration-review.tsv"), "theorem\tassessment\treason\n" + review);
   writeFileSync(join(cwd, "roles.tsv"), roles);
   writeFileSync(join(cwd, "Fireball.lean"), "import Fireball.Tier3");
   writeFileSync(join(cwd, "Fireball/Tier3.lean"),
@@ -75,12 +76,19 @@ test("crossings track statement references separately from proofs", t => {
   const notes = "Tier3\tb\t内部構造\tFIFO の欄を参照\n";
   records[2].proof = ["Fireball.Tier1.x"];
   records[4].signature = ["Fireball.Tier1.y"];
-  const result = run(t, records, labels, notes);
+  const review = "Tier3.b\t内部構造依存\t台帳の保存\n";
+  const result = run(t, records, labels, notes, review);
   assert.equal(result.status, 0, result.stderr);
   const { rows } = JSON.parse(readFileSync(result.output, "utf8"));
   assert.deepEqual(rows.map(r => r.crossing), ["", "T3→T1"]);
   assert.equal(rows[1].dependency, "内部構造");
+  assert.equal(rows[1].assessment, "内部構造依存");
+  assert.equal(rows[1].reason, "台帳の保存");
+  assert.match(run(t, records, labels, notes).stderr, /missing integration review/);
+  for (const bad of [review + review, review.replace("Tier3.b", "Tier3.a"), review.replace("内部構造依存", "未知")]) {
+    assert.match(run(t, records, labels, notes, bad).stderr, /invalid integration review/);
+  }
   assert.match(run(t, records, labels).stderr, /check crossing/);
   records[4].signature = [];
-  assert.match(run(t, records, labels, notes).stderr, /check crossing/);
+  assert.match(run(t, records, labels, notes, review).stderr, /check crossing/);
 });

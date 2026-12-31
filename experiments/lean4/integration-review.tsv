@@ -1,0 +1,56 @@
+theorem	assessment	reason
+Loader.rejected_import	張り合わせ成立	任意の成功接頭辞を含むリンク失敗を導き、同じ結果の isSome を failed_restores に渡してアリーナ全体を復元する。
+Tier2.AddressSpace.Stage3.hal_yield_preserves	内部構造依存	Domain と HalPhase の対は managed の一例。yieldTask で任意の管理値を保存する補題にできる。再開後のデバイス操作は対象外。
+Tier2.GuestIpc.busy_preserves	内部構造依存	非空台帳を直接分解して BUSY を得ている。IpcChannel.busy と finish_error を使い、先行台帳と出力の両方を残す。
+Tier2.GuestIpc.cancel_preserves_output	接続条件不足	取消しの結果を選ぶ failed は自由入力。取引に対応する貸与の復元結果、返還ハンドル、送信者の生存と結ぶ必要がある。
+Tier2.GuestIpc.published_once	重複・系	確定した Call は finish の全入力で不変。settled から公開側だけで導ける。台帳や外部副作用の一回性は含まない。
+Tier2.GuestIpc.receive_still_waits	接続条件不足	無条件の receive による配送は受信者を識別しない。割当て済みの現役タスクと同じチャネルの receiveBound 成功に限定する。
+Tier2.GuestIpc.reply_after_receive	接続条件不足	台帳は要求番号だけを照合する。正規の受信者、同じメッセージ実体、予約値以外の応答、書戻し成功が必要。
+Tier2.GuestRestart.admitted_iff	重複・系	admitReset を展開し halt_iff に停止中でない条件を加えた系。起動情報の有無は別判定。
+Tier2.GuestRestart.callback_blocks_registration	張り合わせ成立	callback_effect で主体保存と停止フラグを得て、同じ管理値を registerGuest に渡した前後の登録結果を比較する。
+Tier2.GuestRestart.entry_outcome	内部構造依存	finishCall と admitHalt が同じ retire の phase を分解する。停止可否の観測を一か所にまとめ、値保存と拒否の両方向を残す。
+Tier2.GuestRestart.entry_return_iff	重複・系	entry_outcome の成功側と halt_iff の合成。結果値の一致を残す。
+Tier2.GuestRestart.entry_trap_iff	重複・系	entry_outcome の失敗側と停止を妨げる取引の存在を合成。否定形の証人への変換は proc_exit_trap_iff と共有できる。
+Tier2.GuestRestart.exit_accepted_iff	張り合わせ成立	要求の受理と現在主体・予約なし・動作別の停止条件が同値。current は管理側の認証結果として受け取る。
+Tier2.GuestRestart.exit_not_current	独立保証	起動情報ありで非現行なら ACCES を返す。受理の否定だけでは拒否理由と優先順位が決まらない。
+Tier2.GuestRestart.exit_once	独立保証	最初の受理で記録した動作を次回も保持する。後続の取引列は任意で、次回は起動情報ありの現行呼出し。
+Tier2.GuestRestart.exit_rejected_preserves	独立保証	あらゆる非受理結果で以前の予約を保持する。受理条件だけからは導けない。
+Tier2.GuestRestart.halt_iff	張り合わせ成立	実行中の末端ゲストを normal_stop_drained に渡し、送信者・受信者のどちらにも出ない条件に対応付ける。
+Tier2.GuestRestart.halt_local	張り合わせ成立	running と受理を retire_local の前提に変換し、他の全枠と既存取引の両端を保存する。
+Tier2.GuestRestart.internal_return	独立保証	内側の復帰は未完了取引があっても値を返す。深さゼロの定理では扱えない。
+Tier2.GuestRestart.proc_exit_denied	重複・系	finishCall の失敗を trap に写したもの。entry_outcome の失敗側を再利用できる。
+Tier2.GuestRestart.proc_exit_iff	重複・系	finishCall の成功を exited に写したもの。entry_outcome の成功側に加え、終了コードの一致を保持する。
+Tier2.GuestRestart.proc_exit_local	重複・系	proc_exit_iff と halt_local から終了コードと他枠の保存を取り出す。
+Tier2.GuestRestart.proc_exit_never_returns_to_guest	接続条件不足	認証済みの初回という適用範囲が型にない。requestExit の current と pending を固定すると受理条件は一致する。実行継続の不在は別途確認。
+Tier2.GuestRestart.proc_exit_trap_iff	重複・系	proc_exit_denied に停止を妨げる取引の存在を接続する。entry_outcome への往復を省ける。
+Tier2.GuestRestart.reset_without_boot	独立保証	起動情報なしの RESET は主体検査より先に NOSYS を返し、既存予約を変えない。
+Tier2.Vsoc.failed_replacement_preserves_interrupts	張り合わせ成立	prepareGuest の失敗を replaceGuest に直接渡す。旧ゲストと FIFO 全体の保存を同時に示す。
+Tier2.Vsoc.handler_trap_fifo	張り合わせ成立	同一の先頭イベントを処理し、トラップ後の未処理列と FIFO の残りが一致する。取得数と以後の保留も保証する。
+Tier2.Vsoc.publish_after_interrupts	張り合わせ成立	irq_gap と irq_valid を使い、割り込み列を反映した公開時点の FIFO に置換定理を適用する。
+Tier2.Vsoc.replacement_isolates_interrupts	張り合わせ成立	Valid な同じ FIFO に retire_snapshot を適用し、旧イベントが新ゲストに渡らないことを示す。
+Tier3.Backedge.no_replay	独立保証	yield していない状態では任意のポーリング列で再配送しない。再開の一回性に必要。
+Tier3.Backedge.resume_after_pc_writes	張り合わせ成立	保留中の pcRequest が元の着地点を保存し、resume_once の同じカーソルと再開時の参照値が使える。
+Tier3.Backedge.resume_once	張り合わせ成立	閾値到達から空ポーリング列を経て最初の参照値で一度だけ配送する。no_replay で後続の重複を排除する。
+Tier3.BlockRef.dispatch	張り合わせ成立	fits のもとで encode の常駐・計数・無効の三状態を select の三分岐へ写す。
+Tier3.BlockRef.threshold_dispatch	重複・系	at_threshold で昇格後の参照値を求め、dispatch の成功・失敗二分岐を適用する。
+Tier3.DebugControl.register_write_preserves_callers	内部構造依存	imported の再帰を直接たどる。葉の更新と suspend の交換則を下位にまとめる候補。検証済み書込みが前提。
+Tier3.DebugControl.registers_at_resume	内部構造依存	registerFrame と suspend が同じ Chain を再帰する。下位の葉の射影を共有できるが、独立な観測の照合を失わないこと。
+Tier3.DebugShutdown.dispose_once	独立保証	切断済みかつカーネル終了済みの再処理は恒等。切断直後の全状態には広げない。
+Tier3.DebugShutdown.late_failure_local	独立保証	保留中の切断が遅れて失敗しても任意のカーネル状態が不変。再処理の定理とはイベントが違う。
+Tier3.DebugShutdown.reclaim_after_transport	内部構造依存	masked 0 からの回収を discardAll の具体的な欄で計算。空化と drops の増分を表す下位補題を共有できる。
+Tier3.GuestProfiler.fanout_time	張り合わせ成立	一度の stamp の結果からリング下位32ビットとログを照合し、時刻源ごとの読出し回数とフラグも一致する。周波数は正。
+Tier3.HalRoute.bound_source	張り合わせ成立	irqBindings の選択行とハンドル範囲を device_chain に渡す。重複しないことは unique_source の責務。
+Tier3.HostFile.refines_transfer	張り合わせ成立	位置上限を前提に通常・位置指定の成功・拒否を同じ TransferContract へ写す。バッファの検査は別。
+Tier3.InterruptShutdown.last_isr_accounted	内部構造依存	最後の offer と discardAll をキューの具体的な長さで計算。満杯を含めた試行数・破棄数の保存を下位へ寄せられる。
+Tier3.InterruptShutdown.mask_requires_services	独立保証	マスク可能条件はサービス残数ゼロ。ISR の静止を要求する停止条件とは異なる。
+Tier3.InterruptShutdown.masked_blocks_entry	独立保証	マスク後の新規 ISR が状態全体を変えない。既に開始した ISR の完了は許す。
+Tier3.InterruptShutdown.preserve_mask	独立保証	sameCore の各一歩でマスク中の ISR 数ゼロを保つ非公開の帰納補題。
+Tier3.InterruptShutdown.same_core_masked	重複・系	preserve_mask を任意の操作列へ持ち上げる。初期状態が serving で ISR 数ゼロという到達条件を残す。
+Tier3.InterruptShutdown.same_core_publication	張り合わせ成立	同一コアの入退場を notify_fifo に接続。比較対象は FIFO 射影であり通知構造全体ではない。
+Tier3.InterruptShutdown.shutdown_irreversible	独立保証	masked 0 から破棄後、任意の後続列で終了状態を保存する。停止への移行条件とは異なる。
+Tier3.InterruptShutdown.shutdown_requires_quiescence	独立保証	未終了から終了へ移る必要十分条件は masked 0 と stopKernel。既に終了済みの状態を除く。
+Tier3.TraceAnalysis.join_paths	張り合わせ成立	summary_valid と単位元・結合則を使い、操作列の連結と要約の合成が一致する。
+Tier3.TraceAnalysis.lower_in_context	独立保証	必要語数・増分の一致とピーク非増加を任意の前後文で保存する。値やトラップの同値は含まない。
+Tier3.TraceAnalysis.pending_words	張り合わせ成立	safe と必要語数ゼロを trace_stack_bound と summary_valid に接続し、退避語数の範囲を得る。語の中身は別。
+Tier3.TraceExit.linked_unlinked	接続条件不足	入口・常駐枠の対応は仮定。登録・回転後の対応維持、同一関数、残りの退避なしをキャッシュ側から結ぶ必要がある。
+Tier3.TraceExit.opcode_once	独立保証	単一 opcode 出口で渡された語列、位置、計数をそのまま解釈経路へ渡す。退避処理自体の実行回数は含まない。

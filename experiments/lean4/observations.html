@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fireball · 観測と経路</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1500px;background:#f3f6f6;color:#152e3d;font:15px/1.6 system-ui,sans-serif}header{background:#133042;color:white;padding:18px 3%}h1{font-size:24px;margin:0}h2,h3,p{margin:7px 0}h2{font-size:20px;line-height:1.35}h3{font-size:16px;margin-top:22px;border-top:1px solid #ddd;padding-top:12px}main{margin:15px 3%}nav{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}input{flex:1;min-width:220px}input,button,select{background:white;color:#145b5a;border:1px solid #b4cbcf;border-radius:6px;padding:8px;font:inherit;max-width:100%}button,select,summary{cursor:pointer}button:hover,button.active{background:#d8f2ec;border-color:#188876}small{color:#536775;display:block}section{display:grid;grid-template-columns:35% 1fr;gap:15px}article,aside{min-width:0;overflow-wrap:anywhere;overflow:auto;height:68vh}article{background:white;padding:20px;border-radius:8px}aside button{display:block;width:100%;text-align:left;margin-bottom:5px}article button{font-size:13px;margin:2px;padding:4px 8px}pre{font:13px/1.55 monospace;background:#f2f5f7;white-space:pre-wrap;padding:10px}strong{color:#006760}a{color:#136d7d}details{margin-top:9px}summary{color:#125766}.branch{background:#edf7f4;border-left:3px solid #188876;padding:9px 12px;margin:6px 0}footer{font-size:13px;color:#455d6d;margin:10px 0}@media(max-width:800px){section{display:block}aside{height:26vh}article{height:auto}}
+</style>
+<header><h1>Fireball　観測と経路</h1><div id="stats"></div></header>
+<main>
+<nav><select id="view" aria-label="一覧"><option>経路別の照合</option><option>定理別の抽出</option><option>共有する射影と操作</option></select>
+<input type="search" id="term" aria-label="検索" placeholder="定理・要求 ID・観測・操作を検索">
+<select id="category" aria-label="分類"></select><button id="reset">解除</button></nav>
+<small id="count" aria-live="polite"></small>
+<section><aside id="menu"></aside><article id="panel"></article></section>
+<footer>候補は未確認です。射影名や引数が一致しても、同じ世代・同じ入力の値を観測しているとは限りません。<a href="index.html">定理一覧</a>　<a href="../../experiments/lean4/observations.md">抽出方法と限界</a></footer>
+</main>
+<script type="application/json" id="source">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id);
+const {rows,routes,shared,requirements}=JSON.parse($("source").textContent);
+const [view,term,category,menu,panel]=["view","term","category","menu","panel"].map($);
+const short=s=>s.replace(/^Fireball\./,"");
+const sets=[routes,rows,shared], byName=new Map(rows.map(r=>[r.name,r]));
+const related=new Map(shared.map(x=>[x.key,x]));
+$("stats").textContent=rows.length+" 定理　/　"+routes.length+" 経路の照合　/　"+shared.length+" 共有候補";
+function add(parent,tag,text,cls=""){
+ const el=document.createElement(tag);el.textContent=text;el.className=cls;parent.append(el);return el;
+}
+const line=(s,tag="p",cls="")=>add(panel,tag,s,cls);
+function jump(x){
+ const el=line(x.name?short(x.name):x.key?short(x.key):x.observation,"button");
+ el.onclick=()=>{view.selectedIndex=x.name?1:x.key?2:0;restart(x)};
+}
+function source(file){
+ const a=line(file+"　","a");a.href="../../"+file.replace(/:(\d+)$/,"#L$1");
+}
+function anchors(keys){
+ for(const key of keys){
+  if(requirements[key]){line(key+"　","strong");source(requirements[key])}
+  else source(key);
+ }
+}
+function branch(x){
+ line(x.observation,"h2");line(x.kind,"strong");
+ line(x.via,"div","branch");line(x.compare,"div","branch");line(x.condition);
+ anchors([...x.requirements,...(x.oracle?[x.oracle]:[])]);
+ if(x.oracle)line("試験で比較する観測の候補。Lean と試験入力の同値は未確認。","small");
+ if(x.condition.includes("RouteChecks."))source("experiments/lean4/RouteChecks.lean");
+ line("関連定理","h3");x.theorems.forEach(n=>jump(byName.get(n)));
+}
+function detail(r){
+ line(short(r.name),"h2");source("experiments/lean4/"+r.file+":"+r.line);
+ const a=line("定理一覧の証明依存","a");a.href="index.html#"+encodeURIComponent(r.name);
+ line(r.domain.input+" → "+r.domain.observation,"div","branch");
+ line("領域の照合条件　"+r.domain.condition,"small");
+ line("接地点　"+r.status,"h3");
+ if(r.review){
+  const {category,requirementCandidate:id,focus}=r.review;
+  line("一次判定　"+category,"strong");
+  line(focus,"div","branch");
+  if(id!=="-"){line("要求候補（未接地）","small");anchors([id])}
+  const link=line("判定基準と接続条件","a");
+  link.href="../../experiments/lean4/grounding-review.md"+(category==="接続定理候補"?"#"+focus:"");
+ }
+ if(r.requirement){line("既存の要求タグ","small");anchors([r.requirement])}
+ if(r.mapped.length){line("個別経路の照合先","small");anchors(r.mapped)}
+ if(r.oracles.length){line("オラクル候補","small");anchors(r.oracles)}
+ if(r.routes.length)r.routes.forEach(i=>jump(routes[i]));
+ if(r.viaUsers.length){line("証明の利用先から辿れる照合先","small");for(const v of r.viaUsers){
+  line(v.path.map(short).join(" → "),"div");anchors([v.key]);
+ }}
+ if(r.nearby.length){const d=line("","details");add(d,"summary","近傍文書の候補 "+r.nearby.length);
+ for(const v of r.nearby)add(d,"small",v.id+"　"+v.trace+" ← "+v.mention)}
+ line("領域からの探索先（個別判定外）","small");anchors(r.domain.candidates);
+ line("定理文","h3");line(r.type,"pre");
+ line("同じ射影・操作を持つ定理へ","h3");
+ for(const k of [...r.fields,...r.calls])if(related.has(k))jump(related.get(k));else line(short(k),"small");
+ line("結論と変換","h3");
+ for(const [i,c] of r.claims.entries()){
+  line((i+1)+"　"+c.op,"strong");if(c.guards.length)line("前提　"+c.guards.join(" ／ "),"small");
+  line(c.left.text+(c.right?"\n"+c.op+"　"+c.right.text:""),"pre");
+  for(const p of r.candidates.filter(p=>p.clause===i+1)){
+   line(p.kind+"　"+c.inputs[p.input].join(" : "),"small");
+   line(p.via+"　⇄　"+p.compare,"div","branch");
+  }
+  const d=line("","details");add(d,"summary","入力ごとの式内経路");
+  for(const [j,e] of [c.left,c.right].entries())if(e)for(const p of e.paths)
+   add(d,"small",(j?"右":"左")+"　"+c.inputs[p.input].join(" : ")+"　"+p.steps.map(([k,v])=>short(k)+"["+v+"]").join(" → "));
+ }
+}
+function show(x){
+ panel.replaceChildren();panel.scrollTop=0;
+ if(!x)return;
+ if(x.name)detail(x);
+ else if(x.key){line(short(x.key),"h2");line(x.kind+"　"+x.theorems.length+" 定理");x.theorems.forEach(n=>jump(byName.get(n)))}
+ else branch(x);
+}
+function tags(x){return x.status?[x.status,...(x.review?[x.review.category]:[]),...new Set(x.candidates.map(p=>p.kind)),...(x.routes.length?["経路表あり"]:[])]:[x.kind]}
+function render(target){
+ const data=sets[view.selectedIndex], q=term.value.trim().toLowerCase();
+ const list=data.filter(x=>(!category.value||tags(x).includes(category.value))&&(!q||JSON.stringify(x).toLowerCase().includes(q)));
+ $("count").textContent=list.length+" / "+data.length+" 件";
+ menu.replaceChildren();let active;
+ for(const x of list){
+  const b=add(menu,"button",x.name?short(x.name):x.key?short(x.key):x.observation);
+  add(b,"small",x.status?x.status+"　"+x.claims.length+" 結論":x.kind+"　"+x.theorems.length+" 定理");
+  b.onclick=()=>{if(active)active.className="";b.className="active";active=b;show(x)};
+  if(x===(target||list[0])){active=b;b.className="active"}
+ }
+ show(target||list[0]);menu.scrollTop=target?active.offsetTop-menu.firstElementChild.offsetTop:0;
+}
+function restart(target){
+ term.value="";category.replaceChildren(new Option("全分類",""));
+ const data=sets[view.selectedIndex];
+ for(const k of new Set(data.flatMap(tags)))category.add(new Option(k+" ("+data.filter(x=>tags(x).includes(k)).length+")",k));
+ render(target);
+}
+view.onchange=$("reset").onclick=()=>restart();
+term.oninput=category.onchange=()=>render();
+restart();
+</script></html>

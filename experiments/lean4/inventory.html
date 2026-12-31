@@ -13,6 +13,7 @@
 <select id="scope" aria-label="範囲"><option value="">全範囲</option></select>
 <select id="crossing" aria-label="定理文の依存方向"><option value="">全方向</option></select>
 <select id="dependency" aria-label="下位への依存"><option value="">全依存種別</option></select>
+<select id="assessment" aria-label="張り合わせ判定"><option value="">全判定</option></select>
 <select id="module" aria-label="モジュール"><option value="">全モジュール</option></select>
 <select id="mode" aria-label="確認対象"><option value="">全件</option><option>両方なし</option><option>利用元なし</option><option>文書候補なし</option><option>モジュール間の依存あり</option><option>非公開</option><option>定理文が Tier 間をまたぐ</option></select>
 <button id="reset">リセット</button>
@@ -25,8 +26,8 @@
 <script>
 const rows=JSON.parse(document.getElementById("data").textContent);
 const byName=new Map(rows.map(r=>[r.name,r]));
-const [q,role,scope,crossing,dependency,mod,mode,reset,count,list,details]=["q","role","scope","crossing","dependency","module","mode","reset","count","list","details"].map(id=>document.getElementById(id));
-for(const [menu,key] of [[role,"role"],[scope,"scope"],[crossing,"crossing"],[dependency,"dependency"],[mod,"module"]]){
+const [q,role,scope,crossing,dependency,assessment,mod,mode,reset,count,list,details]=["q","role","scope","crossing","dependency","assessment","module","mode","reset","count","list","details"].map(id=>document.getElementById(id));
+for(const [menu,key] of [[role,"role"],[scope,"scope"],[crossing,"crossing"],[dependency,"dependency"],[assessment,"assessment"],[mod,"module"]]){
   for(const value of [...new Set(rows.map(r=>r[key]).filter(Boolean))].sort()){
     menu.add(new Option(value.replace(/^Fireball\./,"")+" ("+rows.filter(r=>r[key]===value).length+")",value));
   }
@@ -48,6 +49,11 @@ function show(r){
   add(details,"h2",r.name);
   add(details,"div",r.file+"　"+r.line+" 行");
   add(details,"pre",r.type);
+  if(r.assessment){
+    add(details,"h3","張り合わせ判定　"+r.assessment);
+    add(details,"p",r.reason);
+    add(details,"h3","下位への依存");
+  }
   if(r.evidence)add(details,"p",r.evidence);
   for(const [title,names] of [["依存先",r.depends],["利用元",r.users]]){
     add(details,"h3",title+"　"+names.length);
@@ -68,23 +74,24 @@ function search(target){
   const found=rows.filter(r=>(!role.value||r.role===role.value)&&(!mod.value||r.module===mod.value)
     &&(!scope.value||r.scope===scope.value)&&(!crossing.value||r.crossing===crossing.value)
     &&(!dependency.value||r.dependency===dependency.value)
-    &&filters[mode.selectedIndex](r)&&[r.name,r.type,r.requirement,r.evidence,r.crossing,r.dependency].some(v=>v.toLowerCase().includes(term)));
+    &&(!assessment.value||r.assessment===assessment.value)
+    &&filters[mode.selectedIndex](r)&&[r.name,r.type,r.requirement,r.evidence,r.crossing,r.dependency,r.assessment,r.reason].some(v=>v.toLowerCase().includes(term)));
   count.textContent=found.length+" / "+rows.length+" 件";
   list.replaceChildren();
   for(const r of found){
     const button=add(list,"button",r.name.slice(9));
     button.id=r.name;
-    add(button,"span",r.role+"　"+r.scope+"　依存 "+r.depends.length+"　利用 "+r.users.length+"　文書 "+r.mentions.length);
+    add(button,"span",(r.assessment?r.assessment+"　":"")+r.role+"　"+r.scope+"　依存 "+r.depends.length+"　利用 "+r.users.length+"　文書 "+r.mentions.length);
     button.onclick=()=>{show(r);history.replaceState(null,"","#"+encodeURIComponent(r.name))};
   }
   show(target||found[0]);
   list.scrollTop=target?document.getElementById(target.name).offsetTop-list.firstElementChild.offsetTop:0;
 }
 function navigate(name){
-  q.value=role.value=scope.value=crossing.value=dependency.value=mod.value=mode.value="";
+  q.value=role.value=scope.value=crossing.value=dependency.value=assessment.value=mod.value=mode.value="";
   search(byName.get(name));
 }
-for(const el of [q,role,scope,crossing,dependency,mod,mode])el.oninput=()=>search();
+for(const el of [q,role,scope,crossing,dependency,assessment,mod,mode])el.oninput=()=>search();
 reset.onclick=()=>{history.replaceState(null,"",location.pathname);navigate("")};
 window.onhashchange=()=>navigate(decodeURIComponent(location.hash.slice(1)));
 window.onhashchange();

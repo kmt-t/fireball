@@ -1,0 +1,41 @@
+kind	observation	via	compare	condition	requirements	oracle	theorems
+閉路	大域切断	全体 → split → glue	元の全体	同じ被覆と選択関数。任意の全体からの制限。	-	-	Gluing.split_compatible Gluing.glue_split
+閉路	局所切断	局所族 → glue → split	元の局所族	被覆と重なりの Compatible が必要。無条件の復元ではない。	-	-	Gluing.split_glue
+並行	共有世代	同じ世代を Ring から制限	Profiler から制限	世代の自然数が一致するときに限る。実機の世代供給は範囲外。	-	-	Gluing.HarnessExample.shared_generation
+並行	共通オラクルの観測	基準 → left → l	基準 → right → r	全入力で射影が可換、両観測が同じ基準の像。具体的なオラクルは未指定。	-	-	Gluing.oracle_overlap
+並行	整形式ブロックの機械状態	要素列 → RPN 評価	WASM 命令に展開 → 実行	同じ先頭 PC、初期状態、整形式の要素列。外部比較は値と trap 有無まで。	Wasm32Only	core_spec_diff:Core Spec diff: i32 arithmetic	Wasm.rpn_program_bisim Wasm.stepRpnElem_equiv_wasm
+並行	整形式ブロックの機械状態	要素列 → ステンシル化 → 実行	RPN 評価 → WASM 参照結果と照合	同一の整形式ブロック。実際の生成コード全体への対応は未証明。	Wasm32Only	core_spec_diff:Core Spec diff: i32 arithmetic	Wasm.jit_compile_rpn_equiv_eval Wasm.rpn_program_bisim Wasm.execBlockByEngine_equiv_wasm
+並行	ブロック列の全出力と最終状態	任意エンジン列 → タグを除去	同じブロック列を WASM で実行	有限スケジュール。タグを戻しても実行前の機械状態には戻さない。	Wasm32Only	-	Gluing.switching_preserves Wasm.execBlockByEngine_equiv_wasm Wasm.rpn_jit_switching_preserves
+並行	後方辺の判定履歴	閾値 a → yieldSlices → flatten	閾値 b → yieldSlices → flatten	入力履歴が同じ場合のみ。停止回数は異なり得る。ネイティブ実行は最終結果の基準で、停止列の基準ではない。	CooperativeMultitasking	core_spec_diff:Core Spec diff: store base=	Tier3.yieldSlices_restore Tier3.yield_threshold_preserves_history
+閉路	履歴の復元	分岐履歴 → yieldSlices → flatten	元の履歴	再開時の内部カウンタは比較外。	CooperativeMultitasking	-	Tier3.yieldSlices_restore
+並行	論理カーソルと計数	選択先へ直接連結	通常復帰 → select	同じ有効な枠と入口、同じ退避済み語列。回転後の対応維持は別途必要。	Wasm32Only	-	Tier3.TraceExit.linked_unlinked
+並行	時刻の下位32ビット	共通 tick → リング時刻 → 下位語	同じ tick → プロファイル	正の周波数。供給済み時刻と時計読出しを区別。上位語の逆復元はできない。	Debug_Integrated	-	Tier2.RuntimeObservability.supplied_time Tier3.GuestProfiler.fanout_time
+閉路	関数識別子	上位・下位 → pack → unpack	元の対	stride に対する下位番号の範囲条件を守る。	Debug_Integrated	-	Tier3.GuestProfiler.round_trip
+閉路	ログヘッダ	ID・レベル → 結合 → 商と剰余	ID・レベル	ID は24ビットに収まる範囲、レベルは5未満。	BufferedLogging	-	Logging.header_roundtrip
+閉路	連結元のキー	枠と出口 → pack → unpack	同じ枠と出口	Fin の幅を共有する。枠再利用後の同一性は含まない。	Resource_Estimation_Model	-	Tier3.Inbound.roundtrip RamBudget.Profiles.key_roundtrip
+閉路	ゲスト KV 列	列 → encode → decode	元の列を some に包む	符号化データ上の左逆。任意の入力バイト列の右逆ではない。	IPCRouter	-	Tier2.GuestIpc.decode_encode Tier2.GuestIpc.frame_round_trip
+閉路	IPC 所有者と実体	送信者 → 移送 → 受信者 → 返送 → Grant	元の割当てと送信者、空の要求台帳	有効な返信コード。同じ実体でも応答値と段階は更新される。	IPC_ZeroCopy OwnershipTransfer	-	Tier1.IpcMessage.round_trip Tier1.IpcMessage.preserve_identity
+非復元	貸与の有効性	移譲 → 元の主体に返還	旧ビューからの操作	所有者の復帰は旧権限の復活を意味しない。旧ビューの拒否が必要。	ResourceLifecycle	-	Access.Reuse.round_trip_invalidates_origin Access.Reuse.stale_view_denied
+閉路	宛先サービス	サービス番号 → lookup → destination	元のサービス番号	同じ構成と許可済みロール、lookup 成功。物理スロットの逆引きには追加条件。	IPCRouter	-	StaticConfig.round_trip StaticConfig.physical_round_trip
+並行	共有チャネル	許可ロール a → lookup	許可ロール b → lookup	同じ宛先と同じ構成。競合時は先行台帳を維持する。	IPCRouter	-	StaticConfig.same_channel_iff Tier1.IpcChannel.shared_busy
+要接続	受信割当て	lookup → receiveBound	要求台帳 → advance	同じ要求と受信可能な現役実体。拒否時には配送を進めない。	IPCRouter	-	Tier1.IpcChannel.receive_waiting_iff Tier2.GuestIpc.receive_still_waits
+要接続	返信結果	受信者 → メッセージ検査 → 返還	配送済み台帳 → ゲスト公開	同一取引、予約値以外の応答、書戻し成功。	IPCRouter IPC_ZeroCopy	-	Tier1.IpcMessage.reject_substitute Tier2.GuestIpc.reply_after_receive
+要接続	取消し	貸与の回収と復元	ゲスト errno と応答領域	送信者の生存と復元結果を failed に接続する。	ResourceLifecycle	-	Tier1.IpcChannel.cancel_bound Tier2.GuestIpc.cancel_preserves_output
+要接続	ゲスト終了	管理側の HALT 受理	WASI の終了コード	現行実体、初回、同じ未完了取引列。予約済みの要求には拡張できない。	NativeAPI_Export WASI_Implementation	-	Tier2.GuestRestart.exit_accepted_iff Tier2.GuestRestart.proc_exit_iff Tier2.GuestRestart.proc_exit_never_returns_to_guest
+閉路	ロード失敗時のアリーナ	事前状態 → 予約と解決 → 失敗時に復元	事前状態	途中の import 解決失敗。外部副作用全体の逆転は扱わない。	StateConsistency	-	Loader.rejected_import Tier1.Metadata.failed_restores
+並行	デバッガの葉フレーム	呼出し鎖 → レジスタ観測	同じ鎖 → 中断 → leaf	同じ PC でもモジュールと呼出し鎖を同一に保つ。	Debug_Integrated	-	Tier3.DebugControl.registers_at_resume
+並行	後方辺の再開	中断 → PC 書込み試行 → 実行可能なポーリング	中断 → 同じポーリング	閾値到達後、停止中に PC を変えない。参照値は再開時に取得。	Debug_Integrated	-	Tier3.Backedge.resume_after_pc_writes Tier3.Backedge.resume_once
+並行	アドレス解決	整合するキャッシュで検索	同じ表を walk	同じ表とメモリ、Coherent が必要。	vMMIO_TrapAndEmulate	-	Tier2.AddressSpace.Stage3.lookup_eq Tier2.AddressSpace.Stage3.lookup_after_refills
+並行	メモリ転送	キャッシュ有効で transfer	空のキャッシュで transfer	同じ初期 RAM と権限、キャッシュ整合。独立オラクルの設計は TEST-VSOC-67 を参照。	vDMA	-	Tier2.AddressSpace.Stage3.cached_transfer
+閉路	ページ記述子	ID・ページ・属性・所有者 → pack → 各欄の復元	各入力欄	指定幅に収まる各値についての結論。	vMMIO_Isolation	-	Tier2.AddressSpace.Stage3.roundtrip
+閉路	注釈番号	encode → decode	some に包んだ元番号	16ビットに収まる範囲。呼出し用の可変幅表現とは別。	Wasm32Only	-	Tier2.AnnotationIndex.roundtrip
+閉路	呼出し注釈	callBytes → readCall	元番号	同じ構成上限、受理済みの件数、範囲内の番号。	Wasm32Only	-	Tier2.AnnotationIndex.call_roundtrip
+閉路	メモリ即値	bytes → readLE	元の即値	32ビット範囲。メモリ実行時の境界は別。	Wasm32Only	-	Wasm.RpnMemOffset.roundtrip
+照合	ストアの境界	アドレスと長さ → checkedStore	ネイティブ実行の trap	書込み前後のバイト一致は TS 側の追加検査。PC の一致は未確認。	MemoryBoundaryCheck	core_spec_diff:Core Spec diff: subword memory	Wasm.checkedStore_oob_no_mutation Wasm.rpn_store_trap_no_mutation_and_exact_pc
+照合	飽和変換	意味モデルの切詰め・飽和	ネイティブ実行の数値	有限の入力サンプル。浮動小数点ビット表現と意味モデルの対応は別。	WasmFCSubset	core_spec_diff:Core Spec diff: i64/f32/f64 conversions	Wasm.evalFcSat_nan_zero Wasm.truncSatS32_in_range Wasm.truncSatU32_in_range
+照合	貸与番号	ビットマップ探索	255個の循環逐次探索	同じ占有列とカーソル。Lean の存在・非重複保証より TS の選択順の検査が強い。	ResourceLifecycle	loan_ids:word scan agrees with a circular	IdBitmap.covers IdBitmap.issued IdBitmap.exhausted IdBitmap.live_not_reissued LoanIds.reissue_possible
+照合	領域配分	サイズクラスによる探索	バイトごとの空き領域探索	同じ容量・断片化履歴、最小適合クラスと許容開始位置。境界値の計算との独立性は別途確認。	ResourceLifecycle	offset_allocator:compare fragmented layouts with a byte-by-byte	LoanPool.Offset.admitted LoanPool.Offset.classified_fits LoanPool.Offset.boundary_miss LoanPool.Offset.miss_unchanged
+並行	局所片の選択	整合する局所族 → 被覆 a で glue	同じ局所族 → 被覆 b で glue	同一の U と Compatible。RouteChecks.coverChoice で大域値の等しさを検算。	-	-	Gluing.unique_wiring Gluing.split_glue
+並行	異なるエンジン列	実行列 A → タグを除去	実行列 B → タグを除去	初期機械状態と整形式ブロック列が同じ場合に限る。RouteChecks.enginePaths で検算。	Wasm32Only	-	Wasm.rpn_jit_switching_preserves
+並行	別のキャッシュ構成	整合するキャッシュ c とマスクで転送	整合するキャッシュ d と別マスクで転送	表・メモリ・権限主体・転送引数・初期 RAM を共有。RouteChecks.cachePaths で検算。	vDMA	-	Tier2.AddressSpace.Stage3.cached_transfer Tier2.AddressSpace.Stage3.lookup_eq
+閉路	正規バイト列	正規バイト列 → decode → map encode	some に包んだ正規バイト列	encode の像に限定。RouteChecks.canonicalWire で検算。	IPCRouter	-	Tier2.GuestIpc.decode_encode

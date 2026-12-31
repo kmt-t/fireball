@@ -1,0 +1,46 @@
+modules	requirementCandidates	input	observation	condition
+Foundation.Gluing	-	局所族・制限・被覆	共有部分の値と大域切断	被覆、整合性、同じ射影
+Foundation.Access	UnifiedAccessModel RoleBasedAccessControl	ポリシー・主体・経路	権限と現在の保持者	同じ主体の寿命
+Foundation.LoanReuse	ResourceLifecycle OwnershipTransfer	貸与とビュー	使用可否と旧参照の失効	同じ番号でも世代を区別
+Foundation.Commit	StateConsistency	公開前の状態と判定	受理後の状態と拒否時の保存	同じ試行と予約範囲
+Foundation.IdBitmap Tier1.Interface.LoanIds	ResourceLifecycle	容量・使用集合・探索位置	発行番号、重複、枯渇	同じ発行器と予約時点
+Foundation.MemoryIsolation	MemoryIsolation	領域とアクセス	境界と再割当て後の可視性	同じ物理範囲
+Foundation.PackedBitView	Resource_Estimation_Model	圧縮した語と位置	要素の範囲とビット区間の非重複	入力幅と位置
+Wasm.Types Wasm.Semantics Wasm.Extensions	Wasm32Only	命令・値と初期機械状態	語列・結果・トラップ	型幅と有効な命令集合
+Wasm.Memory	MemoryBoundaryCheck	基点・長さとメモリ像	範囲判定と書込み結果	同じ長さと非ラップ条件
+Wasm.Rpn Wasm.Stencil Wasm.Equivalence	Wasm32Only	式列と先頭 PC	実行後の機械状態	整形式、同じ初期状態
+Wasm.Saturation	WasmFCSubset	数値と変換種別	飽和値と範囲	符号とビット幅
+Tier1.Core.Coos Tier1.Core.Execution	COOS_Deterministic CooperativeMultitasking	実行主体、操作列	再開主体と管理状態	同じ協調境界
+Tier1.Core.Containers	Resource_Estimation_Model	容量、列と操作	探索位置、内容と件数	順序と上限
+Tier1.Core.HalIds	HAL_Interface ResourceLifecycle	登録と購読	識別子と通知の有効性	世代と登録先
+Tier1.Core.InterruptFIFO	Asynchronous_Notification	通知列と待機先	保持・取得・破棄数	同じ容量と取得時点
+Tier1.Core.Printk Tier2.Observability.Logging	BufferedLogging	ログ語列、出力操作	符号、境界、送信済み範囲	同じ辞書と読出し位置
+Tier1.Core.StaticConfig	URIAbstraction RoleBasedAccessControl Resource_Estimation_Model	静的構成・予約枠	番号・経路・順序・容量	同一の構成表
+Tier1.Interface.IpcChannel Tier2.Integration.GuestIpc	IPCRouter IPC_HandleBased	宛先、現行要求、台帳	受理・配送・応答・取消し	同じ取引実体と受信割当て
+Tier1.Interface.IpcMessage	IPC_ZeroCopy OwnershipTransfer	メッセージと移譲イベント	同一実体・排他所有・応答	割当てキーと送受信者
+Tier1.Interface.LoanPool	ConsolidatedHeap ResourceLifecycle	区間列と貸与履歴	使用区間、残容量、貸与可否	同じプールと未返却参照
+Tier1.Interface.Memory	OwnershipTransfer StateConsistency	アリーナと共有領域	予約・巻戻し・所有者	同じ割当て単位
+Tier1.Interface.Service	ServiceSelfReboot FaultTolerant	サービス表、取引、依存順序	開始・停止・障害時の残存状態	同じ稼働実体
+Tier2.Loader.Layout Tier2.Interpreter.Annotations	Resource_Estimation_Model Wasm32Only	型列、番号、配置上限	幅、オフセット、復号値	同じ構成幅と有効範囲
+Tier2.Loader.Link Tier2.Integration.Loader	MultiModule_Support ROMParsing StateConsistency	レコード、登録順、要求列	検索先と結合の成否	同じ ROM と登録世代
+Tier2.Interpreter.Branch Tier2.Interpreter.Continuation Tier3.Integration.JitDispatch	Wasm32Only CooperativeMultitasking	カーソル、出口、分岐判定	次の PC・注釈位置・オペランド	同じ関数と選択済み分岐
+Tier2.Interpreter.Frame Tier2.Interpreter.Call Tier2.Interpreter.Indirect	MultiModule_Support Wasm32Only	関数表と呼出し鎖	対象・復帰先・保存語列	同じモジュール実体と型
+Tier2.Interpreter.Stack Tier3.Integration.JitStack	Resource_Estimation_Model Wasm32Only	命令列と入口高さ	必要語数・増分・最大高さ	同じ入口と領域上限
+Tier2.Interpreter.InterruptEntry Tier2.Vsoc.Interrupt Tier2.Integration.Interrupt	Asynchronous_Notification OneRuntimeOneGuest	割り込み源と公開ゲスト	配送先・保留列・障害境界	同じ公開時点とゲスト世代
+Tier2.Memory.AddressSpace Tier2.Memory.Region	MemoryBoundaryCheck vMMIO_Isolation MemoryIsolation	仮想アドレスと領域	変換先・有効範囲・分離	同じランタイムとメモリ実体
+Tier2.Memory.Capacity Tier2.Memory.MappingCapacity Tier2.Memory.ShmBitmap	DynamicMmap Resource_Estimation_Model	空きページと予約	連続範囲と必要な表容量	同じページ粒度
+Tier2.Memory.Devices	vMMIO_TrapAndEmulate vDMA HAL_Interface	ページ表、権限、転送入力	解決先・許可・転送後の像	同じ表、操作主体とキャッシュ整合
+Tier2.Integration.Hal	HAL_Interface CooperativeMultitasking	貸与中の実行フレーム	中断前後の管理値	同一の転送と主体
+Tier2.Syscall.GuestIpc	IPCRouter IPC_Resource_Isolation	ゲスト KV と権限表	値列・貸与・結果語	同じ要求順と現行貸与
+Tier2.Syscall.Wasi Tier3.Platform.HostFile Tier3.Integration.HostFile	WASI_Implementation	記述子、メモリ、転送引数	転送長、位置、errno、書込み範囲	同一オープン実体と事前検査
+Tier2.Vsoc.Lifecycle Tier2.Vsoc.Execution Tier2.Vsoc.GuestRestart Tier2.Integration.GuestRestart	OneRuntimeOneGuest FaultTolerant NativeAPI_Export	候補、稼働状態、未完了取引	公開・停止・再起動・回復	同じ現行ゲストと監督状態
+Tier2.Observability.Events Tier3.Integration.ProfileTime Tier3.Plugins.GuestProfiler	Debug_Integrated	イベント、関数と時刻源	時刻・フラグ・計数・辺	同一事象とモジュール番号
+Tier3.Platform.HalRoute Tier3.Integration.HalRoute	HAL_Interface URIAbstraction Asynchronous_Notification	URI・ロール・デバイス番号	ドライバ・配送先・時計応答	同じ構成と採時点
+Tier3.Plugins.Debugger.Control Tier3.Plugins.Debugger.Protocol Tier3.Integration.DebugRegisters	Debug_Standard_Env Debug_Integrated	停止状態、要求と応答列	レジスタ、主体、再開位置	同じ停止世代と呼出し鎖
+Tier3.Integration.DebugShutdown Tier3.Integration.InterruptShutdown	Asynchronous_Notification FaultTolerant	終了段階、未処理通知、切断結果	静止・破棄・再処理の効果	同じカーネル状態とコア条件
+Tier3.Plugins.Jit.BlockRef Tier3.Plugins.Jit.Cache Tier3.Plugins.Jit.Permissions	StateConsistency LowOverhead	参照値、面、権限操作	常駐枠・連結・実行可否	同じ面世代と有効範囲
+Tier3.Plugins.Jit.Resources	Resource_Estimation_Model	操作とスロット配置	必要資源と残余	同じ構成と計上範囲
+Tier3.Plugins.Jit.TraceHits Tier3.Plugins.Jit.Yield	CooperativeMultitasking LowOverhead	分岐列と実行区間	停止履歴、辺、実行計数	同じ入力履歴と観測区間
+Budget.Performance.Base Budget.Performance.Jit Budget.Performance.RpnLoop	LowOverhead	操作回数・仮定単価	総コストと許容単価	同じ比較対象と計測単位
+Budget.Ram.Base Budget.Ram.Kernel Budget.Ram.Jit Budget.Ram.Workspace Budget.Ram.Minimal Budget.Ram.Profiles Budget.Rom	Resource_Estimation_Model	構成、上限、配置	必要量、残余、収容可否	同じプロファイルと非重複な費目
+Budget.Ram.TlbFold	LowOverhead	候補シフトとページ配置	衝突数	固定の評価配置、実測ヒット率とは別

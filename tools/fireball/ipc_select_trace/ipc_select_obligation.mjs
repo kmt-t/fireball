@@ -1,10 +1,10 @@
 // Fireball adapter for the first typed link. The generic parser owns section boundaries.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { getPromptText, loadConfig } from "../spec-integrator/src/config.ts";
-import { readObligations } from "../spec-integrator/src/link_obligations.ts";
-import { parseDocumentFile } from "../spec-integrator/src/parser.ts";
-import { getEffectiveChecks } from "../spec-integrator/src/judge/reviewer.ts";
+import { getPromptText, loadConfig } from "../../spec-integrator/src/config.ts";
+import { readObligations } from "../../spec-integrator/src/link_obligations.ts";
+import { parseDocumentFile } from "../../spec-integrator/src/parser.ts";
+import { getEffectiveChecks } from "../../spec-integrator/src/judge/reviewer.ts";
 
 const config = loadConfig("spec-integrator.yaml");
 const read = path => readFileSync(path, "utf8");

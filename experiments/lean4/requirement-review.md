@@ -198,7 +198,7 @@ node --test --test-isolation=none inventory.test.mjs observations.test.mjs requi
 cd ../..
 .venv/bin/python experiments/model_checking/runner.py
 .venv/bin/python -m experiments.model_checking.check_coos_spec
-node tools/select/check.mjs .venv/bin/python
+node tools/fireball/ipc_select_trace/verify_ipc_select_trace.mjs .venv/bin/python
 ```
 
 生成先は Git 管理外の `outputs/lean-review/`。ブラウザで `requirements.html` を開く。要求単位の `requirements.csv`、要求と試験の組ごとの `requirement-cases.csv`、未照合 ID 単位の `requirement-gaps.csv`、全体の `requirements.json` を出力する。未照合集合が変化したら仕分けを再確認する。モデル検査と select の照合結果は別途コマンド出力で確認する。今回の select 照合では C++ IPC の製品トレースは未確認。

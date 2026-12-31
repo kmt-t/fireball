@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadConfig } from "../spec-integrator/src/config.ts";
-import { parseDocumentFile } from "../spec-integrator/src/parser.ts";
-import { reviewKeywordLinkPairs } from "../spec-integrator/src/judge/reviewer.ts";
-import { checkPrompt, validate } from "./contract.mjs";
+import { loadConfig } from "../../spec-integrator/src/config.ts";
+import { parseDocumentFile } from "../../spec-integrator/src/parser.ts";
+import { reviewKeywordLinkPairs } from "../../spec-integrator/src/judge/reviewer.ts";
+import { checkPrompt, validate } from "../ipc_select_trace/ipc_select_obligation.mjs";
 
 const config = loadConfig("spec-integrator.yaml");
 const documents = ["tier1_core/os_coos", "tier1_interface/ipc_router"].map(path =>

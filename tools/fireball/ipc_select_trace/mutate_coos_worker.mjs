@@ -4,7 +4,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { registerHooks } from "node:module";
 import { readFileSync } from "node:fs";
 
-const kernel = new URL("../../experiments/tssim/src/tier1_core/coos.ts", import.meta.url);
+const kernel = new URL("../../../experiments/tssim/src/tier1_core/coos.ts", import.meta.url);
 const changes = {
   stale: [["this.detachReceivers(receiver);", ""]],
   late: [["this.detachReceivers(receiver);", ""],
@@ -26,5 +26,5 @@ if (workerData) registerHooks({
   },
 });
 
-const { traces } = await import("../../experiments/tssim/tests/select_trace.ts");
+const { traces } = await import("../../../experiments/tssim/tests/select_trace.ts");
 parentPort.postMessage(traces);

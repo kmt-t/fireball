@@ -4,13 +4,13 @@ import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
-import { obligation } from "./contract.mjs";
+import { obligation } from "./ipc_select_obligation.mjs";
 
 const run = promisify(execFile);
 const link = obligation();
 
 async function replay(mutant) {
-  const worker = new Worker(new URL("./replay.mjs", import.meta.url), { workerData: mutant });
+  const worker = new Worker(new URL("./mutate_coos_worker.mjs", import.meta.url), { workerData: mutant });
   let result;
   worker.once("message", rows => { result = rows; });
   const [code] = await once(worker, "exit");

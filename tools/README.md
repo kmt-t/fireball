@@ -14,7 +14,8 @@
 | テスト仕様・結果の配置 | [品質保証資料の案内](../docs/qa/README.md) | テスト仕様と記録済み証跡を分類する。 |
 | 検証の選び方と実行入口 | この文書 | 変更範囲に合うコマンドを選ぶ。 |
 | ドキュメント検証の運用手順 | この文書 | 対象を絞り、正本と検査結果を照合する。 |
-| CLI の検査項目・オプション | [spec-integrator のリファレンス](spec-integrator/README.md) | ツールの実装に対応する詳細を示す。 |
+| CLI の検査項目・オプション | [spec-integrator のリファレンス](spec-integrator/README.md) | 汎用文書ゲート（TS CLI）の詳細を示す。 |
+| Fireball 固有の拡張・検査 | [Fireball 固有チェック一覧](fireball/README.md) | 汎用 `spec-integrator` から切り出した本リポジトリ専用の整合・トレース検査を示す。 |
 
 ## 検証の分類
 
@@ -23,7 +24,7 @@
 | 分類 | 対象・役割 | 主な入口 |
 | :--- | :--- | :--- |
 | **準備・更新** | フォーマッタはファイルを変更する。build は DocGraph と索引を更新する。どちらも合否を示す検査ではない。 | format-doc、format-src、build |
-| **決定的な品質ゲート** | ドキュメント構造・Mermaid 構文・要求追跡・Tier・WIT・証跡・検証義務・整合性・識別子を `check-doc` で機械判定する。形式モデル・複雑度（`lizard`）・`ruff` は `check-src` で実行する。 | check-doc、check-src |
+| **決定的な品質ゲート** | 【汎用】ドキュメント構造・Mermaid・要求追跡・Tier・WIT・証跡・検証義務・整合性・識別子を `spec-integrator` が機械判定する。<br>【Fireball 固有】アーキテクチャ依存同期・証拠マトリクス・IPC 受信選択契約を [tools/fireball/doc_contracts](fireball/README.md) が検査し、形式モデル・IPC トレース照合・複雑度・`ruff` は `check-src` で実行する。 | check-doc、check-src |
 | **証拠の実行** | 単体・結合テスト、形式モデル、シナリオ、ベンチマークを実行して動作や性質を確かめる。必要な証拠と登録先は製品仕様マトリクスで確認する。 | 各検証成果物の実行入口。`experiments/tssim` は `npm --prefix experiments/tssim test`。 |
 | **意味・リスク監査** | LLM によるリスク評価・意味整合性を調べる。API 利用を伴う監査はユーザーの明示指示がある場合だけ実行する。 | risk、llm-single-review、llm-keyword-review、llm-judge |
 
@@ -116,17 +117,19 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 | DocGraph・索引の更新 | `node tools/spec-integrator/src/cli.ts build [files...]` |
 | 識別子の次番号確認 | `node tools/spec-integrator/src/cli.ts next-id <prefix>` |
 
-### 文書と実行物の対応
+### 文書と実行物の対応（Fireball 固有チェック）
 
-既定設定の全件検査は [製品仕様・証拠マトリクス](../docs/qa/product_verification_matrix.md) の各行を設計書の宣言と照合する。設計書・コンセプト・形式モデル・試験仕様のファイル集合、宣言、一覧の三者が一致しなければ失敗する。複数の証拠を同じキーで列挙できる。各パスは設計書のディレクトリ、文書ルート、リポジトリルートの順に解決する。ファイルの存在だけでは、証明や実行の範囲は確定しない。
+`tools/spec-integrator`（汎用）とは別に、本リポジトリ独自の整合・契約・トレース照合は [tools/fireball/](fireball/README.md) に切り出している。各チェックの詳細は [Fireball 固有チェック一覧](fireball/README.md) を参照する。
+
+既定設定の全件検査では [architecture_dependency_sync.test.mjs](fireball/doc_contracts/architecture_dependency_sync.test.mjs)、[evidence_matrix_sync.test.mjs](fireball/doc_contracts/evidence_matrix_sync.test.mjs)、[ipc_select_obligation.test.mjs](fireball/doc_contracts/ipc_select_obligation.test.mjs) を実行し、[製品仕様・証拠マトリクス](../docs/qa/product_verification_matrix.md) の各行・アーキテクチャ依存 JSON・受信選択契約を設計書および TS 実装の定数と照合する。複数の証拠を同じキーで列挙できる。各パスは設計書のディレクトリ、文書ルート、リポジトリルートの順に解決する。ファイルの存在だけでは、証明や実行の範囲は確定しない。
 
 `check-src.sh -g formal` は COOS 試験仕様の命題名と CTL 式を実行モデルの出力と照合する。式の欄は `properties()` が返す命題名と式の文字列表現をそれぞれインラインコードにし、間を `<br>` で区切る。到達不能な待機と早すぎる再開を反例として検査する。
 
 ### 受信選択の検証
 
-既定設定の全件 `check-doc.sh` は Fireball 側で spec-integrator の節と監査設定を読み、受信選択の定義・参照節、WIT 操作、モデル命題名、試験 ID と監査規則の接続を調べる。`guarantee_preservation` はリンクペア監査時に、保証の脱落や前提の追加を示す反例を探す。要約や抜粋で根拠が足りないときは判断を保留する。通常の検査では LLM を呼ばない。
+既定設定の全件 `check-doc.sh` は Fireball 側の [ipc_select_obligation.test.mjs](fireball/doc_contracts/ipc_select_obligation.test.mjs) で受信選択の定義・参照節、WIT 操作、モデル命題名、試験 ID と監査規則の接続を調べる。`guarantee_preservation` はリンクペア監査時に、保証の脱落や前提の追加を示す反例を探す。要約や抜粋で根拠が足りないときは判断を保留する。通常の検査では LLM を呼ばない。
 
-`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/select/check.mjs .venv/bin/python` を実行する。受信者が一つの宛先チャネルで待つ場合を TS 参照実装の起床入口で観測し、CTL モデルの到達可能な 3 分岐と照合する。誤った観測 3 件、実装の変異 3 件、証拠欠落 2 件を検出する。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
+`check-src.sh -g formal` はモデル検査、受信選択の照合、Lean を実行する。照合だけを行う場合はルートで `node tools/fireball/ipc_select_trace/verify_ipc_select_trace.mjs .venv/bin/python` を実行する。受信者が一つの宛先チャネルで待つ場合を TS 参照実装の起床入口で観測し、CTL モデルの到達可能な 3 分岐と照合する。誤った観測 3 件、実装の変異 3 件、証拠欠落 2 件を検出する。TS の起床入口への計測と変異はワーカー内でのみ行う。変異箇所の消失も失敗とする。
 
 末尾に追加の JSON ファイルを指定すると同じ基準で照合できる。配列の各要素は `event`（runtime、debugger、terminate）、`before` と `after`（宛先チャネル一件の登録状態を表す長さ 1 の配列）、`wakes`（各起床直前の同形式の配列）、`state`（ready または null）、`delivered`（送信元または null）を持つ。外部記録の生成元は認証しない。C++ の IPC 実装と生成経路がない間は製品を未検証と扱う。
 

@@ -56,6 +56,11 @@ else
 fi
 
 if [[ "$CONFIG" == "spec-integrator.yaml" && ${#FILES[@]} -eq 0 ]]; then
-    node --test --test-isolation=none tools/select/contract.test.mjs tools/checks/evidence_matrix.test.mjs tools/checks/document_dependencies.test.mjs
+    echo "=== [Fireball固有] 文書整合・契約テスト (tools/fireball/doc_contracts) ==="
+    node --test --test-isolation=none \
+        tools/fireball/doc_contracts/ipc_select_obligation.test.mjs \
+        tools/fireball/doc_contracts/evidence_matrix_sync.test.mjs \
+        tools/fireball/doc_contracts/architecture_dependency_sync.test.mjs
 fi
+echo "=== [汎用] spec-integrator 文書品質ゲート ==="
 exec node "${CMD_ARGS[@]}"

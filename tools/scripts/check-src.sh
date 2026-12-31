@@ -46,7 +46,7 @@ fi
 bash "$SCRIPT_DIR/lint.sh" "${LINT_ARGS[@]}" || FAILED=1
 
 if [[ "$GRP" == "all" || "$GRP" == "python" ]]; then
-    echo "=== Hook tests (.agents/hooks) ==="
+    echo "=== [Fireball固有] Hook tests (.agents/hooks) ==="
     if [[ -x ".venv/bin/python" ]]; then
         .venv/bin/python -m unittest discover -s .agents/hooks -p "test_*.py" -v || FAILED=1
     else
@@ -55,11 +55,11 @@ if [[ "$GRP" == "all" || "$GRP" == "python" ]]; then
 fi
 
 if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
-    echo "=== Formal model checks ==="
+    echo "=== [Fireball固有] Formal model & IPC select trace checks ==="
     run_formal_models() {
         "$1" experiments/model_checking/runner.py || FAILED=1
         "$1" -m experiments.model_checking.check_coos_spec || FAILED=1
-        node tools/select/check.mjs "$1" || FAILED=1
+        node tools/fireball/ipc_select_trace/verify_ipc_select_trace.mjs "$1" || FAILED=1
     }
     if [[ -x ".venv/bin/python" ]]; then
         run_formal_models .venv/bin/python
@@ -71,7 +71,7 @@ if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
         FAILED=1
     fi
     if [[ -d "experiments/lean4" ]]; then
-        echo "=== Lean 4 formal proofs (lake build + no sorry/admit/axiom) ==="
+        echo "=== [Fireball固有] Lean 4 formal proofs (lake build + no sorry/admit/axiom) ==="
         if node -e '
 const fs = require("node:fs");
 const path = require("node:path");

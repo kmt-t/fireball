@@ -114,7 +114,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 ### 受信選択の観測範囲
 <!-- traceability: {SelectDetach} {IPC_Resource_Isolation} -->
 
-TEST-IPCR-17・18 と TEST-COOS-12 は、一つの宛先で受信が先行する場合を [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) と照合する。[select_trace.py](experiments/model_checking/select_trace.py) は CTL 式を検査し、到達可能な待機状態から出る 3 分岐のラベルだけを渡す。[check.mjs](tools/select/check.mjs) が期待値を導き、[select_trace.ts](experiments/tssim/tests/select_trace.ts) の実測と突き合わせる。RUNTIME と DEBUGGER は起床入口で登録解除済み、起床 1 回、配送元が一致する。終了時は待機解除のみで起床も配送もない。
+TEST-IPCR-17・18 と TEST-COOS-12 は、一つの宛先で受信が先行する場合を [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) と照合する。[select_trace.py](experiments/model_checking/select_trace.py) は CTL 式を検査し、到達可能な待機状態から出る 3 分岐のラベルだけを渡す。[verify_ipc_select_trace.mjs](tools/fireball/ipc_select_trace/verify_ipc_select_trace.mjs) が期待値を導き、[select_trace.ts](experiments/tssim/tests/select_trace.ts) の実測と突き合わせる。RUNTIME と DEBUGGER は起床入口で登録解除済み、起床 1 回、配送元が一致する。終了時は待機解除のみで起床も配送もない。
 
 誤った観測 3 件、TS の解除漏れ・解除遅延・終了時の解除漏れ、起床記録や分岐の欠落を検出する。実行手順は [README.md](tools/README.md) に従う。製品 C++ の待機解除順序は未検証。
 

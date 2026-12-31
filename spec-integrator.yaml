@@ -139,7 +139,7 @@ llm_judge:
       mode: ["link_pair"]
       enabled: true
       severity: "ERROR"
-      prompt_file: "tools/prompts/link_guarantees.prompt"
+      prompt_file: "tools/fireball/prompts/link_guarantees.prompt"
 
     - id: "vertical_consistency"
       name: "Vertical Consistency (Definition vs. Designs)"

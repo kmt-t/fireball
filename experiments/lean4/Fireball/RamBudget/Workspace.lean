@@ -104,9 +104,9 @@ theorem immediate (k : Nat) (cs : List Cost) (noFixups : ∀ c ∈ cs, c.reloc =
     simp [capacity, noFixups.1, ih noFixups.2]
 
 theorem reference_budget (extra descriptor management aux stack : Nat) :
-    peak (18512 + extra) (some (reference,
+    peak (simulatorCore + extra) (some (reference,
       ⟨descriptor, management, bytes 1536 0 0 aux stack⟩)) ≤ 32768 ↔
-      extra + 72 * descriptor + management + aux + stack ≤ 4429 := by
+      extra + 72 * descriptor + management + aux + stack ≤ 4333 := by
   rw [simulator_budget]
   simp only [bytes, Nat.zero_mul, Nat.add_zero]
   omega

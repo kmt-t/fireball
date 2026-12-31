@@ -174,7 +174,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_VMMIO_BASE` | vMMIO領域の開始アドレス (Bit 31 == 1) | `0x80000000` | |
 | `FB_CONF_VSOC_PASSTHROUGH_BASE` | ゲスト仮想PASSTHROUGH領域（FC=15）の開始アドレス。実デバイスへの物理対応付けは対象プラットフォームで設定する | 対象構成で定義 | |
 | `FB_CONF_VMMIO_MAX_PTES` | 1 ランタイムの FC=13,14,15 共通 FlatMap 容量 | 導出値 | 下記のページ数の和 |
-| `FB_CONF_VMMIO_TLB_ENTRIES` | ダイレクトマップ型ソフトウェアTLBの固定エントリ数。Folding XOR indexのmaskに使うため2の冪とする | `32` | |
+| `FB_CONF_VMMIO_TLB_ENTRIES` | 1 ランタイムのダイレクトマップ型 TLB 容量 | 導出値 | `bit_ceil(FB_CONF_VMMIO_MAX_PTES)` |
 | `FB_CONF_VMMIO_ALLOWED_ADDRS` | ゲストからのアクセスを許可する物理アドレス範囲 | `constexpr`構造体配列 | |
 | `FB_CONF_VIRQ_CATEGORY_COUNT` | vIRQの固定分類ノード数（DEVICE/SYSTEM/RUNTIME/FAULT） | `4` | |
 | `FB_CONF_VIRQ_MAX_NODES` | vIRQ静的ノード数（root + `FB_CONF_VIRQ_CATEGORY_COUNT` 分類 + デバイスノード） | `1 + FB_CONF_VIRQ_CATEGORY_COUNT + FB_CONF_HAL_MAX_DEVICES` | |
@@ -207,7 +207,11 @@ TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。�
 - SHM は k が 0 なら U = 0、それ以外は `U = k + floor((B − k) / S)` ページ。n 個のサイズを bᵢ とすると `S × Σ ceil(bᵢ / S) ≤ Σ bᵢ + (S − 1) × n ≤ B + (S − 1) × k`。整列余白があってもこの上界は成立する。
 - Passthrough は静的に登録する互いに重ならない領域のページ数の総和を P とする。専用領域の未貸与時も貸与可能な全ページを容量に含める。TS の構成では `vsocPassthroughBase` が 0 なら 0 ページ、指定時は整列した 1 ページを使う。
 
-`FB_CONF_VMMIO_MAX_PTES = 1 + U + P` とする。構成ファイルからの直接指定は認めない。VPN キーと PTE の組は 8 バイトで、上限件数分を各ランタイムに計上する。TLB 件数は独立の性能パラメータとする。参照構成の B = 1024、K = 4、P = 1 では 6 件、配列本体は 48 バイトとなる。
+`FB_CONF_VMMIO_MAX_PTES = 1 + U + P` とする。構成ファイルからの直接指定は認めない。VPN キーと PTE の組は 8 バイトで、上限件数分を各ランタイムに計上する。
+
+PTE 上限を N とする。HAL の 1 枠があるため N ≥ 1 となる。TLB 件数 T は N 以上で最小の 2 の冪とし、構成時に確定する。N = 1 なら T = 1、それ以外では T = 2^(⌊log₂(N − 1)⌋ + 1) となる。TS では旧設定 `vmmioTlbEntries` を値にかかわらず拒否する。実際に写像した件数や仮想ページの隙間によって容量は変化しない。
+
+参照構成の B = 1024、K = 4、P = 1 では N = 6、T = 8。[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2 の 32 ビット配置で PTE 48 B、TLB 96 B、合計 144 B となる。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `tlb_minimal`、`tlb_capacity`、`translation_bound` が最小性、N ≤ T < 2N と 20N ≤ 8N + 12T < 32N を示す。
 
 仮想予約の断片化は別に扱う。k が正なら `FB_CONF_MAX_SHM_PAGES ≥ U + (k − 1) × (ceil(B / S) − 1)` を十分条件とする。新規要求が q ページなら既存の連続ブロックは最大 k − 1 個で空き区間は最大 k 個。どこにも入らないとすれば各空き区間は q − 1 ページ以下だが、上式なら既存割当てを除いても `k × (q − 1) + 1` ページ以上が空く。未写像の空きには PTE を割り当てない。k = 0 なら SHM の連続予約は不要である。参照実装のビットマップは 1〜32 ページを扱う。必要な連続予約容量、メモリ参照 ID、ブロック内ページ番号が表現できない構成は起動前に拒否する。
 

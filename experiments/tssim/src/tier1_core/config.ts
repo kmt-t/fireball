@@ -100,7 +100,6 @@ export interface SystemConfig extends Partial<JitSettings> {
   readonly maxAssertions: number;
   readonly debugPacketSize: number;
   readonly vmmioAllowedAddrs: readonly AllowedAddressRange[];
-  readonly vmmioTlbEntries: number;
   readonly vsocPassthroughBase: number; // physical-target layout constant (ARMv8-M)
   readonly virqCategoryCount: number;
   readonly virqMaxNodes: number;
@@ -191,6 +190,14 @@ export function concurrentShmBlocks(cfg: Pick<SystemConfig, "maxShmBlocks" | "sh
   return Math.min(cfg.maxShmBlocks, cfg.shmPoolBytes);
 }
 
+// 32-bit target: VPN tag, packed PTE and borrowed binding pointer.
+export const TLB_RECORD_BYTES = 4 + 4 + 4;
+
+export function tlbEntriesFor(ptes: number): number {
+  assert.ok(Number.isInteger(ptes) && ptes >= 1 && ptes <= 2 ** 20, "invalid 20-bit VPN capacity");
+  return 2 ** (32 - Math.clz32(ptes - 1));
+}
+
 /** Fireball.Tier2.AddressSpace.Stage3.Capacity: no RAM charge for unmapped gaps. */
 export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks" | "maxShmPages" | "vsocPassthroughBase">) {
   const { shmPoolBytes: bytes, maxShmBlocks: blocks, maxShmPages, vsocPassthroughBase: base } = cfg;
@@ -208,7 +215,9 @@ export function planVmmio(cfg: Pick<SystemConfig, "shmPoolBytes" | "maxShmBlocks
   assert.ok(Number.isInteger(maxShmPages) && maxShmPages >= 1 && maxShmPages <= 32 &&
     maxShmPages >= virtualPages, "FB_CONF_MAX_SHM_PAGES must cover contiguous SHM allocation within 1..32 pages");
   const ptes = 1 + shmPages + passthroughPages;
-  return { shmPages, virtualPages, passthroughPages, ptes, pteBytes: 8 * ptes };
+  const tlbEntries = tlbEntriesFor(ptes);
+  return { shmPages, virtualPages, passthroughPages, ptes, pteBytes: 8 * ptes,
+    tlbEntries, tlbBytes: TLB_RECORD_BYTES * tlbEntries };
 }
 
 export type ProfileLimits = Pick<SystemConfig, "maxModules" | "maxFunctions">;
@@ -345,10 +354,10 @@ export function validateProfileConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxHalBuffers) && cfg.maxHalBuffers >= 1 && cfg.maxHalBuffers <= 255);
   assert.ok(Number.isInteger(cfg.halBufferSize) && cfg.halBufferSize >= 1 && cfg.halBufferSize <= 4096);
   assertTaskCapacity(cfg.maxTasks);
-  assertPowerOfTwoU32(cfg.vmmioTlbEntries, "FB_CONF_VMMIO_TLB_ENTRIES");
   assertPowerOfTwoU32(cfg.logBufferSize, "FB_CONF_LOG_BUFFER_SIZE");
   validateLogConfig(cfg);
   assertPowerOfTwoU32(cfg.observabilityRingCapacity, "observabilityRingCapacity");
+  assert.ok(!("vmmioTlbEntries" in cfg), "vmmioTlbEntries is derived, remove the override");
   assert.ok(!("vmmioMaxPtes" in cfg), "vmmioMaxPtes is derived, remove the override");
   validateHalIds(cfg.maxHalInterfaces, cfg.maxHalPollables);
   assert.ok(Number.isInteger(cfg.maxLoanIds) && cfg.maxLoanIds <= 0xffff &&
@@ -433,7 +442,7 @@ function coreStaticBytes(cfg: SystemConfig): number {
     cfg.maxHalPollables * 8 + Math.ceil(cfg.maxHalPollables / 2) * 4 +
     cfg.maxGuestVms * (
       cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
-      vmmio.pteBytes + 160 +
+      vmmio.pteBytes + vmmio.tlbBytes + 160 + // translation tables and execution context
       cfg.maxCallDepth * 4 + 8 + // two u16 indices per CallFrame and fixed stack overhead
       (cfg.maxCallDepth + 1) * 4 // separate correlation IDs, including the root
     ) +
@@ -510,7 +519,6 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
   }
   return {
     vmmioAllowedAddrs: readAllowedAddrs(raw, "vmmioAllowedAddrs"),
-    vmmioTlbEntries: readInt(raw, "vmmioTlbEntries", 1),
     vsocPassthroughBase: readInt(raw, "vsocPassthroughBase", 0),
     virqCategoryCount: readInt(raw, "virqCategoryCount", 1),
     virqMaxNodes: readInt(raw, "virqMaxNodes", 1),
@@ -521,6 +529,7 @@ function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
 
 function decodeSystemConfig(raw: unknown): SystemConfig {
   assert.ok(isRecord(raw), "SystemConfig JSON root must be an object");
+  assert.ok(!("vmmioTlbEntries" in raw), "vmmioTlbEntries is derived, remove the override");
   assert.ok(!("vmmioMaxPtes" in raw), "vmmioMaxPtes is derived, remove the override");
   const featRaw = raw["features"];
   assert.ok(isRecord(featRaw), "SystemConfig missing 'features' object");

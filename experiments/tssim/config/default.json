@@ -64,7 +64,6 @@
   "maxAssertions": 64,
   "debugPacketSize": 256,
   "vmmioAllowedAddrs": [],
-  "vmmioTlbEntries": 32,
   "vsocPassthroughBase": 4026531840,
   "virqCategoryCount": 4,
   "virqMaxNodes": 13,

@@ -118,9 +118,9 @@ test("External config files switch hypervisor profile and enforce invariants", (
   (bad["features"] as Record<string, unknown>)["enableDebugger"] = true;
   assert.throws(() => parseSystemConfig(bad));
 
-  // Power-of-2 TLB and cache budget invariants enforced
+  // Reject even a power-of-two override.
   const badTlb = structuredClone(def) as unknown as Record<string, unknown>;
-  badTlb["vmmioTlbEntries"] = 30;
+  badTlb["vmmioTlbEntries"] = 8;
   assert.throws(() => parseSystemConfig(badTlb));
 
   // Feature-flag driven plugin activation via config
@@ -327,7 +327,7 @@ test("VirqController dispatches hierarchical vectors and VmmioSpace checks all-w
     9,
   );
 
-  const mem = new VmmioSpace(1, 1, 64, 32, 8, 32);
+  const mem = new VmmioSpace(1, 1, 64, 8, 32);
   const backing = new Uint8Array(64);
   const addr = mem.allocAndMapShm(1, sharedSource(backing, () => 3), { read: true, write: true });
   assert.equal(addr, 0xe000_0000);
@@ -385,7 +385,7 @@ test("A trap closes every active profiler call in reverse order", () => {
 });
 
 test("vDMA checks both endpoints even at zero length and validates every SHM page before dispatch", () => {
-  const mem = new VmmioSpace(1, 1, 64, 32, 8);
+  const mem = new VmmioSpace(1, 1, 64, 8);
   const shm = 0xe0000000;
   let transfers = 0;
   const dma = { transfer: () => { transfers += 1; return { ok: true as const, value: undefined }; } };
@@ -599,10 +599,10 @@ test("TEST-LOAD-30: function index 0xffff stays reserved even with profiling off
   }
 });
 
-test("Two VM slots charge two PTE arrays and two interpreter stacks against the embedded static budget", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512], runtimeArenaBytes: 2792 };
+test("Two VM slots charge two PTE and TLB arrays and two interpreter stacks against the embedded static budget", () => {
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512], runtimeArenaBytes: 2696 };
   validateSystemConfig(cfg);
-  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 2793 }), /static bytes 21516/);
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 2697 }), /static bytes 21516/);
   // Each extra level needs a packed word and a correlation ID per VM.
   assert.throws(() => validateSystemConfig({ ...cfg, maxCallDepth: 33 }), /static bytes 21516/);
   // One more bitmap word consumes the last four bytes. SHM metadata is shared by both VMs.
@@ -712,7 +712,7 @@ test("TEST-VSOC-75: a module called by a running vIRQ handler cannot refuse entr
 
 test("Stage 3 capacity is derived before startup, including worst-case virtual gaps", () => {
   const cfg = DEFAULT_SYSTEM_CONFIG;
-  assert.deepEqual(planVmmio(cfg), { shmPages: 4, virtualPages: 4, passthroughPages: 1, ptes: 6, pteBytes: 48 });
+  assert.deepEqual(planVmmio(cfg), { shmPages: 4, virtualPages: 4, passthroughPages: 1, ptes: 6, pteBytes: 48, tlbEntries: 8, tlbBytes: 96 });
   assert.throws(() => parseSystemConfig({ ...cfg, vmmioMaxPtes: 1 }), /derived/);
   assert.throws(() => validateSystemConfig({ ...cfg, maxShmPages: 3 }), /contiguous/);
   assert.equal(planVmmio({ ...cfg, vsocPassthroughBase: 0 }).ptes, 5);
@@ -723,7 +723,7 @@ test("Stage 3 capacity is derived before startup, including worst-case virtual g
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4099 }).shmPages, 4);
   assert.equal(planVmmio({ ...cfg, shmPoolBytes: 4100 }).shmPages, 5);
   const large = { ...cfg, shmPoolBytes: 4100, maxShmPages: 8 };
-  assert.deepEqual(planVmmio(large), { shmPages: 5, virtualPages: 8, passthroughPages: 1, ptes: 7, pteBytes: 56 });
+  assert.deepEqual(planVmmio(large), { shmPages: 5, virtualPages: 8, passthroughPages: 1, ptes: 7, pteBytes: 56, tlbEntries: 8, tlbBytes: 96 });
   assert.throws(() => planVmmio({ ...large, maxShmPages: 7 }), /contiguous/);
   assert.throws(() => planVmmio({ ...cfg, maxShmBlocks: 4095 }), /IDs/);
   assert.throws(() => planVmmio({ ...cfg, vsocPassthroughBase: 0xf0000001 }));
@@ -851,7 +851,7 @@ test("TEST-CFG-17: only configured resources can occupy Stage 3 across module lo
 
 test("TEST-CFG-17: one missing PTE or virtual page preserves the old mapping and reservations", () => {
   for (const [entries, pages] of [[2, 3], [3, 2]] as const) {
-    const domain = new VmmioMappings(entries, 4, 2, pages);
+    const domain = new VmmioMappings(entries, 2, pages);
     const space = new VmmioSpace(new LinearMemory(1, 1), domain);
     const base = 0xe0000000;
     const small = sharedSource(new Uint8Array([42]), () => 1);
@@ -1803,5 +1803,5 @@ test("TEST-CFG-20: Only the selected JIT composition requires settings and reser
   assert.throws(() => validateSystemConfig({ ...cfg, features, jitCachePageSize: 3000 }), /multiple/);
   const larger = { ...cfg, jitCacheBytes: 16384, jitCommonCodeBytes: 4096, jitBankSize: 4096 };
   validateSystemConfig(larger);
-  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36531/);
+  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36627/);
 });

@@ -149,7 +149,7 @@ test("Loader searches ROM-backed records, streams data/elem, and rolls back Bump
 });
 
 test("TEST-VMMIO-01 / TEST-VMMIO-02: RAM bypass checks the entire width before writing", () => {
-  const mem = new VmmioSpace(1, 1, 64, 32, 8);
+  const mem = new VmmioSpace(1, 1, 64, 8);
   const end = 65536;
   assert.ok(mem.storeU32(end - 4, 0x12345678, undefined).ok);
   const oob = { ok: false, error: "oob_access" };
@@ -166,7 +166,7 @@ test("VmmioSpace 2-stage folding XOR TLB separates FCs, checks perms on hit, and
   const s15 = foldXorTlbIndex(0xf0003, 0x1f);
   assert.notEqual(s14, s15);
 
-  const mem = new VmmioSpace(1, 1, 64, 32, 8);
+  const mem = new VmmioSpace(1, 1, 64, 8);
   assert.deepEqual(mem.loadU32(0, undefined), { ok: true, value: 0 });
   assert.equal(mem.tlbHits, 0);
   assert.equal(mem.tlbMisses, 0); // Stage 1 RAM bypass never touches TLB
@@ -663,7 +663,7 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
   assert.throws(() => packStage3Pte(4096, 0, 14, 1));
   assert.throws(() => packStage3Pte(1, 256, 14, 1));
   assert.deepEqual([0xd0000, 0xe0000, 0xf0000].map(v => foldXorTlbIndex(v, 31)), [26, 28, 30]);
-  const mem = new VmmioSpace(1, 1, 4, 1);
+  const mem = new VmmioSpace(1, 1, 4);
   const shm = 0xe000_0000;
   const hal = 0xd000_0000;
   const ram = new Uint8Array(6200).fill(0x77);
@@ -698,7 +698,7 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
 });
 
 test("restoring a multi-page loan reserves its range and a full table rejects HAL without mutation", () => {
-  const mem = new VmmioSpace(1, 1, 3, 32);
+  const mem = new VmmioSpace(1, 1, 3);
   const bytes = new Uint8Array(6000);
   const source = sharedSource(bytes, () => 7);
   const base = mem.allocAndMapShm(1, source)!;
@@ -718,7 +718,7 @@ test("restoring a multi-page loan reserves its range and a full table rejects HA
 });
 
 test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both endpoints first", () => {
-  const mappings = new VmmioMappings(6, 32, 4, 32);
+  const mappings = new VmmioMappings(6, 4, 32);
   const mem = new VmmioSpace(new LinearMemory(1, 1), mappings);
   const addr = 0xf000_0000;
   const bytes = new Uint8Array(6);
@@ -755,7 +755,7 @@ test("TEST-VMMIO-11/28: hits dispatch through the binding and DMA checks both en
 });
 
 test("Passthrough register: one aligned access, no scalar fallback for bulk", () => {
-  const mem = new VmmioSpace(1, 1, 6, 32, 4);
+  const mem = new VmmioSpace(1, 1, 6, 4);
   const addr = 0xf000_0000;
   const ctx = new Uint8Array(8);
   ctx[0] = 7;
@@ -794,7 +794,7 @@ test("Passthrough register: one aligned access, no scalar fallback for bulk", ()
 });
 
 test("TEST-VMMIO-33: revoke both pages without touching HAL or the physical resource", () => {
-  const mem = new VmmioSpace(1, 1, 3, 32, 4);
+  const mem = new VmmioSpace(1, 1, 3, 4);
   const port = 0xf000_0000;
   const bytes = new Uint8Array(6000).fill(42);
   const rights = { read: true, write: true };
@@ -874,7 +874,7 @@ test("TEST-MEM-42: adjacent SHM allocations fill the physical pool without shari
 test("TEST-MEM-07/10b/12/39 and TEST-VMMIO-24: one allocation retains its extent and PTE identity across IPC handoff", () => {
   for (const size of [100, 512, 4096, 4097, 8292]) {
     const { coos, memory, send } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384, shmPoolBytes: 12288, maxShmBlocks: 1, maxShmPages: 4 });
-    const mappings = new VmmioMappings(4, 32, 1, 4);
+    const mappings = new VmmioMappings(4, 1, 4);
     const space = new VmmioSpace(new LinearMemory(1, 1), mappings);
     const base = 0xe0000000;
     const pages = Math.ceil(size / 4096);
@@ -930,7 +930,7 @@ test("TEST-MEM-07/10b/12/39 and TEST-VMMIO-24: one allocation retains its extent
 test("TEST-MEM-14..16/39 and TEST-VMMIO-24: only the middle loan changes hands", () => {
   const { coos, memory, send, a, b } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
     shmPoolBytes: 8192, maxShmBlocks: 3, maxShmPages: 8 });
-  const tables = new VmmioMappings(4, 8, 3, 8);
+  const tables = new VmmioMappings(4, 3, 8);
   const space = new VmmioSpace(new LinearMemory(1, 1), tables);
   memory.onMapPage = id => assert.ok(space.allocAndMapShm(id, memory) !== null);
   memory.onUnmapShared = id => space.unmapShared(id);
@@ -1010,7 +1010,7 @@ test("TEST-MEM-40: return closes retained translations before notification and p
   for (const end of ["release", "exit", "cancel"] as const) {
     const { coos, memory, send } = mappedRoute({ ...DEFAULT_SYSTEM_CONFIG, memoryPoolSize: 16384,
       shmPoolBytes: 4608, maxShmBlocks: 1, maxShmPages: 2 });
-    const tables = new VmmioMappings(2, 32, 1, 2);
+    const tables = new VmmioMappings(2, 1, 2);
     const space = new VmmioSpace(new LinearMemory(1, 1), tables);
     assert.equal("getSharedBytes" in memory, false);
     assert.equal("memory" in tables || "tlbEntries" in tables, false);

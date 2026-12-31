@@ -27,9 +27,58 @@ theorem single_interrupt_fifo {E : Type} (actions : List (Action E)) :
 def guestBytes : Nat := 1024 + 4  -- byte samples and a u32 counter
 
 /-- The PTE array is part of the single vMMIO/vIRQ reservation.
-    The residual includes TLB, bitmap, vIRQ, control and alignment. -/
+    The PTE and TLB arrays share this reservation with vIRQ and control state. -/
 def pteBytes (bytes slots pt : Nat) :=
   8 * Fireball.Tier2.AddressSpace.Stage3.Capacity.ptes bytes slots pt
+
+/-- bit_ceil for a positive PTE capacity, including the single HAL slot. -/
+def tlbExponent (n : Nat) := if n ≤ 1 then 0 else (n - 1).log2 + 1
+def tlbEntries (n : Nat) := 2 ^ tlbExponent n
+
+theorem tlb_minimal (n k : Nat) : tlbEntries n ≤ 2 ^ k ↔ n ≤ 2 ^ k := by
+  unfold tlbEntries tlbExponent
+  split
+  · have : 0 < 2 ^ k := Nat.two_pow_pos k
+    simp only [Nat.pow_zero]
+    omega
+  · rw [Nat.pow_le_pow_iff_right (by decide : 1 < 2), Nat.succ_le_iff,
+      Nat.log2_lt (by omega)]
+    omega
+
+theorem tlb_capacity (n : Nat) (h : 0 < n) :
+    n ≤ tlbEntries n ∧ tlbEntries n < 2 * n := by
+  refine ⟨(tlb_minimal n (tlbExponent n)).mp (Nat.le_refl _), ?_⟩
+  unfold tlbEntries tlbExponent
+  split
+  · simp only [Nat.pow_zero]
+    omega
+  · rw [Nat.pow_succ]
+    have := Nat.log2_self_le (n := n - 1) (by omega)
+    omega
+
+/-- Capacity bounds apply independently of the chosen folding shifts. -/
+theorem tlb_index (n folded : Nat) :
+    folded &&& (tlbEntries n - 1) < tlbEntries n := by
+  have pos : 0 < tlbEntries n := Nat.two_pow_pos _
+  exact Nat.lt_of_le_of_lt Nat.and_le_right (by omega)
+
+theorem tlb_empty_tag (vpn : Nat) (valid : vpn < 2^20) : vpn ≠ 0xffffffff := by
+  omega
+
+/-- VPN tag, packed PTE, and a borrowed binding pointer on the 32-bit target. -/
+def tlbRecordBytes := 4 + 4 + 4
+def tlbBytes (bytes slots pt : Nat) :=
+  tlbRecordBytes * tlbEntries (Fireball.Tier2.AddressSpace.Stage3.Capacity.ptes bytes slots pt)
+def translationBytes (bytes slots pt : Nat) :=
+  pteBytes bytes slots pt + tlbBytes bytes slots pt
+
+theorem translation_bound (bytes slots pt : Nat) :
+    let n := Fireball.Tier2.AddressSpace.Stage3.Capacity.ptes bytes slots pt
+    20 * n ≤ translationBytes bytes slots pt ∧ translationBytes bytes slots pt < 32 * n := by
+  intro n
+  have cap := tlb_capacity n (by unfold n Fireball.Tier2.AddressSpace.Stage3.Capacity.ptes; omega)
+  change 20 * n ≤ 8 * n + 12 * tlbEntries n ∧ 8 * n + 12 * tlbEntries n < 32 * n
+  omega
 
 def referencePtes := pteBytes 1024 4 1
 def vmmioLimit := 2048
@@ -41,14 +90,13 @@ theorem pte_budget :
 
 /-- Candidate 32-bit layout, excluding bindings, alignment and controller metadata. -/
 def registrationBytes (nodes : Nat) := 8 * nodes + (nodes + 7) / 8
-def referenceSubtotal := referencePtes + 32 * (4 + 4 + 4) + registrationBytes 13 + 4 + 4
+def referenceSubtotal := translationBytes 1024 4 1 + registrationBytes 13 + 4 + 4
 
 theorem ops_budget :
-    registrationBytes 13 = 106 ∧ referenceSubtotal = 546 ∧
-    ∀ rest : Nat, referenceSubtotal + rest ≤ vmmioLimit ↔ rest ≤ 1502 := by
-  unfold referenceSubtotal referencePtes pteBytes registrationBytes vmmioLimit
-  change 106 = 106 ∧ 546 = 546 ∧ ∀ rest : Nat, 546 + rest ≤ 2048 ↔ rest ≤ 1502
-  refine ⟨rfl, rfl, ?_⟩
+    tlbBytes 1024 4 1 = 96 ∧ registrationBytes 13 = 106 ∧ referenceSubtotal = 258 ∧
+    ∀ rest : Nat, referenceSubtotal + rest ≤ vmmioLimit ↔ rest ≤ 1790 := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  change ∀ rest : Nat, 258 + rest ≤ 2048 ↔ rest ≤ 1790
   intro rest
   omega
 
@@ -96,8 +144,8 @@ theorem static_fits : staticBytes = 19972 ∧ staticBytes ≤ 21 * 1024 := by de
 theorem ram_fits : totalBytes = 28164 ∧ totalBytes + 4604 = 32 * 1024 := by decide
 
 theorem with_vmmio (bytes slots pt other : Nat)
-    (fits : pteBytes bytes slots pt + other ≤ vmmioLimit) :
-    let used := staticBytes - vmmioLimit + pteBytes bytes slots pt + other
+    (fits : translationBytes bytes slots pt + other ≤ vmmioLimit) :
+    let used := staticBytes - vmmioLimit + translationBytes bytes slots pt + other
     used ≤ 21 * 1024 ∧ used + stackBytes ≤ 32 * 1024 := by
   have h := static_fits
   unfold vmmioLimit at *

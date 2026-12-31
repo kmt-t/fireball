@@ -4,7 +4,7 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import {
   DEFAULT_CONFIG_PATH, MINIMAL_CONFIG_PATH, PC_MAX_CONFIG_PATH, STANDARD_CONFIG_PATH,
-  composeRamBudget, estimateRam, estimateRom, loadProfileConfig, loadSystemConfig,
+  composeRamBudget, planVmmio, estimateRam, estimateRom, loadProfileConfig, loadSystemConfig,
   validateProfileConfig, validateSystemConfig,
 } from "../src/tier1_core/config.ts";
 
@@ -16,6 +16,7 @@ test("TEST-CFG-23: one geometry check for all presets, independent of executable
   ] as const) {
     const cfg = loadProfileConfig(file);
     const { jit } = estimateRam(cfg);
+    assert.equal(planVmmio(cfg).tlbBytes, 96);
     assert.ok(jit);
     assert.equal(cfg.runtimeArenaBytes, arena);
     assert.equal(cfg.maxTraceInstructions, operations);
@@ -38,13 +39,13 @@ test("TEST-CFG-23: one geometry check for all presets, independent of executable
 test("TEST-CFG-24: Standard applies 64 KiB including stacks, with no Minimal static cap", () => {
   const cfg = loadSystemConfig(STANDARD_CONFIG_PATH);
   const subtotal = estimateRam(cfg);
-  assert.equal(subtotal.staticBytes, 22608);
+  assert.equal(subtotal.staticBytes, 22704);
   assert.equal(subtotal.limits.staticBytes, null);
-  assert.equal(subtotal.accountedBytes, 40627);
-  assert.equal(subtotal.remainingBytes, 24909);
+  assert.equal(subtotal.accountedBytes, 40723);
+  assert.equal(subtotal.remainingBytes, 24813);
   assert.equal(subtotal.status, "incomplete");
   const jit = { descriptorBytes: 32, managementBytes: 128, workspaceBytes: 2304 };
-  const coreExtraBytes = 8192 + 24909 - 72 * 32 - 128 - 768;
+  const coreExtraBytes = 8192 + 24813 - 72 * 32 - 128 - 768;
   const exact = estimateRam(cfg, { coreExtraBytes, jit });
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
@@ -75,7 +76,7 @@ test("TEST-CFG-25: PC Max reserves wide keys and has no implicit host budget", (
   assert.ok(!sys.jit);
   sys.destroy();
   const legacy = loadSystemConfig(DEFAULT_CONFIG_PATH);
-  assert.equal(estimateRam(legacy).accountedBytes, 18512);
+  assert.equal(estimateRam(legacy).accountedBytes, 18608);
   const spec = loadSystemConfig(path.resolve(import.meta.dirname, "../config/core_spec.json"));
   assert.equal(spec.profileName, "core-spec-host");
   assert.equal(estimateRam(spec).remainingBytes, null);

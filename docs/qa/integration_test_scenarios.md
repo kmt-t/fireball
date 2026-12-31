@@ -297,7 +297,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 - **検証シナリオ**:
   - Bit 31 RAM Bypass フラグ: ゲストリニア RAM（Bit 31 == 0）の $O(1)$ 高速パス
   - 仮想デバイス（FC=0xC）、共有メモリ（FC=0xE）、物理パススルー（FC=0xF）の PTE マッピング
-  - 5-bit Folding XOR Hash による Direct-Mapped Software TLB[FB_CONF_VMMIO_TLB_ENTRIES] ヒット/ミス遷移
+  - 導出容量のマスクと Folding XOR による Direct-Mapped Software TLB[FB_CONF_VMMIO_TLB_ENTRIES] ヒット/ミス遷移
   - マップ済みSHMの非所有者アクセス時の`OWNER_MISMATCH`遮断
   - Revoke後のアンマップ済みSHMアクセス時の`UNREGISTERED_PAGE`遮断
 

@@ -6,33 +6,40 @@ import {
 } from "../../src/tier2_runtime/vmmio.ts";
 
 const base = 0xe000_0000;
-const pages = 32;
+const pages = 16;
 const count = 1 << 17;
 const rounds = 9;
 const vpns = 1 << 20;
 const readRegister = (offset: number) => 1 + (offset >>> 2);
 
-function mapped(tlbSize: number): VmmioSpace {
-  const tables = new VmmioMappings(pages, tlbSize, 1, pages, readRegister, readRegister);
+function mapped(second: number) {
+  const tables = new VmmioMappings(pages, 2, 32, readRegister, readRegister);
   const mem = new VmmioSpace(new LinearMemory(1, 1), tables);
-  const bytes = new Uint8Array(pages * VMMIO_PAGE_SIZE);
-  for (let i = 0; i < pages; i++) bytes[i * VMMIO_PAGE_SIZE] = i + 1;
-  const mapping = new SharedMapping(bytes, bytes, () => 7);
-  assert.ok(mem.mapShared(base, 1, { sharedMapping: () => mapping }));
-  for (let i = 0; i < pages; i++) {
-    assert.deepEqual(mem.loadU32(base + i * VMMIO_PAGE_SIZE, 7), { ok: true, value: i + 1 });
+  const half = pages / 2;
+  const addresses: number[] = [];
+  for (const [part, start] of [0, second].entries()) {
+    const bytes = new Uint8Array(half * VMMIO_PAGE_SIZE);
+    const addr = base + start * VMMIO_PAGE_SIZE;
+    for (let i = 0; i < half; i++) {
+      bytes[i * VMMIO_PAGE_SIZE] = addresses.length + 1;
+      addresses.push(addr + i * VMMIO_PAGE_SIZE);
+    }
+    const mapping = new SharedMapping(bytes, bytes, () => 7);
+    assert.ok(mem.mapShared(addr, part + 1, { sharedMapping: () => mapping }));
   }
-  return mem;
+  for (const [i, addr] of addresses.entries()) {
+    assert.deepEqual(mem.loadU32(addr, 7), { ok: true, value: i + 1 });
+  }
+  return { mem, addresses };
 }
 
-function read(mem: VmmioSpace, path: "hit" | "walk" | "static"): number {
-  const first = path === "static" ? VMMIO_IPCR_BASE : base;
-  const stride = path === "static" ? 4 : VMMIO_PAGE_SIZE;
+function read({ mem, addresses }: ReturnType<typeof mapped>, path: "hit" | "walk" | "static"): number {
+  const targets = path === "static" ? addresses.map((_, i) => VMMIO_IPCR_BASE + i * 4) : addresses;
   const hits = mem.tlbHits, misses = mem.tlbMisses;
   let sum = 0;
   const start = hrtime.bigint();
   for (let i = 0; i < count; i++) {
-    const result = mem.loadU32(first + (i % pages) * stride, 7);
+    const result = mem.loadU32(targets[i % pages]!, 7);
     if (!result.ok) throw new Error(result.error);
     sum += result.value;
   }
@@ -75,8 +82,9 @@ for (let vpn = 0; vpn < vpns; vpn++) {
 }
 assert.ok(distribution.every(n => n === vpns / pages));
 
-const hot = mapped(32), conflicting = mapped(8), revoked = mapped(32);
+const hot = mapped(pages / 2), conflicting = mapped(pages), revoked = mapped(pages / 2).mem;
 revoked.unmapShared(1);
+revoked.unmapShared(2);
 const cases = [
   () => read(hot, "hit"), hash, () => read(conflicting, "walk"),
   () => read(hot, "static"), () => rejected(revoked),

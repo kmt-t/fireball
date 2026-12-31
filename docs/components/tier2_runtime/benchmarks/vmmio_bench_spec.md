@@ -21,7 +21,7 @@ BENCHMARK-VMMIO-01..BENCHMARK-VMMIO-04 ではヒットと再登録を分け、�
 | **BENCHMARK-VMMIO-05** | vMMIO にマップした静的デバイスへのアクセス（ホスト import の syscall を除外） | ns/dispatch | ハンドラ呼出しの遅延を記録する | `runtime_vmmio.md` |
 | **BENCHMARK-VMMIO-06** | マッピング解除後の未登録ページ検出 | ns/check, trap rate | `TRAP_UNREGISTERED_PAGE`を検出してアクセスを遮断する | {META_RestrictedPhysicalAccess} |
 
-通常アクセスではPTEの`owner_id`と現在タスクIDを照合し、マッピング解除ではPTEとTLBを削除して未登録ページとして遮断する。動作の正本は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) とする。
+通常アクセスでは管理情報の現在の所有者と実行タスクを照合し、マッピング解除ではPTEとTLBを削除して未登録ページとして遮断する。動作の正本は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) とする。
 
 ## 3. TS での再現手順
 <!-- traceability: {vMMIO_TLB} {META_FlatMapIndexed} -->
@@ -33,8 +33,8 @@ cd experiments/tssim
 npm run bench:vmmio
 ```
 
-同じ 32 ページを順番に 131072 回読む。全ページを事前に読み込み、TLB が 32 枠なら全ヒット、8 枠なら全ミスになることをカウンタの差で確認する。読出し値の総和も照合する。04 は探索時間の中央値をヒット時間の中央値で割った値とする。
+PTE 上限 16 件から TLB 16 枠を導出する。8 ページずつの SHM を 2 件用意し、先頭を 0 と 8 に置く場合と、0 と 16 に置く場合を比較する。全ページを事前に読み込み、同じ順序で 131072 回読む。前者は全ヒット、後者は全ミスとなることをカウンタの差で確認する。読出し値の総和も照合する。04 は探索時間の中央値をヒット時間の中央値で割った値とする。
 
-02 は 20 bit の全 VPN を走査し、32 枠の出現回数を計時外で照合する。05 は固定 IPCR ページ内の 32 語をハンドラ経由で読み、06 は事前に読み込んだ全ページを解除して未登録エラーを数える。全件が未登録となることを要求する。
+02 は 20 bit の全 VPN を走査し、16 枠の出現回数を計時外で照合する。05 は固定 IPCR ページ内の 16 語をハンドラ経由で読み、06 は事前に読み込んだ全ページを解除して未登録エラーを数える。全件が未登録となることを要求する。
 
 3 回の予備実行後、計測順を交互に反転して 9 回の中央値を表示する。表示値にはループと結果の集計を含む。Node.js の版、OS、CPU アーキテクチャを併記し、実機のサイクル数や計算量の証明には用いない。

@@ -43,7 +43,7 @@ FlatMap 単体での探索は $O(\log N)$ である。本アーキテクチャ�
    最上位ビット（Bit 31）が `1` のアドレス空間を vMMIO 領域（`0x8000_0000` – `0xFFFF_FFFF`）とする。
    - 仮想ページ番号（VPN = `raw >> 12`）をキーとして、FlatMap（`vmmio_ptes`）に PTE を格納する。
    - 動的 SHM ページや物理パススルーページをフラットに登録・管理できる。
-3. **ダイレクトマップ方式ソフトウェアTLB（完全O(1)キャッシュ）**:
+3. **ダイレクトマップ方式ソフトウェアTLB（ヒット時 O(1)）**:
    ホットパス高速化のため、一発でインデックスが決まるダイレクトマッピング（ハッシュ方式、`FB_CONF_VMMIO_TLB_ENTRIES` エントリ固定サイズ）を採用する。
    - 仮想ページ番号（`vpn = raw >> 12`）からハッシュ関数で `tlb_idx`（`0 .. FB_CONF_VMMIO_TLB_ENTRIES - 1`）を算出してTLBに直接アクセスする。エントリ数は2の冪とする。ヒット時は権限チェックを通過した後に即時実行する。
 
@@ -141,7 +141,7 @@ graph TD
 | 項目名 | 機能と役割 | 備考（制約、型など） |
 | :--- | :--- | :--- |
 | FlatMap ページテーブル | 仮想ページ番号 (VPN) → 32bit PTE のマッピング。`FB_CONF_VMMIO_MAX_PTES` 件固定で、登録超過は契約違反として `assert` で停止する。 | `vmmio_ptes[FB_CONF_VMMIO_MAX_PTES]`（`fireball::flat_map_view<uint32_t, uint32_t>`） |
-| ソフトウェアTLB（グローバル） | 仮想ページ番号 (VPN) → PTE マッピングをダイレクトマップハッシュでキャッシュ。ホットパスを完全 O(1) に高速化する。 | `vmmio_tlb_cache[FB_CONF_VMMIO_TLB_ENTRIES]`（固定容量、ハッシュ結合） |
+| ソフトウェアTLB（ランタイムごと） | 仮想ページ番号 (VPN) → PTE マッピングをダイレクトマップハッシュでキャッシュ。ヒット時は PTE 探索を省く。 | `vmmio_tlb_cache[FB_CONF_VMMIO_TLB_ENTRIES]`（固定容量、直接対応） |
 
 #### 静的デバイスの選択
 <!-- traceability: {META_Static_Resolution} {vMMIO_TrapAndEmulate} {vMMIO_Isolation} -->
@@ -540,15 +540,24 @@ sequenceDiagram
 
 ### 4.8 ソフトウェアTLB
 <!-- traceability: {vDMA} {OwnershipTransfer} {META_ConfigurableSystem} -->
-Stage 3 アクセス（FC=13/14/15）では、毎回 FlatMap の二分探索を走らせる遅延を排除する。
-このため、仮想ページ番号（VPN = `raw >> 12`）に基づくマッピングを `FB_CONF_VMMIO_TLB_ENTRIES` エントリのダイレクトマップキャッシュに保持する。
+Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する。容量とマスクは [system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 の導出件数 T と T − 1 で固定する。モジュール切替時も同じ配列を使う。
+
+| 32 ビット対象のオフセット | フィールド | 内容 |
+| --- | --- | --- |
+| 0 | VPN タグ（u32） | 上位をゼロにした 20 ビットの VPN。空は `0xffffffff` |
+| 4 | PTE 語（u32） | 登録済み PTE の値をそのまま保持する |
+| 8 | 管理情報への借用参照 | 操作関数表とコンテキストを持つ管理情報への 32 ビットポインタ |
+
+4 B 整列で 1 件 12 B とする。TS はタグ（Int32Array の空値は −1）と、PTE 語・参照の組を同じ添字で保持する。対象の RAM 見積もりは JS オブジェクトの実測サイズとは独立である。ポインタ幅や整列が異なる対象では実際のレコード幅を用いる。
+
+タグ全体の一致時のみ変換を再利用する。実データ、現在の所有者、権限判定結果はキャッシュしない。無効化では同じスロットでもタグが異なる変換を残す。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `tlb_index` と `tlb_empty_tag` はマスク結果が配列内に収まり、空値が有効な VPN と一致しないことを示す。
 
 - **Guest RAM アクセス時の TLB 完全バイパス (`GOTCHA-VMMIO-01`)**: {GOTCHA-VMMIO-01} <!-- definition: {GOTCHA-VMMIO-01} -->
   **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は FC=13,14,15 にだけ適用される。
-- **Folding XOR ハッシュによる機能コード（FC）の均等分散 ({GOTCHA-VMMIO-02})**: <!-- definition: {GOTCHA-VMMIO-02} -->
+- **Folding XOR によるスロット選択 ({GOTCHA-VMMIO-02})**: <!-- definition: {GOTCHA-VMMIO-02} -->
   - キー（VPN）: `raw >> 12`（20-bit）
-  - HASH / インデックス計算: `temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); tlb_idx = temp & (FB_CONF_VMMIO_TLB_ENTRIES - 1)`（20→10→5 bit、2回の XOR）
-  - **設計理由と不変条件**: 単純なビットマスクでは、同一オフセットを持つ異なる機能コード（FC=14 SHM と FC=15 PASSTHROUGH 等）が同一スロットに衝突する。上位の FC から下位ページまでの全 20 ビットを5-bit幅で折りたたんでXOR合成し、`FB_CONF_VMMIO_TLB_ENTRIES` スロットへ分散する。
+  - HASH / インデックス計算: `temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); tlb_idx = temp & (FB_CONF_VMMIO_TLB_ENTRIES - 1)`（2 回の XOR 後にマスクする）
+  - 上位の FC を添字に反映する。T ≥ N でも異なる VPN は衝突し得る。例えば T = 8 では VPN `0xe0002` と `0xf0000` がともに 6 を選ぶ。ヒット率は容量から保証しない。
 - **アクセス権限剥奪（Revoke）時の TLB 即時無効化 (`GOTCHA-VMMIO-03`)**: {GOTCHA-VMMIO-03} <!-- definition: {GOTCHA-VMMIO-03} -->
   - **設計理由と不変条件**: 共有メモリの送信や権限剥奪トランザクションにおいて、所有者 ID を `FB_TASK_ID_FLIGHT` へ変更する際は、該当 VPN に対応する TLB エントリを直ちに無効化する。TLB 無効化を怠ると、古いタスクからデータが読み書き可能となり、所有権移譲プロトコルの安全性（ゼロコピー手渡しと二重所有防止）が破壊されるためである。
 - **キャッシュ更新 & 押し出し (Eviction & Refill)**:

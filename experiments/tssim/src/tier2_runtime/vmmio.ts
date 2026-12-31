@@ -1,6 +1,6 @@
 import type { BufferDirection, HalBufferPhase } from "./hal.ts";
 import assert from "node:assert/strict";
-import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio } from "../tier1_core/config.ts";
+import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio, tlbEntriesFor } from "../tier1_core/config.ts";
 import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
 
@@ -332,6 +332,7 @@ export class VmmioMappings {
   vdmaHandler?: VdmaHandler;
   readonly ptes: MutableFlatMapStorage<number>;
   readonly pteView: ReadOnlyFlatMapView<number>;
+  // Split representation of the same slot: tag here, private word and binding in BindingTables.
   readonly tlbVpns: Int32Array;
   readonly tlbMask: number;
   readonly maxShmHandles: number;
@@ -340,13 +341,13 @@ export class VmmioMappings {
   tlbHits = 0;
   tlbMisses = 0;
 
-  constructor(maxPtes = planVmmio(DEFAULT_SYSTEM_CONFIG).ptes, tlbSize = DEFAULT_SYSTEM_CONFIG.vmmioTlbEntries,
+  constructor(maxPtes = planVmmio(DEFAULT_SYSTEM_CONFIG).ptes,
     maxShmHandles = DEFAULT_SYSTEM_CONFIG.maxShmBlocks, maxShmPages = DEFAULT_SYSTEM_CONFIG.maxShmPages,
     ipcr?: RegisterReader, virq?: RegisterReader, source?: SharedMappingSource) {
     this.ipcr = ipcr;
     this.virq = virq;
     assert.equal(!!ipcr, !!virq);
-    assert.ok(tlbSize > 0 && (tlbSize & (tlbSize - 1)) === 0, "TLB entry count must be a power of 2");
+    const tlbSize = tlbEntriesFor(maxPtes);
     this.ptes = new MutableFlatMapStorage<number>(maxPtes);
     this.pteView = this.ptes.view();
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
@@ -371,10 +372,10 @@ export class VmmioSpace {
   private readonly _wasmMemory: LinearMemory;
 
   constructor(memory: LinearMemory, mappings: VmmioMappings);
-  constructor(initialPages: number | LinearMemory, maxPages: number, maxPtes?: number, tlbSize?: number,
+  constructor(initialPages: number | LinearMemory, maxPages: number, maxPtes?: number,
     maxShmHandles?: number, maxShmPages?: number);
   constructor(initialPages: number | LinearMemory, limit: number | VmmioMappings,
-    maxPtes?: number, tlbSize?: number, maxShmHandles?: number, maxShmPages?: number) {
+    maxPtes?: number, maxShmHandles?: number, maxShmPages?: number) {
     if (typeof limit !== "number") {
       assert.ok(initialPages instanceof LinearMemory);
       this._wasmMemory = initialPages;
@@ -382,7 +383,7 @@ export class VmmioSpace {
     } else {
       this._wasmMemory = typeof initialPages === "number"
         ? new LinearMemory(Math.max(0, Math.min(initialPages, limit)), limit) : initialPages;
-      this.#mappings = new VmmioMappings(maxPtes, tlbSize, maxShmHandles, maxShmPages);
+      this.#mappings = new VmmioMappings(maxPtes, maxShmHandles, maxShmPages);
     }
     this.#bindings = bindingsOf(this.#mappings);
   }

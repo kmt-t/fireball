@@ -4,12 +4,31 @@ import {
   foldXorTlbIndex, LinearMemory, ShmVirtualAddressAllocator, VmmioMappings, VmmioSpace,
   VMMIO_IPCR_BASE, VMMIO_PAGE_SIZE, VMMIO_VIRQ_BASE,
 } from "../src/tier2_runtime/vmmio.ts";
+import { tlbEntriesFor, DEFAULT_SYSTEM_CONFIG, planVmmio } from "../src/tier1_core/config.ts";
 import { sharedSource } from "./shm_fixture.ts";
 
 const base = 0xe000_0000;
 const page = VMMIO_PAGE_SIZE;
 const oob = { ok: false, error: "oob_access" };
 const absent = { ok: false, error: "unregistered_page" };
+
+test("TEST-CFG-13: smallest covering TLB power of two including HAL-only and 32 SHM pages", () => {
+  for (let n = 1; n <= 34; n++) {
+    let expected = 1;
+    while (expected < n) expected *= 2;
+    const tables = new VmmioMappings(n);
+    assert.equal(tables.tlbVpns.length, expected);
+    assert.equal(tables.tlbMask, expected - 1);
+    assert.ok(tables.tlbVpns.every(tag => tag === -1));
+  }
+  for (const invalid of [0, -1, 1.5, 2 ** 20 + 1]) assert.throws(() => tlbEntriesFor(invalid));
+  const cfg = DEFAULT_SYSTEM_CONFIG;
+  for (const [blocks, entries] of [[6, 8], [7, 16], [32, 64]] as const) {
+    const plan = planVmmio({ ...cfg, maxShmBlocks: blocks });
+    assert.equal(plan.tlbEntries, entries);
+    assert.equal(plan.tlbBytes, 12 * entries);
+  }
+});
 
 test("TEST-VMMIO-01..03: RAM bounds never fold addresses or disturb a live translation", () => {
   const tables = new VmmioMappings();
@@ -38,7 +57,7 @@ test("TEST-VMMIO-01..03: RAM bounds never fold addresses or disturb a live trans
 test("TEST-VMMIO-10/12..15: static dispatch and undefined FC leave the SHM working set intact", () => {
   const reads: number[] = [];
   const read = (offset: number) => { reads.push(offset); return 0x12345678; };
-  const tables = new VmmioMappings(1, 1, 1, 1, read, read);
+  const tables = new VmmioMappings(1, 1, 1, read, read);
   const mem = new VmmioSpace(new LinearMemory(1, 1), tables);
   assert.ok(mem.mapShared(base, 1, sharedSource(new Uint8Array([7]), () => 7)));
   for (let i = 0; i < 10; i++) {
@@ -63,7 +82,7 @@ test("TEST-VMMIO-10/12..15: static dispatch and undefined FC leave the SHM worki
 });
 
 test("TEST-VMMIO-16: resolve all 32 PTEs then hit all eight hot pages", () => {
-  const mem = new VmmioSpace(1, 1, 32, 32, 32, 32);
+  const mem = new VmmioSpace(1, 1, 32, 32, 32);
   for (let i = 31; i >= 0; i--) {
     assert.ok(mem.mapShared(base + i * page, i + 1, sharedSource(Uint8Array.of(i + 1), () => 7)));
   }
@@ -75,17 +94,21 @@ test("TEST-VMMIO-16: resolve all 32 PTEs then hit all eight hot pages", () => {
 });
 
 test("TEST-VMMIO-18: colliding tags evict one another on A/B/A", () => {
-  const tables = new VmmioMappings(2, 1, 2, 2);
+  const tables = new VmmioMappings(2, 2, 3);
   const mem = new VmmioSpace(new LinearMemory(1, 1), tables);
-  const bytes = new Uint8Array(page * 2);
-  bytes[0] = 13;
-  bytes[page] = 42;
-  assert.ok(mem.mapShared(base, 1, sharedSource(bytes, () => 7)));
-  for (const offset of [0, page, 0]) {
-    assert.deepEqual(mem.loadU8(base + offset, 7), { ok: true, value: bytes[offset] });
+  assert.ok(mem.mapShared(base, 1, sharedSource(Uint8Array.of(13), () => 7)));
+  assert.ok(mem.mapShared(base + 2 * page, 2, sharedSource(Uint8Array.of(42), () => 7)));
+  for (const [offset, value] of [[0, 13], [2 * page, 42], [0, 13]] as const) {
+    assert.deepEqual(mem.loadU8(base + offset, 7), { ok: true, value });
     assert.equal(tables.tlbVpns[0], (base + offset) >>> 12);
   }
   assert.deepEqual([mem.tlbHits, mem.tlbMisses], [0, 3]);
+  mem.unmapShared(2);
+  assert.deepEqual(mem.loadU8(base, 7), { ok: true, value: 13 });
+  assert.deepEqual([mem.tlbHits, mem.tlbMisses], [1, 3]);
+  mem.unmapShared(1);
+  assert.equal(tables.tlbVpns[0], -1);
+  assert.deepEqual(mem.loadU8(base, 7), absent);
 });
 
 test("TEST-CFG-14: fragmentation needs a contiguous pair inside the configured window", () => {
@@ -99,7 +122,7 @@ test("TEST-CFG-14: fragmentation needs a contiguous pair inside the configured w
 });
 
 test("TEST-VMMIO-20..23/27: revoke and reallocate all three pages of one unaligned extent", () => {
-  const tables = new VmmioMappings(3, 8, 1, 3);
+  const tables = new VmmioMappings(3, 1, 3);
   const mem = new VmmioSpace(new LinearMemory(1, 1), tables);
   const bytes = new Uint8Array(3 + 8292 + 1).fill(0xab);
   const source = sharedSource(bytes.subarray(3, -1), () => 7);

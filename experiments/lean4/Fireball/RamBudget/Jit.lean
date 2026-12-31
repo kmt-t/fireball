@@ -68,10 +68,14 @@ theorem reference_sizes : slots reference = 72 ∧ cache reference = 8192 ∧
     known reference = 8291 := by decide
 
 /-- The simulator's core subtotal is distinct from the native example. -/
+def simulatorCore := 18464 + translationBytes 1024 4 1
+
+theorem simulator_core : simulatorCore = 18608 := by decide
+
 theorem simulator_budget (extra : Nat) (d : Costs) :
-    peak (18512 + extra) (some (reference, d)) ≤ 32768 ↔
-      extra + 72 * d.descriptor + d.management + d.workspace ≤ 5965 := by
-  simp only [peak, resident, reference_sizes.1, reference_sizes.2.2]
+    peak (simulatorCore + extra) (some (reference, d)) ≤ 32768 ↔
+      extra + 72 * d.descriptor + d.management + d.workspace ≤ 5869 := by
+  simp only [simulator_core, peak, resident, reference_sizes.1, reference_sizes.2.2]
   omega
 
 theorem native_example_shortfall (d : Costs) :

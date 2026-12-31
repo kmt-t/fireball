@@ -162,10 +162,10 @@ theorem minimal_example :
 theorem standard_residual (x d m u t : Nat) :
     let l := plan .standard
     let costs : Costs := ⟨d, m, Workspace.bytes l.output 0 0 u t⟩
-    ram .standard 22608 x
+    ram .standard (simulatorCore + 4096) x
       (resident l.layout costs + costs.workspace) true = .within ↔
-      x + 72 * d + m + u + t ≤ 24909 := by
-  simp [within_iff, limits, stackBytes, plan, resident, reference_sizes.1,
+      x + 72 * d + m + u + t ≤ 24813 := by
+  simp [simulator_core, within_iff, limits, stackBytes, plan, resident, reference_sizes.1,
     reference_sizes.2.2, Workspace.bytes]
   omega
 

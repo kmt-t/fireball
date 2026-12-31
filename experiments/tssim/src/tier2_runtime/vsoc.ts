@@ -111,7 +111,7 @@ export class VsocRuntime {
       config.virqCategoryCount,
       config.virqMaxSources,
     );
-    this.#mappings = new VmmioMappings(planVmmio(config).ptes, config.vmmioTlbEntries,
+    this.#mappings = new VmmioMappings(planVmmio(config).ptes,
       config.maxShmBlocks, config.maxShmPages, offset => this.readIpcr(offset), offset => this.virq.readRegister(offset), source);
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
     this.#metadata = metadata;

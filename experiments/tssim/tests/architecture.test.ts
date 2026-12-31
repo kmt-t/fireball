@@ -109,7 +109,7 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     428 + // SHM offsets, nine nodes and four binding indices (RamBudget.offset_budget)
     Math.ceil(cfg.maxLoanIds / 32) * 4 + 4 + // shared bitmap and aligned scan position
     3 * 4 + 8 * (8 + 2) + // default task/device/poll bitmaps and eight timer slots
-    cfg.maxGuestVms * planVmmio(cfg).pteBytes +
+    cfg.maxGuestVms * (planVmmio(cfg).pteBytes + 8 * 12) +
     cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
     cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
     cfg.maxGuestVms * (128 + 8 + 132) + // 32 one-word frames, stack overhead, 33 correlation IDs
@@ -129,17 +129,17 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
   const core = estimateRam(cfg);
   assert.equal(core.staticBytes, nonJitStaticBytes);
   assert.equal(estimateRam({ ...cfg, logBufferSize: 1024 }).staticBytes, nonJitStaticBytes + 512);
-  assert.equal(core.accountedBytes, 18512);
+  assert.equal(core.accountedBytes, 18608);
   assert.equal(core.jit, undefined);
   assert.equal(core.status, "incomplete");
-  assert.equal(estimateRam(cfg, { coreExtraBytes: 14256 }).status, "within");
+  assert.equal(estimateRam(cfg, { coreExtraBytes: 14160 }).status, "within");
 
   const active = { ...cfg, features: { ...cfg.features, enableJit: true } };
   const partial = estimateRam(active);
   assert.equal(partial.jit?.slots, 72);
   assert.equal(partial.jit?.inboundBytes, 99);
-  assert.equal(partial.accountedBytes, 28339);
-  assert.equal(partial.remainingBytes, 4429);
+  assert.equal(partial.accountedBytes, 28435);
+  assert.equal(partial.remainingBytes, 4333);
   assert.equal(partial.status, "incomplete");
   // Synthetic dimensions exercise the inequality independently of the target ABI.
   const { wasmWorkspace } = await import("../src/tier3_plugins/jit/jit_compiler.ts");
@@ -148,14 +148,14 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     ...wasmWorkspace(requireJitConfig(active), 128, 256) };
   assert.equal(jit.workspaceBytes, 1920);
   assert.throws(() => estimateRam(active, { jit: { ...jit, workspaceBytes: 1535 } }), /combined output/);
-  assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14256 }).status, "within");
+  assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14160 }).status, "within");
   assert.equal(estimateRam(active, { jit }).status, "incomplete");
-  assert.equal(estimateRam(active, { coreExtraBytes: 4430 }).status, "over");
-  const exact = estimateRam(active, { jit, coreExtraBytes: 3369 });
+  assert.equal(estimateRam(active, { coreExtraBytes: 4334 }).status, "over");
+  const exact = estimateRam(active, { jit, coreExtraBytes: 3273 });
   assert.equal(exact.jit?.residentBytes, 8967);
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
-  const over = estimateRam(active, { jit, coreExtraBytes: 3370 });
+  const over = estimateRam(active, { jit, coreExtraBytes: 3274 });
   assert.equal(over.remainingBytes, -1);
   assert.equal(over.status, "over");
   for (const descriptorBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
@@ -177,8 +177,8 @@ test("TEST-CFG-22: Minimal keeps the 32 KiB gate and separates simulator and tar
     [1024, 3, 1024, 4096]);
   assert.deepEqual([cfg.jitMaxBodyBytes, cfg.maxTraceInstructions, cfg.jitHotThreshold], [512, 32, 2]);
   const partial = estimateRam(cfg);
-  assert.equal(partial.staticBytes, 16464);
-  assert.equal(partial.accountedBytes, 29291);
+  assert.equal(partial.staticBytes, 16560);
+  assert.equal(partial.accountedBytes, 29387);
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.jit?.slots, 12);
   assert.equal(partial.jit?.inboundBytes, 27);

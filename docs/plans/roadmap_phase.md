@@ -8,5 +8,7 @@ TypeScript 参照実装 `experiments/tssim`（`wasm32` 仮想機械語評価・�
 
 ## 次の段階
 
+ゲスト向け SDK とポーティングガイドは Phase 2 で参照実装を使って整備し、Phase 3 で本番コアと対象ボードに適用する。作業範囲と確認方法は [backlog_list.md](docs/plans/backlog_list.md) に示す。
+
 - **Phase 2（`tssim` 残ギャップ解消とテスト/仕様精査）**: 残る複雑度超過関数の分割、引数付き終端 `call`・`entryStackWords > 0` ブロック・vIRQ 階層配送等の整合、`docs/qa/` と設計書の陳腐化記述整理を完了する。
 - **Phase 3（最小本番 C23/C++23 コア実装と検証）**: `tssim` 完了を前提条件として、COOS・IPC・メモリ・vSoC・ローダ・vMMIO・インタープリタ/RPN を `inc/`・`src/`・`tests/` へ実装し、実機（STM32C562 / Renode）および Core Spec ワークロードで検証する。JIT は後続拡張として扱う。

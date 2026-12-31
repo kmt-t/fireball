@@ -19,6 +19,8 @@
 | ラウンド2 | [grounding-review.md](experiments/lean4/grounding-review.md) を基に、要求・仕様・定理・テストの対応を照合する。 | Interpreter の Python 概念コード 3 ファイルは Tier 2 で扱う |
 | mruby/c 共通リファレンス | [README.md](experiments/tssim/benchmarks/mrubyc/README.md) の共通入力と計測条件に沿って Fireball の ROM 予算と関数上限を確認する。 | WAMR との比較、物理 RAM ピークの計測を別途扱う |
 | `tssim` 任意拡張 | 入口 `entryStackWords > 0` のプレフィックス消費（相対深さ `< 0`）JIT 化、可変グローバルのモジュール間インポート共有、および `docs/qa/` の残る `wasmtime` 差分記述の整理判断 | 必要時対応（現状は Interpreter へ委譲／対象外） |
+| C/C++ ゲスト向け SDK | [libfireball.md](docs/components/tier3_platform/libfireball.md) と [interface_wit.md](docs/components/tier3_platform/interface_wit.md) に沿って公開ヘッダ、ライブラリ、wasm32 のビルド設定、サンプルを配布単位にまとめる。配布物と指定ツールチェーンだけで標準入出力と [virq.h](inc/fireball/virq.h) を使うゲストをビルドし、登録・配送・解除を確認する。 | 未着手。Phase 2 で `tssim`、Phase 3 で同じゲストを本番コアで検証 |
+| ポーティングガイド | ゲスト開発者向けに、既存 C/C++ アプリの依存 API の確認、SDK でのビルド、ロード、動作確認を示す。ボード移植者向けに [platform_driver.md](docs/components/tier3_platform/platform_driver.md) を参照し、起動、時計、割り込み、HAL、リンカ配置、RAM・ROM 使用量の確認を扱う。掲載手順で移植例を再現し、入出力と割り込み配送を確認する。 | 未着手。Phase 2 でゲスト編、Phase 3 でボード編を検証 |
 | 最小 C23/C++23 コア（`inc/`・`src/`・`tests/`） | `tssim` 完成後に非 JIT コアを実装し、`tssim` および Core Spec ワークロードと照合する（Clang 21 / CMake 4 / Ninja / WABT 1.0.36 導入済） | Phase 1 完了後（着手保留） |
 
 Lean 4（Mathlib 非依存、`experiments/lean4/`）および 4 領域モデル検査（`experiments/model_checking/`）は `./tools/scripts/check-src.sh -g formal` でゲート済み。検証コマンドと品質ゲートの入口は [`README.md`](tools/README.md) を参照する。

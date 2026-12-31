@@ -38,6 +38,7 @@ graph TD
 
     subgraph External
         ECtx[execution_context]
+        Sink[DebuggerSink]
     end
 
     Sched -- dispatches --> GdbTask
@@ -45,6 +46,7 @@ graph TD
     Sched -- dispatches --> GuestTask
     GdbTask -- drives --> Engine
     Engine -- uses --> RspParser
+    Engine -- reads/writes RSP bytes --> Sink
     Engine -- holds reference --> ECtx
     Engine -- manages --> BP[breakpoint flat_set_view]
 ```
@@ -53,7 +55,7 @@ graph TD
 
 #### デバッガ（Debugger）クラス
 <!-- traceability: {FlatViewNarrowing} {META_NoStdVector} -->
-依存関係（実行コンテキスト、HAL）と内部状態（ブレークポイント、現在状態）をカプセル化する。
+依存関係（実行コンテキスト、`DebuggerSink`）と内部状態（ブレークポイント、現在状態）をカプセル化する。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -213,7 +215,7 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | HAL層から供給されたデバッグコマンドを一つ処理し、実行コンテキストを制御する。 |
+| 機能概要 | `DebuggerSink`から受信したデバッグコマンドを一つ処理し、実行コンテキストを制御する。 |
 | シグネチャ | `poll_commands() -> 結果型` |
 | 戻り値 | 結果型 |
 | 期待する結果 | 正常：保留中のコマンドが処理され、必要に応じて停止/継続が切り替わる。 |

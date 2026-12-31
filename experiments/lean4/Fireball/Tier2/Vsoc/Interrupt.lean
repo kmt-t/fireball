@@ -194,10 +194,12 @@ end VirqSource
 namespace VirqDispatch
 
 inductive Operation where
-  | ipcSend | ipcRecv | sysYield | schedYield | immediate
+  | ipcSend | ipcRecv | ipcReply | sysYield | schedYield | immediate
 
-def maySuspend : Operation → Bool
-  | .ipcSend | .ipcRecv | .sysYield | .schedYield => true
+-- Waits, explicit yields, and IPC replies are forbidden inside vIRQ handlers
+-- so a handler cannot block or reply to an ordinary task's pending IPC_RECV.
+def forbidden : Operation → Bool
+  | .ipcSend | .ipcRecv | .ipcReply | .sysYield | .schedYield => true
   | .immediate => false
 
 -- The callback and its imports borrow the same stack tail. Only an ordinary
@@ -217,11 +219,11 @@ def dispatch (host : GuestCall.Frame → Operation → σ → Result × σ)
   | .imported child _ _ => dispatch host mode op s child
   | .active leaf _ =>
     match mode with
-    | .handler => if maySuspend op then (.trap, s) else host leaf op s
+    | .handler => if forbidden op then (.trap, s) else host leaf op s
     | .guest => host leaf op s
 
 theorem trap_before_host (host : GuestCall.Frame → Operation → σ → Result × σ)
-    (chain : GuestCall.Chain) (op : Operation) (s : σ) (blocked : maySuspend op = true) :
+    (chain : GuestCall.Chain) (op : Operation) (s : σ) (blocked : forbidden op = true) :
     dispatch host .handler op s chain = (.trap, s) := by
   induction chain with
   | active => simp [dispatch, blocked]
@@ -229,7 +231,7 @@ theorem trap_before_host (host : GuestCall.Frame → Operation → σ → Result
 
 theorem ordinary_dispatch (host : GuestCall.Frame → Operation → σ → Result × σ)
     (chain : GuestCall.Chain) (op : Operation) (s : σ) (mode : Mode)
-    (allowed : mode = .guest ∨ maySuspend op = false) :
+    (allowed : mode = .guest ∨ forbidden op = false) :
     dispatch host mode op s chain = host (GuestCall.flatten chain).1 op s := by
   induction chain with
   | active =>

@@ -246,7 +246,7 @@ flowchart TD
 | ステージ | 処理 | 複雑度 | 制約 |
 | :--- | :--- | :--- | :--- |
 | **Stage 1: URI Lookup** | `fireball::flat_map_view` による二分探索 | O(log N) | N = サービス数（通常 ≤ 16）。動的確保なし。 |
-| **Stage 2: Access Control** | TCB から取得した送信元ロールと対象デバイス種別のマトリックス参照 `role_matrix[tcb_role][target_role]` | O(1) | 事前計算済みの2次元配列による静的検査。引数による自己申告ロールは完全排除（偽装防止）。 |
+| **Stage 2: Access Control** | TCB から取得した送信元ロールと宛先ロール（`target_role`）のマトリックス参照 `role_matrix[tcb_role][target_role]` | O(1) | 事前計算済みの2次元配列による静的検査。引数による自己申告ロールは完全排除（偽装防止）。 |
 | **Stage 3: Channel Grant** | `service_handle` に対応する宛先専用 CSP チャネルオブジェクトを返却 | O(1) | RBACはロールの組、宛先インスタンスはURIのサービスハンドルで確定する。送信側はこれを保持して直接 `send(channel, msg)` を実行。 |
 
 #### ロール間通信許可マトリクス (FB_CONF_ROUTER_ROLE_MATRIX)

@@ -97,7 +97,7 @@ vSoC全体の可変な実行時状態を保持する構造体。
 
 #### vSoCランタイム環境
 <!-- traceability: {ContextPointerRegister} {EnvironmentPointer} {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} -->
-vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は論理項目の概念名であり、独立した物理構造体や固定オフセットは定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} 全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（`{ExecutionContext_Layout}`）を、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)（`{PositionIndependentCode}`）を正本とする。境界では`ctx`、`ip*`、`sp*`を渡し、TOS値を重複して渡さない（`{VsocRuntime_Layout}`）。
+vSoCは実行コンテキストとモジュール実行情報を組み合わせてゲスト環境を提供する。`vsoc_runtime` は論理項目の概念名であり、独立した物理構造体や固定オフセットは定義しない。 <!-- definition: {VsocRuntime_Layout} --> {VsocRuntime_Layout} 全体サイズとフィールド配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（`{ExecutionContext_Layout}`）を、物理配置は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)（`{PositionIndependentCode}`）を正本とする。境界では`ctx`、`ip*`、`sp*`、`rel*`を渡し、TOS値を重複して渡さない（`{VsocRuntime_Layout}`）。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
@@ -143,7 +143,7 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
   ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時にJIT キャッシュを無効化（3-Bank Flush）し、データバンプアロケータとJITコードアロケータのアリーナを $O(1)$ で一括リセットして返還する。
   個別の `free()` や複雑なデストラクタ走査は一切行わない。これにより動的メモリ断片化や他モジュールからのダングリング参照を原理的に根絶する。
 - **CPS 継続と3論理引数契約 (`{CPS_3Args}`)**:
-  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
+  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
 #### ランタイム生成と破棄のライフサイクル（責務シーケンス図）
 <!-- traceability: {OneRuntimeOneGuest} {Runtime_BumpAllocator} {META_FaultIsolation} -->
 COOS Scheduler、vSoC Engine、Platform MemoryManager、WASM Loader、WASM Module 間の生成・ストレージ確保と、$O(1)$ 一括解放手順を示す。
@@ -297,7 +297,7 @@ stateDiagram-v2
 | CoosYield → Executing | [task scheduled] | COOSが停止中のゲストタスクを再選択した | 保存済みの継続状態から同じ呼出しを再開する | Executing |
 | Executing → Debugging | breakpoint [debugger] | 構成済みdebug境界 | デバッガコマンド待ち | Debugging |
 | Debugging → Executing | resume() | 再開要求 | `Interpreter + Debugger` 構成の同じInterpreter経路で保存PCから再開 | Executing |
-| (any) → Error | trap() | ページフォルト / 不正オプコード | トラップハンドラ実行 | Error |
+| (any) → Error | trap() | ページフォルト / 不正オペコード | トラップハンドラ実行 | Error |
 | Error → Loading | prepare(module) | 初回ロード失敗で実行実体が未公開 | 新しい候補を検証する | Loading |
 | Error → Error | 実行要求・追加ロード | 公開済みの実行実体がトラップ中 | 実行実体と最初の障害原因を保持する | Error |
 | Error → Ready | recover() | 公開済みの実行実体がトラップ中かつ安全点にある | 当該ランタイムの実行コンテキストをリセットする | Ready |
@@ -410,14 +410,8 @@ sequenceDiagram
 
 #### WASM `memory.copy`の端点別実行
 <!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
-ゲストはvDMAの転送完了とCPU可視性を確認した後にだけ成功復帰する。
-ランタイム内部の転送は、転送対象と操作に応じて同期または非同期で実行する。
-同期転送は、完了とCPU可視性の確認後に直接復帰する。
-非同期転送は、既存のCOOS待機と完了通知の経路を使う。
-FC=13/14/15はvDMAへの委譲条件であり、内部の完了方式は転送実体と操作から決まる。
-ゲストから見た同期性は、CPUのbusy waitを要求しない。
-外部デバイスの応答について、無条件の有限完了を保証しない。
-タイムアウトだけを根拠に転送停止やバッファ再利用を認めない。
+ゲストはvDMAの同期転送完了を確認した後に復帰する。
+FC=13/14/15はvDMAへの委譲条件であり、非同期のハードウェアDMA転送はHAL／WASI側で扱うため、vDMAはCOOS待機を伴う非同期転送を持たない。
 
 ```mermaid
 sequenceDiagram
@@ -426,7 +420,6 @@ sequenceDiagram
     participant R as vSoC Runtime
     participant M as Guest linear memory
     participant D as vDMA
-    participant C as COOS
 
     I->>R: memory.copy(dst, src, len)
     R->>R: validate complete endpoint ranges and permissions
@@ -436,17 +429,14 @@ sequenceDiagram
         R->>M: CPU memmove copy
         R-->>I: completed
     else includes vMMIO FC=13/14/15
-        R->>D: prepare visibility and start transfer
-        alt 転送対象・操作に応じた同期転送
-            D-->>R: 転送完了
-        else 転送対象・操作に応じた非同期転送
-            D-->>R: 開始受理、完了待ち
-            R->>C: wait for completion event
-            D-->>C: completion notification
-            C-->>R: resume runtime
+        R->>D: validate and execute synchronous transfer
+        alt transfer failed
+            D-->>R: transfer error
+            R-->>I: WASM memory trap
+        else transfer succeeded
+            D-->>R: completed
+            R-->>I: completed
         end
-        R->>R: confirm completion and CPU visibility
-        R-->>I: completed
     end
     Note over I,R: Guest continues only after successful completion
 ```

@@ -61,7 +61,7 @@ flowchart TD
     Pipeline --> Engine
     NativeCompiler -->|decode and select operation stencils| Engine
     Engine -->|link native stencil body and constant pool| Cache
-    Pipeline -->|register entry| Runtime
+    Runtime -->|compile request / take entry| Pipeline
 ```
 
 ### 3.3 コンパイル対象と命令 lower 規則

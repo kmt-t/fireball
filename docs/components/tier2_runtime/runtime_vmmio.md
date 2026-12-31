@@ -26,32 +26,13 @@ vDMA では両端の最終バイトまでの範囲と操作権限・所有権を
 
 [Access.lean](experiments/lean4/Fireball/Foundation/Access.lean) の `authenticated`、`non_amplification`、`revoked` は、一つの資源の生存期間と操作範囲を固定して、主体の一致、生成者から各貸与を経た許可、途中の失効による拒否を示す。発行記録の真正性、実行主体の取得、失効とキャッシュ無効化の同期は実装で確認する。貸与列の実行時保持は要求しない。PASSTHROUGH の実行経路は [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-33 で照合する。
 
-ホストとゲストの境界を越え、vMMIO アドレス空間（Bit 31 == 1、Stage 2 / 3）を経由するアクセスは、この層が仲介する。ゲスト専用 RAM（Stage 1: Bit 31 == 0）は vMMIO の管理対象外である。ゲスト専用 RAM には、境界検査だけで完結する高速バイパス経路を設ける。詳細は後述する。
+vMMIO アドレス空間（Bit 31 == 1、Stage 2 / 3）を経由するアクセスは本層が仲介し、ゲスト専用 RAM（Stage 1、Bit 31 == 0、FC=0..7）は PTE や TLB を介さない高速バイパス経路（`{FastAddressCheck}`）とする。 <!-- definition: {FastAddressCheck} --> WASM ゲストのリニアメモリは `FB_CONF_WASM_PAGE_SIZE` 単位の論理空間であり、Stage 1 の `guest_ram_size` はシミュレータのゲストアドレス窓に対する比較境界（2 の冪制約なし）を表す。リニアメモリの物理バック方式と ARMv8-M の容量対応は TBD とし、ホスト/デバイス側の vMMIO 領域は `FB_PAGE_SIZE` 単位で管理する。
 
-WASM ゲストのリニアメモリは標準仕様に従い、`FB_CONF_WASM_PAGE_SIZE` 単位で管理する論理空間である。vMMIO Stage 1の`guest_ram_size`はシミュレータのゲストアドレス窓に対する境界判定値であり、WASMリニアメモリのページ数を表さない。リニアメモリの物理バック方式とARMv8-Mの容量対応はTBDとする。境界超過アクセスは即座にトラップする。ホスト/デバイス側のvMMIO領域は `FB_PAGE_SIZE` 単位で管理する。
-
-FC=13,14,15 では、PTE（Page Table Entry）の保存にシステム設計規約に準拠した `FB_CONF_VMMIO_MAX_PTES` 件の静的ソート済み配列と、それを引く `fireball::flat_map_view` を採用する。仮想ページ番号（VPN）から PTE へのマッピングをフラットに保持・管理する。[system_config.md](docs/components/tier1_core/system_config.md) §3.3.4 から容量を導出し、登録前に全ページ分の空きを確認する。上限を超える内部挿入は契約違反として `assert` で停止する。
-
-標準の `std::flat_map` を素のまま用いない理由: C++23 の `std::flat_map` はコンテナアダプタであり、既定の下位コンテナが `std::vector` である。そのままでは動的再確保に伴うレイテンシ揺らぎとメモリ断片化の排除原則に抵触する。本プロジェクトでは表の実体を静的配列から確保し、`fireball::flat_map_view` で引く設計とする。
-
-FlatMap 単体での探索は $O(\log N)$ である。本アーキテクチャでは手前に **ダイレクトマップ方式のソフトウェアTLB（`FB_CONF_VMMIO_TLB_ENTRIES` エントリ、$O(1)$ キャッシュ）**（`{vMMIO_TLB}`）を配置する。 <!-- definition: {vMMIO_TLB} --> JIT 実行やホットな共有メモリ操作のクリティカルパスでは、大半のアクセス（目標 90% 以上）が TLB キャッシュヒット（$O(1)$）で高速解決される。FlatMap 化に伴うテーブル探索の遅延は十分に吸収される。
-
-1. **リニアアドレス空間フィルタ（高速バイパス & 境界チェック）**:
-   32ビットゲストアドレスの最上位ビット（Bit 31）が `0` の場合、そのアドレスは vMMIO 管理対象外として、Stage 1（ゲストRAM）への直接アクセスとして高速バイパス（O(1) 処理）を実行する。
-   - **統一境界チェック**: 比較命令ベースの境界チェックであり、マスクは用いない。1バイト以上のアクセスでは `addr >= guest_ram_size` または `access_size > guest_ram_size - addr` を境界外とする。全アクセス範囲がゲストRAM内に収まる必要がある。`guest_ram_size` に2の冪の制約はない。トラップは必須であり、境界外アドレスのラップアラウンド継続は許容しない。JIT トレース側も同一の比較・トラップ方式を採り、トラップ時はインタープリタへフォールバックする。
-2. **FlatMap PTE 管理**:
-   最上位ビット（Bit 31）が `1` のアドレス空間を vMMIO 領域（`0x8000_0000` – `0xFFFF_FFFF`）とする。
-   - 仮想ページ番号（VPN = `raw >> 12`）をキーとして、FlatMap（`vmmio_ptes`）に PTE を格納する。
-   - 動的 SHM ページや物理パススルーページをフラットに登録・管理できる。
-3. **ダイレクトマップ方式ソフトウェアTLB（ヒット時 O(1)）**:
-   ホットパス高速化のため、一発でインデックスが決まるダイレクトマッピング（ハッシュ方式、`FB_CONF_VMMIO_TLB_ENTRIES` エントリ固定サイズ）を採用する。
-   - 仮想ページ番号（`vpn = raw >> 12`）からハッシュ関数で `tlb_idx`（`0 .. FB_CONF_VMMIO_TLB_ENTRIES - 1`）を算出してTLBに直接アクセスする。エントリ数は2の冪とする。ヒット時は権限チェックを通過した後に即時実行する。
-
-Stage 2 は固定アドレスと操作種別・幅を検査する。Stage 3 は固定スロットの貸与または PTE の権限をアクセスごとに検査する。ゲストRAM（Stage 1）はPTEを経由せず、`FastAddressCheck`（`{FastAddressCheck}`）による境界チェックのみをゲートとする別経路である。 <!-- definition: {FastAddressCheck} --> アクセス特性に応じてセキュリティゲートを以下の3段階に階層化する。
-
-1. **Stage 1 (ゲストRAMバイパス)**: ゲスト専用RAM領域（Bit 31 == 0、FC=0..7）。`addr >= guest_ram_size` による比較ベースの単一の高速境界チェック（FastAddressCheck）を行い、境界外は即座にトラップする。
-2. **Stage 2 (静的vMMIO, FC=12)**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ）。システムコールと vDMA の host call はこのアドレス空間を経由しない。
-3. **Stage 3 (動的vMMIO, FC=13-15)**: HAL DYNAMIC、SHM、PASSTHROUGH は全 20bit VPN をキーに同じ TLB と FlatMap を使う。登録元だけが異なる。変換とアクセス検査では FC 別の経路を持たない。
+1. **Stage 1（ゲスト RAM 高速バイパス、Bit 31 == 0、FC=0..7）**: 1 バイト以上のアクセスでは `addr >= guest_ram_size` または `access_size > guest_ram_size - addr`（マスク折り返し禁止）を境界外として即座にトラップする。JIT トレース側も同一の比較・トラップ方式を採り、トラップ時はインタープリタへフォールバックする。
+2. **Stage 2（静的 vMMIO、FC=12）**: コンパイル時にアドレスが確定するコアデバイス（IPCR、vIRQ）であり、固定アドレスと操作種別・幅を検査する。システムコールと vDMA の host call はこのアドレス空間を経由しない。
+3. **Stage 3（動的 vMMIO、FC=13..15）**: HAL DYNAMIC、SHM、PASSTHROUGH は 20bit VPN（`raw >> 12`）をキーに共通の配列と TLB を使い、登録元のみが異なる（変換とアクセス検査に FC 別の経路を持たない）。
+   - **FlatMap PTE 管理**: `FB_CONF_VMMIO_MAX_PTES` 件の静的ソート済み配列と `fireball::flat_map_view` を用いる（[system_config.md](docs/components/tier1_core/system_config.md) 参照、上限超過の内部挿入は `assert` で停止）。既定の下位コンテナに `std::vector` を取る標準 `std::flat_map` は動的再確保と断片化を招くため使わない。
+   - **ダイレクトマップ型ソフトウェア TLB（`{vMMIO_TLB}`）**: <!-- definition: {vMMIO_TLB} --> `FB_CONF_VMMIO_TLB_ENTRIES`（2 の冪）固定長配列をハッシュ索引で引き、ヒット時も権限検査を通して実行する（目標ヒット率 90% 以上）。
 
 Stage 3 のロード、ストア、バルク転送、vDMA は各端点を 1 仮想ページ内に収める。ページを越える単一要求は自動分割せず、全体を物理アクセス前に `OUT_OF_BOUNDS` で拒否する。複数ページのブロックにはページごとにアクセスできる。最終ページ内の物理末尾を越える部分は下記のパディング規則に従う。
 

@@ -448,7 +448,7 @@ function dispatchWasi(
 }
 
 function forbiddenVirqWait(): HostCallResult {
-  return { kind: "trap", message: "vIRQ handler cannot wait or yield" };
+  return { kind: "trap", message: "vIRQ handler cannot wait, yield, or reply" };
 }
 
 export function cooperativeYield(onYield?: () => void, caller?: ExecutionContext): HostCallResult {
@@ -472,8 +472,8 @@ export function createFireballCallDispatcher(
     const a2 = syscallWord(args[3]);
     const a3 = syscallWord(args[4]);
     if (op === SYS_YIELD) return cooperativeYield(deps.onYield, caller);
-    // IPC may transfer ownership even before the first suspension.
-    if (caller?.inVirqHandler && (op === IPC_SEND || op === IPC_RECV)) return forbiddenVirqWait();
+    // IPC waits and replies (which could interfere with an interrupted task's pending IPC_RECV) are forbidden in vIRQ handlers.
+    if (caller?.inVirqHandler && (op === IPC_SEND || op === IPC_RECV || op === IPC_REPLY)) return forbiddenVirqWait();
     if (op === SYS_HALT || op === SYS_RESET) return dispatchGuestExit(op, callerTaskId, deps);
     if (op >= MMIO_READ32 && op <= MMIO_BULK_WRITE) {
       return dispatchMmio(op, a0, a1, a2, memory, callerTaskId);

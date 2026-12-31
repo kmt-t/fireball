@@ -65,15 +65,15 @@ graph TD
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
-| `local.get` | なし（RPN 有効時）／`packed_slot` 先頭（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: 語位置の後続 1 B または 2 B | `has_rpn`・形式分岐なし |
+| `local.get` | なし（RPN 有効時）／`packed_slot` 先頭（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: 語位置の後続 1 B または 2 B | 形式分岐なし |
 | `local.get`（局所積和の先頭） | なし | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 8 B。FAST 浮動小数点積和はプレーン時も同じ | 先頭が `0x46..0x57` で非融合の `packed_slot` と区別できる |
 | `local.set` | `packed_slot` 先頭 | 語位置の後続 1 B または 2 B | 非融合時は構成ごとに固定 |
 | `local.tee` | `packed_slot` 先頭 | 語位置の後続 1 B または 2 B | 非融合時は構成ごとに固定 |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `packed_slot` 先頭 | グローバル番号の後続 1 B または 2 B | 構成ごとに固定 |
 | `i32.const` | プレーンは短形式のタグ付き即値または元命令幅 | 短形式は後続なし、長形式はリトルエンディアンの i32。RPN はインライン要素列（単独は `[PUSH_I8/I32, END_STACK, width]`） | プレーンは 1 B または 5 B |
-| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
-| `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
+| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | — |
+| `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | — |
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（オフセットはゼロ専用・u8・u32。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
 | `br` / `br_if` | なし | `u16 target_block_index`, `u8 result_words` | 固定 3B（関数ラベルは `0xFFFF`） |
 | `br_table` | `label_count` | `u8 result_words`, `u16 target_block_index[label_count + 1]` | 件数は通常枝のみ。第 i 番号は `rel + 2 + 2 × i`（0 起算）、末尾は default。関数ラベルは `0xFFFF` |
@@ -81,7 +81,7 @@ graph TD
 | `call_indirect` | なし | `type_index` | 型数上限から決めた 1 B または 2 B。復帰先は呼出し元ブロックの `next_block_index` |
 | `0xFC` 飽和変換（RPN 有効、式先頭） | `0x31 + subopcode`（0〜7） | 後続の式要素 | 先頭 1 B は RPN 要素そのもの。終端の `code_bytes` で元の PC を進める |
 | `0xFC` 通常命令 | `instruction_width` | `u8 subopcode` | RPN 無効時の飽和変換と、両モードの `memory.copy`/`memory.fill`（10/11）は固定 2 B |
-| 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x80 + (op − 0x45), (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | `has_rpn` 廃止 |
+| 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x80 + (op − 0x45), (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | — |
 | `block` / `loop` | `instruction_width` | なし | 固定 1B |
 | `if` | なし | `u16 else_block_index` | 固定 2B。真側は `next_block_index`、偽側は `else` 直後（省略時は `end` 直後）のブロック |
 | `else` / `end` / `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |

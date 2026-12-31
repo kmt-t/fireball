@@ -27,23 +27,22 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-10 | `MMIO_READ32`成功とerrno値との衝突回避 | 許可アドレスに値`WasiErrno.FAULT`が存在し、有効な`value_out_ptr`がある | `fireball_call(0x10, addr, value_out_ptr, ...)` | raw returnは`SUCCESS`で、`value_out_ptr`から値`21`を読める | runtime_syscall.md (MMIO) |
 | TEST-SYS-11 | `MMIO_READ32`境界外または出力範囲外 | MMIOアドレスまたは4バイトの`value_out_ptr`が範囲外 | 同上 | `FAULT`相当を返し、出力範囲外には書き込まない | `{META_RestrictedPhysicalAccess}` |
-| TEST-SYS-12 | `MMIO_WRITE32`成功/権限拒否 | 書き込み許可/不許可の2ケース | `fireball_call(0x11, addr, value,...)` | 許可時`0`、不許可時`ERR_ACCESS_DENIED`相当 | runtime_syscall.md (MMIO) |
+| TEST-SYS-12 | `MMIO_WRITE32`成功/権限拒否 | 書き込み許可/不許可の2ケース | `fireball_call(0x11, addr, value,...)` | 許可時`0`、不許可時`ACCES`相当 | runtime_syscall.md (MMIO) |
 | TEST-SYS-13 | `MMIO_READ8`/`MMIO_WRITE8` | 同上をバイト単位で | 同様の手順 | 同様の結果（幅8bit） | runtime_syscall.md (MMIO) |
-| TEST-SYS-14 | `MMIO_BULK_READ`/`WRITE`のサイズ不正 | `byte_count`が不正（範囲外・0等） | 呼び出す | `ERR_INVALID_SIZE`相当を返す | runtime_syscall.md (MMIO) |
-| TEST-SYS-15 | `MMIO_BULK_READ`のゲスト書き込み先境界チェック | `dest_offset`がゲストメモリ範囲外 | 呼び出す | `ERR_OUT_OF_BOUNDS`相当を返し、ゲストメモリ外への書き込みが発生しない | fb_offset_t |
+| TEST-SYS-14 | `MMIO_BULK_READ`/`WRITE`のバルク非対応・サイズ不正 | バルク未対応の端点または不正な`byte_count` | 呼び出す | 未対応時は`ACCES`、範囲・境界不正時は`FAULT`等のWASI errnoを返す | runtime_syscall.md (MMIO) |
+| TEST-SYS-15 | `MMIO_BULK_READ`のゲスト書き込み先境界チェック | `dest_offset`がゲストメモリ範囲外 | 呼び出す | `FAULT`を返し、ゲストメモリ外への書き込みが発生しない | fb_offset_t |
 | TEST-SYS-16 | 廃止済み旧ID `0x16`の未定義NOSYS復帰 | - | `fireball_call(0x16, pin, value, ...)` | 旧`TRIGGER_SET_PIN`（`0x16`）は廃止済みであり、GPIOはvMMIO直接ストアとIPC（`fireball://hal/gpio/0`）の両対応とする。未定義IDとして`{UndefinedSyscallNoSys}`の規定通り`WasiErrno.NOSYS`(52)を返す（クラッシュ・パニックしない） | runtime_syscall.md (MMIO), {UndefinedSyscallNoSys} |
 
 ### 専用 vDMA host call
 <!-- traceability: {vDMA} {OwnershipTransfer} -->
 
-転送方向、全範囲検査、権限、物理alias、内部の完了方式は、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)のvDMA設計へ対応付ける。
+転送方向、全範囲検査、権限、物理aliasは、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)の同期vDMA設計へ対応付ける。
 本節は専用importの結果契約と、各実行が通る入口を明示する。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-20 | `fireball:host/vdma.start` 成功 | `source`/`destination`が共に許可アドレス | 実guestの専用importでL/D/S/Pの全16方向へ転送する。内部memory.copyの16方向と独立に実行する | 専用importは`0`を返し、memory.copyはtrapなく完了する。guestの直後loadと実バック領域が転送値を返す。転送範囲外を保存する。既存syscall試験でvDMA制御ページの未登録も確認する | runtime_syscall.md, runtime_vmmio.md, TEST-VSOC-67 |
 | TEST-SYS-21 | 非所有者によるSHMのvDMA転送拒否 | 所有者Aの実SHMをマップする。TLB未充填とAのアクセス後の2条件を使う | Bの実タスクコンテキストで、guestの専用importから元と先を別々にSHMへ指定する。その後Aから同じ範囲へ転送する。既存の直接ハンドラ試験も保持する | Bの呼出しは非0のWASI errnoを返す。SHM実体、物理バック領域、ゲストRAM、所有者とマッピング範囲は不変である。Aの転送は指定byte列を書き、隣接範囲を保存する。拒否時の個別errno値は本契約で規定しない | runtime_vmmio.md {OwnershipTransfer}, TEST-VSOC-68 |
-| TEST-SYS-22 | 非同期vDMAの内部完了通知 | 専用host callの転送対象と操作が非同期完了を伴う | 転送の保留中と完了通知後の状態を確認する | 保留中はゲストへ成功復帰せず、既存COOS完了通知で再開した後に完了とCPU可視性を確認する | runtime_vsoc.md、TEST-VSOC-62 |
 
 ### 専用 vIRQ host call
 <!-- traceability: {GLOBAL_InterruptWakeup} -->
@@ -176,7 +175,7 @@ TEST-SYS-90 と TEST-SYS-92 は [syscall.test.ts](experiments/tssim/tests/syscal
 | 対象 | 条件と期待結果 | TS の観測と対照 |
 |---|---|---|
 | TEST-SYS-03 | 管理側の終了手続き中に起動手順のあるゲストが RESET を要求すると `BUSY` で復帰する | `TEST-SYS-03: shutdown rejects` でゲストが返却値 10 を RAM に保存し後続の 42 を書く。受理後に終了要求が届く場合はどちらも書かない。両方で起動回数は 1 |
-| TEST-SYS-11〜15・92 | 8 bit 読出しの 4 byte 出力先、バルク読出しの RAM 宛先、バルク書込みの RAM 転送元の範囲外は `FAULT`。許可外の 8 bit 書込みは `ERR_ACCESS_DENIED` 相当で拒否し実体を保存する | RAM の残り 3 B で 4 B の要求を拒否し、残り 4 B で再試行。拒否時は全 RAM と SHM、所有者を保ち、READ8 と WRITE8 の実体操作は各 0 回 |
+| TEST-SYS-11〜15・92 | 8 bit 読出しの 4 byte 出力先、バルク読出しの RAM 宛先、バルク書込みの RAM 転送元の範囲外は `FAULT`。許可外の 8 bit 書込みは `ACCES` 相当で拒否し実体を保存する | RAM の残り 3 B で 4 B の要求を拒否し、残り 4 B で再試行。拒否時は全 RAM と SHM、所有者を保ち、READ8 と WRITE8 の実体操作は各 0 回 |
 | TEST-SYS-40・92 | LOOKUP の URI 入力とハンドル出力を片方ずつ範囲外にすると `FAULT` となり、出力とハンドル表を保存する | 入力と出力をそれぞれ 1 B 不足にして名前検索 0 回、全 RAM 保存を確認。正常な URI で同じチャネルのハンドル 4 を取得 |
 | TEST-SYS-46 | RECV のデータ領域と受信長出力を片方ずつ範囲外にすると待受け前に `FAULT` となり、出力と取引を保存する | データと長さ欄をそれぞれ 1 B 不足にして受信処理 0 回。RAM、チャネル、待機状態を保ち、正常な出力先で受信待ちに入る |
 | TEST-SYS-57 | SEND の通常値 2 組が同じ複合キーなら移譲前に `INVAL` で拒否し、応答と貸与を保存する | 有効な RESOURCE と同じ複合キーの通常値 2 組を送信。送信処理 0 回で所有者と応答を保つ。通常値のキーだけを変えると送信できる |
@@ -198,5 +197,4 @@ vDMAのguest結線と外部サービス境界は [`runtime_vsoc_test_spec.md`](d
 - WIT生成バインディングが生成する言語別ラッパーのABI詳細。
 - WASI errnoの完全な数値表（`wasi_snapshot_preview1`標準）とのすべての対応関係の網羅。
 - TEST-SYS-85は乱数バックエンドからゲストへのデータ搬送を検査する。乱数源の暗号学的品質は本テストで検証しない。
-- TEST-SYS-22は外部サービスモックと実guest・Gateway・COOSの境界で検査した。モックが持つ待機アダプタを製品の非同期driver結線の証拠にしない。実装された下位サービスの待機・通知処理も、デバイス境界をモックで置換して検査できる。
 - 専用vIRQの登録保留と有効表の公開は直接検査する。実割り込みとCOOS境界の配送結線は `runtime_vsoc_test_spec.md` 側の責務とする。

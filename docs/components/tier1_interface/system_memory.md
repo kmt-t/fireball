@@ -34,7 +34,7 @@
 - **`jit-cache-region`**: JITキャッシュアロケータの貸与単位（固定長、単一リージョン）。
 
 ### 3.2 依存関係 (Zero-cost DI)
-- `initialize` メソッドにより、管理対象の物理メモリプールの基点アドレスとサイズを受け取る。実装側は `runtime_memory.md` の各アロケータによりこれを具体化する。
+- 実行時初期化 API は持たず、管理対象の物理メモリプールの基点アドレスとサイズは [system_config.md](docs/components/tier1_core/system_config.md) の `FB_CONF_*` 定数で起動時に静的確定する（[system_memory_contract.wit](docs/components/tier1_interface/wit/system_memory_contract.wit)）。具体的なアロケータ実装は本契約を実装する下位層が担う。
 
 ## 4. 動的モデル
 

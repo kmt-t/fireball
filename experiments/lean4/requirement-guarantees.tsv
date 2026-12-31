@@ -48,14 +48,11 @@ DynamicMmap	VMMIO-26	適合維持	空き不足時の割当拒否	仕様	全占�
 DynamicMmap	VMMIO-28	適合維持	実データと余白で許否を分離	仕様	SHM と PASSTHROUGH の端点条件を区別	-
 DynamicMmap	MEM-40	適合維持	返却時に旧写像を失効	仕様	通知前の保持済み変換を確認	-
 vDMA	VSOC-60	共用	リニア間で DMA を発行しない	独立	非重複の8 Bを含む全 RAM 比較、呼出し0回と SHM 正対照。非重複の全サイズ・整列は未確認	TS/WasmFCSubset/WASM-70
-vDMA	VSOC-62	追加候補	完了と CPU 可視化まで再開禁止	仕様	遅延可能な実行先でのみ未完了中の進捗を観測。同期成功から推論しない	-
-vDMA	VSOC-63	追加候補	開始後の失敗を成功にしない	仕様	開始後失敗を返し得る転送先に限定。事前拒否や全量巻戻しとは別	-
 vDMA	VSOC-64	接地維持	転送前の全範囲と拒否時保存	独立	dma_reference の実容量と上限、両入口の全領域	-
 vDMA	VSOC-67	接地維持	成功直後の全転送バイトの可視性	独立	N01〜N32 の2入口×4元×4先。転送前の独立像と guest 読戻し、marker、所有者、PTE を照合。同期限定	-
 vDMA	VSOC-68	適合維持	両方向で権限と所有者を検査	仕様	cold と warm の双方。キャッシュ整合定理の前提を区別	-
 vDMA	VSOC-71	適合維持	不適格な端点は転送開始前に拒否	仕様	DMA、ストア、後続 marker の全抑止	-
 vDMA	VSOC-72	接地維持	再写像後は旧所有者を拒否	独立	独立した所有履歴と再付与後の内容を比較	-
-vDMA	VSOC-73	追加候補	非同期完了を協調境界で配送	仕様	非同期構成のみ。一般の ISR 試験では DMA 完了との結線が未確認	-
 UnifiedAccessModel	MEM-43	適合維持	実行主体から SHM 権限を確定	要求	現在の所有者以外の操作を拒否	-
 UnifiedAccessModel	MEM-35	適合維持	新しい借り手への再発行	仕様	別主体への再利用に限定。部分範囲の再貸与は導けない	-
 UnifiedAccessModel	IPCR-31	適合維持	指定した取引だけに SHM を付与	仕様	競合取引に対する誤付与を検出	-
@@ -103,7 +100,6 @@ PhysicalPassthrough	VMMIO-33	適合維持	貸与取消し後のアクセス遮�
 Asynchronous_Notification	HAL-03	適合維持	ISR 投函とマスク処理	仕様	既存記録の保持と新規投函拒否を区別	-
 Asynchronous_Notification	VSOC-50	適合維持	通知先の登録権限	仕様	入口以外による登録変更を拒否	-
 Asynchronous_Notification	VSOC-76 VSOC-77	適合維持	共有 FIFO の容量と交代時配送	仕様	破棄数、同一ベクタ連続通知、待機先の切替を区別	-
-Asynchronous_Notification	VSOC-73	共用	非同期 I/O 完了の通知	仕様	vDMA の同じ完了履歴を共有。一般 FIFO の通過では代替しない	未確認/vDMA/VSOC-73
 WASI_Implementation	SYS-80	適合維持	書込み引数検査と競合拒否	仕様	不正 vector とスロット占有を分離	-
 WASI_Implementation	SYS-81	適合維持	入力未着時の出力保存	仕様	別名参照する件数欄も保存。貸与前競合は SYS-91	-
 WASI_Implementation	SYS-82	適合維持	close は当該ゲストの fd に限定	仕様	閉鎖後の再操作を含む	-

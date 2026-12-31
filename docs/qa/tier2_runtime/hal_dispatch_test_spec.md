@@ -27,7 +27,7 @@ ADC/PWMの具体的なID・設定項目とGPIOの数値表現はQAローカル�
 | TEST-HAL-11 | `CMD_CLOCK_GET_NOW`の応答契約 | - | 発行し、`response_code`と`ARG_RESULT_LO`/`ARG_RESULT_HI`を読む | `response_code=0`であり、2つのKVを`lo \| (hi << 32)`で復元した値がナノ秒単位のu64になることを確認する | `hal_dispatch.md` 階層型 URI 命名規則 & WASI 0.3p IPC コマンド仕様 |
 | TEST-HAL-12 | `CMD_BUS_TRANSFER_BUFFER`はHALバッファハンドルのみ受理 | ゲストのリニアメモリポインタを渡そうとする | 無効・期限切れ・マッピングされていない`hal-buffer-id`を渡す | 有効なHALバッファとして解決されず、ゲストのリニアメモリを指すポインタを直接渡す経路も存在しない。不正ハンドルはassert対象である | 「ゲストのリニアメモリ上のポインタを直接渡すことはできない」 |
 | TEST-HAL-13 | バス受信コマンドの返却バイト数契約 | 送信側からのデータがある | 受信コマンドを発行する | 実際に転送したバイト数を返す契約であることを確認する | - |
-| TEST-HAL-16 | IPCによるstream-writeのデータ完全性 | Runtimeタスク、専用HALタスク、マップ済み固定バッファが存在する | ハンドル、offset、lengthをIPCで渡し、応答と実stdoutを読み出す | 成功statusが0となり、返却byte数が指定長と一致する。実stdoutが指定sliceの全byteと一致し、重複出力しない。送信元の全固定スロットが不変である | 正本5.2の`CMD_STREAM_WRITE_BUFFER` |
+| TEST-HAL-16 | IPCによるstream-writeのデータ完全性 | Runtimeタスク、専用HALタスク、マップ済み固定バッファが存在する | ハンドル、offset、lengthをIPCで渡し、応答と実stdoutを読み出す | 成功statusが0となり、返却byte数が指定長と一致する。実stdoutが指定sliceの全byteと一致し、重複出力しない。送信元の全固定スロットが不変である | [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の`CMD_STREAM_WRITE_BUFFER` |
 | TEST-HAL-17 | デバイス別のコマンド登録・URI分離 | 各スタブと専用HALタスクがある | capability queryと未登録IDを試す。同じロールのUART/RTTへ別のbyte列を送る | queryが登録内容を返す。未登録IDはassertし、観測記録を変更しない。8台のタスクIDと各URIの出力が独立する | `hal_dispatch.md` |
 | TEST-HAL-18 | 双方向ストリーム・短い転送・境界保護 | UART/RTT/stdout/ADCの入力を供給する | 0byte、末尾の空slice、非0offset、256byteと転送上限を組み合わせる。境界超過とcloseも試す | 指定byteだけを転送する。入力残量、全スロット、返却長、unmapが一致する。無効sliceは入力を消費しない。close後の入力供給はassertする | `hal_dispatch.md` |
 | TEST-HAL-19 | ストリームの操作履歴 | 各試験が独立したスタブ状態を持つ | 1〜3回のbyte列を生成して連続操作する | 各操作後に全出力が入力と一致する。他スロットを保存し、マッピングが残らない | `hal_dispatch.md` |

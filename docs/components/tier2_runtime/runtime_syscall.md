@@ -53,7 +53,7 @@ vMMIOアドレス空間（Stage 2/3）に対しては、どちらのパスも最
 <!-- traceability: {Asynchronous_Notification} -->
 ホストは、COOSの固定長 `interrupt-event` を経由して**仮想割り込み**を通知する。COOSへ制御が戻る境界でvSoCがイベントを受け取り、登録済みのvIRQ階層へ配送する。これは `fireball:host/virq` の同期的な戻り値やWASI `pollable` では表現しない。
 
-vIRQ ハンドラの実行中は、待機し得る `IPC_SEND`・`IPC_RECV` と、明示的な譲渡を行う `SYS_YIELD`・WASI Preview 1 の `sched_yield` を禁止する。引数検査、IPC ルータの呼出し、貸与、出力書込み、スケジューラへの譲渡より先に実行文脈と操作種別を検査し、違反時はホストコールのトラップとする。即時完了できる場合も同じ規則を適用する。errno やハンドラの `REJECT` に変換しない。通常実行での待機と譲渡、および `IPC_LOOKUP`・`IPC_REPLY` の既存の条件は維持する。配送の中断は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) に従う。
+vIRQ ハンドラの実行中は、待機し得る `IPC_SEND`・`IPC_RECV`、進行中の取引へ介入し得る `IPC_REPLY`、および明示的な譲渡を行う `SYS_YIELD`・WASI Preview 1 の `sched_yield` を禁止する。引数検査、IPC ルータの呼出し、貸与、出力書込み、スケジューラへの譲渡より先に実行文脈と操作種別を検査し、違反時はホストコールのトラップとする。即時完了できる場合も同じ規則を適用する。errno やハンドラの `REJECT` に変換しない。通常実行での待機・譲渡・返信、および `IPC_LOOKUP` の既存の条件は維持する。配送の中断は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) に従う。
 
 ##### 4.2.1.1 vIRQ原因源識別子
 <!-- traceability: {Asynchronous_Notification} -->
@@ -186,16 +186,16 @@ Syscall の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.le
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->
-vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と vDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は物理アドレスの許可範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）を適用する。
+vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と vDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は許可アドレス範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）および §5.2.2 の WASI `errno` 戻り値規則を適用する。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `0x10` | `MMIO_READ32` | `addr`, `value_out_ptr` (`fb_offset_t`: ゲスト内4バイト出力領域) | errno | 32bit値をlittle-endianで`value_out_ptr`へ書く |
-| `0x11` | `MMIO_WRITE32` | `addr` (`fb_val_t`: 物理アドレス), `value` (`fb_val_t`: 32bit値) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | 32bit書き込み |
-| `0x12` | `MMIO_READ8` | `addr`, `value_out_ptr` (`fb_offset_t`: ゲスト内4バイト出力領域) | errno | 8bit値をゼロ拡張し、little-endianの`u32`として`value_out_ptr`へ書く |
-| `0x13` | `MMIO_WRITE8` | `addr` (`fb_val_t`: 物理アドレス), `value` (`fb_val_t`: 8bit値) | `0` (エラー時は `ERR_OUT_OF_BOUNDS` または `ERR_ACCESS_DENIED`) | 8bit書き込み |
-| `0x14` | `MMIO_BULK_READ` | `addr` (`fb_val_t`: 物理アドレス), `dest_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク読み出し（ゲストメモリへコピー） |
-| `0x15` | `MMIO_BULK_WRITE` | `addr` (`fb_val_t`: 物理アドレス), `src_offset` (`fb_offset_t`: ゲスト物理ベース相対), `byte_count` (`fb_val_t`: 転送バイト数) | `0` (エラー時は `ERR_OUT_OF_BOUNDS`, `ERR_ACCESS_DENIED` または `ERR_INVALID_SIZE`) | バルク書き込み（ゲストメモリから書込） |
+| `0x10` | `MMIO_READ32` | `addr` (`fb_val_t`: vMMIOアドレス), `value_out_ptr` (`fb_offset_t`: ゲスト内4バイト出力領域) | errno | 32bit値をlittle-endianで`value_out_ptr`へ書く |
+| `0x11` | `MMIO_WRITE32` | `addr` (`fb_val_t`: vMMIOアドレス), `value` (`fb_val_t`: 32bit値) | errno (`0` / `ACCES` / `FAULT` 等) | 32bit書き込み |
+| `0x12` | `MMIO_READ8` | `addr` (`fb_val_t`: vMMIOアドレス), `value_out_ptr` (`fb_offset_t`: ゲスト内4バイト出力領域) | errno | 8bit値をゼロ拡張し、little-endianの`u32`として`value_out_ptr`へ書く |
+| `0x13` | `MMIO_WRITE8` | `addr` (`fb_val_t`: vMMIOアドレス), `value` (`fb_val_t`: 8bit値) | errno (`0` / `ACCES` / `FAULT` 等) | 8bit書き込み |
+| `0x14` | `MMIO_BULK_READ` | `addr` (`fb_val_t`: vMMIOアドレス), `dest_offset` (`fb_offset_t`: ゲストRAM相対), `byte_count` (`fb_val_t`: 転送バイト数) | errno (`0` / `ACCES` / `FAULT` 等) | バルク読み出し（ゲストメモリへ同期コピー） |
+| `0x15` | `MMIO_BULK_WRITE` | `addr` (`fb_val_t`: vMMIOアドレス), `src_offset` (`fb_offset_t`: ゲストRAM相対), `byte_count` (`fb_val_t`: 転送バイト数) | errno (`0` / `ACCES` / `FAULT` 等) | バルク書き込み（ゲストメモリから同期書込） |
 
 #### 5.3.4 専用ホストコール（vIRQ / vDMA）
 <!-- traceability: {vDMA} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
@@ -206,7 +206,7 @@ vIRQとvDMAは汎用 `fireball_call` のID空間には含めない。ゲスト�
 | `fireball:host/virq` | `register` | `node-id`, `function-index` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、入口の関数番号を登録する。実行中のモジュールは Runtime が特定する |
 | `fireball:host/virq` | `register-slot` | `node-id`, `slot` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、登録時に入口の関数番号へ解決する |
 | `fireball:host/virq` | `unregister` | `node-id` | `u32`（WASI errno互換） | 登録と同じ入口検査を行い、解除を次の COOS 協調境界で反映する |
-| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMA転送を開始する。vDMAレジスタへのvMMIO書き込みには変換しない |
+| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMAの同期転送を実行し、完了後に復帰する。vDMAレジスタへのvMMIO書き込みには変換しない |
 
 vIRQのイベント本体は専用host callの呼出し中には配送せず、ISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で処理する。`REG_IRQ_FLAGS` の読み書き、vIRQ固定スロットへのゲストからの直接store、およびWASIのpoll APIへの接続は採用しない。
 
@@ -305,6 +305,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 | **IPC** | `ipc_send` | `0x40` | IPC メッセージ送信 |
 | | `ipc_recv` | `0x41` | IPC メッセージ受信 |
 | | `ipc_lookup` | `0x42` | サービス/デバイス URI 検索 |
+| | `ipc_reply` | `0x43` | 直前の受信メッセージへの返信 |
 | **WASI** | `wasi_fd_write` | `0x80` | ファイルディスクリプタ書き込み |
 | | `wasi_fd_read` | `0x81` | ファイルディスクリプタ読み込み |
 | | `wasi_fd_close` | `0x82` | ファイルディスクリプタ破棄 |

@@ -6,7 +6,7 @@ interface trap {
     /// 同期呼び出し。受理されたIPC送信は返信または取消しの確定後にだけ戻る。
     /// IPC の確定結果は runtime_syscall.md §5.3.5 の共通規則で変換する。
     /// IPC 拒否時は出力を保持し、受信相手の未到達時は結果を返さず待機する。
-    /// vIRQ ハンドラでは IPC_SEND、IPC_RECV、SYS_YIELD を実行前にトラップする。
+    /// vIRQ ハンドラでは IPC_SEND、IPC_RECV、IPC_REPLY、SYS_YIELD、sched_yield を実行前にトラップする（詳細規則は runtime_syscall.md）。
     /// IPC_SEND と IPC_RECV は共有ブロックと同じ 8 バイトの KV 配列を使う。長さはバイト数。
     /// IPC_SEND の arg1 は最大容量の入出力領域、arg2 は要求長、arg3 は応答コードと応答長の u32 2 語。
     /// 取消しでは返還された RESOURCE の値だけを元の位置で更新する。
@@ -42,7 +42,7 @@ interface virq {
 /// 仮想DMA転送ホストコール
 interface vdma {
     /// 両端のバルク対応を長さ 0 でも検査し、未対応なら転送前に拒否する。
-    /// ゲストまたはvMMIO管理下の領域間で転送し、完了とCPU可視性の確認後に成功復帰する
+    /// ゲストまたは vMMIO 管理下の領域間で同期転送し、完了確認後に成功復帰する。
     start: func(source: u32, destination: u32, byte-count: u32) -> u32;
 }
 

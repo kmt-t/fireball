@@ -29,7 +29,7 @@ import {
   EVENT_RECORD_BYTES,
   RuntimeEventRing,
 } from "../src/tier2_runtime/observability.ts";
-import { ERRNO_ACCES, ERRNO_INVAL, ERRNO_SUCCESS, IPC_RECV, IPC_SEND, SYS_YIELD } from "../src/tier2_runtime/syscall.ts";
+import { ERRNO_ACCES, ERRNO_INVAL, ERRNO_SUCCESS, IPC_RECV, IPC_REPLY, IPC_SEND, SYS_YIELD } from "../src/tier2_runtime/syscall.ts";
 import {
   VIRQ_DEVICE_BASE,
   VIRQ_FAULT,
@@ -943,13 +943,14 @@ test("TEST-VSOC-50: only the entry may update vIRQ bindings, even with shared me
   sys.destroy();
 });
 
-test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", t => {
-  for (const op of [IPC_SEND, IPC_RECV, SYS_YIELD, "sched_yield"] as const) {
+test("TEST-VSOC-75: vIRQ forbids IPC waits, replies, and explicit yield before dispatch", t => {
+  for (const op of [IPC_SEND, IPC_RECV, IPC_REPLY, SYS_YIELD, "sched_yield"] as const) {
     for (const imported of [false, true]) {
       const sys = createSystem({ mode: "interpreter" });
       const { vsoc, coos, ipc } = sys;
       const send = t.mock.method(ipc, "sendMessage");
       const receive = t.mock.method(ipc, "receiveMessage");
+      const reply = t.mock.method(ipc, "replyMessage");
       const signature = (n: number) => ({
         params: Array<typeof VALTYPE_I32>(n).fill(VALTYPE_I32), results: [VALTYPE_I32] as const,
       });
@@ -984,12 +985,12 @@ test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", 
       }
       assert.equal(vsoc.deliverFromCoos(coos), 1);
       assert.equal(vsoc.executionTrap?.trapCode, TRAP_HOST);
-      assert.match(vsoc.executionTrap!.reason, /vIRQ handler cannot wait or yield/);
+      assert.match(vsoc.executionTrap!.reason, /vIRQ handler cannot wait, yield, or reply/);
       assert.equal(vsoc.executionTrap!.pc, provider.mod.functions[0]!.startPc + callOffset);
       assert.equal(vsoc.executionTrap!.functionId, 1);
       assert.equal(vsoc.executionTrap!.moduleId, provider.mod.moduleId);
       assert.equal(provider.globals[0], 1);
-      assert.equal(send.mock.callCount() + receive.mock.callCount(), 0);
+      assert.equal(send.mock.callCount() + receive.mock.callCount() + reply.mock.callCount(), 0);
       assert.equal(vsoc.interruptDrops, 0);
       assert.equal(vsoc.resume(), vsoc.executionTrap);
       const pending: number[] = [];

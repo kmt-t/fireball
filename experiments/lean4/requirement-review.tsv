@@ -10,7 +10,7 @@ vMMIO_Isolation	runtime_vmmio	shared_vmmio imported_alias distinct_backings othe
 MemoryBoundaryCheck	interpreter	checkedStore_oob_no_mutation bulk_oob_preserves_state	-	VMMIO-02 VMMIO-03 SYS-92 WASM-72	外部差分	境界直前・超過・加算ラップでのトラップと書込み前後	外部のトラップ有無と正確な PC、先行する成功書込みの保持を別々に判定
 WasmPageAlignment	runtime_memory	guest_page_exact growth_visibility growth_opens_range	-	WASM-46 MEM-06 INTP-100 INT-02	算術	ゲストページ基点を65536倍の式と比較	ゲストのページ数、物理配置、外部写像の粒度を区別。整列だけで全割当経路を充足としない
 DynamicMmap	runtime_memory runtime_vmmio	MappingCapacity.map_ready Stage3.padding	-	CFG-17 VMMIO-26 VMMIO-28 MEM-40	履歴	予約、実効権限、解除後の残存参照と最終ページ余白	再設定・取消し復元時の別割当て保存と、余白の認可前後を HAL と SHM で比較
-vDMA	runtime_vsoc	cached_transfer no_bulk	-	VSOC-60 VSOC-62 VSOC-63 VSOC-64 VSOC-67 VSOC-68 VSOC-71 VSOC-72 VSOC-73	履歴	開始前拒否、完了通知、開始後失敗を区別して転送先を比較	キャッシュ等価と転送の意味は別。全端点で開始回数・転送先・完了を同じ取引で追う
+vDMA	runtime_vsoc	cached_transfer no_bulk	-	VSOC-60 VSOC-64 VSOC-67 VSOC-68 VSOC-71 VSOC-72	履歴	開始前拒否と同期完了を区別して転送先を比較	キャッシュ等価と転送の意味は別。全端点で開始回数・転送先・完了を同じ取引で追う
 UnifiedAccessModel	system_memory	Access.authenticated Access.non_amplification Access.revoked	-	MEM-43 MEM-35 IPCR-31	履歴	実行中主体、権限の根、依存する貸与の失効	自己申告拒否、部分範囲からの独立貸与禁止、ID 再利用前の回収を連結。境界検査の遅延は計測へ
 CooperativeMultitasking	os_coos os_scheduler	backedgeReturn YieldBoundary.trace_eq	coos_channel	SCHED-03 COOS-07 OBS-12 INT-51	履歴	外部への制御返却列と実行可能タスクの順番	イベント数だけでは他タスクへの進行を示せない。待機解除後の選択と実行を確認
 COOS_Deterministic	os_scheduler	handoff_order Execution.project_interval	coos_channel	SCHED-01 SCHED-02 SCHED-03 COOS-07	履歴	同じ初期キュー、通知列、引渡し上限から次の実行主体を求める	割込み到着と切替境界を区別し、直接引渡しから FIFO に戻る順序を照合
@@ -24,7 +24,7 @@ OwnershipTransfer	ipc_router system_memory	transferShm_denied_preserves IpcMessa
 HAL_Interface	hal_dispatch	hal_direction_fixed hal_phase_access hal_yield_preserves Stage3.busy Stage3.hal_rx_publication Stage3.reclaim_after_lend	-	HAL-01 HAL-06 HAL-28 VMMIO-29 SYS-80 SYS-81 INT-100	対応表	借り手とドライバの読書き権限を方向・段階ごとに判定	WASI 入口にも現在タスクの確定を適用し、単なる yield と送受信確定を分ける
 Fast_Path_GPIO	platform_driver	-	-	HAL-05	計測	GPIO 操作1回に対する経路別の遅延	結合シナリオの時計確認で GPIO を代替できない。同一実機・負荷で通常経路と高速経路を対にする
 PhysicalPassthrough	runtime_vmmio	register_width invalid_register_access Stage3.cached_dispatch Stage3.sample_before_clear	-	VMMIO-25 VMMIO-33	計測	許可幅・整列時の実アクセス回数と直接経路の負荷	32ビット専用の例を全資源へ一般化しない。実機で複製有無と操作回数、遅延を確認
-Asynchronous_Notification	hal_dispatch	bound_source InterruptFIFO.conservation	interrupt_boundary	HAL-03 VSOC-50 VSOC-76 VSOC-77 VSOC-73	履歴	発生源、キュー、破棄計数、完了の通知先	キュー投入成功とゲストへの配送を区別し、受信側交代と飽和時の欠落を照合
+Asynchronous_Notification	hal_dispatch	bound_source InterruptFIFO.conservation	interrupt_boundary	HAL-03 VSOC-50 VSOC-76 VSOC-77	履歴	発生源、キュー、破棄計数、完了の通知先	キュー投入成功とゲストへの配送を区別し、受信側交代と飽和時の欠落を照合
 WASI_Implementation	runtime_syscall	overlap_rejected WasiRandom.rejected HostFile.positioned_fixed	-	SYS-80 SYS-81 SYS-82 SYS-83 SYS-85 INT-103 INT-105 INT-106 INT-124 INT-126	境界値	起動データ、乱数、時計、標準 fd、仮想ファイルの内容・権限・位置	最小構成とホスト構成を分ける。iovec 数・長さに対する追加 RAM、AGAIN 後の再試行、close の局所性は別判定
 COOS_Transparent	os_scheduler	-	-	SCHED-03 SCHED-04	デモ	外部観測者から見た実行中・待機中の区別	内部キューのテストと外部の状態表示を分ける。観測 API とデモの入出力を記録
 Debug_Integrated	runtime_observability guest_profiler	profileTotals YieldBoundary.trace_eq fanout_time drop_exact	-	PROF-10 PROF-12 PROF-13 PROF-15 PROF-17 PROF-18 PROF-19 PROF-20 OBS-03 OBS-09 OBS-10 OBS-12	デモ	関数別回数・包括時間・自己時間、返却列と発行列、時刻と欠落数	完全な呼出木の保証と欠落ログの回復を分離。呼出辺、無時計、実行時のデモまで同じ証明に含めない

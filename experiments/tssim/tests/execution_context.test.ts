@@ -253,7 +253,7 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
     assert.equal(v.prepareExport("run", [1]), null);
     const ctx = v.currentExecContext!;
     const head = ctx.ip + 2;
-    const entry = enableRpn ? 4 : 5; // PUSH_I8 + END_STACK vs width + i32
+    const entry = enableRpn ? 4 : 1; // PUSH_I8 + END_STACK vs signed seven-bit tag
     const step = (pc: number, rel: number) => {
       assert.equal(v.stepInstruction(), null);
       assert.deepEqual([ctx.ip, ctx.rel], [head + pc, entry + rel]);
@@ -267,12 +267,12 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
       assert.equal(ctx.current_block, loop);
       step(3, 1); // nop has no annotation
       if (!enableRpn) step(5, 3); // local.get
-      step(7, enableRpn ? 9 : 8); // two chained 4B expressions or 2B + 5B
-      step(9, enableRpn ? 11 : 10); // local.set
+      step(7, enableRpn ? 9 : 4); // two chained 4B expressions or 2B + 1B
+      step(9, enableRpn ? 11 : 6); // local.set
       if (taken) {
         step(0, 0);
         assert.equal(ctx.current_block, loop);
-      } else step(11, enableRpn ? 14 : 13); // br_if falls through its 3B record
+      } else step(11, enableRpn ? 14 : 9); // br_if falls through its 3B record
     }
     assert.deepEqual(v.resume(), { kind: "returned", values: [42] });
     sys.destroy();
@@ -1305,7 +1305,7 @@ test("TEST-INTP-112: configured local records preserve wide words, padded indice
     assert.equal(sys.vsoc.prepareExport("run"), null);
     const ctx = sys.vsoc.currentExecContext!;
     const start = ctx.ip + first;
-    const rel = wide ? 9 : 5;
+    const rel = wide ? 9 : 1;
     const record = maxLocals === 1024 ? [wide ? 0xf7 : 0xb7, 0xfe] : [wide ? 0xf0 : 0xb0, 0xfe, 7];
     assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel)], [...record, ...record, ...record]);
     ctx.syncRelFromIp(start + 12);
@@ -1420,6 +1420,65 @@ test("TEST-INTP-115: seven bound handlers run without reading the module layout"
       get() { assert.fail("dispatch consulted module layout"); },
     });
     assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-116: plain i32.const uses one byte exactly for one-byte signed LEB", () => {
+  const body = new CodeBuilder();
+  const cases: [number, number[], number[]][] = [];
+  for (let bits = 0; bits < 128; bits++) {
+    cases.push([bits < 64 ? bits : bits - 128, [bits], [128 + bits]]);
+  }
+  cases.push(
+    [-65, [0xbf, 0x7f], [3, 0xbf, 255, 255, 255]],
+    [64, [0xc0, 0], [3, 64, 0, 0, 0]],
+    [-1, [255, 127], [3, 255, 255, 255, 255]],
+    [8192, [128, 192, 0], [4, 0, 32, 0, 0]],
+    [1048576, [128, 128, 192, 0], [5, 0, 0, 16, 0]],
+    [42, [0xaa, 128, 128, 128, 0], [6, 42, 0, 0, 0]],
+    [-2147483648, [128, 128, 128, 128, 120], [6, 0, 0, 0, 128]],
+    [2147483647, [255, 255, 255, 255, 7], [6, 255, 255, 255, 127]],
+  );
+  for (const [, leb] of cases) body.op(OP.I32_CONST).raw(leb).op(OP.DROP);
+  const wasm = emitWasmModule({ types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }] });
+  const sys = createSystem({ mode: "interpreter", enableRpn: false });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.equal(sys.vsoc.prepareExport("run"), null);
+  const ctx = sys.vsoc.currentExecContext!;
+  const pool = ctx.currentFuncBody.annotationPool;
+  assert.deepEqual([...pool], cases.flatMap(([, , bytes]) => [...bytes, 1]));
+  let pc = ctx.ip, rel = 0;
+  for (const [value, leb, bytes] of cases) {
+    assert.equal(sys.vsoc.stepInstruction(), null);
+    pc += 1 + leb.length;
+    rel += bytes.length;
+    assert.deepEqual([ctx.ip, ctx.rel, ctx.operandStackWords[0]! | 0], [pc, rel, value]);
+    assert.ok(ctx.syncRelFromIp(pc));
+    assert.equal(ctx.rel, rel);
+    assert.equal(sys.vsoc.stepInstruction(), null);
+    pc++;
+    rel++;
+  }
+  assert.equal(rel, pool.length);
+  assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [] });
+  sys.destroy();
+});
+
+test("TEST-INTP-116: JIT and interpreter advance past mixed i32.const encodings", () => {
+  const body = new CodeBuilder().i32Const(-64).i32Const(64).op(OP.I32_ADD)
+    .op(OP.I32_CONST).raw([0xaa, 128, 128, 128, 0]).op(OP.I32_ADD)
+    .i32Const(-1).op(OP.I32_ADD).localSet(0).localGet(0).op(OP.RETURN);
+  const wasm = emitWasmModule({ types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: body.bytes }] });
+  const native = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(wasm))).exports.run as () => number;
+  assert.equal(native(), 41);
+  for (const enableRpn of [false, true]) for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, enableRpn, config: { jitHotThreshold: 1 }, measureInstructions: true });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("run", []), { kind: "returned", values: [41] });
+    if (mode === "jit") assert.ok(sys.jit!.stats.measurement!.traceHits > 0, `missing JIT hit with enableRpn=${enableRpn}`);
     sys.destroy();
   }
 });

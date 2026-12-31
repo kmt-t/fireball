@@ -2014,7 +2014,7 @@ test("TEST-JITC-74: plan high word offsets and execute padded locals within the 
     assert.ok(plan);
     assert.deepEqual(plan.effect, { required: 0, delta: 1, peak: 2 });
     assert.ok(plan.exits.primary.kind === "opcode");
-    assert.equal(plan.exits.primary.rel, 8 * (2 + 5 + 2) + 2 + 5);
+    assert.equal(plan.exits.primary.rel, 8 * (2 + 1 + 2) + 2 + 1);
     for (let i = 0; i < 6; i++) assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
     // 130 i64 locals exceed the fixed common-code pool. The interpreter takes over.
     assert.equal(sys.jit!.stats.handlerEntries > 0, index === 2);

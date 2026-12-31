@@ -62,6 +62,7 @@ import {
   slotLayout,
   type SlotLayout,
   globalCodeWidth,
+  isShortI32,
   readAnnI32,
   readAnnI64,
   readAnnU16,
@@ -442,10 +443,16 @@ HANDLER_TABLE[OP.MEMORY_GROW] = (_interp, ctx) => {
 
 HANDLER_TABLE[OP.I32_CONST] = (_interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
-  const width = p[ctx.rel]!;
-  ctx.pushI32(readAnnI32(p, ctx.rel + 1));
-  ctx.rel += 5;
-  ctx.ip += width;
+  const tag = p[ctx.rel]!;
+  if (isShortI32(tag)) {
+    ctx.pushI32((tag << 25) >> 25); // sign-extend bit 6, dropping the marker
+    ctx.rel++;
+    ctx.ip += 2;
+  } else {
+    ctx.pushI32(readAnnI32(p, ctx.rel + 1));
+    ctx.rel += 5;
+    ctx.ip += tag;
+  }
   return null;
 };
 HANDLER_TABLE[OP.I64_CONST] = (_interp, ctx) => {

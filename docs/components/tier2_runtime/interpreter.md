@@ -358,7 +358,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
 <!-- traceability: {JIT_RuntimeAPI} {ContextPointerRegister} {JitTerminalBranchEdge} {RawWordLocalCopy} -->
 - **Threaded Dispatch with Continuation Passing Style**（`{ThreadedInterpreter}`）: <!-- definition: {ThreadedInterpreter} -->
   - ネイティブ実装では opcode で固定長関数ポインタ表を引き、`[[clang::musttail]]` で `ctx, ip*, sp*, rel*` を次ハンドラへ渡して末尾継続する（C++ コールスタックを増やさない）。
-  - 逐次実行で元命令幅を必要とする可変幅命令は注釈プールの `instruction_width` で `ip` を進め、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
+  - 逐次実行で元命令幅を必要とする可変幅命令は[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) に従い注釈の幅フィールドまたは短形式のタグから `ip` の増分を得て、固定幅命令はハンドラ固有の定数幅で進める（実行中に LEB128 を再走査しない）。`execution_context.ip` は trap・実行境界で同期する。
   - 関数終端（`end`, `return`, 関数外分岐）は Runtime API で確定し、通常命令のディスパッチごとに終端判定しない。
   - 実行拡張の有無は入口時点で確定し、ホットパス内で拡張有無の条件分岐を行わない。
 - **JIT コードとの呼び出し規約整合（`{Interpreter_LazyJITSwitch}`）**: <!-- definition: {Interpreter_LazyJITSwitch} -->

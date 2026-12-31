@@ -1786,6 +1786,63 @@ theorem two_byte_count (n : Nat) :
 
 end AnnotationWidth
 
+/- TEST-INTP-116. A single signed LEB byte supplies seven payload bits.
+   Longer encodings keep the Loader's actual width even for small values. -/
+namespace PlainI32
+
+abbrev Byte := BitVec 8
+
+def encode (width : Byte) (v : BitVec 32) : List Byte :=
+  if width = 2 then [0x80 ||| (v.setWidth 8 &&& 0x7f)]
+  else [width, v.setWidth 8, (v >>> 8).setWidth 8, (v >>> 16).setWidth 8, (v >>> 24).setWidth 8]
+
+def decode : List Byte → Option (Byte × BitVec 32 × List Byte)
+  | [] => none
+  | tag :: rest =>
+    if tag.msb then some (2, (tag.setWidth 7).signExtend 32, rest)
+    else match rest with
+    | a :: b :: c :: d :: tail => some (tag, d ++ c ++ b ++ a, tail)
+    | _ => none
+
+theorem short_roundtrip (payload : BitVec 7) (tail : List Byte) :
+    decode (encode 2 (payload.signExtend 32) ++ tail) =
+      some (2, payload.signExtend 32, tail) := by
+  simp [encode, decode]
+  bv_decide
+
+theorem long_roundtrip (width : Byte) (v : BitVec 32) (tail : List Byte)
+    (lo : 3 ≤ width) (hi : width ≤ 6) :
+    decode (encode width v ++ tail) = some (width, v, tail) := by
+  change 3 ≤ width.toNat at lo
+  change width.toNat ≤ 6 at hi
+  have ne : width ≠ 2 := by intro h; subst width; contradiction
+  have msb : width.msb = false := by rw [BitVec.msb_eq_decide]; simp; omega
+  rw [encode, ite_eq_right ne]
+  simp only [List.cons_append, List.nil_append, decode, msb, Bool.false_eq_true, ite_false,
+    Option.some.injEq, Prod.mk.injEq, true_and, and_true]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_append, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight]
+  split
+  · rename_i h; simp [h]
+  split
+  · rename_i h; simp [h, show 8 + (i - 8) = i by omega]
+  split
+  · rename_i h; simp [h, show 16 + (i - 8 - 8) = i by omega]
+  · simp [show i - 8 - 8 - 8 < 8 by omega, show 24 + (i - 8 - 8 - 8) = i by omega]
+
+theorem pool_bound (xs : List (Byte × BitVec 32)) :
+    (xs.flatMap fun x => encode x.1 x.2).length + 4 * (xs.filter fun x => x.1 == 2).length =
+      5 * xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.flatMap_cons, List.length_append, encode, List.filter_cons]
+    simp only [beq_iff_eq]
+    split <;> simp only [List.length_cons, List.length_nil] <;> omega
+
+end PlainI32
+
 namespace Branch
 
 /-- Logical interval. Only the decoded view contains the exclusive end. -/

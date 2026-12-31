@@ -56,12 +56,12 @@ graph TD
 | 項目 | 機能と役割 | 制約・型・配置 |
 | :--- | :--- | :--- |
 | BasicBlock 先頭位置 | 制御遷移時に `execution_context.rel` へ設定する開始位置 | `interpreter_rel`、命令別変換表なし |
-| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。非融合のローカル命令とグローバル命令は `packed_slot` 内の 3 ビット、固定幅命令は opcode 定数、`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` のブロック内走査は所属ブロックの終端を使用 |
+| 可変幅命令の先頭幅 | LEB128 即値等を含む命令のバイト幅 | `u8 instruction_width`（256 バイト以上は `ERR_WASM_UNSUPPORTED_FEATURE` で拒否）。プレーンの短形式 `i32.const` はタグから 2 B、非融合のローカル命令とグローバル命令は `packed_slot` 内の 3 ビット、固定幅命令は opcode 定数、`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` のブロック内走査は所属ブロックの終端を使用 |
 | 浮動小数点定数参照 | `f32.const` / `f64.const` のペイロード参照 | どちらも ROM を直接参照する。RPN の差分の基準は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う |
 | 命令別注釈レコード | 分岐先・フレームオフセット・即値等の実行時導出値 | 関数ごとに連続配置（データアリーナ上） |
 | RPN 式プログラム | 基本ブロック内式列の圧縮実行表現 | 式先頭にインライン配置し、`has_rpn` を持たない。対象命令は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) に従う |
 
-#### 命令別注釈レコード形式（形式分岐 `if` なし、RPN のみ例外・`br_table` は default を含む `label_count + 1` 件の固定幅要素列）
+#### 命令別注釈レコード形式
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ graph TD
 | `local.tee` | `packed_slot` 先頭 | 語位置の後続 1 B または 2 B | 非融合時は構成ごとに固定 |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `packed_slot` 先頭 | グローバル番号の後続 1 B または 2 B | 構成ごとに固定 |
-| `i32.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I8/I32, END_STACK, width]`）／プレーン時: `i32 value`（固定 4B） | プレーン時は固定 5B（`has_rpn`・幅タグなし） |
+| `i32.const` | プレーンは短形式のタグ付き即値または元命令幅 | 短形式は後続なし、長形式はリトルエンディアンの i32。RPN はインライン要素列（単独は `[PUSH_I8/I32, END_STACK, width]`） | プレーンは 1 B または 5 B |
 | `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | `has_rpn` 廃止 |
 | `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | `has_rpn` 廃止 |
 | メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（オフセットはゼロ専用・u8・u32。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
@@ -93,6 +93,10 @@ graph TD
 
 ### 4.1 アルゴリズム
 <!-- traceability: {RPN_ExpressionEvaluation} {DirectBytecodeExecution} -->
+
+#### プレーンの `i32.const`
+
+Loader は opcode を含む元命令幅が 2 B のときだけ、即値の下位 7 ビットに `0x80` を立てた 1 B を格納する。Interpreter は先頭バイトの bit 7 が立っていれば bit 6 を符号ビットとして 32 ビットへ符号拡張し、`ip` を 2、`rel` を 1 進める。元命令幅が 3〜6 B の場合は幅と復号済みの 4 B を格納し、`ip` を元命令幅、`rel` を 5 進める。例えば 42 の即値が `2a` なら注釈は `aa`、`aa 00` なら `03 2a 00 00 00` となる。PC 指定時の位置復元と JIT の共通走査も同じ増分を使う。
 
 #### 構成上限からの `packed_slot` の導出
 
@@ -155,6 +159,7 @@ graph TD
 ### 7.1 検証対象の主張と定理
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
+- **プレーン整数定数**　[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `PlainI32.short_roundtrip` と `long_roundtrip` は、復号で値・元命令幅と後続の注釈列が保たれることを示す。`pool_bound` は `i32.const` の総数 N、短形式の件数 S に対し、注釈長と 4S の和が 5N となることを示す（TEST-INTP-116）。
 - **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
 - **静的制御遷移の整合性**: ローダが解決した `target_block_index` と `result_words` から [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 に従って復元した語列と遷移先は公式 WASM のラベル巻き戻し結果と一致すること。
 - RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。

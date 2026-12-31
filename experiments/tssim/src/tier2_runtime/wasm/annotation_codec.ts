@@ -21,7 +21,7 @@ import {
 
 /**
  * Single flat 8-bit little-endian annotation stream codec (Plan B):
- * - Plain layouts are fixed except for the br_table vector (u8 count, u8 result words, then count + 1 u16 targets).
+ * - Plain i32.const uses 1 or 5 bytes. The br_table vector has a u8 count, u8 result words and count + 1 u16 targets.
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
@@ -250,6 +250,13 @@ function writePlainControlOp(w: FlatWriter, op: RawBuildOp): boolean {
   return writePlainBranchOrCall(w, op);
 }
 
+// Only a one-byte signed LEB lets the tag imply both the value and source width.
+const SHORT_I32 = 0x80;
+
+export function isShortI32(tag: number): boolean {
+  return (tag & SHORT_I32) !== 0;
+}
+
 function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly ValType[], localOffsets: Uint16Array): boolean {
   if (op.opcode === OP.DROP || op.opcode === OP.SELECT) { w.u8(op.imm0); return true; }
   if (isLocalAccess(op.opcode)) {
@@ -262,7 +269,11 @@ function writePlainValueOp(w: FlatWriter, op: RawBuildOp, localTypes: readonly V
     w.slots.global.write(w, (op.imm1 === 2 ? 0x80 : 0) | (op.width << 4), op.imm0);
     return true;
   }
-  if (op.opcode === OP.I32_CONST) { w.u8(op.width); w.u32(op.imm0 | 0); return true; }
+  if (op.opcode === OP.I32_CONST) {
+    if (op.width === 2) w.u8(SHORT_I32 | (op.imm0 & 0x7f));
+    else { w.u8(op.width); w.u32(op.imm0 | 0); }
+    return true;
+  }
   if (op.opcode === OP.I64_CONST) { w.u8(op.width); w.u64(op.immBig); return true; }
   return false;
 }
@@ -465,7 +476,6 @@ const PLAIN_FIXED_REL = new Int8Array(256).fill(-1);
   PLAIN_FIXED_IP[OP.F64_CONST] = 9; PLAIN_FIXED_REL[OP.F64_CONST] = 0;
   PLAIN_FIXED_REL[OP.BLOCK] = PLAIN_FIXED_REL[OP.LOOP] = 1;
   PLAIN_FIXED_REL[OP.PREFIX_FC] = 2;
-  PLAIN_FIXED_REL[OP.I32_CONST] = 5;
   PLAIN_FIXED_REL[OP.I64_CONST] = 9;
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) PLAIN_FIXED_REL[op] = 5;
 })();
@@ -500,6 +510,12 @@ export function stepAnnotationCursor(
   }
   if (op === OP.GLOBAL_GET || op === OP.GLOBAL_SET) {
     return { nextIp: ip + globalCodeWidth(pool[rel]!), nextRel: rel + slots.global.bytes, isRpn: false };
+  }
+  if (op === OP.I32_CONST) {
+    const tag = pool[rel]!;
+    return isShortI32(tag)
+      ? { nextIp: ip + 2, nextRel: rel + 1, isRpn: false }
+      : { nextIp: ip + tag, nextRel: rel + 5, isRpn: false };
   }
   const fixedRel = PLAIN_FIXED_REL[op]!;
   if (fixedRel >= 0) {

@@ -110,7 +110,7 @@ test("TEST-INTP-107: nested else jumps preserve results even when the skipped ar
     for (let i = 0; i < 5; i++) assert.equal(v.stepInstruction(), null);
     assert.equal(ctx.ip, start + inner);
     const rel = ctx.rel;
-    for (const [pc, delta] of [[outer, 0], [body.bytes.length, enableRpn ? 4 : 5]] as const) {
+    for (const [pc, delta] of [[outer, 0], [body.bytes.length, enableRpn ? 4 : 1]] as const) {
       const next = ctx.current_block!.nextBlockIndex;
       assert.equal(v.stepInstruction(), null);
       assert.equal(ctx.ip, start + pc);

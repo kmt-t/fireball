@@ -43,7 +43,7 @@ WASM-01〜03 の拒否理由は下記の拡張拒否試験で照合した。残�
 | LowOverhead | [命令処理](../tssim/benchmarks/wasm_insn_bench.ts) の同一入力でウォームアップ後の中央値と WAMR の比較を使う。INTP-28 の AO 出力一致は意味論の検査に限る |
 | LowOverheadSwitch | [タスク間引渡し](../tssim/benchmarks/direct_context_switch_bench.ts) の件数を固定し、直接引渡しと FIFO 復帰の内訳ごとに時間を測る。INT-50 の中断履歴と区別する。いずれのベンチマークも TS 上の比較に限る |
 | Fast_Path_GPIO | [HAL-05 の計測条件](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L80) に従い同一実機で比較する。模擬ストアの呼出し回数だけでは遅延差は判定できない |
-| Size_20KSLOC | [規模の計数規則](../../docs/architecture/resource_budget_estimation.md#L169) を使う。firmware の対象ファイルと構成が未確定のため合否は保留。TS や同梱アロケータを加算しない |
+| Size_20KSLOC | [規模の計数規則](../../docs/architecture/resource_budget_estimation.md#7-実装規模) を使う。firmware の対象ファイルと構成が未確定のため合否は保留。TS や同梱アロケータを加算しない |
 
 ### 現行 TS の追加観測
 

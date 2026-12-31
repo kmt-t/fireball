@@ -1834,6 +1834,50 @@ def commonBytes (count : Nat) := count * ((32 + 32 + 16 + 16) / 8)
 
 theorem common_size (count : Nat) : commonBytes count = count * 12 := rfl
 
+/- TEST-LOAD-72. Each block contributes at most one loop record, in
+    matching END order. The block stores its rank on closing the loop. -/
+namespace LoopTable
+
+structure Exit where
+  endPc : Fin (2^32)
+  exitRel : Fin (2^32)
+  exitBlock : Fin 65535
+
+def records (xs : List (Option Exit)) := xs.filterMap id
+
+theorem count_le (xs : List (Option Exit)) : (records xs).length ≤ xs.length :=
+  List.length_filterMap_le _ _
+
+def lookup (table : List Exit) (index : Nat) : Option Exit :=
+  if index = 65535 then none else table[index]?
+
+theorem resolve_exit (before after : List (Option Exit)) (e : Exit)
+    (fits : (before ++ some e :: after).length ≤ 65535) :
+    let index := (records before).length
+    index < 65535 ∧ lookup (records (before ++ some e :: after)) index = some e := by
+  have lt : (records before).length < 65535 := by
+    have := count_le before
+    simp only [List.length_append, List.length_cons] at fits
+    omega
+  unfold records at lt
+  exact ⟨lt, by simp [lookup, Nat.ne_of_lt lt, records, List.filterMap_append]⟩
+
+theorem non_loop (table : List Exit) : lookup table 65535 = none := by simp [lookup]
+
+def arenaBytes (xs : List (Option Exit)) :=
+  commonBytes xs.length + xs.length * 4 + (records xs).length * 12
+
+theorem arena_bound (xs : List (Option Exit)) :
+    arenaBytes xs = 16 * xs.length + 12 * (records xs).length ∧
+    arenaBytes xs + 12 * (xs.length - (records xs).length) = 28 * xs.length ∧
+    arenaBytes xs ≤ 28 * xs.length := by
+  have := count_le xs
+  unfold arenaBytes
+  rw [common_size]
+  omega
+
+end LoopTable
+
 def physicalEnd (nextHead : Option Nat) (limit : Nat) :=
   min (nextHead.getD limit) limit
 

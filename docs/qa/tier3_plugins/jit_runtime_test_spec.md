@@ -219,7 +219,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-151 | 進入 1 回の処理量 | ループ全体と先頭候補、既定と最小枠、共有計数の両端 | [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) §6.1 の件数と仮単価で 4 経路を比較 | 既定で挿入時の面内移動 23 件、マージ比較 144 回、外向き探索比較 984 回、計数 0 と 63 で 135 と 72 区間。範囲外の計数と負単価を拒否 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-152 | Minimal のロードと JIT 実行 | 空関数 65 個と加算ループ、RPN 有無 | 空関数群を非 JIT では 4 KiB で受理する。JIT では 6 KiB で受理、4 KiB で拒否し、アリーナ復元後に加算ループを実行 | 共通コードと生成物が各領域に収まり、コンパイル 1 回、JIT ヒットあり、sum(10) = 55 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-153 | Standard の JIT 起動 | [standard.json](experiments/tssim/config/standard.json) | 共通コード容量と加算ループの昇格を確認 | sum(10) = 55、コンパイル 1 回、JIT ヒットあり | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
-| TEST-JITR-154 | PC Max の最大枠と件数 | 加算ループ、API 呼出し、1,024 操作、深さ 256 | 12,289 枠のテーブルで昇格と切断を確認し、最終枠から API 中断出口を実行 | 最大枠の配置量ちょうどで受理、1 B 不足で拒否。4 バイトの識別子を復元し枠 12,287 から終了。深さ 256 を保持し、1,024 操作は上限 1,023 で拒否 | `TraceResources.packed_slot`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
+| TEST-JITR-154 | PC Max の最大枠と件数 | 加算ループ、API 呼出し、1,024 操作、深さ 256 | 12,289 枠のテーブルで昇格と切断を確認し、最終枠から API 中断出口を実行 | 最大枠の配置量ちょうどで受理、1 B 不足で拒否。4 バイトの識別子を復元し枠 12,287 から終了。深さ 256 の関数を実行し、1,024 操作は上限 1,023 で拒否 | `TraceResources.packed_slot`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-155 | 逆引きの拡幅と面内検索 | 12,288 枠、被チェイン上限 256 | 最終枠を PC から引き、両出口を登録して接続先を退役 | 257 件目は拒否。退役で 256 件を解除し最終枠の両出口も未接続に戻る | `Inbound.roundtrip`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-156 | 3 面のマージ走査 | 各 3 枠、PC が交互に現れる 3 面、被チェイン上限 1 | PC 検索、全件列挙、接続、退役と枠の再利用を照合 | 各常駐枠を PC 順に 1 回ずつ列挙し、空き 1 件を最小 PC の候補が取得。退役後は残存 2 面を保持 | `BankCapacity.visit_order`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-157 | 退役時の比較上界 | 3 構成の枠数と逆引き上限 | 両残存面に退役順と逆順で登録し、末尾交換用の読出しを除いてキー比較を計数 | Minimal 52 回、Standard 984 回、PC Max 1,056 回で上界に到達。退役先へのリンクは残らない | `outbound_probes`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
@@ -233,7 +233,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-146 | 隣接入口と回転 | PC 5 の nop 2 個と PC 7 のループ | 1 回実行後に 3 回転し再実行 | PC 5 は非候補、PC 7 だけが 2 回目で昇格。退役後は初期値 | TEST-JITR-06 |
 | TEST-JITR-147 | 同期昇格と失敗 | 2 ループ、T = 1 | 順に実行して再進入し、生成上限を変えて再試験 | 空のキャッシュでは成功時に実行順で枠 0、1 を使用。失敗時は各 観測不要値 で再試行なし | TEST-JITR-14 |
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) |
-| TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md), `jit_abi.md` |
+| TEST-JITR-79 | 制御構造を抜ける連結 | 真偽両側から合流する分岐 | Interpreter と JIT で両経路を繰り返し実行し、両出口の連結と実行回数を確認 | 双方の結果が一致し、連結経由で実行する。追い出し後は未解決の連結が残らない | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 
 計測契約の正本は [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) を参照する。JIT ハンドラを通らない低水準の直接呼出しは計数対象外である。製品の計測状態の有無を計測ハーネスから要求しない。
 

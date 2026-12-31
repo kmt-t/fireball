@@ -112,7 +112,7 @@ flowchart TD
 #### BasicBlock index による直接解決フロー
 <!-- traceability: {GOTCHA-JITR-05} {Loader_BasicBlockIndex} -->
 
-モジュール接続時は各関数の入口番号から次関数の入口番号（最終関数では表末）まで順に走査する。昇格時は実行中の関数とブロック番号を使う。いずれも [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の走査区間から終端 PC を得て、関数番号・ブロック番号とともにコンパイラに渡す。これらの値を共通表に複製しない。
+モジュール接続時は各関数の入口番号から次関数の入口番号（最終関数では表末）まで順に走査する。昇格時は実行中の関数とブロック番号を使う。いずれも [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の走査区間から終端 PC を得て、関数番号・ブロック番号とともにコンパイラに渡す。これらの値を共通表に複製しない。 ループ入口では補助表の `loop_index` から出口表を直接引く。番号が `0xffff` なら通常ブロックとして扱う。連結時は同一関数内で、未処理のスピルがなく、出口が指すブロック先頭と常駐先が一致することを確認する。連結の有無で継続先が一致する条件は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `TraceExit.linked_unlinked` に従う。
 
 ```mermaid
 flowchart TD

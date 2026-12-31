@@ -20,8 +20,8 @@ export function loaderIntervals(mod: WasmModuleView, block: TraceSource) {
   const next = mod.blocks[block.blockIndex + 1];
   const stop = next && next.headPc < body.endPc ? next.entryRel : body.annotationPool.byteLength;
   const prefix = interval(block.headPc, block.endPc, block.entryRel, stop);
-  const loop = block.jit.loopEndPc === 0 ? undefined :
-    interval(block.headPc, block.jit.loopEndPc + 1, block.entryRel, block.jit.loopExitRel);
+  const loop = block.loop === undefined ? undefined :
+    interval(block.headPc, block.loop.loopEndPc + 1, block.entryRel, block.loop.loopExitRel);
   return { prefix, loop, locals: BigInt(body.localTypes.length), globals: BigInt(mod.globals.length) };
 }
 

@@ -44,7 +44,7 @@ export interface EncodedBlockRef {
   readonly nextBlockIndex: number;
   readonly headPc: number;
   entryRel: number;
-  readonly jit?: { loopEndPc: number; loopExitRel: number };
+  readonly jit?: { readonly loopIndex: number };
 }
 
 // Code order is physical. The next function can start after a locals header.
@@ -367,11 +367,17 @@ function fallthroughBytes(op: number, slots: SlotLayout): number {
   return 0;
 }
 
-function remapBlockOffsets(blocks: readonly EncodedBlockRef[], funcBlockStart: number, remap: Uint32Array): void {
+type LoopOffsets = readonly { loopExitRel: number }[];
+
+function remapBlockOffsets(blocks: readonly EncodedBlockRef[], funcBlockStart: number,
+  remap: Uint32Array, loops: LoopOffsets): void {
   for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
     const blk = blocks[bi]!;
     blk.entryRel = remap[blk.entryRel]!;
-    if (blk.jit && blk.jit.loopEndPc > 0) blk.jit.loopExitRel = remap[blk.jit.loopExitRel]!;
+    if (blk.jit && blk.jit.loopIndex !== BLOCK_INDEX_NONE) {
+      const loop = loops[blk.jit.loopIndex]!;
+      loop.loopExitRel = remap[loop.loopExitRel]!;
+    }
   }
 }
 
@@ -407,6 +413,7 @@ export function encodeFunctionAnnotations(
   maxPoolBytes: number,
   slots: SlotLayout,
   mode: FloatMode = "strict",
+  loops: LoopOffsets = [],
 ): EncodedFunctionAnnotations {
   const w = new FlatWriter(slots);
   const blockHeads: number[] = [];
@@ -434,7 +441,7 @@ export function encodeFunctionAnnotations(
   if (w.length > 0xffffffff) throw new WasmRepresentationError("Annotation offset exceeds u32");
   remap[rawOps.length] = w.length;
 
-  remapBlockOffsets(blocks, funcBlockStart, remap);
+  remapBlockOffsets(blocks, funcBlockStart, remap, loops);
   checkSuccessors(rawOps, blocks, funcBlockStart, remap, slots);
   const pool = w.finish();
   if (pool.byteLength > maxPoolBytes) {

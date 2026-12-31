@@ -499,7 +499,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
           this.stats.skippedLowScoreBlocks += 1;
           continue;
         }
-        if (block.jit.loopEndPc !== 0 || planBasicBlockTrace(mod, block, this.enableRpn) !== null) {
+        if (block.loop !== undefined || planBasicBlockTrace(mod, block, this.enableRpn) !== null) {
           block.jit.cacheReference = this.initialRef;
         }
       }
@@ -566,12 +566,12 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       enableRpn: this.enableRpn,
     };
     let compiled =
-      block.jit.loopEndPc > 0
+      block.loop !== undefined
         ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
         : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
     // B-39/B-40/B-41: If whole-loop compilation fails (call/br_table/nested loop),
     // compile the loop header's straight prefix up to the boundary.
-    if (!compiled.ok && block.jit.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
+    if (!compiled.ok && block.loop !== undefined && compiled.error === "unsupported_opcode") {
       compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
     }
     if (!compiled.ok) {
@@ -590,7 +590,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
     const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
       stackWords: trace.spillWordCount,
-      frameDepth: block.jit.entryFrameDepth,
     });
     this.slotTraces[entry.slotId] = trace;
     block.jit!.cacheReference = entry.slotId;

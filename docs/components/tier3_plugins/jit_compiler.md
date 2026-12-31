@@ -262,7 +262,7 @@ sequenceDiagram
 #### 同期コンパイル 1 回の走査量
 
 <!-- traceability: {Loader_BasicBlockIndex} {JIT_AssemblyStencilCodegen} {LowOverhead} -->
-[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §3.1 の確定済み区間を使う。TS では基本ブロックの元コード長を `endPc − headPc`、注釈長を物理的に次の入口の `entryRel`（関数末では注釈列長）から現在の `entryRel` を引いた値とする。ループ全体は `loopEndPc + 1 − headPc` と `loopExitRel − entryRel` を使う。`else` の論理後続は区間末に使わない。
+[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §3.1 の確定済み区間を使う。TS では基本ブロックの元コード長を `endPc − headPc`、注釈長を物理的に次の入口の `entryRel`（関数末では注釈列長）から現在の `entryRel` を引いた値とする。ループ全体は入口の `loop_index` で出口表を引き、 `loopEndPc + 1 − headPc` と `loopExitRel − entryRel` を使う。`else` の論理後続は区間末に使わない。
 
 元コードと注釈の各々について、基本ブロックの長さを b、ループ全体の長さを l（通常の入口は 0）とする。外側の走査は各反復で元コードを 1 B 以上進める。RPN の内側の走査では要素ごとに注釈を 1 B 以上進める。拒否時の末尾の判定も候補内で開始した反復に含める。複数回の読出し、即値復号と単一要素内の処理は単価に含める。`nop` も走査の対象であり、生成操作数 K を走査上限には使わない。
 

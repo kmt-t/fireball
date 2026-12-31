@@ -40,7 +40,6 @@
 | `global_index_t` | `uint16_t` | global 数上限 `FB_CONF_MAX_GLOBALS` |
 | `local_count_t` | `uint16_t` | ローカル数およびフレームワード総数 |
 | `operand_words_t` | 構成幅 | オペランドスタック上限 `2 × FB_CONF_MAX_VALUE_STACK` ワード |
-| `frame_depth_t` | 構成幅 | 制御構造の入れ子上限 `FB_CONF_MAX_NESTING_DEPTH` |
 | `instruction_width_t` | `uint8_t` | 命令符号化幅（255 バイト超はロード時拒否） |
 | `jit_stack_words_t` | 構成幅 | トレース使用スタックワード数。上限は `FB_CONF_INTERP_OPSTACK_SIZE` |
 | `jit_body_count_t` | 構成幅 | JIT trace 生成操作数の上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`。容量判定後の件数を格納する |
@@ -75,7 +74,6 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 | `blob_bytes` | `uint32_t` | ヘッダから定数領域末尾までの配置サイズ |
 | `stack_words` | `jit_stack_words_t` | 当該トレースが書き込む最大スタックワード数 |
 | `chain_words` | `jit_stack_words_t` | chain 全体が必要とする最大スタックワード数 |
-| `frame_depth` | `frame_depth_t` | ブロック開始位置の制御フレーム深さ。関数の外枠を除く |
 | `block_index` | `block_index_t` | Loader の `block_index_t`（`0xFFFF` は無効） |
 | `const_rel_offset` | 符号なし相対オフセット | ヘッダ先頭から trace 定数領域先頭までの相対オフセット |
 
@@ -89,7 +87,7 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 
 ### JIT ランタイム呼出し契約
 
-JIT 有効時、Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックと同じ添字の JIT 専用領域から `jit_cache_reference`（`jit_cache_reference_t`）のみを読み取り、JIT 拡張の呼出し要否を決める。非 JIT 構成ではこの領域も参照の読み出しも省く。
+JIT 有効時、Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックと同じ添字の JIT 専用領域から `jit_cache_reference`（`jit_cache_reference_t`）のみを読み取り、JIT 拡張の呼出し要否を決める。非 JIT 構成ではこの領域も参照の読み出しも省く。 ループ出口表の参照はモジュール接続時とコンパイル時に限る。
 
 | `jit_cache_reference` 値 | 意味 | Interpreter の動作 |
 | :--- | :--- | :--- |

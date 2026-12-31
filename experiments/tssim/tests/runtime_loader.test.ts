@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import { BumpArena, fnv1a32, ReadOnlyRadixBinaryTreeStorage } from "../src/tier1_core/containers.ts";
 import type { ImportedModuleFunc } from "../src/tier2_runtime/execution_context.ts";
@@ -467,18 +468,65 @@ test("TEST-LOAD-71: physical block bounds are independent of logical successors 
       assert.equal(blockEndPc(blocks, second - 1, end), end);
       assert.equal(blockEndPc(blocks, second, functions[1]!.endPc), functions[1]!.endPc);
       assert.equal((layout.jitBlocksOffset ?? layout.annotationsOffset) - layout.blocksOffset, 12 * blocks.length);
+      assert.equal(layout.loopExitsOffset, null);
       if (jitUnobserved === undefined) {
         assert.equal(layout.jitBlocksOffset, null);
         for (const block of blocks) assert.deepEqual(Object.keys(block).sort(),
           ["entryRel", "entryStackWords", "headPc", "nextBlockIndex"]);
       } else {
         assert.ok(layout.jitBlocksOffset !== null);
-        assert.equal(layout.annotationsOffset - layout.jitBlocksOffset, 16 * blocks.length);
+        assert.equal(layout.annotationsOffset - layout.jitBlocksOffset, 4 * blocks.length);
       }
       assert.ok(loadWasmModule(wasm, new BumpArena(layout.totalBytes), options).ok);
       const short = new BumpArena(layout.totalBytes - 1);
       assert.equal(loadWasmModule(wasm, short, options).ok, false);
       assert.equal(short.used, 0);
+    }
+  }
+});
+
+test("TEST-LOAD-72: loop exits follow matching END order across nested loops and functions", () => {
+  const first = new CodeBuilder().loop().loop().end().end().i32Const(42);
+  const second = new CodeBuilder().i32Const(1).i32Const(2).op(OP.I32_ADD).loop().end();
+  const wasm = emitWasmModule({ types: [signature], functions: [first, second].map(b =>
+    ({ typeIndex: 0, locals: [], body: b.bytes })) });
+  for (const enableRpn of [false, true]) {
+    const plain = loadWasmModule(wasm, new BumpArena(4096), { enableRpn });
+    assert.ok(plain.ok && plain.value.arenaLayout);
+    assert.equal(plain.value.loopExits.length, 0);
+    assert.equal(plain.value.arenaLayout.loopExitsOffset, null);
+    const opts = { enableRpn, jitUnobserved: JIT_REF_UNOBSERVED };
+    const result = loadWasmModule(wasm, new BumpArena(4096), opts);
+    assert.ok(result.ok && result.value.arenaLayout);
+    const { blocks, loopExits, functions, arenaLayout: layout } = result.value;
+    assert.deepEqual(blocks.map(b => b.jit!.loopIndex), [1, 0, BLOCK_INDEX_NONE, 2]);
+    assert.deepEqual(loopExits.map(e => e.loopEndPc),
+      [functions[0]!.startPc + 4, functions[0]!.startPc + 5, functions[1]!.endPc - 2]);
+    assert.deepEqual(loopExits.map(e => e.loopExitBlockIndex), [1, 1, 3]);
+    assert.equal(loopExits[2]!.loopExitRel, functions[1]!.annotationPool.length);
+    assert.ok(layout.loopExitsOffset !== null);
+    assert.equal(layout.loopExitsOffset - layout.blocksOffset, 16 * blocks.length);
+    assert.equal(layout.annotationsOffset - layout.loopExitsOffset, 12 * 3);
+    assert.equal(layout.totalBytes - plain.value.arenaLayout.totalBytes, 4 * blocks.length + 12 * 3);
+    assert.ok(loadWasmModule(wasm, new BumpArena(layout.totalBytes), opts).ok);
+    const short = new BumpArena(layout.totalBytes - 1);
+    assert.equal(loadWasmModule(wasm, short, opts).ok, false);
+    assert.equal(short.used, 0);
+  }
+});
+
+test("TEST-JITC-20: Loader enforces nesting before JIT publication", () => {
+  for (const depth of [32, 33]) {
+    const body = new CodeBuilder();
+    for (let i = 0; i < depth; i++) body.block();
+    for (let i = 0; i < depth; i++) body.end();
+    const wasm = emitWasmModule({ types: [signature], functions: [
+      { typeIndex: 0, locals: [], body: body.i32Const(42).bytes },
+    ] });
+    for (const jitUnobserved of [undefined, JIT_REF_UNOBSERVED]) {
+      const loaded = loadWasmModule(wasm, undefined, { maxNestingDepth: 32, jitUnobserved });
+      assert.equal(loaded.ok, depth === 32);
+      if (!loaded.ok) assert.match(loaded.error.message, /FB_CONF_MAX_NESTING_DEPTH/);
     }
   }
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { BLOCK_INDEX_NONE } from "../../tier2_runtime/plugin.ts";
 import { API_RECORD_BYTES, MAX_API_RECORDS_PER_TRACE, MAX_COMPILE_POOL_BYTES, TraceBudget, wasmCosts } from "./trace_resources.ts";
 import { appendWordOp, WordSummary, type StackEffect } from "../../tier2_runtime/wasm/stack_effect.ts";
 import { WasmSpill } from "./wasm_spill.ts";
@@ -408,18 +409,21 @@ function head(blockIndex: number): HeadExit {
 export function traceSource(mod: WasmModuleView, body: FunctionBody, blockIndex: number) {
   const block = mod.blocks[blockIndex]!;
   assert.ok(block.jit && body.startPc <= block.headPc && block.headPc < body.endPc);
-  return { ...block, jit: block.jit, blockIndex, funcIndex: body.funcIndex,
+  const loop = block.jit.loopIndex === BLOCK_INDEX_NONE ? undefined : mod.loopExits[block.jit.loopIndex];
+  assert.ok(block.jit.loopIndex === BLOCK_INDEX_NONE || loop);
+  return { ...block, jit: block.jit, loop, blockIndex, funcIndex: body.funcIndex,
     endPc: blockEndPc(mod.blocks, blockIndex, body.endPc) };
 }
 
 export type TraceSource = ReturnType<typeof traceSource>;
 
 function loopExits(mod: WasmModuleView, block: TraceSource): TraceExits {
-  const blockIndex = block.jit.loopExitBlockIndex;
-  const pc = block.jit.loopEndPc + 1;
+  assert.ok(block.loop);
+  const blockIndex = block.loop.loopExitBlockIndex;
+  const pc = block.loop.loopEndPc + 1;
   return mod.blocks[blockIndex]?.headPc === pc
     ? { primary: head(blockIndex) }
-    : { primary: { kind: "opcode", blockIndex, pc, rel: block.jit.loopExitRel } };
+    : { primary: { kind: "opcode", blockIndex, pc, rel: block.loop.loopExitRel } };
 }
 
 export interface CompiledTrace {
@@ -1618,13 +1622,13 @@ export function compileLoopTrace(
   commonCode: CommonCodeRegion,
   options: CompileTraceOptions = {},
 ): Result<CompiledTrace, CompileError> {
-  assert.ok(block.jit.loopEndPc !== 0 && getFuncType(mod, block.funcIndex), "expected a validated loop");
+  assert.ok(block.loop !== undefined && getFuncType(mod, block.funcIndex), "expected a validated loop");
   const blockType = mod.bytes[mod.codeSectionOffset + block.headPc + 1]!;
   if (blockType !== 0x40 && !isValType(blockType)) return err("unsupported_opcode");
   const spillTypes: ValType[] = blockType === 0x40 ? [] : [blockType];
   return buildTraceArtifact(mod, {
     kind: "loop", exits: loopExits(mod, block), blockIndex: block.blockIndex, funcIndex: block.funcIndex,
-    startRelHint: block.entryRel, startPc: block.headPc, endPc: block.jit.loopEndPc, loopPc: block.headPc,
+    startRelHint: block.entryRel, startPc: block.headPc, endPc: block.loop.loopEndPc, loopPc: block.headPc,
     spillTypes, spillWordCount: spillTypes.length ? valTypeWords(spillTypes[0]!) : 0,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
@@ -1792,7 +1796,7 @@ export function planBasicBlockTrace(
   enableRpn = true,
   allowLoopPrefix = false,
 ): BasicBlockPlan | null {
-  if ((!allowLoopPrefix && block.jit.loopEndPc !== 0) || block.endPc <= block.headPc) return null;
+  if ((!allowLoopPrefix && block.loop !== undefined) || block.endPc <= block.headPc) return null;
   const body = mod.functions[block.funcIndex - mod.importedFuncCount];
   if (!body) return null;
   const pool = body.annotationPool;

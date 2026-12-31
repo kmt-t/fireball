@@ -86,9 +86,9 @@ test("TEST-CFG-26: each field widens independently at its own boundary", async (
   const { jitLayout, requireJitConfig } = await import("../src/tier1_core/config.ts");
   const cfg = requireJitConfig(loadSystemConfig(STANDARD_CONFIG_PATH));
   for (const n of [255, 256, 65535]) {
-    const l = jitLayout({ ...cfg, maxTraceInstructions: n, maxNestingDepth: n, jitMaxInboundChainsPerBank: n });
+    const l = jitLayout({ ...cfg, maxTraceInstructions: n, jitMaxInboundChainsPerBank: n });
     const width = n === 255 ? 1 : 2;
-    assert.deepEqual([l.operationBytes, l.depthBytes, l.countBytes], [width, width, width]);
+    assert.deepEqual([l.operationBytes, l.countBytes], [width, width]);
     assert.equal(l.referenceBytes, 1);
   }
   for (const [entries, key, ref] of [[42, 1, 1], [43, 2, 1], [84, 2, 1], [85, 2, 2]]) {
@@ -97,8 +97,8 @@ test("TEST-CFG-26: each field widens independently at its own boundary", async (
   }
   const pc = requireJitConfig(loadSystemConfig(PC_MAX_CONFIG_PATH));
   const l = jitLayout(pc);
-  assert.deepEqual([l.operandBytes, l.stackBytes, l.depthBytes, l.operationBytes, l.countBytes], [2, 2, 2, 2, 1]);
-  for (const key of ["maxTraceInstructions", "maxNestingDepth", "operandStackWords", "jitHotThreshold",
+  assert.deepEqual([l.operandBytes, l.stackBytes, l.operationBytes, l.countBytes], [2, 2, 2, 1]);
+  for (const key of ["maxTraceInstructions", "operandStackWords", "jitHotThreshold",
     "jitMaxInboundChainsPerBank", "jitBankEntryCapacity"]) {
     assert.throws(() => requireJitConfig({ ...cfg, [key]: 65536 }), /u16/);
   }

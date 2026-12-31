@@ -731,4 +731,4 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 
 ### 8.2 Loader-resolved branch edge
 
-分岐規則は §3.3、検証範囲は §7.1.2、レコード配置は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) に従う。JIT は同じ注釈を参照し、WASM PC とブロック番号の一致を検査する。`frame_depth` は JIT 連結のための静的なネスト情報に限る。
+分岐規則は §3.3、検証範囲は §7.1.2、レコード配置は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) に従う。JIT は同じ注釈を参照し、WASM PC とブロック番号の一致を検査する。制御構造の深さは [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) のロード時検査で扱う。

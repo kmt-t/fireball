@@ -323,7 +323,6 @@ export function jitLayout(cfg: JitSystemConfig) {
     operationBytes: jitWidth(cfg.maxTraceInstructions),
     operandBytes: jitWidth(2 * cfg.maxValueStack),
     stackBytes: jitWidth(cfg.operandStackWords),
-    depthBytes: jitWidth(cfg.maxNestingDepth),
     ...jitCacheLayout(slots, cfg.jitMaxInboundChainsPerBank) };
 }
 

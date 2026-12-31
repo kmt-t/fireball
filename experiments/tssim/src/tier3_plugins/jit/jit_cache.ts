@@ -60,14 +60,12 @@ export interface CachedTraceEntry {
   readonly codeBytes: number;
   readonly stackWords: number;
   chainWords: number;
-  readonly frameDepth: number;
   chainTargetSlot: number | null;
   altChainTargetSlot: number | null;
 }
 
 export interface TraceHeaderMeta {
   readonly stackWords?: number;
-  readonly frameDepth?: number;
 }
 
 type IndexArray = Uint8Array | Uint16Array;
@@ -443,7 +441,6 @@ export class ThreeBankCodeCache {
     const bankIndex = this.activeBankIdx;
     const targetBank = this.banks[bankIndex]!;
     const stackWords = header?.stackWords ?? 0;
-    const frameDepth = header?.frameDepth ?? 0;
     const entry: CachedTraceEntry = {
       slotId,
       headPc,
@@ -452,7 +449,6 @@ export class ThreeBankCodeCache {
       codeBytes,
       stackWords,
       chainWords: stackWords,
-      frameDepth,
       chainTargetSlot: null,
       altChainTargetSlot: null,
     };

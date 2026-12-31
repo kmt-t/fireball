@@ -60,7 +60,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-JITC-20 | トレースヘッダの論理フィールドと制御深度 | 生成したトレース | 論理フィールド整合と最大許容深度32、上限超過の拒否を確認する | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の全論理フィールドが一致し、u8 `frame_depth`が最大深度32を保持する。上限超過はLoaderが拒否する（物理サイズ・offsetはARMv8-MでTBD） | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
+| TEST-JITC-20 | 制御構造の入れ子とトレースヘッダ | 深さ 32・33 の関数とトラップを起こすトレース | 上限 32 で JIT 有無のロード結果と常駐ヘッダを確認 | Loader は深さ 32 を受理し 33 を拒否。ヘッダはスタック語数と連結語数を持ち、制御構造の深さを持たない | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITC-21 | Oldest実行で物理ヘッダを保持する | 常駐traceがOldestにある | lookup前後の物理ヘッダとコードアドレスを比較する | ヘッダとアドレスは変わらない。昇格状態用のflags欄を持たない | `jit_runtime_test_spec.md` TEST-JITR-23 |
 | TEST-JITC-22 | header直後から始まるtrace entry | 生成したtrace | ヘッダ直後のbody開始位置と4論理引数ABI entryを確認して実行する | header直後からassembly trace entryと操作stencilが始まり、追加のentry adapterを挟まず4論理引数ABIで実行できる。結果が一致する（ARMv8-Mの物理配置はTBD） | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITC-23 | 物理ヘッダの実行に必要な情報だけを保持 | 生成したトレース | ヘッダとcache indexを解析 | 固定headerに実行時target、配置長、スタック要件、関数相対frame depthを持ち、patch位置一覧・再配置位置表・汎用flags・variant欄を別管理で複製しない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md), `{PositionIndependentCode}` |

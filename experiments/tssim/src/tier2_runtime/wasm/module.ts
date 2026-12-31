@@ -78,12 +78,15 @@ export interface BasicBlock {
   nextBlockIndex: number; // logical successor, which can skip an ELSE arm
 }
 
+export interface LoopExit {
+  readonly loopEndPc: number;
+  loopExitRel: number;
+  loopExitBlockIndex: number;
+}
+
 export interface ModuleBlock extends BasicBlock {
   readonly jit?: {
-    readonly entryFrameDepth: number;
-    loopEndPc: number;
-    loopExitRel: number;
-    loopExitBlockIndex: number;
+    loopIndex: number;
     cacheReference: number;
   };
 }
@@ -122,6 +125,7 @@ export interface ModuleArenaLayout {
   readonly functionsOffset: number;
   readonly blocksOffset: number;
   readonly jitBlocksOffset: number | null;
+  readonly loopExitsOffset: number | null;
   readonly entitiesOffset: number;
   readonly annotationsOffset: number;
   readonly radixOffset: number;
@@ -141,6 +145,7 @@ export interface WasmModuleView {
   readonly funcTypeIndices: readonly number[];
   readonly functions: readonly FunctionBody[];
   readonly blocks: readonly ModuleBlock[];
+  readonly loopExits: readonly LoopExit[];
   readonly tableSize: number;
   readonly tableMax: number | null;
   readonly hasMemory: boolean;
@@ -268,9 +273,8 @@ const TABLE_SLOT_BYTES = 8; // module and function indices (u32 each)
 const ARENA_EXPORT_BYTES = 12;
 const ARENA_FUNC_BYTES = 24;
 export const BASIC_BLOCK_BYTES = 4 + 4 + 2 + 2;
-// Provisional dense JIT extension: two u32 offsets, two u16 indices/depth,
-// and up to four bytes for a configured cache reference (including padding).
-const JIT_BLOCK_BYTES = 4 + 4 + 2 + 2 + 4;
+const JIT_BLOCK_BYTES = 2 + 2; // cache reference (including alignment), loop index
+const LOOP_EXIT_BYTES = 4 + 4 + 2 + 2; // PC, rel, exit block and alignment
 const ARENA_ENTITY_BYTES = 12;
 const ARENA_RADIX_ENTRY_BYTES = 8;
 const ARENA_RADIX_BUCKET_BYTES = 4;
@@ -457,6 +461,7 @@ function analyzeFunctionBody(
   localTypes: readonly ValType[],
   resultWords: number,
   moduleBlocks: ModuleBlock[],
+  loopExits: LoopExit[],
   limits?: LoaderLimits,
 ): {
   readonly ops: readonly RawBuildOp[];
@@ -522,9 +527,7 @@ function analyzeFunctionBody(
     }
     const blk: ModuleBlock = { headPc, entryRel, entryStackWords, nextBlockIndex: BLOCK_INDEX_NONE };
     if (limits?.jitUnobserved !== undefined) {
-      if (frames.length - 1 > 0xffff) throw new WasmRepresentationError("Block entry depth exceeds u16");
-      const jit = { entryFrameDepth: frames.length - 1, loopEndPc: 0, loopExitRel: 0,
-        loopExitBlockIndex: BLOCK_INDEX_NONE, cacheReference: limits.jitUnobserved };
+      const jit = { loopIndex: BLOCK_INDEX_NONE, cacheReference: limits.jitUnobserved };
       moduleBlocks.push({ ...blk, jit });
       return moduleBlocks[idx]!;
     }
@@ -532,7 +535,7 @@ function analyzeFunctionBody(
     return blk;
   };
 
-  let pendingLoopExit: ModuleBlock["jit"] | null = null;
+  let pendingLoopExit: LoopExit | null = null;
   const entryBlockIndex = moduleBlocks.length;
   let activeBlock = openBlock(startPc, 0, 0);
 
@@ -620,11 +623,12 @@ function analyzeFunctionBody(
         }
         const afterRel = rel + 1;
         if (top.kind === "loop") {
-          const loop = moduleBlocks[top.loopBlockIndex]!.jit;
-          if (loop) {
-            loop.loopEndPc = pc;
-            loop.loopExitRel = afterRel;
-            pendingLoopExit = loop;
+          const jit = moduleBlocks[top.loopBlockIndex]!.jit;
+          if (jit) {
+            // Each LOOP starts a distinct block, so the same u16 sentinel is available.
+            jit.loopIndex = loopExits.length;
+            pendingLoopExit = { loopEndPc: pc, loopExitRel: afterRel, loopExitBlockIndex: BLOCK_INDEX_NONE };
+            loopExits.push(pendingLoopExit);
           }
         } else if (top.kind !== "func") {
           closedIfFrame = top;
@@ -991,6 +995,7 @@ export function loadWasmModule(
     const functions = new Array<FunctionBody>(counts.funcCount);
     let functionsLen = 0;
     const blocks: ModuleBlock[] = [];
+    const loopExits: LoopExit[] = [];
     const globals = new Array<GlobalDef>(counts.globalCount);
     let globalsLen = 0;
     const exports = new Array<ExportEntry>(counts.exportCount);
@@ -1280,6 +1285,7 @@ export function loadWasmModule(
               localTypes,
               resultWords,
               blocks,
+              loopExits,
               limits,
             );
             const bodyByteLen = Math.max(1, endPc - startPc);
@@ -1296,6 +1302,7 @@ export function loadWasmModule(
               poolLimit,
               slots,
               floatMode,
+              loopExits,
             );
             functions[functionsLen++] = {
               funcIndex: importedFuncCount + i,
@@ -1391,6 +1398,7 @@ export function loadWasmModule(
     const totalAnnBytes = functions.reduce((acc, fn) => acc + fn.annotationPool.byteLength, 0);
     const blocksOffset = arenaReserve(arena, blocks.length * BASIC_BLOCK_BYTES, 4);
     const jitBlocksOffset = limits?.jitUnobserved === undefined ? null : arenaReserve(arena, blocks.length * JIT_BLOCK_BYTES, 4);
+    const loopExitsOffset = loopExits.length ? arenaReserve(arena, loopExits.length * LOOP_EXIT_BYTES, 4) : null;
     const annotationsOffset = arenaReserve(arena, totalAnnBytes, 1);
 
     const exportIndex = new ReadOnlyRadixBinaryTreeStorage<ExportEntry>(
@@ -1430,6 +1438,7 @@ export function loadWasmModule(
           functionsOffset,
           blocksOffset,
           jitBlocksOffset,
+          loopExitsOffset,
           entitiesOffset,
           annotationsOffset,
           radixOffset,
@@ -1460,6 +1469,7 @@ export function loadWasmModule(
       funcTypeIndices,
       functions,
       blocks,
+      loopExits,
       tableSize,
       tableMax,
       hasMemory,

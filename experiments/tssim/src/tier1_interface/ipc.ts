@@ -377,10 +377,10 @@ export class IpcRouter {
     return undefined;
   }
 
-  assertGuestReceiver(uri: string, role: SecurityRole): void {
+  assertReceiver(uri: string, role: SecurityRole): void {
     const route = this.findRoute(uri);
     assert.ok(route?.role === role,
-      "Guest receiver requires a matching service route");
+      "IPC receiver requires a matching service route");
   }
 
   lookupService(uri: string): Result<ChannelId, IpcStatus> {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IdBitmap } from "../tier1_core/id_bitmap.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { DEFAULT_SYSTEM_CONFIG, validateHalIds, type FixedTaskSlot } from "../tier1_core/config.ts";
-import { fnv1a32, MutableFlatMapStorage, ReadOnlyFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
+import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
 import type { IpcMessage, IpcRouter, RequestFields, ServiceRoute } from "../tier1_interface/ipc.ts";
@@ -97,6 +97,12 @@ const DEFAULT_MAX_POLL_WAIT_NS = 5_000_000n;
 
 type PollableId = number;
 
+interface PendingPoll {
+  readonly msg: IpcMessage;
+  readonly slot: number;
+  readonly subscription: Subscription;
+}
+
 interface Subscription {
   readonly deadline: bigint;
 }
@@ -143,12 +149,6 @@ export class StdioHalResolver implements HalResolver {
   readonly #deviceIds: IdBitmap;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
-  private readonly pendingPollWaits: {
-    readonly ipc: IpcRouter;
-    readonly msg: IpcMessage;
-    readonly slot: number;
-    readonly subscription: Subscription;
-  }[] = [];
   constructor(maxBuffers = 4, bufferSize = 256, maxPollables = DEFAULT_SYSTEM_CONFIG.maxHalPollables,
               maxInterfaces = DEFAULT_SYSTEM_CONFIG.maxHalInterfaces, loanIds = new LoanIds(DEFAULT_SYSTEM_CONFIG.maxLoanIds)) {
     validateHalIds(maxInterfaces, maxPollables);
@@ -232,14 +232,11 @@ export class StdioHalResolver implements HalResolver {
   /** The control endpoint and any reserved channels are outside this list. */
   planIpc(channels: readonly ChannelId[]) {
     assert.equal(channels.length, this.deviceRegistry.length);
-    const devices = new ReadOnlyFlatMapStorage(this.deviceRegistry.map((dev, i) => ({
-      key: channels[i]!, value: dev.handle,
-    }))).asView();
     const routes = this.deviceRegistry.map(({ uri, role, handle }, i): ServiceRoute => ({
       uri, role, channel: channels[i]!,
       begin: (msg, entries) => this.beginStreamIpc(handle, msg, entries),
     }));
-    return { routes, devices };
+    return { routes };
   }
 
   private replyHalValue(ipc: IpcRouter, msg: IpcMessage, value: bigint): void {
@@ -248,24 +245,13 @@ export class StdioHalResolver implements HalResolver {
     ipc.replyMessage(msg, 0);
   }
 
-  private flushPendingPollWaits(): void {
-    let earliest: bigint | null = null;
-    for (let i = this.pendingPollWaits.length - 1; i >= 0; i -= 1) {
-      const pw = this.pendingPollWaits[i]!;
-      // A wrapped generation may name a different subscription in this slot.
-      if (pw.msg.cancelled) {
-        this.pendingPollWaits.splice(i, 1);
-      } else if (this.pollables[pw.slot] !== pw.subscription) {
-        this.pendingPollWaits.splice(i, 1);
-        pw.ipc.replyMessage(pw.msg, 28);
-      } else if (process.hrtime.bigint() >= pw.subscription.deadline) {
-        this.pendingPollWaits.splice(i, 1);
-        this.replyHalValue(pw.ipc, pw.msg, 1n);
-      } else if (earliest === null || pw.subscription.deadline < earliest) {
-        earliest = pw.subscription.deadline;
-      }
-    }
-    if (earliest !== null) this.coosKernel?.waitUntil(earliest);
+  private resumePoll(ipc: IpcRouter, pending: PendingPoll): boolean {
+    const { msg, slot, subscription } = pending;
+    if (msg.cancelled) return true;
+    if (this.pollables[slot] !== subscription) ipc.replyMessage(msg, 28);
+    else if (process.hrtime.bigint() >= subscription.deadline) this.replyHalValue(ipc, msg, 1n);
+    else return false;
+    return true;
   }
 
   private ipcSlice(handle: number, offset: number, len: number): HalBufferSlice {
@@ -310,16 +296,6 @@ export class StdioHalResolver implements HalResolver {
     return entries.find(key + 0x100_0000) ?? entries.find(key) ?? fallback;
   }
 
-  private handlePollWaitIpc(ipc: IpcRouter, msg: IpcMessage, pollHandle: PollableHandle): void {
-    const slot = this.resolvePollableSlot(pollHandle);
-    if (slot === null) { ipc.replyMessage(msg, 28); return; }
-    const subscription = this.pollables[slot]!;
-    const { deadline } = subscription;
-    if (process.hrtime.bigint() >= deadline) { this.replyHalValue(ipc, msg, 1n); return; }
-    this.pendingPollWaits.push({ ipc, msg, slot, subscription });
-    this.coosKernel?.waitUntil(deadline);
-  }
-
   private resolveNonPollIpc(msg: IpcMessage, cmd: number, devHandle: DeviceHandle, arg0: number, arg1: number, arg2: number): Result<bigint, RecoveryStrategy> {
     if (cmd === HAL_CMD_CLOCK_SUBSCRIBE) {
       return this.wrapNum(this.clockSubscribe(BigInt(arg0 >>> 0) | (BigInt(arg1 >>> 0) << 32n)));
@@ -327,65 +303,46 @@ export class StdioHalResolver implements HalResolver {
     if (cmd === HAL_CMD_WRITE || cmd === HAL_CMD_READ) {
       return this.executeStreamIpc(msg, cmd, devHandle, arg0, arg1, arg2);
     }
-    const target = cmd === HAL_CMD_CLOCK_NOW || cmd === HAL_CMD_CLOCK_RES ? devHandle : arg0;
+    const target = cmd === HAL_CMD_QUERY_CAPS || cmd === HAL_CMD_POLL_CHECK || cmd === HAL_CMD_POLL_DROP
+      ? arg0 : devHandle;
     return this.dispatchCommand(cmd, target);
   }
 
-  private handleIpcCommand(ipc: IpcRouter, msg: IpcMessage, devices?: ReadOnlyFlatMapView<DeviceHandle>): void {
-    const devHandle = msg.channel === undefined ? undefined : devices?.find(msg.channel);
-    if (devHandle === undefined) {
-      ipc.replyMessage(msg, 28);
-      return;
-    }
+  private handleIpcCommand(ipc: IpcRouter, msg: IpcMessage, devHandle: DeviceHandle): PendingPoll | undefined {
     const entries = msg.entries;
     const cmd = this.readIpcKv(entries, HAL_KV_CMD, -1);
     const arg0 = this.readIpcKv(entries, HAL_KV_ARG0, devHandle);
     const arg1 = this.readIpcKv(entries, HAL_KV_ARG1, 0);
     const arg2 = this.readIpcKv(entries, HAL_KV_ARG2, 0);
     if (cmd === HAL_CMD_POLL_WAIT) {
-      this.handlePollWaitIpc(ipc, msg, arg0);
-      return;
+      const slot = this.resolvePollableSlot(arg0);
+      if (slot === null) { ipc.replyMessage(msg, 28); return; }
+      const pending = { msg, slot, subscription: this.pollables[slot]! };
+      return this.resumePoll(ipc, pending) ? undefined : pending;
     }
     const res = this.resolveNonPollIpc(msg, cmd, devHandle, arg0, arg1, arg2);
     if (res.ok) this.replyHalValue(ipc, msg, res.value);
     else ipc.replyMessage(msg, 28);
   }
 
-  /**
-   * Register cooperative HAL service tasks on CoosKernel (`hal_dispatch.md` §3).
-   */
-  registerHalTask(
-    coos: CoosKernel,
-    name = "hal_task",
-    role: SecurityRole = "hal_stdout",
-    ipc?: IpcRouter,
-    explicitId?: TaskId | FixedTaskSlot,
-    devices?: ReadOnlyFlatMapView<DeviceHandle>,
-  ): Result<TaskId, string> {
-    const endpoints = this.deviceRegistry.filter(dev => dev.role === role).map(dev => dev.uri);
-    const step = (): "yield" | "blocked" => {
-      if (ipc) {
-        this.flushPendingPollWaits();
-        // A second endpoint may already have a sender. Never discard its request
-        // when rearming the receiver after a synchronous reply.
-        while (!this.pendingPollWaits.length) {
-          const recv = ipc.receiveMessage();
-          if (!recv.ok) break;
-          this.handleIpcCommand(ipc, recv.value, devices);
-        }
-        return "blocked";
+  /** One statically selected driver owns this receiver and its sole suspended request. */
+  registerHalTask(coos: CoosKernel, ipc: IpcRouter, uri: string, slot?: FixedTaskSlot): Result<TaskId, string> {
+    const device = this.deviceRegistry.find(d => d.uri === uri);
+    assert.ok(device, "Missing HAL driver: " + uri);
+    const { handle, role } = device;
+    ipc.assertReceiver(uri, role);
+    let pending: PendingPoll | undefined;
+    const step = (): "blocked" => {
+      if (pending && this.resumePoll(ipc, pending)) pending = undefined;
+      while (!pending) {
+        const recv = ipc.receiveMessage();
+        if (!recv.ok) return "blocked";
+        pending = this.handleIpcCommand(ipc, recv.value, handle);
       }
-      const msg = coos.cspSelect<{ cmd: number; handle: number; buffer?: HalBufferSlice; payload?: Uint8Array }>([0]);
-      if (msg.payload) {
-        this.dispatchCommand(msg.payload.cmd, msg.payload.handle, msg.payload.buffer, msg.payload.payload);
-      }
-      return "yield";
+      coos.waitUntil(pending.subscription.deadline);
+      return "blocked";
     };
-    const r = coos.registerTask(name, role, step, explicitId, endpoints);
-    if (!r.ok) return err(r.error);
-    this.coosKernel = coos;
-    // Composition arms the receiver after static route construction.
-    return ok(r.value);
+    return coos.registerTask(uri, role, step, slot, uri);
   }
 
   // The simulator models hardware masking by detaching the source. A signal

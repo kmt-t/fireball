@@ -632,16 +632,21 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadProfileConfig();
 /** The plan owns each reservation. A numeric ID alone cannot claim one. */
 export interface FixedTaskSlot { readonly id: TaskId }
 
-export function planTasks(config: SystemConfig, serviceCount: number) {
+export function builtinIpcEnabled(config: SystemConfig): boolean {
+  return config.maxChannels >= 32;
+}
+
+export function planTasks(config: SystemConfig, serviceCount: number, driverCount: number) {
   if (!Number.isSafeInteger(serviceCount) || serviceCount < 0) throw new RangeError("Invalid service count");
-  const ipc = config.maxChannels >= 32;
-  const builtin = (ipc ? 3 : 0) + Number(config.features.enableDebugger);
+  const ipc = builtinIpcEnabled(config);
+  if (!Number.isSafeInteger(driverCount) || driverCount < 0) throw new RangeError("Invalid HAL count");
+  const builtin = (ipc ? driverCount + 1 : 0) + Number(config.features.enableDebugger);
   const count = builtin + serviceCount;
   if (count > config.maxTasks) throw new RangeError("Fixed tasks exceed maxTasks");
   const fixed = Array.from({ length: count }, (_, i) => Object.freeze({ id: config.maxTasks - i }));
   return {
     fixed,
-    receivers: ipc ? { stdout: fixed[0]!, timer: fixed[1]!, control: fixed[2]! } : undefined,
+    receivers: ipc ? { drivers: fixed.slice(0, driverCount), control: fixed[driverCount]! } : undefined,
     debuggerSlot: config.features.enableDebugger ? fixed[builtin - 1]! : undefined,
     services: fixed.slice(builtin),
   };

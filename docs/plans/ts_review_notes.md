@@ -116,7 +116,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ### ラウンド2の準備
 
-**再開点**　D1 の静的経路表は対応済み。下記の判断待ち D2・D3 を順に整理し、Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
+**再開点**　D1・D2 は対応済み。下記の D3 を整理し、Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
 
 1. Lean 環境から定理名・型・依存関係を抽出し、機械生成できる情報と人が判断する分類を分ける。分類とレビューの手順をスキルにまとめる。
 2. 要求、合成、コンポーネント契約、不変条件、資源上界・下界、補助、具体例に分類する。各前提の保証元、上位の利用先、外部仮定、実装確認事項を区別する。重複、冗長な仮定、上位の主張に接続しない定理を点検する。
@@ -138,7 +138,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| D2・D3 | 設計判断待ち | HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
+| D3 | 設計判断待ち | 停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
 
@@ -174,14 +174,17 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 項目 | 判断に必要な差分 |
 | --- | --- |
-| D2　HAL の受信タスク配置 | HalRoute.driver_for_lookup（[Tier3.lean](experiments/lean4/Fireball/Tier3.lean)） は宛先を扱う。TEST-IPCR-28 の未検証範囲（[ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md)） にある標準入出力・時計のグループ別タスク共有を TS で維持するか、物理ドライバごとの配置（[platform_driver.md](docs/components/tier3_platform/platform_driver.md)） に合わせて TCB 予算も見直すか決める。 |
 | D3　停止中のホストからの再入 | reentrant_stop（[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean)） と COOS の逐次実行区間（[os_coos.md](docs/components/tier1_core/os_coos.md)） を参照。destroy と runGuest（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） について、サービス処理中に破棄を要求し、停止完了前にホストが手動起動を試す経路を確認する。自動再起動の抑止とは別に呼出し契約を判断する。 |
 
 ### D1 静的な経路表（対応済み）
 
 - **根拠**　[requirement_list.md](docs/requires/requirement_list.md) §3.1.3 と [system_config.md](docs/components/tier1_core/system_config.md) §3.3.2。変更前（`cfde3c16`）は起動後に未構成の URI を追加できた。
 - **決定**　[ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の register-service と TS の registerService を廃止。[create_system.ts](experiments/tssim/src/composition/create_system.ts) でゲスト・組込み・試験用の経路をまとめ、[ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) で URI 順の表と逆引きを固定する。管理対象の公開状態は [service.ts](experiments/tssim/src/tier1_interface/service.ts) の既存の枠から引く。
-- **検証**　[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の Registry は入力行の保存、完全一致、逆引き、許可と公開による解決、再公開時の番号保存を扱う。TEST-CFG-10・TEST-CFG-11・TEST-IPCR-01 で構成拒否と入力変更後の不変性、TEST-SVC-16 で同じ番号の再利用を確認した。HAL の受信タスク配置は D2 で扱う。
+- **検証**　[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の Registry は入力行の保存、完全一致、逆引き、許可と公開による解決、再公開時の番号保存を扱う。TEST-CFG-10・TEST-CFG-11・TEST-IPCR-01 で構成拒否と入力変更後の不変性、TEST-SVC-16 で同じ番号の再利用を確認した。HAL の受信タスク配置は D2 を参照。
+
+### D2 HAL の受信タスク配置（対応済み）
+
+[platform_driver.md](docs/components/tier3_platform/platform_driver.md) に従い、標準入出力と時計の 4 ドライバに各 1 枠を割り当てた。TEST-IPCR-28 で物理番号移動時の結線、TEST-CFG-16 で待機の独立性、TEST-CFG-12 で容量境界を検査する。固定枠と実機での RAM 適合条件は [system_config.md](docs/components/tier1_core/system_config.md) を参照。
 
 ## 対応済みの範囲
 

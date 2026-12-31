@@ -1754,6 +1754,46 @@ example : (List.range 3).map (fun role =>
     (resolve clocks "realtime" role).bind (dispatch clocks)) =
       [some 4, some 4, some 4] := by decide
 
+open StaticConfig.Tasks
+
+/-- The first D builtin slots follow driver order, independent of physical
+    channel placement. Control follows the drivers, then optional debug. -/
+def receiver (p : Layout) (d : Nat) (fits : d < p.builtin) (i : Fin d) : Nat :=
+  slot (p := p) (.builtin ⟨i.val, Nat.lt_trans i.isLt fits⟩)
+
+theorem dedicated {p : Layout} {d : Nat} (fits : d < p.builtin) (i j : Fin d) :
+    receiver p d fits i = receiver p d fits j ↔ i = j := by
+  constructor
+  · intro eq
+    have same := unique (p := p) (.builtin ⟨i.val, Nat.lt_trans i.isLt fits⟩)
+      (.builtin ⟨j.val, Nat.lt_trans j.isLt fits⟩) eq
+    simpa [Fin.ext_iff] using same
+  · rintro rfl
+    rfl
+
+/-- A successful URI lookup identifies exactly the prebound driver row.
+    The URI order of the router need not match the driver's slot order. -/
+theorem direct_binding {p : Layout} {drivers routes : List StaticConfig.Registry.Entry}
+    (fits : drivers.length < p.builtin) (i : Fin drivers.length)
+    (names : (routes.map StaticConfig.Registry.Entry.uri).Nodup)
+    (wired : drivers[i] ∈ routes) {c : StaticConfig.Config} {r ch : Nat}
+    {live : String → Option Nat}
+    (hit : StaticConfig.Registry.resolve c routes drivers[i].uri r live = some ch) :
+    ch = drivers[i].channel ∧
+      ∀ j : Fin drivers.length, receiver p _ fits i = receiver p _ fits j → drivers[i] = drivers[j] := by
+  have found := (StaticConfig.Registry.find_exact _ _ names drivers[i].uri drivers[i]).mpr ⟨wired, rfl⟩
+  have physical := ((StaticConfig.Registry.published_exact _ _ _ _ _ _).mp hit).2.2
+  unfold StaticConfig.Registry.find at found
+  rw [List.getElem?_map, found] at physical
+  refine ⟨(Option.some.inj physical).symm, ?_⟩
+  intro j eq
+  rw [(dedicated fits i j).mp eq]
+
+theorem receiver_capacity (p : Layout) (drivers debug runtime : Nat)
+    (built : p.builtin = drivers + 1 + debug) :
+    runtime ≤ p.dynamic ↔ drivers + 1 + debug + p.services + runtime ≤ p.capacity := by
+  rw [runtime_fits, built]
+
 end HalRoute
 
 namespace WasiClock

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { LoanIds } from "../tier1_core/loan_ids.ts";
-import { planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
+import { builtinIpcEnabled, planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, type SystemConfig } from "../tier1_core/config.ts";
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
@@ -241,7 +241,7 @@ function createRunGuest(
     if (vsoc.destroyed) return err("task_not_found");
     if (vsoc.executionState === "trapped") return err("guest_trapped");
     if (vsoc.exportBusy) return err("guest_busy");
-    if (receiveUri !== undefined) ipc.assertGuestReceiver(receiveUri, role);
+    if (receiveUri !== undefined) ipc.assertReceiver(receiveUri, role);
     let id = 0;
     const reg = coos.registerTask(name, role, () => {
       const binding = guest.active;
@@ -334,15 +334,17 @@ function wireHalAndControl(
     sink.writeEvent(PRINTK_LEVEL_WARN, PRINTK_IPC_MSG_TOO_LARGE, 32, config.maxChannels);
     return 0;
   }
-  const stdout = hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, slots.stdout, plan.devices);
-  const timer = hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, slots.timer, plan.devices);
-  if (!stdout.ok || !timer.ok) throw new Error("Cannot bind HAL receiver tasks");
-  const control = registerVsocControlTask(coos, ipc, current, slots.control);
-  for (const id of [stdout.value, timer.value, control]) {
+  const receivers = plan.drivers.map((driver, i) => {
+    const task = hal.registerHalTask(coos, ipc, driver.uri, slots.drivers[i]!);
+    if (!task.ok) throw new Error("Cannot bind HAL receiver: " + driver.uri);
+    return task.value;
+  });
+  receivers.push(registerVsocControlTask(coos, ipc, current, slots.control));
+  for (const id of receivers) {
     coos.runAsTask(id, () => ipc.receiveMessage());
     if (coos.getTaskState(id) !== "blocked_recv") throw new Error("Missing IPC receiver binding");
   }
-  return plan.builtinCount;
+  return receivers.length;
 }
 
 function wireVsoc(
@@ -416,7 +418,7 @@ interface GuestEnvironment extends Pick<SystemHandle, "config" | "coos" | "memor
   readonly options: CreateSystemOptions;
   readonly passthrough?: PassthroughResource;
   readonly guest: GuestSlot;
-  readonly plan: ReturnType<typeof planTasks> & Pick<ReturnType<typeof planRoutes>, "devices" | "builtinCount">;
+  readonly plan: ReturnType<typeof planTasks> & Pick<ReturnType<typeof planRoutes>, "drivers">;
   readonly sink: FullPrintkSink;
   readonly lastReceived: (IpcMessage | undefined)[];
   readonly acquireMetadata: () => ReturnType<RuntimeMemory["metadataLoan"]>;
@@ -571,7 +573,8 @@ export function validatePlatformBindings(
 }
 
 function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: StdioHalResolver,
-                    enabled: boolean, instanceId: number) {
+                    instanceId: number) {
+  const enabled = builtinIpcEnabled(config);
   const receiver = options.guestBoot?.receiver;
   const control = controlUriFor(instanceId);
   const selected = hal.getDeviceRegistry().filter(dev => dev.implemented);
@@ -590,7 +593,7 @@ function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: Std
   const channels = planIpcChannels(config.maxChannels, builtinCount, reserved, enabled ? 15 : 0);
   const platform = enabled ? hal.planIpc(channels.slice(1)) : undefined;
   if (platform) routes.push({ uri: control, role: "core_service", channel: channels[0]! }, ...platform.routes);
-  return { routes, builtinCount, devices: platform?.devices };
+  return { routes, drivers: enabled ? selected : [] };
 }
 
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
@@ -598,13 +601,6 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
   try {
     const config = Object.freeze(buildSystemConfig(options));
     const passthrough = configuredPassthrough(config.vsocPassthroughBase, options.passthrough);
-    const tasks = planTasks(config, options.services?.length ?? 0);
-    const printk = new BufferedPrintkSink(true, config.logMaxRecordSize);
-    const sink: FullPrintkSink = options.printkSink ?? printk;
-    // COOS alone emits synchronous exit events. The hook is private after composition.
-    let onExit: ((id: TaskId) => void) | undefined;
-    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id), tasks.fixed);
-    cleanups.push(() => coos.shutdown());
     const instanceId = resolveInstanceId(options, config);
     const guest: GuestSlot = { index: instanceId };
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
@@ -617,8 +613,15 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalInterfaces,
       loanIds,
     );
-    const { routes, builtinCount, devices } = planRoutes(config, options, hal, !!tasks.receivers, instanceId);
-    const plan = { ...tasks, builtinCount, devices };
+    const { routes, drivers } = planRoutes(config, options, hal, instanceId);
+    const tasks = planTasks(config, options.services?.length ?? 0, drivers.length);
+    const plan = { ...tasks, drivers };
+    const printk = new BufferedPrintkSink(true, config.logMaxRecordSize);
+    const sink: FullPrintkSink = options.printkSink ?? printk;
+    // COOS alone emits synchronous exit events. The hook is private after composition.
+    let onExit: ((id: TaskId) => void) | undefined;
+    const coos = new CoosKernel(config, sink, undefined, options.clock, id => onExit?.(id), tasks.fixed);
+    cleanups.push(() => coos.shutdown());
     const services = planServices(options.services ?? [], tasks.services);
     const { memory, ipc } = RuntimeMemory.withIpc(config, coos, {
       routes: routes.map(services.bind),

@@ -66,7 +66,7 @@ Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベ
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。登録中の URI とハンドルは [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) §3.1 の対応を保つ。TS の標準入出力構成では同じ登録情報から URI 索引と受信時の宛先を決める。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線を引けない要求はエラーで返信し、他の機器を呼び出さない。
+- **デバイスレジストリ（物理実体）**: 管理対象のデバイス情報を保持する静的配列。登録中の URI とハンドルは [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) §3.1 の対応を保つ。TS の標準入出力構成では同じ登録情報から URI 索引と受信時の宛先を決める。組み込み HAL の受信タスクにも [system_service.md](docs/components/tier1_interface/system_service.md) の多重起動防止を適用する。各 URI には送信元によらず一つの宛先チャネルを割り当てる。結線の検査は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) に従い、受信開始前に完了する。
 - **HALバッファプール（物理実体）**: 各ドライバが独立に保持する固定長バッファを論理スロット番号で選択する。**vMMIOの DYNAMIC 領域へI/O操作中だけ対象スロットをマップし、安全かつ有界に管理する。バッファは共有メモリの所有権を持たず、マッピング中のゲストとHALドライバがアクセスする。**
 - **RSPパケットバッファ**: RSPパケットの送受信に使用する固定長バッファ。
 
@@ -87,6 +87,8 @@ flowchart TD
 ```
 
 各 `hal_task` インスタンスは Tier 2 [`hal_dispatch.md`](docs/components/tier2_runtime/hal_dispatch.md) が定義する契約に従い、1 インスタンスにつき 1 物理ドライバのみを専有する（1 タスクが複数デバイスの URI を見て振り分けることはない）。ドライバは起動前に受け付けるコマンドIDとコールバックを登録し、自身の `hal_task` を起動する。HAL共通層によるデバイス列挙・代理起動は行わない。RTT はUARTと同じRaw RSPトランスポート契約へ接続し、RSPの解析はDebugger Pluginへ渡す（`RSP_Transport_Selectable`）。
+
+TS の [hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は標準出力・標準入力・単調時計・実時間時計に各 1 タスクを割り当てる。構成時に一つの URI を TCB に結び付け、受信処理は対応するハンドルを保持する。各タスクは返信待ちの要求を最大 1 件だけ保持する。期限待ちと購読の同一性の再確認はその要求を受けたタスクが行う。他のドライバの受信や返信を停止せず、異なる宛先間の処理順は規定しない。
 
 ### 3.3 主要なクラス・構造体・配列・定数
 
@@ -216,7 +218,7 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 
 ### 7.1 検証対象の不変条件
 - **原因源と結線**　[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.bound_source` と `unique_source` は、選択した URI の結線、ハンドルの範囲と重複排除を仮定し、各ドライバに対応する配送候補と、同じデバイス源を二つの登録が占めないことを示す。構成検査の実行例は TEST-CFG-11 に置く。
-- **宛先とドライバの対応**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute` は [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の論理チャネルに HAL の先頭番号を加えて連続配置する。`resolve_iff`、`driver_for_lookup`、`outside_block` は、同じ機器一覧で登録と逆引きを行うと、解決済みの要求が指定 URI のドライバに到達し、範囲外の番号には対応がないことを示す。ドライバと実機の対応は構成入力とする。
+- **宛先とドライバの対応**　[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.dedicated` はドライバ順の固定枠が重ならないことを示す。`direct_binding` は [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の URI 一意性と構成済み行を前提に、検索成功時の物理番号と担当行の一致を示す。予約で番号が飛ぶ場合も含む。`driver_for_lookup` と `outside_block` は連続配置に限った照合である。実機とドライバの対応は構成入力とする。
 - **正常終了の不可逆性**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
 - **同一コアでの終了**: `same_core_publication` は ISR の入退場を [os_coos.md](docs/components/tier1_core/os_coos.md) の FIFO 更新に対応付ける。`same_core_masked` はネストを含む任意の操作列で、到達可能なマスク済み状態に実行中の ISR が残らないことを示す。
 - **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。

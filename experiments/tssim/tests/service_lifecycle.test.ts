@@ -32,7 +32,7 @@ test("TEST-SVC-01/TEST-SVC-02/TEST-SVC-08/TEST-SVC-09/TEST-SVC-16/TEST-SVC-20: p
     { name: peer, role: "hal_uart", step: () => "yield" },
   ] });
   const { coos, ipc } = sys;
-  const id = planTasks(sys.config, 2).services[0]!.id;
+  const id = planTasks(sys.config, 2, 4).services[0]!.id;
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
   let channel = 3;
@@ -252,7 +252,7 @@ for (const failure of ["dependency", "task", "init"] as const) {
     sys.coos.runUntilIdle(6);
     assert.equal(loads, failure === "dependency" ? 1 : 2);
     assert.equal(sys.servicePhase(core), null);
-    assert.equal(sys.coos.getTaskState(planTasks(sys.config, 2).services[1]!.id), null);
+    assert.equal(sys.coos.getTaskState(planTasks(sys.config, 2, 4).services[1]!.id), null);
     assert.equal(sys.servicePhase(uart), failure === "dependency" ? null : "running");
     sys.destroy();
   });

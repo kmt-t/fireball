@@ -1201,7 +1201,7 @@ test("TEST-SYS-03: restart replaces all modules after guest exit and never retur
   const independent = emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } });
   for (const mode of ["interpreter", "jit", "debug"] as const) {
     let boots = 0;
-    const sys = createSystem({ mode, config: { maxTasks: mode === "debug" ? 5 : 4, maxLinearMemoryPages: 2, maxModules: 3 },
+    const sys = createSystem({ mode, config: { maxTasks: mode === "debug" ? 7 : 6, maxLinearMemoryPages: 2, maxModules: 3 },
       guestBoot: { entry: "main", load(runtime) {
         boots++;
         return runtime.load(provider, undefined, { moduleName: "A" }).ok &&
@@ -1253,7 +1253,7 @@ test("TEST-SYS-03: a failed reboot leaves the old task absent and host-owned RAM
   const memory = new LinearMemory(1, 2);
   memory.bytes[123] = 91;
   let boots = 0;
-  const sys = createSystem({ config: { maxTasks: 4, maxLinearMemoryPages: 2 }, guestBoot: {
+  const sys = createSystem({ config: { maxTasks: 6, maxLinearMemoryPages: 2 }, guestBoot: {
     entry: "main", load(runtime) {
       ++boots;
       const linked = runtime.load(guestExitModule(SYS_RESET), undefined, {

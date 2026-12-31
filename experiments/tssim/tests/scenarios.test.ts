@@ -652,7 +652,7 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
   assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
   assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1n });
   assert.equal(sys.hal.getDeviceRegistry().filter(d => d.implemented).length, 4);
-  assert.throws(() => sys.hal.registerHalTask(sys.coos), /Service already active/);
+  assert.throws(() => sys.hal.registerHalTask(sys.coos, sys.ipc, "fireball://hal/stdout/0"), /Service already active/);
   const reg = sys.hal.getDeviceRegistry();
   assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));
   assert.ok(reg.some((d) => d.uri === "fireball://hal/uart/0" && !d.implemented));
@@ -725,7 +725,7 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     assert.ok(netRuns > 0);
     assert.ok(sys.shutdownServices());
 
-    // #9: HAL IPC command/reply over COOS to hal_timer_task
+    // #9: HAL IPC command/reply over COOS to the clock receiver
     let replyCode = -1;
     let clockVal = 0n;
     let sentMsg: import("../src/tier1_interface/ipc.ts").IpcMessage | null = null;

@@ -70,4 +70,17 @@ theorem uniform_slots_fit_iff (words8 overhead : Nat) :
   rw [coos_fits_iff]
   omega
 
+/-- Stdio reserves four driver frames. Other includes all remaining frames,
+    padding and metadata. TCB storage is already charged at full capacity. -/
+theorem stdio_fits_iff (outFrame inFrame monoFrame realFrame other : Nat) :
+    fixedBytes + (outFrame + inFrame + monoFrame + realFrame + other) ≤ coosLimit ↔
+      outFrame + inFrame + monoFrame + realFrame + other ≤ 320 :=
+  coos_fits_iff _
+
+theorem stdio_capacity (debug services runtime : Nat) :
+    4 + 1 + debug + services + runtime ≤ taskCapacity ↔
+      debug + services + runtime ≤ 11 := by
+  unfold taskCapacity
+  omega
+
 end Fireball.RamBudget.Kernel

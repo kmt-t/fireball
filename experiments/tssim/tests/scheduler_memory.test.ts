@@ -442,7 +442,7 @@ test("TEST-MEM-01/04/05: only the live guest can use its configured instance slo
 });
 
 test("TEST-MEM-02: a refused startup loan leaves no runnable guest or occupied TCB", () => {
-  const sys = createSystem({ config: { maxTasks: 4 } });
+  const sys = createSystem({ config: { maxTasks: 6 } });
   let starts = 0;
   const prepare = sys.vsoc.prepareExport.bind(sys.vsoc);
   sys.vsoc.prepareExport = (...args) => { starts++; return prepare(...args); };

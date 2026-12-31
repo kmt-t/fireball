@@ -55,7 +55,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-25 | 応答前の送信側ブロック | 要求のRendezvousが成立し、受信側が処理中 | 受信側がreplyする前のScheduler状態を確認する | 送信元TCBは応答待ちで起床せず、reply後にだけREADYへ戻る | `{OwnershipTransfer}`, [`os_coos.md`](docs/components/tier1_core/os_coos.md) |
 | TEST-IPCR-26 | 内部KVバッチの構築契約 | 一意なu32 KV、最大8要素、実体容量内 | 正常生成例と重複・容量外・u32外のバッチを書き込む | 正常例はソート済み実体から検索できる。契約違反は書込み前にassertし、全共有バイトを保存する | `ipc_router.md` |
 | TEST-IPCR-27 | KVエントリのu64 wire配置 | keyとvalueに異なる32bitパターンを使う | SharedBlockのwriterとreaderを別々に実行する | u64上位32bitはkey、下位32bitはvalueである。writerの全byte列を独立した既知値と比較する。readerには規定byte列を直接入力する。隣接領域を保存する | `ipc_router.md`「IPCメッセージ」 |
-| TEST-IPCR-28 | 同一ロールの異なる宛先への往復 | 同じ HAL ロールで monotonic と realtime を別 URI として構成し、各時計に異なる既知の応答値を設定 | RUNTIME、CORE_SERVICE、DEBUGGER の各許可ロールから両 URI へ送信し、宛先実体と応答値を照合する。停止・再開と送信ロール間でのチャネルの共有を確認する | どの許可ロールも指定した時計だけを呼ぶ。停止中は新規要求を拒否し、旧要求は後継へ配送しない。逆引き欠落時は他の時計を呼ばない | {IPCRegistry} {RoleBasedAccessControl} |
+| TEST-IPCR-28 | 同一ロールの異なる宛先への往復 | 同じ HAL ロールで monotonic と realtime を別 URI として構成し、各時計に異なる既知の応答値を設定 | RUNTIME、CORE_SERVICE、DEBUGGER の各許可ロールから両 URI へ送信し、宛先実体と応答値を照合する。停止・再開と送信ロール間でのチャネルの共有を確認する | どの許可ロールも指定した時計だけを呼ぶ。停止中は新規要求を拒否し、旧要求は後継へ配送しない。未結線時は受信タスクを開始しない | {IPCRegistry} {RoleBasedAccessControl} |
 | TEST-IPCR-29 | 返信前の再受信 | 受信者が先行要求を所有中 | 同じ受信者が再度受信する | 受信者の契約違反を検出する。待機登録も要求の差し替えも行わず、受信者の終了時に元の取引を取り消す。送信者は取消しを観測し、後続の送信を受理できる | [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)、`IpcChannel.receive_before_reply_faults` |
 | TEST-IPCR-30 | 受信権限の寿命 | 同じロールで担当先のあるタスクと未割当てタスクを用意する | 空の時と送信待ちの時に未割当てで受信する。終了した実体の ID を再利用し、同じチャネルを指定して再試行する | 未割当てと旧実体は待機せず権限拒否。待機登録と先行要求を変更せず、現在の担当実体だけが元の要求を受け取り返信できる | [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) |
 | TEST-IPCR-31 | SHM の移譲先と取引の一致 | SHM を含む要求を受信待ちの担当タスクへ送る | 同じ要求を別チャネルの通常の CSP 通信で渡す。元の担当タスクを受信前後の各時点で終了し、同じ ID と担当先で再登録する | 別チャネルでは Grant せず、元の取引でだけ受信・返信できる。終了時は送信者に返還し、後任は旧要求に返信できず返還された SHM も取得できない | [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) |
@@ -78,7 +78,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | FORMAL-IPCR-09 | 取消しと復元失敗の通知 | `restored_reports_cancellation`、`conflict_reports_failure` | 所有権返還後、旧写像の復元成否に対応する通知を返す。通知の入替えを検出する。 |
 | FORMAL-IPCR-10 | 競合時の事前拒否 | `busy_preserves_transaction`、`IpcChannel.safe`、`shared_busy`、`contenders_preserve_first`、`select_first`、`busy_preserves`、`receive_still_busy`、`reuse`、`reuse_after_cancel`、`cycle` | 受信前後の二重受理を変異で検出し、任意の操作列で宛先あたり最大 1 件とする。再試行の公平性は対象外 |
 | FORMAL-IPCR-11 | 正常返信の実体と排他性 | `IpcMessage.preserve_identity`、`exclusive`、`in_flight_inaccessible`、`reject_substitute`、`round_trip`、`snapshot_after_reply`、`reply_returns_same_message` | 元の割当てを送信者に返す。別割当てへの差し替えは、二重所有を生じない場合でも反証できる |
-| FORMAL-IPCR-12 | 宛先から HAL への結線 | [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.resolve_iff`、`driver_for_lookup`、`outside_block` | 許可された送信元は同じ URI から同じ物理チャネルを取得し、逆引きは当該 URI のドライバと一致する。範囲外ではドライバを選ばない |
+| FORMAL-IPCR-12 | 宛先から HAL への結線 | [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.resolve_iff`、`driver_for_lookup`、`outside_block`、`dedicated`、`direct_binding` | ドライバごとに異なる受信枠を使い、URI から得た番号は担当行と一致する。連続配置では範囲外の番号に対応がない |
 | FORMAL-IPCR-13 | 担当先と稼働実体の結合 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_requires_binding`、`receive_for_lookup`、`receive_waiting_iff`、`unassigned_preserves`、`stale_receiver_preserves` | 許可された送信者の宛先に要求が一件待つ場合、担当先と現在の受信実体がともに一致するときに限り配送する。未割当てや失効時は取引を維持する |
 | FORMAL-IPCR-14 | SHM の移譲先と取引の一致 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.grant_waiting`、`grant_bound`、`stale_grant_preserves`、`reply_to_sender`、`wrong_receiver_preserves`、`stale_finish_preserves`、`cancel_bound` | 現在の要求を担当する生存実体にだけ Grant する。別の取引や受信者の返信では所有者を変えない。正常返信は記録した送信者へ戻し、取消しは送信者の生存に従って返還または回収する |
 
@@ -109,7 +109,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 - [service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts) で受信権限の失効、実体の交代、再送の不在を検査する。TEST-IPCR-29 は再受信時の待機登録不在と元の送信者への取消し、TEST-IPCR-31 は [ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) で別チャネルや交代後の受信者への誤った SHM 移譲の拒否を確認する。
 - 要求と応答の双方に同期ランデブーを適用する契約のうち、応答側先行時の送信側サスペンド経路はランデブー成立境界の直接検証対象として追跡する。直接借用における 8要素探索の上限は KV 読出し 5回以下とし、新しい所有者による再借用と `IN_FLIGHT` 中のアクセス拒否を合格条件とする。
 
-- TEST-IPCR-28 は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) で 3 ロール × 2 宛先のチャネル番号、時計のハンドル、返信値を確認する。予約で番号が飛ぶ場合も同じ時計に届く。結線欠落時の呼出しは 0 回、同時要求には各 1 回返信する。停止と障害時の既存要求は [system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) の TEST-SVC-12・16・17 に従う。
+- TEST-IPCR-28 は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) で 3 ロール × 2 宛先のチャネル番号、時計のハンドル、返信値を確認する。予約で番号が飛ぶ場合も同じ時計に届く。予約で番号が移動した 4 宛先に送信し、別々の TCB が単一の URI を担当することを確認する。未結線時は起動を拒否する。異なる時計の同時要求には処理順を問わず各 1 回返信する。標準出力の FLUSH・CLOSE に別ハンドルを渡しても標準出力だけを呼ぶ。停止と障害時の既存要求は [system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) の TEST-SVC-12・16・17 に従う。
 
 ### 受信選択の観測範囲
 <!-- traceability: {SelectDetach} {IPC_Resource_Isolation} -->
@@ -120,7 +120,7 @@ TEST-IPCR-17・18 と TEST-COOS-12 は、一つの宛先で受信が先行する
 
 ## 4. 未検証・スコープ外
 
-TS では標準入出力と時計の各グループが受信タスクを共有し、別 URI の要求を異なるチャネルから取り出す。TEST-IPCR-28 はチャネルからドライバへの結線を対象とし、製品の物理ドライバごとのタスク配置と実機の時刻は未検証である。
+[id_bitmap.test.ts](experiments/tssim/tests/id_bitmap.test.ts) の TEST-CFG-16 は実時間時計の購読待機中に単調時計が返信し、元の要求は未完了であることも検査する。実機の時刻精度とコルーチンの実サイズは対象外。
 
 - `{LowLatencyLookup}` の整数索引の測定条件は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) §3 に従う。URI の名前解決全体は未計測。
 - C++実装での`fireball::flat_map_view<std::string_view, registry_entry>`のROM配置詳細。

@@ -302,7 +302,7 @@ test("TEST-SVC-20: active HAL bindings are exclusive until TCB retirement", () =
   assert.ok(first.ok);
   const states = sys.coos.getTaskStates();
   assert.throws(() => register("alias"), /Service already active/);
-  assert.throws(() => sys.hal.registerHalTask(sys.coos, "timer alias", "hal_timer"),
+  assert.throws(() => sys.hal.registerHalTask(sys.coos, sys.ipc, "fireball://hal/clock/monotonic/0"),
     /Service already active/);
   assert.deepEqual(sys.coos.getTaskStates(), states);
   assert.ok(sys.coos.terminateTask(first.value).ok);
@@ -326,11 +326,11 @@ test("TEST-SVC-20: a factory returning the failed handler cannot publish it agai
   sys.destroy();
 });
 
-test("TEST-CFG-12: five slots cover control replies, two services and delayed recovery", () => {
+test("TEST-CFG-12: seven slots cover control replies, two services and delayed recovery", () => {
   let now = 0n;
   const reports: FaultReporter[] = [];
   const ids = new Map<number, number>();
-  const sys = createSystem({ config: { maxTasks: 5, maxChannels: 32 }, clock: () => now, services: [
+  const sys = createSystem({ config: { maxTasks: 7, maxChannels: 32 }, clock: () => now, services: [
     { name: "client", role: "runtime", step: () => "yield" },
     { name: "worker", policy: { restartDelaysMs: [5] }, bindFaultReporter: r => reports.push(r),
       createStep: () => () => { ids.set(reports.length, sys.coos.getCurrentTask()!.id); return "yield"; } },
@@ -369,9 +369,9 @@ test("TEST-CFG-12: five slots cover control replies, two services and delayed re
 test("TEST-CFG-12: capacity includes debug and a vacant service slot stays reserved", () => {
   let creations = 0;
   const service = { name: "worker", createStep: () => { creations++; return () => "yield" as const; } };
-  assert.throws(() => createSystem({ mode: "debug", config: { maxTasks: 4 }, services: [service] }), /exceed maxTasks/);
+  assert.throws(() => createSystem({ mode: "debug", config: { maxTasks: 6 }, services: [service] }), /exceed maxTasks/);
   assert.equal(creations, 0);
-  const sys = createSystem({ config: { maxTasks: 5 }, services: [service] });
+  const sys = createSystem({ config: { maxTasks: 7 }, services: [service] });
   assert.ok(sys.shutdownServices());
   const { coos } = sys;
   const run = () => "yield" as const;
@@ -396,7 +396,7 @@ for (const delivered of [false, true]) {
           step: () => "yield", bindFaultReporter: report => reports.push(report) },
       ] });
       const { coos, ipc } = sys;
-      const slots = planTasks(sys.config, 2).services;
+      const slots = planTasks(sys.config, 2, 4).services;
       const dst = slots[0]!.id, src = slots[1]!.id;
       const client = coos.registerTask("peer", "runtime", () => "yield");
       assert.ok(client.ok);

@@ -6,7 +6,7 @@ import { CoosKernel } from "../src/tier1_core/coos.ts";
 import { IdBitmap } from "../src/tier1_core/id_bitmap.ts";
 import type { Result } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING } from "../src/tier1_interface/ipc.ts";
-import { HAL_CMD_POLL_WAIT, HAL_KV_ARG0, HAL_KV_CMD, StdioHalResolver } from "../src/tier3_platform/hal_stdio.ts";
+import { HAL_CMD_CLOCK_NOW, HAL_CMD_POLL_WAIT, HAL_KV_ARG0, HAL_KV_CMD, StdioHalResolver } from "../src/tier3_platform/hal_stdio.ts";
 import { BufferedPrintkSink } from "../src/tier3_platform/printk_console.ts";
 
 function value<T, E>(r: Result<T, E>): T {
@@ -36,20 +36,20 @@ test("TEST-CFG-12: every supported partition of 1..16 TCBs leaves exactly the ru
       for (const enableDebugger of [false, true]) {
         const features = { ...DEFAULT_SYSTEM_CONFIG.features, enableDebugger };
         const cfg = { ...DEFAULT_SYSTEM_CONFIG, features, maxTasks, maxChannels };
-        const builtin = (maxChannels === 32 ? 3 : 0) + Number(enableDebugger);
+        const builtin = (maxChannels === 32 ? 5 : 0) + Number(enableDebugger);
         for (let services = 0; services <= maxTasks; services++) {
           const free = maxTasks - builtin - services;
           if (free < 0) {
-            assert.throws(() => planTasks(cfg, services), /exceed maxTasks/);
+            assert.throws(() => planTasks(cfg, services, 4), /exceed maxTasks/);
             break;
           }
-          const plan = planTasks(cfg, services);
+          const plan = planTasks(cfg, services, 4);
           const ids = Array.from({ length: maxTasks }, (_, i) => maxTasks - i);
           assert.deepEqual(plan.fixed.map(s => s.id), ids.slice(0, builtin + services));
           assert.deepEqual(plan.services.map(s => s.id), ids.slice(builtin, builtin + services));
           assert.equal(plan.debuggerSlot?.id, enableDebugger ? free + services + 1 : undefined);
-          assert.deepEqual(plan.receivers && Object.values(plan.receivers).map(s => s.id),
-            maxChannels === 32 ? ids.slice(0, 3) : undefined);
+          assert.deepEqual(plan.receivers && [...plan.receivers.drivers, plan.receivers.control].map(s => s.id),
+            maxChannels === 32 ? ids.slice(0, 5) : undefined);
           const kernel = new CoosKernel(cfg, new BufferedPrintkSink(), undefined, undefined, undefined, plan.fixed);
           const add = () => kernel.registerTask("vm", "runtime", () => "yield");
           for (let i = 1; i <= free; i++) assert.equal(value(add()), i);
@@ -61,8 +61,8 @@ test("TEST-CFG-12: every supported partition of 1..16 TCBs leaves exactly the ru
 });
 
 test("TEST-CFG-16: fixed reservations outlive tasks and dynamic slots stay busy through cleanup", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxTasks: 35 };
-  const { fixed } = planTasks(cfg, 0);
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxTasks: 37 };
+  const { fixed } = planTasks(cfg, 0, 4);
   const step = () => "yield" as const;
   const coos = new CoosKernel(cfg, new BufferedPrintkSink(), undefined, undefined, id => {
     if (id !== 32) return;
@@ -70,16 +70,16 @@ test("TEST-CFG-16: fixed reservations outlive tasks and dynamic slots stay busy 
     assert.equal(coos.registerTask("auto", "runtime", step).ok, false);
   }, fixed);
   assert.equal(value(coos.registerTask("chosen", "runtime", step, 32)), 32);
-  assert.equal(coos.registerTask("fixed number", "runtime", step, 35).ok, false);
-  assert.equal(coos.registerTask("copy", "runtime", step, { id: 35 }).ok, false);
+  assert.equal(coos.registerTask("fixed number", "runtime", step, 37).ok, false);
+  assert.equal(coos.registerTask("copy", "runtime", step, { id: 37 }).ok, false);
   for (let id = 1; id < 32; id++) assert.equal(value(coos.registerTask("auto", "runtime", step)), id);
   assert.equal(coos.registerTask("overflow", "runtime", step).ok, false);
   value(coos.terminateTask(32));
   assert.equal(value(coos.registerTask("after", "runtime", step)), 32);
-  assert.equal(value(coos.registerTask("service", "runtime", step, fixed[0]!)), 35);
-  value(coos.terminateTask(35));
+  assert.equal(value(coos.registerTask("service", "runtime", step, fixed[0]!)), 37);
+  value(coos.terminateTask(37));
   assert.equal(coos.registerTask("still reserved", "runtime", step).ok, false);
-  assert.equal(value(coos.registerTask("restart", "runtime", step, fixed[0]!)), 35);
+  assert.equal(value(coos.registerTask("restart", "runtime", step, fixed[0]!)), 37);
 });
 
 test("TEST-CFG-16: configuration excludes sentinels, invalid capacities and pollable RAM overflow", () => {
@@ -146,10 +146,21 @@ test("TEST-CFG-16: a pending poll wait cannot complete on a different subscripti
       { typeScope: 1, keyId: HAL_KV_ARG0, value: old },
     ]));
   });
-  const timer = planTasks(sys.config, 0).receivers!.timer.id;
+  const timer = planTasks(sys.config, 0, 4).receivers!.drivers[3]!.id;
   for (let n = 0; n < 5 && coos.getTaskState(timer) !== "blocked_timer"; n++) assert.ok(coos.runStep());
   assert.equal(coos.getTaskState(timer), "blocked_timer");
   assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
+  // The pending realtime request must not suspend the other clock.
+  const peer = value(coos.registerTask("reader", "runtime", () => "yield"));
+  const read = coos.runAsTask(peer, () => {
+    const ch = value(ipc.lookupService("fireball://hal/clock/monotonic/0"));
+    return value(ipc.sendMessage(ch, [{ typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW }]));
+  });
+  for (let n = 0; n < 5 && read.responseCode === IPC_RESPONSE_PENDING; n++) assert.ok(coos.runStep());
+  assert.equal(read.responseCode, 0);
+  assert.equal(msg.responseCode, IPC_RESPONSE_PENDING);
+  assert.equal(coos.getTaskState(timer), "blocked_timer");
+  coos.runAsTask(peer, () => ipc.releaseMessage(read));
   let current = old;
   for (let i = 0; i < 65535; i++) {
     value(hal.pollDrop(current));

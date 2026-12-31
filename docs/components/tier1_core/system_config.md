@@ -33,6 +33,8 @@ Fireballハイパーバイザは、リソース制約の厳しい組み込み環
 
 TCB は上限を $C$、デバッガを含む基盤タスク数を $B$、サービス数を $S$ とする。0 始まりの基盤索引 $i$ に ID $C-i$、起動順のサービス索引 $j$ に ID $C-B-j$ を割り当てる。動的タスクの同時必要数 $R$ は $B+S+R \le C$ を満たすこと。実行時には残る ID 1 から $C-B-S$ までを割り当て、空きがなければ生成を拒否する。再起動待ちと稼働実体が同じ予約を交代で使用するため、サービス別の待機枠は加算しない。RAM には未使用分を含む $C$ 個の TCB を計上する。
 
+組込み IPC 有効時は公開する実装済み HAL ドライバ数を $D$、デバッガの有無を $G$（0 または 1）として $B=D+1+G$。ドライバ順に先頭 $D$ 枠を割り当て、続く 1 枠を vSoC 制御に使う。無効時は $B=G$。TS の標準入出力構成では有効時に $D=4$ となり、16 枠なら $G+S+R≤11$ を要する。
+
 各プールの必要量は整列余白を含む区間長の総和とする。アドレス加算・件数・配列サイズの表現範囲を検査してから対象の整数型へ変換する。外部予約や他用途の領域を含めて上限超過なら構成を拒否する。内数の SHM はカーネル予算に一度だけ計上する。定数表は ROM、待機や貸与などの可変状態は RAM に計上し、物理バック領域を持たない仮想予約を RAM に加算しない。
 
 #### 評価プロファイルの選択
@@ -137,7 +139,7 @@ IPC で公開する各宛先インスタンスに一つの論理チャネルを�
 
 組込み、ゲスト受信、ホスト指定の宛先（試験用を含む）を合わせて `FB_CONF_IPC_MAX_SERVICES` 以下とする。指定番号を先に確保し、残りから自動配置する。URI の重複と管理対象の宛先ロールの不一致を起動前に拒否する。構成を確定した後の公開・停止・再起動は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §3 の対応表を変更しない。
 
-TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChannels`（既定は空）とゲスト受信側の指定番号を除いて組込み宛先を配置する。[create_system.ts](experiments/tssim/src/composition/create_system.ts) は従来どおり 32 チャネル以上で組込み IPC を有効にする。制御は 15、標準出力・標準入力・単調時計・実時間時計は順に 16〜19 を優先する。競合した宛先だけを 20 から循環して空き番号へ移す。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は割り当てた番号から対応するデバイスを逆引きする。
+TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChannels`（既定は空）とゲスト受信側の指定番号を除いて組込み宛先を配置する。[create_system.ts](experiments/tssim/src/composition/create_system.ts) は従来どおり 32 チャネル以上で組込み IPC を有効にする。制御は 15、標準出力・標準入力・単調時計・実時間時計は順に 16〜19 を優先する。競合した宛先だけを 20 から循環して空き番号へ移す。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は同じドライバ順で経路と受信タスクを結線する。
 
 #### 3.3.3 HAL
 <!-- traceability: {META_ConfigurableSystem} -->
@@ -356,7 +358,7 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 ### 7.1 形式検証との対応
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Tasks` は ID の範囲、単射性、全 ID の被覆と動的枠の容量条件を検証する。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` は ID から TCB のバイト区間を求め、区間の非重複と非 JIT・ゲスト 1 個の RAM 予算を結ぶ。[Kernel.lean](experiments/lean4/Fireball/RamBudget/Kernel.lean) の候補配置では、割込み FIFO 16 件、チャネル 32 本で COOS の固定部分は `448 + 80 × C` バイトとなる。16 枠以下かつ追加領域 320 バイト以下で静的 21 KiB、総量 32 KiB に収まる。実機の構造体長、整列、スタック使用量と追加領域の適合は別途確認する。
+[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Tasks` は ID の範囲、単射性、全 ID の被覆と動的枠の容量条件を検証する。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` は ID から TCB のバイト区間を求め、区間の非重複と非 JIT・ゲスト 1 個の RAM 予算を結ぶ。[Kernel.lean](experiments/lean4/Fireball/RamBudget/Kernel.lean) の候補配置では、割込み FIFO 16 件、チャネル 32 本で COOS の固定部分は `448 + 80 × C` バイトとなる。16 枠以下かつ追加領域 320 バイト以下で静的 21 KiB、総量 32 KiB に収まる。`stdio_capacity` と `stdio_fits_iff` は標準入出力構成の枠数と RAM 条件を示す。固定部 1,728 B は 16 枠のまま変わらない。4 ドライバのコルーチン保存領域の合計と、残る全枠の保存領域・整列・管理情報を合わせて 320 B 以下とする。全 16 枠を均一に 16 B ずつ予約する場合、残りは 64 B。実機の構造体長、整列、スタック使用量と追加領域の適合は別途確認する。
 
 この仮配分に含まれない VM 専用ヒープを別途確保する場合は、各配置幅の総和を一度だけ加える。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `additional_heaps_fit_iff` は他の配分を固定し、TCB 数と追加ヒープ量が同時に満たすべき上限を導出する。
 

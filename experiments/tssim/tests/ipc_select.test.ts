@@ -6,7 +6,7 @@ import { DEFAULT_RBAC_POLICY } from "../src/tier1_interface/ipc.ts";
 import { IPC_SCOPE_RESOURCE_U32 } from "../src/tier1_interface/ipc_kv.ts";
 import { fixture, uri } from "./ipc_fixture.ts";
 import { createSystem } from "../src/composition/create_system.ts";
-import { HAL_CMD_CLOCK_NOW, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_platform/hal_stdio.ts";
+import { HAL_CMD_CLOCK_NOW, HAL_CMD_CLOSE, HAL_CMD_FLUSH, HAL_KV_ARG0, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_platform/hal_stdio.ts";
 
 const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
@@ -345,30 +345,59 @@ test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
   checkClockRoutes([15, 18, 20], [22, 19]);
 });
 
-test("TEST-IPCR-28: a missing HAL binding never dispatches to a default clock", () => {
-  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/clock/realtime/0", role: "hal_timer", channel: 3 }], config: { maxChannels: 8 } });
-  const { coos, ipc, hal } = sys;
-  try {
-    const name = "fireball://hal/clock/realtime/0";
-    // Only the IPC route exists. Do not install the HAL reverse mapping.
-    assert.ok(hal.registerHalTask(coos, "timer", "hal_timer", ipc).ok);
-    const client = coos.registerTask("client", "runtime", () => "yield");
+test("TEST-IPCR-28: one receiver per driver even when physical channels move", () => {
+  const sys = createSystem({ config: { reservedChannels: [15, 18, 20] } });
+  const { coos } = sys;
+  for (const [index, path] of ["stdout", "stdin", "clock/monotonic", "clock/realtime"].entries()) {
+    const id = sys.config.maxTasks - index;
+    assert.equal(coos.getTaskState(id), "blocked_recv");
+    const uri = "fireball://hal/" + path + "/0";
+    const client = coos.registerTask(path, "runtime", () => "yield");
     assert.ok(client.ok);
-    const id = client.value;
-    let calls = 0;
-    hal.clockGetNow = () => { calls++; return { ok: true, value: 101n }; };
-    const sent = coos.runAsTask(id, () => ipc.sendMessage(3, [
-      { typeScope: 1, keyId: HAL_KV_CMD, value: HAL_CMD_CLOCK_NOW },
-    ]));
-    assert.ok(sent.ok);
-    coos.runStep();
-    assert.equal(calls, 0);
-    assert.equal(sent.value.responseCode, 28);
+    coos.runAsTask(client.value, () => {
+      const channel = sys.ipc.lookupService(uri);
+      assert.ok(channel.ok);
+      assert.ok(sys.ipc.sendMessage(channel.value, []).ok);
+    });
     assert.equal(coos.getTaskState(id), "ready");
-    coos.runAsTask(id, () => ipc.releaseMessage(sent.value));
-  } finally {
-    sys.destroy();
+    assert.equal(coos.runAsTask(id, () => coos.getCurrentTask()!.serviceUri), uri);
   }
+  sys.destroy();
+});
+
+test("TEST-IPCR-28: stream commands cannot select a different driver via ARG0", () => {
+  const sys = createSystem();
+  const { coos, ipc, hal } = sys;
+  const calls: number[] = [];
+  hal.streamFlush = hal.streamClose = handle => { calls.push(handle); return { ok: true, value: undefined }; };
+  const client = coos.registerTask("caller", "runtime", () => "yield");
+  assert.ok(client.ok);
+  for (const cmd of [HAL_CMD_FLUSH, HAL_CMD_CLOSE]) {
+    const sent: ReturnType<typeof ipc.sendMessage> = coos.runAsTask(client.value, () => {
+      const ch = ipc.lookupService("fireball://hal/stdout/0");
+      assert.ok(ch.ok);
+      return ipc.sendMessage(ch.value, [
+        { typeScope: 1, keyId: HAL_KV_CMD, value: cmd },
+        { typeScope: 1, keyId: HAL_KV_ARG0, value: 2 },
+      ]);
+    });
+    assert.ok(sent.ok);
+    coos.runUntilIdle(8);
+    assert.equal(sent.value.responseCode, 0);
+    coos.runAsTask(client.value, () => ipc.releaseMessage(sent.value));
+  }
+  assert.deepEqual(calls, [1, 1]);
+  sys.destroy();
+});
+
+test("TEST-IPCR-28: missing HAL bindings are rejected before arming a receiver", () => {
+  const sys = createSystem({ config: { maxChannels: 8 } });
+  const { coos, ipc, hal } = sys;
+  const before = coos.getTaskStates();
+  assert.throws(() => hal.registerHalTask(coos, ipc, "unknown"), /Missing HAL driver/);
+  assert.throws(() => hal.registerHalTask(coos, ipc, "fireball://hal/clock/realtime/0"), /matching service route/);
+  assert.deepEqual(coos.getTaskStates(), before);
+  sys.destroy();
 });
 
 test("TEST-IPCR-28: two clock requests queued before dispatch both receive replies", () => {
@@ -376,7 +405,11 @@ test("TEST-IPCR-28: two clock requests queued before dispatch both receive repli
   const { coos, ipc, hal } = sys;
   try {
     const calls: number[] = [];
-    hal.clockGetNow = handle => { calls.push(handle); return { ok: true, value: BigInt(handle) }; };
+    hal.clockGetNow = handle => {
+      assert.equal(coos.getCurrentTask()!.id, sys.config.maxTasks - (handle - 1));
+      calls.push(handle);
+      return { ok: true, value: BigInt(handle) };
+    };
     const requests = (["realtime", "monotonic"] as const).map(name => {
       const t = coos.registerTask(name, "runtime", () => "yield");
       assert.ok(t.ok);
@@ -390,7 +423,7 @@ test("TEST-IPCR-28: two clock requests queued before dispatch both receive repli
       return { id, msg: sent.value, expected: name === "realtime" ? 4 : 3 };
     });
     for (let n = 0; n < 16 && calls.length < 2; n++) coos.runStep();
-    assert.deepEqual(calls, [4, 3]);
+    assert.deepEqual(calls.sort(), [3, 4]);
     for (const { id, msg, expected } of requests) {
       assert.equal(msg.responseCode, 0);
       coos.runAsTask(id, () => {

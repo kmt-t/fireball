@@ -2622,3 +2622,33 @@ test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and pa
   assert.throws(() => priceJitWork(work, { ...prices, run: { ...prices.run, apiCalls: -1n } }));
   sys.destroy();
 });
+
+test("TEST-JITR-152: Minimal accepts the sum loop and refuses oversized metadata", async () => {
+  const { MINIMAL_CONFIG_PATH } = await import("../src/tier1_core/config.ts");
+  const { BumpArena } = await import("../src/tier1_core/containers.ts");
+  const { loadWasmModule } = await import("../src/tier2_runtime/wasm/module.ts");
+  const large = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: Array.from({ length: 65 }, () => ({ typeIndex: 0, locals: [], body: new CodeBuilder().bytes })),
+  });
+  const previous = new BumpArena(6144);
+  assert.ok(loadWasmModule(large, previous).ok);
+  assert.ok(previous.used > 4096);
+  const minimal = new BumpArena(4096);
+  assert.equal(loadWasmModule(large, minimal).ok, false);
+  assert.equal(minimal.used, 0);
+  for (const enableRpn of [true, false]) {
+    const sys = createSystem({ configPath: MINIMAL_CONFIG_PATH, enableRpn });
+    const rejected = sys.vsoc.load(large);
+    assert.ok(!rejected.ok && /arena exhausted/.test(rejected.error.message));
+    const accepted = sys.vsoc.load(buildSumLoopWasm());
+    assert.ok(accepted.ok && accepted.value.arenaLayout && sys.jit?.commonCode);
+    assert.ok(accepted.value.arenaLayout.totalBytes <= sys.config.runtimeArenaBytes);
+    assert.ok(sys.jit.commonCode.codeBytes <= 1024);
+    assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+    assert.equal(sys.jit.stats.compilations, 1);
+    assert.ok(sys.jit.stats.bodyBytesTotal <= 512 && sys.jit.stats.codeBytesTotal <= 1024);
+    assert.ok(sys.jit.stats.traceHits > 0);
+    sys.destroy();
+  }
+});

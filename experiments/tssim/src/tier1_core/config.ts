@@ -107,6 +107,7 @@ export interface SystemConfig extends Partial<JitSettings> {
   readonly virqMaxSources: number;
 }
 
+export const MINIMAL_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/minimal.json");
 export const DEFAULT_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/default.json");
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -344,12 +345,20 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   );
   assert.ok(Number.isSafeInteger(cfg.runtimeArenaBytes) && cfg.runtimeArenaBytes >= 64 &&
     cfg.maxGuestVms * runtimeArenaStride(cfg) <= 0xffff_ffff, "Invalid runtime arena capacity");
+  validateRamBudget(cfg);
+  return cfg;
+}
+
+function validateRamBudget(cfg: SystemConfig): void {
+  const minimal = cfg.profileName === "embedded-minimal";
   const budget = estimateRam(cfg);
-  if (cfg.profileName === "embedded-default") {
+  if (minimal && budget.jit) {
+    assert.equal(budget.jit.cacheBytes % 4096, 0, "Minimal JIT cache must be a multiple of 4 KiB");
+  }
+  if (minimal || cfg.profileName === "embedded-default") {
     assert.ok(budget.staticBytes <= STATIC_LIMIT, `Non-JIT core static bytes ${budget.staticBytes} > 21,504`);
     assert.ok(budget.accountedBytes <= RAM_LIMIT, `RAM subtotal ${budget.accountedBytes} > 32,768`);
   }
-  return cfg;
 }
 
 const STATIC_LIMIT = 21 * 1024;
@@ -401,22 +410,31 @@ function checkedBytes(n: number): number {
 function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
   const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   const inboundBytes = cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
-  const knownBytes = checkedBytes(cfg.jitCacheBytes + inboundBytes);
-  if (!dims) return { slots, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
+  const cacheBytes = cfg.jitCacheBytes;
+  const knownBytes = checkedBytes(cacheBytes + inboundBytes);
+  if (!dims) return { slots, cacheBytes, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
   assert.ok(dims.workspaceBytes >= cfg.jitMaxBodyBytes, "Workspace must cover the combined output");
   const tables = slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
   const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
-  return { slots, inboundBytes, knownBytes, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
+  return { slots, cacheBytes, inboundBytes, knownBytes, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
 }
 
 /** Evaluate the reference profile. Missing ABI dimensions leave a residual
  * budget, never a claim of physical fit. A negative balance is a shortfall. */
 export function estimateRam(cfg: SystemConfig, dims: RamDimensions = {}) {
-  const staticBytes = checkedBytes(coreStaticBytes(cfg));
-  const coreBytes = staticBytes + checkedBytes(dims.coreExtraBytes ?? 0);
+  return composeRamBudget(cfg, coreStaticBytes(cfg), dims);
+}
+
+/** Use the static subtotal of one layout only. Minimal reserves the native
+ * and interrupt stacks even before the other target dimensions are known. */
+export function composeRamBudget(cfg: SystemConfig, staticBytes: number, dims: RamDimensions = {}) {
+  const stackFloor = cfg.profileName === "embedded-minimal" ? 8192 : 0;
+  const extra = checkedBytes(dims.coreExtraBytes ?? stackFloor);
+  assert.ok(extra >= stackFloor, "Minimal must cover the native and interrupt stacks");
+  const coreBytes = checkedBytes(staticBytes) + extra;
   const jit = cfg.features.enableJit ? jitReservation(requireJitConfig(cfg), dims.jit) : undefined;
-  const accountedBytes = checkedBytes(coreBytes + (jit?.residentBytes ?? jit?.knownBytes ?? 0)
-    + (jit?.workspaceBytes ?? 0));
+  const jitBytes = jit ? (jit.residentBytes ?? jit.knownBytes) + jit.workspaceBytes : 0;
+  const accountedBytes = checkedBytes(coreBytes + jitBytes);
   const complete = dims.coreExtraBytes !== undefined && (!jit || jit.residentBytes !== undefined);
   const status = staticBytes > STATIC_LIMIT || accountedBytes > RAM_LIMIT ? "over"
     : complete ? "within" : "incomplete";

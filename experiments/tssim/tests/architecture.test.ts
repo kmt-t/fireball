@@ -162,3 +162,54 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     assert.throws(() => estimateRam(active, { jit: { ...jit, descriptorBytes } }), /RAM dimensions/);
   }
 });
+
+test("TEST-CFG-22: Minimal keeps the 32 KiB gate and separates simulator and target subtotals", async () => {
+  const { MINIMAL_CONFIG_PATH, loadSystemConfig, planTaskHeaps, estimateRam, composeRamBudget,
+    requireJitConfig, validateSystemConfig } = await import("../src/tier1_core/config.ts");
+  const { compilerWorkspace } = await import("../src/tier3_plugins/jit/trace_resources.ts");
+  const cfg = requireJitConfig(loadSystemConfig(MINIMAL_CONFIG_PATH));
+  assert.equal(cfg.profileName, "embedded-minimal");
+  assert.equal(cfg.runtimeArenaBytes, 4096);
+  assert.equal(cfg.shmPoolBytes, 1024);
+  assert.equal(planTaskHeaps(cfg).reservedBytes, 1024);
+  assert.equal(planTaskHeaps(cfg).remainingBytes, 0);
+  assert.deepEqual([cfg.jitCommonCodeBytes, cfg.jitNumBuffers, cfg.jitBankSize, cfg.jitCacheBytes],
+    [1024, 3, 1024, 4096]);
+  assert.deepEqual([cfg.jitMaxBodyBytes, cfg.maxTraceInstructions, cfg.jitHotThreshold], [512, 32, 2]);
+  const partial = estimateRam(cfg);
+  assert.equal(partial.staticBytes, 16464);
+  assert.equal(partial.accountedBytes, 29291);
+  assert.equal(partial.status, "incomplete");
+  assert.equal(partial.jit?.slots, 12);
+  assert.equal(partial.jit?.inboundBytes, 27);
+  assert.throws(() => estimateRam(cfg, { coreExtraBytes: 8191 }), /stacks/);
+  validateSystemConfig({ ...cfg, jitCachePageSize: 1024 });
+  assert.throws(() => validateSystemConfig({ ...cfg, jitCachePageSize: 1024,
+    jitCommonCodeBytes: 2048, jitCacheBytes: 5120 }), /4 KiB/);
+  assert.throws(() => validateSystemConfig({ ...cfg, jitCacheBytes: 4097, jitCommonCodeBytes: 1025 }), /multiple/);
+  assert.throws(() => validateSystemConfig({ ...cfg, jitCacheBytes: 8192, jitCommonCodeBytes: 2048,
+    jitBankSize: 2048 }), /RAM subtotal/);
+  assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 10240 }), /static bytes/);
+
+  // Native design targets, independent of the simulator's core accounting.
+  const core = 17924;
+  const forms = [{ operations: 0, relocations: 0 }, { operations: 1, relocations: 1 },
+    { operations: 6, relocations: 6 }];
+  const workspace = compilerWorkspace(cfg, forms, 1, 8, 256, 512);
+  assert.deepEqual(workspace, { relocationCapacity: 33, workspaceBytes: 1544 });
+  const target = (records: number, extra = 0) => composeRamBudget(cfg, core, {
+    coreExtraBytes: 8192 + extra,
+    jit: { descriptorBytes: 32, indexBytes: 4, managementBytes: 128,
+      workspaceBytes: compilerWorkspace(cfg, [], records, 8, 256, 512).workspaceBytes },
+  });
+  const example = target(workspace.relocationCapacity);
+  assert.equal(example.jit?.residentBytes, 4683);
+  assert.equal(example.accountedBytes, 32343);
+  assert.equal(example.remainingBytes, 425);
+  assert.equal(target(33, 425).status, "within");
+  assert.equal(target(33, 426).status, "over");
+  assert.equal(target(86).remainingBytes, 1);
+  assert.equal(target(87).remainingBytes, -7);
+  const off = { ...cfg, features: { ...cfg.features, enableJit: false } };
+  assert.equal(composeRamBudget(off, core, { coreExtraBytes: 8192 }).accountedBytes, 26116);
+});

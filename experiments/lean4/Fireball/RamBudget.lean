@@ -73,11 +73,11 @@ theorem offset_budget : offsetBytes 0 = 0 ∧ offsetBytes 4 = 428 ∧
   intro k live holes _ _ _
   omega
 
-def nonKernelBytes : Nat :=
+def nonKernelWithArena (arena : Nat) : Nat :=
   1024 +  -- IPC router and metadata
   halIdBytes + 1448 +  -- remainder of the 1536-byte HAL reservation
   1024 +  -- logging and diagnostics
-  6144 +  -- runtime and loader arena
+  arena +  -- runtime and loader arena
    512 +  -- interpreter operand stack
    512 +  -- interpreter local stack
   vmmioLimit +  -- vMMIO and vIRQ
@@ -86,6 +86,7 @@ def nonKernelBytes : Nat :=
   offsetBytes 4 +
   1608    -- remainder of the 2048-byte static metadata reservation
 
+def nonKernelBytes := nonKernelWithArena 6144
 def staticBytes : Nat := Kernel.poolBytes + nonKernelBytes
 def stackBytes : Nat := 8192  -- native and interrupt stacks
 def totalBytes : Nat := staticBytes + stackBytes

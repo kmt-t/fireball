@@ -89,6 +89,27 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 
 最終評価では、対象ABIの最適化buildからstack usageを取り、全calleeと割込み条件を含む最大経路を確認する。特定host向けのstack計測値を別ABIへ換算しない。
 
+### 5.1 Minimal の 32 KiB 配分例
+
+<!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {Runtime_BumpAllocator} {JIT_MultiBuffer_Cache} -->
+[system_config.md](docs/components/tier1_core/system_config.md) §3.3.1、§3.3.4 の単一ゲスト構成について、[Minimal.lean](experiments/lean4/Fireball/RamBudget/Minimal.lean) の `partition` は [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の共通内訳を再利用する。Runtime・Loader の予約を 6,144 B から 4,096 B に変更する。従来の SHM 2,048 B 分を SHM 1,024 B と独立した VM 専用ヒープ 1,024 B に配分し、COOS の 2,048 B を維持する。ゲストがリニアメモリに書き込むサンプル列とカウンタの物理領域 1,028 B は別に含む。残る論理ページ範囲は実 RAM を消費しないという前提を引き継ぐ。
+
+| Native の予約対象 | バイト数 | 導出 |
+| --- | ---: | --- |
+| 非 JIT コアの静的予約 | 17,924 | 19,972 − 6,144 + 4,096。21 KiB 以内 |
+| Native・割込みスタック | 8,192 | コンパイルによる追加分を除く |
+| キャッシュと被チェイン逆引き | 4,123 | 4,096 + 3 × (1 + 8) |
+| 共用出力 | 512 | 本体と定数プールを合算 |
+| 小計 | 30,751 | 未配分は 2,017 B |
+
+記述子 D、索引 I、常駐管理 M、再配置件数 Rmax と整列込み単価 L、補助領域 U、追加スタック T、他に含まない配置余白等 X' に対し、残額条件は `12 × (D + I) + M + Rmax × L + U + T + X' ≤ 2,017`。各領域の上限は同時に満たす必要がある。
+
+具体例では D = 32、I = 4、M = 128、L = 8、U = 256、T = 512 B を設計目標とする。`admission_iff` はアリーナの既存使用量と整列済み追加要求の和が 4,096 B 以下、かつ `8 × Rmax + X' ≤ 689` という二条件を導く。既存使用量は予約済みなので物理合計に再加算しない。X' が 0 の場合、再配置記録は最大 86 件である。
+
+[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の導出を使い、固定 1 件と、操作数・記録数の組 (0, 0)、(1, 1)、(6, 6) の仮カタログを置くと Rmax は 33 件。`example_budget` では JIT 常駐 4,683 B、作業領域 1,544 B、合計 **32,343 B** となり、X' に最大 425 B を使える。`compile_budget` は条件を満たす任意のカタログについて、受理した生成列のコンパイル中にも物理上限を守ることを示す。
+
+TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam` で参照実装固有の静的小計 16,464 B から既知分 29,291 B を得る。`composeRamBudget` には評価する配置の静的小計を一つだけ渡す。TS の実行試験は出力と各面の容量、入力ごとのアリーナ受入れを確認する。Native の実ステンシル、ABI、スタック最大使用量、MPU 境界とリンカ配置は実ビルドで確認するまで未判定である。
+
 ## 6. ROM容量とWASM入力
 
 <!-- traceability: {Resource_Estimation_Model} {ROMParsing} {JIT_AssemblyStencilCodegen} -->

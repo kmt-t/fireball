@@ -75,6 +75,13 @@ graph TD
 
 製品では幅を狭める前に構成定数を検査する。TS は JSON 読込時と直接指定の反映後に同じ [config.ts](experiments/tssim/src/tier1_core/config.ts) の構成検証を通し、両スタックと §3.3.4 の後方辺しきい値が範囲外なら資源確保前に拒否する（TEST-CFG-18）。
 
+##### Minimal 構成
+
+<!-- traceability: {GLOBAL_StrictMemoryLimit} {Resource_Estimation_Model} {META_ConfigurableSystem} -->
+単一ゲスト用の [minimal.json](experiments/tssim/config/minimal.json) は `embedded-minimal` として明示的に選択する。既定構成と Core Spec 試験構成は維持する。TS では `createSystem({ configPath: MINIMAL_CONFIG_PATH })` で JIT を有効にした状態で起動する。`mode` に `interpreter` を指定すると JIT の予約を除外する。両モードでコアの静的予約上限 21 KiB、物理 RAM 上限 32 KiB を検査し、Native・割込みスタックの 8 KiB を物理 RAM の既知分に含める。未確定の ABI 寸法が残る場合は適合未判定とする。
+
+VM 専用ヒープと SHM は各 1 KiB を予約する。Runtime・Loader の共用アリーナは 4 KiB。既存の占有量と整列を含む追加要求量の和が容量以内の場合だけロードできる。ターゲットの物理配分と TS の見積もりは [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5.1 に従う。
+
 ##### 対象ターゲット物理構成（STM32C562 / NUCLEO-C562RE・Renode）
 
 本項目は [`requirement_list.md`](docs/requires/requirement_list.md) が定める最小構成予算（RAM 32KB / ROM 96KB）の達成を前提としつつ、先行実装・検証ターゲットである **STM32C562 (`NUCLEO-C562RE`)** および **Renode** 仮想ボード向けの物理前提を定める。
@@ -150,6 +157,11 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 JITの有効・無効も個別のビルド定義では切り替えない。Interpreter専用構成とJIT構成はRuntimeComposerがそれぞれの型で合成する。
 
 vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較で保護する（`FastAddressCheck`）。境界外アドレスはトラップし、マスクで折り返して実行を継続しない。この判定は窓サイズが2の冪であることを要求しない。WASMリニアメモリは独立したページ数契約に従う。
+
+##### Minimal の JIT 拡張
+
+<!-- traceability: {META_ConfigurableSystem} {GLOBAL_StrictMemoryLimit} {Resource_Estimation_Model} -->
+Minimal ではキャッシュ全体を 4 KiB の倍数とし、構成したページ単位の検査も満たす。各面のサイズにはこの倍数制約を掛けない。[minimal.json](experiments/tssim/config/minimal.json) は共通コード 1 KiB と 1 KiB の 3 面を 1 ページに収める。各面は記述子 4 件、被チェイン 8 件。昇格閾値は 2、生成操作上限は 32、定数プールを含む共用出力上限は 512 B とする。全枠共通の配置上界にはヘッダ等も含め、従来どおり 1 面の容量と照合する。
 
 ##### 物理 SHM のオフセット管理領域
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} -->

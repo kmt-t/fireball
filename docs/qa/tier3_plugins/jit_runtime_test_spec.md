@@ -217,6 +217,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-149 | 実行順と再試行の禁止 | 同一ループ 2 関数、72 枠で 266・269・270 B、3 枠で 267 B | 両順序で呼び、3 面退役後と切断後に繰り返す | 72 枠では 270 B、3 枠では 267 B で両者が常駐し、退役後に再昇格する。不成立時は各 1 回で観測を停止し、退役も再試行も起こさない。切断後は全入口を解釈実行する | `BlockRef.placement_rejected` |
 | TEST-JITR-150 | 両出口の継続先一致 | RPN 有無、両分岐にループ、スタックに 42 を保持 | 逆引き容量 0 と 32 で両側を常駐させ、各側を 3 回反復し、2 本目の後方辺で停止後に再開 | ブロック番号・PC・注釈位置・スタック・ローカル・後方辺計数が一致。停止までの trace 進入は 2、chain hit は未接続 0、接続 1。再開後の結果は真側 51、偽側 63 | `TraceExit.linked_unlinked` |
 | TEST-JITR-151 | 進入 1 回の処理量 | ループ全体と先頭候補、既定と最小枠、共有計数の両端 | [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) §6.1 の件数と仮単価で 4 経路を比較 | 既定で退役時の索引移動 1,428 件、外向き探索比較 1,536 件、計数 0 と 63 で 135 と 72 区間。範囲外の計数と負単価を拒否 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
+| TEST-JITR-152 | Minimal のロードと JIT 実行 | 空関数 65 個と加算ループ、RPN 有無 | 6 KiB で受理する入力を 4 KiB で拒否し、アリーナ復元後に加算ループを実行 | 共通コードと生成物が各領域に収まり、コンパイル 1 回、JIT ヒットあり、sum(10) = 55 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-140 | 各面の独立した容量制約 | 2048 B、24 枠 | 空面に 2049 B を試し、64 B を 25 件、1984 B、1 B の順に挿入 | 超過は無変更。25 件目で切替、ちょうど満杯までは同一面、次の 1 B で再切替 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.place_valid` |
 | TEST-JITR-141 | 全枠使用時の番号予告 | 3 面、各 1・2・24 枠 | PC 降順で繰り返し登録し、満杯で予告後に超過入力を挟む | 退役は成功時のみ。予告番号と登録番号が一致し、全体件数は各面の上限の 3 倍以内。各 25 枠は構成拒否 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.totals` |
 | TEST-JITR-142 | 両出口の共通上限 | 1 面 1 枠の逆引き表 | 同じ接続の再登録、同一面と満杯の別面への変更、自己参照の退役 | 同一面は枠を再利用し、別面の満杯時は旧接続を維持。自己参照は一度だけ解除 | `Inbound.register_valid`、`Inbound.full_rejects` |

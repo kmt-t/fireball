@@ -18,6 +18,7 @@ import Fireball.PerformanceBudget.Jit
 import Fireball.RamBudget
 import Fireball.RamBudget.Jit
 import Fireball.RamBudget.Workspace
+import Fireball.RamBudget.Minimal
 import Fireball.RomBudget
 import Fireball.Wasm
 import Fireball.Tier1

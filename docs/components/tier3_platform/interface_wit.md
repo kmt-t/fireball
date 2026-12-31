@@ -112,7 +112,7 @@ vIRQの登録・解除とvDMA転送は、汎用 `fireball-call` のIDディス�
 
 | WIT interface | 操作 | 役割 |
 | :--- | :--- | :--- |
-| `fireball:host/virq` | `register` / `unregister` | 入口モジュールからの変更だけを保留し、次の COOS 協調境界で反映する。呼出し元はゲスト引数に含めない |
+| `fireball:host/virq` | `register` / `register-slot` / `unregister` | 入口モジュールからの変更だけを保留し、次の COOS 協調境界で反映する。呼出し元はゲスト引数に含めない |
 | `fireball:host/vdma` | `start` | 転送元・転送先・転送長を指定してvDMA転送を開始する |
 
 専用ホストコールはWASM importから対応ハンドラへ同期接続するが、SYSCTL／vDMAのvMMIOレジスタや汎用 `fireball_call` のID空間は使用しない。vIRQのイベント本体はISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で配送する。
@@ -125,6 +125,7 @@ FireballのC ABIアダプタをCore Wasmへ静的リンクする場合、WIT名�
 | :--- | :--- | :--- |
 | `trap.fireball-call` | `fireball` | `fireball_call` |
 | `virq.register` | `fireball` | `virq_register` |
+| `virq.register-slot` | `fireball` | `virq_register_slot` |
 | `virq.unregister` | `fireball` | `virq_unregister` |
 | `vdma.start` | `fireball` | `vdma_start` |
 
@@ -163,7 +164,7 @@ WIT識別子は WASI 標準および `wasm-tools` の制約により `kebab-case
 ### raw Core Wasmアダプタの生成と実行
 <!-- traceability: {WIT_Interface_Spec} -->
 Core Wasmのi32ビットパターンはホストresolverのraw入口でWITのu32へ変換する。
-ホストコールWITの関数名、u32型、引数順序およびworldのimport集合から、明示的なraw 4 import写像を用いる。未対応型、余剰宣言および欠落したimportは生成失敗とする。本契約はComponent ModelのCanonical ABIではない。
+ホストコールWITの関数名、u32型、引数順序およびworldのimport集合から、明示的なraw 5 import写像を用いる。未対応型、余剰宣言および欠落したimportは生成失敗とする。本契約はComponent ModelのCanonical ABIではない。
 
 ## 6. 制約達成の方策
 

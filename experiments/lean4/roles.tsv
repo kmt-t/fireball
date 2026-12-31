@@ -220,8 +220,8 @@ Tier2.StackScan	資源境界	局所	peak_le_iff entry_fits_iff
 Tier2.StackScan	契約	局所	dead_run
 Tier2.StaticDispatch	契約	境界	slot_prefix call_prefix
 Tier2.TypedSlot	不変条件	局所	exclusive
-Tier2.VirqBinding	不変条件	局所	foreign_unchanged foreign_origin_unchanged missing_unchanged
-Tier2.VirqBinding	合成	層内合成	linked_delivery
+Tier2.VirqBinding	不変条件	局所	foreign_unchanged foreign_origin_unchanged missing_unchanged slot_rejected slot_identity slot_available_iff
+Tier2.VirqBinding	合成	層内合成	linked_delivery slot_delivery
 Tier2.VirqBinding	契約	境界	unregister
 Tier2.VirqDispatch	契約	境界	trap_before_host ordinary_dispatch
 Tier2.VirqEntry	契約	境界	admit_iff same_target refuse_before_body trap_after_entry

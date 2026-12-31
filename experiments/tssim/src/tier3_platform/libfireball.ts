@@ -4,7 +4,7 @@ import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 /**
  * Tier 3 Platform guest/host import shims (`libfireball.md` §5.1.1, `interface_wit.md` §5.3):
  * - B-34: `fireballCall0..6` wrappers forwarding opcode + up to 6 u32 arguments.
- * - B-35: Raw Core Wasm 4-import binding descriptor generator.
+ * - B-35: Raw Core Wasm 5-import binding descriptor generator.
  */
 export type RawFireballDispatch = (
   op: number,
@@ -22,6 +22,7 @@ export interface RawCoreWasmImportBinding {
 export const RAW_CORE_WASM_IMPORTS: readonly RawCoreWasmImportBinding[] = [
   { module: "fireball", name: "fireball_call", paramCount: 7 },
   { module: "fireball", name: "virq_register", paramCount: 2 },
+  { module: "fireball", name: "virq_register_slot", paramCount: 2 },
   { module: "fireball", name: "virq_unregister", paramCount: 1 },
   { module: "fireball", name: "vdma_start", paramCount: 3 },
 ];

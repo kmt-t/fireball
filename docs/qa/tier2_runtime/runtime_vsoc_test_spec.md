@@ -254,12 +254,14 @@ TEST-VSOC-75 のスタック境界試験では、入口内の定義、直接 imp
 
 TEST-VSOC-75 では [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で入口のハンドラと import したハンドラに `IPC_SEND`、`IPC_RECV`、`SYS_YIELD`、`sched_yield` をそれぞれ実行させる。最初のイベントでホストトラップとなり、IPC ルータ呼出しは 0 回、Global には操作直前の値だけが残り、破棄数は増えず次のイベントが FIFO に残ることを確認する。再開を要求しても同じトラップが残る。[syscall.test.ts](experiments/tssim/tests/syscall.test.ts) で同じ割り込み実行中にも IPC の名前解決が可能で、終了・再起動要求が拒否されることを確認する。
 
+TEST-VSOC-50 の [virq_slot.test.ts](experiments/tssim/tests/virq_slot.test.ts) は [virq.c](experiments/tssim/tests/sdk/virq.c) を Clang wasm32 でビルドし、非公開表と export 表の双方で関数番号とポインタ値を区別する。export 表では同じバイナリを Node の WebAssembly で実行し、登録時のスロットが指定した関数そのものを指すことを照合する。TS では登録・解除前後の有効値、配送回数、5 引数を使ったゲストの書込みを番号指定と比較する。実行時に選択した非公開の static 関数への置換と復帰も境界前後で確認する。共有表では再 export を経た import を許可し、保留中のスロット置換で配送先が変わらないことを確認する。権限違反は `ACCES`、null、空要素、範囲外、型不一致、未 import の別定義は `INVAL` とし、保留値と有効値を保存する。
+
 TEST-VSOC-50 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で検証する。入口 A と B は同一 RAM を共有し、A は B のハンドラを import する。A の番号で登録後、B からの登録・解除が `ACCES` となり保留値を保存すること、協調境界後に A の番号で B の Global に 42 を書き込むことを確認する。B が直接解除を試みた場合と、公開前の start が旧入口 A の解除関数を呼んだ場合も有効値と保留値を保存し、A からの解除だけを次の境界で反映する。
 
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-VSOC-50 | 静的vIRQノードの登録 | root・4分類・デバイスの固定ノード | `fireball:host/virq.register(node_id, function_index)` を実行 | 静的ノードだけが受け付けられ、親子関係と原因源表は変更されない。入口制約は下記のモジュール間試験で確認する | `runtime_vsoc.md` `register-virq-dispatcher` |
+| TEST-VSOC-50 | 静的vIRQノードの登録 | root・4分類・デバイスの固定ノード | `virq.register` と `virq.register-slot` を実行 | 静的ノードだけが受け付けられ、親子関係と原因源表は変更されない。入口制約は下記のモジュール間試験で確認する | `runtime_vsoc.md` `register-virq-dispatcher` |
 | TEST-VSOC-51 | WASM関数シグネチャ拒否 | 登録対象に不一致シグネチャの関数 | `fireball:host/virq.register` 経由で登録 | `(u32,u32,u32,u32,u32) -> u32` 以外は拒否され、有効登録を上書きしない | `runtime_vsoc.md` `register-virq-dispatcher` |
 | TEST-VSOC-52 | COOS協調境界前の登録変更不可視性 | 有効登録A、保留登録B | C++のyield statusを受け取る前後に同じイベントを配送 | yield前はA、次のCOOS協調境界で変更反映後はBだけが観測され、途中状態は観測されない | `{GLOBAL_InterruptWakeup}` |
 | TEST-VSOC-53 | 原因レコードの階層伝播 | root/category/deviceに登録済み関数 | ベクタ 256 に対し発生源 1、0 の順に投函する | 未登録の組は root も呼ばず vSoC の破棄だけが 1 増える。有効な組は `PASS_THROUGH` に従い root、分類、デバイスの順に 1 回ずつ呼ばれる | `runtime_vsoc.md` `dispatch-interrupt-event` |

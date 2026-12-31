@@ -204,6 +204,7 @@ vIRQとvDMAは汎用 `fireball_call` のID空間には含めない。ゲスト�
 | WIT import | 操作 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `fireball:host/virq` | `register` | `node-id`, `function-index` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、入口の関数番号を登録する。実行中のモジュールは Runtime が特定する |
+| `fireball:host/virq` | `register-slot` | `node-id`, `slot` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、登録時に入口の関数番号へ解決する |
 | `fireball:host/virq` | `unregister` | `node-id` | `u32`（WASI errno互換） | 登録と同じ入口検査を行い、解除を次の COOS 協調境界で反映する |
 | `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMA転送を開始する。vDMAレジスタへのvMMIO書き込みには変換しない |
 

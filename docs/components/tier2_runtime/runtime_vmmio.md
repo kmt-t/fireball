@@ -446,7 +446,7 @@ sequenceDiagram
 ### 4.7 原因付き vIRQ ディスパッチ
 <!-- traceability: {META_ConfigurableSystem} {GLOBAL_InterruptWakeup} -->
 
-vIRQは、物理割り込みの原因源表と有効な登録状態を保持する静的vMMIOページである。ゲストの登録・解除要求は `libfireball` が `fireball:host/virq.register` / `fireball:host/virq.unregister` へ変換する。ゲストは固定スロットへ直接書き込まず、vSoCが要求を検証して次のCOOS協調境界で原子的に反映する。`REG_IRQ_FLAGS` のポーリングはvIRQの配送経路ではない。
+vIRQは、物理割り込みの原因源表と有効な登録状態を保持する静的vMMIOページである。ゲストの登録・解除要求は `libfireball` が `fireball:host/virq.register` / `fireball:host/virq.register-slot` / `fireball:host/virq.unregister` へ変換する。ゲストは固定スロットへ直接書き込まず、vSoCが要求を検証して次のCOOS協調境界で原子的に反映する。`REG_IRQ_FLAGS` のポーリングはvIRQの配送経路ではない。
 
 #### vIRQ ページ配置と固定スロット
 
@@ -462,7 +462,7 @@ vIRQ は §4.3 の固定ページを使う。固定の原因源記述子と有�
 | `0x110` | FAULT 登録スロット | R | FAULT 分類ディスパッチャの有効なWASM関数インデックス |
 | `0x120` – `0x13F` | デバイス登録スロット | R | `device_index` ごとの有効なデバイスディスパッチャ。最大 `FB_CONF_HAL_MAX_DEVICES` 件 |
 
-登録値 `0xFFFF_FFFF` は未登録を示す固定値である。`virq.register` / `virq.unregister` 以外の登録操作、範囲外ノード、未登録値以外の不正な関数インデックス、または期待シグネチャを満たさない関数はvSoCが拒否する。登録対象はroot、`FB_CONF_VIRQ_CATEGORY_COUNT` 分類、各デバイスの静的ノードに限り、親子関係と原因源表はホスト設定で固定する。
+登録方式によらず有効値は入口の関数番号を示す。登録値 `0xFFFF_FFFF` は未登録を示す固定値である。`virq.register` / `virq.register-slot` / `virq.unregister` 以外の登録操作、範囲外ノード、未登録値以外の不正な関数インデックス、または期待シグネチャを満たさない関数はvSoCが拒否する。登録対象はroot、`FB_CONF_VIRQ_CATEGORY_COUNT` 分類、各デバイスの静的ノードに限り、親子関係と原因源表はホスト設定で固定する。
 
 #### 静的ノードと原因源表
 

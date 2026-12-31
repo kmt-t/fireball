@@ -20,6 +20,7 @@ ROMParsing	LOAD-11 LOAD-54	共用	名前範囲の ROM 参照	仕様	runtime_load
 ROMParsing	LOAD-40	適合維持	実体登録と宣言順	仕様	ROM span と import を含む番号列を確認	-
 MultiModule_Support	LOAD-20 LOAD-22	適合維持	未解決の呼出し禁止と未発見の拒否	仕様	提供元不在と一部の名前だけ未解決の双方で登録を拒否	-
 MultiModule_Support	LOAD-21	適合維持	解決した定義元への呼出し	仕様	既存プロバイダを含むリンク。再 export の全段数は含めない	-
+MultiModule_Support	VSOC-50	接地維持	C 関数ポインタの登録先	外部	Clang の出力を Node の Wasm テーブルで照合し、TS で関数番号指定と配送結果を比較。共有表と権限は仕様に照合	-
 MultiModule_Support	VSOC-75	適合維持	別モジュールの例外を隔離	仕様	割込み入口の拒否と入った後のトラップを区別	-
 MultiModule_Support	OBS-12	適合維持	入れ子の中断位置は発生元に属する	仕様	葉での発生とホスト復帰順に限定	-
 OneRuntimeOneGuest	VSOC-78	適合維持	継続中の第二入口を拒否	要求	拒否前後の継続を照合	-

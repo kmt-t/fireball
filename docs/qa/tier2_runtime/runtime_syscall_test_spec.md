@@ -50,7 +50,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-SYS-30 | 専用import経由のvIRQ登録保留 | 静的ノードと適合する2関数が存在する | `virq_register`を解決する。初回登録と既存登録の置換について境界commit前後を比較する | `SUCCESS`を返し、保留表だけを更新する。commit前は有効表が不変である。commit後は指定関数だけが有効になり、他ノードは不変である | runtime_syscall.md, runtime_vsoc.md |
+| TEST-SYS-30 | 専用import経由のvIRQ登録保留 | 静的ノードと適合する2関数が存在する | `virq_register` と `virq_register_slot` を解決する。初回登録と既存登録の置換について境界commit前後を比較する | `SUCCESS`を返し、保留表だけを更新する。commit前は有効表が不変である。commit後は指定関数だけが有効になり、他ノードは不変である | runtime_syscall.md, runtime_vsoc.md |
 | TEST-SYS-31 | 専用import経由のvIRQ解除保留 | 有効な登録が存在する | `virq_unregister`を解決して解除する。境界commit前後を比較する | `SUCCESS`を返し、保留表だけから登録を除去する。commit前は有効表が不変である。commit後は対象ノードが無効になり、他ノードは不変である | runtime_syscall.md, runtime_vsoc.md |
 | TEST-SYS-32 | 不正vIRQ要求で有効・保留登録を保存 | 有効登録Aと保留登録Bがある。範囲外ノード、存在しない関数、不適合シグネチャを使う | 専用importから登録または解除を試す。その後commitする | `INVAL`を返し、有効表、保留表、静的原因源表を変更しない。commit後は正常な保留登録Bが有効になる | runtime_syscall.md, runtime_vsoc.md |
 

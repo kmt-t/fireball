@@ -568,7 +568,7 @@ Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration
 | 事後条件 | `HANDLED`なら配送を終了し、`PASS_THROUGH`だけが子ノードへ進み、`REJECT`は診断記録後に終了する。 |
 | 不変条件 | ISRからゲスト関数を直接呼び出さず、REJECTを原因とする再帰的なFAULT配送を行わない。 |
 | エラー時の挙動 | [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的原因源表に `(vector_id, source_id)` がなければ root を含めて一切呼び出さず、vSoC が破棄を 1 件記録する。未登録ノード、無効な関数インデックス、WASMシグネチャ不一致は登録または配送を拒否し、下位ノードへ流さない。COOS から受領後に配送できず破棄したイベントは vSoC が記録する。 |
-| 補足 | `fireball:host/virq` の `register` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
+| 補足 | `fireball:host/virq` の `register` / `register-slot` / `unregister` 要求を保留表へ書き込み、次のCOOS協調境界で検証済みの関数インデックスを原子的に反映する。イベント本体はCOOS FIFOから受け取り、WASIの`poll-check`/`poll-wait`とは別経路である。 |
 
 <!-- traceability: {GLOBAL_InterruptWakeup} {MultiModule_Support} TEST-VSOC-75 -->
 
@@ -589,18 +589,24 @@ vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンド
 #### `register-virq-dispatcher`
 <!-- traceability: {META_ConfigurableSystem} {MultiModule_Support} {GLOBAL_InterruptWakeup} TEST-VSOC-50 -->
 
-入口モジュールは現在公開されているゲストの実行入口を持つモジュールインスタンスである。`register` と `unregister` では、実行中の関数がこの入口に属することを Runtime の実行文脈から確認する。呼出し元不明、別モジュールのコード、公開前の start からの変更は拒否する。タスク ID や共有リニアメモリの一致から登録権限を導かない。ゲストが指定するモジュール識別子は設けない。
+入口モジュールは現在公開されているゲストの実行入口を持つモジュールインスタンスである。両登録操作と解除では、実行中の関数がこの入口に属することを Runtime の実行文脈から確認する。呼出し元不明、別モジュールのコード、公開前の start からの変更は拒否する。タスク ID や共有リニアメモリの一致から登録権限を導かない。ゲストが指定するモジュール識別子は設けない。
+
+`register-slot` は入口権限を先に確認し、公開済みの入口の関数テーブルを登録時だけ参照する。スロット 0 は C の null とし、要素があっても拒否する。範囲外、空要素、入口から参照できない関数も `INVAL` とする。関数番号への読み替えによる再試行はしない。
+
+- 非共有表の要素には入口の関数番号が入っている。共有表で入口自身が定義した関数もその番号を使う。
+- 共有表の別モジュールの関数は、再 export をたどった定義元インスタンスと関数番号が両方一致する入口の import を選ぶ。複数なら最小の import 番号とする。型や番号だけの一致では登録できない。
+- 解決した番号は `register` と同じノード・型検査に渡す。以後、テーブルの変更は保留中・有効な配送先に影響しない。入口交代時の破棄規則は両方式で共通とする。
 
 保留表と有効表には入口モジュール内の関数番号だけを各ノード 32 ビットで保持する。入口 A が B の関数を import した場合、A で割り振られた番号を登録する。配送時は A の既存の関数束縛を使い、[interpreter.md](docs/components/tier2_runtime/interpreter.md) の通常の呼出し規則で B の実行環境に入る。vIRQ の登録表にモジュール番号や別の対応表を追加しない。
 
-[Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean) の `VirqBinding.foreign_unchanged`、`foreign_origin_unchanged`、`missing_unchanged` は、実行中のモジュールまたは呼出しの起点が入口と異なる場合や呼出し元不明の場合に、保留値と有効値を保存することを示す。`linked_delivery` は検証済みの関数束縛を前提に、協調境界後に登録した番号から同じ関数が得られることを、`unregister` は解除の反映で配送先が消えることを示す。
+[Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean) の `VirqBinding.foreign_unchanged`、`foreign_origin_unchanged`、`missing_unchanged` は、実行中のモジュールまたは呼出しの起点が入口と異なる場合や呼出し元不明の場合に、保留値と有効値を保存することを示す。`linked_delivery` は検証済みの関数束縛を前提に、協調境界後に登録した番号から同じ関数が得られることを、`unregister` は解除の反映で配送先が消えることを示す。解決済みの定義と候補番号列を与えたとき、`slot_available_iff` は非零スロットに一致する候補が存在することと解決成功の同値性、`slot_identity` は選択した定義の一致、`slot_rejected` は失敗時の両表の保存、`slot_delivery` は番号指定と同じ保留・反映・配送先を示す。
 
 
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | `fireball:host/virq` から受けたvIRQ登録要求を検証し、次のCOOS協調境界で有効化する。ゲストからvMMIO固定スロットへ直接書き込む経路は存在しない。 |
-| シグネチャ | `register-virq-dispatcher(node-id: u32, function-index: u32) -> registration-result`<br>`unregister-virq-dispatcher(node-id: u32) -> registration-result` |
-| 引数 | `register`: `node-id` はroot・`FB_CONF_VIRQ_CATEGORY_COUNT` 分類・静的デバイスのいずれか、`function-index` は入口の import 関数と定義関数を合わせた関数番号。間接呼出し用テーブルのスロット番号は使わない。`unregister`: `node-id` のみ |
+| シグネチャ | `register-virq-dispatcher(node-id: u32, function-index: u32) -> registration-result`<br>`register-slot(node-id: u32, slot: u32) -> registration-result`<br>`unregister-virq-dispatcher(node-id: u32) -> registration-result` |
+| 引数 | `register`: `node-id` はroot・`FB_CONF_VIRQ_CATEGORY_COUNT` 分類・静的デバイスのいずれか、`function-index` は入口の import 関数と定義関数を合わせた関数番号。`register-slot` だけが関数テーブルのスロット番号を受け取る。`unregister`: `node-id` のみ |
 | 事前条件 | `node-id`がホスト設定の静的ノードで、関数が`(u32,u32,u32,u32,u32) -> u32`の期待シグネチャを満たすこと。 |
 | 事後条件 | 保留登録として記録され、次のCOOS協調境界で有効表へ原子的に反映される。 |
 | 不変条件 | 実行中のゲストからはCOOS協調境界前の登録変更が観測できない。親子関係と原因源表は変更できない。 |
@@ -635,7 +641,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 - **host-call import**: 汎用host callのIDと呼出規約は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) のID対応契約を参照する。ゲスト公開シグネチャは [`fireball_hostcall_contract.wit`](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) の `trap` を正本とする。
   - vSoCはWASM importをホスト側ハンドラへ接続し、その結果をゲストへ返す。host callはvMMIOレジスタ経路を使用しない。接続の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の `TEST-VSOC-40` を参照する。
 - **専用host-call import**: `fireball:host/virq` と `fireball:host/vdma`
-  - vIRQの `register` / `unregister` とvDMAの `start` は、汎用 `fireball_call` のIDディスパッチを経由せず、専用WASM importから対応ハンドラへ直接接続する。
+  - vIRQの `register` / `register-slot` / `unregister` とvDMAの `start` は、汎用 `fireball_call` のIDディスパッチを経由せず、専用WASM importから対応ハンドラへ直接接続する。
 - **WASI互換性**: ゲスト側で `wasi-libc` と Tier 3 のゲストアダプタをリンクし、Tier 2 の `runtime_syscall` と `hal_dispatch` が定義する公開契約へ接続することで実現する。
 
 ### 5.3 マルチモジュール対応

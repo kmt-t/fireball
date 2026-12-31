@@ -19,6 +19,7 @@ import {
 import { NOOP_EXECUTION_PLUGIN, type ExecutionPlugin } from "../tier2_runtime/plugin.ts";
 import {
   createFireballCallDispatcher,
+  type HostCallHandler,
   type GuestExitAction,
   type RequestGuestExit,
   ERRNO_ACCES,
@@ -36,7 +37,7 @@ import type { IpcMessage } from "../tier1_interface/ipc.ts";
 import { configuredPassthrough, SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
 import { controlUriFor, VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
-import { VIRQ_DEVICE_BASE, virqSourceRow } from "../tier2_runtime/virq.ts";
+import { VIRQ_DEVICE_BASE, virqSlotIndex, virqSourceRow } from "../tier2_runtime/virq.ts";
 import { StdioHalResolver, type HalDeviceInfo } from "../tier3_platform/hal_stdio.ts";
 import { registerFireballCall } from "../tier3_platform/libfireball.ts";
 import { BufferedPrintkSink } from "../tier3_platform/printk_console.ts";
@@ -171,14 +172,19 @@ function registerDedicatedHostCalls(
     maxTasks: config.maxTasks,
     requestGuestExit,
   }, lastReceived));
-  hostCalls.register("fireball", "virq_register", (args, _memory, _task, caller) => {
+  const registerVirq = (bySlot: boolean): HostCallHandler => (args, _memory, _task, caller) => {
     const entry = vsoc.virqEntry(caller);
     if (!entry) return { kind: "ok", value: ERRNO_ACCES };
     const nodeId = Number(args[0] ?? -1) >>> 0;
-    const funcIdx = Number(args[1] ?? -1) >>> 0;
+    const value = Number(args[1] ?? -1) >>> 0;
+    const funcIdx = bySlot ? virqSlotIndex(vsoc.currentExecContext!, value) : value;
+    if (funcIdx === null) return { kind: "ok", value: ERRNO_INVAL };
     const res = vsoc.virq.registerPending(nodeId, funcIdx, entry);
     return { kind: "ok", value: res.ok ? ERRNO_SUCCESS : res.error };
-  }, { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] });
+  };
+  const registerType = { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] } as const;
+  hostCalls.register("fireball", "virq_register", registerVirq(false), registerType);
+  hostCalls.register("fireball", "virq_register_slot", registerVirq(true), registerType);
   hostCalls.register("fireball", "virq_unregister", (args, _memory, _task, caller) => {
     if (!vsoc.virqEntry(caller)) return { kind: "ok", value: ERRNO_ACCES };
     const nodeId = Number(args[0] ?? -1) >>> 0;

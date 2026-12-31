@@ -25,16 +25,16 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-WIT-10 | WIT由来raw Core Wasm binding | raw host-call WITとClang・llvm-ar・wasm-ldがある | WITを生成器へ渡し、bindingをarchiveへ格納してguestへリンクする | 実guestのimportが4fieldと規定のi32型になる。archiveを省くとリンク失敗する。未対応WITは生成失敗する | `WIT_Interface_Spec` |
+| TEST-WIT-10 | WIT由来raw Core Wasm binding | raw host-call WITとClang・llvm-ar・wasm-ldがある | WITを生成器へ渡し、bindingをarchiveへ格納してguestへリンクする | 実guestのimportが5fieldと規定のi32型になる。archiveを省くとリンク失敗する。未対応WITは生成失敗する | `WIT_Interface_Spec` |
 | TEST-WIT-11 | GPIO操作のvMMIO / IPC両対応と旧`0x16`廃止 | GPIO操作および旧ID `0x16` | vMMIO直接ストア、IPC（`fireball://hal/gpio/0`）、および`fireball_call(0x16, ...)`を実行 | GPIOはvMMIO直接ストアとIPCで操作され、廃止済みの`fireball_call(0x16, ...)`は`WasiErrno.NOSYS`(52)を返す | `runtime_syscall.md`, `hal_dispatch.md` |
 
 ### vIRQ / vDMA 専用ホストコール
 <!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {vDMA} -->
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-WIT-12 | vIRQ専用importの分離 | `fireball:host/virq` が公開されている | `register` / `unregister` を呼び出す | 汎用 `fireball_call` のIDディスパッチを経由せず、vSoCの保留表へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-30..TEST-SYS-32 |
+| TEST-WIT-12 | vIRQ専用importの分離 | `fireball:host/virq` が公開されている | `register` / `register-slot` / `unregister` を呼び出す | 汎用 `fireball_call` のIDディスパッチを経由せず、vSoCの保留表へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-30..TEST-SYS-32 |
 | TEST-WIT-13 | vDMA専用importの分離 | `fireball:host/vdma` が公開されている | `start` を呼び出す | 汎用 `fireball_call` のIDディスパッチやvDMA vMMIOレジスタを経由せず、転送要求へ渡される | `runtime_syscall_test_spec.md` TEST-SYS-20, TEST-SYS-21 |
-| TEST-WIT-14 | Core Wasm C ABI写像 | ホスト側のimport resolverがある | `fireball` moduleの4fieldを解決し、各引数と戻り値を照合する | 各操作が対応portへ渡る。別moduleと不明fieldは解決されない | `WIT_Interface_Spec` |
+| TEST-WIT-14 | Core Wasm C ABI写像 | ホスト側のimport resolverがある | `fireball` moduleの5fieldを解決し、各引数と戻り値を照合する | 各操作が対応portへ渡る。別moduleと不明fieldは解決されない | `WIT_Interface_Spec` |
 
 ### コンソール生バイト出力経路 (`fireball://hal/stdout/0`)
 <!-- traceability: {HAL_Interface} {URIAbstraction} {WASI_Implementation} -->
@@ -63,11 +63,13 @@ TEST-WIT-12, TEST-WIT-13は専用ホスト入口の転送と状態を検査す�
 
 ## 4. 未検証・スコープ外
 
+登録時の C ABI と TS 配送は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-50 で照合する。旧 4 field の試験実績は 5 field の生成器・NativeInterpreter の通過根拠に含めない。
+
 形式モデルのvIRQ活性は、配送適格性の検査とFIFO受理が成立するイベントだけに適用する。
 未登録ノード、無効関数、シグネチャ不一致、FIFO容量超過による合法な拒否・ドロップの必達は主張しない。
 COOS協調境界へ到達しない実行の公平性と実時間の配送上限は対象外である。
 
-- TEST-WIT-10, TEST-WIT-14はWIT由来bindingの生成、静的archive経由のguestリンク、raw 4 importの実NativeInterpreter実行で検査する。Component ModelのCanonical ABI、WASI Preview1およびHAL loweringのguest統合は対象外である。
+- TEST-WIT-10, TEST-WIT-14はWIT由来bindingの生成、静的archive経由のguestリンク、raw 5 importの実NativeInterpreter実行で検査する。Component ModelのCanonical ABI、WASI Preview1およびHAL loweringのguest統合は対象外である。
 
 - 個別デバイス（GPIO/タイマー/バス/ストリーム）のIPCコマンドID実装は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) / [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を参照。
 - `input-stream`/`output-stream`の詳細な非同期セマンティクス（wasi:io標準への準拠度）。

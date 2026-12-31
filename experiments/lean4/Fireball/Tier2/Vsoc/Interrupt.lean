@@ -11,6 +11,7 @@ structure Target where
   owner : Nat
   index : Nat
   callback : Bool
+  deriving DecidableEq
 
 structure Entry where
   moduleId : Nat
@@ -74,6 +75,73 @@ theorem unregister (entry : Entry) (c : GuestCall.Chain) (node : Node)
     let staged := stage entry (some c) node none
     staged.2.active = node.active ∧ resolve entry (commit staged.2) = none := by
   simp [stage, allowed, published, own, commit, resolve]
+
+/-- A table snapshot names final definitions in this runtime. The candidate
+    sequence is a singleton for a local index, or the entry imports in order
+    for a shared foreign definition. No candidate list is stored in a node. -/
+def slotIndex (entry : Entry) (table : Nat → Option Target) (slot : Nat)
+    (candidates : List Nat) : Option Nat := do
+  if slot = 0 then none else
+    let target ← table slot
+    candidates.find? (fun i => decide (entry.functions i = some target))
+
+theorem slot_available_iff (entry : Entry) (table : Nat → Option Target) (slot : Nat)
+    (xs : List Nat) :
+    (slotIndex entry table slot xs).isSome ↔
+      slot ≠ 0 ∧ ∃ t, table slot = some t ∧ ∃ i ∈ xs, entry.functions i = some t := by
+  by_cases zero : slot = 0
+  · simp [slotIndex, zero]
+  · cases h : table slot <;> simp [slotIndex, zero, h]
+
+def stageSlot (entry : Entry) (caller : Option GuestCall.Chain) (node : Node)
+    (table : Nat → Option Target) (slot : Nat) (candidates : List Nat) : Nat × Node :=
+  if allowed entry caller then
+    match slotIndex entry table slot candidates with
+    | none => (28, node)
+    | some i => stage entry caller node (some i)
+  else (2, node)
+
+theorem slot_rejected (entry : Entry) (caller : Option GuestCall.Chain) (node : Node)
+    (table : Nat → Option Target) (slot : Nat) (xs : List Nat)
+    (bad : (stageSlot entry caller node table slot xs).1 ≠ 0) :
+    (stageSlot entry caller node table slot xs).2 = node := by
+  unfold stageSlot stage at *
+  split at * <;> try simp_all
+  split at * <;> try simp_all
+  split at * <;> try simp_all
+  split at * <;> try simp_all
+
+/-- The successful lookup selects the same instance and function, even
+    when another module has an identically typed function at the same index. -/
+theorem slot_identity (entry : Entry) (table : Nat → Option Target) (slot i : Nat)
+    (xs : List Nat) (found : slotIndex entry table slot xs = some i) :
+    slot ≠ 0 ∧ ∃ t, table slot = some t ∧ entry.functions i = some t := by
+  unfold slotIndex at found
+  split at found
+  · contradiction
+  · rename_i nz
+    cases h : table slot with
+    | none => simp [h] at found
+    | some t =>
+      simp [h] at found
+      have eq := List.find?_some found
+      exact ⟨nz, t, rfl, of_decide_eq_true eq⟩
+
+theorem slot_delivery (entry : Entry) (c : GuestCall.Chain) (node : Node)
+    (table : Nat → Option Target) (slot i : Nat) (xs : List Nat)
+    (published : origin c = entry.moduleId)
+    (own : (GuestCall.flatten c).1.moduleId = entry.moduleId)
+    (found : slotIndex entry table slot xs = some i)
+    (valid : ∀ t, table slot = some t → t.callback = true) :
+    let result := stageSlot entry (some c) node table slot xs
+    result = stage entry (some c) node (some i) ∧ result.1 = 0 ∧
+      result.2.active = node.active ∧ (commit result.2).active = some i ∧
+      resolve entry (commit result.2) = table slot := by
+  obtain ⟨_, t, atSlot, linked⟩ := slot_identity entry table slot i xs found
+  have direct := linked_delivery entry c node published i t own linked (valid t atSlot)
+  have ok : allowed entry (some c) = true := by simp [allowed, published, own]
+  simp only [stageSlot, ok, ite_true, found, atSlot, true_and]
+  exact direct
 
 end VirqBinding
 

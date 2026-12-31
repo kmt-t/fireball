@@ -14,7 +14,7 @@
 1. `fireball-call0`〜`fireball-call6` を呼び出すゲスト側バインディングを提供する。
 2. WASI Preview1 の標準出力と標準エラーを Fireball の公開 ABI へ変換する。
 3. WASI Preview1 操作は §5.1.2 に従って構成済みの委譲先へ変換する。
-4. `fireball:host/virq` の `register` / `unregister` を発行するvIRQ登録・解除ラッパーを提供する。ただし、原因源表・親子関係・シグネチャ検証・COOS協調境界での反映はTier 2に委譲する。
+4. `fireball:host/virq` の `register` / `register-slot` / `unregister` を発行するvIRQ登録・解除ラッパーを提供する。ただし、原因源表・親子関係・シグネチャ検証・COOS協調境界での反映はTier 2に委譲する。
 5. `fireball:host/vdma` の `start` を発行するvDMA転送ラッパーを提供する。ただし、転送先権限・所有権・完了通知はTier 2に委譲する。
 6. 物理レジスタ、IPC ロール、COOS タスク、HAL ドライバの内部構造を知らない。
 
@@ -54,7 +54,8 @@ graph LR
 | ゲスト側関数 | 呼び出し先 | 役割 |
 | :--- | :--- | :--- |
 | `fireball_call0`〜`fireball_call6` | `fireball:host/trap` | システムコール ID と最大 6 個の `u32` 引数を host call で渡す |
-| `fireball_virq_register` | `fireball:host/virq.register(node_id, function_index)` | vIRQ登録要求をvSoCへ渡す |
+| `fireball_virq_register` | `fireball:host/virq.register-slot(node_id, slot)` | C 関数ポインタで登録する |
+| `fireball_virq_register_index` | `fireball:host/virq.register(node_id, function_index)` | vIRQ登録要求をvSoCへ渡す |
 | `fireball_virq_unregister` | `fireball:host/virq.unregister(node_id)` | vIRQ登録解除要求をvSoCへ渡す |
 | `fireball_vdma_start` | `fireball:host/vdma.start(source, destination, byte_count)` | vDMA転送要求をvSoCへ渡す |
 
@@ -122,14 +123,25 @@ TS の標準入出力と COOS の結線は [runtime_syscall.md](docs/components/
 ポーリング可能な操作は `get-interface` で得たハンドルに対し、Tier 2 HAL の `poll-check` / `poll-wait` を発行する。`libfireball` は待機処理をゲスト側の同期 API として包むが、COOS のスケジューリングや HAL タスクの待機状態を直接操作しない。
 
 #### 5.1.5 vIRQ登録ラッパー
-<!-- traceability: {GLOBAL_InterruptWakeup} {META_ConfigurableSystem} -->
+<!-- traceability: {MultiModule_Support} {GLOBAL_InterruptWakeup} {META_ConfigurableSystem} -->
 
 `libfireball` は、入口モジュールが静的な vIRQ ノードへ関数を登録・解除するための薄いラッパーを提供する。ラッパーは [`fireball_hostcall_contract.wit`](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) の `fireball:host/virq` 専用host callを発行する。vMMIOのvIRQページは原因源表と有効登録の参照スナップショットであり、ゲストの登録制御には使用しない。WASIの `pollable` 型にも追加しない。
 
 | ゲスト側関数 | 動作 | エラー処理 |
 | :--- | :--- | :--- |
-| `fireball_virq_register(node_id, function_index)` | `fireball:host/virq.register(node_id, function_index)` を発行し、登録を保留状態にする | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う |
+| `fireball_virq_register(node_id, handler)` | `fireball:host/virq.register-slot(node_id, slot)` に C 関数ポインタを渡す | 入口権限とスロット解決は vSoC が検査する |
+| `fireball_virq_register_index(node_id, function_index)` | `fireball:host/virq.register(node_id, function_index)` を発行し、登録を保留状態にする | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う |
 | `fireball_virq_unregister(node_id)` | `fireball:host/virq.unregister(node_id)` を発行し、次のCOOS協調境界で無効化する | 登録と同じ入口・ノード検査を適用する |
+
+Clang wasm32 の C ゲストは [virq.h](inc/fireball/virq.h) を使う。第 2 引数は `fireball_virq_handler_t` で、コンパイラがテーブルのスロットを i32 として渡す。既存の Core Wasm import `virq_register` は引き続き関数番号専用とする。解除は両方式で共通とする。
+
+```c
+#include <fireball/virq.h>
+
+uint32_t install_device0(fireball_virq_handler_t handler) {
+    return fireball_virq_register(5, handler);
+}
+```
 
 ハンドラから呼び出す関数にも [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の待機・譲渡の禁止が適用される。
 
@@ -147,9 +159,9 @@ sequenceDiagram
     participant C as COOS FIFO
     participant R as root/category/device dispatchers
 
-    G->>L: fireball_virq_register(node_id, function_index)
-    L->>H: fireball:host/virq.register(node_id, function_index)
-    H->>S: stage pending registration
+    G->>L: fireball_virq_register(node_id, handler)
+    L->>H: fireball:host/virq.register-slot(node_id, slot)
+    H->>S: resolve slot and stage pending registration
     Note over S: Validate node, function index, and 5-word signature
     S->>S: COOS boundary: atomically commit registration
     Note over G,S: Registration change is invisible before the COOS boundary
@@ -171,7 +183,7 @@ sequenceDiagram
 - ゲストの生ポインタをホスト IF の引数として渡さず、相対オフセットまたは HAL バッファスライスを使う。
 - Tier 2 の契約にない URI、コマンド ID、物理アドレスを独自に定義しない。
 - vIRQページのアドレス、原因源表、親子関係、関数シグネチャ検証を独自に再実装しない。ゲストからvMMIO固定スロットへ直接storeしてはならない。
-- 実機のbinding生成方式は固定しない。raw Core Wasm参照実装の生成器は明示的な4 import写像を対象とする。
+- 実機のbinding生成方式は固定しない。raw Core Wasm参照実装の生成器は明示的な5 import写像を対象とする。
 
 ## 7. 形式検証・テスト仕様との対応
 
@@ -183,7 +195,7 @@ sequenceDiagram
 
 参照実装の引数配置と専用port転送は [`libfireball_test_spec.md`](docs/qa/tier3_platform/libfireball_test_spec.md) の4ケースで検証する。WASI adapterとHAL loweringは未実装であり、この参照wrapperテストでは検証しない。raw guest ABIの生成・静的リンク・実Interpreter実行は同じテスト仕様の統合ケースで検査する。ホスト側登録・解除・転送はTier 2の`runtime_syscall` / `runtime_vsoc`テストで行う。
 
-目標とする実機向けC/C++ゲストライブラリは実行時portを保持しない。各WIT importの静的リンクシンボルをinline wrapperから直接呼び出す。raw 4 importの参照実装を本節末尾に示す。実機プラットフォームとの統合は対象外である。
+目標とする実機向けC/C++ゲストライブラリは実行時portを保持しない。各WIT importの静的リンクシンボルをinline wrapperから直接呼び出す。raw import の対応は [interface_wit.md](docs/components/tier3_platform/interface_wit.md) に従う。実機プラットフォームとの統合は対象外である。
 
 ## 8. 設計判断と参考実装
 

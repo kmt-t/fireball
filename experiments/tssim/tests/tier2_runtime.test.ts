@@ -535,7 +535,7 @@ test("Loader accessors/events/recovery, vSoC environment/control URI, and libfir
   assert.equal(sys.vsoc.getEnvironment().passthroughBase, 0xf000_0000);
   assert.deepEqual(sys.vsoc.handleControlCommand("status"), { ok: true, value: "stopped" });
   const bindings = generateRawCoreWasmBindings(sys.hostCalls);
-  assert.equal(Object.keys(bindings).length, 4);
+  assert.equal(Object.keys(bindings).length, 5);
   const wrappers = createFireballCallWrappers(bindings["fireball.fireball_call"]!);
   assert.deepEqual(wrappers.fireballCall0(SYS_YIELD, sys.vsoc.currentMemory!, 1), { kind: "yield", value: 0 });
   assert.deepEqual(wrappers.fireballCall0(0x16, sys.vsoc.currentMemory!, 1), { kind: "ok", value: ERRNO_NOSYS });

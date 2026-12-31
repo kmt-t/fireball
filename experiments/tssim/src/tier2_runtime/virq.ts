@@ -1,5 +1,6 @@
 import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result } from "../tier1_core/types.ts";
+import type { ExecutionContext, ImportedModuleFunc } from "./execution_context.ts";
 import { getFuncType, type WasmModuleView } from "./wasm/module.ts";
 import { VALTYPE_I32 } from "./wasm/opcodes.ts";
 
@@ -44,6 +45,34 @@ export const VIRQ_RET_PASS_THROUGH = 1;
 export const VIRQ_RET_REJECT = 2;
 
 const WASI_ERRNO_INVAL = 28;
+
+// Imports point only to earlier instances. Compare the final instance AND
+// function, since a shared table can name a function the entry never imported.
+function definition(binding: ImportedModuleFunc): ImportedModuleFunc {
+  for (;;) {
+    const next = binding.importedFuncs[binding.funcIndex];
+    if (!next) return binding;
+    binding = next;
+  }
+}
+
+/** Snapshot the published table once. Zero is the C ABI null pointer, even
+ * when a non-C module populated slot zero. No lookup on the delivery path. */
+export function virqSlotIndex(entry: ExecutionContext, slot: number): number | null {
+  if (slot === 0) return null;
+  const element = entry.table.get(slot);
+  if (element === null || typeof element === "number") return element;
+  const target = definition(element);
+  if (target.mod === entry.mod && target.importedFuncs === entry.importedFuncs) return target.funcIndex;
+  for (let i = 0; i < entry.mod.importedFuncCount; i++) {
+    const binding = entry.importedFuncs[i];
+    if (!binding) continue;
+    const candidate = definition(binding);
+    if (candidate.mod === target.mod && candidate.importedFuncs === target.importedFuncs &&
+        candidate.funcIndex === target.funcIndex) return i;
+  }
+  return null;
+}
 
 function isVirqCallbackSignature(mod: WasmModuleView, funcIdx: number): boolean {
   const ft = getFuncType(mod, funcIdx);

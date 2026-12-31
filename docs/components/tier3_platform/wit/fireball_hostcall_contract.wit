@@ -32,6 +32,9 @@ interface trap {
 interface virq {
     /// 入口モジュール専用。function-index は入口の関数番号で、import した関数も指定できる。
     register: func(node-id: u32, function-index: u32) -> u32;
+    /// 入口の公開済み関数テーブルの非零スロットを登録時に入口の関数番号へ解決する。
+    /// 以降は register と同じ。解決不能なら INVAL とし、登録状態を変更しない。
+    register-slot: func(node-id: u32, slot: u32) -> u32;
     /// 入口モジュール専用。次の協調境界で解除する。
     unregister: func(node-id: u32) -> u32;
 }

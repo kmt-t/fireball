@@ -53,7 +53,7 @@ test("GPIO store route: PASSTHROUGH writes once without host calls or IPC", t =>
     assert.equal(new DataView(register.buffer).getUint32(0, true), mask);
     assert.equal(host.mock.callCount() + send.mock.callCount() + lookup.mock.callCount(), 0);
   }
-  assert.deepEqual(RAW_CORE_WASM_IMPORTS.map(e => e.name), ["fireball_call", "virq_register", "virq_unregister", "vdma_start"]);
+  assert.deepEqual(RAW_CORE_WASM_IMPORTS.map(e => e.name), ["fireball_call", "virq_register", "virq_register_slot", "virq_unregister", "vdma_start"]);
   // The old trigger and GPIO IPC command numbers are not GPIO syscalls.
   for (const op of [0x16, 0x20, 0x21, 0x22, 0x23]) {
     assert.deepEqual(run("host", [op, port | 0]), { kind: "returned", values: [ERRNO_NOSYS] });

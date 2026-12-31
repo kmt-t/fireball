@@ -12,13 +12,13 @@
 
 [HAL の貸与](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L71)、[協調中断と共有メモリ](../../docs/qa/integration_test_scenarios.md#L220)、[SDK と libc](../../docs/qa/integration_test_scenarios.md#L469)、[拡張命令の拒否](../../docs/qa/specs/wasm_instruction_set_test_spec.md#L111) に、下記の HAL-05 を加えた計 7 ID は「文書整理済」で検索できる。対照表の scope は、現行試験で確認できる範囲を説明する QA の行を指す。旧試験の内容は記載した Git 版に対して `git grep -n 関数名 4a6b42f4` で確認できる。実行結果の再現とは区別する。
 
-7 件ともテストの不足が残る。WASM-02・03 は完全な拡張命令を未対応機能、不正な符号化を不正バイナリとして扱う方向で別途検討する。Python からの移行で WASM-61・70・72・73 を追加で紐付けた。観測と独立モデルを追加した結果、現行の対照表でテスト不足は 16 件、オラクル不足は 0 件。
+7 件とも QA の全条件との一致は未確認。WASM-02・03 は完全な拡張命令を未対応機能、不正な符号化を不正バイナリとして扱う方向で別途検討する。Python からの移行で WASM-61・70・72・73 を追加で紐付けた。観測と独立モデルを追加した結果、現行の対照表でテストの再判定対象は 16 件、オラクル不足は 0 件。
 
 ## オラクル不足の仕分け
 
 [判定方法の表](requirement-oracles.tsv) はテスト ID 単位で管理する。未解決の項目があるときだけ逆引き画面に「判定方法」の絞り込みが現れる。試験単位の件数と対応は `requirement-oracles.csv` で確認できる。定理の関連付けは判定方法の候補であり、通過件数には加えない。
 
-既存の形式仕様だけで全条件を判定できるものは当初の 15 件中 0 件だった。WASM-70・73 と形式仕様に観測を加えた 5 件に続き、HAL-05・LOAD-10・SCHED-22 で判定方法を確認した。INT-50・VSOC-64・72 には独立モデルを追加した。SYS-91 は操作別の仕様と既存の証明から判定できるため、残る作業をテストに分類した。NativeAPI_Export に関連する既存の定理を 2 件から 22 件に広げた。要求全体の参照先は重複を除き 103 定理となった。
+既存の形式仕様だけで全条件を判定できるものは当初の 15 件中 0 件だった。WASM-70・73 と形式仕様に観測を加えた 5 件に続き、HAL-05・LOAD-10・SCHED-22 で判定方法を確認した。INT-50・VSOC-64・72 には独立モデルを追加した。SYS-91 は操作別の仕様と既存の証明から判定できるため、残る作業をテストに分類した。NativeAPI_Export に関連する既存の定理を 2 件から 22 件に広げた。要求全体の参照先は重複を除き 106 定理となった。
 
 [HAL_Interface](../../docs/requires/requirement_list.md#L75) の代表試験は [HAL-28](../tssim/tests/hal_direction.test.ts#L64) で方向付きの単一貸与、確定と公開、返却後の失効を追う。[IPC_ZeroCopy](../../docs/requires/requirement_list.md) が複製を禁じる対象は移譲するメッセージ本体であり、HAL バッファの値の複製は許される。物理 DMA による CPU 非介在を要求の判定から除外した。初回の 15 件のうち、判定方法を確認したのは 14 件、対象外は 1 件である。
 
@@ -63,6 +63,42 @@
 - 形式対応を選ばなかった 7 件のうち、TaskSliceDurationLog は閾値と出力失敗時の保存条件、RSP_Transport_Selectable は物理経路の生バイト列が焦点。Fast_Path_GPIO、LowOverheadSwitch、Size_20KSLOC は計測、COOS_Transparent はデモ、NotRTOS は設計方針のレビューを優先する。
 - [要求別の選定表](requirement-review.tsv) の basis と observation は期待値の決め方と観測対象を示す。外部処理系との差分、同じ割当ての保持、操作履歴、算術境界などを区別した。独立したオラクルの存在は一律に仮定しない。実行記録と QA の期待値を試験表で対照し、未確認の条件を remaining で追う。
 - 43 要求に代表試験を選定。Size_20KSLOC と NotRTOS は試験 ID の選定外。149 ID 中 98 ID が通過した TS 試験名と一致した。別名を含む関連通過記録は 197 件。検証方法がテストの 27 要求中 26 件に関連通過記録がある。1 件でも関連があれば数えるため、全条件の合格率には使えない。
+
+## テスト不足とした 16 ID の再判定
+
+[要求別の検証方法と定理](requirement-review.tsv) から、仕様が区別する入力や結果を抽出し、[通過試験の観測と残る確認](requirement-evidence.tsv) に照らした。件数は QA の ID 単位。元のシナリオで未観測の条件は「テスト」のまま残し、追加の要否は「残る確認」の先頭で区別する。別々の試験で観測した事実を一続きの実行としては扱わない。
+
+### TS補強 6 件
+
+| ID | 要求・仕様と証明の範囲 | 既存試験で区別できない条件 |
+|---|---|---|
+| SCHED-02 | COOS_Deterministic。[実行可能列](../../docs/components/tier1_core/os_scheduler.md#L76) の末尾登録は `handoff_order` の直接移譲とは別操作 | tick 間の登録では、実行中の登録と yield による再登録の前後が逆でも通る。通知なし、B 待機中に A が C を登録し、B → C → A を確認する |
+| SCHED-03 | CooperativeMultitasking・COOS_Deterministic。協調境界の履歴や通信モデルから単独タスクのキュー状態は決まらない | 2 タスクの FIFO では実行中に他の READY タスクがいない場合を確認できない。単独で yield 後の READY と次の RUNNING を追う |
+| HAL-06 | HAL_Interface。[固定スロット](../../docs/components/tier3_platform/platform_driver.md#L182) の設定長に対し、`Stage3.busy` と `hal_phase_access` は競合とアクセス権を扱う | 999 B の拒否では境界の 1 B のずれを検出できない。TS の失敗値から製品の即時停止を推定しない |
+| SYS-91 | NativeAPI_Export。[操作別の仕様・証明・通過試験](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L160) で拒否後の状態と返却値を分けた | [未確認の 7 項目](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L176) に限定する。例えば入力未着と貸与競合は同じ AGAIN でも失敗する段階が異なる |
+| VMMIO-25 | PhysicalPassthrough。[物理アクセス](../../docs/components/tier2_runtime/runtime_vmmio.md) の `Stage3.cached_dispatch` はキャッシュ整合が前提。`sample_before_clear` は読出し値を扱う | 変位 0 では加算漏れを検出できない。非ゼロ変位の RAM とレジスタで同じ操作の miss と hit を比較し、許可時 1 回、拒否時 0 回を数える。実機の速度は別計測 |
+| WASM-74 | WasmFCSubset。[命令セット](../../docs/specs/wasm_instruction_set.md) は memory.copy の両即値に 0 を要求。タグの受理と `bulk_oob_preserves_state` は即値検査を含まない | (0,0) の実行と (0,1) の拒否では第 1 即値の見落としが残る。オペランドを正しく与えた (1,0) を補う |
+
+### 拒否理由を保留 3 件
+
+Wasm32Only が対象外とする機能をロード時に拒否できるかは確認が必要。`Loader.Opcode.accept_iff` と `body_iff` の入力は復号済みのタグで、失敗理由を含まない。[命令セット §2](../../docs/specs/wasm_instruction_set.md#L20) と [ローダー §4.3](../../docs/components/tier2_runtime/runtime_loader.md#L266) で対象外の主命令の扱いが異なる。現行 TS の理由を期待値として固定しない。
+
+- WASM-01 は [limits のフラグ](../tssim/src/tier2_runtime/wasm/module.ts#L241) で拒否される。正常な 32 bit 版から Memory64 と Table64 を一方ずつ変え、命令の分類と分けて扱う。
+- WASM-02 は完全な SIMD 命令、WASM-03 は共有メモリ宣言と完全な Atomic 命令が対象。宣言で拒否された場合は命令の検査を未確認とする。LOAD-59 の単独の 0xFD と 0xFE は不完全な符号化の証跡として残す。
+
+### 環境依存 3 件
+
+- HAL-05 の Fast_Path_GPIO は計測指定。[GPIO の通常経路](../../docs/components/tier2_runtime/hal_dispatch.md#L156) と高速パスの遅延を同一実機で比べる。模擬レジスタの更新 1 回、host 呼出しと IPC 各 0 回は経路の証跡に限る。
+- INT-124 と INT-126 は WASI_Implementation の [ゲスト側変換](../../docs/components/tier3_platform/libfireball.md) を [SDK 両構成](../../docs/qa/integration_test_scenarios.md#L417) で確認する。INT-124 の `Stage3.stdio_busy` と同一タスクの fd_write では、別所有者の保護、libc の EAGAIN、解放後の再試行を一連で確認できない。INT-126 の `HostFile.after_close` と標準入力のエコーでは、短い read の末尾保存と無効 fd の libc 変換を確認できない。旧試験の注入エラーを一律には復元しない。
+
+### 単独追加不要 4 件
+
+| ID | 判断の根拠 | 判定に含めない条件 |
+|---|---|---|
+| INT-02 | WasmPageAlignment はページ単位の管理をレビューする。[拡張後の可視性](Fireball/Tier2/Memory/AddressSpace.lean#L178) と WASM-31 の 1 → 3 ページ、LOAD-16 の 3 ページ目の共有読書きを使う | 同じゲストが grow(2) 直後に往復する順序 |
+| INT-51 | LowOverheadSwitch は切替コストの計測。INT-50 は交互実行と全 RAM を扱い、`handoff_order` は順序を扱う | 同一 ExecEnv で逐次実行して合計 50500 を得ても退避・復帰の負荷は分からない |
+| INT-82 | BufferedLogging。[ログの排出](../../docs/components/tier2_runtime/runtime_logging.md) の `batch_resume`・`stop_after_short` と辞書、選別、idle、出力の各試験を使う | [出力先](../../docs/components/tier3_platform/platform_driver.md#L188) は構成依存。UART 固定の手動 flush を要求せず、実ポートへの配送は構成ごとに確認する |
+| INT-100 | Fast_Path_GPIO は HAL-05 で評価する。[SUBSCRIBE_EDGE](../../docs/components/tier2_runtime/hal_dispatch.md#L159) は pollable ハンドルを返す | 自身の出力反転で IRQ コールバックが発火する保証はない。実際の入力エッジと購読の検証は別条件 |
 
 ## 次の確認順
 
@@ -110,4 +146,4 @@ node tools/select/check.mjs .venv/bin/python
 - [結合試験の履歴](../../docs/qa/integration_test_scenarios.md#L220) と [SDK の実行条件](../../docs/qa/integration_test_scenarios.md#L417) は、現行 TS の近い試験とは区別する。HAL-06 は競合の表現と入力が異なる。WASM-02/03 は [LOAD-59](../../docs/qa/tier2_runtime/runtime_loader_test_spec.md#L106) の単独バイト拒否と、完全な未対応命令の拒否理由を別々に確認する。これらの相違だけで仕様や実装の誤りとは判定しない。
 - LOAD-10 では原本への参照と併存する複製も調べるため、節の参照先に加えて保持するビューと割当てを確認した。
 
-一次照合 205 件と対照表の 57 件には重なりがあり、TS 通過記録は合計 233 件。試験位置は test 宣言の行番号で照合し、生成時に指定した全位置の通過記録を要求する。アサーションの意味は人手で分類しているため、内容変更時には判定も見直す。証跡未特定は今回調べた範囲を示し、製品試験の不存在を断定しない。
+一次照合 205 件と対照表の 61 件には重なりがあり、TS 通過記録は合計 237 件。試験位置は test 宣言の行番号で照合し、生成時に指定した全位置の通過記録を要求する。アサーションの意味は人手で分類しているため、内容変更時には判定も見直す。証跡未特定は今回調べた範囲を示し、製品試験の不存在を断定しない。

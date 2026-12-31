@@ -220,7 +220,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 **旧 Python の観測範囲**　2026-10-02 にテスト用 yield アダプタを `System.run_guest` に置き換えた。変更前日の §3.1 の集計から変更後の成功は判定できない。削除前の Git 版 `4a6b42f4` の `test_scenario_coos_multitask` では、初期値 0 の共有メモリと独立した 2 個の NativeInterpreter を用い、producer と consumer をこの順に COOS に登録した。
 
 - **TEST-INT-50**　旧試験はしきい値 4 で両タスクの READY と進捗 (4,4) から (96,96) までを 24 回照合した。現行の [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。現行の交互実行試験では、1 個の COOS で共有リニアメモリを取り込んだ 2 個の vSoC を動かす。通常実行と RPN で、各タスクの中断ごとに反復数 n から求めた進捗、ポインタ 512 + 4n、消費側の部分和 5n(n+1)、全メモリ、ループ先頭 PC、スタック上の 42・43、返却イベントと READY 順を照合する。100 件で完了し、結果は 100 と 50500。単一の runGuest 内での切替方式や切替コストは判定しない。
-- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、交互実行で合計値が一致しても表の実行順は未確認である。
+- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history` は 2 個の vSoC の交互実行で結果 100 と 50500、全 RAM を照合する。表の同一 ExecEnv での実行順は未確認である。
 
 通常Interpreterのstep粒度を変更せず、ランタイムへ別の1命令経路を追加しない。
 実機スタックの利用状況はホスト上の実行結果からは判定できない。

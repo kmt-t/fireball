@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { caseIds, extraTitles, evidenceRows, evidenceTitle, checkQaLinks, oracleRows } from "./requirement-links.mjs";
+import { caseIds, extraTitles, evidenceRows, evidenceTitle, checkQaLinks, oracleRows, guaranteeRows } from "./requirement-links.mjs";
 
 const root=fileURLToPath(new URL("../../",import.meta.url));
 const out="outputs/lean-review/";
@@ -61,7 +61,7 @@ for(const {source} of [...runs,...reviews.values()]){
 const comparisons=evidenceRows(read("experiments/lean4/requirement-evidence.tsv"));
 const oracles=oracleRows(read("experiments/lean4/requirement-oracles.tsv"),comparisons,theorems);
 for(const [id,oracle] of oracles) comparisons.get(id).oracle=oracle;
-const target=[...reviews].filter(([,r])=>["要調査","別名の関連試験"].includes(r.category));
+const target=[...reviews].filter(([id,r])=>["要調査","別名の関連試験"].includes(r.category)||id==="VSOC-67");
 assert.deepEqual(new Set(comparisons.keys()),new Set(target.map(([id])=>id)));
 const checked=new Set();
 for(const [id,item] of comparisons){
@@ -88,9 +88,9 @@ for(const [id,item] of comparisons){
       .filter(note=>note.text.startsWith("- **TEST-"+id+"**"));
     assert.equal(notes.length,1,id);
     item.note=notes[0].source;
-    checkQaLinks(notes[0].text,item.sources,item.passes);
+    checkQaLinks(notes[0].text,item.primarySources,item.passes);
   }
-  if(item.linked) checkQaLinks(cases.get(id)[0].text,item.sources,item.passes);
+  if(item.linked && !item.documented) checkQaLinks(cases.get(id)[0].text,item.primarySources,item.passes);
 }
 const attached=new Set(), allCases=new Set(), formal=new Set(), docs=new Set();
 const reports={
@@ -99,6 +99,7 @@ const reports={
   LowOverheadSwitch:"experiments/tssim/benchmarks/direct_context_switch_bench.ts",
   PhysicalPassthrough:"experiments/tssim/benchmarks/vmmio/translation.ts",
   Resource_Estimation_Model:"docs/architecture/resource_budget_estimation.md",
+  ConsolidatedHeap:"experiments/tssim/tests/offset_allocator.test.ts",
   Size_20KSLOC:"docs/architecture/resource_budget_estimation.md",
 };
 const ledger=new Map();
@@ -197,6 +198,32 @@ csv("requirement-cases.csv",rows.flatMap(r=>[
     match:q.linked?"紐付け済":q.results.length?"ID一致":"ID未照合",evidence:q.comparison?.sources??[],runs:(q.linked?q.comparison.passes:q.results).map(t=>t.source+" "+t.title).join("\n")})),
   ...r.others.map(t=>({id:r.id,test:"",qa:"",caseText:"",match:"題名で個別選定",evidence:"",runs:t.source+" "+t.title}))
 ]));
+const guarantees=guaranteeRows(read("experiments/lean4/requirement-guarantees.tsv"),ledger);
+csv("requirement-guarantees.csv",rows.flatMap(r=>{
+  r.guarantees=guarantees.get(r.id);
+  r.flags.push(...unique(r.guarantees.map(g=>"保証・"+g.kind)));
+  return r.guarantees.map(g=>{
+    const qa=r.qa.filter(q=>g.tests.includes(q.id));
+    const related=qa.flatMap(q=>[...q.results.map(t=>t.source),...(q.comparison?.sources??[])]);
+    if(g.kind==="接地維持" && !related.length){
+      // Separately executed checks have a location but no pass in the default run.
+      for(const q of qa){
+        if(q.review?.category==="外部環境" && q.review.source.includes(".test.ts:")) {
+          related.push(q.review.source);
+        }
+      }
+    }
+    if(!qa.length || (!related.length && r.id==="RSP_Transport_Selectable" && g.tests.includes("HAL-08"))) {
+      related.push(...r.others.map(t=>t.source));
+    }
+    if(g.kind==="接地維持") assert(related.length,"missing oracle reference: "+g.claim);
+    if(g.kind==="計測") assert(r.report,"missing measurement reference: "+g.claim);
+    return {id:r.id,requirement:r.source,method:r.method,spec:r.primary.map(x=>x.source),
+      ...g,qa:qa.flatMap(q=>q.matches.map(x=>x.source)),
+      relatedSources:g.sharedSources ?? (g.kind==="計測" ? [r.report] : unique(related)),
+      reference:r.report};
+  });
+}));
 const totals={requirements:rows.length,docs:docs.size,lean:formal.size,models:unique(rows.flatMap(r=>r.models)).length,
   cases:allCases.size,oracles:oracles.size,documented:[...comparisons.values()].filter(e=>e.documented).length,linked:unique(rows.flatMap(r=>r.linked)).length,unmatched:unique(rows.flatMap(r=>r.missing)).length,runs:attached.size,comparisons:comparisons.size,checked:checked.size};
 const data=JSON.stringify({rows,totals});

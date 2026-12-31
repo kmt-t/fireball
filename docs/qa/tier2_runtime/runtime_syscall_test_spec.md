@@ -61,7 +61,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-40 | `IPC_LOOKUP`成功 | URIが登録済み、有効な4バイト`handle_out_ptr`がある | `fireball_call(0x42, uri_offset, uri_len, handle_out_ptr,...)` | raw returnは`SUCCESS`で、出力領域から正の`handle_id`を読める | `IPC_HandleBased` |
 | TEST-SYS-41 | `IPC_LOOKUP`未登録URI | URI未登録 | 同上 | `NOENT`を返し、出力値やハンドル表を変更しない | runtime_syscall.md (IPC) |
-| TEST-SYS-42 | `IPC_SEND`成功 | 有効なhandle_id | 受理、受信、返信を順に実行 | 受信まで戻り値と応答出力は未確定。返信後だけ応答 KV・コード・実バイト数を書き、成功値を一度積んで次命令から再開する | runtime_syscall.md §4.3 |
+| TEST-SYS-42 | `IPC_SEND`成功 | 有効なhandle_id | 受理、受信、返信を順に実行 | 受信まで戻り値と応答出力は未確定。返信後だけ応答 KV・コード・実バイト数を書き、成功値を一度積んで次命令から再開する | runtime_syscall.md §4.3。[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) は送信側の名前解決1回で同じチャネルへ2回送信する。受信側の権限確認とは区別する |
 | TEST-SYS-43 | `IPC_SEND` の拒否 | 未登録の非ゼロハンドル、許可されないロール、または KV 上限 8 組で 65 バイト以上 | 各入力で送信する | 未登録は `NOENT`、権限拒否は `PERM`、容量超過は `MSGSIZE`。応答出力と所有権と待機状態を維持する | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) |
 | TEST-SYS-44 | `IPC_RECV`成功 | 呼び出し元の担当実体に許可された送信が到達し、出力範囲が重ならない | `fireball_call(0x41, handle_id, buf_offset, buf_len, recv_len_out_ptr,...)` (`handle_id`は未使用) | raw returnは`SUCCESS`で、データが`buf_offset`に、`recv_len`が出力ポインタに書かれる | runtime_syscall.md (IPC) |
 | TEST-SYS-45 | `IPC_RECV`相手未到達 | 送信側がまだ到達していない | 同上 | `fireball_call`の呼び出し元タスクのコルーチンが協調スケジューラ上でブロックし、送信側が到達するまで再開しない（EAGAINのような即時errnoは返さない。ブロックがCSPランデブーの本来の意味論であり、実装依存の妥協ではない） | 「バッファが空の場合はコルーチンがサスペンドされる」、runtime_syscall.md (IPC) |
@@ -82,7 +82,7 @@
 ### WASI (`0x80`-`0xBF`)
 <!-- traceability: {WASI_Implementation} {WASI_Async_Bridge} {IovecFullPrevalidation} -->
 
-TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、[runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts)、[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) を使う。
+[syscall.test.ts](experiments/tssim/tests/syscall.test.ts#L122) は異なる2タスクで送受信の貸与方向と解除時の所有者を照合する。TEST-SYS-80 と TEST-SYS-81 では Preview 1 直接 import と `fireball_call` を COOS タスクで実行する。タスク外で保存済み ID を渡しても貸与前に assert すること、同じ 1 枠で入力直後に出力できること、範囲違反後にも再試行できることを確認する。競合時は既存の貸与を保持し、標準エラー出力は借用せずに実行できる。参照試験は [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、[runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts)、[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) を使う。
 
 TEST-SYS-80 と TEST-SYS-81 では有効な標準3ストリームそれぞれの `fd_fdstat_get` の 24 バイトを検査する。種別は文字デバイス、継承権限は 0、フラグと基本権限は標準入力で (4, 2)、標準出力・標準エラーで (0, 64) とする。`fd_fdstat_set_flags` に 0、4、0xffff を指定し、全件で `NOTCAPABLE` (76)、RAM と再取得した属性の不変を確認する。無効な fd の設定要求は `BADF` (8) とする。
 
@@ -103,7 +103,7 @@ TEST-SYS-81 では初期状態の標準入力が未着なら `AGAIN` を返す�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SYS-90 | 未定義ID | 予約済み範囲・未割当ID | `fireball_call(未定義ID,...)` | 定義されたエラーコード（WASI `errno_t`準拠、実装は`ENOSYS`相当）を返す | [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) |
-| TEST-SYS-91 | ゲストに復帰する場合の戻り値は WASI `errno_t`準拠 | 任意の失敗ケース | 各失敗パスの戻り値を確認 | プロジェクト独自の非標準エラーコードを使わない | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.2・§5.3、[wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §2.1・§3、本書 §3 の経路別照合 |
+| TEST-SYS-91 | ゲストに復帰する場合の戻り値は WASI `errno_t`準拠 | 任意の失敗ケース | 各失敗パスの戻り値を確認 | プロジェクト独自の非標準エラーコードを使わない | [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.2.2・§5.3、[wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §2.1・§3、本書 §3 の経路別照合。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `ABI rejection:` で個別の拒否前後を照合。終了中の RESET は §3 の TEST-SYS-03 で扱う |
 | TEST-SYS-92 | `fb_offset_t`のゲスト境界チェック | offset引数がゲストメモリ範囲外 | 該当syscallを呼ぶ | 即座に境界外エラーを返す（加算オーバーフローを起こさない減算形式で判定） | [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) |
 | TEST-SYS-93 | raw returnにデータ値を混在させない | MMIO/IPC成功データがWASI errnoの有効値と一致する | `fireball_call`を呼び出し、戻り値と出力領域を確認する | raw returnは`SUCCESS`、データ値は指定出力領域から取得する | runtime_syscall.md |
 | TEST-SYS-94 | MMIOアクセス幅がSHMのマッピング範囲を越えない | `mapping_size=4`のSHMページと、開始アドレスが範囲内の32bit操作 | 先頭の32bit操作と1バイト進めた32bit書き込みを行う | 先頭は指定バイト列を書き、後者は`FAULT`となる。マッピング外のsentinelを含む全物理バック領域を保存する | `runtime_syscall.md` |
@@ -169,19 +169,19 @@ TEST-SYS-90 と TEST-SYS-92 は [syscall.test.ts](experiments/tssim/tests/syscal
 | 標準入出力・ファイル | [Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `Iovec.invalid_preserves`・`Iovec.again_iff`・`Iovec.StdioGuest.close_again`、`Stage3.stdio_busy`、[HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean) の `denied`・`after_close` を各前提で使う | syscall.test.ts の標準出力の貸与競合と範囲外、[runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) の入力未着、記述子検査、再 close、閉じた fd、ファイル権限と空き不足。直接 import と転送で共通の処理は一度だけ数える |
 | 時計・乱数 | `WasiRandom.rejected` は範囲外の返却値と RAM 保存を扱う。時計は ABI §3.2 を参照 | [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の時計 ID 不正・出力拒否、runtime_boundaries.test.ts の RTC 非搭載、乱数の両入口での範囲外拒否とドライバ失敗時のトラップ |
 
-#### 仕様上必要で現行 TS の観測が不足する経路
+#### 返却値と拒否前後の状態を照合する経路
 
-[syscall.ts](experiments/tssim/src/tier2_runtime/syscall.ts) の `dispatchWasi` は転送先の結果をそのまま返す。転送先の直接試験は共通処理の証跡に限り、全入力を両入口で実行したとは数えない。ABI の一覧にだけ存在する値や、仕様に拒否条件のない入力は除外する。以下の各行は未確認の判定を示す。既存の個別試験を拡張できる。
+[syscall.ts](experiments/tssim/src/tier2_runtime/syscall.ts) の `dispatchWasi` は転送先の結果をそのまま返す。転送先の直接試験は共通処理の証跡に限り、全入力を両入口で実行したとは数えない。ABI の一覧にだけ存在する値や、仕様に拒否条件のない入力は除外する。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で次の 7 項目を照合する。
 
-| 対象 | まだ照合できない条件と期待結果 | 既存試験との差 |
+| 対象 | 条件と期待結果 | TS の観測と対照 |
 |---|---|---|
-| TEST-SYS-03 | 管理側の終了手続き中に起動手順のあるゲストが RESET を要求すると `BUSY` で復帰する | shutdown 試験は返却値を drop し、後続の書込みと再起動回数を調べる。未返信時の BUSY とは条件が異なる |
-| TEST-SYS-11〜15・92 | 8 bit 読出しの 4 byte 出力先、バルク読出しの RAM 宛先、バルク書込みの RAM 転送元の範囲外は `FAULT`。許可外の 8 bit 書込みは `ERR_ACCESS_DENIED` 相当で拒否し実体を保存する | READ32 の出力検査と専用 vDMA の試験だけでは各操作の引数選択を確認できない |
-| TEST-SYS-40・92 | LOOKUP の URI 入力とハンドル出力を片方ずつ範囲外にすると `FAULT` となり、出力とハンドル表を保存する | 名前解決後の未登録・権限拒否に到達する前の境界検査 |
-| TEST-SYS-46 | RECV のデータ領域と受信長出力を片方ずつ範囲外にすると待受け前に `FAULT` となり、出力と取引を保存する | 重複、容量不足、受信権限の拒否では範囲外を通らない |
-| TEST-SYS-57 | SEND の通常値 2 組が同じ複合キーなら移譲前に `INVAL` で拒否し、応答と貸与を保存する | [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts) の格納拒否、同一貸与の重複、REPLY での要求キーとの衝突はそれぞれ別条件 |
-| TEST-SYS-58 | REPLY の追加分だけで 64 byte を超えると `MSGSIZE` を返す。要求・貸与・待機を保ち再返信できる | 既存の追加 64 byte は要求 1 組との合計超過。追加分を読み出す前の長さ検査は通過する |
-| TEST-SYS-81 | 有効な標準入力で HAL スロット占有中は `AGAIN` となり、既存貸与、入力、件数欄を保存する | 入力未着は貸与後、標準出力の競合は送信方向。閉じた fd は貸与前に BADF となる |
+| TEST-SYS-03 | 管理側の終了手続き中に起動手順のあるゲストが RESET を要求すると `BUSY` で復帰する | `TEST-SYS-03: shutdown rejects` でゲストが返却値 10 を RAM に保存し後続の 42 を書く。受理後に終了要求が届く場合はどちらも書かない。両方で起動回数は 1 |
+| TEST-SYS-11〜15・92 | 8 bit 読出しの 4 byte 出力先、バルク読出しの RAM 宛先、バルク書込みの RAM 転送元の範囲外は `FAULT`。許可外の 8 bit 書込みは `ERR_ACCESS_DENIED` 相当で拒否し実体を保存する | RAM の残り 3 B で 4 B の要求を拒否し、残り 4 B で再試行。拒否時は全 RAM と SHM、所有者を保ち、READ8 と WRITE8 の実体操作は各 0 回 |
+| TEST-SYS-40・92 | LOOKUP の URI 入力とハンドル出力を片方ずつ範囲外にすると `FAULT` となり、出力とハンドル表を保存する | 入力と出力をそれぞれ 1 B 不足にして名前検索 0 回、全 RAM 保存を確認。正常な URI で同じチャネルのハンドル 4 を取得 |
+| TEST-SYS-46 | RECV のデータ領域と受信長出力を片方ずつ範囲外にすると待受け前に `FAULT` となり、出力と取引を保存する | データと長さ欄をそれぞれ 1 B 不足にして受信処理 0 回。RAM、チャネル、待機状態を保ち、正常な出力先で受信待ちに入る |
+| TEST-SYS-57 | SEND の通常値 2 組が同じ複合キーなら移譲前に `INVAL` で拒否し、応答と貸与を保存する | 有効な RESOURCE と同じ複合キーの通常値 2 組を送信。送信処理 0 回で所有者と応答を保つ。通常値のキーだけを変えると送信できる |
+| TEST-SYS-58 | REPLY の追加分だけで 64 byte を超えると `MSGSIZE` を返す。要求・貸与・待機を保ち再返信できる | 追加 72 B で入力読出し 0 回。受信者の貸与と送信者の待機を保ち、追加 8 B で再返信。応答コード、合計長、所有権の返還を確認。追加 64 B と要求の合計超過も別途検査 |
+| TEST-SYS-81 | 有効な標準入力で HAL スロット占有中は `AGAIN` となり、既存貸与、入力、件数欄を保存する | 別タスクが送信用に占有し、入力済みの 2 B を要求する。貸与内容と全 RAM を保ち、所有者の返却後に同じ入力と件数 2 を取得 |
 
 ### 回帰試験
 

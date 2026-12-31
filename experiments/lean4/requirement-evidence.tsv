@@ -3,29 +3,29 @@ CFG-01	紐付け済	scheduler_memory:406 architecture:166	17 Bと33 Bを計64 B�
 MEM-06	紐付け済	Lean:93	guestPageBaseの0x10000がsome 1、0x11000がnoneになることをdecideで検査。	Leanの具体例に対応。製品の配置は別途検査する。
 HAL-01	紐付け済	hal_direction:231 ipc_select:98	既知チャネルでREAD・WRITE・QUERY_CAPSごとにdebuggerを拒否し、runtimeの許可後だけ該当コマンドを1回受信。	明示した行列と標準入出力の代表操作。製品ドライバごとの実機確認は別。
 HAL-05	文書整理済 テスト	hal_observations:9	GPIOレジスタを模したPASSTHROUGHでゲストのストア1回ごとに更新1回、host呼出し・IPCは0回。旧ID等はNOSYS。汎用MMIO_WRITE32は別経路で到達。	【環境依存】実GPIOドライバでの経路と通常IPCの設定・制御を確認し、同一実機で遅延を比較する。
-HAL-06	文書整理済 テスト	scenarios:461 hal_direction:278	同一・別スロットの競合はretry。FC13の読書き、無効ハンドルと999 Bの拒否、返却後のアクセス失敗を確認。	【TS補強】設定長Lの受理とL+1の拒否、拒否後の全バイトと貸与の保存を確認する。即時停止は製品側で確認する。
+HAL-06	文書整理済 紐付け済	scenarios:461 hal_direction:278 hal_direction:307	同一・別スロットの競合はretry。FC13の読書き、無効ハンドルと999 Bの拒否、返却後のアクセス失敗を確認。128 B と 256 B の両方向で設定長を受理し、1 B 超過を拒否。内容と貸与を保存。	製品の即時停止は未確認。TS の失敗値から推定しない。
 INT-02	テスト	execution_context:396 core_spec_diff:486 containers_vmmio_loader:422	1→2ページで65536番地を共有。別試験でゲストの1→3ページ拡張と、2回の拡張後の131072番地の共有読書きを確認。	【単独追加不要】ページ単位の管理は既存の証跡でレビューする。同じゲストによる拡張直後の往復は未確認。
-INT-100	テスト	-	GPIOのトグルとエッジIRQを一緒に観測する試験は未特定。結合試験対応表106行も未検証。	【単独追加不要】高速パスはHAL-05で確認する。出力反転による自身へのIRQ通知は前提にしない。
+INT-100	テスト	-	GPIOの出力反転と入力エッジ購読はともに実機未確認。	【単独追加不要】GPIOの出力値と入力側の購読通知を別々に照合する。高速パスの計測はHAL-05。
 INT-124	文書整理済 テスト	syscall:50 scenarios:302	同一タスクの占有時にraw fd_writeが6を返し、RAMと出力を保存。unmapまで確認。	【環境依存】SDK両構成で別タスク占有、libcの-1/EAGAIN、I/Oなし、全スロットと所有者の保存、解放後の再試行を確認する。
 INT-126	文書整理済 テスト	handoffs:1365	guestがfd_readで2 Bを読み、fd_writeでOKを出力。終了時にFC13が未登録。	【環境依存】SDK両構成でlibcの短い読込長、内容、末尾保持と無効fdでの-1、errnoを確認する。
-INT-50	紐付け済	yield_history:73 tier2_runtime:1590 branch:184	通常・RPNで閾値4の24境界を照合。各タスクの返却イベント、PC、locals、スタック、READY順、共有RAMと最終値100・50500が一致。	1つのCOOSと2つのvSoCを使用。DirectSwitchや同一ExecEnvの逐次実行は対象外。
-INT-51	文書整理済 テスト	tier2_runtime:1590 yield_history:73	生産後に別所有者が値1を読み、旧所有者の書込みを拒否。別試験で2個のvSoCを交互に実行し、100、50500と全RAMを照合。	【単独追加不要】切替コストは直接計測する。同一ExecEnvでの逐次実行を追加してもコストは判定できない。
+INT-50	紐付け済	yield_history:73 tier2_runtime:1594 branch:184	通常・RPNで閾値4の24境界を照合。各タスクの返却イベント、PC、locals、スタック、READY順、共有RAMと最終値100・50500が一致。	1つのCOOSと2つのvSoCを使用。DirectSwitchや同一ExecEnvの逐次実行は対象外。
+INT-51	文書整理済 テスト	tier2_runtime:1594 yield_history:73	生産後に別所有者が値1を読み、旧所有者の書込みを拒否。別試験で2個のvSoCを交互に実行し、100、50500と全RAMを照合。	【単独追加不要】共有データはINT-50の交互実行を参照。同一ExecEnvでの逐次実行は未確認。
 INT-81	紐付け済	ipc_select:98 tier1_interface:12	キャッシュ済み宛先への無権限送信と9組の送信をそれぞれ拒否し、両方でSHM所有者を保持。	IPCR-05/06/15とIpcRouterのサイズ超過試験の両方が必要。
 INT-82	テスト	runtime_logging:129 runtime_logging:53 runtime_logging:96 runtime_logging:315 runtime_logging:366	%sの拒否、レベル選別とバッチ処理、idleからprintkへの配送を別々に確認。辞書での復号とUTF-8出力、短い書込みも確認。	【単独追加不要】バッファから出力先までの既存試験を使う。物理配送は選択したポートで確認する。
 LOAD-10	紐付け済	rom_indexing:49 runtime_loader:141	13種の全節の参照元、区間と保持ビューを確認。CustomとDataの各本体を32 Bから16 KiBに拡大してもアリーナの全要求と消費量は同一。	TSのパースと節取得が対象。起動時のData初期化は含まない。
-SCHED-02	テスト	scheduler_memory:66 tier1_core:43	既存のa・bにcを加える操作と、2タスクのFIFOを別々に確認。	【TS補強】A実行中にCを登録し、Aのyield後にB・C・Aとなることを確認する。
-SCHED-03	テスト	tier1_core:43	2タスクを2周させ、4回後に両方readyとなる。	【TS補強】単一タスクの実行中、yield直後、idleを挟まない再入時にrunningとreadyを確認する。
+SCHED-02	紐付け済	tier1_core:511 + scheduler_memory:66 tier1_core:43	B が READY の間に A が C を登録し、A の yield 後に B、C、A の順で実行。	割込み通知なし。tick 間の登録と通常の FIFO も検査する。
+SCHED-03	紐付け済	tier1_core:491	単独タスクで2回yield。実行中と再入時はrunning、各復帰直後はready、idleなし。	状態APIの観測。外部デモは別。
 SCHED-20	紐付け済	tier1_core:479	閾値100 nsに対して100・99 nsのyieldでは出力試行が増えず、いずれもREADY末尾へ戻る。	単調時計を固定した3タスクの履歴。
 SCHED-21	紐付け済	tier1_core:479	101 nsと2^32+101 nsのyieldで一件だけ出力。ID、時間の上位・下位、READY末尾への復帰を確認。	TSの同期printkイベント。
 SCHED-22	紐付け済	tier1_core:479	同期書込み成功16 Bと失敗0 Bで同じ時刻・入力を使い、各ステップのREADY順・状態・実行結果が一致。	終了後のidleまで確認。実時間性の計測は含まない。
-SYS-91	テスト	syscall:24 syscall:50 syscall:97 tier2_runtime:265 tier2_runtime:304 tier2_runtime:870 tier2_runtime:1325 tier2_runtime:1397 tier2_runtime:1534 ipc_guest:26 ipc_guest:51 runtime_boundaries:326 runtime_boundaries:362 runtime_boundaries:402 runtime_boundaries:586 runtime_boundaries:628 scenarios:188 scenarios:394	操作別仕様・LeanとTSの復帰、待機、終了、トラップを区別。取消しと復元失敗も既存試験で観測。	【TS補強】runtime_syscall_test_spec.md §3 の7項目。終了中のRESET、MMIO、LOOKUP、RECV、SEND、REPLY、標準入力の貸与競合。
+SYS-91	紐付け済	tier2_runtime:1731 tier2_runtime:1763 tier2_runtime:1783 tier2_runtime:1816 + syscall:24 syscall:50 syscall:97 tier2_runtime:265 tier2_runtime:304 tier2_runtime:870 tier2_runtime:1328 tier2_runtime:1401 tier2_runtime:1538 ipc_guest:26 ipc_guest:51 runtime_boundaries:326 runtime_boundaries:362 runtime_boundaries:402 runtime_boundaries:586 runtime_boundaries:628 scenarios:188 scenarios:394	操作別仕様・LeanとTSの復帰、待機、終了、トラップを区別。取消しと復元失敗も既存試験で観測。終了中 RESET の BUSY と MMIO、LOOKUP、RECV、SEND、REPLY、標準入力競合の拒否・保存を照合。	runtime_syscall_test_spec.md §3 の操作別条件。専用 vIRQ と vDMA は別契約。
 VMMIO-17	紐付け済	containers_vmmio_loader:164	読取専用SHMを読み、書込みがaccess_violation。hitが1、missは増えない。	VmmioSpaceのTLB試験は変換層の拒否まで。上位のtrap符号化は別観測。
-VMMIO-25	テスト	containers_vmmio_loader:720 containers_vmmio_loader:757	RAMの再読でhit 2、レジスタは7→5→0で呼出し列は書込・読出しの2回のみ。	【TS補強】非ゼロ変位のRAM読書きとレジスタの許否をそれぞれmiss・hit双方で比較する。
+VMMIO-25	紐付け済	containers_vmmio_loader:1184 + containers_vmmio_loader:720 containers_vmmio_loader:757	RAMの再読でhit 2、レジスタは7→5→0で呼出し列は書込・読出しの2回のみ。非ゼロ変位で RAM とレジスタの許可・拒否を miss と hit の両方で比較。	模擬実体の操作回数と全内容を検査。物理バスの計測は別。
 VMMIO-32	紐付け済	transfer_observations:15 containers_vmmio_loader:228	有効なSHMで非所有者の8・16・32・64 bit読書きを拒否。対応するDataView操作は全幅0回、所有者は各1回。	TSの物理バッファへのアクセスを数える。ゲストのトラップは8・16・64 bitで照合。
 VSOC-64	紐付け済	dma_boundaries:91 config_observability_virq:387 containers_vmmio_loader:720	両入口でRAM・DYNAMIC・SHM・PASSTHROUGHの境界、ページ越え、u32桁あふれを両方向で照合。拒否時の転送本体未実行、全byte・所有・PTE保存と再利用を確認。	ゼロ長はmemory.copyのみ。固定の配置と境界値を検査。
 VSOC-68	紐付け済	transfer_observations:151 config_observability_virq:387 containers_vmmio_loader:720	ゲスト両入口、両方向、TLB冷温でSHMとDYNAMICの所有者、SHMとPASSTHROUGHの方向別権限を照合。拒否後も全byteと所有を保ち許可方向で再利用。	線形側を固定した1 byteの56構成。ページをまたぐ条件はVSOC-64で追う。
 VSOC-71	紐付け済	transfer_observations:161	実ゲストの両方向でFC12、予約8〜11、未マップ13〜15を拒否。DMA・スカラー書込み・後続Global更新なし。RAMとSHMの全byteを保存。	TSの転送入口とストア呼出しを観測。実機のバス信号は対象外。
-VSOC-72	紐付け済	dma_history:102 tier2_runtime:1590 scenarios:461	DYNAMICの再貸与とSHMのIPC往復で各操作後の所有、PTE、全実体の内容、TLB失効と旧所有者拒否を照合。	Stage 3で4系列を検査。移譲中のSHM内容は次のgrant直後に確認。
+VSOC-72	紐付け済	dma_history:102 tier2_runtime:1594 scenarios:461	DYNAMICの再貸与とSHMのIPC往復で各操作後の所有、PTE、全実体の内容、TLB失効と旧所有者拒否を照合。	Stage 3で4系列を検査。移譲中のSHM内容は次のgrant直後に確認。
 WASM-01	テスト	-	Memory64・Table64の有効な拡張バイナリを明示した拒否試験は未特定。	【拒否理由を保留】正常な32 bit版と対にしてMemory64・Table64を個別に拒否することを確認する。limitsの拒否理由を命令から推定しない。
 WASM-02	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFD単体をinvalid_wasm_binaryとして拒否。完全なSIMD命令の入力とは異なる。	【拒否理由を保留】完全なSIMD命令の拒否段階と理由を検査する。拡張命令と不正符号化の分類は別途検討する。
 WASM-03	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFE単体をinvalid_wasm_binaryとして拒否。完全なAtomic命令の入力とは異なる。	【拒否理由を保留】共有メモリ宣言と完全なAtomic命令の拒否段階・理由を分けて検査する。エラー分類は別途検討する。
@@ -37,4 +37,5 @@ WASM-64	紐付け済	core_spec_diff:632	8命令のNaN、無限大、有限境界
 WASM-70	紐付け済	core_spec_diff:557	前後の重複と完全一致を操作前のスナップショットから作った全byteと比較し、vDMA呼出し0回。	SHM宛てで同じ計数器の増加を確認。
 WASM-72	紐付け済	core_spec_diff:557	元と先を別々に65535+2と65537+0にしてゲストでtrapと全メモリの保存を確認。	線形メモリ1ページの境界を検査。
 WASM-73	紐付け済	core_spec_diff:557	0・255・-1・0x1234abcdで下位8 bitと全領域を比較し、範囲外でtrapと保存、vDMA呼出し0回。	SHM宛てで同じ計数器の増加を確認。
-WASM-74	テスト	containers_vmmio_loader:327 tier2_runtime:49	fillの1、copyの(0,1)をロード拒否。正常なindex 0で両命令を実行。	【TS補強】他の条件を満たすcopyの(1,0)だけを追加し、第1即値の検査漏れを検出する。
+WASM-74	紐付け済	containers_vmmio_loader:1162 tier2_runtime:49	有効なオペランドで即値だけを変えた5入力をホストWasmと比較し、拒否時のarena保存も確認。	両命令の正常実行と単一メモリ制約を区別。
+VSOC-67	紐付け済	dma_boundaries:153	同期32構成でゲストの直後読出し、marker、全領域、所有者、PTE、転送経路を照合。	非同期完了、物理キャッシュの可視性は別。

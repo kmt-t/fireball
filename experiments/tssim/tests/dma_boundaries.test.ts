@@ -4,7 +4,7 @@ import { createSystem } from "../src/composition/create_system.ts";
 import { TRAP_OOB_ACCESS } from "../src/tier2_runtime/execution_context.ts";
 import { ERRNO_FAULT } from "../src/tier2_runtime/syscall.ts";
 import { bufferOps, VmmioSpace, type VmmioMappings } from "../src/tier2_runtime/vmmio.ts";
-import { VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 import { D, S, P, predict, type Region } from "./dma_reference.ts";
 import { registerShmTasks, sharedBlock } from "./shm_fixture.ts";
@@ -31,7 +31,7 @@ function checkPages(tables: VmmioMappings) {
   }
 }
 
-function setup() {
+function setup(binary = guest) {
   const platform = new Uint8Array(128);
   const sys = createSystem({ mode: "interpreter",
     config: { memoryPoolSize: 6656, shmPoolBytes: 4608, maxShmBlocks: 1, halBufferSize: 256 },
@@ -39,7 +39,7 @@ function setup() {
   });
   const { vsoc, coos, hal, memory } = sys;
   registerShmTasks(coos, 1);
-  assert.ok(vsoc.load(guest, 1).ok);
+  assert.ok(vsoc.load(binary, 1).ok);
   const space = vsoc.currentMemory!;
   let dynamic: Uint8Array | undefined;
   const map = space.mapHalBuffer.bind(space);
@@ -131,4 +131,69 @@ test("DMA range model: both guest paths preflight before copying any byte", t =>
     assert.ok(sys.coos.runAsTask(1, () => sys.hal.unmapBuffer(loan)).ok);
     sys.destroy();
   }
+});
+
+function visibilityGuest(entry: string, len: number) {
+  const b = new CodeBuilder();
+  if (entry === "import") b.localGet(0).localGet(1).localGet(2).call(0).localSet(3);
+  else b.localGet(1).localGet(0).localGet(2).memoryCopy();
+  // Observe the destination in the guest before returning to the host.
+  for (let i = 0; i < len; i++) {
+    b.i32Const(256 + i).localGet(1).op(OP.I32_LOAD8_U).raw([0, i]).op(OP.I32_STORE8).raw([0, 0]);
+  }
+  b.i32Const(272).i32Const(42).i32Store(0).localGet(3);
+  return emitWasmModule({
+    types: [{ params: args, results: [VALTYPE_I32] }],
+    imports: [{ module: "fireball", name: "vdma_start", kind: "func", typeIndex: 0 }],
+    memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [VALTYPE_I32], exportName: "run", body: b.bytes }],
+  });
+}
+
+test("DMA synchronous visibility: all 32 guest entry and region combinations", async t => {
+  const { readFileSync } = await import("node:fs");
+  const qa = new URL("../../../docs/qa/tier2_runtime/runtime_vsoc_test_spec.md", import.meta.url);
+  const rows = readFileSync(qa, "utf8").split("\n").filter(line => /^\| N\d+ \|/.test(line));
+  const registration = t.mock.method(VmmioSpace.prototype, "registerPassthrough");
+  const base: Record<string, number> = { L: 0, D, S, P };
+  const seen: string[] = [];
+  for (const line of rows) {
+    const [, id, entry, from, to, length, start, end, tlb] = line.split("|").map(s => s.trim());
+    assert.ok(id && entry && from && to && tlb && ["copy", "import"].includes(entry));
+    const pair = [entry, from, to].join("/");
+    assert.ok(!seen.includes(pair) && Object.hasOwn(base, from) && Object.hasOwn(base, to), line);
+    seen.push(pair);
+    const src = base[from]! + Number(start), dst = base[to]! + Number(end), len = Number(length);
+    assert.ok([1, 4, 16].includes(len) && ["4", "5"].includes(start!) && ["68", "69"].includes(end!), line);
+    assert.ok(["cold", "warm", "n/a"].includes(tlb), line);
+    const { sys, regions, check, loan } = setup(visibilityGuest(entry, len));
+    const tables = registration.mock.calls.at(-1)!.arguments[3];
+    assert.ok(tables);
+    const mem = sys.vsoc.currentMemory!;
+    const bytes = regions.find(r => r.base === base[from])!.bytes;
+    const snapshot = bytes.slice(Number(start), Number(start) + len);
+    assert.notEqual(snapshot[0], regions.find(r => r.base === base[to])!.bytes[Number(end)], id);
+    assert.equal(predict(regions, src, dst, len, 1), "ok", line);
+    const expected = new DataView(regions[0]!.bytes.buffer);
+    regions[0]!.bytes.set(snapshot, 256);
+    expected.setUint32(272, 42, true);
+    sys.coos.runAsTask(1, () => {
+      if (tlb === "warm") for (const addr of [src, dst]) {
+        if (addr >= D) assert.ok(mem.loadU8(addr, 1).ok);
+      }
+      const hits = mem.tlbHits, misses = mem.tlbMisses;
+      const transfer = t.mock.method(mem, "transferVdma");
+      const result = sys.vsoc.callExport("run", [src | 0, dst | 0, len]);
+      assert.deepEqual(result, { kind: "returned", values: [0] }, line);
+      assert.equal(transfer.mock.callCount(), Number(pair !== "copy/L/L"), line);
+      if (tlb === "warm") assert.ok(mem.tlbHits > hits && mem.tlbMisses === misses, line);
+      if (tlb === "cold") assert.ok(mem.tlbMisses > misses, line);
+      transfer.mock.restore();
+    });
+    check();
+    checkPages(tables);
+    assert.ok(sys.coos.runAsTask(1, () => sys.hal.unmapBuffer(loan)).ok);
+    sys.destroy();
+  }
+  assert.equal(seen.length, 32);
 });

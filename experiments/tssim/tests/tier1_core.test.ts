@@ -487,3 +487,52 @@ test("Long slice diagnostics: failed printk preserves every READY transition and
     assert.deepEqual(successful[6]!.executed, [1, 2, 3, 1, 2, 3]);
   }
 });
+
+test("Single runnable task: state API observes two yields and re-entry without idle", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  coos.onIdle(() => assert.fail("idle while a task is runnable"));
+  let runs = 0;
+  const task = coos.registerTask("single", "runtime", () => {
+    assert.ok(task.ok);
+    assert.equal(coos.getTaskState(task.value), "running");
+    return ++runs <= 2 ? "yield" : "done";
+  });
+  assert.ok(task.ok);
+  for (const count of [1, 2]) {
+    assert.ok(coos.runStep());
+    assert.equal(runs, count);
+    assert.equal(coos.getTaskState(task.value), "ready");
+  }
+  assert.ok(coos.runStep());
+  assert.equal(runs, 3);
+  assert.equal(coos.getTaskState(task.value), null);
+});
+
+test("Registration during dispatch: existing peer, new task, then yielding caller", () => {
+  const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
+  const history: string[] = [];
+  coos.onIdle(() => assert.fail("idle before the last task completed"));
+  assert.ok(coos.registerTask("A", "runtime", () => {
+    if (history.length) {
+      history.push("A resumed");
+      return "done";
+    }
+    history.push("A");
+    const caller = coos.getCurrentTask()!.id;
+    const child = coos.registerTask("C", "runtime", () => {
+      history.push("C");
+      return "done";
+    });
+    assert.ok(child.ok);
+    assert.equal(coos.getTaskState(child.value), "ready");
+    assert.equal(coos.getCurrentTask()?.id, caller);
+    history.push("A yields");
+    return "yield";
+  }).ok);
+  assert.ok(coos.registerTask("B", "runtime", () => {
+    history.push("B");
+    return "done";
+  }).ok);
+  assert.equal(coos.runUntilIdle(4), 4);
+  assert.deepEqual(history, ["A", "A yields", "B", "C", "A resumed"]);
+});

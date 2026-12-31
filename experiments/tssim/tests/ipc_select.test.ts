@@ -543,3 +543,33 @@ test("TEST-IPCR-08/10: cancellation releases the destination after repeated cont
   });
   assert.equal(second.value.responseCode, 202);
 });
+
+test("TEST-SYS-42 / TEST-INT-80: one exact URI resolution serves two sends to the bound receiver", t => {
+  const other = uri + "0";
+  const { ipc, coos, runtime, lookup, server, task, receive } = fixture([
+    { uri: other, role: "core_service", channel: 4 },
+  ]);
+  const peer = task("core_service", other);
+  const resolve = t.mock.method(ipc, "lookupService");
+  // Receiver authorization has its own URI checks. Count only the send interval.
+  const find = t.mock.fn(ipc["findRoute"].bind(ipc));
+  ipc["findRoute"] = find;
+  const channel = lookup(runtime, uri);
+  assert.equal(channel, 3);
+  assert.equal(resolve.mock.callCount(), 1);
+  assert.equal(find.mock.callCount(), 1);
+  for (const code of [11, 12]) {
+    find.mock.resetCalls();
+    const sent = coos.runAsTask(runtime, (): ReturnType<typeof ipc.sendMessage> => ipc.sendMessage(channel, []));
+    assert.ok(sent.ok);
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(find.mock.callCount(), 0);
+    assert.deepEqual(coos.runAsTask(peer, (): ReturnType<typeof ipc.receiveMessage> => ipc.receiveMessage(channel)), denied);
+    const delivered = receive(server);
+    assert.ok(delivered.ok);
+    assert.equal(delivered.value, sent.value);
+    assert.equal(coos.runAsTask(server, () => ipc.replyMessage(delivered.value, code)), "success");
+    assert.equal(coos.getTaskState(runtime), "ready");
+    ipc.releaseMessage(sent.value);
+  }
+});

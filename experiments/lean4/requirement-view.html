@@ -16,7 +16,7 @@ a{color:#08688a}details{padding:6px 0;border-bottom:1px solid #e5ebee}pre{white-
 <main>
 <h1>Fireball　要求からの逆引き</h1>
 <div id="stats"></div>
-<small>一次照合。ID や題名の一致は要求の充足を保証しません。<a href="../../experiments/lean4/requirement-review.md">判定方法</a>　<a href="requirements.csv">要求表</a>　<a href="requirement-cases.csv">試験表</a>　<a href="requirement-gaps.csv">未照合の仕分け</a>　<a href="requirement-evidence.csv">期待値と観測</a>　<a href="requirement-oracles.csv">オラクルの仕分け</a>　<a href="observations.html">導出経路</a></small>
+<small>一次照合。ID や題名の一致は要求の充足を保証しません。<a href="../../experiments/lean4/requirement-review.md">判定方法</a>　<a href="requirements.csv">要求表</a>　<a href="requirement-guarantees.csv">保証別の判定</a>　<a href="requirement-cases.csv">試験表</a>　<a href="requirement-gaps.csv">未照合の仕分け</a>　<a href="requirement-evidence.csv">期待値と観測</a>　<a href="requirement-oracles.csv">オラクルの仕分け</a>　<a href="observations.html">導出経路</a></small>
 <nav><input id="term" type="search" aria-label="検索" placeholder="要求 ID・本文・定理・テスト名を検索">
 <select id="method" aria-label="要求の検証方法"></select><select id="flag" aria-label="確認点"></select><button id="clear">解除</button></nav>
 <section><aside id="menu"></aside><article id="panel"></article></section>
@@ -44,6 +44,17 @@ function show(r){
  line(r.text);
  line("確認する観測　／　"+r.basis,"h3");
  line(r.observation);line(r.remaining,"p","review");
+ line("保証別の判定","h3");
+ for(const g of r.guarantees){
+   if(flag.value.startsWith("保証・")&&flag.value!=="保証・"+g.kind)continue;
+   const d=group(panel,g.kind+"　"+g.claim);
+   add(d,"small","根拠　"+g.basis+"　／　"+(g.tests.join("・")||"代表 ID なし"));
+   add(d,"p",g.scope);
+   if(g.sharedSources){
+     add(d,"strong","共用先　"+g.shared);
+     for(const source of g.sharedSources)link(add(d,"p",""),source);
+   }
+ }
  line("設計書と要求への参照","h3");
  for(const x of r.primary)link(line(""),x.source,x.file.split("/").at(-1)+"　"+x.section);
  const traces=group(panel,"要求 ID を参照する全箇所　"+r.trace.length);

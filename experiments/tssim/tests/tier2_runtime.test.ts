@@ -1115,11 +1115,14 @@ for (const action of ["reply", "repeat", "direct", "forwarded", "return", "fallt
   });
 }
 
-function guestExitModule(op?: typeof SYS_HALT | typeof SYS_RESET): Uint8Array {
+function guestExitModule(op?: typeof SYS_HALT | typeof SYS_RESET, capture = false): Uint8Array {
   const body = new CodeBuilder();
   if (op !== undefined) {
+    if (capture) body.i32Const(8);
     body.i32Const(op).i32Const(0).i32Const(0).i32Const(0)
-      .i32Const(0).i32Const(0).i32Const(0).call(0).op(OP.DROP);
+      .i32Const(0).i32Const(0).i32Const(0).call(0);
+    if (capture) body.i32Store(0);
+    else body.op(OP.DROP);
   }
   return emitWasmModule({
     types: [
@@ -1328,7 +1331,7 @@ test("TEST-SYS-03: shutdown rejects a request before exit and suppresses a pendi
     let boots = 0;
     const sys = createSystem({ guestBoot: { entry: "main", load(runtime) {
       ++boots;
-      return runtime.load(guestExitModule(SYS_RESET), undefined, {
+      return runtime.load(guestExitModule(SYS_RESET, true), undefined, {
         memories: [{ module: "A", name: "ram", memory }],
       }).ok;
     } } });
@@ -1346,6 +1349,7 @@ test("TEST-SYS-03: shutdown rejects a request before exit and suppresses a pendi
     assert.equal(boots, 1);
     assert.equal(old.destroyed, late);
     assert.equal(memory.bytes[4], late ? 0 : 42);
+    assert.equal(new DataView(memory.bytes.buffer, memory.bytes.byteOffset).getUint32(8, true), late ? 0 : 10); // BUSY
     sys.destroy();
   }
 });
@@ -1694,5 +1698,134 @@ test("TEST-SYS-03/TEST-SVC-17: a pending individual stop survives guest restart"
   assert.equal(sent.responseCode, 77);
   assert.equal(sys.servicePhase("provider"), null);
   assert.equal(sys.servicePhase("user"), null);
+  sys.destroy();
+});
+
+// TEST-SYS-91: expected guest-visible words come from the operation and ABI tables.
+function rejectionFixture() {
+  const uri = "fireball://hal/uart/0";
+  const sys = createSystem({ ipcRoutes: [{ uri, role: "hal_uart", channel: 3 }] });
+  const { coos, vsoc } = sys;
+  const client = mustOk(coos.registerTask("client", "runtime", () => "yield"));
+  const server = mustOk(coos.registerTask("receiver", "hal_uart", () => "yield", undefined, uri));
+  assert.ok(vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), client).ok);
+  const mem = vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  ram.fill(0xa5);
+  const words = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  const invoke = (id: number, ...args: number[]) => coos.runAsTask(id, () =>
+    sys.hostCalls.invoke("fireball", "fireball_call", args, mem, id));
+  function reject(errno: number, id: number, ...args: number[]) {
+    const before = ram.slice();
+    const blocks = sys.ipc.availableMessageBlocks;
+    const state = coos.getChannelState(3);
+    assert.deepEqual(invoke(id, ...args), { ok: true, value: { kind: "ok", value: errno } });
+    assert.deepEqual(ram, before);
+    assert.equal(sys.ipc.availableMessageBlocks, blocks);
+    assert.equal(coos.getChannelState(3), state);
+    assert.equal(coos.getTaskState(id), "ready");
+  }
+  return { sys, coos, client, server, mem, ram, words, invoke, reject, uri };
+}
+
+test("ABI rejection: byte and bulk MMIO check the correct RAM endpoint before access", t => {
+  const { sys, coos, mem, ram, client, invoke, reject, words } = rejectionFixture();
+  const loan = mustOk(coos.runAsTask(client, () => sys.memory.allocateShared(8)));
+  const block = sharedBlock(sys.memory, loan.handle, client, 8);
+  for (let i = 0; i < 8; i++) block.write(i, 17 + i);
+  const image = block.read();
+  const addr = 0xe000_0000;
+  const read = t.mock.method(mem, "loadU8");
+  const write = t.mock.method(mem, "storeU8");
+  const short = ram.length - 3;
+  reject(21, client, MMIO_READ8, addr, short);
+  assert.equal(read.mock.callCount(), 0);
+  reject(21, client, MMIO_BULK_READ, addr, short, 4);
+  reject(21, client, MMIO_BULK_WRITE, addr, short, 4);
+  mem.setAllowedRanges([{ base: addr + 1, size: 7 }]);
+  reject(2, client, MMIO_WRITE8, addr, 0xff);
+  assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(block.read(), image);
+  assert.equal(sys.memory.readSharedOwner(loan.handle), client);
+  const ok = { ok: true, value: { kind: "ok", value: 0 } };
+  mem.setAllowedRanges([{ base: addr, size: 8 }]);
+  assert.deepEqual(invoke(client, MMIO_READ8, addr, short - 1), ok);
+  assert.equal(words.getUint32(short - 1, true), 17);
+  assert.deepEqual(invoke(client, MMIO_WRITE8, addr, 0xff), ok);
+  assert.equal(block.read()[0], 255);
+  assert.deepEqual(invoke(client, MMIO_BULK_READ, addr, short - 1, 4), ok);
+  assert.deepEqual(ram.slice(-4), Uint8Array.of(255, 18, 19, 20));
+  assert.deepEqual(invoke(client, MMIO_BULK_WRITE, addr + 4, short - 1, 4), ok);
+  assert.deepEqual(block.read().slice(4), ram.slice(-4));
+  sys.destroy();
+});
+
+test("ABI rejection: lookup and receive reject each short range before routing or waiting", t => {
+  const { sys, client, server, ram, words, invoke, reject, uri } = rejectionFixture();
+  const name = new TextEncoder().encode(uri);
+  ram.set(name, 0);
+  const lookup = t.mock.method(sys.ipc, "lookupService");
+  const receive = t.mock.method(sys.ipc, "receiveMessage");
+  reject(21, client, IPC_LOOKUP, ram.length - name.length + 1, name.length, 64);
+  reject(21, client, IPC_LOOKUP, 0, name.length, ram.length - 3);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(invoke(client, IPC_LOOKUP, 0, name.length, 64), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(words.getUint32(64, true), 4);
+  reject(21, server, IPC_RECV, 0, ram.length - 63, 64, 200);
+  reject(21, server, IPC_RECV, 0, 128, 64, ram.length - 3);
+  assert.equal(receive.mock.callCount(), 0);
+  const wait = invoke(server, IPC_RECV, 0, 128, 64, ram.length - 4);
+  assert.ok(wait.ok && wait.value.kind === "ipc_wait");
+  assert.equal(receive.mock.callCount(), 1);
+  sys.destroy();
+});
+
+test("ABI rejection: duplicate scalar keys and oversized reply additions preserve the live loan", t => {
+  const { sys, coos, client, server, mem, words, invoke, reject } = rejectionFixture();
+  const loan = mustOk(coos.runAsTask(client, () => sys.memory.allocateShared(8)));
+  const put = (at: number, key: number, payload: number) => {
+    words.setUint32(at, payload, true);
+    words.setUint32(at + 4, key, true);
+  };
+  put(0, 0x41000001, loan.handle);
+  put(8, 0x01000002, 33);
+  put(16, 0x01000002, 44);
+  const send = t.mock.method(sys.ipc, "sendMessage");
+  reject(28, client, IPC_SEND, 4, 0, 24, 64);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(sys.memory.readSharedOwner(loan.handle), client);
+  put(16, 0x01000003, 44);
+  const pending = invoke(client, IPC_SEND, 4, 0, 24, 64);
+  assert.ok(pending.ok && pending.value.kind === "ipc_wait");
+  const ok = { ok: true, value: { kind: "ok", value: 0 } };
+  assert.deepEqual(invoke(server, IPC_RECV, 0, 128, 64, 192), ok);
+  for (let i = 0; i < 9; i++) put(256 + 8 * i, 0x01000010 + i, 100 + i);
+  const read = t.mock.method(mem, "readSlice");
+  reject(35, server, IPC_REPLY, 0, 77, 256, 72);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(sys.memory.readSharedOwner(loan.handle), server);
+  assert.equal(coos.getTaskState(client), "blocked_send");
+  assert.deepEqual(invoke(server, IPC_REPLY, 0, 78, 256, 8), ok);
+  assert.equal(coos.runAsTask(client, pending.value.resume), 0);
+  assert.equal(words.getUint32(64, true), 78);
+  assert.equal(words.getUint32(68, true), 32);
+  assert.equal(sys.memory.readSharedOwner(loan.handle), client);
+  sys.destroy();
+});
+
+test("ABI rejection: occupied HAL slot preserves available stdin until retry", () => {
+  const { sys, coos, client, server, words, mem, ram, invoke, reject } = rejectionFixture();
+  const loan = mustOk(coos.runAsTask(server, () => sys.hal.mapBuffer(0, "tx")));
+  const addr = 0xd000_0000;
+  assert.ok(coos.runAsTask(server, () => mem.storeU32(addr, 0x12345678, server)).ok);
+  sys.hal.setStdin(Uint8Array.of(65, 66));
+  words.setUint32(32, 80, true);
+  words.setUint32(36, 2, true);
+  reject(6, client, WASI_FD_READ, 0, 32, 1, 40);
+  assert.equal(mustOk(coos.runAsTask(server, () => mem.loadU32(addr, server))), 0x12345678);
+  assert.ok(coos.runAsTask(server, () => sys.hal.unmapBuffer(loan.handle)).ok);
+  assert.deepEqual(invoke(client, WASI_FD_READ, 0, 32, 1, 40), { ok: true, value: { kind: "ok", value: 0 } });
+  assert.equal(words.getUint32(40, true), 2);
+  assert.deepEqual(ram.slice(80, 82), Uint8Array.of(65, 66));
   sys.destroy();
 });

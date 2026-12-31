@@ -1158,3 +1158,83 @@ test("TEST-MEM-40: a reentrant driver cannot finish a transfer on a replacement 
     assert.deepEqual([...device], [17, 17, 17, 17]);
   }
 });
+
+test("Bulk immediate isolation: only memory zero is accepted with a valid operand stack", () => {
+  for (const [tag, indices] of [[10, [0, 0]], [10, [1, 0]], [10, [0, 1]], [11, [0]], [11, [1]]] as const) {
+    const body = new CodeBuilder().i32Const(8).i32Const(0).i32Const(1).op(OP.PREFIX_FC).raw([tag, ...indices]);
+    const bytes = emitWasmModule({
+      types: [{ params: [], results: [] }], memory: { initialPages: 1 },
+      functions: [{ typeIndex: 0, locals: [], body: body.bytes }],
+    });
+    const valid = indices.every(index => index === 0);
+    const compile = () => new WebAssembly.Module(Uint8Array.from(bytes));
+    if (valid) assert.doesNotThrow(compile);
+    else assert.throws(compile, WebAssembly.CompileError);
+    const arena = new BumpArena(65536);
+    const before = arena.save();
+    const result = loadWasmModule(bytes, arena, DEFAULT_SYSTEM_CONFIG);
+    assert.equal(result.ok, valid);
+    if (!result.ok) {
+      assert.match(result.error.message, tag === 10 ? /memory\.copy/ : /memory\.fill/);
+      assert.equal(arena.save(), before);
+    }
+  }
+});
+
+test("Passthrough displacement: cold and warm translations preserve scalar effects", () => {
+  const addr = 0xf000_0000;
+  const denied = { ok: false, error: "access_violation" };
+  for (const warm of [false, true]) {
+    for (const op of ["ram-read", "ram-write", "read", "write", "width", "alignment", "bulk-read", "bulk-write"]) {
+      const mem = new VmmioSpace(1, 1, 6, 4);
+      const backing = new Uint8Array(24).fill(0xa5);
+      const bytes = backing.subarray(4, 20);
+      const reg = !op.startsWith("ram");
+      const calls: number[][] = [];
+      const ops: MemoryOps = {
+        ...(reg ? { fixedWidth: 4 } : bufferOps),
+        read(ctx, off, width) {
+          calls.push([off, width]);
+          if (!reg) return bufferOps.read(ctx, off, width);
+          const old = ctx[off]!;
+          ctx[off] = 0;
+          return old;
+        },
+        write(ctx, off, width, val) {
+          calls.push([off, width, Number(val)]);
+          if (!reg) return bufferOps.write(ctx, off, width, val);
+          ctx[off] = ctx[off]! & ~Number(val);
+        },
+      };
+      assert.ok(mem.registerPassthrough(addr, {
+        mode: "shared", bytes, ops, rights: { read: true, write: true },
+      }).ok);
+      if (warm) assert.ok(mem.loadU32(addr, 1).ok);
+      calls.length = 0;
+      bytes[8] = op === "write" ? 7 : 5;
+      const expected = backing.slice();
+      const hits = mem.tlbHits, misses = mem.tlbMisses;
+      const at = addr + 8;
+      if (op === "ram-write" || op === "write") {
+        const payload = reg ? 2 : 0x12345678;
+        assert.ok(mem.storeU32(at, payload, 1).ok);
+        if (reg) expected[12] = 5;
+        else expected.set([0x78, 0x56, 0x34, 0x12], 12);
+        assert.deepEqual(calls, [[8, 4, payload]]);
+      } else if (op === "ram-read" || op === "read") {
+        assert.deepEqual(mem.loadU32(at, 1), { ok: true, value: reg ? 5 : 0xa5a5a505 });
+        if (reg) expected[12] = 0;
+        assert.deepEqual(calls, [[8, 4]]);
+      } else {
+        if (op === "width") assert.deepEqual(mem.loadU8(at, 1), denied);
+        else if (op === "alignment") assert.deepEqual(mem.storeU32(at + 1, 2, 1), denied);
+        else if (op === "bulk-read") assert.deepEqual(mem.transferVdma(0, at, 4, 1), denied);
+        else assert.deepEqual(mem.transferVdma(at, 0, 4, 1), denied);
+        assert.deepEqual(mem.rawBytes().slice(0, 4), new Uint8Array(4));
+        assert.deepEqual(calls, []);
+      }
+      assert.deepEqual(backing, expected);
+      assert.deepEqual([mem.tlbMisses - misses, mem.tlbHits - hits], warm ? [0, 1] : [1, 0], op);
+    }
+  }
+});

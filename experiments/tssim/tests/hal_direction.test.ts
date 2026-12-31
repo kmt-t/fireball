@@ -303,3 +303,47 @@ test("TEST-HAL-28: a second slot must wait until the active loan is returned", (
   unmapped(rxAddr);
   sys.destroy();
 });
+
+test("Fixed slot bounds: preserve every byte and the active loan after an oversized request", () => {
+  for (const size of [128, 256]) {
+    const sys = createSystem({ config: { halBufferSize: size, maxHalBuffers: 2 } });
+    const { hal, coos, vsoc } = sys;
+    const id = value(coos.registerTask("io", "runtime", () => "yield"));
+    assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } }), id).ok);
+    const mem = vsoc.currentMemory!;
+    const address = base + 4096;
+    const image = () => Uint8Array.from({ length: size }, (_, i) => value(mem.loadU8(address + i, id)));
+    const data = Uint8Array.from({ length: size }, (_, i) => 65 + (i % 26));
+    coos.runAsTask(id, () => {
+      const tx = value(hal.mapBuffer(1, "tx"));
+      assert.equal(tx.len, size);
+      data.forEach((byte, i) => assert.ok(mem.storeU8(address + i, byte, id).ok));
+      const other = Uint8Array.from({ length: size + 1 }, (_, i) => 97 + (i % 26));
+      const oversized = { ...tx, len: size + 1 };
+      for (const [slice, payload] of [[tx, other], [oversized, other], [oversized, other.subarray(0, size)]] as const) {
+        assert.equal(hal.streamWrite(1, slice, payload).ok, false);
+        assert.deepEqual(image(), data);
+        assert.equal(hal.getStdoutText(), "");
+        assert.deepEqual(hal.mapBuffer(0, "rx"), { ok: false, error: "retry" });
+      }
+      assert.equal(value(hal.streamWrite(1, tx, data)), size);
+      assert.equal(hal.getStdoutText(), new TextDecoder().decode(data));
+      assert.ok(hal.unmapBuffer(tx.handle).ok);
+      const rx = value(hal.mapBuffer(1, "rx"));
+      hal.setStdin(data);
+      const target = new Uint8Array(size);
+      assert.equal(value(hal.streamRead(2, rx, target)), size);
+      assert.deepEqual(target, data);
+      hal.setStdin(other);
+      const rejected = new Uint8Array(size + 1).fill(0xa5);
+      assert.equal(hal.streamRead(2, { ...rx, len: size + 1 }, rejected).ok, false);
+      assert.deepEqual(rejected, new Uint8Array(size + 1).fill(0xa5));
+      assert.deepEqual(image(), data);
+      assert.equal(value(hal.streamRead(2, rx, target)), size);
+      assert.deepEqual(target, other.slice(0, size));
+      assert.ok(hal.unmapBuffer(rx.handle).ok);
+      assert.equal(mem.loadU8(address, id).ok, false);
+    });
+    sys.destroy();
+  }
+});

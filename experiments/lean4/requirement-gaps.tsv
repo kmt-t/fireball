@@ -5,7 +5,8 @@
 実機	HAL-07 HAL-08	experiments/tssim/src/tier3_platform/debugger_stream.ts:5	UARTとRTTで同一の生バイト列を観測し、フレーム解析を行う層も確認する。
 要調査	INT-02 WASM-46	-	拡張前のページ数、拡張後の境界、失敗時の状態保存を確認する。
 要調査	INT-124 INT-126	-	マッピング競合後の再試行とlibc経由の返却バイト列を個別に追う。
-外部環境	INT-129 INT-60	experiments/tssim/tests/scenarios.test.ts:86	RSP注入と区別し、TCP応答とLLDBからのDWARF停止の実行記録を探す。
+外部環境	INT-60	experiments/tssim/tests/scenarios.test.ts:644	ローカル TCP で固定フレームを個別照合。通常の逆引き生成では待受を行わない。
+外部環境	INT-129	-	LLDB からの DWARF 停止と PC は TCP の応答とは別に確認する。
 要調査	INT-50 INT-51	docs/qa/integration_test_scenarios.md:88	後方分岐と共有メモリの試験から直接切替時のスタック保存を推論せず、各試験の観測を照合する。
 要調査	INT-81	-	ロール拒否とメッセージサイズ超過を独立に確認する。
 別名の関連試験	INT-82	experiments/tssim/tests/runtime_logging.test.ts:96	手動flushとidle排出の違いを保ち、安全書式の検査範囲を照合する。

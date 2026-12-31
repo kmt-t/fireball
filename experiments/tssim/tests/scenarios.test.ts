@@ -83,7 +83,7 @@ test("TEST-INT-11: WASI Preview 1 fd_write, clock_time_get, random_get, and proc
   sys.destroy();
 });
 
-test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPChecksumVerify}/{RspFragmentAssembly} via injected stream sink", () => {
+test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPChecksumVerify}/{RspFragmentAssembly} via injected stream sink", t => {
   const sys = createSystem({ mode: "debug" });
   // {DebuggerInterpreterComposition}: debug composition statically excludes JIT plugin
   assert.equal(sys.jit, null);
@@ -106,13 +106,13 @@ test("Scenario: Debugger RSP enforces {DebuggerInterpreterComposition}/{RSPCheck
 
   const dbg = sys.debugger!;
   const stream = sys.debuggerStream!;
-
-  // {RSPChecksumVerify}: bad checksum returns '-' (NAK) and does not execute
+  const raw = t.mock.method(stream, "readChunk");
   stream.pushInput("$?#00");
   assert.equal(dbg.poll(), true);
-  assert.equal(stream.getOutput(), "-");
+  assert.equal(raw.mock.calls[0]!.result, "$?#00");
+  raw.mock.restore();
+  assert.equal(stream.getOutput(), "-"); // {RSPChecksumVerify}
   stream.clearOutput();
-
   // {RspFragmentAssembly}: fragmented frame assembly across multiple recv chunks
   const query = formatRspPacket("qSupported");
   stream.pushInput(query.slice(0, 4));
@@ -682,12 +682,12 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
       });
     });
     assert.ok(dbg.attach(sys.vsoc, tcp).ok);
-    client.write(formatRspPacket("?"));
+    client.write("$?#3f");
     for (let i = 0; i < 40; i += 1) {
       if (dbg.poll()) break;
       await new Promise((r) => setTimeout(r, 5));
     }
-    assert.equal(await reply, `+${formatRspPacket("T05thread:01;")}`);
+    assert.equal(await reply, "+$T05thread:01;#07");
     const end = new Promise<string>((resolve, reject) => {
       let final = "";
       client.on("data", d => { final += d.toString("utf8"); });
@@ -695,7 +695,7 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
       client.once("error", reject);
     });
     sys.destroy();
-    assert.equal(await end, formatRspPacket("W00"));
+    assert.equal(await end, "$W00#b7");
   } finally {
     client.destroy();
     await tcp.close();

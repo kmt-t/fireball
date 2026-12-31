@@ -51,7 +51,7 @@
 | --- | --- | --- |
 | 再貸与・MemoryIsolation | [TS の reserve と fill](../tssim/src/tier2_runtime/memory.ts#L337) の offset をプール基点からの相対位置として対応付ける。初回公開より前の初期化と、移譲時の非初期化を区別する | [TEST-MEM-35](../../docs/qa/tier1_interface/system_memory_test_spec.md#L24) の旧内容だけ異なる二履歴と隣接領域を使う。強い主張には再利用区間を独立に記録し、物理基点と相対位置を混同しないことが必要 |
 | 返信・IPCRouter、ResourceLifecycle | [返信契約](../../docs/components/tier1_interface/ipc_router.md#L132) の変更前の検査と、返還後の有効性を分離。同じ取引で grant が対象資源上で単射となり、更新後の表が送信者へ権限を与えることを示す。要求と追加分の結合・整列も入力との対応が必要 | [TEST-SYS-57/58](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L79) の次回取得を使う。変換後の衝突と権限欠落を別々に拒否する例は、任意の grant を与えられる Lean 側で検査できる |
-| 終了・StateConsistency | [終了手順](../../docs/components/tier2_runtime/runtime_vsoc.md#L537) に沿い、予約消費と回収を同じ実体に結び、通常終了と再起動を分ける。拒否時に旧実体が残ることと、受理後の起動失敗で旧実体が消えることを別の観測にする | [TEST-SYS-02/03](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L20) の後続命令、旧実体の有無、新実体の初期値、無関係な取引を使う。登録直前の停止は [既存の停止試験](../tssim/tests/tier2_runtime.test.ts#L1325) と照合 |
+| 終了・StateConsistency | [終了手順](../../docs/components/tier2_runtime/runtime_vsoc.md#L537) に沿い、予約消費と回収を同じ実体に結び、通常終了と再起動を分ける。拒否時に旧実体が残ることと、受理後の起動失敗で旧実体が消えることを別の観測にする | [TEST-SYS-02/03](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L20) の後続命令、旧実体の有無、新実体の初期値、無関係な取引を使う。登録直前の停止は [既存の停止試験](../tssim/tests/tier2_runtime.test.ts#L1328) と照合 |
 | 中断・Debug_Integrated | [drive](../tssim/src/tier2_runtime/interpreter.ts#L795) が扱う未完了の IPC は ipcWait、命令数上限で yield を選んだ経路は stepLimit として表す。実行からの候補生成と着地後の最深フレームを照合する | [TEST-OBS-12](../../docs/qa/tier2_runtime/runtime_observability_test_spec.md#L25) で Interpreter と JIT の外部返却列とイベント列を比較する |
 | 集計・Debug_Integrated | [時間契約](../../docs/components/tier3_plugins/guest_profiler.md#L55) の一周未満の前提を維持する。実際の記録については関数 ID の対応と下位32ビットへの射影を接続する。欠落・不整合時の回復と呼出辺の集計は別の保証 | [TEST-PROF-15〜18](../../docs/qa/tier3_plugins/guest_profiler_test_spec.md#L29) と [再帰例](../tssim/tests/config_observability_virq.test.ts#L1729) を使う。任意の木の差分試験を行う場合は終了時刻の差分を再計算せず、元の木の区間長と直下の子の長さから期待値を算出する |
 
@@ -69,7 +69,7 @@
 
 - [scalar_not_loan と refresh_scalar](Fireball/Tier2/Syscall/GuestIpc.lean#L181) はスカラーを保つ。`reply_layout` は符号化を、`reply_resource_reusable` は変換後の表への登録・所有者・有効性を仮定して再利用を示す。[advance](Fireball/Tier2/Integration/GuestIpc.lean#L16) の正常完了はハンドル表を引数に持たない。
 - **必要な接続**は、同じ受理済み取引の返信処理から更新後の表と変換を取り出し、要求分と追加分の全資源について上記三前提を導くこと。スカラー不変、合計8組以内、予約値以外、書戻し成功を合わせ、その返信を公開した送信者が読み出す列と比較する。[前回の返信結果の検討](integration-review.md) に対して、今回は貸与表の由来を扱う。
-- `unboundReply` は復号成功と空の表による認可失敗の両立を示す。[TS の返信確定](../tssim/src/tier1_interface/ipc.ts#L540) と [TEST-SYS-57/58](../tssim/tests/tier2_runtime.test.ts#L1397) を起点に、送信者の実体、取引番号、資源別の新旧ハンドルと次回の認可結果を照合する。
+- `unboundReply` は復号成功と空の表による認可失敗の両立を示す。[TS の返信確定](../tssim/src/tier1_interface/ipc.ts#L540) と [TEST-SYS-57/58](../tssim/tests/tier2_runtime.test.ts#L1401) を起点に、送信者の実体、取引番号、資源別の新旧ハンドルと次回の認可結果を照合する。
 
 ## 終了
 
@@ -77,7 +77,7 @@
 
 - [exit_rejected_preserves と exit_once](Fireball/Tier2/Integration/GuestRestart.lean#L142) が保持するのは終了予約。[restart_registration_iff](Fireball/Tier2/Vsoc/GuestRestart.lean#L37) が扱う回収・登録手続きは別入力。前回比較した初回 HALT と WASI の受理条件より後の段階を扱う。
 - **必要な接続**は、現行実体とその未完了取引を同じ状態から投影し、拒否時に予約・資源・IPC を保ち、受理時に同じ実体の予約を一度だけ消費して回収すること。HALT は再登録せず、RESET は回収成功、ロード成功、登録時の停止判定と起動成功が揃った場合だけ新実体を公開する。旧実体へ復帰せず、無関係な取引を保つことも比較する。
-- `separateRegistration` では受理後に登録時の停止判定が真なら新実体は得られない。[TS の予約処理](../tssim/src/composition/create_system.ts#L482) と [TEST-SYS-02/03](../tssim/tests/tier2_runtime.test.ts#L1139) で、拒否、予約後の停止、失敗後の旧実体不在を別々に追う。
+- `separateRegistration` では受理後に登録時の停止判定が真なら新実体は得られない。[TS の予約処理](../tssim/src/composition/create_system.ts#L482) と [TEST-SYS-02/03](../tssim/tests/tier2_runtime.test.ts#L1142) で、拒否、予約後の停止、失敗後の旧実体不在を別々に追う。
 
 ## 中断
 

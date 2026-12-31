@@ -85,10 +85,10 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `FlatMapView_BinarySearch` | `system_containers.md`, `ipc_router.md` | 静的ソート配列に対する二分探索と動的割当なしの検索 | `TEST-INT-01`, `TEST-INT-80` | 一部。URI検索結果を検査する。計算量と割当不在は検査しない |
 | `RingBuffer_Overwrite` | `system_containers.md`, `runtime_logging.md` | 満杯時の最古エントリ自動上書き | `TEST-INT-82` | 未検証。Scenario 9は2件をflushし、容量超過を発生させない |
 | `BasicBlock_JitReference` | `system_containers.md`, `jit_runtime.md` | 基本ブロックの計数・常駐への遷移 | `TEST-INT-30`, `TEST-INT-31` | 一部。Activeトレースの存在を検査する。各ブロックの状態と遷移順序を検査しない |
-| `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50`, `TEST-INT-51` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
+| `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
 | `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python と現行 TS の観測範囲はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
-| `BufferedLogging` | `runtime_logging.md` | リングバッファ蓄積からCOOS idle_hookでUARTへflushする | `TEST-INT-82` | 一部。logger.flushを直接呼ぶ。idle_hookからの実行は検査しない |
+| `BufferedLogging` | `runtime_logging.md` | リングバッファから構成で選んだ出力先へ配送する | `TEST-INT-82`, `TEST-LOG-06` | 一部。手動 flush と idle 経由の printk 到達を区別する。物理出力は構成別に確認する |
 | `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。SDK/libc guestの3要素writev、空要素、HAL分割、占有拒否、実IPC経路を追加検査する。製品ゲストadapterと多要素fd_readは未検証 |
 | `Syscall_ProcExit` | `runtime_syscall.md` | ゲスト終了と終了コード伝播 | `TEST-INT-11` | 観測あり。halted=Trueとexit_code=42を検査する。複数ゲストの終了隔離は検査しない |
 | `ThreeStageRouting` | `ipc_router.md` | URI検索、RBAC判定、CSP所有権移譲 | `TEST-INT-80`, `TEST-INT-81` | 観測あり。成功時のメッセージと所有権、URI/RBAC拒否を検査する |
@@ -101,7 +101,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `CPS_3Args` | `interpreter.md` | 実行状態の`ctx`, `ip*`, `sp*`と定数プールの`rel*`を渡す4引数ディスパッチ。ローカル基点はctx内、頂点値は共有スタック内 | `TEST-INT-01`..`TEST-INT-105` | 未検証。通常の計算結果だけでは引数配置とABI境界の違反を判別できない |
 | `SignZeroExtension` | `interpreter.md` | メモリ命令の符号拡張とゼロ拡張 | `TEST-INT-70` | 一部。指定した8/16/32-bit入力の合成結果65757を検査する。各演算の独立結果と全境界値は検査しない |
 | `StaticBranchMetadata` | `interpreter.md` | Loaderが解決した分岐先とstack復元値 | `TEST-INT-20`, `TEST-INT-22` | 再帰呼出しの値とbr_tableの分岐先・結果を検査する。実行時制御フレーム配列は持たない |
-| `RSPMinimalSet` | `debugger.md`, `gdb_rsp_protocol.md` | RSP最小コマンドとsの1命令ステップ | `TEST-INT-60`..`TEST-INT-64`, `TEST-INT-129` | TS は注入ストリーム上の単歩実行と停止状態を照合する。実 TCP と LLDB の接続は別途検証する |
+| `RSPMinimalSet` | `debugger.md`, `gdb_rsp_protocol.md` | RSP最小コマンドとsの1命令ステップ | `TEST-INT-60`..`TEST-INT-64`, `TEST-INT-129` | TS は注入ストリーム上の単歩実行と停止状態を照合する。ループバック TCP の停止理由は個別実行する。LLDB での DWARF 停止は別途検証する |
 | `DebuggerInterpreterComposition` | `debugger.md`, `runtime_vsoc.md` | Interpreter + Debugger構成とDebugger + JIT構成の拒否 | `TEST-DBG-13`, `TEST-VSOC-23` | 別スイート。単体契約テストで検査する。結合12シナリオの合格数へ含めない |
 | `HAL_PeripheralDrivers` | `platform_driver.md` | GPIO、エッジIRQ、I2C、SPI、Timer | `TEST-INT-100`..`TEST-INT-102` | 未検証。Scenario 11にGPIO/I2C/SPI操作がない。Timerはtick_countと時計の非減少だけを検査する |
 | `WASI_InMemVFS` | `platform_driver.md` | ホスト評価ドライバへのファイル操作の委譲 | `TEST-INT-103`, `TEST-INT-125`, `TEST-INT-126`, `TEST-INT-128` | TEST-INT-103 は実 WASM からホスト評価ドライバの位置と転送結果を検査する。SDK/libc の試験はモックへの読書きと close の委譲、失敗結果を照合する |
@@ -131,7 +131,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INT-01 | データセグメント初期展開 | WASMロード完了 | メモリ特定番地を参照 | `256` 番地に文字列、`1024` 番地にバイト列が正確に配置される | `ActiveDataSegments`, `ThreadedInterpreter` |
-| TEST-INT-02 | 動的メモリ拡張とページ境界アクセス | 1ページ（64KB）で起動 | `test_grow(2)` を実行し Page 2 へストア | メモリが3ページ（192KB）に拡張され、新領域への書き込み・読み出しが成功する | `WasmPageAlignment`, `MemoryBoundaryCheck` |
+| TEST-INT-02 | 動的メモリ拡張とページ境界アクセス | 1ページ（64KB）で起動 | `test_grow(2)` を実行し Page 2 へストア | メモリが3ページ（192KB）に拡張され、新領域への書き込み・読み出しが成功する | `WasmPageAlignment`, `MemoryBoundaryCheck`。TEST-WASM-31 は拡張、TEST-LOAD-16 は共有先の読み書きを検査する。同一ゲストの連続操作は未確認 |
 | TEST-INT-03 | グローバル変数ミューテーション | 初期値 100 | `inc_global(25)`, `inc_global(-50)` | `125`, `75` が返却され、モジュール内グローバル状態が保持される | `ThreadedInterpreter` |
 
 ---
@@ -215,7 +215,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INT-50 | LOOP後方分岐しきい値での決定論的中断と状態保持 | Interpreterのyieldしきい値を設定 | しきい値到達とvSoCの協調yieldを観測し、完了まで再開する | 指定回数条件で複数回中断し、各境界のローカル変数とスタック状態を保持して完走する | `CooperativeMultitasking`, `ADR-VSOC-01`、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history`、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41`、[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` |
-| TEST-INT-51 | 共有メモリを介したタスク間データ受け渡し | 同一 ExecEnv 共有 | プロデューサ完走後にコンシューマ実行 | プロデューサが書き込んだデータが正しく読み取られ、合計値 `50500` が得られる | `CooperativeMultitasking`, `DirectContextSwitch` |
+| TEST-INT-51 | 共有メモリを介したタスク間データ受け渡し | 同一 ExecEnv 共有 | プロデューサ完走後にコンシューマ実行 | プロデューサが書き込んだデータが正しく読み取られ、合計値 `50500` が得られる | `CooperativeMultitasking`。共有データを照合する。切替方式や所要時間は判定しない |
 
 **旧 Python の観測範囲**　2026-10-02 にテスト用 yield アダプタを `System.run_guest` に置き換えた。変更前日の §3.1 の集計から変更後の成功は判定できない。削除前の Git 版 `4a6b42f4` の `test_scenario_coos_multitask` では、初期値 0 の共有メモリと独立した 2 個の NativeInterpreter を用い、producer と consumer をこの順に COOS に登録した。
 
@@ -240,7 +240,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-60 | TCP ソケット接続と停止理由クエリ | GDBServer 稼働中 | `?` パケット送信 | クライアント接続が受理され、`$T05thread:01;#...`（SIGTRAP）が返却される | `RSPMinimalSet` |
+| TEST-INT-60 | TCP ソケット接続と停止理由クエリ | GDBServer 稼働中 | `?` パケット送信 | クライアント接続が受理され、`$T05thread:01;#...`（SIGTRAP）が返却される | `RSPMinimalSet`。[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts#L644) のループバック TCP で固定フレームと比較。LLDB の停止位置は TEST-INT-129 で扱う |
 | TEST-INT-61 | 20 仮想レジスタ読み出し・書き換え | 停止中 | `g` および `G` パケット送信 | 160文字 HEX 列で全仮想レジスタが正しく取得・変更される | `RSPMinimalSet` |
 | TEST-INT-62 | メモリ検査・書き換え | 停止中 | `m` および `M` パケット送信 | 指定オフセットのバイト列が読み書きされ、JITキャッシュ操作は発生しない | `RSPMinimalSet`, `MemoryBoundaryCheck` |
 | TEST-INT-63 | ブレークポイント停止とステップ実行 | 実行中 | `Z0` でブレークポイント設定後 `c` / `s` | 指定 PC で正確にトラップ停止し、単歩ステップ実行で 1 命令進む | `RSPMinimalSet` |
@@ -279,15 +279,15 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 - **検証シナリオ**:
   - URI によるサービス解決、ロール権限の判定、ゼロコピーでの所有権移譲を順に確認する。
   - 相手未到着時には同期ランデブーで待機を続ける（`TEST-IPCR-09`）。[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts) では idle を3回挟んでも同じ要求を受信でき、返信まで送信者が待機することを確認する。送信拒否時の所有権保存と、相手終了時の取消しは別々に検査する。
-  - `LogDictionary` によるポインタ書式（`%s`）の静的拒絶と、COOS アイドルフラッシュによる UART 出力
+  - `LogDictionary` によるポインタ書式（`%s`）の静的拒絶と、COOS の idle 経由で構成に応じた出力先への配送
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-80 | IPC 3段階ルーティングと所有権移譲 | 送信元 `RUNTIME` | `send` 実行後 `receive` | 所有権が `SENDER_OWNS` $\to$ `IN_FLIGHT` $\to$ `RECEIVER_OWNS` へ遷移する | `ThreeStageRouting` |
+| TEST-INT-80 | IPC 3段階ルーティングと所有権移譲 | 送信元 `RUNTIME` | `send` 実行後 `receive` | 所有権が `SENDER_OWNS` $\to$ `IN_FLIGHT` $\to$ `RECEIVER_OWNS` へ遷移する | `ThreeStageRouting`。[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) は共通の接頭辞を持つ別 URI の受信者を拒否し、正しい受信者に同一の要求が届くことを確認 |
 | TEST-INT-81 | RBAC 権限拒絶とメッセージサイズ超過 | 未許可ロール / kv_pair数が8個を超過 | メッセージ送信 | `ERR_PERMISSION_DENIED` / `ERR_MSG_TOO_LARGE` で安全に拒絶され、所有権は送信側のまま維持される | `PreflightRejection`。権限拒否は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) の `TEST-IPCR-05/06/15`、9 組の拒否は [tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) の `IpcRouter enforces RBAC` で、各拒否後の送信者の所有権も確認する |
-| TEST-INT-82 | 構造化ロギングと安全書式検証 | LogDictionary 登録 | `log_event` 後 `flush()` | 不正書式 `%s` が拒絶され、ログレベルフィルタを経て UART へ正常出力される | `DictionaryBasedIPC`, `BufferedLogging` |
+| TEST-INT-82 | 構造化ロギングと安全書式検証 | LogDictionary 登録 | `log_event` 後 `flush()` | 不正書式 `%s` が拒絶され、ログレベルで選別した記録が printk を経て構成で選んだ出力先へ届く | `DictionaryBasedIPC`, `BufferedLogging` |
 
-[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は選別・上書きと、組込みプロファイラと trap の記録が idle で順に出力されること、割込み後の残件を検査する。ログのリング満杯と IPC の送受信待機は独立である。UART 実機への出力はこの試験の範囲外。
+[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は選別・上書きと、組込みプロファイラと trap の記録が idle で順に出力されること、割込み後の残件を検査する。ログのリング満杯と IPC の送受信待機は独立である。手動 flush と idle からの排出（TEST-LOG-06）は別々に照合する。実際の出力先への到達は構成別に確認する。
 
 ---
 
@@ -317,7 +317,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 - **対象コンポーネント**: `platform_driver`, `interface_wit`, `hal_dispatch`, `libfireball`, `runtime_syscall`, `interpreter`
 - **検証シナリオ**:
   - **HAL 周辺機器ダミードライバ**:
-    - GPIO コントローラ（16ピン）: 入出力モード設定、ピン読み出し/書き込み、エッジ割り込み IRQ コールバック
+    - GPIO コントローラ（16ピン）: 入出力モード設定、ピン読み出し/書き込み、入力エッジの購読と通知
     - I2C バス・温度センサ（LM75 `0x48`）: 16-bit 温度レジスタ読み出し（`25.5℃` $\to$ `0x1980`）および設定レジスタ書き換え
     - SPI バス・4KB EEPROM（25LC040）: WREN(0x06), WRITE(0x02), READ(0x03) による全二重トランザクション
     - タイマードライバ: 単調増加ナノ秒クロック（`monotonic_ns`）およびハードウェア Tick 進行
@@ -328,7 +328,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-100 | HAL GPIO 入出力とエッジ IRQ | GPIO ドライバ初期化 | ピン出力設定後値トグル | ピン状態が正しく反転し、登録された IRQ コールバックがトリガされる | `HAL_PeripheralDrivers` |
+| TEST-INT-100 | HAL GPIO 入出力とエッジ購読 | GPIO ドライバ初期化 | 出力ピンの値を反転する。別に入力ピンでエッジを購読し、対象エッジを与える | 出力値の反転を確認する。入力側は購読で返された pollable ハンドルで通知を確認する | `HAL_PeripheralDrivers`, [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md#L156) |
 | TEST-INT-101 | HAL I2C 仮想温度センサ読み書き | I2C バス初期化 | 0x48 のレジスタ R/W | 温度値 `0x1980` が読み出され、設定レジスタが正常に更新される | `HAL_PeripheralDrivers` |
 | TEST-INT-102 | HAL SPI 4KB EEPROM 書き込み・読み出し | SPI ドライバ初期化 | WREN $\to$ Write $\to$ Read | 指定アドレスに書き込んだバイト列が 100% 一致して読み出される | `HAL_PeripheralDrivers` |
 | TEST-INT-103 | WASI In-Memory VFS シークと読み書き（ホスト評価構成限定） | ホストが config.ini の固定長バイト列を読み書き可で fd 3 に貸与 | `fd_seek` 後 `fd_read`/`fd_write` | 通常の転送は実転送量だけ位置が進む。位置指定操作と照会では現在位置を保持する。標準 fd のシーク・位置指定操作・照会は `SPIPE` (70) | `WASI_InMemVFS` |

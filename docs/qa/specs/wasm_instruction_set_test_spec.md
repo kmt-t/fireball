@@ -95,7 +95,7 @@
 | TEST-WASM-71 | `memory.copy`の非重複領域とゼロ長 | 有効な範囲、境界ちょうどのゼロ長範囲 | copy実行 | byte列が一致する。`len == 0`は範囲内offsetで無変更・DMAなし | `{WasmFCSubset}` |
 | TEST-WASM-72 | `memory.copy`の両範囲境界 | sourceまたはdestinationが終端を超える。ゼロ長でoffsetが終端より大きい場合も含む | copy実行 | WASM memory trapとなり、宛先を含むメモリに部分更新がない | `{WasmFCSubset}` `{MemoryBoundaryCheck}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
 | TEST-WASM-73 | `memory.fill`の値と範囲 | byteパターン`0x00`、`0xFF`、`-1`、複数上位bitを持つvalue | fill実行 | i32のbit pattern下位8 bitだけが指定範囲へ書かれ、範囲外はtrap、vDMAは使わない | `{WasmFCSubset}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
-| TEST-WASM-74 | `memory.copy`/`fill`のmemory index | index 0および非ゼロ即値 | モジュールをロード | index 0だけ受理し、非ゼロindexは単一メモリ仕様によりロード時拒否 | `{WasmFCSubset}` |
+| TEST-WASM-74 | `memory.copy`/`fill`のmemory index | index 0および非ゼロ即値 | モジュールをロード | index 0だけ受理し、非ゼロindexは単一メモリ仕様によりロード時拒否 | `{WasmFCSubset}`。[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) の `Bulk immediate isolation` は有効な3引数を与えた copy (0,0)・(1,0)・(0,1) と fill 0・1 をホスト Wasm と比較。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `WasmInterpreter executes 0xFC saturating trunc, memory.copy, and memory.fill accurately` は正常系を実行 |
 
 ## 3. テスト検証実績と網羅状況
 

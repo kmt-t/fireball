@@ -13,8 +13,8 @@ TS 参照実装は [coos.ts](experiments/tssim/src/tier1_core/coos.ts) である
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-SCHED-01 | FIFO 順での実行 | A、B の順に登録 | 各タスクが 2 回 yield して 3 回目に終了する | 先頭を取り出し末尾へ戻すため A1、B1、A2、B2 の時点で両方 READY。続く A3、B3 で終了する | §4.1、ADR-SCHED-03、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) |
-| TEST-SCHED-02 | spawn直後はREADYキュー末尾 | タスクA実行中に新規タスクCをspawn | Cのspawn後、現在のRUNNING(A)がyield | 次に実行されるのはREADYキューの先頭（Cがその時点で末尾にいた場合は他のREADYタスクが先） | `os_scheduler.md` 実行可能列 |
-| TEST-SCHED-03 | yield はREADYキュー末尾へ移動 | 単一タスクが2回yield | yieldごとに状態を観測 | yield直後はREADY、次サイクルで再度RUNNINGに戻る | `os_scheduler.md` 状態遷移図 |
+| TEST-SCHED-02 | spawn直後はREADYキュー末尾 | タスクA実行中に新規タスクCをspawn | Cのspawn後、現在のRUNNING(A)がyield | 次に実行されるのはREADYキューの先頭（Cがその時点で末尾にいた場合は他のREADYタスクが先） | `os_scheduler.md` 実行可能列。[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) の `Registration during dispatch` で B が READY の間に A が C を登録し、yield 後に B → C → A の順で実行することを確認 |
+| TEST-SCHED-03 | yield はREADYキュー末尾へ移動 | 単一タスクが2回yield | yieldごとに状態を観測 | yield直後はREADY、次サイクルで再度RUNNINGに戻る | `os_scheduler.md` 状態遷移図。[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) の `Single runnable task` で状態 API と idle 非介入を照合 |
 | TEST-SCHED-04 | イベント待機と起床 | タスクがマスク 4 のイベントを待つ | マスク 2 を通知した後、別タスクを登録してマスク 4 を通知する | 不一致では待機を継続する。一致時に READY 末尾へ戻り、先行タスクの後で 4 を受け取って一度だけ再開する | §4.2、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) |
 | TEST-SCHED-05 | 正常終了後の再実行防止 | TEST-SCHED-01 の 2 タスクが各 2 回 yield 済み | 両方を正常終了させ、次の実行を試みる | 最後の 2 回で両方が終了し、実行可能なタスクが残らない | §5.1.1 の terminate、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) |
 | TEST-SCHED-06 | 全タスク待機時のアイドル検出 | アイドルハンドラを登録し、唯一のタスクがイベント待機中 | 待機条件を満たさない通知後に 1 サイクル実行する | タスク本体は実行されず、アイドルハンドラが 1 回呼ばれる | §4.1、`GLOBAL_IdleDetection`、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) |

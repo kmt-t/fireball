@@ -118,3 +118,36 @@ test("TEST-VSOC-75: a vIRQ can resolve a channel but cannot halt or reboot the g
   assert.deepEqual([16, 20, 24, 28].map(p => view.getUint32(p, true)), [2, 2, 0, 4]);
   sys.destroy();
 });
+
+test("TEST-SYS-80/81: WASI loans follow the running task in both directions", t => {
+  const sys = createSystem();
+  const { coos, hal, vsoc, hostCalls } = sys;
+  assert.ok(vsoc.load(guest(new CodeBuilder().i32Const(0))).ok);
+  const mem = vsoc.currentMemory!;
+  const ram = mem.rawBytes();
+  const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+  view.setUint32(32, 64, true);
+  view.setUint32(36, 1, true);
+  const mapped = t.mock.method(mem, "mapHalBuffer");
+  const returned = t.mock.method(mem, "unmapHalBuffer");
+  for (const name of ["first", "second"]) {
+    const actor = coos.registerTask(name, "runtime", () => "yield");
+    assert.ok(actor.ok);
+    hal.setStdin(Uint8Array.of(actor.value));
+    ram[64] = 255;
+    for (const fd of [0, 1]) {
+      mapped.mock.resetCalls();
+      returned.mock.resetCalls();
+      const result: ReturnType<typeof hostCalls.invoke> = coos.runAsTask(actor.value, (): ReturnType<typeof hostCalls.invoke> => hostCalls.invoke("wasi_snapshot_preview1",
+        fd ? "fd_write" : "fd_read", [fd, 32, 1, 16], mem, actor.value));
+      assert.deepEqual(result, { ok: true, value: { kind: "ok", value: 0 } });
+      assert.equal(view.getUint32(16, true), 1);
+      assert.equal(ram[64], actor.value);
+      assert.equal(mapped.mock.callCount(), 1);
+      assert.equal(mapped.mock.calls[0]!.arguments[3], fd ? "tx" : "rx");
+      assert.equal(returned.mock.callCount(), 1);
+      assert.deepEqual(returned.mock.calls[0]!.arguments, [actor.value]);
+    }
+  }
+  sys.destroy();
+});

@@ -32,7 +32,7 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-LOAD-10 | セクション内容をRAMへコピーしない | 正常なバイナリ | パース後、`section_view`の実装を確認 | 開始オフセットとサイズのみを保持し、内容の複製を持たない | 「Zero-Copy Indexing」, `ZeroCopyIndexing`、[rom_indexing.test.ts](experiments/tssim/tests/rom_indexing.test.ts) の `ROM indexing`、[runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) の `TEST-LOAD-40..44` |
-| TEST-LOAD-11 | エクスポート名はROM参照 | エクスポート名を持つバイナリ | `exports_dict`の要素を確認 | 文字列はROM上の`string_view`相当であり、RAMコピーがない | - |
+| TEST-LOAD-11 | エクスポート名はROM参照 | エクスポート名を持つバイナリ | TEST-LOAD-54 と同じ公開名の範囲を確認 | 文字列はROM上の`string_view`相当であり、RAMコピーがない | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts#L213) |
 | TEST-LOAD-12 | 公開名と関数番号の対応 | 2 関数に対し別名を含む 3 件の export を定義する | 関数番号を固定し、export の宣言順だけを変えて各名前を検索する | 各名前が常に指定した関数番号に解決される | 「シンボル検索」 |
 | TEST-LOAD-13 | 公開名の二分探索 | 宣言順を変えた Export | `lookup_export(name)` | 配列の位置にかかわらず元の関数番号を返す | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
 | TEST-LOAD-14 | 関数アクセサの遅延デコード | 任意の関数 | `get_function(idx).get_code_stream()` | localsベクタ宣言をスキップした実行本体ストリームを返す | function_accessor |

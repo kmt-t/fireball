@@ -1,0 +1,171 @@
+要求	試験ID	分類	保証	根拠の種類	判定範囲と処置	共用先
+Wasm32Only	WASM-01	追加候補	64 bit limits をロード拒否	要求	Memory64 と Table64 を正常な32 bit宣言から個別に変える。命令タグの定理は対象外	-
+Wasm32Only	WASM-02	追加候補	完全な SIMD を拒否	要求	単独 FD は不完全。構文の整った対照が要る	-
+Wasm32Only	WASM-03	追加候補	共有宣言と Atomic を拒否	要求	FE 単体では不足。宣言で止まった場合は命令未確認	-
+Wasm32Only	WASM-01 WASM-02 WASM-03	仕様保留	拒否理由の分類	未決	limits と主命令を分ける。命令セット§2とローダー§4.3の差を TS の現値で決めない。拒否自体は上の3行	-
+Wasm32Only	LOAD-68	適合維持	浮動小数点無効時は型と死んだ命令も拒否	仕様	整数対照と無効構成。既定の数値意味論は別	-
+Wasm32Only	-	接地維持	既定構成の数値演算結果	外部	Core Spec diff のネイティブ Wasm。機能選択の可否や単一丸めは含めない	-
+WasmFCSubset	WASM-60	適合維持	副命令の許可集合を縮小変換前に検査	仕様	選択表にないタグを到達不能部でも拒否	-
+WasmFCSubset	WASM-61	接地維持	NaN と無限大の飽和	外部	ネイティブ Wasm の8変換と比較	-
+WasmFCSubset	WASM-62 WASM-63	接地維持	符号別上下限の飽和	外部	符号付きと符号なしの境界を別入力で比較	-
+WasmFCSubset	WASM-64	適合維持	JIT 経由で対象変換を実行	仕様	既知 PC の変換回数を観測。結果の根拠は61〜63と共有	-
+WasmFCSubset	WASM-70	接地維持	重複コピーの前後方向と同一範囲	独立	操作前の全 RAM から memmove 後を構築	-
+WasmFCSubset	WASM-72	接地維持	両端の範囲外で部分変更なし	独立	転送前の全バイトと比較	-
+WasmFCSubset	WASM-73	接地維持	fill の下位8 bitと範囲外保存	独立	初期像と指定区間から全出力を生成	-
+WasmFCSubset	WASM-74	適合維持	両即値ゼロを受理	仕様	正常な copy と fill の実行を残す	-
+WasmFCSubset	WASM-74	接地維持	単一メモリで非ゼロ即値だけを拒否	外部	正しい3引数で copy の両即値と fill を個別に変更。ホスト Wasm と受理可否を比較し、TS の拒否後に arena 保存も確認	-
+ROMParsing	LOAD-10	接地維持	ペイロードの無複製	独立	入力バッファとの同一性と入力増分に対する割当増分の両方を観測	-
+ROMParsing	LOAD-11 LOAD-54	接地維持	エクスポート名の探索順	独立	入力名の UTF-8 長と Buffer.compare で別に整列し、元の関数番号と照合	-
+ROMParsing	LOAD-11 LOAD-54	共用	名前範囲の ROM 参照	仕様	runtime_loader:213 の同一参照検査を共有。探索順と範囲検査は区別	TS/ROMParsing/LOAD-11+LOAD-54
+ROMParsing	LOAD-40	適合維持	実体登録と宣言順	仕様	ROM span と import を含む番号列を確認	-
+MultiModule_Support	LOAD-20 LOAD-22	適合維持	未解決の呼出し禁止と未発見の拒否	仕様	提供元不在と一部の名前だけ未解決の双方で登録を拒否	-
+MultiModule_Support	LOAD-21	適合維持	解決した定義元への呼出し	仕様	既存プロバイダを含むリンク。再 export の全段数は含めない	-
+MultiModule_Support	VSOC-75	適合維持	別モジュールの例外を隔離	仕様	割込み入口の拒否と入った後のトラップを区別	-
+MultiModule_Support	OBS-12	適合維持	入れ子の中断位置は発生元に属する	仕様	葉での発生とホスト復帰順に限定	-
+OneRuntimeOneGuest	VSOC-78	適合維持	継続中の第二入口を拒否	要求	拒否前後の継続を照合	-
+OneRuntimeOneGuest	SYS-03	適合維持	再起動は旧ゲストに復帰しない	仕様	終了後の全モジュール置換。終了中の BUSY は別	-
+OneRuntimeOneGuest	PROF-09 VSOC-79	適合維持	入口交代時の世代分離	仕様	集計中のフレームとデバッグ設定を個別に観測。全資源の一括回収は推論しない	-
+NativeAPI_Export	SYS-90	適合維持	未定義番号の拒否	仕様	実 import の引数と NOSYS	-
+NativeAPI_Export	SYS-91	適合維持	復帰時の公開値と状態	仕様	操作別契約と GuestIpc の公開・取消し。待機、終了、トラップを errno に含めない	-
+NativeAPI_Export	SYS-91	適合維持	操作別の拒否と状態保存	仕様	終了中 RESET、MMIO、LOOKUP、RECV、SEND、REPLY、入力競合の7項目。各 errno と状態を照合	-
+NativeAPI_Export	SYS-92	適合維持	不正なゲスト引数で貸与解放	仕様	fd_write の vector 拒否後のスロットを確認	-
+NativeAPI_Export	SYS-42	適合維持	返信または取消し後に一度だけ復帰	仕様	送信受理と最終結果を区別	-
+vMMIO_TrapAndEmulate	VMMIO-10	適合維持	静的 FC の直接選択	仕様	SHM の変換状態を汚さない。物理 RAM 使用量は別	-
+vMMIO_TrapAndEmulate	VMMIO-12 VMMIO-13	適合維持	未定義 FC と未登録ページの区別	仕様	同じ試験内の異なる拒否条件を残す	-
+vMMIO_TrapAndEmulate	VMMIO-40	接地維持	原因源と配送先の一致	独立	固定入力から番号とノード列を別計算し、レジスタと配送を照合	-
+vMMIO_Isolation	VMMIO-17	適合維持	ヒット後も主体を再検査	要求	TLB を保持して権限だけを変更	-
+vMMIO_Isolation	VMMIO-32	適合維持	非所有者は実体に到達しない	要求	実体の読書き回数を観測。値の復元でも検出	-
+vMMIO_Isolation	INTP-100	適合維持	共有と別実体で拡張の伝播を区別	仕様	中断中の import 先と再開側のサイズ。vMMIO 共通性は別途 A/B/C 試験	-
+MemoryBoundaryCheck	VMMIO-02 VMMIO-03	適合維持	全幅検査と折返し禁止	仕様	末尾越えの保存と上位ビット切捨てを別々に検査	-
+MemoryBoundaryCheck	SYS-92	適合維持	ABI の間接参照を境界検査	仕様	不正 vector で出力を変更しない	-
+MemoryBoundaryCheck	WASM-72	共用	範囲外コピーの非破壊性	独立	WasmFCSubset の WASM-72 と同じ全 RAM 比較を参照	TS/WasmFCSubset/WASM-72
+WasmPageAlignment	WASM-46 INTP-100	適合維持	拡張後の有効ページ数	仕様	拡張と観測者の再束縛を区別	-
+WasmPageAlignment	MEM-06	適合維持	ゲスト基点の整列	仕様	guest_page_exact と64 KiBの Lean 具体例。独立した配置観測と数えない。物理配置の実測は含まない	-
+WasmPageAlignment	INT-02	共用	ページ単位の拡張と新領域	仕様	WASM-31 の1→3と LOAD-16 の131072番地を再利用。同一ゲストの連続履歴とは扱わない	TS/WasmPageAlignment/INT-02
+DynamicMmap	CFG-17	適合維持	Stage 3 容量の事前保証	仕様	未計上構成を拒否	-
+DynamicMmap	VMMIO-26	適合維持	空き不足時の割当拒否	仕様	全占有時の既存写像保存	-
+DynamicMmap	VMMIO-28	適合維持	実データと余白で許否を分離	仕様	SHM と PASSTHROUGH の端点条件を区別	-
+DynamicMmap	MEM-40	適合維持	返却時に旧写像を失効	仕様	通知前の保持済み変換を確認	-
+vDMA	VSOC-60	共用	リニア間で DMA を発行しない	独立	非重複の8 Bを含む全 RAM 比較、呼出し0回と SHM 正対照。非重複の全サイズ・整列は未確認	TS/WasmFCSubset/WASM-70
+vDMA	VSOC-62	追加候補	完了と CPU 可視化まで再開禁止	仕様	遅延可能な実行先でのみ未完了中の進捗を観測。同期成功から推論しない	-
+vDMA	VSOC-63	追加候補	開始後の失敗を成功にしない	仕様	開始後失敗を返し得る転送先に限定。事前拒否や全量巻戻しとは別	-
+vDMA	VSOC-64	接地維持	転送前の全範囲と拒否時保存	独立	dma_reference の実容量と上限、両入口の全領域	-
+vDMA	VSOC-67	接地維持	成功直後の全転送バイトの可視性	独立	N01〜N32 の2入口×4元×4先。転送前の独立像と guest 読戻し、marker、所有者、PTE を照合。同期限定	-
+vDMA	VSOC-68	適合維持	両方向で権限と所有者を検査	仕様	cold と warm の双方。キャッシュ整合定理の前提を区別	-
+vDMA	VSOC-71	適合維持	不適格な端点は転送開始前に拒否	仕様	DMA、ストア、後続 marker の全抑止	-
+vDMA	VSOC-72	接地維持	再写像後は旧所有者を拒否	独立	独立した所有履歴と再付与後の内容を比較	-
+vDMA	VSOC-73	追加候補	非同期完了を協調境界で配送	仕様	非同期構成のみ。一般の ISR 試験では DMA 完了との結線が未確認	-
+UnifiedAccessModel	MEM-43	適合維持	実行主体から SHM 権限を確定	要求	現在の所有者以外の操作を拒否	-
+UnifiedAccessModel	MEM-35	適合維持	新しい借り手への再発行	仕様	別主体への再利用に限定。部分範囲の再貸与は導けない	-
+UnifiedAccessModel	IPCR-31	適合維持	指定した取引だけに SHM を付与	仕様	競合取引に対する誤付与を検出	-
+CooperativeMultitasking	SCHED-03	共用	単独 yield の再開	仕様	COOS_Deterministic の同一遷移を参照	TS/COOS_Deterministic/SCHED-03
+CooperativeMultitasking	COOS-07	適合維持	直接引渡し上限で他タスクが進行	仕様	上限後に peer の実行を確認	-
+CooperativeMultitasking	OBS-12	適合維持	明示的な協調中断	仕様	境界イベントと実行再開は別。後者は COOS-07 と区別	-
+CooperativeMultitasking	INT-51	適合維持	生産側から消費側へのデータ受け渡し	仕様	交互実行で100件と合計50500を確認。同一 ExecEnv の逐次実行は未確認	-
+COOS_Deterministic	SCHED-01	適合維持	複数タスクの FIFO	仕様	2周の実行順を照合	-
+COOS_Deterministic	SCHED-02	適合維持	実行中に登録したタスクの順序	仕様	B が READY の間に A が C を登録。割込み通知なしで A の yield 後に B→C→A	-
+COOS_Deterministic	SCHED-03	適合維持	単独 yield の状態遷移	仕様	他に READY がいない状態で2回 yield し idle を挟まず再入	-
+COOS_Deterministic	COOS-07	適合維持	直接引渡しから FIFO への復帰順	仕様	上限までの対象列と復帰先を検査	-
+IPC_ZeroCopy	IPCR-07	適合維持	要求本体の往復同一性	仕様	失敗と返信待ちを含め同じ要求を追う	-
+IPC_ZeroCopy	IPCR-11	適合維持	同時に所有者は一人以下	要求	IpcMessage.exclusive と有限モデルに限定。複製の不存在は別	-
+IPC_ZeroCopy	IPCR-19	適合維持	飛行中と返却後の旧ビューを拒否	仕様	借用失効を検査。値コピー全般は禁止しない	-
+TaskSliceDurationLog	SCHED-20 SCHED-21	接地維持	超過時のみ識別子と経過時間を記録	独立	入力時計と閾値から境界両側の出力を決定	-
+TaskSliceDurationLog	SCHED-22	接地維持	診断失敗でも状態遷移を保存	独立	同一入力で成功と失敗の履歴を比較。順序自体の正しさは別	-
+IPCRouter	IPCR-17 IPCR-18	適合維持	複数送信元の待受けと競合	仕様	待機解除と再利用を異なる許可ロールで検査	-
+IPCRouter	IPCR-28	適合維持	同ロールの宛先を区別	仕様	URI に対応する受信先との往復	-
+IPCRouter	IPCR-30	適合維持	受信権限の寿命	仕様	ロール一致だけでは失効後に受信できない	-
+IPCRouter	SYS-42 SYS-52	適合維持	取引の返信待ちと取消し	仕様	競合、取消し、復元失敗を区別	-
+IPCRouter	SYS-57 SYS-58	適合維持	要求と追加返信の KV 検査	仕様	RESOURCE と通常値、空要求の容量を分離。通常値の重複と追加分のみの超過は SYS-91	-
+IPC_HandleBased	SYS-40 SYS-41	適合維持	URI 解決の成否と出力	仕様	未知と権限不足を区別	-
+IPC_HandleBased	SYS-42	適合維持	解決済みハンドルで送信	要求	ゲストからの再 LOOKUP なしで取引を開始	-
+IPC_HandleBased	SYS-42	適合維持	送信側の名前解決は初回だけ	要求	lookupService は計1回。2回の送信中は findRoute が各0回。受信権限の URI 検査は除外	-
+URIAbstraction	IPCR-02 IPCR-03	適合維持	完全一致の解決と未登録の拒否	要求	並べ替え前後の宛先を比較。推奨命名を必須化しない	-
+URIAbstraction	IPCR-20	適合維持	ロール内の URI 識別	仕様	同ロールで異なる実体を選択	-
+URIAbstraction	INT-80	適合維持	完全一致した URI の受信者だけに配送	要求	同一ロールで末尾のみ異なる URI の受信者を拒否。登録したチャネル3と同じ要求の到達を確認	-
+RoleBasedAccessControl	CFG-04 IPCR-04 IPCR-05	適合維持	静的許可表の形状と許否	仕様	ipc_select:248 の設計表81セルと実 lookup。設計表自体の妥当性は別	-
+RoleBasedAccessControl	IPCR-15 INT-81	共用	キャッシュ経由でも DENY	仕様	非許可ロールが既知チャネルを使う場合の拒否のみ。9組送信の拒否は所有権側に残す	TS/RoleBasedAccessControl/IPCR-05+IPCR-15+INT-81
+OwnershipTransfer	MEM-10c	適合維持	受信側消滅時に生存する送信者へ返還	要求	配送前後を確認。両者消滅時の回収はこの試験から導けない	-
+OwnershipTransfer	IPCR-31	適合維持	選択した取引だけが移譲可能	要求	同じ資源を指す別取引を対照にする	-
+OwnershipTransfer	INT-81	接地維持	受理前拒否で所有者保存	独立	権限不足と9組送信で、送信前の所有者を期待値に固定	-
+HAL_Interface	HAL-01	適合維持	キャッシュ済み通信でも操作ごとに認可	仕様	読書きと制御を別々に検査	-
+HAL_Interface	HAL-06	適合維持	貸与中の再取得を拒否	仕様	同一・別スロットの retry。旧 BUSY の数値は使わない	-
+HAL_Interface	HAL-06	適合維持	固定スロットの厳密な上限	仕様	128 B と 256 B の送受信で上限受理、1 B 超過拒否、全内容と貸与の保存。製品の即時停止は未確認	-
+HAL_Interface	HAL-28	適合維持	送信確定、受信公開、yield 保存	要求	方向ごとの書込主体と公開前後、返却時の失効を区別	-
+HAL_Interface	VMMIO-29	適合維持	DYNAMIC のアクセスごとの認可	仕様	共有 PTE と TLB を経るゲスト操作	-
+HAL_Interface	SYS-80 SYS-81	適合維持	WASI 入出力の借り手確定	要求	2タスクで fd_read と fd_write の方向と解除時の所有者を照合。SYS-83 は時計のみ	-
+HAL_Interface	INT-100	適合維持	GPIO の出力制御と入力エッジ購読	仕様	GPIO 操作表の SET_PIN と SUBSCRIBE_EDGE を別々に照合する。実ドライバでの反転と通知は未確認	-
+Fast_Path_GPIO	HAL-05	適合維持	直接ストアによる通常経路の省略	要求	模擬レジスタ1更新と host・IPC 各0回。通常 MMIO を対照	-
+Fast_Path_GPIO	HAL-05	追加候補	実機の遅延差	要求	同一機器で通常経路と比較。模擬器の回数から時間は求めない	-
+PhysicalPassthrough	VMMIO-25	接地維持	許可操作は1回、拒否は0回	独立	実体の7→5→0と副作用の列。登録レジスタに限定	-
+PhysicalPassthrough	VMMIO-25	接地維持	非ゼロ変位での物理アクセス	独立	実体の基点4と変位8から期待位置12を決定。RAM とレジスタの全内容、操作列、TLB miss と hit を照合	-
+PhysicalPassthrough	VMMIO-33	適合維持	貸与取消し後のアクセス遮断	仕様	両ページの失効と実体保存	-
+Asynchronous_Notification	HAL-03	適合維持	ISR 投函とマスク処理	仕様	既存記録の保持と新規投函拒否を区別	-
+Asynchronous_Notification	VSOC-50	適合維持	通知先の登録権限	仕様	入口以外による登録変更を拒否	-
+Asynchronous_Notification	VSOC-76 VSOC-77	適合維持	共有 FIFO の容量と交代時配送	仕様	破棄数、同一ベクタ連続通知、待機先の切替を区別	-
+Asynchronous_Notification	VSOC-73	共用	非同期 I/O 完了の通知	仕様	vDMA の同じ完了履歴を共有。一般 FIFO の通過では代替しない	未確認/vDMA/VSOC-73
+WASI_Implementation	SYS-80	適合維持	書込み引数検査と競合拒否	仕様	不正 vector とスロット占有を分離	-
+WASI_Implementation	SYS-81	適合維持	入力未着時の出力保存	仕様	別名参照する件数欄も保存。貸与前競合は SYS-91	-
+WASI_Implementation	SYS-82	適合維持	close は当該ゲストの fd に限定	仕様	閉鎖後の再操作を含む	-
+WASI_Implementation	SYS-83	接地維持	単調時刻の値と書込幅	外部	呼出し前後のホスト時刻で挟み8 Bだけの変更を確認	-
+WASI_Implementation	SYS-85	適合維持	乱数の書込範囲	仕様	両入口で検査した RAM だけを貸与。乱数の品質は判定外	-
+WASI_Implementation	INT-103	適合維持	ホスト貸与ファイルの位置と権限	要求	seek と読書きと close。最小構成の VFS を必須化しない	-
+WASI_Implementation	INT-105	適合維持	時刻源の固定と RTC 不在	仕様	登録時の束縛。乱数出力は SYS-85 で判定	-
+WASI_Implementation	INT-106	適合維持	起動情報の寿命と容量	要求	曖昧な入力の拒否とゲスト内のサイズ照会を区別	-
+WASI_Implementation	INT-124	追加候補	別所有者の占有中に libc が EAGAIN	仕様	SDK 両構成のみ。I/O 抑止と所有者保持、解放後の再試行	-
+WASI_Implementation	INT-126	追加候補	libc の短い read と失敗変換	仕様	SDK 両構成のみ。末尾保存と無効 fd の errno。注入エラー列を復元しない	-
+COOS_Transparent	SCHED-04	適合維持	待機と起床の外部観測	要求	getTaskState の blocked_event と ready を照合	-
+COOS_Transparent	SCHED-03	適合維持	状態 API で実行中と再入を観測	要求	getTaskState で実行中 running と yield 直後 ready を照合。外部表示のデモは未確認	-
+Debug_Integrated	PROF-10	適合維持	定義元ごとに関数を識別	要求	同一番号の別モジュールを分離	-
+Debug_Integrated	PROF-12 PROF-13	接地維持	集計表容量で関数や辺を落とさない	独立	入力関数数と辺数から期待件数を求め、空と上限を含める	-
+Debug_Integrated	PROF-15	接地維持	複数周の包括時間と自己時間	独立	入れ子の時刻差と直下の子から算出。個別時間の復元が前提	-
+Debug_Integrated	PROF-17 PROF-18	適合維持	識別子または時間矛盾で未完了列を破棄	要求	確定済みの子と後続呼出しを保持	-
+Debug_Integrated	PROF-19	接地維持	直下の子の合計が親を超えた場合を検出	独立	等値と時計一周分の差を区別	-
+Debug_Integrated	PROF-20	適合維持	配送ごとの時計取得は一度	要求	時計の呼出し回数と両配送先の値を照合	-
+Debug_Integrated	OBS-03	適合維持	上書き欠落と最新記録の保持	要求	拒否バッチと上書きを区別	-
+Debug_Integrated	OBS-09 OBS-10	適合維持	時計なしと時刻欠落の表現	仕様	同一の符号化試験で異なるフラグを確認	-
+Debug_Integrated	OBS-12	適合維持	制御返却ごとに一度だけ記録	要求	葉の発生位置と host exit の順序。内部継続を除外	-
+Debug_Standard_Env	DBG-01 DBG-02	適合維持	停止理由とレジスタの RSP 応答	仕様	注入ストリームで PC とスタックを照合	-
+Debug_Standard_Env	INT-60	接地維持	TCP の停止理由と終了フレーム	独立	ループバックで固定入力に対する ACK、停止理由、終了、検査和をパケット生成器と独立に照合。別実行	-
+Debug_Standard_Env	INT-129	環境確認	標準クライアントとの相互運用	要求	LLDB の関数名からの停止と PC、VSCode・GDB 互換環境の実接続は未確認。TCP 応答だけでは判定しない	-
+RSP_Transport_Selectable	HAL-07	追加候補	選択した物理経路で生バイトを保存	要求	UART と RTT で同じ入出力列を実測。スタブを除く	-
+RSP_Transport_Selectable	HAL-08	適合維持	物理層とパーサの責務分離	仕様	ホストの readChunk は不正検査和のフレームもそのまま渡し、プラグインが NAK を返す。UART・RTT はスタブのため製品側は HAL-07 とともに未確認	-
+BufferedLogging	LOG-04	適合維持	満杯時の上書き	仕様	選別後の残存順を検査	-
+BufferedLogging	LOG-06	適合維持	idle からの出力	仕様	通常実行中の非出力と printk 到達を確認	-
+BufferedLogging	LOG-07	適合維持	バッチ中断後の再開	仕様	FIFO の残りと再開点を検査	-
+BufferedLogging	INT-82	共用	安全書式、レベル選別と配送	仕様	書式拒否、選別、idle 配送、復号と短い書込みを別々に確認。物理到達は別	TS/BufferedLogging/INT-82
+BufferedLogging	INT-82	追加候補	選択した実ポートまでの配送	要求	注入した sink の UTF-8 と物理到達を分ける。対象構成の出力と照合	-
+Resource_Estimation_Model	CFG-24	接地維持	ROM と RAM の上限判定	独立	予算表と既知項の算術で一致、1 B 超過、未計上を分ける。全構成の実測は含めない	-
+ConsolidatedHeap	CFG-01	接地維持	単一プールの分割と端数	独立	17 B と33 Bの整列、残量0と1 B不足を手計算	-
+ConsolidatedHeap	MEM-37	適合維持	断片の分割と合体	仕様	総空量と最大連続領域を区別	-
+ConsolidatedHeap	MEM-42	接地維持	断片化後の空き領域	独立	offset_allocator:127 のバイト単位の空き領域モデルで比較	-
+ConsolidatedHeap	MEM-42	適合維持	要求サイズと消費量	仕様	サイズクラス境界、割当拒否後の状態を照合	-
+ConsolidatedHeap	-	計測	プール効率の比較	要求	共通の確保・解放履歴でピーク、最大連続空き、拒否率を比較。MEM-42 は空き領域の正しさのみ。製品比較未実施	-
+MemoryIsolation	MEM-35	接地維持	新規貸与はゼロ、明示移譲は内容保持	独立	旧パターンとゼロを対照に、返却、障害回収、分割、合体後の初回公開を検査	-
+MemoryIsolation	MEM-40	適合維持	旧写像で再利用先を読めない	仕様	返却直後の旧変換を照合。新規貸与時の初期化は MEM-35	-
+LowOverhead	INTP-28	計測	命令処理の負荷	要求	wasm_insn_bench の同一入力、暖機後の時間中央値と比較対象を記録。AO-Bench の出力差分は意味論の対照に限る	-
+LowOverheadSwitch	INT-50	接地維持	計測の前提となる中断前後の状態保存	独立	yield_history の反復数から PC、部分和、全 RAM を決定。正しさの対照に限定し時間の証跡から除く	-
+LowOverheadSwitch	INT-50	計測	引渡し当たりの時間	要求	direct_context_switch_bench の同じ引渡し数で FIFO 復帰数と所要時間を比較。TS の経路全体であり、製品の退避時間単体は未計測	-
+ResourceLifecycle	CFG-15	接地維持	貸与 ID の循環探索と再利用	独立	loan_ids の1件ずつ走査する参照器と語単位の探索を比較	-
+ResourceLifecycle	CFG-15	適合維持	SHM と HAL の貸与 ID 一意性	要求	共通発行器の容量と表現幅を区別	-
+ResourceLifecycle	CFG-16	適合維持	明示予約と自動採番の競合防止	仕様	管理範囲ごとにビットマップの予約と再利用を確認	-
+ResourceLifecycle	MEM-43	適合維持	資源操作の責任主体	要求	現行タスクと所有者を照合	-
+ResourceLifecycle	SVC-18	適合維持	旧世代の障害通知権限失効	要求	遅延通知が新取引を取り消せない	-
+StateConsistency	LOAD-07	適合維持	ロード不成立で公開状態と確保位置を保存	仕様	リンク失敗と start トラップを区別	-
+StateConsistency	SYS-03	適合維持	リセットの公開境界	仕様	旧実体の終了と新規起動。全体終了中の拒否値は SYS-91	-
+StateConsistency	SYS-52	適合維持	取消し時の復元失敗	仕様	取得不能な旧写像と返す RESOURCE を区別	-
+StateConsistency	SYS-58	適合維持	追加返信の受理前拒否	仕様	要求保存と再返信。追加分だけの超過は SYS-91	-
+FaultTolerant	SVC-04	適合維持	局所障害が他サービスに波及しない	要求	対象停止と健全な peer の受理済み要求を観測	-
+FaultTolerant	VSOC-75	適合維持	割込み障害の局所化	仕様	入口拒否と内部トラップを区別。全体停止の安全性は別	-
+ServiceSelfReboot	SVC-11	適合維持	回収後の再起動と再受付	要求	対象の回復と他サービス継続を区別	-
+ServiceSelfReboot	SVC-12	適合維持	受理済み要求を自動再実行しない	要求	配送前後で新規要求のみ処理	-
+ServiceSelfReboot	SVC-13	接地維持	回復期限と回数上限	独立	入力時計とポリシーから期限を算出。回収完了と公開の起点を分離	-
+ServiceSelfReboot	SVC-16	適合維持	正常停止の受付解除	仕様	起動時公開、取引終了、再受付の順を確認	-
+ServiceSelfReboot	SVC-17	適合維持	依存先より利用側を先に停止	要求	処理中の下位呼出しと正常終了が競合する条件	-
+ServiceSelfReboot	SVC-18	共用	旧実体の通知無効化	要求	ResourceLifecycle の SVC-18 と同じ世代検査を共有	TS/ResourceLifecycle/SVC-18
+IPC_Resource_Isolation	IPCR-19	適合維持	要求終了で借用ビュー失効	要求	タスク再利用でも復活しない	-
+IPC_Resource_Isolation	IPCR-31	適合維持	交代した受信者への旧移譲禁止	要求	配送前後で取引と受信者を照合	-
+IPC_Resource_Isolation	MEM-10c	適合維持	受信者終了時の権限回収	要求	生存する送信者への返還を確認。独立して移譲済みの権限は別	-
+Size_20KSLOC	-	計測	製品コードが20 KSLOC以内	要求	resource_budget_estimation §7 に従い firmware の構成、対象一覧、ハッシュ、計数器の版を固定。ホスト用 CMake と概算からは未判定	-
+EliminateDataRace	IPCR-11	共用	メッセージ所有権の排他性	要求	IPC_ZeroCopy と有限モデルを共有。全データ競合の排除には一般化しない	形式/IPC_ZeroCopy/IPCR-11
+EliminateDataRace	COOS-08	適合維持	通知中に待機側を実行しない	仕様	投函と協調境界での配送を区別	-
+NotRTOS	-	適合維持	実時間性よりメモリ効率と移植性を優先	要求	協調境界とハンドオフ上限の設計レビュー。実時間の合否閾値を設けない	-

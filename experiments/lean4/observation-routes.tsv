@@ -39,3 +39,9 @@ kind	observation	via	compare	condition	requirements	oracle	theorems
 並行	異なるエンジン列	実行列 A → タグを除去	実行列 B → タグを除去	初期機械状態と整形式ブロック列が同じ場合に限る。RouteChecks.enginePaths で検算。	Wasm32Only	-	Wasm.rpn_jit_switching_preserves
 並行	別のキャッシュ構成	整合するキャッシュ c とマスクで転送	整合するキャッシュ d と別マスクで転送	表・メモリ・権限主体・転送引数・初期 RAM を共有。RouteChecks.cachePaths で検算。	vDMA	-	Tier2.AddressSpace.Stage3.cached_transfer Tier2.AddressSpace.Stage3.lookup_eq
 閉路	正規バイト列	正規バイト列 → decode → map encode	some に包んだ正規バイト列	encode の像に限定。RouteChecks.canonicalWire で検算。	IPCRouter	-	Tier2.GuestIpc.decode_encode
+並行	再発行区間の読書き	旧内容 x → 同じ再発行区間を初期化 → 読書き列	旧内容 y → 同じ再発行区間を初期化 → 同じ読書き列	最終参照解放後の再発行。初回公開前の初期化と同一区間を使うことが前提。	MemoryIsolation	scheduler_memory:TEST-MEM-35: SHM is zero at first mapping	LoanPool.reissuedInterval
+照合	返信列の再受理	受信者が受理可能な列 → 更新 → 符号化 → 復号 → 送信者の受理判定	更新後の資源ハンドルの重複排除と全資源の認可	要求分と追加分を結合した列を与える。実際の返還処理と表の対応は別途必要。	IPCRouter	tier2_runtime:TEST-SYS-57/58: typed guest KV	Tier2.GuestIpc.replyAdmission
+照合	RESET 後の公開	受理時のみ回収 → ロード → 登録	初回の受理条件と回収・ロード・登録時の停止判定・起動成功	回収手続きの入力は外部から与える。拒否と起動失敗の識別は対象外。	StateConsistency	tier2_runtime:TEST-SYS-03: shutdown rejects a request	Tier2.GuestRestart.resetPublication
+並行	関数別の回数・包括時間・自己時間	呼出木 → 入退出列 → 走査 → 関数別に完了更新を集計	同じ呼出木 → 関数別に区間を抽出 → 長さと直下の子の長さから集計	空スタックから開始。各区間は一周未満、直下の子の時間合計は親以下。欠落した記録と呼出辺は対象外。	Debug_Integrated	config_observability_virq:TEST-PROF-15: nested calls	Tier3.GuestProfiler.profileTotals
+並行	制御返却と発行列	中断候補列 → 外部に返す yield の列	同じ候補列 → 葉から伝播したイベント列	観測有効時の発行を比較する。内部継続とデバッガ停止は除外し、未完了 IPC の反復は保持する。	Debug_Integrated	config_observability_virq:TEST-OBS-12: re-exported host yield	Tier2.RuntimeObservability.YieldBoundary.trace_eq
+並行	後方辺の制御返却	着地 → 閾値判定 → 返却か内部続行かを選択	葉のモジュールと着地 PC を持つイベント	有効なカウンタで取得した後方辺。着地点と最深の再開 PC は一致する。内部継続なら発行しない。	Debug_Integrated CooperativeMultitasking	config_observability_virq:TEST-OBS-12: imported backedges	Tier3.Backedge.backedgeReturn Tier3.Backedge.landingEvents Tier3.Backedge.backedgeEvents

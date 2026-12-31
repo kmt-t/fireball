@@ -1,4 +1,5 @@
 import Fireball.Foundation.LoanReuse
+import Fireball.Foundation.MemoryIsolation
 import Fireball.Tier1.Core.Execution
 
 /-! A physical layout, in address order. Lengths are encoded as predecessor
@@ -600,4 +601,21 @@ example : Reachable 192 [live 63 c 0, live 127 b 0] := by
   exact released.allocate 64 c
 
 end Example
+open Fireball.MemoryIsolation in
+/-- After the last pin, clearing exactly the reissued interval isolates reads
+and leaves surrounding bytes unchanged. Publication order is a caller obligation. -/
+theorem reissuedInterval (base cap n : Nat) (l r : Layout) (b : Binding)
+    (v : Valid cap (l ++ [retiring n b.slot 0] ++ r))
+    (x y : Nat → UInt8) (ops : List (Op (n+1))) :
+    let addr := base + bytes l
+    attempt l (free n) r (n+1) b = (true, l ++ [live n b 0] ++ r) ∧
+    addr + (n+1) ≤ base + cap ∧
+    (Gluing.run (step (fun _ => some 0)) (published .newLoan x addr (n+1)) ops).1 =
+      (Gluing.run (step (fun _ => some 0)) (published .newLoan y addr (n+1)) ops).1 ∧
+    ∀ i, i < addr ∨ addr + (n+1) ≤ i → prepare .newLoan x addr (n+1) i = x i := by
+  refine ⟨reissue_after_last b v, ?_, cleared_isolated .., fun i h => outside_unchanged _ _ _ i h⟩
+  have size := v.1
+  simp [bytes, width] at size ⊢
+  omega
+
 end Fireball.LoanPool

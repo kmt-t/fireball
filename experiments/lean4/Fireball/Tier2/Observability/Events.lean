@@ -148,6 +148,51 @@ theorem drop_persists (capacity : Nat) (state : Nat × Nat) (ops : List RingOp)
     (positive : 0 < state.2) : 0 < (ops.foldl (ringStep capacity) state).2 :=
   Nat.lt_of_lt_of_le positive (drop_monotone capacity state ops)
 
+/-- One decision in drive, before observation. None covers non-yield outcomes
+including a debugger pause. A step limit here has already selected yield
+instead of a trap. ipcWait represents a still-pending IPC continuation. -/
+structure YieldBoundary where
+  chain : GuestCall.Chain
+  candidate : Option YieldReason
+  continueOnYield : Bool
+
+namespace YieldBoundary
+
+/-- The step budget exits before the internal continuation check. Pending IPC
+must return even when ordinary yields are consumed inside the runtime. -/
+def returned (b : YieldBoundary) : Option YieldReason :=
+  match b.candidate with
+  | some .stepLimit => some .stepLimit
+  | some .ipcWait => some .ipcWait
+  | other => if b.continueOnYield then none else other
+
+def outcome (b : YieldBoundary) : Option (Nat × Nat × YieldReason) :=
+  let leaf := (GuestCall.flatten b.chain).1
+  b.returned.map fun why => (leaf.moduleId, leaf.pc, why)
+
+def events (b : YieldBoundary) : List (Nat × Nat × YieldReason) :=
+  match b.candidate with
+  | none => []
+  | some why => yieldEvents b.returned.isSome why b.chain
+
+/-- The two projections agree for every call depth and every return mode. -/
+theorem events_eq (b : YieldBoundary) : b.events = b.outcome.toList := by
+  rcases b with ⟨c, _ | why, mode⟩
+  · cases mode <;> rfl
+  cases why <;> cases mode <;>
+    simp [events, outcome, returned, (yield_at_leaf c _).1, (yield_at_leaf c _).2]
+
+/-- Preserve order and multiplicity, including repeated polls of one wait. -/
+theorem trace_eq (bs : List YieldBoundary) :
+    bs.flatMap events = bs.filterMap outcome := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    rw [List.flatMap_cons, events_eq, ih, List.filterMap_cons]
+    cases b.outcome <;> rfl
+
+end YieldBoundary
+
 end RuntimeObservability
 
 end Fireball.Tier2

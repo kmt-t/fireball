@@ -1,3 +1,4 @@
+import Fireball.Tier2.Observability.Events
 import Fireball.Tier2.Interpreter.Branch
 import Fireball.Tier2.Interpreter.Continuation
 import Fireball.Tier3.Plugins.Debugger.Control
@@ -171,5 +172,47 @@ theorem opcode_once (blocks : Nat → Block) (refs : Nat → Nat) (cfg : Selecti
       ⟨⟨b, pc, rel, prefixWords ++ spill⟩, .interpret, count⟩ := rfl
 
 end TraceExit
+
+namespace Backedge
+open Fireball.Tier2 Fireball.Tier2.RuntimeObservability Fireball.Tier2.Branch
+
+/-- A taken edge produces a candidate only on the counter transition.
+The runtime can consume that candidate without returning to the caller. -/
+def boundary (pending : Bool) (c : GuestCall.Chain) (mode : Bool) : YieldBoundary :=
+  ⟨c, if pending then some .backedge else none, mode⟩
+
+theorem backedgeReturn (s : BackedgeState) (h : s.valid) (c : GuestCall.Chain)
+    (mode : Bool) :
+    let b := boundary (stepBackedge s true).yielded c mode
+    let leaf := (GuestCall.flatten c).1
+    let expected := if s.count + 1 = s.threshold ∧ mode = false then
+        some (leaf.moduleId, leaf.pc, YieldReason.backedge) else none
+    b.outcome = expected ∧ b.events = expected.toList := by
+  dsimp only
+  rw [YieldBoundary.events_eq]
+  have hit := (backedge_increment s h).2
+  cases e : (stepBackedge s true).yielded <;> cases mode <;>
+    simp [← hit, e, boundary, YieldBoundary.outcome, YieldBoundary.returned]
+
+/-- The committed target must be the resume PC of the active leaf. -/
+theorem landingEvents (s : BackedgeState) (h : s.valid) (target : Cursor) (ref : Nat)
+    (c : GuestCall.Chain) (pc : (GuestCall.flatten c).1.pc = target.pc) (mode : Bool) :
+    let stopped := (arrive s target ref).1
+    let b := boundary stopped.edge.yielded c mode
+    b.events = if s.count + 1 = s.threshold ∧ mode = false then
+      [((GuestCall.flatten c).1.moduleId, stopped.target.pc, YieldReason.backedge)] else [] := by
+  simpa [arrive, pc, apply_ite Option.toList] using (backedgeReturn s h c mode).2
+
+/-- Original threshold-only statement for the externally returning mode. -/
+theorem backedgeEvents (s : BackedgeState) (h : s.valid) (c : GuestCall.Chain) :
+    let leaf := (GuestCall.flatten c).1
+    yieldEvents (stepBackedge s true).yielded .backedge c =
+      if s.count + 1 = s.threshold then [(leaf.moduleId, leaf.pc, YieldReason.backedge)] else [] := by
+  have exactEvents := (backedgeReturn s h c false).2
+  cases e : (stepBackedge s true).yielded <;>
+    simpa [boundary, YieldBoundary.events, YieldBoundary.returned, e,
+      (yield_at_leaf c .backedge).2, apply_ite Option.toList] using exactEvents
+
+end Backedge
 
 end Fireball.Tier3

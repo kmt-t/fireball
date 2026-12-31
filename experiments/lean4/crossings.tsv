@@ -5,7 +5,7 @@ Tier2.GuestIpc	busy_preserves receive_still_waits reply_after_receive cancel_pre
 Tier2.GuestIpc	published_once	操作モデル	任意の Ledger と Action を advance に渡す。台帳を分解せず公開済み Call の不変性を観測する。runtime_syscall.md §5
 Tier2.GuestRestart	halt_iff admitted_iff entry_return_iff entry_trap_iff proc_exit_trap_iff proc_exit_never_returns_to_guest	内部構造	終了を妨げる取引の有無を List Transaction の sender と receiver から判定する。runtime_syscall.md §5.3.2 の BUSY 条件と system_service.md の回収条件を接続する。
 Tier2.GuestRestart	halt_local proc_exit_local	内部構造	実体ごとの ServiceState を running から phase 消失まで追う。停止結果に加えて他スロットの保存も主張する。system_service.md §7
-Tier2.GuestRestart	entry_outcome proc_exit_denied proc_exit_iff exit_accepted_iff exit_rejected_preserves exit_once	操作モデル	取引列を admission 判定に渡す。定理文は個々の取引を読まないが admitHalt は retire の phase を読む。runtime_syscall.md §5.3.2
+Tier2.GuestRestart	entry_outcome proc_exit_denied proc_exit_iff exit_accepted_iff exit_rejected_preserves exit_once resetPublication	操作モデル	取引列を admission 判定に渡す。定理文は個々の取引を読まないが admitHalt は retire の phase を読む。runtime_syscall.md §5.3.2
 Tier2.GuestRestart	internal_return exit_not_current reset_without_boot	不透明	取引列は型に残るが内部復帰・権限拒否・起動情報欠落の分岐で中身を問わない。runtime_syscall.md §7、interpreter.md §7
 Tier2.GuestRestart	callback_blocks_registration	内部構造	Execution.run の前後で actor と managed を読む。同期再入時の主体保存と終了フラグを接続する。os_coos.md §7
 Tier2.Vsoc	failed_replacement_preserves_interrupts	不透明	失敗時に FIFO 状態 q をそのまま返す。runtime_vsoc.md §7
@@ -25,3 +25,4 @@ Tier3.HalRoute	bound_source	境界契約	ドライバ番号から公開された
 Tier3.HostFile	refines_transfer	境界契約	転送前後の位置・要求長・結果を TransferContract に照合する。runtime_syscall.md §5.2.1
 Tier3.TraceAnalysis	join_paths lower_in_context pending_words	境界契約	Interpreter が定義し JIT に渡すスタック効果 R,D,H とその合成・安全条件を使う。interpreter.md §3.5、jit_compiler.md §3
 Tier3.TraceExit	linked_unlinked opcode_once	境界契約	常駐枠と入口の対応、または再開するブロック・PC・注釈位置・語列を照合する。jit_runtime.md §7、interpreter.md §7
+Tier3.Backedge	backedgeReturn landingEvents backedgeEvents	境界契約	後方辺で確定した中断候補を制御返却判定に通す。呼出し列の葉のモジュールと再開 PC・理由を比較する。runtime_observability.md §7、interpreter.md §7

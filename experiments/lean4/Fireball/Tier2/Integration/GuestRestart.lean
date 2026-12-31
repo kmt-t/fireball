@@ -181,6 +181,21 @@ theorem callback_blocks_registration {E S A : Type} (cap : Nat) (f : Frame Bool 
   · rw [running]
     rfl
 
+/-- Gate restart on RESET admission. The later registration check can still
+suppress publication. Reclamation and its timing are supplied by the caller. -/
+theorem resetPublication {Boot Guest : Type} (id : Nat) (live : List Transaction)
+    (boot current stopping : Bool) (pending : Option ExitAction)
+    (reclaim : Unit → Option Boot) (load : Boot → Option Guest)
+    (lateStop : Guest → Bool) (start : Guest → Guest × Option Guest) (ready : Guest) :
+    (if (requestExit .reset boot current stopping pending id live).1 = .accepted then
+      afterExit reclaim load (fun g => (registerGuest (lateStop g) g start).2)
+     else none) = some ready ↔
+    (current = true ∧ pending = none ∧ boot = true ∧ admitReset id live stopping) ∧
+    ∃ b g, reclaim () = some b ∧ load b = some g ∧
+      lateStop g = false ∧ (start g).2 = some ready := by
+  split <;> rename_i decision <;> rw [exit_accepted_iff] at decision <;>
+    simp only at decision <;> simp [decision, restart_registration_iff]
+
 end GuestRestart
 
 end Fireball.Tier2

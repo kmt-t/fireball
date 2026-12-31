@@ -295,6 +295,38 @@ theorem finish_error (st : List Nat) (out : Nat) (e : Failure) :
 theorem finish_reply (st : List Nat) (out code : Nat) :
     finish ⟨true, st, out⟩ (some (.ok code)) = ⟨false, 0 :: st, code⟩ := rfl
 
+/-- For the combined reply rows, admission by the sender requires precisely
+distinct refreshed resource handles and authorization in the resulting table. -/
+theorem replyAdmission (grant : U32 → U32) (xs : List Pair) (code : U32)
+    (before after : Bindings) (receiver sender : Nat)
+    (ok : accepts before (some receiver) xs = true) :
+    let ys := xs.map (refresh grant)
+    decode (replyWire grant xs code).1 = some ys ∧
+    (accepts after (some sender) ys = true ↔
+      ((ys.filter resource).map Pair.value).Nodup ∧
+      ∀ p ∈ xs, resource p = true → authorized after (some sender) (refresh grant p) = true) := by
+  refine ⟨decode_encode _, ?_⟩
+  have key : ∀ p, (refresh grant p).key = p.key := by
+    intro p
+    unfold refresh
+    split <;> rfl
+  have typed (p : Pair) : wellTyped (refresh grant p) = wellTyped p := by
+    simp [wellTyped, resource, key]
+  simp only [accepts, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ok ⊢
+  have keys : (xs.map (refresh grant)).map Pair.key = xs.map Pair.key := by
+    simp [List.map_map, Function.comp_def, key]
+  rw [keys, List.length_map]
+  constructor
+  · exact fun h => ⟨h.1.2, fun p hp _ => (h.2 _ (List.mem_map_of_mem hp)).2⟩
+  rintro ⟨unique, auth⟩
+  refine ⟨⟨⟨ok.1.1.1, ok.1.1.2⟩, unique⟩, ?_⟩
+  intro q hq
+  obtain ⟨p,hp,rfl⟩ := List.mem_map.mp hq
+  refine ⟨(typed p).trans (ok.2 p hp).1, ?_⟩
+  cases h : resource p with
+  | true => exact auth p hp h
+  | false => simp [refresh_scalar grant p h, authorized, h]
+
 end GuestIpc
 
 end Fireball.Tier2

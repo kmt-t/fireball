@@ -31,7 +31,7 @@ LoanPool	不変条件	局所	initial partition disjoint stable_suffix preserve i
 LoanPool	資源境界	局所	budget allocated_pages
 LoanPool	契約	境界	covers checked returned gap_admits_iff refusal admission allocate_authenticated allocate_refusal return_pending immediate_recovery last_recovers reissue_after_last transfer_whole release_whole allotted
 LoanPool	合成	局所	attempt_safe
-LoanPool	合成	層内合成	shm_access_inside
+LoanPool	合成	層内合成	shm_access_inside reissuedInterval
 LoanPool	要求/ResourceLifecycle	境界	no_reuse
 LoanPool	具体例	局所	pending
 LoanPool.Edit	補助	局所	width_eq
@@ -182,7 +182,7 @@ Tier2.GuestCall	合成	層内合成	return_via_successor
 Tier2.GuestIpc	契約	境界	finish_error finish_reply word_round_trip decode_encode resource_requires_loan scalar_not_loan checked_frame_iff reject_before_transfer refresh_scalar reply_layout lookup_denied lookup_missing lookup_allowed
 Tier2.GuestIpc	契約	層間合成	reply_after_receive
 Tier2.GuestIpc	資源境界	局所	encoded_size reply_fits_block
-Tier2.GuestIpc	合成	層内合成	frame_round_trip reply_resource_reusable
+Tier2.GuestIpc	合成	層内合成	frame_round_trip reply_resource_reusable replyAdmission
 Tier2.GuestIpc	要求/IPCRouter	境界	reply_uses_free_slots
 Tier2.GuestIpc	不変条件	局所	reply_rejection_preserves failure_preserves wait_preserves
 Tier2.GuestIpc	不変条件	層間合成	busy_preserves receive_still_waits cancel_preserves_output published_once
@@ -191,7 +191,7 @@ Tier2.GuestRestart	契約	境界	restarted_iff
 Tier2.GuestRestart	不変条件	層間合成	exit_rejected_preserves exit_once
 Tier2.GuestRestart	不変条件	局所	failed_boot_absent
 Tier2.GuestRestart	要求/OneRuntimeOneGuest	境界	registration_iff rejected_keeps_guest replacement_started_iff
-Tier2.GuestRestart	合成	層間合成	callback_blocks_registration
+Tier2.GuestRestart	合成	層間合成	callback_blocks_registration resetPublication
 Tier2.GuestRestart	合成	層内合成	restart_registration_iff
 Tier2.Iovec	補助	局所	same_fetch
 Tier2.Iovec	契約	境界	preflight_iff overlap_rejected empty_pass stdio_fixed zero_request eof_success again_iff
@@ -203,6 +203,7 @@ Tier2.PlainI32	契約	局所	short_roundtrip long_roundtrip
 Tier2.PlainI32	資源境界	局所	pool_bound
 Tier2.RuntimeObservability	契約	境界	yield_at_leaf zero_frequency missing_time supplied_time encoded_flags drop_exact
 Tier2.RuntimeObservability	不変条件	境界	retain_latest drop_monotone drop_persists
+Tier2.RuntimeObservability.YieldBoundary	合成	境界	events_eq trace_eq
 Tier2.RuntimeStack	資源境界	局所	nested_fits
 Tier2.RuntimeStack	不変条件	局所	suspended_prefix
 Tier2.SharedTable	合成	層内合成	preview_matches_publication
@@ -246,7 +247,7 @@ Tier3	契約	境界	beginWrite_disables_execute sealExecute_disables_write
 Tier3	合成	層内合成	accountedEdges_exact
 Tier3.Backedge	不変条件	層間合成	no_replay
 Tier3.Backedge	契約	層間合成	resume_once
-Tier3.Backedge	合成	層間合成	resume_after_pc_writes
+Tier3.Backedge	合成	層間合成	resume_after_pc_writes backedgeReturn landingEvents backedgeEvents
 Tier3.BankCapacity	契約	局所	visit_order saturated
 Tier3.BankCapacity	不変条件	局所	place_valid
 Tier3.BankCapacity	資源境界	局所	totals
@@ -269,7 +270,8 @@ Tier3.GuestProfiler	契約	境界	round_trip accepted_time mismatch_resets time_
 Tier3.GuestProfiler	契約	層間合成	fanout_time
 Tier3.GuestProfiler	不変条件	局所	unique one_update_per_record no_cross_edge keep_completed_child
 Tier3.GuestProfiler	資源境界	局所	bounded function_u16 edge_u32 slots_used function_slots function_insert_fits edge_insert_fits
-Tier3.GuestProfiler	合成	局所	totals_exact
+Tier3.GuestProfiler	合成	局所	totals_exact profileTotals
+Tier3.GuestProfiler.Reference	補助	局所	scanSuffix validSpans
 Tier3.HalRoute	合成	層間合成	bound_source
 Tier3.HalRoute	合成	層内合成	driver_for_lookup direct_binding
 Tier3.HalRoute	不変条件	局所	unique_source dedicated

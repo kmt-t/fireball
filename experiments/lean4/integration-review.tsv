@@ -54,3 +54,7 @@ Tier3.TraceAnalysis.lower_in_context	独立保証	必要語数・増分の一致
 Tier3.TraceAnalysis.pending_words	張り合わせ成立	safe と必要語数ゼロを trace_stack_bound と summary_valid に接続し、退避語数の範囲を得る。語の中身は別。
 Tier3.TraceExit.linked_unlinked	接続条件不足	入口・常駐枠の対応は仮定。登録・回転後の対応維持、同一関数、残りの退避なしをキャッシュ側から結ぶ必要がある。
 Tier3.TraceExit.opcode_once	独立保証	単一 opcode 出口で渡された語列、位置、計数をそのまま解釈経路へ渡す。退避処理自体の実行回数は含まない。
+Tier2.GuestRestart.resetPublication	張り合わせ成立	同じ要求の受理判定で再起動を分岐し、回収・ロード・登録の成功条件を接続する。予約消費と実体の対応、回収の実施は仮定する。
+Tier3.Backedge.backedgeReturn	張り合わせ成立	取得した後方辺の閾値到達を同じ中断候補として渡し、内部継続を除いた返却結果と発行列の双方を導く。
+Tier3.Backedge.landingEvents	張り合わせ成立	着地したカーソルと最深フレームの再開 PC が同じ条件で、着地時のカウンタから発行内容を導く。再開時のディスパッチは別の観測。
+Tier3.Backedge.backedgeEvents	重複・系	内部継続を無効にした backedgeReturn の系。従来の閾値だけで判定する定理文を維持する。

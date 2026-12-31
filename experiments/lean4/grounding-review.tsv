@@ -110,7 +110,6 @@ Fireball.IdBitmap.reserve_excludes	上位要求	ResourceLifecycle	予約衝突�
 Fireball.IdBitmap.dynamic_task	上位要求	ResourceLifecycle	予約衝突・動的割当てを同時有効IDの一意性へ
 Fireball.Access.Reuse.drop_once	上位要求	ResourceLifecycle	返却の二重適用を旧権限の失効へ
 Fireball.MemoryIsolation.fresh_isolated	接続定理候補	MemoryIsolation	再貸与
-Fireball.MemoryIsolation.outside_unchanged	接続定理候補	MemoryIsolation	再貸与
 Fireball.MemoryIsolation.handoff_preserves	接続定理候補	MemoryIsolation	再貸与
 Fireball.PackedBitView.slice_valid	基礎補題	-	有限幅の切出しと区間の非交差
 Fireball.PackedBitView.element_fits	基礎補題	-	有限幅の切出しと区間の非交差
@@ -180,7 +179,6 @@ Fireball.LoanPool.add_key	上位要求	ConsolidatedHeap	分割、予約中の容
 Fireball.LoanPool.preserve	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
 Fireball.LoanPool.attempt_safe	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
 Fireball.LoanPool.immediate_recovery	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
-Fireball.LoanPool.reissue_after_last	接続定理候補	MemoryIsolation	再貸与
 Fireball.LoanPool.free_unpinned	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
 Fireball.LoanPool.allotted	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
 Fireball.LoanPool.Reachable.allocate	上位要求	ConsolidatedHeap	分割、予約中の容量と回収をプールの不変条件へ
@@ -289,7 +287,6 @@ Fireball.ShmBitmap.no_run	上位要求	DynamicMmap	連続空き領域の探索�
 Fireball.ShmBitmap.first_run	上位要求	DynamicMmap	連続空き領域の探索と予約を共有領域の割当てへ
 Fireball.ShmBitmap.full_one	上位要求	DynamicMmap	連続空き領域の探索と予約を共有領域の割当てへ
 Fireball.ShmBitmap.reserve_one	上位要求	DynamicMmap	連続空き領域の探索と予約を共有領域の割当てへ
-Fireball.Tier2.RuntimeObservability.yield_at_leaf	接続定理候補	Debug_Integrated	中断
 Fireball.Tier2.RuntimeObservability.zero_frequency	上位要求	Debug_Integrated	時刻の有効性と欠落の計数を観測リングへ
 Fireball.Tier2.RuntimeObservability.missing_time	上位要求	Debug_Integrated	時刻の有効性と欠落の計数を観測リングへ
 Fireball.Tier2.RuntimeObservability.encoded_flags	上位要求	Debug_Integrated	時刻の有効性と欠落の計数を観測リングへ
@@ -302,7 +299,6 @@ Fireball.Logging.batch_resume	上位要求	BufferedLogging	上書き・短い書
 Fireball.Logging.stop_after_short	上位要求	BufferedLogging	上書き・短い書込み後の再開をログ排出へ
 Fireball.Tier2.GuestIpc.scalar_not_loan	接続定理候補	IPCRouter	返信
 Fireball.Tier2.GuestIpc.reply_fits_block	上位要求	IPCRouter	返信の格納範囲と未使用スロットの保存をKV容量へ
-Fireball.Tier2.GuestIpc.refresh_scalar	接続定理候補	IPCRouter	返信
 Fireball.Tier2.Iovec.same_fetch	独立オラクル	WASI_Implementation	iovecの検査順・失敗時RAM・文字列配置を独立したWASI参照結果と比較
 Fireball.Tier2.Iovec.preflight_iff	独立オラクル	WASI_Implementation	iovecの検査順・失敗時RAM・文字列配置を独立したWASI参照結果と比較
 Fireball.Tier2.Iovec.invalid_preserves	独立オラクル	WASI_Implementation	iovecの検査順・失敗時RAM・文字列配置を独立したWASI参照結果と比較
@@ -358,11 +354,7 @@ Fireball.Tier3.GuestProfiler.slots_used	上位要求	Resource_Estimation_Model	�
 Fireball.Tier3.GuestProfiler.function_slots	上位要求	Resource_Estimation_Model	関数・辺の挿入上限を集計表容量へ
 Fireball.Tier3.GuestProfiler.function_insert_fits	上位要求	Resource_Estimation_Model	関数・辺の挿入上限を集計表容量へ
 Fireball.Tier3.GuestProfiler.edge_insert_fits	上位要求	Resource_Estimation_Model	関数・辺の挿入上限を集計表容量へ
-Fireball.Tier3.GuestProfiler.elapsed_exact	上位要求	Debug_Integrated	一周未満の経過時間と一周時の曖昧さを時刻契約へ
 Fireball.Tier3.GuestProfiler.one_turn_ambiguous	上位要求	Debug_Integrated	一周未満の経過時間と一周時の曖昧さを時刻契約へ
-Fireball.Tier3.GuestProfiler.measure_exact	上位要求	Debug_Integrated	一周未満の経過時間と一周時の曖昧さを時刻契約へ
-Fireball.Tier3.GuestProfiler.valid_exit	接続定理候補	Debug_Integrated	集計
-Fireball.Tier3.GuestProfiler.totals_exact	接続定理候補	Debug_Integrated	集計
 Fireball.Tier3.BlockRef.fits_field	上位要求	LowOverhead	ブロック参照の幅・昇格・無効化をコンパイル判定へ
 Fireball.Tier3.BlockRef.distinct	上位要求	LowOverhead	ブロック参照の幅・昇格・無効化をコンパイル判定へ
 Fireball.Tier3.BlockRef.representable	上位要求	LowOverhead	ブロック参照の幅・昇格・無効化をコンパイル判定へ
@@ -410,7 +402,6 @@ Fireball.Tier3.TraceHits.missing_stays_missing	独立オラクル	LowOverhead	�
 Fireball.Tier3.accountedEdges_exact	独立オラクル	LowOverhead	リンクの有無と欠測を含む計数を独立した実行履歴で再集計
 Fireball.Tier3.backedge_initial	上位要求	CooperativeMultitasking	後方辺カウンタの初期化・保存を中断閾値へ
 Fireball.Tier3.backedge_step_valid	上位要求	CooperativeMultitasking	後方辺カウンタの初期化・保存を中断閾値へ
-Fireball.Tier3.backedge_increment	接続定理候補	Debug_Integrated	中断
 Fireball.Wasm.Mac.dispatch	独立オラクル	Wasm32Only	拡張命令と短縮形式を標準命令・参照メモリ操作と照合
 Fireball.Wasm.RpnOpcode.partition	独立オラクル	Wasm32Only	拡張命令と短縮形式を標準命令・参照メモリ操作と照合
 Fireball.Wasm.RpnOpcode.numeric_roundtrip	独立オラクル	Wasm32Only	拡張命令と短縮形式を標準命令・参照メモリ操作と照合

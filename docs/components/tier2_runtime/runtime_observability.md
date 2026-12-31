@@ -303,7 +303,9 @@ Runtime の実行結果には影響させない。
 
 [Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。`encoded_flags` は予約ビットが 0、JIT ビットが入力と一致し、時刻が無効なら下位 2 ビットが 0 になることを示す。リングの符号化関数は時計を引数に取らない。
 
-`RuntimeObservability.yield_at_leaf` は、制御を返すかどうかを前提に、任意段の import を経た発行列が最深のモジュール・PC・理由を持つ 1 件または空列になることを扱う。実行経路ごとの制御の返却と発行列は TEST-OBS-12 で照合する。
+[Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.YieldBoundary` は、中断候補、最深の呼出し先を含む呼出し列、内部継続の設定から、外部に返す yield を決める。後方辺のしきい値到達と明示的な譲渡は内部継続時に消費する。未完了の IPC 待ちと、命令数上限で yield を選んだ場合は内部継続時も返す。デバッガ停止だけなら候補はない。`yield_at_leaf` を使う `events_eq` と `trace_eq` は、観測が有効なとき、任意の有限な判定列から得た発行列が外部への yield 返却列とモジュール・再開 PC・理由・順序・重複回数まで一致することを示す。
+
+[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.backedgeReturn` は、有効なカウンタで取得した後方辺について、しきい値に達して内部継続しない場合だけ yield を返し、1 件発行することを示す。`landingEvents` は最深の再開 PC と着地先 PC の一致を前提とする。`backedgeEvents` は内部継続しない場合の系。実行から判定列を得る部分は TEST-OBS-12 で照合する。リング上書き後の読出し件数はこの発行保証の対象外。
 
 `retain_latest` は正の容量 N に対し、出力成功後の履歴の末尾 N 件から書込みを続けると、満杯時に先頭を除く操作の反復で更新後の末尾 N 件が発行順に残ることを示す。履歴が N 件未満なら全件が残る。実際の添字の折返しと出力拒否時のバイト列は TEST-OBS-03 〜 TEST-OBS-06 で確認する。
 

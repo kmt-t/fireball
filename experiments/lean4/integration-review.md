@@ -1,6 +1,6 @@
 # Tier 間の張り合わせレビュー
 
-対象は e07e2d42 の名前付き定理のうち、定理文が他の Tier を直接参照するもの。個別の判定と理由は [integration-review.tsv](integration-review.tsv) に置く。[定理一覧の生成手順](README.md#ラウンド2の定理一覧)で HTML、CSV、JSON へ反映する。HTML の「全判定」で分類を選び、依存種別やモジュールと組み合わせて確認できる。
+対象は 現在の定理一覧にある名前付き定理のうち、定理文が他の Tier を直接参照するもの。個別の判定と理由は [integration-review.tsv](integration-review.tsv) に置く。[定理一覧の生成手順](README.md#ラウンド2の定理一覧)で HTML、CSV、JSON へ反映する。HTML の「全判定」で分類を選び、依存種別やモジュールと組み合わせて確認できる。
 
 ## 判定の読み方
 
@@ -56,7 +56,7 @@
 
 [WASM 実行の要求](../../docs/requires/requirement_list.md#L36) に対し、具体的な連結条件は [jit_runtime.md](../../docs/components/tier3_plugins/jit_runtime.md#L58) と [jit_abi.md](../../docs/components/tier2_runtime/jit_abi.md#L84) にある。
 
-- [linked_unlinked](Fireball/Tier3/Integration/JitDispatch.lean#L155) は枠の範囲、選ばれた入口と所有ブロックの一致、そのブロックの参照値が同じ枠であることを仮定する。両経路に同じ語列を渡すため、未書戻し語の有無は観測できない。[no_dangling_chain_after_rotate](Fireball/Tier3/Plugins/Jit/Cache.lean#L125) の結論は接続先の枠番号が残ることまで。
+- [linked_unlinked](Fireball/Tier3/Integration/JitDispatch.lean#L156) は枠の範囲、選ばれた入口と所有ブロックの一致、そのブロックの参照値が同じ枠であることを仮定する。両経路に同じ語列を渡すため、未書戻し語の有無は観測できない。[no_dangling_chain_after_rotate](Fireball/Tier3/Plugins/Jit/Cache.lean#L125) の結論は接続先の枠番号が残ることまで。
 - [具体例](IntegrationReview.lean#L90) は回転後の枠 1 への連結を保ちながら、別入力のブロック参照を無効値 255 にした。直接経路は trace 1、通常経路は解釈となる。これは live 仮定が必要な理由で、定理の反例ではない。
 - [jit_runtime.ts](../tssim/src/tier3_plugins/jit/jit_runtime.ts#L509) は同一関数・対象ブロック・退避なしを検査し、[jit_cache.ts](../tssim/src/tier3_plugins/jit/jit_cache.ts#L481) は常駐と面を検査する。登録時だけでなく、回転・解除・枠再利用後も、残った連結の所有者と参照表が一致することを示したい。Oldest への新規連結禁止と既存連結の維持を区別する。TEST-JITR-150 は条件分岐の両経路を比較する。
 

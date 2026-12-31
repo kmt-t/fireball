@@ -1810,3 +1810,34 @@ test("TEST-CFG-20: Only the selected JIT composition requires settings and reser
   validateSystemConfig(larger);
   assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36627/);
 });
+
+test("TEST-OBS-12: imported backedges preserve the external yield sequence in both engines", () => {
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, config: { features: observed, jitHotThreshold: 1, loopBackedgeYieldThreshold: 3 } });
+    const { vsoc, eventRing } = sys;
+    assert.ok(eventRing);
+    const signature = { params: [VALTYPE_I32], results: [VALTYPE_I32] } as const;
+    const lib = emitWasmModule({
+      types: [signature],
+      functions: [{ typeIndex: 0, exportName: "loop", locals: [], body: new CodeBuilder().loop()
+        .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().localGet(0).bytes }],
+    });
+    assert.ok(vsoc.load(lib, 1, { moduleName: "lib" }).ok);
+    assert.ok(vsoc.load(emitWasmModule({
+      types: [signature], imports: [{ module: "lib", name: "loop", kind: "func", typeIndex: 0 }],
+      functions: [{ typeIndex: 0, exportName: "run", locals: [], body: new CodeBuilder().localGet(0).call(0).bytes }],
+    }), 1).ok);
+    // Nine taken edges. Return twice, then consume the third threshold internally.
+    const yields = () => drainBoundaryEvents(eventRing).filter(r => r.kind === EVENT_KIND_YIELD)
+      .map(r => [r.module, r.pc, r.value]);
+    for (const outcome of [() => vsoc.callExport("run", [10]), () => vsoc.resume()]) {
+      const result = outcome();
+      assert.equal(result.kind, "yield");
+      assert.deepEqual([result.moduleId, result.pc, result.reason], [0, 3, 0]);
+      assert.deepEqual(yields(), [[result.moduleId, result.pc, result.reason]]);
+    }
+    assert.deepEqual(vsoc.resume(100, true), { kind: "returned", values: [0] });
+    assert.deepEqual(yields(), []);
+    sys.destroy();
+  }
+});

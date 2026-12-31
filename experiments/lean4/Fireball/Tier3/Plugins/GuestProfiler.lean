@@ -224,6 +224,95 @@ theorem totals_exact (spans : List Span) (valid : ∀ s ∈ spans, s.valid)
     rw [List.foldl_cons, ih tail]
     simp [addSpan, head, Nat.add_assoc]
 
+namespace Reference
+
+-- The reference tree supplies the actual duration, not a difference of
+-- truncated clock readings. Children and siblings are in execution order.
+inductive Calls where
+  | empty
+  | node (call : Call) (start duration : Nat) (children rest : Calls)
+
+def durations : Calls → List Nat
+  | .empty => []
+  | .node _ _ d _ rest => d :: durations rest
+
+def sound : Calls → Prop
+  | .empty => True
+  | .node _ t d children rest =>
+    Span.valid ⟨t,d,durations children⟩ ∧ sound children ∧ sound rest
+
+def records : Calls → List Record
+  | .empty => []
+  | .node c t d children rest =>
+    .enter c t :: (records children ++ .leave c (t+d) :: records rest)
+
+def spans (id : Fin 65536) : Calls → List Span
+  | .empty => []
+  | .node c t d children rest =>
+    spans id children ++
+      (if c.1 = id then [⟨t,d,durations children⟩] else []) ++ spans id rest
+
+def samples (id : Fin 65536) : List Update → List (Nat × Nat) :=
+  List.filterMap fun
+    | .completed k _ ticks own => if k = id then some (ticks, own) else none
+    | _ => none
+
+private theorem scanSuffix (id : Fin 65536) (cs : Calls) (ok : sound cs)
+    (stack : List Frame) (tail : List Record) :
+    samples id (scan elapsed stack (records cs ++ tail)) =
+      (spans id cs).map measure ++
+        samples id (scan elapsed (credit stack (durations cs).sum) tail) := by
+  induction cs generalizing stack tail with
+  | empty => cases stack <;> simp [records, spans, durations, credit]
+  | node c t d children rest left right =>
+    obtain ⟨valid, hc, hr⟩ := ok
+    have exit := valid_exit ⟨t,d,durations children⟩ valid c stack
+    simp only at exit
+    simp only [records, List.cons_append, List.append_assoc]
+    change samples id (scan elapsed (⟨c,t,0⟩ :: stack)
+      (records children ++ (.leave c (t+d) :: (records rest ++ tail)))) = _
+    rw [left hc]
+    simp only [credit, Nat.zero_add]
+    rw [scan, exit]
+    have next := right hr (credit stack d) tail
+    have combine : credit (credit stack d) (durations rest).sum =
+        credit stack (d + (durations rest).sum) := by
+      cases stack <;> simp [credit, Nat.add_assoc]
+    rw [combine] at next
+    unfold samples at *
+    by_cases eq : c.1 = id <;>
+      simp [spans, durations, eq, next, List.append_assoc] <;> rfl
+
+private theorem validSpans (id : Fin 65536) (cs : Calls) (ok : sound cs) :
+    ∀ s ∈ spans id cs, s.valid := by
+  induction cs with
+  | empty => simp [spans]
+  | node c t d children rest left right =>
+    obtain ⟨valid, hc, hr⟩ := ok
+    specialize left hc
+    specialize right hr
+    by_cases h : c.1 = id <;> simp [spans, h] <;> grind
+
+end Reference
+
+open Reference in
+/-- For a complete call forest, scanning the emitted records from an empty stack
+agrees with direct per-function counts and sums. Each duration must fit within
+one clock turn, but the accumulated times are unbounded. -/
+theorem profileTotals (id : Fin 65536) (cs : Calls) (ok : sound cs) :
+    let seen := samples id (scan elapsed [] (records cs))
+    let ref := spans id cs
+    seen.length = ref.length ∧
+    seen.foldl (fun acc v => (acc.1 + v.1, acc.2 + v.2)) (0,0) =
+      ((ref.map Span.duration).sum, (ref.map fun s => s.duration - s.children.sum).sum) := by
+  have h := scanSuffix id cs ok [] []
+  simp [scan, show samples id [] = [] from rfl] at h
+  dsimp only
+  rw [h, List.length_map, List.foldl_map]
+  refine ⟨rfl, ?_⟩
+  change (spans id cs).foldl addSpan (0,0) = _
+  simpa using totals_exact (spans id cs) (validSpans id cs ok) (0,0)
+
 end GuestProfiler
 
 end Fireball.Tier3

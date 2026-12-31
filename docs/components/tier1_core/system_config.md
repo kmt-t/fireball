@@ -222,7 +222,9 @@ PTE 上限を N とする。HAL の 1 枠があるため N ≥ 1 となる。TLB
 [Capacity.lean](experiments/lean4/Fireball/Tier2/Memory/Capacity.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。[MappingCapacity.lean](experiments/lean4/Fireball/Tier2/Memory/MappingCapacity.lean) の `preserved` と `table_after_step` は、同じ構成の下で SHM の写像・解除とデバイスの貸与・返却が容量上限を保つことを示す。`map_ready` は物理容量と枠数に収まる正の新規要求について、連続空きの存在と [Commit.lean](experiments/lean4/Fireball/Foundation/Commit.lean) の `Pages.ready` を導く。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
 
 #### 3.3.5 ロギング・デバッガ
-<!-- traceability: {BufferedLogging} {Debug_Integrated} -->
+<!-- traceability: {BufferedLogging} {Debug_Integrated} {Resource_Estimation_Model} -->
+TS は構成時に `enableDebugger`（実行制御）、`enableObservability`（イベントリング）、`enableProfiler`（関数入退出の診断ログ）を個別に選ぶ。既定と Minimal ではすべて無効とする。デバッガと JIT の同時選択は引き続き拒否する。リング無効でもプロファイラを単独で使用できる。両方を無効にした場合は呼出し相関 ID 配列を確保せず、イベント用の時計を読まない。通常ログとタスク実行区間の診断は独立に維持する。構成別の加算は [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §4・§6 に従う。
+
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
 | `FB_CONF_LOG_BUFFER_SIZE` | ログメッセージ保持用のバッファサイズ (Bytes) | `512` | |

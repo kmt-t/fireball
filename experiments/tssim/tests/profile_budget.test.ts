@@ -39,19 +39,19 @@ test("TEST-CFG-23: one geometry check for all presets, independent of executable
 test("TEST-CFG-24: Standard applies 64 KiB including stacks, with no Minimal static cap", () => {
   const cfg = loadSystemConfig(STANDARD_CONFIG_PATH);
   const subtotal = estimateRam(cfg);
-  assert.equal(subtotal.staticBytes, 22704);
+  assert.equal(subtotal.staticBytes, 22284);
   assert.equal(subtotal.limits.staticBytes, null);
-  assert.equal(subtotal.accountedBytes, 40723);
-  assert.equal(subtotal.remainingBytes, 24813);
+  assert.equal(subtotal.accountedBytes, 40303);
+  assert.equal(subtotal.remainingBytes, 25233);
   assert.equal(subtotal.status, "incomplete");
   const jit = { descriptorBytes: 32, managementBytes: 128, workspaceBytes: 2304 };
-  const coreExtraBytes = 8192 + 24813 - 72 * 32 - 128 - 768;
+  const coreExtraBytes = 8192 + 25233 - 72 * 32 - 128 - 768;
   const exact = estimateRam(cfg, { coreExtraBytes, jit });
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
   assert.equal(estimateRam(cfg, { coreExtraBytes: coreExtraBytes + 1, jit }).status, "over");
   assert.throws(() => estimateRam(cfg, { coreExtraBytes: 8191 }), /stacks/);
-  const tooLarge = { ...cfg, runtimeArenaBytes: 32768 + 512 };
+  const tooLarge = { ...cfg, runtimeArenaBytes: 8192 + 25233 + 1 };
   assert.equal(estimateRam(tooLarge).status, "over");
   assert.throws(() => validateSystemConfig(tooLarge), /RAM subtotal/);
   const small = loadSystemConfig(MINIMAL_CONFIG_PATH);
@@ -76,7 +76,7 @@ test("TEST-CFG-25: PC Max reserves wide keys and has no implicit host budget", (
   assert.ok(!sys.jit);
   sys.destroy();
   const legacy = loadSystemConfig(DEFAULT_CONFIG_PATH);
-  assert.equal(estimateRam(legacy).accountedBytes, 18608);
+  assert.equal(estimateRam(legacy).accountedBytes, 18188);
   const spec = loadSystemConfig(path.resolve(import.meta.dirname, "../config/core_spec.json"));
   assert.equal(spec.profileName, "core-spec-host");
   assert.equal(estimateRam(spec).remainingBytes, null);
@@ -103,4 +103,33 @@ test("TEST-CFG-26: each field widens independently at its own boundary", async (
     "jitMaxInboundChainsPerBank", "jitBankEntryCapacity"]) {
     assert.throws(() => requireJitConfig({ ...cfg, [key]: 65536 }), /u16/);
   }
+});
+
+test("TEST-CFG-24: diagnostic RAM and ROM follow the selected sinks and debugger independently", async () => {
+  const { diagnosticRam } = await import("../src/tier1_core/config.ts");
+  const cfg = loadSystemConfig(MINIMAL_CONFIG_PATH);
+  // Independent expected deltas. A ring and profiler share one stack of 33 IDs.
+  const ram = [0, 288, 2180, 2468, 132, 420, 2180, 2468];
+  const rom = [0, 3, 12, 15, 18, 21, 23, 26];
+  for (let mask = 0; mask < 8; mask++) {
+    const features = { enableJit: false, enableDebugger: !!(mask & 1),
+      enableObservability: !!(mask & 2), enableProfiler: !!(mask & 4) };
+    const active = validateSystemConfig({ ...cfg, features });
+    assert.equal(diagnosticRam(active).total, ram[mask]);
+    assert.equal(estimateRam(active).staticBytes, 16140 + ram[mask]!);
+    const baseBytes = 98304 - rom[mask]!;
+    const sections = { baseBytes, debugger: 3, events: 7, ring: 5, profiler: 11 };
+    assert.equal(estimateRom(active, sections, true).status, "within");
+    assert.equal(estimateRom(active, sections, true).remainingBytes, 0);
+    assert.equal(estimateRom(active, { ...sections, baseBytes: baseBytes + 1 }, true).status, "over");
+    assert.equal(estimateRom(active, { baseBytes }, true).status, mask ? "incomplete" : "within");
+    assert.equal(estimateRom(active, { baseBytes: 98305 }).status, "over");
+  }
+  const profiled = { ...cfg, features: { ...cfg.features, enableProfiler: true } };
+  assert.equal(estimateRom(profiled, { baseBytes: 1, profiler: 0 }, true).status, "incomplete");
+  assert.equal(estimateRom(profiled, { baseBytes: 1, profiler: 0, events: 0 }, true).status, "within");
+  assert.throws(() => estimateRom(profiled, { baseBytes: 1, profiler: -1 }), /ROM dimensions/);
+  assert.throws(() => validateSystemConfig({ ...cfg, observabilityRingCapacity: 256,
+    features: { ...cfg.features, enableObservability: true } }), /static bytes/);
+  assert.equal(estimateRam({ ...cfg, observabilityRingCapacity: 256 }).staticBytes, 16140);
 });

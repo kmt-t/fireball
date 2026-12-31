@@ -512,7 +512,7 @@ export class VsocRuntime {
     this.exportId = undefined;
     this.state = "stopped";
     this.onMemoryChanged?.(memory.value);
-    this.interpreter.events.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: mod.moduleId, value: mod.functions.length });
+    this.interpreter.ringEvents?.record({ kind: EVENT_KIND_MODULE_LOADED, moduleId: mod.moduleId, value: mod.functions.length });
     return ok(mod);
   }
 
@@ -724,7 +724,7 @@ export class VsocRuntime {
       case "yield":
         this.state = "paused";
         // TEST-OBS-12: only a yield returned to the caller transfers control.
-        this.interpreter.events.record({
+        this.interpreter.ringEvents?.record({
           kind: EVENT_KIND_YIELD, moduleId: outcome.moduleId, guestPc: outcome.pc, value: outcome.reason,
         });
         break;

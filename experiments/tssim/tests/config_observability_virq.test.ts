@@ -600,7 +600,7 @@ test("TEST-LOAD-30: function index 0xffff stays reserved even with profiling off
 });
 
 test("Two VM slots charge two PTE and TLB arrays and two interpreter stacks against the embedded static budget", () => {
-  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512], runtimeArenaBytes: 2696 };
+  const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, taskHeapSizes: [1536, 512], runtimeArenaBytes: 2696, features: { ...DEFAULT_SYSTEM_CONFIG.features, enableDebugger: true, enableProfiler: true } };
   validateSystemConfig(cfg);
   assert.throws(() => validateSystemConfig({ ...cfg, runtimeArenaBytes: 2697 }), /static bytes 21516/);
   // Each extra level needs a packed word and a correlation ID per VM.
@@ -1809,7 +1809,7 @@ test("TEST-CFG-20: Only the selected JIT composition requires settings and reser
   assert.throws(() => validateSystemConfig({ ...cfg, features, jitCachePageSize: 3000 }), /multiple/);
   const larger = { ...cfg, jitCacheBytes: 16384, jitCommonCodeBytes: 4096, jitBankSize: 4096 };
   validateSystemConfig(larger);
-  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36627/);
+  assert.throws(() => validateSystemConfig({ ...larger, features }), /RAM subtotal 36207/);
 });
 
 test("TEST-OBS-12: imported backedges preserve the external yield sequence in both engines", () => {
@@ -1886,4 +1886,35 @@ test("TEST-VSOC-75: each stack tail independently gates callback entry without c
       sys.destroy();
     }
   }
+});
+
+test("TEST-CFG-24: disabled diagnostics allocate no correlation stack and emit no events", async t => {
+  const { NOOP_EVENT_SINK } = await import("../src/tier2_runtime/observability.ts");
+  const discarded = t.mock.method(NOOP_EVENT_SINK, "record");
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: new CodeBuilder().i32Const(42).bytes }],
+  });
+  for (let mask = 0; mask < 8; mask++) {
+    let ticks = 0n;
+    const features = { enableDebugger: !!(mask & 1), enableObservability: !!(mask & 2),
+      enableProfiler: !!(mask & 4), enableJit: false };
+    const sys = createSystem({ config: { features }, clock: () => ++ticks });
+    try {
+      assert.equal(!!sys.debugger, features.enableDebugger);
+      assert.equal(!!sys.eventRing, features.enableObservability);
+      assert.equal(!!sys.profiler, features.enableProfiler);
+      const before = ticks;
+      assert.ok(sys.vsoc.load(wasm).ok);
+      assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
+      const ctx = sys.vsoc.currentExecContext!;
+      assert.equal(ctx.stacks.correlations?.byteLength, (mask & 6) ? 132 : undefined);
+      assert.equal(ctx.eventCalls?.depth, (mask & 6) ? 0 : undefined);
+      assert.equal(ctx.eventCalls?.ids, ctx.stacks.correlations);
+      assert.equal(ticks - before, features.enableObservability ? 3n : features.enableProfiler ? 2n : 0n);
+    } finally {
+      sys.destroy();
+    }
+  }
+  assert.equal(discarded.mock.callCount(), 0);
 });

@@ -31,7 +31,7 @@ Debug_Integrated	runtime_observability guest_profiler	profileTotals YieldBoundar
 Debug_Standard_Env	debugger	checksum_spec	-	DBG-01 DBG-02 INT-60 INT-129	デモ	RSP の停止理由・レジスタとクライアントからの操作	注入ストリームの試験で VSCode・GDB・UART・J-Link の実接続までは確認できない
 RSP_Transport_Selectable	platform_driver debugger	-	-	HAL-07 HAL-08	同一性	UART と RTT に同じ生の RSP 列を往復させる	パーサの検査和とは別に、選択した物理経路ごとの同一性と再送を照合
 BufferedLogging	runtime_logging	overwrite_oldest batch_resume stop_after_short	-	LOG-04 LOG-06 LOG-07 INT-82	履歴	上書き順と短い書込み後の再開位置	直接 flush する結合試験と idle 起点の試験を区別。実ポートの転送完了と実行負荷を確認
-Resource_Estimation_Model	system_config resource_budget_estimation	RamBudget.Minimal.partition RamBudget.Profiles.rom_limits	-	CFG-24	算術	構成別の区分合計と上限を境界値で再計算	推定値、実測値、未計上領域を分ける。既知分が収まっても構成全体の適合を確定しない
+Resource_Estimation_Model	system_config resource_budget_estimation	RamBudget.Minimal.partition RamBudget.Profiles.rom_limits RamBudget.Profiles.diagnostic_budget RamBudget.Profiles.diagnostic_rom_complete RamBudget.Profiles.diagnostics_off	-	CFG-24	算術	構成別の区分合計と上限を境界値で再計算	推定値、実測値、未計上領域を分ける。既知分が収まっても構成全体の適合を確定しない
 ConsolidatedHeap	system_memory system_config	LoanPool.partition	-	CFG-01 MEM-37 MEM-42	計測	プール総量と生存・回収待ち・空き容量の保存	保存則から効率最大化は導けない。共通の断片化履歴でピーク、最大連続空き、拒否率を比較
 MemoryIsolation	system_memory	fresh_isolated reissuedInterval cleared_isolated	-	MEM-35 MEM-40	同一性	旧内容だけ異なる二履歴で初回読取り、部分書込み後、隣接域を比較	再発行区間と初回公開区間の同一性を確認。明示移譲と取消しは内容を保つ対照群
 LowOverhead	jit_runtime	PerformanceBudget.RpnLoop.fast_iff	-	INTP-28	計測	同一仕事量で実行時間と資源消費を比較	予算の単価を実測で校正。JIT 適用率、ウォームアップ、欠測と比較対象を明記

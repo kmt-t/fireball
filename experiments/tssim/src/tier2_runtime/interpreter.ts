@@ -45,6 +45,7 @@ import {
   EVENT_KIND_HOST_CALL_ENTER,
   EVENT_KIND_HOST_CALL_EXIT,
   EVENT_KIND_TRAP,
+  NOOP_EVENT_SINK,
   type RuntimeEventSink,
 } from "./observability.ts";
 import {
@@ -614,21 +615,26 @@ export class WasmInterpreter {
   private readonly jitSlots: number;
   readonly config: SystemConfig;
   readonly hostCalls: HostCallBridge;
-  readonly events: RuntimeEventSink;
+  private readonly events?: RuntimeEventSink;
+  readonly ringEvents?: RuntimeEventSink;
   readonly plugin: ExecutionPlugin;
   readonly logger?: LoggerPort;
   readonly enableRpn: boolean;
   rpnHooks: RpnEvalHooks | undefined;
   private readonly handlers: readonly OpcodeHandler[];
   private readonly runOneStep: (ctx: ExecutionContext, root: ExecutionContext) => HandlerResult;
-  private sequence = { next: 0 };
+  private readonly sequence?: { next: number };
+
+  private nextCorrelation(): number {
+    const seq = this.sequence!;
+    seq.next = (seq.next + 1) >>> 0;
+    return seq.next;
+  }
 
   // Share the published stream and correlation IDs, without attaching the
   // interrupted module's JIT or debugger to the callback.
   callbackRunner(): WasmInterpreter {
-    const runner = new WasmInterpreter(this.config, this.hostCalls, this.events, undefined, this.enableRpn, this.logger, this);
-    runner.sequence = this.sequence;
-    return runner;
+    return new WasmInterpreter(this.config, this.hostCalls, this.events ?? NOOP_EVENT_SINK, undefined, this.enableRpn, this.logger, this);
   }
 
   constructor(
@@ -645,7 +651,12 @@ export class WasmInterpreter {
     this.jitUnobserved = plugin.jitUnobserved;
     this.jitSlots = plugin.jitSlots ?? 0;
     this.hostCalls = hostCalls;
-    this.events = events;
+    if (events !== NOOP_EVENT_SINK) {
+      this.events = events;
+      // A candidate start borrows handlers but has a separate, unpublished stream.
+      this.sequence = shareFrom?.events === events ? shareFrom.sequence : { next: 0 };
+      if (config.features.enableObservability) this.ringEvents = events;
+    }
     this.plugin = plugin;
     this.enableRpn = enableRpn;
     if (shareFrom) {
@@ -688,7 +699,7 @@ export class WasmInterpreter {
     ctx.resetStackPointers();
     ctx.func_index = funcIndex;
     ctx.ip = ctx.mod.functions[funcIndex - ctx.mod.importedFuncCount]?.startPc ?? 0xffff_ffff;
-    ctx.eventCorrDepth = 0;
+    if (ctx.eventCalls) ctx.eventCalls.depth = 0;
     if (ctx.call_stack_base > ctx.call_stack_limit) {
       return this.stackFailure(ctx, true, TRAP_CALL_STACK, "call stack exhausted", 0x0302);
     }
@@ -1046,8 +1057,10 @@ export class WasmInterpreter {
       }
       const imp = ctx.mod.funcImports[funcIndex];
       if (!imp) return this.trap(ctx, TRAP_UNSUPPORTED, `Import metadata missing for func ${funcIndex}`);
-      const call = { moduleId: ctx.mod.moduleId, functionId: funcIndex, guestPc: callPc, correlationId: ++this.sequence.next >>> 0 };
-      this.events.record({ kind: EVENT_KIND_HOST_CALL_ENTER, ...call });
+      // Keep the same call IDs with and without a ring in a profiled runtime.
+      const correlationId = this.sequence ? this.nextCorrelation() : 0;
+      const call = this.ringEvents && { moduleId: ctx.mod.moduleId, functionId: funcIndex, guestPc: callPc, correlationId };
+      this.ringEvents?.record({ kind: EVENT_KIND_HOST_CALL_ENTER, ...call });
       let res;
       let reason = TRAP_HOST;
       let unresolved = false;
@@ -1063,7 +1076,7 @@ export class WasmInterpreter {
         res = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
       }
       if (!res.ok || res.value.kind !== "ipc_wait") {
-        this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: reason });
+        this.ringEvents?.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: reason });
       }
       if (!res.ok) return this.trap(ctx, TRAP_HOST, res.error, unresolved ? 0x0305 : undefined, funcIndex, callPc);
       if (res.value.kind === "ipc_wait") {
@@ -1072,7 +1085,7 @@ export class WasmInterpreter {
           const errno = resume();
           if (errno === undefined) return yieldAt(ctx, YIELD_REASON.ipcWait);
           ctx.resumeIpc = undefined;
-          this.events.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
+          this.ringEvents?.record({ kind: EVENT_KIND_HOST_CALL_EXIT, ...call, value: 0 });
           if (typeof errno === "object") return this.trap(ctx, TRAP_HOST, errno.message, undefined, 0, callPc);
           if (type.results.length) ctx.pushI32(errno);
           return root ? this.finishRoot(ctx, type.results, ctx.operand_stack_pointer - ctx.operand_stack_base)
@@ -1149,16 +1162,18 @@ export class WasmInterpreter {
     ctx.current_code_size = body.endPc - body.startPc;
     const entryBlock = ctx.current_module_blocks[body.entryBlockIndex]!;
     restoreBlockCursor(ctx, body.entryBlockIndex, entryBlock);
-    const corr = (this.sequence.next + 1) >>> 0;
-    this.sequence.next = corr;
-    ctx.stacks.correlations[ctx.call_stack_base + ctx.eventCorrDepth++] = corr;
-    this.events.record({
-      kind: EVENT_KIND_FUNCTION_ENTER,
-      moduleId: ctx.mod.moduleId,
-      functionId: funcIndex,
-      guestPc: body.startPc,
-      correlationId: corr,
-    });
+    if (this.events) {
+      const calls = ctx.eventCalls!;
+      const corr = this.nextCorrelation();
+      calls.ids[ctx.call_stack_base + calls.depth++] = corr;
+      this.events.record({
+        kind: EVENT_KIND_FUNCTION_ENTER,
+        moduleId: ctx.mod.moduleId,
+        functionId: funcIndex,
+        guestPc: body.startPc,
+        correlationId: corr,
+      });
+    }
     return this.dispatchBlockRef(ctx, entryBlock);
   }
 
@@ -1184,15 +1199,18 @@ export class WasmInterpreter {
 
   leaveFunction(ctx: ExecutionContext): ExecOutcome | null {
     const exitingFunc = ctx.func_index;
-    const exitCorr = ctx.eventCorrDepth > 0 ? ctx.stacks.correlations[ctx.call_stack_base + --ctx.eventCorrDepth]! : 0;
-    this.events.record({
-      kind: EVENT_KIND_FUNCTION_EXIT,
-      moduleId: ctx.mod.moduleId,
-      functionId: exitingFunc,
-      guestPc: ctx.ip,
-      correlationId: exitCorr,
-      value: 0,
-    });
+    if (this.events) {
+      const calls = ctx.eventCalls!;
+      const exitCorr = calls.depth > 0 ? calls.ids[ctx.call_stack_base + --calls.depth]! : 0;
+      this.events.record({
+        kind: EVENT_KIND_FUNCTION_EXIT,
+        moduleId: ctx.mod.moduleId,
+        functionId: exitingFunc,
+        guestPc: ctx.ip,
+        correlationId: exitCorr,
+        value: 0,
+      });
+    }
     const type = getFuncType(ctx.mod, exitingFunc);
     const results = type?.results ?? [];
     const resultWords = wordCount(results);
@@ -1220,7 +1238,7 @@ export class WasmInterpreter {
   trap(ctx: ExecutionContext, trapCode: TrapCode, reason: string, logId = trapLogId(trapCode), detail = 0, pc = ctx.ip): ExecOutcome {
     if (logId !== undefined) this.logger?.logEvent(LOG_LEVEL_ERROR, logId, pc, detail, 0);
     const fault = { kind: "trap" as const, moduleId: ctx.mod.moduleId, functionId: ctx.func_index, pc, trapCode, reason };
-    this.events.record({ kind: EVENT_KIND_TRAP, moduleId: fault.moduleId, functionId: fault.functionId, guestPc: fault.pc, value: trapCode });
+    this.ringEvents?.record({ kind: EVENT_KIND_TRAP, moduleId: fault.moduleId, functionId: fault.functionId, guestPc: fault.pc, value: trapCode });
     return this.propagateTrap(ctx, fault);
   }
 
@@ -1255,15 +1273,17 @@ export class WasmInterpreter {
 
   private closeFrames(ctx: ExecutionContext, reason: number): void {
     // Preserve the frames for debugger inspection while closing profiler spans.
-    const activeDepth = ctx.eventCorrDepth;
-    while (ctx.eventCorrDepth > 0) {
-      const depth = --ctx.eventCorrDepth;
+    if (!this.events) return;
+    const calls = ctx.eventCalls!;
+    const activeDepth = calls.depth;
+    while (calls.depth > 0) {
+      const depth = --calls.depth;
       const frame = depth + 1 < activeDepth ? ctx.call_stack[ctx.call_stack_base + depth]! : undefined;
       this.events.record({
         kind: EVENT_KIND_FUNCTION_EXIT, moduleId: ctx.mod.moduleId,
         functionId: frame === undefined ? ctx.func_index : frameFunctionIndex(frame),
         guestPc: frame === undefined ? ctx.ip : ctx.current_module_blocks[frameReturnBlockIndex(frame)]!.headPc,
-        correlationId: ctx.stacks.correlations[ctx.call_stack_base + depth]!, value: reason,
+        correlationId: calls.ids[ctx.call_stack_base + depth]!, value: reason,
       });
     }
   }

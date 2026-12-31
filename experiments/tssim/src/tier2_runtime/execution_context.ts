@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { SystemConfig } from "../tier1_core/config.ts";
+import { correlationSlots, type SystemConfig } from "../tier1_core/config.ts";
 import { FUNCTION_INDEX_NONE, type TaskId } from "../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE } from "./plugin.ts";
 import type { VmmioSpace } from "./vmmio.ts";
@@ -112,13 +112,14 @@ export class RuntimeStacks {
   readonly operands: Uint32Array;
   readonly locals: Uint32Array;
   readonly frames: Uint32Array;
-  readonly correlations: Uint32Array;
+  readonly correlations?: Uint32Array;
 
   constructor(config: SystemConfig) {
     this.operands = new Uint32Array(config.operandStackWords);
     this.locals = new Uint32Array(config.localStackWords);
     this.frames = new Uint32Array(config.maxCallDepth);
-    this.correlations = new Uint32Array(config.maxCallDepth + 1);
+    const slots = correlationSlots(config);
+    if (slots) this.correlations = new Uint32Array(slots);
   }
 }
 
@@ -191,7 +192,7 @@ export class ExecutionContext {
   inVirqHandler = false;
   // A re-exported import has no local function body to fetch after resumption.
   forwardedResults?: readonly import("./wasm/opcodes.ts").ValType[];
-  eventCorrDepth = 0;
+  readonly eventCalls?: { readonly ids: Uint32Array; depth: number };
   pendingElements?: ExecutionContext;
   readonly call_stack_limit: number;
 
@@ -218,6 +219,7 @@ export class ExecutionContext {
     this.current_module_blocks = mod.blocks;
     this.loop_jump_threshold = config.loopBackedgeYieldThreshold;
     this.stacks = stacks;
+    if (stacks.correlations) this.eventCalls = { ids: stacks.correlations, depth: 0 };
     this.operandStackWords = stacks.operands;
     this.operand_stack_limit = stacks.operands.length;
     this.localStackWords = stacks.locals;

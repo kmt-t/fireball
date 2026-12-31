@@ -78,7 +78,7 @@ RamBudget.Jit.Workspace	資源境界	全体	reference_budget
 RamBudget.Kernel	資源境界	局所	prefix_fits coos_fits_iff pool_fits uniform_slots_fit_iff stdio_fits_iff stdio_capacity
 RamBudget.Minimal	資源境界	全体	partition residual_iff fits_iff record_limit admission_iff compile_budget
 RamBudget.Minimal	具体例	全体	example_valid example_budget
-RamBudget.Profiles	資源境界	全体	within_iff rom_limits minimal_rom_targets known_over pc_requirements host_unrated standard_residual
+RamBudget.Profiles	資源境界	全体	within_iff rom_limits minimal_rom_targets known_over pc_requirements host_unrated standard_residual diagnostic_budget diagnostic_rom_complete diagnostics_off
 RamBudget.Profiles	資源境界	局所	layouts field_widths key_roundtrip
 RamBudget.Profiles	合成	全体	selection dispatcher
 RamBudget.Profiles	具体例	全体	pc_reservation minimal_example

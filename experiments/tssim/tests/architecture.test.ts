@@ -112,7 +112,7 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     cfg.maxGuestVms * (planVmmio(cfg).pteBytes + 8 * 12) +
     cfg.maxGuestVms * (cfg.operandStackWords + cfg.localStackWords) * 4 +
     cfg.maxGuestVms * 160 + // execution_context (conservative upper bound for 64-bit host layout; ARMv8-M TBD)
-    cfg.maxGuestVms * (128 + 8 + 132) + // 32 one-word frames, stack overhead, 33 correlation IDs
+    cfg.maxGuestVms * (128 + 8) + // 32 one-word frames and stack overhead
     cfg.maxHalBuffers * cfg.halBufferSize +
     cfg.hostHeapBytes +
     cfg.memoryPoolSize + // includes padded VM partitions, SHM and free pool
@@ -121,25 +121,25 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     cfg.maxTasks * 80 +
     cfg.maxRouterServices * 16 +
     cfg.maxChannels * 16 +
-    512 + // FB_CONF_LOG_BUFFER_SIZE
-    cfg.debugPacketSize +
-    cfg.maxBreakpoints * 4;
+    512; // FB_CONF_LOG_BUFFER_SIZE
+  assert.equal(cfg.features.enableObservability || cfg.features.enableProfiler, false);
+  assert.equal(cfg.features.enableDebugger, false);
   assert.ok(nonJitStaticBytes <= 21_504, `Non-JIT core static bytes ${nonJitStaticBytes} > 21,504`);
 
   const core = estimateRam(cfg);
   assert.equal(core.staticBytes, nonJitStaticBytes);
   assert.equal(estimateRam({ ...cfg, logBufferSize: 1024 }).staticBytes, nonJitStaticBytes + 512);
-  assert.equal(core.accountedBytes, 18608);
+  assert.equal(core.accountedBytes, 18188);
   assert.equal(core.jit, undefined);
   assert.equal(core.status, "incomplete");
-  assert.equal(estimateRam(cfg, { coreExtraBytes: 14160 }).status, "within");
+  assert.equal(estimateRam(cfg, { coreExtraBytes: 14580 }).status, "within");
 
   const active = { ...cfg, features: { ...cfg.features, enableJit: true } };
   const partial = estimateRam(active);
   assert.equal(partial.jit?.slots, 72);
   assert.equal(partial.jit?.inboundBytes, 99);
-  assert.equal(partial.accountedBytes, 28435);
-  assert.equal(partial.remainingBytes, 4333);
+  assert.equal(partial.accountedBytes, 28015);
+  assert.equal(partial.remainingBytes, 4753);
   assert.equal(partial.status, "incomplete");
   // Synthetic dimensions exercise the inequality independently of the target ABI.
   const { wasmWorkspace } = await import("../src/tier3_plugins/jit/jit_compiler.ts");
@@ -148,14 +148,14 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
     ...wasmWorkspace(requireJitConfig(active), 128, 256) };
   assert.equal(jit.workspaceBytes, 1920);
   assert.throws(() => estimateRam(active, { jit: { ...jit, workspaceBytes: 1535 } }), /combined output/);
-  assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14160 }).status, "within");
+  assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14580 }).status, "within");
   assert.equal(estimateRam(active, { jit }).status, "incomplete");
-  assert.equal(estimateRam(active, { coreExtraBytes: 4334 }).status, "over");
-  const exact = estimateRam(active, { jit, coreExtraBytes: 3273 });
+  assert.equal(estimateRam(active, { coreExtraBytes: 4754 }).status, "over");
+  const exact = estimateRam(active, { jit, coreExtraBytes: 3693 });
   assert.equal(exact.jit?.residentBytes, 8967);
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
-  const over = estimateRam(active, { jit, coreExtraBytes: 3274 });
+  const over = estimateRam(active, { jit, coreExtraBytes: 3694 });
   assert.equal(over.remainingBytes, -1);
   assert.equal(over.status, "over");
   for (const descriptorBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
@@ -177,8 +177,8 @@ test("TEST-CFG-22: Minimal keeps the 32 KiB gate and separates simulator and tar
     [1024, 3, 1024, 4096]);
   assert.deepEqual([cfg.jitMaxBodyBytes, cfg.maxTraceInstructions, cfg.jitHotThreshold], [512, 32, 2]);
   const partial = estimateRam(cfg);
-  assert.equal(partial.staticBytes, 16560);
-  assert.equal(partial.accountedBytes, 29387);
+  assert.equal(partial.staticBytes, 16140);
+  assert.equal(partial.accountedBytes, 28967);
   assert.equal(partial.status, "incomplete");
   assert.equal(partial.jit?.slots, 12);
   assert.equal(partial.jit?.inboundBytes, 27);

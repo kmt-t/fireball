@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { jitCacheLayout, jitWidth, jitSlotCount, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitCacheLayout, jitWidth, jitSlotCount, assertPowerOfTwoU32, assertTaskCapacity, EVENT_RECORD_BYTES, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -419,9 +419,44 @@ function assessBytes(used: number, limit: number | null, complete: boolean): Ass
   return { remainingBytes, status: complete ? "within" : "incomplete" };
 }
 
-/** The caller supplies disjoint ROM contributions and whether they cover the build. */
-export function estimateRom(cfg: SystemConfig, used: number, complete = false) {
-  return assessBytes(used, resourceLimits(cfg.profileName).romBytes, complete);
+export function correlationSlots(cfg: SystemConfig): number {
+  return cfg.features.enableObservability || cfg.features.enableProfiler ? cfg.maxCallDepth + 1 : 0;
+}
+
+/** Known reservations only. Other ABI-specific state belongs in coreExtraBytes. */
+export function diagnosticRam(cfg: SystemConfig) {
+  const correlations = cfg.maxGuestVms * correlationSlots(cfg) * Uint32Array.BYTES_PER_ELEMENT;
+  const ring = cfg.features.enableObservability ? cfg.observabilityRingCapacity * EVENT_RECORD_BYTES : 0;
+  const debuggerBytes = cfg.features.enableDebugger ? cfg.debugPacketSize + cfg.maxBreakpoints * 4 : 0;
+  return { correlations, ring, debuggerBytes, total: checkedBytes(correlations + ring + debuggerBytes) };
+}
+
+export interface RomSections {
+  readonly baseBytes: number; // includes all other linked sections, including retained shared code
+  readonly events?: number;
+  readonly ring?: number;
+  readonly profiler?: number;
+  readonly debugger?: number;
+}
+
+/** A numeric input already includes the entire selected image. Never subtract
+ * disabled features from a linker total. Section inputs must be disjoint. */
+export function estimateRom(cfg: SystemConfig, used: number | RomSections, complete = false) {
+  const limit = resourceLimits(cfg.profileName).romBytes;
+  if (typeof used === "number") return assessBytes(used, limit, complete);
+  const f = cfg.features;
+  const enabled = [
+    f.enableObservability || f.enableProfiler ? used.events : 0,
+    f.enableObservability ? used.ring : 0,
+    f.enableProfiler ? used.profiler : 0,
+    f.enableDebugger ? used.debugger : 0,
+  ];
+  let total = checkedBytes(used.baseBytes, "ROM");
+  for (const bytes of enabled) {
+    if (bytes === undefined) complete = false;
+    else total += checkedBytes(bytes, "ROM");
+  }
+  return assessBytes(total, limit, complete);
 }
 
 function validateRamBudget(cfg: SystemConfig): void {
@@ -443,8 +478,7 @@ function coreStaticBytes(cfg: SystemConfig): number {
     cfg.maxGuestVms * (
       cfg.operandStackWords * 4 + cfg.localStackWords * 4 +
       vmmio.pteBytes + vmmio.tlbBytes + 160 + // translation tables and execution context
-      cfg.maxCallDepth * 4 + 8 + // two u16 indices per CallFrame and fixed stack overhead
-      (cfg.maxCallDepth + 1) * 4 // separate correlation IDs, including the root
+      cfg.maxCallDepth * 4 + 8 // two u16 indices per CallFrame and fixed stack overhead
     ) +
     cfg.maxHalBuffers * cfg.halBufferSize +
     cfg.hostHeapBytes +
@@ -454,9 +488,7 @@ function coreStaticBytes(cfg: SystemConfig): number {
     cfg.maxTasks * 80 + // RamBudget.Kernel.tcbBytes, Cortex-M33 candidate
     cfg.maxRouterServices * 16 +
     cfg.maxChannels * 16 +
-    cfg.logBufferSize +
-    cfg.debugPacketSize +
-    cfg.maxBreakpoints * 4;
+    cfg.logBufferSize + diagnosticRam(cfg).total;
 }
 
 export interface RamDimensions {
@@ -469,8 +501,8 @@ export interface RamDimensions {
   };
 }
 
-function checkedBytes(n: number): number {
-  assert.ok(Number.isSafeInteger(n) && n >= 0, "RAM dimensions must be nonnegative safe integers");
+function checkedBytes(n: number, area = "RAM"): number {
+  assert.ok(Number.isSafeInteger(n) && n >= 0, area + " dimensions must be nonnegative safe integers");
   return n;
 }
 

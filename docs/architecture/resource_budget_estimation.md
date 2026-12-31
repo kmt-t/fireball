@@ -66,6 +66,19 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 
 最終的な予約容量は、対象入力、同時実行数、設定容量、対象ABIに基づいて決める。最小構成の評価基準（RAM 32KB / ROM 96KB）を超える非 JIT コア基本構成を採用しない。NUCLEO-C562RE / Renode 向けリンカ配置と実ビルド map の計測が完了するまで、実機適合は未判定とする。
 
+### 診断機能の静的予約
+
+<!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {Debug_Integrated} {BufferedLogging} -->
+最小構成の基準はデバッガ、イベントリング、プロファイラをすべて無効とする。TS の既定・Minimal・Standard の小計もこの条件で示す。[system_config.md](docs/components/tier1_core/system_config.md) §3.3.5 の選択に応じて、次の既知分を静的小計 A に一度ずつ加える。各例は VM 1 枠、呼出し深さ 32、リング 64 件の場合である。
+
+| 予約条件 | TS の計上式 | 例 |
+|---|---|---:|
+| デバッガ有効 | パケット容量 + 4 B × ブレークポイント上限 | 288 B |
+| リングまたはプロファイラ有効 | VM 枠数 × (呼出し深さ + 1) × 4 B。ルートを含む相関 ID 配列を共用 | 132 B |
+| リング有効 | 32 B × レコード数 | 2,048 B |
+
+プロファイラ単独では相関 ID だけを加え、リング併用では合計 2,180 B となる。ホスト側の集計表は対象外。デバッガのタスクは予約済み TCB の内数とし、ログリング 512 B は診断無効時も残す。TS の小計は実機の構造体サイズを保証しない。対象 ABI の管理状態、整列余白、同時に存在する追加インスタンス等の未計上分は、実配置で静的・物理の両上限を確認する。[Profiles.lean](experiments/lean4/Fireball/Budget/Ram/Profiles.lean) の `diagnostic_budget` と `diagnostics_off` が構成別の加算と全無効時の増分 0 を示す。
+
 ## 5. JITコンパイル時のRAM（拡張構成のみ）
 
 <!-- traceability: {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {JIT_AssemblyStencilCodegen} {JIT_RuntimeAPI} -->
@@ -77,9 +90,9 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 - D は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子 1 枠のバイト数。面内配列とスロットからの直接参照に必要な枠あたりの領域も含む。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。3 面をマージするカーソルの一時領域はスタック予算に含める。
 - W は同時に必要なコンパイル作業領域と追加スタックの上界。独立に予約する領域は合計し、同じ記憶域を再利用できるときだけ各段階の同時生存量の最大を採る。
 
-[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は変換表以外の 18,464 B に PTE と TLB の 144 B を加えた 18,608 B。実行コンテキストの 160 B は変換表以外の小計に含む。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,899 B であり、32 KiB に収まる条件は `X + 72 × D + M + W ≤ 5,869 B` となる。
+[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は変換表以外の 18,044 B に PTE と TLB の 144 B を加えた 18,188 B。実行コンテキストの 160 B は変換表以外の小計に含む。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,479 B であり、32 KiB に収まる条件は `X + 72 × D + M + W ≤ 6,289 B` となる。
 
-[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の W を代入する。TS の参照構成では再配置記録は 0 件で、共用出力 1,536 B を一度加えると既知分は 28,435 B。補助領域 U と追加スタック T を含む残額条件は `X + 72 × D + M + U + T ≤ 4,333 B` となる。[Workspace.lean](experiments/lean4/Fireball/Budget/Ram/Workspace.lean) の `reference_budget` がこの条件を示す。Native の記録数と寸法は対象カタログ確定後に評価する。
+[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の W を代入する。TS の参照構成では再配置記録は 0 件で、共用出力 1,536 B を一度加えると既知分は 28,015 B。補助領域 U と追加スタック T を含む残額条件は `X + 72 × D + M + U + T ≤ 4,753 B` となる。[Workspace.lean](experiments/lean4/Fireball/Budget/Ram/Workspace.lean) の `reference_budget` がこの条件を示す。Native の記録数と寸法は対象カタログ確定後に評価する。
 
 [Jit.lean](experiments/lean4/Fireball/Budget/Ram/Jit.lean) の `resident_bound` は面ごとの容量から常駐上界を導き、`residual` は既知分の上限検査を含む残額条件との同値を示す。別の仮配分例 [Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) ではスタック込みのコアだけで 28,164 B を使う。同じ C と被チェイン表を加えると最低 36,455 B となり、32 KiB を少なくとも 3,687 B 超える。この結果は当該配分に限る。
 
@@ -108,7 +121,7 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 
 [jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の導出を使い、固定 1 件と、操作数・記録数の組 (0, 0)、(1, 1)、(6, 6) の仮カタログを置くと Rmax は 33 件。`example_budget` では JIT 常駐 4,635 B、作業領域 1,544 B、合計 **32,295 B** となり、X' に最大 473 B を使える。`compile_budget` は条件を満たす任意のカタログについて、受理した生成列のコンパイル中にも物理上限を守ることを示す。
 
-TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam` で参照実装固有の静的小計 16,560 B から既知分 29,387 B を得る。`composeRamBudget` には評価する配置の静的小計を一つだけ渡す。TS の実行試験は出力と各面の容量、入力ごとのアリーナ受入れを確認する。Native の実ステンシル、ABI、スタック最大使用量、MPU 境界とリンカ配置は実ビルドで確認するまで未判定である。
+TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam` で参照実装固有の静的小計 16,140 B から既知分 28,967 B を得る。`composeRamBudget` には評価する配置の静的小計を一つだけ渡す。TS の実行試験は出力と各面の容量、入力ごとのアリーナ受入れを確認する。Native の実ステンシル、ABI、スタック最大使用量、MPU 境界とリンカ配置は実ビルドで確認するまで未判定である。
 
 ### 5.2 プロファイル別の予算判定
 
@@ -116,7 +129,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam`
 [system_config.md](docs/components/tier1_core/system_config.md) §3.1 の選択から [config.ts](experiments/tssim/src/tier1_core/config.ts) の `resourceLimits` で予算を確定する。構成の受入れと `estimateRam` は同じ判定結果を使う。コア静的上限は設定した構成だけに適用し、物理 RAM の既知分にはスタック仮予約を含める。TS の `coreExtraBytes` はこの予約を含む総量なので、仮予約より小さい値を拒否する。`estimateRom` には §6 の重複のない合計と集計完了の有無を渡す。
 
 - 既知分だけで適用上限を超えた時点で超過とする。全項目確定かつ上限内なら適合。上限未指定または未確定の項目があれば未判定とし、上限未指定時は残額も未定とする。RAM と ROM は個別に評価する。
-- Standard の TS 静的小計は 22,704 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,723 B。§5.1 と同じ記号で、残額条件は `X' + 72 × D + M + U + T ≤ 24,813 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
+- Standard の TS 静的小計は 22,284 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,303 B。§5.1 と同じ記号で、残額条件は `X' + 72 × D + M + U + T ≤ 25,233 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
 - PC Max の逆引き表は 3 × (1 + 32 × 2) = 195 B。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
 
 [Profiles.lean](experiments/lean4/Fireball/Budget/Ram/Profiles.lean) の `layouts` は 3 構成の区画とページ条件、`field_widths` と `dispatcher` は表現幅と選択条件、`key_roundtrip` は両出口の可逆性、`pc_reservation` は PC Max の逆引き予算と最大枠の即値長を扱う。`within_iff`、`known_over`、`host_unrated` は予算判定の条件を示す。`minimal_example` は §5.1 の例を共通判定に接続し、`standard_residual` は Standard の残額条件を導く。
@@ -125,6 +138,8 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam`
 
 <!-- traceability: {Resource_Estimation_Model} {ROMParsing} {JIT_AssemblyStencilCodegen} -->
 評価上のROM上限は最小構成で98,304バイト、想定構成で131,072バイトとする（STM32C562 物理 Flash は 512 KB）。ROM使用量にはfirmwareのcode、read-only data、初期値付きdataのload image、常駐WASM入力、その他の固定資産を含める。複数のWASM moduleをROMへ置く場合は、同時に配置する全入力byte lengthを加える。
+
+[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRom` はリンク済みの総量をそのまま使う。構成別に見積もる場合は、共通の `baseBytes` に、採用するデバッガ、リング、プロファイラの専用部分を加える。イベント発行の共通部分はリングまたはプロファイラが有効なら一度だけ加える。無効な機能でもリンク後に残ったコード・辞書等は共通分に含め、総量から推定差分を引かない。複数の型構成を同一イメージに置く場合は全構成の和集合を計上する。既知分の超過を先に判定し、必要な内訳が未入力なら適合を確定しない。[Profiles.lean](experiments/lean4/Fireball/Budget/Ram/Profiles.lean) の `diagnostic_rom_complete` が適合に必要な内訳を示す。
 
 RAMの`.bss`、実行時に生成するcode、debug情報、再配置情報などはROM load imageとの重複を避け、対象linker mapの各sectionに従って分類する。対象CPUのlinker mapがないhost用機械語サイズを、組み込みROM容量へ換算しない。残余予算の試算は [Rom.lean](experiments/lean4/Fireball/Budget/Rom.lean)、断片サイズの計測入口は [rom_budget.ts](experiments/tssim/benchmarks/rom_budget.ts) を参照する。
 

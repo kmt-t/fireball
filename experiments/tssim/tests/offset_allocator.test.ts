@@ -44,7 +44,8 @@ test("TEST-MEM-42: empty pool, disabled slots and unrepresentable exact capacity
   assert.equal(OffsetAllocator.storageBytes(4), 428);
   assert.equal(OffsetAllocator.storageBytes(32), 1240);
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxGuestVms: 2, maxShmBlocks: 4,
-    taskHeapSizes: [1536, 512], runtimeArenaBytes: 2696 };
+    taskHeapSizes: [1536, 512], runtimeArenaBytes: 2696,
+    features: { ...DEFAULT_SYSTEM_CONFIG.features, enableDebugger: true, enableProfiler: true } };
   validateSystemConfig(cfg);
   // The fifth block adds 28 shared bytes and an 8-byte PTE per VM.
   assert.throws(() => validateSystemConfig({ ...cfg, maxShmBlocks: 5 }), /static bytes 21544/);

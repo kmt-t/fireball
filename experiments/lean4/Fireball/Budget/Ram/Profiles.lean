@@ -170,9 +170,64 @@ theorem standard_residual (x d m u t : Nat) :
     let costs : Costs := ⟨d, m, Workspace.bytes l.output 0 0 u t⟩
     ram .standard (simulatorCore + 4096) x
       (resident l.layout costs + costs.workspace) true = .within ↔
-      x + 72 * d + m + u + t ≤ 24813 := by
+      x + 72 * d + m + u + t ≤ 25233 := by
   simp [simulator_core, within_iff, limits, stackBytes, plan, resident, reference_sizes.1,
     reference_sizes.2.2, Workspace.bytes]
   omega
+
+/-- The common event path is present once even when both sinks are bound.
+    Debugger control is independent of event delivery. -/
+structure Diagnostics where
+  debugger : Bool
+  ring : Bool
+  profiler : Bool
+
+def selected (d : Diagnostics) (shared debug ring profile : Nat) : Nat :=
+  (if d.ring || d.profiler then shared else 0) +
+  (if d.debugger then debug else 0) + (if d.ring then ring else 0) +
+  (if d.profiler then profile else 0)
+
+def diagnosticRam (d : Diagnostics) (guests depth packet breaks capacity : Nat) :=
+  selected d (guests * (depth + 1) * 4) (packet + breaks * 4) (capacity * 32) 0
+
+theorem diagnostic_budget (d : Diagnostics) (guests depth packet breaks capacity : Nat) :
+    diagnosticRam d guests depth packet breaks capacity =
+      (if d.debugger then packet + 4 * breaks else 0) +
+      (if d.ring then 32 * capacity + 4 * (depth + 1) * guests
+       else if d.profiler then 4 * (depth + 1) * guests else 0) := by
+  rcases d with ⟨b,r,p⟩
+  cases b <;> cases r <;> cases p <;> simp [diagnosticRam, selected] <;> ac_rfl
+
+/-- A missing dimension leaves the known subtotal intact but cannot certify fit. -/
+def diagnosticRom (p : Profile) (d : Diagnostics) (base : Nat) (complete : Bool)
+    (shared debug ring profile : Option Nat) : Verdict :=
+  let bytes := selected d (shared.getD 0) (debug.getD 0) (ring.getD 0) (profile.getD 0)
+  let known := (!(d.ring || d.profiler) || shared.isSome) &&
+    (!d.debugger || debug.isSome) && (!d.ring || ring.isSome) && (!d.profiler || profile.isSome)
+  assess (limits p).rom (base + bytes) (complete && known)
+
+theorem diagnostic_rom_complete (p : Profile) (d : Diagnostics) (base : Nat) (complete : Bool)
+    (shared debug ring profile : Option Nat)
+    (fits : diagnosticRom p d base complete shared debug ring profile = .within) :
+    complete = true ∧ ((d.ring || d.profiler) = true → shared.isSome = true) ∧
+      (d.debugger = true → debug.isSome = true) ∧ (d.ring = true → ring.isSome = true) ∧
+      (d.profiler = true → profile.isSome = true) := by
+  have done (limit : Option Nat) (n : Nat) (ok : Bool) :
+      assess limit n ok = .within → ok = true := by
+    cases limit <;> cases ok <;> simp [assess]
+    split <;> simp
+  unfold diagnosticRom at fits
+  have h := done _ _ _ fits
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+  rcases h with ⟨hc, ⟨⟨⟨hs, hd⟩, hr⟩, hp⟩⟩
+  exact ⟨hc, fun e => hs.resolve_left (by simp [e]), fun e => hd.resolve_left (by simp [e]),
+    fun e => hr.resolve_left (by simp [e]), fun e => hp.resolve_left (by simp [e])⟩
+
+theorem diagnostics_off (p : Profile) (base : Nat) (complete : Bool)
+    (shared debug ring profile : Option Nat) (guests depth packet breaks capacity : Nat) :
+    diagnosticRam ⟨false,false,false⟩ guests depth packet breaks capacity = 0 ∧
+    diagnosticRom p ⟨false,false,false⟩ base complete shared debug ring profile =
+      assess (limits p).rom base complete := by
+  simp [diagnosticRam, diagnosticRom, selected]
 
 end Fireball.RamBudget.Profiles

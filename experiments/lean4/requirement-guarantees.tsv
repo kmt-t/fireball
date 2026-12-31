@@ -134,7 +134,7 @@ BufferedLogging	LOG-06	適合維持	idle からの出力	仕様	通常実行中�
 BufferedLogging	LOG-07	適合維持	バッチ中断後の再開	仕様	FIFO の残りと再開点を検査	-
 BufferedLogging	INT-82	共用	安全書式、レベル選別と配送	仕様	書式拒否、選別、idle 配送、復号と短い書込みを別々に確認。物理到達は別	TS/BufferedLogging/INT-82
 BufferedLogging	INT-82	環境確認	選択した実ポートまでの配送	要求	注入した sink の UTF-8 と物理到達を分ける。対象構成の出力と照合	-
-Resource_Estimation_Model	CFG-24	接地維持	ROM と RAM の上限判定	独立	予算表と既知項の算術で一致、1 B 超過、未計上を分ける。全構成の実測は含めない	-
+Resource_Estimation_Model	CFG-24	接地維持	ROM と RAM の上限判定	独立	予算表と既知項の算術で一致、1 B 超過、未計上を分ける。診断 8 構成の RAM と仮の ROM 内訳を照合し、実機のリンク結果は含めない	-
 ConsolidatedHeap	CFG-01	接地維持	単一プールの分割と端数	独立	17 B と33 Bの整列、残量0と1 B不足を手計算	-
 ConsolidatedHeap	MEM-37	適合維持	断片の分割と合体	仕様	総空量と最大連続領域を区別	-
 ConsolidatedHeap	MEM-42	接地維持	断片化後の空き領域	独立	offset_allocator:127 のバイト単位の空き領域モデルで比較	-

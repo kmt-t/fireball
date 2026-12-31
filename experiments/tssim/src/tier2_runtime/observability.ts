@@ -1,4 +1,4 @@
-import { assertPowerOfTwoU32 } from "../tier1_core/types.ts";
+import { assertPowerOfTwoU32, EVENT_RECORD_BYTES } from "../tier1_core/types.ts";
 
 /**
  * Tier 2 Runtime observability contract aligned with docs/components/tier2_runtime/runtime_observability.md:
@@ -23,7 +23,7 @@ export const EVENT_FLAG_ESTIMATED = 1 << 1;
 export const EVENT_FLAG_JIT = 1 << 2;
 
 export const EVENT_EXIT_REPLACED = 0xffff_ffff;
-export const EVENT_RECORD_BYTES = 32;
+export { EVENT_RECORD_BYTES };
 export const EVENT_HEADER_BYTES = 32;
 export const EVENT_EXPORT_OK = 0;
 export const EVENT_EXPORT_BUFFER_TOO_SMALL = 1;

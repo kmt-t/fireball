@@ -17,6 +17,7 @@ export type RuntimeId = number;
 
 export const FB_TASK_ID_INVALID = 0;
 export const FB_TASK_ID_FLIGHT = 0xff;
+export const EVENT_RECORD_BYTES = 32;
 export const FUNCTION_INDEX_NONE = 0xffff;
 
 // The module header stores the count itself in u16.

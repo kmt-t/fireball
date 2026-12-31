@@ -259,7 +259,6 @@ Fireball.Loader.predecessor	上位要求	MultiModule_Support	エクスポート�
 Fireball.Loader.replacement	上位要求	MultiModule_Support	エクスポート検索と提供元選択をリンク結果へ
 Fireball.Loader.accepted_binding	上位要求	MultiModule_Support	エクスポート検索と提供元選択をリンク結果へ
 Fireball.Loader.link_complete	上位要求	MultiModule_Support	エクスポート検索と提供元選択をリンク結果へ
-Fireball.Loader.Opcode.accept_iff	独立オラクル	Wasm32Only	受理する命令・本体・注釈を対応範囲に限定した独立デコーダと比較
 Fireball.Loader.Opcode.body_iff	独立オラクル	Wasm32Only	受理する命令・本体・注釈を対応範囲に限定した独立デコーダと比較
 Fireball.Loader.Opcode.fc_annotation	独立オラクル	Wasm32Only	受理する命令・本体・注釈を対応範囲に限定した独立デコーダと比較
 Fireball.Tier2.VmHeap.padding	上位要求	MemoryIsolation	配置の端点と生存区間の非交差を主体隔離へ

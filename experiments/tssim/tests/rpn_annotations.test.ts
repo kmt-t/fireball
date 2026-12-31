@@ -381,7 +381,7 @@ test("TEST-LOAD-59/TEST-WASM-60: reject unsupported tags before narrowing, inclu
     for (let op = 0; op < 256; ++op) {
       if (op <= 5 || (op >= 11 && op <= 17) || op === 26 || op === 27 ||
           (op >= 32 && op <= 36) || (op >= 40 && op <= 196) || op === 252) continue;
-      reject([op], /Illegal opcode/);
+      reject([op], op === 0xfd ? /Unexpected EOF/ : op === 0xfe ? /Reserved Atomic opcode/ : /Illegal opcode/);
     }
     for (const sub of [8, 9, 12, 127, 255, 256, 266, 267, 0xffff_ffff]) {
       reject([OP.UNREACHABLE, OP.PREFIX_FC, ...encodeU32Leb128(sub)], new RegExp(`Illegal 0xFC sub-opcode: ${sub}$`));
@@ -1184,4 +1184,67 @@ test("TEST-RPN-17: every memory operation selects its shortest defined form", ()
       assert.deepEqual(peekRpnExprInfo(Uint8Array.from(bytes), 0), { codeBytes: op.width, nextRel: bytes.length });
     }
   }
+});
+
+// Single-entry sections with one-byte sizes. Keep the framing valid even for truncated payloads.
+function limitsModule(table: boolean, imported: boolean, ...limits: number[]): Uint8Array {
+  const type = table ? [0x70, ...limits] : limits;
+  const item = imported ? [1, 97, 1, 98, table ? 1 : 2, ...type] : type;
+  return Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, imported ? 2 : table ? 4 : 5, item.length + 1, 1, ...item);
+}
+
+function checkExtension(wasm: Uint8Array, feature: RegExp | null): void {
+  // Native validation witnesses the fixture's validity. Fireball §2 determines the rejection.
+  const compile = () => new WebAssembly.Module(Uint8Array.from(wasm));
+  if (feature) assert.doesNotThrow(compile);
+  else assert.throws(compile, WebAssembly.CompileError);
+  for (const enableRpn of [false, true]) {
+    checkRejectedReplacement(wasm, enableRpn, feature ?? /./, feature ? "unsupported_feature" : "invalid_wasm_binary");
+  }
+}
+
+function checkBaseline(wasm: Uint8Array): void {
+  assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(wasm)));
+  for (const enableRpn of [false, true]) assert.ok(loadWasmModule(wasm, undefined, { enableRpn }).ok);
+}
+
+test("TEST-WASM-01: distinguish complete 64-bit limits from malformed declarations", () => {
+  for (const table of [false, true]) {
+    checkBaseline(limitsModule(table, false, 0, 1));
+    for (const imported of [false, true]) {
+      const limits = (...bytes: number[]) => limitsModule(table, imported, ...bytes);
+      checkExtension(limits(4, 1), table ? /Table64/ : /Memory64/);
+      checkExtension(limits(4), null);
+      checkExtension(limits(5, 2, 1), null);
+      checkExtension(limits(4, ...Array<number>(9).fill(0x80), 2), null);
+    }
+  }
+  checkExtension(limitsModule(false, false, 5, 1, 0x81, ...Array<number>(8).fill(0x80), 0), /Memory64/);
+  checkExtension(limitsModule(false, false, 8, 1), null);
+});
+
+test("TEST-WASM-02: SIMD immediates, reserved tags and unreachable code", () => {
+  checkBaseline(opcodeModule([0x41, 0, OP.DROP]));
+  const vector = [0xfd, 12, ...Array<number>(16).fill(0)];
+  checkExtension(opcodeModule([...vector, OP.DROP]), /SIMD/);
+  checkExtension(opcodeModule([OP.UNREACHABLE, ...vector, OP.DROP]), /SIMD/);
+  checkExtension(opcodeModule([0x41, 0, 0xfd, 0, 4, 0, OP.DROP]), /SIMD/);
+  checkExtension(opcodeModule([OP.UNREACHABLE, 0xfd, 0x15, 15, OP.DROP]), /SIMD/);
+  for (const tail of [[12, 0], [0x15, 16], [0x9a, 1], [0x80, 0x80, 0x80, 0x80, 16], [0, 5, 0]]) {
+    checkExtension(opcodeModule([OP.UNREACHABLE, 0xfd, ...tail, OP.DROP]), null);
+  }
+});
+
+test("TEST-WASM-03: shared limits and Atomic instructions are independent rejection points", () => {
+  for (const imported of [false, true]) {
+    checkExtension(limitsModule(false, imported, 3, 1, 1), /Shared memory/);
+    checkExtension(limitsModule(false, imported, 2, 1), null);
+    checkExtension(limitsModule(false, imported, 3, 1), null);
+  }
+  checkExtension(opcodeModule([0xfe, 3, 0]), /Atomic/);
+  checkExtension(opcodeModule([0x41, 0, 0xfe, 0x10, 2, 0, OP.DROP]), /Atomic/);
+  checkExtension(opcodeModule([OP.UNREACHABLE, 0xfe, 3, 0]), /Atomic/);
+  checkExtension(opcodeModule([0xfe, 3, 1]), null);
+  checkExtension(opcodeModule([0x41, 0, 0xfe, 0x10, 1, 0, OP.DROP]), null);
+  checkExtension(opcodeModule([0xfe, 4]), null);
 });

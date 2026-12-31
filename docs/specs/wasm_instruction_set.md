@@ -18,6 +18,9 @@ Interpreter/JIT間の3論理引数契約とABIの正本は [`jit_abi.md`](docs/c
 ## 2. 非サポート機能 (Explicit Non-Goals)
 <!-- traceability: {Wasm32Only} {WasmFCSubset} {GLOBAL_StrictMemoryLimit} -->
 本プロジェクトのWASM Core 1.0 MVPと選択拡張の範囲を明確にする。以下の機能はサポート対象外（Non-Goal）とし、ロード時にデコードエラー（`ERR_WASM_UNSUPPORTED_FEATURE`）として拒否する。対象プラットフォームのメモリ容量とは切り離して定める。
+
+Wasm64 の limits、共有メモリ、SIMD、Atomic では、最初に検出した宣言または命令の符号化を検査して理由を決める。必要なフィールドが揃い、値がその構文の許容範囲内なら未対応機能として拒否する。予約値、欠落、桁あふれ、矛盾する上下限などは不正バイナリとする。後続の構文やモジュール全体の型の検証はこの判定に含めない。
+
 - **Wasm64 / Memory64 / Table64**: 64-bit アドレス空間・テーブル（完全除外 ）。
 - **SIMD / Vector (`0xFD` プレフィックス)**: 128-bit ベクトル命令（本実装の対象外）。
 - **Threads / Atomics (`0xFE` プレフィックス)**: 共有メモリ・アトミック命令（CSP ランデブー通信で代替）。

@@ -26,9 +26,9 @@ VSOC-64	紐付け済	dma_boundaries:91 config_observability_virq:387 containers_
 VSOC-68	紐付け済	transfer_observations:151 config_observability_virq:387 containers_vmmio_loader:720	ゲスト両入口、両方向、TLB冷温でSHMとDYNAMICの所有者、SHMとPASSTHROUGHの方向別権限を照合。拒否後も全byteと所有を保ち許可方向で再利用。	線形側を固定した1 byteの56構成。ページをまたぐ条件はVSOC-64で追う。
 VSOC-71	紐付け済	transfer_observations:161	実ゲストの両方向でFC12、予約8〜11、未マップ13〜15を拒否。DMA・スカラー書込み・後続Global更新なし。RAMとSHMの全byteを保存。	TSの転送入口とストア呼出しを観測。実機のバス信号は対象外。
 VSOC-72	紐付け済	dma_history:102 tier2_runtime:1594 scenarios:461	DYNAMICの再貸与とSHMのIPC往復で各操作後の所有、PTE、全実体の内容、TLB失効と旧所有者拒否を照合。	Stage 3で4系列を検査。移譲中のSHM内容は次のgrant直後に確認。
-WASM-01	テスト	-	Memory64・Table64の有効な拡張バイナリを明示した拒否試験は未特定。	【拒否理由を保留】正常な32 bit版と対にしてMemory64・Table64を個別に拒否することを確認する。limitsの拒否理由を命令から推定しない。
-WASM-02	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFD単体をinvalid_wasm_binaryとして拒否。完全なSIMD命令の入力とは異なる。	【拒否理由を保留】完全なSIMD命令の拒否段階と理由を検査する。拡張命令と不正符号化の分類は別途検討する。
-WASM-03	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFE単体をinvalid_wasm_binaryとして拒否。完全なAtomic命令の入力とは異なる。	【拒否理由を保留】共有メモリ宣言と完全なAtomic命令の拒否段階・理由を分けて検査する。エラー分類は別途検討する。
+WASM-01	文書整理済 紐付け済	rpn_annotations:1211	Memory64・Table64 の定義と import を不正な limits から区別し、拒否後の復元を確認。	ホスト判定は入力の妥当性に限定。
+WASM-02	文書整理済 紐付け済	rpn_annotations:1226 + rpn_annotations:371	完全な SIMD は到達不能区間でも未対応。短い即値・予約値・単独 FD は不正。	命令の型検証全体は対象外。
+WASM-03	文書整理済 紐付け済	rpn_annotations:1238 + rpn_annotations:371	共有宣言と Atomic 命令を別に拒否。不正な対照と単独 FE は不正バイナリ。	宣言と命令の検査は別入力。
 WASM-46	紐付け済	execution_context:396	vIRQでmemory.growの結果をglobalへ保存。1→2ページの旧値1と上限到達時の-1を確認。	INTP-100の共有・非共有構成で旧ページ数を照合。
 WASM-61	紐付け済	core_spec_diff:605	全8変換でNaNと正負∞をホストWebAssemblyと比較し、正常終了を確認。	有限値の境界と実行経路は62〜64で追う。
 WASM-62	紐付け済	core_spec_diff:632	全signed変換で上下限と入力精度ごとの隣接値を比較。	単一変換を含むコンパイル済みループ。未実装命令への委譲はこの8命令では発生しない。

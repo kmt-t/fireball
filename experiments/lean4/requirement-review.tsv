@@ -1,5 +1,5 @@
 id	spec	lean	model	tests	basis	observation	remaining
-Wasm32Only	runtime_loader	Loader.Opcode.accept_iff Loader.Opcode.body_iff	-	WASM-01 WASM-02 WASM-03 LOAD-68	外部差分	ネイティブ Wasm と計算値・トラップ有無を比較	受理範囲は選択機能表で別判定。既定の丸め、単一丸め、浮動小数点無効を分け、各ケースの JIT 通過を確認
+Wasm32Only	runtime_loader	Loader.Opcode.accept_iff Loader.Opcode.body_iff Loader.Opcode.tagReason_accepted Loader.Opcode.extension_in_body Loader.Opcode.extended_limits Loader.Opcode.missing_limit	-	WASM-01 WASM-02 WASM-03 LOAD-68	外部差分	ネイティブ Wasm と計算値・トラップ有無を比較	受理範囲は選択機能表で別判定。既定の丸め、単一丸め、浮動小数点無効を分け、各ケースの JIT 通過を確認
 WasmFCSubset	interpreter	evalFcSat_nan_zero truncSatS32_in_range bulk_oob_preserves_state	-	WASM-60 WASM-61 WASM-62 WASM-63 WASM-64 WASM-70 WASM-72 WASM-73 WASM-74	外部差分	飽和値と副命令の選択、重複コピー前のバイト列、拒否時の不変性	変換8種の端点とコピー・充填を分ける。両エンジンの一致だけで共通デコーダの正しさを判定しない
 ROMParsing	runtime_loader	Loader.cut_exact Loader.file_order	-	LOAD-10 LOAD-11 LOAD-40 LOAD-54	同一性	元 ROM の位置と長さを名前参照・検索結果と照合	切出しの正しさから無複製は導けない。ロード後の実行まで ROM の参照元と RAM 増分を追う
 MultiModule_Support	runtime_loader interpreter	link_complete restore_caller_bases foreign_origin_unchanged refuse_before_body trap_after_entry	-	LOAD-20 LOAD-21 LOAD-22 VSOC-75 OBS-12	履歴	提供元、呼出元の復帰位置、割込みの開始前拒否と開始後トラップ	再 export 段数、定義元、入口だけの登録権限とスタック不足のタイミングを同じ呼出列で比較

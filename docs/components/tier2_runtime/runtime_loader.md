@@ -263,7 +263,9 @@ flowchart TD
 | V5 | インポート/エクスポート型整合 | 型インデックスがTypeセクション範囲内 | reject |
 | V6 | 初期リニアメモリページ数 | 初期ページ数が`FB_CONF_MAX_WASM_PAGES`以下であること（ターゲット物理容量・配置は[`system_config.md`](docs/components/tier1_core/system_config.md)で定める） | reject |
 
-**命令集合の検査**　到達不能な区間を含む全関数本体について、復号した主命令と `0xFC` 副命令を [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) と照合する。副命令は符号なし LEB128 の 32 ビット値で判定し、受理後に限り注釈の 1 バイトに格納する。対象外の命令は注釈化や実行に進めず、不正な命令として §4.1 の既存の拒否・巻き戻し手順を適用する。正規の `unreachable` は受理する。
+**命令集合の検査**　到達不能な区間を含む全関数本体について、復号した主命令と `0xFC` 副命令を [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) と照合する。副命令は符号なし LEB128 の 32 ビット値で判定し、受理後に限り注釈の 1 バイトに格納する。対象外の命令は注釈化や実行に進めない。正規の `unreachable` は受理する。
+
+**拡張の拒否理由**　命令セット §2 に従い、定義と import の両方で Memory64・Table64・共有メモリのフラグ、最小値、指定された最大値を検査する。共有は最大値を必須とし、table には適用しない。0xFD・0xFE は副命令と必要な即値（長さ、レーン、メモリ引数の整列、fence の予約バイト等）を関数本体内で検査する。完全な拡張は TS で `unsupported_feature`（復旧指定 `ignore`）、不正な符号化は `invalid_wasm_binary`（`restart`）とする。その他の不正な主命令と選択外の 0xFC 副命令は従来の不正命令として扱う。どちらの理由でも §4.1 に従いアリーナを復元し、候補を公開せず、中断中の旧ゲストの状態と再開位置を保つ。
 
 `FB_FLOAT_DISABLED` では関数の引数・結果、ローカル、import を含むグローバル、ブロック型および初期化式も検査する。f32・f64 の型または命令（ロード・ストア、変換・再解釈、`0xFC 0..7` を含む）は未対応機能として拒否する。整数変換、`memory.copy`、`memory.fill` は引き続き受理する。
 

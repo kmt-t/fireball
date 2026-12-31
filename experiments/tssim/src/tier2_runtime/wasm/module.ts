@@ -1,3 +1,4 @@
+import { rejectExtendedInstruction, rejectExtendedLimits } from "./extension_rejection.ts";
 import { loadWords, saturationWords } from "./stack_effect.ts";
 import { isUtf8 } from "node:buffer";
 import type { BumpArena } from "../../tier1_core/containers.ts";
@@ -238,7 +239,13 @@ function readBlockType(
   return { imm: s, paramWords, resultWords, paramWordWidths, resultWordWidths };
 }
 
-function readLimits(cursor: ByteCursor): MemoryLimits {
+function readTableLimits(cursor: ByteCursor): MemoryLimits {
+  const type = cursor.readU8();
+  if (type !== 0x70 && type !== 0x6f) throw new WasmDecodeError("Invalid table reference type");
+  return readLimits(cursor, true);
+}
+
+function readLimits(cursor: ByteCursor, table = false): MemoryLimits {
   const flag = cursor.readU8();
   if (flag === 0x00) return { initialPages: cursor.readU32(), maxPages: null };
   if (flag === 0x01) {
@@ -247,7 +254,7 @@ function readLimits(cursor: ByteCursor): MemoryLimits {
     if (maxPages < initialPages) throw new WasmDecodeError("Maximum below minimum");
     return { initialPages, maxPages };
   }
-  throw new WasmDecodeError(`Invalid limits flag: 0x${flag.toString(16)}`);
+  return rejectExtendedLimits(cursor, flag, table);
 }
 
 const ARENA_HEADER_BYTES = 64;
@@ -342,7 +349,7 @@ function countImportSection(sec: ByteCursor, counts: ModuleCounts): void {
     readRomNameSpan(sec);
     const kind = sec.readU8();
     if (kind === 0) { sec.readU32(); counts.funcImportCount += 1; }
-    else if (kind === 1) { sec.readU8(); readLimits(sec); counts.importedTables += 1; }
+    else if (kind === 1) { readTableLimits(sec); counts.importedTables += 1; }
     else if (kind === 2) { readLimits(sec); counts.memoryCount += 1; }
     else if (kind === 3) { readValType(sec); sec.readU8(); counts.globalCount += 1; }
     else throw new WasmDecodeError(`Unsupported import kind: ${kind}`);
@@ -731,6 +738,9 @@ function analyzeFunctionBody(
         if (opcode === OP.SELECT) popW(1); // condition
         popW(imm0); // select retains one candidate of the same width
         break;
+      case 0xfd:
+      case 0xfe:
+        return rejectExtendedInstruction(cursor, opcode, pc);
       case OP.PREFIX_FC: {
         imm0 = cursor.readU32();
         if (mode === "disabled" && imm0 <= FC_SUBOP.I64_TRUNC_SAT_F64_U) {
@@ -1062,8 +1072,7 @@ export function loadWasmModule(
               };
               importedFuncCount += 1;
             } else if (kind === 1) {
-              sec.readU8();
-              const tblLimits = readLimits(sec);
+              const tblLimits = readTableLimits(sec);
               tableSize = tblLimits.initialPages;
               tableMax = tblLimits.maxPages;
               if (limits?.resolveTable) {
@@ -1148,8 +1157,7 @@ export function loadWasmModule(
         case 4: {
           const tableCount = sec.readU32();
           if (tableCount > 0) {
-            sec.readU8();
-            const tblLimits = readLimits(sec);
+            const tblLimits = readTableLimits(sec);
             tableSize = tblLimits.initialPages;
             tableMax = tblLimits.maxPages;
           }

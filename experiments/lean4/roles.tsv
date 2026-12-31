@@ -23,7 +23,7 @@ Loader	契約	層間合成	rejected_import
 Loader	不変条件	局所	file_order export_order
 Loader	補助	局所	name_trans name_total name_eq
 Loader	合成	局所	link_complete
-Loader.Opcode	契約	局所	accept_iff body_iff fc_annotation
+Loader.Opcode	契約	局所	accept_iff body_iff fc_annotation tagReason_accepted extension_in_body extended_limits missing_limit
 LoanIds	資源境界	局所	storage_bound fits_u16
 LoanIds	契約	境界	shm_roundtrip reissue_possible admission
 LoanPool	補助	局所	bytes_gap slots_gap bytes_append bytes_cons slots_append slots_cons remove_key add_key

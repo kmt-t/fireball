@@ -17,9 +17,9 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-WASM-01 | Wasm64/Memory64/Table64の拒否 | 該当構文を含むバイナリ | ロード | `ERR_WASM_UNSUPPORTED_FEATURE`で即時拒否 | `Wasm32Only` |
-| TEST-WASM-02 | SIMD(`0xFD`)の拒否 | SIMDプレフィックス命令 | ロード | 同上 | Wasm32Only |
-| TEST-WASM-03 | Threads/Atomics(`0xFE`)の拒否 | 該当命令 | ロード | 同上 | Wasm32Only |
+| TEST-WASM-01 | Wasm64/Memory64/Table64の拒否 | 定義・import の Memory64 と Table64 | ロード | `ERR_WASM_UNSUPPORTED_FEATURE`で即時拒否 | `Wasm32Only` |
+| TEST-WASM-02 | SIMD(`0xFD`)の拒否 | 完全な SIMD 命令（到達不能区間を含む） | ロード | 同上 | Wasm32Only |
+| TEST-WASM-03 | Threads/Atomics(`0xFE`)の拒否 | 共有メモリ宣言、非共有 memory32 での Atomic 命令 | ロード | 同上 | Wasm32Only |
 | TEST-WASM-04 | 参照型(`externref`/`funcref`をGC対象として)の拒否 | 該当構文 | ロード | 同上 | Wasm32Only |
 | TEST-WASM-05 | 例外処理(EH)命令の拒否 | 該当命令 | ロード | 同上 | Wasm32Only |
 | TEST-WASM-06 | Tail Call(`return_call`/`return_call_indirect`)の拒否 | 該当命令 | ロード | 同上 | Wasm32Only |
@@ -110,10 +110,11 @@
 
 ### 未対応機能と不正な符号化の観測
 
-[wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) §2 は未対応機能の即時拒否を定める。[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 は対象外の主命令に不正命令の拒否・巻き戻しを適用する。完全な拡張命令と不正な符号化に対する拒否理由の統一は別途検討する。現時点では表の期待値を維持し、拒否の有無、拒否段階、エラー種別を分けて記録する。
+[wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) §2 の期待値と [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 の復旧指定を照合する。ホストの WebAssembly.Module は入力の妥当性だけを判定する。RPN 有無の両方で、完全な拡張と不正な対照の理由を区別し、アリーナ復元、候補非公開、同じ PC からの旧ゲスト再開を確認する。
 
-- **TEST-WASM-02**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-LOAD-59/TEST-WASM-60` は命令本体に 0xFD だけを渡し、RPN の有無にかかわらず `invalid_wasm_binary` とアリーナの復元を確認する。正しい副命令と必要な即値を持つ SIMD 命令での拒否理由は未確認である。
-- **TEST-WASM-03**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-LOAD-59/TEST-WASM-60` は 0xFE だけを渡して同じ拒否と復元を確認する。共有メモリ宣言で拒否された場合は命令の復号まで到達した証拠にならない。宣言の拒否段階と、正しく符号化した Atomic 命令の拒否理由は別に確認する。
+- **TEST-WASM-01**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-WASM-01` は 32 bit 版と比較し、最小値欠落、上下限逆転、64 bit LEB128 の桁あふれも検査する。
+- **TEST-WASM-02**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-WASM-02` は定数、ロード、レーン命令を短い即値・予約値などと区別する。
+- **TEST-WASM-03**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-WASM-03` は共有宣言の最大値、fence の予約値、atomic load の整列を検査する。共有宣言での拒否は命令検査に数えない。
 
 ### 差分試験の契約と観測
 

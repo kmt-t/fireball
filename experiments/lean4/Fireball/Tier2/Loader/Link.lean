@@ -248,6 +248,60 @@ theorem fc_annotation (n : Nat) (ok : accept (.fc n) = true) :
   refine ⟨Nat.mod_eq_of_lt (by omega), ?_⟩
   exact allowed.imp_left fun h x => Wasm.evalFcSat_total n x h
 
+/-- Wasm32Only at the decoder boundary. A failed field read (including LEB
+    overflow) is none. This layer does not infer typing from a complete encoding. -/
+inductive Rejection where
+  | invalidBinary
+  | unsupportedFeature
+  deriving DecidableEq
+
+def limitsReason (table shared wide : Bool) (lo hi : Option Nat) (hasMax : Bool) :
+    Option Rejection := do
+  let some lower := lo | return .invalidBinary
+  let some upper := (if hasMax then hi else lo) | return .invalidBinary
+  if shared && (table || !hasMax) then return .invalidBinary
+  if upper < lower then return .invalidBinary
+  if !table && upper > (if wide then 2^48 else 2^16) then return .invalidBinary
+  if wide || shared then return .unsupportedFeature
+  none
+
+/-- The immediate decoder supplies some only for a known subopcode with all
+    required operands in range. Ordinary tags retain the original whitelist. -/
+def tagReason (op : Tag) (operands : Option Unit) : Option Rejection :=
+  if accept op then none else
+    match op, operands with
+    | .main 0xfd, some _ | .main 0xfe, some _ => some .unsupportedFeature
+    | _, _ => some .invalidBinary
+
+theorem tagReason_accepted (op : Tag) (args : Option Unit) :
+    tagReason op args = none ↔ executable op := by
+  rw [← accept_iff]
+  unfold tagReason
+  split
+  · simp_all
+  · split <;> simp_all
+
+theorem extension_in_body (before after : List Tag) (p : Nat) (hp : p = 0xfd ∨ p = 0xfe)
+    (args : Option Unit) :
+    (before ++ .main p :: after).all accept = false ∧
+    tagReason (.main p) args =
+      some (if args.isSome then .unsupportedFeature else .invalidBinary) := by
+  rcases hp with rfl | rfl <;> cases args <;> simp [tagReason, accept]
+
+theorem extended_limits (table shared wide hasMax : Bool) (lo hi : Nat)
+    (ext : wide || shared) :
+    limitsReason table shared wide (some lo) (some hi) hasMax = some .unsupportedFeature ↔
+      (shared = true → table = false ∧ hasMax = true) ∧
+      (hasMax = true → lo ≤ hi) ∧
+      (table = false → (if hasMax then hi else lo) ≤ (if wide then 2^48 else 2^16)) := by
+  cases table <;> cases shared <;> cases wide <;> cases hasMax <;>
+    simp_all [limitsReason] <;> (repeat' split) <;> simp_all <;> omega
+
+theorem missing_limit (table shared wide hasMax : Bool) (hi : Option Nat) (lo : Nat) :
+    limitsReason table shared wide none hi hasMax = some .invalidBinary ∧
+    limitsReason table shared wide (some lo) none true = some .invalidBinary := by
+  simp [limitsReason]
+
 end Opcode
 
 end Fireball.Loader

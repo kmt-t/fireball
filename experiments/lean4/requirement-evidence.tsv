@@ -6,8 +6,8 @@ HAL-05	文書整理済 テスト	hal_observations:9	GPIOレジスタを模した
 HAL-06	文書整理済 紐付け済	scenarios:461 hal_direction:278 hal_direction:307	同一・別スロットの競合はretry。FC13の読書き、無効ハンドルと999 Bの拒否、返却後のアクセス失敗を確認。128 B と 256 B の両方向で設定長を受理し、1 B 超過を拒否。内容と貸与を保存。	製品の即時停止は未確認。TS の失敗値から推定しない。
 INT-02	テスト	execution_context:396 core_spec_diff:486 containers_vmmio_loader:422	1→2ページで65536番地を共有。別試験でゲストの1→3ページ拡張と、2回の拡張後の131072番地の共有読書きを確認。	【単独追加不要】ページ単位の管理は既存の証跡でレビューする。同じゲストによる拡張直後の往復は未確認。
 INT-100	テスト	-	GPIOの出力反転と入力エッジ購読はともに実機未確認。	【単独追加不要】GPIOの出力値と入力側の購読通知を別々に照合する。高速パスの計測はHAL-05。
-INT-124	文書整理済 テスト	syscall:50 scenarios:302	同一タスクの占有時にraw fd_writeが6を返し、RAMと出力を保存。unmapまで確認。	【環境依存】SDK両構成で別タスク占有、libcの-1/EAGAIN、I/Oなし、全スロットと所有者の保存、解放後の再試行を確認する。
-INT-126	文書整理済 テスト	handoffs:1365	guestがfd_readで2 Bを読み、fd_writeでOKを出力。終了時にFC13が未登録。	【環境依存】SDK両構成でlibcの短い読込長、内容、末尾保持と無効fdでの-1、errnoを確認する。
+INT-124	文書整理済 紐付け済	wasi_libc:61 + syscall:50 scenarios:302	両構成で別タスク占有中の-1/EAGAIN、I/Oなし、貸与全域と所有者の保存、解放後に同じゲストで513 B再送を確認。	同一タスクのraw fd_writeも維持。実IPC・物理配送は範囲外。
+INT-126	文書整理済 紐付け済	wasi_libc:91 + handoffs:1365	両構成で32 B要求に4 B読込み、末尾60 Bを保存。無効fdは-1/EBADFで64 B保存。	標準入力のエコーは別経路。仮想ファイルでのIO・NOSYS注入は含めない。
 INT-50	紐付け済	yield_history:73 tier2_runtime:1594 branch:184	通常・RPNで閾値4の24境界を照合。各タスクの返却イベント、PC、locals、スタック、READY順、共有RAMと最終値100・50500が一致。	1つのCOOSと2つのvSoCを使用。DirectSwitchや同一ExecEnvの逐次実行は対象外。
 INT-51	文書整理済 テスト	tier2_runtime:1594 yield_history:73	生産後に別所有者が値1を読み、旧所有者の書込みを拒否。別試験で2個のvSoCを交互に実行し、100、50500と全RAMを照合。	【単独追加不要】共有データはINT-50の交互実行を参照。同一ExecEnvでの逐次実行は未確認。
 INT-81	紐付け済	ipc_select:98 tier1_interface:12	キャッシュ済み宛先への無権限送信と9組の送信をそれぞれ拒否し、両方でSHM所有者を保持。	IPCR-05/06/15とIpcRouterのサイズ超過試験の両方が必要。

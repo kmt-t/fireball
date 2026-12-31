@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { caseIds, extraTitles, evidenceRows, evidenceTitle } from "./requirement-links.mjs";
 const cwd=fileURLToPath(new URL(".",import.meta.url));
@@ -32,12 +32,30 @@ export default async function* report(source) {
     }
   }
 }
+// The libc cases are mandatory evidence here, even when the plain TS suite skips SDK workloads.
+function wasiEnvironment() {
+  if (process.env.WASI_SDK_PATH || process.env.WASI_SYSROOT) return process.env;
+  const clang = process.env.WASI_CC || process.env.PATH?.split(delimiter).filter(Boolean)
+    .map(bin => join(bin,"clang")).find(cc =>
+      spawnSync(cc,["--print-targets"],{encoding:"utf8"}).stdout?.includes("wasm32"));
+  assert(clang,"Set WASI_SDK_PATH or provide a wasm32-capable WASI_CC");
+  const tool = name => execFileSync(clang,["-print-prog-name="+name],{encoding:"utf8"}).trim();
+  const build = resolve(cwd,"../../outputs/lean-review/wasi");
+  execFileSync("cmake",["-S",resolve(cwd,"../../third_party/wasi-libc"),"-B",build,"-G","Ninja",
+    "-DCMAKE_C_COMPILER="+clang,"-DCMAKE_AR="+tool("llvm-ar"),"-DCMAKE_RANLIB="+tool("llvm-ranlib"),
+    "-DBUILD_SHARED=OFF","-DSETJMP=OFF"],{stdio:"inherit"});
+  // Static libc needs no compiler-rt download. Do not build the shared or test targets.
+  execFileSync("cmake",["--build",build,"--target","sysroot-c-static","--parallel","4"],{stdio:"inherit"});
+  return {...process.env,WASI_CC:clang,WASI_SYSROOT:join(build,"sysroot")};
+}
+
 if (process.argv[1]===fileURLToPath(import.meta.url)) {
+  const env=wasiEnvironment();
   rmSync(out,{force:true});
   const reportFile=out+".jsonl";
   execFileSync(process.execPath,["--test","--test-isolation=none",
     "--test-reporter-destination="+reportFile,"--test-reporter="+fileURLToPath(import.meta.url),"--test-name-pattern="+prefixes.join("|"),...files],
-    {cwd:resolve(dir,".."),stdio:"inherit"});
+    {cwd:resolve(dir,".."),stdio:"inherit",env});
   const text=readFileSync(reportFile,"utf8");
   rmSync(reportFile);
   assert(text.trim());

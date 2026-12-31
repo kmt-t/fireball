@@ -88,8 +88,8 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
 | `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python と現行 TS の観測範囲はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
-| `BufferedLogging` | `runtime_logging.md` | リングバッファから構成で選んだ出力先へ配送する | `TEST-INT-82`, `TEST-LOG-06` | 一部。手動 flush と idle 経由の printk 到達を区別する。物理出力は構成別に確認する |
-| `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。SDK/libc guestの3要素writev、空要素、HAL分割、占有拒否、実IPC経路を追加検査する。製品ゲストadapterと多要素fd_readは未検証 |
+| `BufferedLogging` | `runtime_logging.md` | リングバッファから構成で選んだ出力先へ配送する | `TEST-INT-82`, `TEST-LOG-06` | 一部。手動 flush と idle 経由の printk 到達を区別する。物理出力は構成別に、既知の辞書と引数から求めた UTF-8 列を idle 後に選択ポートの受信端で順序・件数まで照合する |
+| `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。TS は libc の 3 要素 writev、空要素、別タスク占有と再試行を確認。HAL 分割境界と実 IPC 経路は未確認。製品ゲストadapterと多要素fd_readは未検証 |
 | `Syscall_ProcExit` | `runtime_syscall.md` | ゲスト終了と終了コード伝播 | `TEST-INT-11` | 観測あり。halted=Trueとexit_code=42を検査する。複数ゲストの終了隔離は検査しない |
 | `ThreeStageRouting` | `ipc_router.md` | URI検索、RBAC判定、CSP所有権移譲 | `TEST-INT-80`, `TEST-INT-81` | 観測あり。成功時のメッセージと所有権、URI/RBAC拒否を検査する |
 | `PreflightRejection` | `ipc_router.md` | RBAC拒否・サイズ超過で送信側所有権を維持する | `TEST-INT-81` | 観測あり。拒否ステータスとSENDER_OWNSを検査する |
@@ -468,8 +468,10 @@ SDKゲストはWASMバイナリワークロードとして実行する。
 
 旧 SDK 試験の入力と判定は Git 版 `4a6b42f4` の `test_sdk_busy_mapping_preserves_owner_and_recovers_after_owner_unmaps` と `test_sdk_read_observes_backend_bytes_and_preserves_unwritten_tail` で確認できる。次の両ケースを `preview1` と `fireball-fixture` のそれぞれで実行する構成だった。この版は試験内容の参照先であり、上記 52 件の実行版は未特定である。
 
-- **TEST-INT-124**　旧試験は別タスクがスロット 0 を保持中に 513 B の writev を発行し、libc の -1 と EAGAIN、入出力なし、全スロットと所有者の保存、解放後の再送成功を照合した。TS の [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) の `TEST-SYS-80/TEST-SYS-92` と [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `WASI stderr` は同一タスクの占有時に fd_write が WASI の AGAIN（6）を返すことを確認する。前者は RAM と出力の保存も確認する。別タスクとの競合、libc 変換、解放後の同一ゲストでの再試行は現行経路で未確認である。
-- **TEST-INT-126**　旧試験は fd 3 から 32 B を要求し、成功時は読込長と内容、失敗時は BADF・IO・NOSYS ごとの -1 と errno を照合した。64 B の観測領域で未書込み部分は 0xA5 のままとし、バックエンド呼出しとスロットの保存・解放も確認した。TS の [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) の `COOS runGuest: WASI stdin` は標準入力 2 B のエコーとマップ解除を検査する。libc 経由の短い読込み、末尾保存、失敗変換はこのエコーでは判定できない。
+現行 TS では [wasi_io.c](experiments/tssim/tests/sdk/wasi_io.c) を実際の wasi-libc とリンクする。両試験とも Preview1 の fd_read・fd_write だけを import する構成と、リンク時にこの 2 操作を fireball_call に接続する構成を実行し、最終 import も照合する。対象は TS のホストアダプタまでで、製品の IPC・物理 HAL 経路や旧環境の試験件数に加算しない。
+
+- **TEST-INT-124**　[wasi_libc.test.ts](experiments/tssim/tests/wasi_libc.test.ts) の `TEST-INT-124` は別タスクが唯一の 256 B スロットを保持中に、空要素を含む 513 B の writev を発行する。-1 と EAGAIN、streamWrite 呼出し 0 回、出力なし、入力と貸与全域の保存、非所有者による解除の拒否を確認する。所有者が解放した後、同じゲストで再試行し、返却長、全出力とマップ解除を確認する。同一タスクによる raw fd_write の検査も維持する。
+- **TEST-INT-126**　[wasi_libc.test.ts](experiments/tssim/tests/wasi_libc.test.ts) の `TEST-INT-126` は fd 3 の仮想ファイルから 32 B を要求する。読込長 4、NUL と 0xFF を含む内容、64 B の観測領域で未書込みの 60 B が 0xA5 のままであることを確認する。未貸与の fd 4 では -1 と EBADF、全域の保存を確認する。どちらも HAL バッファを借りない。旧試験の IO・NOSYS 注入は含めない。
 
 コンポーネント数と成功ファイル数から要求カバレッジ率を算出しない。受入の判断は要求に対応するassert、境界状態、観測値、および独立した期待結果に基づく。
 

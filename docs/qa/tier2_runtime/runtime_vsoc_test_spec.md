@@ -319,6 +319,11 @@ TEST-VSOC-50 は [config_observability_virq.test.ts](experiments/tssim/tests/con
 
 [`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は yield 時のキュー順と WASI 出力、ロード失敗時の非公開を、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は idle 境界の出力を検査する。以下の旧環境の件数・生成範囲は現行 TS や C++ の実績には含めない。
 
+[vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) の transferVdma は両端点を検査して同期コピーの完了後に復帰する。書込みコールバックの未完了は内部契約違反であり、保留やデバイスの失敗応答に変換しない。[dma_boundaries.test.ts](experiments/tssim/tests/dma_boundaries.test.ts) の同期成功と事前拒否は次の条件を満たす証拠に含めない。
+
+- TEST-VSOC-62・73 は転送を保留でき、完了通知を COOS に結線した対象で確認する。投函直後、境界配送後、CPU 可視化後を区別する。一般の割込み配送だけでは転送への対応を判定できない。
+- TEST-VSOC-63 は開始後失敗を定義する対象で確認する。開始前の拒否と分け、部分更新の有無によらず成功へ進まないことを両入口で照合する。
+
 TEST-VSOC-64 と TEST-VSOC-72 は [dma_reference.ts](experiments/tssim/tests/dma_reference.ts) で試験入力から期待状態を更新する。両端が有効な場合だけ転送前のコピーを使って更新し、実装の PTE や転送結果から期待値を作らない。
 
 - TEST-VSOC-64 は `memory.copy` と `vdma_start` で元と先を入れ替える。線形 RAM と PASSTHROUGH は実容量、DYNAMIC と SHM は最終ページの余白のゼロ読出し・書込み破棄を考慮する。隣接ページが有効でもページをまたぐ要求は拒否する。失敗時は trap または errno、転送本体の実行回数 0、全領域と PTE の保存、再転送を検査する。ゼロ長は前者のみで検査する。

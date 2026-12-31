@@ -95,7 +95,7 @@ HAL_Interface	VMMIO-29	適合維持	DYNAMIC のアクセスごとの認可	仕�
 HAL_Interface	SYS-80 SYS-81	適合維持	WASI 入出力の借り手確定	要求	2タスクで fd_read と fd_write の方向と解除時の所有者を照合。SYS-83 は時計のみ	-
 HAL_Interface	INT-100	適合維持	GPIO の出力制御と入力エッジ購読	仕様	GPIO 操作表の SET_PIN と SUBSCRIBE_EDGE を別々に照合する。実ドライバでの反転と通知は未確認	-
 Fast_Path_GPIO	HAL-05	適合維持	直接ストアによる通常経路の省略	要求	模擬レジスタ1更新と host・IPC 各0回。通常 MMIO を対照	-
-Fast_Path_GPIO	HAL-05	追加候補	実機の遅延差	要求	同一機器で通常経路と比較。模擬器の回数から時間は求めない	-
+Fast_Path_GPIO	HAL-05	計測	実機の遅延差	要求	同一機器で通常経路と比較。模擬器の回数から時間は求めない	-
 PhysicalPassthrough	VMMIO-25	接地維持	許可操作は1回、拒否は0回	独立	実体の7→5→0と副作用の列。登録レジスタに限定	-
 PhysicalPassthrough	VMMIO-25	接地維持	非ゼロ変位での物理アクセス	独立	実体の基点4と変位8から期待位置12を決定。RAM とレジスタの全内容、操作列、TLB miss と hit を照合	-
 PhysicalPassthrough	VMMIO-33	適合維持	貸与取消し後のアクセス遮断	仕様	両ページの失効と実体保存	-
@@ -111,8 +111,8 @@ WASI_Implementation	SYS-85	適合維持	乱数の書込範囲	仕様	両入口�
 WASI_Implementation	INT-103	適合維持	ホスト貸与ファイルの位置と権限	要求	seek と読書きと close。最小構成の VFS を必須化しない	-
 WASI_Implementation	INT-105	適合維持	時刻源の固定と RTC 不在	仕様	登録時の束縛。乱数出力は SYS-85 で判定	-
 WASI_Implementation	INT-106	適合維持	起動情報の寿命と容量	要求	曖昧な入力の拒否とゲスト内のサイズ照会を区別	-
-WASI_Implementation	INT-124	追加候補	別所有者の占有中に libc が EAGAIN	仕様	SDK 両構成のみ。I/O 抑止と所有者保持、解放後の再試行	-
-WASI_Implementation	INT-126	追加候補	libc の短い read と失敗変換	仕様	SDK 両構成のみ。末尾保存と無効 fd の errno。注入エラー列を復元しない	-
+WASI_Implementation	INT-124	適合維持	別所有者の占有中に libc が EAGAIN	仕様	Preview1 と fireball_call で I/O 抑止と所有者保持、解放後の再試行を確認	-
+WASI_Implementation	INT-126	適合維持	libc の短い read と失敗変換	仕様	両構成で末尾保存と無効 fd の errno を確認。注入エラー列は対象外	-
 COOS_Transparent	SCHED-04	適合維持	待機と起床の外部観測	要求	getTaskState の blocked_event と ready を照合	-
 COOS_Transparent	SCHED-03	適合維持	状態 API で実行中と再入を観測	要求	getTaskState で実行中 running と yield 直後 ready を照合。外部表示のデモは未確認	-
 Debug_Integrated	PROF-10	適合維持	定義元ごとに関数を識別	要求	同一番号の別モジュールを分離	-
@@ -127,13 +127,13 @@ Debug_Integrated	OBS-12	適合維持	制御返却ごとに一度だけ記録	要
 Debug_Standard_Env	DBG-01 DBG-02	適合維持	停止理由とレジスタの RSP 応答	仕様	注入ストリームで PC とスタックを照合	-
 Debug_Standard_Env	INT-60	接地維持	TCP の停止理由と終了フレーム	独立	ループバックで固定入力に対する ACK、停止理由、終了、検査和をパケット生成器と独立に照合。別実行	-
 Debug_Standard_Env	INT-129	環境確認	標準クライアントとの相互運用	要求	LLDB の関数名からの停止と PC、VSCode・GDB 互換環境の実接続は未確認。TCP 応答だけでは判定しない	-
-RSP_Transport_Selectable	HAL-07	追加候補	選択した物理経路で生バイトを保存	要求	UART と RTT で同じ入出力列を実測。スタブを除く	-
+RSP_Transport_Selectable	HAL-07	環境確認	選択した物理経路で生バイトを保存	要求	UART と RTT で同じ入出力列を実測。スタブを除く	-
 RSP_Transport_Selectable	HAL-08	適合維持	物理層とパーサの責務分離	仕様	ホストの readChunk は不正検査和のフレームもそのまま渡し、プラグインが NAK を返す。UART・RTT はスタブのため製品側は HAL-07 とともに未確認	-
 BufferedLogging	LOG-04	適合維持	満杯時の上書き	仕様	選別後の残存順を検査	-
 BufferedLogging	LOG-06	適合維持	idle からの出力	仕様	通常実行中の非出力と printk 到達を確認	-
 BufferedLogging	LOG-07	適合維持	バッチ中断後の再開	仕様	FIFO の残りと再開点を検査	-
 BufferedLogging	INT-82	共用	安全書式、レベル選別と配送	仕様	書式拒否、選別、idle 配送、復号と短い書込みを別々に確認。物理到達は別	TS/BufferedLogging/INT-82
-BufferedLogging	INT-82	追加候補	選択した実ポートまでの配送	要求	注入した sink の UTF-8 と物理到達を分ける。対象構成の出力と照合	-
+BufferedLogging	INT-82	環境確認	選択した実ポートまでの配送	要求	注入した sink の UTF-8 と物理到達を分ける。対象構成の出力と照合	-
 Resource_Estimation_Model	CFG-24	接地維持	ROM と RAM の上限判定	独立	予算表と既知項の算術で一致、1 B 超過、未計上を分ける。全構成の実測は含めない	-
 ConsolidatedHeap	CFG-01	接地維持	単一プールの分割と端数	独立	17 B と33 Bの整列、残量0と1 B不足を手計算	-
 ConsolidatedHeap	MEM-37	適合維持	断片の分割と合体	仕様	総空量と最大連続領域を区別	-

@@ -94,6 +94,7 @@ for(const [id,item] of comparisons){
 }
 const attached=new Set(), allCases=new Set(), formal=new Set(), docs=new Set();
 const reports={
+  Fast_Path_GPIO:"docs/qa/tier3_platform/platform_driver_test_spec.md",
   Wasm32Only:"docs/qa/wasm_core_mvp_test_results.md",
   LowOverhead:"experiments/tssim/benchmarks/wasm_insn_bench.ts",
   LowOverheadSwitch:"experiments/tssim/benchmarks/direct_context_switch_bench.ts",

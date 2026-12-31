@@ -519,8 +519,8 @@ sequenceDiagram
 | 機能概要 | 事前認可された `Channel` オブジェクト上で要求を送信し、返信または取消しの結果が確定するまで送信側をブロックする。応答は受信側が同じメッセージへ応答コードを設定し、エコーまたは追加KV付きで返す。送信のたびに呼び出し元 TCB ロールと宛先ロールの組を権限表で検証する。 |
 | シグネチャ | `route-message(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>`（C++ 実装は検証済み `channel` をラップした `Channel` を用いてよい） |
 | 引数 | `channel`: 認可済み物理チャネル番号<br>`message`: 型付き KV を格納した送信メッセージ（`ipc-message`） |
-| 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。メッセージのKey-Valueペア数が §3.3 の固定上限を超えている場合は `err-message-too-large`、ロール不一致の場合は `err-permission-denied` を返す。 |
-| エラー時の挙動 | 使用中は `err-busy` を返す。サイズ超過・権限不足・使用中の拒否は Revoke 前に確定し、送信側が所有権を保持する。Revoke 後の相手の未到達は待機を継続する。配送先確定後の受信者終了は GOTCHA-IPC-02 に従う。 |
+| 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。KV ペア数が §3.3 の固定上限を超えている場合、またはシステム全体の共有ブロック枠 `FB_CONF_MAX_SHM_BLOCKS` が枯渇している場合は `err-message-too-large`、ロール不一致の場合は `err-permission-denied` を返す。 |
+| エラー時の挙動 | 使用中は `err-busy` を返す。サイズ超過・共有ブロック枠不足・権限不足・使用中の拒否は Revoke 前に確定し、送信側が所有権を保持する。Revoke 後の相手の未到達は待機を継続する。配送先確定後の受信者終了は GOTCHA-IPC-02 に従う。 |
 
 #### メッセージ応答（reply_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} -->
@@ -529,9 +529,10 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| シグネチャ | `reply-message(message: ipc-message) -> ipc-status`（C++/TS のラッパーは応答コードを設定する利便引数 `response_code` を併用してよい） |
-| 前提条件 | 呼び出し元が `RECEIVER_OWNS` を持ち、`response_code != 0xffffffff` であること |
-| 事後条件 | メッセージは `IN_FLIGHT` を経由して元の `sender_id` の TCBへ戻り、送信側の待機が解除される。同一宛先のチャネル上の新規要求は応答完了後にだけ許可される。 |
+| シグネチャ | `reply-message(message: ipc-message) -> ipc-status`（C++/TS のラッパーは応答コード `response_code` と追加 KV 列を受け取る併用形式をとってよい） |
+| 前提条件 | 呼び出し元が実行中の受信側 TCB であり、`RECEIVER_OWNS` かつ `response_code != 0xffffffff` であること |
+| 戻り値 / エラー | 正常時は成功を返し、送信元の未到達取引へ応答を完了する。実行中タスク不在時は `err-permission-denied`、`response_code == 0xffffffff`・対象取引不一致・KV バッチ不正時は `err-invalid-response`、追加後の KV 件数が上限超なら `err-message-too-large`、貸与世代や返信内 `RESOURCE` 所有権不一致時は `err-invalid-ownership` を返す（`ipc.ts`）。 |
+| 事後条件 | 形式モデル上は `IN_FLIGHT`（`replyFlight`）を経由して元の送信元 TCB へ戻る（COOS/TS の同期ランデブー `replyCommit` では同一協調ステップ内で所有権返還と送信側再開準備を確定する）。同一宛先のチャネル上の新規要求は応答完了後にだけ許可される。 |
 
 #### メッセージ受信（receive_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} {SelectDetach} -->
@@ -547,11 +548,11 @@ IPC ルータは COOS の現在の TCB に結び付いた担当先から静的�
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 担当する実体のチャネルで送信待ちの一件を受け取る。空なら協調スケジューラで待機し、許可された送信者とランデブーする。 |
+| 機能概要 | 担当する実体のチャネル（TS 参照実装では任意引数 `channel` で絞込み可）で送信待ちの一件を受け取る。空なら協調スケジューラで待機登録し、許可された送信者とランデブーする。 |
 | シグネチャ | `receive-message() -> result<ipc-message, ipc-status>` |
-| 引数 | なし（担当実体からチャネルを確定） |
-| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。失敗時は `ipc-status`（担当実体の検査に失敗した場合は `err-permission-denied`） |
-| エラー時の挙動 | `err-permission-denied` はチャネル選択より前段の静的チェックであり、稼働実体との結合を確認できない場合はブロックすら発生しない。 |
+| 引数 | なし（担当実体からチャネルを確定。TS ラッパー `receiveMessage(channel?)` はロール内の対象チャネル指定を許容） |
+| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。事前検査失敗時は `err-permission-denied` を返す。送信待ち不在で TS 非ブロッキング境界が待機登録のみ行って制御を返す場合は `err-not-found` を返す（コルーチン待機経路では相手到着時に再開）。 |
+| エラー時の挙動 | `err-permission-denied` はチャネル選択・待機登録より前段の静的チェックであり、稼働実体との結合を確認できない場合は待機登録もブロックも行わない。 |
 
 ### 5.2 URI/IPCインターフェース
 
@@ -594,13 +595,11 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 
 ### 7.2 検証対象のプロパティ
 
-- **Safety**:
-  - [IpcMessage.lean](experiments/lean4/Fireball/Tier1/Interface/IpcMessage.lean) の `IpcMessage` は割当て実体を生存期間を区別するキーで表し、正常往復でキーと両実行主体を維持する。受理時の認証とキーの一意性を前提とする。実機上のコピー回数はこの証明の対象外。
-  - `reply_returns_same_message` は正常返信に別実体を渡す変異を、二重所有の検査とは独立に検出する。
-  - FORMAL-IPCR-14 は、COOS が記録した取引とタスクの実体を前提に、要求の配送から SHM の Grant、返信、取消しまでの移譲先を検証する。TS では [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) が配送された要求と現在タスクの組を COOS に照合してから一括で Grant する。タスクに渡すメッセージから移譲・取消し操作を分離し、TEST-IPCR-31 で別チャネルへの配送とタスク ID 再利用を照合する。
-  - [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.safe` と `accepted_only_when_idle` は各宛先の未完了取引数を高々 1 件に保つ。`shared_busy` は同一宛先への許可済み送信がロールをまたいで競合することを示す。`select_first` は最初の受理後に任意件数の送信が続いても、次の受信が先行要求を取得することを示す。`busy_preserves` は拒否時に渡された資源状態を保存する。取引の実体識別、協調実行中の確保区間と実際の刻印・写像更新との対応は実装で確認する。
-  - 単一待機者制約（1 チャネルにつき送信待機・受信待機のいずれか高々 1 つ、キュー化されない）
-- **Liveness**: CSPチャネル単独では相手タスク到達の公平性・有界応答時間を保証しないため、本モデルは無条件livenessを主張しない。
+| 検証対象 | モデル・Lean 4 範囲（前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **往復時の実体・所有者維持** | [IpcMessage.lean](experiments/lean4/Fireball/Tier1/Interface/IpcMessage.lean) の `preserve_identity`、`reject_substitute`、`round_trip`、`snapshot_after_reply`、`exclusive`、`in_flight_inaccessible`。キー一意性と受付認証を前提に、正常往復（`caller → requestFlight → handling → replyFlight → returned`）で同一割当てと排他的所有権を保つことを証明（別実体返却の変異検出 `reply_returns_same_message` は [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) CTL で検証） | [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) および [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) で実コピー回数と同期返却を確認 |
+| **チャネル 1 件台帳・競合保護** | [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.safe`、`accepted_only_when_idle`、`shared_busy`、`select_first`、`busy_preserves`、`receive_requires_binding`、`receive_waiting_iff`、`receive_before_reply_faults`、`deliverShm`、`finishShm`。初期台帳 `xs.length ≤ 1` のもとで未完了取引高々 1 件、先着受理・後続競合拒否、未返信再受信障害を証明 | `FORMAL-IPCR-14`、`TEST-IPCR-17`、`TEST-IPCR-18`、`TEST-IPCR-31`（別チャネル配送・タスク ID 再利用・刻印/写像更新）で確認 |
+| **単一待機・CTL 安全性** | [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) の CTL 安全性・変異検査（`double_ownership_freedom_proof`、`single_waiter_no_orphaning`、`reply_returns_same_message`、`select_detaches_receiver`、`busy_preserves_transaction` 等）。CSP チャネル単独では相手タスク到達の公平性・有界応答時間は保証しない（無条件 Liveness 対象外） | [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) の全実行ケースで確認 |
 
 ### 7.3 検証モデル概要
 

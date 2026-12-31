@@ -67,7 +67,7 @@ flowchart TD
 - **起動**: 管理側は必須依存先の稼働を確認してから起動する。ロード成功は起動準備の完了を示す。新しい世代に TCB・ヒープ・必要な権限を確保し、依存先の稼働と初期化完了を確認して、後続 IPC 要求を受けられる時点で初めて稼働を公開する。初期化失敗時は部分確保分も回収する。
 - **障害検出（`{SelfReboot_via_Event}`）**: COOS はタスク終了時に管理側の非公開フックを同期実行する。遅延し得る障害通知は下記の貸与規則で照合する。管理側が対象の受付を閉じ、終了したサービス自身に回収を委ねない。 <!-- definition: {SelfReboot_via_Event} -->
 - **回収**: [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) の取消し・返却規則で取引を解決し、待機登録を解除する。旧権限を失効させ、対象の TCB・ヒープを返却する。回収完了まで新世代へ貸与しない。他サービスの資源を維持し、正常な要求の処理を継続させる。
-- **決定**: 管理側は回収から復帰した時刻に今回の障害に対応する待ち時間を加えて期限を定め、期限以降に通常の起動経路を使う。期限までは COOS の時刻待機を使い、他タスクの実行を妨げない。待機を専用タスクで行う構成では、回収済みのサービス予約枠を使う。待機タスクも終了・回収してから同じ枠で次の実体を起動する。待ち時間列を使い切った場合は当該サービスだけを停止する。再起動時の依存先不足・ロード失敗・初期化失敗も回収後に次の判断へ進める。
+- **決定**: 管理側は回収から復帰した時刻に今回の障害に対応する待ち時間を加えて期限を定め、期限以降に通常の起動経路を使う（待ち時間が `0` のときは待機タスクを作らず即座に次の準備・起動試行へ進む。`prepare` が `panic` を返したときは以後の再試行を打ち切る）。期限までは COOS の時刻待機を使い、他タスクの実行を妨げない。待機を専用タスクで行う構成では、回収済みのサービス予約枠を使う。待機タスクも終了・回収してから同じ枠で次の実体を起動する。待ち時間列を使い切った場合は当該サービスだけを停止する。再起動時の依存先不足・ロード失敗・初期化失敗も回収後に次の判断へ進める。
 - **回数と停止**: 稼働公開から設定期間以上無障害で動作した後の障害は初回として扱う。起動中と待機中は無障害稼働時間に含めない。明示停止時は保留中の再起動を取り消し、必要な回収後に停止する。以後は明示的な起動要求を待つ。
 
 #### 障害通知権限の貸与
@@ -163,7 +163,7 @@ sequenceDiagram
 | シグネチャ | `load_service(std::string_view uri) -> service_load_result_t` |
 | 引数 | `uri`: サービスの識別子を示す `std::string_view` |
 | 戻り値 | `service_load_result_t` (成功時は `SUCCESS`、失敗時は `RETRY`/`RESTART`/`PANIC` のいずれかを示す列挙型) |
-| 期待する結果 | 成功時は `Loaded`。この時点では要求を受け付けない。 |
+| 期待する結果 | 成功時は `Loaded`。この時点では要求を受け付けない。未知の URI 指定時は `PANIC`（TS 参照実装ではシャットダウン要求受理済み時は `restart`、稼働中スロットへの再呼び出しは契約違反として `assert`）。 |
 | 補足 | 戻り値となる `service_load_result_t` は、呼び出し元のリカバリー戦略（META_RecoveryStrategy）の決定に使用される。 |
 
 ##### service_load_result_t の定義
@@ -217,27 +217,19 @@ enum class service_load_result_t : uint32_t {
 - **起動と停止**: 旧権限失効前・初期化完了前の稼働公開、期限前の再起動、停止後の自動起動を禁止する。
 
 ### 7.2 検証モデルと反証可能性
-[`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) は正常な相手がいる単一の障害処理を、即時停止と再起動 1 回の構成で検査する。期限到達後のロード、起動、復帰を区別し、ロード後に起動を取り消す経路も扱う。個別停止では利用側が依存先を使い続ける間も、停止を要求された無関係な空きサービスを回収できることと、新規利用側の起動を拒むことを検査する。通知配送、回収完了、時計と管理側の進行、起動結果の確定を仮定する。これらの実行保証、相手の実スケジュールや多重障害への拡張は別途検証する。`guards=False` では各保護条件を破る遷移で反証する。
 
-[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.covers_attempts` は、各行の生成方法と待ち時間列の適合条件が、初回から列の長さまでの全試行に生成手段があることと同値だと示す。`Service.registry_coverage` はこれを検査済みの全行に適用する。各試行の資源確保と初期化の成功、生成手続き内部での要求保持領域の分離は別途検証する。
-
-[Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean) の `recovery_running_iff` は、再起動を選んだ一試行で回収からの復帰、期限到達、起動からの成功復帰がそろうことと稼働公開の同値性を示す。起動・回収のコールバックからの終了要求は §7.3 の結合試験で検査する。残りの待ち時間列について、要求の破棄、他サービスの保存、期限判定、局所停止と起動完了条件を検証する。
-
-[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.generate_sound` は、起動順の生成成功から元の登録一覧との置換関係、重複の不在、依存先の先行配置を導く。`reject_duplicate`、`reject_missing`、`reject_cycle` は不正な構成の拒否を示す。
-
-`load_unpublished` はロード結果 4 種のいずれでも要求の受理・配送が起きないことを示す。`prepared_running_iff` はロード成功、起動前と復帰時の許可、起動成功がそろうことと公開を結び付ける。`provider_stop_prevents_publication` は、既存の利用側を処理中の依存先でも、停止を要求されていれば新規利用側を公開できないことを示す。
-
-`normal_stop_drained` は稼働中の実体の正常停止条件を、保留要求がなく未完了取引の当事者でもないことに結び付ける。`retire_local` は選択済みの実体にこの停止処理が成功したとき、他の実体と未完了取引の送受信者の状態が保たれることを示す。
-
-`StartOrder.users_before_provider` は、生成した起動順を逆にたどると、依存先の位置に達する前にその全利用側を通ることを示す。`reverse_stop_no_user` と `reverse_stop_agrees` は、全体終了で選んだ対象には未完了の利用側がなく、個別停止の走査を省いても同じ判断になることを示す。`hasUser_iff` は個別停止の走査を必須依存先の宣言に結び付ける。`dependency_survives` と `recovery_keeps_dependency` は未公開の起動・回収中も依存先を保持することを示す。URI と形式モデルの識別子が一対一に対応すること、取引台帳の完全性、管理状態が実際の回収・復帰を反映することは前提である。
-
-障害通知については [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の貸与と失効を `Tier1.FaultNotice` に適用する。旧参照を新たな貸与へ結び直さない前提で、同一番号を任意回再利用した後の旧通知による状態不変と、認可された新規通知の一度限りの受理を示す。実装上の通知元への配線と IPC 取引の保持は結合試験で確認する。
+| 検証対象 | Lean 4 / モデル検査 範囲（前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **障害隔離・回復の CTL 安全性/進行性** | [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py)（`restart_never_replays_failed_request`、`crash_does_not_propagate`、`fault_reaches_ready_or_absent` 等、`guards=False` 反証付き）。正常相手の存在・通知配送・回収完了・時計/管理進行を前提に、即時停止・1 回再起動・依存先維持下の無関係停止・新規利用側拒否を検査 | [system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) で複数回再起動・実スケジュールを確認 |
+| **レジストリ構成・起動順** | [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.covers_attempts`、`Service.registry_coverage`、`Service.generate_sound`、`reject_duplicate`、`reject_missing`、`reject_cycle`、`StartOrder.users_before_provider`。全試行の生成手段被覆、重複/欠落/循環の拒否、依存先先行・逆順停止の一致を証明 | 資源確保・要求領域独立性・実 URI 対応を静的構成テストおよび [service.ts](experiments/tssim/src/tier1_interface/service.ts) で確認 |
+| **起動公開・正常停止・依存保持** | [Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean) の `load_unpublished`、`prepared_running_iff`、`provider_stop_prevents_publication`、`recovery_running_iff`、`normal_stop_drained`、`retire_local`、`hasUser_iff`、`dependency_survives`、`recovery_keeps_dependency`、`reverse_stop_no_user`、`reverse_stop_agrees`。なお Lean の `Service.retire` は `.running` のみ停止（TS `tryStop` は `loaded` / `recovery_wait` / 待機タスクも停止）、`recovery_keeps_dependency` は残余再起動待機列を仮定（`URI` と取引台帳の完全性は前提） | 起動/回収コールバック中の終了要求再走査・非稼働状態停止を [system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) の結合試験で確認 |
+| **障害通知権限の失効・再利用保護** | [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) と [Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean) の `FaultNotice`（`stale_preserves`、`fresh_consumed_once`）。旧参照を再結合しない前提のもと、同一番号再利用後も旧通知を無視し新規通知を 1 度だけ受理することを証明 | 通知元への配線と IPC 取引保持を結合試験で確認 |
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト・ターゲット実機依存の挙動および形式モデルの前提外条件は [system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md) およびターゲット結合試験で確認する。
 
 ## 8. 設計判断と参考実装
 

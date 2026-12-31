@@ -35,7 +35,7 @@
 | **FlatMap** | `ReadOnlyFlatMapStorage<K, V>` | `MutableFlatMapStorage<K, V>` | `ReadOnlyFlatMapView<K, V>` |
 | **RadixBinaryTree** | `ReadOnlyRadixBinaryTreeStorage<V>` | `MutableRadixBinaryTreeStorage<V>` | `ReadOnlyRadixBinaryTreeView<V>` |
 
-Storage は生成時および変更時にキー順を維持する。RadixBinaryTree の Storage は整列済みエントリに加えて Radix Table も更新する。検索・絞り込みは各 View の責務とし、Storage に検索メソッドを追加しない。
+Storage は生成時および変更時にキー順を維持する。RadixBinaryTree の Storage は整列済みエントリに加えて Radix Table も更新する。なお TS 参照実装（`MutableRadixBinaryTreeStorage`）では挿入・検索・削除のすべてを `project(key)` 変換後のキーに対して行うため、可変 Radix では同一射影値へ衝突しない単射な `KeyProjection` を前提とする（不変索引の `ReadOnlyRadixBinaryTreeView` のみ同一ハッシュバケット内の述語走査を許す）。検索・絞り込みは各 View の責務とし、Storage に検索メソッドを追加しない（View 取得は C++ 契約の `view()` に対し、TS 参照実装では不変 Storage が `asView()`・可変 Storage が `view()`、削除は TS が `remove()` を用いる）。
 
 `BitView`、`ReadOnlyBitStorage`、`MutableBitStorage`、`RingBuffer`、`StaticVector` はこの検索コンテナ行列の対象外であり、密な状態表または順序付き逐次コンテナとして独立に定義する。
 
@@ -317,9 +317,9 @@ sequenceDiagram
 | シグネチャ | `slice(first: index, last: index) -> (同じビュー型)` |
 | 引数 | `first`: 開始添字（含む）<br>`last`: 終了添字（含まない） |
 | 戻り値 | 狭められたビュー |
-| 事前条件 | 開始が終了以下であり、両者が現在の区間内にあること（デバッグビルドでアサート） |
+| 事前条件 | 開始が終了以下であり、両者が現在の区間内にあること（境界外指定は契約違反として `assert` で即時遮断） |
 | 補足 | `bit_view` では開始添字にバイト境界の制約を課さない。ビット原点が端数を吸収する |
-| エラー時の挙動 | 区間外指定はプログラミングエラーとして扱い、リリースビルドでは未定義動作を避けるため現在の区間へクランプする |
+| エラー時の挙動 | 区間外指定（`first < self.first`、`first > last`、または `last > self.last`）はプログラミングエラーとして `assert` で即座に拒否し、暗黙のクランプを行わない |
 | 単調縮小不変条件 | **設計理由と不変条件 (`{FlatViewNarrowing}`)**: ビューのスライスおよびナローイングは親ビューの区間（`[self.first, self.last)`）を単調縮小（縮小または同等）させることのみを許可し、親の境界外（`first < self.first` または `last > self.last`）を指定した拡張は例外またはアサーション違反により厳格に遮断される。ビューが親スパンの境界を超えて拡張できると、外部メモリ領域への不正アクセス（バッファオーバーラン）を引き起こすため、ビューの縮小性を静的不変条件として強制する。 {FlatViewNarrowing} |
 
 #### 区間内探索（find）
@@ -395,20 +395,20 @@ sequenceDiagram
 ### 7.1 検証対象の不変条件
 <!-- traceability: {PackedBitView} {FlatViewNarrowing} -->
 
-- **疎ビューの単調縮小性（`{FlatViewNarrowing}`）**: `narrow` と `slice` が親区間を超えて拡張せず、二分探索範囲の整合性を保つこと。
-- **ビット詰め境界の近傍非破壊（`{PackedBitView}`）**: 整列したビューを絞り込んでも各要素は 1 バイトに収まり、`put` が隣接要素を破壊しないこと。
-- **可変ストレージの順序・容量保護**: `mutable_flat_map_storage` の昇順維持、容量超過時の安全拒否、および本番 C++23 実装前の構造不変条件を保証すること。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **ビット詰め境界の近傍非破壊 (`{PackedBitView}`)** | [PackedBitView.lean](experiments/lean4/Fireball/Foundation/PackedBitView.lean) の `slice_valid`、`element_fits`、`disjoint`。`Bits ∈ {1,2,4}`・`origin % Bits = 0`・総ビット範囲内のもと、`slice` の条件保存・1 B 内収容・隣接要素間の非重複を証明 | [system_containers.test.ts](experiments/tssim/tests/system_containers.test.ts) の `TEST-CONT-21` 等でマスク書込み・借用ビュー反映を確認 |
+| **二分探索・Radix 境界・基礎コンテナ** | [Containers.lean](experiments/lean4/Fireball/Tier1/Core/Containers.lean) の `FlatSearch.boundary_exact`（`skip` 単調区間・`last - first < 2^fuel` のもと `≤ fuel` 回比較で境界到達）、`FlatSearch.bucket_insert`（1 件挿入・削除による境界変化）、`BumpArena`（非重複・`reset`）、`RingState`（容量上限・満杯拒否）、`bitSet`（指定ビットのみ書換え）を証明 | `TEST-CONT-01`〜`08`、`TEST-CONT-10`〜`19` で実比較回数・ハッシュバケット衝突・昇順維持を確認 |
+| **疎ビュー単調縮小 (`{FlatViewNarrowing}`)・可変コンテナ (`{FixedCapacityStorage}`)** | `narrow` / `slice` の縮小不変条件および `MutableFlatMapStorage` / `MutableFlatSetStorage` / `MutableRadixBinaryTreeStorage` の部分ビュー失効・昇順管理は Lean 4 モデル対象外 | `TEST-CONT-20`、`TEST-CONT-22`（`assert` 境界検出・部分ビュー失効・容量超過拒否）で直接確認 |
 
 ### 7.2 検証モデルと反証可能性
-`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/Foundation/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みによる隣接ビットの保存は整数表現と照合する。
-
-[Containers.lean](experiments/lean4/Fireball/Tier1/Core/Containers.lean) の `FlatSearch.boundary_exact` は、現在区間で判定が真から偽へ一度だけ切り替わる場合（全真・全偽を含む）、要素数が 2 の k 乗未満なら k 回以内の比較で境界を返すことを示す。下限はキーが検索値未満、上限は検索値以下の範囲を読み飛ばす。`FlatSearch.bucket_insert` は各境界をその基数未満の要素数と定義し、1件の挿入とその逆操作が変える境界を示す。キー順、基数表が渡す範囲、最後の一致比較を含む実際の参照回数は TS 試験で確認する。
+`pyModelChecking` による状態遷移モデルは設定しない（静的型・検索境界が対象）。Lean 4 モデルはビット配置・抽象二分探索ステップ・基本状態遷移を検証し、C++ コンテナ実装前の配列操作・部分ビュー失効・実メモリアクセス回数は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) および参照実装 [containers.ts](experiments/tssim/src/tier1_core/containers.ts) の単体テストで確認する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
+対応するテスト仕様は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) である。テストケース ID と実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト実機依存の挙動およびターゲット向け `constexpr` 展開の確認は [system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) およびターゲット単体テストにより確認する。
 
 ## 8. 設計判断と参考実装
 

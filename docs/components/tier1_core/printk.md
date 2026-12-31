@@ -36,7 +36,7 @@ printkイベントとTier 2ロガーからprintkへ渡す入力には、同じ�
 
 | オフセット | フィールド | 符号化 |
 | :--- | :--- | :--- |
-| `0` | `level` | `u8` |
+| `0` | `level` | `u8`（`0=DEBUG`, `1=INFO`, `2=WARN`, `3=ERROR`, `4=FATAL`） |
 | `1..3` | `event_id` | `u24` little-endian |
 | `4 + 4i .. 7 + 4i` | `arg[i]`（`0 ≤ i < FB_CONF_LOG_MAX_ARGUMENTS`） | `u32` little-endian |
 
@@ -147,9 +147,9 @@ sequenceDiagram
 
 | 操作 | 契約 |
 | :--- | :--- |
-| `write(data)` | 完全な1レコードを復号して物理出力へ書き込む。成功時は入力レコード長、出力拒否時は0を返す。辞書レコードの利用側はこの操作を使う。 |
-| `write_base64(data)` | 任意のバイナリをBase64と末尾LFに変換して同期出力する。戻り値は実際に出力した物理バイト数。 |
-| `write_raw(data)` | ゲスト標準エラーの生バイトを同じ物理出力先へ書き込む。辞書復号や改行追加を行わず、書込バイト数を返す。 |
+| `write(data)` | 完全な1レコードを復号して物理出力へ書き込む。完全出力時は消費した**入力レコード長**、部分書込み・出力拒否時は `0` を返す（参照実装 `printk.ts` の注入先 `PrintkByteSink::writeBytes` は物理出力バイト数を返し、`write` 側が完全一致で入力長へ変換する）。辞書レコードの利用側はこの操作を使う。 |
+| `write_base64(data)` | 任意のバイナリをBase64と末尾LFに変換して同期出力する。戻り値は実際に出力した**物理バイト数**（Tier 3 Platform 実装の `PrintkSink.write_base64` に相当）。 |
+| `write_raw(data)` | ゲスト標準エラーの生バイトを同じ物理出力先へ書き込む。辞書復号や改行追加を行わず、出力した物理バイト数を返す。 |
 | `write_event(level, event, arg0..arg3)` | Tier 1診断イベントを辞書IDに対応する長さで同期出力する。リングバッファやSchedulerを介さない。 |
 
 `write_event` は診断出力の失敗を処理継続条件にしない。出力先が利用できない場合も、元の状態遷移・拒否結果・契約アサーションを維持する。
@@ -181,18 +181,18 @@ URI、IPC、ゲスト公開WITは対象外である。同期バイト出力を�
 
 ### 7.1 検証対象の不変条件
 
-辞書に従うレコード長、未知ID・欠損入力の拒否、復号済み物理出力を直接検証する。
-Base64は既知入力の出力、借用範囲、`FB_CONF_LOG_MAX_RECORD_SIZE` 上限、完全書込み、末尾LFを直接検証する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **ヘッダ符号化・辞書境界・出力分離** | [Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) の `header_roundtrip`、`dictionary_sized_record_boundary`、`slot_contains_record`、`printk_decodes_before_physical_output`、`consumed`。`id < 2^24 ∧ level < 5` の往復、未知 ID や不足長での境界推測禁止、スロット上限内収容、完全出力時のみ入力長返却（それ以外は `0`）を証明 | UTF-8 整形出力、`0x0401` 診断出力、`PrintkByteSink::writeBytes` の部分書込み拒否を `TEST-LOG-14`、`TEST-LOG-17`、`TEST-LOG-18` で確認 |
+| **Base64 符号化と固定作業領域** | 定数領域の静的境界と非依存性（Base64 チャンク変換・`=` パディング・末尾 LF 自体は抽象モデル対象外） | 既知入力の Base64 出力、`FB_CONF_LOG_MAX_RECORD_SIZE` 再利用、部分書込み接頭長返却を `TEST-LOG-17`、`TEST-LOG-18` で確認 |
 
 ### 7.2 検証モデルと反証可能性
 
-契約のみのコンポーネントであり、独立コンセプト層と形式モデルは対象外である。
-この選択は検証因子・成果物マトリクスのprintk行に従う。
-物理出力境界の状態とバイト列は、参照実装に対するテストで確認する。
+[Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) が構造境界と完全書込み返却規則を証明し、実際のバイト符号化、`printf` 数値部分集合のフォーマット、物理出力先の境界状態は [runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md) および参照実装 [printk.ts](experiments/tssim/src/tier1_core/printk.ts) に対するテストで確認する。
 
 ### 7.3 テスト仕様書との連携
 
-[`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md)のTEST-LOG-14, TEST-LOG-17, TEST-LOG-18へ結び付ける。
+[`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md) の `TEST-LOG-14`, `TEST-LOG-17`, `TEST-LOG-18` へ結び付ける。
 出力とイベント辞書の検証は[`runtime_logging_test_spec.md`](docs/qa/tier2_runtime/runtime_logging_test_spec.md)に従う。
 この共有テスト仕様へのリンクは検証証拠であり、Tier 2ロガーへ動作契約を委譲するものではない。
 

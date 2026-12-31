@@ -89,13 +89,13 @@
 
 #### 4.1.3 共有ページマッピング・所有権変更通知フック
 <!-- traceability: {OwnershipTransfer} {META_FaultIsolation} -->
-Tier 1 は、共有メモリ予約の外部マッピング管理者がライフサイクルを監視するための汎用コールバック口 `PageMappingCallbacks` を提供する。`page_idx` は4KB単位の仮想予約スロット番号であり、物理アドレスや物理ページ番号ではない。これは vMMIO、PTE、TLB を契約へ持ち込むものではなく、予約と物理バック領域の対応・所有権状態を通知する依存性逆転用ポートである。
+Tier 1 は、共有メモリ予約の外部マッピング管理者がライフサイクルを監視するための汎用コールバック口 `PageMappingCallbacks` を提供する。第 1 引数は契約記述上の予約単位（`page_idx`、TS 参照実装 `memory.ts` では 1 始まりの管理スロット番号 `slotId = handle & 0xffff`）であり、物理アドレスそのものではない。これは vMMIO、PTE、TLB を契約へ持ち込むものではなく、予約単位と物理バック領域の対応・所有権状態を通知する依存性逆転用ポートである。
 
 | コールバック | シグネチャ | 発火条件 | 契約上の意味 |
 | :--- | :--- | :--- | :--- |
-| `on_map_page` | `(page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、IPC Grant、取消しに伴う返還で有効な所有ビューを作るとき | 外部管理者は先頭予約番号から必要ページ数を対応付け、要求サイズを超える物理アクセスを行わない |
-| `on_owner_changed` | `(page_idx, physical_addr, previous_owner_id, new_owner_id)` | 所有者が変わるとき（IPC Revoke による `IN_FLIGHT` 遷移を含む） | 旧ビューを先に無効化する。所有者変更だけでは再マップしない |
-| `on_unmap_page` | `(page_idx, physical_addr)` | 貸与を終了するとき（回収待ちを含む） | 外部管理者がページのビューを破棄する |
+| `on_map_page` | `(slot_or_page_idx, physical_base_addr, owner_id, mapped_size_bytes)` | 確保、IPC Grant、取消しに伴う返還で有効な所有ビューを作るとき | 外部管理者は先頭位置と `mapped_size_bytes` から必要ページ数を対応付け、要求サイズを超える物理アクセスを行わない |
+| `on_owner_changed` | `(slot_or_page_idx, physical_addr, previous_owner_id, new_owner_id)` | 所有者が変わるとき（IPC Revoke による `IN_FLIGHT` 遷移を含む） | 旧ビューを先に無効化する。所有者変更だけでは再マップしない |
+| `on_unmap_page` | `(slot_or_page_idx, physical_addr)` | 貸与を終了するとき（回収待ちを含む） | 外部管理者が対象予約のビューを破棄する |
 
 `on_owner_changed` はメモリマネージャが所有者台帳を更新した後に一度だけ発火し、登録側は旧マッピングをアンマップする。新しい所有ビューは、所有権確立後の `on_map_page`で登録する。返還時に旧写像を復元できない場合は既存の写像を保持し、IPC に復元失敗を伝える。コールバックの呼び出し側が task-id を引数で自己申告することはない。
 
@@ -138,7 +138,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 機能概要 | COOS がタスクを起動する際に、タスク固有の静的メモリパーティションを貸与する。**汎用ヒープAPIではない**: `{CooperativeMultitasking}`が明示するとおり、サイズ引数を取る動的確保も汎用ポインタの返却も提供せず、コンパイル時に確定した固定長パーティションのみを貸し出す。各タスクへの貸与サイズはタスク種別・搭載予定モジュール規模に応じて `system_config.md` の `FB_CONF_TASK_HEAP_SIZES` ROM配列でスロットごとに個別設定される（呼び出し元がサイズを指定するのではなく、あくまでコンパイル時に確定した値を参照するのみ）。 |
 | シグネチャ | `acquire-task-heap() -> result<partition-slice, memory-error>`<br>(C++マッピング: `fireball::co_mem::acquire_task_heap`) |
 | 引数 | なし。所有者はスケジューラの実行中タスクから決定される |
-| 戻り値 | 成功時は `partition-slice`（`system_memory_contract.wit` `types.partition-slice`。基点アドレス・サイズ・所有タスクを持つ非所有ビュー相当のレコード）。失敗時は `memory-error` |
+| 戻り値 | 成功時は `partition-slice`（`system_memory_contract.wit` `types.partition-slice`。基点アドレス・サイズ・所有タスクを持つ非所有ビュー相当のレコード）。失敗時は `memory-error`（現在タスク未確定・重複貸与・不正スロットは `invalid-owner`、対象 VM スロットが別タスクへ貸与中は `out-of-memory`） |
 | 事前条件 | COOS のタスク起動シーケンス内から呼び出されること |
 | 事後条件 | 返却された `partition-slice` の範囲は他タスクのパーティションと重複しない |
 
@@ -187,7 +187,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 共有メモリの貸与を終了する。再利用可能になる条件は「返却と再利用」（`{ResourceLifecycle}`）に従う。 |
-| シグネチャ | `release(handle: u32) -> result<_, memory-error>` |
+| シグネチャ | `release(handle: u32) -> result<_, memory-error>`（TS 参照実装 `releaseShared` は `shm-handle` 全体を受け取り `loanId` 等と一括照合する） |
 | 引数 | `handle`: 解放するブロックのハンドル値 |
 | 戻り値 | 成功時は空。所有者以外からの呼び出しは `memory-error`（`invalid-owner`） |
 | 補足 | 通常は `shared_block` のデストラクタ（RAII drop）を通じて暗黙に呼び出され、明示呼び出しを必要としない。 |
@@ -233,7 +233,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 | シグネチャ | `acquire-jit-cache() -> result<jit-cache-region, memory-error>`<br>(C++マッピング: `fireball::co_mem::acquire_jit_cache`) |
 | 戻り値 | 成功時は `jit-cache-region`（固定長 `FB_CONF_JIT_CACHE_SIZE`、物理ページ数 `FB_CONF_JIT_CACHE_SIZE / FB_CONF_JIT_CACHE_PAGE_SIZE` の実行可能メモリ領域ハンドル） |
 | 事前条件 | システム起動時に1度のみ呼び出される（動的な複数リージョン確保は想定しない） |
-| 補足 | ARMv8-M の物理配置と保護属性（MPU / W^X 等）は TBD とし、利用側のキャッシュ管理には立ち入らない。 |
+| 補足 | ARMv8-M の物理配置と保護属性（MPU / W^X 等）は TBD とし、利用側のキャッシュ管理には立ち入らない（TS 参照実装では試験用に `releaseJitCache()` を備える）。 |
 
 ## 6. 制約達成の方策
 
@@ -259,13 +259,14 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Foundation/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。FORMAL-MEM-03 は旧ビューの切離しを扱う。FORMAL-MEM-09 では、現在の所有ビューと参照の同一性を照合して旧ビューを切離し済みとして扱う。発行のたびに異なる参照を使うことは実装側の前提である。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **IPC 移譲・取消しの単一所有** (`FORMAL-MEM-01`, `02`) | [Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean) の `transferShm_exclusive`、`transferShm_denied_preserves`、`cancelLoan_effect`、`invalid_suffix_rejects_batch`。有効な送信者・割当て同一性を前提に、単一所有維持・拒否時保全・バッチ末尾拒否を証明 | `TEST-MEM-10c`、`TEST-MEM-33` 等で終了順序と写像復元を確認 |
+| **再貸与・旧ビュー失効・実行主体一致** (`FORMAL-MEM-03`, `09`, `10`) | [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) と [Access.lean](experiments/lean4/Fireball/Foundation/Access.lean) の `indistinguishable`、`close_all`、`old_view_closed`、`new_view_authorized`、`claim_*`、`stale_*`、`consume_*`、`round_trip_invalidates_origin`、`authenticated`。スケジューラが実行主体を認証し発行毎に異なる参照を付与する前提で、旧ビュー拒否と権限一致を証明 | `TEST-MEM-43`（TS 配線・所有者照合）および `FORMAL-IPCR-14` で全経路の網羅を確認 |
+| **物理プール分割・ページ境界・Offset** (`FORMAL-MEM-04`〜`08`) | [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `covers`、`disjoint`、`invariant`、`checked`、`returned`、`allocated_pages`、`shm_access_inside`、`live_whole`、`transfer_whole`、`release_whole`、`Offset.*`、`Sync.*`（同期回収）。`Offset.*` はサイズ区分 `upper size ≤ lower hole` と抽象選択 `tryBin` を検証（2 段ビットマップ索引自体はモデル外、証明内の参照数は論理表現であり製品に参照カウンタを要求しない） | `OffsetAllocator` ビットマップ探索、実バイト境界・PTE・回収待ち・同期即時回収を `TEST-MEM-39`〜`42` および [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) で確認 |
+| **新規貸与の時間的隔離** (`{MemoryIsolation}`) | [MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) の `fresh_isolated`、`write_visible`。未書込みバイトの非依存性と書込み可視性を証明 | `TEST-MEM-35` 等でタスクヘープ／SHM の再貸与経路を確認 |
 
-FORMAL-MEM-10 は §4.1.1 の実行主体と所有者の一致を検証する。現在タスクの取得はスケジューラを信頼し、TS の配線を TEST-MEM-43 で照合する。IPC の移譲先の選定と取消しは [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) の FORMAL-IPCR-14 で検証する。
-
-実装側は、作用し得る参照を取得時から終了時まで漏れなく把握し、対応する終了を一度だけ処理すること、返却と新規参照の取得の順序を確定することを示す。モデルの参照数は証明用であり、製品に参照カウンタを要求しない。
-
-共有ブロックの二重所有禁止・抽象総予算超過禁止・移譲および取消しの各結果と所有者台帳の整合性は、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。具体的な境界検査は、[`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) および対象構成の静的検査で確認する。
+共有ブロックの二重所有禁止・抽象総予算超過禁止・移譲と取消しの整合は上表の Lean 4 モデルで検証し、具体的な境界検査、`OffsetAllocator` の 2 段ビットマップ操作、および物理ターゲット検査は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) と対象構成の静的検査で確認する。
 
 ## 8. 設計判断と参考実装
 

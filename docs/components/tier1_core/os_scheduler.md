@@ -87,10 +87,14 @@ flowchart TD
 - **割り込み処理**: HALからの原因付き`interrupt-event`通知（`notify_interrupt(event)`）を受信し、固定長FIFOから回収する。`vector_id`に対応するvSoCランタイム待機タスクへイベント本体を引き渡したうえで、そのタスクをREADYキュー末尾に追加する。COOSはvIRQ階層の評価やゲスト関数呼出しを行わない。
 - **割り込み時の協調再スケジュール (`ADR-SCHED-02`)**:
     - ISRは`interrupt-event`を固定長ロックフリーFIFOへ投入し、要求が保留されていない場合だけ`reschedule_generation`を一世代進める（`{TaskPollInterruptEvent}`）。 <!-- definition: {TaskPollInterruptEvent} --> ISRはタスク状態、READYキュー、および`round_target_mask`を変更しない。FIFO操作はmutexやスピンロックを取得しない。
-    - FIFO は COOS が 1 本だけ持つ。先頭のゲスト向け保留件数を境に、後半を未分類分とする。協調境界ではその時点の未分類分を受付順に走査し、`vector_id` の待機タスクがあれば空の TCB スロットに 1 件を格納し、タスクを READY キュー末尾へ移す。取得までの管理責任と破棄の計数は [os_coos.md](docs/components/tier1_core/os_coos.md) の割り込みウェイクアップ規則に従う。待機タスクがなく公開済みのゲスト受取先があれば、そのイベントを同じ FIFO に残す。どちらもなければ破棄して計数する。振り分け後に RUNNING と READY の対象を確定する。
-    - 保留分は後から登録された待機タスクに渡さない。ゲストが停止していても後続の受付済みタスク宛て通知を処理する。満杯時には宛先を問わず新着を拒否し、タスク専用の予約枠は設けない。消費側は残すレコードの相対順を保ち、占有区間内で詰め直してから読み出し位置を進める。ISR の書込み位置を変更しない。
-    - ゲストの受取先には安全点で先頭から 1 件ずつ渡す。受領不能の間は保留し、その件数だけで新しい世代を開始しない。OS 終了時は [os_coos.md](docs/components/tier1_core/os_coos.md) の全体終了手順に従い、開始済み ISR の最終投函まで含めて残件を回収する。
-    - 入口モジュールの切替確定時とゲストの破棄時も、割り込みの振り分け境界とする。旧受取先のまま、その境界までに受け付けた未分類分を通常と同じ手順で処理する。TCB に 1 件格納した時点でその待機登録を消費する。振り分け中にタスク本体を実行しないため、同じ登録で 2 件目を受け取ることはない。既存の保留分を含む旧受取先向けの残件を破棄して計数した後に受取先を切り替える。入口切替やゲスト置換の受理前に失敗した場合はこの処理を行わず、待機登録・イベント・順序を維持する。
+  - **FIFO の一括振り分けと保留管理**
+    - FIFO は COOS が 1 本だけ持ち、先頭のゲスト向け保留件数（`guestPrefix`）を境に後半を未分類分とする。
+    - 協調境界ではその時点の未分類分を受付順に走査し、`vector_id` の待機タスクがあれば空の TCB スロットに 1 件を格納してタスクを READY キュー末尾へ移す。待機タスクがなく公開済みゲスト受取先があれば FIFO に残し、どちらもなければ破棄して計数する。
+    - 既分類の保留分は後から登録されたタスク待機に渡さない。満杯時は宛先を問わず新着を拒否し、消費側のみが占有区間を詰め直して ISR 書込み位置を変更しない。
+  - **受取先への配送と切替・終了境界**
+    - ゲスト受取先へは安全点でのみ先頭から 1 件ずつ渡し、受領不能時は保留したままその件数だけで新世代を開始しない。
+    - 入口モジュール切替確定時とゲスト破棄時は旧受取先のまま未分類分を振り分け（1 待機登録につき最大 1 件）、旧受取先向けの保留残件を破棄・計数した後に受取先を切り替える。受理前の失敗時は待機登録・イベント・順序を保持する。
+    - OS 終了時は [os_coos.md](docs/components/tier1_core/os_coos.md) の全体終了手順に従い、開始済み ISR の最終投函まで含めて残件を回収する。
     - タスクがディスパッチまたは許可された直接ハンドオフで実行を開始したとき、`task_context.last_seen_generation`が現在世代と異なる場合は現在世代へ更新し、直ちに協調的な`YIELD`へ遷移する。タスクごとの更新は一世代につき一回だけ行う。
     - `round_target_mask`に含まれる全タスクが現在世代を観測した時点で一巡を完了する。完了時に新しい割り込み要求が保留されている場合は、要求を消去せず次の世代の一巡へ移行する。要求を解除する場合は、対象世代と現在世代が一致し、かつFIFOの未分類分が空であることを原子的に確認する。
     - BLOCKEDまたは終了したタスクは現在の対象から除外し、新規生成タスクは次の世代から対象とする。タスクが協調境界へ到達しない場合、この機構だけでは強制プリエンプションを行わない。
@@ -154,10 +158,10 @@ stateDiagram-v2
     Running --> CSPWait: "recv() no data / push receiver to wait"
     Running --> TimerWait: "wait_until(deadline_ns) / store deadline in TCB"
     Running --> EventWait: "wait_event(id) / push to event queue"
-    Running --> InterruptWait: "interrupt occurs / ISR posts INT event"
+    Running --> InterruptWait: "wait_interrupt(vector) / register IRQ waiter"
 
     CSPWait --> Running: **CSP Handoff** [opposite ready]
-    CSPWait --> Ready: [opposite not ready] / wake partner
+    CSPWait --> Ready: "[handoff_limit_reached / peer_matched]"
     TimerWait --> Ready: "deadline reached / enqueue at tail"
     TimerWait --> [*]: "task_killed / clear deadline and recache"
     EventWait --> Ready: event dispatch / dequeue from wait
@@ -177,13 +181,14 @@ stateDiagram-v2
 | RUNNING → CSPWait | send(ch) | 受信側未待機 | 送信側としてチャネルスロットに登録しサスペンド、実行権をスケジューラに戻す | CSPWait |
 | RUNNING → CSPWait | recv(ch) | 送信側未待機 | 受信側としてチャネルスロットに登録しサスペンド、実行権をスケジューラに戻す | CSPWait |
 | CSPWait → RUNNING | **CSP Handoff** | 相手タスク待機中 (Rendezvous成立) | **対称遷移スイッチ: `await_suspend` から `opposite_task.coroutine_handle` 返却（スケジューラ迂回 $O(1)$ スイッチ）** `{CSP_Handoff}` | RUNNING |
-| CSPWait → READY | [opposite not ready] | 相手タスク未待機 (Rendezvous不成立) | 相手タスクを起床させREADYキュー末尾へ投入、自身もREADYキューへ復帰 | READY |
+| CSPWait → READY | `[handoff_limit_reached / peer_matched]` | チャネル待機中に相手が到着し、ハンドオフ上限等で対称遷移しない場合 | 待機解除されたタスクを READY キューへ投入（直接起床せずスケジューラ経由で復帰） | READY |
 | RUNNING → EventWait | wait_event(id) | (常に可) | イベントID登録、スケジューラに制御戻す | EventWait |
 | EventWait → READY | event dispatch | イベント受信 | イベントループがタスクをREADYへ遷移 | READY |
 | RUNNING → TimerWait | wait_until(deadline_ns) | 期限が単調時計の現在値より未来 | TCBに期限を記録し、現在の協調世代対象から外してスケジューラへ戻す | TimerWait |
 | TimerWait → READY | 期限確認 | 単調時計がTCBの期限以上 | 期限待ちタスクをREADYキュー末尾へ挿入する | READY |
-| RUNNING → InterruptWait | [ISR発生] | 割り込みハードウェア | ISRが INT イベントをキューに投入 | InterruptWait |
-| InterruptWait → READY | event dispatch | INT イベント処理 | イベントループが対象タスクをREADYへ遷移 | READY |
+| TimerWait → [*] | task_killed | 非実行中の時刻待機タスクを終了 | 期限登録を解除し、残存タスクの最小期限を再計算して TCB を解放する（`GOTCHA-SCHED-03`） | [*] |
+| RUNNING → InterruptWait | `wait_interrupt(vector)` | 指定ベクタに他タスク未待機（未到着時） | タスクを割込み待機登録してスケジューラへ制御を戻す | InterruptWait |
+| InterruptWait → READY | ISR 投函後の協調境界振り分け | FIFO 上の `vector` と待機タスクが一致 | INT イベントを TCB へ格納してタスクを READY キュー末尾へ遷移（ISR 自体は状態変更しない） | READY |
 | RUNNING → [*] | exit() / error | (常に可) | TCBスロットの返却（再利用化）、静的メモリパーティション回収 | [*] |
 
 **注記:**
@@ -220,7 +225,7 @@ stateDiagram-v2
 | 引数 | - `name`: タスク名称。生存期間がプログラム起動から終了まで静的に保証されたヌル終端文字列（`const char*`）。動的ヒープ確保を避けるため、内部でのコピーは行わず、ポインタ参照のみを保持する。<br>- `entry`: WASMエントリポイントとなる関数ポインタ型 `wasm_entry_t`（C++での型エイリアス定義は `using wasm_entry_t = void(*)(void*);`。コルーチン生成時に初期コルーチンフレームの起動先として紐付けられる）。 | 引数定義 |
 | 戻り値 | 成功時は静的に割り当てられた `task-id`（C++ `os_task_id_t`）を返し、失敗時は `coos_system_contract.wit` の `scheduler-error`（`task-capacity-exceeded` = TCB プール満杯・タスク上限到達、`duplicate-task` = ID 重複、`task-not-found` = 未存在）を返す。動的ヒープ確保は一切行われず、静的メモリ内の固定長配列（`std::array<TCB, FB_CONF_MAX_TASKS>`）から空きスロットが割り当てられる。 | 結果型 |
 | 事前条件 | スケジューラが初期化済みであること。管理タスク数上限（scheduler_config）に達していないこと。 | 条件 |
-| 事後条件 | 新しいタスクが実行可能キューの末尾に追加される。TCBが満杯の場合は、終了済みタスクの中で最古のスロットを先に返却する。 | 状態変化 |
+| 事後条件 | 空きスロットがあれば新しいタスクが実行可能キューの末尾に追加される。終了済みタスクのスロットは終了時に解放済みであり、TCB プールが満杯のときは `task-capacity-exceeded` を返す（`TEST-SCHED-09`/`10`）。 | 状態変化 |
 | 不変条件 | タスクIDは生存タスク間で一意とする。IDは当該タスクの生存期間内だけ有効とし、終了タスクの登録・待機・所有資源の解放後に再利用を許可する。終了済みIDの使用は契約違反とする。 | 制約 |
 
 ##### タスク生成（spawn_task - ネイティブタスク用）
@@ -265,9 +270,9 @@ stateDiagram-v2
 
 | 項目 | 内容 |
 | :--- | :--- |
-| シグネチャ | `wait_until(deadline_ns: u64) -> void` |
+| シグネチャ | `wait_until(deadline_ns: u64) -> bool` |
 | 事前条件 | 実行中タスクが存在し、`deadline_ns`が単調時計の現在値より未来であること。 |
-| 動作 | 呼出元だけを`BLOCKED_TIMER`へ移し、READYタスクの実行を継続する。READYキューが空の場合だけ次の期限または外部イベント確認間隔までアイドル待機する。 |
+| 動作 | `deadline_ns` が現在時刻以下なら状態を変えず `false` を返す。未来なら呼出元だけを `BLOCKED_TIMER` へ移して `true` を返し、READY タスクの実行を継続する。READY キューが空の場合だけ次の期限または外部イベント確認間隔までアイドル待機する。 |
 | 事後条件 | 期限到達後に呼出元がREADYキュー末尾へ一度だけ追加される。 |
 | 制約 | 協調型待機であり、実時間の応答上限は保証しない。アイドル待機の割り込み確認間隔は`FB_CONF_TIMER_IDLE_POLL_SLICE_NS`以下である。 |
 
@@ -296,10 +301,10 @@ stateDiagram-v2
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 指定したタスクを終了し、リソースを解放する。 |
-| シグネチャ | `terminate(id: task-id) -> void` |
+| シグネチャ | `terminate(id: task-id) -> result<void, scheduler-error>` |
 | 引数 | `id`: 終了対象のタスクID |
-| 事前条件 | `id` が有効なタスクを指していること。 |
-| 事後条件 | タスクに関連するメモリリソース（TCB等）が解放され、全キューから除外される。 |
+| 事前条件 | 現在実行中（`RUNNING`）でないこと。 |
+| 事後条件 | 未登録・終了済み ID には `task-not-found` を返す。有効な待機・READY タスクでは、タスクに関連する資源（TCB、期限キャッシュ等）を解放して全キューから除外し、空きスロットへ返却する。 |
 
 ##### タスク状態可視化（get_task_states）
 | 項目 | 内容 | 型分類 |
@@ -328,7 +333,7 @@ stateDiagram-v2
 ### 7.2 検証モデルと反証可能性
 
 - [Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `Coos.Execution.same_actor` は、実行権の移譲を含まない区間で実行主体が変わらないことを示す。`irq_gap` は割り込み通知だけの区間でタスクの管理状態も保存されることを示す。通知の FIFO への反映と、協調境界での世代観測を区別する。
-- [InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean) の `InterruptFIFO.retire_snapshot` は、有効な FIFO の未分類分を境界で処理すると、保留分と未分類分が空になり、件数保存則とゲスト引渡し数が保たれることを示す。`InterruptFIFO.same_waiter_once` は同じ待機先を持つ 2 件だけの例で、TCB 格納 1 件と破棄 1 件に分かれることを示す。
+- [InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean) の `InterruptFIFO.retire_snapshot` は、**受取先退役境界（`retireReceiver` / `publishInterruptReceiver`）において**有効な FIFO の未分類分を旧受取先のまま処理すると、保留分と未分類分が空になり、件数保存則とゲスト引渡し数が保たれることを示す（通常の協調境界での任意リセットは示さない）。`InterruptFIFO.same_waiter_once` は同じ待機先を持つ 2 件だけの例で、TCB 格納 1 件と破棄 1 件に分かれることを示す。
 
 スケジューラと通信の並行・活性領域では、[coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで §7.1 の CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床、起床の欠落、別の READY タスクの飢餓等）で各性質の違反状態への到達を確認する。
 
@@ -336,7 +341,7 @@ stateDiagram-v2
 対応するテスト仕様は[os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト・ターゲット実機に依存する物理 TCB 配置や割込み待ち時間、および形式モデルの前提外（ID 再利用や所有資源解放）は [os_scheduler_test_spec.md](docs/qa/tier1_core/os_scheduler_test_spec.md) およびターゲット試験で確認する。
 
 タスクIDはタスクの生存期間内だけ有効とし、終了登録、待機登録、および所有資源を解放した後に再利用できる。終了済みIDの使用は契約違反である。形式モデルが扱う固定タスクの遷移から、ID再利用や終了時の所有資源解放を推定しない。
 

@@ -58,7 +58,7 @@ TCB は上限を $C$、デバッガを含む基盤タスク数を $B$、サー�
 
 1. プロファイルは初期値と適用予算を選ぶ。3 構成とも単一ゲスト、JIT 有効、昇格閾値 2、後方辺閾値 64 を初期値とする。PC Max はホスト用の大きな入力上限を持ち、最大値の全資源を同時に消費できることまでは保証しない。
 2. モードと上書き値を反映した構成に共通の容量検査を適用する。JIT 有効時は共通コード、各面容量、面あたりの記述枠、生成操作数、出力容量を正とする。総量は共通コードと 3 面の合計に一致し、4 KiB と設定ページサイズの両方で割り切れること。内部区画にはこの倍数制約を課さない。常駐枠数 S と閾値 T から参照状態数 S + T + 2、出口別の逆引きキー数 2S を求める。計算途中の桁あふれを許さない。
-3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` が共通検査、`loadSystemConfig` と `createSystem` が実行可否まで検査する。3 構成とも TS の JIT で実行できる。Interpreter 単独での起動には JIT 寸法を要求しない。
+3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` がプロファイル予算の妥当性検証（`validateProfileConfig`）を行い、`loadSystemConfig` と `createSystem` がシステム全体の実行可否検査（`validateSystemConfig` 等）まで担当する。3 構成とも TS の JIT で実行できる。Interpreter 単独での起動には JIT 寸法を要求しない。
 4. JIT の可変幅フィールドは必要な状態数 n に対し、構成時に最小の幅 `w(n)` を選ぶ。1〜256 は 1 B、257〜65,536 は 2 B、それ以外は構成拒否とする。最大値 m を含む件数は 0 も表現するので n = m + 1 とする。各フィールドの幅は独立に選ぶ。実行中の幅判定は不要。
 
 最小構成の非 JIT ランタイム単体は [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §6.1 の設計目標で評価する。上表の物理 ROM 上限はゲストを含むシステム全体に適用する。
@@ -350,23 +350,16 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 ## 7. 形式検証・テスト仕様との対応
 
-本コンポーネントは静的設定の正本であり、実行時アルゴリズムを持たない。
-独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-[IdBitmap.lean](experiments/lean4/Fireball/Foundation/IdBitmap.lean) は構成容量を引数に、番号の範囲とビット位置、必要語数、探索の網羅性、他の予約の保存、指定番号の重複拒否、タスクの固定枠と動的枠の分離を示す。[HalIds.lean](experiments/lean4/Fireball/Tier1/Core/HalIds.lean) はデバイス登録時の一意性の保存と購読ハンドルの復元、破棄時の世代変更、再発行後に別の購読で待機を完了させない条件を扱う。各管理側との接続を TEST-CFG-16 で確認する。
-
-[LoanIds.lean](experiments/lean4/Fireball/Tier1/Interface/LoanIds.lean) は枯渇時も貸与 ID の付替えが成立することを扱う。構成が有効で予約数が k + 1 未満なら空きがあることを示す。TS の SHM ハンドルについては、符号なし 32 bit の範囲に収まり貸与 ID とブロック枠を復元できることも示す。論理ビット列と実際のワード探索の対応は TEST-CFG-15 で確認する。
-
-[system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 と TEST-CFG-10 で生成結果を照合し、TEST-CFG-11 で異常構成を個別に拒否できることを確認する。
+本コンポーネントは静的設定の正本であり、実行時アルゴリズムを持たない。独立コンセプト層は検証因子・成果物マトリクスの責務判定に従って対象外とする。実行時変更禁止・リソース予算適合性・表現幅検査の具体的な範囲は次のとおり整理する。
 
 ### 7.1 形式検証との対応
 
-[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Tasks` は ID の範囲、単射性、全 ID の被覆と動的枠の容量条件を検証する。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `placement_fits` は ID から TCB のバイト区間を求め、区間の非重複と非 JIT・ゲスト 1 個の RAM 予算を結ぶ。[Kernel.lean](experiments/lean4/Fireball/Budget/Ram/Kernel.lean) の候補配置では、割込み FIFO 16 件、チャネル 32 本で COOS の固定部分は `448 + 80 × C` バイトとなる。16 枠以下かつ追加領域 320 バイト以下で静的 21 KiB、総量 32 KiB に収まる。`stdio_capacity` と `stdio_fits_iff` は標準入出力構成の枠数と RAM 条件を示す。固定部 1,728 B は 16 枠のまま変わらない。4 ドライバのコルーチン保存領域の合計と、残る全枠の保存領域・整列・管理情報を合わせて 320 B 以下とする。全 16 枠を均一に 16 B ずつ予約する場合、残りは 64 B。実機の構造体長、整列、スタック使用量と追加領域の適合は別途確認する。
-
-この仮配分に含まれない VM 専用ヒープを別途確保する場合は、各配置幅の総和を一度だけ加える。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `additional_heaps_fit_iff` は他の配分を固定し、TCB 数と追加ヒープ量が同時に満たすべき上限を導出する。
-
-[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。`physical_round_trip` は、宛先数と同じ長さで重複がなく、全要素が範囲内かつ未予約の割当表について、許可された論理番号から物理番号を引き、元の宛先に戻れることを示す。`Registry.generated` は整列と入力行の保存、`roundtrip` は URI と番号の一意性の下で同一行への逆引き、`authorized` は整列後の宛先ロールに対する認可、`published_exact` と `restart` は許可関係と公開状態に基づく解決と再公開時の番号保存を示す。実際の表の生成、URI の一意性、整列幅と実機の整数幅は対象構成で照合する。
-
-実行時変更禁止および定義済みリソース予算への適合性は、静的設定契約として [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) および Lean 4 の固定容量モデルで検証する（対象構成が TBD の数値予算は確定後に静的検査で確認する）。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **ID ビットマップ・HAL 購読世代** | [IdBitmap.lean](experiments/lean4/Fireball/Foundation/IdBitmap.lean)（範囲・網羅探索・予約分離・重複拒否）と [HalIds.lean](experiments/lean4/Fireball/Tier1/Core/HalIds.lean) の `bind_unique`、`poll_roundtrip`、`drop_invalidates`、`wait_after_reuse`。公開 16bit ハンドルのラップとは独立した `Subscription.instanceId` を保つ前提で、再発行後の誤起床防止を証明 | `TEST-CFG-15`、`TEST-CFG-16` で各管理側との接続を確認 |
+| **貸与 ID・SHM ハンドル** | [LoanIds.lean](experiments/lean4/Fireball/Tier1/Interface/LoanIds.lean)。予約数 `< k + 1` の空き保証と TS 32bit SHM ハンドル（貸与 ID＋ブロック枠）の復元を証明 | `TEST-CFG-15` で論理ビット列とワード探索を確認 |
+| **固定タスク配置・IPC 経路・URI レジストリ** | [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Tasks`、`physical_round_trip`、`Registry.generated`、`roundtrip`、`authorized`、`published_exact`、`restart`。`validChannels`（重複・範囲外・予約枠なしの割当表）と入力 URI の `Nodup` を前提に、論理↔物理チャネル往復、ソート維持、認可、再公開時の番号保存を証明 | `TEST-CFG-09`、`TEST-CFG-10`、`TEST-CFG-11` および対象構成の URI 一意性・整列検証で確認 |
+| **RAM 予算境界** | [Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean)（`placement_fits`、`additional_heaps_fit_iff`）と [Kernel.lean](experiments/lean4/Fireball/Budget/Ram/Kernel.lean)（`stdio_capacity`、`stdio_fits_iff`）。割込み FIFO 16・チャネル 32 で COOS 固定部 `448 + 80 × C` B、16 枠以下・追加領域 320 B 以下（`1,728 B` 固定枠含む）で静的 21 KiB / 総量 32 KiB 収容を証明 | 実機の構造体長・整列・スタック実消費は対象構成のビルド時 `static_assert`・ターゲット計測（[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md)）で確認 |
 
 ## 8. 設計判断と参考実装
 

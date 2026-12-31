@@ -237,7 +237,7 @@ stateDiagram-v2
 - **Uninitialized**: COOS 初期化前
 - **Operational**: 正常稼働の複合状態。
   - **Ready**: 実行可能タスクが存在し、ディスパッチ待ちの状態。
-  - **Running Task**: 1つ以上のタスクが実行中。各タスクは独立メモリプール（`GLOBAL_IndependentHeap`）から論理的に切り出された固定サイズメモリ内に完全に隔離され、実行が保護される。
+  - **Running Task**: 高々 1 つのタスクが実行中（協調型・単一スレッド実行）。各タスクは独立メモリプール（`GLOBAL_IndependentHeap`）から論理的に切り出された固定サイズメモリ内に完全に隔離され、実行が保護される。
   - **Idle**: 全タスクが BLOCKED で、イベント待ちの状態。アイドルフック実行時は追加のメモリ消費は発生しない。
   - **タスク障害**: COOS は稼働を続ける。障害タスクの待機登録を解除し、関係する未完了 IPC を既存の終了手順で取り消してから、当該実体の終了を一度だけ通知する。健全なタスクの実行待ち列を初期化しない。タスク本体から漏れた例外は [printk.md](docs/components/tier1_core/printk.md) の診断イベントにタスク ID を記録する。
 - **Shutdown**: 管理側からの全体停止要求またはカーネルがシステム全体の安全を保証できない場合に遷移する。回復不能なカーネルの `panic` では全タスク停止、クラッシュダンプ出力、フェイルセーフ停止を行う。
@@ -284,7 +284,7 @@ stateDiagram-v2
   - **Wait CSP**: チャネル通信（Send/Recv）の相手タスクが到着するのを待機。
   - **Wait Event**: 非同期イベント（システムコールやIPC応答）の到着を待機。
   - **Wait Interrupt**: 汎用`interrupt-event`（ISRによる`notify_interrupt`）を待機。
-- **Terminated**: タスクが実行対象から外れ、待機登録とコルーチンが破棄された状態。[system_service.md](docs/components/tier1_interface/system_service.md) §4.1 の正常停止では同期送信待ちのサービスを強制終了しない。この状態への `task_killed` は待機解除前に不変条件違反として拒否し、`panic` を適用する。その他の対象では自然終了に加え、`Blocked` または `SUSPENDED_CSP` のタスクを `task_killed` で終了できる。未完了の IPC があるときは [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取消し処理を呼ぶ。終了通知に伴う残存資源の回収が済むまで同じ ID を別タスクに割り当てない。終了時はチャネルの待機登録、割り込み待機登録を解除する。未登録IDまたは終了済みタスクへの要求は `false` を返し、現在実行中など対象条件を満たさない状態はアサーションで拒否する。
+- **Terminated**: タスクが実行対象から外れ、待機登録とコルーチンが破棄された状態。[system_service.md](docs/components/tier1_interface/system_service.md) §4.1 の正常停止では同期送信待ちのサービスを強制終了しない。この状態への `task_killed` は待機解除前に不変条件違反として拒否し、`panic` を適用する。その他の対象では自然終了に加え、`Blocked` または `SUSPENDED_CSP` のタスクを `task_killed` で終了できる。未完了の IPC があるときは [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取消し処理を呼ぶ。終了通知に伴う残存資源の回収が済むまで同じ ID を別タスクに割り当てない。終了時はチャネルの待機登録、割り込み待機登録を解除する。未登録 ID または終了済みタスクへの要求は `scheduler-error::task-not-found`（TS `terminateTask` は `err("task_not_found")`）を返し、現在実行中など対象条件を満たさない状態はアサーションで拒否する。
 
 ## 5. インターフェース定義
 
@@ -351,8 +351,8 @@ class shared_block {
 
 | コンポーネント | C++ API プロトタイプ定義 | 説明 |
 | :--- | :--- | :--- |
-| `scheduler` | `auto spawn(void(*task_entry)(void*), void* arg) -> result<task_id_t, scheduler_error>;`<br>`auto yield() -> void;`<br>`auto exit() -> void;`<br>`auto set_idle_hook(void(*hook)()) -> void;`<br>`auto wake_up_direct(task_id_t task) -> void;`<br>`auto notify_interrupt(interrupt_event event) -> bool;` | タスクの生成・一時譲渡（WIT `yield-task`）・終了およびアイドル時フックの登録（`trigger-idle` で発火）。`wake_up_direct` はCSP Handoffによる即時起床用、`notify_interrupt` はISRコンテキストから固定長FIFOへ汎用原因レコードを投函する用。動的確保は行わず、静的プールからTCBスロットを割り当てる。 |
-| `csp` | `template <typename T = shared_block>`<br>`auto send(channel_id_t chan, T&& val) -> coos::task_coroutine;`<br>`template <typename T = shared_block>`<br>`auto receive(channel_id_t chan) -> coos::task_coroutine_recv<T>;` | チャネル経由の同期メッセージ送受信。右辺値参照（`&&`）による完全なムーブセマンティクス（ゼロコピー所有権移譲、`{IPC_ZeroCopy}` `{OwnershipTransfer}`）を行う。具象型としては `shared_block`や `ipc_message` を渡す。 |
+| `scheduler` | `auto spawn(const char* name, void(*task_entry)(void*)) -> result<task_id_t, scheduler_error>;`<br>`auto spawn_task(task&& t) -> result<task_id_t, scheduler_error>;`<br>`auto terminate(task_id_t task) -> result<void, scheduler_error>;`<br>`auto yield() -> void;`<br>`auto exit() -> void;`<br>`auto set_idle_hook(void(*hook)()) -> void;`<br>`auto notify_interrupt(interrupt_event event) -> bool;` | タスクの生成（`spawn` / `spawn_task`）・終了（`terminate`）・一時譲渡（WIT `yield-task`）・アイドル時フックの登録（`trigger-idle` で発火）、および ISR コンテキストから固定長 FIFO へ汎用原因レコードを投函する `notify_interrupt`。動的確保は行わず、静的プールから TCB スロットを割り当てる（直接起床やハンドオフ制御は内部機構として実装）。 |
+| `csp` | `template <typename T = shared_block>`<br>`auto send(channel_id_t chan, T&& val) -> coos::task_coroutine;`<br>`template <typename T = shared_block>`<br>`auto receive(channel_id_t chan) -> coos::task_coroutine_recv<T>;`<br>`template <typename T = shared_block>`<br>`auto select(std::span<const channel_id_t> chans) -> coos::task_coroutine_recv<T>;` | チャネル経由の同期メッセージ送受信および複数チャネル待機（TS `cspRecv` / `cspSelect` に対応）。右辺値参照（`&&`）による完全なムーブセマンティクス（ゼロコピー所有権移譲、`{IPC_ZeroCopy}` `{OwnershipTransfer}`）を行う。具象型としては `shared_block` や `ipc_message` を渡す。 |
 | `memory` | `auto acquire_task_heap() -> result<partition_slice, memory_error>;`<br>`auto release_task_heap() -> result<void, memory_error>;`<br>`template <class T> auto acquire_slot() -> result<pool_ref<T>, memory_error>;`<br>`template <class T> auto release_slot(pool_ref<T> ref) noexcept -> void;` | COOS がスケジューラの実行中タスクへ貸与する、タスク固有の静的メモリパーティション（タスクヒープ）の貸与・返却。**汎用ヒープ API ではない**: 任意サイズ確保も汎用ポインタも提供せず、コンパイル時に確定した固定長パーティションと型付きプールスロットのみを扱う。`partition_slice` は基点アドレス・サイズ・所有タスクを持つ非所有ビュー相当、`pool_ref<T>` は静的プール内スロットへの型付きハンドルである。 `{GLOBAL_Policy_Memory}` `{META_NoStdVector}` |
 
 ## 6. 制約達成の方策
@@ -379,9 +379,11 @@ COOSは固定容量のタスク・チャネル資源を使い、実行時の動�
 
 COOS チャネルとスケジューラの並行・活性領域は [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) をモデル検査の正本とする。通常モデルと `guards=False` 変異の双方を実行し、各性質が保護条件の無効化で反証されることを確認する。
 
-[Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `same_actor` はタスク切替のない区間で実行主体が変わらないことを示す。`callback_effect` は同期コールバック 1 回で実行主体を保ったまま管理状態にその更新を適用することを示す。`reentrant_stop` は同じタスクのまま終了要求が変わる反例を示す。§4.1 の再入なしの前提を加えると `project_interval` により管理状態の更新と割り込み投函を分けて評価できる。`irq_gap` は投函だけを挟むときの管理状態の不変性を、`irq_valid` は投函後の FIFO の不変条件を示す。
-
-[Coos.lean](experiments/lean4/Fireball/Tier1/Core/Coos.lean) の `Coos.streak_mod` と `Coos.handoff_order` は、初期回数 0 から割り込みや別のスケジューラ復帰を挟まずに通常のランデブーを続ける場合を扱う。上限を L とすると n 回成立後の連続回数は n mod (L + 1) である。次の成立で直接遷移する場合は READY 列を保存し、上限に達していれば先行タスクを先頭に残して相手を末尾に置く。モデル検査は復帰後の進行を扱う。実際の選択順は [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-06、TEST-COOS-07 で照合する。
+| 補完検証（Lean 4） | モデルの範囲（前提・証明済み結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **区間非再入・割込み分離** | [Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `same_actor`、`callback_effect`、`reentrant_stop`、`project_interval`、`irq_gap`、`irq_valid`。タスク切替なし区間・再入なし仮定のもとで管理状態更新と割込み投函の独立性を証明（再入禁止は上位手順で保証） | `TEST-COOS-*`、割込み経路テストで確認 |
+| **障害分離・連続ハンドオフ** | [Coos.lean](experiments/lean4/Fireball/Tier1/Core/Coos.lean) の `fault_removes_task`、`peer_survives_faults`、`streak_mod`、`handoff_order`。IPC 取消し後の障害タスク除去が健全タスクの実行資格を保ち、割込み・通常復帰のない連続ランデブーで上限超過時に相手を READY 末尾へ移すことを証明（スケジューラ全体の公平性は対象外） | [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の `TEST-COOS-06`、`TEST-COOS-07`、`TEST-COOS-17` で確認 |
+| **割込み FIFO 保存則** | [InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean) の `conservation`、`through_acquisition`、`terminate_once`、`acquired_then_terminate`。満杯拒否・未配送破棄・TCB 未取得破棄の累積保存則と重複終了非増加を証明 | [coos.ts](experiments/tssim/src/tier1_core/coos.ts) および `TEST-COOS-*`、`TEST-SCHED-*` で確認 |
 
 ### 7.2 直交表: CSP通信と状態遷移
 <!-- traceability: {CSP_Handoff} {GLOBAL_InterruptWakeup} -->

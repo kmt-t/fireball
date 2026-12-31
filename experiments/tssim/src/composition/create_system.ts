@@ -217,6 +217,7 @@ function createExecutionPlugin(config: SystemConfig, options: CreateSystemOption
 }
 
 interface GuestSlot {
+  stopping: boolean;
   reclaimPlatform?: (id: TaskId) => void;
   readonly index: number;
   executing?: boolean;
@@ -239,6 +240,8 @@ function createRunGuest(
     if (guest.active) return err("duplicate_task");
     const { vsoc, dbg } = current();
     if (vsoc.destroyed) return err("task_not_found");
+    // A service can request shutdown and reenter before the next COOS boundary.
+    if (guest.stopping) return err("guest_busy");
     if (vsoc.executionState === "trapped") return err("guest_trapped");
     if (vsoc.exportBusy) return err("guest_busy");
     if (receiveUri !== undefined) ipc.assertReceiver(receiveUri, role);
@@ -472,7 +475,6 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     receiver: options.guestBoot.receiver && { ...options.guestBoot.receiver },
     load: options.guestBoot.load, entry: options.guestBoot.entry, args: options.guestBoot.args?.slice() ?? [],
   };
-  let stopping = false;
   let pendingExit: GuestExitAction | undefined;
   let current: ReturnType<typeof createRuntime>;
   const runGuest = createRunGuest(coos, ipc, () => current, memory, guest);
@@ -480,7 +482,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   function requestGuestExit(caller: TaskId | undefined, action: GuestExitAction): number {
     if (action === "restart" && !boot) return ERRNO_NOSYS;
     if (!guest.executing || !guest.active?.isCurrent() || caller !== guest.active.taskId) return ERRNO_ACCES;
-    if ((action === "restart" && stopping) || pendingExit || coos.currentTaskHasTransaction()) return ERRNO_BUSY;
+    if ((action === "restart" && guest.stopping) || pendingExit || coos.currentTaskHasTransaction()) return ERRNO_BUSY;
     pendingExit = action;
     return ERRNO_SUCCESS;
   }
@@ -508,12 +510,12 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   function startGuest(runtime: VsocRuntime): boolean {
     runtime.setServiceCount(serviceCount);
     if (!boot) return true;
-    if (!boot.load(runtime) || !runtime.currentExecContext || stopping) return false;
+    if (!boot.load(runtime) || !runtime.currentExecContext || guest.stopping) return false;
     const mod = runtime.currentExecContext.mod;
     const entry = findExportedFunc(mod, boot.entry);
     if (entry === null || getFuncType(mod, entry)?.params.length !== boot.args.length) return false;
     runtime.onRestart = () => {
-      if (runtime !== current.vsoc || stopping || guest.active || coos.state === "shutdown") return false;
+      if (runtime !== current.vsoc || guest.stopping || guest.active || coos.state === "shutdown") return false;
       retireRuntime();
       return restartAfterExit();
     };
@@ -521,7 +523,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   }
 
   function restartAfterExit(): boolean {
-    if (stopping || coos.state === "shutdown") return false;
+    if (guest.stopping || coos.state === "shutdown") return false;
     current = createRuntime(env, events, requestGuestExit);
     let started = false;
     try {
@@ -545,7 +547,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
     runGuest,
     eventRing: events.eventRing,
     profiler: events.profiler,
-    stop() { stopping = true; },
+    stop() { guest.stopping = true; },
     restartAfterExit,
     afterReclaim() {
       const action = pendingExit;
@@ -553,7 +555,7 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
       pendingExit = undefined;
       retireRuntime();
       // The exit hook runs before COOS releases the old dynamic ID.
-      return action === "restart" && !stopping && coos.state !== "shutdown";
+      return action === "restart" && !guest.stopping && coos.state !== "shutdown";
     },
   };
 }
@@ -602,7 +604,7 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     const config = Object.freeze(buildSystemConfig(options));
     const passthrough = configuredPassthrough(config.vsocPassthroughBase, options.passthrough);
     const instanceId = resolveInstanceId(options, config);
-    const guest: GuestSlot = { index: instanceId };
+    const guest: GuestSlot = { index: instanceId, stopping: false };
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
     const loanIds = new LoanIds(config.maxLoanIds);

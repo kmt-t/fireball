@@ -526,6 +526,10 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 #### ゲストの正常終了・再起動・置換
 <!-- traceability: {OneRuntimeOneGuest} {ServiceSelfReboot} {ResourceLifecycle} {MultiModule_Support} {Runtime_BumpAllocator} {Debug_Standard_Env} -->
 
+管理側は全体終了要求を受理した時点で、新規ゲストタスクの登録を禁止する。終了処理からの同期再入、協調境界での回収待ち、全サービスの終了後も同じ規則を適用する。既存の実行や終了手順は維持する。サービスの個別停止はゲストの起動可否を変更しない。
+
+TS の [create_system.ts](experiments/tssim/src/composition/create_system.ts) では `shutdownServices()` と `destroy()` が [system_service.md](docs/components/tier1_interface/system_service.md) の全体終了処理に先立って既存の `stopping` を設定する。手動の `runGuest()` と自動起動は登録時の値を参照し、拒否時には TCB 登録、タスクヒープの貸与、入口準備を行わない。既存タスクとの重複は `duplicate_task`、破棄済みの実体は `task_not_found`、それ以外の全体終了による起動拒否は `guest_busy` とする。
+
 ゲスト置換は管理側が起動構成を変更する操作である。受理前に候補のバイナリ、旧登録に依存しないリンク先、入口の型と資源上限を検査する。候補の start やホスト呼出しは行わない。検証不能、資源不足、終了処理中、未完了 IPC がある場合は拒否する。管理用の reset と置換はゲストタスク不在の安全点で受理する。受理前の失敗では旧実体、継続、割り込み、デバッグセッションを維持する。
 
 受理後は [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の `SYS_HALT`、`WASI_PROC_EXIT`、`SYS_RESET` と同じ終了手順を使う。
@@ -534,7 +538,7 @@ start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_co
 2. 管理側は継続を失効させ、未完了フレームの観測を閉じる。実行プラグインの終了処理でデバッグセッションを切断する。全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを解放する。終了コードは破棄後も参照できる。ホスト所有のメモリは一律に消去せず、再提供は管理側が決める。終了だけならここで完了する。
 3. タスク枠返却後も起動が許可されている場合に限り、同じ VM 枠に新しいランタイムを生成する。再起動は初回と同じ起動構成、置換は検証した構成でロード、リンク、初期化、入口タスク登録を行う。動的ロード履歴、処理中の要求、旧実体の継続は引き継がない。システム終了が優先された場合や start などが失敗した場合は候補を回収し、停止状態にする。旧実体を復活させない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。`rejected_keeps_guest` と `replacement_started_iff` は置換の受理前の保存と受理後の起動条件を区別する。セッションと入口切替の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-79、TEST-VSOC-80、TEST-VSOC-81 を参照する。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
+[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。`rejected_keeps_guest` と `replacement_started_iff` は置換の受理前の保存と受理後の起動条件を区別する。`registration_iff` と `callback_blocks_registration` は起動処理に渡す状態と同期再入後の拒否を扱い、`restart_registration_iff` は回収後の再起動にも登録時の許可が必要なことを示す。実際の登録・貸与・入口準備の呼出し回数は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-83 で照合する。セッションと入口切替の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-79、TEST-VSOC-80、TEST-VSOC-81 を参照する。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
 
 #### ステップ実行（step）
 <!-- traceability: {META_RecoveryStrategy} -->

@@ -4068,6 +4068,38 @@ theorem restarted_iff {Boot Guest : Type} (reclaim : Unit → Option Boot)
         start candidate = some ready := by
   cases h : reclaim () <;> simp [afterExit, h, published_iff_ready]
 
+/-- The continuation includes TCB reservation, heap acquisition and entry setup.
+    Check the supervisor at registration, including after a boot callback. -/
+def registerGuest {S A : Type} (stopping : Bool) (s : S)
+    (start : S → S × Option A) : S × Option A :=
+  if stopping then (s, none) else start s
+
+theorem registration_iff {S A : Type} (stopping : Bool) (s : S)
+    (start : S → S × Option A) (next : S) (id : A) :
+    registerGuest stopping s start = (next, some id) ↔
+      stopping = false ∧ start s = (next, some id) := by
+  cases stopping <;> simp [registerGuest]
+
+open Coos.Execution in
+theorem callback_blocks_registration {E S A : Type} (cap : Nat) (f : Frame Bool E)
+    (running : f.managed = false) (s : S) (start : S → S × Option A) :
+    let after := run cap f [.callback (fun _ => true)]
+    after.actor = f.actor ∧ registerGuest after.managed s start = (s, none) ∧
+      registerGuest f.managed s start = start s := by
+  exact ⟨(reentrant_stop cap f running).2.1, rfl, by simp [registerGuest, running]⟩
+
+theorem restart_registration_iff {Boot Guest : Type} (reclaim : Unit → Option Boot)
+    (load : Boot → Option Guest) (stopping : Guest → Bool)
+    (start : Guest → Guest × Option Guest) (ready : Guest) :
+    afterExit reclaim load (fun g => (registerGuest (stopping g) g start).2) = some ready ↔
+      ∃ b g, reclaim () = some b ∧ load b = some g ∧
+        stopping g = false ∧ (start g).2 = some ready := by
+  rw [restarted_iff]
+  have gate (g : Guest) : (registerGuest (stopping g) g start).2 = some ready ↔
+      stopping g = false ∧ (start g).2 = some ready := by
+    cases stopping g <;> simp [registerGuest]
+  simp only [gate]
+
 theorem failed_boot_absent {Boot Guest : Type} (reclaim : Unit → Option Boot)
     (load : Boot → Option Guest) (start : Guest → Option Guest)
     (failed : ∀ b g, load b = some g → start g = none) :

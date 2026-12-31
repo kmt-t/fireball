@@ -116,7 +116,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ### ラウンド2の準備
 
-**再開点**　D1・D2 は対応済み。下記の D3 を整理し、Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
+**再開点**　D1〜D3 は対応済み。次は Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
 
 1. Lean 環境から定理名・型・依存関係を抽出し、機械生成できる情報と人が判断する分類を分ける。分類とレビューの手順をスキルにまとめる。
 2. 要求、合成、コンポーネント契約、不変条件、資源上界・下界、補助、具体例に分類する。各前提の保証元、上位の利用先、外部仮定、実装確認事項を区別する。重複、冗長な仮定、上位の主張に接続しない定理を点検する。
@@ -135,10 +135,6 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 - **確定した単位**　`5f3c59e6` で SHM の確保・共有・移譲・返却を 1 ブロックに統一した。複数ページでも参照 ID は 1 個。部分参照が残る場合の回収判定もブロック単位で行う。HAL 独自バッファは今回の変更対象外。
 - **検証範囲**　M1 は Lean の MemoryIsolation、Python のメモリ・vMMIO 試験 49 件、Node.js v24.22.1 の型検査と関連試験 248 件が合格。TS は TCP RSP を除外した。製品 C++ と実機は未検証。有料監査は実施していない。
 - **読み合わせの予定**　Interpreter の後は [jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md)、[jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の順で進める。
-
-| 以前からの残件 | 状態 | 再開時の確認点 |
-| --- | --- | --- |
-| D3 | 設計判断待ち | 停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
 
@@ -170,11 +166,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 1. `fe57f39c` で [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) のタスク操作から申告 ID を外し、COOS の現在タスクがなければ拒否する。FORMAL-MEM-10 と TEST-MEM-43 で照合した。
 2. SHM の移譲と取消しを [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) 内に限定した。FORMAL-IPCR-14 と TEST-IPCR-31 で取引、受信実体、返信・取消し先を照合した。
 
-## 判断待ち
-
-| 項目 | 判断に必要な差分 |
-| --- | --- |
-| D3　停止中のホストからの再入 | reentrant_stop（[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean)） と COOS の逐次実行区間（[os_coos.md](docs/components/tier1_core/os_coos.md)） を参照。destroy と runGuest（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） について、サービス処理中に破棄を要求し、停止完了前にホストが手動起動を試す経路を確認する。自動再起動の抑止とは別に呼出し契約を判断する。 |
+## 設計判断の記録
 
 ### D1 静的な経路表（対応済み）
 
@@ -185,6 +177,10 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 ### D2 HAL の受信タスク配置（対応済み）
 
 [platform_driver.md](docs/components/tier3_platform/platform_driver.md) に従い、標準入出力と時計の 4 ドライバに各 1 枠を割り当てた。TEST-IPCR-28 で物理番号移動時の結線、TEST-CFG-16 で待機の独立性、TEST-CFG-12 で容量境界を検査する。固定枠と実機での RAM 適合条件は [system_config.md](docs/components/tier1_core/system_config.md) を参照。
+
+### D3 全体終了中のホスト再入（対応済み）
+
+[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `reentrant_stop` が示す同期再入を [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) のゲスト登録条件に接続した。TEST-VSOC-83 で全体終了要求後の手動起動拒否と個別停止の独立性を確認する。自動再起動と既存ゲストの継続は TEST-SYS-03 で扱う。
 
 ## 対応済みの範囲
 

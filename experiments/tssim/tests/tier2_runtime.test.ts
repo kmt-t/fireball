@@ -1276,6 +1276,52 @@ test("TEST-SYS-03: a failed reboot leaves the old task absent and host-owned RAM
   sys.destroy();
 });
 
+for (const action of ["destroy", "shutdownServices", "stopService"] as const) {
+  test(`TEST-VSOC-83: manual entry during and after ${action}`, () => {
+    const memory = new LinearMemory(1, 1);
+    let calls = 0, registrations = 0, loans = 0, entries = 0;
+    const sys = createSystem({ services: [{ name: "worker", step() {
+      calls++;
+      if (action === "destroy") sys.destroy();
+      else if (action === "shutdownServices") assert.equal(sys.shutdownServices(), false);
+      else assert.equal(sys.stopService("worker"), false);
+      assert.equal(sys.vsoc.destroyed, false);
+      const before = sys.coos.getTaskStates();
+      const attempt = sys.runGuest("manual", "main");
+      if (action === "stopService") assert.ok(attempt.ok);
+      else {
+        assert.deepEqual(attempt, { ok: false, error: "guest_busy" });
+        assert.deepEqual(sys.coos.getTaskStates(), before);
+      }
+      return "yield";
+    } }] });
+    assert.ok(sys.vsoc.load(guestExitModule(), undefined, {
+      memories: [{ module: "A", name: "ram", memory }],
+    }).ok);
+    const register = sys.coos.registerTask.bind(sys.coos);
+    const acquire = sys.memory.acquireTaskHeap.bind(sys.memory);
+    const prepare = sys.vsoc.prepareExport.bind(sys.vsoc);
+    sys.coos.registerTask = (...args) => { registrations++; return register(...args); };
+    sys.memory.acquireTaskHeap = (...args) => { loans++; return acquire(...args); };
+    sys.vsoc.prepareExport = (...args) => { entries++; return prepare(...args); };
+    sys.coos.runUntilIdle(12);
+    assert.equal(calls, 1);
+    if (action === "stopService") {
+      assert.equal(memory.bytes[4], 42);
+      assert.deepEqual([registrations, loans, entries], [1, 1, 1]);
+      assert.ok(sys.runGuest("again", "main").ok);
+    } else {
+      assert.equal(sys.vsoc.destroyed, action === "destroy");
+      assert.deepEqual(sys.runGuest("again", "main"), {
+        ok: false, error: action === "destroy" ? "task_not_found" : "guest_busy",
+      });
+      assert.deepEqual([registrations, loans, entries], [0, 0, 0]);
+      assert.equal(memory.bytes[4], 0);
+    }
+    sys.destroy();
+  });
+}
+
 test("TEST-SYS-03: shutdown rejects a request before exit and suppresses a pending restart", () => {
   for (const late of [false, true]) {
     const memory = new LinearMemory(1, 1);

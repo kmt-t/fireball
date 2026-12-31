@@ -33,4 +33,4 @@ description: Fireball の性能要求から、実装の操作数と単価の大�
 
 結果は、前提、根拠付き操作数、残った不等式、局所目標、未確認事項の順に短く示す。成立しない場合は、どの項をどれだけ減らせば成立するか、または判断に必要な観測を示す。根拠のない単価や比率を導入して式を閉じない。
 
-形式化・証明レビューでは [PerformanceBudget.lean](../../../experiments/lean4/Fireball/PerformanceBudget.lean) の合成・残余予算・累積回数の定理を再利用する。[RpnLoop.lean](../../../experiments/lean4/Fireball/PerformanceBudget/RpnLoop.lean) は実装トレースから局所単価の条件を得る例。手入力した操作列と実装の一致は別途照合する。[検証手順](../../../tools/README.md)に従い、変更した定理のビルドと公理依存を確認する。等値、余裕ゼロ、閾値前後で結論が崩れないか試す。
+形式化・証明レビューでは 性能予算の [Base.lean](../../../experiments/lean4/Fireball/Budget/Performance/Base.lean) の合成・残余予算・累積回数の定理を再利用する。[RpnLoop.lean](../../../experiments/lean4/Fireball/Budget/Performance/RpnLoop.lean) は実装トレースから局所単価の条件を得る例。手入力した操作列と実装の一致は別途照合する。[検証手順](../../../tools/README.md)に従い、変更した定理のビルドと公理依存を確認する。等値、余裕ゼロ、閾値前後で結論が崩れないか試す。

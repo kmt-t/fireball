@@ -260,7 +260,7 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 - **非ブロッキング記録・有限フラッシュ・割り込み優先（`non_blocking_log_event`, `idle_hook_eventual_flush`, `interrupt_preempts_flush_promptly`）**: `log_event` は待機せず返り、アイドル時に必ずフラッシュが進行し、割り込み保留時は次バッチ前に速やかに譲ること。
 
 ### 7.2 検証モデルと反証可能性
-[Logging.lean](experiments/lean4/Fireball/Logging.lean) は共有辞書と同期書込みの受理量を前提として次の性質を示す。
+[Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) と [Logging.lean](experiments/lean4/Fireball/Tier2/Observability/Logging.lean) は共有辞書と同期書込みの受理量を前提として次の性質を示す。
 
 - `header_roundtrip`、`dictionary_sized_record_boundary`、`slot_contains_record` はヘッダの分解、既知の ID から求める転送長と固定スロット内の上限を扱う。`printk_decodes_before_physical_output` は完全な 1 レコードと不正入力の分岐を扱う。
 - `overwrite_oldest`、`short_writes_discard_and_count_loss`、`batch_resume` は最古の 1 件の置換、短書込み時の 1 件破棄と欠落計数、バッチ中断時の残りの順序を扱う。

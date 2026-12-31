@@ -43,7 +43,7 @@
 
 ## 3. テスト検証実績と網羅状況
 
-[Logging.lean](experiments/lean4/Fireball/Logging.lean) の構造上の条件を [runtime_logging.md](docs/components/tier2_runtime/runtime_logging.md) §7.2 に示す。[runtime_logging.test.ts](experiments/tssim/tests/runtime_logging.test.ts) で次の結果を直接観測する。
+[Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) と [Logging.lean](experiments/lean4/Fireball/Tier2/Observability/Logging.lean) の構造上の条件を [runtime_logging.md](docs/components/tier2_runtime/runtime_logging.md) §7.2 に示す。[runtime_logging.test.ts](experiments/tssim/tests/runtime_logging.test.ts) で次の結果を直接観測する。
 
 | 対象 | 検査する経路と期待値 |
 | :--- | :--- |

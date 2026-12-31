@@ -24,7 +24,7 @@
 
 残る Python 概念コードはインタープリタ関連の 3 ファイル。次は§3.4 の注釈プールと RPN 式注釈から再開し、その後に JIT を扱う。
 
-Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Loader.lean](experiments/lean4/Fireball/Loader.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
+Loader は固定 import の事前検査結果を保存せず、通常ロード時に最新の提供元を再解決する。TEST-LOAD-12 は `3d5e03a6` の索引変更に合わせ、宣言順に依存しない名前と関数番号の対応を検査する。関連 TS 試験 260 件、型・複雑度検査、[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の 7 命題と公理依存、Lean の集約ファイルを確認した。C++ 実装の検証と LLM 監査は未実施。
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
@@ -34,8 +34,8 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 番号 | 確認した事実 | 修正案と確認点 |
 | --- | --- | --- |
-| 1 対応済み | 命令幅と BasicBlock 件数の表現上限 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth` と `GuestCall.block_count_iff`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の TEST-INTP-83 と TEST-LOAD-62 で境界を確認。TS で拒否種別、巻き戻し、旧ゲストの再開を検査する |
-| 2 対応済み | 分岐先の選択と結果語の復元 | [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch` でラベルの深さから復元位置を導出し、`br_if` の両経路、`br_table` の符号なし索引と default、関数復帰を証明。Loader が与える位置は TS で検査する |
+| 1 対応済み | 命令幅と BasicBlock 件数の表現上限 | [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `AnnotationWidth` と `GuestCall.block_count_iff`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の TEST-INTP-83 と TEST-LOAD-62 で境界を確認。TS で拒否種別、巻き戻し、旧ゲストの再開を検査する |
+| 2 対応済み | 分岐先の選択と結果語の復元 | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `Branch` でラベルの深さから復元位置を導出し、`br_if` の両経路、`br_table` の符号なし索引と default、関数復帰を証明。Loader が与える位置は TS で検査する |
 | 3 対応済み | Python の分岐 2 例を [branch.test.ts](experiments/tssim/tests/branch.test.ts) に移行 | TEST-INTP-22 は全ラベルを i64 に揃えて復元位置を変えた。TEST-INTP-26 は `block → loop → if` で `br 1` の後方辺と `br 2` の脱出を区別し、停止 PC と結果を検査する |
 | 4 対応済み | 旧 PySim の ControlMap キャッシュを廃止 | TEST-INTP-72 は命令別注釈が指す基本ブロックと実行時の PC・注釈位置を照合する |
 | 5 対応済み | `interpreter_config` の表現範囲 | TEST-CFG-18 でスタック容量と後方辺しきい値の構成検証、最大しきい値での yield と再開を確認する |
@@ -91,11 +91,11 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 45 | 同期コンパイル（対応済み） | 履歴リング、待ち列、JIT 用 idle hook、要求中状態を廃止。T 回目の進入で成功時は常駐して実行、失敗時は観測不要とする。既定の固定領域を 656 B 削減 |
 | 46 | 失敗と再試行（対応済み） | 全枠共通の配置上界で採否を決め、実配置量で面を消費する。失敗は再試行せず、常駐後に退役した入口だけ再計数する |
 | 47 | チェインと Interpreter 復帰（対応済み） | head と opcode に統合。両分岐の接続・未接続で継続先と再開状態の一致を照合した |
-| 48-A | RAM 予算式（対応済み） | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5、[Jit.lean](experiments/lean4/Fireball/RamBudget/Jit.lean)、TEST-CFG-20・TEST-CFG-21。非 JIT と JIT を分離し、未確定分の残額条件を導出 |
-| 48-B | 作業領域（対応済み） | [Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean)、TEST-JITC-82・TEST-JITC-83。共用出力とステンシル別の再配置上界を W に合成 |
-| 48-C | 処理量（対応済み） | [Jit.lean](experiments/lean4/Fireball/PerformanceBudget/Jit.lean)、TEST-JITC-84・TEST-JITR-151。退役費は 48-G で更新 |
-| 48-D | 具体配分（対応済み） | [Minimal.lean](experiments/lean4/Fireball/RamBudget/Minimal.lean)、TEST-CFG-22・TEST-JITR-152。単一ゲストの条件付き配分とロード境界を確認 |
-| 48-E | 構成体系（対応済み） | [Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean)、TEST-CFG-23〜TEST-CFG-25、TEST-JITR-153。3 構成の論理容量と適用予算を分離 |
+| 48-A | RAM 予算式（対応済み） | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5、[Jit.lean](experiments/lean4/Fireball/Budget/Ram/Jit.lean)、TEST-CFG-20・TEST-CFG-21。非 JIT と JIT を分離し、未確定分の残額条件を導出 |
+| 48-B | 作業領域（対応済み） | [Workspace.lean](experiments/lean4/Fireball/Budget/Ram/Workspace.lean)、TEST-JITC-82・TEST-JITC-83。共用出力とステンシル別の再配置上界を W に合成 |
+| 48-C | 処理量（対応済み） | [Jit.lean](experiments/lean4/Fireball/Budget/Performance/Jit.lean)、TEST-JITC-84・TEST-JITR-151。退役費は 48-G で更新 |
+| 48-D | 具体配分（対応済み） | [Minimal.lean](experiments/lean4/Fireball/Budget/Ram/Minimal.lean)、TEST-CFG-22・TEST-JITR-152。単一ゲストの条件付き配分とロード境界を確認 |
+| 48-E | 構成体系（対応済み） | [Profiles.lean](experiments/lean4/Fireball/Budget/Ram/Profiles.lean)、TEST-CFG-23〜TEST-CFG-25、TEST-JITR-153。3 構成の論理容量と適用予算を分離 |
 | 48-F | 表現幅（対応済み） | TEST-CFG-26、TEST-JITR-154・TEST-JITR-155。参照、逆引き、件数の幅を独立に導出。チェイン長の保持を廃止し、PC Max の最終枠まで確認 |
 | 48-G | 大規模キャッシュ（対応済み） | TEST-JITR-156・TEST-JITR-157。全バンク索引を廃止し、3 面のマージで PC 順を維持。2 面の逆引き比較上界と RAM 配分を更新 |
 | 48-H | 構成別評価（対応済み） | TEST-JITR-158。初回進入で欠測を検出し、直接連結時の検査を省略する。実測結果は [backlog_list.md](docs/plans/backlog_list.md) を参照 |
@@ -104,25 +104,32 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 範囲 | 結果と参照先 |
 | --- | --- |
-| 49-A | mruby/c の共通入力 [README.md](experiments/tssim/benchmarks/mrubyc/README.md) を Native と Wasm で照合（`75cf297b`）。非 JIT ランタイム単体の ROM 目標とシステム全体の予算を分離（[RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean)、`3f99506c`） |
+| 49-A | mruby/c の共通入力 [README.md](experiments/tssim/benchmarks/mrubyc/README.md) を Native と Wasm で照合（`75cf297b`）。非 JIT ランタイム単体の ROM 目標とシステム全体の予算を分離（[Rom.lean](experiments/lean4/Fireball/Budget/Rom.lean)、`3f99506c`） |
 | 49-B-1a・1b | BasicBlock 共通部を 12 B に縮小し、JIT 専用情報とループ出口を分離。深さの保存を廃止（`d97f0c6e`、`40989600`） |
 | 49-B-2a・2b | プレーンの短い i32 定数を 1 B に圧縮。RPN を 256 枠の直接ディスパッチに統合（`a454b53d`、`a707c604`） |
-| 49-B-3・4a・4b | シフト導出案を経て、Loader の基数索引 3 本と名前のハッシュ計算を廃止。ファイル位置と Export は記述子を二分探索し、Import は宣言順に照合（[Loader.lean](experiments/lean4/Fireball/Loader.lean)、`44528f4c`） |
-| 49-B-5a・5b | TLB 容量を PTE 上限から、XOR のシフトをページ配置から導出。参照構成は 8 枠、シフト (3, 14)。最適性の対象は評価した配置での衝突数（[TlbFold.lean](experiments/lean4/Fireball/TlbFold.lean)、`532bdc49`、`cfde3c16`） |
+| 49-B-3・4a・4b | シフト導出案を経て、Loader の基数索引 3 本と名前のハッシュ計算を廃止。ファイル位置と Export は記述子を二分探索し、Import は宣言順に照合（[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean)、`44528f4c`） |
+| 49-B-5a・5b | TLB 容量を PTE 上限から、XOR のシフトをページ配置から導出。参照構成は 8 枠、シフト (3, 14)。最適性の対象は評価した配置での衝突数（[TlbFold.lean](experiments/lean4/Fireball/Budget/Ram/TlbFold.lean)、`532bdc49`、`cfde3c16`） |
 
 **Fireball での確認**　`cfde3c16` で通常版 `plain.wasm` を TS 参照実装に直接ロードした。Minimal と Standard は定義関数 413 件が上限 256 件を超えて拒否された。PC Max は構成ごとに新しいシステムを作り、`run` の yield を再開して終了値 0、`result` と `result_size` から出力 `338350` と改行を確認した。ロード時アリーナの使用量は Plain 176,768 B、RPN 196,376 B、JIT 225,712 B。ゲストのリニアメモリや JIT キャッシュを含む物理 RAM ピークは未測定。既存の Native・Node.js 比較とは別の手動確認である。
 
 **49-B-6 の扱い**　[requirement_list.md](docs/requires/requirement_list.md) のユースケース 4 に従い、ゲストは安全に停止して Flash 上の Wasm を独立に更新できる前提を維持する。実行中の参照元は不変とし、ファームウェアにゲスト固有の生成済みメタデータを組み込む案は採用しない。BasicBlock 粒度の再検討はここで打ち切り、OTA の実装検証は別途扱う。
 
-### ラウンド2の準備
+### ラウンド2の定理レビュー
 
-**再開点**　D1〜D3 は対応済み。次は Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
+**再開点**　D1〜D3 を反映した `304f1bad` で名前付き定理の棚卸しと一次分類を実施した。分類基準と再生成手順は [README.md](experiments/lean4/README.md) を参照する。Interpreter の Python 概念コードは Tier 2 の読み合わせで扱う。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
 
-1. Lean 環境から定理名・型・依存関係を抽出し、機械生成できる情報と人が判断する分類を分ける。分類とレビューの手順をスキルにまとめる。
-2. 要求、合成、コンポーネント契約、不変条件、資源上界・下界、補助、具体例に分類する。各前提の保証元、上位の利用先、外部仮定、実装確認事項を区別する。重複、冗長な仮定、上位の主張に接続しない定理を点検する。
+1. 一次分類から要求ごとに結論と仮定を読み、要求文のどの部分を導けるかを確認する。保証元、上位の利用先、外部仮定、実装試験を区別する。レビュー手順をスキルにまとめる。
+2. 利用元と文書候補の両方がない定理から接続を確認する。重複、冗長な仮定、未接続の主張を点検する。
 3. 要求、アーキテクチャ、構成・資源予算、Tier 1 Core、Tier 1 Interface、Tier 2、Tier 3 Platform、Tier 3 Plugins の順で仕様を見直す。最後に層間の合成と要求への接続、WIT・試験仕様・参照実装との対応を照合する。
 
 ベンチマークと Core Spec の再確認は [backlog_list.md](docs/plans/backlog_list.md) の検証作業として区別する。Native のステンシル寸法、製品 ABI と実機性能は製品実装時に確認する。
+
+#### 最初の照合例
+
+- **層間の合成**　[Equivalence.lean](experiments/lean4/Fireball/Wasm/Equivalence.lean) の `rpn_jit_switching_preserves` は [Gluing.lean](experiments/lean4/Fireball/Foundation/Gluing.lean) の `switching_preserves` とブロック単位の等価性を用いる。入力は整形式ブロックと実行エンジンの列。実行器がその列を生成する条件は別途確認する。
+- **要求への接続**　[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Vsoc/GuestRestart.lean) の `GuestRestart.registration_iff` は終了フラグを引数に取る。`callback_blocks_registration` は同期再入時の変化を扱う。実際の判定位置は TEST-VSOC-83 で確認する。
+- **文書からの利用**　`run_append` と `zip_cut` は [sheaf_design.md](docs/architecture/sheaf_design.md) に対応する。名前付き定理からの利用がなくても設計の根拠になる。
+- **優先確認**　[Base.lean](experiments/lean4/Fireball/Budget/Performance/Base.lean) の `total_join` は総コストの加法性を示す。`compose` の結論は追加コストの目標であり、両者の範囲を区別する。[Region.lean](experiments/lean4/Fireball/Tier2/Memory/Region.lean) の `disjoint_symm` は領域の非重複の対称性を示す。両補題とも上位で使う箇所を確認する。
 
 ### Python 概念コードの移行候補
 
@@ -145,7 +152,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 3 | モジュール間のステップで呼出し元の PC とローカル値が見えた。レジスタ操作と停止通知で最深の呼出し先を使う | `eb618a0a` | TEST-DBG-34（[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md)） |
 | 4 | コールバックで拡張した後も中断中の実行コンテキストが旧サイズを返した。束縛先のメモリ実体から現在長を読む | `87f245fe` | TEST-INTP-100（[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md)） |
 
-**確認範囲**　[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) のモジュール間呼出し、スタック、分岐・復帰と JIT への引渡し、および TEST-JITR-138（[jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)） のトレース計数を確認した。今回の 4 件は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean)・[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の命題と TS の実行試験を照合した。Tier 2 全体の網羅性、製品 C++、実機の検証は未完了。
+**確認範囲**　[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) のモジュール間呼出し、スタック、分岐・復帰と JIT への引渡し、および TEST-JITR-138（[jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)） のトレース計数を確認した。今回の 4 件は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean)・[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean)・[TraceHits.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/TraceHits.lean) の命題と TS の実行試験を照合した。Tier 2 全体の網羅性、製品 C++、実機の検証は未完了。
 
 ## M2　SHM 同期構成で対応済み
 
@@ -157,9 +164,9 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## M4　写像容量と物理 SHM の割当てに対応済み
 
-1. `fa2f3dc3` で構成後の追加登録と予約表の直接変更を防ぎ、`onMapPage` の assert を維持した。[MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) と TEST-CFG-17 で確認した。
-2. `43a51ac4` で満杯時の 1 ページ探索を修正した。[ShmBitmap.lean](experiments/lean4/Fireball/ShmBitmap.lean) と TEST-VMMIO-26 で予約の保存を確認した。
-3. [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) の物理 SHM に [offset_allocator.ts](experiments/tssim/src/tier1_core/offset_allocator.ts) の `OffsetAllocator` を導入した。サイズ区分による拒否を許し、成功時は要求分だけを消費する。[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の FORMAL-MEM-06 と TEST-MEM-42 で拒否時の状態保存、分割・返却・合体を確認した。
+1. `fa2f3dc3` で構成後の追加登録と予約表の直接変更を防ぎ、`onMapPage` の assert を維持した。[MappingCapacity.lean](experiments/lean4/Fireball/Tier2/Memory/MappingCapacity.lean) と TEST-CFG-17 で確認した。
+2. `43a51ac4` で満杯時の 1 ページ探索を修正した。[ShmBitmap.lean](experiments/lean4/Fireball/Tier2/Memory/ShmBitmap.lean) と TEST-VMMIO-26 で予約の保存を確認した。
+3. [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) の物理 SHM に [offset_allocator.ts](experiments/tssim/src/tier1_core/offset_allocator.ts) の `OffsetAllocator` を導入した。サイズ区分による拒否を許し、成功時は要求分だけを消費する。[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の FORMAL-MEM-06 と TEST-MEM-42 で拒否時の状態保存、分割・返却・合体を確認した。
 
 ## M5　実行主体と移譲先の確定に対応済み
 
@@ -172,7 +179,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 - **根拠**　[requirement_list.md](docs/requires/requirement_list.md) §3.1.3 と [system_config.md](docs/components/tier1_core/system_config.md) §3.3.2。変更前（`cfde3c16`）は起動後に未構成の URI を追加できた。
 - **決定**　[ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の register-service と TS の registerService を廃止。[create_system.ts](experiments/tssim/src/composition/create_system.ts) でゲスト・組込み・試験用の経路をまとめ、[ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) で URI 順の表と逆引きを固定する。管理対象の公開状態は [service.ts](experiments/tssim/src/tier1_interface/service.ts) の既存の枠から引く。
-- **検証**　[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の Registry は入力行の保存、完全一致、逆引き、許可と公開による解決、再公開時の番号保存を扱う。TEST-CFG-10・TEST-CFG-11・TEST-IPCR-01 で構成拒否と入力変更後の不変性、TEST-SVC-16 で同じ番号の再利用を確認した。HAL の受信タスク配置は D2 を参照。
+- **検証**　[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の Registry は入力行の保存、完全一致、逆引き、許可と公開による解決、再公開時の番号保存を扱う。TEST-CFG-10・TEST-CFG-11・TEST-IPCR-01 で構成拒否と入力変更後の不変性、TEST-SVC-16 で同じ番号の再利用を確認した。HAL の受信タスク配置は D2 を参照。
 
 ### D2 HAL の受信タスク配置（対応済み）
 
@@ -180,20 +187,20 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ### D3 全体終了中のホスト再入（対応済み）
 
-[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `reentrant_stop` が示す同期再入を [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) のゲスト登録条件に接続した。TEST-VSOC-83 で全体終了要求後の手動起動拒否と個別停止の独立性を確認する。自動再起動と既存ゲストの継続は TEST-SYS-03 で扱う。
+[Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `reentrant_stop` が示す同期再入を Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean)・Vsoc の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Vsoc/GuestRestart.lean) のゲスト登録条件に接続した。TEST-VSOC-83 で全体終了要求後の手動起動拒否と個別停止の独立性を確認する。自動再起動と既存ゲストの継続は TEST-SYS-03 で扱う。
 
 ## 対応済みの範囲
 
-**M1　新規貸与の初期化（2026-12-29）**　[MemoryIsolation.lean](experiments/lean4/Fireball/MemoryIsolation.lean) と [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-35 を照合した。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では 192 B の SHM で 64 B の再利用時に写像通知の時点から 0 を確認した。タスクヒープ、分割・合体、障害回収、IPC 移譲・取消しも確認した。初期化後の旧参照の扱いは M2 に残る。
+**M1　新規貸与の初期化（2026-12-29）**　[MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) と [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) の TEST-MEM-35 を照合した。[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) では 192 B の SHM で 64 B の再利用時に写像通知の時点から 0 を確認した。タスクヒープ、分割・合体、障害回収、IPC 移譲・取消しも確認した。初期化後の旧参照の扱いは M2 に残る。
 
 以下は初回の棚卸しで確認した既存の TS 試験の範囲。追加の保留事項には上の区分で番号を付け、解消したら該当する試験をここに記す。
 
 | Lean の参照先 | TS の対応箇所と確認範囲 |
 | --- | --- |
-| Tier1.Metadata（[Tier1.lean](experiments/lean4/Fireball/Tier1.lean)）、Tier2.VmHeap、RuntimeStack、AddressSpace、SharedTable（[Tier2.lean](experiments/lean4/Fireball/Tier2.lean)） | VM 枠別ヒープ（[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)）、メタデータのバンプ確保・失敗時復元と共有 vMMIO（[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts)）、中断中のスタック保持（[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)）、テーブル公開（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）。可変 Global の共有は既存の任意拡張。 |
-| M6　IPC のエラー変換（[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の GuestIpc） | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の TEST-SYS-40・TEST-SYS-41・TEST-SYS-43・TEST-SYS-47 で登録済み宛先の権限拒否、未登録、出力の保持と再解決を確認した。 |
-| Tier1.IpcChannel、IpcMessage（[Tier1.lean](experiments/lean4/Fireball/Tier1.lean)）、Tier2.GuestIpc（[Tier2.lean](experiments/lean4/Fireball/Tier2.lean)） | 宛先単位の競合・返信前再受信・時計の振分け・受信割当ての失効（TEST-IPCR-30）（[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)）、同一要求への返信と取消し（[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts)）、ゲストへの結果公開と未割当て時の受信拒否（TEST-SYS-48）（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）。 |
-| StaticConfig.Service（[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean)）、Tier1.FaultNotice と依存順序（[Tier1.lean](experiments/lean4/Fireball/Tier1.lean)） | サービス試験（[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)） で古い障害通知、局所復旧、停止中の依存先維持、HAL 重複拒否、予約枠を扱う。 |
-| Tier1.InterruptFIFO（[Tier1.lean](experiments/lean4/Fireball/Tier1.lean)）、Tier2.Vsoc、GuestRestart（[Tier2.lean](experiments/lean4/Fireball/Tier2.lean)）、Tier3.InterruptShutdown（[Tier3.lean](experiments/lean4/Fireball/Tier3.lean)） | IRQ 保持とトラップ（[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)）、ゲスト単位の HALT・RESET（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）、サービス終了・割込み遮断・ISR 完了順序（[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)）。 |
+| Tier1.Metadata（[Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean)）、Tier2.VmHeap、RuntimeStack、AddressSpace、SharedTable（[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)・[Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean)・[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)） | VM 枠別ヒープ（[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)）、メタデータのバンプ確保・失敗時復元と共有 vMMIO（[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts)）、中断中のスタック保持（[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)）、テーブル公開（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）。可変 Global の共有は既存の任意拡張。 |
+| M6　IPC のエラー変換（[GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean) の GuestIpc） | [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の TEST-SYS-40・TEST-SYS-41・TEST-SYS-43・TEST-SYS-47 で登録済み宛先の権限拒否、未登録、出力の保持と再解決を確認した。 |
+| Tier1.IpcChannel、IpcMessage（[IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean)・[IpcMessage.lean](experiments/lean4/Fireball/Tier1/Interface/IpcMessage.lean)）、Tier2.GuestIpc（Syscall の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean)・Integration の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Integration/GuestIpc.lean)） | 宛先単位の競合・返信前再受信・時計の振分け・受信割当ての失効（TEST-IPCR-30）（[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)）、同一要求への返信と取消し（[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts)）、ゲストへの結果公開と未割当て時の受信拒否（TEST-SYS-48）（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）。 |
+| StaticConfig.Service（[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean)）、Tier1.FaultNotice と依存順序（[Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean)） | サービス試験（[service_recovery.test.ts](experiments/tssim/tests/service_recovery.test.ts)） で古い障害通知、局所復旧、停止中の依存先維持、HAL 重複拒否、予約枠を扱う。 |
+| Tier1.InterruptFIFO（[InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean)）、Tier2.Vsoc、GuestRestart（[Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean)・Vsoc の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Vsoc/GuestRestart.lean)・[Interrupt.lean](experiments/lean4/Fireball/Tier2/Integration/Interrupt.lean)・Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean)）、Tier3.InterruptShutdown（[InterruptShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/InterruptShutdown.lean)） | IRQ 保持とトラップ（[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts)）、ゲスト単位の HALT・RESET（[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)）、サービス終了・割込み遮断・ISR 完了順序（[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)）。 |
 
-RAM（[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean)）・ROM（[RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean)）・性能（[PerformanceBudget.lean](experiments/lean4/Fireball/PerformanceBudget.lean)） の条件式だけから TS の不具合や実測達成は判定しない。ベンチマークはバックログの既存項目で扱う。
+RAM（[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean)）・ROM（[Rom.lean](experiments/lean4/Fireball/Budget/Rom.lean)）・性能（[Base.lean](experiments/lean4/Fireball/Budget/Performance/Base.lean)） の条件式だけから TS の不具合や実測達成は判定しない。ベンチマークはバックログの既存項目で扱う。

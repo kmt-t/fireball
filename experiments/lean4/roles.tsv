@@ -1,0 +1,325 @@
+namespace	role	scope	theorems
+Access	契約	共通	authenticated non_amplification revoked
+Access.Reuse	契約	境界	indistinguishable close_all new_view_authorized claim_requires_grant claim_authenticated claim_without_task consume_authenticated consume_without_task
+Access.Reuse	不変条件	局所	old_view_closed claim_once drop_once stale_release_preserves stale_transfer_preserves round_trip_invalidates_origin
+Access.Reuse	要求/ResourceLifecycle	境界	stale_view_denied
+Commit	契約	共通	rejected accepted
+Commit	合成	共通	composed
+Commit.Pages	契約	共通	mapped request_consistent insufficient_ptes
+Gluing	補助	共通	split_compatible
+Gluing	合成	共通	split_glue glue_split unique_wiring constraint_preserved continuation_sufficient switching_preserves normalize_cut run_append zip_cut
+Gluing	契約	共通	oracle_overlap distinguish hidden_interval
+Gluing.Contract.Refines	合成	共通	compose transfer
+Gluing.HarnessExample	具体例	共通	shared_generation
+HalIds	不変条件	局所	bind_unique drop_invalidates
+HalIds	契約	境界	poll_roundtrip
+HalIds	要求/ResourceLifecycle	境界	wait_after_reuse
+IdBitmap	資源境界	共通	word_bound in_range
+IdBitmap	不変条件	共通	distinct_bits live_not_reissued release_preserves reserve_excludes
+IdBitmap	契約	共通	covers issued exhausted reserve_conflict dynamic_task
+Loader	契約	共通	cut_exact
+Loader	契約	境界	interval_cut export_lookup import_first predecessor replacement accepted_binding
+Loader	契約	層間合成	rejected_import
+Loader	不変条件	局所	file_order export_order
+Loader	補助	局所	name_trans name_total name_eq
+Loader	合成	局所	link_complete
+Loader.Opcode	契約	局所	accept_iff body_iff fc_annotation
+LoanIds	資源境界	局所	storage_bound fits_u16
+LoanIds	契約	境界	shm_roundtrip reissue_possible admission
+LoanPool	補助	局所	bytes_gap slots_gap bytes_append bytes_cons slots_append slots_cons remove_key add_key
+LoanPool	不変条件	局所	initial partition disjoint stable_suffix preserve invariant inside_pool live_whole retiring_next slot_reserved finish_once transfer_pending free_unpinned
+LoanPool	資源境界	局所	budget allocated_pages
+LoanPool	契約	境界	covers checked returned gap_admits_iff refusal admission allocate_authenticated allocate_refusal return_pending immediate_recovery last_recovers reissue_after_last transfer_whole release_whole allotted
+LoanPool	合成	局所	attempt_safe
+LoanPool	合成	層内合成	shm_access_inside
+LoanPool	要求/ResourceLifecycle	境界	no_reuse
+LoanPool	具体例	局所	pending
+LoanPool.Edit	補助	局所	width_eq
+LoanPool.Offset	資源境界	局所	classified_fits
+LoanPool.Offset	契約	局所	admitted boundary_miss
+LoanPool.Offset	不変条件	局所	miss_unchanged charge_return merge_free
+LoanPool.Reachable	合成	局所	allocate
+LoanPool.Sync	補助	局所	gapClosed editClosed
+LoanPool.Sync	不変条件	局所	history_invariant no_pending
+LoanPool.Sync	不変条件	層内合成	yield_preserves
+LoanPool.Sync	合成	層内合成	immediate_return
+LoanPool.Sync	資源境界	局所	interval_budget
+Logging	契約	境界	header_roundtrip printk_decodes_before_physical_output overwrite_oldest short_writes_discard_and_count_loss batch_resume base64_bounded_chunks_without_intermediate_padding stop_after_short
+Logging	資源境界	局所	dictionary_sized_record_boundary
+Logging	不変条件	局所	slot_contains_record
+MappingCapacity	不変条件	局所	initial preserved
+MappingCapacity	合成	層内合成	table_after_step map_ready
+MemoryIsolation	契約	境界	write_visible same_trace fresh_isolated clear_exact
+MemoryIsolation	不変条件	局所	outside_unchanged handoff_preserves
+MemoryIsolation	合成	局所	zero_refines_fresh
+MemoryIsolation	要求/MemoryIsolation	境界	cleared_isolated
+PackedBitView	契約	共通	slice_valid
+PackedBitView	資源境界	共通	element_fits
+PackedBitView	不変条件	共通	disjoint
+PerformanceBudget	補助	共通	total_join
+PerformanceBudget	合成	全体	compose
+PerformanceBudget	資源境界	共通	fits_iff guaranteed_iff faster remaining_iff cumulative ordered_limit
+PerformanceBudget.Interpreter	資源境界	局所	rpn_target faster_of_leaf_targets
+PerformanceBudget.Jit	資源境界	局所	scan_bound drain_bound outbound_probes run_bound execution_work decision_bound compile_target priced_decision
+PerformanceBudget.Jit	合成	局所	scan_composition
+PerformanceBudget.Jit	補助	局所	twice_triangle charge_mono
+PerformanceBudget.RpnLoop	資源境界	局所	per_round classic_iff fast_iff rpn_target_iff fast_implies_classic no_equal_price_budget faster_both
+RamBudget	資源境界	局所	single_interrupt_fifo tlb_minimal tlb_capacity tlb_index tlb_empty_tag translation_bound pte_budget ops_budget id_budget offset_budget
+RamBudget	資源境界	全体	layout_charge layout_budget additional_heaps_fit_iff
+RamBudget	具体例	全体	static_fits ram_fits
+RamBudget	合成	全体	with_vmmio with_kernel placement_fits
+RamBudget.Jit	資源境界	局所	disabled resident_bound residual phase_bound
+RamBudget.Jit	資源境界	全体	simulator_budget
+RamBudget.Jit	具体例	局所	reference_sizes simulator_core
+RamBudget.Jit	具体例	全体	native_example_shortfall
+RamBudget.Jit.Workspace	補助	局所	member_bound scaled total_map
+RamBudget.Jit.Workspace	資源境界	局所	relocation_bound stream_fits compile_fits immediate
+RamBudget.Jit.Workspace	資源境界	全体	reference_budget
+RamBudget.Kernel	資源境界	局所	prefix_fits coos_fits_iff pool_fits uniform_slots_fit_iff stdio_fits_iff stdio_capacity
+RamBudget.Minimal	資源境界	全体	partition residual_iff fits_iff record_limit admission_iff compile_budget
+RamBudget.Minimal	具体例	全体	example_valid example_budget
+RamBudget.Profiles	資源境界	全体	within_iff rom_limits minimal_rom_targets known_over pc_requirements host_unrated standard_residual
+RamBudget.Profiles	資源境界	局所	layouts field_widths key_roundtrip
+RamBudget.Profiles	合成	全体	selection dispatcher
+RamBudget.Profiles	具体例	全体	pc_reservation minimal_example
+RomBudget	資源境界	全体	runtime_bound outside_bound allocation component_targets child_target numeric_target boundaries budget sample_targets remaining_total two_targets three_targets
+RomBudget	合成	全体	compose
+RomBudget	具体例	全体	sample_total rpn256_sample sample_guest
+ShmBitmap	契約	局所	candidate_iff no_run first_run full_one
+ShmBitmap	不変条件	局所	reserve_one
+StaticConfig	資源境界	局所	within end_offset count channel_count stack_bytes_iff operand_capacity
+StaticConfig	不変条件	局所	separate unique_edges
+StaticConfig	契約	境界	exact_edges lookup_exact round_trip denied
+StaticConfig	要求/IPCRouter	境界	same_channel_iff
+StaticConfig	合成	局所	physical_round_trip
+StaticConfig.Registry	不変条件	局所	generated roundtrip
+StaticConfig.Registry	契約	境界	find_exact
+StaticConfig.Registry	合成	層内合成	published_exact restart
+StaticConfig.Registry	要求/RoleBasedAccessControl	境界	authorized
+StaticConfig.Registry	要求/URIAbstraction	境界	routed_uri
+StaticConfig.Service	補助	局所	place_sound
+StaticConfig.Service	合成	層内合成	generate_sound registry_coverage
+StaticConfig.Service	契約	境界	reject_duplicate reject_missing reject_cycle covers_attempts restart_requires_factory
+StaticConfig.Service.OrderedPrefix	補助	局所	extend
+StaticConfig.Service.StartOrder	要求/ServiceSelfReboot	境界	users_before_provider
+StaticConfig.Tasks	資源境界	局所	runtime_fits
+StaticConfig.Tasks	不変条件	局所	valid unique reuse
+StaticConfig.Tasks	契約	境界	covers
+Tier1	不変条件	局所	bump_alloc_non_overlapping ring_push_bounded cleanup_pending load_unpublished absent_has_no_restart no_dispatch_during_recovery enqueueReq_preserves_busy_slot dependency_survives recovery_keeps_dependency
+Tier1	契約	境界	retire_local bump_reset_zero ring_full_rejects transferShm_exclusive cancelLoan_effect invalid_suffix_rejects_batch running_requires_ready start_publication stopping_provider_blocks_start provider_stop_prevents_publication restart_at_deadline restart_accepts_next_request hasUser_iff send_before_exit exit_before_send nested_call_during_exit
+Tier1	補助	局所	bitSet_get_same bitSet_get_other
+Tier1	要求/OwnershipTransfer	境界	transferShm_denied_preserves
+Tier1	合成	層内合成	prepared_running_iff cleanup_restart_deadline reverse_stop_agrees
+Tier1	要求/ServiceSelfReboot	境界	restartAt_discards_failed_request restartAt_isolates_other_services recovery_running_iff normal_stop_drained reverse_stop_no_user
+Tier1.Coos	契約	境界	fault_removes_task handoff_order
+Tier1.Coos	要求/FaultTolerant	境界	peer_survives_faults
+Tier1.Coos	不変条件	局所	streak_mod
+Tier1.Coos.Execution	不変条件	局所	same_actor irq_gap irq_valid
+Tier1.Coos.Execution	合成	層内合成	project_interval notify_fifo
+Tier1.Coos.Execution	契約	境界	callback_effect reentrant_stop
+Tier1.FaultNotice	不変条件	局所	stale_preserves fresh_consumed_once
+Tier1.FlatSearch	契約	共通	boundary_exact bucket_insert
+Tier1.InterruptFIFO	不変条件	局所	valid_step conservation terminate_once same_waiter_once
+Tier1.InterruptFIFO	合成	局所	through_acquisition retire_snapshot
+Tier1.InterruptFIFO	契約	境界	waiter_bypasses_held acquired_then_terminate fault_defers
+Tier1.InterruptFIFO	補助	局所	classify_head
+Tier1.IpcChannel	要求/IPCRouter	境界	receive_requires_binding busy_preserves accepted_only_when_idle
+Tier1.IpcChannel	合成	層内合成	receive_for_lookup grant_bound cancel_bound cycle shared_busy
+Tier1.IpcChannel	契約	境界	receive_waiting_iff grant_waiting reply_to_sender busy receive_before_reply_faults reuse reuse_after_cancel select_first
+Tier1.IpcChannel	不変条件	局所	stale_receiver_preserves unassigned_preserves stale_grant_preserves stale_finish_preserves wrong_receiver_preserves safe receive_still_busy contenders_preserve_first
+Tier1.IpcChannel	補助	局所	one_step
+Tier1.IpcMessage	要求/OwnershipTransfer	境界	exclusive
+Tier1.IpcMessage	不変条件	局所	in_flight_inaccessible preserve_identity
+Tier1.IpcMessage	契約	境界	reject_substitute snapshot_after_reply
+Tier1.IpcMessage	合成	局所	round_trip
+Tier1.Metadata	資源境界	境界	reserve_usage reserve_iff instance_fits
+Tier1.Metadata	不変条件	境界	failed_restores retained_prefix stale_preserves
+Tier2	補助	共通	disjoint_symm
+Tier2	補助	局所	packOffsetsAux_lower_bound packOffsetsAux_end_le_final packOffsetsAux_start_bound packOffsetsAux_head_disjoint_from_tail packOffsetsAux_extent
+Tier2	不変条件	局所	transfer_error_preserves_position guestRam_never_aliases_vmmio indirect_reject_preserves_state bulk_oob_preserves_state failed_start_keeps_guest packOffsetsAux_pairwise
+Tier2	不変条件	共通	disjoint_no_shared_addr
+Tier2	資源境界	局所	entry_capacity_check_sound packed_local_fits
+Tier2	合成	層内合成	frame_local_record
+Tier2	契約	境界	callIndirect_calls_only_matching_sig published_iff_ready
+Tier2.AddressSpace	契約	境界	guest_page_exact static_exact register_reads growth_visibility growth_opens_range stage3_dispatch static_unassigned shared_vmmio imported_alias
+Tier2.AddressSpace	不変条件	局所	pending_hidden growth_refused static_read_only other_runtime_unchanged distinct_backings
+Tier2.AddressSpace	合成	局所	static_dispatch
+Tier2.AddressSpace.Stage3	契約	局所	roundtrip second_page fc_indices lookup_eq collision_walk after_revoke hal_phase_lookup
+Tier2.AddressSpace.Stage3	契約	境界	hal_rx_publication busy no_room missing_actor device_translation hal_translation stdio_missing_actor stdio_busy stdio_releases other_denied device_other_denied read_only_device hal_phase_access padding unsupported_bulk register_width invalid_register_access sample_before_clear preflight no_bulk vdma_buffer empty_transfer
+Tier2.AddressSpace.Stage3	不変条件	局所	refill_coherent revoke_coherent hal_direction_fixed hal_begin_closed exit_invalidates other_exit_preserves
+Tier2.AddressSpace.Stage3	不変条件	層間合成	hal_yield_preserves
+Tier2.AddressSpace.Stage3	合成	層内合成	lookup_after_refills reclaim_after_lend cached_dispatch revoked_dispatch cached_transfer
+Tier2.AddressSpace.Stage3	資源境界	局所	flags_range span_bound
+Tier2.AddressSpace.Stage3	補助	局所	published_lookup
+Tier2.AddressSpace.Stage3.Capacity	補助	局所	rounding small_gaps
+Tier2.AddressSpace.Stage3.Capacity	資源境界	局所	shm_bound table_fits contiguous
+Tier2.AnnotationCursor	不変条件	局所	consumed
+Tier2.AnnotationCursor	契約	局所	sequential backedge header_step loop_header_reentry
+Tier2.AnnotationIndex	契約	局所	roundtrip call_roundtrip
+Tier2.AnnotationIndex	資源境界	局所	count_fits call_minimal
+Tier2.AnnotationWidth	契約	局所	roundtrip
+Tier2.AnnotationWidth	資源境界	局所	table_bound two_byte_count
+Tier2.Branch	資源境界	局所	common_size table_layout
+Tier2.Branch	契約	境界	common_roundtrip backward_iff_loop depth_edge taken block_entry true_branch direct_roundtrip direct_cursor false_fallthrough skip_block_type if_cursor if_true_successor if_false_target table_cursor table_selection table_jump function_return table_default_return fetch_final_end interior_no_dispatch end_function end_inside end_boundary else_successor
+Tier2.Branch	不変条件	局所	physical_boundary restore_base table_shared_width fetch_before_end fetch_after_unit
+Tier2.Branch	合成	局所	loop_entry_once
+Tier2.Branch.LoopTable	資源境界	局所	count_le arena_bound
+Tier2.Branch.LoopTable	契約	境界	resolve_exit non_loop
+Tier2.Continuation	契約	境界	deferred_sync stop_suffix interior_exit resident_entry
+Tier2.Continuation	不変条件	境界	pass_live stop_once
+Tier2.Continuation	合成	境界	local_continuation
+Tier2.FcHead	契約	局所	sat_code bulk saturation standalone saturation_trap
+Tier2.FcHead	合成	局所	linked_cursors
+Tier2.GlobalSlot	資源境界	局所	count_fits
+Tier2.GlobalSlot	契約	局所	resolved initial_value set_height
+Tier2.GuestCall	不変条件	局所	same_stack restore_caller_bases
+Tier2.GuestCall	不変条件	境界	busy_preserves_resume refused_call_preserves_stack return_dispatch_once
+Tier2.GuestCall	契約	境界	resumes_leaf imported_return one_trap refused_call_site result_words argument_words
+Tier2.GuestCall	契約	局所	checked_cursor frame_roundtrip resolve_packed_frame return_block_cursor compact_return
+Tier2.GuestCall	資源境界	局所	entry_peak_iff block_count_iff
+Tier2.GuestCall	補助	局所	read_packed
+Tier2.GuestCall	合成	層内合成	return_via_successor
+Tier2.GuestIpc	契約	境界	finish_error finish_reply word_round_trip decode_encode resource_requires_loan scalar_not_loan checked_frame_iff reject_before_transfer refresh_scalar reply_layout lookup_denied lookup_missing lookup_allowed
+Tier2.GuestIpc	契約	層間合成	reply_after_receive
+Tier2.GuestIpc	資源境界	局所	encoded_size reply_fits_block
+Tier2.GuestIpc	合成	層内合成	frame_round_trip reply_resource_reusable
+Tier2.GuestIpc	要求/IPCRouter	境界	reply_uses_free_slots
+Tier2.GuestIpc	不変条件	局所	reply_rejection_preserves failure_preserves wait_preserves
+Tier2.GuestIpc	不変条件	層間合成	busy_preserves receive_still_waits cancel_preserves_output published_once
+Tier2.GuestRestart	契約	層間合成	entry_outcome proc_exit_denied halt_iff halt_local internal_return entry_return_iff entry_trap_iff proc_exit_iff proc_exit_trap_iff proc_exit_never_returns_to_guest proc_exit_local admitted_iff exit_accepted_iff exit_not_current reset_without_boot
+Tier2.GuestRestart	契約	境界	restarted_iff
+Tier2.GuestRestart	不変条件	層間合成	exit_rejected_preserves exit_once
+Tier2.GuestRestart	不変条件	局所	failed_boot_absent
+Tier2.GuestRestart	要求/OneRuntimeOneGuest	境界	registration_iff rejected_keeps_guest replacement_started_iff
+Tier2.GuestRestart	合成	層間合成	callback_blocks_registration
+Tier2.GuestRestart	合成	層内合成	restart_registration_iff
+Tier2.Iovec	補助	局所	same_fetch
+Tier2.Iovec	契約	境界	preflight_iff overlap_rejected empty_pass stdio_fixed zero_request eof_success again_iff
+Tier2.Iovec	不変条件	局所	invalid_preserves table_stable again_ram
+Tier2.Iovec	合成	局所	second_pass_fetch retry_valid
+Tier2.Iovec.StdioGuest	契約	境界	boot_active close_result close_again close_stat
+Tier2.Iovec.StdioGuest	不変条件	局所	close_active
+Tier2.PlainI32	契約	局所	short_roundtrip long_roundtrip
+Tier2.PlainI32	資源境界	局所	pool_bound
+Tier2.RuntimeObservability	契約	境界	yield_at_leaf zero_frequency missing_time supplied_time encoded_flags drop_exact
+Tier2.RuntimeObservability	不変条件	境界	retain_latest drop_monotone drop_persists
+Tier2.RuntimeStack	資源境界	局所	nested_fits
+Tier2.RuntimeStack	不変条件	局所	suspended_prefix
+Tier2.SharedTable	合成	層内合成	preview_matches_publication
+Tier2.SharedTable	不変条件	局所	preserves_local rejected_unchanged
+Tier2.SlotRecord	資源境界	局所	minimal
+Tier2.SlotRecord	契約	局所	roundtrip
+Tier2.StackEffect	不変条件	境界	op_valid seq_valid summary_valid
+Tier2.StackEffect	補助	局所	effect_identity effect_assoc
+Tier2.StackEffect	契約	境界	effect_required effect_delta effect_peak
+Tier2.StackEffect	資源境界	境界	trace_stack_bound
+Tier2.StackEffect	合成	境界	rpn_effect_preserved trace_exit_preserved
+Tier2.StackOp	契約	局所	drop_height select_height select_result
+Tier2.StackScan	資源境界	局所	peak_le_iff entry_fits_iff
+Tier2.StackScan	契約	局所	dead_run
+Tier2.StaticDispatch	契約	境界	slot_prefix call_prefix
+Tier2.TypedSlot	不変条件	局所	exclusive
+Tier2.VirqBinding	不変条件	局所	foreign_unchanged foreign_origin_unchanged missing_unchanged
+Tier2.VirqBinding	合成	層内合成	linked_delivery
+Tier2.VirqBinding	契約	境界	unregister
+Tier2.VirqDispatch	契約	境界	trap_before_host ordinary_dispatch
+Tier2.VirqEntry	契約	境界	admit_iff same_target refuse_before_body trap_after_entry
+Tier2.VirqSource	契約	境界	lookup_iff unregistered
+Tier2.VirqSource	不変条件	境界	unique_row
+Tier2.VirqSource	合成	層内合成	device_chain
+Tier2.VmHeap	契約	境界	padding
+Tier2.VmHeap	資源境界	局所	end_bound pool_bound
+Tier2.VmHeap	不変条件	局所	ordered live_tasks_disjoint
+Tier2.Vsoc	不変条件	局所	trap_preserved propagated_fault_preserved handler_trap_preserved
+Tier2.Vsoc	不変条件	層間合成	handler_trap_fifo failed_replacement_preserves_interrupts
+Tier2.Vsoc	契約	境界	retry_initial_load recover_then_run recovery_revokes_resume suspended_entry_resumes handler_trap_stops refused_before_entry
+Tier2.Vsoc	契約	層間合成	replacement_isolates_interrupts
+Tier2.Vsoc	合成	層間合成	publish_after_interrupts
+Tier2.WasiRandom	契約	境界	rejected empty filled
+Tier2.WasiRandom	不変条件	局所	frame
+Tier2.WasiStrings	資源境界	局所	exact_capacity pointer_fits
+Tier2.WasiStrings	不変条件	局所	separate
+Tier3	不変条件	局所	new_chains_never_target_oldest no_dangling_chain_after_rotate wxInvariant_preserved_by_op canPatch_excludes_canExecute backedge_initial backedge_step_valid yield_threshold_preserves_history
+Tier3	資源境界	局所	descriptor_insert_slot_in_bounds
+Tier3	契約	局所	descriptor_insert_full_rejects backedge_increment untaken_branch_does_not_count_as_backedge loop_threshold_reaches_yield yieldSlices_restore
+Tier3	契約	境界	beginWrite_disables_execute sealExecute_disables_write
+Tier3	合成	層内合成	accountedEdges_exact
+Tier3.Backedge	不変条件	層間合成	no_replay
+Tier3.Backedge	契約	層間合成	resume_once
+Tier3.Backedge	合成	層間合成	resume_after_pc_writes
+Tier3.BankCapacity	契約	局所	visit_order saturated
+Tier3.BankCapacity	不変条件	局所	place_valid
+Tier3.BankCapacity	資源境界	局所	totals
+Tier3.BlockRef	資源境界	局所	fits_field representable
+Tier3.BlockRef	契約	層間合成	dispatch
+Tier3.BlockRef	契約	境界	before_threshold at_threshold placement_rejected
+Tier3.BlockRef	不変条件	局所	distinct failure_stays_disabled resident_stable no_retry independent
+Tier3.BlockRef	合成	層間合成	threshold_dispatch
+Tier3.DebugControl	不変条件	局所	exclusive stopped_preserved skip_once
+Tier3.DebugControl	不変条件	層間合成	register_write_preserves_callers
+Tier3.DebugControl	契約	境界	single_step task_continue resume_at_root stale_skip
+Tier3.DebugControl	契約	層間合成	registers_at_resume
+Tier3.DebugControl	合成	層内合成	yielded_pc_atomic
+Tier3.DebugReply	不変条件	局所	preserve_reply
+Tier3.DebugReply	契約	境界	retry_after_exception done_iff_drained
+Tier3.DebugRequest	契約	境界	checksum_spec acceptance rejected_then_valid
+Tier3.DebugShutdown	合成	層間合成	reclaim_after_transport
+Tier3.DebugShutdown	不変条件	層間合成	dispose_once late_failure_local
+Tier3.GuestProfiler	契約	境界	round_trip accepted_time mismatch_resets time_resets elapsed_exact one_turn_ambiguous measure_exact valid_exit
+Tier3.GuestProfiler	契約	層間合成	fanout_time
+Tier3.GuestProfiler	不変条件	局所	unique one_update_per_record no_cross_edge keep_completed_child
+Tier3.GuestProfiler	資源境界	局所	bounded function_u16 edge_u32 slots_used function_slots function_insert_fits edge_insert_fits
+Tier3.GuestProfiler	合成	局所	totals_exact
+Tier3.HalRoute	合成	層間合成	bound_source
+Tier3.HalRoute	合成	層内合成	driver_for_lookup direct_binding
+Tier3.HalRoute	不変条件	局所	unique_source dedicated
+Tier3.HalRoute	契約	境界	resolve_iff outside_block
+Tier3.HalRoute	資源境界	局所	receiver_capacity
+Tier3.HostFile	契約	境界	minimum boot_slot close_only seek_safe denied write_frame split_count tell_seek_cur unavailable after_close cursor_free_dispatch
+Tier3.HostFile	資源境界	局所	bounded positioned_range
+Tier3.HostFile	不変条件	局所	positioned_fixed preserves_grant
+Tier3.HostFile	合成	層間合成	refines_transfer
+Tier3.Inbound	契約	境界	roundtrip full_rejects swap_delete
+Tier3.Inbound	資源境界	局所	minimal
+Tier3.Inbound	不変条件	局所	register_valid retire_consistent
+Tier3.Inbound	合成	局所	retire_exact
+Tier3.InterruptShutdown	契約	層間合成	mask_requires_services shutdown_requires_quiescence last_isr_accounted same_core_masked
+Tier3.InterruptShutdown	不変条件	層間合成	masked_blocks_entry shutdown_irreversible
+Tier3.InterruptShutdown	合成	層間合成	same_core_publication
+Tier3.InterruptShutdown	補助	層間合成	preserve_mask
+Tier3.TraceAnalysis	合成	層間合成	join_paths
+Tier3.TraceAnalysis	契約	層間合成	lower_in_context
+Tier3.TraceAnalysis	資源境界	層間合成	pending_words
+Tier3.TraceExit	合成	層間合成	linked_unlinked
+Tier3.TraceExit	契約	層間合成	opcode_once
+Tier3.TraceHits	契約	境界	run_exact entries_exact unlinked_successor aggregate
+Tier3.TraceHits	合成	局所	coverage
+Tier3.TraceHits	合成	層内合成	report_exact
+Tier3.TraceHits	不変条件	局所	missing_stays_missing
+Tier3.TraceResources	補助	局所	regroup add_mono signed_mono length_mono slot_mono
+Tier3.TraceResources	資源境界	局所	sum_bound prefix_fits remaining placement_bound all_slots_fit packed_slot wasm_max_slot wasm_admission
+Tier3.WasiClock	合成	層内合成	wired
+Tier3.WasiClock	契約	境界	invalid no_rtc output same_sample
+TlbFold	契約	局所	candidate_iff resolve_exact
+TlbFold	資源境界	局所	count bounded best_bound optimal tie_bound placement_minimum
+TlbFold	補助	局所	best_mem
+TlbFold	具体例	局所	reference_choice reference_conflicts
+Wasm	補助	共通	valTypeWords_pos safeInBounds_iff_add_le
+Wasm	補助	局所	specDesc_never_divRem specDesc_rhs_not_temp execAtProg_append_ok execAtProg_append_trap execAtProg_append_none exec_operandToInstr_eq compileRpnElemToStencils_lower compileRpnToStencils_lower
+Wasm	要求/MemoryBoundaryCheck	共通	checkedStore_oob_no_mutation
+Wasm	不変条件	共通	checkedStore_preserves_length
+Wasm	不変条件	局所	memStoreByte_preserves_trap_and_stack execAtProg_trap_id readSpecOperand_preserves_prefix rpn_elem_preserves_prefix execStencils_trap_id
+Wasm	契約	局所	evalRpnBinOp_non_div_never_traps rpn_div_rem_trap_preserves_state_and_pc divS_overflow_reports_exact_pc divS_zero_reports_exact_pc rpn_store_trap_no_mutation_and_exact_pc rpn_prior_store_kept_on_later_trap compile_endStack_emits_zero clampSigned32_in_range clampUnsigned32_in_range clampSigned64_in_range clampUnsigned64_in_range evalFcSat_total evalFcSat_nan_zero truncSatS32_in_range truncSatU32_in_range truncSatS32_exact_in_range truncSatU32_exact_in_range
+Wasm	合成	局所	stepRpnElem_equiv_wasm rpn_program_bisim stencilToInstr_equiv
+Wasm	合成	層間合成	jit_compile_rpn_equiv_eval execBlockByEngine_equiv_wasm rpn_jit_switching_preserves
+Wasm.Mac	契約	局所	float_policy dispatch
+Wasm.Mac	資源境界	局所	code_bytes footprint
+Wasm.Mac	合成	局所	strict_equiv i32_equiv
+Wasm.RpnFloat	資源境界	局所	fits
+Wasm.RpnFloat	契約	局所	chained_read
+Wasm.RpnI64	契約	局所	roundtrip push_words jit_words
+Wasm.RpnI64	資源境界	局所	standalone_bound
+Wasm.RpnMemOffset	資源境界	局所	layout
+Wasm.RpnMemOffset	契約	局所	direct_load direct_store roundtrip effective store_trap prior_store
+Wasm.RpnMemOffset	合成	局所	execution
+Wasm.RpnOpcode	契約	局所	partition numeric_roundtrip continuation special_forms

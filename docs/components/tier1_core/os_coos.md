@@ -203,7 +203,7 @@ COOS はタスクを強制的に切り替えない。yield、ブロック、直�
     - TCB 格納累計 = TCB 保留数 + タスク取得数 + 取得前破棄数
     - 受付試行数 = FIFO 内件数 + TCB 保留数 + タスク取得数 + ゲスト引渡し数 + COOS 破棄数
 
-    COOS 破棄数は満杯時の拒否、FIFO 内での破棄、TCB 格納後の取得前破棄の合計である。FIFO 内件数はゲスト向け保留分と未分類分の和で、両者を合わせて `FB_CONF_INTERRUPT_QUEUE_SIZE` 以下とする。[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `InterruptFIFO.conservation` と `InterruptFIFO.through_acquisition` は空の初期状態から任意の操作列について格納累計の内訳、容量上限、取得までの保存則を示す。`InterruptFIFO.terminate_once` と `InterruptFIFO.acquired_then_terminate` は終了処理の重複と取得後の終了で破棄数が増えないことを示す。証明用の累積件数を全て実装に保持する必要はない。
+    COOS 破棄数は満杯時の拒否、FIFO 内での破棄、TCB 格納後の取得前破棄の合計である。FIFO 内件数はゲスト向け保留分と未分類分の和で、両者を合わせて `FB_CONF_INTERRUPT_QUEUE_SIZE` 以下とする。[InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean) の `InterruptFIFO.conservation` と `InterruptFIFO.through_acquisition` は空の初期状態から任意の操作列について格納累計の内訳、容量上限、取得までの保存則を示す。`InterruptFIFO.terminate_once` と `InterruptFIFO.acquired_then_terminate` は終了処理の重複と取得後の終了で破棄数が増えないことを示す。証明用の累積件数を全て実装に保持する必要はない。
 
 - **Idle Detection**: 全ての実行中タスクがブロック状態にあり、かつイベントキューが空（割り込みや外部イベントによる起床待ちのみ）の場合にアイドル状態と判定する。この条件が成立した時のみ、登録済みの `idle_hook` コールバック群をREADYリング外の専用Idleタスクとして呼び出す。個々のコールバック（ログフラッシュ等）が実際にいつ・何を処理するかはコールバック側の内部実装事項であり、COOS はそれを規定・関知しない（登録・起動機構のみを提供する）。ログフラッシュの具体的なトリガー条件は `runtime_logging` を正本とする。
 - **Memory Management**: タスク生成時に独立したメモリパーティションを割り当てる。
@@ -248,7 +248,7 @@ stateDiagram-v2
 
 終了通知を受けた管理側が、対象の復旧または局所停止を判断する。いずれの判断も COOS 全体の状態を変更しない。ある実行主体の正常完了や復旧で、別の実行主体の障害を解除しない。
 
-[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `Coos.fault_removes_task` と `Coos.peer_survives_faults` は、IPC 取消し後のタスク除去について、障害実体の実行資格の消失と、他の実行可能タスクの実行資格の保存を示す。実際の終了通知と後続ディスパッチは [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-17 で検査する。
+[Coos.lean](experiments/lean4/Fireball/Tier1/Core/Coos.lean) の `Coos.fault_removes_task` と `Coos.peer_survives_faults` は、IPC 取消し後のタスク除去について、障害実体の実行資格の消失と、他の実行可能タスクの実行資格の保存を示す。実際の終了通知と後続ディスパッチは [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-17 で検査する。
 
 ### 4.3 タスク状態遷移図 (SMD: Task ライフサイクル概要)
 
@@ -377,9 +377,9 @@ COOSは固定容量のタスク・チャネル資源を使い、実行時の動�
 
 COOS チャネルとスケジューラの並行・活性領域は [`coos_channel_model.py`](experiments/model_checking/models/coos_channel_model.py) をモデル検査の正本とする。通常モデルと `guards=False` 変異の双方を実行し、各性質が保護条件の無効化で反証されることを確認する。
 
-[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `same_actor` はタスク切替のない区間で実行主体が変わらないことを示す。`reentrant_stop` は同じタスクのまま終了要求が変わる反例を示す。§4.1 の再入なしの前提を加えると `project_interval` により管理状態の更新と割り込み投函を分けて評価できる。`irq_gap` は投函だけを挟むときの管理状態の不変性を、`irq_valid` は投函後の FIFO の不変条件を示す。
+[Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `same_actor` はタスク切替のない区間で実行主体が変わらないことを示す。`callback_effect` は同期コールバック 1 回で実行主体を保ったまま管理状態にその更新を適用することを示す。`reentrant_stop` は同じタスクのまま終了要求が変わる反例を示す。§4.1 の再入なしの前提を加えると `project_interval` により管理状態の更新と割り込み投函を分けて評価できる。`irq_gap` は投函だけを挟むときの管理状態の不変性を、`irq_valid` は投函後の FIFO の不変条件を示す。
 
-[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `Coos.streak_mod` と `Coos.handoff_order` は、初期回数 0 から割り込みや別のスケジューラ復帰を挟まずに通常のランデブーを続ける場合を扱う。上限を L とすると n 回成立後の連続回数は n mod (L + 1) である。次の成立で直接遷移する場合は READY 列を保存し、上限に達していれば先行タスクを先頭に残して相手を末尾に置く。モデル検査は復帰後の進行を扱う。実際の選択順は [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-06、TEST-COOS-07 で照合する。
+[Coos.lean](experiments/lean4/Fireball/Tier1/Core/Coos.lean) の `Coos.streak_mod` と `Coos.handoff_order` は、初期回数 0 から割り込みや別のスケジューラ復帰を挟まずに通常のランデブーを続ける場合を扱う。上限を L とすると n 回成立後の連続回数は n mod (L + 1) である。次の成立で直接遷移する場合は READY 列を保存し、上限に達していれば先行タスクを先頭に残して相手を末尾に置く。モデル検査は復帰後の進行を扱う。実際の選択順は [os_coos_test_spec.md](docs/qa/tier1_core/os_coos_test_spec.md) の TEST-COOS-06、TEST-COOS-07 で照合する。
 
 ### 7.2 直交表: CSP通信と状態遷移
 <!-- traceability: {CSP_Handoff} {GLOBAL_InterruptWakeup} -->

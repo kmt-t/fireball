@@ -72,7 +72,7 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
 
 モジュール間呼出しでは [interpreter.md](docs/components/tier2_runtime/interpreter.md) の再開手順と同じ呼出し列をたどり、レジスタ操作と `debug_stop` のモジュール、関数、PC を決める。トラップ時は確定済みの障害情報を優先する。入口側のブレークポイントは §4.2 の規則で扱う。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.registers_at_resume` はレジスタの参照先と中断した最深のフレームの一致を、`DebugControl.register_write_preserves_callers` は検査済みの書込みによる更新がそのフレームだけに限られることを示す。[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-34 で RSP 応答と停止イベントを照合する。
+[DebugRegisters.lean](experiments/lean4/Fireball/Tier3/Integration/DebugRegisters.lean) の `DebugControl.registers_at_resume` はレジスタの参照先と中断した最深のフレームの一致を、`DebugControl.register_write_preserves_callers` は検査済みの書込みによる更新がそのフレームだけに限られることを示す。[debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-34 で RSP 応答と停止イベントを照合する。
 
 ## 4. 動的モデル
 
@@ -96,11 +96,11 @@ PCレジスタと`Z0`/`z0`アドレスは、現在のWASMモジュールのCode 
    - ゲストが完走した後も、ACK と終了応答に未送信分がある間はデバッガタスクを維持する。新しいコマンドを読まず、送信が進まない場合も `yield` する。全バイトを通信層に渡した時点でタスクを終了する。途中でランタイムが終了する場合は §4.2 の切断処理に引き継ぐ。
    - 受信側は複数回の `recv` をまたいで完全な `$...#xx` フレームを組み立てる。TS の `poll` はコマンドを受け付けられるとき、受信済みの先頭フレームを追加の読取りに先立って処理する。1 回に取り出すのは最大 1 件であり、チェックサム不一致でも後続のバイト列を保持する。{RspFragmentAssembly} <!-- definition: {RspFragmentAssembly} -->
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugReply.preserve_reply` は、各回の送信可能量が 0 を含む任意の列でも、送信済みの列と未送信の末尾をつなぐと元の応答になることを示す。`done_iff_drained` は通常の協調実行でタスクが終了する条件を示す。実際の応答とタスクの状態は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-30 で確認する。
+[Protocol.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Protocol.lean) の `DebugReply.preserve_reply` は、各回の送信可能量が 0 を含む任意の列でも、送信済みの列と未送信の末尾をつなぐと元の応答になることを示す。`done_iff_drained` は通常の協調実行でタスクが終了する条件を示す。実際の応答とタスクの状態は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-30 で確認する。
 
 `DebugReply.retry_after_exception` は、例外後に何回再送しても、新たに追加した応答を含むバイト列が送信済み分と未送信分に保たれることを示す。TEST-DBG-32 では ACK を別に送る場合と終了応答にまとめる場合の両方で、再送内容と切断処理への引渡しを確認する。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugRequest.checksum_spec` は逐次加算の結果がペイロードのバイト総和を 256 で割った余りに一致することを示す。`acceptance` と `rejected_then_valid` は分離済みのフレーム列を対象とし、不正な先頭フレームではコマンド対象の状態を変えず、次の受付時に後続の正常なコマンドだけを実行することを示す。バイト列の分割、16 進数の検査と応答は TEST-DBG-26 で確認する。
+[Protocol.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Protocol.lean) の `DebugRequest.checksum_spec` は逐次加算の結果がペイロードのバイト総和を 256 で割った余りに一致することを示す。`acceptance` と `rejected_then_valid` は分離済みのフレーム列を対象とし、不正な先頭フレームではコマンド対象の状態を変えず、次の受付時に後続の正常なコマンドだけを実行することを示す。バイト列の分割、16 進数の検査と応答は TEST-DBG-26 で確認する。
 
 #### GDB メモリ書き換え（責務シーケンス図）
 <!-- traceability: {MemoryBoundaryCheck} {RSPChecksumVerify} -->
@@ -136,7 +136,7 @@ sequenceDiagram
 
 入口呼出しの再開権限は一つの実行主体に限る。ゲストタスクが保持する呼出しでは、デバッガは `s` と `c` を受け付け、ゲストタスクがその要求に従って命令を実行する。タスクに属さない直接呼出しではデバッガが実行できる。ブレークポイント停止中と単一ステップ後は、再度スケジュールされても次の実行要求まで命令を進めない。`c` は協調 yield をまたいで有効であり、停止または終了したときに結果を一度返す。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.exclusive` は再開権限の一意性、`single_step` と `stopped_preserved` は任意の実行順での単一ステップと停止の維持を扱う。`task_continue` はゲストの実行前後にデバッガを動かした場合を扱う。実際の命令、タスクの識別と応答は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-27 で照合する。
+[Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean) の `DebugControl.exclusive` は再開権限の一意性、`single_step` と `stopped_preserved` は任意の実行順での単一ステップと停止の維持を扱う。`task_continue` はゲストの実行前後にデバッガを動かした場合を扱う。実際の命令、タスクの識別と応答は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-27 で照合する。
 
 ゲストの yield 中は、保存した PC、基本ブロック、注釈位置と未処理の復帰操作を一体として保持する。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) §3 の PC 指定を、レジスタ更新や停止抑止、実行権限の付与に先立って検査する。`DebugControl.yielded_pc_atomic` は拒否時の状態保存と同じ PC での受理を、`Backedge.resume_after_pc_writes` は任意回の PC 書込み要求を挟んでも元のループ先頭を一度だけディスパッチすることを示す。各パケットの応答と再開結果は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-33 で照合する。
 
@@ -146,9 +146,9 @@ PC を変更するときは、現在の関数の範囲と命令境界を共通�
 
 `s`、`c`、ローカルステップで再開するときは、対象の入口呼出しで次の 1 命令だけブレークポイントによる停止を抑止する。命令を実行せずに呼出しが終了しても、次の呼出しでは先頭から停止を判定する。保留中の `c` が対象の失効を検出して `E01` を返す前でも同じとする。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.stale_skip` と `skip_once` は、別の呼出しへの影響がないことと、同一呼出しでの抑止が一度に限られることを示す。ホスト呼出しからの復帰と停止位置は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-29 で確認する。
+[Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean) の `DebugControl.stale_skip` と `skip_once` は、別の呼出しへの影響がないことと、同一呼出しでの抑止が一度に限られることを示す。ホスト呼出しからの復帰と停止位置は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-29 で確認する。
 
-別モジュールの呼出し先で再開する場合、入口モジュールの PC は既に復帰先を指している。その位置のブレークポイントは抑止しない。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugControl.resume_at_root` は再開位置に応じた入口側の停止判定を扱う。実際の呼出しと復帰は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-31 で確認する。
+別モジュールの呼出し先で再開する場合、入口モジュールの PC は既に復帰先を指している。その位置のブレークポイントは抑止しない。[Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean) の `DebugControl.resume_at_root` は再開位置に応じた入口側の停止判定を扱う。実際の呼出しと復帰は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-31 で確認する。
 
 セッションの寿命は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) §5.1 のランタイムの寿命に従う。同一ゲストへのモジュール追加では接続を維持する。入口の切替が確定した時点で旧入口の PC に対するブレークポイント、1 命令だけの停止抑止、旧メモリへの検査設定を破棄する。準備失敗ではこれらを維持する。保留中の `c` は引き受けた入口呼出しだけを再開できる。
 
@@ -156,7 +156,7 @@ PC を変更するときは、現在の関数の範囲と命令境界を共通�
 
 終了応答の送信が失敗しても、通信層への切断要求は一度だけ行う。送信と切断の失敗は旧セッションに区別して記録する。切断が未完了でも実行資源の回収を進める。全体終了では [os_coos.md](docs/components/tier1_core/os_coos.md) §4.2 のサービス終了と割り込み停止の条件を守る。遅れて届く失敗通知は新セッションにも COOS にも作用しない。通信障害時の相手側への到達は保証しない。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `DebugShutdown.reclaim_after_transport` は通信結果にかかわらず停止条件成立後に COOS が割り込みを回収すること、`dispose_once` と `late_failure_local` は終了の再要求と遅延失敗の影響範囲を扱う。通信層への実際の引渡しと回収順は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-28 で確認する。
+[DebugShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/DebugShutdown.lean) の `DebugShutdown.reclaim_after_transport` は通信結果にかかわらず停止条件成立後に COOS が割り込みを回収すること、`dispose_once` と `late_failure_local` は終了の再要求と遅延失敗の影響範囲を扱う。通信層への実際の引渡しと回収順は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-28 で確認する。
 
 ```mermaid
 stateDiagram-v2

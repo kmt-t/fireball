@@ -63,7 +63,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 ### 形式検証の確認項目
 <!-- traceability: {OwnershipTransfer} {SingleWaiterChannel} {PreflightOwnershipPreserve} {EliminateDataRace} {IPCRouter} {ResourceLifecycle} {StateConsistency} -->
 
-以下は [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) の CTL 検証・`guards=False` 変異反証と [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の証明を対応付ける。
+以下は [`csp_handoff_model.py`](experiments/model_checking/models/csp_handoff_model.py) の CTL 検証・`guards=False` 変異反証と [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean)・[IpcMessage.lean](experiments/lean4/Fireball/Tier1/Interface/IpcMessage.lean) の証明を対応付ける。
 
 | 形式検証ID | 検証項目 | 性質 | 期待結果 |
 | :--- | :--- | :--- | :--- |
@@ -78,9 +78,9 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | FORMAL-IPCR-09 | 取消しと復元失敗の通知 | `restored_reports_cancellation`、`conflict_reports_failure` | 所有権返還後、旧写像の復元成否に対応する通知を返す。通知の入替えを検出する。 |
 | FORMAL-IPCR-10 | 競合時の事前拒否 | `busy_preserves_transaction`、`IpcChannel.safe`、`shared_busy`、`contenders_preserve_first`、`select_first`、`busy_preserves`、`receive_still_busy`、`reuse`、`reuse_after_cancel`、`cycle` | 受信前後の二重受理を変異で検出し、任意の操作列で宛先あたり最大 1 件とする。再試行の公平性は対象外 |
 | FORMAL-IPCR-11 | 正常返信の実体と排他性 | `IpcMessage.preserve_identity`、`exclusive`、`in_flight_inaccessible`、`reject_substitute`、`round_trip`、`snapshot_after_reply`、`reply_returns_same_message` | 元の割当てを送信者に返す。別割当てへの差し替えは、二重所有を生じない場合でも反証できる |
-| FORMAL-IPCR-12 | 宛先から HAL への結線 | [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.resolve_iff`、`driver_for_lookup`、`outside_block`、`dedicated`、`direct_binding` | ドライバごとに異なる受信枠を使い、URI から得た番号は担当行と一致する。連続配置では範囲外の番号に対応がない |
-| FORMAL-IPCR-13 | 担当先と稼働実体の結合 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_requires_binding`、`receive_for_lookup`、`receive_waiting_iff`、`unassigned_preserves`、`stale_receiver_preserves` | 許可された送信者の宛先に要求が一件待つ場合、担当先と現在の受信実体がともに一致するときに限り配送する。未割当てや失効時は取引を維持する |
-| FORMAL-IPCR-14 | SHM の移譲先と取引の一致 | [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.grant_waiting`、`grant_bound`、`stale_grant_preserves`、`reply_to_sender`、`wrong_receiver_preserves`、`stale_finish_preserves`、`cancel_bound` | 現在の要求を担当する生存実体にだけ Grant する。別の取引や受信者の返信では所有者を変えない。正常返信は記録した送信者へ戻し、取消しは送信者の生存に従って返還または回収する |
+| FORMAL-IPCR-12 | 宛先から HAL への結線 | [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `HalRoute.resolve_iff`、`driver_for_lookup`、`outside_block`、`dedicated`、`direct_binding` | ドライバごとに異なる受信枠を使い、URI から得た番号は担当行と一致する。連続配置では範囲外の番号に対応がない |
+| FORMAL-IPCR-13 | 担当先と稼働実体の結合 | [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.receive_requires_binding`、`receive_for_lookup`、`receive_waiting_iff`、`unassigned_preserves`、`stale_receiver_preserves` | 許可された送信者の宛先に要求が一件待つ場合、担当先と現在の受信実体がともに一致するときに限り配送する。未割当てや失効時は取引を維持する |
+| FORMAL-IPCR-14 | SHM の移譲先と取引の一致 | [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.grant_waiting`、`grant_bound`、`stale_grant_preserves`、`reply_to_sender`、`wrong_receiver_preserves`、`stale_finish_preserves`、`cancel_bound` | 現在の要求を担当する生存実体にだけ Grant する。別の取引や受信者の返信では所有者を変えない。正常返信は記録した送信者へ戻し、取消しは送信者の生存に従って返還または回収する |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {SingleWaiterChannel} {PreflightOwnershipPreserve} {GOTCHA-IPC-01} {GOTCHA-IPC-02} -->

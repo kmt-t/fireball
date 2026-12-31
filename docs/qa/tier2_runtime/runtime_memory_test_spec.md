@@ -12,7 +12,7 @@
 
 ### 新規貸与時の初期化
 
-[system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 を [MemoryIsolation.lean](experiments/lean4/Fireball/MemoryIsolation.lean) と [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で照合する。旧値は 0x11 と 0x55 を使う。タスクヒープと SHM の初回読取りが全域 0 で、一部を書き換えた後も他のバイトは 0 を保つことを確認する。TS では分割・合体後を含めて SHM の写像通知時点で確認し、隣接領域と IPC 移譲・取消し時の内容も照合する。
+[system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 を [MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) と [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で照合する。旧値は 0x11 と 0x55 を使う。タスクヒープと SHM の初回読取りが全域 0 で、一部を書き換えた後も他のバイトは 0 を保つことを確認する。TS では分割・合体後を含めて SHM の写像通知時点で確認し、隣接領域と IPC 移譲・取消し時の内容も照合する。
 
 ### ページ単位権限分離の物理実装
 <!-- traceability: {PageGranularPermissionIsolation} {VmmioShmDelegation} {MemoryIsolation} {OwnershipRevokeBoundary} {ResourceLifecycle} {StateConsistency} {GLOBAL_Policy_Memory} {UnifiedAccessModel} -->
@@ -55,7 +55,7 @@ TEST-MEM-42 の TS 固有の探索条件は [offset_allocator.test.ts](experimen
 
 [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) は VM ごとの固定長、所有者、返却と再起動、SHM の取得と新規貸与を検査する。[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) は TEST-MEM-07・10b・14〜16・39 で初期登録、移譲中の遮断、claim 前の再登録、隣接ブロックを含めた解除範囲を照合する。[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) では SHM 4 枠、HAL、物理資源を同時に使用する。
 
-TEST-MEM-36・38 の回収待ちは [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) で検証する。192 B の例と `retiring_next`、`finish_once`、`transfer_pending` で残存処理のある返却、重複通知、移譲後の枠の保留を扱う。同期構成は `Sync.no_pending` と `Sync.immediate_return` に従い、TS では返却直後の再利用と隣接ブロックの保持を照合する。TEST-MEM-37 は同じサイズ区分の空きを末尾、先頭の順に返却して先頭側の分割を観測する。
+TEST-MEM-36・38 の回収待ちは [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) で検証する。192 B の例と `retiring_next`、`finish_once`、`transfer_pending` で残存処理のある返却、重複通知、移譲後の枠の保留を扱う。同期構成は `Sync.no_pending` と `Sync.immediate_return` に従い、TS では返却直後の再利用と隣接ブロックの保持を照合する。TEST-MEM-37 は同じサイズ区分の空きを末尾、先頭の順に返却して先頭側の分割を観測する。
 
 ```sh
 cd experiments/tssim
@@ -64,6 +64,6 @@ node --test tests/scheduler_memory.test.ts tests/offset_allocator.test.ts tests/
 
 ## 4. 未検証・スコープ外
 
-- TEST-MEM-06 は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) で配置条件を検査する。TS の WebAssembly.Memory の物理基点、ARMv8-M の物理保護と実機の領域配置は未検証である。
+- TEST-MEM-06 は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) で配置条件を検査する。TS の WebAssembly.Memory の物理基点、ARMv8-M の物理保護と実機の領域配置は未検証である。
 - TS の同期構成には返却後も物理領域を操作する処理がない。非同期実装での完了通知の識別と登録漏れは別途確認する。
 - 公開 API の契約は [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) に従う。

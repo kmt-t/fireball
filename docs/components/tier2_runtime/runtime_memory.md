@@ -148,8 +148,8 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **新規貸与の初期値**。[MemoryIsolation.lean](experiments/lean4/Fireball/MemoryIsolation.lean) の `clear_exact` と `outside_unchanged` は指定区間だけのゼロ初期化を示す。`zero_refines_fresh` と `cleared_isolated` は任意の有限な読書き列について、公開後の観測が初期値 0 の抽象契約に一致し、旧内容に依存しないことを示す。`handoff_preserves` は同一割当ての移譲で内容を保つことを示す。対象区間の選択と公開順序は TEST-MEM-35 で照合する。
-- **タスクヒープの分離**。各 VM スロットの貸与台帳が同時に保持する TCB は高々一つとする。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VmHeap.live_tasks_disjoint` は TCB 配置の単射性と整列後の累積和から、異なる実行中タスクに貸与された区間の非重複を示す。`VmHeap.pool_bound` は 8 バイト整列の構成で共有領域の予約を含めた容量条件を検証する。実行実体の切替と旧参照の失効は別途検査する。
+- **新規貸与の初期値**。[MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) の `clear_exact` と `outside_unchanged` は指定区間だけのゼロ初期化を示す。`zero_refines_fresh` と `cleared_isolated` は任意の有限な読書き列について、公開後の観測が初期値 0 の抽象契約に一致し、旧内容に依存しないことを示す。`handoff_preserves` は同一割当ての移譲で内容を保つことを示す。対象区間の選択と公開順序は TEST-MEM-35 で照合する。
+- **タスクヒープの分離**。各 VM スロットの貸与台帳が同時に保持する TCB は高々一つとする。[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `VmHeap.live_tasks_disjoint` は TCB 配置の単射性と整列後の累積和から、異なる実行中タスクに貸与された区間の非重複を示す。`VmHeap.pool_bound` は 8 バイト整列の構成で共有領域の予約を含めた容量条件を検証する。実行実体の切替と旧参照の失効は別途検査する。
 - **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `{PageGranularPermissionIsolation}`）。分離所有権不変条件は Lean 4 で証明する。
 - **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `{NonOwnerAccessBlock}`）。
 - **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`{NonOwnerAccessBlock}`）。
@@ -164,11 +164,11 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 - `TEST-MEM-33..TEST-MEM-34`
 - `TEST-MEM-36..TEST-MEM-43`
 
-[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `finish_once` は、同一貸与で個別に識別された処理の完了を 1 回だけ反映する。`transfer_pending` は、移譲後に受信側が返却しても旧領域に作用できる処理が残る間は番号を再利用できないことを示す。実装での処理の登録漏れや並行実行時の同期は別途検証する。
+[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `finish_once` は、同一貸与で個別に識別された処理の完了を 1 回だけ反映する。`transfer_pending` は、移譲後に受信側が返却しても旧領域に作用できる処理が残る間は番号を再利用できないことを示す。実装での処理の登録漏れや並行実行時の同期は別途検証する。
 
 TS の参照実装は SHM の物理領域をバイト単位で分割し、返却時も同じ要求サイズを使う。タスクヒープの整列条件は SHM に適用しない。FORMAL-MEM-06 の `Offset` はサイズ区分による受理条件、拒否時の状態保存、成功・返却・合体時の容量を扱う。TS の区分選択、非整列の物理基点での読書き、隣接ブロックの保護は TEST-MEM-42 で照合する。
 
-TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
+TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
 
 TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) では、割当てごとに現在の所有ビューと IPC 移譲を照合する参照を各一つまで保持する。確保時と `claimShared` 成功時に新しい不変オブジェクトを発行する。所有者が確定していてビューが未発行なら Grant 後の初回取得が可能である。所有ビューの参照・返却では COOS の現在タスクと台帳の所有者の一致、発行したオブジェクトとの同一性を調べる。移譲操作は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §7.2 のルータだけに渡し、Grant 先は同じ COOS の現在タスクから得る。Revoke と返却では通知前にその参照を外す。履歴や参照カウンタは持たない。
 

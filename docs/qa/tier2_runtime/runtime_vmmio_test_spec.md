@@ -91,14 +91,14 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 ### 形式検証の確認項目
 <!-- traceability: {FastAddressCheck} {vMMIO_Isolation} {MemoryBoundaryCheck} -->
 
-以下は [`Tier2.lean`](experiments/lean4/Fireball/Tier2.lean) および [`Wasm.lean`](experiments/lean4/Fireball/Wasm.lean) で証明済みの境界不変条件である。
+以下は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)・[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) および [Memory.lean](experiments/lean4/Fireball/Wasm/Memory.lean) で証明済みの境界不変条件である。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
 | FORMAL-VMMIO-01 | Stage 1 ゲスト RAM と vMMIO の非エイリアス | `Tier2.guestRam_never_aliases_vmmio` | `sorry` なしで証明成立 |
 | FORMAL-VMMIO-02 | 非ラップ境界不等式と範囲外ストア不変性 | `Wasm.safeInBounds_iff_add_le`, `Wasm.checkedStore_oob_no_mutation`, `Wasm.checkedStore_preserves_length` | `sorry` なしで証明成立 |
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.shared_vmmio`、`imported_alias`、`distinct_backings` はランタイム共通の上位アドレス解決、同一実体の参照、独立した実体の分離を扱う。Stage 3 は同ファイルの `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`collision_walk`、`lookup_after_refills`、`revoke_coherent`、`span_bound`、`padding` で検証する。FlatMap の検索実装と物理配置は抽象化している。
+[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `AddressSpace.shared_vmmio`、`imported_alias`、`distinct_backings` はランタイム共通の上位アドレス解決、同一実体の参照、独立した実体の分離を扱う。Stage 3 は同ファイルの `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`collision_walk`、`lookup_after_refills`、`revoke_coherent`、`span_bound`、`padding` で検証する。FlatMap の検索実装と物理配置は抽象化している。
 
 A と B が別々の RAM を定義し、C が A のメモリをインポートする構成を [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で検査する。B から A を呼ぶ場合の転送先、拡張後の境界、モジュールをまたぐ TLB ヒット時の権限、SHM と HAL の解除結果を照合する。
 
@@ -137,7 +137,7 @@ node --test tests/vmmio.test.ts tests/containers_vmmio_loader.test.ts tests/conf
 | `TEST-VMMIO-28` | 末尾余白のゼロ読出し、書込みの破棄と隣接バイトの保持 |
 | TEST-VMMIO-29, TEST-VMMIO-32 | DYNAMIC の貸与照合と SHM の TLB ヒット時の所有者照合 |
 
-TEST-VMMIO-24 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `allocate_authenticated`、[LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の `claim_requires_grant`、[LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean) の `shm_roundtrip` と照合する。確保時の権限、IPC による移譲、TS での番号の分解を区別する。TEST-VMMIO-27 は 8292 B の全ページの登録・解除・再予約を検査する。構成上限は [MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) と [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-14 で確認する。
+TEST-VMMIO-24 は [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `allocate_authenticated`、[LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の `claim_requires_grant`、[LoanIds.lean](experiments/lean4/Fireball/Tier1/Interface/LoanIds.lean) の `shm_roundtrip` と照合する。確保時の権限、IPC による移譲、TS での番号の分解を区別する。TEST-VMMIO-27 は 8292 B の全ページの登録・解除・再予約を検査する。構成上限は [MappingCapacity.lean](experiments/lean4/Fireball/Tier2/Memory/MappingCapacity.lean) と [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-14 で確認する。
 
 ## 4. 未検証・スコープ外
 

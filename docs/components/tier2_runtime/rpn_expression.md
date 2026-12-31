@@ -160,7 +160,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - **STACK_TAIL**: 式の最後の演算子が VM 書き先の特化形を持つときは `END_STACK` を置き換え、結果を VM 値スタックへ書いて式の後の命令へ継続する。
 - **継続形**　同じ基本ブロック内で隣接し、間にブロック入口やループ出口がない式を連結する。Loader は先行式の終端を対応する継続形に置き換える。飽和変換から始まる式も対象とする。評価時は外側ディスパッチへ戻らず、その場で `code_bytes` を累積・`rollbackSp` を確定した上で次の式要素へ直接遷移する。各式の `code_bytes` と `ip_delta` は維持されるため、評価順序および trap PC の復元規則は変わらない。
 
-[Wasm.lean](experiments/lean4/Fireball/Wasm.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` は予約を含む全域の分割、数値符号の逆変換、34 組の継続形と境界での終端保持を示す。TEST-RPN-17 で参照実装と照合する。`Tier2.FcHead.linked_cursors` は完了した各式の元命令長・注釈長・終了時 SP を入力とし、PC の更新を連結列の末尾まで遅らせても、式ごとにディスパッチした場合と PC・注釈位置・SP が一致することを示す。`saturation_trap` は任意の完了列に飽和変換を含む式を続けた場合、後続式のトラップ PC がその式の先頭と `ip_delta` の和になり、復元する SP が直前の式の終了時 SP になることを示す。符号列と実行結果は TEST-RPN-16、TEST-JITC-77 で照合する。
+[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` は予約を含む全域の分割、数値符号の逆変換、34 組の継続形と境界での終端保持を示す。TEST-RPN-17 で参照実装と照合する。`Tier2.FcHead.linked_cursors` は完了した各式の元命令長・注釈長・終了時 SP を入力とし、PC の更新を連結列の末尾まで遅らせても、式ごとにディスパッチした場合と PC・注釈位置・SP が一致することを示す。`saturation_trap` は任意の完了列に飽和変換を含む式を続けた場合、後続式のトラップ PC がその式の先頭と `ip_delta` の和になり、復元する SP が直前の式の終了時 SP になることを示す。符号列と実行結果は TEST-RPN-16、TEST-JITC-77 で照合する。
 
 #### 成立条件と安全契約
 
@@ -213,7 +213,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 ### 7.1 検証対象の主張と定理
 
-- **積和**　[Wasm.lean](experiments/lean4/Fireball/Wasm.lean) の `Wasm.Mac` はモード選択、符号の復号、長さ、i32 と STRICT の元命令列との等価性、FAST を含む書込み範囲を扱う。FAST の単一丸めは独立した演算として扱い、具体的な丸めは TEST-RPN-12 で確認する。
+- **積和**　[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `Wasm.Mac` はモード選択、符号の復号、長さ、i32 と STRICT の元命令列との等価性、FAST を含む書込み範囲を扱う。FAST の単一丸めは独立した演算として扱い、具体的な丸めは TEST-RPN-12 で確認する。
 - **定数の ROM 参照**　`Wasm.RpnFloat.fits` と `chained_read` は、式内の命令範囲と式長の上限から差分が u8 に収まることを示し、コード領域内での読出しと JIT が転記する命令のバイト列を対応付ける。FORMAL-INTP-29、TEST-RPN-13 で検証する。
 - **オフセットの短縮**　`Wasm.RpnMemOffset` は 3 形式と 4 種の役割、復号した値と実効アドレス、既存のメモリ操作と JIT ステンシルへの対応を検証する。トラップ時の先行ストア保持と PC の証明にも接続する。FORMAL-INTP-30 と TEST-RPN-14 を参照。
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
@@ -223,9 +223,9 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 ### 7.2 形式仕様と検証モデル
 
-[Wasm.lean](experiments/lean4/Fireball/Wasm.lean) の `RpnI64.roundtrip` は短縮形式の符号拡張を、`push_words` と `jit_words` は既存の語単位のモデルに射影したときの積み順と JIT との一致を示す。`standalone_bound` は単独の `i64.const` について、注釈が元命令幅の 5 倍以内に収まることを示す。即値が 1 バイトなら値は −64〜63 であり、終端と元命令幅を含む注釈は 4 バイトになる。即値が 2 バイト以上なら元命令は 3 バイト以上あり、通常形式でも注釈は 11 バイトで収まる。関数全体の容量は引き続き Loader で検査する。
+[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnI64.roundtrip` は短縮形式の符号拡張を、`push_words` と `jit_words` は既存の語単位のモデルに射影したときの積み順と JIT との一致を示す。`standalone_bound` は単独の `i64.const` について、注釈が元命令幅の 5 倍以内に収まることを示す。即値が 1 バイトなら値は −64〜63 であり、終端と元命令幅を含む注釈は 4 バイトになる。即値が 2 バイト以上なら元命令は 3 バイト以上あり、通常形式でも注釈は 11 バイトで収まる。関数全体の容量は引き続き Loader で検査する。
 
-RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Wasm.lean](experiments/lean4/Fireball/Wasm.lean) で本番 C23/C++23 コードの実装に先立って証明する。
+RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean) と [Stencil.lean](experiments/lean4/Fireball/Wasm/Stencil.lean) で本番 C23/C++23 コードの実装に先立って証明する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..14` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。

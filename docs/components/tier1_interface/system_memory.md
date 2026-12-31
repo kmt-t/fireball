@@ -53,7 +53,7 @@
 
 **新規貸与時の時間的隔離**。旧データだけが異なる二つの履歴で、貸与条件と以後の入力が同じなら、新しい借り手が観測する値と操作の成否は一致する。タスク ID が同じでも、終了後に起動したタスクは別の主体として扱う。IPC による同一ブロックの明示的な所有権移譲と、その取消しによる復元は新規貸与に含めない。
 
-[`MemoryIsolation.lean`](experiments/lean4/Fireball/MemoryIsolation.lean) の `fresh_isolated` は、未書込みバイトの読取り結果が旧データに依存せず、書込みが対象バイトだけを更新するモデルで、任意の有限な読書き列の観測一致を示す。`write_visible` は新たな書込みの反映を示す。実際の貸与経路は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 で照合する。
+[`MemoryIsolation.lean`](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) の `fresh_isolated` は、未書込みバイトの読取り結果が旧データに依存せず、書込みが対象バイトだけを更新するモデルで、任意の有限な読書き列の観測一致を示す。`write_visible` は新たな書込みの反映を示す。実際の貸与経路は [`system_memory_test_spec.md`](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-35 で照合する。
 
 #### 4.1.2 共有メモリライフサイクルと所有権遷移（契約レベル）
 <!-- traceability: {OwnershipTransfer} {META_FaultIsolation} {ResourceLifecycle} {UnifiedAccessModel} -->
@@ -259,7 +259,7 @@ JITコード生成専用に予約された連続固定長リージョン（`FB_C
 
 ### 7.1 形式検証との対応
 
-[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。FORMAL-MEM-03 は旧ビューの切離しを扱う。FORMAL-MEM-09 では、現在の所有ビューと参照の同一性を照合して旧ビューを切離し済みとして扱う。発行のたびに異なる参照を使うことは実装側の前提である。
+[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) は [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の貸与情報と [Access.lean](experiments/lean4/Fireball/Foundation/Access.lean) の権限判定を物理領域の分割に結び付ける。貸与中、回収待ち、空きの容量保存と再貸与条件は FORMAL-MEM-04〜07 で検証する。同期構成で即時回収できる条件は FORMAL-MEM-08 で検証する。FORMAL-MEM-03 は旧ビューの切離しを扱う。FORMAL-MEM-09 では、現在の所有ビューと参照の同一性を照合して旧ビューを切離し済みとして扱う。発行のたびに異なる参照を使うことは実装側の前提である。
 
 FORMAL-MEM-10 は §4.1.1 の実行主体と所有者の一致を検証する。現在タスクの取得はスケジューラを信頼し、TS の配線を TEST-MEM-43 で照合する。IPC の移譲先の選定と取消しは [ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md) の FORMAL-IPCR-14 で検証する。
 

@@ -69,7 +69,7 @@ experiments/tssim/
 <a id="rom-probe"></a>
 ## Cortex-M33 の ROM 見積もり
 
-リポジトリ直下で `node experiments/tssim/benchmarks/rom_budget.ts` を実行する。Arm 対応の Clang と `llvm-size` を PATH に置く。[RomBudget.lean](../lean4/Fireball/RomBudget.lean) の標本は Clang 23.1.0、Thumb、`-Oz` で採取した。コンパイラや実装を変更したら、関数別の出力と Lean の予約値を照合する。
+リポジトリ直下で `node experiments/tssim/benchmarks/rom_budget.ts` を実行する。Arm 対応の Clang と `llvm-size` を PATH に置く。[Rom.lean](../lean4/Fireball/Budget/Rom.lean) の標本は Clang 23.1.0、Thumb、`-Oz` で採取した。コンパイラや実装を変更したら、関数別の出力と Lean の予約値を照合する。
 
 - [命令表](src/tier2_runtime/wasm/opcodes.ts)の符号拡張5命令を含む構成を使う。主 opcode、RPN、直接索引の副 opcode 表は各1本。属性、即値形式、数値スタック効果の各表を1回ずつ計上する。その他の固定表は残余に含める。
 - [Interpreter](src/tier2_runtime/interpreter.ts) と [RPN](src/tier2_runtime/wasm/rpn_annotations.ts) の経路を参考に C23 断片を生成し、個別の `.text` を測る。分岐復元・メモリサービスの本体、trap 復元、残りの Loader 検証、融合の認識と符号化、ABI 補助関数、配置パディングは別途計上する。単一の代表命令のサイズを他命令へ一律に掛けない。

@@ -71,7 +71,7 @@
 
 - **層（sheaf）と Tier の違い**: 層は部分ごとの記述から全体の整合した状態を復元できる性質を表す。Tier（[`document_structure.md`](docs/architecture/document_structure.md)）は責務を分解する深さを表す。一つの制約は複数の Tier にまたがってよい。
 - **記述の 3 区分**: モデルの選択を**定義**、仮定から導ける結果を**定理（命題）**、製品ごとに根拠を要する選択を**設計判断**として区別する。
-- **形式仕様との対応**: Lean 4 の定理名は [`Gluing.lean`](experiments/lean4/Fireball/Gluing.lean) の `Fireball.Gluing` 名前空間を指す。$\mathbb F_2$ の相対差判定器は [`check_sheaf.ts`](.agents/skills/sheaf-cohomology-review/scripts/check_sheaf.ts) を指す。個々の製品経路への適用には、モデルの仮定と実装の対応を別途示す必要がある。
+- **形式仕様との対応**: Lean 4 の定理名は [`Gluing.lean`](experiments/lean4/Fireball/Foundation/Gluing.lean) の `Fireball.Gluing` 名前空間を指す。$\mathbb F_2$ の相対差判定器は [`check_sheaf.ts`](.agents/skills/sheaf-cohomology-review/scripts/check_sheaf.ts) を指す。個々の製品経路への適用には、モデルの仮定と実装の対応を別途示す必要がある。
 
 ### 2.1 前層公理と層条件（基礎定義）
 
@@ -112,7 +112,7 @@ $$
   - **不成立の主張（$P \to \bot$ と反例）**: $P$ から矛盾 $\bot$ を導いて $\neg P$ を結論すること、または仮定を破る具体的な反例を示すことを認める。これは $\neg P$ から矛盾を導いて $P$ を結論する背理法とは異なり、直観主義論理で正当である。
   - **未確認・保留の維持**: 構成的成立も矛盾の導出・具体的な反例も示せない命題、および探索で反例が見つからなかっただけの結果は、未確認（保留）として扱う。
 - **判定の 3 区分**: 設計では、(1) 検算できる証拠を返す判定手続きまたは構成的証明で決定できる条件、(2) 追加の情報（未提供の依存など）を受け取れば決められる条件、(3) 固定した候補を尽くして矛盾の導出または具体的な反例で反証できた条件、の 3 つを区別する。
-- **公理依存の確認**: [`Gluing.lean`](experiments/lean4/Fireball/Gluing.lean) の全定理は `Classical.choice` に依存せず構成的に証明されている。新しい汎用定理を追加した場合も、Lean の `#print axioms` で公理依存を確認する。
+- **公理依存の確認**: [`Gluing.lean`](experiments/lean4/Fireball/Foundation/Gluing.lean) の全定理は `Classical.choice` に依存せず構成的に証明されている。新しい汎用定理を追加した場合も、Lean の `#print axioms` で公理依存を確認する。
 
 ---
 
@@ -291,7 +291,7 @@ $$
 
 - **狙い**: インタープリタと JIT など異なる実行方式を処理の途中で何度切り替えても、基準実行と同じ観測列と共通状態を保つ条件を定める。
 - **根拠区分**: `Lean 証明済み`・`標準的な数学の定理`
-- **形式対応**: 決定的な遷移系準同型・前進模倣（Forward Simulation / 関数型双模倣）。Lean 4 証明済み定理 — [`Gluing.lean`](experiments/lean4/Fireball/Gluing.lean) の `switching_preserves`、およびそれを素の WASM・インライン RPN 評価（`rpn_program_bisim`）・Tier 3 JIT ステンシル変換（`jit_compile_rpn_equiv_eval`）へ接続した [`Wasm.lean`](experiments/lean4/Fireball/Wasm.lean) の `rpn_jit_switching_preserves`。
+- **形式対応**: 決定的な遷移系準同型・前進模倣（Forward Simulation / 関数型双模倣）。Lean 4 証明済み定理 — [`Gluing.lean`](experiments/lean4/Fireball/Foundation/Gluing.lean) の `switching_preserves`、およびそれを素の WASM・インライン RPN 評価（`rpn_program_bisim`）・Tier 3 JIT ステンシル変換（`jit_compile_rpn_equiv_eval`）へ接続した [Equivalence.lean](experiments/lean4/Fireball/Wasm/Equivalence.lean) の `rpn_jit_switching_preserves`。
 - **記号と前提**:
   - 実行方式の集合を $E$、実装タグを含む具体状態の集合を $S$、共通状態の集合を $R$ とする。
   - 具体状態から共通状態への射影を $p : S \to R$、方式 $e \in E$ への移送を $m_e : S \to S$ とする。
@@ -471,7 +471,7 @@ $$
 | そのまま適用すると破れる規則 | 破られた仮定（定理 N の前提 M） | 区別を必要とした反例 | 理論へ戻した条件 | 再検証する境界 |
 | :--- | :--- | :--- | :--- | :--- |
 | 同じ値なら同じ経路を通った | 定理 8 の前提 1・定理 10 の前提 2（実経路の観測欠落） | 設定上書きで JIT が起動せず、比較した実行系が一致した | 観測に対象版と実経路を含める。構成の前提が崩れたら、その証拠に依存する主張も再判定する | [`wasm_core_mvp_test_results.md`](docs/qa/wasm_core_mvp_test_results.md) |
-| 最終位置が進めば各領域も重ならない | 定理 1 の前提 3・定理 5 の前提 1（全領域対の制約被覆と境界情報の不足） | 中間の二つの開始位置が同じでも最終位置は進められる | 消去した各領域の位置が必要なら、順序付きの全対に対して終端と開始を比較する | [`Tier2.lean`](experiments/lean4/Fireball/Tier2.lean) |
+| 最終位置が進めば各領域も重ならない | 定理 1 の前提 3・定理 5 の前提 1（全領域対の制約被覆と境界情報の不足） | 中間の二つの開始位置が同じでも最終位置は進められる | 消去した各領域の位置が必要なら、順序付きの全対に対して終端と開始を比較する | [Region.lean](experiments/lean4/Fireball/Tier2/Memory/Region.lean) |
 | 入退出が対なら集計も正しい | 定理 9 の前提 3（射影前に共通スタックで集計した） | 中断した関数の間に別の候補の start を挟むと、呼出していない相手への辺ができる | 発行元を識別できる段階で観測列を分け、集計後の関係も比較する | 公開前の観測（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)）と呼出し集計（[`guest_profiler_test_spec.md`](docs/qa/tier3_plugins/guest_profiler_test_spec.md)） |
 | 識別子が等しければ同じ相手へ返せる | 定理 2 の前提 2・定理 7 の前提 1（実体・世代の同定と因果対応の欠落） | 返信待ちに送信者が終了し、別タスクが同じ ID を取得する | 要求の開始から完了まで存続した実体と配送経路を照合する。途中の失効を取消しとして観測する | IPC（[`ipc_router.md`](docs/components/tier1_interface/ipc_router.md)）の受信・返信・終了 |
 | 注入した条件で通れば結線も正しい | 定理 2 の前提 1・定理 10 の前提 2（実経路の構成的証人と拒否後観測の欠落） | 試験が安全点フラグを操作すると、ホスト呼出し中にも転送できる誤配線を見逃す | 条件を生成する実経路を一度は通し、拒否後に保存された状態も比較する | 観測（[`runtime_observability_test_spec.md`](docs/qa/tier2_runtime/runtime_observability_test_spec.md)）の再入と復帰 |
@@ -480,8 +480,8 @@ $$
 | 初期化失敗時には空に戻す | 定理 5 の前提 1（公開済み状態と候補を境界で区別していない） | 初回失敗と旧ゲストが中断中の置換失敗では残す対象が異なる | 公開済み状態と候補を区別し、確定点の前後で回復先を選ぶ。保持中の旧資源も予算に含める | GOTCHA-VSOC-01（[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)）の失敗後の再開と既発行の出力 |
 | 最終結果が同じなら実行器を交代できる | 定理 6 の前提 1・前提 2（移送前の状態確定と停止位置の観測欠落） | 後方辺の計数より先に制御を渡すと次の書込みまで進む | 既処理の辺と共通状態を確定してから移送する。停止位置を観測に含める | GOTCHA-JITR-08（[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md)）の取得辺と停止時点 |
 | 同じデータを受け取れたので自動配送も成立する | 定理 2 の前提 1・定理 10 の前提 2（製品接続の証人と到達経路の観測欠落） | 試験がキューを読み出して渡せば、製品の接続が欠けていても受信できる | 観測に到達した経路と注入者を証拠に付ける。利用側の性質を接続の存在へ一般化しない | 割り込みの結合試験（[`integration_test_scenarios.md`](docs/qa/integration_test_scenarios.md)）の通知、配送、起床を区別 |
-| 世代番号を含むハンドルを照合すれば旧借用は拒否できる | 定理 5 の前提 1（有限ビット番号だけでは世代巡回後の履歴を区別できない） | **本番実装前に形式化で発見**: `Reuse.indistinguishable` が番号巡回後の識別不能を示し、参照実装でも 65,535 回の再確保で旧ハンドルが現貸与を解放した | 番号照合だけで新旧を区別せず、返却・再発行時に既存ビューを切り離してから新規束縛を公開する（`old_view_closed`） | [`LoanReuse.lean`](experiments/lean4/Fireball/LoanReuse.lean) と TEST-MEM-34（[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)） |
-| 仮想ページと PTE の空きを別々に検査してもよい | 定理 1 の前提 3（連続ページと PTE 容量を同一片で同時検査していない） | **本番実装前に形式化で発見**: `Pages.insufficient_ptes` が、ページ空き確認後の PTE 不足による中途半端な拒否条件を定式化した | 最初の状態変更前に仮想ページ数と PTE 枠数を一括で準備検査し、不足時は旧写像・予約・所有権を一切変えない | [`Commit.lean`](experiments/lean4/Fireball/Commit.lean) と [`integration_test_scenarios.md`](docs/qa/integration_test_scenarios.md) |
+| 世代番号を含むハンドルを照合すれば旧借用は拒否できる | 定理 5 の前提 1（有限ビット番号だけでは世代巡回後の履歴を区別できない） | **本番実装前に形式化で発見**: `Reuse.indistinguishable` が番号巡回後の識別不能を示し、参照実装でも 65,535 回の再確保で旧ハンドルが現貸与を解放した | 番号照合だけで新旧を区別せず、返却・再発行時に既存ビューを切り離してから新規束縛を公開する（`old_view_closed`） | [`LoanReuse.lean`](experiments/lean4/Fireball/Foundation/LoanReuse.lean) と TEST-MEM-34（[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)） |
+| 仮想ページと PTE の空きを別々に検査してもよい | 定理 1 の前提 3（連続ページと PTE 容量を同一片で同時検査していない） | **本番実装前に形式化で発見**: `Pages.insufficient_ptes` が、ページ空き確認後の PTE 不足による中途半端な拒否条件を定式化した | 最初の状態変更前に仮想ページ数と PTE 枠数を一括で準備検査し、不足時は旧写像・予約・所有権を一切変えない | [`Commit.lean`](experiments/lean4/Fireball/Foundation/Commit.lean) と [`integration_test_scenarios.md`](docs/qa/integration_test_scenarios.md) |
 
 ### 4.1 新しい反例の還元規則
 

@@ -31,7 +31,7 @@
 ### 形式検証の確認項目
 <!-- traceability: {ISR_Safety} {GLOBAL_InterruptWakeup} -->
 
-以下は [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に対する CTL 検証・`guards=False` 変異反証である。同一コアでマスク時に実行中の ISR が残らないことは、別途 [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `same_core_masked` で検証する。
+以下は [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に対する CTL 検証・`guards=False` 変異反証である。同一コアでマスク時に実行中の ISR が残らないことは、別途 [InterruptShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/InterruptShutdown.lean) の `same_core_masked` で検証する。
 
 | 形式検証ID | 検証項目 | 性質 | 期待結果 |
 | :--- | :--- | :--- | :--- |

@@ -1,0 +1,27 @@
+namespace	theorems	dependency	evidence
+Loader	rejected_import	操作モデル	単調割当ての巻戻しを Metadata.load 前後の BumpArena の等値で表す。system_memory_contract.wit の bump-alloc 単独では表せない。runtime_loader.md §7
+Tier2.AddressSpace.Stage3	hal_yield_preserves	内部構造	yield-task 前後で Execution.Frame.managed を比較する。coos_system_contract.wit はフレームを渡さない。os_coos.md §7
+Tier2.GuestIpc	busy_preserves receive_still_waits reply_after_receive cancel_preserves_output	内部構造	空・非空の Ledger、または台帳要素と配送段階を具体化する。ipc_router_contract.wit の応答に台帳は含まれない。runtime_syscall.md §5
+Tier2.GuestIpc	published_once	操作モデル	任意の Ledger と Action を advance に渡す。台帳を分解せず公開済み Call の不変性を観測する。runtime_syscall.md §5
+Tier2.GuestRestart	halt_iff admitted_iff entry_return_iff entry_trap_iff proc_exit_trap_iff proc_exit_never_returns_to_guest	内部構造	終了を妨げる取引の有無を List Transaction の sender と receiver から判定する。runtime_syscall.md §5.3.2 の BUSY 条件と system_service.md の回収条件を接続する。
+Tier2.GuestRestart	halt_local proc_exit_local	内部構造	実体ごとの ServiceState を running から phase 消失まで追う。停止結果に加えて他スロットの保存も主張する。system_service.md §7
+Tier2.GuestRestart	entry_outcome proc_exit_denied proc_exit_iff exit_accepted_iff exit_rejected_preserves exit_once	操作モデル	取引列を admission 判定に渡す。定理文は個々の取引を読まないが admitHalt は retire の phase を読む。runtime_syscall.md §5.3.2
+Tier2.GuestRestart	internal_return exit_not_current reset_without_boot	不透明	取引列は型に残るが内部復帰・権限拒否・起動情報欠落の分岐で中身を問わない。runtime_syscall.md §7、interpreter.md §7
+Tier2.GuestRestart	callback_blocks_registration	内部構造	Execution.run の前後で actor と managed を読む。同期再入時の主体保存と終了フラグを接続する。os_coos.md §7
+Tier2.Vsoc	failed_replacement_preserves_interrupts	不透明	失敗時に FIFO 状態 q をそのまま返す。runtime_vsoc.md §7
+Tier2.Vsoc	handler_trap_fifo replacement_isolates_interrupts publish_after_interrupts	内部構造	取得済みイベントと残件、または Execution.Frame 内の FIFO を参照する。通知の受理結果だけでは旧ゲスト分の分離を表せない。runtime_vsoc.md §7、os_coos.md §7
+Tier3.DebugShutdown	dispose_once late_failure_local	不透明	切断後の再処理・遅延失敗でカーネル状態を丸ごと保持する。debugger.md §7
+Tier3.DebugShutdown	reclaim_after_transport	内部構造	回収を FIFO の Valid、slots、size、drops で確認する。debugger.md §7、os_coos.md の全体終了
+Tier3.InterruptShutdown	mask_requires_services masked_blocks_entry shutdown_requires_quiescence preserve_mask same_core_masked	不透明	終了段階や ISR 数を検査する。FIFO は引数または保存対象で、定理文は中身を読まない。platform_driver.md §7
+Tier3.InterruptShutdown	shutdown_irreversible	操作モデル	終了後の状態を FIFO.step の discardAll の結果と比較する。公開通知 API にはこの遷移がない。os_coos.md の全体終了
+Tier3.InterruptShutdown	last_isr_accounted	内部構造	最終通知を FIFO の slots、size、attempts、drops で数える。platform_driver.md §7
+Tier3.InterruptShutdown	same_core_publication	内部構造	Notifications.fifo を取り出し notify 後のキュー全体と比較する。platform_driver.md §7
+Tier3.Backedge	no_replay resume_once	不透明	再開先 Cursor を保持・再送するだけでフィールドを読まない。jit_runtime.md §7
+Tier3.Backedge	resume_after_pc_writes	境界契約	Cursor の PC はデバッガから観測できる再開位置。停止中の変更を拒否し元の継続を保つ。debugger.md §7、interpreter.md §7
+Tier3.BlockRef	dispatch threshold_dispatch	境界契約	入口の参照値を select に渡し解釈・観測・trace の選択を比較する。jit_runtime.md の観測と昇格、interpreter.md §7
+Tier3.DebugControl	registers_at_resume register_write_preserves_callers	内部構造	停止時の Chain を suspend した結果の leaf に直接依存する。書換えでは Saved の残り全体も固定する。runtime_vsoc_contract.wit の debug、debugger.md §7
+Tier3.GuestProfiler	fanout_time	境界契約	配信時刻と有効・推定・JIT フラグ、時計読出し回数を照合する。runtime_observability.md §7、guest_profiler.md §7
+Tier3.HalRoute	bound_source	境界契約	ドライバ番号から公開された割り込み源番号と配送列を導く。runtime_vmmio.md §7、platform_driver.md §7
+Tier3.HostFile	refines_transfer	境界契約	転送前後の位置・要求長・結果を TransferContract に照合する。runtime_syscall.md §5.2.1
+Tier3.TraceAnalysis	join_paths lower_in_context pending_words	境界契約	Interpreter が定義し JIT に渡すスタック効果 R,D,H とその合成・安全条件を使う。interpreter.md §3.5、jit_compiler.md §3
+Tier3.TraceExit	linked_unlinked opcode_once	境界契約	常駐枠と入口の対応、または再開するブロック・PC・注釈位置・語列を照合する。jit_runtime.md §7、interpreter.md §7

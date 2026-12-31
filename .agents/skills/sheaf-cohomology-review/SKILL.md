@@ -17,9 +17,9 @@ description: Fireball の層ベース設計で局所契約を同時に満たせ�
 (
   cd experiments/lean4 || exit 1
   export PATH="$HOME/.elan/bin:$PATH"
-  lake build Fireball.Gluing &&
+  lake build Fireball.Foundation.Gluing &&
   lake env lean --run ../../.agents/skills/sheaf-cohomology-review/scripts/ExtractDeclarations.lean \
-    Fireball.Gluing Fireball.Gluing.HarnessExample.shared_generation \
+    Fireball.Foundation.Gluing Fireball.Gluing.HarnessExample.shared_generation \
     Fireball.Gluing.HarnessExample.fragments Fireball.Gluing.split_glue
 )
 ```
@@ -36,7 +36,7 @@ JSON 配列の各要素で宣言元 `module`、名前 `name`、種別 `kind` を
 
 ### 実例 — 共有世代
 
-[Gluing.lean](../../../experiments/lean4/Fireball/Gluing.lean) の `HarnessExample.shared_generation` の型は `Compatible` と `fragments` を参照し、証明項は `Iff.intro` を使う。`split_glue` の公理依存には `Quot.sound` が現れる。後二者は証明の根拠として扱う。
+[Gluing.lean](../../../experiments/lean4/Fireball/Foundation/Gluing.lean) の `HarnessExample.shared_generation` の型は `Compatible` と `fragments` を参照し、証明項は `Iff.intro` を使う。`split_glue` の公理依存には `Quot.sound` が現れる。後二者は証明の根拠として扱う。
 
 `scope` を読むと Ring と Profiler が共有するのは `generation` だけである。`fragments` からこの項目に制限すると自然数の世代が得られる。`shared_generation` の同値により 3 と 4 は不整合、3 と 3 は整合と判定できる。3 と 5 も不整合なので偶奇への変換は情報を失う。ここでは直接照合で完了し、F₂ 判定器は呼ばない。実装が同じ世代を渡すことを主張するには定理 10・§3.4 の対応を別途示す。
 
@@ -76,7 +76,7 @@ Lean を使った場合は宣言名・公理依存と、抽出した事実から
 
 ## 回帰テスト
 
-上の例で Fireball.Gluing をビルドした後、リポジトリ直下で両検査のテストを実行する。
+上の例で Fireball.Foundation.Gluing をビルドした後、リポジトリ直下で両検査のテストを実行する。
 
 ```sh
 PATH="$HOME/.elan/bin:$PATH" node --test --test-isolation=none .agents/skills/sheaf-cohomology-review/scripts/*.test.ts

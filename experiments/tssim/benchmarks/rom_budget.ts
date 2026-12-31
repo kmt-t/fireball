@@ -1,5 +1,5 @@
 /**
- * Cortex-M33 ROM probes for Fireball/RomBudget.lean. Run with Node 24+.
+ * Cortex-M33 ROM probes for Fireball/Budget/Rom.lean. Run with Node 24+.
  * Compile isolated C23 fragments, never execute or link them into firmware.
  * Only .text is sampled. Tables, unwind data, alignment, dependencies and
  * unmodelled paths are accounted for separately in the budget.

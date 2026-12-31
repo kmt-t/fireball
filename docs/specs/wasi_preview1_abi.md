@@ -125,7 +125,7 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 <!-- traceability: {TypeSafeMessaging} {MemoryBoundaryCheck} {CSP_Handoff} -->
 
 - **無効 FD に対する I/O 拒否**: 未登録またはクローズ済みのファイル記述子に対する I/O 要求は成功せず、エラー（`EBADF` 等）を返すこと（`io_never_succeeds_on_invalid_fd`）。
-- **`proc_exit` の非復帰性**: 認証済みの実行中ゲストが初めて終了を要求する場合、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.proc_exit_never_returns_to_guest` は指定コードによる終了と未完了 IPC によるトラップの二通りを示す。`proc_exit_local` は正常終了時の他の実行主体の状態保存を示す。実際の後続命令の不実行は TEST-SYS-84 で検査する。
+- **`proc_exit` の非復帰性**: 認証済みの実行中ゲストが初めて終了を要求する場合、[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.proc_exit_never_returns_to_guest` は指定コードによる終了と未完了 IPC によるトラップの二通りを示す。`proc_exit_local` は正常終了時の他の実行主体の状態保存を示す。実際の後続命令の不実行は TEST-SYS-84 で検査する。
 - **境界検査とエラー変換**: `iovec` と出力ポインタの事前境界検査は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) と連携して担保する。WASI 型表現とエラー符号化の契約は本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 5.2 検証基盤との連携

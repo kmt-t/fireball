@@ -38,13 +38,13 @@ WASI 固有の結線設定は標準出力と printk（標準エラー生バイ�
 
 ゲスト生成時に構成側が指定した起動引数と環境変数を [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.3 の形式で確定する。文字列中の NUL、環境変数名中の `=`、表または文字列領域のバイト数が u32 に収まらない構成は生成時に拒否する。同一ゲストの全モジュールで共有し、メモリ拡張やモジュール再ロードで作り直さない。ゲスト終了時に参照を破棄し、新しいゲストではその生成時の構成を使う。
 
-製品の静的構成は ROM 上の不変な文字列と件数・総バイト数を参照できる。空構成に文字列用 RAM は不要である。TS ホストは生成時に UTF-8 列を保存し、呼出し時は照会に O(1)、取得に O(N + B) 時間を使う。ゲスト RAM へ直接出力するため両操作の追加 RAM は O(1) となる。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `WasiStrings.exact_capacity` は照会した容量で各行を順に配置すると両領域の末尾にちょうど達することを、`separate` は有効な二領域の分離を、`pointer_fits` は各先頭アドレスが u32 に収まることを示す。
+製品の静的構成は ROM 上の不変な文字列と件数・総バイト数を参照できる。空構成に文字列用 RAM は不要である。TS ホストは生成時に UTF-8 列を保存し、呼出し時は照会に O(1)、取得に O(N + B) 時間を使う。ゲスト RAM へ直接出力するため両操作の追加 RAM は O(1) となる。[Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `WasiStrings.exact_capacity` は照会した容量で各行を順に配置すると両領域の末尾にちょうど達することを、`separate` は有効な二領域の分離を、`pointer_fits` は各先頭アドレスが u32 に収まることを示す。
 
 `random_get` の乱数源は構成時に選択する。マイコンでは内蔵 TRNG 等、TS ホストでは Node.js の `randomFillSync` を使う。信頼するドライバは [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の同期貸与契約に従い、受け取ったビューに直接書き込む。ゲストアドレスの解決や要求長分の作業領域は不要である。乱数の品質は供給側の責務とする。
 
 時計は構成時に既存の HAL 登録から `fireball://hal/clock/monotonic/0`（必須）と `fireball://hal/clock/realtime/0`（任意）を一度だけ解決する。呼出し時の URI 検索や追加の対応表は不要である。TS ホストの単調時計は `process.hrtime.bigint()` の 1 ns 単位、実時間時計は `Date.now()` の 1 ms 単位をナノ秒で報告する。物理時計の精度を保証する値ではない。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `WasiClock.wired` はホスト構成の両 ID と HAL 経路の一致を示す。`invalid` と `no_rtc` は未定義 ID と RTC 未搭載を区別する。`output` と `same_sample` は一回の取得結果を固定すれば、格納先によらず同じ値がストアに渡ることを示す。別々の呼出しで時刻が一致することは仮定しない。
+[HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `WasiClock.wired` はホスト構成の両 ID と HAL 経路の一致を示す。`invalid` と `no_rtc` は未定義 ID と RTC 未搭載を区別する。`output` と `same_sample` は一回の取得結果を固定すれば、格納先によらず同じ値がストアに渡ることを示す。別々の呼出しで時刻が一致することは仮定しない。
 
 ### 2.2 ホスト評価用インメモリファイルドライバ
 <!-- traceability: {WASI_Implementation} {OneRuntimeOneGuest} -->
@@ -55,7 +55,7 @@ WASI 固有の結線設定は標準出力と printk（標準エラー生バイ�
 
 TS のホスト評価では `createSystem` の `wasiFiles` に貸与列を指定する。各要素の `bytes` はホスト所有の `Uint8Array`、`access` は `read`、`write`、`read-write` のいずれかとする。ホストは貸与中のバイト列の長さを固定し、ゲスト RAM と共有しない。未指定なら仮想ファイル表を作らない。 `host_vfs.ts` が有効な貸与、権限、容量、現在位置を管理する。通常転送の位置は成功時に更新し、位置指定転送には呼出し中だけの位置を使う。戻り値と境界条件は [wasi_preview1_abi.md](docs/specs/wasi_preview1_abi.md) §3.1 に従う。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HostFile.minimum`、`after_close`、`seek_safe`、`denied`、`bounded`、`write_frame` は貸与なしの構成、失効後の拒否、位置と書き込み範囲、権限による制約を示す。`preserves_grant` はシーク・転送で権限と容量が変わらないことを、`split_count` は許可済みの要求を 2 分割しても、末尾を含め実転送量の合計が一括要求と等しいことを示す。`tell_seek_cur` は現在位置の照会と CUR の 0 シークの整合、`positioned_range` は実転送量の上限、`cursor_free_dispatch` は照会・位置指定操作で貸与表全体が保存されることを示す。 `HostFile.refines_transfer` は両転送が [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の契約を満たすことを示す。
+[HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean) の `HostFile.minimum`、`after_close`、`seek_safe`、`denied`、`bounded`、`write_frame` は貸与なしの構成、失効後の拒否、位置と書き込み範囲、権限による制約を示す。`preserves_grant` はシーク・転送で権限と容量が変わらないことを、`split_count` は許可済みの要求を 2 分割しても、末尾を含め実転送量の合計が一括要求と等しいことを示す。`tell_seek_cur` は現在位置の照会と CUR の 0 シークの整合、`positioned_range` は実転送量の上限、`cursor_free_dispatch` は照会・位置指定操作で貸与表全体が保存されることを示す。 Integration の [HostFile.lean](experiments/lean4/Fireball/Tier3/Integration/HostFile.lean) にある `HostFile.refines_transfer` は両転送が [runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §5.3.6 の契約を満たすことを示す。
 
 Tier 1のOS診断は[`printk.md`](docs/components/tier1_core/printk.md)のイベント契約から`PrintkSink`へ同期出力する。Tier 2 Loggerも同じprintk出力先へ固定レコードを書き込むが、Logger自体はリングバッファとCOOS idle hookを使う。標準出力Sinkはprintkとして再利用しない。デバッガのRSP物理通信は、`DebuggerSink`契約を満たす専用Sinkをプラットフォーム構成から注入する。既定の転送方式はここでは定めない。RSPのフレーミング解析とコマンド解釈はDebuggerプラグインが担当し、Sinkはバイト転送だけを担当する。
 
@@ -217,13 +217,13 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **原因源と結線**　[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.bound_source` と `unique_source` は、選択した URI の結線、ハンドルの範囲と重複排除を仮定し、各ドライバに対応する配送候補と、同じデバイス源を二つの登録が占めないことを示す。構成検査の実行例は TEST-CFG-11 に置く。
-- **宛先とドライバの対応**　[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `HalRoute.dedicated` はドライバ順の固定枠が重ならないことを示す。`direct_binding` は [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の URI 一意性と構成済み行を前提に、検索成功時の物理番号と担当行の一致を示す。予約で番号が飛ぶ場合も含む。`driver_for_lookup` と `outside_block` は連続配置に限った照合である。実機とドライバの対応は構成入力とする。
-- **正常終了の不可逆性**: [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
+- **原因源と結線**　[HalRoute.lean](experiments/lean4/Fireball/Tier3/Integration/HalRoute.lean) の `HalRoute.bound_source` と Platform の [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `unique_source` は、選択した URI の結線、ハンドルの範囲と重複排除を仮定し、各ドライバに対応する配送候補と、同じデバイス源を二つの登録が占めないことを示す。構成検査の実行例は TEST-CFG-11 に置く。
+- **宛先とドライバの対応**　[HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `HalRoute.dedicated` はドライバ順の固定枠が重ならないことを示す。`direct_binding` は [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の URI 一意性と構成済み行を前提に、検索成功時の物理番号と担当行の一致を示す。予約で番号が飛ぶ場合も含む。`driver_for_lookup` と `outside_block` は連続配置に限った照合である。実機とドライバの対応は構成入力とする。
+- **正常終了の不可逆性**: [InterruptShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/InterruptShutdown.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
 - **同一コアでの終了**: `same_core_publication` は ISR の入退場を [os_coos.md](docs/components/tier1_core/os_coos.md) の FIFO 更新に対応付ける。`same_core_masked` はネストを含む任意の操作列で、到達可能なマスク済み状態に実行中の ISR が残らないことを示す。
 - **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。
 - **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`{HalFixedBufferBounds}`）。
-- **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `GuestProfiler.elapsed_exact`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
+- **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（[GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean) の `GuestProfiler.elapsed_exact`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
 
 ### 7.2 テスト仕様書との連携
 本コンポーネントの物理実装テストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08, TEST-HAL-26）の検証手順・期待結果は、[`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を正本とする。本書で定義する実装上の注意点に対応する検証も同書を参照する。HAL契約レベルのテストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照する。TEST-HAL-26 は物理HALドライバの起動ではなく、ホスト側ファイルSinkの直接注入と標準出力分離を確認する。

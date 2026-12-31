@@ -400,9 +400,9 @@ sequenceDiagram
 - **可変ストレージの順序・容量保護**: `mutable_flat_map_storage` の昇順維持、容量超過時の安全拒否、および本番 C++23 実装前の構造不変条件を保証すること。
 
 ### 7.2 検証モデルと反証可能性
-`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みによる隣接ビットの保存は整数表現と照合する。
+`pyModelChecking` による状態遷移モデルは設定しない。[PackedBitView.lean](experiments/lean4/Fireball/Foundation/PackedBitView.lean) の `slice_valid` で絞り込み後の整列と範囲、`element_fits` で要素のバイト内収容、`disjoint` で異なる要素のビット区間の分離を証明する。マスク書き込みによる隣接ビットの保存は整数表現と照合する。
 
-[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `FlatSearch.boundary_exact` は、現在区間で判定が真から偽へ一度だけ切り替わる場合（全真・全偽を含む）、要素数が 2 の k 乗未満なら k 回以内の比較で境界を返すことを示す。下限はキーが検索値未満、上限は検索値以下の範囲を読み飛ばす。`FlatSearch.bucket_insert` は各境界をその基数未満の要素数と定義し、1件の挿入とその逆操作が変える境界を示す。キー順、基数表が渡す範囲、最後の一致比較を含む実際の参照回数は TS 試験で確認する。
+[Containers.lean](experiments/lean4/Fireball/Tier1/Core/Containers.lean) の `FlatSearch.boundary_exact` は、現在区間で判定が真から偽へ一度だけ切り替わる場合（全真・全偽を含む）、要素数が 2 の k 乗未満なら k 回以内の比較で境界を返すことを示す。下限はキーが検索値未満、上限は検索値以下の範囲を読み飛ばす。`FlatSearch.bucket_insert` は各境界をその基数未満の要素数と定義し、1件の挿入とその逆操作が変える境界を示す。キー順、基数表が渡す範囲、最後の一致比較を含む実際の参照回数は TS 試験で確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

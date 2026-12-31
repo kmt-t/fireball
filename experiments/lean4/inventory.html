@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fireball · Lean 定理一覧</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1400px;background:#f5f6f7;color:#192c38;font:15px/1.65 system-ui,sans-serif}header,main{padding:18px 3%}header{background:#133042;color:white}h1{margin:0;font-size:24px}h2{margin:10px 0;font:600 18px monospace}h3{font-size:14px;color:#526979;margin:18px 0 4px}small{color:#afd9d4;letter-spacing:.12em}nav{display:flex;gap:8px;flex-wrap:wrap}input,select,button{font:inherit;border:1px solid #c8d4d9;border-radius:5px;background:white;color:inherit;padding:6px 10px}input{flex:1;min-width:16em}button{cursor:pointer}button:hover,button.active{background:#d9f3ee;color:#074c49}section{display:grid;grid-template-columns:36% 1fr;gap:18px}article,aside{background:white;border:1px solid #d4dee3;border-radius:8px;max-height:72vh;overflow:auto;overflow-wrap:anywhere}article{padding:20px}aside button{border:0;border-bottom:1px solid #e6ecef;border-radius:0;display:block;width:100%;text-align:left;font:14px/1.6 monospace}aside span{display:block;color:#586e7a;font:12px system-ui}pre{background:#eff4f6;padding:14px;white-space:pre-wrap;font:14px/1.6 monospace}a{color:#006c69}#count{margin:12px 0}footer{color:#586e7a;font-size:13px;margin-top:12px}article a{display:block} @media(max-width:780px){section{grid-template-columns:1fr}aside{max-height:30vh}article{max-height:none}}
+</style>
+<header><small>FIREBALL　/　ROUND 2</small><h1>Lean 定理一覧</h1>主分類は一次判定です。要求との対応は、定理が扱う範囲と仮定を読んで確認してください。</header>
+<main>
+<nav>
+<input id="q" type="search" aria-label="検索" placeholder="定理名・型・要求 ID で検索">
+<select id="role" aria-label="分類"><option value="">全分類</option></select>
+<select id="scope" aria-label="範囲"><option value="">全範囲</option></select>
+<select id="crossing" aria-label="定理文の依存方向"><option value="">全方向</option></select>
+<select id="dependency" aria-label="下位への依存"><option value="">全依存種別</option></select>
+<select id="module" aria-label="モジュール"><option value="">全モジュール</option></select>
+<select id="mode" aria-label="確認対象"><option value="">全件</option><option>両方なし</option><option>利用元なし</option><option>文書候補なし</option><option>モジュール間の依存あり</option><option>非公開</option><option>定理文が Tier 間をまたぐ</option></select>
+<button id="reset">リセット</button>
+</nav>
+<div id="count" aria-live="polite"></div>
+<section><aside id="list"></aside><article id="details"></article></section>
+<footer>「両方なし」は名前付き定理からの利用と文書中の一意な参照候補がともに見つからない場合です。匿名例・同名の略記・本文での説明は含みません。依存リンクを開くと検索条件を解除します。</footer>
+</main>
+<script type="application/json" id="data">__INVENTORY__</script>
+<script>
+const rows=JSON.parse(document.getElementById("data").textContent);
+const byName=new Map(rows.map(r=>[r.name,r]));
+const [q,role,scope,crossing,dependency,mod,mode,reset,count,list,details]=["q","role","scope","crossing","dependency","module","mode","reset","count","list","details"].map(id=>document.getElementById(id));
+for(const [menu,key] of [[role,"role"],[scope,"scope"],[crossing,"crossing"],[dependency,"dependency"],[mod,"module"]]){
+  for(const value of [...new Set(rows.map(r=>r[key]).filter(Boolean))].sort()){
+    menu.add(new Option(value.replace(/^Fireball\./,"")+" ("+rows.filter(r=>r[key]===value).length+")",value));
+  }
+}
+const filters=[()=>true,r=>!r.users.length&&!r.mentions.length,r=>!r.users.length,r=>!r.mentions.length,
+  r=>r.depends.some(n=>byName.get(n).module!==r.module),r=>r.private,r=>Boolean(r.crossing)];
+function add(parent,tag,text){
+  const el=document.createElement(tag);
+  el.textContent=text;
+  parent.append(el);
+  return el;
+}
+function show(r){
+  details.replaceChildren();
+  list.querySelector(".active")?.classList.remove("active");
+  if(!r)return;
+  document.getElementById(r.name).classList.add("active");
+  add(details,"div",[r.role,r.scope,r.crossing,r.dependency,r.requirement,r.private?"非公開":"公開"].filter(Boolean).join("　/　"));
+  add(details,"h2",r.name);
+  add(details,"div",r.file+"　"+r.line+" 行");
+  add(details,"pre",r.type);
+  if(r.evidence)add(details,"p",r.evidence);
+  for(const [title,names] of [["依存先",r.depends],["利用元",r.users]]){
+    add(details,"h3",title+"　"+names.length);
+    for(const n of names){
+      const link=add(details,"a",n);
+      link.href="#"+encodeURIComponent(n);
+      link.onclick=()=>navigate(n);
+    }
+  }
+  add(details,"h3","文書中の参照候補　"+r.mentions.length);
+  for(const path of r.mentions)add(details,"div",path);
+  add(details,"h3","公理依存");
+  add(details,"div",r.axioms.join(" · ")||"なし");
+  details.scrollTop=0;
+}
+function search(target){
+  const term=q.value.trim().toLowerCase();
+  const found=rows.filter(r=>(!role.value||r.role===role.value)&&(!mod.value||r.module===mod.value)
+    &&(!scope.value||r.scope===scope.value)&&(!crossing.value||r.crossing===crossing.value)
+    &&(!dependency.value||r.dependency===dependency.value)
+    &&filters[mode.selectedIndex](r)&&[r.name,r.type,r.requirement,r.evidence,r.crossing,r.dependency].some(v=>v.toLowerCase().includes(term)));
+  count.textContent=found.length+" / "+rows.length+" 件";
+  list.replaceChildren();
+  for(const r of found){
+    const button=add(list,"button",r.name.slice(9));
+    button.id=r.name;
+    add(button,"span",r.role+"　"+r.scope+"　依存 "+r.depends.length+"　利用 "+r.users.length+"　文書 "+r.mentions.length);
+    button.onclick=()=>{show(r);history.replaceState(null,"","#"+encodeURIComponent(r.name))};
+  }
+  show(target||found[0]);
+  list.scrollTop=target?document.getElementById(target.name).offsetTop-list.firstElementChild.offsetTop:0;
+}
+function navigate(name){
+  q.value=role.value=scope.value=crossing.value=dependency.value=mod.value=mode.value="";
+  search(byName.get(name));
+}
+for(const el of [q,role,scope,crossing,dependency,mod,mode])el.oninput=()=>search();
+reset.onclick=()=>{history.replaceState(null,"",location.pathname);navigate("")};
+window.onhashchange=()=>navigate(decodeURIComponent(location.hash.slice(1)));
+window.onhashchange();
+</script></html>

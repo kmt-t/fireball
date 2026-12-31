@@ -301,7 +301,7 @@ Runtime の実行結果には影響させない。
 
 イベントの発行とバッチ出力は [runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 に従って [observability.ts](experiments/tssim/src/tier2_runtime/observability.ts) と [create_system.ts](experiments/tssim/src/composition/create_system.ts) で照合する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。`encoded_flags` は予約ビットが 0、JIT ビットが入力と一致し、時刻が無効なら下位 2 ビットが 0 になることを示す。リングの符号化関数は時計を引数に取らない。
+[Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。`encoded_flags` は予約ビットが 0、JIT ビットが入力と一致し、時刻が無効なら下位 2 ビットが 0 になることを示す。リングの符号化関数は時計を引数に取らない。
 
 `RuntimeObservability.yield_at_leaf` は、制御を返すかどうかを前提に、任意段の import を経た発行列が最深のモジュール・PC・理由を持つ 1 件または空列になることを扱う。実行経路ごとの制御の返却と発行列は TEST-OBS-12 で照合する。
 

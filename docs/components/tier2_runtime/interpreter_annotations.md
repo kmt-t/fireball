@@ -159,13 +159,13 @@ Loader は opcode を含む元命令幅が 2 B のときだけ、即値の下位
 ### 7.1 検証対象の主張と定理
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
-- **プレーン整数定数**　[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `PlainI32.short_roundtrip` と `long_roundtrip` は、復号で値・元命令幅と後続の注釈列が保たれることを示す。`pool_bound` は `i32.const` の総数 N、短形式の件数 S に対し、注釈長と 4S の和が 5N となることを示す（TEST-INTP-116）。
+- **プレーン整数定数**　[Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `PlainI32.short_roundtrip` と `long_roundtrip` は、復号で値・元命令幅と後続の注釈列が保たれることを示す。`pool_bound` は `i32.const` の総数 N、短形式の件数 S に対し、注釈長と 4S の和が 5N となることを示す（TEST-INTP-116）。
 - **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
 - **静的制御遷移の整合性**: ローダが解決した `target_block_index` と `result_words` から [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 に従って復元した語列と遷移先は公式 WASM のラベル巻き戻し結果と一致すること。
 - RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
 
 ### 7.2 形式仕様と検証モデル
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 506 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した遷移先番号の 2 バイトが default を含む注釈内に収まることを示す。`Branch.table_cursor` は Loader が元命令の直後をブロック終端に設定した場合に、共通カーソルの次の PC が元命令幅だけ進み、注釈位置が表の全長だけ進むことを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
+[Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 506 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した遷移先番号の 2 バイトが default を含む注釈内に収まることを示す。`Branch.table_cursor` は Loader が元命令の直後をブロック終端に設定した場合に、共通カーソルの次の PC が元命令幅だけ進み、注釈位置が表の全長だけ進むことを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
 
 `AnnotationIndex.roundtrip` は偽側ブロック番号の 2 B での往復を示す。`AnnotationIndex.count_fits` は受理した件数が 16 ビットで表せることを示す。`call_minimal` と `call_roundtrip` は構成上限までの全番号に必要な最短の 1 B または 2 B を選び、事前検証済みの番号を復元できることを示す。`Branch.direct_roundtrip` は関数復帰を含む遷移先と保持語数の 3 バイトでの往復を示す。`Branch.direct_cursor` は Loader が深さの復号直後でブロックを区切るとき、終端による走査と深さの復号で得る次の PC・注釈位置が一致することを示す。
 

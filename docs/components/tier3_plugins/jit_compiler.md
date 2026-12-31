@@ -142,7 +142,7 @@ JIT トレースとインタープリタが共有オペランド領域上で相�
 - **blob 配置**: `jit_trace_header` → trace body → 境界メタデータ（アラインメント調整含む）→ 定数プールの順に配置する。
 - **一時作業領域**　スタック効果は走査中の 3 値に集約する。解析と命令変換の間に命令列を保存せず、元の注釈を再走査する。操作列と終端用の配列を確保しない。本体と定数プールは事前の各上界で単一出力領域を分割し、書込み範囲を分離する。TS の計測版は通常版のモジュール生成後に同じ出力領域を再利用する。実行時の API 記録はこの領域への参照を保持しない。
 - **作業領域の寿命**　出力容量を Q、再配置記録 1 件の整列込みサイズを L とする。出力は生成開始から配置まで、記録は生成中からリンク完了まで必要なので両方を予約する。作業領域は `W = Q + Rmax × L + U + T`。U は解析状態、追加の整列余白、補助領域の上界、T は追加スタックの上界。共用を保証できる補助領域だけ段階ごとの最大値を採る。TS 固有の型スタック、API オブジェクト、WASM モジュール組立てやホストエンジンの実メモリ量は Native の寸法に流用しない。
-- **証明**　[Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean) の `relocation_bound` と `stream_fits` がカタログから全接頭辞の容量条件を導く。`compile_fits` は常駐領域との同時生存を [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の物理 RAM 上界に接続する。各ステンシルの実消費がカタログ値以下であることはバックエンドで検証する。
+- **証明**　[Workspace.lean](experiments/lean4/Fireball/Budget/Ram/Workspace.lean) の `relocation_bound` と `stream_fits` がカタログから全接頭辞の容量条件を導く。`compile_fits` は常駐領域との同時生存を [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の物理 RAM 上界に接続する。各ステンシルの実消費がカタログ値以下であることはバックエンドで検証する。
 - **コンパイル不成立の範囲**　生成対象外の命令列・制御構造と、以下の容量超過は解釈実行に戻す。TS のループ全体が未対応の場合に同じ判定内で先頭区間を選ぶ処理も生成形式の選択に含む。検証済み関数やループの欠落、生成物の検証失敗、必須の `run` 出口の欠落は内部不変条件違反として停止する。
 
 | 要因 | 条件 | 制約対象 | 根拠 |
@@ -293,9 +293,9 @@ TS の生成版数上限 v は通常 1、計測時 2。各候補は容量判定 
 
 ### 7.2 検証基盤との連携
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `TraceResources.regroup` は分割位置によらず総和が一致することを示す。`sum_bound` と `prefix_fits` は各生成形式の実消費が個別上界以下という前提から、固定費と任意の生成途中までの消費が容量内であることを示す。`remaining` は残量による検査との同値性を示す。`TraceResources.all_slots_fit` は共通の操作別上界から任意枠の配置保証を導く。TS の 1 関数モデルでは `wasm_max_slot` と `wasm_admission` が入れ子の長さ欄を含め、最大枠番号での判定と全枠での収容可能性の同値を示す。生成バイナリとモデルの対応は TEST-JITR-148 で照合する。個別上界の妥当性はバックエンドごとの検証事項であり、TS では TEST-JITC-80・TEST-JITC-81 と生成時の照合、Native では TEST-JITC-09 で扱う。
+[Resources.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Resources.lean) の `TraceResources.regroup` は分割位置によらず総和が一致することを示す。`sum_bound` と `prefix_fits` は各生成形式の実消費が個別上界以下という前提から、固定費と任意の生成途中までの消費が容量内であることを示す。`remaining` は残量による検査との同値性を示す。`TraceResources.all_slots_fit` は共通の操作別上界から任意枠の配置保証を導く。TS の 1 関数モデルでは `wasm_max_slot` と `wasm_admission` が入れ子の長さ欄を含め、最大枠番号での判定と全枠での収容可能性の同値を示す。生成バイナリとモデルの対応は TEST-JITR-148 で照合する。個別上界の妥当性はバックエンドごとの検証事項であり、TS では TEST-JITC-80・TEST-JITC-81 と生成時の照合、Native では TEST-JITC-09 で扱う。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Tier2.StackEffect` は `effect_identity`、`effect_assoc`、`effect_required`、`effect_delta`、`effect_peak` と `trace_stack_bound` で逐次操作と合成則の対応を示す。`rpn_effect_preserved` はローカル間の加算例、`trace_exit_preserved` は未実行終端との合成を扱う。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Tier3.TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` は命令列の分割、局所的な融合条件の前後への合成、出口語数の範囲を示す。個別の命令符号から効果への対応と WASM 固有の型転送は TEST-JITC-78・TEST-JITC-79 で照合する。これらの定理は全ステンシルの値や副作用の等価性までは扱わない。
+[Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `Tier2.StackEffect` は `effect_identity`、`effect_assoc`、`effect_required`、`effect_delta`、`effect_peak` と `trace_stack_bound` で逐次操作と合成則の対応を示す。`rpn_effect_preserved` はローカル間の加算例、`trace_exit_preserved` は未実行終端との合成を扱う。[JitStack.lean](experiments/lean4/Fireball/Tier3/Integration/JitStack.lean) の `Tier3.TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` は命令列の分割、局所的な融合条件の前後への合成、出口語数の範囲を示す。個別の命令符号から効果への対応と WASM 固有の型転送は TEST-JITC-78・TEST-JITC-79 で照合する。これらの定理は全ステンシルの値や副作用の等価性までは扱わない。
 
 命令境界・W^X 契約・キャッシュ整合性の検証は `experiments/lean4/` の事前証明と実行テストで実施する。
 

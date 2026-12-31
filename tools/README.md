@@ -79,7 +79,7 @@ LLM リスク評価・意味監査の未実施・未固定・陳腐化・対象�
 | vSoC のゲスト置換 | `continuation_sufficient` の続きを旧ゲストの resume とする。旧メモリと既出力の位置を保持する | `failed_start_keeps_guest` の候補選択に加え、GOTCHA-VSOC-01 で再開後の出力列を照合する | ホストに確定した任意の副作用の取消し |
 | JIT への移譲 | `switching_preserves` の一歩に対応する観測区間と移送可能点を同定する | `accountedEdges_exact` が仮定する分岐列を GOTCHA-JITR-08 の停止位置と書込みで検査する | 任意の JIT trace が一歩の条件を満たすという一般証明 |
 
-汎用定理の変更時は `experiments/lean4` で `lake build Fireball.Gluing` を実行する。公理依存は、例えば `printf 'import Fireball.Gluing\n#print axioms Fireball.Gluing.switching_preserves\n' | lake env lean --stdin` で確認する。公開入口への組込みは同ディレクトリの `lake build` で確認する。
+汎用定理の変更時は `experiments/lean4` で `lake build Fireball.Foundation.Gluing` を実行する。公理依存は、例えば `printf 'import Fireball.Foundation.Gluing\n#print axioms Fireball.Gluing.switching_preserves\n' | lake env lean --stdin` で確認する。公開入口への組込みは同ディレクトリの `lake build` で確認する。
 
 #### 適用例　Interpreter と JIT
 
@@ -95,7 +95,7 @@ LLM リスク評価・意味監査の未実施・未固定・陳腐化・対象�
 
 yield 閾値を変えるときは、各設定で所定の後方辺で停止することを確認し、同じ論理位置と終了時点でゲスト状態・作用列を比較する。停止回数は設定間で異なり得る。例えば後方辺を 6 回通る処理なら、閾値 2 の 3 回目と閾値 3 の 2 回目が同じ比較点になる。
 
-[TS 差分試験](../experiments/tssim/tests/core_spec_diff.test.ts) の後方辺の回帰試験は `node --test --test-isolation=none experiments/tssim/tests/core_spec_diff.test.ts` で実行する。[Lean の Tier 3 モデル](../experiments/lean4/Fireball/Tier3.lean) が入力とする分岐判定列に対し、TS 側では停止ごとのループ変数、PC、計数、メモリ、大域変数と終了結果を照合する。JIT 進入の有無も別に確認する。この試験の対象は単一ループで、任意の制御フローや製品経路への適合は未検証である。参照実装で見つかった反例も、[開発方針 Step 2](../.agents/rules/development-policy.md) に従って上流へ戻す必要性を判断する。
+[TS 差分試験](../experiments/tssim/tests/core_spec_diff.test.ts) の後方辺の回帰試験は `node --test --test-isolation=none experiments/tssim/tests/core_spec_diff.test.ts` で実行する。[Lean の後方辺モデル](../experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) が入力とする分岐判定列に対し、TS 側では停止ごとのループ変数、PC、計数、メモリ、大域変数と終了結果を照合する。JIT 進入の有無も別に確認する。この試験の対象は単一ループで、任意の制御フローや製品経路への適合は未検証である。参照実装で見つかった反例も、[開発方針 Step 2](../.agents/rules/development-policy.md) に従って上流へ戻す必要性を判断する。
 
 [結合試験の境界別の観測範囲](../docs/qa/integration_test_scenarios.md) に対応する TS 試験は `node --test --test-isolation=none experiments/tssim/tests/handoffs.test.ts` で実行する。対応する抽象モデルは `experiments/lean4` で `lake build Fireball.Tier1 Fireball.Tier2 Fireball.Tier3`、並行性の既存 4 領域は [モデル検査の入口](../experiments/model_checking/README.md) で確認する。
 

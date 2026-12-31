@@ -182,8 +182,8 @@ JIT の候補選択と命令別利得評価は Tier 3 の `jit_runtime` が定�
   - 到達可能な `drop` には現在の制御フレーム内に 1 値、`select` には同じ語幅の候補 2 値と 1 語の条件が必要である。TS の軽量 Loader はこの個数・語幅を注釈生成前に確認し、不一致を拒否する。到達不能区間には具体的な入力を要求しない。同じ語幅の異なる型の区別や条件の i32 型は [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の事前型検証に委ねる。TS の呼出し側も検証済みバイナリを渡す（TEST-LOAD-66）。
   - [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.5 の入口高と予約高には、基本ブロック入口語数と関数の最大オペランド語数を渡す。Loader は元命令列から高さを確定する。後段の融合で共有スタック使用量が減っても予約高は変更しない。
   - `return`、`unreachable`、`br`、`br_table` の直後は、別の経路が合流するまで高さに算入しない。命令と即値の復号、構造の検査は続ける。`br_if` は分岐先と次命令の両方を扱う。`else` は対応する `if` の偽側から、`end` の直後は直前からの続行または到達可能な出口から制御を受ける。`loop` 先頭への分岐は出口に数えない。
-  - [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `StackScan.peak_le_iff`、`dead_run`、`entry_fits_iff` は、復号済みの分岐情報と各境界の型列を前提に、到達不能区間を除いた最大値と上限検査の同値性を示す。
-- **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で最大 65,535 件の基本ブロック境界を確定する。`loop` 命令は基本ブロックの先頭に置く。Loader はこのブロック番号をラベルの解決に使い、後方分岐の遷移先として分岐レコードに記録する。`loop` 自体の注釈には番号を持たせない。番号は 0〜65,534 とし、`0xffff` は遷移先なしを表す予約値とする。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.block_count_iff` は、関数番号が表現可能な場合に、全ブロック番号が CallFrame に格納・復元できる条件とこの件数制限が同値であることを示す。
+  - [Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `StackScan.peak_le_iff`、`dead_run`、`entry_fits_iff` は、復号済みの分岐情報と各境界の型列を前提に、到達不能区間を除いた最大値と上限検査の同値性を示す。
+- **制御対応表と基本ブロック抽出**: 制御ブロック（`block`・`loop`・`if`・`else`・`end`）および分岐命令の対応と、モジュール全体で最大 65,535 件の基本ブロック境界を確定する。`loop` 命令は基本ブロックの先頭に置く。Loader はこのブロック番号をラベルの解決に使い、後方分岐の遷移先として分岐レコードに記録する。`loop` 自体の注釈には番号を持たせない。番号は 0〜65,534 とし、`0xffff` は遷移先なしを表す予約値とする。[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.block_count_iff` は、関数番号が表現可能な場合に、全ブロック番号が CallFrame に格納・復元できる条件とこの件数制限が同値であることを示す。
 - **表現上限による拒否**　基本ブロック数または [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §6.3 の元命令幅が表現上限を超える場合は `ERR_WASM_UNSUPPORTED_FEATURE` とする。TS は `unsupported_feature` と復旧方針 `ignore` を返す。候補を公開せず、既存の巻き戻し手順でアリーナを復元し、中断した旧ゲストの再開位置と実行状態を保つ。復号時に検出した不正な命令や分岐深さは従来どおり `invalid_wasm_binary` とする。
 - **注釈プールの構築**: 各ブロックの導出値を注釈プール（上限 `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE × B` バイト）へ書き込み、ブロックごとの開始位置を設定する。検証中に使う一時作業列は構築完了後に破棄する。`end` が loop 末尾か他の制御ブロック末尾かは現在の制御深さと開いている開始命令から判定する。 {Loader_BasicBlockIndex}
 
@@ -444,19 +444,19 @@ sequenceDiagram
 
 ### 7.2 検証モデルと反証可能性
 
-[Loader.lean](experiments/lean4/Fireball/Loader.lean) の `Opcode.body_iff` と `Opcode.fc_annotation` は、復号済みの命令列の受理条件と副命令番号の保存を扱う。対象範囲は [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の主張 S3 に従い、復号から拒否時の状態復元までは TEST-LOAD-59 と TEST-WASM-60 で照合する。
+[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `Opcode.body_iff` と `Opcode.fc_annotation` は、復号済みの命令列の受理条件と副命令番号の保存を扱う。対象範囲は [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の主張 S3 に従い、復号から拒否時の状態復元までは TEST-LOAD-59 と TEST-WASM-60 で照合する。
 
 未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
 
-[Loader.lean](experiments/lean4/Fireball/Loader.lean) の `cut_exact` は単調な判定の境界を二分探索で求められることを示す。`file_order` は隣接する開始位置の順序から全体の順序を導く。`interval_cut` と `predecessor` は指定位置以下の最後の開始位置を特定する。TEST-LOAD-73 で疎な配置、終端とアリーナ容量を照合する。
+[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `cut_exact` は単調な判定の境界を二分探索で求められることを示す。`file_order` は隣接する開始位置の順序から全体の順序を導く。`interval_cut` と `predecessor` は指定位置以下の最後の開始位置を特定する。TEST-LOAD-73 で疎な配置、終端とアリーナ容量を照合する。
 
 `export_order` と `export_lookup` は名前順の整列と隣接する公開名の不一致から、二分探索が元の番号を含むレコードを返すことを示す。`import_first` は名前の対が最初に一致する宣言の選択を扱う。
 
-同ファイルの `replacement` と `accepted_binding` は、提供元を新しい順に並べたときの選択と、関数の公開名・型・登録枠・関数番号の一致を扱う。`link_complete` は全要求の解決成功と結合列を得る条件の同値性を示す。`rejected_import` は途中に 1 件でも失敗があれば部分列を公開せず、アリーナの確保位置を保存することを示す。対象は登録済みゲスト間の関数リンクである。ROM の復号、記述子の順序、実際の登録順と結合先はテスト仕様 §3 で確認する。
+同ファイルの `replacement` と `accepted_binding` は、提供元を新しい順に並べたときの選択と、関数の公開名・型・登録枠・関数番号の一致を扱う。`link_complete` は全要求の解決成功と結合列を得る条件の同値性を示す。[Loader.lean](experiments/lean4/Fireball/Tier2/Integration/Loader.lean) の `rejected_import` は途中に 1 件でも失敗があれば部分列を公開せず、アリーナの確保位置を保存することを示す。対象は登録済みゲスト間の関数リンクである。ROM の復号、記述子の順序、実際の登録順と結合先はテスト仕様 §3 で確認する。
 
-[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `Metadata.instance_fits` は上記の受入れ条件と一連の確保の成功が同値であることを示す。`Metadata.retained_prefix` と `failed_restores` は整列余白を含む要求量について、成功時の既存領域との非重複と失敗時の確保位置の復元を扱う。`stale_preserves` は旧貸与からの操作で現在の状態が変わらないことを扱う。ゲストの書込みや start の副作用はこの証明の対象外とする。
+[Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean) の `Metadata.instance_fits` は上記の受入れ条件と一連の確保の成功が同値であることを示す。`Metadata.retained_prefix` と `failed_restores` は整列余白を含む要求量について、成功時の既存領域との非重複と失敗時の確保位置の復元を扱う。`stale_preserves` は旧貸与からの操作で現在の状態が変わらないことを扱う。ゲストの書込みや start の副作用はこの証明の対象外とする。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `SharedTable` では検証済みのローカル関数番号列を前提とする。`preserves_local` は適用後の参照が同一ランタイム内に留まること、`preview_matches_publication` は候補から見た値と成功後の値の一致、`rejected_unchanged` は所有者不一致または公開失敗時の不変性を示す。ランタイムの同一性は登録表の生存期間を表し、再利用可能な VM 番号とは区別する。
+[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean) の `SharedTable` では検証済みのローカル関数番号列を前提とする。`preserves_local` は適用後の参照が同一ランタイム内に留まること、`preview_matches_publication` は候補から見た値と成功後の値の一致、`rejected_unchanged` は所有者不一致または公開失敗時の不変性を示す。ランタイムの同一性は登録表の生存期間を表し、再利用可能な VM 番号とは区別する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

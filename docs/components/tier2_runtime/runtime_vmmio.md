@@ -24,7 +24,7 @@ vMMIO（Virtual Memory-Mapped I/O）は、ホストが仲介するリソース�
 
 vDMA では両端の最終バイトまでの範囲と操作権限・所有権を確認してから転送を開始する。後続部分を拒否する場合も先頭部分の書込みを行わない。
 
-[Access.lean](experiments/lean4/Fireball/Access.lean) の `authenticated`、`non_amplification`、`revoked` は、一つの資源の生存期間と操作範囲を固定して、主体の一致、生成者から各貸与を経た許可、途中の失効による拒否を示す。発行記録の真正性、実行主体の取得、失効とキャッシュ無効化の同期は実装で確認する。貸与列の実行時保持は要求しない。PASSTHROUGH の実行経路は [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-33 で照合する。
+[Access.lean](experiments/lean4/Fireball/Foundation/Access.lean) の `authenticated`、`non_amplification`、`revoked` は、一つの資源の生存期間と操作範囲を固定して、主体の一致、生成者から各貸与を経た許可、途中の失効による拒否を示す。発行記録の真正性、実行主体の取得、失効とキャッシュ無効化の同期は実装で確認する。貸与列の実行時保持は要求しない。PASSTHROUGH の実行経路は [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-33 で照合する。
 
 ホストとゲストの境界を越え、vMMIO アドレス空間（Bit 31 == 1、Stage 2 / 3）を経由するアクセスは、この層が仲介する。ゲスト専用 RAM（Stage 1: Bit 31 == 0）は vMMIO の管理対象外である。ゲスト専用 RAM には、境界検査だけで完結する高速バイパス経路を設ける。詳細は後述する。
 
@@ -150,7 +150,7 @@ FC=12 は §4.3 の IPCR と vIRQ の完全な VPN だけを直接選択する�
 
 ページをまたぐ操作は `OUT_OF_BOUNDS`、未割当て VPN は `UNREGISTERED_PAGE` とする。割当て済みページでは u8 と整列した u32 の読出しだけを許す。未整列の u32 読出しは `OUT_OF_BOUNDS`、書込みと他の型は `ACCESS_VIOLATION` とする。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.static_exact` は両ページの範囲を、`static_dispatch`、`static_read_only`、`static_unassigned` は固定経路と拒否条件を示す。`pending_hidden` と `register_reads` は保留値の非公開と固定語の読出し例を示す。`shared_vmmio` と `other_runtime_unchanged` はモジュール間の共有とランタイムごとの独立性を扱う。
+[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `AddressSpace.static_exact` は両ページの範囲を、`static_dispatch`、`static_read_only`、`static_unassigned` は固定経路と拒否条件を示す。`pending_hidden` と `register_reads` は保留値の非公開と固定語の読出し例を示す。`shared_vmmio` と `other_runtime_unchanged` はモジュール間の共有とランタイムごとの独立性を扱う。
 
 #### Stage 3 ページテーブルエントリ（FC=13,14,15）
 <!-- traceability: {META_Static_Resolution} {OwnershipTransfer} -->
@@ -179,7 +179,7 @@ HAL と SHM は最終ページ内の残りをゼロパディングとする。�
 <!-- traceability: {META_Static_Resolution} -->
 SHM は先頭 `FB_CONF_MAX_SHM_PAGES` ページのうち、1 ブロックに `ceil(size / 4096)` 個の連続した仮想ページを予約する。構成時に結び付けたメモリ管理側から割当て全体の実体を取得し、実サイズから予約ページ数を導く。予約表はランタイムの写像処理だけが更新し、外部からの独立した予約を許さない。全ページが同一の参照 ID を持ち、ブロック内ページ番号で位置を区別する。所有権移譲で参照 ID と実サイズを維持し、Revoke・返却時には対象ブロックの全ページと対応する TLB エントリを解除する。ビットマップで予約を管理し、物理 SHM 容量には要求バイト数だけを計上する。
 
-新規予約では要求ページ数の連続空きのうち先頭番号が最小のものを選ぶ。空きがなければ探索は候補なしを返し、既存の予約を維持する。1 ページ要求では空きビットマップ自体が候補集合となるため、満杯のときはビット位置の計算に進まない。[ShmBitmap.lean](experiments/lean4/Fireball/ShmBitmap.lean) の `no_run`、`first_run` が探索の成否と位置を、`full_one`、`reserve_one` が 1 ページ要求の予約状態を扱う。
+新規予約では要求ページ数の連続空きのうち先頭番号が最小のものを選ぶ。空きがなければ探索は候補なしを返し、既存の予約を維持する。1 ページ要求では空きビットマップ自体が候補集合となるため、満杯のときはビット位置の計算に進まない。[ShmBitmap.lean](experiments/lean4/Fireball/Tier2/Memory/ShmBitmap.lean) の `no_run`、`first_run` が探索の成否と位置を、`full_one`、`reserve_one` が 1 ページ要求の予約状態を扱う。
 
 #### FlatMap ページテーブル定義
 <!-- traceability: {META_FlatMapIndexed} {vMMIO_Isolation} -->
@@ -387,7 +387,7 @@ FC=13 では [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) �
 
 `unmap-buffer` は貸与ハンドルと借り手を照合する。返却、借り手の消滅、ランタイム破棄の際は PTE と TLB を失効させてからドライバのバッファを消去する。複製した値にアクセス権は伴わない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.stage3_dispatch` と `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding` は共通経路、符号化、キャッシュ整合、失効、権限と物理範囲を扱う。`cached_dispatch` と `revoked_dispatch` は関数適用までのキャッシュ整合と失効を、`preflight` と `vdma_buffer` は両端の検査と転送前の値による更新を示す。`register_width`、`invalid_register_access`、`sample_before_clear` は 32bit 読出しで値が消えるレジスタの幅・整列と読出し前の値を扱う。`unsupported_bulk` と `no_bulk` は未対応端点の拒否を示す。任意のドライバ関数の実装や物理バスの取引回数は証明対象外である。参照構成の 1 ページの貸与について、`device_translation` と `hal_translation` は生成者の許可範囲と貸与後の変換、`hal_phase_lookup` と `hal_phase_access` は HAL 状態変更後のキャッシュとアクセス権、`missing_actor` と `busy` は主体不明と重複の拒否、`device_other_denied` と `read_only_device` は別主体と書込みの拒否、`exit_invalidates`、`reclaim_after_lend` と `other_exit_preserves` は一致する貸与だけの回収を示す。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
+[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)・[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `AddressSpace.stage3_dispatch` と `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding` は共通経路、符号化、キャッシュ整合、失効、権限と物理範囲を扱う。`cached_dispatch` と `revoked_dispatch` は関数適用までのキャッシュ整合と失効を、`preflight` と `vdma_buffer` は両端の検査と転送前の値による更新を示す。`register_width`、`invalid_register_access`、`sample_before_clear` は 32bit 読出しで値が消えるレジスタの幅・整列と読出し前の値を扱う。`unsupported_bulk` と `no_bulk` は未対応端点の拒否を示す。任意のドライバ関数の実装や物理バスの取引回数は証明対象外である。参照構成の 1 ページの貸与について、`device_translation` と `hal_translation` は生成者の許可範囲と貸与後の変換、`hal_phase_lookup` と `hal_phase_access` は HAL 状態変更後のキャッシュとアクセス権、`missing_actor` と `busy` は主体不明と重複の拒否、`device_other_denied` と `read_only_device` は別主体と書込みの拒否、`exit_invalidates`、`reclaim_after_lend` と `other_exit_preserves` は一致する貸与だけの回収を示す。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->
@@ -488,7 +488,7 @@ vIRQ は §4.3 の固定ページを使う。固定の原因源記述子と有�
 
 `n`の有効範囲は`0`から`FB_CONF_HAL_MAX_DEVICES - 1`までであり、表にない組合せは未登録として扱う。物理デバイスが複数の原因を持つ場合も、原因ごとにノードを増やさず、1つの `device[n]` ディスパッチャへ集約する。ディスパッチャは `source_id` と `cause_code` を検査し、同一デバイス内の原因をゲスト関数へ振り分ける。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqSource.lookup_iff` と `unique_row` は、ベクタと発生源の組に一致する有効行があるときに限りその行を一意に引けることを示す。`unregistered` は未登録の組の配送候補が空になること、`device_chain` は有効なデバイスの候補順を示す。
+[Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean) の `VirqSource.lookup_iff` と `unique_row` は、ベクタと発生源の組に一致する有効行があるときに限りその行を一意に引けることを示す。`unregistered` は未登録の組の配送候補が空になること、`device_chain` は有効なデバイスの候補順を示す。
 
 #### 原因レコードと戻り値
 
@@ -550,7 +550,7 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 
 4 B 整列で 1 件 12 B とする。TS はタグ（Int32Array の空値は −1）と、PTE 語・参照の組を同じ添字で保持する。対象の RAM 見積もりは JS オブジェクトの実測サイズとは独立である。ポインタ幅や整列が異なる対象では実際のレコード幅を用いる。
 
-タグ全体の一致時のみ変換を再利用する。実データ、現在の所有者、権限判定結果はキャッシュしない。無効化では同じスロットでもタグが異なる変換を残す。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `tlb_index` と `tlb_empty_tag` はマスク結果が配列内に収まり、空値が有効な VPN と一致しないことを示す。
+タグ全体の一致時のみ変換を再利用する。実データ、現在の所有者、権限判定結果はキャッシュしない。無効化では同じスロットでもタグが異なる変換を残す。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_index` と `tlb_empty_tag` はマスク結果が配列内に収まり、空値が有効な VPN と一致しないことを示す。
 
 - **Guest RAM アクセス時の TLB 完全バイパス (`GOTCHA-VMMIO-01`)**: {GOTCHA-VMMIO-01} <!-- definition: {GOTCHA-VMMIO-01} -->
   **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は FC=13,14,15 にだけ適用される。
@@ -619,7 +619,7 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 - **Lean 4 事前証明対象**: Folding XOR の選択とタグ照合、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証モデルと反証可能性
-[TlbFold.lean](experiments/lean4/Fireball/TlbFold.lean) の `candidate_iff` と `count` は候補範囲と件数、`bounded` は全候補の添字上限を示す。TS と同じ 0 または 1 ページの Passthrough を持つモデルで、`optimal` と `placement_minimum` は評価値の最小性と C、L の優先順位を証明する。`reference_choice` と `reference_conflicts` は参照構成の選択結果と衝突数を確認する。
+[TlbFold.lean](experiments/lean4/Fireball/Budget/Ram/TlbFold.lean) の `candidate_iff` と `count` は候補範囲と件数、`bounded` は全候補の添字上限を示す。TS と同じ 0 または 1 ページの Passthrough を持つモデルで、`optimal` と `placement_minimum` は評価値の最小性と C、L の優先順位を証明する。`reference_choice` と `reference_conflicts` は参照構成の選択結果と衝突数を確認する。
 
 `resolve_exact` はキャッシュした変換がそのタグに対する現在の PTE 探索結果と一致する条件で、全タグ照合と不一致時の再探索が直接探索と同じ結果になることを示す。写像変更時にこの条件を維持する無効化操作は [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-18 等で確認する。
 

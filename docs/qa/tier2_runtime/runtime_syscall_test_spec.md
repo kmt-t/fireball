@@ -131,7 +131,7 @@ TEST-SYS-55・TEST-SYS-57 は [ipc_guest.test.ts](experiments/tssim/tests/ipc_gu
 
 呼出し後の照合対象を経路ごとに分ける。
 
-- `TEST-SYS-02`、`TEST-SYS-03` は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で未返信時の拒否、ゲスト単独の終了、再生成、起動失敗と回収中の終了要求を検査する。[syscall.test.ts](experiments/tssim/tests/syscall.test.ts) では vIRQ からの両要求が `ACCES` になり、同じハンドラ内で IPC の名前解決が成功することを確認する。二重受理の禁止は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.exit_once` で検査する。
+- `TEST-SYS-02`、`TEST-SYS-03` は [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で未返信時の拒否、ゲスト単独の終了、再生成、起動失敗と回収中の終了要求を検査する。[syscall.test.ts](experiments/tssim/tests/syscall.test.ts) では vIRQ からの両要求が `ACCES` になり、同じハンドラ内で IPC の名前解決が成功することを確認する。二重受理の禁止は [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.exit_once` で検査する。
 - `TEST-SYS-01` は実行状態、`TEST-SYS-15..TEST-SYS-16` はデバイスへの転送と設定、`TEST-SYS-80`、`TEST-SYS-84` は出力と終了状態を追う。
 - `TEST-SYS-40`、`TEST-SYS-42..TEST-SYS-44` では名前解決から配送までを追う。`TEST-SYS-46..TEST-SYS-49`、`TEST-SYS-51` では権限、出力範囲、容量ごとに応答とキューの変化を照合する。
 - `TEST-SYS-90..TEST-SYS-92` は未知の番号、エラー表現、ゲストオフセットの共通境界を検査する。

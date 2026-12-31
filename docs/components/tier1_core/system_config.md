@@ -101,7 +101,7 @@ graph TD
 
 `FB_CONF_TASK_HEAP_SIZES` の要素数は `FB_CONF_MAX_GUEST_VMS` と一致させる。各スロットの基点は、プール先頭に先行スロットの配置幅の累積和を加えた値とする。配置幅は使用可能サイズに必要な整列余白を加えた値であり、余白を貸し出さない。対象構成はプール基点・整列条件と物理上限を与える。
 
-両スタック容量は正の 4 バイト単位で、個別に符号なし 32 ビットのバイト数に収める。TS の `operandStackWords` と `localStackWords` は各 1〜`0x3fff_ffff` 語とし、バイト換算前に検査する。`FB_CONF_MAX_VALUE_STACK` は正の整数とし、オペランド容量の半分の語数以下とする。全値が 2 語でも収まる。物理 RAM 予算は別途検査する。[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `stack_bytes_iff` と `operand_capacity` が換算と必要容量を示す。
+両スタック容量は正の 4 バイト単位で、個別に符号なし 32 ビットのバイト数に収める。TS の `operandStackWords` と `localStackWords` は各 1〜`0x3fff_ffff` 語とし、バイト換算前に検査する。`FB_CONF_MAX_VALUE_STACK` は正の整数とし、オペランド容量の半分の語数以下とする。全値が 2 語でも収まる。物理 RAM 予算は別途検査する。[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `stack_bytes_iff` と `operand_capacity` が換算と必要容量を示す。
 
 製品では幅を狭める前に構成定数を検査する。TS は JSON 読込時と直接指定の反映後に同じ [config.ts](experiments/tssim/src/tier1_core/config.ts) の構成検証を通し、両スタックと §3.3.4 の後方辺しきい値が範囲外なら資源確保前に拒否する（TEST-CFG-18）。
 
@@ -200,7 +200,7 @@ vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較�
 
 SHM の実データ容量 B とブロック上限 K から同時個数の上限 k = min(K, B) を求める。隣接する空き区間を結合すると、予約済み k 個に対して空きは最大 k + 1 個であり、管理ノードは 2k + 1 個で足りる。回収待ちと移譲中は予約済みに含める。管理領域は B と別にシステムごとに 1 回計上し、k = 0 なら用意しない。
 
-TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。ノード番号は 8 ビットで表し、255 を未使用値にする。上位ビットマップと空きノード数に計 8 B、下位ビットマップに 32 B、区分ごとの先頭番号に 256 B を使う。各ノードにはオフセットと長さを各 4 B、区分内と物理配置上の前後番号、使用状態、空き番号スタックの要素を各 1 B 計上する。さらに同時確保分のノード番号を各 1 B 計上し、合計を 4 B 境界に切り上げる。既定の k = 4 では 9 ノード、計 428 B となる。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `offset_budget` でこの配分と番号幅を確認する。
+TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。ノード番号は 8 ビットで表し、255 を未使用値にする。上位ビットマップと空きノード数に計 8 B、下位ビットマップに 32 B、区分ごとの先頭番号に 256 B を使う。各ノードにはオフセットと長さを各 4 B、区分内と物理配置上の前後番号、使用状態、空き番号スタックの要素を各 1 B 計上する。さらに同時確保分のノード番号を各 1 B 計上し、合計を 4 B 境界に切り上げる。既定の k = 4 では 9 ノード、計 428 B となる。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `offset_budget` でこの配分と番号幅を確認する。
 
 ##### Stage 3 の容量導出
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} {HAL_Interface} {PhysicalPassthrough} -->
@@ -215,11 +215,11 @@ TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。�
 
 PTE 上限を N とする。HAL の 1 枠があるため N ≥ 1 となる。TLB 件数 T は N 以上で最小の 2 の冪とし、構成時に確定する。N = 1 なら T = 1、それ以外では T = 2^(⌊log₂(N − 1)⌋ + 1) となる。TS では旧設定 `vmmioTlbEntries` を値にかかわらず拒否する。実際に写像した件数や仮想ページの隙間によって容量は変化しない。
 
-参照構成の B = 1024、K = 4、P = 1 では N = 6、T = 8。[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2 の 32 ビット配置で PTE 48 B、TLB 96 B、合計 144 B となる。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `tlb_minimal`、`tlb_capacity`、`translation_bound` が最小性、N ≤ T < 2N と 20N ≤ 8N + 12T < 32N を示す。
+参照構成の B = 1024、K = 4、P = 1 では N = 6、T = 8。[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2 の 32 ビット配置で PTE 48 B、TLB 96 B、合計 144 B となる。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_minimal`、`tlb_capacity`、`translation_bound` が最小性、N ≤ T < 2N と 20N ≤ 8N + 12T < 32N を示す。
 
 仮想予約の断片化は別に扱う。k が正なら `FB_CONF_MAX_SHM_PAGES ≥ U + (k − 1) × (ceil(B / S) − 1)` を十分条件とする。新規要求が q ページなら既存の連続ブロックは最大 k − 1 個で空き区間は最大 k 個。どこにも入らないとすれば各空き区間は q − 1 ページ以下だが、上式なら既存割当てを除いても `k × (q − 1) + 1` ページ以上が空く。未写像の空きには PTE を割り当てない。k = 0 なら SHM の連続予約は不要である。参照実装のビットマップは 1〜32 ページを扱う。必要な連続予約容量、メモリ参照 ID、ブロック内ページ番号が表現できない構成は起動前に拒否する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。[MappingCapacity.lean](experiments/lean4/Fireball/MappingCapacity.lean) の `preserved` と `table_after_step` は、同じ構成の下で SHM の写像・解除とデバイスの貸与・返却が容量上限を保つことを示す。`map_ready` は物理容量と枠数に収まる正の新規要求について、連続空きの存在と [Commit.lean](experiments/lean4/Fireball/Commit.lean) の `Pages.ready` を導く。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
+[Capacity.lean](experiments/lean4/Fireball/Tier2/Memory/Capacity.lean) の `AddressSpace.Stage3.Capacity.shm_bound`、`table_fits`、`contiguous` がページ数と連続空きの存在を示す。空き区間は予約済みブロックと合わせて仮想領域を分割することを前提とする。[MappingCapacity.lean](experiments/lean4/Fireball/Tier2/Memory/MappingCapacity.lean) の `preserved` と `table_after_step` は、同じ構成の下で SHM の写像・解除とデバイスの貸与・返却が容量上限を保つことを示す。`map_ready` は物理容量と枠数に収まる正の新規要求について、連続空きの存在と [Commit.lean](experiments/lean4/Fireball/Foundation/Commit.lean) の `Pages.ready` を導く。既存アドレスへの復元は対象位置の空きも必要であり、任意位置への新規予約の証明とは区別する。
 
 #### 3.3.5 ロギング・デバッガ
 <!-- traceability: {BufferedLogging} {Debug_Integrated} -->
@@ -350,19 +350,19 @@ WASMモジュールの件数上限とInterpreterの固定容量上限を定め�
 
 本コンポーネントは静的設定の正本であり、実行時アルゴリズムを持たない。
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-[IdBitmap.lean](experiments/lean4/Fireball/IdBitmap.lean) は構成容量を引数に、番号の範囲とビット位置、必要語数、探索の網羅性、他の予約の保存、指定番号の重複拒否、タスクの固定枠と動的枠の分離を示す。[HalIds.lean](experiments/lean4/Fireball/HalIds.lean) はデバイス登録時の一意性の保存と購読ハンドルの復元、破棄時の世代変更、再発行後に別の購読で待機を完了させない条件を扱う。各管理側との接続を TEST-CFG-16 で確認する。
+[IdBitmap.lean](experiments/lean4/Fireball/Foundation/IdBitmap.lean) は構成容量を引数に、番号の範囲とビット位置、必要語数、探索の網羅性、他の予約の保存、指定番号の重複拒否、タスクの固定枠と動的枠の分離を示す。[HalIds.lean](experiments/lean4/Fireball/Tier1/Core/HalIds.lean) はデバイス登録時の一意性の保存と購読ハンドルの復元、破棄時の世代変更、再発行後に別の購読で待機を完了させない条件を扱う。各管理側との接続を TEST-CFG-16 で確認する。
 
-[LoanIds.lean](experiments/lean4/Fireball/LoanIds.lean) は枯渇時も貸与 ID の付替えが成立することを扱う。構成が有効で予約数が k + 1 未満なら空きがあることを示す。TS の SHM ハンドルについては、符号なし 32 bit の範囲に収まり貸与 ID とブロック枠を復元できることも示す。論理ビット列と実際のワード探索の対応は TEST-CFG-15 で確認する。
+[LoanIds.lean](experiments/lean4/Fireball/Tier1/Interface/LoanIds.lean) は枯渇時も貸与 ID の付替えが成立することを扱う。構成が有効で予約数が k + 1 未満なら空きがあることを示す。TS の SHM ハンドルについては、符号なし 32 bit の範囲に収まり貸与 ID とブロック枠を復元できることも示す。論理ビット列と実際のワード探索の対応は TEST-CFG-15 で確認する。
 
 [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-09 と TEST-CFG-10 で生成結果を照合し、TEST-CFG-11 で異常構成を個別に拒否できることを確認する。
 
 ### 7.1 形式検証との対応
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Tasks` は ID の範囲、単射性、全 ID の被覆と動的枠の容量条件を検証する。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `placement_fits` は ID から TCB のバイト区間を求め、区間の非重複と非 JIT・ゲスト 1 個の RAM 予算を結ぶ。[Kernel.lean](experiments/lean4/Fireball/RamBudget/Kernel.lean) の候補配置では、割込み FIFO 16 件、チャネル 32 本で COOS の固定部分は `448 + 80 × C` バイトとなる。16 枠以下かつ追加領域 320 バイト以下で静的 21 KiB、総量 32 KiB に収まる。`stdio_capacity` と `stdio_fits_iff` は標準入出力構成の枠数と RAM 条件を示す。固定部 1,728 B は 16 枠のまま変わらない。4 ドライバのコルーチン保存領域の合計と、残る全枠の保存領域・整列・管理情報を合わせて 320 B 以下とする。全 16 枠を均一に 16 B ずつ予約する場合、残りは 64 B。実機の構造体長、整列、スタック使用量と追加領域の適合は別途確認する。
+[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Tasks` は ID の範囲、単射性、全 ID の被覆と動的枠の容量条件を検証する。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `placement_fits` は ID から TCB のバイト区間を求め、区間の非重複と非 JIT・ゲスト 1 個の RAM 予算を結ぶ。[Kernel.lean](experiments/lean4/Fireball/Budget/Ram/Kernel.lean) の候補配置では、割込み FIFO 16 件、チャネル 32 本で COOS の固定部分は `448 + 80 × C` バイトとなる。16 枠以下かつ追加領域 320 バイト以下で静的 21 KiB、総量 32 KiB に収まる。`stdio_capacity` と `stdio_fits_iff` は標準入出力構成の枠数と RAM 条件を示す。固定部 1,728 B は 16 枠のまま変わらない。4 ドライバのコルーチン保存領域の合計と、残る全枠の保存領域・整列・管理情報を合わせて 320 B 以下とする。全 16 枠を均一に 16 B ずつ予約する場合、残りは 64 B。実機の構造体長、整列、スタック使用量と追加領域の適合は別途確認する。
 
-この仮配分に含まれない VM 専用ヒープを別途確保する場合は、各配置幅の総和を一度だけ加える。[RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) の `additional_heaps_fit_iff` は他の配分を固定し、TCB 数と追加ヒープ量が同時に満たすべき上限を導出する。
+この仮配分に含まれない VM 専用ヒープを別途確保する場合は、各配置幅の総和を一度だけ加える。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `additional_heaps_fit_iff` は他の配分を固定し、TCB 数と追加ヒープ量が同時に満たすべき上限を導出する。
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。`physical_round_trip` は、宛先数と同じ長さで重複がなく、全要素が範囲内かつ未予約の割当表について、許可された論理番号から物理番号を引き、元の宛先に戻れることを示す。`Registry.generated` は整列と入力行の保存、`roundtrip` は URI と番号の一意性の下で同一行への逆引き、`authorized` は整列後の宛先ロールに対する認可、`published_exact` と `restart` は許可関係と公開状態に基づく解決と再公開時の番号保存を示す。実際の表の生成、URI の一意性、整列幅と実機の整数幅は対象構成で照合する。
+[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) は配置幅から導く区間の分離と、送信許可関係の件数、宛先別の論理チャネル数・一意性・逆引きを検証する。`physical_round_trip` は、宛先数と同じ長さで重複がなく、全要素が範囲内かつ未予約の割当表について、許可された論理番号から物理番号を引き、元の宛先に戻れることを示す。`Registry.generated` は整列と入力行の保存、`roundtrip` は URI と番号の一意性の下で同一行への逆引き、`authorized` は整列後の宛先ロールに対する認可、`published_exact` と `restart` は許可関係と公開状態に基づく解決と再公開時の番号保存を示す。実際の表の生成、URI の一意性、整列幅と実機の整数幅は対象構成で照合する。
 
 実行時変更禁止および定義済みリソース予算への適合性は、静的設定契約として [`system_config_test_spec.md`](docs/qa/tier1_core/system_config_test_spec.md) および Lean 4 の固定容量モデルで検証する（対象構成が TBD の数値予算は確定後に静的検査で確認する）。
 

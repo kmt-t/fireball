@@ -222,17 +222,19 @@ enum class service_load_result_t : uint32_t {
 ### 7.2 検証モデルと反証可能性
 [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) は正常な相手がいる単一の障害処理を、即時停止と再起動 1 回の構成で検査する。期限到達後のロード、起動、復帰を区別し、ロード後に起動を取り消す経路も扱う。個別停止では利用側が依存先を使い続ける間も、停止を要求された無関係な空きサービスを回収できることと、新規利用側の起動を拒むことを検査する。通知配送、回収完了、時計と管理側の進行、起動結果の確定を仮定する。これらの実行保証、相手の実スケジュールや多重障害への拡張は別途検証する。`guards=False` では各保護条件を破る遷移で反証する。
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Service.covers_attempts` は、各行の生成方法と待ち時間列の適合条件が、初回から列の長さまでの全試行に生成手段があることと同値だと示す。`Service.registry_coverage` はこれを検査済みの全行に適用する。各試行の資源確保と初期化の成功、生成手続き内部での要求保持領域の分離は別途検証する。
+[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.covers_attempts` は、各行の生成方法と待ち時間列の適合条件が、初回から列の長さまでの全試行に生成手段があることと同値だと示す。`Service.registry_coverage` はこれを検査済みの全行に適用する。各試行の資源確保と初期化の成功、生成手続き内部での要求保持領域の分離は別途検証する。
 
-[`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) の `recovery_running_iff` は、再起動を選んだ一試行で回収からの復帰、期限到達、起動からの成功復帰がそろうことと稼働公開の同値性を示す。起動・回収のコールバックからの終了要求は §7.3 の結合試験で検査する。残りの待ち時間列について、要求の破棄、他サービスの保存、期限判定、局所停止と起動完了条件を検証する。
+[Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean) の `recovery_running_iff` は、再起動を選んだ一試行で回収からの復帰、期限到達、起動からの成功復帰がそろうことと稼働公開の同値性を示す。起動・回収のコールバックからの終了要求は §7.3 の結合試験で検査する。残りの待ち時間列について、要求の破棄、他サービスの保存、期限判定、局所停止と起動完了条件を検証する。
 
-[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Service.generate_sound` は、起動順の生成成功から元の登録一覧との置換関係、重複の不在、依存先の先行配置を導く。`reject_duplicate`、`reject_missing`、`reject_cycle` は不正な構成の拒否を示す。
+[StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.generate_sound` は、起動順の生成成功から元の登録一覧との置換関係、重複の不在、依存先の先行配置を導く。`reject_duplicate`、`reject_missing`、`reject_cycle` は不正な構成の拒否を示す。
 
 `load_unpublished` はロード結果 4 種のいずれでも要求の受理・配送が起きないことを示す。`prepared_running_iff` はロード成功、起動前と復帰時の許可、起動成功がそろうことと公開を結び付ける。`provider_stop_prevents_publication` は、既存の利用側を処理中の依存先でも、停止を要求されていれば新規利用側を公開できないことを示す。
 
+`normal_stop_drained` は稼働中の実体の正常停止条件を、保留要求がなく未完了取引の当事者でもないことに結び付ける。`retire_local` は選択済みの実体にこの停止処理が成功したとき、他の実体と未完了取引の送受信者の状態が保たれることを示す。
+
 `StartOrder.users_before_provider` は、生成した起動順を逆にたどると、依存先の位置に達する前にその全利用側を通ることを示す。`reverse_stop_no_user` と `reverse_stop_agrees` は、全体終了で選んだ対象には未完了の利用側がなく、個別停止の走査を省いても同じ判断になることを示す。`hasUser_iff` は個別停止の走査を必須依存先の宣言に結び付ける。`dependency_survives` と `recovery_keeps_dependency` は未公開の起動・回収中も依存先を保持することを示す。URI と形式モデルの識別子が一対一に対応すること、取引台帳の完全性、管理状態が実際の回収・復帰を反映することは前提である。
 
-障害通知については [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の貸与と失効を `Tier1.FaultNotice` に適用する。旧参照を新たな貸与へ結び直さない前提で、同一番号を任意回再利用した後の旧通知による状態不変と、認可された新規通知の一度限りの受理を示す。実装上の通知元への配線と IPC 取引の保持は結合試験で確認する。
+障害通知については [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の貸与と失効を `Tier1.FaultNotice` に適用する。旧参照を新たな貸与へ結び直さない前提で、同一番号を任意回再利用した後の旧通知による状態不変と、認可された新規通知の一度限りの受理を示す。実装上の通知元への配線と IPC 取引の保持は結合試験で確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[system_service_test_spec.md](docs/qa/tier1_interface/system_service_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。

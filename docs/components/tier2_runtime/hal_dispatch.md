@@ -113,7 +113,7 @@ HAL バッファのハンドルには [system_config.md](docs/components/tier1_c
 
 IPC では [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の送信受理と同じ逐次実行区間で借り手のアクセスを止める。応答または取消し時は送信者の復帰前に制限を更新する。失敗・取消し後は TX を準備可能、RX を未公開とする。処理中は借り手による返却も拒否する。終了時の回収は進行中の貸与も失効させる。同期呼出しでは同じ状態遷移を呼出し内で完了する。方向を変えるときは一度返却する。単一貸与の標準ストリームが対象で、同時に二枠を使うバス転送は対象外とする。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.hal_direction_fixed` と `hal_begin_closed` は方向と処理中の権限、`hal_rx_publication` は受信結果の公開条件、`hal_yield_preserves` は yield による貸与状態の保存を示す。送受信と中断をまたぐ実際の経路は [hal_dispatch_test_spec.md](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の TEST-HAL-28 で確認する。
+[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean)・[Hal.lean](experiments/lean4/Fireball/Tier2/Integration/Hal.lean) の `Stage3.hal_direction_fixed` と `hal_begin_closed` は方向と処理中の権限、`hal_rx_publication` は受信結果の公開条件、`hal_yield_preserves` は yield による貸与状態の保存を示す。送受信と中断をまたぐ実際の経路は [hal_dispatch_test_spec.md](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の TEST-HAL-28 で確認する。
 
 ゲストへ公開するresource・functionのシグネチャはTier 3 Platformの[`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit)を正本とする。本書はTier 2 HALが受け取る内部操作の適用条件、URI解決、IPCコマンドへの対応を定める。WIT宣言をTier 2の内部IPC契約として扱わない。
 

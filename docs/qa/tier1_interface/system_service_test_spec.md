@@ -41,7 +41,7 @@
 ### 形式検証の確認項目
 <!-- traceability: {FaultTolerant} {ServiceSelfReboot} {SelfReboot_via_Event} -->
 
-以下は [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) および [`Tier1.lean`](experiments/lean4/Fireball/Tier1.lean) に対する検証項目である。
+以下は [`service_fault_isolation_model.py`](experiments/model_checking/models/service_fault_isolation_model.py) および [Service.lean](experiments/lean4/Fireball/Tier1/Interface/Service.lean) に対する検証項目である。
 
 | 形式検証ID | 検証項目 | 性質 / 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 | FORMAL-SVC-08 | 依存先の保持 | `dependency_outlives_user`、`shutdown_retains_provider`、`Tier1.dependency_survives`、`StartOrder.users_before_provider`、`Tier1.hasUser_iff`、`Tier1.reverse_stop_agrees`、`Tier1.recovery_keeps_dependency`、`Tier1.nested_call_during_exit`、`Tier1.provider_stop_prevents_publication`、`individual_stop_releases_unrelated`、`stopping_provider_refuses_new_user` | 逆順走査で選んだ対象の終了判定が個別の依存検査を含む判定と一致する。未公開の起動・回収中に依存先を消滅させる変異を検出する |
 | FORMAL-SVC-09 | 通知元と実行実体の結合 | `Tier1.FaultNotice.stale_preserves`、`Tier1.FaultNotice.fresh_consumed_once`、`stale_notice_preserves_request` | 旧通知を現在の実体に配送して回収する変異を検出し、数値の再利用後も旧権限が無効であることを確認する |
 | FORMAL-SVC-10 | 回収・起動からの復帰 | `supervisor_waits_for_return`、`Tier1.cleanup_pending`、`Tier1.recovery_running_iff` | 回収復帰前の再起動判断と起動復帰前の公開を検出し、期限を回収復帰時刻から導出する |
-| FORMAL-SVC-11 | 全試行の生成手段 | [StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の `Service.covers_attempts`、`Service.restart_requires_factory`、`Service.registry_coverage` | 任意の検査済み行で初回と全再起動に生成手段があり、非空列なら生成手続きが必須となる |
+| FORMAL-SVC-11 | 全試行の生成手段 | [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `Service.covers_attempts`、`Service.restart_requires_factory`、`Service.registry_coverage` | 任意の検査済み行で初回と全再起動に生成手段があり、非空列なら生成手続きが必須となる |
 | FORMAL-SVC-12 | 起動順の生成と保存 | `Service.generate_sound`、`reject_duplicate`、`reject_missing`、`reject_cycle` | 元の登録の脱落・重複がなく、依存先が必ず先行することを導く。重複、欠落、循環があれば生成は失敗する |
 
 ## 3. テスト検証実績と網羅状況

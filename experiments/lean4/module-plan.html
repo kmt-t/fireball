@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fireball · Lean モジュール依存関係</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1480px;color:#162f44;background:#f4f7fa;font:15px/1.6 system-ui,sans-serif}
+header,main{padding:20px 3%}header{background:#10334b;color:white}h1,h2,h3{margin:0 0 8px}h1{font-size:22px}h2{font-size:18px}h3{font-size:15px}
+nav,.layout,.graph{display:flex;gap:12px}nav{margin-bottom:16px;flex-wrap:wrap}input,select,button{font:inherit;padding:7px 11px;border:1px solid #c5d3de;border-radius:5px;background:white;color:inherit}
+input{flex:1;min-width:200px}button{cursor:pointer;text-align:left;overflow-wrap:anywhere}button:hover,button:focus-visible{border-color:#087b74}
+aside{width:32%;max-height:72vh;overflow:auto}aside button{display:block;width:100%;margin-bottom:4px}button.active{background:#126965;color:white}
+article{flex:1;min-width:0;background:white;padding:16px;border:1px solid #dbe4ec;border-radius:8px;overflow-wrap:anywhere}
+.graph{align-items:center;background:#eff5f8;padding:14px;margin:12px 0}.graph>div{flex:1;min-width:0}.graph button{font-size:13px;display:block;width:100%;margin:4px 0}
+strong{color:#126965;flex:1;min-width:0}summary{cursor:pointer;color:#126965}details{margin:10px 0}li{margin:6px 0}small{display:block;color:#537086}ul{padding-left:20px}code{overflow-wrap:anywhere}
+@media(max-width:820px){.layout,.graph{display:block}aside{width:100%;max-height:30vh;margin-bottom:10px}.graph b{display:none}}
+</style>
+<header><h1>Fireball　Lean モジュール依存関係</h1><div id="stats"></div></header>
+<main><nav><input type="search" id="term" aria-label="検索" placeholder="定理名・ファイル名・モジュール名で検索"><select id="phase" aria-label="依存順"><option value="">全段階</option></select><button id="reset">解除</button></nav>
+<div class="layout"><aside id="menu"></aside><article id="panel"></article></div>
+<p>矢印は利用元 → 依存先。段階は宣言の直接参照から計算した依存順です。匿名例、構文、タクティクだけに必要な import は集計に含みません。</p></main>
+<script type="application/json" id="plan">__PLAN__</script>
+<script>
+const $=id=>document.getElementById(id);
+const {modules,moves,refs}=JSON.parse($("plan").textContent);
+const [term,phase,menu,panel]=["term","phase","menu","panel"].map($);
+const total=modules.reduce((sum,row)=>sum+row[3].length,0);
+$("stats").textContent=moves.length+" 定理　/　"+modules.length+" モジュール　/　"+total+" 依存関係";
+function add(parent,tag,text=""){
+  const el=document.createElement(tag);
+  el.textContent=text;
+  parent.append(el);
+  return el;
+}
+for(const n of new Set(modules.map(m=>m[1])))phase.add(new Option("第 "+n+" 段階",n));
+function show(name){
+  const q=term.value.trim().toLowerCase();
+  const matches=moves.filter(([m,t,file])=>[m,t,file].some(v=>v.toLowerCase().includes(q)));
+  const visible=modules.filter(([m,n])=>(!phase.value||+phase.value===n)&&matches.some(x=>x[0]===m));
+  menu.replaceChildren();
+  panel.replaceChildren();
+  const row=visible.find(v=>v[0]===name)||visible[0];
+  if(!row){add(panel,"p","該当する定理はありません");return}
+  const [m,n,count,deps,users]=row;
+  for(const [key,level,num] of visible){
+    const b=add(menu,"button",level+"　"+key+" ("+num+")");
+    if(key===m)b.className="active";
+    b.onclick=()=>show(key);
+  }
+  add(panel,"h2","Fireball/"+m.replaceAll(".","/")+".lean");
+  add(panel,"small","第 "+n+" 段階　全 "+count+" 定理");
+  const g=add(panel,"section");g.className="graph";
+  function links(title,names){
+    const box=add(g,"div");
+    add(box,"h3",title+" ("+names.length+")");
+    for(const key of names)add(box,"button",key).onclick=()=>{term.value=phase.value="";show(key);menu.querySelector(".active").scrollIntoView({block:"nearest"})};
+  }
+  links("利用元",users);add(g,"b","→");add(g,"strong",m);add(g,"b","→");links("依存先",deps);
+  for(const d of deps){
+    const edges=refs.filter(r=>r[0]===m&&r[1]===d);
+    const box=add(panel,"details");
+    add(box,"summary",d+" への参照 ("+edges.length+")");
+    for(const [,,kind,from,to,note] of edges)add(box,"small",(kind==="proof"?"証明・本体":"型")+"　"+from+" → "+to+" "+note);
+  }
+  add(panel,"h3","定理と宣言位置");
+  const list=add(panel,"ul");
+  for(const [key,t,file,line,scope,cross,dep] of matches)if(key===m){
+    const item=add(list,"li");
+    add(item,"code",t);
+    add(item,"small",[file+":"+line,scope,cross,dep].filter(Boolean).join("　"));
+  }
+}
+term.oninput=phase.onchange=()=>show();
+$("reset").onclick=()=>{term.value=phase.value="";show()};
+show("Tier2.Integration.GuestRestart");
+</script></html>

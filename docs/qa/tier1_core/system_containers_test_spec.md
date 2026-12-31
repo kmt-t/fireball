@@ -37,7 +37,7 @@
 ### 形式検証の確認項目
 <!-- traceability: {META_BumpAllocator} {FixedCapacityStorage} {PackedBitView} -->
 
-基本コンテナは [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、ビット詰めビューの整列と区間は [PackedBitView.lean](experiments/lean4/Fireball/PackedBitView.lean) で証明する。
+基本コンテナは [Containers.lean](experiments/lean4/Fireball/Tier1/Core/Containers.lean)、ビット詰めビューの整列と区間は [PackedBitView.lean](experiments/lean4/Fireball/Foundation/PackedBitView.lean) で証明する。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |

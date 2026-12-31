@@ -35,7 +35,7 @@ TS 参照実装の集計単位は JIT プラグインの生存期間とする。
 
 `TraceHits.coverage` は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の同期進入を前提に、ハンドラ進入の計測可否から直接連結先を含む完全性を導く。`TraceHits.report_exact` は各経路の命令数を入力として集計値と完全性の同値を、`TraceHits.missing_stays_missing` は欠測の持続を示す。通常版への切替と空の集計は `TEST-JITR-158` で照合する。
 
-[`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とJIT ハンドラからの進入回数から、両計数の関係を自然数上で示す。`TraceHits.unlinked_successor` は同じ後続へ JIT ハンドラ経由で進むと進入総数を保ち、直接連結が 1 回減ることを示す。中断前後の集計は直接連結ありの `TEST-JITR-138` と連結なしの `TEST-INTP-101` で照合する。
+[TraceHits.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/TraceHits.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とJIT ハンドラからの進入回数から、両計数の関係を自然数上で示す。`TraceHits.unlinked_successor` は同じ後続へ JIT ハンドラ経由で進むと進入総数を保ち、直接連結が 1 回減ることを示す。中断前後の集計は直接連結ありの `TEST-JITR-138` と連結なしの `TEST-INTP-101` で照合する。
 
 - **連結先実行の漏れ防止（`missed_chain`）**: 完全な集計では、連結された直線トレース実行時に後続トレース側の実行計数が欠落しないこと。
 - **非実行操作の計数禁止（`non_execution_counted`）**: 参照・昇格・スナップショット・フォールバック操作で実行回数を増やさないこと。

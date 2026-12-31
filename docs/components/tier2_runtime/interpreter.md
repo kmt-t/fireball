@@ -156,7 +156,7 @@ WASMゲストの全実行状態を管理する。JIT/Interpreter 共通の仮想
 
 中断中の呼出しも [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §1 の束縛を保つ。vIRQ ハンドラやホスト呼出しが同じ実体を拡張した場合、再開前から新しい長さを参照する。アドレス窓の上限は変えない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `AddressSpace.growth_visibility` は実体ごとの長さの変化、`growth_refused` は上限超過時の状態保存、`growth_opens_range` は拡張でアドレス窓内の範囲が新たにアクセス可能になる条件を扱う。実行経路は [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-100 で確認する。
+[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `AddressSpace.growth_visibility` は実体ごとの長さの変化、`growth_refused` は上限超過時の状態保存、`growth_opens_range` は拡張でアドレス窓内の範囲が新たにアクセス可能になる条件を扱う。実行経路は [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-100 で確認する。
 
 構造体全体の物理サイズとオフセットは対象ABI（ARMv8-M）で確定する（TBD）。コード、各値スタックの基点・位置・上限、CallStack配列とその基点、現在のローカルフレーム基点・オペランドスタック基点・モジュール関数表・モジュールBasicBlock表、Interpreter注釈プール位置は非所有ポインタとしてコンテキストから参照する。`ip`は関数コード内のオフセットであり、CPS handlerの`sp`と`rel`はそれぞれ共有オペランド領域と注釈領域を指す。通常命令は注釈の読出しに伴い`rel`を前進させる。制御を移すRuntime APIは確定した遷移先の`ip`、`current_block`、`rel`を設定する。CPS終端となる遷移だけ、Runtime APIは`false`を返す。次のハンドラは確定済み状態を使い、到達先の再判定や`rel`の再計算をしない。スタック頂点値は共有値スタックを正本とし、ABI引数に複製しない。`current_block`は同じ実行コンテキストを手がかりにLoaderのBasicBlock metadataを直接参照するために使う。CallStack深さはCallStack自身から読み、重複フィールドを持たない。 `{ExecutionContext_Layout}`
 
@@ -171,15 +171,15 @@ vIRQ の配送で関数の別名を解決するだけでは呼出し深さを消
 <!-- traceability: {MultiModule_Support} {CooperativeMultitasking} {OneRuntimeOneGuest} TEST-INTP-93 TEST-INTP-94 TEST-INTP-95 -->
 同一ランタイムの直接呼び出しと間接呼び出しは、リンク先のモジュールが変わっても一つのゲスト呼出し列を構成する。呼出し元の次の命令位置と生存値を保存し、呼出し先のコード、メモリ、グローバル、テーブルを使う。呼出し元タスク、実行ステップの予算、LOOP 後方辺の累積回数を引き継ぐ。vIRQ ハンドラの実行中かどうかをモジュール間で引き継ぎ、[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の検査に使う。専用ホストコールには実際に import を実行した関数のモジュールを実行文脈から伝える。vIRQ の登録権限は [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従う。モジュール境界で実行ループを新設したり yield を消費したりしない。
 
-ゲスト関数間では、再エクスポートを経由する場合も、引数の各語をビット列のまま渡す。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.argument_words` は、各引数の語数が型に一致するとき、共有スタック末尾からローカル領域へ移した引数を配置表に従って読み出すと、元の引数ごとの語列が得られることを示す。
+ゲスト関数間では、再エクスポートを経由する場合も、引数の各語をビット列のまま渡す。[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.argument_words` は、各引数の語数が型に一致するとき、共有スタック末尾からローカル領域へ移した引数を配置表に従って読み出すと、元の引数ごとの語列が得られることを示す。
 
 協調 yield は実行中のゲスト全体を中断する。再割当後は最深の呼び先で中断した操作の次から続ける。ホスト呼び出しを再発行しない。IPC 待ちは同じ呼出し列を保持し、完了するまで後続命令を実行せず、完了結果を一度だけ渡す。関数の正常復帰で直近の呼出し元のモジュールと命令位置を復元し、結果語を渡す。再エクスポートだけの入口はその結果をそのまま返す。trap とゲスト終了時は呼出し元の後続命令を実行しない。
 
 トラップを検出した実行器は発生時のモジュール ID、関数番号、モジュール内の PC、原因コードと理由を一つの障害情報に固定する。呼出し元の復帰先 PC はそのままにし、フレームを閉じながら同じ障害情報を外側へ渡す。観測順は [runtime_observability.md](docs/components/tier2_runtime/runtime_observability.md) §4.2 に従う。`GuestCall.one_trap` は任意のモジュール間呼出し列で最深フレームの障害が保存され、トラップ 1 件に続く終了列が展開したフレーム列と一致することを示す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.same_stack` は任意段のモジュール境界を通常のフレーム列に展開しても、中断理由、最深の実行位置、呼出し元の順序が一致することを帰納的に示す。`resumes_leaf` は通常の yield と IPC 完了での結果の引渡しと未完了時の待機を、`imported_return` は同一モジュール内の復帰との一致を示す。
+[Frame.lean](experiments/lean4/Fireball/Tier2/Interpreter/Frame.lean) の `GuestCall.same_stack` は任意段のモジュール境界を通常のフレーム列に展開しても、中断理由、最深の実行位置、呼出し元の順序が一致することを帰納的に示す。`resumes_leaf` は通常の yield と IPC 完了での結果の引渡しと未完了時の待機を、`imported_return` は同一モジュール内の復帰との一致を示す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `RuntimeStack.nested_fits` は各配列で入れ子の要求量の合計が残容量以内なら全入口を通過できることとその逆を示す。`suspended_prefix` は書込み先を借用区間に限定する前提で中断中の値の保存を示す。個々の命令の書込み先はこの定理の前提である。 `GuestCall.refused_call_preserves_stack` は、引数を除いた基点で容量を検査し、深さ・ローカル・オペランドのいずれかが不足した場合に、呼出し元の引数を含む生存語列とその長さが変わらないことを示す。
+[Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `RuntimeStack.nested_fits` は各配列で入れ子の要求量の合計が残容量以内なら全入口を通過できることとその逆を示す。`suspended_prefix` は書込み先を借用区間に限定する前提で中断中の値の保存を示す。個々の命令の書込み先はこの定理の前提である。 `GuestCall.refused_call_preserves_stack` は、引数を除いた基点で容量を検査し、深さ・ローカル・オペランドのいずれかが不足した場合に、呼出し元の引数を含む生存語列とその長さが変わらないことを示す。
 
 **共有オペランドスタックの不変条件 (`{SharedOperandStack}`)**: <!-- definition: {SharedOperandStack} -->
 オペランドスタックをWASM値の格納先とする。`sp`はスタック頂点の次を指す。Interpreter/JIT間の遷移、Runtime API呼出し、トラップ処理は共有オペランドスタックと`execution_context`を正本にする。対象アーキテクチャ間でこの状態契約を共有する。
@@ -225,7 +225,7 @@ CallFrame は 32bit の 1 語とする。両番号の型と予約値は [jit_abi
 
 コンテキストの最上位で復帰するときは、そのコンテキストの CallStack の基点で止める。モジュール間呼出しや vIRQ で中断中の親の領域から記述子を取り出さない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.frame_roundtrip` は、有効な 2 番号を 1 語に格納して元に戻せることを示す。`GuestCall.resolve_packed_frame` は、定義関数と復帰先が各表の所定の位置にあれば、格納した語から両方を取得できることを示す。
+[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.frame_roundtrip` は、有効な 2 番号を 1 語に格納して元に戻せることを示す。`GuestCall.resolve_packed_frame` は、定義関数と復帰先が各表の所定の位置にあれば、格納した語から両方を取得できることを示す。
 
 直接呼出しと間接呼出しは [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の構成別の読出し方法で番号を取得する。`GuestCall.return_block_cursor` は、各呼出しの構成上限から求めた注釈長を使い、Loader の `GuestCall.checkSuccessor` が復帰ブロックを受理したとき、復帰後のPC・注釈位置・結果を含むオペランド列が逐次実行と一致することを示す。`GuestCall.return_via_successor` は、呼出し元の通常継続先を CallFrame に詰め、復帰時に引き直して同じ結果を得ることを示す。この前提は `TEST-INTP-27` で直接・間接呼出しの両方について照合する。`GuestCall.restore_caller_bases` は、ローカル語数と復帰先の入口語数が実際の配置と一致すれば、任意の中間値を除いた後に両基点を復元できることを示す。中断した親の領域がある場合を `TEST-INTP-103` で照合する。
 
@@ -637,13 +637,13 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.entry_peak_iff` は、呼出し深さとローカル容量が足りるとき、引数を除いた基点での入口検査と、到達可能な全命令境界で語数が残容量に収まる条件との同値性を示す。復号済みの制御フローと型列を前提とし、Loader の算出値と拒否時の副作用は `TEST-LOAD-33` と `TEST-INTP-80` で照合する。
+[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.entry_peak_iff` は、呼出し深さとローカル容量が足りるとき、引数を除いた基点での入口検査と、到達可能な全命令境界で語数が残容量に収まる条件との同値性を示す。復号済みの制御フローと型列を前提とし、Loader の算出値と拒否時の副作用は `TEST-LOAD-33` と `TEST-INTP-80` で照合する。
 
 `GuestCall.result_words` は生存値・不要な中間値・結果語の順に並ぶスタックについて、復元後の語列と移動語数を示す。`GuestCall.compact_return` は復元した語列が呼出し元の論理スタックと一致することを示す。実際の復帰経路と移動の有無は `TEST-INTP-102` で照合する。
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_shared_width` は全枝の保持語数が共通で 8 ビットに収まるとき、任意の索引で選んだ番号とヘッダの保持語数から元の分岐情報が復元できることを示す。`table_selection` と `table_jump` はこの復元を符号なし索引による選択からラベルの解決とスタック復元までつなぐ。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
+[Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_shared_width` は全枝の保持語数が共通で 8 ビットに収まるとき、任意の索引で選んだ番号とヘッダの保持語数から元の分岐情報が復元できることを示す。`table_selection` と `table_jump` はこの復元を符号なし索引による選択からラベルの解決とスタック復元までつなぐ。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
 
 `Branch.if_cursor` は、検証済みブロック型の終端まで走査する JIT と基本ブロック終端を使う走査の位置が一致し、偽側番号を 2 B から復元できることを示す。`Branch.if_true_successor` は真側の PC と注釈位置が命令と注釈の直後に一致することを示す。`Branch.if_false_target` は解決済みの偽側で `else` の有無に応じた入口への遷移を示す。どちらも条件以外の語を保存する。TEST-INTP-24・TEST-INTP-25 で実際の符号化と照合する。
 
@@ -659,23 +659,23 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 #### 7.1.3 実行境界と割り込み分離
 <!-- traceability: {OperandSpSyncBoundary} {Interpreter_LazyJITSwitch} -->
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Continuation.run` は同じ実行コンテキスト内の有限の遷移列を扱う。`pass_live` は通常継続で更新後の PC、オペランド列、注釈位置、ブロック番号が次の遷移に渡ることを示す。`stop_once` は停止時に位置と理由を一度だけ公開すること、`stop_suffix` は必ず停止する命令の後に任意の遷移列を追加しても結果と観測列が変わらないことを示す。各命令が選ぶ遷移先と停止理由は証明への入力である。
+[Continuation.lean](experiments/lean4/Fireball/Tier2/Interpreter/Continuation.lean) の `Continuation.run` は同じ実行コンテキスト内の有限の遷移列を扱う。`pass_live` は通常継続で更新後の PC、オペランド列、注釈位置、ブロック番号が次の遷移に渡ることを示す。`stop_once` は停止時に位置と理由を一度だけ公開すること、`stop_suffix` は必ず停止する命令の後に任意の遷移列を追加しても結果と観測列が変わらないことを示す。各命令が選ぶ遷移先と停止理由は証明への入力である。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Continuation.deferred_sync` は、遷移先をハンドラ引数から決める有限の実行列で、必要な境界だけで同期しても毎回同期した場合と観測列・最終状態が一致することを示す。`local_continuation` は通常継続と観測の同期条件を示す。`interior_exit` と `resident_entry` は、未実行の終端命令とブロック途中では入口を再判定せず、未連結の常駐先の先頭では一度進入することを示す。未連結の後続への進入は `TEST-INTP-101` で照合する。
+[Continuation.lean](experiments/lean4/Fireball/Tier2/Interpreter/Continuation.lean) の `Continuation.deferred_sync` は、遷移先をハンドラ引数から決める有限の実行列で、必要な境界だけで同期しても毎回同期した場合と観測列・最終状態が一致することを示す。`local_continuation` は通常継続と観測の同期条件を示す。`interior_exit` と `resident_entry` は、未実行の終端命令とブロック途中では入口を再判定せず、未連結の常駐先の先頭では一度進入することを示す。未連結の後続への進入は `TEST-INTP-101` で照合する。
 
 JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
 
 Interpreter と JIT は、取得した後方辺の回数がしきい値に達したとき、回数をゼロに戻し、遷移先の `loop` の PC・注釈位置・ブロック参照を確定して停止する。中断中にコンパイルや追い出しが起こり得るため、再開時にその時点のキャッシュ参照を読み、[jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の呼出し契約に従って一度だけディスパッチする。同じ後方辺は再計数しない。
 
-構成済みのしきい値を T、後方辺回数を C とする。初期値は 0 であり、各遷移の前後で `0 ≤ C < T` を保つ。後方辺を取ると `C + 1 ≤ T ≤ 2³² − 1` なので、リセット前の加算も 32 ビットに収まる。[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment` が共通の `stepBackedge` について初期条件、保存、加算の上限と yield の成立条件を示す。
+構成済みのしきい値を T、後方辺回数を C とする。初期値は 0 であり、各遷移の前後で `0 ≤ C < T` を保つ。後方辺を取ると `C + 1 ≤ T ≤ 2³² − 1` なので、リセット前の加算も 32 ビットに収まる。[Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment` が共通の `stepBackedge` について初期条件、保存、加算の上限と yield の成立条件を示す。
 
-[Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の `Backedge.resume_once` は、復元済みの遷移先を保持し、実行できない間は判定を保留し、最初に実行できる時点の参照と遷移先を一度だけ渡すことを示す。実際の停止位置、観測回数、常駐トレースの実行は `TEST-INTP-99` で照合する。
+[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.resume_once` は、復元済みの遷移先を保持し、実行できない間は判定を保留し、最初に実行できる時点の参照と遷移先を一度だけ渡すことを示す。実際の停止位置、観測回数、常駐トレースの実行は `TEST-INTP-99` で照合する。
 
 #### 7.1.4 間接呼出しと拒否時の状態保存
 
 未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)、`experiments/lean4/`、および実行テストで検証する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `indirect_reject_preserves_state` は選択先を拒否した際の実行状態の保存を、`GuestCall.refused_call_site` は同一モジュールの入口拒否時の障害位置を示す。`bulk_oob_preserves_state` はリニアメモリの `memory.copy` と `memory.fill` が範囲外なら障害情報だけが変化することを示す。注釈位置とデバッガからの読出しは `TEST-INTP-95` で照合する。
+[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean)・[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `indirect_reject_preserves_state` は選択先を拒否した際の実行状態の保存を、`GuestCall.refused_call_site` は同一モジュールの入口拒否時の障害位置を示す。`bulk_oob_preserves_state` はリニアメモリの `memory.copy` と `memory.fill` が範囲外なら障害情報だけが変化することを示す。注釈位置とデバッガからの読出しは `TEST-INTP-95` で照合する。
 
 ## 8. 設計判断と参考実装
 

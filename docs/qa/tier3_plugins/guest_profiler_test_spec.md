@@ -36,7 +36,7 @@ Runtimeの関数入退出イベントからプロファイルログへの変換�
 
 ## 3. テスト検証実績と網羅状況
 
-[guest_profiler.md](docs/components/tier3_plugins/guest_profiler.md) §7 に [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) の命題を示す。従来の Python の 8 試験に対応する [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の検査は次のとおりである。
+[guest_profiler.md](docs/components/tier3_plugins/guest_profiler.md) §7 に [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean)・[ProfileTime.lean](experiments/lean4/Fireball/Tier3/Integration/ProfileTime.lean) の命題を示す。従来の Python の 8 試験に対応する [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の検査は次のとおりである。
 
 | 試験対象 | 対応するケース | 照合内容 |
 | :--- | :--- | :--- |

@@ -88,7 +88,7 @@ InterpreterとJITは通常関数のまま、引数を取り出した後のSP、�
 
 `IPC_SEND` がBUSYなら貸与前に即時完了する。受理後は受信側が取得しただけでは完了しない。返信か取消しでCOOSが送信側を再開し、`await_resume` の結果を `{IPC_HandleBased}` の `IPC_SEND` 戻り値規則に従ってゲストに返す。`IPC_RECV` は受信データと長さの出力後に成功を返す。待機中は結果スロットを積まず、再開時にimportを再発行しない。`SYS_YIELD` は呼び出し結果が確定してから制御を譲る。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc` はTier 1の `IpcChannel.step` からBUSY、受信時の待機継続、返信・取消し時のスタックと出力、確定後の不変性を導く。TS参照実装では実行コンテキストの単一の継続がコルーチンフレームに対応する。
+Syscall の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean)・Integration の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Integration/GuestIpc.lean) の `GuestIpc` は `finish` によるゲストへの結果公開を Tier 1 の `IpcChannel.step` と組み合わせる。`busy_preserves`、`receive_still_waits`、`reply_after_receive`、`cancel_preserves_output` は各操作後の取引状態と呼出し状態を同時に示し、`published_once` は確定後の呼出し状態の不変性を示す。TS参照実装では実行コンテキストの単一の継続がコルーチンフレームに対応する。
 
 
 ## 5. インターフェース定義
@@ -229,7 +229,7 @@ URIによる名前解決後の接続確立（`lookup`）によって取得した
 
 受信相手の未到達と送信受理後の返信待ちは未完了であり、errno も出力も公開しない。送信は正常返信、取消し、復元失敗のいずれかで完了する。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.failure_preserves` と `wait_preserves` は失敗時の出力語の保持と待機時の呼出し状態の保持を示す。`lookup_allowed`、`lookup_denied`、`lookup_missing` は公開済みの宛先の有無、静的な許可経路、チャネル配置から結果を導出する。
+[GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean) の `GuestIpc.finish_error` と `finish_reply` は待機中の呼出しに対する errno の積み方と出力語の保持・更新を示す。`failure_preserves` と `wait_preserves` は失敗時の出力語の保持と待機時の呼出し状態の保持を示す。`lookup_allowed`、`lookup_denied`、`lookup_missing` は公開済みの宛先の有無、静的な許可経路、チャネル配置から結果を導出する。
 
 **ゲストの KV 配列**　`IPC_SEND` と `IPC_RECV` は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §3 の型付き KV と同じ配置を使う。ゲストのバッファと IPC 本体の間では値を複製し、要求の受理から返信までは同じ共有ブロックを移譲する。長さは配列全体のバイト数で、空配列は 0。送受信バッファには 8 組分の 64 バイトを確保する。
 
@@ -241,7 +241,7 @@ URIによる名前解決後の接続確立（`lookup`）によって取得した
 
 `IPC_REPLY` の `kv_len` は追加分だけのバイト数とする。0 なら `kv_offset` を参照せずエコーする。追加分が 64 バイト超または要求との合計が使用件数上限を超えれば `MSGSIZE`、範囲外は `FAULT`、端数・型不正・複合キー重複・貸与不正は `INVAL` とする。追加分は送信時と同じ型付き KV とし、要求との重複を含む全検査が済むまで本体・貸与・返信待ちを変更しない。受信者は失敗した追加分を修正して再返信できる。満杯なら追加なしの返信だけが可能である。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestIpc.reply_uses_free_slots` は要求と追加分の合計容量・一意性・貸与権限を、`reply_rejection_preserves` は拒否時に変更処理を実行しないことを示す。`GuestIpc.frame_round_trip` は配列の符号化サイズと往復一致、`checked_frame_iff` はバイト列での検査と KV 検査の対応を示す。`resource_requires_loan` は管理側から現在の貸与記録を得る前提で、受理された RESOURCE の権限を導出する。`reject_before_transfer` は一件でも権限がなければ移譲前の状態を保持することを示す。`reply_layout` は応答長・容量・復号結果を、`reply_resource_reusable` は Grant 後の記録が送信者の有効な貸与を示すとき、復号された RESOURCE が次の権限検査を通ることを示す。
+[GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean) の `GuestIpc.reply_uses_free_slots` は要求と追加分の合計容量・一意性・貸与権限を、`reply_rejection_preserves` は拒否時に変更処理を実行しないことを示す。`GuestIpc.frame_round_trip` は配列の符号化サイズと往復一致、`checked_frame_iff` はバイト列での検査と KV 検査の対応を示す。`resource_requires_loan` は管理側から現在の貸与記録を得る前提で、受理された RESOURCE の権限を導出する。`reject_before_transfer` は一件でも権限がなければ移譲前の状態を保持することを示す。`reply_layout` は応答長・容量・復号結果を、`reply_resource_reusable` は Grant 後の記録が送信者の有効な貸与を示すとき、復号された RESOURCE が次の権限検査を通ることを示す。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -259,15 +259,15 @@ WASIの引数レイアウトとエラー変換は、`libfireball` が `runtime_s
 
 標準 fd 以外の読み書き・close は 0x80..0x82 から選択済みのバックエンドへ委譲し、未搭載・未貸与なら `BADF` を返す。Tier 2 はファイル表、ファイル本体、権限、現在位置を保持しない。Preview 1 直接 import と同じ有効性と位置を参照し、標準 fd マスクや HAL スロットは使わない。位置指定操作と属性操作のためのシステムコール ID は追加しない。
 
-転送準備では権限と引数を検査し、位置と内容を変更しない。§5.2.1 の全件検査に成功した場合だけ、検査済みの各範囲を同期的に渡す。ドライバは範囲を保持せず、要求長以内の実転送量を返す。短い転送で打ち切り、1 バイト以上転送した場合はその量で成功とする。失敗時は実転送量 0 で現在位置を保持し、件数欄を書き込まない。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `TransferContract` と `transfer_error_preserves_position` がこの位置更新の契約と帰結を定める。
+転送準備では権限と引数を検査し、位置と内容を変更しない。§5.2.1 の全件検査に成功した場合だけ、検査済みの各範囲を同期的に渡す。ドライバは範囲を保持せず、要求長以内の実転送量を返す。短い転送で打ち切り、1 バイト以上転送した場合はその量で成功とする。失敗時は実転送量 0 で現在位置を保持し、件数欄を書き込まない。[Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `TransferContract` と `transfer_error_preserves_position` がこの位置更新の契約と帰結を定める。
 
 TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 は同じ標準入出力処理を使う。`fd_read(0)` と `fd_write(1)` は [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) の実行主体の規約に従い、呼出しごとにスロット 0 を一度だけ借りる。方向は標準入力が `rx`、標準出力が `tx` となる。競合時は既存の貸与を保って `AGAIN` を返す。借用後は件数の格納先、記述子表、全要素を検査してから最初のストリーム操作を行う。検査失敗、EOF、短い転送、I/O エラーを含め、復帰前に必ず同じタスクで返却する。返却失敗は内部の不変条件違反として assert する。`fd_write(2)` は HAL バッファを借りず、直接 `printk.write_raw` に送る。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は TS の結合試験で検査する。
+[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases` は、実行主体がない場合の貸与不成立、競合時の状態保存、任意の処理結果とキャッシュ状態での返却後の失効を示す。I/O 本体は貸与状態を変えずに同期完了するモデルとし、入出力バイト列と呼出し経路は TS の結合試験で検査する。
 
 `0x85` と Preview 1 の `random_get` は同一の処理を使う。引数を符号なし 32 ビットとして解釈し、現在のゲストのリニア RAM 長を L として `ptr ≤ L` かつ `len ≤ L − ptr` を検査する。範囲外は RAM を変更せず `FAULT`、有効な長さゼロは `SUCCESS` とし、いずれも乱数源を呼ばない。有効な非空範囲だけを構成時に注入された乱数源に一度貸与する。乱数源は貸与範囲だけを同期的に全長充填し、復帰後に参照を保持しない。途中失敗はゲストをトラップさせ、書込み済み部分の巻き戻しは保証しない。既存の RAM ビューを使うので、搬送の追加 RAM は O(1)、各バイトの供給が定数時間なら全体は O(len) となる。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `WasiRandom.filled` と `frame` は任意の供給列について全バイトの一致と範囲外の保存を、`rejected` と `empty` は拒否と空要求の戻り値と RAM 保存を示す。証明は貸与契約を守るドライバの正常完了を前提とする。
+[Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `WasiRandom.filled` と `frame` は任意の供給列について全バイトの一致と範囲外の保存を、`rejected` と `empty` は拒否と空要求の戻り値と RAM 保存を示す。証明は貸与契約を守るドライバの正常完了を前提とする。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -337,10 +337,10 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 - **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
 - **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。受理済みの `SYS_HALT` と `SYS_RESET`、および `WASI_PROC_EXIT` に継続はない。
 - **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
-- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。`Iovec.StdioGuest` の `boot_active`、`close_result`、`close_active`、`close_again`、`close_stat` は標準 fd の初期有効性、デバイス保存、対象だけの無効化、再 close の拒否、他の fd の属性保存を示す。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
+- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。`Iovec.StdioGuest` の `boot_active`、`close_result`、`close_active`、`close_again`、`close_stat` は標準 fd の初期有効性、デバイス保存、対象だけの無効化、再 close の拒否、他の fd の属性保存を示す。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
 
 ### 7.2 検証モデルと反証可能性
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.exit_accepted_iff` は §5.3.2 の受理条件を未完了取引の判定に結び付ける。`reset_without_boot` と `exit_not_current` は拒否理由の優先順、`exit_rejected_preserves` と `exit_once` は保留中の要求の保存と二重受理の禁止を示す。現在の実行実体の認証と取引台帳の完全性を前提とする。
+[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.exit_accepted_iff` は §5.3.2 の受理条件を未完了取引の判定に結び付ける。`reset_without_boot` と `exit_not_current` は拒否理由の優先順、`exit_rejected_preserves` と `exit_once` は保留中の要求の保存と二重受理の禁止を示す。現在の実行実体の認証と取引台帳の完全性を前提とする。
 
 `Iovec.preflight_iff` は表と各範囲を減算で検査する手順と `Iovec.Valid` の同値性を示す。`Iovec.invalid_preserves` は貸与成立後の検査失敗時に転送を呼ばず、RAM と入出力状態を保って `FAULT` を返すことを示す。貸与の返却は §5.3.6 の検証対象とする。
 

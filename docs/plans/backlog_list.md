@@ -16,7 +16,7 @@
 | 対象 | 作業 | 状態 |
 | :--- | :--- | :--- |
 | `tssim` ベンチマーク（Bun AOT） | 2026-12-31、Bun 1.5.0。3 構成各 8 ケースで結果一致、各 9 件のコンパイル成功、失敗・ローテーションなし。Minimal の `mem_fill_sum_256` と `bulk_memory_fc_16` のみ動的計測が欠測。通常版の interp/JIT 時間比の幾何平均は Minimal 13.49 倍、Standard 12.84 倍、PC Max 12.45 倍。各 150 回 × 5 組の中央値によるホスト上の参考値 | 3 構成の再計測済み（[README.md](experiments/tssim/README.md)）。実機性能は製品実装時に確認 |
-| ラウンド2の準備 | [ts_review_notes.md](docs/plans/ts_review_notes.md) の Interpreter の Python 概念コード 3 ファイル | 分岐と中断から再開。移行後に Lean 定理の棚卸しと分類手順を整備 |
+| ラウンド2 | [ts_review_notes.md](docs/plans/ts_review_notes.md) の定理レビュー | Lean 定理の一次分類済み。要求ごとの前提と結論を照合する。Interpreter の Python 概念コード 3 ファイルは Tier 2 で扱う |
 | mruby/c 共通リファレンス | [README.md](experiments/tssim/benchmarks/mrubyc/README.md) の共通入力の Fireball での実行条件は [ts_review_notes.md](docs/plans/ts_review_notes.md) の課題 49 に記載 | WAMR との比較、物理 RAM ピークの計測を別途扱う |
 | `tssim` 任意拡張 | 入口 `entryStackWords > 0` のプレフィックス消費（相対深さ `< 0`）JIT 化、可変グローバルのモジュール間インポート共有、および `docs/qa/` の残る `wasmtime` 差分記述の整理判断 | 必要時対応（現状は Interpreter へ委譲／対象外） |
 | 最小 C23/C++23 コア（`inc/`・`src/`・`tests/`） | `tssim` 完成後に非 JIT コアを実装し、`tssim` および Core Spec ワークロードと照合する（Clang 21 / CMake 4 / Ninja / WABT 1.0.36 導入済） | Phase 1 完了後（着手保留） |

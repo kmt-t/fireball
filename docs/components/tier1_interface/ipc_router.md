@@ -540,10 +540,10 @@ sequenceDiagram
 **受信選択（select）** では担当実体のチャネル一つで待ち、最初に受理した要求の送信元を選ぶ。
 IPC ルータは COOS の現在の TCB に結び付いた担当先から静的な宛先表を引き、チャネルを確定する。担当先と構成済みロールの整合を確認する。ロールの一致やチャネル番号の所持だけでは受信権限を得られない。未割当て、失効、担当先の不一致は待機登録や要求の取得に先立って `ERR_PERMISSION_DENIED` とし、待機中の送信者と要求の所有権を保つ。ゲストが受信する場合も管理側が起動時に担当先を指定し、ゲストから受信先を指定する引数は設けない。
 
-[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_requires_binding` と `receive_waiting_iff` は、現在の TCB の割当てと宛先ごとの稼働実体を管理側から得る前提で、静的な送信先探索と受信成立を結ぶ。
+[IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.receive_requires_binding` と `receive_waiting_iff` は、現在の TCB の割当てと宛先ごとの稼働実体を管理側から得る前提で、静的な送信先探索と受信成立を結ぶ。
 待機登録、競合、起床前の解除は COOS の受信選択（[`os_coos.md`](docs/components/tier1_core/os_coos.md)） に従う。選択で確定した経路は返信または取消しまで保持する。
 
-受信者が未返信の要求を所有したまま再度受信を呼ぶのはプログラムの契約違反とする。受信待ちを登録する前に検出し、受信者の障害として扱う。元の取引は検出時点では維持し、受信者の終了処理で GOTCHA-IPC-02 に従って取り消す。返信の事前検査が失敗した場合も未返信のままである。許可された下位サービスへの送信は引き続き可能とする。[Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_before_reply_faults` が再受信時の障害と終了時の取消しを示す。
+受信者が未返信の要求を所有したまま再度受信を呼ぶのはプログラムの契約違反とする。受信待ちを登録する前に検出し、受信者の障害として扱う。元の取引は検出時点では維持し、受信者の終了処理で GOTCHA-IPC-02 に従って取り消す。返信の事前検査が失敗した場合も未返信のままである。許可された下位サービスへの送信は引き続き可能とする。[IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.receive_before_reply_faults` が再受信時の障害と終了時の取消しを示す。
 
 | 項目 | 内容 |
 | :--- | :--- |
@@ -595,10 +595,10 @@ IPCのプリミティブ性を隠蔽し、依存性の逆転 (IoC) を実現す�
 ### 7.2 検証対象のプロパティ
 
 - **Safety**:
-  - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcMessage` は割当て実体を生存期間を区別するキーで表し、正常往復でキーと両実行主体を維持する。受理時の認証とキーの一意性を前提とする。実機上のコピー回数はこの証明の対象外。
+  - [IpcMessage.lean](experiments/lean4/Fireball/Tier1/Interface/IpcMessage.lean) の `IpcMessage` は割当て実体を生存期間を区別するキーで表し、正常往復でキーと両実行主体を維持する。受理時の認証とキーの一意性を前提とする。実機上のコピー回数はこの証明の対象外。
   - `reply_returns_same_message` は正常返信に別実体を渡す変異を、二重所有の検査とは独立に検出する。
   - FORMAL-IPCR-14 は、COOS が記録した取引とタスクの実体を前提に、要求の配送から SHM の Grant、返信、取消しまでの移譲先を検証する。TS では [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) が配送された要求と現在タスクの組を COOS に照合してから一括で Grant する。タスクに渡すメッセージから移譲・取消し操作を分離し、TEST-IPCR-31 で別チャネルへの配送とタスク ID 再利用を照合する。
-  - [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.safe` と `accepted_only_when_idle` は各宛先の未完了取引数を高々 1 件に保つ。`shared_busy` は同一宛先への許可済み送信がロールをまたいで競合することを示す。`select_first` は最初の受理後に任意件数の送信が続いても、次の受信が先行要求を取得することを示す。`busy_preserves` は拒否時に渡された資源状態を保存する。取引の実体識別、協調実行中の確保区間と実際の刻印・写像更新との対応は実装で確認する。
+  - [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.safe` と `accepted_only_when_idle` は各宛先の未完了取引数を高々 1 件に保つ。`shared_busy` は同一宛先への許可済み送信がロールをまたいで競合することを示す。`select_first` は最初の受理後に任意件数の送信が続いても、次の受信が先行要求を取得することを示す。`busy_preserves` は拒否時に渡された資源状態を保存する。取引の実体識別、協調実行中の確保区間と実際の刻印・写像更新との対応は実装で確認する。
   - 単一待機者制約（1 チャネルにつき送信待機・受信待機のいずれか高々 1 つ、キュー化されない）
 - **Liveness**: CSPチャネル単独では相手タスク到達の公平性・有界応答時間を保証しないため、本モデルは無条件livenessを主張しない。
 

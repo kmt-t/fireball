@@ -165,15 +165,15 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 ### 形式検証の確認項目
 <!-- traceability: {JIT_OldestExecuteOnly} {JIT_BackedgeYield} -->
 
-以下は [`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) で証明済みの不変条件である。
+以下の不変条件を Lean で証明した。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
-| FORMAL-JITR-01 | 参照の表現条件、昇格回数、状態の独立性 | `BlockRef.representable`、`fits_field`、`distinct`、`dispatch`、`before_threshold`、`at_threshold`、`failure_stays_disabled`、`resident_stable`、`independent` | `sorry` なしで証明成立 |
-| FORMAL-JITR-02 | Oldest 新規リンク禁止とローテーション後のリンク健全性 | `new_chains_never_target_oldest`, `no_dangling_chain_after_rotate` | `sorry` なしで証明成立 |
-| FORMAL-JITR-03 | `DescriptorPool` 挿入の境界保証と満杯拒否 | `descriptor_insert_slot_in_bounds`, `descriptor_insert_full_rejects` | `sorry` なしで証明成立 |
-| FORMAL-JITR-04 | bit フラグ W^X 状態遷移の不変条件 | `wxInvariant_preserved_by_op`, `canPatch_excludes_canExecute` | `sorry` なしで証明成立（ARMv8-M 物理 MPU/PTE は TBD） |
-| FORMAL-JITR-05 | 後方分岐 yield 閾値到達と非採用辺の非計数 | `untaken_branch_does_not_count_as_backedge`, `loop_threshold_reaches_yield` | `sorry` なしで証明成立 |
+| FORMAL-JITR-01 | 参照の表現条件、昇格回数、状態の独立性 | [BlockRef.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/BlockRef.lean)・[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `BlockRef.representable`、`fits_field`、`distinct`、`dispatch`、`before_threshold`、`at_threshold`、`failure_stays_disabled`、`resident_stable`、`independent` | `sorry` なしで証明成立 |
+| FORMAL-JITR-02 | Oldest 新規リンク禁止とローテーション後のリンク健全性 | [Cache.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Cache.lean) の `new_chains_never_target_oldest`, `no_dangling_chain_after_rotate` | `sorry` なしで証明成立 |
+| FORMAL-JITR-03 | `DescriptorPool` 挿入の境界保証と満杯拒否 | [Cache.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Cache.lean) の `descriptor_insert_slot_in_bounds`, `descriptor_insert_full_rejects` | `sorry` なしで証明成立 |
+| FORMAL-JITR-04 | bit フラグ W^X 状態遷移の不変条件 | [Permissions.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Permissions.lean) の `wxInvariant_preserved_by_op`, `canPatch_excludes_canExecute` | `sorry` なしで証明成立（ARMv8-M 物理 MPU/PTE は TBD） |
+| FORMAL-JITR-05 | 後方分岐 yield 閾値到達と非採用辺の非計数 | [Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) の `untaken_branch_does_not_count_as_backedge`, `loop_threshold_reaches_yield` | `sorry` なしで証明成立 |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {JitTerminalBranchEdge} {GOTCHA-JITR-01} {JIT_OldestExecuteOnly} {GOTCHA-JITR-03} {GOTCHA-JITR-05} {TraceTwoExitBranchChain} {GOTCHA-JITR-07} {GOTCHA-JITR-08} {JitReturnViaRuntimeApi} -->

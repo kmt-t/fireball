@@ -29,7 +29,7 @@ description: ユーザーが仕様照合・仕様とコードの突合監査を�
 
 出発点は定義（文脈・観測者・射影）、仕様の仮定（保証者と有効期間）、設計判断（要求の根拠）、観測した事実（版・経路・入力）に限る。要求の裏付けがなければ明記する。一般命題から製品要求を作らない。
 
-[各定理の正本](../../../experiments/lean4/Fireball/Gluing.lean) の `Contract.Refines` に沿い、仕様 A、コード B、射影 p について次を分ける。
+[各定理の正本](../../../experiments/lean4/Fireball/Foundation/Gluing.lean) の `Contract.Refines` に沿い、仕様 A、コード B、射影 p について次を分ける。
 
 - 前提 — 仕様が許す入力をコードが受け付けるか。P_A(p(y)) → P_B(y)。
 - 結果 — 仕様の前提の下で、失敗後の状態や順序を含むコードの結果が許されるか。P_A(p(y)) ∧ Q_B(y) → Q_A(p(y))。

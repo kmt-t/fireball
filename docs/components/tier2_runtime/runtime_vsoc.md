@@ -310,7 +310,7 @@ stateDiagram-v2
 
 タスク登録から初回実行までの間に別の入口呼出しが始まり、まだ完了していない場合は、登録したタスクを入口の実行前に終了する。呼出し元のタスク ID を上書きせず、保留中の割り込みも取り出さない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestCall.busy_preserves_resume` は、yield と IPC 待ちについて新規要求を何度挟んでも再開結果と観測履歴を保存することを扱う。実行状態ごとの入口判定と観測先への結線は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-78 で検査する。
+[Frame.lean](experiments/lean4/Fireball/Tier2/Interpreter/Frame.lean) の `GuestCall.busy_preserves_resume` は、yield と IPC 待ちについて新規要求を何度挟んでも再開結果と観測履歴を保存することを扱う。実行状態ごとの入口判定と観測先への結線は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-78 で検査する。
 
 公開済みゲストがトラップした場合、vSoC は [interpreter.md](docs/components/tier2_runtime/interpreter.md) が確定した障害情報を保持する。vIRQ で中断した呼出し列にも同じ情報を渡す。`Vsoc.propagated_fault_preserved` はモジュール境界を経た後の保存則を `GuestCall.one_trap` と `Vsoc.trap_preserved` から導く。復旧まで次の制約を課す。
 
@@ -322,13 +322,13 @@ stateDiagram-v2
 
 初回ロードや開始関数の失敗で実行実体が未公開の場合、タスク登録と `recover()` は拒否するが、ロードは再試行できる。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.trap_preserved` は、復旧・破棄を含まない任意の実行・ロード・観測の列で、トラップした実体と障害原因が保存されることを示す。`Vsoc.retry_initial_load` と `Vsoc.recover_then_run` は、それぞれ初回失敗後のロード成功と復旧後の実行成功の条件を示す。
+[Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean) の `Vsoc.trap_preserved` は、復旧・破棄を含まない任意の実行・ロード・観測の列で、トラップした実体と障害原因が保存されることを示す。`Vsoc.retry_initial_load` と `Vsoc.recover_then_run` は、それぞれ初回失敗後のロード成功と復旧後の実行成功の条件を示す。
 
 `Vsoc.recovery_revokes_resume` は復旧直後の再開・単一ステップの任意列が実体を変えないことを示す。`Vsoc.suspended_entry_resumes` は正常な中断では同じ識別子で再開し完了できることを示す。モジュール間呼出しと vIRQ のトラップは [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-82 で検査する。
 
 System は COOS にタスクの完了を通知する直前に、入口関数の明示的な `return` と関数末尾への到達を同じ条件で検査する。内部関数からの復帰ではタスクが存続するので検査せず、呼出元が返信を続けられる。未返信のまま入口関数が戻った場合はプログラム違反とする。検出時に取引を維持し、受信タスクの終了処理で [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取り消す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.entry_return_iff` と `entry_trap_iff` はタスクの正常終了条件から、入口関数の結果を返せる条件とトラップする条件を導く。`internal_return` は内部関数の結果が IPC の有無にかかわらず呼出元へ渡ることを示す。取消しとランタイムの再利用は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-54 で確認する。
+[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.entry_outcome` は `admitHalt` の成否から入口関数の復帰とトラップを、`proc_exit_denied` は同じ判定から認証済みゲストの終了時のトラップ条件を導く。`entry_return_iff` と `entry_trap_iff` は復帰条件を未完了取引に結び付け、トラップ時に当該実体が関わる取引の存在を示す。`internal_return` は内部関数の結果が IPC の有無にかかわらず呼出元へ渡ることを示す。取消しとランタイムの再利用は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-54 で確認する。
 
 **重要な設計ポイント:**
 
@@ -517,7 +517,7 @@ sequenceDiagram
 
 候補の start と公開済み実行の観測は Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md)） に従う。旧実行の呼出しを終了できるのは入口切替の成功が確定してからである。
 
-保留中の vIRQ とハンドラの関数番号も公開済みの入口に属する。入口切替失敗時は両方を維持し、入口切替成功時に旧入口分を破棄する。同じ番号でも新入口の関数へ配送してはならない。入口切替確定時は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の振り分け境界を経て、新入口の割り込み受取先を公開する。[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.replacement_isolates_interrupts` は入口切替前のイベントで新入口のハンドラが起動しないこと、`Vsoc.failed_replacement_preserves_interrupts` は準備失敗時に旧実体と割り込み状態を維持することを示す。
+保留中の vIRQ とハンドラの関数番号も公開済みの入口に属する。入口切替失敗時は両方を維持し、入口切替成功時に旧入口分を破棄する。同じ番号でも新入口の関数へ配送してはならない。入口切替確定時は [os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の振り分け境界を経て、新入口の割り込み受取先を公開する。[Interrupt.lean](experiments/lean4/Fireball/Tier2/Integration/Interrupt.lean) の `Vsoc.replacement_isolates_interrupts` は入口切替前のイベントで新入口のハンドラが起動しないこと、`Vsoc.failed_replacement_preserves_interrupts` は準備失敗時に旧実体と割り込み状態を維持することを示す。
 
 start と import から復帰後、[os_coos.md](docs/components/tier1_core/os_coos.md) の同じ逐次実行区間で候補を確定し、公開時点の FIFO を使う。`Vsoc.publish_after_interrupts` はこの間の割り込み投函を含めて隔離性を示す。
 
@@ -538,7 +538,7 @@ TS の [create_system.ts](experiments/tssim/src/composition/create_system.ts) �
 2. 管理側は継続を失効させ、未完了フレームの観測を閉じる。実行プラグインの終了処理でデバッグセッションを切断する。全モジュールの登録、スタック、vIRQ、vMMIO 写像、JIT の実行資源と専用アリーナを解放する。終了コードは破棄後も参照できる。ホスト所有のメモリは一律に消去せず、再提供は管理側が決める。終了だけならここで完了する。
 3. タスク枠返却後も起動が許可されている場合に限り、同じ VM 枠に新しいランタイムを生成する。再起動は初回と同じ起動構成、置換は検証した構成でロード、リンク、初期化、入口タスク登録を行う。動的ロード履歴、処理中の要求、旧実体の継続は引き継がない。システム終了が優先された場合や start などが失敗した場合は候補を回収し、停止状態にする。旧実体を復活させない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導き、`halt_local` は他の実行主体と未完了 IPC の両端の状態が変わらないことを示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。`rejected_keeps_guest` と `replacement_started_iff` は置換の受理前の保存と受理後の起動条件を区別する。`registration_iff` と `callback_blocks_registration` は起動処理に渡す状態と同期再入後の拒否を扱い、`restart_registration_iff` は回収後の再起動にも登録時の許可が必要なことを示す。実際の登録・貸与・入口準備の呼出し回数は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-83 で照合する。セッションと入口切替の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-79、TEST-VSOC-80、TEST-VSOC-81 を参照する。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
+Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean)・Vsoc の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Vsoc/GuestRestart.lean) の `GuestRestart.halt_iff` は認証済みの末端ゲストの正常終了条件を導く。`halt_local` はこの条件を [system_service.md](docs/components/tier1_interface/system_service.md) の `retire_local` に接続する。`proc_exit_local` はさらに正常終了時の終了コードの一致と他の実行主体の状態保存を示す。`admitted_iff` は起動手順のある場合の再起動条件を導く。`restarted_iff` と `failed_boot_absent` は回収後の起動許可、ロード、起動の成否と実体の有無を扱う。`rejected_keeps_guest` と `replacement_started_iff` は置換の受理前の保存と受理後の起動条件を区別する。`registration_iff` は登録の成功条件を示す。`callback_blocks_registration` は [os_coos.md](docs/components/tier1_core/os_coos.md) の `callback_effect` を終了要求に適用し、同じタスクでも再入後は登録を拒否することを示す。`restart_registration_iff` は回収後の再起動にも登録時の許可が必要なことを示す。実際の登録・貸与・入口準備の呼出し回数は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-83 で照合する。セッションと入口切替の検証は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-79、TEST-VSOC-80、TEST-VSOC-81 を参照する。回収の実行順とメモリの分離は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-02、TEST-SYS-03、TEST-SYS-84 で検証する。
 
 #### ステップ実行（step）
 <!-- traceability: {META_RecoveryStrategy} -->
@@ -574,7 +574,7 @@ TS の [create_system.ts](experiments/tssim/src/composition/create_system.ts) �
 
 vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンドラ専用の待機継続を持たない。Runtime は配送開始時にハンドラ実行であることを示し、通常の関数呼出し、間接呼出し、他モジュールへの呼出しでもこの区別を保つ。登録元や実行中のモジュール名からは判定しない。[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) §4.2.1 の禁止操作はハンドラ実行中のトラップとして扱う。待機が必要な処理はハンドラが記録した情報を使って通常実行で行う。LOOP 後方辺の内部判定は明示的な実行権の譲渡に含めない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqDispatch.trap_before_host` は、任意の呼出し列で禁止操作の実行直前の状態を保ちトラップすることを示す。`ordinary_dispatch` は通常実行とハンドラ内の即時操作が呼出し先のホスト処理へ進むことを示す。
+[Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean) の `VirqDispatch.trap_before_host` は、任意の呼出し列で禁止操作の実行直前の状態を保ちトラップすることを示す。`ordinary_dispatch` は通常実行とハンドラ内の即時操作が呼出し先のホスト処理へ進むことを示す。
 
 ハンドラは通常のゲスト実行とメモリおよび Global を共有する。[os_scheduler.md](docs/components/tier1_core/os_scheduler.md) の単一 FIFO からゲスト向けの先頭を 1 件ずつ受領する。vSoC は別のイベント FIFO を持たない。受領後の配送では次の境界を区別する。
 
@@ -582,9 +582,9 @@ vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンド
 - ハンドラが明示的に `REJECT` を返した場合は当該イベントの配送だけを終え、次のイベントを処理できる。入口拒否、明示拒否、未登録、末端までの通過で処理先を失ったイベントは vSoC が 1 件ずつ計数する。COOS では引渡し済みなので破棄を重複計上しない。
 - ハンドラ実行中の WASM トラップは、内部呼出しのスタック不足も含めて §4.2 の公開済みゲストのトラップとする。障害原因と発生 PC を保持し、書込みを巻き戻さない。当該イベントは再送せず、下位ノードへの伝播と後続イベントの配送を直ちに中断する。同じ実体を復旧した場合、次の配送はキューに残した未処理イベントから元の順で始める。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqEntry.admit_iff` は三つの残容量条件と入口検査の同値性を示す。`same_target` は同じ本体への束縛と同じスタック残量を前提に、関数番号によらず配送結果が一致することを示す。`refuse_before_body` は入口拒否時の状態保存を、`trap_after_entry` は本体で生じたトラップと発生時の状態の伝播を示す。
+[InterruptEntry.lean](experiments/lean4/Fireball/Tier2/Interpreter/InterruptEntry.lean) の `VirqEntry.admit_iff` は三つの残容量条件と入口検査の同値性を示す。`same_target` は同じ本体への束縛と同じスタック残量を前提に、関数番号によらず配送結果が一致することを示す。`refuse_before_body` は入口拒否時の状態保存を、`trap_after_entry` は本体で生じたトラップと発生時の状態の伝播を示す。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `Vsoc.handler_trap_stops` は障害時の実体と未処理イベント列の保存、`Vsoc.handler_trap_preserved` は通常操作後の再配送でも両者が変わらないこと、`Vsoc.refused_before_entry` は入口拒否時に元の実体で後続配送を続けることを示す。`Vsoc.handler_trap_fifo` はトラップ発生分の 1 件だけが COOS から引渡し済みになり、後続の保留分が維持されることを示す。
+[Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean)・[Interrupt.lean](experiments/lean4/Fireball/Tier2/Integration/Interrupt.lean) の `Vsoc.handler_trap_stops` は障害時の実体と未処理イベント列の保存、`Vsoc.handler_trap_preserved` は通常操作後の再配送でも両者が変わらないこと、`Vsoc.refused_before_entry` は入口拒否時に元の実体で後続配送を続けることを示す。`Vsoc.handler_trap_fifo` はトラップ発生分の 1 件だけが COOS から引渡し済みになり、後続の保留分が維持されることを示す。
 
 #### `register-virq-dispatcher`
 <!-- traceability: {META_ConfigurableSystem} {MultiModule_Support} {GLOBAL_InterruptWakeup} TEST-VSOC-50 -->
@@ -593,7 +593,7 @@ vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンド
 
 保留表と有効表には入口モジュール内の関数番号だけを各ノード 32 ビットで保持する。入口 A が B の関数を import した場合、A で割り振られた番号を登録する。配送時は A の既存の関数束縛を使い、[interpreter.md](docs/components/tier2_runtime/interpreter.md) の通常の呼出し規則で B の実行環境に入る。vIRQ の登録表にモジュール番号や別の対応表を追加しない。
 
-[Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `VirqBinding.foreign_unchanged`、`foreign_origin_unchanged`、`missing_unchanged` は、実行中のモジュールまたは呼出しの起点が入口と異なる場合や呼出し元不明の場合に、保留値と有効値を保存することを示す。`linked_delivery` は検証済みの関数束縛を前提に、協調境界後に登録した番号から同じ関数が得られることを、`unregister` は解除の反映で配送先が消えることを示す。
+[Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean) の `VirqBinding.foreign_unchanged`、`foreign_origin_unchanged`、`missing_unchanged` は、実行中のモジュールまたは呼出しの起点が入口と異なる場合や呼出し元不明の場合に、保留値と有効値を保存することを示す。`linked_delivery` は検証済みの関数束縛を前提に、協調境界後に登録した番号から同じ関数が得られることを、`unregister` は解除の反映で配送先が消えることを示す。
 
 
 | 項目 | 内容 |

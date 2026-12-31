@@ -328,8 +328,8 @@ stateDiagram-v2
 
 ### 7.2 検証モデルと反証可能性
 
-- [Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean) の `Coos.Execution.same_actor` は、実行権の移譲を含まない区間で実行主体が変わらないことを示す。`irq_gap` は割り込み通知だけの区間でタスクの管理状態も保存されることを示す。通知の FIFO への反映と、協調境界での世代観測を区別する。
-- [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `InterruptFIFO.retire_snapshot` は、有効な FIFO の未分類分を境界で処理すると、保留分と未分類分が空になり、件数保存則とゲスト引渡し数が保たれることを示す。`InterruptFIFO.same_waiter_once` は同じ待機先を持つ 2 件だけの例で、TCB 格納 1 件と破棄 1 件に分かれることを示す。
+- [Execution.lean](experiments/lean4/Fireball/Tier1/Core/Execution.lean) の `Coos.Execution.same_actor` は、実行権の移譲を含まない区間で実行主体が変わらないことを示す。`irq_gap` は割り込み通知だけの区間でタスクの管理状態も保存されることを示す。通知の FIFO への反映と、協調境界での世代観測を区別する。
+- [InterruptFIFO.lean](experiments/lean4/Fireball/Tier1/Core/InterruptFIFO.lean) の `InterruptFIFO.retire_snapshot` は、有効な FIFO の未分類分を境界で処理すると、保留分と未分類分が空になり、件数保存則とゲスト引渡し数が保たれることを示す。`InterruptFIFO.same_waiter_once` は同じ待機先を持つ 2 件だけの例で、TCB 格納 1 件と破棄 1 件に分かれることを示す。
 
 スケジューラと通信の並行・活性領域では、[coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) を恒常的なモデル検査の正本とする。通常モデルで §7.1 の CTL 安全性・活性を確認し、`guards=False` 変異（無制限ハンドオフ、未観測での完了、期限前の起床、起床の欠落、別の READY タスクの飢餓等）で各性質の違反状態への到達を確認する。
 

@@ -62,7 +62,7 @@
 ### 形式検証の確認項目
 <!-- traceability: {OwnershipTransfer} {MemoryIsolation} {IPC_Resource_Isolation} {ResourceLifecycle} {UnifiedAccessModel} -->
 
-FORMAL-MEM-01、02 は [Tier1.lean](experiments/lean4/Fireball/Tier1.lean)、03、09、10 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean)、04〜08、10 は [LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) で検証する。
+FORMAL-MEM-01、02 は [Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean)、03、09、10 は [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean)、04〜08、10 は [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) で検証する。
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
@@ -93,9 +93,9 @@ TEST-MEM の証拠を実行層ごとに区別する。
 - 08、10 は 選択受信試験（[`ipc_select.test.ts`](experiments/tssim/tests/ipc_select.test.ts)） で無効・解放済みハンドル、移譲中、受信後、返信後を確認。TS では Revoke と Grant が所有者を変更し、claim は所有者を照合する。
 - 10c は IPC 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で受信者終了時の返還、送信者終了時の回収と ID 再利用を照合。10d は 通知列の試験（[`scheduler_memory.test.ts`](experiments/tssim/tests/scheduler_memory.test.ts)） で台帳更新後の旧・新所有者、基点、サイズ、失敗時の無通知、回復と解放を確認した。
 - TEST-MEM-26..TEST-MEM-30 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で再取得時のハンドル、別ランタイムとの分離、枯渇、リセット、返却、JIT 領域の二重取得拒否を確認した。リセットの計算量は実行結果からは判定しない。
-- 01〜05、08、13 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で VM 結合、貸与の成否、TCB 回収、総量の境界と旧 API の不在を検査する。01b は [Tier2.lean](experiments/lean4/Fireball/Tier2.lean) の `TypedSlot.exclusive` で型付きスロットの重複貸与と非所有者による返却を拒否する。
+- 01〜05、08、13 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) で VM 結合、貸与の成否、TCB 回収、総量の境界と旧 API の不在を検査する。01b は [Layout.lean](experiments/lean4/Fireball/Tier2/Loader/Layout.lean) の `TypedSlot.exclusive` で型付きスロットの重複貸与と非所有者による返却を拒否する。
 - 09 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の 6 ページ同時使用試験で HAL 貸与中にも SHM 全枠を確保できることを確認する。貸与終了は [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の TEST-VMMIO-29 で扱う。
-- 11 は [LoanReuse.lean](experiments/lean4/Fireball/LoanReuse.lean) の `drop_once` と `stale_release_preserves` で有効な所有ビューの破棄を 1 回だけ反映する。[LoanPool.lean](experiments/lean4/Fireball/LoanPool.lean) の `immediate_recovery` と `return_pending` が返却後の再利用条件を扱う。
+- 11 は [LoanReuse.lean](experiments/lean4/Fireball/Foundation/LoanReuse.lean) の `drop_once` と `stale_release_preserves` で有効な所有ビューの破棄を 1 回だけ反映する。[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `immediate_recovery` と `return_pending` が返却後の再利用条件を扱う。
 - 12 は [ipc_wire.test.ts](experiments/tssim/tests/ipc_wire.test.ts) のバイト列と [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で受信したリソースの型スコープを照合する。
 
 ## 4. 未検証・スコープ外

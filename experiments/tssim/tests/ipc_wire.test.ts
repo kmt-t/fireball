@@ -57,12 +57,11 @@ test("TEST-IPCR-26: reject entire invalid batch before any write", () => {
 });
 
 test("TEST-IPCR-19: in-flight denial and old borrows stay invalid after reply and task reuse", () => {
-  const { coos, ipc } = createSystem();
+  const { coos, ipc } = createSystem({ ipcRoutes: [{ uri: "fireball://core/service/0", role: "core_service", channel: 1 }] });
   const from = coos.registerTask("a", "runtime", () => "yield");
   const to = coos.registerTask("b", "core_service", () => "yield", undefined, "fireball://core/service/0");
   assert.ok(from.ok && to.ok);
   const scalarPair = { typeScope: 0x01, keyId: 0x234567, value: 0x89abcdef };
-  ipc.registerService("fireball://core/service/0", "core_service", 1);
   const sent = coos.runAsTask(from.value, () => ipc.sendMessage(1, [scalarPair]));
   assert.ok(sent.ok);
   const msg = sent.value;
@@ -103,11 +102,10 @@ test("TEST-SYS-55: all eight KV slots carry typed values, including nonconsecuti
 });
 
 test("TEST-SYS-55: host KV contract violations precede block allocation", () => {
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: "uart", role: "hal_uart", channel: 3 }] });
   const { coos, ipc } = sys;
   const sender = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(sender.ok);
-  assert.equal(ipc.registerService("uart", "hal_uart", 3), "success");
   const blocks = ipc.availableMessageBlocks;
   const row = { typeScope: 1, keyId: 5, value: 1 };
   coos.runAsTask(sender.value, () => {

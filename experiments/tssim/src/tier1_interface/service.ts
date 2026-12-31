@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { FixedTaskSlot } from "../tier1_core/config.ts";
 import { err, ok, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
-import type { IpcRouter } from "./ipc.ts";
+import type { IpcRouter, ServiceRoute } from "./ipc.ts";
 import type { CoosKernel, TaskStepOutcome } from "../tier1_core/coos.ts";
 
 export type ServiceState = "running" | "faulted";
@@ -213,14 +213,23 @@ function live(slot: ServiceSlot): boolean {
   return slot.managing || slot.id !== undefined || phase(slot) !== null;
 }
 
-export function superviseServices(
-  descriptors: readonly ServiceLoadDescriptor[],
-  coos: CoosKernel,
-  ipc: IpcRouter,
-  reservations: readonly FixedTaskSlot[],
-  resumeStops: () => void,
-) {
+/** Resolve publication against the same slots that own start/stop and recovery. */
+export function planServices(descriptors: readonly ServiceLoadDescriptor[], reservations: readonly FixedTaskSlot[]) {
   const slots = serviceSlots(descriptors, reservations);
+  return {
+    bind(route: ServiceRoute): ServiceRoute {
+      const slot = slots.find(s => s.desc.name === route.uri);
+      if (!slot) return route;
+      assert.equal(route.role, slot.desc.role ?? "core_service", "IPC destination role mismatch: " + route.uri);
+      return { ...route, published: () => phase(slot) === "running" };
+    },
+    start(coos: CoosKernel, ipc: IpcRouter, resumeStops: () => void) {
+      return superviseServices(slots, coos, ipc, resumeStops);
+    },
+  };
+}
+
+function superviseServices(slots: ServiceSlot[], coos: CoosKernel, ipc: IpcRouter, resumeStops: () => void) {
   const usedSteps = new WeakSet<ServiceStep>();
   const services: ServiceStatus[] = slots.map(({ desc }) =>
     Object.freeze({ name: desc.name, currentState: null, restarts: 0 }));
@@ -470,10 +479,6 @@ export function superviseServices(
     });
   }
 
-  ipc.publicationFor = uri => {
-    const slot = find(uri);
-    return slot && (() => phase(slot) === "running");
-  };
   for (const slot of slots) {
     if (slot.desc.autoStart === false) continue;
     const result = loadService(slot.desc.name);

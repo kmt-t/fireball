@@ -4,13 +4,12 @@ import { createSystem } from "../src/composition/create_system.ts";
 import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function guestPair() {
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
   const { coos, ipc } = sys;
   const uri = "fireball://hal/uart/0";
   const a = coos.registerTask("sender", "runtime", () => "yield");
   const b = coos.registerTask("receiver", "hal_uart", () => "yield", undefined, uri);
   assert.ok(a.ok && b.ok);
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   const sender = a.value, receiver = b.value;
   const load = sys.vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), sender);
   assert.ok(load.ok);

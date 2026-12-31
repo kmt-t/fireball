@@ -13,7 +13,7 @@ const core = "fireball://core/service/0";
 test("TEST-SVC-01/TEST-SVC-02/TEST-SVC-08/TEST-SVC-09/TEST-SVC-16/TEST-SVC-20: publish a fixed URI only after startup, reopen its cached route", () => {
   let outcome: ServiceLoadResult = "retry";
   const reports: FaultReporter[] = [];
-  const sys = createSystem({ services: [
+  const sys = createSystem({ ipcRoutes: [{ uri: uart, role: "hal_uart", channel: 3 }], services: [
     { name: uart, role: "hal_uart", autoStart: false, prepare: () => outcome,
       createStep: () => {
         assert.equal(sys.servicePhase(uart), "starting");
@@ -35,7 +35,6 @@ test("TEST-SVC-01/TEST-SVC-02/TEST-SVC-08/TEST-SVC-09/TEST-SVC-16/TEST-SVC-20: p
   const id = planTasks(sys.config, 2).services[0]!.id;
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
-  assert.equal(ipc.registerService(uart, "hal_uart", 3), "success");
   let channel = 3;
   const send = () => coos.runAsTask(client.value, () => ipc.sendMessage(channel, []));
   const other = sys.services[1];
@@ -81,7 +80,7 @@ test("TEST-SVC-01/TEST-SVC-02/TEST-SVC-08/TEST-SVC-09/TEST-SVC-16/TEST-SVC-20: p
 
 for (const global of [false, true]) {
   test(`TEST-SVC-17: busy user holds two providers and their dependencies, global=${global}`, () => {
-    const sys = createSystem({ services: [
+    const sys = createSystem({ ipcRoutes: [{ uri: core, role: "core_service", channel: 3 }], services: [
       { name: peer, role: "hal_uart", step: () => "yield" },
       { name: core, dependencies: ["middle"], step: () => {
         const got = sys.ipc.receiveMessage();
@@ -97,7 +96,6 @@ for (const global of [false, true]) {
     const { coos, ipc } = sys;
     const client = coos.registerTask("client", "runtime", () => "yield");
     assert.ok(client.ok);
-    assert.equal(ipc.registerService(core, "core_service", 3), "success");
     const sent = coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
     assert.ok(sent.ok);
     assert.deepEqual(sys.services.map(s => s.name), [peer, uart, "timer", "middle", core, "late"]);
@@ -340,7 +338,7 @@ test("TEST-SVC-17: releasing a loaded user during cleanup revisits its waiting p
 
 test("TEST-SVC-04/TEST-SVC-11: a peer's accepted request survives targeted restart", () => {
   let report!: FaultReporter;
-  const sys = createSystem({ services: [
+  const sys = createSystem({ ipcRoutes: [{ uri: peer, role: "hal_uart", channel: 3 }], services: [
     { name: peer, role: "hal_uart", step: () => {
       const request = sys.ipc.receiveMessage();
       if (!request.ok) return "blocked";
@@ -353,7 +351,6 @@ test("TEST-SVC-04/TEST-SVC-11: a peer's accepted request survives targeted resta
   const { coos, ipc } = sys;
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
-  assert.equal(ipc.registerService(peer, "hal_uart", 3), "success");
   const sent = coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
   assert.ok(sent.ok);
   const other = sys.services[0];

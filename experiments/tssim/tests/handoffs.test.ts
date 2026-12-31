@@ -1121,14 +1121,13 @@ for (const mode of ["interpreter", "jit", "debug"] as const) {
 }
 
 test("IPC reply: invalid suffix preserves ownership and mapping and pending status until retry", () => {
-  const { coos, ipc, memory, vsoc } = createSystem();
+  const { coos, ipc, memory, vsoc } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
   const client = coos.registerTask("client", "runtime", () => "yield");
   const server = coos.registerTask("uart", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
   assert.ok(vsoc.load(valid, a).ok);
   const ram = vsoc.currentMemory!;
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   const block = coos.runAsTask(a, () => memory.allocateShared(64));
   const other = coos.runAsTask(a, () => memory.allocateShared(64));
   assert.ok(block.ok && other.ok);

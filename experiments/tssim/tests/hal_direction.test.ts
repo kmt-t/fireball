@@ -122,8 +122,7 @@ test("TEST-HAL-28: RX is read-only after data, closes on the next request and st
 test("TEST-HAL-28: cancellation before delivery restores TX and withdraws a previous RX publication", () => {
   const { sys, hal, coos, run, read, write, pending } = fixture();
   // Separate channels with no waiting receiver exercise the queued send path.
-  const { ipc } = RuntimeMemory.withIpc(sys.config, coos);
-  hal.registerIpcServices(ipc, [5, 6, 7, 8]);
+  const { ipc } = RuntimeMemory.withIpc(sys.config, coos, { routes: hal.planIpc([5, 6, 7, 8]).routes });
   const tx = run(() => value(hal.mapBuffer(0, "tx")));
   const output = run(() => pending(HAL_CMD_WRITE, tx.handle, ipc));
   ipc.cancelUndelivered(stdout);

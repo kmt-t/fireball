@@ -22,7 +22,6 @@ export function shmRoute(coos: CoosKernel, ipc: IpcRouter) {
   const receiver = coos.registerTask("server", "hal_uart", () => "yield", undefined, uri);
   assert.ok(sender.ok && receiver.ok);
   const a = sender.value, b = receiver.value;
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   function send(handle: number) {
     const sent = coos.runAsTask(a, () => ipc.sendMessage(3, [
       { typeScope: IPC_SCOPE_RESOURCE_U32, keyId: 1, value: handle },
@@ -49,7 +48,7 @@ export function shmRoute(coos: CoosKernel, ipc: IpcRouter) {
 
 export function mappedRoute(config: SystemConfig) {
   const coos = new CoosKernel(config, new BufferedPrintkSink());
-  const { memory, ipc } = RuntimeMemory.withIpc(config, coos, { pageMapper: SharedMapping });
+  const { memory, ipc } = RuntimeMemory.withIpc(config, coos, { routes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }], pageMapper: SharedMapping });
   const route = shmRoute(coos, ipc);
   assert.equal(route.a, 1);
   assert.equal(route.b, 2);

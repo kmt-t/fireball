@@ -11,14 +11,11 @@ import { HAL_CMD_CLOCK_NOW, HAL_KV_CMD, HAL_KV_RESULT_LO } from "../src/tier3_pl
 const busy = { ok: false, error: "err_busy" };
 const denied = { ok: false, error: "err_permission_denied" };
 
-test("TEST-IPCR-01/03: URI lookup preserves channel identities across sorted insertions", () => {
-  const { coos, ipc, runtime, lookup } = fixture();
+test("TEST-IPCR-01/03: URI lookup preserves channel identities across sorted declarations", () => {
   const routes = [
     ["fireball://hal/gpio/3", 6], ["fireball://hal/gpio/0", 5], ["fireball://hal/gpio/2", 4],
   ] as const;
-  for (const [name, channel] of routes) {
-    assert.equal(ipc.registerService(name, "hal_gpio", channel), "success");
-  }
+  const { coos, ipc, runtime, lookup } = fixture(routes.map(([uri, channel]) => ({ uri, role: "hal_gpio", channel })));
   for (const [name, channel] of routes) assert.equal(lookup(runtime, name), channel);
   assert.equal(lookup(runtime), 3);
   assert.deepEqual(coos.runAsTask(runtime, () => ipc.lookupService("fireball://hal/gpio/1")),
@@ -99,7 +96,10 @@ test("TEST-COOS-12: killing a blocked selector clears the shared waiter before I
 });
 
 test("TEST-IPCR-05/06/15: reject unauthorized cached channels before revoke, HAL rows and denied columns", () => {
-  const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive, task } = fixture();
+  const roles = ["hal_uart","hal_stdout","hal_gpio","hal_timer","hal_i2c","hal_spi"] as const;
+  const { coos, ipc, memory, runtime, debuggerId, server, lookup, receive, task } = fixture(
+    roles.map((role, i) => ({ uri: "fireball://hal/" + role + "/0", role, channel: 5 + i })),
+  );
   const a = lookup(runtime);
   const block = coos.runAsTask(server, () => memory.allocateShared(8));
   assert.ok(block.ok);
@@ -115,9 +115,8 @@ test("TEST-IPCR-05/06/15: reject unauthorized cached channels before revoke, HAL
   }
   assert.deepEqual(coos.runAsTask(server, () => ipc.lookupService(uri)), denied);
   assert.deepEqual(coos.runAsTask(runtime, () => ipc.lookupService("missing")), { ok: false, error: "err_not_found" });
-  for (const [i, role] of (["hal_uart","hal_stdout","hal_gpio","hal_timer","hal_i2c","hal_spi"] as const).entries()) {
+  for (const [i, role] of roles.entries()) {
     const roleUri = `fireball://hal/${role}/0`;
-    assert.equal(ipc.registerService(roleUri, role, 5 + i), "success");
     const id = task(role);
     assert.deepEqual(coos.runAsTask(id, () => ipc.lookupService(roleUri)), denied);
     assert.deepEqual(coos.runAsTask(id, () => ipc.sendMessage(5 + i, [])), denied);
@@ -150,11 +149,9 @@ test("TEST-IPCR-30: role alone cannot wait, take a request or inherit a retired 
 });
 
 test("TEST-IPCR-20: task-bound URI isolates instances of the same role", () => {
-  const { task, coos, ipc, runtime, receive, lookup } = fixture();
   const u0 = "fireball://hal/uart/0", u1 = "fireball://hal/uart/1";
+  const { task, coos, ipc, runtime, receive, lookup } = fixture([{ uri: u0, role: "hal_uart", channel: 4 }, { uri: u1, role: "hal_uart", channel: 5 }]);
   const first = task("hal_uart", u0), second = task("hal_uart", u1);
-  assert.equal(ipc.registerService(u0, "hal_uart", 4), "success");
-  assert.equal(ipc.registerService(u1, "hal_uart", 5), "success");
   const a = lookup(runtime, u0), b = lookup(runtime, u1);
   assert.notEqual(a, b);
   assert.deepEqual(coos.runAsTask(first, () => ipc.receiveMessage(b)), denied);
@@ -236,12 +233,9 @@ test("TEST-COOS-05: conflicting select leaves no partial registration", () => {
 });
 
 test("two channels cover two destinations regardless of sender count", () => {
-  const sys = createSystem({ config: { maxChannels: 2 } });
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 0 }, { uri: uri, role: "core_service", channel: 1 }], config: { maxChannels: 2 } });
   const { coos, ipc } = sys;
   const uart = "fireball://hal/uart/0";
-  assert.equal(ipc.registerService(uart, "hal_uart", 0), "success");
-  assert.equal(ipc.registerService(uri, "core_service", 1), "success");
-  assert.equal(ipc.registerService("missing", "hal_uart", 1), "err_permission_denied");
   for (const role of ["runtime", "core_service", "debugger"] as const) {
     const client = coos.registerTask(role, role, () => "yield");
     assert.ok(client.ok);
@@ -258,11 +252,8 @@ test("TEST-CFG-04 / TEST-IPCR-04/05/06: all 81 default policy cells match the de
     "000000000", "000000000", "011111110"];
   const targets = ["core_service", "hal_uart", "hal_stdout", "hal_gpio", "hal_timer", "hal_i2c",
     "hal_spi", "hal_uart"] as const;
-  const sys = createSystem({ config: { maxChannels: 8 } });
+  const sys = createSystem({ ipcRoutes: targets.map((role, channel) => ({ uri: "service/" + channel, role, channel })), config: { maxChannels: 8 } });
   const { ipc, coos } = sys;
-  for (const [channel, target] of targets.entries()) {
-    assert.equal(ipc.registerService("service/" + channel, target, channel), "success");
-  }
   for (const [i, from] of roles.entries()) {
     for (const [j, to] of roles.entries()) {
       assert.equal(DEFAULT_RBAC_POLICY(from, to), rows[i]![j] === "1", from + " -> " + to);
@@ -355,12 +346,11 @@ test("TEST-IPCR-28: all sender roles reach the clock named by the URI", () => {
 });
 
 test("TEST-IPCR-28: a missing HAL binding never dispatches to a default clock", () => {
-  const sys = createSystem({ config: { maxChannels: 8 } });
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/clock/realtime/0", role: "hal_timer", channel: 3 }], config: { maxChannels: 8 } });
   const { coos, ipc, hal } = sys;
   try {
     const name = "fireball://hal/clock/realtime/0";
     // Only the IPC route exists. Do not install the HAL reverse mapping.
-    assert.equal(ipc.registerService(name, "hal_timer", 3), "success");
     assert.ok(hal.registerHalTask(coos, "timer", "hal_timer", ipc).ok);
     const client = coos.registerTask("client", "runtime", () => "yield");
     assert.ok(client.ok);
@@ -418,13 +408,11 @@ test("TEST-CFG-10 / TEST-IPCR-02/04/16: 14 permissions share five distinct physi
     "hal_i2c", "hal_spi", "debugger"] as const;
   const targets = ["core_service", "hal_stdout", "hal_stdout", "hal_timer", "hal_timer"] as const;
   for (const [reserved, expected] of [[[0, 6], [5, 1, 2, 3, 4]], [[2, 4], [0, 1, 5, 3, 6]]] as const) {
-    const sys = createSystem({ config: { maxChannels: 7, reservedChannels: reserved } });
-    const { ipc, coos } = sys;
     const channels = planIpcChannels(7, targets.length, reserved);
+    const ipcRoutes = targets.map((role, i) => ({ uri: "endpoint/" + i, role, channel: channels[i]! }));
+    const sys = createSystem({ ipcRoutes: ipcRoutes.reverse(), config: { maxChannels: 7, reservedChannels: reserved } });
+    const { ipc, coos } = sys;
     assert.deepEqual(channels, expected);
-    for (const [i, target] of targets.entries()) {
-      assert.equal(ipc.registerService("endpoint/" + i, target, channels[i]!), "success");
-    }
     const blocks = ipc.availableMessageBlocks;
     let permissions = 0;
     for (const role of roles) {
@@ -447,11 +435,29 @@ test("TEST-CFG-10 / TEST-IPCR-02/04/16: 14 permissions share five distinct physi
     }
     assert.equal(permissions, 14);
     assert.equal(ipc.availableMessageBlocks, blocks);
-    assert.equal(ipc.registerService("reserved", "hal_timer", reserved[0]), "err_not_found");
-    assert.equal(ipc.registerService("endpoint/0", "hal_timer", expected[1]), "err_permission_denied");
-    assert.equal(ipc.registerService("collision", "hal_timer", expected[0]), "err_permission_denied");
     sys.destroy();
   }
+});
+
+test("TEST-IPCR-01: construction snapshots both directions of the route table", () => {
+  const endpoint = { uri: "fireball://hal/uart/0", role: "hal_uart" as const, channel: 3 };
+  const routes = [endpoint];
+  const sys = createSystem({ ipcRoutes: routes });
+  const { coos, ipc } = sys;
+  const client = coos.registerTask("client", "runtime", () => "yield");
+  assert.ok(client.ok);
+  endpoint.uri = "fireball://hal/uart/99";
+  endpoint.channel = 4;
+  routes.push({ ...endpoint, uri: "another", channel: 5 });
+  coos.runAsTask(client.value, () => {
+    const missing = { ok: false, error: "err_not_found" };
+    assert.deepEqual(ipc.lookupService("fireball://hal/uart/0"), { ok: true, value: 3 });
+    for (const route of routes) {
+      assert.deepEqual(ipc.lookupService(route.uri), missing);
+      assert.deepEqual(ipc.sendMessage(route.channel, []), missing);
+    }
+  });
+  sys.destroy();
 });
 
 test("TEST-CFG-10/11: reject overcommit, reservation conflicts and destinations without a sender", () => {
@@ -459,9 +465,19 @@ test("TEST-CFG-10/11: reject overcommit, reservation conflicts and destinations 
   for (const reservedChannels of [[7, 7], [32], [-1], [1.5], Array.from({ length: 28 }, (_, i) => i)]) {
     assert.throws(() => createSystem({ config: { maxChannels: 32, reservedChannels } }), /reservation|Insufficient/);
   }
-  const sys = createSystem({ config: { maxChannels: 2 } });
-  assert.equal(sys.ipc.registerService("denied", "debugger", 0), "err_permission_denied");
-  assert.equal(sys.ipc.registerService("allowed", "hal_timer", 0), "success");
+  const endpoint = { uri: "allowed", role: "hal_timer" as const, channel: 0 };
+  const create = (ipcRoutes: readonly (typeof endpoint)[]) => createSystem({ ipcRoutes, config: { maxChannels: 3, reservedChannels: [2] } });
+  assert.throws(() => create([{ ...endpoint, channel: 2 }]), /reservation/);
+  assert.throws(() => create([endpoint, { ...endpoint, channel: 1 }]), /Duplicate service URI/);
+  assert.throws(() => create([endpoint, { ...endpoint, uri: "other" }]), /reservation/);
+  assert.throws(() => createSystem({ ipcRoutes: [{ uri: "denied", role: "debugger", channel: 0 }] }), /sender/);
+  assert.throws(() => create([{ ...endpoint, channel: 3 }]), /reservation/);
+  assert.throws(() => createSystem({ ipcRoutes: [endpoint], config: { maxRouterServices: 1, maxChannels: 32 } }),
+    /Insufficient IPC routes/);
+  assert.throws(() => createSystem({ ipcRoutes: [endpoint], services: [
+    { name: endpoint.uri, role: "core_service", createStep: () => assert.fail("started before validation") },
+  ] }), /destination role mismatch/);
+  const sys = create([endpoint]);
   sys.destroy();
 });
 

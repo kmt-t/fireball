@@ -13,14 +13,13 @@ test("IpcRouter enforces RBAC, preflight checks, and single-owner SHM transfer",
   const cfg = DEFAULT_SYSTEM_CONFIG;
   const printk = new BufferedPrintkSink(true);
   const coos = new CoosKernel(cfg, printk);
-  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos, { printk });
+  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos, { routes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], printk });
 
   const client = coos.registerTask("client", "runtime", () => "yield");
   const server = coos.registerTask("server", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   const unauth = coos.registerTask("gpio", "hal_gpio", () => "yield");
   assert.ok(client.ok && server.ok && unauth.ok);
 
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   assert.equal(coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/uart/0")).ok, true);
   assert.deepEqual(
     coos.runAsTask(client.value, () => ipc.lookupService("fireball://hal/missing/0")),
@@ -109,9 +108,7 @@ test("SystemService isolates faults and discards failed request on restart", () 
 
 test("IpcRouter matches service URIs by exact string without format enforcement", () => {
   const coos = new CoosKernel(DEFAULT_SYSTEM_CONFIG, new BufferedPrintkSink());
-  const ipc = RuntimeMemory.withIpc(DEFAULT_SYSTEM_CONFIG, coos).ipc;
-  assert.equal(ipc.registerService("custom-uri", "hal_uart", 3), "success");
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 4), "success");
+  const ipc = RuntimeMemory.withIpc(DEFAULT_SYSTEM_CONFIG, coos, { routes: [{ uri: "custom-uri", role: "hal_uart", channel: 3 }, { uri: "fireball://hal/uart/0", role: "hal_uart", channel: 4 }] }).ipc;
   const task = coos.registerTask("cli", "runtime", () => "yield");
   assert.ok(task.ok);
   assert.deepEqual(coos.runAsTask(task.value, () => ipc.lookupService("custom-uri")), { ok: true, value: 3 });
@@ -150,8 +147,7 @@ test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RB
   assert.equal(policy("runtime", "hal_gpio"), false);
 
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
-  const facade = new ServiceFacade(RuntimeMemory.withIpc(cfg, coos).ipc);
-  assert.equal(facade.register("fireball://hal/uart/0", "hal_uart", 1), "success");
+  const facade = new ServiceFacade(RuntimeMemory.withIpc(cfg, coos, { routes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 1 }] }).ipc);
   const c = coos.registerTask("c", "runtime", () => "yield");
   assert.ok(c.ok);
   assert.equal(coos.runAsTask(c.value, () => facade.lookup("fireball://hal/uart/0")).ok, true);
@@ -160,8 +156,7 @@ test("SystemService contains failed requests, SharedBlock, ServiceFacade, and RB
 test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforces caller authority on claim/release", async () => {
   const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: 1 };
   const coos = new CoosKernel(cfg, new BufferedPrintkSink());
-  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos);
-  assert.equal(ipc.registerService("fireball://hal/uart/0", "hal_uart", 1), "success");
+  const { memory: mem, ipc } = RuntimeMemory.withIpc(cfg, coos, { routes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 1 }, { uri: "fireball://hal/uart/1", role: "hal_uart", channel: 2 }] });
   const a = coos.registerTask("a", "runtime", () => "yield");
   const b = coos.registerTask("b", "runtime", () => "yield");
   assert.ok(a.ok && b.ok);
@@ -184,7 +179,6 @@ test("IpcRouter SharedBlock pool enforces maxShmBlocks and RuntimeMemory enforce
     ok: false,
     error: "err_busy",
   });
-  assert.equal(ipc.registerService("fireball://hal/uart/1", "hal_uart", 2), "success");
   assert.deepEqual(coos.runAsTask(b.value, () => ipc.sendMessage(2, [])), {
     ok: false,
     error: "err_message_too_large",
@@ -245,7 +239,7 @@ test("TEST-SVC-17: shutdown preserves a nested call and withdraws cached handles
   let outer: import("../src/tier1_interface/ipc.ts").IpcMessage | undefined;
   let inner: typeof outer;
   const log: string[] = [];
-  const sys = createSystem({ services: [
+  const sys = createSystem({ ipcRoutes: [{ uri: core, role: "core_service", channel: 3 }, { uri: uart, role: "hal_uart", channel: 4 }], services: [
     { name: core, dependencies: [uart], role: "core_service", step: () => {
       if (!outer) {
         const got = sys.ipc.receiveMessage();
@@ -274,8 +268,6 @@ test("TEST-SVC-17: shutdown preserves a nested call and withdraws cached handles
   ] });
   const { coos, ipc } = sys;
   assert.deepEqual(sys.services.map(s => s.name), [uart, core]);
-  assert.equal(ipc.registerService(core, "core_service", 3), "success");
-  assert.equal(ipc.registerService(uart, "hal_uart", 4), "success");
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
   const route = coos.runAsTask(client.value, () => ipc.lookupService(core));

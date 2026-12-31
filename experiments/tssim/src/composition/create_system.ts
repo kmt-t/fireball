@@ -4,8 +4,8 @@ import { planIpcChannels, planTasks, type FixedTaskSlot, loadSystemConfig, type 
 import { CoosKernel } from "../tier1_core/coos.ts";
 import { PRINTK_IPC_MSG_TOO_LARGE, PRINTK_LEVEL_WARN, type PrintkByteSink, type PrintkEventSink, type PrintkRawByteSink } from "../tier1_core/printk.ts";
 import { err, type Result, type SchedulerError, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
-import type { IpcRouter } from "../tier1_interface/ipc.ts";
-import { superviseServices, type ServiceLoadDescriptor, type ServiceLoadResult, type ServicePhase, type ServiceStatus } from "../tier1_interface/service.ts";
+import type { IpcRouter, IpcEndpoint, ServiceRoute } from "../tier1_interface/ipc.ts";
+import { planServices, type ServiceLoadDescriptor, type ServiceLoadResult, type ServicePhase, type ServiceStatus } from "../tier1_interface/service.ts";
 import type { WasmValue } from "../tier2_runtime/execution_context.ts";
 import { WasmInterpreter } from "../tier2_runtime/interpreter.ts";
 import type { MemoryError } from "../tier1_interface/memory.ts";
@@ -34,7 +34,7 @@ import { findExportedFunc, getFuncType } from "../tier2_runtime/wasm/module.ts";
 import { VALTYPE_I32 } from "../tier2_runtime/wasm/opcodes.ts";
 import type { IpcMessage } from "../tier1_interface/ipc.ts";
 import { configuredPassthrough, SharedMapping, type PassthroughResource } from "../tier2_runtime/vmmio.ts";
-import { VsocRuntime } from "../tier2_runtime/vsoc.ts";
+import { controlUriFor, VsocRuntime } from "../tier2_runtime/vsoc.ts";
 import { InMemoryDebuggerStream } from "../tier3_platform/debugger_stream.ts";
 import { VIRQ_DEVICE_BASE, virqSourceRow } from "../tier2_runtime/virq.ts";
 import { StdioHalResolver, type HalDeviceInfo } from "../tier3_platform/hal_stdio.ts";
@@ -62,12 +62,13 @@ export interface GuestBoot {
   readonly load: (runtime: VsocRuntime) => boolean;
   readonly entry: string;
   readonly args?: readonly WasmValue[];
-  readonly receiver?: { readonly uri: string; readonly role: SecurityRole; readonly channel: number };
+  readonly receiver?: IpcEndpoint;
 }
 
 export interface CreateSystemOptions {
   readonly passthrough?: PassthroughResource;
   readonly guestBoot?: GuestBoot;
+  readonly ipcRoutes?: readonly IpcEndpoint[];
   readonly mode?: RuntimeMode;
   readonly instanceId?: number;
   readonly configPath?: string;
@@ -333,19 +334,15 @@ function wireHalAndControl(
     sink.writeEvent(PRINTK_LEVEL_WARN, PRINTK_IPC_MSG_TOO_LARGE, 32, config.maxChannels);
     return 0;
   }
-  const stdout = hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, slots.stdout);
-  const timer = hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, slots.timer);
+  const stdout = hal.registerHalTask(coos, "hal_stdout_task", "hal_stdout", ipc, slots.stdout, plan.devices);
+  const timer = hal.registerHalTask(coos, "hal_timer_task", "hal_timer", ipc, slots.timer, plan.devices);
   if (!stdout.ok || !timer.ok) throw new Error("Cannot bind HAL receiver tasks");
   const control = registerVsocControlTask(coos, ipc, current, slots.control);
-  const registered = hal.registerIpcServices(ipc, plan.channels.slice(1));
-  if (ipc.registerService(current().controlUri, "core_service", plan.channels[0]!) !== "success") {
-    throw new Error("Cannot register vSoC control route");
-  }
   for (const id of [stdout.value, timer.value, control]) {
     coos.runAsTask(id, () => ipc.receiveMessage());
     if (coos.getTaskState(id) !== "blocked_recv") throw new Error("Missing IPC receiver binding");
   }
-  return registered + 1;
+  return plan.builtinCount;
 }
 
 function wireVsoc(
@@ -419,7 +416,7 @@ interface GuestEnvironment extends Pick<SystemHandle, "config" | "coos" | "memor
   readonly options: CreateSystemOptions;
   readonly passthrough?: PassthroughResource;
   readonly guest: GuestSlot;
-  readonly plan: ReturnType<typeof planTasks> & { readonly channels: readonly number[] };
+  readonly plan: ReturnType<typeof planTasks> & Pick<ReturnType<typeof planRoutes>, "devices" | "builtinCount">;
   readonly sink: FullPrintkSink;
   readonly lastReceived: (IpcMessage | undefined)[];
   readonly acquireMetadata: () => ReturnType<RuntimeMemory["metadataLoan"]>;
@@ -540,10 +537,6 @@ function superviseGuest(env: GuestEnvironment, cleanups: (() => void)[]) {
   current = createRuntime(env, events, requestGuestExit);
   cleanups.push(retireRuntime);
   const serviceCount = wireHalAndControl(hal, () => current.vsoc, ipc, coos, config, sink, plan);
-  if (boot?.receiver) {
-    const { uri, role, channel } = boot.receiver;
-    assert.equal(ipc.registerService(uri, role, channel), "success");
-  }
   if (!startGuest(current.vsoc)) throw new Error("Cannot boot guest");
   return {
     get current() { return current; },
@@ -577,19 +570,27 @@ export function validatePlatformBindings(
   }
 }
 
-function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: StdioHalResolver, enabled: boolean) {
+function planRoutes(config: SystemConfig, options: CreateSystemOptions, hal: StdioHalResolver,
+                    enabled: boolean, instanceId: number) {
   const receiver = options.guestBoot?.receiver;
-  const reserved = receiver ? [...config.reservedChannels, receiver.channel] : config.reservedChannels;
+  const control = controlUriFor(instanceId);
   const selected = hal.getDeviceRegistry().filter(dev => dev.implemented);
   validatePlatformBindings(selected, hal, config.maxHalInterfaces);
-  const devices = enabled ? selected : [];
-  for (const dev of devices) {
-    assert.ok(dev.uri !== receiver?.uri && !options.services?.some(s => s.name === dev.uri),
-      "Duplicate service URI: " + dev.uri);
+  const managed = options.services ?? [];
+  for (const uri of [control, ...selected.map(d => d.uri)]) {
+    assert.ok(uri !== receiver?.uri && !managed.some(s => s.name === uri), "Duplicate service URI: " + uri);
   }
-  const count = enabled ? 1 + devices.length : 0;
-  assert.ok(count + Number(!!receiver) <= config.maxRouterServices, "Insufficient IPC routes");
-  return planIpcChannels(config.maxChannels, count, reserved, enabled ? 15 : 0);
+  assert.ok(!receiver || !managed.some(s => s.name === receiver.uri), "Duplicate guest receiver URI");
+  const pinned = [...(options.ipcRoutes ?? [])];
+  if (receiver) pinned.push(receiver);
+  const routes: ServiceRoute[] = pinned.map(({ uri, role, channel }) => ({ uri, role, channel }));
+  const builtinCount = enabled ? 1 + selected.length : 0;
+  assert.ok(builtinCount + routes.length <= config.maxRouterServices, "Insufficient IPC routes");
+  const reserved = [...config.reservedChannels, ...routes.map(r => r.channel)];
+  const channels = planIpcChannels(config.maxChannels, builtinCount, reserved, enabled ? 15 : 0);
+  const platform = enabled ? hal.planIpc(channels.slice(1)) : undefined;
+  if (platform) routes.push({ uri: control, role: "core_service", channel: channels[0]! }, ...platform.routes);
+  return { routes, builtinCount, devices: platform?.devices };
 }
 
 export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
@@ -609,14 +610,6 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
     // The runtime outlives individual runGuest tasks. Only setup can request its loan.
     let starting: RuntimeBinding | undefined;
     const loanIds = new LoanIds(config.maxLoanIds);
-    const { memory, ipc } = RuntimeMemory.withIpc(config, coos, {
-      currentVm: () => guest.active?.isCurrent() ? guest.active : undefined,
-      currentRuntime: () => starting,
-      pageMapper: SharedMapping,
-      loanIds,
-      printk: sink,
-    });
-    const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
     const hal = new StdioHalResolver(
       config.maxHalBuffers,
       config.halBufferSize,
@@ -624,8 +617,19 @@ export function createSystem(options: CreateSystemOptions = {}): SystemHandle {
       config.maxHalInterfaces,
       loanIds,
     );
-    const plan = { ...tasks, channels: planRoutes(config, options, hal, !!tasks.receivers) };
-    const manager = superviseServices(options.services ?? [], coos, ipc, plan.services, resumeStops);
+    const { routes, builtinCount, devices } = planRoutes(config, options, hal, !!tasks.receivers, instanceId);
+    const plan = { ...tasks, builtinCount, devices };
+    const services = planServices(options.services ?? [], tasks.services);
+    const { memory, ipc } = RuntimeMemory.withIpc(config, coos, {
+      routes: routes.map(services.bind),
+      currentVm: () => guest.active?.isCurrent() ? guest.active : undefined,
+      currentRuntime: () => starting,
+      pageMapper: SharedMapping,
+      loanIds,
+      printk: sink,
+    });
+    const lastReceived = new Array<IpcMessage | undefined>(config.maxTasks + 1).fill(undefined);
+    const manager = services.start(coos, ipc, resumeStops);
     let afterGuestExit: (() => void) | undefined;
     onExit = id => manager.taskExited(id, () => {
       lastReceived[id] = undefined;

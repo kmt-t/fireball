@@ -9,8 +9,7 @@ import { emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 for (const receiverFirst of [false, true]) {
   test(`TEST-IPCR-23/25: scheduler cannot resume pending sender, receiverFirst=${receiverFirst}`, () => {
-    const { coos, ipc } = createSystem();
-    ipc.registerService("fireball://hal/uart/0", "hal_uart", 3);
+    const { coos, ipc } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
     const log: string[] = [];
     let sent: IpcMessage | undefined;
     let received: IpcMessage | undefined;
@@ -51,12 +50,11 @@ for (const receiverFirst of [false, true]) {
 }
 
 function pending() {
-  const { coos, ipc, memory, vsoc } = createSystem();
+  const { coos, ipc, memory, vsoc } = createSystem({ ipcRoutes: [3, 4].map(channel => ({ uri: "fireball://hal/uart/" + channel, role: "hal_uart" as const, channel })) });
   const client = coos.registerTask("client", "runtime", () => "yield");
   const server = coos.registerTask("server", "hal_uart", () => "yield", undefined, "fireball://hal/uart/3");
   assert.ok(client.ok && server.ok);
   const a = client.value, b = server.value;
-  for (const ch of [3, 4]) assert.equal(ipc.registerService("fireball://hal/uart/" + ch, "hal_uart", ch), "success");
   const block = coos.runAsTask(a, () => memory.allocateShared(64));
   assert.ok(block.ok);
   const handle = block.value.handle;

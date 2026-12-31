@@ -363,6 +363,116 @@ theorem physical_round_trip {c : Config} {capacity s r ch : Nat} {reserved slots
   have hp := usable slots[s] (List.getElem_mem bound)
   exact ⟨slots[s], List.getElem?_eq_getElem bound, hp.1, hp.2, distinct.idxOf_getElem s bound⟩
 
+/- D1. Only the host configuration contributes rows. Publication is a separate
+   observation of the manager's current receiver, never input to compilation. -/
+namespace Registry
+
+structure Entry where
+  uri : String
+  role : Nat
+  channel : Nat
+
+def compile (input : List Entry) :=
+  input.mergeSort fun a b => decide (a.uri ≤ b.uri)
+
+theorem generated (input : List Entry) :
+    (compile input).Perm input ∧
+    (compile input).Pairwise (fun a b => a.uri ≤ b.uri) := by
+  refine ⟨List.mergeSort_perm _ _, ?_⟩
+  simpa [compile] using List.pairwise_mergeSort (le := fun a b : Entry => decide (a.uri ≤ b.uri))
+    (by simp only [decide_eq_true_eq]; exact fun _ _ _ => Std.le_trans)
+    (by simp only [Bool.or_eq_true, decide_eq_true_eq]; exact fun _ _ => Std.le_total) input
+
+/-- Logical service number is the row position. This models the result of
+    exact lookup independently of the implementation's search algorithm. -/
+def find {α : Type} [BEq α] (rows : List Entry) (key : Entry → α) (x : α) :=
+  rows[(rows.map key).idxOf x]?
+
+theorem find_exact {α : Type} [BEq α] [LawfulBEq α] (input : List Entry)
+    (key : Entry → α) (unique : (input.map key).Nodup) (x : α) (e : Entry) :
+    find (compile input) key x = some e ↔ e ∈ input ∧ key e = x := by
+  have perm := (generated input).1
+  have nodup := (perm.map key).nodup_iff.mpr unique
+  rw [← perm.mem_iff, find, List.getElem?_eq_some_iff]
+  constructor
+  · rintro ⟨h, rfl⟩
+    refine ⟨List.getElem_mem h, ?_⟩
+    have bound : (List.map key (compile input)).idxOf x < (List.map key (compile input)).length :=
+      by simpa using h
+    simpa only [List.getElem_map] using List.getElem_idxOf bound
+  · rintro ⟨mem, rfl⟩
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem mem
+    have pos := nodup.idxOf_getElem i (by simpa using hi)
+    simp only [List.getElem_map] at pos
+    simp [pos, hi]
+
+theorem roundtrip (input : List Entry) (names : (input.map Entry.uri).Nodup)
+    (ids : (input.map Entry.channel).Nodup) (uri : String) (e : Entry)
+    (hit : find (compile input) Entry.uri uri = some e) :
+    find (compile input) Entry.channel e.channel = some e ∧ e.uri = uri := by
+  obtain ⟨mem, eq⟩ := (find_exact _ _ names _ _).mp hit
+  exact ⟨(find_exact _ _ ids _ _).mpr ⟨mem, rfl⟩, eq⟩
+
+def resolve (c : Config) (input : List Entry) (uri : String) (r : Nat)
+    (receiver : String → Option Nat) : Option Nat :=
+  if (receiver uri).isSome then
+    let rows := compile input
+    (lookup c ((rows.map Entry.uri).idxOf uri) r).bind (fun i => (rows.map Entry.channel)[i]?)
+  else none
+
+theorem published_exact (c : Config) (input : List Entry) (uri : String) (r p : Nat)
+    (receiver : String → Option Nat) :
+    let rows := compile input
+    let s := (rows.map Entry.uri).idxOf uri
+    resolve c input uri r receiver = some p ↔
+      (receiver uri).isSome ∧ (s,r) ∈ routes c ∧ (rows.map Entry.channel)[s]? = some p := by
+  intro rows s
+  simp only [resolve, lookup, exact_edges, s, rows]
+  split <;> simp [*] <;> split <;> simp_all
+
+/-- Derive the permission rows from the sorted destinations. -/
+def policy (input : List Entry) (roles : Nat) (allow : Nat → Nat → Bool) : Config :=
+  let rows := compile input
+  ⟨rows.length, roles, fun i r => rows[i]?.any (fun e => allow r e.role)⟩
+
+theorem authorized (input : List Entry) (names : (input.map Entry.uri).Nodup)
+    (roles : Nat) (allow : Nat → Nat → Bool) (e : Entry) (mem : e ∈ input)
+    (r p : Nat) (live : String → Option Nat) :
+    resolve (policy input roles allow) input e.uri r live = some p ↔
+      (live e.uri).isSome ∧ r < roles ∧ allow r e.role = true ∧ e.channel = p := by
+  have found := (find_exact _ _ names e.uri e).mpr ⟨mem, rfl⟩
+  unfold find at found
+  obtain ⟨bound, rowEq⟩ := List.getElem?_eq_some_iff.mp found
+  refine (published_exact _ _ _ _ _ _).trans ?_
+  simp [exact_edges, policy, bound, rowEq, and_assoc]
+
+theorem routed_uri {c : Config} {input : List Entry} {uri : String} {r p : Nat}
+    {receiver : String → Option Nat} (names : (input.map Entry.uri).Nodup)
+    (hit : resolve c input uri r receiver = some p) :
+    ∃ e ∈ input, e.uri = uri ∧ e.channel = p := by
+  have slot := ((published_exact _ _ _ _ _ _).mp hit).2.2
+  rw [List.getElem?_map, Option.map_eq_some_iff] at slot
+  obtain ⟨e, found, val⟩ := slot
+  obtain ⟨mem, eq⟩ := (find_exact input Entry.uri names uri e).mp found
+  exact ⟨e, mem, eq, val⟩
+
+/-- For an allowed service, reserve a single physical channel independently
+    of sender role and receiver identity. This includes a restart after stop. -/
+theorem restart (c : Config) (input : List Entry) (uri : String) (r cap : Nat)
+    (reserved : List Nat)
+    (valid : validChannels c cap reserved ((compile input).map Entry.channel))
+    (ok : (((compile input).map Entry.uri).idxOf uri, r) ∈ routes c) :
+    ∃ p, p < cap ∧ p ∉ reserved ∧
+      ∀ live, resolve c input uri r live = if (live uri).isSome then some p else none := by
+  obtain ⟨p, slot, bound, free, _⟩ := physical_round_trip valid
+    ((lookup_exact _ _ _ _).mpr ⟨ok, rfl⟩)
+  refine ⟨p, bound, free, fun live => ?_⟩
+  split
+  · exact (published_exact _ _ _ _ _ _).mpr ⟨by assumption, ok, slot⟩
+  · simp [resolve, *]
+
+end Registry
+
 -- Local fixture: stdout, stdin, monotonic, realtime, control.
 -- Roles in this projection: runtime, core service, debugger.
 private def fixture : Config := ⟨5, 3, fun s r => !(s == 4 && r == 1)⟩

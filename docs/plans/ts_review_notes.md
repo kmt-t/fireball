@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。課題 48-A で RAM 予算式を合成した。課題 48-B で操作配列を廃止し、再配置記録の上界を導出した。課題 48-C で進入判定から復帰までの処理量を合成した。課題 48-D で Minimal の 32 KiB 配分例を確認した。課題 48-E で 3 プロファイルと予算判定を整理した。課題 48-F で表現幅を静的に導出し、PC Max の JIT を確認した。課題 48-G で面別配列に一本化し、逆引き比較の上界を確認した。課題 48-H で計測の完全性を実行の成否から分離し、3 構成を評価した。次は D1〜D3 の再判定。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
+**2026-12-31 の経過**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。課題 48-A で RAM 予算式を合成した。課題 48-B で操作配列を廃止し、再配置記録の上界を導出した。課題 48-C で進入判定から復帰までの処理量を合成した。課題 48-D で Minimal の 32 KiB 配分例を確認した。課題 48-E で 3 プロファイルと予算判定を整理した。課題 48-F で表現幅を静的に導出し、PC Max の JIT を確認した。課題 48-G で面別配列に一本化し、逆引き比較の上界を確認した。課題 48-H で計測の完全性を実行の成否から分離し、3 構成を評価した。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -82,7 +82,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 課題 41 のカード表と減衰処理を廃止した。適格性、昇格までの残り回数、要求中、常駐、失敗時の観測抑止を既存の参照フィールドに収める。履歴分析からの重複登録も廃止した。[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`BlockRef`、TEST-JITR-145〜TEST-JITR-147 を参照する。旧エイジング専用の 5 試験は対象機構とともに廃止した。
 
-### ラウンド1の残課題
+### ラウンド1の記録（課題 45〜48）
 
 以下は読み合わせの記録。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
 
@@ -100,7 +100,29 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 48-G | 大規模キャッシュ（対応済み） | TEST-JITR-156・TEST-JITR-157。全バンク索引を廃止し、3 面のマージで PC 順を維持。2 面の逆引き比較上界と RAM 配分を更新 |
 | 48-H | 構成別評価（対応済み） | TEST-JITR-158。初回進入で欠測を検出し、直接連結時の検査を省略する。実測結果は [backlog_list.md](docs/plans/backlog_list.md) を参照 |
 
-課題 48 の後に下記の D1〜D3 を現行の実装で再判定し、Python の残り 3 ファイルの移行を終えてラウンド2に入る案とする。重複定理、不要な仮定、上位の主張に接続しない定理も分類対象とする。ベンチマークと Core Spec の再確認は [backlog_list.md](docs/plans/backlog_list.md) の検証作業として区別する。Native のステンシル寸法、製品 ABI と実機性能は製品実装時に確認する。
+### 課題 49 とラウンド1の区切り（2026-12-31）
+
+| 範囲 | 結果と参照先 |
+| --- | --- |
+| 49-A | mruby/c の共通入力 [README.md](experiments/tssim/benchmarks/mrubyc/README.md) を Native と Wasm で照合（`75cf297b`）。非 JIT ランタイム単体の ROM 目標とシステム全体の予算を分離（[RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean)、`3f99506c`） |
+| 49-B-1a・1b | BasicBlock 共通部を 12 B に縮小し、JIT 専用情報とループ出口を分離。深さの保存を廃止（`d97f0c6e`、`40989600`） |
+| 49-B-2a・2b | プレーンの短い i32 定数を 1 B に圧縮。RPN を 256 枠の直接ディスパッチに統合（`a454b53d`、`a707c604`） |
+| 49-B-3・4a・4b | シフト導出案を経て、Loader の基数索引 3 本と名前のハッシュ計算を廃止。ファイル位置と Export は記述子を二分探索し、Import は宣言順に照合（[Loader.lean](experiments/lean4/Fireball/Loader.lean)、`44528f4c`） |
+| 49-B-5a・5b | TLB 容量を PTE 上限から、XOR のシフトをページ配置から導出。参照構成は 8 枠、シフト (3, 14)。最適性の対象は評価した配置での衝突数（[TlbFold.lean](experiments/lean4/Fireball/TlbFold.lean)、`532bdc49`、`cfde3c16`） |
+
+**Fireball での確認**　`cfde3c16` で通常版 `plain.wasm` を TS 参照実装に直接ロードした。Minimal と Standard は定義関数 413 件が上限 256 件を超えて拒否された。PC Max は構成ごとに新しいシステムを作り、`run` の yield を再開して終了値 0、`result` と `result_size` から出力 `338350` と改行を確認した。ロード時アリーナの使用量は Plain 176,768 B、RPN 196,376 B、JIT 225,712 B。ゲストのリニアメモリや JIT キャッシュを含む物理 RAM ピークは未測定。既存の Native・Node.js 比較とは別の手動確認である。
+
+**49-B-6 の扱い**　[requirement_list.md](docs/requires/requirement_list.md) のユースケース 4 に従い、ゲストは安全に停止して Flash 上の Wasm を独立に更新できる前提を維持する。実行中の参照元は不変とし、ファームウェアにゲスト固有の生成済みメタデータを組み込む案は採用しない。BasicBlock 粒度の再検討はここで打ち切り、OTA の実装検証は別途扱う。
+
+### ラウンド2の準備
+
+**再開点**　D1 の静的経路表は対応済み。下記の判断待ち D2・D3 を順に整理し、Interpreter の Python 概念コード 3 ファイルの検証内容を Lean と TS に移す。スケジューラ、IPC、割り込み境界、障害隔離のモデル検査は維持する。
+
+1. Lean 環境から定理名・型・依存関係を抽出し、機械生成できる情報と人が判断する分類を分ける。分類とレビューの手順をスキルにまとめる。
+2. 要求、合成、コンポーネント契約、不変条件、資源上界・下界、補助、具体例に分類する。各前提の保証元、上位の利用先、外部仮定、実装確認事項を区別する。重複、冗長な仮定、上位の主張に接続しない定理を点検する。
+3. 要求、アーキテクチャ、構成・資源予算、Tier 1 Core、Tier 1 Interface、Tier 2、Tier 3 Platform、Tier 3 Plugins の順で仕様を見直す。最後に層間の合成と要求への接続、WIT・試験仕様・参照実装との対応を照合する。
+
+ベンチマークと Core Spec の再確認は [backlog_list.md](docs/plans/backlog_list.md) の検証作業として区別する。Native のステンシル寸法、製品 ABI と実機性能は製品実装時に確認する。
 
 ### Python 概念コードの移行候補
 
@@ -116,7 +138,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 以前からの残件 | 状態 | 再開時の確認点 |
 | --- | --- | --- |
-| D1〜D3 | 設計判断待ち | 経路表の確定時期、HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
+| D2・D3 | 設計判断待ち | HAL のタスク配置、停止要求後の手動起動。D3 は自動再起動の抑止やデバッガ切断の試験だけでは判定できない |
 
 ## 2026-12-28 インタープリタレビューで修正した指摘
 
@@ -152,9 +174,14 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 | 項目 | 判断に必要な差分 |
 | --- | --- |
-| D1　静的な経路表 | StaticConfig.lookup_exact、same_channel_iff（[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean)） と IPC 設計 §3（[ipc_router.md](docs/components/tier1_interface/ipc_router.md)） に対し、TS は 起動時の登録（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） と registerService（[ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts)） を使う。起動後の追加登録を許す範囲と、生成表との同値性をどこで検査するか決める。 |
 | D2　HAL の受信タスク配置 | HalRoute.driver_for_lookup（[Tier3.lean](experiments/lean4/Fireball/Tier3.lean)） は宛先を扱う。TEST-IPCR-28 の未検証範囲（[ipc_router_test_spec.md](docs/qa/tier1_interface/ipc_router_test_spec.md)） にある標準入出力・時計のグループ別タスク共有を TS で維持するか、物理ドライバごとの配置（[platform_driver.md](docs/components/tier3_platform/platform_driver.md)） に合わせて TCB 予算も見直すか決める。 |
 | D3　停止中のホストからの再入 | reentrant_stop（[Execution.lean](experiments/lean4/Fireball/Tier1/Execution.lean)） と COOS の逐次実行区間（[os_coos.md](docs/components/tier1_core/os_coos.md)） を参照。destroy と runGuest（[create_system.ts](experiments/tssim/src/composition/create_system.ts)） について、サービス処理中に破棄を要求し、停止完了前にホストが手動起動を試す経路を確認する。自動再起動の抑止とは別に呼出し契約を判断する。 |
+
+### D1 静的な経路表（対応済み）
+
+- **根拠**　[requirement_list.md](docs/requires/requirement_list.md) §3.1.3 と [system_config.md](docs/components/tier1_core/system_config.md) §3.3.2。変更前（`cfde3c16`）は起動後に未構成の URI を追加できた。
+- **決定**　[ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の register-service と TS の registerService を廃止。[create_system.ts](experiments/tssim/src/composition/create_system.ts) でゲスト・組込み・試験用の経路をまとめ、[ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) で URI 順の表と逆引きを固定する。管理対象の公開状態は [service.ts](experiments/tssim/src/tier1_interface/service.ts) の既存の枠から引く。
+- **検証**　[StaticConfig.lean](experiments/lean4/Fireball/StaticConfig.lean) の Registry は入力行の保存、完全一致、逆引き、許可と公開による解決、再公開時の番号保存を扱う。TEST-CFG-10・TEST-CFG-11・TEST-IPCR-01 で構成拒否と入力変更後の不変性、TEST-SVC-16 で同じ番号の再利用を確認した。HAL の受信タスク配置は D2 で扱う。
 
 ## 対応済みの範囲
 

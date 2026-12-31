@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { IPC_KV_BYTES, IPC_KV_SLOTS, KvStorage, KvView, unpackScope, validKvBatch, type KvPair } from "./ipc_kv.ts";
 export type { KvPair } from "./ipc_kv.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
-import { fnv1a32, MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
+import { fnv1a32 } from "../tier1_core/containers.ts";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import {
   PRINTK_IPC_INVALID_OWNERSHIP,
@@ -269,12 +269,15 @@ export type IpcStatus =
 export type RequestFields = Pick<KvView, "find" | "length">;
 type BeginRequest = (request: IpcMessage, entries: RequestFields) => ((success: boolean) => void) | undefined;
 
-interface ServiceRoute {
-  readonly begin?: BeginRequest;
-  readonly published?: (() => boolean) | undefined;
+export interface IpcEndpoint {
   readonly uri: string;
-  readonly serviceRole: SecurityRole;
+  readonly role: SecurityRole;
   readonly channel: ChannelId;
+}
+
+export interface ServiceRoute extends IpcEndpoint {
+  readonly begin?: BeginRequest;
+  readonly published?: () => boolean;
 }
 
 export type RbacPolicy = (senderRole: SecurityRole, targetRole: SecurityRole) => boolean;
@@ -289,13 +292,31 @@ export const DEFAULT_RBAC_POLICY: RbacPolicy = (sender, target) => {
 };
 
 export function createRbacPolicyFromConfig(config: SystemConfig): RbacPolicy {
-  const matrix = config.routerRoleMatrix;
+  const matrix = config.routerRoleMatrix.map(({ sender, target }) => ({ sender, target }));
   if (matrix.length === 0) return DEFAULT_RBAC_POLICY;
   return (sender, target) => matrix.some((e) => e.sender === sender && e.target === target);
 }
 
 function roleCode(role: SecurityRole | undefined): number {
   return role === undefined ? 0xffffffff : ROLES.indexOf(role) >>> 0;
+}
+
+/** Validate and snapshot both directions once. Each channel references the same frozen record. */
+function compileRoutes(config: SystemConfig, input: readonly ServiceRoute[], rbac: RbacPolicy) {
+  assert.ok(input.length <= config.maxRouterServices, "Insufficient IPC routes");
+  const byChannel = new Array<ServiceRoute | undefined>(config.maxChannels).fill(undefined);
+  const routes = input.map(route => Object.freeze({ ...route }))
+    .sort((a, b) => a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0);
+  for (const [i, route] of routes.entries()) {
+    const { uri, role, channel } = route;
+    assert.ok(i === 0 || routes[i - 1]!.uri !== uri, "Duplicate service URI: " + uri);
+    assert.ok(Number.isInteger(channel) && channel >= 0 && channel < config.maxChannels &&
+      !config.reservedChannels.includes(channel), "Invalid IPC channel: " + channel);
+    assert.ok(!byChannel[channel], "Duplicate IPC channel: " + channel);
+    assert.ok(ROLES.includes(role) && ROLES.some(sender => rbac(sender, role)), "No permitted sender: " + uri);
+    byChannel[channel] = route;
+  }
+  return { routes: Object.freeze(routes), byChannel: Object.freeze(byChannel) };
 }
 
 export class IpcRouter {
@@ -305,11 +326,8 @@ export class IpcRouter {
   private readonly rbac: RbacPolicy;
   private readonly printk?: PrintkEventSink;
   private readonly blockPool: SharedBlockPool;
-  private readonly routeIndex: MutableFlatMapStorage<ServiceRoute[]>;
-  private readonly routesView: ReadOnlyFlatMapView<ServiceRoute[]>;
-  private routeCount = 0;
-  // Resolve the manager binding once, when building the static route.
-  publicationFor?: (uri: string) => (() => boolean) | undefined;
+  readonly #routes: readonly ServiceRoute[];
+  readonly #byChannel: readonly (ServiceRoute | undefined)[];
 
   cancelUndelivered(uri: string): void {
     const route = this.findRoute(uri);
@@ -320,24 +338,23 @@ export class IpcRouter {
     const route = this.findRoute(uri);
     return route !== undefined && this.taskPort.hasRequest(route.channel);
   }
-  private readonly byChannel: (ServiceRoute | undefined)[];
 
   constructor(
     config: SystemConfig,
     taskPort: CurrentTaskPort,
     memory: IpcMemory,
-    rbac: RbacPolicy = createRbacPolicyFromConfig(config),
     printk?: PrintkEventSink,
+    input: readonly ServiceRoute[] = [],
   ) {
     this.config = config;
     this.taskPort = taskPort;
     this.#memory = memory;
-    this.rbac = rbac;
+    this.rbac = createRbacPolicyFromConfig(config);
     this.printk = printk;
     this.blockPool = new SharedBlockPool(config.maxShmBlocks);
-    this.routeIndex = new MutableFlatMapStorage<ServiceRoute[]>(config.maxRouterServices);
-    this.routesView = this.routeIndex.view();
-    this.byChannel = new Array<ServiceRoute | undefined>(config.maxChannels).fill(undefined);
+    const { routes, byChannel } = compileRoutes(config, input, this.rbac);
+    this.#routes = routes;
+    this.#byChannel = byChannel;
   }
 
   get availableMessageBlocks(): number {
@@ -349,54 +366,20 @@ export class IpcRouter {
   }
 
   private findRoute(uri: string): ServiceRoute | undefined {
-    const bucket = this.routesView.find(fnv1a32(uri));
-    if (!bucket) return undefined;
-    for (let i = 0; i < bucket.length; i += 1) {
-      if (bucket[i]!.uri === uri) return bucket[i];
+    let lo = 0, hi = this.#routes.length;
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      const route = this.#routes[mid]!;
+      if (route.uri === uri) return route;
+      if (route.uri < uri) lo = mid + 1;
+      else hi = mid;
     }
     return undefined;
   }
 
-  registerService(uri: string, serviceRole: SecurityRole, channel: ChannelId, begin?: BeginRequest): IpcStatus {
-    if (!Number.isInteger(channel) || channel < 0 || channel >= this.byChannel.length ||
-        this.config.reservedChannels.includes(channel)) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
-      return "err_not_found";
-    }
-    const existing = this.findRoute(uri);
-    if (existing) {
-      if (existing.serviceRole === serviceRole && existing.channel === channel) return "success";
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(existing.serviceRole), roleCode(serviceRole));
-      return "err_permission_denied";
-    }
-    if (this.byChannel[channel]) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(this.byChannel[channel]!.serviceRole), roleCode(serviceRole));
-      return "err_permission_denied";
-    }
-    if (!ROLES.some(role => this.rbac(role, serviceRole))) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, roleCode(serviceRole));
-      return "err_permission_denied";
-    }
-    if (this.routeCount >= this.config.maxRouterServices) {
-      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
-      return "err_message_too_large";
-    }
-    const route: ServiceRoute = { uri, serviceRole, channel, begin, published: this.publicationFor?.(uri) };
-    const key = fnv1a32(uri);
-    const bucket = this.routesView.find(key);
-    if (bucket) bucket.push(route);
-    else if (!this.routeIndex.insert(key, [route])) {
-      this.emitDiag(PRINTK_LEVEL_ERROR, PRINTK_IPC_MSG_TOO_LARGE, this.routeCount + 1, this.config.maxRouterServices);
-      return "err_message_too_large";
-    }
-    this.byChannel[channel] = route;
-    this.routeCount++;
-    return "success";
-  }
-
   assertGuestReceiver(uri: string, role: SecurityRole): void {
     const route = this.findRoute(uri);
-    assert.ok(route?.serviceRole === role,
+    assert.ok(route?.role === role,
       "Guest receiver requires a matching service route");
   }
 
@@ -411,8 +394,8 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, fnv1a32(uri));
       return err("err_not_found");
     }
-    if (!this.rbac(caller.role, route.serviceRole)) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
+    if (!this.rbac(caller.role, route.role)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.role));
       return err("err_permission_denied");
     }
     return ok(route.channel);
@@ -442,13 +425,13 @@ export class IpcRouter {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, 0xffffffff, 0xffffffff);
       return err("err_permission_denied");
     }
-    const route = this.byChannel[channel];
+    const route = this.#byChannel[channel];
     if (!route) {
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_UNKNOWN_URI, channel >>> 0);
       return err("err_not_found");
     }
-    if (!this.rbac(caller.role, route.serviceRole)) {
-      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.serviceRole));
+    if (!this.rbac(caller.role, route.role)) {
+      this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(route.role));
       return err("err_permission_denied");
     }
     if (route.published?.() === false) return err("err_not_found");
@@ -494,7 +477,7 @@ export class IpcRouter {
     // supplied by a host adapter can narrow that set, never expand it.
     for (const uri of typeof binding === "string" ? [binding] : binding) {
       const route = this.findRoute(uri);
-      if (!route || route.serviceRole !== caller.role) continue;
+      if (!route || route.role !== caller.role) continue;
       assert.ok(!this.taskPort.ownsDeliveredRequest(route.channel), "IPC receive before reply");
       if (route.published?.() === false || (channel !== undefined && channel !== route.channel)) continue;
       channels.push(route.channel);
@@ -510,7 +493,7 @@ export class IpcRouter {
     }
     const channels = this.collectReceivableChannels(caller, channel);
     if (!channels.length) {
-      const targetRole = channel === undefined ? undefined : this.byChannel[channel]?.serviceRole;
+      const targetRole = channel === undefined ? undefined : this.#byChannel[channel]?.role;
       this.emitDiag(PRINTK_LEVEL_WARN, PRINTK_IPC_RBAC_DENIED, roleCode(caller.role), roleCode(targetRole));
       return err("err_permission_denied");
     }
@@ -605,10 +588,6 @@ export class ServiceFacade {
 
   constructor(router: IpcRouter) {
     this.router = router;
-  }
-
-  register(uri: string, role: SecurityRole, channel: ChannelId): IpcStatus {
-    return this.router.registerService(uri, role, channel);
   }
 
   lookup(uri: string): Result<ChannelId, IpcStatus> {

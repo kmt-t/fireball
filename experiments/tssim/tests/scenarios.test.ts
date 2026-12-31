@@ -651,7 +651,7 @@ test("HAL device registry, IPC/task wiring, CMD_*, UART rings, timer delta, debu
   assert.equal(sys.hal.uartRings.tx.pop(), 0x41);
   assert.equal(sys.hal.uartRings.rx.pop(), 0x42);
   assert.deepEqual(sys.hal.dispatchCommand(HAL_CMD_CLOCK_RES, 3), { ok: true, value: 1n });
-  assert.ok(sys.hal.registerIpcServices(sys.ipc, [16, 17, 18, 19]) >= 4);
+  assert.equal(sys.hal.getDeviceRegistry().filter(d => d.implemented).length, 4);
   assert.throws(() => sys.hal.registerHalTask(sys.coos), /Service already active/);
   const reg = sys.hal.getDeviceRegistry();
   assert.ok(reg.some((d) => d.uri === "fireball://hal/stdout/0" && d.implemented));
@@ -946,11 +946,10 @@ test("COOS HAL IPC reply, BLOCKED_TIMER pollWait, cooperative debugger continue,
     halSys.destroy();
 
     // #29: COOS termination invokes ipc.reclaimTaskBlocks
-    const blkSys = createSystem({ config: { maxShmBlocks: 1 } });
+    const blkSys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], config: { maxShmBlocks: 1 } });
     const srv = blkSys.coos.registerTask("srv", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
     const s1 = blkSys.coos.registerTask("s1", "runtime", () => "yield");
     assert.ok(srv.ok && s1.ok);
-    assert.equal(blkSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
     const msg1 = blkSys.coos.runAsTask(s1.value, () => blkSys.ipc.sendMessage(3, []));
     assert.ok(msg1.ok);
     const recv1 = blkSys.coos.runAsTask(srv.value, () => blkSys.ipc.receiveMessage(3));

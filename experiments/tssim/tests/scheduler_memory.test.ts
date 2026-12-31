@@ -213,7 +213,7 @@ test("TEST-MEM-26/27/28/29/30: arenas are unique per runtime and reusable after 
 });
 
 test("TEST-MEM-10d: ownership and mapping notifications follow successful transitions only", () => {
-  const { coos, memory, ipc } = createSystem();
+  const { coos, memory, ipc } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }] });
   const changes: number[][] = [];
   memory.onOwnerChanged = (h, base, old, owner) => {
     assert.equal(memory.readSharedOwner(h), owner);
@@ -247,7 +247,7 @@ test("TEST-MEM-10d: ownership and mapping notifications follow successful transi
 test("TEST-MEM-43: SHM task operations require the current owner and preserve rejected grants", () => {
   const invalid = { ok: false, error: "invalid_owner" };
   assert.deepEqual(new RuntimeMemory(DEFAULT_SYSTEM_CONFIG).allocateShared(8), invalid);
-  const { coos, memory, ipc } = createSystem({ config: { maxShmBlocks: 1, shmPoolBytes: 8 } });
+  const { coos, memory, ipc } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }], config: { maxShmBlocks: 1, shmPoolBytes: 8 } });
   const { a, b, send } = shmRoute(coos, ipc);
   const peer = coos.registerTask("other", "runtime", () => "yield");
   assert.ok(peer.ok);
@@ -278,7 +278,7 @@ test("TEST-MEM-43: SHM task operations require the current owner and preserve re
 });
 
 test("RuntimeMemory enforces SHM flight sentinel, loan ID replacement, owner checks, and exit reclaim", () => {
-  const { coos, memory, ipc } = createSystem();
+  const { coos, memory, ipc } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }] });
   const { a, b, send } = shmRoute(coos, ipc);
   assert.deepEqual(coos.runAsTask(a, () => memory.acquireTaskHeap()), {
     ok: false,

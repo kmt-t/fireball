@@ -71,6 +71,10 @@ function unsupportedRequest(reason: string): Extract<ExecOutcome, { kind: "trap"
   return { kind: "trap", moduleId: 0xffff_ffff, functionId: 0xffff_ffff, pc: 0, trapCode: TRAP_UNSUPPORTED, reason };
 }
 
+export function controlUriFor(instanceId: number): string {
+  return `fireball://vsoc/control/${instanceId}`;
+}
+
 export class VsocRuntime {
   private readonly stacks: RuntimeStacks;
   private readonly config: SystemConfig;
@@ -104,7 +108,7 @@ export class VsocRuntime {
     this.interpreter = interpreter;
     this.startupEvents = startupEvents;
     this.instanceId = instanceId;
-    this.controlUri = `fireball://vsoc/control/${instanceId}`;
+    this.controlUri = controlUriFor(instanceId);
     this.virq = new VirqController(
       config.virqMaxNodes,
       config.maxHalInterfaces,

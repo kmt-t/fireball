@@ -103,11 +103,10 @@ test("TEST-VSOC-75: a vIRQ can resolve a channel but cannot halt or reboot the g
     body.call(0).i32Store(0);
   }
   const wasm = guest(body.i32Const(VIRQ_RET_HANDLED), true);
-  const sys = createSystem({ guestBoot: {
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], guestBoot: {
     entry: "boot", load: rt => rt.load(wasm).ok,
   } });
   const { vsoc, coos, ipc } = sys;
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   const mem = vsoc.currentMemory!;
   const ram = mem.rawBytes();
   ram.set(new TextEncoder().encode(uri), 64);

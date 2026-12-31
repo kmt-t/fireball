@@ -19,7 +19,7 @@ IPCルータは、URIベースのサービスディスカバリ（`{IPCDI}`）�
 
 ### 3.1 データ構造
 <!-- traceability: {META_FlatMapIndexed} {RoleBasedAccessControl} -->
-- **レジストリエントリ**: 構成済みの URI、宛先ロール、サービス番号を保持する（`{IPCRegistry}`）。 <!-- definition: {IPCRegistry} --> 内部的には、ROM 上の `constexpr` ソート済み配列（`FB_CONF_IPC_MAX_SERVICES` 件）に対する `fireball::flat_map_view<std::string_view, registry_entry>` を用い、高速なディスパッチを実現する。
+- **レジストリエントリ**: 構成済みの URI、宛先ロール、物理チャネル番号を保持する（`{IPCRegistry}`）。 <!-- definition: {IPCRegistry} --> 内部的には、ROM 上の `constexpr` ソート済み配列（最大 `FB_CONF_IPC_MAX_SERVICES` 件）に対する `fireball::flat_map_view<std::string_view, registry_entry>` を用い、高速なディスパッチを実現する。
 - **ロールマトリックス**: コンパイル時に定義された、ロール間の通信許可を判定するマトリックス。
 
 #### サービス番号と CSP チャネル
@@ -88,7 +88,7 @@ IPC通信の最小単位。要求と追加応答を合わせて 8 組を ABI 上
 
 - **機能的IPC**: キーを、受信側が定義する関数やリクエスト種類を特定する識別子として使用する。
 - **辞書参照IPC**: キーを、受信側が保持する静的な辞書内の文字列オフセットとして解釈する（`{DictionaryBasedIPC}`）。 <!-- definition: {DictionaryBasedIPC} -->
-- **階層URIルーティング**: 各HALサブシステムは `fireball://hal/<type>/<instance>`（例: `fireball://hal/uart/0`, `fireball://hal/gpio/0` 等）の正規化URIで登録する。IPCルータを介して $O(\log N)$ でディスパッチする。
+- **階層URIルーティング**: 各HALサブシステムは `fireball://hal/<type>/<instance>`（例: `fireball://hal/uart/0`, `fireball://hal/gpio/0` 等）の正規化URIで構成する。IPCルータを介して $O(\log N)$ でディスパッチする。
 
 #### IPCメッセージ（message）
 <!-- traceability: {META_FlatMapIndexed} {OwnershipTransfer} -->
@@ -104,13 +104,15 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
 
 #### レジストリエントリ（registry_entry）
 <!-- traceability: {META_FlatMapIndexed} -->
-システム内で公開されているサービスの情報を管理する。
+[system_config.md](docs/components/tier1_core/system_config.md) §3.3.2 の宛先を URI 昇順に並べ、行位置を論理サービス番号とする。物理チャネル番号からも同じ行を逆引きする。起動後の行の追加・変更・削除は認めない。
+
+管理対象の宛先は構成時に対応するサービス枠に結び付ける。管理側が更新するのは公開状態と受信実体だけである。停止中も番号は確保し、再起動時も同じ行を使う。管理対象外の宛先でも受信には COOS による担当先の割当てが必要である。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
 | サービスURI | サービスを一意に特定するための正規化された文字列 | 文字列ビュー | - |
-| セキュリティロール | サービスのデバイス種別に割り当てられた権限レベル | ビットフラグ | - |
-| デバイスインスタンスID | 同じデバイス種別の物理インスタンスをURI内で識別する番号 | 整数 | URIの`<instance-id>` |
+| セキュリティロール | 宛先の種別 | ロール列挙値 | - |
+| 物理チャネル番号 | 全許可送信元で共有する待ち受け先 | 整数 | 範囲内・未予約・重複なし |
 
 ※ 待ち受けチャネルはレジストリエントリのデバイスインスタンスへ対応付ける。`FB_CONF_ROUTER_ROLE_MATRIX`（9x9）の ALLOW セルはデバイス種別間の権限を定義し、URIのインスタンスIDが同じ種別の宛先を区別する。1 本のチャネルは一つの宛先インスタンスに対応する。RoleへインスタンスIDを追加してはならない。
 
@@ -118,9 +120,9 @@ Key-Valueペアを複数集約した要求・応答の基本単位である（`{
 
 ### 4.1 アルゴリズム
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} {OwnershipTransfer} {IPC_ZeroCopy} {ResourceLifecycle} {StateConsistency} {IPCRouter} {IPC_Resource_Isolation} -->
-- **サービス検索**: `fireball::flat_map_view` を用いて、URI文字列からサービス番号を $O(\log N)$ で取得する（`{LowLatencyLookup}`）。 <!-- definition: {LowLatencyLookup} -->
+- **サービス検索**: `fireball::flat_map_view` を用いて、URI の完全一致を $O(\log N)$ 回の文字列比較で判定する（`{LowLatencyLookup}`）。 <!-- definition: {LowLatencyLookup} -->
 - **メッセージ内検索**: メッセージ本体をソート済み配列とし `fireball::flat_map_view` で引くことで、受信側でのパラメータ検索を高速化する。
-- サービス固有の貸与を伴う要求では、登録したサービスが送信受理時と応答確定時または取消し時に権限を更新する。後者は送信者を起床する前に一度だけ行う。ルータはサービス固有のコマンドを解釈しない。
+- サービス固有の貸与を伴う要求では、構成済みのサービスが送信受理時と応答確定時または取消し時に権限を更新する。後者は送信者を起床する前に一度だけ行う。ルータはサービス固有のコマンドを解釈しない。
 - **要求・応答を伴う所有権移譲 (Zero-Copy CSP Handoff)**:
     1. **Request Revoke**: URI 検索・RBAC 判定・サイズ制限チェックを通過して宛先チャネルを確保した後に実行する。送信側タスクの権限を無効化し、リソースを `IN_FLIGHT` 状態にする。Scheduler は現在実行中の送信元 TCB の `task_id` を `sender_id` へ設定する。
     2. **Request Rendezvous / Grant**: 送信側は専用 CSP チャネル 1 本上でバッファなし同期ハンドオフを行う。受信側が担当実体のチャネルを待ち受け、到達した要求を `RECEIVER_OWNS` で取得する。受信側が未到達の場合は送信側を協調スケジューラ上でブロックする。
@@ -393,7 +395,7 @@ stateDiagram-v2
 
 ### 4.3.1 二分探索による O(log N) 低遅延ルックアップ
 <!-- traceability: {META_AccessDictionary} {META_FlatMapIndexed} -->
-* **サービス検索**: サービスレジストリ（URI からサービス番号への解決）は、コンパイル時にソートされた URI 文字列スパンに対して二分探索を行う。動的アロケーションを行わず、$O(\log N)$ の低遅延名前解決を達成する。TS の [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) はハッシュ値で整数索引を二分探索し、候補の URI を照合する。[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の測定範囲は整数索引に限る。ハッシュ計算と同一バケット内の文字列比較を含む名前解決全体の時間は未測定。
+* **サービス検索**: TS の [ipc.ts](experiments/tssim/src/tier1_interface/ipc.ts) も構成時に複製・整列した URI を直接二分探索する。[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の整数索引の測定に文字列比較の時間は含まれない。
 * **メッセージ内検索**: メッセージ引数は、キー値を昇順にソートした固定長配列として実装する。受信側でのパラメータ探索に $O(\log N)$ の二分探索を適用し、ゼロコスト抽象化を保証する。
 
 ### 4.3.2 CSP Handoff の協調復帰条件
@@ -489,33 +491,22 @@ sequenceDiagram
 ### 5.1 公開API
 外部から利用可能なオブジェクト指向APIを定義する。
 
-#### サービス登録（register_service）
-
-| 項目 | 内容 |
-| :--- | :--- |
-| 機能概要 | 管理側が起動したサービス実体を構成済み URI に結合する。 |
-| シグネチャ | `register_service(uri: 文字列ビュー, role: 宛先ロール, channel: ID値) -> 結果型` |
-| 引数 | `uri`: サービスURI<br>`role`: 宛先ロール<br>`channel`: 構成で当該 URI に割り当てたチャネル |
-| 戻り値 | 結果型 (成功時は空、失敗時はエラー) |
-| 事前条件 | 管理側からの呼出しであり、URI・ロール・チャネルが同じ構成エントリを指し、別実体が占有していないこと。 |
-| 事後条件 | 固定表を変更せず宛先チャネルを稼働実体に結合する。失敗時は既存の結合を保つ。新規要求の受付は管理側の稼働公開に従う。 |
-
 #### サービス検索（lookup_service）
 <!-- traceability: {IPC_HandleBased} -->
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 指定されたURIに対応する認可済み通信チャネルオブジェクトを取得する。呼び出し元の権限チェックはスケジューラの TCB（`current_task.role`）から確定取得して行う（自己申告ロールの偽装を完全排除）。 |
-| シグネチャ | `lookup_service(uri: 文字列ビュー) -> オプショナル値` |
+| 機能概要 | 指定されたURIに対応する認可済み物理チャネル番号を取得する。呼び出し元の権限チェックはスケジューラの TCB（`current_task.role`）から確定取得して行う（自己申告ロールの偽装を完全排除）。 |
+| シグネチャ | `lookup-service: func(uri: string) -> result<u32, ipc-status>` |
 | 引数 | `uri`: 検索対象のサービスURI |
-| 戻り値 | オプショナル値 (成功時は認可済み `Channel` オブジェクト, 失敗時は空) |
-| エラー時の挙動 | 見つからない場合は `ERR_NOT_FOUND` を、権限がない場合は `ERR_PERMISSION_DENIED` を通知する。 |
-| 補足 | ルックアップオーバーヘッドを削減するため、クライアントはこの認可済みチャネルオブジェクトをキャッシュして利用することが推奨される。 |
+| 戻り値 | 成功時は物理チャネル番号、失敗時は `ipc-status` |
+| エラー時の挙動 | 未構成または管理対象が未公開の場合は `ERR_NOT_FOUND` を、権限がない場合は `ERR_PERMISSION_DENIED` を通知する。 |
+| 補足 | 番号はキャッシュできる。送信ごとに公開状態と現在の TCB のロールを再確認する。 |
 
 #### メッセージルーティング（route_message）
 <!-- traceability: {OwnershipTransfer} {IPC_ZeroCopy} {CSP_Handoff} -->
 
-送信者と受信者がホストかゲストかによらず、[ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の同じ `ipc-message` を使う。宛先登録に個別の要求形式を持たせない。キーの意味、必須項目、未知のキーの扱いはサービスが決める。ルータは構造と権限の検査だけを担当し、特定の識別キーを長さやデータのために予約しない。
+送信者と受信者がホストかゲストかによらず、[ipc_router_contract.wit](docs/components/tier1_interface/wit/ipc_router_contract.wit) の同じ `ipc-message` を使う。宛先表に個別の要求形式を持たせない。キーの意味、必須項目、未知のキーの扱いはサービスが決める。ルータは構造と権限の検査だけを担当し、特定の識別キーを長さやデータのために予約しない。
 
 `RESOURCE` の各値は管理側の貸与記録を引くためのハンドルである。各ハンドルが指す [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 のブロック全体を移譲する。KV の使用件数や転送するデータ長で移譲範囲を縮めない。送信者は実行中の TCB から確定し、現貸与の有効性と移譲権限、同じ貸与の重複がないことを全件確認してから最初の Revoke を行う。通常値は同じ数値でも貸与を発生させない。Grant でハンドルが変わる場合は対応する RESOURCE 値に反映してから受信側に公開する。
 
@@ -527,7 +518,7 @@ sequenceDiagram
 | :--- | :--- |
 | 機能概要 | 事前認可された `Channel` オブジェクト上で要求を送信し、返信または取消しの結果が確定するまで送信側をブロックする。応答は受信側が同じメッセージへ応答コードを設定し、エコーまたは追加KV付きで返す。送信のたびに呼び出し元 TCB ロールと宛先ロールの組を権限表で検証する。 |
 | シグネチャ | `route_message(channel: 通信チャネルオブジェクト, msg: ipc-message) -> result<ipc-message, ipc-status>` |
-| 引数 | `channel`: 認可済み通信チャネルオブジェクト<br>`msg`: 型付き KV を格納した送信メッセージ（`ipc-message`） |
+| 引数 | `channel`: 認可済み物理チャネル番号<br>`msg`: 型付き KV を格納した送信メッセージ（`ipc-message`） |
 | 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。メッセージのKey-Valueペア数が §3.3 の固定上限を超えている場合は `ERR_MSG_TOO_LARGE`、ロール不一致の場合は `ERR_PERMISSION_DENIED` を返す。 |
 | エラー時の挙動 | 使用中は `err-busy` を返す。サイズ超過・権限不足・使用中の拒否は Revoke 前に確定し、送信側が所有権を保持する。Revoke 後の相手の未到達は待機を継続する。配送先確定後の受信者終了は GOTCHA-IPC-02 に従う。 |
 
@@ -547,7 +538,7 @@ sequenceDiagram
 <!-- obligation: {"source":"SelectDetach","relation":"preserves","target":"receive-message","scope":"one-channel-receiver-first","property":"select_detaches_receiver","tests":["TEST-IPCR-17","TEST-IPCR-18","TEST-COOS-12"]} -->
 
 **受信選択（select）** では担当実体のチャネル一つで待ち、最初に受理した要求の送信元を選ぶ。
-IPC ルータは COOS の現在の TCB に結び付いた担当先から静的な宛先表を引き、チャネルを確定する。担当先と登録ロールの整合を確認する。ロールの一致やチャネル番号の所持だけでは受信権限を得られない。未割当て、失効、担当先の不一致は待機登録や要求の取得に先立って `ERR_PERMISSION_DENIED` とし、待機中の送信者と要求の所有権を保つ。ゲストが受信する場合も管理側が起動時に担当先を指定し、ゲストから受信先を指定する引数は設けない。
+IPC ルータは COOS の現在の TCB に結び付いた担当先から静的な宛先表を引き、チャネルを確定する。担当先と構成済みロールの整合を確認する。ロールの一致やチャネル番号の所持だけでは受信権限を得られない。未割当て、失効、担当先の不一致は待機登録や要求の取得に先立って `ERR_PERMISSION_DENIED` とし、待機中の送信者と要求の所有権を保つ。ゲストが受信する場合も管理側が起動時に担当先を指定し、ゲストから受信先を指定する引数は設けない。
 
 [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `IpcChannel.receive_requires_binding` と `receive_waiting_iff` は、現在の TCB の割当てと宛先ごとの稼働実体を管理側から得る前提で、静的な送信先探索と受信成立を結ぶ。
 待機登録、競合、起床前の解除は COOS の受信選択（[`os_coos.md`](docs/components/tier1_core/os_coos.md)） に従う。選択で確定した経路は返信または取消しまで保持する。

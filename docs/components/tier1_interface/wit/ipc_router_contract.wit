@@ -55,12 +55,9 @@ interface types {
 /// 呼び出し元の権限ロール（sender_role / receiver_role）は、偽装防止のため
 /// スケジューラが現在実行中の TCB（Task Control Block）から暗黙的・確定的に取得される。
 interface router {
-    use types.{role, ipc-message, ipc-status};
+    use types.{ipc-message, ipc-status};
 
-    /// 管理側が構成済み URI に実体を結合する。channel は構成で決まる宛先チャネル。
-    /// URI、宛先ロール、宛先チャネルの不一致を拒否し、宛先ごとに一つのチャネルを使う。
-    register-service: func(uri: string, service-role: role, channel: u32) -> ipc-status;
-
+    /// 構成時に確定した表を URI 完全一致で引く。管理対象の未公開宛先は err-not-found。
     /// URI と現在実行中タスクのロールから、権限を検査し、許可された全ロールに同じ宛先チャネルを返す。
     lookup-service: func(uri: string) -> result<u32, ipc-status>;
 

@@ -263,13 +263,12 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
 });
 
 test("TEST-SYS-40/41/43/47/49: lookup and cached send distinguish PERM from NOENT without writing", () => {
-  const sys = createSystem({ config: { maxChannels: 64 } });
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], config: { maxChannels: 64 } });
   const { coos, ipc } = sys;
   const client = coos.registerTask("client", "runtime", () => "yield");
   const denied = coos.registerTask("peer", "hal_uart", () => "yield");
   assert.ok(client.ok && denied.ok);
   const uri = "fireball://hal/uart/0";
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   assert.ok(sys.vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), client.value).ok);
   const mem = sys.vsoc.currentMemory!;
   const blocks = ipc.availableMessageBlocks;
@@ -305,7 +304,7 @@ test("TEST-SYS-40/41/43/47/49: lookup and cached send distinguish PERM from NOEN
 test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdma_start", () => {
   const wasm = emitWasmModule({ types: [], memory: { initialPages: 1, maxPages: 4 }, functions: [] });
   const reg = new Uint8Array([9, 0, 0, 0]);
-  const sys = createSystem({ passthrough: {
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], passthrough: {
     mode: "shared", bytes: reg, rights: { read: true, write: true },
     ops: {
       fixedWidth: 4,
@@ -316,7 +315,6 @@ test("fireball_call dispatches System, 8/32/bulk MMIO, IPC, WASI, NOSYS, and vdm
   const client = sys.coos.registerTask("client", "runtime", () => "yield");
   const server = sys.coos.registerTask("uart", "hal_uart", () => "yield", undefined, "fireball://hal/uart/0");
   assert.ok(client.ok && server.ok);
-  assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   assert.ok(sys.vsoc.load(wasm, client.value).ok);
   const mem = sys.vsoc.currentMemory!;
 
@@ -623,9 +621,8 @@ test("COOS runGuest wires JIT yields, SYS_YIELD/RESET, IPC_SEND wait, vIRQ deliv
   assert.equal(jitSys.vsoc.currentExecContext!.globals[0], 99);
 
   // #1 SYS_YIELD & IPC_SEND round-trip via COOS
-  const ipcSys = createSystem({ mode: "interpreter" });
+  const ipcSys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], mode: "interpreter" });
   const peerLog: string[] = [];
-  assert.equal(ipcSys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   const guestMod = emitWasmModule({
     types: [
       { params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
@@ -873,8 +870,7 @@ test("TEST-LOAD-16: table imports require a published local export and publish o
 test("TEST-SYS-42/52: IPC_SEND publishes errno once, after reply or cancellation, BUSY returns immediately", () => {
   for (const mode of ["interpreter", "jit"] as const) {
     for (const action of ["reply", "cancel", "busy"] as const) {
-      const sys = createSystem({ mode });
-      assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
+      const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], mode });
       const mod = emitWasmModule({
         types: [{ params: Array(7).fill(VALTYPE_I32), results: [VALTYPE_I32] }, { params: [], results: [] }],
         imports: [{ module: "fireball", name: "fireball_call", kind: "func", typeIndex: 0 }],
@@ -987,9 +983,8 @@ test("TEST-SYS-48: an unbound guest cannot select a UART by role or handle", () 
     memory: { initialPages: 1 },
     functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
   });
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
   assert.ok(sys.vsoc.load(guest).ok);
-  assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
   assert.throws(() => sys.runGuest("receiver", "main", [], "hal_uart", "fireball://hal/uart/1"),
     /matching service route/);
   const receiver = sys.runGuest("receiver", "main", [], "hal_uart");
@@ -1051,11 +1046,10 @@ for (const action of ["reply", "repeat", "direct", "forwarded", "return", "fallt
         { typeIndex: 1, locals: [], body: new CodeBuilder().op(OP.RETURN).bytes },
       ],
     });
-    const sys = createSystem({ mode, guestBoot: {
+    const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }], mode, guestBoot: {
       entry: "boot", load: runtime => runtime.load(guest).ok,
     } });
     sys.coos.runUntilIdle(5);
-    assert.equal(sys.ipc.registerService("fireball://hal/uart/0", "hal_uart", 3), "success");
     const receiver = sys.runGuest("receiver", "main", [], "hal_uart", "fireball://hal/uart/0");
     assert.ok(receiver.ok);
     sys.coos.runUntilIdle(5);
@@ -1147,7 +1141,7 @@ test("TEST-SYS-02: halt releases only the guest while a service holds an unrelat
   const memory = new LinearMemory(1, 1);
   let request: IpcMessage | undefined;
   let boots = 0;
-  const sys = createSystem({
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }],
     services: [{ name: uri, role: "hal_uart", step() {
       if (!request) {
         const got = sys.ipc.receiveMessage();
@@ -1166,7 +1160,6 @@ test("TEST-SYS-02: halt releases only the guest while a service holds an unrelat
       }).ok;
     } },
   });
-  assert.equal(sys.ipc.registerService(uri, "hal_uart", 3), "success");
   const client = mustOk(sys.coos.registerTask("client", "runtime", () => "done"));
   const sent = mustOk(sys.coos.runAsTask(client, () => sys.ipc.sendMessage(3, [])));
   sys.coos.runStep();
@@ -1316,14 +1309,13 @@ for (const waiting of [false, true]) {
     const code = new CodeBuilder().i32Const(20).i32Const(99).i32Store(0)
       .i32Const(20).i32Const(IPC_RECV).i32Const(0).i32Const(32).i32Const(64)
       .i32Const(16).i32Const(0).i32Const(0).call(0).i32Store(0);
-    const sys = createSystem();
+    const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
     const { ipc, coos, vsoc } = sys;
     const uri = "fireball://hal/uart/0";
     assert.ok(vsoc.load(emitWasmModule({
       ...exitImports, memory: { initialPages: 1 },
       functions: [{ typeIndex: 1, locals: [], exportName: "main", body: code.bytes }],
     })).ok);
-    assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
     const receiver = sys.runGuest("uart", "main", [], "hal_uart", uri);
     assert.ok(receiver.ok);
     if (waiting) {
@@ -1357,14 +1349,13 @@ for (const waiting of [false, true]) {
 }
 
 test("TEST-SYS-57/58: typed guest KV validates every RESOURCE before transfer and exports the granted handle", () => {
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
   const { coos, memory, ipc, vsoc } = sys;
   const uri = "fireball://hal/uart/0";
   const a = coos.registerTask("client", "runtime", () => "yield");
   const b = coos.registerTask("server", "hal_uart", () => "yield", undefined, uri);
   assert.ok(a.ok && b.ok);
   const sender = a.value, receiver = b.value;
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   assert.ok(vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), sender).ok);
   const mem = vsoc.currentMemory!;
   const owned = coos.runAsTask(sender, () => memory.allocateShared(8));
@@ -1561,7 +1552,7 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
         .localGet(0).i32Const(1).op(OP.I32_SUB).localTee(0).brIf(0).end().bytes }],
   });
   for (const mode of ["interpreter", "jit"] as const) {
-    const { coos, ipc, vsoc, memory, jit } = createSystem({ mode, config: { loopBackedgeYieldThreshold: 2, jitHotThreshold: 1 } });
+    const { coos, ipc, vsoc, memory, jit } = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }], mode, config: { loopBackedgeYieldThreshold: 2, jitHotThreshold: 1 } });
     assert.ok(vsoc.load(wasm, 1).ok);
     const space = vsoc.currentMemory!;
     const { send } = shmRoute(coos, ipc);
@@ -1589,12 +1580,11 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
 });
 
 test("TEST-MEM-34: guest IPC selects the current loan with an equal saved u32 after wrap", () => {
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/0", role: "hal_uart", channel: 3 }] });
   const { coos, memory, ipc, vsoc } = sys;
   const uri = "fireball://hal/uart/0";
   const a = mustOk(coos.registerTask("client", "runtime", () => "yield"));
   const b = mustOk(coos.registerTask("server", "hal_uart", () => "yield", undefined, uri));
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   mustOk(vsoc.load(emitWasmModule({ types: [], memory: { initialPages: 1 }, functions: [] }), a));
   const mem = vsoc.currentMemory!;
   const invoke = (id: number, args: number[]) => coos.runAsTask(id, () =>
@@ -1631,7 +1621,7 @@ test("TEST-MEM-34: guest IPC selects the current loan with an equal saved u32 af
 
 test("TEST-SYS-03/TEST-SVC-17: a pending individual stop survives guest restart", () => {
   let boots = 0;
-  const sys = createSystem({
+  const sys = createSystem({ ipcRoutes: [{ uri: "user", role: "core_service", channel: 3 }],
     services: [
       { name: "provider", step: () => "yield" },
       { name: "user", dependencies: ["provider"], step: () => {
@@ -1649,7 +1639,6 @@ test("TEST-SYS-03/TEST-SVC-17: a pending individual stop survives guest restart"
       }).ok;
     } },
   });
-  assert.equal(sys.ipc.registerService("user", "core_service", 3), "success");
   const client = mustOk(sys.coos.registerTask("client", "runtime", () => "yield"));
   const sent = mustOk(sys.coos.runAsTask(client, () => sys.ipc.sendMessage(3, [])));
   assert.equal(sys.stopService("provider"), false);

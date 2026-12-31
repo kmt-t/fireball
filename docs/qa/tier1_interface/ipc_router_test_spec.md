@@ -28,8 +28,8 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-IPCR-01 | 整列済み索引による名前解決 | 同種の複数 URI と未登録 URI を用意する | 登録順を変えてチャネルを検索する | 各宛先の登録チャネルを返す。未登録 URI は隣の宛先に一致しない | [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.3.1、`{IPCRegistry}`、[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)、[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の TEST-CONT-01 |
-| TEST-IPCR-02 | URI Lookup成功 | 登録済みURI（例: `fireball://hal/gpio/0`） | `router.lookup(uri)` | `(COMPLETED, channel)` オブジェクトを返す | Stage 1, Stage 2, `{IPCRouter}`, `{IPCRegistry}` |
+| TEST-IPCR-01 | 整列済み索引による名前解決 | 同種の複数 URI と未登録 URI を用意する | 構成順を変えて検索し、構成後に入力行と配列を変更して再検索・送信する | 元の番号を返す。後から加えた URI と番号は正引き・逆引きとも未構成のまま | [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.3.1、`{IPCRegistry}`、[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)、[system_containers_test_spec.md](docs/qa/tier1_core/system_containers_test_spec.md) の TEST-CONT-01 |
+| TEST-IPCR-02 | URI Lookup成功 | 構成済みの公開 URI（例: `fireball://hal/gpio/0`） | `lookup-service(uri)` | 成功値として物理チャネル番号を返す | Stage 1, Stage 2, `{IPCRouter}`, `{IPCRegistry}` |
 | TEST-IPCR-03 | URI Lookup失敗 | 未登録URI | `router.lookup(uri)` を呼ぶ | `(ERR_NOT_FOUND, None)` を返し、メッセージ所有権は送信側のまま(`SENDER_OWNS`) | Error1, `{IPCRouter}`, `{IPCRegistry}`, [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) |
 | TEST-IPCR-04 | ロールベースアクセス制御・許可 | `RUNTIME`→`HAL_GPIO`（許可） | `lookup(uri)` でチャネル取得後 `send(channel, msg)` | `COMPLETED`を返す | [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), {RoleBasedAccessControl} |
 | TEST-IPCR-05 | ロールベースアクセス制御・拒否 & 偽装防止 | 権限表で `RUNTIME`→`DEBUGGER` の拒否を確認 | 公開中の `CORE_SERVICE` に同ロールから `lookup(uri)` を呼ぶ。また許可ロールが取得した宛先チャネルを非許可ロールから直接指定して `send(channel, msg)` を試行 | `ERR_PERMISSION_DENIED`を返し、TCB ロール検査により偽装送信も拒否され、所有権が送信側のまま維持される | Error2, [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md), {RoleBasedAccessControl}, [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) |
@@ -47,7 +47,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | TEST-IPCR-17 | 一つのチャネルで複数送信元を待つ | CORE_SERVICE に RUNTIME と DEBUGGER を許可 | 送信先行と受信先行で両ロールの順序を入れ替える | 両者が同じ番号を取得し、最初に受理した一件だけを受信する。受信待ちなら登録を解除して一度だけ起床する | [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts)、`{SelectDetach}` |
 | TEST-IPCR-18 | 異なる許可ロール間の競合 | TEST-IPCR-17 の先行要求が未完了 | 受信前と受信後に別ロールから同じ宛先へ送信し、返信後に再試行 | 未完了時は `err-busy`。待機を追加せず、返信後に同じチャネルで後続送信を受理する | `{SingleWaiterChannel}`、`{SelectDetach}` |
 | TEST-IPCR-19 | メッセージ配列データ所有権とビュー提供 | エントリ配列構築 | メッセージ構築と所有権状態別のアクセスを実行する | IPCメッセージはキー・バリュー対のソート配列を所有し、非所有ビューでペイロードを提供する。`IN_FLIGHT`中はエントリへアクセスできない。 | 「IPCメッセージ」（直接借用と失効はテスト検証実績と網羅状況で確認） |
-| TEST-IPCR-20 | デバイス種別RoleとURIインスタンスの分離 | 同じデバイス種別のURIを複数登録する | 各URIを検索し、Role・サービスハンドル・CSPチャネルを比較する | Roleは同じデバイス種別値を返し、インスタンスIDはRoleへ含まれない。サービスハンドルとチャネルはURIインスタンスごとに分離され、片方のI/Oが他方のチャネル状態を変更しない。別宛先での交差受信を拒否する | {RoleBasedAccessControl}, {IPCRegistry} |
+| TEST-IPCR-20 | デバイス種別RoleとURIインスタンスの分離 | 同じデバイス種別のURIを複数構成する | 各URIを検索し、Role・サービスハンドル・CSPチャネルを比較する | Roleは同じデバイス種別値を返し、インスタンスIDはRoleへ含まれない。サービスハンドルとチャネルはURIインスタンスごとに分離され、片方のI/Oが他方のチャネル状態を変更しない。別宛先での交差受信を拒否する | {RoleBasedAccessControl}, {IPCRegistry} |
 | TEST-IPCR-21 | 送り元IDのScheduler認証 | 送信元タスクと受信側タスクを異なるTCBで起動する | 送信要求を受信し、`sender_id`を確認する | `sender_id`はSchedulerの送信元TCB `task_id`と一致し、メッセージ入力やルータ引数から変更できない | `{OwnershipTransfer}` |
 | TEST-IPCR-22 | 応答コードのpending境界 | 受信直後のメッセージ | `response_code`を確認し、受信側がコードを設定して`reply`する | 受信直後は`0xffffffff`、reply後は設定値となり、pendingのままreplyできない | `{OwnershipTransfer}` |
 | TEST-IPCR-23 | エコー応答 | 受信側がKVを変更しない | `reply(message, code)`を実行する | 送信側は同じメッセージオブジェクトを受け取り、要求KVと応答コードを取得する | `{IPC_ZeroCopy}` |
@@ -102,7 +102,7 @@ URIベースのサービス検索（3段パイプライン）、デバイス種�
 | 08、10 | 配送前後に競合送信を繰り返し、両者の状態と空きブロック数を検査する。返信後と取消し後に同じ番号で別の要求を受理する |
 | 07 | 送受信でメッセージの同一性、追記前後で共有ブロックの同一性とバイト列を確認する。別実体の返信を拒否する。実機配置は未検証 |
 | 11、12、14、22〜25 | 選択受信試験と 取引試験（[`ipc_transaction.test.ts`](experiments/tssim/tests/ipc_transaction.test.ts)） で両到着順、所有者、8件と9件の境界、応答と再開を照合。無期限待機は形式モデルで扱う |
-| 01、09、16 | URI の登録順と検索結果、アイドル後の未配送要求、予約を除いた宛先別チャネルを確認する。ROM 上の URI 順配置は未検証 |
+| 01、09、16 | URI の構成順と検索結果、入力変更後の経路保存、アイドル後の未配送要求、予約を除いた宛先別チャネルを確認する。ROM 上の URI 順配置は未検証 |
 | 13、19、26、27 | TS の KV 試験（[`ipc_wire.test.ts`](experiments/tssim/tests/ipc_wire.test.ts)） で型のビット境界、配送中の拒否、返信と ID 再利用後の失効、入力全件の事前検査、既知のリトルエンディアン列と隣接バイトを確認。送受信はメッセージ内の固定長領域を共有し、非整列の wire 試験では同じ読み書き処理を単独で実行する。C++ の実体配置と読出し回数は未検証 |
 
 - 仕様書に定義した対象ケースは `TEST-IPCR-01..TEST-IPCR-31` である。

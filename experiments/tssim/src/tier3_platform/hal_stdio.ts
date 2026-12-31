@@ -5,7 +5,7 @@ import { DEFAULT_SYSTEM_CONFIG, validateHalIds, type FixedTaskSlot } from "../ti
 import { fnv1a32, MutableFlatMapStorage, ReadOnlyFlatMapStorage, type ReadOnlyFlatMapView, RingBuffer } from "../tier1_core/containers.ts";
 import type { CoosKernel } from "../tier1_core/coos.ts";
 import { err, ok, type ChannelId, type InterruptEvent, type RecoveryStrategy, type Result, type SecurityRole, type TaskId } from "../tier1_core/types.ts";
-import type { IpcMessage, IpcRouter, RequestFields } from "../tier1_interface/ipc.ts";
+import type { IpcMessage, IpcRouter, RequestFields, ServiceRoute } from "../tier1_interface/ipc.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
 import type { BufferDirection, DeviceHandle, HalBufferPhase, HalBufferSlice, HalResolver, PollableHandle } from "../tier2_runtime/hal.ts";
 import { HAL_DYNAMIC_BASE, VMMIO_PAGE_SIZE, type VmmioSpace } from "../tier2_runtime/vmmio.ts";
@@ -143,7 +143,6 @@ export class StdioHalResolver implements HalResolver {
   readonly #deviceIds: IdBitmap;
   private dynamicSpace: VmmioSpace | null = null;
   private coosKernel: CoosKernel | null = null;
-  private devicesByChannel?: ReadOnlyFlatMapView<DeviceHandle>;
   private readonly pendingPollWaits: {
     readonly ipc: IpcRouter;
     readonly msg: IpcMessage;
@@ -231,18 +230,16 @@ export class StdioHalResolver implements HalResolver {
   }
 
   /** The control endpoint and any reserved channels are outside this list. */
-  registerIpcServices(ipc: IpcRouter, channels: readonly ChannelId[]): number {
+  planIpc(channels: readonly ChannelId[]) {
     assert.equal(channels.length, this.deviceRegistry.length);
-    const index = new ReadOnlyFlatMapStorage(this.deviceRegistry.map((dev, i) => ({
+    const devices = new ReadOnlyFlatMapStorage(this.deviceRegistry.map((dev, i) => ({
       key: channels[i]!, value: dev.handle,
-    })));
-    for (const [i, dev] of this.deviceRegistry.entries()) {
-      const st = ipc.registerService(dev.uri, dev.role, channels[i]!, (msg, entries) =>
-        this.beginStreamIpc(dev.handle, msg, entries));
-      if (st !== "success") throw new Error("Cannot register HAL route " + dev.uri);
-    }
-    this.devicesByChannel = index.asView();
-    return channels.length;
+    }))).asView();
+    const routes = this.deviceRegistry.map(({ uri, role, handle }, i): ServiceRoute => ({
+      uri, role, channel: channels[i]!,
+      begin: (msg, entries) => this.beginStreamIpc(handle, msg, entries),
+    }));
+    return { routes, devices };
   }
 
   private replyHalValue(ipc: IpcRouter, msg: IpcMessage, value: bigint): void {
@@ -334,8 +331,8 @@ export class StdioHalResolver implements HalResolver {
     return this.dispatchCommand(cmd, target);
   }
 
-  private handleIpcCommand(ipc: IpcRouter, msg: IpcMessage): void {
-    const devHandle = msg.channel === undefined ? undefined : this.devicesByChannel?.find(msg.channel);
+  private handleIpcCommand(ipc: IpcRouter, msg: IpcMessage, devices?: ReadOnlyFlatMapView<DeviceHandle>): void {
+    const devHandle = msg.channel === undefined ? undefined : devices?.find(msg.channel);
     if (devHandle === undefined) {
       ipc.replyMessage(msg, 28);
       return;
@@ -363,6 +360,7 @@ export class StdioHalResolver implements HalResolver {
     role: SecurityRole = "hal_stdout",
     ipc?: IpcRouter,
     explicitId?: TaskId | FixedTaskSlot,
+    devices?: ReadOnlyFlatMapView<DeviceHandle>,
   ): Result<TaskId, string> {
     const endpoints = this.deviceRegistry.filter(dev => dev.role === role).map(dev => dev.uri);
     const step = (): "yield" | "blocked" => {
@@ -373,7 +371,7 @@ export class StdioHalResolver implements HalResolver {
         while (!this.pendingPollWaits.length) {
           const recv = ipc.receiveMessage();
           if (!recv.ok) break;
-          this.handleIpcCommand(ipc, recv.value);
+          this.handleIpcCommand(ipc, recv.value, devices);
         }
         return "blocked";
       }
@@ -386,7 +384,7 @@ export class StdioHalResolver implements HalResolver {
     const r = coos.registerTask(name, role, step, explicitId, endpoints);
     if (!r.ok) return err(r.error);
     this.coosKernel = coos;
-    // Composition arms the receiver once all routes have been registered.
+    // Composition arms the receiver after static route construction.
     return ok(r.value);
   }
 

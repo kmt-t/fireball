@@ -78,7 +78,7 @@ test("TEST-CFG-15: word scan agrees with a circular byte-by-byte oracle across r
 });
 
 test("TEST-CFG-15: SHM, IPC and HAL use one pool per system, including flight and task exit", () => {
-  const sys = createSystem({ config: { maxLoanIds: 5 } });
+  const sys = createSystem({ ipcRoutes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }], config: { maxLoanIds: 5 } });
   const other = createSystem();
   const { coos, memory, hal } = sys;
   const { a, b, send } = shmRoute(coos, sys.ipc);
@@ -121,7 +121,7 @@ test("TEST-CFG-15: exhaustion is atomic and a pending IPC can still complete", (
   const config = validateSystemConfig({ ...DEFAULT_SYSTEM_CONFIG, profileName: "core-spec-host", maxLoanIds: capacity });
   const ids = new LoanIds(capacity);
   const sys = createSystem();
-  const { memory, ipc } = RuntimeMemory.withIpc(config, sys.coos, { loanIds: ids });
+  const { memory, ipc } = RuntimeMemory.withIpc(config, sys.coos, { routes: [{ uri: "fireball://hal/uart/3", role: "hal_uart", channel: 3 }], loanIds: ids });
   const hal = new StdioHalResolver(1, 256, 8, 8, ids);
   hal.bindCoos(sys.coos);
   const { a, b, send } = shmRoute(sys.coos, ipc);

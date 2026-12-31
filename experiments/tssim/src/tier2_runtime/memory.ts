@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { CurrentTaskPort } from "../tier1_core/coos.ts";
 import type { PrintkEventSink } from "../tier1_core/printk.ts";
-import { IpcRouter } from "../tier1_interface/ipc.ts";
+import { IpcRouter, type ServiceRoute } from "../tier1_interface/ipc.ts";
 import { LoanIds, type LoanId } from "../tier1_core/loan_ids.ts";
 import { OffsetAllocator } from "../tier1_core/offset_allocator.ts";
 import { concurrentShmBlocks, planTaskHeaps, runtimeArenaStride, type SystemConfig } from "../tier1_core/config.ts";
@@ -381,6 +381,7 @@ export class RuntimeMemory implements MemoryContract {
   /** Bind the router and SHM to one scheduler. Only the router retains the
    * transfer port, even when the host constructs the pair directly. */
   static withIpc(config: SystemConfig, tasks: CurrentTaskPort, options: {
+    routes?: readonly ServiceRoute[];
     currentVm?: () => VmBinding | undefined;
     currentRuntime?: () => RuntimeBinding | undefined;
     pageMapper?: PageMapper;
@@ -395,7 +396,7 @@ export class RuntimeMemory implements MemoryContract {
       sendSharedIpc: handle => memory.#lend(memory.#ipcSlot(handle)),
       replySharedIpc: (handle, sender) => memory.#replySharedIpc(handle, sender),
     };
-    return { memory, ipc: new IpcRouter(config, tasks, ipcMemory, undefined, options.printk) };
+    return { memory, ipc: new IpcRouter(config, tasks, ipcMemory, options.printk, options.routes) };
   }
 
   #ipcSlot(handle: number): ShmSlot {

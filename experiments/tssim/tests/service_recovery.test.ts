@@ -10,7 +10,7 @@ const uri = "fireball://hal/uart/0";
 
 test("TEST-IPCR-30: a faulted instance cannot receive while its TCB still exists", () => {
   let result: string | undefined;
-  const sys = createSystem({ services: [{
+  const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }], services: [{
     name: uri, role: "hal_uart", step: svc => {
       svc.fail("before receive");
       const got = sys.ipc.receiveMessage();
@@ -19,7 +19,6 @@ test("TEST-IPCR-30: a faulted instance cannot receive while its TCB still exists
     },
   }] });
   const { coos, ipc } = sys;
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
   const sent = coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
@@ -35,7 +34,7 @@ for (const delivered of [true, false]) {
     const writes: IpcMessage[] = [];
     let creations = 0;
     const reporters: FaultReporter[] = [];
-    const sys = createSystem({ services: [{
+    const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }], services: [{
       name: uri, role: "hal_uart", policy: { restartDelaysMs: [0] },
       bindFaultReporter: report => reporters.push(report),
       createStep: () => {
@@ -57,7 +56,6 @@ for (const delivered of [true, false]) {
       },
     }] });
     const { ipc, coos } = sys;
-    assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
     const client = coos.registerTask("client", "runtime", () => "yield");
     assert.ok(client.ok);
     const send = () => coos.runAsTask(client.value, () => ipc.sendMessage(3, []));
@@ -90,13 +88,12 @@ for (const delivered of [true, false]) {
 test("TEST-SVC-13: recovery observes the deadline, exhaustion stays local, shutdown cancels the timer", () => {
   for (const shutdown of [true, false]) {
     let now = 0n, calls = 0;
-    const sys = createSystem({ clock: () => now, services: [
+    const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }], clock: () => now, services: [
       { name: "peer", step: () => "yield" },
       { name: uri, role: "hal_uart", policy: { restartDelaysMs: [5] },
         createStep: () => () => { calls++; throw new Error("failed"); } },
     ] });
     const { coos, ipc } = sys;
-    assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
     const client = coos.registerTask("client", "runtime", () => "yield");
     assert.ok(client.ok);
     coos.runUntilIdle(4);
@@ -120,7 +117,7 @@ test("TEST-SVC-18: a delayed fault cannot cancel the replacement's live request 
   const reports: FaultReporter[] = [];
   const ids: number[] = [];
   const reasons: string[] = [];
-  const sys = createSystem({ services: [{
+  const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }], services: [{
     name: uri, role: "hal_uart",
     policy: { restartDelaysMs: [0], onEventRestart: (_name, why) => reasons.push(why) },
     bindFaultReporter: report => reports.push(report),
@@ -133,7 +130,6 @@ test("TEST-SVC-18: a delayed fault cannot cancel the replacement's live request 
   assert.equal("notifyServiceFault" in sys, false);
   assert.equal("onTaskTerminated" in coos, false);
   assert.equal("fail" in sys.services[0]!, false);
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   coos.runStep();
   const old = reports[0]!;
   assert.equal(old("first"), true);
@@ -393,7 +389,7 @@ for (const delivered of [false, true]) {
   for (const fault of [false, true]) {
     test(`TEST-SVC-16: shutdown holds a synchronous request, delivered=${delivered}, fault=${fault}`, () => {
       const reports: FaultReporter[] = [];
-      const sys = createSystem({ services: [
+      const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }], services: [
         { name: uri, role: "hal_uart", createStep: () => () => "yield",
           policy: { restartDelaysMs: [0] }, bindFaultReporter: report => reports.push(report) },
         { name: "fireball://core/a/0", role: "core_service", dependencies: [uri],
@@ -404,7 +400,6 @@ for (const delivered of [false, true]) {
       const dst = slots[0]!.id, src = slots[1]!.id;
       const client = coos.registerTask("peer", "runtime", () => "yield");
       assert.ok(client.ok);
-      assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
       const cached = coos.runAsTask(client.value, () => ipc.lookupService(uri));
       assert.ok(cached.ok);
       const retry = () => coos.runAsTask(client.value, () => ipc.sendMessage(cached.value, []));
@@ -438,11 +433,10 @@ for (const delivered of [false, true]) {
 }
 
 test("TEST-SVC-16: an explicit service load after normal exit reuses the cached channel", () => {
-  const sys = createSystem();
+  const sys = createSystem({ ipcRoutes: [{ uri: uri, role: "hal_uart", channel: 3 }] });
   const { ipc, coos } = sys;
   const client = coos.registerTask("client", "runtime", () => "yield");
   assert.ok(client.ok);
-  assert.equal(ipc.registerService(uri, "hal_uart", 3), "success");
   const cached = coos.runAsTask(client.value, () => ipc.lookupService(uri));
   assert.ok(cached.ok);
   const send = () => coos.runAsTask(client.value, () => ipc.sendMessage(cached.value, []));

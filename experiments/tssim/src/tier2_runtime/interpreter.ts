@@ -1,7 +1,6 @@
 import { isRpnSaturation } from "./wasm/rpn_annotations.ts";
 import { isMac } from "./wasm/mac.ts";
 import assert from "node:assert/strict";
-import { VIRQ_RET_REJECT } from "./virq.ts";
 import { LOG_LEVEL_ERROR, type LoggerPort } from "./logging.ts";
 import type { SystemConfig } from "../tier1_core/config.ts";
 import { type RecoveryStrategy } from "../tier1_core/types.ts";
@@ -30,6 +29,7 @@ import {
   TRAP_OWNER_MISMATCH,
   TRAP_UNREACHABLE,
   TRAP_UNSUPPORTED,
+  VIRQ_RET_REJECT,
   YIELD_REASON,
   type CallFrame,
   type ExecOutcome,

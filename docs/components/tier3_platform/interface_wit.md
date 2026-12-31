@@ -133,7 +133,7 @@ FireballのC ABIアダプタをCore Wasmへ静的リンクする場合、WIT名�
 
 #### 5.1.3. GPIO 操作経路（vMMIO / IPC 両対応）
 <!-- traceability: {Fast_Path_GPIO} {URIAbstraction} -->
-GPIO 操作は、低遅延な **vMMIO 直接ストア（PASSTHROUGH 領域経由）** と、**IPC（`fireball://hal/gpio/0`、`hal_dispatch.md` 正本）** の両対応とする。専用の `fireball_call` ID（旧 `0x16` / `FB_SYSCALL_TRIGGER_SET_PIN`）は設けず、未定義 ID として `WasiErrno.NOSYS` (52) を返す。
+GPIO 操作は、低遅延な **vMMIO 直接ストア（PASSTHROUGH 領域経由）** と、**IPC（`fireball://hal/gpio/0`、`hal_dispatch.md` 正本）** の両対応とする。専用の `fireball_call` ID は設けず、`0x16` 等の未定義 ID として `WasiErrno.NOSYS` (52) を返す。
 
 ### 5.2 `console-output` の位置づけ
 <!-- traceability: {DictionaryBasedIPC} -->

@@ -44,6 +44,10 @@ export type WasmValue = number | bigint;
 export const YIELD_REASON = { backedge: 0, explicit: 1, ipcWait: 2, stepLimit: 3 } as const;
 export type YieldReason = typeof YIELD_REASON[keyof typeof YIELD_REASON];
 
+export const VIRQ_RET_HANDLED = 0;
+export const VIRQ_RET_PASS_THROUGH = 1;
+export const VIRQ_RET_REJECT = 2;
+
 export type CallFrame = number;
 
 export function packCallFrame(functionIndex: number, returnBlockIndex: number): CallFrame {

@@ -26,7 +26,7 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WIT-10 | WIT由来raw Core Wasm binding | raw host-call WITとClang・llvm-ar・wasm-ldがある | WITを生成器へ渡し、bindingをarchiveへ格納してguestへリンクする | 実guestのimportが5fieldと規定のi32型になる。archiveを省くとリンク失敗する。未対応WITは生成失敗する | `WIT_Interface_Spec` |
-| TEST-WIT-11 | GPIO操作のvMMIO / IPC両対応と旧`0x16`廃止 | GPIO操作および旧ID `0x16` | vMMIO直接ストア、IPC（`fireball://hal/gpio/0`）、および`fireball_call(0x16, ...)`を実行 | GPIOはvMMIO直接ストアとIPCで操作され、廃止済みの`fireball_call(0x16, ...)`は`WasiErrno.NOSYS`(52)を返す | `runtime_syscall.md`, `hal_dispatch.md` |
+| TEST-WIT-11 | GPIO操作のvMMIO / IPC両対応と未定義`0x16`のNOSYS | GPIO操作および未定義ID `0x16` | vMMIO直接ストア、IPC（`fireball://hal/gpio/0`）、および`fireball_call(0x16, ...)`を実行 | GPIOはvMMIO直接ストアとIPCで操作され、未定義ID `fireball_call(0x16, ...)`は`WasiErrno.NOSYS`(52)を返す | `runtime_syscall.md`, `hal_dispatch.md` |
 
 ### vIRQ / vDMA 専用ホストコール
 <!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {vDMA} -->
@@ -55,7 +55,7 @@
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {WIT_Interface_Spec} {HAL_Interface} {Asynchronous_Notification} {META_RecoveryStrategy} {Syscall_Mapping} {GLOBAL_InterruptWakeup} {vDMA} -->
 
-`TEST-WIT-11` では GPIO の vMMIO / IPC 両対応と旧 `0x16` の `NOSYS` 復帰を追う。`TEST-WIT-20..TEST-WIT-22` では stdout 生バイト列と stderr（`printk.write_raw`）の経路分離、および内部ログとの共存を個別に判定する。
+`TEST-WIT-11` では GPIO の vMMIO / IPC 両対応と未定義 ID `0x16` の `NOSYS` 復帰を追う。`TEST-WIT-20..TEST-WIT-22` では stdout 生バイト列と stderr（`printk.write_raw`）の経路分離、および内部ログとの共存を個別に判定する。
 
 8ケースでTEST-WIT-01..TEST-WIT-05の戦略選択、既定10msの待機値、3回上限、reset・panic通知順序を検査する。待機はspyで記録し、実時間を待たない。最大3回の初期操作とresetを区別する。reset成功後に元要求を再実行せず、元のエラーとRESTART戦略を返す。
 
@@ -63,7 +63,7 @@ TEST-WIT-12, TEST-WIT-13は専用ホスト入口の転送と状態を検査す�
 
 ## 4. 未検証・スコープ外
 
-登録時の C ABI と TS 配送は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-50 で照合する。旧 4 field の試験実績は 5 field の生成器・NativeInterpreter の通過根拠に含めない。
+登録時の C ABI と TS 配送は [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-50 で照合する。
 
 形式モデルのvIRQ活性は、配送適格性の検査とFIFO受理が成立するイベントだけに適用する。
 未登録ノード、無効関数、シグネチャ不一致、FIFO容量超過による合法な拒否・ドロップの必達は主張しない。

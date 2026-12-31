@@ -95,7 +95,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 
 ### 実行可能領域のメモリ保護（ARMv8-M: TBD）
 
-旧ホスト固有の `ExecutableBuffer` パッチAPI試験は廃止済み。ARMv8-M の MPU/W^X 保護およびパッチ区間境界の実機検証は、対象物理仕様の確定後に定義する。
+ARMv8-M の MPU/W^X 保護およびパッチ区間境界の実機検証は、対象物理仕様の確定後に定義する。
 
 ### 関数戻り値とInterpreter境界
 <!-- traceability: {TraceBoundaryInvariant} {JitTerminalBranchEdge} {JIT_OldestExecuteOnly} -->

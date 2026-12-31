@@ -61,7 +61,7 @@
 
 ## 3. テスト検証実績と網羅状況
 
-[system_containers.test.ts](experiments/tssim/tests/system_containers.test.ts) の試験名に `TEST-CONT-01..TEST-CONT-08`、`TEST-CONT-10..TEST-CONT-22` を記す。旧 Python のビット操作、検索・絞り込み、集合、基数表、整列と満杯時の操作は TS の実体を使って検査する。01・04・08 はキー列への実アクセスを記録し、17・18 は独立した辞書と各操作後に照合する。ローダーの同一ハッシュ候補と区間逆引きは [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で確認する。
+[system_containers.test.ts](experiments/tssim/tests/system_containers.test.ts) の試験名に `TEST-CONT-01..TEST-CONT-08`、`TEST-CONT-10..TEST-CONT-22` を記し、ビット操作、検索・絞り込み、集合、基数表、整列と満杯時の操作を TS の実体を使って検査する。01・04・08 はキー列への実アクセスを記録し、17・18 は独立した辞書と各操作後に照合する。ローダーの同一ハッシュ候補と区間逆引きは [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で確認する。
 
 - ルートから `node --test --test-isolation=none experiments/tssim/tests/{system_containers,containers_vmmio_loader}.test.ts` で実行する。
 - `npm --prefix experiments/tssim run bench:lookup` で [low_latency_lookup_bench.ts](experiments/tssim/benchmarks/low_latency_lookup_bench.ts) を実行する。整数キー表の先頭、中央、末尾、範囲内の欠番、上限外を同じ比率で引く。URI のハッシュ算出と文字列照合は含まない。

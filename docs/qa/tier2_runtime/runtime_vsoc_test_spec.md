@@ -301,9 +301,9 @@ TEST-VSOC-50 は [config_observability_virq.test.ts](experiments/tssim/tests/con
 - `TEST-VSOC-11`、`TEST-VSOC-51`、`TEST-VSOC-54`、`TEST-VSOC-56` は割込みの保留、拒否、処理結果、再スケジュールの世代を照合する。
 - `TEST-VSOC-13..TEST-VSOC-17` の競合・回収に関するモデル上の判定と、`TEST-IDLE-01`、`TEST-TIER-02..TEST-TIER-03` の idle・ウォームアップ・分岐時の実行経路を別に記録する。
 
-### 現行 TS の観測と旧環境の区別
+### 現行 TS の観測範囲
 
-[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は yield 時のキュー順と WASI 出力、ロード失敗時の非公開を、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は idle 境界の出力を検査する。以下の旧環境の件数・生成範囲は現行 TS や C++ の実績には含めない。
+[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は yield 時のキュー順と WASI 出力、ロード失敗時の非公開を、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は idle 境界の出力を検査する。
 
 [vmmio.ts](experiments/tssim/src/tier2_runtime/vmmio.ts) の transferVdma は両端点を検査して同期コピーの完了後に復帰する。書込みコールバックの未完了は内部契約違反であり、保留やデバイスの失敗応答に変換しない。
 
@@ -317,75 +317,13 @@ TEST-VSOC-68 と TEST-VSOC-71 は [Devices.lean](experiments/lean4/Fireball/Tier
 - TEST-VSOC-68 は `memory.copy` と `vdma_start` で各方向に 1 byte を転送する。TLB の未充填と許可アクセス後を miss・hit の増分で区別する。SHM は方向別権限と所有者、DYNAMIC は TX の所有者、共有 PASSTHROUGH は方向別権限を変える。拒否時は入口別の trap または errno、全領域の保存、許可条件での再転送を確認する。
 - TEST-VSOC-71 は未マップの FC=13〜15、予約 FC=8〜11、FC=12 の IPCR・vIRQ・未登録ページを元と先にそれぞれ指定する。全 20 件でメモリトラップと RAM・SHM の保存を確認する。転送要求、転送本体、各幅のストア、後続の Global 更新は発生しない。有効な SHM 転送と制御領域への書込み試行で計数器も確認する。
 
-### 旧 Python 環境の記録（同期 copy）
-
-| 実際に観測する条件 | 設計との対応と限界 |
-| :--- | :--- |
-| 実NativeInterpreter・既存COOS経路。offset 0〜192、長さ0〜64のHypothesisと重複・同一・非重複・ゼロ長の固定例。全65536byteと独立snapshotを比較し、vDMA呼出し0を確認する | TEST-VSOC-60、TEST-VSOC-61。実メモリ末尾、vMMIO端点、非同期対象を含まない |
-| 実guestの専用importと `memory.copy`。RAM→DYNAMIC、RAM→PASSTHROUGHの4構成で、4byteを転送し、直後loadと転送先全バッファ・隣接byteを確認する | TEST-SYS-20、TEST-VSOC-67の一部。32構成中4構成の実行に対応する。逆方向、SHM、vMMIO同士、物理cacheを含まない |
-| ホストハンドラの直接呼出し。DYNAMIC転送先のoffset/長さを255/2、256/1、0/257にし、ゲストRAM全体、実バッファ全体、貸与とownerを保存する | 旧実容量境界の証跡。現行のパディング動作の証跡には含めない |
-| 専用importへ解決したハンドラを実タスクコンテキストから直接呼ぶ。TLB未充填・所有者アクセス後の2条件で、全ゲストRAM・物理領域・owner・mapping_sizeを保存し、その後の所有者転送を確認する | TEST-SYS-21、TEST-VSOC-68、TEST-VSOC-72の一部。転送先SHMの非所有者拒否を検査する。実guest、転送元拒否、実所有権移譲を含まない |
-
-### 旧 Python 環境の記録・vDMA転送の検証
-<!-- traceability: {vDMA} {WasmFCSubset} {MemoryBoundaryCheck} {OwnershipTransfer} -->
-
-旧環境の通常転送は guest から `System.run_guest` を通した。
-bulkの拒否は同じRuntimeEngineの既存実行境界で構造化trapを直接観測する。
-内部の `AssertionError` は成功扱いにしない。
-期待byte列は転送前snapshotとfixtureで定めた領域配置から導く。
-製品の転送処理や端点解決処理を期待値の計算へ使わない。
-全guest RAM、HALバッファ、SHM実体、物理配列、IPCRレジスタ、PTEの所有者・範囲・許可を比較する。
-HALのunmap後も保存を検査する際は、試験の信頼された観測側から固定スロットのbyteをコピーする。
-guestの借用ビューをunmap越しに保持しない。
-
-| 対象契約 | 直接観測する状態と限界 |
-| :--- | :--- |
-| TEST-VSOC-60、TEST-VSOC-61 | 既存の生成範囲に、65536byteメモリの最後の1byte、末尾同士のゼロ長、32768byteの重複copyを固定例で加えた。全byteとvDMA呼出し0を検査する |
-| `TEST-VSOC-67、TEST-SYS-20` | 両入口とL/D/S/Pの全32構成（N01〜N32）で、成功結果、直後guest load、marker、全バック領域を照合する。7因子の有効672構成に現れる165水準対を含む。実機cacheの証拠にはしない |
-| TEST-VSOC-67、TEST-VSOC-72 | guestの非整列32bit store/load、実SharedBlockのbyte、SHMからguestへのDMAが同じ実体を使うことを照合する |
-| `TEST-VSOC-64` | 元と先を別々に検査する（境界・両端不正）。末尾一致と有効隣接PTEから始まる要求は成功する。実容量越え、単一要求のページ越え、u32桁あふれは拒否し、全状態を保存する。拒否後に同じ端点種別を再利用する |
-| `TEST-VSOC-68、TEST-SYS-21` | PASSTHROUGHの方向別read/write許可をcold/warmで検査する。実DYNAMICとSHMの非所有者を、元と先、両入口で拒否する。SHMはTLB充填後も検査する。所有者からの再転送は成功する。bulkはゼロ長でも同じゲートを検査する |
-| `TEST-VSOC-69` | 手動SHMマッピングとPASSTHROUGHが同じ物理RAMを指す。仮想順と物理順の逆転、同一範囲、前後重複を、転送前byte列から導く物理配列全体と比較する。専用importの重複保証へ拡大しない |
-| TEST-VSOC-70、TEST-VSOC-71 | 元と先でFC=12、予約FC、未マップD/S/Pを拒否する。全byteと制御レジスタを保存する。有効L/D/S/Pのゼロ長とリニア末尾は成功し、末尾+1はtrapとなる |
-| `TEST-VSOC-72` | 必須のunmap→拒否→map→転送を含む履歴を生成する。各操作後のbyte、PTE、所有者を独立した状態と比較する。冗長なmap/unmapは発行しない |
-| `TEST-VSOC-72` | 実SharedBlockのRevoke→Grant→claimを使う。TLB充填後の旧マッピングを撤去し、旧所有者を拒否する。データ保存と新所有者からの転送を照合する。所有権を失ったSharedBlockのビューは使わない |
-
-Hypothesisは任意byte列の転送を64例、物理aliasを48例、境界拒否と再利用を48例、DYNAMIC履歴を32例まで生成する。
-本実行ではそれぞれ64、48、48、32例が成功した。
-aliasには3つの固定例も置く。
-履歴の追加生成部分は最大12操作とし、各操作後に状態を検査する。
-固定入力の境界試験と生成試験を両方実行する。
-失敗時は縮小入力と再現用blobを表示する。
-有限探索から、全byte列と全履歴の網羅を主張しない。
-
-結果は240件成功、失敗0件、skip 0件である。
-隔離環境で、転送元と先の取り違え、末尾1byteの転送漏れ、read/write許可ゲートの欠落を個別に注入した。
-3種類とも対応する状態・拒否assertが失敗した。
-製品ファイルは変異検査で変更していない。
-関連9ファイルの回帰428件も成功した。
-
-### 旧 Python 環境の記録・実行対応
-
-| 要求・契約 | 直接観測する状態 |
-| :--- | :--- |
-| `TEST-VSOC-10` | 実NativeInterpreterとSystem.run_guestを使う。しきい値1/3/7の各COOS境界でguestの進捗とREADY状態を照合し、同じ呼出しの結果10を得る |
-| `TEST-VSOC-52` | 実host callによる登録・解除の保留、割り込み待機、scheduler配送、System.dispatch_current_interruptでの反映を照合する |
-| `TEST-VSOC-53` | root/category/deviceの順序に加え、固定5ワードの原因レコードを各段で照合する |
-| `TEST-VSOC-55` | 実HAL TimerのpollableとWASI03p poll、実native dispatcherを使う。poll時の登録表・guestメモリ保存と、vIRQ時のHAL処理件数保存を照合する |
-| JITの昇格 | idle 前後の計数値と、閾値到達時の常駐番号・trace 実行を照合する |
-| `TEST-LOG-06` | 実idle hookによる全ログ出力とリング空を照合する |
-| Interpreter/JIT・COOS・Loggingの結合 | 実WASMの全12回の値通知、初期再スケジュールとLOOPしきい値での全handoff、実JIT到達、cache登録、idle後の全6ログを照合する |
-
-LoaderとDebuggerの補助統合ケースには、実際に観測する操作と限定したケースIDを記載する。
-補助driverでの実行を、通常Interpreterの命令粒度変更や全native ABIの証拠へ読み替えない。
-旧環境の線形 CPU copy 試験には pytest と旧ランナーの実行入口があった。
-
 ## 4. 未検証・スコープ外
 
 - TEST-VSOC-60、TEST-VSOC-61の生成範囲はoffset 0〜192・長さ0〜64である。実メモリ末尾と大きい重複copyは固定例で検査する。全入力・全履歴の網羅は未証明である。
 - TEST-VSOC-68 の SHM の権限切替は実割当てを明示的に再マップした条件に限る。DYNAMIC の TX 貸与で独立した全権限の組合せは扱わない。
 - TEST-VSOC-69のaliasは手動SHMとPASSTHROUGHの物理RAMマッピングを対象とする。全種別間のaliasを保証しない。現行TSのTEST-VSOC-72は送信・受信・返信の順を固定しており、任意の所有権移譲履歴は未検証である。
 - 通知の保持・ドロップは既存COOSの待機登録とFIFO契約に従う。未登録の通知を保持する追加経路や、ゲスト向け完了IRQを受入れ条件にしない。
+- TEST-VSOC-52 の yield 境界前後での登録切替（A から B への切替観測）は、[`config_observability_virq.test.ts`](experiments/tssim/tests/config_observability_virq.test.ts) の登録変更の境界反映（TEST-VSOC-50）とは別に、C++ 実行境界側での確認対象として残す。
 
 - [`runtime_vsoc_contract.wit`](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit)によるWIT型定義そのものとの整合性。
 - ARMv8-M実機でのLOOP分岐回数しきい値と壁時計応答時間の対応（ハードウェア仕様・実測条件はTBD）。

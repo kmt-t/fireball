@@ -42,7 +42,7 @@ WASM-01〜03 の拒否理由は下記の拡張拒否試験で照合した。残�
 | ConsolidatedHeap | [MEM-42](../tssim/tests/offset_allocator.test.ts#L127) は空き領域の正しさを検査する。効率の評価には同じ確保・解放履歴でのピーク、最大連続空き、拒否率の比較が必要。製品比較は未実施 |
 | LowOverhead | [命令処理](../tssim/benchmarks/wasm_insn_bench.ts) の同一入力でウォームアップ後の中央値と WAMR の比較を使う。INTP-28 の AO 出力一致は意味論の検査に限る |
 | LowOverheadSwitch | [タスク間引渡し](../tssim/benchmarks/direct_context_switch_bench.ts) の件数を固定し、直接引渡しと FIFO 復帰の内訳ごとに時間を測る。INT-50 の中断履歴と区別する。いずれのベンチマークも TS 上の比較に限る |
-| Fast_Path_GPIO | [HAL-05 の計測条件](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L84) に従い同一実機で比較する。模擬ストアの呼出し回数だけでは遅延差は判定できない |
+| Fast_Path_GPIO | [HAL-05 の計測条件](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L80) に従い同一実機で比較する。模擬ストアの呼出し回数だけでは遅延差は判定できない |
 | Size_20KSLOC | [規模の計数規則](../../docs/architecture/resource_budget_estimation.md#L169) を使う。firmware の対象ファイルと構成が未確定のため合否は保留。TS や同梱アロケータを加算しない |
 
 ### 現行 TS の追加観測
@@ -75,9 +75,9 @@ WASM-01〜03 の拒否理由は下記の拡張拒否試験で照合した。残�
 
 ## 文書整理後に残る検証
 
-[HAL の貸与](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L71)、[協調中断と共有メモリ](../../docs/qa/integration_test_scenarios.md#L220)、[SDK と libc](../../docs/qa/integration_test_scenarios.md#L469)、[拡張命令の拒否](../../docs/qa/specs/wasm_instruction_set_test_spec.md#L111) に、下記の HAL-05 を加えた計 8 ID は「文書整理済」で検索できる。対照表の scope は、現行試験で確認できる範囲を説明する QA の行を指す。旧試験の内容は記載した Git 版に対して `git grep -n 関数名 4a6b42f4` で確認できる。実行結果の再現とは区別する。
+[HAL の貸与](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L71)、[協調中断と共有メモリ](../../docs/qa/integration_test_scenarios.md#L220)、[SDK と libc](../../docs/qa/integration_test_scenarios.md#L459)、[拡張命令の拒否](../../docs/qa/specs/wasm_instruction_set_test_spec.md#L111) に、下記の HAL-05 を加えた計 8 ID は「文書整理済」で検索できる。対照表の scope は、現行 TS 試験で確認できる範囲を説明する QA の行を指し、未確認条件と区別する。
 
-HAL-06 は TS の観測範囲を紐付けた。WASM-01〜03 は完全な拡張と不正な符号化を区別して照合した。Python からの移行で WASM-61・70・72・73 を追加で紐付けた。観測と独立モデルを追加した結果、現行の対照表でテストの再判定対象は 5 件、オラクル不足は 0 件。
+HAL-06 は TS の観測範囲を紐付けた。WASM-01〜03 は完全な拡張と不正な符号化を区別して照合した。WASM-61・70・72・73 を対照表へ追加で紐付けた。観測と独立モデルを追加した結果、現行の対照表でテストの再判定対象は 5 件、オラクル不足は 0 件。
 
 ## オラクル不足の仕分け
 
@@ -101,7 +101,7 @@ HAL-06 は TS の観測範囲を紐付けた。WASM-01〜03 は完全な拡張�
 |---|---|---|
 | [SCHED-22](../tssim/tests/tier1_core.test.ts#L479) | 同一の時計と入力で、書込みの返却値を 16 byte と 0 byte に変えても、全ステップの READY 順・状態・実行結果が一致した | SCHED-20・21 の閾値前後と、経過時間の上位ワードも確認した |
 | [LOAD-10](../tssim/tests/rom_indexing.test.ts#L49) | 13 種類の節の位置、原本参照、保持ビュー、アリーナの要求列、バイト列の生成とコピーを照合した | TS のパースと節取得を対象とする。起動時の Data 適用や JS エンジン内部は含めない |
-| [HAL-05](../tssim/tests/hal_observations.test.ts#L9) | 直接ストアと汎用 MMIO 呼出しをホスト・IPC・デバイス更新の回数で区別した | [GPIO 実機の確認](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L84) はテスト不足として残した |
+| [HAL-05](../tssim/tests/hal_observations.test.ts#L9) | 直接ストアと汎用 MMIO 呼出しをホスト・IPC・デバイス更新の回数で区別した | [GPIO 実機の確認](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L80) はテスト不足として残した |
 
 ### 形式仕様と実行時の観測を組み合わせた 5 件
 
@@ -157,7 +157,7 @@ HAL-06 は TS の観測範囲を紐付けた。WASM-01〜03 は完全な拡張�
 [QA 用 C ゲスト](../tssim/tests/sdk/wasi_io.c) を Preview1 と Fireball リンク用 fixture の両方で実行する。[WASI の ABI](../../docs/specs/wasi_preview1_abi.md) と [結合試験の期待値](../../docs/qa/integration_test_scenarios.md#L412) への適合を確認する。両経路はホスト処理を共有するため、独立したオラクルによる相互検証には数えない。
 
 - [INT-124](../tssim/tests/wasi_libc.test.ts#L61) は `Stage3.stdio_busy` と同一タスクの fd_write に加えて、別所有者の保護、libc の EAGAIN、解放後の再試行を同じ取引で確認する。
-- [INT-126](../tssim/tests/wasi_libc.test.ts#L91) は `HostFile.after_close` や標準入力のエコーで扱わない短い read の末尾保存と無効 fd の libc 変換を確認する。旧試験の注入エラーは対象外。
+- [INT-126](../tssim/tests/wasi_libc.test.ts#L91) は `HostFile.after_close` や標準入力のエコーで扱わない短い read の末尾保存と無効 fd の libc 変換を確認する（IO/NOSYS 注入ケースは別途扱う）。
 
 ### 単独追加不要 4 件
 
@@ -170,7 +170,7 @@ HAL-06 は TS の観測範囲を紐付けた。WASM-01〜03 は完全な拡張�
 
 ## 次の確認順
 
-1. **実行環境を切り分ける。** テスト指定で関連通過を確認できなかった RSP_Transport_Selectable は [HAL-07/08](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L26) が対象。[TS の UART と RTT](../tssim/src/tier3_platform/debugger_stream.ts#L5) はスタブ。RSP パーサへの入力だけでは物理経路の選択を確認できない。[vDMA の旧 Python 実績](../../docs/qa/tier2_runtime/runtime_vsoc_test_spec.md#L320) も現行 TS とは分ける。
+1. **実行環境を切り分ける。** テスト指定で関連通過を確認できなかった RSP_Transport_Selectable は [HAL-07/08](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L26) が対象。[TS の UART と RTT](../tssim/src/tier3_platform/debugger_stream.ts#L5) はスタブ。RSP パーサへの入力だけでは物理経路の選択を確認できない。[vDMA と CPU コピーの TS 観測範囲](../../docs/qa/tier2_runtime/runtime_vsoc_test_spec.md#L304) も実機条件とは分ける。
 2. **返却値の範囲を区別する。** SYS-91 は [経路別の照合結果](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L160) に挙げた条件を個別に確認した。専用 vIRQ・vDMA は別契約として扱う。
 3. **証跡の過大評価と重複を避ける。** 23 ID を複数要求で共有している。共有だけで削除候補にせず、要求別に期待値を比較する。[結合試験の対応表](../../docs/qa/integration_test_scenarios.md#L88) では INT-50/51 から直接切替のスタック保存、INT-82 の手動 flush から idle 排出、時計の試験から GPIO の動作を推論できない。idle は [LOG-06](../tssim/tests/runtime_logging.test.ts#L96) を先に確認する。
 
@@ -215,7 +215,7 @@ node tools/select/check.mjs .venv/bin/python
 | 紐付け | 5 | 5 | 選定した境界で既存の証跡を再利用できる |
 
 - CFG-01、INT-81、VMMIO-17、WASM-46 は対応する TS 試験を参照する。MEM-06 は [Lean に既に ID と具体例がある](Fireball/Tier2/Memory/AddressSpace.lean#L84)。一次照合で TS の題名だけを見たことによる集計漏れ。
-- [結合試験の履歴](../../docs/qa/integration_test_scenarios.md#L220) と [SDK の実行条件](../../docs/qa/integration_test_scenarios.md#L417) は、現行 TS の近い試験とは区別する。HAL-06 は競合の表現と入力が異なる。WASM-02/03 は [LOAD-59](../../docs/qa/tier2_runtime/runtime_loader_test_spec.md#L106) の単独バイト拒否と、完全な未対応命令の拒否理由を別々に確認する。これらの相違だけで仕様や実装の誤りとは判定しない。
+- [結合試験の観測範囲](../../docs/qa/integration_test_scenarios.md#L220) と [SDK の実行条件](../../docs/qa/integration_test_scenarios.md#L417) は、現行 TS の近い試験とは区別する。HAL-06 は競合の表現と入力が異なる。WASM-02/03 は [LOAD-59](../../docs/qa/tier2_runtime/runtime_loader_test_spec.md#L106) の単独バイト拒否と、完全な未対応命令の拒否理由を別々に確認する。これらの相違だけで仕様や実装の誤りとは判定しない。
 - LOAD-10 では原本への参照と併存する複製も調べるため、節の参照先に加えて保持するビューと割当てを確認した。
 
 一次照合 217 件と対照表の 75 件には重なりがあり、TS 通過記録は合計 258 件。判定表の証跡欄で ` + ` の後に置いた補助試験にも通過記録を要求する。前半は QA のリンクと題名を照合し、同じファイル内の複数試験を共通の題名先頭で参照できる。試験位置は test 宣言の行番号で照合し、生成時に指定した全位置の通過記録を要求する。アサーションの意味は人手で分類しているため、内容変更時には判定も見直す。証跡未特定は今回調べた範囲を示し、製品試験の不存在を断定しない。

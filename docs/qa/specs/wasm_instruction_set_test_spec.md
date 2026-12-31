@@ -130,10 +130,6 @@
 
 この差分試験は列挙した契約の部分検証である。表に紐付けたケース全体の網羅を主張しない。行・分岐カバレッジ率は受入れ条件に使わない。
 
-2026-10-01に旧ホスト実行環境で差分試験を実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
-
-試験プロセス内だけでゼロ除算の結果を変更する2変異を実行した。無関係な`AssertionError`への置換は、例外を成功扱いせずFAIL 1件となった。trap理由を`INTEGER_OVERFLOW`へ変更する変異は、期待した`INTEGER_DIVIDE_BY_ZERO`との不一致でFAIL 1件となった。製品ソースは変更していない。
-
 ### TS の差分試験と副作用の観測
 
 [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) は TEST-WASM-54・57 の整数除算と剰余、61〜64 の飽和変換の代表入力を Node.js の WebAssembly と比較する。全 8 変換で NaN と正負の無限大を含める。

@@ -9,7 +9,7 @@
 ## 1. コンセプト
 <!-- traceability: TEST-INTP-89 TEST-INTP-90 TEST-INTP-91 -->
 <!-- traceability: {InterpreterContextStackless} {RuntimeEventSink} -->
-Interpreter は、WASM命令をスレッドインタープリタ方式で実行する。低レイテンシと小フットプリントを設計目標とする。本コンポーネントは Execution Engine (`executor`) の一部として設計する。JITと実行状態を共有する。実行環境は `execution_context` の論理フィールド（`{EnvironmentPointer}`）として参照する。 <!-- definition: {EnvironmentPointer} --> 独立した `vsoc_runtime* env` 引数は設けない。
+Interpreter は、WASM命令をスレッドインタープリタ方式で実行する。低レイテンシと小フットプリントを設計目標とする。上位層（`runtime_vsoc` / `runtime_plugin_architecture`）が要求する `ExecutionStrategy` コンセプトを満たす実装として設計し、JITと実行状態を共有する。実行環境は `execution_context` の論理フィールド（`{EnvironmentPointer}`）として参照し、 <!-- definition: {EnvironmentPointer} --> 上位の具象 `vsoc` 型や独立した `vsoc_runtime* env` 引数へ依存しない。
 
 組み込み環境の極小メモリ制約（`{GLOBAL_Policy_Memory}`）を遵守する。WASM opcodeはFlashやROM上の関数コードビューから直接フェッチする。中間命令オブジェクト（`Instr`）は生成しない。opcodeから命令オブジェクトを引く表も設けない。これを {DirectBytecodeExecution} と定義する。 <!-- definition: {DirectBytecodeExecution} -->
 
@@ -32,7 +32,7 @@ Interpreter は、WASM命令をスレッドインタープリタ方式で実行�
 デバッグ構成では PC や SP の変更後も実行できるため、各命令の実行直前に現在のフレーム基点からの残存語数を確認する。`drop` は w 語、`select` は 2w + 1 語に満たなければ PC・注釈位置・SP・オペランドを変更せずトラップする。`global.set` も注釈の値幅フラグから得た語数に満たなければ、同じ状態とグローバル値を保持してトラップする。この検査はデバッグフックを呼ばない子モジュールにも適用する。
 
 <!-- traceability: {META_3TierSeparation} -->
-本コンポーネントは **Tier 2 Runtime** に属する。WASM バイトコードの逐次実行とRuntimeの実行境界を担当する。Tier 3 JIT拡張は選択可能なプラグインとして接続し、固定長トレース記述子を介して共有実行コンテキスト上で協調する。
+本コンポーネントは **Tier 2 Runtime** に属する。WASM バイトコードの逐次実行を担当し、上位層が要求する `ExecutionStrategy` コンセプト（`{ConceptHarnessDI}`）を満たすとともに、外部依存をすべて C++20 コンセプト（`ExecutionPlugin`, `RuntimeEventSink`, メモリ/vMMIO アクセスポート、HostCall ポート、同期線形メモリ一括コピーポート、不変 `ModuleView`）で反転・抽象化する。具象の vSoC・JIT 実装・デバッガ・ドライバに依存せず、Tier 3 拡張は選択可能なプラグインとして固定長トレース記述子と共有実行コンテキスト上で協調する。
 
 Native実装では、命令意味論と固定スタック操作を担うRuntime APIの翻訳単位、CPSハンドラとディスパッチを担う翻訳単位、実行入口を担う翻訳単位を分離する。Tier 3のJIT Runtime API変換はTier 2の命令処理手続きを呼ぶ。ヘッダには宣言と型を置き、実装ファイルをincludeしない。両ライブラリはThinLTOで翻訳単位間の直接呼び出しを最適化する。 <!-- traceability: {META_3TierSeparation} {InterpreterContextStackless} -->
 
@@ -398,7 +398,7 @@ RPN 有効時は [interpreter_annotations.md](docs/components/tier2_runtime/inte
 <!-- traceability: {WasmFCSubset} {MemoryBoundaryCheck} {JIT_RuntimeAPI} -->
 [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 が命令集合を検査する。Interpreter は注釈から受理済みの副命令番号を読み、通常実行と RPN 評価で同じ対応範囲を使う。未対応命令への到達には `{AssertTrapSeparation}` を適用する。正規の `unreachable` は実行時にその命令の PC でゲストトラップを起こす。飽和型数値変換は本書ではなく [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) の規則に従う。JITは同じ変換を直接生成しない場合、JIT Runtime API tableから対応APIを呼び、通常継続なら同じtrace内の後続operationを実行する。
 
-`memory.copy`と`memory.fill`は全オペランドを確定した後に端点を検査し、不正ならメモリとオペランドstackを部分更新しない。リニアメモリ端点はサイズ範囲を検査する。`memory.copy`ではBit 31が`1`の端点にFC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を指定でき、vSoCの内部vDMAサービスを使う。転送完了とCPU可視性を確認した後に次命令へ進む。内部の同期・非同期はvSoCの転送対象別契約に従う。リニアメモリ端点同士はCPU memmoveで処理する。vMMIO端点はvMMIO共通のバルク対応検査と PTE による権限・所有権検査に従う。`memory.fill`はリニアメモリだけを対象とし、値の下位byteをCPUで反復書込みする。線形メモリの結果は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `bulkStep` で定義し、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) で全バイトと vDMA 呼出し回数を検査する。
+`memory.copy`と`memory.fill`は全オペランドを確定した後に端点を検査し、不正ならメモリとオペランドstackを部分更新しない。リニアメモリ端点はサイズ範囲を検査する。`memory.copy`ではBit 31が`1`の端点にFC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を指定でき、注入された同期線形メモリ一括コピーポート（`LinearMemoryCopyPort` コンセプト）経由で vDMA 同期転送を実行する。転送完了とCPU可視性を確認した後に次命令へ進む。リニアメモリ端点同士はCPU memmoveで処理する。vMMIO端点はvMMIO共通のバルク対応検査と PTE による権限・所有権検査に従う。`memory.fill`はリニアメモリだけを対象とし、値の下位byteをCPUで反復書込みする。線形メモリの結果は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `bulkStep` で定義し、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) で全バイトと vDMA 呼出し回数を検査する。
 
 #### 統合 Tiered ランタイムエンジン・コンセプトコード
 実行経路の統合検証は、本コンポーネントのテスト仕様書と [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) を参照する。ARMv8-Mの物理ABIとメモリ保護はTBDである。
@@ -456,7 +456,7 @@ sequenceDiagram
 
 #### `memory.copy`の内部vDMA委譲
 <!-- traceability: {WasmFCSubset} {vDMA} {MemoryBoundaryCheck} -->
-内部の同期・非同期とCOOS待機は、[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)の転送対象別契約に従う。
+vMMIO 端点のバルク転送は注入された同期線形メモリ一括コピーポート（`LinearMemoryCopyPort`）の同期完了契約に従う。
 本図は、Interpreterが転送完了とCPU可視性の確認を待って次命令へ進む境界を示す。
 
 ```mermaid
@@ -590,14 +590,16 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 本コンポーネントは vSoC の内部ライブラリとして利用され、直接のIPCインターフェースは持たない。
 
 ### 5.3 関連コンポーネントとの連携
-<!-- traceability: {META_RecoveryStrategy} {ExplicitResourceInjection} {GOTCHA-INTP-20} {DirectHostCallBinding} -->
-| コンポーネント | 連携内容 | 参照データ構造 |
+<!-- traceability: {META_RecoveryStrategy} {ExplicitResourceInjection} {ConceptHarnessDI} {GOTCHA-INTP-20} {DirectHostCallBinding} -->
+| 契約・依存方向 | 連携内容 | 要求コンセプト／共有契約 |
 | :--- | :--- | :--- |
-| **WASM Loader** | WASMバイナリの索引情報（関数、命令、即値）の提供 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md#モジュールビューmodule_view) |
-| **JIT Compiler** | ホットスポット情報の共有と実行エンジンの切り替え | `execution_context`, `jit_cache_reference` |
-| **Debugger** | インタープリタ実行境界でのブレークポイント判定と実行状態の可視化 | `execution_context` |
-| **vSoC** | 実行制御（step）と協調型マルチタスク（yield）の管理 | `execution_context` |
-| **vSoC** | 選択`0xFC`メモリ命令の境界検査と`memory.copy`同期実行サービス | `memory.copy` / `memory.fill` |
+| **上位層からの適合** (`runtime_vsoc` / `runtime_plugin_architecture`) | `RuntimeComposer` から静的結線され、`call`・`step`・`resume` による協調境界実行を提供する | `ExecutionStrategy` コンセプト、[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md) |
+| **任意実行プラグイン** (`ExecutionPlugin` ポート) | ブロック進入・トレース開始・命令前デバッグフック・トラップ通知を要求する（JIT／Debugger 具象型へ非依存） | [`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md)、[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
+| **意味上の観測イベント** (`RuntimeEventSink` ポート) | 関数・ホスト呼出・トラップ等の意味境界イベントを送信する | `RuntimeEventSink` コンセプト、[`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) |
+| **不変モジュール索引・注釈** (`loader`, `annotations`, `rpn`) | ロード済み `ModuleView`（関数・基本ブロック・命令列・注釈・RPN）を読み取り専用で参照する | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md#モジュールビューmodule_view)、[`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、[`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) |
+| **メモリ・vMMIO ポート** (`VmmioAccessPort`) | `load` / `store` / `memory.grow` の境界と権限・所有権検証をポート経由で呼び出す | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) |
+| **HostCall ポート** (`HostCallPort`) | WASI / システムコール import のディスパッチをポート経由で委譲する | [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) |
+| **同期一括コピーポート** (`LinearMemoryCopyPort`) | 選択 `0xFC` (`memory.copy`) の端点検証後コピー／同期 vDMA 転送を実行する | `LinearMemoryCopyPort` コンセプト |
 
 ## 6. 制約達成の方策
 

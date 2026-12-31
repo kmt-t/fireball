@@ -272,7 +272,7 @@
 - **命令実行とロード済みモジュール (TEST-INTP-06, TEST-INTP-09)**: 命令別handlerの継続ディスパッチ、境界復帰、Loaderによる即値プール構築と実行時の順次消費。
 - **LOOP後方分岐のyield境界 (TEST-INTP-76)**: 共有しきい値へ達したときにyieldし、再開後に実行を完了すること。
 - **静的分岐先のstack復元 (TEST-INTP-82)**: 分岐先indexとPCを照合し、Loader注釈のstack baseへ復元して結果wordを保つこと。
-- **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) に Python のブロック脱出例と多段分岐・値選択例を移行した。旧例の異なる型を混在させた分岐表は廃止した。TEST-INTP-22 は手順から算出した 10 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
+- **分岐とスタック復元**　[branch.test.ts](experiments/tssim/tests/branch.test.ts) でブロック脱出例と多段分岐・値選択例を検査する。TEST-INTP-22 は手順から算出した 10 バイトの注釈と停止位置を照合し、1 語重なる i64 の移動を検査する。TEST-INTP-96 は真側で中間値だけを除去し、偽側で条件より下の全語を保存することも検査する。Node の WASM 実行結果と Interpreter・JIT 設定の RPN 有無を比較する。個々の命令が JIT で実行されたことまでは確認しない。
 - **i64全演算 & メモリアクセス (TEST-INTP-30..TEST-INTP-43)**: 64bit算術・シフト・ビットカウント・境界外トラップ。
 - **LOOP後方分岐の協調yield (TEST-INTP-50..TEST-INTP-51)**: Interpreter設定の回数しきい値に達した時だけyield statusをRuntimeEngineへ返す。
 - **デバッグ構成 (TEST-INTP-60..TEST-INTP-62, TEST-INTP-65)**: インタープリタ専用構成、ブレークポイント停止、およびアタッチ中のJIT不使用。
@@ -281,16 +281,11 @@
 
 拒否時はnative C ABIのstatusがtrap、原因が`OPERAND_STACK_CAPACITY`、停止PCがconstの位置、stackサイズが操作前と一致することを確認する。物理128 wordを個別sentinelで埋め、全wordを操作前後で比較する。wide constの片側だけの書込みと、利用可能容量の外側への書込みを検出する。
 
-Native低位ABI入口も即値を実行時にデコードしない。即値を使う試験はLoaderと同じ形式の32bit値プールを明示的に渡す。切れた即値を含む不正WASMはロード時に拒否し、実行時のフォールバックデコーダでは扱わない。
-
-旧ホスト実行環境（Clang 21.1.8）での初期検証では、容量不足の12組がFAIL、正常・負例など19件がPASSとなった。4 constハンドラのpush失敗を具体容量trapへ分離して再検証した結果、31件PASS、FAIL 0件、SKIP 0件を確認した。
-
-同じ20容量境界と10負例をstandalone C ABIのハーネスから実行し、AddressSanitizerとUndefinedBehaviorSanitizerの検出なしを確認した。LeakSanitizerは実行環境のprocess検査制約により動作しないため、この確認では無効にした。
+Native低位ABI入口も即値を実行時にデコードしない。即値を使う試験はLoaderと同じ形式の32bit値プールを明示的に渡す。切れた即値を含む不正WASMはロード時に拒否し、実行時のフォールバックデコーダでは扱わない。const 容量不足時は `OPERAND_STACK_CAPACITY` トラップを返す。
 
 ### Interpreter試験の観測とケース対応
 
 TEST-INTP-01 は TS の意味論を検査する。TEST-INTP-02 と TEST-INTP-03 のネイティブ 4 引数 ABI、戻り値の型、末尾呼出し、スタック使用量は製品 C++ での検証待ちである。対象機のレジスタ割当と性能は実機で検証する。
-関数名の旧番号が異なる要求を指していた試験は、実際に観測する内容へ名称と対応を修正した。
 
 | 要求・対象 | 独立した期待値と観測 |
 | :--- | :--- |

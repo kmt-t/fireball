@@ -19,7 +19,7 @@
 別名の関連試験	VMMIO-17	experiments/tssim/tests/containers_vmmio_loader.test.ts:164	キャッシュ命中時の権限違反を試験の期待値と突き合わせる。
 別名の関連試験	VMMIO-25	experiments/tssim/tests/containers_vmmio_loader.test.ts:757	レジスタ単発アクセスと物理RAM変換の双方を照合する。
 要調査	VMMIO-32	-	マップ済みSHMの非所有者からのアクセス拒否を確認する。
-世代差	VSOC-60 VSOC-67	docs/qa/tier2_runtime/runtime_vsoc_test_spec.md:320	旧Pythonの実績を除いて、CPUコピーと全方向の現行証跡を探す。
+世代差	VSOC-60 VSOC-67	docs/qa/tier2_runtime/runtime_vsoc_test_spec.md:304	CPUコピーの全サイズ網羅と全方向（実機キャッシュ含む）の不足分を追う。
 別名の関連試験	VSOC-64 VSOC-68 VSOC-71 VSOC-72	experiments/tssim/tests/config_observability_virq.test.ts:387	端点検査の入力集合と拒否時の状態保存、再マップ後の権限を個別に照合する。
 要調査	WASM-01 WASM-02 WASM-03	-	未対応構文ごとのロード拒否と拒否段階を確認する。
 別名の関連試験	WASM-61 WASM-62 WASM-63	experiments/tssim/tests/core_spec_diff.test.ts:114	ホストWebAssemblyとの差分入力が全変換のNaN、無限大、符号別境界を含むか照合する。

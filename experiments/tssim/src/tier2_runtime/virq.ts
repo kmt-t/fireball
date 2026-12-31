@@ -1,6 +1,12 @@
 import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result } from "../tier1_core/types.ts";
-import type { ExecutionContext, ImportedModuleFunc } from "./execution_context.ts";
+import {
+  VIRQ_RET_HANDLED,
+  VIRQ_RET_PASS_THROUGH,
+  VIRQ_RET_REJECT,
+  type ExecutionContext,
+  type ImportedModuleFunc,
+} from "./execution_context.ts";
 import { getFuncType, type WasmModuleView } from "./wasm/module.ts";
 import { VALTYPE_I32 } from "./wasm/opcodes.ts";
 
@@ -40,9 +46,7 @@ export const VIRQ_NODE_FAULT = 4;
 export const VIRQ_NODE_DEV_BASE = 5;
 export const VIRQ_UNREGISTERED = 0xffff_ffff;
 
-export const VIRQ_RET_HANDLED = 0;
-export const VIRQ_RET_PASS_THROUGH = 1;
-export const VIRQ_RET_REJECT = 2;
+export { VIRQ_RET_HANDLED, VIRQ_RET_PASS_THROUGH, VIRQ_RET_REJECT };
 
 const WASI_ERRNO_INVAL = 28;
 

@@ -132,7 +132,7 @@ Wasm64 の limits、共有メモリ、SIMD、Atomic では、最初に検出し�
 
 リニアメモリ同士のコピーは重複時を含めてCPU memmoveで実行する。どちらか一方でもvMMIO端点を含む場合は内部vDMAサービスへ委譲する。サービスは両端点を検証してから転送し、コピー元の元データを保つ。転送完了とCPU可視性を確認してから次命令へ進む。
 
-内部vDMA委譲はguest importの`fireball:host/vdma.start`やvMMIOレジスタを介さず、ランタイムのコピーサービスを使う。内部の同期・非同期と待機経路は、[`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md)の転送対象別契約に従う。
+内部vDMA委譲はguest importの`fireball:host/vdma.start`やvMMIOレジスタを介さず、注入された線形メモリ一括コピーサービスを使う。転送は同期完了とし、転送先別の検査と完了条件は [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) および [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) に従う。
 
 ---
 

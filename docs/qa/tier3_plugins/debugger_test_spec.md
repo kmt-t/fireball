@@ -85,15 +85,15 @@ GDB RSP コマンド処理（`?`, `g/G`, `m/M`, `Z0/z0`, `s`, `c`）、ブレー
 ## 3. テスト検証実績と網羅状況
 <!-- traceability: {DebuggerInterpreterComposition} -->
 
-### Python の 3 試験の移行先
+### RSP 停止と完了の単体回帰
 
-[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) は実際の WASM をロードし、[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) に従って `T05thread:01;`、20 レジスタと Code section payload 相対 PC を検査する。旧例の命令添字、4 レジスタ、`S05` は期待値から外した。
+[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) は実際の WASM をロードし、[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) に従って `T05thread:01;`、20 レジスタと Code section payload 相対 PC を検査する。
 
 - TEST-DBG-01・TEST-DBG-02・TEST-DBG-10 は `41 2a 41 08 6a 0b` を PC 3 から実行する。各 `s` の後に PC 5、7、8 とスタック [42]、[42, 8]、[50] を照合し、`c` で結果 50 と `W00` を確認する。
 - TEST-DBG-08・TEST-DBG-09・TEST-DBG-26 は `Z0,3,1` の総和 0x146 に対して末尾 45 を拒否し、46 を受理する。登録枠 1 件で 5 から 1 を加算するループの PC 10 に停止し、再開後も同じ位置で停止する。最上位の値 5、9 と更新前のローカル変数を照合し、解除後の結果 15 を検査する。
-- TEST-DBG-11 は 10 からのカウントダウンを `c` で完走し、結果 0 と `W00` を確認する。旧例が観測したのはループの終了だけである。関数別の回数・時間・呼出辺は [guest_profiler_test_spec.md](docs/qa/tier3_plugins/guest_profiler_test_spec.md) の TEST-PROF-08・TEST-PROF-10 で検証する。
+- TEST-DBG-11 は 10 からのカウントダウンを `c` で完走し、結果 0 と `W00` を確認する。関数別の回数・時間・呼出辺は [guest_profiler_test_spec.md](docs/qa/tier3_plugins/guest_profiler_test_spec.md) の TEST-PROF-08・TEST-PROF-10 で検証する。
 
-移行した 3 試験とフレーム受信の回帰試験はリポジトリ直下で次を実行する。
+RSP とフレーム受信の回帰試験はリポジトリ直下で次を実行する。
 
 ```bash
 node --test --test-isolation=none experiments/tssim/tests/handoffs.test.ts
@@ -118,12 +118,8 @@ RSPの`c`はホストへ命令ごとに復帰しない。
 QAブロックドライバはローダメタデータ取得と既存のブロック試験だけに使用する。
 その独自handlerを、命令停止の証拠へ含めない。
 
-`20 00 41 0a 6a 0b`と`local0=5`では、旧QA経路は1回の`s`で3命令を進め、関数body内オフセット6、stack=[15]まで進んでいた。
-構成済みフックの経路では`PC(41 0a)=5`、stack=[5]で停止する。
-次の`s`は`PC(6a)=7`、stack=[5,10]で停止する。
+`20 00 41 0a 6a 0b`と`local0=5`では、構成済みフックの経路で`PC(41 0a)=5`、stack=[5]で停止し、次の`s`で`PC(6a)=7`、stack=[5,10]で停止する。
 同じ状態から`c`を再開すると結果15で正常終了する。
-この反例を通常の回帰テストへ変更し、xfail指定を除去した。
-撤回した1命令APIを用いた試行の成功件数は、仕様適合の証拠に採用しない。
 
 | 要求 | 独立した期待値と観測 |
 | :--- | :--- |
@@ -144,15 +140,6 @@ QAブロックドライバはローダメタデータ取得と既存のブロッ
 | TEST-DBG-20..TEST-DBG-24 | 実TCPのsでlocal.getだけを実行し、同じ状態から結果498とW00を得る |
 
 実TCPの同じ結線はScenario 7と8でも検査する。
-
-2026-10-01の局所回帰では、Debugger、GDB remote、Scenario 7と8の38件が成功した。
-skipとxfailは0件だった。
-通常ランナーは31スイート、672件が成功した。
-局所回帰と通常ランナーの件数は重複する。
-通常入口だけのリンク結果ではデバッガのアスペクトと入口シンボルが0件だった。
-停止要求無視、ブレークポイント無視、trap PC誤記録、命令ごとの復帰の4変異を一時ライブラリへ入れた。
-それぞれ対応する試験が失敗し、対象欠陥の反証能力を確認した。
-この有限集合をmutation coverageの測定結果へ扱わない。
 
 ## 4. 未検証・スコープ外
 

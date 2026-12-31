@@ -57,7 +57,7 @@
 
 ### Python の 6 試験の移行先
 
-- 結線は [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-11、原因源の逆引きと配送は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の TEST-VMMIO-40 と TEST-VSOC-53 で検査する。旧例の任意のベクタと URI の対応は、標準構成が定めるデバイス番号と URI の対応に置き換えた。
+- 結線は [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-11、原因源の逆引きと配送は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の TEST-VMMIO-40 と TEST-VSOC-53 で検査する。標準構成が定めるデバイス番号と URI の対応を使用する。
 - [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) の TEST-HAL-03 は 5 語の保存と協調境界までの起床保留、容量 1 での上書き拒否を検査する。TEST-HAL-27 は同一コアの即時マスクと、二重に進入した ISR のうち最後の投函が満杯でも両方の復帰後に一度だけ停止することを検査する。GOTCHA-HAL-03 は通常区間と折り返しを照合する。
 
 リポジトリ直下で次を実行する。
@@ -71,17 +71,13 @@ node --test --test-isolation=none experiments/tssim/tests/config_observability_v
 ### 固定スロットとstdoutの観測
 <!-- traceability: {HalFixedBufferBounds} -->
 
-旧 Python の試験内容は Git 版 `4a6b42f4` の `test_hal_06_rejection_preserves_mapping_and_all_slot_bytes` で参照できる。以下の件数は旧環境の記録であり、現行 TS の実行件数には含めない。
-
 因子は別slotの同時map、負値と上限外ID、負のoffset/長さ、末尾外offset、末尾超過、257 byte、未mapのhandleと誤ったunmap対象である。
 各拒否後に、選択slotのマッピング、全slotの全byte、他slotの未登録状態を保存する。
 拒否後の末尾slice書込みは同じHAL実体へ届き、元slotをunmapした後は別slotの正常I/Oを開始できる。
 
-- 結果: 成功23件、失敗0件、skip 0件、xfail 0件。
+- **TEST-HAL-06**　[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` は同じスロット 2 の再取得で `retry` を確認する。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) の貸与中の再取得における再試行可能な拒否に対応する。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `TEST-HAL-28: a second slot` は別スロットへの要求でも `retry` を確認する。不正ハンドルと 999 B の送信に対して TS 試験が確認するのは失敗値までで、[platform_driver.md](docs/components/tier3_platform/platform_driver.md) §5.1 の即時停止は判定できない。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `Fixed slot bounds` は 128 B と 256 B の送受信で上限ちょうどの受理、1 B 超過の拒否、全バイトと貸与の保存、同じ貸与での再利用を確認する。製品の即時停止は未確認。
 
-- **TEST-HAL-06**　[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` は同じスロット 2 の再取得で `retry` を確認する。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) の貸与中の再取得における再試行可能な拒否に対応する。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `TEST-HAL-28: a second slot` は別スロットへの要求でも `retry` を確認する。`BUSY` は旧試験の表現である。不正ハンドルと 999 B の送信に対して TS 試験が確認するのは失敗値までで、[platform_driver.md](docs/components/tier3_platform/platform_driver.md) §5.1 の即時停止は判定できない。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `Fixed slot bounds` は 128 B と 256 B の送受信で上限ちょうどの受理、1 B 超過の拒否、全バイトと貸与の保存、同じ貸与での再利用を確認する。製品の即時停止は未確認。
-
-- **TEST-HAL-05**　[hal_observations.test.ts](experiments/tssim/tests/hal_observations.test.ts) の `GPIO store route` は PASSTHROUGH に GPIO 出力レジスタを模した書込み先を置く。ゲストの各ストアで更新 1 回、ホスト呼出し・IPC 名前解決・送信は 0 回となる。[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の旧 ID `0x16` と GPIO 用 IPC コマンド番号 `0x20`〜`0x23` を syscall として渡すと NOSYS となる。汎用 MMIO_WRITE32 ではホスト呼出しを経て同じ値を書けるため、最終値だけでは経路を判定できない。現行 TS で GPIO の URI は未登録であり、実ドライバでの設定・制御と実機の遅延比較は未確認。同一実機、同一ピン、同じ初期値と出力列で、通常の GPIO コマンドと vMMIO の操作開始から出力端の遷移までを同じ時計で測る。設定時間は区別し、両経路の計測値と差を残す。
+- **TEST-HAL-05**　[hal_observations.test.ts](experiments/tssim/tests/hal_observations.test.ts) の `GPIO store route` は PASSTHROUGH に GPIO 出力レジスタを模した書込み先を置く。ゲストの各ストアで更新 1 回、ホスト呼出し・IPC 名前解決・送信は 0 回となる。[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) で未割当の ID `0x16` と GPIO 用 IPC コマンド番号 `0x20`〜`0x23` を syscall として渡すと NOSYS となる。汎用 MMIO_WRITE32 ではホスト呼出しを経て同じ値を書けるため、最終値だけでは経路を判定できない。現行 TS で GPIO の URI は未登録であり、実ドライバでの設定・制御と実機の遅延比較は未確認。同一実機、同一ピン、同じ初期値と出力列で、通常の GPIO コマンドと vMMIO の操作開始から出力端の遷移までを同じ時計で測る。設定時間は区別し、両経路の計測値と差を残す。
 
 ## 4. 未検証・スコープ外
 

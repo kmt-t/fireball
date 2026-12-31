@@ -15,9 +15,9 @@ vSoC (Virtual System-on-Chip) は WASM 実行環境の統合マネージャで�
 JIT機械語キャッシュ（3-Bank）は、Tier 3のJIT拡張が専用のコード領域に構築する。Tier 2 vSoCは [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) のInterpreter拡張契約に従い、Interpreter構成時に拡張を結線する。Interpreter の JIT ハンドラは記録の枠番号から接続時の表でtraceのheaderを得て、entryを呼び出して実行する。RuntimeはInterpreterをscheduler境界まで進める。JIT拡張はキャッシュ、昇格状態を所有する。ARMv8-Mの物理保護方式、領域配置、同期処理はすべてTBDとする。
 
 ## 2. アーキテクチャ分類
-<!-- traceability: {META_3TierSeparation} {GLOBAL_ComponentHarness} {META_StaticDI} {OneRuntimeOneGuest} -->
-本コンポーネントは **Tier 2 (分解されたサブコンポーネント: Decomposed Subcomponent)** に属する。WASM 仮想実行環境として Loader、Interpreter、vMMIO、Debugger などのサブコンポーネント群を統合する。JITはInterpreterの任意拡張として結線し、vSoCの独立したハーネスメンバーにはしない。統合には型で依存を結線する静的ハーネスパターン（`vsoc_harness`）を用いる。
-Tier 2 の vSoC は Tier 3 具象エンジンの内部ヘッダに依存しない。`vsoc_harness` のメンバ型はコンパイル時に固定し、コンポジションルートで具象型を選択する。メンバが非所有ポインタを保持する場合も、実行時の型探索や仮想呼出しは行わない。依存解決による実行時オーバーヘッドは発生しない。
+<!-- traceability: {META_3TierSeparation} {GLOBAL_ComponentHarness} {META_StaticDI} {ConceptHarnessDI} {OneRuntimeOneGuest} -->
+本コンポーネントは **Tier 2 (分解されたサブコンポーネント: Decomposed Subcomponent)** に属する。WASM 仮想実行環境として Loader、Interpreter、vMMIO、Debugger などのサブコンポーネント群を統合する。JITはInterpreterの任意拡張（`ExecutionPlugin` コンセプト）として結線し、vSoCの独立したハーネスメンバーにはしない。統合には上位層が要求する C++ コンセプトで依存を反転・結線する静的ハーネスパターン（`vsoc_harness`、`{ConceptHarnessDI}`）を用いる。
+Tier 2 の vSoC は、Loader・Interpreter・Debugger・JIT などの具象型や内部ヘッダに直接依存しない。`vsoc_harness` は各スロットを C++ コンセプトで制約し、コンポジションルート（`RuntimeComposer`）で具象型をコンパイル時に検証して結線する。非所有参照を保持する場合も、実行時の型探索や仮想呼出しは行わず、依存解決による実行時オーバーヘッドは発生しない。
 C ABIのコールバック表を境界で使う場合は、静的ハーネス注入とは区別する。間接呼出しの契約とコストは対応するABI仕様へ記述する。
 依存性解決の共通方針は [`dependency_resolution.md`](docs/architecture/dependency_resolution.md) に従う。
 同一モジュールの複数インスタンス実行は、単一ランタイム内のマルチスレッドでは行わない。独立した別ランタイムを並行起動し、COOS IPC 通信で直交化する。
@@ -25,64 +25,58 @@ C ABIのコールバック表を境界で使う場合は、静的ハーネス注
 ## 3. 静的モデル
 
 ### 3.1 データ構造
-<!-- traceability: {META_StaticDI} {Runtime_BumpAllocator} {GLOBAL_InterruptWakeup} -->
-- **`vsoc_harness`**: vSoCが直接依存するLoader、Interpreter、vMMIO、Debugger等のインターフェースを集約した構造体。JITはInterpreter構成へ任意拡張として結線する。
-- **`vsoc_context`**: 現在の実行状態、仮想割り込み、専用データバンプアロケータおよびJITコード領域など、可変なランタイム状態。JITキャッシュの内部状態は保持しない。
+<!-- traceability: {META_StaticDI} {ConceptHarnessDI} {Runtime_BumpAllocator} {GLOBAL_InterruptWakeup} -->
+- **`vsoc_harness`**: 上位層 vSoC が要求する C++ コンセプト（`ModuleLoader`、`ExecutionStrategy`、`LinearMemoryCopyPort`、`Debugger` 制御／フック、`VmmioAccessPort`）を満たす参照・アダプタを集約する静的ハーネス型。JIT は Interpreter 構成へ `ExecutionPlugin` コンセプトとして結線する。
+- **`vsoc_context`**: 現在の実行状態、仮想割り込み、専用データバンプアロケータなどの可変なランタイム状態。JIT コードキャッシュおよびその内部状態は Tier 3 `jit_runtime` が所有し、`vsoc_context` は保持しない。
 - **`vsoc_config`**: メモリ割り当てやJIT有効化フラグなどの不変な構成情報。
 
 ### 3.2 内部ブロック図
-<!-- traceability: {META_StaticDI} {Runtime_BumpAllocator} -->
+<!-- traceability: {META_StaticDI} {ConceptHarnessDI} {Runtime_BumpAllocator} -->
 ```mermaid
 graph TD
     subgraph vSoC_Layer
-        Harness["vsoc_harness"]
+        Harness["vsoc_harness (Concept-constrained)"]
         Context["vsoc_context"]
         Alloc["bump_allocator (データRAMアリーナ: RW+XN)"]
-        JitAlloc["jit_code_allocator (JITコードセクション)"]
     end
 
-    subgraph Engines
-        Loader["wasm_loader"]
-        Interp["interpreter"]
-        JIT["jit_compiler"]
-        JITRuntime["jit_runtime (Tier 3)"]
-        BulkCopy["linear-memory copy service"]
+    subgraph Concept_Bound_Implementations
+        Loader["ModuleLoader Concept (wasm_loader)"]
+        Interp["ExecutionStrategy Concept (interpreter)"]
+        Plugin["ExecutionPlugin Concept (Tier 3 jit_runtime / Debug / void)"]
+        BulkCopy["LinearMemoryCopyPort Concept"]
         vDMA["vDMA synchronous transfer"]
-        vMMIO["vmmio_controller"]
-        Debug["debugger"]
+        vMMIO["VmmioAccessPort Concept (vmmio_controller)"]
+        Debug["Debugger / ExecutionControl Port"]
     end
 
-    Harness -- points to --> Loader
-    Harness -- points to --> Interp
-    Harness -- points to --> vMMIO
-    Harness -- points to --> Debug
+    Harness -- requires Concept --> Loader
+    Harness -- requires Concept --> Interp
+    Harness -- requires Concept --> vMMIO
+    Harness -- requires Concept --> Debug
     Harness -- operates on --> Context
-    Harness -- provides --> BulkCopy
-    Interp -- reads resident trace header --> JITRuntime
-    Interp -- calls returned entry --> TraceBody[Resident JIT trace body]
-    Interp -- memory.copy --> BulkCopy
+    Harness -- injects Concept port --> BulkCopy
+    Interp -- requires optional Concept --> Plugin
+    Interp -- linear memory copy port --> BulkCopy
     BulkCopy -- vMMIO endpoint --> vDMA
     BulkCopy -- both endpoints in linear memory: CPU memmove --> Context
     Context -- owns --> Alloc
-    Context -- owns --> JitAlloc
     Loader -- allocates containers from --> Alloc
-    JITRuntime -- manages cache in borrowed region --> JitAlloc
-    JITRuntime -- invokes compiler --> JIT
 ```
 
 ### 3.3 主要なクラス・構造体・配列・定数
-<!-- traceability: {META_StaticDI} {Runtime_BumpAllocator} -->
+<!-- traceability: {META_StaticDI} {ConceptHarnessDI} {Runtime_BumpAllocator} -->
 
 #### vSoCハーネス（vsoc_harness）
-各エンジンの直接依存型を集約する静的ハーネスである。メンバ型はコンパイル時に固定し、状態を持つ実装への参照を保持する場合は非所有とする。PODとして扱い、メンバに末尾アンダースコアは付与しない。
+上位層が要求する C++ コンセプトで各依存スロットを制約する静的ハーネスである（`{ConceptHarnessDI}`）。コンポジションルートが具象型をコンパイル時に結線し、状態を持つ実装への参照を保持する場合は非所有とする。POD として扱い、メンバに末尾アンダースコアは付与しない。
 
-| 項目名 | 機能と役割 | 備考（制約、型など） |
+| 項目名 | 機能と役割 | 要求コンセプト／制約 |
 | :--- | :--- | :--- |
-| WASMローダ | WASMモジュールのロードと解析を担うコンポーネントへの参照。 | `WasmLoader*` |
-| インタープリタ | WASMバイトコードを逐次実行するエンジンへの参照。 | `Interpreter*` |
-| リニアメモリコピーサービス | `memory.copy`の範囲検査と、端点に応じたCPUコピーまたはvDMA転送を担う内部サービス。 | `LinearMemoryCopyService*` |
-| デバッガ | RSPプロトコルを介したデバッグ機能を提供するコンポーネントへの参照。 | `Debugger*` |
-| vMMIO | 仮想的なメモリマップドI/Oを制御するコンポーネントへの参照。 | `VmmioController*` |
+| WASMローダ | WASM モジュールのロードと解析を担うポート参照。 | `ModuleLoader` コンセプト（既定実装: `WasmLoader`） |
+| インタープリタ | WASM バイトコードを逐次実行する実行戦略ポート参照。 | `ExecutionStrategy` コンセプト（既定実装: `NativeInterpreter`） |
+| リニアメモリコピーサービス | `memory.copy` の範囲検査と、端点に応じた CPU コピーまたは同期 vDMA 転送を担うポート参照。 | `LinearMemoryCopyPort` コンセプト（既定実装: `LinearMemoryCopyService`） |
+| デバッガ | 停止・再開・RSP デバッグ連携を担う任意ポート参照（無効時は `void`）。 | `DebuggerPlugin` / `ExecutionControl` コンセプト（既定実装: `Debugger`） |
+| vMMIO | 仮想的なメモリマップド I/O とゲストアドレス検証を担うポート参照。 | `VmmioAccessPort` コンセプト（既定実装: `VmmioController`） |
 
 #### vSoCコンテキスト（vsoc_context）
 vSoC全体の可変な実行時状態を保持する構造体。
@@ -93,7 +87,6 @@ vSoC全体の可変な実行時状態を保持する構造体。
 | 割り込みイベント状態 | COOSから受け取った固定5ワードの`interrupt-event`とvIRQ配送状態。 | `interrupt_event` + 固定長状態 |
 | WASMモジュール参照 | 現在ロードされているWASMモジュールのインスタンスへのポインタ。 | `WasmModule*` |
 | 専用データバンプアロケータ | ランタイム内の全モジュールのシステムコンテナストレージ（RAM/XN）を切り出す専用アロケータ。ランタイム破棄時に一括リセットされる。 | `bump_allocator` インスタンス |
-| JITコードアロケータ | 選択されたJIT実行構成のコード領域から3-Bankコードキャッシュを切り出す専用アロケータ。実行可能バッファ契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) に従い、ARMv8-Mの物理割当と保護方式はTBD。 | `jit_code_allocator` 構造体 |
 
 #### vSoCランタイム環境
 <!-- traceability: {ContextPointerRegister} {EnvironmentPointer} {MemoryBoundaryCheck} {FastAddressCheck} {ExecutionContext_Layout} -->
@@ -133,20 +126,19 @@ vSoC コアエンジンの実行委譲、協調イールド、および外部介
 | **LOOP 後方分岐 yield** | Interpreter または JIT が LOOP 後方辺を取った時 | 実行した側が共通の回数を更新する。しきい値到達時は遷移先を保存して `run_step` から yield を返す | RuntimeEngine は結果を System へ伝える。両経路の協調境界は同じ条件で決まる {JIT_BackedgeYield} |
 | **trace chain** | 互換な直線後続traceがキャッシュ常駐時 | trace末尾が共通コード領域のchain dispatcherへ進み、dispatcherがheaderのtarget bodyへtail-jumpする | 遷移前にWASM意味論上の共有状態を確定し、LOOP後方辺のyieldしきい値を守る |
 | **デバッガとInterpreter拡張の接続排他** | Interpreter構成時 | デバッガ付きInterpreterへのネイティブ実行拡張の接続を`assert`で拒否する | 同一InterpreterでDebuggerとJITを同時に実行しない |
-| **1ランタイム1ゲスト・専用アリーナ** | ランタイム生成時および破棄時 | データと実行可能コード用の領域を別のアロケータで管理し、ランタイム破棄時に所有する領域を一括返却する | 領域の寿命と所有権をランタイム単位で分離する。ARMv8-Mの物理配置と保護方式はTBD |
+| **1ランタイム1ゲスト・専用アリーナ** | ランタイム生成時および破棄時 | データ用アリーナを `vsoc_context` の `bump_allocator` で管理し、ランタイム破棄時に所有領域を一括返却する（JIT コードキャッシュ領域の取得・解放は JIT 拡張側の責務） | 領域の寿命と所有権をランタイム単位で分離する。ARMv8-Mの物理配置と保護方式はTBD |
 | **選択`0xFC`メモリ命令** | `memory.copy` / `memory.fill`実行時 | 全アクセス範囲を先に検査する。copyの両端点がリニアメモリならCPU memmoveで処理する。FC=13/14/15の端点を含む場合はvMMIOの権限・所有権・範囲を検査して内部vDMAへ委譲する。fillはCPUで処理する | 範囲外の部分更新を許さない。vDMAの成功復帰は転送完了とCPU可視性を意味する。リニアメモリ間転送にDMA選択のしきい値を設けない |
 
 - **1ランタイム1ゲストのライフサイクル管理と専用アリーナ (`OneRuntimeOneGuest`)**:
-  vSoC インスタンス生成時、メモリマネージャからデータ用領域と実行可能コード用領域を別々に取得し、専用の `bump_allocator` と `jit_code_allocator` を初期化する。具体的な物理配置と保護方式は対象プラットフォームで定める。ARMv8-MはTBDである。
-  WASM ローダはデータ用バンプアロケータを受け取り、モジュール内の記述子配列などの領域を順次切り出す。
-  一方、JIT コンパイラは実行可能コード領域から専用アロケータを用いて機械語トレースを確保する。ARMv8-Mの物理配置と保護方式（MPU / W^X 等）はTBDである。
-  ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時にJIT キャッシュを無効化（3-Bank Flush）し、データバンプアロケータとJITコードアロケータのアリーナを $O(1)$ で一括リセットして返還する。
+  vSoC インスタンス生成時、メモリマネージャからデータ用領域を取得し、専用の `bump_allocator` を初期化する。WASM ローダは `bump_allocator` を受け取り、モジュール内の記述子配列やシステムコンテナストレージを順次切り出す。
+  一方、JIT 有効構成におけるコードキャッシュ領域（`acquire-jit-cache`、[`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md)）の取得・3-Bank 分割・機械語配置・無効化および解放は、[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md) の `ExecutionPlugin` コンセプトを満たす実行拡張が自身のライフサイクル内で直接所有する。ARMv8-Mの物理配置と保護方式（MPU / W^X 等）はTBDである。
+  ゲスト実行終了後もロード済みモジュールのメタデータはランタイム内に保持する。ランタイム破棄時は `vsoc_context` がデータ用 `bump_allocator` のアリーナを $O(1)$ で一括リセットして返還し、接続された `ExecutionPlugin`（JIT 有効時）が自身の終了処理で 3-Bank キャッシュの無効化とコードキャッシュ解放を行う。
   個別の `free()` や複雑なデストラクタ走査は一切行わない。これにより動的メモリ断片化や他モジュールからのダングリング参照を原理的に根絶する。
 - **CPS 継続と3論理引数契約 (`{CPS_3Args}`)**:
-  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達するまではC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
+  実行状態 `(ctx, ip*, sp*)` と継続引数 `rel*` の物理呼出し規約、およびtrace入口・chain dispatcherのABI契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) を正本とする（ARMv8-MはTBD）。C++ Interpreter の JIT ハンドラは記録の枠番号から常駐trace entryを得て呼び出し、常駐traceがない場合はC++ Interpreter handlerを実行する。yield・trap・完了などの境界でRuntimeEngineへstatusを返し、Interpreterが所有するしきい値に達した後はC++側に留まる（vSoCへ命令ごとに戻らない）。C++ 基本ブロック進入処理から JIT ハンドラへ進む遷移はchainではない。ブロック進入と JIT からの継続は [interpreter.md](docs/components/tier2_runtime/interpreter.md) に従う。RuntimeEngine へは実行境界で結果を返す。
 #### ランタイム生成と破棄のライフサイクル（責務シーケンス図）
 <!-- traceability: {OneRuntimeOneGuest} {Runtime_BumpAllocator} {META_FaultIsolation} -->
-COOS Scheduler、vSoC Engine、Platform MemoryManager、WASM Loader、WASM Module 間の生成・ストレージ確保と、$O(1)$ 一括解放手順を示す。
+COOS Scheduler、vSoC Engine、Platform MemoryManager、WASM Loader、WASM Module 間の生成・ストレージ確保と、$O(1)$ 一括解放手順を示す（JIT 有効時は `jit_runtime` プラグインが独立して `acquire-jit-cache` と 3-Bank 解放を行う）。
 
 ```mermaid
 sequenceDiagram
@@ -155,8 +147,6 @@ sequenceDiagram
     participant vSoC as vSoC Engine
     participant Mem as MemoryManager
     participant DataAlloc as bump_allocator (Data RAM)
-    participant JitAlloc as jit_code_allocator (JITコード領域)
-    participant JitRuntime as JIT runtime (Tier 3)
     participant Loader as WASM Loader
     participant Mod as WASM Module
 
@@ -165,9 +155,6 @@ sequenceDiagram
     vSoC->>Mem: allocate_partition(data_partition_id, size)
     Mem-->>vSoC: Return Dedicated Data Arena (RW+XN)
     vSoC->>DataAlloc: Initialize bump_allocator with Data Arena
-    vSoC->>Mem: acquire_jit_code_section(jit_section_id, size)
-    Mem-->>vSoC: Return Dedicated JIT Code Section
-    vSoC->>JitAlloc: Initialize jit_code_allocator
     vSoC->>Loader: load_module(module_binary, DataAlloc)
     Loader->>DataAlloc: allocate(storage_bytes) for container storages
     DataAlloc-->>Loader: Memory Slices for Trees, Maps, Bitmaps
@@ -178,10 +165,6 @@ sequenceDiagram
 
     Note over Sched,Mod: ランタイム破棄手順 ($O(1)$ 一括解放)
     Sched->>vSoC: terminate()
-    vSoC->>JitRuntime: flush_all()
-    JitRuntime->>JitRuntime: Invalidate 3-Bank Cache
-    vSoC->>JitAlloc: reset() / release JIT code section
-    vSoC->>Mem: release_jit_code_section(jit_section_id)
     vSoC->>DataAlloc: reset() / bulk deallocate data arena (O(1))
     vSoC->>Mem: deallocate(data_partition_id)
     vSoC-->>Sched: Teardown Complete (Zero Fragmentation)
@@ -650,12 +633,12 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 
 ### 5.5 関連コンポーネントとの連携
 <!-- traceability: {META_RecoveryStrategy} {vMMIO_TrapAndEmulate} {NativeAPI_Export} {MultiModule_Support} -->
-| コンポーネント | 連携内容 | 参照データ構造 |
+| コンポーネント | 連携内容 | 要求コンセプト／参照契約 |
 | :--- | :--- | :--- |
-| **Interpreter** | インタープリタ実行の委譲 | `interpreter` |
-| **JIT Compiler** | トレース単位のコンパイル要求とJITコードキャッシュ管理 | `jit_compiler`, `JIT Code Cache` |
-| **Wasm Loader** | モジュールロードと `module_view` の管理 | `loader`, `module_view` |
-| **Debugger** | デバッグコマンドの処理と実行状態の同期 | `debugger`, `execution_context` |
+| **Interpreter** | 実行戦略コンセプトを通じたインタープリタ実行の委譲 | `ExecutionStrategy` コンセプト、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
+| **Wasm Loader** | モジュールロードと `module_view` の構築 | `ModuleLoader` コンセプト、`module_view` |
+| **vMMIO** | ゲストアドレス境界検証と仮想 MMIO 操作 | `VmmioAccessPort` コンセプト、[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) |
+| **Debugger** | 任意構成時の停止・再開・コマンド連携（JIT と排他） | `ExecutionControl` / デバッグフックコンセプト、[`runtime_plugin_architecture.md`](docs/components/tier2_runtime/runtime_plugin_architecture.md) |
 
 ## 6. 制約達成の方策
 
@@ -667,7 +650,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 ### 6.2 メモリ制約と方策
 <!-- traceability: {GLOBAL_IndependentHeap} {WasmPageAlignment} -->
 - **目標**: 構成で定めるメモリ上限内で動作させる。ARMv8-Mの物理容量適合性はTBDとする。
-- **方策**: 構成で定めるJITコード領域を使う。容量とバンク分割は `jit_runtime` に従う。ARMv8-Mの容量と物理配置はTBDとする。
+- **方策**: JIT 有効構成のコードキャッシュ領域と 3-Bank 分割は Tier 3 `jit_runtime` が [`runtime_memory.md`](docs/components/tier2_runtime/runtime_memory.md) の `acquire-jit-cache` を通じて所有・管理する。ARMv8-Mの容量と物理配置はTBDとする。
 - **高速アドレス判定**: ゲストRAMを `0x0` から配置し、単一の比較命令でRAMアクセスを判定することで、インタープリタおよびJITのオーバーヘッドを最小化する。
 
 ### 6.3 安全性制約と方策

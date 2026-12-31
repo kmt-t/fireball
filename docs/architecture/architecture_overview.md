@@ -91,6 +91,7 @@ flowchart LR
   logging --> printk
   vsoc --> coos
   vsoc --> config
+  vsoc --> interpreter
   vsoc --> loader
   vsoc --> vmmio
   vsoc --> memory
@@ -100,24 +101,22 @@ flowchart LR
   vsoc --> observability
   interpreter --> plugin_contract
   interpreter --> observability
-  interpreter --> vsoc
+  interpreter --> jit_abi
   interpreter --> loader
   interpreter --> vmmio
+  interpreter --> syscall
   interpreter --> annotations
   interpreter --> rpn
-  jit_runtime --> interpreter
+  jit_runtime --> plugin_contract
+  jit_runtime --> observability
   jit_runtime --> jit_compiler
-  jit_compiler --> interpreter
   jit_compiler --> annotations
   jit_compiler --> rpn
   jit_compiler --> jit_abi
-  jit_compiler --> memory
   jit_runtime --> jit_abi
   jit_runtime --> memory
   debugger --> plugin_contract
   debugger --> observability
-  debugger --> vsoc
-  debugger --> jit_abi
   profiler --> observability
   driver --> hal
   libfireball --> syscall

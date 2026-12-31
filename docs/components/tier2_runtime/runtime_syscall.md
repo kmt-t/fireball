@@ -284,7 +284,7 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 本カテゴリのIDは、Tier 3 の `libfireball` がWASI互換呼び出しから適切に発行する。ホスト側では本書のディスパッチ契約に従って処理する。
 
 > [!NOTE]
-> GPIOはvMMIO直接ストア（`Fast_Path_GPIO`、PASSTHROUGH領域経由、トラップ不要）とIPC（`fireball://hal/gpio/0`、`hal_dispatch.md`正本）の両対応とし、専用の`TRIGGER_SET_PIN`（旧`0x16`）host-callは廃止する。`0x16`を含む未定義IDは`{UndefinedSyscallNoSys}`に従って`WasiErrno.NOSYS`(52)を返す。
+> GPIOはvMMIO直接ストア（`Fast_Path_GPIO`、PASSTHROUGH領域経由、トラップ不要）とIPC（`fireball://hal/gpio/0`、`hal_dispatch.md`正本）の両対応とし、専用のGPIO用 host-call ID は割り当てない。`0x16`を含む未定義IDは`{UndefinedSyscallNoSys}`に従って`WasiErrno.NOSYS`(52)を返す。
 
 ###### システムコール ID 定義一覧表 (`fb_syscall_id`) <!-- definition: {Syscall_Mapping} -->
 

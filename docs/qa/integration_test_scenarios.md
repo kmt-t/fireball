@@ -7,7 +7,7 @@
 本書はシステム結合テストシナリオの正本である。単体・結合テストの分類と実行入口は[README.md](README.md)に示す。
 シナリオ番号は受入条件の識別に使う。TS の [`scenarios.test.ts`](experiments/tssim/tests/scenarios.test.ts) は Wasm を直接生成し、RSP の通信には注入したストリームを使う。実 TCP、LLDB、DWARF を要する条件は別に判定する。
 SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから生成する。
-以下の WAT や実機の構成は個別の試験条件を示す。旧 Python 環境の観測は履歴として扱う。
+以下の WAT や実機の構成は個別の試験条件を示す。
 要求として定義した受入条件と、各入口が実際に検査する範囲を区別する。
 
 ### 1.1 本番実装と参照実装の位置づけ
@@ -77,16 +77,16 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 ### 1.3 仕様キーワード・不変条件カバレッジ追跡表 (Requirements Traceability Matrix: RTM)
 <!-- traceability: {OwnerMismatchTrap} {UnregisteredPageTrap} {TraceBoundaryInvariant} {ServiceSelfReboot} {SelfReboot_via_Event} {WASI_ScatteredIO} {WASI_InMemVFS} -->
 
-本表は2026-10-01のソース監査に基づくassertの対応表である。「観測あり」は記載した期待結果を検査するassertが存在することを示す。実行成功の記録は3.1に分ける。「一部」は要求の一部だけを検査する。「未検証」は要求に対応するassertがないことを示す。テストケースIDを列挙しただけで要求を合格にしない。
+本表は結合試験 assert の対応表である。「観測あり」は記載した期待結果を検査するassertが存在することを示す。実行成功の記録は3.1に分ける。「一部」は要求の一部だけを検査する。「未検証」は要求に対応するassertがないことを示す。テストケースIDを列挙しただけで要求を合格にしない。
 
 | 仕様キーワード / 不変条件 | 定義元設計書 | 仕様上の定義・要件 | 対応テスト ID | 現行assertの観測と限界 |
 | :--- | :--- | :--- | :--- | :--- |
-| `META_BinarySearch` | `system_containers.md`, `jit_runtime.md` | 疎なJIT Code-section PCエントリのソート配列二分探索（Radix表なし） | `TEST-INT-40`, `TEST-INT-41` | 未検証。Scenario 5のsorted/bisect_left照合はテスト側で作った表を検索し、製品lookupを呼ばない |
+| `META_BinarySearch` | `system_containers.md`, `jit_runtime.md` | 疎なJIT Code-section PCエントリのソート配列二分探索（Radix表なし） | `TEST-INT-40`, `TEST-INT-41` | 未検証。製品キャッシュ lookup での二分探索を要する |
 | `FlatMapView_BinarySearch` | `system_containers.md`, `ipc_router.md` | 静的ソート配列に対する二分探索と動的割当なしの検索 | `TEST-INT-01`, `TEST-INT-80` | 一部。URI検索結果を検査する。計算量と割当不在は検査しない |
 | `RingBuffer_Overwrite` | `system_containers.md`, `runtime_logging.md` | 満杯時の最古エントリ自動上書き | `TEST-INT-82` | 未検証。Scenario 9は2件をflushし、容量超過を発生させない |
 | `BasicBlock_JitReference` | `system_containers.md`, `jit_runtime.md` | 基本ブロックの計数・常駐への遷移 | `TEST-INT-30`, `TEST-INT-31` | 一部。Activeトレースの存在を検査する。各ブロックの状態と遷移順序を検査しない |
 | `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
-| `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python と現行 TS の観測範囲はシナリオ 6 に示す |
+| `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 現行 TS の観測範囲はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
 | `BufferedLogging` | `runtime_logging.md` | リングバッファから構成で選んだ出力先へ配送する | `TEST-INT-82`, `TEST-LOG-06` | 一部。手動 flush と idle 経由の printk 到達を区別する。物理出力は構成別に、既知の辞書と引数から求めた UTF-8 列を idle 後に選択ポートの受信端で順序・件数まで照合する |
 | `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。TS は libc の 3 要素 writev、空要素、別タスク占有と再試行を確認。HAL 分割境界と実 IPC 経路は未確認。製品ゲストadapterと多要素fd_readは未検証 |
@@ -103,7 +103,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `StaticBranchMetadata` | `interpreter.md` | Loaderが解決した分岐先とstack復元値 | `TEST-INT-20`, `TEST-INT-22` | 再帰呼出しの値とbr_tableの分岐先・結果を検査する。実行時制御フレーム配列は持たない |
 | `RSPMinimalSet` | `debugger.md`, `gdb_rsp_protocol.md` | RSP最小コマンドとsの1命令ステップ | `TEST-INT-60`..`TEST-INT-64`, `TEST-INT-129` | TS は注入ストリーム上の単歩実行と停止状態を照合する。ループバック TCP の停止理由は個別実行する。LLDB での DWARF 停止は別途検証する |
 | `DebuggerInterpreterComposition` | `debugger.md`, `runtime_vsoc.md` | Interpreter + Debugger構成とDebugger + JIT構成の拒否 | `TEST-DBG-13`, `TEST-VSOC-23` | 別スイート。単体契約テストで検査する。結合12シナリオの合格数へ含めない |
-| `HAL_PeripheralDrivers` | `platform_driver.md` | GPIO、エッジIRQ、I2C、SPI、Timer | `TEST-INT-100`..`TEST-INT-102` | 未検証。Scenario 11にGPIO/I2C/SPI操作がない。Timerはtick_countと時計の非減少だけを検査する |
+| `HAL_PeripheralDrivers` | `platform_driver.md` | GPIO、エッジIRQ、I2C、SPI、Timer | `TEST-INT-100`, `TEST-INT-101`, `TEST-INT-102` | 未検証。Scenario 11にGPIO/I2C/SPI操作がない。Timerはtick_countと時計の非減少だけを検査する |
 | `WASI_InMemVFS` | `platform_driver.md` | ホスト評価ドライバへのファイル操作の委譲 | `TEST-INT-103`, `TEST-INT-125`, `TEST-INT-126`, `TEST-INT-128` | TEST-INT-103 は実 WASM からホスト評価ドライバの位置と転送結果を検査する。SDK/libc の試験はモックへの読書きと close の委譲、失敗結果を照合する |
 | `Assembly_Stencil_Trace_JIT` | `jit_compiler.md` | assembly stencilから生成したtraceの生成と実行 | `TEST-INT-30`, `TEST-INT-40` | 一部。生成トレースの存在と戻り値を検査する。JIT実行回数を直接検査しない |
 | `TraceBoundaryInvariant` | `jit_compiler.md` | 境界のスタック自己完結性、状態同期、フォールバック | `TEST-INT-31`, `TEST-INT-41` | 未検証。戻り値の一致だけでは各境界の状態不変条件を実証できない |
@@ -183,7 +183,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | TEST-INT-30 | ホットスポット検出と JIT 自動コンパイル | ループ実行 | 昇格閾値に達するまで反復する | ループ内の BasicBlock が HOT 昇格し、JIT キャッシュバンクに登録される | `BasicBlock_JitReference`, `JIT_MultiBuffer_Cache` |
 | TEST-INT-31 | JIT / インタープリタ差分検証 | 同一ワークロード | Tier 2 と Tier 3 の結果を比較 | 双方が正確に `168`（1000未満の素数の個数）を返し、値が 100% 一致する | `JIT_AssemblyStencilCodegen`, `TraceBoundaryInvariant` |
 
-旧 Python 環境のassertは戻り値168とActiveトレースの存在を検査する。昇格の各遷移、JIT実行到達、および境界状態の同期は独立に検査しない。
+昇格の各遷移、JIT実行到達、および境界状態の同期は個別に検証を要する。
 
 ---
 
@@ -200,7 +200,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | TEST-INT-40 | 複数関数にまたがるCode-section PCのJITトレース | 複数関数がホット化 | `cache.active.traces` を検査 | 同じモジュール内の各関数のトレースが、それぞれCode section payload内の異なるPCで正常に共存・実行される | `JIT_MultiBuffer_Cache` |
 | TEST-INT-41 | 少数の疎なモジュールPCエントリを二分探索 | トレース登録済み | 製品キャッシュのlookupへmodule IDとCode-section PCを渡す | 各`(module_id, pc)`に対し二分探索で正しいJITトレースを取得する。Radix表を構築しない | `META_BinarySearch`, `ThreeBankCacheEviction` |
 
-旧 Python 環境の二分探索assertは、テスト側で構築したソート表をbisect_leftで検索する。製品キャッシュのlookupと、3面バンク移動後の検索は未検証である。
+製品キャッシュのlookupと、3面バンク移動後の二分探索は個別の検証項目として扱う。
 
 ---
 
@@ -217,10 +217,10 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | TEST-INT-50 | LOOP後方分岐しきい値での決定論的中断と状態保持 | Interpreterのyieldしきい値を設定 | しきい値到達とvSoCの協調yieldを観測し、完了まで再開する | 指定回数条件で複数回中断し、各境界のローカル変数とスタック状態を保持して完走する | `CooperativeMultitasking`, `ADR-VSOC-01`、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history`、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41`、[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` |
 | TEST-INT-51 | 共有メモリを介したタスク間データ受け渡し | 同一 ExecEnv 共有 | プロデューサ完走後にコンシューマ実行 | プロデューサが書き込んだデータが正しく読み取られ、合計値 `50500` が得られる | `CooperativeMultitasking`。共有データを照合する。切替方式や所要時間は判定しない |
 
-**旧 Python の観測範囲**　2026-10-02 にテスト用 yield アダプタを `System.run_guest` に置き換えた。変更前日の §3.1 の集計から変更後の成功は判定できない。削除前の Git 版 `4a6b42f4` の `test_scenario_coos_multitask` では、初期値 0 の共有メモリと独立した 2 個の NativeInterpreter を用い、producer と consumer をこの順に COOS に登録した。
+**現行 TS の観測範囲**
 
-- **TEST-INT-50**　旧試験はしきい値 4 で両タスクの READY と進捗 (4,4) から (96,96) までを 24 回照合した。現行の [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。現行の交互実行試験では、1 個の COOS で共有リニアメモリを取り込んだ 2 個の vSoC を動かす。通常実行と RPN で、各タスクの中断ごとに反復数 n から求めた進捗、ポインタ 512 + 4n、消費側の部分和 5n(n+1)、全メモリ、ループ先頭 PC、スタック上の 42・43、返却イベントと READY 順を照合する。100 件で完了し、結果は 100 と 50500。単一の runGuest 内での切替方式や切替コストは判定しない。
-- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history` は 2 個の vSoC の交互実行で結果 100 と 50500、全 RAM を照合する。表の同一 ExecEnv での実行順は未確認である。
+- **TEST-INT-50**　[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。交互実行試験では、1 個の COOS で共有リニアメモリを取り込んだ 2 個の vSoC を動かす。通常実行と RPN で、各タスクの中断ごとに反復数 n から求めた進捗、ポインタ 512 + 4n、消費側の部分和 5n(n+1)、全メモリ、ループ先頭 PC、スタック上の 42・43、返却イベントと READY 順を照合する。100 件で完了し、結果は 100 と 50500。単一の runGuest 内での切替方式や切替コストは判定しない。
+- **TEST-INT-51**　[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history` は 2 個の vSoC の交互実行で結果 100 と 50500、全 RAM を照合する。表の同一 ExecEnv での実行順は未確認である。
 
 通常Interpreterのstep粒度を変更せず、ランタイムへ別の1命令経路を追加しない。
 実機スタックの利用状況はホスト上の実行結果からは判定できない。
@@ -247,7 +247,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | TEST-INT-64 | プログラム正常完走とデタッチ | ブレークポイント解除済み | `c` パケット送信 | プログラムが最後まで完走し、`$W00#b7`（終了）が返る | `RSPMinimalSet` |
 | TEST-INT-129 | LLDBのDWARF関数ブレークポイント | Clang/LLDBを利用可能、DWARF付きWASMをロードし`code`セクションをPC空間の0へ対応付け済み | LLDBから`breakpoint set -n add_one`、`process continue` | LLDBがRSPの`Z0`を登録し、Fireballが実行を関数位置で停止する。LLDB出力の停止理由、Fireballの登録状態、停止PCを照合する | `RSPMinimalSet`, `WasmCodeSectionPC` |
 
-旧ホスト環境では RSP は静的構成の ExecutionControlを呼び、nativeフックが命令位置で停止する。s後はPCが2byte進み、stack=[100]でlocal1=0のままとなる。次の定数と乗算は未実行である。同じ状態からcを再開し、結果498とW00を得る。
+RSP は静的構成の ExecutionControl を呼び、フックが命令位置で停止する。s 後は PC が 2 byte 進み、stack=[100] で local1=0 のままとなる。次の定数と乗算は未実行である。同じ状態から c を再開し、結果 498 と W00 を得る。
 
 LLDB結合ケースは外部LLDBを実クライアントとして起動する。LLDBのDWARF関数名解決、セクションロードアドレス設定、RSPの`Z0`送信、Fireballの停止応答までを検査する。ClangまたはLLDBがない環境ではこのケースをskipする。LLDBの対象レジスタ定義はQA一時ファイルで与える。
 
@@ -269,7 +269,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | TEST-INT-72 | デバッガからのストレージ動的改変 | ブレークポイント停止中 | `G` でローカル変数変更、`M` でメモリパッチ | 実行コンテキストとリニアメモリが即座に更新され、後続ステップに正確に反映される | `RSPMinimalSet`, `MemoryBoundaryCheck` |
 | TEST-INT-73 | ストレージ改変後の単歩ステップと完走 | 改変完了後 | `s` でステップ実行後 `c` で完走 | 改変後のローカル変数とメモリに基づき正確に完走（結果 `150`）し正常終了する | `RSPMinimalSet` |
 
-旧ホスト環境での計算部分は純粋Interpreterであり、JIT差分実行は存在しない。RSP部分は静的構成のnativeフックを使う。s後のstack=[15]とlocal1=0を照合し、乗算の先行実行を拒否する。同じ状態からcを再開し、結果150とW00を得る。
+デバッグ構成の計算部分は純粋 Interpreter であり、JIT 差分実行は存在しない。RSP 部分は静的構成のフックを使う。s 後の stack=[15] と local1=0 を照合し、乗算の先行実行を拒否する。同じ状態から c を再開し、結果 150 と W00 を得る。
 
 ---
 
@@ -294,7 +294,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 ### シナリオ 10: Tier 2 Runtime vMMIO Virtual Devices & Address Translation
 <!-- traceability: {OwnerMismatchTrap} {UnregisteredPageTrap} -->
 - **対象コンポーネント**: `runtime_vmmio`, `runtime_syscall`, `runtime_memory`, `system_config`
-- **実行条件**　TS では生成した Wasm を vSoC にロードする。旧 Python ランナーの `wasmtime` 依存は TS の起動条件に含めない。
+- **実行条件**　TS では生成した Wasm を vSoC にロードする。外部 Wasm ランナーへは依存しない。
 - **検証シナリオ**:
   - Bit 31 RAM Bypass フラグ: ゲストリニア RAM（Bit 31 == 0）の $O(1)$ 高速パス
   - 仮想デバイス（FC=0xC）、共有メモリ（FC=0xE）、物理パススルー（FC=0xF）の PTE マッピング
@@ -338,8 +338,6 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 
 TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 の SET/CUR/END、複数 iovec の読み取り、上書き、末尾の短い読み取り、close を実行し、位置、受信長、ゲストとホスト双方の内容を照合する。さらに位置 2 で `fd_pread` による 4 バイトの読み取りと `fd_pwrite` による 3 バイトの短い書き込みを行い、各操作後の `fd_tell` が 2、続く通常の 1 バイト読み取り後に 3 になることを確認する。`runtime_boundaries.test.ts` では別のドライバを注入し、後続要素が不正なときに最初の転送を行わないことも確認する。同じ [runtime_boundaries.test.ts](experiments/tssim/tests/runtime_boundaries.test.ts) で直接 import と 0x80..0x82 の状態共有、権限不足、範囲外、容量不足、貸与なし、64 ビットの範囲外オフセット、位置指定操作の失敗時の位置保存、再起動時の位置初期化と内容保存を確認する。
 
-旧 Python 環境のスクリプトはstdioのDummyDriverとTimerをPythonから直接操作する。GPIO、I2C、SPI操作は存在せず、TEST-INT-100、TEST-INT-101、TEST-INT-102は未検証である。TEST-INT-103..TEST-INT-105の一部はUvwasiReferenceContextへ直接呼び出す。この旧環境では WASM ゲストとゲスト host call の結線は未検証である。fd_readのiovecは1要素だけである。乱数は16バイトが全ゼロでないことだけを検査する。クロックは1回の値が0より大きいことだけを検査する。
-
 ---
 
 ### シナリオ 12: WASI 0.3p Hierarchical URI Resolver & IPC Commands
@@ -351,8 +349,6 @@ TEST-INT-103 は `handoffs.test.ts` で実際の WASM ゲストから Preview 1 
   - 標準入出力・Timer ドライバの能力照会と未対応コマンドの拒否。
   - HAL 固定バッファを用いたストリーム書き込みと Timer コマンドの IPC 処理。
   - WASI 0.1p の URI 解決・クロック処理への委譲。
-
-旧 Python 環境のスクリプトはWasi03pEngineとWasiHostContextへPythonから直接呼び出す。stdoutの能力照会とHAL固定バッファの書込みは検査する。Timerコマンド、未対応コマンドの拒否、公開WITのゲスト結線、およびlibfireballは未検証である。処理件数のassertは1件以上だけを確認する。
 
 ---
 
@@ -398,7 +394,7 @@ sequenceDiagram
     end
 ```
 
-旧 Python の試験では NativeInterpreter、RuntimeEngine、Gateway、WASI変換、IPC、COOS、HALタスク、DummyDriverを実実装で接続した。
+統合構成では Interpreter、Runtime、WASI 変換、IPC、COOS、HAL タスク、ドライバアダプタを接続する。
 物理ストリーム境界を置換し、実HALタスク上の呼出し、固定スロットの参照、guestの結果更新前の実行を観測する。
 標準出力・標準エラー以外のWASI委譲は、ホスト評価構成向けuvwasi portの制御可能なモックを使う。
 製品のUVWASI実装や物理ハードウェアの適合確認とは独立した試験である。
@@ -451,9 +447,7 @@ GPIO/I2C/SPIとIRQの製品ドライバはこの試験の対象外であり、�
 
 ### 3.1 参照実装による検証実績
 
-TS では [`scenarios.test.ts`](experiments/tssim/tests/scenarios.test.ts) と [`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) の各アサーションを観測単位とする。記録には日付・環境・対象版・コマンドと実際の観測範囲を残す。旧ランナーのシナリオ件数とは合算しない。
-
-2026-10-01に旧ホスト実行環境で結合シナリオを実行した。12シナリオが成功終了し、集計は12件成功、0件失敗、0件skip、0件xfailである。約11.0秒で完了した。この成功は、RTMに明示した未検証要求の達成を表さない。
+TS では [`scenarios.test.ts`](experiments/tssim/tests/scenarios.test.ts) と [`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) の各アサーションを観測単位とする。記録には日付・環境・対象版・コマンドと実際の観測範囲を残す。
 
 - **差分検査の実装範囲**: Scenario 4と5が純粋InterpreterとNativeInterpreter + RuntimeEngineの戻り値を比較する。全シナリオの差分実行やメモリ全バイト比較は実装されていない。JITトレースの存在は検査するが、JIT実行到達は独立に検査しない。
 - **HALとWASIの実装範囲**: Scenario 2はホストPreview1互換層経由のWASM出力を検査する。Scenario 11と12はドライバ、参照バックエンド、ホスト互換層を直接呼び出す。ゲスト側libfireball adapterを含む完全な経路は未実装である。
@@ -461,17 +455,11 @@ TS では [`scenarios.test.ts`](experiments/tssim/tests/scenarios.test.ts) と [
 
 SDKゲストはWASMバイナリワークロードとして実行する。
 ワークロードはC/C++ソースからClangでコンパイルする。
-旧ホスト実行環境、WASI-SDK 27.0、Clang 20.1.8で52件が成功した。
-固定50条件と生成試験2件を含む。
-生成履歴は各構成32成功例であり、単体件数へ加算しない。
-この結果を既存12シナリオの集計や、製品libfireball guest adapterの完成へ加算しない。
 
-旧 SDK 試験の入力と判定は Git 版 `4a6b42f4` の `test_sdk_busy_mapping_preserves_owner_and_recovers_after_owner_unmaps` と `test_sdk_read_observes_backend_bytes_and_preserves_unwritten_tail` で確認できる。次の両ケースを `preview1` と `fireball-fixture` のそれぞれで実行する構成だった。この版は試験内容の参照先であり、上記 52 件の実行版は未特定である。
-
-現行 TS では [wasi_io.c](experiments/tssim/tests/sdk/wasi_io.c) を実際の wasi-libc とリンクする。両試験とも Preview1 の fd_read・fd_write だけを import する構成と、リンク時にこの 2 操作を fireball_call に接続する構成を実行し、最終 import も照合する。対象は TS のホストアダプタまでで、製品の IPC・物理 HAL 経路や旧環境の試験件数に加算しない。
+現行 TS では [wasi_io.c](experiments/tssim/tests/sdk/wasi_io.c) を実際の wasi-libc とリンクする。Preview1 の fd_read・fd_write だけを import する構成と、リンク時にこの 2 操作を fireball_call に接続する構成を実行し、最終 import も照合する。対象は TS のホストアダプタまでで、製品の IPC・物理 HAL 経路は含めない。
 
 - **TEST-INT-124**　[wasi_libc.test.ts](experiments/tssim/tests/wasi_libc.test.ts) の `TEST-INT-124` は別タスクが唯一の 256 B スロットを保持中に、空要素を含む 513 B の writev を発行する。-1 と EAGAIN、streamWrite 呼出し 0 回、出力なし、入力と貸与全域の保存、非所有者による解除の拒否を確認する。所有者が解放した後、同じゲストで再試行し、返却長、全出力とマップ解除を確認する。同一タスクによる raw fd_write の検査も維持する。
-- **TEST-INT-126**　[wasi_libc.test.ts](experiments/tssim/tests/wasi_libc.test.ts) の `TEST-INT-126` は fd 3 の仮想ファイルから 32 B を要求する。読込長 4、NUL と 0xFF を含む内容、64 B の観測領域で未書込みの 60 B が 0xA5 のままであることを確認する。未貸与の fd 4 では -1 と EBADF、全域の保存を確認する。どちらも HAL バッファを借りない。旧試験の IO・NOSYS 注入は含めない。
+- **TEST-INT-126**　[wasi_libc.test.ts](experiments/tssim/tests/wasi_libc.test.ts) の `TEST-INT-126` は fd 3 の仮想ファイルから 32 B を要求する。読込長 4、NUL と 0xFF を含む内容、64 B の観測領域で未書込みの 60 B が 0xA5 のままであることを確認する。未貸与の fd 4 では -1 と EBADF、全域の保存を確認する。どちらも HAL バッファを借りない。
 
 コンポーネント数と成功ファイル数から要求カバレッジ率を算出しない。受入の判断は要求に対応するassert、境界状態、観測値、および独立した期待結果に基づく。
 

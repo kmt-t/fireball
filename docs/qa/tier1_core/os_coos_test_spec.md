@@ -81,7 +81,7 @@ TS 参照実装は [coos.ts](experiments/tssim/src/tier1_core/coos.ts) である
 対象は `TEST-COOS-01..TEST-COOS-12`、`TEST-COOS-16..TEST-COOS-19` および `FORMAL-COOS-01..FORMAL-COOS-13` である。CTL 式と変異検査の入口は [README.md](experiments/model_checking/README.md) に従う。
 
 - **通常の CSP**　[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) は送信待ちの値の所在、受信直後の送信元の消去、同一オブジェクトの到着、両到着順での次の実行先、終了時の取消し、障害の局所化を確認する。[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) は二重待機の拒否と選択待ちの解除を扱う。
-- **同期 IPC**　[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) は TEST-COOS-11 と [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-10 を両到着順で照合する。SHM は要求送信時の Revoke で送信側の読み書きが失効するため、旧例の「受信者が来るまで読める」という前提は適用しない。受信者のアドレスと内容、返信までの送信者の待機を確認する。[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) は返信と取消しの権限を扱う。
+- **同期 IPC**　[scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) は TEST-COOS-11 と [system_memory_test_spec.md](docs/qa/tier1_interface/system_memory_test_spec.md) の TEST-MEM-10 を両到着順で照合する。SHM は要求送信時の Revoke で送信側の読み書きが失効するため、受信者の到着前に送信側アクセスを残さない。受信者のアドレスと内容、返信までの送信者の待機を確認する。[ipc_transaction.test.ts](experiments/tssim/tests/ipc_transaction.test.ts) は返信と取消しの権限を扱う。
 - **割り込み**　同じスケジューラ試験で 5 語の配送、アイドル順、保留中の追加連鎖停止、FIFO の満杯と順序、受取先の置換・破棄、取得前後の終了を検査する。全体終了では TCB 保留、ゲスト保留、未分類の各 1 件を回収し、再終了と終了後の通知で二重計数しないことを確認する。
 - **タスク配置**　固定枠と動的枠の分割、1 枠超過の拒否は [system_config_test_spec.md](docs/qa/tier1_core/system_config_test_spec.md) の TEST-CFG-12 に従う。
 

@@ -125,7 +125,7 @@ Tier 1診断イベントの辞書エントリと引数数も、構成時に共�
 | `0x0307` | インタープリタ | `ERROR` | `TRAP: table slot uninitialized (pc=0x%08X, slot=%d)` | `unified_pc`, `table_slot`, 0, 0 | `call_indirect` が未初期化テーブルスロットを参照 |
 | `0x0308` | インタープリタ | `ERROR` | `TRAP: indirect call signature mismatch (pc=0x%08X)` | `unified_pc`, 0, 0, 0 | `call_indirect` が選択した関数と期待する型が不一致 |
 | `0x0309` | インタープリタ | `ERROR` | `TRAP: unreachable instruction executed (pc=0x%08X)` | `unified_pc`, 0, 0, 0 | `unreachable` 命令の実行 |
-| `0x030A` | — | — | 予約済み | — | 制御フレーム容量trapの廃止後、未使用 |
+| `0x030A` | — | — | 予約済み | — | 未使用 |
 | `0x030B` | インタープリタ | `ERROR` | `TRAP: vMMIO region not configured (pc=0x%08X, addr=0x%08X)` | `unified_pc`, `guest_addr`, 0, 0 | 未登録の vMMIO アドレス領域へのアクセス（詳細は `runtime_vmmio.md` 正本） |
 | `0x030C` | インタープリタ | `ERROR` | `TRAP: vMMIO access rejected (pc=0x%08X, status=%d)` | `unified_pc`, `vmmio_status`, 0, 0 | vMMIO ハンドラによるアクセス拒否 |
 | `0x030D` | インタープリタ | `ERROR` | `TRAP: linear memory access out of bounds (pc=0x%08X, addr=0x%08X)` | `unified_pc`, `guest_addr`, 0, 0 | リニアメモリ境界外アクセス（`{MemoryBoundaryCheck}`） |

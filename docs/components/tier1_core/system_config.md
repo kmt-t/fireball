@@ -213,7 +213,7 @@ TS 参照構成では下記の仮想ページ上限から k ≤ 32 となる。�
 
 `FB_CONF_VMMIO_MAX_PTES = 1 + U + P` とする。構成ファイルからの直接指定は認めない。VPN キーと PTE の組は 8 バイトで、上限件数分を各ランタイムに計上する。
 
-PTE 上限を N とする。HAL の 1 枠があるため N ≥ 1 となる。TLB 件数 T は N 以上で最小の 2 の冪とし、構成時に確定する。N = 1 なら T = 1、それ以外では T = 2^(⌊log₂(N − 1)⌋ + 1) となる。TS では旧設定 `vmmioTlbEntries` を値にかかわらず拒否する。実際に写像した件数や仮想ページの隙間によって容量は変化しない。
+PTE 上限を N とする。HAL の 1 枠があるため N ≥ 1 となる。TLB 件数 T は N 以上で最小の 2 の冪とし、構成時に確定する。N = 1 なら T = 1、それ以外では T = 2^(⌊log₂(N − 1)⌋ + 1) となる。TS では設定フィールド `vmmioTlbEntries` の直接指定を値にかかわらず拒否する。実際に写像した件数や仮想ページの隙間によって容量は変化しない。
 
 参照構成の B = 1024、K = 4、P = 1 では N = 6、T = 8。[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2 の 32 ビット配置で PTE 48 B、TLB 96 B、合計 144 B となる。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_minimal`、`tlb_capacity`、`translation_bound` が最小性、N ≤ T < 2N と 20N ≤ 8N + 12T < 32N を示す。
 

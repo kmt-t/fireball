@@ -71,7 +71,7 @@ flowchart TD
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| BasicBlock の JIT キャッシュ参照 | 常駐エントリの枠番号を保持し、PC 再検索を省く | Loader BasicBlock 内 `jit_cache_reference_t` | 常駐枠番号、計数値、観測不要（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本） |
+| BasicBlock の JIT キャッシュ参照 | 常駐エントリの枠番号を保持し、PC 再検索を省く | Loader の JIT 専用領域内 `jit_cache_reference_t` | 常駐枠番号、計数値、観測不要（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本） |
 | スロットからの直接参照 | 常駐番号から記述子を取得する | スロット順 | 最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件 |
 | バンク別エントリ配列 | 各バンクの `head_pc` 昇順エントリを保持する | 固定長ソート配列 | 各バンク最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件 |
 | 被チェイン逆引きテーブル | 接続先の面から接続元と出口を引く | 面ごとに件数と固定長配列 | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の式で計上 |
@@ -111,6 +111,8 @@ flowchart TD
 
 #### BasicBlock index による直接解決フロー
 <!-- traceability: {GOTCHA-JITR-05} {Loader_BasicBlockIndex} -->
+
+モジュール接続時は各関数の入口番号から次関数の入口番号（最終関数では表末）まで順に走査する。昇格時は実行中の関数とブロック番号を使う。いずれも [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の走査区間から終端 PC を得て、関数番号・ブロック番号とともにコンパイラに渡す。これらの値を共通表に複製しない。
 
 ```mermaid
 flowchart TD

@@ -49,7 +49,6 @@ import {
 } from "./observability.ts";
 import {
   BLOCK_INDEX_NONE,
-  JIT_REF_UNOBSERVED,
   NOOP_EXECUTION_PLUGIN,
   type DebugAction,
   type ExecutionPlugin,
@@ -70,7 +69,7 @@ import {
   readRomF32Bits,
   readRomF64Bits,
 } from "./wasm/annotation_codec.ts";
-import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type BasicBlock, type FuncType } from "./wasm/module.ts";
+import { decodeRomName, findExportedFunc, getFuncType, valTypeWords, type ModuleBlock, type FuncType } from "./wasm/module.ts";
 import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OP_ATTR_TRAP, OPCODE_ATTR_TABLE, VALTYPE_I64, type ValType } from "./wasm/opcodes.ts";
 import { evalRpnExpression, type RpnEvalHooks } from "./wasm/rpn_annotations.ts";
 
@@ -160,17 +159,17 @@ function compactResult(ctx: ExecutionContext, base: number, words: number): void
   ctx.operand_stack_pointer = base + words;
 }
 
-function successorBlock(ctx: ExecutionContext): BasicBlock {
-  assert.ok(ctx.current_block);
-  const block = ctx.current_module_blocks[ctx.current_block.nextBlockIndex];
-  assert.ok(block && block.funcIndex === ctx.func_index, "Invalid block successor");
-  return block;
-}
-
-function restoreBlockCursor(ctx: ExecutionContext, block: BasicBlock): void {
+function restoreBlockCursor(ctx: ExecutionContext, index: number, block: ModuleBlock): void {
   ctx.ip = block.headPc;
   ctx.rel = block.entryRel;
-  ctx.current_block = block;
+  ctx.current_block_index = index;
+}
+
+function restoreSuccessor(ctx: ExecutionContext): ModuleBlock {
+  const index = ctx.current_block!.nextBlockIndex;
+  const block = ctx.current_module_blocks[index]!;
+  restoreBlockCursor(ctx, index, block);
+  return block;
 }
 
 // TEST-INTP-10: consume the shared suffix only after the final target accepts
@@ -180,7 +179,7 @@ function commitModuleArguments(ctx: ExecutionContext): void {
   while (caller) {
     caller.operand_stack_pointer = ctx.operand_stack_base;
     if (caller.func_index >= caller.mod.importedFuncCount) {
-      restoreBlockCursor(caller, successorBlock(caller));
+      restoreSuccessor(caller);
       break;
     }
     caller = caller.moduleCaller;
@@ -278,14 +277,10 @@ HANDLER_TABLE[OP.IF] = (interp, ctx) => {
   if (popI32Checked(ctx) === 0) {
     return interp.jumpToBlockIndex(ctx, readAnnU16(ctx.currentFuncBody.annotationPool, ctx.rel));
   }
-  const next = successorBlock(ctx);
-  restoreBlockCursor(ctx, next);
-  return interp.dispatchBlockRef(ctx, next);
+  return interp.dispatchBlockRef(ctx, restoreSuccessor(ctx));
 };
 HANDLER_TABLE[OP.ELSE] = (interp, ctx) => {
-  const next = successorBlock(ctx);
-  restoreBlockCursor(ctx, next);
-  return interp.dispatchBlockRef(ctx, next);
+  return interp.dispatchBlockRef(ctx, restoreSuccessor(ctx));
 };
 HANDLER_TABLE[OP.END] = (interp, ctx) => {
   if (ctx.ip === ctx.currentFuncBody.endPc - 1) return interp.leaveFunction(ctx);
@@ -299,9 +294,7 @@ HANDLER_TABLE[OP.BR] = (interp, ctx) => {
 HANDLER_TABLE[OP.BR_IF] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
   if (popI32Checked(ctx) !== 0) return interp.applyBranch(ctx, readAnnU16(p, ctx.rel), p[ctx.rel + 2]!);
-  const next = successorBlock(ctx);
-  restoreBlockCursor(ctx, next);
-  return interp.dispatchBlockRef(ctx, next);
+  return interp.dispatchBlockRef(ctx, restoreSuccessor(ctx));
 };
 HANDLER_TABLE[OP.BR_TABLE] = (interp, ctx) => {
   const p = ctx.currentFuncBody.annotationPool;
@@ -610,7 +603,7 @@ function bindHandlers(config: SystemConfig, enableRpn: boolean): readonly Opcode
 }
 
 export class WasmInterpreter {
-  readonly jitUnobserved: number;
+  readonly jitUnobserved: number | undefined;
   private readonly jitSlots: number;
   readonly config: SystemConfig;
   readonly hostCalls: HostCallBridge;
@@ -642,7 +635,7 @@ export class WasmInterpreter {
   ) {
     this.logger = logger;
     this.config = config;
-    this.jitUnobserved = plugin.jitUnobserved ?? JIT_REF_UNOBSERVED;
+    this.jitUnobserved = plugin.jitUnobserved;
     this.jitSlots = plugin.jitSlots ?? 0;
     this.hostCalls = hostCalls;
     this.events = events;
@@ -872,12 +865,12 @@ export class WasmInterpreter {
   // The only implicit splits are a loop head and the end of a block/if.
   // At an explicit transfer the cursor is already inside its destination.
   commitSequentialEntry(ctx: ExecutionContext): HandlerResult {
-    const block = ctx.current_block;
-    if (!block || ctx.ip !== block.endPc) return null;
-    const next = successorBlock(ctx);
-    assert.equal(next.headPc, ctx.ip);
+    // LOOP, non-final END and observation points stay within the current function.
+    const index = ctx.current_block_index + 1;
+    const next = ctx.current_module_blocks[index];
+    if (!next || ctx.ip !== next.headPc) return null;
     assert.equal(next.entryRel, ctx.rel);
-    ctx.current_block = next;
+    ctx.current_block_index = index;
     return this.dispatchBlockRef(ctx, next);
   }
 
@@ -918,7 +911,7 @@ export class WasmInterpreter {
       ctx.syncToBlock(act.nextBlockIndex, act.nextPc, act.nextRel);
     } else if (act.nextRel !== undefined) {
       const block = ctx.current_block;
-      assert.ok(block && block.headPc <= act.nextPc && act.nextPc < block.endPc);
+      assert.ok(block && block.headPc <= act.nextPc && act.nextPc < ctx.currentBlockEnd);
       ctx.ip = act.nextPc;
       ctx.rel = act.nextRel;
     } else {
@@ -930,16 +923,16 @@ export class WasmInterpreter {
     if (blockIdx === BLOCK_INDEX_NONE) return this.leaveFunction(ctx);
     const blk = ctx.current_module_blocks[blockIdx];
     if (!blk) return this.trap(ctx, TRAP_UNREACHABLE, `Missing block ${blockIdx}`);
-    restoreBlockCursor(ctx, blk);
+    restoreBlockCursor(ctx, blockIdx, blk);
     return this.dispatchBlockRef(ctx, blk);
   }
 
   // TS keeps the live ip/sp/rel in ctx itself. No snapshot or PC lookup
   // between handlers. Iterate across unlinked traces without JS recursion.
-  dispatchBlockRef(ctx: ExecutionContext, block: BasicBlock): ExecOutcome | null {
-    if (ctx.moduleCaller) return null;
+  dispatchBlockRef(ctx: ExecutionContext, block: ModuleBlock): ExecOutcome | null {
+    if (this.jitUnobserved === undefined || ctx.moduleCaller) return null;
     for (;;) {
-      const ref = block.jitCacheReference;
+      const ref = block.jit!.cacheReference;
       if (ref >= this.jitUnobserved) return null;
       const act = ref < this.jitSlots
         ? this.plugin.onEnterTrace?.(ctx, ref)
@@ -948,8 +941,8 @@ export class WasmInterpreter {
       if (act.kind !== "block") return this.applyPluginBoundary(ctx, act);
       // TEST-INTP-101: only a resolved block head can request a new entry.
       const next = ctx.current_module_blocks[act.nextBlockIndex];
-      assert.ok(next && next.funcIndex === ctx.func_index);
-      restoreBlockCursor(ctx, next);
+      assert.ok(next && ctx.currentFuncBody.startPc <= next.headPc && next.headPc < ctx.currentFuncBody.endPc);
+      restoreBlockCursor(ctx, act.nextBlockIndex, next);
       block = next;
     }
   }
@@ -966,8 +959,8 @@ export class WasmInterpreter {
     }
     compactResult(ctx, top - rw, rw);
     if (targetBlock === null) return this.leaveFunction(ctx);
-    restoreBlockCursor(ctx, targetBlock);
-    const isLoop = targetBlock.loopsToBlockIndex === targetBlock.blockIndex && targetBlock.headPc <= sourcePc;
+    restoreBlockCursor(ctx, targetBlockIndex, targetBlock);
+    const isLoop = targetBlock.headPc <= sourcePc;
     if (!isLoop) return this.dispatchBlockRef(ctx, targetBlock);
     // Commit the taken edge before the target trace can execute another iteration.
     ctx.loop_jump_count += 1;
@@ -1007,7 +1000,7 @@ export class WasmInterpreter {
     // A re-export forwards results without a caller block of its own.
     if (ctx.func_index < ctx.mod.importedFuncCount) return null;
     const block = ctx.current_block;
-    assert.ok(block && block.funcIndex === ctx.func_index, "Missing caller block");
+    assert.ok(block, "Missing caller block");
     return this.dispatchBlockRef(ctx, block);
   }
 
@@ -1035,7 +1028,7 @@ export class WasmInterpreter {
       if (bound) return this.invokeBoundFunction(ctx, bound, type, selectorWords);
       if (root) commitModuleArguments(ctx);
       else {
-        restoreBlockCursor(ctx, successorBlock(ctx));
+        restoreSuccessor(ctx);
         ctx.operand_stack_pointer -= selectorWords;
       }
       const args: WasmValue[] = new Array<WasmValue>(type.params.length);
@@ -1122,9 +1115,10 @@ export class WasmInterpreter {
     if (isRoot) {
       commitModuleArguments(ctx);
     } else {
-      const returnBlock = successorBlock(ctx);
+      const returnIndex = ctx.current_block!.nextBlockIndex;
+      const returnBlock = ctx.current_module_blocks[returnIndex]!;
       assert.equal(returnBlock.entryStackWords, nextOpBase - ctx.current_operand_stack_base + wordCount(type.results));
-      const frame = packCallFrame(ctx.func_index, returnBlock.blockIndex);
+      const frame = packCallFrame(ctx.func_index, returnIndex);
       ctx.call_stack[ctx.call_stack_pointer++] = frame;
     }
     ctx.localStackWords.fill(0, nextLocalBase, nextLocalPtr);
@@ -1147,7 +1141,7 @@ export class WasmInterpreter {
     ctx.func_index = funcIndex;
     ctx.current_code_size = body.endPc - body.startPc;
     const entryBlock = ctx.current_module_blocks[body.entryBlockIndex]!;
-    restoreBlockCursor(ctx, entryBlock);
+    restoreBlockCursor(ctx, body.entryBlockIndex, entryBlock);
     const corr = (this.sequence.next + 1) >>> 0;
     this.sequence.next = corr;
     ctx.stacks.correlations[ctx.call_stack_base + ctx.eventCorrDepth++] = corr;
@@ -1201,7 +1195,8 @@ export class WasmInterpreter {
     const frame = ctx.call_stack[--ctx.call_stack_pointer]!;
     const functionIndex = frameFunctionIndex(frame);
     const caller = ctx.current_module_functions[functionIndex - ctx.mod.importedFuncCount]!;
-    const returnBlock = ctx.current_module_blocks[frameReturnBlockIndex(frame)]!;
+    const returnIndex = frameReturnBlockIndex(frame);
+    const returnBlock = ctx.current_module_blocks[returnIndex]!;
     ctx.local_stack_pointer = ctx.current_local_base;
     ctx.current_local_base = ctx.local_stack_pointer - caller.localSlotCount;
     assert.ok(ctx.current_local_base >= ctx.local_stack_base);
@@ -1211,7 +1206,7 @@ export class WasmInterpreter {
     assert.ok(ctx.current_operand_stack_base >= ctx.operand_stack_base);
     ctx.func_index = functionIndex;
     ctx.current_code_size = caller.endPc - caller.startPc;
-    restoreBlockCursor(ctx, returnBlock);
+    restoreBlockCursor(ctx, returnIndex, returnBlock);
     return this.dispatchReturn(ctx);
   }
 

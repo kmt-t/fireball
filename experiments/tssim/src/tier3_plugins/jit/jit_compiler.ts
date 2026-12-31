@@ -5,6 +5,7 @@ import { WasmSpill } from "./wasm_spill.ts";
 import { accumulatorFirst, F32_FMA, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { err, ok, type Result } from "../../tier1_core/types.ts";
 import {
+  blockEndPc,
   DIRECT_BRANCH_BYTES,
   isLocalAccess,
   type SlotLayout,
@@ -16,7 +17,7 @@ import { ByteCursor, encodeI32Leb128, encodeI64Leb128, encodeU32Leb128 } from ".
 import {
   getFuncType,
   valTypeWords,
-  type BasicBlock,
+  type ModuleBlock,
   type FunctionBody,
   type WasmModuleView,
 } from "../../tier2_runtime/wasm/module.ts";
@@ -402,12 +403,23 @@ function head(blockIndex: number): HeadExit {
   return { kind: "head", blockIndex };
 }
 
-function loopExits(mod: WasmModuleView, block: BasicBlock): TraceExits {
-  const blockIndex = block.loopExitBlockIndex;
-  const pc = block.loopEndPc + 1;
+// A transient compiler input, never retained by the Loader or a resident trace.
+// Attach supplies the enclosing function in code order. Promotion uses the live frame.
+export function traceSource(mod: WasmModuleView, body: FunctionBody, blockIndex: number) {
+  const block = mod.blocks[blockIndex]!;
+  assert.ok(block.jit && body.startPc <= block.headPc && block.headPc < body.endPc);
+  return { ...block, jit: block.jit, blockIndex, funcIndex: body.funcIndex,
+    endPc: blockEndPc(mod.blocks, blockIndex, body.endPc) };
+}
+
+export type TraceSource = ReturnType<typeof traceSource>;
+
+function loopExits(mod: WasmModuleView, block: TraceSource): TraceExits {
+  const blockIndex = block.jit.loopExitBlockIndex;
+  const pc = block.jit.loopEndPc + 1;
   return mod.blocks[blockIndex]?.headPc === pc
     ? { primary: head(blockIndex) }
-    : { primary: { kind: "opcode", blockIndex, pc, rel: block.loopExitRel } };
+    : { primary: { kind: "opcode", blockIndex, pc, rel: block.jit.loopExitRel } };
 }
 
 export interface CompiledTrace {
@@ -1599,20 +1611,20 @@ function buildTraceArtifact(
 
 export function compileLoopTrace(
   mod: WasmModuleView,
-  block: BasicBlock,
+  block: TraceSource,
   slotId: number,
   maxTraceInstructions: number,
   maxMemoryPages: number,
   commonCode: CommonCodeRegion,
   options: CompileTraceOptions = {},
 ): Result<CompiledTrace, CompileError> {
-  assert.ok(block.loopEndPc !== 0 && getFuncType(mod, block.funcIndex), "expected a validated loop");
+  assert.ok(block.jit.loopEndPc !== 0 && getFuncType(mod, block.funcIndex), "expected a validated loop");
   const blockType = mod.bytes[mod.codeSectionOffset + block.headPc + 1]!;
   if (blockType !== 0x40 && !isValType(blockType)) return err("unsupported_opcode");
   const spillTypes: ValType[] = blockType === 0x40 ? [] : [blockType];
   return buildTraceArtifact(mod, {
     kind: "loop", exits: loopExits(mod, block), blockIndex: block.blockIndex, funcIndex: block.funcIndex,
-    startRelHint: block.entryRel, startPc: block.headPc, endPc: block.loopEndPc, loopPc: block.headPc,
+    startRelHint: block.entryRel, startPc: block.headPc, endPc: block.jit.loopEndPc, loopPc: block.headPc,
     spillTypes, spillWordCount: spillTypes.length ? valTypeWords(spillTypes[0]!) : 0,
   }, slotId, maxTraceInstructions, maxMemoryPages, commonCode, options);
 }
@@ -1638,7 +1650,7 @@ function makeStraightExit(bodyStartPc: number, bodyEndPc: number, blockIndex: nu
 }
 
 function makePendingExit(
-  block: BasicBlock,
+  block: TraceSource,
   ip: number,
   rel: number,
   stackWords: number,
@@ -1653,13 +1665,13 @@ function makePendingExit(
 }
 
 function tryBrExit(
-  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
+  mod: WasmModuleView, block: TraceSource, pool: Uint8Array, ip: number, rel: number,
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): ExitPlan | null {
   const targetIdx = readAnnU16(pool, rel);
   const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
-  const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
+  const isLoop = targetBlk !== undefined && targetBlk.headPc <= ip;
   if (targetBlk && !isLoop && resultWords === 0 && stackWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
     return makeStraightExit(bodyStartPc, bodyEndPc, targetIdx);
   }
@@ -1667,14 +1679,14 @@ function tryBrExit(
 }
 
 function tryBrIfExit(
-  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, ip: number, rel: number,
+  mod: WasmModuleView, block: TraceSource, pool: Uint8Array, ip: number, rel: number,
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): ExitPlan | null {
   const targetIdx = readAnnU16(pool, rel);
   const resultWords = pool[rel + 2]!;
   const targetBlk = targetIdx !== 0xffff ? mod.blocks[targetIdx] : undefined;
   const fallBlock = mod.blocks[block.nextBlockIndex];
-  const isLoop = targetBlk !== undefined && targetBlk.loopsToBlockIndex === targetBlk.blockIndex && targetBlk.headPc <= ip;
+  const isLoop = targetBlk !== undefined && targetBlk.headPc <= ip;
   if (stackWords === 1 && targetBlk && fallBlock && !isLoop && resultWords === 0 && targetBlk.entryStackWords === block.entryStackWords) {
     return {
       bodyStartPc, bodyEndPc,
@@ -1685,7 +1697,7 @@ function tryBrIfExit(
 }
 
 function tryBranchOrIfExit(
-  mod: WasmModuleView, block: BasicBlock, pool: Uint8Array, opcode: number, ip: number, rel: number,
+  mod: WasmModuleView, block: TraceSource, pool: Uint8Array, opcode: number, ip: number, rel: number,
   stackWords: number, bodyStartPc: number, bodyEndPc: number,
 ): ExitPlan | null {
   if (opcode === OP.BR) return tryBrExit(mod, block, pool, ip, rel, stackWords, bodyStartPc, bodyEndPc);
@@ -1706,7 +1718,7 @@ function tryBranchOrIfExit(
 
 function tryPlanTerminator(
   mod: WasmModuleView,
-  block: BasicBlock,
+  block: TraceSource,
   pool: Uint8Array,
   opcode: number,
   ip: number,
@@ -1732,7 +1744,7 @@ function tryPlanTerminator(
  */
 function finalizeStraightBlockPlan(
   mod: WasmModuleView,
-  block: BasicBlock,
+  block: TraceSource,
   emittedCount: number,
   stackWords: number,
   bodyStartPc: number,
@@ -1755,7 +1767,7 @@ function plainOperand(op: number, pool: Uint8Array, rel: number): number {
  * mid-loop `call`, `br_table`, or nested `loop`, spilling live words before the boundary.
  * B-42: Entry-prefix consumption metadata helper is exported via `canConsumeEntryPrefix`.
  */
-export function canConsumeEntryPrefix(block: BasicBlock): boolean {
+export function canConsumeEntryPrefix(block: ModuleBlock): boolean {
   return block.entryStackWords > 0;
 }
 
@@ -1765,22 +1777,22 @@ function isEntryHeaderOp(emittedCount: number, opcode: number, allowLoopPrefix: 
 
 // ELSE links past the false arm. Function END has no successor, and
 // an interior loop END must not skip the remaining body.
-function closesBasicBlock(opcode: number, ip: number, block: BasicBlock): boolean {
+function closesBasicBlock(opcode: number, ip: number, block: TraceSource): boolean {
   return ip + 1 === block.endPc && (opcode === OP.ELSE || opcode === OP.END);
 }
 
 // Current trace policy preserves every word inherited at entry.
-function fitsFrame(effect: StackEffect, block: BasicBlock, body: FunctionBody): boolean {
+function fitsFrame(effect: StackEffect, block: TraceSource, body: FunctionBody): boolean {
   return effect.required === 0 && block.entryStackWords + effect.peak <= body.maxOperandWords;
 }
 
 export function planBasicBlockTrace(
   mod: WasmModuleView,
-  block: BasicBlock,
+  block: TraceSource,
   enableRpn = true,
   allowLoopPrefix = false,
 ): BasicBlockPlan | null {
-  if ((!allowLoopPrefix && block.loopEndPc !== 0) || block.endPc <= block.headPc) return null;
+  if ((!allowLoopPrefix && block.jit.loopEndPc !== 0) || block.endPc <= block.headPc) return null;
   const body = mod.functions[block.funcIndex - mod.importedFuncCount];
   if (!body) return null;
   const pool = body.annotationPool;
@@ -1825,7 +1837,7 @@ export function planBasicBlockTrace(
 
 export function compileBasicBlockTrace(
   mod: WasmModuleView,
-  block: BasicBlock,
+  block: TraceSource,
   slotId: number,
   maxTraceInstructions: number,
   maxMemoryPages: number,

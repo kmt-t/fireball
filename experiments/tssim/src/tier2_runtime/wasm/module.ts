@@ -7,7 +7,7 @@ import {
   ReadOnlyRadixBinaryTreeStorage,
 } from "../../tier1_core/containers.ts";
 import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, TYPE_COUNT_MAX, typeLimitFits, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
-import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../plugin.ts";
+import { BLOCK_INDEX_NONE } from "../plugin.ts";
 import { encodeFunctionAnnotations, slotLayout, type SlotLayout, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
 import { type RpnBuildStats } from "./rpn_annotations.ts";
 import { ByteCursor, WasmDecodeError, WasmRepresentationError } from "./leb128.ts";
@@ -70,20 +70,22 @@ export interface DecodedEntity {
   readonly index: number;
 }
 
+// Arena layout in declaration order. The array position is the block identifier.
 export interface BasicBlock {
-  readonly blockIndex: number;
-  readonly funcIndex: number;
   readonly headPc: number;
-  endPc: number; // exclusive
-  entryRel: number; // byte offset in FunctionBody.annotationPool
+  entryRel: number;
   readonly entryStackWords: number;
-  readonly entryFrameDepth: number;
-  nextBlockIndex: number; // Logical successor (after matching end for else), or BLOCK_INDEX_NONE
-  loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
-  loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
-  loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
-  loopExitBlockIndex: number; // block containing the instruction after loop END
-  jitCacheReference: number; // configured width: slot, countdown, disabled (plugin.ts)
+  nextBlockIndex: number; // logical successor, which can skip an ELSE arm
+}
+
+export interface ModuleBlock extends BasicBlock {
+  readonly jit?: {
+    readonly entryFrameDepth: number;
+    loopEndPc: number;
+    loopExitRel: number;
+    loopExitBlockIndex: number;
+    cacheReference: number;
+  };
 }
 
 export interface FunctionBody {
@@ -119,6 +121,7 @@ export interface ModuleArenaLayout {
   readonly exportsOffset: number;
   readonly functionsOffset: number;
   readonly blocksOffset: number;
+  readonly jitBlocksOffset: number | null;
   readonly entitiesOffset: number;
   readonly annotationsOffset: number;
   readonly radixOffset: number;
@@ -137,7 +140,7 @@ export interface WasmModuleView {
   readonly importedFuncCount: number;
   readonly funcTypeIndices: readonly number[];
   readonly functions: readonly FunctionBody[];
-  readonly blocks: readonly BasicBlock[];
+  readonly blocks: readonly ModuleBlock[];
   readonly tableSize: number;
   readonly tableMax: number | null;
   readonly hasMemory: boolean;
@@ -264,7 +267,10 @@ const GLOBAL_VALUE_BYTES = 8; // widest scalar
 const TABLE_SLOT_BYTES = 8; // module and function indices (u32 each)
 const ARENA_EXPORT_BYTES = 12;
 const ARENA_FUNC_BYTES = 24;
-const ARENA_BLOCK_BYTES = 24;
+export const BASIC_BLOCK_BYTES = 4 + 4 + 2 + 2;
+// Provisional dense JIT extension: two u32 offsets, two u16 indices/depth,
+// and up to four bytes for a configured cache reference (including padding).
+const JIT_BLOCK_BYTES = 4 + 4 + 2 + 2 + 4;
 const ARENA_ENTITY_BYTES = 12;
 const ARENA_RADIX_ENTRY_BYTES = 8;
 const ARENA_RADIX_BUCKET_BYTES = 4;
@@ -422,7 +428,7 @@ interface BuildFrame {
   elseReachable: boolean;
   exitReachable: boolean;
   ifFalseEdge: RawBranchEdge | null;
-  elseSource: BasicBlock | null;
+  elseSource: ModuleBlock | null;
 }
 
 function makeBranchEdge(target: BuildFrame, reachable: boolean): RawBranchEdge {
@@ -441,7 +447,6 @@ function makeBranchEdge(target: BuildFrame, reachable: boolean): RawBranchEdge {
 
 function analyzeFunctionBody(
   codeSlice: Uint8Array,
-  funcIndex: number,
   startPc: number,
   endPc: number,
   types: readonly FuncType[],
@@ -451,7 +456,7 @@ function analyzeFunctionBody(
   globals: readonly GlobalDef[],
   localTypes: readonly ValType[],
   resultWords: number,
-  moduleBlocks: BasicBlock[],
+  moduleBlocks: ModuleBlock[],
   limits?: LoaderLimits,
 ): {
   readonly ops: readonly RawBuildOp[];
@@ -507,43 +512,34 @@ function analyzeFunctionBody(
     return w;
   };
 
-  const openBlock = (headPc: number, entryRel: number, entryStackWords: number): BasicBlock => {
+  const openBlock = (headPc: number, entryRel: number, entryStackWords: number): ModuleBlock => {
     const idx = moduleBlocks.length;
     if (idx >= BLOCK_INDEX_NONE) {
       throw new WasmRepresentationError("Module exceeded 65,535 BasicBlocks");
     }
-    const blk: BasicBlock = {
-      blockIndex: idx,
-      funcIndex,
-      headPc,
-      endPc: headPc,
-      entryRel,
-      entryStackWords,
-      entryFrameDepth: frames.length - 1,
-      nextBlockIndex: BLOCK_INDEX_NONE,
-      loopsToBlockIndex: BLOCK_INDEX_NONE,
-      loopEndPc: 0,
-      loopExitRel: 0,
-      loopExitBlockIndex: BLOCK_INDEX_NONE,
-      jitCacheReference: limits?.jitUnobserved ?? JIT_REF_UNOBSERVED,
-    };
+    if (entryStackWords < 0 || entryStackWords > 0xffff) {
+      throw new WasmRepresentationError("Block entry height exceeds u16");
+    }
+    const blk: ModuleBlock = { headPc, entryRel, entryStackWords, nextBlockIndex: BLOCK_INDEX_NONE };
+    if (limits?.jitUnobserved !== undefined) {
+      if (frames.length - 1 > 0xffff) throw new WasmRepresentationError("Block entry depth exceeds u16");
+      const jit = { entryFrameDepth: frames.length - 1, loopEndPc: 0, loopExitRel: 0,
+        loopExitBlockIndex: BLOCK_INDEX_NONE, cacheReference: limits.jitUnobserved };
+      moduleBlocks.push({ ...blk, jit });
+      return moduleBlocks[idx]!;
+    }
     moduleBlocks.push(blk);
     return blk;
   };
 
-  let pendingLoopExit: BasicBlock | null = null;
-  const entryBlock = openBlock(startPc, 0, 0);
-  let activeBlock = entryBlock;
+  let pendingLoopExit: ModuleBlock["jit"] | null = null;
+  const entryBlockIndex = moduleBlocks.length;
+  let activeBlock = openBlock(startPc, 0, 0);
 
   const closeAndOpenBlock = (boundaryPc: number, nextRel: number, startNew: boolean, linkNext: boolean): void => {
-    if (boundaryPc > activeBlock.headPc) {
-      activeBlock.endPc = boundaryPc;
-      if (startNew) {
-        const prev = activeBlock;
-        activeBlock = openBlock(boundaryPc, nextRel, stackWords);
-        if (linkNext) prev.nextBlockIndex = activeBlock.blockIndex;
-      }
-    }
+    if (!startNew || boundaryPc <= activeBlock.headPc) return;
+    if (linkNext) activeBlock.nextBlockIndex = moduleBlocks.length;
+    activeBlock = openBlock(boundaryPc, nextRel, stackWords);
   };
 
   const mode = limits?.floatMode ?? "strict";
@@ -568,7 +564,7 @@ function analyzeFunctionBody(
     // TEST-INTP-96: loop END does not split a block. Resolve the exit at
     // the following instruction, after a possible adjacent LOOP split.
     if (pendingLoopExit) {
-      pendingLoopExit.loopExitBlockIndex = activeBlock.blockIndex;
+      pendingLoopExit.loopExitBlockIndex = moduleBlocks.length - 1;
       pendingLoopExit = null;
     }
 
@@ -588,12 +584,10 @@ function analyzeFunctionBody(
             targetBlockIndex: BLOCK_INDEX_NONE,
             resultWords: bt.paramWords, isFuncReturn: false,
           };
-        } else if (opcode === OP.LOOP) {
-          activeBlock.loopsToBlockIndex = activeBlock.blockIndex;
         }
         frames.push({
           kind: opcode === OP.IF ? "if" : opcode === OP.LOOP ? "loop" : "block",
-          pc, bodyRel: rel + 1, loopBlockIndex: opcode === OP.LOOP ? activeBlock.blockIndex : BLOCK_INDEX_NONE,
+          pc, bodyRel: rel + 1, loopBlockIndex: opcode === OP.LOOP ? moduleBlocks.length - 1 : BLOCK_INDEX_NONE,
           paramWords: bt.paramWords, resultWords: bw,
           paramWordWidths: bt.paramWordWidths, resultWordWidths: bt.resultWordWidths,
           entryWords, entryWordWidths, pendingExits: [],
@@ -626,10 +620,12 @@ function analyzeFunctionBody(
         }
         const afterRel = rel + 1;
         if (top.kind === "loop") {
-          const loopBlk = moduleBlocks[top.loopBlockIndex]!;
-          loopBlk.loopEndPc = pc;
-          loopBlk.loopExitRel = afterRel;
-          pendingLoopExit = loopBlk;
+          const loop = moduleBlocks[top.loopBlockIndex]!.jit;
+          if (loop) {
+            loop.loopEndPc = pc;
+            loop.loopExitRel = afterRel;
+            pendingLoopExit = loop;
+          }
         } else if (top.kind !== "func") {
           closedIfFrame = top;
           closedNonLoopBlock = true;
@@ -833,7 +829,7 @@ function analyzeFunctionBody(
         opcode === OP.CALL_INDIRECT ||
         closedNonLoopBlock;
       closeAndOpenBlock(cursor.offset, ops.length, cursor.offset < endPc, linkNext);
-      const nextBlockIdx = cursor.offset < endPc ? activeBlock.blockIndex : BLOCK_INDEX_NONE;
+      const nextBlockIdx = cursor.offset < endPc ? moduleBlocks.length - 1 : BLOCK_INDEX_NONE;
       if (closedElseFrame && closedElseFrame.ifFalseEdge) {
         closedElseFrame.ifFalseEdge.targetBlockIndex = nextBlockIdx;
       }
@@ -847,11 +843,8 @@ function analyzeFunctionBody(
     }
   }
 
-  if (endPc > activeBlock.headPc) {
-    activeBlock.endPc = endPc;
-  }
   if (frames.length !== 0) throw new WasmDecodeError("Unclosed block/loop/if in function body");
-  return { ops, maxOperandWords: maxWords, entryBlockIndex: entryBlock.blockIndex };
+  return { ops, maxOperandWords: maxWords, entryBlockIndex };
 }
 
 function readRomNameSpan(cursor: ByteCursor): { offset: number; length: number } {
@@ -997,7 +990,7 @@ export function loadWasmModule(
     let funcTypesLen = 0;
     const functions = new Array<FunctionBody>(counts.funcCount);
     let functionsLen = 0;
-    const blocks: BasicBlock[] = [];
+    const blocks: ModuleBlock[] = [];
     const globals = new Array<GlobalDef>(counts.globalCount);
     let globalsLen = 0;
     const exports = new Array<ExportEntry>(counts.exportCount);
@@ -1277,7 +1270,6 @@ export function loadWasmModule(
             const funcBlockStart = blocks.length;
             const analyzed = analyzeFunctionBody(
               codeSlice,
-              importedFuncCount + i,
               startPc,
               endPc,
               types,
@@ -1397,7 +1389,8 @@ export function loadWasmModule(
     }
 
     const totalAnnBytes = functions.reduce((acc, fn) => acc + fn.annotationPool.byteLength, 0);
-    const blocksOffset = arenaReserve(arena, blocks.length * ARENA_BLOCK_BYTES, 4);
+    const blocksOffset = arenaReserve(arena, blocks.length * BASIC_BLOCK_BYTES, 4);
+    const jitBlocksOffset = limits?.jitUnobserved === undefined ? null : arenaReserve(arena, blocks.length * JIT_BLOCK_BYTES, 4);
     const annotationsOffset = arenaReserve(arena, totalAnnBytes, 1);
 
     const exportIndex = new ReadOnlyRadixBinaryTreeStorage<ExportEntry>(
@@ -1436,6 +1429,7 @@ export function loadWasmModule(
           exportsOffset,
           functionsOffset,
           blocksOffset,
+          jitBlocksOffset,
           entitiesOffset,
           annotationsOffset,
           radixOffset,

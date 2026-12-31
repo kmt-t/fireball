@@ -73,10 +73,10 @@ test("TEST-INTP-24/25: if takes the successor or the annotated post-end or else 
         assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel, rel + 2)],
           [2, 0]);
         assert.deepEqual(stepAnnotationCursor(loaded.value.bytes, loaded.value.codeSectionOffset, ctx.currentFuncBody.annotationPool,
-          ctx.ip, rel, enableRpn, ctx.current_block!.endPc, loaded.value.slots),
+          ctx.ip, rel, enableRpn, ctx.currentBlockEnd, loaded.value.slots),
           { nextIp: ctx.ip + 1 + bt.length, nextRel: rel + 2, isRpn: false });
         assert.equal(v.stepInstruction(), null);
-        assert.equal(ctx.current_block!.blockIndex, flag ? next : 2);
+        assert.equal(ctx.current_block_index, flag ? next : 2);
         assert.equal(ctx.ip, start + (flag ? ifOffset + 1 + bt.length : falseOffset));
         // nop, else and end consume no bytes on either path.
         assert.equal(ctx.rel, rel + 2);
@@ -114,7 +114,7 @@ test("TEST-INTP-107: nested else jumps preserve results even when the skipped ar
       const next = ctx.current_block!.nextBlockIndex;
       assert.equal(v.stepInstruction(), null);
       assert.equal(ctx.ip, start + pc);
-      assert.equal(ctx.current_block!.blockIndex, next);
+      assert.equal(ctx.current_block_index, next);
       assert.equal(ctx.rel, rel + delta);
       assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42]);
     }
@@ -391,8 +391,7 @@ test("TEST-INTP-111: direct branches encode three bytes regardless of depth LEB 
       const ip = fn.startPc + branch;
       const end = ip + 1 + depth.length;
       const pool = fn.annotationPool;
-      const block = mod.blocks[0]!;
-      assert.equal(block.endPc, end);
+      assert.equal(mod.blocks[1]!.headPc, end);
       for (const flag of [0, 1]) {
         assert.equal(sys.vsoc.prepareExport("run", [flag]), null);
         const ctx = sys.vsoc.currentExecContext!;
@@ -400,7 +399,7 @@ test("TEST-INTP-111: direct branches encode three bytes regardless of depth LEB 
         assert.equal(ctx.ip, ip);
         const rel = ctx.rel;
         assert.deepEqual([...pool.slice(rel, rel + 3)], [255, 255, 2]);
-        assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, rel, enableRpn, block.endPc, mod.slots),
+        assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, rel, enableRpn, ctx.currentBlockEnd, mod.slots),
           { nextIp: end, nextRel: rel + 3, isRpn: false });
         if (op === OP.BR_IF && !flag) {
           assert.equal(sys.vsoc.stepInstruction(), null);
@@ -468,6 +467,20 @@ test("TEST-JITC-73: multi-block trace skips the signed block type of if", () => 
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
     assert.equal(sys.jit!.stats.compilations, 1);
     assert.equal(sys.jit!.stats.handlerEntries, 1);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-23: a forward branch to another loop head does not count as a backedge", () => {
+  const body = new CodeBuilder().block().br(0).end().loop().end().i32Const(42);
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+  });
+  for (const mode of ["interpreter", "jit"] as const) {
+    const sys = createSystem({ mode, config: { loopBackedgeYieldThreshold: 1, jitHotThreshold: 1 } });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    assert.deepEqual(sys.vsoc.callExport("run", []), { kind: "returned", values: [42] });
     sys.destroy();
   }
 });

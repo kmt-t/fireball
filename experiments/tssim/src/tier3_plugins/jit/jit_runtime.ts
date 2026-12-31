@@ -22,7 +22,7 @@ import {
   type PluginAction,
 } from "../../tier2_runtime/plugin.ts";
 import { ByteCursor } from "../../tier2_runtime/wasm/leb128.ts";
-import type { BasicBlock, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
+import type { ModuleBlock, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
 import { FC_SUBOP, OP, skipImmediate, VALTYPE_F64, VALTYPE_I64 } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
   API_SLOT_BACKEDGE,
@@ -49,6 +49,8 @@ import {
   compileLoopTrace,
   instantiateCommonBoundTrace,
   planBasicBlockTrace,
+  traceSource,
+  type TraceSource,
   type CompiledTrace,
   type HeadExit,
 } from "./jit_compiler.ts";
@@ -158,7 +160,7 @@ const JIT_MEM_STORERS: (JitMemStorerFn | undefined)[] = (() => {
   return t;
 })();
 
-function eligible(codeBytes: Uint8Array, block: BasicBlock): boolean {
+function eligible(codeBytes: Uint8Array, block: TraceSource): boolean {
   if (block.endPc - block.headPc < 2) return false;
   const readU32At = (pos: number): { value: number; next: number } => {
     const c = new ByteCursor(codeBytes, pos, block.endPc);
@@ -460,7 +462,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.common?.clearSlot(victim.slotId);
     if (trace) {
       const block = mod.blocks[trace.blockIndex];
-      if (block) block.jitCacheReference = this.initialRef;
+      if (block) block.jit!.cacheReference = this.initialRef;
     }
   }
 
@@ -487,14 +489,19 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       this.config.jitMaxInboundChainsPerBank,
     );
     const code = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
-    for (const block of mod.blocks) {
-      block.jitCacheReference = this.jitUnobserved;
-      if (!eligible(code, block)) {
-        this.stats.skippedLowScoreBlocks += 1;
-        continue;
-      }
-      if (block.loopEndPc !== 0 || planBasicBlockTrace(mod, block, this.enableRpn) !== null) {
-        block.jitCacheReference = this.initialRef;
+    for (let fi = 0; fi < mod.functions.length; fi++) {
+      const body = mod.functions[fi]!;
+      const stop = mod.functions[fi + 1]?.entryBlockIndex ?? mod.blocks.length;
+      for (let i = body.entryBlockIndex; i < stop; i++) {
+        const block = traceSource(mod, body, i);
+        block.jit.cacheReference = this.jitUnobserved;
+        if (!eligible(code, block)) {
+          this.stats.skippedLowScoreBlocks += 1;
+          continue;
+        }
+        if (block.jit.loopEndPc !== 0 || planBasicBlockTrace(mod, block, this.enableRpn) !== null) {
+          block.jit.cacheReference = this.initialRef;
+        }
       }
     }
   }
@@ -505,8 +512,8 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     if (primary.kind === "head" && trace.spillWordCount === 0) {
       const link = (exit: HeadExit, alt: boolean) => {
         const target = mod.blocks[exit.blockIndex]!;
-        const slot = target.jitCacheReference;
-        if (target.funcIndex !== trace.funcIndex || this.slotTraces[slot]?.blockIndex !== exit.blockIndex) return;
+        const slot = target.jit!.cacheReference;
+        if (this.slotTraces[slot]?.funcIndex !== trace.funcIndex || this.slotTraces[slot]?.blockIndex !== exit.blockIndex) return;
         if (alt) cache.linkAltChain(entry.slotId, slot);
         else cache.linkChain(entry.slotId, slot);
       };
@@ -529,12 +536,12 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     return this.runTrace(ctx, slot);
   }
 
-  onObserveBlock(ctx: ExecutionContext, block: BasicBlock): PluginAction {
-    if (block.jitCacheReference > this.slotTraces.length) {
-      block.jitCacheReference -= 1;
+  onObserveBlock(ctx: ExecutionContext, block: ModuleBlock): PluginAction {
+    if (block.jit!.cacheReference > this.slotTraces.length) {
+      block.jit!.cacheReference -= 1;
       return { kind: "continue" };
     }
-    const slot = this.compileBlock(block);
+    const slot = this.compileBlock(traceSource(ctx.mod, ctx.currentFuncBody, ctx.current_block_index));
     if (slot === undefined) return { kind: "continue" };
     // TEST-JITR-158: publication and first entry are synchronous. Every
     // later chain target has already passed here, including after slot reuse.
@@ -546,7 +553,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     // no-op
   }
 
-  private compileBlock(block: BasicBlock): number | undefined {
+  private compileBlock(block: TraceSource): number | undefined {
     const cache = this.cache!;
     const common = this.common!;
     const mod = this.mod!;
@@ -559,16 +566,16 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       enableRpn: this.enableRpn,
     };
     let compiled =
-      block.loopEndPc > 0
+      block.jit.loopEndPc > 0
         ? compileLoopTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts)
         : compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts);
     // B-39/B-40/B-41: If whole-loop compilation fails (call/br_table/nested loop),
     // compile the loop header's straight prefix up to the boundary.
-    if (!compiled.ok && block.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
+    if (!compiled.ok && block.jit.loopEndPc > 0 && compiled.error === "unsupported_opcode") {
       compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
     }
     if (!compiled.ok) {
-      block.jitCacheReference = this.jitUnobserved;
+      block.jit!.cacheReference = this.jitUnobserved;
       this.stats.compileFailures += 1;
       return undefined;
     }
@@ -578,15 +585,15 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     for (const exit of [trace.exits.primary, trace.exits.taken]) {
       if (exit?.kind !== "head") continue;
       const next = mod.blocks[exit.blockIndex]!;
-      assert.ok(next.funcIndex === trace.funcIndex && next.headPc > trace.loopPc, "JIT chain must advance");
+      assert.ok(next.headPc > trace.loopPc && next.headPc < mod.functions[trace.funcIndex - mod.importedFuncCount]!.endPc, "JIT chain must advance");
     }
     const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
     const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
       stackWords: trace.spillWordCount,
-      frameDepth: block.entryFrameDepth,
+      frameDepth: block.jit.entryFrameDepth,
     });
     this.slotTraces[entry.slotId] = trace;
-    block.jitCacheReference = entry.slotId;
+    block.jit!.cacheReference = entry.slotId;
     common.registerSlot(entry.slotId, runFn);
     this.tryLinkTraceNeighbors(mod, trace, entry);
 
@@ -649,7 +656,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   flush(): void {
     if (this.mod) {
       for (const block of this.mod.blocks) {
-        block.jitCacheReference = this.jitUnobserved;
+        block.jit!.cacheReference = this.jitUnobserved;
       }
     }
     this.slotTraces.fill(undefined);

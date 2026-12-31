@@ -42,11 +42,15 @@ export interface RawBuildOp extends RpnOpDescriptor {
 
 export interface EncodedBlockRef {
   readonly nextBlockIndex: number;
-  readonly endPc: number;
   readonly headPc: number;
   entryRel: number;
-  loopEndPc: number;
-  loopExitRel: number;
+  readonly jit?: { loopEndPc: number; loopExitRel: number };
+}
+
+// Code order is physical. The next function can start after a locals header.
+// A logical successor may jump over the entire false arm.
+export function blockEndPc(blocks: readonly { readonly headPc: number }[], index: number, functionEnd: number): number {
+  return Math.min(blocks[index + 1]?.headPc ?? functionEnd, functionEnd);
 }
 
 export interface EncodedFunctionAnnotations {
@@ -330,19 +334,16 @@ function emitOneAnnotation(
 function buildChainBarrierFlags(
   rawOps: readonly RawBuildOp[],
   blockHeads: readonly number[],
-  blocks: readonly EncodedBlockRef[],
-  funcBlockStart: number,
 ): Uint8Array {
   const barriers = new Uint8Array(rawOps.length + 1);
   let hi = 0;
   for (let oi = 0; oi < rawOps.length; oi += 1) {
+    // Non-loop ends already split the stream. LOOP exits are barriers even
+    // without a JIT extension, including when the exit is inside a block.
+    if (rawOps[oi]!.opcode === OP.END) barriers[oi + 1] = 1;
     const pc = rawOps[oi]!.pc;
     while (hi < blockHeads.length && blockHeads[hi]! < pc) hi += 1;
     if (hi < blockHeads.length && blockHeads[hi] === pc) barriers[oi] = 1;
-  }
-  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
-    const blk = blocks[bi]!;
-    if (blk.loopEndPc > 0 || blk.loopExitRel > 0) barriers[blk.loopExitRel] = 1;
   }
   return barriers;
 }
@@ -366,18 +367,26 @@ function fallthroughBytes(op: number, slots: SlotLayout): number {
   return 0;
 }
 
+function remapBlockOffsets(blocks: readonly EncodedBlockRef[], funcBlockStart: number, remap: Uint32Array): void {
+  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
+    const blk = blocks[bi]!;
+    blk.entryRel = remap[blk.entryRel]!;
+    if (blk.jit && blk.jit.loopEndPc > 0) blk.jit.loopExitRel = remap[blk.jit.loopExitRel]!;
+  }
+}
+
 // Check physical successors while the Loader still has source widths and the RPN remap.
 // ELSE links past the matching END and is deliberately not a fallthrough.
-function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Int32Array, slots: SlotLayout): void {
+function checkSuccessors(ops: readonly RawBuildOp[], blocks: readonly EncodedBlockRef[], bi: number, remap: Uint32Array, slots: SlotLayout): void {
   for (let oi = 0; oi < ops.length; oi++) {
     const op = ops[oi]!;
     const bytes = fallthroughBytes(op.opcode, slots);
     if (!bytes) continue;
-    while (bi < blocks.length && blocks[bi]!.endPc <= op.pc) bi++;
+    while (bi + 1 < blocks.length && blocks[bi + 1]!.headPc <= op.pc) bi++;
     const source = blocks[bi];
-    assert.ok(source && source.headPc <= op.pc && source.endPc === op.pc + op.width, "Invalid terminal instruction");
+    assert.ok(source && source.headPc <= op.pc, "Invalid terminal instruction");
     const next = blocks[source.nextBlockIndex];
-    assert.ok(next && source.nextBlockIndex === bi + 1 && next.headPc === source.endPc, "Invalid physical successor");
+    assert.ok(next && source.nextBlockIndex === bi + 1 && next.headPc === op.pc + op.width, "Invalid physical successor");
     assert.equal(next.entryRel, remap[oi]! + bytes, "Invalid successor annotation offset");
   }
 }
@@ -402,13 +411,13 @@ export function encodeFunctionAnnotations(
   const w = new FlatWriter(slots);
   const blockHeads: number[] = [];
   for (let bi = funcBlockStart; bi < blocks.length; bi += 1) blockHeads.push(blocks[bi]!.headPc);
-  const remap = new Int32Array(rawOps.length + 1);
+  const remap = new Uint32Array(rawOps.length + 1);
   const stats: RpnBuildStats = {
     exprCount: 0, endLocalCount: 0, endStackCount: 0, stackTailCount: 0, skippedInsns: 0,
     specCounts: new Uint32Array(RPN_SPEC_FORMS.length),
   };
 
-  const barriers = buildChainBarrierFlags(rawOps, blockHeads, blocks, funcBlockStart);
+  const barriers = buildChainBarrierFlags(rawOps, blockHeads);
   reserveMacs(rawOps, localTypes, barriers, mode, enableRpn);
   let prevTermPos = -1;
   for (let oi = 0; oi < rawOps.length; ) {
@@ -422,13 +431,10 @@ export function encodeFunctionAnnotations(
     for (let k = 0; k < emitted.consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;
     oi += emitted.consumed;
   }
+  if (w.length > 0xffffffff) throw new WasmRepresentationError("Annotation offset exceeds u32");
   remap[rawOps.length] = w.length;
 
-  for (let bi = funcBlockStart; bi < blocks.length; bi += 1) {
-    const blk = blocks[bi]!;
-    blk.entryRel = remap[blk.entryRel]!;
-    if (blk.loopEndPc > 0 || blk.loopExitRel > 0) blk.loopExitRel = remap[blk.loopExitRel]!;
-  }
+  remapBlockOffsets(blocks, funcBlockStart, remap);
   checkSuccessors(rawOps, blocks, funcBlockStart, remap, slots);
   const pool = w.finish();
   if (pool.byteLength > maxPoolBytes) {
@@ -530,14 +536,15 @@ export function resolveBlockAndRelForPc(
   let chosen = startBlockIdx;
   for (let i = startBlockIdx; i < blocks.length; i += 1) {
     const blk = blocks[i]!;
-    if (blk.headPc < funcStartPc || blk.headPc > funcEndPc) continue;
+    if (blk.headPc < funcStartPc) continue;
     if (blk.headPc <= targetPc) chosen = i;
     else break;
   }
   let ip = blocks[chosen]!.headPc;
   let rel = blocks[chosen]!.entryRel;
+  const end = blockEndPc(blocks, chosen, funcEndPc);
   while (ip < targetPc && rel <= pool.byteLength) {
-    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn, blocks[chosen]!.endPc, slots);
+    const next = stepAnnotationCursor(codeBytes, codeOff, pool, ip, rel, enableRpn, end, slots);
     if (next.nextIp <= ip) break;
     ip = next.nextIp;
     rel = next.nextRel;

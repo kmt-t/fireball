@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { requireJitConfig, type JitSystemConfig, type SystemConfig } from "../../tier1_core/config.ts";
 import { jitSlotCount } from "../../tier1_core/types.ts";
-import type { BasicBlock, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
+import type { WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
+import type { TraceSource } from "./jit_compiler.ts";
 import { MAX_SPILL_WORDS } from "./jit_cache.ts";
 import { MAX_API_RECORDS_PER_TRACE } from "./trace_resources.ts";
 import { wasmWorkspace } from "./jit_compiler.ts";
@@ -12,15 +13,15 @@ function interval(pc: number, end: number, rel: number, stop: number) {
   return { code: BigInt(end - pc), annotations: BigInt(stop - rel) };
 }
 
-export function loaderIntervals(mod: WasmModuleView, block: BasicBlock) {
+export function loaderIntervals(mod: WasmModuleView, block: TraceSource) {
   const body = mod.functions[block.funcIndex - mod.importedFuncCount]!;
-  assert.equal(mod.blocks[block.blockIndex], block);
+  assert.equal(mod.blocks[block.blockIndex]?.jit, block.jit);
   // ELSE can skip its false arm. Use the physical boundary, not nextBlockIndex.
   const next = mod.blocks[block.blockIndex + 1];
-  const stop = next?.funcIndex === block.funcIndex ? next.entryRel : body.annotationPool.byteLength;
+  const stop = next && next.headPc < body.endPc ? next.entryRel : body.annotationPool.byteLength;
   const prefix = interval(block.headPc, block.endPc, block.entryRel, stop);
-  const loop = block.loopEndPc === 0 ? undefined :
-    interval(block.headPc, block.loopEndPc + 1, block.entryRel, block.loopExitRel);
+  const loop = block.jit.loopEndPc === 0 ? undefined :
+    interval(block.headPc, block.jit.loopEndPc + 1, block.entryRel, block.jit.loopExitRel);
   return { prefix, loop, locals: BigInt(body.localTypes.length), globals: BigInt(mod.globals.length) };
 }
 
@@ -74,7 +75,7 @@ function runWork(cfg: JitSystemConfig, slots: bigint, count: number, locals: big
   };
 }
 
-export function jitWork(cfg: SystemConfig, mod: WasmModuleView, block: BasicBlock,
+export function jitWork(cfg: SystemConfig, mod: WasmModuleView, block: TraceSource,
   measured = false, count = 0) {
   const active = requireJitConfig(cfg);
   const slots = BigInt(jitSlotCount(active.jitNumBuffers, active.jitBankEntryCapacity));

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
 import { BumpArena, fnv1a32, ReadOnlyRadixBinaryTreeStorage } from "../src/tier1_core/containers.ts";
 import type { ImportedModuleFunc } from "../src/tier2_runtime/execution_context.ts";
+import { blockEndPc } from "../src/tier2_runtime/wasm/annotation_codec.ts";
 import { ByteCursor, encodeU32Leb128, WasmDecodeError } from "../src/tier2_runtime/wasm/leb128.ts";
 import {
   decodeRomName, findExportedFunc, findImport, getFunction, getFuncType, getGlobal, getSection,
@@ -444,4 +445,40 @@ test("TEST-LOAD-70: type count must fit the header and configured limit before a
   assert.ok(!rejected.ok);
   assert.match(rejected.error.message, /Type count 65536 exceeds FB_CONF_MAX_TYPES/);
   assert.equal(arena.used, 0);
+});
+
+test("TEST-LOAD-71: physical block bounds are independent of logical successors and JIT metadata", () => {
+  const body = new CodeBuilder().i32Const(1).if_(VALTYPE_I32).i32Const(42).else_().i32Const(17).end();
+  const wasm = emitWasmModule({ types: [signature], functions: [
+    { typeIndex: 0, locals: [], body: body.bytes },
+    { typeIndex: 0, locals: [VALTYPE_I32], body: new CodeBuilder().i32Const(3).bytes },
+  ] });
+  for (const enableRpn of [false, true]) {
+    for (const jitUnobserved of [undefined, 0]) {
+      const options = { enableRpn, jitUnobserved };
+      const loaded = loadWasmModule(wasm, new BumpArena(4096), options);
+      assert.ok(loaded.ok && loaded.value.arenaLayout);
+      const { blocks, functions, arenaLayout: layout } = loaded.value;
+      const end = functions[0]!.endPc;
+      assert.equal(blocks[1]!.nextBlockIndex, 3);
+      assert.equal(blockEndPc(blocks, 1, end), blocks[2]!.headPc);
+      const second = functions[1]!.entryBlockIndex;
+      assert.ok(end < blocks[second]!.headPc);
+      assert.equal(blockEndPc(blocks, second - 1, end), end);
+      assert.equal(blockEndPc(blocks, second, functions[1]!.endPc), functions[1]!.endPc);
+      assert.equal((layout.jitBlocksOffset ?? layout.annotationsOffset) - layout.blocksOffset, 12 * blocks.length);
+      if (jitUnobserved === undefined) {
+        assert.equal(layout.jitBlocksOffset, null);
+        for (const block of blocks) assert.deepEqual(Object.keys(block).sort(),
+          ["entryRel", "entryStackWords", "headPc", "nextBlockIndex"]);
+      } else {
+        assert.ok(layout.jitBlocksOffset !== null);
+        assert.equal(layout.annotationsOffset - layout.jitBlocksOffset, 16 * blocks.length);
+      }
+      assert.ok(loadWasmModule(wasm, new BumpArena(layout.totalBytes), options).ok);
+      const short = new BumpArena(layout.totalBytes - 1);
+      assert.equal(loadWasmModule(wasm, short, options).ok, false);
+      assert.equal(short.used, 0);
+    }
+  }
 });

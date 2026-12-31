@@ -54,7 +54,7 @@ TS はランタイム生成時に選択済みの表を凍結し、起動処理�
 - **`ローカル値領域`（ローカル変数スタック）**: コールチェーン全体で共有する固定容量の、型情報を持たない32ビットワード領域である。型タグ、実行時オブジェクト、関数実行記述子を格納しない。各論理ローカルは必要な1または2ワードだけを占有し、同一フレーム内で幅を混在できる。Loaderは関数ごとにローカルのワードオフセットを表へ記録し、ワード幅は保持済みWASM型から導出する。サイズ表は保持しない。アクセス先は `current_local_base + local_offsets[local_index]` から得る。
 - **関数呼出し記述子領域**: 同一実行コンテキスト内の呼出し元ごとに、関数番号と復帰BasicBlock番号を 1 語にまとめて積む固定容量のCallStackである。
 - **Interpreter注釈プール**: LoaderがBasicBlockごとに実行時の導出値を格納する8bit列である。値の種類と幅は [`interpreter_annotations.md`](docs/components/tier2_runtime/interpreter_annotations.md)、RPN 式注釈は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。`if`・`br`・`br_if`・`br_table`・`call`・`call_indirect` は元命令幅を省く。`br` と `br_if` は遷移先ブロック番号と保持語数を持つ。`br_table` は通常枝数と共通の保持語数に続けて、default を含む遷移先番号列を持つ。
-- **BasicBlock注釈開始位置**: 各基本ブロックがコード本体ポインタ（`head_code`）、Interpreter注釈開始ポインタ（`interpreter_rel`）、論理的な通常継続先およびLOOP後方辺のBasicBlock index（`next_block_index` / `loops_to_block_index`）を保持する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
+- **BasicBlock注釈開始位置**　[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の共通表から入口 PC と注釈開始位置を対で取得する。TS は実行コンテキストの `current_block_index` から現在のブロックを直接参照する。関数viewは入口BasicBlock indexを持ち、CallFrameは復帰BasicBlock番号を持つ。命令を含まない復帰PCはゼロ長メタデータであり、JIT候補選定から除外する。終端命令は確定した遷移先の`interpreter_rel`を`rel`へ設定する。命令単位のoffsetは保持しない。
 - **`interpreter_config`**: 2本の値スタック容量と `FB_CONF_INTERPRETER_YIELD_THRESHOLD` など、Interpreterの不変な構成情報である。LOOP後方分岐の回数しきい値はInterpreterが所有し、RuntimeEngineは変更・上書きしない。
 
 ### 3.2 内部ブロック図
@@ -244,7 +244,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 - `br` は指定された分岐レコードを適用する。`br_if` は条件を消費し、非ゼロなら同じ規則を適用する。ゼロなら条件より下の全語を保ち、現在の基本ブロックの通常継続先へ進む。
 - `br_if` 不成立、`if` 真側、`call`・`call_indirect` の復帰先はすべて直後のブロックである。Loader（[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md)）が後続の入口を検査済みなので、実行時は `next_block_index` から入口 PC と注釈位置を取得する。
 - `br_table` の通常枝と default は同一のラベル型を持つ。索引を 1 語消費し、符号なし 32 ビット値が通常枝数未満ならその添字の遷移先番号、それ以外は末尾の default を選ぶ。選んだ番号とヘッダの保持語数で通常の分岐と同じ復元処理を行う。各枝の深さと復元基点は異なってよい。
-- 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。
+- 分岐成立時は遷移先の入口高さから保持語数を引き、復元基点を求める（`target.entry_stack_words - result_words`）。関数ラベルではブロック表を引かず、基点を 0 とする。基本ブロックへ進む場合は、PC・ブロック参照・注釈位置を確定してから JIT の観測・実行を判定する。JIT からブロック途中へ戻る場合も復帰 PC を含むブロックを現在の参照とし、先頭への再進入として扱わない。 同一関数内で実際に取った `br`・`br_if`・`br_table` の辺は、遷移先の `head_pc` が分岐命令の PC 以下なら後方辺とする。構造化制御では包含するループの入口だけがこの条件を満たす。前方のブロックを抜けた先が別のループ入口でも計数しない。
 
 `block` と `loop` は注釈の消費処理を共有する。元命令幅だけ PC を、1 バイトだけ注釈位置を進め、ブロック参照とオペランド列を維持する。`block` では入口を判定しない。
 
@@ -252,7 +252,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 `else` は真側の末尾で実行する。現在のブロックの `next_block_index` から対応する `end` 直後のブロックを引き、オペランド列を保ったまま PC・注釈位置・ブロック参照をその入口に切り替える。逐次進入時の PC・注釈位置の加算は行わない。偽側の注釈が空なら、PC が飛んでも注釈位置は変わらない。
 
-逐次実行で `loop` 入口に達した場合、PC と注釈位置が次のブロックを指したまま、ブロック参照の更新を `loop` の注釈消費直前まで遅らせる。単一ステップ終了、命令数上限、デバッグフックが先に来れば、その時点で状態を公開する前に確定する。PC が現在のブロックの終端に一致するときだけ、通常継続先の先頭 PC と注釈位置の一致を確認して参照を更新し、JIT の観測・実行を一度行う。JIT が停止または別の PC へ移った場合は元の注釈を消費しない。関数入口や分岐で進入済みの場合は重複して処理しない。逐次進入は後方辺に数えない。
+逐次実行で `loop` 入口に達した場合、PC と注釈位置が次のブロックを指したまま、ブロック参照の更新を `loop` の注釈消費直前まで遅らせる。単一ステップ終了、命令数上限、デバッグフックが先に来れば、その時点で状態を公開する前に確定する。PC が表の物理的に次の入口 PC と一致するときだけ、その入口の注釈位置の一致を確認して参照を更新し、JIT の観測・実行を一度行う。JIT が停止または別の PC へ移った場合は元の注釈を消費しない。関数入口や分岐で進入済みの場合は重複して処理しない。逐次進入は後方辺に数えない。
 
 結果語はスタック頂点から復元先の基点へ、語順とビット列を保って引き継ぐ。分岐では現在の関数のオペランド基点に上記の語数を加えた位置、ゲスト関数から呼出し元への復帰では呼出し先のオペランド基点を復元先とする（{StaticBranchResultPreserve}）。 <!-- definition: {StaticBranchResultPreserve} -->
 <!-- traceability: {SharedOperandStack} TEST-INTP-102 -->

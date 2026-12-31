@@ -492,17 +492,17 @@ test("TEST-INTP-83: br_table source width and annotation storage have separate b
       assert.equal(pool.length - start, bytes); // both end opcodes consume zero bytes
       const mod = loaded.value;
       const ip = mod.functions[0]!.startPc + 4; // block + local.get
-      const block = mod.blocks[mod.functions[0]!.entryBlockIndex]!;
-      assert.equal(block.endPc, ip + table.length);
-      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn, block.endPc, mod.slots),
+      const endPc = mod.blocks[mod.functions[0]!.entryBlockIndex + 1]!.headPc;
+      assert.equal(endPc, ip + table.length);
+      assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, pool, ip, start, enableRpn, endPc, mod.slots),
         { nextIp: ip + table.length, nextRel: start + bytes, isRpn: false });
       assert.equal(sys.vsoc.prepareExport("run", [0]), null);
       const ctx = sys.vsoc.currentExecContext!;
       ctx.syncRelFromIp(ip);
       assert.equal(ctx.rel, start);
-      ctx.syncRelFromIp(block.endPc);
+      ctx.syncRelFromIp(endPc);
       assert.equal(ctx.rel, start + bytes);
-      assert.equal(ctx.current_block!.headPc, block.endPc);
+      assert.equal(ctx.current_block!.headPc, endPc);
       assert.equal(sys.vsoc.resume().kind, "returned");
       for (const index of [0, n - 1, n]) assert.equal(sys.vsoc.callExport("run", [index]).kind, "returned");
       sys.destroy();
@@ -576,8 +576,8 @@ test("TEST-LOAD-62: the reserved block index bounds the whole module across func
     const loaded = loadWasmModule(wasm);
     assert.ok(loaded.ok);
     assert.equal(loaded.value.blocks.length, count);
-    assert.ok(loaded.value.blocks.every((block, index) => block.blockIndex === index));
-    assert.equal(loaded.value.blocks.at(-1)!.funcIndex, 1);
+    assert.ok(loaded.value.blocks.every((b, i, a) => !i || a[i - 1]!.headPc < b.headPc));
+    assert.equal(loaded.value.blocks.at(-1)!.headPc, loaded.value.functions[1]!.endPc - 1);
   }
 });
 

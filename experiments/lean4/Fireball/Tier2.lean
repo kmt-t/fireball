@@ -1543,7 +1543,6 @@ theorem checked_cursor {endPc rel bytes headPc entryRel : Nat}
 
 /-- Module-local metadata shared by all calls returning to this block. -/
 structure ReturnBlock where
-  functionId : Nat
   headPc : Nat
   entryRel : Nat
   entryStackWords : Nat
@@ -1613,7 +1612,7 @@ example : packFrame 65535 0 = none ∧ packFrame 0 65535 = none := by decide
 def returnAtBlock (block : ReturnBlock) (results : List Nat) (stack : List Frame) :
     Option (Frame × Nat × List Frame) := do
   let (caller, rest) ← returnTo results stack
-  guard (block.functionId == caller.functionId && block.headPc == caller.pc)
+  guard (block.headPc == caller.pc)
   return ({ caller with pc := block.headPc }, block.entryRel, rest)
 
 /-- TEST-INTP-27. Given the loader's post-call block, returning without a
@@ -1622,7 +1621,7 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
     (tail : VirqEntry.Tail) (body : VirqEntry.Body) (code : Nat) (reason : String)
     (block : ReturnBlock) (results : List Nat)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
-    (owner : block.functionId = caller.functionId) (checked :
+    (checked :
       checkSuccessor (caller.pc + width) rel (AnnotationIndex.callSize limit) block.headPc block.entryRel = true) :
     returnAtBlock block results (saved :: rest) =
       some ({ caller with pc := caller.pc + width, operands := results ++ caller.operands },
@@ -1631,13 +1630,13 @@ theorem return_block_cursor (caller saved : Frame) (rest : List Frame) (width re
   unfold localContinuation at accepted
   split at accepted
   · cases accepted
-    simp [returnAtBlock, returnTo, owner, head, offset, guard]
+    simp [returnAtBlock, returnTo, head, offset, guard]
   · contradiction
 
-example : returnAtBlock ⟨1, 34, 10, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
+example : returnAtBlock ⟨34, 10, 2⟩ [3] [⟨0, 1, 34, [39], [7]⟩] =
     some (⟨0, 1, 34, [3, 39], [7]⟩, 10, []) :=
   return_block_cursor ⟨0, 1, 32, [39], [7]⟩ ⟨0, 1, 34, [39], [7]⟩ [] 2 9 256
-    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨1, 34, 10, 2⟩ [3] rfl rfl rfl
+    ⟨⟨2, 1⟩, ⟨4, 1⟩, ⟨7, 4⟩⟩ ⟨3, 3⟩ 7 "capacity" ⟨34, 10, 2⟩ [3] rfl rfl
 
 /-- TEST-INTP-98. One call owns one continuation. A suspension supplies no
     completion; even a void return supplies `some []`. Record the restored
@@ -1650,19 +1649,19 @@ def returnDispatch (block : ReturnBlock) (stack : List Frame) :
 
 theorem return_dispatch_once (block : ReturnBlock) (caller : Frame) (rest : List Frame)
     (results : List Nat) (waits : Nat) (later : List (Option (List Nat)))
-    (owner : block.functionId = caller.functionId) (head : block.headPc = caller.pc) :
+    (head : block.headPc = caller.pc) :
     let pending := List.replicate waits (none : Option (List Nat))
     returnDispatch block (caller :: rest) pending = [] ∧
     returnDispatch block (caller :: rest) (pending ++ some results :: later) =
       [({ caller with operands := results ++ caller.operands }, block.entryRel, rest)] ∧
     returnDispatch block [] (pending ++ some results :: later) = [] := by
   induction waits with
-  | zero => simp [returnDispatch, returnAtBlock, returnTo, owner, head, guard]
+  | zero => simp [returnDispatch, returnAtBlock, returnTo, head, guard]
   | succ _ ih => simpa only [List.replicate_succ, List.cons_append, returnDispatch] using ih
 
-example : returnDispatch ⟨1, 34, 12, 2⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
+example : returnDispatch ⟨34, 12, 2⟩ [⟨0, 1, 34, [8], []⟩] [none, none, some [34], some [99]] =
     [(⟨0, 1, 34, [34, 8], []⟩, 12, [])] :=
-  (return_dispatch_once ⟨1, 34, 12, 2⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl rfl).2.1
+  (return_dispatch_once ⟨34, 12, 2⟩ ⟨0, 1, 34, [8], []⟩ [] [34] 2 [some [99]] rfl).2.1
 
 /-- TEST-INTP-102. The active words are in increasing address order.
     Return the new active interval and the number of words relocated.
@@ -1707,7 +1706,7 @@ theorem restore_caller_bases (view : FunctionView) (block : ReturnBlock) (localB
       some (localBase, operandBase) := by
   simp [result_words, -List.append_assoc, restoreBases, packed, height]
 
-example : restoreBases ⟨1, 3⟩ ⟨1, 34, 12, 3⟩ 7 5 = some (4, 2) := by rfl
+example : restoreBases ⟨1, 3⟩ ⟨34, 12, 3⟩ 7 5 = some (4, 2) := by rfl
 
 example : compactResult ([5, 99, 7, 42] : List Word32) 1 2 = ([5, 7, 42], 2) := by decide
 example : compactResult ([5, 7] : List Word32) 1 1 = ([5, 7], 0) := by decide
@@ -1789,6 +1788,7 @@ end AnnotationWidth
 
 namespace Branch
 
+/-- Logical interval. Only the decoded view contains the exclusive end. -/
 structure Block where
   headPc : Nat
   endPc : Nat
@@ -1821,6 +1821,58 @@ def edge : Label → Edge
   | .block after _ results => ⟨some after, results⟩
   | .loop head _ params => ⟨some head, params⟩
   | .function results => ⟨none, results⟩
+
+/-- TEST-LOAD-71. Field widths in the arena, independent of Lean object layout.
+    The logical successor may be the sentinel or skip a complete else arm. -/
+structure PackedBlock where
+  headPc : Fin (2^32)
+  entryRel : Fin (2^32)
+  entryWords : Fin (2^16)
+  nextBlockIndex : Fin (2^16)
+
+def commonBytes (count : Nat) := count * ((32 + 32 + 16 + 16) / 8)
+
+theorem common_size (count : Nat) : commonBytes count = count * 12 := rfl
+
+def physicalEnd (nextHead : Option Nat) (limit : Nat) :=
+  min (nextHead.getD limit) limit
+
+def PackedBlock.decode (b : PackedBlock) (nextHead : Option Nat) (limit : Nat) : Block :=
+  ⟨b.headPc.val, physicalEnd nextHead limit, b.entryRel.val, b.nextBlockIndex.val, b.entryWords.val⟩
+
+/-- An interior partition ends at the adjacent head. The final partition
+    ends at the body limit, even if the next function has a locals prefix. -/
+theorem common_roundtrip (b : Block) (nextHead : Option Nat) (limit : Nat)
+    (h : b.headPc < 2^32) (r : b.entryRel < 2^32)
+    (w : b.entryWords < 2^16) (n : b.nextBlockIndex < 2^16)
+    (partition : (nextHead = some b.endPc ∧ b.endPc < limit) ∨
+      (b.endPc = limit ∧ limit ≤ nextHead.getD limit)) :
+    (PackedBlock.mk ⟨_, h⟩ ⟨_, r⟩ ⟨_, w⟩ ⟨_, n⟩).decode nextHead limit = b := by
+  have bound : physicalEnd nextHead limit = b.endPc := by
+    rcases partition with ⟨eq, lt⟩ | ⟨eq, le⟩
+    · simp [physicalEnd, eq, Nat.min_eq_left (Nat.le_of_lt lt)]
+    · exact (Nat.min_eq_right le).trans eq.symm
+  simp [PackedBlock.decode, bound]
+
+theorem physical_boundary (nextHead : Option Nat) (pc limit : Nat) (inside : pc < limit) :
+    physicalEnd nextHead limit = pc ↔ nextHead = some pc := by
+  cases nextHead <;> simp [physicalEnd] <;> omega
+
+/-- A loop starts before or at the branch. Exiting an enclosing block
+    skips the encoded branch and the remainder up to the matching end. -/
+def Label.placement (pc head : Nat) : Label → Prop
+  | .loop .. => ∃ distance, pc = head + distance
+  | .block .. => ∃ width suffix, 0 < width ∧ head = pc + width + suffix
+  | .function .. => True
+
+theorem backward_iff_loop (label : Label) (pc head index : Nat)
+    (taken : (edge label).target = some index) (placed : label.placement pc head) :
+    head ≤ pc ↔ ∃ base params, label = .loop index base params := by
+  cases label <;> simp [edge, Label.placement] at *
+  · obtain ⟨_, _, _, _⟩ := placed
+    omega
+  · obtain ⟨_, _⟩ := placed
+    omega
 
 def resolve (labels : List Label) (depth : Nat) : Option Edge :=
   labels[depth]?.map edge
@@ -2165,9 +2217,9 @@ theorem fetch_final_end (start : Nat) (units : List Nat) :
 def sequentialEntry (blocks : List Block) (s : Cursor) : Option (Cursor × List Nat) := do
   let source ← blocks[s.blockIndex]?
   if s.pc ≠ source.endPc then return (s, [])
-  let next ← blocks[source.nextBlockIndex]?
+  let next ← blocks[(s.blockIndex + 1)]?
   guard (next.headPc == s.pc && next.entryRel == s.rel)
-  return ({ s with blockIndex := source.nextBlockIndex }, [source.nextBlockIndex])
+  return ({ s with blockIndex := (s.blockIndex + 1) }, [(s.blockIndex + 1)])
 
 /-- Omitting the boundary check on an interior instruction leaves the
     same state and dispatch history. Only a loop can split a straight run. -/
@@ -2180,11 +2232,11 @@ theorem interior_no_dispatch (blocks : List Block) (s : Cursor) (source : Block)
     positioned by a branch or a previous dispatch issues no second dispatch. -/
 theorem loop_entry_once (blocks : List Block) (s : Cursor) (source next : Block)
     (current : blocks[s.blockIndex]? = some source)
-    (successor : blocks[source.nextBlockIndex]? = some next)
+    (successor : blocks[(s.blockIndex + 1)]? = some next)
     (boundary : s.pc = source.endPc) (head : next.headPc = s.pc)
     (offset : next.entryRel = s.rel) (nonempty : next.headPc < next.endPc) :
-    let arrived := { s with blockIndex := source.nextBlockIndex }
-    sequentialEntry blocks s = some (arrived, [source.nextBlockIndex]) ∧
+    let arrived := { s with blockIndex := (s.blockIndex + 1) }
+    sequentialEntry blocks s = some (arrived, [(s.blockIndex + 1)]) ∧
     sequentialEntry blocks arrived = some (arrived, []) := by
   have inside : s.pc ≠ next.endPc := by rw [← head]; exact Nat.ne_of_lt nonempty
   simp [sequentialEntry, current, successor, ← boundary, head, offset, inside, guard]
@@ -2217,9 +2269,9 @@ theorem end_inside (blocks : List Block) (funcEnd : Nat) (s : Cursor) (source : 
 theorem end_boundary (blocks : List Block) (funcEnd : Nat) (s : Cursor) (source next : Block)
     (current : blocks[s.blockIndex]? = some source) (boundary : s.pc + 1 = source.endPc)
     (within : source.endPc < funcEnd)
-    (successor : blocks[source.nextBlockIndex]? = some next)
+    (successor : blocks[(s.blockIndex + 1)]? = some next)
     (head : next.headPc = s.pc + 1) (offset : next.entryRel = s.rel) :
-    endStep blocks funcEnd s = arrive blocks (some source.nextBlockIndex) s.operands := by
+    endStep blocks funcEnd s = arrive blocks (some (s.blockIndex + 1)) s.operands := by
   rw [block_entry blocks _ next _ successor]
   simp [endStep, sequentialEntry, current, successor, head, offset, boundary,
     Nat.ne_of_lt within, guard]
@@ -2262,7 +2314,7 @@ theorem return_via_successor (source : Branch.Block) (imports : Nat)
     (fn : functions[caller.functionId - imports]? = some view)
     (successor : blocks[source.nextBlockIndex]? = some block)
     (accepted : localContinuation caller rest width tail body code reason = .ok saved)
-    (owner : block.functionId = caller.functionId) (terminal : source.endPc = caller.pc + width)
+    (terminal : source.endPc = caller.pc + width)
     (checked : checkSuccessor source.endPc rel (AnnotationIndex.callSize limit) block.headPc block.entryRel = true) :
     ((packFrame caller.functionId source.nextBlockIndex).bind
       (resolveFrame imports functions blocks)).bind
@@ -2271,7 +2323,7 @@ theorem return_via_successor (source : Branch.Block) (imports : Nat)
         rel + AnnotationIndex.callSize limit, rest) := by
   rw [resolve_packed_frame imports _ _ functions blocks view block f b defined fn successor]
   exact return_block_cursor caller saved rest width rel limit tail body code reason
-    block results accepted owner (terminal ▸ checked)
+    block results accepted (terminal ▸ checked)
 
 end GuestCall
 

@@ -89,7 +89,7 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 
 ### JIT ランタイム呼出し契約
 
-Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックの `jit_cache_reference`（`jit_cache_reference_t`）のみを読み取り、JIT 拡張の呼出し要否を決める。
+JIT 有効時、Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックと同じ添字の JIT 専用領域から `jit_cache_reference`（`jit_cache_reference_t`）のみを読み取り、JIT 拡張の呼出し要否を決める。非 JIT 構成ではこの領域も参照の読み出しも省く。
 
 | `jit_cache_reference` 値 | 意味 | Interpreter の動作 |
 | :--- | :--- | :--- |

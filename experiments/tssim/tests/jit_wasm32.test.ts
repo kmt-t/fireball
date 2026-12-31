@@ -1,3 +1,4 @@
+import type { ModuleBlock, WasmModuleView } from "../src/tier2_runtime/wasm/module.ts";
 import { jitWork, loaderIntervals, priceJitWork } from "../src/tier3_plugins/jit/jit_work.ts";
 import { registerShmTasks } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
@@ -23,9 +24,15 @@ import {
   CommonCodeRegion,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
-import { instantiateCommonBoundTrace, compileBasicBlockTrace, compileLoopTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { traceSource, instantiateCommonBoundTrace, compileBasicBlockTrace, compileLoopTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
+
+// Test fixtures select blocks by shape. Production supplies both indices directly.
+function sourceFor(mod: WasmModuleView, block: ModuleBlock) {
+  const body = mod.functions.find(f => f.startPc <= block.headPc && block.headPc < f.endPc)!;
+  return traceSource(mod, body, mod.blocks.indexOf(block));
+}
 
 function buildSumLoopWasm(): Uint8Array {
   return emitWasmModule({
@@ -255,7 +262,7 @@ test("TEST-INTP-101: unlinked resident successor runs once before yielding, with
     const out = v.prepareExport("two_loops", [1, 9]);
     assert.ok(out?.kind === "yield" && out.reason === YIELD_REASON.backedge);
     const ctx = v.currentExecContext!;
-    assert.equal(ctx.current_block?.jitCacheReference, 1);
+    assert.equal(ctx.current_block?.jit!.cacheReference, 1);
     assert.equal(ctx.ip, ctx.current_block?.headPc);
     assert.equal(ctx.rel, ctx.current_block?.entryRel);
     assert.equal(ctx.operand_stack_pointer, ctx.current_operand_stack_base);
@@ -275,20 +282,20 @@ test("TEST-JITC-68: adjacent loop exits use a head followed by an interior opcod
     assert.ok(loaded.ok && sys.jit?.commonCode);
     const common = sys.jit.commonCode;
     const mod = loaded.value;
-    const loops = mod.blocks.filter(b => b.loopEndPc !== 0);
+    const loops = mod.blocks.filter(b => b.jit!.loopEndPc !== 0);
     const exits = loops.map((loop, slot) => {
-      const trace = compileLoopTrace(mod, loop, slot, 64, 1, common, { enableRpn });
+      const trace = compileLoopTrace(mod, sourceFor(mod, loop), slot, 64, 1, common, { enableRpn });
       assert.ok(trace.ok);
       return trace.value.exits;
     });
     const second = loops[1]!;
-    assert.equal(loops[0]!.loopEndPc + 1, second.headPc);
-    const pc = second.loopEndPc + 1;
-    const inside = mod.blocks.find(b => b.headPc < pc && pc < b.endPc);
+    assert.equal(loops[0]!.jit!.loopEndPc + 1, second.headPc);
+    const pc = second.jit!.loopEndPc + 1;
+    const inside = mod.blocks.find(b => b.headPc < pc && pc < sourceFor(mod, b).endPc);
     assert.ok(inside);
     assert.deepEqual(exits, [
-      { primary: { kind: "head", blockIndex: second.blockIndex } },
-      { primary: { kind: "opcode", blockIndex: inside.blockIndex, pc, rel: second.loopExitRel } },
+      { primary: { kind: "head", blockIndex: mod.blocks.indexOf(second) } },
+      { primary: { kind: "opcode", blockIndex: mod.blocks.indexOf(inside), pc, rel: second.jit!.loopExitRel } },
     ]);
     sys.destroy();
   }
@@ -313,13 +320,13 @@ test("TEST-JITR-150: linked and unlinked conditional exits resume at the same cu
     const loaded = v.load(wasm);
     assert.ok(loaded.ok && sys.jit);
     const { stats } = sys.jit;
-    const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+    const loops = loaded.value.blocks.filter(b => b.jit!.loopEndPc !== 0);
     const blocks = loaded.value.blocks;
-    const skipped = blocks.find(b => b.nextBlockIndex > b.blockIndex + 1 &&
+    const skipped = blocks.find((b, i) => b.nextBlockIndex > i + 1 &&
       b.nextBlockIndex < blocks.length)!;
     assert.ok(skipped);
-    const physical = blocks[skipped.blockIndex + 1]!;
-    assert.equal(loaderIntervals(loaded.value, skipped).prefix.annotations,
+    const physical = blocks[blocks.indexOf(skipped) + 1]!;
+    assert.equal(loaderIntervals(loaded.value, sourceFor(loaded.value, skipped)).prefix.annotations,
       BigInt(physical.entryRel - skipped.entryRel));
     const snapshots = [];
     for (const warmup of [true, false]) for (const arg of [0, 7]) {
@@ -331,17 +338,17 @@ test("TEST-JITR-150: linked and unlinked conditional exits resume at the same cu
       assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
       const ctx = v.currentExecContext!;
       const snapshot = {
-        block: ctx.current_block?.blockIndex, pc: ctx.ip, rel: ctx.rel, backedges: ctx.loop_jump_count,
+        block: ctx.current_block_index, pc: ctx.ip, rel: ctx.rel, backedges: ctx.loop_jump_count,
         operands: Array.from(ctx.operandStackWords.subarray(ctx.current_operand_stack_base, ctx.operand_stack_pointer)),
         remaining: ctx.readLocalValue(1), sum: ctx.readLocalValue(2),
       };
-      assert.deepEqual(snapshot, { block: target.blockIndex, pc: target.headPc, rel: target.entryRel,
+      assert.deepEqual(snapshot, { block: blocks.indexOf(target), pc: target.headPc, rel: target.entryRel,
         backedges: 0, operands: [42], remaining: 1, sum: 2 * inc });
       if (!warmup) {
         assert.equal(stats.measurement!.chainHits - chainHits, linked ? 1 : 0);
         assert.equal(stats.measurement!.traceHits - traceHits, 2);
         if (linked) {
-          const { run } = jitWork(sys.config, loaded.value, target, true);
+          const { run } = jitWork(sys.config, loaded.value, sourceFor(loaded.value, target), true);
           assert.ok(BigInt(stats.measurement!.traceHits - traceHits) <= run.entries);
           assert.ok(BigInt(stats.apiCalls - apiCalls) <= run.apiCalls);
           assert.ok(stats.measurement!.dynamicInstructionsTotal - dynamicInstructionsTotal <= run.operations);
@@ -362,17 +369,17 @@ test("TEST-JITR-12 / TEST-JITR-13: adjacent loops link in either promotion order
     const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true });
     const loaded = sys.vsoc.load(buildTwoLoopsWasm());
     assert.ok(loaded.ok && sys.jit?.commonCode);
-    const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+    const loops = loaded.value.blocks.filter(b => b.jit!.loopEndPc !== 0);
     const { stats, commonCode } = sys.jit;
     const run = (a: number, b: number) => assert.deepEqual(sys.vsoc.callExport("two_loops", [a, b]),
       { kind: "returned", values: [a * (a + 1) / 2 + 10 * b] });
     run(2 - first, 1 + first);
     assert.equal(stats.compilations, 1);
-    assert.equal(loops[first]!.jitCacheReference, 0);
-    assert.equal(loops[1 - first]!.jitCacheReference, 72);
+    assert.equal(loops[first]!.jit!.cacheReference, 0);
+    assert.equal(loops[1 - first]!.jit!.cacheReference, 72);
     run(1, 1);
     assert.equal(stats.compilations, 2);
-    assert.deepEqual(loops.map(b => b.jitCacheReference), [first, 1 - first]);
+    assert.deepEqual(loops.map(b => b.jit!.cacheReference), [first, 1 - first]);
     assert.equal(commonCode.getChainTarget(first), 1 - first);
     const hits = stats.measurement!.chainHits;
     run(1, 1);
@@ -436,7 +443,7 @@ test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly 
   cache.rotateAndEvictOldest();
   assert.equal(cache.hasDanglingChain(), false);
   assert.equal(common.getChainTarget(0), common.exitSlot);
-  assert.equal(block0.jitCacheReference, 73);
+  assert.equal(block0.jit!.cacheReference, 73);
   assert.deepEqual(jit.vsoc.callExport("two_loops", [4, 3]), { kind: "returned", values: [40] });
 });
 
@@ -494,10 +501,10 @@ test("Wasm32JitPlugin lowers global.get via Runtime API and excludes escaping-br
   const escJit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 } });
   const escLoaded = escJit.vsoc.load(escapingWasm);
   assert.ok(escLoaded.ok);
-  const loopBlock = escLoaded.value.blocks.find((b) => b.loopEndPc > 0)!;
+  const loopBlock = escLoaded.value.blocks.find((b) => b.jit!.loopEndPc > 0)!;
   assert.deepEqual(escJit.vsoc.callExport("esc", [5]), { kind: "returned", values: [15] });
   assert.equal(escJit.jit!.stats.compileFailures, 1);
-  assert.equal(loopBlock.jitCacheReference, JIT_REF_UNOBSERVED);
+  assert.equal(loopBlock.jit!.cacheReference, JIT_REF_UNOBSERVED);
 
   // Bounded descriptor slot reuse (descriptor_slots_never_overflow)
   const cache = new ThreeBankCodeCache(160);
@@ -600,7 +607,7 @@ test("Stencil TraceBuilder enforces body limit and routes i32.popcnt through com
   const common = jit.jit!.commonCode!;
   const compiled = compileLoopTrace(
     loaded.value,
-    loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!,
+    sourceFor(loaded.value, loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!),
     0,
     64,
     1,
@@ -821,11 +828,11 @@ test("TEST-INTP-96: only the untaken br_if observes and enters the fallthrough t
     assert.ok(loaded.ok && sys.jit);
     const blocks = loaded.value.blocks;
     const next = blocks[blocks[0]!.nextBlockIndex]!;
-    assert.equal(next.jitCacheReference, 74);
+    assert.equal(next.jit!.cacheReference, 74);
     for (let count = 1; count <= 3; count++) {
       assert.deepEqual(sys.vsoc.callExport("run", [0]), { kind: "returned", values: [8] });
       assert.deepEqual(sys.vsoc.callExport("run", [1]), { kind: "returned", values: [0] });
-      assert.equal(next.jitCacheReference, count === 3 ? 0 : 74 - count);
+      assert.equal(next.jit!.cacheReference, count === 3 ? 0 : 74 - count);
     }
     assert.equal(sys.jit.stats.compilations, 1);
     const hits = sys.jit.stats.handlerEntries;
@@ -852,7 +859,7 @@ test("TEST-INTP-96: br_if after a compiled loop uses the block containing the ex
     assert.equal(sys.jit!.stats.handlerEntries, 1);
     const ctx = sys.vsoc.currentExecContext!;
     assert.equal(ctx.ip, ctx.currentFuncBody.startPc + exitOffset);
-    assert.ok(ctx.current_block && ctx.current_block.headPc < ctx.ip && ctx.ip < ctx.current_block.endPc);
+    assert.ok(ctx.current_block && ctx.current_block.headPc < ctx.ip && ctx.ip < ctx.currentBlockEnd);
     assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [42] });
     sys.destroy();
   }
@@ -874,10 +881,10 @@ test("TEST-INTP-97: observe loop entry once per arrival and enter a resident tra
     assert.ok(loaded.ok && sys.jit);
     const loop = loaded.value.blocks[loaded.value.blocks[0]!.nextBlockIndex]!;
     assert.equal(loop.headPc, loaded.value.functions[0]!.startPc + offset);
-    assert.equal(loop.jitCacheReference, 74);
+    assert.equal(loop.jit!.cacheReference, 74);
     for (const n of [1, 2]) {
       assert.deepEqual(sys.vsoc.callExport("run", [n]), { kind: "returned", values: [42] });
-      assert.equal(loop.jitCacheReference, n === 1 ? 73 : 0);
+      assert.equal(loop.jit!.cacheReference, n === 1 ? 73 : 0);
     }
     assert.equal(sys.jit.stats.compilations, 1);
     assert.deepEqual(sys.vsoc.callExport("run", [1]), { kind: "returned", values: [42] });
@@ -903,11 +910,11 @@ test("TEST-INTP-99: a yielded backedge is observed once, only when execution res
       assert.equal(ctx.loop_jump_count, 0);
       assert.equal(ctx.readLocalValue(0), 7 - n);
       assert.equal(ctx.readLocalValue(1), n * (15 - n) / 2);
-      assert.equal(loop.jitCacheReference, 81 - n);
+      assert.equal(loop.jit!.cacheReference, 81 - n);
       out = sys.vsoc.resume();
     }
     assert.deepEqual(out, { kind: "returned", values: [28] });
-    assert.equal(loop.jitCacheReference, 81 - 7);
+    assert.equal(loop.jit!.cacheReference, 81 - 7);
     sys.destroy();
   }
 });
@@ -980,10 +987,10 @@ test("TEST-JITC-72: hand off padded calls at the original PC and configured reco
       const caller = mod.functions[1]!;
       const source = mod.blocks[caller.entryBlockIndex]!;
       const next = mod.blocks[source.nextBlockIndex]!;
-      const plan = planBasicBlockTrace(mod, source, enableRpn);
+      const plan = planBasicBlockTrace(mod, sourceFor(mod, source), enableRpn);
       assert.ok(plan);
       const bytes = (indirect ? maxTypes : maxFunctions) === 256 ? 1 : 2;
-      assert.deepEqual(plan.exits, { primary: { kind: "opcode", blockIndex: source.blockIndex,
+      assert.deepEqual(plan.exits, { primary: { kind: "opcode", blockIndex: mod.blocks.indexOf(source),
         pc: caller.startPc + offset, rel: next.entryRel - bytes } });
       for (let i = 0; i < 6; i++) assert.deepEqual(vsoc.callExport("run"), { kind: "returned", values: [42] });
       assert.ok(jit.stats.handlerEntries > 0);
@@ -1027,29 +1034,29 @@ for (const route of ["local", "indirect", "import", "host", "yield", "ipc_wait",
       const caller = loaded.value.functions.at(-1)!;
       const next = loaded.value.blocks[loaded.value.blocks[caller.entryBlockIndex]!.nextBlockIndex]!;
       assert.equal(next.headPc, caller.startPc + returnOffset);
-      assert.equal(next.jitCacheReference, 73);
+      assert.equal(next.jit!.cacheReference, 73);
       for (let n = 1; n <= 3; n++) {
-        const before: number = next.jitCacheReference;
+        const before: number = next.jit!.cacheReference;
         const hits: number = jit.stats.handlerEntries;
         const autoResume = route === "yield" && n === 2;
         assert.equal(vsoc.prepareExport("run"), null);
         let out = vsoc.resume(100, autoResume);
         if (route === "trap" || route === "exit") {
           assert.equal(out.kind, route);
-          assert.equal(next.jitCacheReference, before);
+          assert.equal(next.jit!.cacheReference, before);
           break;
         }
         const stops = route === "ipc_wait" ? 2 : route === "yield" && !autoResume ? 1 : 0;
         for (let i = 0; i < stops; i++) {
           assert.equal(out.kind, "yield");
-          assert.equal(next.jitCacheReference, before);
+          assert.equal(next.jit!.cacheReference, before);
           assert.equal(jit.stats.handlerEntries, hits);
           assert.equal(vsoc.currentExecContext!.readLocalValue(0), 0);
           out = vsoc.resume();
         }
         assert.deepEqual(out, { kind: "returned", values: [42] });
         if (!local && route !== "import") assert.equal(calls, n);
-        assert.equal(next.jitCacheReference, n === 1 ? 72 : 0);
+        assert.equal(next.jit!.cacheReference, n === 1 ? 72 : 0);
         assert.equal(jit.stats.handlerEntries, hits + (n >= 2 ? 1 : 0));
       }
       sys.destroy();
@@ -1075,7 +1082,7 @@ test("TEST-INTP-106: only block-final end with a successor can chain", () => {
     const loaded = sys.vsoc.load(wasm);
     assert.ok(loaded.ok);
     const mod = loaded.value;
-    const entry = (i: number) => mod.blocks[mod.functions[i]!.entryBlockIndex]!;
+    const entry = (i: number) => traceSource(mod, mod.functions[i]!, mod.functions[i]!.entryBlockIndex);
     const plan = planBasicBlockTrace(mod, entry(0), enableRpn);
     assert.ok(plan);
     assert.deepEqual(plan.exits, { primary: { kind: "head", blockIndex: entry(0).nextBlockIndex } });
@@ -1123,10 +1130,10 @@ test("TEST-INTP-107: non-loop basic blocks chain 2-exit if/else and br_if traces
   const mod = loaded.value;
   const thenBlock = mod.blocks[1]!;
   const join = mod.blocks[3]!;
-  assert.equal(thenBlock.nextBlockIndex, join.blockIndex);
-  const plan = planBasicBlockTrace(mod, thenBlock, true);
+  assert.equal(thenBlock.nextBlockIndex, mod.blocks.indexOf(join));
+  const plan = planBasicBlockTrace(mod, sourceFor(mod, thenBlock), true);
   assert.ok(plan);
-  assert.deepEqual(plan.exits, { primary: { kind: "head", blockIndex: join.blockIndex } });
+  assert.deepEqual(plan.exits, { primary: { kind: "head", blockIndex: mod.blocks.indexOf(join) } });
   for (const x of [1, 10, 2, 12, 3, 20, 4, 30]) {
     const expected = { kind: "returned", values: [x + (x > 5 ? 100 : 20)] };
     assert.deepEqual(interp.vsoc.callExport("branch_fn", [x]), expected);
@@ -1135,7 +1142,7 @@ test("TEST-INTP-107: non-loop basic blocks chain 2-exit if/else and br_if traces
   const cache = jit.jit!.codeCache!;
   const common = jit.jit!.commonCode!;
   assert.equal(thenBlock.entryStackWords, 0);
-  assert.equal(cache.getEntryBySlot(thenBlock.jitCacheReference)?.frameDepth, 1);
+  assert.equal(cache.getEntryBySlot(thenBlock.jit!.cacheReference)?.frameDepth, 1);
   let hasTwoExitLink = false;
   cache.forEachResident((e) => {
     if (e.chainTargetSlot !== null && e.altChainTargetSlot !== null) {
@@ -1266,11 +1273,11 @@ test("TEST-INTP-83: a loop trace cannot supply the block end for a terminal br_t
     assert.ok(loaded.ok);
     const mod = loaded.value;
     const block = mod.blocks[mod.functions[0]!.entryBlockIndex]!;
-    assert.ok(block.endPc < block.loopEndPc);
-    const trace = compileLoopTrace(mod, block, 0, 64, 1, sys.jit!.commonCode!, { enableRpn });
+    assert.ok(sourceFor(mod, block).endPc < block.jit!.loopEndPc);
+    const trace = compileLoopTrace(mod, sourceFor(mod, block), 0, 64, 1, sys.jit!.commonCode!, { enableRpn });
     assert.ok(!trace.ok);
     assert.equal(trace.error, "unsupported_opcode");
-    const plan = planBasicBlockTrace(mod, block, enableRpn, true);
+    const plan = planBasicBlockTrace(mod, sourceFor(mod, block), enableRpn, true);
     assert.ok(plan);
     assert.ok(plan.exits.primary.kind === "opcode");
     assert.equal(plan.exits.primary.pc, block.headPc + offset);
@@ -1327,12 +1334,12 @@ test("TEST-JITC-79: JIT spills mixed-type args for terminal call/br_table (entry
   assert.ok(loaded.ok);
   const mod = loaded.value;
   const caller = mod.functions[1]!;
-  const plan = planBasicBlockTrace(mod, mod.blocks[caller.entryBlockIndex]!, true);
+  const plan = planBasicBlockTrace(mod, sourceFor(mod, mod.blocks[caller.entryBlockIndex]!), true);
   assert.ok(plan && plan.exits.primary.kind === "opcode");
   assert.equal("spillTypes" in plan, false);
   assert.deepEqual(plan.effect, { required: 0, delta: 6, peak: 6 });
   assert.equal(plan.spillWordCount, 6);
-  assert.equal(planBasicBlockTrace(mod, mod.blocks[mod.blocks[caller.entryBlockIndex]!.nextBlockIndex]!, true), null);
+  assert.equal(planBasicBlockTrace(mod, sourceFor(mod, mod.blocks[mod.blocks[caller.entryBlockIndex]!.nextBlockIndex]!), true), null);
   for (const x of [1, 2, 3, 4]) {
     const exp = interp.vsoc.callExport("spill_call", [x]);
     assert.deepEqual(interpRpn.vsoc.callExport("spill_call", [x]), exp);
@@ -2003,7 +2010,7 @@ test("TEST-JITC-74: plan high word offsets and execute padded locals within the 
     assert.ok(loaded.ok);
     const mod = loaded.value;
     assert.deepEqual([...mod.functions[0]!.annotationPool.slice(0, 2)], [index === 2 ? 0xb0 : 0xb1, 4]);
-    const plan = planBasicBlockTrace(mod, mod.blocks[0]!, false);
+    const plan = planBasicBlockTrace(mod, sourceFor(mod, mod.blocks[0]!), false);
     assert.ok(plan);
     assert.deepEqual(plan.effect, { required: 0, delta: 1, peak: 2 });
     assert.ok(plan.exits.primary.kind === "opcode");
@@ -2120,7 +2127,7 @@ test("TEST-JITC-78: a fused local add preserves the exit and needs no shared tem
     assert.equal(f.maxOperandWords, 2);
     // Planning uses only width annotations, even for a local access.
     Object.defineProperty(f, "localTypes", { get() { assert.fail("typed backend reached during planning"); } });
-    const plan = planBasicBlockTrace(mod, mod.blocks[f.entryBlockIndex]!, enableRpn);
+    const plan = planBasicBlockTrace(mod, sourceFor(mod, mod.blocks[f.entryBlockIndex]!), enableRpn);
     assert.ok(plan && plan.exits.primary.kind === "opcode");
     assert.equal(plan.exits.primary.pc, f.startPc + 7);
     assert.deepEqual(plan.effect, { required: 0, delta: 0, peak: enableRpn ? 0 : 2 });
@@ -2140,7 +2147,7 @@ function resourceCandidate(body: CodeBuilder, enableRpn: boolean, locals: number
   return {
     common: sys.jit!.commonCode!,
     compile: (operations: number, bytes = 1536, bankBytes = 2048, slot = 0) => compileBasicBlockTrace(
-      mod, mod.blocks[0]!, slot, operations, 1, sys.jit!.commonCode!,
+      mod, sourceFor(mod, mod.blocks[0]!), slot, operations, 1, sys.jit!.commonCode!,
       { enableRpn, maxBodyBytes: bytes, bankBytes, withInstrumentation: true }),
     destroy: () => sys.destroy(),
   };
@@ -2242,7 +2249,7 @@ test("TEST-JITR-148: admission matches the maximum emitted size over the configu
   for (const slotCount of [3, 33, 63, 66, 72]) {
     const common = new CommonCodeRegion({ slots: slotCount });
     const compile = (slot: number, bankBytes: number) =>
-      compileLoopTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { bankBytes });
+      compileLoopTrace(mod, sourceFor(mod, mod.blocks[0]!), slot, 64, 1, common, { bankBytes });
     const sizes = Array.from({ length: slotCount }, (_, slot) => {
       const trace = compile(slot, 2048);
       assert.ok(trace.ok);
@@ -2272,7 +2279,7 @@ test("TEST-JITR-148: both exits and both nested length prefixes grow at the boun
   const common = sys.jit.commonCode;
   const mod = loaded.value;
   const compile = (slot: number, bankBytes: number) =>
-    compileBasicBlockTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { enableRpn: false, bankBytes });
+    compileBasicBlockTrace(mod, sourceFor(mod, mod.blocks[0]!), slot, 64, 1, common, { enableRpn: false, bankBytes });
   const low = compile(0, 2048);
   const high = compile(71, 2048);
   assert.ok(low.ok && high.ok);
@@ -2303,7 +2310,7 @@ test("TEST-JITR-149: rejection survives rotation and either call order, eviction
       const loaded = sys.vsoc.load(wasm);
       assert.ok(loaded.ok && sys.jit?.codeCache);
       const { stats, codeCache } = sys.jit;
-      const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+      const loops = loaded.value.blocks.filter(b => b.jit!.loopEndPc !== 0);
       const run = () => {
         for (const name of order) {
           assert.deepEqual(sys.vsoc.callExport(name, [5]), { kind: "returned", values: [15] });
@@ -2313,12 +2320,12 @@ test("TEST-JITR-149: rejection survives rotation and either call order, eviction
       assert.equal(stats.compilations, fits ? 2 : 0);
       assert.equal(codeCache.stats.rotations, fits ? 1 : 0);
       for (let i = 0; i < 3; i++) codeCache.rotateAndEvictOldest();
-      assert.deepEqual(loops.map(b => b.jitCacheReference), Array(2).fill(fits ? 3 * entries + 1 : JIT_REF_UNOBSERVED));
+      assert.deepEqual(loops.map(b => b.jit!.cacheReference), Array(2).fill(fits ? 3 * entries + 1 : JIT_REF_UNOBSERVED));
       run();
       assert.equal(stats.compilations, fits ? 4 : 0);
       assert.equal(stats.compileFailures, fits ? 0 : 2);
       sys.jit.flush();
-      assert.deepEqual(loops.map(b => b.jitCacheReference), [JIT_REF_UNOBSERVED, JIT_REF_UNOBSERVED]);
+      assert.deepEqual(loops.map(b => b.jit!.cacheReference), [JIT_REF_UNOBSERVED, JIT_REF_UNOBSERVED]);
       run();
       assert.equal(stats.compilations, fits ? 4 : 0);
       assert.equal(stats.compileFailures, fits ? 0 : 2);
@@ -2438,10 +2445,10 @@ test("TEST-JITR-145: slot and countdown ranges exactly fill a byte", () => {
     const loaded = sys.vsoc.load(buildSumLoopWasm());
     assert.ok(loaded.ok && sys.jit);
     const loop = loaded.value.blocks[0]!;
-    assert.equal(loop.jitCacheReference, 253);
+    assert.equal(loop.jit!.cacheReference, 253);
     for (let i = 1; i <= threshold; i++) {
       assert.deepEqual(sys.vsoc.callExport("sum", [1]), { kind: "returned", values: [1] });
-      assert.equal(loop.jitCacheReference, i === threshold ? 0 : 253 - i);
+      assert.equal(loop.jit!.cacheReference, i === threshold ? 0 : 253 - i);
     }
     assert.equal(sys.jit.stats.compilations, 1);
     sys.destroy();
@@ -2449,9 +2456,9 @@ test("TEST-JITR-145: slot and countdown ranges exactly fill a byte", () => {
     assert.equal(wide.jit?.jitUnobserved, 65534);
     const m = wide.vsoc.load(buildSumLoopWasm());
     assert.ok(m.ok);
-    assert.equal(m.value.blocks[0]!.jitCacheReference, 254);
+    assert.equal(m.value.blocks[0]!.jit!.cacheReference, 254);
     wide.vsoc.callExport("sum", [1]);
-    assert.equal(m.value.blocks[0]!.jitCacheReference, 253);
+    assert.equal(m.value.blocks[0]!.jit!.cacheReference, 253);
     wide.destroy();
     for (const jitHotThreshold of [0, 1.5]) {
       assert.throws(() => createSystem({ mode: "jit", config: { ...config, jitHotThreshold } }), /hot threshold/);
@@ -2469,18 +2476,18 @@ test("TEST-JITR-06 / TEST-JITR-146: adjacent heads at PC 5 and 7 have independen
   assert.ok(loaded.ok && sys.jit?.codeCache);
   const [a, b] = loaded.value.blocks;
   assert.deepEqual([a!.headPc, b!.headPc], [5, 7]);
-  assert.equal(a!.jitCacheReference, JIT_REF_UNOBSERVED);
-  assert.equal(b!.jitCacheReference, 73);
+  assert.equal(a!.jit!.cacheReference, JIT_REF_UNOBSERVED);
+  assert.equal(b!.jit!.cacheReference, 73);
   const run = () => assert.deepEqual(sys.vsoc.callExport("run", []), { kind: "returned", values: [] });
   run();
-  assert.equal(b!.jitCacheReference, 72);
+  assert.equal(b!.jit!.cacheReference, 72);
   for (let i = 0; i < 3; i++) sys.jit.codeCache.rotateAndEvictOldest();
-  assert.equal(b!.jitCacheReference, 72);
+  assert.equal(b!.jit!.cacheReference, 72);
   run();
-  assert.equal(b!.jitCacheReference, 0);
+  assert.equal(b!.jit!.cacheReference, 0);
   for (let i = 0; i < 3; i++) sys.jit.codeCache.rotateAndEvictOldest();
-  assert.equal(b!.jitCacheReference, 73);
-  assert.equal(a!.jitCacheReference, JIT_REF_UNOBSERVED);
+  assert.equal(b!.jit!.cacheReference, 73);
+  assert.equal(a!.jit!.cacheReference, JIT_REF_UNOBSERVED);
   sys.destroy();
 });
 
@@ -2489,10 +2496,10 @@ test("TEST-JITR-147 / TEST-JITR-14: synchronous promotion follows execution orde
     const sys = createSystem({ mode: "jit", config: { jitHotThreshold: 1, jitMaxBodyBytes } });
     const loaded = sys.vsoc.load(buildTwoLoopsWasm());
     assert.ok(loaded.ok && sys.jit);
-    const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+    const loops = loaded.value.blocks.filter(b => b.jit!.loopEndPc !== 0);
     const run = () => assert.deepEqual(sys.vsoc.callExport("two_loops", [5, 4]), { kind: "returned", values: [55] });
     run();
-    assert.deepEqual(loops.map(b => b.jitCacheReference), jitMaxBodyBytes === 1 ? [254, 254] : [0, 1]);
+    assert.deepEqual(loops.map(b => b.jit!.cacheReference), jitMaxBodyBytes === 1 ? [254, 254] : [0, 1]);
     run();
     assert.equal(sys.jit.stats.compilations, jitMaxBodyBytes === 1 ? 0 : 2);
     assert.equal(sys.jit.stats.compileFailures, jitMaxBodyBytes === 1 ? 2 : 0);
@@ -2511,14 +2518,14 @@ test("TEST-JITR-71: failure in one function leaves its neighbor eligible", () =>
     }),
   }));
   assert.ok(loaded.ok && sys.jit);
-  const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
-  assert.deepEqual(loops.map(b => b.jitCacheReference), [72, 72]);
+  const loops = loaded.value.blocks.filter(b => b.jit!.loopEndPc !== 0);
+  assert.deepEqual(loops.map(b => b.jit!.cacheReference), [72, 72]);
   const run = (name: string) => assert.deepEqual(sys.vsoc.callExport(name, []), { kind: "returned", values: [] });
   run("f0");
-  assert.deepEqual(loops.map(b => b.jitCacheReference), [254, 72]);
+  assert.deepEqual(loops.map(b => b.jit!.cacheReference), [254, 72]);
   run("f1");
   run("f0");
-  assert.deepEqual(loops.map(b => b.jitCacheReference), [254, 0]);
+  assert.deepEqual(loops.map(b => b.jit!.cacheReference), [254, 0]);
   assert.equal(sys.jit.stats.compileFailures, 1);
   assert.equal(sys.jit.stats.compilations, 1);
   sys.destroy();
@@ -2532,7 +2539,7 @@ test("TEST-JITR-05: idle cannot reset or advance the countdown", () => {
   for (let i = 0; i < 2; i++) {
     sys.coos.triggerIdle();
     assert.equal(sys.jit.stats.compilations, 0);
-    assert.equal(loaded.value.blocks[0]!.jitCacheReference, 72);
+    assert.equal(loaded.value.blocks[0]!.jit!.cacheReference, 72);
   }
   assert.deepEqual(sys.vsoc.callExport("sum", [1]), { kind: "returned", values: [1] });
   assert.equal(sys.jit.stats.compilations, 1);
@@ -2578,18 +2585,18 @@ test("TEST-JITC-84: Loader spans cover zero-cost operations and rejected candida
     assert.ok(loaded.ok);
     const mod = loaded.value;
     const block = mod.blocks[0]!;
-    const input = loaderIntervals(mod, block);
+    const input = loaderIntervals(mod, sourceFor(mod, block));
     assert.ok(input.prefix.code >= 72n);
     assert.equal(input.loop, undefined);
-    const work = jitWork(sys.config, mod, block).compile;
+    const work = jitWork(sys.config, mod, sourceFor(mod, block)).compile;
     assert.equal(work.code, 3n * input.prefix.code);
     assert.equal(work.annotations, 3n * input.prefix.annotations);
     assert.equal(work.operations, 64n);
     assert.equal(work.relocations, 0n);
-    assert.equal(jitWork(sys.config, mod, block, true).compile.code, 4n * input.prefix.code);
-    const small = jitWork({ ...sys.config, maxTraceInstructions: 1 }, mod, block);
+    assert.equal(jitWork(sys.config, mod, sourceFor(mod, block), true).compile.code, 4n * input.prefix.code);
+    const small = jitWork({ ...sys.config, maxTraceInstructions: 1 }, mod, sourceFor(mod, block));
     assert.equal(small.compile.code, work.code);
-    const rejected = compileBasicBlockTrace(mod, block, 0, 64, 1, sys.jit!.commonCode!,
+    const rejected = compileBasicBlockTrace(mod, sourceFor(mod, block), 0, 64, 1, sys.jit!.commonCode!,
       { enableRpn, maxBodyBytes: 1 });
     assert.deepEqual(rejected, { ok: false, error: "body_too_large" });
     sys.destroy();
@@ -2601,11 +2608,11 @@ test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and pa
   const loaded = sys.vsoc.load(buildSumLoopWasm());
   assert.ok(loaded.ok);
   const mod = loaded.value;
-  const block = mod.blocks.find(b => b.loopEndPc > 0)!;
-  const input = loaderIntervals(mod, block);
-  assert.equal(input.loop?.code, BigInt(block.loopEndPc + 1 - block.headPc));
-  assert.equal(input.loop?.annotations, BigInt(block.loopExitRel - block.entryRel));
-  const work = jitWork(sys.config, mod, block, true);
+  const block = mod.blocks.find(b => b.jit!.loopEndPc > 0)!;
+  const input = loaderIntervals(mod, sourceFor(mod, block));
+  assert.equal(input.loop?.code, BigInt(block.jit!.loopEndPc + 1 - block.headPc));
+  assert.equal(input.loop?.annotations, BigInt(block.jit!.loopExitRel - block.entryRel));
+  const work = jitWork(sys.config, mod, sourceFor(mod, block), true);
   assert.equal(work.compile.code, 3n * input.loop!.code + 4n * input.prefix.code);
   assert.equal(work.compile.annotations, 3n * input.loop!.annotations + 4n * input.prefix.annotations);
   assert.equal(work.cache.linkAttempts, 144n);
@@ -2614,10 +2621,10 @@ test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and pa
   assert.equal(work.cache.insertionMoves, 23n);
   assert.equal(work.cache.mergeComparisons, 144n);
   assert.equal(work.run.segments, 135n);
-  assert.equal(jitWork(sys.config, mod, block, false, 63).run.segments, 72n);
-  assert.throws(() => jitWork(sys.config, mod, block, false, 64));
+  assert.equal(jitWork(sys.config, mod, sourceFor(mod, block), false, 63).run.segments, 72n);
+  assert.throws(() => jitWork(sys.config, mod, sourceFor(mod, block), false, 64));
   const single = jitWork({ ...sys.config, jitBankEntryCapacity: 1,
-    jitMaxInboundChainsPerBank: 0, loopBackedgeYieldThreshold: 1 }, mod, block);
+    jitMaxInboundChainsPerBank: 0, loopBackedgeYieldThreshold: 1 }, mod, sourceFor(mod, block));
   assert.equal(single.cache.insertionMoves, 0n);
   assert.equal(single.cache.removalProbes, 0n);
   assert.equal(single.run.segments, 3n);
@@ -2645,11 +2652,12 @@ test("TEST-JITR-152: Minimal accepts the sum loop and refuses oversized metadata
     types: [{ params: [], results: [] }],
     functions: Array.from({ length: 65 }, () => ({ typeIndex: 0, locals: [], body: new CodeBuilder().bytes })),
   });
+  assert.ok(loadWasmModule(large, new BumpArena(4096)).ok);
   const previous = new BumpArena(6144);
-  assert.ok(loadWasmModule(large, previous).ok);
+  assert.ok(loadWasmModule(large, previous, { jitUnobserved: JIT_REF_UNOBSERVED }).ok);
   assert.ok(previous.used > 4096);
   const minimal = new BumpArena(4096);
-  assert.equal(loadWasmModule(large, minimal).ok, false);
+  assert.equal(loadWasmModule(large, minimal, { jitUnobserved: JIT_REF_UNOBSERVED }).ok, false);
   assert.equal(minimal.used, 0);
   for (const enableRpn of [true, false]) {
     const sys = createSystem({ configPath: MINIMAL_CONFIG_PATH, enableRpn });
@@ -2687,11 +2695,11 @@ test("TEST-JITR-154: PC Max dispatches the last slot and its four-byte packed re
   assert.ok(loaded.ok && sys.jit?.commonCode);
   const common = sys.jit.commonCode;
   assert.equal(common.traceTable.length, 12289);
-  assert.equal(loaded.value.blocks[0]!.jitCacheReference, 12289);
+  assert.equal(loaded.value.blocks[0]!.jit!.cacheReference, 12289);
   assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
   assert.equal(sys.jit.stats.compilations, 1);
   sys.jit.flush();
-  assert.equal(loaded.value.blocks[0]!.jitCacheReference, 65534);
+  assert.equal(loaded.value.blocks[0]!.jit!.cacheReference, 65534);
   const m = sys.vsoc.load(emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32] }],
     functions: [{ typeIndex: 0, locals: [], exportName: "run",
@@ -2701,7 +2709,7 @@ test("TEST-JITR-154: PC Max dispatches the last slot and its four-byte packed re
   const region = sys.jit.commonCode;
   const last = region.exitSlot - 1;
   const compile = (slot: number, bankBytes: number) => compileBasicBlockTrace(
-    m.value, m.value.blocks[0]!, slot, 1024, 1, region, { enableRpn: false, maxBodyBytes: 65536, bankBytes });
+    m.value, sourceFor(m.value, m.value.blocks[0]!), slot, 1024, 1, region, { enableRpn: false, maxBodyBytes: 65536, bankBytes });
   const trace = compile(last, 2048);
   assert.ok(trace.ok);
   const bytes = trace.value.placementBytes;
@@ -2749,8 +2757,8 @@ test("TEST-JITR-154: PC Max retains 1024 emitted operations and depth 256", asyn
   }));
   assert.ok(loaded.ok && sys.jit?.commonCode);
   const m = loaded.value;
-  assert.ok(m.blocks.some(b => b.entryFrameDepth === 256 && b.entryStackWords === 0));
-  const compile = (limit: number) => compileBasicBlockTrace(m, m.blocks[0]!, 0, limit, 1,
+  assert.ok(m.blocks.some(b => b.jit!.entryFrameDepth === 256 && b.entryStackWords === 0));
+  const compile = (limit: number) => compileBasicBlockTrace(m, sourceFor(m, m.blocks[0]!), 0, limit, 1,
     sys.jit!.commonCode!, { enableRpn: false, maxBodyBytes: sys.config.jitMaxBodyBytes!, bankBytes: sys.config.jitBankSize! });
   const trace = compile(1024);
   assert.ok(trace.ok);
@@ -2825,7 +2833,7 @@ test("TEST-JITR-157: both surviving tables attain the shrinking-prefix bound", a
       Object.defineProperty(bank, "inbound", { value: table });
     }
     cache.rotateAndEvictOldest();
-    const { cache: work } = jitWork(cfg, loaded.value, loaded.value.blocks[0]!);
+    const { cache: work } = jitWork(cfg, loaded.value, sourceFor(loaded.value, loaded.value.blocks[0]!));
     assert.equal(swaps, 2 * m);
     assert.equal(work.outgoing, BigInt(swaps));
     assert.equal(reads - swaps, expected);

@@ -258,7 +258,7 @@ test("VsocRuntime recover resets trapped state and destroy flushes JIT and shuts
   assert.equal(sys.coos.state, "shutdown");
   assert.equal(sys.vsoc.currentExecContext, null);
   for (const block of mod.blocks) {
-    assert.equal(block.jitCacheReference, JIT_REF_UNOBSERVED);
+    assert.equal(block.jit!.cacheReference, JIT_REF_UNOBSERVED);
   }
 });
 

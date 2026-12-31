@@ -3,8 +3,8 @@ import type { SystemConfig } from "../tier1_core/config.ts";
 import { FUNCTION_INDEX_NONE, type TaskId } from "../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE } from "./plugin.ts";
 import type { VmmioSpace } from "./vmmio.ts";
-import { resolveBlockAndRelForPc } from "./wasm/annotation_codec.ts";
-import { forEachElement, type BasicBlock, type FunctionBody, type WasmModuleView } from "./wasm/module.ts";
+import { blockEndPc, resolveBlockAndRelForPc } from "./wasm/annotation_codec.ts";
+import { forEachElement, type ModuleBlock, type FunctionBody, type WasmModuleView } from "./wasm/module.ts";
 
 /**
  * Shared execution_context aligned with docs/components/tier2_runtime/interpreter.md
@@ -131,10 +131,17 @@ export function activeLeaf(ctx: ExecutionContext): ExecutionContext {
 export class ExecutionContext {
   // High-frequency logical fields matching {ExecutionContext_Layout}
   current_local_base = 0;
-  current_block: BasicBlock | null = null;
+  current_block_index = BLOCK_INDEX_NONE;
+  get current_block(): ModuleBlock | null {
+    return this.current_module_blocks[this.current_block_index] ?? null;
+  }
+
+  get currentBlockEnd(): number {
+    return blockEndPc(this.current_module_blocks, this.current_block_index, this.currentFuncBody.endPc);
+  }
   current_operand_stack_base = 0;
   readonly current_module_functions: readonly FunctionBody[];
-  readonly current_module_blocks: readonly BasicBlock[];
+  readonly current_module_blocks: readonly ModuleBlock[];
   linear_memory_host_base = 0;
   // TEST-INTP-100: a callback can grow this backing while the frame is suspended.
   get linear_memory_size(): number { return this.memory.byteLength; }
@@ -439,11 +446,12 @@ export class ExecutionContext {
    */
   syncToBlock(blockIndex: number, pc: number, rel?: number): void {
     const block = this.current_module_blocks[blockIndex];
-    assert.ok(block && block.funcIndex === this.func_index);
-    assert.ok(block.headPc <= pc && pc < block.endPc);
+    const body = this.currentFuncBody;
+    assert.ok(block && body.startPc <= block.headPc && block.headPc < body.endPc);
+    assert.ok(block.headPc <= pc && pc < blockEndPc(this.current_module_blocks, blockIndex, body.endPc));
     // Only an entry can omit the offset. A pending opcode keeps its own rel.
     if (rel === undefined) assert.equal(pc, block.headPc);
-    this.current_block = block;
+    this.current_block_index = blockIndex;
     this.ip = pc;
     this.rel = rel ?? block.entryRel;
   }
@@ -468,7 +476,7 @@ export class ExecutionContext {
     );
     if (!found) return false;
     this.ip = pc;
-    this.current_block = this.current_module_blocks[found.blockIdx]!;
+    this.current_block_index = found.blockIdx;
     this.rel = found.rel;
     return true;
   }

@@ -12,7 +12,6 @@ import {
   TRAP_UNREACHABLE,
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
-import { JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_HANDLED } from "../src/tier2_runtime/virq.ts";
 import { WASM_PAGE_SIZE } from "../src/tier2_runtime/vmmio.ts";
 import { encodeFunctionAnnotations, slotLayout, stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
@@ -205,7 +204,7 @@ test("TEST-INTP-106: consecutive ends advance only PC and an empty function has 
     const loop = ctx.current_block!;
     for (const offset of [4, 5, 6]) {
       assert.deepEqual([ctx.ip - start, ctx.rel], [offset, 2]);
-      assert.equal(ctx.current_block!.blockIndex, offset === 6 ? loop.nextBlockIndex : loop.blockIndex);
+      assert.equal(ctx.current_block_index, offset === 6 ? loop.nextBlockIndex : loaded.value.blocks.indexOf(loop));
       if (offset < 6) assert.equal(v.stepInstruction(), null);
     }
     assert.deepEqual(v.stepInstruction(), { kind: "returned", values: [] });
@@ -262,7 +261,7 @@ test("TEST-INTP-104: rel counts consumed bytes within a block and rewinds on a t
     step(0, 0);
     const loop = ctx.current_block!;
     assert.equal(loop.entryRel, entry);
-    assert.throws(() => ctx.syncToBlock(loop.blockIndex, head + 2), assert.AssertionError);
+    assert.throws(() => ctx.syncToBlock(ctx.current_block_index, head + 2), assert.AssertionError);
     for (const taken of [true, false]) {
       step(2, 1); // loop
       assert.equal(ctx.current_block, loop);
@@ -284,10 +283,10 @@ test("TEST-INTP-27: Loader checks physical successors after annotation remapping
   for (const opcode of [OP.CALL, OP.CALL_INDIRECT, OP.IF, OP.BR_IF]) {
     const op = { pc: 0, width: 3, opcode, imm0: 0x1234, imm1: 0, immBig: 0n,
       branchEdge: { targetBlockIndex: 1, resultWords: 0, isFuncReturn: false }, tableEdges: null };
-    const source = { headPc: 0, endPc: 3, nextBlockIndex: 1, entryRel: 0, loopEndPc: 0, loopExitRel: 0 };
+    const source = { headPc: 0, nextBlockIndex: 1, entryRel: 0 };
     const encode = (headPc: number, entryRel: number) => encodeFunctionAnnotations(
       [op, { ...op, opcode: OP.END, pc: 3, width: 1 }], 4, [], new Uint16Array(),
-      [{ ...source }, { ...source, headPc, endPc: 4, entryRel }], 0, 8, false, 32, slotLayout(0, 0, 0, 65535, 65535));
+      [{ ...source }, { ...source, headPc, entryRel }], 0, 8, false, 32, slotLayout(0, 0, 0, 65535, 65535));
     const { pool } = encode(3, 1);
     if (opcode === OP.CALL || opcode === OP.CALL_INDIRECT) assert.deepEqual([...pool], [0x34, 0x12]);
     assert.throws(() => encode(4, 1), /Invalid physical successor/);
@@ -326,7 +325,7 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
       [indirect ? 1 : 0]);
     const mod = loaded.value;
     assert.deepEqual(stepAnnotationCursor(mod.bytes, mod.codeSectionOffset, caller.annotationPool,
-      callPc, ctx.rel, enableRpn, ctx.current_block!.endPc, loaded.value.slots),
+      callPc, ctx.rel, enableRpn, ctx.currentBlockEnd, loaded.value.slots),
       { nextIp: caller.startPc + returnOffset, nextRel: returnRel, isRpn: false });
     assert.equal(ctx.current_module_blocks[nextIndex]!.entryRel, returnRel);
     assert.equal(vsoc.stepInstruction(), null);
@@ -339,7 +338,7 @@ test("TEST-INTP-27: direct and indirect returns restore the cursor from the call
     assert.equal(frameReturnBlockIndex(frame), nextIndex);
     const returnBlock = ctx.current_module_blocks[nextIndex];
     assert.ok(returnBlock);
-    assert.equal(returnBlock.funcIndex, caller.funcIndex);
+    assert.ok(caller.startPc <= returnBlock.headPc && returnBlock.headPc < caller.endPc);
     assert.equal(returnBlock.headPc, caller.startPc + returnOffset);
     assert.equal(returnBlock.entryStackWords, 2);
     assert.equal(returnBlock.entryRel, returnRel);
@@ -511,11 +510,10 @@ test("TEST-INTP-108: straight-line execution never polls the block or function e
     })).ok);
     assert.equal(v.prepareExport("run"), null);
     const ctx = v.currentExecContext!;
-    const block = ctx.current_block!;
     const fn = ctx.currentFuncBody;
-    const blockEnd = block.endPc, functionEnd = fn.endPc;
+    const blockEnd = ctx.currentBlockEnd, functionEnd = fn.endPc;
     let blocks = 0, functions = 0;
-    Object.defineProperty(block, "endPc", { get: () => { blocks++; return blockEnd; } });
+    Object.defineProperty(ctx, "currentBlockEnd", { get: () => { blocks++; return blockEnd; } });
     Object.defineProperty(fn, "endPc", { get: () => { functions++; return functionEnd; } });
     assert.deepEqual(v.resume(), { kind: "returned", values: [] });
     assert.equal(blocks, 0);
@@ -748,7 +746,7 @@ test("Single function-entry capacity checks trap before side effects", () => {
   assert.deepEqual(locSys.vsoc.currentMemory!.loadU32(0, undefined), { ok: true, value: 0 });
 });
 
-test("BasicBlock.jitCacheReference transitions 0xfe -> 73 (attach) -> slot -> 73 on eviction", () => {
+test("JIT extension is absent without JIT, otherwise transitions 73 (attach) -> slot -> 73 on eviction", () => {
   const wasm = emitWasmModule({
     types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
     functions: [
@@ -768,13 +766,13 @@ test("BasicBlock.jitCacheReference transitions 0xfe -> 73 (attach) -> slot -> 73
     ],
   });
 
-  // Without JIT plugin, Loader leaves jitCacheReference as 0xfe (UNOBSERVED)
+  // Interpreter-only blocks have no JIT extension.
   const interpSys = createSystem({ mode: "interpreter" });
   const interpLoaded = interpSys.vsoc.load(wasm);
   assert.ok(interpLoaded.ok);
   assert.equal(
-    interpLoaded.value.blocks[interpLoaded.value.functions[0]!.entryBlockIndex]!.jitCacheReference,
-    JIT_REF_UNOBSERVED,
+    interpLoaded.value.blocks[interpLoaded.value.functions[0]!.entryBlockIndex]!.jit,
+    undefined,
   );
 
   // With JIT plugin attached, attachModule sets the countdown to 72 + 2 - 1
@@ -782,18 +780,18 @@ test("BasicBlock.jitCacheReference transitions 0xfe -> 73 (attach) -> slot -> 73
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
   const entryBlock = loaded.value.blocks[loaded.value.functions[0]!.entryBlockIndex]!;
-  assert.equal(entryBlock.jitCacheReference, 73);
+  assert.equal(entryBlock.jit!.cacheReference, 73);
 
   // First call compiles to resident slot < 0xfe
   assert.deepEqual(sys.vsoc.callExport("sum", [3]), { kind: "returned", values: [6] });
-  assert.ok(entryBlock.jitCacheReference < 72);
+  assert.ok(entryBlock.jit!.cacheReference < 72);
 
   // Rotating 3 times evicts the bank holding our trace and restores its initial countdown
   const cache = sys.jit!.codeCache!;
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
-  assert.equal(entryBlock.jitCacheReference, 73);
+  assert.equal(entryBlock.jit!.cacheReference, 73);
 });
 
 test("Four named modules reuse one runtime stack set", () => {

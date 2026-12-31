@@ -6,7 +6,7 @@
 
 参照実装は [module.ts](experiments/tssim/src/tier2_runtime/wasm/module.ts) と [vsoc.ts](experiments/tssim/src/tier2_runtime/vsoc.ts) である。
 
-ROM上WASM32バイナリのゼロコピー索引化（`ModuleView`）、V1〜V6軽量検証、バンプアロケータのトランザクショナルロールバック、ハッシュ＋`RadixBinaryTreeView`（`fireball::radix_binary_tree_view`）によるインポート解決およびシンボル検索、ファイル内データ位置からのデコード値逆引きを検証する。
+ROM上WASM32バイナリのゼロコピー索引化（`ModuleView`）、V1〜V6軽量検証、バンプアロケータのトランザクショナルロールバック、ROM 名の直接比較によるインポート解決およびシンボル検索、ファイル内データ位置からのデコード値逆引きを検証する。
 Element/Data初期化定義を個別配列へ展開せず、パース時検証と起動時適用をcallbackによる2段階ストリーム処理で行うことも検証対象とする。
 各セクションの定義登録をパースイベントコールバック経由で行い、パーサ本体が保持用配列を直接管理しないことも検証対象とする。
 TS は識別子のバイト位置と長さを保持し、名前の照合時に入力バイナリを参照する。
@@ -34,7 +34,7 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | TEST-LOAD-10 | セクション内容をRAMへコピーしない | 正常なバイナリ | パース後、`section_view`の実装を確認 | 開始オフセットとサイズのみを保持し、内容の複製を持たない | 「Zero-Copy Indexing」, `ZeroCopyIndexing` |
 | TEST-LOAD-11 | エクスポート名はROM参照 | エクスポート名を持つバイナリ | `exports_dict`の要素を確認 | 文字列はROM上の`string_view`相当であり、RAMコピーがない | - |
 | TEST-LOAD-12 | 公開名と関数番号の対応 | 2 関数に対し別名を含む 3 件の export を定義する | 関数番号を固定し、export の宣言順だけを変えて各名前を検索する | 各名前が常に指定した関数番号に解決される | 「シンボル検索」 |
-| TEST-LOAD-13 | ハッシュ＋RadixBinaryTreeView シンボル検索 | エクスポートシンボル登録済み | `lookup_export(name)` | FNV-1a ハッシュと RadixBinaryTreeView による $O(1)+O(\log n)$ 索引探索後、ROM上の元文字列を照合して正しい`ExportEntry`を返す。未登録名は`None` | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
+| TEST-LOAD-13 | 公開名の二分探索 | 宣言順を変えた Export | `lookup_export(name)` | 配列の位置にかかわらず元の関数番号を返す | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
 | TEST-LOAD-14 | 関数アクセサの遅延デコード | 任意の関数 | `get_function(idx).get_code_stream()` | localsベクタ宣言をスキップした実行本体ストリームを返す | function_accessor |
 | TEST-LOAD-15 | グローバルアクセサ | 任意のグローバル変数宣言 | `get_global(idx).get_metadata()` | (valtype, mutable)を正しく返す | global_accessor |
 | TEST-LOAD-16 | Element/Data初期化のストリーム処理 | ElementまたはDataセグメントを持つ正常なバイナリ | パース後に起動時初期化を実行 | 別ランタイムの登録とテーブル指定を拒否する。start から提供元を経由した呼出しは重複する最後の定義を読み、失敗後は元の関数を呼べる。成功時は再エクスポート先まで同じ実体を共有する。借用テーブルのスロットを二重確保せず、個別セグメント配列を生成せず、各定義がcallback経由でテーブルまたはメモリへ適用される。`global.get`のオフセットは起動時のグローバル値で解決される | `runtime_loader.md`「Element/Data初期化の2段階ストリーム処理」、`GOTCHA-LOAD-02` |
@@ -45,7 +45,7 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-LOAD-20 | 未解決インポートは実行不可状態 | インポートを持つモジュールをprepare（依存先未登録） | 事前検査、ロード、登録結果を確認 | 未解決のまま実行対象として公開しない | - |
-| TEST-LOAD-21 | ハッシュ＋RadixBinaryTreeView インポート解決 | 依存モジュールが先に登録済み | `resolve_imports(module)` | ハッシュ＋RadixBinaryTreeView で $O(1)+O(\log n)$ に候補を絞り、元文字列と型の一致を確認して結合する。テーブルインポート時は宣言下限・上限互換性を確認し、実テーブル長で Element 境界を検査して提供元テーブルを共有する | resolve-imports |
+| TEST-LOAD-21 | インポート解決 | 依存モジュールが先に登録済み | `resolve_imports(module)` | 提供元の Export を二分探索し、公開名・種別と型の一致を確認して結合する。テーブルインポート時は宣言下限・上限互換性を確認し、実テーブル長で Element 境界を検査して提供元テーブルを共有する | resolve-imports |
 | TEST-LOAD-22 | シンボル未発見での解決失敗 | 依存モジュールに該当エクスポートがない | `resolve_imports` | リンクを拒否する（`{MultiModule_Support}`）。候補を公開せず、途中の結合を残さない | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
 | TEST-LOAD-23 | インポート/エクスポートの型シグネチャ不一致 | 型が異なる同名エクスポート | 同上 | パラメータ・結果の型と個数を照合して拒否する。候補を公開せず、途中の結合を残さない | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
 | TEST-LOAD-24 | モジュール登録数上限 | `FB_CONF_MAX_MODULES`（既定4）到達 | 同名の提供元を再度ロード | 登録上限で拒否し、既存の登録と実行入口を保つ | runtime_loader.md (Resource Constraints) |
@@ -60,27 +60,28 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | TEST-LOAD-32 | LEB128の5/10バイトガード | 6バイト以上のu32 LEB128、11バイト以上のu64 LEB128 | パース | 即座にパースエラー（無限ループしない） | [leb128.ts](experiments/tssim/src/tier2_runtime/wasm/leb128.ts) |
 | TEST-LOAD-33 | 到達可能な経路の最大値数と最大語数 | 上限ちょうどの関数と、呼出し元の生存値を残す関数 | `return`、`unreachable`、無条件分岐の後に命令を追加し、条件分岐、外側への分岐、ループ後方辺で合流点を変える | 到達不能区間では最大高と入口判定が変わらない。到達可能な経路の上限超過と到達不能区間の不正な分岐先は拒否する。合流後の結果は元の値幅を保つ | [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md)、`StackScan.entry_fits_iff` |
 
-### ファイル内データ位置 & シンボルハッシュ RadixBinaryTreeView 索引 ({META_BinarySearch})
+### ファイル位置と名前の検索 ({META_BinarySearch})
 <!-- traceability: {GOTCHA-LOAD-01} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-LOAD-40 | デコード済みエンティティの登録 | `prepare()`でWASMモジュールをロードする | 登録済みエンティティと種別を確認する | エンティティ登録が空でなく、`SECTION`、`FUNCTION`、`GLOBAL`を含む | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
-| TEST-LOAD-41 | RadixBinaryTreeView によるファイルオフセット検索 | デコード済みモジュール | `lookup_by_file_offset(offset)` を実行 | 基数表による $O(1)$ の区間絞り込みと有界二分探索 $O(\log n)$ により、指定オフセットを包含するデコード済みエンティティが正確に返却される | 「ファイル位置逆引き」, `lookup-by-file-offset` |
+| TEST-LOAD-41 | 開始位置の二分探索 | 入れ子の区間と隙間 | `lookup_by_file_offset(offset)` | 直前に開始した区間の終端以降では外側に遡らず該当なし | `lookup-by-file-offset` |
+| TEST-LOAD-73 | 逆引きと記述子容量 | ヘッダのみ、開始位置 8・12,288 の 2 セクション、空の公開名 | 全位置と容量境界を照合 | 空なら 64 B、2 件なら 88 B で受理する。残り 87 B では使用量を復元する。空の名前でも検索できる | [Loader.lean](experiments/lean4/Fireball/Loader.lean) の interval_cut、[runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
 | TEST-LOAD-42 | 関数バイトコード位置からの関数アクセサ逆引き | 関数コード内オフセット | `lookup_by_file_offset(code_offset)` | 該当する `FunctionAccessor`（関数インデックス・シグネチャ）が即座に特定・返却される | - |
 | TEST-LOAD-43 | データセグメント・グローバル位置の特定 | 定義グローバルと Data のあるモジュール | 初期化式とセグメントの先頭から終端まで各位置を検索 | 終端を除く各バイトで正しい種別と番号が返る。グローバル番号には import を含む | - |
 | TEST-LOAD-44 | 範囲外・未定義隙間オフセットの境界処理 | ヘッダ以前またはバイナリ終端超過オフセット | `lookup_by_file_offset(invalid_offset)` | エラー/未発見（`None` / `false`）を返しクラッシュしない | 不変条件 |
-| TEST-LOAD-45 | インポートテーブルのハッシュ＋RadixBinaryTreeView 検索 | インポートエントリ多数 | `find_import(module, field)` | ハッシュ値から RadixBinaryTreeView を $O(1)+O(\log n)$ で探索し、元のモジュール名・フィールド名を照合して解決される | 「インポートテーブル検索」 |
-| TEST-LOAD-46 | シンボルハッシュ衝突時の安全な文字列一致検証 | 同一ハッシュ値を持つ異なるシンボル名 | `lookup_export(name)` | 同じハッシュの候補を順に照合し、完全一致する名前だけを返す。未登録の衝突名は不在となる | 「シンボル検索」 |
-| TEST-LOAD-47 | 未定義シンボルの高速不存在判定 | 未エクスポートのシンボル名 | `lookup_export(non_existent)` | ハッシュ索引の $O(1)$ の区間絞り込みと有界探索 $O(\log n)$ の後、候補がなければ `None` を返す。候補がある場合のみ元文字列を照合する | - |
+| TEST-LOAD-45 | Import 宣言順 | 同じ名前の対、区切り位置が異なる対 | `find_import(module, field)` | 両成分が一致する最初の宣言だけを返す | 「名前の比較」 |
+| TEST-LOAD-46 | 公開名の一意性 | 同長の異なる名前、離れて宣言した同名の関数 | ロードして検索 | 異なる名前を区別する。重複はロードを拒否して使用量を復元する | `GOTCHA-LOAD-01` |
+| TEST-LOAD-47 | 不一致 | 未登録名または異なる種別 | Export を二分探索 | 該当なし | 「名前の比較」 |
 | TEST-LOAD-48 | BasicBlock番号と遷移先PCの一致 | 10,000件以上のBasicBlockを持つパース済みWASMモジュール | tssimで注釈済みの遷移先indexから`module.blocks`を参照し、Native ModuleExecutionViewに検索用行・radix表がないことをABIとNative dispatch経路で確認する | 取得したブロックの`blockIndex`は指定したindexに、`headPc`は遷移先PCに一致する。Native ModuleExecutionViewへPC→block検索表を転送せず、実行中のblock indexと注釈済み遷移先で進む。WASM PCのCode section payload相対仕様とJIT PC cache keyは維持する | `{Loader_BasicBlockIndex}` |
 | TEST-LOAD-51 | 到達不能な外側フレームの型ポリモーフィズム分離 | `unreachable` の後に値を要求するネストブロック | `parse(module)` | 外側フレームのunreachable状態を内側ブロックへ漏らさず、operand stack underflowとして拒否する | `runtime_loader.md` operand stack validation |
 | TEST-LOAD-52 | Custom section 名のセクション境界 | 名前長がCustom sectionの残りバイト数を超える | `parse(module)` | 次セクションのバイトを名前として読まず、section bounds違反で拒否する | `runtime_loader.md` custom section bounds |
 | TEST-LOAD-53 | LEB128幅とsection件数の事前検証 | 幅超過LEB128、短いsection内の巨大な型件数 | `parse(module)` | LEB128を最大幅・現在のsection終端で停止し、設定容量を構成する前に不正件数を拒否する | `runtime_loader.md`（LEB128・section bounds検証） |
-| TEST-LOAD-54 | ROM-backed 名称範囲とハッシュ衝突解決 | 異なる名前 `ufbwjn` / `rsksbm`（同一FNV-1a 32-bit値）を持つエクスポート | `lookup_export(name)` と各エントリのROM範囲を確認 | 名前の実体をエントリへ保存せず、各ハッシュ候補をROM上の完全一致で識別する | `GOTCHA-LOAD-01` |
+| TEST-LOAD-54 | ROM 上の名前範囲 | ゼロを含む名前、合成済み文字と結合文字列 | 各範囲と検索結果を照合 | 名前を複製せず、バイト長、同長なら符号なしバイト順に並ぶ | `GOTCHA-LOAD-01` |
 | TEST-LOAD-55 | 実行時作成が使うパーサーのWASMページ上限 | 初期メモリが `FB_CONF_MAX_WASM_PAGES + 1` ページ | `wasm_reader.parse(module)` | 設定上限を超える初期メモリを拒否する | `runtime_loader.md` (Resource Constraints) |
 | TEST-LOAD-56 | メモリ命令の整列指定上限 | `i32.load`の整列指定がアクセス幅を超える | `parse(module)` | 4バイト指定を許可し、8バイト指定を拒否する | [WebAssembly Core・memarg検証](https://webassembly.github.io/spec/core/valid/instructions.html#valid-memarg) |
-| TEST-LOAD-57 | Runtime API命令を含むtrace範囲 | `i32.const`の後ろに`i32.popcnt`を置く関数 | パース後に関数先頭PCの`BasicBlock`をRadix検索し、関数コードと範囲を比較する | `byte_span`が`i32.const`と末尾の`i32.popcnt`を含み、終端`end`を含まない。ブロックのInterpreter定数pool開始offsetが設定される | `{Loader_BasicBlockIndex}` |
+| TEST-LOAD-57 | Runtime API命令を含むtrace範囲 | `i32.const`の後ろに`i32.popcnt`を置く関数 | パース後に関数入口のブロック番号から`BasicBlock`を参照し、関数コードと範囲を比較する | `byte_span`が`i32.const`と末尾の`i32.popcnt`を含み、終端`end`を含まない。ブロックのInterpreter定数pool開始offsetが設定される | `{Loader_BasicBlockIndex}` |
 | TEST-LOAD-63 | BasicBlockの分割位置と構造命令の所属 | `block`、`loop`、`if`/`else`、`0xFC`、分岐を含む関数 | Loaderの`BasicBlock` head、span、入れ子深さ、構造命令後の分岐先を確認する | `block`・`loop end`・`0xFC`では分割せず、分岐命令・`if`・`else`・`loop`入口・`block`/`if end`の規則に従ってheadを作る。`loop end`を含むblockは入れ子深さを保つ | `{Loader_BasicBlockIndex}` |
 | TEST-LOAD-64 | 関数末尾と固定幅命令 | 最外の `end` の欠落・余剰バイト、`memory.size` と `memory.grow` の即値を変えた関数 | Loader で受理結果を確認する | 末尾が一致し即値が 1 バイトのゼロなら受理し、末尾不一致、非ゼロ、延長したゼロは `invalid_wasm_binary` で拒否する | [runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
 | TEST-LOAD-65 | ローカル配置の表現上限 | 引数 64・65 個と、全て i64 の引数 64 個・宣言 960 個または 8128 個の関数 | 引数上限と宣言上限を変え、プレーンと RPN で配置、構成超過、3 種のローカル命令の範囲外参照を検査する | 既定では 64 引数を受理し、65 引数は上限を 65 に上げて受理する。末尾 2 語の開始位置は 2046 と 16382。プレーン注釈はそれぞれ `[0xdf, 0xfe]` と `[0xd8, 0xfe, 0x3f]`。上限超過と範囲外参照は拒否する | FORMAL-INTP-24、[runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) |
@@ -98,10 +99,10 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| GOTCHA-LOAD-01 | ハッシュ衝突時の文字列完全一致確認（シンボル誤認防止） | 同一ハッシュ値を持つ異なるシンボル名 | `lookup_export(name)` を実行 | ハッシュ値による探索後に ROM 上の文字列を 1 回比較し、異なる文字列であれば一致と誤判定しない。 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
+| GOTCHA-LOAD-01 | 名前の完全一致 | 長さや末尾だけが異なる名前 | `lookup_export(name)` | ROM のバイト列と種別が一致した場合だけ元の番号を返す | [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) |
 | GOTCHA-LOAD-02 | TEST-LOAD-16 インポートメモリの初期化 | 最小0ページの宣言に現在1ページ・最大2ページのメモリを提供する。対照としてモジュール内で0ページを定義する | 定数とインポート済み不変グローバルでオフセットを指定し、末尾の内外にDataを配置する。後続セグメントだけが範囲外の場合と、拡張後に再エクスポートして別モジュールで解決する場合も試す | 提供元とゲストの両方から同じ初期化結果を読める。再インポートでは拡張後のページ数を参照し、vMMIOのマッピングは引き継がない。末尾ちょうどの空データは成功する。範囲外では先行分を含め提供元の内容を保存する。内部定義の0ページには1バイトも配置できない | ローダ設計（[`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)） |
 | {LoaderRollbackOnFailure} | ロード失敗時のアロケータ完全ロールバック（メモリリーク防止） | 不正なセクションまたはアリーナ容量を超える WASM バイナリ | `prepare_module` を実行 | パースまたは確保失敗時にバンプポインタがロード開始前の位置へ巻き戻される。 | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md) |
-| {Loader_BasicBlockIndex} | 基本ブロックメタ情報の所有と可変JIT参照の分離 | WASMモジュールをロード済み | 同じPCをRadix検索し、境界・制御情報とJIT参照をキャッシュ変更の前後で比較する | 境界・制御情報・注釈プールoffsetは不変である。`jit_cache_reference`だけはJITキャッシュの挿入・移動・退役で更新または無効化される。索引の再構築や動的確保は発生しない | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md), `Loader_BasicBlockIndex` |
+| {Loader_BasicBlockIndex} | 基本ブロックメタ情報の所有と可変JIT参照の分離 | WASMモジュールをロード済み | 同じブロック番号を参照し、境界・制御情報とJIT参照をキャッシュ変更の前後で比較する | 境界・制御情報・注釈プールoffsetは不変である。`jit_cache_reference`だけはJITキャッシュの挿入・移動・退役で更新または無効化される。索引の再構築や動的確保は発生しない | [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md), `Loader_BasicBlockIndex` |
 | TEST-LOAD-59 | assert に依存しない不正バイナリの拒否 | 不正ヘッダ、短い整数・float 即値、短い memory index、未対応の主命令・副命令、型スタック違反 | 製品では assert 無効時も検査する。TS では RPN 有無の両方で未対応命令を含む候補を読み込む | `InvalidWasm`（TS は `invalid_wasm_binary`）として拒否し、アリーナを復元する。候補を公開せず、中断中の旧ゲストは同じ PC から再開できる | `{LoaderRollbackOnFailure}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-LOAD-60 | 内部契約違反の原因維持 | Loader内部で領域を確保した後に契約assertが失敗する | `parse`の内部手続きから`AssertionError`を送出する | 同じ例外を伝播し、trapへ変換せずwatermarkを復元する | `{LoaderRollbackOnFailure}` |
 | TEST-LOAD-61 | 型検証表の不変性 | opcode対応表の構築完了 | 対応表の上書きを試み、その後でWASMを解析する | 書き換えを拒否し、解析に使うhandlerを維持する | `{ROMParsing}` |
@@ -118,7 +119,7 @@ TEST-LOAD-62 は [rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotatio
 | 関数番号の上限 | TEST-LOAD-30 | [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で import、定義、混在の境界を検査する。上限超過後も旧関数が実行でき、次の登録番号が連続することを確認する。設定上限は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で扱う。 |
 | 検証と寿命 | TEST-LOAD-01 〜 TEST-LOAD-07、TEST-LOAD-10、TEST-LOAD-14、TEST-LOAD-20 〜 TEST-LOAD-24、TEST-CFG-11 | V1〜V6、確保済み領域と次の配置、関数型と命令列、同名の提供元の差し替え、登録上限を照合する。[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で start 失敗と破棄後の登録解除を確認する。 |
 | ファイル位置 | TEST-LOAD-15、TEST-LOAD-40 〜 TEST-LOAD-44 | import の後に定義した関数とグローバルの番号、即値に終了命令と同じバイトを含む初期化式、64 バイトの Data、空のバケットをまたぐ区間、範囲外と小数を検査する。 |
-| 名前の索引 | TEST-LOAD-11、TEST-LOAD-12、TEST-LOAD-13、TEST-LOAD-21、TEST-LOAD-31、TEST-LOAD-45 〜 TEST-LOAD-47、TEST-LOAD-54 | 公開名の宣言順を入れ替えた 3 通りと、68 件の export、130 件の import を照合する。実際に衝突する公開名、区切り位置が異なる import、片方だけを登録した場合を含む。 |
+| 名前の索引 | TEST-LOAD-11、TEST-LOAD-12、TEST-LOAD-13、TEST-LOAD-21、TEST-LOAD-31、TEST-LOAD-45 〜 TEST-LOAD-47、TEST-LOAD-54 | 公開名の宣言順を入れ替えた 3 通りと、74 件の export、130 件の import を照合する。同長の公開名、区切り位置が異なる import、片方だけを登録した場合を含む。 |
 | 実体の領域 | TEST-LOAD-07、TEST-LOAD-16 | [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) で実際の必要量と 1 バイト不足、自己定義と借用の差を確認する。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) で別ランタイムの拒否、start 中と失敗後の参照先、成功後の共有を照合する。 |
 
 TEST-LOAD-42 は逆引きで得る関数番号と、関数本体の型と命令列を照合する。TEST-LOAD-43 は定義グローバルの初期化式と Data セグメントをそれぞれ独立に検査する。
@@ -146,7 +147,7 @@ lake build Fireball.Loader Fireball.Tier2
 | `TEST-LOAD-16` | 原本上のData/Elementセクション範囲、インポート済みimmutable globalを使う初期化、提供元とゲストのメモリ内容、テーブル状態、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の公開・失敗・再エクスポート |
 | TEST-LOAD-20..TEST-LOAD-24 | 未解決状態、関数リンク、シグネチャ拒否、部分リンク防止、登録上限 |
 | TEST-LOAD-30..TEST-LOAD-32 | 関数上限、64件超のexport保持、u32/u64 LEB128のバイト上限 |
-| `TEST-LOAD-46` | 既知のハッシュ衝突名をパーサのエクスポート検索で区別 |
+| `TEST-LOAD-46` | 同長の公開名の区別と重複名の拒否 |
 | TEST-LOAD-48, TEST-LOAD-57, TEST-LOAD-58, TEST-LOAD-63 | 大規模BasicBlock索引、Runtime API命令を含むtrace範囲、BasicBlock単位のLEB128プール、分割位置・構造命令所属 |
 | TEST-LOAD-51..TEST-LOAD-53、TEST-LOAD-55..TEST-LOAD-56 | 到達不能時の型検証、Custom名境界、LEB128/件数、メモリページ・整列上限 |
 | TEST-LOAD-59..TEST-LOAD-60 | assert無効時の検証trapと内部assertの原因維持・watermark復元 |

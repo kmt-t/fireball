@@ -103,7 +103,7 @@ test("RadixBinaryTreeView supports radixShift buckets, collisions, and ROM inter
   assert.equal(tree.findInterval(25, (v) => v.s, (v) => v.e), undefined);
 });
 
-test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpArena on failure", () => {
+test("Loader searches ROM-backed records, streams data/elem, and rolls back BumpArena on failure", () => {
   const wasm = emitWasmModule({
     types: [{ params: [], results: [VALTYPE_I32] }],
     imports: [{ module: "env", name: "ext", kind: "func", typeIndex: 0 }],
@@ -125,15 +125,13 @@ test("Loader builds 3 ROM Radix trees, streams data/elem, and rolls back BumpAre
   assert.ok(arena.used > 64);
   assert.equal(arena.used, loaded.value.arenaLayout.totalBytes);
   assert.ok(loaded.value.arenaLayout.blocksOffset > loaded.value.arenaLayout.functionsOffset);
-  assert.ok(loaded.value.arenaLayout.radixOffset > loaded.value.arenaLayout.annotationsOffset);
+  assert.equal("radixOffset" in loaded.value.arenaLayout, false);
   assert.equal(findExportedFunc(loaded.value, "main"), 1);
   assert.ok(findImport(loaded.value, "env", "ext") !== null);
   assert.equal(findImport(loaded.value, "env", "missing"), null);
   assert.equal(lookupByFileOffset(loaded.value, 8)?.kind, "SECTION");
   assert.equal(lookupByFileOffset(loaded.value, wasm.byteLength + 10), null);
-  assert.equal(loaded.value.exportIndex.radixShift, 28);
-  assert.equal(loaded.value.importIndex.radixShift, 28);
-  assert.equal(loaded.value.entityOffsetIndex.radixShift, 4);
+  for (const key of ["importIndex", "exportIndex", "entityOffsetIndex"]) assert.equal(key in loaded.value, false);
 
   // Tiny arena exhaustion triggers full rollback ({LoaderRollbackOnFailure})
   const tinyArena = new BumpArena(128);
@@ -547,15 +545,15 @@ test("TEST-LOAD-07: instance slots use the same arena as metadata and roll back 
   const huge = Buffer.from(header + "0406017000818002", "hex"); // (table 32769 funcref)
   const one = Buffer.from(header + "040401700001", "hex");
   const both = Buffer.from(header + "0404017000010606017f0141000b", "hex");
-  const { vsoc } = createSystem({ config: { runtimeArenaBytes: 108 } });
+  const { vsoc } = createSystem({ config: { runtimeArenaBytes: 84 } });
   assert.doesNotThrow(() => new WebAssembly.Module(Uint8Array.from(huge)));
   const rejected = vsoc.load(huge);
   assert.ok(!rejected.ok && /arena exhausted/.test(rejected.error.message));
   assert.equal(vsoc.registeredModuleCount, 0);
   const accepted = vsoc.load(one);
   assert.ok(accepted.ok && accepted.value.arenaLayout);
-  assert.equal(accepted.value.arenaLayout.tableSlotsOffset, 100);
-  assert.equal(accepted.value.arenaLayout.totalBytes, 108);
+  assert.equal(accepted.value.arenaLayout.tableSlotsOffset, 76);
+  assert.equal(accepted.value.arenaLayout.totalBytes, 84);
   assert.equal(vsoc.currentExecContext!.table.length, 1);
 
   const probe = loadWasmModule(both, new BumpArena(512));

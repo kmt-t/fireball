@@ -15,7 +15,7 @@
 | :--- | :--- | :--- | :--- |
 | `ReadOnlyFlatMapView` | 「キー `K` に対応する値は何か」 | 絞り込み + **二分探索** $O(\log n)$ | vMMIO PTE表、IPCサービスレジストリ |
 | `ReadOnlyFlatSetView` | 「キー `K` は含まれるか」 | 絞り込み + **二分探索** $O(\log n)$ | ブレークポイントPC集合、vMMIO許可アドレス範囲 |
-| `ReadOnlyRadixBinaryTreeView` | 「キー `K` に対応する値は何か（基数＋二分探索）」 | **Radix Table** ($O(1)$) + **有界二分探索** $O(\log n)$ | WASMローダのファイル位置・シンボル索引 |
+| `ReadOnlyRadixBinaryTreeView` | 「キー `K` に対応する値は何か（基数＋二分探索）」 | **Radix Table** ($O(1)$) + **有界二分探索** $O(\log n)$ | 大規模な整列済みキー列の区間検索 |
 | `fireball::bit_view<Bits>` | 「添字 `i` の状態は何か」 | 添字による**直接参照** $O(1)$ | 権限ニブル、フラグ列 |
 
 **なぜ 4 つに分けるか**:
@@ -57,7 +57,7 @@ C++23 標準の `std::flat_map` / `std::flat_set` はコンテナアダプタで
 
 ## 2. アーキテクチャ分類
 <!-- traceability: {META_3TierSeparation} -->
-本コンポーネントは **Tier 1 (主要システムコンポーネント: Primary Component)** に属する。実行時の振る舞いも状態も持たないヘッダオンリーの型語彙（Vocabulary）であり、各 Tier（Tier 2 の vMMIO、Tier 3 の JIT エントリ検索等）は本書で定義された非所有ビュー型（`flat_map_view`, `flat_set_view`, `radix_binary_tree_view`, `bit_view`）を利用して具象データを操作する。JITエントリ集合は少数の疎キーであるため`flat_map_view`を使い、Radix索引はローダ等の大規模索引に限る。本書は下位 Tier の具象データ構造や内部ヘッダには一切依存せず、純粋な型語彙の提供に専念する。
+本コンポーネントは **Tier 1 (主要システムコンポーネント: Primary Component)** に属する。実行時の振る舞いも状態も持たないヘッダオンリーの型語彙（Vocabulary）であり、各 Tier（Tier 2 の vMMIO、Tier 3 の JIT エントリ検索等）は本書で定義された非所有ビュー型（`flat_map_view`, `flat_set_view`, `radix_binary_tree_view`, `bit_view`）を利用して具象データを操作する。JITエントリ集合は少数の疎キーであるため`flat_map_view`を使い、Radix索引は基数表の容量を確保できる大規模索引に限る。本書は下位 Tier の具象データ構造や内部ヘッダには一切依存せず、純粋な型語彙の提供に専念する。
 
 ## 3. 静的モデル
 
@@ -378,7 +378,7 @@ sequenceDiagram
 ### 6.1 性能制約と方策
 <!-- traceability: {META_BinarySearch} {LowLatencyLookup} -->
 - **目標**: クリティカルパス（インタープリタ実行ループ内のブレークポイント判定）での参照コストを最小化する。
-- **方策**: 大規模なWASMローダ索引ではRadixで候補区間を狭めてから二分探索し、局所性を保つ。少数のJITエントリはRadix表を設けず、ソート済み固定容量配列を二分探索する。
+- **方策**: Loader のファイル位置と公開名は記述子配列を直接二分探索する。少数のJITエントリはRadix表を設けず、ソート済み固定容量配列を二分探索する。
 
 ### 6.2 メモリ制約と方策
 <!-- traceability: {GLOBAL_Policy_Memory} {META_NoStdVector} {GLOBAL_StrictMemoryLimit} {GLOBAL_StaticScalability} -->

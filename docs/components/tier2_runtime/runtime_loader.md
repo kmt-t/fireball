@@ -9,9 +9,9 @@
 <!-- traceability: {ROMParsing} {META_AccessDictionary} {META_BumpAllocator} {META_BinarySearch} -->
 WASM ローダは、ROM 上の WASM32 バイナリを解析し、実行環境向けの索引構造（ModuleView）を生成する。ROM 上のデータを直接参照し、RAM への全展開を避けてメモリ消費を抑える。Element / Data の個別初期化定義は配列化しない。セクション位置から callback で逐次処理する。
 
-**ファイル位置の逆引き**には `RadixBinaryTreeView` を使う。開始位置を基数で区切り、対象区間の件数を $n$ として $O(1) + O(\log(n+1))$ で直前の開始位置を求める。包含判定は §5.1 に従う。
+**ファイル位置の逆引き**は N 件の記述子を直接二分探索する。探索量は O(log₂(N + 1))、包含判定は §5.1 に従う。
 
-**インポート名とエクスポート名の検索**では、FNV-1a 32-bit の値で候補を絞り、ROM 上の元の名前で一致を判定する。同じハッシュを持つ候補を $k$ 件、対象バケットを $n$ 件、検索名を $L$ バイトとする。ハッシュ計算、二分探索、全候補の照合を含む最悪計算量は $O(1 + L + \log(n+1) + k(1+L))$ である。これはモジュール内の索引 1 回の上限であり、提供モジュールの選択や関数型の比較は別に行う。
+**名前検索**は ROM 上の UTF-8 バイト列を直接比較する。検索名の合計バイト数を L とすると、Import は宣言順に最大 I 件を走査し、Export は整列済みの E 件を二分探索する。検索名の符号化を含む最悪計算量はそれぞれ O((1 + L)(1 + I))、O((1 + L)(1 + log₂(E + 1))) となる。提供モジュールの選択と関数型の比較は別に行う。
 
 不正なWASMバイナリの検証失敗は`InvalidWasm`としてtrapを送出する。バイナリ検証は実行構成にかかわらず行い、ホストAPI、内部状態、所有領域の契約違反を検証trapへ変換しない。どちらの失敗でも、途中確保したアリーナはロード開始時のwatermarkへ戻す。 <!-- traceability: {LoaderRollbackOnFailure} -->
 
@@ -19,22 +19,21 @@ WASM ローダは、ROM 上の WASM32 バイナリを解析し、実行環境向
 <!-- traceability: {META_3TierSeparation} -->
 本コンポーネントは **Tier 2 (分解されたサブコンポーネント: Decomposed Subcomponent)** に属する。
 vSoC (`runtime_vsoc.md`) から分解された WASM バイナリのパース・検証と、デコード値レジストリ管理を担当する。
-ファイル内データ位置およびインポート/エクスポートハッシュから、RadixBinaryTreeView 索引を構築する。
-ROM 上の索引構築（ModuleView）も担当する。
+ROM の範囲を参照する記述子配列を構築し、ファイル位置と名前の検索に使う。
 
 ## 3. 静的モデル
 
 ### 3.1 データ構造
 <!-- traceability: {MultiModule_Support} {META_AccessDictionary} -->
 - **`WasmLoader`**: WASMバイナリのパース、検証、およびロード済みモジュールの管理を一括して行う主要クラス。
-- **`module_view`**: ROM上のバイナリデータへの参照と、構築された索引群を保持する読み取り専用の構造体。
+- **`module_view`**: ROM上のバイナリデータへの参照と、記述子配列を保持する読み取り専用の構造体。
 - **`module_registry`**: ロード済みの `module_view` を名前で管理するための内部リスト。
 <!-- traceability: {META_BumpAllocator} {Runtime_BumpAllocator} -->
 - **`ModuleView`**: ROM上のバイナリをゼロコピーで参照するための不変インデックス構造体（`{ZeroCopyIndexing}`）。 <!-- definition: {ZeroCopyIndexing} -->
 - **`BinaryStream`**: ROMデータをバイト境界・LEB128ガード付きで読み進めるストリームリーダ。
 - **`code_section_payload_file_offset`**: `ModuleView` が保持するCode section payloadの先頭ファイル位置（section IDとpayload lengthの後）。命令のファイル位置からこの値を引いた差分をCode section相対PC（`{WasmCodeSectionPC}`）とする。 <!-- definition: {WasmCodeSectionPC} -->
-- **`entity_offset_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: ファイル内のバイト位置（開始オフセット）をキーとしてデコード済みエンティティへ $O(1) + O(\log n)$ でマッピングする基数2進木索引。検索時だけviewを借用する。
-- **`import_storage` / `export_storage` (`ReadOnlyRadixBinaryTreeStorage`)**: シンボル名（インポート名・エクスポート名）のハッシュ値をキーとして同じ値を持つ候補範囲を絞る基数2進木索引。検索時だけviewを借用する。
+- **`entities`**　セクションとその内部の逆引き対象を開始位置順に保持する。
+- **`imports` / `exports`**　名前の ROM 範囲と種別、対応するモジュール内番号等を保持する。
 - **`module.blocks`（`{Loader_BasicBlockIndex}`）**: <!-- definition: {Loader_BasicBlockIndex} -->
   - **基本ブロック分割規則**: `br`・`br_if`・`br_table`・`return`・`block`/`if` の `end` で分割する。`br`・`br_if` は深さを、`br_table` は default までを復号した直後の PC を所属ブロックの終端とする。いずれも元命令幅は 255 バイト以下であることを検査し、走査にはこの終端を使う。`call`・`call_indirect` は全即値の復号直後をブロック終端とし、そこから復帰先ブロックを始める。復帰先の `entry_stack_words` は呼出し元のオペランド基点から数え、引数と間接呼出しのテーブル添字を消費した後の生存語数に、結果語数を加えた値とする。`if`・`else` の各本体も命令の次から始める。`block`・`loop`・`if` のブロック型は符号付き 33 ビットの LEB128 として読み、5 バイト目は下位 5 ビットの最上位を符号とし、上位の余剰ビットが符号拡張に一致することを検査する。`loop` の `end`、および `0xFC` プレフィックス命令では分割しない。
   - 関数本体は最外の `end` が宣言範囲の最終バイトにある場合に限り受理する。欠落と後続バイトを拒否する。単一メモリ構成の `memory.size` と `memory.grow` は即値を 1 バイトの `0x00` に限定し、実行時の固定幅 2 バイトと一致させる。複数バイトに延長したゼロも拒否する。
@@ -55,8 +54,8 @@ flowchart TD
     subgraph WasmLoader_Component
         Loader[WasmLoader]
         Registry[module_registry]
-        RadixTree[RadixBinaryTreeView Offset Index]
-        SymbolTree[RadixBinaryTreeView Hash Symbol Index]
+        Entities[File order]
+        Symbols[Import and Export records]
     end
 
     subgraph Memory
@@ -67,7 +66,8 @@ flowchart TD
     Loader -- holds reference --> Alloc
     Loader -- manages --> Registry
     Registry -- holds --> View[module_view]
-    View -- indexed by --> SymbolTree
+    View --> Entities
+    View --> Symbols
     View -- refers to --> ROM
 ```
 
@@ -79,7 +79,7 @@ flowchart TD
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| 作業用アロケータ | 親ランタイムから渡される専用バンプアロケータ。索引構築時のシステムコンテナストレージ領域を切り出す。 | 構造体への参照 | `bump_allocator` (非所有) |
+| 作業用アロケータ | 親ランタイムから渡される専用バンプアロケータ。モジュールの記述子配列等を切り出す。 | 構造体への参照 | `bump_allocator` (非所有) |
 | モジュール索引 | ロード済みモジュールを保持・管理するための参照。 | オブジェクト参照 | `module_registry` |
 
 #### モジュールビュー（module_view）
@@ -92,7 +92,7 @@ ROM上のバイナリデータに対する「窓」として機能し、WIT上�
 - **パースイベントコールバック**: Type、Import、Table、Memory、Global、Export、Function、Startの各定義は、セクションパーサが直接モジュール配列を操作せず、固定のパースイベントコールバックへ通知する。コールバック受信側が保持対象を選択できるため、保持不要な可変長定義を配列化しない。
 - **メタデータの遅延参照**: `Function` 以外の可変長メタデータ本体（型列、Element の関数列、Data のバイト列等）は展開せず、ROM上の `offset/size` と、解決に必要な LEB128 数値（`kind`、`index`、`type_index`、件数等）だけを先読みする。必要時に `BinaryStream` でその範囲を読む。Import/Export は名前を保持せず、Import は外部名範囲と `kind/type_index`、Export は公開名範囲と `kind/index` を持つ。
 - **Element/Data初期化のストリーム処理**: ElementセクションとDataセクションは個別エントリの配列を保持せず、ROM上のセクション位置とサイズだけを保持する。パース時は検証callbackへエントリを逐次渡す。起動時は適用callbackへエントリを逐次渡す。`global.get`を含む初期化式は起動時の実値で解決する。
-- **シンボル検索**: エクスポート名ハッシュからインデックスへの高速な引き当て（`export_storage`から借用view）を提供する。
+- **シンボル検索**　公開名と種別から元のモジュール内番号を引く。
 
 #### バイナリストリーム（BinaryStream）
 <!-- traceability: {ROMParsing} -->
@@ -148,11 +148,11 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
   - 失敗時は `bump_allocator::restore()` で追加確保を戻す。
 
   **設計理由と不変条件**: WASM バイナリで検証エラーが発生する場合がある。例はセクション長の不整合、未定義型参照、リソース上限超過である。途中確保した領域が残ると、静的バンプアロケータのメモリを枯渇させる。すべての失敗時にアロケータを開始前の位置へ戻す。不正バイナリによるメモリリークと断片化を防ぐ。 {LoaderRollbackOnFailure} <!-- definition: {LoaderRollbackOnFailure} -->
-- **module_view 構築 & デコード値レジストリ登録 (Zero-Copy & Radix-Indexed)**:
+- **module_view 構築 & デコード値レジストリ登録 (Zero-Copy)**:
     - セクションスキャン時に内容をRAMにコピーせず、ROM上の開始オフセットとサイズを索引化する。
     - 各セクション、関数コードブロック、グローバル変数等について、内容を展開しない最小ディスクリプタを登録する。
-    - 各エントリの開始ファイルオフセット `file_offset` をキーに、基数2進探索木ビュー（`fireball::radix_binary_tree_view`）を構築する。粗い Radix Table で探索区間を特定する。絞り込んだ区間を有界二分探索する。これにより、$O(1) + O(\log n)$ で任意のバイト位置からデコード済みエンティティを逆引きできる。対象は関数メタデータ、セクション、データ定義である。
-    - エクスポートおよびインポートエントリをパースし、シンボル名の 32-bit ハッシュ値（FNV-1a）を算出。名前文字列をROM上の文字列ビューとしてRAMコピーゼロで保持し、ハッシュ値をキーとした `export_storage` / `import_storage`（`fireball::radix_binary_tree_view`を借用）を構築する。
+    - セクションの開始位置を先に登録し、その内部では読み取りカーソルが進む順に記述子を追記する。開始位置は単調増加するため再整列は不要である。
+    - Import は宣言順を保つ。Export はロード時に §4.1 の名前順でレコードごと整列し、隣接する公開名が等しければ公開前に拒否する。整列後の添字と元のモジュール内番号を区別する。
 - **Element/Data初期化の2段階ストリーム処理**:
     - `prepare`はElement/DataセクションをROM上で走査し、形式、境界、参照先を検証callbackで確認する。個別エントリをRAMへ保存しない。
     - `load`は同じセクションを再走査し、Elementの関数番号を下記の公開条件に従ってテーブルへ書き込み、Dataのバイト範囲をリニアメモリへコピーする。各エントリは適用callbackへ直接渡す。
@@ -165,9 +165,9 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
   - 検証、リンク、初期化、start の失敗時に提供元の枠を変更しない。start が行う外部入出力や共有メモリへの書込みはこの保証に含めない。
 - **パースイベントと保持領域の分離**: セクションパーサはROMの読み取りと形式検証を担当し、定義の登録・保持方法はパースイベントコールバックへ分離する。通常の固定長メタデータは2パスで確定した容量へ登録し、Element/Dataの初期化定義はイベントとしてストリーミングする。
 - **ランタイム所有アリーナへの 2 パス割り当て（`{Runtime_BumpAllocator}`）**: <!-- definition: {Runtime_BumpAllocator} --> 第 1 パスで各セクション件数を数え、第 2 パスで親ランタイムの `bump_allocator` から必要容量の `StaticVector` を確保して登録する。確保失敗時は開始時 watermark までロールバックし、成功したモジュールはランタイム破棄まで保持する。
-- **シンボル検索と衝突排除（`{GOTCHA-LOAD-01}`, `META_BinarySearch`）**: <!-- definition: {GOTCHA-LOAD-01} --> 候補範囲の先頭から同じハッシュを持つ間だけ調べる。エクスポートは種別と名前、インポートはモジュール名とフィールド名の両方を、長さとバイト列で照合する。区切り文字を含む名前同士も各成分を区別する。候補を使い切ったら未発見とする。export の宣言順を変えても名前と関数番号の対応を保つ。
+- **名前の比較（`{GOTCHA-LOAD-01}`, `META_BinarySearch`）**　<!-- definition: {GOTCHA-LOAD-01} --> UTF-8 のバイト長を先に比較し、同長なら符号なしバイトの辞書順とする。正規化せず、途中のゼロも比較する。Export は整列と同じ順序で検索名以上の先頭を求め、名前と種別が一致する場合だけ返す。Import はモジュール名とフィールド名を別々に比較し、両方が一致する最初の宣言を返す。
 - **固定モジュールの結線**　構成で対象バイナリと提供側が確定する場合は公開前に名前・種別・関数型を検査する。事前計算した結果の再利用は任意とし、ロード時には対象の同一性と結合先を確認する。新規ロードでは同名の最新の公開済み提供元を選ぶ。名前の欠落や型の不一致があれば旧提供元へ戻らず、候補の結合をすべて破棄する。
-- **インポート解決とファイル位置逆引き**　関数・テーブル・メモリの公開名を同じエクスポート索引で解決する。ファイル位置は `entity_offset_storage` から逆引きする。
+- **インポート解決**　関数・テーブル・メモリの公開名を同じ Export 配列で解決する。
 
 - **メモリセクション検証**: 論理ページ数と `FB_CONF_MAX_WASM_PAGES` を照合する（ターゲット物理配置・RAM 上限は [`system_config.md`](docs/components/tier1_core/system_config.md) の STM32C562 構成で定める）。
 - **ランタイム単位のメモリ寿命（`OneRuntimeOneGuest`）**: モジュール単位のアンロードは提供せず、ランタイム破棄時にアリーナ全体を $O(1)$ で一括解放する。
@@ -218,29 +218,22 @@ flowchart TD
     Rollback --> Reject(["Module Rejected: Zero RAM Leaked (Settled)"])
 ```
 
-#### FNV-1a シンボル検索 & 生文字列完全一致照合（手順アクティビティ図）
+#### 公開名の検索
 <!-- traceability: {GOTCHA-LOAD-01} {META_AccessDictionary} {META_BinarySearch} -->
-32-bit FNV-1a ハッシュ探索の高速性と、万一のハッシュ衝突によるシンボル誤認を完全に排除する照合手順を示す。
+
 
 ```mermaid
 flowchart TD
-    Start(["Symbol Lookup Request: target_name"]) --> Hash["Compute 32-bit FNV-1a Hash of target_name"]
-    Hash --> BSearch["Bounded Binary Search in export_storage view (O(1) + O(log n))"]
-    BSearch --> Found{"Candidate Entry found by Hash?"}
-
-    Found -- "No" --> NotFound(["Symbol Not Found (ERR_NOT_FOUND)"])
-    Found -- "Yes" --> Compare["Compare candidate kind and ROM name"]
-    Compare --> Match{"Exact match?"}
-
-    Match -- "Yes" --> Resolve(["Symbol Resolved: return function_index"])
-    Match -- "No" --> Next{"Another candidate with the same hash?"}
-    Next -- "Yes" --> Compare
-    Next -- "No" --> NotFound
+    Start[検索名以上の最初の位置を二分探索] --> Match{配列内で名前と種別が一致するか}
+    Match -- Yes --> Resolve[元のモジュール内番号を返す]
+    Match -- No --> Missing[該当なし]
 ```
 
 ### 4.2 メモリ制約
 <!-- traceability: {META_ConfigurableSystem} -->
 `module_view` と関連構造の容量制約を示す。個別件数に上限がある配列と、親ランタイムの固定長アリーナ容量で上限が決まる配列がある。
+
+参照モデルではファイル位置・Import・Export の記述子をそれぞれ N・I・E 件とし、メタデータに計 12N + 16I + 12E B を計上する。名前の複製、補助キー配列、基数表、検索キャッシュは確保しない。整列余白は別計上とする。TS のホスト側ソート作業領域はこのアリーナ見積もりに含まない。
 
 [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §2.1 の選択規則に従う。グローバル値の配列と自モジュールで定義した関数テーブルの初期スロットは、記述子と同じアリーナから実数分を確保する。値として取り込む不変グローバルも 1 枠を使う。借用テーブルの実体は提供元にだけ計上する。テーブル索引 0 のみを扱うため、定義とインポートの合計が 1 を超える入力を拒否する。Element セグメント件数はスロット数を制限しない。
 
@@ -387,7 +380,7 @@ sequenceDiagram
 | 機能概要 | モジュールが公開している関数を名前で検索し、そのインデックスを取得する。 |
 | シグネチャ | `lookup-export-func(name: string) -> result<u32, bool>` |
 | 戻り値 | 成功時はWASM関数インデックス、失敗時は `false` |
-| 不変条件 | §4.1 の候補照合に従う。検索名に一致する関数だけを返す。探索と照合の計算量は §1 に示す。 |
+| 不変条件 | §4.1 の名前の比較に従う。検索名に一致する関数だけを返す。探索と照合の計算量は §1 に示す。 |
 
 #### `get-function`
 
@@ -411,11 +404,11 @@ sequenceDiagram
 <!-- traceability: {META_BinarySearch} {META_AccessDictionary} -->
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | WASMバイナリ内のファイルバイト位置（オフセット）から、該当するデコード済みエンティティ（セクション、関数コード、グローバル、データ等）を `RadixBinaryTree` 索引により高速検索・特定する。 |
+| 機能概要 | ファイル位置からデコード済みエンティティを逆引きする。 |
 | シグネチャ | `lookup-by-file-offset(file-offset: u32) -> result<decoded-entity-view, bool>` |
 | 引数 | `file-offset`: WASMバイナリ内のバイト位置 |
 | 戻り値 | 成功時はデコード済みエンティティへのビュー、該当なし時は `false` |
-| 不変条件 | ファイル位置以下の最後の開始位置を基数表と有界二分探索で求め、そのエントリの終了位置未満のときだけ返す。バケットが空でも直前の開始位置を候補に含める。 |
+| 不変条件 | 指定位置を超える最初の開始位置を二分探索し、その直前の 1 件だけを調べる。直前がない場合や終了位置以上の場合は該当なしとし、外側のセクションまで遡らない。 |
 
 逆引き対象はセクション、関数本体、定義グローバルの初期化式、Data セグメントの各半開区間とする。関数とグローバルの番号は import を含むモジュール内番号とする。import したグローバルには初期化式の領域を確保しない。Data の逆引きには ROM 上の範囲と番号だけを使う。
 
@@ -455,9 +448,11 @@ sequenceDiagram
 
 未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
 
-[Loader.lean](experiments/lean4/Fireball/Loader.lean) の `interval_cut` と `predecessor` は、開始位置が整列し基数表が正しい範囲を与えるとき、対象バケットでの二分探索が全体と同じ上限位置を返し、その直前が最後の候補になることを示す。`exact_candidate` は完全一致する候補をすべて含み順序を保つ絞り込みが、全件から最初の一致を選ぶ結果を変えないことを示す。ハッシュの一意性は仮定しない。
+[Loader.lean](experiments/lean4/Fireball/Loader.lean) の `cut_exact` は単調な判定の境界を二分探索で求められることを示す。`file_order` は隣接する開始位置の順序から全体の順序を導く。`interval_cut` と `predecessor` は指定位置以下の最後の開始位置を特定する。TEST-LOAD-73 で疎な配置、終端とアリーナ容量を照合する。
 
-同ファイルの `replacement` と `accepted_binding` は、提供元を新しい順に並べたときの選択と、関数の公開名・型・登録枠・関数番号の一致を扱う。`link_complete` は全要求の解決成功と結合列を得る条件の同値性を示す。`rejected_import` は途中に 1 件でも失敗があれば部分列を公開せず、アリーナの確保位置を保存することを示す。対象は登録済みゲスト間の関数リンクである。ROM の復号、基数表の生成、実際の登録順と結合先はテスト仕様 §3 で確認する。
+`export_order` と `export_lookup` は名前順の整列と隣接する公開名の不一致から、二分探索が元の番号を含むレコードを返すことを示す。`import_first` は名前の対が最初に一致する宣言の選択を扱う。
+
+同ファイルの `replacement` と `accepted_binding` は、提供元を新しい順に並べたときの選択と、関数の公開名・型・登録枠・関数番号の一致を扱う。`link_complete` は全要求の解決成功と結合列を得る条件の同値性を示す。`rejected_import` は途中に 1 件でも失敗があれば部分列を公開せず、アリーナの確保位置を保存することを示す。対象は登録済みゲスト間の関数リンクである。ROM の復号、記述子の順序、実際の登録順と結合先はテスト仕様 §3 で確認する。
 
 [Tier1.lean](experiments/lean4/Fireball/Tier1.lean) の `Metadata.instance_fits` は上記の受入れ条件と一連の確保の成功が同値であることを示す。`Metadata.retained_prefix` と `failed_restores` は整列余白を含む要求量について、成功時の既存領域との非重複と失敗時の確保位置の復元を扱う。`stale_preserves` は旧貸与からの操作で現在の状態が変わらないことを扱う。ゲストの書込みや start の副作用はこの証明の対象外とする。
 

@@ -1,11 +1,6 @@
 import { loadWords, saturationWords } from "./stack_effect.ts";
 import { isUtf8 } from "node:buffer";
-import {
-  BumpArena,
-  fnv1a32Bytes,
-  type ReadOnlyRadixBinaryTreeView,
-  ReadOnlyRadixBinaryTreeStorage,
-} from "../../tier1_core/containers.ts";
+import type { BumpArena } from "../../tier1_core/containers.ts";
 import { err, FUNCTION_INDEX_NONE, GLOBAL_COUNT_MAX, TYPE_COUNT_MAX, typeLimitFits, globalLimitFits, isFloatMode, localLimitsFit, type FloatMode, ok, type RecoveryStrategy, type Result } from "../../tier1_core/types.ts";
 import { BLOCK_INDEX_NONE } from "../plugin.ts";
 import { encodeFunctionAnnotations, slotLayout, type SlotLayout, type RawBuildOp, type RawBranchEdge } from "./annotation_codec.ts";
@@ -128,7 +123,6 @@ export interface ModuleArenaLayout {
   readonly loopExitsOffset: number | null;
   readonly entitiesOffset: number;
   readonly annotationsOffset: number;
-  readonly radixOffset: number;
 }
 
 export interface WasmModuleView {
@@ -153,9 +147,7 @@ export interface WasmModuleView {
   readonly memoryLimits: MemoryLimits | null;
   readonly globals: readonly GlobalDef[];
   readonly exports: readonly ExportEntry[];
-  readonly exportIndex: ReadOnlyRadixBinaryTreeView<ExportEntry>;
-  readonly importIndex: ReadOnlyRadixBinaryTreeView<ImportEntry>;
-  readonly entityOffsetIndex: ReadOnlyRadixBinaryTreeView<DecodedEntity>;
+  readonly entities: readonly DecodedEntity[];
   readonly arenaLayout: ModuleArenaLayout | null;
   readonly elementSectionOffset: number;
   readonly elementSectionSize: number;
@@ -171,12 +163,7 @@ export type WasmLoadError = {
   readonly recovery?: RecoveryStrategy;
 };
 
-export interface ParseEvent {
-  readonly kind: "SECTION" | "FUNCTION" | "GLOBAL" | "DATA";
-  readonly index: number;
-  readonly startOffset: number;
-  readonly endOffset: number;
-}
+export type ParseEvent = DecodedEntity;
 
 export function valTypeWords(vt: number): number {
   return vt === VALTYPE_I64 || vt === VALTYPE_F64 ? 2 : 1;
@@ -276,8 +263,6 @@ export const BASIC_BLOCK_BYTES = 4 + 4 + 2 + 2;
 const JIT_BLOCK_BYTES = 2 + 2; // cache reference (including alignment), loop index
 const LOOP_EXIT_BYTES = 4 + 4 + 2 + 2; // PC, rel, exit block and alignment
 const ARENA_ENTITY_BYTES = 12;
-const ARENA_RADIX_ENTRY_BYTES = 8;
-const ARENA_RADIX_BUCKET_BYTES = 4;
 
 interface SectionSpan {
   readonly id: number;
@@ -859,32 +844,40 @@ function readRomNameSpan(cursor: ByteCursor): { offset: number; length: number }
   return { offset: start, length: len };
 }
 
-function romSpanEqualsBytes(bytes: Uint8Array, offset: number, length: number, target: Uint8Array): boolean {
-  if (length !== target.byteLength) return false;
-  for (let i = 0; i < length; i += 1) {
-    if (bytes[offset + i] !== target[i]) return false;
+// Compare unsigned UTF-8 bytes only for equal lengths. Sorting and lookup
+// share this order without materializing names from ROM.
+function compareName(a: Uint8Array, aStart: number, aLen: number,
+  b: Uint8Array, bStart: number, bLen: number): number {
+  if (aLen !== bLen) return aLen - bLen;
+  for (let i = 0; i < aLen; i++) {
+    const diff = a[aStart + i]! - b[bStart + i]!;
+    if (diff !== 0) return diff;
   }
-  return true;
+  return 0;
 }
 
-function hashImportPairBytes(
-  module: Uint8Array, mOff: number, mLen: number,
-  field: Uint8Array, fOff: number, fLen: number,
-): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < mLen; i += 1) {
-    h ^= module[mOff + i]!;
-    h = Math.imul(h, 0x01000193) >>> 0;
+function orderExports(bytes: Uint8Array, entries: ExportEntry[]): void {
+  const compare = (a: ExportEntry, b: ExportEntry) =>
+    compareName(bytes, a.nameOffset, a.nameLength, bytes, b.nameOffset, b.nameLength);
+  entries.sort(compare);
+  for (let i = 1; i < entries.length; i++) {
+    if (compare(entries[i - 1]!, entries[i]!) === 0) throw new WasmDecodeError("Duplicate export name");
   }
-  h ^= 0x3a;
-  h = Math.imul(h, 0x01000193) >>> 0;
-  h ^= 0x3a;
-  h = Math.imul(h, 0x01000193) >>> 0;
-  for (let i = 0; i < fLen; i += 1) {
-    h ^= field[fOff + i]!;
-    h = Math.imul(h, 0x01000193) >>> 0;
+}
+
+function romSpanEqualsBytes(bytes: Uint8Array, offset: number, length: number, target: Uint8Array): boolean {
+  return compareName(bytes, offset, length, target, 0, target.length) === 0;
+}
+
+// First record outside the skipped prefix. No parallel key array.
+function boundary<T>(records: readonly T[], skip: (record: T) => boolean): number {
+  let lo = 0, hi = records.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (skip(records[mid]!)) lo = mid + 1;
+    else hi = mid;
   }
-  return h >>> 0;
+  return lo;
 }
 
 export interface ImmutableGlobalImport {
@@ -1401,25 +1394,8 @@ export function loadWasmModule(
     const loopExitsOffset = loopExits.length ? arenaReserve(arena, loopExits.length * LOOP_EXIT_BYTES, 4) : null;
     const annotationsOffset = arenaReserve(arena, totalAnnBytes, 1);
 
-    const exportIndex = new ReadOnlyRadixBinaryTreeStorage<ExportEntry>(
-      exports.map((e) => ({ key: fnv1a32Bytes(bytes, e.nameOffset, e.nameOffset + e.nameLength), value: e })),
-      28,
-    ).asView();
-    const importIndex = new ReadOnlyRadixBinaryTreeStorage<ImportEntry>(
-      imports.map((im) => ({
-        key: hashImportPairBytes(bytes, im.moduleOffset, im.moduleLength, bytes, im.nameOffset, im.nameLength),
-        value: im,
-      })),
-      28,
-    ).asView();
-    const entityOffsetIndex = new ReadOnlyRadixBinaryTreeStorage<DecodedEntity>(
-      entities.slice(0, entitiesLen).map((ent) => ({ key: ent.startOffset, value: ent })),
-      4,
-    ).asView();
-    const radixBytes =
-      (exportIndex.size + importIndex.size + entityOffsetIndex.size) * ARENA_RADIX_ENTRY_BYTES +
-      (exportIndex.tableLength + importIndex.tableLength + entityOffsetIndex.tableLength) * ARENA_RADIX_BUCKET_BYTES;
-    const radixOffset = arenaReserve(arena, radixBytes, 4);
+    // Keep the original module index in each record, independent of its sorted position.
+    orderExports(bytes, exports);
     // Instance storage belongs to this same load. No charge for a provider's slots.
     const globalValuesOffset = globalsLen ? arenaReserve(arena, globalsLen * GLOBAL_VALUE_BYTES, 8) : null;
     const tableSlotsOffset = counts.definedTables && tableSize
@@ -1441,7 +1417,6 @@ export function loadWasmModule(
           loopExitsOffset,
           entitiesOffset,
           annotationsOffset,
-          radixOffset,
         }
       : null;
     if (arena) {
@@ -1478,9 +1453,7 @@ export function loadWasmModule(
       globals,
       slots,
       exports,
-      exportIndex,
-      importIndex,
-      entityOffsetIndex,
+      entities,
       arenaLayout,
       elementSectionOffset,
       elementSectionSize,
@@ -1536,11 +1509,11 @@ export function decodeRomName(mod: WasmModuleView, offset: number, length: numbe
 
 export function findExport(mod: WasmModuleView, name: string, kind: ExportEntry["kind"]): ExportEntry | null {
   const target = UTF8_ENCODER.encode(name);
-  const key = fnv1a32Bytes(target);
-  return mod.exportIndex.findMatching(
-    key,
-    (e) => e.kind === kind && romSpanEqualsBytes(mod.bytes, e.nameOffset, e.nameLength, target),
-  ) ?? null;
+  const pos = boundary(mod.exports, e =>
+    compareName(mod.bytes, e.nameOffset, e.nameLength, target, 0, target.length) < 0);
+  const entry = mod.exports[pos];
+  return entry?.kind === kind && romSpanEqualsBytes(mod.bytes, entry.nameOffset, entry.nameLength, target)
+    ? entry : null;
 }
 
 export function findExportedFunc(mod: WasmModuleView, name: string): number | null {
@@ -1550,21 +1523,18 @@ export function findExportedFunc(mod: WasmModuleView, name: string): number | nu
 export function findImport(mod: WasmModuleView, moduleName: string, fieldName: string): ImportEntry | null {
   const modBytes = UTF8_ENCODER.encode(moduleName);
   const fldBytes = UTF8_ENCODER.encode(fieldName);
-  const found = mod.importIndex.findMatching(
-    hashImportPairBytes(modBytes, 0, modBytes.length, fldBytes, 0, fldBytes.length),
-    (im) =>
-      romSpanEqualsBytes(mod.bytes, im.moduleOffset, im.moduleLength, modBytes) &&
-      romSpanEqualsBytes(mod.bytes, im.nameOffset, im.nameLength, fldBytes),
-  );
-  return found ?? null;
+  for (const im of mod.imports) {
+    if (romSpanEqualsBytes(mod.bytes, im.moduleOffset, im.moduleLength, modBytes) &&
+        romSpanEqualsBytes(mod.bytes, im.nameOffset, im.nameLength, fldBytes)) return im;
+  }
+  return null;
 }
 
 export function lookupByFileOffset(mod: WasmModuleView, fileOffset: number): DecodedEntity | null {
-  return mod.entityOffsetIndex.findInterval(
-    fileOffset,
-    (e) => e.startOffset,
-    (e) => e.endOffset,
-  ) ?? null;
+  if (!Number.isInteger(fileOffset) || fileOffset < 0 || fileOffset > 0xffff_ffff) return null;
+  const cut = boundary(mod.entities, e => e.startOffset <= fileOffset);
+  const entry = mod.entities[cut - 1];
+  return entry && fileOffset < entry.endOffset ? entry : null;
 }
 
 /**

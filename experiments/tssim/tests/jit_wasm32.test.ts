@@ -2650,7 +2650,7 @@ test("TEST-JITR-152: Minimal accepts the sum loop and refuses oversized metadata
   const { loadWasmModule } = await import("../src/tier2_runtime/wasm/module.ts");
   const large = emitWasmModule({
     types: [{ params: [], results: [] }],
-    functions: Array.from({ length: 65 }, () => ({ typeIndex: 0, locals: [], body: new CodeBuilder().bytes })),
+    functions: Array.from({ length: 74 }, () => ({ typeIndex: 0, locals: [], body: new CodeBuilder().bytes })),
   });
   assert.ok(loadWasmModule(large, new BumpArena(4096)).ok);
   const previous = new BumpArena(6144);
@@ -2893,4 +2893,20 @@ test("TEST-JITR-158: a failed promotion leaves a complete zero, disabled measure
       ? { traceHits: 0, chainHits: 0, dynamicInstructionsTotal: 0n } : null);
     sys.destroy();
   }
+});
+
+test("TEST-JITR-95: blocks with equal low PC bits have independent JIT references", async () => {
+  const { loadWasmModule } = await import("../src/tier2_runtime/wasm/module.ts");
+  const body = Array<number>(65535).fill(OP.NOP);
+  body.push(OP.RETURN);
+  const bytes = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], body }],
+  });
+  const loaded = loadWasmModule(bytes, undefined, { jitUnobserved: JIT_REF_UNOBSERVED });
+  assert.ok(loaded.ok);
+  const blocks = loaded.value.blocks;
+  assert.equal(blocks[1]!.headPc - blocks[0]!.headPc, 65536);
+  blocks[1]!.jit!.cacheReference = 0;
+  assert.equal(blocks[0]!.jit!.cacheReference, JIT_REF_UNOBSERVED);
 });

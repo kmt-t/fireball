@@ -203,7 +203,7 @@ export class BitSet {
 }
 
 /**
- * FNV-1a 32-bit hash over UTF-8 bytes ({GOTCHA-LOAD-01}, runtime_loader.md).
+ * FNV-1a 32-bit hash over UTF-8 bytes for URI and host-call registries.
  */
 const UTF8_ENCODER = new TextEncoder();
 

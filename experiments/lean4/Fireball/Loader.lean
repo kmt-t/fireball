@@ -8,54 +8,156 @@ namespace Fireball.Loader
 
 open Fireball.Tier1
 
-/-- A radix bucket brackets the global upper bound on start offsets.
-    Even in an empty bucket the predecessor can be in a previous bucket.
-    The terminal bucket has first = last = size. -/
-theorem interval_cut (key : Nat → Nat) (query size first last cut fuel : Nat)
-    (bounds : first ≤ last ∧ last ≤ size) (valid : cut ≤ size)
-    (sorted : ∀ i, i < size → (key i ≤ query ↔ i < cut))
-    (earlier : ∀ i, i < first → key i ≤ query)
-    (later : ∀ i, last ≤ i → i < size → query < key i)
-    (budget : last - first < 2 ^ fuel) :
-    FlatSearch.boundary (fun i => decide (key i ≤ query)) first last fuel = some cut := by
-  apply FlatSearch.boundary_exact
-  · apply Nat.le_of_not_gt
-    intro h
-    have := (sorted cut (by omega)).mp (earlier cut (by omega))
-    omega
-  · apply Nat.le_of_not_gt
-    intro h
-    have := (sorted last (by omega)).mpr (by omega)
-    have := later last (by omega) (by omega)
-    omega
-  · intro i _ hi
-    simpa using sorted i (by omega)
-  · exact budget
+/-- Search the records themselves. The first true predicate is the same
+    boundary as a declaration-order scan when true entries form a suffix. -/
+def cut {α : Type} (xs : List α) (p : α → Bool) (fuel : Nat) :=
+  FlatSearch.boundary (fun i => if h : i < xs.length then !p xs[i] else false) 0 xs.length fuel
 
-/-- Under the same partition, the candidate is the last eligible start.
-    Its end is checked separately because there may be a gap. -/
-theorem predecessor (key : Nat → Nat) (query size cut : Nat)
-    (valid : cut ≤ size) (positive : 0 < cut)
-    (sorted : ∀ i, i < size → (key i ≤ query ↔ i < cut)) :
-    key (cut - 1) ≤ query ∧ ∀ i, i < size → key i ≤ query → i ≤ cut - 1 := by
-  refine ⟨(sorted _ (by omega)).mpr (by omega), ?_⟩
-  intro i hi le
-  have := (sorted i hi).mp le
-  omega
+theorem cut_exact {α : Type} (xs : List α) (p : α → Bool) (fuel : Nat)
+    (ordered : xs.Pairwise fun a b => p a = true → p b = true)
+    (budget : xs.length < 2 ^ fuel) :
+    cut xs p fuel = some (xs.findIdx p) := by
+  apply FlatSearch.boundary_exact _ _ _ _ _ (Nat.zero_le _) List.findIdx_le_length _ (by simpa)
+  intro i _ hi
+  simp only [dite_eq_left hi, Bool.not_eq_true']
+  rw [List.lt_findIdx_iff]
+  constructor
+  · intro no
+    refine ⟨hi, fun j hj => ?_⟩
+    rcases Nat.eq_or_lt_of_le hj with rfl | lt
+    · exact no
+    apply Bool.eq_false_iff.mpr
+    intro yes
+    have := List.pairwise_iff_getElem.mp ordered j i (by omega) hi lt yes
+    simp_all
+  · rintro ⟨_, h⟩
+    exact h i (Nat.le_refl _)
 
-/-- The candidate list is the equal-hash range in stable order. No
-    injectivity assumption on the hash, even for a pair of names. -/
-theorem exact_candidate {α : Type} (entries : List α) (inRange accept : α → Bool)
-    (complete : ∀ e, accept e = true → inRange e = true) :
-    (entries.filter inRange).find? accept = entries.find? accept := by
-  induction entries with
-  | nil => rfl
-  | cons e es ih =>
-    cases h : accept e
-    · cases r : inRange e <;> simp [List.find?, h, r, ih]
-    · simp [List.find?, h, complete e h]
+/-- Each section header precedes its nested records, whose starts are read
+    at successive cursor positions. The local step suffices for global order. -/
+theorem file_order (starts : List Nat)
+    (step : ∀ i, ∀ h : i + 1 < starts.length, starts[i] < starts[i+1]) :
+    starts.Pairwise (· < ·) := by
+  rw [List.pairwise_iff_getElem]
+  intro i j hi hj lt
+  induction j with
+  | zero => omega
+  | succ j ih =>
+    rcases Nat.eq_or_lt_of_le (Nat.le_of_lt_succ lt) with rfl | before
+    · exact step _ hj
+    · exact Nat.lt_trans (ih (by omega) before) (step _ hj)
+
+theorem interval_cut (starts : List Nat) (query fuel : Nat)
+    (step : ∀ i, ∀ h : i + 1 < starts.length, starts[i] < starts[i+1])
+    (budget : starts.length < 2 ^ fuel) :
+    cut starts (fun k => decide (query < k)) fuel =
+      some (starts.findIdx fun k => decide (query < k)) := by
+  apply cut_exact _ _ _ _ budget
+  exact (file_order starts step).imp (by intro a b lt; simp; omega)
 
 abbrev Name := List UInt8
+
+/-- Names denote the bytes of a borrowed ROM slice, not decoded text. -/
+def before (a b : Name) : Bool :=
+  decide (a.length < b.length ∨ (a.length = b.length ∧ a ≤ b))
+
+theorem name_trans (a b c : Name) (ab : before a b) (bc : before b c) : before a c := by
+  simp only [before, decide_eq_true_eq] at *
+  rcases ab with h | ⟨h, x⟩ <;> rcases bc with k | ⟨k, y⟩
+  all_goals first | left; omega | exact Or.inr ⟨h.trans k, List.le_trans x y⟩
+
+theorem name_total (a b : Name) : (before a b || before b a) = true := by
+  simp only [before, Bool.or_eq_true, decide_eq_true_eq]
+  rcases Nat.lt_trichotomy a.length b.length with h | h | h
+  · exact .inl (.inl h)
+  · exact (List.le_total a b).imp (fun x => .inr ⟨h,x⟩) (fun x => .inr ⟨h.symm,x⟩)
+  · exact .inr (.inl h)
+
+theorem name_eq {a b : Name} (ab : before a b) (ba : before b a) : a = b := by
+  simp only [before, decide_eq_true_eq] at *
+  exact List.le_antisymm ((ab.resolve_left (by omega)).2) ((ba.resolve_left (by omega)).2)
+
+structure Export where
+  name : Name
+  kind : Nat
+  index : Nat
+
+def sortedExports (xs : List Export) := xs.mergeSort fun a b => before a.name b.name
+
+theorem export_order (xs : List Export) :
+    (sortedExports xs).Pairwise (fun a b => before a.name b.name = true) :=
+  List.pairwise_mergeSort (le := fun a b : Export => before a.name b.name)
+    (fun a b c => name_trans a.name b.name c.name) (fun a b => name_total a.name b.name) xs
+
+/-- Sorting permutes whole records. For unique Wasm export names the lower
+    bound points to the original kind and module index, independent of position. -/
+theorem export_lookup (xs : List Export) (e : Export) (fuel : Nat)
+    (adjacent : ∀ j, ∀ h : j + 1 < (sortedExports xs).length,
+      (sortedExports xs)[j].name ≠ (sortedExports xs)[j+1].name)
+    (budget : xs.length < 2 ^ fuel) :
+    let ys := sortedExports xs
+    let p := fun a : Export => before e.name a.name
+    cut ys p fuel = some (ys.findIdx p) ∧
+      (ys[ys.findIdx p]? = some e ↔ e ∈ xs) := by
+  intro ys p
+  have perm : ys.Perm xs := List.mergeSort_perm _ _
+  have ordered := export_order xs
+  refine ⟨cut_exact ys p fuel (ordered.imp (fun {a b} h yes => name_trans e.name a.name b.name yes h)) (by rw [perm.length_eq]; exact budget), ?_⟩
+  rw [← perm.mem_iff, List.getElem?_eq_some_iff]
+  constructor
+  · rintro ⟨h, eq⟩
+    rw [← eq]
+    exact List.getElem_mem h
+  intro mem
+  obtain ⟨i, hi, he⟩ := List.getElem_of_mem mem
+  have hit : p ys[i] = true := by simp [p, he, before]
+  have h : ys.findIdx p < ys.length := List.findIdx_lt_length_of_exists ⟨_, List.getElem_mem hi, hit⟩
+  refine ⟨h, ?_⟩
+  have ge : p ys[ys.findIdx p] = true := List.findIdx_getElem
+  rcases Nat.lt_trichotomy (ys.findIdx p) i with lt | eq | gt
+  · let j := ys.findIdx p
+    have hj : j + 1 < ys.length := Nat.lt_of_le_of_lt lt hi
+    have next : before ys[j+1].name e.name := by
+      rcases Nat.eq_or_lt_of_le (show j + 1 ≤ i from lt) with same | less
+      · simp [same, he, before]
+      · have le := List.pairwise_iff_getElem.mp ordered _ _ hj hi less
+        rwa [he] at le
+    exact False.elim (adjacent j hj (name_eq
+      (List.pairwise_iff_getElem.mp ordered j (j+1) h hj (by omega))
+      (name_trans _ _ _ next ge)))
+  · simp [eq, he]
+  · obtain ⟨_, no⟩ := (List.lt_findIdx_iff ys p i).mp gt
+    have := no i (Nat.le_refl _)
+    simp_all
+
+/-- An import is identified by two independent byte strings. Duplicates
+    resolve to the first declaration without permuting the import array. -/
+theorem import_first (xs : List (Name × Name)) (m f : Name) (i : Nat) (hi : i < xs.length) :
+    (xs.findIdx fun x => decide (x.1 = m ∧ x.2 = f)) = i ↔
+      xs[i] = (m,f) ∧ ∀ j, ∀ hj : j < i, xs[j] ≠ (m,f) := by
+  rw [List.findIdx_eq hi]
+  simp [Prod.ext_iff]
+
+/-- A successful nonzero cut identifies the last eligible start. -/
+theorem predecessor (starts : List Nat) (query fuel k : Nat)
+    (step : ∀ i, ∀ h : i + 1 < starts.length, starts[i] < starts[i+1])
+    (budget : starts.length < 2 ^ fuel)
+    (result : cut starts (fun x => decide (query < x)) fuel = some k) (positive : 0 < k) :
+    ∀ i, ∀ hi : i < starts.length, starts[i] ≤ query ↔ i ≤ k - 1 := by
+  rw [interval_cut starts query fuel step budget, Option.some.injEq] at result
+  subst k
+  intro i hi
+  rw [show i ≤ _ - 1 ↔ i < starts.findIdx (fun x => decide (query < x)) from
+    Nat.le_sub_one_iff_lt positive, List.lt_findIdx_iff]
+  simp only [decide_eq_false_iff_not, Nat.not_lt]
+  constructor
+  · intro le
+    refine ⟨hi, fun j hj => ?_⟩
+    rcases Nat.eq_or_lt_of_le hj with rfl | lt
+    · exact le
+    exact Nat.le_trans (Nat.le_of_lt (List.pairwise_iff_getElem.mp (file_order starts step) j i (by omega) hi lt)) le
+  · exact fun h => h.2 i (Nat.le_refl _)
+
 abbrev Signature := List UInt8 × List UInt8
 
 structure Provider where

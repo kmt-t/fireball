@@ -121,7 +121,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 ### シナリオ 1: Tier 1 Core + Tier 2 Loader & Linear Memory
 <!-- traceability: {ROMParsing} {Runtime_BumpAllocator} {MemoryBoundaryCheck} -->
-- **対象コンポーネント**: `runtime_loader`, `interpreter`, `system_containers` (RadixBinaryTreeView, FlatMapView)
+- **対象コンポーネント**: `runtime_loader`, `interpreter`, `system_containers`
 - **WAT シナリオ**:
   - アクティブデータセグメント（Active Data Segments）による ROM 文字列・バイナリ配列の初期配置
   - ゲスト関数からのリニアメモリアクセス（`i32.load` / `i32.store`）

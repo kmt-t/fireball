@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BLOCK_INDEX_NONE, JIT_REF_UNOBSERVED } from "../src/tier2_runtime/plugin.ts";
 import { createSystem } from "../src/composition/create_system.ts";
-import { BumpArena, fnv1a32, ReadOnlyRadixBinaryTreeStorage } from "../src/tier1_core/containers.ts";
+import { BumpArena } from "../src/tier1_core/containers.ts";
 import type { ImportedModuleFunc } from "../src/tier2_runtime/execution_context.ts";
 import { blockEndPc } from "../src/tier2_runtime/wasm/annotation_codec.ts";
 import { ByteCursor, encodeU32Leb128, WasmDecodeError } from "../src/tier2_runtime/wasm/leb128.ts";
 import {
-  decodeRomName, findExportedFunc, findImport, getFunction, getFuncType, getGlobal, getSection,
+  decodeRomName, findExport, findExportedFunc, findImport, getFunction, getFuncType, getGlobal, getSection,
   loadWasmModule, lookupByFileOffset, type ParseEvent,
 } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -138,7 +138,7 @@ test("TEST-LOAD-32/53: LEB128 stops at the width limit or the section boundary",
   }
 });
 
-test("TEST-LOAD-40..44: ROM spans, imported indices and cross-bucket data", () => {
+test("TEST-LOAD-40..44: ROM spans, imported indices and file order", () => {
   // Import a function and a global before the definitions. The i32.const
   // immediate is itself 0x0b, so scanning to the first END byte is incorrect.
   const types = "0105016000017f";
@@ -156,7 +156,8 @@ test("TEST-LOAD-40..44: ROM spans, imported indices and cross-bucket data", () =
   const mod = loaded.value;
   const at = (pos: number) => lookupByFileOffset(mod, pos);
   assert.equal(mod.bytes, bytes);
-  assert.equal(mod.entityOffsetIndex.size, 10);
+  assert.deepEqual(mod.entities, events);
+  assert.ok(mod.entities.every((e, i) => i === 0 || mod.entities[i - 1]!.startOffset < e.startOffset));
   assert.equal(events.length, 10);
   assert.deepEqual(at(8), { kind: "SECTION", index: 1, startOffset: 8, endOffset: 15 });
   const spans = [
@@ -181,13 +182,15 @@ test("TEST-LOAD-40..44: ROM spans, imported indices and cross-bucket data", () =
   }
 });
 
-test("TEST-LOAD-41: the last eligible start can precede a bucket or its terminal boundary", () => {
-  const ranges = [{ start: 3, end: 52 }, { start: 57, end: 90 }];
-  const view = new ReadOnlyRadixBinaryTreeStorage(ranges.map(value => ({ key: value.start, value })), 4).asView();
-  for (let offset = 0; offset <= 96; offset++) {
-    assert.equal(view.findInterval(offset, r => r.start, r => r.end),
-      ranges.find(r => r.start <= offset && offset < r.end));
+test("TEST-LOAD-41: a gap after an initializer does not fall back to the enclosing section", () => {
+  const bytes = Buffer.from(header + "060b027f0041010b7f0041020b", "hex");
+  const loaded = loadWasmModule(bytes);
+  assert.ok(loaded.ok);
+  for (const pos of [0, 7, 8, 12, 13, 15, 16, 17, 18, 20, 21]) {
+    const expected: ParseEvent | undefined = loaded.value.entities.findLast(e => e.startOffset <= pos);
+    assert.equal(lookupByFileOffset(loaded.value, pos), expected && pos < expected.endOffset ? expected : null);
   }
+  assert.equal(lookupByFileOffset(loaded.value, 16), null);
 });
 
 test("TEST-LOAD-12: permuting export declarations preserves function identities", () => {
@@ -207,25 +210,36 @@ test("TEST-LOAD-12: permuting export declarations preserves function identities"
   }
 });
 
-test("TEST-LOAD-11/13/31/46/47/54: equal-hash exports use the original ROM bytes", () => {
+test("TEST-LOAD-11/13/31/46/47/54: exports use byte length then unsigned ROM bytes", () => {
   const [a, b] = ["ufbwjn", "rsksbm"];
-  assert.equal(fnv1a32(a), fnv1a32(b));
-  const names = [a, b, "α", ...Array.from({ length: 65 }, (_, i) => "func" + i)];
+  const names = [a, b, "α", "z", "aa", "a", "a\0", "é", "e\u0301", ...Array.from({ length: 65 }, (_, i) => "func" + i)];
   const bytes = emitWasmModule({ types: [signature], functions: names.map(constant) });
   const loaded = loadWasmModule(bytes, new BumpArena(16384));
   assert.ok(loaded.ok);
   const mod = loaded.value;
   assert.equal(mod.exports.length, names.length);
-  for (const [i, name] of names.entries()) {
+  const sorted = [...names].sort((a, b) => Buffer.byteLength(a) - Buffer.byteLength(b) ||
+    Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  for (const [i, name] of sorted.entries()) {
     const entry = mod.exports[i]!;
     assert.equal("name" in entry, false);
     assert.equal(decodeRomName(mod, entry.nameOffset, entry.nameLength), name);
-    assert.equal(findExportedFunc(mod, name), i);
+    assert.equal(findExportedFunc(mod, name), names.indexOf(name));
+    assert.equal(findExport(mod, name, "memory"), null);
   }
   for (const missing of ["", "other", "func"]) assert.equal(findExportedFunc(mod, missing), null);
   const single = loadWasmModule(emitWasmModule({ types: [signature], functions: [constant(a, 1)] }));
   assert.ok(single.ok);
   assert.equal(findExportedFunc(single.value, b), null);
+});
+
+test("TEST-LOAD-46: duplicate export names fail before publication and restore the arena", () => {
+  const bytes = emitWasmModule({ types: [signature], functions: [constant("x", 1), constant("y", 2), constant("x", 3)] });
+  assert.throws(() => new WebAssembly.Module(bytes), WebAssembly.CompileError);
+  const arena = new BumpArena(4096);
+  arena.alloc(8, 8);
+  assert.equal(loadWasmModule(bytes, arena).ok, false);
+  assert.equal(arena.used, 8);
 });
 
 test("TEST-LOAD-45: matching an import requires both ROM spans, even with identical joined names", () => {
@@ -241,6 +255,9 @@ test("TEST-LOAD-45: matching an import requires both ROM spans, even with identi
   const single = loadWasmModule(emitWasmModule({ types: [signature], imports: imports.slice(0, 1), functions: [] }));
   assert.ok(single.ok);
   assert.equal(findImport(single.value, "a", "b::c"), null);
+  const repeated = loadWasmModule(emitWasmModule({ types: [signature], imports: [imports[0]!, imports[0]!], functions: [] }));
+  assert.ok(repeated.ok);
+  assert.equal(findImport(repeated.value, "a::b", "c"), repeated.value.imports[0]);
 });
 
 test("TEST-CFG-11 / TEST-LOAD-20..24: preflight cannot freeze a previous provider", () => {
@@ -529,4 +546,40 @@ test("TEST-JITC-20: Loader enforces nesting before JIT publication", () => {
       if (!loaded.ok) assert.match(loaded.error.message, /FB_CONF_MAX_NESTING_DEPTH/);
     }
   }
+});
+
+test("TEST-LOAD-73: sparse sections charge only the header and two entity records", () => {
+  const bytes = new Uint8Array(12291);
+  bytes.set(Buffer.from(header, "hex"));
+  bytes.set([0, ...encodeU32Leb128(12288 - 11), 0], 8);
+  bytes.set([0, 1, 0], 12288);
+  assert.doesNotThrow(() => new WebAssembly.Module(bytes));
+  const capacity = 64 + 2 * 12;
+  const arena = new BumpArena(capacity);
+  const loaded = loadWasmModule(bytes, arena);
+  assert.ok(loaded.ok);
+  assert.equal(arena.used, capacity);
+  for (let pos = 0; pos <= bytes.length; pos++) {
+    const expected = pos < 8 || pos === bytes.length ? undefined : pos < 12288 ? 8 : 12288;
+    assert.equal(lookupByFileOffset(loaded.value, pos)?.startOffset, expected);
+  }
+  const short = new BumpArena(8 + capacity - 1);
+  short.alloc(8, 8);
+  assert.equal(loadWasmModule(bytes, short).ok, false);
+  assert.equal(short.used, 8);
+});
+
+test("TEST-LOAD-73: empty tables and an empty export name need no auxiliary index", () => {
+  const empty = loadWasmModule(Buffer.from(header, "hex"), new BumpArena(64));
+  assert.ok(empty.ok);
+  assert.equal(lookupByFileOffset(empty.value, 8), null);
+  assert.equal(findImport(empty.value, "", ""), null);
+  assert.equal(findExportedFunc(empty.value, ""), null);
+  const bytes = Buffer.from(header + "0105016000017f030201000704010000000a0601040041010b", "hex");
+  const loaded = loadWasmModule(bytes, new BumpArena(1024));
+  assert.ok(loaded.ok);
+  assert.equal(findExportedFunc(loaded.value, ""), 0);
+  assert.equal(findExportedFunc(loaded.value, "z"), null);
+  const layout = loaded.value.arenaLayout!;
+  assert.equal(layout.totalBytes, layout.annotationsOffset + loaded.value.functions[0]!.annotationPool.length);
 });

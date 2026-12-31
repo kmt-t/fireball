@@ -4,11 +4,11 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { jitInboundBytes, jitSlotCapacity, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitInboundBytes, jitSlotCapacity, jitSlotCount, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
- * and docs/requires/requirement_list.md ({GLOBAL_StrictMemoryLimit}: static <= 21KB / RAM 32KB).
+ * and docs/requires/requirement_list.md ({GLOBAL_StrictMemoryLimit} for Minimal).
  *
  * Loads external JSON configuration files (`config/default.json` by default, or `FIREBALL_CONFIG` env var /
  * explicit `configPath`), parses strictly from `unknown` with zero `any`, and validates all invariants.
@@ -107,6 +107,8 @@ export interface SystemConfig extends Partial<JitSettings> {
   readonly virqMaxSources: number;
 }
 
+export const STANDARD_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/standard.json");
+export const PC_MAX_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/pc_max.json");
 export const MINIMAL_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/minimal.json");
 export const DEFAULT_CONFIG_PATH = path.resolve(import.meta.dirname, "../../config/default.json");
 
@@ -291,29 +293,50 @@ function hasJitSettings(cfg: SystemConfig): cfg is JitSystemConfig {
   return JIT_FIELDS.every(key => cfg[key] !== undefined);
 }
 
-export function requireJitConfig(cfg: SystemConfig): JitSystemConfig {
+function activeJitSettings(cfg: SystemConfig): JitSystemConfig {
   assert.ok(cfg.features.enableJit && hasJitSettings(cfg), "Missing active JIT configuration");
   for (const key of JIT_FIELDS) {
     if (key === "jitHotThreshold") continue;
     assert.ok(Number.isSafeInteger(cfg[key]) && cfg[key] >= 0, `Invalid JIT setting: ${key}`);
   }
   assert.ok(cfg.jitMaxBodyBytes > 0 && cfg.maxTraceInstructions > 0, "Invalid JIT compiler capacity");
-  const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
-  assert.ok(Number.isInteger(cfg.jitHotThreshold) && cfg.jitHotThreshold >= 1 &&
-    slots + cfg.jitHotThreshold + 2 <= 256, "JIT slots + hot threshold + 2 must fit u8 states");
-  jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
+  assert.ok(Number.isSafeInteger(cfg.jitHotThreshold) && cfg.jitHotThreshold > 0, "Invalid JIT hot threshold");
+  assert.ok(cfg.jitCommonCodeBytes > 0 && cfg.jitBankSize > 0, "JIT regions must be nonempty");
   assert.ok(
     cfg.jitCacheBytes === cfg.jitCommonCodeBytes + cfg.jitNumBuffers * cfg.jitBankSize,
     "FB_CONF_JIT_CACHE_SIZE must equal common + numBuffers * bankSize",
   );
-  assert.ok(
-    cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
-    "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE",
-  );
+  assert.ok(cfg.jitCachePageSize > 0 && cfg.jitCacheBytes % cfg.jitCachePageSize === 0,
+    "FB_CONF_JIT_CACHE_SIZE must be a multiple of FB_CONF_JIT_CACHE_PAGE_SIZE");
+  assert.equal(cfg.jitCacheBytes % 4096, 0, "JIT cache must be a multiple of 4 KiB");
   return cfg;
 }
 
+/** Logical capacities are independent of the current dispatcher and packed keys. */
+function jitLayout(cfg: JitSystemConfig) {
+  const slots = jitSlotCount(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
+  const referenceStates = slots + cfg.jitHotThreshold + 2;
+  const exitKeys = 2 * slots;
+  assert.ok(Number.isSafeInteger(referenceStates) && Number.isSafeInteger(exitKeys), "JIT capacity overflow");
+  return { slots, referenceStates, exitKeys };
+}
+
+export function requireJitConfig(cfg: SystemConfig): JitSystemConfig {
+  const active = activeJitSettings(cfg);
+  const layout = jitLayout(active);
+  jitSlotCapacity(active.jitNumBuffers, active.jitBankEntryCapacity);
+  assert.ok(layout.referenceStates <= 256, "JIT slots + hot threshold + 2 must fit u8 states");
+  jitInboundBytes(active.jitMaxInboundChainsPerBank);
+  return active;
+}
+
 export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
+  validateProfileConfig(cfg);
+  if (cfg.features.enableJit) requireJitConfig(cfg);
+  return cfg;
+}
+
+export function validateProfileConfig(cfg: SystemConfig): SystemConfig {
   assert.ok(Number.isInteger(cfg.maxFunctions) && cfg.maxFunctions >= 1 && cfg.maxFunctions <= FUNCTION_INDEX_NONE,
     "FB_CONF_MAX_FUNCTIONS must fit the function index space excluding 0xffff");
   if (cfg.features.enableProfiler) validateProfileLimits(cfg);
@@ -349,20 +372,54 @@ export function validateSystemConfig(cfg: SystemConfig): SystemConfig {
   return cfg;
 }
 
-function validateRamBudget(cfg: SystemConfig): void {
-  const minimal = cfg.profileName === "embedded-minimal";
-  const budget = estimateRam(cfg);
-  if (minimal && budget.jit) {
-    assert.equal(budget.jit.cacheBytes % 4096, 0, "Minimal JIT cache must be a multiple of 4 KiB");
-  }
-  if (minimal || cfg.profileName === "embedded-default") {
-    assert.ok(budget.staticBytes <= STATIC_LIMIT, `Non-JIT core static bytes ${budget.staticBytes} > 21,504`);
-    assert.ok(budget.accountedBytes <= RAM_LIMIT, `RAM subtotal ${budget.accountedBytes} > 32,768`);
+interface ResourceLimits {
+  readonly staticBytes: number | null;
+  readonly ramBytes: number | null;
+  readonly romBytes: number | null;
+  readonly stackFloor: number;
+}
+
+const minimal: ResourceLimits = Object.freeze({ staticBytes: 21 * 1024, ramBytes: 32 * 1024, romBytes: 96 * 1024, stackFloor: 8192 });
+const standard: ResourceLimits = Object.freeze({ staticBytes: null, ramBytes: 64 * 1024, romBytes: 128 * 1024, stackFloor: 8192 });
+const legacy: ResourceLimits = Object.freeze({ ...minimal, stackFloor: 0 });
+const host: ResourceLimits = Object.freeze({ staticBytes: null, ramBytes: null, romBytes: null, stackFloor: 0 });
+
+export function resourceLimits(profileName: string): ResourceLimits {
+  switch (profileName) {
+    case "embedded-minimal": return minimal;
+    case "embedded-standard": return standard;
+    case "embedded-default": return legacy;
+    case "pc-max":
+    case "core-spec-host": return host;
+    default: return host; // Existing named host fixtures have no MCU budget.
   }
 }
 
-const STATIC_LIMIT = 21 * 1024;
-const RAM_LIMIT = 32 * 1024;
+interface Assessment {
+  readonly remainingBytes: number | null;
+  readonly status: "incomplete" | "over" | "within";
+}
+
+function assessBytes(used: number, limit: number | null, complete: boolean): Assessment {
+  checkedBytes(used);
+  if (limit === null) return { remainingBytes: null, status: "incomplete" };
+  const remainingBytes = limit - used;
+  if (remainingBytes < 0) return { remainingBytes, status: "over" };
+  return { remainingBytes, status: complete ? "within" : "incomplete" };
+}
+
+/** The caller supplies disjoint ROM contributions and whether they cover the build. */
+export function estimateRom(cfg: SystemConfig, used: number, complete = false) {
+  return assessBytes(used, resourceLimits(cfg.profileName).romBytes, complete);
+}
+
+function validateRamBudget(cfg: SystemConfig): void {
+  const budget = estimateRam(cfg);
+  if (budget.status !== "over") return;
+  const limits = budget.limits;
+  assert.ok(!budget.staticOver, `Non-JIT core static bytes ${budget.staticBytes} > ${limits.staticBytes?.toLocaleString("en-US")}`);
+  assert.fail(`RAM subtotal ${budget.accountedBytes} > ${limits.ramBytes?.toLocaleString("en-US")}`);
+}
 
 function coreStaticBytes(cfg: SystemConfig): number {
   const vmmio = planVmmio(cfg);
@@ -408,15 +465,18 @@ function checkedBytes(n: number): number {
 }
 
 function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
-  const slots = jitSlotCapacity(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
-  const inboundBytes = cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank);
+  const layout = jitLayout(cfg);
+  // Only charge the compact ABI where its reverse keys and count are representable.
+  const inboundBytes = layout.exitKeys <= 256 && cfg.jitMaxInboundChainsPerBank <= 255
+    ? cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank) : undefined;
   const cacheBytes = cfg.jitCacheBytes;
-  const knownBytes = checkedBytes(cacheBytes + inboundBytes);
-  if (!dims) return { slots, cacheBytes, inboundBytes, knownBytes, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
+  const knownBytes = checkedBytes(cacheBytes + (inboundBytes ?? 0));
+  const common = { ...layout, cacheBytes, inboundBytes, knownBytes };
+  if (!dims) return { ...common, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
   assert.ok(dims.workspaceBytes >= cfg.jitMaxBodyBytes, "Workspace must cover the combined output");
-  const tables = slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
+  const tables = layout.slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
   const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
-  return { slots, cacheBytes, inboundBytes, knownBytes, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
+  return { ...common, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
 }
 
 /** Evaluate the reference profile. Missing ABI dimensions leave a residual
@@ -425,20 +485,21 @@ export function estimateRam(cfg: SystemConfig, dims: RamDimensions = {}) {
   return composeRamBudget(cfg, coreStaticBytes(cfg), dims);
 }
 
-/** Use the static subtotal of one layout only. Minimal reserves the native
+/** Use the static subtotal of one layout only. Embedded presets reserve native
  * and interrupt stacks even before the other target dimensions are known. */
 export function composeRamBudget(cfg: SystemConfig, staticBytes: number, dims: RamDimensions = {}) {
-  const stackFloor = cfg.profileName === "embedded-minimal" ? 8192 : 0;
-  const extra = checkedBytes(dims.coreExtraBytes ?? stackFloor);
-  assert.ok(extra >= stackFloor, "Minimal must cover the native and interrupt stacks");
+  const limits = resourceLimits(cfg.profileName);
+  const extra = checkedBytes(dims.coreExtraBytes ?? limits.stackFloor);
+  assert.ok(extra >= limits.stackFloor, "Budget must cover the native and interrupt stacks");
   const coreBytes = checkedBytes(staticBytes) + extra;
-  const jit = cfg.features.enableJit ? jitReservation(requireJitConfig(cfg), dims.jit) : undefined;
+  const jit = cfg.features.enableJit ? jitReservation(activeJitSettings(cfg), dims.jit) : undefined;
   const jitBytes = jit ? (jit.residentBytes ?? jit.knownBytes) + jit.workspaceBytes : 0;
-  const accountedBytes = checkedBytes(coreBytes + jitBytes);
-  const complete = dims.coreExtraBytes !== undefined && (!jit || jit.residentBytes !== undefined);
-  const status = staticBytes > STATIC_LIMIT || accountedBytes > RAM_LIMIT ? "over"
-    : complete ? "within" : "incomplete";
-  return { staticBytes, jit, accountedBytes, remainingBytes: RAM_LIMIT - accountedBytes, status } as const;
+  const accountedBytes = coreBytes + jitBytes;
+  const complete = dims.coreExtraBytes !== undefined &&
+    (!jit || (jit.residentBytes !== undefined && jit.inboundBytes !== undefined));
+  const { remainingBytes, status } = assessBytes(accountedBytes, limits.ramBytes, complete);
+  const staticOver = limits.staticBytes !== null && staticBytes > limits.staticBytes;
+  return { limits, staticBytes, staticOver, jit, accountedBytes, remainingBytes, status: staticOver ? "over" : status } as const;
 }
 
 function parseJitAndVmmioConfig(raw: Record<string, unknown>) {
@@ -541,14 +602,24 @@ export function parseSystemConfig(raw: unknown): SystemConfig {
   return validateSystemConfig(decodeSystemConfig(raw));
 }
 
-export function loadSystemConfig(configPath?: string, compose?: (base: SystemConfig) => SystemConfig): SystemConfig {
+function readConfig(configPath?: string): SystemConfig {
   const target = configPath ?? process.env["FIREBALL_CONFIG"] ?? DEFAULT_CONFIG_PATH;
   const parsed: unknown = JSON.parse(fs.readFileSync(target, "utf8"));
-  const base = decodeSystemConfig(parsed);
+  return decodeSystemConfig(parsed);
+}
+
+/** Inspect the requested design before requiring an executable TS layout. */
+export function loadProfileConfig(configPath?: string): SystemConfig {
+  return validateProfileConfig(readConfig(configPath));
+}
+
+export function loadSystemConfig(configPath?: string, compose?: (base: SystemConfig) => SystemConfig): SystemConfig {
+  const base = readConfig(configPath);
   return validateSystemConfig(compose ? compose(base) : base);
 }
 
-export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadSystemConfig();
+// Backend validation follows the final mode override in createSystem.
+export const DEFAULT_SYSTEM_CONFIG: SystemConfig = loadProfileConfig();
 
 /** The plan owns each reservation. A numeric ID alone cannot claim one. */
 export interface FixedTaskSlot { readonly id: TaskId }

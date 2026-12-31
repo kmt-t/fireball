@@ -45,6 +45,8 @@
 | `jit_stack_words_t` | `uint8_t` | トレース使用スタックワード数 |
 | `jit_body_count_t` | `uint8_t` | JIT trace 生成操作数の上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`。容量判定後の件数を格納する |
 
+上表は現行の固定幅 ABI に対する条件である。[system_config.md](docs/components/tier1_core/system_config.md) §3.1 の論理構成値は格納前に各型の上限と照合する。PC Max の生成操作数 1,024 は `jit_body_count_t` に収まらない。切り詰めや固定幅のままの実行を認めない。
+
 Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索引を持たない。
 
 ### コンテキストと PIC 契約

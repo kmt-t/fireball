@@ -2652,3 +2652,14 @@ test("TEST-JITR-152: Minimal accepts the sum loop and refuses oversized metadata
     sys.destroy();
   }
 });
+
+test("TEST-JITR-153: Standard loads the common code and promotes the sum loop", async () => {
+  const { STANDARD_CONFIG_PATH } = await import("../src/tier1_core/config.ts");
+  const sys = createSystem({ configPath: STANDARD_CONFIG_PATH });
+  assert.ok(sys.vsoc.load(buildSumLoopWasm()).ok);
+  assert.ok(sys.jit?.commonCode && sys.jit.commonCode.codeBytes <= 2048);
+  assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+  assert.equal(sys.jit.stats.compilations, 1);
+  assert.ok(sys.jit.stats.traceHits > 0);
+  sys.destroy();
+});

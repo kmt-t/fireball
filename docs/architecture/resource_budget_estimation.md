@@ -110,6 +110,17 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 
 TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam` で参照実装固有の静的小計 16,464 B から既知分 29,291 B を得る。`composeRamBudget` には評価する配置の静的小計を一つだけ渡す。TS の実行試験は出力と各面の容量、入力ごとのアリーナ受入れを確認する。Native の実ステンシル、ABI、スタック最大使用量、MPU 境界とリンカ配置は実ビルドで確認するまで未判定である。
 
+### 5.2 プロファイル別の予算判定
+
+<!-- traceability: {GLOBAL_StrictMemoryLimit} {META_ConfigurableSystem} {Resource_Estimation_Model} -->
+[system_config.md](docs/components/tier1_core/system_config.md) §3.1 の選択から [config.ts](experiments/tssim/src/tier1_core/config.ts) の `resourceLimits` で予算を確定する。構成の受入れと `estimateRam` は同じ判定結果を使う。コア静的上限は設定した構成だけに適用し、物理 RAM の既知分にはスタック仮予約を含める。TS の `coreExtraBytes` はこの予約を含む総量なので、仮予約より小さい値を拒否する。`estimateRom` には §6 の重複のない合計と集計完了の有無を渡す。
+
+- 既知分だけで適用上限を超えた時点で超過とする。全項目確定かつ上限内なら適合。上限未指定または未確定の項目があれば未判定とし、上限未指定時は残額も未定とする。RAM と ROM は個別に評価する。
+- Standard の TS 静的小計は 22,608 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,627 B。§5.1 と同じ記号で、残額条件は `X' + 72 × (D + I) + M + U + T ≤ 24,909 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
+- PC Max は現行の逆引き表現に収まらない。表現が未確定の領域は既知分から除外し、未計上として扱う。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
+
+[Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean) の `layouts` は 3 構成の区画とページ条件、`dispatcher` は現行 TS の枠数と参照表現の境界を扱う。`within_iff`、`known_over`、`host_unrated` は予算判定の条件を示す。`minimal_example` は §5.1 の例を共通判定に接続し、`standard_residual` は Standard の残額条件を導く。
+
 ## 6. ROM容量とWASM入力
 
 <!-- traceability: {Resource_Estimation_Model} {ROMParsing} {JIT_AssemblyStencilCodegen} -->

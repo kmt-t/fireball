@@ -35,6 +35,30 @@ TCB は上限を $C$、デバッガを含む基盤タスク数を $B$、サー�
 
 各プールの必要量は整列余白を含む区間長の総和とする。アドレス加算・件数・配列サイズの表現範囲を検査してから対象の整数型へ変換する。外部予約や他用途の領域を含めて上限超過なら構成を拒否する。内数の SHM はカーネル予算に一度だけ計上する。定数表は ROM、待機や貸与などの可変状態は RAM に計上し、物理バック領域を持たない仮想予約を RAM に加算しない。
 
+#### 評価プロファイルの選択
+
+<!-- traceability: {META_ConfigurableSystem} {Resource_Estimation_Model} {GLOBAL_StrictMemoryLimit} {GLOBAL_StaticScalability} -->
+[requirement_list.md](docs/requires/requirement_list.md) §4 の最小構成と想定構成に、それぞれ Minimal と Standard を対応付ける。PC Max はホスト上の大規模構成を検討するための設計値である。評価対象の選択によって最小構成の合格条件は変わらない。
+
+| 項目 | Minimal | Standard | PC Max |
+| --- | ---: | ---: | ---: |
+| TS 構成ファイル | [minimal.json](experiments/tssim/config/minimal.json) | [standard.json](experiments/tssim/config/standard.json) | [pc_max.json](experiments/tssim/config/pc_max.json) |
+| 構成名 | `embedded-minimal` | `embedded-standard` | `pc-max` |
+| コア静的上限 | 21 KiB | 独立上限なし | 独立上限なし |
+| 物理 RAM / ROM 上限 | 32 / 96 KiB | 64 / 128 KiB | ホスト依存 |
+| Native・割込みスタックの仮予約 | 8 KiB | 8 KiB | 未確定 |
+| Runtime アリーナ | 4 KiB | 8 KiB | 16 MiB |
+| JIT 共通コード + 3 面 | 1 + 3 × 1 KiB | 2 + 3 × 2 KiB | 16 + 3 × 1,360 KiB |
+| JIT キャッシュ総量 | 4 KiB | 8 KiB | 4 MiB |
+| 面あたりの記述枠 / 被チェイン上限 | 4 / 8 | 24 / 32 | 4,096 / 32 |
+| 生成操作数 / 共用出力上限 | 32 / 512 B | 64 / 1,536 B | 1,024 / 64 KiB |
+
+1. プロファイルは初期値と適用予算を選ぶ。3 構成とも単一ゲスト、JIT 有効、昇格閾値 2、後方辺閾値 64 を初期値とする。PC Max はホスト用の大きな入力上限を持ち、最大値の全資源を同時に消費できることまでは保証しない。
+2. モードと上書き値を反映した構成に共通の容量検査を適用する。JIT 有効時は共通コード、各面容量、面あたりの記述枠、生成操作数、出力容量を正とする。総量は共通コードと 3 面の合計に一致し、4 KiB と設定ページサイズの両方で割り切れること。内部区画にはこの倍数制約を課さない。常駐枠数 S と閾値 T から参照状態数 S + T + 2、出口別の逆引きキー数 2S を求める。計算途中の桁あふれを許さない。
+3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` が共通検査、`loadSystemConfig` と `createSystem` が実行可否まで検査する。PC Max は現行 TS で JIT を選ぶと初期化前に拒否する。Interpreter 単独での起動には JIT 寸法を要求しない。
+
+既定の [default.json](experiments/tssim/config/default.json) は従来の非 JIT 起動と静的 21 KiB・物理 32 KiB の検査を維持し、スタックを別途入力する。[core_spec.json](experiments/tssim/config/core_spec.json) は引き続き Core Spec 試験専用である。これらのファイルを新しいプロファイルに読み替えない。
+
 ### 3.2 内部ブロック図
 <!-- traceability: {Resource_Estimation_Model} -->
 ```mermaid
@@ -120,7 +144,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 
 #### 3.3.4 vSoC / vMMIO（および任意の JIT 拡張定数）
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {vMMIO_Isolation} {META_ConfigurableSystem} {META_RestrictedPhysicalAccess} {META_FlatMapIndexed} {GLOBAL_StaticScalability} -->
-非 JIT コア構成では vSoC / vMMIO および `FB_CONF_INTERPRETER_YIELD_THRESHOLD` のみを使用し、`FB_CONF_JIT_*` は Tier 3 JIT プラグインを結線する拡張構成でのみ参照する。参照実装は実行モードを反映してから構成を検査する。非 JIT では JIT 固有値の省略を許し、検査と予約を行わない。JIT 有効時は全項目を要求する。`embedded-default` では [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 に従い、コア静的予約または物理 RAM の既知分が上限を超えれば構成を拒否する。構成の受理だけでは実機への適合は確定しない。
+非 JIT コア構成では vSoC / vMMIO および `FB_CONF_INTERPRETER_YIELD_THRESHOLD` のみを使用し、`FB_CONF_JIT_*` は Tier 3 JIT プラグインを結線する拡張構成でのみ参照する。参照実装は実行モードを反映してから構成を検査する。非 JIT では JIT 固有値の省略を許し、検査と予約を行わない。JIT 有効時は全項目を要求する。予算を設定した構成では [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 に従い、コア静的予約または物理 RAM の既知分が上限を超えれば構成を拒否する。構成の受理だけでは実機への適合は確定しない。
 
 | マクロ名 | 説明 | デフォルト値 | 導出元 |
 | :--- | :--- | :--- | :--- |
@@ -138,7 +162,7 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` | |
 | `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |
 | `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` | |
-| `FB_CONF_JIT_HOT_THRESHOLD` | 適格な基本ブロックの昇格に必要な累積進入回数 T（正整数）。常駐枠数 S = `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` に対し S + T + 2 ≤ 256。TS の `jitHotThreshold` に対応 | `2` | `jit_abi.md` |
+| `FB_CONF_JIT_HOT_THRESHOLD` | 適格な基本ブロックの昇格に必要な累積進入回数 T（正整数）。現行の 8 ビット参照では常駐枠数 S に対し S + T + 2 ≤ 256。TS の `jitHotThreshold` に対応 | `2` | `jit_abi.md` |
 | `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | 協調 yield までに取る LOOP 後方辺の回数。整数 1〜`0xffff_ffff` に限る。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
 
 | `FB_CONF_GUEST_RAM_BASE` | ゲストRAMの開始アドレス（64KB境界配置） | `0x00000000` | |
@@ -158,10 +182,10 @@ JITの有効・無効も個別のビルド定義では切り替えない。Inter
 
 vMMIO Stage 1アドレス窓へのアクセスは、有効サイズとの比較で保護する（`FastAddressCheck`）。境界外アドレスはトラップし、マスクで折り返して実行を継続しない。この判定は窓サイズが2の冪であることを要求しない。WASMリニアメモリは独立したページ数契約に従う。
 
-##### Minimal の JIT 拡張
+##### JIT 拡張の配置条件
 
 <!-- traceability: {META_ConfigurableSystem} {GLOBAL_StrictMemoryLimit} {Resource_Estimation_Model} -->
-Minimal ではキャッシュ全体を 4 KiB の倍数とし、構成したページ単位の検査も満たす。各面のサイズにはこの倍数制約を掛けない。[minimal.json](experiments/tssim/config/minimal.json) は共通コード 1 KiB と 1 KiB の 3 面を 1 ページに収める。各面は記述子 4 件、被チェイン 8 件。昇格閾値は 2、生成操作上限は 32、定数プールを含む共用出力上限は 512 B とする。全枠共通の配置上界にはヘッダ等も含め、従来どおり 1 面の容量と照合する。
+キャッシュの区画と容量は §3.1 の構成から決める。全枠共通の配置上界にはヘッダ等も含め、従来どおり 1 面の容量と照合する。
 
 ##### 物理 SHM のオフセット管理領域
 <!-- traceability: {GLOBAL_StrictMemoryLimit} {DynamicMmap} -->

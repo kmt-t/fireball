@@ -128,6 +128,40 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam`
 
 RAMの`.bss`、実行時に生成するcode、debug情報、再配置情報などはROM load imageとの重複を避け、対象linker mapの各sectionに従って分類する。対象CPUのlinker mapがないhost用機械語サイズを、組み込みROM容量へ換算しない。残余予算の試算は [RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean)、断片サイズの計測入口は [rom_budget.ts](experiments/tssim/benchmarks/rom_budget.ts) を参照する。
 
+### 6.1 非 JIT ランタイム単体と最小システム
+
+<!-- traceability: {Resource_Estimation_Model} {ROMParsing} -->
+[requirement_list.md](docs/requires/requirement_list.md) §4 の最小構成で、非 JIT ランタイムの常駐量を R、その他の常駐量を S とする。単体目標は R < 49,152 B、全体の制約は R + S ≤ 98,304 B。両方を満たす必要がある。単体目標は Cortex-M33 向けの WAMR Classic 部分リンク標本 55,206 B を下回るように設定した。優劣の判定には対象機能、外部依存、最適化条件を揃えた製品実装の測定を要する。
+
+[RomBudget.lean](experiments/lean4/Fireball/RomBudget.lean) の `Runtime` と `Outside` に、同じリンク結果から重複のない区間を割り当てる。ランタイムが単体でも必要とする補助関数、定数、初期値、配置余白は R に含める。システムと共用する場合も R に一度だけ計上する。S には追加分だけを含める。任意プラグインを外した [runtime_plugin_architecture.md](docs/components/tier2_runtime/runtime_plugin_architecture.md) の Interpreter 構成を用いる。JIT を搭載する構成の全体評価では、その常駐 ROM も含めて別途集計する。
+
+次の配分は `runtimePlan` の初期案で、各上限は等号を許す。既知分には命令表の寸法、アロケータの部分リンク、Clang 23.1.0 の Thumb・`-Oz` で測った C 断片を使った。未測定の行の既知分を 0 とする。命令数から各ハンドラのサイズを一律に外挿せず、型検証・制御構造を扱う Loader と命令種類の多い数値演算に大きな枠を置いた。各枠の妥当性は製品リンク時に照合する。
+
+| ランタイム内の計上先 | 上限 B | 既知分 B | 追加可能 B |
+|---|---:|---:|---:|
+| 共有命令表・属性表 | 2,560 | 2,352 | 208 |
+| アロケータ | 3,584 | 3,386 | 198 |
+| [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の解析・検証・リンク | 8,192 | 110 | 8,082 |
+| 制御・呼出し | 3,072 | 38 | 3,034 |
+| スタック・ローカル・グローバル命令 | 1,024 | 0 | 1,024 |
+| メモリ命令 | 3,072 | 100 | 2,972 |
+| 定数命令 | 512 | 0 | 512 |
+| 数値命令 | 8,192 | 384 | 7,808 |
+| 0xFC 命令 | 1,536 | 0 | 1,536 |
+| [interpreter.md](docs/components/tier2_runtime/interpreter.md) のディスパッチ・共通実行処理 | 3,072 | 0 | 3,072 |
+| [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) の認識・符号化・実行・融合 | 4,096 | 0 | 4,096 |
+| vSoC・中断復帰・ホスト呼出し境界 | 3,072 | 0 | 3,072 |
+| アドレス変換・vMMIO・vIRQ | 3,072 | 0 | 3,072 |
+| 残るランタイム共通処理・依存ライブラリ・配置余白 | 3,072 | 0 | 3,072 |
+| 合計 | 48,128 | 6,370 | 41,758 |
+
+`outsidePlan` はシステム統合用に 32 KiB、常駐ゲスト用に 16 KiB を置く。COOS・スケジューラ 8 KiB、IPC・SHM 6 KiB、HAL・ドライバ 8 KiB、サービス・ログ 6 KiB、ボード起動・その他固定資産・残る配置余白 4 KiB の合計が統合分となる。ゲストは全モジュールの合計とし、ROM 直接参照時も S に計上する。
+
+- `component_targets` は各枠を守れば R ≤ 48,128 B、S ≤ 49,152 B から両目標を満たすことを示す。全体の余白 1,024 B のうち、単体側へ移せるのは最大 1,023 B。局所枠を超えた場合は `compose` で再配分を検証できる。
+- `child_target` は他のランタイム項目の和を A として、A < 49,152 かつ A + S ≤ 98,304 のときだけ対象項目に `min(49,151 − A, 98,304 − A − S)` B まで許す。残額 0 と既に超過した場合を区別する。
+- 断片を使う試算では `sampled` が既知分 6,370 B と融合候補の追加量 f を各枠に一度ずつ加える。`sample_targets` と `remaining_total` により f ≤ 4,096 のとき局所枠の残額合計は 41,758 − f B。全体のみで再配分するときも `budget` により f を含む追加量は 42,781 B 以下、S と合わせて 91,934 B 以下を守る。91 B の常駐ゲストを置いた従来例は `sample_guest` で復元できる。完全な map を使う場合は実測値を直接集計し、断片を再加算しない。
+- [Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean) の `minimal_rom_targets` は §5.2 の判定と両目標を接続する。R が確定しても S に未確定項目が残る間は全体の適合を確定できない。既知分で上限を超えた場合は直ちに超過とする。
+
 ## 7. 実装規模
 
 <!-- traceability: {Size_20KSLOC} {Resource_Estimation_Model} -->

@@ -48,6 +48,21 @@ theorem within_iff (p : Profile) (core extra extension : Nat) (complete : Bool) 
 theorem rom_limits :
     (limits .minimal).rom = some 98304 ∧ (limits .standard).rom = some 131072 := by decide
 
+/-- The non-JIT design target is checked independently of the board limit.
+    The runtime map may be complete before all other sections are known. -/
+theorem minimal_rom_targets (runtime outside : Nat) (runtimeDone outsideDone : Bool) :
+    (assess (some (RomBudget.runtimeLimit - 1)) runtime runtimeDone = .within ∧
+     assess (limits .minimal).rom (runtime + outside) (runtimeDone && outsideDone) = .within) ↔
+    runtimeDone = true ∧ outsideDone = true ∧ RomBudget.Fits runtime outside := by
+  have rated (n used : Nat) (done : Bool) :
+      assess (some n) used done = .within ↔ used ≤ n ∧ done = true := by
+    unfold assess
+    by_cases h : used > n
+    · simp [h, Nat.not_le.mpr h]
+    · simp [h, Nat.le_of_not_gt h]
+  cases runtimeDone <;> cases outsideDone <;>
+    simp [limits, rated, RomBudget.Fits, RomBudget.runtimeLimit] <;> omega
+
 theorem known_over (cap used more : Nat) (complete : Bool) (h : cap < used) :
     assess (some cap) (used + more) complete = .over := by
   simp [assess, show cap < used + more by omega]

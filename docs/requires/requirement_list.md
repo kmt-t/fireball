@@ -128,6 +128,7 @@ graph LR
 
 - **メモリ制約**:
   - 最小構成: Cortex-M33 / RAM 32KB / ROM 96KB
+  - 最小構成の非 JIT ランタイム単体の ROM 設計目標は 48 KiB 未満とする。ゲストとシステムの残りを含めた全体の上限も独立に満たす（[resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §6.1）。
   - 想定構成: Cortex-M33 / RAM 64KB / ROM 128KB
   - ※ 評価は最小構成（32KB / 96KB）をターゲットとする。
 - **対象リファレンス環境**:

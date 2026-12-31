@@ -59,6 +59,8 @@ TCB は上限を $C$、デバッガを含む基盤タスク数を $B$、サー�
 3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` が共通検査、`loadSystemConfig` と `createSystem` が実行可否まで検査する。3 構成とも TS の JIT で実行できる。Interpreter 単独での起動には JIT 寸法を要求しない。
 4. JIT の可変幅フィールドは必要な状態数 n に対し、構成時に最小の幅 `w(n)` を選ぶ。1〜256 は 1 B、257〜65,536 は 2 B、それ以外は構成拒否とする。最大値 m を含む件数は 0 も表現するので n = m + 1 とする。各フィールドの幅は独立に選ぶ。実行中の幅判定は不要。
 
+最小構成の非 JIT ランタイム単体は [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §6.1 の設計目標で評価する。上表の物理 ROM 上限はゲストを含むシステム全体に適用する。
+
 既定の [default.json](experiments/tssim/config/default.json) は従来の非 JIT 起動と静的 21 KiB・物理 32 KiB の検査を維持し、スタックを別途入力する。[core_spec.json](experiments/tssim/config/core_spec.json) は引き続き Core Spec 試験専用である。これらのファイルを新しいプロファイルに読み替えない。
 
 ### 3.2 内部ブロック図

@@ -24,7 +24,7 @@ Fireball ハイパーバイザ（最小目標: Arm Cortex-M33 / RAM 32KB・静�
 | **Tier 3 Platform** | WASI Preview 1、HAL stdio（`MutableFlatMapStorage`）、libfireball 接続シナリオ | `src/tier3_platform/` |
 | **アーキテクチャ制約** | Tier 依存方向、`any` ゼロ、`Map`/`Set` ゼロ、21KB/32KB メモリ予算 | `tests/architecture.test.ts` |
 | **Core Spec 機械検査** | Node.js native 3 実行系差分テスト（`tests/core_spec_diff.test.ts`）および `wabt` `wast2json` 駆動の公式 `.wast` ランナー（`scripts/wast_runner.ts`） | `tests/core_spec_diff.test.ts`, `scripts/wast_runner.ts` |
-| **性能ベンチマーク** | `interp`、`interp-rpn`、`jit` と WAMR wasm32 の classic / fast を比較する。注釈の容量は `ann_b`、JIT の静的・動的指標は `jit_static`、`jit_dyn`、API 呼出し回数は `api_calls` | `benchmarks/wasm_insn_bench.ts` |
+| **性能ベンチマーク** | `interp`、`interp-rpn`、`jit` と WAMR wasm32 の classic / fast を比較する。注釈の容量は `ann_b`、JIT の静的・動的指標は `jit_static`、`jit_dyn`、API 呼出し回数は `api_calls`。ハンドラ進入数は `handler_entries`。計測が欠けた場合は `jit_dyn`、`trace_hits`、`chain_hits` を N/A と表示する | `benchmarks/wasm_insn_bench.ts` |
 
 ## 検証しない内容（対象外）
 
@@ -44,7 +44,9 @@ npm --prefix experiments/tssim run typecheck
 npm --prefix experiments/tssim test
 bash experiments/tssim/benchmarks/wamr_wasm/build.sh
 bun build --compile experiments/tssim/benchmarks/wasm_insn_bench.ts --outfile /tmp/wasm_insn_bench
-FIREBALL_CONFIG="$PWD/experiments/tssim/config/default.json" /tmp/wasm_insn_bench
+for profile in minimal standard pc_max; do
+  FIREBALL_CONFIG="$PWD/experiments/tssim/config/$profile.json" /tmp/wasm_insn_bench
+done
 node experiments/tssim/scripts/wast_runner.ts --dir <wast-dir> --engine interp --skip-invalid
 ```
 

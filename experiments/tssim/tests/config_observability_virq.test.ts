@@ -1768,9 +1768,9 @@ for (const mode of ["interpreter", "jit"] as const) {
           assert.equal(reads, enableProfiler ? 4 : 0);
         }
         if (mode === "jit") {
-          assert.ok(sys.jit && sys.jit.stats.traceHits > 0);
-          hits ??= sys.jit.stats.traceHits;
-          assert.equal(sys.jit.stats.traceHits, hits);
+          assert.ok(sys.jit && sys.jit.stats.handlerEntries > 0);
+          hits ??= sys.jit.stats.handlerEntries;
+          assert.equal(sys.jit.stats.handlerEntries, hits);
         }
         sys.logger.flush();
         const logs = sys.printk.byteRecords.map(bytes => {

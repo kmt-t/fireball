@@ -182,15 +182,21 @@ function eligible(codeBytes: Uint8Array, block: BasicBlock): boolean {
   return score >= JIT_SCORE_THRESHOLD;
 }
 
+export interface JitMeasurement {
+  traceHits: number;
+  chainHits: number;
+  dynamicInstructionsTotal: bigint;
+}
+
 export interface JitStats {
   compilations: number;
   compileFailures: number;
-  traceHits: number;
-  chainHits: number;
+  handlerEntries: number;
+  // Only complete measurements are publishable, including the empty run.
+  measurement: JitMeasurement | null;
   apiCalls: number;
   skippedLowScoreBlocks: number;
   staticInstructionsTotal: number;
-  dynamicInstructionsTotal: bigint;
   bodyBytesTotal: number;
   codeBytesTotal: number;
   staticApiOpsTotal: number;
@@ -230,12 +236,11 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   readonly stats: JitStats = {
     compilations: 0,
     compileFailures: 0,
-    traceHits: 0,
-    chainHits: 0,
+    handlerEntries: 0,
+    measurement: null,
     apiCalls: 0,
     skippedLowScoreBlocks: 0,
     staticInstructionsTotal: 0,
-    dynamicInstructionsTotal: 0n,
     bodyBytesTotal: 0,
     codeBytesTotal: 0,
     staticApiOpsTotal: 0,
@@ -251,6 +256,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.slotTraces = new Array<CompiledTrace | undefined>(layout.slots).fill(undefined);
     this.initialRef = this.slotTraces.length + this.config.jitHotThreshold - 1;
     this.measureInstructions = options.measureInstructions ?? false;
+    if (this.measureInstructions) {
+      this.stats.measurement = { traceHits: 0, chainHits: 0, dynamicInstructionsTotal: 0n };
+    }
     this.enableRpn = options.enableRpn ?? true;
     const runner: TraceRunner = this.measureInstructions
       ? (ctx, slot) => this.runInstrumented(ctx, slot)
@@ -527,7 +535,11 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       return { kind: "continue" };
     }
     const slot = this.compileBlock(block);
-    return slot === undefined ? { kind: "continue" } : this.runTrace(ctx, slot);
+    if (slot === undefined) return { kind: "continue" };
+    // TEST-JITR-158: publication and first entry are synchronous. Every
+    // later chain target has already passed here, including after slot reuse.
+    if (this.slotTraces[slot]!.instrumentedModule === null) this.stats.measurement = null;
+    return this.runTrace(ctx, slot);
   }
 
   onTrap(): void {
@@ -624,6 +636,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       const local = startTrace.mappedLocals[i]!;
       local.global.value = ctx.readLocalBits(i);
     }
+    this.stats.handlerEntries += 1;
     const lastSlot = common.enterTrace(startSlot);
     const lastTrace = this.slotTraces[lastSlot]!;
     for (let i = 0; i < lastTrace.mappedLocals.length; i += 1) {
@@ -655,19 +668,20 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private runPlain(ctx: ExecutionContext, startSlot: number): PluginAction {
     const common = this.common!;
     const lastTrace = this.executeTrace(ctx, startSlot, common);
-    this.stats.traceHits += 1;
     return this.finishExecution(ctx, lastTrace);
   }
 
   private runInstrumented(ctx: ExecutionContext, startSlot: number): PluginAction {
     const common = this.common!;
+    const counts = this.stats.measurement;
+    if (!counts) return this.runPlain(ctx, startSlot);
     common.dynCounterGlobal.value = 0n;
     common.chainHopsGlobal.value = 0;
     const lastTrace = this.executeTrace(ctx, startSlot, common);
     const hops = Number(common.chainHopsGlobal.value);
-    this.stats.dynamicInstructionsTotal += common.dynCounterGlobal.value as bigint;
-    this.stats.traceHits += hops;
-    this.stats.chainHits += hops > 1 ? hops - 1 : 0;
+    counts.dynamicInstructionsTotal += common.dynCounterGlobal.value as bigint;
+    counts.traceHits += hops;
+    counts.chainHits += hops - 1;
     return this.finishExecution(ctx, lastTrace);
   }
 }

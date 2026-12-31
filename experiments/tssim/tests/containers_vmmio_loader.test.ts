@@ -390,7 +390,7 @@ test("TEST-LOAD-16 / GOTCHA-LOAD-02: an import minimum of zero preserves the hos
       data[0] = value;
       assert.deepEqual(sys.vsoc.callExport("read"), { kind: "returned", values: [0x50300 + value + 1] });
     }
-    if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
+    if (sys.jit) assert.ok(sys.jit.stats.handlerEntries > 0);
     assert.equal(guest.grow(1), 1);
     assert.equal(guest.grow(1), -1);
     assert.equal(memory.buffer.byteLength, 2 * 65536);

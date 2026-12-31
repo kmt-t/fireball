@@ -172,10 +172,10 @@ test("JIT boundaries bracket real traces and preserve every yield", () => {
   }
   assert.deepEqual(out, { kind: "returned", values: [0] });
   const records = drain(eventRing);
-  assert.ok(jit.stats.traceHits > 0);
+  assert.ok(jit.stats.handlerEntries > 0);
   assert.equal(records.filter(r => r.kind === EVENT_KIND_YIELD).length, 3);
   const transitions = records.filter(r => r.kind === EVENT_KIND_JIT_ENTER || r.kind === EVENT_KIND_JIT_EXIT);
-  assert.equal(transitions.length, jit.stats.traceHits * 2);
+  assert.equal(transitions.length, jit.stats.handlerEntries * 2);
   for (const [n, r] of transitions.entries()) {
     assert.equal(r.kind, n % 2 === 0 ? EVENT_KIND_JIT_ENTER : EVENT_KIND_JIT_EXIT);
     assert.ok(r.flags & EVENT_FLAG_JIT);

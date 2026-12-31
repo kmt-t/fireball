@@ -47,7 +47,7 @@ interface WastCommand {
 interface FileStats {
   compilations: number;
   jitActions: number;
-  jitTraceHits: number;
+  jitHandlerEntries: number;
   actions: number;
   readonly file: string;
   wast2jsonError: string | null;
@@ -302,7 +302,7 @@ function runSingleWast(
 ): FileStats {
   const file = path.basename(wastPath);
   const stats: FileStats = {
-    compilations: 0, jitActions: 0, jitTraceHits: 0, actions: 0,
+    compilations: 0, jitActions: 0, jitHandlerEntries: 0, actions: 0,
     file, wast2jsonError: null, pass: 0, fail: 0, skip: 0, failures: [], skipReasons: [],
   };
   const jsonPath = path.join(tmpDir, `${file.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
@@ -439,7 +439,7 @@ function runSingleWast(
 
       const { sys: target, ctx } = subject;
       const before = target.jit?.stats.compilations ?? 0;
-      const beforeHits = target.jit?.stats.traceHits ?? 0;
+      const beforeHits = target.jit?.stats.handlerEntries ?? 0;
       const active = target.vsoc.currentExecContext!;
       const interpreter = target.vsoc.interpreterInstance;
       const resume = () => ctx === active ? target.vsoc.resume(10_000_000) : interpreter.run(ctx, 10_000_000);
@@ -459,11 +459,11 @@ function runSingleWast(
         throw new Error(`L${cmd.line}: failed to recover after ${action.field}`);
       }
       stats.compilations += (target.jit?.stats.compilations ?? 0) - before;
-      const hitDelta = (target.jit?.stats.traceHits ?? 0) - beforeHits;
+      const hitDelta = (target.jit?.stats.handlerEntries ?? 0) - beforeHits;
       stats.actions += 1;
       if (hitDelta > 0) {
         stats.jitActions += 1;
-        stats.jitTraceHits += hitDelta;
+        stats.jitHandlerEntries += hitDelta;
       }
       if (cmd.type === "action") {
         if (out.kind === "returned") stats.pass += 1;
@@ -604,7 +604,7 @@ function main(): void {
         compilations += st.compilations;
         totalActions += st.actions;
         totalJitActions += st.jitActions;
-        totalJitHits += st.jitTraceHits;
+        totalJitHits += st.jitHandlerEntries;
         totalPass += st.pass;
         totalFail += st.fail;
         totalSkip += st.skip;
@@ -623,7 +623,7 @@ function main(): void {
       if (engine === "jit") {
         const pct = totalActions > 0 ? ((totalJitActions / totalActions) * 100).toFixed(1) : "0.0";
         console.log(
-          `JIT compilations: ${compilations}, actions: ${totalJitActions}/${totalActions} (${pct}%), traceHits: ${totalJitHits}`,
+          `JIT compilations: ${compilations}, actions: ${totalJitActions}/${totalActions} (${pct}%), handlerEntries: ${totalJitHits}`,
         );
         if (compilations === 0 || totalJitActions === 0) {
           console.error("No JIT trace execution observed during guest actions");

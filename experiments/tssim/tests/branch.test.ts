@@ -430,7 +430,7 @@ test("TEST-JITC-71: padded forward br and backward br_if share a multi-block tra
     const sys = createSystem({ mode: "jit", enableRpn, config: { jitHotThreshold: 2 } });
     assert.ok(sys.vsoc.load(wasm).ok);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
-    assert.ok(sys.jit!.stats.traceHits > 0);
+    assert.ok(sys.jit!.stats.handlerEntries > 0);
     sys.destroy();
   }
 });
@@ -467,7 +467,7 @@ test("TEST-JITC-73: multi-block trace skips the signed block type of if", () => 
     assert.ok(sys.vsoc.load(wasm).ok);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [20] });
     assert.equal(sys.jit!.stats.compilations, 1);
-    assert.equal(sys.jit!.stats.traceHits, 1);
+    assert.equal(sys.jit!.stats.handlerEntries, 1);
     sys.destroy();
   }
 });

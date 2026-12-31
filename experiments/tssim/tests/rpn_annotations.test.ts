@@ -653,7 +653,7 @@ test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed
   const jLoop = jit.vsoc.callExport("chain_loop", [5, 0]);
   assert.deepEqual(rLoop, pLoop);
   assert.deepEqual(jLoop, pLoop);
-  assert.ok(jit.jit!.stats.traceHits > 0);
+  assert.ok(jit.jit!.stats.handlerEntries > 0);
 
   const pTrap = plain.vsoc.callExport("chain_trap", [10, 0]);
   const rTrap = rpn.vsoc.callExport("chain_trap", [10, 0]);
@@ -742,7 +742,7 @@ test("TEST-RPN-10: inline RPN load/store preserves trap PC, prior store, vMMIO, 
 
   assert.deepEqual(rpn.vsoc.callExport("inc_loop", [16, 5]), plain.vsoc.callExport("inc_loop", [16, 5]));
   assert.deepEqual(jit.vsoc.callExport("inc_loop", [16, 5]), { kind: "returned", values: [5] });
-  assert.ok(jit.jit!.stats.traceHits > 0);
+  assert.ok(jit.jit!.stats.handlerEntries > 0);
 
   const pOob = plain.vsoc.callExport("prior_then_oob", [8, 65536]);
   const rOob = rpn.vsoc.callExport("prior_then_oob", [8, 65536]);
@@ -892,7 +892,7 @@ test("TEST-RPN-13/TEST-JITC-69: ROM constants preserve signalling NaNs and signe
       const sys = createSystem({ mode, enableRpn, config: { jitHotThreshold: 2 } });
       assert.ok(sys.vsoc.load(wasm).ok);
       assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [expected] });
-      if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0, JSON.stringify({wide, enableRpn}));
+      if (mode === "jit") assert.ok(sys.jit!.stats.handlerEntries > 0, JSON.stringify({wide, enableRpn}));
       sys.destroy();
     }
   }
@@ -933,7 +933,7 @@ test("TEST-RPN-13/TEST-JITC-69: JIT applies the delta to the current expression 
     assert.ok(pos > 0);
     assert.equal(pool[pos + 1], 2);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [12.5] });
-    assert.ok(sys.jit!.stats.traceHits > 0);
+    assert.ok(sys.jit!.stats.handlerEntries > 0);
     sys.destroy();
   }
 });
@@ -1026,7 +1026,7 @@ test("TEST-RPN-14/TEST-JITC-70: mixed memory forms preserve the committed store 
       assert.equal(out.pc, loaded.value.functions[0]!.startPc + trapDelta);
       assert.deepEqual(sys.vsoc.currentMemory!.loadU32(17, 1), { ok: true, value: 1 });
       assert.deepEqual(sys.vsoc.currentMemory!.loadU32(65532, 1), { ok: true, value: 2 });
-      if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0);
+      if (mode === "jit") assert.ok(sys.jit!.stats.handlerEntries > 0);
       sys.destroy();
     }
   }
@@ -1051,7 +1051,7 @@ test("TEST-RPN-14/TEST-JITC-70: mixed load and nonterminal store widths in a sin
     const sys = createSystem({ mode, enableRpn: true, config: { jitHotThreshold: 2 } });
     assert.ok(sys.vsoc.load(wasm).ok);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [30] });
-    if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0);
+    if (mode === "jit") assert.ok(sys.jit!.stats.handlerEntries > 0);
     sys.destroy();
   }
 });
@@ -1084,7 +1084,7 @@ test("TEST-RPN-16/TEST-JITC-77: chain through an FC head and trap after its comm
     assert.deepEqual([...pool.slice(rel + 10, rel + 15)], [0x37, 0, 0x35 | 0x40, 2, 8]);
     assert.deepEqual(peekRpnExprInfo(pool, rel), { codeBytes: branch - head, nextRel: rel + 10 + 5 + 9 + 10 });
     assert.deepEqual(sys.vsoc.callExport("run", [10, 1]), { kind: "returned", values: [run(10, 1)] });
-    const hits = sys.jit?.stats.traceHits ?? 0;
+    const hits = sys.jit?.stats.handlerEntries ?? 0;
     const trap = sys.vsoc.callExport("run", [10, 0]);
     assert.ok(trap.kind === "trap");
     assert.equal(trap.pc, f.startPc + div);
@@ -1094,7 +1094,7 @@ test("TEST-RPN-16/TEST-JITC-77: chain through an FC head and trap after its comm
     assert.equal(ctx.readLocalValue(2), 42);
     assert.equal(ctx.readLocalValue(3), 7);
     if (mode === "jit") {
-      assert.ok(hits > 0 && sys.jit!.stats.traceHits > hits);
+      assert.ok(hits > 0 && sys.jit!.stats.handlerEntries > hits);
       assert.equal(sys.jit!.stats.rpnExprsCompiled, 4);
     }
     sys.destroy();

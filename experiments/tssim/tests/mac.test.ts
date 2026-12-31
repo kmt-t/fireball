@@ -57,7 +57,7 @@ test("TEST-RPN-12: both operand orders, chained MACs and hot JIT loops", () => {
           }
           assert.deepEqual(sys.vsoc.callExport("mac", inputs), { kind: "returned", values: [expected] },
             JSON.stringify({ t, mode, first, enableRpn, floatMode }));
-          if (loop) assert.ok(sys.jit!.stats.traceHits > 0);
+          if (loop) assert.ok(sys.jit!.stats.handlerEntries > 0);
           sys.destroy();
         }
       }
@@ -145,7 +145,7 @@ test("TEST-RPN-12: arithmetic NaN bits agree after a hot loop", () => {
         const sys = createSystem({ mode, enableRpn, config: { floatMode, jitHotThreshold: 2 } });
         assert.ok(sys.vsoc.load(wasm).ok);
         assert.deepEqual(sys.vsoc.callExport("mac", [Infinity, 0, 0, 10]), { kind: "returned", values: [expected] });
-        if (mode === "jit") assert.ok(sys.jit!.stats.traceHits > 0);
+        if (mode === "jit") assert.ok(sys.jit!.stats.handlerEntries > 0);
         sys.destroy();
       }
     }

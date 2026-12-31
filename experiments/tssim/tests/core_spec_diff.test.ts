@@ -309,7 +309,7 @@ function checkSlices(base: number, expected: Uint8Array, threshold: number, hot:
   }
   assert.equal(ctx.globals[0], base === 0 ? 7 : 6);
   assert.deepEqual(memory, expected);
-  if (sys.jit) assert.equal(sys.jit.stats.traceHits > 0, hot <= 2);
+  if (sys.jit) assert.equal(sys.jit.stats.handlerEntries > 0, hot <= 2);
   return stops;
 }
 
@@ -396,7 +396,7 @@ test("Core Spec diff: all 136 numeric opcodes (0x45..0xC4 + 0xFC 0..7) execute t
       if (typeof expected === "number" && Number.isNaN(expected)) assert.ok(typeof act === "number" && Number.isNaN(act), c.name);
       else assert.equal(act, expected, `mismatch for ${c.name}`);
     }
-    assert.ok(sys.jit!.stats.traceHits > 0, `expected JIT traceHits > 0 for ${c.name}`);
+    assert.ok(sys.jit!.stats.handlerEntries > 0, `expected JIT handlerEntries > 0 for ${c.name}`);
     sys.destroy();
   }
 });

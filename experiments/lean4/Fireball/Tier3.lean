@@ -1349,6 +1349,79 @@ theorem unlinked_successor (next : Path) (later : List Path) :
   simp only [entries_exact, List.map_cons, List.sum_cons, List.length_cons, links]
   congr 1 <;> omega
 
+/-- TEST-JITR-158. A batch starts with one handler entry. Every direct
+    successor has previously been published and entered synchronously.
+    Coverage is attached to the trace generation, not its reusable slot. -/
+structure Batch where
+  path : Path
+  root : Bool
+  targets : List Bool
+  instructions : Nat
+
+/-- Newest first. Retiring a slot does not erase measurement history.
+    Rejecting a candidate or compiling without entering it adds no batch. -/
+inductive History : List Batch → Prop
+  | empty : History []
+  | enter {b : Batch} {past : List Batch} (prev : History past)
+      (length : b.targets.length = links b.path)
+      (published : ∀ t ∈ b.targets, ∃ prior ∈ past, prior.root = t) :
+      History (b :: past)
+
+def covered (b : Batch) : Prop := b.root = true ∧ ∀ t ∈ b.targets, t = true
+
+/-- It suffices to inspect the first handler entry of each new trace.
+    A direct successor cannot introduce the first missing counter. -/
+theorem coverage {xs : List Batch} (valid : History xs) :
+    (∀ b ∈ xs, b.root = true) ↔ ∀ b ∈ xs, covered b := by
+  induction valid with
+  | empty => simp
+  | @enter b past _ _ published ih =>
+    simp only [List.forall_mem_cons]
+    constructor
+    · rintro ⟨root, rest⟩
+      refine ⟨⟨root, ?_⟩, ih.mp rest⟩
+      intro t ht
+      obtain ⟨prior, mem, rfl⟩ := published t ht
+      exact rest prior mem
+    · exact fun h => ⟨h.1.1, ih.mpr h.2⟩
+
+/-- Counters for a fully instrumented path. Instruction deltas are inputs
+    from the emitter; the model proves aggregation, not opcode lowering. -/
+def measured : List Batch → Option ((Nat × Nat) × Nat)
+  | [] => some ((0, 0), 0)
+  | b :: past => do
+    let ((traces, chains), ops) ← measured past
+    if b.root then
+      let hops := run 1 b.path
+      some ((traces + hops, chains + (hops - 1)), ops + b.instructions)
+    else none
+
+theorem aggregate (xs : List Batch) :
+    (∀ b ∈ xs, b.root = true) ∧
+      measured xs = some (collect (xs.map Batch.path), (xs.map Batch.instructions).sum) ∨
+    (¬ ∀ b ∈ xs, b.root = true) ∧ measured xs = none := by
+  induction xs with
+  | nil => simp [measured, collect]
+  | cons b past ih =>
+    rcases ih with ⟨ok, eq⟩ | ⟨bad, eq⟩
+    · cases h : b.root <;> simp [measured, eq, h, collect, Nat.add_comm]
+      exact ok
+    · simp [measured, eq, bad]
+
+theorem report_exact {xs : List Batch} (valid : History xs) :
+    let chains := ((xs.map Batch.path).map links).sum
+    (measured xs = some ((xs.length + chains, chains), (xs.map Batch.instructions).sum) ↔
+      ∀ b ∈ xs, covered b) ∧
+    (measured xs = none ↔ ¬ ∀ b ∈ xs, covered b) := by
+  rw [← coverage valid]
+  rcases aggregate xs with ⟨ok, eq⟩ | ⟨bad, eq⟩
+  · simp [eq, entries_exact]
+    exact ok
+  · simp [eq, bad]
+
+theorem missing_stays_missing (b : Batch) (past : List Batch) (h : measured past = none) :
+    measured (b :: past) = none := by simp [measured, h]
+
 end TraceHits
 
 /- A finite history records each branch decision, including untaken branches.

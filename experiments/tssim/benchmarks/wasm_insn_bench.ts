@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SYSTEM_CONFIG } from "../src/tier1_core/config.ts";
 import { createSystem } from "../src/composition/create_system.ts";
 import type { ExecOutcome } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -67,6 +68,7 @@ function countInterpreterDispatches(wasm: Uint8Array, fn: string, args: readonly
       break;
     }
   }
+  sys.destroy();
   return { dispatches: plainSteps + rpnDispatches, rpnExprs, annBytes, bodyBytes };
 }
 
@@ -76,12 +78,16 @@ function median(values: readonly number[]): number {
 }
 
 function measureMedianMs(
-  fnRun: () => void,
+  fnRun: () => ExecOutcome,
+  expected: ExecOutcome,
   warmup: number,
   iters: number,
   rounds: number,
 ): number {
-  for (let i = 0; i < warmup; i += 1) fnRun();
+  for (let i = 0; i < warmup; i += 1) {
+    const actual = fnRun();
+    if (i === 0) assert.deepEqual(actual, expected);
+  }
   const samples: number[] = [];
   for (let r = 0; r < rounds; r += 1) {
     const t0 = performance.now();
@@ -444,12 +450,13 @@ const wamrBuildDir = resolveWamrBuildDir();
 const wamrClassic = createWamrRunner(path.join(wamrBuildDir, "wamr_classic.wasm"), "wamr_classic");
 const wamrFast = createWamrRunner(path.join(wamrBuildDir, "wamr_fast.wasm"), "wamr_fast");
 
-console.log(`=== Fireball tssim vs WAMR(wasm32) Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, yield_threshold=64) ===`);
+console.log(`=== Fireball tssim vs WAMR(wasm32) Benchmark (median of ${TIME_ROUNDS} x ${TIME_ITERS} runs, profile=${DEFAULT_SYSTEM_CONFIG.profileName}, yield_threshold=${DEFAULT_SYSTEM_CONFIG.loopBackedgeYieldThreshold}) ===`);
 console.log(`WAMR binaries: wamr_classic.wasm=${(wamrClassic.sizeBytes / 1024).toFixed(1)} KiB, wamr_fast.wasm=${(wamrFast.sizeBytes / 1024).toFixed(1)} KiB (switch dispatch, no libc/WASI)`);
 console.log("");
 console.log("### 1. Tier 2 Flat Annotation Pool (Plan B Headerless RPN) & Tier 3 JIT Metrics");
-console.log("| case | result | interp_disp | rpn_disp | rpn/interp_d | rpn_exprs | ann_b | ann/body | jit_rpn_exprs | jit_skip_b | jit_static | jit_dyn | jit_body_b | jit_mod_b | api_ops | api_calls |");
-console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+console.log("N/A = incomplete instrumentation. Static metrics, API calls and wall times remain available.");
+console.log("| case | result | interp_disp | rpn_disp | rpn/interp_d | rpn_exprs | ann_b | ann/body | jit_rpn_exprs | jit_skip_b | jit_static | jit_dyn | jit_body_b | jit_mod_b | api_ops | api_calls | compiled | failed | rotations | handler_entries | trace_hits | chain_hits |");
+console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 const timingRows: string[] = [];
 
 for (const c of cases) {
@@ -458,7 +465,7 @@ for (const c of cases) {
 
   const interp = createSystem({ mode: "interpreter", enableRpn: false });
   const interpRpn = createSystem({ mode: "interpreter", enableRpn: true });
-  const jit = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: true, enableRpn: true });
+  const jit = createSystem({ mode: "jit", measureInstructions: true, enableRpn: true });
   assert.ok(interp.vsoc.load(c.wasm).ok);
   assert.ok(interpRpn.vsoc.load(c.wasm).ok);
   assert.ok(jit.vsoc.load(c.wasm).ok);
@@ -469,22 +476,30 @@ for (const c of cases) {
 
   const expectedVal = expected.values[0]!;
   const j = jit.jit!.stats;
+  const counts = j.measurement;
   console.log(
-    `| ${c.name} | ${expectedVal} | ${plainDisp.dispatches} | ${rpnDisp.dispatches} | ${fmtPct(rpnDisp.dispatches, plainDisp.dispatches)} | ${rpnDisp.rpnExprs} | ${rpnDisp.annBytes} | ${(rpnDisp.annBytes / Math.max(1, rpnDisp.bodyBytes)).toFixed(2)}x | ${j.rpnExprsCompiled} | ${j.rpnSkippedBytes} | ${j.staticInstructionsTotal} | ${j.dynamicInstructionsTotal} | ${j.bodyBytesTotal} | ${j.codeBytesTotal} | ${j.staticApiOpsTotal} | ${j.apiCalls} |`,
+    `| ${c.name} | ${expectedVal} | ${plainDisp.dispatches} | ${rpnDisp.dispatches} | ${fmtPct(rpnDisp.dispatches, plainDisp.dispatches)} | ${rpnDisp.rpnExprs} | ${rpnDisp.annBytes} | ${(rpnDisp.annBytes / Math.max(1, rpnDisp.bodyBytes)).toFixed(2)}x | ${j.rpnExprsCompiled} | ${j.rpnSkippedBytes} | ${j.staticInstructionsTotal} | ${counts?.dynamicInstructionsTotal ?? "N/A"} | ${j.bodyBytesTotal} | ${j.codeBytesTotal} | ${j.staticApiOpsTotal} | ${j.apiCalls} | ${j.compilations} | ${j.compileFailures} | ${jit.jit!.codeCache!.stats.rotations} | ${j.handlerEntries} | ${counts?.traceHits ?? "N/A"} | ${counts?.chainHits ?? "N/A"} |`,
   );
+
+  interp.destroy();
+  interpRpn.destroy();
+  jit.destroy();
 
   const interpPlainSys = createSystem({ mode: "interpreter", enableRpn: false });
   const interpRpnSys = createSystem({ mode: "interpreter", enableRpn: true });
-  const jitPlainSys = createSystem({ mode: "jit", config: { jitHotThreshold: 2 }, measureInstructions: false });
+  const jitPlainSys = createSystem({ mode: "jit", measureInstructions: false });
   assert.ok(interpPlainSys.vsoc.load(c.wasm).ok);
   assert.ok(interpRpnSys.vsoc.load(c.wasm).ok);
   assert.ok(jitPlainSys.vsoc.load(c.wasm).ok);
 
-  const interpMs = measureMedianMs(() => { runToCompletion(interpPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
-  const interpRpnMs = measureMedianMs(() => { runToCompletion(interpRpnSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
-  const jitMs = measureMedianMs(() => { runToCompletion(jitPlainSys, c.fn, c.args); }, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const interpMs = measureMedianMs(() => runToCompletion(interpPlainSys, c.fn, c.args), expected, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const interpRpnMs = measureMedianMs(() => runToCompletion(interpRpnSys, c.fn, c.args), expected, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  const jitMs = measureMedianMs(() => runToCompletion(jitPlainSys, c.fn, c.args), expected, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
   const wamrClassicMs = wamrClassic.measureMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
   const wamrFastMs = wamrFast.measureMs(c.wasm, c.fn, c.args, expectedVal, TIME_WARMUP, TIME_ITERS, TIME_ROUNDS);
+  interpPlainSys.destroy();
+  interpRpnSys.destroy();
+  jitPlainSys.destroy();
   timingRows.push(
     `| ${c.name} | ${fmtMs(interpMs)} | ${fmtMs(interpRpnMs)} | ${fmtMs(jitMs)} | ${fmtMs(wamrClassicMs)} | ${fmtMs(wamrFastMs)} | ${(interpMs / interpRpnMs).toFixed(2)}x | ${(interpMs / jitMs).toFixed(2)}x | ${(interpMs / wamrClassicMs).toFixed(2)}x | ${(interpRpnMs / wamrClassicMs).toFixed(2)}x | ${(jitMs / wamrClassicMs).toFixed(2)}x | ${(jitMs / wamrFastMs).toFixed(2)}x |`,
   );

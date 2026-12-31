@@ -15,7 +15,7 @@
 
 | 対象 | 作業 | 状態 |
 | :--- | :--- | :--- |
-| `tssim` ベンチマーク（Bun AOT） | 2026-12-24 記録（`19.57x` / `22.73x` 等）は 2026-12-26 の再実行（Bun 1.5.0）で再現せず（JIT 約 13〜14 倍、対 WAMR classic 3 勝 5 敗・fast 全敗）のため再評価対象とする。RPN 特化形入替＋式連結・`bulk_memory` インライン RAM 高速経路の適用後の Bun 再計測は未実施（`ann/body`・Node.js 上の `bulk_memory` 単体確認のみ完了） | 要再計測（`npm --prefix experiments/tssim run bench`） |
+| `tssim` ベンチマーク（Bun AOT） | 2026-12-31、Bun 1.5.0。3 構成各 8 ケースで結果一致、各 9 件のコンパイル成功、失敗・ローテーションなし。Minimal の `mem_fill_sum_256` と `bulk_memory_fc_16` のみ動的計測が欠測。通常版の interp/JIT 時間比の幾何平均は Minimal 13.49 倍、Standard 12.84 倍、PC Max 12.45 倍。各 150 回 × 5 組の中央値によるホスト上の参考値 | 3 構成の再計測済み（[README.md](experiments/tssim/README.md)）。実機性能は製品実装時に確認 |
 | `tssim` 任意拡張 | 入口 `entryStackWords > 0` のプレフィックス消費（相対深さ `< 0`）JIT 化、可変グローバルのモジュール間インポート共有、および `docs/qa/` の残る `wasmtime` 差分記述の整理判断 | 必要時対応（現状は Interpreter へ委譲／対象外） |
 | 最小 C23/C++23 コア（`inc/`・`src/`・`tests/`） | `tssim` 完成後に非 JIT コアを実装し、`tssim` および Core Spec ワークロードと照合する（Clang 21 / CMake 4 / Ninja / WABT 1.0.36 導入済） | Phase 1 完了後（着手保留） |
 

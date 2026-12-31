@@ -222,7 +222,7 @@ test("SHM rejects overflowing addresses, missing identity and stale translations
     const fault = sys.printk.byteRecords.find(r => r[1] === 0x0d && r[2] === 3);
     assert.ok(fault);
     assert.deepEqual([...fault.slice(8)], [0, 0, 0, 0xe0]);
-    if (sys.jit) assert.ok(sys.jit.stats.traceHits > 0);
+    if (sys.jit) assert.ok(sys.jit.stats.handlerEntries > 0);
     assert.ok(sys.coos.runAsTask(3, () => sys.memory.allocateShared(64)).ok);
     assert.ok(sys.coos.runAsTask(1, () => sys.memory.releaseShared(block.value)).ok);
     assert.deepEqual(mem.loadU32(base, 1), { ok: false, error: "unregistered_page" });
@@ -1579,7 +1579,7 @@ test("TEST-MEM-41: automatic loop yields preserve an exclusive SHM loan until ex
       out = vsoc.resume();
     }
     assert.equal(out.kind, "returned");
-    if (mode === "jit") assert.ok(jit && jit.stats.traceHits > 0);
+    if (mode === "jit") assert.ok(jit && jit.stats.handlerEntries > 0);
     const request = send(handle);
     assert.deepEqual(space.loadU32(base, 1), { ok: false, error: "unregistered_page" });
     request.receive();

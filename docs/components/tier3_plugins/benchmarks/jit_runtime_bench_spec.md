@@ -27,10 +27,16 @@ BENCHMARK-JIT-01..BENCHMARK-JIT-02 の生成時間と BENCHMARK-JIT-03..BENCHMAR
 ### 3.1 検証対象の主張と不変条件
 計測用トレース計数の正当性は [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) および QA ハーネスの直接テストで検証する。
 
-参照実装の命令計数を有効にした場合、`traceHits` はJIT ハンドラからの進入と直接連結先への進入を各1回、`chainHits` は直接連結先への進入だけを数える。通常の終了処理を通らずに `yield` やトラップで抜ける場合も、実行を開始したトレースを数える。同じトレース内のループ反復では増やさない。中断後にJIT ハンドラから再進入した場合は `traceHits` だけが増える。
+TS 参照実装の集計単位は JIT プラグインの生存期間とする。通常版・計測版ともに、ハンドラからトレースに入るたびに `handlerEntries` を 1 増やす。直接連結先への進入とトレース内のループ反復は含めない。再開後にハンドラを経由して再進入した場合は新たに数える。
+
+命令計数を有効にすると `stats.measurement` は全項目 0 で始まる。昇格不成立などで JIT を実行しなければ 0 を保つ。全実行を計測できた場合に限り、直接連結の回数 `chainHits`、全進入回数 `traceHits = handlerEntries + chainHits`、動的命令数 `dynamicInstructionsTotal` をまとめて報告する。`yield` やトラップで抜ける経路も進入時点から集計する。
+
+計数無効時、および通常版だけが収まったトレースに一度でも進入した場合は `measurement = null` とする。退役・再ロード後も部分和は公開しない。ベンチマークは該当する `jit_dyn`、`trace_hits`、`chain_hits` を `N/A` と表示する。実行結果、コンパイル成否、静的指標、API 呼出し回数、ハンドラ進入回数、別途通常版で測る実行時間は引き続き報告する。
+
+`TraceHits.coverage` は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の同期進入を前提に、ハンドラ進入の計測可否から直接連結先を含む完全性を導く。`TraceHits.report_exact` は各経路の命令数を入力として集計値と完全性の同値を、`TraceHits.missing_stays_missing` は欠測の持続を示す。通常版への切替と空の集計は `TEST-JITR-158` で照合する。
 
 [`Tier3.lean`](experiments/lean4/Fireball/Tier3.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とJIT ハンドラからの進入回数から、両計数の関係を自然数上で示す。`TraceHits.unlinked_successor` は同じ後続へ JIT ハンドラ経由で進むと進入総数を保ち、直接連結が 1 回減ることを示す。中断前後の集計は直接連結ありの `TEST-JITR-138` と連結なしの `TEST-INTP-101` で照合する。
 
-- **連結先実行の漏れ防止（`missed_chain`）**: 連結された直線トレース実行時に後続トレース側の実行計数が欠落しないこと。
+- **連結先実行の漏れ防止（`missed_chain`）**: 完全な集計では、連結された直線トレース実行時に後続トレース側の実行計数が欠落しないこと。
 - **非実行操作の計数禁止（`non_execution_counted`）**: 参照・昇格・スナップショット・フォールバック操作で実行回数を増やさないこと。
 - **飽和計数と退役記録の保存（`wrapped`, `lost_record`）**: 実行回数カウンタが桁溢れで折り返さず、トレース退役時に累積実行回数を失わず記録すること。

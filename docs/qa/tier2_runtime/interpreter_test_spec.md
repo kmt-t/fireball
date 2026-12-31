@@ -35,18 +35,18 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 同一モジュール、別モジュール、再エクスポート経由の各呼出しで、オペランド・ローカル・呼出し深さの容量ちょうどと各1不足を比べる。nativeの4型constを空き0/1/2 word境界で実行する | 概念実装は`WASMTrap("STACK_OVERFLOW")`相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、引数を含むstackサイズと既存wordを保持する。同一モジュールでは呼出し命令、別モジュールでは拒否を検出した入口のPCが障害情報に残る。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | interpreter_concept.py `ExecutionContext.push`、`GuestCall.refused_call_preserves_stack`、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)|
-| TEST-INTP-11 | オペランド領域アンダーフロートラップ | 空のオペランド領域でpop | pop操作 | `WASMTrap("STACK_UNDERFLOW")`相当 | interpreter_concept.py `ExecutionContext.pop` |
-| TEST-INTP-12 | 再帰呼び出し（call）とローカル値領域 | `fact(n)`のような再帰関数 | `execute_function`で呼び出す | 各呼び出しごとに新しいローカル値領域の区画が割り当てられ、ローカル変数が互いに独立する | interpreter_concept.py `test_full_wasm_recursive_factorial` |
-| TEST-INTP-13 | 戻り値の受け渡し | 関数が1個の結果を返す | `return`実行後の呼び出し元スタック | 呼び出し元のスタックに正しく結果が積まれる | interpreter_concept.py `execute_function` |
-| TEST-INTP-14 | オペランド領域とローカル値領域の容量独立性 | オペランド領域の残容量が1、ローカル値領域に空きがある | 既存のオペランド値を保持したまま引数付き関数を呼び出す | ローカル値領域へ引数を積め、関数結果と呼び出し元オペランド領域の値が正しく保持される | `interpreter_concept.py` `test_independent_operand_and_local_stacks`、`experiments/lean4/` |
+| TEST-INTP-10 | オペランド領域オーバーフロートラップ | `stack_capacity`を超えるpush | 同一モジュール、別モジュール、再エクスポート経由の各呼出しで、オペランド・ローカル・呼出し深さの容量ちょうどと各1不足を比べる。nativeの4型constを空き0/1/2 word境界で実行する | オペランド容量不足はスタックオーバーフロー相当、ネイティブ実装は`OPERAND_STACK_CAPACITY`を返す。関数入口の拒否時は本体を実行せず、引数を含むstackサイズと既存wordを保持する。同一モジュールでは呼出し命令、別モジュールでは拒否を検出した入口のPCが障害情報に残る。十分な容量のconstは宣言されたword幅だけを書き込み、隣接wordを保持する | `GuestCall.refused_call_preserves_stack`、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-11 | オペランド領域アンダーフロートラップ | 空のオペランド領域でpop | pop操作 | `WASMTrap("STACK_UNDERFLOW")`相当 | [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) の TEST-DBG-35 |
+| TEST-INTP-12 | 再帰呼び出し（call）とローカル値領域 | `fact(n)`のような再帰関数 | `callExport`で呼び出す | 各呼び出しごとに新しいローカル値領域の区画が割り当てられ、ローカル変数が互いに独立する | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-13 | 戻り値の受け渡し | 関数が1個の結果を返す | `return`実行後の呼び出し元スタック | 呼び出し元のスタックに正しく結果が積まれる | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
+| TEST-INTP-14 | オペランド領域とローカル値領域の容量独立性 | オペランド領域の残容量が1、ローカル値領域に空きがある | 既存のオペランド値を保持したまま引数付き関数を呼び出す | ローカル値領域へ引数を積め、関数結果と呼び出し元オペランド領域の値が正しく保持される | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) |
 | TEST-INTP-15 | 3本の値領域・関数呼出し記述子分離・関数復帰結果の検証 | 独立スタック構成 | 実行境界でスタック分離と関数復帰後の値保持を検査する | 値領域独立性、関数呼出し記述子とローカル値の分離、関数結果保持が成立する | `interpreter.md`、`experiments/lean4/` |
 | TEST-INTP-19 | 静的制御遷移 | `block`・`loop`・`if` を含む関数 | ループへの後方辺、外側のブロックへの脱出、条件分岐の到達先を照合する | 各入口で PC・注釈位置・生存語列が一致する | TEST-INTP-23、TEST-INTP-24、TEST-INTP-25、TEST-INTP-26 |
 | TEST-INTP-16 | ネストした呼出し先の戻り値と関数呼出し記述子の復帰 | 呼出し元が呼出し先を呼び、呼出し先がi32/i64/f32/f64を返す | 呼出し先の`return`処理を実行 | 戻り値は共有オペランド領域へ残り、呼出し先の関数呼出し記述子が取り除かれ、call helperが復帰sentinelを消費して呼出し元へ戻る。ホストABIの戻り値規約とWASM共有領域の戻り値規約を混同しない（ARMv8-M物理ABIはTBD） | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-17 | トップレベル復帰のRETURN sentinel | 最外周WASM関数がreturnする | return handlerとRuntimeEngineを実行 | sentinelはInterpreterのreturn handlerだけが生成し、RuntimeEngineが実行完了を判定する。JITはsentinelを生成しない | `interpreter.md` 関数復帰の番兵 |
 | TEST-INTP-18 | 関数呼出し記述子とローカル値領域の分離 | 引数付きの関数を呼び出す | 呼出し先の入口と復帰後の両方でコンテキストとスタックを調べる | ローカル値領域には値だけが入り、`current_local_base` が実行中のフレーム先頭を指す。復帰時に呼出し元の記述子を取り除き、呼出し先のローカル基点まで `local_stack_pointer` を戻す | `execution_context.test.ts` |
 | TEST-INTP-82 | 静的分岐edgeによるstack復元 | 入れ子の`block`/`loop`と条件分岐を含むWASM | 複数の`end`を越える静的後続PCへ分岐する | Loaderが記録したtarget block index、stack base、結果word数から分岐先とstackを直接復元し、実行時制御フレームを使わない | `interpreter.md` 分岐処理 |
-| TEST-INTP-78 | 間接呼出しの選択先型と副作用 | 型の混在、重複型定義、未初期化、範囲外を含む不変テーブル | 参照実装とネイティブ実装で間接呼出しを実行する。引数・結果の型、個数、ワード幅を変える | 適合する選択先だけを呼び、未選択の別型は許可する。不一致はtrapコード8となり、本体のglobal更新とhost callbackを実行しない | `interpreter.md` 関数呼出し境界、`indirect_call_concept.py` |
+| TEST-INTP-78 | 間接呼出しの選択先型と副作用 | 型の混在、重複型定義、未初期化、範囲外を含む不変テーブル | 参照実装とネイティブ実装で間接呼出しを実行する。引数・結果の型、個数、ワード幅を変える | 適合する選択先だけを呼び、未選択の別型は許可する。選択先の型不一致は間接呼出し型不一致のトラップとなり、本体の Global 更新と host callback を実行しない。未初期化・範囲外の要素やローカル領域不足と区別する | `interpreter.md` 関数呼出し境界、[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) |
 | TEST-INTP-84 | 左から右の評価順 | 固定revisionの公式`left-to-right.wast` | 全95アサーションを参照実装とネイティブ実装で実行する | メモリに残る副作用と結果値が全ケースで期待値と一致し、skipは0件となる | `Wasm32Only` |
 | TEST-INTP-85 | 通常の制御移動で CPS を継続する | JIT とデバッグを無効にし、LOOP 後方辺のしきい値を 1 にする | 前方への `br`、`br_if`、`br_table`、`if`、`else`、定義済み関数への `call` と `return` を実行する。続けて初めて LOOP 後方辺を取る | 後方辺を取るまでは CPS 終了と yield がともに 0 回。最初の後方辺で CPS を終了し、遷移先を保存して 1 回 yield する | [interpreter.md](docs/components/tier2_runtime/interpreter.md) §5.1「実行ステップ」 |
 | TEST-INTP-86 | デバッグ構成の一命令ごとのCPS | デバッグ構成のInterpreterで、ブロック内の連続する命令を含む関数 | `step_instruction`を繰り返す | デバッグ構成のCPSハンドラ表は、ブロック境界と一命令ごとにCPSを出す。各停止で命令が一つだけ進む | `interpreter.md`「実行ステップ」、`debugger.md`「命令ステップ実行」 |
@@ -81,17 +81,17 @@
 | TEST-INTP-96 | `br_if` 偽側の通常継続 | RPNの有無、複数バイトの深さ、i64結果、JIT観測対象の後続ブロック、コンパイル済みループ直後の分岐 | 分岐直後にステップ上限で停止し、再開する。真偽を交互に実行してブロック参照値を読み、コンパイル後も実行する | 偽側は条件だけを消費し、次命令のPC・基本ブロック・注釈位置が一致する。後続ブロックの観測または常駐traceへの進入は偽側だけで各1回。ループ退出時は復帰PCを含むブロックから次の分岐を解決する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.false_fallthrough` |
 | TEST-INTP-97 | 逐次実行での `loop` 進入 | RPNの有無、算術式・`nop`・`br_if` 偽側の直後にループを置く | 単一ステップとステップ上限で入口に停止し、後方辺での停止と比較する。1回と2回の反復でJIT参照値を調べ、コンパイル後に1回反復する | `loop` 実行前にPC・基本ブロック・注釈位置が一致し、生存値を保持する。初回進入は後方辺に数えず、各進入を一度だけ観測する。後方辺がなくても常駐traceを一度実行する | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts)、`Branch.loop_entry_once` |
 
-### i64整数演算 (interpreter_concept.py)
+### i64整数演算
 <!-- traceability: {UntypedWordStack} {Wasm32Only} -->
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-30 | `i64.const`/`i64.add`/`i64.sub`/`i64.mul` | - | 64bit範囲の値で演算 | 64bitでラップアラウンドする（32bitではない） | interpreter_concept.py `test_64bit_integer_arithmetic` |
-| TEST-INTP-31 | `i64.div_s`/`div_u`/`rem_s`/`rem_u`のゼロ除算 | 除数0 | 演算実行 | `WASMTrap("INTEGER_DIVIDE_BY_ZERO")` | interpreter_concept.py i64.div系 |
-| TEST-INTP-32 | `i64.clz`/`ctz`/`popcnt` | 既知のビットパターン | 演算実行 | 64bit幅で正しいビットカウントを返す | interpreter_concept.py |
-| TEST-INTP-33 | `i64.shl`/`shr_s`/`shr_u`/`rotl`/`rotr`のシフト量マスク | シフト量>63 | 演算実行 | シフト量が`& 63`でマスクされる（32ではない） | interpreter_concept.py |
-| TEST-INTP-34 | `i32.wrap_i64` | i64値 | 変換実行 | 下位32bitのみ抽出 | interpreter_concept.py |
-| TEST-INTP-35 | `i64.extend_i32_s`/`extend_i32_u` | i32値（符号付き/符号なし） | 変換実行 | 符号拡張/ゼロ拡張された64bit値になる | interpreter_concept.py |
+| TEST-INTP-30 | `i64.const`/`i64.add`/`i64.sub`/`i64.mul` | - | 64bit範囲の値で演算 | 64bitでラップアラウンドする（32bitではない） | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-31 | `i64.div_s`/`div_u`/`rem_s`/`rem_u`のゼロ除算 | 除数0 | 演算実行 | `WASMTrap("INTEGER_DIVIDE_BY_ZERO")` | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-32 | `i64.clz`/`ctz`/`popcnt` | 既知のビットパターン | 演算実行 | 64bit幅で正しいビットカウントを返す | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-33 | `i64.shl`/`shr_s`/`shr_u`/`rotl`/`rotr`のシフト量マスク | シフト量>63 | 演算実行 | シフト量が`& 63`でマスクされる（32ではない） | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-34 | `i32.wrap_i64` | i64値 | 変換実行 | 下位32bitのみ抽出 | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-35 | `i64.extend_i32_s`/`extend_i32_u` | i32値（符号付き/符号なし） | 変換実行 | 符号拡張/ゼロ拡張された64bit値になる | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
 
 ### RPN式注釈（REQ-097 D）
 <!-- traceability: {RPN_ExpressionEvaluation} -->
@@ -121,10 +121,10 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INTP-40 | `i64.load`/`i64.store` | メモリ確保済み | 8バイト境界内アクセス | 正しく読み書きされる | interpreter_concept.py |
-| TEST-INTP-41 | `i64.load8_s/u`, `load16_s/u`, `load32_s/u` | 同上 | 各幅でアクセス | 符号/ゼロ拡張が幅ごとに正しい | interpreter_concept.py |
-| TEST-INTP-42 | `i64.store8/16/32` | 同上 | 各幅で書き込み | 指定幅のみ書き込まれ、他バイトは変化しない | interpreter_concept.py |
-| TEST-INTP-43 | 全幅共通の境界外トラップ | `addr + width > len(memory)` | 各load/store | `WASMTrap("OUT_OF_BOUNDS_MEMORY_ACCESS")` | interpreter_concept.py 全load/store |
+| TEST-INTP-40 | `i64.load`/`i64.store` | メモリ確保済み | 8バイト境界内アクセス | 正しく読み書きされる | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-41 | `i64.load8_s/u`, `load16_s/u`, `load32_s/u` | 同上 | 各幅でアクセス | 符号/ゼロ拡張が幅ごとに正しい | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-42 | `i64.store8/16/32` | 同上 | 各幅で書き込み | 指定幅のみ書き込まれ、他バイトは変化しない | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
+| TEST-INTP-43 | 全幅共通の境界外トラップ | `addr + width > len(memory)` | 各load/store | `WASMTrap("OUT_OF_BOUNDS_MEMORY_ACCESS")` | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) |
 | TEST-INTP-100 | 拡張後の有効サイズ | 初期 1 ページ、上限 2 ページ。中断中の呼出し元と呼出し先で同じ実体と別実体を比較 | vIRQ で 1 ページずつ 2 回拡張し、再開前の長さ、新ページへのアクセス、再開後の `memory.size` を照合する。ホスト呼出し中と JIT ループでも検査する | 拡張結果は 1、続いて −1。同じ実体は直ちに 131072 バイトとなり新ページの 42 を読める。別実体は 65536 バイトで範囲外。失敗後も長さを保持 | [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts)・[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 
 ### LOOP後方分岐のyield threshold
@@ -305,7 +305,15 @@ TEST-INTP-01 は TS の意味論を検査する。TEST-INTP-02 と TEST-INTP-03 
 この対応表は既存の実行入口と試験の観測対象を示す。
 TEST-INTP-03の全handler/JIT戻り型比較や、TEST-INTP-04のJIT復帰は上記の補助試験で代替せず、対応するABI試験とJIT試験の範囲で確認する。
 
+### 呼出しと整数演算の移行範囲
+
+[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) は再帰と呼出し元の値、間接呼出しの選択、整数演算を Node.js の WebAssembly と比較する。TEST-INTP-14 は 4 語中 3 語を使って呼び出し、保持した 99 と戻り値 42 の和を確認する。幅別のストアは対象外のバイトも照合する。
+
+TEST-INTP-78 の型不一致は [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean) の `resolveCallIndirect` が返す `.trapType` に対応する。TS では [execution_context.ts](experiments/tssim/src/tier2_runtime/execution_context.ts) の `TRAP_INDIRECT_TYPE`（10）を期待する。[runtime_logging.md](docs/components/tier2_runtime/runtime_logging.md) の診断 ID `0x0308` と障害 PC はログから別に照合する。
+
+[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) の TEST-INTP-78 は、同じテーブル要素の import 関数に対して、結果を i32 と期待すると呼出し 0 回、復旧後に実際の i64 と一致させると 1 回で 42 が返ることを確認する。ゲスト関数では引数の型・幅・個数、結果の型・個数を変えた 5 ケースで Global が 0 のまま保たれ、復旧後に同じ本体を直接呼ぶと 1 になることを確認する。TEST-INTP-95 で拒否理由と状態保存を照合する。これらは TS 参照実装の検証範囲であり、ネイティブ実装の確認は別途必要となる。
+
 ## 4. 未検証・スコープ外
 
-- f32/f64演算（`interpreter_concept.py`自体にも実装がなく、スコープが仕様上不明瞭。README「Missing spec coverage」参照）。
+- f32/f64 の全入力と、飽和変換の各入力が実際に JIT コードを通ることは未確認。
 - 上記const境界試験は全opcodeの容量超過、全即値、全呼出し履歴を網羅しない。JITを含む深いstackの回帰は[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md)のTEST-JITR-61を参照する。

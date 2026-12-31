@@ -86,7 +86,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `RingBuffer_Overwrite` | `system_containers.md`, `runtime_logging.md` | 満杯時の最古エントリ自動上書き | `TEST-INT-82` | 未検証。Scenario 9は2件をflushし、容量超過を発生させない |
 | `BasicBlock_JitReference` | `system_containers.md`, `jit_runtime.md` | 基本ブロックの計数・常駐への遷移 | `TEST-INT-30`, `TEST-INT-31` | 一部。Activeトレースの存在を検査する。各ブロックの状態と遷移順序を検査しない |
 | `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50`, `TEST-INT-51` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
-| `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 観測あり。Scenario 6はInterpreterしきい値4で24境界の進捗を検査する |
+| `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python の観測範囲と現行 TS で未確認の状態はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
 | `BufferedLogging` | `runtime_logging.md` | リングバッファ蓄積からCOOS idle_hookでUARTへflushする | `TEST-INT-82` | 一部。logger.flushを直接呼ぶ。idle_hookからの実行は検査しない |
 | `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。SDK/libc guestの3要素writev、空要素、HAL分割、占有拒否、実IPC経路を追加検査する。製品ゲストadapterと多要素fd_readは未検証 |
@@ -217,10 +217,11 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | TEST-INT-50 | LOOP後方分岐しきい値での決定論的中断と状態保持 | Interpreterのyieldしきい値を設定 | しきい値到達とvSoCの協調yieldを観測し、完了まで再開する | 指定回数条件で複数回中断し、各境界のローカル変数とスタック状態を保持して完走する | `CooperativeMultitasking`, `ADR-VSOC-01` |
 | TEST-INT-51 | 共有メモリを介したタスク間データ受け渡し | 同一 ExecEnv 共有 | プロデューサ完走後にコンシューマ実行 | プロデューサが書き込んだデータが正しく読み取られ、合計値 `50500` が得られる | `CooperativeMultitasking`, `DirectContextSwitch` |
 
-2026-10-02に、テスト用yieldアダプタを既存のSystem.run_guest経路へ置き換えた。
-初期値0の新しい共有メモリで、独立した実NativeInterpreterのproducerとconsumerをCOOSへ登録する。
-InterpreterのLOOP後方分岐しきい値4で、進捗(4,4)から(96,96)まで全24境界のREADY状態と順序を照合する。
-全100要素の10〜1000、範囲外の保存、結果100と50500、両タスクの終了を検査する。
+**旧 Python の観測範囲**　2026-10-02 にテスト用 yield アダプタを `System.run_guest` に置き換えた。変更前日の §3.1 の集計から変更後の成功は判定できない。削除前の Git 版 `4a6b42f4` の `test_scenario_coos_multitask` では、初期値 0 の共有メモリと独立した 2 個の NativeInterpreter を用い、producer と consumer をこの順に COOS に登録した。
+
+- **TEST-INT-50**　旧試験はしきい値 4 で両タスクの READY と進捗 (4,4) から (96,96) までを 24 回照合した。現行の [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。同一実行の全境界でローカル変数とスタックを照合する条件は残る。
+- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、表の実行順と合計値は未確認である。
+
 通常Interpreterのstep粒度を変更せず、ランタイムへ別の1命令経路を追加しない。
 実機スタックの利用状況はホスト上の実行結果からは判定できない。
 
@@ -283,7 +284,7 @@ LLDB結合ケースは外部LLDBを実クライアントとして起動する。
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-INT-80 | IPC 3段階ルーティングと所有権移譲 | 送信元 `RUNTIME` | `send` 実行後 `receive` | 所有権が `SENDER_OWNS` $\to$ `IN_FLIGHT` $\to$ `RECEIVER_OWNS` へ遷移する | `ThreeStageRouting` |
-| TEST-INT-81 | RBAC 権限拒絶とメッセージサイズ超過 | 未許可ロール / kv_pair数が8個を超過 | メッセージ送信 | `ERR_PERMISSION_DENIED` / `ERR_MSG_TOO_LARGE` で安全に拒絶され、所有権は送信側のまま維持される | `PreflightRejection` |
+| TEST-INT-81 | RBAC 権限拒絶とメッセージサイズ超過 | 未許可ロール / kv_pair数が8個を超過 | メッセージ送信 | `ERR_PERMISSION_DENIED` / `ERR_MSG_TOO_LARGE` で安全に拒絶され、所有権は送信側のまま維持される | `PreflightRejection`。権限拒否は [ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) の `TEST-IPCR-05/06/15`、9 組の拒否は [tier1_interface.test.ts](experiments/tssim/tests/tier1_interface.test.ts) の `IpcRouter enforces RBAC` で、各拒否後の送信者の所有権も確認する |
 | TEST-INT-82 | 構造化ロギングと安全書式検証 | LogDictionary 登録 | `log_event` 後 `flush()` | 不正書式 `%s` が拒絶され、ログレベルフィルタを経て UART へ正常出力される | `DictionaryBasedIPC`, `BufferedLogging` |
 
 [`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は選別・上書きと、組込みプロファイラと trap の記録が idle で順に出力されること、割込み後の残件を検査する。ログのリング満杯と IPC の送受信待機は独立である。UART 実機への出力はこの試験の範囲外。
@@ -397,7 +398,7 @@ sequenceDiagram
     end
 ```
 
-NativeInterpreter、RuntimeEngine、Gateway、WASI変換、IPC、COOS、HALタスク、DummyDriverを実実装で接続する。
+旧 Python の試験では NativeInterpreter、RuntimeEngine、Gateway、WASI変換、IPC、COOS、HALタスク、DummyDriverを実実装で接続した。
 物理ストリーム境界を置換し、実HALタスク上の呼出し、固定スロットの参照、guestの結果更新前の実行を観測する。
 標準出力・標準エラー以外のWASI委譲は、ホスト評価構成向けuvwasi portの制御可能なモックを使う。
 製品のUVWASI実装や物理ハードウェアの適合確認とは独立した試験である。
@@ -464,6 +465,11 @@ SDKゲストはWASMバイナリワークロードとして実行する。
 固定50条件と生成試験2件を含む。
 生成履歴は各構成32成功例であり、単体件数へ加算しない。
 この結果を既存12シナリオの集計や、製品libfireball guest adapterの完成へ加算しない。
+
+旧 SDK 試験の入力と判定は Git 版 `4a6b42f4` の `test_sdk_busy_mapping_preserves_owner_and_recovers_after_owner_unmaps` と `test_sdk_read_observes_backend_bytes_and_preserves_unwritten_tail` で確認できる。次の両ケースを `preview1` と `fireball-fixture` のそれぞれで実行する構成だった。この版は試験内容の参照先であり、上記 52 件の実行版は未特定である。
+
+- **TEST-INT-124**　旧試験は別タスクがスロット 0 を保持中に 513 B の writev を発行し、libc の -1 と EAGAIN、入出力なし、全スロットと所有者の保存、解放後の再送成功を照合した。TS の [syscall.test.ts](experiments/tssim/tests/syscall.test.ts) の `TEST-SYS-80/TEST-SYS-92` と [scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `WASI stderr` は同一タスクの占有時に fd_write が WASI の AGAIN（6）を返すことを確認する。前者は RAM と出力の保存も確認する。別タスクとの競合、libc 変換、解放後の同一ゲストでの再試行は現行経路で未確認である。
+- **TEST-INT-126**　旧試験は fd 3 から 32 B を要求し、成功時は読込長と内容、失敗時は BADF・IO・NOSYS ごとの -1 と errno を照合した。64 B の観測領域で未書込み部分は 0xA5 のままとし、バックエンド呼出しとスロットの保存・解放も確認した。TS の [handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) の `COOS runGuest: WASI stdin` は標準入力 2 B のエコーとマップ解除を検査する。libc 経由の短い読込み、末尾保存、失敗変換はこのエコーでは判定できない。
 
 コンポーネント数と成功ファイル数から要求カバレッジ率を算出しない。受入の判断は要求に対応するassert、境界状態、観測値、および独立した期待結果に基づく。
 

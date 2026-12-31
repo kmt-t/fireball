@@ -1,0 +1,113 @@
+<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fireball | 要求からの逆引き</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#1e3342;font:15px/1.7 system-ui,sans-serif}
+main{max-width:1330px;margin:auto;padding:20px}h1{font-size:23px;margin:0}h2{font:700 22px monospace;margin:0;overflow-wrap:anywhere}h3{font-size:16px;margin:22px 0 6px}p{margin:5px 0 10px}
+small{display:block;color:#516475}nav{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}
+input,button,select{border:1px solid #c9d4dc;border-radius:5px;padding:10px;background:white;font:inherit;color:inherit}input{flex:1}button,summary,select{cursor:pointer}
+section{display:grid;grid-template-columns:minmax(280px,30%) 1fr;gap:14px}
+aside,article{height:calc(100vh - 202px);min-height:320px;overflow:auto;background:#fff;border-radius:8px;border:1px solid #dce4eb}
+article{padding:22px;overflow-wrap:anywhere}aside button{display:block;width:100%;border:0;border-radius:0;border-bottom:1px solid #edf2f4;text-align:left;font-weight:600;overflow-wrap:anywhere}aside button:hover,summary:hover{background:#f1f8fb}
+aside button.active{background:#d9f1ec;box-shadow:inset 4px 0 #057762}button small{font-weight:400}
+a{color:#08688a}details{padding:6px 0;border-bottom:1px solid #e5ebee}pre{white-space:pre-wrap;font-size:13px}.review{background:#fff6df;padding:12px;border-left:4px solid #da9228}.tag{color:#126651}summary{font-weight:500}
+@media(max-width:780px){section{display:block}aside{height:26vh;min-height:0}article{height:auto;margin-top:10px}main{padding:10px}}
+</style>
+<main>
+<h1>Fireball　要求からの逆引き</h1>
+<div id="stats"></div>
+<small>一次照合。ID や題名の一致は要求の充足を保証しません。<a href="../../experiments/lean4/requirement-review.md">判定方法</a>　<a href="requirements.csv">要求表</a>　<a href="requirement-cases.csv">試験表</a>　<a href="requirement-gaps.csv">未照合の仕分け</a>　<a href="requirement-evidence.csv">期待値と観測</a>　<a href="requirement-oracles.csv">オラクルの仕分け</a>　<a href="observations.html">導出経路</a></small>
+<nav><input id="term" type="search" aria-label="検索" placeholder="要求 ID・本文・定理・テスト名を検索">
+<select id="method" aria-label="要求の検証方法"></select><select id="flag" aria-label="確認点"></select><button id="clear">解除</button></nav>
+<section><aside id="menu"></aside><article id="panel"></article></section>
+</main>
+<script id="source" type="application/json">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id);
+const {rows,totals:t}=JSON.parse($("source").textContent);
+const [term,method,flag,menu,panel]=["term","method","flag","menu","panel"].map($);
+function add(el,tag,text,cls=""){
+ const child=document.createElement(tag);child.textContent=text;child.className=cls;el.append(child);return child;
+}
+function link(el,file,label=file){
+ const a=add(el,"a",label);a.href="../../"+file.replace(/:(\d+)$/,"#L$1");return a;
+}
+function group(el,text){
+ const d=add(el,"details","");add(d,"summary",text);return d;
+}
+function show(r){
+ panel.replaceChildren();panel.scrollTop=0;
+ const line=(s,tag="p",cls="")=>add(panel,tag,s,cls);
+ if(!r){line("該当する要求はありません");return}
+ line(r.id,"h2");
+ link(panel,r.source,"要求一覧　優先度 "+r.priority+"　検証方法 "+r.method);
+ line(r.text);
+ line("確認する観測　／　"+r.basis,"h3");
+ line(r.observation);line(r.remaining,"p","review");
+ line("設計書と要求への参照","h3");
+ for(const x of r.primary)link(line(""),x.source,x.file.split("/").at(-1)+"　"+x.section);
+ const traces=group(panel,"要求 ID を参照する全箇所　"+r.trace.length);
+ for(const x of r.trace)link(add(traces,"p",""),x.source,x.source+"　"+x.section);
+ line("形式仕様の照合候補","h3");
+ if(!r.selected.length&&!r.models.length)line("今回の選定なし。検証方法も確認してください。");
+ for(const x of r.selected){
+   const d=group(panel,x.name);link(d,x.source);add(d,"pre",x.type);
+ }
+ for(const m of r.models)link(line("CTL　"),m);
+ const previous=group(panel,"既存の要求タグ・個別経路からの参照　"+r.anchors.length);
+ for(const name of r.anchors)add(previous,"small",name);
+ line("テスト仕様と実行記録","h3");
+ line("選定 "+r.qa.length+" ID　／　紐付け済 "+(r.linked?.length??0)+"　／　ID未照合 "+r.missing.length+"　／　一次照合の通過試験 "+r.passed,"small");
+ if(r.report)link(line("参考資料・計測経路　"),r.report);
+ const run=(parent,x)=>link(add(parent,"p",""),x.source,x.title+"　"+x.source);
+ for(const q of r.qa){
+   const d=group(panel,"TEST-"+q.id+"　"+q.matches[0].text.split("|")[1]+"　"+(q.linked?"紐付け済":q.results.length?q.results.length+"件通過":q.comparison?.oracle?q.comparison.oracle.kind:q.comparison?q.comparison.gaps.join("・")+"不足":"ID未照合"));
+   for(const x of q.matches){link(d,x.source);add(d,"p",x.text)}
+   if(q.comparison){
+     const c=q.comparison;
+     add(d,"strong",q.linked?"紐付け済":c.gaps.join("・")+"不足");
+     if(c.note)link(add(d,"p","文書整理済　"),c.note,"QA の観測範囲と未検証条件");
+     add(d,"p","観測　"+c.observed);
+     if(c.oracle){
+       const o=c.oracle;
+       add(d,"strong","判定方法　"+o.kind,"tag");
+       add(d,"p",o.scope);
+       for(const t of o.basis){
+         const b=group(d,t.name);
+         link(b,t.source); add(b,"pre",t.type);
+       }
+       add(d,"p","追加する判定・観測　"+o.need,"review");
+       add(d,"p","見逃し得る例　"+o.counterexample);
+     }else add(d,"p",(q.linked?"照合範囲　":"次の確認　")+c.next,q.linked?"tag":"review");
+     for(const s of c.sources)if(s.includes(".lean:"))link(d,s);
+     c.passes.forEach(x=>run(d,x));
+   }else if(q.review)link(add(d,"p",q.review.category+"　"+q.review.action+"　","review"),q.review.source);
+   q.results.forEach(x=>run(d,x));
+ }
+ if(r.others.length){
+   const d=group(panel,"題名から個別に選んだ関連試験　"+r.others.length);
+   r.others.forEach(x=>run(d,x));
+ }
+}
+function choices(el,label,field) {
+ el.add(new Option(label,""));
+ for(const k of new Set(rows.flatMap(field)))el.add(new Option(k+" ("+rows.filter(r=>field(r).includes(k)).length+")",k));
+}
+choices(method,"全検証方法",x=>[x.method]);choices(flag,"全確認点",x=>x.flags);
+function render(){
+ const q=term.value.trim().toLowerCase();
+ const data=rows.filter(r=>(!method.value||method.value===r.method)&&(!flag.value||r.flags.includes(flag.value))&&(!q||JSON.stringify(r).toLowerCase().includes(q)));
+ $("stats").textContent=data.length+" / "+t.requirements+" 要求　｜　全体で Lean "+t.lean+" 定理・CTL "+t.models+" モデル・選定 "+t.cases+" 試験 ID・関連 "+t.runs+" 試験通過";
+ menu.replaceChildren();let active;
+ for(const r of data){
+   const b=add(menu,"button",r.id);
+   add(b,"small",r.method+"　Lean "+r.selected.length+"　試験ID "+r.qa.length+"　未照合 "+r.missing.length);
+   b.onclick=()=>{if(active)active.className="";active=b;b.className="active";show(r)};
+ }
+ if(data.length)menu.firstElementChild.onclick();else show();
+ menu.scrollTop=0;
+}
+term.oninput=flag.onchange=method.onchange=render;
+$("clear").onclick=()=>{term.value=method.value=flag.value="";render()};
+render();
+</script></html>

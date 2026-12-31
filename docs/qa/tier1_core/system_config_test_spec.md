@@ -12,7 +12,7 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-CFG-01 | メモリプールの分割 | 8 B 整列の端数を含むタスク領域と SHM | planTaskHeaps の残量を確認 | 整列済みタスク領域の総量 + SHM + 残量 = memoryPoolSize。1 B 不足で拒否。JIT はプール外 | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) |
+| TEST-CFG-01 | メモリプールの分割 | 8 B 整列の端数を含むタスク領域と SHM | planTaskHeaps の残量を確認 | 整列済みタスク領域の総量 + SHM + 残量 = memoryPoolSize。1 B 不足で拒否。JIT はプール外 | [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) の `TEST-CFG-09`（端数整列・1 B 不足）と [architecture.test.ts](experiments/tssim/tests/architecture.test.ts) の `TEST-CFG-22`（Minimal 構成でのプール残量・JIT 別計上） |
 | TEST-CFG-03 | Stage 1アドレス窓サイズの一致・配列長 | 既定値 | 比較 | `FB_CONF_GUEST_RAM_SIZE == FB_CONF_TASK_HEAP_SIZES[0]`（共に4096）、`FB_CONF_TASK_HEAP_SIZES.size() == FB_CONF_MAX_GUEST_VMS`。この窓サイズはWASMページ数設定から独立する | static_assert |
 | TEST-CFG-04 | ロール間通信許可マトリクスの形状 | - | `FB_CONF_ROUTER_ROLE_MATRIX`を確認 | 9x9の`bool`表で、[ipc_router.md](docs/components/tier1_interface/ipc_router.md) §4.1.1 の許可表と一致する（RUNTIME→CORE_SERVICE/HAL_*(6ロール)=true、RUNTIME→DEBUGGER=false等） | - |
 | TEST-CFG-05 | タスクID予約値の非衝突 | - | `FB_CONF_MAX_TASKS`(16) ≤ 254であることを確認 | `FB_TASK_ID_FLIGHT`(0xFF=255)と衝突しない | - |

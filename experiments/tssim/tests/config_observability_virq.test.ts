@@ -991,6 +991,7 @@ test("TEST-VSOC-75: vIRQ forbids IPC waits and explicit yield before dispatch", 
       assert.equal(provider.globals[0], 1);
       assert.equal(send.mock.callCount() + receive.mock.callCount(), 0);
       assert.equal(vsoc.interruptDrops, 0);
+      assert.equal(vsoc.resume(), vsoc.executionTrap);
       const pending: number[] = [];
       coos.deliverInterrupts(event => { pending.push(event.causeCode); return true; });
       assert.deepEqual(pending, [2]);
@@ -1839,5 +1840,50 @@ test("TEST-OBS-12: imported backedges preserve the external yield sequence in bo
     assert.deepEqual(vsoc.resume(100, true), { kind: "returned", values: [0] });
     assert.deepEqual(yields(), []);
     sys.destroy();
+  }
+});
+
+test("TEST-VSOC-75: each stack tail independently gates callback entry without clobbering the caller", () => {
+  const types = [
+    { params: Array<typeof VALTYPE_I32>(5).fill(VALTYPE_I32), results: [VALTYPE_I32] },
+    { params: [], results: [VALTYPE_I32] },
+  ] as const;
+  const globals = [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }] as const;
+  const irq = { typeIndex: 0, locals: [], exportName: "irq", body: new CodeBuilder()
+    .i64Const(1n).i64Const(2n).op(OP.DROP).op(OP.DROP).localGet(3).globalSet(0).i32Const(VIRQ_RET_HANDLED).bytes };
+  const run = { typeIndex: 1, locals: [VALTYPE_I32] as const, exportName: "run",
+    body: new CodeBuilder().i32Const(7).call(2).op(OP.I32_ADD).bytes };
+  const leaf = { typeIndex: 1, locals: [], body: new CodeBuilder().i32Const(35).bytes };
+  const imports = (module: string) => [{ module, name: "irq", kind: "func" as const, typeIndex: 0 }];
+  for (const aliases of [0, 1, 2]) {
+    for (const [maxCallDepth, localStackWords, operandStackWords, accept] of [
+      [2, 6, 5, true], [1, 6, 5, false], [2, 5, 5, false], [2, 6, 4, false],
+    ] as const) {
+      const sys = createSystem({ mode: "interpreter", enableRpn: false,
+        config: { maxCallDepth, localStackWords, operandStackWords, maxValueStack: 2 } });
+      const { vsoc, coos } = sys;
+      assert.ok(vsoc.load(emitWasmModule({ types, globals, functions: [irq, run, leaf] }), 1, { moduleName: "B" }).ok);
+      const provider = vsoc.currentExecContext!;
+      if (aliases === 2) {
+        const relay = new Uint8Array([...emitWasmModule({ types, imports: imports("B"), functions: [] }),
+          ...encodeSection(7, [1, ...encodeString("irq"), 0, 0])]);
+        assert.ok(vsoc.load(relay, 1, { moduleName: "relay" }).ok);
+      }
+      if (aliases) assert.ok(vsoc.load(emitWasmModule({
+        types, imports: imports(aliases === 2 ? "relay" : "B"), functions: [run, leaf],
+      }), 1).ok);
+      const ctx = vsoc.currentExecContext!;
+      assert.ok(vsoc.virq.registerPending(VIRQ_NODE_ROOT, 0, ctx.mod).ok);
+      assert.equal(vsoc.prepareExport("run"), null);
+      assert.equal(vsoc.stepInstruction(), null);
+      assert.equal(vsoc.stepInstruction(), null);
+      assert.deepEqual([ctx.call_stack_pointer, ctx.local_stack_pointer, ctx.operand_stack_pointer], [1, 1, 1]);
+      coos.notifyInterrupt({ vectorId: VIRQ_DEVICE_BASE, sourceId: 0, causeCode: 1, payload0: 9, payload1: 0 });
+      assert.equal(vsoc.deliverFromCoos(coos), 1);
+      assert.equal(provider.globals[0], accept ? 9 : 0);
+      assert.equal(vsoc.interruptDrops, accept ? 0 : 1);
+      assert.deepEqual(vsoc.resume(), { kind: "returned", values: [42] });
+      sys.destroy();
+    }
   }
 });

@@ -48,6 +48,8 @@ cd experiments/lean4 && lake build
 
 [観測と導出経路](observations.md) に、要求・比較試験からの逆引き、共有する観測、閉路と並行経路の抽出方法をまとめた。
 
+[要求からの逆引き](requirement-review.md) に、要求別の設計・形式仕様・判定根拠・試験の照合方法と未照合の仕分けをまとめた。
+
 [Inventory.lean](Inventory.lean) が公開入口を読み、[inventory.mjs](inventory.mjs) が [roles.tsv](roles.tsv) と照合する。Lean のツールチェーンと Node.js 24 を使い、リポジトリのルートから Bash で実行する。
 
 ```bash

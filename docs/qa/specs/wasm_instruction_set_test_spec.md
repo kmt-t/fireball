@@ -6,7 +6,7 @@
 関連: [`interpreter.md`](docs/components/tier2_runtime/interpreter.md)（インタープリタ側実装）, [`jit_compiler.md`](docs/components/tier3_plugins/jit_compiler.md)（JIT側実装）
 分岐と値選択の検証は [branch.test.ts](experiments/tssim/tests/branch.test.ts) に置く。
 
-参考実装: [`interpreter_concept.py`](docs/components/tier2_runtime/concepts/interpreter_concept.py), [`bulk_memory_concept.py`](docs/components/tier2_runtime/concepts/bulk_memory_concept.py)
+飽和変換は [Saturation.lean](experiments/lean4/Fireball/Wasm/Saturation.lean)、線形メモリの一括操作は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) を参照する。
 
 インタープリタ・JIT双方が対応すべきWASM Core 1.0 MVPと、`{WasmFCSubset}`が列挙する`0xFC`部分集合の意味論を命令カテゴリごとに検証する。本書は個々のオプコードのスタック遷移・トラップ条件を横断的に一覧化する（実行エンジンごとの内部実装詳細は`interpreter_test_spec.md`/`jit_compiler_test_spec.md`を参照）。ARMv8-Mの物理命令列と実機受入れはTBDである。
 
@@ -34,7 +34,7 @@
 | TEST-WASM-12 | `block`/`loop`/`if`/`else`/`end`のラベル解決 | ネストしたブロック | 実行 | 分岐先ラベルが正しく記録・解決される | wasm_instruction_set.md (Control Flow) |
 | TEST-WASM-13 | `br`/`br_if`/`br_table` | 各種分岐条件 | 実行 | スタック遷移`[i32]->[]`等を満たし、正しい深さへジャンプ | wasm_instruction_set.md (Control Flow) |
 | TEST-WASM-14 | `return` | 関数呼び出し中 | 実行 | コールフレームをpopして復帰 | wasm_instruction_set.md (Control Flow) |
-| TEST-WASM-15 | `call`/`call_indirect` | 直接/間接呼出しと異なる型のテーブル要素 | 実行・リンク | 選択した関数の型が適合すれば呼び出す。未選択の別型要素は許可する。選択先の型不一致、範囲外、未初期化は実行時にtrapとなり、本体・host callbackを実行しない。リンク済みテーブルは不変とする | wasm_instruction_set.md (Control Flow) |
+| TEST-WASM-15 | `call`/`call_indirect` | 直接/間接呼出しと異なる型のテーブル要素 | 実行・リンク | 選択した関数の型が適合すれば呼び出す。未選択の別型要素は許可する。選択先の型不一致、範囲外、未初期化は実行時にtrapとなり、本体・host callbackを実行しない。リンク済みテーブルは不変とする | wasm_instruction_set.md (Control Flow)、[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-78・95 |
 
 ### パラメトリック
 <!-- traceability: {ThreadedInterpreter} {UntypedWordStack} -->
@@ -64,7 +64,7 @@
 | TEST-WASM-43 | `i32.store8`/`store16` | 同上 | 実行 | 指定幅のみ書き込む | {MemoryBoundaryCheck} |
 | TEST-WASM-44 | 境界外アクセスのトラップ | `addr`がメモリ範囲外 | load/store実行 | 比較+トラップで即座に検出（黙って折り畳まない） | {MemoryBoundaryCheck} |
 | TEST-WASM-45 | `memory.size` | - | 実行 | 現在のページ数(u32)を返す | {MemoryBoundaryCheck} |
-| TEST-WASM-46 | `memory.grow` | 拡張要求ページ数 | 実行 | メモリ拡張後、旧ページ数を返す（ランタイムAPI呼出） | {MemoryBoundaryCheck} |
+| TEST-WASM-46 | `memory.grow` | 拡張要求ページ数 | 実行 | メモリ拡張後、旧ページ数を返す（ランタイムAPI呼出） | {MemoryBoundaryCheck}。[execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) の `TEST-INTP-100`（vIRQ growth）で共有・非共有の両構成について、拡張前のページ数と上限到達後の `-1` を確認する |
 
 ### 整数算術・論理・比較
 <!-- traceability: {RPN_ExpressionEvaluation} {Wasm32Only} -->
@@ -87,14 +87,14 @@
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WASM-60 | `0xFC` 副命令の復号 | RPN 有効・無効 | 0〜12、127、255、下位バイトが対応番号になる 256・266・267、u32 最大値、不正 LEB128 をロードする | 0〜7、10、11 のみを受理する。到達不能な区間でも未対応番号と不正な符号化をロード時に拒否する | `{WasmFCSubset}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
-| TEST-WASM-61 | 飽和変換のNaN・無限大 | f32/f64のNaN、`+∞`、`-∞` | 8変換命令を実行 | NaNは0、正の無限大は整数上限、負の無限大はsigned下限またはunsigned 0。変換trapなし | `{WasmFCSubset}` |
+| TEST-WASM-61 | 飽和変換のNaN・無限大 | f32/f64のNaN、`+∞`、`-∞` | 8変換命令を実行 | NaNは0、正の無限大は整数上限、負の無限大はsigned下限またはunsigned 0。変換trapなし | `{WasmFCSubset}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Saturating conversions` |
 | TEST-WASM-62 | 飽和変換のsigned境界 | i32/i64 signed変換先の下限・上限および隣接値 | f32/f64から実行 | 0方向への切り捨て後にsigned範囲へ収まり、範囲外値は下限/上限へ飽和 | `{WasmFCSubset}` |
 | TEST-WASM-63 | 飽和変換のunsigned境界 | i32/i64 unsigned変換先、負の小数を含む | f32/f64から実行 | 負の値は0方向切捨て後に0、上限超過はunsigned最大値へ飽和 | `{WasmFCSubset}` |
 | TEST-WASM-64 | Interpreter/JIT間の飽和変換一致 | 同一の変換命令列 | InterpreterとJIT有効構成で実行 | 8命令の結果ビット幅、NaN、境界値が一致する。未実装JIT命令はInterpreterへ委譲する | `{WasmFCSubset}` `{JIT_RuntimeAPI}` |
-| TEST-WASM-70 | `memory.copy`の重複領域 | 同一memory内で前方・後方重複、完全一致 | copy実行後に全byteを比較 | memmove意味論でコピー元の元データと一致し、vDMAを起動しない | `{WasmFCSubset}` `{vDMA}` |
+| TEST-WASM-70 | `memory.copy`の重複領域 | 同一memory内で前方・後方重複、完全一致 | copy実行後に全byteを比較 | memmove意味論でコピー元の元データと一致し、vDMAを起動しない | `{WasmFCSubset}` `{vDMA}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
 | TEST-WASM-71 | `memory.copy`の非重複領域とゼロ長 | 有効な範囲、境界ちょうどのゼロ長範囲 | copy実行 | byte列が一致する。`len == 0`は範囲内offsetで無変更・DMAなし | `{WasmFCSubset}` |
-| TEST-WASM-72 | `memory.copy`の両範囲境界 | sourceまたはdestinationが終端を超える。ゼロ長でoffsetが終端より大きい場合も含む | copy実行 | WASM memory trapとなり、宛先を含むメモリに部分更新がない | `{WasmFCSubset}` `{MemoryBoundaryCheck}` |
-| TEST-WASM-73 | `memory.fill`の値と範囲 | byteパターン`0x00`、`0xFF`、`-1`、複数上位bitを持つvalue | fill実行 | i32のbit pattern下位8 bitだけが指定範囲へ書かれ、範囲外はtrap、vDMAは使わない | `{WasmFCSubset}` |
+| TEST-WASM-72 | `memory.copy`の両範囲境界 | sourceまたはdestinationが終端を超える。ゼロ長でoffsetが終端より大きい場合も含む | copy実行 | WASM memory trapとなり、宛先を含むメモリに部分更新がない | `{WasmFCSubset}` `{MemoryBoundaryCheck}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
+| TEST-WASM-73 | `memory.fill`の値と範囲 | byteパターン`0x00`、`0xFF`、`-1`、複数上位bitを持つvalue | fill実行 | i32のbit pattern下位8 bitだけが指定範囲へ書かれ、範囲外はtrap、vDMAは使わない | `{WasmFCSubset}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
 | TEST-WASM-74 | `memory.copy`/`fill`のmemory index | index 0および非ゼロ即値 | モジュールをロード | index 0だけ受理し、非ゼロindexは単一メモリ仕様によりロード時拒否 | `{WasmFCSubset}` |
 
 ## 3. テスト検証実績と網羅状況
@@ -107,6 +107,13 @@
 - `TEST-WASM-60..TEST-WASM-64` はデコードと飽和変換の境界、`TEST-WASM-70..TEST-WASM-74` は一括操作前後のメモリ全体を照合する。
 
 - 仕様書に定義された各テストケース（不変条件・境界条件・エラー処理）の検証手順と期待結果を定義。
+
+### 未対応機能と不正な符号化の観測
+
+[wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) §2 は未対応機能の即時拒否を定める。[runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 は対象外の主命令に不正命令の拒否・巻き戻しを適用する。完全な拡張命令と不正な符号化に対する拒否理由の統一は別途検討する。現時点では表の期待値を維持し、拒否の有無、拒否段階、エラー種別を分けて記録する。
+
+- **TEST-WASM-02**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-LOAD-59/TEST-WASM-60` は命令本体に 0xFD だけを渡し、RPN の有無にかかわらず `invalid_wasm_binary` とアリーナの復元を確認する。正しい副命令と必要な即値を持つ SIMD 命令での拒否理由は未確認である。
+- **TEST-WASM-03**　[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) の `TEST-LOAD-59/TEST-WASM-60` は 0xFE だけを渡して同じ拒否と復元を確認する。共有メモリ宣言で拒否された場合は命令の復号まで到達した証拠にならない。宣言の拒否段階と、正しく符号化した Atomic 命令の拒否理由は別に確認する。
 
 ### 差分試験の契約と観測
 
@@ -125,6 +132,12 @@
 2026-10-01に旧ホスト実行環境で差分試験を実行し、24件PASS、FAIL 0件、SKIP 0件を確認した。
 
 試験プロセス内だけでゼロ除算の結果を変更する2変異を実行した。無関係な`AssertionError`への置換は、例外を成功扱いせずFAIL 1件となった。trap理由を`INTEGER_OVERFLOW`へ変更する変異は、期待した`INTEGER_DIVIDE_BY_ZERO`との不一致でFAIL 1件となった。製品ソースは変更していない。
+
+### TS の差分試験と副作用の観測
+
+[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) は TEST-WASM-54・57 の整数除算と剰余、61〜64 の飽和変換の代表入力を Node.js の WebAssembly と比較する。全 8 変換で NaN と正負の無限大を含める。JIT 設定での一致だけでは命令ごとの実行経路を確定できない。
+
+TEST-WASM-70・72・73 はゲスト命令を実行し、操作前のコピーから作った期待値と RAM 全体を比較する。コピー元と先の両方で、長さ 0 でも終端を超える場合はトラップと全域の保存を確認する。線形メモリ内の操作では転送 0 回、同じ計数器で SHM 宛てのコピーは 1 回となる。
 
 ## 4. 未検証・スコープ外
 

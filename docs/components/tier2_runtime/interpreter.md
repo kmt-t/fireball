@@ -1,9 +1,6 @@
 # Interpreter 実行系設計書 {VERIFY_LLM} {VERIFY_BENCHMARK}
 <!-- evidence:
      implementation: experiments/tssim/src/tier2_runtime/interpreter.ts
-     concept: concepts/interpreter_concept.py
-     concept: concepts/indirect_call_concept.py
-     concept: concepts/bulk_memory_concept.py
      benchmark: ../../../experiments/tssim/benchmarks/wasm_insn_bench.ts
      test: docs/qa/tier2_runtime/interpreter_test_spec.md
      test: docs/qa/specs/wasm_instruction_set_test_spec.md
@@ -393,7 +390,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 関数、JIT、ホスト呼出、trapなど意味上のRuntime境界で、Tier 2 [`runtime_observability.md`](docs/components/tier2_runtime/runtime_observability.md) のイベントをRuntime Event Sinkへ渡す。yield は発生元モジュール、再開 PC、理由を実行結果に載せ、制御を返す vSoC 境界で発行する。命令ごとのイベントは発行しない。ブレークポイントによる実行制御はDebuggerプラグインへ、コールグラフ集計と時間計算はGuest Profilerプラグインへ委譲する。
 
 #### WASM インタープリタのコンセプトコード
-分岐の実行は [interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) と [branch.test.ts](experiments/tssim/tests/branch.test.ts) で検査する。呼出し・中断などの未移行例は [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) に残す。
+分岐の実行は [interpreter.ts](experiments/tssim/src/tier2_runtime/interpreter.ts) と [branch.test.ts](experiments/tssim/tests/branch.test.ts) で検査する。呼出しと中断は [execution_context.test.ts](experiments/tssim/tests/execution_context.test.ts) と [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で検査する。
 
 #### 選択された`0xFC`命令 ({WasmFCSubset})
 
@@ -401,7 +398,7 @@ RPN 有効時は [interpreter_annotations.md](docs/components/tier2_runtime/inte
 <!-- traceability: {WasmFCSubset} {MemoryBoundaryCheck} {JIT_RuntimeAPI} -->
 [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) §4.3 が命令集合を検査する。Interpreter は注釈から受理済みの副命令番号を読み、通常実行と RPN 評価で同じ対応範囲を使う。未対応命令への到達には `{AssertTrapSeparation}` を適用する。正規の `unreachable` は実行時にその命令の PC でゲストトラップを起こす。飽和型数値変換は本書ではなく [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) の規則に従う。JITは同じ変換を直接生成しない場合、JIT Runtime API tableから対応APIを呼び、通常継続なら同じtrace内の後続operationを実行する。
 
-`memory.copy`と`memory.fill`は全オペランドを確定した後に端点を検査し、不正ならメモリとオペランドstackを部分更新しない。リニアメモリ端点はサイズ範囲を検査する。`memory.copy`ではBit 31が`1`の端点にFC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を指定でき、vSoCの内部vDMAサービスを使う。転送完了とCPU可視性を確認した後に次命令へ進む。内部の同期・非同期はvSoCの転送対象別契約に従う。リニアメモリ端点同士はCPU memmoveで処理する。vMMIO端点はvMMIO共通のバルク対応検査と PTE による権限・所有権検査に従う。`memory.fill`はリニアメモリだけを対象とし、値の下位byteをCPUで反復書込みする。概念モデルは [`bulk_memory_concept.py`](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) に分離する。
+`memory.copy`と`memory.fill`は全オペランドを確定した後に端点を検査し、不正ならメモリとオペランドstackを部分更新しない。リニアメモリ端点はサイズ範囲を検査する。`memory.copy`ではBit 31が`1`の端点にFC=13（DYNAMIC）、FC=14（SHM）、FC=15（PASSTHROUGH）を指定でき、vSoCの内部vDMAサービスを使う。転送完了とCPU可視性を確認した後に次命令へ進む。内部の同期・非同期はvSoCの転送対象別契約に従う。リニアメモリ端点同士はCPU memmoveで処理する。vMMIO端点はvMMIO共通のバルク対応検査と PTE による権限・所有権検査に従う。`memory.fill`はリニアメモリだけを対象とし、値の下位byteをCPUで反復書込みする。線形メモリの結果は [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `bulkStep` で定義し、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) で全バイトと vDMA 呼出し回数を検査する。
 
 #### 統合 Tiered ランタイムエンジン・コンセプトコード
 実行経路の統合検証は、本コンポーネントのテスト仕様書と [`runtime_vsoc.md`](docs/components/tier2_runtime/runtime_vsoc.md) を参照する。ARMv8-Mの物理ABIとメモリ保護はTBDである。
@@ -673,7 +670,7 @@ Interpreter と JIT は、取得した後方辺の回数がしきい値に達し
 
 #### 7.1.4 間接呼出しと拒否時の状態保存
 
-未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [`indirect_call_concept.py`](docs/components/tier2_runtime/concepts/indirect_call_concept.py)、`experiments/lean4/`、および実行テストで検証する。
+未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) で検証する。
 
 [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean)・[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `indirect_reject_preserves_state` は選択先を拒否した際の実行状態の保存を、`GuestCall.refused_call_site` は同一モジュールの入口拒否時の障害位置を示す。`bulk_oob_preserves_state` はリニアメモリの `memory.copy` と `memory.fill` が範囲外なら障害情報だけが変化することを示す。注釈位置とデバッガからの読出しは `TEST-INTP-95` で照合する。
 

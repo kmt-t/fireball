@@ -1,0 +1,41 @@
+試験ID	判定	証跡	観測した範囲	残る確認または紐付け先
+CFG-01	紐付け済	scheduler_memory:406 architecture:166	17 Bと33 Bを計64 Bに整列し、SHMを引いた残量0と1 B不足の拒否を確認。Minimalでは残量0でJITキャッシュ4096 Bを別計上。	CFG-09とCFG-22を併記。計画値の検査。
+MEM-06	紐付け済	Lean:93	guestPageBaseの0x10000がsome 1、0x11000がnoneになることをdecideで検査。	Leanの具体例に対応。製品の配置は別途検査する。
+HAL-01	オラクル テスト	ipc_select:98 hal_direction:63	キャッシュしたチャネルへの無権限送信を拒否。TXでREADを拒否しWRITEを受理。	各read・write・controlでキャッシュ利用時のrole_matrix判定と配送回数を記録する。
+HAL-05	オラクル テスト	-	GPIOの経路を識別するストア試験は未特定。	GPIOの書込み回数とfireball_call・IPCへの流入0回を同時計測し、設定操作の経路も追う。
+HAL-06	文書整理済 テスト	scenarios:461	同じslot 2の再取得はretry。FC13の読書き、無効ハンドルと999 Bの拒否、返却後のアクセス失敗を確認。	別スロット競合と256/257 Bの境界、拒否後の全領域保存、不正操作の停止条件を確認する。
+HAL-09	オラクル テスト	hal_direction:63 scenarios:461	TXの貸出・送信・返却とRXの単独利用を確認。	txとrxを結ぶtransferで、DMA発行、CPUコピー0回、転送結果と両マップ消滅を観測する。
+INT-02	テスト	execution_context:396	1ページから2へ拡張し、65536番地へ42を書き共有側が読む。	guestのgrow(2)で1から3ページにし、ページ2で往復する。
+INT-100	テスト	-	GPIOのトグルとエッジIRQを一緒に観測する試験は未特定。結合試験対応表106行も未検証。	ピンの前後値と登録コールバックの発火を一連の操作で確認する。
+INT-124	文書整理済 テスト	syscall:50 scenarios:302	同一タスクの占有時にraw fd_writeが6を返し、RAMと出力を保存。unmapまで確認。	SDK両構成で別タスク占有、libcの-1/EAGAIN、I/Oなし、全スロットと所有者の保存、解放後の再試行を確認する。
+INT-126	文書整理済 テスト	handoffs:1365	guestがfd_readで2 Bを読み、fd_writeでOKを出力。終了時にFC13が未登録。	SDK両構成でlibcの32 B要求に対する短い読込長、末尾保持、失敗時の-1とerrnoを確認する。
+INT-50	文書整理済 オラクル テスト	tier2_runtime:1590 branch:184	閾値2の3回のyieldでSHM値6・4・2を確認。別の分岐試験でスタック42を保存。	同一実行の全24境界で進捗、READY順、localsとスタックを期待列と比較する。
+INT-51	文書整理済 テスト	tier2_runtime:1590	生産後に別所有者が値1を読み、旧所有者の書込みを拒否。	同一ExecEnvで生産完了後に消費し、100要素、周辺領域、終了順、合計50500を確認する。
+INT-81	紐付け済	ipc_select:98 tier1_interface:12	キャッシュ済み宛先への無権限送信と9組の送信をそれぞれ拒否し、両方でSHM所有者を保持。	IPCR-05/06/15とIpcRouterのサイズ超過試験の両方が必要。
+INT-82	テスト	runtime_logging:129 runtime_logging:53 runtime_logging:96	%sの拒否、レベル選別とバッチ処理、idleからprintkへの配送を別々に確認。	辞書登録から手動flush後のUART出力までを結合する。idle排出はLOG-06に分ける。
+LOAD-10	オラクル	runtime_loader:141	元bytesとモジュールの同一性、区間情報、コード節のbuffer共有を確認。	全節の保持フィールドと割当てを検査する。ビューの同一性だけでは別の複製を排除できない。
+SCHED-02	テスト	scheduler_memory:66 tier1_core:43	既存のa・bにcを加える操作と、2タスクのFIFOを別々に確認。	A実行中にCを登録し、Aのyield後にB・C・Aとなることを確認する。
+SCHED-03	テスト	tier1_core:43	2タスクを2周させ、4回後に両方readyとなる。	単一タスクで2回繰り返し、各yield直後と再入時のready・runningを読む。
+SCHED-20	テスト	tier1_core:305	閾値100 nsの超過例でログの存在を確認。閾値以下の件数は未判定。	99・100 nsのyieldで対象イベント0件と末尾復帰を確認する。
+SCHED-21	テスト	tier1_core:305	250 nsの送信タスクIDと時間をsomeで照合。送信側はdoneを返す。	yieldで101 nsを与え、同じイベントが厳密に1件で末尾復帰することを確認する。
+SCHED-22	オラクル テスト	tier1_core:305	通常sinkで直接切替とpeer実行順を確認。診断出力失敗は未注入。	同一時計・入力で成功と失敗を対にし、READY順、状態、結果の履歴を比較する。
+SYS-91	オラクル テスト	syscall:50 scenarios:394	raw fd_writeの21・6と未対応13操作の58を確認。	復帰可能な失敗経路を列挙し、独立したWASI errno表と照合する。trapと終了は除く。
+VMMIO-17	紐付け済	containers_vmmio_loader:164	読取専用SHMを読み、書込みがaccess_violation。hitが1、missは増えない。	VmmioSpaceのTLB試験は変換層の拒否まで。上位のtrap符号化は別観測。
+VMMIO-25	テスト	containers_vmmio_loader:720 containers_vmmio_loader:757	RAMの再読でhit 2、レジスタは7→5→0で呼出し列は書込・読出しの2回のみ。	非ゼロ変位のRAM読書きとレジスタの許否をそれぞれmiss・hit双方で比較する。
+VMMIO-32	オラクル	containers_vmmio_loader:228	非所有者の8・16・64 bit読書きがOWNER_MISMATCH。所有者の先頭byteは0x5aを保持。	物理読書きの回数を数える。値の保存だけでは読出し0回を確認できない。
+VSOC-64	オラクル テスト	config_observability_virq:387 containers_vmmio_loader:720	65537のゼロ長、SHMページ越え、不正端点を両側で拒否。DMA呼出し0回を確認。	両入口で実容量・末尾±1・u32桁あふれを振り、全領域と所有・マップの前後一致、再利用を判定する。
+VSOC-68	オラクル テスト	config_observability_virq:387 containers_vmmio_loader:720	SHMの次ページ所有者違いと貸出先以外の読出しを拒否。	両入口・両端点・冷温TLBで権限と所有者を一つずつ変え、全byteと所有者の保存を確認する。
+VSOC-71	オラクル テスト	config_observability_virq:387	直接copyMemoryでIPCR端点を長さ1で両方向から拒否し、DMAを発行しない。	実guestからFC12・予約・未マップ13〜15を試し、trap、後続markerと制御書込みの不発、全領域保存を確認する。
+VSOC-72	オラクル テスト	tier2_runtime:1590 scenarios:461	SHM移譲後の新所有者読出しと旧所有者拒否、DYNAMIC返却後の失効を確認。	独立した所有者・byteモデルを置き、変更前後の転送と旧TLB権限の失効を逐次比較する。
+WASM-01	テスト	-	Memory64・Table64の有効な拡張バイナリを明示した拒否試験は未特定。	拡張種別ごとに正常な対照入力を置き、ロード段階とunsupported_featureを照合する。
+WASM-02	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFD単体をinvalid_wasm_binaryとして拒否。完全なSIMD命令の入力とは異なる。	完全なSIMD命令の拒否段階と理由を検査する。拡張命令と不正符号化の分類は別途検討する。
+WASM-03	文書整理済 テスト	rpn_annotations:371	LOAD-59で0xFE単体をinvalid_wasm_binaryとして拒否。完全なAtomic命令の入力とは異なる。	共有メモリ宣言と完全なAtomic命令の拒否段階・理由を分けて検査する。エラー分類は別途検討する。
+WASM-46	紐付け済	execution_context:396	vIRQでmemory.growの結果をglobalへ保存。1→2ページの旧値1と上限到達時の-1を確認。	INTP-100の共有・非共有構成で旧ページ数を照合。
+WASM-61	紐付け済	core_spec_diff:605	全8変換でNaNと正負∞をホストWebAssemblyと比較し、正常終了を確認。	有限値の境界と実行経路は62〜64で追う。
+WASM-62	テスト	core_spec_diff:605	全signed変換で±1e20、-1.9、3.75などを比較。	入力精度ごとに符号付き上下限を挟む表現可能な隣接値を比較する。
+WASM-63	テスト	core_spec_diff:605	全unsigned変換で-0.5、-1.9、0、3.75、±1e20などを比較。	0近傍と上限の両側の隣接値を比較する。
+WASM-64	オラクル テスト	core_spec_diff:605 core_spec_diff:329	全8命令のNaN、正負∞、有限値をInterpreter・RPN・JIT設定で比較。3.75のループはhandlerEntries増加を確認。	同じ端点で命令単位のJIT実行・委譲先を記録する。
+WASM-70	紐付け済	core_spec_diff:557	前後の重複と完全一致を操作前のスナップショットから作った全byteと比較し、vDMA呼出し0回。	SHM宛てで同じ計数器の増加を確認。
+WASM-72	紐付け済	core_spec_diff:557	元と先を別々に65535+2と65537+0にしてゲストでtrapと全メモリの保存を確認。	線形メモリ1ページの境界を検査。
+WASM-73	紐付け済	core_spec_diff:557	0・255・-1・0x1234abcdで下位8 bitと全領域を比較し、範囲外でtrapと保存、vDMA呼出し0回。	SHM宛てで同じ計数器の増加を確認。
+WASM-74	テスト	containers_vmmio_loader:327 tier2_runtime:49	fillの1、copyの(0,1)をロード拒否。正常なindex 0で両命令を実行。	copyの(1,0)も拒否し、第1即値の検査漏れを検出する。

@@ -71,11 +71,15 @@ node --test --test-isolation=none experiments/tssim/tests/config_observability_v
 ### 固定スロットとstdoutの観測
 <!-- traceability: {HalFixedBufferBounds} -->
 
+旧 Python の試験内容は Git 版 `4a6b42f4` の `test_hal_06_rejection_preserves_mapping_and_all_slot_bytes` で参照できる。以下の件数は旧環境の記録であり、現行 TS の実行件数には含めない。
+
 因子は別slotの同時map、負値と上限外ID、負のoffset/長さ、末尾外offset、末尾超過、257 byte、未mapのhandleと誤ったunmap対象である。
 各拒否後に、選択slotのマッピング、全slotの全byte、他slotの未登録状態を保存する。
 拒否後の末尾slice書込みは同じHAL実体へ届き、元slotをunmapした後は別slotの正常I/Oを開始できる。
 
 - 結果: 成功23件、失敗0件、skip 0件、xfail 0件。
+
+- **TEST-HAL-06**　[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` は同じスロット 2 の再取得で `retry` を確認する。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) の貸与中の再取得における再試行可能な拒否に対応する。別スロット要求の `BUSY` は旧試験の観測である。不正ハンドルと 999 B の送信に対して TS 試験が確認するのは失敗値までで、[platform_driver.md](docs/components/tier3_platform/platform_driver.md) §5.1 の即時停止は判定できない。別スロット競合、256 B の受理と 257 B の拒否、拒否後の全領域保存と停止条件を個別に確認する。
 
 ## 4. 未検証・スコープ外
 

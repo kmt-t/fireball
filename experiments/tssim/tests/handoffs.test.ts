@@ -17,7 +17,7 @@ import {
   YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
-import { OP, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule, encodeSection, encodeString } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function checkRejectedInstruction(wasm: Uint8Array, args: number[], words: number[], trapCode: number, reason: string): void {
@@ -1530,4 +1530,76 @@ for (const maxGlobals of [4096, 4097]) test(`TEST-DBG-36: global.set checks edit
   assert.deepEqual(ctx.operandStackWords, words);
   assert.deepEqual(ctx.globals, [7n]);
   sys.destroy();
+});
+
+test("TEST-INTP-78 / TEST-WASM-15: reject an imported target before the host callback", () => {
+  const signature = { params: [], results: [VALTYPE_I64] } as const;
+  const wasm = emitWasmModule({
+    types: [signature, { params: [], results: [VALTYPE_I32] }],
+    imports: [{ module: "test", name: "probe", kind: "func", typeIndex: 0 }],
+    table: { funcIndices: [0] },
+    functions: ["match", "mismatch"].map((exportName, typeIndex) => ({
+      typeIndex, exportName, locals: [], body: new CodeBuilder().i32Const(0).callIndirect(typeIndex).bytes,
+    })),
+  });
+  for (const enableRpn of [false, true]) {
+    const sys = createSystem({ mode: "interpreter", enableRpn });
+    let calls = 0;
+    sys.hostCalls.register("test", "probe", () => {
+      calls++;
+      return { kind: "ok", value: 42 };
+    }, signature);
+    assert.ok(sys.vsoc.load(wasm).ok);
+    const fault = sys.vsoc.callExport("mismatch");
+    assert.ok(fault.kind === "trap");
+    assert.equal(fault.trapCode, TRAP_INDIRECT_TYPE);
+    assert.equal(fault.trapCode, 10);
+    assert.equal(calls, 0);
+    sys.coos.runUntilIdle();
+    const diagnostics = sys.printk.byteRecords
+      .map(r => new DataView(r.buffer, r.byteOffset, r.byteLength))
+      .filter(r => (r.getUint32(0, true) >>> 8) === 0x0308);
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0]!.getUint8(0), 3);
+    assert.equal(diagnostics[0]!.getUint32(4, true), fault.pc);
+    assert.ok(sys.vsoc.recover());
+    assert.deepEqual(sys.vsoc.callExport("match"), { kind: "returned", values: [42n] });
+    assert.equal(calls, 1);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-78 / TEST-WASM-15: rejected signatures leave the target global untouched", () => {
+  const i32 = VALTYPE_I32;
+  const i64 = VALTYPE_I64;
+  for (const [params, results, args] of [
+    [[], [i64], []], [[], [], []], [[VALTYPE_F32], [i32], [7]],
+    [[i64], [i32], [7n]], [[i32, i32], [i32], [7, 8]],
+  ] as const) {
+    const target = new CodeBuilder().i32Const(1).globalSet(0);
+    if (results[0] === i64) target.i64Const(42n);
+    if (results[0] === i32) target.i32Const(42);
+    const caller = new CodeBuilder();
+    if (params.length) caller.i32Const(7);
+    const wasm = emitWasmModule({
+      types: [{ params, results }, { params: params.length ? [i32] : [], results: [i32] },
+        { params: [], results: [i32] }],
+      globals: [{ valType: i32, mutable: true, initValue: 0 }],
+      table: { funcIndices: [0] },
+      functions: [
+        { typeIndex: 0, locals: [], exportName: "target", body: target.bytes },
+        { typeIndex: 2, locals: [], exportName: "run", body: caller.i32Const(0).callIndirect(1).bytes },
+      ],
+    });
+    const sys = createSystem({ mode: "interpreter" });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    const ctx = sys.vsoc.currentExecContext!;
+    const fault = sys.vsoc.callExport("run");
+    assert.ok(fault.kind === "trap" && fault.trapCode === TRAP_INDIRECT_TYPE);
+    assert.equal(ctx.globals[0], 0);
+    assert.ok(sys.vsoc.recover());
+    assert.equal(sys.vsoc.callExport("target", [...args]).kind, "returned");
+    assert.equal(ctx.globals[0], 1);
+    sys.destroy();
+  }
 });

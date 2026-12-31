@@ -7,10 +7,11 @@
  *
  * Requires zero external tools (no wat2wasm/wasmtime).
  */
+import { registerShmTasks } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_OOB_ACCESS, type ExecOutcome, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_OOB_ACCESS, type ExecOutcome, type WasmValue } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../src/tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -399,4 +400,231 @@ test("Core Spec diff: all 136 numeric opcodes (0x45..0xC4 + 0xFC 0..7) execute t
     assert.ok(sys.jit!.stats.handlerEntries > 0, `expected JIT handlerEntries > 0 for ${c.name}`);
     sys.destroy();
   }
+});
+
+test("TEST-INTP-12/13/14: recursive locals and a live caller operand survive return", () => {
+  const fact = new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_LE_S).if_(VALTYPE_I32)
+    .i32Const(1).else_().localGet(0).i32Const(1).op(OP.I32_SUB).call(0)
+    .localGet(0).op(OP.I32_MUL).end();
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }],
+    functions: [
+      { typeIndex: 0, exportName: "fact", locals: [], body: fact.bytes },
+      { typeIndex: 0, exportName: "outer", locals: [], body: new CodeBuilder()
+        .i32Const(99).localGet(0).call(0).op(OP.I32_ADD).bytes },
+    ],
+  });
+  assertAllEnginesMatch(wasm, "fact", [[1], [5], [0]]);
+  assertAllEnginesMatch(wasm, "outer", [[5], [2]]);
+});
+
+test("TEST-INTP-78 / TEST-WASM-15: only the selected structural signature matters", () => {
+  const narrow = { params: [VALTYPE_I32], results: [VALTYPE_I32] } as const;
+  const wasm = emitWasmModule({
+    types: [narrow, { params: [VALTYPE_I64], results: [VALTYPE_I32] }, { ...narrow }],
+    table: { funcIndices: [0, 1, 2] },
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().localGet(0).bytes },
+      { typeIndex: 1, locals: [], body: new CodeBuilder().i32Const(1).globalSet(0).localGet(0).op(OP.I32_WRAP_I64).bytes },
+      { typeIndex: 2, locals: [], body: new CodeBuilder().localGet(0).i32Const(1).op(OP.I32_ADD).bytes },
+      { typeIndex: 0, exportName: "narrow", locals: [], body: new CodeBuilder()
+        .i32Const(41).localGet(0).callIndirect(0).globalGet(0).op(OP.I32_ADD).bytes },
+      { typeIndex: 0, exportName: "wide", locals: [], body: new CodeBuilder().i64Const(42n).localGet(0).callIndirect(1).bytes },
+    ],
+  });
+  assertAllEnginesMatch(wasm, "narrow", [[0], [1], [2], [-1], [0]]);
+  assertAllEnginesMatch(wasm, "wide", [[1], [2], [1]]);
+});
+
+test("TEST-INTP-31 / TEST-WASM-54/57: exact signed quotient, remainder and trap class", () => {
+  for (const bits of [32, 64]) {
+    const type = bits === 32 ? VALTYPE_I32 : VALTYPE_I64;
+    const ops = bits === 32 ? [OP.I32_DIV_S, OP.I32_REM_S, OP.I32_DIV_U, OP.I32_REM_U]
+      : [OP.I64_DIV_S, OP.I64_REM_S, OP.I64_DIV_U, OP.I64_REM_U];
+    const wasm = emitWasmModule({
+      types: [{ params: [type, type], results: [type] }],
+      functions: ops.map((op, i) => ({ typeIndex: 0, locals: [], exportName: "f"+i,
+        body: new CodeBuilder().localGet(0).localGet(1).op(op).bytes })),
+    });
+    const min = -(1n << BigInt(bits - 1));
+    const word = (n: bigint) => bits === 32 ? Number(n) : n;
+    const dividends = [7n, -7n, 6n, -6n, 0n, min, -min - 1n];
+    if (bits === 64) dividends.push(9007199254740993n, -9007199254740993n);
+    const pairs = dividends.flatMap(a => [3n, -3n, 1n, -1n].map(b => [word(a), word(b)]));
+    for (const name of ["f0", "f1"]) assertAllEnginesMatch(wasm, name, pairs);
+    const sys = createSystem({ mode: "interpreter" });
+    assert.ok(sys.vsoc.load(wasm).ok);
+    for (const name of ["f0", "f1", "f2", "f3"]) {
+      const out = runToDone(sys, name, [word(7n), word(0n)]);
+      assert.ok(out.kind === "trap" && out.trapCode === TRAP_DIV_ZERO);
+      assert.ok(sys.vsoc.recover());
+    }
+    const overflow = runToDone(sys, "f0", [word(min), word(-1n)]);
+    assert.ok(overflow.kind === "trap" && overflow.trapCode === TRAP_INT_OVERFLOW);
+    sys.destroy();
+  }
+});
+
+test("TEST-INTP-30/32/33/34/35: high words, rotation masks and exact wrap", () => {
+  const shifts = [OP.I64_SHL, OP.I64_SHR_S, OP.I64_SHR_U, OP.I64_ROTL, OP.I64_ROTR];
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I64, VALTYPE_I64], results: [VALTYPE_I64] },
+      { params: [], results: [VALTYPE_I64] }],
+    functions: [
+      ...shifts.map((op, i) => ({ typeIndex: 0, locals: [], exportName: "s"+i,
+        body: new CodeBuilder().localGet(0).localGet(1).op(op).bytes })),
+      { typeIndex: 1, locals: [], exportName: "wrap", body: new CodeBuilder()
+        .i64Const(1n << 32n).i64Const(2n << 32n).op(OP.I64_ADD).i64Const(3n).op(OP.I64_MUL)
+        .op(OP.I32_WRAP_I64).op(OP.I64_EXTEND_I32_U).i64Const(100n).op(OP.I64_ADD).bytes },
+    ],
+  });
+  for (const i of shifts.keys()) assertAllEnginesMatch(wasm, "s"+i, [[-5n, 64n], [-5n, 97n], [1n, 127n]]);
+  assertAllEnginesMatch(wasm, "wrap", [[]]);
+});
+
+test("TEST-WASM-31: growth preserves globals and returns the previous size", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    globals: [{ valType: VALTYPE_I32, mutable: true, initValue: 0 }],
+    memory: { initialPages: 1, maxPages: 3 },
+    functions: [{ typeIndex: 0, locals: [], exportName: "grow", body: new CodeBuilder()
+      .i32Const(777).globalSet(0).globalGet(0).op(OP.MEMORY_SIZE).u32(0)
+      .i32Const(2).op(OP.MEMORY_GROW).u32(0).op(OP.MEMORY_SIZE).u32(0)
+      .op(OP.I32_ADD).op(OP.I32_ADD).op(OP.I32_ADD).bytes }],
+  });
+  const sys = createSystem({ config: { maxLinearMemoryPages: 3 } });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.deepEqual(runToDone(sys, "grow", []), { kind: "returned", values: [782] });
+  assert.equal(sys.vsoc.currentMemory!.pageCount, 3);
+  sys.destroy();
+});
+
+test("TEST-INTP-40/41/42/43: little-endian stores, signed loads and last legal address", () => {
+  const widths = [
+    [1, OP.I64_STORE8, OP.I64_LOAD8_S, OP.I64_LOAD8_U],
+    [2, OP.I64_STORE16, OP.I64_LOAD16_S, OP.I64_LOAD16_U],
+    [4, OP.I64_STORE32, OP.I64_LOAD32_S, OP.I64_LOAD32_U],
+    [8, OP.I64_STORE, OP.I64_LOAD, OP.I64_LOAD],
+  ] as const;
+  const word = 0x0123456789abcdefn;
+  for (const [width, store, signed, unsigned] of widths) {
+    const mod = emitWasmModule({
+      types: [{ params: [VALTYPE_I32], results: [VALTYPE_I64] }],
+      memory: { initialPages: 1 },
+      functions: [signed, unsigned, store].map((op, i) => {
+        const body = new CodeBuilder().localGet(0);
+        if (op === store) body.i64Const(word);
+        body.op(op).raw([0, 0]);
+        if (op === store) body.i64Const(0n);
+        return { typeIndex: 0, locals: [], exportName: "f"+i, body: body.bytes };
+      }),
+    });
+    const sys = createSystem({ mode: "interpreter" });
+    assert.ok(sys.vsoc.load(mod).ok);
+    const ram = sys.vsoc.currentMemory!.rawBytes();
+    ram.fill(0xa5);
+    const expected = ram.slice();
+    const end = ram.length - width;
+    for (const addr of [3, end]) {
+      expected.set([0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 1].slice(0, width), addr);
+      assert.equal(runToDone(sys, "f2", [addr]).kind, "returned");
+      assert.deepEqual(ram, expected);
+      assert.deepEqual(runToDone(sys, "f0", [addr]), { kind: "returned", values: [BigInt.asIntN(8*width, word)] });
+      assert.deepEqual(runToDone(sys, "f1", [addr]), { kind: "returned", values: [BigInt.asUintN(8*width, word)] });
+    }
+    for (const name of ["f0", "f1", "f2"]) {
+      const out = runToDone(sys, name, [end+1]);
+      assert.ok(out.kind === "trap" && out.trapCode === TRAP_OOB_ACCESS);
+      assert.deepEqual(ram, expected);
+      assert.ok(sys.vsoc.recover());
+    }
+    sys.destroy();
+  }
+});
+
+test("TEST-WASM-52: signed subword loads compose with bit counts", () => {
+  const body = new CodeBuilder()
+    .i32Const(0).i32Const(-5).op(OP.I32_STORE8).raw([0, 0]).i32Const(0).op(OP.I32_LOAD8_S).raw([0, 0])
+    .i32Const(4).i32Const(-1000).op(OP.I32_STORE16).raw([0, 0]).i32Const(4).op(OP.I32_LOAD16_S).raw([0, 0])
+    .op(OP.I32_ADD).i32Const(15).op(OP.I32_CLZ).i32Const(16).op(OP.I32_CTZ).i32Const(7).op(OP.I32_POPCNT)
+    .op(OP.I32_ADD).op(OP.I32_ADD).op(OP.I32_ADD);
+  const wasm = emitWasmModule({ types: [{ params: [], results: [VALTYPE_I32] }], memory: { initialPages: 1 },
+    functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }] });
+  assertAllEnginesMatch(wasm, "run", [[]]);
+});
+
+test("Linear RAM copy and fill: full image, overlaps, low byte and invalid zero length", () => {
+  const mod = emitWasmModule({
+    types: [{ params: [VALTYPE_I32, VALTYPE_I32, VALTYPE_I32], results: [] }],
+    memory: { initialPages: 1 },
+    functions: ["copy", "fill"].map(exportName => {
+      const b = new CodeBuilder().localGet(0).localGet(1).localGet(2);
+      return { typeIndex: 0, locals: [], exportName, body: (exportName === "copy" ? b.memoryCopy() : b.memoryFill()).bytes };
+    }),
+  });
+  const sys = createSystem({ mode: "interpreter" });
+  assert.ok(sys.vsoc.load(mod, 1).ok);
+  const ram = sys.vsoc.currentMemory!.rawBytes();
+  let transfers = 0;
+  sys.vsoc.setVdmaHandler({ transfer() {
+    transfers++;
+    return { ok: true, value: undefined };
+  } });
+  for (const [op, dst, arg, len] of [
+    ["copy", 2, 0, 6], ["copy", 0, 2, 6], ["copy", 0, 0, 8], ["copy", 8, 0, 8],
+    ["fill", 1, 0x1234abcd, 2], ["fill", 0, -1, 2], ["fill", 3, 0, 3], ["fill", 4, 255, 1],
+  ] as const) {
+    ram.set(Array.from({length: 16}, (_, i) => i));
+    const expected = ram.slice();
+    if (op === "copy") expected.set(ram.slice(arg, arg + len), dst);
+    else expected.fill(arg & 255, dst, dst + len);
+    assert.deepEqual(runToDone(sys, op, [dst, arg, len]), { kind: "returned", values: [] });
+    assert.deepEqual(ram, expected);
+  }
+  const before = ram.slice();
+  for (const args of [[65535, 0, 2], [0, 65535, 2], [65537, 0, 0], [0, 65537, 0], [-1, 0, 0]]) {
+    const out = runToDone(sys, "copy", args);
+    assert.ok(out.kind === "trap" && out.trapCode === TRAP_OOB_ACCESS);
+    assert.deepEqual(ram, before);
+    assert.ok(sys.vsoc.recover());
+  }
+  const fill = runToDone(sys, "fill", [65535, 255, 2]);
+  assert.ok(fill.kind === "trap" && fill.trapCode === TRAP_OOB_ACCESS);
+  assert.deepEqual(ram, before);
+  assert.ok(sys.vsoc.recover());
+  assert.equal(transfers, 0);
+  // Positive control for the same counter and guest dispatch path.
+  registerShmTasks(sys.coos, 1);
+  assert.ok(sys.coos.runAsTask(1, () => sys.memory.allocateShared(4)).ok);
+  assert.equal(runToDone(sys, "copy", [0xe0000000 | 0, 0, 4]).kind, "returned");
+  assert.equal(transfers, 1);
+  sys.destroy();
+});
+
+test("Saturating conversions: all eight subopcodes against native WebAssembly", () => {
+  for (let sub = 0; sub < 8; sub++) {
+    const input = sub & 2 ? VALTYPE_F64 : VALTYPE_F32;
+    const wasm = emitWasmModule({
+      types: [{ params: [input], results: [sub < 4 ? VALTYPE_I32 : VALTYPE_I64] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "sat",
+        body: new CodeBuilder().localGet(0).op(OP.PREFIX_FC).u32(sub).bytes }],
+    });
+    assertAllEnginesMatch(wasm, "sat", [NaN, Infinity, -Infinity, -0.5, -1.9, 0, 3.75, 1e20, -1e20].map(x => [x]));
+  }
+});
+
+test("TEST-INTP-14: one free operand word before passing an argument to locals", () => {
+  const wasm = emitWasmModule({
+    types: [{ params: [VALTYPE_I32], results: [VALTYPE_I32] }, { params: [], results: [VALTYPE_I64] }],
+    functions: [
+      { typeIndex: 0, locals: [], body: new CodeBuilder().localGet(0).bytes },
+      { typeIndex: 1, locals: [], exportName: "outer", body: new CodeBuilder()
+        .i64Const(99n).i32Const(42).call(0).op(OP.I64_EXTEND_I32_U).op(OP.I64_ADD).bytes },
+    ],
+  });
+  const sys = createSystem({ mode: "interpreter", enableRpn: false, config: { maxValueStack: 2, operandStackWords: 4 } });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  assert.deepEqual(runToDone(sys, "outer", []), { kind: "returned", values: [141n] });
+  sys.destroy();
 });

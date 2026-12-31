@@ -1,0 +1,46 @@
+id	spec	lean	model	tests	basis	observation	remaining
+Wasm32Only	runtime_loader	Loader.Opcode.accept_iff	-	WASM-01 WASM-02 WASM-03 LOAD-68	外部差分	ネイティブ Wasm と計算値・トラップ有無を比較	受理範囲は選択機能表で別判定。既定の丸め、単一丸め、浮動小数点無効を分け、各ケースの JIT 通過を確認
+WasmFCSubset	interpreter	evalFcSat_nan_zero truncSatS32_in_range bulk_oob_preserves_state	-	WASM-60 WASM-61 WASM-62 WASM-63 WASM-64 WASM-70 WASM-72 WASM-73 WASM-74	外部差分	飽和値と副命令の選択、重複コピー前のバイト列、拒否時の不変性	変換8種の端点とコピー・充填を分ける。両エンジンの一致だけで共通デコーダの正しさを判定しない
+ROMParsing	runtime_loader	Loader.cut_exact Loader.file_order	-	LOAD-10 LOAD-11 LOAD-40 LOAD-54	同一性	元 ROM の位置と長さを名前参照・検索結果と照合	切出しの正しさから無複製は導けない。ロード後の実行まで ROM の参照元と RAM 増分を追う
+MultiModule_Support	runtime_loader interpreter	link_complete restore_caller_bases foreign_origin_unchanged refuse_before_body trap_after_entry	-	LOAD-20 LOAD-21 LOAD-22 VSOC-75 OBS-12	履歴	提供元、呼出元の復帰位置、割込みの開始前拒否と開始後トラップ	再 export 段数、定義元、入口だけの登録権限とスタック不足のタイミングを同じ呼出列で比較
+OneRuntimeOneGuest	runtime_vsoc	rejected_keeps_guest replacement_started_iff	-	VSOC-78 SYS-03 PROF-09 VSOC-79	履歴	置換失敗時の旧実体と未完了の入口を保持	モジュール追加と置換を分離。旧セッション切断、回収、新実体公開の順序を同じ世代で確認
+NativeAPI_Export	runtime_syscall	GuestIpc.lookup_denied GuestRestart.exit_accepted_iff	-	SYS-90 SYS-91 SYS-92 SYS-42	境界値	未定義番号、呼出し権限、出力範囲と失敗時の副作用	終了や IPC の例から全ホスト API に一般化せず、入口別の権限・引数・戻り先を列挙
+vMMIO_TrapAndEmulate	runtime_vmmio	register_reads static_read_only cached_dispatch	-	VMMIO-10 VMMIO-12 VMMIO-13 VMMIO-40	履歴	固定ページの読出しと不正書込み、委譲先の呼出回数	値の一致だけでは固定ページの実記憶不要を示せない。登録・確保記録と委譲前の認可を分ける
+vMMIO_Isolation	runtime_vmmio	shared_vmmio imported_alias distinct_backings other_runtime_unchanged	-	VMMIO-17 VMMIO-32 INTP-100	同一性	同一ランタイム内の共有窓、別の実体、import された同一メモリを識別	同一アドレスを別ランタイムでも使い、ヒット時の主体切替と権限失効を組み合わせる
+MemoryBoundaryCheck	interpreter	checkedStore_oob_no_mutation bulk_oob_preserves_state	-	VMMIO-02 VMMIO-03 SYS-92 WASM-72	外部差分	境界直前・超過・加算ラップでのトラップと書込み前後	外部のトラップ有無と正確な PC、先行する成功書込みの保持を別々に判定
+WasmPageAlignment	runtime_memory	guest_page_exact growth_visibility	-	WASM-46 MEM-06 INTP-100 INT-02	算術	ゲストページ基点を65536倍の式と比較	ゲストのページ数、物理配置、外部写像の粒度を区別。整列だけで全割当経路を充足としない
+DynamicMmap	runtime_memory runtime_vmmio	MappingCapacity.map_ready Stage3.padding	-	CFG-17 VMMIO-26 VMMIO-28 MEM-40	履歴	予約、実効権限、解除後の残存参照と最終ページ余白	再設定・取消し復元時の別割当て保存と、余白の認可前後を HAL と SHM で比較
+vDMA	runtime_vsoc	cached_transfer no_bulk	-	VSOC-60 VSOC-62 VSOC-63 VSOC-64 VSOC-67 VSOC-68 VSOC-71 VSOC-72 VSOC-73	履歴	開始前拒否、完了通知、開始後失敗を区別して転送先を比較	キャッシュ等価と転送の意味は別。全端点で開始回数・転送先・完了を同じ取引で追う
+UnifiedAccessModel	system_memory	Access.authenticated Access.non_amplification Access.revoked	-	MEM-43 MEM-35 IPCR-31	履歴	実行中主体、権限の根、依存する貸与の失効	自己申告拒否、部分範囲からの独立貸与禁止、ID 再利用前の回収を連結。境界検査の遅延は計測へ
+CooperativeMultitasking	os_coos os_scheduler	backedgeReturn YieldBoundary.trace_eq	coos_channel	SCHED-03 COOS-07 OBS-12	履歴	外部への制御返却列と実行可能タスクの順番	イベント数だけでは他タスクへの進行を示せない。待機解除後の選択と実行を確認
+COOS_Deterministic	os_scheduler	handoff_order Execution.project_interval	coos_channel	SCHED-01 SCHED-02 SCHED-03 COOS-07	履歴	同じ初期キュー、通知列、引渡し上限から次の実行主体を求める	割込み到着と切替境界を区別し、直接引渡しから FIFO に戻る順序を照合
+IPC_ZeroCopy	ipc_router	IpcMessage.preserve_identity IpcMessage.exclusive	csp_handoff	IPCR-07 IPCR-11 IPCR-19	同一性	要求から返信までのメッセージ実体と排他的所有	同じ内容の別実体でも区別する。許可された値コピーと本体の複製を分離
+TaskSliceDurationLog	os_scheduler	-	-	SCHED-20 SCHED-21 SCHED-22	境界値	制御した単調時刻で超過時だけ主体と経過時間を1件記録	ログ失敗時も実行順が不変かを照合。プロファイラの関数時間で代用しない
+IPCRouter	ipc_router runtime_syscall	same_channel_iff replyAdmission receive_waiting_iff	csp_handoff	IPCR-17 IPCR-18 IPCR-28 IPCR-30 SYS-42 SYS-52 SYS-57 SYS-58	履歴	共有宛先、現行の受信実体、8組の上限、返却後の再取得	空要求64バイト確保、追加分、取消しを区別。更新後の単射性と認可を同じ取引の貸与表から導く
+IPC_HandleBased	runtime_syscall	StaticConfig.physical_round_trip	-	SYS-40 SYS-41 SYS-42	履歴	名前解決で得たハンドルを後続送信に再利用	成功だけでは再検索の有無は分からない。解決回数と通信回数を別々に観測
+URIAbstraction	ipc_router	Registry.routed_uri	-	IPCR-02 IPCR-03 IPCR-20 INT-80	対応表	登録 URI と選択されたサービス実体・チャネル	既知 URI の解決例に加え、命名規約と不正形の扱いを設計レビューで確認
+RoleBasedAccessControl	system_config ipc_router	Registry.authorized StaticConfig.denied	-	CFG-04 IPCR-04 IPCR-05 IPCR-15 INT-81	対応表	構成表から期待した許可・拒否と拒否後の状態	同一ロール内で実体を入れ替え、送信許可と受信割当てを混同しない
+OwnershipTransfer	ipc_router system_memory	transferShm_denied_preserves IpcMessage.round_trip	csp_handoff	MEM-10c IPCR-31 INT-81	履歴	移譲拒否、宛先消滅、両端消滅時の所有者と容量	返還先の現行性と回収後の再利用を同じ資源 ID の履歴で追う
+HAL_Interface	hal_dispatch	hal_direction_fixed hal_phase_access hal_yield_preserves	-	HAL-01 HAL-06 HAL-09 VMMIO-29 SYS-83	対応表	借り手とドライバの読書き権限を方向・段階ごとに判定	WASI 入口にも現在タスクの確定を適用し、単なる yield と送受信確定を分ける
+Fast_Path_GPIO	platform_driver	-	-	HAL-05 INT-100	計測	GPIO 操作1回に対する経路別の遅延	結合シナリオの時計確認で GPIO を代替できない。同一実機・負荷で通常経路と高速経路を対にする
+PhysicalPassthrough	runtime_vmmio	register_width invalid_register_access	-	VMMIO-25 VMMIO-33	計測	許可幅・整列時の実アクセス回数と直接経路の負荷	32ビット専用の例を全資源へ一般化しない。実機で複製有無と操作回数、遅延を確認
+Asynchronous_Notification	hal_dispatch	bound_source InterruptFIFO.conservation	interrupt_boundary	HAL-03 VSOC-50 VSOC-76 VSOC-77 VSOC-73	履歴	発生源、キュー、破棄計数、完了の通知先	キュー投入成功とゲストへの配送を区別し、受信側交代と飽和時の欠落を照合
+WASI_Implementation	runtime_syscall	overlap_rejected WasiRandom.rejected HostFile.positioned_fixed	-	SYS-80 SYS-81 SYS-82 SYS-83 SYS-85 INT-103 INT-105 INT-106 INT-124 INT-126	境界値	起動データ、乱数、時計、標準 fd、仮想ファイルの内容・権限・位置	最小構成とホスト構成を分ける。iovec 数・長さに対する追加 RAM、AGAIN 後の再試行、close の局所性は別判定
+COOS_Transparent	os_scheduler	-	-	SCHED-03 SCHED-04	デモ	外部観測者から見た実行中・待機中の区別	内部キューのテストと外部の状態表示を分ける。観測 API とデモの入出力を記録
+Debug_Integrated	runtime_observability guest_profiler	profileTotals YieldBoundary.trace_eq fanout_time drop_exact	-	PROF-10 PROF-12 PROF-13 PROF-15 PROF-17 PROF-18 PROF-19 PROF-20 OBS-03 OBS-09 OBS-10 OBS-12	デモ	関数別回数・包括時間・自己時間、返却列と発行列、時刻と欠落数	完全な呼出木の保証と欠落ログの回復を分離。呼出辺、無時計、実行時のデモまで同じ証明に含めない
+Debug_Standard_Env	debugger	checksum_spec	-	DBG-01 DBG-02 INT-60 INT-129	デモ	RSP の停止理由・レジスタとクライアントからの操作	注入ストリームの試験で VSCode・GDB・UART・J-Link の実接続までは確認できない
+RSP_Transport_Selectable	platform_driver debugger	-	-	HAL-07 HAL-08	同一性	UART と RTT に同じ生の RSP 列を往復させる	パーサの検査和とは別に、選択した物理経路ごとの同一性と再送を照合
+BufferedLogging	runtime_logging	overwrite_oldest batch_resume stop_after_short	-	LOG-04 LOG-06 LOG-07 INT-82	履歴	上書き順と短い書込み後の再開位置	直接 flush する結合試験と idle 起点の試験を区別。実ポートの転送完了と実行負荷を確認
+Resource_Estimation_Model	system_config resource_budget_estimation	RamBudget.Minimal.partition RamBudget.Profiles.rom_limits	-	CFG-24	算術	構成別の区分合計と上限を境界値で再計算	推定値、実測値、未計上領域を分ける。既知分が収まっても構成全体の適合を確定しない
+ConsolidatedHeap	system_memory system_config	LoanPool.partition	-	CFG-01 MEM-37 MEM-42	計測	プール総量と生存・回収待ち・空き容量の保存	保存則から効率最大化は導けない。共通の断片化履歴でピーク、最大連続空き、拒否率を比較
+MemoryIsolation	system_memory	fresh_isolated reissuedInterval cleared_isolated	-	MEM-35 MEM-40	同一性	旧内容だけ異なる二履歴で初回読取り、部分書込み後、隣接域を比較	再発行区間と初回公開区間の同一性を確認。明示移譲と取消しは内容を保つ対照群
+LowOverhead	jit_runtime	PerformanceBudget.RpnLoop.fast_iff	-	INTP-28	計測	同一仕事量で実行時間と資源消費を比較	予算の単価を実測で校正。JIT 適用率、ウォームアップ、欠測と比較対象を明記
+LowOverheadSwitch	os_scheduler	-	-	INT-50 INT-51	計測	同一のタスク間引渡しで切替1回当たりの時間を比較	完了値だけでは退避方式や切替費用が分からない。直接引渡し回数と FIFO 復帰を別計数
+ResourceLifecycle	system_memory system_service	LoanIds.admission stale_view_denied HalIds.bind_unique	-	CFG-15 CFG-16 MEM-43 SVC-18	履歴	同時有効 ID の一意性と番号再利用後の旧権限失効	SHM と HAL の共通発行器、購読とタスクの別管理範囲、回収・引継ぎの主体を区別
+StateConsistency	ipc_router runtime_syscall	Commit.rejected Loader.rejected_import resetPublication	-	LOAD-07 SYS-03 SYS-52 SYS-58	履歴	拒否前後の公開状態・所有権・容量と受理後の終端状態	個別の失敗例から全操作の中間状態非公開を推論しない。受理点を操作別に列挙
+FaultTolerant	system_service	peer_survives_faults	service_fault_isolation	SVC-04 VSOC-75	履歴	障害通知後の健全な主体と旧実体の状態	局所障害と全体の安全停止を別シナリオで審査。有限モデルの対象外の障害を明示
+ServiceSelfReboot	system_service	recovery_running_iff normal_stop_drained users_before_provider	service_fault_isolation	SVC-11 SVC-12 SVC-13 SVC-16 SVC-17 SVC-18	履歴	旧通知拒否、回収、再起動、非再送、停止順を追跡	再登録成功と後続要求を処理できる時点を区別。復旧上限・正常停止中の IPC と併せて照合
+IPC_Resource_Isolation	ipc_router	stale_view_denied Access.revoked	csp_handoff	IPCR-19 IPCR-31 MEM-10c	履歴	取引終了時に依存する権限と独立に移譲した権限を比較	失効する例と保持する例を同一の取引終了・主体終了の各条件で対にする
+Size_20KSLOC	resource_budget_estimation	-	-	-	計測	対象ビルドの製品ファイル集合と除外規約から行数を算出	計測器版・構成・入力ハッシュを固定し20000行と比較。TS や Lean の行数を加算しない
+EliminateDataRace	os_coos	IpcMessage.exclusive	csp_handoff	IPCR-11 COOS-08	レビュー	所有者が一意である区間と割込み境界の共有状態を列挙	メッセージの排他だけでは全共有先を網羅しない。ISR・DMA・ホストとの共有と同期根拠を確認
+NotRTOS	os_scheduler os_coos	-	-	-	レビュー	設計判断でメモリ効率・移植性を優先した箇所を確認	方針要求をハード期限保証へ読み替えない。採否理由をレビューし、期限試験を自動的に要求しない

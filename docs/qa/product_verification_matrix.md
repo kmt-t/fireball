@@ -22,7 +22,7 @@
 | Tier 3 Plugins | `debugger` | N/A（Lean・TS に移行） | N/A（RSP の境界テストで直接検証） | `debugger_test_spec.md` | required |
 | Tier 2 Runtime | `hal_dispatch` | N/A（WIT/ディスパッチ契約） | N/A（並行・活性領域外；WIT とテスト仕様で検証） | `hal_dispatch_test_spec.md` | contract_only |
 | Tier 2 Runtime | `jit_abi` | N/A（ABI 契約） | N/A（ABI の実レイアウトテストで検証） | `jit_runtime_test_spec.md` | contract_only |
-| Tier 2 Runtime | `interpreter` | `interpreter_concept.py`, `indirect_call_concept.py`, `bulk_memory_concept.py` | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
+| Tier 2 Runtime | `interpreter` | N/A（Lean 4 の定義と TS の実行試験へ移行） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `wasm_instruction_set_test_spec.md` | required |
 | Tier 2 Runtime | `interpreter_annotations` | N/A（共有注釈レイアウト契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md`, `runtime_loader_test_spec.md` | contract_only |
 | Tier 2 Runtime | `rpn_expression` | N/A（RPN 式注釈契約） | N/A（並行・活性領域外；Lean 4 と実行テストで検証） | `interpreter_test_spec.md` | contract_only |
 | Tier 2 Runtime | `runtime_loader` | N/A（ROM 索引・リンクと公開を TS で検査） | N/A（並行・活性領域外；Lean 4 とテスト仕様で検証） | `runtime_loader_test_spec.md` | required |
@@ -76,13 +76,10 @@
 | Tier 3 Platform | [libfireball.md](docs/components/tier3_platform/libfireball.md) |
 | Tier 3 Platform | [platform_driver.md](docs/components/tier3_platform/platform_driver.md) |
 
-#### Python 概念コード、並行・活性モデル、テスト仕様
+#### 並行・活性モデル、テスト仕様
 
 | 種別 | パス |
 | :--- | :--- |
-| concept | [interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) |
-| concept | [indirect_call_concept.py](docs/components/tier2_runtime/concepts/indirect_call_concept.py) |
-| concept | [bulk_memory_concept.py](docs/components/tier2_runtime/concepts/bulk_memory_concept.py) |
 | formal | [coos_channel_model.py](experiments/model_checking/models/coos_channel_model.py) |
 | formal | [csp_handoff_model.py](experiments/model_checking/models/csp_handoff_model.py) |
 | formal | [service_fault_isolation_model.py](experiments/model_checking/models/service_fault_isolation_model.py) |

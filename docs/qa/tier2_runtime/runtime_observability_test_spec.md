@@ -25,11 +25,11 @@
 | TEST-OBS-12 | 協調中断の発行境界 | 観測リング有効、上書きなし | 明示的な譲渡、ホスト関数の再エクスポート、IPC 待ち、命令数上限、Interpreter と JIT の後方辺で中断・再開する | 制御を返すごとに最深のモジュール、再開 PC、理由を持つ yield が 1 件。内部での続行では 0 件 | `{RuntimeEventSink}` |
 | TEST-OBS-13 | リング容量の検査 | 設定の上書きとリングの直接生成 | 容量 2.5 などの小数、非有限値、0 以下、2 の冪でない値、u32 範囲外を試す。容量 1、2、4 で 1〜4 を順に記録する | 不正値は領域確保前にアサーションで拒否する。容量 N では末尾 N 件が順に一度ずつ出力され、累積欠落数は 4 − N | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 
-TEST-OBS-12 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) でモジュール 1 から 0 を呼び、`sched_yield` と `SYS_YIELD` でホスト呼出し終了直後の PC 5 と 19、理由、時刻をバッチから復号する。IPC 待ちでは初回と再開時の未完了を区別し、完了後にホストと関数の退出を確認する。後方辺で内部続行する場合は JIT 側の中断理由も照合する。別モジュールのループで後方辺を 9 回取り、しきい値 3 で最初の 2 回は外部に返し、3 回目は内部続行する。Interpreter と JIT のそれぞれで、返却ごとに最深のモジュール 0、再開 PC 3、理由 0 が 1 件ずつ記録され、内部続行時は増えないことを照合する。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_module_continuation` は明示的な譲渡と IPC 待ちで最深のモジュールと再開位置を命令列の添字で検査する。
+TEST-OBS-12 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) でモジュール 1 から 0 を呼び、`sched_yield` と `SYS_YIELD` でホスト呼出し終了直後の PC 5 と 19、理由、時刻をバッチから復号する。IPC 待ちでは初回と再開時の未完了を区別し、完了後にホストと関数の退出を確認する。後方辺で内部続行する場合は JIT 側の中断理由も照合する。別モジュールのループで後方辺を 9 回取り、しきい値 3 で最初の 2 回は外部に返し、3 回目は内部続行する。Interpreter と JIT のそれぞれで、返却ごとに最深のモジュール 0、再開 PC 3、理由 0 が 1 件ずつ記録され、内部続行時は増えないことを照合する。
 
 ### モジュール間の障害伝播
 
-TEST-OBS-02 と TEST-VSOC-75 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で同じ呼出し列を通常実行と vIRQ の双方から起動する。モジュール 3 が別名を介してモジュール 1 の関数 0 を呼び、PC 10 で `unreachable` を実行する。復帰先 PC 5 と区別し、保存結果とリングの唯一の `trap` に発生元と原因が一致することを確認する。終了イベントとプロファイラの相関 ID が中断中の関数まで逆順に対応し、再開要求では記録が増えず、復旧後に通常実行できることを確認する。[interpreter_concept.py](docs/components/tier2_runtime/concepts/interpreter_concept.py) の `test_module_trap_origin` はモジュール実体と命令列の添字を使って同じ伝播順を確認する。
+TEST-OBS-02 と TEST-VSOC-75 は [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) で同じ呼出し列を通常実行と vIRQ の双方から起動する。モジュール 3 が別名を介してモジュール 1 の関数 0 を呼び、PC 10 で `unreachable` を実行する。復帰先 PC 5 と区別し、保存結果とリングの唯一の `trap` に発生元と原因が一致することを確認する。終了イベントとプロファイラの相関 ID が中断中の関数まで逆順に対応し、再開要求では記録が増えず、復旧後に通常実行できることを確認する。
 
 ### 公開前の観測の帰属
 <!-- traceability: {GOTCHA-OBS-01} -->

@@ -19,7 +19,7 @@
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-MEM-06 | ゲスト RAM 基点の 64 KiB 整列 | 配置候補のアドレス | 0x10000 と 0x11000 をページ番号に変換する | 整列した前者だけがページ 1 として受理される | `AddressSpace.guest_page_exact` |
+| TEST-MEM-06 | ゲスト RAM 基点の 64 KiB 整列 | 配置候補のアドレス | 0x10000 と 0x11000 をページ番号に変換する | 整列した前者だけがページ 1 として受理される | [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `AddressSpace.guest_page_exact` と直後の `guestPageBase` の具体例。配置条件を判定し、実機の割当ては対象外 |
 | TEST-MEM-07 | 共有ブロック確保時のvMMIO PTE登録 | 初期化済みメモリマネージャと共有メモリ要求 | 512バイトの共有ブロックを確保し、割当ページの登録状態を確認する | 確保に成功し、対応するvMMIO PTEが登録済みとなる | [containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) |
 | TEST-MEM-14 | 4KB仮想予約スロットの所有権分離 | タスク1とタスク2が`allocate-shared`実行（6000B の複数ページ例を含む） | 割り当てられた`page_idx`を比較 | 各ブロックは重ならない連続 4KB 仮想予約スロットを必要数占有し、物理SHMバイト予算は要求サイズ分だけ増える | 「4KB仮想予約と可変長物理バック領域」 |
 | TEST-MEM-15 | vMMIO FC=14マッピングとTLBフラッシュ連動 | 共有メモリ操作 | `allocate_shared` → IPC Revoke → Grant → `claim` → `drop` を実行 | vMMIO FC=14 PTEのマップ／アンマップと連動して対応VPNのTLBスロットが即座にフラッシュされる | 「共有メモリマッピングと仮想化リスナーへのコールバック委譲」 |

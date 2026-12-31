@@ -1,0 +1,26 @@
+分類	試験ID	関連箇所	次の確認
+要調査	CFG-01 MEM-06	-	プール分割の8 B端数とゲスト基点の64 KiB整列を別の観測として照合する。
+要調査	HAL-01 HAL-05 INT-100	docs/qa/integration_test_scenarios.md:106	通常のIPC経路、GPIO限定の直接ストア、エッジIRQを分けて記録する。
+要調査	HAL-06 HAL-09	-	固定プール境界と転送中の同一バッファ保持を別々に確認する。
+実機	HAL-07 HAL-08	experiments/tssim/src/tier3_platform/debugger_stream.ts:5	UARTとRTTで同一の生バイト列を観測し、フレーム解析を行う層も確認する。
+要調査	INT-02 WASM-46	-	拡張前のページ数、拡張後の境界、失敗時の状態保存を確認する。
+要調査	INT-124 INT-126	-	マッピング競合後の再試行とlibc経由の返却バイト列を個別に追う。
+外部環境	INT-129 INT-60	experiments/tssim/tests/scenarios.test.ts:86	RSP注入と区別し、TCP応答とLLDBからのDWARF停止の実行記録を探す。
+要調査	INT-50 INT-51	docs/qa/integration_test_scenarios.md:88	後方分岐と共有メモリの試験から直接切替時のスタック保存を推論せず、各試験の観測を照合する。
+要調査	INT-81	-	ロール拒否とメッセージサイズ超過を独立に確認する。
+別名の関連試験	INT-82	experiments/tssim/tests/runtime_logging.test.ts:96	手動flushとidle排出の違いを保ち、安全書式の検査範囲を照合する。
+外部環境	INTP-28	-	AO-Benchの全命令についてwasmtimeとの比較対象と実行版を確認する。
+モデル検査	IPCR-11	docs/qa/tier1_interface/ipc_router_test_spec.md:41	有限モデルの所有権不変条件と実装での所有者の観測を区別する。
+要調査	LOAD-10	-	セクション参照先の同一性とRAM複製の有無を調べる。
+要調査	SCHED-02 SCHED-03	-	spawnとyield直後のREADY末尾を個別に観測する。
+別名の関連試験	SCHED-20 SCHED-21 SCHED-22	experiments/tssim/tests/tier1_core.test.ts:305	長い区間の記録に加え、閾値一致、件数、出力失敗時の次タスクを照合する。
+要調査	SYS-91	-	ゲスト復帰時の失敗別errnoと復帰しない経路を分ける。
+別名の関連試験	VMMIO-17	experiments/tssim/tests/containers_vmmio_loader.test.ts:164	キャッシュ命中時の権限違反を試験の期待値と突き合わせる。
+別名の関連試験	VMMIO-25	experiments/tssim/tests/containers_vmmio_loader.test.ts:757	レジスタ単発アクセスと物理RAM変換の双方を照合する。
+要調査	VMMIO-32	-	マップ済みSHMの非所有者からのアクセス拒否を確認する。
+世代差	VSOC-60 VSOC-62 VSOC-63 VSOC-67 VSOC-73	docs/qa/tier2_runtime/runtime_vsoc_test_spec.md:320	旧Pythonの実績を除いて、CPUコピー、完了前の再開禁止、開始後失敗、全方向、協調通知の現行証跡を探す。
+別名の関連試験	VSOC-64 VSOC-68 VSOC-71 VSOC-72	experiments/tssim/tests/config_observability_virq.test.ts:387	端点検査の入力集合と拒否時の状態保存、再マップ後の権限を個別に照合する。
+要調査	WASM-01 WASM-02 WASM-03	-	未対応構文ごとのロード拒否と拒否段階を確認する。
+別名の関連試験	WASM-61 WASM-62 WASM-63	experiments/tssim/tests/core_spec_diff.test.ts:114	ホストWebAssemblyとの差分入力が全変換のNaN、無限大、符号別境界を含むか照合する。
+要調査	WASM-64	experiments/tssim/tests/core_spec_diff.test.ts:114	ホストとの差分からInterpreterとJIT間の一致を推論せず、同じ入力で両経路を比較する。
+要調査	WASM-70 WASM-72 WASM-73 WASM-74	-	重複方向、両端境界、fillの値、無効indexの観測を分けて確認する。

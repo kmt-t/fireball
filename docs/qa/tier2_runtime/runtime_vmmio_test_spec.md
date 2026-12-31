@@ -52,7 +52,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-14 | シフト量の静的選択 | SHM 0〜32 ページ、HAL 1〜255 枠、Passthrough の有無と基点を変えた 9 構成 | 展開した XOR 式と評価項目の辞書順で全 171 組を比較する | 各構成の選択が一致し、参照構成では (3, 14) とマスク 7 を得る | [vmmio.test.ts](experiments/tssim/tests/vmmio.test.ts) |
 | TEST-VMMIO-15 | 混在アクセスパターンでの高いTLBヒット率 | 静的デバイス宛先とSHM宛先を交互にアクセス | 10回繰り返す | 静的ページは TLB を使わず、SHM は初回ミス、続く 9 回はヒット | `vmmio.test.ts` |
 | TEST-VMMIO-16 | FlatMap登録件数と検索 | 32件のSHMページを登録 | 全件アクセス | 全件が正しく解決される。ホットな作業集合(8件)への繰り返しアクセスは100%ヒット | `vmmio.test.ts` |
-| TEST-VMMIO-17 | TLBヒット時も権限チェックは必ず実施 | TLBにキャッシュ済みのPTE | 読み出し専用ページへ書き込みアクセス | TLBヒットであってもインライン権限チェックで`TRAP_ACCESS_VIOLATION`となる | {META_RestrictedPhysicalAccess}, `containers_vmmio_loader.test.ts` |
+| TEST-VMMIO-17 | TLBヒット時も権限チェックは必ず実施 | TLBにキャッシュ済みのPTE | 読み出し専用ページへ書き込みアクセス | TLBヒットであってもインライン権限チェックで`TRAP_ACCESS_VIOLATION`となる | {META_RestrictedPhysicalAccess}。[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) の `VmmioSpace 2-stage folding XOR TLB` でヒット数の増加、ミス数の不変、変換層の `access_violation` を確認する。上位層のトラップ符号はこの試験の観測外 |
 | TEST-VMMIO-18 | Direct-Mapped TLB スロット衝突と置換（Eviction） | PTE 上限 2、TLB 2 枠で SHM ページ 0 と同じ枠を選ぶ別ページ | Aアクセス（充填）→ Bアクセス（置換）→ 再度Aアクセス | 3 回ともミスし、正しい値に置換される。B 解除後も A はヒットし、A 解除後は空タグになる | `vmmio.test.ts` |
 | TEST-VMMIO-19 | SYSCTL syscall doorbell の非提供 | SYSCTLページへアクセスする | SYSCTLアドレスをWASM `load/store`またはvMMIO `access`で参照する | SYSCTLページは未登録として `TRAP_UNREGISTERED_PAGE` になり、syscallは実行されない。host call経路は `runtime_syscall_test_spec.md`で検証する | `runtime_vmmio.md`, `runtime_syscall.md` |
 

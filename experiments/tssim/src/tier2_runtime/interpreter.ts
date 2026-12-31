@@ -486,7 +486,7 @@ const bindLoad = (
     const p = ctx.currentFuncBody.annotationPool;
     const width = p[ctx.rel]!;
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
-    if ((addr & 0x8000_0000) === 0 && !ctx.mod.hasMemory) {
+    if (addr < 0x8000_0000 && !ctx.mod.hasMemory) {
       return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
     }
     const r = fn(ctx, addr);
@@ -522,7 +522,7 @@ const bindStore = (
     const width = p[ctx.rel]!;
     const val = popVal(ctx);
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
-    if ((addr & 0x8000_0000) === 0 && !ctx.mod.hasMemory) {
+    if (addr < 0x8000_0000 && !ctx.mod.hasMemory) {
       return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
     }
     const r = fn(ctx, addr, val);

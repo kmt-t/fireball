@@ -1045,7 +1045,7 @@ function execRpnLoad(rt: RpnRunState, address: MemAddress, wasmOp: number): void
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
   if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if ((addr & 0x8000_0000) === 0 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if (addr < 0x8000_0000 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
   const m = mc.memory;
   const tid = mc.caller_task_id;
   const r =
@@ -1094,7 +1094,7 @@ function execRpnStore(rt: RpnRunState, address: MemAddress, isEnd: boolean, wasm
   rt.hooks?.onStackPop?.();
   const mc = rt.mem;
   if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if ((addr & 0x8000_0000) === 0 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if (addr < 0x8000_0000 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
   const m = mc.memory;
   const tid = mc.caller_task_id;
   const r =

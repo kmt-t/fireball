@@ -798,7 +798,26 @@ test("TEST-RPN-10: inline RPN load/store preserves trap PC, prior store, vMMIO, 
   nmRpn.coos.runUntilIdle();
   assert.ok(nmRpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
 
-  plain.destroy(); rpn.destroy(); jit.destroy(); nmPlain.destroy(); nmRpn.destroy();
+  // Unwrapped effective address >= 2 GiB (0xffff_ffff + 1 = 0x1_0000_0000) routes to OOB (0x030d), not 0x030e
+  const ovf = emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "ld", body: new CodeBuilder().i32Const(-1).i32Load(1).bytes }],
+  });
+  const ovPlain = createSystem({ mode: "interpreter", enableRpn: false });
+  const ovRpn = createSystem({ mode: "interpreter", enableRpn: true });
+  assert.ok(ovPlain.vsoc.load(ovf, 1).ok && ovRpn.vsoc.load(ovf, 1).ok);
+  const ovP = ovPlain.vsoc.callExport("ld");
+  const ovR = ovRpn.vsoc.callExport("ld");
+  assert.equal(ovP.kind, "trap");
+  assert.equal(ovR.kind, "trap");
+  ovPlain.coos.runUntilIdle();
+  ovRpn.coos.runUntilIdle();
+  assert.ok(ovPlain.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030d));
+  assert.ok(ovRpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030d));
+  assert.ok(!ovPlain.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
+  assert.ok(!ovRpn.printk.byteRecords.some((r) => (new DataView(r.buffer).getUint32(0, true) >>> 8) === 0x030e));
+
+  plain.destroy(); rpn.destroy(); jit.destroy(); nmPlain.destroy(); nmRpn.destroy(); ovPlain.destroy(); ovRpn.destroy();
 });
 
 test("TEST-RPN-11: signed i64 byte operands preserve both words and the original PC width", () => {

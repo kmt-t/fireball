@@ -17,9 +17,9 @@ Interpreter/JIT間の3論理引数契約とABIの正本は [`jit_abi.md`](docs/c
 
 ## 2. 非サポート機能 (Explicit Non-Goals)
 <!-- traceability: {Wasm32Only} {WasmFCSubset} {GLOBAL_StrictMemoryLimit} -->
-本プロジェクトのWASM Core 1.0 MVPと選択拡張の範囲を明確にする。以下の機能はサポート対象外（Non-Goal）とし、ロード時にデコードエラー（`ERR_WASM_UNSUPPORTED_FEATURE`）として拒否する。対象プラットフォームのメモリ容量とは切り離して定める。
+本プロジェクトのWASM Core 1.0 MVPと選択拡張の範囲を明確にする。以下の非サポート機能（Non-Goal）はロード段階で拒否する。対象プラットフォームのメモリ容量とは切り離して定める。
 
-Wasm64 の limits、共有メモリ、SIMD、Atomic では、最初に検出した宣言または命令の符号化を検査して理由を決める。必要なフィールドが揃い、値がその構文の許容範囲内なら未対応機能として拒否する。予約値、欠落、桁あふれ、矛盾する上下限などは不正バイナリとする。後続の構文やモジュール全体の型の検証はこの判定に含めない。
+Wasm64 の limits、共有メモリ、SIMD（`0xFD`）、Atomics（`0xFE`）では、最初に検出した宣言または命令の符号化を検査し、必須フィールドが揃って値が構文の許容範囲内なら `ERR_WASM_UNSUPPORTED_FEATURE` として拒否する。予約値、フィールド欠落、桁あふれ、矛盾する上下限、未定義命令および非対象の `0xFC` サブオペコード等は不正バイナリ（`invalid_wasm_binary`）として拒否する。後続の構文やモジュール全体の型検証はこの判定に含めない。
 
 - **Wasm64 / Memory64 / Table64**: 64-bit アドレス空間・テーブル（完全除外 ）。
 - **SIMD / Vector (`0xFD` プレフィックス)**: 128-bit ベクトル命令（本実装の対象外）。
@@ -67,7 +67,7 @@ Wasm64 の limits、共有メモリ、SIMD、Atomic では、最初に検出し�
 
 | Opcode | 命令名 | スタック遷移 | インタープリタ実装 | ARMv8-M JIT mapping (TBD) | ARMv8-M physical behavior (TBD) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `0x1A` | `drop` | `[t] -> []` | SP オフセットを 1 減算 | TBD | TBD |
+| `0x1A` | `drop` | `[t] -> []` | 注釈の値幅 w（1 または 2 語）に従い SP オフセットを w 減算 | TBD | TBD |
 | `0x1B` | `select` | `[t, t, i32] -> [t]` | 条件に応じて 2 値から 1 つを選択 | TBD | TBD |
 
 ---
@@ -88,7 +88,7 @@ Wasm64 の limits、共有メモリ、SIMD、Atomic では、最初に検出し�
 ### 3.4 メモリアクセス命令 (Memory Access - 32-bit Linear Memory)
 <!-- traceability: {MemoryBoundaryCheck} {FastAddressCheck} {PositionIndependentCode} -->
 
-すべてのメモリアクセスは、ゲスト論理アドレスに対するアライメント・境界検査を伴う。アクセス時は借用されたホスト基点へ検査済み論理アドレスを加える。ゲスト論理アドレスとホスト基点は異なる値である。
+すべてのメモリアクセスはゲスト論理アドレスに対する境界検査を伴う。通常のリニアメモリおよび一般の `load`/`store` は実行時アライメント検査を行わず、静的レジスタ窓や固定幅パススルーデバイスへのアクセスのみ対象デバイスのアライメント規則も検査する（`memarg` のアライメントヒント自体はロード検証後に破棄する）。アクセス時は借用されたホスト基点へ検査済み論理アドレスを加える。ゲスト論理アドレスとホスト基点は異なる値である。
 
 | Opcode | 命令名 | スタック遷移 | インタープリタ実装 | ARMv8-M JIT mapping (TBD) | ARMv8-M physical behavior (TBD) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -239,20 +239,22 @@ signed変換の結果範囲は`[-2^(N-1), 2^(N-1)-1]`、unsigned変換の結果�
 
 ## 4. 形式検証・テスト仕様との対応
 
-### 4.1 検証対象の主張と定理
+### 4.1 検証対象の主張と対応根拠
 <!-- traceability: {Wasm32Only} {WasmFCSubset} {MemoryBoundaryCheck} {vDMA} -->
 
-- **制御フロー境界**: `end` 命令がラベルスタックをアンダーフローさせず、分岐命令が未宣言ラベルを標的にしないこと（`end_never_underflows_label_stack`, `branch_never_targets_undeclared_label`）。
-- **Bulk Memory の非破壊性と vDMA 可視性**: `memory.copy` は範囲外時に部分変更せず、リニアメモリ同士では vDMA を使わないこと（`oob_copy_never_partially_mutates`, `linear_copy_never_uses_dma`）。vDMA 使用時は転送中および CPU 可視化前のゲスト再開を許さないこと（`guest_never_resumes_while_dma_pending`, `guest_never_resumes_before_dma_visible`）。
-- **`0xFC 0..7` 飽和変換の全定義性**: NaN は `0`、正負超過および下限未満は対象範囲の端値へ飽和し、有限値を含め変換自体がトラップしないこと（`nan_saturates_to_zero`, `positive_overflow_saturates_to_maximum`, `signed_underflow_saturates_to_minimum`, `unsigned_underflow_saturates_to_zero`, `finite_saturating_conversion_completes`, `saturating_conversion_never_traps`）。
-- **間接呼出し `call_indirect`**: 選択要素の型適合時のみ本体へ入り、不適合・範囲外・未初期化時は本体を実行せずトラップすること。
-- **Lean 4 による事前証明**: 構文復号、型健全性、小ステップ簡約との等価性、および算術・メモリ契約（Pre / Post 条件）の導出は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。
+各主張の厳密な検証範囲は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) §5 を正本とし、Lean 4 モデルと実行テストを組み合わせて確認する。
+
+- **制御フロー境界**: `end` 命令の境界遷移および分岐命令のラベル復元・スタック維持は [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean)（`restore_base`, `taken`, `table_jump`, `end_inside`, `end_boundary`）で検証し、`end` アンダーフローや未宣言ラベル不在を含むブロック全体遷移は実行テスト（TEST-WASM-12〜TEST-WASM-14）で確認する。
+- **Bulk Memory の非破壊性と vDMA 可視性**: 非ラップ境界判定と範囲外書込みの非破壊性は [Memory.lean](experiments/lean4/Fireball/Wasm/Memory.lean)（`safeInBounds_iff_add_le`, `checkedStore_oob_no_mutation`）および [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)（`bulk_oob_preserves_state`）で検証し、`memory.copy` の `memmove` 重複・`memory.fill`・vDMA 転送と CPU 可視化後再開は実行テスト（TEST-WASM-70〜TEST-WASM-74 および [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)）で確認する。
+- **`0xFC 0..7` 飽和変換の全定義性**: 抽象入力分類 `FloatClass`（0 方向切捨て済み整数を入力前提）上の全域定義性・NaN=0・値域飽和は [Saturation.lean](experiments/lean4/Fireball/Wasm/Saturation.lean)（`evalFcSat_total`, `evalFcSat_nan_zero`, `truncSatS32_in_range`, `truncSatU32_in_range`, `truncSatS32_exact_in_range`, `truncSatU32_exact_in_range`, `clampSigned64_in_range`, `clampUnsigned64_in_range`）で検証し、実 IEEE 754 ビット値からの変換・飽和は実行テスト（TEST-WASM-60〜TEST-WASM-64）で確認する。
+- **間接呼出し `call_indirect`**: 選択要素のみの型列一致・拒否時の状態保存は [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)（`callIndirect_calls_only_matching_sig`, `indirect_reject_preserves_state`）で検証し、実テーブル走査・ホスト非呼出しは実行テスト（TEST-WASM-15）で確認する。
+- **形式仕様・契約との接続**: 構文復号・型前提・小ステップ簡約との等価性・公理的契約は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とする。
 
 ### 4.2 検証基盤との連携
-制御フロー境界、Bulk Memory の非破壊性・vDMA 可視性、`0xFC` 飽和変換、および `call_indirect` 健全性は `experiments/lean4/` の事前証明および次節のテスト仕様で検証する。
+制御フロー境界、Bulk Memory・vDMA、飽和変換、および `call_indirect` は、上節の `experiments/lean4/` のモデルと次節のテスト仕様で分担して確認する。
 
 ### 4.3 テスト仕様書との連携
 対応するテスト仕様は [`wasm_instruction_set_test_spec.md`](docs/qa/specs/wasm_instruction_set_test_spec.md) である。全命令の具体値、`wasmtime` との差分オラクル比較、およびテストケース ID は同仕様を正本とする。
 
 ### 4.4 既知の制限・対象外
-非サポート拡張、ARMv8-M 向け JIT lowering・物理レジスタ規約、および実機命令タイミングは本仕様の対象外または TBD とする。個別の IEEE 754 丸めや 32-bit/64-bit 演算精度は Lean 4 定理および実行テストで保証する。
+非サポート拡張、ARMv8-M 向け JIT lowering・物理レジスタ規約、および実機命令タイミングは本仕様の対象外または TBD とする。個別の IEEE 754 浮動小数点丸め、64-bit 演算、非飽和 `trunc`、および物理機械語エンコードは Lean 4 の数値モデル対象外（Lean 4 は `i32` 整数演算と抽象 `FloatClass` を扱う）とし、`wasmtime` との差分比較を含む実行テスト（TEST-WASM-50〜TEST-WASM-64 等）で確認する。

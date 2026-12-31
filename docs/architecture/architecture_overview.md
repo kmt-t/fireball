@@ -154,6 +154,8 @@ flowchart LR
   driver --> coos
   driver --> ipc
   driver --> vmmio
+  driver --> syscall
+  driver --> logging
   driver --> config
   driver --> containers
   libfireball --> syscall
@@ -161,7 +163,6 @@ flowchart LR
   libfireball --> wit
   libfireball --> vmmio
   libfireball --> printk
-  libfireball --> loader
 ```
 
 ## 3. コンポーネント一覧
@@ -218,5 +219,5 @@ flowchart LR
 | コンポーネント | 責務 | 詳細 |
 | :--- | :--- | :--- |
 | `interface_wit` | ゲストへ公開するWITと型契約 | [`interface_wit.md`](docs/components/tier3_platform/interface_wit.md) |
-| `platform_driver` | HALとprintkの物理出力ドライバ | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
+| `platform_driver` | HALとprintkの物理出力・ホスト評価用WASIバックエンド | [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md) |
 | `libfireball` | ゲストへ組み込むWASI／Fireball ABIアダプタ | [`libfireball.md`](docs/components/tier3_platform/libfireball.md) |

@@ -108,8 +108,7 @@
         "hal_dispatch",
         "interface_wit",
         "runtime_vmmio",
-        "printk",
-        "runtime_loader"
+        "printk"
       ]
     },
     "os_coos": {
@@ -140,6 +139,8 @@
         "os_coos",
         "ipc_router",
         "runtime_vmmio",
+        "runtime_syscall",
+        "runtime_logging",
         "system_config",
         "system_containers"
       ]
@@ -323,8 +324,7 @@
       "docs/components/tier2_runtime/hal_dispatch.md",
       "docs/components/tier3_platform/interface_wit.md",
       "docs/components/tier2_runtime/runtime_vmmio.md",
-      "docs/components/tier1_core/printk.md",
-      "docs/components/tier2_runtime/runtime_loader.md"
+      "docs/components/tier1_core/printk.md"
     ],
     "docs/components/tier1_core/os_coos.md": [
       "docs/components/tier1_core/printk.md",
@@ -343,6 +343,8 @@
       "docs/components/tier1_core/os_coos.md",
       "docs/components/tier1_interface/ipc_router.md",
       "docs/components/tier2_runtime/runtime_vmmio.md",
+      "docs/components/tier2_runtime/runtime_syscall.md",
+      "docs/components/tier2_runtime/runtime_logging.md",
       "docs/components/tier1_core/system_config.md",
       "docs/components/tier1_core/system_containers.md"
     ],

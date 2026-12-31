@@ -162,17 +162,16 @@ assert.deepEqual([...ledger.keys()].sort(),[...requirements.keys()].sort());
 assert.equal(new Set([...attached,...checked]).size,runs.length);
 const rows=[...requirements.keys()].map(k=>ledger.get(k));
 assert.deepEqual(new Set(rows.flatMap(r=>[...r.missing,...r.linked])),new Set(reviews.keys()),"refresh requirement-gaps.tsv");
-function csv(file,records){
-  const cols=Object.keys(records[0]);
+function csv(file,records,cols=Object.keys(records[0])){
   const quote=s=>'"'+String(s).replaceAll('"','""')+'"';
-  write(file,cols.join(",")+"\r\n"+records.map(r=>cols.map(k=>quote(r[k])).join(",")).join("\r\n")+"\r\n");
+  write(file,[cols.join(","), ...records.map(r=>cols.map(k=>quote(r[k])).join(","))].join("\r\n")+"\r\n");
 }
 csv("requirement-oracles.csv",[...oracles].map(([key,o])=>{
   const qa=cases.get(key)[0], e=comparisons.get(key);
   return {test:"TEST-"+key,requirements:rows.filter(r=>r.qa.some(q=>q.id===key)).map(r=>r.id),
     kind:o.kind,qa:qa.source,expectation:qa.text.split("|")[4].trim(),observed:e.observed,
     sources:e.sources,basis:o.basis.map(t=>t.name+" "+t.source),scope:o.scope,need:o.need,counterexample:o.counterexample};
-}));
+}), ["test","requirements","kind","qa","expectation","observed","sources","basis","scope","need","counterexample"]);
 csv("requirement-evidence.csv",[...comparisons].map(([key,e])=>{
   const q=cases.get(key)[0];
   const expected=q.text.split("|")[4].trim();

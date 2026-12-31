@@ -315,5 +315,5 @@ TEST-INTP-78 の型不一致は [Indirect.lean](experiments/lean4/Fireball/Tier2
 
 ## 4. 未検証・スコープ外
 
-- f32/f64 の全入力と、飽和変換の各入力が実際に JIT コードを通ることは未確認。
+- f32/f64 の全入力は網羅しない。飽和変換の境界での JIT 実行は [wasm_instruction_set_test_spec.md](docs/qa/specs/wasm_instruction_set_test_spec.md) の TEST-WASM-64 を参照する。
 - 上記const境界試験は全opcodeの容量超過、全即値、全呼出し履歴を網羅しない。JITを含む深いstackの回帰は[`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md)のTEST-JITR-61を参照する。

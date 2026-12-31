@@ -31,9 +31,9 @@ TS 参照実装は [coos.ts](experiments/tssim/src/tier1_core/coos.ts) である
 | TEST-SCHED-17 | 割り込みFIFOのロックフリー性と容量境界 | ISR producerとCOOS consumerが同一の固定長SPSC FIFOを使用 | producerが満杯まで投入し、consumerが順に取り出し、空きスロットへ再投入する | mutex／スピンロックなしでFIFO順序を保ち、満杯時は既存イベントを上書きせず`false`を返し、consumer後に再利用できる | `{GLOBAL_InterruptWakeup}` |
 | TEST-SCHED-18 | 時刻待機中の他タスク実行・アイドルフック・期限起床 | 時刻待機タスクとREADYタスクが各1つ存在し、単調時計を制御できる | 待機タスクが未来期限を登録して`BLOCKED_TIMER`へ移る | READYタスクが時刻を進める前に実行される。READYキューが空になった時点でアイドルフックを呼び、その後に次回期限まで待つ。待機タスクは期限到達後にREADYキュー末尾へ戻って完了する | `{GLOBAL_IdleDetection}`、§5.1.1 の wait_until、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) |
 | TEST-SCHED-19 | タイマー待ちタスク終了時の期限解除 | 異なる未来期限を持つ`BLOCKED_TIMER`タスクが2つある | 早い期限のタスクを`task_killed`し、残るタスクを実行する | 終了タスクは期限到達で再開せず、残るタスクは自身の期限で一度だけ再開する。取り消した期限で余分な起床・待機周期を発生させない | `GOTCHA-SCHED-03` |
-| TEST-SCHED-20 | 閾値以下の実行区間では診断ログを出さない | 単調時計の開始値とyield時刻を与え、実行区間が`FB_CONF_TASK_SLICE_LOG_THRESHOLD_NS`以下である | タスクを一度実行してyieldさせる | printkイベントは出力されず、タスクは従来どおりREADYキュー末尾へ戻る | `{TaskSliceDurationLog}` |
-| TEST-SCHED-21 | 閾値を超える実行区間を一件記録する | 単調時計の開始値とyield時刻を与え、実行区間が`FB_CONF_TASK_SLICE_LOG_THRESHOLD_NS`を超える | タスクを一度実行してyieldさせる | printkへ診断イベントを一度だけ出力し、タスクIDを名前の識別子として経過時間とともに含む。タスクは従来どおりREADYキュー末尾へ戻る | `{TaskSliceDurationLog}` |
-| TEST-SCHED-22 | 診断ログ出力失敗後も通常のスケジューリング結果を保つ | 閾値を超える区間を実行し、printk出力先が失敗を返す | 対象タスクをyieldさせ、後続のREADYタスクも実行する | printkの失敗結果にかかわらずREADY順、タスク状態、および実行結果が通常時と一致する | `{TaskSliceDurationLog}`, `printk.md` |
+| TEST-SCHED-20 | 閾値以下の実行区間では診断ログを出さない | 単調時計の開始値とyield時刻を与え、実行区間が`FB_CONF_TASK_SLICE_LOG_THRESHOLD_NS`以下である | タスクを一度実行してyieldさせる | printkイベントは出力されず、タスクは従来どおりREADYキュー末尾へ戻る | `{TaskSliceDurationLog}`、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) の `Long slice diagnostics` |
+| TEST-SCHED-21 | 閾値を超える実行区間を一件記録する | 単調時計の開始値とyield時刻を与え、実行区間が`FB_CONF_TASK_SLICE_LOG_THRESHOLD_NS`を超える | タスクを一度実行してyieldさせる | printkへ診断イベントを一度だけ出力し、タスクIDを名前の識別子として経過時間とともに含む。タスクは従来どおりREADYキュー末尾へ戻る | `{TaskSliceDurationLog}`、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) の `Long slice diagnostics` |
+| TEST-SCHED-22 | 診断ログ出力失敗後も通常のスケジューリング結果を保つ | 閾値を超える区間を実行し、printk出力先が失敗を返す | 対象タスクをyieldさせ、後続のREADYタスクも実行する | printkの失敗結果にかかわらずREADY順、タスク状態、および実行結果が通常時と一致する | `{TaskSliceDurationLog}`, `printk.md`、[tier1_core.test.ts](experiments/tssim/tests/tier1_core.test.ts) の `Long slice diagnostics` |
 
 ### 実装上の注意点に対応する検証
 <!-- traceability: {MainLoopReturnGuarantee} {RescheduleGenerationBoundary} {GOTCHA-SCHED-03} -->
@@ -49,7 +49,8 @@ TS 参照実装は [coos.ts](experiments/tssim/src/tier1_core/coos.ts) である
 - 仕様書に定義した対象ケースは `TEST-SCHED-01..TEST-SCHED-22` である。
 - TEST-SCHED-12、TEST-SCHED-14、TEST-SCHED-15 は [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts) の逐次試験で FIFO 順序、未登録ドロップ、世代ごとの観測、一巡中に届いたイベントの次世代への保持、新規タスクの対象外化を確認する。物理 ISR と消費側の並行性は扱わない。
 - TEST-SCHED-01、TEST-SCHED-04..TEST-SCHED-06、TEST-SCHED-09、TEST-SCHED-10、TEST-SCHED-18 は TS の通常ディスパッチで検査する。登録試験では上限を 2 とし、空きがあるときの ID 重複と満杯時の拒否を区別する。時刻待機では時計を 0 ns に固定して先行タスクとアイドルを観測し、4 ns では待機を続け、期限の 5 ns で再開することを確認する。
-- READY 列は実行順と状態から確認する。これらの試験では侵入型リストの構造、譲渡しないタスクを含む公平性、本番 C23/C++23 での動作は確認していない。
+- TEST-SCHED-20〜22 は閾値を 100 ns とし、先頭タスクを 101 ns または 2^32 + 101 ns、後続を 100 ns と 99 ns で yield させる。最初の区間だけで警告 1 件のタスク ID と経過時間の上位・下位を確認する。同期書込みが 16 byte を返す場合と 0 byte を返す場合で、各ステップ後の READY 列、タスク状態、実行順と戻り値を idle まで比較する。
+- READY 列は上記の試験でリングの格納順を直接読み、他の試験では実行順と状態から確認する。これらの試験では侵入型リストの構造、譲渡しないタスクを含む公平性、本番 C23/C++23 での動作は確認していない。
 - `TEST-SCHED-08`, `TEST-SCHED-13` のリンクリスト操作数確認は、各操作で前後リンクへの読出し8回以下・書込み8回以下、満杯拒否時はリンク操作0回・既存FIFO順保存を合格条件とする。
 
 ## 4. 未検証・スコープ外

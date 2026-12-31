@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
+import type { RoleMatrixEdge } from "../src/tier1_core/config.ts";
 import type { Result } from "../src/tier1_core/types.ts";
 import { IPC_RESPONSE_PENDING, type IpcMessage } from "../src/tier1_interface/ipc.ts";
 import { RuntimeMemory } from "../src/tier2_runtime/memory.ts";
 import { HAL_DYNAMIC_BASE as base } from "../src/tier2_runtime/vmmio.ts";
 import {
-  HAL_CMD_READ, HAL_CMD_WRITE, HAL_KV_ARG0, HAL_KV_ARG1, HAL_KV_ARG2, HAL_KV_CMD, HAL_KV_RESULT_LO,
+  HAL_CMD_QUERY_CAPS, HAL_CMD_READ, HAL_CMD_WRITE, HAL_KV_ARG0, HAL_KV_ARG1, HAL_KV_ARG2, HAL_KV_CMD, HAL_KV_RESULT_LO,
 } from "../src/tier3_platform/hal_stdio.ts";
 import { YIELD_REASON } from "../src/tier2_runtime/execution_context.ts";
 import { OP, VALTYPE_I32 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -20,8 +21,8 @@ function value<T, E>(result: Result<T, E>): T {
 const stdout = "fireball://hal/stdout/0";
 const stdin = "fireball://hal/stdin/0";
 
-function fixture() {
-  const sys = createSystem({ config: { maxHalBuffers: 1 } });
+function fixture(routerRoleMatrix?: readonly RoleMatrixEdge[], maxHalBuffers = 1) {
+  const sys = createSystem({ config: { maxHalBuffers, ...(routerRoleMatrix ? { routerRoleMatrix } : {}) } });
   const { coos, hal, vsoc } = sys;
   const owner = value(coos.registerTask("client", "runtime", () => "yield"));
   const run = <T>(body: () => T) => coos.runAsTask(owner, body);
@@ -224,5 +225,81 @@ test("TEST-HAL-28: guest TX preparation spans a step limit and sched_yield witho
   assert.deepEqual(run(() => vsoc.resume()), { kind: "returned", values: [42] });
   assert.equal(hal.getStdoutText(), "");
   assert.ok(run(() => hal.unmapBuffer(tx.handle)).ok);
+  sys.destroy();
+});
+
+test("Cached HAL channel: each read, write and control checks the caller before delivery", t => {
+  for (const cmd of [HAL_CMD_READ, HAL_CMD_WRITE, HAL_CMD_QUERY_CAPS]) {
+    const { sys, hal, coos, run, reply } = fixture(
+      ["hal_stdout", "hal_timer", "core_service"].map(target => ({ sender: "runtime", target })),
+    );
+    const { ipc } = sys;
+    const denied = value(coos.registerTask("denied", "debugger", () => "yield"));
+    const channel = run(() => value(ipc.lookupService(cmd === HAL_CMD_READ ? stdin : stdout)));
+    const handle = cmd === HAL_CMD_QUERY_CAPS ? HAL_CMD_WRITE :
+      run(() => value(hal.mapBuffer(0, cmd === HAL_CMD_READ ? "rx" : "tx"))).handle;
+    hal.setStdin(Uint8Array.of(42));
+    const request = () => ipc.sendMessage(channel, [
+      { typeScope: 1, keyId: HAL_KV_CMD, value: cmd },
+      { typeScope: 1, keyId: HAL_KV_ARG0, value: handle },
+      { typeScope: 1, keyId: HAL_KV_ARG1, value: 0 },
+      { typeScope: 1, keyId: HAL_KV_ARG2, value: 1 },
+    ]);
+    // Observe the configured policy after lookup, without substituting a decision.
+    const events: string[] = [];
+    const policy: unknown = Reflect.get(ipc, "rbac");
+    assert.ok(typeof policy === "function");
+    Object.defineProperty(ipc, "rbac", { value: new Proxy(policy, {
+      apply(target, receiver, args) {
+        const allowed: unknown = Reflect.apply(target, receiver, args);
+        events.push(`${args[0]}->${args[1]}=${allowed}`);
+        return allowed;
+      },
+    }) });
+    const receive = ipc.receiveMessage.bind(ipc);
+    t.mock.method(ipc, "receiveMessage", (channelId?: number) => {
+      const result = receive(channelId);
+      if (result.ok) {
+        assert.equal(result.value.channel, channel);
+        assert.equal(result.value.entries.find(0x100_0000 + HAL_KV_CMD), cmd);
+        events.push("delivered");
+      }
+      return result;
+    });
+    assert.deepEqual(coos.runAsTask(denied, request), { ok: false, error: "err_permission_denied" });
+    assert.deepEqual(events, ["debugger->hal_stdout=false"]);
+    const msg = value(run(request));
+    assert.equal(reply(msg), 1);
+    assert.deepEqual(events, ["debugger->hal_stdout=false", "runtime->hal_stdout=true", "delivered"]);
+    sys.destroy();
+  }
+});
+
+test("TEST-HAL-28: a second slot must wait until the active loan is returned", () => {
+  const { sys, owner, mem, hal, run, send, reply, write, read } = fixture(undefined, 2);
+  const rxAddr = base + 4096;
+  const unmapped = (addr: number) =>
+    assert.deepEqual(run(() => mem.loadU8(addr, owner)), { ok: false, error: "unregistered_page" });
+
+  const tx = run(() => value(hal.mapBuffer(0, "tx")));
+  run(() => assert.ok(write().ok));
+  assert.deepEqual(run(() => hal.mapBuffer(1, "rx")), { ok: false, error: "retry" });
+  unmapped(rxAddr);
+  assert.equal(run(() => value(read())), 65);
+  assert.equal(reply(run(() => send(HAL_CMD_WRITE, tx.handle))), 1);
+  assert.equal(hal.getStdoutText(), "A");
+  assert.ok(run(() => hal.unmapBuffer(tx.handle)).ok);
+  unmapped(base);
+
+  hal.setStdin(Uint8Array.of(42));
+  const rx = run(() => value(hal.mapBuffer(1, "rx")));
+  assert.deepEqual(run(() => hal.mapBuffer(0, "tx")), { ok: false, error: "retry" });
+  unmapped(base);
+  assert.equal(run(() => mem.loadU8(rxAddr, owner)).ok, false);
+  assert.equal(reply(run(() => send(HAL_CMD_READ, rx.handle))), 1);
+  assert.equal(run(() => value(mem.loadU8(rxAddr, owner))), 42);
+  assert.ok(run(() => hal.unmapBuffer(rx.handle)).ok);
+  unmapped(base);
+  unmapped(rxAddr);
   sys.destroy();
 });

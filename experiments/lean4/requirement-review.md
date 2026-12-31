@@ -4,33 +4,56 @@
 
 ## QA への紐付け状況
 
-代表 149 ID のうち、98 件は TS の通過名と一致し、別の 9 件は QA 表の紐付け欄から証跡を特定できる。残り 42 件を `requirement-gaps.csv` に出力する。初回の 40 件の対照表は紐付け済み 9 件を含めて保持し、未解決は 31 件。INT-81 は 2 要求から参照される同一の試験として数える。
+代表 149 ID のうち、99 件は TS の通過名と一致し、別の 23 件は QA 表の紐付け欄から証跡を特定できる。残り 27 件を `requirement-gaps.csv` に出力する。初回の対照表から対象外の 1 件を除いた 39 件のうち、紐付け済みは 23 件、未解決は 16 件。INT-81 は 2 要求から参照される同一の試験として数える。
 
 [判定表](requirement-evidence.tsv) で「紐付け済」とした行は、QA のリンクと試験名の先頭、TS の実行位置と通過記録を照合する。MEM-06 は Lean の具体例を参照し、下記の Lean コマンドで検証する。紐付けは観測範囲を示し、要求の充足や実機合格を意味しない。画面と要求表の一次通過数は初回の選定規則を維持し、追加の証跡は各試験の詳細に示す。
 
 ## 文書整理後に残る検証
 
-[HAL の貸与](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L71)、[協調中断と共有メモリ](../../docs/qa/integration_test_scenarios.md#L220)、[SDK と libc](../../docs/qa/integration_test_scenarios.md#L469)、[拡張命令の拒否](../../docs/qa/specs/wasm_instruction_set_test_spec.md#L111) の計 7 ID は「文書整理済」で検索できる。対照表の scope は、現行試験で確認できる範囲を説明する QA の行を指す。旧試験の内容は記載した Git 版に対して `git grep -n 関数名 4a6b42f4` で確認できる。実行結果の再現とは区別する。
+[HAL の貸与](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L71)、[協調中断と共有メモリ](../../docs/qa/integration_test_scenarios.md#L220)、[SDK と libc](../../docs/qa/integration_test_scenarios.md#L469)、[拡張命令の拒否](../../docs/qa/specs/wasm_instruction_set_test_spec.md#L111) に、下記の HAL-05 を加えた計 7 ID は「文書整理済」で検索できる。対照表の scope は、現行試験で確認できる範囲を説明する QA の行を指す。旧試験の内容は記載した Git 版に対して `git grep -n 関数名 4a6b42f4` で確認できる。実行結果の再現とは区別する。
 
-7 件ともテストの不足が残る。INT-50 はさらに境界ごとの判定に使うオラクルが必要。WASM-02・03 は完全な拡張命令を未対応機能、不正な符号化を不正バイナリとして扱う方向で別途検討する。Python からの移行で WASM-61・70・72・73 を追加で紐付けた。初回 40 件のうちオラクル不足は 13 件、テスト不足は 29 件、両方に該当するものは 11 件。
+7 件ともテストの不足が残る。WASM-02・03 は完全な拡張命令を未対応機能、不正な符号化を不正バイナリとして扱う方向で別途検討する。Python からの移行で WASM-61・70・72・73 を追加で紐付けた。観測と独立モデルを追加した結果、現行の対照表でテスト不足は 16 件、オラクル不足は 0 件。
 
 ## オラクル不足の仕分け
 
-[判定方法の表](requirement-oracles.tsv) はテスト ID 単位で管理する。逆引き画面の「判定方法」フィルタは要求数を表示する。試験単位の件数と対応は `requirement-oracles.csv` で確認できる。定理の関連付けは判定方法の候補であり、通過件数には加えない。
+[判定方法の表](requirement-oracles.tsv) はテスト ID 単位で管理する。未解決の項目があるときだけ逆引き画面に「判定方法」の絞り込みが現れる。試験単位の件数と対応は `requirement-oracles.csv` で確認できる。定理の関連付けは判定方法の候補であり、通過件数には加えない。
 
-既存の形式仕様だけで全条件を判定できるものは当初の 15 件中 0 件だった。WASM-70・73 の観測を追加した後の 13 件について、次の主分類は、各試験で不足している判定のうち、何を用意すればよいかで決めた。
+既存の形式仕様だけで全条件を判定できるものは当初の 15 件中 0 件だった。WASM-70・73 と形式仕様に観測を加えた 5 件に続き、HAL-05・LOAD-10・SCHED-22 で判定方法を確認した。INT-50・VSOC-64・72 には独立モデルを追加した。SYS-91 は操作別の仕様と既存の証明から判定できるため、残る作業をテストに分類した。NativeAPI_Export に関連する既存の定理を 2 件から 22 件に広げた。要求全体の参照先は重複を除き 103 定理となった。
 
-| 主分類 | 件数 | 判定の組み立て方 |
-|---|---:|---|
-| 形式仕様と観測 | 5 | Lean で許否や結果を求め、実行経路、呼出し回数、副作用を別に観測する |
-| 観測 | 4 | 経路や割当てを追跡するか、成功時と失敗時の履歴を対にする。全体の動作モデルは不要 |
-| 独立モデル | 3 | 入力と初期状態から期待する境界履歴や全領域の状態を作る。個別の定理は部分的に使える |
-| 独立対応表 | 1 | 失敗条件からゲストに復帰するかを決め、復帰する場合の数値を引く |
+[HAL_Interface](../../docs/requires/requirement_list.md#L75) の代表試験は [HAL-28](../tssim/tests/hal_direction.test.ts#L64) で方向付きの単一貸与、確定と公開、返却後の失効を追う。[IPC_ZeroCopy](../../docs/requires/requirement_list.md) が複製を禁じる対象は移譲するメッセージ本体であり、HAL バッファの値の複製は許される。物理 DMA による CPU 非介在を要求の判定から除外した。初回の 15 件のうち、判定方法を確認したのは 14 件、対象外は 1 件である。
+
+### 独立モデルを追加した 3 件
+
+| 試験 | 期待値の決め方 | 確認の範囲 |
+|---|---|---|
+| [INT-50](../tssim/tests/yield_history.test.ts#L73) | 反復数から進捗、部分和、ポインタ、全 RAM を求め、命令列から中断 PC を決める | 2 個の vSoC を交互に動かし、通常実行と RPN で各 24 回の中断、スタック、READY 順と完了結果を照合した |
+| [VSOC-64](../tssim/tests/dma_boundaries.test.ts#L91) | 実容量、ページ境界、余白、32 bit 上限から両端の許否と転送後の全領域を求める | ゲスト両入口で拒否時の転送抑止、所有者と PTE の保存、再利用を確認した。ゼロ長は memory.copy のみ |
+| [VSOC-72](../tssim/tests/dma_history.test.ts#L102) | 貸与ごとの実体、所有者、写像と内容を操作列から更新する | Stage 3 で 4 系列を照合した。移譲中の SHM は両者の拒否を調べ、内容は次の付与直後に照合した |
+
+### 観測を追加した 3 件
+
+| 試験 | 観測結果 | 確認の範囲 |
+|---|---|---|
+| [SCHED-22](../tssim/tests/tier1_core.test.ts#L479) | 同一の時計と入力で、書込みの返却値を 16 byte と 0 byte に変えても、全ステップの READY 順・状態・実行結果が一致した | SCHED-20・21 の閾値前後と、経過時間の上位ワードも確認した |
+| [LOAD-10](../tssim/tests/rom_indexing.test.ts#L49) | 13 種類の節の位置、原本参照、保持ビュー、アリーナの要求列、バイト列の生成とコピーを照合した | TS のパースと節取得を対象とする。起動時の Data 適用や JS エンジン内部は含めない |
+| [HAL-05](../tssim/tests/hal_observations.test.ts#L9) | 直接ストアと汎用 MMIO 呼出しをホスト・IPC・デバイス更新の回数で区別した | [GPIO 実機の確認](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L84) はテスト不足として残した |
+
+### 形式仕様と実行時の観測を組み合わせた 5 件
+
+[Lean の具体例](OracleChecks.lean) と TS の試験は独立に実行する。双方で同じ条件の許否や上限・下限を確認し、TS ではさらに次の点を調べる。実行経路の一致を Lean の証明だけからは導かない。
+
+| 試験 | 形式仕様の範囲 | TS の判定と参照先 |
+|---|---|---|
+| HAL-01 | `StaticConfig.lookup_exact` はサービスとロールによる許可集合を定める | [送信ごとの判定と受信順](../tssim/tests/hal_direction.test.ts#L231)。明示した行列で既定ポリシーなら通る debugger を拒否する |
+| VMMIO-32 | `Stage3.other_denied` は非所有者のアクセスを拒否する | [SHM の読書き回数](../tssim/tests/transfer_observations.test.ts#L15)。拒否後に値を戻してもアクセスを検出する |
+| VSOC-68 | `Stage3.cached_transfer` の仮定は整合したキャッシュ。片端の `translate` を検査する | [ゲスト両入口と TLB の実測](../tssim/tests/transfer_observations.test.ts#L151)。全領域の比較と拒否後の再利用を含む |
+| VSOC-71 | `Stage3.translate` は FC と登録の条件を検査する | [不適格な端点での開始前拒否](../tssim/tests/transfer_observations.test.ts#L161)。後続命令と転送・ストアの呼出しを観測する |
+| WASM-64 | `evalFcSat` は丸めと切捨てを終えた値を受け取る | [単一変換の JIT 実行](../tssim/tests/core_spec_diff.test.ts#L632)。生の入力はホスト Wasm と比較し、隣接値の WASM-62・63 も紐付けた |
 
 ### 再利用の境界
 
 - [OracleChecks.lean](OracleChecks.lean) は既存の定義に具体値を与えて確認する。例えば [bulkStep](Fireball/Tier2/Memory/AddressSpace.lean#L263) で線形メモリの全バイトを求められる。[TS の差分試験](../tssim/tests/core_spec_diff.test.ts#L557) は操作前の RAM から全バイトの期待値を作り、DMA 呼出しを別に数える。飽和変換は Node.js の WebAssembly と比較する。実装自身の復号結果や変換結果を入力の正解として流用しない。
-- [Stage3](Fireball/Tier2/Memory/Devices.lean#L403) の整合したキャッシュと単一ページの仮定を守る。VSOC-64 と VSOC-72 は、削除前の Git 版 `4a6b42f4` の `test_vdma.py` にある `expected_copy` と `test_dynamic_mapping_histories_preserve_bytes_and_access` を参考にできる。旧版は操作前のスナップショットや初期写像を実装から取得するため、現行の連続操作に使うときは初期値を試験側で決め、期待状態も実装から読み戻さずに更新する。INT-50 は [中断点の定理](Fireball/Tier3/Integration/JitDispatch.lean#L184) にシナリオ固有のループ状態を組み合わせる。
+- [Stage3](Fireball/Tier2/Memory/Devices.lean#L403) の整合したキャッシュと単一ページの仮定を守る。VSOC-64 と VSOC-72 の [転送モデル](../tssim/tests/dma_reference.ts) は初期値を試験側で決め、毎回の期待状態を実装から読み戻さずに更新する。INT-50 は [中断点の定理](Fireball/Tier3/Integration/JitDispatch.lean#L184) にシナリオ固有のループ状態を組み合わせる。
 - SYS-91 は [ABI の値一覧](../../docs/specs/wasi_preview1_abi.md#L35) だけを許可集合にすると、[IPC の操作別規定](../../docs/components/tier2_runtime/runtime_syscall.md#L219) にある BUSY、CANCELED、NOTRECOVERABLE を落とす。返却値を決める根拠は入口ごとに持つ。IPC の場合は [GuestIpc.errno](Fireball/Tier2/Syscall/GuestIpc.lean#L235) で計算できる。
 
 ## 初回の結果の読み方
@@ -44,10 +67,10 @@
 ## 次の確認順
 
 1. **実行環境を切り分ける。** テスト指定で関連通過を確認できなかった RSP_Transport_Selectable は [HAL-07/08](../../docs/qa/tier3_platform/platform_driver_test_spec.md#L26) が対象。[TS の UART と RTT](../tssim/src/tier3_platform/debugger_stream.ts#L5) はスタブ。RSP パーサへの入力だけでは物理経路の選択を確認できない。[vDMA の旧 Python 実績](../../docs/qa/tier2_runtime/runtime_vsoc_test_spec.md#L318) も現行 TS とは分ける。
-2. **既存試験の観測を照合する。** [SCHED-20〜22](../../docs/qa/tier1_core/os_scheduler_test_spec.md#L34) は [長時間区間の例](../tssim/tests/tier1_core.test.ts#L305) と閾値一致・超過時の件数・ログ失敗後の順序を対照する。[飽和変換の差分](../tssim/tests/core_spec_diff.test.ts#L113) ではホスト WebAssembly、wasmtime、Interpreter と JIT の組を別々に記録する。
+2. **返却値の観測を補う。** SYS-91 は [経路別の照合結果](../../docs/qa/tier2_runtime/runtime_syscall_test_spec.md#L160) に挙げた条件を既存の個別試験で確認する。専用 vIRQ・vDMA は別契約として扱う。
 3. **証跡の過大評価と重複を避ける。** 22 ID を複数要求で共有している。共有だけで削除候補にせず、要求別に期待値を比較する。[結合試験の対応表](../../docs/qa/integration_test_scenarios.md#L88) では INT-50/51 から直接切替のスタック保存、INT-82 の手動 flush から idle 排出、時計の試験から GPIO の動作を推論できない。idle は [LOG-06](../tssim/tests/runtime_logging.test.ts#L96) を先に確認する。
 
-[未照合の仕分け](requirement-gaps.tsv) は同名の通過記録がない 51 ID を次の調査先で一意に分類した。別名の関連試験 13、モデル検査 1、実機 2、外部環境 3、世代差 5、要調査 27。関連箇所が `-` の場合は QA の原行を表示する。例えば [IPCR-11](../../docs/qa/tier1_interface/ipc_router_test_spec.md#L41) は所有権の有限モデルを参照する。TS の同名試験を一律に追加すると、検証方法の異なる証跡が混ざる。
+[未照合の仕分け](requirement-gaps.tsv) は同名の通過記録がない 50 ID を次の調査先で一意に分類した。別名の関連試験 13、モデル検査 1、実機 2、外部環境 3、世代差 5、要調査 26。関連箇所が `-` の場合は QA の原行を表示する。例えば [IPCR-11](../../docs/qa/tier1_interface/ipc_router_test_spec.md#L41) は所有権の有限モデルを参照する。TS の同名試験を一律に追加すると、検証方法の異なる証跡が混ざる。
 
 ## 再生成
 
@@ -74,7 +97,7 @@ node tools/select/check.mjs .venv/bin/python
 
 ## 初回の期待値と実際の観測の照合
 
-[判定表](requirement-evidence.tsv) は初回の「要調査」と「別名の関連試験」を合わせた 40 ID が対象。逆引き画面の確認点で絞り込める。生成した `requirement-evidence.csv` には QA 原文、期待値、関連要求、根拠の位置、観測結果、残る確認を 1 ID 1 行で収録した。主分類は次に行う作業で決めた。複数の不足は文書、オラクル、テストの順で併記している。
+[判定表](requirement-evidence.tsv) は初回の「要調査」と「別名の関連試験」を合わせた 40 ID のうち現行の 39 ID が対象。以下の分類表は初回 40 ID の内訳を示す。逆引き画面の確認点で絞り込める。生成した `requirement-evidence.csv` には QA 原文、期待値、関連要求、根拠の位置、観測結果、残る確認を 1 ID 1 行で収録した。主分類は次に行う作業で決めた。複数の不足は文書、オラクル、テストの順で併記している。
 
 | 分類 | 主分類 | 併記を含む | 基準 |
 |---|---:|---:|---|
@@ -85,6 +108,6 @@ node tools/select/check.mjs .venv/bin/python
 
 - CFG-01、INT-81、VMMIO-17、WASM-46 は対応する TS 試験を参照する。MEM-06 は [Lean に既に ID と具体例がある](Fireball/Tier2/Memory/AddressSpace.lean#L84)。一次照合で TS の題名だけを見たことによる集計漏れ。
 - [結合試験の履歴](../../docs/qa/integration_test_scenarios.md#L220) と [SDK の実行条件](../../docs/qa/integration_test_scenarios.md#L417) は、現行 TS の近い試験とは区別する。HAL-06 は競合の表現と入力が異なる。WASM-02/03 は [LOAD-59](../../docs/qa/tier2_runtime/runtime_loader_test_spec.md#L106) の単独バイト拒否と、完全な未対応命令の拒否理由を別々に確認する。これらの相違だけで仕様や実装の誤りとは判定しない。
-- LOAD-10 と VMMIO-32 は観測の強さが課題。元のバッファを参照していても別途複製を持てる。拒否後に値が保存されても物理読出しが無かったとは言えない。試験数を増やす前に割当てとアクセスの回数を観測する。
+- LOAD-10 では原本への参照と併存する複製も調べるため、節の参照先に加えて保持するビューと割当てを確認した。
 
-一次照合 198 件と対照表の 32 件には重なりがあり、TS 通過記録は合計 214 件。試験位置は test 宣言の行番号で照合し、生成時に指定した全位置の通過記録を要求する。アサーションの意味は人手で分類しているため、内容変更時には判定も見直す。証跡未特定は今回調べた範囲を示し、製品試験の不存在を断定しない。
+一次照合 205 件と対照表の 57 件には重なりがあり、TS 通過記録は合計 233 件。試験位置は test 宣言の行番号で照合し、生成時に指定した全位置の通過記録を要求する。アサーションの意味は人手で分類しているため、内容変更時には判定も見直す。証跡未特定は今回調べた範囲を示し、製品試験の不存在を断定しない。

@@ -628,3 +628,72 @@ test("TEST-INTP-14: one free operand word before passing an argument to locals",
   assert.deepEqual(runToDone(sys, "outer", []), { kind: "returned", values: [141n] });
   sys.destroy();
 });
+
+test("Saturation trace: one conversion at a known PC per warmed JIT loop", () => {
+  for (let sub = 0; sub < 8; sub++) {
+    const input = sub & 2 ? VALTYPE_F64 : VALTYPE_F32;
+    const output = sub < 4 ? VALTYPE_I32 : VALTYPE_I64;
+    const body = new CodeBuilder().loop().localGet(0);
+    const offset = body.bytes.length;
+    body.op(OP.PREFIX_FC).u32(sub).localSet(2)
+      .localGet(1).i32Const(1).op(OP.I32_SUB).localTee(1).brIf(0).end().localGet(2);
+    const wasm = emitWasmModule({
+      types: [{ params: [input, VALTYPE_I32, output], results: [output] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: body.bytes }],
+    });
+    const native = oracleInstantiate(wasm).exports.run;
+    assert.ok(typeof native === "function");
+    const plain = createSystem({ mode: "interpreter", enableRpn: false });
+    const hot = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 2 } });
+    assert.ok(plain.vsoc.load(wasm).ok && hot.vsoc.load(wasm).ok);
+    const jit = hot.jit!;
+    assert.equal(runToDone(hot, "run", [3.75, 6, sub < 4 ? 0 : 0n]).kind, "returned");
+    const enter = jit.onEnterTrace.bind(jit);
+    const writes: bigint[] = [];
+    jit.onEnterTrace = (ctx, slot) => {
+      const pc = ctx.currentFuncBody.startPc + offset;
+      const pos = ctx.mod.codeSectionOffset + pc;
+      assert.deepEqual([...ctx.mod.bytes.subarray(pos, pos + 2)], [OP.PREFIX_FC, sub]);
+      assert.ok(ctx.ip <= pc && ctx.readLocalBits(1) === 1);
+      const action = enter(ctx, slot);
+      assert.ok(action.kind === "handled" || action.kind === "block");
+      assert.ok((action.kind === "handled" ? action.nextPc : ctx.current_module_blocks[action.nextBlockIndex]!.headPc) > pc);
+      assert.equal(ctx.readLocalBits(1), 0);
+      writes.push(BigInt(ctx.readLocalBits(2)));
+      return action;
+    };
+    for (const x of saturationInputs(sub)) {
+      const expected: WasmValue = native(x, 1, sub < 4 ? 0 : 0n);
+      const args: WasmValue[] = [x, 1, typeof expected === "bigint" ? ~expected : ~Number(expected)];
+      writes.length = 0;
+      for (const sys of [plain, hot]) {
+        assert.deepEqual(runToDone(sys, "run", args), { kind: "returned", values: [expected] });
+      }
+      assert.deepEqual(writes, [BigInt.asUintN(sub < 4 ? 32 : 64, BigInt(expected))]);
+    }
+    plain.destroy();
+    hot.destroy();
+  }
+});
+
+// Neighbours in the input format, including the asymmetric spacing at powers of two.
+function saturationInputs(sub: number): number[] {
+  const signed = (sub & 1) === 0;
+  const bits = sub < 4 ? 32 : 64;
+  const limit = 2 ** (bits - Number(signed));
+  const wide = Boolean(sub & 2);
+  const values = [NaN, Infinity, -Infinity, -1.9, -0.5, -0, 0, 0.5, 3.75];
+  const bounds = [signed ? -limit : 0, limit - 1, limit];
+  for (const bound of bounds) {
+    const view = new DataView(new ArrayBuffer(8));
+    if (wide) view.setFloat64(0, bound);
+    else view.setFloat32(0, bound);
+    const raw = view.getBigUint64(0);
+    for (const delta of [-1n, 0n, 1n]) {
+      const step = wide ? 1n : 1n << 32n;
+      view.setBigUint64(0, raw === 0n && delta < 0n ? (1n << 63n) | step : raw + delta * step);
+      values.push(wide ? view.getFloat64(0) : view.getFloat32(0));
+    }
+  }
+  return values;
+}

@@ -4,7 +4,7 @@
 
 正本: [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md)
 
-本書は IPC ルータ経由のアクセス契約を検証する。`hal-buffer-id` による生ポインタ渡し禁止、操作中だけ行う `map-buffer` / `unmap-buffer`、ゼロコピー転送も対象である。GPIO の vMMIO 高速経路と IPC 制御の違いも確認する。
+本書は IPC ルータ経由のアクセス契約を検証する。`hal-buffer-id` による生ポインタ渡し禁止、操作中だけ行う `map-buffer` / `unmap-buffer`、ハンドルを介した方向付き貸与と返却後の失効も対象である。GPIO の vMMIO 高速経路と IPC 制御の違いも確認する。
 
 物理バッファプールの配置と RSP トランスポートの実装詳細は対象外である。これらは [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を正本とする。
 
@@ -18,12 +18,11 @@ ADC/PWMの具体的なID・設定項目とGPIOの数値表現はQAローカル�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-HAL-01 | 全アクセスはIPCルータ経由 | 任意のデバイスアクセス | `stream-read`/`stream-write`/`control`を呼ぶ | `hal-buffer-id`によるキャッシュ済み参照であっても、必ず`role_matrix`照合を経由する（キャッシュが照合を代替・省略しない） | 「URIインスタンスとの対応」 |
+| TEST-HAL-01 | 全アクセスはIPCルータ経由 | 任意のデバイスアクセス | `stream-read`/`stream-write`/`control`を呼ぶ | `hal-buffer-id`によるキャッシュ済み参照であっても、必ず`role_matrix`照合を経由する（キャッシュが照合を代替・省略しない） | 「URIインスタンスとの対応」、[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `Cached HAL channel`、[ipc_select.test.ts](experiments/tssim/tests/ipc_select.test.ts) の `TEST-IPCR-05/06/15` |
 | TEST-HAL-14 | ドライバのコマンド登録と自己起動 | ドライバ実装が存在する | コマンドIDとコールバックを登録して`start`する。未登録IDをdispatchする | 登録済みコールバックだけが呼ばれ、未登録IDは拒否される。HAL共通層はデバイス列挙・代理起動を行わない | `hal_dispatch.md`「ドライバ登録と起動」 |
 | TEST-HAL-15 | タイマーpollableの期限判定・協調待機・解放 | タイマードライバと別のREADYタスクが存在する | 期限を予約し、期限前に`POLL_CHECK`、期限後まで`POLL_WAIT`を発行し、同じスロットを再利用する | 待機タスクだけが`BLOCKED_TIMER`になり、他のREADYタスクは期限前に実行される。待機後はready、破棄後は古い世代ハンドルを拒否し、再予約は異なるハンドルを返す | `hal_dispatch.md`「Clock/Timer」「Poll」、`os_scheduler.md`「時刻待機」 |
 | TEST-HAL-02 | `stream-read`/`stream-write`はhal-buffer-id経由（生ポインタ渡し禁止） | - | シグネチャを確認 | `dst`/`src`は`hal-buffer-id`型であり、任意のアドレス/ポインタを直接渡す経路がない | stream-read/stream-write |
 | TEST-HAL-04 | vIRQ配送とWASIポーリングの分離 | ゲスト実行エンジンが動作中 | COOS協調境界への復帰と`poll-check`/`poll-wait`を個別に実行 | vSoCは`interrupt-event`をvIRQ階層へ配送し、HALは操作完了ポーリングを提供する。どちらも他方を起動・変更しない | `runtime_vsoc.md`、WASI_Implementation |
-| TEST-HAL-09 | ゼロコピー転送(bus_master/streaming)の契約保証 | tx/rx共にHALバッファ | `map-buffer`で必要なスロットをマップし、`transfer(tx, rx)`後に`unmap-buffer`する | CPUを介さずバッファ間データ移動が完了し、I/O終了後にDYNAMICマッピングが残らない（物理DMA実装はplatform_driver側） | 「ゼロコピー転送」 |
 | TEST-HAL-10 | `control`はIPCオーバーヘッドを伴う非高速パス | デバイス固有操作 | `control(id, cmd, params)` | `ipc-message`経由で処理され、`Fast_Path_GPIO`の高速パスではないことが明示される | 「非標準制御」 |
 | TEST-HAL-11 | `CMD_CLOCK_GET_NOW`の応答契約 | - | 発行し、`response_code`と`ARG_RESULT_LO`/`ARG_RESULT_HI`を読む | `response_code=0`であり、2つのKVを`lo \| (hi << 32)`で復元した値がナノ秒単位のu64になることを確認する | `hal_dispatch.md` 階層型 URI 命名規則 & WASI 0.3p IPC コマンド仕様 |
 | TEST-HAL-12 | `CMD_BUS_TRANSFER_BUFFER`はHALバッファハンドルのみ受理 | ゲストのリニアメモリポインタを渡そうとする | 無効・期限切れ・マッピングされていない`hal-buffer-id`を渡す | 有効なHALバッファとして解決されず、ゲストのリニアメモリを指すポインタを直接渡す経路も存在しない。不正ハンドルはassert対象である | 「ゲストのリニアメモリ上のポインタを直接渡すことはできない」 |
@@ -38,7 +37,7 @@ ADC/PWMの具体的なID・設定項目とGPIOの数値表現はQAローカル�
 | TEST-HAL-23 | ADC/PWM設定とIPCビューの寿命 | QAコマンドprofileを使う | 設定前操作を拒否する。設定後に元の引数配列を書き換え、PWM出力を設定する | 設定前はassertする。保存した設定は元配列の変更を受けない。ADCはストリーム、PWMはコマンドとして登録する | `hal_dispatch.md` |
 | TEST-HAL-24 | 制御可能なTimer・待機・pollable容量 | u64の試験時刻と16個の購読スロットがある | 期限直前・期限到達、別READYタスクによる時計進行、満杯、drop、再利用を試す | 全64bit時刻を返す。未完了HALタスクがBLOCKED_TIMERとなり、別タスクが時計を進められる。満杯時に既存購読を壊さず、古い世代を拒否する | `hal_dispatch.md` |
 | TEST-HAL-25 | Clangゲストから各デバイスへの層横断 | SDKとQA専用importアダプタがある | CソースをClangでコンパイルし、9種類を個別に実行する | 実NativeInterpreter、URI/RBAC、CSP、COOS、HALタスクを経由する。実行主体、設定、全byte、u64結果、範囲外byte、unmapが一致する | `hal_dispatch.md` |
-| TEST-HAL-28 | 方向付き貸与と確定 | 一枠を TX と RX に順に貸与し、TLB にアクセス結果を残す | 逆方向、yield、受理後の配送待ち、正常応答、取消し、空の入力、応答用 KV の空き不足、処理中の終了とタスク ID 再利用後の再貸与を試す | TX の書込みと読戻しは準備中だけ成功する。RX は正の受信後だけ読め、書込みは禁止する。処理中は vDMA も拒否する。別タスクに権限を渡さない | [hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) |
+| TEST-HAL-28 | 方向付き貸与と確定 | 一枠を TX と RX に順に貸与し、TLB にアクセス結果を残す。別枠への競合要求も試す | 逆方向、yield、受理後の配送待ち、正常応答、取消し、空の入力、応答用 KV の空き不足、処理中の終了とタスク ID 再利用後の再貸与を試す | TX の書込みと読戻しは準備中だけ成功する。RX は正の受信後だけ読め、書込みは禁止する。処理中は vDMA も拒否する。別タスクに権限を渡さない。別枠への要求は現貸与を保って拒否し、返却後だけ次の枠を貸与する | [hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) |
 
 ### スタブ構成の境界
 <!-- traceability: {HAL_Interface} {IPCRouter} {IPC_ZeroCopy} {TypeSafeMessaging} -->
@@ -54,7 +53,7 @@ ADCの設定、PWMの設定と出力は、QAローカルのコマンドIDで登�
 サンプル形式、PWMの単位や物理範囲はこのスタブで定義しない。
 ADC/PWM/RTTの製品ロールも決定しない。
 
-現行バッファプールは1スロットだけを操作期間中にマップする。
+旧スタブのバッファプールは1スロットだけを操作期間中にマップしていた。
 バス試験は同一ハンドルのTX/RXで、送信byteを保存してから受信byteを書き込む。
 異なるTX/RXスロットの同時マッピングが成立したとは扱わない。
 未マップのRXは、応答を消費する前にassertする。
@@ -65,6 +64,8 @@ ClangゲストはQA専用の`fireball-qa.command`と`fireball-qa.stream`をimpor
 
 ## 3. テスト検証実績と網羅状況
 
+TEST-HAL-01 は [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の `lookup` に対応する行列を指定する。標準入力の READ、標準出力の WRITE と制御要求 QUERY_CAPS で、解決済みチャネルへの送信ごとにロール判定と受信順を照合する。READ・WRITE は貸出中のバッファ ID を使う。debugger は拒否され、runtime の許可後にだけ該当チャネルとコマンドを 1 回受信する。
+
 検証範囲を次の経路に分けて記録する。
 
 - `TEST-HAL-16..TEST-HAL-19` では IPC での操作列と短い転送後の残量を照合する。
@@ -72,6 +73,8 @@ ClangゲストはQA専用の`fireball-qa.command`と`fireball-qa.stream`をimpor
 - `TEST-HAL-25` は Clang で生成したゲストからの到達を要する。デバイス単体の結果はここに含めない。
 
 - 仕様書に定義された各テストケース（契約レベルの不変条件・境界条件・エラー処理）の検証手順と期待結果を定義。
+
+- **TEST-HAL-28**　[fireball_hal_contract.wit](docs/components/tier3_platform/wit/fireball_hal_contract.wit) の `resolver.map-buffer` は別スロットを含めて同時貸与を 1 件に限る。[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.busy` は使用中の機器への再貸与を拒否し、`reclaim_after_lend` は解除後の写像失効を示す。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) では TX・RX の両側から別枠を要求し、拒否された枠の未登録、先の貸与での送受信、返却後のアクセス拒否を照合する。
 
 ### stream-write統合試験
 
@@ -114,8 +117,7 @@ BUS_CONFIGがスレーブアドレスを無視する変異は、I2C/SPIの両条
 - 物理割り込み処理（TEST-HAL-03）と GPIO vMMIO 高速パスの物理実装（TEST-HAL-05）は、[`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を参照する。
 - HAL バッファプールの物理配置（TEST-HAL-06）と RSP トランスポート物理層（TEST-HAL-07、TEST-HAL-08）も同仕様書を参照する。実装上の注意点（GOTCHA）の定義は[`platform_driver.md`](docs/components/tier3_platform/platform_driver.md)を参照する。
 - 実ハードウェア（UART/RTT/GPIO/I2C）そのものの電気的特性。
-- 上記2入力はstream-writeのデータ完全性を検査する。物理DMAによるCPU非介在転送、全デバイス種別、全長・全offsetの網羅は未検証である。
+- 上記2入力はstream-writeのデータ完全性を検査する。全デバイス種別、全長・全offsetの網羅は未検証である。
 - スタブの成功は、製品のADC/PWMコマンドABI、ロール方針、GPIO vMMIO高速経路、物理ISR配送、電気的特性の証拠ではない。
-- 異なるTX/RXスロットの同時マッピングは現行参照実装で未実装である。同一スロットのバス試験で達成へ変更しない。
 
 物理割り込み処理`TEST-HAL-03`とGPIO vMMIO高速経路の物理実装`TEST-HAL-05`は、[`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md)の責務とする。

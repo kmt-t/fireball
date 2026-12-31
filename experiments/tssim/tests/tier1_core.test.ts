@@ -436,3 +436,54 @@ test("TEST-COOS-17: throwing task is reclaimed once without interrupting its pee
   assert.equal(runs, 1);
   assert.deepEqual(exited, [bad.value, peer.value]);
 });
+
+function sliceHistory(fail: boolean, high: 0 | 1) {
+  let now = 0n;
+  const output = new BufferedPrintkSink();
+  const attempts: number[][] = [];
+  const coos = new CoosKernel({ ...DEFAULT_SYSTEM_CONFIG, taskSliceLogThresholdNs: 100 }, {
+    writeEvent(level, id, task = 0, hi = 0, lo = 0) {
+      const written = fail ? 0 : output.writeEvent(level, id, task, hi, lo);
+      attempts.push([level, id, task, hi, lo, written]);
+      return written;
+    },
+  }, () => now);
+  const executed: number[] = [];
+  for (const [index, duration] of [(BigInt(high) << 32n) + 101n, 100n, 99n].entries()) {
+    let first = true;
+    const task = coos.registerTask("peer-" + index, "runtime", () => {
+      executed.push(index + 1);
+      if (!first) return "done";
+      first = false;
+      now += duration;
+      return "yield";
+    });
+    assert.ok(task.ok && task.value === index + 1);
+  }
+  // Inspect the FIFO without draining or rotating it between scheduling decisions.
+  const queue: unknown = Reflect.get(coos, "readyQueue");
+  assert.ok(queue instanceof RingBuffer);
+  const history = [];
+  for (let step = 0; step < 7; step++) {
+    const ran = coos.runStep();
+    const head: unknown = Reflect.get(queue, "head");
+    const items: unknown = Reflect.get(queue, "items");
+    assert.ok(typeof head === "number" && Array.isArray(items));
+    const ready = Array.from({ length: queue.length }, (_, i) => items[(head + i) % queue.capacity]);
+    history.push({ ran, ready, states: [...coos.getTaskStates()].slice(0, 3), executed: [...executed], now });
+    assert.deepEqual(attempts, [[2, 0x0105, 1, high, 101, fail ? 0 : 16]]);
+  }
+  return history;
+}
+
+test("Long slice diagnostics: failed printk preserves every READY transition and result", () => {
+  for (const high of [0, 1] as const) {
+    const successful = sliceHistory(false, high);
+    assert.deepEqual(sliceHistory(true, high), successful);
+    assert.deepEqual(successful.map(h => h.ready), [[2, 3, 1], [3, 1, 2], [1, 2, 3], [2, 3], [3], [], []]);
+    assert.deepEqual(successful.map(h => h.ran), [true, true, true, true, true, true, false]);
+    assert.deepEqual(successful[0]!.states, ["ready", "ready", "ready"]);
+    assert.deepEqual(successful[6]!.states, ["terminated", "terminated", "terminated"]);
+    assert.deepEqual(successful[6]!.executed, [1, 2, 3, 1, 2, 3]);
+  }
+});

@@ -1,7 +1,7 @@
 分類	試験ID	関連箇所	次の確認
 要調査	CFG-01 MEM-06	-	プール分割の8 B端数とゲスト基点の64 KiB整列を別の観測として照合する。
 要調査	HAL-01 HAL-05 INT-100	docs/qa/integration_test_scenarios.md:106	通常のIPC経路、GPIO限定の直接ストア、エッジIRQを分けて記録する。
-要調査	HAL-06 HAL-09	-	固定プール境界と転送中の同一バッファ保持を別々に確認する。
+要調査	HAL-06	-	固定プール境界と拒否後の保存を確認する。
 実機	HAL-07 HAL-08	experiments/tssim/src/tier3_platform/debugger_stream.ts:5	UARTとRTTで同一の生バイト列を観測し、フレーム解析を行う層も確認する。
 要調査	INT-02 WASM-46	-	拡張前のページ数、拡張後の境界、失敗時の状態保存を確認する。
 要調査	INT-124 INT-126	-	マッピング競合後の再試行とlibc経由の返却バイト列を個別に追う。

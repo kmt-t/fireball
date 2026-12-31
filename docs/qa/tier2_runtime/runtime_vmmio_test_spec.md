@@ -72,7 +72,7 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-27 | マルチページ連続マッピングとアクセス | 非整列の物理基点から 8292 バイトを 1 回で確保 | 3 ページの PTE、実範囲、末尾余白、解除後の再予約を調べる | 参照 ID は 1 個、ページ番号は 0、1、2。最終ページの実範囲は 100 バイト。解除後は全ページが未登録となり同じ範囲を再予約できる | `vmmio.test.ts` |
 | TEST-VMMIO-28 | 実データと余白の境界 | 非整列基点の 6000B SHM と 100B HAL | 物理末尾にまたがる読み書き、余白内、ページ越え、vDMA を試す | 実データだけ更新し、余白をゼロとして読む。隣接領域は不変。重複転送は転送前の値を使い、正の長さで各関数を 1 回、検査失敗時は 0 回呼ぶ。ページ越えは操作全体を拒否 | `containers_vmmio_loader.test.ts` |
 | TEST-VMMIO-29 | FC=13 DYNAMICマッピングのゲスト所有者照合 | COOS タスク A と B を登録 | タスク外の貸与で assert を確認後、A で固定スロットを TX 方向に借りる。タスク外・A・B から同じアドレスを検査し、A が 4 バイトを複製後に貸与を終了し、同じ枠を再貸与する | A の実行中だけ `OK_PHYSICAL`。タスク外および B は A の ID を渡しても `OWNER_MISMATCH`。解除後は A の直接読取りも拒否され、手元の複製値は変化しない。初回は TLB ミス、続く同一ページはヒットし、解除時に PTE と TLB が失効する。旧ハンドルでの解除は拒否する | `runtime_vmmio.md` |
-| TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}` |
+| TEST-VMMIO-32 | マップ済みSHMに対する非所有者アクセス | task A所有のFC=14 PTEが登録済みで、Revoke前 | task Bから同じページを読み書きする | `OWNER_MISMATCH`で遮断し、物理メモリを読み書きしない | `{OwnerMismatchTrap}`、[transfer_observations.test.ts](experiments/tssim/tests/transfer_observations.test.ts) の `SHM physical accesses`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) の `Regression #2` |
 
 ### vIRQ原因付き階層ディスパッチ
 <!-- traceability: {Asynchronous_Notification} {vMMIO_TrapAndEmulate} -->
@@ -112,6 +112,8 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 | GOTCHA-VMMIO-03 | SHM Revoke 後の未マッピング遮断と TLB 即時破棄 | SHM ページ（FC=14）が TLB にキャッシュされた状態 | 対象の割当てを解除 | 対象 TLB スロットを無効化し、FlatMap から削除する。以降のアクセスは `TRAP_UNREGISTERED_PAGE` で拒絶する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-03 |
 
 ## 3. テスト検証実績と網羅状況
+
+TEST-VMMIO-32 は [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.other_denied` を有効な SHM に適用する。TS の Stage 3 で対象バッファの DataView 読書きを 8・16・32・64 bit ごとに数える。非所有者は `owner_mismatch` で全操作 0 回、所有者は対象操作だけ 1 回となる。ゲストのトラップも既存の 8・16・64 bit 試験で照合する。
 
 ゲストの読書き結果、トラップ、操作関数の呼出し、PTE と TLB を照合する。実行入口は [vmmio.test.ts](experiments/tssim/tests/vmmio.test.ts)、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts)、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts)、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts)、[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts)、[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の TEST-VMMIO-29 である。
 

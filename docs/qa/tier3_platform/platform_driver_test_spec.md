@@ -79,14 +79,14 @@ node --test --test-isolation=none experiments/tssim/tests/config_observability_v
 
 - 結果: 成功23件、失敗0件、skip 0件、xfail 0件。
 
-- **TEST-HAL-06**　[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` は同じスロット 2 の再取得で `retry` を確認する。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) の貸与中の再取得における再試行可能な拒否に対応する。別スロット要求の `BUSY` は旧試験の観測である。不正ハンドルと 999 B の送信に対して TS 試験が確認するのは失敗値までで、[platform_driver.md](docs/components/tier3_platform/platform_driver.md) §5.1 の即時停止は判定できない。別スロット競合、256 B の受理と 257 B の拒否、拒否後の全領域保存と停止条件を個別に確認する。
+- **TEST-HAL-06**　[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` は同じスロット 2 の再取得で `retry` を確認する。[hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) の貸与中の再取得における再試行可能な拒否に対応する。[hal_direction.test.ts](experiments/tssim/tests/hal_direction.test.ts) の `TEST-HAL-28: a second slot` は別スロットへの要求でも `retry` を確認する。`BUSY` は旧試験の表現である。不正ハンドルと 999 B の送信に対して TS 試験が確認するのは失敗値までで、[platform_driver.md](docs/components/tier3_platform/platform_driver.md) §5.1 の即時停止は判定できない。256 B の受理と 257 B の拒否、拒否後の全領域保存と停止条件を個別に確認する。
+
+- **TEST-HAL-05**　[hal_observations.test.ts](experiments/tssim/tests/hal_observations.test.ts) の `GPIO store route` は PASSTHROUGH に GPIO 出力レジスタを模した書込み先を置く。ゲストの各ストアで更新 1 回、ホスト呼出し・IPC 名前解決・送信は 0 回となる。[runtime_syscall.md](docs/components/tier2_runtime/runtime_syscall.md) の旧 ID `0x16` と GPIO 用 IPC コマンド番号 `0x20`〜`0x23` を syscall として渡すと NOSYS となる。汎用 MMIO_WRITE32 ではホスト呼出しを経て同じ値を書けるため、最終値だけでは経路を判定できない。現行 TS で GPIO の URI は未登録であり、実ドライバでの設定・制御と実機の遅延比較は未確認。
 
 ## 4. 未検証・スコープ外
 
 - `TEST-HAL-27` は TS 参照実装と Lean・割り込み境界モデルでの順序検証であり、実機の割り込みマスクや実行中 ISR の復帰確認は未検証。
 
-- 契約レベルの振る舞い（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-09..TEST-HAL-13）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照。
+- 契約レベルの振る舞い（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-10..TEST-HAL-13, TEST-HAL-28）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照。
 - 実ハードウェア（UART/RTT/GPIO/I2C）そのものの電気的特性。
-- stdoutの2入力による統合試験は、固定プールの全slot・全offset・全長、物理DMAのCPU非介在性を網羅しない。
-
-契約レベルの動作`TEST-HAL-01`、`TEST-HAL-02`、`TEST-HAL-04`、`TEST-HAL-09..TEST-HAL-13`は、[`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md)の責務とする。
+- stdoutの2入力による統合試験は、固定プールの全slot・全offset・全長を網羅しない。

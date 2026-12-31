@@ -86,7 +86,7 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 | `RingBuffer_Overwrite` | `system_containers.md`, `runtime_logging.md` | 満杯時の最古エントリ自動上書き | `TEST-INT-82` | 未検証。Scenario 9は2件をflushし、容量超過を発生させない |
 | `BasicBlock_JitReference` | `system_containers.md`, `jit_runtime.md` | 基本ブロックの計数・常駐への遷移 | `TEST-INT-30`, `TEST-INT-31` | 一部。Activeトレースの存在を検査する。各ブロックの状態と遷移順序を検査しない |
 | `DirectSwitch` | `os_coos.md`, `os_scheduler.md` | スタック退避なしの継続関数呼び出し | `TEST-INT-50`, `TEST-INT-51` | 未検証。汎用コルーチンの完了結果だけでは継続呼出し方式を判別できない |
-| `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python の観測範囲と現行 TS で未確認の状態はシナリオ 6 に示す |
+| `FuelExhaustion_Yield`（旧表記） / `ADR-VSOC-01` | `interpreter.md`, `runtime_vsoc.md` | C++ dispatcherの継続実行、Interpreter設定のLOOP後方分岐しきい値到達時にInterpreter dispatcherがyield statusをRuntimeEngineへ返し、vSoCが協調yieldを発行する | `TEST-INT-50` | 旧 Python と現行 TS の観測範囲はシナリオ 6 に示す |
 | `DictionaryBasedIPC` | `runtime_logging.md` | 危険書式（%s / %p）の登録時拒絶 | `TEST-INT-82` | 一部。%s拒絶を検査する。%pの独立ケースはない |
 | `BufferedLogging` | `runtime_logging.md` | リングバッファ蓄積からCOOS idle_hookでUARTへflushする | `TEST-INT-82` | 一部。logger.flushを直接呼ぶ。idle_hookからの実行は検査しない |
 | `WASI_ScatteredIO` | `libfireball.md` | ゲスト側アダプタによる多要素iovecの書込みと読込み | `TEST-INT-10`, `TEST-INT-104`, `TEST-INT-121`..`TEST-INT-126` | 一部。SDK/libc guestの3要素writev、空要素、HAL分割、占有拒否、実IPC経路を追加検査する。製品ゲストadapterと多要素fd_readは未検証 |
@@ -214,13 +214,13 @@ SDKゲストの層横断試験は、実WASI-SDKとwasi-libcを使ってCから�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-INT-50 | LOOP後方分岐しきい値での決定論的中断と状態保持 | Interpreterのyieldしきい値を設定 | しきい値到達とvSoCの協調yieldを観測し、完了まで再開する | 指定回数条件で複数回中断し、各境界のローカル変数とスタック状態を保持して完走する | `CooperativeMultitasking`, `ADR-VSOC-01` |
+| TEST-INT-50 | LOOP後方分岐しきい値での決定論的中断と状態保持 | Interpreterのyieldしきい値を設定 | しきい値到達とvSoCの協調yieldを観測し、完了まで再開する | 指定回数条件で複数回中断し、各境界のローカル変数とスタック状態を保持して完走する | `CooperativeMultitasking`, `ADR-VSOC-01`、[yield_history.test.ts](experiments/tssim/tests/yield_history.test.ts) の `Cooperative history`、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41`、[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` |
 | TEST-INT-51 | 共有メモリを介したタスク間データ受け渡し | 同一 ExecEnv 共有 | プロデューサ完走後にコンシューマ実行 | プロデューサが書き込んだデータが正しく読み取られ、合計値 `50500` が得られる | `CooperativeMultitasking`, `DirectContextSwitch` |
 
 **旧 Python の観測範囲**　2026-10-02 にテスト用 yield アダプタを `System.run_guest` に置き換えた。変更前日の §3.1 の集計から変更後の成功は判定できない。削除前の Git 版 `4a6b42f4` の `test_scenario_coos_multitask` では、初期値 0 の共有メモリと独立した 2 個の NativeInterpreter を用い、producer と consumer をこの順に COOS に登録した。
 
-- **TEST-INT-50**　旧試験はしきい値 4 で両タスクの READY と進捗 (4,4) から (96,96) までを 24 回照合した。現行の [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。同一実行の全境界でローカル変数とスタックを照合する条件は残る。
-- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、表の実行順と合計値は未確認である。
+- **TEST-INT-50**　旧試験はしきい値 4 で両タスクの READY と進捗 (4,4) から (96,96) までを 24 回照合した。現行の [tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` はしきい値 2 の 3 回の中断で SHM の値 6・4・2 を確認する。[branch.test.ts](experiments/tssim/tests/branch.test.ts) の `TEST-INTP-23` は別のループでスタックの値 42 を確認する。現行の交互実行試験では、1 個の COOS で共有リニアメモリを取り込んだ 2 個の vSoC を動かす。通常実行と RPN で、各タスクの中断ごとに反復数 n から求めた進捗、ポインタ 512 + 4n、消費側の部分和 5n(n+1)、全メモリ、ループ先頭 PC、スタック上の 42・43、返却イベントと READY 順を照合する。100 件で完了し、結果は 100 と 50500。単一の runGuest 内での切替方式や切替コストは判定しない。
+- **TEST-INT-51**　旧試験は交互に進む両タスクの終了、結果 100 と 50500、全 100 要素の 10〜1000 と周辺領域の保存を照合した。表の同一 ExecEnv で生産完了後に消費する順序とは異なる。[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41` で移譲先が読むのは最後の値 1 であり、交互実行で合計値が一致しても表の実行順は未確認である。
 
 通常Interpreterのstep粒度を変更せず、ランタイムへ別の1命令経路を追加しない。
 実機スタックの利用状況はホスト上の実行結果からは判定できない。

@@ -161,15 +161,15 @@ warmではS/Pの対象エントリを保持できるVPNを選び、実際のキ�
 | TEST-VSOC-61 | 重複・同一・ゼロ長copy | 有効なリニアメモリ端点 | 両方向の重複、同一範囲、ゼロ長を実行する | 独立した入力snapshotから導いた全メモリと一致し、vDMAを起動しない | `{WasmFCSubset}` |
 | TEST-VSOC-62 | DMA完了前のguest再開禁止 | 非同期転送を伴う対象と操作を選び、境界double等で完了を保留できる。別のREADYタスクを用意する | 両入口で転送後にguest進捗markerとloadを置き、保留・完了後のguestとTCBの状態を観測する | pending中は次WASM命令へ進まず、既存COOS待機へ戻る。別READYタスクが実行される。転送完了とCPU可視性の確認後に成功復帰する。pending中の転送先不変や外部応答の無条件な有限完了は要求しない | `{vDMA}`, TEST-SYS-22 |
 | TEST-VSOC-63 | 開始後失敗の成功誤認防止 | 転送対象が開始後失敗とその結果を定義する | 実対象または外部境界doubleから失敗を返し、両入口の結果と成功markerを確認する | 定義された失敗を返し、成功markerを実行しない。専用importはエラー分岐へ進める。部分転送のロールバックやタイムアウトによる停止・再利用を仮定しない | `{vDMA}` |
-| TEST-VSOC-64 | 両端の全範囲検査と拒否時の保存 | sourceかdestinationの一方を範囲外にし、他方を有効にする | 両入口で、末尾一致・1byte越え・実容量越え・ページ越え・u32桁あふれを試す | 有効範囲だけ転送する。不正範囲は開始前に入口別の失敗を返す。全バック領域、所有者、マッピングを保存し、同じ有効領域を再利用できる | `{MemoryBoundaryCheck}`, `runtime_vmmio.md` |
+| TEST-VSOC-64 | 両端の全範囲検査と拒否時の保存 | sourceかdestinationの一方を範囲外にし、他方を有効にする | 両入口で、末尾一致・1byte越え・実容量越え・ページ越え・u32桁あふれを試す | 有効範囲だけ転送する。不正範囲は開始前に入口別の失敗を返す。全バック領域、所有者、マッピングを保存し、同じ有効領域を再利用できる | `{MemoryBoundaryCheck}`, `runtime_vmmio.md`、[dma_boundaries.test.ts](experiments/tssim/tests/dma_boundaries.test.ts) の `DMA range model`、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の `vDMA checks both endpoints`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) の `TEST-VMMIO-11/28` |
 | TEST-VSOC-65 | DMA書込みのCPU可視性 | CPU側とDMA側の可視性を分離できる対象または境界double。対象が許す非重複範囲を使う | destinationの旧値をCPU側へ残し、sourceと隣接byteへCPU書込みする。デバイス完了とCPU可視化を別々に制御する。復帰後にguestからdestinationと隣接範囲を読む | DMA前のsource clean/write-backとDMA後のdestination invalidateまたは同等処理がmemory barrierで順序化される。guestは可視化前に成功復帰せず、復帰後に転送結果を読み、隣接byteを保存する。実cache命令の効果は別途確認する | `{vDMA}` |
 | TEST-VSOC-66 | engine占有による開始拒否の副作用なし | 対象driverの契約がengine占有時の開始拒否を定め、別の転送が同じengineを保持する | 両入口で新規要求を発行し、先行転送の状態も照合する | 定義された開始拒否を返す。拒否した要求の転送先を変更せず、先行転送の状態を破壊しない。解放後の有効要求は転送できる | `{vDMA}` |
 | TEST-VSOC-67 | 全端点方向での同期完了 | 読出し可能なsourceと書込み可能なdestinationを別のRAM型領域に用意する | 32構成で異なるbyte列を転送し、成功直後にguest loadと成功markerを実行する | 入口別の成功結果、guest読出し、実バック領域が独立snapshotと一致する。転送元と転送先の隣接byte、所有者、マッピングを保存する | `{vDMA}`, `{WasmFCSubset}`, TEST-SYS-20 |
-| TEST-VSOC-68 | 転送方向ごとの権限・所有権検査 | 許可されたマッピングで、読出し権限・書込み権限・所有者の一つだけを不適合にする | 両入口、source側とdestination側、TLB未充填と許可アクセス後で試す | 転送元は読出し、転送先は書込みの許可を要する。非所有者を拒否する。拒否時に全byteと所有権を保存し、許可された要求は成功する | `{OwnershipTransfer}`, `runtime_vmmio.md`, TEST-SYS-21 |
+| TEST-VSOC-68 | 転送方向ごとの権限・所有権検査 | 許可されたマッピングで、読出し権限・書込み権限・所有者の一つだけを不適合にする | 両入口、source側とdestination側、TLB未充填と許可アクセス後で試す | 転送元は読出し、転送先は書込みの許可を要する。非所有者を拒否する。拒否時に全byteと所有権を保存し、許可された要求は成功する | `{OwnershipTransfer}`, `runtime_vmmio.md`, TEST-SYS-21、[transfer_observations.test.ts](experiments/tssim/tests/transfer_observations.test.ts) の `DMA endpoint permissions`、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) の `vDMA checks both endpoints`、[containers_vmmio_loader.test.ts](experiments/tssim/tests/containers_vmmio_loader.test.ts) の `TEST-VMMIO-11/28` |
 | TEST-VSOC-69 | 仮想端点が異なる物理aliasのmemmove | 仕様が許すRAM型マッピングが同じ物理領域を指す | `memory.copy`で同一範囲・前方重複・後方重複を実行する | 仮想アドレスの大小や異なるFCに依存せず、転送前snapshotから導いた物理領域全体と一致する | `{WasmFCSubset}` |
 | TEST-VSOC-70 | ゼロ長copyの端点検査 | 有効端点、リニアメモリ末尾と末尾+1、未マップ端点を用意する | `memory.copy`の長さ0を各端点へ指定する | リニアメモリ末尾は有効である。不正な端点はゼロ長でもtrapとなる。全byteを保存し、有効時だけ後続markerを実行する | `{WasmFCSubset}`, `{MemoryBoundaryCheck}` |
-| TEST-VSOC-71 | 不適格なvMMIO端点の開始前拒否 | `memory.copy`にFC=12・予約FC・未マップのFC=13/14/15を指定する | source側とdestination側を独立に不適格にし、長さ1で実guestを実行する | WASM memory trapとなる。転送、制御レジスタ書込み、後続markerは発生せず、全バック領域を保存する | `{WasmFCSubset}`, `runtime_vsoc.md` |
-| TEST-VSOC-72 | マッピング・所有権変更後のアクセス契約 | 既存APIでDYNAMICをmap/unmapするか、SHMをrevoke・移譲できる | 許可転送、変更、旧所有者の拒否、新しい有効所有者の転送を実行する | 各操作後の実byteと所有権が独立モデルに一致する。失効した許可をTLBから再利用せず、有効なマッピングで転送を継続できる | `{OwnershipTransfer}`, `runtime_vmmio.md` |
+| TEST-VSOC-71 | 不適格なvMMIO端点の開始前拒否 | `memory.copy`にFC=12・予約FC・未マップのFC=13/14/15を指定する | source側とdestination側を独立に不適格にし、長さ1で実guestを実行する | WASM memory trapとなる。転送、制御レジスタ書込み、後続markerは発生せず、全バック領域を保存する | `{WasmFCSubset}`, `runtime_vsoc.md`、[transfer_observations.test.ts](experiments/tssim/tests/transfer_observations.test.ts) の `Guest copy preflight` |
+| TEST-VSOC-72 | マッピング・所有権変更後のアクセス契約 | 既存APIでDYNAMICをmap/unmapするか、SHMをrevoke・移譲できる | 許可転送、変更、旧所有者の拒否、新しい有効所有者の転送を実行する | 各操作後の実byteと所有権が独立モデルに一致する。失効した許可をTLBから再利用せず、有効なマッピングで転送を継続できる | `{OwnershipTransfer}`, `runtime_vmmio.md`、[dma_history.test.ts](experiments/tssim/tests/dma_history.test.ts) の `DMA ownership history`、[tier2_runtime.test.ts](experiments/tssim/tests/tier2_runtime.test.ts) の `TEST-MEM-41`、[scenarios.test.ts](experiments/tssim/tests/scenarios.test.ts) の `StdioHalResolver validates fixed buffers` |
 | TEST-VSOC-73 | 非同期完了通知の協調境界 | 非同期対象の待機先が既存COOS経路に登録済みである | 完了を固定FIFOへ投函し、協調境界の前後でguestとタスク状態を比較する | ISR投函だけではタスク状態を変更しない。既存の境界配送で対象を再開し、完了とCPU可視性の確認後に成功復帰する | `{vDMA}`, `{GLOBAL_InterruptWakeup}`, TEST-SYS-22 |
 
 #### 独立oracleと探索方法
@@ -319,6 +319,16 @@ TEST-VSOC-50 は [config_observability_virq.test.ts](experiments/tssim/tests/con
 
 [`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は yield 時のキュー順と WASI 出力、ロード失敗時の非公開を、[`runtime_logging.test.ts`](experiments/tssim/tests/runtime_logging.test.ts) は idle 境界の出力を検査する。以下の旧環境の件数・生成範囲は現行 TS や C++ の実績には含めない。
 
+TEST-VSOC-64 と TEST-VSOC-72 は [dma_reference.ts](experiments/tssim/tests/dma_reference.ts) で試験入力から期待状態を更新する。両端が有効な場合だけ転送前のコピーを使って更新し、実装の PTE や転送結果から期待値を作らない。
+
+- TEST-VSOC-64 は `memory.copy` と `vdma_start` で元と先を入れ替える。線形 RAM と PASSTHROUGH は実容量、DYNAMIC と SHM は最終ページの余白のゼロ読出し・書込み破棄を考慮する。隣接ページが有効でもページをまたぐ要求は拒否する。失敗時は trap または errno、転送本体の実行回数 0、全領域と PTE の保存、再転送を検査する。ゼロ長は前者のみで検査する。
+- TEST-VSOC-72 は初期所有者とオフセットを変えた 4 系列で各 4 回、DYNAMIC を別実体に再マップし、SHM を実 IPC で往復させる。各操作後に PTE、所有者、RAM、返却済みを含む貸与領域を照合する。TLB 充填後に失効を確認し、旧所有者の読書きを Stage 3 で検査する。移譲中の SHM は両者の拒否を確認し、内容は次の grant 直後に新しい写像で照合する。
+
+TEST-VSOC-68 と TEST-VSOC-71 は [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.translate` で片端の許否を決め、もう一端を有効な RAM に固定する。TS では次の観測を加える。
+
+- TEST-VSOC-68 は `memory.copy` と `vdma_start` で各方向に 1 byte を転送する。TLB の未充填と許可アクセス後を miss・hit の増分で区別する。SHM は方向別権限と所有者、DYNAMIC は TX の所有者、共有 PASSTHROUGH は方向別権限を変える。拒否時は入口別の trap または errno、全領域の保存、許可条件での再転送を確認する。
+- TEST-VSOC-71 は未マップの FC=13〜15、予約 FC=8〜11、FC=12 の IPCR・vIRQ・未登録ページを元と先にそれぞれ指定する。全 20 件でメモリトラップと RAM・SHM の保存を確認する。転送要求、転送本体、各幅のストア、後続の Global 更新は発生しない。有効な SHM 転送と制御領域への書込み試行で計数器も確認する。
+
 ### 旧 Python 環境の記録（同期 copy）
 
 | 実際に観測する条件 | 設計との対応と限界 |
@@ -423,8 +433,8 @@ LoaderとDebuggerの補助統合ケースには、実際に観測する操作と
 ## 4. 未検証・スコープ外
 
 - TEST-VSOC-60、TEST-VSOC-61の生成範囲はoffset 0〜192・長さ0〜64である。実メモリ末尾と大きい重複copyは固定例で検査する。全入力・全履歴の網羅は未証明である。
-- TEST-VSOC-68のread/write切替はPASSTHROUGHで検査する。DYNAMICと実SHMは既存APIで定めた許可と非所有者拒否を検査し、独立した全許可組合せの証拠へ拡大しない。
-- TEST-VSOC-69のaliasは手動SHMとPASSTHROUGHの物理RAMマッピングを対象とする。全種別間のaliasを保証しない。TEST-VSOC-72のSHM移譲は固定のRevoke→Grant→claimであり、任意の所有権移譲履歴は未検証である。
+- TEST-VSOC-68 の SHM の権限切替は実割当てを明示的に再マップした条件に限る。DYNAMIC の TX 貸与で独立した全権限の組合せは扱わない。
+- TEST-VSOC-69のaliasは手動SHMとPASSTHROUGHの物理RAMマッピングを対象とする。全種別間のaliasを保証しない。現行TSのTEST-VSOC-72は送信・受信・返信の順を固定しており、任意の所有権移譲履歴は未検証である。
 - TEST-VSOC-62、TEST-VSOC-63、TEST-VSOC-66、TEST-VSOC-73は外部転送サービスモックと実client・COOSの境界で検査した。製品のSystem転送サービスへ実非同期driverを結線した証拠にはしない。下位サービスの開始・待機・停止を検査する場合も、デバイス境界をモックで制御できる。
 - 非同期対象の安全性検証を、同期対象に非同期化を要求する根拠にしない。完了待ちの転送先は途中まで書き込まれ得るため、pending中の全byte不変を受入れ条件にしない。
 - DYNAMICの `map-buffer` が返すBUSYはマッピング占有の契約である。TEST-VSOC-66は対象driverが定める転送engineの開始拒否だけを検査し、全vDMA共通のBUSY結果を新設しない。

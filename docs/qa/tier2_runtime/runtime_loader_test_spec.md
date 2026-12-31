@@ -31,7 +31,7 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 
 | テストケースID | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| TEST-LOAD-10 | セクション内容をRAMへコピーしない | 正常なバイナリ | パース後、`section_view`の実装を確認 | 開始オフセットとサイズのみを保持し、内容の複製を持たない | 「Zero-Copy Indexing」, `ZeroCopyIndexing` |
+| TEST-LOAD-10 | セクション内容をRAMへコピーしない | 正常なバイナリ | パース後、`section_view`の実装を確認 | 開始オフセットとサイズのみを保持し、内容の複製を持たない | 「Zero-Copy Indexing」, `ZeroCopyIndexing`、[rom_indexing.test.ts](experiments/tssim/tests/rom_indexing.test.ts) の `ROM indexing`、[runtime_loader.test.ts](experiments/tssim/tests/runtime_loader.test.ts) の `TEST-LOAD-40..44` |
 | TEST-LOAD-11 | エクスポート名はROM参照 | エクスポート名を持つバイナリ | `exports_dict`の要素を確認 | 文字列はROM上の`string_view`相当であり、RAMコピーがない | - |
 | TEST-LOAD-12 | 公開名と関数番号の対応 | 2 関数に対し別名を含む 3 件の export を定義する | 関数番号を固定し、export の宣言順だけを変えて各名前を検索する | 各名前が常に指定した関数番号に解決される | 「シンボル検索」 |
 | TEST-LOAD-13 | 公開名の二分探索 | 宣言順を変えた Export | `lookup_export(name)` | 配列の位置にかかわらず元の関数番号を返す | 「シンボル検索」, `{META_AccessDictionary}`, `META_BinarySearch` |
@@ -109,6 +109,8 @@ TS は識別子のバイト位置と長さを保持し、名前の照合時に�
 | TEST-LOAD-62 | u16 BasicBlock index上限とNative PC索引の非保持 | 2 関数の合計で 65,535 件と 65,536 件の BasicBlock を生成する WASM | 両境界の番号とエラー種別を照合する。製品では Native ModuleExecutionView の配置も調べる | 65,535件を超えるblock数を`ERR_WASM_UNSUPPORTED_FEATURE`で拒否する。通常入力ではブロック番号に予約値`0xffff`を使わない。Native ModuleExecutionViewはPC index entry・radix表を保持せず、実行中のBasicBlock indexと注釈済み遷移先を使う | `{Loader_BasicBlockIndex}` |
 
 ## 3. テスト検証実績と網羅状況
+
+TEST-LOAD-10 は TS のパースと節取得を対象とする。原本をバッファ先頭から 17 byte ずらして配置し、ID 0〜12 の各節で原本と同じバッファ、生成時の位置、長さ、逆引き区間を照合する。保持するバイナリビューは原本・注釈・ローカル位置・RPN 統計に限る。Custom と Data の各ペイロードを 32 byte から 16 KiB に増やし、アリーナ要求列と消費量が変わらないことを確認する。Uint8Array と ArrayBuffer の生成、slice、set、from を観測し、注釈生成の作業領域と区別する。起動時の Data 初期化や JS エンジン内部の割当ては含めない。
 
 TEST-LOAD-62 は [rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) で検査する。Node が受理する 2 関数のうち、第 1 関数に連続した `return` を置き、第 2 関数の入口で上限に達する。65,535 件はアリーナなしで全番号の連続性を確認する。これは最小構成での収容保証を含まない。65,536 件では [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-83 と共通の試験で、確保済み 7 バイトへの巻き戻し、`unsupported_feature` と `ignore`、登録数と中断位置の保存、旧ゲストの再開結果 42、次のロード開始位置を照合する。
 

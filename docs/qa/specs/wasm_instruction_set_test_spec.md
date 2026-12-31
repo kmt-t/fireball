@@ -88,9 +88,9 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | TEST-WASM-60 | `0xFC` 副命令の復号 | RPN 有効・無効 | 0〜12、127、255、下位バイトが対応番号になる 256・266・267、u32 最大値、不正 LEB128 をロードする | 0〜7、10、11 のみを受理する。到達不能な区間でも未対応番号と不正な符号化をロード時に拒否する | `{WasmFCSubset}`、[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts) |
 | TEST-WASM-61 | 飽和変換のNaN・無限大 | f32/f64のNaN、`+∞`、`-∞` | 8変換命令を実行 | NaNは0、正の無限大は整数上限、負の無限大はsigned下限またはunsigned 0。変換trapなし | `{WasmFCSubset}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Saturating conversions` |
-| TEST-WASM-62 | 飽和変換のsigned境界 | i32/i64 signed変換先の下限・上限および隣接値 | f32/f64から実行 | 0方向への切り捨て後にsigned範囲へ収まり、範囲外値は下限/上限へ飽和 | `{WasmFCSubset}` |
-| TEST-WASM-63 | 飽和変換のunsigned境界 | i32/i64 unsigned変換先、負の小数を含む | f32/f64から実行 | 負の値は0方向切捨て後に0、上限超過はunsigned最大値へ飽和 | `{WasmFCSubset}` |
-| TEST-WASM-64 | Interpreter/JIT間の飽和変換一致 | 同一の変換命令列 | InterpreterとJIT有効構成で実行 | 8命令の結果ビット幅、NaN、境界値が一致する。未実装JIT命令はInterpreterへ委譲する | `{WasmFCSubset}` `{JIT_RuntimeAPI}` |
+| TEST-WASM-62 | 飽和変換のsigned境界 | i32/i64 signed変換先の下限・上限および隣接値 | f32/f64から実行 | 0方向への切り捨て後にsigned範囲へ収まり、範囲外値は下限/上限へ飽和 | `{WasmFCSubset}`、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Saturation trace` |
+| TEST-WASM-63 | 飽和変換のunsigned境界 | i32/i64 unsigned変換先、負の小数を含む | f32/f64から実行 | 負の値は0方向切捨て後に0、上限超過はunsigned最大値へ飽和 | `{WasmFCSubset}`、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Saturation trace` |
+| TEST-WASM-64 | Interpreter/JIT間の飽和変換一致 | 同一の変換命令列 | InterpreterとJIT有効構成で実行 | 8命令の結果ビット幅、NaN、境界値が一致する。未実装JIT命令はInterpreterへ委譲する | `{WasmFCSubset}` `{JIT_RuntimeAPI}`、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Saturation trace` |
 | TEST-WASM-70 | `memory.copy`の重複領域 | 同一memory内で前方・後方重複、完全一致 | copy実行後に全byteを比較 | memmove意味論でコピー元の元データと一致し、vDMAを起動しない | `{WasmFCSubset}` `{vDMA}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
 | TEST-WASM-71 | `memory.copy`の非重複領域とゼロ長 | 有効な範囲、境界ちょうどのゼロ長範囲 | copy実行 | byte列が一致する。`len == 0`は範囲内offsetで無変更・DMAなし | `{WasmFCSubset}` |
 | TEST-WASM-72 | `memory.copy`の両範囲境界 | sourceまたはdestinationが終端を超える。ゼロ長でoffsetが終端より大きい場合も含む | copy実行 | WASM memory trapとなり、宛先を含むメモリに部分更新がない | `{WasmFCSubset}` `{MemoryBoundaryCheck}` [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) の `Linear RAM copy and fill` |
@@ -135,7 +135,9 @@
 
 ### TS の差分試験と副作用の観測
 
-[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) は TEST-WASM-54・57 の整数除算と剰余、61〜64 の飽和変換の代表入力を Node.js の WebAssembly と比較する。全 8 変換で NaN と正負の無限大を含める。JIT 設定での一致だけでは命令ごとの実行経路を確定できない。
+[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts) は TEST-WASM-54・57 の整数除算と剰余、61〜64 の飽和変換の代表入力を Node.js の WebAssembly と比較する。全 8 変換で NaN と正負の無限大を含める。
+
+TEST-WASM-62〜64 は [Saturation.lean](experiments/lean4/Fireball/Wasm/Saturation.lean) の `evalFcSat` に対応する上下限と、入力精度ごとの隣接値を含める。生の f32・f64 の期待値は Node.js の WebAssembly で求める。変換を 1 命令だけ含むループをコンパイルした後、結果ローカルを期待値のビット反転で初期化し、各入力を 1 周だけ実行する。JIT が対象 PC を越えて戻った時点の 32・64 bit と、Interpreter と JIT の返却値を照合する。全 8 命令が JIT 実行対象で、未実装命令の委譲はこの試験では発生しない。
 
 TEST-WASM-70・72・73 はゲスト命令を実行し、操作前のコピーから作った期待値と RAM 全体を比較する。コピー元と先の両方で、長さ 0 でも終端を超える場合はトラップと全域の保存を確認する。線形メモリ内の操作では転送 0 回、同じ計数器で SHM 宛てのコピーは 1 回となる。
 

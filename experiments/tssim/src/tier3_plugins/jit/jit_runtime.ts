@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
@@ -561,6 +562,12 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     }
 
     const trace = compiled.value;
+    // The chain rank used by jit_work.ts is fixed before publication.
+    for (const exit of [trace.exits.primary, trace.exits.taken]) {
+      if (exit?.kind !== "head") continue;
+      const next = mod.blocks[exit.blockIndex]!;
+      assert.ok(next.funcIndex === trace.funcIndex && next.headPc > trace.loopPc, "JIT chain must advance");
+    }
     const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
     const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
       stackWords: trace.spillWordCount,

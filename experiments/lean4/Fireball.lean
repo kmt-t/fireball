@@ -14,6 +14,7 @@ import Fireball.Gluing
 import Fireball.MemoryIsolation
 import Fireball.PerformanceBudget
 import Fireball.PerformanceBudget.RpnLoop
+import Fireball.PerformanceBudget.Jit
 import Fireball.RamBudget
 import Fireball.RamBudget.Jit
 import Fireball.RamBudget.Workspace

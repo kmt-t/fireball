@@ -1,3 +1,4 @@
+import { jitWork, loaderIntervals, priceJitWork } from "../src/tier3_plugins/jit/jit_work.ts";
 import { registerShmTasks } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -315,11 +316,18 @@ test("TEST-JITR-150: linked and unlinked conditional exits resume at the same cu
     assert.ok(loaded.ok && sys.jit);
     const { stats } = sys.jit;
     const loops = loaded.value.blocks.filter(b => b.loopEndPc !== 0);
+    const blocks = loaded.value.blocks;
+    const skipped = blocks.find(b => b.nextBlockIndex > b.blockIndex + 1 &&
+      b.nextBlockIndex < blocks.length)!;
+    assert.ok(skipped);
+    const physical = blocks[skipped.blockIndex + 1]!;
+    assert.equal(loaderIntervals(loaded.value, skipped).prefix.annotations,
+      BigInt(physical.entryRel - skipped.entryRel));
     const snapshots = [];
     for (const warmup of [true, false]) for (const arg of [0, 7]) {
       const target = loops[arg > 5 ? 0 : 1]!;
       const inc = arg > 5 ? 3 : 7;
-      const { chainHits, traceHits } = stats;
+      const { chainHits, traceHits, apiCalls, dynamicInstructionsTotal } = stats;
       const stop = v.callExport("go", [arg, 3]);
       assert.ok(stop.kind === "yield" && stop.reason === YIELD_REASON.backedge);
       const ctx = v.currentExecContext!;
@@ -333,6 +341,12 @@ test("TEST-JITR-150: linked and unlinked conditional exits resume at the same cu
       if (!warmup) {
         assert.equal(stats.chainHits - chainHits, linked ? 1 : 0);
         assert.equal(stats.traceHits - traceHits, 2);
+        if (linked) {
+          const { run } = jitWork(sys.config, loaded.value, target, true);
+          assert.ok(BigInt(stats.traceHits - traceHits) <= run.entries);
+          assert.ok(BigInt(stats.apiCalls - apiCalls) <= run.apiCalls);
+          assert.ok(stats.dynamicInstructionsTotal - dynamicInstructionsTotal <= run.operations);
+        }
         snapshots.push(snapshot);
       }
       assert.deepEqual(v.resume(), { kind: "returned", values: [42 + 3 * inc] });
@@ -2537,4 +2551,74 @@ test("TEST-JITC-83: the body cannot consume the shared output's pool partition",
   assert.equal(builder.emitBytes([3]), false);
   assert.deepEqual([...output], [1, 2, 255, 255, 255, 255]);
   assert.throws(() => new TraceBuilder(output, 3, 4));
+});
+
+test("TEST-JITC-84: Loader spans cover zero-cost operations and rejected candidates", () => {
+  for (const enableRpn of [true, false]) {
+    const sys = createSystem({ mode: "jit", enableRpn });
+    const loaded = sys.vsoc.load(emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      functions: [{ typeIndex: 0, locals: [], exportName: "run",
+        body: new CodeBuilder().raw(Array(70).fill(OP.NOP)).i32Const(1).op(OP.RETURN).bytes }],
+    }));
+    assert.ok(loaded.ok);
+    const mod = loaded.value;
+    const block = mod.blocks[0]!;
+    const input = loaderIntervals(mod, block);
+    assert.ok(input.prefix.code >= 72n);
+    assert.equal(input.loop, undefined);
+    const work = jitWork(sys.config, mod, block).compile;
+    assert.equal(work.code, 3n * input.prefix.code);
+    assert.equal(work.annotations, 3n * input.prefix.annotations);
+    assert.equal(work.operations, 64n);
+    assert.equal(work.relocations, 0n);
+    assert.equal(jitWork(sys.config, mod, block, true).compile.code, 4n * input.prefix.code);
+    const small = jitWork({ ...sys.config, maxTraceInstructions: 1 }, mod, block);
+    assert.equal(small.compile.code, work.code);
+    const rejected = compileBasicBlockTrace(mod, block, 0, 64, 1, sys.jit!.commonCode!,
+      { enableRpn, maxBodyBytes: 1 });
+    assert.deepEqual(rejected, { ok: false, error: "body_too_large" });
+    sys.destroy();
+  }
+});
+
+test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and path costs", () => {
+  const sys = createSystem({ mode: "jit" });
+  const loaded = sys.vsoc.load(buildSumLoopWasm());
+  assert.ok(loaded.ok);
+  const mod = loaded.value;
+  const block = mod.blocks.find(b => b.loopEndPc > 0)!;
+  const input = loaderIntervals(mod, block);
+  assert.equal(input.loop?.code, BigInt(block.loopEndPc + 1 - block.headPc));
+  assert.equal(input.loop?.annotations, BigInt(block.loopExitRel - block.entryRel));
+  const work = jitWork(sys.config, mod, block, true);
+  assert.equal(work.compile.code, 3n * input.loop!.code + 4n * input.prefix.code);
+  assert.equal(work.compile.annotations, 3n * input.loop!.annotations + 4n * input.prefix.annotations);
+  assert.equal(work.cache.linkAttempts, 144n);
+  assert.equal(work.cache.removalProbes, 1536n);
+  let shifts = 0n;
+  for (let i = 71n; i >= 48n; i--) shifts += i;
+  assert.equal(work.cache.removalMoves, shifts);
+  assert.equal(work.run.segments, 135n);
+  assert.equal(jitWork(sys.config, mod, block, false, 63).run.segments, 72n);
+  assert.throws(() => jitWork(sys.config, mod, block, false, 64));
+  const single = jitWork({ ...sys.config, jitBankEntryCapacity: 1,
+    jitMaxInboundChainsPerBank: 0, loopBackedgeYieldThreshold: 1 }, mod, block);
+  assert.equal(single.cache.removalMoves, 2n);
+  assert.equal(single.cache.removalProbes, 0n);
+  assert.equal(single.run.segments, 3n);
+  const prices = {
+    dispatch: 1n,
+    compile: { candidates: 0n, code: 2n, annotations: 0n, locals: 0n, globals: 0n, spill: 0n,
+      operations: 0n, output: 0n, relocations: 0n, modules: 0n },
+    cache: { registrations: 0n, victims: 0n, incoming: 0n, outgoing: 0n, removalProbes: 0n,
+      removalMoves: 3n, searches: 0n, insertionMoves: 0n, neighbors: 0n, linkAttempts: 0n },
+    run: { entries: 0n, segments: 5n, operations: 0n, apiCalls: 0n, syncLocals: 0n, spill: 0n },
+  };
+  const failed = 1n + 2n * work.compile.code;
+  assert.deepEqual(priceJitWork(work, prices), {
+    observe: 1n, failed, resident: 676n, promoted: failed + 3n * shifts + 675n,
+  });
+  assert.throws(() => priceJitWork(work, { ...prices, run: { ...prices.run, apiCalls: -1n } }));
+  sys.destroy();
 });

@@ -751,6 +751,11 @@ test("six simultaneous Stage 3 pages include all four automatic SHM mappings, HA
     assert.equal(sys.memory.allocateShared(1).ok, false);
     assert.ok(mem.loadU8(0xf0000000, task).ok);
     assert.ok(mem.loadU8(0xd0000000, task).ok);
+    const hits = mem.tlbHits;
+    for (const addr of [0xd0000000, 0xe0000000, 0xe0001000, 0xe0002000, 0xe0003000, 0xf0000000]) {
+      assert.ok(mem.loadU8(addr, task).ok);
+    }
+    assert.equal(mem.tlbHits - hits, 6);
     for (const view of views) assert.ok(sys.memory.releaseShared(view).ok);
     assert.ok(sys.hal.unmapBuffer(loan.value.handle).ok);
   });

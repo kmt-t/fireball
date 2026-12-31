@@ -162,8 +162,9 @@ test("TEST-VMMIO-01 / TEST-VMMIO-02: RAM bypass checks the entire width before w
 });
 
 test("VmmioSpace 2-stage folding XOR TLB separates FCs, checks perms on hit, and allocates SHM pages", () => {
-  const s14 = foldXorTlbIndex(0xe0003, 0x1f);
-  const s15 = foldXorTlbIndex(0xf0003, 0x1f);
+  const { fold } = new VmmioMappings();
+  const s14 = foldXorTlbIndex(0xe0003, fold);
+  const s15 = foldXorTlbIndex(0xf0003, fold);
   assert.notEqual(s14, s15);
 
   const mem = new VmmioSpace(1, 1, 64, 8);
@@ -662,7 +663,6 @@ test("Stage 3 packs memory ID and page, caches translations and clips padding wi
   assert.equal(packStage3Pte(4095, 255, 15, 254), 0xffff_fffe);
   assert.throws(() => packStage3Pte(4096, 0, 14, 1));
   assert.throws(() => packStage3Pte(1, 256, 14, 1));
-  assert.deepEqual([0xd0000, 0xe0000, 0xf0000].map(v => foldXorTlbIndex(v, 31)), [26, 28, 30]);
   const mem = new VmmioSpace(1, 1, 4);
   const shm = 0xe000_0000;
   const hal = 0xd000_0000;

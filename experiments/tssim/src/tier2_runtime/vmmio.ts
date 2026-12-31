@@ -1,6 +1,6 @@
 import type { BufferDirection, HalBufferPhase } from "./hal.ts";
 import assert from "node:assert/strict";
-import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio, tlbEntriesFor } from "../tier1_core/config.ts";
+import { DEVICE_PAGE_BYTES, DEFAULT_SYSTEM_CONFIG, planVmmio, tlbEntriesFor, type SystemConfig } from "../tier1_core/config.ts";
 import { MutableFlatMapStorage, type ReadOnlyFlatMapView } from "../tier1_core/containers.ts";
 import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
 
@@ -8,7 +8,7 @@ import { err, ok, type Result, type TaskId } from "../tier1_core/types.ts";
  * Tier 2 vMMIO & guest linear memory translation aligned with runtime_vmmio.md:
  * - Stage 1 (Bit 31 == 0): O(1) comparison-based FastAddressCheck bypass (never touches TLB/FlatMap).
  * - Stage 3 (FC=13/14/15): 2-stage folding XOR direct-mapped TLB
- *   (`t = v ^ (v >>> 10); (t ^ (t >>> 5)) & mask`, O(1)) backed by a sorted fixed-capacity
+ *   (`t = v ^ (v >>> first); (t ^ (t >>> second)) & mask`, O(1)) backed by a sorted fixed-capacity
  *   PTE FlatMap (`FB_CONF_VMMIO_MAX_PTES`, O(log N)).
  * - Bit-parallel consecutive bitmap allocator for FC=14 SHM virtual pages (O(1) shift-AND + ctz).
  * - Unconditional PTE permission + mappingSize + owner checks on both TLB hit and miss.
@@ -261,10 +261,67 @@ export class ShmVirtualAddressAllocator {
   }
 }
 
-export function foldXorTlbIndex(vpn: number, mask: number): number {
-  const u = vpn >>> 0;
-  const temp = (u ^ (u >>> 10)) >>> 0;
-  return (temp ^ (temp >>> 5)) & mask;
+export interface TlbFold {
+  readonly first: number;
+  readonly second: number;
+  readonly mask: number;
+}
+
+export function foldXorTlbIndex(vpn: number, fold: TlbFold): number {
+  const t = vpn ^ (vpn >>> fold.first);
+  return (t ^ (t >>> fold.second)) & fold.mask;
+}
+
+// The preferred SHM placement is compact. Each HAL slot is a separate loan scenario.
+function foldCost(fold: TlbFold, occupied: Uint8Array, shm: number, pt: number, hal: number): number {
+  occupied.fill(0);
+  if (pt) occupied[foldXorTlbIndex(pt, fold)] = 1;
+  let conflicts = 0;
+  for (let i = 0; i < shm; i++) {
+    const index = foldXorTlbIndex(ShmVirtualAddressAllocator.vpageToVpn(i), fold);
+    conflicts += occupied[index]!;
+    occupied[index] = 1;
+  }
+  let loans = 0;
+  for (let i = 0; i < hal; i++) {
+    loans += occupied[foldXorTlbIndex((HAL_DYNAMIC_BASE >>> VMMIO_PAGE_SHIFT) + i, fold)]!;
+  }
+  return conflicts * (hal + 1) + loans;
+}
+
+// On equal placement costs prefer distinct FC bases, then the index width.
+function baseConflict(fold: TlbFold, shm: number, pt: number, hal: number): boolean {
+  const h = hal ? foldXorTlbIndex(HAL_DYNAMIC_BASE >>> VMMIO_PAGE_SHIFT, fold) : -1;
+  const s = shm ? foldXorTlbIndex(ShmVirtualAddressAllocator.vpageToVpn(0), fold) : -2;
+  const p = pt ? foldXorTlbIndex(pt, fold) : -3;
+  return h === s || h === p || s === p;
+}
+
+// Build-time search on the target. The simulator runs it once when constructing the domain.
+function selectFold(entries: number, shm: number, pt: number, hal: number): TlbFold {
+  const occupied = new Uint8Array(entries);
+  const width = 31 - Math.clz32(entries);
+  const mask = entries - 1;
+  let best = { first: 1, second: 2, mask };
+  let minimum = Infinity;
+  for (let first = 1; first < 19; first++) {
+    for (let second = first + 1; second < 20; second++) {
+      const pair = { first, second, mask };
+      const cost = 4 * foldCost(pair, occupied, shm, pt, hal) +
+        2 * Number(baseConflict(pair, shm, pt, hal)) + Number(first !== width);
+      if (cost < minimum) {
+        minimum = cost;
+        best = pair;
+      }
+    }
+  }
+  return Object.freeze(best);
+}
+
+export function planTlb(config: SystemConfig) {
+  const { ptes, tlbEntries, shmPages } = planVmmio(config);
+  const fold = selectFold(tlbEntries, shmPages, config.vsocPassthroughBase >>> VMMIO_PAGE_SHIFT, config.maxHalBuffers);
+  return { ptes, fold };
 }
 
 function deviceFlags(rights: DeviceRights): number {
@@ -334,24 +391,29 @@ export class VmmioMappings {
   readonly pteView: ReadOnlyFlatMapView<number>;
   // Split representation of the same slot: tag here, private word and binding in BindingTables.
   readonly tlbVpns: Int32Array;
-  readonly tlbMask: number;
+  readonly fold: TlbFold;
   readonly maxShmHandles: number;
   allowedRanges: readonly MmioAddressRange[] | null = null;
   guestRamSizeLimit = 0x8000_0000;
   tlbHits = 0;
   tlbMisses = 0;
 
-  constructor(maxPtes = planVmmio(DEFAULT_SYSTEM_CONFIG).ptes,
-    maxShmHandles = DEFAULT_SYSTEM_CONFIG.maxShmBlocks, maxShmPages = DEFAULT_SYSTEM_CONFIG.maxShmPages,
+  constructor(config: number | SystemConfig = DEFAULT_SYSTEM_CONFIG,
+    maxShmHandles = (typeof config === "number" ? DEFAULT_SYSTEM_CONFIG : config).maxShmBlocks,
+    maxShmPages = (typeof config === "number" ? DEFAULT_SYSTEM_CONFIG : config).maxShmPages,
     ipcr?: RegisterReader, virq?: RegisterReader, source?: SharedMappingSource) {
     this.ipcr = ipcr;
     this.virq = virq;
     assert.equal(!!ipcr, !!virq);
-    const tlbSize = tlbEntriesFor(maxPtes);
+    // A standalone numeric fixture has no configured HAL or Passthrough layout.
+    const { ptes: maxPtes, fold } = typeof config === "number"
+      ? { ptes: config, fold: selectFold(tlbEntriesFor(config), Math.min(config, maxShmPages), 0, 0) }
+      : planTlb(config);
+    const tlbSize = fold.mask + 1;
     this.ptes = new MutableFlatMapStorage<number>(maxPtes);
     this.pteView = this.ptes.view();
     this.tlbVpns = new Int32Array(tlbSize).fill(-1);
-    this.tlbMask = tlbSize - 1;
+    this.fold = fold;
     // ID 0 is the sole HAL loan. SHM uses its allocator slot; remaining IDs name platform resources.
     assert.ok(Number.isInteger(maxShmHandles) && maxShmHandles >= 0 && maxShmHandles < 4096);
     this.maxShmHandles = maxShmHandles;
@@ -586,7 +648,7 @@ export class VmmioSpace {
   }
 
   private invalidateVpn(vpn: number): void {
-    const idx = foldXorTlbIndex(vpn, this.#mappings.tlbMask);
+    const idx = foldXorTlbIndex(vpn, this.#mappings.fold);
     if (this.#mappings.tlbVpns[idx] === (vpn | 0)) {
       this.#mappings.tlbVpns[idx] = -1;
       this.#bindings.tlbEntries[idx] = undefined;
@@ -594,7 +656,7 @@ export class VmmioSpace {
   }
 
   #lookupPte(vpn: number): Translation | undefined {
-    const idx = foldXorTlbIndex(vpn, this.#mappings.tlbMask);
+    const idx = foldXorTlbIndex(vpn, this.#mappings.fold);
     if (this.#mappings.tlbVpns[idx] === (vpn | 0)) {
       this.#mappings.tlbHits += 1;
       return this.#bindings.tlbEntries[idx];

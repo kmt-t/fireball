@@ -49,11 +49,11 @@ Bit31によるRAM/vMMIO高速分岐、`FB_CONF_VMMIO_MAX_PTES`件のFlatMap PTE 
 | TEST-VMMIO-11 | TLBヒット（2回目以降のアクセス） | 同一 SHM ページへ2回アクセス | 2回目のアクセス | `tlb_hits`が増加し、`tlb_misses`は増えない。許可時だけ毎回操作関数を呼ぶ | {META_RestrictedPhysicalAccess}, `containers_vmmio_loader.test.ts` |
 | TEST-VMMIO-12 | 未定義FCのトラップ分類 | FC=11（予約済み） | アクセス | `TRAP_UNDEFINED_FC`を返す | `vmmio.test.ts` |
 | TEST-VMMIO-13 | 未登録ページのトラップ分類 | FC=13 の未貸与スロット | アクセス | `TRAP_UNREGISTERED_PAGE`を返す | `vmmio.test.ts` |
-| TEST-VMMIO-14 | Folding XOR HashによるFC間の衝突回避 | 32 エントリ構成で FC=13/14/15 の同一下位ページ番号 | `foldXorTlbIndex`を比較 | 異なるTLBスロットに分散する | `vmmio.test.ts` |
+| TEST-VMMIO-14 | シフト量の静的選択 | SHM 0〜32 ページ、HAL 1〜255 枠、Passthrough の有無と基点を変えた 9 構成 | 展開した XOR 式と評価項目の辞書順で全 171 組を比較する | 各構成の選択が一致し、参照構成では (3, 14) とマスク 7 を得る | [vmmio.test.ts](experiments/tssim/tests/vmmio.test.ts) |
 | TEST-VMMIO-15 | 混在アクセスパターンでの高いTLBヒット率 | 静的デバイス宛先とSHM宛先を交互にアクセス | 10回繰り返す | 静的ページは TLB を使わず、SHM は初回ミス、続く 9 回はヒット | `vmmio.test.ts` |
 | TEST-VMMIO-16 | FlatMap登録件数と検索 | 32件のSHMページを登録 | 全件アクセス | 全件が正しく解決される。ホットな作業集合(8件)への繰り返しアクセスは100%ヒット | `vmmio.test.ts` |
 | TEST-VMMIO-17 | TLBヒット時も権限チェックは必ず実施 | TLBにキャッシュ済みのPTE | 読み出し専用ページへ書き込みアクセス | TLBヒットであってもインライン権限チェックで`TRAP_ACCESS_VIOLATION`となる | {META_RestrictedPhysicalAccess}, `containers_vmmio_loader.test.ts` |
-| TEST-VMMIO-18 | Direct-Mapped TLB スロット衝突と置換（Eviction） | PTE 上限 2、TLB 2 枠で SHM ページ 0 と 2 | Aアクセス（充填）→ Bアクセス（置換）→ 再度Aアクセス | 3 回ともミスし、正しい値に置換される。B 解除後も A はヒットし、A 解除後は空タグになる | `vmmio.test.ts` |
+| TEST-VMMIO-18 | Direct-Mapped TLB スロット衝突と置換（Eviction） | PTE 上限 2、TLB 2 枠で SHM ページ 0 と同じ枠を選ぶ別ページ | Aアクセス（充填）→ Bアクセス（置換）→ 再度Aアクセス | 3 回ともミスし、正しい値に置換される。B 解除後も A はヒットし、A 解除後は空タグになる | `vmmio.test.ts` |
 | TEST-VMMIO-19 | SYSCTL syscall doorbell の非提供 | SYSCTLページへアクセスする | SYSCTLアドレスをWASM `load/store`またはvMMIO `access`で参照する | SYSCTLページは未登録として `TRAP_UNREGISTERED_PAGE` になり、syscallは実行されない。host call経路は `runtime_syscall_test_spec.md`で検証する | `runtime_vmmio.md`, `runtime_syscall.md` |
 
 ### 3段階セキュリティゲート・SHMマッピング保護 ({OwnershipTransfer})
@@ -108,7 +108,7 @@ A と B が別々の RAM を定義し、C が A のメモリをインポート�
 | GOTCHA参照 | 検証項目 | 前提条件 | 手順 | 期待結果 | 紐付け |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | GOTCHA-VMMIO-01 | Bit 31 RAM 高速バイパスのテーブル完全非参照 | `addr < 0x8000_0000` の任意のアドレス | `access(addr)` を実行 | ページテーブル走査（FlatMap walk）および TLB 検索・更新を一切行わず即座に `OK_GUEST_RAM` を返す（`tlb_hits` / `tlb_misses` が不変）。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-01 |
-| GOTCHA-VMMIO-02 | 32 枠での Folding XOR | 32 枠で同一下位ページ番号を持つ異なる FC（FC=13 HAL, FC=14 SHM, FC=15 パススルー） | 各ページの `foldXorTlbIndex` を算出 | `vpn` を 20→10→5 bit と2回の XORで折りたたみ（`temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); temp & 0x1F`）ことで、異なるFCの同一下位ページを分散する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-02 |
+| GOTCHA-VMMIO-02 | 構成から選んだ Folding XOR | 参照構成で SHM 4 件、HAL 0、Passthrough を同時に写像 | 充填後に各ページを再読する。HAL 各貸与先の添字も比較する | 6 件ともヒットする。HAL 1 に替えた場合だけ Passthrough と添字が一致する | [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §4.8、[config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | GOTCHA-VMMIO-03 | SHM Revoke 後の未マッピング遮断と TLB 即時破棄 | SHM ページ（FC=14）が TLB にキャッシュされた状態 | 対象の割当てを解除 | 対象 TLB スロットを無効化し、FlatMap から削除する。以降のアクセスは `TRAP_UNREGISTERED_PAGE` で拒絶する。 | [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) GOTCHA-VMMIO-03 |
 
 ## 3. テスト検証実績と網羅状況
@@ -126,7 +126,7 @@ node --test tests/vmmio.test.ts tests/containers_vmmio_loader.test.ts tests/conf
 | TEST-VMMIO-02, TEST-VMMIO-03 | 非2の冪容量の末尾・超過境界、折り畳まれ得るアドレスの拒否 |
 | TEST-VMMIO-10, TEST-VMMIO-11 | 固定ページの値と TLB 不変、SHM の再読出しでのヒット |
 | TEST-VMMIO-12, TEST-VMMIO-13 | 未定義FCと未登録PTEの別トラップ |
-| TEST-VMMIO-14, TEST-VMMIO-15 | FC間のスロット分離、交互アクセスの正しい解決、9hit・1miss |
+| TEST-VMMIO-14, TEST-VMMIO-15 | 全候補の順位と参照構成の配置、交互アクセスの正しい解決、9hit・1miss |
 | `TEST-VMMIO-16` | 32ページの識別用データ、8ページ作業集合のhit |
 | `TEST-VMMIO-17` | warmな読み出し専用PTEへの書込み拒否 |
 | `TEST-VMMIO-18` | A→B→A の各タグ、読出し値と 3 回のミス |

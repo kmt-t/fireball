@@ -555,9 +555,12 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 - **Guest RAM アクセス時の TLB 完全バイパス (`GOTCHA-VMMIO-01`)**: {GOTCHA-VMMIO-01} <!-- definition: {GOTCHA-VMMIO-01} -->
   **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は FC=13,14,15 にだけ適用される。
 - **Folding XOR によるスロット選択 ({GOTCHA-VMMIO-02})**: <!-- definition: {GOTCHA-VMMIO-02} -->
-  - キー（VPN）: `raw >> 12`（20-bit）
-  - HASH / インデックス計算: `temp = vpn ^ (vpn >> 10); temp = temp ^ (temp >> 5); tlb_idx = temp & (FB_CONF_VMMIO_TLB_ENTRIES - 1)`（2 回の XOR 後にマスクする）
-  - 上位の FC を添字に反映する。T ≥ N でも異なる VPN は衝突し得る。例えば T = 8 では VPN `0xe0002` と `0xf0000` がともに 6 を選ぶ。ヒット率は容量から保証しない。
+  - VPN は `raw >> 12` の 20 ビットとする。検索・充填・無効化のすべてで `t = vpn ^ (vpn >> a)`、`index = (t ^ (t >> b)) & (T - 1)` を使う。右シフトはゼロ埋めとする。
+  - 生成時に 1 ≤ a < b ≤ 19 の全 171 組から選ぶ。2 段を展開すると VPN とその a、b、a + b ビット右シフトの XOR となり、段の順序を入れ替えても同じ値を得る。a + b ≥ 20 の項は 0 となる。製品は定数だけを使う。TS は vSoC 構築時に一度だけ選び、凍結した組とマスクを全モジュールで共用する。アクセス時の候補探索、実行中の再選択、候補表の常駐は行わない。
+  - 評価用の集合 F は SHM の同時ページ数上限 U を先頭 VPN `0xe0000` から詰めた列と、構成で有効な Passthrough の全 VPN から作る。HAL は基点 `0xd0000` から H 個のバッファを 1 件ずつ貸与する場合を調べる。TS の Passthrough は最大 1 ページ、H は `maxHalBuffers` である。
+  - 次の順に最小化する。① F の件数から使用スロット数を引いた値 C、② F と同じスロットを選ぶ HAL 貸与先の数 L、③ 有効な各領域の先頭同士が衝突すれば 1、しなければ 0 とする値 B、④ a が添字幅 log₂ T と等しければ 0、それ以外は 1 とする値 W、⑤ a、⑥ b。TS は `4 × (C × (H + 1) + L) + 2 × B + W` を比較し、同点なら昇順で最初の組を残す。L ≤ H なので後順位の改善で上位の判定は逆転しない。
+  - 参照構成では T = 8、U = H = 4、Passthrough は `0xf0000`。選択結果は (3, 14) となり、SHM は順に 7・6・5・4、Passthrough は 3、HAL は 2・3・0・1 を選ぶ。HAL 1 の貸与中は Passthrough と衝突する。断片化、任意位置への写像、アクセス頻度は評価対象外であり、ヒット率は保証しない。
+
 - **アクセス権限剥奪（Revoke）時の TLB 即時無効化 (`GOTCHA-VMMIO-03`)**: {GOTCHA-VMMIO-03} <!-- definition: {GOTCHA-VMMIO-03} -->
   - **設計理由と不変条件**: 共有メモリの送信や権限剥奪トランザクションにおいて、所有者 ID を `FB_TASK_ID_FLIGHT` へ変更する際は、該当 VPN に対応する TLB エントリを直ちに無効化する。TLB 無効化を怠ると、古いタスクからデータが読み書き可能となり、所有権移譲プロトコルの安全性（ゼロコピー手渡しと二重所有防止）が破壊されるためである。
 - **キャッシュ更新 & 押し出し (Eviction & Refill)**:
@@ -613,10 +616,12 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 - **権限剥奪時の TLB 即時無効化（`revoke_tlb_invalidation_safety`）**: 所有権変更や権限剥奪後は旧 TLB エントリを介した残存アクセスを許さず、未登録ページトラップで遮断すること。
 - **SHM および DYNAMIC 所有者隔離（`shm_owner_isolation`, `dynamic_guest_owner_isolation`）**: SHM（FC=14）は所有者だけに、HAL 固定スロット（FC=13）は貸与中の借り手だけにアクセスを許すこと。
 - **決定的な解決完了（`access_definite_resolution`）**: すべてのアクセスが成功または明確なトラップのどちらかへ有限ステップで確定し、曖昧な保留状態を残さないこと。
-- **Lean 4 事前証明対象**: Folding XOR ハッシュ分散、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
+- **Lean 4 事前証明対象**: Folding XOR の選択とタグ照合、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
 
 ### 7.2 検証モデルと反証可能性
-上記 7 性質および Folding XOR ハッシュ分散・PTE 所有者遷移の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_vmmio_test_spec.md`](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) で検証する。
+[TlbFold.lean](experiments/lean4/Fireball/TlbFold.lean) の `candidate_iff` と `count` は候補範囲と件数、`bounded` は全候補の添字上限を示す。TS と同じ 0 または 1 ページの Passthrough を持つモデルで、`optimal` と `placement_minimum` は評価値の最小性と C、L の優先順位を証明する。`reference_choice` と `reference_conflicts` は参照構成の選択結果と衝突数を確認する。
+
+`resolve_exact` はキャッシュした変換がそのタグに対する現在の PTE 探索結果と一致する条件で、全タグ照合と不一致時の再探索が直接探索と同じ結果になることを示す。写像変更時にこの条件を維持する無効化操作は [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-18 等で確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。測定条件は [vmmio_bench_spec.md](docs/components/tier2_runtime/benchmarks/vmmio_bench_spec.md) に示す。

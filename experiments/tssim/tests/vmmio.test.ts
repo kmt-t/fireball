@@ -18,7 +18,7 @@ test("TEST-CFG-13: smallest covering TLB power of two including HAL-only and 32 
     while (expected < n) expected *= 2;
     const tables = new VmmioMappings(n);
     assert.equal(tables.tlbVpns.length, expected);
-    assert.equal(tables.tlbMask, expected - 1);
+    assert.equal(tables.fold.mask, expected - 1);
     assert.ok(tables.tlbVpns.every(tag => tag === -1));
   }
   for (const invalid of [0, -1, 1.5, 2 ** 20 + 1]) assert.throws(() => tlbEntriesFor(invalid));
@@ -78,7 +78,6 @@ test("TEST-VMMIO-10/12..15: static dispatch and undefined FC leave the SHM worki
   assert.deepEqual(mem.loadU8(0xb000_0000, 7), { ok: false, error: "undefined_fc" });
   assert.deepEqual([mem.tlbHits, mem.tlbMisses, tables.ptes.size], [9, 1, 1]);
   assert.deepEqual(mem.loadU8(0xd000_0000, 7), absent);
-  assert.deepEqual([0xd0000, 0xe0000, 0xf0000].map(vpn => foldXorTlbIndex(vpn, 31)), [26, 28, 30]);
 });
 
 test("TEST-VMMIO-16: resolve all 32 PTEs then hit all eight hot pages", () => {
@@ -94,20 +93,22 @@ test("TEST-VMMIO-16: resolve all 32 PTEs then hit all eight hot pages", () => {
 });
 
 test("TEST-VMMIO-18: colliding tags evict one another on A/B/A", () => {
-  const tables = new VmmioMappings(2, 2, 3);
+  const tables = new VmmioMappings(2, 2, 4);
   const mem = new VmmioSpace(new LinearMemory(1, 1), tables);
   assert.ok(mem.mapShared(base, 1, sharedSource(Uint8Array.of(13), () => 7)));
-  assert.ok(mem.mapShared(base + 2 * page, 2, sharedSource(Uint8Array.of(42), () => 7)));
-  for (const [offset, value] of [[0, 13], [2 * page, 42], [0, 13]] as const) {
+  const slot = foldXorTlbIndex(base >>> 12, tables.fold);
+  const other = [1, 2, 3].find(i => foldXorTlbIndex((base >>> 12) + i, tables.fold) === slot)! * page;
+  assert.ok(mem.mapShared(base + other, 2, sharedSource(Uint8Array.of(42), () => 7)));
+  for (const [offset, value] of [[0, 13], [other, 42], [0, 13]] as const) {
     assert.deepEqual(mem.loadU8(base + offset, 7), { ok: true, value });
-    assert.equal(tables.tlbVpns[0], (base + offset) >>> 12);
+    assert.equal(tables.tlbVpns[slot], (base + offset) >>> 12);
   }
   assert.deepEqual([mem.tlbHits, mem.tlbMisses], [0, 3]);
   mem.unmapShared(2);
   assert.deepEqual(mem.loadU8(base, 7), { ok: true, value: 13 });
   assert.deepEqual([mem.tlbHits, mem.tlbMisses], [1, 3]);
   mem.unmapShared(1);
-  assert.equal(tables.tlbVpns[0], -1);
+  assert.equal(tables.tlbVpns[slot], -1);
   assert.deepEqual(mem.loadU8(base, 7), absent);
 });
 
@@ -147,4 +148,45 @@ test("TEST-VMMIO-20..23/27: revoke and reallocate all three pages of one unalign
     for (const owner of [7, 8]) assert.deepEqual(mem.loadU8(base + i * page, owner), absent);
   }
   assert.equal(mem.allocAndMapShm(1, source), base);
+});
+
+test("TEST-VMMIO-14: reference layout separates four compact SHM pages from Passthrough", () => {
+  const { fold } = new VmmioMappings();
+  assert.deepEqual(fold, { first: 3, second: 14, mask: 7 });
+  assert.ok(Object.isFrozen(fold));
+  const vpns = [0xd0000, 0xd0001, 0xd0002, 0xd0003, 0xe0000, 0xe0001, 0xe0002, 0xe0003, 0xf0000];
+  assert.deepEqual(vpns.map(v => foldXorTlbIndex(v, fold)), [2, 3, 0, 1, 7, 6, 5, 4, 3]);
+});
+
+test("TEST-VMMIO-14: compare all 171 pairs using expanded shifts and lexicographic ranks", () => {
+  for (const [blocks, hal, pt] of [
+    [0, 1, 0], [0, 4, 0xf0000000], [1, 1, 0], [4, 4, 0], [4, 4, 0xf0000000],
+    [4, 4, 0xf0003000], [4, 1, 0xf0000000], [6, 8, 0xfffff000], [32, 255, 0xf0010000],
+  ] as const) {
+    const cfg = { ...DEFAULT_SYSTEM_CONFIG, maxShmBlocks: blocks, maxHalBuffers: hal, vsocPassthroughBase: pt };
+    const { fold } = new VmmioMappings(cfg);
+    const width = Math.ceil(Math.log2(1 + blocks + Number(pt !== 0)));
+    const mask = 2 ** width - 1;
+    const fixed = Array.from({ length: blocks }, (_, i) => 0xe0000 + i);
+    if (pt) fixed.push(pt >>> 12);
+    const bases = [0xd0000, ...(blocks ? [0xe0000] : []), ...(pt ? [pt >>> 12] : [])];
+    const ranks: number[][] = [];
+    for (let a = 1; a < 19; a++) {
+      for (let b = a + 1; b < 20; b++) {
+        // Divide explicitly: JS shifts would wrap a+b modulo 32.
+        const index = (v: number) => (v ^ (v >>> a) ^ (v >>> b) ^ Math.floor(v / 2 ** (a + b))) & mask;
+        const slots = fixed.map(index);
+        const repeated = (v: number, i: number, xs: number[]) => xs.indexOf(v) !== i;
+        const loans = Array.from({ length: hal }, (_, i) => index(0xd0000 + i));
+        ranks.push([slots.filter(repeated).length, loans.filter(v => slots.includes(v)).length,
+          Number(bases.map(index).some(repeated)), Number(a !== width), a, b]);
+      }
+    }
+    assert.equal(ranks.length, 171);
+    ranks.sort((x, y) => {
+      for (let i = 0; i < x.length; ++i) if (x[i] !== y[i]) return x[i]! - y[i]!;
+      return 0;
+    });
+    assert.deepEqual(fold, { first: ranks[0]![4], second: ranks[0]![5], mask });
+  }
 });

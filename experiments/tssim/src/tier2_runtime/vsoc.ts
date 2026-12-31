@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { planVmmio, type SystemConfig } from "../tier1_core/config.ts";
+import { type SystemConfig } from "../tier1_core/config.ts";
 import type { BumpArena } from "../tier1_core/containers.ts";
 import { err, ok, type InterruptEvent, type Result, type TaskId } from "../tier1_core/types.ts";
 import { IPC_KV_SLOTS } from "../tier1_interface/ipc_kv.ts";
@@ -111,7 +111,7 @@ export class VsocRuntime {
       config.virqCategoryCount,
       config.virqMaxSources,
     );
-    this.#mappings = new VmmioMappings(planVmmio(config).ptes,
+    this.#mappings = new VmmioMappings(config,
       config.maxShmBlocks, config.maxShmPages, offset => this.readIpcr(offset), offset => this.virq.readRegister(offset), source);
     this.moduleRegistry = new Array<RegisteredModule | undefined>(config.maxModules).fill(undefined);
     this.#metadata = metadata;

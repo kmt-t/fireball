@@ -30,7 +30,7 @@ function mapped(second: number) {
   for (const [i, addr] of addresses.entries()) {
     assert.deepEqual(mem.loadU32(addr, 7), { ok: true, value: i + 1 });
   }
-  return { mem, addresses };
+  return { mem, addresses, fold: tables.fold };
 }
 
 function read({ mem, addresses }: ReturnType<typeof mapped>, path: "hit" | "walk" | "static"): number {
@@ -65,7 +65,7 @@ function rejected(mem: VmmioSpace): number {
 function hash(): number {
   let sum = 0;
   const start = hrtime.bigint();
-  for (let vpn = 0; vpn < vpns; vpn++) sum += foldXorTlbIndex(vpn, pages - 1);
+  for (let vpn = 0; vpn < vpns; vpn++) sum += foldXorTlbIndex(vpn, hot.fold);
   const elapsed = Number(hrtime.bigint() - start);
   assert.equal(sum, vpns * (pages - 1) / 2);
   return elapsed / vpns;
@@ -75,16 +75,16 @@ function median(values: number[]): number {
   return values.sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 }
 
+const hot = mapped(pages / 2), conflicting = mapped(pages), revoked = mapped(pages / 2).mem;
+revoked.unmapShared(1);
+revoked.unmapShared(2);
 const distribution = new Uint32Array(pages);
 for (let vpn = 0; vpn < vpns; vpn++) {
-  const index = foldXorTlbIndex(vpn, pages - 1);
+  const index = foldXorTlbIndex(vpn, hot.fold);
   distribution[index] = distribution[index]! + 1;
 }
 assert.ok(distribution.every(n => n === vpns / pages));
 
-const hot = mapped(pages / 2), conflicting = mapped(pages), revoked = mapped(pages / 2).mem;
-revoked.unmapShared(1);
-revoked.unmapShared(2);
 const cases = [
   () => read(hot, "hit"), hash, () => read(conflicting, "walk"),
   () => read(hot, "static"), () => rejected(revoked),

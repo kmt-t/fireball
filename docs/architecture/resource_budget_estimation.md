@@ -72,14 +72,14 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 非 JIT コアの静的予約を A、そこに含まれない物理 RAM を X とする。X は §4 のスタック、整列余白、その他の専有領域などの未計上分を含む。最小構成では A ≤ 21,504 B を独立に確認する。単一ランタイムの物理 RAM 上界 P は選択した構成から導く。
 
 - 非 JIT では `P = A + X`。JIT の寸法は不要。
-- JIT 有効時は `P = A + X + C + B × (w(K + 1) + K × w(2S)) + S × (D + I) + M + W`。
+- JIT 有効時は `P = A + X + C + B × (w(K + 1) + K × w(2S)) + S × D + M + W`。
 - [system_config.md](docs/components/tier1_core/system_config.md) の面数 B、面あたりの記述枠数 E、被チェイン上限 K から `S = B × E` を得る。C は共通コードと B 面の合計。配置済みのヘッダ・本体・定数は C に含む。被チェイン表の件数と出口キーの幅は同書 §3.1 の状態数から独立に導出する。
-- D と I は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子と全バンク索引の各 1 枠のバイト数。I は少なくとも w(S) B 必要である。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。
+- D は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子 1 枠のバイト数。面内配列とスロットからの直接参照に必要な枠あたりの領域も含む。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。3 面をマージするカーソルの一時領域はスタック予算に含める。
 - W は同時に必要なコンパイル作業領域と追加スタックの上界。独立に予約する領域は合計し、同じ記憶域を再利用できるときだけ各段階の同時生存量の最大を採る。
 
-[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,803 B であり、32 KiB に収まる条件は `X + 72 × (D + I) + M + W ≤ 5,965 B` となる。
+[config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,803 B であり、32 KiB に収まる条件は `X + 72 × D + M + W ≤ 5,965 B` となる。
 
-[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の W を代入する。TS の参照構成では再配置記録は 0 件で、共用出力 1,536 B を一度加えると既知分は 28,339 B。補助領域 U と追加スタック T を含む残額条件は `X + 72 × (D + I) + M + U + T ≤ 4,429 B` となる。[Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean) の `reference_budget` がこの条件を示す。Native の記録数と寸法は対象カタログ確定後に評価する。
+[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の W を代入する。TS の参照構成では再配置記録は 0 件で、共用出力 1,536 B を一度加えると既知分は 28,339 B。補助領域 U と追加スタック T を含む残額条件は `X + 72 × D + M + U + T ≤ 4,429 B` となる。[Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean) の `reference_budget` がこの条件を示す。Native の記録数と寸法は対象カタログ確定後に評価する。
 
 [Jit.lean](experiments/lean4/Fireball/RamBudget/Jit.lean) の `resident_bound` は面ごとの容量から常駐上界を導き、`residual` は既知分の上限検査を含む残額条件との同値を示す。別の仮配分例 [RamBudget.lean](experiments/lean4/Fireball/RamBudget.lean) ではスタック込みのコアだけで 28,164 B を使う。同じ C と被チェイン表を加えると最低 36,455 B となり、32 KiB を少なくとも 3,687 B 超える。この結果は当該配分に限る。
 
@@ -102,11 +102,11 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 | 共用出力 | 512 | 本体と定数プールを合算 |
 | 小計 | 30,751 | 未配分は 2,017 B |
 
-記述子 D、索引 I、常駐管理 M、再配置件数 Rmax と整列込み単価 L、補助領域 U、追加スタック T、他に含まない配置余白等 X' に対し、残額条件は `12 × (D + I) + M + Rmax × L + U + T + X' ≤ 2,017`。各領域の上限は同時に満たす必要がある。
+記述子 D、常駐管理 M、再配置件数 Rmax と整列込み単価 L、補助領域 U、追加スタック T、他に含まない配置余白等 X' に対し、残額条件は `12 × D + M + Rmax × L + U + T + X' ≤ 2,017`。各領域の上限は同時に満たす必要がある。
 
-具体例では D = 32、I = 4、M = 128、L = 8、U = 256、T = 512 B を設計目標とする。`admission_iff` はアリーナの既存使用量と整列済み追加要求の和が 4,096 B 以下、かつ `8 × Rmax + X' ≤ 689` という二条件を導く。既存使用量は予約済みなので物理合計に再加算しない。X' が 0 の場合、再配置記録は最大 86 件である。
+具体例では D = 32、M = 128、L = 8、U = 256、T = 512 B を設計目標とする。`admission_iff` はアリーナの既存使用量と整列済み追加要求の和が 4,096 B 以下、かつ `8 × Rmax + X' ≤ 737` という二条件を導く。既存使用量は予約済みなので物理合計に再加算しない。X' が 0 の場合、再配置記録は最大 92 件である。
 
-[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の導出を使い、固定 1 件と、操作数・記録数の組 (0, 0)、(1, 1)、(6, 6) の仮カタログを置くと Rmax は 33 件。`example_budget` では JIT 常駐 4,683 B、作業領域 1,544 B、合計 **32,343 B** となり、X' に最大 425 B を使える。`compile_budget` は条件を満たす任意のカタログについて、受理した生成列のコンパイル中にも物理上限を守ることを示す。
+[jit_compiler.md](docs/components/tier3_plugins/jit_compiler.md) §3.3 の導出を使い、固定 1 件と、操作数・記録数の組 (0, 0)、(1, 1)、(6, 6) の仮カタログを置くと Rmax は 33 件。`example_budget` では JIT 常駐 4,635 B、作業領域 1,544 B、合計 **32,295 B** となり、X' に最大 473 B を使える。`compile_budget` は条件を満たす任意のカタログについて、受理した生成列のコンパイル中にも物理上限を守ることを示す。
 
 TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam` で参照実装固有の静的小計 16,464 B から既知分 29,291 B を得る。`composeRamBudget` には評価する配置の静的小計を一つだけ渡す。TS の実行試験は出力と各面の容量、入力ごとのアリーナ受入れを確認する。Native の実ステンシル、ABI、スタック最大使用量、MPU 境界とリンカ配置は実ビルドで確認するまで未判定である。
 
@@ -116,8 +116,8 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam`
 [system_config.md](docs/components/tier1_core/system_config.md) §3.1 の選択から [config.ts](experiments/tssim/src/tier1_core/config.ts) の `resourceLimits` で予算を確定する。構成の受入れと `estimateRam` は同じ判定結果を使う。コア静的上限は設定した構成だけに適用し、物理 RAM の既知分にはスタック仮予約を含める。TS の `coreExtraBytes` はこの予約を含む総量なので、仮予約より小さい値を拒否する。`estimateRom` には §6 の重複のない合計と集計完了の有無を渡す。
 
 - 既知分だけで適用上限を超えた時点で超過とする。全項目確定かつ上限内なら適合。上限未指定または未確定の項目があれば未判定とし、上限未指定時は残額も未定とする。RAM と ROM は個別に評価する。
-- Standard の TS 静的小計は 22,608 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,627 B。§5.1 と同じ記号で、残額条件は `X' + 72 × (D + I) + M + U + T ≤ 24,909 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
-- PC Max の逆引き表は 3 × (1 + 32 × 2) = 195 B。全バンク索引は 12,288 × 2 = 24,576 B 以上。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
+- Standard の TS 静的小計は 22,608 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,627 B。§5.1 と同じ記号で、残額条件は `X' + 72 × D + M + U + T ≤ 24,909 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
+- PC Max の逆引き表は 3 × (1 + 32 × 2) = 195 B。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
 
 [Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean) の `layouts` は 3 構成の区画とページ条件、`field_widths` と `dispatcher` は表現幅と選択条件、`key_roundtrip` は両出口の可逆性、`pc_reservation` は PC Max の逆引き予算と最大枠の即値長を扱う。`within_iff`、`known_over`、`host_unrated` は予算判定の条件を示す。`minimal_example` は §5.1 の例を共通判定に接続し、`standard_residual` は Standard の残額条件を導く。
 

@@ -2603,16 +2603,16 @@ test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and pa
   assert.equal(work.compile.code, 3n * input.loop!.code + 4n * input.prefix.code);
   assert.equal(work.compile.annotations, 3n * input.loop!.annotations + 4n * input.prefix.annotations);
   assert.equal(work.cache.linkAttempts, 144n);
-  assert.equal(work.cache.removalProbes, 1536n);
-  let shifts = 0n;
-  for (let i = 71n; i >= 48n; i--) shifts += i;
-  assert.equal(work.cache.removalMoves, shifts);
+  assert.equal(work.cache.removalProbes, 984n);
+  assert.equal(work.cache.searches, 1n);
+  assert.equal(work.cache.insertionMoves, 23n);
+  assert.equal(work.cache.mergeComparisons, 144n);
   assert.equal(work.run.segments, 135n);
   assert.equal(jitWork(sys.config, mod, block, false, 63).run.segments, 72n);
   assert.throws(() => jitWork(sys.config, mod, block, false, 64));
   const single = jitWork({ ...sys.config, jitBankEntryCapacity: 1,
     jitMaxInboundChainsPerBank: 0, loopBackedgeYieldThreshold: 1 }, mod, block);
-  assert.equal(single.cache.removalMoves, 2n);
+  assert.equal(single.cache.insertionMoves, 0n);
   assert.equal(single.cache.removalProbes, 0n);
   assert.equal(single.run.segments, 3n);
   const prices = {
@@ -2620,12 +2620,12 @@ test("TEST-JITR-151: loop and prefix passes, rotation, shared yield count and pa
     compile: { candidates: 0n, code: 2n, annotations: 0n, locals: 0n, globals: 0n, spill: 0n,
       operations: 0n, output: 0n, relocations: 0n, modules: 0n },
     cache: { registrations: 0n, victims: 0n, incoming: 0n, outgoing: 0n, removalProbes: 0n,
-      removalMoves: 3n, searches: 0n, insertionMoves: 0n, neighbors: 0n, linkAttempts: 0n },
+      mergeComparisons: 3n, searches: 0n, insertionMoves: 0n, neighbors: 0n, linkAttempts: 0n },
     run: { entries: 0n, segments: 5n, operations: 0n, apiCalls: 0n, syncLocals: 0n, spill: 0n },
   };
   const failed = 1n + 2n * work.compile.code;
   assert.deepEqual(priceJitWork(work, prices), {
-    observe: 1n, failed, resident: 676n, promoted: failed + 3n * shifts + 675n,
+    observe: 1n, failed, resident: 676n, promoted: failed + 3n * 144n + 675n,
   });
   assert.throws(() => priceJitWork(work, { ...prices, run: { ...prices.run, apiCalls: -1n } }));
   sys.destroy();
@@ -2709,7 +2709,7 @@ test("TEST-JITR-154: PC Max dispatches the last slot and its four-byte packed re
   sys.destroy();
 });
 
-test("TEST-JITR-155: wide sorted slots and both reverse keys survive until retirement", () => {
+test("TEST-JITR-155: bank-local lookup and both wide reverse keys survive until retirement", () => {
   const cache = new ThreeBankCodeCache(4096, {}, 3, 4096, 256);
   for (let i = 0; i < 12288; i++) cache.insert(i * 4, null, 1);
   const last = cache.getEntryByPc(12287 * 4)!;
@@ -2750,5 +2750,81 @@ test("TEST-JITR-154: PC Max retains 1024 emitted operations and depth 256", asyn
   assert.ok(trace.ok);
   assert.equal(trace.value.staticInstructions, 1024);
   assert.deepEqual(compile(1023), { ok: false, error: "trace_too_large" });
+  sys.destroy();
+});
+
+test("TEST-JITR-156: merge the three PC ranges in order through rotation and slot reuse", () => {
+  const cache = new ThreeBankCodeCache(64, {}, 3, 3, 1);
+  const seen = () => {
+    const out: number[] = [];
+    cache.forEachResident(entry => out.push(entry.slotId));
+    assert.equal(cache.residentCount, out.length);
+    return out;
+  };
+  assert.deepEqual(seen(), []);
+  for (const pc of [90, 30, 60, 80, 20, 50, 70, 10, 40]) cache.insert(pc, null, 1);
+  assert.deepEqual(seen(), [7, 4, 1, 8, 5, 2, 6, 3, 0]);
+  for (const [i, slot] of seen().entries()) assert.equal(cache.getEntryByPc((i + 1) * 10)?.slotId, slot);
+  assert.equal(cache.getEntryByPc(21), undefined);
+  // PC order determines which source wins when only one key is available.
+  cache.forEachResident(e => { if (e.headPc < 50) cache.linkChain(e.slotId, 6); });
+  assert.equal(cache.getEntryBySlot(7)?.chainTargetSlot, 6);
+  assert.equal(cache.getEntryBySlot(4)?.chainTargetSlot, null);
+  assert.equal(cache.insert(35, null, 1).slotId, 0);
+  assert.deepEqual(seen(), [7, 4, 0, 8, 5, 6, 3]);
+  for (const pc of [30, 60, 90]) assert.equal(cache.getEntryByPc(pc), undefined);
+  assert.equal(cache.getEntryByPc(35)?.slotId, 0);
+  for (let i = 0; i < 3; i++) cache.rotateAndEvictOldest();
+  assert.deepEqual(seen(), []);
+  assert.equal(cache.hasDanglingChain(), false);
+});
+
+test("TEST-JITR-157: both surviving tables attain the shrinking-prefix bound", async () => {
+  const { MINIMAL_CONFIG_PATH, STANDARD_CONFIG_PATH, PC_MAX_CONFIG_PATH, loadSystemConfig } =
+    await import("../src/tier1_core/config.ts");
+  const sys = createSystem({ mode: "jit" });
+  const loaded = sys.vsoc.load(buildSumLoopWasm());
+  assert.ok(loaded.ok);
+  for (const [path, expected] of [[MINIMAL_CONFIG_PATH, 52], [STANDARD_CONFIG_PATH, 984],
+    [PC_MAX_CONFIG_PATH, 1056]] as const) {
+    const cfg = loadSystemConfig(path);
+    const n = cfg.jitBankEntryCapacity!, h = cfg.jitMaxInboundChainsPerBank!;
+    const m = Math.min(n, h);
+    const cache = new ThreeBankCodeCache(n, {}, 3, n, h);
+    for (let i = 0; i < 3 * n; i++) cache.insert(i, null, 1);
+    // Surviving sources fill the prefix. Retiring sources are removed in
+    // ascending PC order, so each search must reach the last occupied key.
+    for (let i = 0; i < h - m; i++) {
+      assert.ok(cache.linkChain(n + i, 2 * n));
+      assert.ok(cache.linkChain(2 * n + i, n));
+    }
+    for (let i = m - 1; i >= 0; i--) {
+      assert.ok(cache.linkChain(i, n));
+      assert.ok(cache.linkAltChain(i, 2 * n));
+    }
+    // Observe the actual array accesses without adding counters to production.
+    // Each swap reads and writes one key in addition to the comparison reads.
+    let reads = 0, swaps = 0;
+    for (const bank of cache["banks"].slice(1)) {
+      const table = new Proxy(bank.inbound, {
+        get(target, key) {
+          if (typeof key === "string" && /^\d+$/.test(key)) ++reads;
+          return Reflect.get(target, key);
+        },
+        set(target, key, value: number) {
+          ++swaps;
+          return Reflect.set(target, key, value);
+        },
+      });
+      Object.defineProperty(bank, "inbound", { value: table });
+    }
+    cache.rotateAndEvictOldest();
+    const { cache: work } = jitWork(cfg, loaded.value, loaded.value.blocks[0]!);
+    assert.equal(swaps, 2 * m);
+    assert.equal(work.outgoing, BigInt(swaps));
+    assert.equal(reads - swaps, expected);
+    assert.equal(work.removalProbes, BigInt(expected));
+    assert.equal(cache.hasDanglingChain(), false);
+  }
   sys.destroy();
 });

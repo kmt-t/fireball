@@ -10,7 +10,7 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   to one borrowed host dispatcher — traces embed ONLY table slot indices),
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
  * - ThreeBankCodeCache (ZERO Map/Set): 3 rotating banks (Active/Warm/Oldest),
- *   headPc-sorted bank arrays + total index, Oldest execute-only ({JIT_OldestExecuteOnly}),
+ *   headPc-sorted bank arrays with a three-way merge, Oldest execute-only ({JIT_OldestExecuteOnly}),
  *   per-bank inbound arrays ({GOTCHA-JITR-03}).
  */
 export const API_SLOT_UNREACHABLE = 0;
@@ -332,9 +332,7 @@ export class CommonCodeRegion {
 export class ThreeBankCodeCache {
   private readonly banks: CacheBank[];
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
-  private readonly allSortedSlots: IndexArray;
   private readonly altExit: number;
-  private residentCountValue = 0;
   private readonly freeSlots: number[] = [];
   private readonly hooks: CacheHooks;
   private activeBankIdx = 0;
@@ -365,13 +363,12 @@ export class ThreeBankCodeCache {
       capacityBytes: bankCapacityBytes,
       entries: [],
     }));
-    this.allSortedSlots = indices(layout.indexBytes, slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
     this.hooks = hooks;
   }
 
   get residentCount(): number {
-    return this.residentCountValue;
+    return this.banks[0]!.entries.length + this.banks[1]!.entries.length + this.banks[2]!.entries.length;
   }
 
   // No eviction during compilation. A full table implies every bank is full.
@@ -379,17 +376,6 @@ export class ThreeBankCodeCache {
     if (this.freeSlots.length) return this.freeSlots.at(-1)!;
     if (this.nextFreshSlot < this.entriesBySlot.length) return this.nextFreshSlot;
     return this.banks[this.oldestBankIdx]!.entries.at(-1)!.slotId;
-  }
-
-  private lowerBoundAll(headPc: number): number {
-    let lo = 0;
-    let hi = this.residentCountValue;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (this.entriesBySlot[this.allSortedSlots[mid]!]!.headPc < headPc) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
   }
 
   private lowerBoundBank(entries: readonly CachedTraceEntry[], headPc: number): number {
@@ -403,47 +389,38 @@ export class ThreeBankCodeCache {
     return lo;
   }
 
-  private insertSortedAll(slotId: number, headPc: number): void {
-    const pos = this.lowerBoundAll(headPc);
-    this.allSortedSlots.copyWithin(pos + 1, pos, this.residentCountValue);
-    this.allSortedSlots[pos] = slotId;
-    this.residentCountValue += 1;
-  }
-
-  private removeSortedAll(slotId: number, headPc: number): void {
-    let idx = this.lowerBoundAll(headPc);
-    while (idx < this.residentCountValue && this.entriesBySlot[this.allSortedSlots[idx]!]!.headPc === headPc) {
-      if (this.allSortedSlots[idx] === slotId) {
-        this.allSortedSlots.copyWithin(idx, idx + 1, this.residentCountValue);
-        this.residentCountValue -= 1;
-        return;
-      }
-      idx += 1;
-    }
-  }
-
-  getEntryByPc(pc: number): CachedTraceEntry | undefined {
-    let lo = 0;
-    let hi = this.residentCountValue - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const entry = this.entriesBySlot[this.allSortedSlots[mid]!]!;
-      if (entry.headPc === pc) return entry;
-      if (entry.headPc < pc) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    return undefined;
-  }
-
   getEntryBySlot(slotId: number): CachedTraceEntry | undefined {
     if (slotId < 0 || slotId >= this.entriesBySlot.length) return undefined;
     return this.entriesBySlot[slotId];
   }
 
+  getEntryByPc(pc: number): CachedTraceEntry | undefined {
+    const find = (bank: number) => {
+      const entries = this.banks[bank]!.entries;
+      const hit = entries[this.lowerBoundBank(entries, pc)];
+      return hit?.headPc === pc ? hit : undefined;
+    };
+    return find(this.activeBankIdx) ?? find(this.warmBankIdx) ?? find(this.oldestBankIdx);
+  }
+
+  // TEST-JITR-156: preserve the order in which sources compete for a bounded
+  // inbound table. Equal PCs prefer newer entries, as in lowerBoundBank.
   forEachResident(fn: (entry: CachedTraceEntry) => void): void {
-    for (let i = 0; i < this.residentCountValue; i += 1) {
-      const entry = this.entriesBySlot[this.allSortedSlots[i]!];
-      if (entry) fn(entry);
+    const active = this.banks[this.activeBankIdx]!.entries;
+    const warm = this.banks[this.warmBankIdx]!.entries;
+    const oldest = this.banks[this.oldestBankIdx]!.entries;
+    let i = 0, j = 0, k = 0;
+    for (;;) {
+      const a = active[i], w = warm[j], o = oldest[k];
+      const first = a && (!w || a.headPc <= w.headPc) ? a : w;
+      if (o && (!first || o.headPc < first.headPc)) {
+        ++k;
+        fn(o);
+      } else if (first) {
+        if (first === a) ++i;
+        else ++j;
+        fn(first);
+      } else return;
     }
   }
 
@@ -483,7 +460,6 @@ export class ThreeBankCodeCache {
     targetBank.entries.splice(insertPos, 0, entry);
     targetBank.usedBytes += codeBytes;
     this.entriesBySlot[slotId] = entry;
-    this.insertSortedAll(slotId, headPc);
     return entry;
   }
 
@@ -552,9 +528,8 @@ export class ThreeBankCodeCache {
     }
   }
 
-  rotateAndEvictOldest(): CachedTraceEntry[] {
+  rotateAndEvictOldest(): void {
     const oldest = this.banks[this.oldestBankIdx]!;
-    const evicted: CachedTraceEntry[] = [];
     // Clear incoming edges first, including self-links and all intra-bank cycles.
     const table = oldest.inbound;
     for (let i = 0; i < oldest.inboundCount; i++) {
@@ -572,11 +547,9 @@ export class ThreeBankCodeCache {
         this.removeInbound(victim.altChainTargetSlot, victim.slotId | this.altExit);
         this.clearExit(victim, true);
       }
-      this.removeSortedAll(victim.slotId, victim.headPc);
       this.entriesBySlot[victim.slotId] = undefined;
       this.freeSlots.push(victim.slotId);
       this.stats.evictions += 1;
-      evicted.push(victim);
       this.hooks.onEvict?.(victim);
     }
     oldest.entries.length = 0;
@@ -589,13 +562,10 @@ export class ThreeBankCodeCache {
     this.banks[this.warmBankIdx]!.role = "warm";
     this.banks[this.oldestBankIdx]!.role = "oldest";
     this.stats.rotations += 1;
-    return evicted;
   }
 
   hasDanglingChain(): boolean {
-    for (let i = 0; i < this.residentCountValue; i += 1) {
-      const entry = this.entriesBySlot[this.allSortedSlots[i]!];
-      if (!entry) continue;
+    for (const bank of this.banks) for (const entry of bank.entries) {
       if (entry.chainTargetSlot !== null && !this.getEntryBySlot(entry.chainTargetSlot)) return true;
       if (entry.altChainTargetSlot !== null && !this.getEntryBySlot(entry.altChainTargetSlot)) return true;
     }

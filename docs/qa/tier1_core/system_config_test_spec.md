@@ -32,11 +32,11 @@ TS の設定読込みと配置計算は [config.ts](experiments/tssim/src/tier1_
 | TEST-CFG-19 | 浮動小数点モード | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 | 既定値と未知のモードを読み込む | 既定は strict、未知の値は構成エラー | [mac.test.ts](experiments/tssim/tests/mac.test.ts) |
 | TEST-CFG-20 | JIT 設定の選択 | JIT 項目の省略、不正な枠数、16 KiB のキャッシュ | 非 JIT と JIT で同じ設定を検査 | 非 JIT は受理。JIT は欠落、不正値または既知分超過で拒否 | [config_observability_virq.test.ts](experiments/tssim/tests/config_observability_virq.test.ts) |
 | TEST-CFG-21 | 静的予約と物理 RAM の合成 | 既定値と仮の ABI 寸法 | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の既知分と残額を照合 | 寸法不足は未判定、全項目指定で上限ちょうどは適合、1 B 超過は不適合。非 JIT は JIT 寸法に依存しない | [architecture.test.ts](experiments/tssim/tests/architecture.test.ts) |
-| TEST-CFG-22 | Minimal の物理 RAM と構成拒否 | [minimal.json](experiments/tssim/config/minimal.json) と [Minimal.lean](experiments/lean4/Fireball/RamBudget/Minimal.lean) の設計目標 | TS と Native の静的小計を区別し、全体のページ境界、静的上限、物理残額、再配置件数を検査 | 例は 32,343 B。追加 425 B は適合、426 B は超過。追加なしで 86 件は適合、87 件は超過。寸法不足は未判定 | [architecture.test.ts](experiments/tssim/tests/architecture.test.ts) |
+| TEST-CFG-22 | Minimal の物理 RAM と構成拒否 | [minimal.json](experiments/tssim/config/minimal.json) と [Minimal.lean](experiments/lean4/Fireball/RamBudget/Minimal.lean) の設計目標 | TS と Native の静的小計を区別し、全体のページ境界、静的上限、物理残額、再配置件数を検査 | 例は 32,295 B。追加 473 B は適合、474 B は超過。追加なしで 92 件は適合、93 件は超過。寸法不足は未判定 | [architecture.test.ts](experiments/tssim/tests/architecture.test.ts) |
 | TEST-CFG-23 | 3 プロファイルの共通容量 | 各構成の初期値と不正な区画 | 枠数、参照状態、出口キー、ページ条件を照合 | JIT 有効時は総量不一致、4 KiB 端数、枠数の範囲外を拒否。無効時は検査と計上を省く | [profile_budget.test.ts](experiments/tssim/tests/profile_budget.test.ts) |
 | TEST-CFG-24 | RAM・ROM 予算境界 | Minimal と Standard | 既知分、完全集計、上限ちょうど、1 B 超過を比較 | Standard の静的小計は受理。64 KiB の RAM と 128 KiB の ROM を独立判定し、既知分超過は構成拒否 | [profile_budget.test.ts](experiments/tssim/tests/profile_budget.test.ts) |
 | TEST-CFG-25 | PC Max と既存構成 | PC Max、既定、Core Spec | 共通検査と TS 起動を比較 | PC Max の予算は未判定。逆引き 195 B を計上し、JIT と Interpreter の両構成を受理する。既存構成の選択を維持 | [profile_budget.test.ts](experiments/tssim/tests/profile_budget.test.ts) |
-| TEST-CFG-26 | 構成幅の独立性 | 件数 255・256・65,535、面あたり 42・43・85・86 枠 | 参照、索引、キー、件数の幅を比較 | 各境界で該当フィールドだけ拡幅。u16 超過と索引幅不足を拒否 | [profile_budget.test.ts](experiments/tssim/tests/profile_budget.test.ts) |
+| TEST-CFG-26 | 構成幅の独立性 | 件数 255・256・65,535、面あたり 42・43・84・85 枠 | 参照、キー、件数の幅を比較 | 各境界で該当フィールドだけ拡幅。u16 超過を拒否 | [profile_budget.test.ts](experiments/tssim/tests/profile_budget.test.ts) |
 
 ## 3. テスト検証実績と網羅状況
 

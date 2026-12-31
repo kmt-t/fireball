@@ -966,6 +966,27 @@ theorem no_dangling_chain_after_rotate (entries : List TraceEntry) :
 
 namespace BankCapacity
 
+/-- Logical output of the three cursors. Pairs retain the slot identity even
+    for equal PCs. No materialized output list is required at runtime. -/
+abbrev Item := Nat × Nat
+def byPc (x y : Item) := decide (x.1 ≤ y.1)
+def visitOrder (a w o : List Item) := List.merge (List.merge a w byPc) o byPc
+
+theorem visit_order (a w o : List Item) (ha : a.Pairwise (fun x y => byPc x y = true))
+    (hw : w.Pairwise (fun x y => byPc x y = true)) (ho : o.Pairwise (fun x y => byPc x y = true)) :
+    (visitOrder a w o).Pairwise (fun x y => byPc x y = true) ∧
+    (visitOrder a w o).Perm (a ++ w ++ o) ∧
+    (visitOrder a w o).length = a.length + w.length + o.length := by
+  have trans : ∀ x y z, byPc x y → byPc y z → byPc x z := by
+    simp only [byPc, decide_eq_true_eq]
+    exact fun _ _ _ => Nat.le_trans
+  have total : ∀ x y, (byPc x y || byPc y x) = true := by
+    simp [byPc, Nat.le_total]
+  unfold visitOrder
+  refine ⟨List.pairwise_merge trans total _ _ (List.pairwise_merge trans total _ _ ha hw) ho,
+    (List.merge_perm_append byPc).trans (List.Perm.append_right o (List.merge_perm_append byPc)), ?_⟩
+  simp
+
 structure Usage where
   bytes : Nat
   count : Nat

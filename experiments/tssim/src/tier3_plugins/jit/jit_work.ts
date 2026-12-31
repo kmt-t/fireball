@@ -49,15 +49,14 @@ function compileWork(cfg: JitSystemConfig, input: ReturnType<typeof loaderInterv
 function cacheWork(cfg: JitSystemConfig, slots: bigint) {
   const n = BigInt(cfg.jitBankEntryCapacity);
   const h = BigInt(cfg.jitMaxInboundChainsPerBank);
-  // j-th removal shifts at most S-j slots. At most one rotation per insertion.
+  const m = n < h ? n : h;
+  // TEST-JITR-157: at most two exits per victim across two surviving
+  // tables. Each successful swap deletion shortens its own search prefix.
   return {
-    registrations: 1n, victims: n, incoming: h, outgoing: 2n * n,
-    removalProbes: 2n * n * h,
-    removalMoves: n * (2n * slots - n - 1n) / 2n,
-    // One search per removal plus the global and bank insertions.
-    searches: n + 2n,
-    insertionMoves: slots - 1n + n - 1n,
-    neighbors: slots, linkAttempts: 2n * slots,
+    registrations: 1n, victims: n, incoming: h, outgoing: 2n * m,
+    removalProbes: m * (2n * h - m + 1n),
+    searches: 1n, insertionMoves: n - 1n,
+    mergeComparisons: 2n * slots, neighbors: slots, linkAttempts: 2n * slots,
   };
 }
 

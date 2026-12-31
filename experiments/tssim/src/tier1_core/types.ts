@@ -137,9 +137,8 @@ export function jitWidth(max: number): 1 | 2 {
 }
 
 export function jitCacheLayout(slots: number, limit: number) {
-  const indexBytes = jitWidth(slots - 1);
   const keyBytes = jitWidth(2 * slots - 1);
   const countBytes = jitWidth(limit);
-  return { indexBytes, keyBytes, countBytes, altExit: 2 ** (8 * keyBytes - 1),
+  return { keyBytes, countBytes, altExit: 2 ** (8 * keyBytes - 1),
     inboundBankBytes: countBytes + limit * keyBytes };
 }

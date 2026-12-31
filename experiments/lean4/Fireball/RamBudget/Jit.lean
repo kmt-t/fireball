@@ -17,7 +17,6 @@ structure Layout where
 
 structure Costs where
   descriptor : Nat
-  index : Nat
   management : Nat
   workspace : Nat
 
@@ -25,7 +24,7 @@ def slots (l : Layout) := l.banks * l.entries
 def cache (l : Layout) := l.common + l.banks * l.bankBytes
 def known (l : Layout) := cache l + Fireball.Tier3.Inbound.bytes l.banks (slots l) l.inbound
 def resident (l : Layout) (d : Costs) :=
-  known l + slots l * (d.descriptor + d.index) + d.management
+  known l + slots l * d.descriptor + d.management
 
 def peak (core : Nat) (extension : Option (Layout × Costs)) :=
   match extension with
@@ -39,10 +38,10 @@ theorem disabled (core : Nat) : peak core none = core := rfl
 theorem resident_bound (l : Layout) (d : Costs) (bs : List Usage)
     (count : bs.length = l.banks) (ok : ∀ b ∈ bs, valid b l.bankBytes l.entries) :
     l.common + (bs.map Usage.bytes).sum + Fireball.Tier3.Inbound.bytes l.banks (slots l) l.inbound +
-      (bs.map Usage.count).sum * (d.descriptor + d.index) + d.management ≤ resident l d := by
+      (bs.map Usage.count).sum * d.descriptor + d.management ≤ resident l d := by
   obtain ⟨bytes, entries⟩ := totals bs l.bankBytes l.entries ok
   rw [count] at bytes entries
-  have tables := Nat.mul_le_mul_right (d.descriptor + d.index) entries
+  have tables := Nat.mul_le_mul_right d.descriptor entries
   unfold resident known cache slots
   omega
 
@@ -50,7 +49,7 @@ theorem resident_bound (l : Layout) (d : Costs) (bs : List Usage)
 theorem residual (core limit : Nat) (l : Layout) (d : Costs) :
     peak core (some (l, d)) ≤ limit ↔
       core + known l ≤ limit ∧
-      slots l * (d.descriptor + d.index) + d.management + d.workspace ≤
+      slots l * d.descriptor + d.management + d.workspace ≤
         limit - (core + known l) := by
   simp only [peak, resident]
   omega
@@ -71,7 +70,7 @@ theorem reference_sizes : slots reference = 72 ∧ cache reference = 8192 ∧
 /-- The simulator's core subtotal is distinct from the native example. -/
 theorem simulator_budget (extra : Nat) (d : Costs) :
     peak (18512 + extra) (some (reference, d)) ≤ 32768 ↔
-      extra + 72 * (d.descriptor + d.index) + d.management + d.workspace ≤ 5965 := by
+      extra + 72 * d.descriptor + d.management + d.workspace ≤ 5965 := by
   simp only [peak, resident, reference_sizes.1, reference_sizes.2.2]
   omega
 

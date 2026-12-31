@@ -32,40 +32,59 @@ theorem scan_composition {b l plan pre loopPre emit loopEmit v : Nat}
   simp only [scans, Nat.add_mul, Nat.one_mul, Nat.two_mul]
   omega
 
-/-- Deleting one slot leaves one fewer element available to move. -/
-def moves (slots : Nat) : Nat → Nat
+/-- A successful swap deletion examines at most the current count. Between
+    deletions in the same bank there are no insertions during retirement. -/
+inductive Drain : Nat → Nat → Nat → Prop
+  | stop (size : Nat) : Drain size 0 0
+  | erase {size deleted probes cost} (hit : cost ≤ size + 1)
+      (rest : Drain size deleted probes) : Drain (size + 1) (deleted + 1) (cost + probes)
+
+def triangle : Nat → Nat
   | 0 => 0
-  | n + 1 => moves slots n + (slots - (n + 1))
+  | n + 1 => n + 1 + triangle n
 
-theorem moves_closed (s n : Nat) (ok : n ≤ s) :
-    moves s n = n * (2 * s - n - 1) / 2 := by
-  have twice : 2 * moves s n + n * (n + 1) = n * (2 * s) := by
-    induction n with
-    | zero => simp [moves]
-    | succ n ih =>
-      specialize ih (by omega)
-      simp only [moves, Nat.add_mul, Nat.mul_add, Nat.one_mul, Nat.mul_one] at *
+theorem twice_triangle (m : Nat) : 2 * triangle m = m * (m + 1) := by
+  induction m with
+  | zero => rfl
+  | succ m ih =>
+    rw [triangle, Nat.mul_add, ih, Nat.succ_mul m, Nat.mul_succ m (m + 1)]
+    omega
+
+/-- Charge a flat base per deletion and a decreasing excess over that base.
+    This also covers unequal numbers of deletions in the two surviving banks. -/
+theorem drain_bound {size deleted probes : Nat} (path : Drain size deleted probes)
+    (base m : Nat) (cap : size ≤ base + m) :
+    deleted ≤ size ∧ probes ≤ deleted * base + triangle m := by
+  induction path generalizing m with
+  | stop => simp
+  | @erase size deleted probes cost hit rest ih =>
+    rw [Nat.succ_mul]
+    cases m with
+    | zero => specialize ih 0 (by omega); omega
+    | succ m =>
+      specialize ih m (by omega)
+      rw [triangle]
       omega
-  rw [Nat.mul_sub, Nat.mul_sub, Nat.mul_one]
-  rw [Nat.mul_add, Nat.mul_one] at twice
+
+def probeLimit (n h : Nat) :=
+  let m := min n h
+  m * (2 * h - m + 1)
+
+theorem outbound_probes {a b x y p q victims n h : Nat}
+    (left : Drain a x p) (right : Drain b y q)
+    (ha : a ≤ h) (hb : b ≤ h) (v : victims ≤ n) (e : x + y ≤ 2 * victims) :
+    x + y ≤ 2 * min n h ∧ p + q ≤ probeLimit n h := by
+  let m := min n h
+  obtain ⟨xa, lp⟩ := drain_bound left (h - m) m (by omega)
+  obtain ⟨yb, rq⟩ := drain_bound right (h - m) m (by omega)
+  have total : x + y ≤ 2 * m := by omega
+  have flat := Nat.mul_le_mul_right (h - m) total
+  rw [Nat.add_mul, Nat.mul_assoc, Nat.mul_left_comm] at flat
+  have split : 2 * h - m + 1 = 2 * (h - m) + (m + 1) := by omega
+  refine ⟨total, ?_⟩
+  change p + q ≤ m * (2 * h - m + 1)
+  rw [split, Nat.mul_add, ← twice_triangle]
   omega
-
-/-- The j-th deletion can move any suffix of the remaining sorted index. -/
-theorem suffix_moves (s n : Nat) (shift : Nat → Nat)
-    (fits : ∀ j < n, shift j ≤ s - (j + 1)) :
-    ((List.range n).map shift).sum ≤ moves s n := by
-  induction n with
-  | zero => simp [moves]
-  | succ n ih =>
-    rw [List.range_succ, List.map_append, List.sum_append, moves]
-    exact Nat.add_le_add (ih (fun j h => fits j (by omega))) (fits n (by omega))
-
-/-- Each victim removes at most two external edges. The inbound list
-    of the retiring bank has already been drained separately. -/
-theorem outbound_probes (victims exits probes n h : Nat)
-    (v : victims ≤ n) (e : exits ≤ 2 * victims) (p : probes ≤ exits * h) :
-    probes ≤ 2 * n * h :=
-  Nat.le_trans p (Nat.mul_le_mul_right _ (by omega))
 
 /-- Rank counts the current and higher-PC resident heads. A chain
     strictly lowers it. A repeated internal segment consumes a backedge
@@ -153,6 +172,6 @@ theorem priced_decision (path : Path) (actual bound prices : α → Nat)
   exact Nat.lt_of_le_of_lt (Nat.le_trans localBound worst)
     ((compile_target _ _ _ _ _).mpr ⟨room, target⟩)
 
-example : moves 72 24 = 1428 ∧ 2 * 24 * 32 = 1536 ∧ 72 + (64 - 0 - 1) = 135 := by decide
+example : probeLimit 4 8 = 52 ∧ probeLimit 24 32 = 984 ∧ probeLimit 4096 32 = 1056 ∧ 72 + (64 - 0 - 1) = 135 := by decide
 
 end Fireball.PerformanceBudget.Jit

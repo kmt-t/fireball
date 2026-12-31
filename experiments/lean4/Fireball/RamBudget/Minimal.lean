@@ -24,10 +24,10 @@ theorem partition :
     physical + known layout + output = 30751 := by decide
 
 /-- Extra covers any padding or reservation not already inside a component. -/
-theorem residual_iff (descriptor index management records stride aux stack extra : Nat) :
-    peak (physical + extra) (some (layout, ⟨descriptor, index, management,
+theorem residual_iff (descriptor management records stride aux stack extra : Nat) :
+    peak (physical + extra) (some (layout, ⟨descriptor, management,
       Workspace.bytes output records stride aux stack⟩)) ≤ 32768 ↔
-    12 * (descriptor + index) + management + records * stride + aux + stack + extra ≤ 2017 := by
+    12 * descriptor + management + records * stride + aux + stack + extra ≤ 2017 := by
   have base : physical = 26116 := by decide
   have size : known layout = 4123 := by decide
   have count : slots layout = 12 := by decide
@@ -35,17 +35,17 @@ theorem residual_iff (descriptor index management records stride aux stack extra
   omega
 
 def targets (records : Nat) : Costs :=
-  ⟨32, 4, 128, Workspace.bytes output records 8 256 512⟩
+  ⟨32, 128, Workspace.bytes output records 8 256 512⟩
 
 theorem fits_iff (records extra : Nat) :
     peak (physical + extra) (some (layout, targets records)) ≤ 32768 ↔
-    records * 8 + extra ≤ 689 := by
+    records * 8 + extra ≤ 737 := by
   unfold targets
   rw [residual_iff]
   omega
 
 theorem record_limit (records : Nat) :
-    peak physical (some (layout, targets records)) ≤ 32768 ↔ records ≤ 86 := by
+    peak physical (some (layout, targets records)) ≤ 32768 ↔ records ≤ 92 := by
   have h := fits_iff records 0
   simp only [Nat.add_zero] at h
   exact h.trans (by omega)
@@ -57,7 +57,7 @@ theorem admission_iff (a : BumpArena) (cap : a.cap = arena) (needs : List Nat)
     (records extra : Nat) :
     ((∃ b, Metadata.reserve a needs = some b) ∧ core ≤ 21504 ∧
       peak (physical + extra) (some (layout, targets records)) ≤ 32768) ↔
-    a.used + needs.sum ≤ 4096 ∧ records * 8 + extra ≤ 689 := by
+    a.used + needs.sum ≤ 4096 ∧ records * 8 + extra ≤ 737 := by
   rw [Metadata.reserve_iff, cap, fits_iff]
   have staticOk := partition.2.2.1
   simp only [arena, staticOk, true_and]
@@ -71,15 +71,15 @@ theorem example_valid : Workspace.valid exampleForms := by
 
 theorem example_budget :
     1 + Workspace.capacity operations exampleForms = 33 ∧
-    resident layout (targets 33) = 4683 ∧ (targets 33).workspace = 1544 ∧
-    peak physical (some (layout, targets 33)) + 425 = 32768 := by decide
+    resident layout (targets 33) = 4635 ∧ (targets 33).workspace = 1544 ∧
+    peak physical (some (layout, targets 33)) + 473 = 32768 := by decide
 
 /-- Apply the per-stencil bound to any accepted stream, including the
     compile phase while every resident bank is still reserved. -/
 theorem compile_budget (cs xs : List Cost) (fixed body pool extra : Nat)
     (valid : Workspace.valid cs) (member : xs ⊆ cs)
     (ops : (total id xs).ops ≤ operations) (combined : body + pool ≤ output)
-    (catalog : (fixed + Workspace.capacity operations cs) * 8 + extra ≤ 689) :
+    (catalog : (fixed + Workspace.capacity operations cs) * 8 + extra ≤ 737) :
     let d := targets (fixed + Workspace.capacity operations cs)
     physical + extra + resident layout d +
       Workspace.bytes (body + pool) (fixed + (total id xs).reloc) 8 256 512 ≤ 32768 :=

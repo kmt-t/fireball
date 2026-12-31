@@ -144,18 +144,18 @@ test("TEST-CFG-21: RAM budget separates core static bytes from the physical peak
   // Synthetic dimensions exercise the inequality independently of the target ABI.
   const { wasmWorkspace } = await import("../src/tier3_plugins/jit/jit_compiler.ts");
   const { requireJitConfig } = await import("../src/tier1_core/config.ts");
-  const jit = { descriptorBytes: 8, indexBytes: 1, managementBytes: 100,
+  const jit = { descriptorBytes: 8, managementBytes: 100,
     ...wasmWorkspace(requireJitConfig(active), 128, 256) };
   assert.equal(jit.workspaceBytes, 1920);
   assert.throws(() => estimateRam(active, { jit: { ...jit, workspaceBytes: 1535 } }), /combined output/);
   assert.equal(estimateRam(cfg, { jit, coreExtraBytes: 14256 }).status, "within");
   assert.equal(estimateRam(active, { jit }).status, "incomplete");
   assert.equal(estimateRam(active, { coreExtraBytes: 4430 }).status, "over");
-  const exact = estimateRam(active, { jit, coreExtraBytes: 3297 });
-  assert.equal(exact.jit?.residentBytes, 9039);
+  const exact = estimateRam(active, { jit, coreExtraBytes: 3369 });
+  assert.equal(exact.jit?.residentBytes, 8967);
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
-  const over = estimateRam(active, { jit, coreExtraBytes: 3298 });
+  const over = estimateRam(active, { jit, coreExtraBytes: 3370 });
   assert.equal(over.remainingBytes, -1);
   assert.equal(over.status, "over");
   for (const descriptorBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER]) {
@@ -199,17 +199,17 @@ test("TEST-CFG-22: Minimal keeps the 32 KiB gate and separates simulator and tar
   assert.deepEqual(workspace, { relocationCapacity: 33, workspaceBytes: 1544 });
   const target = (records: number, extra = 0) => composeRamBudget(cfg, core, {
     coreExtraBytes: 8192 + extra,
-    jit: { descriptorBytes: 32, indexBytes: 4, managementBytes: 128,
+    jit: { descriptorBytes: 32, managementBytes: 128,
       workspaceBytes: compilerWorkspace(cfg, [], records, 8, 256, 512).workspaceBytes },
   });
   const example = target(workspace.relocationCapacity);
-  assert.equal(example.jit?.residentBytes, 4683);
-  assert.equal(example.accountedBytes, 32343);
-  assert.equal(example.remainingBytes, 425);
-  assert.equal(target(33, 425).status, "within");
-  assert.equal(target(33, 426).status, "over");
-  assert.equal(target(86).remainingBytes, 1);
-  assert.equal(target(87).remainingBytes, -7);
+  assert.equal(example.jit?.residentBytes, 4635);
+  assert.equal(example.accountedBytes, 32295);
+  assert.equal(example.remainingBytes, 473);
+  assert.equal(target(33, 473).status, "within");
+  assert.equal(target(33, 474).status, "over");
+  assert.equal(target(92).remainingBytes, 1);
+  assert.equal(target(93).remainingBytes, -7);
   const off = { ...cfg, features: { ...cfg.features, enableJit: false } };
   assert.equal(composeRamBudget(off, core, { coreExtraBytes: 8192 }).accountedBytes, 26116);
 });

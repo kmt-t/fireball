@@ -83,7 +83,7 @@ def disabledRef (q : Plan) := Inbound.capacity (states q) - 2
 def keyHalf (q : Plan) := Inbound.capacity (2 * slots q.layout) / 2
 def tableSize (q : Plan) := slots q.layout + 1
 
-def fields (q : Plan) := [states q, slots q.layout, 2 * slots q.layout,
+def fields (q : Plan) := [states q, 2 * slots q.layout,
   q.layout.inbound + 1, q.operations + 1, 2 * q.values + 1, q.stack + 1, q.depth + 1]
 
 theorem layouts (p : Profile) : logical (plan p) := by
@@ -92,8 +92,8 @@ theorem layouts (p : Profile) : logical (plan p) := by
 theorem field_widths (p : Profile) :
     (fields (plan p)).map Inbound.width =
       (match p with
-       | .pcMax => [2,2,2,1,2,2,2,2]
-       | _ => [1,1,1,1,1,1,1,1]) ∧
+       | .pcMax => [2,2,1,2,2,2,2]
+       | _ => [1,1,1,1,1,1,1]) ∧
     (fields (plan p)).all (· ≤ 65536) = true := by
   cases p <;> decide
 
@@ -144,12 +144,12 @@ theorem minimal_example :
   decide
 
 /-- Standard simulator projection using the common 72-slot layout. -/
-theorem standard_residual (x d i m u t : Nat) :
+theorem standard_residual (x d m u t : Nat) :
     let l := plan .standard
-    let costs : Costs := ⟨d, i, m, Workspace.bytes l.output 0 0 u t⟩
+    let costs : Costs := ⟨d, m, Workspace.bytes l.output 0 0 u t⟩
     ram .standard 22608 x
       (resident l.layout costs + costs.workspace) true = .within ↔
-      x + 72 * (d + i) + m + u + t ≤ 24909 := by
+      x + 72 * d + m + u + t ≤ 24909 := by
   simp [within_iff, limits, stackBytes, plan, resident, reference_sizes.1,
     reference_sizes.2.2, Workspace.bytes]
   omega

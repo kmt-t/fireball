@@ -456,7 +456,6 @@ export interface RamDimensions {
   readonly coreExtraBytes?: number;
   readonly jit?: {
     readonly descriptorBytes: number;
-    readonly indexBytes: number;
     readonly managementBytes: number;
     readonly workspaceBytes: number;
   };
@@ -475,8 +474,7 @@ function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
   const common = { ...layout, cacheBytes, inboundBytes, knownBytes };
   if (!dims) return { ...common, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
   assert.ok(dims.workspaceBytes >= cfg.jitMaxBodyBytes, "Workspace must cover the combined output");
-  assert.ok(dims.indexBytes >= layout.indexBytes, "Index stride cannot hold a JIT slot");
-  const tables = layout.slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
+  const tables = layout.slots * checkedBytes(dims.descriptorBytes);
   const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
   return { ...common, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
 }

@@ -43,8 +43,8 @@ test("TEST-CFG-24: Standard applies 64 KiB including stacks, with no Minimal sta
   assert.equal(subtotal.accountedBytes, 40627);
   assert.equal(subtotal.remainingBytes, 24909);
   assert.equal(subtotal.status, "incomplete");
-  const jit = { descriptorBytes: 32, indexBytes: 4, managementBytes: 128, workspaceBytes: 2304 };
-  const coreExtraBytes = 8192 + 24909 - 72 * 36 - 128 - 768;
+  const jit = { descriptorBytes: 32, managementBytes: 128, workspaceBytes: 2304 };
+  const coreExtraBytes = 8192 + 24909 - 72 * 32 - 128 - 768;
   const exact = estimateRam(cfg, { coreExtraBytes, jit });
   assert.equal(exact.remainingBytes, 0);
   assert.equal(exact.status, "within");
@@ -91,15 +91,13 @@ test("TEST-CFG-26: each field widens independently at its own boundary", async (
     assert.deepEqual([l.operationBytes, l.depthBytes, l.countBytes], [width, width, width]);
     assert.equal(l.referenceBytes, 1);
   }
-  for (const [entries, index, key, ref] of [[42, 1, 1, 1], [43, 1, 2, 1], [85, 1, 2, 2], [86, 2, 2, 2]]) {
+  for (const [entries, key, ref] of [[42, 1, 1], [43, 2, 1], [84, 2, 1], [85, 2, 2]]) {
     const l = jitLayout({ ...cfg, jitBankEntryCapacity: entries! });
-    assert.deepEqual([l.indexBytes, l.keyBytes, l.referenceBytes], [index, key, ref]);
+    assert.deepEqual([l.keyBytes, l.referenceBytes], [key, ref]);
   }
   const pc = requireJitConfig(loadSystemConfig(PC_MAX_CONFIG_PATH));
   const l = jitLayout(pc);
   assert.deepEqual([l.operandBytes, l.stackBytes, l.depthBytes, l.operationBytes, l.countBytes], [2, 2, 2, 2, 1]);
-  assert.throws(() => estimateRam(pc, { jit: { descriptorBytes: 32, indexBytes: 1, managementBytes: 0,
-    workspaceBytes: 65536 } }), /Index stride/);
   for (const key of ["maxTraceInstructions", "maxNestingDepth", "operandStackWords", "jitHotThreshold",
     "jitMaxInboundChainsPerBank", "jitBankEntryCapacity"]) {
     assert.throws(() => requireJitConfig({ ...cfg, [key]: 65536 }), /u16/);

@@ -17,7 +17,7 @@ Usage:
   ./tools/scripts/format-src.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Source group to format: cpp, python, concepts, formal, all (default: all).
+  -g, --group <name> Source group to format: cpp, python, formal, all (default: all).
   -h, --help          Show this help message.
 EOF
     exit 0
@@ -28,7 +28,6 @@ FILES=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -g|--group)  GROUP="$2"; shift 2 ;;
-        -c|--config) shift 2 ;;
         -h|--help)   usage ;;
         *) FILES+=("$1"); shift ;;
     esac
@@ -46,6 +45,10 @@ if [[ ${#FILES[@]} -gt 0 ]]; then
     done
 else
     GRP=$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')
+    case "$GRP" in
+        cpp|python|formal|all) ;;
+        *) echo "[ERROR] Unknown group: $GROUP" >&2; exit 1 ;;
+    esac
     if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
         for d in inc src; do
             if [[ -d "$d" ]]; then
@@ -54,13 +57,6 @@ else
                 done < <(find "$d" -type f \( -name "*.hxx" -o -name "*.cxx" -o -name "*.c" -o -name "*.h" -o -name "*.cpp" \) | sort)
             fi
         done
-    fi
-    if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" ]]; then
-        if [[ -d "docs" ]]; then
-            while IFS= read -r f; do
-                PY_FILES+=("$f")
-            done < <(find docs -type f -name "*_concept.py" | sort)
-        fi
     fi
     if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
         if [[ -d "experiments/model_checking/models" ]]; then

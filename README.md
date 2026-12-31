@@ -64,8 +64,8 @@ Run `tools/scripts/check-doc.sh` for the eight document gates, the evidence matr
 
 For Cloud LLM Semantic Audit (milestone / release gate — explicit user instruction only):
 ```bash
-./tools/scripts/risk.sh --exhaustive --backend cloud
-./tools/scripts/llm-judge.sh --exhaustive --backend cloud
+./tools/scripts/risk.sh --exhaustive --backend cloud_decision
+./tools/scripts/llm-judge.sh --exhaustive --backend cloud_decision
 ```
 
 ## How to Build

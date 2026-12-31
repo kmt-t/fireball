@@ -48,7 +48,7 @@ check-doc と check-src はそれぞれドキュメント検証とソース検�
 | 変更 | 実行する検証 |
 | :--- | :--- |
 | Markdown の仕様・設計・検証資料 | 対象ファイルを指定した check-doc（Mermaid 構文検査を含む）。 |
-| C++、Python、TypeScript、コンセプト、形式モデル | 対象の check-src / lint を使う。変更ファイルに合う -g を指定し、直接関係するテストも実行する。 |
+| C++、Python、TypeScript、形式モデル | 対象の check-src / lint を使う。変更ファイルに合う -g を指定し、直接関係するテストも実行する。 |
 | 設計書と要求キーワードの編集 | check-doc は現在の文書を再読込して整合性を検査する。build は索引を再構築する。版間の変更は Git の差分で確認する。 |
 | LLM 判定義務 {VERIFY_LLM} の履行 | ユーザーの明示指示を受けて llm-judge を実行する。他のレビュー結果では義務を履行できない。 |
 
@@ -102,7 +102,7 @@ yield 閾値を変えるときは、各設定で所定の後方辺で停止す�
 ## 標準コマンド
 
 以下のコマンドはリポジトリ直下で実行する。`.sh` は Bash（Linux / WSL）、TypeScript CLI は Node.js 24 以上を使う。`[files...]` は対象ファイルの省略可能な指定を表す。
-`check-src` と `lint` のグループは `cpp`、`python`、`concepts`、`formal`、`ts`、`sh`、`all`。TS プロジェクト内のファイル指定では所属プロジェクト全体を型検査する。`format-src` はこのうち `ts` と `sh` を除く。
+`check-src` と `lint` のグループは `cpp`、`python`、`formal`、`ts`、`sh`、`all`。TS プロジェクト内のファイル指定では所属プロジェクト全体を型検査する。`format-src` はこのうち `ts` と `sh` を除く。
 
 **監査記録の保護**　`check-doc.sh --clean` は指定 DB のユーザーテーブルから監査記録も含めて全行を削除する。再現試験では `SPEC_INTEGRATOR_DB_PATH="$(mktemp -d)/trial.db" ./tools/scripts/check-doc.sh --clean` で隔離する。
 

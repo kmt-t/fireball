@@ -18,8 +18,7 @@ Usage:
   ./tools/scripts/check-src.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Source group to verify: cpp, python, concepts, formal, ts, sh, all (default: all).
-  -c, --config <path> Ignored legacy option kept for compatibility.
+  -g, --group <name> Source group to verify: cpp, python, formal, ts, sh, all (default: all).
   -h, --help          Show this help message.
 EOF
     exit 0
@@ -28,13 +27,16 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -g|--group)  GROUP="$2"; shift 2 ;;
-        -c|--config) shift 2 ;;
         -h|--help)   usage ;;
         *) FILES+=("$1"); shift ;;
     esac
 done
 
 GRP="$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')"
+case "$GRP" in
+    cpp|python|formal|ts|sh|all) ;;
+    *) echo "[ERROR] Unknown group: $GROUP" >&2; exit 1 ;;
+esac
 FAILED=0
 
 LINT_ARGS=("-g" "$GRP")

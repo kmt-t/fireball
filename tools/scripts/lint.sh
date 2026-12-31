@@ -17,7 +17,7 @@ Usage:
   ./tools/scripts/lint.sh [OPTIONS] [FILES...]
 
 Options:
-  -g, --group <name> Target group: cpp, python, concepts, formal, ts, sh, all (default: all).
+  -g, --group <name> Target group: cpp, python, formal, ts, sh, all (default: all).
   -h, --help         Show this help message.
 EOF
     exit 0
@@ -32,6 +32,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 GRP="$(echo "$GROUP" | tr '[:upper:]' '[:lower:]')"
+case "$GRP" in
+    cpp|python|formal|ts|sh|all) ;;
+    *) echo "[ERROR] Unknown group: $GROUP" >&2; exit 1 ;;
+esac
 FAILED=0
 
 run_lizard() {
@@ -157,16 +161,13 @@ if [[ "$GRP" == "all" || "$GRP" == "cpp" ]]; then
 fi
 
 # 4. Python lint (ruff)
-if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" || "$GRP" == "formal" ]]; then
+if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
     RUFF_TARGETS=()
     if [[ ${#FILES[@]} -gt 0 ]]; then
         for f in "${FILES[@]}"; do
             [[ "$f" == *.py && -f "$f" ]] && RUFF_TARGETS+=("$f")
         done
     else
-        if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "concepts" ]]; then
-            while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find docs -type f -name "*_concept.py" 2>/dev/null | sort)
-        fi
         if [[ "$GRP" == "all" || "$GRP" == "python" || "$GRP" == "formal" ]]; then
             RUFF_TARGETS+=(experiments/model_checking/check_coos_spec.py)
             while IFS= read -r f; do RUFF_TARGETS+=("$f"); done < <(find experiments/model_checking/models -type f -name "*_model.py" 2>/dev/null | sort)

@@ -610,6 +610,7 @@ function bindHandlers(config: SystemConfig, enableRpn: boolean): readonly Opcode
 }
 
 export class WasmInterpreter {
+  readonly jitUnobserved: number;
   private readonly jitSlots: number;
   readonly config: SystemConfig;
   readonly hostCalls: HostCallBridge;
@@ -641,6 +642,7 @@ export class WasmInterpreter {
   ) {
     this.logger = logger;
     this.config = config;
+    this.jitUnobserved = plugin.jitUnobserved ?? JIT_REF_UNOBSERVED;
     this.jitSlots = plugin.jitSlots ?? 0;
     this.hostCalls = hostCalls;
     this.events = events;
@@ -938,7 +940,7 @@ export class WasmInterpreter {
     if (ctx.moduleCaller) return null;
     for (;;) {
       const ref = block.jitCacheReference;
-      if (ref >= JIT_REF_UNOBSERVED) return null;
+      if (ref >= this.jitUnobserved) return null;
       const act = ref < this.jitSlots
         ? this.plugin.onEnterTrace?.(ctx, ref)
         : this.plugin.onObserveBlock?.(ctx, block);

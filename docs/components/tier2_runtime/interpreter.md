@@ -383,7 +383,7 @@ Interpreter注釈プールのレイアウトは [`interpreter_annotations.md`](d
   - 同一コンテキスト内の復帰では、return ハンドラが呼ぶ Runtime API が呼出し元の記述子をポップする。
   - トップレベル復帰のみ専用の RETURN sentinel PC を生成し、RuntimeEngine が実行完了を判定する。
 - **基本ブロック単位の JIT 昇格**
-  - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の 1 バイト参照を読む。計数中だけ観測入口を呼び、観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
+  - 判定点で [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の構成時に幅を確定した参照を読む。計数中だけ観測入口を呼び、観測不要は解釈実行を続ける。常駐時はスロット番号で直接進入する。
   - Tier 3 が計数し、閾値到達時に同期コンパイルする。trace 内部は観測しない。
   - Interpreter や vSoC は JIT キャッシュを直接参照しない。
 - **LOOP 後方辺による協調 yield（ADR-INTERP-01、02）**:

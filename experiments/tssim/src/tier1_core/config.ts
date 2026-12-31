@@ -4,7 +4,7 @@ import path from "node:path";
 import { IdBitmap } from "./id_bitmap.ts";
 import { OffsetAllocator } from "./offset_allocator.ts";
 import { LoanIds } from "./loan_ids.ts";
-import { jitInboundBytes, jitSlotCapacity, jitSlotCount, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
+import { jitCacheLayout, jitWidth, jitSlotCount, assertPowerOfTwoU32, assertTaskCapacity, FUNCTION_INDEX_NONE, globalLimitFits, typeLimitFits, isFloatMode, localLimitsFit, type FloatMode, type TaskId } from "./types.ts";
 
 /**
  * Configuration loader aligned with docs/components/tier1_core/system_config.md ({META_ConfigurableSystem})
@@ -312,21 +312,24 @@ function activeJitSettings(cfg: SystemConfig): JitSystemConfig {
   return cfg;
 }
 
-/** Logical capacities are independent of the current dispatcher and packed keys. */
-function jitLayout(cfg: JitSystemConfig) {
+export function jitLayout(cfg: JitSystemConfig) {
   const slots = jitSlotCount(cfg.jitNumBuffers, cfg.jitBankEntryCapacity);
   const referenceStates = slots + cfg.jitHotThreshold + 2;
   const exitKeys = 2 * slots;
   assert.ok(Number.isSafeInteger(referenceStates) && Number.isSafeInteger(exitKeys), "JIT capacity overflow");
-  return { slots, referenceStates, exitKeys };
+  const referenceBytes = jitWidth(referenceStates - 1);
+  return { slots, referenceStates, exitKeys, referenceBytes,
+    unobserved: 2 ** (8 * referenceBytes) - 2,
+    operationBytes: jitWidth(cfg.maxTraceInstructions),
+    operandBytes: jitWidth(2 * cfg.maxValueStack),
+    stackBytes: jitWidth(cfg.operandStackWords),
+    depthBytes: jitWidth(cfg.maxNestingDepth),
+    ...jitCacheLayout(slots, cfg.jitMaxInboundChainsPerBank) };
 }
 
 export function requireJitConfig(cfg: SystemConfig): JitSystemConfig {
   const active = activeJitSettings(cfg);
-  const layout = jitLayout(active);
-  jitSlotCapacity(active.jitNumBuffers, active.jitBankEntryCapacity);
-  assert.ok(layout.referenceStates <= 256, "JIT slots + hot threshold + 2 must fit u8 states");
-  jitInboundBytes(active.jitMaxInboundChainsPerBank);
+  jitLayout(active);
   return active;
 }
 
@@ -466,14 +469,13 @@ function checkedBytes(n: number): number {
 
 function jitReservation(cfg: JitSystemConfig, dims: RamDimensions["jit"]) {
   const layout = jitLayout(cfg);
-  // Only charge the compact ABI where its reverse keys and count are representable.
-  const inboundBytes = layout.exitKeys <= 256 && cfg.jitMaxInboundChainsPerBank <= 255
-    ? cfg.jitNumBuffers * jitInboundBytes(cfg.jitMaxInboundChainsPerBank) : undefined;
+  const inboundBytes = cfg.jitNumBuffers * layout.inboundBankBytes;
   const cacheBytes = cfg.jitCacheBytes;
-  const knownBytes = checkedBytes(cacheBytes + (inboundBytes ?? 0));
+  const knownBytes = checkedBytes(cacheBytes + inboundBytes);
   const common = { ...layout, cacheBytes, inboundBytes, knownBytes };
   if (!dims) return { ...common, residentBytes: undefined, workspaceBytes: cfg.jitMaxBodyBytes };
   assert.ok(dims.workspaceBytes >= cfg.jitMaxBodyBytes, "Workspace must cover the combined output");
+  assert.ok(dims.indexBytes >= layout.indexBytes, "Index stride cannot hold a JIT slot");
   const tables = layout.slots * (checkedBytes(dims.descriptorBytes) + checkedBytes(dims.indexBytes));
   const residentBytes = checkedBytes(knownBytes + tables + checkedBytes(dims.managementBytes));
   return { ...common, residentBytes, workspaceBytes: checkedBytes(dims.workspaceBytes) };
@@ -496,7 +498,7 @@ export function composeRamBudget(cfg: SystemConfig, staticBytes: number, dims: R
   const jitBytes = jit ? (jit.residentBytes ?? jit.knownBytes) + jit.workspaceBytes : 0;
   const accountedBytes = coreBytes + jitBytes;
   const complete = dims.coreExtraBytes !== undefined &&
-    (!jit || (jit.residentBytes !== undefined && jit.inboundBytes !== undefined));
+    (!jit || jit.residentBytes !== undefined);
   const { remainingBytes, status } = assessBytes(accountedBytes, limits.ramBytes, complete);
   const staticOver = limits.staticBytes !== null && staticBytes > limits.staticBytes;
   return { limits, staticBytes, staticOver, jit, accountedBytes, remainingBytes, status: staticOver ? "over" : status } as const;

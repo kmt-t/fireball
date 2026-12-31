@@ -76,11 +76,8 @@ import {
   API_SLOT_REM_S,
   API_SLOT_REM_U,
   API_SLOT_UNREACHABLE,
-  EXIT_SLOT,
-  MAX_RESIDENT_SLOTS,
   MAX_SPILL_WORDS,
   RUNTIME_API_SLOTS,
-  TRACE_TABLE_SIZE,
   type CommonCodeRegion,
   type MappedLocalGlobal,
 } from "./jit_cache.ts";
@@ -189,6 +186,7 @@ const COSTS = wasmCosts(WASM32_STENCILS, RUNTIME_API_STENCIL.bytes.length, runti
 export const wasmWorkspace = COSTS.workspace;
 
 interface GlobalLayout {
+  readonly exitSlot: number;
   readonly slotId: number;
   readonly localCount: number;
   readonly localTypes: readonly ValType[];
@@ -203,7 +201,7 @@ interface GlobalLayout {
   readonly hopsIdx: number;
 }
 
-function makeGlobalLayout(slotId: number, localTypes: readonly ValType[], includeInstrumentation: boolean): GlobalLayout {
+function makeGlobalLayout(slotId: number, exitSlot: number, localTypes: readonly ValType[], includeInstrumentation: boolean): GlobalLayout {
   const localCount = localTypes.length;
   const nextSlotIdx = localCount;
   const lastSlotIdx = localCount + 1;
@@ -211,7 +209,7 @@ function makeGlobalLayout(slotId: number, localTypes: readonly ValType[], includ
   const hopsIdx = localCount + 3;
   const apiBase = localCount + 2 + (includeInstrumentation ? 2 : 0);
   return {
-    slotId,
+    slotId, exitSlot,
     localCount,
     localTypes,
     nextSlotIdx,
@@ -384,7 +382,7 @@ export class TraceBuilder {
     const abortTail = new CodeBuilder()
       .i32Const(layout.slotId)
       .globalSet(layout.lastSlotIdx)
-      .i32Const(EXIT_SLOT)
+      .i32Const(layout.exitSlot)
       .op(0x13).raw([0x00, 0x00]) // return_call_indirect EXIT_SLOT
       .end();
     return this.emitBytes(abortTail.bytes);
@@ -1340,6 +1338,7 @@ function emitSpillEpilogue(
 }
 
 function buildTraceImports(
+  tableSize: number,
   mappedLocals: readonly MappedLocalGlobal[],
   usesMemory: boolean,
   usesRuntimeApi: boolean,
@@ -1351,7 +1350,7 @@ function buildTraceImports(
 ): number[][] {
   const imp = (name: string, vt: ValType): number[] => [...encodeString("env"), ...encodeString(name), 0x03, vt, 0x01];
   const entries: number[][] = [
-    [...encodeString("env"), ...encodeString("tbl"), 0x01, 0x70, 0x01, ...encodeU32Leb128(TRACE_TABLE_SIZE), ...encodeU32Leb128(TRACE_TABLE_SIZE)],
+    [...encodeString("env"), ...encodeString("tbl"), 0x01, 0x70, 0x01, ...encodeU32Leb128(tableSize), ...encodeU32Leb128(tableSize)],
   ];
   if (usesRuntimeApi) {
     entries.push([...encodeString("env"), ...encodeString("api"), 0x01, 0x70, 0x01, ...encodeU32Leb128(RUNTIME_API_SLOTS), ...encodeU32Leb128(RUNTIME_API_SLOTS)]);
@@ -1443,7 +1442,7 @@ function emitTraceBinary(
     mappedLocals.length + 2 + (includeInstrumentation ? 2 : 0) + (usesRuntimeApi ? 3 : 0) + (usesWideGlobals ? 2 : 0);
   const spillGlobalBase = lastBranchGlobalIdx + (twoExits ? 2 : 0);
   const spillWordCount = spillTypes.reduce((acc, vt) => acc + valTypeWords(vt), 0);
-  const importEntries = buildTraceImports(mappedLocals, usesMemory, usesRuntimeApi, usesWideGlobals, maxMemoryPages, includeInstrumentation, twoExits, spillWordCount);
+  const importEntries = buildTraceImports(layout.exitSlot + 1, mappedLocals, usesMemory, usesRuntimeApi, usesWideGlobals, maxMemoryPages, includeInstrumentation, twoExits, spillWordCount);
   const importSec = encodeSection(2, [...encodeU32Leb128(importEntries.length), ...importEntries.flat()]);
   const funcSec = encodeSection(3, [1, 0]);
   const exportSec = encodeSection(7, [1, ...encodeString("run"), 0x00, 0]);
@@ -1465,7 +1464,6 @@ export interface CompileTraceOptions {
   readonly withInstrumentation?: boolean;
   readonly maxBodyBytes?: number;
   readonly bankBytes?: number;
-  readonly slotCount?: number;
   readonly enableRpn?: boolean;
 }
 
@@ -1515,9 +1513,9 @@ function codeSectionBytes(fnBytes: number): number {
 function compileResidentModule(binary: TraceBinary, records: number, layout: GlobalLayout,
   twoExits: boolean, options: CompileTraceOptions):
   Result<{ module: WebAssembly.Module; placementBytes: number }, CompileError> {
-  const slots = options.slotCount ?? MAX_RESIDENT_SLOTS;
+  const slots = layout.exitSlot;
   const slot = layout.slotId;
-  assert.ok(0 <= slot && slot < slots && slots <= MAX_RESIDENT_SLOTS);
+  assert.ok(0 <= slot && slot < slots);
   const exits = twoExits ? 2 : 1;
   const fixed = binary.functionBytes - slotBytes(slot, records, exits);
   const maxFn = fixed + slotBytes(slots - 1, records, exits);
@@ -1559,7 +1557,7 @@ function buildTraceArtifact(
   const scan = (layout: GlobalLayout, inst: boolean, spill?: ValType[]): Result<TraceScanResult, CompileError> =>
     scanTraceFromAnnotations(mod.slots, codeBytes, body, meta.startRelHint, meta.startPc, meta.endPc,
       globalTypes, budget, output, layout, inst, enableRpn, spill);
-  const plainLayout = makeGlobalLayout(slotId, localTypes, false);
+  const plainLayout = makeGlobalLayout(slotId, commonCode.exitSlot, localTypes, false);
   const plainRes = emitWasmBody(meta, plainLayout, scan);
   if (!plainRes.ok) return plainRes;
   const { spillTypes } = plainRes.value;
@@ -1575,7 +1573,7 @@ function buildTraceArtifact(
   let instrumentedModule: WebAssembly.Module | null = null;
   let instrumentedBytes: number | null = null;
   if (options.withInstrumentation) {
-    const instLayout = makeGlobalLayout(slotId, localTypes, true);
+    const instLayout = makeGlobalLayout(slotId, commonCode.exitSlot, localTypes, true);
     const instRes = scan(instLayout, true);
     if (instRes.ok) {
       const instBin = emitTraceBinary(

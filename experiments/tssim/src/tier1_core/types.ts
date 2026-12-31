@@ -123,9 +123,6 @@ export function fnv1a32(text: string): number {
   return hash >>> 0;
 }
 
-// The TS dispatcher reserves one extra table entry for the exit stub.
-export const JIT_DISPATCH_SLOTS = 3 * 24;
-
 export function jitSlotCount(banks: number, entries: number): number {
   assert.equal(banks, 3, "JIT requires Active, Warm and Oldest");
   const slots = banks * entries;
@@ -133,14 +130,16 @@ export function jitSlotCount(banks: number, entries: number): number {
   return slots;
 }
 
-export function jitSlotCapacity(banks: number, entries: number): number {
-  const slots = jitSlotCount(banks, entries);
-  assert.ok(slots <= JIT_DISPATCH_SLOTS,
-    "JIT bank entries must fit the dispatcher");
-  return slots;
+/** Maximum inclusive value. No implicit truncation into a typed array. */
+export function jitWidth(max: number): 1 | 2 {
+  assert.ok(Number.isInteger(max) && max >= 0 && max <= 0xffff, "JIT field exceeds u16");
+  return max <= 0xff ? 1 : 2;
 }
 
-export function jitInboundBytes(limit: number): number {
-  assert.ok(Number.isInteger(limit) && limit >= 0 && limit <= 255, "JIT inbound count must fit u8");
-  return 1 + limit;
+export function jitCacheLayout(slots: number, limit: number) {
+  const indexBytes = jitWidth(slots - 1);
+  const keyBytes = jitWidth(2 * slots - 1);
+  const countBytes = jitWidth(limit);
+  return { indexBytes, keyBytes, countBytes, altExit: 2 ** (8 * keyBytes - 1),
+    inboundBankBytes: countBytes + limit * keyBytes };
 }

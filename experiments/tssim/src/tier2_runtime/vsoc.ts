@@ -458,6 +458,7 @@ export class VsocRuntime {
       maxDataSegments: this.config.maxDataSegments,
       maxLocals: this.config.maxLocals,
       maxFunctionArguments: this.config.maxFunctionArguments,
+      jitUnobserved: this.interpreter.jitUnobserved,
       maxNestingDepth: this.config.maxNestingDepth,
       maxLinearMemoryPages: this.config.maxLinearMemoryPages,
       maxValueStack: this.config.maxValueStack,

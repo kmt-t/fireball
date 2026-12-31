@@ -72,9 +72,9 @@ vMMIO の PTE、TLB、フック表、共有ページの予約管理領域はラ�
 非 JIT コアの静的予約を A、そこに含まれない物理 RAM を X とする。X は §4 のスタック、整列余白、その他の専有領域などの未計上分を含む。最小構成では A ≤ 21,504 B を独立に確認する。単一ランタイムの物理 RAM 上界 P は選択した構成から導く。
 
 - 非 JIT では `P = A + X`。JIT の寸法は不要。
-- JIT 有効時は `P = A + X + C + B × (1 + K) + S × (D + I) + M + W`。
-- [system_config.md](docs/components/tier1_core/system_config.md) の面数 B、面あたりの記述枠数 E、被チェイン上限 K から `S = B × E` を得る。C は共通コードと B 面の合計。配置済みのヘッダ・本体・定数は C に含む。被チェイン表は面ごとに件数 1 B と送信元 K B を予約する。
-- D と I は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子と全バンク索引の各 1 枠のバイト数。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。
+- JIT 有効時は `P = A + X + C + B × (w(K + 1) + K × w(2S)) + S × (D + I) + M + W`。
+- [system_config.md](docs/components/tier1_core/system_config.md) の面数 B、面あたりの記述枠数 E、被チェイン上限 K から `S = B × E` を得る。C は共通コードと B 面の合計。配置済みのヘッダ・本体・定数は C に含む。被チェイン表の件数と出口キーの幅は同書 §3.1 の状態数から独立に導出する。
+- D と I は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の記述子と全バンク索引の各 1 枠のバイト数。I は少なくとも w(S) B 必要である。M はその他の常駐管理領域と未計上の整列余白。既存の基本ブロック内の昇格状態を重ねて加えない。
 - W は同時に必要なコンパイル作業領域と追加スタックの上界。独立に予約する領域は合計し、同じ記憶域を再利用できるときだけ各段階の同時生存量の最大を採る。
 
 [config.ts](experiments/tssim/src/tier1_core/config.ts) の `estimateRam` は既知分が上限を超えれば超過、上限内で寸法が未確定なら未判定とする。TS 既定の A は 18,512 B。JIT を結線すると C は 8,192 B、被チェイン表は 99 B、S は 72。作業領域を除く小計は 26,803 B であり、32 KiB に収まる条件は `X + 72 × (D + I) + M + W ≤ 5,965 B` となる。
@@ -117,9 +117,9 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `estimateRam`
 
 - 既知分だけで適用上限を超えた時点で超過とする。全項目確定かつ上限内なら適合。上限未指定または未確定の項目があれば未判定とし、上限未指定時は残額も未定とする。RAM と ROM は個別に評価する。
 - Standard の TS 静的小計は 22,608 B。スタック 8,192 B、キャッシュと逆引き 8,291 B、共用出力 1,536 B を加えた既知分は 40,627 B。§5.1 と同じ記号で、残額条件は `X' + 72 × (D + I) + M + U + T ≤ 24,909 B` となる。ここで X' はスタック仮予約を超えるコア追加分である。
-- PC Max は現行の逆引き表現に収まらない。表現が未確定の領域は既知分から除外し、未計上として扱う。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
+- PC Max の逆引き表は 3 × (1 + 32 × 2) = 195 B。全バンク索引は 12,288 × 2 = 24,576 B 以上。ホストの RAM・ROM 予算と実装寸法が確定するまで適合は未判定とする。
 
-[Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean) の `layouts` は 3 構成の区画とページ条件、`dispatcher` は現行 TS の枠数と参照表現の境界を扱う。`within_iff`、`known_over`、`host_unrated` は予算判定の条件を示す。`minimal_example` は §5.1 の例を共通判定に接続し、`standard_residual` は Standard の残額条件を導く。
+[Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean) の `layouts` は 3 構成の区画とページ条件、`field_widths` と `dispatcher` は表現幅と選択条件、`key_roundtrip` は両出口の可逆性、`pc_reservation` は PC Max の逆引き予算と最大枠の即値長を扱う。`within_iff`、`known_over`、`host_unrated` は予算判定の条件を示す。`minimal_example` は §5.1 の例を共通判定に接続し、`standard_residual` は Standard の残額条件を導く。
 
 ## 6. ROM容量とWASM入力
 

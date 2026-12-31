@@ -35,8 +35,8 @@
 | TEST-JITR-10 | 閾値での直接実行 | 適格なループ | idle を経ず T 回進入する | T 回目に常駐し、その進入で trace を実行する | `jit_runtime.md` §4.1 |
 | TEST-JITR-12 | 接続順序 | 接続可能な A → B | A、B の昇格順を入れ替えて試す | 両者が常駐し接続条件を満たせば A → B を接続する | `jit_runtime.md` §4.1 |
 | TEST-JITR-13 | 昇格の局所性 | T 回目の入口と計数途中の別入口 | 前者へ進入 | 当該入口だけをコンパイルし、後者の計数は変わらない | `jit_runtime.md` §4.1 |
-| TEST-JITR-14 | 失敗時の除外 | コンパイルに失敗する入口 | 再進入する | 失敗した入口だけが 0xFE になり再観測も再試行もない | `jit_runtime.md` §4.1 |
-| TEST-JITR-15 | 退役と切断 | 常駐ブロック | 退役、再昇格、JIT 切断を順に実行 | 退役で計数初期値、切断で全参照が 0xFE に戻る | `jit_runtime.md` §4.1 |
+| TEST-JITR-14 | 失敗時の除外 | コンパイルに失敗する入口 | 再進入する | 失敗した入口だけが 観測不要値 になり再観測も再試行もない | `jit_runtime.md` §4.1 |
+| TEST-JITR-15 | 退役と切断 | 常駐ブロック | 退役、再昇格、JIT 切断を順に実行 | 退役で計数初期値、切断で全参照が 観測不要値 に戻る | `jit_runtime.md` §4.1 |
 
 ### BasicBlock先行検索・3面キャッシュ 直交表マトリクス
 <!-- traceability: {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
@@ -66,7 +66,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-27 | 既存記述枠の再利用と満杯時のローテーション | 短いトレースでコード領域より先に記述枠を満杯にする | 既存PCを置換した後、新規PCを挿入する | 既存PCの置換はコード位置と使用バイト数を維持する。新規PCの挿入はローテーションし、既存PCをWarmに保持する。Warm・Oldestへの重複挿入は状態を変更せず拒否する | `jit_runtime.md`「JITエントリ表と全バンク索引」 |
 | TEST-JITR-28 | QA snapshot領域の容量と再利用 | QA専用ハーネスへ小さいモジュールを登録し、ホットスポット検出の有効・無効構成を用意する | QA snapshot生成、trace追加、候補除外、flushを順に行う | QA snapshotのtrace表容量は常駐枠上限と基本ブロック数の小さい方となる。候補マスクの観測は既存ストレージを借用する。更新でQA snapshot領域を追加確保しない。製品のdispatchへsnapshotを渡す要求とはしない | QA専用fixtureの検査 |
 | TEST-JITR-29 | 制御命令だけの区間の観測抑止 | 後続に適格ブロックがある | 構造だけの end と命令途中からの再開を調べる | 適格な先頭だけを観測する | `jit_runtime.md` §4.1 |
-| TEST-JITR-26 | BasicBlock内JITキャッシュ参照の直接ヒット | 常駐traceを指す有効な`jit_cache_reference`を持つBasicBlock | 常駐中に同じブロック入口を繰り返しdispatchする | JIT索引の二分探索を行わず、8bit参照から該当traceを返す。参照先traceの`head_pc`がBasicBlockのPCと一致し、正しい本体を実行する | `jit_runtime.md`「JITエントリ表と全バンク索引」、`{JIT_MultiBuffer_Cache}` |
+| TEST-JITR-26 | BasicBlock内JITキャッシュ参照の直接ヒット | 常駐traceを指す有効な`jit_cache_reference`を持つBasicBlock | 常駐中に同じブロック入口を繰り返しdispatchする | JIT索引の二分探索を行わず、構成幅の参照から該当traceを返す。参照先traceの`head_pc`がBasicBlockのPCと一致し、正しい本体を実行する | `jit_runtime.md`「JITエントリ表と全バンク索引」、`{JIT_MultiBuffer_Cache}` |
 | TEST-JITR-84 | 面切替時の参照 | 3 面に常駐 trace がある | ローテーションと切断を実行 | 残存する参照は維持し、退役分だけ再計数する。切断後は全参照が観測不要 | `jit_runtime.md` §4.1 |
 | TEST-JITR-87 | successor block indexによるchain lookup | Loader metadataを持つsourceとresident successor traceがある | sourceの`next_block_index`と後続ブロックの`head_pc`でsuccessorを受け入れ、PC照合とchain targetを確認する | chain linkと候補受入れはBasicBlock indexから参照を引き、indexとPCを両方照合する。製品経路は`find_cached_trace_by_pc`を呼ばない。| `jit_runtime.md`「BasicBlock indexによるJIT検索手順」 |
 | TEST-JITR-88 | trace headerからLoader blockを直接参照する | moduleのLoader blockからtraceをコンパイルしてcacheへ挿入する | trace headerのblock indexとLoader配列の位置を比較し、JIT実行後の結果も検証する | headerのblock indexはLoader配列内の対象block indexと一致し、JIT実行結果もInterpreter実行結果と一致する | `jit_runtime.md`「trace headerとLoader block metadata」 |
@@ -132,7 +132,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-72 | 閾値到達時に元WASMコードをコンパイルする | 2つ以上の適格blockが`HOT`になり、元のWASMコードがLoader領域にある | 各入口で同期コンパイルする。ホスト側 opcodeの再構築経路を禁止する | C++ compilerは元のWASMコードを直接読み、trace本体を生成する。成功したtraceだけがcacheへ入る | `jit_runtime.md`「同期コンパイル」 |
 | TEST-JITR-73 | 対象外終端（関数脱出/`result_words != 0`の`br_if`等）のInterpreter CPS処理 | 2出口チェイン対象外の`br_if`とresident source traceを用意する | Interpreter の入口から実行し、結果、source traceのchain target、CPS handler回数とtrace exitを確認する | 対象外の分岐opcodeをRuntime APIで実行せず、traceを完了してからInterpreter CPS handlerで一度だけ処理する。source traceを未接続のまま保持し、結果をInterpreterと一致させる | `jit_runtime.md`「トレース実行時の境界整合と復帰」 |
 | TEST-JITR-74 | 終端の `call_indirect` から CPS ハンドラへの継続 | 一致する型、不一致の型、table範囲外を含むtyped table fixture | Interpreter単独とJIT有効を比較し、結果、trap、memory、副作用、stack、復帰`ip`、trace metadataを確認する | トレースは `call_indirect` の直前で戻り、JIT ハンドラが Tier 2 の間接呼出しハンドラへ末尾継続する。traceに関数の絶対アドレスを埋め込まない。関数選択とtrapの意味論はInterpreter仕様に従う | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)、TEST-INTP-78 |
-| TEST-JITR-75 | 無効な静的frame depthのtraceはInterpreterの契約違反として停止する | 常駐前traceのnative frame depth metadataが範囲外 | 別プロセスで、metadata providerが`0xFFFF`を返すtraceをcacheへ挿入し、関数を実行する | headerのframe depthは`0xFF`へ制限される。Interpreterはheaderのframe depthと対象blockのframe depthの不一致を契約違反として`header->frame_depth == source_block.frame_depth`で停止する（SIGABRT）。終了の状態が SIGABRT であり、標準エラーに `header->frame_depth == source_block.frame_depth` が出ることを確認する | `jit_abi.md`、`jit_runtime.md`「データ構造」 |
+| TEST-JITR-75 | 無効な静的frame depthのtraceはInterpreterの契約違反として停止する | 常駐前traceのnative frame depth metadataが範囲外 | 別プロセスで、最大入れ子深さ 32 の構成で metadata provider が `0xFFFF`を返すtraceをcacheへ挿入し、関数を実行する | 構成上限を超えた深さは格納前に契約違反で停止する。上限への丸めや切り詰めを行わない | `jit_abi.md`、`jit_runtime.md`「データ構造」 |
 | TEST-JITR-90 | recursive call traceのterminal handler接続 | 再帰関数のcall traceを常駐させる | Interpreter単独とJIT有効の結果、active frame数、stack offset、復帰`ip`、chain状態を比較する | トレースから戻った JIT ハンドラが呼出しハンドラへ末尾継続する。結果と観測状態はInterpreter単独実行と一致する。呼出し意味論は[`interpreter.md`](docs/components/tier2_runtime/interpreter.md)に従う | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITR-91 | terminal direct call traceとtrap結果の一致 | direct call先が`unreachable`を実行し、呼出し元の後続処理にmemory書込みがある | Interpreter単独とJIT有効を比較し、trap、memory、frame、stack、trace chain状態を確認する | トレースから戻った JIT ハンドラが呼出しハンドラへ末尾継続する。JIT有効時のtrapと観測状態はInterpreter単独実行と一致する。trap伝播はInterpreter仕様に従う | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
 | TEST-JITR-92 | vMMIO後のterminal callでstack prefixを保持し呼出し元の後続処理を一度実行 | 関数index 0に未使用import、index 1に呼出し先を置く。呼出し元はvMMIO load前にstore addressをstackへ積み、vMMIO load後に注釈付き算術命令を実行してからcallする。call後のsuffixは結果をstoreし、mutable global counterを増やしてからmemoryをloadする | terminal call traceを常駐させ、Interpreter単独とJIT有効の結果、全linear memory、global counter、完了時のIP・frame/local stack・operand stack depthを比較する。terminal call後にsource traceのchainがないこととJIT trace実行を確認する | 両実行の結果、memory、global counter、完了時状態が一致する。結果は43、global counterは1、memory[0]は43であり、call直前のstore addressを保持してstoreする。global counterが1なので呼出し元の後続処理は一度だけ実行された。完了時にframe、local stack、operand stackは残らずIPも一致する。JIT ハンドラが呼出しハンドラへ末尾継続し、annotation cursorはJIT ABIに従う | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、[`interpreter.md`](docs/components/tier2_runtime/interpreter.md) |
@@ -157,8 +157,8 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 | TEST-JITR-119 | 非候補の継続 | 全入口が観測不要 | 関数を実行 | 観測せず解釈実行を続ける | `jit_runtime.md` §4.1 |
 | TEST-JITR-120 | 候補の観測 | 全入口が適格、閾値未満 | 関数を実行 | 各先頭で 1 回ずつ観測する | `jit_runtime.md` §4.1 |
 | TEST-JITR-121 | 常駐 trace のある block への移りは trace に入る | 関数を5回呼び、閾値到達時に trace を設置する | 次の呼出しで trace 実行数を読む | trace 実行数が増え、記録に trace の参照（NO_TRACE 以外）がある | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
-| TEST-JITR-122 | 失敗時の状態 | 隣接する候補の一方が失敗 | 両方の参照を読む | 失敗分だけ 0xFE に変わる | `jit_runtime.md` §4.1 |
-| TEST-JITR-123 | 他の入口の失敗と切断 | 常駐 trace の隣で失敗 | 参照確認後に切断 | 常駐番号は切断まで有効で、切断後は 0xFE | `jit_runtime.md` §4.1 |
+| TEST-JITR-122 | 失敗時の状態 | 隣接する候補の一方が失敗 | 両方の参照を読む | 失敗分だけ 観測不要値 に変わる | `jit_runtime.md` §4.1 |
+| TEST-JITR-123 | 他の入口の失敗と切断 | 常駐 trace の隣で失敗 | 参照確認後に切断 | 常駐番号は切断まで有効で、切断後は 観測不要値 | `jit_runtime.md` §4.1 |
 | TEST-JITR-125 | JIT を使わない dispatch は、trace の参照を持つ module を流れの中で完了する | JIT 付きで5回呼んで trace を設置し、JIT なしの dispatch で同じ module を呼ぶ | 結果と trace 実行数を読む | 結果は Interpreter の値と一致し、trace は実行されない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 | TEST-JITR-126 | JIT を閉じると、全 block の記録は Loader の既定値（UNOBSERVED）に戻る | JIT を付けて関数を実行し、trace を設置した後に閉じる | 閉じた後の全 block の記録を読み、名前のある定数（Loader の既定値）と比べる | 全記録が既定値に戻る。JIT を外した module は既定値の印で流れを抜けない | [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) |
 
@@ -169,7 +169,7 @@ JITトレース検索時の内部状態と期待される挙動を検証する�
 
 | 形式検証ID | 検証項目 | 定理 | 期待結果 |
 | :--- | :--- | :--- | :--- |
-| FORMAL-JITR-01 | 参照の表現条件、昇格回数、状態の独立性 | `BlockRef.representable`、`fits_byte`、`distinct`、`dispatch`、`before_threshold`、`at_threshold`、`pending_once`、`failure_stays_disabled`、`resident_stable`、`independent` | `sorry` なしで証明成立 |
+| FORMAL-JITR-01 | 参照の表現条件、昇格回数、状態の独立性 | `BlockRef.representable`、`fits_field`、`distinct`、`dispatch`、`before_threshold`、`at_threshold`、`failure_stays_disabled`、`resident_stable`、`independent` | `sorry` なしで証明成立 |
 | FORMAL-JITR-02 | Oldest 新規リンク禁止とローテーション後のリンク健全性 | `new_chains_never_target_oldest`, `no_dangling_chain_after_rotate` | `sorry` なしで証明成立 |
 | FORMAL-JITR-03 | `DescriptorPool` 挿入の境界保証と満杯拒否 | `descriptor_insert_slot_in_bounds`, `descriptor_insert_full_rejects` | `sorry` なしで証明成立 |
 | FORMAL-JITR-04 | bit フラグ W^X 状態遷移の不変条件 | `wxInvariant_preserved_by_op`, `canPatch_excludes_canExecute` | `sorry` なしで証明成立（ARMv8-M 物理 MPU/PTE は TBD） |
@@ -219,14 +219,16 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 | TEST-JITR-151 | 進入 1 回の処理量 | ループ全体と先頭候補、既定と最小枠、共有計数の両端 | [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) §6.1 の件数と仮単価で 4 経路を比較 | 既定で退役時の索引移動 1,428 件、外向き探索比較 1,536 件、計数 0 と 63 で 135 と 72 区間。範囲外の計数と負単価を拒否 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-152 | Minimal のロードと JIT 実行 | 空関数 65 個と加算ループ、RPN 有無 | 6 KiB で受理する入力を 4 KiB で拒否し、アリーナ復元後に加算ループを実行 | 共通コードと生成物が各領域に収まり、コンパイル 1 回、JIT ヒットあり、sum(10) = 55 | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-153 | Standard の JIT 起動 | [standard.json](experiments/tssim/config/standard.json) | 共通コード容量と加算ループの昇格を確認 | sum(10) = 55、コンパイル 1 回、JIT ヒットあり | [jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
+| TEST-JITR-154 | PC Max の最大枠と件数 | 加算ループ、API 呼出し、1,024 操作、深さ 256 | 12,289 枠のテーブルで昇格と切断を確認し、最終枠から API 中断出口を実行 | 最大枠の配置量ちょうどで受理、1 B 不足で拒否。4 バイトの識別子を復元し枠 12,287 から終了。深さ 256 を保持し、1,024 操作は上限 1,023 で拒否 | `TraceResources.packed_slot`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
+| TEST-JITR-155 | 逆引きと索引の拡幅 | 12,288 枠、被チェイン上限 256 | 最終枠を PC から引き、両出口を登録して接続先を退役 | 257 件目は拒否。退役で 256 件を解除し最終枠の両出口も未接続に戻る | `Inbound.roundtrip`、[jit_wasm32.test.ts](experiments/tssim/tests/jit_wasm32.test.ts) |
 | TEST-JITR-140 | 各面の独立した容量制約 | 2048 B、24 枠 | 空面に 2049 B を試し、64 B を 25 件、1984 B、1 B の順に挿入 | 超過は無変更。25 件目で切替、ちょうど満杯までは同一面、次の 1 B で再切替 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.place_valid` |
-| TEST-JITR-141 | 全枠使用時の番号予告 | 3 面、各 1・2・24 枠 | PC 降順で繰り返し登録し、満杯で予告後に超過入力を挟む | 退役は成功時のみ。予告番号と登録番号が一致し、全体件数は各面の上限の 3 倍以内。各 25 枠は構成拒否 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.totals` |
+| TEST-JITR-141 | 全枠使用時の番号予告 | 3 面、各 1・2・24 枠 | PC 降順で繰り返し登録し、満杯で予告後に超過入力を挟む | 退役は成功時のみ。予告番号と登録番号が一致し、全体件数は各面の上限の 3 倍以内。各 10,923 枠は逆引きキー超過で拒否 | `{JIT_MultiBuffer_Cache}`、`BankCapacity.totals` |
 | TEST-JITR-142 | 両出口の共通上限 | 1 面 1 枠の逆引き表 | 同じ接続の再登録、同一面と満杯の別面への変更、自己参照の退役 | 同一面は枠を再利用し、別面の満杯時は旧接続を維持。自己参照は一度だけ解除 | `Inbound.register_valid`、`Inbound.full_rejects` |
 | TEST-JITR-143 | 接続元の先行退役 | 面内循環と他面向け両出口 | 退役後のスロット再利用と次の面の退役を実行 | 末尾交換後も生存する出口を保持し、対象の出口だけを各 1 回解除 | `Inbound.swap_delete`、`Inbound.retire_consistent` |
-| TEST-JITR-144 | 出口符号化と上限 | 72 枠、1 面 32 出口 | スロット 71 までの両出口を登録、33 件目を試し、別面へ 1 件移動 | 33 件目は拒否、移動後に空きを再利用。退役で 32 出口だけを解除し、上限 256 の構成は拒否 | `Inbound.roundtrip`、`Inbound.retire_exact` |
-| TEST-JITR-145 | 1 バイトの構成限界 | S = 72 と 3 | T = 182 と 251 で各回の参照を確認 | 初期値 253 から T 回目に常駐する。各上限 + 1 と 0 および小数は拒否 | `BlockRef.representable` |
+| TEST-JITR-144 | 出口符号化と上限 | 72 枠、1 面 32 出口 | スロット 71 までの両出口を登録、33 件目を試し、別面へ 1 件移動 | 33 件目は拒否、移動後に空きを再利用。退役で 32 出口だけを解除し、上限 65,536 の構成は拒否 | `Inbound.roundtrip`、`Inbound.retire_exact` |
+| TEST-JITR-145 | 1 バイトの構成限界 | S = 72 と 3 | T = 182 と 251 で各回の参照を確認 | 初期値 253 から T 回目に常駐する。各上限 + 1 では初期値 254 から計数を継続。0 と小数は拒否 | `BlockRef.representable` |
 | TEST-JITR-146 | 隣接入口と回転 | PC 5 の nop 2 個と PC 7 のループ | 1 回実行後に 3 回転し再実行 | PC 5 は非候補、PC 7 だけが 2 回目で昇格。退役後は初期値 | TEST-JITR-06 |
-| TEST-JITR-147 | 同期昇格と失敗 | 2 ループ、T = 1 | 順に実行して再進入し、生成上限を変えて再試験 | 空のキャッシュでは成功時に実行順で枠 0、1 を使用。失敗時は各 0xFE で再試行なし | TEST-JITR-14 |
+| TEST-JITR-147 | 同期昇格と失敗 | 2 ループ、T = 1 | 順に実行して再進入し、生成上限を変えて再試験 | 空のキャッシュでは成功時に実行順で枠 0、1 を使用。失敗時は各 観測不要値 で再試行なし | TEST-JITR-14 |
 | TEST-JITR-78 | QAの退役記録と新traceの計数寿命 | 実行済みと未実行のtrace、および収集先がある | QAハーネスでlookup、rotate、置換、flush前後の常駐状態を比較する | lookupでは記録せず値を保持する。脱落したtraceのPCと操作前に保存した回数を一度通知する。未実行の0も通知する。同じPCの新traceは0から始まる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md) |
 | TEST-JITR-79 | 無効な静的metadataで実行されないtraceの除外 | 常駐traceの`frame_depth` metadataが無効値である | Runtimeから関数を実行する | Interpreterで正しい結果を得て、metadata検査によりtrace実行を辞退し、traceの回数は0のままとなる | [`jit_runtime_bench_spec.md`](docs/components/tier3_plugins/benchmarks/jit_runtime_bench_spec.md), `jit_abi.md` |
 
@@ -244,7 +246,7 @@ QA計数の定義（根の入口の分類と trace 終端の計数）: trace 終
 
 ## 4. 未検証・スコープ外
 
-`br_table`、関数境界、対象外分岐などの一般制御経路は各Interpreter復帰契約に従う。後方・自己chainの循環集計、しきい値yieldと退役時unlinkはTEST-JITR-63, TEST-JITR-67で検証する。TEST-JITR-44, TEST-JITR-73などのInterpreter復帰試験は、未実行命令をhandlerへ渡す経路の証拠に限定する。
+`br_table`、関数境界、対象外分岐などの一般制御経路は各Interpreter復帰契約に従う。後方辺の計数、しきい値yieldと退役時unlinkはTEST-JITR-63, TEST-JITR-67で検証する。TEST-JITR-44, TEST-JITR-73などのInterpreter復帰試験は、未実行命令をhandlerへ渡す経路の証拠に限定する。
 
 - TEST-JITR-44は対象traceの実行と最終結果を確認する。独立した終了blockの試験ではNative trace実行1回とC++ return handler呼出し1回を診断値で確認する。最初のRuntime境界で論理PCの`-1`、Native contextの`0xffffffff`、共有stackの戻り値60、未完了のcall frameを直接観測する。次のRuntime境界でframe除去と関数完了を確認し、traceとhandlerの件数が増えないことを検査する。
 

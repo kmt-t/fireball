@@ -1,7 +1,7 @@
 // Offline bounds for a validated module. No counters on the dispatch path.
 import assert from "node:assert/strict";
 import { requireJitConfig, type JitSystemConfig, type SystemConfig } from "../../tier1_core/config.ts";
-import { jitSlotCapacity } from "../../tier1_core/types.ts";
+import { jitSlotCount } from "../../tier1_core/types.ts";
 import type { BasicBlock, WasmModuleView } from "../../tier2_runtime/wasm/module.ts";
 import { MAX_SPILL_WORDS } from "./jit_cache.ts";
 import { MAX_API_RECORDS_PER_TRACE } from "./trace_resources.ts";
@@ -78,7 +78,7 @@ function runWork(cfg: JitSystemConfig, slots: bigint, count: number, locals: big
 export function jitWork(cfg: SystemConfig, mod: WasmModuleView, block: BasicBlock,
   measured = false, count = 0) {
   const active = requireJitConfig(cfg);
-  const slots = BigInt(jitSlotCapacity(active.jitNumBuffers, active.jitBankEntryCapacity));
+  const slots = BigInt(jitSlotCount(active.jitNumBuffers, active.jitBankEntryCapacity));
   const input = loaderIntervals(mod, block);
   return {
     compile: compileWork(active, input, measured),

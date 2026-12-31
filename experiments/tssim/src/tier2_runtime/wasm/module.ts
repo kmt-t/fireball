@@ -77,12 +77,13 @@ export interface BasicBlock {
   endPc: number; // exclusive
   entryRel: number; // byte offset in FunctionBody.annotationPool
   readonly entryStackWords: number;
+  readonly entryFrameDepth: number;
   nextBlockIndex: number; // Logical successor (after matching end for else), or BLOCK_INDEX_NONE
   loopsToBlockIndex: number; // BLOCK_INDEX_NONE if not a loop head
   loopEndPc: number; // matching END pc for loop-head blocks (0 otherwise)
   loopExitRel: number; // byte offset in FunctionBody.annotationPool right after loop END
   loopExitBlockIndex: number; // block containing the instruction after loop END
-  jitCacheReference: number; // u8: slot, countdown, disabled (plugin.ts)
+  jitCacheReference: number; // configured width: slot, countdown, disabled (plugin.ts)
 }
 
 export interface FunctionBody {
@@ -518,12 +519,13 @@ function analyzeFunctionBody(
       endPc: headPc,
       entryRel,
       entryStackWords,
+      entryFrameDepth: frames.length - 1,
       nextBlockIndex: BLOCK_INDEX_NONE,
       loopsToBlockIndex: BLOCK_INDEX_NONE,
       loopEndPc: 0,
       loopExitRel: 0,
       loopExitBlockIndex: BLOCK_INDEX_NONE,
-      jitCacheReference: JIT_REF_UNOBSERVED,
+      jitCacheReference: limits?.jitUnobserved ?? JIT_REF_UNOBSERVED,
     };
     moduleBlocks.push(blk);
     return blk;
@@ -896,6 +898,7 @@ export interface ImmutableGlobalImport {
 }
 
 export interface LoaderLimits {
+  readonly jitUnobserved?: number;
   readonly floatMode?: FloatMode;
   readonly importedGlobals?: readonly ImmutableGlobalImport[];
   readonly resolveMemory?: (module: string, name: string, limits: MemoryLimits) => number | null;

@@ -39,13 +39,14 @@
 | `type_index_t` | `uint16_t` | 型数上限 `FB_CONF_MAX_TYPES` |
 | `global_index_t` | `uint16_t` | global 数上限 `FB_CONF_MAX_GLOBALS` |
 | `local_count_t` | `uint16_t` | ローカル数およびフレームワード総数 |
-| `operand_words_t` | `uint8_t` | オペランドスタック上限 `2 × FB_CONF_MAX_VALUE_STACK` ワード |
-| `frame_depth_t` | `uint8_t` | 制御構造の入れ子上限 `FB_CONF_MAX_NESTING_DEPTH` |
+| `operand_words_t` | 構成幅 | オペランドスタック上限 `2 × FB_CONF_MAX_VALUE_STACK` ワード |
+| `frame_depth_t` | 構成幅 | 制御構造の入れ子上限 `FB_CONF_MAX_NESTING_DEPTH` |
 | `instruction_width_t` | `uint8_t` | 命令符号化幅（255 バイト超はロード時拒否） |
-| `jit_stack_words_t` | `uint8_t` | トレース使用スタックワード数 |
-| `jit_body_count_t` | `uint8_t` | JIT trace 生成操作数の上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`。容量判定後の件数を格納する |
+| `jit_stack_words_t` | 構成幅 | トレース使用スタックワード数。上限は `FB_CONF_INTERP_OPSTACK_SIZE` |
+| `jit_body_count_t` | 構成幅 | JIT trace 生成操作数の上限 `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS`。容量判定後の件数を格納する |
+| `jit_cache_reference_t` | 構成幅 | §4 の常駐参照。状態数 S + T + 2 |
 
-上表は現行の固定幅 ABI に対する条件である。[system_config.md](docs/components/tier1_core/system_config.md) §3.1 の論理構成値は格納前に各型の上限と照合する。PC Max の生成操作数 1,024 は `jit_body_count_t` に収まらない。切り詰めや固定幅のままの実行を認めない。
+構成幅は [system_config.md](docs/components/tier1_core/system_config.md) §3.1 の `w(n)` に従い、各型に独立に `uint8_t` または `uint16_t` を割り当てる。件数には上限 + 1 を使う。生成操作数は 1 trace 内の件数である。連結先の trace 数は保持しない。
 
 Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索引を持たない。
 
@@ -72,10 +73,9 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 | `common_code_relative` | 符号付き相対オフセット | ヘッダ位置から PIC 共通コード基点への相対オフセット |
 | `head_pc` | `uint32_t` | キャッシュ常駐 entry の WASM 開始 PC |
 | `blob_bytes` | `uint32_t` | ヘッダから定数領域末尾までの配置サイズ |
-| `stack_words` | `uint8_t` | 当該トレースが書き込む最大スタックワード数 |
-| `chain_words` | `uint8_t` | chain 全体が必要とする最大スタックワード数 |
-| `chain_body_count` | `uint8_t` | root から終端までに含む trace body 数 |
-| `frame_depth` | `uint8_t` | ブロック開始位置の制御フレーム深さ |
+| `stack_words` | `jit_stack_words_t` | 当該トレースが書き込む最大スタックワード数 |
+| `chain_words` | `jit_stack_words_t` | chain 全体が必要とする最大スタックワード数 |
+| `frame_depth` | `frame_depth_t` | ブロック開始位置の制御フレーム深さ。関数の外枠を除く |
 | `block_index` | `block_index_t` | Loader の `block_index_t`（`0xFFFF` は無効） |
 | `const_rel_offset` | 符号なし相対オフセット | ヘッダ先頭から trace 定数領域先頭までの相対オフセット |
 
@@ -89,15 +89,15 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 
 ### JIT ランタイム呼出し契約
 
-Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックの `jit_cache_reference`（1 バイト）のみを読み取り、JIT 拡張の呼出し要否を決める。
+Tier 2 Interpreter は、ブロック遷移の判定点において対象ブロックの `jit_cache_reference`（`jit_cache_reference_t`）のみを読み取り、JIT 拡張の呼出し要否を決める。
 
 | `jit_cache_reference` 値 | 意味 | Interpreter の動作 |
 | :--- | :--- | :--- |
 | `0 ≤ ref < S` | 常駐スロット番号 | `code_base + trace_offsets[ref]` の trace を実行する |
 | `S ≤ ref < S + T` | 昇格まで残り `ref − S + 1` 回 | 観測入口を呼ぶ。判定点 1 回につき 1 回だけ計数する |
-| `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED`（`0xFE`） | trace なし（観測不要・既定値） | JIT 拡張を呼ばず Interpreter を継続する |
+| `FB_NATIVE_JIT_NO_TRACE_UNOBSERVED`（D） | trace なし（観測不要・既定値） | JIT 拡張を呼ばず Interpreter を継続する |
 
-S は構成された常駐枠数、T は [`system_config.md`](docs/components/tier1_core/system_config.md) の `FB_CONF_JIT_HOT_THRESHOLD`。観測不要の `0xFE` と未使用の `0xFF` を除き、S + T + 2 ≤ 256 を構成時に保証する。`S + T` から `0xFD` までの未使用値は生成しない。Native の S は構成定数とする。Loader は `0xFE` で初期化し、Tier 3 が適格なブロックだけを `S + T − 1` に設定する。TS の既定構成では S = 72、T = 2 で、初期値は 73。
+S は常駐枠数、T は `FB_CONF_JIT_HOT_THRESHOLD`。参照型の最大値を未使用、その直前を観測不要 D とする。D は 1 B で `0xFE`、2 B で `0xFFFE` となる。`S + T ≤ D` を構成時に保証し、範囲 [S + T, D) の値は生成しない。Loader は D で初期化し、Tier 3 が適格なブロックだけを `S + T − 1` に設定する。失敗と切断では D に戻す。JIT 無効時の TS は 1 B の既定値を用いる。
 
 - **Provider 接続契約**: `trace_entry_address`、`code_base`、`trace_offsets` は接続時に一度だけ設定し、実行中に変更しない。観測コールバックの戻り値（`0` または `1`）および境界処理コールバックの戻り値（`1`）に違反した場合は、呼出し直後で即座に `assert` 停止する。
 - **状態とレイアウトの非重複**: `execution_context`・CallFrame・CallStack・値スタックの配置は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする。境界を跨ぐデータ参照には標準レイアウト構造体のみを用い、`std::vector` や仮想関数・例外を含めない（`{META_NoStdVector}`）。

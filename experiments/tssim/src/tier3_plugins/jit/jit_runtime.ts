@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { jitSlotCapacity } from "../../tier1_core/types.ts";
 import { fusedMac } from "../../tier2_runtime/wasm/mac.ts";
 import { EVENT_FLAG_JIT, EVENT_KIND_JIT_ENTER, EVENT_KIND_JIT_EXIT, type RuntimeEventSink } from "../../tier2_runtime/observability.ts";
-import { requireJitConfig, type JitSystemConfig, type SystemConfig } from "../../tier1_core/config.ts";
+import { jitLayout, requireJitConfig, type JitSystemConfig, type SystemConfig } from "../../tier1_core/config.ts";
 import {
   TRAP_DIV_ZERO,
   TRAP_INT_OVERFLOW,
@@ -19,7 +18,6 @@ import type { Result, TaskId } from "../../tier1_core/types.ts";
 import type { MemoryTrap, VmmioSpace } from "../../tier2_runtime/vmmio.ts";
 import {
   BLOCK_INDEX_NONE,
-  JIT_REF_UNOBSERVED,
   type ExecutionPlugin,
   type PluginAction,
 } from "../../tier2_runtime/plugin.ts";
@@ -43,7 +41,6 @@ import {
   API_SLOT_REM_U,
   API_SLOT_UNREACHABLE,
   CommonCodeRegion,
-  EXIT_SLOT,
   ThreeBankCodeCache,
   type CachedTraceEntry,
 } from "./jit_cache.ts";
@@ -60,7 +57,7 @@ import {
  * Tier 3 JIT runtime manager aligned with jit_runtime.md & jit_abi.md §4-5:
  * - Static benefit scoring per BasicBlock (`{JIT_StaticBenefitScoring}`).
  * - `attachModule` initializes CommonCodeRegion and wires the single shared Runtime API
- *   dispatcher returning `1` (continue) or `0` (abort straight to `EXIT_SLOT`).
+ *   dispatcher returning `1` (continue) or `0` (abort straight to `this.jitSlots`).
  * - Handles `TRAP_UNREACHABLE`, `TRAP_DIV_ZERO`, `TRAP_INT_OVERFLOW`, `global.get/set` (i32/i64/f32/f64),
  *   `i32.popcnt`, `memory.grow`, and `{JIT_BackedgeYield}` (no fake call/return abort stubs).
  * - ZERO Map/Set, ZERO `if (measureInstructions)` on hot execution.
@@ -228,6 +225,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   private pendingAbort: PendingAbort = null;
   private common: CommonCodeRegion | null = null;
   private cache: ThreeBankCodeCache | null = null;
+  readonly jitUnobserved: number;
   private readonly initialRef: number;
   readonly stats: JitStats = {
     compilations: 0,
@@ -248,7 +246,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
 
   constructor(config: SystemConfig, options: JitPluginOptions = {}) {
     this.config = requireJitConfig(config);
-    this.slotTraces = new Array<CompiledTrace | undefined>(jitSlotCapacity(this.config.jitNumBuffers, this.config.jitBankEntryCapacity)).fill(undefined);
+    const layout = jitLayout(this.config);
+    this.jitUnobserved = layout.unobserved;
+    this.slotTraces = new Array<CompiledTrace | undefined>(layout.slots).fill(undefined);
     this.initialRef = this.slotTraces.length + this.config.jitHotThreshold - 1;
     this.measureInstructions = options.measureInstructions ?? false;
     this.enableRpn = options.enableRpn ?? true;
@@ -461,6 +461,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     this.guestMemory = memory;
     this.slotTraces.fill(undefined);
     this.common = new CommonCodeRegion({
+      slots: this.jitSlots,
       maxCodeBytes: this.config.jitCommonCodeBytes,
       apiDispatch: (slot, packedRec) => this.handleRuntimeApi(slot, packedRec),
     });
@@ -469,9 +470,9 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       {
         onEvict: (victim) => this.handleEvict(mod, victim),
         onLink: (src, dst) => this.common?.setChainTarget(src, dst),
-        onUnlink: (src) => this.common?.setChainTarget(src, EXIT_SLOT),
+        onUnlink: (src) => this.common?.setChainTarget(src, this.jitSlots),
         onAltLink: (src, dst) => this.common?.setAltChainTarget(src, dst),
-        onAltUnlink: (src) => this.common?.setAltChainTarget(src, EXIT_SLOT),
+        onAltUnlink: (src) => this.common?.setAltChainTarget(src, this.jitSlots),
       },
       this.config.jitNumBuffers,
       this.config.jitBankEntryCapacity,
@@ -479,7 +480,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     );
     const code = mod.bytes.subarray(mod.codeSectionOffset, mod.codeSectionOffset + mod.codeSectionSize);
     for (const block of mod.blocks) {
-      block.jitCacheReference = JIT_REF_UNOBSERVED;
+      block.jitCacheReference = this.jitUnobserved;
       if (!eligible(code, block)) {
         this.stats.skippedLowScoreBlocks += 1;
         continue;
@@ -543,7 +544,6 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       withInstrumentation: this.measureInstructions,
       maxBodyBytes: this.config.jitMaxBodyBytes,
       bankBytes: this.config.jitBankSize,
-      slotCount: this.slotTraces.length,
       enableRpn: this.enableRpn,
     };
     let compiled =
@@ -556,7 +556,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
       compiled = compileBasicBlockTrace(mod, block, slotId, this.config.maxTraceInstructions, this.config.maxLinearMemoryPages, common, opts, true);
     }
     if (!compiled.ok) {
-      block.jitCacheReference = JIT_REF_UNOBSERVED;
+      block.jitCacheReference = this.jitUnobserved;
       this.stats.compileFailures += 1;
       return undefined;
     }
@@ -571,7 +571,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
     const runFn = instantiateCommonBoundTrace(trace, slotId, mem, common, this.measureInstructions);
     const entry = cache.insert(trace.loopPc, trace.endPc + 1, trace.placementBytes, {
       stackWords: trace.spillWordCount,
-      frameDepth: block.entryStackWords,
+      frameDepth: block.entryFrameDepth,
     });
     this.slotTraces[entry.slotId] = trace;
     block.jitCacheReference = entry.slotId;
@@ -636,7 +636,7 @@ export class Wasm32JitPlugin implements ExecutionPlugin {
   flush(): void {
     if (this.mod) {
       for (const block of this.mod.blocks) {
-        block.jitCacheReference = JIT_REF_UNOBSERVED;
+        block.jitCacheReference = this.jitUnobserved;
       }
     }
     this.slotTraces.fill(undefined);

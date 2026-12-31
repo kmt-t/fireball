@@ -51,11 +51,13 @@ TCB は上限を $C$、デバッガを含む基盤タスク数を $B$、サー�
 | JIT 共通コード + 3 面 | 1 + 3 × 1 KiB | 2 + 3 × 2 KiB | 16 + 3 × 1,360 KiB |
 | JIT キャッシュ総量 | 4 KiB | 8 KiB | 4 MiB |
 | 面あたりの記述枠 / 被チェイン上限 | 4 / 8 | 24 / 32 | 4,096 / 32 |
+| 最大値数 / オペランド領域の語数 / 最大入れ子深さ | 64 / 128 / 32 | 64 / 128 / 32 | 2,048 / 4,096 / 256 |
 | 生成操作数 / 共用出力上限 | 32 / 512 B | 64 / 1,536 B | 1,024 / 64 KiB |
 
 1. プロファイルは初期値と適用予算を選ぶ。3 構成とも単一ゲスト、JIT 有効、昇格閾値 2、後方辺閾値 64 を初期値とする。PC Max はホスト用の大きな入力上限を持ち、最大値の全資源を同時に消費できることまでは保証しない。
 2. モードと上書き値を反映した構成に共通の容量検査を適用する。JIT 有効時は共通コード、各面容量、面あたりの記述枠、生成操作数、出力容量を正とする。総量は共通コードと 3 面の合計に一致し、4 KiB と設定ページサイズの両方で割り切れること。内部区画にはこの倍数制約を課さない。常駐枠数 S と閾値 T から参照状態数 S + T + 2、出口別の逆引きキー数 2S を求める。計算途中の桁あふれを許さない。
-3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` が共通検査、`loadSystemConfig` と `createSystem` が実行可否まで検査する。PC Max は現行 TS で JIT を選ぶと初期化前に拒否する。Interpreter 単独での起動には JIT 寸法を要求しない。
+3. 実行時に必要な表現幅とディスパッチャ容量をバックエンドで照合する。TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) では `loadProfileConfig` が共通検査、`loadSystemConfig` と `createSystem` が実行可否まで検査する。3 構成とも TS の JIT で実行できる。Interpreter 単独での起動には JIT 寸法を要求しない。
+4. JIT の可変幅フィールドは必要な状態数 n に対し、構成時に最小の幅 `w(n)` を選ぶ。1〜256 は 1 B、257〜65,536 は 2 B、それ以外は構成拒否とする。最大値 m を含む件数は 0 も表現するので n = m + 1 とする。各フィールドの幅は独立に選ぶ。実行中の幅判定は不要。
 
 既定の [default.json](experiments/tssim/config/default.json) は従来の非 JIT 起動と静的 21 KiB・物理 32 KiB の検査を維持し、スタックを別途入力する。[core_spec.json](experiments/tssim/config/core_spec.json) は引き続き Core Spec 試験専用である。これらのファイルを新しいプロファイルに読み替えない。
 
@@ -157,12 +159,12 @@ TS の [config.ts](experiments/tssim/src/tier1_core/config.ts) は `reservedChan
 | `FB_CONF_JIT_NUM_BUFFERS` | JITキャッシュバッファ面数（JIT拡張時のみ） | `3` | `jit_runtime.md` |
 | `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` | JITキャッシュ1面の常駐trace記述枠数（JIT拡張時のみ） | `24` | |
 | `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` | 全JITキャッシュ面の常駐trace記述枠数（JIT拡張時のみ） | `FB_CONF_JIT_NUM_BUFFERS × FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` (`72`) | |
-| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 1 面の被チェイン上限（通常・分岐出口の合計、0〜255、0 は連結無効、JIT拡張時のみ） | `32` | `jit_runtime.md` |
+| `FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` | 1 面の被チェイン上限（通常・分岐出口の合計、0〜65,535、0 は連結無効、JIT拡張時のみ） | `32` | `jit_runtime.md` |
 | `FB_CONF_JIT_MAX_TRACE_INSTRUCTIONS` | 1 trace の生成操作数の上限（JIT 拡張時のみ）。生成形式ごとの操作件数上界の総和に適用する | `64` | |
 | `FB_CONF_JIT_MAX_BODY_BYTES` | trace bodyと末尾定数poolを合わせた最大出力バイト数（JIT拡張時のみ） | `1536` | |
 | `FB_CONF_JIT_TRACE_HEADER_BYTES` | trace blobの固定headerサイズ（JIT拡張時のみ。ARMv8-Mの物理サイズはTBD） | TBD（対象構成で定義） | |
 | `FB_CONF_JIT_RUNTIME_API_MAX_IMMEDIATES` | 1 Runtime API recordが保持する最大即値数（JIT拡張時のみ） | `3` | |
-| `FB_CONF_JIT_HOT_THRESHOLD` | 適格な基本ブロックの昇格に必要な累積進入回数 T（正整数）。現行の 8 ビット参照では常駐枠数 S に対し S + T + 2 ≤ 256。TS の `jitHotThreshold` に対応 | `2` | `jit_abi.md` |
+| `FB_CONF_JIT_HOT_THRESHOLD` | 適格な基本ブロックの昇格に必要な累積進入回数 T（正整数）。§3.1 の参照状態数に含める。TS の `jitHotThreshold` に対応 | `2` | `jit_abi.md` |
 | `FB_CONF_INTERPRETER_YIELD_THRESHOLD` | 協調 yield までに取る LOOP 後方辺の回数。整数 1〜`0xffff_ffff` に限る。C++ Interpreter単独とHybrid JITに適用する。144 MHz STM32C562（Cortex-M33）で約300 µs（約43,200サイクル / 約675サイクル/後方分岐）を狙う初期値であり、Renode・実機ワークロードで校正する | `64` | |
 
 | `FB_CONF_GUEST_RAM_BASE` | ゲストRAMの開始アドレス（64KB境界配置） | `0x00000000` | |

@@ -1,11 +1,11 @@
-import { JIT_DISPATCH_SLOTS, jitInboundBytes, jitSlotCapacity } from "../../tier1_core/types.ts";
+import { jitCacheLayout, jitSlotCount } from "../../tier1_core/types.ts";
 import { encodeU32Leb128 } from "../../tier2_runtime/wasm/leb128.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
 
 /**
  * JIT code cache & non-evicted common code region (FB_CONF_JIT_CACHE_SIZE = 8192):
- * - CommonCodeRegion: 73-slot funcref `traceTable` (0..71 traces, 72 EXIT_SLOT stub),
+ * - CommonCodeRegion: S+1 funcref entries (S traces and an exit stub),
  *   `runtimeApiTable` sized by RUNTIME_API_SLOTS (wasm32 trampolines forwarding `(slot, packed_rec) -> i32`
  *   to one borrowed host dispatcher — traces embed ONLY table slot indices),
  *   branchless `return_call_indirect` (0x13) tail-call dispatcher, and shared globals.
@@ -13,10 +13,6 @@ import { CodeBuilder, encodeSection, encodeString } from "./wasm32_emitter.ts";
  *   headPc-sorted bank arrays + total index, Oldest execute-only ({JIT_OldestExecuteOnly}),
  *   per-bank inbound arrays ({GOTCHA-JITR-03}).
  */
-export const MAX_RESIDENT_SLOTS = JIT_DISPATCH_SLOTS; // FB_CONF_JIT_NUM_BUFFERS (3) * FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY (24)
-export const EXIT_SLOT = MAX_RESIDENT_SLOTS; // 72: dedicated exit_stub slot
-export const TRACE_TABLE_SIZE = MAX_RESIDENT_SLOTS + 1;
-
 export const API_SLOT_UNREACHABLE = 0;
 export const API_SLOT_GLOBAL_GET = 1;
 export const API_SLOT_GLOBAL_SET = 2;
@@ -45,6 +41,7 @@ export type BankRole = "active" | "warm" | "oldest";
 export type RuntimeApiDispatchFn = (apiSlot: number, packedRecord: number) => number;
 
 export interface CommonCodeRegionOptions {
+  readonly slots: number;
   readonly maxCodeBytes?: number;
   readonly apiDispatch?: RuntimeApiDispatchFn;
 }
@@ -63,7 +60,6 @@ export interface CachedTraceEntry {
   readonly codeBytes: number;
   readonly stackWords: number;
   chainWords: number;
-  chainBodyCount: number;
   readonly frameDepth: number;
   chainTargetSlot: number | null;
   altChainTargetSlot: number | null;
@@ -74,11 +70,14 @@ export interface TraceHeaderMeta {
   readonly frameDepth?: number;
 }
 
-const ALT_EXIT = 0x80;
+type IndexArray = Uint8Array | Uint16Array;
+function indices(width: 1 | 2, length: number): IndexArray {
+  return width === 1 ? new Uint8Array(length) : new Uint16Array(length);
+}
 
 interface CacheBank {
-  // Count at index 0, then (alternate exit bit | source slot) in 1..count.
-  readonly inbound: Uint8Array;
+  inboundCount: number;
+  readonly inbound: IndexArray;
   role: BankRole;
   usedBytes: number;
   readonly capacityBytes: number;
@@ -118,7 +117,7 @@ function globalPrefixForType(vt: ValType): string {
   }
 }
 
-function emitCommonDispatcherBinary(): Uint8Array {
+function emitCommonDispatcherBinary(tableSize: number): Uint8Array {
   // Type 0: () -> ()            (traces & exit_stub)
   // Type 1: (i32) -> ()         (trace_entry)
   // Type 2: (i32) -> i32        (runtimeApiTable[slot](packed_rec) -> bool)
@@ -133,7 +132,7 @@ function emitCommonDispatcherBinary(): Uint8Array {
   // Imports: env.tbl, env.api, host.dispatch (func 0)
   const importSec = encodeSection(2, [
     3,
-    ...encodeString("env"), ...encodeString("tbl"), 0x01, 0x70, 0x01, ...encodeU32Leb128(TRACE_TABLE_SIZE), ...encodeU32Leb128(TRACE_TABLE_SIZE),
+    ...encodeString("env"), ...encodeString("tbl"), 0x01, 0x70, 0x01, ...encodeU32Leb128(tableSize), ...encodeU32Leb128(tableSize),
     ...encodeString("env"), ...encodeString("api"), 0x01, 0x70, 0x01, ...encodeU32Leb128(RUNTIME_API_SLOTS), ...encodeU32Leb128(RUNTIME_API_SLOTS),
     ...encodeString("host"), ...encodeString("dispatch"), 0x00, 3,
   ]);
@@ -190,15 +189,19 @@ export class CommonCodeRegion {
   private readonly spillGlobals: WebAssembly.Global[];
   private apiDispatcher: RuntimeApiDispatchFn;
 
-  constructor(options: CommonCodeRegionOptions = {}) {
+  readonly exitSlot: number;
+
+  constructor(options: CommonCodeRegionOptions) {
+    this.exitSlot = options.slots;
+    const tableSize = this.exitSlot + 1;
     const maxCodeBytes = options.maxCodeBytes ?? 2048;
     this.apiDispatcher = options.apiDispatch ?? (() => 0);
-    const bin = emitCommonDispatcherBinary();
+    const bin = emitCommonDispatcherBinary(tableSize);
     if (bin.byteLength > maxCodeBytes) {
       throw new Error(`Common code region (${bin.byteLength}B) exceeds budget (${maxCodeBytes}B)`);
     }
     this.codeBytes = bin.byteLength;
-    this.traceTable = new WebAssembly.Table({ element: "anyfunc", initial: TRACE_TABLE_SIZE, maximum: TRACE_TABLE_SIZE });
+    this.traceTable = new WebAssembly.Table({ element: "anyfunc", initial: tableSize, maximum: tableSize });
     this.runtimeApiTable = new WebAssembly.Table({ element: "anyfunc", initial: RUNTIME_API_SLOTS, maximum: RUNTIME_API_SLOTS });
     this.lastSlotGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
     this.lastBranchGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
@@ -209,8 +212,8 @@ export class CommonCodeRegion {
     this.apiResI64 = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.dynCounterGlobal = new WebAssembly.Global({ value: "i64", mutable: true }, 0n);
     this.chainHopsGlobal = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
-    this.chainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
-    this.altChainTargetGlobals = Array.from({ length: MAX_RESIDENT_SLOTS }, () => new WebAssembly.Global({ value: "i32", mutable: true }, EXIT_SLOT));
+    this.chainTargetGlobals = Array.from({ length: this.exitSlot }, () => new WebAssembly.Global({ value: "i32", mutable: true }, this.exitSlot));
+    this.altChainTargetGlobals = Array.from({ length: this.exitSlot }, () => new WebAssembly.Global({ value: "i32", mutable: true }, this.exitSlot));
     this.i32Globals = Array.from({ length: POOL_I32_CAP }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
     this.i64Globals = Array.from({ length: POOL_I64_CAP }, () => new WebAssembly.Global({ value: "i64", mutable: true }, 0n));
     this.f32Globals = Array.from({ length: POOL_F32_CAP }, () => new WebAssembly.Global({ value: "i32", mutable: true }, 0));
@@ -229,7 +232,7 @@ export class CommonCodeRegion {
     if (typeof entry !== "function" || typeof exitStub !== "function") {
       throw new Error("Common code region missing trace_entry or exit_stub export");
     }
-    this.traceTable.set(EXIT_SLOT, exitStub);
+    this.traceTable.set(this.exitSlot, exitStub);
     for (let i = 0; i < RUNTIME_API_SLOTS; i += 1) {
       const apiFn = inst.exports[`api_${i}`];
       if (typeof apiFn !== "function") {
@@ -285,14 +288,14 @@ export class CommonCodeRegion {
 
   registerSlot(slotId: number, fn: Function): void {
     this.traceTable.set(slotId, fn);
-    this.chainTargetGlobals[slotId]!.value = EXIT_SLOT;
-    this.altChainTargetGlobals[slotId]!.value = EXIT_SLOT;
+    this.chainTargetGlobals[slotId]!.value = this.exitSlot;
+    this.altChainTargetGlobals[slotId]!.value = this.exitSlot;
   }
 
   clearSlot(slotId: number): void {
     this.traceTable.set(slotId, null);
-    this.chainTargetGlobals[slotId]!.value = EXIT_SLOT;
-    this.altChainTargetGlobals[slotId]!.value = EXIT_SLOT;
+    this.chainTargetGlobals[slotId]!.value = this.exitSlot;
+    this.altChainTargetGlobals[slotId]!.value = this.exitSlot;
   }
 
   setChainTarget(srcSlot: number, targetSlot: number): void {
@@ -329,7 +332,8 @@ export class CommonCodeRegion {
 export class ThreeBankCodeCache {
   private readonly banks: CacheBank[];
   private readonly entriesBySlot: (CachedTraceEntry | undefined)[];
-  private readonly allSortedSlots: Uint8Array;
+  private readonly allSortedSlots: IndexArray;
+  private readonly altExit: number;
   private residentCountValue = 0;
   private readonly freeSlots: number[] = [];
   private readonly hooks: CacheHooks;
@@ -348,18 +352,20 @@ export class ThreeBankCodeCache {
     bankEntryCapacity = 24,
     maxInboundChainsPerBank = 32,
   ) {
-    const slotCap = jitSlotCapacity(numBuffers, bankEntryCapacity);
+    const slotCap = jitSlotCount(numBuffers, bankEntryCapacity);
     this.numBuffers = numBuffers;
     this.bankEntryCapacity = bankEntryCapacity;
-    const inboundBytes = jitInboundBytes(maxInboundChainsPerBank);
+    const layout = jitCacheLayout(slotCap, maxInboundChainsPerBank);
+    this.altExit = layout.altExit;
     this.banks = Array.from({ length: numBuffers }, (_v, idx) => ({
       role: (idx === 0 ? "active" : idx === 1 ? "warm" : "oldest") as BankRole,
-      inbound: new Uint8Array(inboundBytes),
+      inboundCount: 0,
+      inbound: indices(layout.keyBytes, maxInboundChainsPerBank),
       usedBytes: 0,
       capacityBytes: bankCapacityBytes,
       entries: [],
     }));
-    this.allSortedSlots = new Uint8Array(slotCap);
+    this.allSortedSlots = indices(layout.indexBytes, slotCap);
     this.entriesBySlot = new Array<CachedTraceEntry | undefined>(slotCap).fill(undefined);
     this.hooks = hooks;
   }
@@ -469,7 +475,6 @@ export class ThreeBankCodeCache {
       codeBytes,
       stackWords,
       chainWords: stackWords,
-      chainBodyCount: 1,
       frameDepth,
       chainTargetSlot: null,
       altChainTargetSlot: null,
@@ -483,12 +488,11 @@ export class ThreeBankCodeCache {
   }
 
   private removeInbound(target: number, key: number): void {
-    const table = this.banks[this.entriesBySlot[target]!.bankIndex]!.inbound;
-    const count = table[0]!;
-    for (let i = 1; i <= count; i++) {
+    const bank = this.banks[this.entriesBySlot[target]!.bankIndex]!;
+    const table = bank.inbound;
+    for (let i = 0; i < bank.inboundCount; i++) {
       if (table[i] !== key) continue;
-      table[i] = table[count]!;
-      table[0] = count - 1;
+      table[i] = table[--bank.inboundCount]!;
       return;
     }
     throw new Error("missing JIT inbound exit");
@@ -516,12 +520,12 @@ export class ThreeBankCodeCache {
     // Retargeting within a bank keeps the same (source, exit) registration.
     if (old === null || this.entriesBySlot[old]!.bankIndex !== dst.bankIndex) {
       const table = bank.inbound;
-      const next = table[0]! + 1;
+      const next = bank.inboundCount;
       if (next >= table.length) return false;
-      const key = srcSlot | (alt ? ALT_EXIT : 0);
+      const key = srcSlot | (alt ? this.altExit : 0);
       if (old !== null) this.removeInbound(old, key);
       table[next] = key;
-      table[0] = next;
+      bank.inboundCount = next + 1;
     }
     if (old !== null) this.clearExit(src, alt);
     if (alt) {
@@ -530,7 +534,6 @@ export class ThreeBankCodeCache {
     } else {
       src.chainTargetSlot = targetSlot;
       src.chainWords = Math.max(src.stackWords, dst.chainWords);
-      src.chainBodyCount = Math.min(255, 1 + dst.chainBodyCount);
       this.hooks.onLink?.(srcSlot, targetSlot);
     }
     return true;
@@ -545,7 +548,6 @@ export class ThreeBankCodeCache {
       const target = src.chainTargetSlot!;
       src.chainTargetSlot = null;
       src.chainWords = src.stackWords;
-      src.chainBodyCount = 1;
       this.hooks.onUnlink?.(src.slotId, target);
     }
   }
@@ -555,19 +557,19 @@ export class ThreeBankCodeCache {
     const evicted: CachedTraceEntry[] = [];
     // Clear incoming edges first, including self-links and all intra-bank cycles.
     const table = oldest.inbound;
-    for (let i = 1; i <= table[0]!; i++) {
+    for (let i = 0; i < oldest.inboundCount; i++) {
       const key = table[i]!;
-      this.clearExit(this.entriesBySlot[key & 0x7f]!, (key & ALT_EXIT) !== 0);
+      this.clearExit(this.entriesBySlot[key & (this.altExit - 1)]!, (key & this.altExit) !== 0);
       this.stats.unlinkedChains += 1;
     }
-    table[0] = 0;
+    oldest.inboundCount = 0;
     for (const victim of oldest.entries) {
       if (victim.chainTargetSlot !== null) {
         this.removeInbound(victim.chainTargetSlot, victim.slotId);
         this.clearExit(victim, false);
       }
       if (victim.altChainTargetSlot !== null) {
-        this.removeInbound(victim.altChainTargetSlot, victim.slotId | ALT_EXIT);
+        this.removeInbound(victim.altChainTargetSlot, victim.slotId | this.altExit);
         this.clearExit(victim, true);
       }
       this.removeSortedAll(victim.slotId, victim.headPc);

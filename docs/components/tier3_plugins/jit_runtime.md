@@ -12,7 +12,7 @@
 JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 プラグインの実行拡張である。
 
 - **責務の集約**: 昇格状態、常駐トレース索引、および 3 面コードキャッシュを Tier 3 拡張が単独で所有する（Runtime Event Sink とは別経路）。
-- **BasicBlock 参照による $O(1)$ 選択**: Interpreter は `execution_context.current_block` が指す BasicBlock から、8bit の `jit_cache_reference`（値契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）を読む。常駐参照がないブロックでは JIT 検索を呼ばずに Interpreter を実行し、通常 dispatch で PC→trace 検索（`find_cached_trace_by_pc` や Radix 表）は使わない。
+- **BasicBlock 参照による $O(1)$ 選択**: Interpreter は `execution_context.current_block` が指す BasicBlock から、構成幅の `jit_cache_reference`（値契約は [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本）を読む。常駐参照がないブロックでは JIT 検索を呼ばずに Interpreter を実行し、通常 dispatch で PC→trace 検索（`find_cached_trace_by_pc` や Radix 表）は使わない。
 - **キャッシュと実行可能領域**: コードキャッシュはデータ用バンプアロケータと分離して管理する。パッチ区間外の書込みは API 契約で拒否し、ARMv8-M の物理メモリ保護方式は TBD とする。
 
 ## 2. アーキテクチャ分類
@@ -49,10 +49,10 @@ JIT ランタイム管理は、Tier 2 Interpreter へ任意接続する Tier 3 �
 - **基本ブロックの昇格状態**　[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の `jit_cache_reference` だけを使う。常駐枠数 S、昇格閾値 T に対し、計数初期値は S + T − 1。昇格用の追加 RAM は 0 B。常駐索引は別途計上する。
 - **JIT エントリ表と全バンク索引**: 各バンクが `head_pc` 昇順のエントリ配列（各最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件）を持ち、全バンク共通の参照配列（最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件）で索引する。Oldest バンクの常駐 trace は所在を変えずその場で実行する（`{JIT_OldestExecuteOnly}`）。 <!-- definition: {JIT_OldestExecuteOnly} -->
 - **コード領域（`{JIT_MultiBuffer_Cache}`）**: <!-- definition: {JIT_MultiBuffer_Cache} --> 総サイズ `FB_CONF_JIT_CACHE_SIZE`（ページ単位 `FB_CONF_JIT_CACHE_PAGE_SIZE`）を非エビクションの共通コード領域（`FB_CONF_JIT_COMMON_CODE_SIZE`、先頭に chain dispatcher と Runtime API 表ポインタ）と `FB_CONF_JIT_NUM_BUFFERS` 面バンク（各 `FB_CONF_JIT_BANK_SIZE`）へ分割する。ARMv8-M の物理配置と先頭領域サイズは TBD とする。
-- **容量の合成**　各面がバイト容量と記述枠数を守れば、全体の上限はそれぞれ面数と各上限の積になる。共通コードは別途 1 回だけ計上する。記述子、全バンク索引、被チェイン表、作業領域を含む物理 RAM の合成は [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 に従う。全体件数の再判定は不要。現行 TS は共通ディスパッチャの 72 枠を超える JIT 構成を初期化時に拒否する。[system_config.md](docs/components/tier1_core/system_config.md) §3.1 の PC Max は 12,288 枠、参照状態 12,292 通り、逆引きキー 24,576 通りを必要とする。論理構成の検査はこれらの必要数を返し、実行検査では不足を拒否する。
+- **容量の合成**　各面がバイト容量と記述枠数を守れば、全体の上限はそれぞれ面数と各上限の積になる。共通コードは別途 1 回だけ計上する。記述子、全バンク索引、被チェイン表、作業領域を含む物理 RAM の合成は [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 に従う。全体件数の再判定は不要。TS は常駐枠数 S に対し、共通ディスパッチャと生成モジュールのテーブルを S + 1 枠に固定する。番号 S は終了スタブ専用とし、各出口の初期値と切断先に使う。全バンク索引の要素幅は [system_config.md](docs/components/tier1_core/system_config.md) §3.1 の `w(S)` とする。
 - **生成時のスロット番号**　TS は再利用枠、未使用枠の順に次の番号を参照する。全枠使用中なら各面も満杯なので、Oldest の退役で最後に解放する番号を予告できる（`BankCapacity.saturated`）。生成から登録まで他の登録・退役を挟まない。生成失敗時はバンクと枠を変更しない。成功時は予告した番号を確保し、必要な退役が完了してから新しい trace を公開する。
 - **同期コンパイル**　閾値に達した入口でその基本ブロックだけをコンパイルする。先行または後続の trace が既に常駐していれば、接続条件を満たす出口を新規登録時に接続する。
-- **被チェイン逆引きテーブル**　接続先の各面に `u8` の件数と固定長配列を置く。1 件は bit 7 が出口（0 は通常、1 は分岐）、bit 6..0 が接続元スロット。全常駐枠数は 128 以下とし、各面の上限 `K = FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` は両出口で共有する。同じ接続元から同じ接続先への 2 出口も各 1 件を使う。
+- **被チェイン逆引きテーブル**　接続先の各面に件数と固定長配列を置く。件数は `w(K + 1)` B、キーは `w(2S)` B。キーの最上位ビットが出口（0 は通常、1 は分岐）、残りが接続元スロット。各面の上限 `K = FB_CONF_JIT_MAX_INBOUND_CHAINS_PER_BANK` は両出口で共有する。同じ接続元から同じ接続先への 2 出口も各 1 件を使う。
 - **登録と変更**　各出口は未接続か、接続先の面にちょうど 1 件登録される。同一接続は何も変更しない。Oldest への新規連結は禁止する。同じ面内の接続先変更は登録を維持する。別の面への変更では先に空きを調べ、満杯なら元の接続を保つ。未接続のままなら既存の Interpreter 復帰経路を使う。空きがあれば旧登録を解除して新しい面の末尾に追加する。新規追加は定数時間、個別解除は最大 K 件を探索し、末尾要素で穴を埋めて件数を減らす。
 - **chain メタデータ（`{JIT_LazyChaining}`）**　<!-- definition: {JIT_LazyChaining} --> [`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) の共通出口のうち `head` だけを接続候補とする。接続先は同じ関数の指定ブロックに対応する常駐 trace とする。共有スタックへの書き戻しが残る出口は未接続とし、復元後に継続する。
 
@@ -70,10 +70,10 @@ flowchart TD
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
-| BasicBlock の JIT キャッシュ参照 | 常駐エントリの枠番号を保持し、PC 再検索を省く | Loader BasicBlock 内 `u8` | 常駐枠番号、計数値、観測不要（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本） |
+| BasicBlock の JIT キャッシュ参照 | 常駐エントリの枠番号を保持し、PC 再検索を省く | Loader BasicBlock 内 `jit_cache_reference_t` | 常駐枠番号、計数値、観測不要（[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md) 正本） |
 | 全バンク参照索引 | `head_pc` 順の常駐エントリ位置を保持する | 固定長配列 | 最大 `FB_CONF_JIT_CACHE_TOTAL_ENTRY_CAPACITY` 件 |
 | バンク別エントリ配列 | 各バンクの `head_pc` 昇順エントリを保持する | 固定長ソート配列 | 各バンク最大 `FB_CONF_JIT_CACHE_BANK_ENTRY_CAPACITY` 件 |
-| 被チェイン逆引きテーブル | 接続先の面から接続元と出口を引く | 面ごとに件数 1 B と固定長配列 | `FB_CONF_JIT_NUM_BUFFERS × (1 + K)` B、既定で 99 B |
+| 被チェイン逆引きテーブル | 接続先の面から接続元と出口を引く | 面ごとに件数と固定長配列 | [resource_budget_estimation.md](docs/architecture/resource_budget_estimation.md) §5 の式で計上 |
 
 ## 4. 動的モデル
 
@@ -248,12 +248,12 @@ j 番目の削除で移動する要素は最大 S − j 件。検索単価は最
 ### 7.1 検証対象の不変条件
 <!-- traceability: {JIT_MultiBuffer_Cache} {JIT_OldestExecuteOnly} -->
 
-- **昇格状態の表現と遷移**　`BlockRef.representable`、`fits_byte`、`distinct` で 1 B の表現範囲と非重複、`BlockRef.dispatch` で Tier 2 の入口選択との一致、`before_threshold`、`at_threshold` で T 回目の結果確定、`threshold_dispatch` で成功時の trace 進入と失敗時の解釈実行、`no_retry`、`failure_stays_disabled`、`resident_stable`、`independent` で再観測と他ブロックへの影響の抑止を確認する。
+- **昇格状態の表現と遷移**　`BlockRef.representable`、`fits_field`、`distinct` で構成幅の表現範囲と非重複、`BlockRef.dispatch` で Tier 2 の入口選択との一致、`before_threshold`、`at_threshold` で T 回目の結果確定、`threshold_dispatch` で成功時の trace 進入と失敗時の解釈実行、`no_retry`、`failure_stays_disabled`、`resident_stable`、`independent` で再観測と他ブロックへの影響の抑止を確認する。
 - **被チェインの整合性**　出口の符号化が可逆であり、登録後も重複がなく上限以内であること。満杯で新規登録を拒否し、末尾交換で残りのキーを保持し、退役後も順方向の接続と逆引きが一致すること（`Inbound.roundtrip`, `Inbound.register_valid`, `Inbound.full_rejects`, `Inbound.swap_delete`, `Inbound.retire_consistent`）。
 - **継続先の一致**　`TraceExit.linked_unlinked` は選択した `head` と接続先の常駐枠が相互に対応し、スタック書き戻しが済んだ条件で、直接チェインと未接続時の再判定が同じ trace・ブロック・論理 PC・Interpreter 注釈位置・オペランド列・後方辺計数に至ることを示す。Native 実行中の定数領域ポインタはこの注釈位置と区別する。`TraceExit.opcode_once` は未実行命令への復帰先と復元後の語列を示す。接続経路だけが chain hit を計上する（TEST-JITR-150）。
 - **3 面キャッシュ代謝と容量境界**: Oldest ヒットでキャッシュへ書込まず、新規チェインは Oldest を標的にしないこと（`oldest_hits_do_not_write_cache`, `new_chains_never_target_oldest`）。各面のバイト数と件数の上限から全体の上限を導き（`BankCapacity.place_valid`, `BankCapacity.totals`）、索引参照時は後続 PC を厳密照合すること（`indexed_trace_lookup_checks_the_exact_successor_pc`）。
 - **W^X・活性・再試行抑制**　書込みと実行の排他、空キャッシュ復帰、退役先への残留リンクの排除、配置上界超過後の観測不要状態の維持（`BlockRef.placement_rejected`）と、常駐後に退役した入口の再昇格を確認する。
-- **循環チェインと後方分岐計数**: 循環ウォークの有界性、しきい値での yield 到達、未成立分岐の非計数、後方分岐の二重計上禁止、退役先への残留リンク不在を保つこと（`cyclic_chain_walk_is_finite`, `cyclic_chain_body_count_is_distinct_and_bounded`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `backward_br_backedge_is_counted_at_most_once`, `retired_cycle_target_has_no_resident_inbound_link`）。
+- **チェインと後方分岐計数**　前方への接続とループ内の反復から処理量を導く（`run_bound`）。後方辺のしきい値での yield、未成立分岐の非計数、再開時の二重計上禁止、退役先への残留リンク不在を保つ（`loop_threshold_reaches_yield`、`untaken_branch_does_not_count_as_backedge`、`Backedge.resume_once`、`Inbound.retire_consistent`）。
 - **中断と再開による分割**。同じ有限の分岐判定列を与えたとき、yield ごとに分割した区間を順に連結すると元の列に戻る（`yieldSlices_restore`, `yield_threshold_preserves_history`）。未停止で計数が閾値未満の状態から始めると、各 yield で消費した閾値の総和と終了時の残数の和は、初期計数と取得した後方辺数の和に等しい（`accountedEdges_exact`）。実行経路が同じ判定列を生成し、所定の位置で停止することは別途検査する。
 
 ### 7.2 検証基盤との連携

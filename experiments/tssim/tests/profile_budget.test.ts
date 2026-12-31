@@ -62,15 +62,15 @@ test("TEST-CFG-24: Standard applies 64 KiB including stacks, with no Minimal sta
   }
 });
 
-test("TEST-CFG-25: PC Max geometry is valid but the TS dispatcher cannot run it", () => {
+test("TEST-CFG-25: PC Max reserves wide keys and has no implicit host budget", () => {
   const cfg = loadProfileConfig(PC_MAX_CONFIG_PATH);
   assert.equal(cfg.profileName, "pc-max");
   const projection = estimateRam(cfg, { coreExtraBytes: 8192 });
   assert.equal(projection.remainingBytes, null);
   assert.equal(projection.status, "incomplete");
-  assert.equal(projection.jit?.inboundBytes, undefined);
+  assert.equal(projection.jit?.inboundBytes, 195);
   assert.equal(estimateRom(cfg, 1_000_000, true).status, "incomplete");
-  assert.throws(() => createSystem({ configPath: PC_MAX_CONFIG_PATH }), /dispatcher/);
+  assert.equal(loadSystemConfig(PC_MAX_CONFIG_PATH).jitBankEntryCapacity, 4096);
   const sys = createSystem({ configPath: PC_MAX_CONFIG_PATH, mode: "interpreter" });
   assert.ok(!sys.jit);
   sys.destroy();
@@ -80,4 +80,28 @@ test("TEST-CFG-25: PC Max geometry is valid but the TS dispatcher cannot run it"
   assert.equal(spec.profileName, "core-spec-host");
   assert.equal(estimateRam(spec).remainingBytes, null);
   assert.equal(estimateRam(spec, { coreExtraBytes: 0 }).status, "incomplete");
+});
+
+test("TEST-CFG-26: each field widens independently at its own boundary", async () => {
+  const { jitLayout, requireJitConfig } = await import("../src/tier1_core/config.ts");
+  const cfg = requireJitConfig(loadSystemConfig(STANDARD_CONFIG_PATH));
+  for (const n of [255, 256, 65535]) {
+    const l = jitLayout({ ...cfg, maxTraceInstructions: n, maxNestingDepth: n, jitMaxInboundChainsPerBank: n });
+    const width = n === 255 ? 1 : 2;
+    assert.deepEqual([l.operationBytes, l.depthBytes, l.countBytes], [width, width, width]);
+    assert.equal(l.referenceBytes, 1);
+  }
+  for (const [entries, index, key, ref] of [[42, 1, 1, 1], [43, 1, 2, 1], [85, 1, 2, 2], [86, 2, 2, 2]]) {
+    const l = jitLayout({ ...cfg, jitBankEntryCapacity: entries! });
+    assert.deepEqual([l.indexBytes, l.keyBytes, l.referenceBytes], [index, key, ref]);
+  }
+  const pc = requireJitConfig(loadSystemConfig(PC_MAX_CONFIG_PATH));
+  const l = jitLayout(pc);
+  assert.deepEqual([l.operandBytes, l.stackBytes, l.depthBytes, l.operationBytes, l.countBytes], [2, 2, 2, 2, 1]);
+  assert.throws(() => estimateRam(pc, { jit: { descriptorBytes: 32, indexBytes: 1, managementBytes: 0,
+    workspaceBytes: 65536 } }), /Index stride/);
+  for (const key of ["maxTraceInstructions", "maxNestingDepth", "operandStackWords", "jitHotThreshold",
+    "jitMaxInboundChainsPerBank", "jitBankEntryCapacity"]) {
+    assert.throws(() => requireJitConfig({ ...cfg, [key]: 65536 }), /u16/);
+  }
 });

@@ -140,9 +140,16 @@ theorem all_slots_fit {s : Nat} (actual : Fin s → α → Cost) (bound : α →
     placement (add fixed (total (actual slot) xs)) header boundary padding ≤ cap :=
   placement_bound (actual slot) bound (law slot) fixed xs header boundary padding cap ok
 
-/-- TS emits a single function. The signed immediates are nonnegative and
-    fit in three bytes (slot and packed u8 pair). Length fields are u32. -/
-def signedWidth (x : Nat) := if x < 64 then 1 else if x < 8192 then 2 else 3
+/-- Nonnegative signed immediates, including packed Runtime API records. -/
+def signedWidth (x : Nat) :=
+  if x < 64 then 1 else if x < 8192 then 2 else if x < 1048576 then 3 else
+  if x < 134217728 then 4 else 5
+
+theorem packed_slot (slot record : Nat) (hs : slot < 32768) (hr : record < 256) :
+    let x := 256 * slot + record
+    x / 256 = slot ∧ x % 256 = record ∧ signedWidth x ≤ 4 := by
+  simp only [signedWidth]
+  repeat' first | omega | split
 
 def lengthWidth (x : Nat) :=
   if x < 128 then 1 else if x < 16384 then 2 else
@@ -693,76 +700,73 @@ theorem totals_exact (spans : List Span) (valid : ∀ s ∈ spans, s.valid)
 
 end GuestProfiler
 
-/-! ### 1. Per-block JIT reference byte (jit_abi.md) -/
+/-! ### 1. Per-block JIT reference field (jit_abi.md) -/
 namespace BlockRef
 
-def fits (slots threshold : Nat) : Prop :=
-  0 < threshold ∧ slots + threshold + 2 ≤ 256
+def fits (slots threshold d : Nat) : Prop :=
+  0 < threshold ∧ slots + threshold ≤ d
 
 inductive State (slots threshold : Nat) where
   | resident (slot : Fin slots)
   | counting (remainingMinusOne : Fin threshold)
   | disabled
 
-variable {s t : Nat}
+variable {s t d : Nat}
 
-def encode : State s t → Nat
+def encode (d : Nat) : State s t → Nat
   | .resident slot => slot.val
   | .counting n => s + n.val
-  | .disabled => 254
+  | .disabled => d
 
-theorem fits_byte (h : fits s t) (x : State s t) : encode x < 256 := by
+theorem fits_field (h : fits s t d) (x : State s t) : encode d x < d + 2 := by
   unfold fits at h
   cases x <;> simp [encode] <;> omega
 
 open Fireball.Tier2.Continuation in
-theorem dispatch (h : fits s t) (x : State s t) :
-    select s (.head (UInt8.ofNat (encode x))) =
+theorem dispatch (h : fits s t d) (x : State s t) :
+    select ⟨s, d⟩ (.head (encode d x)) =
       match x with
-      | .resident slot => Action.trace (UInt8.ofNat slot.val)
+      | .resident slot => Action.trace slot.val
       | .counting _ => Action.observe
       | .disabled => Action.interpret := by
-  have lim := fits_byte h x
-  have exactByte : (UInt8.ofNat (encode x)).toNat = encode x := by
-    simp [Nat.mod_eq_of_lt lim]
-  simp only [select, exactByte]
+  simp only [select]
   unfold fits at h
   cases x with
   | resident slot =>
-    have active : ¬ slot.val ≥ 254 := by omega
+    have active : ¬ slot.val ≥ d := by omega
     simp [encode, active, slot.isLt]
   | counting n =>
-    have active : ¬ s + n.val ≥ 254 := by omega
+    have active : ¬ s + n.val ≥ d := by omega
     have noSlot : ¬ s + n.val < s := by omega
     simp [encode, active, noSlot]
-  | disabled => rfl
+  | disabled => simp [encode]
 
-theorem distinct (h : fits s t) (x y : State s t) (eq : encode x = encode y) : x = y := by
+theorem distinct (h : fits s t d) (x y : State s t) (eq : encode d x = encode d y) : x = y := by
   unfold fits at h
   cases x <;> cases y <;> simp [encode, Fin.ext_iff] at eq ⊢ <;> omega
 
 def initial (slots threshold : Nat) := slots + threshold - 1
 
 theorem representable (positive : 0 < t) :
-    initial s t < 254 ↔ fits s t := by unfold initial fits; omega
+    initial s t < d ↔ fits s t d := by unfold initial fits; omega
 
 /-- The compiler returns a resident slot or fails synchronously. -/
-def publish (result : Option (Fin s)) : Nat :=
+def publish (d : Nat) (result : Option (Fin s)) : Nat :=
   match result with
   | some slot => slot.val
-  | none => 254
+  | none => d
 
-def visit (result : Option (Fin s)) (ref : Nat) : Nat :=
-  if ref < s ∨ 254 ≤ ref then ref else if ref = s then publish result else ref - 1
+def visit (d : Nat) (result : Option (Fin s)) (ref : Nat) : Nat :=
+  if ref < s ∨ d ≤ ref then ref else if ref = s then publish d result else ref - 1
 
-def visits (result : Option (Fin s)) (start : Nat) : Nat → Nat
+def visits (d : Nat) (result : Option (Fin s)) (start : Nat) : Nat → Nat
   | 0 => start
-  | n + 1 => visit result (visits result start n)
+  | n + 1 => visit d result (visits d result start n)
 
 variable (result : Option (Fin s))
 
-theorem before_threshold (h : fits s t) (n : Nat) (lt : n < t) :
-    visits result (initial s t) n = s + t - 1 - n := by
+theorem before_threshold (h : fits s t d) (n : Nat) (lt : n < t) :
+    visits d result (initial s t) n = s + t - 1 - n := by
   unfold fits at h
   induction n with
   | zero => simp [visits, initial]
@@ -771,7 +775,7 @@ theorem before_threshold (h : fits s t) (n : Nat) (lt : n < t) :
     unfold visit
     split <;> first | omega | split <;> omega
 
-theorem at_threshold (h : fits s t) : visits result (initial s t) t = publish result := by
+theorem at_threshold (h : fits s t d) : visits d result (initial s t) t = publish d result := by
   have pos := h.1
   have cap := h.2
   obtain ⟨n, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt pos)
@@ -780,33 +784,33 @@ theorem at_threshold (h : fits s t) : visits result (initial s t) t = publish re
   split <;> first | omega | split <;> omega
 
 open Fireball.Tier2.Continuation in
-theorem threshold_dispatch (h : fits s t) :
-    select s (.head (UInt8.ofNat (visits result (initial s t) t))) =
+theorem threshold_dispatch (h : fits s t d) :
+    select ⟨s, d⟩ (.head (visits d result (initial s t) t)) =
       match result with
-      | some slot => Action.trace (UInt8.ofNat slot.val)
+      | some slot => Action.trace slot.val
       | none => Action.interpret := by
   rw [at_threshold result h]
   cases result with
   | some slot => exact dispatch h (.resident slot)
   | none => exact dispatch h .disabled
 
-theorem failure_stays_disabled : visit result 254 = 254 := by simp [visit]
-theorem resident_stable (slot : Fin s) : visit result slot.val = slot.val := by
+theorem failure_stays_disabled : visit d result d = d := by simp [visit]
+theorem resident_stable (slot : Fin s) : visit d result slot.val = slot.val := by
   simp [visit, slot.isLt]
 
 theorem no_retry (next : Option (Fin s)) :
-    visit next (publish result) = publish result := by
+    visit d next (publish d result) = publish d result := by
   cases result with
   | some slot => exact resident_stable next slot
   | none => exact failure_stays_disabled next
 
 /-- Capacity is checked once at the threshold. Even a later visit with a
     different slot available cannot promote a rejected block. -/
-theorem placement_rejected (h : fits s t) (slot : Fin s) (bound cap : Nat)
+theorem placement_rejected (h : fits s t d) (slot : Fin s) (bound cap : Nat)
     (reject : cap < bound) (next : Option (Fin s)) :
     let decision := if bound ≤ cap then some slot else none
-    let ref := visits decision (initial s t) t
-    ref = 254 ∧ visit next ref = 254 := by
+    let ref := visits d decision (initial s t) t
+    ref = d ∧ visit d next ref = d := by
   simp [Nat.not_le.mpr reject, at_threshold _ h, publish, failure_stays_disabled]
 
 /-- Only the selected BasicBlock is written, including on eviction. -/
@@ -822,31 +826,42 @@ end BlockRef
 
 namespace Inbound
 
-abbrev Key := Fin 128 × Bool
+abbrev Key (half : Nat) := Fin half × Bool
 
-def pack (k : Key) : Fin 256 :=
-  ⟨k.1.val + (if k.2 then 128 else 0), by split <;> omega⟩
+variable {half : Nat}
 
-def unpack (b : Fin 256) : Key :=
-  (⟨b.val % 128, by omega⟩, decide (128 ≤ b.val))
+def pack (k : Key half) : Fin (2 * half) :=
+  ⟨k.1.val + (if k.2 then half else 0), by split <;> omega⟩
 
-theorem roundtrip (k : Key) : unpack (pack k) = k := by
+def unpack (b : Fin (2 * half)) : Key half :=
+  (⟨if b.val < half then b.val else b.val - half, by split <;> omega⟩, decide (half ≤ b.val))
+
+theorem roundtrip (k : Key half) : unpack (pack k) = k := by
   rcases k with ⟨s, a⟩
-  cases a <;> apply Prod.ext <;> simp [pack, unpack, Fin.ext_iff] <;> omega
+  cases a <;> apply Prod.ext <;> simp [pack, unpack, Fin.ext_iff, s.isLt] <;> omega
 
-def bytes (banks limit : Nat) := banks * (1 + limit)
+/-- Number of bytes to encode a cardinality, subject to the u16 ceiling. -/
+def width (states : Nat) := if states ≤ 256 then 1 else 2
+def capacity (states : Nat) := if width states = 1 then 256 else 65536
 
-example : bytes 3 32 = 99 := rfl
+theorem minimal (n : Nat) (h : n ≤ 65536) :
+    n ≤ capacity n ∧ (width n = 2 ↔ 256 < n) := by
+  unfold capacity width
+  split <;> simp <;> omega
+
+def bytes (banks slots limit : Nat) :=
+  banks * (width (limit + 1) + limit * width (2 * slots))
 
 /-- The occupied prefix models one destination bank, shared by both exits. -/
-def register (limit : Nat) (xs : List Key) (k : Key) : Option (List Key) :=
+def register (limit : Nat) (xs : List (Key half)) (k : Key half) : Option (List (Key half)) :=
   if k ∈ xs then some xs
   else if xs.length < limit then some (xs ++ [k]) else none
 
-theorem register_valid {limit : Nat} {xs ys : List Key} {k : Key}
-    (small : limit < 256) (bounded : xs.length ≤ limit) (unique : xs.Nodup)
+theorem register_valid {limit : Nat} {xs ys : List (Key half)} {k : Key half}
+    (small : limit < 65536) (bounded : xs.length ≤ limit) (unique : xs.Nodup)
     (ok : register limit xs k = some ys) :
-    ys.Nodup ∧ ys.length ≤ limit ∧ ys.length < 256 ∧ k ∈ ys := by
+    ys.Nodup ∧ ys.length ≤ limit ∧ ys.length < capacity (limit + 1) ∧ k ∈ ys := by
+  have room := (minimal (limit + 1) (by omega)).1
   unfold register at ok
   split at ok
   · cases ok
@@ -857,34 +872,34 @@ theorem register_valid {limit : Nat} {xs ys : List Key} {k : Key}
       simp [List.nodup_append, unique, fresh] <;> grind
     · contradiction
 
-theorem full_rejects {limit : Nat} {xs : List Key} {k : Key}
+theorem full_rejects {limit : Nat} {xs : List (Key half)} {k : Key half}
     (full : xs.length = limit) (fresh : k ∉ xs) :
     register limit xs k = none := by simp [register, fresh, full]
 
 /-- Removing a non-final key fills its hole with the last key. The remaining
     keys are a permutation of the prefix with just the removed key deleted. -/
-theorem swap_delete (left mid : List Key) (last : Key) :
+theorem swap_delete (left mid : List (Key half)) (last : Key half) :
     (left ++ last :: mid).Perm (left ++ mid ++ [last]) := by
   rw [List.append_assoc]
   exact List.Perm.append_left left (List.perm_append_comm (l₁ := [last]) (l₂ := mid))
 
 /-- At retirement the destination bank is cleared wholesale. In other banks
     only exits whose source was retired are removed. Order is immaterial. -/
-def retire (dead dst : Nat) (owner : Fin 128 → Nat) (xs : List Key) : List Key :=
+def retire (dead dst : Nat) (owner : Fin half → Nat) (xs : List (Key half)) : List (Key half) :=
   if dst = dead then [] else xs.filter (fun k => owner k.1 != dead)
 
-theorem retire_exact (dead dst : Nat) (owner : Fin 128 → Nat) (xs : List Key) (k : Key) :
+theorem retire_exact (dead dst : Nat) (owner : Fin half → Nat) (xs : List (Key half)) (k : Key half) :
     k ∈ retire dead dst owner xs ↔ k ∈ xs ∧ owner k.1 ≠ dead ∧ dst ≠ dead := by
   by_cases h : dst = dead <;> simp [retire, h]
 
 /-- Forward links and the reverse table agree even when both endpoints retire. -/
-def surviving (dead : Nat) (owner : Fin 128 → Nat) (target : Key → Option Nat)
-    (k : Key) : Option Nat :=
+def surviving (dead : Nat) (owner : Fin half → Nat) (target : Key half → Option Nat)
+    (k : Key half) : Option Nat :=
   if owner k.1 = dead ∨ target k = some dead then none else target k
 
-theorem retire_consistent (dead dst : Nat) (owner : Fin 128 → Nat)
-    (target : Key → Option Nat) (xs : List Key)
-    (consistent : ∀ k, k ∈ xs ↔ target k = some dst) (k : Key) :
+theorem retire_consistent (dead dst : Nat) (owner : Fin half → Nat)
+    (target : Key half → Option Nat) (xs : List (Key half))
+    (consistent : ∀ k, k ∈ xs ↔ target k = some dst) (k : Key half) :
     k ∈ retire dead dst owner xs ↔ surviving dead owner target k = some dst := by
   rw [retire_exact, consistent]
   unfold surviving
@@ -1217,38 +1232,37 @@ structure Entry where
   backedges : Nat
 
 /-- Logical interpreter coordinates, not the native constant-pool pointer. -/
-def unlinked (blocks : Nat → Block) (refs : Nat → UInt8) (slots : Nat)
+def unlinked (blocks : Nat → Block) (refs : Nat → Nat) (cfg : Selection)
     (words : List Nat) (count : Nat) : Exit → Entry
-  | .opcode b pc rel => ⟨⟨b, pc, rel, words⟩, select slots .opcode, count⟩
+  | .opcode b pc rel => ⟨⟨b, pc, rel, words⟩, select cfg .opcode, count⟩
   | .head b =>
     let target := blocks b
     let next : Cursor := ⟨b, target.headPc, target.entryRel, words⟩
-    ⟨next, select slots (traceExit false target next (refs b)), count⟩
+    ⟨next, select cfg (traceExit false target next (refs b)), count⟩
 
 /-- Direct dispatch uses the source block of the resident target trace. -/
 def linked (blocks : Nat → Block) (owner : Nat → Nat) (slot : Nat)
     (words : List Nat) (count : Nat) : Entry :=
   let b := owner slot
-  ⟨⟨b, (blocks b).headPc, (blocks b).entryRel, words⟩, .trace (UInt8.ofNat slot), count⟩
+  ⟨⟨b, (blocks b).headPc, (blocks b).entryRel, words⟩, .trace slot, count⟩
 
 /-- The link is live, points to the selected head, and has no outstanding
     spill. Both paths consume the same already-accounted edge. -/
-theorem linked_unlinked (blocks : Nat → Block) (refs : Nat → UInt8) (owner : Nat → Nat)
-    (slots : Nat) (slot : Fin slots) (routes : Routes) (taken : Bool)
-    (words : List Nat) (count : Nat) (cap : slots ≤ 254)
+theorem linked_unlinked (blocks : Nat → Block) (refs : Nat → Nat) (owner : Nat → Nat)
+    (cfg : Selection) (slot : Fin cfg.slots) (routes : Routes) (taken : Bool)
+    (words : List Nat) (count : Nat) (cap : cfg.slots ≤ cfg.disabled)
     (target : choose taken routes = .head (owner slot.val))
-    (live : refs (owner slot.val) = UInt8.ofNat slot.val) :
+    (live : refs (owner slot.val) = slot.val) :
     linked blocks owner slot.val words count =
-      unlinked blocks refs slots words count (choose taken routes) := by
-  have fits : slot.val < 256 := by omega
-  have active : slot.val < 254 := by omega
+      unlinked blocks refs cfg words count (choose taken routes) := by
+  have active : slot.val < cfg.disabled := by omega
   rw [target]
-  simp [linked, unlinked, traceExit, select, live, Nat.mod_eq_of_lt fits,
+  simp [linked, unlinked, traceExit, select, live,
     Nat.not_le.mpr active, slot.isLt]
 
-theorem opcode_once (blocks : Nat → Block) (refs : Nat → UInt8) (slots b pc rel count : Nat)
+theorem opcode_once (blocks : Nat → Block) (refs : Nat → Nat) (cfg : Selection) (b pc rel count : Nat)
     (prefixWords spill : List Nat) (taken : Bool) :
-    unlinked blocks refs slots (prefixWords ++ spill) count
+    unlinked blocks refs cfg (prefixWords ++ spill) count
         (choose taken (.single (.opcode b pc rel))) =
       ⟨⟨b, pc, rel, prefixWords ++ spill⟩, .interpret, count⟩ := rfl
 

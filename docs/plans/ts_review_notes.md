@@ -28,7 +28,7 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ## 2026-12-30 インタープリタ §3.3 の読み合わせ
 
-**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。課題 48-A で RAM 予算式を合成した。課題 48-B で操作配列を廃止し、再配置記録の上界を導出した。課題 48-C で進入判定から復帰までの処理量を合成した。課題 48-D で Minimal の 32 KiB 配分例を確認した。課題 48-E で 3 プロファイルと予算判定を整理した。次は課題 48-F の表現幅。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
+**2026-12-31 の再開点**　インタープリタの命令別注釈と RPN を一巡し、JIT は課題 42〜44 を統合して基本ブロックごとの累積計数に移行した。課題 45 で同期コンパイルに一本化した。課題 46 で全枠共通の配置上界と再試行禁止を確定した。課題 47 で出口を共通化した。課題 48-A で RAM 予算式を合成した。課題 48-B で操作配列を廃止し、再配置記録の上界を導出した。課題 48-C で進入判定から復帰までの処理量を合成した。課題 48-D で Minimal の 32 KiB 配分例を確認した。課題 48-E で 3 プロファイルと予算判定を整理した。課題 48-F で表現幅を静的に導出し、PC Max の JIT を確認した。次は課題 48-G の退役コスト。初期の CPS 継続（`2cda7ef6`）、入口容量と結果語の移動（`c007dda9`）、CallFrame の関数番号と復帰ブロック番号（`b547eb45`）も対応済み。
 
 **ラウンド2の方針**　要求から層ごとに Lean の定理を分類・整理する。各定理の前提をどの層が保証し、結論をどの上位の主張で使うかを照合し、対応する仕様を見直す。
 
@@ -80,11 +80,11 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 
 ### 課題 42〜44 対応済み（2026-12-31）
 
-課題 41 のカード表と減衰処理を廃止した。適格性、昇格までの残り回数、要求中、常駐、失敗時の観測抑止を既存の 1 バイトに収める。履歴分析からの重複登録も廃止した。[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`BlockRef`、TEST-JITR-145〜TEST-JITR-147 を参照する。旧エイジング専用の 5 試験は対象機構とともに廃止した。
+課題 41 のカード表と減衰処理を廃止した。適格性、昇格までの残り回数、要求中、常駐、失敗時の観測抑止を既存の参照フィールドに収める。履歴分析からの重複登録も廃止した。[`jit_abi.md`](docs/components/tier2_runtime/jit_abi.md)、`BlockRef`、TEST-JITR-145〜TEST-JITR-147 を参照する。旧エイジング専用の 5 試験は対象機構とともに廃止した。
 
 ### ラウンド1の残課題
 
-以下は読み合わせの予定。課題 48-F 以降の修正方針は各レビューで決める。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
+以下は読み合わせの予定。課題 48-G 以降の修正方針は各レビューで決める。仕様は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md)、試験は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、定理は [Tier3.lean](experiments/lean4/Fireball/Tier3.lean) を参照する。
 
 | 番号 | 対象 | 確認点 |
 | --- | --- | --- |
@@ -95,8 +95,8 @@ Loader は固定 import の事前検査結果を保存せず、通常ロード�
 | 48-B | 作業領域（対応済み） | [Workspace.lean](experiments/lean4/Fireball/RamBudget/Workspace.lean)、TEST-JITC-82・TEST-JITC-83。共用出力とステンシル別の再配置上界を W に合成 |
 | 48-C | 処理量（対応済み） | [Jit.lean](experiments/lean4/Fireball/PerformanceBudget/Jit.lean)、TEST-JITC-84・TEST-JITR-151。退役時の逆引き探索と索引の一括削除は単価評価後の最適化候補 |
 | 48-D | 具体配分（対応済み） | [Minimal.lean](experiments/lean4/Fireball/RamBudget/Minimal.lean)、TEST-CFG-22・TEST-JITR-152。単一ゲストの条件付き配分とロード境界を確認 |
-| 48-E | 構成体系（対応済み） | [Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean)、TEST-CFG-23〜TEST-CFG-25、TEST-JITR-153。PC Max は論理構成のみ JIT 対応。現行 TS は Interpreter 単独で実行できる |
-| 48-F | 表現幅 | 常駐参照と逆引きキー、生成操作数、ディスパッチャ容量を構成から静的に導出する |
+| 48-E | 構成体系（対応済み） | [Profiles.lean](experiments/lean4/Fireball/RamBudget/Profiles.lean)、TEST-CFG-23〜TEST-CFG-25、TEST-JITR-153。3 構成の論理容量と適用予算を分離 |
+| 48-F | 表現幅（対応済み） | TEST-CFG-26、TEST-JITR-154・TEST-JITR-155。参照、逆引き、索引、件数の幅を独立に導出。チェイン長の保持を廃止し、PC Max の最終枠まで確認 |
 | 48-G | 大規模キャッシュ | PC 向けの退役時の索引移動と逆引き探索を評価する |
 | 48-H | 構成別評価 | 各構成の成立条件とベンチマークを確認する |
 

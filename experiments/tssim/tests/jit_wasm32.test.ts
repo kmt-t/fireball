@@ -21,11 +21,9 @@ import { WordSummary } from "../src/tier2_runtime/wasm/stack_effect.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
 import {
   CommonCodeRegion,
-  EXIT_SLOT,
-  MAX_RESIDENT_SLOTS,
   ThreeBankCodeCache,
 } from "../src/tier3_plugins/jit/jit_cache.ts";
-import { compileBasicBlockTrace, compileLoopTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
+import { instantiateCommonBoundTrace, compileBasicBlockTrace, compileLoopTrace, planBasicBlockTrace, TraceBuilder, WASM32_STENCILS } from "../src/tier3_plugins/jit/jit_compiler.ts";
 import { opcodeBenefitScore } from "../src/tier3_plugins/jit/jit_runtime.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
@@ -252,7 +250,7 @@ test("TEST-INTP-101: unlinked resident successor runs once before yielding, with
     const { stats, commonCode } = sys.jit;
     assert.ok(commonCode);
     assert.equal(stats.compilations, 2);
-    assert.equal(commonCode.getChainTarget(0), EXIT_SLOT);
+    assert.equal(commonCode.getChainTarget(0), commonCode.exitSlot);
     const hits = stats.traceHits;
     const out = v.prepareExport("two_loops", [1, 9]);
     assert.ok(out?.kind === "yield" && out.reason === YIELD_REASON.backedge);
@@ -436,7 +434,7 @@ test("Wasm32JitPlugin links adjacent loop traces at runtime and unlinks cleanly 
   cache.rotateAndEvictOldest();
   cache.rotateAndEvictOldest();
   assert.equal(cache.hasDanglingChain(), false);
-  assert.equal(common.getChainTarget(0), EXIT_SLOT);
+  assert.equal(common.getChainTarget(0), common.exitSlot);
   assert.equal(block0.jitCacheReference, 73);
   assert.deepEqual(jit.vsoc.callExport("two_loops", [4, 3]), { kind: "returned", values: [40] });
 });
@@ -504,7 +502,7 @@ test("Wasm32JitPlugin lowers global.get via Runtime API and excludes escaping-br
   const cache = new ThreeBankCodeCache(160);
   for (let i = 0; i < 300; i += 1) {
     const entry = cache.insert(i * 16, null, 40);
-    assert.ok(entry.slotId >= 0 && entry.slotId < MAX_RESIDENT_SLOTS);
+    assert.ok(entry.slotId >= 0 && entry.slotId < cache.numBuffers * cache.bankEntryCapacity);
   }
   assert.equal(cache.hasDanglingChain(), false);
 });
@@ -1135,12 +1133,14 @@ test("TEST-INTP-107: non-loop basic blocks chain 2-exit if/else and br_if traces
   }
   const cache = jit.jit!.codeCache!;
   const common = jit.jit!.commonCode!;
+  assert.equal(thenBlock.entryStackWords, 0);
+  assert.equal(cache.getEntryBySlot(thenBlock.jitCacheReference)?.frameDepth, 1);
   let hasTwoExitLink = false;
   cache.forEachResident((e) => {
     if (e.chainTargetSlot !== null && e.altChainTargetSlot !== null) {
       hasTwoExitLink = true;
-      assert.notEqual(common.getChainTarget(e.slotId), EXIT_SLOT);
-      assert.notEqual(common.getAltChainTarget(e.slotId), EXIT_SLOT);
+      assert.notEqual(common.getChainTarget(e.slotId), common.exitSlot);
+      assert.notEqual(common.getAltChainTarget(e.slotId), common.exitSlot);
     }
   });
   assert.equal(hasTwoExitLink, true);
@@ -1830,7 +1830,6 @@ for (const measureInstructions of [false, true]) test(`JIT records trap exits an
   assert.ok(entry);
   assert.equal(typeof entry.stackWords, "number");
   assert.equal(typeof entry.chainWords, "number");
-  assert.equal(entry.chainBodyCount, 1);
   assert.equal(entry.frameDepth, 0);
 
   // Trigger a second JIT-entered trap inside the loop using div by zero in the loop body
@@ -2133,6 +2132,7 @@ function resourceCandidate(body: CodeBuilder, enableRpn: boolean, locals: number
   assert.ok(loaded.ok);
   const mod = loaded.value;
   return {
+    common: sys.jit!.commonCode!,
     compile: (operations: number, bytes = 1536, bankBytes = 2048, slot = 0) => compileBasicBlockTrace(
       mod, mod.blocks[0]!, slot, operations, 1, sys.jit!.commonCode!,
       { enableRpn, maxBodyBytes: bytes, bankBytes, withInstrumentation: true }),
@@ -2218,7 +2218,7 @@ test("TEST-JITC-80: nop and END_STACK are free, but one MAC reserves its full ex
 test("TEST-JITR-139: placement includes the envelope and API pool at the widest slot", () => {
   const item = resourceCandidate(new CodeBuilder().i32Const(1).op(OP.I32_POPCNT), false, 0);
   const trace = item.compile(2);
-  const widest = item.compile(2, 1536, 2048, MAX_RESIDENT_SLOTS - 1);
+  const widest = item.compile(2, 1536, 2048, item.common.exitSlot - 1);
   assert.ok(trace.ok && widest.ok);
   const bytes = widest.value.codeBytes + 4;
   assert.equal(trace.value.placementBytes, trace.value.codeBytes + 4);
@@ -2232,11 +2232,11 @@ test("TEST-JITR-148: admission matches the maximum emitted size over the configu
   const sys = createSystem({ mode: "jit" });
   const loaded = sys.vsoc.load(buildSumLoopWasm());
   assert.ok(loaded.ok && sys.jit?.commonCode);
-  const common = sys.jit.commonCode;
   const mod = loaded.value;
   for (const slotCount of [3, 33, 63, 66, 72]) {
+    const common = new CommonCodeRegion({ slots: slotCount });
     const compile = (slot: number, bankBytes: number) =>
-      compileLoopTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { slotCount, bankBytes });
+      compileLoopTrace(mod, mod.blocks[0]!, slot, 64, 1, common, { bankBytes });
     const sizes = Array.from({ length: slotCount }, (_, slot) => {
       const trace = compile(slot, 2048);
       assert.ok(trace.ok);
@@ -2352,7 +2352,7 @@ test("TEST-JITR-141: preview at saturation preserves residents until successful 
       assert.equal(cache.residentCount, Math.min(Math.floor(i / limit), 2) * limit + i % limit + 1);
     }
   }
-  assert.throws(() => new ThreeBankCodeCache(2048, {}, 3, 25));
+  assert.throws(() => new ThreeBankCodeCache(2048, {}, 3, 10923));
 });
 
 test("TEST-JITR-142: both exits share a bank limit and failed retarget preserves the old edge", () => {
@@ -2422,7 +2422,7 @@ test("TEST-JITR-144: 32 packed exits per bank, including the highest alternate s
   assert.equal(cache.stats.unlinkedChains, 32);
   assert.equal(entries[71]!.chainTargetSlot, null);
   assert.equal(entries[71]!.altChainTargetSlot, 48);
-  assert.throws(() => new ThreeBankCodeCache(2048, {}, 3, 24, 256));
+  assert.throws(() => new ThreeBankCodeCache(2048, {}, 3, 24, 65536));
 });
 
 test("TEST-JITR-145: slot and countdown ranges exactly fill a byte", () => {
@@ -2439,7 +2439,15 @@ test("TEST-JITR-145: slot and countdown ranges exactly fill a byte", () => {
     }
     assert.equal(sys.jit.stats.compilations, 1);
     sys.destroy();
-    for (const jitHotThreshold of [0, 1.5, threshold + 1]) {
+    const wide = createSystem({ mode: "jit", config: { ...config, jitHotThreshold: threshold + 1 } });
+    assert.equal(wide.jit?.jitUnobserved, 65534);
+    const m = wide.vsoc.load(buildSumLoopWasm());
+    assert.ok(m.ok);
+    assert.equal(m.value.blocks[0]!.jitCacheReference, 254);
+    wide.vsoc.callExport("sum", [1]);
+    assert.equal(m.value.blocks[0]!.jitCacheReference, 253);
+    wide.destroy();
+    for (const jitHotThreshold of [0, 1.5]) {
       assert.throws(() => createSystem({ mode: "jit", config: { ...config, jitHotThreshold } }), /hot threshold/);
     }
   }
@@ -2644,6 +2652,7 @@ test("TEST-JITR-152: Minimal accepts the sum loop and refuses oversized metadata
     const accepted = sys.vsoc.load(buildSumLoopWasm());
     assert.ok(accepted.ok && accepted.value.arenaLayout && sys.jit?.commonCode);
     assert.ok(accepted.value.arenaLayout.totalBytes <= sys.config.runtimeArenaBytes);
+    assert.equal(sys.jit.commonCode.traceTable.length, 13);
     assert.ok(sys.jit.commonCode.codeBytes <= 1024);
     assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
     assert.equal(sys.jit.stats.compilations, 1);
@@ -2658,8 +2667,88 @@ test("TEST-JITR-153: Standard loads the common code and promotes the sum loop", 
   const sys = createSystem({ configPath: STANDARD_CONFIG_PATH });
   assert.ok(sys.vsoc.load(buildSumLoopWasm()).ok);
   assert.ok(sys.jit?.commonCode && sys.jit.commonCode.codeBytes <= 2048);
+  assert.equal(sys.jit.commonCode.traceTable.length, 73);
   assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
   assert.equal(sys.jit.stats.compilations, 1);
   assert.ok(sys.jit.stats.traceHits > 0);
+  sys.destroy();
+});
+
+test("TEST-JITR-154: PC Max dispatches the last slot and its four-byte packed record", async () => {
+  const { PC_MAX_CONFIG_PATH } = await import("../src/tier1_core/config.ts");
+  const sys = createSystem({ configPath: PC_MAX_CONFIG_PATH, enableRpn: false });
+  const loaded = sys.vsoc.load(buildSumLoopWasm());
+  assert.ok(loaded.ok && sys.jit?.commonCode);
+  const common = sys.jit.commonCode;
+  assert.equal(common.traceTable.length, 12289);
+  assert.equal(loaded.value.blocks[0]!.jitCacheReference, 12289);
+  assert.deepEqual(sys.vsoc.callExport("sum", [10]), { kind: "returned", values: [55] });
+  assert.equal(sys.jit.stats.compilations, 1);
+  sys.jit.flush();
+  assert.equal(loaded.value.blocks[0]!.jitCacheReference, 65534);
+  const m = sys.vsoc.load(emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(7).op(OP.I32_POPCNT).op(OP.RETURN).bytes }],
+  }));
+  assert.ok(m.ok);
+  const region = sys.jit.commonCode;
+  const last = region.exitSlot - 1;
+  const compile = (slot: number, bankBytes: number) => compileBasicBlockTrace(
+    m.value, m.value.blocks[0]!, slot, 1024, 1, region, { enableRpn: false, maxBodyBytes: 65536, bankBytes });
+  const trace = compile(last, 2048);
+  assert.ok(trace.ok);
+  const bytes = trace.value.placementBytes;
+  assert.ok(compile(0, bytes).ok);
+  assert.deepEqual(compile(0, bytes - 1), { ok: false, error: "bank_too_small" });
+  const records: number[] = [];
+  region.setApiDispatcher((_api, packed) => { records.push(packed); return 0; });
+  region.registerSlot(last, instantiateCommonBoundTrace(trace.value, last, new WebAssembly.Memory({ initial: 1 }), region, false));
+  assert.equal(region.enterTrace(last), last);
+  assert.deepEqual(records, [12287 * 256]);
+  sys.destroy();
+});
+
+test("TEST-JITR-155: wide sorted slots and both reverse keys survive until retirement", () => {
+  const cache = new ThreeBankCodeCache(4096, {}, 3, 4096, 256);
+  for (let i = 0; i < 12288; i++) cache.insert(i * 4, null, 1);
+  const last = cache.getEntryByPc(12287 * 4)!;
+  assert.equal(last.slotId, 12287);
+  for (let i = 12160; i < 12288; i++) {
+    assert.ok(cache.linkChain(i, 4096));
+    assert.ok(cache.linkAltChain(i, 4096));
+  }
+  assert.equal(cache.linkChain(12159, 4096), false);
+  cache.rotateAndEvictOldest();
+  cache.rotateAndEvictOldest();
+  assert.equal(cache.stats.unlinkedChains, 256);
+  assert.equal(last.chainTargetSlot, null);
+  assert.equal(last.altChainTargetSlot, null);
+});
+
+test("TEST-JITR-154: PC Max retains 1024 emitted operations and depth 256", async () => {
+  const { PC_MAX_CONFIG_PATH } = await import("../src/tier1_core/config.ts");
+  const sys = createSystem({ configPath: PC_MAX_CONFIG_PATH, enableRpn: false });
+  const body = new CodeBuilder().i32Const(1).raw(Array(1023).fill(OP.I32_EQZ)).op(OP.RETURN);
+  const nested = new CodeBuilder();
+  for (let i = 0; i < 255; ++i) nested.block();
+  nested.i32Const(1).if_().i32Const(1).localSet(0);
+  for (let i = 0; i < 256; ++i) nested.end();
+  const loaded = sys.vsoc.load(emitWasmModule({
+    types: [{ params: [], results: [VALTYPE_I32] }],
+    functions: [
+      { typeIndex: 0, locals: [], exportName: "run", body: body.bytes },
+      { typeIndex: 0, locals: [VALTYPE_I32], exportName: "deep", body: nested.localGet(0).bytes },
+    ],
+  }));
+  assert.ok(loaded.ok && sys.jit?.commonCode);
+  const m = loaded.value;
+  assert.ok(m.blocks.some(b => b.entryFrameDepth === 256 && b.entryStackWords === 0));
+  const compile = (limit: number) => compileBasicBlockTrace(m, m.blocks[0]!, 0, limit, 1,
+    sys.jit!.commonCode!, { enableRpn: false, maxBodyBytes: sys.config.jitMaxBodyBytes!, bankBytes: sys.config.jitBankSize! });
+  const trace = compile(1024);
+  assert.ok(trace.ok);
+  assert.equal(trace.value.staticInstructions, 1024);
+  assert.deepEqual(compile(1023), { ok: false, error: "trace_too_large" });
   sys.destroy();
 });

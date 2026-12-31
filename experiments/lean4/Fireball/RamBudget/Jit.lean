@@ -23,7 +23,7 @@ structure Costs where
 
 def slots (l : Layout) := l.banks * l.entries
 def cache (l : Layout) := l.common + l.banks * l.bankBytes
-def known (l : Layout) := cache l + l.banks * (1 + l.inbound)
+def known (l : Layout) := cache l + Fireball.Tier3.Inbound.bytes l.banks (slots l) l.inbound
 def resident (l : Layout) (d : Costs) :=
   known l + slots l * (d.descriptor + d.index) + d.management
 
@@ -38,7 +38,7 @@ theorem disabled (core : Nat) : peak core none = core := rfl
     not charged a second time. The reverse tables are fixed capacity. -/
 theorem resident_bound (l : Layout) (d : Costs) (bs : List Usage)
     (count : bs.length = l.banks) (ok : ∀ b ∈ bs, valid b l.bankBytes l.entries) :
-    l.common + (bs.map Usage.bytes).sum + l.banks * (1 + l.inbound) +
+    l.common + (bs.map Usage.bytes).sum + Fireball.Tier3.Inbound.bytes l.banks (slots l) l.inbound +
       (bs.map Usage.count).sum * (d.descriptor + d.index) + d.management ≤ resident l d := by
   obtain ⟨bytes, entries⟩ := totals bs l.bankBytes l.entries ok
   rw [count] at bytes entries

@@ -142,7 +142,7 @@ sequenceDiagram
 ### 5.1 エラーハンドリング戦略
 <!-- traceability: {META_RecoveryStrategy} -->
 
-本コンポーネントでは、エラーコードではなくリカバリー戦略を返すことで、呼び出し側が具体的なアクションを取れるようにする。
+本コンポーネントでは、エラーコードではなくリカバリー戦略を返すことで、呼び出し側が具体的なアクションを取れるようにする。共有の `recovery-strategy-category`（`ignore` / `retry` / `restart` / `panic`）の型正本は Tier 1 Core の [coos_system_contract.wit](docs/components/tier1_core/wit/coos_system_contract.wit) `types` に置く。
 
 #### リカバリー戦略の種類と具体的ポリシー
 <!-- traceability: {META_RecoveryStrategy} -->
@@ -178,11 +178,11 @@ enum class service_load_result_t : uint32_t {
     PANIC = 3      // 当該サービスは起動不可
 };
 ```
-サービスロード処理において `IGNORE` は非適用（ロード失敗を無視して未初期化のまま続行することは許容されない）であり、`SUCCESS` または 3 つのエラーリカバリー戦略（`RETRY`, `RESTART`, `PANIC`）のいずれかを返却する。各ステータスに応じて、呼び出し側（システムマネージャなど）は本書のリカバリー戦略ポリシーに従うアクションを決定し、実行する。 `{META_RecoveryStrategy}`
+サービスロード処理では `recovery-strategy-category` のうち `ignore` を非適用とし（ロード失敗を無視して未初期化のまま続行することは許容されない）、`service_load_result_t` として `SUCCESS` または 3 つのエラーリカバリー戦略（`RETRY`, `RESTART`, `PANIC`）のいずれかを返却する。各ステータスに応じて、呼び出し側（システムマネージャなど）は本書のリカバリー戦略ポリシーに従うアクションを決定し、実行する。 `{META_RecoveryStrategy}`
 
 ### 5.3 URI/IPCインターフェース
 <!-- traceability: {META_RecoveryStrategy} {URIAbstraction} {TypeSafeMessaging} {OwnershipTransfer} {WIT_Common_Types} -->
-サービスの名前解決と要求・応答は [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) のURI・IPC契約に従う。メッセージの型は [`ipc_router_contract.wit`](docs/components/tier1_interface/wit/ipc_router_contract.wit) の `types` を正本とする。本書では共通ヘッダ、Key-Value表現、およびHAL内部コマンドIDを再定義しない。
+サービスの名前解決と要求・応答は [`ipc_router.md`](docs/components/tier1_interface/ipc_router.md) のURI・IPC契約に従う。メッセージの型は [`ipc_router_contract.wit`](docs/components/tier1_interface/wit/ipc_router_contract.wit) の `types` を正本とし、リカバリー戦略の列挙型は [`coos_system_contract.wit`](docs/components/tier1_core/wit/coos_system_contract.wit) の `types.recovery-strategy-category` を参照する。本書では共通ヘッダ、Key-Value表現、およびHAL内部コマンドIDを再定義しない。
 
 サービスは受信した要求を処理し、同じIPCメッセージへ応答を設定する。サービスの回復判断は本書のリカバリー戦略ポリシーに従う。
 

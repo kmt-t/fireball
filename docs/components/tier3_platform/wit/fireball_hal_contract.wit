@@ -1,28 +1,9 @@
 package fireball:host@0.1.0;
 
-/// HAL契約で共有するリカバリー戦略と型
+/// HAL契約で共有するバッファスライスと方向型
+/// リカバリー戦略カテゴリ（recovery-strategy-category）および operation-result の正本は
+/// Tier 1 Core (`fireball:core/types` / coos_system_contract.wit) に置く。
 interface types {
-    /// 障害時のリカバリー戦略カテゴリ
-    enum recovery-strategy-category {
-        /// エラーを無視して処理を継続
-        ignore,
-        /// 同一パラメータによる再試行
-        retry,
-        /// モジュールまたはシステムの再初期化が必要
-        restart,
-        /// 致命的エラー（システム停止・ダンプ）
-        panic,
-    }
-
-    /// 基本操作結果型
-    type operation-result = result<_, recovery-strategy-category>;
-    /// モジュールロード結果型
-    type load-result = result<_, recovery-strategy-category>;
-    /// サービス登録結果型
-    type registration-result = result<_, recovery-strategy-category>;
-    /// IPCルーティング結果型
-    type routing-result = result<_, recovery-strategy-category>;
-
     /// ゲストから見た方向。貸与中の変更はできない。
     enum buffer-direction {
         tx,
@@ -40,7 +21,8 @@ interface types {
 
 /// WASI 0.3p / IPC 動的インターフェース取得・HALバッファ解決（URI Resolver）
 interface resolver {
-    use types.{buffer-direction, hal-buffer-slice, operation-result, recovery-strategy-category};
+    use fireball:core/types.{operation-result, recovery-strategy-category};
+    use types.{buffer-direction, hal-buffer-slice};
 
     /// IPC 宛先 URI から通信チャネルハンドルを取得。登録中の対応は一意。
     get-interface: func(uri: string) -> result<u32, recovery-strategy-category>;
@@ -50,6 +32,7 @@ interface resolver {
     /// 借り手とハンドルを照合して返却する。タスク消滅時は COOS が ID 再利用前に回収する。
     unmap-buffer: func(handle: u32) -> operation-result;
     /// rx 専用。受信バイト数を返す。正のときだけ読出しを許可する。
+    /// 0 返却は現在の無受信・EOF を表し、非ブロッキング再試行の retry 戦略とは呼び出し元で区別する。
     stream-read: func(handle: u32, buffer: hal-buffer-slice) -> result<u32, recovery-strategy-category>;
     /// tx 専用。要求の受理から応答まで送信内容を固定し、送信バイト数を返す。
     stream-write: func(handle: u32, buffer: hal-buffer-slice) -> result<u32, recovery-strategy-category>;

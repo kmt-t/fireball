@@ -560,7 +560,7 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | vSoC 実行エンジンからトラップされたメモリアクセスを高速RAMバイパス判定し、Stage 2 は固定ページを直接読み、FC=13,14,15 は TLB または FlatMap で PTE を解決して権限を検査する。 |
-| シグネチャ | `dispatch-access(addr: mem-address, buffer: list<u8>, is-write: bool) -> operation-result` |
+| シグネチャ | `dispatch-access(addr: u32, buffer: list<u8>, is-write: bool) -> operation-result` |
 | 引数と役割 | `addr`: アクセス先アドレス（`raw` アドレス）<br>`buffer`: データバッファ (read時out, write時in)<br>`is-write`: 書き込みフラグ |
 | 事前条件 | リニアRAMまたは vMMIO領域（制限空間内）への正常な境界内アクセスであること。 |
 | 事後条件 | 許可アドレス：ハンドラ実行完了 / メモリアクセス完了。非許可アドレス：アクセス違反トラップ。 |

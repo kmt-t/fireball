@@ -117,14 +117,14 @@ WIT インターフェース名は kebab-case で定義する。C++ の公開 AP
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | ホスト用ヒープから任意サイズのブロックを確保する。 |
-| シグネチャ | `host-alloc(size: byte-count) -> result<address, memory-error>`<br>(C++マッピング: `fireball::co_mem::host_alloc`) |
-| 引数 | `size`: 確保するバイト数 |
+| シグネチャ | `host-alloc(size-bytes: u32) -> result<u32, memory-error>`<br>(C++マッピング: `fireball::co_mem::host_alloc`) |
+| 引数 | `size-bytes`: 確保するバイト数 |
 | 戻り値 | 成功時は確保されたブロックの先頭アドレス。失敗時は `memory-error` |
 
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | `host-alloc` で確保したブロックを個別に解放する。 |
-| シグネチャ | `host-free(addr: address) -> result<_, memory-error>`<br>(C++マッピング: `fireball::co_mem::host_free`) |
+| シグネチャ | `host-free(addr: u32) -> result<_, memory-error>`<br>(C++マッピング: `fireball::co_mem::host_free`) |
 | 引数 | `addr`: 解放するブロックのアドレス |
 | 戻り値 | 成功時は空。不正アドレス・二重解放時は `memory-error` |
 
@@ -169,7 +169,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | IPC転送用の共有メモリブロックを割り当てる。4KBのFC=14仮想予約スロットは物理SHM容量とは独立し、物理バック領域は指定サイズ分だけ消費する。 |
-| シグネチャ | `allocate-shared(size-bytes: byte-count) -> result<shm-handle, memory-error>` |
+| シグネチャ | `allocate-shared(size-bytes: u32) -> result<shm-handle, memory-error>` |
 | 引数 | `size-bytes`: 割り当てサイズ |
 | 戻り値 | 成功時は `shm-handle`（`system_memory_contract.wit` `types.shm-handle`。ハンドル値・物理バック領域の基点アドレス・サイズ・所有タスクを持つレコード）。FC=14のゲスト仮想アドレスはハンドルの予約ページ番号から別途求める。C++ 実装はこれを RAII 所有権付きの `shared_block` ラッパーで包み、デストラクタでの自動解放を保証する（`ADR-MEM-02`）。失敗時は `memory-error` |
 | 補足 | なお、HAL デバイス通信用のバッファは本共有メモリとは直交し、各 HAL ドライバが個別に確保する。 |
@@ -178,7 +178,7 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 実行中タスクへ付与済みの共有メモリの所有ビューを取得する。 |
-| シグネチャ | `claim(handle: address) -> result<shm-handle, memory-error>` |
+| シグネチャ | `claim(handle: u32) -> result<shm-handle, memory-error>` |
 | 引数 | `handle`: 共有メモリハンドル値（`system_memory_contract.wit` の `shm-handle.handle` と同一の不透明な選択値。慣用的に `shm-id` とも呼ぶ） |
 | 戻り値 | 成功時は `shm-handle`（C++ 実装は `shared_block` ラッパーとして返す） |
 | 事前条件 | IPC が同じ割当てを実行中タスクへ Grant 済みであること。数値だけから新たな Grant や二つ目の所有ラッパーを生成しない |
@@ -187,10 +187,10 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 共有メモリの貸与を終了する。再利用可能になる条件は「返却と再利用」（`{ResourceLifecycle}`）に従う。 |
-| シグネチャ | `release(handle: address) -> result<_, memory-error>` |
+| シグネチャ | `release(handle: u32) -> result<_, memory-error>` |
 | 引数 | `handle`: 解放するブロックのハンドル値 |
 | 戻り値 | 成功時は空。所有者以外からの呼び出しは `memory-error`（`invalid-owner`） |
-| 補足 | 通常は `shared-block` のデストラクタ（RAII drop）を通じて暗黙に呼び出され、明示呼び出しを必要としない。 |
+| 補足 | 通常は `shared_block` のデストラクタ（RAII drop）を通じて暗黙に呼び出され、明示呼び出しを必要としない。 |
 
 #### 5.1.4 ランタイム用バンプアロケータ（`runtime-bump-allocator`）
 <!-- traceability: {OneRuntimeOneGuest} -->
@@ -208,8 +208,8 @@ VM 生成時に管理側が選択した VM スロットを COOS の実行文脈�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | アリーナ内で固定長データを一括確保方向へ切り出す。 |
-| シグネチャ | `bump-alloc(arena: runtime-arena, size: byte-count) -> result<address, memory-error>`<br>(C++マッピング: `fireball::co_mem::bump_alloc`) |
-| 引数 | `arena`: 対象アリーナ<br>`size`: 確保サイズ |
+| シグネチャ | `bump-alloc(arena: runtime-arena, size-bytes: u32) -> result<u32, memory-error>`<br>(C++マッピング: `fireball::co_mem::bump_alloc`) |
+| 引数 | `arena`: 対象アリーナ<br>`size-bytes`: 確保サイズ |
 | 戻り値 | 成功時は確保領域の先頭アドレス |
 
 | 項目 | 内容 |

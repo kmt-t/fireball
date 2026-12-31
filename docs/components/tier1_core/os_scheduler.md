@@ -194,8 +194,7 @@ stateDiagram-v2
 
 ### 5.1 インターフェース設計
 
-#### 5.1.1 公開API
-外部から利用可能なオブジェクト指向APIを定義する。依存関係は `initialize` メソッドで注入する。
+境界公開操作（`yield-task`, `notify-interrupt`, `trigger-idle`）と `scheduler-error` の型正本は [coos_system_contract.wit](docs/components/tier1_core/wit/coos_system_contract.wit) であり、以下はその C++ 実装向け内部・システム API（`init_scheduler` による静的 Concepts 注入を含む）を補足する。
 
 ##### 初期化 (`init-scheduler`)
 
@@ -217,9 +216,9 @@ stateDiagram-v2
 | 項目 | 内容 | 型分類 |
 | :--- | :--- | :--- |
 | 機能概要 | 新しいWASMタスクを生成し、実行可能キューの末尾に追加する。 | 操作定義 |
-| シグネチャ | `auto spawn(const char* name, wasm_entry_t entry) -> result<os_task_id_t, os_result_t>` | 関数プロトタイプ |
+| シグネチャ | `auto spawn(const char* name, wasm_entry_t entry) -> result<task-id, scheduler-error>` | 関数プロトタイプ |
 | 引数 | - `name`: タスク名称。生存期間がプログラム起動から終了まで静的に保証されたヌル終端文字列（`const char*`）。動的ヒープ確保を避けるため、内部でのコピーは行わず、ポインタ参照のみを保持する。<br>- `entry`: WASMエントリポイントとなる関数ポインタ型 `wasm_entry_t`（C++での型エイリアス定義は `using wasm_entry_t = void(*)(void*);`。コルーチン生成時に初期コルーチンフレームの起動先として紐付けられる）。 | 引数定義 |
-| 戻り値 | 成功時は静的に割り当てられたタスクIDである `os_task_id_t` を返し、失敗時はエラーコードを示す `os_result_t` （例：`ERR_NO_MEMORY` = TCBプール領域満杯でメモリ確保不可、`ERR_MAX_TASKS_REACHED` = 登録タスク数がシステム上限に到達、`ERR_INVALID_ARG` = 引数不正）を返す `result<os_task_id_t, os_result_t>` 型。動的ヒープ確保は一切行われず、静的メモリ内の固定長配列（`std::array<TCB, FB_CONF_MAX_TASKS>`）から空きスロットが割り当てられる。 | 結果型 |
+| 戻り値 | 成功時は静的に割り当てられた `task-id`（C++ `os_task_id_t`）を返し、失敗時は `coos_system_contract.wit` の `scheduler-error`（`task-capacity-exceeded` = TCB プール満杯・タスク上限到達、`duplicate-task` = ID 重複、`task-not-found` = 未存在）を返す。動的ヒープ確保は一切行われず、静的メモリ内の固定長配列（`std::array<TCB, FB_CONF_MAX_TASKS>`）から空きスロットが割り当てられる。 | 結果型 |
 | 事前条件 | スケジューラが初期化済みであること。管理タスク数上限（scheduler_config）に達していないこと。 | 条件 |
 | 事後条件 | 新しいタスクが実行可能キューの末尾に追加される。TCBが満杯の場合は、終了済みタスクの中で最古のスロットを先に返却する。 | 状態変化 |
 | 不変条件 | タスクIDは生存タスク間で一意とする。IDは当該タスクの生存期間内だけ有効とし、終了タスクの登録・待機・所有資源の解放後に再利用を許可する。終了済みIDの使用は契約違反とする。 | 制約 |
@@ -231,9 +230,9 @@ stateDiagram-v2
 | 項目 | 内容 | 型分類 |
 | :--- | :--- | :--- |
 | 機能概要 | 既存のコルーチンオブジェクトからネイティブタスクを生成し、READY キューに追加する。 | 操作定義 |
-| シグネチャ | `auto fireball::spawn_task(task&& t) -> result<os_task_id_t, os_result_t>` | 関数プロトタイプ |
+| シグネチャ | `auto fireball::spawn_task(task&& t) -> result<task-id, scheduler-error>` | 関数プロトタイプ |
 | 引数 | `t`: 移動セマンティクスによるムーブ専用のコルーチンタスクオブジェクト。<br>※ コルーチンフレームの有界性を担保するため、`t` の `promise_type` は `operator new`/`operator delete` をオーバーライドし、[`system_memory.md`](docs/components/tier1_interface/system_memory.md)（タスクヒープ、`task-heap`）の型付きスロット貸与API（`acquire_slot<T>()`/`pool_ref<T>`、カーネルプール `FB_CONF_KERNEL_HEAP_SIZE` 内から確保）を介してコルーチンフレームを確保する（`malloc`/`new` を用いない）。`t` はこの静的スロット割り当てに適合するコンパイル時コンセプト `is_heap_less<task>` を満たす型でなければならない。 | 引数定義 |
-| 戻り値 | 成功時は割り当てられたタスクID `os_task_id_t` を返し、失敗時はエラーコードを示す `os_result_t` （例：`ERR_MEM_FULL`, `ERR_INVALID_ARG`）を返す `result<os_task_id_t, os_result_t>` 型。 | 結果型 |
+| 戻り値 | 成功時は割り当てられた `task-id`（C++ `os_task_id_t`）を返し、失敗時は `scheduler-error`（`task-capacity-exceeded`, `duplicate-task` 等）を返す。 | 結果型 |
 | 事前条件 | `t` が有効なコルーチンハンドルを保持していること。 | 条件 |
 | 事後条件 | タスクが READY キューに追加される。 | 状態変化 |
 
@@ -243,8 +242,8 @@ stateDiagram-v2
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | 現在のタスクを実行可能キュー末尾に移動し、READY 先頭のタスクへ極低オーバーヘッドでコンテキストを切り替える。 |
-| シグネチャ | `yield() -> void` |
+| 機能概要 | 現在のタスクを実行可能キュー末尾に移動し、READY 先頭のタスクへ極低オーバーヘッドでコンテキストを切り替える（WIT `yield-task` に対応）。 |
+| シグネチャ | `yield-task() -> ()`（C++ 実装では `yield()`） |
 | 事前条件 | タスク実行コンテキスト内から呼び出されること（ISRからの呼び出し不可）。 |
 | 事後条件 | 現在のタスクが READY キューの末尾に移動し、次タスクに切り替わる。 |
 
@@ -254,11 +253,11 @@ stateDiagram-v2
 | 事前条件 | `init-scheduler` が完了していること。 |
 | 事後条件 | スケジューリングループを開始し、READYキューのタスクを順次ディスパッチする。各タスクの終了条件はそのタスク/APIの契約に従う。 |
 
-##### アイドルハンドラ設定（set_idle_handler）
+##### アイドルハンドラ設定・起動（`set_idle_handler` / `trigger-idle`）
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | READYキューが空になった際に呼び出されるアイドル時処理を登録する。 |
-| シグネチャ | `set_idle_handler(handler: idle_handler) -> void` |
+| 機能概要 | `set_idle_handler` は READY キューが空になった際に実行するアイドル時フックを登録し、WIT の `trigger-idle()` は登録済みフックを起動する。 |
+| シグネチャ | `set_idle_handler(handler: idle_handler) -> void` / WIT `trigger-idle: func()` |
 | 引数 | `handler`: 関数ポインタ (`void(*)()`) |
 
 ##### 時刻待機（wait_until、内部契約）
@@ -297,7 +296,7 @@ stateDiagram-v2
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 指定したタスクを終了し、リソースを解放する。 |
-| シグネチャ | `terminate(id: os-task-id) -> void` |
+| シグネチャ | `terminate(id: task-id) -> void` |
 | 引数 | `id`: 終了対象のタスクID |
 | 事前条件 | `id` が有効なタスクを指していること。 |
 | 事後条件 | タスクに関連するメモリリソース（TCB等）が解放され、全キューから除外される。 |

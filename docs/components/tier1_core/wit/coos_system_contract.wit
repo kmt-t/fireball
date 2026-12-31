@@ -18,6 +18,21 @@ interface types {
         task-not-found,
     }
 
+    /// 障害時のリカバリー戦略カテゴリ（全 Tier 共有の正本）
+    enum recovery-strategy-category {
+        /// エラーを無視して処理を継続
+        ignore,
+        /// 同一パラメータによる再試行
+        retry,
+        /// モジュールまたはシステムの再初期化が必要
+        restart,
+        /// 致命的エラー（システム停止・ダンプ）
+        panic,
+    }
+
+    /// 基本操作結果型
+    type operation-result = result<_, recovery-strategy-category>;
+
     /// 協調スケジューラへ渡す汎用割り込みイベント
     /// ベクタ実装や物理アドレスを含まず、固定5ワードの原因情報だけを保持する
     record interrupt-event {
@@ -73,7 +88,7 @@ interface scheduler {
     /// 起床後の取得で処理責任をタスクへ移す。取得前に終了した場合は再配送しない。
     notify-interrupt: func(event: interrupt-event) -> bool;
 
-    /// アイドル時フックコールバックの登録（システムアイドル時のログフラッシュ等）
+    /// アイドル時フックの起動（登録済みのシステムアイドル時ログフラッシュ等を実行する）
     trigger-idle: func();
 }
 

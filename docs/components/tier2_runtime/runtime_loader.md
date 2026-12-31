@@ -324,14 +324,14 @@ sequenceDiagram
 ### 5.1 公開API
 外部から利用可能なオブジェクト指向APIを定義する。
 
-以下で用いる `operation-result` は [`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit) の `types.operation-result` 型別名であり、成功値または `recovery-strategy-category` を返す。
+以下で用いる `operation-result` および `recovery-strategy-category` は Tier 1 Core [`coos_system_contract.wit`](docs/components/tier1_core/wit/coos_system_contract.wit) の `types` に定義された共通型であり、操作ごとの成否または回復方針を返す。
 
 #### 準備（prepare）
 
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | ROM上のWASMバイナリをパースし、内部レジストリに登録してビューを取得する。 |
-| シグネチャ | `prepare(wasm: binary-view) -> result<wasm-module-view, sys-recovery-strategy>` |
+| シグネチャ | `prepare(wasm: binary-view) -> result<wasm-module-view, recovery-strategy-category>` |
 | 引数 | `wasm`: WASMバイナリデータ (ROM直接参照) |
 | 戻り値 | 成功時は `wasm-module-view` リソース、失敗時はリカバリ戦略 |
 | 事前条件 | システムが初期化済みであること。 |

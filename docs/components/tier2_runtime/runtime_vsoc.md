@@ -89,7 +89,7 @@ vSoC全体の可変な実行時状態を保持する構造体。
 
 | 項目名 | 機能と役割 | 備考（制約、型など） |
 | :--- | :--- | :--- |
-| 実行状態 | 現在のvSoCの実行状態（停止、実行中、ブレークポイント等）。 | `VsocState` 列挙型 |
+| 実行状態 | 現在のvSoCの実行状態（[runtime_vsoc_contract.wit](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit) の `vsoc-state` および §4.2 の内部状態）。 | `vsoc-state` 列挙型 |
 | 割り込みイベント状態 | COOSから受け取った固定5ワードの`interrupt-event`とvIRQ配送状態。 | `interrupt_event` + 固定長状態 |
 | WASMモジュール参照 | 現在ロードされているWASMモジュールのインスタンスへのポインタ。 | `WasmModule*` |
 | 専用データバンプアロケータ | ランタイム内の全モジュールのシステムコンテナストレージ（RAM/XN）を切り出す専用アロケータ。ランタイム破棄時に一括リセットされる。 | `bump_allocator` インスタンス |
@@ -102,7 +102,7 @@ vSoCは実行コンテキストとモジュール実行情報を組み合わせ�
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
 | リニアメモリ基点 | リニアメモリ実体の借用ホスト基点（ゲスト論理アドレスとは区別） | 非所有ポインタ | `execution_context` 内（TBD: ARMv8-M） |
-| リニアメモリ有効サイズ | 境界検査対象の有効バイト数（ゲスト論理アドレス幅とは区別） | 64bit符号なし | `execution_context` 内（TBD: ARMv8-M） |
+| リニアメモリ有効サイズ | 境界検査対象の有効バイト数（[runtime_vsoc_contract.wit](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit) の `vsoc-runtime.mem-size`） | `u32`（32bit符号なし） | `execution_context` 内（TBD: ARMv8-M） |
 | グローバル値と幅 | WASM `global` の値配列と型幅 | モジュール実行情報への非所有ビュー | `execution_context` へ重複配置しない |
 
 > [!NOTE]
@@ -277,6 +277,8 @@ stateDiagram-v2
 | **Debugging** | デバッガによる停止中 | メモリ検査、変数書き換え。JITキャッシュは管理しない |
 | **Error** | エラー発生（復帰可能） | トラップハンドラ実行、状態リセット |
 | **Idle** | 停止・待機状態 | スケジューラに制御戻す |
+
+外部公開契約 [runtime_vsoc_contract.wit](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit) の 5 値列挙型 `vsoc-state` への射影は、`stopped`（`Uninitialized`・`Loading`・`Ready`・`Idle`）、`running`（`Executing`・`RuntimeBoundary`・`IpcWait`）、`paused`（`CoosYield`）、`breakpoint-hit`（`Debugging`）、`trapped`（`Error`）とする。
 
 **遷移の詳細:**
 
@@ -467,7 +469,7 @@ sequenceDiagram
 ## 5. インターフェース定義
 
 ### 5.1 公開API
-外部から利用可能なオブジェクト指向APIを定義する。
+他 Tier へ公開する境界契約は [runtime_vsoc_contract.wit](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit)（`environment`, `execution.dispatch-interrupt-event`, `execution.get-execution-state`, `debug`）およびゲスト側ホストコール契約 [fireball_hostcall_contract.wit](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) を正本とし、本節ではこれらに加えて Runtime 内部 API（`prepare`, `step`, `recover`, `copy_guest_memory`）の動作を定義する。共有回復型 `recovery-strategy-category` の正本は [coos_system_contract.wit](docs/components/tier1_core/wit/coos_system_contract.wit) である。
 
 #### 操作と資源の寿命
 <!-- traceability: {OneRuntimeOneGuest} {MultiModule_Support} {ResourceLifecycle} {ServiceSelfReboot} -->
@@ -486,7 +488,7 @@ sequenceDiagram
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 指定されたWASMバイナリデータを読み込み、実行準備を完了させる。 |
-| シグネチャ | `prepare(ctx: vsoc_context, wasm: binary-view) -> result<wasm-module-view, sys-recovery-strategy>` |
+| シグネチャ | `prepare(ctx: vsoc_context, wasm: binary-view) -> result<wasm-module-view, recovery-strategy-category>`（内部 API） |
 | 引数 | `ctx`: vsoc_context, `wasm`: バイナリデータとサイズ |
 | 期待する結果 | 正常：モジュールがロードされ、内部状態がReadyになる。異常：検証失敗時等のエラー。 |
 | 事前条件 | システムが初期化済みであること。 |
@@ -535,7 +537,7 @@ Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | ゲストのプログラム実行を再開し、C++ディスパッチがyield status、トラップ、または完了を返すまで継続する。C++ dispatchは本体実行を実行拡張へ委譲し、未実行の本体をInterpreter handlerで実行する。 |
-| シグネチャ | `step() -> result<execution-state-category, sys-recovery-strategy>` |
+| シグネチャ | `step() -> result<vsoc-state, recovery-strategy-category>`（内部 API） |
 | 引数 | `ctx`: vsoc_context, `harness`: vsoc_harness |
 | 期待する結果 | 正常：一定期間の実行後に制御が戻る。異常：トラップ発生。 |
 | 事前条件 | 入口の準備が完了し、再開可能な呼出しがあること（§4.2）。 |
@@ -551,7 +553,7 @@ Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | COOS協調境界で取り出した`interrupt-event`を受け、vIRQの静的階層をゲスト関数へ配送する。 |
-| シグネチャ | `dispatch-interrupt-event(ctx: 可変参照, event: interrupt-event) -> dispatch-result` |
+| シグネチャ | WIT 公開契約 `dispatch-interrupt-event(event: interrupt-event)` / 内部 API `dispatch_interrupt_event(ctx: 可変参照, event: interrupt-event) -> dispatch-result` |
 | 引数 | `ctx`: vsoc_context, `event`: `vector_id`、`source_id`、`cause_code`、`payload0`、`payload1`の固定5ワード |
 | 期待する結果 | `root → 分類 → デバイス → ゲスト関数`の順に、登録済みノードが必要な場合だけ`call_indirect`で呼び出される。 |
 | 事前条件 | COOS 協調境界でゲスト宛てのイベントを受領していること。 |
@@ -594,8 +596,8 @@ vIRQ ハンドラは中断中のゲストとスタックを共有し、ハンド
 
 | 項目 | 内容 |
 | :--- | :--- |
-| 機能概要 | `fireball:host/virq` から受けたvIRQ登録要求を検証し、次のCOOS協調境界で有効化する。ゲストからvMMIO固定スロットへ直接書き込む経路は存在しない。 |
-| シグネチャ | `register-virq-dispatcher(node-id: u32, function-index: u32) -> registration-result`<br>`register-slot(node-id: u32, slot: u32) -> registration-result`<br>`unregister-virq-dispatcher(node-id: u32) -> registration-result` |
+| 機能概要 | [fireball_hostcall_contract.wit](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) の `fireball:host/virq` から受けたvIRQ登録要求を検証し、次のCOOS協調境界で有効化する。ゲストからvMMIO固定スロットへ直接書き込む経路は存在しない。 |
+| シグネチャ | `virq.register(node-id: u32, function-index: u32) -> u32`<br>`virq.register-slot(node-id: u32, slot: u32) -> u32`<br>`virq.unregister(node-id: u32) -> u32` |
 | 引数 | `register`: `node-id` はroot・`FB_CONF_VIRQ_CATEGORY_COUNT` 分類・静的デバイスのいずれか、`function-index` は入口の import 関数と定義関数を合わせた関数番号。`register-slot` だけが関数テーブルのスロット番号を受け取る。`unregister`: `node-id` のみ |
 | 事前条件 | `node-id`がホスト設定の静的ノードで、関数が`(u32,u32,u32,u32,u32) -> u32`の期待シグネチャを満たすこと。 |
 | 事後条件 | 保留登録として記録され、次のCOOS協調境界で有効表へ原子的に反映される。 |

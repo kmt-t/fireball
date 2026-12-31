@@ -195,7 +195,7 @@ sequenceDiagram
 ## 5. インターフェース定義
 
 ### 5.1 公開API
-外部から利用可能なオブジェクト指向APIを定義する。
+デバッガプラグインの内部操作（`attach`, `poll_commands`, `step_instruction`）を定義する。vSoC 境界でのブレークポイント操作契約は [runtime_vsoc_contract.wit](docs/components/tier2_runtime/wit/runtime_vsoc_contract.wit) の `debug` interface（`set-breakpoint(pc: u32) -> bool`, `clear-breakpoint(pc: u32) -> bool`）を正本とし、現在の入口に属する PC に対して設定・解除を行い、入口切替確定時に失効する。
 
 #### デバッガ接続 (`attach`)
 

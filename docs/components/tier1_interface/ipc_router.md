@@ -500,7 +500,7 @@ sequenceDiagram
 | シグネチャ | `lookup-service: func(uri: string) -> result<u32, ipc-status>` |
 | 引数 | `uri`: 検索対象のサービスURI |
 | 戻り値 | 成功時は物理チャネル番号、失敗時は `ipc-status` |
-| エラー時の挙動 | 未構成または管理対象が未公開の場合は `ERR_NOT_FOUND` を、権限がない場合は `ERR_PERMISSION_DENIED` を通知する。 |
+| エラー時の挙動 | 未構成または管理対象が未公開の場合は `err-not-found` を、権限がない場合は `err-permission-denied` を通知する。 |
 | 補足 | 番号はキャッシュできる。送信ごとに公開状態と現在の TCB のロールを再確認する。 |
 
 #### メッセージルーティング（route_message）
@@ -517,9 +517,9 @@ sequenceDiagram
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 事前認可された `Channel` オブジェクト上で要求を送信し、返信または取消しの結果が確定するまで送信側をブロックする。応答は受信側が同じメッセージへ応答コードを設定し、エコーまたは追加KV付きで返す。送信のたびに呼び出し元 TCB ロールと宛先ロールの組を権限表で検証する。 |
-| シグネチャ | `route_message(channel: 通信チャネルオブジェクト, msg: ipc-message) -> result<ipc-message, ipc-status>` |
-| 引数 | `channel`: 認可済み物理チャネル番号<br>`msg`: 型付き KV を格納した送信メッセージ（`ipc-message`） |
-| 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。メッセージのKey-Valueペア数が §3.3 の固定上限を超えている場合は `ERR_MSG_TOO_LARGE`、ロール不一致の場合は `ERR_PERMISSION_DENIED` を返す。 |
+| シグネチャ | `route-message(channel: u32, message: ipc-message) -> result<ipc-message, ipc-status>`（C++ 実装は検証済み `channel` をラップした `Channel` を用いてよい） |
+| 引数 | `channel`: 認可済み物理チャネル番号<br>`message`: 型付き KV を格納した送信メッセージ（`ipc-message`） |
+| 戻り値 | 正常返信時は応答コードと応答データを含む同一 `ipc-message` を返す。GOTCHA-IPC-02 の取消しは `err-cancelled`、所有権返還後の旧写像の復元失敗は `err-recovery-failed` を返す。メッセージのKey-Valueペア数が §3.3 の固定上限を超えている場合は `err-message-too-large`、ロール不一致の場合は `err-permission-denied` を返す。 |
 | エラー時の挙動 | 使用中は `err-busy` を返す。サイズ超過・権限不足・使用中の拒否は Revoke 前に確定し、送信側が所有権を保持する。Revoke 後の相手の未到達は待機を継続する。配送先確定後の受信者終了は GOTCHA-IPC-02 に従う。 |
 
 #### メッセージ応答（reply_message）
@@ -529,7 +529,7 @@ sequenceDiagram
 
 | 項目 | 内容 |
 | :--- | :--- |
-| シグネチャ | `reply_message(message: ipc-message, response_code: u32) -> ipc-status` |
+| シグネチャ | `reply-message(message: ipc-message) -> ipc-status`（C++/TS のラッパーは応答コードを設定する利便引数 `response_code` を併用してよい） |
 | 前提条件 | 呼び出し元が `RECEIVER_OWNS` を持ち、`response_code != 0xffffffff` であること |
 | 事後条件 | メッセージは `IN_FLIGHT` を経由して元の `sender_id` の TCBへ戻り、送信側の待機が解除される。同一宛先のチャネル上の新規要求は応答完了後にだけ許可される。 |
 
@@ -538,7 +538,7 @@ sequenceDiagram
 <!-- obligation: {"source":"SelectDetach","relation":"preserves","target":"receive-message","scope":"one-channel-receiver-first","property":"select_detaches_receiver","tests":["TEST-IPCR-17","TEST-IPCR-18","TEST-COOS-12"]} -->
 
 **受信選択（select）** では担当実体のチャネル一つで待ち、最初に受理した要求の送信元を選ぶ。
-IPC ルータは COOS の現在の TCB に結び付いた担当先から静的な宛先表を引き、チャネルを確定する。担当先と構成済みロールの整合を確認する。ロールの一致やチャネル番号の所持だけでは受信権限を得られない。未割当て、失効、担当先の不一致は待機登録や要求の取得に先立って `ERR_PERMISSION_DENIED` とし、待機中の送信者と要求の所有権を保つ。ゲストが受信する場合も管理側が起動時に担当先を指定し、ゲストから受信先を指定する引数は設けない。
+IPC ルータは COOS の現在の TCB に結び付いた担当先から静的な宛先表を引き、チャネルを確定する。担当先と構成済みロールの整合を確認する。ロールの一致やチャネル番号の所持だけでは受信権限を得られない。未割当て、失効、担当先の不一致は待機登録や要求の取得に先立って `err-permission-denied` とし、待機中の送信者と要求の所有権を保つ。ゲストが受信する場合も管理側が起動時に担当先を指定し、ゲストから受信先を指定する引数は設けない。
 
 [IpcChannel.lean](experiments/lean4/Fireball/Tier1/Interface/IpcChannel.lean) の `IpcChannel.receive_requires_binding` と `receive_waiting_iff` は、現在の TCB の割当てと宛先ごとの稼働実体を管理側から得る前提で、静的な送信先探索と受信成立を結ぶ。
 待機登録、競合、起床前の解除は COOS の受信選択（[`os_coos.md`](docs/components/tier1_core/os_coos.md)） に従う。選択で確定した経路は返信または取消しまで保持する。
@@ -548,10 +548,10 @@ IPC ルータは COOS の現在の TCB に結び付いた担当先から静的�
 | 項目 | 内容 |
 | :--- | :--- |
 | 機能概要 | 担当する実体のチャネルで送信待ちの一件を受け取る。空なら協調スケジューラで待機し、許可された送信者とランデブーする。 |
-| シグネチャ | `receive_message() -> result<ipc-message, ipc-status>` |
+| シグネチャ | `receive-message() -> result<ipc-message, ipc-status>` |
 | 引数 | なし（担当実体からチャネルを確定） |
-| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。失敗時は `ipc-status`（担当実体の検査に失敗した場合は `ERR_PERMISSION_DENIED`） |
-| エラー時の挙動 | `ERR_PERMISSION_DENIED` はチャネル選択より前段の静的チェックであり、稼働実体との結合を確認できない場合はブロックすら発生しない。 |
+| 戻り値 | 成功時は受信した `ipc-message`（所有権は呼び出し元に移譲済み）。失敗時は `ipc-status`（担当実体の検査に失敗した場合は `err-permission-denied`） |
+| エラー時の挙動 | `err-permission-denied` はチャネル選択より前段の静的チェックであり、稼働実体との結合を確認できない場合はブロックすら発生しない。 |
 
 ### 5.2 URI/IPCインターフェース
 

@@ -63,7 +63,7 @@ flowchart TD
 本プロジェクトでは、エラーコードではなくリカバリー戦略を返すことで、呼び出し側が具体的なアクション（リトライ/諦める）を取れるようにする。低レイヤー（Syscall）の `errno` は、ゲスト側の `libfireball` でこの戦略に変換される。
 ※なお、ホスト内部で各デバイスドライバと通信する低レイヤーの IPC コマンドプロトコルおよび RSP デバッグ仕様は、Tier 2/3 の HAL コンポーネント設計書（[`hal_dispatch.md`](docs/components/tier2_runtime/hal_dispatch.md) / [`platform_driver.md`](docs/components/tier3_platform/platform_driver.md)）を正本とする。
 
-リカバリー戦略カテゴリと結果型は [`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit) の `types` を正本とする。戦略の選択条件と回復後の保証は以下に定める。
+リカバリー戦略カテゴリ（`recovery-strategy-category`）および `operation-result` の型定義は Tier 1 Core の [`coos_system_contract.wit`](docs/components/tier1_core/wit/coos_system_contract.wit) `types` を正本とし、[`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit) はこれをインポートして使用する。戦略の選択条件と回復後の保証は以下に定める。
 
 ##### リカバリー戦略の事前・事後条件と不変条件
 <!-- traceability: {META_RecoveryStrategy} {Errorcode_To_Strategy} -->

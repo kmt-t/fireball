@@ -111,7 +111,7 @@ HAL バッファのハンドルには [system_config.md](docs/components/tier1_c
 
 成功時の戻り値は実際に転送したバイト数とする。RX の読出し許可はスロットのページ単位で切り替える。呼出し側は指定したオフセットから戻り値分だけを今回の受信データとして扱う。
 
-IPC では [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の送信受理と同じ逐次実行区間で借り手のアクセスを止める。応答または取消し時は送信者の復帰前に制限を更新する。失敗・取消し後は TX を準備可能、RX を未公開とする。処理中は借り手による返却も拒否する。終了時の回収は進行中の貸与も失効させる。同期呼出しでは同じ状態遷移を呼出し内で完了する。方向を変えるときは一度返却する。単一貸与の標準ストリームが対象で、同時に二枠を使うバス転送は対象外とする。
+IPC では [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の送信受理と同じ逐次実行区間で借り手のアクセスを止める。応答または取消し時は送信者の復帰前に制限を更新する。失敗・取消し後は TX を準備可能、RX を未公開とする。処理中は借り手による返却も拒否する。終了時の回収は進行中の貸与も失効させる。同期呼出しでは同じ状態遷移を呼出し内で完了する。方向を変えるときは一度返却する。HAL バッファはすべて [`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit) の `map-buffer` で生成元から権限を借りて使用する。現行の同時貸与上限は HAL 全体で 1 件のため、同時に 2 枠を借りる `CMD_BUS_TRANSFER_BUFFER` は単一貸与モデルの対象外とする（未実装。生成元別または複数枠の `map-buffer` 拡張時に別途対応する）。
 
 [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean)・[Hal.lean](experiments/lean4/Fireball/Tier2/Integration/Hal.lean) の `Stage3.hal_direction_fixed` と `hal_begin_closed` は方向と処理中の権限、`hal_rx_publication` は受信結果の公開条件、`hal_yield_preserves` は yield による貸与状態の保存を示す。送受信と中断をまたぐ実際の経路は [hal_dispatch_test_spec.md](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の TEST-HAL-28 で確認する。
 
@@ -157,7 +157,7 @@ HAL が管轄するすべてのハードウェアドライバおよびコンソ�
 | | `CMD_GPIO_GET_PIN` | `0x21` | `pin_no` | `pin_val` (0/1) | GPIO ピンの入力レベルを取得 |
 | | `CMD_GPIO_CONFIG_PIN`| `0x22` | `pin_no`, `mode` (In/Out/Pull) | `0` (SUCCESS) | GPIO ピンの方向・プル構成を設定 |
 | | `CMD_GPIO_SUBSCRIBE_EDGE` | `0x23` | `pin_no`, `edge_type` | `pollable_handle` | エッジ検出時に発火するイベントを登録 |
-| **Bus (I2C/SPI)** | `CMD_BUS_TRANSFER_BUFFER` | `0x30` | `tx_buf_handle`, `rx_buf_handle`, `len` | `transferred_bytes` | TX/RX HALバッファ間の全二重/半二重転送 |
+| **Bus (I2C/SPI)** | `CMD_BUS_TRANSFER_BUFFER` | `0x30` | `tx_buf_handle`, `rx_buf_handle`, `len` | `transferred_bytes` | TX/RX HALバッファ間の全二重/半二重転送（各ハンドルは `map-buffer` で借用する前提だが、同時 2 枠貸与が必要なため現行の同時 1 枠モデルでは対象外・未実装） |
 | | `CMD_BUS_CONFIG` | `0x31` | `clock_hz`, `slave_addr`, `mode` | `0` (SUCCESS) | 通信速度・スレーブアドレス・転送モード設定 |
 
 ### 5.3 WASI サポート体系（WASI 0.3p とゲストアダプタの境界）

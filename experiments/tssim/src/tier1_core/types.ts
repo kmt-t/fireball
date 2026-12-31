@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 
 /**
- * Tier 1 Core shared primitives aligned with docs/components/tier1_core/wit/coos_system_contract.wit
- * and docs/components/tier3_platform/wit/fireball_hal_contract.wit.
+ * Tier 1 Core shared primitives aligned with docs/components/tier1_core/wit/coos_system_contract.wit.
  */
 
 export type FloatMode = "strict" | "fast" | "disabled";

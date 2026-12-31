@@ -347,9 +347,11 @@ class shared_block {
 
 ##### 2. 公開 API インターフェース
 
+他コンポーネントとの境界契約および共有型（`interrupt-event`, `scheduler-error`, `recovery-strategy-category`, `operation-result`, `csp.get-channel-state`, `scheduler.yield-task`, `scheduler.notify-interrupt`, `scheduler.trigger-idle`）は [coos_system_contract.wit](docs/components/tier1_core/wit/coos_system_contract.wit) を正本とする。C++20 コルーチン（`send`/`receive`）やテンプレート（`acquire_slot`/`release_slot`）は WIT で直接表現できないため C++ 専用インターフェースとして提供する。
+
 | コンポーネント | C++ API プロトタイプ定義 | 説明 |
 | :--- | :--- | :--- |
-| `scheduler` | `auto spawn(void(*task_entry)(void*), void* arg) -> result<task_id_t, scheduler_error>;`<br>`auto yield() -> void;`<br>`auto exit() -> void;`<br>`auto set_idle_hook(void(*hook)()) -> void;`<br>`auto wake_up_direct(task_id_t task) -> void;`<br>`auto notify_interrupt(interrupt_event event) -> bool;` | タスクの生成・一時譲渡・終了およびアイドル時コールバックの設定。`wake_up_direct` はCSP Handoffによる即時起床用、`notify_interrupt` はISRコンテキストから固定長FIFOへ汎用原因レコードを投函する用。動的確保は行わず、静的プールからTCBスロットを割り当てる。 |
+| `scheduler` | `auto spawn(void(*task_entry)(void*), void* arg) -> result<task_id_t, scheduler_error>;`<br>`auto yield() -> void;`<br>`auto exit() -> void;`<br>`auto set_idle_hook(void(*hook)()) -> void;`<br>`auto wake_up_direct(task_id_t task) -> void;`<br>`auto notify_interrupt(interrupt_event event) -> bool;` | タスクの生成・一時譲渡（WIT `yield-task`）・終了およびアイドル時フックの登録（`trigger-idle` で発火）。`wake_up_direct` はCSP Handoffによる即時起床用、`notify_interrupt` はISRコンテキストから固定長FIFOへ汎用原因レコードを投函する用。動的確保は行わず、静的プールからTCBスロットを割り当てる。 |
 | `csp` | `template <typename T = shared_block>`<br>`auto send(channel_id_t chan, T&& val) -> coos::task_coroutine;`<br>`template <typename T = shared_block>`<br>`auto receive(channel_id_t chan) -> coos::task_coroutine_recv<T>;` | チャネル経由の同期メッセージ送受信。右辺値参照（`&&`）による完全なムーブセマンティクス（ゼロコピー所有権移譲、`{IPC_ZeroCopy}` `{OwnershipTransfer}`）を行う。具象型としては `shared_block`や `ipc_message` を渡す。 |
 | `memory` | `auto acquire_task_heap() -> result<partition_slice, memory_error>;`<br>`auto release_task_heap() -> result<void, memory_error>;`<br>`template <class T> auto acquire_slot() -> result<pool_ref<T>, memory_error>;`<br>`template <class T> auto release_slot(pool_ref<T> ref) noexcept -> void;` | COOS がスケジューラの実行中タスクへ貸与する、タスク固有の静的メモリパーティション（タスクヒープ）の貸与・返却。**汎用ヒープ API ではない**: 任意サイズ確保も汎用ポインタも提供せず、コンパイル時に確定した固定長パーティションと型付きプールスロットのみを扱う。`partition_slice` は基点アドレス・サイズ・所有タスクを持つ非所有ビュー相当、`pool_ref<T>` は静的プール内スロットへの型付きハンドルである。 `{GLOBAL_Policy_Memory}` `{META_NoStdVector}` |
 

@@ -10,10 +10,9 @@ import {
   isNumericOrSatOp,
   matchBestRpnExpr,
   peekRpnExprInfo,
-  RPN_CONT_FLAG,
-  RPN_FC_SAT_OP,
+  chainedOpcode,
+  isRpnSaturation,
   RPN_SPEC_FORMS,
-  isRpnStoreEnd,
   type RpnBuildStats,
   type RpnExprMatch,
   type RpnOpDescriptor,
@@ -25,7 +24,7 @@ import {
  * - RPN-eligible heads (`local.get`, `i32/i64/f32/f64.const`, `0x45..0xC4`) carry NO `has_rpn`
  *   flag and NO `ANN_*` tag: `ctx.rel` points straight at the inline RPN stream
  *   (standalone ops emit a 1-element `[PUSH_* / OP, END_STACK, width]`).
- * - RPN saturation starts at rel with 0x37. Bulk memory retains [width, sub].
+ * - RPN saturation starts at rel with 0x31..0x38. Bulk memory retains [width, sub].
  * - Enforces `FB_CONF_INTERP_ANNOTATION_POOL_BYTES_PER_BODY_BYTE * bodyBytes` at load time.
  */
 export interface RawBranchEdge {
@@ -89,7 +88,7 @@ const HEADERLESS_RPN_MASK: Uint8Array = (() => {
 /** Shared by cursor recovery, JIT planning and code generation. */
 export function isRpnHead(enableRpn: boolean, opcode: number, pool: Uint8Array, rel: number): boolean {
   if (enableRpn) return HEADERLESS_RPN_MASK[opcode] === 1 ||
-    (opcode === OP.PREFIX_FC && pool[rel] === RPN_FC_SAT_OP);
+    (opcode === OP.PREFIX_FC && isRpnSaturation(pool[rel]!));
   return opcode === OP.LOCAL_GET && isMac(pool[rel]!);
 }
 
@@ -112,11 +111,8 @@ class FlatWriter {
   bytes(arr: readonly number[]): void {
     for (let i = 0; i < arr.length; i += 1) this.buf.push(arr[i]! & 0xff);
   }
-  byteAt(pos: number): number {
-    return this.buf[pos]!;
-  }
-  orByteAt(pos: number, mask: number): void {
-    this.buf[pos] = (this.buf[pos]! | mask) & 0xff;
+  chainAt(pos: number): void {
+    this.buf[pos] = chainedOpcode(this.buf[pos]!);
   }
   finish(): Uint8Array { return new Uint8Array(this.buf); }
 }
@@ -442,8 +438,7 @@ export function encodeFunctionAnnotations(
     const bytePos = w.length;
     const emitted = emitOneAnnotation(w, rawOps, oi, localTypes, localOffsets, blockHeads, maxValueStack, enableRpn, stats, barriers);
     if (enableRpn && emitted.termPos >= 0 && prevTermPos >= 0 && !(barriers[oi]! & 1)) {
-      const tag = w.byteAt(prevTermPos);
-      w.orByteAt(prevTermPos, isRpnStoreEnd(tag) || isMac(tag) ? 1 : RPN_CONT_FLAG);
+      w.chainAt(prevTermPos);
     }
     prevTermPos = emitted.termPos;
     for (let k = 0; k < emitted.consumed && oi + k < rawOps.length; k += 1) remap[oi + k] = bytePos;

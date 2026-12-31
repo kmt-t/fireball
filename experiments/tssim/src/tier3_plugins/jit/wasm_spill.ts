@@ -6,10 +6,10 @@ import type { FunctionBody } from "../../tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import { loadWords } from "../../tier2_runtime/wasm/stack_effect.ts";
 import {
-  isRpnRawMemCode, numericArity, readRpnU16, rpnElementCode, RPN_BINOP_BASE,
-  RPN_END_STACK, RPN_END_TEE, RPN_FC_SAT_OP, RPN_NUMERIC_OP, RPN_PUSH_F32, RPN_PUSH_F64,
+  RPN_LAYOUT, numericArity, readRpnU16,
+  RPN_END_STACK, RPN_END_TEE, RPN_END_W2_TEE, RPN_PUSH_F32, RPN_PUSH_F64,
   RPN_PUSH_I32, RPN_PUSH_I64, RPN_PUSH_I64_S8, RPN_PUSH_I8, RPN_PUSH_L16, RPN_PUSH_L8,
-  RPN_PUSH_W2_L16, RPN_PUSH_W2_L8, RPN_SPEC_BASE, RPN_SPEC_FORMS, RPN_UNOP_BASE,
+  RPN_PUSH_W2_L16, RPN_PUSH_W2_L8,
 } from "../../tier2_runtime/wasm/rpn_annotations.ts";
 
 function numericResult(op: number): ValType {
@@ -81,21 +81,20 @@ export class WasmSpill {
   rpn(raw: number, cur: number): void {
     if (isMac(raw)) return;
     const p = this.body.annotationPool;
-    const code = rpnElementCode(raw);
-    if (isRpnRawMemCode(raw) || code === RPN_NUMERIC_OP) this.apply(p[cur]!);
-    else if (code === RPN_FC_SAT_OP) this.apply(OP.PREFIX_FC, p[cur]!);
-    else if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) {
-      const form = RPN_SPEC_FORMS[code - RPN_SPEC_BASE]!;
+    const d = RPN_LAYOUT[raw]!;
+    if (d.memory) this.apply(d.memory.op ?? p[cur]!);
+    else if (d.numeric !== undefined) this.apply(d.numeric);
+    else if (d.saturation !== undefined) this.apply(OP.PREFIX_FC, d.saturation);
+    else if (d.spec) {
+      const form = d.spec;
       this.stack.length -= Number(form.lhs === "T") + Number(form.rhs === "T");
       if (form.dst !== "L") this.stack.push(VALTYPE_I32);
-    } else if (code >= RPN_BINOP_BASE && code < RPN_SPEC_BASE) {
-      if (code < RPN_UNOP_BASE) this.stack.pop();
-    } else this.rpnTransfer(code, p, cur);
+    } else this.rpnTransfer(d.base, p, cur);
   }
 
   private rpnTransfer(code: number, p: Uint8Array, cur: number): void {
     switch (code) {
-      case RPN_END_STACK: case RPN_END_TEE: break;
+      case RPN_END_STACK: case RPN_END_TEE: case RPN_END_W2_TEE: break;
       case RPN_PUSH_L8: case RPN_PUSH_W2_L8: this.local(p[cur]!); break;
       case RPN_PUSH_L16: case RPN_PUSH_W2_L16: this.local(readRpnU16(p, cur)); break;
       case RPN_PUSH_I8: case RPN_PUSH_I32: this.stack.push(VALTYPE_I32); break;

@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FC_SUBOP, NUMERIC_STACK_EFFECT, OP, OPCODE_ATTR_TABLE } from "../src/tier2_runtime/wasm/opcodes.ts";
+import { RPN_LAYOUT } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
 
 const primary = Object.values(OP).filter(op => op !== OP.PREFIX_FC);
 const ranges = [
@@ -118,12 +119,12 @@ int mul_chain(Ctx *c, const byte *ip, word *sp, const byte *p) {
 }
 `;
 
-function compile(): string {
+function compile(fragment = source): string {
   const dir = mkdtempSync(join(tmpdir(), "fireball-rom-"));
   const input = join(dir, "sample.c");
   const output = join(dir, "sample.o");
   try {
-    writeFileSync(input, source);
+    writeFileSync(input, fragment);
     execFileSync("clang", ["--target=arm-none-eabi", "-mcpu=cortex-m33", "-mthumb", "-Oz",
       "-std=c23", "-ffreestanding", "-ffunction-sections", "-c", input, "-o", output], { timeout: 30000 });
     return execFileSync("llvm-size", ["-A", output], { encoding: "utf8" });
@@ -146,3 +147,58 @@ console.log("i32.add .. i32.rotr", sizes, "total", sizes.reduce((a, b) => a + b)
 for (const name of ["br_if", "load32", "store32", "leb", "widths", "sub_chain", "sub_tee", "mul_chain"]) {
   console.log(name, bytes(name));
 }
+
+// Isolate direct memory and tee handlers. The shared memory service, trap
+// machinery and terminal dispatch are external, so these are partial costs.
+function directHandlers(): string {
+  let c = `
+typedef unsigned W;
+typedef unsigned char B;
+typedef struct Ctx C;
+typedef int (*H)(C*,const B*,W*,const B*);
+struct Ctx { const H *next,*rpn; W *locals; };
+static_assert(sizeof(H)==4);
+extern int accessMem(C*,B,W,W,W*);
+extern int terminate(C*,const B*,W*,const B*);
+extern int chain(C*,const B*,W*,const B*);
+`;
+  for (const width of [0, 1]) {
+    for (const [code, d] of RPN_LAYOUT.entries()) {
+      const m = d.memory;
+      if (!m || m.op === undefined || m.width !== width) continue;
+      const load = m.kind === "load";
+      const words = Number([OP.I64_LOAD, OP.F64_LOAD, OP.I64_STORE].some(op => op === m.op)) + 1;
+      const kind = ["next", "exit", "chain"].indexOf(d.flow);
+      const target = [`c->rpn[p[${width + 1}]]`, "terminate", "chain"][kind];
+      const group = load ? "load" : "store" + kind;
+      const addr = load ? 1 : words + 1;
+      const out = load ? "sp+" + (words - 1) : "sp-" + addr;
+      c += `int ${group}_${code}(C*c,const B*ip,W*sp,const B*p){
+ if(accessMem(c,${m.op},sp[-${addr}],${width ? "p[0]" : "0"},sp-${load ? 1 : words}))return -1;
+ [[clang::musttail]] return ${target}(c,ip,${out},p+${width + 1 + Number(kind === 0)});
+}
+`;
+    }
+  }
+  for (const words of [1, 2]) {
+    for (const target of ["terminate", "chain"]) {
+      const copy = words === 1 ? "l[0]=sp[-1];" : "l[0]=sp[-2];l[1]=sp[-1];";
+      c += `int tee_${words}_${target}(C*c,const B*ip,W*sp,const B*p){
+ W*l=c->locals+(p[0]|p[1]<<8); ${copy}
+ [[clang::musttail]] return ${target}(c,ip,sp,p+2);}
+`;
+    }
+  }
+  return c;
+}
+
+const groups = new Map<string, number>();
+let total = 0;
+for (const line of compile(directHandlers()).split("\n")) {
+  const [section, size] = line.trim().split(/\s+/);
+  if (!section?.startsWith(".text.")) continue;
+  const group = section.slice(6).split("_")[0]!;
+  groups.set(group, (groups.get(group) ?? 0) + Number(size));
+  total += Number(size);
+}
+console.log("RPN dedicated handlers", Object.fromEntries(groups), "total", total, "remaining", 4096 - total);

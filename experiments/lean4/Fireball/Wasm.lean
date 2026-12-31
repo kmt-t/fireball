@@ -102,19 +102,19 @@ inductive TrapKind where
   | noMemory
 deriving DecidableEq, Repr
 
-/-- All 25 i32 binary operators encoded as `0x04 + k` (`k = 0..24`). -/
+/-- All 25 i32 binary operators in handler order (`k = 0..24`). -/
 inductive RpnBinOp where
   | add | sub | mul | divS | divU | remS | remU
   | and | or | xor | shl | shrS | shrU | rotl | rotr
   | eq | ne | ltS | ltU | gtS | gtU | leS | leU | geS | geU
 deriving DecidableEq, Repr
 
-/-- All 4 i32 unary operators encoded as `0x1D + k` (`k = 0..3`). -/
+/-- All 4 i32 unary operators in handler order (`k = 0..3`). -/
 inductive RpnUnOp where
   | eqz | clz | ctz | popcnt
 deriving DecidableEq, Repr
 
-/-- Exact 6-bit element index offset `k` for binary operators (`0x04..0x1C`). -/
+/-- Internal binary handler index, independent of the encoded opcode. -/
 def RpnBinOp.codeIndex : RpnBinOp → Nat
   | .add => 0  | .sub => 1  | .mul => 2  | .divS => 3 | .divU => 4
   | .remS => 5 | .remU => 6 | .and => 7  | .or => 8   | .xor => 9
@@ -224,7 +224,7 @@ def SpecOperand.kind : SpecOperand → OpndKind
   | .imm _ => .I
   | .temp  => .T
 
-/-- All 18 specialized forms (`0x21..0x32`) from `rpn_expression.md` §3.3. -/
+/-- All 18 specialized forms (`0x18..0x29`) from `rpn_expression.md` §3.3. -/
 inductive SpecFormId where
   | s0  | s1  | s2  | s3  | s4  | s5
   | s6  | s7  | s8  | s9  | s10 | s11
@@ -239,26 +239,26 @@ structure SpecDesc where
   dst  : DestKind
 deriving DecidableEq, Repr
 
-/-- Exact specification table for `0x21..0x32` (`rpn_expression.md` §3.3). -/
+/-- Exact specification table for `0x18..0x29` (`rpn_expression.md` §3.3). -/
 def specDesc : SpecFormId → SpecDesc
-  | .s0  => ⟨0x21, .mul,  .L, .L, .T⟩
-  | .s1  => ⟨0x22, .shrS, .T, .I, .T⟩
-  | .s2  => ⟨0x23, .add,  .L, .I, .T⟩
-  | .s3  => ⟨0x24, .add,  .L, .I, .VM⟩
-  | .s4  => ⟨0x25, .add,  .L, .L, .T⟩
-  | .s5  => ⟨0x26, .add,  .T, .I, .T⟩
-  | .s6  => ⟨0x27, .add,  .T, .I, .VM⟩
-  | .s7  => ⟨0x28, .mul,  .L, .I, .T⟩
-  | .s8  => ⟨0x29, .shrU, .T, .I, .T⟩
-  | .s9  => ⟨0x2A, .shrS, .T, .I, .VM⟩
-  | .s10 => ⟨0x2B, .shrU, .T, .I, .VM⟩
-  | .s11 => ⟨0x2C, .ne,   .T, .I, .T⟩
-  | .s12 => ⟨0x2D, .ltS,  .L, .L, .T⟩
-  | .s13 => ⟨0x2E, .shrU, .L, .I, .T⟩
-  | .s14 => ⟨0x2F, .shl,  .L, .I, .T⟩
-  | .s15 => ⟨0x30, .ne,   .T, .I, .VM⟩
-  | .s16 => ⟨0x31, .add,  .L, .I, .L⟩
-  | .s17 => ⟨0x32, .add,  .T, .L, .L⟩
+  | .s0  => ⟨0x18, .mul,  .L, .L, .T⟩
+  | .s1  => ⟨0x19, .shrS, .T, .I, .T⟩
+  | .s2  => ⟨0x1A, .add,  .L, .I, .T⟩
+  | .s3  => ⟨0x1B, .add,  .L, .I, .VM⟩
+  | .s4  => ⟨0x1C, .add,  .L, .L, .T⟩
+  | .s5  => ⟨0x1D, .add,  .T, .I, .T⟩
+  | .s6  => ⟨0x1E, .add,  .T, .I, .VM⟩
+  | .s7  => ⟨0x1F, .mul,  .L, .I, .T⟩
+  | .s8  => ⟨0x20, .shrU, .T, .I, .T⟩
+  | .s9  => ⟨0x21, .shrS, .T, .I, .VM⟩
+  | .s10 => ⟨0x22, .shrU, .T, .I, .VM⟩
+  | .s11 => ⟨0x23, .ne,   .T, .I, .T⟩
+  | .s12 => ⟨0x24, .ltS,  .L, .L, .T⟩
+  | .s13 => ⟨0x25, .shrU, .L, .I, .T⟩
+  | .s14 => ⟨0x26, .shl,  .L, .I, .T⟩
+  | .s15 => ⟨0x27, .ne,   .T, .I, .VM⟩
+  | .s16 => ⟨0x28, .add,  .L, .I, .L⟩
+  | .s17 => ⟨0x29, .add,  .T, .L, .L⟩
 
 /-- None of the 18 specialized forms can trap (all use non-div/rem ops). -/
 theorem specDesc_never_divRem (id : SpecFormId) : (specDesc id).op.isDivRem = false := by
@@ -489,7 +489,7 @@ theorem execAtProg_append_none (st : MachineState) (p1 p2 : List (Nat × Instr))
                   rw [hs'] at h1
                   exact ih s' h1
 
-/-- RPN annotation element stream (headerless inline RPN `0x00..0x3F`, abstracting L8/L16 and I8/I32 widths). -/
+/-- RPN annotation element stream (headerless inline RPN, 256 slots, abstracting L8/L16 and I8/I32 widths). -/
 inductive RpnElem where
   | pushL (wordOff : Nat)
   | pushI (val : Word32)
@@ -1272,6 +1272,55 @@ theorem footprint (fma : α → α → α → α) (l : Nat → α) (a b c : Nat)
 
 end Mac
 
+namespace RpnOpcode
+
+/-- TEST-RPN-17. In allocation order, including the reserved slot at 0x45.
+    The half-open intervals partition one byte without masking. -/
+def ranges : List (Nat × Nat) :=
+  [(0,10), (10,7), (17,7), (24,18), (42,7), (49,8), (57,12),
+   (69,1), (70,18), (88,16), (104,24), (128,128)]
+
+theorem partition : ranges.flatMap (fun r => List.range' r.1 r.2) = List.range 256 := by
+  set_option maxRecDepth 4096 in decide
+
+def numeric (op : Nat) := 128 + (op - 0x45)
+
+theorem numeric_roundtrip (op : Nat) (lo : 0x45 ≤ op) (hi : op ≤ 0xc4) :
+    128 ≤ numeric op ∧ numeric op < 256 ∧ numeric op - 128 + 0x45 = op := by
+  unfold numeric
+  omega
+
+/-- The second column selects a distinct handler for the same operands.
+    Include only terminal special forms 3, 6, 9, 10, 15, 16 and 17. -/
+def pairs : List (Nat × Nat) :=
+  (List.range 7).map (fun i => (10+i,17+i)) ++
+  [(27,42),(30,43),(33,44),(34,45),(39,46),(40,47),(41,48)] ++
+  (List.range 3).map (fun i => (59+4*i,60+4*i)) ++
+  (List.range 9).map (fun i => (70+2*i,71+2*i)) ++
+  (List.range 8).map (fun i => (105+3*i,106+3*i))
+
+def select (tag : Nat) (barrier : Bool) :=
+  if barrier then tag else (pairs.lookup tag).getD tag
+
+theorem continuation :
+    pairs.length = 34 ∧
+    (pairs.all fun p => decide (p.1 ≠ p.2 ∧ p.2 < 128 ∧ p.1 ≠ 69 ∧ p.2 ≠ 69) &&
+      (select p.1 true == p.1) && (select p.1 false == p.2) &&
+      (pairs.lookup p.2).isNone && (pairs.map Prod.swap).lookup p.2 == some p.1) = true := by
+  set_option maxRecDepth 4096 in decide
+
+/-- Exactly the special forms with a destination outside the temporary stack
+    have a continuation, in the same order as the encoding table. -/
+theorem special_forms :
+    let forms := [.s0, .s1, .s2, .s3, .s4, .s5, .s6, .s7, .s8,
+                  .s9, .s10, .s11, .s12, .s13, .s14, .s15, .s16, .s17].map specDesc
+    forms.map (·.code) = List.range' 24 18 ∧
+    (forms.all fun d => (pairs.lookup d.code).isSome == decide (d.dst ≠ .T)) = true ∧
+    forms.filterMap (fun d => pairs.lookup d.code) = List.range' 42 7 := by
+  set_option maxRecDepth 4096 in decide
+
+end RpnOpcode
+
 namespace RpnMemOffset
 
 /-- FORMAL-INTP-30. The offset belongs to the instruction, not the address. -/
@@ -1285,24 +1334,29 @@ def form (n : Nat) : Form :=
 
 def tag (f : Form) (r : Role) : Nat :=
   let k := match r with | .load => 0 | .store => 1 | .stop => 2 | .chain => 3
-  match f with
-  | .zero => 0x58 + k
-  | .short => 0x5c + k
-  | .full => 0x40 + k + (if k < 2 then 0 else 2)
+  (match f with | .zero => 57 | .short => 61 | .full => 65) + k
 
 def width : Form → Nat
   | .zero => 0 | .short => 1 | .full => 4
 
-def terminal (c : Nat) : Bool := c / 2 == 0x22 || c / 2 == 0x2d || c / 2 == 0x2f
-
 theorem layout (f : Form) (r : Role) :
     let c := tag f r
-    (c = 0x40 ∨ c = 0x41 ∨ c = 0x44 ∨ c = 0x45 ∨ (0x58 ≤ c ∧ c ≤ 0x5f)) ∧
-    c < 128 ∧ (if c < 0x58 then 4 else if c < 0x5c then 0 else 1) = width f ∧
-    (terminal c = true ↔ r = .stop ∨ r = .chain) ∧
-    (terminal c = true ∧ c % 2 = 1 ↔ r = .chain) ∧
+    57 ≤ c ∧ c < 69 ∧ (if c < 61 then 0 else if c < 65 then 1 else 4) = width f ∧
+    ((c - 57) % 4 ≥ 2 ↔ r = .stop ∨ r = .chain) ∧
     tag f .stop + 1 = tag f .chain := by
   cases f <;> cases r <;> decide
+
+/-- Dedicated loads have eight operation choices and two offset widths.
+    Stores have four operation choices and three exit modes per width. -/
+theorem direct_load (op : Fin 8) (w : Fin 2) :
+    let n := 2 * op.val + w.val
+    88 + n < 104 ∧ n / 2 = op.val ∧ n % 2 = w.val := by
+  dsimp; omega
+
+theorem direct_store (op : Fin 4) (w : Fin 2) (exit : Fin 3) :
+    let n := 6 * op.val + 3 * w.val + exit.val
+    104 + n < 128 ∧ n / 6 = op.val ∧ n / 3 % 2 = w.val ∧ n % 3 = exit.val := by
+  dsimp; omega
 
 def bytes (n : Nat) : List UInt8 :=
   match form n with

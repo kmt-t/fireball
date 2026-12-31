@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { F32_FMA, I32_MAC, isMac, macType } from "../../tier2_runtime/wasm/mac.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, type ValType } from "../../tier2_runtime/wasm/opcodes.ts";
 import {
-  isRpnRawMemCode, rpnElementCode, RPN_BINOP_BASE, RPN_BINOP_OPCODES,
-  RPN_END_STACK, RPN_FC_SAT_OP, RPN_NUMERIC_OP, RPN_PUSH_F32, RPN_PUSH_F64,
-  RPN_PUSH_I32, RPN_PUSH_I64, RPN_PUSH_I64_S8, RPN_PUSH_I8, RPN_PUSH_L8,
-  RPN_SPEC_BASE, RPN_SPEC_FORMS, RPN_UNOP_BASE, RPN_UNOP_OPCODES,
+  RPN_LAYOUT,
+  RPN_END_STACK, RPN_PUSH_F32, RPN_PUSH_F64,
+  RPN_PUSH_I32, RPN_PUSH_I64, RPN_PUSH_I64_S8, RPN_PUSH_I8,
+  RPN_SPEC_FORMS,
 } from "../../tier2_runtime/wasm/rpn_annotations.ts";
 import { API_SLOT_NUMERIC_TRAP, POOL_F32_CAP, POOL_F64_CAP, POOL_I32_CAP, POOL_I64_CAP } from "./jit_cache.ts";
 
@@ -113,18 +113,17 @@ function rpnCost(c: Catalog, raw: number, arg: number): ResourceBound {
     if ((raw & ~1) === I32_MAC) return c.mac;
     return macType(raw) === VALTYPE_F64 ? c.doubleMac : c.floatMac;
   }
-  const code = rpnElementCode(raw);
-  if (isRpnRawMemCode(raw) || code === RPN_NUMERIC_OP) return c.table[arg]!;
-  if (code >= RPN_SPEC_BASE && code < RPN_PUSH_L8) return c.spec[code - RPN_SPEC_BASE]!;
-  if (code >= RPN_UNOP_BASE && code < RPN_SPEC_BASE) return c.table[RPN_UNOP_OPCODES[code - RPN_UNOP_BASE]!]!;
-  if (code >= RPN_BINOP_BASE && code < RPN_UNOP_BASE) return c.table[RPN_BINOP_OPCODES[code - RPN_BINOP_BASE]!]!;
-  return transferCost(code);
+  const d = RPN_LAYOUT[raw]!;
+  if (d.memory) return c.table[d.memory.op ?? arg]!;
+  if (d.numeric !== undefined) return c.table[d.numeric]!;
+  if (d.saturation !== undefined) return saturation;
+  if (d.spec) return c.spec[d.spec.index]!;
+  return transferCost(d.base);
 }
 
 function transferCost(code: number): ResourceBound {
   switch (code) {
     case RPN_END_STACK: return none;
-    case RPN_FC_SAT_OP: return saturation;
     case RPN_PUSH_I8: case RPN_PUSH_I32: return literal;
     case RPN_PUSH_I64_S8: case RPN_PUSH_I64: return wideLiteral;
     case RPN_PUSH_F32: return f32;

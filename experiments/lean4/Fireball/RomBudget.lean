@@ -81,7 +81,7 @@ theorem compose {r rc : Runtime} {s sc : Outside}
 
 /-- One provisional allocation. Values are inclusive caps, in bytes. -/
 def runtimePlan : Runtime := {
-  tables := 2560, allocator := 3584, loader := 8192
+  tables := 3072, allocator := 3584, loader := 8192
   control := 3072, stackLocal := 1024, memory := 3072
   constants := 512, numeric := 8192, fc := 1536
   dispatch := 3072, rpn := 4096, vsoc := 3072, vmmio := 3072, support := 3072
@@ -93,7 +93,7 @@ def outsidePlan : Outside := {
 }
 
 theorem allocation :
-    runtimePlan.total = 47 * 1024 ∧ outsidePlan.total = 48 * 1024 ∧
+    runtimePlan.total = 47 * 1024 + 512 ∧ outsidePlan.total = 48 * 1024 ∧
     Fits runtimePlan.total outsidePlan.total := by
   unfold Fits
   decide
@@ -132,7 +132,7 @@ theorem boundaries :
 /-- One primary table, direct 0xFC slots 0..11, one RPN table, four-byte pointers.
     One byte each per primary opcode for attributes, immediate kind and numeric
     stack effect. Count shared fields only once across Interpreter and Loader. -/
-def tables : Nat := (256 + 12 + 128) * 4 + 3 * 256
+def tables : Nat := (256 + 12 + 256) * 4 + 3 * 256
 
 /-- Allocator partial link rooted at create_mspace_with_base, mspace_malloc
     and mspace_free. The guest belongs exclusively to Outside.guest. -/
@@ -159,14 +159,14 @@ def sampled (f : Nat) (r : Runtime) : Runtime := { r with
 }
 
 theorem sample_total (f : Nat) (r : Runtime) :
-    (sampled f r).total = 6370 + f + r.total := by
+    (sampled f r).total = 6882 + f + r.total := by
   simp only [sampled, Runtime.total, tables, allocator, loader, branch, access, binary32, List.sum_cons,
     List.sum_nil]
   omega
 
 theorem budget (f : Nat) (r : Runtime) (s : Outside) :
     Fits (sampled f r).total s.total ↔
-      f + r.total ≤ 42781 ∧ f + r.total + s.total ≤ 91934 := by
+      f + r.total ≤ 42269 ∧ f + r.total + s.total ≤ 91422 := by
   rw [Fits, sample_total, runtimeLimit, capacity]
   omega
 
@@ -194,10 +194,18 @@ theorem remaining_total (f : Nat) (h : f ≤ runtimePlan.rpn) :
     binary32, List.sum_cons, List.sum_nil] at *
   omega
 
+/-- The new dedicated memory and tee fragments include outlined code.
+    This is an isolated sample, excluding the shared helpers and final padding. -/
+theorem rpn256_sample :
+    tables = 2864 ∧ runtimePlan.tables - tables = 208 ∧
+    (remaining (508 + 256 + 272 + 272 + 80 + 240)).rpn = 2468 ∧
+    runtimePlan.total + 511 < runtimeLimit ∧ runtimePlan.total + 512 = runtimeLimit := by
+  decide
+
 /-- Recover the original whole-image example with one 91-byte resident input. -/
 theorem sample_guest (f : Nat) (r : Runtime) (s : Outside) (guest : s.guest = 91) :
     (sampled f r).total + s.total ≤ capacity ↔
-      f + r.total + { s with guest := 0 }.total ≤ 91843 := by
+      f + r.total + { s with guest := 0 }.total ≤ 91331 := by
   rw [sample_total, capacity]
   simp only [Outside.total, guest]
   omega
@@ -222,7 +230,7 @@ def feasible (r : Runtime) (s : Outside) (bytes : Nat) (ops : Counts) (p : Price
 
 theorem two_targets (r : Runtime) (image : Outside) (d l s c e : Nat) :
     feasible r image twoBytes two ⟨d,d,l,s,c⟩ e ↔
-      r.total ≤ 42693 ∧ r.total + image.total ≤ 91846 ∧ e < 500*(4*l+s) := by
+      r.total ≤ 42181 ∧ r.total + image.total ≤ 91334 ∧ e < 500*(4*l+s) := by
   unfold feasible limit
   rw [budget, Nat.lt_sub_iff_add_lt, per_round.2.2, show two = ⟨3,5,10,6⟩ by decide]
   simp only [floor500, twoBytes]
@@ -230,7 +238,7 @@ theorem two_targets (r : Runtime) (image : Outside) (d l s c e : Nat) :
 
 theorem three_targets (r : Runtime) (image : Outside) (d l s c e : Nat) :
     feasible r image threeBytes three ⟨d,d,l,s,c⟩ e ↔
-      r.total ≤ 42641 ∧ r.total + image.total ≤ 91794 ∧ e < 500*(d+5*l+2*s) := by
+      r.total ≤ 42129 ∧ r.total + image.total ≤ 91282 ∧ e < 500*(d+5*l+2*s) := by
   unfold feasible limit
   rw [budget, Nat.lt_sub_iff_add_lt, per_round.2.2, show three = ⟨3,4,9,5⟩ by decide]
   simp only [floor500, threeBytes, twoBytes]

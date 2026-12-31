@@ -2044,7 +2044,7 @@ test("TEST-RPN-15: FC saturation starts at rel, bulk memory keeps width and subo
     assert.ok(ctx.syncRelFromIp(start + offset));
     const rel = ctx.rel;
     const width = 1 + leb.length;
-    const expected = enableRpn ? [0x37, sub, 3, width] : [width, sub];
+    const expected = enableRpn ? [0x31 + sub, 10, width] : [width, sub];
     assert.deepEqual([...ctx.currentFuncBody.annotationPool.slice(rel)], expected);
     assert.ok(ctx.syncRelFromIp(start + offset + width));
     assert.equal(ctx.rel, rel + expected.length);
@@ -2084,7 +2084,7 @@ test("TEST-JITC-76: compile a fused FC head after global.get at the annotation c
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
   const pool = loaded.value.functions[0]!.annotationPool;
-  assert.deepEqual([...pool.slice(3, 5)], [0x37, 0]);
+  assert.equal(pool[3], 0x31);
   assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [run(10)] });
   assert.ok(sys.jit!.stats.handlerEntries > 0);
   assert.equal(sys.jit!.stats.rpnExprsCompiled, 2);

@@ -14,7 +14,7 @@ import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec
 import { encodeU32Leb128 } from "../src/tier2_runtime/wasm/leb128.ts";
 import { loadWasmModule } from "../src/tier2_runtime/wasm/module.ts";
 import { OP, VALTYPE_F32, VALTYPE_F64, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
-import { evalRpnExpression, peekRpnExprInfo, RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
+import { RPN_LAYOUT, chainedOpcode, encodeStandaloneRpnOp, evalRpnExpression, peekRpnExprInfo, RPN_SPEC_FORMS } from "../src/tier2_runtime/wasm/rpn_annotations.ts";
 import { CodeBuilder, emitWasmModule } from "../src/tier3_plugins/jit/wasm32_emitter.ts";
 
 function runPair(wasm: Uint8Array, fn: string, args: readonly (number | bigint)[], config?: { maxValueStack?: number; operandStackWords?: number }) {
@@ -208,7 +208,7 @@ test("TEST-RPN-05: div/rem traps inside RPN match trap code, exact PC, and suppr
   }
 });
 
-test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match reference", () => {
+test("TEST-RPN-07: all 18 specialized forms (0x18..0x29) are emitted and match reference", () => {
   const seen = new Uint32Array(RPN_SPEC_FORMS.length);
   const record = (wasm: Uint8Array, args: readonly number[], fnIdx = 0): void => {
     const res = runPair(wasm, "f", args);
@@ -239,9 +239,9 @@ test("TEST-RPN-07: all 18 specialized forms (0x21..0x32) are emitted and match r
   record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(1).op(OP.I32_SHR_U).bytes), [10, 6, 0]);
   record(fn3(new CodeBuilder().localGet(0).localGet(1).op(OP.I32_ADD).i32Const(0).op(OP.I32_NE).bytes), [10, 6, 0]);
 
-  // Under Plan B (headerless inline RPN), all 18 specialized forms (0x21..0x32) are emitted directly.
+  // Under Plan B (headerless inline RPN), all 18 specialized forms (0x18..0x29) are emitted directly.
   for (let i = 0; i < RPN_SPEC_FORMS.length; i += 1) {
-    assert.ok(seen[i]! > 0, `specialized form ${i} (0x${(0x21 + i).toString(16)}) was never emitted`);
+    assert.ok(seen[i]! > 0, `specialized form ${i} (0x${(0x18 + i).toString(16)}) was never emitted`);
   }
 });
 
@@ -319,7 +319,7 @@ test("TEST-RPN-08: ALL numeric types (i64/f32/f64), conversions, 0xFC 0..7, and 
   assert.equal(tr.rpn.vsoc.currentExecContext!.readLocalValue(1), 55);
 });
 
-test("TEST-RPN-09: END_TEE (0x3F) handles 1w/2w local.tee as a single expression and suppresses write on trap", () => {
+test("TEST-RPN-09: END_TEE (0x0F, 0x10) handles 1w/2w local.tee as a single expression and suppresses write on trap", () => {
   const wasm = emitWasmModule({
     types: [
       { params: [VALTYPE_I32], results: [VALTYPE_I32] },
@@ -598,7 +598,7 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
       const fn = loaded.value.functions[0]!;
       assert.equal(fn.annotationPool.length, enableRpn ? bytes : type === VALTYPE_I32 ? 2 : 0);
       if (enableRpn && type !== VALTYPE_I32) {
-        assert.deepEqual([...fn.annotationPool], [type === VALTYPE_F32 ? 0x3a : 0x3b, 0, 3, body.length]);
+        assert.deepEqual([...fn.annotationPool], [type === VALTYPE_F32 ? 8 : 9, 0, 10, body.length]);
       }
       assert.equal(fn.rpnStats.exprCount, 0);
       const output = vsoc.callExport("run", [7]);
@@ -608,7 +608,7 @@ test("TEST-RPN-08: standalone transfers encode values without counting arithmeti
   }
 });
 
-test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed prior local, and JIT parity", () => {
+test("RPN chaining (explicit continuations): preserves order, trap PC, committed prior local, and JIT parity", () => {
   const chained = emitWasmModule({
     types: [
       { params: [VALTYPE_I32, VALTYPE_I32], results: [VALTYPE_I32] },
@@ -646,7 +646,7 @@ test("RPN chaining (0x40 continuation flag): preserves order, trap PC, committed
   const jit = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 1 } });
   assert.ok(plain.vsoc.load(chained).ok && rpn.vsoc.load(chained).ok && jit.vsoc.load(chained).ok);
   const pool = rpn.vsoc.currentExecContext!.mod.functions[0]!.annotationPool;
-  assert.ok(pool.some((b) => (b & 0x40) !== 0), "expected RPN_CONT_FLAG (0x40) in chained loop annotation pool");
+  assert.equal(pool[1], 0x2f); // chained ADD_LI_L after loop
 
   const pLoop = plain.vsoc.callExport("chain_loop", [5, 0]);
   const rLoop = rpn.vsoc.callExport("chain_loop", [5, 0]);
@@ -737,8 +737,8 @@ test("TEST-RPN-10: inline RPN load/store preserves trap PC, prior store, vMMIO, 
   const jit = createSystem({ mode: "jit", enableRpn: true, config: { jitHotThreshold: 1 } });
   assert.ok(plain.vsoc.load(memMod, 1).ok && rpn.vsoc.load(memMod, 1).ok && jit.vsoc.load(memMod, 1).ok);
   const pool = rpn.vsoc.currentExecContext!.mod.functions[0]!.annotationPool;
-  assert.ok(pool.includes(0x5c), "expected u8 load");
-  assert.ok(pool.includes(0x5f), "expected chained u8 store");
+  assert.ok(pool.includes(0x59), "expected u8 load");
+  assert.ok(pool.includes(0x6d), "expected chained u8 store");
 
   assert.deepEqual(rpn.vsoc.callExport("inc_loop", [16, 5]), plain.vsoc.callExport("inc_loop", [16, 5]));
   assert.deepEqual(jit.vsoc.callExport("inc_loop", [16, 5]), { kind: "returned", values: [5] });
@@ -805,7 +805,7 @@ test("TEST-RPN-11: signed i64 byte operands preserve both words and the original
   const stack = new Uint32Array(3);
   stack[0] = 42;
   for (let x = -128; x <= 127; x++) {
-    const pool = Uint8Array.of(0x79, x, 0x03, 2);
+    const pool = Uint8Array.of(6, x, 10, 2);
     const result = evalRpnExpression(pool, 0, stack, 0, stack, 1, 1);
     assert.deepEqual([result.sp, result.codeBytes, result.nextRel], [3, 2, 4]);
     assert.deepEqual([...stack], [42, x >>> 0, x < 0 ? 0xffff_ffff : 0]);
@@ -815,15 +815,15 @@ test("TEST-RPN-11: signed i64 byte operands preserve both words and the original
     functions: [{ typeIndex: 0, locals: [], body: [OP.I64_CONST, ...Array(9).fill(0xff), 0x7f] }] });
   const loaded = loadWasmModule(padded);
   assert.ok(loaded.ok);
-  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [0x79, 0xff, 3, 11]);
+  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [6, 0xff, 10, 11]);
   for (const x of [-129n, -128n, -65n, -64n, -1n, 0n, 63n, 64n, 127n, 128n, 0x1_0000_0001n]) {
     const body = new CodeBuilder().i64Const(x).bytes;
     const wasm = emitWasmModule({ types: [{ params: [], results: [VALTYPE_I64] }],
       functions: [{ typeIndex: 0, locals: [], exportName: "run", body }] });
     const { mod, out, plain, rpn } = runPair(wasm, "run", []);
     const pool = mod.functions[0]!.annotationPool;
-    if (x >= -128n && x <= 127n) assert.deepEqual([...pool], [0x79, Number(x) & 255, 3, body.length]);
-    else assert.deepEqual([pool[0], pool.length], [0x39, 11]);
+    if (x >= -128n && x <= 127n) assert.deepEqual([...pool], [6, Number(x) & 255, 10, body.length]);
+    else assert.deepEqual([pool[0], pool.length], [7, 11]);
     assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: body.length, nextRel: pool.length });
     assert.deepEqual(out, { kind: "returned", values: [x] });
     plain.destroy();
@@ -858,9 +858,9 @@ test("TEST-RPN-13: the last f64.add fits at byte 255 and the next displacement r
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
   const pool = loaded.value.functions[0]!.annotationPool;
-  assert.deepEqual([...pool.slice(-12)], [
-    0x3b, 245, 0x36, OP.F64_ADD, 0x43, 255,
-    0x3b, 0, 0x36, OP.F64_ADD, 0x03, 10,
+  assert.deepEqual([...pool.slice(-10)], [
+    9, 245, 0xdb, 0x11, 255,
+    9, 0, 0xdb, 10, 10,
   ]);
   assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: 265, nextRel: pool.length });
   assert.deepEqual(sys.vsoc.callExport("run", [5]), { kind: "returned", values: [356] });
@@ -929,7 +929,7 @@ test("TEST-RPN-13/TEST-JITC-69: JIT applies the delta to the current expression 
     const loaded = sys.vsoc.load(wasm);
     assert.ok(loaded.ok);
     const pool = loaded.value.functions[0]!.annotationPool;
-    const pos = pool.indexOf(type === VALTYPE_F32 ? 0x3a : 0x3b);
+    const pos = pool.indexOf(type === VALTYPE_F32 ? 8 : 9);
     assert.ok(pos > 0);
     assert.equal(pool[pos + 1], 2);
     assert.deepEqual(sys.vsoc.callExport("run", [10]), { kind: "returned", values: [12.5] });
@@ -941,11 +941,11 @@ test("TEST-RPN-13/TEST-JITC-69: JIT applies the delta to the current expression 
 test("TEST-RPN-14: byte-exact offset formats for nonterminal, chained and final stores", () => {
   // Independent annotation bytes, including the full-width little-endian payload.
   for (const [offset, bytes, load, store, end, width] of [
-    [0, [], 0x58, 0x59, 0x5a, 3],
-    [1, [1], 0x5c, 0x5d, 0x5e, 3],
-    [255, [255], 0x5c, 0x5d, 0x5e, 4],
-    [256, [0, 1, 0, 0], 0x40, 0x41, 0x44, 4],
-    [0xffffffff, [255, 255, 255, 255], 0x40, 0x41, 0x44, 7],
+    [0, [], 0x58, 0x68, 0x69, 3],
+    [1, [1], 0x59, 0x6b, 0x6c, 3],
+    [255, [255], 0x59, 0x6b, 0x6c, 4],
+    [256, [0, 1, 0, 0], 0x41, 0x42, 0x43, 4],
+    [0xffffffff, [255, 255, 255, 255], 0x41, 0x42, 0x43, 7],
   ] as const) {
     const sys = createSystem({ enableRpn: true });
     const wasm = emitWasmModule({
@@ -964,12 +964,14 @@ test("TEST-RPN-14: byte-exact offset formats for nonterminal, chained and final 
     const loaded = sys.vsoc.load(wasm);
     assert.ok(loaded.ok);
     const [live, chain, last] = loaded.value.functions.map(f => f.annotationPool);
-    const inputs = [0x33, 0, 0x33, 1];
-    assert.deepEqual([...live!], [0x33, 0, ...inputs, store, OP.I32_STORE, ...bytes, 6,
-      load, OP.I32_LOAD, ...bytes, 6 + width, 3, 6 + 2 * width]);
-    assert.deepEqual([...chain!], [...inputs, end + 1, OP.I32_STORE, ...bytes, 4, 4 + width,
-      0x33, 0, load, OP.I32_LOAD, ...bytes, 2, 3, 2 + width]);
-    assert.deepEqual([...last!], [...inputs, end, OP.I32_STORE, ...bytes, 4, 4 + width]);
+    const st = offset > 255 ? [OP.I32_STORE] : [];
+    const ld = offset > 255 ? [OP.I32_LOAD] : [];
+    const inputs = [0, 0, 0, 1];
+    assert.deepEqual([...live!], [0, 0, ...inputs, store, ...st, ...bytes, 6,
+      load, ...ld, ...bytes, 6 + width, 10, 6 + 2 * width]);
+    assert.deepEqual([...chain!], [...inputs, end + 1, ...st, ...bytes, 4, 4 + width,
+      0, 0, load, ...ld, ...bytes, 2, 10, 2 + width]);
+    assert.deepEqual([...last!], [...inputs, end, ...st, ...bytes, 4, 4 + width]);
     for (const pool of [live!, chain!]) {
       assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: 6 + 2 * width, nextRel: pool.length });
     }
@@ -999,7 +1001,7 @@ test("TEST-RPN-14: padded zero offset uses zero tag but retains source length", 
   const sys = createSystem({ enableRpn: true });
   const loaded = sys.vsoc.load(wasm);
   assert.ok(loaded.ok);
-  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [0x33, 0, 0x58, OP.I32_LOAD, 2, 3, 9]);
+  assert.deepEqual([...loaded.value.functions[0]!.annotationPool], [0, 0, 0x58, 2, 10, 9]);
   assert.deepEqual(sys.vsoc.callExport("read", [0]), { kind: "returned", values: [0] });
   sys.destroy();
 });
@@ -1080,9 +1082,9 @@ test("TEST-RPN-16/TEST-JITC-77: chain through an FC head and trap after its comm
     const pool = f.annotationPool;
     // Skip the loop and global.get. Both the preceding special form and END_L8 continue.
     const rel = 1 + loaded.value.slots.global.bytes;
-    assert.equal(pool[rel], 0x31 | 0x40);
-    assert.deepEqual([...pool.slice(rel + 10, rel + 15)], [0x37, 0, 0x35 | 0x40, 2, 8]);
-    assert.deepEqual(peekRpnExprInfo(pool, rel), { codeBytes: branch - head, nextRel: rel + 10 + 5 + 9 + 10 });
+    assert.equal(pool[rel], 0x2f);
+    assert.deepEqual([...pool.slice(rel + 10, rel + 14)], [0x31, 0x12, 2, 8]);
+    assert.deepEqual(peekRpnExprInfo(pool, rel), { codeBytes: branch - head, nextRel: rel + 10 + 4 + 9 + 9 });
     assert.deepEqual(sys.vsoc.callExport("run", [10, 1]), { kind: "returned", values: [run(10, 1)] });
     const hits = sys.jit?.stats.handlerEntries ?? 0;
     const trap = sys.vsoc.callExport("run", [10, 0]);
@@ -1117,10 +1119,69 @@ test("TEST-RPN-16: a block end still separates FC from the next expression", () 
     assert.ok(loaded.ok);
     const rel = Number(boundary) + loaded.value.slots.global.bytes;
     const pool = loaded.value.functions[0]!.annotationPool;
-    assert.deepEqual([...pool.slice(rel, rel + 5)], [0x37, 0, boundary ? 0x35 : 0x75, 0, 4]);
+    assert.deepEqual([...pool.slice(rel, rel + 4)], [0x31, boundary ? 11 : 0x12, 0, 4]);
     assert.deepEqual(peekRpnExprInfo(pool, rel), boundary
-      ? { codeBytes: 4, nextRel: rel + 5 } : { codeBytes: 6, nextRel: rel + 9 });
+      ? { codeBytes: 4, nextRel: rel + 4 } : { codeBytes: 6, nextRel: rel + 8 });
     assert.deepEqual(sys.vsoc.callExport("run"), { kind: "returned", values: [42] });
     sys.destroy();
+  }
+});
+
+test("TEST-RPN-17: all 256 slots and 34 equal-width continuation pairs", () => {
+  assert.equal(RPN_LAYOUT.length, 256);
+  const pairs = new Map<number, number>();
+  for (const [code, d] of RPN_LAYOUT.entries()) {
+    assert.equal(d.flow === "reserved", code === 0x45);
+    if (d.flow !== "exit") {
+      assert.throws(() => chainedOpcode(code));
+      continue;
+    }
+    const next = chainedOpcode(code);
+    pairs.set(next, code);
+    assert.deepEqual(RPN_LAYOUT[next], { ...d, flow: "chain" });
+    const pool = new Uint8Array(d.bytes + 2);
+    pool[0] = next;
+    pool.set([3, 10, 2], d.bytes - 1);
+    assert.deepEqual(peekRpnExprInfo(pool, 0), { codeBytes: 5, nextRel: pool.length });
+  }
+  assert.equal(pairs.size, 34);
+  for (const [code, d] of RPN_LAYOUT.entries()) if (d.flow === "chain") assert.equal(pairs.get(code), d.base);
+  const reserved = Uint8Array.of(0x45);
+  assert.throws(() => peekRpnExprInfo(reserved, 0), /Reserved/);
+  const stack = new Uint32Array(2);
+  assert.throws(() => evalRpnExpression(reserved, 0, stack, 0, stack, 0, 0), /Invalid/);
+});
+
+test("TEST-RPN-17: direct numeric and saturation codes omit the Wasm opcode", () => {
+  for (let op = 0x45; op <= 0xc4; op++) {
+    const traps = [0x6d, 0x7f, 0xa8, 0xae].some(first => op >= first && op < first + 4);
+    const code = op + 0x3b;
+    const bytes = encodeStandaloneRpnOp({ opcode: op, pc: 0, width: 1, imm0: 0, immBig: 0n }, [], new Uint16Array());
+    assert.deepEqual(bytes, traps ? [code, 0, 10, 1] : [code, 10, 1]);
+    assert.equal(RPN_LAYOUT[code]!.numeric, op);
+    assert.deepEqual(peekRpnExprInfo(Uint8Array.from(bytes), 0), { codeBytes: 1, nextRel: bytes.length });
+  }
+  for (let sub = 0; sub < 8; sub++) {
+    const op = { opcode: OP.PREFIX_FC, pc: 0, width: 2, imm0: sub, immBig: 0n };
+    assert.deepEqual(encodeStandaloneRpnOp(op, [], new Uint16Array()), [0x31 + sub, 10, 2]);
+    assert.equal(RPN_LAYOUT[0x31 + sub]!.saturation, sub);
+  }
+});
+
+test("TEST-RPN-17: every memory operation selects its shortest defined form", () => {
+  for (let opcode = 0x28; opcode <= 0x3e; opcode++) {
+    for (const [imm1, w] of [[0, 0], [255, 1], [256, 4]] as const) {
+      const store = opcode >= 0x36;
+      const slot = [0x36, 0x37, 0x3a, 0x3b].indexOf(opcode);
+      const direct = w < 4 && (opcode <= 0x2f || slot >= 0);
+      const generic = (w === 4 ? 0x41 : 0x39 + 4 * w) + (store ? 2 : 0);
+      const code = !direct ? generic : store ? 0x69 + 6 * slot + 3 * w : 0x58 + 2 * (opcode - 0x28) + w;
+      const op = { opcode, pc: 0, width: imm1 ? 4 : 3, imm0: 0, imm1, immBig: 0n };
+      const bytes = encodeStandaloneRpnOp(op, [], new Uint16Array());
+      assert.equal(bytes[0], code);
+      if (!direct) assert.equal(bytes[1], opcode);
+      assert.equal(RPN_LAYOUT[code]!.bytes, 2 + w + Number(!direct) + Number(store));
+      assert.deepEqual(peekRpnExprInfo(Uint8Array.from(bytes), 0), { codeBytes: op.width, nextRel: bytes.length });
+    }
   }
 });

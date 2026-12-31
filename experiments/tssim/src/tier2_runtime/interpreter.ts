@@ -1,4 +1,4 @@
-import { RPN_FC_SAT_OP } from "./wasm/rpn_annotations.ts";
+import { isRpnSaturation } from "./wasm/rpn_annotations.ts";
 import { isMac } from "./wasm/mac.ts";
 import assert from "node:assert/strict";
 import { VIRQ_RET_REJECT } from "./virq.ts";
@@ -589,7 +589,7 @@ function bindRpn(copy: OpcodeHandler[]): void {
   copy[OP.PREFIX_FC] = (interp, ctx) => {
     const p = ctx.currentFuncBody.annotationPool;
     const first = p[ctx.rel]!;
-    if (first === RPN_FC_SAT_OP) return runInlineRpn(interp, ctx, p, ctx.rel, ctx.operand_stack_pointer);
+    if (isRpnSaturation(first!)) return runInlineRpn(interp, ctx, p, ctx.rel, ctx.operand_stack_pointer);
     return execFcPlain(interp, ctx, p[ctx.rel + 1]!, first);
   };
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) copy[op] = runInlineRpnAtCursor;

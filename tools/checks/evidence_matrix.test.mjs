@@ -68,11 +68,14 @@ test("matrix rejects missing shared evidence and missing inventory rows", () => 
 });
 
 test("simulator guide follows the exported RPN opcode, API slots and benchmark headings", async () => {
-  const { RPN_END_TEE } = await import("../../experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts");
+  const { RPN_LAYOUT } = await import("../../experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts");
   const { RUNTIME_API_SLOTS } = await import("../../experiments/tssim/src/tier3_plugins/jit/jit_cache.ts");
   const guide = readFileSync("experiments/tssim/README.md", "utf8");
-  assert.equal(guide.match(/6bit 符号 `0x00\.\.(0x[0-9a-f]+)`/i)?.[1]?.toLowerCase(),
-    "0x" + RPN_END_TEE.toString(16));
+  const range = guide.match(/8bit 符号 `0x00\.\.(0x[0-9a-f]+)`（予約 `(0x[0-9a-f]+)`、終端と継続形 (\d+) 組/i);
+  assert.ok(range);
+  assert.equal(Number(range[1]) + 1, RPN_LAYOUT.length);
+  assert.deepEqual(RPN_LAYOUT.flatMap((d, i) => d.flow === "reserved" ? [i] : []), [Number(range[2])]);
+  assert.equal(Number(range[3]), RPN_LAYOUT.filter(d => d.flow === "chain").length);
   assert.equal(Number(guide.match(/(\d+) スロット Runtime API/)?.[1]), RUNTIME_API_SLOTS);
   const bench = readFileSync("experiments/tssim/benchmarks/wasm_insn_bench.ts", "utf8");
   const headers = new Set([...bench.matchAll(/console\.log\("(\| case \|[^"]+)"/g)]

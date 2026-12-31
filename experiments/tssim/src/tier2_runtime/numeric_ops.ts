@@ -394,23 +394,31 @@ export function execNumericOpcode(opcode: number, pop: () => WasmValue): Result<
   return fn ? fn(pop) : null;
 }
 
+type Saturation = (pop: () => WasmValue) => WasmValue;
+const saturationOps: Record<number, Saturation> = {
+  [FC_SUBOP.I32_TRUNC_SAT_F32_S]: pop => truncSatI32S(f32BitsToNum(asU32(pop()))),
+  [FC_SUBOP.I32_TRUNC_SAT_F32_U]: pop => truncSatI32U(f32BitsToNum(asU32(pop()))) | 0,
+  [FC_SUBOP.I32_TRUNC_SAT_F64_S]: pop => truncSatI32S(f64BitsToNum(asI64(pop()))),
+  [FC_SUBOP.I32_TRUNC_SAT_F64_U]: pop => truncSatI32U(f64BitsToNum(asI64(pop()))) | 0,
+  [FC_SUBOP.I64_TRUNC_SAT_F32_S]: pop => truncSatI64S(f32BitsToNum(asU32(pop()))),
+  [FC_SUBOP.I64_TRUNC_SAT_F32_U]: pop => truncSatI64U(f32BitsToNum(asU32(pop()))),
+  [FC_SUBOP.I64_TRUNC_SAT_F64_S]: pop => truncSatI64S(f64BitsToNum(asI64(pop()))),
+  [FC_SUBOP.I64_TRUNC_SAT_F64_U]: pop => truncSatI64U(f64BitsToNum(asI64(pop()))),
+};
+
+function saturationOp(sub: number): Saturation {
+  const fn = saturationOps[sub];
+  if (!fn) assert.fail(`No saturation handler for validated 0xFC sub-opcode ${sub}`);
+  return fn;
+}
+
 export function execFcTruncSat(sub: number, pop: () => WasmValue): WasmValue {
-  switch (sub) {
-    case FC_SUBOP.I32_TRUNC_SAT_F32_S: return truncSatI32S(f32BitsToNum(asU32(pop())));
-    case FC_SUBOP.I32_TRUNC_SAT_F32_U: return truncSatI32U(f32BitsToNum(asU32(pop()))) | 0;
-    case FC_SUBOP.I32_TRUNC_SAT_F64_S: return truncSatI32S(f64BitsToNum(asI64(pop())));
-    case FC_SUBOP.I32_TRUNC_SAT_F64_U: return truncSatI32U(f64BitsToNum(asI64(pop()))) | 0;
-    case FC_SUBOP.I64_TRUNC_SAT_F32_S: return truncSatI64S(f32BitsToNum(asU32(pop())));
-    case FC_SUBOP.I64_TRUNC_SAT_F32_U: return truncSatI64U(f32BitsToNum(asU32(pop())));
-    case FC_SUBOP.I64_TRUNC_SAT_F64_S: return truncSatI64S(f64BitsToNum(asI64(pop())));
-    case FC_SUBOP.I64_TRUNC_SAT_F64_U: return truncSatI64U(f64BitsToNum(asI64(pop())));
-    default: assert.fail(`No saturation handler for validated 0xFC sub-opcode ${sub}`);
-  }
+  return saturationOp(sub)(pop);
 }
 
 /**
  * Zero-allocation word-stack numeric evaluator (returns 0=ok, 1=div_zero, 2=int_overflow,
- * 3=invalid_conversion). Used by both plain interpreter and inline RPN 0x36.
+ * 3=invalid_conversion). Used by both plain interpreter and inline RPN.
  */
 interface WordStackRef {
   stack: Uint32Array;
@@ -487,38 +495,61 @@ export function execNumericOnWordStack(opcode: number, stack: Uint32Array, spRef
     const fast = execFastI32Pair(opcode, stack, spRef);
     if (fast === 0) return 0;
   }
+  return runNumeric(numericOp(opcode), popW2Flag(opcode) ? popI64Word : popI32Word,
+    pushW2Flag(opcode) ? putWide : putWord, stack, spRef);
+}
+
+function numericOp(opcode: number): NumericOpFn {
   const fn = NUMERIC_OPS[opcode];
   if (!fn) assert.fail(`No numeric handler for validated opcode 0x${opcode.toString(16)}`);
+  return fn;
+}
+
+function putWide(value: WasmValue): void {
+  pushI64Word(typeof value === "bigint" ? value : BigInt(value | 0));
+}
+
+function putWord(value: WasmValue): void {
+  ZERO_ALLOC_REF.stack[ZERO_ALLOC_REF.sp++] = (typeof value === "bigint" ? Number(value) : value) >>> 0;
+}
+
+function runNumeric(fn: NumericOpFn, pop: () => WasmValue, put: (v: WasmValue) => void,
+  stack: Uint32Array, spRef: { sp: number }): number {
   ZERO_ALLOC_REF.stack = stack;
   ZERO_ALLOC_REF.sp = spRef.sp;
-  const pop = popW2Flag(opcode) ? popI64Word : popI32Word;
   const res = fn(pop);
+  if (res.ok) put(res.value);
   spRef.sp = ZERO_ALLOC_REF.sp;
-  if (!res.ok) {
-    if (res.error === "integer divide by zero") return 1;
-    return res.error === "integer overflow" ? 2 : 3;
-  }
-  if (pushW2Flag(opcode)) {
-    ZERO_ALLOC_REF.sp = spRef.sp;
-    pushI64Word(typeof res.value === "bigint" ? res.value : BigInt(res.value | 0));
-    spRef.sp = ZERO_ALLOC_REF.sp;
-  } else {
-    stack[spRef.sp++] = (typeof res.value === "bigint" ? Number(res.value) : res.value) >>> 0;
-  }
-  return 0;
+  if (res.ok) return 0;
+  if (res.error === "integer divide by zero") return 1;
+  return res.error === "integer overflow" ? 2 : 3;
+}
+
+// Resolve operation and stack widths once, when installing the RPN handler.
+export function bindNumericWords(opcode: number) {
+  if (opcode >= OP.I32_REINTERPRET_F32 && opcode <= OP.F64_REINTERPRET_I64) return () => 0;
+  const fn = numericOp(opcode);
+  const pop = popW2Flag(opcode) ? popI64Word : popI32Word;
+  const put = pushW2Flag(opcode) ? putWide : putWord;
+  return (stack: Uint32Array, spRef: { sp: number }) => runNumeric(fn, pop, put, stack, spRef);
+}
+
+function runSaturation(fn: Saturation, pop: () => WasmValue, put: (v: WasmValue) => void,
+  stack: Uint32Array, spRef: { sp: number }): void {
+  ZERO_ALLOC_REF.stack = stack;
+  ZERO_ALLOC_REF.sp = spRef.sp;
+  put(fn(pop));
+  spRef.sp = ZERO_ALLOC_REF.sp;
+}
+
+export function bindSaturationWords(sub: number) {
+  const fn = saturationOp(sub);
+  const pop = (sub & 2) !== 0 ? popI64Word : popI32Word;
+  const put = sub >= 4 ? putWide : putWord;
+  return (stack: Uint32Array, spRef: { sp: number }) => runSaturation(fn, pop, put, stack, spRef);
 }
 
 export function execFcTruncSatOnWordStack(sub: number, stack: Uint32Array, spRef: { sp: number }): void {
-  ZERO_ALLOC_REF.stack = stack;
-  ZERO_ALLOC_REF.sp = spRef.sp;
-  const pop = (sub & 2) !== 0 ? popI64Word : popI32Word;
-  const val = execFcTruncSat(sub, pop);
-  spRef.sp = ZERO_ALLOC_REF.sp;
-  if (sub >= 4) {
-    ZERO_ALLOC_REF.sp = spRef.sp;
-    pushI64Word(typeof val === "bigint" ? val : BigInt(val | 0));
-    spRef.sp = ZERO_ALLOC_REF.sp;
-  } else {
-    stack[spRef.sp++] = (typeof val === "bigint" ? Number(val) : val) >>> 0;
-  }
+  runSaturation(saturationOp(sub), (sub & 2) !== 0 ? popI64Word : popI32Word,
+    sub >= 4 ? putWide : putWord, stack, spRef);
 }

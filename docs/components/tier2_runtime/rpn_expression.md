@@ -31,8 +31,8 @@
 ### 3.1 データ構造
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} -->
 
-- **インライン RPN 要素列**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / `0x45..0xC4`、および `0xFC 0..7`）の注釈位置（現在の `rel` バイト位置）に直接配置する、連続した要素符号列（基本符号と拡張符号）と即値・`code_bytes`（`u8`）・`ip_delta`（`u8`）フィールド。
-- **ヘッダレス・オフセットレス接続と途中注釈の省略**: `has_rpn` フラグ、先頭形式タグ（`ANN_*`）、末尾別領域、`rpn_ext` オフセット、終端 `contDelta` を一切持たない。先頭命令ハンドラは上記の開始位置から RPN 要素列を実行するため、単独の `local.get` / `*.const` / 数値命令は 1 要素の `[PUSH_* / OP, END_STACK, width]` として符号化され、18 種の特化形（`0x18..0x29`）は先頭要素 0 でそのまま利用できる。覆われた途中・終端命令の個別注釈レコードは省略し、同じブロック内で逐次継続するときは終端要素を読み終えた `rel` が次の命令の注釈先頭になり、元 WASM バイトコード側（`ip`）は終端の `u8 code_bytes` を 1 回加算してまとめてスキップする。
+- **インライン RPN 要素列**: オペランドスタックをフラッシュしない命令（`local.get` / `i32.const` / `i64.const` / `f32.const` / `f64.const` / メモリ `load`・`store`（`0x28..0x3E`） / `0x45..0xC4`、および `0xFC 0..7`）の注釈位置（現在の `rel` バイト位置）に直接配置する、連続した要素符号列（基本符号と拡張符号）と即値・`code_bytes`（`u8`）・`ip_delta`（`u8`）フィールド。
+- **ヘッダレス・オフセットレス接続と途中注釈の省略**: `has_rpn` フラグ、先頭形式タグ（`ANN_*`）、末尾別領域、`rpn_ext` オフセット、終端 `contDelta` を一切持たない。先頭命令ハンドラは上記の開始位置から RPN 要素列を実行する。単独の `local.get`・`*.const`・`0x45..0xC4`・`0xFC 0..7`・メモリ `load` は `[PUSH_* / OP (+後続フィールド), END_STACK, width]`、単独のメモリ `store` は `END_STACK` を省いた `[終端ストア符号 (+offset) + ip_delta, width]` として符号化し、18 種の特化形（`0x18..0x29`）は先頭要素 0 でそのまま利用できる。覆われた途中・終端命令の個別注釈レコードは省略し、同じブロック内で逐次継続するときは終端要素を読み終えた `rel` が次の命令の注釈先頭になり、元 WASM バイトコード側（`ip`）は終端の `u8 code_bytes` を 1 回加算してまとめてスキップする。
 
 ### 3.2 内部ブロック図
 
@@ -66,7 +66,7 @@ flowchart TD
 | `0x31..0x38` | `0xFC` 飽和変換の副命令番号 0〜7 | なし |
 | `0x39..0x44` | 汎用メモリ。オフセットなし・u8・u32 の順に各 4 枠をロード、非終端ストア、終端ストア、その継続形へ割当て | Wasm opcode、オフセット、`ip_delta` |
 | `0x45` | 予約。Loader は出力せず、内部エラーとして拒否 | なし |
-| `0x46..0x57` | i32 積和 1 組、分離丸め f32・f64、単一丸め f32・f64 を各 2 組。浮動小数点の各型は積が左、c が左の順。各組は終端、継続形の順 | a・b・c の語位置を各 u16 |
+| `0x46..0x57` | i32 積和（1 組: `0x46..0x47`）、分離丸め f32/f64（`0x48..0x4F`: 積が左・c が左の各 2 組）、単一丸め f32/f64（`0x50..0x57`: 同）を各組終端・継続形の順に割当て | a・b・c の語位置を各 `u16`（終端の `u8 code_bytes` と合わせた 7 B が要素符号に続く） |
 | `0x58..0x67` | 専用ロード。Wasm `0x28..0x2F` の各操作にオフセットなし・u8 の順で 2 枠 | オフセット、`ip_delta` |
 | `0x68..0x7F` | 専用ストア。Wasm `0x36, 0x37, 0x3A, 0x3B` の各操作にオフセットなし・u8 の順で各 3 枠。非終端、終端、継続形の順 | オフセット、`ip_delta` |
 | `0x80..0xFF` | 数値命令 `0x80 + (Wasm opcode − 0x45)` | 整数 div・rem と非飽和 trunc の 16 種だけ `ip_delta` |
@@ -115,7 +115,7 @@ Loader は、基本ブロック内のすべての演算式（RPN 式）を確定
 
 1 要素で終端する 8 B の式とし、元の長さは最大 4 × 6 + 2 = 26 B。偶数符号で終了し、奇数符号は RPN 有効時だけ同じブロックの後続式へ継続する。走査と実行は `ip` に `code_bytes`、`rel` に 8 を加える。
 
-式は、1 語/2 語幅の `local.get`、`i32.const` / `i64.const` / `f32.const` / `f64.const`、または直前の演算が式外の VM スタック頂に結果を残している場合の数値命令（`0x45..0xC4` / `0xFC 0..7`）で始まる。`has_rpn` フラグや `rpn_ext` オフセットは持たず、飽和変換の識別には [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 を使う。すべての式を現在位置 `rel` から読み、インライン RPN 要素列を実行する。覆われた途中・終端命令の注釈レコードは省略し、ROM 上の元バイトコードは書き換えない。
+式は、1 語/2 語幅の `local.get`、`i32.const` / `i64.const` / `f32.const` / `f64.const`、メモリ `load`・`store`（`0x28..0x3E`）、または直前の演算が式外の VM スタック頂に結果を残している場合の数値命令（`0x45..0xC4` / `0xFC 0..7`）で始まる。`has_rpn` フラグや `rpn_ext` オフセットは持たず、飽和変換の識別には [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 を使う。すべての式を現在位置 `rel` から読み、インライン RPN 要素列を実行する。覆われた途中・終端命令の注釈レコードは省略し、ROM 上の元バイトコードは書き換えない。
 
 ```mermaid
 flowchart TD
@@ -136,7 +136,7 @@ flowchart TD
 - `0xFC 0..7` の飽和型浮動小数点→整数変換 **全 8 種**（符号 `0x31..0x38`）。
 - 1 語/2 語幅の `local.set` / `local.tee`（式の終端となる場合に限る）。
 
-純粋な転送（演算命令を 1 つも含まない `local.get` / `*.const` / `local.set` 単独）は統計上の RPN 式件数には含めない。ただし RPN 有効時は `has_rpn` 分岐を無くすため、単独の `local.get` / `*.const` / 数値命令を `[PUSH_* / OP, END_STACK, width]` の 1 要素 RPN として格納し、`local.set` / `local.tee` は[interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の構成ごとに長さを固定した注釈として実行する。
+純粋な転送（演算命令を 1 つも含まない `local.get` / `*.const` / `local.set` 単独）は統計上の RPN 式件数には含めない。ただし RPN 有効時は `has_rpn` 分岐を無くすため、単独の `local.get`・`*.const`・数値命令・`0xFC 0..7`・メモリ `load` は `[PUSH_* / OP (+後続フィールド), END_STACK, width]`、単独のメモリ `store` は `[終端ストア符号 (+offset) + ip_delta, width]` として格納し、`local.set` / `local.tee` は [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の構成ごとに長さを固定した注釈として実行する。
 
 #### 被演算子供給元と保留規則
 
@@ -158,9 +158,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - **END_TEE**: 1 語/2 語幅の `local.tee` が式の一時値を 1 つだけ残すとき、その値を局所へ書きつつ VM 値スタック頂へ保持したまま式を終える（`0x0F`・`0x10`）。
 - **END_STACK**: 命令順序を書き換えず、非式命令または基本ブロック終端の手前（もしくは要素数上限 64 の手前）で保留の被演算子を押し込んで式を終える。一時値が VM 値スタックの頂になる。
 - **STACK_TAIL**: 式の最後の演算子が VM 書き先の特化形を持つときは `END_STACK` を置き換え、結果を VM 値スタックへ書いて式の後の命令へ継続する。
-- **継続形**　同じ基本ブロック内で隣接し、間にブロック入口やループ出口がない式を連結する。Loader は先行式の終端を対応する継続形に置き換える。飽和変換から始まる式も対象とする。評価時は外側ディスパッチへ戻らず、その場で `code_bytes` を累積・`rollbackSp` を確定した上で次の式要素へ直接遷移する。各式の `code_bytes` と `ip_delta` は維持されるため、評価順序および trap PC の復元規則は変わらない。
-
-[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` は予約を含む全域の分割、数値符号の逆変換、34 組の継続形と境界での終端保持を示す。TEST-RPN-17 で参照実装と照合する。`Tier2.FcHead.linked_cursors` は完了した各式の元命令長・注釈長・終了時 SP を入力とし、PC の更新を連結列の末尾まで遅らせても、式ごとにディスパッチした場合と PC・注釈位置・SP が一致することを示す。`saturation_trap` は任意の完了列に飽和変換を含む式を続けた場合、後続式のトラップ PC がその式の先頭と `ip_delta` の和になり、復元する SP が直前の式の終了時 SP になることを示す。符号列と実行結果は TEST-RPN-16、TEST-JITC-77 で照合する。
+- **継続形**　同じ基本ブロック内で隣接し、間にブロック入口やループ出口がない式を連結する。Loader は先行式の終端を対応する継続形に置き換える。飽和変換から始まる式も対象とする。評価時は外側ディスパッチへ戻らず、その場で `code_bytes` を累積・`rollbackSp` を確定した上で次の式要素へ直接遷移する。各式の `code_bytes` と `ip_delta` は維持されるため、評価順序および trap PC の復元規則は変わらない（形式検証・テスト対応は §7.1〜§7.3 を参照）。
 
 #### 成立条件と安全契約
 
@@ -168,7 +166,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 
 - 命令の評価順序は一切書き換えない（書き込み競合解析や再配置を行わず、プログラム順のまま `local.set` / `local.tee` / 非式命令 / 基本ブロック終端で確定する）。
-- 式は基本ブロックの先頭を跨がず、少なくとも 1 つの数値・比較・変換・飽和変換命令を含むすべての演算命令を `rpnPool` へ変換する（ディスパッチ削減数や先頭命令種別による除外を行わない）。
+- 式は基本ブロックの先頭を跨がず、少なくとも 1 つの数値・比較・変換・飽和変換命令を含むすべての演算命令を `interpreter_annotation_pool` のインライン RPN 式へ変換する（ディスパッチ削減数や先頭命令種別による除外を行わない）。
 - 1 式の要素数は最大 64、覆う命令長は最大 254 命令、かつ元バイトコード長 `code_bytes` は最大 255 バイトとし、超過時は `END_STACK` で分割して後続演算を次式へ継続する。
 - 式の一時値は VM 値スタックポインタより上に置き、`END_STACK` は式外の既存スタック要素を破壊しない。先頭ハンドラで値を push 済みの場合も、trap 時は push 前の VM スタックポインタへ巻き戻す。
 - 演算定義は WASM ハンドラと同じ数値意味論（raw IEEE 754 ビット列含む）を使い、trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`、およびメモリ `load`/`store`）の trap は式の先頭からのバイト差分 `ip_delta`（`u8`）で `head_ip + ip_delta` として元 PC を報告する。
@@ -176,7 +174,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 ### 4.2 状態遷移図
 
-対象外（本書は不変の RPN 式レイアウトと評価規則のみを定め、独自の実行状態を持たない。構築状態は [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)、実行状態は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする。構築後の `rpnPool` は実行中に変更しない）。
+対象外（本書は不変の RPN 式レイアウトと評価規則のみを定め、独自の実行状態を持たない。構築状態は [`runtime_loader.md`](docs/components/tier2_runtime/runtime_loader.md)、実行状態は [`interpreter.md`](docs/components/tier2_runtime/interpreter.md) を正本とする。構築後の `interpreter_annotation_pool` は実行中に変更しない）。
 
 ### 4.3 内部シーケンス
 
@@ -210,25 +208,24 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - 1 式の要素数上限（64）・覆う命令長上限（254）・元バイトコード長上限（255 バイト）および `maxValueStack` 上限で分割し、スタック超過や既存要素破壊を防ぐ。
 
 ## 7. 形式検証・テスト仕様との対応
+<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
 ### 7.1 検証対象の主張と定理
 
-- **積和**　[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `Wasm.Mac` はモード選択、符号の復号、長さ、i32 と STRICT の元命令列との等価性、FAST を含む書込み範囲を扱う。FAST の単一丸めは独立した演算として扱い、具体的な丸めは TEST-RPN-12 で確認する。
-- **定数の ROM 参照**　`Wasm.RpnFloat.fits` と `chained_read` は、式内の命令範囲と式長の上限から差分が u8 に収まることを示し、コード領域内での読出しと JIT が転記する命令のバイト列を対応付ける。FORMAL-INTP-29、TEST-RPN-13 で検証する。
-- **オフセットの短縮**　`Wasm.RpnMemOffset` は 3 形式と 4 種の役割、復号した値と実効アドレス、既存のメモリ操作と JIT ステンシルへの対応を検証する。トラップ時の先行ストア保持と PC の証明にも接続する。FORMAL-INTP-30 と TEST-RPN-14 を参照。
-<!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
-
-- **RPN 式評価の意味保存とトラップ位置一致**: 保留被演算子のプログラム順遅延評価、18 種の特化形、数値命令、飽和変換、2 語ローカル・定数、`END_TEE`（`0x0F`・`0x10`）、および各終端規則の実行効果は、元の WASM 命令列の公式小ステップ簡約結果と同値であること。式中の `div`/`rem`/`trunc` トラップ発生時は式先頭からのバイト差分 `ip_delta` により元の WASM PC を一意に特定でき、後続命令や終端 `local.set`/`local.tee` を実行しないこと。
-- **プレフィックス非干渉**: 式より下に存在する VM 値スタック要素が式の評価前後で不変であること。
+| 主張 / 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **RPN 式評価の意味保存と trap PC・先頭非干渉** | [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean) の `stepRpnElem_equiv_wasm`、`rpn_program_bisim`、`rpn_div_rem_trap_preserves_state_and_pc`、`divS_overflow_reports_exact_pc`、`divS_zero_reports_exact_pc`、`rpn_store_trap_no_mutation_and_exact_pc`、`rpn_prior_store_kept_on_later_trap`、`rpn_elem_preserves_prefix`。`List RpnElem`（`i32` / 1 B メモリ / 抽象 `fcSatEval`）について WASM 小ステップとの双模倣、trap 時即停止・先行 store 保持・後続 `endL` 抑止・式下位スタック不変を証明（注: Lean `evalRpnProgram` は trap 時の SP 巻戻しをモデル化しない） | `TEST-RPN-01..17`（[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)）で SP の `rollbackSp` 巻戻し（`TEST-RPN-16`）・`i64`/`f32`/`f64`・Bit-31 vMMIO 境界を確認 |
+| **JIT 直接ステンシル変換等価性** | [Stencil.lean](experiments/lean4/Fireball/Wasm/Stencil.lean) の `compileRpnToStencils_lower`、`jit_compile_rpn_equiv_eval`、`compile_endStack_emits_zero`。`programWellFormed` のもと、インライン RPN 要素列からの直接ステンシル列が `evalRpnProgram` と意味・trap PC とも一致することを証明 | `TEST-JITC-62`・`TEST-JITC-69`・`TEST-JITC-70`・`TEST-JITC-77` で確認 |
+| **256 枠分割・連結・飽和ヘッド・trap 時 SP** | [Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` と [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `Tier2.FcHead.linked_cursors`、`saturation_trap`。全 256 枠無重複分割、34 組継続形、完了式列の `sp` 引継ぎと後続トラップ時の `ip + delta`・直前終了時 `sp` 復元を証明 | `TEST-RPN-15`・`TEST-RPN-16`・`TEST-RPN-17`・`TEST-JITC-77` で確認 |
+| **局所積和融合 (`0x46..0x57`)** | [Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `Wasm.Mac.float_policy`、`dispatch`、`code_bytes`、`strict_equiv`、`i32_equiv`、`footprint`。モード選択・符号帯域・元長 `≤ 26` B、`i32` / STRICT 意味保存、FAST 書込み範囲を証明 | `FORMAL-INTP-28`、`TEST-RPN-12`、`TEST-DBG-37`（FAST 単一丸め精度・デバッグ時挙動）で確認 |
+| **定数の ROM 参照** | 同ファイルの `Wasm.RpnFloat.fits`、`chained_read`。式長 `≤ 255` B のもと差分が `u8` に収まり、連結境界でリセット後も ROM 非アライン読出しバイト列が一致することを証明 | `FORMAL-INTP-29`、`TEST-RPN-13`、`TEST-JITC-69` で確認 |
+| **メモリオフセット短縮・`i64` 短縮** | 同ファイルの `Wasm.RpnMemOffset.*`（3 形式 4 役割の往復・trap 後続抑止・先行ストア保持）と `Wasm.RpnI64.roundtrip`、`push_words`、`jit_words`、`standalone_bound`（単独 `i64` 注釈 `≤ 5` 倍幅）を証明 | `FORMAL-INTP-30`、`TEST-RPN-11`、`TEST-RPN-14`、`TEST-JITC-70` で確認 |
 
 ### 7.2 形式仕様と検証モデル
-
-[Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnI64.roundtrip` は短縮形式の符号拡張を、`push_words` と `jit_words` は既存の語単位のモデルに射影したときの積み順と JIT との一致を示す。`standalone_bound` は単独の `i64.const` について、注釈が元命令幅の 5 倍以内に収まることを示す。即値が 1 バイトなら値は −64〜63 であり、終端と元命令幅を含む注釈は 4 バイトになる。即値が 2 バイト以上なら元命令は 3 バイト以上あり、通常形式でも注釈は 11 バイトで収まる。関数全体の容量は引き続き Loader で検査する。
-
-RPN 変換の双模倣正当性、除算・剰余トラップオフセット一致定理、プレフィックス非干渉、および `rpnPool` 直接コンパイル等価性は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（RPN 式評価の意味保存とトラップ位置一致）の契約に従い [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean) と [Stencil.lean](experiments/lean4/Fireball/Wasm/Stencil.lean) で本番 C23/C++23 コードの実装に先立って証明する。
+上表の各 Lean 4 モデルは `i32`・1 バイト単位メモリ・抽出済み `RpnElem` リストを対象として、本番 C23/C++23 コードに先立ち意味保存とトラップ境界の整合を検証する。実バイトコード符号化、`i64` / `f32` / `f64` 演算、Bit-31 vMMIO、および `rollbackSp` 復元はテスト仕様に沿って実行テストで照合する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..14` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
+対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..17` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
 `{Wasm32Only}` および `{WasmFCSubset}` の全 136 演算命令（`0x45..0xC4`・`0xFC 0..7`）、メモリ `load`/`store`（`0x28..0x3E`）、および全定数・ローカル先頭式を本仕様のインライン RPN 符号化対象とする。上位実行系プラグインも演算・メモリ部分は元バイトコードを再復号せず、本仕様のインライン要素列（§3.3）を直接コンパイル対象とする（コンパイル規則は各実行系プラグイン設計書を正本とする）。状態・バルクメモリ境界命令（`global.get/set`、`memory.copy/fill/size/grow`）は RPN 要素ではなく固定長の通常命令注釈として扱う。
@@ -237,4 +234,4 @@ RPN 変換の双模倣正当性、除算・剰余トラップオフセット一�
 
 - **プログラム順の遅延評価と基本ブロック内完結**: 命令の並べ替えや書き込み競合（エイリアス）解析を行わず、プログラム順のまま `local.set` / `local.tee` / 非式命令 / 基本ブロック終端で確定することで、ロード時複雑度を抑えつつ意味保存と trap PC 復元を単純化する。
 - **インライン配置と `code_bytes` 一括スキップ**: 末尾別領域への `rpn_ext` ジャンプと終端 `contDelta` を持たず、覆われた途中・終端命令の個別注釈を省略する。終端要素を読み終えた位置がそのまま次の非 RPN 命令の注釈先頭になり、元バイトコードは `ip += code_bytes` の 1 回でスキップする。
-- **直接ディスパッチ**　[rpn_annotations.ts](experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts) は `RPN_LAYOUT` からハンドラを束縛し、評価時は生の 1 B で直接選ぶ。Loader と JIT は同じ定義から長さ、操作、継続先を得る。ネイティブ実装では静的に生成し、別の実行時記述表を予算に含めない。デバッグ構成では RPN を無効化する。
+- **直接ディスパッチ**　[rpn_annotations.ts](experiments/tssim/src/tier2_runtime/wasm/rpn_annotations.ts) は `RPN_LAYOUT` からハンドラを束縛し、評価時は生の 1 B で直接選ぶ。Loader と JIT は同じ定義から長さ、操作、継続先を得る。ネイティブ実装では静的に生成し、別の実行時記述表を予算に含めない。デバッグ構成では原則 RPN を無効化する（ただし `floatMode = FAST` の 6 命令積和だけはデバッグ構成でも融合単位とし、`TEST-DBG-37` で確認する）。

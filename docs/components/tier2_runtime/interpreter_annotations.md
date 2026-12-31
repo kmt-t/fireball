@@ -65,23 +65,23 @@ graph TD
 
 | 命令 | 先頭バイト (`u8`) | 導出値フィールド（リトルエンディアン） | 備考 |
 | :--- | :--- | :--- | :--- |
-| `local.get` | なし（RPN 有効時）／`packed_slot` 先頭（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, END_STACK, width]`）／プレーン時: 語位置の後続 1 B または 2 B | 形式分岐なし |
+| `local.get` | なし（RPN 有効時）／`packed_slot` 先頭（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_L*, loc, END_STACK, width]` の 4 B または 5 B）／プレーン時: 語位置の後続 1 B または 2 B | 形式分岐なし |
 | `local.get`（局所積和の先頭） | なし | [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §4.1 の 8 B。FAST 浮動小数点積和はプレーン時も同じ | 先頭が `0x46..0x57` で非融合の `packed_slot` と区別できる |
 | `local.set` | `packed_slot` 先頭 | 語位置の後続 1 B または 2 B | 非融合時は構成ごとに固定 |
 | `local.tee` | `packed_slot` 先頭 | 語位置の後続 1 B または 2 B | 非融合時は構成ごとに固定 |
 | `drop` / `select` | なし | `u8 operand_width` | 固定 1B（値幅 `1` または `2` ワード） |
 | `global.get` / `global.set` | `packed_slot` 先頭 | グローバル番号の後続 1 B または 2 B | 構成ごとに固定 |
-| `i32.const` | プレーンは短形式のタグ付き即値または元命令幅 | 短形式は後続なし、長形式はリトルエンディアンの i32。RPN はインライン要素列（単独は `[PUSH_I8/I32, END_STACK, width]`） | プレーンは 1 B または 5 B |
-| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `PUSH_I64_S8` または `PUSH_I64` と即値に `END_STACK, width` が続く。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | — |
-| `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]`）／プレーン時: なし（ROM 直読） | — |
-| メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（オフセットはゼロ専用・u8・u32。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
+| `i32.const` | プレーンは短形式のタグ付き即値または元命令幅 | 短形式は後続なし、長形式はリトルエンディアンの i32。RPN はインライン要素列（単独は `[PUSH_I8, s8, END_STACK, width]` 4 B または `[PUSH_I32, i32, END_STACK, width]` 7 B） | プレーンは 1 B または 5 B |
+| `i64.const` | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_I64_S8, s8, END_STACK, width]` 4 B または `[PUSH_I64, i64, END_STACK, width]` 11 B。形式は [rpn_expression.md](docs/components/tier2_runtime/rpn_expression.md) §3.3 に従う）／プレーン時: `u64 value`（固定 8B） | — |
+| `f32.const` / `f64.const` | なし（RPN 有効時・プレーン時とも） | RPN 有効時: インライン RPN 要素列（単独は `[PUSH_F32/F64, 0, END_STACK, 5/9]` の 4 B）／プレーン時: なし（ROM 直読） | — |
+| メモリロード/ストア（`memarg`） | なし（RPN 有効時）／`instruction_width`（プレーン時） | RPN 有効時: インライン RPN 要素列（単独ロードは `[ロード符号 (+offset) + ip_delta, END_STACK, width]`、単独ストアは `[終端ストア符号 (+offset) + ip_delta, width]` で `END_STACK` なし。詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)）／プレーン時: `u32 effective_offset`（固定 4B） | プレーン時は固定 5B。alignment は検証後に破棄 |
 | `br` / `br_if` | なし | `u16 target_block_index`, `u8 result_words` | 固定 3B（関数ラベルは `0xFFFF`） |
 | `br_table` | `label_count` | `u8 result_words`, `u16 target_block_index[label_count + 1]` | 件数は通常枝のみ。第 i 番号は `rel + 2 + 2 × i`（0 起算）、末尾は default。関数ラベルは `0xFFFF` |
 | `call` | なし | `function_index` | 関数数上限から決めた 1 B または 2 B。復帰先は呼出し元ブロックの `next_block_index` |
 | `call_indirect` | なし | `type_index` | 型数上限から決めた 1 B または 2 B。復帰先は呼出し元ブロックの `next_block_index` |
 | `0xFC` 飽和変換（RPN 有効、式先頭） | `0x31 + subopcode`（0〜7） | 後続の式要素 | 先頭 1 B は RPN 要素そのもの。終端の `code_bytes` で元の PC を進める |
 | `0xFC` 通常命令 | `instruction_width` | `u8 subopcode` | RPN 無効時の飽和変換と、両モードの `memory.copy`/`memory.fill`（10/11）は固定 2 B |
-| 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x80 + (op − 0x45), (ip_delta), END_STACK, 1]`）／プレーン時: なし（0B） | — |
+| 数値命令 `0x45..0xC4` | なし | RPN 有効時: インライン RPN 要素列（単独は `[0x80 + (op − 0x45), (trap 時のみ ip_delta), END_STACK, 1]` の 3 B または 4 B）／プレーン時: なし（0B） | — |
 | `block` / `loop` | `instruction_width` | なし | 固定 1B |
 | `if` | なし | `u16 else_block_index` | 固定 2B。真側は `next_block_index`、偽側は `else` 直後（省略時は `end` 直後）のブロック |
 | `else` / `end` / `nop` / `unreachable` / `return` / `memory.size` / `memory.grow` | なし | なし | 固定幅命令のため注釈 0 バイト |
@@ -152,24 +152,23 @@ Loader は opcode を含む元命令幅が 2 B のときだけ、即値の下位
 ### 6.3 安全性・決定性制約と方策
 <!-- traceability: {StaticControlAnnotation} -->
 - `instruction_width` は opcode から即値末尾までの元命令幅を表す。プレーンと RPN のいずれでも、255 バイトを超えると [runtime_loader.md](docs/components/tier2_runtime/runtime_loader.md) の表現上限による拒否を適用する。`br_table` では件数の LEB128 と default を含む全ラベルの符号長を数える。この幅検査を通った後に件数を 1 バイトに格納し、元命令幅は保存しない。件数に独立した受理制限は設けない。注釈レコード自体の長さには §6.2 のプール予算を適用する。
-- RPN 式内の trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`）発生時は、先頭からのバイト差分 `ip_delta`（`u8`）から元 PC を復元し、終端 `local.set` や後続命令の副作用を抑止する。
+- RPN 式内の trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`、およびメモリ `load`/`store`）発生時は、先頭からのバイト差分 `ip_delta`（`u8`）から元 PC を復元し、終端 `local.set` / `local.tee` や後続命令の副作用を抑止する。
 
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の主張と定理
 <!-- traceability: {DirectBytecodeExecution} {RPN_ExpressionEvaluation} {StaticControlAnnotation} -->
 
-- **プレーン整数定数**　[Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `PlainI32.short_roundtrip` と `long_roundtrip` は、復号で値・元命令幅と後続の注釈列が保たれることを示す。`pool_bound` は `i32.const` の総数 N、短形式の件数 S に対し、注釈長と 4S の和が 5N となることを示す（TEST-INTP-116）。
-- **命令幅と表現上限**: 可変幅命令の `instruction_width` は `u8` 上限（255 バイト）を超えず、固定幅命令は opcode 固有幅で進行すること。
-- **静的制御遷移の整合性**: ローダが解決した `target_block_index` と `result_words` から [interpreter.md](docs/components/tier2_runtime/interpreter.md) §3.3 に従って復元した語列と遷移先は公式 WASM のラベル巻き戻し結果と一致すること。
-- RPN 式注釈の評価規則・trap 位置一致・非干渉条件の詳細は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md) を正本とする。
+| 主張 / 対象 | Lean 4 範囲（前提・証明済み結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **プレーン `i32.const` 圧縮と総量** | [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `PlainI32.short_roundtrip`、`long_roundtrip`、`pool_bound`。短形式（幅 2）・長形式（幅 3〜6）で値・元命令幅・後続列が復元でき、総数 N・短形式 S に対し注釈長 + 4S = 5N を証明 | `TEST-INTP-116` で短/長形式符号化と復元を確認 |
+| **命令幅・`br_table` 表現上限** | 同ファイルの `AnnotationWidth.roundtrip`、`table_bound`、`two_byte_count` および [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `table_layout`、`table_cursor`。件数 128 以上で LEB ≥ 2 B・各ラベル ≥ 1 B のとき幅検査を通る通常枝 ≤ 251・注釈 ≤ 506 B、元命令直後の終端設定で共通走査 PC と注釈位置が一致することを証明 | `TEST-INTP-83`、Loader 255 B 上限テストで確認 |
+| **ブロック番号・呼出し・直接分岐** | 同ファイルの `AnnotationIndex.roundtrip`、`count_fits`、`call_minimal`、`call_roundtrip`、および [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `direct_roundtrip`、`direct_cursor`。受理件数の 16bit 表現性、構成上限に応じた最短 1 B/2 B 選択・復元、深さ復号直後区切りでの直接分岐往復とカーソル一致を証明 | `TEST-INTP-27`、`TEST-INTP-104`、`TEST-INTP-115` で確認 |
+| **逐次走査・ヘッダ・0 B 終端** | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `AnnotationCursor.consumed`、`sequential`、`backedge`、`header_step`、`loop_header_reentry`。各ステップの消費バイト列が全体プールに収まるモデルで範囲内・非減少・後方ループ復元時の減少・ヘッダ 1 B 消費を証明（なお実 Loader は `else`/`end`/`nop`/`unreachable`/`return`/`memory.size`/`memory.grow` を 0 B で格納する） | `TEST-INTP-104`、`TEST-INTP-106`、`TEST-INTP-107`、`TEST-INTP-04` で 0 B 命令を含む照合を実施 |
+| **RPN 式評価・trap PC 一致** | RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式検証・テスト仕様との対応）を正本とする | `TEST-RPN-01..17` で確認 |
 
 ### 7.2 形式仕様と検証モデル
-[Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `AnnotationWidth.roundtrip` は元命令幅を 8 ビットで保存・復元できる条件を示す。`table_bound` は件数 128 以上の符号長が 2 バイト以上、各ラベルが 1 バイト以上という前提から、幅検査を通る `br_table` の通常枝が最大 251 件、注釈が最大 506 バイトと導く。`Branch.table_layout` は同じ前提から、件数の 8 ビット化が値と選択先を保存し、任意の符号なし 32 ビット索引で選択した遷移先番号の 2 バイトが default を含む注釈内に収まることを示す。`Branch.table_cursor` は Loader が元命令の直後をブロック終端に設定した場合に、共通カーソルの次の PC が元命令幅だけ進み、注釈位置が表の全長だけ進むことを示す。`two_byte_count` は件数が 2 バイトで全ラベルが 1 バイトのとき、この件数上限が幅検査の必要十分条件になることを示す。RPN 式変換の形式証明は [`rpn_expression.md`](docs/components/tier2_runtime/rpn_expression.md)（形式仕様と検証モデル）を正本とする。
-
-`AnnotationIndex.roundtrip` は偽側ブロック番号の 2 B での往復を示す。`AnnotationIndex.count_fits` は受理した件数が 16 ビットで表せることを示す。`call_minimal` と `call_roundtrip` は構成上限までの全番号に必要な最短の 1 B または 2 B を選び、事前検証済みの番号を復元できることを示す。`Branch.direct_roundtrip` は関数復帰を含む遷移先と保持語数の 3 バイトでの往復を示す。`Branch.direct_cursor` は Loader が深さの復号直後でブロックを区切るとき、終端による走査と深さの復号で得る次の PC・注釈位置が一致することを示す。
-
-同ファイルの `AnnotationCursor.consumed` と `sequential` は、逐次実行で消費する各バイト列が与えられ、全体がプールに収まるとき、途中の位置が範囲内で非減少となることを示す。`backedge` は同じループを対象とする成立した `br_if 0` に `Branch.true_branch` と `block_entry` を適用し、消費量が正なら入口への復元で位置が小さくなることを示す。`header_step` は `block` と `loop` が命令幅だけ PC を進め、注釈列から先頭の 1 バイトだけを消費することを示す。`loop_header_reentry` はこの 1 バイトにより、同じループに戻ると注釈位置が必ず小さくなり、再び同じ幅を読み出して進めることを示す。`else` と `end` の消費列は空であり、関数全体で注釈が不要な場合はプール長も 0 になる。実際の符号長と復帰先の対応は TEST-INTP-104、TEST-INTP-27、TEST-INTP-04 で照合する。
+§7.1 の形式証明は、復号済みのブロック配列・幅・消費列を入力とする抽象表現に対して [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) および [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) で検証している。実際の WASM バイト列のパースおよびメモリ配置・RPN 連結の詳細は Loader と実行テストで照合する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および [`runtime_loader_test_spec.md`](docs/qa/tier2_runtime/runtime_loader_test_spec.md) である。エンコーディング境界、255 バイト長制限、および各種 RPN 式の実行結果は同仕様を正本とする。

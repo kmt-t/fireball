@@ -51,7 +51,10 @@ Native `ModuleExecutionView` は PC から BasicBlock 番号を引く専用索�
 
 ### コンテキストと PIC 契約
 
-- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} --> `loop_jump_count` は実際に取得した LOOP 後方辺を一度だけ数え、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。`if` と関数内 `br_if`（`result_words == 0`）は trace 内で分岐判定して 2 出口チェインへ接続でき、関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラが処理する。`br` は trace 内でスタック移しとチェインを行う（後方 `br` は閾値到達時に `loop_jump_count = 0` として遷移先（ループ先頭）で yield 停止し、同じ辺をハンドラ側で再計数しない）。
+- **後方辺 yield（`{JIT_BackedgeYield}`）**: <!-- definition: {JIT_BackedgeYield} -->
+  - `loop_jump_count` は実際に取った LOOP 後方辺だけを 1 回ずつ計数し、閾値は `FB_CONF_INTERPRETER_YIELD_THRESHOLD` を正本とする。
+  - `if` と関数内 `br_if`（`result_words == 0`）はトレース内で分岐判定し、2 出口チェインへ接続できる（関数脱出や `result_words != 0` の `br_if` は Interpreter CPS ハンドラへ委譲）。
+  - `br` はトレース内でスタック復元とチェインを行う。後方 `br` で閾値に達した場合は `loop_jump_count = 0` に戻し、遷移先のループ先頭で yield 停止する（ハンドラ側で同じ辺を再計数しない）。
 - **リニアメモリビュー**: 借用ホスト基点と有効サイズは `execution_context` に配置する（物理オフセットは対象 ABI で確定、ARMv8-M は TBD）。
 - **位置独立コード（`{PositionIndependentCode}`）**: <!-- definition: {PositionIndependentCode} --> 共通 chain dispatcher はターゲット別アセンブリから生成し、trace ヘッダの `common_code_relative` で相対参照する。共通コード領域には Runtime API 関数ポインタ表への借用ポインタだけを置き、trace にはテーブル添字のみを埋め込む（GOT/PLT や絶対アドレスを埋め込まない）。
 
@@ -81,7 +84,10 @@ Interpreter ハンドラと JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 �
 
 - **共通出口**　trace 末尾と定数プールの間に単一出口、または条件分岐の 2 出口を置く。`head(block_index)` は次の基本ブロック番号だけを持つ。`opcode(block_index, ip, rel)` は命令を含むブロック番号、次に実行する命令の PC と Interpreter 注釈位置を持つ。両形式のブロック番号は `block_index_t` とする。2 出口は通常側と分岐成立側の `head` に限る。ヘッダに出口種別を重複保持しない。物理配置は対象 ABI で確定する（TBD）。
 - **Runtime API 記録形式**: `u8 slot`, `u8 即値個数`, `u8 即値幅和`, `u32 code_ip_t`, `即値列`, `u32 再開位置`（注釈プールオフセット）の順に並ぶ。終端 API 記録では先頭即値に命令の注釈開始位置、末尾に実行後の再開位置を置く。
-- **チェイン時の制御受け渡し**　接続済みの `head` では target の `const_rel_offset` から定数領域を求め、そこに `rel` を合わせて tail-jump する。通常復帰時は終端 dispatcher だけが選択した出口のポインタを `execution_context.rel` に一時設定して `true` を返す。JIT ハンドラはスタックを復元し、`head` では BasicBlock の先頭 PC と入口注釈位置、`opcode` では出口の PC と注釈位置を使う。
+- **チェイン時の制御受け渡し**
+  - 接続済み `head` では、遷移先の `const_rel_offset` から定数領域位置を求め、`rel` をそこへ合わせて末尾ジャンプする。
+  - 未接続または通常復帰時は、終端 dispatcher が選択した出口のポインタを `execution_context.rel` に一時設定して `true` を返す。
+  - JIT ハンドラは共有スタックを復元し、`head` 出口では対象 BasicBlock の先頭 PC と入口注釈位置、`opcode` 出口では記録された次の PC と注釈位置を使って Interpreter を再開する。
 
 ## 4. 動的モデル
 
@@ -119,18 +125,21 @@ ABI は標準レイアウト、固定サイズ、固定オフセットを維持�
 ### 7.1 検証対象の不変条件
 <!-- traceability: {CPS_3Args} {JIT_RuntimeAPI} -->
 
-- **退役サイクルへの残留リンク禁止（`retired_cycle_target_has_no_resident_inbound_link`）**: ローテーション等で退役するトレースを標的とする常駐チェインリンクを残さないこと。
-- **4 引数と終端戻り値契約**: JIT trace entry は `ctx`, `ip`, `sp`, `rel` の 4 論理引数を共有し、通常完了（`true`）時は選択した共通出口を、trap または協調譲歩（`false`）時は終了理由を `execution_context` へ設定すること。Runtime API の `false` 復帰時は後続 JIT 命令へ進まず中断スロットへ分岐すること。
-- **ABI レイアウトと事前証明**: 構造体配置、固定サイズ・オフセット契約、および WASM 境界値保存は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連携し、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **退役時チェイン解除・Oldest 非標的** | [Cache.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Cache.lean) の `Inbound.retire_exact`、`Inbound.retire_consistent`、`new_chains_never_target_oldest`、`no_dangling_chain_after_rotate`。`oldest` バンクを新規チェイン先に禁止し、退役バンクおよび退役元発リンクを消去して残存トレースの参照整合を保つことを証明 | `TEST-JITR-30`〜`38`、`TEST-JITR-37`（比較上界）で確認 |
+| **4 引数ディスパッチ・チェイン出口・Runtime API** | [JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `BlockRef.dispatch`、`threshold_dispatch`、`TraceExit.linked_unlinked`、`TraceExit.opcode_once`、`TraceHits.entries_exact`。常駐・計数・無効状態の分岐、直接チェインと未連結ディスパッチの座標・行動一致、命令単位出口の 1 回実行を証明 | `TEST-JITC-01`、`TEST-JITC-10`、`TEST-JITC-54`、`TEST-JITR-30`、`TEST-JITR-138` で 4 引数と `bool` 復帰を確認 |
+| **後方辺停止・再開・スタック合流** | [Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment`、[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.resume_once`、`Backedge.resume_after_pc_writes`、`landingEvents`、および [JitStack.lean](experiments/lean4/Fireball/Tier3/Integration/JitStack.lean) の `TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` | `TEST-INTP-99`、`TEST-JITR-63`〜`67`、`TEST-JITC-52`、`TEST-JITC-62` で確認 |
+| **物理ヘッダ・ARMv8-M ABI 配置** | Lean 4 はターゲット非依存の論理契約をモデル化（物理バイト配置・レジスタ割当は対象外） | `TEST-JITC-20`〜`23`、および C++ ABI probe とターゲット実機試験で確認 |
 
 ### 7.2 検証と反証可能性
-構造体サイズ・オフセット・4 引数および退役チェイン契約は `experiments/lean4/` の事前証明および実行テストで検証する。対象 ABI の物理サイズ、オフセット、および呼出し規約はテスト仕様に従って確認する（ARMv8-M は TBD）。
+論理的な参照状態遷移、3 バンク退役、後方辺停止再開、スタック効果は §7.1 の `experiments/lean4/` 定理群およびシミュレータ実行テストで検証する。ARMv8-M の物理構造体サイズ、フィールドオフセット、レジスタ割当および呼出し規約はテスト仕様および実機 ABI probe で確認する。
 
 ### 7.3 テスト仕様書との連携
-対応するテスト仕様は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md) である。テストケース ID と実行可能テストは同仕様を正本とする。
+対応するテスト仕様は [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md) および [jit_compiler_test_spec.md](docs/qa/tier3_plugins/jit_compiler_test_spec.md) である。テストケース ID と実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+Lean 4 の対象外となる物理 ARMv8-M 命令列・スタック退避・ホスト実機依存挙動はテスト仕様のターゲット試験・ABI probe により確認する。
 
 ## 8. 設計判断と参考実装
 

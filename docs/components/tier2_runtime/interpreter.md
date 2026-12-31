@@ -245,7 +245,7 @@ Loader は型検証済みの命令列を走査し、分岐位置から内側の�
 
 `block` と `loop` は注釈の消費処理を共有する。元命令幅だけ PC を、1 バイトだけ注釈位置を進め、ブロック参照とオペランド列を維持する。`block` では入口を判定しない。
 
-`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、その場で基本ブロックの終端を判定する。現在の基本ブロックの終端に達したときだけ `next_block_index` へ移る。ブロック内の `loop` 末尾では直後の命令を実行する。
+`end` は注釈を読まない。関数末尾（`ip + 1 == function.endPc`）なら関数復帰処理へ進む。それ以外は PC だけを 1 進め、物理的に次のブロック（`current_block_index + 1`）の先頭 PC と一致するかを検査する（`currentBlockEnd` は読まず、`TEST-INTP-108` で読出し回数 0 を照合する）。一致するときだけ次のブロックへ移り、ブロック内の `loop` 末尾等ではそのまま直後の命令を実行する。
 
 `else` は真側の末尾で実行する。現在のブロックの `next_block_index` から対応する `end` 直後のブロックを引き、オペランド列を保ったまま PC・注釈位置・ブロック参照をその入口に切り替える。逐次進入時の PC・注釈位置の加算は行わない。偽側の注釈が空なら、PC が飛んでも注釈位置は変わらない。
 
@@ -557,7 +557,7 @@ sequenceDiagram
 - **制御境界と `call` / `call_indirect`**:
   - 遷移先確定後の継続判定は「実行ステップ」に従う。`kCallBoundary` は使わない。
   - 同一コンテキスト内の定義済みゲスト関数の `call` / `call_indirect` は CallFrame と遷移先メタデータを設定してそのまま呼出し先の入口から継続し、復帰時は保存した 2 番号から呼出し元の次命令を再開する。
-  - 対象命令: 制御・スタック（`block`, `loop`, `if`, `br`, `br_if`, `drop`, `select`, `return`）、ローカル変数（`local.get/set/tee`）、数値演算（`i32`/`i64`/`f32`/`f64`）。
+  - 対象命令: 制御・スタック（`block`, `loop`, `if`, `else`, `end`, `br`, `br_if`, `br_table`, `nop`, `unreachable`, `drop`, `select`, `return`, `call`, `call_indirect`）、ローカル・グローバル（`local.get/set/tee`, `global.get/set`）、リニアメモリ（`load`/`store`, `memory.size`, `memory.grow`, 選択 `0xFC` `memory.copy`/`memory.fill`）、数値・飽和変換演算（`i32`/`i64`/`f32`/`f64`, `0xFC 0..7`）。
 
 `call_indirect`は実行時に選択した関数だけを期待シグネチャと照合する。
 引数型列と結果型列が一致すれば、型定義の索引が異なっても適合する。
@@ -622,59 +622,43 @@ import/host呼出し、グローバル、リニアメモリの各命令で外部
 
 ### 7.1 形式検証 (Formal Verification)
 <!-- traceability: {InterpreterContextStackless} {PositionIndependentCode} {RPN_ExpressionEvaluation} -->
-本コンポーネントの小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。境界値と実行状態遷移の具体値は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および概念モデルで検証する。主な検証対象は次のとおりである。
+本コンポーネントの小ステップ操作的意味論との等価性、RPN 式評価の意味保存、分離記憶不変条件、および `call_indirect` 健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) を正本とし、`experiments/lean4/` で形式証明する。Lean モデルが抽象化している範囲および物理 ABI・実機レイアウトは [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) 等のテストで確認する。
 
 #### 7.1.1 スタック領域・命令幅・関数復帰の不変条件
 
-`StackOp.drop_height` と `StackOp.select_height` は `StackScan.words` を使い、型付きの末尾列 `[t]` または `[t, t, i32]` から必要語数と実行後の高さを導く。`StackOp.select_result` は、両候補が型 t の語幅を持つとき、選択結果のビット列と下位の生存語列が保たれることを示す。型列を復号する処理の正しさはこの証明の前提である（FORMAL-INTP-25）。
-
-`GlobalSlot.count_fits` は import と定義の合計件数がヘッダに収まることを示す。`resolved` は構成上限と参照解決の成功から注釈番号と元の番号の一致、範囲内の参照、書込み時の可変性を導く。`initial_value` は値配列の初期化が同じ番号を保つことを示す。`set_height` は型付き入力について `StackOp.drop_height` を再利用する（FORMAL-INTP-26）。
-
-`Tier2.packOffsetsAux_extent` は各ローカルが 1 語以上を占め、その末尾がフレームに収まることを示す。`Tier2.packed_local_fits` は [system_config.md](docs/components/tier1_core/system_config.md) §3.3.9 と Loader が検査した引数数・宣言ローカル数の上限から、各ローカルの開始位置が構成上の最大語数未満であることを導く。2 語値の後半も範囲内にある。`Tier2.frame_local_record` はその配置と 1〜5 B の番号の符号長から、構成で選んだ非融合の注釈が元命令幅・値幅フラグ・語位置を保存し、積和タグの範囲外にあることを示す。`Tier2.SlotRecord.minimal` は 2 B と 3 B のうち必要件数を表せる短い方を選ぶことを示し、`roundtrip` は両形式での復元を示す。TEST-CFG-18 と TEST-LOAD-65 で前提を照合する。
-
-`Tier2.StaticDispatch.slot_prefix` と `call_prefix` は選択済みの読出しを符号化に接続する。後続の注釈列が任意でも、通常のローカル・グローバル参照で番号・元命令幅・値幅フラグと次の `rel` が復元され、呼出しでは関数番号または型番号が復元される。表への登録と実行経路は TEST-INTP-115 で照合する。
-
-オペランド値領域とローカル値領域は互いに非別名とし、関数呼出し記述子とローカル値も分離して保持する。`u8` 命令幅上限の超過拒否と固定幅命令の前進契約を守る。具体的な 255 byte 幅、little-endian 導出値、u16 block index、`br_table` label count の境界、および `{ExecutionContext_Layout}` は Loader・Interpreter の実行テストで検査する。
-
-[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.entry_peak_iff` は、呼出し深さとローカル容量が足りるとき、引数を除いた基点での入口検査と、到達可能な全命令境界で語数が残容量に収まる条件との同値性を示す。復号済みの制御フローと型列を前提とし、Loader の算出値と拒否時の副作用は `TEST-LOAD-33` と `TEST-INTP-80` で照合する。
-
-`GuestCall.result_words` は生存値・不要な中間値・結果語の順に並ぶスタックについて、復元後の語列と移動語数を示す。`GuestCall.compact_return` は復元した語列が呼出し元の論理スタックと一致することを示す。実際の復帰経路と移動の有無は `TEST-INTP-102` で照合する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **`drop` / `select` スタック効果** (`FORMAL-INTP-25`) | [Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `StackOp.drop_height`、`select_height`、`select_result`。復号済み型列（`[t]`、`[t, t, i32]`）と語幅を前提に、実行後の高さと選択結果のビット列および下位生存語の保存を証明 | `TEST-INTP-80` 等で実行時の命令列・デバッグ下限検査を確認 |
+| **グローバル変数解決** (`FORMAL-INTP-26`) | 同ファイルの `GlobalSlot.count_fits`、`resolved`、`initial_value`、`set_height`。構成上限と参照解決成功を前提に、番号一致・範囲内参照・書込み可変性と配列初期化の番号保存を証明 | [interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) のグローバル参照・書込みテストで確認 |
+| **ローカル配置・圧縮注釈** | 同ファイルの `Tier2.packOffsetsAux_extent`、`packed_local_fits`、`frame_local_record`、`SlotRecord.minimal`、`SlotRecord.roundtrip`。構成上限と Loader 検査済み引数・ローカル数および 1〜5 B 符号長を前提に、2 語末尾を含む範囲内配置と積和タグと重複しない 2 B / 3 B 注釈往復を証明 | `TEST-CFG-18`、`TEST-LOAD-65` で前提と実レイアウトを確認 |
+| **静的結合ディスパッチ** | [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `Tier2.StaticDispatch.slot_prefix`、`call_prefix`。選択済み読出しと後続任意列を前提に、ローカル・グローバル・呼出し番号と次の `rel` の復元を証明 | `TEST-INTP-115` で表への登録と実行経路を確認 |
+| **入口容量・結果詰め・復帰** | [Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.entry_peak_iff`、`result_words`、`compact_return`（[Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `RuntimeStack.nested_fits`、`suspended_prefix` を含む）。復号済み制御フロー・語数配置と借用区間外書込み禁止を前提に、入口一括検査の必要十分性・結果詰め・呼出し元復帰一致を証明 | `TEST-LOAD-33`、`TEST-INTP-80`、`TEST-INTP-102`、`TEST-INTP-103` で255 B幅・リトルエンディアン値・`{ExecutionContext_Layout}` 等を確認 |
 
 #### 7.1.2 Loader 注釈による静的制御遷移不変条件
 <!-- traceability: {StaticIfFalseEdge} -->
-[Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `Branch.depth_edge` はラベル列の深さと選択したレコードを対応付ける。`restore_base` は Loader が入口高さを生存語数と保持語数の和として解決したという前提（`resolvedHeight`）から、復元基点がラベルの基点に一致することを示す。`taken` は `GuestCall.result_words` を使い、選択した基点より下の語と結果列を語順どおりに残す。`true_branch` と `false_fallthrough` は条件消費後の両経路を扱う。`table_shared_width` は全枝の保持語数が共通で 8 ビットに収まるとき、任意の索引で選んだ番号とヘッダの保持語数から元の分岐情報が復元できることを示す。`table_selection` と `table_jump` はこの復元を符号なし索引による選択からラベルの解決とスタック復元までつなぐ。`block_entry` はブロック入口の PC と注釈位置、`function_return` と `table_default_return` は呼出し元への結果引渡しを示す。
 
-`Branch.if_cursor` は、検証済みブロック型の終端まで走査する JIT と基本ブロック終端を使う走査の位置が一致し、偽側番号を 2 B から復元できることを示す。`Branch.if_true_successor` は真側の PC と注釈位置が命令と注釈の直後に一致することを示す。`Branch.if_false_target` は解決済みの偽側で `else` の有無に応じた入口への遷移を示す。どちらも条件以外の語を保存する。TEST-INTP-24・TEST-INTP-25 で実際の符号化と照合する。
-
-証明の入力はラベルごとの入口高さ・保持語数・遷移先と解決済みのブロック表である。WASM バイト列の解析や実装のコピー操作は直接証明していない。[interpreter_test_spec.md](docs/qa/tier2_runtime/interpreter_test_spec.md) の TEST-INTP-20、TEST-INTP-21、TEST-INTP-22、TEST-INTP-23、TEST-INTP-26、TEST-INTP-96、TEST-INTP-105 で実際の注釈、分岐直後の状態、再開結果を照合する。
-
-`Branch.else_successor` は、Loader が対応する `end` 直後の空でないブロックを通常継続先に設定したとき、`else` の実行とそのブロックへの直接遷移で PC・注釈位置・オペランド列が一致し、直後の境界検査で再進入しないことを示す。TEST-INTP-107 で入れ子の対応と JIT の出口を照合する。
-
-`Branch.endStep` は逐次進入の判定 `sequentialEntry` を使う。`end_inside` は基本ブロック内で PC だけが進むこと、`end_boundary` は正しく解決された通常継続先への直接遷移と逐次実行の一致、`end_function` は関数復帰処理への引渡しを示す。TEST-INTP-106 で空の注釈プール、連続する `end` と JIT の出口を照合する。
-
-`Branch.loop_entry_once` は、逐次実行後のPCと注釈位置が空でないループ先頭ブロックの入口に一致するとき、オペランド列を保って参照を更新し、更新済みの状態ではディスパッチが重複しないことを示す。停止時の状態とJITの観測・実行回数は `TEST-INTP-97` で、共通処理での注釈消費と後方辺での復元は `TEST-INTP-104` で照合する。
-
-`Branch.fetch_before_end`、`fetch_after_unit`、`fetch_final_end` は、復号済みの幅列と末尾 1 バイトの `end` を前提に、任意の接頭列の消費後も取得位置が関数終端未満で、全幅の消費後には末尾の `end` を指すことを示す。`interior_no_dispatch` はブロック内部で進入処理を省けることを示す。バイナリの受理条件は TEST-LOAD-64、終端参照回数とデバッガの PC 検査は TEST-INTP-108 で照合する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **`br` / `br_if` / `br_table` と結果保持** | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) と [Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `Branch.depth_edge`、`resolvedHeight` 仮定下の `restore_base`、`taken`、`true_branch`、`false_fallthrough`、`table_shared_width`、`table_selection`、`table_jump`、`block_entry`、`function_return`、`table_default_return`。解決済みラベルと共通 8bit 保持語数を前提に、復元基点一致と結果語順保存を証明 | `TEST-INTP-20`〜`23`、`26`、`96`、`105` で WASM バイト列復号・実コピー動作を含め確認 |
+| **`if` / `else` の制御遷移** | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `if_cursor`、`if_true_successor`、`if_false_target`、`else_successor`。Loader が `else` から `end` 直後の非空ブロックを `nextBlockIndex` に設定した前提で、`if` 両経路と `else` 遷移の PC・注釈位置・条件外語列の一致を証明 | `TEST-INTP-24`、`TEST-INTP-25`、`TEST-INTP-107` で実際の符号化・入れ子対応・JIT 出口を確認 |
+| **`end` と逐次進入** | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `end_inside`、`end_boundary`、`end_function`。`endStep` が `sequentialEntry` により物理的に次のブロック（`s.blockIndex + 1`）と PC・`rel` の一致を判定するモデルで、ブロック内前進・次ブロック直接遷移・関数復帰を証明 | `TEST-INTP-106` で空注釈・連続 `end` を、`TEST-INTP-108` で `currentBlockEnd` 読出し 0 回・終端参照 1 回を確認 |
+| **ループ進入・直線境界走査** | [Branch.lean](experiments/lean4/Fireball/Tier2/Interpreter/Branch.lean) の `loop_entry_once`、`fetch_before_end`、`fetch_after_unit`、`fetch_final_end`、`interior_no_dispatch`。復号済み幅列と末尾 1 B `end` を前提に、非重複ディスパッチと内部命令での境界判定省略を証明 | `TEST-LOAD-64`、`TEST-INTP-97`、`TEST-INTP-104`、`TEST-INTP-108` で確認 |
 
 #### 7.1.3 実行境界と割り込み分離
 <!-- traceability: {OperandSpSyncBoundary} {Interpreter_LazyJITSwitch} -->
-[Continuation.lean](experiments/lean4/Fireball/Tier2/Interpreter/Continuation.lean) の `Continuation.run` は同じ実行コンテキスト内の有限の遷移列を扱う。`pass_live` は通常継続で更新後の PC、オペランド列、注釈位置、ブロック番号が次の遷移に渡ることを示す。`stop_once` は停止時に位置と理由を一度だけ公開すること、`stop_suffix` は必ず停止する命令の後に任意の遷移列を追加しても結果と観測列が変わらないことを示す。各命令が選ぶ遷移先と停止理由は証明への入力である。
 
-[Continuation.lean](experiments/lean4/Fireball/Tier2/Interpreter/Continuation.lean) の `Continuation.deferred_sync` は、遷移先をハンドラ引数から決める有限の実行列で、必要な境界だけで同期しても毎回同期した場合と観測列・最終状態が一致することを示す。`local_continuation` は通常継続と観測の同期条件を示す。`interior_exit` と `resident_entry` は、未実行の終端命令とブロック途中では入口を再判定せず、未連結の常駐先の先頭では一度進入することを示す。未連結の後続への進入は `TEST-INTP-101` で照合する。
-
-JIT 実行中の割り込み処理開始禁止および後方分岐しきい値からの COOS 協調境界復帰を保証する。OSR フォールバック、即時トラップと後続命令抑止、論理引数の境界同期は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) および JIT テストで検証する。ARMv8-M の境界同期と実機検証は TBD である。
-
-Interpreter と JIT は、取得した後方辺の回数がしきい値に達したとき、回数をゼロに戻し、遷移先の `loop` の PC・注釈位置・ブロック参照を確定して停止する。中断中にコンパイルや追い出しが起こり得るため、再開時にその時点のキャッシュ参照を読み、[jit_abi.md](docs/components/tier2_runtime/jit_abi.md) の呼出し契約に従って一度だけディスパッチする。同じ後方辺は再計数しない。
-
-構成済みのしきい値を T、後方辺回数を C とする。初期値は 0 であり、各遷移の前後で `0 ≤ C < T` を保つ。後方辺を取ると `C + 1 ≤ T ≤ 2³² − 1` なので、リセット前の加算も 32 ビットに収まる。[Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment` が共通の `stepBackedge` について初期条件、保存、加算の上限と yield の成立条件を示す。
-
-[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.resume_once` は、復元済みの遷移先を保持し、実行できない間は判定を保留し、最初に実行できる時点の参照と遷移先を一度だけ渡すことを示す。実際の停止位置、観測回数、常駐トレースの実行は `TEST-INTP-99` で照合する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **継続・遅延同期と JIT 入口** | [Continuation.lean](experiments/lean4/Fireball/Tier2/Interpreter/Continuation.lean) の `pass_live`、`stop_once`、`stop_suffix`、`deferred_sync`、`local_continuation`、`interior_exit`、`resident_entry`。各命令が選ぶ遷移先と停止理由を入力として、有限列での境界同期等価性と停止後続非依存を証明 | `TEST-INTP-101`（未連結後続進入）、OSR フォールバック、論理引数同期テスト、および ARMv8-M 向け ABI probe / 実機試験で確認 |
+| **後方辺カウントと yield 上限** | [Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean) の `backedge_initial`、`backedge_step_valid`、`backedge_increment`、`yieldSlices_restore`。外部入力 `history : List Bool` と `0 < T ≤ 2³² − 1` のもと、`0 ≤ C < T` の保存・`C + 1 ≤ 2³² − 1`・履歴分割不変性を証明 | 実命令実行からの分岐履歴生成と `TEST-INTP-50`、`51`、`yield_history.test.ts` で確認 |
+| **後方辺停止からの一回再開** | [JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.resume_once`、`landingEvents`、`backedgeEvents`。ポーリング入力列 `List (Option Nat)` に対し、実行不能中は保留し最初の有効時点で一度だけディスパッチすることを証明（JIT 中のハードウェア割込みマスク自体はモデル外） | `TEST-INTP-99`、および Tier 1/COOS・実機割り込み分離テストで確認 |
 
 #### 7.1.4 間接呼出しと拒否時の状態保存
 
-未選択の別型要素がある場合も適合する選択先を呼び出し、型不一致・未初期化・範囲外の選択先は本体を実行せず trap とする。本体への遷移前に引数・索引の評価と選択先の型照合を完了する。型構造と索引の照合は [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)、[core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) で検証する。
-
-[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean)・[Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean)・[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `indirect_reject_preserves_state` は選択先を拒否した際の実行状態の保存を、`GuestCall.refused_call_site` は同一モジュールの入口拒否時の障害位置を示す。`bulk_oob_preserves_state` はリニアメモリの `memory.copy` と `memory.fill` が範囲外なら障害情報だけが変化することを示す。注釈位置とデバッガからの読出しは `TEST-INTP-95` で照合する。
+| 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **`call_indirect` の型照合と拒否保護** | [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean) の `callIndirect_calls_only_matching_sig`、`indirect_reject_preserves_state`。配列テーブルと関数型写像を入力として、適合関数のみ呼出し・型不一致/未初期化/範囲外時のスタック含む状態保存を証明 | [core_spec_diff.test.ts](experiments/tssim/tests/core_spec_diff.test.ts)、[handoffs.test.ts](experiments/tssim/tests/handoffs.test.ts) で引数の事前評価含め確認 |
+| **入口拒否と一括メモリ境界外** | [Call.lean](experiments/lean4/Fireball/Tier2/Interpreter/Call.lean) の `GuestCall.refused_call_site` で同一モジュール入口拒否時の呼出し PC 保持を証明。[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `bulk_oob_preserves_state` は、3 引数（`len :: arg :: dst :: rest`）が既にスタックにある前提のもと**リニアメモリ単体**での `memory.copy`/`fill` 範囲外時に障害情報以外が不変であることを証明（Bit-31 vMMIO/vDMA 経路はモデル外） | `TEST-INTP-95` でデバッガからの読出し・注釈位置を確認。Bit-31 vMMIO/vDMA 経由の挙動は `TEST-VMMIO-*` および `runtime_memory.test.ts` で確認 |
 
 ## 8. 設計判断と参考実装
 

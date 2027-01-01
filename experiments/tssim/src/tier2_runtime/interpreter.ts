@@ -208,7 +208,6 @@ const runInlineRpn = (
   ctx: ExecutionContext,
   pool: Uint8Array,
   startRel: number,
-  rollbackSp: number,
 ): ExecOutcome | null => {
   const headIp = ctx.ip;
   const res = evalRpnExpression(
@@ -218,7 +217,6 @@ const runInlineRpn = (
     ctx.current_local_base,
     ctx.operandStackWords,
     ctx.operand_stack_pointer,
-    rollbackSp,
     interp.rpnHooks,
     ctx,
   );
@@ -485,12 +483,17 @@ const bindLoad = (
   HANDLER_TABLE[opcode] = (interp, ctx) => {
     const p = ctx.currentFuncBody.annotationPool;
     const width = p[ctx.rel]!;
+    const savedSp = ctx.operand_stack_pointer;
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
     if (addr < 0x8000_0000 && !ctx.mod.hasMemory) {
+      ctx.operand_stack_pointer = savedSp;
       return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
     }
     const r = fn(ctx, addr);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
+    if (!r.ok) {
+      ctx.operand_stack_pointer = savedSp;
+      return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
+    }
     pushFn(ctx, r.value);
     ctx.rel += 5;
     ctx.ip += width;
@@ -520,13 +523,18 @@ const bindStore = (
   HANDLER_TABLE[opcode] = (interp, ctx) => {
     const p = ctx.currentFuncBody.annotationPool;
     const width = p[ctx.rel]!;
+    const savedSp = ctx.operand_stack_pointer;
     const val = popVal(ctx);
     const addr = (popI32Checked(ctx) >>> 0) + readAnnU32(p, ctx.rel + 1);
     if (addr < 0x8000_0000 && !ctx.mod.hasMemory) {
+      ctx.operand_stack_pointer = savedSp;
       return interp.trap(ctx, TRAP_OOB_ACCESS, "memory access without declared memory", 0x030e, addr);
     }
     const r = fn(ctx, addr, val);
-    if (!r.ok) return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
+    if (!r.ok) {
+      ctx.operand_stack_pointer = savedSp;
+      return interp.trap(ctx, mapMemoryTrap(r.error), r.error, memoryLogId(r.error), addr);
+    }
     ctx.rel += 5;
     ctx.ip += width;
     return null;
@@ -576,7 +584,7 @@ HANDLER_TABLE[OP.PREFIX_FC] = (interp, ctx) => {
 // Plan B RPN handler table: zero `has_rpn`, zero `ANN_*` tags, zero annotation-format `if`s.
 // RPN-eligible heads execute directly from the inline RPN stream at `ctx.rel`.
 const runInlineRpnAtCursor: OpcodeHandler = (interp, ctx) =>
-  runInlineRpn(interp, ctx, ctx.currentFuncBody.annotationPool, ctx.rel, ctx.operand_stack_pointer);
+  runInlineRpn(interp, ctx, ctx.currentFuncBody.annotationPool, ctx.rel);
 
 // One flat table per runtime. Only the selected handlers are installed.
 // The shared template is immutable after opcode registration.
@@ -590,7 +598,7 @@ function bindRpn(copy: OpcodeHandler[]): void {
   copy[OP.PREFIX_FC] = (interp, ctx) => {
     const p = ctx.currentFuncBody.annotationPool;
     const first = p[ctx.rel]!;
-    if (isRpnSaturation(first!)) return runInlineRpn(interp, ctx, p, ctx.rel, ctx.operand_stack_pointer);
+    if (isRpnSaturation(first!)) return runInlineRpn(interp, ctx, p, ctx.rel);
     return execFcPlain(interp, ctx, p[ctx.rel + 1]!, first);
   };
   for (let op = OP.I32_LOAD; op <= OP.I64_STORE32; op += 1) copy[op] = runInlineRpnAtCursor;

@@ -1004,7 +1004,6 @@ interface RpnRunState {
   localBase: number;
   stack: Uint32Array;
   sp: number;
-  rollbackSp: number;
   hooks: RpnEvalHooks | undefined;
   mem: RpnMemoryContext | undefined;
   trap: number;
@@ -1022,12 +1021,11 @@ const EMPTY_U8 = new Uint8Array(0);
 const EMPTY_U32 = new Uint32Array(0);
 const RPN_RUN_STATE: RpnRunState = {
   pool: EMPTY_U8, cur: 0, locals: EMPTY_U32, localBase: 0,
-  stack: EMPTY_U32, sp: 0, rollbackSp: 0, hooks: undefined, mem: undefined,
+  stack: EMPTY_U32, sp: 0, hooks: undefined, mem: undefined,
   trap: 0, trapMemErr: null, trapAddr: 0, codeBytes: 0, totalCodeBytes: 0, ipDelta: 0, done: false,
 };
 
 function failRpnMem(rt: RpnRunState, trapNum: number, errKind: MemoryTrap, addr: number, ipDelta: number): void {
-  rt.sp = rt.rollbackSp;
   rt.trap = trapNum;
   rt.trapMemErr = errKind;
   rt.trapAddr = addr;
@@ -1039,24 +1037,36 @@ function failRpnMem(rt: RpnRunState, trapNum: number, errKind: MemoryTrap, addr:
 // advance over an offset. Keep the full sum for the memory bounds check.
 type MemAddress = (rt: RpnRunState, base: number) => number;
 
-function execRpnLoad(rt: RpnRunState, address: MemAddress, wasmOp: number): void {
-  const addr = address(rt, rt.stack[--rt.sp]!);
-  const ipDelta = rt.pool[rt.cur++]!;
-  rt.hooks?.onStackPop?.();
+function requireRpnMem(rt: RpnRunState, addr: number, ipDelta: number): NonNullable<RpnRunState["mem"]> | null {
   const mc = rt.mem;
-  if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if (addr < 0x8000_0000 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  if (!mc || (addr < 0x8000_0000 && !mc.mod.hasMemory)) {
+    failRpnMem(rt, 6, "oob_access", addr, ipDelta);
+    return null;
+  }
+  return mc;
+}
+
+function readRpnMemory(mc: NonNullable<RpnRunState["mem"]>, addr: number, wasmOp: number) {
   const m = mc.memory;
   const tid = mc.caller_task_id;
-  const r =
-    wasmOp === OP.I64_LOAD || wasmOp === OP.F64_LOAD ? m.loadU64(addr, tid) :
-    wasmOp === OP.I32_LOAD8_S || wasmOp === OP.I32_LOAD8_U || wasmOp === OP.I64_LOAD8_S || wasmOp === OP.I64_LOAD8_U ? m.loadU8(addr, tid) :
-    wasmOp === OP.I32_LOAD16_S || wasmOp === OP.I32_LOAD16_U || wasmOp === OP.I64_LOAD16_S || wasmOp === OP.I64_LOAD16_U ? m.loadU16(addr, tid) :
-    m.loadU32(addr, tid);
+  if (wasmOp === OP.I64_LOAD || wasmOp === OP.F64_LOAD) return m.loadU64(addr, tid);
+  if (wasmOp === OP.I32_LOAD8_S || wasmOp === OP.I32_LOAD8_U || wasmOp === OP.I64_LOAD8_S || wasmOp === OP.I64_LOAD8_U) return m.loadU8(addr, tid);
+  if (wasmOp === OP.I32_LOAD16_S || wasmOp === OP.I32_LOAD16_U || wasmOp === OP.I64_LOAD16_S || wasmOp === OP.I64_LOAD16_U) return m.loadU16(addr, tid);
+  return m.loadU32(addr, tid);
+}
+
+function execRpnLoad(rt: RpnRunState, address: MemAddress, wasmOp: number): void {
+  const addr = address(rt, rt.stack[rt.sp - 1]! >>> 0);
+  const ipDelta = rt.pool[rt.cur++]!;
+  const mc = requireRpnMem(rt, addr, ipDelta);
+  if (!mc) return;
+  const r = readRpnMemory(mc, addr, wasmOp);
   if (!r.ok) {
     failRpnMem(rt, r.error === "owner_mismatch" ? 5 : 4, r.error, addr, ipDelta);
     return;
   }
+  rt.sp -= 1;
+  rt.hooks?.onStackPop?.();
   pushRpnLoadedValue(rt, wasmOp, r.value);
 }
 
@@ -1079,22 +1089,21 @@ function pushRpnLoadedValue(rt: RpnRunState, wasmOp: number, raw: number | bigin
 
 function execRpnStore(rt: RpnRunState, address: MemAddress, isEnd: boolean, wasmOp: number): void {
   const vw = storeValWords(wasmOp);
+  const sp = rt.sp;
   let valNum = 0;
   let valBig = 0n;
   if (vw === 2) {
-    const hi = BigInt(rt.stack[--rt.sp]! >>> 0);
-    const lo = BigInt(rt.stack[--rt.sp]! >>> 0);
+    const hi = BigInt(rt.stack[sp - 1]! >>> 0);
+    const lo = BigInt(rt.stack[sp - 2]! >>> 0);
     valBig = (hi << 32n) | lo;
   } else {
-    valNum = rt.stack[--rt.sp]! >>> 0;
+    valNum = rt.stack[sp - 1]! >>> 0;
   }
-  const addr = address(rt, rt.stack[--rt.sp]!);
+  const addr = address(rt, rt.stack[sp - vw - 1]! >>> 0);
   const ipDelta = rt.pool[rt.cur++]!;
   const codeBytes = isEnd ? rt.pool[rt.cur++]! : 0;
-  rt.hooks?.onStackPop?.();
-  const mc = rt.mem;
-  if (!mc) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
-  if (addr < 0x8000_0000 && !mc.mod.hasMemory) { failRpnMem(rt, 6, "oob_access", addr, ipDelta); return; }
+  const mc = requireRpnMem(rt, addr, ipDelta);
+  if (!mc) return;
   const m = mc.memory;
   const tid = mc.caller_task_id;
   const r =
@@ -1109,6 +1118,8 @@ function execRpnStore(rt: RpnRunState, address: MemAddress, isEnd: boolean, wasm
     failRpnMem(rt, r.error === "owner_mismatch" ? 5 : 4, r.error, addr, ipDelta);
     return;
   }
+  rt.sp = sp - vw - 1;
+  rt.hooks?.onStackPop?.();
   if (isEnd) { rt.codeBytes = codeBytes; rt.done = true; }
 }
 
@@ -1156,17 +1167,17 @@ function makeBinopHandler(k: number): RpnElementHandler {
   }
   return (rt) => {
     const ipDelta = rt.pool[rt.cur++]!;
-    rt.hooks?.onStackPop?.();
-    const b = rt.stack[--rt.sp]! | 0;
-    const a = rt.stack[rt.sp - 1]! | 0;
+    const b = rt.stack[rt.sp - 1]! | 0;
+    const a = rt.stack[rt.sp - 2]! | 0;
     const trap = checkDivTrap(k, a, b);
     if (trap !== null) {
-      rt.sp = rt.rollbackSp;
       rt.trap = trap === "div_zero" ? 1 : 2;
       rt.ipDelta = ipDelta;
       rt.done = true;
       return;
     }
+    rt.hooks?.onStackPop?.();
+    rt.sp -= 1;
     rt.stack[rt.sp - 1] = fn(a, b) >>> 0;
   };
 }
@@ -1191,7 +1202,6 @@ function bindNumeric(op: number): RpnElementHandler {
     const ipDelta = rt.pool[rt.cur++]!;
     const rc = execute(rt.stack, rt);
     if (rc !== 0) {
-      rt.sp = rt.rollbackSp;
       rt.trap = rc > 0 ? rc : 3;
       rt.ipDelta = ipDelta;
       rt.done = true;
@@ -1282,7 +1292,6 @@ const RPN_HANDLERS: readonly RpnElementHandler[] = (() => {
       base(rt);
       if (rt.trap === 0) {
         rt.totalCodeBytes += rt.codeBytes;
-        rt.rollbackSp = rt.sp;
         rt.codeBytes = 0;
         rt.done = false;
       }
@@ -1309,7 +1318,7 @@ const EVAL_RESULT: RpnEvalState = { trap: 0, trapMemErr: null, trapAddr: 0, next
 
 /**
  * Execute one inline RPN expression directly from the monotonic annotation pool (`kLabels[256]` mirror).
- * Zero heap allocation; advances `nextRel` strictly forward; on trap rewinds `sp` to `rollbackSp`.
+ * Zero heap allocation; advances `nextRel` strictly forward; on trap preserves the live operand stack.
  */
 export function evalRpnExpression(
   pool: Uint8Array,
@@ -1318,7 +1327,6 @@ export function evalRpnExpression(
   localBase: number,
   stack: Uint32Array,
   sp: number,
-  rollbackSp: number,
   hooks?: RpnEvalHooks,
   mem?: RpnMemoryContext,
 ): RpnEvalState {
@@ -1329,7 +1337,6 @@ export function evalRpnExpression(
   rt.localBase = localBase;
   rt.stack = stack;
   rt.sp = sp;
-  rt.rollbackSp = rollbackSp;
   rt.hooks = hooks;
   rt.mem = mem;
   rt.trap = 0;

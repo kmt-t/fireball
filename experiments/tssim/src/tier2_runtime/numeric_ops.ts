@@ -518,9 +518,11 @@ function runNumeric(fn: NumericOpFn, pop: () => WasmValue, put: (v: WasmValue) =
   ZERO_ALLOC_REF.stack = stack;
   ZERO_ALLOC_REF.sp = spRef.sp;
   const res = fn(pop);
-  if (res.ok) put(res.value);
-  spRef.sp = ZERO_ALLOC_REF.sp;
-  if (res.ok) return 0;
+  if (res.ok) {
+    put(res.value);
+    spRef.sp = ZERO_ALLOC_REF.sp;
+    return 0;
+  }
   if (res.error === "integer divide by zero") return 1;
   return res.error === "integer overflow" ? 2 : 3;
 }

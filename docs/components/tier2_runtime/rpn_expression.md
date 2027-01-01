@@ -158,7 +158,7 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - **END_TEE**: 1 語/2 語幅の `local.tee` が式の一時値を 1 つだけ残すとき、その値を局所へ書きつつ VM 値スタック頂へ保持したまま式を終える（`0x0F`・`0x10`）。
 - **END_STACK**: 命令順序を書き換えず、非式命令または基本ブロック終端の手前（もしくは要素数上限 64 の手前）で保留の被演算子を押し込んで式を終える。一時値が VM 値スタックの頂になる。
 - **STACK_TAIL**: 式の最後の演算子が VM 書き先の特化形を持つときは `END_STACK` を置き換え、結果を VM 値スタックへ書いて式の後の命令へ継続する。
-- **継続形**　同じ基本ブロック内で隣接し、間にブロック入口やループ出口がない式を連結する。Loader は先行式の終端を対応する継続形に置き換える。飽和変換から始まる式も対象とする。評価時は外側ディスパッチへ戻らず、その場で `code_bytes` を累積・`rollbackSp` を確定した上で次の式要素へ直接遷移する。各式の `code_bytes` と `ip_delta` は維持されるため、評価順序および trap PC の復元規則は変わらない（形式検証・テスト対応は §7.1〜§7.3 を参照）。
+- **継続形**　同じ基本ブロック内で隣接し、間にブロック入口やループ出口がない式を連結する。Loader は先行式の終端を対応する継続形に置き換える。飽和変換から始まる式も対象とする。評価時は外側ディスパッチへ戻らず、その場で `code_bytes` を累積した上で次の式要素へ直接遷移する。各式の `code_bytes` と `ip_delta` は維持されるため、評価順序および trap 時の PC・SP 保存規則は変わらない（形式検証・テスト対応は §7.1〜§7.3 を参照）。
 
 #### 成立条件と安全契約
 
@@ -168,9 +168,9 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 - 命令の評価順序は一切書き換えない（書き込み競合解析や再配置を行わず、プログラム順のまま `local.set` / `local.tee` / 非式命令 / 基本ブロック終端で確定する）。
 - 式は基本ブロックの先頭を跨がず、少なくとも 1 つの数値・比較・変換・飽和変換命令を含むすべての演算命令を `interpreter_annotation_pool` のインライン RPN 式へ変換する（ディスパッチ削減数や先頭命令種別による除外を行わない）。
 - 1 式の要素数は最大 64、覆う命令長は最大 254 命令、かつ元バイトコード長 `code_bytes` は最大 255 バイトとし、超過時は `END_STACK` で分割して後続演算を次式へ継続する。
-- 式の一時値は VM 値スタックポインタより上に置き、`END_STACK` は式外の既存スタック要素を破壊しない。先頭ハンドラで値を push 済みの場合も、trap 時は push 前の VM スタックポインタへ巻き戻す。
+- 式の一時値は VM 値スタックポインタより上に置き、`END_STACK` は式外の既存スタック要素を破壊しない。トラップ時（`div`/`rem`、非飽和 `trunc`、メモリ `load`/`store`）は、失敗した命令の被演算子および同じ式内で既に積まれた先行値を含め、失敗命令実行前の VM スタックポインタとスタック内容をそのまま保持する（`Wasm.Rpn.stepRpnElem` / `Wasm.Semantics.stepAt` と一致）。
 - 演算定義は WASM ハンドラと同じ数値意味論（raw IEEE 754 ビット列含む）を使い、trap 対象命令（`i32`/`i64` の `div`/`rem`、非飽和 `trunc`、およびメモリ `load`/`store`）の trap は式の先頭からのバイト差分 `ip_delta`（`u8`）で `head_ip + ip_delta` として元 PC を報告する。
-- メモリ `load`/`store` は既存 `VmmioSpace` をそのまま呼び（RAM バイパス・Bit 31 の vMMIO・`caller_task_id` による全幅 SHM 所有権検査・未宣言メモリ `0x030e` を完全共有）、trap 時は `sp` を巻き戻して後続命令・終端 `local.set`/`local.tee`・失敗命令のメモリ書込みを抑止する（同一式内で既に完了した先行 `store` はプログラム順どおり保持する）。
+- メモリ `load`/`store` は既存 `VmmioSpace` をそのまま呼び（RAM バイパス・Bit 31 の vMMIO・`caller_task_id` による全幅 SHM 所有権検査・未宣言メモリ `0x030e` を完全共有）、trap 時は失敗命令の被演算子とスタック位置を保持したまま即停止し、後続命令・終端 `local.set`/`local.tee`・失敗命令のメモリ書込みを抑止する（同一式内で既に完了した先行 `store` はプログラム順どおり保持する）。
 
 ### 4.2 状態遷移図
 
@@ -214,15 +214,15 @@ Loader は、局所と即値をまだ読まれていない保留として扱う�
 
 | 主張 / 検証対象 | Lean 4 範囲（定理・前提・結論） | テストで確認 |
 | :--- | :--- | :--- |
-| **RPN 式評価の意味保存と trap PC・先頭非干渉** | [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean) の `stepRpnElem_equiv_wasm`、`rpn_program_bisim`、`rpn_div_rem_trap_preserves_state_and_pc`、`divS_overflow_reports_exact_pc`、`divS_zero_reports_exact_pc`、`rpn_store_trap_no_mutation_and_exact_pc`、`rpn_prior_store_kept_on_later_trap`、`rpn_elem_preserves_prefix`。`List RpnElem`（`i32` / 1 B メモリ / 抽象 `fcSatEval`）について WASM 小ステップとの双模倣、trap 時即停止・先行 store 保持・後続 `endL` 抑止・式下位スタック不変を証明（注: Lean `evalRpnProgram` は trap 時の SP 巻戻しをモデル化しない） | `TEST-RPN-01..17`（[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)）で SP の `rollbackSp` 巻戻し（`TEST-RPN-16`）・`i64`/`f32`/`f64`・Bit-31 vMMIO 境界を確認 |
+| **RPN 式評価の意味保存と trap PC・先頭非干渉** | [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean) の `stepRpnElem_equiv_wasm`、`rpn_program_bisim`、`rpn_div_rem_trap_preserves_state_and_pc`、`divS_overflow_reports_exact_pc`、`divS_zero_reports_exact_pc`、`rpn_store_trap_no_mutation_and_exact_pc`、`rpn_prior_store_kept_on_later_trap`、`rpn_elem_preserves_prefix`。`List RpnElem`（`i32` / 1 B メモリ / 抽象 `fcSatEval`）について WASM 小ステップとの双模倣、trap 時即停止（スタック非巻き戻し・先行値および被演算子保持）・先行 store 保持・後続 `endL` 抑止・式下位スタック不変を証明 | `TEST-RPN-01..17`（[rpn_annotations.test.ts](experiments/tssim/tests/rpn_annotations.test.ts)）でプレーン/RPN 間のトラップ時 SP 一致（`TEST-RPN-16` 含む）・`i64`/`f32`/`f64`・Bit-31 vMMIO 境界を確認（TS WASM JIT は内部ローカル実行のためトラップ時は入口 SP を保持） |
 | **JIT 直接ステンシル変換等価性** | [Stencil.lean](experiments/lean4/Fireball/Wasm/Stencil.lean) の `compileRpnToStencils_lower`、`jit_compile_rpn_equiv_eval`、`compile_endStack_emits_zero`。`programWellFormed` のもと、インライン RPN 要素列からの直接ステンシル列が `evalRpnProgram` と意味・trap PC とも一致することを証明 | `TEST-JITC-62`・`TEST-JITC-69`・`TEST-JITC-70`・`TEST-JITC-77` で確認 |
-| **256 枠分割・連結・飽和ヘッド・trap 時 SP** | [Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` と [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `Tier2.FcHead.linked_cursors`、`saturation_trap`。全 256 枠無重複分割、34 組継続形、完了式列の `sp` 引継ぎと後続トラップ時の `ip + delta`・直前終了時 `sp` 復元を証明 | `TEST-RPN-15`・`TEST-RPN-16`・`TEST-RPN-17`・`TEST-JITC-77` で確認 |
+| **256 枠分割・連結・飽和ヘッド・入口 SP 引継ぎ** | [Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `RpnOpcode.partition`、`numeric_roundtrip`、`continuation` と [Annotations.lean](experiments/lean4/Fireball/Tier2/Interpreter/Annotations.lean) の `Tier2.FcHead.linked_cursors`、`saturation_trap`。全 256 枠無重複分割、34 組継続形、完了式列から後続式入口 SP（`fc.sp`）とトラップ PC `ip + delta` の引継ぎを証明 | `TEST-RPN-15`・`TEST-RPN-16`・`TEST-RPN-17`・`TEST-JITC-77` で確認 |
 | **局所積和融合 (`0x46..0x57`)** | [Extensions.lean](experiments/lean4/Fireball/Wasm/Extensions.lean) の `Wasm.Mac.float_policy`、`dispatch`、`code_bytes`、`strict_equiv`、`i32_equiv`、`footprint`。モード選択・符号帯域・元長 `≤ 26` B、`i32` / STRICT 意味保存、FAST 書込み範囲を証明 | `FORMAL-INTP-28`、`TEST-RPN-12`、`TEST-DBG-37`（FAST 単一丸め精度・デバッグ時挙動）で確認 |
 | **定数の ROM 参照** | 同ファイルの `Wasm.RpnFloat.fits`、`chained_read`。式長 `≤ 255` B のもと差分が `u8` に収まり、連結境界でリセット後も ROM 非アライン読出しバイト列が一致することを証明 | `FORMAL-INTP-29`、`TEST-RPN-13`、`TEST-JITC-69` で確認 |
 | **メモリオフセット短縮・`i64` 短縮** | 同ファイルの `Wasm.RpnMemOffset.*`（3 形式 4 役割の往復・trap 後続抑止・先行ストア保持）と `Wasm.RpnI64.roundtrip`、`push_words`、`jit_words`、`standalone_bound`（単独 `i64` 注釈 `≤ 5` 倍幅）を証明 | `FORMAL-INTP-30`、`TEST-RPN-11`、`TEST-RPN-14`、`TEST-JITC-70` で確認 |
 
 ### 7.2 形式仕様と検証モデル
-上表の各 Lean 4 モデルは `i32`・1 バイト単位メモリ・抽出済み `RpnElem` リストを対象として、本番 C23/C++23 コードに先立ち意味保存とトラップ境界の整合を検証する。実バイトコード符号化、`i64` / `f32` / `f64` 演算、Bit-31 vMMIO、および `rollbackSp` 復元はテスト仕様に沿って実行テストで照合する。
+上表の各 Lean 4 モデルは `i32`・1 バイト単位メモリ・抽出済み `RpnElem` リストを対象として、本番 C23/C++23 コードに先立ち意味保存とトラップ境界の整合を検証する。実バイトコード符号化、`i64` / `f32` / `f64` 演算、Bit-31 vMMIO、およびプレーン Interpreter と RPN 間のトラップ時 SP 一致はテスト仕様に沿って実行テストで照合する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は [`interpreter_test_spec.md`](docs/qa/tier2_runtime/interpreter_test_spec.md) の `TEST-RPN-01..17` である。エンコーディング、特化形、全 136 演算、`END_TEE`、メモリ `load`/`store`（OOB / vMMIO / SHM 所有権 / 先行 `store` 保持）、および trap PC 一致の検証条件は同仕様を正本とする。

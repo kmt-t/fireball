@@ -161,10 +161,10 @@ def separate : List Segment → Nat → Nat → Nat → Nat × Nat × Nat
   | [], ip, rel, sp => (ip, rel, sp)
   | s :: ss, ip, rel, _ => separate ss (ip + s.code) (rel + s.bytes) s.sp
 
-/-- Inline continuation advances the pool reader and rollback point immediately,
-    deferring the PC update until exit or trap. -/
+/-- Inline continuation advances the pool reader and entry stack pointer to the next
+    expression boundary, deferring the outer PC commit until exit or trap. -/
 def linked : List Segment → Nat → Nat → Nat → Nat × Nat × Nat
-  | [], total, rel, rollback => (total, rel, rollback)
+  | [], total, rel, entrySp => (total, rel, entrySp)
   | s :: ss, total, rel, _ => linked ss (total + s.code) (rel + s.bytes) s.sp
 
 theorem linked_cursors (ss : List Segment) (ip total rel sp : Nat) :
@@ -174,8 +174,9 @@ theorem linked_cursors (ss : List Segment) (ip total rel sp : Nat) :
   | nil => rfl
   | cons s ss ih => simp only [linked, separate, Nat.add_assoc]; exact ih _ _ _
 
-/-- A saturation element can follow any completed prefix. A trap in the next
-    expression uses its own displacement and the last completed stack pointer. -/
+/-- A saturation element can follow any completed prefix. A trap inside the next
+    expression computes its PC from the accumulated displacement and begins from `fc.sp`
+    (preserving pushed operands at trap per `Wasm.stepRpnElem`). -/
 theorem saturation_trap (before : List Segment) (fc : Segment) (ip rel sp delta : Nat) :
     let r := linked (before ++ [fc]) 0 rel sp
     let earlier := separate before ip rel sp

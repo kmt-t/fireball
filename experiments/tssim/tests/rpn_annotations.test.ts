@@ -7,7 +7,7 @@ import { registerShmTasks } from "./shm_fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystem } from "../src/composition/create_system.ts";
-import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_OOB_ACCESS, TRAP_UNREACHABLE } from "../src/tier2_runtime/execution_context.ts";
+import { TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_OOB_ACCESS, TRAP_UNREACHABLE, TRAP_UNSUPPORTED } from "../src/tier2_runtime/execution_context.ts";
 import { BumpArena } from "../src/tier1_core/containers.ts";
 import { execFcTruncSatOnWordStack, execNumericOnWordStack } from "../src/tier2_runtime/numeric_ops.ts";
 import { stepAnnotationCursor } from "../src/tier2_runtime/wasm/annotation_codec.ts";
@@ -825,7 +825,7 @@ test("TEST-RPN-11: signed i64 byte operands preserve both words and the original
   stack[0] = 42;
   for (let x = -128; x <= 127; x++) {
     const pool = Uint8Array.of(6, x, 10, 2);
-    const result = evalRpnExpression(pool, 0, stack, 0, stack, 1, 1);
+    const result = evalRpnExpression(pool, 0, stack, 0, stack, 1);
     assert.deepEqual([result.sp, result.codeBytes, result.nextRel], [3, 2, 4]);
     assert.deepEqual([...stack], [42, x >>> 0, x < 0 ? 0xffff_ffff : 0]);
   }
@@ -1111,7 +1111,10 @@ test("TEST-RPN-16/TEST-JITC-77: chain through an FC head and trap after its comm
     assert.equal(trap.pc, f.startPc + div);
     assert.equal(trap.trapCode, TRAP_DIV_ZERO);
     const ctx = sys.vsoc.currentExecContext!;
-    assert.equal(ctx.operand_stack_pointer, 0);
+    assert.equal(ctx.operand_stack_pointer, mode === "jit" ? 0 : 2);
+    if (mode !== "jit") {
+      assert.deepEqual([...ctx.operandStackWords.slice(0, ctx.operand_stack_pointer)], [42, 0]);
+    }
     assert.equal(ctx.readLocalValue(2), 42);
     assert.equal(ctx.readLocalValue(3), 7);
     if (mode === "jit") {
@@ -1168,7 +1171,7 @@ test("TEST-RPN-17: all 256 slots and 34 equal-width continuation pairs", () => {
   const reserved = Uint8Array.of(0x45);
   assert.throws(() => peekRpnExprInfo(reserved, 0), /Reserved/);
   const stack = new Uint32Array(2);
-  assert.throws(() => evalRpnExpression(reserved, 0, stack, 0, stack, 0, 0), /Invalid/);
+  assert.throws(() => evalRpnExpression(reserved, 0, stack, 0, stack, 0), /Invalid/);
 });
 
 test("TEST-RPN-17: direct numeric and saturation codes omit the Wasm opcode", () => {
@@ -1201,6 +1204,71 @@ test("TEST-RPN-17: every memory operation selects its shortest defined form", ()
       if (!direct) assert.equal(bytes[1], opcode);
       assert.equal(RPN_LAYOUT[code]!.bytes, 2 + w + Number(!direct) + Number(store));
       assert.deepEqual(peekRpnExprInfo(Uint8Array.from(bytes), 0), { codeBytes: op.width, nextRel: bytes.length });
+    }
+  }
+});
+
+test("TEST-RPN-16: plain and RPN interpreters preserve outer and failing operands on trap", () => {
+  const nanBits = new Uint32Array(new Float32Array([Number.NaN]).buffer)[0]!;
+  const cases: readonly {
+    name: string;
+    hasMemory?: boolean;
+    body: readonly number[];
+    trapCode?: number;
+    expectedWords: readonly number[];
+  }[] = [
+    {
+      name: "div_s zero",
+      body: new CodeBuilder().i32Const(42).i32Const(10).i32Const(0).op(OP.I32_DIV_S).op(OP.I32_ADD).bytes,
+      trapCode: TRAP_DIV_ZERO,
+      expectedWords: [42, 10, 0],
+    },
+    {
+      name: "i32.load OOB",
+      hasMemory: true,
+      body: new CodeBuilder().i32Const(42).i32Const(65536).i32Load(0).op(OP.I32_ADD).bytes,
+      trapCode: TRAP_OOB_ACCESS,
+      expectedWords: [42, 65536],
+    },
+    {
+      name: "i32.store OOB",
+      hasMemory: true,
+      body: new CodeBuilder().i32Const(42).i32Const(65536).i32Const(99).i32Store(0).bytes,
+      trapCode: TRAP_OOB_ACCESS,
+      expectedWords: [42, 65536, 99],
+    },
+    {
+      name: "i32.trunc_f32_s NaN",
+      body: new CodeBuilder().i32Const(42).f32Const(Number.NaN).op(OP.I32_TRUNC_F32_S).op(OP.I32_ADD).bytes,
+      trapCode: TRAP_UNSUPPORTED,
+      expectedWords: [42, nanBits],
+    },
+    {
+      name: "i32.div_s overflow",
+      body: new CodeBuilder().i32Const(42).i32Const(-0x80000000).i32Const(-1).op(OP.I32_DIV_S).op(OP.I32_ADD).bytes,
+      trapCode: TRAP_INT_OVERFLOW,
+      expectedWords: [42, 0x80000000, 0xffffffff],
+    },
+  ];
+  for (const tc of cases) {
+    const wasm = emitWasmModule({
+      types: [{ params: [], results: [VALTYPE_I32] }],
+      memory: tc.hasMemory ? { initialPages: 1, maxPages: 1 } : undefined,
+      functions: [{ typeIndex: 0, locals: [], exportName: "run", body: tc.body }],
+    });
+    const { out, plain, rpn } = runPair(wasm, "run", []);
+    try {
+      assert.equal(out.kind, "trap", tc.name);
+      if (tc.trapCode !== undefined) assert.equal(out.trapCode, tc.trapCode, tc.name);
+      const plainCtx = plain.vsoc.currentExecContext!;
+      const rpnCtx = rpn.vsoc.currentExecContext!;
+      assert.equal(plainCtx.operand_stack_pointer, tc.expectedWords.length, `${tc.name} plain sp`);
+      assert.equal(rpnCtx.operand_stack_pointer, tc.expectedWords.length, `${tc.name} rpn sp`);
+      assert.deepEqual([...plainCtx.operandStackWords.slice(0, plainCtx.operand_stack_pointer)], [...tc.expectedWords], `${tc.name} plain words`);
+      assert.deepEqual([...rpnCtx.operandStackWords.slice(0, rpnCtx.operand_stack_pointer)], [...tc.expectedWords], `${tc.name} rpn words`);
+    } finally {
+      plain.destroy();
+      rpn.destroy();
     }
   }
 });

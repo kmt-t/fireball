@@ -186,7 +186,7 @@ Syscall の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.le
 
 #### 5.3.3 vMMIO Generic (`0x10`-`0x1F`)
 <!-- traceability: {RoleBasedAccessControl} {META_RestrictedPhysicalAccess} {Fast_Path_GPIO} -->
-vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と vDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は許可アドレス範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。ゲストの直接 load/store と同じ認可条件（[`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md)）および §5.2.2 の WASI `errno` 戻り値規則を適用する。
+vMMIO管理下のアドレスへの汎用 host-call 操作である。IPCR/SHM/DYNAMIC/PASSTHROUGH等を対象とし、SYSCTL syscall doorbell と vDMA レジスタは対象に含めない。`FB_CONF_VMMIO_ALLOWED_ADDRS`（[`system_config.md`](docs/components/tier1_core/system_config.md)）は許可アドレス範囲を定める。ホストは実行文脈から利用主体を確定し、スカラー読出しでは出力先 4 バイトの検査を先に終える。スカラーは幅と整列、バルク操作と専用 vDMA は両端のバルク対応を検査する。範囲外・未登録ページは `FAULT` (21) を返し、所有者不一致・書込み権限違反は `MMIO_*` が `ACCES` (2)、`fireball:host/vdma.start` が `INVAL` (28) を返す。ゲストの直接 load/store のトラップ境界は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) に従う。
 
 | ID | 名前 | 引数 | 戻り値 | 説明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ vIRQとvDMAは汎用 `fireball_call` のID空間には含めない。ゲスト�
 | `fireball:host/virq` | `register` | `node-id`, `function-index` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、入口の関数番号を登録する。実行中のモジュールは Runtime が特定する |
 | `fireball:host/virq` | `register-slot` | `node-id`, `slot` | `u32`（WASI errno互換） | [runtime_vsoc.md](docs/components/tier2_runtime/runtime_vsoc.md) の `register-virq-dispatcher` に従い、登録時に入口の関数番号へ解決する |
 | `fireball:host/virq` | `unregister` | `node-id` | `u32`（WASI errno互換） | 登録と同じ入口検査を行い、解除を次の COOS 協調境界で反映する |
-| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMAの同期転送を実行し、完了後に復帰する。vDMAレジスタへのvMMIO書き込みには変換しない |
+| `fireball:host/vdma` | `start` | `source`, `destination`, `byte-count` | `u32`（WASI errno互換） | 仮想DMAの同期転送を実行し、完了後に復帰する（範囲外/未登録は `FAULT`、それ以外の検査違反・転送不可は `INVAL` (28)）。vDMAレジスタへのvMMIO書き込みには変換しない |
 
 vIRQのイベント本体は専用host callの呼出し中には配送せず、ISR → COOS FIFO → COOS協調境界 → vSoC → vIRQ階層の非同期経路で処理する。`REG_IRQ_FLAGS` の読み書き、vIRQ固定スロットへのゲストからの直接store、およびWASIのpoll APIへの接続は採用しない。
 
@@ -249,7 +249,7 @@ URIによる名前解決後の接続確立（`lookup`）によって取得した
 | `0x40` | `IPC_SEND` | `handle_id`, `msg_offset`, `msg_len`, `response_ptr` | `0` / errno | `msg_len` バイトの型付き KV 配列を送る。宛先の使用中は待機せず拒否する。受理後は返信または取消しの結果が確定するまでコルーチンをサスペンドする。上限超過は `EMSGSIZE`。正常返信時に同じ本体から応答 KV と応答 2 語を書き戻す。 |
 | `0x41` | `IPC_RECV` | `handle_id`（未使用）, `buf_offset`, `buf_len`, `recv_len_out_ptr` | errno | 未返信の要求を所有中の再受信はゲストをトラップし、受信者終了時に元の取引を取り消す。通常は出力範囲を先に検証して、担当実体の入力チャネルから受信する。実体の結合が無効なら待機前に権限拒否とする。成功時は整列済み KV 配列を`buf_offset`へ、受信バイト数をlittle-endian `u32`で`recv_len_out_ptr`へ書く。受信後は返信または取消しの結果が確定するまで送信側がブロックされる。範囲外なら`EFAULT`、出力領域の重なりなら`EINVAL`を返し、メッセージを消費しない。 |
 | `0x42` | `IPC_LOOKUP` | `uri_offset`, `uri_len`, `handle_out_ptr` | errno | 未登録・非公開の URI は `err-not-found`、公開先への送信を許可されていない場合は `err-permission-denied` とする。成功時だけ宛先チャネル番号に 1 を加えた通信ハンドルをlittle-endian `u32`で`handle_out_ptr`へ書く。URIおよび出力範囲の検証に失敗した場合、ハンドル表を変更しない。 |
-| `0x43` | `IPC_REPLY` | `handle_id`, `response_code`, `kv_offset`, `kv_len` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。返信の事前検査で拒否した場合は直前の受信記録を保ち、同じ要求への再返信を許す。追加 KV の扱いは本節のゲストの KV 配列に従う。 |
+| `0x43` | `IPC_REPLY` | `handle_id`, `response_code`, `kv_offset`, `kv_len` | errno | 現在の受信タスクが直前の `IPC_RECV` で取得した同一メッセージを、応答コード付きで送信元へ返す。返信先はメッセージに結び付いた送信元TCBで確定し、`handle_id` はABI対称性のための引数で返信先選択には使わない。実行タスク不在または直前受信記録なしの場合はルータを呼ばず即座に `BADF` (8) を返す。返信時は要求元の `RESOURCE` と追加分の所有権をすべて再確認し、事前検査で拒否した場合は直前の受信記録を保って同じ要求への再返信を許す。 |
 
 #### 5.3.6 WASI (`0x80`-`0xBF`)
 <!-- traceability: {Fast_Path_GPIO} {WASI_Implementation} {ResourceLifecycle} {ServiceSelfReboot} {MemoryBoundaryCheck} -->
@@ -336,23 +336,21 @@ TS 参照実装の Preview 1 直接 import と `fireball_call` の 0x80、0x81 �
 ### 7.1 検証対象の不変条件
 <!-- traceability: {PrecheckedGuestOffset} {IovecFullPrevalidation} {CooperativeMultitasking} -->
 
-- **ホスト処理中のゲスト再開禁止（`guest_never_resumes_before_host_return`）**: システムコール処理が完了して復帰するまで、ゲスト命令実行を再開しないこと。
-- **ハンドラ完了後の有限復帰（`completed_handler_eventually_resumes_guest`）**: ゲストへ結果を返すホストハンドラが正常完了した後は、ゲスト継続実行へ復帰すること。受理済みの `SYS_HALT` と `SYS_RESET`、および `WASI_PROC_EXIT` に継続はない。
-- **`SYS_YIELD` の協調境界待機と復帰（`sys_yield_handoff_waits_for_safe_runtime_boundary`, `sys_yielded_guest_eventually_resumes`）**: `SYS_YIELD` による制御譲渡は安全なランタイム境界でのみ実施し、スケジューラの再割当後に保存済み継続から再開すること。
-- **減算形式境界検査と全要素検証**: `offset > size_limit or len > size_limit - offset` の非ラップ境界判定、および `iovec` 全要素事前検証による無副作用 `EFAULT` 返却を、本番 C23/C++23 コードの実装に先立ち Lean 4 で証明する。 上記の書き手の制約下で、[Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `Iovec.overlap_rejected` は入力先と表の重複が検査を通らないことを、`Iovec.second_pass_fetch` は各再読値が検査時と一致することを示す。`Iovec.stdio_fixed` は標準3ストリームの付与権限から任意のフラグ設定の拒否と属性の不変を導く。`Iovec.StdioGuest` の `boot_active`、`close_result`、`close_active`、`close_again`、`close_stat` は標準 fd の初期有効性、デバイス保存、対象だけの無効化、再 close の拒否、他の fd の属性保存を示す。貸与と検査の成功後について、`Iovec.zero_request` と `Iovec.eof_success` は受信長 0 での成功、`Iovec.again_iff` は未着判定の必要十分条件、`Iovec.again_ram` と `Iovec.retry_valid` は RAM と検査結果の保存を示す。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **ホスト完了前の再開禁止・`SYS_HALT` / `SYS_RESET` / `WASI_PROC_EXIT`** | [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.exit_accepted_iff`、`reset_without_boot`、`exit_not_current`、`exit_rejected_preserves`、`exit_once`、`proc_exit_never_returns_to_guest`。認証済み実行主体・完全台帳のもと終了受理後にゲスト継続へ戻らないことを証明 | `TEST-SYS-02`、`TEST-SYS-03`、`TEST-SYS-54`、`TEST-SYS-84` およびホストコール同期境界テストで確認 |
+| **`IPC_*` 完了状態と単一取引台帳** | Syscall 側の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Syscall/GuestIpc.lean)（`finish_error`、`finish_reply`、`reply_uses_free_slots`、`frame_round_trip`、`checked_frame_iff`、`resource_requires_loan`、`reject_before_transfer`、`reply_resource_reusable`）と Integration 側の [GuestIpc.lean](experiments/lean4/Fireball/Tier2/Integration/GuestIpc.lean)（`busy_preserves`、`receive_still_waits`、`reply_after_receive`、`cancel_preserves_output`、`published_once`）。単一取引台帳 `[]`/`[(i, p)]` 上で結果公開の 1 回性と失敗時出力保持を証明 | `IPC_REPLY` の `BADF` 先行判定・原要求 `RESOURCE` 再検査・多数取引を [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で確認 |
+| **`iovec` 事前減算検証・標準 fd マスク・`random_get`** | [Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean) の `TransferContract`、`transfer_error_preserves_position`、`Iovec.preflight_iff`、`invalid_preserves`、`overlap_rejected`、`second_pass_fetch`、`stdio_fixed`、`Iovec.StdioGuest.*`、`zero_request`、`eof_success`、`again_iff`、`again_ram`、`retry_valid`、`WasiRandom.filled`、`frame`、`rejected`、`empty`。ドライバの正常完了・貸与契約遵守を前提に、非ラップ減算境界・二重読出し一致・無副作用 `FAULT` を証明 | 非ホスト依存 `random_get` 途中失敗・実メモリ境界・`SYS_YIELD` 再開を [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で確認 |
+| **HAL 標準入出力スロット貸与** | [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases`（Lean では実行主体欠如時に `none` を返し、TS `hal_stdio` は非空タスクを `assert` で前提とする） | HAL 結合試験・実転送バイト列テストで確認 |
 
 ### 7.2 検証モデルと反証可能性
-[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.exit_accepted_iff` は §5.3.2 の受理条件を未完了取引の判定に結び付ける。`reset_without_boot` と `exit_not_current` は拒否理由の優先順、`exit_rejected_preserves` と `exit_once` は保留中の要求の保存と二重受理の禁止を示す。現在の実行実体の認証と取引台帳の完全性を前提とする。
-
-`Iovec.preflight_iff` は表と各範囲を減算で検査する手順と `Iovec.Valid` の同値性を示す。`Iovec.invalid_preserves` は貸与成立後の検査失敗時に転送を呼ばず、RAM と入出力状態を保って `FAULT` を返すことを示す。貸与の返却は §5.3.6 の検証対象とする。
-
-上記 4 性質および減算境界・無副作用 `EFAULT` の安全性契約は、本番 C23/C++23 コード実装前に Lean 4 とテスト仕様 [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で検証する。
+§7.1 の形式証明は、取引台帳・ドライバ契約・現在実行主体の認証を仮定して Lean 4 で検証しており、実際のホストバインディングおよび `SYS_YIELD` / `iovec` 境界動作は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト実機依存の挙動や ARMv8-M 向けハードウェア syscall/HAL 実経路は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) およびターゲット実機試験で確認する。
 
 ## 8. 設計判断と参考実装
 

@@ -40,7 +40,7 @@ interface resolver {
     stream-flush: func(handle: u32) -> operation-result;
     /// ストリームハンドルを閉じる
     stream-close: func(handle: u32) -> operation-result;
-    /// 単調クロックの現在値を取得する
+    /// 指定されたクロックハンドル（MONOTONIC / REALTIME）の現在値を取得する
     clock-get-now: func(handle: u32) -> result<u64, recovery-strategy-category>;
     /// クロック分解能を取得する
     clock-get-resolution: func(handle: u32) -> result<u64, recovery-strategy-category>;

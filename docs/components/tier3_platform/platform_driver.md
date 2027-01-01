@@ -9,7 +9,7 @@
 
 本コンポーネントは、Tier 2 の抽象契約 [`hal_dispatch.md`](docs/components/tier2_runtime/hal_dispatch.md)（URI Resolver、コマンドプロトコル、ゼロコピー転送インターフェース）の物理ドライバ実装である。RSP Parserは含めず、UARTやSEGGER RTTなどの物理トランスポートだけを提供する。契約と実装の記述に食い違いがあれば `hal_dispatch.md` を正とする（`{META_ContractImplSplit}` 契約/実装分割パターン）。
 
-本TierにはTier 1 [`printk.md`](docs/components/tier1_core/printk.md) 契約の物理出力実装も置く。`PrintkSink` はOS診断イベントを同期出力し、Tier 2 Loggerのレコードも書込み時に共有辞書で復号し、改行付きUTF-8テキストを同じ物理出力先へ渡す。復号処理は構成時に注入し、辞書を複製しない。COOSやIPCを経由しない低層経路を保つ。
+本TierにはTier 1 [`printk.md`](docs/components/tier1_core/printk.md) 契約の物理出力実装（`PrintkEventSink` / `PrintkByteSink` / `PrintkRawByteSink`; TS では [printk_console.ts](experiments/tssim/src/tier3_platform/printk_console.ts) の `BufferedPrintkSink` 等、以降総称して `PrintkSink`）も置く。`PrintkSink` はOS診断イベントを同期出力し、Tier 2 Loggerのレコードも書込み時に共有辞書で復号し、改行付きUTF-8テキストを同じ物理出力先へ渡す。復号処理は構成時に注入し、辞書を複製しない。COOSやIPCを経由しない低層経路を保つ。
 
 バイナリ送信は`PrintkSink.write_base64`でBase64文字列と末尾LFへ変換する。診断レコードの固定作業領域を再利用し、全チャンクの完全書込みを要求する。形式と失敗時の契約は`printk.md`を正本とする。
 
@@ -102,17 +102,17 @@ TS の [hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は標�
 | 階層URI | IPC ルータに登録される正規化 URI | 文字列 | `fireball://hal/<type>/<instance>` |
 | デバイス種別 | 入出力の特性（ブロック/ストリーム等）を識別する | 列挙型 | - |
 | 転送単位 | デバイスが扱う最小のデータブロックサイズ | バイト数 | - |
-| 予約ページ数 | vMMIO DYNAMIC領域に確保するページ数 (`reserved_pages`) | ページ数 | デフォルト0 |
+| 予約ページ数 | vMMIO DYNAMIC領域に確保するページ数 (`reserved_pages`) | ページ数 | 既定 0（TS は `maxHalBuffers * buffer_size` を DYNAMIC 1 ページ 4096 B 内に配置） |
 
 #### HAL構成（hal_config、物理値）
 <!-- traceability: {META_ConfigurableSystem} -->
-`hal_dispatch.md` の契約上限を物理的な既定値として確定する。
+`hal_dispatch.md` の契約上限を物理的な既定値として確定する。TS 参照実装 [hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は `stdout/0`, `stdin/0`, `clock/monotonic/0`, `clock/realtime/0` の 4 デバイスを実装し、B-04〜B-11 の物理ペリフェラル（`uart/0`, `gpio/0`, `i2c/0`, `spi/0`, `rtt/0`, `adc/0`, `pwm/0`, `timer/0`）はスタブとして保持する。
 
 | 項目名 | 機能と役割 | 型分類 | サイズ・制約 |
 | :--- | :--- | :--- | :--- |
 | 最大登録デバイス数 | システムが同時に管理可能なデバイスの総数。ビルド時定数 `FB_CONF_HAL_MAX_DEVICES` で設定する | エントリ数 | [system_config.md](docs/components/tier1_core/system_config.md) §3.3.3 に従う |
-| 最大バッファ数 | 通信に使用する内部バッファの予約数。ビルド時定数 `FB_CONF_HAL_MAX_BUFFERS` で設定する | エントリ数 | 1-255 (許容範囲) |
-| `buffer_size` | 単一バッファに割り当てられる固定バイト数。ビルド時定数 `FB_CONF_HAL_BUFFER_SIZE` で設定する | バイト数 | - |
+| 最大バッファ数 | 通信に使用する内部バッファの予約数。ビルド時定数 `FB_CONF_HAL_MAX_BUFFERS` で設定する | エントリ数 | 1-255 (許容範囲、既定 `4`) |
+| `buffer_size` | 単一バッファに割り当てられる固定バイト数。ビルド時定数 `FB_CONF_HAL_BUFFER_SIZE` で設定する | バイト数 | 既定 `256` バイト（`default.json`） |
 
 ---
 
@@ -120,7 +120,7 @@ TS の [hal_stdio.ts](experiments/tssim/src/tier3_platform/hal_stdio.ts) は標�
 
 ### 4.1 割り込み処理の物理実装
 <!-- traceability: {RSP_Transport_Selectable} {TaskPollInterruptEvent} {GLOBAL_InterruptWakeup} -->
-- **発生源の構成**　[system_config.md](docs/components/tier1_core/system_config.md) §3.1 に従い、公開前に選択した各 URI が担当ドライバのハンドルに解決できることと、デバイス源の範囲・一意性を検査する。TS の標準入出力構成ではハンドル `h` にデバイス番号 `h - 1` を割り当てる。[runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的原因源表から対応が決まるため、割り込み用の逆引き表を RAM に持たない。ゲスト関数の登録はこの検査に含めない。
+- **発生源の構成**　[system_config.md](docs/components/tier1_core/system_config.md) §3.1 に従い、公開前に選択した各 URI が担当ドライバのハンドルに解決できることと、デバイス源の範囲・一意性を検査する。TS の標準入出力構成ではハンドル `h` にデバイス番号 `h - 1`（`irqId = 256 + (h - 1)`）を割り当てる。[runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) の静的原因源表から対応が決まるため、割り込み用の逆引き表を RAM に持たない。ゲスト関数の登録はこの検査に含めない。
 - **割り込み通知（event）**: 物理割り込み発生時、ISRは原因情報を固定5ワードの`interrupt-event`へ変換し、COOSの`notify_interrupt(event)`で固定長ロックフリーFIFOへ投函する。**ISRはイベント投函以外のタスク状態変更を行わない。**実際のREADY遷移は、スケジューラが協調境界でFIFOをドレインする際に行われる。この非同期境界の分離は、[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py) に定義されたCTL検証項目 `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary` として証明されている性質である。
 - **全体終了時の割り込み停止**: [os_coos.md](docs/components/tier1_core/os_coos.md) の終了手順で、HAL は保留中のハードウェア要求を含め、全発生源からの新たな ISR 進入をマスクする。対象 ISR と同一コアでタスクだけが管理操作を行う構成では、マスクが有効になった時点で停止が完了する。管理操作と ISR が重なり得る構成では、開始済み ISR の投函と復帰が済むまで通知先と FIFO を保持する。マスク後の新着信号は受付試行に数えない。停止操作はゲストに公開しない。
 - **割り込み配送**: COOSから渡された`interrupt-event`は、COOS協調境界でvSoCが受け取り、ゲスト配送またはドロップを行う。vIRQの分類・デバイスノード・ゲスト関数登録はvSoCとvMMIOの契約に従い、物理ドライバはゲスト関数を直接呼び出さない。
@@ -217,13 +217,15 @@ UART および SEGGER RTT は同一のRaw RSPバイトトランスポート契�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **原因源と結線**　[HalRoute.lean](experiments/lean4/Fireball/Tier3/Integration/HalRoute.lean) の `HalRoute.bound_source` と Platform の [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `unique_source` は、選択した URI の結線、ハンドルの範囲と重複排除を仮定し、各ドライバに対応する配送候補と、同じデバイス源を二つの登録が占めないことを示す。構成検査の実行例は TEST-CFG-11 に置く。
-- **宛先とドライバの対応**　[HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `HalRoute.dedicated` はドライバ順の固定枠が重ならないことを示す。`direct_binding` は [StaticConfig.lean](experiments/lean4/Fireball/Tier1/Core/StaticConfig.lean) の URI 一意性と構成済み行を前提に、検索成功時の物理番号と担当行の一致を示す。予約で番号が飛ぶ場合も含む。`driver_for_lookup` と `outside_block` は連続配置に限った照合である。実機とドライバの対応は構成入力とする。
-- **正常終了の不可逆性**: [InterruptShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/InterruptShutdown.lean) の `InterruptShutdown` はサービス終了通知と ISR の入退場をモデル化する。`mask_requires_services` と `shutdown_requires_quiescence` はマスクと終了の前提を示す。`last_isr_accounted` は最終投函が成功しても満杯で拒否されても回収時の件数保存を示す。`shutdown_irreversible` は終了後の任意の操作列で FIFO と件数が変化しないことを示す。実機でのマスクの有効性、ISR 復帰確認の実装、停止時間はこの証明の対象外とする。
-- **同一コアでの終了**: `same_core_publication` は ISR の入退場を [os_coos.md](docs/components/tier1_core/os_coos.md) の FIFO 更新に対応付ける。`same_core_masked` はネストを含む任意の操作列で、到達可能なマスク済み状態に実行中の ISR が残らないことを示す。
-- **非同期割り込み境界分離**: ISR からタスク状態を直接変更せずキュー経由で安全にディスパッチすること（`interrupt_boundary_model.py` の `isr_does_not_update_task_state_directly` および `interrupt_event_reaches_scheduler_boundary`）。
-- **固定長スロット境界保護**: 要求サイズが `FB_CONF_HAL_BUFFER_SIZE` を超える場合の即時拒絶（`{HalFixedBufferBounds}`）。
-- **32bitタイマー折り返し**: 1周期未満の測定区間に限り、符号なしモジュロ差分が経過tick数を返すこと（[GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean) の `GuestProfiler.elapsed_exact`）。物理タイマーの折り返しは対象ハードウェアとの統合時に検証する。
+
+| 主張 / 検証対象 | Lean 4 / モデル検査範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| URI 結線・デバイス源重複禁止・専用ドライバ枠 | Integration [HalRoute.lean](experiments/lean4/Fireball/Tier3/Integration/HalRoute.lean): `HalRoute.bound_source` / Platform [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean): `unique_source`, `dedicated`, `direct_binding`, `driver_for_lookup`, `outside_block`（実機とドライバ対応は構成入力として仮定） | `TEST-CFG-11`, [platform_driver_test_spec.md](docs/qa/tier3_platform/platform_driver_test_spec.md) |
+| 正常終了の不可逆性と同一コア終了 | [InterruptShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/InterruptShutdown.lean): `mask_requires_services`, `shutdown_requires_quiescence`, `last_isr_accounted`, `shutdown_irreversible`, `same_core_publication`, `same_core_masked`（物理マスク時間や実 ISR 復帰待ち機構は対象外） | `TEST-HAL-27`, [scheduler_memory.test.ts](experiments/tssim/tests/scheduler_memory.test.ts)（実機割り込みマスクはターゲット統合で確認） |
+| 非同期割り込み境界分離 (ISR → FIFO → 協調境界) | [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py): `isr_does_not_update_task_state_directly`, `interrupt_event_reaches_scheduler_boundary` | `TEST-HAL-03` |
+| 固定長スロット境界保護・stdio 権利・ログ分離 | —（バッファ境界と出力経路分離） | `TEST-HAL-06`, `TEST-HAL-26`, `TEST-HAL-28`（製品の即時停止動作はターゲット実装で確認） |
+| ホスト仮想ファイル・位置操作・貸与保持 | [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean): `minimum`, `after_close`, `seek_safe`, `denied`, `bounded`, `write_frame`, `preserves_grant`, `split_count`, `tell_seek_cur`, `positioned_range`, `cursor_free_dispatch` / Integration [HostFile.lean](experiments/lean4/Fireball/Tier3/Integration/HostFile.lean): `refines_transfer` | `TEST-INT-103`, `handoffs.test.ts` |
+| 32bit タイマー折り返しと RSP 物理経路分離 | [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean): `elapsed_exact`（1 周期未満のモジュロ差分） | `GOTCHA-HAL-03`, `TEST-HAL-07`, `TEST-HAL-08`, 実タイマー折り返し・UART/RTT 実機確認 |
 
 ### 7.2 テスト仕様書との連携
 本コンポーネントの物理実装テストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08, TEST-HAL-26）の検証手順・期待結果は、[`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を正本とする。本書で定義する実装上の注意点に対応する検証も同書を参照する。HAL契約レベルのテストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-10..TEST-HAL-13, TEST-HAL-28）は [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を参照する。TEST-HAL-26 は物理HALドライバの起動ではなく、ホスト側ファイルSinkの直接注入と標準出力分離を確認する。

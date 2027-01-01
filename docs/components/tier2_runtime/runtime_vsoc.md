@@ -304,13 +304,11 @@ stateDiagram-v2
 
 初回ロードや開始関数の失敗で実行実体が未公開の場合、タスク登録と `recover()` は拒否するが、ロードは再試行できる。
 
-[Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean) の `Vsoc.trap_preserved` は、復旧・破棄を含まない任意の実行・ロード・観測の列で、トラップした実体と障害原因が保存されることを示す。`Vsoc.retry_initial_load` と `Vsoc.recover_then_run` は、それぞれ初回失敗後のロード成功と復旧後の実行成功の条件を示す。
-
-`Vsoc.recovery_revokes_resume` は復旧直後の再開・単一ステップの任意列が実体を変えないことを示す。`Vsoc.suspended_entry_resumes` は正常な中断では同じ識別子で再開し完了できることを示す。モジュール間呼出しと vIRQ のトラップは [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) の TEST-VSOC-82 で検査する。
-
-System は COOS にタスクの完了を通知する直前に、入口関数の明示的な `return` と関数末尾への到達を同じ条件で検査する。内部関数からの復帰ではタスクが存続するので検査せず、呼出元が返信を続けられる。未返信のまま入口関数が戻った場合はプログラム違反とする。検出時に取引を維持し、受信タスクの終了処理で [ipc_router.md](docs/components/tier1_interface/ipc_router.md) の GOTCHA-IPC-02 に従って取り消す。
-
-[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.entry_outcome` は `admitHalt` の成否から入口関数の復帰とトラップを、`proc_exit_denied` は同じ判定から認証済みゲストの終了時のトラップ条件を導く。`entry_return_iff` と `entry_trap_iff` は復帰条件を未完了取引に結び付け、トラップ時に当該実体が関わる取引の存在を示す。`internal_return` は内部関数の結果が IPC の有無にかかわらず呼出元へ渡ることを示す。取消しとランタイムの再利用は [runtime_syscall_test_spec.md](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) の TEST-SYS-54 で確認する。
+- **中断後の再入保護と回復境界**:
+  - **トラップ状態**: 公開済みゲストがトラップした後は、入口準備・呼出し・再開・単一ステップは元のトラップを返し、`recover()` 前に追加ロードや別名登録・新規タスク登録を拒否する（`Execution.lean` `trap_preserved`、`propagated_fault_preserved`）。
+  - **復旧後の未公開状態**: トラップ確定で呼出し識別子は失効し、`recover()` は実体を新しい入口の準備待ち（停止）状態へ戻す（再ロードなしで既存モジュールを保持したまま `Execution` トラップだけ解除）。未完了入口がない間の再開・単一ステップは `TRAP_UNSUPPORTED`（[Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean) の `recovery_revokes_resume` では silent no-op）として状態を変えない。
+  - **初回ロード失敗**: 実行実体未公開のため `recover()`・タスク登録は拒否するが、ロードは再試行できる（Lean の `.empty` に対し、TS 参照実装は `state = "trapped"` かつ `executionTrap === null` として保持し、再ロード受理・`start` 失敗時はバンプ領域とテーブルを復元する一方、インポート済みメモリへの事前 Data 書込みは保持する）。
+  - 各モデルの定理対応（`Execution.lean`・`Frame.lean`・`GuestRestart.lean`）と詳細範囲は §7.1 に整理する。
 
 **重要な設計ポイント:**
 
@@ -658,7 +656,7 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 ## 7. 形式検証・テスト仕様との対応
 
 独立コンセプト層は、検証因子・成果物マトリクスの責務判定に従って対象外とする。
-[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は TS の COOS からの再開と外部出力を照合する。製品 C++ の CPS ハンドラおよび共通 chain dispatcher の実経路は未検証である。
+[`handoffs.test.ts`](experiments/tssim/tests/handoffs.test.ts) は TS の COOS からの再開と外部出力を照合する。製品 C++ の CPS ハンドラおよび共通 chain dispatcher の実経路は C23/C++23 本番実装テストで確認する。
 この証拠からARMv8-Mの実機適合性を推定しない。
 
 ### 7.1 検証対象の不変条件
@@ -667,17 +665,13 @@ Fireballでは、標準WASIのゲスト側アダプタを `libfireball` とし�
 
 以下の不変条件を保持し、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) および `experiments/lean4/` で検証する（並行・活性コアのモデル検査対象は COOS・IPC・割り込み境界・障害隔離の 4 領域に限定する）。
 
-| 不変条件 | 説明 | 検証対象・根拠 |
+| 不変条件 / 検証領域 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
 | :--- | :--- | :--- |
-| **JIT LOOP境界の活性** | 取得LOOP後方分岐を続けるJITコードは、有限なしきい値回数でC++分岐ハンドラを通ってCOOS協調境界へ戻ること。イベント検出そのものは行わない。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`jit_backedge_yields_to_coos`) |
-| **IRQ/JIT レース不在** | JITコード実行中に割り込みハンドラを開始せず、COOS境界から割り込み処理へ遷移すること。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`irq_jit_race_freedom_proof`) |
-| **Debugger構成排他** | デバッガとJITを同時に有効化した構成を生成しないこと。 | `RuntimeComposer` の構成時 `assert` |
-| **キャッシュ整合性** | generation cookie が全バンク一括で更新され、バンク間で世代が逆行・不一致にならないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) / `experiments/lean4/` (`generation_monotonicity_across_banks`) |
-| **リソース有界性** | 3面ローテーション時、Purge とエントリ表スロット回収が不可分に行われ、未回収スロットが蓄積しないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) / `experiments/lean4/` (`bounded_cache_rotation_memory`) |
-| **Revoke後のflush完了性** | 共有メモリ権限剥奪により dirty になった状態から flush 完了状態へ到達すること。実時間の期限や有限のtick数は要求しない。 | [`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) (`dirty_cache_eventually_flushes`) |
-| **重複コンパイル抑止** | 常駐済みトレースに対する二重コンパイルを抑止しキャッシュを浪費しないこと。 | [`jit_runtime_test_spec.md`](docs/qa/tier3_plugins/jit_runtime_test_spec.md) (`resident_trace_duplicate_compile_suppression`) |
-| **状態一貫性** | vSoC Engine ライフサイクルの各遷移後に状態が整合していること。 | 直交表 / レビュー |
-| **Bulk Memory境界とDMA完了** | 範囲外部分更新、リニアメモリ間コピーのDMA選択、DMA完了・可視化前の再開を禁止し、飽和変換カテゴリの結果を保持すること。 | [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) (`experiments/lean4/`)、[`runtime_vsoc_test_spec.md`](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) |
+| **トラップ保全・復旧・再開資格** | [Execution.lean](experiments/lean4/Fireball/Tier2/Vsoc/Execution.lean)（`trap_preserved`、`propagated_fault_preserved`、`retry_initial_load`、`recover_then_run`、`recovery_revokes_resume`、`suspended_entry_resumes`、`handler_trap_stops`、`handler_trap_preserved`、`refused_before_entry`、`published_iff_ready`、`failed_start_keeps_guest`）と [Frame.lean](experiments/lean4/Fireball/Tier2/Interpreter/Frame.lean)（`GuestCall.busy_preserves_resume`）。なお Lean `.empty` に対し TS は `state = "trapped"` / `executionTrap === null`、`recovery_revokes_resume` は TS で `TRAP_UNSUPPORTED`、外部入出力やインポート Data 書込み後の `start` 失敗保存は対象外 | `TEST-VSOC-78`、`TEST-VSOC-82`、`handoffs.test.ts` で実行状態・再開拒否・外部出力照合を確認 |
+| **終了・再起動・置換・IPC 検査** | Integration の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) と Vsoc の [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Vsoc/GuestRestart.lean)（`halt_iff`、`halt_local`、`proc_exit_local`、`entry_outcome`、`proc_exit_denied`、`entry_return_iff`、`entry_trap_iff`、`internal_return`、`admitted_iff`、`restarted_iff`、`failed_boot_absent`、`rejected_keeps_guest`、`replacement_started_iff`、`registration_iff`、`callback_blocks_registration`、`restart_registration_iff`） | `TEST-VSOC-79`〜`83`、`TEST-SYS-02`、`03`、`54`、`84` で回収順序・実メモリ分離を確認 |
+| **vIRQ 登録権限・置換隔離・入口検査** | Vsoc の [Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean)（`VirqDispatch.trap_before_host`、`ordinary_dispatch`、`VirqBinding.*`）、Integration の [Interrupt.lean](experiments/lean4/Fireball/Tier2/Integration/Interrupt.lean)（`replacement_isolates_interrupts`、`failed_replacement_preserves_interrupts`、`publish_after_interrupts`、`handler_trap_fifo`）、[InterruptEntry.lean](experiments/lean4/Fireball/Tier2/Interpreter/InterruptEntry.lean)（`VirqEntry.admit_iff`、`same_target`、`refuse_before_body`、`trap_after_entry`）。`VirqBinding.allowed` の `origin`/`flatten.1` 検査に加え、TS は `caller.inVirqHandler` フラグを保持 | `TEST-VSOC-50`、`75`、[runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) で C コールバック・登録権限・多重割込みを確認 |
+| **JIT 後方分岐・キャッシュ・構成排他** | [JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean)（`Backedge.backedgeReturn`、`TraceExit.linked_unlinked`）・[Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean)（`backedge_step_valid`）・[Cache.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Cache.lean)（`new_chains_never_target_oldest`、`no_dangling_chain_after_rotate`）・[Permissions.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Permissions.lean)（抽象 W^X・`Coherent` TLB 無効化）。JIT 中のハードウェア割込み禁止と Debugger+JIT 構成排他は構成 `assert` および COOS 協調設計による | [jit_runtime_test_spec.md](docs/qa/tier3_plugins/jit_runtime_test_spec.md)、[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)、[runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md)（`RuntimeComposer` `assert` 含む）で確認 |
+| **Bulk Memory と vDMA 境界** | [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)（`bulk_oob_preserves_state`）および [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の飽和変換証明 | [runtime_vsoc_test_spec.md](docs/qa/tier2_runtime/runtime_vsoc_test_spec.md) および `TEST-VMMIO-*` で確認 |
 
 ### 7.2 検証対象の境界分離
 

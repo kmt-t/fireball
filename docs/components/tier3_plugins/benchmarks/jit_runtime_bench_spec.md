@@ -33,10 +33,10 @@ TS 参照実装の集計単位は JIT プラグインの生存期間とする。
 
 計数無効時、および通常版だけが収まったトレースに一度でも進入した場合は `measurement = null` とする。退役・再ロード後も部分和は公開しない。ベンチマークは該当する `jit_dyn`、`trace_hits`、`chain_hits` を `N/A` と表示する。実行結果、コンパイル成否、静的指標、API 呼出し回数、ハンドラ進入回数、別途通常版で測る実行時間は引き続き報告する。
 
-`TraceHits.coverage` は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の同期進入を前提に、ハンドラ進入の計測可否から直接連結先を含む完全性を導く。`TraceHits.report_exact` は各経路の命令数を入力として集計値と完全性の同値を、`TraceHits.missing_stays_missing` は欠測の持続を示す。通常版への切替と空の集計は `TEST-JITR-158` で照合する。
+`TraceHits.coverage` は [jit_runtime.md](docs/components/tier3_plugins/jit_runtime.md) の同期進入を前提に、ハンドラ進入の計測可否から直接連結先を含む完全性を導く。`TraceHits.report_exact` は各経路の命令数を入力として集計値と完全性の同値を、`TraceHits.missing_stays_missing` は欠測の持続を示す。
 
-[TraceHits.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/TraceHits.lean) の `TraceHits.entries_exact` は、各実行経路が辿った直接連結の合計とJIT ハンドラからの進入回数から、両計数の関係を自然数上で示す。`TraceHits.unlinked_successor` は同じ後続へ JIT ハンドラ経由で進むと進入総数を保ち、直接連結が 1 回減ることを示す。中断前後の集計は直接連結ありの `TEST-JITR-138` と連結なしの `TEST-INTP-101` で照合する。
-
-- **連結先実行の漏れ防止（`missed_chain`）**: 完全な集計では、連結された直線トレース実行時に後続トレース側の実行計数が欠落しないこと。
-- **非実行操作の計数禁止（`non_execution_counted`）**: 参照・昇格・スナップショット・フォールバック操作で実行回数を増やさないこと。
-- **飽和計数と退役記録の保存（`wrapped`, `lost_record`）**: 実行回数カウンタが桁溢れで折り返さず、トレース退役時に累積実行回数を失わず記録すること。
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| 直接連結とハンドラ進入の関係（`missed_chain` 防止） | [TraceHits.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/TraceHits.lean): `run_exact`, `entries_exact`, `unlinked_successor` | `TEST-JITR-138`, `TEST-INTP-101`, `jit_wasm32.test.ts`（直接連結後続の計数漏れ防止） |
+| 計測版の完全性と欠測時の非公開 | [TraceHits.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/TraceHits.lean): `coverage`, `aggregate`, `report_exact`, `missing_stays_missing` | `TEST-JITR-158`（通常版混在・退役後再進入時の `measurement = null`）、非実行操作（参照・昇格・検索）による非加算確認 |
+| トレース生存期間の集計（非折り返し・退役保持） | —（プラグイン生存期間単位の単調集計とし、トレース個別飽和カウンタは設けない） | 退役を跨いだ通算維持は `TEST-JITR-158` 等で確認、ARMv8-M 実機サイクル計測はターゲット実装後に実施 |

@@ -187,15 +187,17 @@ sequenceDiagram
 
 ## 7. 形式検証・テスト仕様との対応
 
-### 7.1 検証と実装時期
+### 7.1 検証と実装範囲
 
-現行参照実装はWIT import集合の一部を表す単一のTier 2 host-call portだけに依存する。個々の関数参照は重複保持しない。
+TS 参照実装では、[libfireball.ts](experiments/tssim/src/tier3_platform/libfireball.ts) が汎用システムコール（`fireballCall0`〜`fireballCall6`、不足引数 `0` 埋め・`registerFireballCall`・4 引数短縮登録 `registerLibFireball`）と raw Core Wasm 5-import 写像（`generateRawCoreWasmBindings`）を提供し、[wasi_preview1.ts](experiments/tssim/src/tier3_platform/wasi_preview1.ts) がホスト評価用 WASI Preview 1 → HAL / `printk` アダプタを提供する。
 
-汎用システムコールは固定7引数のhost-call関数へ接続する。`fireball_call0`〜`fireball_call6`は不足引数を`0`で埋めて直接呼び出す。vIRQ/vDMAラッパーは専用host-call importへ接続する。
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| 汎用 host-call 引数配置・raw 5-import ABI 結合・動的実行 | —（ABI 写像と引数転送） | `libfireball_test_spec.md` の参照ラッパー 4 ケース、`TEST-WIT-10`, `TEST-WIT-14`, `TEST-SYS-*`（実 C ゲストの静的リンクと実行を含む） |
+| WASI Preview 1 → HAL / `printk` / 仮想ファイル / 起動データ変換 | [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean): `proc_exit_never_returns_to_guest` / [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean), [Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean), [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) | `wasi_preview1.ts` のホスト評価スイート（`TEST-INT-103`, `TEST-SYS-84`, `TEST-WIT-20..22`）；目標 C/C++ 実機 `libfireball` ライブラリの WASI lowering はターゲット統合で確認 |
+| vIRQ / vDMA 専用ポートの登録・禁止則・転送境界 | Tier 2（[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean), [Interrupt.lean](experiments/lean4/Fireball/Tier2/Vsoc/Interrupt.lean)）の境界契約へ委譲 | `runtime_syscall_test_spec.md`（`TEST-SYS-20..32`）および `runtime_vsoc_test_spec.md` |
 
-参照実装の引数配置と専用port転送は [`libfireball_test_spec.md`](docs/qa/tier3_platform/libfireball_test_spec.md) の4ケースで検証する。WASI adapterとHAL loweringは未実装であり、この参照wrapperテストでは検証しない。raw guest ABIの生成・静的リンク・実Interpreter実行は同じテスト仕様の統合ケースで検査する。ホスト側登録・解除・転送はTier 2の`runtime_syscall` / `runtime_vsoc`テストで行う。
-
-目標とする実機向けC/C++ゲストライブラリは実行時portを保持しない。各WIT importの静的リンクシンボルをinline wrapperから直接呼び出す。raw import の対応は [interface_wit.md](docs/components/tier3_platform/interface_wit.md) に従う。実機プラットフォームとの統合は対象外である。
+目標とする実機向けC/C++ゲストライブラリは実行時portを保持しない。各WIT importの静的リンクシンボルをinline wrapperから直接呼び出す。raw import の対応は [interface_wit.md](docs/components/tier3_platform/interface_wit.md) に従う。実機プラットフォームとの統合はターゲット試験で確認する。
 
 ## 8. 設計判断と参考実装
 

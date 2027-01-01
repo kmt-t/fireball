@@ -140,7 +140,7 @@ sequenceDiagram
 
 [Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean) の `DebugControl.exclusive` は再開権限の一意性、`single_step` と `stopped_preserved` は任意の実行順での単一ステップと停止の維持を扱う。`task_continue` はゲストの実行前後にデバッガを動かした場合を扱う。実際の命令、タスクの識別と応答は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-27 で照合する。
 
-ゲストの yield 中は、保存した PC、基本ブロック、注釈位置と未処理の復帰操作を一体として保持する。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) §3 の PC 指定を、レジスタ更新や停止抑止、実行権限の付与に先立って検査する。`DebugControl.yielded_pc_atomic` は拒否時の状態保存と同じ PC での受理を、`Backedge.resume_after_pc_writes` は任意回の PC 書込み要求を挟んでも元のループ先頭を一度だけディスパッチすることを示す。各パケットの応答と再開結果は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-33 で照合する。
+ゲストの yield 中は、保存した PC、基本ブロック、注釈位置と未処理の復帰操作を一体として保持する。[gdb_rsp_protocol.md](docs/specs/gdb_rsp_protocol.md) §3 の PC 指定を、レジスタ更新や停止抑止、実行権限の付与に先立って検査する。[Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean) の `DebugControl.yielded_pc_atomic` は拒否時の状態保存と同じ PC での受理を、[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.resume_after_pc_writes` は任意回の PC 書込み要求を挟んでも元のループ先頭を一度だけディスパッチすることを示す。各パケットの応答と再開結果は [debugger_test_spec.md](docs/qa/tier3_plugins/debugger_test_spec.md) の TEST-DBG-33 で照合する。
 
 PC を変更するときは、現在の関数の範囲と命令境界を共通の注釈走査で検査し、解決に成功してから PC・基本ブロック・注釈位置をまとめて更新する。拒否時の状態保存は TEST-INTP-108 で照合する。
 
@@ -231,7 +231,7 @@ FAST の浮動小数点積和は [interpreter.md](docs/components/tier2_runtime/
 | シグネチャ | `step_instruction() -> void` |
 | 期待する結果 | 正常：一命令実行後に再び `Stopped` 状態になる。 |
 
-公開済みゲストのトラップ中は、RSP の `s` と `c` に `E01` を返す。再開アドレスの指定があっても PC を変更しない。
+公開済みゲストのトラップ中（`executionTrap` 保持中）は、RSP の `s` と `c` に `E01` を返す。また `P0` と `G` で停止位置（`fault.pc`）と異なる PC を指定した場合も `E01` で拒否し、停止状態と確定障害を保つ。再開コマンドのアドレス指定でも PC を変更しない。
 
 ### 5.2 URI/IPCインターフェース
 - **コマンド入力**: 注入された`DebuggerSink`から取得した生バイト列をDebuggerプラグインがRSPとして解析する。
@@ -256,9 +256,18 @@ FAST の浮動小数点積和は [interpreter.md](docs/components/tier2_runtime/
 
 ## 7. 形式検証・テスト仕様との対応
 
-### 7.1 デバッガとJITの同時構成拒否
+### 7.1 検証対象の不変条件と形式・テスト対応
+<!-- traceability: {DebuggerInterpreterComposition} {RSPChecksumVerify} {RspFragmentAssembly} -->
 
-デバッグ構成は `Interpreter + Debugger` に限定する。`RuntimeComposer` が `Debugger + JIT` の同時構成を受け取った場合は、実行器を生成する前に `assert` で拒否する（{DebuggerInterpreterComposition}）。 デバッガがJITキャッシュを操作する経路を作らず、静的構成の責務境界を保つ。
+デバッグ構成は `Interpreter + Debugger` に限定する。`RuntimeComposer` が `Debugger + JIT` の同時構成を受け取った場合は、実行器を生成する前に `assert` で拒否する（{DebuggerInterpreterComposition}）。デバッガがJITキャッシュを操作する経路を作らず、静的構成の責務境界を保つ。
+
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| デバッガと JIT の同時構成拒否 | —（構成時制約） | `createSystem` / `TEST-DBG-12`, `TEST-DBG-13` |
+| 最深フレームの仮想レジスタ参照と更新隔離 | [DebugRegisters.lean](experiments/lean4/Fireball/Tier3/Integration/DebugRegisters.lean): `DebugControl.registers_at_resume`, `register_write_preserves_callers`（論理フレーム更新） | `TEST-DBG-02`, `TEST-DBG-03`, `TEST-DBG-03b`, `TEST-DBG-34`（再 export ホスト関数 `syncRelFromIp` / `P0` 拒否含む） |
+| チェックサム検証・部分送信保存・例外再送・終了完了条件 | [Protocol.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Protocol.lean): `DebugRequest.checksum_spec`, `acceptance`, `rejected_then_valid`, `DebugReply.preserve_reply`, `retry_after_exception`, `done_iff_drained`（フレーム単位の抽象モデル） | `TEST-DBG-26`（過剰長 `$` フレームの `-` 応答と無印ノイズ破棄含む）, `TEST-DBG-30`, `TEST-DBG-32` |
+| 再開権限・ステップ保存・Yield/Trap PC 不変・Skip 抑止 | [Control.lean](experiments/lean4/Fireball/Tier3/Plugins/Debugger/Control.lean): `exclusive`, `stopped_preserved`, `single_step`, `task_continue`, `yielded_pc_atomic`, `stale_skip`, `skip_once`, `resume_at_root` / [JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean): `Backedge.resume_after_pc_writes` | `TEST-DBG-27`, `TEST-DBG-29`, `TEST-DBG-31`, `TEST-DBG-33`（Yield 中・Trap 中の `P0`/`G`/`s`/`c` 拒否含む）, `TEST-DBG-35`, `TEST-DBG-36`, `TEST-INTP-108` |
+| 終了応答と COOS 割り込み回収 | [DebugShutdown.lean](experiments/lean4/Fireball/Tier3/Integration/DebugShutdown.lean): `reclaim_after_transport`, `dispose_once`, `late_failure_local` | `TEST-DBG-24`, `TEST-DBG-28`, `TEST-VSOC-78`..`TEST-VSOC-82` |
 
 ### 7.2 テスト仕様書との連携
 

@@ -89,7 +89,7 @@ flowchart TD
 <!-- traceability: {Asynchronous_Notification} {WASI_Async_Bridge} {HAL_Interface} -->
 WASIでは割り込みベクタを直接扱わず、汎用ポーリングコマンドによる操作完了待機としてモデル化する。専用の `pollable` リソース型は設けず、購読操作が返す単一のpollableハンドルでready状態の確認、待機、および解放を行う。公開操作の型は [`fireball_hal_contract.wit`](docs/components/tier3_platform/wit/fireball_hal_contract.wit)、IPCコマンドへの対応は [`hal_dispatch.md`](docs/components/tier2_runtime/hal_dispatch.md) を正本とする。vMMIOのvIRQ原因付き階層ディスパッチは、COOSの汎用割り込みイベント契約とCOOS協調境界での配送で処理し、WASI契約には追加しない。
 
-- **操作完了通知**: 物理デバイスの完了状態は、GPIOエッジ購読、タイマー満了購読、バス受信購読等のIPCコマンドが返す`u32`ポーリングハンドルに対する`POLL_CHECK`/`POLL_WAIT`で確認する。これはvIRQの原因レコード配送とは別の経路である。
+- **操作完了通知**: 物理デバイスの完了状態は、GPIOエッジ購読、タイマー満了購読、バス受信購読等のIPCコマンドが返す`u32`ポーリングハンドルに対する`POLL_CHECK`/`POLL_WAIT`で確認する（`poll-wait` は準備完了で `true`、協調待機による中断では `false` を返す）。これはvIRQの原因レコード配送とは別の経路である。
 
 ## 5. インターフェース定義
 
@@ -101,7 +101,7 @@ WASI標準には存在しない、Fireball固有の高速 host call である。
 <!-- traceability: {Syscall_Mapping} {WIT_Interface_Spec} -->
 WIT内では `fireball-call` という kebab-case 名で定義される。
 C++バインディングおよび公開APIでは、名前空間 `fireball` 内の `fireball_call`（snake_case）としてマッピングされる。
-これはhost call として公開される。
+これはhost call として公開される（`SYS_HALT` / `SYS_RESET` / `WASI_PROC_EXIT` 等の正常終了時は呼び出し元へ復帰せずランタイムを終了・再起動する）。
 
 引数と戻り値型は [`fireball_hostcall_contract.wit`](docs/components/tier3_platform/wit/fireball_hostcall_contract.wit) の `trap.fireball-call` を正本とする。IDと引数の意味は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) を参照する。
 
@@ -180,19 +180,21 @@ WASI仕様と HAL の乖離および考慮点は以下の通り：
 ### 7.1 検証対象の不変条件
 <!-- traceability: {WIT_Interface_Spec} {GLOBAL_InterruptWakeup} {TaskPollInterruptEvent} -->
 
-- **解放後操作の禁止（`resource_op_never_succeeds_after_drop`）**: 破棄（`drop`）済みリソースハンドルに対する後続操作は決して成功しないこと。
-- **受理済み割り込みの COOS 境界到達後配送（`accepted_interrupt_reaches_virq_after_coos_boundary`）**: 登録・シグネチャ検査を通過し FIFO に受理された割り込みは、COOS 協調境界を経由して必ず vIRQ ディスパッチャへ届くこと。
-- **拒否された割り込みの非配送（`rejected_interrupt_is_not_delivered`）**: 登録不備または不正な割り込みイベントはゲスト関数へ配送されないこと。
-- **WASI ポーリング経路との分離（`virtual_interrupt_does_not_make_wasi_pollable_ready`）**: 仮想割り込みの発生によって WASI の pollable ハンドルが ready 状態へ変化しないこと。
+| 主張 / 検証対象 | Lean 4 / モデル検査範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| URI 解決一意性・クロック経路・専用枠 | [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean): `resolve_iff`, `driver_for_lookup`, `dedicated`, `direct_binding`, `WasiClock.wired`, `output`, `same_sample` | `TEST-WIT-15`, `TEST-WIT-23`, `hal_dispatch_test_spec.md` |
+| 解放・close 後のハンドル操作拒否 | [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean): `after_close`, `unavailable`（閉じた仮想 FD 拒否の抽象モデル） | `poll-drop` / `stream-close` / `unmap-buffer` 後の拒否は `TEST-WIT-23` と `hal_dispatch_test_spec.md`（`hal_stdio.ts` 世代番号管理）で確認 |
+| 割り込み境界分離・COOS 経由配送・WASI ポーリング非干渉 | [`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py): `isr_does_not_update_task_state_directly`, `interrupt_event_reaches_scheduler_boundary`, `delivery_loss_recorded`, `held_guest_allows_waiter` | `TEST-WIT-12`, `TEST-HAL-03`, `TEST-HAL-27` |
+| `proc_exit` 非復帰性・リカバリー戦略・Core Wasm 写像・stdout/stderr 分離 | [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean): `proc_exit_never_returns_to_guest` | `TEST-WIT-01..05`, `TEST-WIT-10..14`, `TEST-WIT-20..22` |
 
 ### 7.2 検証方針と境界
-リソース解放後の操作拒否、WASI ポーリング経路の分離、および vIRQ 配送境界の整合は、WIT 契約、[`interface_wit_test_spec.md`](docs/qa/tier3_platform/interface_wit_test_spec.md)、および割り込み境界モデル（[`interrupt_boundary_model.py`](experiments/model_checking/models/interrupt_boundary_model.py)）との連携で検証する。無効な配送要求のドロップは正当な拒否として扱い、非協調タスクの公平性や実時間の配送期限は前提にしない。
+URI 解決、pollable・バッファ世代境界、リカバリー戦略、raw 5 import ABI、および vIRQ 配送境界は、上記の形式モデル、[`interface_wit_test_spec.md`](docs/qa/tier3_platform/interface_wit_test_spec.md)、および [`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) の連携で検証する。無効な配送要求のドロップは正当な拒否として扱い、非協調タスクの公平性や実時間の配送期限は前提にしない。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[interface_wit_test_spec.md](docs/qa/tier3_platform/interface_wit_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+WIT 契約自体は非同期実装詳細・実機 HAL 周辺回路を規定しないため、物理ターゲット（ARMv8-M / STM32C562）の割り込み実時間特性および周辺ドライバ統合はターゲット実装テストで確認する。
 
 ## 8. 設計判断と参考実装
 

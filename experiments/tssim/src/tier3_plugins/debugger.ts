@@ -108,8 +108,9 @@ export class RspFrameAssembler {
   feed(chunk = ""): { readonly kind: "valid"; readonly payload: string } | { readonly kind: "bad_checksum" } | null {
     this.buffer += chunk;
     if (this.buffer.length > this.maxBytes * 2) {
+      const hasStart = this.buffer.includes("$");
       this.buffer = "";
-      return null;
+      return hasStart ? { kind: "bad_checksum" } : null;
     }
     const start = this.buffer.indexOf("$");
     if (start === -1) {
@@ -475,16 +476,22 @@ export class Debugger implements ExecutionPlugin {
     return ctx.readLocalWord(regIdx - 4) >>> 0;
   }
 
-  // TEST-DBG-33: a yield owns the saved block, annotation offset and pending return.
+  // TEST-DBG-33 / trap immutability: yield and trap own the saved execution position.
   private canWritePc(ctx: ExecutionContext, pc: number): boolean {
-    return pc === ctx.ip || this.runtime?.lastOutcome?.kind !== "yield";
+    const currentPc = (ctx.fault?.pc ?? ctx.ip) >>> 0;
+    return (pc >>> 0) === currentPc || (
+      !this.runtime?.executionTrap
+      && this.runtime?.lastOutcome?.kind !== "trap"
+      && this.runtime?.lastOutcome?.kind !== "yield"
+    );
   }
 
   private writeReg(regIdx: number, val: number, ctx = this.registerContext): boolean {
     if (!ctx || !Number.isInteger(regIdx) || regIdx < 0 || regIdx >= 20) return false;
     if (regIdx === 0) {
+      const currentPc = (ctx.fault?.pc ?? ctx.ip) >>> 0;
       if (!this.canWritePc(ctx, val)) return false;
-      return val === ctx.ip || ctx.syncRelFromIp(val);
+      return (val >>> 0) === currentPc || ctx.syncRelFromIp(val);
     }
     if (regIdx === 1) {
       const nextSp = ctx.current_operand_stack_base + (val >>> 0);

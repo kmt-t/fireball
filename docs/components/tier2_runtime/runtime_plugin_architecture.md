@@ -192,15 +192,15 @@ RuntimeはInterpreterを一度進め、scheduler境界の結果をSystemへ返�
 
 ## 7. 形式検証・テスト仕様との対応
 
-### 7.1 形式検証（pyModelChecking / 直交表）
+### 7.1 検証対象の不変条件
 
-#### 7.1.1 検証対象の不変条件
+#### 7.1.1 構成とビルド検査
 | 不変条件 | 説明 | 範囲 | 検証方法 |
 | :--- | :--- | :--- | :--- |
-| 実行器選択 | Interpreter構成に接続する任意のネイティブ実行拡張を固定し、Debuggerと同時に接続する禁止構成を拒否する。 | 静的構成 | Runtime構成テスト |
-| 観測スロット選択 | Runtime Event Sinkの有効・無効を他の構成から独立して組み合わせる。 | 静的構成 | Runtime構成テスト |
+| 実行器選択 | Interpreter構成に接続する任意のネイティブ実行拡張を固定し、Debuggerと同時に接続する禁止構成を拒否する。 | 静的構成 | [runtime_plugin_architecture_test_spec.md](docs/qa/tier2_runtime/runtime_plugin_architecture_test_spec.md) および `RuntimeComposer` テスト |
+| 観測スロット選択 | Runtime Event Sinkの有効・無効を他の構成から独立して組み合わせる。 | 静的構成 | [runtime_plugin_architecture_test_spec.md](docs/qa/tier2_runtime/runtime_plugin_architecture_test_spec.md) の構成テスト |
 | C++ weave除去 | 無効アスペクトのフック、状態、WIT境界、翻訳単位を生成物から除去する。 | ビルド・生成物 | 型構成、生成コード、map-file検査 |
-| 初期化・終了 | 選択された各Pluginの初期化と逆順終了を一度ずつ行う。 | ライフサイクル | Runtime lifecycleテスト |
+| 初期化・終了 | 選択された各Pluginの初期化と逆順終了を一度ずつ行う。 | ライフサイクル | [runtime_plugin_architecture_test_spec.md](docs/qa/tier2_runtime/runtime_plugin_architecture_test_spec.md) のライフサイクルテスト |
 
 #### 7.1.2 対象外
 各プラグインのキャッシュアルゴリズム、WASI ABI、デバッグパケット形式、イベント集計アルゴリズムは対応する Tier 3 仕様へ委譲する。

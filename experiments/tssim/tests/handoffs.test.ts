@@ -13,8 +13,8 @@ import {
 import { aggregateProfileRecords, PROF_LOG_FUNCTION_ENTER, PROF_LOG_FUNCTION_EXIT, type ProfileLogRecord } from "../src/tier3_plugins/profiler.ts";
 import { formatRspPacket } from "../src/tier3_plugins/debugger.ts";
 import {
-  TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE, TRAP_UNSUPPORTED,
-  YIELD_REASON,
+  activeLeaf, TRAP_INDIRECT_ELEMENT, TRAP_INDIRECT_TYPE, TRAP_LOCAL_STACK_CAPACITY, TRAP_OOB_ACCESS, TRAP_UNREACHABLE,
+  TRAP_UNSUPPORTED, YIELD_REASON,
 } from "../src/tier2_runtime/execution_context.ts";
 import { VIRQ_DEVICE_BASE, VIRQ_NODE_ROOT, VIRQ_RET_REJECT } from "../src/tier2_runtime/virq.ts";
 import { OP, VALTYPE_F32, VALTYPE_I32, VALTYPE_I64 } from "../src/tier2_runtime/wasm/opcodes.ts";
@@ -1602,4 +1602,61 @@ test("TEST-INTP-78 / TEST-WASM-15: rejected signatures leave the target global u
     assert.equal(ctx.globals[0], 1);
     sys.destroy();
   }
+});
+
+test("TEST-DBG-26: oversized started frame emits NAK and oversized noise stays silent", () => {
+  const sys = createSystem({ mode: "debug", config: { debugPacketSize: 16 } });
+  const { vsoc, debugger: dbg, debuggerStream: stream } = sys;
+  assert.ok(dbg && stream);
+  assert.ok(vsoc.load(emitWasmModule({ types: [], functions: [], memory: { initialPages: 1 } })).ok);
+  stream.pushInput("A".repeat(33));
+  assert.equal(dbg.poll(), false);
+  assert.equal(stream.getOutput(), "");
+  stream.pushInput("$" + "A".repeat(32));
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "-");
+  stream.clearOutput();
+  stream.pushInput("$?#3f");
+  assert.ok(dbg.poll());
+  assert.equal(stream.getOutput(), "+" + formatRspPacket("T05thread:01;"));
+  sys.destroy();
+});
+
+test("TEST-DBG-33: RSP rejects PC modification, step, and continue while trapped", () => {
+  const sys = createSystem({ mode: "debug" });
+  const wasm = emitWasmModule({
+    types: [{ params: [], results: [] }],
+    functions: [{ typeIndex: 0, locals: [], exportName: "run",
+      body: new CodeBuilder().i32Const(1).op(OP.DROP).op(OP.UNREACHABLE).bytes }],
+  });
+  assert.ok(sys.vsoc.load(wasm).ok);
+  const trap = sys.vsoc.callExport("run");
+  assert.ok(trap.kind === "trap" && trap.trapCode === TRAP_UNREACHABLE);
+  const ctx = sys.vsoc.currentExecContext!;
+  const faultPc = ctx.fault!.pc;
+  assert.equal(faultPc, 6);
+  const send = rspSender(sys);
+  send("p0", "06000000");
+  for (const command of ["P0=03000000", "G" + registers(3), "s", "c"]) {
+    send(command, "E01");
+    assert.equal(ctx.ip, faultPc);
+    assert.equal(ctx.fault?.pc, faultPc);
+    assert.ok(sys.vsoc.executionTrap);
+  }
+  send("P0=06000000", "OK");
+  assert.ok(sys.vsoc.recover());
+  assert.equal(sys.vsoc.executionTrap, null);
+  sys.destroy();
+});
+
+test("TEST-DBG-34: syncRelFromIp and P0 safely reject on a re-exported host function activation", () => {
+  const sys = createSystem({ mode: "debug" });
+  assert.ok(sys.vsoc.load(yieldAndReturn).ok);
+  assert.equal(sys.vsoc.prepareExport("y")?.kind, "yield");
+  const leaf = activeLeaf(sys.vsoc.currentExecContext!);
+  assert.equal(leaf.func_index, 0);
+  assert.equal(leaf.syncRelFromIp(3), false);
+  rspSender(sys)("P0=03000000", "E01");
+  assert.deepEqual(sys.vsoc.resume(), { kind: "returned", values: [0] });
+  sys.destroy();
 });

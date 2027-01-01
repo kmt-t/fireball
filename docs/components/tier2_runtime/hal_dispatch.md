@@ -136,7 +136,10 @@ HAL が管轄するすべてのハードウェアドライバおよびコンソ�
 - `fireball://hal/i2c/0`: I2C バスマスタ／スレーブドライバ
 - `fireball://hal/spi/0`: SPI バスマスタ／スレーブドライバ
 - `fireball://hal/rtt/0`: SEGGER RTT デバッグ通信ドライバ
-- `fireball://hal/stdout/0`: 標準入出力HALストリーム
+- `fireball://hal/stdout/0`: 標準出力HALストリーム
+- `fireball://hal/stdin/0`: 標準入力HALストリーム
+- `fireball://hal/clock/monotonic/0`: 単調クロックHALソース
+- `fireball://hal/clock/realtime/0`: リアルタイムクロックHALソース
 
 各ドライバは IPC ルータ経由で以下の `kv_pair` コマンドを受信し、HALバッファプール（`hal-buffer-slice`、不透明ハンドル）と連携してハードウェア処理を実行する。応答の `response_code` は状態または errno 専用で、成功時は `0` とする。操作の戻り値は応答メッセージのKVへ格納し、64bit値は `ARG_RESULT_LO`（下位32bit）と `ARG_RESULT_HI`（上位32bit）へ分割する。受信側は `ARG_RESULT_LO | (ARG_RESULT_HI << 32)` で復元する：
 
@@ -183,8 +186,11 @@ Fireball の HAL は、WASI 0.3p と親和性のある汎用インターフェ�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **ゼロコピー転送安全性**: 生ポインタ渡しを行わず、HALバッファハンドル（`hal-buffer-id` / `hal-buffer-slice`）による境界検証を経由すること（`TEST-HAL-02`, `TEST-HAL-12`）。物理検証は Tier 3 を正本とする。
-- **IPCルーティングと事前検査**: デバイスアクセスはIPCルータを迂回せず、バッファ転送は生ポインタを使わず、事前検査で拒否された要求は所有権を先取りして剥奪しない。これらの境界契約は、`TEST-HAL-*` および IPC の形式契約で検証する。
+
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **HAL バッファ貸与・解放** | [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.stdio_missing_actor`、`stdio_busy`、`stdio_releases`、`hal_phase_access`、`other_exit_preserves`（実行主体不在時は Lean では `none`、TS `hal_stdio` では実行中タスクを `assert` で前提とする） | `TEST-HAL-01`, `02`, `10`〜`15`, `28`（[hal_dispatch_test_spec.md](docs/qa/tier2_runtime/hal_dispatch_test_spec.md)）で確認 |
+| **URI/チャネル経路解決と時計選択** | [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean) の `dedicated`、`direct_binding`、`receiver_capacity`、`WasiClock.wired`、`invalid`、`no_rtc`、`output`、`same_sample` および Integration の [HalRoute.lean](experiments/lean4/Fireball/Tier3/Integration/HalRoute.lean) の `HalRoute.bound_source` | `TEST-HAL-04` および物理ドライバ試験 `TEST-HAL-03`, `05`〜`08`（[platform_driver_test_spec.md](docs/qa/tier3_platform/platform_driver_test_spec.md)）で確認 |
 
 ### 7.2 テスト仕様書との連携
 本コンポーネントの契約テストケース（TEST-HAL-01, TEST-HAL-02, TEST-HAL-04, TEST-HAL-10..TEST-HAL-15, TEST-HAL-28）は、[`hal_dispatch_test_spec.md`](docs/qa/tier2_runtime/hal_dispatch_test_spec.md) を正本として定義する。物理ドライバ実装のテストケース（TEST-HAL-03, TEST-HAL-05..TEST-HAL-08）は [`platform_driver_test_spec.md`](docs/qa/tier3_platform/platform_driver_test_spec.md) を参照する。実装上の注意点の定義は `platform_driver`、対応する検証は同テスト仕様書を参照する。

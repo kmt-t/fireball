@@ -87,7 +87,7 @@ flowchart TD
 
 `0xFC` プレフィックス命令の対応サブオペコード集合は [`wasm_instruction_set.md`](docs/specs/wasm_instruction_set.md) に従う（`{WasmFCSubset}`）。
 
-スタック効果の解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。飽和変換が連結列の先頭でも途中でも、それぞれの走査で各式の継続形をたどる。コード生成では完了した式の `code_bytes` を一度ずつ式先頭 PC に加え、後続式のトラップ位置をその式の先頭から計算する。`memory.copy` と `memory.fill` は通常のメモリ操作として扱う。
+スタック効果の解析とコード生成は、PC 復元と同じ [interpreter_annotations.md](docs/components/tier2_runtime/interpreter_annotations.md) §3.3 の判定を使う。飽和変換が連結列の先頭でも途中でも、それぞれの走査で各式の継続形をたどる。コード生成では完了した式の `code_bytes` を一度ずつ式先頭 PC に加え、後続式のトラップ位置をその式の先頭から計算する。`memory.copy` と `memory.fill` は RPN 要素へ融合せず通常の単独命令として走査する（`tssim` の範囲内高速経路は §1 に従う）。
 
 #### トレースの解析契約
 
@@ -280,24 +280,23 @@ TS の生成版数上限 v は通常 1、計測時 2。各候補は容量判定 
 
 ## 7. 形式検証・テスト仕様との対応
 
-独立コンセプト層は検証マトリクスの責務判定に従って対象外とする。生成コードの演算結果と命令列は実行テストで検証し、メモリ安全性と命令意味論は Lean 4 で検証する。ARMv8-M の実機検証は TBD とする。
+独立コンセプト層は検証マトリクスの責務判定に従って対象外とする。形式モデルで扱う不変条件と各テストで確認する範囲を次に整理する。
 
 ### 7.1 検証対象の不変条件
 <!-- traceability: {JIT_AssemblyStencilCodegen} {PositionIndependentCode} {MemoryBoundaryCheck} -->
 
-- **位置独立性 (PIC)**: 生成コードが任意のキャッシュバンクで再コンパイル不要で動作すること（`TEST-INT-40`, `TEST-JITC-40`）。
-- **トレース境界状態**: 生存する WASM 値が共有オペランドスタックで引き継がれること（`TEST-INT-41`, `TEST-JITC-52`）。
-- **W^X 保護とキャッシュ・チェイン整合性**: パッチ区間外書込みを拒否し、抽象 W^X 不変性、Oldest 非標的チェイン、およびダングリングチェイン不在を保つこと（`w_xor_x_safety_proof`, `new_chains_never_target_oldest`, `no_dangling_chain`, `retired_cycle_target_has_no_resident_inbound_link`）。
-- **後方分岐・チェインとキャッシュ一貫性**: 前方チェインの有界性、後方分岐しきい値での yield 到達、未成立分岐非計数、および SHM 剥奪時の古いトレース無効化を保つこと（`run_bound`, `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge`, `shared_memory_revoke_invalidates_stale_traces`, `resident_trace_duplicate_compile_suppression`）。
-- **命令意味論の等価性（Lean 4 事前証明対象）**: Interpreter、注釈 `rpnPool` の直接評価・JIT コンパイル経路（および Runtime API 委譲経路）の数値・比較・飽和変換・境界検査・`div`/`rem` trap PC 復元と終端 `local.set` 未実行の意味保存は、[`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) に従い本番 C23/C++23 コードの実装に先立ち `experiments/lean4/` で証明する。
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| 位置独立性 (PIC) | —（抽象コード配置では絶対番地を仮定しない） | `TEST-INT-40`, `TEST-JITC-40`（ARMv8-M 実機配置はターゲットテストで確認） |
+| トレース境界とスタック効果 | [Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean): `effect_identity`, `effect_assoc`, `effect_required`, `effect_delta`, `effect_peak`, `trace_stack_bound`, `rpn_effect_preserved`, `trace_exit_preserved` / [JitStack.lean](experiments/lean4/Fireball/Tier3/Integration/JitStack.lean): `join_paths`, `lower_in_context`, `pending_words` | `TEST-INT-41`, `TEST-JITC-52`, `TEST-JITC-78`, `TEST-JITC-79` |
+| W^X 保護とキャッシュ・チェイン整合性 | [Permissions.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Permissions.lean): `wxInvariant_preserved_by_op`, `canPatch_excludes_canExecute`, `beginWrite_disables_execute`, `sealExecute_disables_write` / [Cache.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Cache.lean): `new_chains_never_target_oldest`, `no_dangling_chain_after_rotate`, `Inbound.retire_consistent`, `Inbound.retire_exact` | `jit_runtime_test_spec.md` の各ケース、SHM 剥奪時の古いトレース無効化テスト、パッチ範囲外拒否と実機 MPU 保護テスト |
+| 重複コンパイル抑止・前方チェイン・後方辺 yield | [BlockRef.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/BlockRef.lean): `no_retry`, `resident_stable`, `failure_stays_disabled` / [Yield.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Yield.lean): `loop_threshold_reaches_yield`, `untaken_branch_does_not_count_as_backedge` / [Jit.lean](experiments/lean4/Fireball/Budget/Performance/Jit.lean): `run_bound` | `TEST-JITR-35`, `TEST-JITR-63`, `TEST-JITR-67`, `TEST-JITR-69`, `TEST-JITR-73`, `TEST-JITR-76`, `TEST-JITR-77`, `TEST-JITR-103`, `TEST-JITR-106` |
+| RPN・FMA・境界検査と命令意味論 | [Rpn.lean](experiments/lean4/Fireball/Wasm/Rpn.lean), [Stencil.lean](experiments/lean4/Fireball/Wasm/Stencil.lean), [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)（部分範囲・融合条件・メモリ境界条件） | 全命令の演算一致、`div`/`rem` トラップ PC 復元、終端 `local.set` 未実行、API/計測版の容量超過省略（`TEST-JITC-81`）、ARMv8-M 実機命令検証（`jit_compiler_test_spec.md`, `wasm_instruction_set_test_spec.md`） |
+| 資源・作業領域の上界 | [Resources.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Resources.lean): `regroup`, `sum_bound`, `prefix_fits`, `remaining`, `placement_bound`, `all_slots_fit`, `wasm_max_slot`, `wasm_admission` / [Workspace.lean](experiments/lean4/Fireball/Budget/Ram/Workspace.lean): `relocation_bound`, `stream_fits`, `compile_fits`, `immediate`, `reference_budget` | `TEST-JITC-09`, `TEST-JITC-80`, `TEST-JITC-81`, `TEST-JITR-148`, 各バックエンドの実サイズ照合（実機 RAM 検証はターゲット統合で確認） |
 
 ### 7.2 検証基盤との連携
 
-[Resources.lean](experiments/lean4/Fireball/Tier3/Plugins/Jit/Resources.lean) の `TraceResources.regroup` は分割位置によらず総和が一致することを示す。`sum_bound` と `prefix_fits` は各生成形式の実消費が個別上界以下という前提から、固定費と任意の生成途中までの消費が容量内であることを示す。`remaining` は残量による検査との同値性を示す。`TraceResources.all_slots_fit` は共通の操作別上界から任意枠の配置保証を導く。TS の 1 関数モデルでは `wasm_max_slot` と `wasm_admission` が入れ子の長さ欄を含め、最大枠番号での判定と全枠での収容可能性の同値を示す。生成バイナリとモデルの対応は TEST-JITR-148 で照合する。個別上界の妥当性はバックエンドごとの検証事項であり、TS では TEST-JITC-80・TEST-JITC-81 と生成時の照合、Native では TEST-JITC-09 で扱う。
-
-[Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `Tier2.StackEffect` は `effect_identity`、`effect_assoc`、`effect_required`、`effect_delta`、`effect_peak` と `trace_stack_bound` で逐次操作と合成則の対応を示す。`rpn_effect_preserved` はローカル間の加算例、`trace_exit_preserved` は未実行終端との合成を扱う。[JitStack.lean](experiments/lean4/Fireball/Tier3/Integration/JitStack.lean) の `Tier3.TraceAnalysis.join_paths`、`lower_in_context`、`pending_words` は命令列の分割、局所的な融合条件の前後への合成、出口語数の範囲を示す。個別の命令符号から効果への対応と WASM 固有の型転送は TEST-JITC-78・TEST-JITC-79 で照合する。これらの定理は全ステンシルの値や副作用の等価性までは扱わない。
-
-命令境界・W^X 契約・キャッシュ整合性の検証は `experiments/lean4/` の事前証明と実行テストで実施する。
+上記の各定理と個別バックエンドの上界照合（TS は `TEST-JITC-80`/`81`・`TEST-JITR-148`、Native は `TEST-JITC-09`）を組み合わせて検証する。定理モデルが前提とする全命令の意味一致やステンシル別消費上界はテスト仕様側で補完する。
 
 ### 7.3 テスト仕様書との連携
 

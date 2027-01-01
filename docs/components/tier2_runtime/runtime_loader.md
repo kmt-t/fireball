@@ -157,7 +157,10 @@ ROM上の読み取り専用バイト列を `std::span<const std::uint8_t>` と�
     - `prepare`はElement/DataセクションをROM上で走査し、形式、境界、参照先を検証callbackで確認する。個別エントリをRAMへ保存しない。
     - `load`は同じセクションを再走査し、Elementの関数番号を下記の公開条件に従ってテーブルへ書き込み、Dataのバイト範囲をリニアメモリへコピーする。各エントリは適用callbackへ直接渡す。
     - `global.get`を使うオフセットは、`prepare`で参照先の制約を検証し、`load`で確定したグローバル値を用いて解決する。
-- **インポートメモリの宣言下限と実サイズ（`{GOTCHA-LOAD-02}`）**: <!-- definition: {GOTCHA-LOAD-02} --> 単一メモリ制約は各モジュールに適用する。モジュール内での定義は独立した実体を生成する。メモリのインポートは同一ランタイムの登録済みエクスポートまたはホストが提供した実体に束縛する。ローカルの公開名とホスト指定が重なる場合は実体の一致を検査する。宣言の最小ページ数はリンク時に要求する下限である。例えば最小0ページでも、提供元には既に1ページ以上のデータがあり得る。宣言値で再確保すると内容と同一性を失う。名前と型の解決時に、提供元の現在ページ数が下限以上であること、宣言に上限がある場合は提供元にもそれ以下の上限があることを確認する。初期化、実行、再エクスポートには解決した同一のメモリを使い、再インポート時は拡張後のページ数で照合する。Dataの全範囲を確定したオフセットと提供元の現在のバイト長で検査し、全件が収まってから宣言順に適用する。範囲違反時に先行分の書き込みを残さない。
+- **インポートメモリの宣言下限と実サイズ（`{GOTCHA-LOAD-02}`）**: <!-- definition: {GOTCHA-LOAD-02} -->
+  - 単一メモリ制約は各モジュールに適用し、モジュール内定義は独立実体を生成する。メモリのインポートは同一ランタイムの登録済みエクスポートまたはホスト提供実体に束縛する（ローカル公開名とホスト指定が重なる場合は実体の一致を検査）。
+  - 宣言の最小ページ数はリンク時に要求する下限であり（最小 0 ページでも提供元に 1 ページ以上あり得る）、宣言値で再確保すると内容と同一性を失う。名前・型解決時に提供元の現在ページ数が下限以上、宣言上限がある場合は提供元上限がその値以下であることを確認し、再インポート時は拡張後のページ数で照合する。
+  - Data セグメントは解決済み提供元の現在のバイト長と確定オフセットで全件を事前検査し、全件収まる場合のみ宣言順に書き込む。範囲違反時に先行分の書込みを残さない（なお提供元メモリへの Data 適用後に後続の `start` が失敗した場合、候補のアリーナ確保とテーブル変更は巻き戻るがインポート済みメモリへの Data 書込みは保持される）。
 - **インポートテーブルの宣言下限と共有**: テーブルのインポートでも宣言最小要素数はリンク時の下限である。`resolveTable` により提供元の現在長が下限以上であること、宣言に上限がある場合は提供元にもそれ以下の上限があることを確認し、Elementセクションの境界検査は宣言値ではなく解決後の実テーブル長で行う。初期化・実行・再エクスポートでは提供元のテーブルを共有し、各要素は定義元モジュールと関数番号（およびその実行資源）を保持してモジュール横断の `call_indirect` 解決に使う。関数とテーブルは同一ランタイムで公開済みのモジュールのエクスポートから解決する。ホスト関数は既存のホスト呼出し契約に従う。別名登録と再エクスポートでも同じ制限を保つ。外部から指定されたテーブルは解決済みの実体と同一の場合だけ受け付ける。
 
 - **借用テーブルへの公開**: 検証済みの Element 定義を不変の ROM から読み直す。start とそこから呼ばれた関数だけが、対象の借用テーブルに対する間接呼出しで候補の定義を参照する。同じ枠への書込みは最後の定義を優先し、該当しない枠は公開済みの値を使う。候補を経由する読出しは最悪で Element 定義の長さに比例する。通常実行は配列を直接参照する。
@@ -265,7 +268,7 @@ flowchart TD
 
 **命令集合の検査**　到達不能な区間を含む全関数本体について、復号した主命令と `0xFC` 副命令を [wasm_instruction_set.md](docs/specs/wasm_instruction_set.md) と照合する。副命令は符号なし LEB128 の 32 ビット値で判定し、受理後に限り注釈の 1 バイトに格納する。対象外の命令は注釈化や実行に進めない。正規の `unreachable` は受理する。
 
-**拡張の拒否理由**　命令セット §2 に従い、定義と import の両方で Memory64・Table64・共有メモリのフラグ、最小値、指定された最大値を検査する。共有は最大値を必須とし、table には適用しない。0xFD・0xFE は副命令と必要な即値（長さ、レーン、メモリ引数の整列、fence の予約バイト等）を関数本体内で検査する。完全な拡張は TS で `unsupported_feature`（復旧指定 `ignore`）、不正な符号化は `invalid_wasm_binary`（`restart`）とする。その他の不正な主命令と選択外の 0xFC 副命令は従来の不正命令として扱う。どちらの理由でも §4.1 に従いアリーナを復元し、候補を公開せず、中断中の旧ゲストの状態と再開位置を保つ。
+**拡張の拒否理由**　命令セット §2 に従い、定義と import の両方で Memory64・Table64・共有メモリのフラグ、最小値、指定された最大値を検査する。共有は最大値を必須とし、table には適用しない。0xFD・0xFE は副命令と必要な即値（長さ、レーン、メモリ引数の整列、fence の予約バイト等）を関数本体内で検査する。TS 参照実装では拡張機能・表現上限および複数テーブル・複数メモリ超過時に `unsupported_feature`（`recovery: "ignore"`）を返し、一般のバイナリ・インポート解決失敗は `invalid_wasm_binary`（`prepare` 時は `recovery: "restart"`、インポート解決の個別失敗では `recovery` 省略可）を返す。どちらの理由でも §4.1 に従いアリーナを復元し、候補を公開せず、中断中の旧ゲストの状態と再開位置を保つ。
 
 `FB_FLOAT_DISABLED` では関数の引数・結果、ローカル、import を含むグローバル、ブロック型および初期化式も検査する。f32・f64 の型または命令（ロード・ストア、変換・再解釈、`0xFC 0..7` を含む）は未対応機能として拒否する。整数変換、`memory.copy`、`memory.fill` は引き続き受理する。
 
@@ -439,33 +442,22 @@ sequenceDiagram
 ### 7.1 検証対象の不変条件
 <!-- traceability: {LightweightVerifier} {Wasm32Only} {WasmFCSubset} {META_BumpAllocator} -->
 
-- **未検証実行の禁止（`execution_requires_verification`）**: ローダ検証を通過していないモジュールはいかなる実行状態へも遷移しないこと。
-- **検証の有限確定性（`verification_always_settles`）**: 検証開始状態から有限ステップで必ず受理（`VERIFIED`）または拒否（`REJECTED`）へ到達すること。
-- **拒否時の完全ロールバック（`rejection_guarantees_memory_rollback`）**: 検証失敗時はバンプアロケータとロード状態を検証開始前の基準位置へ完全に巻き戻し、部分確保を残さないこと。
-- **部分集合復号と事前型検証入力に対する幅・深さ整合性**: `{Wasm32Only}` / `{WasmFCSubset}` 外機能の排除、LEB128・命令幅上界、および事前型検証済み入力に対する幅・深さ抽出の健全性は [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md)（静的型付けと型健全性の導出に必要な定理）を正本とし、本番 C23/C++23 コード実装前に Lean 4 で証明する。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **命令部分集合・幅/拡張境界** | [Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `Opcode.body_iff`、`Opcode.fc_annotation`、`limitsReason`、`extended_limits`、`extension_in_body`。[wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の S3 に従い復号済み命令列の受理・`0xFC` 飽和範囲を証明（`tagReason` 等は LEB 復号済みオペランドを仮定） | `TEST-LOAD-59`、`TEST-WASM-60` で実バイト列からの LEB 復号・拡張フラグ・拒否後の状態復元を確認 |
+| **二分探索・Export/Import・リンク** | [Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `cut_exact`、`file_order`、`interval_cut`、`predecessor`、`export_order`、`export_lookup`、`import_first`、`replacement`、`accepted_binding`、`link_complete` と [Loader.lean](experiments/lean4/Fireball/Tier2/Integration/Loader.lean) の `rejected_import`（`file_order` は `starts.length < 2^fuel` を仮定、対象は登録済みゲスト間リンク） | `TEST-LOAD-73` およびテスト仕様 §3 で疎配置・ROM 復号・登録順・ホスト結合を確認 |
+| **バンプ確保・失敗時ロールバック** | [Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean) の `Metadata.instance_fits`、`retained_prefix`、`failed_restores`、`stale_preserves` と [Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean) の `SharedTable`（`preserves_local`、`preview_matches_publication`、`rejected_unchanged`）。`Metadata` はロード時メタデータ領域の確保と巻戻しのみをモデル化（インポートメモリへの Data 書込みや `start` 実行の副作用は対象外） | [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) で未検証実行拒否・ロールバック・`start` 失敗時の挙動を確認 |
+| **幅・スタック最大高の抽出** | [Stack.lean](experiments/lean4/Fireball/Tier2/Interpreter/Stack.lean) の `StackScan.peak_le_iff`、`dead_run`、`entry_fits_iff`。事前型検証済み入力の型・制御情報のもと到達不能区間を除く最大高一致を証明 | `TEST-LOAD-33`、`TEST-LOAD-66`、`TEST-LOAD-67` で事前型検証境界とグローバル幅検査を確認 |
 
 ### 7.2 検証モデルと反証可能性
-
-[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `Opcode.body_iff` と `Opcode.fc_annotation` は、復号済みの命令列の受理条件と副命令番号の保存を扱う。対象範囲は [wasm_syntax_semantics.md](docs/specs/wasm_syntax_semantics.md) の主張 S3 に従い、復号から拒否時の状態復元までは TEST-LOAD-59 と TEST-WASM-60 で照合する。
-
-未検証実行の禁止・有限確定性・拒否時完全ロールバック、および部分集合構文・事前型検証済み入力に対する幅・深さ抽出の不変条件は、本番 C23/C++23 コード実装に先立ち [`wasm_syntax_semantics.md`](docs/specs/wasm_syntax_semantics.md) と連動して Lean 4 で証明する。
-
-[Link.lean](experiments/lean4/Fireball/Tier2/Loader/Link.lean) の `cut_exact` は単調な判定の境界を二分探索で求められることを示す。`file_order` は隣接する開始位置の順序から全体の順序を導く。`interval_cut` と `predecessor` は指定位置以下の最後の開始位置を特定する。TEST-LOAD-73 で疎な配置、終端とアリーナ容量を照合する。
-
-`export_order` と `export_lookup` は名前順の整列と隣接する公開名の不一致から、二分探索が元の番号を含むレコードを返すことを示す。`import_first` は名前の対が最初に一致する宣言の選択を扱う。
-
-同ファイルの `replacement` と `accepted_binding` は、提供元を新しい順に並べたときの選択と、関数の公開名・型・登録枠・関数番号の一致を扱う。`link_complete` は全要求の解決成功と結合列を得る条件の同値性を示す。[Loader.lean](experiments/lean4/Fireball/Tier2/Integration/Loader.lean) の `rejected_import` は途中に 1 件でも失敗があれば部分列を公開せず、アリーナの確保位置を保存することを示す。対象は登録済みゲスト間の関数リンクである。ROM の復号、記述子の順序、実際の登録順と結合先はテスト仕様 §3 で確認する。
-
-[Memory.lean](experiments/lean4/Fireball/Tier1/Interface/Memory.lean) の `Metadata.instance_fits` は上記の受入れ条件と一連の確保の成功が同値であることを示す。`Metadata.retained_prefix` と `failed_restores` は整列余白を含む要求量について、成功時の既存領域との非重複と失敗時の確保位置の復元を扱う。`stale_preserves` は旧貸与からの操作で現在の状態が変わらないことを扱う。ゲストの書込みや start の副作用はこの証明の対象外とする。
-
-[Indirect.lean](experiments/lean4/Fireball/Tier2/Interpreter/Indirect.lean) の `SharedTable` では検証済みのローカル関数番号列を前提とする。`preserves_local` は適用後の参照が同一ランタイム内に留まること、`preview_matches_publication` は候補から見た値と成功後の値の一致、`rejected_unchanged` は所有者不一致または公開失敗時の不変性を示す。ランタイムの同一性は登録表の生存期間を表し、再利用可能な VM 番号とは区別する。
+§7.1 の形式証明は、復号済み列および事前型検証入力を仮定して Lean 4 で検証している。実際の WASM バイナリ復号、セクション走査、バンプロールバック、および `start` 呼出し境界は [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) の実行テストで確認する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
 <!-- traceability: {JIT_RuntimeAPI} -->
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。事前検証へ委譲する入力検証項目（範囲外の索引・不変グローバル書込み等）は §4.3 を参照。
+ホスト実機依存の挙動や対象構成の物理メモリ制約は [runtime_loader_test_spec.md](docs/qa/tier2_runtime/runtime_loader_test_spec.md) およびターゲット試験で確認する。事前検証へ委譲する入力検証項目（範囲外の索引・不変グローバル書込み等）は §4.3 を参照。
 
 JIT候補スコアとopcode loweringは `jit_runtime` と `jit_compiler` が定める。候補スコアはcompile優先度の便益評価である。Loaderが受理したopcodeは直接stencilまたはJIT Runtime API経路で処理する。スコア値は対象CPUの実測で校正する。
 

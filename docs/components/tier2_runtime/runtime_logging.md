@@ -100,10 +100,10 @@ ROM上に固定配置されたフォーマット文字列配列の非所有ア�
 
 デバイス上のロガーはフォーマット文字列を走査・展開しない。`printk` へ送る1レコードは `4 + 4n` バイトであり、最大長は `FB_CONF_LOG_MAX_RECORD_SIZE` である。先頭に `level:u8` と `dict_offset:u24 little-endian` を格納し、辞書IDに対応する引数数 $n$ 個の `u32 little-endian` を順に続ける。引数数やレコード長のフィールドは送信しない。リングバッファの各スロットと送信作業領域は `FB_CONF_LOG_MAX_ARGUMENTS` 個の引数を収める固定容量を維持する。
 
-ロガーとprintkは同一ビルドの辞書IDと引数数を共有する。TS の標準構成では、最長の辞書項目に必要な 3 個から、引数数の 1 バイト表で表現できる 255 個までを設定できる。バッファには最大長のレコードが少なくとも 1 件収まることを構成時に検査する。通常のスカラー呼出しでは最大 4 語を渡し、より長い引数列には呼出し中だけ借用する `Uint32Array` を使う。
+ロガーとprintkは同一ビルドの辞書IDと引数数を共有する。構成上 `Logger` クラス自体は `0x0401` の 2 引数を含め `maxArgs ≥ 2` を検査し、標準辞書が使う最大 3 引数（既定上限 `4`）から 1 バイト表で表現できる 255 個までを設定できる。バッファには最大長のレコードが少なくとも 1 件収まることを構成時に検査する。通常のスカラー呼出しでは最大 4 語を渡し、より長い引数列には呼出し中だけ借用する `Uint32Array` を使う。
 
 復号、未知ID・不正レベル・欠損入力の扱い、物理出力、戻り値はTier 1の[`printk.md`](docs/components/tier1_core/printk.md)を正本とする。
-送信側で未登録IDまたは不正レベルを検出した場合はシステムを停止させず、リングバッファへ投入せずに `printk` の `0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を同期出力して処理を継続する。
+送信側で未登録IDまたは不正レベルを検出した場合はシステムを停止させず、リングバッファへ投入せずに `printk` の `0x0401`（`LOG: invalid log (id=0x%06x, level=%d)`）を同期出力して処理を継続する（`emitInvalidLog` は物理出力先の完全書込みに失敗した場合、`flush()` 外でも累積 `dropped` を加算する）。
 出力先の受理量によらず、ロガーは試行したエントリを取り出す。符号化長に満たない書込みは1件の欠落として既存の累積`dropped`へ加算する。停止、再送、ロールバックは行わない。
 ホスト側ツールも同じ辞書の引数数からレコード境界を決める。未知IDから境界を推測して復号を継続しない。
 Tier 1診断イベントの辞書エントリと引数数も、構成時に共有する同一辞書へ含める。
@@ -176,7 +176,7 @@ stateDiagram-v2
     DrainingBatch --> Idle: "buffer_empty"
 ```
 
-形式検証モデルの状態との対応は、`Idle` = `s_idle_empty`、`Validating`/`Enqueuing` = `s_active_partial` または `s_active_full`、`Flushing`/`DrainingBatch` = `s_idle_flushing`、同期書込み完了 = `s_flush_done`、割り込み確認後の復帰経路 = `s_irq_preempt`/`s_irq_handled` である。`s_blocked_caller`、`s_never_flushed`、`s_irq_blocked` は `guards=False` でのみ到達する違反状態である。
+上記のリング・キュー・フラッシュ動作は Lean 4 の構造証明（§7.1）および参照実装テストで検証する。
 
 ### 4.5 内部シーケンス
 <!-- traceability: {BufferedLogging} {GLOBAL_IdleDetection} -->
@@ -254,25 +254,19 @@ LoggerはTier 2 RuntimeとTier 3プラグインが利用する診断APIであり
 ### 7.1 検証対象の不変条件
 <!-- traceability: {BufferedLogging} {InterruptibleFlush} -->
 
-- **短書込みの破棄と欠落計数（`short_writes_discard_and_count_loss`）**: 部分書込みしかできないレコードは物理転送完了扱いとせず破棄し、累積欠落カウンタを増やすこと。
-- **Base64 分割出力整合（`base64_bounded_chunks_without_intermediate_padding`）**: ログレコードの Base64 エンコード時に中間パディングを混入せず有界チャンクで送ること。
-- **辞書復号出力とサイズ一致（`printk_decodes_before_physical_output`, `dictionary_sized_record_boundary`）**: `printk` 経路では物理出力前に辞書から復号し、引数数に応じた転送長 `4 + 4n` と次レコード位置が一致すること。
-- **非ブロッキング記録・有限フラッシュ・割り込み優先（`non_blocking_log_event`, `idle_hook_eventual_flush`, `interrupt_preempts_flush_promptly`）**: `log_event` は待機せず返り、アイドル時に必ずフラッシュが進行し、割り込み保留時は次バッチ前に速やかに譲ること。
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **リング上書き・バッチ再開・短書込み破棄** | [Logging.lean](experiments/lean4/Fireball/Tier2/Observability/Logging.lean) の `overwrite_oldest`、`short_writes_discard_and_count_loss`、`batch_resume`、`base64_bounded_chunks_without_intermediate_padding`、`stop_after_short`。最古置換、短書込み時の 1 件破棄と欠落計数、バッチ中断残余順、Base64 の 3 B 単位境界を証明（同期書込みの復帰やアイドル状態到達自体は前提とし、対象外） | [runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md) の `TEST-LOG-01`〜`18`（非ブロッキング投入・フラッシュ中の割込み中断・実出力文字・部分書込み欠落計数）で確認 |
+| **ヘッダ往復・辞書境界・スロット収容** | [Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) の `header_roundtrip`、`dictionary_sized_record_boundary`、`slot_contains_record`、`printk_decodes_before_physical_output`。共有辞書と同期書込み受理量のもと、`4 + 4n` 境界・固定長収容・不正入力分離を証明 | `TEST-LOG-03`、`TEST-LOG-15`〜`18` で静的書式検査・Base64 符号化・物理書込み失敗を確認 |
 
 ### 7.2 検証モデルと反証可能性
-[Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) と [Logging.lean](experiments/lean4/Fireball/Tier2/Observability/Logging.lean) は共有辞書と同期書込みの受理量を前提として次の性質を示す。
-
-- `header_roundtrip`、`dictionary_sized_record_boundary`、`slot_contains_record` はヘッダの分解、既知の ID から求める転送長と固定スロット内の上限を扱う。`printk_decodes_before_physical_output` は完全な 1 レコードと不正入力の分岐を扱う。
-- `overwrite_oldest`、`short_writes_discard_and_count_loss`、`batch_resume` は最古の 1 件の置換、短書込み時の 1 件破棄と欠落計数、バッチ中断時の残りの順序を扱う。
-- `base64_bounded_chunks_without_intermediate_padding` と `stop_after_short` は途中のチャンクが 3 入力バイトの整数倍となる条件と、短書込み後に再送しない場合の受理量を扱う。文字ごとの符号化、復号書式と物理出力の結果は TEST-LOG-15..TEST-LOG-18 で検査する。
+[Printk.lean](experiments/lean4/Fireball/Tier1/Core/Printk.lean) と [Logging.lean](experiments/lean4/Fireball/Tier2/Observability/Logging.lean) は構造上の記録・切捨て・復号分離を検証し（`experiments/model_checking/` 4 領域にはロギング単体モデルを含めない）、文字単位符号化・非ブロッキング投入・アイドルフックの割込み中断は実行テストで検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
-
-同期書込みが戻ることと、スケジューラがアイドルフックを呼ぶことは進行の前提である。書込み途中の中断、実時間応答の上限、アイドル状態への到達は証明の対象外とする。
+同期書込みが戻ること、スケジューラがアイドルフックを呼ぶこと、およびホスト実機依存の出力バス特性は [runtime_logging_test_spec.md](docs/qa/tier2_runtime/runtime_logging_test_spec.md) とターゲット実機試験で確認する（実時間応答上限は保証しない）。
 
 ## 8. 設計判断と参考実装
 

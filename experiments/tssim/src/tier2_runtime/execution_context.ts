@@ -467,6 +467,9 @@ export class ExecutionContext {
    * Walks monotonically from the containing BasicBlock's `entryRel` with zero Map indices.
    */
   syncRelFromIp(pc: number): boolean {
+    if (this.func_index < this.mod.importedFuncCount) {
+      return false;
+    }
     const body = this.currentFuncBody;
     const found = resolveBlockAndRelForPc(
       this.mod.bytes,

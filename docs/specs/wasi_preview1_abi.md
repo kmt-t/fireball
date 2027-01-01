@@ -39,20 +39,24 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 | 名前 | 値 | 用途 |
 | :--- | ---: | :--- |
 | `SUCCESS` | 0 | 成功 |
-| `AGAIN` | 6 | データ未着 |
-| `BADF` | 8 | 無効なハンドル |
+| `ACCES` | 2 | vMMIO / 権限・所有者違反（システムコール） |
+| `AGAIN` | 6 | データ未着（再試行可） |
+| `BADF` | 8 | 無効・クローズ済みのハンドル / FD |
+| `BUSY` | 10 | リソース競合・実行中操作と衝突 |
+| `CANCELED` | 11 | IPC 操作の取消し |
 | `FAULT` | 21 | ゲストメモリ範囲外 |
-| `INVAL` | 28 | 不正な引数 |
-| `IO` | 29 | I/O失敗 |
+| `INVAL` | 28 | 不正な引数・設定値・クロック ID |
+| `IO` | 29 | I/O 失敗（WASI 標準予備） |
 | `MSGSIZE` | 35 | メッセージ上限超過 |
 | `NOENT` | 44 | 対象未登録 |
-| `NOMEM` | 48 | メモリ確保失敗 |
+| `NOMEM` | 48 | メモリ確保失敗（WASI 標準予備） |
 | `NOSPC` | 51 | 固定長の仮想ファイルに書込み余地がない |
 | `NOSYS` | 52 | 未実装システムコール |
-| `NOTSUP` | 58 | 非サポート操作 |
-| `PERM` | 63 | 権限拒否 |
+| `NOTRECOVERABLE` | 56 | IPC ローン回復失敗等の回復不能状態 |
+| `NOTSUP` | 58 | 非サポート操作 / RTC 非搭載時の REALTIME |
+| `PERM` | 63 | RBAC / 実行ロール権限拒否 |
 | `SPIPE` | 70 | シーク不可（パイプ/ストリーム） |
-| `NOTCAPABLE` | 76 | capability権限不足 |
+| `NOTCAPABLE` | 76 | capability 権限不足 |
 
 ---
 
@@ -69,7 +73,7 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 
 | API 名 | シグネチャ | 物理実装・ルーティング | 戻り値 / エラー |
 | :--- | :--- | :--- | :--- |
-| **`fd_write`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nwritten: ptr) -> errno_t` | `fd=1`: `libfireball` が `get-interface`、HALバッファ、`stream-write`へ変換する。<br>`fd=2`: Tier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` で生バイト同期出力する（辞書ロガー・HAL stdout 非経由）。<br>`fd>=3` は上記の仮想ファイルへ委譲。 | `SUCCESS` (0)<br>`AGAIN` (6: HALバッファ占有)<br>`BADF` (8: 不正なFD)<br>`FAULT` (21: メモリ境界外)<br>`NOSPC` (51)<br>`NOTCAPABLE` (76) |
+| **`fd_write`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nwritten: ptr) -> errno_t` | `fd=1`: `libfireball` が `get-interface`、HALバッファ、`stream-write`へ変換する。<br>`fd=2`: iovec テーブルと `nwritten` の全件検証後、要求総長が 0 なら `write_raw` を呼ばずに `nwritten=0`・`SUCCESS` を返し、正の要求だけ Tier 1 [`printk.md`](docs/components/tier1_core/printk.md) の `write_raw` で生バイト同期出力する（辞書ロガー・HAL stdout 非経由）。<br>`fd>=3` は上記の仮想ファイルへ委譲。 | `SUCCESS` (0)<br>`AGAIN` (6: `fd=1` の HAL バッファ占有)<br>`BADF` (8: 不正・閉じた FD)<br>`FAULT` (21: メモリ境界外)<br>`NOSPC` (51: `fd>=3` 満杯)<br>`NOTCAPABLE` (76: `fd>=3` 書込み権限なし) |
 | **`fd_read`** | `(fd: fd_t, iovs: ptr, iovs_len: size_t, nread: ptr) -> errno_t` | `fd=0`: プラットフォーム実装（HAL `stream-read` 等）へ委譲する。HAL 貸与と全件検査の成功後、要求長の総和が 0 なら入力を消費せず `SUCCESS` (0)・`nread=0`。正の要求に対しては、1 バイト以上読めたら短い転送でも成功し、実転送量を返す。0 バイトで EOF なら `SUCCESS`・`nread=0`、EOF に達しておらず未着なら `AGAIN` (6) を返す。`AGAIN` では `nread` を含むゲスト RAM を変更しない。<br>`fd>=3` は上記の仮想ファイルへ委譲。 | `SUCCESS` (0: 正常読込またはEOF)<br>`AGAIN` (6: データ未着・HALバッファ占有)<br>`BADF` (8)<br>`FAULT` (21、標準入力・仮想ファイルとも非空の入力先と記述子表の重複を含む)<br>`NOTCAPABLE` (76) |
 | **`fd_close`** | `(fd: fd_t) -> errno_t` | 仮想ファイルは対象 fd の貸与のみ終了する。有効な標準 fd はゲスト側の対象だけを無効化して成功する。再 close は `BADF`。HAL と printk は閉じない。 | `SUCCESS` (0)<br>`BADF` (8) |
 | **`fd_seek`** | `(fd: fd_t, offset: int64, whence: uint8, newoffset: ptr) -> errno_t` | 有効な標準 fd は `SPIPE`。仮想ファイルは SET (0)、CUR (1)、END (2) を先頭、現在位置、末尾として符号付き offset を加算し、0 以上ファイル長以下なら新位置を u64 リトルエンディアンで格納する。不正な基準・位置は `INVAL`。 | `SUCCESS` (0)<br>`BADF` (8)<br>`FAULT` (21)<br>`INVAL` (28)<br>`SPIPE` (70) |
@@ -124,15 +128,19 @@ WASI 32-bit (wasm32) における物理データ型およびメモリレイア�
 ### 5.1 検証対象の主張と定理
 <!-- traceability: {TypeSafeMessaging} {MemoryBoundaryCheck} {CSP_Handoff} -->
 
-- **無効 FD に対する I/O 拒否**: 未登録またはクローズ済みのファイル記述子に対する I/O 要求は成功せず、エラー（`EBADF` 等）を返すこと（`io_never_succeeds_on_invalid_fd`）。
-- **`proc_exit` の非復帰性**: 認証済みの実行中ゲストが初めて終了を要求する場合、[GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean) の `GuestRestart.proc_exit_never_returns_to_guest` は指定コードによる終了と未完了 IPC によるトラップの二通りを示す。`proc_exit_local` は正常終了時の他の実行主体の状態保存を示す。実際の後続命令の不実行は TEST-SYS-84 で検査する。
-- **境界検査とエラー変換**: `iovec` と出力ポインタの事前境界検査は [`runtime_syscall.md`](docs/components/tier2_runtime/runtime_syscall.md) と連携して担保する。WASI 型表現とエラー符号化の契約は本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
+| :--- | :--- | :--- |
+| 無効・クローズ済み FD の I/O 拒否 | [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean): `HostFile.minimum`, `unavailable`, `after_close`（仮想 FD 表・クローズ後拒否） | `fd < 0`・閉じた標準 FD `0..2`・仮想 FD の `BADF` 拒否は [wasi_preview1.ts](experiments/tssim/src/tier3_platform/wasi_preview1.ts), `TEST-INT-103`, `runtime_syscall_test_spec.md` で確認 |
+| 権限・シーク・位置指定転送の境界と整合 | [HostFile.lean](experiments/lean4/Fireball/Tier3/Platform/HostFile.lean): `denied`, `bounded`, `write_frame`, `seek_safe`, `preserves_grant`, `split_count`, `tell_seek_cur`, `positioned_range`, `cursor_free_dispatch` / Integration [HostFile.lean](experiments/lean4/Fireball/Tier3/Integration/HostFile.lean): `refines_transfer` | `TEST-INT-103`, `handoffs.test.ts` |
+| `proc_exit` の非復帰性と他実行主体の隔離 | [GuestRestart.lean](experiments/lean4/Fireball/Tier2/Integration/GuestRestart.lean): `proc_exit_never_returns_to_guest`, `proc_exit_local`（終了コードまたは未完了 IPC トラップの二択） | `TEST-SYS-84`（後続命令不実行を含む） |
+| 起動データ (`args`/`environ`) と時刻 (`clock_*`) | [Wasi.lean](experiments/lean4/Fireball/Tier2/Syscall/Wasi.lean): `WasiStrings.exact_capacity`, `separate`, `pointer_fits` / [HalRoute.lean](experiments/lean4/Fireball/Tier3/Platform/HalRoute.lean): `WasiClock.wired`, `invalid`, `no_rtc`, `output`, `same_sample` | `wasi_preview1.ts` の単体・統合テスト、`TEST-WIT-*` |
+| `iovec` 事前境界検査・`fd=2` 0B・`sched_yield`・非サポート API | —（境界検査と errno 符号化は共有 syscall 層に委譲） | `libfireball_test_spec.md`, `runtime_syscall_test_spec.md`, `handoffs.test.ts`, C23/C++23 ターゲット ABI 統合テスト |
 
 ### 5.2 検証基盤との連携
-無効 FD 拒否、`proc_exit` の非復帰性、および型・エラー符号化契約は `experiments/lean4/` および次節のテスト仕様で検証する。
+上記の Lean 4 定理群と次節の実行テストを組み合わせて検証する。
 
 ### 5.3 テスト仕様書との連携
 対応するテスト仕様は [`libfireball_test_spec.md`](docs/qa/tier3_platform/libfireball_test_spec.md) および [`runtime_syscall_test_spec.md`](docs/qa/tier2_runtime/runtime_syscall_test_spec.md) である。具体的な `errno` 値、FD ごとの境界条件、および実行可能テストは両仕様を正本とする。
 
 ### 5.4 既知の制限・対象外
-`iovec` の具体的な物理オフセット検証、実機 HAL デバイス I/O、および非サポートファイルシステム・ソケット API の応答は実行テストで検証する。
+`iovec` の具体的な物理オフセット検証、実機 HAL デバイス I/O、C ABI プローブ検査、および非サポートファイルシステム・ソケット API の応答は実行テストで検証する。

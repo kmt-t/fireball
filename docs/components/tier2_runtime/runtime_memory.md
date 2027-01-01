@@ -94,7 +94,7 @@ TS 参照実装は [offset_allocator.ts](experiments/tssim/src/tier1_core/offset
 - **送信中ブロックの保護状態 {OwnershipRevokeBoundary}**: IPC Revoke で送信元の旧アドレスアクセスを遮断する。Grant では受信側にのみアクセス権を与え、`claim()` は付与済みの所有ビューを取得する。アクセス結果は未登録ページフォルト（`TRAP_UNREGISTERED_PAGE`）とする。
 
 この境界により、TOCTOU競合と不正アクセスを構造的に排除する。遮断の具体的な実装（PTEアンマップ・TLB即時フラッシュ）は [`runtime_vmmio.md`](docs/components/tier2_runtime/runtime_vmmio.md) を正本とする。 <!-- definition: {OwnershipRevokeBoundary} -->
-- **IPC 取消し**: [system_memory.md](docs/components/tier1_interface/system_memory.md) の終了時の返還・回収に従う。取引開始時の割当てと現在の割当ての同一性を確認し、同じ番号で再確保された別領域には作用させない。旧写像の復元は [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) に従う。
+- **IPC 取消し**: [system_memory.md](docs/components/tier1_interface/system_memory.md) の終了時の返還・回収に従う。取引開始時の割当てと現在の割当ての同一性を確認し、同じ番号で再確保された別領域には作用させない。TS 参照実装では物理所有者復元を先に行い、旧写像の復元（[runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md)）が衝突で失敗した場合は既存写像を保ったまま `err_recovery_failed`（guest errno では `ERRNO_NOTRECOVERABLE` = 56）を通知する。
 
 ## 5. インターフェース定義
 
@@ -148,35 +148,25 @@ W^Xの抽象不変条件は別途定義する。ARMv8-Mで採用する保護方�
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-- **新規貸与の初期値**。[MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) の `clear_exact` と `outside_unchanged` は指定区間だけのゼロ初期化を示す。`zero_refines_fresh` と `cleared_isolated` は任意の有限な読書き列について、公開後の観測が初期値 0 の抽象契約に一致し、旧内容に依存しないことを示す。`handoff_preserves` は同一割当ての移譲で内容を保つことを示す。対象区間の選択と公開順序は TEST-MEM-35 で照合する。
-- **タスクヒープの分離**。各 VM スロットの貸与台帳が同時に保持する TCB は高々一つとする。[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `VmHeap.live_tasks_disjoint` は TCB 配置の単射性と整列後の累積和から、異なる実行中タスクに貸与された区間の非重複を示す。`VmHeap.pool_bound` は 8 バイト整列の構成で共有領域の予約を含めた容量条件を検証する。実行実体の切替と旧参照の失効は別途検査する。
-- **仮想予約スロットの所有権分離**: 4KB仮想予約スロット内に異なる所有者のブロックが共存しないこと（`TEST-MEM-14`, `{PageGranularPermissionIsolation}`）。分離所有権不変条件は Lean 4 で証明する。
-- **非所有者アクセストラップ**: 所有権未取得（未マッピング）スロットへのアクセスが `TRAP_UNREGISTERED_PAGE` で拒絶されること（`TEST-MEM-16`, `{NonOwnerAccessBlock}`）。
-- **移譲済みハンドルの失効**: 所有権移譲後に送信側が保持する古い `SharedBlock` ハンドルでアクセスできないこと（`{NonOwnerAccessBlock}`）。
-- **転送の完了性**: 共有メモリ層は相手タスクの到達を保証しない。`s_in_flight`から無期限に待機する経路が存在するため、転送完了は受信側到達・回復処理を環境条件とする上位契約で検証する。
-- **抽象W^X不変条件**: 書込可能状態と実行可能状態を同時に許可しない抽象状態遷移と3面バンク回転の契約は `jit_compiler` と `jit_runtime` を参照する。ARMv8-Mの物理保護方式と実機受け入れ条件はTBDである。
+
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **新規貸与の時間的隔離・ゼロクリア** | [MemoryIsolation.lean](experiments/lean4/Fireball/Foundation/MemoryIsolation.lean) の `clear_exact`、`outside_unchanged`、`zero_refines_fresh`、`cleared_isolated`、`handoff_preserves`（`rfl` 定義）。単一の `newLoan`（`Fin n` 列）について未書込みバイトの非依存性・指定範囲ゼロクリアと範囲外不変、同一割当て移譲時保持を証明 | `TEST-MEM-35`（区間の選択と公開順）で確認 |
+| **タスクヒープ分離・予算境界** | [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `VmHeap.live_tasks_disjoint`、`VmHeap.pool_bound`。VM スロットごとの単一 TCB 貸与・単射配置と 8 B 整列を前提に、非重複と共有予約込み容量収容を証明 | 実行実体切替と旧参照失効を [runtime_memory_test_spec.md](docs/qa/tier2_runtime/runtime_memory_test_spec.md) で確認 |
+| **共有スロット分離・非同期/同期回収・Offset** | [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `finish_once`、`transfer_pending`、`Offset.*`、`Sync.*`。未登録/Revoke 済みアクセスは `TRAP_UNREGISTERED_PAGE`、他者所有マップ済みページのアクセスは `OWNER_MISMATCH`（`{NonOwnerAccessBlock}`）、仮想スロット所有分離は `{PageGranularPermissionIsolation}` として [runtime_vmmio.md](docs/components/tier2_runtime/runtime_vmmio.md) §4.6 と連携して検証 | `TEST-MEM-14`、`16`、`34`、`39`〜`43` で 2 段ビットマップ `OffsetAllocator`・並行登録/同期・ハンドル周回を確認 |
+| **転送完了性・物理 W^X/MPU 方式** | 共有メモリ層は相手到達を仮定しないため無条件転送完了はモデル外。抽象 W^X は `jit_compiler` / `jit_runtime` を参照 | 上位 IPC 到達・回復試験、およびターゲット向け物理 W^X / ARMv8-M MPU 検査（TBD 構成確定後）で確認 |
 
 ### 7.2 テスト仕様書との連携
-本コンポーネントのテストケースIDを示す。
+本コンポーネントのテストケースIDを示す（詳細は [`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)）。
 
 - `TEST-MEM-06`, `TEST-MEM-07`, `TEST-MEM-10b`
 - `TEST-MEM-14..TEST-MEM-16`
 - `TEST-MEM-33..TEST-MEM-34`
 - `TEST-MEM-36..TEST-MEM-43`
 
-[LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `finish_once` は、同一貸与で個別に識別された処理の完了を 1 回だけ反映する。`transfer_pending` は、移譲後に受信側が返却しても旧領域に作用できる処理が残る間は番号を再利用できないことを示す。実装での処理の登録漏れや並行実行時の同期は別途検証する。
-
-TS の参照実装は SHM の物理領域をバイト単位で分割し、返却時も同じ要求サイズを使う。タスクヒープの整列条件は SHM に適用しない。FORMAL-MEM-06 の `Offset` はサイズ区分による受理条件、拒否時の状態保存、成功・返却・合体時の容量を扱う。TS の区分選択、非整列の物理基点での読書き、隣接ブロックの保護は TEST-MEM-42 で照合する。
-
-TS の同期構成は [LoanPool.lean](experiments/lean4/Fireball/Tier1/Interface/LoanPool.lean) の `Sync` で扱う。SHM への個々のアクセスは [os_coos.md](docs/components/tier1_core/os_coos.md) §4.1 の逐次実行区間内で完了する。ゲストの複数命令にまたがる書込みの途中でも yield は起こり得る。yield 自体は貸与を変更しない。IPC の Revoke で旧写像を失効させ、Grant または取消しによる返還時に同じ割当てへ新しい写像を発行する。
-
-TS の [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) では、割当てごとに現在の所有ビューと IPC 移譲を照合する参照を各一つまで保持する。確保時と `claimShared` 成功時に新しい不変オブジェクトを発行する。所有者が確定していてビューが未発行なら Grant 後の初回取得が可能である。所有ビューの参照・返却では COOS の現在タスクと台帳の所有者の一致、発行したオブジェクトとの同一性を調べる。移譲操作は [ipc_router.md](docs/components/tier1_interface/ipc_router.md) §7.2 のルータだけに渡し、Grant 先は同じ COOS の現在タスクから得る。Revoke と返却では通知前にその参照を外す。履歴や参照カウンタは持たない。
-
-TS の SHM ハンドルは下位 16 bit にブロック枠、上位 16 bit に貸与 ID を持ち、最上位ビットが立つ場合も符号なし 32 bit 値として扱う。旧ビューの照合に世代カウンタは使わない。IPC の数値は現在の貸与を選ぶ。ルータが全件の検査を終えてから移譲するため、所有ビューを明示取得しないゲストも応答できる。配送と取消しは受理時の移譲に結び付け、同じ割当てを再移譲しても以前の要求から操作させない。FORMAL-MEM-09 の前提と数値の周回は TEST-MEM-34 で確認する。
-
-TS は写像の有効性を発行ごとの同一性で判定する。返却時は通知より先に旧写像を失効させ、同期的な写像解除の完了後に領域と番号を解放する。アクセス完了後に物理領域へ作用できる一時参照が残らないことが即時回収の前提となる。遅延操作を含む一般構成には [system_memory.md](docs/components/tier1_interface/system_memory.md) §4.1.2 の回収待ち条件を適用する。
-
-検証手順と期待結果は[`runtime_memory_test_spec.md`](docs/qa/tier2_runtime/runtime_memory_test_spec.md)に記載する。同書では、本書で定義する実装上の注意点を検証する。
+**TS 参照実装との対応詳細**:
+- SHM 物理領域は `OffsetAllocator` でバイト単位に確保・合体する（タスクヒープの 8 B 整列は適用しない）。`TEST-MEM-42` でサイズ区分選択・非整列物理基点・隣接保護を確認する。
+- [memory.ts](experiments/tssim/src/tier2_runtime/memory.ts) は割当てごとに所有ビュー参照と IPC 移譲参照を高々各 1 つ保持し（履歴や参照カウンタなし）、確保・`claimShared` で新規不変オブジェクトを発行する。SHM ハンドルは下位 16 bit にスロット枠・上位 16 bit に貸与 ID を格納し（`matchesLoanId` では内部解決用に `loanId == 0` を現行許可として扱う）、Revoke / 返却時に通知前に旧参照を外して即時回収の前提（作用可能な残存参照ゼロ）を満たす。`TEST-MEM-34` で数値周回と旧ビュー拒否を確認する。
 
 ## 8. 設計判断と参考実装
 

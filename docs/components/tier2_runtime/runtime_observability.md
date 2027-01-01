@@ -299,31 +299,17 @@ Runtime の実行結果には影響させない。
 
 ## 7. 形式検証・テスト仕様との対応
 
-イベントの発行とバッチ出力は [runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3 に従って [observability.ts](experiments/tssim/src/tier2_runtime/observability.ts) と [create_system.ts](experiments/tssim/src/composition/create_system.ts) で照合する。
-
-[Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.zero_frequency` は任意の入力時刻について時刻なし構成のヘッダとレコードの時刻情報がゼロになることを示す。`missing_time` と `supplied_time` は時刻の欠落と有効な 0 の違いを示す。`encoded_flags` は予約ビットが 0、JIT ビットが入力と一致し、時刻が無効なら下位 2 ビットが 0 になることを示す。リングの符号化関数は時計を引数に取らない。
-
-[Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.YieldBoundary` は、中断候補、最深の呼出し先を含む呼出し列、内部継続の設定から、外部に返す yield を決める。後方辺のしきい値到達と明示的な譲渡は内部継続時に消費する。未完了の IPC 待ちと、命令数上限で yield を選んだ場合は内部継続時も返す。デバッガ停止だけなら候補はない。`yield_at_leaf` を使う `events_eq` と `trace_eq` は、観測が有効なとき、任意の有限な判定列から得た発行列が外部への yield 返却列とモジュール・再開 PC・理由・順序・重複回数まで一致することを示す。
-
-[JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.backedgeReturn` は、有効なカウンタで取得した後方辺について、しきい値に達して内部継続しない場合だけ yield を返し、1 件発行することを示す。`landingEvents` は最深の再開 PC と着地先 PC の一致を前提とする。`backedgeEvents` は内部継続しない場合の系。実行から判定列を得る部分は TEST-OBS-12 で照合する。リング上書き後の読出し件数はこの発行保証の対象外。
-
-`retain_latest` は正の容量 N に対し、出力成功後の履歴の末尾 N 件から書込みを続けると、満杯時に先頭を除く操作の反復で更新後の末尾 N 件が発行順に残ることを示す。履歴が N 件未満なら全件が残る。実際の添字の折返しと出力拒否時のバイト列は TEST-OBS-03 〜 TEST-OBS-06 で確認する。
-
-同じ名前空間の `drop_exact` は書込み、エクスポート成功・拒否の任意の列を対象とする。成功で区切った各区間の書込み数から容量を超えた件数を合算し、その累計と上限の小さい方がカウンタに一致することを示す。`drop_monotone` と `drop_persists` は単調非減少と欠落後の非ゼロ性を示す。
-
 ### 7.1 検証対象の不変条件
 
-| 不変条件 | 検証方法 | 状態 |
+| 不変条件 / 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
 | :--- | :--- | :--- |
-| 時刻の有効性 | 入力時刻とフラグを変えてヘッダ、時刻、JIT フラグを照合する | TEST-OBS-09、TEST-OBS-10 |
-| 無効構成の除去 | 型構成と生成コードを比較し、無効構成にシンク状態とイベント発行経路がないことを確認する | 対応するC++ビルド検査 |
-| Runtime イベントの意味的一致 | 同一入力における各実行器の関数境界・終了理由・呼出相関を比較する | Runtimeイベントテスト |
-| ABI 配置一致 | C++ `sizeof`/`alignof`/`offsetof` 検査と little-endian の固定バイト列照合を行う | ABIテスト |
-| バッチ境界安全性 | 不正version、record size、count、capacity、handleを入力し拒否を確認する | ABIテスト |
-| 欠落の可視性 | イベントリング満杯を注入し、累積欠落数と飽和後の保持順を照合する | TEST-OBS-03、TEST-OBS-11 |
-| 観測の非干渉 | Sink有効/無効でゲスト状態・戻り値・trap結果が一致することを確認する | Runtimeイベントテスト |
+| **時刻・JIT フラグとリング保持・欠落計数** | [Events.lean](experiments/lean4/Fireball/Tier2/Observability/Events.lean) の `RuntimeObservability.zero_frequency`、`missing_time`、`supplied_time`、`encoded_flags`、`retain_latest`、`drop_exact`、`drop_monotone`、`drop_persists`。時刻なし構成での時刻・下位フラグ 0 固定、末尾 N 件保持、エクスポート区間別飽和加算を証明（時計未引数の符号化モデル。Profiler 単体 `!ring` 構成時の非関数イベントへの時刻読出し省略は TS `createTimedEventSink` の実装による） | `TEST-OBS-03`〜`06`、`TEST-OBS-09`〜`11`、[observability.ts](experiments/tssim/src/tier2_runtime/observability.ts) で添字折返し・エクスポート拒否・ABI 配置を確認 |
+| **YieldBoundary と後方辺イベント一致** | 同ファイルの `YieldBoundary.events_eq`、`trace_eq`、`yield_at_leaf` および [JitDispatch.lean](experiments/lean4/Fireball/Tier3/Integration/JitDispatch.lean) の `Backedge.backedgeReturn`、`landingEvents`、`backedgeEvents`。呼出元が分類済み中断候補を渡す前提で有限判定列と発行列・順序・重複回数の一致を証明（上書き後の読出し件数は対象外） | `TEST-OBS-12`、[create_system.ts](experiments/tssim/src/composition/create_system.ts) および C++ 構成検査・ABI テストで確認 |
 
-### 7.2 既知の制限・対象外
+### 7.2 検証モデルと反証可能性
+§7.1 の形式証明は、時計読出し・候補分類・最深再開 PC 一致を入力条件として Lean 4 で検証し、無効構成でのコード除去、C++ 構造体配置 (`sizeof`/`alignof`/`offsetof`)、およびバッチ境界検査は [runtime_observability_test_spec.md](docs/qa/tier2_runtime/runtime_observability_test_spec.md) §3・C++ ビルド検査で確認する。
+
+### 7.3 既知の制限・対象外
 
 - Runtimeイベントリングは満杯時に最古イベントを上書きし、最新履歴を発行順に保持する。欠落を許容して累積件数を公開する。容量超過、再充填、およびexport拒否時の保持は対応するテスト仕様で検証する。
 

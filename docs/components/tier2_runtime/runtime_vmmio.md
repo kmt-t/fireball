@@ -368,7 +368,7 @@ FC=13 では [hal_dispatch.md](docs/components/tier2_runtime/hal_dispatch.md) �
 
 `unmap-buffer` は貸与ハンドルと借り手を照合する。返却、借り手の消滅、ランタイム破棄の際は PTE と TLB を失効させてからドライバのバッファを消去する。複製した値にアクセス権は伴わない。
 
-[AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean)・[Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `AddressSpace.stage3_dispatch` と `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding` は共通経路、符号化、キャッシュ整合、失効、権限と物理範囲を扱う。`cached_dispatch` と `revoked_dispatch` は関数適用までのキャッシュ整合と失効を、`preflight` と `vdma_buffer` は両端の検査と転送前の値による更新を示す。`register_width`、`invalid_register_access`、`sample_before_clear` は 32bit 読出しで値が消えるレジスタの幅・整列と読出し前の値を扱う。`unsupported_bulk` と `no_bulk` は未対応端点の拒否を示す。任意のドライバ関数の実装や物理バスの取引回数は証明対象外である。参照構成の 1 ページの貸与について、`device_translation` と `hal_translation` は生成者の許可範囲と貸与後の変換、`hal_phase_lookup` と `hal_phase_access` は HAL 状態変更後のキャッシュとアクセス権、`missing_actor` と `busy` は主体不明と重複の拒否、`device_other_denied` と `read_only_device` は別主体と書込みの拒否、`exit_invalidates`、`reclaim_after_lend` と `other_exit_preserves` は一致する貸与だけの回収を示す。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
+FC=13..15 の共通アクセス検査および HAL 1 ページ貸与モデルに関する形式検証の定理群は §7.1 に整理する。実行文脈の取得、HAL ハンドル、終了イベントの順序と ID 再利用は参照実装で確認する。
 
 ### 4.6 共有メモリマッピング (FC=14)
 <!-- traceability: {OwnershipTransfer} -->
@@ -441,9 +441,9 @@ vIRQ は §4.3 の固定ページを使う。固定の原因源記述子と有�
 | `0x108` | SYSTEM 登録スロット | R | SYSTEM 分類ディスパッチャの有効なWASM関数インデックス |
 | `0x10C` | RUNTIME 登録スロット | R | RUNTIME 分類ディスパッチャの有効なWASM関数インデックス |
 | `0x110` | FAULT 登録スロット | R | FAULT 分類ディスパッチャの有効なWASM関数インデックス |
-| `0x120` – `0x13F` | デバイス登録スロット | R | `device_index` ごとの有効なデバイスディスパッチャ。最大 `FB_CONF_HAL_MAX_DEVICES` 件 |
+| `0x120` – `0x13F` | デバイス登録スロット | R | `device_index` ごとの有効なデバイスディスパッチャ（8 枠 / 32 B 領域内に `FB_CONF_HAL_MAX_DEVICES` 件を配置） |
 
-登録方式によらず有効値は入口の関数番号を示す。登録値 `0xFFFF_FFFF` は未登録を示す固定値である。`virq.register` / `virq.register-slot` / `virq.unregister` 以外の登録操作、範囲外ノード、未登録値以外の不正な関数インデックス、または期待シグネチャを満たさない関数はvSoCが拒否する。登録対象はroot、`FB_CONF_VIRQ_CATEGORY_COUNT` 分類、各デバイスの静的ノードに限り、親子関係と原因源表はホスト設定で固定する。
+読出し時の `0xFFFF_FFFF`（`VIRQ_UNREGISTERED`）は未登録を示す固定値である（`virq.register` / `virq.register-slot` へ `0xFFFF_FFFF` を渡す要求自体は不正値として拒否し、解除は `virq.unregister` を使う）。`virq.register` / `virq.register-slot` / `virq.unregister` 以外の登録操作、範囲外ノード、不正な関数インデックス、または期待シグネチャを満たさない関数はvSoCが拒否する。登録対象はroot、`FB_CONF_VIRQ_CATEGORY_COUNT` 分類、各デバイスの静的ノードに限り、親子関係と原因源表はホスト設定で固定する。
 
 #### 静的ノードと原因源表
 
@@ -531,7 +531,7 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 
 4 B 整列で 1 件 12 B とする。TS はタグ（Int32Array の空値は −1）と、PTE 語・参照の組を同じ添字で保持する。対象の RAM 見積もりは JS オブジェクトの実測サイズとは独立である。ポインタ幅や整列が異なる対象では実際のレコード幅を用いる。
 
-タグ全体の一致時のみ変換を再利用する。実データ、現在の所有者、権限判定結果はキャッシュしない。無効化では同じスロットでもタグが異なる変換を残す。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_index` と `tlb_empty_tag` はマスク結果が配列内に収まり、空値が有効な VPN と一致しないことを示す。
+タグ全体の一致時のみ変換を再利用する。実データや成否の判定結果自体はキャッシュせず、TLB エントリには全 PTE 語（期待所有者・権限フラグを含む）と参照先を保持する。したがって、所有者や権限の変更・Revoke 時には該当 TLB スロットを即時無効化し、`Coherent` 条件を保つ（`GOTCHA-VMMIO-03`）。無効化では同じスロットでもタグが異なる変換を残す。[Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_index` と `tlb_empty_tag` はマスク結果が配列内に収まり、空値が有効な VPN と一致しないことを示す。
 
 - **Guest RAM アクセス時の TLB 完全バイパス (`GOTCHA-VMMIO-01`)**: {GOTCHA-VMMIO-01} <!-- definition: {GOTCHA-VMMIO-01} -->
   **設計理由と不変条件**: 最上位ビットが 0 のアドレス空間（`0x0000_0000`〜`0x7FFF_FFFF`）はゲスト RAM 専用領域である。全メモリアクセスの 99% 以上を占める最頻パスにおいて毎回 TLB ルックアップやハッシュ計算を行うと、実行性能が致命的に劣化する。そのため、最上位ビットが 0 のアクセスは TLB を一切参照せず、直接ゲストベースアドレス加算＋サイズ境界検査のみで即時メモリアクセスを完結させる。TLB は FC=13,14,15 にだけ適用される。
@@ -593,22 +593,23 @@ Stage 3（FC=13/14/15）はランタイムごとに 1 組の TLB を共有する
 ### 7.1 検証対象の不変条件
 <!-- traceability: {GOTCHA-VMMIO-01} {GOTCHA-VMMIO-03} {OwnershipTransfer} -->
 
-- **RAM・幅境界と権限強制（`ram_boundary_enforcement`, `permission_check_enforcement`, `access_width_mapping_boundary_enforcement`）**: リニア RAM とマッピング幅を含めた範囲外、および読み書き権限違反のアクセスは決して通過せずトラップすること。
-- **権限剥奪時の TLB 即時無効化（`revoke_tlb_invalidation_safety`）**: 所有権変更や権限剥奪後は旧 TLB エントリを介した残存アクセスを許さず、未登録ページトラップで遮断すること。
-- **SHM および DYNAMIC 所有者隔離（`shm_owner_isolation`, `dynamic_guest_owner_isolation`）**: SHM（FC=14）は所有者だけに、HAL 固定スロット（FC=13）は貸与中の借り手だけにアクセスを許すこと。
-- **決定的な解決完了（`access_definite_resolution`）**: すべてのアクセスが成功または明確なトラップのどちらかへ有限ステップで確定し、曖昧な保留状態を残さないこと。
-- **Lean 4 事前証明対象**: Folding XOR の選択とタグ照合、PTE 所有者状態遷移、および線形メモリ/vMMIO 分岐契約は、本番 C23/C++23 コードの実装に先立ち Lean 4 で検証する。
+Bit-31 以上では先頭で FC=12 固定ページ・FC 13..15 動的 vMMIO・FC 8..11 未定義領域を判定し、FC=8..11 は全アクセスをトラップする。各領域の不変条件は次のとおり Lean 4 とテストで検証する。
+
+| 検証対象 | Lean 4 範囲（ファイル・定理・前提・結論） | テストで確認 |
+| :--- | :--- | :--- |
+| **Bit-31 RAM/vMMIO 分離・FC=12 固定ページ** | [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) の `guestRam_never_aliases_vmmio`、`stage3_dispatch`、`static_dispatch`、`static_read_only`、`static_unassigned`、`other_runtime_unchanged`、`shared_vmmio`、`imported_alias`、`distinct_backings`、`growth_visibility`、`growth_refused`、`growth_opens_range`。上位 4 bit から FC=12 と FC 13..15（`FC 8..11` 除外）への排他ルーティング・読取専用性・他ランタイム非干渉・伸長可視性を証明 | `TEST-VMMIO-01`〜`03`、`10`、`12`〜`15` および `virq` 登録境界（`0xFFFF_FFFF` 拒否、`0x120`〜`0x13F`）で確認 |
+| **Stage 3 PTE・TLB 整合・Revoke 即時失効** | [AddressSpace.lean](experiments/lean4/Fireball/Tier2/Memory/AddressSpace.lean) と [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `Stage3.roundtrip`、`lookup_eq`、`refill_coherent`、`after_revoke`、`revoke_coherent`、`other_denied`、`span_bound`、`padding`、`cached_dispatch`、`revoked_dispatch`。PTE と一致する `Coherent` な TLB においてキャッシュ実行と直接探索が一致し、Revoke で即時遮断されることを証明 | `TEST-VMMIO-16`、`18`、`20`〜`23`、`27` で TLB ヒット時所有者/権限再検査と失効を確認 |
+| **HAL 1 ページ貸与・レジスタ・vMMIO 間転送** | [Devices.lean](experiments/lean4/Fireball/Tier2/Memory/Devices.lean) の `device_translation`、`hal_translation`、`hal_phase_lookup`、`hal_phase_access`、`missing_actor`、`busy`、`device_other_denied`、`read_only_device`、`exit_invalidates`、`reclaim_after_lend`、`other_exit_preserves`、`register_width`、`invalid_register_access`、`sample_before_clear`、`preflight`、`unsupported_bulk`、`no_bulk`、`vdma_buffer`、`Stage3.transfer`。なお `Device.valid` は FC=13/15 の 1 ページ単位、`Stage3.transfer` は vMMIO↔vMMIO 転送を対象とする（RAM↔vMMIO vDMA と物理ドライバ内部はモデル外） | HAL 複数ページ・RAM↔vMMIO vDMA・実行文脈・ID 再利用・実転送回数を [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) で確認 |
+| **Folding XOR・TLB 配置** | [TlbFold.lean](experiments/lean4/Fireball/Budget/Ram/TlbFold.lean) の `candidate_iff`、`count`、`bounded`、`optimal`、`placement_minimum`、`reference_choice`、`reference_conflicts` と [Base.lean](experiments/lean4/Fireball/Budget/Ram/Base.lean) の `tlb_index`、`tlb_empty_tag` | `TEST-VMMIO-14` で全 171 組総当たり照合を確認 |
 
 ### 7.2 検証モデルと反証可能性
-[TlbFold.lean](experiments/lean4/Fireball/Budget/Ram/TlbFold.lean) の `candidate_iff` と `count` は候補範囲と件数、`bounded` は全候補の添字上限を示す。TS と同じ 0 または 1 ページの Passthrough を持つモデルで、`optimal` と `placement_minimum` は評価値の最小性と C、L の優先順位を証明する。`reference_choice` と `reference_conflicts` は参照構成の選択結果と衝突数を確認する。
-
-`resolve_exact` はキャッシュした変換がそのタグに対する現在の PTE 探索結果と一致する条件で、全タグ照合と不一致時の再探索が直接探索と同じ結果になることを示す。写像変更時にこの条件を維持する無効化操作は [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) の TEST-VMMIO-18 等で確認する。
+Stage 3 の `resolve_exact` / `lookup_eq` は TLB が現在の PTE 探索と整合している条件（`Coherent`）でキャッシュと直接探索の一致を示し、書込み権限変更や Revoke 時の無効化手順は [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) で検証する。
 
 ### 7.3 テスト仕様書との連携
 対応するテスト仕様は[runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md)である。テストケースIDと実行可能テストは同仕様を正本とする。測定条件は [vmmio_bench_spec.md](docs/components/tier2_runtime/benchmarks/vmmio_bench_spec.md) に示す。
 
 ### 7.4 既知の制限・対象外
-ホスト実機依存の挙動、未実装アーキテクチャ、およびテスト仕様が明示する対象外条件は未検証として扱う。
+ホスト実機依存の挙動や ARMv8-M 向け物理デバイスマッピングは [runtime_vmmio_test_spec.md](docs/qa/tier2_runtime/runtime_vmmio_test_spec.md) およびターゲット実機試験で確認する。
 
 ## 8. 設計判断と参考実装
 

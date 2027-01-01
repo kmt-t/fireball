@@ -99,32 +99,14 @@ Runtime 観測の発行契約（[`runtime_observability.md`](docs/components/tie
 ## 7. 形式検証・テスト仕様との対応
 
 ### 7.1 検証対象の不変条件
-| 不変条件 | 説明 | 検証方法 |
+| 主張 / 検証対象 | Lean 4 の証明範囲 | テストで確認 |
 | :--- | :--- | :--- |
-| 符号化対応 | 入退出を正しい辞書IDと3引数で記録し、tickを32ビットへ丸める。 | TEST-PROF-01, TEST-PROF-02 |
-| 関数の識別 | 定義元と関数番号を復元でき、異なる組が同じ関数や呼出辺に集計されない。 | TEST-PROF-10、TEST-PROF-11 |
-| 時刻の共有 | 併用時に同一イベントの時刻を共有し、入力時刻が有効なら時計を読まない。 | TEST-PROF-20、TEST-PROF-21 |
-| 順序保存 | 入力された関数入退出の順をログレコードでも保つ。 | TEST-PROF-03 |
-| 集計容量 | 受け取った記録の全ての集計対象キーが収まる。 | TEST-PROF-12、TEST-PROF-13 |
-| 累積時間 | 個々の区間が一周未満なら、複数周分の合計も正確に保持する。 | TEST-PROF-14、TEST-PROF-15 |
-| ホスト集計 | 再帰・入れ子・tick循環の呼出数と時間を集計する。 | TEST-PROF-04, TEST-PROF-05, TEST-PROF-07 |
-| 未対応退出 | 確定済みの集計を保ち、不一致をまたぐ呼出辺を作らない。 | TEST-PROF-06、TEST-PROF-16、TEST-PROF-17 |
-| 時間の整合性 | 受理した呼出しでは自己時間と直下の子の包括時間の合計が自身の包括時間に等しい。矛盾した退出は未対応とする。 | TEST-PROF-18、TEST-PROF-19 |
-| 非干渉 | プロファイルログ生成はゲスト結果・メモリ・globalを変えない。 | 統合TEST-PROF-08 |
-
-[GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean) の `GuestProfiler.round_trip` と `unique` は関数番号が F 未満なら逆変換と一意性が成立することを示す。`function_u16` は登録枠と構成の上限から ID の範囲を、`edge_u32` は両端の ID の範囲から辺の 32 ビット上限と逆変換を導く。
-
-[ProfileTime.lean](experiments/lean4/Fireball/Tier3/Integration/ProfileTime.lean) の `GuestProfiler.fanout_time` は任意の時計列と読出し位置について、入力時刻の有無に応じた読出し回数と、リング時刻の下位 32 ビットとログ時刻の一致を示す。JIT フラグと入力の推定フラグを保持し、推定時計に由来するフラグはその時計を読んだ場合だけ追加する。
-
-同じ名前空間の `slots_used` と `function_slots` は、処理済みの入力から得た相異なるキーの個数を制限する。`function_insert_fits` と `edge_insert_fits` は、任意の未処理列を残した時点で新規挿入のための空きがあることを示す。各表が処理済みのキーだけを重複なく保持することを前提とする。
-
-同じ名前空間の `elapsed_exact` は任意の開始時刻と一周未満の経過時間について、下位 32 ビットの差分が経過時間と一致することを示す。`measure_exact` は直下の子の時間合計が親の時間以下という条件から自己時間を導く。`totals_exact` はこれらの条件を満たす任意長の呼出区間列で、累積結果が各区間の真の時間の和に一致することを示す。`one_turn_ambiguous` は一周分の情報が消える例を示す。
-
-`valid_exit` は上記の条件を満たす区間が正しい時間で受理されることを示す。`accepted_time` は退出が受理されたことから、自己時間と子の合計の和が包括時間に等しく、自己時間が包括時間以下であることを導く。
-
-`profileTotals` は、空のスタックから完全な入退出列を走査して得た関数 ID 別の呼出回数・包括時間・自己時間が、同じ呼出木から直接集計した値と一致することを示す。参照モデル `GuestProfiler.Reference` は、各区間が一周未満で直下の子の時間合計が親の時間以下であることを再帰的に仮定する。再帰呼出しや累計の複数周を含む。ログ欠落時の回復や呼出辺の集計はこの定理の対象外。
-
-`mismatch_resets` と `time_resets` はそれぞれ ID の不一致と時間の矛盾の後の任意の記録列が空のスタックから処理した場合と同じ更新列を生むことを示す。`no_cross_edge` と `keep_completed_child` は、再開後の根に親が付かず、破棄前に完了した子の更新が残ることを示す。`one_update_per_record` は入力 1 件につき更新列の要素が 1 件であることを示す。
+| 符号化対応と ID 一意性 | [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean): `round_trip`, `unique`, `function_u16`, `edge_u32`（`functionId < F` 前提の可逆性と 16/32 ビット範囲） | `TEST-PROF-01`, `TEST-PROF-02`, `TEST-PROF-10`, `TEST-PROF-11` |
+| 併用時の時刻共有とファンアウト | [ProfileTime.lean](experiments/lean4/Fireball/Tier3/Integration/ProfileTime.lean): `GuestProfiler.fanout_time`（入力時刻の有無に応じた読出し回数、下位 32 ビット一致、JIT/推定フラグ保存） | `TEST-PROF-20`, `TEST-PROF-21`, 時刻欠落時（`ticks === undefined`）の非出力（[profiler.ts](experiments/tssim/src/tier3_plugins/profiler.ts)） |
+| 集計表の容量十分性 | [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean): `slots_used`, `function_slots`, `function_insert_fits`, `edge_insert_fits`（処理済みキー重複なし前提での空き保証） | `TEST-PROF-12`, `TEST-PROF-13` |
+| 32bit 時刻差分と区間・累積一致 | [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean): `elapsed_exact`, `measure_exact`, `totals_exact`, `one_turn_ambiguous`, `valid_exit`, `accepted_time`, `Reference`, `profileTotals`（各区間 2³² tick 未満・単一追跡 `id : Fin 65536` に対する欠落なし木との一致） | `TEST-PROF-04`, `TEST-PROF-05`, `TEST-PROF-07`, `TEST-PROF-14`, `TEST-PROF-15`, `TEST-PROF-18`, `TEST-PROF-19` |
+| 未対応退出と再開隔離 | [GuestProfiler.lean](experiments/lean4/Fireball/Tier3/Plugins/GuestProfiler.lean): `mismatch_resets`, `time_resets`, `no_cross_edge`, `keep_completed_child`, `one_update_per_record` | `TEST-PROF-03`, `TEST-PROF-06`, `TEST-PROF-16`, `TEST-PROF-17` |
+| 非干渉と実行時構成 | —（Runtime 状態非変更は統合検証） | `TEST-PROF-08`, `TEST-PROF-09` |
 
 ### 7.2 テスト仕様との連携
 対応するテスト仕様は [`guest_profiler_test_spec.md`](docs/qa/tier3_plugins/guest_profiler_test_spec.md) である。境界条件と順序保存の検証項目は同仕様を正本とする。
